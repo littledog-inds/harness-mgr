@@ -5,7 +5,7 @@ import { getConfigDir, getLegacyConfigDir, migrateLegacyAppDirs, normalizeFsPath
 import { readFileHash, writeFileAtomic } from './fs-safe.js';
 import { acquireWriterLock } from './file-lock.js';
 import { jsonDeepEqual } from './json-equal.js';
-import { physicalPath } from './physical-dir.js';
+import { matchesPinnedAncestor, physicalPath } from './physical-dir.js';
 
 import { ASK_AGENT_IDS, normalizeAskAgent, normalizeNetworkTimeout, normalizeAdvisorDecisions, normalizeAdvisorVersion } from './config-values.js';
 export { ASK_AGENT_IDS, resolveAskAgentArg, MIN_CONFIG_NETWORK_TIMEOUT_MS, MAX_CONFIG_NETWORK_TIMEOUT_MS, ADVISOR_DECISION_VALUES, MAX_ADVISOR_DECISIONS, normalizeAdvisorDecisions, normalizeAdvisorVersion } from './config-values.js';
@@ -1197,7 +1197,7 @@ function readExistingConfigStrict(targetPath, displayPath) {
 
 /**
  * @param {Record<string, unknown>} input
- * @param {{ configDir?: string, replace?: boolean, keepRemoteDisabled?: boolean, expectedFields?: Record<string, unknown>, expectedHash?: string | null, expectedTarget?: string | null, fsOps?: typeof fs, platform?: string }} [opts]
+ * @param {{ configDir?: string, replace?: boolean, keepRemoteDisabled?: boolean, expectedFields?: Record<string, unknown>, expectedHash?: string | null, expectedTarget?: string | null, expectedAncestor?: { path: string, dev: bigint, ino: bigint } | null, fsOps?: typeof fs, platform?: string }} [opts]
  * @param {{ replace?: boolean }} [mode]
  * @returns {{ ok: true, config: import('./types.js').HmConfig, path: string } | { ok: false, error: string, code: string | null, config: import('./types.js').HmConfig, path: string }}
  */
@@ -1216,13 +1216,13 @@ function writeConfigAtomic(input, opts = {}, mode = {}) {
   let release;
   let target;
   // Lock and write the physical file: a directory link that moves after the check cannot redirect either.
-  const physical = (t) => { const p = physicalPath(t.targetPath) ?? t.targetPath; return { ...t, targetPath: p, targetDir: path.dirname(p) }; };
+  const physical = (t) => { const p = physicalPath(t.targetPath); return { ...t, physicalResolved: p !== null, targetPath: p ?? t.targetPath, targetDir: path.dirname(p ?? t.targetPath) }; };
   try {
     // Lock the file actually written, so every symlink alias of it contends for the same lock.
     target = resolveConfigWriteTarget(configFile, configDir);
     target = physical(target);
-    // Check before mkdir so a redirected missing dir is never created as a side effect.
-    if (typeof opts.expectedTarget === 'string' && target.targetPath !== opts.expectedTarget) return failure('Config changed. Reload the config and try again.', 'ECONFLICT');
+    // Check before mkdir so a redirected or dangling missing dir is never created as a side effect.
+    if ((typeof opts.expectedTarget === 'string' && (!target.physicalResolved || target.targetPath !== opts.expectedTarget)) || !matchesPinnedAncestor(opts.expectedAncestor)) return failure('Config changed. Reload the config and try again.', 'ECONFLICT');
     fs.mkdirSync(target.targetDir, { recursive: true });
     const lockPath = `${target.targetPath}.lock`;
     release = acquireWriterLock(lockPath, { waitMs: 2000, requireDeadOwner: true });
@@ -1252,7 +1252,7 @@ function writeConfigAtomic(input, opts = {}, mode = {}) {
 
 /**
  * @param {Record<string, unknown>} input
- * @param {{ configDir?: string, replace?: boolean, keepRemoteDisabled?: boolean, expectedFields?: Record<string, unknown>, expectedHash?: string | null, expectedTarget?: string | null, fsOps?: typeof fs, platform?: string }} [opts]
+ * @param {{ configDir?: string, replace?: boolean, keepRemoteDisabled?: boolean, expectedFields?: Record<string, unknown>, expectedHash?: string | null, expectedTarget?: string | null, expectedAncestor?: { path: string, dev: bigint, ino: bigint } | null, fsOps?: typeof fs, platform?: string }} [opts]
  * @param {{ replace?: boolean, target?: any }} [mode]
  * @returns {{ ok: true, config: import('./types.js').HmConfig, path: string } | { ok: false, error: string, code: string | null, config: import('./types.js').HmConfig, path: string }}
  */
@@ -1272,7 +1272,7 @@ function writeConfigLocked(input, opts = {}, { replace = false, target: lockedTa
         throw Object.assign(new Error(`EACCES: permission denied, open '${target.targetPath}'`), { code: 'EACCES' });
       }
     }
-    if (typeof opts.expectedTarget === 'string' && (physicalPath(target.targetPath) !== opts.expectedTarget || physicalPath(resolveConfigWriteTarget(configFile, configDir).targetPath) !== opts.expectedTarget)) throw Object.assign(new Error('Config changed. Reload the config and try again.'), { code: 'ECONFLICT' });
+    if ((typeof opts.expectedTarget === 'string' && (physicalPath(target.targetPath) !== opts.expectedTarget || physicalPath(resolveConfigWriteTarget(configFile, configDir).targetPath) !== opts.expectedTarget)) || !matchesPinnedAncestor(opts.expectedAncestor)) throw Object.assign(new Error('Config changed. Reload the config and try again.'), { code: 'ECONFLICT' });
 
     let expectedHash = null;
     if (shouldReplace) {
@@ -1341,7 +1341,7 @@ function writeConfigLocked(input, opts = {}, { replace = false, target: lockedTa
         : 0o600;
     // `fsOps` and `platform` are test seams for the rename retry.
     const renameOpts = { retryDelaysMs: CONFIG_RENAME_RETRY_DELAYS_MS, fsOps: opts.fsOps, platform: opts.platform };
-    const beforePublish = lockedTarget ? () => { if (physicalPath(resolveConfigWriteTarget(configFile, configDir).targetPath) !== target.targetPath) throw Object.assign(new Error('Config changed. Reload the config and try again.'), { code: 'ECONFLICT' }); } : undefined;
+    const beforePublish = lockedTarget ? () => { if (physicalPath(resolveConfigWriteTarget(configFile, configDir).targetPath) !== target.targetPath || !matchesPinnedAncestor(opts.expectedAncestor)) throw Object.assign(new Error('Config changed. Reload the config and try again.'), { code: 'ECONFLICT' }); } : undefined;
     writeFileAtomic(target.targetPath, payload, {
       ...renameOpts,
       beforePublish,
@@ -1372,7 +1372,7 @@ function writeConfigLocked(input, opts = {}, { replace = false, target: lockedTa
  * a structured result so callers can surface write errors cleanly.
  *
  * @param {Record<string, unknown>} patch
- * @param {{ configDir?: string, replace?: boolean, keepRemoteDisabled?: boolean, expectedFields?: Record<string, unknown>, expectedHash?: string | null, expectedTarget?: string | null, fsOps?: typeof fs, platform?: string }} [opts]
+ * @param {{ configDir?: string, replace?: boolean, keepRemoteDisabled?: boolean, expectedFields?: Record<string, unknown>, expectedHash?: string | null, expectedTarget?: string | null, expectedAncestor?: { path: string, dev: bigint, ino: bigint } | null, fsOps?: typeof fs, platform?: string }} [opts]
  * @returns {{ ok: true, config: import('./types.js').HmConfig, path: string } | { ok: false, error: string, code: string | null, config: import('./types.js').HmConfig, path: string }}
  * @feature config-writes
  * @boundary Validates and atomically persists partial config.json updates with symlink traversal protection and structured error reporting.
@@ -1386,7 +1386,7 @@ export function saveConfigSafe(patch, opts = {}) {
  * without merging obsolete or unknown keys from any existing config file.
  *
  * @param {Record<string, unknown>} nextConfig
- * @param {{ configDir?: string, keepRemoteDisabled?: boolean, expectedHash?: string | null }} [opts]
+ * @param {{ configDir?: string, keepRemoteDisabled?: boolean, expectedHash?: string | null, expectedTarget?: string | null, expectedAncestor?: { path: string, dev: bigint, ino: bigint } | null }} [opts]
  * @returns {{ ok: true, config: import('./types.js').HmConfig, path: string } | { ok: false, error: string, code: string | null, config: import('./types.js').HmConfig, path: string }}
  * @feature config-writes
  * @boundary Atomically replaces config.json with a normalized full configuration object without preserving stale or unknown keys.

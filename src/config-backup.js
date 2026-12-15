@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { getConfigPath } from './config.js';
-import { physicalPath, realpathPhysical } from './physical-dir.js';
+import { matchesPinnedAncestor, physicalPath, realpathPhysical } from './physical-dir.js';
 import { getBackupSnapshot, isProtectedBackupAuthPath } from './backup.js';
 import { AUTH_DIR_SEGMENTS } from './backup-path-rules.js';
 import { createdFileId } from './backup-created-file.js';
@@ -27,16 +27,33 @@ function resolveProtectedConfigPath(configFile) {
   const split = (value) => value.split(separator);
   const absolute = path.isAbsolute(configFile) ? configFile : `${process.cwd()}${path.sep}${configFile}`;
   if (isRemoteOrWslUncPath(absolute)) return { refused: true };
-  let current = path.parse(absolute).root;
-  const pending = split(absolute.slice(current.length));
+  const parsedRoot = path.parse(absolute).root;
+  const pending = split(absolute.slice(parsedRoot.length));
   let hops = 0;
   try {
+    let current = realpathPhysical(parsedRoot);
+    let currentStat = fs.lstatSync(current, { bigint: true, throwIfNoEntry: false });
+    if (!currentStat || currentStat.isSymbolicLink() || !currentStat.isDirectory()) {
+      return { refused: false, error: 'Config parent is not a directory' };
+    }
     while (pending.length > 0) {
       const part = pending.shift();
       if (part === '' || part === '.' || part === '..') {
-        const curStat = fs.lstatSync(current, { throwIfNoEntry: false });
-        if (!curStat || !curStat.isDirectory()) return { refused: false, error: 'Config parent is not a directory' };
-        if (part === '..') current = path.dirname(current);
+        const curStat = fs.lstatSync(current, { bigint: true, throwIfNoEntry: false });
+        if (!curStat || curStat.isSymbolicLink() || !curStat.isDirectory()) return { refused: false, error: 'Config parent is not a directory' };
+        if (curStat.dev !== currentStat.dev || (currentStat.ino !== 0n && curStat.ino !== currentStat.ino)) {
+          return { refused: false, error: 'Config changed. Reload the config and try again.' };
+        }
+        if (part === '..') {
+          const parentDir = path.dirname(current);
+          const parentReal = realpathPhysical(parentDir);
+          const parentStat = fs.lstatSync(parentReal, { bigint: true, throwIfNoEntry: false });
+          if (parentReal !== parentDir || !parentStat || parentStat.isSymbolicLink() || !parentStat.isDirectory()) {
+            return { refused: false, error: 'Config changed. Reload the config and try again.' };
+          }
+          current = parentReal;
+          currentStat = parentStat;
+        }
         continue;
       }
       const isLeaf = pending.length === 0;
@@ -45,8 +62,20 @@ function resolveProtectedConfigPath(configFile) {
       if (isProtectedDirSeg(part) || (isLeaf && isProtectedBackupAuthPath(next))) return { refused: true };
       const st = fs.lstatSync(next, { bigint: true, throwIfNoEntry: false });
       if (!st) {
-        // Missing segment: check protected directory rules on parents and full auth rules on the planned leaf.
-        let planned = next;
+        // Missing segment: verify the checked physical ancestor did not swap before pinning it.
+        const ancestorStat = fs.lstatSync(current, { bigint: true, throwIfNoEntry: false });
+        if (
+          !ancestorStat ||
+          ancestorStat.isSymbolicLink() ||
+          !ancestorStat.isDirectory() ||
+          realpathPhysical(current) !== current ||
+          ancestorStat.dev !== currentStat.dev ||
+          (currentStat.ino !== 0n && ancestorStat.ino !== currentStat.ino)
+        ) {
+          return { refused: false, error: 'Config changed. Reload the config and try again.' };
+        }
+        const ancestor = { path: current, dev: currentStat.dev, ino: currentStat.ino };
+        let planned = path.join(current, part);
         for (let i = 0; i < pending.length; i++) {
           const rest = pending[i];
           if (rest === '' || rest === '.') continue;
@@ -59,7 +88,7 @@ function resolveProtectedConfigPath(configFile) {
           }
         }
         if (isProtectedBackupAuthPath(planned)) return { refused: true };
-        return { refused: false, target: null, planned, entry: null, exists: false };
+        return { refused: false, target: null, planned, ancestor, entry: null, exists: false };
       }
       if (!st.isSymbolicLink()) {
         const real = realpathPhysical(next);
@@ -70,6 +99,7 @@ function resolveProtectedConfigPath(configFile) {
         }
         if (isProtectedDirSeg(path.basename(real)) || (isLeaf && isProtectedBackupAuthPath(real))) return { refused: true };
         current = real;
+        currentStat = realStat;
         continue;
       }
       if (isProtectedBackupAuthPath(next)) return { refused: true };
@@ -82,7 +112,11 @@ function resolveProtectedConfigPath(configFile) {
         const driveless = process.platform === 'win32' && /^[\\/](?![\\/])/.test(raw);
         const root = driveless ? path.parse(current).root : path.parse(raw).root;
         rest = raw.slice(driveless ? 1 : root.length);
-        current = root;
+        current = realpathPhysical(root);
+        currentStat = fs.lstatSync(current, { bigint: true, throwIfNoEntry: false });
+        if (!currentStat || currentStat.isSymbolicLink() || !currentStat.isDirectory()) {
+          return { refused: false, error: 'Config parent is not a directory' };
+        }
       }
       pending.unshift(...split(rest));
     }
@@ -147,7 +181,7 @@ function snapshotCapturedTarget(backupId, pinnedTarget, expectedHash, cfgOpts) {
  *
  * @param {{ configDir?: string }} cfgOpts
  * @param {AbortSignal | null} signal
- * @returns {Promise<{ ok: boolean, backupId: string | null, code?: string, error?: string, expectedHash: string | null | undefined, expectedTarget: string | null }>}
+ * @returns {Promise<{ ok: boolean, backupId: string | null, code?: string, error?: string, expectedHash: string | null | undefined, expectedTarget: string | null, expectedAncestor?: { path: string, dev: bigint, ino: bigint } | null }>}
  * @feature backup-store
  * @boundary Reads hm's config file to hash it and snapshots it into the local backup store; never writes the config.
  */
@@ -176,7 +210,7 @@ export async function backupConfigBeforeSave(cfgOpts, signal) {
   }
   const checkedPath = resolved.target ?? resolved.planned;
   // Never adopt a different physical destination if a parent became a symlink after the protected walk.
-  if (physicalPath(checkedPath) !== checkedPath) {
+  if (physicalPath(checkedPath) !== checkedPath || !matchesPinnedAncestor(resolved.ancestor)) {
     return {
       ok: false,
       backupId: null,
@@ -190,7 +224,7 @@ export async function backupConfigBeforeSave(cfgOpts, signal) {
     return { ok: false, backupId: null, error: 'Backup operation cancelled', expectedHash: undefined, expectedTarget: checkedPath };
   }
   if (!resolved.exists) {
-    return { ok: true, backupId: null, expectedHash: null, expectedTarget: checkedPath };
+    return { ok: true, backupId: null, expectedHash: null, expectedTarget: checkedPath, expectedAncestor: resolved.ancestor ?? null };
   }
   if (!resolved.entry?.isFile()) {
     return { ok: false, backupId: null, error: 'Config path is not a regular file.', expectedHash: undefined, expectedTarget: checkedPath };

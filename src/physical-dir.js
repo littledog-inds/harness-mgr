@@ -232,6 +232,26 @@ export function physicalPath(p) {
   return null;
 }
 
+/**
+ * Verify that a previously pinned existing physical ancestor directory still exists at the same
+ * path, is still a real directory (never a symlink), and still has the same `(dev, ino)` identity.
+ *
+ * @param {{ path: string, dev: bigint, ino: bigint } | null | undefined} ancestor
+ * @returns {boolean}
+ */
+export function matchesPinnedAncestor(ancestor) {
+  if (!ancestor || typeof ancestor.path !== 'string') return true;
+  try {
+    const st = fs.lstatSync(ancestor.path, { bigint: true, throwIfNoEntry: false });
+    if (!st || st.isSymbolicLink() || !st.isDirectory()) return false;
+    if (realpathPhysical(ancestor.path) !== ancestor.path) return false;
+    if (st.dev !== ancestor.dev || (ancestor.ino !== 0n && st.ino !== ancestor.ino)) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function matchesStagedFile(heldPath, stat, expectedSha256) {
   const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
   let fd;
@@ -239,6 +259,10 @@ function matchesStagedFile(heldPath, stat, expectedSha256) {
     fd = fs.openSync(heldPath, flags);
     const cur = fs.fstatSync(fd, { bigint: true });
     if (!cur.isFile() || cur.dev !== stat.dev || cur.ino !== stat.ino || cur.size !== stat.size) return false;
+    if (!fs.constants.O_NOFOLLOW) {
+      const lst = fs.lstatSync(heldPath, { bigint: true });
+      if (lst.isSymbolicLink() || lst.dev !== cur.dev || lst.ino !== cur.ino) return false;
+    }
     if (!expectedSha256) return true;
     const hash = crypto.createHash('sha256').update(fs.readFileSync(fd)).digest('hex');
     return hash === expectedSha256;
@@ -297,6 +321,31 @@ export function removePinnedFile(filePath, stat, expectedSha256 = null, heldFd =
 }
 
 /**
+ * Re-verify a staged record's physical directory chain, regular-file identity (`dev`/`ino`/`size`),
+ * and SHA-256 content hash via a non-following descriptor read before committing a mutation (#837).
+ *
+ * @param {string} dir
+ * @param {{ filePath?: string, pinnedDir?: string, stat?: { dev: bigint, ino: bigint, size: bigint }, sha256?: string } | null | undefined} staged
+ * @returns {{ ok: boolean, error?: string }}
+ */
+export function verifyStagedFile(dir, staged) {
+  if (!staged?.filePath || !staged?.stat || !staged?.sha256) {
+    return { ok: false, error: 'staged PATH record metadata is missing' };
+  }
+  try {
+    if (!isPhysicalDir(dir) || (staged.pinnedDir && realpathPhysical(dir) !== staged.pinnedDir)) {
+      return { ok: false, error: 'the config directory changed before the User PATH was written' };
+    }
+  } catch {
+    return { ok: false, error: 'the config directory changed before the User PATH was written' };
+  }
+  if (!matchesStagedFile(staged.filePath, staged.stat, staged.sha256)) {
+    return { ok: false, error: 'the staged PATH record changed or vanished before the User PATH was written' };
+  }
+  return { ok: true };
+}
+
+/**
  * Stage a private (0600) record directly via `O_CREAT | O_EXCL | O_NOFOLLOW` inside a verified
  * physical directory, pinning its kernel `dev`/`ino`, `size`, `fileId`, and `sha256` on the open
  * descriptor. On POSIX, the descriptor stays open (`fd`) until `removePinnedFile` finishes so the
@@ -336,7 +385,7 @@ export function stageInPhysicalDir(dir, name, payload) {
     }
     const expectedFileIds = { [path.resolve(filePath)]: { id: createdFileId(statNum), sha256 } };
     handedOff = true;
-    return { ok: true, filePath, stat, sha256, fd, expectedFileIds };
+    return { ok: true, filePath, pinnedDir, stat, sha256, fd, expectedFileIds };
   } catch (err) {
     if (stat) {
       removePinnedFile(filePath, stat, sha256, fd);

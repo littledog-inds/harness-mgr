@@ -235,6 +235,34 @@ test('backupConfigBeforeSave captures the exact pinned symlink target and verifi
   assert.equal(JSON.parse(fs.readFileSync(real, 'utf8')).theme, 'dracula');
 });
 
+test('saveConfig() patch mode succeeds end-to-end through a symlinked config and preserves the link (#837)', { skip: IS_WIN }, async (t) => {
+  const s = sandbox(t);
+  const real = path.join(s.configDir, 'targets', 'linked-config.json');
+  fs.mkdirSync(path.dirname(real), { recursive: true });
+  const before = '{"theme":"nord","mouse":false}\n';
+  fs.writeFileSync(real, before, { mode: 0o600 });
+  const link = path.join(s.configDir, 'config.json');
+  fs.symlinkSync(real, link);
+
+  const saved = await saveConfig({ theme: 'dracula' }, { configDir: s.configDir });
+  assert.equal(saved.ok, true, saved.error?.message);
+  assert.ok(saved.data.backupId, 'patch saveConfig backs up the symlink target');
+  assert.equal(saved.data.backupWarning, undefined);
+  assert.equal(fs.lstatSync(link).isSymbolicLink(), true, 'config.json remains a symlink');
+  assert.equal(fs.readlinkSync(link), real);
+  const after = JSON.parse(fs.readFileSync(real, 'utf8'));
+  assert.equal(after.theme, 'dracula');
+  assert.equal(after.mouse, false, 'patch mode preserves existing settings in the linked target');
+
+  const snap = getBackupSnapshot(saved.data.backupId, { configDir: s.configDir });
+  assert.equal(snap.ok, true);
+  assert.equal(
+    snap.snapshot.entries.some((e) => e.kind === 'file' && e.path === real && e.sha256 === sha(Buffer.from(before))),
+    true,
+    'backup snapshot stores the exact pre-save hash of the linked target',
+  );
+});
+
 test('a first config write into a missing config directory pins the planned path against a directory symlink', { skip: IS_WIN }, async (t) => {
   const s = sandbox(t);
   const missingDir = path.join(s.root, 'not-created-yet');
