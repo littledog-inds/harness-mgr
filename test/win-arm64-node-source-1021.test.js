@@ -653,7 +653,7 @@ test('#1021: sync and async scans preserve WinGet LTS, WinGet Current, and offic
       expectedManager: 'official',
       expectedPkg: undefined,
       expectedActionArgs: null,
-      expectedGuidanceRe: /winget upgrade --id OpenJS\.NodeJS\.LTS -e/,
+      expectedGuidanceRe: /Download the LTS installer/,
     },
   ];
 

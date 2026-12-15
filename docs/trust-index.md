@@ -285,7 +285,7 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 
 | Symbol | Boundary |
 | --- | --- |
-| `probeWingetNodePackage` | Runs read-only `winget list --id OpenJS.NodeJS[.LTS] -e --disable-interactivity` (no agreement acceptance) with shell: false and a bounded timeout to find the package that owns an MSI Node.js install. |
+| `probeWingetNodePackage` | Runs read-only `winget list --id OpenJS.NodeJS[.LTS] -e --disable-interactivity` (and on source/agreement errors or timeout, retries with `--source winget`; never accepts agreements) with shell: false, AbortSignal, and a bounded timeout to find the package that owns an MSI Node.js install. |
 
 ### [`src/node-win-handoff.js`](../src/node-win-handoff.js)
 
@@ -424,7 +424,7 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | Symbol | Boundary |
 | --- | --- |
 | `createWingetUtilityOwnerResolver` | Runs read-only `winget list --id <wingetId> -e --disable-interactivity` (and on source/agreement errors, retries with `--source winget`; never accepts agreements) with shell: false and a bounded timeout to detect WinGet-managed MSI utility installs. |
-| `probeWingetUtilityPackageAsync` | Asynchronously runs read-only `winget list --id <wingetId> -e --disable-interactivity` (and on source/agreement errors, retries with `--source winget`; never accepts agreements) with shell: false, AbortSignal, and a bounded timeout to detect WinGet-managed MSI utility installs. |
+| `probeWingetUtilityPackageAsync` | Asynchronously runs read-only `winget list --id <wingetId> -e --disable-interactivity` (and on source/agreement errors or timeout, retries with `--source winget`; never accepts agreements) with shell: false, AbortSignal, and a bounded timeout to detect WinGet-managed MSI utility installs. |
 
 ### [`src/wsl.js`](../src/wsl.js)
 

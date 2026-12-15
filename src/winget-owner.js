@@ -5,8 +5,12 @@ import { IS_WIN } from './platform.js';
 import { validateInstallAction } from './registry.js';
 import { captureSubprocess, captureSubprocessSync } from './subprocess.js';
 import { isOfflineMode } from './net.js';
-import { hasCoexistingSecondaryNode, hostProbesAllowed, isProgramFilesNode } from './node-runtime.js';
-import { WINGET_SOURCE_ERROR_RE } from './node-win-paths.js';
+import {
+  WINGET_SOURCE_ERROR_RE,
+  hasCoexistingSecondaryNode,
+  hostProbesAllowed,
+  isProgramFilesNode,
+} from './node-win-paths.js';
 import { getEnvCaseInsensitive } from './win-system-exe.js';
 
 const CTRL_CHAR_RE = /[\x00-\x1f\x7f]/;
@@ -14,7 +18,8 @@ const NON_WS_CTRL_RE_G = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g;
 const ANSI_CSI_RE_G = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
 const ANSI_OSC_RE_G = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
 const WINGET_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{1,95}$/;
-const WINGET_PROBE_TIMEOUT_MS = 8000;
+const WINGET_PROBE_TIMEOUT_MS = 20000;
+const WINGET_PROBE_FIRST_QUERY_TIMEOUT_MS = 12000;
 const WINGET_SYNC_TIMEOUT_MS = 4000;
 const WINGET_SYNC_BUDGET_MS = 8000;
 const WINGET_CACHE_TTL_MS = 10 * 60 * 1000;
@@ -36,6 +41,8 @@ const WINGET_TABLE_SEP_RE = /^-{5,}$/;
 
 /** @type {Map<string, { owned: boolean, at: number }>} */
 const sharedWingetOwnerCache = new Map();
+/** @type {Map<string, { promise: Promise<'owned' | 'absent' | 'unknown'>, signal: AbortSignal | null }>} */
+const inFlightWingetProbes = new Map();
 
 function stripExtendedWinDrivePrefix(raw) {
   return raw.replace(EXTENDED_WIN_DRIVE_RE, '$1');
@@ -606,6 +613,33 @@ export function createWingetUtilityOwnerResolver(opts = {}) {
   };
 }
 
+async function resolveWingetExecutableAsync(opts, env, platform) {
+  if (opts.resolvedWinget !== undefined) return opts.resolvedWinget;
+  try {
+    let resolveFn = opts.resolveCommand;
+    if (typeof resolveFn !== 'function') {
+      const mod = await import('./utilities.js');
+      resolveFn = mod.resolveStandaloneInstallerCommand;
+    }
+    const r = resolveFn('winget', buildWingetResolveOpts(opts, env, platform));
+    return r?.ok && r.path ? { path: r.path, env: r.env, cwd: r.cwd } : null;
+  } catch {
+    return null;
+  }
+}
+
+function classifyAndCacheWingetStatus(res, wingetId, key, useSharedCache, now) {
+  if (isWingetProbeResultOwned(res, wingetId)) {
+    if (useSharedCache) sharedWingetOwnerCache.set(key, { owned: true, at: now() });
+    return /** @type {'owned'} */ ('owned');
+  }
+  if (isCleanNotFoundResult(res)) {
+    if (useSharedCache) sharedWingetOwnerCache.set(key, { owned: false, at: now() });
+    return /** @type {'absent'} */ ('absent');
+  }
+  return null;
+}
+
 /**
  * Asynchronously probe WinGet ownership status (`owned`, `absent`, or `unknown`) for `wingetId`.
  *
@@ -625,6 +659,7 @@ export function createWingetUtilityOwnerResolver(opts = {}) {
  *   configOffline?: boolean,
  *   bypassSharedCache?: boolean,
  *   now?: () => number,
+ *   wingetProbeCache?: Map<string, Promise<'owned' | 'absent' | 'unknown'>> | null,
  *   resolvedWinget?: { path: string, env?: any, cwd?: string } | null,
  *   resolveCommand?: (cmd: string, opts?: any) => { ok: boolean, path?: string, env?: any, cwd?: string },
  *   runCapture?: (cmd: string, args: string[], opts: any) => Promise<{ ok: boolean, code?: number | null, stdout?: string, stderr?: string, timedOut?: boolean, aborted?: boolean, truncated?: boolean, error?: string | null }>,
@@ -633,7 +668,8 @@ export function createWingetUtilityOwnerResolver(opts = {}) {
  */
 async function probeWingetUtilityPackageStatusAsync(wingetId, opts = {}) {
   if (typeof wingetId !== 'string' || !WINGET_ID_RE.test(wingetId)) return 'unknown';
-  if (opts.signal?.aborted) return 'unknown';
+  const signal = opts.signal || null;
+  if (signal?.aborted) return 'unknown';
   const injectedRun = typeof opts.runCapture === 'function' ? opts.runCapture : null;
   if (!isWingetProbeAllowed(opts, Boolean(injectedRun))) return 'unknown';
 
@@ -641,76 +677,116 @@ async function probeWingetUtilityPackageStatusAsync(wingetId, opts = {}) {
   const now = typeof opts.now === 'function' ? opts.now : Date.now;
   const useSharedCache = !injectedRun && platform === process.platform;
   const key = wingetId.toLowerCase();
+  const scanCache = opts.wingetProbeCache instanceof Map ? opts.wingetProbeCache : null;
+  if (scanCache && scanCache.has(key)) return await scanCache.get(key);
   if (useSharedCache && !opts.bypassSharedCache) {
     const hit = sharedWingetOwnerCache.get(key);
     if (hit && now() - hit.at < WINGET_CACHE_TTL_MS) return hit.owned ? 'owned' : 'absent';
   }
-
-  let cmdPath = 'winget';
-  let runOpts = {};
-  if (!injectedRun) {
-    let resolved = opts.resolvedWinget;
-    if (resolved === undefined) {
-      let resolveFn = opts.resolveCommand;
-      if (typeof resolveFn !== 'function') {
-        const mod = await import('./utilities.js');
-        resolveFn = mod.resolveStandaloneInstallerCommand;
-      }
-      const r = resolveFn('winget', buildWingetResolveOpts(opts, opts.env, platform));
-      resolved = r?.ok && r.path ? { path: r.path, env: r.env, cwd: r.cwd } : null;
-    }
-    if (!resolved || !resolved.path) return 'unknown';
-    cmdPath = resolved.path;
-    runOpts = { env: resolved.env, cwd: resolved.cwd };
+  if (useSharedCache) {
+    const inflight = inFlightWingetProbes.get(key);
+    if (inflight && inflight.signal === signal && !signal?.aborted) return await inflight.promise;
   }
 
-  const run = injectedRun || captureSubprocess;
-  const timeoutMs =
-    Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? Math.trunc(opts.timeoutMs) : WINGET_PROBE_TIMEOUT_MS;
-  const deadline = now() + timeoutMs;
-  const execQuery = async (args, queryTimeoutMs) => {
-    try {
-      return await run(cmdPath, args, {
-        ...runOpts,
-        timeoutMs: queryTimeoutMs,
-        signal: opts.signal || undefined,
-        maxStdoutBytes: WINGET_MAX_STDOUT_BYTES,
-        unrefTimer: true,
-      });
-    } catch {
-      // Inconclusive async probe failure: leave ownership unknown without caching.
-      return null;
+  const runProbe = async () => {
+    let cmdPath = 'winget';
+    let runOpts = {};
+    if (!injectedRun) {
+      const resolved = await resolveWingetExecutableAsync(opts, opts.env, platform);
+      if (!resolved || !resolved.path) return /** @type {'unknown'} */ ('unknown');
+      cmdPath = resolved.path;
+      runOpts = { env: resolved.env, cwd: resolved.cwd };
     }
+
+    const run = injectedRun || captureSubprocess;
+    const hasExplicitTimeout = Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0;
+    const totalTimeoutMs = hasExplicitTimeout ? Math.trunc(opts.timeoutMs) : WINGET_PROBE_TIMEOUT_MS;
+    const firstTimeoutMs = hasExplicitTimeout
+      ? totalTimeoutMs
+      : Math.min(WINGET_PROBE_FIRST_QUERY_TIMEOUT_MS, totalTimeoutMs);
+    const deadline = now() + totalTimeoutMs;
+    const execQuery = async (args, queryTimeoutMs) => {
+      try {
+        return await run(cmdPath, args, {
+          ...runOpts,
+          timeoutMs: queryTimeoutMs,
+          signal: signal || undefined,
+          maxStdoutBytes: WINGET_MAX_STDOUT_BYTES,
+          unrefTimer: true,
+        });
+      } catch {
+        // Inconclusive async probe failure: leave ownership unknown without caching.
+        return null;
+      }
+    };
+
+    const res = await execQuery(['list', '--id', wingetId, '-e', '--disable-interactivity'], firstTimeoutMs);
+    if (!res || res.aborted || res.truncated || signal?.aborted) return /** @type {'unknown'} */ ('unknown');
+    if (!res.timedOut) {
+      const verdict = classifyAndCacheWingetStatus(res, wingetId, key, useSharedCache, now);
+      if (verdict) return verdict;
+    }
+    const remainingMs = Math.trunc(deadline - now());
+    if ((res.timedOut || shouldRetryWithWingetSource(res)) && remainingMs > 0 && !signal?.aborted) {
+      const retryRes = await execQuery(
+        ['list', '--id', wingetId, '-e', '--source', 'winget', '--disable-interactivity'],
+        remainingMs
+      );
+      if (!retryRes || retryRes.timedOut || retryRes.aborted || retryRes.truncated || signal?.aborted) {
+        return /** @type {'unknown'} */ ('unknown');
+      }
+      const verdict = classifyAndCacheWingetStatus(retryRes, wingetId, key, useSharedCache, now);
+      if (verdict) return verdict;
+    }
+    return /** @type {'unknown'} */ ('unknown');
   };
 
-  let res = await execQuery(['list', '--id', wingetId, '-e', '--disable-interactivity'], timeoutMs);
-  if (!res || res.timedOut || res.aborted || res.truncated || opts.signal?.aborted) return 'unknown';
-  if (isWingetProbeResultOwned(res, wingetId)) {
-    if (useSharedCache) sharedWingetOwnerCache.set(key, { owned: true, at: now() });
-    return 'owned';
+  const promise = runProbe();
+  if (scanCache) scanCache.set(key, promise);
+  if (useSharedCache) inFlightWingetProbes.set(key, { promise, signal });
+  try {
+    return await promise;
+  } finally {
+    if (useSharedCache && inFlightWingetProbes.get(key)?.promise === promise) inFlightWingetProbes.delete(key);
+    if (scanCache && signal?.aborted && scanCache.get(key) === promise) scanCache.delete(key);
   }
-  if (isCleanNotFoundResult(res)) {
-    if (useSharedCache) sharedWingetOwnerCache.set(key, { owned: false, at: now() });
-    return 'absent';
+}
+
+/**
+ * Asynchronously determine which Node.js WinGet package (`OpenJS.NodeJS.LTS` or `OpenJS.NodeJS`)
+ * owns an MSI Node.js install, distinguishing confirmed absence from ambiguous or inconclusive probes.
+ *
+ * @param {Parameters<typeof probeWingetUtilityPackageStatusAsync>[1]} [opts]
+ * @returns {Promise<{ packageId: string | null, status: 'owned' | 'absent' | 'ambiguous' | 'inconclusive' }>}
+ */
+export async function probeWingetNodeOwnerAsync(opts = {}) {
+  const injectedRun = typeof opts.runCapture === 'function' ? opts.runCapture : null;
+  const effectiveOpts =
+    injectedRun && typeof opts.platform !== 'string' ? { ...opts, platform: 'win32' } : opts;
+  if (effectiveOpts.signal?.aborted || !isWingetProbeAllowed(effectiveOpts, Boolean(injectedRun))) {
+    return { packageId: null, status: 'inconclusive' };
   }
-  const remainingMs = Math.trunc(deadline - now());
-  if (shouldRetryWithWingetSource(res) && remainingMs > 0 && !opts.signal?.aborted) {
-    const retryRes = await execQuery(
-      ['list', '--id', wingetId, '-e', '--source', 'winget', '--disable-interactivity'],
-      remainingMs
-    );
-    if (!retryRes || retryRes.timedOut || retryRes.aborted || retryRes.truncated || opts.signal?.aborted) return 'unknown';
-    res = retryRes;
-    if (isWingetProbeResultOwned(res, wingetId)) {
-      if (useSharedCache) sharedWingetOwnerCache.set(key, { owned: true, at: now() });
-      return 'owned';
-    }
-    if (isCleanNotFoundResult(res)) {
-      if (useSharedCache) sharedWingetOwnerCache.set(key, { owned: false, at: now() });
-      return 'absent';
-    }
+  const platform = typeof effectiveOpts.platform === 'string' ? effectiveOpts.platform : process.platform;
+  const resolvedWinget = injectedRun
+    ? undefined
+    : await resolveWingetExecutableAsync(effectiveOpts, effectiveOpts.env, platform);
+  if (!injectedRun && (!resolvedWinget || !resolvedWinget.path)) {
+    return { packageId: null, status: 'inconclusive' };
   }
-  return 'unknown';
+  const matched = [];
+  for (const id of NODE_WINGET_IDS) {
+    if (effectiveOpts.signal?.aborted) return { packageId: null, status: 'inconclusive' };
+    const st = await probeWingetUtilityPackageStatusAsync(id, {
+      ...effectiveOpts,
+      resolvedWinget,
+      bypassSharedCache: true,
+    });
+    if (st === 'unknown') return { packageId: null, status: 'inconclusive' };
+    if (st === 'owned') matched.push(id);
+  }
+  if (matched.length === 1) return { packageId: matched[0], status: 'owned' };
+  if (matched.length > 1) return { packageId: null, status: 'ambiguous' };
+  return { packageId: null, status: 'absent' };
 }
 
 /**
@@ -721,7 +797,7 @@ async function probeWingetUtilityPackageStatusAsync(wingetId, opts = {}) {
  * @param {Parameters<typeof probeWingetUtilityPackageStatusAsync>[1]} [opts]
  * @returns {Promise<boolean>}
  * @feature subprocess
- * @boundary Asynchronously runs read-only `winget list --id <wingetId> -e --disable-interactivity` (and on source/agreement errors, retries with `--source winget`; never accepts agreements) with shell: false, AbortSignal, and a bounded timeout to detect WinGet-managed MSI utility installs.
+ * @boundary Asynchronously runs read-only `winget list --id <wingetId> -e --disable-interactivity` (and on source/agreement errors or timeout, retries with `--source winget`; never accepts agreements) with shell: false, AbortSignal, and a bounded timeout to detect WinGet-managed MSI utility installs.
  */
 export async function probeWingetUtilityPackageAsync(wingetId, opts = {}) {
   return (await probeWingetUtilityPackageStatusAsync(wingetId, opts)) === 'owned';
@@ -775,6 +851,7 @@ export function resolveScanWingetOwnerResolver(opts, scanCtx, resolveCommand) {
  *   signal?: AbortSignal | null,
  *   timeoutMs?: number,
  *   wingetProbes?: boolean,
+ *   wingetProbeCache?: Map<string, Promise<'owned' | 'absent' | 'unknown'>> | null,
  *   cacheOnly?: boolean,
  *   offline?: boolean,
  *   configOffline?: boolean,
@@ -846,22 +923,8 @@ export async function refineWingetUtilityOwnershipAsync(rows, catalogEntries, op
   }
   if (byWingetId.size === 0) return;
 
-  let resolvedWinget;
-  if (!injectedRun) {
-    try {
-      let resolveFn = opts.resolveCommand;
-      if (typeof resolveFn !== 'function') {
-        const mod = await import('./utilities.js');
-        resolveFn = mod.resolveStandaloneInstallerCommand;
-      }
-      const r = resolveFn('winget', buildWingetResolveOpts(opts, env, platform));
-      if (!r?.ok || !r.path) return;
-      resolvedWinget = { path: r.path, env: r.env, cwd: r.cwd };
-    } catch {
-      // Resolver failure leaves ownership unchanged rather than rejecting an async scan.
-      return;
-    }
-  }
+  const resolvedWinget = injectedRun ? undefined : await resolveWingetExecutableAsync(opts, env, platform);
+  if (!injectedRun && (!resolvedWinget || !resolvedWinget.path)) return;
 
   const groups = [...byWingetId.values()];
   let nextIdx = 0;

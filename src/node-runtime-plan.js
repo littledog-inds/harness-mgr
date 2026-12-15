@@ -117,7 +117,7 @@ function buildMiseUpgradePlan(manager, auto, guided) {
  * The manager-specific upgrade to the Active LTS line. `auto` plans run their `steps` (shell: false)
  * after confirmation; the rest are `guided` with exact commands to run by hand.
  *
- * @param {{ id: string, packageName?: string | null, brewPrefix?: string, scope?: string, rootMismatch?: boolean, localPin?: string | null, installStyle?: string | null }} manager
+ * @param {{ id: string, packageName?: string | null, brewPrefix?: string, scope?: string, rootMismatch?: boolean, localPin?: string | null, installStyle?: string | null, wingetProbe?: string | null }} manager
  * @param {{ ltsMajor?: number | null, ltsVersion?: string | null, platform?: string }} [opts]
  * @returns {{ managerId: string, auto: boolean, steps: { cmd: string, args: string[], label: string }[], commands: string[], notes: string[] }}
  */
@@ -272,7 +272,22 @@ export function buildNodeUpgradePlan(manager, opts = {}) {
       return guided([], [tarballGuidance(ltsVersion)]);
     case 'official':
       if (platform === 'win32') {
-        return guided(['winget upgrade --id OpenJS.NodeJS.LTS -e'], ['If WinGet does not list Node.js:', download]);
+        const wingetProbe = manager?.wingetProbe || null;
+        if (wingetProbe === 'inconclusive' || wingetProbe === 'offline' || wingetProbe === 'skipped') {
+          return guided([], [
+            download,
+            'WinGet ownership could not be verified automatically; if you installed Node.js with WinGet, check `winget list --id OpenJS.NodeJS` to confirm whether `OpenJS.NodeJS` or `OpenJS.NodeJS.LTS` owns this install before running a WinGet upgrade.',
+            NEW_SHELL,
+          ]);
+        }
+        if (wingetProbe === 'ambiguous') {
+          return guided([], [
+            'Multiple Windows Node.js installs or WinGet channels were detected; run `where.exe node` and `winget list --id OpenJS.NodeJS` to confirm which install is active before upgrading or switching channels.',
+            'Upgrade via WinGet only if a listed WinGet package owns the active install; if it is a standalone MSI, download the LTS installer from https://nodejs.org/en/download and run it (otherwise resolve the duplicate installs first).',
+            NEW_SHELL,
+          ]);
+        }
+        return guided([], [download, NEW_SHELL]);
       }
       if (platform !== 'darwin' || manager?.installStyle === 'archive') {
         const archiveExt = platform === 'linux' ? 'Linux LTS binary archive (.tar.xz)' : 'prebuilt LTS binary archive (.tar.gz / .tar.xz)';

@@ -319,12 +319,15 @@ export async function cmdDoctor(rawCtx) {
   let ecosystem = null;
   let diagnostics;
 
-  // #595: the Node.js runtime report (cached Active LTS, else one bounded fetch) resolves alongside the scan.
+  // #595/#1074: the Node.js runtime report (cached Active LTS, else one bounded fetch) resolves alongside the scan.
+  // Share one per-scan WinGet probe cache between resolveNodeRuntime and scanInstalledUtilitiesAsync so they
+  // never spawn competing winget.exe processes or diverge on OpenJS.NodeJS ownership.
   // `--fix --dry-run` stays zero-write, so it never refreshes the LTS cache.
+  const wingetProbeCache = new Map();
   const nodeRuntimePromise = isNativeDoctorMode
     ? Promise.resolve(null)
     : import('../node-runtime.js')
-        .then((m) => m.resolveNodeRuntime({ signal, cwd: targetCwd || process.cwd(), skipCacheWrite: Boolean(isFixMode && hasDryRunFlag) }))
+        .then((m) => m.resolveNodeRuntime({ signal, cwd: targetCwd || process.cwd(), skipCacheWrite: Boolean(isFixMode && hasDryRunFlag), wingetProbeCache }))
         .catch(() => null);
 
   progress.start('Scanning harnesses for doctor...');
@@ -401,7 +404,7 @@ export async function cmdDoctor(rawCtx) {
       });
       let utilities = [];
       try {
-        utilities = await scanInstalledUtilitiesAsync({ onlyInstalled: true, probeVersions: false, signal, ...(dryRunRegistry ? { registry: dryRunRegistry } : {}) });
+        utilities = await scanInstalledUtilitiesAsync({ onlyInstalled: true, probeVersions: false, signal, wingetProbeCache, ...(dryRunRegistry ? { registry: dryRunRegistry } : {}) });
       } catch (err) {
         if (isAbortError(err) || signal?.aborted) throw err;
         utilities = [];
@@ -1394,7 +1397,11 @@ export async function cmdDoctor(rawCtx) {
     if (rt.reinstall?.notice) logWrapped(asciiVerbatim(cleanSingleLine(rt.reinstall.notice)), { prefix: 'Globals: ', style: c.yellow });
     logPath('Binary:', it.path);
     logWrapped(
-      rt.upgrade?.auto ? `Run hm doctor --fix ${it.kind} (or press [f] in Doctor tab)` : 'Run the upgrade commands above in your shell',
+      rt.upgrade?.auto
+        ? `Run hm doctor --fix ${it.kind} (or press [f] in Doctor tab)`
+        : rt.upgrade?.commands?.length
+          ? 'Run the upgrade commands above in your shell'
+          : 'Follow the upgrade guidance above',
       { prefix: 'Resolve: ' }
     );
     logGuidance(it);
