@@ -111,6 +111,8 @@ export function buildDynamicProcessRegistry(harnesses = null, desktopApps = null
 
   const desktopNames = new Map();
   const desktopAppBundles = new Map();
+  const verifiedCompanionPaths = new Map();
+  const anchoredNames = new Set(PATH_ANCHORED_PROCESS_NAMES);
   for (const app of desktopList) {
     const fallback = catalogById.get(app.id);
     const names = new Set();
@@ -139,6 +141,16 @@ export function buildDynamicProcessRegistry(harnesses = null, desktopApps = null
         const lowerBase = path.basename(String(winOnly || '').trim()).toLowerCase();
         if (lowerBase.endsWith('.exe')) names.add(lowerBase);
       }
+    }
+    for (const comp of Array.isArray(app.companions) ? app.companions : []) {
+      if (!comp?.installed || typeof comp.path !== 'string' || !comp.path.trim()) continue;
+      const lowerBase = path.posix.basename(comp.path.trim().replace(/\\/g, '/')).toLowerCase();
+      if (!lowerBase || SCRIPT_SHIM_EXT_RE.test(lowerBase) || IGNORED_PROCESS_NAMES.has(lowerBase)) continue;
+      if (effectivePlatform === 'win32' ? !lowerBase.endsWith('.exe') : lowerBase.endsWith('.exe')) continue;
+      names.add(lowerBase);
+      if (!verifiedCompanionPaths.has(lowerBase)) verifiedCompanionPaths.set(lowerBase, new Set());
+      verifiedCompanionPaths.get(lowerBase).add(comp.path.trim());
+      if (effectivePlatform !== 'win32') anchoredNames.add(lowerBase);
     }
     if (names.size > 0) desktopNames.set(app.id, [...names]);
 
@@ -173,7 +185,7 @@ export function buildDynamicProcessRegistry(harnesses = null, desktopApps = null
     }
   }
 
-  return { harnessNames, desktopNames, desktopAppBundles };
+  return { harnessNames, desktopNames, desktopAppBundles, verifiedCompanionPaths, anchoredNames };
 }
 
 function parseCsvLine(line) {
@@ -388,7 +400,7 @@ function createLinuxZedVerifier(opts, fsOps, signal) {
   };
 }
 
-function readLinuxProcEntry(procDir, entry, fsOps, verifyZedBinary, signal) {
+function readLinuxProcEntry(procDir, entry, fsOps, verifyZedBinary, signal, anchoredNames = PATH_ANCHORED_PROCESS_NAMES) {
   if (signal?.aborted) return { aborted: true, row: null };
   if (!/^\d+$/.test(entry)) return { aborted: false, row: null };
   try {
@@ -413,10 +425,10 @@ function readLinuxProcEntry(procDir, entry, fsOps, verifyZedBinary, signal) {
     const rssMatch = statusTxt.match(/^VmRSS:\s*(\d+)\s*kB/m);
     const ramBytes = rssMatch ? Number(rssMatch[1]) * 1024 : 0;
     const row = { name: comm, lower, pid: Number(entry), ramBytes };
-    if (PATH_ANCHORED_PROCESS_NAMES.has(lower)) {
+    if (anchoredNames.has(lower)) {
       // `scanRunningProcesses` checks this path; an unreadable link leaves it null and the row is dropped.
       row.exePath = null;
-      try { row.exePath = fsOps.readlinkSync(`${procDir}/${entry}/exe`); } catch {}
+      try { row.exePath = fsOps.readlinkSync(`${procDir}/${entry}/exe`); } catch { /* unreadable /proc exe link stays null */ }
     }
     return { aborted: false, row };
   } catch {
@@ -430,13 +442,14 @@ export function readLinuxProcesses(opts = {}) {
 
   const fsOps = opts.fs || fs;
   const procDir = typeof opts.procDir === 'string' && opts.procDir ? opts.procDir : '/proc';
+  const anchoredNames = opts.anchoredNames instanceof Set ? opts.anchoredNames : PATH_ANCHORED_PROCESS_NAMES;
   const rows = [];
   const verifyZedBinary = createLinuxZedVerifier(opts, fsOps, signal);
 
   try {
     for (const entry of fsOps.readdirSync(procDir)) {
       if (signal?.aborted) return [];
-      const res = readLinuxProcEntry(procDir, entry, fsOps, verifyZedBinary, signal);
+      const res = readLinuxProcEntry(procDir, entry, fsOps, verifyZedBinary, signal, anchoredNames);
       if (res.aborted) return [];
       if (res.row) rows.push(res.row);
     }
@@ -450,6 +463,7 @@ async function readLinuxProcessesAsync(opts = {}) {
 
   const fsOps = opts.fs || fs;
   const procDir = typeof opts.procDir === 'string' && opts.procDir ? opts.procDir : '/proc';
+  const anchoredNames = opts.anchoredNames instanceof Set ? opts.anchoredNames : PATH_ANCHORED_PROCESS_NAMES;
   const rows = [];
   const verifyZedBinary = createLinuxZedVerifier(opts, fsOps, signal);
 
@@ -466,7 +480,7 @@ async function readLinuxProcessesAsync(opts = {}) {
       await yieldToEventLoop();
       if (signal?.aborted) return [];
     }
-    const res = readLinuxProcEntry(procDir, entries[i], fsOps, verifyZedBinary, signal);
+    const res = readLinuxProcEntry(procDir, entries[i], fsOps, verifyZedBinary, signal, anchoredNames);
     if (res.aborted) return [];
     if (res.row) rows.push(res.row);
   }
@@ -527,7 +541,7 @@ export async function scanRunningProcesses(opts = {}) {
   if (signal?.aborted) return createAbortedProcessResult();
 
   const platform = opts.platform || process.platform;
-  const { harnessNames, desktopNames, desktopAppBundles } = buildDynamicProcessRegistry(
+  const { harnessNames, desktopNames, desktopAppBundles, verifiedCompanionPaths, anchoredNames } = buildDynamicProcessRegistry(
     opts.harnesses,
     opts.desktopApps,
     { platform, honorEmptyLists: opts.honorEmptyLists === true }
@@ -543,7 +557,7 @@ export async function scanRunningProcesses(opts = {}) {
     : isWin
       ? await readWindowsProcesses(opts)
       : isLinux
-        ? await readLinuxProcessesAsync(opts)
+        ? await readLinuxProcessesAsync({ ...opts, anchoredNames })
         : await readMacProcesses(opts);
   if (signal?.aborted) return createAbortedProcessResult();
 
@@ -588,10 +602,8 @@ export async function scanRunningProcesses(opts = {}) {
     if (!procPath) return isWin && p.exePath === undefined;
     const cacheKey = `${p.lower}\0${procPath}`;
     if (!anchoredPathCache.has(cacheKey)) {
-      anchoredPathCache.set(
-        cacheKey,
-        isCompanionProcessPathAnchored(p.lower, procPath, { platform, home: opts.home, fs: opts.fs })
-      );
+      const verified = verifiedCompanionPaths.get(p.lower);
+      anchoredPathCache.set(cacheKey, isCompanionProcessPathAnchored(p.lower, procPath, { platform, home: opts.home, fs: opts.fs, ...(verified ? { verifiedPaths: [...verified] } : {}) }));
     }
     return anchoredPathCache.get(cacheKey);
   };
@@ -629,7 +641,7 @@ export async function scanRunningProcesses(opts = {}) {
       continue;
     }
 
-    if (PATH_ANCHORED_PROCESS_NAMES.has(p.lower) && !isAnchoredCompanionRow(p)) continue;
+    if (anchoredNames.has(p.lower) && !isAnchoredCompanionRow(p)) continue;
 
     const existing = byName.get(p.lower) || { name: p.name, pidCount: 0, ramBytes: 0, pids: [] };
     existing.pidCount++;

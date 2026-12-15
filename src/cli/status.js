@@ -20,6 +20,8 @@ import {
   wrapIndentedText,
 } from './layout.js';
 import { formatBytes } from '../text.js';
+import { printDesktopArchWarnings } from '../desktop-rex.js';
+import { printUtilityArchWarnings } from '../utility-rex.js';
 import { loadConfig } from '../config.js';
 import { IS_WIN, getPlatformLabel } from '../platform.js';
 import {
@@ -716,22 +718,16 @@ export async function cmdStatus(ctx, force = false) {
       console.log(line);
     }
     printMissingDesktopClis(desktopInfo, cols, '(`hm desktop` for the fix)');
+    printDesktopArchWarnings(desktopInfo, cols, { c, cleanSingleLine, wrapSegments, wrapIndentedText }, false);
   }
   if (installedUtilities.length > 0) {
     const utilItems = installedUtilities
       .slice(0, 6)
-      .map((u) => c.gray(u.version ? `${u.name} (v${u.version})` : u.name));
-    if (installedUtilities.length > 6) {
-      utilItems.push(c.gray(`+${installedUtilities.length - 6} more`));
-    }
-    for (const line of wrapSegments(utilItems, cols, {
-      indent: 2,
-      continuationIndent: 4,
-      sep: ', ',
-      prefix: `${c.bold(`${installedUtilities.length} utility(ies):`)} `,
-    })) {
-      console.log(line);
-    }
+      .map((u) => (u.archMismatch ? c.yellow(`${u.version ? `${u.name} (v${u.version})` : u.name} [${u.arch} on ${u.hostArch}]`) : c.gray(u.version ? `${u.name} (v${u.version})` : u.name)));
+    if (installedUtilities.length > 6) utilItems.push(c.gray(`+${installedUtilities.length - 6} more`));
+    const utilOpts = { indent: 2, continuationIndent: 4, sep: ', ', prefix: `${c.bold(`${installedUtilities.length} utility(ies):`)} ` };
+    for (const line of wrapSegments(utilItems, cols, utilOpts)) console.log(line);
+    printUtilityArchWarnings(installedUtilities, desktopInfo, cols, { c, cleanSingleLine, wrapSegments, wrapIndentedText }, false);
   }
   if (nodeRuntime && nodeRuntimeSummary) {
     const nodeColor = nodeRuntime.eol?.isEol || nodeRuntime.eol?.approaching ? c.yellow : nodeRuntime.status === 'outdated' ? c.cyan : c.gray;
@@ -910,14 +906,12 @@ export async function cmdDesktop(ctx) {
     console.log(line);
   }
   printMissingDesktopClis(desktopInfo, cols, null, true);
+  printDesktopArchWarnings(desktopInfo, cols, { c, cleanSingleLine, wrapSegments, wrapIndentedText }, true);
   if (!desktopInfo.appxAvailable) {
     for (const line of wrapIndentedText(
       'MSIX Store package query was unavailable in this shell (showing direct .exe installs only).',
-      cols,
-      { indent: 2, continuationIndent: 4, prefix: `${c.yellow('Note:')} ` }
-    )) {
-      console.log(line);
-    }
+      cols, { indent: 2, continuationIndent: 4, prefix: `${c.yellow('Note:')} ` }
+    )) console.log(line);
   }
   console.log('');
 }

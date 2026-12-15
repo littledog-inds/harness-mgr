@@ -35,7 +35,7 @@ import { checkAuthPresence } from './auth.js';
 import { buildDuplicateParagraphFinding, shouldEmitDoctorDuplicateParagraph } from './duplicate-paragraph.js';
 import { collectDesktopCliItems } from '../desktop-cli-companions.js';
 import { collectNodeRuntimeItems } from './node-runtime.js';
-import { buildHarnessArchDoctorItem, buildDesktopArchDoctorItem } from './arch.js';
+import { buildHarnessArchDoctorItem, buildDesktopArchDoctorItem, collectDesktopCompanionArchDoctorItems, collectUtilityArchDoctorItems } from './arch.js';
 import { collectArtifactDoctorItems } from './artifacts.js';
 
 const SEVERITY_RANK = { error: 0, warn: 1, info: 2 };
@@ -212,6 +212,7 @@ export function runDoctorDiagnostics({
   ecosystem = null,
   desktopInfo = null,
   detectDesktopApps = false,
+  utilities = [],
   homeDir,
   cwd,
   appDataDir,
@@ -316,13 +317,13 @@ export function runDoctorDiagnostics({
 
   if (detectDesktopApps) {
     for (const app of desktopInfo?.installed || []) {
-      if (app?.archMismatch) {
-        items.push(buildDesktopArchDoctorItem(app, { platform }));
-      }
+      if (app?.archMismatch) items.push(buildDesktopArchDoctorItem(app, { platform }));
+      items.push(...collectDesktopCompanionArchDoctorItems(app, { platform }));
     }
     // #637: editor CLIs (`code`, `zed`...) that the app bundles but PATH does not reach.
     items.push(...collectDesktopCliItems(desktopInfo));
   }
+  items.push(...collectUtilityArchDoctorItems(utilities, { platform, existingItems: items }));
 
   items.push(...collectArtifactDoctorItems(artifacts, { keepLatestOldBackup }));
 

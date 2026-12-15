@@ -11,6 +11,44 @@ const TRUSTED_BREW_PREFIXES = new Set(['/opt/homebrew', '/usr/local', '/home/lin
 const SAFE_BREW_FORMULA_RE = /^[A-Za-z0-9][A-Za-z0-9@._+-]{0,127}$/;
 const DEFAULT_BREW_OUTDATED_TIMEOUT_MS = 15_000;
 const BREW_CACHE_TTL_MS = 30 * 60 * 1000;
+const CTRL_CHAR_RE = /[\x00-\x1f\x7f]/;
+
+/**
+ * Validate a candidate utility executable name (no path separators, traversal, or control chars).
+ * @param {unknown} name
+ * @returns {name is string}
+ */
+export function isSafeCmdName(name) {
+  if (typeof name !== 'string') return false;
+  const trimmed = name.trim();
+  if (!trimmed || trimmed.length > 64) return false;
+  if (CTRL_CHAR_RE.test(trimmed)) return false;
+  if (trimmed.includes('/') || trimmed.includes('\\') || trimmed.includes('..')) return false;
+  return true;
+}
+
+/**
+ * Collect deduplicated, safe command names from a utility's `checkCmd` and `altCmds`.
+ * @param {{ checkCmd?: unknown, altCmds?: unknown }} u
+ * @param {boolean} isWin
+ * @returns {string[]}
+ */
+export function collectUtilityCommandNames(u, isWin) {
+  const rawCandidates = [u.checkCmd, ...(Array.isArray(u.altCmds) ? u.altCmds : [])];
+  /** @type {string[]} */
+  const cmdNames = [];
+  const seenCmds = new Set();
+  for (const raw of rawCandidates) {
+    if (!isSafeCmdName(raw)) continue;
+    const trimmed = raw.trim();
+    const key = isWin ? trimmed.toLowerCase() : trimmed;
+    if (!seenCmds.has(key)) {
+      seenCmds.add(key);
+      cmdNames.push(trimmed);
+    }
+  }
+  return cmdNames;
+}
 
 /** @param {string} activePath */
 function normalizeBinaryBase(activePath) {

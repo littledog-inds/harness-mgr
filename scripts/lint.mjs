@@ -565,6 +565,38 @@ function checkRegistryCatalog() {
         if (cat === 'apps' && valItem.platforms.includes('wsl')) {
           errors.push(`catalog/registry.json: "apps" entry "${valItem.id}" must not include "wsl"`);
         }
+        if (rawItem.docsUrl !== undefined && !valItem.docsUrl) {
+          errors.push(`catalog/registry.json: "${cat}" entry "${valItem.id}" has an invalid "docsUrl"`);
+        }
+        if (rawItem.serverInstall !== undefined) {
+          const rawSrv = rawItem.serverInstall;
+          const valSrv = valItem.serverInstall;
+          if (!rawSrv || typeof rawSrv !== 'object' || Array.isArray(rawSrv) || !valSrv) {
+            errors.push(`catalog/registry.json: "${cat}" entry "${valItem.id}" has an invalid "serverInstall"`);
+          } else {
+            for (const key of Object.keys(rawSrv)) {
+              if (key === 'win32') {
+                const rawWin = rawSrv.win32;
+                const valWin = valSrv.win32;
+                if (!rawWin || typeof rawWin !== 'object' || Array.isArray(rawWin) || !valWin) {
+                  errors.push(`catalog/registry.json: "${cat}" entry "${valItem.id}" has an invalid "serverInstall.win32"`);
+                } else {
+                  for (const wk of Object.keys(rawWin)) {
+                    if (wk === 'channels') {
+                      if (!Array.isArray(rawWin.channels) || !Array.isArray(valWin.channels) || rawWin.channels.length !== valWin.channels.length) {
+                        errors.push(`catalog/registry.json: "${cat}" entry "${valItem.id}" has invalid "serverInstall.win32.channels"`);
+                      }
+                    } else if (valWin[wk] === undefined) {
+                      errors.push(`catalog/registry.json: "${cat}" entry "${valItem.id}" has an invalid "serverInstall.win32.${wk}"`);
+                    }
+                  }
+                }
+              } else if (valSrv[key] === undefined) {
+                errors.push(`catalog/registry.json: "${cat}" entry "${valItem.id}" has an invalid "serverInstall.${key}"`);
+              }
+            }
+          }
+        }
         if (valItem.installWin && !valItem.platforms.includes('win32')) {
           errors.push(
             `catalog/registry.json: "${cat}" entry "${valItem.id}" declares "installWin" but omits "win32" from "platforms"`

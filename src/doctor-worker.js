@@ -12,7 +12,7 @@ import { isShellSafeSkillName, recordDoctorScanPath } from './doctor-tier3.js';
 import { collectHookHealthItems } from './doctor/hook-health.js';
 import { collectDesktopCliItems } from './desktop-cli-companions.js';
 import { collectStatuslineDoctorItems } from './statusline/doctor.js';
-import { buildHarnessArchDoctorItem, buildDesktopArchDoctorItem } from './doctor/arch.js';
+import { buildHarnessArchDoctorItem, buildDesktopArchDoctorItem, collectDesktopCompanionArchDoctorItems, collectUtilityArchDoctorItems } from './doctor/arch.js';
 import { collectArtifactDoctorItems } from './doctor/artifacts.js';
 
 const DOCTOR_WORKER_URL = new URL('./doctor-worker.js', import.meta.url);
@@ -221,6 +221,7 @@ function summarizeDoctorItems(items, nativeDoctorTargets, baseSummary = null) {
  *   ecosystem?: any,
  *   desktopInfo?: any,
  *   detectDesktopApps?: boolean,
+ *   utilities?: any[],
  *   pinnedSkillOverrides?: Record<string, any>,
  *   platform?: string,
  *   keepLatestOldBackup?: boolean,
@@ -232,6 +233,7 @@ export function computeInMemoryDoctorDiagnostics({
   ecosystem = null,
   desktopInfo = null,
   detectDesktopApps = false,
+  utilities = [],
   pinnedSkillOverrides,
   platform,
   keepLatestOldBackup = true,
@@ -308,13 +310,13 @@ export function computeInMemoryDoctorDiagnostics({
 
   if (detectDesktopApps) {
     for (const app of desktopInfo?.installed || []) {
-      if (app?.archMismatch) {
-        items.push(buildDesktopArchDoctorItem(app, { platform }));
-      }
+      if (app?.archMismatch) items.push(buildDesktopArchDoctorItem(app, { platform }));
+      items.push(...collectDesktopCompanionArchDoctorItems(app, { platform }));
     }
     // #637: editor CLIs (`code`, `zed`...) that the app bundles but PATH does not reach.
     items.push(...collectDesktopCliItems(desktopInfo));
   }
+  items.push(...collectUtilityArchDoctorItems(utilities, { platform, existingItems: items }));
 
   items.push(...collectArtifactDoctorItems(artifacts, { keepLatestOldBackup, allowFsStat: false }));
 

@@ -9,6 +9,14 @@ import { IS_WIN, IS_MAC, IS_WSL, resolveWindowsExplorerExe } from './platform.js
 import { getPosixCommandPathDirs } from './inventory-cache.js';
 import { attachCliCompanions, isCliCompanion, withCliCompanions } from './desktop-cli-companions.js';
 import { mergeRegistryDesktopApps } from './desktop-registry.js';
+import {
+  REX_DOCS_URL,
+  detectSuperlogicalRexCompanion,
+  detectSuperlogicalRexCompanionAsync,
+  probeWindowsRexCompanionVersionAsync,
+  resolveRexWindowsClientPaths,
+} from './desktop-rex.js';
+import { isUncPathEntry, resolveScopedRexFs } from './rex-sandbox.js';
 
 const HOME = os.homedir();
 const LOCAL_APPDATA = process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local');
@@ -423,9 +431,9 @@ export const DESKTOP_CATALOG = attachCliCompanions([
     macAppNames: ['Rex.app', 'Superlogical Rex.app'],
     macBundleIds: ['com.superlogical.rex', 'com.superlogical.rex.*'],
     processNames: ['superlogical-rex', 'rex-server'],
-    winOnlyProcessNames: ['rex.exe', 'rex-server.exe'],
+    winOnlyProcessNames: ['rexapp.exe', 'rex.exe', 'rex-server.exe'],
     skipExeProcessDerivation: true,
-    // Companion daemon (#273). Its process name is path-anchored: a process named `rex-server` counts
+    // Companion daemon (#273, #1018). Its process name is path-anchored: a process named `rex-server` counts
     // only when its executable is one of these install paths or sits under a `Superlogical/Rex` directory.
     companionBinaries: [
       {
@@ -445,15 +453,9 @@ export const DESKTOP_CATALOG = attachCliCompanions([
         posixPaths: ['/usr/local/bin/rex-server'],
       },
     ],
-    exePaths: [
-      path.join(PROGRAM_FILES, 'Superlogical', 'Rex', 'rex.exe'),
-      path.join(PROGRAM_FILES, 'Superlogical', 'Rex', 'bin', 'rex.exe'),
-      path.join(LOCAL_APPDATA, 'Superlogical', 'Rex', 'rex.exe'),
-      path.join(LOCAL_APPDATA, 'Superlogical', 'Rex', 'bin', 'rex.exe'),
-      path.join(LOCAL_APPDATA, 'Programs', 'Superlogical', 'Rex', 'rex.exe'),
-      path.join(LOCAL_APPDATA, 'Programs', 'Rex', 'rex.exe'),
-    ],
+    exePaths: resolveRexWindowsClientPaths({ programFiles: PROGRAM_FILES, localAppData: LOCAL_APPDATA, home: HOME }),
     homepage: 'https://superlogical.com/rex',
+    docsUrl: REX_DOCS_URL,
     description: 'Persistent terminal and session multiplexer built on libghostty for long-running shells and AI coding agents.',
   },
 ]);
@@ -596,27 +598,31 @@ export function isCompanionProcessPathAnchored(processName, rawPath, opts = {}) 
   const lowerName = String(processName || '').trim().toLowerCase();
   const catalog = Array.isArray(opts.catalog) ? opts.catalog : DESKTOP_CATALOG;
   const companion = findCompanionByProcessName(lowerName, catalog);
-  if (!companion) return true;
+  const verifiedPaths = Array.isArray(opts.verifiedPaths) ? opts.verifiedPaths.filter((p) => typeof p === 'string' && p.trim()) : [];
+  if (!companion && verifiedPaths.length === 0) return true;
   if (typeof rawPath !== 'string') return false;
   const norm = rawPath.replace(/ \(deleted\)$/, '').trim().replace(/\\/g, '/');
   if (!norm.startsWith('/') && !/^[a-z]:\//i.test(norm)) return false;
   const segments = norm.split('/');
   if (segments.includes('..') || segments.includes('.')) return false;
   const base = segments[segments.length - 1].toLowerCase();
-  if (!companion.processNames.some((n) => String(n).toLowerCase() === base)) return false;
+  const matchesName = Boolean(companion?.processNames?.some((n) => String(n).toLowerCase() === base)) || (verifiedPaths.length > 0 && base === lowerName);
+  if (!matchesName) return false;
 
   const platform = opts.platform || process.platform;
   const foldCase = platform === 'win32' || platform === 'darwin';
   const fold = (p) => (foldCase ? p.toLowerCase() : p);
   const wanted = fold(norm);
   const fsOps = opts.fs || fs;
-  for (const candidate of resolveCompanionCandidatePaths(companion, { platform, home: opts.home })) {
+  const candidates = [...verifiedPaths, ...(companion ? resolveCompanionCandidatePaths(companion, { platform, home: opts.home }) : [])];
+  for (const candidate of candidates) {
     if (fold(candidate.replace(/\\/g, '/')) === wanted) return true;
     if (typeof fsOps.realpathSync !== 'function') continue;
     try {
       if (fold(String(fsOps.realpathSync(candidate)).replace(/\\/g, '/')) === wanted) return true;
-    } catch {}
+    } catch { /* ignore unreadable candidate realpath */ }
   }
+  if (!companion) return false;
 
   // Vendor anchor: consecutive directory segments (for example `Superlogical/Rex`) above the binary.
   const anchor = Array.isArray(companion.anchorDirSegments)
@@ -655,9 +661,14 @@ export function detectCompanionBinaries(entry, opts = {}) {
 
   const out = [];
   for (const companion of companions) {
+    if (entry?.id === 'superlogical-rex' && companion?.id === 'rex-server') {
+      out.push(detectSuperlogicalRexCompanion(companion, entry, opts));
+      continue;
+    }
     let found = null;
     for (const candidate of resolveCompanionCandidatePaths(companion, { platform, home: opts.home })) {
       if (opts.signal?.aborted) return out;
+      if (isUncPathEntry(candidate)) continue;
       try {
         // Same presence gate as the other scanners: `existsSync`, then `statSync().isFile()`.
         if (!fsOps.existsSync(candidate)) continue;
@@ -699,17 +710,9 @@ function applyCompanionBinaries(app, companions, platform) {
   const withCompanions = { ...app, companions };
   const primary = companions.find((comp) => comp.installed);
   if (app.installed || !primary) return withCompanions;
-  const archNote = buildDesktopArchNote(
-    app,
-    {
-      arch: primary.arch,
-      hostArch: primary.hostArch,
-      status: primary.archStatus,
-      mismatch: primary.archMismatch,
-      label: primary.archLabel,
-    },
-    { platform }
-  );
+  const archNote = primary.archNote || buildDesktopArchNote(app, {
+    arch: primary.arch, hostArch: primary.hostArch, status: primary.archStatus, mismatch: primary.archMismatch, label: primary.archLabel,
+  }, { platform });
   return {
     ...withCompanions,
     installed: true,
@@ -732,6 +735,20 @@ function withCompanionBinaries(apps, detectOpts) {
   return apps.map((app) =>
     applyCompanionBinaries(app, detectCompanionBinaries(app, detectOpts), detectOpts.platform)
   );
+}
+
+async function withCompanionBinariesAsync(apps, detectOpts) {
+  const out = [];
+  for (const app of apps) {
+    if (detectOpts.signal?.aborted) return out;
+    const rawComps = Array.isArray(app?.companionBinaries) ? app.companionBinaries.filter((c) => !isCliCompanion(c)) : [];
+    const hasRex = app?.id === 'superlogical-rex' && rawComps.some((c) => c?.id === 'rex-server');
+    const companions = hasRex
+      ? await Promise.all(rawComps.map((c) => (c?.id === 'rex-server' ? detectSuperlogicalRexCompanionAsync(c, app, detectOpts) : detectCompanionBinaries({ ...app, companionBinaries: [c] }, detectOpts)[0])))
+      : detectCompanionBinaries(app, detectOpts);
+    out.push(applyCompanionBinaries(app, companions, detectOpts.platform));
+  }
+  return out;
 }
 
 const LINUX_DESKTOP_ENTRY_YIELD_BATCH = 16;
@@ -1793,14 +1810,10 @@ async function scanLinuxDesktopApps(opts = {}) {
     });
   }
 
-  const finalApps = withCompanionBinaries(apps, {
-    platform: 'linux',
-    fs: fsOps,
-    home,
-    hostArch,
-    readElfArch: readElfFn,
+  const finalApps = await withCompanionBinariesAsync(apps, {
+    platform: 'linux', fs: fsOps, home, hostArch, readElfArch: readElfFn,
     linuxX64EmulationSupported: opts.linuxX64EmulationSupported,
-    signal,
+    pathEnv, isWsl, cwd: opts.cwd, env: opts.env, sandboxRoot: opts.sandboxRoot, spawnSync: opts.spawnSync, noExec: opts.noExec, signal,
   });
   if (signal?.aborted) return createAbortedDesktopResult();
 
@@ -2635,13 +2648,10 @@ export function scanMacDesktopApps(opts = {}) {
     apps.push(evaluated);
   }
 
+  const macPathEnv = opts.pathEnv !== undefined ? opts.pathEnv : opts.fs ? '' : process.env.PATH || '';
   const finalApps = withCompanionBinaries(apps, {
-    platform: ctx.macPlatform,
-    fs: fsOps,
-    home,
-    hostArch,
-    readMachOArch: readMachOFn,
-    signal,
+    platform: ctx.macPlatform, fs: fsOps, home, hostArch, readMachOArch: readMachOFn,
+    pathEnv: macPathEnv, env: opts.env, sandboxRoot: opts.sandboxRoot, spawnSync: opts.spawnSync, noExec: opts.noExec, signal,
   });
   if (signal?.aborted) return createAbortedDesktopResult();
 
@@ -2719,13 +2729,10 @@ async function scanMacDesktopAppsAsync(opts = {}) {
     apps.push(evaluated);
   }
 
-  const finalApps = withCompanionBinaries(apps, {
-    platform: ctx.macPlatform,
-    fs: fsOps,
-    home,
-    hostArch,
-    readMachOArch: readMachOFn,
-    signal,
+  const macPathEnv = opts.pathEnv !== undefined ? opts.pathEnv : opts.fs ? '' : process.env.PATH || '';
+  const finalApps = await withCompanionBinariesAsync(apps, {
+    platform: ctx.macPlatform, fs: fsOps, home, hostArch, readMachOArch: readMachOFn,
+    pathEnv: macPathEnv, env: opts.env, sandboxRoot: opts.sandboxRoot, spawnSync: opts.spawnSync, noExec: opts.noExec, signal,
   });
   if (signal?.aborted) return createAbortedDesktopResult();
 
@@ -2820,7 +2827,7 @@ async function scanDesktopAppsForCatalog(opts) {
     return scanLinuxDesktopApps(opts);
   }
 
-  const fsOps = opts.fs || fs;
+  const { fsOps } = resolveScopedRexFs(opts, 'win32');
   const catalog = Array.isArray(opts.catalog) ? opts.catalog : DESKTOP_CATALOG;
   const readPeFn = typeof opts.readPeArch === 'function' ? opts.readPeArch : readPeArch;
 
@@ -2840,22 +2847,25 @@ async function scanDesktopAppsForCatalog(opts) {
     const app = catalog[i];
     for (const name of app.appxNames || []) allAppxNames.push(name);
     if (app.sharedAppx && !allAppxNames.includes(app.sharedAppx.name)) allAppxNames.push(app.sharedAppx.name);
-    for (const candidate of app.exePaths || []) {
+    const exeCandidates =
+      app.id === 'superlogical-rex' && (opts.programFiles || opts.localAppData)
+        ? resolveRexWindowsClientPaths({ programFiles: opts.programFiles, localAppData: opts.localAppData, home: opts.home })
+        : app.exePaths || [];
+    for (const candidate of exeCandidates) {
       if (signal?.aborted) return createAbortedDesktopResult();
+      if (isUncPathEntry(candidate)) continue;
       try {
         if (fsOps.existsSync(candidate) && fsOps.statSync(candidate).isFile()) {
           foundExeById.set(app.id, candidate);
           allFoundExes.push(candidate);
           break;
         }
-      } catch {}
+      } catch { /* ignore unreadable exe candidate */ }
     }
     const companions = detectCompanionBinaries(app, {
-      platform,
-      fs: fsOps,
-      hostArch,
-      readPeArch: readPeFn,
-      signal,
+      platform, fs: fsOps, home: opts.home, programFiles: opts.programFiles, localAppData: opts.localAppData,
+      pathEnv: opts.pathEnv !== undefined ? opts.pathEnv : opts.fs ? '' : process.env.PATH || '',
+      pathExt: opts.pathExt !== undefined ? opts.pathExt : !opts.env && !opts.fs ? process.env.PATHEXT : undefined, hostArch, readPeArch: readPeFn, env: opts.env, sandboxRoot: opts.sandboxRoot, signal,
     });
     if (companions.length > 0) {
       companionsById.set(app.id, companions);
@@ -2984,13 +2994,19 @@ async function scanDesktopAppsForCatalog(opts) {
     });
   }
 
-  const finalApps = apps.map((app) => {
-    const companions = (companionsById.get(app.id) || []).map((comp) => ({
-      ...comp,
-      version: comp.path ? cleanVersion(meta.exeVersions?.[comp.path]) : null,
-    }));
-    return applyCompanionBinaries(app, companions, platform);
-  });
+  const finalApps = [];
+  for (const app of apps) {
+    if (signal?.aborted) return createAbortedDesktopResult();
+    const companions = [];
+    for (const comp of companionsById.get(app.id) || []) {
+      const ver =
+        (comp.path ? cleanVersion(meta.exeVersions?.[comp.path]) : null) ||
+        comp.version ||
+        (await probeWindowsRexCompanionVersionAsync(comp, opts));
+      companions.push({ ...comp, version: ver });
+    }
+    finalApps.push(applyCompanionBinaries(app, companions, platform));
+  }
 
   return {
     apps: finalApps,

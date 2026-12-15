@@ -175,6 +175,7 @@ export class RefreshController {
       state.utilities = patchInventoryBucket(state, 'utilities', state.utilities, utilities).items;
       if (inventoryGen === inventory.inventoryGeneration) inventory.inventoryLive.utilities = state.utilities;
       inventory.refreshInventoryStale();
+      inventory.recomputeDoctorDiagnostics();
       settings.rebuildDiscoverCatalog();
       screen.render();
     });
@@ -274,6 +275,7 @@ export class RefreshController {
             return;
           state.utilities = patchInventoryBucket(state, 'utilities', state.utilities, refreshedUtils).items;
           if (inventoryGen === inventory.inventoryGeneration) inventory.inventoryLive.utilities = state.utilities;
+          inventory.recomputeDoctorDiagnostics();
         }
       }
       settings.rebuildDiscoverCatalog();

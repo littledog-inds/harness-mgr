@@ -450,8 +450,9 @@ test('#273 detect: non-executable files, directories, and look-alike names are r
   assert.equal(detect()[0].installed, false);
   fs.rmdirSync(path.join(binDir, 'rex-server'));
 
-  // A regular file without an execute bit.
-  fs.writeFileSync(path.join(binDir, 'rex-server'), 'data');
+  // A regular ELF file without an execute bit.
+  const elfStub = Buffer.concat([Buffer.from([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0]), Buffer.from('superlogical rex-server\0')]);
+  fs.writeFileSync(path.join(binDir, 'rex-server'), elfStub);
   fs.chmodSync(path.join(binDir, 'rex-server'), 0o644);
   assert.equal(detect()[0].installed, false);
 

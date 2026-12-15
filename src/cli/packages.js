@@ -1693,6 +1693,10 @@ async function runInstallCommand(ctx, deps = null) {
   // A fresh scan with the registry that resolved the target, which may be newer than the early scan.
   const scanApps = () => scanDesktopApps({ signal, cliCompanions: false, registryApps: activeRegistry?.apps || [] });
   if (appCli) target.alreadyInstalled = Boolean(await appCli.findInstalledDesktopApp(target, scanApps));
+  if (target.id === 'util-rex-server' && !target.alreadyInstalled) {
+    const { verifyInstalledTarget } = await import('./install-verify.js');
+    target.alreadyInstalled = Boolean((await verifyInstalledTarget(target, { ...(deps?.env !== undefined ? { env: deps.env } : {}), signal }))?.verified);
+  }
   const isJson = Boolean(ctx?.jsonMode || flags.has('--json'));
   const dryRun = isDryRun(ctx);
   const quiet = isQuietMode(ctx);

@@ -105,7 +105,7 @@ export async function handleProcessesModalKeypress(ctx, str, key) {
     return true;
   }
   if (str === 'r') {
-    state.processInfo = await scanRunningProcesses();
+    state.processInfo = await scanRunningProcesses(state.desktopInfo?.apps?.length ? { desktopApps: state.desktopInfo.apps } : undefined);
     attachProcessInfo(state.harnesses, state.desktopInfo, state.processInfo);
     if (typeof refreshLiveMuxPanes === 'function') {
       await refreshLiveMuxPanes();

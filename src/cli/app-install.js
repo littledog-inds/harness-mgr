@@ -3,29 +3,46 @@
 
 import { c, cErr } from '../ansi.js';
 import { registryAppDesktopId } from '../desktop-registry.js';
+import { IS_WSL } from '../platform.js';
 import { canPromptInteractively, cleanSingleLine, promptConfirm } from './shared.js';
 
 /**
  * The scanned app that `target` installs, or null.
+ * On Linux/WSL when the target's platform install is a headless server (e.g. Rex Server),
+ * a detected headless server satisfies installation verification (#1018).
  *
  * @param {any} target Discover app item.
  * @param {() => Promise<any>} scan Desktop scan (`scanDesktopApps`).
+ * @param {{ platform?: string, isWsl?: boolean, allowHeadless?: boolean }} [opts]
  */
-export async function findInstalledDesktopApp(target, scan) {
+export async function findInstalledDesktopApp(target, scan, opts = {}) {
   const id = registryAppDesktopId(target);
   if (!id) return null;
+  const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
+  const isWsl = typeof opts.isWsl === 'boolean' ? opts.isWsl : IS_WSL;
+  const allowHeadless =
+    typeof opts.allowHeadless === 'boolean'
+      ? opts.allowHeadless
+      : Boolean(
+          (isWsl && target?.serverInstall?.wsl) ||
+          (platform === 'linux' && target?.serverInstall?.linux)
+        );
   try {
     const res = await scan();
-    // A headless companion server (Rex `rex-server`) is not the desktop app.
-    return (res?.installed || []).find((a) => String(a.id).toLowerCase() === id && !a.headless) || null;
+    // On desktop-client platforms (Windows/macOS), a headless companion server is not the desktop app.
+    return (
+      (res?.installed || []).find(
+        (a) => String(a.id).toLowerCase() === id && (allowHeadless || !a.headless)
+      ) || null
+    );
   } catch {
     return null;
   }
 }
 
 /** `{ verified, installPath, version, source }` from a rescan after an install. */
-export async function verifyDesktopAppInstall(target, scan) {
-  const app = await findInstalledDesktopApp(target, scan);
+export async function verifyDesktopAppInstall(target, scan, opts = {}) {
+  const app = await findInstalledDesktopApp(target, scan, opts);
   return { verified: Boolean(app), installPath: app?.installPath || null, version: app?.version || null, source: app?.source || null };
 }
 
@@ -48,19 +65,22 @@ export function reportDesktopAppVerification(target, v, { isJson = false, quiet 
  *
  * @param {any} ctx CLI context.
  * @param {any} target Discover app item.
- * @param {{ scan: () => Promise<any>, isJson?: boolean, quiet?: boolean, canPrompt?: () => boolean, confirm?: (q: string) => Promise<boolean> }} opts
+ * @param {{ scan: () => Promise<any>, isJson?: boolean, quiet?: boolean, canPrompt?: () => boolean, confirm?: (q: string) => Promise<boolean>, platform?: string, isWsl?: boolean, allowHeadless?: boolean }} opts
  */
 export async function runManualAppInstall(ctx, target, opts) {
   const { scan, isJson = false, quiet = false } = opts;
   const name = cleanSingleLine(target.name || target.id);
   const id = cleanSingleLine(target.id);
-  const where = cleanSingleLine(target.homepage || target.defaultInstall?.label || 'the vendor website');
+  const where = cleanSingleLine(target.docsUrl || target.homepage || target.defaultInstall?.label || 'the vendor website');
   const noInput = Boolean(ctx.noInput || ctx.flags?.has('--no-input') || ctx.flags?.has('--ci'));
   const canPrompt = typeof opts.canPrompt === 'function' ? opts.canPrompt() : canPromptInteractively(ctx);
   const interactive = !isJson && !noInput && canPrompt;
   if (!isJson && !quiet) {
     console.log(`${c.bold(name)} has no automated installer on this platform.`);
     console.log(`  1. Download and install it from ${c.cyan(where)}`);
+    if (target.defaultInstall?.label && !target.defaultInstall.cmd && target.defaultInstall.label !== `Download from ${where}` && target.defaultInstall.label !== where) {
+      console.log(`     Install guidance: ${c.cyan(cleanSingleLine(target.defaultInstall.label))}`);
+    }
     console.log(interactive ? '  2. Come back here; hm rescans to confirm the install.' : `  2. Run ${c.bold(`hm install ${id}`)} again; hm rescans to confirm the install.`);
   }
   let checked = false;
@@ -69,7 +89,7 @@ export async function runManualAppInstall(ctx, target, opts) {
     const confirm = opts.confirm || ((q) => promptConfirm(q, { signal: ctx.signal }));
     if (await confirm(`Rescan for ${name} now? [y/N] `)) {
       checked = true;
-      app = await findInstalledDesktopApp(target, scan);
+      app = await findInstalledDesktopApp(target, scan, opts);
     }
   }
   const ok = Boolean(app);

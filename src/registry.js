@@ -3,7 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { getCacheDir, IS_WIN } from './platform.js';
+import { getCacheDir, IS_WIN, IS_WSL } from './platform.js';
 import {
   CACHE_WIPE_MARKER_FILE,
   hasCacheWipeOccurred,
@@ -14,6 +14,7 @@ import {
 } from './fs-safe.js';
 import { loadConfig, loadConfigReadOnly } from './config.js';
 import { validateMcpCatalogConfig } from './mcp-catalog-config.js';
+import { resolveAppManualInstallLabel, resolveUtilityManualInstallAction, validateServerInstall } from './registry-app-meta.js';
 import { createLinkedTimeoutController, fetchWithNetPolicy, getOfflineOverrideReason, isOfflineError, resolveNetworkTimeoutMs } from './net.js';
 import { getMinimalUserAgent } from './app-version.js';
 import { HM_GITHUB_REPO } from './app-version.js';
@@ -556,6 +557,7 @@ function validateEntry(raw, kind) {
   const addedAt = safeDateStr(raw.addedAt);
   const lastPushedAt = safeDateStr(raw.lastPushedAt);
   const homepage = safeHttpsUrl(raw.homepage);
+  const docsUrl = safeHttpsUrl(raw.docsUrl);
   const githubRepo = safeGithubRepo(raw.githubRepo);
   const entry = {
     id,
@@ -576,7 +578,12 @@ function validateEntry(raw, kind) {
     worksWith: validateWorksWith(raw.worksWith),
     description: safeStr(raw.description, 220),
   };
+  if (docsUrl) entry.docsUrl = docsUrl;
 
+  if (kind === 'app' || kind === 'utility') {
+    const serverInstall = validateServerInstall(raw.serverInstall, { safeStr, safeHttpsUrl });
+    if (serverInstall) entry.serverInstall = serverInstall;
+  }
   if (kind === 'app') {
     entry.desktopId = safeStr(raw.desktopId, 48) || null;
     // #637: extra `.app` bundle names for registry-only apps, and the platforms that need a manual download.
@@ -737,17 +744,8 @@ function mergeById(baseList, remoteList, regType) {
       ) {
         merged = { ...merged, subCategory: prev.subCategory };
       }
-      if (prev.installMac && !merged.installMac) {
-        merged = { ...merged, installMac: prev.installMac };
-      }
-      if (prev.installUnix && !merged.installUnix) {
-        merged = { ...merged, installUnix: prev.installUnix };
-      }
-      if (prev.installLinux && !merged.installLinux) {
-        merged = { ...merged, installLinux: prev.installLinux };
-      }
-      if (prev.linuxPackages && !merged.linuxPackages) {
-        merged = { ...merged, linuxPackages: prev.linuxPackages };
+      for (const field of ['docsUrl', 'serverInstall', 'installMac', 'installUnix', 'installLinux', 'linuxPackages']) {
+        if (prev[field] && !merged[field]) merged = { ...merged, [field]: prev[field] };
       }
       if (prev.skillSelector && !merged.skillSelector && merged.skillRepo === prev.skillRepo) {
         merged = { ...merged, skillSelector: prev.skillSelector };
@@ -1129,7 +1127,13 @@ function buildCleanEntryRecord(entry, kind) {
     worksWith: validateWorksWith(entry.worksWith),
     description: reconstructPrintableText(entry.description, 220),
   };
+  const cleanDocsUrl = safeHttpsUrl(entry.docsUrl);
+  if (cleanDocsUrl) clean.docsUrl = cleanDocsUrl;
 
+  if (kind === 'app' || kind === 'utility') {
+    const serverInstall = validateServerInstall(entry.serverInstall, { safeStr, safeHttpsUrl });
+    if (serverInstall) clean.serverInstall = serverInstall;
+  }
   if (kind === 'app') {
     clean.desktopId = entry.desktopId ? reconstructPrintableText(entry.desktopId, 48) : null;
     const macAppNames = validateMacAppNames(entry.macAppNames);
@@ -1987,22 +1991,13 @@ export function resolveRegistryInstallAction(entry, kind, opts = {}) {
     entry.install,
   ];
 
-  if (kind === 'app') {
-    const chosen = selectEligible(orderedCandidates);
-    if (chosen) return chosen;
-    return {
-      label: entry.homepage ? `Download from ${entry.homepage}` : 'Manual download',
-      cmd: null,
-      args: [],
-    };
-  }
   const chosen = selectEligible(orderedCandidates);
   if (chosen) return chosen;
   const unixFallback = resolveBuiltinUnixCoreFallback(entry, kind, platform, opts);
   if (unixFallback) return unixFallback;
-  return {
-    label: entry.homepage ? `See ${entry.homepage}` : 'Manual install',
-    cmd: null,
-    args: [],
-  };
+  const isWsl = typeof opts.isWsl === 'boolean' ? opts.isWsl : typeof opts.platform === 'string' ? opts.platform === 'wsl' : IS_WSL;
+  if (kind === 'app') return { label: resolveAppManualInstallLabel(entry, platform, isWsl), cmd: null, args: [] };
+  if (kind === 'utility') return resolveUtilityManualInstallAction(entry, platform, isWsl);
+  const refUrl = entry.docsUrl || entry.homepage;
+  return { label: refUrl ? `See ${refUrl}` : 'Manual install', cmd: null, args: [] };
 }

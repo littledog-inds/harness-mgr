@@ -4,7 +4,7 @@ import os from 'node:os';
 import { spawnSync, spawn } from 'node:child_process';
 import { IS_WIN, IS_WSL, isHomebrewCellarPath, normalizeFsPath } from './platform.js';
 import { isConfiguredWindowsNpmShim } from './windows-npm-owner.js';
-import { createWingetUtilityOwnerResolver, deriveWingetUpgradeAction, extractValidatedWingetIds, isDirectWingetUtilityPath, pickValidatedWingetUpgrade, probeWingetUtilityPackageAsync, refineWingetUtilityOwnershipAsync, resolveScanWingetOwnerResolver, resolveWingetOwnerId } from './winget-owner.js';
+import { createWingetUtilityOwnerResolver, deriveWingetUpgradeAction, extractValidatedWingetId, extractValidatedWingetIds, isDirectWingetUtilityPath, pickValidatedWingetUpgrade, probeWingetUtilityPackageAsync, refineWingetUtilityOwnershipAsync, resolveScanWingetOwnerResolver, resolveWingetOwnerId } from './winget-owner.js';
 import { collectExcludedCheckoutDirs, isPathInsideExcludedCheckout } from './mux/detect.js';
 import { isWslInteropDir } from './inventory-cache.js';
 import {
@@ -40,7 +40,8 @@ import {
   recordBinaryVersionCache,
 } from './versions.js';
 import { getLocalCacheWipeGeneration, isOfflineMode } from './net.js';
-import { applyBrewUtilityLatestResults, applyCachedBrewUtilityLatestVersions, extractToolSpecificVersion, fetchBrewOutdatedForUtilities, resolveUtilityCommandHit, resolveUtilityDisplayMeta } from './utility-version-helpers.js';
+import { applyBrewUtilityLatestResults, applyCachedBrewUtilityLatestVersions, collectUtilityCommandNames, extractToolSpecificVersion, fetchBrewOutdatedForUtilities, isSafeCmdName, resolveUtilityCommandHit, resolveUtilityDisplayMeta } from './utility-version-helpers.js';
+import { REX_SERVER_UTILITY_ID, applyRexUtilityMetadata, finishRexServerUtilityScanAsync, resolveRexUtilitySyncHit } from './utility-rex.js';
 
 const SAFE_NPM_PKG_RE = /^(?:@[a-z0-9][a-z0-9._-]{0,63}\/)?[a-z0-9][a-z0-9._-]{0,127}$/;
 
@@ -51,6 +52,7 @@ function getTrustedBundledUtilityCmds() {
   try {
     const bundled = loadBundledRegistry();
     for (const u of bundled?.utilities || []) {
+      if (u?.id === REX_SERVER_UTILITY_ID) continue;
       for (const raw of [u?.checkCmd, ...(Array.isArray(u?.altCmds) ? u.altCmds : [])]) {
         if (typeof raw === 'string' && raw.trim()) {
           set.add(IS_WIN ? raw.trim().toLowerCase() : raw.trim());
@@ -101,15 +103,6 @@ export function isUncPath(dir) {
 function isWindowsMountInWsl(dir) {
   // Shared with the host harness scan: `/mnt/<drive>` interop dirs are never probed synchronously (#260).
   return isWslInteropDir(dir, { isWsl: IS_WSL });
-}
-
-function isSafeCmdName(name) {
-  if (typeof name !== 'string') return false;
-  const trimmed = name.trim();
-  if (!trimmed || trimmed.length > 64) return false;
-  if (CTRL_CHAR_RE.test(trimmed)) return false;
-  if (trimmed.includes('/') || trimmed.includes('\\') || trimmed.includes('..')) return false;
-  return true;
 }
 
 function getEnvCaseInsensitive(env, key) {
@@ -1178,7 +1171,7 @@ export function resolveUtilityProbeInvocation(activePath, { env = process.env, v
 function getUtilityVersionArgs(activePath, explicitVersionArgs = null) {
   if (Array.isArray(explicitVersionArgs) && explicitVersionArgs.length > 0) return explicitVersionArgs;
   const base = path.basename(String(activePath || '')).toLowerCase().replace(/\.(?:exe|cmd|bat|ps1)$/, '');
-  if (base === 'go') return ['version'];
+  if (base === 'go' || base === 'rex') return ['version'];
   return ['--version'];
 }
 
@@ -2485,20 +2478,12 @@ function scanInstalledUtilitiesWithContext(opts, scanCtx) {
   for (const u of catalogUtilities) {
     if (!u || typeof u !== 'object' || !u.id) continue;
 
-    const rawCandidates = [u.checkCmd, ...(Array.isArray(u.altCmds) ? u.altCmds : [])];
-    const cmdNames = [];
-    const seenCmds = new Set();
-    for (const raw of rawCandidates) {
-      if (!isSafeCmdName(raw)) continue;
-      const trimmed = raw.trim();
-      const key = IS_WIN ? trimmed.toLowerCase() : trimmed;
-      if (!seenCmds.has(key)) {
-        seenCmds.add(key);
-        cmdNames.push(trimmed);
-      }
-    }
+    const cmdNames = collectUtilityCommandNames(u, IS_WIN);
 
-    const { hit, inPath } = resolveUtilityCommandHit(u, cmdNames, pathDirs, wellKnownDirs, winExts, findCmd);
+    const isRexUtil = u.id === REX_SERVER_UTILITY_ID;
+    const rexSync = isRexUtil ? resolveRexUtilitySyncHit(opts, scanCtx, { probeVersions }) : null;
+    const { hit, inPath } = rexSync || resolveUtilityCommandHit(u, cmdNames, pathDirs, wellKnownDirs, winExts, findCmd);
+    const rexDet = rexSync?.rexDet || null;
 
     const installed = Boolean(hit);
     if (onlyInstalled && !installed) continue;
@@ -2517,7 +2502,7 @@ function scanInstalledUtilitiesWithContext(opts, scanCtx) {
       ...(typeof opts.existsSync === 'function' ? { existsSync: opts.existsSync } : {}),
       ...(typeof opts.readdirSync === 'function' ? { readdirSync: opts.readdirSync } : {}),
     };
-    const source = installed ? classifyUtilitySource(activePath, activeDir, inPath, npmBinDir, classifyOpts) : null;
+    const source = installed ? (rexDet?.sourceOverride || classifyUtilitySource(activePath, activeDir, inPath, npmBinDir, classifyOpts)) : null;
     const pkgOwner = installed
       ? describeUtilityPackageOwner(u, source, activePath, { ...platformOpt, osPkgResolver, env: scanCtx.envObj, homeDir })
       : { osPackageManager: null, osPackageName: null, updateGuidance: null };
@@ -2531,8 +2516,8 @@ function scanInstalledUtilitiesWithContext(opts, scanCtx) {
       (!isDirSafeForProbe(activeDir, excludedRoots) || isExecutableInsideExcludedRoots(activePath, excludedRoots));
     const probeTrusted =
       (allowUntrustedProbes || Boolean(matchedCmdKey && trustedCmds?.has(matchedCmdKey))) && !inExcludedCheckout;
-    let version = null;
-    if (installed && probeVersions && probeTrusted) {
+    let version = isRexUtil ? (rexDet?.version || null) : null;
+    if (!isRexUtil && installed && probeVersions && probeTrusted) {
       const dedupKey = resolveProbeDedupKey(activePath);
       if (dedupKey && probeCache.has(dedupKey)) {
         version = probeCache.get(dedupKey);
@@ -2564,7 +2549,7 @@ function scanInstalledUtilitiesWithContext(opts, scanCtx) {
     }
 
     const ww = formatWorksWithSafe(u, installedHarnesses);
-    const install = resolveRegistryInstallAction(u, 'utility') || cloneInstallAction(u.install) || null;
+    const install = resolveRegistryInstallAction(u, 'utility', { ...platformOpt, ...(typeof opts.isWsl === 'boolean' ? { isWsl: opts.isWsl } : {}) }) || cloneInstallAction(u.install) || null;
     const installWin = cloneInstallAction(validateInstallAction(u.installWin)) || null;
     const installMac = cloneInstallAction(validateInstallAction(u.installMac)) || null;
     const updateAction = inExcludedCheckout || u.id === 'util-node'
@@ -2620,6 +2605,9 @@ function scanInstalledUtilitiesWithContext(opts, scanCtx) {
       osPackageName: pkgOwner.osPackageName,
       updateGuidance: updateAction ? null : pkgOwner.updateGuidance,
     });
+    if (isRexUtil) {
+      applyRexUtilityMetadata(results[results.length - 1], rexDet, u);
+    }
     if (u.id === 'util-node' && matchedCmdKey === 'node' && probeTrusted && !source?.startsWith('bundled (')) {
       const matchedWingetId = source === 'winget' ? matchedNodeWingetId : null;
       attachCachedNodeUtility(results[results.length - 1], { ...opts, ...platformOpt, homeDir, localAppDataDir: rawLocalAppData, env: scanCtx.envObj, osPkgResolver, ...(matchedWingetId ? { wingetPackageId: matchedWingetId } : {}) });
@@ -2750,8 +2738,17 @@ export async function scanInstalledUtilitiesAsync(opts = {}) {
   const trustedCmds = allowUntrustedProbes ? null : getTrustedBundledUtilityCmds();
   const scanCtx = buildUtilityScanContext(opts);
   const syncWingetProbes = Boolean(opts.wingetOwnerResolver);
-  const list = scanInstalledUtilitiesWithContext({ ...opts, probeVersions: false, wingetProbes: syncWingetProbes }, scanCtx);
+  const list = scanInstalledUtilitiesWithContext({ ...opts, probeVersions: false, onlyInstalled: false, wingetProbes: syncWingetProbes, _deferRexProbe: true }, scanCtx);
   const registryForWinget = opts.registry || getActiveRegistry();
+  const rexScanPromise = signal?.aborted
+    ? Promise.resolve()
+    : finishRexServerUtilityScanAsync(list, opts, scanCtx, {
+        probeVersions, classifyUtilitySource, buildUtilityUpdateAction, describeUtilityPackageOwner,
+        buildUtilityUpdateWithheldReason, extractValidatedWingetId, createOsPackageOwnerResolver,
+        wingetOwnerResolver: resolveScanWingetOwnerResolver(opts, scanCtx, resolveStandaloneInstallerCommand),
+        catalogUtilities: registryForWinget?.utilities,
+      }).catch(() => {});
+  const finalizeList = () => (opts.onlyInstalled ? list.filter((u) => u.installed) : list);
   const wingetRefinePromise =
     syncWingetProbes || signal?.aborted
       ? Promise.resolve()
@@ -2765,10 +2762,10 @@ export async function scanInstalledUtilitiesAsync(opts = {}) {
         }).catch(() => {});
   if (!probeVersions || signal?.aborted) {
     if (!signal?.aborted) {
-      await wingetRefinePromise;
+      await Promise.all([wingetRefinePromise, rexScanPromise]);
       finishNodeUtilityProbe(list, { ...opts, homeDir: scanCtx.homeDir, localAppDataDir: scanCtx.rawLocalAppData, env: scanCtx.envObj });
     }
-    return list;
+    return finalizeList();
   }
 
   const { excludedRoots, safeProbeEnv } = scanCtx;
@@ -2794,7 +2791,7 @@ export async function scanInstalledUtilitiesAsync(opts = {}) {
   // Group eligible utilities by canonical resolved executable path so duplicates only spawn once.
   const jobsByKey = new Map();
   for (const u of list) {
-    if (!u.installed || !u.activePath) continue;
+    if (!u.installed || !u.activePath || u.id === REX_SERVER_UTILITY_ID) continue;
     if (!isDirSafeForProbe(u.activeDir, excludedRoots) || isExecutableInsideExcludedRoots(u.activePath, excludedRoots)) {
       continue;
     }
@@ -2845,9 +2842,9 @@ export async function scanInstalledUtilitiesAsync(opts = {}) {
     isOfflineMode({ env: opts.env || process.env, offline: opts.offline, configOffline: opts.configOffline })
   ) {
     // Cached and npm-shim versions are set above: attach the Node.js runtime facts before this early return.
-    await wingetRefinePromise;
+    await Promise.all([wingetRefinePromise, rexScanPromise]);
     finishNodeUtilityProbe(list, { ...opts, homeDir: scanCtx.homeDir, localAppDataDir: scanCtx.rawLocalAppData, env: scanCtx.envObj });
-    return list;
+    return finalizeList();
   }
 
   const newBinaryCacheEntries = [];
@@ -2879,7 +2876,7 @@ export async function scanInstalledUtilitiesAsync(opts = {}) {
     }
   };
 
-  await Promise.all([wingetRefinePromise, ...Array.from({ length: workerCount }, () => runWorker())]);
+  await Promise.all([wingetRefinePromise, rexScanPromise, ...Array.from({ length: workerCount }, () => runWorker())]);
   finishNodeUtilityProbe(list, { ...opts, homeDir: scanCtx.homeDir, localAppDataDir: scanCtx.rawLocalAppData, env: scanCtx.envObj });
   if (!signal?.aborted && newBinaryCacheEntries.length > 0 && !opts.skipCacheWrite) {
     withCacheWipeLock(versionCacheDir, () => {
@@ -2892,7 +2889,7 @@ export async function scanInstalledUtilitiesAsync(opts = {}) {
       recordBinaryVersionCache(newBinaryCacheEntries, cacheOpts);
     });
   }
-  return list;
+  return finalizeList();
 }
 
 export { createWingetUtilityOwnerResolver, probeWingetUtilityPackageAsync };
@@ -3121,7 +3118,8 @@ export function buildUnifiedInstalledRows({
       typeof app.outdated === 'boolean'
         ? app.outdated
         : app.updateStatus === 'outdated' || computeIsOutdated(version, latestVersion);
-    const hasIssue = Boolean(app.hasIssue || app.archMismatch || (app.health && app.health !== 'ok'));
+    const hasCompanionArchMismatch = Array.isArray(app.companions) && app.companions.some((c) => c?.installed && c?.archMismatch);
+    const hasIssue = Boolean(app.hasIssue || app.archMismatch || hasCompanionArchMismatch || (app.health && app.health !== 'ok'));
     const rawWorksWith = Array.isArray(app.worksWith) ? app.worksWith : app.harnessId ? [app.harnessId] : null;
     const ww = formatWorksWithSafe({ worksWith: rawWorksWith }, harnesses);
     rows.push({
@@ -3158,7 +3156,7 @@ export function buildUnifiedInstalledRows({
     const outdated = isNonActionableUtility(u)
       ? false
       : typeof u.outdated === 'boolean' ? u.outdated : u.updateStatus === 'outdated' || computeIsOutdated(version, latestVersion);
-    const hasIssue = Boolean(u.hasIssue || u.inPath === false || (u.health && u.health !== 'ok'));
+    const hasIssue = Boolean(u.hasIssue || u.archMismatch || u.inPath === false || (u.health && u.health !== 'ok'));
     const ww = formatWorksWithSafe(u, harnesses);
     rows.push({
       key: makeUniqueKey(`utility:${id}`, usedKeys),

@@ -30,7 +30,7 @@ import {
   resolveTrustedWslExe,
 } from '../src/mcp-server-tools.js';
 import { FIX_TIER_BY_KIND } from '../src/doctor-fixers.js';
-import { readLinuxProcesses } from '../src/processes.js';
+import { readLinuxProcesses, scanRunningProcesses } from '../src/processes.js';
 import { rmTemp } from './helpers/rm-temp.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -1071,8 +1071,40 @@ test('#405 finding 1: the Linux process scan never runs `/usr/bin/zed --version`
 
 test('#405 finding 1: scanRunningProcesses forwards noExec to the async Linux reader', async () => {
   const src = fs.readFileSync(path.join(REPO_ROOT, 'src', 'processes.js'), 'utf8');
-  assert.match(src, /await readLinuxProcessesAsync\(opts\)/, 'the scan options reach the Linux reader unchanged');
+  assert.match(
+    src,
+    /await readLinuxProcessesAsync\((?:opts|\{\s*\.\.\.opts\b[^}]*\})\)/,
+    'the scan options reach the Linux reader with noExec preserved'
+  );
   assert.match(src, /noExec: opts\.noExec === true,/, 'the Zed verifier passes noExec on');
+  const liveLog = [];
+  const live = fakeZedProc({ spawnLog: liveLog });
+  await scanRunningProcesses({
+    platform: 'linux',
+    procDir: '/mock-proc',
+    fs: live.fakeFs,
+    spawnSync: live.spawnSyncFake,
+    home: '/home/u',
+    harnesses: [],
+    desktopApps: [],
+    honorEmptyLists: true,
+  });
+  assert.deepEqual(liveLog, [['/usr/bin/zed', '--version']], 'control: async scan probes ambiguous zed without noExec');
+  const noExecLog = [];
+  const meta = fakeZedProc({ spawnLog: noExecLog });
+  const res = await scanRunningProcesses({
+    platform: 'linux',
+    procDir: '/mock-proc',
+    fs: meta.fakeFs,
+    spawnSync: meta.spawnSyncFake,
+    home: '/home/u',
+    harnesses: [],
+    desktopApps: [],
+    honorEmptyLists: true,
+    noExec: true,
+  });
+  assert.deepEqual(noExecLog, [], 'async scan with noExec never executes /usr/bin/zed');
+  assert.equal(res.byDesktop.size, 0);
 });
 
 test('#405 finding 3: the desktop.js noExec comment matches the fail-closed return', async () => {

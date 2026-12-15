@@ -145,6 +145,7 @@ export class InventoryController {
       ecosystem: state.ecosystem,
       desktopInfo: state.desktopInfo,
       detectDesktopApps: state.detectDesktopApps,
+      utilities: state.utilities,
       keepLatestOldBackup: state.config?.keepLatestOldBackup !== false,
     });
     const merged = cachedDoctorWorkerModule.mergeDoctorDiagnostics(inMem, this.cachedFsDoctor);
@@ -169,6 +170,7 @@ export class InventoryController {
       ecosystem: state.ecosystem,
       desktopInfo: state.desktopInfo,
       detectDesktopApps: state.detectDesktopApps,
+      utilities: state.utilities,
       keepLatestOldBackup: state.config?.keepLatestOldBackup !== false,
       nodeRuntime,
       signal,
@@ -187,6 +189,7 @@ export class InventoryController {
         ecosystem: state.ecosystem,
         desktopInfo: state.desktopInfo,
         detectDesktopApps: state.detectDesktopApps,
+        utilities: state.utilities,
         keepLatestOldBackup: state.config?.keepLatestOldBackup !== false,
       });
       const merged = doctorMod.mergeDoctorDiagnostics(inMem, this.cachedFsDoctor);
@@ -276,7 +279,7 @@ export class InventoryController {
           });
 
       const processTask = Promise.resolve()
-        .then(() => scanRunningProcesses({ signal }))
+        .then(() => scanRunningProcesses({ signal, ...(state.desktopInfo?.apps?.length ? { desktopApps: state.desktopInfo.apps } : {}) }))
         .then(async (processInfo) => {
           if (!isStillValid()) return;
           if (processInfo) {
