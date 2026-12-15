@@ -22,12 +22,13 @@ const HARDENED_PATTERNS = [
   '*credentials*.json',
 ];
 
-function gitEnv() {
+function gitEnv(globalConfigPath) {
   const env = {
     ...process.env,
-    GIT_CONFIG_GLOBAL: os.devNull,
+    GIT_CONFIG_GLOBAL: globalConfigPath,
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_TERMINAL_PROMPT: '0',
+    XDG_CONFIG_HOME: path.dirname(globalConfigPath),
   };
   delete env.GIT_DIR;
   delete env.GIT_WORK_TREE;
@@ -47,26 +48,33 @@ function runRepoGit(cwd, args, input) {
   });
 }
 
-function runGit(cwd, args, input) {
+function runGit(cwd, globalConfigPath, args, input) {
   return spawnSync('git', ['-c', 'core.excludesfile=', ...args], {
     cwd,
     input,
     encoding: 'utf8',
     shell: false,
     windowsHide: true,
-    env: gitEnv(),
+    env: gitEnv(globalConfigPath),
   });
 }
 
 function withIsolatedGitRepo(gitignoreContent, fn) {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-gitignore-1009-'));
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-gitignore-1009-'));
   try {
-    const init = runGit(tmpDir, ['init', '-q', '--template=']);
+    // Use an empty regular file rather than os.devNull: on Windows os.devNull is
+    // "\\.\nul", which Git for Windows rejects with "unable to access '\\.\nul': Invalid argument".
+    const emptyGitConfig = path.join(tmpRoot, 'empty.gitconfig');
+    fs.writeFileSync(emptyGitConfig, '', 'utf8');
+    const repoDir = path.join(tmpRoot, 'repo');
+    fs.mkdirSync(repoDir);
+    const runIsolatedGit = (args, input) => runGit(repoDir, emptyGitConfig, args, input);
+    const init = runIsolatedGit(['init', '-q', '--template=']);
     assert.equal(init.status, 0, init.stderr || init.stdout);
-    fs.writeFileSync(path.join(tmpDir, '.gitignore'), gitignoreContent, 'utf8');
-    return fn(tmpDir);
+    fs.writeFileSync(path.join(repoDir, '.gitignore'), gitignoreContent, 'utf8');
+    return fn(runIsolatedGit);
   } finally {
-    rmTemp(tmpDir);
+    rmTemp(tmpRoot);
   }
 }
 
@@ -78,7 +86,7 @@ test('#1009: harness-mgr .gitignore includes and enforces hardened ignore patter
     assert.ok(lines.has(pattern), `.gitignore must contain pattern "${pattern}"`);
   }
 
-  withIsolatedGitRepo(content, (tmpDir) => {
+  withIsolatedGitRepo(content, (runIsolatedGit) => {
     const mustIgnore = [
       '.hermes.md',
       'nested/.hermes.md',
@@ -109,9 +117,9 @@ test('#1009: harness-mgr .gitignore includes and enforces hardened ignore patter
     ];
 
     for (const relPath of mustIgnore) {
-      const quietRes = runGit(tmpDir, ['check-ignore', '--no-index', '-q', '--', relPath]);
+      const quietRes = runIsolatedGit(['check-ignore', '--no-index', '-q', '--', relPath]);
       assert.equal(quietRes.status, 0, `expected "${relPath}" to be ignored by .gitignore`);
-      const verboseRes = runGit(tmpDir, ['check-ignore', '--no-index', '-v', '--', relPath]);
+      const verboseRes = runIsolatedGit(['check-ignore', '--no-index', '-v', '--', relPath]);
       assert.equal(verboseRes.status, 0, verboseRes.stderr || verboseRes.stdout);
       assert.ok(
         verboseRes.stdout.includes('.gitignore:') && !verboseRes.stdout.includes(':!'),
@@ -131,7 +139,7 @@ test('#1009: harness-mgr .gitignore includes and enforces hardened ignore patter
     ];
 
     for (const relPath of mustNotIgnore) {
-      const res = runGit(tmpDir, ['check-ignore', '--no-index', '-q', '--', relPath]);
+      const res = runIsolatedGit(['check-ignore', '--no-index', '-q', '--', relPath]);
       assert.equal(res.status, 1, `expected "${relPath}" NOT to be ignored`);
     }
   });
@@ -143,9 +151,8 @@ test('#1009: newly added .gitignore patterns cause zero tracked-file regressions
   const trackedFiles = lsRes.stdout.split('\0').filter(Boolean);
   assert.ok(trackedFiles.length > 0, 'expected tracked files in repository');
 
-  withIsolatedGitRepo(`${HARDENED_PATTERNS.join('\n')}\n`, (tmpDir) => {
-    const checkRes = runGit(
-      tmpDir,
+  withIsolatedGitRepo(`${HARDENED_PATTERNS.join('\n')}\n`, (runIsolatedGit) => {
+    const checkRes = runIsolatedGit(
       ['check-ignore', '--no-index', '-v', '--stdin', '-z'],
       `${trackedFiles.join('\0')}\0`
     );
