@@ -17,7 +17,7 @@ import {
 } from './fs-safe.js';
 import { captureSubprocess, captureSubprocessSync } from './subprocess.js';
 import { nodeTarballLayout } from './node-tarball-layout.js';
-import { detectPythonToolOwner, extractUtilityPypiPackage, isWindowsPythonToolLauncherPath } from './python-tool-owner.js';
+import { describePythonUtilityPackageOwner, detectPythonToolOwner, extractUtilityPypiPackage, isWindowsPythonToolLauncherPath } from './python-tool-owner.js';
 import { getSandboxProbeGuard, isSandboxBlockedStub, loadSandboxOsPkgOwners, resolveSandboxOsPkgOwner } from './sandbox-probes.js';
 import { attachCachedNodeUtility, buildNodeUtilityAction, classifyNodeUtilitySource, classifyNodeVersionManagerSource, finishNodeUtilityProbe, refreshNodeUtility, resolveNodeWingetUninstallId } from './node-utility.js';
 import { getActiveRegistry, loadBundledRegistry, resolveRegistryInstallAction, validateInstallAction } from './registry.js';
@@ -1104,16 +1104,7 @@ export function describeUtilityPackageOwner(u, source, activePath, opts = {}) {
     const guess = isSafeOsPkgName(u?.chocoPkg) ? u.chocoPkg : null;
     return { osPackageManager: 'choco', osPackageName: guess, updateGuidance: buildUtilityUpdateGuidance('choco', guess) };
   }
-  const realpathSyncFn = typeof opts.realpathSync === 'function' ? opts.realpathSync : fs.realpathSync;
-  let resolvedPath;
-  try { resolvedPath = realpathSyncFn(activePath); } catch { resolvedPath = activePath; }
-  const pyPlatform = typeof opts.platform === 'string' ? opts.platform : process.platform;
-  const pyCtx = { platform: pyPlatform, env: opts.env || process.env, home: typeof opts.homeDir === 'string' ? opts.homeDir : HOME };
-  const pyOwner = detectPythonToolOwner({ realPath: resolvedPath, pypiPackage: isWindowsPythonToolLauncherPath(activePath, pyCtx) ? extractUtilityPypiPackage(u) : null, ...pyCtx, ...(opts.fs ? { fs: opts.fs } : {}) });
-  const pyAllowed = !pyOwner?.manager || pyPlatform !== 'win32' || resolvedPath !== activePath || isWindowsPythonToolLauncherPath(activePath, { ...pyCtx, manager: pyOwner.manager });
-  if (pyAllowed && pyOwner?.manager === 'pipx') return { osPackageManager: 'pipx', osPackageName: pyOwner.packageName, updateGuidance: `pipx upgrade ${pyOwner.packageName}` };
-  if (pyAllowed && pyOwner?.manager === 'uv') return { osPackageManager: 'uv', osPackageName: pyOwner.packageName, updateGuidance: `uv tool upgrade ${pyOwner.packageName}` };
-  return none;
+  return describePythonUtilityPackageOwner(u, activePath, opts, HOME) || none;
 }
 
 /**

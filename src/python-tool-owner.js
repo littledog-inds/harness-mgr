@@ -231,3 +231,34 @@ export function detectPythonToolOwner({ realPath = '', pypiPackage = null, platf
   if (uvOwned) return { manager: 'uv', packageName: pkg };
   return null;
 }
+
+/**
+ * Resolve pipx / `uv tool` package ownership and upgrade guidance for a utility binary.
+ *
+ * @param {any} u
+ * @param {string} activePath
+ * @param {{ platform?: string, env?: Record<string, string | undefined>, homeDir?: string, realpathSync?: (p: string) => string, fs?: Pick<typeof fs, 'statSync'> }} [opts]
+ * @param {string} [defaultHome]
+ * @returns {{ osPackageManager: 'pipx' | 'uv', osPackageName: string, updateGuidance: string } | null}
+ */
+export function describePythonUtilityPackageOwner(u, activePath, opts = {}, defaultHome = '') {
+  const realpathSyncFn = typeof opts.realpathSync === 'function' ? opts.realpathSync : fs.realpathSync;
+  let resolvedPath;
+  try {
+    resolvedPath = realpathSyncFn(activePath);
+  } catch {
+    resolvedPath = activePath;
+  }
+  const pyPlatform = typeof opts.platform === 'string' ? opts.platform : process.platform;
+  const pyCtx = { platform: pyPlatform, env: opts.env || process.env, home: typeof opts.homeDir === 'string' ? opts.homeDir : defaultHome };
+  const pyOwner = detectPythonToolOwner({
+    realPath: resolvedPath,
+    pypiPackage: isWindowsPythonToolLauncherPath(activePath, pyCtx) ? extractUtilityPypiPackage(u) : null,
+    ...pyCtx,
+    ...(opts.fs ? { fs: opts.fs } : {}),
+  });
+  const pyAllowed = !pyOwner?.manager || pyPlatform !== 'win32' || resolvedPath !== activePath || isWindowsPythonToolLauncherPath(activePath, { ...pyCtx, manager: pyOwner.manager });
+  if (pyAllowed && pyOwner?.manager === 'pipx') return { osPackageManager: 'pipx', osPackageName: pyOwner.packageName, updateGuidance: `pipx upgrade ${pyOwner.packageName}` };
+  if (pyAllowed && pyOwner?.manager === 'uv') return { osPackageManager: 'uv', osPackageName: pyOwner.packageName, updateGuidance: `uv tool upgrade ${pyOwner.packageName}` };
+  return null;
+}
