@@ -723,12 +723,8 @@ function withFileLock(targetFile, fn) {
   const deadline = Date.now() + 5000;
   const nonce = crypto.randomUUID();
   const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
-  let acquired = false;
-  while (!acquired) {
-    if (tryAcquireLockFile(lockPath, nonce)) {
-      acquired = true;
-      break;
-    }
+  while (true) {
+    if (tryAcquireLockFile(lockPath, nonce)) break;
     if (tryRecoverDeadLock(lockPath)) continue;
     const info = inspectLockFile(lockPath);
     if (Date.now() >= deadline) {

@@ -500,7 +500,7 @@ test('#630 sandbox: install specs unwrap one simple bash -lc level and map to sh
     ],
     classifyCommand
   );
-  assert.deepEqual(packages['npm:a-cli'], { id: 'util-a', kind: 'utility', bins: ['a'], skills: [], repo: '' });
+  assert.deepEqual(packages['npm:a-cli'], { id: 'util-a', kind: 'utility', pm: 'npm', bins: ['a'], skills: [], repo: '' });
   assert.deepEqual(packages['uv:b'].bins, ['b-mcp']);
   assert.deepEqual(packages['npm:c'].bins, [], 'npx-launched servers have no command of their own');
   assert.deepEqual(packages['npm:@g/cli'].bins, ['gem']);
