@@ -82,14 +82,14 @@ Issues use the universal `littledog-inds` label taxonomy from [`littledog-inds/.
 - `status:*` and `triage: needed`: workflow-managed state on open issues; `triage.yml` removes `triage: needed` once priority, effort, and milestone are set
 - `outcome:*`: applied on close (`outcome: shipped`, `outcome: wontfix`, `outcome: duplicate`, `outcome: negative result`)
 
-Link every pull request to a same-repo issue with `Closes #<number>` (`Fixes` and `Resolves` also work). `pr-milestone-sync.yml` copies the milestone from linked issues onto same-repo PRs without overwriting a manual milestone and without checking out PR code. Add matching category labels (`type:*` and `accessibility`) to pull requests so GitHub's release-notes generator (`.github/release.yml`) groups merged PRs into sections instead of placing them under Other Changes.
+Link every pull request to a same-repo issue with `Closes #<number>` (`Fixes` and `Resolves` also work). `pr-milestone-sync.yml` copies the milestone and category labels (`type:*`, `area:*`, `priority:*`, `accessibility`) from linked issues onto same-repo PRs without overwriting manual milestone, `type:*`, or `priority:*` choices and without copying issue lifecycle labels (`triage: needed`, `status:*`, `outcome:*`, `effort:*`, `owner request`). GitHub's release-notes generator (`.github/release.yml`) uses those PR labels to group merged PRs into sections instead of placing them under Other Changes.
 
 ## Pull request process
 
 1. Create a focused branch off `main` and add isolated tests (`test/hm.test.js`, `test/unit-coverage.test.js`, `test/integration.test.js`, or `test/smoke.test.js`) with zero host `HOME`, `PATH`, network, or WSL side effects.
 2. Run `npm run lint`, `npm run typecheck`, `npm run api:check`, `npm run man:check`, `npm run trust:check`, `npm run release:check`, and `npm run test:coverage` locally until all pass with zero failures. When TUI visuals or `package.json` version change, refresh screenshots and `docs/images/.screenshots-meta.json` with `node scripts/capture-screenshot.mjs`. Keep `docs/configuration.md` (`HM_*` env vars) and `docs/tui-guide.md` (TUI keybindings) in sync with code; `npm test` enforces both contracts.
 3. Commit through the repository pre-commit hook (do not bypass with `--no-verify`).
-4. Open a PR using the repository PR template and link each resolved issue with `Closes #<number>` so the milestone syncs automatically (see [Labels and release notes](#labels-and-release-notes)).
+4. Open a PR using the repository PR template and link each resolved issue with `Closes #<number>` so milestone and category labels sync automatically (see [Labels and release notes](#labels-and-release-notes)).
 
 See [CI and release pipeline](./docs/ci.md) for the checks a pull request must pass and how to troubleshoot them.
 
