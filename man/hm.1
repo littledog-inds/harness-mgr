@@ -380,7 +380,7 @@ Wake stopped WSL distros to perform a live scan
 Sandbox preset for `hm remote spawn \-\-sandbox`: bundled\-utils, shadowed\-path, offline, slow\-net, http\-429, corrupt\-cache, dense\-200 (<name>)
 .TP
 .B \-\-scope
-Diagnostic detail in the bug report (<focused|full>; default full for general reports)
+Scope filter: bug\-report diagnostic detail (<focused|full>) or `hm setup` scope (<hm|harnesses|all>; default all)
 .TP
 .B \-\-segments
 Comma\-separated statusline segments for `hm statusline sync` or `render`: model, context, git\-branch, cwd, tokens, cost (<list>)
@@ -1082,24 +1082,26 @@ List recent local sessions across harnesses with resume commands
 .br
 \ \ hm sessions \-\-usage \-\-days 14 \-\-json
 .TP
-.B hm setup [\-\-new] [\-\-all] [\-\-apply\-recommended] [\-\-reset] [\-\-dry\-run|\-n] [\-\-json]
-Review and apply recommended harness\-mgr settings
+.B hm setup [\-\-scope hm|harnesses|all] [\-\-new] [\-\-all] [\-\-apply\-recommended [\-\-yes|\-y] [\-\-force|\-f]] [\-\-reset] [\-\-dry\-run|\-n] [\-\-json]
+Review and apply recommended harness\-mgr and detected AI harness settings
 .br
 \fBAliases:\fR advisor
 .br
-\fBOptions:\fR \-\-new, \-\-all, \-\-apply\-recommended, \-\-reset, \-\-dry\-run, \-n, \-\-json
+\fBOptions:\fR \-\-scope, \-\-new, \-\-all, \-\-apply\-recommended, \-\-yes, \-y, \-\-force, \-f, \-\-reset, \-\-dry\-run, \-n, \-\-json
 .br
 \fBExamples:\fR
 .br
 \ \ hm setup
 .br
-\ \ hm setup \-\-new
+\ \ hm setup \-\-scope harnesses
+.br
+\ \ hm setup \-\-scope hm \-\-new
 .br
 \ \ hm setup \-\-all
 .br
 \ \ hm setup \-\-apply\-recommended \-\-dry\-run
 .br
-\ \ hm setup \-\-apply\-recommended
+\ \ hm setup \-\-apply\-recommended \-\-yes
 .br
 \ \ hm setup \-\-json
 .TP

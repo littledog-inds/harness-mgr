@@ -94,6 +94,8 @@ export class ActionBindings {
       clearToastTimer: session.notices.clearToastTimer,
       exitAltScreen: session.lifecycle.exitAltScreen,
       triggerExit: session.lifecycle.triggerExit,
+      advisorAbortSignal: session.lifecycle.autoBackupAbort.signal,
+      trackAdvisorOp: session.lifecycle.trackAdvisorOp,
       invalidateInventory: session.inventory.invalidateInventory,
       setNotice: session.notices.setNotice,
       copyTextToClipboard: session.notices.copyTextToClipboard,

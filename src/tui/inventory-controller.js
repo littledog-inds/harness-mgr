@@ -389,7 +389,7 @@ export class InventoryController {
     if (themeSelection.warning) {
       notices.setNotice('warn', themeSelection.warning);
     } else if (!initialWelcomeModal && configExisted && stdin.isTTY && stdout.isTTY && !isCi) {
-      maybeAttachAdvisorUpgradeNotice(state, cfg, appVersion, env, configExisted);
+      maybeAttachAdvisorUpgradeNotice(state, cfg, appVersion, env, configExisted, null, null, state.harnesses);
     }
 
     if (opts.skipInitialRefresh) {

@@ -357,7 +357,7 @@ export function createSettingsActions(ctx) {
             clearSessionIconOverride: Boolean(patch.icons),
           });
           if (hasChanges) setNotice('ok', 'Welcome preferences saved');
-          else if (isWhatsNew) maybeAttachAdvisorUpgradeNotice(state, res.config || state.config, state.appVersion, env, true, null, priorBaseline);
+          else if (isWhatsNew) maybeAttachAdvisorUpgradeNotice(state, res.config || state.config, state.appVersion, env, true, null, priorBaseline, state.harnesses);
           warnIfSessionBackupFailed(preSave);
         } else {
           if (wm && !isWhatsNew) {
@@ -379,7 +379,7 @@ export function createSettingsActions(ctx) {
         }
         state.welcomeModal = null;
         if (!isManual) markVersionSeen();
-        if (isWhatsNew) maybeAttachAdvisorUpgradeNotice(state, state.config, state.appVersion, env, true, null, priorBaseline);
+        if (isWhatsNew) maybeAttachAdvisorUpgradeNotice(state, state.config, state.appVersion, env, true, null, priorBaseline, state.harnesses);
         render();
       },
       onOpenPrefs: () => {

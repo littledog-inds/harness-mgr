@@ -3541,7 +3541,8 @@ test('wave4 #4: settings modal covers all 11 config keys, protects edit-url text
       cfgKey === 'lastSeenVersion' ||
       cfgKey === 'advisorDecisions' ||
       cfgKey === 'advisorLastReviewedVersion' ||
-      cfgKey === 'advisorNoticeDismissedVersion'
+      cfgKey === 'advisorNoticeDismissedVersion' ||
+      cfgKey === 'advisorSeenHarnesses'
     ) {
       continue;
     }

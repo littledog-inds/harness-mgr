@@ -707,6 +707,7 @@ export type HmConfig = {
     advisorDecisions: Record<string, AdvisorDecisionRecord>;
     advisorLastReviewedVersion: string | null;
     advisorNoticeDismissedVersion: string | null;
+    advisorSeenHarnesses: string[];
     ui: HmUiConfig;
 };
 export type EffectiveUi = {
@@ -866,6 +867,7 @@ export type CliContext = {
     cliShow: string | null;
     cliCategoryOverride: string | null;
     cliNote?: string | null;
+    cliScope?: string | null;
     cliSourceDir?: string | null;
     cliViewModeOverride: 'simple' | 'full' | null;
     cliIconOverride: 'ascii' | 'nerd' | 'unicode' | null;
@@ -1491,6 +1493,7 @@ export type CliJsonValidationResult = {
  * @property {Record<string, AdvisorDecisionRecord>} advisorDecisions
  * @property {string | null} advisorLastReviewedVersion
  * @property {string | null} advisorNoticeDismissedVersion
+ * @property {string[]} advisorSeenHarnesses
  * @property {HmUiConfig} ui
  */
 /**
@@ -1638,6 +1641,7 @@ export type CliJsonValidationResult = {
  * @property {string | null} cliShow
  * @property {string | null} cliCategoryOverride
  * @property {string | null} [cliNote]
+ * @property {string | null} [cliScope]
  * @property {string | null} [cliSourceDir]
  * @property {'simple' | 'full' | null} cliViewModeOverride
  * @property {'ascii' | 'nerd' | 'unicode' | null} cliIconOverride

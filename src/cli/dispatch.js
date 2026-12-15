@@ -394,7 +394,7 @@ export async function dispatchCommand(ctx, cmd, { dumbTerminal, willLaunchTui })
   // Only `hm remote` needs these; every other command spawns installers or agents that must not see them.
   if (spec.name !== 'remote') deleteRemoteEnv(process.env);
 
-  const updateRoute = validateInvocation(spec, flags, positional);
+  const updateRoute = validateInvocation(spec, flags, positional, ctx.cliScope);
   if (String(cmd).toLowerCase() === 'fix') {
     warnDeprecated(flags, `${cErr.yellow('Warning:')} \`hm fix\` is deprecated; use \`hm repair\` instead.`);
   }

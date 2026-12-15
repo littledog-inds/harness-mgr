@@ -4,6 +4,7 @@ import {
   loadConfigReadOnly,
   normalizeConfig,
   normalizeAdvisorDecisions,
+  normalizeAdvisorSeenHarnesses,
   normalizeAdvisorVersion,
   saveConfig,
 } from './config.js';
@@ -11,10 +12,48 @@ import { getAppVersion } from './app-version.js';
 import { IS_WSL } from './platform.js';
 import { compareSemver } from './versions.js';
 import { requireAdvisorGuidance } from './advisor-guidance.js';
+import {
+  extractDetectedHarnessIds,
+  getHarnessAdvisorCatalog,
+  getPendingHarnessRecommendations,
+} from './advisor-harnesses.js';
+
+export {
+  HARNESS_ADVISOR_CATALOG,
+  applyHarnessRecommendations,
+  evaluateHarnessRecommendation,
+  extractDetectedHarnessIds,
+  getAdvisorHarnessIds,
+  getHarnessAdvisorCatalog,
+  getPendingHarnessRecommendations,
+} from './advisor-harnesses.js';
+export {
+  buildRedactedConfigDiffPreview,
+  patchJsonConfig,
+  patchTomlScalarConfig,
+  readHarnessConfigSafe,
+  scrubAdvisorSecretText,
+} from './advisor-patchers.js';
 
 export const ADVISOR_CATEGORIES = Object.freeze(['safety', 'workflow', 'ui', 'privacy']);
 export const ADVISOR_DECISIONS = Object.freeze(['accepted', 'kept', 'dismissed']);
+export const ADVISOR_SCOPES = Object.freeze(['hm', 'harnesses', 'all']);
 const ADVISOR_DECISION_SET = new Set(ADVISOR_DECISIONS);
+const ADVISOR_SCOPE_SET = new Set(ADVISOR_SCOPES);
+
+/**
+ * Normalize advisor scope filter (`hm` | `harnesses` | `all`).
+ * @param {unknown} raw
+ * @param {'hm' | 'harnesses' | 'all'} [fallback='all']
+ * @returns {'hm' | 'harnesses' | 'all'}
+ */
+export function normalizeAdvisorScope(raw, fallback = 'all') {
+  if (typeof raw === 'string') {
+    const norm = raw.trim().toLowerCase();
+    if (ADVISOR_SCOPE_SET.has(norm)) return /** @type {'hm' | 'harnesses' | 'all'} */ (norm);
+  }
+  return fallback;
+}
 
 /**
  * @typedef {'safety' | 'workflow' | 'ui' | 'privacy'} AdvisorCategory
@@ -377,43 +416,101 @@ export function getPendingRecommendations(config, env = process.env, options = {
  *   includeDecided?: boolean,
  *   currentVersion?: string,
  *   catalog?: readonly AdvisorRecommendation[] | null,
+ *   scope?: 'hm' | 'harnesses' | 'all',
+ *   detectedHarnesses?: unknown,
+ *   homeDir?: string,
+ *   harnessCatalog?: readonly import('./advisor-harnesses.js').HarnessAdvisorRecommendation[] | null,
  * }} [options]
  */
 export function getAdvisorStatus(config, env = process.env, options = {}) {
   const cfg = normalizeConfig(config);
   const catalog = getAdvisorCatalog(options.catalog);
+  const harnessCatalog = getHarnessAdvisorCatalog(options.harnessCatalog);
+  const scope = normalizeAdvisorScope(options.scope, 'all');
+  const detectedHarnesses = extractDetectedHarnessIds(options.detectedHarnesses);
   const currentVersion = normalizeAdvisorVersion(options.currentVersion) || getAppVersion();
   const decisions = normalizeAdvisorDecisions(cfg.advisorDecisions);
-  const applicableAll = getPendingRecommendations(cfg, env, { includeDecided: true, catalog });
-  const pendingAll = getPendingRecommendations(cfg, env, { includeDecided: false, catalog });
-  const pendingNew = getPendingRecommendations(cfg, env, {
-    onlyNewSinceLastReview: true,
-    includeDecided: false,
-    catalog,
-  });
-  const pending = getPendingRecommendations(cfg, env, {
-    onlyNewSinceLastReview: Boolean(options.onlyNewSinceLastReview),
-    includeDecided: Boolean(options.includeDecided),
-    catalog,
-  });
+  const applicableAll = scope === 'harnesses' ? [] : getPendingRecommendations(cfg, env, { includeDecided: true, catalog });
+  const pendingAll = scope === 'harnesses' ? [] : getPendingRecommendations(cfg, env, { includeDecided: false, catalog });
+  const pendingNew =
+    scope === 'harnesses'
+      ? []
+      : getPendingRecommendations(cfg, env, {
+          onlyNewSinceLastReview: true,
+          includeDecided: false,
+          catalog,
+        });
+  const hmPending =
+    scope === 'harnesses'
+      ? []
+      : getPendingRecommendations(cfg, env, {
+          onlyNewSinceLastReview: Boolean(options.onlyNewSinceLastReview),
+          includeDecided: Boolean(options.includeDecided),
+          catalog,
+        });
+  const harnessEvalOpts = {
+    homeDir: options.homeDir,
+    harnessCatalog: options.harnessCatalog,
+  };
+  const evaluatedHarnesses =
+    scope !== 'hm' && detectedHarnesses.length > 0
+      ? getPendingHarnessRecommendations(cfg, detectedHarnesses, env, {
+          ...harnessEvalOpts,
+          includeDecided: true,
+        })
+      : [];
+  const harnessSinceVersion = normalizeAdvisorVersion(cfg.advisorLastReviewedVersion || cfg.lastSeenVersion);
+  const seenHarnessSet = new Set(Array.isArray(cfg.advisorSeenHarnesses) ? cfg.advisorSeenHarnesses : []);
+  const isNewHarnessItem = (item) => {
+    if (!harnessSinceVersion && seenHarnessSet.size === 0) return true;
+    const cmp = harnessSinceVersion ? compareSemver(item.introducedIn, harnessSinceVersion) : null;
+    return (cmp !== null && cmp > 0) || Boolean(item.newlyDetectedHarness);
+  };
+  const harnessPendingAll = evaluatedHarnesses.filter((item) => !item.previousDecision);
+  const harnessPendingNew = harnessPendingAll.filter(isNewHarnessItem);
+  const harnessPending =
+    scope === 'hm' || detectedHarnesses.length === 0
+      ? []
+      : evaluatedHarnesses.filter((item) => {
+          if (!options.includeDecided && item.previousDecision) return false;
+          if (options.onlyNewSinceLastReview && !isNewHarnessItem(item)) return false;
+          return true;
+        });
+  const combinedPending = [
+    ...hmPending.map((rec) => ({ ...rec, kind: /** @type {'hm'} */ ('hm') })),
+    ...harnessPending,
+  ];
   return {
+    scope,
     currentVersion,
     lastReviewedVersion: cfg.advisorLastReviewedVersion,
     noticeDismissedVersion: cfg.advisorNoticeDismissedVersion,
-    totalCatalog: catalog.length,
-    applicableCount: applicableAll.length,
-    pendingCount: pendingAll.length,
-    newSinceLastReviewCount: pendingNew.length,
+    seenHarnesses: cfg.advisorSeenHarnesses,
+    detectedHarnesses,
+    totalCatalog:
+      scope === 'hm' ? catalog.length : scope === 'harnesses' ? harnessCatalog.length : catalog.length + harnessCatalog.length,
+    hmCatalogCount: catalog.length,
+    harnessCatalogCount: harnessCatalog.length,
+    applicableCount: applicableAll.length + evaluatedHarnesses.length,
+    pendingCount: pendingAll.length + harnessPendingAll.length,
+    newSinceLastReviewCount: pendingNew.length + harnessPendingNew.length,
+    hmPendingCount: pendingAll.length,
+    harnessPendingCount: harnessPendingAll.length,
+    harnessNewSinceLastReviewCount: harnessPendingNew.length,
     decidedCount: Object.keys(decisions).length,
     decisions,
-    pending,
+    pending: hmPending,
+    hmPending,
+    harnessPending,
+    combinedPending,
   };
 }
 
 /**
- * Determine whether the TUI should display a dismissible new-release advisor notice.
- * Only triggers when a newer release introduces unseen applicable recommendations
- * beyond `advisorLastReviewedVersion` (or `lastSeenVersion` for pre-advisor upgrades).
+ * Determine whether the TUI should display a dismissible new-release or newly-installed-harness
+ * advisor notice. Triggers when a newer release introduces unseen applicable recommendations
+ * beyond `advisorLastReviewedVersion` (or `lastSeenVersion`), OR when a newly detected harness
+ * unlocks unseen recommendations.
  *
  * @param {Record<string, unknown> | null | undefined} config
  * @param {Record<string, any>} [env]
@@ -422,6 +519,9 @@ export function getAdvisorStatus(config, env = process.env, options = {}) {
  *   configExisted?: boolean,
  *   sinceVersion?: string | null,
  *   catalog?: readonly AdvisorRecommendation[] | null,
+ *   detectedHarnesses?: unknown,
+ *   homeDir?: string,
+ *   harnessCatalog?: readonly import('./advisor-harnesses.js').HarnessAdvisorRecommendation[] | null,
  * }} [options]
  */
 export function getAdvisorUpgradeNotice(config, env = process.env, options = {}) {
@@ -431,26 +531,59 @@ export function getAdvisorUpgradeNotice(config, env = process.env, options = {})
   const dismissedCmp = cfg.advisorNoticeDismissedVersion
     ? compareSemver(cfg.advisorNoticeDismissedVersion, currentVersion)
     : null;
-  if (dismissedCmp !== null && dismissedCmp >= 0) {
-    return null;
-  }
+  const versionDismissed = dismissedCmp !== null && dismissedCmp >= 0;
   const baselineVersion =
     normalizeAdvisorVersion(options.sinceVersion) || cfg.advisorLastReviewedVersion || cfg.lastSeenVersion;
-  if (!baselineVersion) return null;
-  const items = getPendingRecommendations(cfg, env, {
-    onlyNewSinceLastReview: true,
-    sinceVersion: baselineVersion,
-    requireBaselineVersion: true,
-    catalog: options.catalog,
-  });
-  if (items.length === 0) return null;
-  const noun = items.length === 1 ? 'setting' : 'settings';
+  const hasSeenBaseline = Boolean(baselineVersion) || (Array.isArray(cfg.advisorSeenHarnesses) && cfg.advisorSeenHarnesses.length > 0);
+  if (!hasSeenBaseline) return null;
+
+  const hmItems =
+    !versionDismissed && baselineVersion
+      ? getPendingRecommendations(cfg, env, {
+          onlyNewSinceLastReview: true,
+          sinceVersion: baselineVersion,
+          requireBaselineVersion: true,
+          catalog: options.catalog,
+        })
+      : [];
+
+  const detectedIds = extractDetectedHarnessIds(options.detectedHarnesses);
+  const rawHarnessItems =
+    detectedIds.length > 0
+      ? getPendingHarnessRecommendations(cfg, detectedIds, env, {
+          onlyNewSinceLastReview: true,
+          sinceVersion: baselineVersion,
+          requireBaselineVersion: true,
+          homeDir: options.homeDir,
+          harnessCatalog: options.harnessCatalog,
+        })
+      : [];
+  // After dismissing a release notice, only newly installed harnesses (not in advisorSeenHarnesses) re-trigger.
+  const harnessItems = versionDismissed
+    ? rawHarnessItems.filter((item) => item.newlyDetectedHarness)
+    : rawHarnessItems;
+
+  const totalCount = hmItems.length + harnessItems.length;
+  if (totalCount === 0) return null;
+
+  const newlyDetectedNames = [
+    ...new Set(harnessItems.filter((item) => item.newlyDetectedHarness).map((item) => item.harnessName)),
+  ];
+  const noun = totalCount === 1 ? 'setting' : 'settings';
+  const text =
+    hmItems.length === 0 && newlyDetectedNames.length > 0
+      ? `${totalCount} new recommended ${noun} for ${newlyDetectedNames.join(', ')} — press W or run hm setup --new`
+      : `${totalCount} new recommended ${noun} in v${currentVersion} — press W or run hm setup --new`;
+
   return {
-    count: items.length,
+    count: totalCount,
     version: currentVersion,
     baselineVersion,
-    items,
-    text: `${items.length} new recommended ${noun} in v${currentVersion} — press W or run hm setup --new`,
+    items: hmItems,
+    harnessItems,
+    newlyDetectedHarnesses: [...new Set(harnessItems.filter((i) => i.newlyDetectedHarness).map((i) => i.harnessId))],
+    detectedHarnesses: detectedIds,
+    text,
   };
 }
 
@@ -532,6 +665,8 @@ function normalizeDecisionInput(decisionsOrItems) {
  *   now?: Date | string,
  *   markReviewed?: boolean,
  *   catalog?: readonly AdvisorRecommendation[] | null,
+ *   extraDecisions?: Array<{ id: string, decision: AdvisorDecisionKind }>,
+ *   seenHarnesses?: readonly string[],
  * }} [options]
  */
 export function planHmRecommendations(config, decisionsOrItems, options = {}) {
@@ -590,9 +725,21 @@ export function planHmRecommendations(config, decisionsOrItems, options = {}) {
     }
   }
 
+  for (const extra of Array.isArray(options.extraDecisions) ? options.extraDecisions : []) {
+    if (extra && typeof extra.id === 'string' && ADVISOR_DECISION_SET.has(extra.decision)) {
+      persistedDecisions.push({ id: extra.id.trim().toLowerCase(), decision: extra.decision });
+    }
+  }
+
   const nextDecisions = buildAdvisorDecisionMap(cfg.advisorDecisions, persistedDecisions, version, decidedAt);
   const shouldMarkReviewed = options.markReviewed === true || (options.markReviewed !== false && skipped.length === 0 && persistedDecisions.length > 0);
   const nextLastReviewedVersion = shouldMarkReviewed ? version : cfg.advisorLastReviewedVersion;
+  const incomingSeen = Array.isArray(options.seenHarnesses) ? options.seenHarnesses : [];
+  const nextSeenHarnesses =
+    incomingSeen.length > 0
+      ? normalizeAdvisorSeenHarnesses([...(cfg.advisorSeenHarnesses || []), ...incomingSeen])
+      : cfg.advisorSeenHarnesses;
+  const seenHarnessesChanged = JSON.stringify(nextSeenHarnesses) !== JSON.stringify(cfg.advisorSeenHarnesses || []);
 
   /** @type {Record<string, unknown>} */
   const configPatch = { ...settingChanges };
@@ -602,6 +749,9 @@ export function planHmRecommendations(config, decisionsOrItems, options = {}) {
   if (shouldMarkReviewed) {
     configPatch.advisorLastReviewedVersion = nextLastReviewedVersion;
     configPatch.advisorNoticeDismissedVersion = version;
+  }
+  if (seenHarnessesChanged) {
+    configPatch.advisorSeenHarnesses = nextSeenHarnesses;
   }
   const nextConfig = normalizeConfig({ ...cfg, ...configPatch });
   return {
@@ -613,6 +763,7 @@ export function planHmRecommendations(config, decisionsOrItems, options = {}) {
     skipped,
     nextDecisions,
     nextLastReviewedVersion,
+    nextSeenHarnesses,
     nextConfig,
     hasWrite: Object.keys(configPatch).length > 0,
   };
@@ -630,6 +781,9 @@ export function planHmRecommendations(config, decisionsOrItems, options = {}) {
  *   now?: Date | string,
  *   markReviewed?: boolean,
  *   catalog?: readonly AdvisorRecommendation[] | null,
+ *   extraDecisions?: Array<{ id: string, decision: AdvisorDecisionKind }>,
+ *   seenHarnesses?: readonly string[],
+ *   loadLatestConfigFn?: () => Record<string, unknown>,
  *   saveConfigFn?: typeof saveConfig,
  * }} [opts]
  * @feature config-writes
@@ -648,6 +802,8 @@ export function applyHmRecommendations(decisionsOrItems, opts = {}) {
     now: opts.now,
     markReviewed: opts.markReviewed,
     catalog: opts.catalog,
+    extraDecisions: opts.extraDecisions,
+    seenHarnesses: opts.seenHarnesses,
   });
 
   if (dryRun || !plan.hasWrite) {
@@ -666,7 +822,69 @@ export function applyHmRecommendations(decisionsOrItems, opts = {}) {
   }
 
   const writer = typeof opts.saveConfigFn === 'function' ? opts.saveConfigFn : saveConfig;
-  const saveRes = writer(plan.configPatch, { configDir: opts.configDir });
+  const readLatest =
+    typeof opts.loadLatestConfigFn === 'function'
+      ? opts.loadLatestConfigFn
+      : !opts.saveConfigFn
+        ? () => loadConfigReadOnly({ configDir: opts.configDir })
+        : null;
+  const hasMergeableMetadata = Boolean(
+    Array.isArray(plan.configPatch.advisorSeenHarnesses) ||
+      plan.configPatch.advisorDecisions ||
+      plan.configPatch.advisorLastReviewedVersion ||
+      plan.configPatch.advisorNoticeDismissedVersion
+  );
+  let saveRes = null;
+  if (readLatest && hasMergeableMetadata) {
+    const decisionDelta = {};
+    if (plan.configPatch.advisorDecisions && typeof plan.configPatch.advisorDecisions === 'object') {
+      for (const [k, v] of Object.entries(plan.configPatch.advisorDecisions)) {
+        if (!Object.hasOwn(baseCfg.advisorDecisions || {}, k) || JSON.stringify(baseCfg.advisorDecisions[k]) !== JSON.stringify(v)) {
+          Object.defineProperty(decisionDelta, k, { value: v, enumerable: true, writable: true, configurable: true });
+        }
+      }
+    }
+    const incomingSeen = Array.isArray(opts.seenHarnesses)
+      ? normalizeAdvisorSeenHarnesses(opts.seenHarnesses)
+      : Array.isArray(plan.configPatch.advisorSeenHarnesses)
+        ? plan.configPatch.advisorSeenHarnesses
+        : [];
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const latest = normalizeConfig(readLatest());
+      /** @type {Record<string, unknown>} */
+      const patchToWrite = { ...plan.configPatch };
+      /** @type {Record<string, unknown>} */
+      const expectedFields = {};
+      if (Array.isArray(plan.configPatch.advisorSeenHarnesses)) {
+        expectedFields.advisorSeenHarnesses = latest.advisorSeenHarnesses;
+        patchToWrite.advisorSeenHarnesses = normalizeAdvisorSeenHarnesses([
+          ...(latest.advisorSeenHarnesses || []),
+          ...incomingSeen,
+        ]);
+      }
+      if (plan.configPatch.advisorDecisions && typeof plan.configPatch.advisorDecisions === 'object') {
+        expectedFields.advisorDecisions = latest.advisorDecisions;
+        const mergedDecisions = { ...normalizeAdvisorDecisions(latest.advisorDecisions) };
+        for (const [k, v] of Object.entries(decisionDelta)) {
+          Object.defineProperty(mergedDecisions, k, { value: v, enumerable: true, writable: true, configurable: true });
+        }
+        patchToWrite.advisorDecisions = normalizeAdvisorDecisions(mergedDecisions);
+      }
+      for (const verKey of ['advisorLastReviewedVersion', 'advisorNoticeDismissedVersion']) {
+        if (verKey in patchToWrite) {
+          expectedFields[verKey] = latest[verKey] ?? null;
+          if (typeof patchToWrite[verKey] === 'string' && typeof latest[verKey] === 'string') {
+            const cmp = compareSemver(latest[verKey], /** @type {string} */ (patchToWrite[verKey]));
+            if (cmp !== null && cmp > 0) patchToWrite[verKey] = latest[verKey];
+          }
+        }
+      }
+      saveRes = writer(patchToWrite, { configDir: opts.configDir, expectedFields });
+      if (saveRes?.ok || saveRes?.code !== 'ECONFLICT') break;
+    }
+  } else {
+    saveRes = writer(plan.configPatch, { configDir: opts.configDir });
+  }
   if (!saveRes || !saveRes.ok) {
     const failed = /** @type {{ error?: string, code?: string | null }} */ (saveRes || {});
     return {
@@ -714,6 +932,7 @@ export function resetAdvisorDecisions(opts = {}) {
       advisorDecisions: {},
       advisorLastReviewedVersion: null,
       advisorNoticeDismissedVersion: null,
+      advisorSeenHarnesses: [],
     },
     { configDir: opts.configDir }
   );
@@ -723,12 +942,57 @@ export function resetAdvisorDecisions(opts = {}) {
  * Persist dismissal of the new-release advisor notice for `version` without discarding pending items.
  *
  * @param {string} version
- * @param {{ configDir?: string, saveConfigFn?: typeof saveConfig }} [opts]
+ * @param {{
+ *   configDir?: string,
+ *   seenHarnesses?: readonly string[],
+ *   existingSeenHarnesses?: readonly string[],
+ *   loadLatestConfigFn?: () => Record<string, unknown>,
+ *   saveConfigFn?: typeof saveConfig,
+ * }} [opts]
  * @feature config-writes
  * @boundary Persists versioned dismissal of the settings advisor upgrade notice atomically via saveConfig().
  */
 export function dismissAdvisorUpgradeNotice(version, opts = {}) {
   const safeVersion = normalizeAdvisorVersion(version) || getAppVersion();
   const writer = typeof opts.saveConfigFn === 'function' ? opts.saveConfigFn : saveConfig;
-  return writer({ advisorNoticeDismissedVersion: safeVersion }, { configDir: opts.configDir });
+  const incomingSeen = Array.isArray(opts.seenHarnesses) ? normalizeAdvisorSeenHarnesses(opts.seenHarnesses) : [];
+  const readLatest =
+    typeof opts.loadLatestConfigFn === 'function'
+      ? opts.loadLatestConfigFn
+      : !opts.saveConfigFn
+        ? () => loadConfigReadOnly({ configDir: opts.configDir })
+        : null;
+
+  if (readLatest) {
+    let saveRes = null;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const latest = normalizeConfig(readLatest());
+      /** @type {Record<string, unknown>} */
+      const patch = { advisorNoticeDismissedVersion: safeVersion };
+      /** @type {Record<string, unknown>} */
+      const expectedFields = { advisorNoticeDismissedVersion: latest.advisorNoticeDismissedVersion ?? null };
+      if (typeof latest.advisorNoticeDismissedVersion === 'string') {
+        const cmp = compareSemver(latest.advisorNoticeDismissedVersion, safeVersion);
+        if (cmp !== null && cmp > 0) patch.advisorNoticeDismissedVersion = latest.advisorNoticeDismissedVersion;
+      }
+      if (incomingSeen.length > 0) {
+        expectedFields.advisorSeenHarnesses = latest.advisorSeenHarnesses;
+        patch.advisorSeenHarnesses = normalizeAdvisorSeenHarnesses([
+          ...(latest.advisorSeenHarnesses || []),
+          ...incomingSeen,
+        ]);
+      }
+      saveRes = writer(patch, { configDir: opts.configDir, expectedFields });
+      if (saveRes?.ok || saveRes?.code !== 'ECONFLICT') break;
+    }
+    return saveRes;
+  }
+
+  /** @type {Record<string, unknown>} */
+  const patch = { advisorNoticeDismissedVersion: safeVersion };
+  if (incomingSeen.length > 0) {
+    const existing = Array.isArray(opts.existingSeenHarnesses) ? opts.existingSeenHarnesses : [];
+    patch.advisorSeenHarnesses = normalizeAdvisorSeenHarnesses([...existing, ...incomingSeen]);
+  }
+  return writer(patch, { configDir: opts.configDir });
 }

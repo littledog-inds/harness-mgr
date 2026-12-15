@@ -665,6 +665,7 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @property {Record<string, AdvisorDecisionRecord>} advisorDecisions
  * @property {string | null} advisorLastReviewedVersion
  * @property {string | null} advisorNoticeDismissedVersion
+ * @property {string[]} advisorSeenHarnesses
  * @property {HmUiConfig} ui
  */
 
@@ -818,6 +819,7 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @property {string | null} cliShow
  * @property {string | null} cliCategoryOverride
  * @property {string | null} [cliNote]
+ * @property {string | null} [cliScope]
  * @property {string | null} [cliSourceDir]
  * @property {'simple' | 'full' | null} cliViewModeOverride
  * @property {'ascii' | 'nerd' | 'unicode' | null} cliIconOverride

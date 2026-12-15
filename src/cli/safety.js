@@ -102,20 +102,34 @@ function validateUpdateRoute(spec, flags, positional) {
  * @returns {{ self: boolean, positional: string[] } | null} the update route for `hm update`, else null.
  * @throws {CliError}
  */
-export function validateInvocation(spec, flags, positional) {
+export function validateInvocation(spec, flags, positional, cliScope = undefined) {
   if (spec.name === 'update') return validateUpdateRoute(spec, flags, positional);
   validateFlagsForSpec(spec, flags, positional);
   if (spec.name === 'self-update') assertNoPreviewWithApply(flags);
+  if (spec.name === 'bug-report' && flags.has('--scope') && cliScope !== undefined && cliScope !== 'focused' && cliScope !== 'full') {
+    throw new CliError('Option `--scope` requires `focused` or `full`.', {
+      exitCode: 2,
+      code: 'INVALID_OPTION',
+      hint: 'Use `--scope focused` or `--scope full` with `hm bug-report`.',
+    });
+  }
   if (spec.name === 'setup') {
+    if (flags.has('--scope') && cliScope !== undefined && cliScope !== 'hm' && cliScope !== 'harnesses' && cliScope !== 'all') {
+      throw new CliError('Option `--scope` for `hm setup` requires `hm`, `harnesses`, or `all`.', {
+        exitCode: 2,
+        code: 'INVALID_OPTION',
+        hint: 'Use `--scope hm`, `--scope harnesses`, or `--scope all` (default).',
+      });
+    }
     if (flags.has('--new') && flags.has('--all')) {
       throw conflict(
         'Conflicting options `--new` and `--all` cannot be used together for `hm setup`.',
         "Use 'hm setup --new' for unreviewed recommendations since your last review, or 'hm setup --all' to include previously decided settings."
       );
     }
-    if (flags.has('--reset') && (flags.has('--new') || flags.has('--all') || flags.has('--apply-recommended'))) {
+    if (flags.has('--reset') && (flags.has('--new') || flags.has('--all') || flags.has('--apply-recommended') || flags.has('--scope'))) {
       throw conflict(
-        'Option `--reset` cannot be combined with `--new`, `--all`, or `--apply-recommended`.',
+        'Option `--reset` cannot be combined with `--new`, `--all`, `--scope`, or `--apply-recommended`.',
         "Run 'hm setup --reset' first, then run 'hm setup'."
       );
     }
@@ -149,13 +163,13 @@ export function canConfirmBareRepair(ctx, isInteractive) {
 /**
  * True when the invocation is certain to end in a usage error, so startup must stay read-only.
  */
-export function isUsageErrorInvocation({ cmd, flags, positional }) {
+export function isUsageErrorInvocation({ cmd, flags, positional, cliScope = null }) {
   if (!cmd) return false;
   const spec = findCommandSpec(cmd);
   if (!spec) return true;
   try {
     assertVersionFlagIsRootOnly(cmd, flags);
-    validateInvocation(spec, flags, positional);
+    validateInvocation(spec, flags, positional, cliScope);
   } catch {
     return true;
   }

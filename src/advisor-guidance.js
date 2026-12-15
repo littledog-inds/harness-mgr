@@ -113,6 +113,51 @@ export const ADVISOR_GUIDANCE_CATALOG = Object.freeze({
     source: 'Gemini CLI Context Files (GEMINI.md)',
     url: 'https://google-gemini.github.io/gemini-cli/docs/cli/gemini-md.html',
   }),
+  'claude-cleanup-period': g({
+    basis: 'vendor-doc',
+    source: 'Anthropic Claude Code Settings Reference (cleanupPeriodDays)',
+    url: 'https://docs.anthropic.com/en/docs/claude-code/settings',
+  }),
+  'claude-respect-gitignore': g({
+    basis: 'vendor-doc',
+    source: 'Anthropic Claude Code Settings Reference (respectGitignore)',
+    url: 'https://docs.anthropic.com/en/docs/claude-code/settings',
+  }),
+  'codex-approval-policy': g({
+    basis: 'vendor-doc',
+    source: 'OpenAI Codex CLI Configuration Reference (approval_policy)',
+    url: 'https://github.com/openai/codex/blob/main/docs/config.md',
+  }),
+  'codex-sandbox-mode': g({
+    basis: 'vendor-doc',
+    source: 'OpenAI Codex CLI Configuration Reference (sandbox_mode)',
+    url: 'https://github.com/openai/codex/blob/main/docs/config.md',
+  }),
+  'gemini-checkpointing': g({
+    basis: 'vendor-doc',
+    source: 'Google Gemini CLI Configuration Reference (general.checkpointing.enabled)',
+    url: 'https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/configuration.md',
+  }),
+  'gemini-respect-gitignore': g({
+    basis: 'vendor-doc',
+    source: 'Google Gemini CLI Configuration Reference (context.fileFiltering.respectGitIgnore)',
+    url: 'https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/configuration.md',
+  }),
+  'agy-sandbox-review': g({
+    basis: 'vendor-doc',
+    source: 'Google Antigravity CLI Documentation (Security & Approval Settings)',
+    url: 'https://antigravity.google/docs',
+  }),
+  'opencode-share-manual': g({
+    basis: 'vendor-doc',
+    source: 'OpenCode Configuration Documentation (share)',
+    url: 'https://opencode.ai/docs/config/',
+  }),
+  'hermes-terminal-approval': g({
+    basis: 'vendor-doc',
+    source: 'NousResearch Hermes Agent Documentation (approvals.mode)',
+    url: 'https://github.com/NousResearch/hermes-agent',
+  }),
 });
 
 /**

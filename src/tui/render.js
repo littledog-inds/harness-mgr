@@ -1183,6 +1183,7 @@ function buildFrame(state, cols, rows, hitMap) {
     const advisorMeta = { maxScroll: 0 };
     const builtLines = buildAdvisorModal(renderState.advisorModal, W, bodyH, advisorMeta);
     lines.push(...renderCenteredOverlay(W, bodyH, builtLines, false, bgLines));
+    if (hitMap) hitMap.advisorMaxScroll = Math.max(0, Math.floor(Number(advisorMeta.maxScroll) || 0));
   } else if (topModal === 'welcome') {
     const bgLines = getBgLines();
     const welcomeMeta = { maxScroll: 0 };

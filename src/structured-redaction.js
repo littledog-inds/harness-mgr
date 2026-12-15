@@ -12,9 +12,9 @@ export const SENSITIVE_CONTAINER_KEY_RE =
 export const SECRET_FIELD_KEY_RE =
   /(?:api[_-]?key|app[_-]?key|token|secret|password|passwd|credential|authorization|cookie|bearer|private[_-]?key)/i;
 
-// Values that are not secrets: empty, already redacted, or a reference to an environment variable.
+// Values that are not secrets: empty, already redacted, or a pure environment variable reference (no inline default value).
 const PLACEHOLDER_VALUE_RE =
-  /^(?:|\[REDACTED[^\]]*\]|\$\{[A-Za-z_][A-Za-z0-9_]*(?::?-[^}]*)?\}|\$[A-Za-z_][A-Za-z0-9_]*|%[A-Za-z_][A-Za-z0-9_]*%|\{env:[A-Za-z_][A-Za-z0-9_]*\})$/;
+  /^(?:|\[REDACTED[^\]]*\]|\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*|%[A-Za-z_][A-Za-z0-9_]*%|\{env:[A-Za-z_][A-Za-z0-9_]*\})$/;
 const MASK = '"[REDACTED]"';
 const STRING_LITERAL_RE = /"(?:[^"\\\n]|\\.)*"|'[^'\n]*'/g;
 

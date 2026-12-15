@@ -40,6 +40,28 @@ const ADVISOR_SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]{1,64})?$/;
 const ADVISOR_CTRL_RE = /[\x00-\x1f\x7f]/;
 const ADVISOR_FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 export const MAX_ADVISOR_DECISIONS = 200;
+export const MAX_ADVISOR_SEEN_HARNESSES = 64;
+const ADVISOR_HARNESS_ID_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
+
+/**
+ * Strictly normalize persisted `advisorSeenHarnesses` (catalog harness IDs already reviewed/seen).
+ * Invalid entries are dropped; returns a sorted, deduplicated array.
+ *
+ * @param {unknown} value
+ * @returns {string[]}
+ */
+export function normalizeAdvisorSeenHarnesses(value) {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set();
+  for (const raw of value) {
+    if (seen.size >= MAX_ADVISOR_SEEN_HARNESSES) break;
+    if (typeof raw !== 'string') continue;
+    const id = raw.trim().toLowerCase();
+    if (!ADVISOR_HARNESS_ID_RE.test(id) || ADVISOR_FORBIDDEN_KEYS.has(id)) continue;
+    seen.add(id);
+  }
+  return [...seen].sort();
+}
 
 /**
  * Validate a semver string stored in advisor review/dismissal metadata.

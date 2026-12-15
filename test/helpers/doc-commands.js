@@ -343,7 +343,7 @@ export function validateHmCommand(command) {
   const spec = findCommandSpec(parsed.cmd);
   if (!spec) throw createUnknownCommandError(parsed.cmd);
   assertVersionFlagIsRootOnly(parsed.cmd, parsed.flags);
-  validateInvocation(spec, parsed.flags, parsed.positional);
+  validateInvocation(spec, parsed.flags, parsed.positional, parsed.cliScope);
   validateFlagsForSpec(spec, parsed.flags, parsed.positional);
   checkOperand(spec, parsed.positional[0], parsed.flags);
   checkEnumValues(args, spec.name);

@@ -15,6 +15,7 @@ import {
 import { attachDesktopApps } from '../desktop.js';
 import { attachProcessInfo } from '../processes.js';
 import { loadDoctorWorkerModule } from './default-services.js';
+import { maybeAttachAdvisorUpgradeNotice } from './advisor.js';
 import { setMaxListeners } from 'node:events';
 
 export class RefreshController {
@@ -95,7 +96,7 @@ export class RefreshController {
   };
 
   streamHostInventory = async ({ isRefreshCurrent, bypassCaches, inventoryGen, signal }) => {
-    const { state, inventory, settings, screen } = this.session;
+    const { state, inventory, settings, screen, configExisted, stdin, stdout, isCi, appVersion, env } = this.session;
     const { scanHostHarnesses, loadConfig, listWslDistros, scanInstalledUtilitiesAsync } = this.session.services;
     let harnesses = null;
     const harnessTask = Promise.resolve(
@@ -119,6 +120,10 @@ export class RefreshController {
           ...state.config,
           pinnedVersions: latestRefreshCfg.pinnedVersions,
           ignoredHarnesses: latestRefreshCfg.ignoredHarnesses,
+          advisorDecisions: latestRefreshCfg.advisorDecisions,
+          advisorLastReviewedVersion: latestRefreshCfg.advisorLastReviewedVersion,
+          advisorNoticeDismissedVersion: latestRefreshCfg.advisorNoticeDismissedVersion,
+          advisorSeenHarnesses: latestRefreshCfg.advisorSeenHarnesses,
         };
       }
       // Harness rows carry attached desktop/process objects: compare the scan identity only and always take the live rows.
@@ -139,6 +144,9 @@ export class RefreshController {
       inventory.recomputeDoctorDiagnostics();
       // Always rebuild Discover from (latestRemoteRegistry, latest host inventory) when a fresh host scan commits
       settings.rebuildDiscoverCatalog();
+      if (configExisted && stdin.isTTY && stdout.isTTY && !isCi) {
+        maybeAttachAdvisorUpgradeNotice(state, latestRefreshCfg, appVersion, env, configExisted, null, null, state.harnesses);
+      }
       state.loading = false;
       screen.render();
     });

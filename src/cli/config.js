@@ -298,6 +298,8 @@ export async function cmdConfig(ctx) {
     console.log(`  advisorDecisions:  ${advisorDecisionCount > 0 ? c.cyan(`${advisorDecisionCount} recorded`) : c.gray('none')}`);
     console.log(`  advisorLastReviewedVersion: ${cfg.advisorLastReviewedVersion ? c.cyan(cfg.advisorLastReviewedVersion) : c.gray('none')}`);
     console.log(`  advisorNoticeDismissedVersion: ${cfg.advisorNoticeDismissedVersion ? c.cyan(cfg.advisorNoticeDismissedVersion) : c.gray('none')}`);
+    const seenHarnesses = Array.isArray(cfg.advisorSeenHarnesses) ? cfg.advisorSeenHarnesses : [];
+    console.log(`  advisorSeenHarnesses: ${seenHarnesses.length > 0 ? c.cyan(seenHarnesses.join(', ')) : c.gray('none')}`);
     const uiOverrides = [];
     if (cfg.ui?.inspectorMode) uiOverrides.push(`inspector=${cfg.ui.inspectorMode}`);
     if (typeof cfg.ui?.showRamChip === 'boolean') uiOverrides.push(`ramChip=${cfg.ui.showRamChip ? 'on' : 'off'}`);

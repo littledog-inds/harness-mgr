@@ -479,6 +479,12 @@ Single-pass scrubbing of credentials, PEM private keys, JWTs, URLs, auth headers
 
 Content-addressable config snapshots, auth-file exclusions, atomic restores, deletion, and local exports.
 
+### [`src/advisor-harnesses.js`](../src/advisor-harnesses.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `applyHarnessRecommendations` | Creates a restorable backup snapshot via createBackupSnapshot() before atomically writing supported third-party harness configs with writeFileAtomic() (0600, fail-closed on backup failure unless --force / allowWithoutBackup is explicitly set). |
+
 ### [`src/auto-backup.js`](../src/auto-backup.js)
 
 | Symbol | Boundary |
@@ -557,6 +563,13 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | `clearActivityLog` | Deletes <configDir>/activity.jsonl with unlink (never following a symlink to its target) for the explicit hm log --clear command, under the writer lock so an in-flight rotation cannot restore the deleted records. |
 | `openActivityFd` | Opens activity.jsonl with O_NOFOLLOW on a single descriptor and fstat-validates it (regular file, single link, owned by the current user, mode 0600) so symlinks, FIFOs, and hard links are refused without a check-then-use race. |
 | `readActivityLog` | Reads activity.jsonl through a single O_NOFOLLOW descriptor, refuses symlinks and non-regular files, and re-sanitizes every record before it is returned. |
+
+### [`src/advisor-harnesses.js`](../src/advisor-harnesses.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `applyHarnessRecommendations` | Creates a restorable backup snapshot via createBackupSnapshot() before atomically writing supported third-party harness configs with writeFileAtomic() (0600, fail-closed on backup failure unless --force / allowWithoutBackup is explicitly set). |
+| `applySingleHarnessEdit` | Re-reads one target harness config without following symlinks, re-patches, and writes atomically with 0600 permissions (preserving NTFS DACLs on Windows). |
 
 ### [`src/advisor.js`](../src/advisor.js)
 

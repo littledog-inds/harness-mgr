@@ -884,14 +884,15 @@ function validateSetupPayload(payload, errors) {
   if (obj.mode === 'apply-recommended') {
     if (!Array.isArray(obj.applied)) errors.push('setup(apply-recommended): "applied" must be an array');
     if (!Array.isArray(obj.changes)) errors.push('setup(apply-recommended): "changes" must be an array');
+    if (obj.harnessChanges !== undefined && !Array.isArray(obj.harnessChanges)) errors.push('setup(apply-recommended): "harnessChanges" must be an array');
+    if (obj.deferredExternal !== undefined && !Array.isArray(obj.deferredExternal)) errors.push('setup(apply-recommended): "deferredExternal" must be an array');
   } else if (obj.mode === 'reset') {
-    if (!Number.isInteger(obj.clearedCount) || obj.clearedCount < 0) {
-      errors.push('setup(reset): "clearedCount" must be a non-negative integer');
-    }
+    if (!Number.isInteger(obj.clearedCount) || obj.clearedCount < 0) errors.push('setup(reset): "clearedCount" must be a non-negative integer');
   } else {
     if (!isPlainObject(obj.summary)) errors.push('setup: "summary" must be an object');
     checkGuidanceArray(obj.recommendations, errors, 'setup: "recommendations"', 'setup.recommendations');
     if (!isPlainObject(obj.decisions)) errors.push('setup: "decisions" must be an object');
+    if (obj.detectedHarnesses !== undefined && !Array.isArray(obj.detectedHarnesses)) errors.push('setup: "detectedHarnesses" must be an array');
   }
 }
 
@@ -984,9 +985,5 @@ export function validateApiEnvelope(envelope) {
       }
     }
   }
-  return {
-    ok: errors.length === 0,
-    schemaVersion: JSON_SCHEMA_VERSION,
-    errors,
-  };
+  return { ok: errors.length === 0, schemaVersion: JSON_SCHEMA_VERSION, errors };
 }

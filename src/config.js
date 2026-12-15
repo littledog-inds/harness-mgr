@@ -7,8 +7,8 @@ import { acquireWriterLock } from './file-lock.js';
 import { jsonDeepEqual } from './json-equal.js';
 import { matchesPinnedAncestor, physicalPath } from './physical-dir.js';
 
-import { ASK_AGENT_IDS, normalizeAskAgent, normalizeNetworkTimeout, normalizeAdvisorDecisions, normalizeAdvisorVersion } from './config-values.js';
-export { ASK_AGENT_IDS, resolveAskAgentArg, MIN_CONFIG_NETWORK_TIMEOUT_MS, MAX_CONFIG_NETWORK_TIMEOUT_MS, ADVISOR_DECISION_VALUES, MAX_ADVISOR_DECISIONS, normalizeAdvisorDecisions, normalizeAdvisorVersion } from './config-values.js';
+import { ASK_AGENT_IDS, normalizeAskAgent, normalizeNetworkTimeout, normalizeAdvisorDecisions, normalizeAdvisorSeenHarnesses, normalizeAdvisorVersion } from './config-values.js';
+export { ASK_AGENT_IDS, resolveAskAgentArg, MIN_CONFIG_NETWORK_TIMEOUT_MS, MAX_CONFIG_NETWORK_TIMEOUT_MS, ADVISOR_DECISION_VALUES, MAX_ADVISOR_DECISIONS, MAX_ADVISOR_SEEN_HARNESSES, normalizeAdvisorDecisions, normalizeAdvisorSeenHarnesses, normalizeAdvisorVersion } from './config-values.js';
 
 // Windows refuses to rename over a file that a reader or scanner holds open. Config readers take no
 // lock, so wait longer than the default (785 ms in total, inside the 2 s writer-lock wait) (#611).
@@ -54,6 +54,7 @@ export const DEFAULT_CONFIG = {
   advisorDecisions: {},
   advisorLastReviewedVersion: null,
   advisorNoticeDismissedVersion: null,
+  advisorSeenHarnesses: [],
   ui: {
     showRamChip: null,
     showDoctorChip: null,
@@ -530,6 +531,7 @@ function createDefaultConfig() {
     updateOverrides: {},
     customHarnesses: [],
     advisorDecisions: {},
+    advisorSeenHarnesses: [],
     ui: normalizeUi(null),
   };
 }
@@ -615,6 +617,7 @@ export function normalizeConfig(raw) {
     advisorDecisions: normalizeAdvisorDecisions(cleaned.advisorDecisions),
     advisorLastReviewedVersion: normalizeAdvisorVersion(cleaned.advisorLastReviewedVersion),
     advisorNoticeDismissedVersion: normalizeAdvisorVersion(cleaned.advisorNoticeDismissedVersion),
+    advisorSeenHarnesses: normalizeAdvisorSeenHarnesses(cleaned.advisorSeenHarnesses),
     ui: normalizeUi(cleaned.ui),
     pinnedVersions: normalizeStringRecord(cleaned.pinnedVersions),
     ignoredHarnesses: normalizeIgnoredHarnesses(cleaned.ignoredHarnesses),

@@ -471,9 +471,7 @@ export function parseCliArgs(argv) {
       const next = rawArgs[i + 1];
       const val = a === '--scope' ? (next && !next.startsWith('-') ? rawArgs[++i] : '') : a.slice('--scope='.length);
       cliScope = val.trim().toLowerCase();
-      if (cliScope !== 'focused' && cliScope !== 'full' && !cliArgError) {
-        cliArgError = 'Option `--scope` requires `focused` or `full`.';
-      }
+      if (!cliScope && !cliArgError) cliArgError = 'Option `--scope` requires a value.';
     } else if (a === '--title') {
       flags.add('--title');
       const next = rawArgs[i + 1];
