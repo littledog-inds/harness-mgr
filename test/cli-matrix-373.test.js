@@ -589,6 +589,23 @@ function makeFixtureRepo(binSrc) {
   return dir;
 }
 
+test('#486 CLI metadata follows the specs module across import formatting changes', () => {
+  const fixture = makeFixtureRepo('// fixture');
+  try {
+    const original = extractCliMetadataFromSource(fixture);
+    writeFixtureFiles(fixture, {
+      'src/cli/shared.js': 'export { COMMAND_SPECS } from /* specs */\n  "./command-specs.js";',
+      'src/cli/command-specs.js': FIXTURE_SHARED,
+    });
+    const split = extractCliMetadataFromSource(fixture);
+    assert.deepEqual(split.inputErrors, []);
+    assert.deepEqual(split.commandSpecs.map((spec) => spec.name), ['status', 'backup']);
+    assert.deepEqual(split.globalFlags, original.globalFlags);
+  } finally {
+    rmTemp(fixture);
+  }
+});
+
 const matrixOpts = (over) => ({
   only: 'all',
   command: null,

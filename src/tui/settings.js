@@ -1,3 +1,4 @@
+import { computeScrollWindow, isEscapeKey, isSpaceKey, ruleLine } from './primitives.js';
 import { ASK_AGENT_IDS, DEFAULT_CONFIG, getConfigPath, normalizeConfig, resolveEffectiveUi, generateEnvironmentId } from '../config.js';
 import { getPendingRecommendations } from '../advisor.js';
 import { DEFAULT_REGISTRY_URL } from '../registry.js';
@@ -1330,19 +1331,6 @@ function getIgnorePickerItems(sm) {
   });
 }
 
-function computeScrollWindow(selected, totalItems, maxVisible, prevScrollStart = 0) {
-  if (totalItems <= 0 || maxVisible <= 0) {
-    return { selected: 0, scrollStart: 0, visibleCount: 0 };
-  }
-  const sel = Math.max(0, Math.min(selected || 0, totalItems - 1));
-  const cap = Math.max(1, Math.min(totalItems, maxVisible));
-  let start = Math.max(0, Math.min(prevScrollStart || 0, Math.max(0, totalItems - cap)));
-  if (sel < start) start = sel;
-  if (sel >= start + cap) start = sel - cap + 1;
-  start = Math.max(0, Math.min(start, Math.max(0, totalItems - cap)));
-  return { selected: sel, scrollStart: start, visibleCount: Math.min(cap, totalItems - start) };
-}
-
 function getBoxDimensions(totalW, totalH, isMain = false) {
   const safeW = Math.max(6, Number.isFinite(totalW) ? Math.floor(totalW) : 80);
   const safeH = Math.max(5, Number.isFinite(totalH) ? Math.floor(totalH) : 24);
@@ -1406,10 +1394,6 @@ function syncSubScroll(sm, count, opts = {}) {
   const win = computeScrollWindow(sm.subSelected, count, cap, sm.subScrollStart);
   sm.subSelected = win.selected;
   sm.subScrollStart = win.scrollStart;
-}
-
-function ruleLine(innerW) {
-  return ' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2)));
 }
 
 function formatMainValue(row, valMaxW, g) {
@@ -2380,14 +2364,6 @@ export function handleSettingsModalPaste(sm, text) {
     return true;
   }
   return false;
-}
-
-function isEscapeKey(key, str) {
-  return key?.name === 'escape' || str === '\x1b';
-}
-
-function isSpaceKey(key, str) {
-  return key?.name === 'space' || str === ' ';
 }
 
 function isBackspaceKey(key, str) {

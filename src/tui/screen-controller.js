@@ -1,0 +1,377 @@
+import { createRenderCoalescer } from './coalesce.js';
+import {
+  setOscProgressEnabled,
+  clearOscProgress,
+  OSC_PROGRESS_CLEAR,
+  getOscProgressOverrideReason,
+  SPINNER_CYCLE,
+  formatOscTitle,
+} from '../ansi.js';
+import {
+  isTerminalTooSmall,
+  getSelectedSlot,
+  getTabId,
+  getCanonicalTabIndex,
+  itemKey,
+  getVisibleTabs,
+  getEffectiveUi,
+  ALL_TABS,
+  getTopActiveModal,
+  MODAL_PRECEDENCE,
+} from './state.js';
+import { syncSelectionForState, getListForTab } from './lists.js';
+import { withDerivedFrame } from './derived.js';
+import { runWithInputSource, getInputSource } from '../remote/capability.js';
+import { buildTerminalTabTitle, buildTerminalProgressSequence, renderFrame, buildFrameDiffPayload } from './render.js';
+import { createAboutAnimator } from './about-animation.js';
+
+export class ScreenController {
+  /** @param {import('./session.js').TuiSession} session */
+  constructor(session) {
+    this.session = session;
+    this.spinTimer = null;
+    // Streaming log lines mutate the modal at once; their repaints coalesce on this timer (#270).
+    this.streamRepaint = createRenderCoalescer({ render: () => this.render({ reuseDerived: true }) });
+    this.aboutAnimator = createAboutAnimator({
+      state: session.state,
+      repaint: () => this.render({ reuseDerived: true }),
+      schedule: (start) => runWithInputSource('local', start),
+    });
+    this.activeBusyOps = 0;
+    this.pendingReleaseNotesReqId = 0;
+    this.oscTitleEnabled =
+      typeof session.opts.oscTitleEnabled === 'boolean'
+        ? session.opts.oscTitleEnabled
+        : session.services.shouldEmitTerminalOsc({ isTTY: Boolean(session.stdout.isTTY), env: session.env });
+    this.oscProgressEnabled = this.resolveCurrentOscProgressEnabled(session.cfg.oscProgress !== false);
+    this.lastOscProgress = '';
+    this.lastOscTitle = '';
+    this.isSmallTerminal = () => isTerminalTooSmall(session.stdout.columns || 110, session.stdout.rows || 30);
+    this.prevFrameState = null;
+    this.lastCols = session.stdout.columns || 110;
+    this.lastRows = session.stdout.rows || 30;
+    this.lastRenderedFrame = '';
+    this.lastRenderedModal = null;
+    /** @type {Record<string, any>} Hit regions the renderer fills each frame. */
+    this.lastHitMap = {
+      tabs: [],
+      topChips: [],
+      selfUpdateBtn: null,
+      filterPills: [],
+      sortPill: null,
+      rows: [],
+      modalItems: [],
+      helpBtn: null,
+      prefsBtn: null,
+      confirmBtns: null,
+      confirmMaxScroll: 0,
+      inspectorBounds: null,
+      inspectorMaxScroll: 0,
+      textModalMaxScroll: 0,
+      bugReportMaxScroll: 0,
+      bugReportEditBtn: null,
+      diffModalMaxScroll: 0,
+      diffModalHunkLines: [],
+      helpMaxScroll: 0,
+      helpBounds: null,
+      detailPopupBounds: null,
+      detailPopupMaxScroll: 0,
+      welcomeMaxScroll: 0,
+      psMaxScroll: 0,
+      psBounds: null,
+      noticesMaxScroll: 0,
+      noticesBounds: null,
+      noticesItems: [],
+      settingsCategories: [],
+      settingsBounds: null,
+      settingsLeftPaneBounds: null,
+      settingsConfirmBtns: null,
+      backupBounds: null,
+      backupMaxScroll: 0,
+      discoverHideBtn: null,
+      discoverLimitBtn: null,
+      subCategoryPills: [],
+      subCategoryArrows: [],
+      skillCategoryPills: [],
+      skillCategoryArrows: [],
+      ecoGroupBtn: null,
+      ecoHideBtn: null,
+      ecoPivotBtn: null,
+    };
+    this.lastClick = { tab: -1, idx: -1, ts: 0 };
+    // Paint timing for `hm remote soak` (#446).
+    this.firstPaintMs = null;
+    this.paintProbes = new Set();
+    // Dialogs that remote input opened or touched. A local key acting on one is still gated, so remote
+    // input cannot stage a change and leave the person at the keyboard to commit it.
+    this.remoteModals = new WeakSet();
+    this.renderedModals = new WeakSet();
+  }
+
+  resolveCurrentOscProgressEnabled = (configOscProgress) => {
+    const { opts, stdout, env } = this.session;
+    const { shouldEmitOscProgress } = this.session.services;
+    if (typeof opts.oscProgressEnabled === 'boolean') return opts.oscProgressEnabled;
+    return shouldEmitOscProgress({
+      isTTY: Boolean(stdout.isTTY),
+      env,
+      oscProgress: configOscProgress !== false,
+    });
+  };
+
+  applyOscProgressMode = (configOscProgress) => {
+    const { lifecycle, stdout, env } = this.session;
+    const wantEnabled = configOscProgress !== false;
+    setOscProgressEnabled(wantEnabled);
+    const prevEnabled = this.oscProgressEnabled;
+    const nextEnabled = this.resolveCurrentOscProgressEnabled(wantEnabled);
+    this.oscProgressEnabled = nextEnabled;
+    if (prevEnabled && !nextEnabled && !lifecycle.exited) {
+      clearOscProgress(stdout);
+      this.lastOscProgress = OSC_PROGRESS_CLEAR;
+    } else if (!prevEnabled && nextEnabled && !lifecycle.exited) {
+      this.lastOscProgress = '';
+    }
+    const envOverrideRaw = env?.HM_OSC_PROGRESS;
+    const envOverride =
+      envOverrideRaw !== undefined && String(envOverrideRaw).trim() !== '' ? String(envOverrideRaw).trim() : null;
+    const override = getOscProgressOverrideReason({ env });
+    return { enabled: nextEnabled, envOverride, override };
+  };
+
+  resetFrameBuffer = () => {
+    this.prevFrameState = null;
+  };
+
+  beginBusy = (message) => {
+    const { state } = this.session;
+    this.activeBusyOps += 1;
+    state.busy = this.activeBusyOps > 0;
+    if (message !== undefined) state.statusMessage = message;
+  };
+
+  endBusy = (clearMessage = false) => {
+    const { state } = this.session;
+    this.activeBusyOps = Math.max(0, this.activeBusyOps - 1);
+    state.busy = this.activeBusyOps > 0;
+    if (clearMessage && this.activeBusyOps === 0) state.statusMessage = '';
+  };
+
+  /** @param {number | string} [tab] */
+  syncSelection = (tab = this.session.state.tab) => {
+    const { state } = this.session;
+    syncSelectionForState(state, tab);
+  };
+
+  /** @param {number | string} [tabIdxOrId] */
+  resetTabSelection = (tabIdxOrId = this.session.state.tab) => {
+    const { state } = this.session;
+    const slot = getSelectedSlot(state, tabIdxOrId);
+    state.selected[slot] = 0;
+    state.selectedKey[slot] = null;
+  };
+
+  getActiveSelectionIdx = (tabIdxOrId = this.session.state.tab) => {
+    const { state } = this.session;
+    const slot = getSelectedSlot(state, tabIdxOrId);
+    return state.selected[slot] ?? 0;
+  };
+
+  getActiveItem = (tabIdxOrId = this.session.state.tab) => {
+    const { state } = this.session;
+    const list = getListForTab(state, tabIdxOrId);
+    return list[this.getActiveSelectionIdx(tabIdxOrId)];
+  };
+
+  setSelection = (tab, nextIdx, selOpts = null) => {
+    const { state } = this.session;
+    if (selOpts?.reuseDerived === true) {
+      withDerivedFrame(state, { reuse: true, quiescent: this.isDataQuiescent() }, () =>
+        this.setSelection(tab, nextIdx)
+      );
+      return;
+    }
+    const tid = getTabId(tab, state);
+    const slot = getCanonicalTabIndex(tid);
+    const list = getListForTab(state, tid);
+    if (list.length === 0) {
+      state.selected[slot] = 0;
+      state.selectedKey[slot] = null;
+      return;
+    }
+    const clamped = Math.max(0, Math.min(nextIdx, list.length - 1));
+    if (state.selected[slot] !== clamped) state.inspectorScroll = 0;
+    state.selected[slot] = clamped;
+    state.selectedKey[slot] = itemKey(tid, list[clamped]);
+  };
+
+  selectVisibleTab = (nextIdx) => {
+    const { state } = this.session;
+    const visible = getVisibleTabs(state);
+    if (visible.length === 0) return;
+    const clamped = Math.max(0, Math.min(nextIdx, visible.length - 1));
+    const target = visible[clamped];
+    if (!target) return;
+    if (state.tempRevealedTab && target.id !== state.tempRevealedTab) {
+      state.tempRevealedTab = null;
+      const updated = getVisibleTabs(state);
+      const newIdx = updated.findIndex((t) => t.id === target.id);
+      state.tab = newIdx >= 0 ? newIdx : 0;
+    } else {
+      state.tab = clamped;
+    }
+    state.inspectorScroll = 0;
+    state.filtering = false;
+  };
+
+  stopScreenUpdates = () => {
+    const { notices, stdout } = this.session;
+    notices.clearToastTimer();
+    this.streamRepaint.cancel();
+    this.aboutAnimator.stop();
+    if (this.spinTimer) {
+      clearInterval(this.spinTimer);
+      this.spinTimer = null;
+    }
+    stdout.off?.('resize', this.onResize);
+  };
+
+  updateSpinnerLifecycle = () => {
+    const { state } = this.session;
+    const reduced = Boolean(getEffectiveUi(state).reducedMotion);
+    const needsSpin = !reduced && (state.loading || state.busy || Boolean(state.modal?.running));
+    if (needsSpin && !this.spinTimer) {
+      runWithInputSource('local', () => {
+        this.spinTimer = setInterval(() => {
+          state.spinIdx = (state.spinIdx + 1) % SPINNER_CYCLE;
+          this.render({ reuseDerived: true });
+        }, 120);
+      });
+    } else if (!needsSpin && this.spinTimer) {
+      clearInterval(this.spinTimer);
+      this.spinTimer = null;
+    }
+  };
+
+  syncTerminalOsc = () => {
+    const { lifecycle, state, stdout } = this.session;
+    if ((!this.oscTitleEnabled && !this.oscProgressEnabled) || lifecycle.exited) return;
+    let out = '';
+    if (this.oscTitleEnabled) {
+      const nextTitle = formatOscTitle(buildTerminalTabTitle(state));
+      if (nextTitle !== this.lastOscTitle) {
+        out += nextTitle;
+        this.lastOscTitle = nextTitle;
+      }
+    }
+    if (this.oscProgressEnabled) {
+      const rawProg = buildTerminalProgressSequence(state);
+      const nextProg =
+        rawProg === ''
+          ? this.lastOscProgress && this.lastOscProgress !== OSC_PROGRESS_CLEAR
+            ? OSC_PROGRESS_CLEAR
+            : this.lastOscProgress
+          : rawProg;
+      if (nextProg !== this.lastOscProgress) {
+        out += nextProg;
+        this.lastOscProgress = nextProg;
+      }
+    }
+    if (out) {
+      stdout.write(out);
+    }
+  };
+
+  /** @typedef {{ reuseDerived?: boolean, fullRedraw?: boolean }} RenderOptions */
+
+  /** @param {RenderOptions} [renderOpts] */
+  render = (renderOpts = {}) => {
+    const { lifecycle, handoff, state } = this.session;
+    if (lifecycle.exited || handoff.tuiSuspended) return;
+    this.streamRepaint.notePainted();
+    // One derived-view cache per frame; spinner ticks, coalesced stream repaints, and pure
+    // selection moves keep the previous frame's lists while the state revision is unchanged (#270).
+    const reuse = Boolean(renderOpts && typeof renderOpts === 'object' && renderOpts.reuseDerived === true);
+    withDerivedFrame(state, { reuse, quiescent: this.isDataQuiescent() }, () => this.renderFrameNow(renderOpts));
+  };
+
+  // Scans, version checks, and background hydration write harness/WSL fields in place across
+  // awaits. While any of them runs, every frame rebuilds its lists so the screen and the item a
+  // handler acts on never disagree.
+  isDataQuiescent = () => {
+    const { state, refresh } = this.session;
+    return !state.loading && !state.busy && this.activeBusyOps === 0 && refresh.bgHydrationController === null;
+  };
+
+  /** @param {RenderOptions} [renderOpts] */
+  renderFrameNow = (renderOpts) => {
+    const { stdout, state, opts, remote } = this.session;
+    for (const t of ALL_TABS) this.syncSelection(t.id);
+    this.updateSpinnerLifecycle();
+    const cols = stdout.columns || 110;
+    const rows = stdout.rows || 30;
+    this.lastCols = cols;
+    this.lastRows = rows;
+    this.trackRenderedModals();
+    const nextHitMap = {};
+    const frame = renderFrame(state, cols, rows, nextHitMap);
+    this.lastRenderedFrame = frame;
+    this.lastRenderedModal = getTopActiveModal(state);
+    // QA tooling sees every paint, including ones the next paint replaces at once (#444).
+    opts.onFrame?.(frame, cols, rows);
+    this.lastHitMap = nextHitMap;
+    this.aboutAnimator.sync(Boolean(nextHitMap.aboutAnimated));
+    const forceFullRedraw = Boolean(renderOpts && typeof renderOpts === 'object' && renderOpts.fullRedraw === true);
+    const diffRes = buildFrameDiffPayload(this.prevFrameState, frame, cols, rows, { fullRedraw: forceFullRedraw });
+    this.prevFrameState = diffRes.nextState;
+    // Atomic synchronized output to eliminate flicker in Windows Terminal
+    if (diffRes.output) {
+      stdout.write(diffRes.output);
+      this.firstPaintMs ??= process.uptime() * 1000;
+      for (const probe of this.paintProbes) probe();
+    }
+    this.syncTerminalOsc();
+    remote.remoteServer?.notifyRender?.();
+  };
+
+  // Only a dialog's first paint tells who opened it: background work that remote input started
+  // (a refresh) repaints later, over dialogs the person at the keyboard opened.
+  trackRenderedModals = () => {
+    const { state } = this.session;
+    const remote = getInputSource() === 'remote';
+    for (const [prop] of MODAL_PRECEDENCE) {
+      const modal = state[prop];
+      if (!modal || typeof modal !== 'object' || this.renderedModals.has(modal)) continue;
+      this.renderedModals.add(modal);
+      if (remote) this.remoteModals.add(modal);
+    }
+  };
+
+  getTopModalObject = () => {
+    const { state } = this.session;
+    const entry = MODAL_PRECEDENCE.find(([prop]) => state[prop]);
+    const value = entry ? state[entry[0]] : null;
+    return value && typeof value === 'object' ? value : null;
+  };
+
+  markRemoteModals = () => {
+    const { state } = this.session;
+    for (const [prop] of MODAL_PRECEDENCE) {
+      if (state[prop] && typeof state[prop] === 'object') this.remoteModals.add(state[prop]);
+    }
+  };
+
+  dispatchInput = (source, fn) => {
+    const top = this.getTopModalObject();
+    const effective = source === 'remote' || (top && this.remoteModals.has(top)) ? 'remote' : 'local';
+    return runWithInputSource(effective, () => {
+      if (effective === 'remote') this.markRemoteModals();
+      return fn(effective);
+    });
+  };
+
+  onResize = () => {
+    this.resetFrameBuffer();
+    this.render({ fullRedraw: true });
+  };
+}

@@ -60,7 +60,6 @@
     "src/sync/drift-store.js": 4,
     "src/sync/mcp-sync.js": 3,
     "src/themes.js": 1,
-    "src/tui.js": 40,
     "src/tui/actions/cleanup.js": 2,
     "src/tui/actions/path-shadow.js": 1,
     "src/tui/actions/skill-drift.js": 1,

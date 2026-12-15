@@ -182,7 +182,7 @@ test('#68: checkCacheAndLocks flags harnesses exceeding threshold via h.dataByte
 test('#68: CLI cmdDoctor reads cfg.detectDesktopApps and passes desktopInfo & detectDesktopApps to runDoctorDiagnostics', () => {
   const doctorCliSource = fs.readFileSync(path.join(REPO_ROOT, 'src', 'cli', 'doctor.js'), 'utf8');
   const doctorFnStart = doctorCliSource.indexOf('export async function cmdDoctor(');
-  const doctorFnEnd = doctorCliSource.indexOf('export async function cmdRepair(');
+  const doctorFnEnd = doctorCliSource.indexOf('export async function runDoctorFixCli(');
   assert.ok(doctorFnStart !== -1 && doctorFnEnd > doctorFnStart);
   const doctorBody = doctorCliSource.slice(doctorFnStart, doctorFnEnd);
 
