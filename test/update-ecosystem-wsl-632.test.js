@@ -405,10 +405,30 @@ test('#632 review round 3: tapped formulae, custom tool roots, aliases, /mnt tar
   assert.ok(!/[\u0000-\u001f]/.test(t.name + t.id), JSON.stringify(t.name));
 });
 
-test('#632 TUI shows the reason and withholds the WSL update action when no owner command is known', () => {
+test('#632 TUI shows the reason and withholds the WSL update action when no owner command is known', async () => {
   const src = fs.readFileSync(path.join(ROOT, 'src', 'tui', 'action-menu.js'), 'utf8');
-  assert.match(src, /label: 'Update manually', hint: note/);
-  assert.match(src, /if \(item\.harness\.updateLabel\) actions\.push/);
+  assert.match(src, /buildWslUpdateMenuAction/);
+  const { buildWslUpdateMenuAction } = await import('../src/tui/update-gating.js');
+  const notices = [];
+  const manualAct = buildWslUpdateMenuAction({
+    item: {
+      kind: 'wsl-harness',
+      distro: { name: 'Ubuntu' },
+      harness: { id: 'claude', name: 'Claude Code', installedVersion: '1.0.0', updateLabel: null, updateNote: 'Installed manually' },
+    },
+    state: { harnesses: [] },
+    runInModal: () => {
+      throw new Error('must not run modal');
+    },
+    updateWslHarness: () => {
+      throw new Error('must not update');
+    },
+    setNotice: (lvl, msg) => notices.push([lvl, msg]),
+  });
+  assert.equal(manualAct?.label, 'Update manually');
+  assert.equal(manualAct?.hint, 'Installed manually');
+  manualAct.run();
+  assert.deepEqual(notices, [['info', 'Installed manually']]);
 });
 
 test('#632 owner resolution returns null for unusable input', () => {

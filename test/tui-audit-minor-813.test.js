@@ -371,7 +371,7 @@ test('#813.4: Installed footer keeps #754 five-item budget while palette exposes
   const base = {
     config: { ...configMod.DEFAULT_CONFIG, viewMode: 'simple', reducedMotion: true },
     appVersion: '2.5.0',
-    harnesses: [{ id: 'claude', name: 'Claude Code', vendor: 'Anthropic', installed: true, inPath: true, installedVersion: '2.0.0', latestVersion: '2.1.0', updateStatus: 'outdated', health: 'ok' }],
+    harnesses: [{ id: 'claude', name: 'Claude Code', vendor: 'Anthropic', installed: true, inPath: true, installedVersion: '2.0.0', latestVersion: '2.1.0', updateStatus: 'outdated', health: 'ok', updateAction: { cmd: 'npm', label: 'npm i -g @anthropic-ai/claude-code' } }],
     detectDesktopApps: true,
     desktopInfo: {
       available: true,

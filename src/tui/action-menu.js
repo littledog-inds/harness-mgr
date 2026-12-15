@@ -27,6 +27,7 @@ import {
 import { getTabId, resolveRefreshTarget } from './state.js';
 import { appendDoctorLspActions } from './doctor-lsp.js';
 import { resolveInstalledOwnedUpdate, runOwnedTargetUpdate } from './owned-update.js';
+import { buildHostUpdateMenuAction, buildWslUpdateMenuAction } from './update-gating.js';
 import { assembleActionMenu } from './action-menu-model.js';
 import { canOfferUninstall } from './actions/uninstall.js';
 import { formatSafeAgentName } from './actions/pickers.js';
@@ -440,26 +441,8 @@ export function createActionMenuController({ state, services, core, actions }) {
     } else if (tabId === 'installed' && item.kind === 'wsl-harness') {
       title = `${item.harness.name} (${item.distro.name})`;
       subtitle = `v${item.harness.installedVersion || '—'} · ${item.harness.activePath || '—'}`;
-      if (!item.harness.updateLabel) {
-        // No owning-manager command (#632): show why instead of an action that can only fail.
-        const note = item.harness.updateNote || 'No update command is known for this install.';
-        actions.push({ label: 'Update manually', hint: note, run: () => setNotice('info', note) });
-      }
-      if (item.harness.updateLabel) actions.push({
-        label: 'Update harness in WSL',
-        hint: item.harness.updateLabel,
-        run: () =>
-          runInModal(
-            `Updating ${item.harness.name} in WSL (${item.distro.name})`,
-            (onLine, signal) => updateWslHarness(item.harness, onLine, { signal }),
-            {
-              actionLabel: `Updating ${item.harness.name} in WSL (${item.distro.name})`,
-              commandLabel: item.harness.updateLabel || null,
-              beforeVersion: item.harness.installedVersion || item.harness.version || null,
-              versionTarget: { kind: 'wsl', distro: item.distro.name, id: item.harness.id, name: item.harness.name },
-            }
-          ),
-      });
+      const wslUpdAct = buildWslUpdateMenuAction({ item, state, runInModal, updateWslHarness, setNotice });
+      if (wslUpdAct) actions.push(wslUpdAct);
       actions.push({
         label: 'Rescan WSL distro',
         hint: `[w] ${item.distro.name}`,
@@ -588,20 +571,12 @@ export function createActionMenuController({ state, services, core, actions }) {
           run: () => runInModal(`Updating ${item.name}`, (onLine, signal) => runOwnedUpdate(lspOwned.target, onLine, signal), lspOwned.modalOpts),
         });
       }
-      if (item.itemKind === 'utility' && item.updateAction?.cmd) {
-        actions.push({
-          label: 'Update utility',
-          hint: item.updateAction.label,
-          run: () =>
-            runInModal(`Updating ${item.name}`, (onLine, signal) => updateHostHarness(item, onLine, { signal }), {
-              actionLabel: `Updating ${item.name}`,
-              commandLabel: item.updateAction.label,
-              beforeVersion: item.version || item.installedVersion || null,
-              allowScriptsPrefix: item.updateAction?.cwd || item.packageDir || null,
-              versionTarget: { kind: 'utility', id: item.id, name: item.name },
-              invalidates: { bucket: 'utilities', ids: [item.id] },
-            }),
-        });
+      const utilUpdAct =
+        item.itemKind === 'utility'
+          ? buildHostUpdateMenuAction({ item, state, runInModal, updateHostHarness, repairHostHarness })
+          : null;
+      if (utilUpdAct) {
+        actions.push(utilUpdAct);
       } else if (item.itemKind === 'utility') {
         if (item.bundledByHarnessId) {
           const parentHarness = (state.harnesses || []).find(
@@ -836,36 +811,8 @@ export function createActionMenuController({ state, services, core, actions }) {
     } else if (tabId === 'installed') {
       title = item.name;
       subtitle = `${item.source || 'installed'} · v${item.installedVersion || '?'}`;
-      if (item.health === 'needs-repair') {
-        actions.push({
-          label: 'Repair & verify',
-          hint: item.repairAction?.label || 'repair',
-          run: () =>
-            runInModal(
-              `Repairing ${item.name}`,
-              (onLine, signal) => repairHostHarness(item, onLine, { runDoctorAfter: true, signal }),
-              {
-                actionLabel: `Repairing ${item.name}`,
-                commandLabel: item.repairAction?.label || null,
-                beforeVersion: item.installedVersion || null,
-                versionTarget: { kind: 'harness', id: item.id, name: item.name },
-              }
-            ),
-        });
-      } else if (item.updateAction?.cmd) {
-        actions.push({
-          label: 'Update harness',
-          hint: item.updateAction.label,
-          run: () =>
-            runInModal(`Updating ${item.name}`, (onLine, signal) => updateHostHarness(item, onLine, { signal }), {
-              actionLabel: `Updating ${item.name}`,
-              commandLabel: item.updateAction.label,
-              beforeVersion: item.installedVersion || null,
-              allowScriptsPrefix: item.updateAction?.cwd || item.packageDir || null,
-              versionTarget: { kind: 'harness', id: item.id, name: item.name },
-            }),
-        });
-      }
+      const hostUpdAct = buildHostUpdateMenuAction({ item, state, runInModal, updateHostHarness, repairHostHarness });
+      if (hostUpdAct) actions.push(hostUpdAct);
       if (item.duplicates?.length) {
         actions.push({
           label: `Fix duplicates (${item.duplicates.length + 1} copies)`,
