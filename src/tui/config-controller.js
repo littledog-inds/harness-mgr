@@ -2,7 +2,7 @@ import { recordTuiActivity } from './actions.js';
 import { readRemoteControlConfig } from '../remote/policy.js';
 import { createSkillUpdateWatcher } from './skill-update-drift.js';
 import { getInputSource } from '../remote/capability.js';
-import { buildDiscoverCatalog } from '../discover.js';
+import { buildDiscoverCatalog, detectWorkspaceRepoSignals } from '../discover.js';
 import { getTabId, getVisibleTabs } from './state.js';
 import { resolveEffectiveUi } from '../config.js';
 
@@ -133,6 +133,9 @@ export class ConfigController {
 
   rebuildDiscoverCatalog = () => {
     const { state, rawServices } = this.session;
+    if (state.repoSignals === undefined && rawServices.discoverOptions?.hostProbes !== false) {
+      state.repoSignals = detectWorkspaceRepoSignals(state.cwd || process.cwd(), rawServices.discoverOptions);
+    }
     state.discoverCatalog = buildDiscoverCatalog(state, {
       registry: state.latestRemoteRegistry || undefined,
       ...rawServices.discoverOptions,

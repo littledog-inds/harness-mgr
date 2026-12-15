@@ -43,6 +43,12 @@ import { hmConfigTargets } from '../auto-backup.js';
 import { guardHarnessMutation, guardPreMutation, guardReinstall } from './pre-mutation.js';
 import { captureSkillSnapshot, reportPostSkillUpdate } from './skill-update-hints.js';
 import { formatUpdateResultRecord } from './update-plan.js';
+import {
+  DISCOVER_KIND_ALIASES,
+  formatDiscoverCliWhyTag,
+  formatDiscoverJsonItem,
+  selectDiscoverCliItems,
+} from './discover-format.js';
 
 export { sanitizeRegistryStatusForOutput };
 
@@ -201,7 +207,7 @@ export async function runRegistryUpdate(ctx, { json = false } = {}) {
 }
 
 export async function cmdDiscover(ctx) {
-  const { flags, positional, cliCategoryOverride, cliLimitOverride, signal } = ctx;
+  const { flags, positional, cliCategoryOverride, cliLimitOverride, cliCwd, signal } = ctx;
   throwIfAborted(signal);
   if (flags.has('--update')) {
     await runRegistryUpdate(ctx, { json: flags.has('--json') });
@@ -210,16 +216,15 @@ export async function cmdDiscover(ctx) {
   const [
     {
       buildDiscoverCatalog,
-      applyDiscoverCategoryLimit,
+      detectWorkspaceRepoSignals,
       ALL_SUB_CATEGORIES,
       getSubCategoriesForKind,
       resolveSubCategoryKind,
       normalizeSubCategory,
-      filterDiscoverBySubCategory,
     },
     { scanHostHarnesses },
     { scanDesktopApps },
-    { refreshRemoteRegistry },
+    { getActiveRegistry, refreshRemoteRegistry },
     { checkLatestVersions, formatStars },
     { scanEcosystemAsync },
   ] = await Promise.all([
@@ -233,31 +238,12 @@ export async function cmdDiscover(ctx) {
 
   const cfg = loadConfig();
   const kindFilter = positional[0]?.toLowerCase() || 'all';
-  const aliasMap = {
-    all: 'all',
-    new: 'new',
-    newest: 'new',
-    cli: 'cli',
-    tui: 'cli',
-    app: 'app',
-    apps: 'app',
-    desktop: 'app',
-    util: 'utility',
-    utils: 'utility',
-    utility: 'utility',
-    utilities: 'utility',
-    mcp: 'mcp',
-    mcps: 'mcp',
-    skill: 'skill',
-    skills: 'skill',
-    lsp: 'lsp',
-    lsps: 'lsp',
-  };
-  const normFilter = aliasMap[kindFilter] || kindFilter;
+  const normFilter = DISCOVER_KIND_ALIASES[kindFilter] || kindFilter;
+  const isFeedLens = normFilter === 'essential' || normFilter === 'for-you';
   let subCategoryFilter = null;
   let inferredKindFromCategory = null;
   if (flags.has('--category')) {
-    const scopedKind = normFilter !== 'all' && normFilter !== 'new' ? normFilter : null;
+    const scopedKind = normFilter !== 'all' && normFilter !== 'new' && !isFeedLens ? normFilter : null;
     const normalizedCat = normalizeSubCategory(cliCategoryOverride, scopedKind);
     if (!normalizedCat) {
       const allowedList = scopedKind ? getSubCategoriesForKind(scopedKind) : ALL_SUB_CATEGORIES;
@@ -278,9 +264,10 @@ export async function cmdDiscover(ctx) {
     }
   }
   const effectiveFilter = inferredKindFromCategory || normFilter;
-  const needsHarnesses = effectiveFilter === 'all' || effectiveFilter === 'cli' || effectiveFilter === 'new';
+  const effectiveIsFeedLens = effectiveFilter === 'essential' || effectiveFilter === 'for-you';
+  const needsHarnesses = effectiveFilter === 'all' || effectiveFilter === 'cli' || effectiveFilter === 'new' || effectiveIsFeedLens;
   const needsDesktop =
-    (effectiveFilter === 'all' || effectiveFilter === 'app' || effectiveFilter === 'new') &&
+    (effectiveFilter === 'all' || effectiveFilter === 'app' || effectiveFilter === 'new' || effectiveFilter === 'for-you') &&
     (flags.has('--desktop') || (!flags.has('--no-desktop') && cfg.detectDesktopApps));
 
   let limitPerCat = typeof cfg.discoverLimitPerCategory === 'number' ? cfg.discoverLimitPerCategory : 10;
@@ -324,16 +311,18 @@ export async function cmdDiscover(ctx) {
         needsDesktop
           ? scanDesktopApps({ signal })
           : Promise.resolve({ apps: [], installed: [], appxAvailable: false }),
-        refreshRemoteRegistry({ force: isFresh, signal }).catch((err) => {
-          if (signal?.aborted || isAbortError(err)) throw err;
-          return null;
-        }),
+        effectiveIsFeedLens && !isFresh
+          ? Promise.resolve({ registry: getActiveRegistry({ registryUrl: cfg.registryUrl || DEFAULT_REGISTRY_URL, readOnly: true }) })
+          : refreshRemoteRegistry({ force: isFresh, signal }).catch((err) => {
+              if (signal?.aborted || isAbortError(err)) throw err;
+              return null;
+            }),
       ]),
       signal
     );
     throwIfAborted(signal);
     harnesses = hostRes.harnesses;
-    if (needsHarnesses) {
+    if (needsHarnesses && (!effectiveIsFeedLens || isFresh)) {
       progress.update(isFresh ? 'Fetching latest versions and GitHub stars...' : 'Checking harness versions...');
       await raceWithAbort(
         checkLatestVersions(harnesses, { force: isFresh, includeStars: true, signal }),
@@ -355,69 +344,26 @@ export async function cmdDiscover(ctx) {
   } finally {
     progress.stop();
   }
-  // Filter & sort the full catalog FIRST, then cap per category so `new` and filtered items aren't dropped early
+  // Filter & sort the full catalog FIRST, then cap per category so `new`, `essential`, and `for-you` aren't dropped early
   const onlyNewOrHot = flags.has('--new');
   const sortTrending = flags.has('--trending');
+  const repoSnapshot = effectiveIsFeedLens ? detectWorkspaceRepoSignals(cliCwd || process.cwd()) : null;
   const fullItems = buildDiscoverCatalog(
     { harnesses, desktopInfo, ecosystem },
     { registry: regRes?.registry, harnessesScanned: needsHarnesses }
   );
-  let filtered =
-    effectiveFilter === 'all'
-      ? fullItems
-      : effectiveFilter === 'new'
-        ? fullItems.filter((it) => it.isNew).sort((a, b) => (b.addedAt || '').localeCompare(a.addedAt || ''))
-        : effectiveFilter === 'cli'
-          ? fullItems.filter((it) => it.discoverKind === 'cli' || it.discoverKind === 'tui')
-          : fullItems.filter((it) => it.discoverKind === effectiveFilter);
-  if (subCategoryFilter && subCategoryFilter !== 'all') {
-    const filterKind = effectiveFilter !== 'all' && effectiveFilter !== 'new' ? effectiveFilter : null;
-    filtered = filterDiscoverBySubCategory(filtered, subCategoryFilter, filterKind);
-  }
-  if (onlyNewOrHot) {
-    filtered = filtered.filter((it) => (it.isNew || it.isTrending) && !it.archived);
-  }
-  if (sortTrending) {
-    const momentum = (it) => (Number(it?.starDelta7d) || 0) * 4 + (Number(it?.starDelta30d) || 0);
-    filtered = [...filtered].sort(
-      (a, b) =>
-        (a.archived ? 1 : 0) - (b.archived ? 1 : 0) ||
-        momentum(b) - momentum(a) ||
-        (b.isNew ? 1 : 0) - (a.isNew ? 1 : 0) ||
-        (b.stars || 0) - (a.stars || 0) ||
-        (a.popularRank ?? 99) - (b.popularRank ?? 99) ||
-        String(a.name || '').localeCompare(String(b.name || ''))
-    );
-  }
-  const items = applyDiscoverCategoryLimit(filtered, limitPerCat);
+  const items = selectDiscoverCliItems(fullItems, effectiveFilter, {
+    subCategoryFilter,
+    onlyNewOrHot,
+    sortTrending,
+    limitPerCat,
+    harnesses,
+    desktopInfo,
+    repoSnapshot,
+  });
 
   if (flags.has('--json')) {
-    const jsonItems = items.map((it) => {
-      const compat = resolveDiscoverWorksWith(it);
-      return {
-        ...it,
-        starDelta7d: it.starDelta7d ?? null,
-        starDelta30d: it.starDelta30d ?? null,
-        lastPushedAt: it.lastPushedAt ?? null,
-        archived: Boolean(it.archived),
-        isTrending: Boolean(it.isTrending),
-        isStale: Boolean(it.isStale),
-        velocityLabel: typeof it.velocityLabel === 'string' ? it.velocityLabel : '',
-        worksWith: compat.worksWith,
-        worksWithLabel: compat.worksWithLabel,
-        platforms: Array.isArray(it.platforms) ? it.platforms : null,
-        ...(it.discoverKind === 'utility' ? { hmCore: Boolean(it.hmCore) } : {}),
-        subCategory: it.subCategory || null,
-        subCategoryLabel: it.subCategoryLabel || null,
-        ...(it.discoverKind === 'skill'
-          ? {
-              skillCategory: it.skillCategory || null,
-              skillCategoryLabel: it.skillCategoryLabel || null,
-            }
-          : {}),
-      };
-    });
-    console.log(JSON.stringify(jsonItems, null, 2));
+    console.log(JSON.stringify(items.map((it) => formatDiscoverJsonItem(it, resolveDiscoverWorksWith)), null, 2));
     return;
   }
 
@@ -488,11 +434,14 @@ export async function cmdDiscover(ctx) {
     const emptyMsg =
       effectiveFilter === 'app' && IS_WSL
         ? 'No desktop GUI apps are available natively inside WSL. Run `hm discover apps` on your Windows host.'
-        : 'No matching Discover entries.';
+        : effectiveFilter === 'for-you'
+          ? 'No tailored recommendations right now — your essentials and detected repo stack look covered.'
+          : 'No matching Discover entries.';
     outLines.push(`  ${c.gray(emptyMsg)}`);
   }
   for (const h of items) {
     const kindStr = h.discoverKind === 'utility' ? 'UTIL' : (h.discoverKind || 'cli').toUpperCase();
+    const whyTag = formatDiscoverCliWhyTag(h, c);
     const velClean = !h.archived && h.velocityLabel ? cleanSingleLine(h.velocityLabel) : '';
     const newTag = !h.archived && h.isNew ? ` ${c.yellow('[NEW]')}` : '';
     const hotTag =
@@ -508,7 +457,7 @@ export async function cmdDiscover(ctx) {
     const stateTag = h.alreadyInstalled ? ` ${c.green('[installed]')}` : '';
     const nameDisplay = h.homepage ? linkUrl(h.homepage, h.name) : h.name;
     const descRaw = cleanSingleLine(h.description || '');
-    const tagsSuffix = `${hmCoreTag}${subCatTag}${newTag}${hotTag}${archivedTag}${stateTag}`;
+    const tagsSuffix = `${whyTag}${hmCoreTag}${subCatTag}${newTag}${hotTag}${archivedTag}${stateTag}`;
     const descColWidth = discoverCols[4] || 0;
     const tagsW = visibleLength(tagsSuffix);
     const descDisplay =
@@ -604,7 +553,7 @@ export async function cmdDiscover(ctx) {
   outLines.push(
     ...wrapSegments(
       [
-        `Filter: ${c.bold('hm discover [new|cli|apps|utils|mcp|skills|lsp]')}`,
+        `Filter: ${c.bold('hm discover [essential|for-you|new|cli|apps|utils|mcp|skills|lsp]')}`,
         `Flags: ${c.bold('--new')} ${c.bold('--trending')}`,
         `Cap: ${c.bold(limitPerCat > 0 ? `top ${limitPerCat}/cat` : 'all')} (--limit <N|all>)`,
         `Refresh: ${c.bold('hm discover --update')}`,

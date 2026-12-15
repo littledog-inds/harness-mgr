@@ -45,6 +45,8 @@ export const TAB_FILTERS = {
   ],
   discover: [
     { id: 'all', label: 'All' },
+    { id: 'essential', label: 'Essential' },
+    { id: 'for-you', label: 'For You' },
     { id: 'hot', label: 'New & Hot' },
     { id: 'new', label: 'New' },
     { id: 'cli', label: 'CLIs' },
@@ -325,6 +327,8 @@ export function createInitialTuiState(overrides = {}) {
     ecosystemHarnessPivot: 'all',
     doctorDiagnostics: null,
     discoverCatalog: [],
+    repoSignals: /** @type {any} */ (undefined),
+    cwd: /** @type {string | undefined} */ (undefined),
     latestRemoteRegistry: null,
     catalogGen: 0,
     discoverLimit: typeof initialConfig.discoverLimitPerCategory === 'number' ? initialConfig.discoverLimitPerCategory : 10,

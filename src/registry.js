@@ -32,6 +32,10 @@ import {
   resolveNativeLinuxPackageManager,
   validateLinuxPackages,
 } from './linux-packages.js';
+import {
+  VALID_DISCOVER_TIERS, validateDiscoverTier, validatePairsWith, validateRepoSignals,
+  extractDiscoverFeedMeta, mergeDiscoverFeedMeta,
+} from './discover-feeds.js';
 
 export {
   SKILL_CATEGORIES,
@@ -43,6 +47,10 @@ export {
   buildNativeLinuxPackageInstallAction,
   resolveNativeLinuxPackageManager,
   validateLinuxPackages,
+  VALID_DISCOVER_TIERS,
+  validateDiscoverTier,
+  validatePairsWith,
+  validateRepoSignals,
 };
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -579,6 +587,7 @@ function validateEntry(raw, kind) {
     description: safeStr(raw.description, 220),
   };
   if (docsUrl) entry.docsUrl = docsUrl;
+  Object.assign(entry, extractDiscoverFeedMeta(raw, kind));
 
   if (kind === 'app' || kind === 'utility') {
     const serverInstall = validateServerInstall(raw.serverInstall, { safeStr, safeHttpsUrl });
@@ -762,6 +771,7 @@ function mergeById(baseList, remoteList, regType) {
       if (Array.isArray(prev.altCmds) && prev.altCmds.length > 0 && (!Array.isArray(merged.altCmds) || merged.altCmds.length === 0)) {
         merged = { ...merged, altCmds: prev.altCmds };
       }
+      merged = mergeDiscoverFeedMeta(prev, merged, regType);
       byId.set(it.id, merged);
     } else {
       byId.set(it.id, it);
@@ -1129,6 +1139,7 @@ function buildCleanEntryRecord(entry, kind) {
   };
   const cleanDocsUrl = safeHttpsUrl(entry.docsUrl);
   if (cleanDocsUrl) clean.docsUrl = cleanDocsUrl;
+  Object.assign(clean, extractDiscoverFeedMeta(entry, kind));
 
   if (kind === 'app' || kind === 'utility') {
     const serverInstall = validateServerInstall(entry.serverInstall, { safeStr, safeHttpsUrl });

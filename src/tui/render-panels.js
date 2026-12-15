@@ -1,4 +1,5 @@
 import { formatInspectorVersion, kvRow } from './primitives.js';
+import { formatDiscoverRowBadges, appendDiscoverFeedInspectorRows } from './discover-badges.js';
 import { IS_WIN } from '../platform.js';
 import { appendDesktopCompanionRows, appendUtilityArchAndDocsRows, formatDesktopRowArchTag } from './app-detail.js';
 import { formatSkillVersionTag, pushSkillProvenanceFields, resolveSkillDuplicateStatus } from './ecosystem.js';
@@ -250,6 +251,8 @@ export function buildDiscoverCategoryRail(state, width, height, hitMap = null) {
   const activeSubCat = getActiveDiscoverSubCategory(state, activeFilter);
   const catIcons = {
     all: icons.star,
+    essential: icons.ok,
+    'for-you': icons.ahead,
     hot: icons.ahead,
     new: icons.update,
     cli: icons.cli,
@@ -284,7 +287,7 @@ export function buildDiscoverCategoryRail(state, width, height, hitMap = null) {
     const isExpandable = subCats.length > 0;
     const isAct = f.id === activeFilter;
     const isExpanded = isExpandable && isAct;
-    const cnt = applyDiscoverCategoryLimit(applyTabCategoryFilter('discover', rawAll, f.id), limit).length;
+    const cnt = applyDiscoverCategoryLimit(applyTabCategoryFilter('discover', rawAll, f.id, state), limit).length;
     const chevron = isExpanded ? (isAscii ? 'v ' : '▾ ') : (isAscii ? '> ' : '▸ ');
     const prefix = isExpandable
       ? isAct
@@ -569,7 +572,7 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
       if (tabId === 'installed' && f.id === 'wsl') {
         cnt = getWslFlatRows(state).length;
       } else {
-        const catItems = applyTabCategoryFilter(tabId, rawAll, f.id);
+        const catItems = applyTabCategoryFilter(tabId, rawAll, f.id, state);
         cnt = tabId === 'discover' ? applyDiscoverCategoryLimit(catItems, discoverLimit).length : catItems.length;
       }
       return { f, cnt };
@@ -952,10 +955,11 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
     }
   } else if (tabId === 'discover') {
     const cbW = showBatchCheckboxes ? 4 : 0;
-    const showType = activeFilter === 'all' || activeFilter === 'hot' || activeFilter === 'new';
+    const isFeedLens = activeFilter === 'essential' || activeFilter === 'for-you';
+    const showType = activeFilter === 'all' || isFeedLens || activeFilter === 'hot' || activeFilter === 'new';
     const typeW = showType ? 6 : 0;
-    const starW = innerW >= 46 + cbW ? 9 : 0;
-    const viaW = innerW >= 52 + cbW ? 8 : 0;
+    const starW = innerW >= (isFeedLens ? 54 : 46) + cbW ? 9 : 0;
+    const viaW = innerW >= (isFeedLens ? 68 : 52) + cbW ? 8 : 0;
     const stW = 8;
     const nameW = Math.max(10, innerW - 3 - cbW - typeW - starW - viaW - stW);
 
@@ -973,7 +977,11 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
     }
 
     if (list.length === 0) {
-      content.push(`  ${theme.muted('No matching Discover items.')}`);
+      const emptyTxt =
+        activeFilter === 'for-you'
+          ? 'No tailored recommendations right now.'
+          : 'No matching Discover items.';
+      content.push(`  ${theme.muted(emptyTxt)}`);
     } else {
       for (let i = 0; i < visible.length; i++) {
         if (discoverDisplayRows && visible[i].kind === 'divider') {
@@ -1006,58 +1014,7 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
                     : h.discoverKind === 'lsp'
                       ? theme.info('LSP')
                       : theme.accent2('CLI');
-        const safeVel = !h.archived && h.isTrending ? sanitizeText(h.velocityLabel || '').trim() : '';
-        let badgeStyled = '';
-        let badgeLen = 0;
-        const maxBadgeBudget = Math.max(0, nameW - 1 - 8);
-        if (h.archived === true) {
-          const archTxt = ' ARCHIVED';
-          const archW = visibleLength(archTxt);
-          if (archW <= maxBadgeBudget) {
-            badgeStyled = theme.warn(archTxt);
-            badgeLen = archW;
-          }
-        } else {
-          const isHmCore = h.discoverKind === 'utility' && h.hmCore === true;
-          const coreFull = isHmCore ? ' HM Core' : '';
-          const coreShort = isHmCore ? ' CORE' : '';
-          let coreTxt = '';
-          if (isHmCore) {
-            if (visibleLength(coreFull) <= maxBadgeBudget) {
-              coreTxt = coreFull;
-            } else if (visibleLength(coreShort) <= maxBadgeBudget) {
-              coreTxt = coreShort;
-            }
-          }
-          if (coreTxt) {
-            badgeStyled += theme.info(coreTxt);
-            badgeLen += visibleLength(coreTxt);
-          }
-          const newTxt = h.isNew ? ' NEW' : '';
-          const newW = newTxt ? visibleLength(newTxt) : 0;
-          let hotTxt = '';
-          if (h.isTrending) {
-            const fullHot = safeVel ? ` HOT ${safeVel}` : ' HOT';
-            const shortHot = safeVel ? ` ${safeVel}` : ' HOT';
-            const fullW = visibleLength(fullHot);
-            const shortW = visibleLength(shortHot);
-            if (badgeLen + newW + fullW <= Math.max(0, nameW - 1 - 10)) {
-              hotTxt = fullHot;
-            } else if (badgeLen + newW + shortW <= maxBadgeBudget) {
-              hotTxt = shortHot;
-            } else if (badgeLen + newW + 4 <= maxBadgeBudget) {
-              hotTxt = ' HOT';
-            }
-          }
-          if (newTxt && badgeLen + newW <= maxBadgeBudget) {
-            badgeStyled += theme.accent(newTxt);
-            badgeLen += newW;
-          }
-          if (hotTxt && badgeLen + visibleLength(hotTxt) <= maxBadgeBudget) {
-            badgeStyled += theme.ok(hotTxt);
-            badgeLen += visibleLength(hotTxt);
-          }
-        }
+        const { badgeStyled, badgeLen } = formatDiscoverRowBadges(h, { nameW, activeFilter, theme, sanitizeText, visibleLength });
         const nameMax = Math.max(8, nameW - 1 - badgeLen);
         const nameBase = isSel
           ? (s) => c.bold(theme.text(s))
@@ -1499,6 +1456,7 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
         innerW
       )
     );
+    appendDiscoverFeedInspectorRows(content, item, { innerW, kvRow, theme, sanitizeText });
     // #681: every toolchain prerequisite with live status, one per line.
     if (Array.isArray(item.requires) && item.requires.length > 0) {
       const reqBudget = Math.max(4, innerW - 12);

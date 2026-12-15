@@ -1026,10 +1026,12 @@ test('tui: unified Installed tab, universal filter/sort bars, hitMaps, and exact
           assert.ok(hitMap.rows.length === 6 && hitMap.rows[0].row === 7, 'Unified Installed rows should start at Row 7');
         }
         if (tab === 1 && cols >= 108) {
-          assert.equal(hitMap.filterPills.length, 9, '3-pane Discover rail must expose all 9 categories');
+          assert.equal(hitMap.filterPills.length, TAB_FILTERS.discover.length, '3-pane Discover rail must expose all Discover categories');
           assert.ok(
-            hitMap.filterPills.some((p) => p.filterId === 'hot'),
-            '3-pane Discover rail must include hot (New & Hot) filter pill'
+            hitMap.filterPills.some((p) => p.filterId === 'essential') &&
+              hitMap.filterPills.some((p) => p.filterId === 'for-you') &&
+              hitMap.filterPills.some((p) => p.filterId === 'hot'),
+            '3-pane Discover rail must include essential, for-you, and hot filter pills'
           );
           assert.ok(hitMap.discoverHideBtn && hitMap.discoverLimitBtn, '3-pane Discover rail must expose Hide and Limit buttons');
         }
@@ -5630,7 +5632,7 @@ test('v25 task5 tui: Simple View chrome, visibleTabs hiding & tempRevealedTab, S
   assert.equal(discWideLines.length, 30);
   for (const l of discWideLines) assert.ok(visibleLength(l) <= 120);
   assert.equal(discPopupHitWide.inspectorBounds, null);
-  assert.equal(discPopupHitWide.filterPills.length, 9, 'Discover 2-pane popup mode keeps left category rail at W>=108');
+  assert.equal(discPopupHitWide.filterPills.length, TAB_FILTERS.discover.length, 'Discover 2-pane popup mode keeps left category rail at W>=108');
   assert.ok(
     discPopupHitWide.filterPills.some((p) => p.filterId === 'hot'),
     'Discover 2-pane popup mode rail must include hot filter pill'

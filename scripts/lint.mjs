@@ -5,6 +5,7 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
+  VALID_DISCOVER_TIERS,
   VALID_PLATFORMS,
   VALID_SKILL_CATEGORIES,
   VALID_SUB_CATEGORIES,
@@ -691,6 +692,39 @@ function checkRegistryCatalog() {
           errors.push(
             `catalog/registry.json: "harnesses" entry "${valItem.id}" has an invalid "tier" (${JSON.stringify(rawItem.tier)}); expected 1 or 2`
           );
+        }
+        if (rawItem.discoverTier !== undefined && (!valItem.discoverTier || rawItem.discoverTier !== valItem.discoverTier)) {
+          errors.push(
+            `catalog/registry.json: "harnesses" entry "${valItem.id}" has an invalid "discoverTier" (${JSON.stringify(rawItem.discoverTier)}); allowed: ${VALID_DISCOVER_TIERS.join(', ')}`
+          );
+        }
+      } else if (rawItem.tier !== undefined) {
+        if (!valItem.tier || rawItem.tier !== valItem.tier) {
+          errors.push(
+            `catalog/registry.json: "${cat}" entry "${valItem.id}" has an invalid "tier" (${JSON.stringify(rawItem.tier)}); allowed: ${VALID_DISCOVER_TIERS.join(', ')}`
+          );
+        }
+      }
+      if (rawItem.pairsWith !== undefined) {
+        if (!valItem.pairsWith) {
+          errors.push(`catalog/registry.json: "${cat}" entry "${valItem.id}" has an invalid "pairsWith" field`);
+        } else if (
+          !Array.isArray(rawItem.pairsWith) ||
+          rawItem.pairsWith.length !== valItem.pairsWith.length ||
+          rawItem.pairsWith.some((t, i) => t !== valItem.pairsWith[i])
+        ) {
+          errors.push(`catalog/registry.json: "${cat}" entry "${valItem.id}" must use canonical deduplicated lowercase IDs in "pairsWith"`);
+        }
+      }
+      if (rawItem.repoSignals !== undefined) {
+        if (!valItem.repoSignals) {
+          errors.push(`catalog/registry.json: "${cat}" entry "${valItem.id}" has an invalid "repoSignals" field`);
+        } else if (
+          !Array.isArray(rawItem.repoSignals) ||
+          rawItem.repoSignals.length !== valItem.repoSignals.length ||
+          rawItem.repoSignals.some((s, i) => s !== valItem.repoSignals[i])
+        ) {
+          errors.push(`catalog/registry.json: "${cat}" entry "${valItem.id}" must use canonical deduplicated entries in "repoSignals"`);
         }
       }
     }

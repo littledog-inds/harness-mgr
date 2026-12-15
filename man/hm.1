@@ -824,14 +824,20 @@ Detect companion AI desktop apps and linked CLIs
 .br
 \ \ hm desktop \-\-json
 .TP
-.B hm discover [all|new|cli|apps|utils|mcp|skills|lsp] [\-\-category <slug>] [\-\-new] [\-\-trending] [\-\-limit <N|all>] [\-\-fresh] [\-\-update] [\-\-desktop|\-\-no\-desktop] [\-\-plain|\-\-json]
+.B hm discover [all|essential|for\-you|new|cli|apps|utils|mcp|skills|lsp] [\-\-category <slug>] [\-\-new] [\-\-trending] [\-\-cwd <dir>] [\-\-limit <N|all>] [\-\-fresh] [\-\-update] [\-\-desktop|\-\-no\-desktop] [\-\-plain|\-\-json]
 Browse available AI harnesses, apps, utilities, MCPs, skills, and LSPs
 .br
-\fBOptions:\fR \-\-category, \-\-new, \-\-trending, \-\-limit, \-\-fresh, \-\-update, \-\-desktop, \-\-no\-desktop, \-\-plain, \-\-json
+\fBOptions:\fR \-\-category, \-\-new, \-\-trending, \-\-cwd, \-\-limit, \-\-fresh, \-\-update, \-\-desktop, \-\-no\-desktop, \-\-plain, \-\-json
 .br
 \fBExamples:\fR
 .br
 \ \ hm discover
+.br
+\ \ hm discover essential
+.br
+\ \ hm discover for\-you
+.br
+\ \ hm discover for\-you \-\-cwd ./my\-repo
 .br
 \ \ hm discover \-\-new \-\-trending
 .br
