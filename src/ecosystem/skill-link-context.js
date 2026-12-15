@@ -9,260 +9,63 @@
 
 /** Top-level local directories and common English/tech slash-pairs that are never a GitHub `owner` in `owner/repo`. */
 const NON_REPO_OWNERS = new Set([
-  'references',
-  'scripts',
-  'assets',
-  'src',
-  'lib',
-  'bin',
-  'dist',
-  'build',
-  'out',
-  'docs',
-  'doc',
-  'test',
-  'tests',
-  'spec',
-  'specs',
-  'config',
-  'configs',
-  'templates',
-  'examples',
-  'samples',
-  'fixtures',
-  'packages',
-  'apps',
-  'cmd',
-  'pkg',
-  'internal',
-  'node_modules',
-  'vendor',
-  'public',
-  'static',
-  'tmp',
-  'temp',
-  'var',
-  'etc',
-  'usr',
-  'opt',
-  'home',
-  'users',
-  'path',
-  'dir',
-  'folder',
-  'skill',
-  'skills',
-  'project',
-  'workspace',
-  'local',
-  'and',
-  'or',
-  'yes',
-  'no',
-  'on',
-  'off',
-  'true',
-  'false',
-  'in',
-  'read',
-  'write',
-  'http',
-  'https',
-  'ci',
-  'cd',
-  'stdin',
-  'stdout',
-  'stderr',
-  'input',
-  'output',
-  'client',
-  'server',
-  'left',
-  'right',
-  'up',
-  'down',
-  'before',
-  'after',
-  'old',
-  'new',
-  'add',
-  'remove',
-  'create',
-  'delete',
-  'start',
-  'stop',
-  'open',
-  'close',
-  'win',
-  'windows',
-  'mac',
-  'macos',
-  'linux',
-  'unix',
-  'posix',
-  'wsl',
-  'get',
-  'post',
-  'put',
-  'patch',
-  'dev',
-  'prod',
-  'staging',
-  'debug',
-  'release',
-  'utf8',
-  'ascii',
-  'json',
-  'yaml',
-  'toml',
-  'xml',
-  'csv',
-  'tsv',
+  'references', 'scripts', 'assets', 'src', 'lib', 'bin', 'dist', 'build', 'out', 'docs', 'doc',
+  'test', 'tests', 'spec', 'specs', 'config', 'configs', 'templates', 'examples', 'samples', 'fixtures',
+  'packages', 'apps', 'cmd', 'pkg', 'internal', 'node_modules', 'vendor', 'public', 'static',
+  'tmp', 'temp', 'var', 'etc', 'usr', 'opt', 'home', 'users', 'path', 'dir', 'folder',
+  'skill', 'skills', 'project', 'workspace', 'local', 'and', 'or', 'yes', 'no', 'on', 'off',
+  'true', 'false', 'in', 'read', 'write', 'http', 'https', 'ci', 'cd', 'stdin', 'stdout', 'stderr',
+  'input', 'output', 'client', 'server', 'left', 'right', 'up', 'down', 'before', 'after',
+  'old', 'new', 'add', 'remove', 'create', 'delete', 'start', 'stop', 'open', 'close',
+  'win', 'windows', 'mac', 'macos', 'linux', 'unix', 'posix', 'wsl', 'get', 'post', 'put', 'patch',
+  'dev', 'prod', 'staging', 'debug', 'release', 'utf8', 'ascii', 'json', 'yaml', 'toml', 'xml', 'csv', 'tsv',
 ]);
 
 /** Common file extensions used to distinguish `dir/file.ext` from `owner/repo` slugs. */
 const COMMON_FILE_EXTS = new Set([
-  'md',
-  'markdown',
-  'txt',
-  'sh',
-  'bash',
-  'zsh',
-  'fish',
-  'ps1',
-  'psm1',
-  'psd1',
-  'bat',
-  'cmd',
-  'js',
-  'mjs',
-  'cjs',
-  'jsx',
-  'ts',
-  'mts',
-  'cts',
-  'tsx',
-  'py',
-  'rb',
-  'pl',
-  'php',
-  'go',
-  'rs',
-  'java',
-  'kt',
-  'swift',
-  'c',
-  'h',
-  'cc',
-  'cpp',
-  'hpp',
-  'cs',
-  'json',
-  'jsonc',
-  'jsonl',
-  'yaml',
-  'yml',
-  'toml',
-  'ini',
-  'cfg',
-  'conf',
-  'xml',
-  'html',
-  'htm',
-  'css',
-  'scss',
-  'less',
-  'sql',
-  'csv',
-  'tsv',
-  'env',
-  'log',
-  'lock',
-  'pdf',
-  'png',
-  'jpg',
-  'jpeg',
-  'gif',
-  'svg',
-  'webp',
-  'zip',
-  'tar',
-  'gz',
-  'tgz',
-  'exe',
-  'dll',
-  'so',
-  'dylib',
+  'md', 'markdown', 'txt', 'sh', 'bash', 'zsh', 'fish', 'ps1', 'psm1', 'psd1', 'bat', 'cmd',
+  'js', 'mjs', 'cjs', 'jsx', 'ts', 'mts', 'cts', 'tsx', 'py', 'rb', 'pl', 'php', 'go', 'rs',
+  'java', 'kt', 'swift', 'c', 'h', 'cc', 'cpp', 'hpp', 'cs', 'json', 'jsonc', 'jsonl',
+  'yaml', 'yml', 'toml', 'ini', 'cfg', 'conf', 'xml', 'html', 'htm', 'css', 'scss', 'less',
+  'sql', 'csv', 'tsv', 'env', 'log', 'lock', 'pdf', 'png', 'jpg', 'jpeg', 'gif', 'svg', 'webp',
+  'zip', 'tar', 'gz', 'tgz', 'exe', 'dll', 'so', 'dylib',
 ]);
 
 /** Unmistakable metasyntactic / placeholder basename stems for any inline-code or prose path. */
 const PLACEHOLDER_STEMS = new Set([
-  'foo',
-  'bar',
-  'baz',
-  'qux',
-  'quux',
-  'placeholder',
-  'dummy',
-  'my-script',
-  'my_script',
-  'your-script',
-  'your_script',
-  'some-script',
-  'some_script',
-  'script-name',
-  'script_name',
-  'my-tool',
-  'my_tool',
-  'your-tool',
-  'your_tool',
-  'tool-name',
-  'tool_name',
-  'my-file',
-  'my_file',
-  'your-file',
-  'your_file',
-  'some-file',
-  'some_file',
-  'file-name',
-  'file_name',
-  'doc-name',
-  'doc_name',
-  'topic-name',
-  'topic_name',
-  'ref-name',
-  'ref_name',
-  'my-ref',
-  'my_ref',
-  'your-ref',
-  'your_ref',
-  'example-script',
-  'example_script',
-  'sample-script',
-  'sample_script',
-  'example-doc',
-  'example_doc',
-  'sample-doc',
-  'sample_doc',
-  'example-ref',
-  'example_ref',
+  'foo', 'bar', 'baz', 'qux', 'quux', 'placeholder', 'dummy',
+  'my-script', 'my_script', 'your-script', 'your_script', 'some-script', 'some_script', 'script-name', 'script_name',
+  'my-tool', 'my_tool', 'your-tool', 'your_tool', 'tool-name', 'tool_name',
+  'my-file', 'my_file', 'your-file', 'your_file', 'some-file', 'some_file', 'file-name', 'file_name',
+  'doc-name', 'doc_name', 'topic-name', 'topic_name', 'ref-name', 'ref_name', 'my-ref', 'my_ref', 'your-ref', 'your_ref',
+  'example-script', 'example_script', 'sample-script', 'sample_script',
+  'example-doc', 'example_doc', 'sample-doc', 'sample_doc', 'example-ref', 'example_ref',
 ]);
 
 /** Generic placeholder stems specifically for `scripts/<stem>.<ext>` prose/inline-code examples. */
 const SCRIPT_PLACEHOLDER_STEMS = new Set(['tool', 'script', 'example', 'sample']);
 
 const MAX_SENTENCE_LOOK = 1024;
+const MAX_REPO_SLUG_LEN = 140; // 39 (owner) + 1 ('/') + 100 (repo)
 const REPO_OWNER_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,37}[A-Za-z0-9]$/;
 const REPO_NAME_RE = /^[A-Za-z0-9._-]{2,100}$/;
-const DIRECTIVE_START_RE = /^hm-(?:external-start(?:$|\s|:)|ignore-start(?:\s*:\s*(?:skill-broken-reference|external)(?:$|\s|:)|(?:\s|$)))/i;
-const DIRECTIVE_END_RE = /^hm-(?:external-end(?:$|\s|:)|ignore-end(?:\s*:\s*(?:skill-broken-reference|external)(?:$|\s|:)|(?:\s|$)))/i;
+const DIRECTIVE_START_RE = /^hm-(?:external-start(?:$|\s|:)|ignore-start(?:\s*:\s*(?:skill-broken-reference|external)(?:$|\s|:)|$))/i;
+const DIRECTIVE_END_RE = /^hm-(?:external-end(?:$|\s|:)|ignore-end(?:\s*:\s*(?:skill-broken-reference|external)(?:$|\s|:)|$))/i;
 const DIRECTIVE_LINE_RE = /^hm-(?:external(?:$|\s|:)|ignore-ref(?:$|\s|:)|ignore\s*:\s*(?:skill-broken-reference|external)(?:$|\s|:))/i;
 const URL_SCHEME_RE = /^(?:https?|git|ssh|ftp|mailto):\/\//i;
 const REMOTE_URL_PREFIX_RE = /^(?:https?:\/\/|git@|ssh:\/\/|git:\/\/)/i;
 const EXTERNAL_REPO_PHRASE_RE = /^(?:(?:another|a\s+separate|an?\s+external|other|the\s+target|the\s+upstream|the\s+remote|the\s+source|the\s+central)\s+repo(?:sitory|s)?|another\s+github\s+repo(?:sitory)?)\b/i;
 const ATTRIBUTION_PREP_RE = /(?:^|[\s(,:;])(?:hosted\s+in|lives?\s+in|located\s+in|shipped\s+in|maintained\s+in|provided\s+by|defined\s+in|stored\s+in|from|in|inside|within|under|of|via)\s+/gi;
-const EXAMPLE_CUE_RE = /(?:^|[\s(,;:])(?:e\.g\.?,?|for\s+example|for\s+instance|such\s+as|examples?:|illustrative|placeholder)(?:$|[\s,;:)])/i;
-const PAREN_EXAMPLE_START_RE = /^\(\s*(?:e\.g\.?,?|for\s+example|for\s+instance|such\s+as|examples?:|illustrative|placeholder)(?:$|[\s,;:)])/i;
+const CLAUSE_BOUNDARY_RE = /,\s+(?:(?:and\s+)?(?:then|next|afterwards?|finally)|but|yet|however|whereas|instead)\b/gi;
+const EXAMPLE_CUE_RE = /(?:^|[\s(,;:])(?:e\.g\.?,?|for\s+example|for\s+instance|such\s+as|examples?:)(?:$|[\s,;:)])/i;
+const PAREN_EXAMPLE_START_RE = /^\(\s*(?:e\.g\.?,?|for\s+example|for\s+instance|such\s+as|examples?:)(?:$|[\s,;:)])/i;
+
+/** Common inline/void HTML tags that can follow a real file path (e.g. `scripts/validate.sh<br>`) and are not template placeholders. */
+const HTML_TAG_NAMES = new Set([
+  'br', 'hr', 'wbr', 'p', 'div', 'span', 'code', 'pre', 'em', 'strong', 'kbd', 'samp',
+  'sub', 'sup', 'small', 'mark', 'del', 'ins', 'td', 'th', 'tr', 'thead', 'tbody', 'table',
+  'li', 'ul', 'ol', 'dl', 'dt', 'dd', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'img', 'details', 'summary',
+]);
 
 /**
  * Find CommonMark inline backtick code spans on one line in strict O(n) worst-case time.
@@ -337,6 +140,131 @@ export function codeSpanAt(spans, pos) {
     else return s;
   }
   return null;
+}
+
+/**
+ * Scan a line in strict O(n) time for inline code spans and HTML comments (including multiline
+ * comments carried across lines), returning `maskedLine` where HTML comment ranges are replaced
+ * with equal-length spaces so offsets stay identical while comment text cannot affect prose checks.
+ *
+ * @param {string} line
+ * @param {boolean} [inHtmlComment]
+ * @returns {{ codeSpans: CodeSpan[], comments: HtmlComment[], inHtmlComment: boolean, maskedLine: string }}
+ */
+export function scanLineTokens(line, inHtmlComment = false) {
+  if (!inHtmlComment && !line.includes('<!--')) {
+    const codeSpans = line.includes('`') ? findInlineCodeSpans(line) : [];
+    return { codeSpans, comments: [], inHtmlComment: false, maskedLine: line };
+  }
+  /** @type {HtmlComment[]} */
+  const comments = [];
+  /** @type {CodeSpan[]} */
+  const codeSpans = [];
+  let openComment = inHtmlComment;
+  let pos = 0;
+
+  if (openComment) {
+    const close = line.indexOf('-->', 0);
+    if (close === -1) {
+      comments.push({ start: 0, end: line.length, inner: '' });
+      return { codeSpans, comments, inHtmlComment: true, maskedLine: ' '.repeat(line.length) };
+    }
+    comments.push({ start: 0, end: close + 3, inner: '' });
+    openComment = false;
+    pos = close + 3;
+  }
+
+  if (line.indexOf('<!--', pos) === -1) {
+    if (pos < line.length && line.indexOf('`', pos) !== -1) {
+      for (const s of findInlineCodeSpans(line.slice(pos))) {
+        codeSpans.push({
+          start: s.start + pos,
+          end: s.end + pos,
+          contentStart: s.contentStart + pos,
+          contentEnd: s.contentEnd + pos,
+        });
+      }
+    }
+  } else {
+    /** @type {Array<{ start: number, end: number, ticks: number }>} */
+    const runs = [];
+    /** @type {Map<number, number[]>} */
+    const byLen = new Map();
+    const len = line.length;
+    let scan = pos;
+    while (scan < len) {
+      if (line[scan] !== '`') {
+        scan++;
+        continue;
+      }
+      const start = scan;
+      while (scan < len && line[scan] === '`') scan++;
+      const ticks = scan - start;
+      const runIdx = runs.length;
+      runs.push({ start, end: scan, ticks });
+      let list = byLen.get(ticks);
+      if (!list) byLen.set(ticks, (list = []));
+      list.push(runIdx);
+    }
+    /** @type {Map<number, number>} */
+    const cursors = new Map();
+    let r = 0;
+    let i = pos;
+    const initialComment = line.indexOf('<!--', pos);
+    let nextComment = initialComment === -1 ? len : initialComment;
+    while (i < len) {
+      while (r < runs.length && runs[r].start < i) r++;
+      const nextTick = r < runs.length ? runs[r].start : len;
+      if (nextComment < i) {
+        const foundComment = line.indexOf('<!--', i);
+        nextComment = foundComment === -1 ? len : foundComment;
+      }
+      if (nextTick === len && nextComment === len) break;
+      if (nextTick < nextComment) {
+        const open = runs[r];
+        const list = byLen.get(open.ticks);
+        let c = cursors.get(open.ticks) || 0;
+        if (list) {
+          while (c < list.length && list[c] <= r) c++;
+          cursors.set(open.ticks, c);
+        }
+        if (list && c < list.length) {
+          const closeIdx = list[c];
+          const close = runs[closeIdx];
+          codeSpans.push({ start: open.start, end: close.end, contentStart: open.end, contentEnd: close.start });
+          cursors.set(open.ticks, c + 1);
+          i = close.end;
+          r = closeIdx + 1;
+        } else {
+          i = open.end;
+          r++;
+        }
+      } else {
+        const close = line.indexOf('-->', nextComment + 4);
+        if (close === -1) {
+          comments.push({ start: nextComment, end: len, inner: '' });
+          openComment = true;
+          break;
+        }
+        comments.push({ start: nextComment, end: close + 3, inner: line.slice(nextComment + 4, close).trim() });
+        i = close + 3;
+      }
+    }
+  }
+
+  let maskedLine = line;
+  if (comments.length > 0) {
+    let out = '';
+    let cursor = 0;
+    for (const cm of comments) {
+      out += line.slice(cursor, cm.start);
+      out += ' '.repeat(cm.end - cm.start);
+      cursor = cm.end;
+    }
+    out += line.slice(cursor);
+    maskedLine = out;
+  }
+  return { codeSpans, comments, inHtmlComment: openComment, maskedLine };
 }
 
 /**
@@ -423,15 +351,35 @@ export function isInsideComment(comments, pos) {
 }
 
 /**
- * True when `start` is the target of a Markdown link `[label](target)` or `[label](<target>)`.
+ * True when `start` is the target of a Markdown link `[label](target)`, `[label]( <target> )`,
+ * or CommonMark reference link definition `[label]: target` / `[label]: <target>`.
  *
  * @param {string} line
  * @param {number} start
  * @returns {boolean}
  */
 export function isMarkdownLinkTarget(line, start) {
-  if (start >= 2 && line[start - 1] === '(' && line[start - 2] === ']') return true;
-  if (start >= 3 && line[start - 1] === '<' && line[start - 2] === '(' && line[start - 3] === ']') return true;
+  let i = start - 1;
+  if (i >= 0 && line[i] === '<') i--;
+  while (i >= 0 && (line[i] === ' ' || line[i] === '\t')) i--;
+  if (i >= 1 && line[i] === '(' && line[i - 1] === ']') return true;
+  if (i >= 3 && line[i] === ':' && line[i - 1] === ']') {
+    let lead = 0;
+    while (lead < 3 && lead < i && line[lead] === ' ') lead++;
+    if (line[lead] !== '[') return false;
+    let hasNonSpace = false;
+    for (let j = lead + 1; j < i - 1; j++) {
+      const ch = line[j];
+      if (ch === '\\' && j + 1 < i - 1) {
+        j++;
+        hasNonSpace = true;
+        continue;
+      }
+      if (ch === '[' || ch === ']') return false;
+      if (ch !== ' ' && ch !== '\t') hasNonSpace = true;
+    }
+    return hasNonSpace;
+  }
   return false;
 }
 
@@ -466,6 +414,7 @@ export function findExternalMarkdownLinkLabels(line, codeSpans = []) {
       continue;
     }
     let openBracket = -1;
+    let depth = 0;
     for (let i = closeBracket - 1; i >= floor; i--) {
       if (codeSpans.length > 0) {
         const span = codeSpanAt(codeSpans, i);
@@ -475,10 +424,14 @@ export function findExternalMarkdownLinkLabels(line, codeSpans = []) {
         }
       }
       const ch = line[i];
-      if (ch === ']') break;
-      if (ch === '[') {
-        openBracket = i;
-        break;
+      if (ch === ']') {
+        depth++;
+      } else if (ch === '[') {
+        if (depth === 0) {
+          openBracket = i;
+          break;
+        }
+        depth--;
       }
     }
     floor = closeBracket + 1;
@@ -509,23 +462,41 @@ export function isInsideRange(ranges, idx, end) {
 }
 
 /**
- * True when a token continues into a template/glob marker (`<name>` or `*.ext`) right after `end`.
+ * True when a token continues into a template/glob marker (`<name>` or `*.ext`) right after `end`,
+ * without mistaking Markdown emphasis (`**scripts/a.js**.` / `*scripts/a.js*.`) or inline HTML tags
+ * (`scripts/a.sh<br>` / `<code>scripts/a.sh</code>`) for placeholders.
  *
  * @param {string} line
  * @param {number} end
+ * @param {{ inCodeSpan?: boolean }} [opts]
  * @returns {boolean}
  */
-export function hasTemplateOrGlobSuffix(line, end) {
+export function hasTemplateOrGlobSuffix(line, end, { inCodeSpan = false } = {}) {
   if (end >= line.length) return false;
   const ch = line[end];
   if (ch === '<') {
     const window = line.slice(end + 1, end + 65);
     const close = window.indexOf('>');
-    return close > 0 && !/\s/.test(window.slice(0, close));
+    if (close <= 0) return false;
+    const inner = window.slice(0, close);
+    if (/^\/|\/$|[\s:]/.test(inner)) return false;
+    if (HTML_TAG_NAMES.has(inner.toLowerCase())) return false;
+    return true;
   }
   if (ch === '*') {
     const next = line[end + 1] || '';
-    return /[A-Za-z0-9._/*-]/.test(next);
+    if (next === '*') {
+      const afterStars = line[end + 2] || '';
+      if (inCodeSpan) return (end > 0 && line[end - 1] === '/') || /[A-Za-z0-9._/*-]/.test(afterStars);
+      // Double-star glob (`scripts/sub/**`, `scripts/build**.sh`) vs closing bold (`**scripts/a.js**.`).
+      if ((end > 0 && line[end - 1] === '/') || /[A-Za-z0-9_/-]/.test(afterStars)) return true;
+      return afterStars === '.' && /[A-Za-z0-9]/.test(line[end + 3] || '');
+    }
+    if (next === '.') {
+      // Extension glob (`references/api-*.md`) vs closing italic before a period (`*scripts/a.js*.`).
+      return inCodeSpan || /[A-Za-z0-9]/.test(line[end + 2] || '');
+    }
+    return /[A-Za-z0-9_/-]/.test(next);
   }
   return false;
 }
@@ -607,11 +578,15 @@ function startsWithExternalRepoTarget(rest) {
   }
 
   // Backticked or bare `owner/repo` token (optionally followed by `repo`/`repository`).
+  // Require backticks or an explicit `repo`/`repository` cue for bare slugs so ordinary prose
+  // slash-pairs (e.g. `In TypeScript/JavaScript projects, run scripts/build.sh`) are not suppressed.
+  let isBackticked = false;
   let token = '';
   let afterToken = '';
   if (s.startsWith('`')) {
     const closeTick = s.indexOf('`', 1);
     if (closeTick > 1 && closeTick < 160) {
+      isBackticked = true;
       token = s.slice(1, closeTick);
       afterToken = s.slice(closeTick + 1);
     }
@@ -622,7 +597,9 @@ function startsWithExternalRepoTarget(rest) {
     afterToken = s.slice(end);
   }
   if (!token) return false;
+  if (REMOTE_URL_PREFIX_RE.test(token.trim())) return true;
   if (/^\s+repo(?:sitory)?\b/i.test(afterToken)) explicitRepoWord = true;
+  if (!isBackticked && !explicitRepoWord) return false;
   return isExternalRepoSlug(token, { explicitRepoWord });
 }
 
@@ -719,7 +696,22 @@ function skipSiblingPathList(after) {
 }
 
 /**
- * True when `start` is directly preceded by an external `owner/repo:` prefix (O(1) local scan).
+ * Return the substring of `text` after the last sequential/contrastive clause boundary
+ * (`, then`, `, but`, `, however`, etc.) so cues in an earlier clause do not bleed over.
+ *
+ * @param {string} text
+ * @returns {string}
+ */
+function sliceAfterClauseBoundary(text) {
+  CLAUSE_BOUNDARY_RE.lastIndex = 0;
+  let clauseBreak = -1;
+  let cm;
+  while ((cm = CLAUSE_BOUNDARY_RE.exec(text)) !== null) clauseBreak = cm.index + cm[0].length;
+  return clauseBreak !== -1 ? text.slice(clauseBreak) : text;
+}
+
+/**
+ * True when `start` is directly preceded by an external `owner/repo:` prefix (strict O(1) bounded scan).
  *
  * @param {string} line
  * @param {number} start
@@ -727,8 +719,10 @@ function skipSiblingPathList(after) {
  */
 export function isColonExternalRepoPrefix(line, start) {
   if (start <= 0 || line[start - 1] !== ':') return false;
+  const minPos = Math.max(0, start - 1 - MAX_REPO_SLUG_LEN - 2);
   let tokStart = start - 1;
-  while (tokStart > 0 && !/[\s()[\]{}<>"'`]/.test(line[tokStart - 1])) tokStart--;
+  while (tokStart > minPos && !/[\s()[\]{}<>"'`]/.test(line[tokStart - 1])) tokStart--;
+  if (tokStart > 0 && !/[\s()[\]{}<>"'`]/.test(line[tokStart - 1])) return false;
   return isExternalRepoSlug(line.slice(tokStart, start - 1));
 }
 
@@ -761,13 +755,8 @@ export function isExternalRepoReference({ line, start, end, codeSpan, codeSpans,
   // 3. Attribution BEFORE the path in the same clause/sentence:
   //    `From \`owner/repo\`, run \`scripts/a.sh\`.`
   //    `\`owner/repo\`'s \`scripts/a.sh\``
-  //    Stop at sequential clause boundaries like `, then` so an earlier step's repo does not bleed over.
-  let before = sent.text.slice(0, relStart);
-  const clauseRe = /,\s+(?:and\s+)?(?:then|next|afterwards?|finally)\b/gi;
-  let clauseBreak = -1;
-  let cm;
-  while ((cm = clauseRe.exec(before)) !== null) clauseBreak = cm.index + cm[0].length;
-  if (clauseBreak !== -1) before = before.slice(clauseBreak);
+  //    Stop at sequential/contrastive clause boundaries (`, then`, `, but`, etc.) so an earlier repo does not bleed over.
+  const before = sliceAfterClauseBoundary(sent.text.slice(0, relStart));
   const beforeTail = before.slice(-200);
   const possMatch = /(`[^`\r\n]{3,160}`|[A-Za-z0-9_.-]{2,40}\/[A-Za-z0-9_.-]{2,100})(?:'s|\u2019s)\s*$/.exec(beforeTail);
   if (possMatch && isExternalRepoSlug(possMatch[1])) return true;
@@ -849,9 +838,14 @@ export function isIllustrativeReference({ line, link, start, codeSpan, codeSpans
       depth--;
     }
   }
-  if (openParen !== -1 && PAREN_EXAMPLE_START_RE.test(before.slice(openParen))) return true;
+  if (openParen !== -1) {
+    const inParen = before.slice(openParen);
+    const parenTail = sliceAfterClauseBoundary(inParen);
+    if (parenTail === inParen && PAREN_EXAMPLE_START_RE.test(inParen)) return true;
+  }
 
-  // Check the sentence prefix outside closed parentheticals for explicit example cues.
+  // Check the current clause prefix outside closed parentheticals for explicit example cues.
   const outsideParens = stripClosedParens(before);
-  return EXAMPLE_CUE_RE.test(outsideParens);
+  const clauseTail = sliceAfterClauseBoundary(outsideParens);
+  return EXAMPLE_CUE_RE.test(clauseTail);
 }

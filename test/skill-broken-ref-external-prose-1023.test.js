@@ -206,12 +206,116 @@ test('#1023 extractTier3Links stays linear on hostile lines with many skipped pr
     `${'<!-- '.repeat(10_000)} scripts/missing.sh`,
     `${'](https://example.com) '.repeat(5_000)}${'scripts/tool.sh '.repeat(1_000)}`,
     'acme/tooling:scripts/build.sh '.repeat(5_000),
+    `For example \`${':scripts/check.sh'.repeat(5_000)}\`.`,
+    `---${' '.repeat(40_000)}X`,
+    `${'`x` '.repeat(10_000)}<!-- end -->`,
   ].join('\n');
   const started = process.hrtime.bigint();
   const links = extractTier3Links(hostileLines);
   const ms = Number(process.hrtime.bigint() - started) / 1e6;
   assert.ok(links.length <= 64);
   assert.ok(ms < 1500, `scan took ${ms} ms`);
+});
+
+test('#1023 review regressions: whitespace/ref Markdown links, inline-code links, nested brackets, emphasis/HTML suffixes', () => {
+  const body = [
+    'See [run]( scripts/tool.sh ) and [alt]( <scripts/script.sh> ).',
+    '[ref-tool]: scripts/foo.sh',
+    '  [ref-angle]: <scripts/bar.sh>',
+    'For example, link `[tool](scripts/example-in-code.sh)` or `[run](scripts/tool.sh)` in prose.',
+    'See [scripts/build-nested.sh [Linux]](https://example.com/build.sh) for CI.',
+    'Run **node scripts/detect-bold.js**.',
+    'Run *scripts/detect-italic.js*.',
+    'scripts/validate.sh<br>scripts/after-br.sh',
+    '<code>scripts/in-html-code.sh</code>',
+    'Globs still skipped: `scripts/sub/**/a.sh`, `scripts/build**.sh`, `references/api-*.md`, `scripts/run-<target>.sh`.',
+  ].join('\n');
+  assert.deepEqual(extractTier3Links(body, 1), [
+    { link: 'scripts/tool.sh', line: 1 },
+    { link: 'scripts/script.sh', line: 1 },
+    { link: 'scripts/foo.sh', line: 2 },
+    { link: 'scripts/bar.sh', line: 3 },
+    { link: 'scripts/detect-bold.js', line: 6 },
+    { link: 'scripts/detect-italic.js', line: 7 },
+    { link: 'scripts/validate.sh', line: 8 },
+    { link: 'scripts/after-br.sh', line: 8 },
+    { link: 'scripts/in-html-code.sh', line: 9 },
+  ]);
+});
+
+test('#1023 review regressions: clause boundaries, bare slash-pairs, backticked URLs, bare comma lists, and masked comments', () => {
+  const body = [
+    'Fetch the schema from `acme/tooling`, but run the bundled `scripts/check-but.sh` locally.',
+    'In TypeScript/JavaScript projects, run `scripts/build-ts.sh`.',
+    'Run `scripts/bare-repo.sh` from acme/tooling repo.',
+    'Run `scripts/backtick-url.sh` from `https://github.com/acme/tooling`.',
+    'Run scripts/comma-a.sh, scripts/comma-b.sh from `acme/tooling`.',
+    'Fill in the placeholder values, then run `scripts/deploy-after-placeholder.sh`.',
+    'Fill in the placeholder values and run `scripts/deploy-with-placeholder.sh`.',
+    'For example, use ESLint, but always run `scripts/check-after-but.sh`.',
+    'Use the illustrative layout with `scripts/render-real.sh`.',
+    'Run <!-- for example --> `scripts/hidden-example-comment.sh`.',
+    'Run `scripts/hidden-repo-comment.sh` <!-- from `acme/tooling` -->.',
+  ].join('\n');
+  assert.deepEqual(extractTier3Links(body, 1), [
+    { link: 'scripts/check-but.sh', line: 1 },
+    { link: 'scripts/build-ts.sh', line: 2 },
+    { link: 'scripts/deploy-after-placeholder.sh', line: 6 },
+    { link: 'scripts/deploy-with-placeholder.sh', line: 7 },
+    { link: 'scripts/check-after-but.sh', line: 8 },
+    { link: 'scripts/render-real.sh', line: 9 },
+    { link: 'scripts/hidden-example-comment.sh', line: 10 },
+    { link: 'scripts/hidden-repo-comment.sh', line: 11 },
+  ]);
+});
+
+test('#1023 review regressions: spaced rule directives, multiline HTML comments, fence clearing next-line opt-out, and soft-wrapped paragraphs', () => {
+  const body = [
+    '<!-- hm-ignore-start : unrelated-rule -->',
+    'Run `scripts/spaced-unrelated-start.sh`.',
+    '<!-- hm-external-start -->',
+    '<!-- hm-ignore-end : unrelated-rule -->',
+    'Run `scripts/still-in-external-region.sh`.',
+    '<!-- hm-external-end -->',
+    '<!--',
+    'Deprecated:',
+    'Run `scripts/in-multiline-comment.sh`.',
+    '--> Run `scripts/after-multiline-close.sh`.',
+    '<!-- hm-external -->',
+    '```sh',
+    'scripts/inside-fence.sh',
+    '```',
+    'Run `scripts/after-fence.sh`.',
+    '',
+    'Run `scripts/wrapped-ext.sh` from',
+    '`acme/tooling`.',
+    '',
+    'For example,',
+    'run `scripts/wrapped-example.sh` before committing.',
+    '',
+    '## For example',
+    'Run `scripts/after-heading.sh`.',
+    '',
+    '- Run `scripts/wrapped-list-ext.sh` from',
+    '  `acme/tooling`.',
+    '- Run `scripts/next-list-item.sh`.',
+    '',
+    '> Run `scripts/wrapped-quote-ext.sh` from',
+    '> `acme/tooling`.',
+    '',
+    'Case | Script',
+    '--- | ---',
+    'For example, | test',
+    'Required | `scripts/table-no-leading-pipe.sh`',
+  ].join('\n');
+  assert.deepEqual(extractTier3Links(body, 1), [
+    { link: 'scripts/spaced-unrelated-start.sh', line: 2 },
+    { link: 'scripts/after-multiline-close.sh', line: 10 },
+    { link: 'scripts/after-fence.sh', line: 15 },
+    { link: 'scripts/after-heading.sh', line: 24 },
+    { link: 'scripts/next-list-item.sh', line: 28 },
+    { link: 'scripts/table-no-leading-pipe.sh', line: 36 },
+  ]);
 });
 
 test('#1023 integration: hm doctor, hm doctor --project, and hm skills lint pass cleanly on external/illustrative skills and show opt-out guidance on real errors', async (t) => {
