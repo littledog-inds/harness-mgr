@@ -10,12 +10,36 @@ const read = (...parts) => fs.readFileSync(path.join(REPO_ROOT, ...parts), 'utf8
 const workflows = fs.readdirSync(WORKFLOW_DIR).filter((f) => /\.ya?ml$/.test(f));
 const workflow = (name) => read('.github', 'workflows', name);
 
-/** Return every `uses:` line that is not a local path or a full commit SHA with a version comment. */
+const EXTERNAL_PINNED_USES =
+  /uses:\s+[\w.-]+\/[\w./-]+@[0-9a-f]{40}\s+#\s*(?:v\d[\w.-]*|zizmor:\s*ignore\[ref-version-mismatch\]\s+\S.{10,})\s*$/;
+
+/** Return every `uses:` line that is not a local path or a full commit SHA with a version-tag comment or documented ref-version-mismatch ignore. */
 function unpinnedUses(yml) {
   return yml
     .split('\n')
     .filter((line) => /^\s*(?:- )?uses:/.test(line))
-    .filter((line) => !/uses:\s+(?:\.\/\S+|[\w.-]+\/[\w./-]+@[0-9a-f]{40}\s+#\s*\S+)\s*$/.test(line));
+    .filter((line) => !/uses:\s+\.\/\S+\s*$/.test(line) && !EXTERNAL_PINNED_USES.test(line));
+}
+
+/** Return any `littledog-inds/.github` reusable workflow job whose `uses:` SHA and `helper_ref:` input disagree. */
+function helperRefMismatches(yml) {
+  const issues = [];
+  const jobBlocks = yml.split(/\n(?= {2}[a-zA-Z0-9_-]+:(?:\s|$))/);
+  for (const block of jobBlocks) {
+    const usesMatch = block.match(/^\s+uses:\s+littledog-inds\/\.github\/\.github\/workflows\/[\w.-]+@([0-9a-f]{40})\b/m);
+    if (!usesMatch) continue;
+    const helperMatch = block.match(/^\s+helper_ref:\s*(.+?)\s*$/m);
+    if (!helperMatch) continue;
+    const rawValue = helperMatch[1].replace(/\s+#.*$/, '').trim();
+    const unquoted =
+      (rawValue.startsWith("'") && rawValue.endsWith("'")) || (rawValue.startsWith('"') && rawValue.endsWith('"'))
+        ? rawValue.slice(1, -1)
+        : rawValue;
+    if (unquoted !== usesMatch[1]) {
+      issues.push(`uses @${usesMatch[1]} != helper_ref ${unquoted}`);
+    }
+  }
+  return issues;
 }
 
 /** Return the text of each `actions/checkout` or `actions/setup-node` step. */
@@ -28,17 +52,70 @@ function stepsMissingFalse(yml, action, input) {
   return stepsUsing(yml, action).filter((step) => !new RegExp(`^\\s+${input}: false\\b`, 'm').test(step));
 }
 
-test('#497: the pin check rejects tags, short SHAs, and missing version comments', () => {
+test('#497: the pin check rejects tags, short SHAs, missing version comments, and mutable branch comments (#1044)', () => {
   const sha = 'a'.repeat(40);
   for (const bad of [
     '        uses: actions/checkout@v7',
     '      - uses: actions/checkout@main # main',
     `        uses: actions/checkout@${sha.slice(0, 12)} # v7.0.1`,
     `        uses: actions/checkout@${sha}`,
+    `    uses: littledog-inds/.github/.github/workflows/pr-ac-gate-reusable.yml@${sha} # main`,
+    `    uses: littledog-inds/.github/.github/workflows/pr-ac-gate-reusable.yml@${sha} # master`,
+    `    uses: littledog-inds/.github/.github/workflows/pr-ac-gate-reusable.yml@${sha} # refs/heads/main`,
+    `    uses: littledog-inds/.github/.github/workflows/pr-ac-gate-reusable.yml@${sha} # HEAD`,
+    `    uses: littledog-inds/.github/.github/workflows/pr-ac-gate-reusable.yml@${sha} # zizmor: ignore[ref-version-mismatch]`,
+    `    uses: littledog-inds/.github/.github/workflows/pr-ac-gate-reusable.yml@${sha} # zizmor: ignore[dangerous-triggers] wrong rule for uses pin`,
   ]) {
-    assert.deepEqual(unpinnedUses(bad), [bad]);
+    assert.deepEqual(unpinnedUses(bad), [bad], `expected rejection for: ${bad}`);
   }
-  assert.deepEqual(unpinnedUses(`        uses: actions/checkout@${sha} # v7.0.1\n    uses: ./.github/workflows/x.yml`), []);
+  assert.deepEqual(
+    unpinnedUses(
+      [
+        `        uses: actions/checkout@${sha} # v7.0.1`,
+        `    uses: littledog-inds/.github/.github/workflows/pr-ac-gate-reusable.yml@${sha} # zizmor: ignore[ref-version-mismatch] untagged littledog-inds/.github commit pin`,
+        '    uses: ./.github/workflows/x.yml',
+      ].join('\n')
+    ),
+    []
+  );
+});
+
+test('#1044: littledog-inds/.github reusable workflow pins stay in lockstep with helper_ref and avoid mutable branch comments', () => {
+  const shaA = 'a'.repeat(40);
+  const shaB = 'b'.repeat(40);
+  assert.deepEqual(
+    helperRefMismatches(
+      `jobs:\n  gate:\n    uses: littledog-inds/.github/.github/workflows/pr-ac-gate-reusable.yml@${shaA} # v1.0.0\n    with:\n      helper_ref: '${shaB}'\n`
+    ),
+    [`uses @${shaA} != helper_ref ${shaB}`]
+  );
+  assert.deepEqual(
+    helperRefMismatches(
+      `jobs:\n  gate:\n    uses: littledog-inds/.github/.github/workflows/pr-ac-gate-reusable.yml@${shaA} # v1.0.0\n    with:\n      helper_ref: 'main'\n`
+    ),
+    [`uses @${shaA} != helper_ref main`]
+  );
+  assert.deepEqual(
+    helperRefMismatches(
+      `jobs:\n  gate:\n    uses: littledog-inds/.github/.github/workflows/pr-ac-gate-reusable.yml@${shaA} # v1.0.0\n    with:\n      helper_ref: '\${{ github.ref }}'\n`
+    ),
+    [`uses @${shaA} != helper_ref \${{ github.ref }}`]
+  );
+  assert.deepEqual(
+    helperRefMismatches(
+      `jobs:\n  triage:\n    uses: littledog-inds/.github/.github/workflows/ai-triage-reusable.yml@${shaA} # v1.0.0\n    with:\n      helper_ref: '${shaA}'\n  sweep: # scheduled\n    uses: littledog-inds/.github/.github/workflows/ai-triage-reusable.yml@${shaA} # v1.0.0\n    with:\n      helper_ref: '${shaB}'\n`
+    ),
+    [`uses @${shaA} != helper_ref ${shaB}`]
+  );
+  assert.deepEqual(
+    helperRefMismatches(
+      `jobs:\n  gate:\n    uses: littledog-inds/.github/.github/workflows/pr-ac-gate-reusable.yml@${shaA} # v1.0.0\n    with:\n      helper_ref: '${shaA}'\n`
+    ),
+    []
+  );
+  for (const name of workflows) {
+    assert.deepEqual(helperRefMismatches(workflow(name)), [], name);
+  }
 });
 
 test('#497: the input check flags a bare checkout even when a sibling step sets the input', () => {

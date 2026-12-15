@@ -61,10 +61,76 @@ export function safeDanglingTarget(link, raw, roots) {
   return false;
 }
 
+const GIT_REPO_OVERRIDE_VARS = new Set([
+  'GIT_DIR',
+  'GIT_WORK_TREE',
+  'GIT_INDEX_FILE',
+  'GIT_COMMON_DIR',
+  'GIT_OBJECT_DIRECTORY',
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+  'GIT_CONFIG_PARAMETERS',
+  'GIT_CONFIG_COUNT',
+  'GIT_PREFIX',
+]);
+
+function buildCleanGitEnv() {
+  /** @type {Record<string, string | undefined>} */
+  const clean = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (!GIT_REPO_OVERRIDE_VARS.has(k.toUpperCase())) clean[k] = v;
+  }
+  return clean;
+}
+
+/**
+ * Return `true` when `file` lives inside a Git repository and is tracked in the Git index
+ * (or when Git cannot conclusively confirm the path is untracked — fail closed).
+ * Tier 1 `safe-auto` rules must never delete git-tracked files or symlinks (#923).
+ *
+ * @param {string} file
+ * @param {string} root
+ * @param {{ spawnGit?: typeof spawnSync }} [opts]
+ * @returns {boolean}
+ */
+export function isGitTrackedInstructionPath(file, root, opts = {}) {
+  if (typeof file !== 'string' || !file || typeof root !== 'string' || !root) return false;
+  let gitRoot = null;
+  let reachedFsRoot = false;
+  let cur = path.dirname(path.resolve(file));
+  for (let i = 0; i < 256; i++) {
+    if (fs.lstatSync(path.join(cur, '.git'), { throwIfNoEntry: false })) {
+      gitRoot = cur;
+      break;
+    }
+    const parent = path.dirname(cur);
+    if (parent === cur) {
+      reachedFsRoot = true;
+      break;
+    }
+    cur = parent;
+  }
+  // Fail closed if the directory walk did not reach filesystem root without finding `.git`.
+  if (!gitRoot) return !reachedFsRoot;
+  const rel = path.relative(gitRoot, path.resolve(file));
+  if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return false;
+  const runGit = typeof opts.spawnGit === 'function' ? opts.spawnGit : spawnSync;
+  const res = runGit('git', ['-C', gitRoot, 'ls-files', '--error-unmatch', '--', rel.split(path.sep).join('/')], {
+    stdio: 'ignore',
+    shell: false,
+    windowsHide: true,
+    timeout: 5000,
+    env: buildCleanGitEnv(),
+  });
+  // Fail closed inside a Git repo: ONLY an explicit exit-1 (untracked) with no spawn error/signal proves untracked.
+  if (!res || res.error || res.signal) return true;
+  return res.status !== 1;
+}
+
 export function fixableInstructionLink(file, { cwd = null, homeDir = null } = {}) {
   const roots = [cwd, homeDir].filter(Boolean).map((r) => path.resolve(r));
   const root = instructionLinkRoot(file, roots);
   if (!root) return false;
+  if (isGitTrackedInstructionPath(file, root)) return false;
   let dir = root;
   try {
     if (!fs.lstatSync(dir).isDirectory()) return false;

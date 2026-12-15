@@ -8,11 +8,7 @@ import path from 'node:path';
 import { redactSensitiveOutput, redactYamlSecretBlocks } from './redaction.js';
 import { readFileBoundedSingleFd } from './diff.js';
 import {
-  MAX_ECO_READ_BYTES,
-  isProtectedAuthFile,
-  lstatSafe,
-  resolveLocalPathSafe,
-  stripJsoncComments,
+  MAX_ECO_READ_BYTES, isProtectedAuthFile, lstatSafe, resolveLocalPathSafe, stripJsoncComments,
 } from './ecosystem/shared.js';
 import { buildNodeUpgradeGuidance } from './doctor-fix-node.js';
 import { buildArchRemediationSteps } from './doctor/arch.js';
@@ -21,6 +17,8 @@ import {
   isDanglingSymlinkFinding, resolveDanglingSymlinkTargetDisplay, resolveSkillScopeFallbackLabel,
 } from './doctor/dangling-preview.js';
 import { buildArtifactRemediationSteps } from './doctor/artifacts.js';
+import { buildToolchainGuidance } from './doctor-fix-toolchain.js';
+import { buildOptionalToolchainGuidance, isOptionalUnrequiredToolchainItem } from './doctor/toolchains.js';
 
 /**
  * The 10 canonical Tier 3 (manual-guided) Doctor diagnostic kinds standardized in #280.
@@ -468,8 +466,8 @@ export function buildTier3RemediationSteps(item, opts = {}) {
           : 'Compare the customized override copies using [v] preview/diff (the skill name has characters that are unsafe in a shell command, so no command is suggested).',
         `Open ${pathLabel} ([o]) and decide whether the local customization is intentional or drifted out of sync.`,
         isShellSafeSkillName(rawSkillName)
-          ? `If unintended, run \`hm skills sync ${rawSkillName}\` (or press [f] in Doctor) to link or copy the canonical version over the stale copies; if intentional, press [K] in the Resolve Skill Drift modal to pin the override.`
-          : 'If unintended, press [f] in Doctor to link or copy the canonical version over the stale copies; if intentional, press [K] in the Resolve Skill Drift modal to pin the override.',
+          ? `If unintended, run \`hm skills sync ${rawSkillName}\` (or press [f] in Doctor) to link or copy the canonical version over the stale copies; if intentional, press [k] in the Resolve Skill Drift modal to pin the override.`
+          : 'If unintended, press [f] in Doctor to link or copy the canonical version over the stale copies; if intentional, press [k] in the Resolve Skill Drift modal to pin the override.',
       ];
       break;
     }
@@ -617,12 +615,9 @@ export function buildTier3RemediationSteps(item, opts = {}) {
       break;
     }
     case 'node-eol':
-    case 'node-outdated':
-      steps = buildNodeUpgradeGuidance(item);
-      break;
-    case 'artifact':
-      steps = buildArtifactRemediationSteps(item, safePath);
-      break;
+    case 'node-outdated': steps = buildNodeUpgradeGuidance(item); break;
+    case 'artifact': steps = buildArtifactRemediationSteps(item, safePath); break;
+    case 'toolchain': steps = isOptionalUnrequiredToolchainItem(item) ? buildOptionalToolchainGuidance(item) : buildToolchainGuidance(item); break;
     case 'shim': {
       steps = [
         `Install the standalone CLI for ${harnessName} if you want to invoke it outside the IDE shim${safePath ? ` (${safePath})` : ''}.`,

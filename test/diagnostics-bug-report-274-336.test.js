@@ -369,7 +369,7 @@ test('#336 interactive TUI: Ctrl+B, !, Notices [B], Text/Diff [B], Action Menu, 
     await sendKey(tty.stdin, 'd', 40);
     assert.equal(ctl.state.bugReportModal.includeDiagnostics, false);
     assert.equal(ctl.state.bugReportModal.body.includes('Diagnostic Snapshot'), false);
-    await sendKey(tty.stdin, 'D', 40);
+    await sendKey(tty.stdin, 'd', 40);
     assert.equal(ctl.state.bugReportModal.diagnosticScope, 'focused');
     assert.equal(ctl.state.bugReportModal.includeDiagnostics, true);
     assert.ok(ctl.state.bugReportModal.body.includes('Diagnostic Snapshot'));
@@ -436,15 +436,15 @@ test('#336 interactive TUI: Ctrl+B, !, Notices [B], Text/Diff [B], Action Menu, 
     );
     await sendKey(tty.stdin, 'q', 30);
 
-    // 6. General report from Command Palette starts browser-only, then [D] unlocks [G] gh submit
+    // 6. General report from Command Palette starts browser-only, then [d] unlocks [g] gh submit
     await sendKey(tty.stdin, '\x0b', 40);
     await sendKey(tty.stdin, 'Report a Bug', 40);
     await sendKey(tty.stdin, '\r', 50);
     assert.equal(ctl.state.bugReportModal.contextKind, 'general');
     assert.equal(ctl.state.bugReportModal.ghStatus, 'browser-only');
-    await sendKey(tty.stdin, 'D', 50);
+    await sendKey(tty.stdin, 'd', 50);
     assert.equal(await waitFor(() => ctl.state.bugReportModal?.ghStatus === 'ready'), true);
-    await sendKey(tty.stdin, 'G', 50);
+    await sendKey(tty.stdin, 'g', 50);
     assert.equal(await waitFor(() => ghSubmits.length === 1), true);
   } finally {
     ctl.exit(0);

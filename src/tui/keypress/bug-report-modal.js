@@ -123,21 +123,21 @@ export async function handleBugReportModalKeypress(ctx, str, key) {
     }
     return true;
   }
-  if (!bm.submitting && (str === 'e' || str === 'E')) {
+  if (!bm.submitting && str === 'e') {
     bm.editingDescription = true;
     bm.editBuffer = String(bm.description || '');
     render();
     return true;
   }
-  if (!bm.submitting && (str === 'd' || str === 'D')) {
+  if (!bm.submitting && str === 'd') {
     toggleBugReportDiagnostics?.(bm);
     return true;
   }
-  if (!bm.submitting && (str === 'u' || str === 'U')) {
+  if (!bm.submitting && str === 'u') {
     toggleBugReportGuid?.(bm);
     return true;
   }
-  if (str === 'c' || str === 'C') {
+  if (str === 'c') {
     const text = String(bm.body || '');
     if (!text) {
       bm.statusKind = 'info';
@@ -160,19 +160,19 @@ export async function handleBugReportModalKeypress(ctx, str, key) {
   }
   const justCommittedEdit =
     Number.isFinite(bm._lastEditCommitAt) && Date.now() - bm._lastEditCommitAt < 25;
-  if (!bm.submitting && !justCommittedEdit && (str === 'o' || str === 'O' || isEnterKey(key, str))) {
+  if (!bm.submitting && !justCommittedEdit && (str === 'o' || isEnterKey(key, str))) {
     if (typeof submitBugReportBrowser === 'function') {
       await submitBugReportBrowser(bm);
     }
     return true;
   }
-  if (!bm.submitting && !justCommittedEdit && (str === 'g' || str === 'G')) {
+  if (!bm.submitting && !justCommittedEdit && str === 'g') {
     if (typeof submitBugReportGh === 'function') {
       await submitBugReportGh(bm);
     }
     return true;
   }
-  if (!bm.submitting && !justCommittedEdit && (str === 'i' || str === 'I')) {
+  if (!bm.submitting && !justCommittedEdit && str === 'i') {
     if (typeof installGhFromBugReport === 'function') {
       await installGhFromBugReport(bm);
     }

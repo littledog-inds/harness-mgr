@@ -626,12 +626,14 @@ function homeCandidates(homeDir) {
 
 const homeFlags = (home) => (IS_WIN || WIN_DRIVE_PREFIX_RE.test(home) ? 'gi' : 'g');
 
-/** Replace every intact home directory path with `~`. */
-function redactHomePaths(text, homeDir) {
+/** Replace intact home directory paths with `~`. */
+function redactHomePaths(text, homeDir, { boundaryOnly = false } = {}) {
   let out = text;
   for (const h of homeCandidates(homeDir)) {
-    // A box-drawing character or an ellipsis ends a path too: panels print them right after it.
-    const re = new RegExp(escapeRegExp(h) + '(?=[\\\\/\\s"\'`)|,;:\\u2026\\u2500-\\u257f]|\\.\\.\\.|$)', homeFlags(h));
+    const re = boundaryOnly
+      ? new RegExp('^' + escapeRegExp(h) + '(?=[\\\\/]|$)', homeFlags(h))
+      : // A box-drawing character or an ellipsis ends a path too: panels print them right after it.
+        new RegExp(escapeRegExp(h) + '(?=[\\\\/\\s"\'`)|,;:\\u2026\\u2500-\\u257f]|\\.\\.\\.|$)', homeFlags(h));
     out = out.replace(re, '~');
   }
   return out;
@@ -783,7 +785,7 @@ export function realignRedactedRows(originalPlain, scrubbedPlain) {
  * headers, CLI secret flags, inline/env/query secrets, and standalone JWTs.
  *
  * @param {unknown} text
- * @param {string | { homeDir?: string, truncatedHead?: boolean }} [homeDirOrOpts]
+ * @param {string | { homeDir?: string, truncatedHead?: boolean, homeBoundaryOnly?: boolean }} [homeDirOrOpts]
  * @returns {string}
  * @feature secret-redaction
  * @boundary Runs the full single-pass redaction pipeline stripping ANSI/control chars, home paths, PEM keys, JSON/YAML secrets, URLs, API tokens, auth headers, CLI flags, and JWTs.
@@ -798,6 +800,7 @@ export function redactSensitiveOutput(text, homeDirOrOpts = {}) {
         : undefined;
 
   const truncatedHead = Boolean(typeof homeDirOrOpts === 'object' && homeDirOrOpts?.truncatedHead);
+  const homeBoundaryOnly = Boolean(typeof homeDirOrOpts === 'object' && homeDirOrOpts?.homeBoundaryOnly);
   let rawText = String(text);
   let wasHeadTruncated = truncatedHead;
   if (rawText.length > MAX_REDACT_INPUT_CHARS) {
@@ -818,7 +821,7 @@ export function redactSensitiveOutput(text, homeDirOrOpts = {}) {
     .replace(/\r\n?/g, '\n')
     .replace(C0_CONTROL_RE, '');
 
-  out = redactHomePaths(out, homeDir);
+  out = redactHomePaths(out, homeDir, { boundaryOnly: homeBoundaryOnly });
 
   out = redactPemBlocks(out);
   // Redact JSON sensitive fields (strings, scalars, arrays, objects, and incomplete values) BEFORE YAML pass

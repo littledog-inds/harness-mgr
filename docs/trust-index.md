@@ -176,18 +176,6 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | --- | --- |
 | `applyNodeUpgradeFix` | Runs the owning Node.js manager's exact allowlisted upgrade argv (winget, scoop, the keg owner's brew, volta, fnm, or mise) with shell: false after confirmation. |
 
-### [`src/doctor-fixers.js`](../src/doctor-fixers.js)
-
-| Symbol | Boundary |
-| --- | --- |
-| `applyInstallFix` | Runs the planned install or repair commands through the injected command runner. |
-| `applyLspBrokenFix` | Repairs a broken LSP: rewrites a configured command after a strict backup, or runs the planned prerequisite and catalog installers, then rescans. |
-| `applyNpmAllowScriptsFix` | Runs the planned npm configuration command to allow install scripts. |
-| `createDefaultWinUserPathAdapter` | Runs PowerShell with shell: false to read or write the Windows user PATH. |
-| `executeHmShadowedFixLocked` | Deletes shadowed hm install files and directories after confirmation-time safety checks.; Runs package-manager or elevated removal commands with shell: false for shadowed hm installs. |
-| `readWindowsUserPath` | Runs PowerShell with shell: false to read the Windows user PATH. |
-| `runGitUpdateRefBatchDelete` | Runs git update-ref --stdin with shell: false and hooks disabled to delete refs in a batch. |
-
 ### [`src/doctor/agy-auth.js`](../src/doctor/agy-auth.js)
 
 | Symbol | Boundary |
@@ -199,6 +187,43 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | Symbol | Boundary |
 | --- | --- |
 | `applyInstallFinding` | Runs the rechecked catalog installer outside the checkout after a #259 settings snapshot. |
+
+### [`src/doctor/fixers/hm-shadowed-execute.js`](../src/doctor/fixers/hm-shadowed-execute.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `executeHmShadowedFixLocked` | Deletes shadowed hm install files and directories after confirmation-time safety checks.; Runs package-manager or elevated removal commands with shell: false for shadowed hm installs. |
+
+### [`src/doctor/fixers/install.js`](../src/doctor/fixers/install.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `applyInstallFix` | Runs the planned install or repair commands through the injected command runner. |
+
+### [`src/doctor/fixers/lsp.js`](../src/doctor/fixers/lsp.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `applyLspBrokenFix` | Repairs a broken LSP: rewrites a configured command after a strict backup, or runs the planned prerequisite and catalog installers, then rescans. |
+
+### [`src/doctor/fixers/npm-allow-scripts.js`](../src/doctor/fixers/npm-allow-scripts.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `applyNpmAllowScriptsFix` | Runs the planned npm configuration command to allow install scripts. |
+
+### [`src/doctor/fixers/path-hygiene.js`](../src/doctor/fixers/path-hygiene.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `createDefaultWinUserPathAdapter` | Runs PowerShell with shell: false to read or write the Windows user PATH. |
+| `readWindowsUserPath` | Runs PowerShell with shell: false to read the Windows user PATH. |
+
+### [`src/doctor/fixers/state-bloat.js`](../src/doctor/fixers/state-bloat.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `runGitUpdateRefBatchDelete` | Runs git update-ref --stdin with shell: false and hooks disabled to delete refs in a batch. |
 
 ### [`src/dotfiles.js`](../src/dotfiles.js)
 
@@ -383,7 +408,7 @@ Single-pass scrubbing of credentials, PEM private keys, JWTs, URLs, auth headers
 | Symbol | Boundary |
 | --- | --- |
 | `redactActivityText` | Redacts secrets, bearer tokens, API keys, URL credentials, environment assignments, and credential-file paths from every activity-log field before it is persisted or displayed. |
-| `sanitizeActivityEntry` | Allow-lists the activity-log schema and redacts summary, targets, error, and command fields so no unvetted key or raw value is written to or rendered from activity.jsonl. |
+| `sanitizeActivityEntry` | Allow-lists the activity-log schema and redacts summary, targets, error, command, and Doctor fix ledger fields (ruleId, ruleVersion, fixAction, targetPath, backupId, beforeSha256, afterSha256, hmVersion) so no unvetted key or raw secret is written to or rendered from activity.jsonl. |
 
 ### [`src/backup-path-rules.js`](../src/backup-path-rules.js)
 
@@ -610,25 +635,6 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | --- | --- |
 | `applyDuplicateParagraphFix` | Backs up, re-checks hashes, then atomically rewrites, deletes, or symlinks the planned instruction files. |
 
-### [`src/doctor-fixers.js`](../src/doctor-fixers.js)
-
-| Symbol | Boundary |
-| --- | --- |
-| `acquireHmCleanupLock` | Creates, reclaims, and removes the exclusive lockfile for shadowed hm install cleanup. |
-| `applyDoctorFix` | Executes planned Doctor remediations (config rewrites, chmod 0600 auth fixes, CRLF stripping, PATH cleanup, and lock removal) with pre-mutation backups. |
-| `applyHookCrlfFix` | Atomically rewrites a hook script with LF line endings. |
-| `applyLspUnwiredFix` | Adds a catalog language server to the OpenCode and Claude Code LSP configs after a strict pre-mutation backup; never replaces a different existing entry. |
-| `applyMcpWindowsFix` | Atomically rewrites an MCP config file with the planned Windows command wrapper. |
-| `applyPathHygieneFix` | Writes a 0600 record of the user PATH and snapshots it into the backup store before replacing it. |
-| `applySkillDriftResolutions` | Replaces stale skill copies with a link to, or a copy of, the canonical skill after a verified backup. |
-| `applySkillDuplicateFix` | Replaces a duplicate skill directory with a link to the canonical copy, or deletes it, with rollback. |
-| `applyStaleLockFix` | Deletes a lockfile after re-checking that it is stale. |
-| `applyStateBloatFix` | Deletes planned stale state files and atomically writes the related records. |
-| `createSkillHarnessLink` | Creates a skill link or copy in a trusted harness skill root; never overwrites an existing entry. |
-| `executeHmShadowedFixLocked` | Deletes shadowed hm install files and directories after confirmation-time safety checks.; Runs package-manager or elevated removal commands with shell: false for shadowed hm installs. |
-| `removeEmptiedParentDirs` | Removes only parent directories that a prune left empty. |
-| `verifyNoSymlinkedAncestors` | Verifies that a mutation target and all ancestors inside a trusted root contain no symlinks or junctions and stay within the root realpath. |
-
 ### [`src/doctor/fix-instruction-findings.js`](../src/doctor/fix-instruction-findings.js)
 
 | Symbol | Boundary |
@@ -640,6 +646,75 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | Symbol | Boundary |
 | --- | --- |
 | `applyText` | Rechecks the source and target around a verified backup before atomically publishing a 0600 Doctor edit. |
+
+### [`src/doctor/fixers/cleanup.js`](../src/doctor/fixers/cleanup.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `applyStaleLockFix` | Deletes a lockfile after re-checking that it is stale. |
+
+### [`src/doctor/fixers/hm-shadowed-execute.js`](../src/doctor/fixers/hm-shadowed-execute.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `acquireHmCleanupLock` | Creates, reclaims, and removes the exclusive lockfile for shadowed hm install cleanup. |
+| `executeHmShadowedFixLocked` | Deletes shadowed hm install files and directories after confirmation-time safety checks.; Runs package-manager or elevated removal commands with shell: false for shadowed hm installs. |
+
+### [`src/doctor/fixers/hook-crlf.js`](../src/doctor/fixers/hook-crlf.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `applyHookCrlfFix` | Atomically rewrites a hook script with LF line endings. |
+
+### [`src/doctor/fixers/index.js`](../src/doctor/fixers/index.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `applyDoctorFix` | Executes planned Doctor remediations (config rewrites, chmod 0600 auth fixes, CRLF stripping, PATH cleanup, and lock removal) with pre-mutation backups, immediate post-fix verification, and structured secret-redacted ledger logging. |
+
+### [`src/doctor/fixers/lsp.js`](../src/doctor/fixers/lsp.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `applyLspUnwiredFix` | Adds a catalog language server to the OpenCode and Claude Code LSP configs after a strict pre-mutation backup; never replaces a different existing entry. |
+
+### [`src/doctor/fixers/mcp-windows.js`](../src/doctor/fixers/mcp-windows.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `applyMcpWindowsFix` | Atomically rewrites an MCP config file with the planned Windows command wrapper. |
+
+### [`src/doctor/fixers/path-hygiene.js`](../src/doctor/fixers/path-hygiene.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `applyPathHygieneFix` | Writes a 0600 record of the user PATH and snapshots it into the backup store before replacing it. |
+
+### [`src/doctor/fixers/shared.js`](../src/doctor/fixers/shared.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `verifyNoSymlinkedAncestors` | Verifies that a mutation target and all ancestors inside a trusted root contain no symlinks or junctions and stay within the root realpath. |
+
+### [`src/doctor/fixers/skill-drift.js`](../src/doctor/fixers/skill-drift.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `applySkillDriftResolutions` | Replaces stale skill copies with a link to, or a copy of, the canonical skill after a verified backup. |
+| `createSkillHarnessLink` | Creates a skill link or copy in a trusted harness skill root; never overwrites an existing entry. |
+
+### [`src/doctor/fixers/skill-duplicate.js`](../src/doctor/fixers/skill-duplicate.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `applySkillDuplicateFix` | Replaces a duplicate skill directory with a link to the canonical copy, or deletes it, with rollback. |
+
+### [`src/doctor/fixers/state-bloat.js`](../src/doctor/fixers/state-bloat.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `applyStateBloatFix` | Deletes planned stale state files and atomically writes the related records. |
+| `removeEmptiedParentDirs` | Removes only parent directories that a prune left empty. |
 
 ### [`src/doctor/path-check.js`](../src/doctor/path-check.js)
 

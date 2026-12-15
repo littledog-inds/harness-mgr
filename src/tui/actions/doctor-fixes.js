@@ -14,6 +14,7 @@ import {
 import { FIX_TIERS, planDoctorFix, applyDoctorFix, planDoctorFixes, createDoctorFixBatches } from '../../doctor-fixers.js';
 import { isLinuxUserPrivateGroup } from '../../doctor/posix-path-profiles.js';
 import { POSIX_SHARED_TMP_ROOT_RE, resolveResolvablePathDir } from '../state.js';
+import { openDoctorFixAuditModalImpl } from '../doctor-audit.js';
 
 function isTrustedPosixOwner(uid, myUid) {
   return uid === 0 || (myUid !== null && uid === myUid);
@@ -124,6 +125,9 @@ export function buildManualGuidanceModal(item, plan) {
     scrollOffset: 0,
   };
 }
+
+const doctorErrorKeysOf = (diag) =>
+  new Set((diag?.items || []).filter((it) => it?.severity === 'error' && it.key).map((it) => it.key));
 
 export function createDoctorFixActions(ctx) {
   const { state, runtime, services, core, actions } = ctx;
@@ -343,6 +347,7 @@ export function createDoctorFixActions(ctx) {
               signal,
               onLine,
               isTrustedStaleLockPath,
+              source: 'tui', beforeErrorKeys: doctorErrorKeysOf(state.doctorDiagnostics),
               ...opts,
             });
             for (const left of Array.isArray(r.leftoverDirs) ? r.leftoverDirs : []) {
@@ -364,6 +369,7 @@ export function createDoctorFixActions(ctx) {
         const res = await applyDoctorFix(plan, {
           cwd: process.cwd(),
           isTrustedStaleLockPath,
+          source: 'tui', beforeErrorKeys: doctorErrorKeysOf(state.doctorDiagnostics),
           ...opts,
         });
         const warnings = Array.isArray(res.warnings) ? res.warnings : [];
@@ -436,6 +442,7 @@ export function createDoctorFixActions(ctx) {
               onLine,
               isTrustedStaleLockPath,
               batches,
+              source: 'tui', beforeErrorKeys: doctorErrorKeysOf(state.doctorDiagnostics),
             });
             if (r.ok && r.status === 'applied') {
               appliedCount++;
@@ -573,6 +580,8 @@ export function createDoctorFixActions(ctx) {
     });
   }
 
+  const openDoctorFixAuditModal = (auditOpts) => openDoctorFixAuditModalImpl(ctx, auditOpts);
+
   return {
     confirmFixArch,
     confirmAddDirToPath,
@@ -582,5 +591,6 @@ export function createDoctorFixActions(ctx) {
     runBatchNativeDoctors,
     emitRedactedDoctorReport,
     copyRedactedDoctorReport,
+    openDoctorFixAuditModal,
   };
 }

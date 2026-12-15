@@ -209,6 +209,7 @@ export function createActionMenuController({ state, services, core, actions }) {
     confirmApplyDoctorItemFix,
     runBatchNativeDoctors,
     copyRedactedDoctorReport,
+    openDoctorFixAuditModal,
     confirmInstallDiscoverItem,
     confirmInstallDiscoverInWsl,
     toggleDesktopDetection,
@@ -313,6 +314,15 @@ export function createActionMenuController({ state, services, core, actions }) {
         scope: 'tab',
         run: () => copyRedactedDoctorReport(),
       });
+      if (typeof openDoctorFixAuditModal === 'function') {
+        tabActions.push({
+          id: 'tab:audit-doctor-fixes',
+          label: 'Audit past Doctor fixes',
+          hint: '[A]',
+          scope: 'tab',
+          run: () => openDoctorFixAuditModal(),
+        });
+      }
     }
     if (typeof openBackupsModal === 'function') {
       tabActions.push({ id: 'tab:backups', label: 'Backups & Restore', scope: 'tab', run: () => openBackupsModal() });
@@ -1244,11 +1254,13 @@ export function createActionMenuController({ state, services, core, actions }) {
         });
       }
       if (item.kind === 'toolchain') {
-        actions.push({
-          label: `Install ${item.toolchain?.name || 'toolchain'} (preview + confirm)`,
-          hint: '[f] confirm',
-          run: () => confirmApplyDoctorItemFix(item),
-        });
+        if (isItemAutoFixable(item)) {
+          actions.push({
+            label: `Install ${item.toolchain?.name || 'toolchain'} (preview + confirm)`,
+            hint: '[f] confirm',
+            run: () => confirmApplyDoctorItemFix(item),
+          });
+        }
         actions.push({
           label: 'Find in Discover',
           hint: '[i]',

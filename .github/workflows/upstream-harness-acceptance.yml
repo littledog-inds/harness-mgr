@@ -13,6 +13,7 @@ on:
       - 'src/sync/**'
       - 'src/mcp-install.js'
       - 'src/doctor-fixers.js'
+      - 'src/doctor/fixers/**'
       - 'src/doctor/toml.js'
       - 'src/mcp-catalog-config.js'
       - 'scripts/upstream-harness-acceptance.mjs'

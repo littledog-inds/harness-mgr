@@ -157,7 +157,7 @@ for (const [kind, tab, fields, action] of [
 }
 
 test('#370 Doctor wraps the full remediation and reserves both action rows when scrolled', () => {
-  const item = { kind: 'auth-perms', title: 'File access', detail: prose };
+  const item = { kind: 'auth-perms', platform: 'linux', title: 'File access', detail: prose };
   for (const [height, scroll] of [[32, 0], [12, 999], [6, 999]]) {
     const meta = {};
     const rows = checkPanel(buildDoctorInspectorPanel({ inspectorScroll: scroll }, item, 36, height, meta), 36, height);

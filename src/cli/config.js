@@ -1297,7 +1297,7 @@ export async function cmdConfig(ctx) {
       }
       const entries = Object.entries(current);
       if (entries.length === 0) {
-        console.log(`No pinned skill overrides. ${c.gray('(Pin one from TUI Doctor > Resolve Skill Drift > [K] Keep separate.)')}`);
+        console.log(`No pinned skill overrides. ${c.gray('(Pin one from TUI Doctor > Resolve Skill Drift > [k] Keep separate.)')}`);
         return;
       }
       for (const [name, pin] of entries) {
