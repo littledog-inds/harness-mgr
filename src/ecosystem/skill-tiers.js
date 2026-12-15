@@ -11,6 +11,19 @@ import { isPathInsideDir, lstatSafe } from '../fs-safe.js';
 import { normalizeFsPath } from '../platform.js';
 import { MAX_ECO_READ_BYTES, resolveLocalPathSafe, stripYamlScalar } from './shared.js';
 import { parseSkillFrontmatter } from './skill-frontmatter.js';
+import {
+  codeSpanAt,
+  findHtmlComments,
+  findInlineCodeSpans,
+  hasTemplateOrGlobSuffix,
+  hasTraversalSegment,
+  inspectLineDirectives,
+  isExternalRepoReference,
+  isIllustrativeReference,
+  isInsideComment,
+  isInsideExternalMarkdownLinkLabel,
+  isMarkdownLinkTarget,
+} from './skill-link-context.js';
 
 export const TIER3_DIRS = Object.freeze(['references', 'scripts']);
 const MAX_TIER3_DEPTH = 6;
@@ -168,8 +181,9 @@ const LINK_TERMINATORS = new Set([' ', '\t', ')', '`', "'", '"', '<', '>', ']', 
 const LINK_PREFIXES = new Set(['(', '`', '"', "'", '[', '<', ' ', '\t', ':']);
 
 /**
- * Find `references/...` and `scripts/...` link targets in a SKILL.md body, skipping fenced code.
- * Linear scan (no regex backtracking).
+ * Find `references/...` and `scripts/...` link targets in a SKILL.md body, skipping fenced code,
+ * HTML comments, external-repo attributions, illustrative/placeholder examples, and lines marked
+ * with `<!-- hm-external -->`. Linear scan (no regex backtracking).
  *
  * @param {string} body
  * @param {number} [firstLine] 1-based line number of the body's first line in SKILL.md
@@ -183,6 +197,8 @@ export function extractTier3Links(body, firstLine = 1) {
   const lines = body.split(/\r?\n/);
   /** @type {string | null} opening fence delimiter (``` or ~~~, 3+ chars) */
   let fence = null;
+  let inExternalRegion = false;
+  let suppressNextLine = false;
   for (let li = 0; li < lines.length && out.length < MAX_REFERENCE_LINKS; li++) {
     const line = lines[li];
     const trimmed = line.trimStart();
@@ -198,6 +214,23 @@ export function extractTier3Links(body, firstLine = 1) {
       if (delim && delim[0] === fence[0] && delim.length >= fence.length && !trimmed.slice(delim.length).trim()) fence = null;
       continue;
     }
+    const codeSpans = line.includes('`') ? findInlineCodeSpans(line) : [];
+    const comments = line.includes('<!--') ? findHtmlComments(line, codeSpans) : [];
+    const dirState = comments.length > 0 ? inspectLineDirectives(line, comments) : null;
+    if (dirState?.startRegion) inExternalRegion = true;
+    const lineSuppressed = inExternalRegion || Boolean(dirState?.lineSuppress) || suppressNextLine;
+    if (dirState?.endRegion) inExternalRegion = false;
+    if (dirState?.nextLineSuppress) {
+      suppressNextLine = true;
+      continue;
+    }
+    if (suppressNextLine && trimmed.length > 0) {
+      const onlyComments = comments.length > 0 && comments.every((cm, idx) => {
+        const prevEnd = idx === 0 ? 0 : comments[idx - 1].end;
+        return !line.slice(prevEnd, cm.start).trim();
+      }) && !line.slice(comments[comments.length - 1].end).trim();
+      if (!onlyComments) suppressNextLine = false;
+    }
     for (const dir of TIER3_DIRS) {
       const needle = `${dir}/`;
       let from = 0;
@@ -205,6 +238,7 @@ export function extractTier3Links(body, firstLine = 1) {
         const idx = line.indexOf(needle, from);
         if (idx === -1) break;
         from = idx + needle.length;
+        if (comments.length > 0 && isInsideComment(comments, idx)) continue;
         let start = idx;
         if (idx >= 2 && line[idx - 1] === '/' && line[idx - 2] === '.') start = idx - 2;
         const before = start > 0 ? line[start - 1] : ' ';
@@ -213,7 +247,26 @@ export function extractTier3Links(body, firstLine = 1) {
         while (end < line.length && !LINK_TERMINATORS.has(line[end]) && end - idx < MAX_REFERENCE_SPEC_LEN) end++;
         let link = line.slice(idx, end);
         while (link.length > needle.length && /[.,:;!]$/.test(link)) link = link.slice(0, -1);
-        if (link.length <= needle.length || link.includes('{') || link.includes('$')) continue;
+        if (
+          link.length <= needle.length ||
+          link.includes('{') ||
+          link.includes('$') ||
+          link.includes('<') ||
+          link.includes('>') ||
+          link.includes('*')
+        ) {
+          continue;
+        }
+        if (isInsideExternalMarkdownLinkLabel(line, idx, end)) continue;
+        if (!hasTraversalSegment(link)) {
+          if (hasTemplateOrGlobSuffix(line, end)) continue;
+          if (lineSuppressed) continue;
+          if (!isMarkdownLinkTarget(line, start)) {
+            const codeSpan = codeSpans.length > 0 ? codeSpanAt(codeSpans, idx) : null;
+            if (isExternalRepoReference({ line, start, end, codeSpan, codeSpans })) continue;
+            if (isIllustrativeReference({ line, link, start, codeSpan, codeSpans })) continue;
+          }
+        }
         if (seen.has(link)) continue;
         seen.add(link);
         out.push({ link, line: firstLine + li });
@@ -243,7 +296,7 @@ export function findDanglingTier3Links(body, skillRealDir, firstLine = 1) {
     } catch {
       decoded = link;
     }
-    const segments = decoded.split('/').filter(Boolean);
+    const segments = (process.platform === 'win32' ? decoded.split(/[\\/]/) : decoded.split('/')).filter(Boolean);
     if (!isPathInsideDir(path.resolve(skillRealDir, ...segments), skillRealDir)) {
       out.push({ link, line, reason: 'outside-skill' });
       continue;
