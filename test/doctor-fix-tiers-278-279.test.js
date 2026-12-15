@@ -167,6 +167,12 @@ test('#278: FIX_TIER_BY_KIND covers every KIND_RANK kind and runDoctorDiagnostic
       );
       assert.equal(item.fixTier, getItemFixTier(item));
     }
+    const goItem = diag.items.find((it) => it.key === 'toolchain:go');
+    assert.equal(goItem?.fixTier, 'manual-guided', 'optional unrequired go toolchain must be manual-guided');
+    assert.equal(getItemFixTier(goItem, { platform: 'darwin', hasBrew: true }), 'manual-guided', 'optional unrequired go toolchain must stay manual-guided even with brew');
+    const gitItem = diag.items.find((it) => it.key === 'toolchain:git');
+    assert.equal(gitItem?.fixTier, gitItem?.installerAvailable ? 'confirm-with-diff' : 'manual-guided');
+    assert.equal(getItemFixTier(gitItem, { platform: 'darwin', hasBrew: true }), 'confirm-with-diff', 'essential git toolchain must remain confirm-with-diff when installer is available');
     assert.ok(diag.summary.byTier, 'summary.byTier should exist');
     assert.equal(
       diag.summary.byTier['safe-auto'] +
@@ -656,17 +662,30 @@ test('#279: lsp-broken and toolchain resolve catalog install commands and suppor
   assert.equal(ran.length, 1);
   assert.equal(ran[0].cmd, 'npm');
 
-  const toolItem = {
+  const requiredToolItem = {
+    key: 'toolchain:uv',
+    kind: 'toolchain',
+    severity: 'warn',
+    title: 'Toolchain missing: uv',
+    toolchain: { name: 'uv', available: false, essential: false, required: true, requiredBy: ['MCP: fetch'] },
+  };
+  const toolPlan = await planDoctorFix(requiredToolItem, { platform: 'darwin', hasBrew: true, resolveInstallerCommand: () => ({ ok: true }) });
+  assert.equal(toolPlan.ok, true);
+  assert.equal(toolPlan.status, 'planned');
+  assert.equal(toolPlan.installAction?.cmd, 'brew');
+
+  const optionalUnrequiredToolItem = {
     key: 'toolchain:uv',
     kind: 'toolchain',
     severity: 'info',
     title: 'Toolchain missing: uv',
-    toolchain: { name: 'uv', available: false, essential: false },
+    toolchain: { name: 'uv', available: false, essential: false, required: false, requiredBy: [] },
   };
-  const toolPlan = await planDoctorFix(toolItem, { platform: 'darwin', hasBrew: true, resolveInstallerCommand: () => ({ ok: true }) });
-  assert.equal(toolPlan.ok, true);
-  assert.equal(toolPlan.status, 'planned');
-  assert.equal(toolPlan.installAction?.cmd, 'brew');
+  const skippedToolPlan = await planDoctorFix(optionalUnrequiredToolItem, { platform: 'darwin', hasBrew: true, resolveInstallerCommand: () => ({ ok: true }) });
+  assert.equal(skippedToolPlan.ok, true);
+  assert.equal(skippedToolPlan.status, 'skipped');
+  assert.equal(skippedToolPlan.fixTier, 'manual-guided');
+  assert.equal(skippedToolPlan.installAction, null);
 });
 
 // ── 9. CLI `hm doctor --json` and `hm doctor --fix` flags (--dry-run, --safe-only, <kind>, --no-input, unknown kind exit 2) ──

@@ -1844,7 +1844,7 @@ if pid == 0:
         res['partAReaped'] = (not pid_running(agent_a)) and (not pid_running(grand_a))
         res['partAShellFgPreserved'] = (os.tcgetpgrp(0) == shell_pgrp)
         after_a_termios = termios.tcgetattr(0)
-        res['partAShellTermiosPreserved'] = (after_a_termios == mutated_shell_termios)
+        res['partAShellTermiosPreserved'] = (normalize_termios(after_a_termios) == normalize_termios(mutated_shell_termios))
         res['partAMutatedFlags'] = mutated_shell_termios[:6]
         res['partAAfterFlags'] = after_a_termios[:6]
         res['partADoneStatus'] = {

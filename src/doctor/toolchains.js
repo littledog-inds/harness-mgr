@@ -18,6 +18,36 @@ const MAC_CRYPTEX_PATH_RE =
 const DEFAULT_OPTIONAL_TOOL_SUBDIRS = Object.freeze([
   Object.freeze(['.dotnet', 'tools']),
 ]);
+const SAFE_TOOL_NAME_RE = /^[a-z0-9][a-z0-9._-]{0,31}$/i;
+const REMOTE_TRANSPORTS = new Set(['http', 'sse', 'ws', 'websocket']);
+const ENV_ASSIGN_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
+
+/** @type {Readonly<Record<string, readonly string[]>>} */
+const TOOLCHAIN_COMMAND_MAP = Object.freeze({
+  go: ['go'],
+  cargo: ['cargo'],
+  rustup: ['cargo'],
+  rustc: ['cargo'],
+  uv: ['uv'],
+  uvx: ['uvx', 'uv'],
+  npx: ['npx'],
+  node: ['node'],
+  npm: ['npm'],
+  git: ['git'],
+});
+
+/** @type {Readonly<Record<string, string>>} */
+const TOOLCHAIN_UTIL_IDS = Object.freeze({
+  go: 'util-go',
+  cargo: 'util-rustup',
+  rustup: 'util-rustup',
+  uv: 'util-uv',
+  uvx: 'util-uv',
+  node: 'util-node',
+  npm: 'util-node',
+  npx: 'util-node',
+  git: 'util-git',
+});
 
 function collectCandidateHomes(opts, isWin) {
   const out = [];
@@ -38,6 +68,190 @@ function collectCandidateHomes(opts, isWin) {
     if (isWin) add(process.env.USERPROFILE);
     add(process.env.HOME);
     add(os.homedir());
+  }
+  return out;
+}
+
+function normalizeCommandToken(raw) {
+  if (typeof raw !== 'string') return '';
+  let s = raw.trim();
+  if (!s) return '';
+  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
+    s = s.slice(1, -1).trim();
+  }
+  if (!s) return '';
+  const parts = s.split(/[\\/]/).filter(Boolean);
+  const base = parts.length > 0 ? parts[parts.length - 1] : s;
+  return base.replace(/\.(?:exe|cmd|bat|ps1|com)$/i, '').toLowerCase();
+}
+
+function firstShellToken(str) {
+  if (typeof str !== 'string') return '';
+  let s = str.trim();
+  if (s.startsWith('&')) s = s.slice(1).trim();
+  if (!s) return '';
+  if (s.startsWith('"') || s.startsWith("'")) {
+    const q = s[0];
+    const end = s.indexOf(q, 1);
+    return end > 1 ? s.slice(1, end) : s.slice(1);
+  }
+  const spaceIdx = s.search(/\s/);
+  return spaceIdx === -1 ? s : s.slice(0, spaceIdx);
+}
+
+function extractRunnerToolchains(rawCommand, rawArgs) {
+  /** @type {string[]} */
+  let tokens = [];
+  if (Array.isArray(rawCommand)) {
+    tokens = rawCommand.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim());
+    if (Array.isArray(rawArgs)) {
+      tokens.push(...rawArgs.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim()));
+    }
+  } else if (typeof rawCommand === 'string' && rawCommand.trim()) {
+    const trimmed = rawCommand.trim();
+    const argsList = Array.isArray(rawArgs)
+      ? rawArgs.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim())
+      : [];
+    if (argsList.length > 0) {
+      tokens = [trimmed, ...argsList];
+    } else if (trimmed.includes(' ') && !/^[A-Za-z]:[\\/]/.test(trimmed) && !trimmed.startsWith('/')) {
+      tokens = [firstShellToken(trimmed)];
+    } else {
+      tokens = [trimmed];
+    }
+  }
+  if (tokens.length === 0) return [];
+
+  let cmd = normalizeCommandToken(tokens[0]);
+  const rest = tokens.slice(1);
+  if (cmd === 'env') {
+    for (let i = 0; i < rest.length; i++) {
+      const tok = rest[i];
+      if (tok === '-u' || tok === '--unset') {
+        i++;
+        continue;
+      }
+      if (tok.startsWith('-') || ENV_ASSIGN_RE.test(tok)) continue;
+      cmd = normalizeCommandToken(tok);
+      break;
+    }
+  } else if (cmd === 'cmd') {
+    const idx = rest.findIndex((t) => /^\/[ck]$/i.test(t));
+    if (idx !== -1 && rest[idx + 1]) {
+      cmd = normalizeCommandToken(firstShellToken(rest[idx + 1]));
+    }
+  } else if (cmd === 'pwsh' || cmd === 'powershell') {
+    const idx = rest.findIndex((t) => /^-(?:c|command)$/i.test(t));
+    if (idx !== -1 && rest[idx + 1]) {
+      cmd = normalizeCommandToken(firstShellToken(rest[idx + 1]));
+    }
+  } else if (cmd === 'sh' || cmd === 'bash' || cmd === 'zsh' || cmd === 'dash') {
+    const idx = rest.findIndex((t) => /^-[a-z]*c$/i.test(t));
+    if (idx !== -1 && rest[idx + 1]) {
+      cmd = normalizeCommandToken(firstShellToken(rest[idx + 1]));
+    }
+  }
+
+  return Object.hasOwn(TOOLCHAIN_COMMAND_MAP, cmd) ? [...TOOLCHAIN_COMMAND_MAP[cmd]] : [];
+}
+
+function sanitizeConsumerLabel(label) {
+  return String(label || '')
+    .replace(/[\x00-\x1f\x7f-\x9f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 80);
+}
+
+/**
+ * Inspect installed harnesses, enabled MCP servers, enabled LSPs, and enabled hooks to determine
+ * which toolchains are genuinely required on this system.
+ *
+ * @param {{ harnesses?: any[], ecosystem?: any }} [opts]
+ * @returns {Map<string, string[]>}
+ */
+export function collectRequiredToolchains({ harnesses = [], ecosystem = null } = {}) {
+  /** @type {Map<string, Set<string>>} */
+  const sets = new Map();
+  const addReq = (tool, label) => {
+    if (!tool || !label) return;
+    const clean = sanitizeConsumerLabel(label);
+    if (!clean) return;
+    let bucket = sets.get(tool);
+    if (!bucket) {
+      bucket = new Set();
+      sets.set(tool, bucket);
+    }
+    bucket.add(clean);
+  };
+
+  for (const h of harnesses || []) {
+    if (!h || typeof h !== 'object' || h.installed !== true) continue;
+    const label = `harness: ${h.name || h.id || 'unknown'}`;
+    const pm = normalizeCommandToken(h.packageManager);
+    if (Object.hasOwn(TOOLCHAIN_COMMAND_MAP, pm)) {
+      for (const t of TOOLCHAIN_COMMAND_MAP[pm]) addReq(t, label);
+    }
+    const src = typeof h.source === 'string' ? h.source.trim().toLowerCase() : '';
+    if (/^uv(?:\b|\s|$)/.test(src)) addReq('uv', label);
+    else if (/^cargo(?:\b|\s|$)/.test(src) || /^rustup(?:\b|\s|$)/.test(src)) addReq('cargo', label);
+    else if (/^go(?:\b|\s|$)/.test(src)) addReq('go', label);
+    for (const act of [h.updateAction, h.repairAction]) {
+      if (act?.cmd) {
+        for (const t of extractRunnerToolchains(act.cmd, act.args)) addReq(t, label);
+      }
+    }
+  }
+
+  const eco = ecosystem && typeof ecosystem === 'object' ? ecosystem : null;
+  for (const s of eco?.mcpServers || []) {
+    if (!s || typeof s !== 'object') continue;
+    if (s.enabled === false || s.disabled === true || s.status === 'disabled') continue;
+    const transport = String(s.transport || '').trim().toLowerCase();
+    if (REMOTE_TRANSPORTS.has(transport)) continue;
+    const label = `MCP: ${s.name || 'unknown'}`;
+    for (const t of extractRunnerToolchains(s.command, s.args)) addReq(t, label);
+  }
+
+  for (const l of eco?.lsps || []) {
+    if (!l || typeof l !== 'object') continue;
+    if (l.enabled === false || l.disabled === true || l.status === 'disabled') continue;
+    const label = `LSP: ${l.name || l.id || l.command || 'unknown'}`;
+    for (const t of extractRunnerToolchains(l.command, l.args)) addReq(t, label);
+    const id = String(l.id || '').trim().toLowerCase();
+    const cmdBase = normalizeCommandToken(Array.isArray(l.command) ? l.command[0] : l.command);
+    if (id === 'lsp-gopls' || cmdBase === 'gopls') addReq('go', label);
+    if (id === 'lsp-rust-analyzer' || cmdBase === 'rust-analyzer') addReq('cargo', label);
+    const src = String(l.source || '').trim().toLowerCase();
+    if (src === 'go') addReq('go', label);
+    else if (src === 'cargo' || src === 'rustup') addReq('cargo', label);
+    else if (src === 'uv' || src === 'uv tool') addReq('uv', label);
+    const isBroken = Boolean(l.broken || l.status === 'broken');
+    if (isBroken) {
+      for (const act of [l.install, l.installAction]) {
+        if (act?.cmd) {
+          for (const t of extractRunnerToolchains(act.cmd, act.args)) addReq(t, label);
+        }
+      }
+      if (id === 'lsp-basedpyright' || id === 'lsp-ruff' || cmdBase === 'basedpyright-langserver' || cmdBase === 'ruff') {
+        addReq('uv', label);
+      } else if (id === 'lsp-taplo' || cmdBase === 'taplo') {
+        addReq('cargo', label);
+      }
+    }
+  }
+
+  for (const hk of eco?.hooks || []) {
+    if (!hk || typeof hk !== 'object') continue;
+    if (hk.enabled === false || hk.disabled === true) continue;
+    const label = `hook: ${hk.name || hk.event || 'hook'}`;
+    for (const t of extractRunnerToolchains(hk.command, hk.args)) addReq(t, label);
+  }
+
+  /** @type {Map<string, string[]>} */
+  const out = new Map();
+  for (const [tool, consumers] of sets) {
+    out.set(tool, [...consumers]);
   }
   return out;
 }
@@ -103,6 +317,67 @@ export function isDefaultOptionalToolPath(dirPath, opts = {}) {
     }
   }
   return false;
+}
+
+/**
+ * Returns true when a `toolchain` Doctor item is an optional language toolchain that is NOT
+ * required by any installed harness, enabled MCP server, enabled LSP, or enabled hook.
+ *
+ * @param {any} item
+ * @returns {boolean}
+ */
+export function isOptionalUnrequiredToolchainItem(item) {
+  if (!item || typeof item !== 'object' || item.kind !== 'toolchain') return false;
+  const tc = item.toolchain;
+  if (!tc || typeof tc !== 'object') return false;
+  if (tc.essential === true) return false;
+  if (tc.required === true) return false;
+  if (Array.isArray(tc.requiredBy) && tc.requiredBy.length > 0) return false;
+  return tc.essential === false || tc.required === false;
+}
+
+/**
+ * Build concise manual-guided next steps for an optional unrequired toolchain finding.
+ *
+ * @param {any} item
+ * @returns {string[]}
+ */
+export function buildOptionalToolchainGuidance(item) {
+  const rawName = String(item?.toolchain?.name || '').trim();
+  const safeName = SAFE_TOOL_NAME_RE.test(rawName) ? rawName : 'this toolchain';
+  const lower = safeName.toLowerCase();
+  const utilId = Object.hasOwn(TOOLCHAIN_UTIL_IDS, lower) ? TOOLCHAIN_UTIL_IDS[lower] : null;
+  return [
+    `Optional runtime — ${safeName} is not required by any installed harness, MCP server, or LSP.`,
+    utilId
+      ? `Only install ${safeName} if you plan to use ${safeName}-based tools: run \`hm install ${utilId}\` or open Discover ([i]).`
+      : `Only install ${safeName} if you plan to use tools that depend on it (open Discover [i] or install via your package manager).`,
+    'Re-run `hm doctor` after installing to verify PATH readiness.',
+  ];
+}
+
+/**
+ * Build a skipped Tier 3 (manual-guided) plan record for an optional unrequired toolchain item.
+ *
+ * @param {any} item
+ */
+export function buildOptionalToolchainSkipPlan(item) {
+  const toolName = String(item?.toolchain?.name || 'toolchain');
+  return {
+    kind: 'toolchain',
+    key: item?.key || `toolchain:${toolName}`,
+    title: item?.title || `Toolchain missing: ${toolName}`,
+    fixTier: /** @type {'manual-guided'} */ ('manual-guided'),
+    targetPath: null,
+    discoverFilter: 'utility',
+    discoverQuery: item?.discoverQuery || (toolName === 'uvx' ? 'uv' : toolName),
+    installAction: null,
+    item,
+    ok: true,
+    status: 'skipped',
+    reason: `Optional toolchain (${toolName}) is not required by any installed harness, MCP server, or LSP`,
+    remediationSteps: buildOptionalToolchainGuidance(item),
+  };
 }
 
 /**
@@ -403,7 +678,7 @@ function buildToolchainFindingItems(toolchains, isWin, platform, probeOpts) {
       items.push({
         key: `toolchain:${t.name}`,
         kind: 'path',
-        severity: t.essential ? 'warn' : 'info',
+        severity: t.required ? 'warn' : 'info',
         title: `Toolchain ${t.name} missing from PATH`,
         subtitle: 'off PATH',
         detail: `Installed at ${t.path}, but ${t.dir} is not in PATH.`,
@@ -419,24 +694,42 @@ function buildToolchainFindingItems(toolchains, isWin, platform, probeOpts) {
       // `uvx` ships inside the `uv` package: when both are missing, emit one deduplicated finding (#924).
       if (t.name === 'uvx' && dedupeUvxIntoUv) continue;
       const combinedUv = t.name === 'uv' && dedupeUvxIntoUv;
+      const isRequired = Boolean(t.required || (combinedUv && uvxEntry?.required));
+      const reqList = combinedUv
+        ? [...new Set([...(Array.isArray(t.requiredBy) ? t.requiredBy : []), ...(Array.isArray(uvxEntry?.requiredBy) ? uvxEntry.requiredBy : [])])]
+        : Array.isArray(t.requiredBy)
+          ? t.requiredBy
+          : [];
+      const reqSummary =
+        reqList.length > 3
+          ? `${reqList.slice(0, 3).join(', ')} (+${reqList.length - 3} more)`
+          : reqList.join(', ');
       const installerAvailable = hasAvailableToolchainInstaller(t.name, probeOpts);
+      const detail = combinedUv
+        ? isRequired
+          ? `uv and uvx executables were not found on PATH (both are provided by uv; required by ${reqSummary}).`
+          : 'uv and uvx executables were not found on PATH (both are provided by uv). Optional — not required by any installed harness, MCP server, or LSP.'
+        : t.essential
+          ? `${t.name} executable was not found on PATH.`
+          : isRequired
+            ? `${t.name} executable was not found on PATH (required by ${reqSummary}).`
+            : `${t.name} executable was not found on PATH. Optional — not required by any installed harness, MCP server, or LSP.`;
+      const toolMeta = combinedUv ? { ...t, required: isRequired, requiredBy: reqList, alsoMissing: ['uvx'] } : t;
       items.push({
         key: `toolchain:${t.name}`,
         kind: 'toolchain',
-        severity: t.essential ? 'warn' : 'info',
+        severity: isRequired ? 'warn' : 'info',
         title: combinedUv ? 'Toolchain missing: uv (uvx)' : `Toolchain missing: ${t.name}`,
-        subtitle: t.essential ? 'core' : 'optional',
-        detail: combinedUv
-          ? 'uv and uvx executables were not found on PATH (both are provided by uv).'
-          : `${t.name} executable was not found on PATH.`,
+        subtitle: t.essential ? 'core' : isRequired ? 'required' : 'optional',
+        detail,
         harness: null,
         path: null,
         sizeBytes: 0,
-        toolchain: combinedUv ? { ...t, alsoMissing: ['uvx'] } : t,
+        toolchain: toolMeta,
         platform,
         installerAvailable,
         discoverQuery: t.name === 'uvx' ? 'uv' : t.name,
-        actions: installerAvailable ? ['install-toolchain', 'discover'] : ['discover'],
+        actions: isRequired && installerAvailable ? ['install-toolchain', 'discover'] : ['discover'],
       });
     }
   }
@@ -514,15 +807,24 @@ export function checkPathAndToolchains(opts = {}) {
 
   const winExts = isWin ? getWinPathExts(opts.pathExt ?? env.PATHEXT) : [''];
   const toolNames = Array.isArray(opts.toolchains) ? opts.toolchains : CORE_TOOLCHAINS;
+  const requiredMap = collectRequiredToolchains({
+    harnesses: opts.harnesses,
+    ecosystem: opts.ecosystem,
+  });
   let offPathDirs = null;
   const toolchains = toolNames.map((name) => {
+    const essential = ESSENTIAL_TOOLCHAINS.has(name);
+    const requiredBy = requiredMap.get(name) || [];
+    const required = essential || requiredBy.length > 0;
     const inPathMatch = findToolMatchInDirsPure(name, validDirs, isWin, winExts);
     if (inPathMatch) {
       return {
         name,
         available: true,
         path: inPathMatch.path,
-        essential: ESSENTIAL_TOOLCHAINS.has(name),
+        essential,
+        required,
+        requiredBy,
       };
     }
     if (offPathDirs === null) {
@@ -545,14 +847,18 @@ export function checkPathAndToolchains(opts = {}) {
         offPath: true,
         path: offPathMatch.path,
         dir: offPathMatch.dir,
-        essential: ESSENTIAL_TOOLCHAINS.has(name),
+        essential,
+        required,
+        requiredBy,
       };
     }
     return {
       name,
       available: false,
       path: null,
-      essential: ESSENTIAL_TOOLCHAINS.has(name),
+      essential,
+      required,
+      requiredBy,
     };
   });
 
