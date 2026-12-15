@@ -153,6 +153,22 @@ test('#924 uv/uvx deduplication edge cases: reversed order and uv-present/uvx-mi
   });
   assert.deepEqual(onlyUvxMissing.items.map((it) => it.key), ['toolchain:uvx']);
   assert.equal(onlyUvxMissing.items[0].title, 'Toolchain missing: uvx');
+
+  // When uv is installed off-PATH (#738) and uvx is truly missing, uv stays off-PATH and uvx is not swallowed.
+  const uvOffPath = checkPathAndToolchains({
+    platform: 'linux',
+    pathEnv: emptyBin,
+    env: { HOME: homeDir, PATH: emptyBin, HM_SANDBOX_ROOT: root },
+    homeDir,
+    savedPathDirs: [uvOnlyBin],
+    hasBrew: false,
+    toolchains: ['uv', 'uvx'],
+  });
+  const uvOffItem = uvOffPath.items.find((it) => it.key === 'toolchain:uv');
+  const uvxMissItem = uvOffPath.items.find((it) => it.key === 'toolchain:uvx');
+  assert.equal(uvOffItem?.kind, 'path');
+  assert.equal(uvxMissItem?.kind, 'toolchain');
+  assert.equal(uvxMissItem?.title, 'Toolchain missing: uvx');
 });
 
 test('#924 Linux/WSL with cargo present (no brew): plans cargo install uv --locked while keeping go manual-guided', POSIX_ONLY, async (t) => {

@@ -150,13 +150,16 @@ test('#738 Windows: custom dir saved in Machine PATH wins over unsaved standard 
 
 test('#738 Windows: genuinely missing cargo still emits toolchain finding and plans rustup installer', async (t) => {
   const home = makeTempDir(t);
+  const binDir = makeTempDir(t, 'hm-738-bin-');
+  writeFakeBin(binDir, 'winget.exe');
+  const winEnv = { USERPROFILE: home, PATH: binDir, PATHEXT: '.EXE' };
   const diag = runDoctorDiagnostics({
     homeDir: home,
     cwd: home,
     configFiles: [],
     platform: 'win32',
-    pathEnv: '',
-    env: { USERPROFILE: home, PATHEXT: '.EXE' },
+    pathEnv: binDir,
+    env: winEnv,
     readUserPath: () => ({ value: '', kind: 'ExpandString', machine: '' }),
   });
 
@@ -166,7 +169,7 @@ test('#738 Windows: genuinely missing cargo still emits toolchain finding and pl
   assert.equal(cargoItem?.fixTier, 'confirm-with-diff');
   assert.deepEqual(cargoItem?.actions, ['install-toolchain', 'discover']);
 
-  const bundle = await planDoctorFixes({ items: [cargoItem] }, { platform: 'win32' });
+  const bundle = await planDoctorFixes({ items: [cargoItem] }, { platform: 'win32', pathEnv: binDir, env: winEnv, cwd: home });
   assert.equal(bundle.tier2.length, 1);
   assert.equal(bundle.tier2[0].installAction?.label, 'winget install --id Rustlang.Rustup -e');
 });

@@ -172,12 +172,16 @@ export function findToolchainInstallerBinary(cmd, opts = {}) {
   const env = opts.env && typeof opts.env === 'object' ? opts.env : process.env;
   const isSandbox = Boolean(getEnvCI(env, 'HM_SANDBOX_ROOT'));
   const simulatedOtherPlatform = typeof opts.platform === 'string' && opts.platform !== process.platform;
+  const isHostWin = process.platform === 'win32';
+  const isAbsForProbe = (p) =>
+    isWin
+      ? /^[A-Za-z]:[\\/]/.test(p) || (simulatedOtherPlatform && !isHostWin && p.startsWith('/') && !p.startsWith('//'))
+      : p.startsWith('/') || (simulatedOtherPlatform && isHostWin && /^[A-Za-z]:[\\/]/.test(p));
 
   const isExplicitPath = trimmed.includes('/') || trimmed.includes('\\');
   if (isExplicitPath) {
     if (isWslUncPath(trimmed)) return null;
-    const isAbs = isWin ? /^[A-Za-z]:[\\/]/.test(trimmed) : trimmed.startsWith('/');
-    if (!isAbs) return null;
+    if (!isAbsForProbe(trimmed)) return null;
     if (isWsl && !nativePathEntry(trimmed, true, opts.cwd)) return null;
     return isExecutableFilePure(trimmed, isWin) ? { path: trimmed, onPath: true } : null;
   }
@@ -200,8 +204,7 @@ export function findToolchainInstallerBinary(cmd, opts = {}) {
     if (!cleaned) return;
     if (isWin && isWslUncPath(cleaned)) return;
     // Ignore relative PATH entries (e.g. `.`) so CWD cannot spoof an installer binary.
-    const isAbs = isWin ? /^[A-Za-z]:[\\/]/.test(cleaned) : cleaned.startsWith('/');
-    if (!isAbs) return;
+    if (!isAbsForProbe(cleaned)) return;
     const dir = isWsl ? nativePathEntry(cleaned, true, opts.cwd) : cleaned;
     if (!dir) return;
     const norm = isWin ? dir.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase() : dir.replace(/\/+$/, '') || '/';
