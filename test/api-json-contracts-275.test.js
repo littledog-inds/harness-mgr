@@ -1721,17 +1721,33 @@ test('#275 R4: a committed saveConfig never returns TIMEOUT or ABORTED', async (
     const warm = await api.saveConfig({ theme: 'nord' }, { configDir: sb.configDir });
     assert.equal(warm.ok, true, warm.ok ? '' : warm.error.message);
 
-    // The write overruns the deadline: the save is on disk, so the result is ok. The budget leaves
-    // room for the pre-save backup (#644), which runs before the deadline check.
+    // Warm the pre-save backup path (#644) too (the first save skips backup when config.json
+    // does not exist yet), and scale the deadline budget from the measured warm-backup latency
+    // so loaded Windows hostile-env runners do not time out before saveConfigSafe starts.
+    const backupWarmStartedAt = performance.now();
+    const warmBackup = await api.saveConfig({ theme: 'nord' }, { configDir: sb.configDir });
+    const warmBackupMs = performance.now() - backupWarmStartedAt;
+    assert.equal(warmBackup.ok, true, warmBackup.ok ? '' : warmBackup.error.message);
+
+    // The write overruns the deadline: the save is on disk, so the result is ok.
+    const minBudgetMs = process.platform === 'win32' ? 3000 : 1000;
+    const timeoutMs = Math.min(15_000, Math.max(minBudgetMs, Math.ceil(warmBackupMs * 4)));
     let slowReads = 0;
+    let overrunStartedAt = 0;
     const slowPatch = {
       get theme() {
-        if (slowReads++ === 0) busyWait(1200);
+        if (slowReads++ === 0) {
+          const remaining = overrunStartedAt + timeoutMs + 50 - performance.now();
+          if (remaining > 0) busyWait(Math.ceil(remaining));
+        }
         return 'dracula';
       },
     };
-    const overrun = await api.saveConfig(slowPatch, { configDir: sb.configDir, timeoutMs: 1000 });
+    overrunStartedAt = performance.now();
+    const overrun = await api.saveConfig(slowPatch, { configDir: sb.configDir, timeoutMs });
     assert.equal(overrun.ok, true, overrun.ok ? '' : `${overrun.error.code}: ${overrun.error.message}`);
+    assert.ok(slowReads >= 1, 'expected saveConfigSafe to read slowPatch.theme');
+    assert.ok(performance.now() - overrunStartedAt >= timeoutMs, 'expected write to overrun timeoutMs');
     assert.equal(JSON.parse(fs.readFileSync(cfgFile, 'utf8')).theme, 'dracula');
 
     // The caller aborts while the write runs: the save is on disk, so the result is ok.
