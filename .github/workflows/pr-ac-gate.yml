@@ -17,10 +17,10 @@ jobs:
       issues: read
       pull-requests: write
       models: read
-    uses: littledog-inds/.github/.github/workflows/pr-ac-gate-reusable.yml@3711053325305ae7a1dd8c52f69c4f801aefc62c # zizmor: ignore[ref-version-mismatch] untagged littledog-inds/.github commit pin
+    uses: littledog-inds/.github/.github/workflows/pr-ac-gate-reusable.yml@20af65404ed02002b67daa3df1afd1bde040cce3 # v1.1.0
     with:
       pr_number: ${{ format('{0}', github.event.pull_request.number) }}
-      helper_ref: '3711053325305ae7a1dd8c52f69c4f801aefc62c'
+      helper_ref: '20af65404ed02002b67daa3df1afd1bde040cce3'
       enforce_lifecycle: true
       enforce_ac: false
     secrets:
