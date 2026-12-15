@@ -290,7 +290,7 @@ test('#650: the workflow runs nightly, on PRs that touch hm config writers, with
   assert.match(yml, /\n {2}schedule:\n {4}- cron: '\d+ \d+ \* \* \*'\n/);
   assert.match(yml, /\n {2}workflow_dispatch:\n/);
   const paths = yml.match(/\n {2}pull_request:\n {4}paths:\n((?: {6}- .*\n)+)/)?.[1] || '';
-  const watched = ['src/sync/**', 'src/mcp-install.js', 'src/doctor-fixers.js', 'src/doctor/toml.js', 'src/mcp-catalog-config.js'];
+  const watched = ['src/sync/**', 'src/mcp-install.js', 'src/doctor-fixers.js', 'src/doctor/fixers/**', 'src/doctor/toml.js', 'src/mcp-catalog-config.js'];
   const ownFiles = ['scripts/upstream-harness-acceptance.mjs', 'scripts/lib/upstream-acceptance-core.mjs', 'scripts/lib/lifecycle-fixtures.mjs', 'scripts/e2e-lifecycle-smoke.mjs', '.github/workflows/upstream-harness-acceptance.yml'];
   for (const p of [...watched, ...ownFiles]) {
     assert.ok(paths.includes(`- '${p}'`), p);

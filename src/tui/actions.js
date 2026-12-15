@@ -85,6 +85,7 @@ export function createTuiActions({ state, runtime, services, core }) {
     confirmFixAllSafeAutoDoctorItems: actions.confirmFixAllSafeAutoDoctorItems,
     runBatchNativeDoctors: actions.runBatchNativeDoctors,
     copyRedactedDoctorReport: actions.copyRedactedDoctorReport,
+    openDoctorFixAuditModal: actions.openDoctorFixAuditModal,
     confirmInstallDiscoverItem: actions.confirmInstallDiscoverItem,
     confirmUninstallItem: actions.confirmUninstallItem,
     confirmInstallDiscoverInWsl: actions.confirmInstallDiscoverInWsl,

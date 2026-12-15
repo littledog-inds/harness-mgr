@@ -112,6 +112,7 @@ const EXPECTED_ACTION_KEYS = [
   'confirmFixAllSafeAutoDoctorItems',
   'runBatchNativeDoctors',
   'copyRedactedDoctorReport',
+  'openDoctorFixAuditModal',
   'confirmInstallDiscoverItem',
   'confirmUninstallItem',
   'confirmInstallDiscoverInWsl',

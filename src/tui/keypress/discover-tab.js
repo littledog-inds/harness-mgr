@@ -77,7 +77,7 @@ export async function handleDiscoverTabKeypress(ctx, str, _key) {
       return true;
     }
   }
-  if (str === 'H' || str === 'h') {
+  if (str === 'H') {
     state.discoverHideInstalled = !state.discoverHideInstalled;
     resetTabSelection('discover');
     state.inspectorScroll = 0;

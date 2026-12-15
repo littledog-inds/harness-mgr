@@ -46,21 +46,14 @@ export async function handleDoctorTabKeypress(ctx, str, _key) {
     confirmFixAllSafeAutoDoctorItems,
     runBatchNativeDoctors,
     copyRedactedDoctorReport,
+    openDoctorFixAuditModal,
   } = actions;
   const item = getActiveItem('doctor');
-  if (str === 'a' && item) {
-    askAgentForDoctorItem?.(item);
-    return true;
-  }
-  if (str === 'B') {
-    await runBatchNativeDoctors();
-    return true;
-  }
+  if (str === 'A') { await openDoctorFixAuditModal?.(); return true; }
+  if (str === 'a' && item) { askAgentForDoctorItem?.(item); return true; }
+  if (str === 'B') { await runBatchNativeDoctors(); return true; }
   // `c` copies everywhere else too; `R` is the global full refresh (#266) and never reaches this handler.
-  if (str === 'c') {
-    copyRedactedDoctorReport();
-    return true;
-  }
+  if (str === 'c') { copyRedactedDoctorReport(); return true; }
   if (str === 'K' && item?.kind === 'cache-bloat' && item.harness && item.pruneTarget?.canPrune) {
     await confirmApplyDoctorItemFix(item);
     return true;

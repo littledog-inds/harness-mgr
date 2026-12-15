@@ -33,7 +33,7 @@ export const MAX_GITHUB_BODY_CHARS = 60000;
 const URL_TRUNCATION_NOTE_COPIED =
   '\n\n---\n_Note: Report was truncated to fit URL length limits. Full redacted report copied to clipboard — paste here._';
 const URL_TRUNCATION_NOTE_MANUAL =
-  '\n\n---\n_Note: Report was truncated to fit URL length limits. Copy the full redacted report from Harness Manager ([C]) and paste it here._';
+  '\n\n---\n_Note: Report was truncated to fit URL length limits. Copy the full redacted report from Harness Manager ([c]) and paste it here._';
 const BODY_TRUNCATION_NOTE =
   '\n\n---\n_Note: Output was truncated to fit GitHub issue body size limits (65,536 chars max)._';
 
@@ -1481,7 +1481,7 @@ export async function checkGhCliAvailabilityAsync(opts = {}) {
       timedOut: true,
       ghCmd,
       reason: 'timeout',
-      message: 'GitHub CLI auth check timed out — press [G] to retry or [O] for browser.',
+      message: 'GitHub CLI auth check timed out — press [g] to retry or [o] for browser.',
     };
   }
   if (res.ok) {

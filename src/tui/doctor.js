@@ -1146,19 +1146,15 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
     if (rt.upgrade?.auto) actionRows.push(`${theme.keyCap('f')} ${theme.accent2('upgrade')}`);
   } else if (kind === 'toolchain') {
     const tool = item.toolchain || {};
-    content.push(` ${c.bold(theme.warn(sanitizeText(tool.name || item.title)))} ${theme.muted('· missing runtime')}`);
-    content.push(sep);
-    content.push(kvRow('Runtime', theme.accent2(sanitizeText(tool.name || '—')), innerW));
-    content.push(kvRow('Priority', tool.essential ? theme.warn('core') : theme.muted('optional'), innerW));
+    const autoFix = isItemAutoFixable(item);
+    const tone = tool.essential || tool.required ? theme.warn : theme.info;
+    content.push(` ${c.bold(tone(sanitizeText(tool.name || item.title)))} ${theme.muted(tool.essential || tool.required ? '· missing runtime' : '· optional runtime')}`, sep, kvRow('Runtime', theme.accent2(sanitizeText(tool.name || '—')), innerW), kvRow('Priority', tool.essential ? theme.warn('core') : tool.required ? theme.warn('required') : theme.muted('optional'), innerW));
+    if (Array.isArray(tool.requiredBy) && tool.requiredBy.length > 0) content.push(kvRow('Needed by', theme.subtle(sanitizeText(tool.requiredBy.join(', '))), innerW));
     content.push('');
     pushWrapped(content, item.detail || 'Executable not found on PATH.', innerW, theme.subtle);
     const allTools = state?.doctorDiagnostics?.toolchains || [];
-    if (allTools.length > 0) {
-      const ready = allTools.filter((t) => t.available).map((t) => t.name).join(', ') || 'none';
-      content.push('');
-      content.push(kvRow('Ready', theme.ok(sanitizeText(ready)), innerW));
-    }
-    actionRows.push(`${theme.keyCap('f')} ${theme.accent2('install')}  ${theme.keyCap('i')} ${theme.accent2('discover')}`);
+    if (allTools.length > 0) content.push('', kvRow('Ready', theme.ok(sanitizeText(allTools.filter((t) => t.available).map((t) => t.name).join(', ') || 'none')), innerW));
+    actionRows.push(autoFix ? `${theme.keyCap('f')} ${theme.accent2('install')}  ${theme.keyCap('i')} ${theme.accent2('discover')}` : `${theme.keyCap('i')} ${theme.accent2('discover')}`);
   } else if (kind === 'skill-duplicate') {
     const sk = item.skill || {};
     content.push(` ${c.bold(theme.warn(sanitizeText(sk.name || item.title || 'Duplicate Skill')))} ${theme.muted('· duplicate skill')}`);

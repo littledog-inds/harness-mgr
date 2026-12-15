@@ -30,6 +30,7 @@ import { isQuietMode } from './plain.js';
 import { runDedupeRemovalPlan } from '../updater.js';
 import { isRemoteOrWslUncPath, resolveLocalPathSafe } from '../ecosystem/shared.js';
 import { formatNodeRuntimeSummary } from '../node-runtime.js';
+import { projectDoctorFixOutcomeRecord } from '../doctor/fix-ledger.js';
 import {
   FIXABLE_DOCTOR_KINDS,
   FIX_TIERS,
@@ -89,7 +90,7 @@ function resolveValidatedDirFlag(rawCwd) {
 function expandFixPathAlias(ctx) {
   const { flags, positional } = ctx;
   if (!flags.has('--fix-path')) return ctx;
-  const conflicts = ['--fix', '--safe-only', '--project', '--report', '--bug-report', '--live', '--ci', '--strict'].filter((f) => flags.has(f));
+  const conflicts = ['--fix', '--audit-fixes', '--safe-only', '--project', '--report', '--bug-report', '--live', '--ci', '--strict'].filter((f) => flags.has(f));
   if (conflicts.length > 0 || positional.length > 0) {
     throw new CliError(`\`--fix-path\` cannot be combined with ${conflicts.length > 0 ? `\`${conflicts[0]}\`` : 'a positional argument'}.`, {
       exitCode: 2,
@@ -105,6 +106,43 @@ function expandFixPathAlias(ctx) {
     });
   }
   return { ...ctx, flags: new Set([...flags, '--fix']), positional: ['hm-shadowed'] };
+}
+
+function validateDoctorModeFlags(flags, { isFixMode, isBugReportMode, isProjectMode, isSafeOnly, hasDryRunFlag, hasYesFlag }) {
+  if (
+    !isBugReportMode &&
+    ['--open', '--gh', '--save', '--output', '-o', '--title', '--description'].some((f) => flags.has(f))
+  ) {
+    throw new CliError(
+      'Options `--open`, `--gh`, `--save`, `--output`, `-o`, `--title`, and `--description` on `hm doctor` require `--bug-report`.',
+      { exitCode: 2, code: 'INVALID_OPTION', hint: "Run 'hm doctor --bug-report --open' or standalone 'hm bug-report --open'." }
+    );
+  }
+  if (isBugReportMode && (isFixMode || flags.has('--report') || isProjectMode)) {
+    throw new CliError('Option `--bug-report` cannot be combined with `--fix`, `--report`, or `--project`.', {
+      exitCode: 2,
+      code: 'CONFLICTING_OPTIONS',
+      hint: "Run 'hm doctor --bug-report [--open|--gh|--save <path>|--json]'.",
+    });
+  }
+  if ((isSafeOnly || flags.has('--globs') || flags.has('--paths') || flags.has('--disable-model-invocation')) && !isFixMode) {
+    const f = isSafeOnly ? '--safe-only' : flags.has('--globs') ? '--globs' : flags.has('--paths') ? '--paths' : '--disable-model-invocation';
+    throw new CliError(`Option \`${f}\` requires \`--fix\`.`, { exitCode: 2, code: 'INVALID_OPTION', hint: "Run 'hm doctor --fix --dry-run' to preview automated fixes." });
+  }
+  if (hasDryRunFlag && !isFixMode) {
+    throw new CliError('Option `--dry-run`/`-n` on `hm doctor` requires `--fix`.', {
+      exitCode: 2,
+      code: 'INVALID_OPTION',
+      hint: "Run 'hm doctor --fix --dry-run' to preview fixable issues without modifying disk.",
+    });
+  }
+  if (hasYesFlag && !isFixMode && !(isBugReportMode && flags.has('--gh'))) {
+    throw new CliError('Option `--yes`/`-y` on `hm doctor` requires `--fix` or `--bug-report --gh`.', {
+      exitCode: 2,
+      code: 'INVALID_OPTION',
+      hint: "Run 'hm doctor --fix --yes' or 'hm doctor --bug-report --gh --yes'.",
+    });
+  }
 }
 
 export async function cmdDoctor(rawCtx) {
@@ -158,49 +196,12 @@ export async function cmdDoctor(rawCtx) {
   const hasDryRunFlag = isDryRun(flags);
   const hasYesFlag = flags.has('--yes') || flags.has('-y');
 
-  if (
-    !isBugReportMode &&
-    (flags.has('--open') ||
-      flags.has('--gh') ||
-      flags.has('--save') ||
-      flags.has('--output') ||
-      flags.has('-o') ||
-      flags.has('--title') ||
-      flags.has('--description'))
-  ) {
-    throw new CliError(
-      'Options `--open`, `--gh`, `--save`, `--output`, `-o`, `--title`, and `--description` on `hm doctor` require `--bug-report`.',
-      {
-        exitCode: 2,
-        code: 'INVALID_OPTION',
-        hint: "Run 'hm doctor --bug-report --open' or standalone 'hm bug-report --open'.",
-      }
-    );
-  }
-  if (isBugReportMode && (isFixMode || flags.has('--report') || isProjectMode)) {
-    throw new CliError('Option `--bug-report` cannot be combined with `--fix`, `--report`, or `--project`.', {
-      exitCode: 2,
-      code: 'CONFLICTING_OPTIONS',
-      hint: "Run 'hm doctor --bug-report [--open|--gh|--save <path>|--json]'.",
-    });
-  }
-  if ((isSafeOnly || flags.has('--globs') || flags.has('--paths') || flags.has('--disable-model-invocation')) && !isFixMode) {
-    const f = isSafeOnly ? '--safe-only' : flags.has('--globs') ? '--globs' : flags.has('--paths') ? '--paths' : '--disable-model-invocation';
-    throw new CliError(`Option \`${f}\` requires \`--fix\`.`, { exitCode: 2, code: 'INVALID_OPTION', hint: "Run 'hm doctor --fix --dry-run' to preview automated fixes." });
-  }
-  if (hasDryRunFlag && !isFixMode) {
-    throw new CliError('Option `--dry-run`/`-n` on `hm doctor` requires `--fix`.', {
-      exitCode: 2,
-      code: 'INVALID_OPTION',
-      hint: "Run 'hm doctor --fix --dry-run' to preview fixable issues without modifying disk.",
-    });
-  }
-  if (hasYesFlag && !isFixMode && !(isBugReportMode && flags.has('--gh'))) {
-    throw new CliError('Option `--yes`/`-y` on `hm doctor` requires `--fix` or `--bug-report --gh`.', {
-      exitCode: 2,
-      code: 'INVALID_OPTION',
-      hint: "Run 'hm doctor --fix --yes' or 'hm doctor --bug-report --gh --yes'.",
-    });
+  validateDoctorModeFlags(flags, { isFixMode, isBugReportMode, isProjectMode, isSafeOnly, hasDryRunFlag, hasYesFlag });
+
+  if (flags.has('--audit-fixes')) {
+    const { runDoctorAuditFixesCli } = await import('../doctor/fix-audit.js');
+    runDoctorAuditFixesCli(ctx, { effectiveFormat, isCiMode, isStrictMode });
+    return;
   }
 
   // `hm doctor --project` -> fast, read-only, repo-only audit (ZERO home dir reads, ZERO WSL, ZERO network)
@@ -1786,40 +1787,7 @@ export async function runDoctorFixCli(
     return { ...rec, ...extra };
   };
 
-  const projectOutcomeRecord = (r) => ({
-    key: r.key ?? null,
-    kind: r.kind ?? null,
-    fixTier: r.fixTier ?? getItemFixTier(r),
-    title: r.title ?? null,
-    status: r.status ?? null,
-    ok: Boolean(r.ok),
-    ...(r.targetPath ? { targetPath: r.targetPath } : {}),
-    ...(r.message ? { message: r.message } : {}),
-    ...(r.backupId ? { backupId: r.backupId } : {}),
-    ...(r.backupPath ? { backupPath: r.backupPath } : {}),
-    ...(r.manifestPath ? { manifestPath: r.manifestPath } : {}),
-    ...(Number.isFinite(r.freedBytes) && r.freedBytes > 0 ? { freedBytes: r.freedBytes } : {}),
-    ...(Number.isFinite(r.removedCount) ? { removedCount: r.removedCount } : {}),
-    ...(r.warnings?.length ? { warnings: r.warnings } : {}),
-    ...(r.error ? { error: r.error } : {}),
-    ...(r.kind === 'hm-shadowed'
-      ? {
-          kept: r.kept ?? null,
-          removed:
-            r.status === 'skipped' || r.status === 'noop'
-              ? []
-              : Array.isArray(r.removed)
-                ? r.removed
-                : [],
-          skipped: Array.isArray(r.skipped) ? r.skipped : [],
-          ...(r.partial && Array.isArray(r.leftoverDirs) && r.leftoverDirs.length > 0
-            ? { partial: true, leftoverDirs: r.leftoverDirs }
-            : {}),
-          dryRun: false,
-          configPreserved: true,
-        }
-      : {}),
-  });
+  const projectOutcomeRecord = (r) => projectDoctorFixOutcomeRecord(r, getItemFixTier);
 
   const buildHmShadowedTopLevelFields = (records) => {
     if (kindFilter !== 'hm-shadowed') return {};
@@ -2120,6 +2088,7 @@ export async function runDoctorFixCli(
 
   // A bulk run shares one pre-change snapshot per kind (repair, duplicate), not one per harness.
   const batches = createDoctorFixBatches([...planBundle.tier1, ...tier2Plans]);
+  const beforeErrorKeys = new Set((diagnostics?.items || []).filter((it) => it?.severity === 'error' && it.key).map((it) => it.key));
   let cancelled = false;
   const record = (res) => {
     const rec = projectOutcomeRecord(res);
@@ -2143,7 +2112,7 @@ export async function runDoctorFixCli(
           signal,
           onLine,
           isTrustedStaleLockPath, force: Boolean(ctx?.flags?.has?.('--force') || ctx?.flags?.has?.('-f')),
-          batches,
+          batches, beforeErrorKeys, source: 'cli',
         })
       );
     }
@@ -2399,7 +2368,7 @@ export async function runDoctorFixCli(
           signal,
           onLine,
           isTrustedStaleLockPath,
-          batches,
+          batches, beforeErrorKeys, source: 'cli',
         })
       );
     }

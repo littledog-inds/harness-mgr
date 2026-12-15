@@ -34,7 +34,7 @@ export async function handleRunModalKeypress(ctx, str, key) {
   const logTotalH = Math.max(10, (runtime.lastRows || stdout.rows || 30) - 3);
   const viewportH = getLogModalViewportHeight(m, logTotalH);
   const maxOff = Math.max(0, getEffectiveLogLines(m).length - viewportH);
-  if (str === 'c' || str === 'C') {
+  if (str === 'c') {
     const text = buildRedactedModalText(m);
     if (!text) {
       setNotice('info', 'No output to copy yet');
@@ -188,16 +188,16 @@ export async function handleRunModalKeypress(ctx, str, key) {
     });
     return true;
   }
-  if (!m.running && (str === 'b' || str === 'B')) {
+  if (!m.running && str === 'B') {
     openBugReportModal?.({ contextKind: 'log', modal: m });
     return true;
   }
-  if (m.running && (str === 'x' || str === 'X' || (m.escCancels && key?.name === 'escape'))) {
+  if (m.running && (str === 'x' || (m.escCancels && key?.name === 'escape'))) {
     m.controller?.abort();
     render();
     return true;
   }
-  if (!m.running && m.done && m.ok && m.allowRestart && (str === 'R' || str === 'r')) {
+  if (!m.running && m.done && m.ok && m.allowRestart && str === 'R') {
     if (ctx.services.authorizeMutation?.('restart hm') === false) return true;
     exitAltScreen();
     const relaunch = spawnSync(process.execPath, [process.argv[1], ...process.argv.slice(2)], {
@@ -248,7 +248,7 @@ export async function handleRunModalKeypress(ctx, str, key) {
   }
   if (
     !m.running &&
-    (isEnterKey(key, str) || key?.name === 'escape' || key?.name === 'space' || (m.done && (str === 'q' || str === 'Q')))
+    (isEnterKey(key, str) || key?.name === 'escape' || key?.name === 'space' || (m.done && str === 'q'))
   ) {
     if (m._probeController) {
       try {
@@ -306,7 +306,7 @@ export async function handleDetailPopupKeypress(ctx, str, key) {
     openActionMenu();
     return true;
   }
-  if (str === 'c' || str === 'C') {
+  if (str === 'c') {
     copyDetailPopupContent();
     return true;
   }
@@ -321,7 +321,7 @@ export async function handleDetailPopupKeypress(ctx, str, key) {
       }
     }
   }
-  if (str === 'b' || str === 'B') {
+  if (str === 'B') {
     const tid = getTabId(state.tab, state);
     openBugReportModal?.({ contextKind: 'item', item: getActiveItem(tid), tabId: tid });
     return true;

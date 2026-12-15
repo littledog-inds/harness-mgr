@@ -17,10 +17,13 @@ export async function handleSkillDriftModalKeypress(ctx, str, key) {
     await actions.runSkillDriftOption('cancel');
     return true;
   }
-  // Hotkeys are letters, so `j`/`k` are not list keys here (`k` is Keep); both cases match.
-  const lower = typeof str === 'string' && str.length === 1 ? str.toLowerCase() : '';
+  // Hotkeys are lowercase letters, so `j`/`k` are not list keys here (`k` is Keep); match exact case.
   const hotkey =
-    !key?.ctrl && !key?.meta && lower && SKILL_DRIFT_OPTIONS.find((o) => o.key.length === 1 && o.key.toLowerCase() === lower);
+    !key?.ctrl &&
+    !key?.meta &&
+    typeof str === 'string' &&
+    str.length === 1 &&
+    SKILL_DRIFT_OPTIONS.find((o) => o.key === str);
   if (hotkey) {
     await actions.runSkillDriftOption(hotkey.id);
     return true;

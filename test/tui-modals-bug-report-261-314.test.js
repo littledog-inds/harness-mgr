@@ -911,19 +911,19 @@ test('#314 interactive TUI: inline [E] Edit description via key & mouse click, p
     assert.equal(ctl.state.bugReportModal.body.includes(fakeSecret), false, 'Committed description must redact secrets');
     assert.equal(ctl.state.bugReportModal.body.includes(fakeHome), false, 'Committed description must redact homeDir');
 
-    // [C] Copy uses edited redacted body
-    await sendKey(tty.stdin, 'C', 40);
+    // [c] Copy uses edited redacted body
+    await sendKey(tty.stdin, 'c', 40);
     assert.ok(copiedTexts.some((t) => t.includes('quitting on open') && !t.includes(fakeSecret)));
 
-    // [O] Browser uses edited redacted githubUrl
-    await sendKey(tty.stdin, 'O', 50);
+    // [o] Browser uses edited redacted githubUrl
+    await sendKey(tty.stdin, 'o', 50);
     assert.equal(openedUrls.length, 1);
     const openedBody = new URL(openedUrls[0]).searchParams.get('body') || '';
     assert.ok(openedBody.includes('quitting on open'));
     assert.equal(openedBody.includes(fakeSecret), false);
 
-    // [G] gh CLI uses edited redacted body
-    await sendKey(tty.stdin, 'G', 60);
+    // [g] gh CLI uses edited redacted body
+    await sendKey(tty.stdin, 'g', 60);
     assert.equal(ghSubmits.length, 1);
     assert.ok(ghSubmits[0].body.includes('quitting on open'));
     assert.equal(ghSubmits[0].body.includes(fakeSecret), false);

@@ -8,6 +8,7 @@ import { createdFileId } from '../backup-created-file.js';
 import { replaceExisting } from './replace-existing.js';
 import { writeFileAtomic } from '../fs-safe.js';
 import { redactDoctorText } from '../doctor-tier3.js';
+import { resolveDoctorSubruleId } from '../doctor-guidance.js';
 
 const transactions = new WeakMap();
 const digest = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
@@ -39,7 +40,8 @@ function checkConditions(specs) {
 function makePlan(item, specs, opts, io) {
   const spec = specs[0];
   const summary = specs.map((s) => s.summary).join('\n');
-  const base = { kind: item.kind, key: item.key, title: item.title, targetPath: spec.path,
+  const ruleId = resolveDoctorSubruleId(item) || item.kind;
+  const base = { kind: item.kind, key: item.key, ruleId, title: item.title, targetPath: spec.path,
     fixTier: 'confirm-with-diff', summary };
   try {
     if (isRemoteOrWslUncPath(spec.root) || isRemoteOrWslUncPath(spec.path)) {
@@ -91,7 +93,9 @@ export function combineTextPlans(plans, opts, io) {
     if (!transactions.has(plan) || group.length === 1) result.push(plan);
     else if (plan === group[0]) {
       const tx = transactions.get(plan);
-      result.push(makePlan(tx.item, group.flatMap((p) => transactions.get(p).specs), opts, io));
+      const combinedPlan = /** @type {any} */ (makePlan(tx.item, group.flatMap((p) => transactions.get(p).specs), opts, io));
+      combinedPlan.combinedRules = group.map((p) => ({ kind: p.kind, key: p.key, ruleId: p.ruleId || p.kind }));
+      result.push(combinedPlan);
     }
   }
   return result;
@@ -169,7 +173,15 @@ export async function applyText(plan, opts, io) {
       }, opts);
       if (!result.ok) throw new Error(result.error);
     }
-    return { ...plan, ok: true, status: 'applied', backupId, message: plan.summary };
+    return {
+      ...plan,
+      ok: true,
+      status: 'applied',
+      backupId,
+      ...(before?.hash ? { beforeSha256: before.hash } : {}),
+      afterSha256: digest(after),
+      message: plan.summary,
+    };
   } catch (err) {
     return { ...plan, ok: false, status: 'failed', backupId, error: redactDoctorText(err.message, opts) };
   }

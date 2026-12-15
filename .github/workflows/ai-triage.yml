@@ -39,10 +39,10 @@ jobs:
          (github.event.comment.author_association == 'OWNER' || github.event.comment.author_association == 'MEMBER' ||
           (github.event.comment.user.login == 'ookla-ariel-ride' && github.event.comment.user.id == 42082417)) &&
          (github.event.comment.body == '/triage' || startsWith(github.event.comment.body, '/triage ')))))
-    uses: littledog-inds/.github/.github/workflows/ai-triage-reusable.yml@64d2afb2fb9a85a8de408598c7516ced4b574be8 # main
+    uses: littledog-inds/.github/.github/workflows/ai-triage-reusable.yml@3711053325305ae7a1dd8c52f69c4f801aefc62c # zizmor: ignore[ref-version-mismatch] untagged littledog-inds/.github commit pin
     with:
       issue_number: ${{ format('{0}', github.event.issue.number || inputs.issue_number) }}
-      helper_ref: '64d2afb2fb9a85a8de408598c7516ced4b574be8'
+      helper_ref: '3711053325305ae7a1dd8c52f69c4f801aefc62c'
       model: 'openai/gpt-4.1-mini'
       trigger_mode: ${{ github.event_name == 'issues' && 'opened' || 'command' }}
       comment_id: ${{ format('{0}', github.event.comment.id || '') }}
@@ -55,9 +55,9 @@ jobs:
     if: >-
       github.event_name == 'schedule' ||
       (github.event_name == 'workflow_dispatch' && inputs.issue_number == '')
-    uses: littledog-inds/.github/.github/workflows/ai-triage-reusable.yml@64d2afb2fb9a85a8de408598c7516ced4b574be8 # main
+    uses: littledog-inds/.github/.github/workflows/ai-triage-reusable.yml@3711053325305ae7a1dd8c52f69c4f801aefc62c # zizmor: ignore[ref-version-mismatch] untagged littledog-inds/.github commit pin
     with:
-      helper_ref: '64d2afb2fb9a85a8de408598c7516ced4b574be8'
+      helper_ref: '3711053325305ae7a1dd8c52f69c4f801aefc62c'
       model: 'openai/gpt-4.1-mini'
       trigger_mode: 'sweep'
       max_sweep_issues: '5'

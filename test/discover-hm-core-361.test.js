@@ -375,9 +375,9 @@ test('#361 tui bug-report modal: shows [I] Install gh or hm install util-gh hint
     scrollOffset: 0,
   };
 
-  // With platform installer available: shows [I] / keyCap I Install gh in modal & footer
+  // With platform installer available: shows [i] / keyCap i Install gh in modal & footer
   const renderedWithInstall = stripAnsi(renderBugReportModal(baseBm, 100, 22).join('\n'));
-  assert.match(renderedWithInstall, /(?:\[I\]|\sI\s)\s+Install gh/);
+  assert.match(renderedWithInstall, /(?:\[i\]|\si\s)\s+Install gh/);
   // #262: the modal owns its footer hints; the outer footer row stays silent while a modal is open
   assert.equal(buildFooter({ bugReportModal: baseBm }, 100), '');
 
@@ -457,8 +457,8 @@ test('#361 tui bug-report modal: shows [I] Install gh or hm install util-gh hint
       'bugReportModal unavailable'
     );
 
-    // Press `I` to install util-gh
-    stdin.write('I');
+    // Press `i` to install util-gh
+    stdin.write('i');
     await waitFor(() => ctl.state.modal && ctl.state.modal.done && ctl.state.modal.ok, 'util-gh install modal done');
     assert.equal(installedItems.length, 1);
     assert.equal(installedItems[0].id, 'util-gh');
@@ -965,7 +965,11 @@ test('#361 doctor-fixers: resolves core toolchains from registry utilities acros
 
   for (const row of matrix) {
     const item = { kind: 'toolchain', key: `toolchain:${row.tool}`, title: `Missing ${row.tool}`, toolchain: { name: row.tool } };
-    const winPlan = await planDoctorFix(item, { platform: 'win32', registry: bundled });
+    const winPlan = await planDoctorFix(item, {
+      platform: 'win32',
+      registry: bundled,
+      resolveInstallerCommand: (cmd) => ({ ok: cmd === 'winget' }),
+    });
     assert.equal(winPlan.status, 'planned', `${row.tool} on win32`);
     assert.equal(winPlan.installAction?.label, row.win);
 
@@ -978,13 +982,20 @@ test('#361 doctor-fixers: resolves core toolchains from registry utilities acros
     assert.equal(linuxPlan.installAction?.label, row.linux);
   }
 
-  // Linux without Homebrew: uv falls back to cargo install uv --locked from registry; git skips cleanly
-  const uvNoBrew = await planDoctorFix(
+  // Linux without Homebrew: uv falls back to cargo install uv --locked ONLY when cargo is available; skips when absent
+  const uvNoBrewWithCargo = await planDoctorFix(
     { kind: 'toolchain', key: 'toolchain:uv', title: 'Missing uv', toolchain: { name: 'uv' } },
-    { platform: 'linux', hasBrew: false, registry: bundled }
+    { platform: 'linux', hasBrew: false, registry: bundled, resolveInstallerCommand: (cmd) => ({ ok: cmd === 'cargo' }) }
   );
-  assert.equal(uvNoBrew.status, 'planned');
-  assert.equal(uvNoBrew.installAction?.label, 'cargo install uv --locked');
+  assert.equal(uvNoBrewWithCargo.status, 'planned');
+  assert.equal(uvNoBrewWithCargo.installAction?.label, 'cargo install uv --locked');
+
+  const uvNoBrewNoCargo = await planDoctorFix(
+    { kind: 'toolchain', key: 'toolchain:uv', title: 'Missing uv', toolchain: { name: 'uv' } },
+    { platform: 'linux', hasBrew: false, registry: bundled, resolveInstallerCommand: () => ({ ok: false }) }
+  );
+  assert.equal(uvNoBrewNoCargo.status, 'skipped');
+  assert.equal(uvNoBrewNoCargo.fixTier, 'manual-guided');
 
   const gitNoBrew = await planDoctorFix(
     { kind: 'toolchain', key: 'toolchain:git', title: 'Missing git', toolchain: { name: 'git' } },
@@ -992,10 +1003,10 @@ test('#361 doctor-fixers: resolves core toolchains from registry utilities acros
   );
   assert.equal(gitNoBrew.status, 'skipped');
 
-  // Empty registry still works via minimal defensive fallback
+  // Empty registry still works via minimal defensive fallback when winget is available
   const emptyRegFallback = await planDoctorFix(
     { kind: 'toolchain', key: 'toolchain:npm', title: 'Missing npm', toolchain: { name: 'npm' } },
-    { platform: 'win32', registry: { utilities: [], lsps: [] } }
+    { platform: 'win32', registry: { utilities: [], lsps: [] }, resolveInstallerCommand: (cmd) => ({ ok: cmd === 'winget' }) }
   );
   assert.equal(emptyRegFallback.status, 'planned');
   assert.equal(emptyRegFallback.installAction?.label, 'winget install --id OpenJS.NodeJS.LTS -e');
@@ -1210,7 +1221,7 @@ test('#361 R2 #9: Bug Report TUI [I] resolves prerequisite executable before ste
         'bugReportModal unavailable'
       );
       screenBuf = '';
-      stdin.write('I'); // Trigger [I] Install gh
+      stdin.write('i'); // Trigger [i] Install gh
       await waitFor(() => ctl.state.modal && ctl.state.modal.done, 'util-gh install modal done');
       const out = stripAnsi(screenBuf);
       return { installCalls, out, exited, modal: ctl.state.modal };

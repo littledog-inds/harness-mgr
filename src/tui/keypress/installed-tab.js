@@ -200,7 +200,7 @@ export async function handleInstalledTabKeypress(ctx, str, _key) {
     render();
     return true;
   }
-  if (str === 'a' || str === 'A') {
+  if (str === 'a') {
     await toggleDesktopDetection();
     return true;
   }
