@@ -2956,6 +2956,20 @@ test('#895 PR #1033 Copilot review regressions: preview-hash enforcement, surgic
     );
     assert.ok(refreshedNotice);
     assert.deepEqual(noticeState.notice?.detectedHarnesses, ['claude'], 'existing advisor-upgrade notice must update with scanned harnesses');
+    // When live scan finds no eligible notice (e.g. dismissed/uninstalled), stale advisor-upgrade notice is cleared.
+    const clearedNotice = maybeAttachAdvisorUpgradeNotice(
+      noticeState,
+      { ...noticeState.config, advisorNoticeDismissedVersion: '2.16.0', advisorSeenHarnesses: ['claude'] },
+      '2.16.0',
+      sb.env,
+      true,
+      null,
+      null,
+      ['claude'],
+      sb.home
+    );
+    assert.equal(clearedNotice, null);
+    assert.equal(noticeState.notice, null, 'stale cached advisor-upgrade notice must clear when live scan finds no match');
 
     const { InventoryController } = await import('../src/tui/inventory-controller.js');
     const { RefreshController } = await import('../src/tui/refresh-controller.js');

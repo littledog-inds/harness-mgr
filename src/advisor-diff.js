@@ -58,12 +58,18 @@ function astValuesEqual(a, b) {
 
 function applySpanEdits(src, edits) {
   if (edits.length === 0) return src;
-  edits.sort((a, b) => b.start - a.start);
-  let out = src;
+  edits.sort((a, b) => a.start - b.start);
+  /** @type {string[]} */
+  const parts = [];
+  let cursor = 0;
   for (const ed of edits) {
-    out = out.slice(0, ed.start) + ed.text + out.slice(ed.end);
+    if (ed.start < cursor) continue;
+    if (ed.start > cursor) parts.push(src.slice(cursor, ed.start));
+    parts.push(ed.text);
+    cursor = ed.end;
   }
-  return out;
+  if (cursor < src.length) parts.push(src.slice(cursor));
+  return parts.join('');
 }
 
 function collectJsonMaskEdits(node, src, edits, { insideSensitive, unchanged, ctxLines }) {

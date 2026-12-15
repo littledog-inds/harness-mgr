@@ -601,7 +601,10 @@ export function maybeAttachAdvisorUpgradeNotice(
     homeDir,
     harnessCatalog,
   });
-  if (!notice) return null;
+  if (!notice) {
+    if (state.notice?.kind === 'advisor-upgrade') state.notice = null;
+    return null;
+  }
   state.notice = {
     level: 'info',
     kind: 'advisor-upgrade',
