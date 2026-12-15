@@ -4783,9 +4783,9 @@ process.stdin.on("end",()=>{
     }
     try{fs.linkSync(tmp,dst);}catch(e){return putBack(e.code==="EEXIST"?"destination-recreated":String(e.code||e.message));}
     dropTmp();
-    let warning=null;
-    if(held){try{fs.unlinkSync(held);}catch(e){if(!e||(e.code!=="ENOENT"&&e.code!=="ENOTDIR"))warning="The replaced original could not be removed and is kept at "+held+" ("+String((e&&e.code)||(e&&e.message)||e)+").";}held=null;}
-    done(warning?{ok:true,backupPath,warning}:{ok:true,backupPath});
+    let warning=null,asidePath=null,asideError=null;
+    if(held){try{fs.unlinkSync(held);}catch(e){if(!e||(e.code!=="ENOENT"&&e.code!=="ENOTDIR")){asidePath=held;asideError=String((e&&e.code)||(e&&e.message)||e);warning="The replaced original could not be removed and is kept at "+held+" ("+asideError+").";}}held=null;}
+    done(warning?{ok:true,backupPath,warning,asidePath,asideError}:{ok:true,backupPath});
   }catch(e){
     putBack(String((e&&e.code)||(e&&e.message)||e));
   }
@@ -4920,7 +4920,7 @@ function execWithStdin(cmd, args, input, opts = {}) {
  * @param {string} distroName
  * @param {{ rel: string, action: 'create' | 'update', content: string, expectSha: string | null, stamp: string }} request
  * @param {{ signal?: AbortSignal | null, wslExecWithStdin?: Function, systemRootFs?: any }} [opts]
- * @returns {Promise<{ ok: boolean, backupPath: string | null, warning?: string, error?: string }>}
+ * @returns {Promise<{ ok: boolean, backupPath: string | null, warning?: string, asidePath?: string, error?: string }>}
  */
 async function writeWslDotfile(distroName, request, opts = {}) {
   const runner = typeof opts.wslExecWithStdin === 'function' ? opts.wslExecWithStdin : execWithStdin;
@@ -4953,8 +4953,10 @@ async function writeWslDotfile(distroName, request, opts = {}) {
     const detail = parsed?.error || res?.error || String(res?.stderr || '').trim() || 'WSL write failed';
     return { ok: false, backupPath: null, error: cleanWslError(detail) };
   }
-  const warning = typeof parsed.warning === 'string' && parsed.warning.trim() ? cleanWslError(parsed.warning) : null;
-  return { ok: true, backupPath: typeof parsed.backupPath === 'string' ? parsed.backupPath : null, ...(warning ? { warning } : {}) };
+  const asidePath = typeof parsed.asidePath === 'string' && parsed.asidePath ? parsed.asidePath : null;
+  const asideError = typeof parsed.asideError === 'string' && parsed.asideError.trim() ? cleanWslError(parsed.asideError) : null;
+  const warning = asidePath ? `The replaced original could not be removed and is kept at ${asidePath} (${asideError || 'error'}).` : typeof parsed.warning === 'string' && parsed.warning.trim() ? cleanWslError(parsed.warning) : null;
+  return { ok: true, backupPath: typeof parsed.backupPath === 'string' ? parsed.backupPath : null, ...(warning ? { warning } : {}), ...(asidePath ? { asidePath } : {}) };
 }
 
 /** @param {unknown} detail @returns {string} */
@@ -5533,6 +5535,7 @@ export async function syncWslDotfiles(opts = {}) {
     const isUpdate = item.action === 'update-in-wsl';
     let backupPath = null;
     let warning = null;
+    let asidePath = null;
 
     if (adapter) {
       if (isUpdate) {
@@ -5560,7 +5563,8 @@ export async function syncWslDotfiles(opts = {}) {
         errors.push({ distro: item.distro, repoKey: item.repoKey, error: cleanWslError(wr?.error || 'WSL write failed') });
         continue;
       }
-      if (typeof wr.warning === 'string' && wr.warning.trim()) warning = cleanWslError(wr.warning);
+      if (typeof wr.asidePath === 'string' && wr.asidePath) asidePath = wr.asidePath;
+      if (typeof wr.warning === 'string' && wr.warning.trim()) warning = asidePath ? wr.warning : cleanWslError(wr.warning);
     } else {
       const wr = await writeWslDotfile(
         item.distro,
@@ -5576,11 +5580,12 @@ export async function syncWslDotfiles(opts = {}) {
         continue;
       }
       backupPath = wr.backupPath;
+      if (wr.asidePath) asidePath = wr.asidePath;
       if (wr.warning) warning = wr.warning;
     }
 
     if (backupPath) wslBackups.push({ distro: item.distro, repoKey: item.repoKey, wslRel: item.wslRel, backupPath });
-    synced.push({ distro: item.distro, repoKey: item.repoKey, wslRel: item.wslRel, action: item.action, wslBackupPath: backupPath, ...(warning ? { warning } : {}) });
+    synced.push({ distro: item.distro, repoKey: item.repoKey, wslRel: item.wslRel, action: item.action, wslBackupPath: backupPath, ...(warning ? { warning } : {}), ...(asidePath ? { asidePath } : {}) });
   }
 
   return {
