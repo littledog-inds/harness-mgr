@@ -327,6 +327,12 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | `probeLspBinaryAsync` | Asynchronously runs a detected language server binary with a version flag and a timeout. |
 | `probeLspBinarySync` | Runs a detected language server binary with a version flag and a timeout. |
 
+### [`src/fleet/transport.js`](../src/fleet/transport.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `openStdioRpcClient` | Spawns shell-free (shell: false) ssh/wsl/docker stdio RPC subprocesses with scrubbed env, SSH ForwardAgent=no/BatchMode=yes, stopped-WSL guard, and OSC-52 response sanitization. |
+
 ### [`src/linux-packages.js`](../src/linux-packages.js)
 
 | Symbol | Boundary |
@@ -1321,6 +1327,12 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | --- | --- |
 | `acquireWriterLock` | Creates, removes, and takes over stale lock files beside activity.jsonl and config.json with O_CREAT\|O_EXCL, deleting only a lock it owns or has verified as abandoned. |
 
+### [`src/fleet/registry.js`](../src/fleet/registry.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `writeFleetRegistry` | Writes the local fleet host registry (<configDir>/fleet/hosts.json) atomically with mode 0600 inside a private directory without altering permissions of existing parent directories, storing zero secrets or bearer tokens. |
+
 ### [`src/fs-safe.js`](../src/fs-safe.js)
 
 | Symbol | Boundary |
@@ -1716,6 +1728,12 @@ Opt-in local IPC and HTTP(S) TUI debug server, constant-time bearer auth, headle
 | --- | --- |
 | `cmdRemote` | Dispatches hm remote client subcommands (refused under the kill-switch), sanitizes all server-returned text, withholds spawn tokens unless --show-token (or writes a 0600 --token-file), and replays only confirmed navigation steps against headless sessions. |
 
+### [`src/fleet/transport.js`](../src/fleet/transport.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `openStdioRpcClient` | Spawns shell-free (shell: false) ssh/wsl/docker stdio RPC subprocesses with scrubbed env, SSH ForwardAgent=no/BatchMode=yes, stopped-WSL guard, and OSC-52 response sanitization. |
+
 ### [`src/remote/ansi-render.js`](../src/remote/ansi-render.js)
 
 | Symbol | Boundary |
@@ -1798,6 +1816,12 @@ Opt-in local IPC and HTTP(S) TUI debug server, constant-time bearer auth, headle
 | Symbol | Boundary |
 | --- | --- |
 | `startIsolatedSession` | Spawns a headless hm session with a temporary home/config/cache; the soak run and the UX gallery sweep send it navigation, modal, and resize requests only. |
+
+### [`src/remote/stdio-server.js`](../src/remote/stdio-server.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `runStdioRpcServer` | Serves strictly read-only, deeply-redacted, OSC-52-sanitized F1 JSON-RPC 2.0 frames over stdin/stdout with zero network sockets and hard HM_NO_REMOTE / remoteControlEnabled enforcement. |
 
 ### [`src/remote/win-security.js`](../src/remote/win-security.js)
 
