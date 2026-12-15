@@ -70,18 +70,31 @@ test('#909: optional unrequired toolchains (go, cargo, uv, uvx, npx) are manual-
       assert.equal(tc.essential, false);
       assert.equal(tc.required, false);
       assert.deepEqual(tc.requiredBy, []);
+    }
 
+    // `uvx` is deduplicated into `toolchain:uv` when both uv and uvx are missing (#924)
+    assert.equal(diag.items.find((it) => it.key === 'toolchain:uvx'), undefined);
+    const optionalFindingNames = ['go', 'cargo', 'uv', 'npx'];
+    for (const name of optionalFindingNames) {
       const item = diag.items.find((it) => it.key === `toolchain:${name}`);
       assert.ok(item, `expected toolchain:${name} diagnostic item`);
+      if (name === 'uv') {
+        assert.deepEqual(item.toolchain?.alsoMissing, ['uvx']);
+      }
       assert.equal(item.severity, 'info');
       assert.equal(item.subtitle, 'optional');
       assert.equal(item.fixTier, FIX_TIERS.MANUAL_GUIDED);
       assert.equal(getItemFixTier(item), FIX_TIERS.MANUAL_GUIDED);
+      assert.equal(getItemFixTier(item, { platform: 'darwin', hasBrew: true }), FIX_TIERS.MANUAL_GUIDED);
       assert.equal(isItemAutoFixable(item), false);
+      assert.equal(isItemAutoFixable(item, { platform: 'darwin', hasBrew: true }), false);
       assert.equal(isOptionalUnrequiredToolchainItem(item), true);
       assert.deepEqual(item.actions, ['discover']);
 
-      const singlePlan = await planDoctorFix(item, { platform: 'win32' });
+      const singlePlan = await planDoctorFix(item, {
+        platform: 'win32',
+        resolveInstallerCommand: (cmd) => ({ ok: cmd === 'winget' }),
+      });
       assert.equal(singlePlan.ok, true);
       assert.equal(singlePlan.status, 'skipped');
       assert.equal(singlePlan.fixTier, FIX_TIERS.MANUAL_GUIDED);
@@ -89,22 +102,23 @@ test('#909: optional unrequired toolchains (go, cargo, uv, uvx, npx) are manual-
       assert.ok(Array.isArray(singlePlan.remediationSteps) && singlePlan.remediationSteps.length >= 2);
     }
 
-    // Essential toolchains (node, npm, git) remain Tier 2 confirm-with-diff
+    // Essential toolchains (node, npm, git) remain Tier 2 confirm-with-diff whenever an installer exists
     for (const name of ['node', 'npm', 'git']) {
       const item = diag.items.find((it) => it.key === `toolchain:${name}`);
       assert.ok(item);
       assert.equal(item.severity, 'warn');
       assert.equal(item.subtitle, 'core');
-      assert.equal(item.fixTier, FIX_TIERS.CONFIRM_WITH_DIFF);
-      assert.equal(isItemAutoFixable(item), true);
+      assert.equal(item.fixTier, item.installerAvailable ? FIX_TIERS.CONFIRM_WITH_DIFF : FIX_TIERS.MANUAL_GUIDED);
+      assert.equal(getItemFixTier(item, { platform: 'darwin', hasBrew: true }), FIX_TIERS.CONFIRM_WITH_DIFF);
+      assert.equal(isItemAutoFixable(item, { platform: 'darwin', hasBrew: true }), true);
     }
 
     // Never plans winget GoLang.Go / brew install go / rustup / uv on win32, darwin, or linux
     for (const platOpts of [
-      { platform: 'win32' },
-      { platform: 'darwin', hasBrew: true },
-      { platform: 'linux', hasBrew: true },
-      { platform: 'linux', hasBrew: false },
+      { platform: 'win32', resolveInstallerCommand: (cmd) => ({ ok: cmd === 'winget' }) },
+      { platform: 'darwin', hasBrew: true, resolveInstallerCommand: (cmd) => ({ ok: cmd === 'brew' }) },
+      { platform: 'linux', hasBrew: true, resolveInstallerCommand: (cmd) => ({ ok: cmd === 'brew' }) },
+      { platform: 'linux', hasBrew: false, resolveInstallerCommand: () => ({ ok: false }) },
     ]) {
       const bundle = await planDoctorFixes(diag, platOpts);
       const plannedToolKeys = bundle.planned.filter((p) => p.kind === 'toolchain').map((p) => p.key);
@@ -113,6 +127,8 @@ test('#909: optional unrequired toolchains (go, cargo, uv, uvx, npx) are manual-
           !plannedToolKeys.includes(`toolchain:${opt}`),
           `must not plan optional unrequired ${opt} on ${platOpts.platform}: got ${JSON.stringify(plannedToolKeys)}`
         );
+      }
+      for (const opt of optionalFindingNames) {
         const skipRec = bundle.skipped.find((s) => s.key === `toolchain:${opt}`);
         assert.ok(skipRec, `expected toolchain:${opt} in skipped on ${platOpts.platform}`);
         assert.equal(skipRec.fixTier, FIX_TIERS.MANUAL_GUIDED);
@@ -193,6 +209,11 @@ test('#909: collectRequiredToolchains gates optional toolchains accurately on in
 test('#909: required optional toolchains are promoted to Tier 2 confirm-with-diff and planned on win32/darwin/linux', async () => {
   const tmp = makeTempDir('hm-909-req-');
   try {
+    const binDir = path.join(tmp, 'win-bin');
+    fs.mkdirSync(binDir, { recursive: true });
+    fs.writeFileSync(path.join(binDir, 'winget.exe'), 'MZ', 'utf8');
+    if (process.platform !== 'win32') fs.chmodSync(path.join(binDir, 'winget.exe'), 0o755);
+    const winEnv = { USERPROFILE: tmp, PATH: binDir, PATHEXT: '.EXE', HM_SANDBOX_ROOT: tmp };
     const diag = runDoctorDiagnostics({
       harnesses: [],
       ecosystem: {
@@ -201,7 +222,10 @@ test('#909: required optional toolchains are promoted to Tier 2 confirm-with-dif
       },
       homeDir: tmp,
       cwd: tmp,
-      pathEnv: '',
+      platform: 'win32',
+      pathEnv: binDir,
+      env: winEnv,
+      readUserPath: () => ({ value: '', kind: 'ExpandString', machine: '' }),
       configFiles: [],
     });
 
@@ -217,7 +241,13 @@ test('#909: required optional toolchains are promoted to Tier 2 confirm-with-dif
     const cargoItem = diag.items.find((it) => it.key === 'toolchain:cargo');
     assert.equal(cargoItem?.fixTier, FIX_TIERS.MANUAL_GUIDED);
 
-    const winBundle = await planDoctorFixes(diag, { platform: 'win32' });
+    const winBundle = await planDoctorFixes(diag, {
+      platform: 'win32',
+      pathEnv: binDir,
+      env: winEnv,
+      cwd: tmp,
+      resolveInstallerCommand: (cmd) => ({ ok: cmd === 'winget' }),
+    });
     const winGo = winBundle.planned.find((p) => p.key === 'toolchain:go');
     assert.equal(winGo?.summary, 'Install via `winget install --id GoLang.Go -e`');
     // uv + uvx coalesce into one plan
@@ -226,7 +256,11 @@ test('#909: required optional toolchains are promoted to Tier 2 confirm-with-dif
     assert.equal(winUvPlans[0].summary, 'Install via `winget install --id astral-sh.uv -e`');
     assert.ok(!winBundle.planned.some((p) => p.key === 'toolchain:cargo'));
 
-    const macBundle = await planDoctorFixes(diag, { platform: 'darwin', hasBrew: true });
+    const macBundle = await planDoctorFixes(diag, {
+      platform: 'darwin',
+      hasBrew: true,
+      resolveInstallerCommand: (cmd) => ({ ok: cmd === 'brew' }),
+    });
     const macGo = macBundle.planned.find((p) => p.key === 'toolchain:go');
     assert.equal(macGo?.summary, 'Install via `brew install go`');
     assert.ok(!macBundle.planned.some((p) => p.key === 'toolchain:cargo'));
@@ -246,6 +280,7 @@ test('#909: WSL PATH check preserves /mnt skip while keeping optional unrequired
       toolchains: ['node', 'go', 'cargo'],
       harnesses: [],
       ecosystem: { mcpServers: [], lsps: [] },
+      hasBrew: true,
     });
     const goItem = res.items.find((it) => it.key === 'toolchain:go');
     const cargoItem = res.items.find((it) => it.key === 'toolchain:cargo');
@@ -281,6 +316,7 @@ test('#909: TUI Doctor inspector and action menu hide install action for unrequi
     subtitle: 'required',
     detail: 'go executable was not found on PATH (required by LSP: gopls).',
     toolchain: { name: 'go', available: false, path: null, essential: false, required: true, requiredBy: ['LSP: gopls'] },
+    installerAvailable: true,
     discoverQuery: 'go',
     actions: ['install-toolchain', 'discover'],
   };

@@ -198,6 +198,10 @@ test('#924 Linux/WSL with cargo present (no brew): plans cargo install uv --lock
     homeDir,
     cwd: workDir,
     hasBrew: false,
+    ecosystem: {
+      mcpServers: [{ name: 'fetch', command: 'uvx', enabled: true, transport: 'stdio' }],
+      lsps: [{ id: 'lsp-gopls', name: 'gopls', command: 'gopls', enabled: true }],
+    },
   });
 
   const uvItem = res.items.find((it) => it.key === 'toolchain:uv');
@@ -247,6 +251,13 @@ test('#924 Linux/WSL with Linuxbrew present (no cargo, no go): plans brew instal
     env,
     homeDir,
     cwd: workDir,
+    ecosystem: {
+      mcpServers: [{ name: 'fetch', command: 'uvx', enabled: true, transport: 'stdio' }],
+      lsps: [
+        { id: 'lsp-gopls', name: 'gopls', command: 'gopls', enabled: true },
+        { id: 'lsp-rust-analyzer', name: 'rust-analyzer', command: 'rust-analyzer', enabled: true },
+      ],
+    },
   });
 
   const tcItems = res.items.filter((it) => it.kind === 'toolchain');
