@@ -219,11 +219,11 @@ Never adopt an action that reruns jobs automatically: a blind rerun hides real r
 
 ## Published npm upgrade and rollback
 
-Nightly QA runs this check on Linux, macOS, and Windows. Before a release, select the candidate branch under **Actions → Nightly QA → Run workflow**. The job installs `harness-mgr@latest` in a temporary npm prefix. It passes the package’s `bin/hm.js` to Node on all three platforms. Linux repeats the check with `WSL_DISTRO_NAME` set to exercise WSL detection.
+Nightly QA runs this check on Linux, macOS, and Windows. Before a release, select the candidate branch under **Actions > Nightly QA > Run workflow**. The job installs `harness-mgr@latest` in a temporary npm prefix. It passes the package's `bin/hm.js` to Node on all three platforms. Linux repeats the check with `WSL_DISTRO_NAME` set to exercise WSL detection.
 
 The published release writes state in a temporary home. HEAD reads it, runs `status`, `doctor`, and a rules sync preview, and restores the published backup. The test then reverses the roles in the same home. It checks the config, drift baseline, skill lockfile, dotfiles state, inventory cache, and version cache. Each restore must recover the original config bytes after the test changes the file. [Original matrix #655](https://github.com/littledog-inds/harness-mgr/issues/655) · [Live CI #726](https://github.com/littledog-inds/harness-mgr/issues/726)
 
-To reproduce, set `HM_UPGRADE_MATRIX_PREV_BIN` to the absolute path of the installed release’s `bin/hm.js`. Run `node --test test/upgrade-rollback-matrix-655.test.js`. Without the variable, the suite runs the local fixture tests and skips the live test.
+To reproduce, set `HM_UPGRADE_MATRIX_PREV_BIN` to the absolute path of the installed release's `bin/hm.js`. Run `node --test test/upgrade-rollback-matrix-655.test.js`. Without the variable, the suite runs the local fixture tests and skips the live test.
 
 ## Fuzz Monkey lifecycle QA
 
