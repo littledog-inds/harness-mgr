@@ -199,6 +199,7 @@ export type DesktopApp = {
     category?: string;
     linkedHarness?: string | null;
     homepage?: string;
+    docsUrl?: string | null;
     description?: string;
     installed: boolean;
     version: string | null;
@@ -250,6 +251,11 @@ export type DesktopCompanionBinary = {
     archStatus: ArchStatus;
     archMismatch: boolean;
     archLabel: string;
+    archNote?: string | null;
+    remediation?: string | null;
+    remediationSteps?: string[] | null;
+    docsUrl?: string | null;
+    shadowedNativePath?: string | null;
 };
 export type DesktopScanResult = {
     apps: DesktopApp[];
@@ -1078,6 +1084,7 @@ export type CliJsonValidationResult = {
  * @property {string} [category]
  * @property {string | null} [linkedHarness]
  * @property {string} [homepage]
+ * @property {string | null} [docsUrl]
  * @property {string} [description]
  * @property {boolean} installed
  * @property {string | null} version
@@ -1109,7 +1116,7 @@ export type CliJsonValidationResult = {
  * @property {string | null} hint
  */
 /**
- * Companion daemon detected next to a desktop app (for example `rex-server` for Superlogical Rex).
+ * Companion daemon detected next to a desktop app (for example `rex` / `rex-server` for Superlogical Rex).
  * @typedef {Object} DesktopCompanionBinary
  * @property {string} id
  * @property {string} name
@@ -1121,6 +1128,11 @@ export type CliJsonValidationResult = {
  * @property {ArchStatus} archStatus
  * @property {boolean} archMismatch
  * @property {string} archLabel
+ * @property {string | null} [archNote]
+ * @property {string | null} [remediation]
+ * @property {string[] | null} [remediationSteps]
+ * @property {string | null} [docsUrl]
+ * @property {string | null} [shadowedNativePath]
  */
 /**
  * Result returned by `scanDesktopApps()`.

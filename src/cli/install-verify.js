@@ -13,6 +13,7 @@ import {
   parsePathDirs,
 } from '../discover.js';
 import { resolveCatalogSkillNames } from '../skill-install.js';
+import { REX_SERVER_UTILITY_ID, verifyRexServerTarget } from '../utility-rex.js';
 
 const VERIFIABLE_KINDS = new Set(['cli', 'tui', 'harness', 'utility', 'lsp']);
 const POST_INSTALL_VERIFIABLE_KINDS = new Set([...VERIFIABLE_KINDS, 'mcp', 'skill']);
@@ -215,7 +216,7 @@ function versionArgsFor(target, binaryPath) {
     return target.versionArgs;
   }
   const base = path.basename(String(binaryPath)).toLowerCase().replace(/\.(?:exe|cmd|bat|com)$/, '');
-  return base === 'go' ? ['version'] : ['--version'];
+  return base === 'go' || base === 'rex' ? ['version'] : ['--version'];
 }
 
 /**
@@ -400,6 +401,9 @@ export async function verifyInstalledTarget(target, opts = {}) {
   const kind = getInstallKind(target);
   if (kind === 'skill') {
     return verifyInstalledSkillTarget(target, { ...opts, isWin });
+  }
+  if (target?.id === REX_SERVER_UTILITY_ID) {
+    return verifyRexServerTarget(target, { ...opts, isWin }, formatPathRemediation);
   }
   const commands = getInstallCommandNames(target);
   if (!canVerifyPostInstall(target) || commands.length === 0) {

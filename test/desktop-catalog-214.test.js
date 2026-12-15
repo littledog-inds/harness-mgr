@@ -448,14 +448,15 @@ test('#214: DESKTOP_CATALOG includes ghostty, superlogical-rex, and verified MSI
   assert.ok(rex.macAppNames.includes('Rex.app'));
   assert.ok(Array.isArray(rex.macBundleIds) && rex.macBundleIds.includes('com.superlogical.rex'));
   assert.ok(
-    rex.exePaths.some((p) => /[\\/]Superlogical[\\/]Rex[\\/]rex\.exe$/i.test(p)),
-    'superlogical-rex must check Superlogical\\Rex\\rex.exe'
+    rex.exePaths.some((p) => /[\\/]Superlogical[\\/]Rex[\\/]rexapp\.exe$/i.test(p)),
+    'superlogical-rex must check Superlogical\\Rex\\rexapp.exe as the Windows GUI client'
   );
   assert.ok(
-    rex.exePaths.some((p) => /[\\/]Superlogical[\\/]Rex[\\/]bin[\\/]rex\.exe$/i.test(p)),
-    'superlogical-rex must check Superlogical\\Rex\\bin\\rex.exe'
+    rex.exePaths.every((p) => /rexapp\.exe$/i.test(p)),
+    'superlogical-rex GUI exePaths must target rexapp.exe (not server rex.exe)'
   );
   assert.equal(rex.homepage, 'https://superlogical.com/rex');
+  assert.equal(rex.docsUrl, 'https://www.superlogical.com/rex/docs/installation');
 
   const chatgpt = byId.get('chatgpt-desktop');
   assert.ok(chatgpt, 'chatgpt-desktop must be in DESKTOP_CATALOG');

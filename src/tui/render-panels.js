@@ -1,5 +1,6 @@
 import { kvRow } from './primitives.js';
 import { IS_WIN } from '../platform.js';
+import { appendDesktopCompanionRows, appendUtilityArchAndDocsRows, formatDesktopRowArchTag } from './app-detail.js';
 import { formatSkillVersionTag, pushSkillProvenanceFields, resolveSkillDuplicateStatus } from './ecosystem.js';
 import { buildDetailPopupFooter } from './modals.js';
 import { fitActionHints, packSegments, renderFooterNotice, truncatePathMiddle } from './hints.js';
@@ -884,11 +885,7 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
 
         if (h.itemKind === 'app') {
           const typeCol = padCol(theme.ok(`${icons.desktop} APP`), typeW);
-          const archTag = h.archMismatch
-            ? h.archStatus === 'incompatible'
-              ? theme.err(` ${h.arch}!`)
-              : theme.warn(` ${h.arch}!`)
-            : '';
+          const archTag = formatDesktopRowArchTag(h);
           const archTagW = visibleLength(archTag);
           const nameCol = padCol(formatMatchedName(h.name, Math.max(2, nameW - 1 - archTagW), nameBase) + archTag, nameW);
           const verCol = padCol(theme.subtle(sanitizeText(h.version || '—')), verW);
@@ -909,7 +906,9 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
                   : theme.info('LSP'),
             typeW
           );
-          const nameCol = padCol(formatMatchedName(h.name, Math.max(2, nameW - 1), nameBase), nameW);
+          const archTag = h.itemKind === 'utility' ? formatDesktopRowArchTag(h) : '';
+          const archTagW = visibleLength(archTag);
+          const nameCol = padCol(formatMatchedName(h.name, Math.max(2, nameW - 1 - archTagW), nameBase) + archTag, nameW);
           const verCol = padCol(theme.subtle(sanitizeText(h.installedVersion || '—')), verW);
           const latText = h.itemKind === 'utility' ? formatLatestDisplay(h) : '—';
           const latCol = padCol(h.updateStatus === 'outdated' ? theme.warn(latText) : theme.muted(latText), latW);
@@ -1226,11 +1225,7 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
     content.push(sep);
     content.push(kvRow('Kind', theme.ok(`${icons.desktop} Desktop App`), innerW));
     content.push(kvRow('Version', theme.text(sanitizeText(item.version || '—')), innerW));
-    for (const comp of Array.isArray(item.companions) ? item.companions : []) {
-      if (!comp?.installed) continue;
-      const compArch = comp.arch ? ` (${comp.archLabel})` : '';
-      content.push(kvRow('Server', theme.text(sanitizeText(`${comp.name} ${comp.version || 'installed'}${compArch}`)), innerW));
-    }
+    appendDesktopCompanionRows(content, item, innerW, kvRow);
     if (item.arch) {
       const archVal = item.archMismatch
         ? item.archStatus === 'incompatible'
@@ -1340,6 +1335,7 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
       pushSkillProvenanceFields(content, item.skill, innerW);
     }
     if (item.itemKind === 'utility') {
+      appendUtilityArchAndDocsRows(content, item, innerW, kvRow);
       if (item.updateAction?.cmd && item.updateAction.label) {
         content.push(kvRow('Update', theme.accent2(sanitizeText(item.updateAction.label)), innerW));
       } else if (!item.updateAction?.cmd) {
@@ -1589,6 +1585,7 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
     );
     content.push(kvRow('Via', theme.info(item.via || 'web'), innerW));
     if (item.homepage) content.push(kvRow('Home', theme.muted(item.homepage), innerW));
+    if (item.docsUrl && item.docsUrl !== item.homepage) content.push(kvRow('Docs', theme.muted(item.docsUrl), innerW));
     content.push('');
     const discoverDescLines = wrapText(item.description || '', innerW - 2);
     for (const l of discoverDescLines) {

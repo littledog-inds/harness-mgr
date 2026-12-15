@@ -224,6 +224,7 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @property {string} [category]
  * @property {string | null} [linkedHarness]
  * @property {string} [homepage]
+ * @property {string | null} [docsUrl]
  * @property {string} [description]
  * @property {boolean} installed
  * @property {string | null} version
@@ -257,7 +258,7 @@ export const CORE_TYPE_NAMES = Object.freeze([
  */
 
 /**
- * Companion daemon detected next to a desktop app (for example `rex-server` for Superlogical Rex).
+ * Companion daemon detected next to a desktop app (for example `rex` / `rex-server` for Superlogical Rex).
  * @typedef {Object} DesktopCompanionBinary
  * @property {string} id
  * @property {string} name
@@ -269,6 +270,11 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @property {ArchStatus} archStatus
  * @property {boolean} archMismatch
  * @property {string} archLabel
+ * @property {string | null} [archNote]
+ * @property {string | null} [remediation]
+ * @property {string[] | null} [remediationSteps]
+ * @property {string | null} [docsUrl]
+ * @property {string | null} [shadowedNativePath]
  */
 
 /**

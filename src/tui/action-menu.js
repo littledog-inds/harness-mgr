@@ -7,6 +7,7 @@ import {
   buildEcosystemActionMenu,
 } from './ecosystem.js';
 import { c, theme, sanitizeText, wrapText, getIconMode } from '../ansi.js';
+import { pushDiscoverCopyInstallActions } from './app-detail.js';
 import { getBatchNativeDoctorTargets } from '../doctor.js';
 import { hasGlobalProjectSameHarnessPair } from '../doctor/duplicate-paragraph.js';
 import {
@@ -1008,19 +1009,7 @@ export function createActionMenuController({ state, services, core, actions }) {
           });
         }
       }
-      if (item.defaultInstall?.label) {
-        actions.push({
-          label: 'Copy install command',
-          tier: 'more',
-          run: () => {
-            copyTextToClipboard(item.defaultInstall.label, {
-              onResult: (ok) => {
-                state.statusMessage = ok ? `Copied install command for ${item.name}` : 'Clipboard unavailable';
-              },
-            });
-          },
-        });
-      }
+      pushDiscoverCopyInstallActions(actions, item, copyTextToClipboard, state);
       if (item.homepage) {
         actions.push({
           label: 'Open homepage in browser',

@@ -168,12 +168,14 @@ test('#319 catalog: bundled catalog/registry.json and HARNESS_CATALOG have accur
     assert.equal(app.platforms.includes('wsl'), false, `Desktop app ${app.id} must never include 'wsl'`);
   }
 
-  // Spot-check platform accuracy on bundled apps
+  // Spot-check platform accuracy on bundled apps and Rex Server utility (#1018)
   const appById = new Map(bundled.apps.map((a) => [a.id, a]));
   assert.deepEqual(appById.get('app-claude-desktop')?.platforms, ['win32', 'darwin']);
   assert.deepEqual(appById.get('app-chatgpt-desktop')?.platforms, ['win32', 'darwin']);
   assert.deepEqual(appById.get('app-trae')?.platforms, ['win32', 'darwin']);
   assert.deepEqual(appById.get('app-superlogical-rex')?.platforms, ['win32', 'darwin']);
+  const utilById = new Map(bundled.utilities.map((u) => [u.id, u]));
+  assert.deepEqual(utilById.get('util-rex-server')?.platforms, ['win32', 'linux', 'wsl']);
   assert.deepEqual(appById.get('app-ghostty')?.platforms, ['darwin', 'linux']);
   assert.deepEqual(appById.get('app-vscode')?.platforms, ['win32', 'darwin', 'linux']);
   assert.deepEqual(appById.get('app-cursor')?.platforms, ['win32', 'darwin', 'linux']);
@@ -336,6 +338,7 @@ test('#319 discover: buildDiscoverCatalog scopes all 6 categories uniformly acro
     0,
     'WSL must exclude ALL desktop GUI apps (bundled and remote fallback)'
   );
+  assert.equal(wslIds.has('util-rex-server'), true, 'WSL must include Superlogical Rex Server utility (#1018)');
   // #639: agy ships a Linux install.sh, so WSL lists it with the script installer.
   assert.equal(wslItems.find((it) => it.id === 'agy')?.via, 'script', 'WSL must offer agy via install.sh');
   assert.equal(wslIds.has('claude'), true, 'WSL must keep cross-platform CLIs');
@@ -408,7 +411,8 @@ test('#319 discover: buildDiscoverCatalog scopes all 6 categories uniformly acro
   assert.equal(linuxIds.has('app-claude-desktop'), false, 'Linux must exclude Windows/macOS-only Claude Desktop');
   assert.equal(linuxIds.has('app-chatgpt-desktop'), false, 'Linux must exclude Windows/macOS-only ChatGPT Desktop');
   assert.equal(linuxIds.has('app-trae'), false, 'Linux must exclude Windows/macOS-only Trae IDE');
-  assert.equal(linuxIds.has('app-superlogical-rex'), false);
+  assert.equal(linuxIds.has('app-superlogical-rex'), false, 'Linux must exclude desktop GUI app-superlogical-rex');
+  assert.equal(linuxIds.has('util-rex-server'), true, 'Linux must include Superlogical Rex Server utility (#1018)');
   assert.equal(linuxIds.has('app-remote-no-platforms-win'), false);
   assert.equal(linuxIds.has('remote-posix-cli'), true);
   assert.equal(linuxIds.has('remote-mac-cli'), false);

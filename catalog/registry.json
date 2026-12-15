@@ -743,6 +743,7 @@
       "stars": null,
       "addedAt": "2026-12-08",
       "homepage": "https://superlogical.com/rex",
+      "docsUrl": "https://www.superlogical.com/rex/docs/installation",
       "platforms": [
         "win32",
         "darwin"
@@ -750,11 +751,14 @@
       "worksWith": [
         "any"
       ],
-      "description": "Persistent terminal and session multiplexer built on libghostty for long-running shells and AI coding agents.",
+      "description": "Persistent terminal and session multiplexer desktop client built on libghostty for long-running shells and AI coding agents (macOS DMG; Windows alpha).",
       "manualPlatforms": [
         "win32",
         "darwin"
-      ]
+      ],
+      "serverInstall": {
+        "darwin": "https://blob.superlogical.com/download/rex-app/stable/latest.dmg"
+      }
     }
   ],
   "utilities": [
@@ -1951,6 +1955,44 @@
           "nodejs",
           "npm"
         ]
+      }
+    },
+    {
+      "id": "util-rex-server",
+      "name": "Superlogical Rex Server",
+      "vendor": "Superlogical",
+      "category": "Session Server",
+      "subCategory": "dev-security",
+      "popularRank": 26,
+      "stars": null,
+      "addedAt": "2026-12-14",
+      "checkCmd": "rex",
+      "altCmds": [
+        "rex-server"
+      ],
+      "homepage": "https://superlogical.com/rex",
+      "docsUrl": "https://www.superlogical.com/rex/docs/installation",
+      "platforms": [
+        "win32",
+        "linux",
+        "wsl"
+      ],
+      "worksWith": [
+        "any"
+      ],
+      "description": "Persistent terminal multiplexer server and CLI (rex) for long-running shells and AI coding agents across Windows, Linux, and WSL.",
+      "serverInstall": {
+        "linux": "curl -fsSL https://pkgs.superlogical.com/rex/install.sh | sh",
+        "wsl": "curl -fsSL https://pkgs.superlogical.com/rex/install.sh | sh",
+        "win32": {
+          "sourceAdd": "winget source add --name rex --arg https://pkgs.superlogical.com/rex/winget --type Microsoft.Rest --explicit",
+          "install": "winget install Superlogical.RexServer --source rex --installer-type msi",
+          "channels": [
+            "Superlogical.RexServer",
+            "Superlogical.RexServer.Preview",
+            "Superlogical.RexServer.Snapshot"
+          ]
+        }
       }
     }
   ],

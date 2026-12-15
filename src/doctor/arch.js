@@ -126,6 +126,65 @@ export function buildDesktopArchDoctorItem(app, opts = {}) {
 }
 
 /**
+ * Build Doctor diagnostic items for installed companion server binaries (e.g. Rex `rex.exe`)
+ * with `archMismatch === true` even when the desktop GUI client itself is native (#1018).
+ * Skips headless apps because `buildDesktopArchDoctorItem` already reports the companion as the app.
+ *
+ * @param {any} app
+ * @param {{ platform?: string | null }} [opts]
+ */
+export function collectDesktopCompanionArchDoctorItems(app, opts = {}) {
+  if (!app || app.headless || !Array.isArray(app.companions)) return [];
+  const items = [];
+  for (const comp of app.companions) {
+    if (!comp || !comp.installed || !comp.archMismatch) continue;
+    const isIncompatible = comp.archStatus === 'incompatible';
+    const isX64Only = !isIncompatible && isX64OnlyUpstreamArch(comp, opts);
+    const severity = isIncompatible ? 'error' : isX64Only ? 'info' : 'warn';
+    const subtitle = isIncompatible ? 'incompatible' : isX64Only ? 'x64-only' : 'emulated';
+    const compName = comp.name || comp.id || 'companion';
+    const detail = isIncompatible
+      ? `Companion ${compName} (${comp.arch}) is incompatible with ${comp.hostArch} host`
+      : comp.archNote ||
+        `Companion ${compName} is ${comp.arch} on ${comp.hostArch} host`;
+    items.push({
+      key: `arch-companion:${app.id}:${comp.id || compName}`,
+      kind: 'arch',
+      severity,
+      title: `${app.name} (${compName}) · ${comp.arch} on ${comp.hostArch}`,
+      subtitle,
+      detail,
+      harness: null,
+      desktopApp: app,
+      companion: comp,
+      path: comp.path || app.installPath || null,
+      sizeBytes: 0,
+      actions: [],
+    });
+  }
+  return items;
+}
+
+/**
+ * Resolve display metadata for a Doctor desktop/companion `arch` finding (#1018).
+ *
+ * @param {any} item
+ */
+export function resolveDesktopArchItemDisplay(item) {
+  const app = item?.desktopApp || {};
+  const comp = item?.companion || null;
+  const target = comp || app;
+  const label = comp
+    ? `${app.name || app.id} (${comp.name || comp.id})`
+    : `${app.name || app.id} (desktop app)`;
+  return {
+    target,
+    label,
+    pathLabel: comp ? 'Binary: ' : 'App:    ',
+  };
+}
+
+/**
  * Return true when a Doctor `arch` finding represents an informational upstream x64-only binary.
  *
  * @param {any} item
@@ -160,9 +219,33 @@ export function buildArchRemediationSteps(item, harnessName, safePath, opts = {}
       'Re-run `hm doctor` after upgrading to confirm native ARM64 detection.',
     ];
   }
+  const comp =
+    item?.companion ||
+    (item?.desktopApp?.headless
+      ? item?.desktopApp?.companions?.find((c) => c?.installed && (c?.remediation || Array.isArray(c?.remediationSteps)))
+      : null) ||
+    null;
+  const remediationSteps = Array.isArray(comp?.remediationSteps) && comp.remediationSteps.length > 0 ? comp.remediationSteps : null;
+  const remediation = comp?.remediation || null;
+  const docsUrl = item?.companion?.docsUrl || item?.desktopApp?.docsUrl || null;
+  if (remediationSteps) {
+    return [
+      ...remediationSteps,
+      ...(docsUrl ? [`See official installation docs: ${docsUrl}`] : []),
+      'Re-run `hm doctor` to confirm the binary matches your host architecture.',
+    ];
+  }
+  if (remediation) {
+    return [
+      `Install the native ${comp?.hostArch || item?.desktopApp?.hostArch || 'host-architecture'} build: ${remediation}`,
+      ...(docsUrl ? [`See official installation docs: ${docsUrl}`] : []),
+      'Re-run `hm doctor` to confirm the binary matches your host architecture.',
+    ];
+  }
   return [
     `Check the installed architecture vs host OS architecture for ${harnessName}${safePath ? ` (${safePath})` : ''}.`,
     'Reinstall the native host-architecture build from the official package manager or installer.',
+    ...(docsUrl ? [`See official installation docs: ${docsUrl}`] : []),
     'Re-run `hm doctor` to confirm the binary matches your host architecture.',
   ];
 }

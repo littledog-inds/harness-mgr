@@ -155,6 +155,12 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | --- | --- |
 | `cmdWorkspace` | Repo-defined layouts need explicit confirmation (prompt or `--yes`) before any pane runs; panes start only through the shell-free mux adapters. |
 
+### [`src/desktop-rex.js`](../src/desktop-rex.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `probeSuperlogicalRexBinary` | Runs `rex version` with shell: false from a neutral CWD to verify Superlogical Rex identity and read version without matching Perl (R)?ex. |
+
 ### [`src/desktop.js`](../src/desktop.js)
 
 | Symbol | Boundary |

@@ -47,7 +47,7 @@ import {
 } from '../doctor-fixers.js';
 import { JSON_SCHEMA_VERSION } from '../json-contracts.js';
 import { guardHarnessMutation, guardPreMutation } from './pre-mutation.js';
-import { isX64OnlyUpstreamArch } from '../doctor/arch.js';
+import { isX64OnlyUpstreamArch, resolveDesktopArchItemDisplay } from '../doctor/arch.js';
 import {
   buildDoctorJsonPayload,
   formatDoctorGuidanceCliLine,
@@ -778,17 +778,17 @@ export async function cmdDoctor(rawCtx) {
 
   const desktopArchItems = (diagnostics.items || []).filter((it) => it.kind === 'arch' && it.desktopApp);
   for (const it of desktopArchItems) {
-    const app = it.desktopApp;
-    const archLevel = app.archStatus === 'incompatible' ? 'error' : it.severity === 'info' || (!it.severity && isX64OnlyUpstreamArch(app)) ? 'info' : 'warn';
+    const { target, label, pathLabel } = resolveDesktopArchItemDisplay(it);
+    const archLevel = target.archStatus === 'incompatible' ? 'error' : it.severity === 'info' || (!it.severity && isX64OnlyUpstreamArch(target)) ? 'info' : 'warn';
     if (archLevel !== 'info') issueCount++;
     const archStyle = archLevel === 'error' ? c.red : archLevel === 'info' ? c.cyan : c.yellow;
     const archSuffix = archLevel === 'error' ? ' (incompatible)' : archLevel === 'info' ? ' (x64-only upstream)' : '';
-    logWrapped(`on a ${cleanSingleLine(app.hostArch || '')} host${archSuffix}:`, {
+    logWrapped(`on a ${cleanSingleLine(target.hostArch || '')} host${archSuffix}:`, {
       indent: 2,
       continuationIndent: detailIndent,
-      prefix: `${c.bold(archStyle('[ARCH]'))}   ${c.bold(cleanSingleLine(app.name || app.id))} (desktop app) is ${archStyle(cleanSingleLine(app.arch || ''))} `,
+      prefix: `${c.bold(archStyle('[ARCH]'))}   ${c.bold(cleanSingleLine(label))} is ${archStyle(cleanSingleLine(target.arch || ''))} `,
     });
-    if (it.path) logWrapped(asciiVerbatim(cleanSingleLine(it.path)), { prefix: 'App:    ', preserveWhitespace: true });
+    if (it.path) logWrapped(asciiVerbatim(cleanSingleLine(it.path)), { prefix: pathLabel, preserveWhitespace: true });
     if (it.detail) logWrapped(detailVerbatim(it), { prefix: 'Note:   ', style: c.gray });
     logGuidance(it);
     console.log('');

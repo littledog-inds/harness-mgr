@@ -1008,16 +1008,19 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
     content.push(kvRow('Action', theme.accent2(sanitizeText(dup.removeAction?.label || 'Manual')), innerW));
     actionRows.push(`${theme.keyCap('x')} ${theme.warn('choose kept')}  ${theme.keyCap('d')} ${theme.text('remove')}  ${theme.keyCap('D')} ${theme.text('all')}`);
   } else if (kind === 'arch' || kind === 'arch-mismatch') {
-    const target = item.harness || item.desktopApp || {};
+    const target = item.companion || item.harness || item.desktopApp || {};
+    const displayName = item.companion
+      ? `${item.desktopApp?.name || ''} (${item.companion.name || item.companion.id})`
+      : target.name || item.title;
     const sev = normalizeSeverity(item.severity);
     const archColor = sev === 'error' ? theme.err : sev === 'info' ? theme.info : theme.warn;
     const archIcon = sev === 'error' ? icons.error : sev === 'info' ? icons.avail : icons.warn;
     const archTag = sev === 'error' ? '· incompatible arch' : sev === 'info' ? '· x64-only (emulated)' : '· arch mismatch';
-    content.push(` ${c.bold(archColor(sanitizeText(target.name || item.title)))} ${theme.muted(archTag)}`);
+    content.push(` ${c.bold(archColor(sanitizeText(displayName)))} ${theme.muted(archTag)}`);
     content.push(sep);
     content.push(kvRow('Installed', archColor(`${archIcon} ${sanitizeText(target.arch || '—')}`), innerW));
     content.push(kvRow('Host OS', theme.ok(sanitizeText(target.hostArch || '—')), innerW));
-    content.push(kvRow('Path', theme.muted(sanitizeText(target.activePath || target.installPath || item.path || '—')), innerW));
+    content.push(kvRow('Path', theme.muted(sanitizeText(target.activePath || target.path || target.installPath || item.path || '—')), innerW));
     content.push('');
     pushWrapped(content, item.detail, innerW, theme.subtle);
     if (item.harness?.fixArchAction) {

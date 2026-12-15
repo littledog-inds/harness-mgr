@@ -466,8 +466,10 @@ test('app install verification: a rescan finds the app by its desktop id', async
   assert.deepEqual(await verifyDesktopAppInstall(zed, scan), { verified: true, installPath: '/Applications/Zed.app', version: '0.200.0', source: 'brew' });
   assert.equal((await verifyDesktopAppInstall(zed, async () => ({ installed: [] }))).verified, false);
   assert.equal(await findInstalledDesktopApp(zed, async () => { throw new Error('scan failed'); }), null);
-  // A headless companion server is not the desktop app.
-  assert.equal(await findInstalledDesktopApp(regApp('app-superlogical-rex'), async () => ({ installed: [{ id: 'superlogical-rex', headless: true }] })), null);
+  // A headless companion server is not the desktop GUI app (`app-superlogical-rex`).
+  assert.equal(await findInstalledDesktopApp(regApp('app-superlogical-rex'), async () => ({ installed: [{ id: 'superlogical-rex', headless: true }] }), { platform: 'darwin', isWsl: false }), null);
+  assert.equal(await findInstalledDesktopApp(regApp('app-superlogical-rex'), async () => ({ installed: [{ id: 'superlogical-rex', headless: true }] }), { platform: 'win32', isWsl: false }), null);
+  assert.equal(await findInstalledDesktopApp(regApp('app-superlogical-rex'), async () => ({ installed: [{ id: 'superlogical-rex', headless: true }] }), { platform: 'linux', isWsl: false }), null);
 });
 
 // ── 4. Uninstall: desktop apps ───────────────────────────────────────────────

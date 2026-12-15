@@ -312,6 +312,7 @@ function buildInstalledUnifiedList(state) {
         installedVersion: app.version,
         latestVersion: null,
         updateStatus: 'managed',
+        hasIssue: Boolean(app.hasIssue || app.archMismatch || (Array.isArray(app.companions) && app.companions.some((c) => c?.installed && c?.archMismatch))),
         key: `app:${app.id}`,
       }))
     : [];
@@ -324,6 +325,7 @@ function buildInstalledUnifiedList(state) {
       latestVersion: u.latestVersion || null,
       outdated: isNonActionableUtility(u) ? false : Boolean(u.outdated),
       updateStatus: resolveUtilityUpdateStatus(u),
+      hasIssue: Boolean(u.hasIssue || u.archMismatch || u.inPath === false),
       key: `util:${u.id}`,
     }));
 

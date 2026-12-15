@@ -8,22 +8,9 @@ import { getConfiguredCargoBinDir, getSandboxProbeGuard, isSandboxBlockedStub } 
 import { classifyInstallActionPlatform, resolveHarnessInstallSpec } from './install-spec.js';
 import { HARNESS_CATALOG, SUB_CATEGORIES_BY_KIND, ALL_SUB_CATEGORIES } from './catalog.js';
 import { registryAppDesktopId } from './desktop-registry.js';
-import {
-  REGISTRY_SUB_CATEGORIES,
-  SKILL_CATEGORIES,
-  VALID_PLATFORMS,
-  VALID_SKILL_CATEGORIES,
-  VALID_SUB_CATEGORIES,
-  formatStarVelocity,
-  getActiveRegistry,
-  isRecentlyAdded,
-  isStaleEntry,
-  isTrendingEntry,
-  resolveHomebrewExecutable,
-  resolveRegistryInstallAction,
-  validatePlatforms,
-  validateSubCategory,
-} from './registry.js';
+import { isDiscoverDesktopAppInstalled } from './registry-app-meta.js';
+import { REX_SERVER_UTILITY_ID, isDiscoverRexServerUtilityInstalled } from './utility-rex.js';
+import { REGISTRY_SUB_CATEGORIES, SKILL_CATEGORIES, VALID_PLATFORMS, VALID_SKILL_CATEGORIES, VALID_SUB_CATEGORIES, formatStarVelocity, getActiveRegistry, isRecentlyAdded, isStaleEntry, isTrendingEntry, resolveHomebrewExecutable, resolveRegistryInstallAction, validatePlatforms, validateSubCategory } from './registry.js';
 
 export {
   REGISTRY_SUB_CATEGORIES,
@@ -1285,7 +1272,7 @@ export function buildDiscoverCatalog(state, opts = {}) {
   };
   const resolveInstall = (entry, kind) => {
     if (hasExplicitEnv || !hostProbes) {
-      return resolveRegistryInstallAction(entry, kind, { platform: runtimeEnv.platform });
+      return resolveRegistryInstallAction(entry, kind, { platform: runtimeEnv.platform, isWsl: runtimeEnv.isWsl });
     }
     const needsBrew =
       !IS_WIN &&
@@ -1384,7 +1371,7 @@ export function buildDiscoverCatalog(state, opts = {}) {
     });
   }
 
-  const installedAppIds = new Set((state.desktopInfo?.installed || []).map((a) => a.id));
+  const installedAppsById = new Map((state.desktopInfo?.installed || []).map((a) => [a.id, a]));
   const apps = (registry.apps || [])
     .filter((a) => isEntrySupported(a, 'app'))
     .map((a) => {
@@ -1399,8 +1386,8 @@ export function buildDiscoverCatalog(state, opts = {}) {
         via: detectViaBadge(defaultInstall),
         addedAt: a.addedAt || null,
         isNew: isRecentlyAdded(a.addedAt, 30, opts.nowMs),
-        // Registry-only apps are detected under their derived desktop id (#637).
-        alreadyInstalled: Boolean(registryAppDesktopId(a) && installedAppIds.has(registryAppDesktopId(a))),
+        // Registry-only apps are detected under their derived desktop id (#637); headless servers count on Linux/WSL (#1018).
+        alreadyInstalled: isDiscoverDesktopAppInstalled(a, installedAppsById, registryAppDesktopId(a), runtimeEnv),
         manualInstall: !defaultInstall?.cmd,
         key: `disc:app:${a.id}`,
       };
@@ -1415,13 +1402,9 @@ export function buildDiscoverCatalog(state, opts = {}) {
       const inFixtures =
         Boolean(process.env.HM_SANDBOX_ROOT) &&
         (state.utilities || []).some((s) => s.installed && `util-${s.id}` === u.id);
-      const altPresent = Array.isArray(u.altCmds) && u.altCmds.some((cmd) => hasCommand(cmd));
-      const present = Boolean(
-        inFixtures ||
-        (u.checkCmd && hasCommand(u.checkCmd)) ||
-          altPresent ||
-          (u.npmPkg && hasNpmPkg(u.npmPkg))
-      );
+      const present = u.id === REX_SERVER_UTILITY_ID
+        ? isDiscoverRexServerUtilityInstalled(state, runtimeEnv, { hostProbes, hasExplicitEnv, inFixtures })
+        : Boolean(inFixtures || (u.checkCmd && hasCommand(u.checkCmd)) || (Array.isArray(u.altCmds) && u.altCmds.some((cmd) => hasCommand(cmd))) || (u.npmPkg && hasNpmPkg(u.npmPkg)));
       return {
         ...u,
         hmCore: u.hmCore === true,
@@ -1434,6 +1417,7 @@ export function buildDiscoverCatalog(state, opts = {}) {
         addedAt: u.addedAt || null,
         isNew: isRecentlyAdded(u.addedAt, 30, opts.nowMs),
         alreadyInstalled: present,
+        ...(!defaultInstall?.cmd ? { manualInstall: true } : {}),
         key: `disc:util:${u.id}`,
       };
     })

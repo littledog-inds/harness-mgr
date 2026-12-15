@@ -69,6 +69,10 @@ export async function planPackageUninstall(item, opts = {}) {
     ...(Array.isArray(item?.commands) ? item.commands : []),
   ].filter((c, i, all) => typeof c === 'string' && CMD_NAME_RE.test(c) && all.indexOf(c) === i);
   const { classifyUtilitySource, buildUtilityUninstallAction } = await import('./utilities.js');
+  if (item?.id === 'util-rex-server') {
+    const { planRexServerPackageUninstall } = await import('./utility-rex.js');
+    return planRexServerPackageUninstall(item, opts, { tildify, classifyUtilitySource, buildUtilityUninstallAction });
+  }
   let resolve = opts.resolveCommand;
   if (!resolve) {
     const { resolveCommandOnPath } = await import('./ecosystem/shared.js');
