@@ -1,13 +1,159 @@
-import { detectNodeRuntimeSync, hostProbesAllowed, resolveNodeRuntime } from './node-runtime.js';
+import fs from 'node:fs';
+import { classifyNodeManager, detectNodeRuntimeSync, hasCoexistingSecondaryNode, hostProbesAllowed, isProgramFilesNode, resolveNodeRuntime } from './node-runtime.js';
 import { applyNodeUpgradeFix, validateNodeUpgradeSteps } from './doctor-fix-node.js';
 import { checkedTarballLocation, NodeTarballError, tarballGuidance } from './node-tarball-layout.js';
+import { resolveWingetOwnerId } from './winget-owner.js';
 import { isOfflineMode } from './net.js';
 import { compareSemver } from './versions.js';
 
-function runtimeOptions(row, opts) {
+const MANAGER_ID_TO_SOURCE = Object.freeze({
+  winget: 'winget',
+  scoop: 'scoop',
+  choco: 'choco',
+  brew: 'brew',
+  port: 'port',
+  snap: 'snap',
+  nix: 'nix',
+  apt: 'apt',
+  dnf: 'dnf',
+  yum: 'yum',
+  zypper: 'zypper',
+  rpm: 'rpm',
+  pacman: 'pacman',
+  apk: 'apk',
+  system: 'system',
+  tarball: 'standalone tarball',
+  official: 'official installer',
+  volta: 'volta',
+  fnm: 'fnm',
+  nvm: 'nvm',
+  'nvm-windows': 'nvm-windows',
+  mise: 'mise',
+  asdf: 'asdf',
+});
+const MANAGER_SOURCE_SET = new Set(Object.values(MANAGER_ID_TO_SOURCE));
+const REFRESH_RESETTABLE_SOURCES = new Set([
+  'winget', 'official installer', 'volta', 'fnm', 'nvm', 'nvm-windows', 'mise', 'asdf', 'scoop', 'choco', 'standalone tarball',
+]);
+const lastRuntimeState = new WeakMap();
+
+function resolveTrackedTarget(execPath, opts = {}) {
+  if (typeof execPath !== 'string' || !execPath.trim()) return null;
+  const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
+  const realpathFn = opts.realpathSync === undefined ? (platform === process.platform ? fs.realpathSync : null) : opts.realpathSync;
+  if (typeof realpathFn !== 'function') return execPath;
+  try {
+    const resolved = realpathFn(execPath);
+    return typeof resolved === 'string' && resolved ? resolved : execPath;
+  } catch {
+    return execPath;
+  }
+}
+const ALLOWED_NODE_WINGET_IDS = new Set(['OpenJS.NodeJS.LTS', 'OpenJS.NodeJS']);
+
+/**
+ * Resolve the exact WinGet package ID to uninstall for `util-node` (`OpenJS.NodeJS.LTS` or `OpenJS.NodeJS`),
+ * or `null` when the installed channel cannot be confirmed (never uninstall the wrong channel).
+ *
+ * @param {any} item
+ * @param {{ activePath?: string, wingetPackageId?: string | null, env?: Record<string, string | undefined>, homeDir?: string | null, realpathSync?: any }} [opts]
+ * @returns {string | null}
+ */
+export function resolveNodeWingetUninstallId(item, opts = {}) {
+  const rawExplicit = opts.wingetPackageId || item?.wingetPackageId || null;
+  const explicit = typeof rawExplicit === 'string' && ALLOWED_NODE_WINGET_IDS.has(rawExplicit) ? rawExplicit : null;
+  const activePath = typeof opts.activePath === 'string' && opts.activePath.trim() ? opts.activePath.trim() : null;
+  if (!activePath) return explicit;
+  const env = opts.env && typeof opts.env === 'object' ? opts.env : process.env;
+  const mgr = classifyNodeManager(activePath, {
+    platform: 'win32',
+    env,
+    ...(typeof opts.homeDir === 'string' && opts.homeDir.trim() ? { homedir: opts.homeDir } : {}),
+    ...(opts.realpathSync !== undefined ? { realpathSync: opts.realpathSync } : {}),
+    existsSync: () => false,
+  });
+  if (mgr.id === 'winget') {
+    const pathId = mgr.packageName && ALLOWED_NODE_WINGET_IDS.has(mgr.packageName) ? mgr.packageName : null;
+    if (!pathId) return null;
+    if (explicit && explicit !== pathId) return null;
+    return pathId;
+  }
+  return null;
+}
+
+/**
+ * Map a classified Node.js manager to a utility `source` string, or `null` when unknown.
+ *
+ * @param {string | { id?: string } | null | undefined} manager
+ * @returns {string | null}
+ */
+export function nodeManagerToUtilitySource(manager) {
+  const id = typeof manager === 'string' ? manager : manager?.id;
+  return typeof id === 'string' && Object.hasOwn(MANAGER_ID_TO_SOURCE, id) ? MANAGER_ID_TO_SOURCE[id] : null;
+}
+
+/**
+ * Classify a non-bundled `node` binary's owner source (`winget`, `official installer`, `nvm-windows`,
+ * `volta`, `fnm`, `mise`, `asdf`, `nvm`, `scoop`, `choco`, etc.) before falling back to generic `PATH`.
+ *
+ * @param {string} activePath
+ * @param {{
+ *   platform?: string,
+ *   env?: Record<string, string | undefined>,
+ *   homeDir?: string,
+ *   localAppDataDir?: string | null,
+ *   realpathSync?: ((p: string) => string) | null,
+ *   existsSync?: (p: string) => boolean,
+ *   osPkgResolver?: any,
+ *   wingetOwnerResolver?: any,
+ *   wingetIds?: string[],
+ * }} [opts]
+ * @returns {string | null}
+ */
+export function classifyNodeUtilitySource(activePath, opts = {}) {
+  const isWin = typeof opts.platform === 'string' ? opts.platform === 'win32' : process.platform === 'win32';
+  const nodeMgr = classifyNodeManager(activePath, {
+    ...(typeof opts.platform === 'string' ? { platform: opts.platform } : {}),
+    env: opts.env,
+    homedir: opts.homeDir,
+    ...(typeof opts.localAppDataDir === 'string' && opts.localAppDataDir.trim() ? { localAppDataDir: opts.localAppDataDir } : {}),
+    ...(opts.realpathSync !== undefined ? { realpathSync: opts.realpathSync } : {}),
+    ...(typeof opts.existsSync === 'function' ? { existsSync: opts.existsSync } : {}),
+    osPkgResolver: opts.osPkgResolver,
+  });
+  if (nodeMgr.id !== 'unknown' && nodeMgr.id !== 'official') {
+    return nodeManagerToUtilitySource(nodeMgr);
+  }
+  if (nodeMgr.id === 'official') {
+    const existsFn = typeof opts.existsSync === 'function' ? opts.existsSync : isWin && process.platform === 'win32' ? undefined : () => false;
+    if (
+      isWin &&
+      Array.isArray(opts.wingetIds) &&
+      opts.wingetIds.length > 0 &&
+      isProgramFilesNode(activePath, opts.env) &&
+      !hasCoexistingSecondaryNode(opts.env, existsFn)
+    ) {
+      if (resolveWingetOwnerId(opts.wingetOwnerResolver, opts.wingetIds, activePath)) return 'winget';
+    }
+    return 'official installer';
+  }
+  return null;
+}
+
+function runtimeOptions(row, opts, { reuseWingetId = true } = {}) {
+  const prev = lastRuntimeState.get(row) ?? null;
+  const currentTarget = resolveTrackedTarget(row.activePath, opts);
+  const sameWingetInstall =
+    reuseWingetId &&
+    (!prev ||
+      (prev.execPath === row.activePath &&
+        prev.resolvedTarget === currentTarget &&
+        (prev.wingetPath === row.activePath || isProgramFilesNode(row.activePath, opts.env))));
+  const wingetPackageId = opts.wingetPackageId ?? (sameWingetInstall ? row.wingetPackageId : null) ?? undefined;
   return {
     ...opts, execPath: row.activePath, nodeVersion: row.version || '',
     homedir: opts.homeDir || opts.env?.HOME || opts.env?.USERPROFILE,
+    ...(wingetPackageId ? { wingetPackageId } : {}),
   };
 }
 
@@ -30,14 +176,54 @@ export function nodeUtilityAction(rt, opts = {}) {
 
 export function buildNodeUtilityAction(row, opts) {
   if (!opts.activePath) return null;
-  return nodeUtilityAction(detectNodeRuntimeSync(runtimeOptions({ ...row, activePath: opts.activePath }, opts)), opts);
+  const samePath = Boolean(row.activePath && row.activePath === opts.activePath);
+  const rtOpts = runtimeOptions({ ...row, activePath: opts.activePath }, opts, { reuseWingetId: samePath });
+  return nodeUtilityAction(detectNodeRuntimeSync(rtOpts), opts);
 }
 
-function attachReport(row, rt, opts) {
+function attachReport(row, rt, opts, { isRefresh = false } = {}) {
   row.nodeRuntime = {
     managerId: rt.manager.id, managerLabel: rt.manager.label, status: rt.status, eolDate: rt.eol.date,
     activeLts: rt.lts.activeVersion, upgradeCommands: rt.upgrade.commands,
   };
+  if (rt.manager.id === 'winget' && rt.manager.packageName) {
+    row.wingetPackageId = rt.manager.packageName;
+  } else if (Object.hasOwn(row, 'wingetPackageId')) {
+    delete row.wingetPackageId;
+  }
+  const prev = lastRuntimeState.get(row) ?? null;
+  const currentTarget = resolveTrackedTarget(rt.execPath, opts);
+  const pathChanged = Boolean(
+    prev &&
+      ((prev.execPath && rt.execPath && prev.execPath !== rt.execPath) ||
+        (prev.resolvedTarget && currentTarget && prev.resolvedTarget !== currentTarget))
+  );
+  const wingetPath =
+    rt.manager.id === 'winget' && rt.manager.packageName && isProgramFilesNode(rt.execPath, opts.env)
+      ? rt.execPath
+      : null;
+  const existingSource = typeof row.source === 'string' ? row.source : '';
+  const preserveSource = !pathChanged && (existingSource.startsWith('bundled (') || existingSource === 'npm');
+  const derivedSource = nodeManagerToUtilitySource(rt.manager);
+  let assignedFromRuntime = null;
+  if (!preserveSource) {
+    if (derivedSource) {
+      row.source = derivedSource;
+      assignedFromRuntime = derivedSource;
+    } else if (
+      (pathChanged && MANAGER_SOURCE_SET.has(existingSource)) ||
+      (prev?.runtimeSource && existingSource === prev.runtimeSource) ||
+      (isRefresh && !prev && REFRESH_RESETTABLE_SOURCES.has(existingSource))
+    ) {
+      row.source = row.inPath === false ? 'user-bin' : 'PATH';
+    }
+  }
+  lastRuntimeState.set(row, {
+    execPath: rt.execPath || null,
+    resolvedTarget: currentTarget,
+    wingetPath,
+    runtimeSource: assignedFromRuntime,
+  });
   row.latestVersion = rt.lts.activeVersion;
   row.outdated = compareSemver(row.version, row.latestVersion) === -1;
   row.updateAction = nodeUtilityAction(rt, opts);
@@ -52,7 +238,9 @@ function attachReport(row, rt, opts) {
 
 export function finishNodeUtilityProbe(rows, opts) {
   const row = rows.find((item) => item.nodeRuntime);
-  if (row?.version) attachCachedNodeUtility(row, { ...opts, osPkgResolver: knownOwner(row) });
+  if (row && (row.version || row.wingetPackageId)) {
+    attachCachedNodeUtility(row, { ...opts, osPkgResolver: knownOwner(row) });
+  }
 }
 
 function knownOwner(row) {
@@ -64,12 +252,15 @@ export function attachCachedNodeUtility(row, opts) {
 }
 
 export async function refreshNodeUtility(row, opts) {
+  const offline = opts.cacheOnly || isOfflineMode(opts) ? true : opts.offline;
+  // Online refreshes always re-probe WinGet so channel swaps at the same MSI path are never missed.
+  const reuseWingetId = Boolean(offline);
   const rt = await resolveNodeRuntime({
-    ...runtimeOptions(row, opts),
-    offline: opts.cacheOnly || isOfflineMode(opts) ? true : opts.offline,
+    ...runtimeOptions(row, opts, { reuseWingetId }),
+    offline,
     osPkgResolver: knownOwner(row),
   });
-  attachReport(row, rt, opts);
+  attachReport(row, rt, opts, { isRefresh: true });
 }
 
 export async function runNodeUtilityUpdate(row, onLine, opts) {

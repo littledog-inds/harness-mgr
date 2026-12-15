@@ -4,7 +4,7 @@ import os from 'node:os';
 import { spawnSync, spawn } from 'node:child_process';
 import { IS_WIN, IS_WSL, isHomebrewCellarPath, normalizeFsPath } from './platform.js';
 import { isConfiguredWindowsNpmShim } from './windows-npm-owner.js';
-import { createWingetUtilityOwnerResolver, deriveWingetUpgradeAction, extractValidatedWingetId, isDirectWingetUtilityPath, pickValidatedWingetUpgrade, probeWingetUtilityPackageAsync, refineWingetUtilityOwnershipAsync, resolveScanWingetOwnerResolver } from './winget-owner.js';
+import { createWingetUtilityOwnerResolver, deriveWingetUpgradeAction, extractValidatedWingetIds, isDirectWingetUtilityPath, pickValidatedWingetUpgrade, probeWingetUtilityPackageAsync, refineWingetUtilityOwnershipAsync, resolveScanWingetOwnerResolver, resolveWingetOwnerId } from './winget-owner.js';
 import { collectExcludedCheckoutDirs, isPathInsideExcludedCheckout } from './mux/detect.js';
 import { isWslInteropDir } from './inventory-cache.js';
 import {
@@ -17,7 +17,7 @@ import {
 } from './fs-safe.js';
 import { captureSubprocess, captureSubprocessSync } from './subprocess.js';
 import { nodeTarballLayout } from './node-tarball-layout.js';
-import { attachCachedNodeUtility, buildNodeUtilityAction, finishNodeUtilityProbe, refreshNodeUtility } from './node-utility.js';
+import { attachCachedNodeUtility, buildNodeUtilityAction, classifyNodeUtilitySource, finishNodeUtilityProbe, refreshNodeUtility, resolveNodeWingetUninstallId } from './node-utility.js';
 import { getActiveRegistry, loadBundledRegistry, resolveRegistryInstallAction, validateInstallAction } from './registry.js';
 import { formatWorksWith } from './discover.js';
 import { readFileBoundedSingleFd } from './diff.js';
@@ -653,13 +653,23 @@ export function classifyUtilitySource(activePath, activeDir, inPath, npmBinDir, 
     }
   }
   if (isWin && /^[a-z]:\/windows\//.test(norm)) return 'system';
+  const wingetIds = Array.isArray(opts.wingetIds) ? opts.wingetIds : opts.wingetId ? [opts.wingetId] : [];
+  const isNodeUtil = opts.utilityId === 'util-node' || (!opts.npmPkg && /(?:^|\/)node(?:\.exe)?$/i.test(norm));
+  if (isNodeUtil) {
+    const nodeSrc = classifyNodeUtilitySource(activePath, { ...opts, wingetIds });
+    if (nodeSrc) return nodeSrc;
+    if (norm.includes('/.local/bin/')) return 'user-bin';
+    return inPath ? 'PATH' : 'user-bin';
+  }
   if (norm.includes('/.local/bin/')) return 'user-bin';
   if (norm.includes('/go/bin/')) return 'go';
   if (norm.includes('/.bun/bin/')) return 'bun';
   if (norm.includes('/scoop/shims/')) return 'scoop';
   if (isDirectWingetUtilityPath(activePath, { platform: isWin ? 'win32' : opts.platform, realpathSync: opts.realpathSync })) return 'winget';
   if (norm.includes('/chocolatey/bin/')) return 'choco';
-  if (isWin && opts.wingetId && opts.wingetOwnerResolver?.isOwned?.(opts.wingetId, activePath)) return 'winget';
+  if (isWin && wingetIds.length > 0 && resolveWingetOwnerId(opts.wingetOwnerResolver, wingetIds, activePath)) {
+    return 'winget';
+  }
   return inPath ? 'PATH' : 'user-bin';
 }
 
@@ -2260,7 +2270,11 @@ export function buildUtilityUninstallAction(u, source, opts = {}) {
     return crate ? make('cargo', ['uninstall', crate]) : null;
   }
   if (source === 'winget') {
-    const id = isWin ? pick('winget')?.args[2] : null;
+    const id = !isWin
+      ? null
+      : u?.id === 'util-node'
+        ? resolveNodeWingetUninstallId(u, opts)
+        : pick('winget')?.args[2];
     return id ? make('winget', ['uninstall', '--id', id, '-e']) : null;
   }
   if (source === 'brew' && !isWin && opts.activePath) {
@@ -2506,7 +2520,22 @@ function scanInstalledUtilitiesWithContext(opts, scanCtx) {
     const activePath = hit ? hit.path : null;
     const activeDir = hit ? hit.dir : null;
     const platformOpt = typeof opts.platform === 'string' ? { platform: opts.platform } : {};
-    const classifyOpts = { ...platformOpt, homeDir, localAppDataDir: rawLocalAppData, osPkgResolver, wingetOwnerResolver, wingetId: extractValidatedWingetId(u), env: scanCtx.envObj, npmPkg: u.npmPkg };
+    const wingetIds = extractValidatedWingetIds(u);
+    const classifyOpts = {
+      ...platformOpt,
+      homeDir,
+      localAppDataDir: rawLocalAppData,
+      osPkgResolver,
+      wingetOwnerResolver,
+      wingetId: wingetIds[0] || null,
+      wingetIds,
+      utilityId: u.id,
+      env: scanCtx.envObj,
+      npmPkg: u.npmPkg,
+      ...(opts.realpathSync !== undefined ? { realpathSync: opts.realpathSync } : {}),
+      ...(typeof opts.existsSync === 'function' ? { existsSync: opts.existsSync } : {}),
+      ...(typeof opts.readdirSync === 'function' ? { readdirSync: opts.readdirSync } : {}),
+    };
     const source = installed ? classifyUtilitySource(activePath, activeDir, inPath, npmBinDir, classifyOpts) : null;
     const pkgOwner = installed
       ? describeUtilityPackageOwner(u, source, activePath, { osPkgResolver })
@@ -2611,7 +2640,8 @@ function scanInstalledUtilitiesWithContext(opts, scanCtx) {
       updateGuidance: updateAction ? null : pkgOwner.updateGuidance,
     });
     if (u.id === 'util-node' && matchedCmdKey === 'node' && probeTrusted && !source?.startsWith('bundled (')) {
-      attachCachedNodeUtility(results[results.length - 1], { ...opts, homeDir, env: scanCtx.envObj, osPkgResolver });
+      const matchedWingetId = source === 'winget' ? resolveWingetOwnerId(wingetOwnerResolver, wingetIds, activePath) : null;
+      attachCachedNodeUtility(results[results.length - 1], { ...opts, ...platformOpt, homeDir, env: scanCtx.envObj, osPkgResolver, ...(matchedWingetId ? { wingetPackageId: matchedWingetId } : {}) });
     }
   }
 
@@ -2749,10 +2779,15 @@ export async function scanInstalledUtilitiesAsync(opts = {}) {
           env: scanCtx.envObj, homeDir: scanCtx.homeDir, localAppDataDir: scanCtx.rawLocalAppData, cwd: opts.cwd,
           signal, wingetProbes: opts.wingetProbes, cacheOnly: opts.cacheOnly, offline: opts.offline, configOffline: opts.configOffline,
           runCapture: opts.wingetRunCapture, resolveCommand: resolveStandaloneInstallerCommand, realpathSync: opts.realpathSync,
+          ...(typeof opts.existsSync === 'function' ? { existsSync: opts.existsSync } : {}),
+          ...(typeof opts.readdirSync === 'function' ? { readdirSync: opts.readdirSync } : {}),
           isRowExcluded: (u) => !isDirSafeForProbe(u.activeDir, scanCtx.excludedRoots) || isExecutableInsideExcludedRoots(u.activePath, scanCtx.excludedRoots),
         }).catch(() => {});
   if (!probeVersions || signal?.aborted) {
-    if (!signal?.aborted) await wingetRefinePromise;
+    if (!signal?.aborted) {
+      await wingetRefinePromise;
+      finishNodeUtilityProbe(list, { ...opts, homeDir: scanCtx.homeDir, env: scanCtx.envObj });
+    }
     return list;
   }
 
