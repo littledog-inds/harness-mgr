@@ -89,7 +89,7 @@ function resolveValidatedDirFlag(rawCwd) {
 function expandFixPathAlias(ctx) {
   const { flags, positional } = ctx;
   if (!flags.has('--fix-path')) return ctx;
-  const conflicts = ['--fix', '--safe-only', '--project', '--report', '--bug-report', '--live', '--ci', '--strict'].filter((f) => flags.has(f));
+  const conflicts = ['--fix', '--audit-fixes', '--safe-only', '--project', '--report', '--bug-report', '--live', '--ci', '--strict'].filter((f) => flags.has(f));
   if (conflicts.length > 0 || positional.length > 0) {
     throw new CliError(`\`--fix-path\` cannot be combined with ${conflicts.length > 0 ? `\`${conflicts[0]}\`` : 'a positional argument'}.`, {
       exitCode: 2,
@@ -153,6 +153,7 @@ export async function cmdDoctor(rawCtx) {
   const targetCwd = flags.has('--cwd') ? resolveValidatedDirFlag(cliCwd) : null;
 
   const isFixMode = flags.has('--fix');
+  const isAuditFixesMode = flags.has('--audit-fixes');
   const isBugReportMode = flags.has('--bug-report');
   const isSafeOnly = flags.has('--safe-only');
   const hasDryRunFlag = isDryRun(flags);
@@ -201,6 +202,19 @@ export async function cmdDoctor(rawCtx) {
       code: 'INVALID_OPTION',
       hint: "Run 'hm doctor --fix --yes' or 'hm doctor --bug-report --gh --yes'.",
     });
+  }
+
+  if (isAuditFixesMode) {
+    const conflicts = ['--fix', '--project', '--report', '--bug-report', '--live', '--allow-workspace-mcp'].filter((f) => flags.has(f));
+    if (conflicts.length > 0 || positional.length > 0 || effectiveFormat === 'github') {
+      throw new CliError(
+        '`hm doctor --audit-fixes` cannot be combined with `--fix`, `--project`, `--report`, `--bug-report`, `--live`, `--format github`, or a positional argument.',
+        { exitCode: 2, code: 'CONFLICTING_OPTIONS', hint: 'Run `hm doctor --audit-fixes [--json] [--ci] [--strict]`.' }
+      );
+    }
+    const { runDoctorAuditFixesCli } = await import('../doctor/fix-audit.js');
+    runDoctorAuditFixesCli(ctx, { effectiveFormat, isCiMode, isStrictMode });
+    return;
   }
 
   // `hm doctor --project` -> fast, read-only, repo-only audit (ZERO home dir reads, ZERO WSL, ZERO network)
@@ -1796,6 +1810,9 @@ export async function runDoctorFixCli(
     ...(r.targetPath ? { targetPath: r.targetPath } : {}),
     ...(r.message ? { message: r.message } : {}),
     ...(r.backupId ? { backupId: r.backupId } : {}),
+    ...(r.ruleId ? { ruleId: r.ruleId, ruleVersion: r.ruleVersion ?? null, fixAction: r.fixAction ?? null } : {}),
+    ...(r.beforeSha256 ? { beforeSha256: r.beforeSha256 } : {}), ...(r.afterSha256 ? { afterSha256: r.afterSha256 } : {}),
+    ...(r.verification ? { verification: r.verification } : {}),
     ...(r.backupPath ? { backupPath: r.backupPath } : {}),
     ...(r.manifestPath ? { manifestPath: r.manifestPath } : {}),
     ...(Number.isFinite(r.freedBytes) && r.freedBytes > 0 ? { freedBytes: r.freedBytes } : {}),
@@ -2120,6 +2137,7 @@ export async function runDoctorFixCli(
 
   // A bulk run shares one pre-change snapshot per kind (repair, duplicate), not one per harness.
   const batches = createDoctorFixBatches([...planBundle.tier1, ...tier2Plans]);
+  const beforeErrorKeys = new Set((diagnostics?.items || []).filter((it) => it?.severity === 'error' && it.key).map((it) => it.key));
   let cancelled = false;
   const record = (res) => {
     const rec = projectOutcomeRecord(res);
@@ -2143,7 +2161,7 @@ export async function runDoctorFixCli(
           signal,
           onLine,
           isTrustedStaleLockPath, force: Boolean(ctx?.flags?.has?.('--force') || ctx?.flags?.has?.('-f')),
-          batches,
+          batches, beforeErrorKeys, source: 'cli',
         })
       );
     }
@@ -2399,7 +2417,7 @@ export async function runDoctorFixCli(
           signal,
           onLine,
           isTrustedStaleLockPath,
-          batches,
+          batches, beforeErrorKeys, source: 'cli',
         })
       );
     }

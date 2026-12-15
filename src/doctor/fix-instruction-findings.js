@@ -10,14 +10,18 @@ import { projectAuditRoots, repoClaudeSettingsReadAgents } from '../project-audi
 import { readInstructionFileNoFollowSafe } from './instruction-files.js';
 import { createInstructionScanContext } from './instruction-context.js';
 import { claudeInstructionChainReachesTarget, extractAtImportsFromMarkdown } from './instruction-imports.js';
-import { DANGLING_BACKUP_ACTION, ROOT_INSTRUCTIONS, createCheckedInstructionLink, instructionLinkRoot, readUtf8LinkTarget, safeDanglingTarget } from './dangling-links.js';
+import { DANGLING_BACKUP_ACTION, ROOT_INSTRUCTIONS, createCheckedInstructionLink, instructionLinkRoot, isGitTrackedInstructionPath, readUtf8LinkTarget, safeDanglingTarget } from './dangling-links.js';
 
 const SHADOW_FILES = ['CLAUDE.md', 'CLAUDE.local.md', path.join('.claude', 'CLAUDE.md')];
 
 export function instructionFixTier(item) {
   if (item?.kind === 'instruction-shadowing' && item.missingAgentsImport) return 'confirm-with-diff';
   if (item?.kind === 'project-instruction-missing' && item.missingInstructionSibling) return 'confirm-with-diff';
-  if (item?.kind === 'instruction-hygiene' && item.danglingInstructionLink) return 'safe-auto';
+  if (item?.kind === 'instruction-hygiene' && item.danglingInstructionLink) {
+    if (item.gitTracked === true) return null;
+    if (typeof item.path === 'string' && isGitTrackedInstructionPath(item.path, path.dirname(item.path))) return null;
+    return 'safe-auto';
+  }
   return null;
 }
 
@@ -126,6 +130,9 @@ export function planInstructionFinding(item, opts, io) {
 
   const live = readDangling(item.path, opts, io);
   if (!live) return skipped(item, 'Link is absent, live, or outside the safe instruction and skill directories');
+  if (isGitTrackedInstructionPath(item.path, live.root)) {
+    return { ...skipped(item, 'Dangling symlink is tracked by Git; remove or update it manually with `git rm`'), fixTier: 'manual-guided', gitProtected: true };
+  }
   const summary = 'Remove the dangling symlink after a backup of its link target';
   return { kind: item.kind, key: item.key, title: item.title, fixTier: 'safe-auto', targetPath: item.path,
     operation: 'unlink-dangling-instruction', ok: true, status: 'planned', deletesFiles: true,
@@ -140,11 +147,12 @@ export async function applyDanglingFix(plan, opts, io) {
   const fail = (error) => ({ ...plan, ok: false, status: 'failed', error });
   const check = () => {
     const live = readDangling(plan.targetPath, opts, io);
-    return live && live.hash === plan.linkHash && live.dev === plan.dev && live.ino === plan.ino &&
+    if (!live || isGitTrackedInstructionPath(plan.targetPath, live.root)) return null;
+    return live.hash === plan.linkHash && live.dev === plan.dev && live.ino === plan.ino &&
       live.ctimeMs === plan.ctimeMs ? live : null;
   };
   const live = check();
-  if (!live) return fail('Dangling symlink changed since preview');
+  if (!live) return fail('Dangling symlink changed or became Git-tracked since preview');
   if (opts.dryRun) return { ...plan, ok: true, status: 'planned' };
   const backup = await io.invokeBackupStrict(DANGLING_BACKUP_ACTION, [plan.targetPath], {
     ...opts, extraAllowedRoots: io.mergeExtraAllowedRoots(opts.extraAllowedRoots, live.root),
@@ -154,7 +162,7 @@ export async function applyDanglingFix(plan, opts, io) {
   if (saved?.symlinkTarget !== live.raw || (process.platform === 'win32' && !saved.restoreLinkType)) {
     return fail('Backup did not capture a restorable copy of the planned symlink');
   }
-  if (opts.signal?.aborted || !check()) return fail('Dangling symlink changed or removal was cancelled after backup');
+  if (opts.signal?.aborted || !check()) return fail('Dangling symlink changed, became Git-tracked, or removal was cancelled after backup');
   const matchesOriginalLink = (heldPath) => {
     if (!lstatSafe(live.root)?.isDirectory() ||
         !io.verifyNoSymlinkedAncestors(live.root, path.dirname(plan.targetPath)).ok) return false;
@@ -164,6 +172,7 @@ export async function applyDanglingFix(plan, opts, io) {
   };
   const removed = removeVerifiedEntry(plan.targetPath,
     (heldPath) => !opts.signal?.aborted && matchesOriginalLink(heldPath) &&
+      !isGitTrackedInstructionPath(plan.targetPath, live.root) &&
       safeDanglingTarget(plan.targetPath, live.raw, anchors(opts)),
     (heldPath, originalPath) => {
       if (!matchesOriginalLink(heldPath)) return false;

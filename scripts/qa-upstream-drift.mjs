@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { HARNESS_CATALOG } from '../src/catalog.js';
+import { evaluateDoctorRuleFreshness } from '../src/doctor/rule-quality.js';
 import { collectTargets, createHttp, runChecks, DEFAULT_DELAY_MS } from './lib/upstream-drift.mjs';
 import { syncIssue } from './lib/upstream-drift-issue.mjs';
 
@@ -30,7 +31,7 @@ export function parseArgs(argv) {
 }
 
 /** Run the monitor. Returns the exit code. */
-export async function main(argv = process.argv.slice(2), { env = process.env, fetchImpl = fetch, out = console.log, err = console.error, registry, harnesses = HARNESS_CATALOG } = {}) {
+export async function main(argv = process.argv.slice(2), { env = process.env, fetchImpl = fetch, out = console.log, err = console.error, registry, harnesses = HARNESS_CATALOG, now, maxRuleAgeDays } = {}) {
   let opts;
   try { opts = parseArgs(argv); } catch (e) { err(`[upstream-drift] ${e.message}`); return 2; }
   const reg = registry ?? JSON.parse(fs.readFileSync(path.join(ROOT, 'catalog', 'registry.json'), 'utf8'));
@@ -38,6 +39,27 @@ export async function main(argv = process.argv.slice(2), { env = process.env, fe
   const http = createHttp({ fetchImpl, delayMs: opts.delayMs, githubToken });
   const targets = collectTargets({ registry: reg, harnesses });
   const result = await runChecks({ targets, http, nodeDist: opts.nodeDist, log: opts.json ? () => {} : out });
+  const doctorRuleFreshness = evaluateDoctorRuleFreshness({
+    ...(now !== undefined ? { now } : {}),
+    ...(maxRuleAgeDays !== undefined ? { maxAgeDays: maxRuleAgeDays } : {}),
+  });
+  result.doctorRuleFreshness = doctorRuleFreshness;
+  for (const stale of doctorRuleFreshness.staleRules) {
+    result.findings.push({
+      kind: 'doctor-rule-stale',
+      subject: stale.ruleId,
+      ids: [stale.ruleId],
+      detail: `Doctor rule verifiedAt ${stale.verifiedAt} is ${stale.ageDays}d old (>${doctorRuleFreshness.maxAgeDays}d cadence; re-audit ${stale.basis}: ${stale.source})`,
+    });
+  }
+  for (const inv of doctorRuleFreshness.invalidRules) {
+    result.findings.push({
+      kind: 'doctor-rule-invalid-date',
+      subject: inv.ruleId,
+      ids: [inv.ruleId],
+      detail: inv.reason,
+    });
+  }
   if (opts.issue) {
     try { await syncIssue({ result, env, fetchImpl, log: opts.json ? () => {} : out }); } catch (e) { err(`[upstream-drift] ${e.message}`); return 1; }
   }

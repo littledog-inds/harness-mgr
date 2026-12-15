@@ -37,6 +37,12 @@ const MAX_SUMMARY_CHARS = 300;
 const MAX_ERROR_CHARS = 300;
 const MAX_COMMAND_CHARS = 300;
 const MAX_TARGET_CHARS = 120;
+const MAX_TARGET_PATH_CHARS = 512;
+const MAX_RULE_ID_CHARS = 80;
+const MAX_FIX_ACTION_CHARS = 80;
+const MAX_BACKUP_ID_CHARS = 64;
+const MAX_VERSION_CHARS = 32;
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
 const MAX_TARGETS = 20;
 const MAX_DURATION_MS = 7 * 24 * 60 * 60 * 1000;
 // A log far beyond the byte cap was not written by this module; only its tail is ever parsed.
@@ -104,6 +110,35 @@ function normalizeTargets(rawTargets, rawTarget) {
   return out;
 }
 
+function normalizeSha256(raw) {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  return SHA256_HEX_RE.test(trimmed) ? trimmed.toLowerCase() : '';
+}
+
+/**
+ * Sanitize a Doctor fix `targetPath` without collapsing legitimate repeated spaces or truncating
+ * silently into an ambiguous path. Overlong paths become `[PATH_TOO_LONG]` so audits treat them as
+ * unverifiable rather than opening a mangled path.
+ *
+ * @param {unknown} raw
+ * @returns {string}
+ */
+function sanitizeActivityTargetPath(raw) {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(trimmed)) return '[REDACTED_PATH]';
+  const redacted = redactSensitiveOutput(trimmed)
+    .replace(ENV_ASSIGN_RE, '$1$2=[REDACTED]')
+    .replace(AUTH_PATH_RE, '[REDACTED_PATH]')
+    .replace(/(\[REDACTED(?:_PATH)?\])\]+/g, '$1')
+    .trim();
+  if (!redacted) return '';
+  if (redacted.length > MAX_TARGET_PATH_CHARS) return '[PATH_TOO_LONG]';
+  return redacted;
+}
+
 /**
  * Normalize an arbitrary record into the strict activity-log schema (unknown keys are dropped).
  *
@@ -111,7 +146,7 @@ function normalizeTargets(rawTargets, rawTarget) {
  * @param {{ now?: number }} [opts]
  * @returns {import('./types.js').ActivityEntry | null}
  * @feature secret-redaction
- * @boundary Allow-lists the activity-log schema and redacts summary, targets, error, and command fields so no unvetted key or raw value is written to or rendered from activity.jsonl.
+ * @boundary Allow-lists the activity-log schema and redacts summary, targets, error, command, and Doctor fix ledger fields (ruleId, ruleVersion, fixAction, targetPath, backupId, beforeSha256, afterSha256, hmVersion) so no unvetted key or raw secret is written to or rendered from activity.jsonl.
  */
 export function sanitizeActivityEntry(raw, opts = {}) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
@@ -131,6 +166,14 @@ export function sanitizeActivityEntry(raw, opts = {}) {
   const summary = redactActivityText(src.summary, MAX_SUMMARY_CHARS);
   const error = redactActivityText(src.error, MAX_ERROR_CHARS);
   const command = redactActivityText(src.command, MAX_COMMAND_CHARS);
+  const ruleId = redactActivityText(src.ruleId, MAX_RULE_ID_CHARS);
+  const ruleVersion = redactActivityText(src.ruleVersion, MAX_VERSION_CHARS);
+  const fixAction = redactActivityText(src.fixAction, MAX_FIX_ACTION_CHARS);
+  const targetPath = sanitizeActivityTargetPath(src.targetPath);
+  const backupId = redactActivityText(src.backupId, MAX_BACKUP_ID_CHARS);
+  const beforeSha256 = normalizeSha256(src.beforeSha256);
+  const afterSha256 = normalizeSha256(src.afterSha256);
+  const hmVersion = redactActivityText(src.hmVersion, MAX_VERSION_CHARS);
   // An unrecognized outcome, or a missing one alongside an error, is never recorded as success.
   const outcome = ACTIVITY_OUTCOMES.includes(rawOutcome) ? rawOutcome : rawOutcome || error ? 'failed' : 'ok';
   return /** @type {import('./types.js').ActivityEntry} */ ({
@@ -143,6 +186,14 @@ export function sanitizeActivityEntry(raw, opts = {}) {
     summary: summary || `${action} ${outcome}`,
     ...(error ? { error } : {}),
     ...(command ? { command } : {}),
+    ...(ruleId ? { ruleId } : {}),
+    ...(ruleVersion ? { ruleVersion } : {}),
+    ...(fixAction ? { fixAction } : {}),
+    ...(targetPath ? { targetPath } : {}),
+    ...(backupId ? { backupId } : {}),
+    ...(beforeSha256 ? { beforeSha256 } : {}),
+    ...(afterSha256 ? { afterSha256 } : {}),
+    ...(hmVersion ? { hmVersion } : {}),
   });
 }
 

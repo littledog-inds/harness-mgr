@@ -209,6 +209,7 @@ export function createActionMenuController({ state, services, core, actions }) {
     confirmApplyDoctorItemFix,
     runBatchNativeDoctors,
     copyRedactedDoctorReport,
+    openDoctorFixAuditModal,
     confirmInstallDiscoverItem,
     confirmInstallDiscoverInWsl,
     toggleDesktopDetection,
@@ -313,6 +314,15 @@ export function createActionMenuController({ state, services, core, actions }) {
         scope: 'tab',
         run: () => copyRedactedDoctorReport(),
       });
+      if (typeof openDoctorFixAuditModal === 'function') {
+        tabActions.push({
+          id: 'tab:audit-doctor-fixes',
+          label: 'Audit past Doctor fixes',
+          hint: '[A]',
+          scope: 'tab',
+          run: () => openDoctorFixAuditModal(),
+        });
+      }
     }
     if (typeof openBackupsModal === 'function') {
       tabActions.push({ id: 'tab:backups', label: 'Backups & Restore', scope: 'tab', run: () => openBackupsModal() });

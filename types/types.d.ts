@@ -557,6 +557,38 @@ export type ActivityEntry = {
      * - Redacted command line, when one is known.
      */
     command?: string;
+    /**
+     * - Doctor rule/sub-rule identifier for recorded Doctor fixes (#923).
+     */
+    ruleId?: string;
+    /**
+     * - Doctor rule version active when the fix was applied (#923).
+     */
+    ruleVersion?: string;
+    /**
+     * - Deterministic Doctor fix action slug (#923).
+     */
+    fixAction?: string;
+    /**
+     * - Redacted target file/directory path modified by a Doctor fix (#923).
+     */
+    targetPath?: string;
+    /**
+     * - Pre-mutation backup snapshot ID associated with the fix (#923).
+     */
+    backupId?: string;
+    /**
+     * - SHA-256 hex digest of the target file before the fix (#923).
+     */
+    beforeSha256?: string;
+    /**
+     * - SHA-256 hex digest of the target file after the fix (#923).
+     */
+    afterSha256?: string;
+    /**
+     * - Harness Manager version that applied the fix (#923).
+     */
+    hmVersion?: string;
 };
 export type ErrorJournalEntry = {
     /**
@@ -1359,6 +1391,14 @@ export type CliJsonValidationResult = {
  * @property {string} summary - Short redacted single-line summary.
  * @property {string} [error] - Redacted error summary for failed actions.
  * @property {string} [command] - Redacted command line, when one is known.
+ * @property {string} [ruleId] - Doctor rule/sub-rule identifier for recorded Doctor fixes (#923).
+ * @property {string} [ruleVersion] - Doctor rule version active when the fix was applied (#923).
+ * @property {string} [fixAction] - Deterministic Doctor fix action slug (#923).
+ * @property {string} [targetPath] - Redacted target file/directory path modified by a Doctor fix (#923).
+ * @property {string} [backupId] - Pre-mutation backup snapshot ID associated with the fix (#923).
+ * @property {string} [beforeSha256] - SHA-256 hex digest of the target file before the fix (#923).
+ * @property {string} [afterSha256] - SHA-256 hex digest of the target file after the fix (#923).
+ * @property {string} [hmVersion] - Harness Manager version that applied the fix (#923).
  */
 /**
  * One persisted, secret-redacted error-journal record (`<configDir>/errors.jsonl`, #675).

@@ -75,6 +75,14 @@ export function buildShortcutPaletteItems(s, act, visibleTabIds) {
       keywords: ['copy', 'clipboard', 'redacted', 'doctor', 'report', 'diagnostics', 'share', 'bug', 'issue'],
       run: () => act.copyDoctorReport?.(),
     },
+    {
+      id: 'action:audit-doctor-fixes',
+      category: 'Actions',
+      label: 'Audit Past Doctor Fixes',
+      hint: 'A',
+      keywords: ['audit', 'past', 'fixes', 'superseded', 'drifted', 'rollback', 'doctor', 'activity'],
+      run: () => act.auditDoctorFixes?.(),
+    },
   ];
   const tabId = resolvePaletteTabId(s, visibleTabIds);
   for (const [key, label, keywords] of TAB_SHORTCUTS[tabId] || []) {

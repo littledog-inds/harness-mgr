@@ -532,6 +532,16 @@ GitHub Actions' `GITHUB_TOKEN` with `security-events: read` can read Code Scanni
 
 npm publishing is skipped unless the `NPM_TRUSTED_PUBLISHER` variable is `true` or the `NPM_TOKEN` secret is set.
 
+## Doctor rule-quality checks and review cadence
+
+`test/doctor-rule-quality-923.test.js` runs in the standard CI test matrix on Ubuntu, macOS, and Windows and enforces three quality gates on every Doctor rule:
+
+1. **Cross-OS `fixTier` vs `planDoctorFixes` consistency (`win32`, `darwin`, `linux`):** Every rule that advertises `safe-auto` on a platform must plan into Tier 1 on that platform; platform-skipped rules (`path-hygiene` on POSIX, `auth-perms` on Windows) must classify as `manual-guided` on the unsupported platform.
+2. **Tier 1 `safe-auto` safety invariants:** Tier 1 fixers must never delete git-tracked files or symlinks, never prune unbacked live log directories or retention-managed state directories without confirmation, never auto-purge retained `.old` rollback binaries or `.broken-*` directories, and never invoke external package installers or uninstallers without confirmation.
+3. **True-positive / false-positive fixtures and `verifiedAt` freshness:** Cross-OS fixtures cover both true-positive detection and false-positive non-triggering, and `evaluateDoctorRuleFreshness()` (`src/doctor/rule-quality.js`) checks every rule and sub-rule entry in `src/doctor-guidance.js`.
+
+**Recurring review cadence (180 days):** Every Doctor rule and sub-rule carries a `verifiedAt` ISO date (`YYYY-MM-DD`). Both the nightly upstream drift monitor (`npm run qa:upstream-drift`, which flags stale rules as `doctor-rule-stale` findings) and the pre-release gate (`npm run release:check`) check `verifiedAt` against the 180-day review window. When upstream harness behavior changes or a rule ages past 180 days, re-audit the rule against current vendor docs and real harness configs, bump `DOCTOR_RULE_VERSIONS` (`src/doctor/fix-ledger.js`), add an entry to `SUPERSEDED_DOCTOR_FIXES` (`src/doctor/fix-audit.js`) if a previous automated fix should be retracted or rolled back via `hm doctor --audit-fixes`, and refresh `verifiedAt`.
+
 ## Troubleshooting
 
 ### Windows coverage fails with "Unexpected end of JSON input"
