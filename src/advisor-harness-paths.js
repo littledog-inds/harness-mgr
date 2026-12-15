@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { getCodexHome, IS_WIN, normalizeFsPath } from './platform.js';
+import { getCodexHome, normalizeFsPath } from './platform.js';
 import { isProtectedBackupAuthPath } from './backup-path-rules.js';
 import { isRemoteOrWslUncPath } from './ecosystem/shared.js';
 
@@ -65,11 +65,11 @@ export function resolveAdvisorHomeDir(opts = {}, env = process.env) {
   return fromEnv ? path.resolve(fromEnv) : path.resolve(os.homedir());
 }
 
-export function resolveAdvisorXdgConfigHome(homeDir, env = process.env, explicitPlatform = null) {
+export function resolveAdvisorXdgConfigHome(homeDir, env = process.env, _explicitPlatform = null) {
   const xdg = typeof env?.XDG_CONFIG_HOME === 'string' ? env.XDG_CONFIG_HOME.trim() : '';
-  const plat = resolveAdvisorPlatform(env, explicitPlatform);
   // XDG Base Directory Specification requires absolute paths; ignore relative values.
-  if (xdg && plat !== 'win32' && (!IS_WIN || env !== process.env) && (isRemoteOrWslUncPath(xdg) || path.isAbsolute(xdg))) {
+  // OpenCode honors XDG_CONFIG_HOME across all platforms (matching src/ecosystem/mcp-paths.js and src/backup.js).
+  if (xdg && (isRemoteOrWslUncPath(xdg) || path.isAbsolute(xdg))) {
     return isRemoteOrWslUncPath(xdg) ? xdg : path.resolve(xdg);
   }
   return path.join(homeDir, '.config');

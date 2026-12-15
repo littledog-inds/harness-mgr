@@ -31,7 +31,7 @@ const [
     patchTomlScalarConfig,
     resetAdvisorDecisions,
   },
-  { resolveAdvisorHomeDir },
+  { resolveAdvisorHermesHome, resolveAdvisorHomeDir },
   { restoreBackupSnapshot, listBackupSnapshots },
   { readActivityLog },
   { cmdSetup },
@@ -73,15 +73,17 @@ function createSandbox(prefix = 'hm-895-') {
   const configDir = path.join(root, 'config');
   const cacheDir = path.join(root, 'cache');
   const xdgConfig = path.join(root, 'xdg-config');
-  for (const d of [home, configDir, cacheDir, xdgConfig]) fs.mkdirSync(d, { recursive: true });
+  const appData = path.join(home, 'AppData', 'Roaming');
+  const localAppData = path.join(home, 'AppData', 'Local');
+  for (const d of [home, configDir, cacheDir, xdgConfig, appData, localAppData]) fs.mkdirSync(d, { recursive: true });
   const env = {
     ...process.env,
     HOME: home,
     USERPROFILE: home,
     XDG_CONFIG_HOME: xdgConfig,
     XDG_CACHE_HOME: cacheDir,
-    APPDATA: root,
-    LOCALAPPDATA: root,
+    APPDATA: appData,
+    LOCALAPPDATA: localAppData,
     HM_CONFIG_DIR: configDir,
     HM_CACHE_DIR: cacheDir,
     HM_NO_PATH_CHECK: '1',
@@ -269,7 +271,7 @@ test('#895 corrupt, JSONC, missing, unrecognized-schema, and symlinked configs f
     assert.equal(evAgy.adviseInstructions.command, 'agy config');
 
     const hermesRec = HARNESS_ADVISOR_CATALOG.find((r) => r.id === 'hermes-terminal-approval');
-    sb.writeFile('.hermes/config.yaml', 'approvals:\n  mode: off\n');
+    sb.writeFile(path.join(resolveAdvisorHermesHome(sb.home, sb.env), 'config.yaml'), 'approvals:\n  mode: off\n');
     const evHermes = evaluateHarnessRecommendation(hermesRec, { homeDir: sb.home, env: sb.env });
     assert.equal(evHermes.applyMode, 'advise-only');
     assert.match(evHermes.fallbackReason, /YAML/i);
@@ -1182,7 +1184,10 @@ test('#895 round-3 guards: sandbox env isolation, TOML duplicate-key rejection, 
     assert.match(hermesRec.adviseInstructions.snippet, /approvals:\s*\n\s+mode:\s*manual/);
     assert.match(hermesRec.adviseInstructions.command || '', /approvals\.mode/);
 
-    const hermesPath = sb.writeFile('.hermes/config.yaml', 'terminal:\n  require_approval: true\napprovals:\n  mode: off\n');
+    const hermesPath = sb.writeFile(
+      path.join(resolveAdvisorHermesHome(sb.home, sb.env), 'config.yaml'),
+      'terminal:\n  require_approval: true\napprovals:\n  mode: off\n'
+    );
     const evOff = evaluateHarnessRecommendation(hermesRec, { homeDir: sb.home, env: sb.env });
     assert.ok(evOff);
     assert.equal(evOff.currentLabel, 'off');
@@ -1432,7 +1437,7 @@ test('#895 final guards: zero-day Claude retention, escaped TOML keys, backup-ve
     assert.ok(pendingNew.length > 0, 'onlyNewSinceLastReview must fall back to lastSeenVersion just like the upgrade notice');
 
     // 5. --apply-recommended on a harness with only advise-only items does NOT mark that harness as seen.
-    sb.writeFile('.hermes/config.yaml', 'approvals:\n  mode: off\n');
+    sb.writeFile(path.join(resolveAdvisorHermesHome(sb.home, sb.env), 'config.yaml'), 'approvals:\n  mode: off\n');
     const origLog = console.log;
     console.log = () => {};
     try {
@@ -2579,12 +2584,24 @@ test('#895 post-round-3 guards: Codex never policy, Windows home parity, read-on
       assert.notEqual(evSymParent.configPath, fallbackOc2);
     }
 
-    // 35. Relative XDG_CONFIG_HOME is ignored per XDG spec (falls back to ~/.config).
+    // 35. Relative XDG_CONFIG_HOME is ignored per XDG spec (falls back to ~/.config); absolute XDG_CONFIG_HOME works cross-platform including Windows.
     const { resolveAdvisorXdgConfigHome } = await import('../src/advisor-harness-catalog.js');
     assert.equal(
       resolveAdvisorXdgConfigHome(sb.home, { XDG_CONFIG_HOME: 'relative-cfg' }, 'linux'),
       path.join(sb.home, '.config')
     );
+    assert.equal(
+      resolveAdvisorXdgConfigHome(sb.home, { XDG_CONFIG_HOME: sb.xdgConfig }, 'win32'),
+      path.resolve(sb.xdgConfig)
+    );
+    const evWinXdgOc = evaluateHarnessRecommendation(ocRec, {
+      homeDir: sb.home,
+      platform: 'win32',
+      env: sb.env,
+    });
+    assert.ok(evWinXdgOc);
+    assert.equal(evWinXdgOc.configPath, path.join(sb.xdgConfig, 'opencode', 'opencode.json'));
+    assert.equal(evWinXdgOc.applyMode, 'auto-apply');
 
     // 36. Unreadable symlinked OPENCODE_CONFIG override never trusts lower-precedence global share:"disabled".
     if (process.platform !== 'win32') {

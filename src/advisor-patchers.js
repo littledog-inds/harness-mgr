@@ -258,7 +258,7 @@ export function readHarnessConfigSafe(filePath, opts = {}) {
     };
   }
   const rawBytes = read.bytes || Buffer.from(read.raw, 'utf8');
-  let decodedText = read.raw;
+  let decodedText;
   try {
     decodedText = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(rawBytes);
   } catch {

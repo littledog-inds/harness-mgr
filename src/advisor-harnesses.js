@@ -172,12 +172,10 @@ function findContainingStandardBackupRoot(targetPath, { homeDir, env, platform }
     const abs = path.resolve(p);
     return normalizeFsPath(abs) === normalizeFsPath(path.parse(abs).root);
   };
-  const candidates = [homeDir, getCodexHome(homeDir, env)];
+  const candidates = [homeDir, getCodexHome(homeDir, env), resolveAdvisorXdgConfigHome(homeDir, env, platform)];
   if (platform === 'win32') {
     if (typeof env?.APPDATA === 'string' && env.APPDATA.trim()) candidates.push(env.APPDATA.trim());
     if (typeof env?.LOCALAPPDATA === 'string' && env.LOCALAPPDATA.trim()) candidates.push(env.LOCALAPPDATA.trim());
-  } else {
-    candidates.push(resolveAdvisorXdgConfigHome(homeDir, env));
   }
   for (const root of candidates) {
     if (!root || isRemoteOrWslUncPath(root) || isRootDir(root)) continue;
@@ -481,7 +479,8 @@ async function createHarnessPreMutationBackup(
   );
   const codexHome = getCodexHome(homeDir, env);
   const platform = resolveAdvisorPlatform(env, explicitPlatform);
-  const xdgConfigHome = platform === 'win32' ? undefined : resolveAdvisorXdgConfigHome(homeDir, env, platform);
+  const resolvedXdg = resolveAdvisorXdgConfigHome(homeDir, env, platform);
+  const xdgConfigHome = resolvedXdg && !isRemoteOrWslUncPath(resolvedXdg) ? resolvedXdg : undefined;
   const appData = platform === 'win32' && typeof env?.APPDATA === 'string' && env.APPDATA.trim() ? env.APPDATA.trim() : undefined;
   const localAppData =
     platform === 'win32' && typeof env?.LOCALAPPDATA === 'string' && env.LOCALAPPDATA.trim() ? env.LOCALAPPDATA.trim() : undefined;
