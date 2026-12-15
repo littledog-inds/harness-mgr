@@ -226,6 +226,7 @@ export async function cmdSkillsSplit(ctx, targetCwd) {
           outcome: result.ok ? 'ok' : 'failed',
           summary: `${result.summary || plan.summary}${result.backupId ? ` (backup ${result.backupId})` : ''}`,
           targets: [plan.skillName],
+          ...(result.backupId ? { backupId: result.backupId } : {}),
         });
       });
     }
@@ -365,6 +366,7 @@ export async function cmdSkillsLazyLoad(ctx, targetCwd) {
           outcome: result.ok ? 'ok' : 'failed',
           summary: `${result.summary || plan.summary}${result.backupId ? ` (backup ${result.backupId})` : ''}`,
           targets: [target.name],
+          ...(result.backupId ? { backupId: result.backupId } : {}),
         });
       });
     }

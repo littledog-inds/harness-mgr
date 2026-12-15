@@ -796,7 +796,7 @@ export async function applySkillDriftPlans(plans, opts, io) {
       backupId = backup.backupId;
     }
   }
-  if (ready.length > 0 && files.manifestOnly.length > 0) {
+  if (ready.length > 0 && (files.manifestOnly.length > 0 || ready.some((r) => r.plan.strategy === 'link'))) {
     const store = await io.resolveValidatedBackupStoreDir(opts);
     if (!store.ok) {
       for (const r of ready) fail(r.plan, `Aborted: ${store.error}`);
@@ -809,12 +809,12 @@ export async function applySkillDriftPlans(plans, opts, io) {
           action: opts.action || 'skills-sync',
           timestamp: new Date().toISOString(),
           backupId,
-          skills: ready.map((r) => ({ name: r.plan.skillName, canonicalDir: r.plan.canonicalDir, targets: r.plan.targets.map((t) => t.dir) })),
+          skills: ready.map((r) => ({ name: r.plan.skillName, strategy: r.plan.strategy, canonicalDir: r.plan.canonicalDir, targets: r.plan.targets.map((t) => t.dir) })),
           backedUpFileCount: files.eligible.length,
           manifestOnlyFiles: files.manifestOnly,
         };
         writeFileAtomic(manifestPath, JSON.stringify(body, null, 2) + '\n', { mode: 0o600, platform, tmpPrefix: '.hm-skill-bak', expectedHash: null });
-        batchWarnings.push(`${files.manifestOnly.length} binary or oversized skill file(s) recorded manifest-only (${path.basename(manifestPath)})`);
+        if (files.manifestOnly.length > 0) batchWarnings.push(`${files.manifestOnly.length} binary or oversized skill file(s) recorded manifest-only (${path.basename(manifestPath)})`);
       } catch (err) {
         for (const r of ready) fail(r.plan, `Failed to write the skill sync manifest (no files changed): ${err?.message || err}`);
         ready.length = 0;

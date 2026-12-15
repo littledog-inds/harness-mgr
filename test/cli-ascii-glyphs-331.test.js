@@ -1315,7 +1315,7 @@ test('#331 CLI: `backup show|diff --ascii` print entry paths and symlink targets
   fs.unlinkSync(link);
   fs.symlinkSync('—2', link);
   const diff = sandbox.run(['backup', 'diff', id, '--ascii', '--no-color'], env);
-  assertRan(diff, 'hm backup diff --ascii');
+  assert.equal(diff.status, 1, `hm backup diff --ascii should exit 1 when files differ:\n${diff.stderr}`);
   const lines = diff.stdout.split('\n');
   for (const name of ['review—old.md', 'link…cmd.md']) {
     assert.ok(lines.some((l) => l.startsWith(`--- backup:${id} (`) && l.endsWith(`${name})`)), `--- header names ${name}:\n${diff.stdout}`);

@@ -8,6 +8,7 @@ import { reloadCustomThemes } from '../../themes.js';
 import { DEFAULT_CONFIG, getConfigPath } from '../../config.js';
 import { applyConfigPinsAndIgnores } from '../state.js';
 import { recordTuiActivity } from './activity.js';
+import { createExtraBackupActions } from './backup-extra.js';
 
 /**
  * Backup snapshot list, files, diff, create, and restore.
@@ -168,6 +169,7 @@ export function createBackupActions(ctx) {
         outcome: res?.ok ? 'ok' : 'failed',
         durationMs: Date.now() - backupStartedAt,
         summary: 'Backup checkpoint',
+        ...(res?.ok && res.snapshot?.id ? { backupId: res.snapshot.id } : {}),
         ...(res?.ok ? {} : { error: res?.error || 'unknown error' }),
       },
       { config: state.config }
@@ -403,6 +405,7 @@ export function createBackupActions(ctx) {
         } finally {
           if (typeof endBusy === 'function') endBusy(true);
         }
+        const activityBackupId = res?.preRestoreSnapshotId || (res?.ok ? snap.id : null);
         recordTuiActivity(
           {
             action: 'restore',
@@ -410,6 +413,7 @@ export function createBackupActions(ctx) {
             outcome: res?.ok ? 'ok' : res?.cancelled || restoreCtrl.signal.aborted ? 'cancelled' : 'failed',
             durationMs: Date.now() - restoreStartedAt,
             summary: isSingle ? 'Restore backup file' : 'Restore backup snapshot',
+            ...(activityBackupId ? { backupId: activityBackupId } : {}),
             ...(res?.ok ? {} : { error: res?.error || 'unknown error' }),
           },
           { config: state.config }
@@ -481,16 +485,10 @@ export function createBackupActions(ctx) {
   }
 
   return {
-    applyBackupListResult,
-    openBackupsModal,
-    refreshBackupModalSnapshots,
-    createManualBackupAction,
-    toggleBackupPinAction,
-    applyBackupSnapshotFilesResult,
-    openBackupSnapshotFiles,
-    applyBackupFileDiffResult,
-    openBackupFileDiff,
-    applyRestoredConfigIfNeeded,
-    confirmRestoreBackup,
+    applyBackupListResult, openBackupsModal, refreshBackupModalSnapshots,
+    createManualBackupAction, toggleBackupPinAction, applyBackupSnapshotFilesResult,
+    openBackupSnapshotFiles, applyBackupFileDiffResult, openBackupFileDiff,
+    applyRestoredConfigIfNeeded, confirmRestoreBackup,
+    ...createExtraBackupActions({ state, runtime, services, core, helpers: { refreshBackupModalSnapshots } }),
   };
 }

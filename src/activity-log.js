@@ -28,6 +28,7 @@ export const ACTIVITY_ACTIONS = Object.freeze([
   'wsl',
   'remote',
   'skills-sync',
+  'dotfiles',
   'notice',
 ]);
 const ACTIVITY_OUTCOMES = Object.freeze(['ok', 'warn', 'info', 'failed', 'cancelled', 'dry-run']);
@@ -40,7 +41,6 @@ const MAX_TARGET_CHARS = 120;
 const MAX_TARGET_PATH_CHARS = 512;
 const MAX_RULE_ID_CHARS = 80;
 const MAX_FIX_ACTION_CHARS = 80;
-const MAX_BACKUP_ID_CHARS = 64;
 const MAX_VERSION_CHARS = 32;
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
 const MAX_TARGETS = 20;
@@ -48,6 +48,7 @@ const MAX_DURATION_MS = 7 * 24 * 60 * 60 * 1000;
 // A log far beyond the byte cap was not written by this module; only its tail is ever parsed.
 const MAX_READ_BYTES = ACTIVITY_LOG_MAX_BYTES * 2;
 const ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
+const BACKUP_ID_RE = /^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6,12}$/;
 
 const PATH_TOKEN = '[^\\s"\'`<>|;,()\\\\/]';
 // Paths that point at credential stores (auth.json, .netrc, SSH/GPG/AWS dirs, private keys, .env files, …).
@@ -170,7 +171,8 @@ export function sanitizeActivityEntry(raw, opts = {}) {
   const ruleVersion = redactActivityText(src.ruleVersion, MAX_VERSION_CHARS);
   const fixAction = redactActivityText(src.fixAction, MAX_FIX_ACTION_CHARS);
   const targetPath = sanitizeActivityTargetPath(src.targetPath, opts.homeDir);
-  const backupId = redactActivityText(src.backupId, MAX_BACKUP_ID_CHARS);
+  const rawBackupId = typeof src.backupId === 'string' ? src.backupId.trim() : '';
+  const backupId = BACKUP_ID_RE.test(rawBackupId) ? rawBackupId : '';
   const beforeSha256 = normalizeSha256(src.beforeSha256);
   const afterSha256 = normalizeSha256(src.afterSha256);
   const hmVersion = redactActivityText(src.hmVersion, MAX_VERSION_CHARS);

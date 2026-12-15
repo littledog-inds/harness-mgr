@@ -40,15 +40,25 @@ import { computeLineDiff, renderUnifiedDiff } from './diff.js';
 // `src/backup.js` and `src/scanner.js` are outside `jsconfig.typecheck.json` (they pull in
 // `src/net.js`, `src/registry.js` and `src/versions.js`). Load them through URLs so `tsc` does not follow them, as `src/doctor-fixers.js` does.
 const BACKUP_MOD_URL = new URL('./backup.js', import.meta.url);
+const BACKUP_CREATED_MOD_URL = new URL('./backup-created-file.js', import.meta.url);
 const SCANNER_MOD_URL = new URL('./scanner.js', import.meta.url);
 /** @type {Record<string, any>} */
 const {
   isProtectedBackupAuthPath,
   isBinaryBuffer,
   createPreMutationBackup,
+  publishDotfilesCreations,
   resolveBackupConfigDir,
   getBackupStoreDir,
 } = await import(BACKUP_MOD_URL.href);
+/** @type {Record<string, any>} */
+const {
+  createVerifiedSymlinkExclusive,
+  partitionSafeDotfilesTargets,
+  collectDotfilesLinkBackupMeta,
+  recordDotfilesCreationOutcome,
+  finalizeDotfilesLinkReceipts,
+} = await import(BACKUP_CREATED_MOD_URL.href);
 /** @type {Record<string, any>} */
 const { execCapture } = await import(SCANNER_MOD_URL.href);
 
@@ -733,6 +743,10 @@ function isSamePhysicalFile(a, b, env) {
   }
 }
 
+export function runWithDotfilesLock(opts, fn) {
+  return withDotfilesLock(resolveDotfilesEnv(opts), opts || {}, fn);
+}
+
 /**
  * Hold `<configDir>/dotfiles.lock` (exclusive create) across a whole read -> plan -> mutate -> save
  * lifecycle. A lock whose owner pid is dead is reclaimed; a lock without a readable owner record is
@@ -926,7 +940,7 @@ export function loadDotfilesState(opts = {}) {
   return readDotfilesState(opts).state;
 }
 
-function readDotfilesState(opts) {
+export function readDotfilesState(opts = {}) {
   const env = resolveDotfilesEnv(opts);
   const statePath = path.join(env.configDir, 'dotfiles-state.json');
   const empty = {
@@ -1005,7 +1019,7 @@ function readDotfilesState(opts) {
  * @feature config-writes
  * @boundary Atomically writes <configDir>/dotfiles-state.json with mode 0600.
  */
-function saveDotfilesState(state, expectedHash, opts = {}) {
+export function saveDotfilesState(state, expectedHash, opts = {}) {
   const env = resolveDotfilesEnv(opts);
   const statePath = path.join(env.configDir, 'dotfiles-state.json');
   const payload = {
@@ -2413,7 +2427,7 @@ function walkSafeDirectory(rootDir, opts = {}) {
  * @param {{ fsOps?: typeof fs, platform?: string, checkSecrets?: boolean, requireComplete?: boolean }} [opts]
  * @returns {{ ok: true, sha256: string, fileCount: number, files: Array<{ absPath: string, relPath: string, sha256: string }> } | { ok: false, reason: string, offendingPath?: string }}
  */
-function inspectAndHashDirectory(dirPath, opts = {}) {
+export function inspectAndHashDirectory(dirPath, opts = {}) {
   const fsOps = opts.fsOps || fs;
   const checkSecrets = opts.checkSecrets !== false;
   const walked = walkSafeDirectory(dirPath, opts);
@@ -2474,7 +2488,7 @@ function inspectAndHashDirectory(dirPath, opts = {}) {
  *   wslRel: string | null,
  * } | null}
  */
-function resolveAllowlistedSourceRelPath(rawRel, env) {
+export function resolveAllowlistedSourceRelPath(rawRel, env) {
   // Reject nonportable components on the RAW path, before any separator conversion.
   if (typeof rawRel !== 'string' || !rawRel || rawRel.includes('\0')) return null;
   if (!env.isWin && rawRel.includes('\\')) return null;
@@ -3373,22 +3387,18 @@ function fingerprintTarget(targetPath, env) {
  */
 function writeFileExclusive(filePath, buffer, mode, fsOps) {
   const fd = fsOps.openSync(filePath, 'wx', mode);
+  let createdFileIdVal = null;
   try {
     fsOps.writeFileSync(fd, buffer);
+    const st = typeof fsOps.fstatSync === 'function' ? fsOps.fstatSync(fd) : fs.fstatSync(fd);
+    createdFileIdVal = [st.dev, st.ino, st.birthtimeMs].join('/');
   } catch (err) {
-    try {
-      fsOps.closeSync(fd);
-    } catch {
-      // best-effort close; the write error below is what the caller reports
-    }
-    try {
-      fsOps.unlinkSync(filePath);
-    } catch {
-      // Best-effort removal of the partial file this call created; the write error is rethrown.
-    }
+    try { fsOps.closeSync(fd); } catch { /* best-effort close; write error is rethrown */ }
+    try { fsOps.unlinkSync(filePath); } catch { /* best-effort removal of partial file */ }
     throw err;
   }
   fsOps.closeSync(fd);
+  return createdFileIdVal;
 }
 
 /**
@@ -3403,7 +3413,7 @@ function writeFileExclusive(filePath, buffer, mode, fsOps) {
  *   at discovery; a managed copy whose bytes no longer match it is refused.
  * @param {DotfileEnv} env
  * @param {{ preferCopy?: boolean }} opts
- * @returns {{ ok: boolean, method: DotfileLinkMethod | null, fallbackReason?: string | null, error?: string, conflict?: boolean }}
+ * @returns {{ ok: boolean, method: DotfileLinkMethod | null, fallbackReason?: string | null, error?: string, conflict?: boolean, createdFileId?: string | null, createdLinkIdentity?: { dev: string, ino: string, symlinkTarget: string } | null }}
  * @feature config-writes
  * @boundary Creates a symlink, junction, or exclusive copy at a dotfile target path.
  */
@@ -3411,14 +3421,10 @@ function createLinkAt(destPath, entry, env, opts) {
   let fallbackReason = null;
 
   if (!opts.preferCopy) {
-    // Tier 1: Native symlink
+    // Tier 1: Native symlink (staged and identity-captured before publish so undo receipts bind strictly to hm's link)
     try {
-      if (env.isWin) {
-        env.fsOps.symlinkSync(entry.sourcePath, destPath, entry.kind === 'dir' ? 'dir' : 'file');
-      } else {
-        env.fsOps.symlinkSync(entry.sourcePath, destPath);
-      }
-      return { ok: true, method: 'symlink', fallbackReason: null };
+      const { createdLinkIdentity } = createVerifiedSymlinkExclusive(entry.sourcePath, destPath, entry.kind === 'dir' ? 'dir' : 'file', env);
+      return { ok: true, method: 'symlink', fallbackReason: null, createdLinkIdentity };
     } catch (symErr) {
       if (!SYMLINK_FALLBACK_CODES.has(symErr?.code || '')) {
         return { ok: false, method: null, error: symErr?.message || String(symErr) };
@@ -3429,8 +3435,8 @@ function createLinkAt(destPath, entry, env, opts) {
     // Tier 2: Windows NTFS directory junction (requires zero UAC / no Developer Mode)
     if (env.isWin && entry.kind === 'dir') {
       try {
-        env.fsOps.symlinkSync(entry.sourcePath, destPath, 'junction');
-        return { ok: true, method: 'junction', fallbackReason };
+        const { createdLinkIdentity } = createVerifiedSymlinkExclusive(entry.sourcePath, destPath, 'junction', env);
+        return { ok: true, method: 'junction', fallbackReason, createdLinkIdentity };
       } catch (juncErr) {
         if (!SYMLINK_FALLBACK_CODES.has(juncErr?.code || '')) {
           return { ok: false, method: null, error: juncErr?.message || String(juncErr) };
@@ -3451,8 +3457,8 @@ function createLinkAt(destPath, entry, env, opts) {
     // The bytes that are copied must be the bytes that passed inspection (secret scan, hash in state).
     if (entry.sha256 && read.sha256 !== entry.sha256) return { ok: false, method: null, error: SOURCE_CHANGED_ERROR };
     try {
-      writeFileExclusive(destPath, read.buffer, portableCopyMode(read.mode, env), env.fsOps);
-      return { ok: true, method: 'copy', fallbackReason };
+      const createdFileId = writeFileExclusive(destPath, read.buffer, portableCopyMode(read.mode, env), env.fsOps);
+      return { ok: true, method: 'copy', fallbackReason, createdFileId };
     } catch (copyErr) {
       return { ok: false, method: null, error: copyErr?.message || String(copyErr) };
     }
@@ -3642,7 +3648,7 @@ function publishStagedExclusive(stagePath, entry, method, env) {
  * @param {DotfileEnv} env
  * @param {{ preferCopy?: boolean, expected?: string | null }} [opts] `expected` is the
  *   `fingerprintTarget` value recorded before the backup; a target that no longer matches it is refused.
- * @returns {{ ok: boolean, method: DotfileLinkMethod | null, fallbackReason?: string | null, error?: string, warning?: string }}
+ * @returns {{ ok: boolean, method: DotfileLinkMethod | null, fallbackReason?: string | null, error?: string, warning?: string, createdFileId?: string | null, createdLinkIdentity?: { dev: string, ino: string, symlinkTarget: string } | null }}
  * @feature config-writes
  * @boundary Creates parent directories and replaces an allowlisted host target with a link or copy, setting the original aside first.
  */
@@ -3774,49 +3780,57 @@ function collectExistingBackupTargets(entriesToMutate, env) {
 }
 
 /**
- * Run mandatory pre-mutation backup via `src/backup.js` when existing targets are about to be mutated.
+ * Run mandatory pre-mutation backup via `src/backup.js` when existing targets are about to be mutated
+ * or when `dotfiles-link` will create new targets needing creation receipts (#645).
  *
  * @param {string} actionName
  * @param {string[]} existingTargets
  * @param {DotfileEnv} env
- * @param {{ sourceDir?: string | null, previousSourceDirs?: string[], backupFn?: Function }} [extra]
+ * @param {{
+ *   sourceDir?: string | null,
+ *   previousSourceDirs?: string[],
+ *   backupFn?: Function,
+ *   absentTargets?: Array<{ path: string, sourcePath: string, kind: DotfileEntryKind, expectedSha256?: string }>,
+ *   managedLinkTargets?: Array<{ path: string, kind: DotfileEntryKind }>,
+ *   unmanagedTargets?: Array<{ path: string, kind: DotfileEntryKind }>,
+ * }} [extra]
  *   `previousSourceDirs`: source roots that existing hm-managed links still point into (a switch of repository).
  * @returns {{ ok: boolean, snapshotId: string | null, skipped?: boolean, error?: string }}
  */
 function runMandatoryPreMutationBackup(actionName, existingTargets, env, extra = {}) {
-  if (!Array.isArray(existingTargets) || existingTargets.length === 0) {
-    return { ok: true, snapshotId: null, skipped: true };
-  }
+  const absentTargets = Array.isArray(extra.absentTargets) ? extra.absentTargets : [];
+  const hasExisting = Array.isArray(existingTargets) && existingTargets.length > 0;
+  if (!hasExisting && absentTargets.length === 0) return { ok: true, snapshotId: null, skipped: true };
   const backupFn = typeof extra.backupFn === 'function' ? extra.backupFn : createPreMutationBackup;
-  const extraAllowedRoots = [];
-  if (extra.sourceDir) extraAllowedRoots.push(extra.sourceDir);
-  for (const root of extra.previousSourceDirs || []) {
-    if (root && !extraAllowedRoots.includes(root)) extraAllowedRoots.push(root);
+  const extraAllowedRoots = [...new Set([extra.sourceDir, ...(extra.previousSourceDirs || [])].filter(Boolean))];
+  const allTargets = [...(hasExisting ? existingTargets : [])];
+  const seenKeys = new Set(allTargets.map((p) => exactPathKey(p, env)));
+  for (const a of absentTargets) {
+    const key = exactPathKey(a.path, env);
+    if (!seenKeys.has(key)) { seenKeys.add(key); allTargets.push(a.path); }
   }
-  const res = backupFn(actionName, existingTargets, {
-    homeDir: env.homeDir,
-    configDir: env.configDir,
-    backupDir: env.backupDir,
-    xdgConfigHome: env.xdgConfigHome,
-    appData: env.appData,
-    localAppData: env.localAppData,
-    extraAllowedRoots,
+  const res = backupFn(actionName, allTargets, {
+    homeDir: env.homeDir, configDir: env.configDir, backupDir: env.backupDir,
+    xdgConfigHome: env.xdgConfigHome, appData: env.appData, localAppData: env.localAppData, extraAllowedRoots,
+    ...(absentTargets.length > 0 ? { expectedDotfilesCreations: absentTargets } : {}),
+    ...(extra.managedLinkTargets?.length > 0 ? { managedLinkTargets: extra.managedLinkTargets } : {}),
+    ...(extra.unmanagedTargets?.length > 0 ? { unmanagedDotfilesTargets: extra.unmanagedTargets } : {}),
   });
-  if (!res || !res.ok) {
-    return {
-      ok: false,
-      snapshotId: null,
-      error: res?.error || 'Pre-mutation backup failed',
-    };
+  if (!res || !res.ok) return { ok: false, snapshotId: null, error: res?.error || 'Pre-mutation backup failed' };
+  const coverage = verifyBackupCoverage(res, hasExisting ? existingTargets : [], env);
+  if (coverage.ok === false) return { ok: false, snapshotId: null, error: coverage.error };
+  if (absentTargets.length > 0 && Array.isArray(res.snapshot?.entries)) {
+    const receiptKeys = new Set(
+      res.snapshot.entries
+        .filter((e) => e?.kind === 'absent' && e.receiptKind === 'dotfiles-link' && typeof e.path === 'string')
+        .map((e) => exactPathKey(e.path, env))
+    );
+    const missingReceipt = absentTargets.find((a) => !receiptKeys.has(exactPathKey(a.path, env)));
+    if (missingReceipt) {
+      return { ok: false, snapshotId: null, error: `Pre-mutation backup omitted pending creation receipt for "${missingReceipt.path}"` };
+    }
   }
-  const coverage = verifyBackupCoverage(res, existingTargets, env);
-  if (coverage.ok === false) {
-    return { ok: false, snapshotId: null, error: coverage.error };
-  }
-  return {
-    ok: true,
-    snapshotId: res.snapshot?.id || res.snapshotId || null,
-  };
+  return { ok: true, snapshotId: res.snapshot?.id || res.snapshotId || null };
 }
 
 /**
@@ -4538,35 +4552,19 @@ function linkDotfilesUnlocked(sourceDir, opts = {}) {
     };
   }
 
-  // Record each target's identity BEFORE the backup is collected; `applyCrossPlatformLink` re-checks it
-  // right before replacing, so a target that appears or changes in between is never destroyed unbacked.
-  for (const p of planned) p.expectedFingerprint = fingerprintTarget(p.targetPath, env);
+  // Pre-check physical host-root containment and protected paths BEFORE backup so refused targets
+  // report their direct protection error (never creating bogus snapshots or failing creation receipts),
+  // and record each safe target's identity before backup for `applyCrossPlatformLink` TOCTOU checks.
+  const { safePlanned, errors } = partitionSafeDotfilesTargets(planned, env, {
+    isWithinHostRoots, classifyTargetProtection, fingerprintTarget,
+  });
 
-  // Mandatory pre-mutation backup of ALL existing targets before mutating anything on disk
-  const existingTargets = collectExistingBackupTargets(planned, env);
-  // A switch of source repository: an existing hm-managed link still points into the PREVIOUS
-  // source root. That root is allowed for the backup only when the link's referent is exactly the
-  // source its ownership record names.
-  /** @type {string[]} */
-  const previousSourceDirs = [];
-  const prevRoot = typeof state.sourceDir === 'string' && state.sourceDir ? state.sourceDir : null;
-  if (prevRoot && exactPathKey(prevRoot, env) !== exactPathKey(discovered.sourceDir, env)) {
-    const stillLinked = planned.some((p) => {
-      const tracked = state.entries[p.repoKey];
-      if (!tracked || (tracked.method !== 'symlink' && tracked.method !== 'junction')) return false;
-      const trackedSource = String(tracked.sourcePath || '');
-      return (
-        isPathInsideDir(trackedSource, prevRoot, env.platform) &&
-        Boolean(lstatSafe(p.targetPath, env.fsOps)?.isSymbolicLink()) &&
-        isSamePhysicalFile(p.targetPath, trackedSource, env)
-      );
-    });
-    if (stillLinked) previousSourceDirs.push(prevRoot);
-  }
+  // Mandatory pre-mutation backup of ALL safe existing targets + ownership-only transfers + creation receipts
+  const { absentTargets, absentTargetKeys, previousSourceDirs, managedLinkTargets, unmanagedTargets, ownershipOnlyTargets } =
+    collectDotfilesLinkBackupMeta(safePlanned, state, discovered.sourceDir, env, { lstatSafe, exactPathKey, isSamePhysicalFile, isPathInsideDir }, refreshedRecords);
+  const existingTargets = collectExistingBackupTargets([...safePlanned, ...ownershipOnlyTargets], env);
   const backupRes = runMandatoryPreMutationBackup('dotfiles-link', existingTargets, env, {
-    sourceDir: discovered.sourceDir,
-    previousSourceDirs,
-    backupFn: opts.backupFn,
+    sourceDir: discovered.sourceDir, previousSourceDirs, backupFn: opts.backupFn, absentTargets, managedLinkTargets, unmanagedTargets,
   });
   if (!backupRes.ok) {
     return {
@@ -4578,16 +4576,16 @@ function linkDotfilesUnlocked(sourceDir, opts = {}) {
       linked: [],
       unchanged,
       excluded: discovered.excluded,
-      errors: [{ path: discovered.sourceDir, error: backupRes.error }],
+      errors: [...errors, { path: discovered.sourceDir, error: backupRes.error }],
       backupSnapshotId: null,
     };
   }
 
   const linked = [];
-  const errors = [];
   const nextEntries = { ...state.entries, ...refreshedRecords };
+  const finalizedCreations = [];
 
-  for (const item of planned) {
+  for (const item of safePlanned) {
     const res = applyCrossPlatformLink(item, env, {
       preferCopy: Boolean(opts.preferCopy),
       expected: item.expectedFingerprint,
@@ -4596,29 +4594,26 @@ function linkDotfilesUnlocked(sourceDir, opts = {}) {
       errors.push({ repoKey: item.repoKey, targetPath: item.targetPath, error: res.error || 'Link failed' });
       continue;
     }
+    const dirCopyUndoWarning = recordDotfilesCreationOutcome(
+      item, res.method, absentTargetKeys, exactPathKey, env, finalizedCreations,
+      { createdFileId: res.createdFileId || null, createdLinkIdentity: res.createdLinkIdentity || null }
+    );
     nextEntries[item.repoKey] = {
-      repoKey: item.repoKey,
-      sourcePath: item.sourcePath,
-      targetPath: item.targetPath,
-      kind: item.kind,
-      category: item.category,
-      method: res.method,
-      sourceHash: item.sha256,
-      targetHash: item.sha256,
-      linkedAt: new Date().toISOString(),
+      repoKey: item.repoKey, sourcePath: item.sourcePath, targetPath: item.targetPath,
+      kind: item.kind, category: item.category, method: res.method,
+      sourceHash: item.sha256, targetHash: item.sha256, linkedAt: new Date().toISOString(),
     };
+    const warningText = [res.warning, dirCopyUndoWarning].filter(Boolean).join(' ') || null;
     linked.push({
-      repoKey: item.repoKey,
-      sourcePath: item.sourcePath,
-      targetPath: item.targetPath,
-      kind: item.kind,
-      category: item.category,
-      action: item.action,
-      method: res.method,
-      fallbackReason: res.fallbackReason || null,
-      ...(res.warning ? { warning: res.warning } : {}),
+      repoKey: item.repoKey, sourcePath: item.sourcePath, targetPath: item.targetPath,
+      kind: item.kind, category: item.category, action: item.action, method: res.method,
+      fallbackReason: res.fallbackReason || null, ...(warningText ? { warning: warningText } : {}),
     });
   }
+
+  const receiptError = finalizeDotfilesLinkReceipts(
+    backupRes.snapshotId, absentTargets, finalizedCreations, opts, env, discovered.sourceDir, errors, publishDotfilesCreations
+  );
 
   const stateError = saveDotfilesState(
     {
@@ -4631,9 +4626,9 @@ function linkDotfilesUnlocked(sourceDir, opts = {}) {
   );
 
   return {
-    ok: !stateError && errors.length === 0,
-    code: stateError ? 'ECONFLICT' : errors.length > 0 ? 'PARTIAL_FAILURE' : null,
-    error: stateError || (errors.length > 0 ? `${errors.length} dotfile target(s) failed to link.` : null),
+    ok: !stateError && !receiptError && errors.length === 0,
+    code: stateError ? 'ECONFLICT' : receiptError || errors.length > 0 ? 'PARTIAL_FAILURE' : null,
+    error: stateError || receiptError || (errors.length > 0 ? `${errors.length} dotfile target(s) failed to link.` : null),
     dryRun: false,
     sourceDir: discovered.sourceDir,
     linked,

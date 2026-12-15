@@ -3,11 +3,43 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { isProtectedBackupAuthPath } from './backup-path-rules.js';
 import { restoreConflict, sameIdentity } from './backup-restore-path.js';
 import { runRestoreWorker } from './backup-restore-worker.js';
 import { BACKUP_FSYNC_FALLBACK_CODES, writeFileAtomic } from './fs-safe.js';
 import { isHardLinkUnavailable, publishNoReplace } from './publish-no-replace.js';
-import { realpathPhysical } from './physical-dir.js';
+import { realpathPhysical, resolveClosestPhysicalPath } from './physical-dir.js';
+
+function isRemoteTarget(p) {
+  return typeof p === 'string' && (p.startsWith('\\\\') || p.startsWith('//'));
+}
+
+function assertSafeRecoverySymlinkTarget(rawTarget) {
+  const raw = String(rawTarget || '');
+  if (!raw || isRemoteTarget(raw)) {
+    throw Object.assign(new Error('Refused to restore remote symlink target'), { code: 'EACCES' });
+  }
+  let cur = path.resolve(process.cwd(), raw);
+  for (let hop = 0; hop < 16; hop += 1) {
+    if (isRemoteTarget(cur)) throw Object.assign(new Error('Refused to restore remote symlink target'), { code: 'EACCES' });
+    const phys = resolveClosestPhysicalPath(cur);
+    if (isRemoteTarget(phys) || isProtectedBackupAuthPath(cur) || isProtectedBackupAuthPath(phys)) {
+      throw Object.assign(new Error('Refused to restore excluded symlink target (protected-auth)'), { code: 'EACCES' });
+    }
+    let nextRaw;
+    try {
+      nextRaw = fs.readlinkSync(cur);
+    } catch {
+      break;
+    }
+    if (isRemoteTarget(nextRaw)) throw Object.assign(new Error('Refused to restore remote symlink target'), { code: 'EACCES' });
+    cur = path.resolve(path.dirname(cur), nextRaw);
+  }
+  const finalPhys = resolveClosestPhysicalPath(cur);
+  if (isRemoteTarget(cur) || isRemoteTarget(finalPhys) || isProtectedBackupAuthPath(cur) || isProtectedBackupAuthPath(finalPhys)) {
+    throw Object.assign(new Error('Refused to restore excluded symlink target (protected-auth)'), { code: 'EACCES' });
+  }
+}
 
 function checkedName(name) {
   if (!name || name === '.' || name === '..' || name !== path.basename(name) ||
@@ -108,6 +140,53 @@ function moveLink(name, link, install) {
   }
 }
 
+// Move a verified regular file aside before installing a recovery symlink, then put it back if raced or install fails.
+function moveVerifiedFile(name, expectedHash, expectedMode, limit, install) {
+  const modeMask = process.platform === 'win32' ? 0o200 : 0o777;
+  const check = (target) => {
+    const cur = readCurrent(target, limit);
+    if (cur.hash !== expectedHash) throw restoreConflict();
+    if (Number.isFinite(expectedMode) && (cur.mode & modeMask) !== (Number(expectedMode) & modeMask)) throw restoreConflict();
+  };
+  check(name);
+  const stage = fs.mkdtempSync('.hm-restore-');
+  const moved = path.join(stage, 'original');
+  try {
+    fs.renameSync(name, moved);
+  } catch (err) {
+    fs.rmdirSync(stage);
+    throw err;
+  }
+  try {
+    try {
+      check(moved);
+    } catch {
+      if (fs.lstatSync(moved).isFile()) {
+        try {
+          putBackFile(moved, name);
+        } catch {} // The outer handler reports where the entry was preserved.
+      }
+      throw restoreConflict();
+    }
+    try {
+      install();
+    } catch (err) {
+      try {
+        putBackFile(moved, name);
+      } catch {} // The outer handler reports where the entry was preserved.
+      throw err;
+    }
+    fs.unlinkSync(moved);
+  } catch (err) {
+    if (fs.lstatSync(moved, { throwIfNoEntry: false })) {
+      throw Object.assign(new Error('Original entry preserved at ' + path.resolve(moved)), { code: err.code || 'EIO' });
+    }
+    throw err;
+  } finally {
+    if (!fs.lstatSync(moved, { throwIfNoEntry: false })) fs.rmdirSync(stage);
+  }
+}
+
 /**
  * @feature config-writes
  * @boundary Writes relative to a pinned parent directory. Rechecks link identity before replacement and live file contents before atomic publication.
@@ -119,6 +198,10 @@ export function applyRestore(request, bytes) {
   parts.forEach(checkedName);
   const name = parts.at(-1);
   if (link && parts.length === 1) {
+    if (recovery) {
+      if (recovery.managedLink === true) assertSafeRecoverySymlinkTarget(recovery.symlinkTarget);
+      return moveLink(name, link, () => fs.symlinkSync(recovery.symlinkTarget, name, recovery.recoveryType));
+    }
     return writeFileAtomic(name, bytes, {
       mode, mkdir: false,
       publishExclusive: staged => moveLink(name, link, () => fs.linkSync(staged, name)),
@@ -147,7 +230,27 @@ export function applyRestore(request, bytes) {
     descend(dir);
   }
   if (recovery) {
+    if (recovery.managedLink === true) assertSafeRecoverySymlinkTarget(recovery.symlinkTarget);
+    if (request.replaceManagedCopy) {
+      if (!expectedHash) throw restoreConflict();
+      moveVerifiedFile(name, expectedHash, request.expectedMode, limit, () =>
+        fs.symlinkSync(recovery.symlinkTarget, name, recovery.recoveryType)
+      );
+      return;
+    }
     fs.symlinkSync(recovery.symlinkTarget, name, recovery.recoveryType);
+    return;
+  }
+  if (request.replaceFile) {
+    const existing = fs.lstatSync(name, { throwIfNoEntry: false });
+    if (existing && (existing.isSymbolicLink() || !existing.isFile())) {
+      throw Object.assign(new Error(`Refused to overwrite non-regular file at ${name}`), { code: 'EACCES' });
+    }
+    writeFileAtomic(name, bytes, { mode, mkdir: false, ignorableFsyncCodes: BACKUP_FSYNC_FALLBACK_CODES });
+    return;
+  }
+  if (request.createOnly) {
+    writeFileAtomic(name, bytes, { mode, mkdir: false, expectedHash: null, ignorableFsyncCodes: BACKUP_FSYNC_FALLBACK_CODES });
     return;
   }
   if (!expectedHash) {
@@ -159,6 +262,10 @@ export function applyRestore(request, bytes) {
   const checkCurrent = () => {
     const current = readCurrent(name, limit);
     if (current.hash !== expectedHash) throw restoreConflict();
+    if (Number.isFinite(request.expectedMode)) {
+      const modeMask = process.platform === 'win32' ? 0o200 : 0o777;
+      if ((current.mode & modeMask) !== (Number(request.expectedMode) & modeMask)) throw restoreConflict();
+    }
     return current.hash === sha256 && current.mode === mode;
   };
   if (!checkCurrent()) writeFileAtomic(name, bytes, { mode, mkdir: false, beforePublish: checkCurrent });

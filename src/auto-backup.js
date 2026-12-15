@@ -1084,10 +1084,8 @@ export function createGuardedMutators(updater, selfUpdate) {
       selfUpdate?.runSelfUpdate(onLine, {
         ...opts,
         beforeChange: async () => {
-          const res = await snapshotBeforeMutation('self-update', hmConfigTargets(), { signal: opts.signal }).catch((err) => ({
-            ok: false,
-            error: err?.message || String(err),
-          }));
+          const res = await snapshotBeforeMutation('self-update', hmConfigTargets(), { signal: opts.signal })
+            .catch((err) => ({ ok: false, error: err?.message || String(err) }));
           if (opts.signal?.aborted) return false;
           if (!res.ok) onLine?.(`Pre-self-update backup failed: ${res.error}`, true);
           return true;
@@ -1155,17 +1153,16 @@ export function createGuardedMutators(updater, selfUpdate) {
   };
 }
 
-/**
- * One pre-session snapshot of hm's config per session object (e.g. one open Preferences modal),
- * however many options are toggled in it.
- */
+/** One pre-session snapshot of hm's config per session object (e.g. one open Preferences modal). */
 export function createSessionSnapshot(opts = {}) {
-  const seen = new WeakSet();
-  return (session) => {
+  const seen = new WeakMap();
+  const take = (session) => {
     if (!session || seen.has(session)) return null;
     // The session counts as backed up only once a snapshot succeeded: a failure is retried next time.
     const res = snapshotBeforeMutationSync('config', hmConfigTargets(opts), opts);
-    if (res.ok) seen.add(session);
+    if (res.ok) seen.set(session, res.backupId || null);
     return res;
   };
+  take.getBackupId = (session) => (session ? seen.get(session) || null : null);
+  return take;
 }

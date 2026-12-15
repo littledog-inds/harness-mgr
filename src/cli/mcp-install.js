@@ -217,6 +217,7 @@ export async function configureMcpAfterInstall(ctx, target, selection, deps = {}
     console.error(cErr.yellow('Kept existing entries marked "conflict". Re-run with --force to replace them (a backup is taken first).'));
   }
   for (const line of envHints(plan.envVars)) log(`  ${c.yellow(line)}`);
+  if (applied.backupId) ctx?.activity?.set?.({ backupId: applied.backupId });
   return {
     ok: applied.ok,
     value: { configure: true, serverName: plan.serverName, backupId: applied.backupId, envVars: plan.envVars, harnesses },

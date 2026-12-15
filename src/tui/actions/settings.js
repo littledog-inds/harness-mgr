@@ -628,7 +628,7 @@ export function createSettingsActions(ctx) {
           }
           resetBlockedFor = null;
           const resetConfig = { ...DEFAULT_CONFIG, lastSeenVersion: state.appVersion };
-          const res = replacePersistedConfig(resetConfig, expectedHash);
+          const res = replacePersistedConfig(resetConfig, expectedHash, resetBackupId);
           if (!res?.ok) {
             lastSaveFailed = true;
             if (state.settingsModal) {

@@ -573,10 +573,10 @@ test('#199 cli: hm backup subcommands, --json, --dry-run, --yes, exit code 2 gua
     assert.equal(shown.ok, true);
     assert.equal(shown.snapshot.id, snapId);
 
-    // Edit file & diff
+    // Edit file & diff (#645: diff exits 1 when differences exist)
     fs.writeFileSync(hmCfg, '{"theme":"dracula"}\n', 'utf8');
     const diffRes = runHmCli(['backup', 'diff', snapId], sb);
-    assert.equal(diffRes.status, 0, diffRes.stderr);
+    assert.equal(diffRes.status, 1, diffRes.stderr);
     assert.match(diffRes.stdout, /nord/);
     assert.match(diffRes.stdout, /dracula/);
 

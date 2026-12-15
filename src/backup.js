@@ -15,12 +15,54 @@ export { isProtectedBackupAuthPath };
 export { hasExplicitBackupStoreOverride, isBackupTempFileName, readAndVerifyBlob, readSnapshotManifestFile, withBackupStoreLock };
 import { DANGLING_BACKUP_ACTION, createCheckedInstructionLink, instructionLinkRoot, safeDanglingTarget } from './doctor/dangling-links.js';
 import { IS_WIN, getCodexHome, getConfigDir, getLegacyConfigDir, migrateLegacyAppDirs } from './platform.js';
-import { validCreationPath, creationReceipt, creationDiff, createdFileId, checkCreatedFile, undoCreation, expectedPinId, pinRejectsHardLink, pinnedRead } from './backup-created-file.js';
+import { validCreationPath, isDotfilesLinkCreationReceipt, creationReceipt, creationDiff, createdFileId, undoCreation, expectedPinId, pinRejectsHardLink, pinnedRead } from './backup-created-file.js';
 import { canonicalPhysicalLeaf, canonicalizeNonLinkPrefix, isCaseInsensitiveDir, realpathPhysical, resolveClosestPhysicalPath } from './physical-dir.js';
 import { sanitizeText } from './text.js';
 import { inspectRestorePath, storeUsesLink } from './backup-restore-path.js';
 import { runRestoreWorker } from './backup-restore-worker.js';
 import { extraHarnessConfigFiles, extraHarnessRuleFiles } from './backup-extra-targets.js';
+import {
+  buildAddedDiffEntriesFromTargets,
+  buildAddedDiffEntriesFromTargetsAsync,
+  buildLiveDiscoveryErrorEntries,
+  discoverCaptureRootsSync,
+  discoverCaptureRootsAsync,
+  reconcileDiffDiscoveryScope,
+  resolveAddedFilesScopeMeta,
+  isExactSingleSnapshotFileMatch,
+  filterLiveDiscoveryForTargetPath,
+} from './backup-diff-added.js';
+import {
+  appendWalkSkipped,
+  resolveDiscoveryEnv,
+  buildDiscoveryTargetGroups,
+  buildManagedLinkKindsMap,
+  buildManagedLinkEntryMeta,
+  buildManagedCopyEntryMeta,
+  buildManagedCopyReplacementMap,
+  buildSnapshotScopeProps,
+  resolveRecoveryEntry,
+  planAbsentRestoreEntry,
+  publishDotfilesCreationsUnlocked,
+  scanSkillSyncManifestSizes,
+  scanSkillSyncManifestSizesAsync,
+  gcOrphanedSkillSyncManifests,
+  gcOrphanedSkillSyncManifestsAsync,
+} from './backup-sidecars.js';
+import {
+  buildAsyncDryRunRestoreItems,
+  buildDryRunRestoreItem,
+  checkApprovedRestorePlan,
+  checkApprovedRestorePlanAsync,
+  deleteSnapshotUnlocked,
+  deleteSnapshotUnlockedAsync,
+  pinSnapshotUnlocked,
+  pinSnapshotUnlockedAsync,
+  resolveRefInStore,
+  resolveRefInStoreAsync,
+  selectUndoSnapshotInStore,
+  verifyPreRestoreAgainstPreview,
+} from './backup-ops.js';
 import {
   isRemoteOrWslUncPath,
   resolveLocalPathSafe,
@@ -41,13 +83,17 @@ import {
   tryCreateLockFile,
   releaseFileLock,
 } from './fs-safe.js';
-import { redactSecretsText } from './redaction.js';
+import { redactStructuredConfigText } from './structured-redaction.js';
 import {
-  inferStructuredFormat,
-  maskStructuredSecrets,
-  parseJsoncWithSpans,
-  redactStructuredConfigText,
-} from './structured-redaction.js';
+  EXPORT_FORMAT_VERSION,
+  ensureCleanExportDestination,
+  exportBackupSnapshotUnlockedAsync,
+  isSafeExportRelPath,
+  mapEntryToExportRelPath,
+  redactExportBuffer,
+  tildeHomePath,
+  validateAncestorsNoSymlinkEscape,
+} from './backup-export-helpers.js';
 import { getAppVersion } from './app-version.js';
 import { listStatuslineScriptPaths } from './statusline/scan.js';
 
@@ -216,7 +262,7 @@ function getAllowedBackupRoots(opts = {}) {
   const hasExplicitHome = typeof opts?.homeDir === 'string' && opts.homeDir.trim().length > 0;
   const homeDir = hasExplicitHome ? path.resolve(opts.homeDir.trim()) : path.resolve(os.homedir());
   addRoot(homeDir);
-  addRoot(resolveBackupConfigDir(opts));
+  if (opts?.configDir !== null) addRoot(resolveBackupConfigDir(opts));
 
   if (typeof opts?.appData === 'string' && opts.appData.trim()) addRoot(opts.appData);
   if (typeof opts?.localAppData === 'string' && opts.localAppData.trim()) addRoot(opts.localAppData);
@@ -1372,6 +1418,7 @@ export function createLocalAncestryCheck() {
 
 /** An overriding `CODEX_HOME` (or `opts.codexHome`), unless it is, or links to, a network share. */
 export function localCodexHome(opts = {}) {
+  if (opts?.codexHome === null) return null;
   const raw = (opts.codexHome || (opts.homeDir ? '' : process.env.CODEX_HOME || '')).trim();
   // Never even stat a UNC share: Windows would block while it tries to reach the server.
   if (!raw || isRemoteOrWslUncPath(raw)) return null;
@@ -1403,53 +1450,24 @@ function noteInaccessible(skipped, filePath, err) {
   if (err?.code !== 'ENOENT' && err?.code !== 'ENOTDIR') skipped.push({ path: filePath, reason: 'read-error' });
 }
 
+const DISCOVERY_ENV_DEPS = {
+  resolveBackupConfigDir,
+  getBackupStoreDir,
+  getAllowedBackupRoots,
+  exactFsKey,
+  defaultMaxWalkDepth: MAX_DIR_WALK_DEPTH,
+  defaultMaxWalkEntries: MAX_DIR_WALK_ENTRIES,
+  localCodexHome,
+};
+
 export function discoverBackupTargetsDetailed(opts = {}) {
-  const hasExplicitHome = typeof opts?.homeDir === 'string' && opts.homeDir.trim().length > 0;
-  const homeDir = hasExplicitHome ? path.resolve(opts.homeDir.trim()) : path.resolve(os.homedir());
-  const configDir = resolveBackupConfigDir(opts);
-  const storeDir = getBackupStoreDir(opts);
-  const allowedRoots = getAllowedBackupRoots(opts);
-
-  const appData =
-    typeof opts?.appData === 'string' && opts.appData.trim()
-      ? path.resolve(opts.appData.trim())
-      : hasExplicitHome
-        ? path.join(homeDir, 'AppData', 'Roaming')
-        : process.env.APPDATA || path.join(homeDir, 'AppData', 'Roaming');
-
-  const localAppData =
-    typeof opts?.localAppData === 'string' && opts.localAppData.trim()
-      ? path.resolve(opts.localAppData.trim())
-      : hasExplicitHome
-        ? path.join(homeDir, 'AppData', 'Local')
-        : process.env.LOCALAPPDATA || path.join(homeDir, 'AppData', 'Local');
-
-  // Effective XDG_CONFIG_HOME for OpenCode config, rules, commands, agents, and skills (Finding #14)
-  const xdgConfigHome =
-    typeof opts?.xdgConfigHome === 'string' && opts.xdgConfigHome.trim()
-      ? path.resolve(opts.xdgConfigHome.trim())
-      : !hasExplicitHome && !IS_WIN && process.env.XDG_CONFIG_HOME && process.env.XDG_CONFIG_HOME.trim()
-        ? path.resolve(process.env.XDG_CONFIG_HOME.trim())
-        : path.join(homeDir, '.config');
-
-  const opencodeDirs = [];
-  const seenOpenCode = new Set();
-  for (const dir of [path.join(xdgConfigHome, 'opencode'), path.join(homeDir, '.config', 'opencode')]) {
-    const k = exactFsKey(dir);
-    if (!seenOpenCode.has(k)) {
-      seenOpenCode.add(k);
-      opencodeDirs.push(dir);
-    }
-  }
-
+  const env = resolveDiscoveryEnv(opts, DISCOVERY_ENV_DEPS);
+  const { hasExplicitHome, homeDir, configDir, storeDir, allowedRoots, walkOpts, buildScope } = env;
   const isReachable = createLocalAncestryCheck();
   const seen = new Set();
   const discovered = [];
   const skipped = [];
-  const walkOpts = {
-    maxDepth: Number.isFinite(Number(opts.maxWalkDepth)) ? Number(opts.maxWalkDepth) : MAX_DIR_WALK_DEPTH,
-    maxEntries: Number.isFinite(Number(opts.maxWalkEntries)) ? Number(opts.maxWalkEntries) : MAX_DIR_WALK_ENTRIES,
-  };
+  const incompleteRoots = new Set();
 
   const addFileIfExists = (filePath, category, groupDir = null) => {
     if (!filePath) return;
@@ -1514,7 +1532,7 @@ export function discoverBackupTargetsDetailed(opts = {}) {
           }
           if (ent.isDirectory()) {
             const walked = walkDirectoryBounded(childPath, walkOpts);
-            for (const sk of walked.skipped) skipped.push(sk);
+            appendWalkSkipped(skipped, walked.skipped, childPath, incompleteRoots);
             for (const f of walked.files) {
               addFileIfExists(f, category, childPath);
             }
@@ -1524,149 +1542,42 @@ export function discoverBackupTargetsDetailed(opts = {}) {
         }
       } catch {
         skipped.push({ path: absDir, reason: 'read-error' });
+        incompleteRoots.add(absDir);
       } finally {
-        if (d) {
-          try {
-            d.closeSync();
-          } catch {
-            // best-effort close of a directory handle; the scan result is already decided
-          }
-        }
+        if (d) { try { d.closeSync(); } catch { /* best-effort close of directory handle */ } }
       }
       return;
     }
 
     const walked = walkDirectoryBounded(absDir, walkOpts);
-    for (const sk of walked.skipped) skipped.push(sk);
-    for (const f of walked.files) {
-      addFileIfExists(f, category, absDir);
-    }
+    appendWalkSkipped(skipped, walked.skipped, absDir, incompleteRoots);
+    for (const f of walked.files) addFileIfExists(f, category, absDir);
   };
 
   // 1. hm config + custom themes
-  addFileIfExists(path.join(configDir, 'config.json'), 'hm-config');
-  addFileIfExists(path.join(configDir, 'statusline.json'), 'hm-config');
-  addDirFiles(path.join(configDir, 'themes'), 'hm-themes', false);
-
-  // 2. Harness configs & global MCP/LSP configs
-  const harnessConfigFiles = [
-    path.join(homeDir, '.claude.json'),
-    path.join(homeDir, '.claude', 'settings.json'),
-    path.join(homeDir, '.claude', 'settings.local.json'),
-    path.join(homeDir, '.claude', 'keybindings.json'),
-    path.join(homeDir, '.codex', 'config.toml'),
-    ...codexProfileFiles(opts, 'config.toml'),
-    ...opencodeDirs.flatMap((d) => [
-      path.join(d, 'opencode.json'),
-      path.join(d, 'opencode.jsonc'),
-      path.join(d, 'tui.json'),
-      path.join(d, 'cli.json'),
-    ]),
-    path.join(homeDir, '.gemini', 'settings.json'),
-    path.join(homeDir, '.gemini', 'antigravity', 'mcp_config.json'),
-    path.join(homeDir, '.gemini', 'antigravity-cli', 'settings.json'),
-    path.join(homeDir, '.gemini', 'antigravity-cli', 'config.json'),
-    path.join(homeDir, '.hermes', 'config.yaml'),
-    path.join(homeDir, '.hermes', 'config.yml'),
-    path.join(homeDir, '.pi', 'agent', 'settings.json'),
-    path.join(homeDir, '.cursor', 'mcp.json'),
-    path.join(homeDir, '.cursor', 'cli-config.json'),
-    path.join(homeDir, '.grok', 'config.json'),
-  ];
-  harnessConfigFiles.push(...extraHarnessConfigFiles(homeDir, localAppData, IS_WIN));
-  if (IS_WIN) {
-    harnessConfigFiles.push(path.join(appData, 'Claude', 'claude_desktop_config.json'));
-  } else if (process.platform === 'darwin') {
-    harnessConfigFiles.push(
-      path.join(homeDir, 'Library', 'Application Support', 'Claude', 'claude_desktop_config.json'),
-      path.join(xdgConfigHome, 'Claude', 'claude_desktop_config.json'),
-      path.join(homeDir, '.config', 'Claude', 'claude_desktop_config.json')
-    );
-  } else {
-    harnessConfigFiles.push(
-      path.join(xdgConfigHome, 'Claude', 'claude_desktop_config.json'),
-      path.join(homeDir, '.config', 'Claude', 'claude_desktop_config.json')
-    );
-  }
-  for (const f of harnessConfigFiles) {
-    addFileIfExists(f, 'harness-config');
+  if (configDir) {
+    addFileIfExists(path.join(configDir, 'config.json'), 'hm-config');
+    addFileIfExists(path.join(configDir, 'statusline.json'), 'hm-config');
+    addDirFiles(path.join(configDir, 'themes'), 'hm-themes', false);
   }
 
-  // 3. Global rules & instructions
-  const ruleFiles = [
-    path.join(homeDir, '.claude', 'CLAUDE.md'),
-    path.join(homeDir, '.codex', 'AGENTS.md'),
-    ...codexProfileFiles(opts, 'AGENTS.md'),
-    path.join(homeDir, '.codex', 'AGENTS.override.md'),
-    ...codexProfileFiles(opts, 'AGENTS.override.md'),
-    path.join(homeDir, '.agents', 'AGENTS.md'),
-    path.join(homeDir, '.gemini', 'GEMINI.md'),
-    ...opencodeDirs.map((d) => path.join(d, 'AGENTS.md')),
-    path.join(homeDir, '.hermes', 'SOUL.md'),
-    path.join(homeDir, '.hermes', 'MEMORY.md'),
-    path.join(homeDir, '.hermes', 'USER.md'),
-    path.join(homeDir, '.hermes', 'memories', 'SOUL.md'),
-    path.join(homeDir, '.hermes', 'memories', 'MEMORY.md'),
-    path.join(homeDir, '.hermes', 'memories', 'USER.md'),
-    ...extraHarnessRuleFiles(localAppData, IS_WIN),
-  ];
-  for (const f of ruleFiles) {
-    addFileIfExists(f, 'rules');
-  }
+  const { harnessConfigFiles, ruleFiles, hookFiles, hookDirs, skillRoots } = buildDiscoveryTargetGroups(env, opts, {
+    codexProfileFiles,
+    extraHarnessConfigFiles,
+    extraHarnessRuleFiles,
+  });
+  for (const f of harnessConfigFiles) addFileIfExists(f, 'harness-config');
+  for (const f of ruleFiles) addFileIfExists(f, 'rules');
+  for (const f of hookFiles) addFileIfExists(f, 'hooks');
+  for (const d of hookDirs) addDirFiles(d, 'hooks', false);
+  for (const f of homeDir ? statuslineScriptTargets(homeDir, hasExplicitHome, opts) : []) addFileIfExists(f, 'statusline');
+  for (const root of opts.skipSkills ? [] : skillRoots) addDirFiles(root, 'skills', true);
 
-  // 4. Global hooks, commands, and agent configs (aligned with src/ecosystem/hooks.js)
-  const hookFiles = [
-    path.join(homeDir, '.cursor', 'hooks.json'),
-    path.join(homeDir, '.gemini', 'antigravity-cli', 'hooks.json'),
-  ];
-  for (const f of hookFiles) {
-    addFileIfExists(f, 'hooks');
-  }
-  const hookDirs = [
-    path.join(homeDir, '.claude', 'hooks'),
-    path.join(homeDir, '.claude', 'commands'),
-    path.join(homeDir, '.claude', 'agents'),
-    ...opencodeDirs.flatMap((d) => [
-      path.join(d, 'commands'),
-      path.join(d, 'command'),
-      path.join(d, 'agents'),
-      path.join(d, 'agent'),
-      path.join(d, 'plugins'),
-      path.join(d, 'plugin'),
-    ]),
-    path.join(homeDir, '.gemini', 'commands'),
-    path.join(homeDir, '.gemini', 'antigravity-cli', 'hooks'),
-    path.join(homeDir, '.gemini', 'antigravity-cli', 'plugins'),
-    path.join(homeDir, '.gemini', 'antigravity-cli', 'rules'),
-  ];
-  for (const d of hookDirs) {
-    addDirFiles(d, 'hooks', false);
-  }
-
-  // 4b. Local scripts referenced by statusline commands (#667); allowed roots and secret
-  // exclusions apply through addFileIfExists like every other target.
-  for (const f of statuslineScriptTargets(homeDir, hasExplicitHome, opts)) {
-    addFileIfExists(f, 'statusline');
-  }
-
-  // 5. Global skill directories
-  const skillRoots = [
-    path.join(homeDir, '.agents', 'skills'),
-    path.join(homeDir, '.claude', 'skills'),
-    path.join(homeDir, '.gemini', 'antigravity', 'skills'),
-    path.join(homeDir, '.hermes', 'skills'),
-    path.join(homeDir, '.codex', 'skills'),
-    ...opencodeDirs.map((d) => path.join(d, 'skills')),
-    path.join(homeDir, '.cursor', 'skills'),
-  ];
-  if (IS_WIN) {
-    skillRoots.push(path.join(localAppData, 'hermes', 'skills'));
-  }
-  for (const root of opts.skipSkills ? [] : skillRoots) {
-    addDirFiles(root, 'skills', true);
-  }
-
-  return { targets: discovered, skipped };
+  return {
+    targets: discovered,
+    skipped,
+    discoveryScope: buildScope(incompleteRoots),
+  };
 }
 
 async function walkDirectoryBoundedAsync(
@@ -1738,53 +1649,14 @@ async function walkDirectoryBoundedAsync(
 
 export async function discoverBackupTargetsDetailedAsync(opts = {}) {
   const signal = opts?.signal || null;
-  const hasExplicitHome = typeof opts?.homeDir === 'string' && opts.homeDir.trim().length > 0;
-  const homeDir = hasExplicitHome ? path.resolve(opts.homeDir.trim()) : path.resolve(os.homedir());
-  const configDir = resolveBackupConfigDir(opts);
-  const storeDir = getBackupStoreDir(opts);
-  const allowedRoots = getAllowedBackupRoots(opts);
-
-  const appData =
-    typeof opts?.appData === 'string' && opts.appData.trim()
-      ? path.resolve(opts.appData.trim())
-      : hasExplicitHome
-        ? path.join(homeDir, 'AppData', 'Roaming')
-        : process.env.APPDATA || path.join(homeDir, 'AppData', 'Roaming');
-
-  const localAppData =
-    typeof opts?.localAppData === 'string' && opts.localAppData.trim()
-      ? path.resolve(opts.localAppData.trim())
-      : hasExplicitHome
-        ? path.join(homeDir, 'AppData', 'Local')
-        : process.env.LOCALAPPDATA || path.join(homeDir, 'AppData', 'Local');
-
-  const xdgConfigHome =
-    typeof opts?.xdgConfigHome === 'string' && opts.xdgConfigHome.trim()
-      ? path.resolve(opts.xdgConfigHome.trim())
-      : !hasExplicitHome && !IS_WIN && process.env.XDG_CONFIG_HOME && process.env.XDG_CONFIG_HOME.trim()
-        ? path.resolve(process.env.XDG_CONFIG_HOME.trim())
-        : path.join(homeDir, '.config');
-
-  const opencodeDirs = [];
-  const seenOpenCode = new Set();
-  for (const dir of [path.join(xdgConfigHome, 'opencode'), path.join(homeDir, '.config', 'opencode')]) {
-    const k = exactFsKey(dir);
-    if (!seenOpenCode.has(k)) {
-      seenOpenCode.add(k);
-      opencodeDirs.push(dir);
-    }
-  }
-
+  const env = resolveDiscoveryEnv(opts, DISCOVERY_ENV_DEPS);
+  const { hasExplicitHome, homeDir, configDir, storeDir, allowedRoots, walkOpts: baseWalkOpts, buildScope } = env;
   const isReachable = createLocalAncestryCheck();
   const seen = new Set();
   const discovered = [];
   const skipped = [];
-  const walkOpts = {
-    onDir: opts.onCandidate,
-    maxDepth: Number.isFinite(Number(opts.maxWalkDepth)) ? Number(opts.maxWalkDepth) : MAX_DIR_WALK_DEPTH,
-    maxEntries: Number.isFinite(Number(opts.maxWalkEntries)) ? Number(opts.maxWalkEntries) : MAX_DIR_WALK_ENTRIES,
-    signal,
-  };
+  const incompleteRoots = new Set();
+  const walkOpts = { ...baseWalkOpts, onDir: opts.onCandidate, signal };
 
   let statCount = 0;
   const addFileIfExistsAsync = async (filePath, category, groupDir = null) => {
@@ -1858,7 +1730,7 @@ export async function discoverBackupTargetsDetailedAsync(opts = {}) {
           if (ent.isDirectory()) {
             const walked = await walkDirectoryBoundedAsync(childPath, walkOpts);
             if (signal?.aborted) break;
-            for (const sk of walked.skipped) skipped.push(sk);
+            appendWalkSkipped(skipped, walked.skipped, childPath, incompleteRoots);
             for (const f of walked.files) {
               await addFileIfExistsAsync(f, category, childPath);
               if (signal?.aborted) break;
@@ -1869,21 +1741,16 @@ export async function discoverBackupTargetsDetailedAsync(opts = {}) {
         }
       } catch {
         skipped.push({ path: absDir, reason: 'read-error' });
+        incompleteRoots.add(absDir);
       } finally {
-        if (d) {
-          try {
-            await d.close();
-          } catch {
-            // best-effort close of a directory handle; the scan result is already decided
-          }
-        }
+        if (d) { try { await d.close(); } catch { /* best-effort close of directory handle */ } }
       }
       return;
     }
 
     const walked = await walkDirectoryBoundedAsync(absDir, walkOpts);
     if (signal?.aborted) return;
-    for (const sk of walked.skipped) skipped.push(sk);
+    appendWalkSkipped(skipped, walked.skipped, absDir, incompleteRoots);
     for (const f of walked.files) {
       await addFileIfExistsAsync(f, category, absDir);
       if (signal?.aborted) return;
@@ -1891,134 +1758,47 @@ export async function discoverBackupTargetsDetailedAsync(opts = {}) {
   };
 
   // 1. hm config + custom themes
-  await addFileIfExistsAsync(path.join(configDir, 'config.json'), 'hm-config');
-  await addFileIfExistsAsync(path.join(configDir, 'statusline.json'), 'hm-config');
-  await addDirFilesAsync(path.join(configDir, 'themes'), 'hm-themes', false);
+  if (configDir) {
+    await addFileIfExistsAsync(path.join(configDir, 'config.json'), 'hm-config');
+    await addFileIfExistsAsync(path.join(configDir, 'statusline.json'), 'hm-config');
+    await addDirFilesAsync(path.join(configDir, 'themes'), 'hm-themes', false);
+  }
   if (signal?.aborted) return { targets: discovered, skipped };
 
-  // 2. Harness configs & global MCP/LSP configs
-  const harnessConfigFiles = [
-    path.join(homeDir, '.claude.json'),
-    path.join(homeDir, '.claude', 'settings.json'),
-    path.join(homeDir, '.claude', 'settings.local.json'),
-    path.join(homeDir, '.claude', 'keybindings.json'),
-    path.join(homeDir, '.codex', 'config.toml'),
-    ...codexProfileFiles(opts, 'config.toml'),
-    ...opencodeDirs.flatMap((d) => [
-      path.join(d, 'opencode.json'),
-      path.join(d, 'opencode.jsonc'),
-      path.join(d, 'tui.json'),
-      path.join(d, 'cli.json'),
-    ]),
-    path.join(homeDir, '.gemini', 'settings.json'),
-    path.join(homeDir, '.gemini', 'antigravity', 'mcp_config.json'),
-    path.join(homeDir, '.gemini', 'antigravity-cli', 'settings.json'),
-    path.join(homeDir, '.gemini', 'antigravity-cli', 'config.json'),
-    path.join(homeDir, '.hermes', 'config.yaml'),
-    path.join(homeDir, '.hermes', 'config.yml'),
-    path.join(homeDir, '.pi', 'agent', 'settings.json'),
-    path.join(homeDir, '.cursor', 'mcp.json'),
-    path.join(homeDir, '.cursor', 'cli-config.json'),
-    path.join(homeDir, '.grok', 'config.json'),
-  ];
-  harnessConfigFiles.push(...extraHarnessConfigFiles(homeDir, localAppData, IS_WIN));
-  if (IS_WIN) {
-    harnessConfigFiles.push(path.join(appData, 'Claude', 'claude_desktop_config.json'));
-  } else if (process.platform === 'darwin') {
-    harnessConfigFiles.push(
-      path.join(homeDir, 'Library', 'Application Support', 'Claude', 'claude_desktop_config.json'),
-      path.join(xdgConfigHome, 'Claude', 'claude_desktop_config.json'),
-      path.join(homeDir, '.config', 'Claude', 'claude_desktop_config.json')
-    );
-  } else {
-    harnessConfigFiles.push(
-      path.join(xdgConfigHome, 'Claude', 'claude_desktop_config.json'),
-      path.join(homeDir, '.config', 'Claude', 'claude_desktop_config.json')
-    );
-  }
+  const { harnessConfigFiles, ruleFiles, hookFiles, hookDirs, skillRoots } = buildDiscoveryTargetGroups(env, opts, {
+    codexProfileFiles,
+    extraHarnessConfigFiles,
+    extraHarnessRuleFiles,
+  });
   for (const f of harnessConfigFiles) {
     await addFileIfExistsAsync(f, 'harness-config');
     if (signal?.aborted) return { targets: discovered, skipped };
   }
-
-  // 3. Global rules & instructions
-  const ruleFiles = [
-    path.join(homeDir, '.claude', 'CLAUDE.md'),
-    path.join(homeDir, '.codex', 'AGENTS.md'),
-    ...codexProfileFiles(opts, 'AGENTS.md'),
-    path.join(homeDir, '.codex', 'AGENTS.override.md'),
-    ...codexProfileFiles(opts, 'AGENTS.override.md'),
-    path.join(homeDir, '.agents', 'AGENTS.md'),
-    path.join(homeDir, '.gemini', 'GEMINI.md'),
-    ...opencodeDirs.map((d) => path.join(d, 'AGENTS.md')),
-    path.join(homeDir, '.hermes', 'SOUL.md'),
-    path.join(homeDir, '.hermes', 'MEMORY.md'),
-    path.join(homeDir, '.hermes', 'USER.md'),
-    path.join(homeDir, '.hermes', 'memories', 'SOUL.md'),
-    path.join(homeDir, '.hermes', 'memories', 'MEMORY.md'),
-    path.join(homeDir, '.hermes', 'memories', 'USER.md'),
-    ...extraHarnessRuleFiles(localAppData, IS_WIN),
-  ];
   for (const f of ruleFiles) {
     await addFileIfExistsAsync(f, 'rules');
     if (signal?.aborted) return { targets: discovered, skipped };
   }
-
-  // 4. Global hooks, commands, and agent configs
-  const hookFiles = [
-    path.join(homeDir, '.cursor', 'hooks.json'),
-    path.join(homeDir, '.gemini', 'antigravity-cli', 'hooks.json'),
-  ];
   for (const f of hookFiles) {
     await addFileIfExistsAsync(f, 'hooks');
     if (signal?.aborted) return { targets: discovered, skipped };
   }
-  const hookDirs = [
-    path.join(homeDir, '.claude', 'hooks'),
-    path.join(homeDir, '.claude', 'commands'),
-    path.join(homeDir, '.claude', 'agents'),
-    ...opencodeDirs.flatMap((d) => [
-      path.join(d, 'commands'),
-      path.join(d, 'command'),
-      path.join(d, 'agents'),
-      path.join(d, 'agent'),
-      path.join(d, 'plugins'),
-      path.join(d, 'plugin'),
-    ]),
-    path.join(homeDir, '.gemini', 'commands'),
-    path.join(homeDir, '.gemini', 'antigravity-cli', 'hooks'),
-    path.join(homeDir, '.gemini', 'antigravity-cli', 'plugins'),
-    path.join(homeDir, '.gemini', 'antigravity-cli', 'rules'),
-  ];
   for (const d of hookDirs) {
     await addDirFilesAsync(d, 'hooks', false);
     if (signal?.aborted) return { targets: discovered, skipped };
   }
-
-  // 4b. Local scripts referenced by statusline commands (#667)
-  for (const f of statuslineScriptTargets(homeDir, hasExplicitHome, opts)) {
+  for (const f of homeDir ? statuslineScriptTargets(homeDir, hasExplicitHome, opts) : []) {
     await addFileIfExistsAsync(f, 'statusline');
-  }
-
-  // 5. Global skill directories
-  const skillRoots = [
-    path.join(homeDir, '.agents', 'skills'),
-    path.join(homeDir, '.claude', 'skills'),
-    path.join(homeDir, '.gemini', 'antigravity', 'skills'),
-    path.join(homeDir, '.hermes', 'skills'),
-    path.join(homeDir, '.codex', 'skills'),
-    ...opencodeDirs.map((d) => path.join(d, 'skills')),
-    path.join(homeDir, '.cursor', 'skills'),
-  ];
-  if (IS_WIN) {
-    skillRoots.push(path.join(localAppData, 'hermes', 'skills'));
   }
   for (const root of opts.skipSkills ? [] : skillRoots) {
     await addDirFilesAsync(root, 'skills', true);
     if (signal?.aborted) return { targets: discovered, skipped };
   }
 
-  return { targets: discovered, skipped };
+  return {
+    targets: discovered,
+    skipped,
+    discoveryScope: buildScope(incompleteRoots),
+  };
 }
 
 export function discoverBackupTargets(opts = {}) {
@@ -2665,11 +2445,16 @@ function pruneBackupStoreUnlocked(dirs, opts = {}) {
 
   let records = loaded.records.slice();
   const { sizes: blobSizes, errors: blobScanErrors } = scanBlobSizes(blobsDir);
+  const sidecarSizes = scanSkillSyncManifestSizes(storeDir);
 
   const calcReferencedBytes = (list) => {
     const seen = new Set();
     let total = 0;
     for (const rec of list) {
+      const snapId = rec?.snapshot?.id;
+      if (snapId && sidecarSizes.bySnapshotId.has(snapId)) {
+        total += sidecarSizes.bySnapshotId.get(snapId) || 0;
+      }
       for (const e of rec.snapshot.entries || []) {
         if (e?.kind === 'file' && e.sha256 && !seen.has(e.sha256)) {
           seen.add(e.sha256);
@@ -2718,15 +2503,21 @@ function pruneBackupStoreUnlocked(dirs, opts = {}) {
   }
 
   const gc = gcUnreferencedBlobs(blobsDir, records);
+  const sidecarGc = gcOrphanedSkillSyncManifests(storeDir, records, noteGcError);
+  const totalRemainingBytes = gc.remainingBytes + sidecarGc.remainingBytes;
+  const unreclaimableSidecarBytes = sidecarSizes.unownedBytes;
+  const reclaimableRemainingBytes = gc.remainingBytes + Math.max(0, sidecarGc.remainingBytes - unreclaimableSidecarBytes);
+  const totalFreedBytes = gc.freedBytes + sidecarGc.freedBytes;
   const budget = Number(opts.maxStoreBytes) > 0 ? Number(opts.maxStoreBytes) : MAX_STORE_BYTES;
   // A blob the size scan could not read also skews retention, so it is reported with GC failures.
-  const gcErrors = [...blobScanErrors, ...sweepErrors, ...gc.errors];
-  const warning = joinGcWarning(
-    gc.remainingBytes > budget
-      ? `Backup store (${gc.remainingBytes} bytes) exceeds ${budget} bytes; only protected snapshots remain`
-      : '',
-    gcErrors
-  );
+  const gcErrors = [...blobScanErrors, ...sweepErrors, ...(sidecarSizes.errors || []), ...gc.errors, ...sidecarGc.errors];
+  const budgetWarning =
+    reclaimableRemainingBytes > budget
+      ? `Backup store (${totalRemainingBytes} bytes) exceeds ${budget} bytes; only protected snapshots remain`
+      : totalRemainingBytes > budget && unreclaimableSidecarBytes > 0
+        ? `Backup store (${totalRemainingBytes} bytes) exceeds ${budget} bytes due to ${unreclaimableSidecarBytes} unreclaimable sidecar byte(s)`
+        : '';
+  const warning = joinGcWarning(budgetWarning, gcErrors);
   return {
     ...(warning ? { warning } : {}),
     ok: unlinkErrors.length === 0,
@@ -2736,9 +2527,11 @@ function pruneBackupStoreUnlocked(dirs, opts = {}) {
     storeDir,
     prunedSnapshots,
     removedBlobs: gc.removedBlobs,
-    freedBytes: gc.freedBytes,
+    freedBytes: totalFreedBytes,
     remainingSnapshots: records.length,
     totalBlobBytes: gc.remainingBytes,
+    ...(sidecarGc.remainingBytes > 0 ? { sidecarBytes: sidecarGc.remainingBytes, totalStoreBytes: totalRemainingBytes } : {}),
+    ...(unreclaimableSidecarBytes > 0 ? { unreclaimableSidecarBytes } : {}),
     gcSkipped: false,
     scanErrors: [],
     unlinkErrors,
@@ -2814,6 +2607,8 @@ async function gcUnreferencedBlobsAsync(blobsDir, survivingRecords, { signal = n
 
 async function pruneBackupStoreUnlockedAsync(dirs, opts = {}) {
   const { storeDir, blobsDir, snapshotsDir } = dirs;
+  const cancelSignal = opts.honorAbort ? (opts.signal || null) : null;
+  if (cancelSignal?.aborted) return { ok: false, code: 'EABORTED', error: 'Backup prune cancelled' };
   const pinnedIds = new Set();
   if (typeof opts.keepSnapshotId === 'string' && opts.keepSnapshotId) pinnedIds.add(opts.keepSnapshotId);
   if (Array.isArray(opts.keepSnapshotIds)) {
@@ -2837,11 +2632,13 @@ async function pruneBackupStoreUnlockedAsync(dirs, opts = {}) {
     };
   }
 
-  // Retention prune runs after the manifest is published, so pass signal: null so it finishes cleanly.
-  const [loaded, blobScan] = await Promise.all([
-    loadAllSnapshotsDetailedAsync(snapshotsDir),
-    scanBlobSizesAsync(blobsDir),
+  // Standalone prune honors cancellation before/between deletions; post-publish retention cleanup runs uncancellably.
+  const [loaded, blobScan, sidecarSizes] = await Promise.all([
+    loadAllSnapshotsDetailedAsync(snapshotsDir, { signal: cancelSignal }),
+    scanBlobSizesAsync(blobsDir, { signal: cancelSignal }),
+    scanSkillSyncManifestSizesAsync(storeDir, { signal: cancelSignal }),
   ]);
+  if (cancelSignal?.aborted) return { ok: false, code: 'EABORTED', error: 'Backup prune cancelled' };
   if (!loaded.ok) {
     return {
       ok: false,
@@ -2867,6 +2664,10 @@ async function pruneBackupStoreUnlockedAsync(dirs, opts = {}) {
     const seen = new Set();
     let total = 0;
     for (const rec of list) {
+      const snapId = rec?.snapshot?.id;
+      if (snapId && sidecarSizes.bySnapshotId.has(snapId)) {
+        total += sidecarSizes.bySnapshotId.get(snapId) || 0;
+      }
       for (const e of rec.snapshot.entries || []) {
         if (e?.kind === 'file' && e.sha256 && !seen.has(e.sha256)) {
           seen.add(e.sha256);
@@ -2887,12 +2688,28 @@ async function pruneBackupStoreUnlockedAsync(dirs, opts = {}) {
 
   const prunedSnapshots = [];
   const unlinkErrors = [];
+  const makePruneAborted = () => ({
+    ok: false,
+    code: 'EABORTED',
+    error: 'Backup prune cancelled',
+    storeDir,
+    prunedSnapshots,
+    removedBlobs: 0,
+    freedBytes: 0,
+    remainingSnapshots: records.length,
+    gcSkipped: true,
+    scanErrors: [],
+    unlinkErrors,
+    gcErrors: [],
+  });
   while (true) {
+    if (cancelSignal?.aborted) return makePruneAborted();
     const victim = pickPruneCandidate(records);
     if (!victim) break;
     let unlinked = false;
     try {
       const st = await fs.promises.lstat(victim.filePath);
+      if (cancelSignal?.aborted) return makePruneAborted();
       if (st.isFile() && !st.isSymbolicLink()) {
         await fs.promises.unlink(victim.filePath);
         unlinked = true;
@@ -2912,19 +2729,26 @@ async function pruneBackupStoreUnlockedAsync(dirs, opts = {}) {
       prunedSnapshots.push(victim.fileId);
       records = records.filter((r) => r.fileId !== victim.fileId);
     }
-    await yieldAsyncTick(null);
+    await yieldAsyncTick(cancelSignal);
   }
+  if (cancelSignal?.aborted) return makePruneAborted();
 
   const gc = await gcUnreferencedBlobsAsync(blobsDir, records);
+  const sidecarGc = await gcOrphanedSkillSyncManifestsAsync(storeDir, records, noteGcError);
+  const totalRemainingBytes = gc.remainingBytes + sidecarGc.remainingBytes;
+  const unreclaimableSidecarBytes = sidecarSizes.unownedBytes;
+  const reclaimableRemainingBytes = gc.remainingBytes + Math.max(0, sidecarGc.remainingBytes - unreclaimableSidecarBytes);
+  const totalFreedBytes = gc.freedBytes + sidecarGc.freedBytes;
   const budget = Number(opts.maxStoreBytes) > 0 ? Number(opts.maxStoreBytes) : MAX_STORE_BYTES;
   // A blob the size scan could not read also skews retention, so it is reported with GC failures.
-  const gcErrors = [...blobScanErrors, ...sweepErrors, ...gc.errors];
-  const warning = joinGcWarning(
-    gc.remainingBytes > budget
-      ? `Backup store (${gc.remainingBytes} bytes) exceeds ${budget} bytes; only protected snapshots remain`
-      : '',
-    gcErrors
-  );
+  const gcErrors = [...blobScanErrors, ...sweepErrors, ...(sidecarSizes.errors || []), ...gc.errors, ...sidecarGc.errors];
+  const budgetWarning =
+    reclaimableRemainingBytes > budget
+      ? `Backup store (${totalRemainingBytes} bytes) exceeds ${budget} bytes; only protected snapshots remain`
+      : totalRemainingBytes > budget && unreclaimableSidecarBytes > 0
+        ? `Backup store (${totalRemainingBytes} bytes) exceeds ${budget} bytes due to ${unreclaimableSidecarBytes} unreclaimable sidecar byte(s)`
+        : '';
+  const warning = joinGcWarning(budgetWarning, gcErrors);
   return {
     ...(warning ? { warning } : {}),
     ok: unlinkErrors.length === 0,
@@ -2934,9 +2758,11 @@ async function pruneBackupStoreUnlockedAsync(dirs, opts = {}) {
     storeDir,
     prunedSnapshots,
     removedBlobs: gc.removedBlobs,
-    freedBytes: gc.freedBytes,
+    freedBytes: totalFreedBytes,
     remainingSnapshots: records.length,
     totalBlobBytes: gc.remainingBytes,
+    ...(sidecarGc.remainingBytes > 0 ? { sidecarBytes: sidecarGc.remainingBytes, totalStoreBytes: totalRemainingBytes } : {}),
+    ...(unreclaimableSidecarBytes > 0 ? { unreclaimableSidecarBytes } : {}),
     gcSkipped: false,
     scanErrors: [],
     unlinkErrors,
@@ -2951,6 +2777,18 @@ export function pruneBackupStore(opts = {}) {
     hasExplicitStoreOverride: hasExplicitBackupStoreOverride(opts),
     lockTimeoutMs: opts.lockTimeoutMs,
     staleLockMs: opts.staleLockMs,
+  });
+}
+
+export async function pruneBackupStoreAsync(opts = {}) {
+  if (opts?.signal?.aborted) return { ok: false, code: 'EABORTED', error: 'Backup prune cancelled' };
+  const storeDir = getBackupStoreDir(opts);
+  return withBackupStoreLockAsync(storeDir, (dirs) => pruneBackupStoreUnlockedAsync(dirs, { ...opts, honorAbort: true }), {
+    create: false,
+    hasExplicitStoreOverride: hasExplicitBackupStoreOverride(opts),
+    lockTimeoutMs: opts.lockTimeoutMs,
+    staleLockMs: opts.staleLockMs,
+    signal: opts.signal,
   });
 }
 
@@ -2981,51 +2819,38 @@ function createBackupSnapshotUnlocked(dirs, opts = {}, recoveryLinks = []) {
 
   const allowedRoots = getAllowedBackupRoots(opts);
 
-  const entries = [...recoveryLinks];
-  const candidateQueue = [];
-  const skipped = [];
+  const entries = [...recoveryLinks], candidateQueue = [], skipped = [], captureRoots = [];
+  const captureIncompleteRoots = new Set();
+  const managedLinkKinds = buildManagedLinkKindsMap(trigger, opts, exactFsKey);
+  let discoveryScope = null;
   if (Array.isArray(opts.targets)) {
     for (const rawTarget of opts.targets) {
       if (typeof rawTarget !== 'string' || !rawTarget) continue;
-      if (isRemoteOrWslUncPath(rawTarget)) {
-        skipped.push({ path: rawTarget, reason: 'outside-root' });
-        continue;
-      }
+      if (isRemoteOrWslUncPath(rawTarget)) { skipped.push({ path: rawTarget, reason: 'outside-root' }); continue; }
       const abs = path.resolve(rawTarget);
       const earlyExcl = classifyPathExclusion(abs, { allowedRoots, storeDir });
-      if (earlyExcl) {
-        skipped.push({ path: abs, reason: earlyExcl });
-        continue;
-      }
+      if (earlyExcl) { skipped.push({ path: abs, reason: earlyExcl }); continue; }
       let lst;
-      try {
-        lst = fs.lstatSync(abs);
-      } catch (err) {
-        const receipt = creationReceipt(opts, trigger, abs, err, resolveClosestPhysicalPath);
+      try { lst = fs.lstatSync(abs); } catch (err) {
+        const receipt = creationReceipt({ ...opts, configDir: resolveBackupConfigDir(opts) }, trigger, abs, err, resolveClosestPhysicalPath);
         if (receipt) entries.push(receipt);
         else skipped.push({ path: abs, reason: err?.code === 'ENOENT' ? 'not-found' : 'read-error' });
         continue;
       }
-      if (lst.isDirectory() && opts.fileTargets?.includes(rawTarget)) {
-        skipped.push({ path: abs, reason: 'not-regular-file' });
-        continue;
-      }
+      if (lst.isDirectory() && opts.fileTargets?.includes(rawTarget)) { skipped.push({ path: abs, reason: 'not-regular-file' }); continue; }
       if (lst.isDirectory() && !lst.isSymbolicLink()) {
+        captureRoots.push(abs);
         const walked = walkDirectoryBounded(abs);
-        for (const sk of walked.skipped) skipped.push(sk);
-        for (const f of walked.files) {
-          candidateQueue.push({ path: f, groupDir: abs });
-        }
-      } else {
-        candidateQueue.push({ path: abs, groupDir: null });
-      }
+        appendWalkSkipped(skipped, walked.skipped, abs, captureIncompleteRoots);
+        for (const f of walked.files) candidateQueue.push({ path: f, groupDir: abs });
+      } else candidateQueue.push({ path: abs, groupDir: null });
     }
   } else {
     const discovery = discoverBackupTargetsDetailed(opts);
+    discoveryScope = discovery.discoveryScope || null;
+    for (const r of discoveryScope?.incompleteRoots || []) captureIncompleteRoots.add(r);
     for (const sk of discovery.skipped) skipped.push(sk);
-    for (const d of discovery.targets) {
-      candidateQueue.push({ path: d.path, groupDir: d.groupDir || null, category: d.category || null });
-    }
+    for (const d of discovery.targets) candidateQueue.push({ path: d.path, groupDir: d.groupDir || null, category: d.category || null });
   }
 
   const seenPaths = new Set();
@@ -3111,6 +2936,7 @@ function createBackupSnapshotUnlocked(dirs, opts = {}, recoveryLinks = []) {
           mtimeMs: read.mtimeMs,
           symlinkTarget: rawTarget,
           ...(IS_WIN && trigger === `auto:${DANGLING_BACKUP_ACTION}` ? { restoreLinkType: windowsBackupLinkType(absPath) } : {}),
+          ...buildManagedLinkEntryMeta(absPath, managedLinkKinds, exactFsKey, windowsBackupLinkType, opts.unmanagedDotfilesTargets),
         });
         continue;
       }
@@ -3125,6 +2951,7 @@ function createBackupSnapshotUnlocked(dirs, opts = {}, recoveryLinks = []) {
         const curBytes = groupBytes.get(gKey) || 0;
         if (curBytes + read.sizeBytes > maxSkillDirBytes) {
           skipped.push({ path: absPath, reason: 'exceeds-dir-cap' });
+          captureIncompleteRoots.add(item.groupDir);
           continue;
         }
         groupBytes.set(gKey, curBytes + read.sizeBytes);
@@ -3171,6 +2998,7 @@ function createBackupSnapshotUnlocked(dirs, opts = {}, recoveryLinks = []) {
         mtimeMs: read.mtimeMs,
         // Discovery category (e.g. `statusline`, `harness-config`) for structured restore/export (#664, #667).
         ...(item.category ? { category: item.category } : {}),
+        ...buildManagedCopyEntryMeta(absPath, managedLinkKinds, exactFsKey, opts.unmanagedDotfilesTargets),
       });
     }
 
@@ -3245,6 +3073,7 @@ function createBackupSnapshotUnlocked(dirs, opts = {}, recoveryLinks = []) {
     const snapshot = {
       schema: BACKUP_SCHEMA_VERSION,
       exactPaths: true,
+      ...buildSnapshotScopeProps(opts, discoveryScope, captureRoots, captureIncompleteRoots, budgetExhausted),
       id,
       createdAt: new Date(nowMs).toISOString(),
       trigger,
@@ -3340,60 +3169,41 @@ async function createBackupSnapshotUnlockedAsync(dirs, opts = {}, recoveryLinks 
     return { ok: false, code: 'EABORTED', error: 'Backup operation cancelled' };
   }
 
-  const entries = [...recoveryLinks];
-  const candidateQueue = [];
-  const skipped = [];
+  const entries = [...recoveryLinks], candidateQueue = [], skipped = [], captureRoots = [];
+  const captureIncompleteRoots = new Set();
+  const managedLinkKinds = buildManagedLinkKindsMap(trigger, opts, exactFsKey);
+  let discoveryScope = null;
   if (Array.isArray(opts.targets)) {
     for (const rawTarget of opts.targets) {
-      if (signal?.aborted) {
-        return { ok: false, code: 'EABORTED', error: 'Backup operation cancelled' };
-      }
+      if (signal?.aborted) return { ok: false, code: 'EABORTED', error: 'Backup operation cancelled' };
       if (typeof rawTarget !== 'string' || !rawTarget) continue;
-      if (isRemoteOrWslUncPath(rawTarget)) {
-        skipped.push({ path: rawTarget, reason: 'outside-root' });
-        continue;
-      }
+      if (isRemoteOrWslUncPath(rawTarget)) { skipped.push({ path: rawTarget, reason: 'outside-root' }); continue; }
       const abs = path.resolve(rawTarget);
       const earlyExcl = classifyPathExclusion(abs, { allowedRoots, storeDir });
-      if (earlyExcl) {
-        skipped.push({ path: abs, reason: earlyExcl });
-        continue;
-      }
+      if (earlyExcl) { skipped.push({ path: abs, reason: earlyExcl }); continue; }
       let lst;
-      try {
-        lst = await fs.promises.lstat(abs);
-      } catch (err) {
-        const receipt = creationReceipt(opts, trigger, abs, err, resolveClosestPhysicalPath);
+      try { lst = await fs.promises.lstat(abs); } catch (err) {
+        const receipt = creationReceipt({ ...opts, configDir: resolveBackupConfigDir(opts) }, trigger, abs, err, resolveClosestPhysicalPath);
         if (receipt) entries.push(receipt);
         else skipped.push({ path: abs, reason: err?.code === 'ENOENT' ? 'not-found' : 'read-error' });
         continue;
       }
-      if (lst.isDirectory() && opts.fileTargets?.includes(rawTarget)) {
-        skipped.push({ path: abs, reason: 'not-regular-file' });
-        continue;
-      }
+      if (lst.isDirectory() && opts.fileTargets?.includes(rawTarget)) { skipped.push({ path: abs, reason: 'not-regular-file' }); continue; }
       if (lst.isDirectory() && !lst.isSymbolicLink()) {
+        captureRoots.push(abs);
         const walked = await walkDirectoryBoundedAsync(abs, { signal });
-        if (signal?.aborted) {
-          return { ok: false, code: 'EABORTED', error: 'Backup operation cancelled' };
-        }
-        for (const sk of walked.skipped) skipped.push(sk);
-        for (const f of walked.files) {
-          candidateQueue.push({ path: f, groupDir: abs });
-        }
-      } else {
-        candidateQueue.push({ path: abs, groupDir: null });
-      }
+        if (signal?.aborted) return { ok: false, code: 'EABORTED', error: 'Backup operation cancelled' };
+        appendWalkSkipped(skipped, walked.skipped, abs, captureIncompleteRoots);
+        for (const f of walked.files) candidateQueue.push({ path: f, groupDir: abs });
+      } else candidateQueue.push({ path: abs, groupDir: null });
     }
   } else {
     const discovery = await discoverBackupTargetsDetailedAsync({ ...opts, signal });
-    if (signal?.aborted) {
-      return { ok: false, code: 'EABORTED', error: 'Backup operation cancelled' };
-    }
+    if (signal?.aborted) return { ok: false, code: 'EABORTED', error: 'Backup operation cancelled' };
+    discoveryScope = discovery.discoveryScope || null;
+    for (const r of discoveryScope?.incompleteRoots || []) captureIncompleteRoots.add(r);
     for (const sk of discovery.skipped) skipped.push(sk);
-    for (const d of discovery.targets) {
-      candidateQueue.push({ path: d.path, groupDir: d.groupDir || null, category: d.category || null });
-    }
+    for (const d of discovery.targets) candidateQueue.push({ path: d.path, groupDir: d.groupDir || null, category: d.category || null });
   }
 
   const seenPaths = new Set();
@@ -3496,6 +3306,7 @@ async function createBackupSnapshotUnlockedAsync(dirs, opts = {}, recoveryLinks 
           mtimeMs: read.mtimeMs,
           symlinkTarget: rawTarget,
           ...(IS_WIN && trigger === `auto:${DANGLING_BACKUP_ACTION}` ? { restoreLinkType: windowsBackupLinkType(absPath) } : {}),
+          ...buildManagedLinkEntryMeta(absPath, managedLinkKinds, exactFsKey, windowsBackupLinkType, opts.unmanagedDotfilesTargets),
         });
         continue;
       }
@@ -3510,6 +3321,7 @@ async function createBackupSnapshotUnlockedAsync(dirs, opts = {}, recoveryLinks 
         const curBytes = groupBytes.get(gKey) || 0;
         if (curBytes + read.sizeBytes > maxSkillDirBytes) {
           skipped.push({ path: absPath, reason: 'exceeds-dir-cap' });
+          captureIncompleteRoots.add(item.groupDir);
           continue;
         }
         groupBytes.set(gKey, curBytes + read.sizeBytes);
@@ -3559,6 +3371,7 @@ async function createBackupSnapshotUnlockedAsync(dirs, opts = {}, recoveryLinks 
         mtimeMs: read.mtimeMs,
         // Discovery category (e.g. `statusline`, `harness-config`) for structured restore/export (#664, #667).
         ...(item.category ? { category: item.category } : {}),
+        ...buildManagedCopyEntryMeta(absPath, managedLinkKinds, exactFsKey, opts.unmanagedDotfilesTargets),
       });
     }
 
@@ -3632,6 +3445,7 @@ async function createBackupSnapshotUnlockedAsync(dirs, opts = {}, recoveryLinks 
     const snapshot = {
       schema: BACKUP_SCHEMA_VERSION,
       exactPaths: true,
+      ...buildSnapshotScopeProps(opts, discoveryScope, captureRoots, captureIncompleteRoots, budgetExhausted),
       id,
       createdAt: new Date(nowMs).toISOString(),
       trigger,
@@ -3791,7 +3605,9 @@ export async function getBackupSnapshotAsync(id, opts = {}) {
   const storeDir = getBackupStoreDir(opts);
   const dirs = validateBackupStoreDirs(storeDir, { create: false });
   if (!dirs.ok) return dirs;
-  const res = await readSnapshotManifestFileAsync(dirs.snapshotsDir, id);
+  const resolved = await resolveRefInStoreAsync(dirs, id, loadAllSnapshotsDetailedAsync, opts);
+  if (!resolved.ok) return resolved;
+  const res = await readSnapshotManifestFileAsync(dirs.snapshotsDir, resolved.id);
   if (signal?.aborted) {
     return { ok: false, code: 'EABORTED', error: 'Backup read cancelled' };
   }
@@ -3844,6 +3660,17 @@ export async function publishDoctorCreation(id, target, hash, publish, opts = {}
         `Receipt update failed after creation. ${rollback.error}` };
     }
   }, { create: false, signal: opts.signal, hasExplicitStoreOverride: hasExplicitBackupStoreOverride(opts) });
+}
+
+/** Activate pending `dotfiles-link` creation receipts under the backup store lock (#645). */
+export function publishDotfilesCreations(id, createdEntries, opts = {}) {
+  if (!id || !Array.isArray(createdEntries)) return { ok: true };
+  const maxManifestBytes = Number(opts.maxManifestBytes) > 0 ? Number(opts.maxManifestBytes) : MAX_MANIFEST_BYTES;
+  return withBackupStoreLock(
+    getBackupStoreDir(opts),
+    (dirs) => publishDotfilesCreationsUnlocked(dirs, id, createdEntries, { exactFsKey, readSnapshotManifestFile, writeFileAtomicSecure, maxManifestBytes }),
+    { create: false, hasExplicitStoreOverride: hasExplicitBackupStoreOverride(opts), lockTimeoutMs: opts.lockTimeoutMs, staleLockMs: opts.staleLockMs }
+  );
 }
 
 export function createPreMutationBackup(actionName, targetPaths, opts = {}) {
@@ -3914,11 +3741,25 @@ export function listBackupSnapshots(opts = {}) {
   };
 }
 
+export function resolveBackupSnapshotRef(ref, opts = {}) {
+  const dirs = validateBackupStoreDirs(getBackupStoreDir(opts), { create: false });
+  if (!dirs.ok) return dirs;
+  return resolveRefInStore(dirs, ref, loadAllSnapshotsDetailed, opts);
+}
+
+export function findUndoBackupSnapshot(opts = {}) {
+  const dirs = validateBackupStoreDirs(getBackupStoreDir(opts), { create: false });
+  if (!dirs.ok) return dirs;
+  return selectUndoSnapshotInStore(dirs, loadAllSnapshotsDetailed, { ...opts, readSnapshotManifestFile });
+}
+
 export function getBackupSnapshot(id, opts = {}) {
   const storeDir = getBackupStoreDir(opts);
   const dirs = validateBackupStoreDirs(storeDir, { create: false });
   if (!dirs.ok) return dirs;
-  const res = readSnapshotManifestFile(dirs.snapshotsDir, id);
+  const resolved = resolveRefInStore(dirs, id, loadAllSnapshotsDetailed, opts);
+  if (!resolved.ok) return resolved;
+  const res = readSnapshotManifestFile(dirs.snapshotsDir, resolved.id);
   if (!res.ok) return res;
   return { ok: true, snapshot: res.snapshot, fileId: res.fileId, filePath: res.filePath, storeDir: dirs.storeDir };
 }
@@ -4021,6 +3862,23 @@ export function remapLegacyConfigEntryPath(entryPath, opts = {}, snapshotEntryKe
 }
 
 function matchSnapshotEntries(entries, targetPath, snapshotId, opts = {}, snapshotEntryKeys = null, allowLegacyRemap = true) {
+  const entryCandidateKeys = (e) => {
+    const k1 = exactFsKey(e.path);
+    if (!allowLegacyRemap) return [k1];
+    const remapped = remapLegacyConfigEntryPath(e.path, opts, snapshotEntryKeys);
+    const k2 = exactFsKey(remapped);
+    return k2 && k2 !== k1 ? [k1, k2] : [k1];
+  };
+  if ((targetPath === undefined || targetPath === null) && Array.isArray(opts.targetPaths)) {
+    if (opts.targetPaths.length === 0) {
+      return { ok: false, code: 'EINVAL', error: 'Restore target paths list cannot be empty' };
+    }
+    const wanted = new Set(opts.targetPaths.map((p) => exactFsKey(p)));
+    const filtered = entries.filter((e) => entryCandidateKeys(e).some((k) => wanted.has(k)));
+    return filtered.length > 0
+      ? { ok: true, entries: filtered }
+      : { ok: false, code: 'ENOENT', error: `No matching target paths found in snapshot ${snapshotId}` };
+  }
   if (targetPath === undefined || targetPath === null) {
     return { ok: true, entries };
   }
@@ -4030,13 +3888,6 @@ function matchSnapshotEntries(entries, targetPath, snapshotId, opts = {}, snapsh
   const raw = IS_WIN ? targetPath.trim() : targetPath;
   const resolved = path.resolve(raw);
   const normRaw = exactFsKey(resolved);
-  const entryCandidateKeys = (e) => {
-    const k1 = exactFsKey(e.path);
-    if (!allowLegacyRemap) return [k1];
-    const remapped = remapLegacyConfigEntryPath(e.path, opts, snapshotEntryKeys);
-    const k2 = exactFsKey(remapped);
-    return k2 && k2 !== k1 ? [k1, k2] : [k1];
-  };
 
   const exact = entries.filter((e) => entryCandidateKeys(e).includes(normRaw));
   if (exact.length > 0) return { ok: true, entries: exact };
@@ -4194,26 +4045,56 @@ export function diffBackupSnapshot(id, targetPath = undefined, opts = {}) {
   return withBackupStoreLock(
     storeDir,
     (dirs) => {
-      if (!dirs.exists) {
-        return { ok: false, code: 'ENOENT', error: `Snapshot "${String(id ?? '')}" not found` };
-      }
-      const got = readSnapshotManifestFile(dirs.snapshotsDir, id);
+      const resolved = resolveRefInStore(dirs, id, loadAllSnapshotsDetailed, opts);
+      if (!resolved.ok) return resolved;
+      const snapId = resolved.id;
+      const got = readSnapshotManifestFile(dirs.snapshotsDir, snapId);
       if (!got.ok) return got;
 
       const { snapshot } = got;
       const allowLegacyRemap = snapshot.exactPaths !== true;
       const snapshotEntryKeys = new Set((snapshot.entries || []).map((e) => exactFsKey(e.path)));
-      const matchRes = matchSnapshotEntries(snapshot.entries || [], targetPath, id, opts, snapshotEntryKeys, allowLegacyRemap);
-      if (!matchRes.ok) return matchRes;
+      const matchRes = matchSnapshotEntries(snapshot.entries || [], targetPath, snapId, opts, snapshotEntryKeys, allowLegacyRemap);
+      if (!matchRes.ok && matchRes.code !== 'ENOENT' && matchRes.code !== 'EAMBIGUOUS') return matchRes;
 
-      const dctx = { id, opts, excl: { allowedRoots: getAllowedBackupRoots(opts), storeDir: dirs.storeDir } };
+      const scopeMeta = resolveAddedFilesScopeMeta(snapshot, exactFsKey);
+      const wantAdded =
+        !Array.isArray(opts.targetPaths) &&
+        opts.includeAdded !== false &&
+        scopeMeta.canDiscover &&
+        !isExactSingleSnapshotFileMatch(matchRes, targetPath, isAbsolutePathAnyPlatform, exactFsKey);
+
+      const dctx = { id: snapId, opts, excl: { allowedRoots: getAllowedBackupRoots(opts), storeDir: dirs.storeDir } };
+      let matchedSnapEntries = matchRes.ok ? matchRes.entries : [];
+      let liveTargets = [];
+      let liveSkipped = [];
+      if (wantAdded) {
+        let discovered;
+        if (snapshot.discovered === true) {
+          const rec = reconcileDiffDiscoveryScope(snapshot, opts, (r) => isPathWithinAllowedRoots(r, dctx.excl.allowedRoots));
+          const rawDisc = rec.allRootsRefused ? { targets: [], skipped: [] } : discoverBackupTargetsDetailed(rec.discoverOpts);
+          discovered = { targets: rawDisc.targets, skipped: [...rec.refusedRoots, ...rawDisc.skipped] };
+        } else {
+          discovered = discoverCaptureRootsSync(snapshot.captureRoots, walkDirectoryBounded, (root) => classifyPathExclusion(root, dctx.excl));
+        }
+        const filteredLive = filterLiveDiscoveryForTargetPath(
+          snapshot.entries || [], discovered, snapshotEntryKeys, scopeMeta.skippedPrefixes,
+          targetPath, snapId, opts, allowLegacyRemap, matchSnapshotEntries, exactFsKey
+        );
+        if (!filteredLive.ok) return filteredLive;
+        matchedSnapEntries = filteredLive.matchedSnapshotEntries;
+        liveTargets = filteredLive.targets;
+        liveSkipped = filteredLive.skipped;
+      } else if (!matchRes.ok) {
+        return matchRes;
+      }
+
       const files = [];
-      for (const entry of matchRes.entries) {
+      for (const entry of matchedSnapEntries) {
         const effectivePath = allowLegacyRemap
           ? remapLegacyConfigEntryPath(entry.path, opts, snapshotEntryKeys)
           : entry.path;
         const safeEntryPath = sanitizeText(String(effectivePath || '')).replace(/[\r\n]+/g, ' ');
-        // Reject ANY non-null exclusion reason before reading live disk (Finding #7)
         const refused = refusedDiffEntry(effectivePath, entry.kind, dctx);
         if (refused) files.push(refused);
         else if (entry.kind === 'absent') files.push(creationDiff(entry, readFileSingleFdForBackup, MAX_FILE_BYTES, resolveClosestPhysicalPath));
@@ -4221,18 +4102,26 @@ export function diffBackupSnapshot(id, targetPath = undefined, opts = {}) {
         else files.push(diffFileEntry(readAndVerifyBlob(dirs.storeDir, entry.sha256), effectivePath, safeEntryPath, dctx));
       }
 
-      return { ok: true, snapshotId: id, files };
+      if (wantAdded) {
+        const skippedKeys = scopeMeta.skippedPrefixes;
+        const knownKeys = new Set([...snapshotEntryKeys, ...skippedKeys, ...files.map((f) => exactFsKey(f.path))]);
+        files.push(
+          ...buildAddedDiffEntriesFromTargets(liveTargets, knownKeys, exactFsKey, {
+            id: snapId, opts, refusedDiffEntry: (p, k) => refusedDiffEntry(p, k, dctx), readFileSingleFd: readFileSingleFdForBackup, maxFileBytes: MAX_FILE_BYTES,
+            isBinaryBuffer, redactForBackupDiff, isCapturableLink: (p, t) => isCapturableLink(p, t, opts), skippedPrefixes: skippedKeys,
+          })
+        );
+        files.push(...buildLiveDiscoveryErrorEntries(liveSkipped, knownKeys, skippedKeys, exactFsKey));
+      }
+
+      if (!matchRes.ok && files.length === 0) return matchRes;
+      return { ok: true, snapshotId: snapId, files, addedFilesScope: scopeMeta.addedFilesScope, ...(scopeMeta.scopeWarning ? { scopeWarning: scopeMeta.scopeWarning } : {}) };
     },
-    // Read-only: never takes the store write lock (like `listBackupSnapshots`).
     { create: false, lockless: true }
   );
 }
 
-/**
- * Non-blocking async variant of `diffBackupSnapshot`.
- * Uses async lock backoff polling (never `Atomics.wait`), async `zlib.gunzip`, and event-loop
- * yielding so diffing snapshots in the TUI never freezes the main thread.
- */
+/** Non-blocking async variant of `diffBackupSnapshot`. */
 export async function diffBackupSnapshotAsync(id, targetPath = undefined, opts = {}) {
   if (targetPath !== undefined && targetPath !== null && (typeof targetPath !== 'string' || !targetPath.trim())) {
     return { ok: false, code: 'EINVAL', error: 'Diff target path cannot be empty or whitespace' };
@@ -4243,31 +4132,59 @@ export async function diffBackupSnapshotAsync(id, targetPath = undefined, opts =
   return withBackupStoreLockAsync(
     storeDir,
     async (dirs) => {
-      if (signal?.aborted) {
-        return { ok: false, code: 'EABORTED', error: 'Backup diff cancelled' };
-      }
-      if (!dirs.exists) {
-        return { ok: false, code: 'ENOENT', error: `Snapshot "${String(id ?? '')}" not found` };
-      }
-      const got = await readSnapshotManifestFileAsync(dirs.snapshotsDir, id);
-      if (signal?.aborted) {
-        return { ok: false, code: 'EABORTED', error: 'Backup diff cancelled' };
-      }
+      if (signal?.aborted) return { ok: false, code: 'EABORTED', error: 'Backup diff cancelled' };
+      const resolved = await resolveRefInStoreAsync(dirs, id, loadAllSnapshotsDetailedAsync, { ...opts, signal });
+      if (!resolved.ok) return resolved;
+      const snapId = resolved.id;
+      const got = await readSnapshotManifestFileAsync(dirs.snapshotsDir, snapId);
+      if (signal?.aborted) return { ok: false, code: 'EABORTED', error: 'Backup diff cancelled' };
       if (!got.ok) return got;
 
       const { snapshot } = got;
       const allowLegacyRemap = snapshot.exactPaths !== true;
       const snapshotEntryKeys = new Set((snapshot.entries || []).map((e) => exactFsKey(e.path)));
-      const matchRes = matchSnapshotEntries(snapshot.entries || [], targetPath, id, opts, snapshotEntryKeys, allowLegacyRemap);
-      if (!matchRes.ok) return matchRes;
+      const matchRes = matchSnapshotEntries(snapshot.entries || [], targetPath, snapId, opts, snapshotEntryKeys, allowLegacyRemap);
+      if (!matchRes.ok && matchRes.code !== 'ENOENT' && matchRes.code !== 'EAMBIGUOUS') return matchRes;
 
-      const dctx = { id, opts, excl: { allowedRoots: getAllowedBackupRoots(opts), storeDir: dirs.storeDir } };
-      const files = [];
-      for (const entry of matchRes.entries) {
-        await yieldAsyncTick(signal);
-        if (signal?.aborted) {
-          return { ok: false, code: 'EABORTED', error: 'Backup diff cancelled' };
+      const scopeMeta = resolveAddedFilesScopeMeta(snapshot, exactFsKey);
+      const wantAdded =
+        !Array.isArray(opts.targetPaths) &&
+        opts.includeAdded !== false &&
+        scopeMeta.canDiscover &&
+        !isExactSingleSnapshotFileMatch(matchRes, targetPath, isAbsolutePathAnyPlatform, exactFsKey);
+
+      const dctx = { id: snapId, opts, excl: { allowedRoots: getAllowedBackupRoots(opts), storeDir: dirs.storeDir } };
+      let matchedSnapEntries = matchRes.ok ? matchRes.entries : [];
+      let liveTargets = [];
+      let liveSkipped = [];
+      if (wantAdded) {
+        let discovered;
+        if (snapshot.discovered === true) {
+          const rec = reconcileDiffDiscoveryScope(snapshot, opts, (r) => isPathWithinAllowedRoots(r, dctx.excl.allowedRoots));
+          const rawDisc = rec.allRootsRefused
+            ? { targets: [], skipped: [] }
+            : await discoverBackupTargetsDetailedAsync({ ...rec.discoverOpts, signal });
+          discovered = { targets: rawDisc.targets, skipped: [...rec.refusedRoots, ...rawDisc.skipped] };
+        } else {
+          discovered = await discoverCaptureRootsAsync(snapshot.captureRoots, walkDirectoryBoundedAsync, signal, (root) => classifyPathExclusion(root, dctx.excl));
         }
+        if (signal?.aborted) return { ok: false, code: 'EABORTED', error: 'Backup diff cancelled' };
+        const filteredLive = filterLiveDiscoveryForTargetPath(
+          snapshot.entries || [], discovered, snapshotEntryKeys, scopeMeta.skippedPrefixes,
+          targetPath, snapId, opts, allowLegacyRemap, matchSnapshotEntries, exactFsKey
+        );
+        if (!filteredLive.ok) return filteredLive;
+        matchedSnapEntries = filteredLive.matchedSnapshotEntries;
+        liveTargets = filteredLive.targets;
+        liveSkipped = filteredLive.skipped;
+      } else if (!matchRes.ok) {
+        return matchRes;
+      }
+
+      const files = [];
+      for (const entry of matchedSnapEntries) {
+        await yieldAsyncTick(signal);
+        if (signal?.aborted) return { ok: false, code: 'EABORTED', error: 'Backup diff cancelled' };
         const effectivePath = allowLegacyRemap
           ? remapLegacyConfigEntryPath(entry.path, opts, snapshotEntryKeys)
           : entry.path;
@@ -4283,20 +4200,22 @@ export async function diffBackupSnapshotAsync(id, targetPath = undefined, opts =
         }
       }
 
-      return {
-        ok: true,
-        snapshotId: id,
-        files,
-      };
+      if (wantAdded) {
+        const skippedKeys = scopeMeta.skippedPrefixes;
+        const knownKeys = new Set([...snapshotEntryKeys, ...skippedKeys, ...files.map((f) => exactFsKey(f.path))]);
+        const addedRes = await buildAddedDiffEntriesFromTargetsAsync(liveTargets, knownKeys, exactFsKey, {
+          id: snapId, opts, refusedDiffEntry: (p, k) => refusedDiffEntry(p, k, dctx), readFileSingleFdAsync: readFileSingleFdForBackupAsync, maxFileBytes: MAX_FILE_BYTES,
+          isBinaryBuffer, redactForBackupDiff, isCapturableLink: (p, t) => isCapturableLink(p, t, opts), skippedPrefixes: skippedKeys, signal, yieldTick: yieldAsyncTick,
+        });
+        if (addedRes.aborted) return { ok: false, code: 'EABORTED', error: 'Backup diff cancelled' };
+        files.push(...addedRes.entries);
+        files.push(...buildLiveDiscoveryErrorEntries(liveSkipped, knownKeys, skippedKeys, exactFsKey));
+      }
+
+      if (!matchRes.ok && files.length === 0) return matchRes;
+      return { ok: true, snapshotId: snapId, files, addedFilesScope: scopeMeta.addedFilesScope, ...(scopeMeta.scopeWarning ? { scopeWarning: scopeMeta.scopeWarning } : {}) };
     },
-    {
-      create: false,
-      hasExplicitStoreOverride: hasExplicitBackupStoreOverride(opts),
-      lockTimeoutMs: opts.lockTimeoutMs,
-      staleLockMs: opts.staleLockMs,
-      lockless: opts.lockless === true,
-      signal,
-    }
+    { create: false, hasExplicitStoreOverride: hasExplicitBackupStoreOverride(opts), lockTimeoutMs: opts.lockTimeoutMs, staleLockMs: opts.staleLockMs, lockless: opts.lockless === true, signal }
   );
 }
 
@@ -4322,7 +4241,38 @@ function getRestoreRoots(allowedRoots) {
   return [...roots].sort(([a], [b]) => a.length - b.length);
 }
 
-function planRestorePath(file, roots, storeDir, recovery, linkEntries) {
+function assertSafeManagedRecoveryTarget(file, parentDir, rawTarget) {
+  const raw = String(rawTarget || '');
+  if (!raw || isRemoteOrWslUncPath(raw)) {
+    throw Object.assign(new Error(`Refused to restore excluded symlink target "${file}" (remote-target)`), { code: 'EACCES' });
+  }
+  let cur = path.resolve(parentDir, raw);
+  for (let hop = 0; hop < 16; hop += 1) {
+    if (isRemoteOrWslUncPath(cur)) {
+      throw Object.assign(new Error(`Refused to restore excluded symlink target "${file}" (remote-target)`), { code: 'EACCES' });
+    }
+    const phys = resolveClosestPhysicalPath(cur);
+    if (isRemoteOrWslUncPath(phys) || isProtectedBackupAuthPath(cur) || isProtectedBackupAuthPath(phys)) {
+      throw Object.assign(new Error(`Refused to restore excluded symlink target "${file}" (protected-auth)`), { code: 'EACCES' });
+    }
+    let nextRaw;
+    try {
+      nextRaw = fs.readlinkSync(cur);
+    } catch {
+      break;
+    }
+    if (isRemoteOrWslUncPath(nextRaw)) {
+      throw Object.assign(new Error(`Refused to restore excluded symlink target "${file}" (remote-target)`), { code: 'EACCES' });
+    }
+    cur = path.resolve(path.dirname(cur), nextRaw);
+  }
+  const finalPhys = resolveClosestPhysicalPath(cur);
+  if (isRemoteOrWslUncPath(cur) || isRemoteOrWslUncPath(finalPhys) || isProtectedBackupAuthPath(cur) || isProtectedBackupAuthPath(finalPhys)) {
+    throw Object.assign(new Error(`Refused to restore excluded symlink target "${file}" (protected-auth)`), { code: 'EACCES' });
+  }
+}
+
+function planRestorePath(file, roots, storeDir, recovery, linkEntries, managedCopyAllowMap = null) {
   if (isRemoteOrWslUncPath(file)) {
     throw Object.assign(new Error(`Refused restore outside a configured root: "${file}"`), { code: 'EACCES' });
   }
@@ -4345,7 +4295,7 @@ function planRestorePath(file, roots, storeDir, recovery, linkEntries) {
   // points elsewhere. The restore walk detaches that link before descending.
   const initialReason = classifyPathVariants([file, restoreFile, physicalFile, canonicalTarget], storeCtx);
   if (initialReason) throw Object.assign(new Error(`Refused to restore excluded target "${file}" (${initialReason})`), { code: 'EACCES' });
-  const state = inspectRestorePath(root, restoreFile, Boolean(recovery), realRoot, linkEntries);
+  const state = inspectRestorePath(root, restoreFile, Boolean(recovery && !recovery.managedLink), realRoot, linkEntries);
   const checkedTarget = path.join(state.anchor.path, ...state.parts);
   const liveRealTarget = state.liveExists ? realpathIfExists(checkedTarget) : null;
   if (state.liveExists && (!liveRealTarget || path.dirname(liveRealTarget) !== state.anchor.path)) {
@@ -4355,6 +4305,45 @@ function planRestorePath(file, roots, storeDir, recovery, linkEntries) {
   const checkedReason = classifyPathVariants([checkedTarget, liveRealTarget], storeCtx);
   if (checkedReason) throw Object.assign(new Error(`Refused to restore excluded target "${file}" (${checkedReason})`), { code: 'EACCES' });
   if (recovery) {
+    if (recovery.managedLink === true) {
+      assertSafeManagedRecoveryTarget(file, path.dirname(physicalFile), recovery.symlinkTarget);
+    }
+    if (recovery.managedLink === true && state.link && state.parts.length === 1) {
+      const linkPath = state.link.path;
+      const physicalLink = path.join(realRoot, path.relative(root, linkPath));
+      if (exactFsKey(realpathPhysical(path.dirname(linkPath))) !== exactFsKey(path.dirname(physicalLink))) {
+        throw Object.assign(new Error('Restore parent changed during preflight'), { code: 'ECONFLICT' });
+      }
+      if (isPathInsideOrEqual(storeDir, linkPath) || isPathInsideOrEqual(realStoreDir, physicalLink) || storeUsesLink(storeDir, state.link)) {
+        throw Object.assign(new Error('Refused to detach an ancestor of the backup store'), { code: 'EACCES' });
+      }
+      const alreadyMatchesRecovery =
+        state.link.entry?.symlinkTarget === recovery.symlinkTarget &&
+        (!IS_WIN || state.link.entry?.recoveryType === recovery.recoveryType);
+      return {
+        root,
+        realRoot,
+        dedupeKey,
+        ...state,
+        ...(alreadyMatchesRecovery ? { link: null } : {}),
+        action: alreadyMatchesRecovery ? 'unchanged' : 'overwrite',
+        alreadyMatchesRecovery,
+        recovery,
+      };
+    }
+    if (recovery.managedLink === true && !state.link && state.liveExists && state.parts.length === 1 && managedCopyAllowMap?.size > 0) {
+      const expectedCopySha = managedCopyAllowMap.get(exactFsKey(restoreFile)) || managedCopyAllowMap.get(exactFsKey(file)) || null;
+      if (expectedCopySha) {
+        const liveRead = readFileSingleFdForBackup(checkedTarget, MAX_FILE_BYTES);
+        const liveSha = liveRead?.status === 'file' && Buffer.isBuffer(liveRead.buffer)
+          ? crypto.createHash('sha256').update(liveRead.buffer).digest('hex')
+          : null;
+        if (liveSha !== expectedCopySha) {
+          throw Object.assign(new Error(`Move the modified copy aside before recovering the link at "${file}"`), { code: 'ECONFLICT' });
+        }
+        return { root, realRoot, dedupeKey, ...state, action: 'overwrite', replaceManagedCopy: true, managedCopyExpectedSha256: expectedCopySha, recovery };
+      }
+    }
     if (state.link || state.liveExists) {
       throw Object.assign(new Error(`Move the current entry aside before recovering the link at "${file}"`), { code: 'ECONFLICT' });
     }
@@ -4397,15 +4386,19 @@ function checkRestoreRoot(item) {
   }
 }
 
-function commitRestoreItem(item, bytes, hashes, replaced, asyncMode = false) {
+function commitRestoreItem(item, bytes, hashes, replaced, asyncMode = false, expectedModes = null) {
   checkRestoreRoot(item);
   const link = item.link && !replaced.has(item.link.key) ? item.link : null;
-  const expectedHash = hashes.get(exactFsKey(item.path));
+  const key = exactFsKey(item.path);
+  const expectedHash = hashes.get(key);
+  const expectedMode = expectedModes instanceof Map && expectedModes.has(key) ? expectedModes.get(key) : undefined;
   if (item.liveExists && !expectedHash) {
     throw Object.assign(new Error('Missing pre-restore file hash'), { code: 'EPREBACKUP' });
   }
   return runRestoreWorker({
     anchor: item.anchor, parts: item.parts, link, recovery: item.recovery, expectedHash,
+    ...(item.replaceManagedCopy ? { replaceManagedCopy: true } : {}),
+    ...(expectedMode !== undefined ? { expectedMode } : {}),
     mode: item.mode, sha256: item.sha256, limit: MAX_FILE_BYTES,
   }, bytes, asyncMode);
 }
@@ -4467,10 +4460,10 @@ function restoreDanglingInstructionLink(snapshot, entries, allowedRoots, storeDi
     restored: [{ path: file, sizeBytes: 0, sha256: null, action: 'create' }], skipped: [] };
 }
 
-function restoreBackupSnapshotUnlocked(dirs, id, opts = {}) {
-  if (!dirs.exists) {
-    return { ok: false, code: 'ENOENT', error: `Snapshot "${String(id ?? '')}" not found` };
-  }
+function restoreBackupSnapshotUnlocked(dirs, rawId, opts = {}) {
+  const resolved = resolveRefInStore(dirs, rawId, loadAllSnapshotsDetailed, opts);
+  if (!resolved.ok) return resolved;
+  const id = resolved.id;
   const got = readSnapshotManifestFile(dirs.snapshotsDir, id);
   if (!got.ok) return got;
 
@@ -4480,6 +4473,7 @@ function restoreBackupSnapshotUnlocked(dirs, id, opts = {}) {
   const allowedRoots = getAllowedBackupRoots(opts);
   const restoreRoots = getRestoreRoots(allowedRoots);
   const linkEntries = new Map();
+  const managedCopyAllowMap = buildManagedCopyReplacementMap(opts, exactFsKey);
 
   const allowLegacyRemap = snapshot.exactPaths !== true;
   const snapshotEntryKeys = new Set((snapshot.entries || []).map((e) => exactFsKey(e.path)));
@@ -4498,42 +4492,28 @@ function restoreBackupSnapshotUnlocked(dirs, id, opts = {}) {
     const mappedPath = allowLegacyRemap
       ? remapLegacyConfigEntryPath(entry.path, opts, snapshotEntryKeys)
       : entry.path;
-    const recovery = entry.kind === 'symlink' && snapshot.trigger === 'pre-restore' &&
-      ['file', 'dir', 'junction'].includes(entry.recoveryType) ? entry : null;
-    if (entry.kind === 'symlink' && !recovery) {
-      skipped.push({ path: mappedPath, reason: 'symlink-not-restored' });
-      continue;
-    }
-    if (entry.kind !== 'file' && entry.kind !== 'absent' && !recovery) {
-      skipped.push({ path: mappedPath, reason: 'unsupported-kind' });
-      continue;
-    }
-
+    const recovery = resolveRecoveryEntry(entry, snapshot.trigger);
+    if (entry.kind === 'symlink' && !recovery) { skipped.push({ path: mappedPath, reason: 'symlink-not-restored' }); continue; }
+    if (entry.kind !== 'file' && entry.kind !== 'absent' && !recovery) { skipped.push({ path: mappedPath, reason: 'unsupported-kind' }); continue; }
     const absTarget = path.resolve(mappedPath);
-    if (isWriteLockPath(absTarget)) {
-      return { ok: false, code: 'EINVAL', error: 'Restore target is reserved for the atomic write lock.', path: absTarget };
-    }
+    if (isWriteLockPath(absTarget)) return { ok: false, code: 'EINVAL', error: 'Restore target is reserved for the atomic write lock.', path: absTarget };
     const normTargetKey = exactFsKey(absTarget);
     const dupRaw = claimRestoreTarget(seenResolvedTargets, normTargetKey, absTarget, id);
     if (dupRaw) return dupRaw;
     let destination;
     if (entry.kind === 'absent') {
-      const excl = classifyPathExclusion(absTarget, { allowedRoots, storeDir: dirs.storeDir });
-      if (excl !== null) {
-        return { ok: false, code: 'EACCES', error: `Refused to restore excluded target "${absTarget}" (${excl})`, path: absTarget };
-      }
-      if (!validCreationPath(snapshot.trigger, absTarget) || snapshot.exactPaths !== true) {
-        return { ok: false, code: 'ECORRUPT', error: 'Unrecognized Doctor creation receipt' };
-      }
-      const live = checkCreatedFile(entry, readFileSingleFdForBackup, MAX_FILE_BYTES, resolveClosestPhysicalPath);
-      if (!live.ok) return live;
-      if (live.missing) skipped.push({ path: absTarget, reason: 'already-absent' });
-      else verifiedPlan.push({ ...entry, liveExists: true });
+      const absentPlan = planAbsentRestoreEntry(entry, absTarget, snapshot, {
+        allowedRoots, storeDir: dirs.storeDir, scopeOpts: { homeDir: opts.homeDir, configDir: resolveBackupConfigDir(opts), xdgConfigHome: opts.xdgConfigHome, storeDir: dirs.storeDir },
+        classifyPathExclusion, readFileSingleFd: readFileSingleFdForBackup, maxFileBytes: MAX_FILE_BYTES, resolveClosestPhysicalPath, exactFsKey,
+      });
+      if (!absentPlan.ok) return absentPlan;
+      if (absentPlan.skipped) skipped.push(absentPlan.skipped);
+      else verifiedPlan.push(absentPlan.planItem);
       continue;
     }
 
     try {
-      destination = planRestorePath(absTarget, restoreRoots, dirs.storeDir, recovery, linkEntries);
+      destination = planRestorePath(absTarget, restoreRoots, dirs.storeDir, recovery, linkEntries, managedCopyAllowMap);
       const physicalKey = destination.dedupeKey;
       if (physicalKey !== normTargetKey) {
         const dupPhys = claimRestoreTarget(seenResolvedTargets, physicalKey, absTarget, id);
@@ -4572,21 +4552,17 @@ function restoreBackupSnapshotUnlocked(dirs, id, opts = {}) {
       dryRun: true,
       snapshotId: id,
       preRestoreSnapshotId: null,
-      restored: verifiedPlan.map((p) => ({
-        path: p.path,
-        sizeBytes: p.sizeBytes,
-        sha256: p.sha256,
-        action: p.kind === 'absent' ? 'remove' : p.action,
-        ...(p.link ? { detachLink: p.link.path } : {}),
-      })),
+      restored: verifiedPlan.map((p) => buildDryRunRestoreItem(p, readFileSingleFdForBackup, MAX_FILE_BYTES)),
       skipped,
     };
   }
 
   // Pass 2: Pre-restore snapshot with requiredPaths completeness check BEFORE publishing (Round 3 M10)
   // and deferred retention pruning until Pass 3 completes (Round 2 H1).
+  const planCheck = checkApprovedRestorePlan(verifiedPlan, opts, readFileSingleFdForBackup, MAX_FILE_BYTES, exactFsKey);
+  if (!planCheck.ok) return planCheck;
   let preRestoreSnapshotId = null;
-  const preCapturedHashByPath = new Map();
+  let preCapturedEntries = [];
   const existingLivePaths = verifiedPlan.filter((p) => p.liveExists).map((p) => p.path);
   const recoveryLinks = getRecoveryLinks(verifiedPlan);
   if (existingLivePaths.length || recoveryLinks.length) {
@@ -4612,12 +4588,11 @@ function restoreBackupSnapshotUnlocked(dirs, id, opts = {}) {
       };
     }
     preRestoreSnapshotId = preRes.snapshot.id;
-    for (const e of preRes.snapshot.entries || []) {
-      if (e?.kind === 'file' && typeof e.sha256 === 'string') {
-        preCapturedHashByPath.set(exactFsKey(e.path), e.sha256);
-      }
-    }
+    preCapturedEntries = preRes.snapshot.entries || [];
   }
+  const approvedSync = verifyPreRestoreAgainstPreview(verifiedPlan, preCapturedEntries, opts, exactFsKey, preRestoreSnapshotId);
+  if (approvedSync.ok !== true) return approvedSync;
+  const { expectedHashes: preCapturedHashByPath, expectedModes: preExpectedModes } = approvedSync;
 
   // Pass 3: Read/verify and write ONE blob at a time; return structured partial restore details on any error (Round 3 M9)
   const restored = [];
@@ -4636,12 +4611,16 @@ function restoreBackupSnapshotUnlocked(dirs, id, opts = {}) {
   for (const item of verifiedPlan) {
     if (item.kind === 'absent') {
       if (classifyPathExclusion(item.path, { allowedRoots, storeDir: dirs.storeDir }) !== null ||
-          preCapturedHashByPath.get(exactFsKey(item.path)) !== item.createdSha256) {
+          (!isDotfilesLinkCreationReceipt(item) && preCapturedHashByPath.get(exactFsKey(item.path)) !== item.createdSha256)) {
         return makePartialFailure('ECONFLICT', 'Restore refused because the target changed.', item.path);
       }
       const undone = undoCreation(item, readFileSingleFdForBackup, MAX_FILE_BYTES, resolveClosestPhysicalPath);
       if (!undone.ok) return makePartialFailure(undone.code, undone.error, item.path);
       restored.push({ path: item.path, sizeBytes: 0, sha256: null, action: 'remove' });
+      continue;
+    }
+
+    if (item.alreadyMatchesRecovery) {
       continue;
     }
 
@@ -4653,7 +4632,7 @@ function restoreBackupSnapshotUnlocked(dirs, id, opts = {}) {
     }
 
     try {
-      commitRestoreItem(item, blob.buffer, preCapturedHashByPath, replacedLinks);
+      commitRestoreItem(item, blob.buffer, preCapturedHashByPath, replacedLinks, false, preExpectedModes);
       if (item.link) replacedLinks.add(item.link.key);
     } catch (err) {
       return makePartialFailure(err.code || 'EIO', err.message, item.path);
@@ -4702,20 +4681,21 @@ export function restoreBackupSnapshot(id, opts = {}) {
   const storeDir = getBackupStoreDir(opts);
   return withBackupStoreLock(storeDir, (dirs) => restoreBackupSnapshotUnlocked(dirs, id, opts), {
     create: false,
+    lockless: opts.dryRun === true,
     hasExplicitStoreOverride: hasExplicitBackupStoreOverride(opts),
     lockTimeoutMs: opts.lockTimeoutMs,
     staleLockMs: opts.staleLockMs,
   });
 }
 
-async function restoreBackupSnapshotUnlockedAsync(dirs, id, opts = {}) {
+async function restoreBackupSnapshotUnlockedAsync(dirs, rawId, opts = {}) {
   const signal = opts?.signal || null;
   if (signal?.aborted) {
     return { ok: false, code: 'EABORTED', error: 'Backup restore cancelled' };
   }
-  if (!dirs.exists) {
-    return { ok: false, code: 'ENOENT', error: `Snapshot "${String(id ?? '')}" not found` };
-  }
+  const resolved = await resolveRefInStoreAsync(dirs, rawId, loadAllSnapshotsDetailedAsync, { ...opts, signal });
+  if (!resolved.ok) return resolved;
+  const id = resolved.id;
   const got = await readSnapshotManifestFileAsync(dirs.snapshotsDir, id);
   if (signal?.aborted) {
     return { ok: false, code: 'EABORTED', error: 'Backup restore cancelled' };
@@ -4728,6 +4708,7 @@ async function restoreBackupSnapshotUnlockedAsync(dirs, id, opts = {}) {
   const allowedRoots = getAllowedBackupRoots(opts);
   const restoreRoots = getRestoreRoots(allowedRoots);
   const linkEntries = new Map();
+  const managedCopyAllowMap = buildManagedCopyReplacementMap(opts, exactFsKey);
 
   const allowLegacyRemap = snapshot.exactPaths !== true;
   const snapshotEntryKeys = new Set((snapshot.entries || []).map((e) => exactFsKey(e.path)));
@@ -4750,42 +4731,28 @@ async function restoreBackupSnapshotUnlockedAsync(dirs, id, opts = {}) {
     const mappedPath = allowLegacyRemap
       ? remapLegacyConfigEntryPath(entry.path, opts, snapshotEntryKeys)
       : entry.path;
-    const recovery = entry.kind === 'symlink' && snapshot.trigger === 'pre-restore' &&
-      ['file', 'dir', 'junction'].includes(entry.recoveryType) ? entry : null;
-    if (entry.kind === 'symlink' && !recovery) {
-      skipped.push({ path: mappedPath, reason: 'symlink-not-restored' });
-      continue;
-    }
-    if (entry.kind !== 'file' && entry.kind !== 'absent' && !recovery) {
-      skipped.push({ path: mappedPath, reason: 'unsupported-kind' });
-      continue;
-    }
-
+    const recovery = resolveRecoveryEntry(entry, snapshot.trigger);
+    if (entry.kind === 'symlink' && !recovery) { skipped.push({ path: mappedPath, reason: 'symlink-not-restored' }); continue; }
+    if (entry.kind !== 'file' && entry.kind !== 'absent' && !recovery) { skipped.push({ path: mappedPath, reason: 'unsupported-kind' }); continue; }
     const absTarget = path.resolve(mappedPath);
-    if (isWriteLockPath(absTarget)) {
-      return { ok: false, code: 'EINVAL', error: 'Restore target is reserved for the atomic write lock.', path: absTarget };
-    }
+    if (isWriteLockPath(absTarget)) return { ok: false, code: 'EINVAL', error: 'Restore target is reserved for the atomic write lock.', path: absTarget };
     const normTargetKey = exactFsKey(absTarget);
     const dupRaw = claimRestoreTarget(seenResolvedTargets, normTargetKey, absTarget, id);
     if (dupRaw) return dupRaw;
     let destination;
     if (entry.kind === 'absent') {
-      const excl = classifyPathExclusion(absTarget, { allowedRoots, storeDir: dirs.storeDir });
-      if (excl !== null) {
-        return { ok: false, code: 'EACCES', error: `Refused to restore excluded target "${absTarget}" (${excl})`, path: absTarget };
-      }
-      if (!validCreationPath(snapshot.trigger, absTarget) || snapshot.exactPaths !== true) {
-        return { ok: false, code: 'ECORRUPT', error: 'Unrecognized Doctor creation receipt' };
-      }
-      const live = checkCreatedFile(entry, readFileSingleFdForBackup, MAX_FILE_BYTES, resolveClosestPhysicalPath);
-      if (!live.ok) return live;
-      if (live.missing) skipped.push({ path: absTarget, reason: 'already-absent' });
-      else verifiedPlan.push({ ...entry, liveExists: true });
+      const absentPlan = planAbsentRestoreEntry(entry, absTarget, snapshot, {
+        allowedRoots, storeDir: dirs.storeDir, scopeOpts: { homeDir: opts.homeDir, configDir: resolveBackupConfigDir(opts), xdgConfigHome: opts.xdgConfigHome, storeDir: dirs.storeDir },
+        classifyPathExclusion, readFileSingleFd: readFileSingleFdForBackup, maxFileBytes: MAX_FILE_BYTES, resolveClosestPhysicalPath, exactFsKey,
+      });
+      if (!absentPlan.ok) return absentPlan;
+      if (absentPlan.skipped) skipped.push(absentPlan.skipped);
+      else verifiedPlan.push(absentPlan.planItem);
       continue;
     }
 
     try {
-      destination = planRestorePath(absTarget, restoreRoots, dirs.storeDir, recovery, linkEntries);
+      destination = planRestorePath(absTarget, restoreRoots, dirs.storeDir, recovery, linkEntries, managedCopyAllowMap);
       const physicalKey = destination.dedupeKey;
       if (physicalKey !== normTargetKey) {
         const dupPhys = claimRestoreTarget(seenResolvedTargets, physicalKey, absTarget, id);
@@ -4819,25 +4786,16 @@ async function restoreBackupSnapshotUnlockedAsync(dirs, id, opts = {}) {
   }
 
   if (dryRun) {
-    return {
-      ok: true,
-      dryRun: true,
-      snapshotId: id,
-      preRestoreSnapshotId: null,
-      restored: verifiedPlan.map((p) => ({
-        path: p.path,
-        sizeBytes: p.sizeBytes,
-        sha256: p.sha256,
-        action: p.kind === 'absent' ? 'remove' : p.action,
-        ...(p.link ? { detachLink: p.link.path } : {}),
-      })),
-      skipped,
-    };
+    const preview = await buildAsyncDryRunRestoreItems(verifiedPlan, readFileSingleFdForBackupAsync, MAX_FILE_BYTES, { signal, yieldTick: yieldAsyncTick });
+    if (!preview.ok) return preview;
+    return { ok: true, dryRun: true, snapshotId: id, preRestoreSnapshotId: null, restored: preview.restored, skipped };
   }
 
   // Pass 2: Pre-restore safety snapshot (async/non-blocking)
+  const planCheck = await checkApprovedRestorePlanAsync(verifiedPlan, opts, readFileSingleFdForBackupAsync, MAX_FILE_BYTES, exactFsKey, signal);
+  if (!planCheck.ok) return planCheck;
   let preRestoreSnapshotId = null;
-  const preCapturedHashByPath = new Map();
+  let preCapturedEntries = [];
   const existingLivePaths = verifiedPlan.filter((p) => p.liveExists).map((p) => p.path);
   const recoveryLinks = getRecoveryLinks(verifiedPlan);
   if (existingLivePaths.length || recoveryLinks.length) {
@@ -4865,12 +4823,11 @@ async function restoreBackupSnapshotUnlockedAsync(dirs, id, opts = {}) {
       };
     }
     preRestoreSnapshotId = preRes.snapshot.id;
-    for (const e of preRes.snapshot.entries || []) {
-      if (e?.kind === 'file' && typeof e.sha256 === 'string') {
-        preCapturedHashByPath.set(exactFsKey(e.path), e.sha256);
-      }
-    }
+    preCapturedEntries = preRes.snapshot.entries || [];
   }
+  const approvedAsync = verifyPreRestoreAgainstPreview(verifiedPlan, preCapturedEntries, opts, exactFsKey, preRestoreSnapshotId);
+  if (approvedAsync.ok !== true) return approvedAsync;
+  const { expectedHashes: preCapturedHashByPath, expectedModes: preExpectedModes } = approvedAsync;
 
   // Pass 3: Read/verify and write ONE blob at a time, yielding between entries
   const restored = [];
@@ -4894,12 +4851,16 @@ async function restoreBackupSnapshotUnlockedAsync(dirs, id, opts = {}) {
 
     if (item.kind === 'absent') {
       if (classifyPathExclusion(item.path, { allowedRoots, storeDir: dirs.storeDir }) !== null ||
-          preCapturedHashByPath.get(exactFsKey(item.path)) !== item.createdSha256) {
+          (!isDotfilesLinkCreationReceipt(item) && preCapturedHashByPath.get(exactFsKey(item.path)) !== item.createdSha256)) {
         return makePartialFailure('ECONFLICT', 'Restore refused because the target changed.', item.path);
       }
       const undone = undoCreation(item, readFileSingleFdForBackup, MAX_FILE_BYTES, resolveClosestPhysicalPath);
       if (!undone.ok) return makePartialFailure(undone.code, undone.error, item.path);
       restored.push({ path: item.path, sizeBytes: 0, sha256: null, action: 'remove' });
+      continue;
+    }
+
+    if (item.alreadyMatchesRecovery) {
       continue;
     }
 
@@ -4913,7 +4874,7 @@ async function restoreBackupSnapshotUnlockedAsync(dirs, id, opts = {}) {
 
     // Validate physical parent containment AFTER async decompression and BEFORE creating directories
     try {
-      await commitRestoreItem(item, blob.buffer, preCapturedHashByPath, replacedLinks, true);
+      await commitRestoreItem(item, blob.buffer, preCapturedHashByPath, replacedLinks, true, preExpectedModes);
       if (item.link) replacedLinks.add(item.link.key);
     } catch (err) {
       return makePartialFailure(err.code || 'EIO', err.message, item.path);
@@ -4959,6 +4920,7 @@ export async function restoreBackupSnapshotAsync(id, opts = {}) {
     async (dirs) => restoreBackupSnapshotUnlockedAsync(dirs, id, opts),
     {
       create: false,
+      lockless: opts.dryRun === true,
       hasExplicitStoreOverride: hasExplicitBackupStoreOverride(opts),
       lockTimeoutMs: opts.lockTimeoutMs,
       staleLockMs: opts.staleLockMs,
@@ -4967,36 +4929,39 @@ export async function restoreBackupSnapshotAsync(id, opts = {}) {
   );
 }
 
-/** Pin (or unpin) a snapshot so retention never removes it (#259). */
+const BACKUP_OPS_HELPERS = {
+  loadAllSnapshotsDetailed,
+  loadAllSnapshotsDetailedAsync,
+  readSnapshotManifestFile,
+  readSnapshotManifestFileAsync,
+  writeFileAtomicSecure,
+  writeFileAtomicSecureAsync,
+  scanBlobSizes,
+  scanBlobSizesAsync,
+  gcUnreferencedBlobs,
+  gcUnreferencedBlobsAsync,
+  gcOrphanedSkillSyncManifests: (storeDir, survivingRecords) => gcOrphanedSkillSyncManifests(storeDir, survivingRecords, noteGcError),
+  gcOrphanedSkillSyncManifestsAsync: (storeDir, survivingRecords, o) => gcOrphanedSkillSyncManifestsAsync(storeDir, survivingRecords, noteGcError, o),
+  joinGcWarning,
+  maxManifestBytes: MAX_MANIFEST_BYTES,
+};
+
+/** Pin (or unpin) a snapshot so retention never removes it (#259, #645). */
 export function setBackupSnapshotPinned(id, pinned, opts = {}) {
-  if (!isValidSnapshotId(id)) {
-    return { ok: false, code: 'EINVAL', error: `Invalid snapshot ID "${String(id ?? '')}"` };
-  }
   return withBackupStoreLock(
     getBackupStoreDir(opts),
-    (dirs) => {
-      if (!dirs.exists) return { ok: false, code: 'ENOENT', error: `Snapshot "${id}" not found` };
-      const got = readSnapshotManifestFile(dirs.snapshotsDir, id);
-      if (!got.ok) return got;
-      try {
-        const next = { ...got.snapshot, pinned: Boolean(pinned) };
-        const payload = JSON.stringify(next, null, 2) + '\n';
-        const limit = Number(opts.maxManifestBytes) > 0 ? Number(opts.maxManifestBytes) : MAX_MANIFEST_BYTES;
-        if (Buffer.byteLength(payload, 'utf8') > limit) {
-          return { ok: false, code: 'EMANIFESTSIZE', error: `Snapshot "${id}" manifest is too large to pin` };
-        }
-        writeFileAtomicSecure(got.filePath, payload, 0o600);
-      } catch (err) {
-        return { ok: false, code: err?.code || 'EIO', error: err?.message || String(err) };
-      }
-      return { ok: true, id, pinned: Boolean(pinned) };
-    },
-    {
-      create: false,
-      hasExplicitStoreOverride: hasExplicitBackupStoreOverride(opts),
-      lockTimeoutMs: opts.lockTimeoutMs,
-      staleLockMs: opts.staleLockMs,
-    }
+    (dirs) => pinSnapshotUnlocked(dirs, id, pinned, opts, BACKUP_OPS_HELPERS),
+    { create: false, hasExplicitStoreOverride: hasExplicitBackupStoreOverride(opts), lockTimeoutMs: opts.lockTimeoutMs, staleLockMs: opts.staleLockMs }
+  );
+}
+
+/** Non-blocking async variant of `setBackupSnapshotPinned` for TUI and async callers (#645). */
+export async function setBackupSnapshotPinnedAsync(id, pinned, opts = {}) {
+  if (opts?.signal?.aborted) return { ok: false, code: 'EABORTED', error: 'Backup pin cancelled' };
+  return withBackupStoreLockAsync(
+    getBackupStoreDir(opts),
+    (dirs) => pinSnapshotUnlockedAsync(dirs, id, pinned, opts, BACKUP_OPS_HELPERS),
+    { create: false, hasExplicitStoreOverride: hasExplicitBackupStoreOverride(opts), lockTimeoutMs: opts.lockTimeoutMs, staleLockMs: opts.staleLockMs, signal: opts.signal }
   );
 }
 
@@ -5022,206 +4987,21 @@ export function tryWithBackupStoreLock(opts, fn) {
  * @boundary Validates snapshot IDs, rejects symlink targets, deletes snapshot metadata under store lock, and garbage-collects unreferenced blobs.
  */
 export function deleteBackupSnapshot(id, opts = {}) {
-  if (!isValidSnapshotId(id)) {
-    return { ok: false, code: 'EINVAL', error: `Invalid snapshot ID "${String(id ?? '')}"` };
-  }
-  const storeDir = getBackupStoreDir(opts);
   return withBackupStoreLock(
-    storeDir,
-    (dirs) => {
-      if (!dirs.exists) {
-        return { ok: false, code: 'ENOENT', error: `Snapshot "${id}" not found` };
-      }
-      const snapPath = path.join(dirs.snapshotsDir, `${id}.json`);
-      try {
-        const lst = fs.lstatSync(snapPath);
-        if (lst.isSymbolicLink() || !lst.isFile()) {
-          return { ok: false, code: 'EACCES', error: `Refused to delete non-file or symlink snapshot "${id}"` };
-        }
-        fs.unlinkSync(snapPath);
-      } catch (err) {
-        if (err?.code === 'ENOENT') {
-          return { ok: false, code: 'ENOENT', error: `Snapshot "${id}" not found` };
-        }
-        return { ok: false, code: err?.code || 'EIO', error: err?.message || String(err) };
-      }
-
-      const loaded = loadAllSnapshotsDetailed(dirs.snapshotsDir);
-      if (!loaded.ok) {
-        const { totalBytes } = scanBlobSizes(dirs.blobsDir);
-        return {
-          ok: true,
-          id,
-          removedBlobs: 0,
-          freedBytes: 0,
-          remainingSnapshots: loaded.records.length,
-          totalBlobBytes: totalBytes,
-          gcSkipped: true,
-          scanErrors: loaded.scanErrors,
-        };
-      }
-      const gc = gcUnreferencedBlobs(dirs.blobsDir, loaded.records);
-      const warning = joinGcWarning('', gc.errors);
-      return {
-        ok: true,
-        id,
-        ...(warning ? { warning } : {}),
-        gcErrors: gc.errors,
-        removedBlobs: gc.removedBlobs,
-        freedBytes: gc.freedBytes,
-        remainingSnapshots: loaded.records.length,
-        totalBlobBytes: gc.remainingBytes,
-        gcSkipped: false,
-        scanErrors: [],
-      };
-    },
-    {
-      create: false,
-      hasExplicitStoreOverride: hasExplicitBackupStoreOverride(opts),
-      lockTimeoutMs: opts.lockTimeoutMs,
-      staleLockMs: opts.staleLockMs,
-    }
+    getBackupStoreDir(opts),
+    (dirs) => deleteSnapshotUnlocked(dirs, id, opts, BACKUP_OPS_HELPERS),
+    { create: false, hasExplicitStoreOverride: hasExplicitBackupStoreOverride(opts), lockTimeoutMs: opts.lockTimeoutMs, staleLockMs: opts.staleLockMs }
   );
 }
 
-const EXPORT_FORMAT_VERSION = 1;
-const MAX_EXPORT_REDACT_CHARS = 256 * 1024;
-
-/**
- * Replace a home-directory prefix with `~` so a shared manifest does not name the local user.
- *
- * @param {string} p
- * @param {string} homeDir
- * @returns {string}
- */
-function tildeHomePath(p, homeDir) {
-  const value = String(p ?? '');
-  if (!homeDir) return value;
-  const home = homeDir.replace(/[\\/]+$/, '');
-  const cmp = IS_WIN ? (x) => x.toLowerCase().replace(/\\/g, '/') : (x) => x;
-  if (cmp(value) === cmp(home)) return '~';
-  const prefix = cmp(value.slice(0, home.length + 1));
-  if (prefix === cmp(`${home}/`) || prefix === cmp(`${home}\\`)) return `~/${value.slice(home.length + 1).replace(/\\/g, '/')}`;
-  return value;
-}
-
-/**
- * Redact one exported file: structural env/header/secret-key masking, then the regex secret and home-path scrub.
- * Content that cannot be redacted completely and validly is refused, never written.
- *
- * @param {Buffer} buf
- * @param {string} entryPath
- * @param {string} homeDir
- * @returns {{ ok: true, buffer: Buffer, redacted: boolean } | { ok: false, reason: string }}
- */
-function redactExportBuffer(buf, entryPath, homeDir) {
-  if (isBinaryBuffer(buf)) return { ok: false, reason: 'binary-not-redactable' };
-  const text = buf.toString('utf8');
-  // The regex scrub keeps only the tail of very large inputs: refuse rather than truncate.
-  if (text.length > MAX_EXPORT_REDACT_CHARS) return { ok: false, reason: 'too-large-to-redact' };
-  const format = inferStructuredFormat(entryPath, text);
-  const masked = maskStructuredSecrets(text, { format });
-  const out = redactSecretsText(masked.text, { homeDir });
-  if (format === 'json') {
-    let validBefore = true;
-    try {
-      parseJsoncWithSpans(text);
-    } catch {
-      validBefore = false;
-    }
-    if (validBefore) {
-      try {
-        parseJsoncWithSpans(out);
-      } catch {
-        return { ok: false, reason: 'redaction-invalid-json' };
-      }
-    }
-  }
-  return { ok: true, buffer: Buffer.from(out, 'utf8'), redacted: out !== text };
-}
-
-function encodeExportSegment(seg) {
-  return seg.replace(/[%\\/:*?"<>|\x00-\x1f]/g, (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0')}`);
-}
-
-function mapEntryToExportRelPath(entryPath, { homeDir, configDir, platform = process.platform }) {
-  const isWinSource = platform === 'win32' || /^[A-Za-z]:[\\/]/.test(entryPath);
-  const splitRe = isWinSource ? /[\\/]+/ : /\/+/;
-  const sanitizeSegs = (rawRel) =>
-    rawRel
-      .split(splitRe)
-      .filter((s) => s && s !== '.' && s !== '..')
-      .map(encodeExportSegment);
-
-  // Preserve literal POSIX backslashes when mapping paths from POSIX snapshots (Round 3 M16)
-  if (!isWinSource && entryPath.startsWith('/')) {
-    const stripPrefix = (full, base) => {
-      if (!base) return null;
-      const basePosix = base.replace(/\/+$/, '');
-      if (full === basePosix) return '';
-      if (full.startsWith(`${basePosix}/`)) return full.slice(basePosix.length + 1);
-      return null;
-    };
-    const relCfg = stripPrefix(entryPath, configDir);
-    if (relCfg !== null) {
-      const segs = sanitizeSegs(relCfg);
-      if (segs.length > 0) return path.join('config', ...segs);
-    }
-    const relHome = stripPrefix(entryPath, homeDir);
-    if (relHome !== null) {
-      const segs = sanitizeSegs(relHome);
-      if (segs.length > 0) return path.join('home', ...segs);
-    }
-    const restSegs = sanitizeSegs(entryPath.slice(1));
-    return path.join('root', ...restSegs);
-  }
-
-  const abs = path.resolve(entryPath);
-  if (configDir && isPathInsideOrEqual(abs, configDir)) {
-    const rel = path.relative(configDir, abs);
-    const segs = sanitizeSegs(rel);
-    if (segs.length > 0) return path.join('config', ...segs);
-  }
-  if (homeDir && isPathInsideOrEqual(abs, homeDir)) {
-    const rel = path.relative(homeDir, abs);
-    const segs = sanitizeSegs(rel);
-    if (segs.length > 0) return path.join('home', ...segs);
-  }
-
-  const parsed = path.parse(abs);
-  const driveTag = /^[A-Za-z]:/.test(parsed.root) ? `drive_${parsed.root[0].toLowerCase()}` : 'root';
-  const restSegs = sanitizeSegs(abs.slice(parsed.root.length));
-  return path.join(driveTag, ...restSegs);
-}
-
-function validateAncestorsNoSymlinkEscape(targetDir, rootDir) {
-  const realRoot = fs.realpathSync(rootDir);
-  const rel = path.relative(realRoot, targetDir);
-  if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
-    return { ok: false, error: `Export path escapes destination directory: ${targetDir}` };
-  }
-  if (!rel) return { ok: true };
-
-  let cur = realRoot;
-  const splitRe = IS_WIN ? /[\\/]+/ : /\/+/;
-  for (const seg of rel.split(splitRe).filter(Boolean)) {
-    cur = path.join(cur, seg);
-    try {
-      const lst = fs.lstatSync(cur);
-      if (lst.isSymbolicLink()) {
-        return { ok: false, error: `Refused symlinked export ancestor directory: ${cur}` };
-      }
-      if (!lst.isDirectory()) {
-        return { ok: false, error: `Export ancestor is not a directory: ${cur}` };
-      }
-    } catch (err) {
-      if (err?.code === 'ENOENT') {
-        return { ok: true };
-      }
-      return { ok: false, error: err?.message || String(err) };
-    }
-  }
-  return { ok: true };
+/** Non-blocking async variant of `deleteBackupSnapshot` for TUI and async callers (#645). */
+export async function deleteBackupSnapshotAsync(id, opts = {}) {
+  if (opts?.signal?.aborted) return { ok: false, code: 'EABORTED', error: 'Backup delete cancelled' };
+  return withBackupStoreLockAsync(
+    getBackupStoreDir(opts),
+    (dirs) => deleteSnapshotUnlockedAsync(dirs, id, opts, BACKUP_OPS_HELPERS),
+    { create: false, hasExplicitStoreOverride: hasExplicitBackupStoreOverride(opts), lockTimeoutMs: opts.lockTimeoutMs, staleLockMs: opts.staleLockMs, signal: opts.signal }
+  );
 }
 
 /**
@@ -5262,10 +5042,10 @@ export function exportBackupSnapshot(id, destDir, opts = {}) {
   return withBackupStoreLock(
     storeDir,
     (dirs) => {
-      if (!dirs.exists) {
-        return { ok: false, code: 'ENOENT', error: `Snapshot "${String(id ?? '')}" not found` };
-      }
-      const got = readSnapshotManifestFile(dirs.snapshotsDir, id);
+      const resolved = resolveRefInStore(dirs, id, loadAllSnapshotsDetailed, opts);
+      if (!resolved.ok) return resolved;
+      const snapId = resolved.id;
+      const got = readSnapshotManifestFile(dirs.snapshotsDir, snapId);
       if (!got.ok) return got;
 
       const { snapshot } = got;
@@ -5286,6 +5066,7 @@ export function exportBackupSnapshot(id, destDir, opts = {}) {
           homeDir,
           configDir,
           platform: snapshot.platform || process.platform,
+          isPathInsideOrEqual,
         });
         const outPath = path.resolve(absDest, relPath);
         if (isWriteLockPath(outPath)) {
@@ -5312,12 +5093,9 @@ export function exportBackupSnapshot(id, destDir, opts = {}) {
         });
       }
 
-      fs.mkdirSync(absDest, { recursive: true, mode: 0o700 });
-      const destPost = fs.lstatSync(absDest);
-      if (destPost.isSymbolicLink() || !destPost.isDirectory()) {
-        return { ok: false, code: 'EACCES', error: 'Export destination must be a non-symlink directory' };
-      }
-      const realDest = fs.realpathSync(absDest);
+      const destCheck = ensureCleanExportDestination(absDest, { redact });
+      if (!destCheck.ok) return destCheck;
+      const realDest = destCheck.realDest;
 
       const exported = [];
       /** @type {Array<{ path: string, relPath: string, sha256: string }>} */
@@ -5350,7 +5128,7 @@ export function exportBackupSnapshot(id, destDir, opts = {}) {
         let outBuf = blob.buffer;
         let wasRedacted = false;
         if (redact) {
-          const red = redactExportBuffer(blob.buffer, item.originalPath, homeDir);
+          const red = redactExportBuffer(blob.buffer, item.originalPath, homeDir, isBinaryBuffer);
           if (red.ok === false) {
             skipped.push({ path: item.originalPath, reason: red.reason });
             continue;
@@ -5400,7 +5178,7 @@ export function exportBackupSnapshot(id, destDir, opts = {}) {
 
       return {
         ok: true,
-        snapshotId: id,
+        snapshotId: snapId,
         destDir: realDest,
         manifestPath: manifestOut,
         redacted: redact,
@@ -5419,19 +5197,38 @@ export function exportBackupSnapshot(id, destDir, opts = {}) {
       hasExplicitStoreOverride: hasExplicitBackupStoreOverride(opts),
       lockTimeoutMs: opts.lockTimeoutMs,
       staleLockMs: opts.staleLockMs,
+      lockless: opts.lockless === true,
     }
   );
 }
 
-/**
- * @param {unknown} rel
- * @returns {boolean}
- */
-function isSafeExportRelPath(rel) {
-  if (typeof rel !== 'string' || !rel || rel.includes('\0') || rel.length > 4096) return false;
-  if (rel.startsWith('/') || rel.startsWith('\\') || /^[A-Za-z]:/.test(rel)) return false;
-  const segs = rel.split(/[\\/]+/);
-  return segs.length > 1 && segs.every((seg) => seg && seg !== '.' && seg !== '..');
+/** Non-blocking async variant of `exportBackupSnapshot` for TUI callers (#645). */
+export async function exportBackupSnapshotAsync(id, destDir, opts = {}) {
+  if (opts?.signal?.aborted) return { ok: false, code: 'EABORTED', error: 'Backup export cancelled' };
+  if (typeof destDir !== 'string' || !destDir.trim()) return { ok: false, code: 'EINVAL', error: 'Export destination directory is required' };
+  if (isRemoteOrWslUncPath(destDir)) return { ok: false, code: 'EACCES', error: 'Refused to export to remote/UNC path' };
+  const absDest = path.resolve(destDir.trim());
+  if (isWriteLockPath(absDest)) return { ok: false, code: 'EINVAL', error: 'Export destination is reserved for the atomic write lock.' };
+  const homeDir = path.resolve(opts.homeDir || os.homedir());
+  const configDir = resolveBackupConfigDir(opts);
+  if (exactFsKey(absDest) === exactFsKey(path.parse(absDest).root) || exactFsKey(absDest) === exactFsKey(homeDir)) {
+    return { ok: false, code: 'EACCES', error: 'Refused to export directly into filesystem root or home directory' };
+  }
+  try {
+    const lst = await fs.promises.lstat(absDest);
+    if (lst.isSymbolicLink() || !lst.isDirectory()) return { ok: false, code: 'EACCES', error: 'Export destination must be a non-symlink directory' };
+  } catch (err) {
+    if (err?.code !== 'ENOENT') return { ok: false, code: err?.code || 'EIO', error: err?.message || String(err) };
+  }
+  const storeDir = getBackupStoreDir(opts);
+  return withBackupStoreLockAsync(
+    storeDir,
+    (dirs) => exportBackupSnapshotUnlockedAsync(dirs, id, destDir, { ...opts, absDest, homeDir, configDir }, {
+      resolveRefInStoreAsync, loadAllSnapshotsDetailedAsync, readSnapshotManifestFileAsync, readAndVerifyBlobAsync,
+      yieldAsyncTick, isPathInsideOrEqual, exactFsKey, isBinaryBuffer, writeFileAtomicSecureAsync, maxFileBytes: MAX_FILE_BYTES,
+    }),
+    { create: false, hasExplicitStoreOverride: hasExplicitBackupStoreOverride(opts), lockTimeoutMs: opts.lockTimeoutMs, staleLockMs: opts.staleLockMs, signal: opts.signal }
+  );
 }
 
 /**
@@ -5528,7 +5325,7 @@ export function importBackupSnapshot(srcDir, opts = {}) {
     }
     const relPath =
       relByPath.get(entry.path) ??
-      mapEntryToExportRelPath(entry.path, { homeDir, configDir, platform: manifest.platform || process.platform });
+      mapEntryToExportRelPath(entry.path, { homeDir, configDir, platform: manifest.platform || process.platform, isPathInsideOrEqual });
     if (!isSafeExportRelPath(relPath)) {
       return { ok: false, code: 'EACCES', error: `Import path traversal blocked for "${entry.path}"` };
     }

@@ -354,10 +354,10 @@ test('#810 (6): root help and docs/cli-reference.md document shell, errors, dotf
   const plain = stripAnsi(help.stdout);
   assert.match(plain, /hm errors \[list\|upload\|dismiss\|clear\]/);
   assert.match(plain, /hm dotfiles <status\|link\|unlink\|export\|prot/);
-  assert.match(plain, /hm backup <create\|list\|show\|diff\|restore\|de/);
+  assert.match(plain, /hm backup <create\|list\|show\|diff\|restore\|ro/);
   assert.match(plain, /hm shell \[--show <name\|path>\] \[--diff \[name/);
   const sharedSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'cli', 'shared.js'), 'utf8');
-  assert.match(sharedSrc, /backup:\s*'hm backup <create\|list\|show\|diff\|restore\|delete\|prune\|export\|import>'/);
+  assert.match(sharedSrc, /backup:\s*'hm backup <create\|list\|show\|diff\|restore\|rollback\|pin\|unpin\|delete\|prune\|export\|import>'/);
   assert.match(sharedSrc, /dotfiles:\s*'hm dotfiles <status\|link\|unlink\|export\|protect>'/);
   assert.match(sharedSrc, /errors:\s*'hm errors \[list\|upload\|dismiss\|clear\]'/);
 

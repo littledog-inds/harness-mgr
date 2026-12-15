@@ -3329,8 +3329,8 @@ export async function runSmokeSuite(opts) {
         recordCheck(
           sandboxMutatingChecks,
           'sandbox:backup-diff-redacted',
-          diffRes.status === 0 && Boolean(modifiedFile) && !diffLeak,
-          `modified=${Boolean(modifiedFile)} canaryLeaked=${Boolean(diffLeak)}`
+          diffRes.status === 1 && diffParsed.value?.ok === true && diffParsed.value?.hasErrors === false && Boolean(modifiedFile) && !diffLeak,
+          `exit=${diffRes.status} ok=${Boolean(diffParsed.value?.ok)} hasErrors=${Boolean(diffParsed.value?.hasErrors)} modified=${Boolean(modifiedFile)} canaryLeaked=${Boolean(diffLeak)}`
         );
 
         // Confirm guard: restore without --yes under --no-input MUST exit 2

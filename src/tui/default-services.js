@@ -75,6 +75,10 @@ function snapshotSettingsSession(session) {
   sessionSnapshot ||= cachedAutoBackupModule.createSessionSnapshot();
   return sessionSnapshot(session);
 }
+function getSettingsSessionBackupId(session) {
+  return sessionSnapshot?.getBackupId?.(session) || null;
+}
+snapshotSettingsSession.getBackupId = getSettingsSessionBackupId;
 function injectsConfigIo(services) {
   return ['loadConfig', 'saveConfig', 'saveConfigSafe', 'replaceConfigSafe'].some(
     (n) => typeof services[n] === 'function'
@@ -223,13 +227,16 @@ const DEFAULT_TUI_SERVICES = Object.freeze({
       ? cachedBackupModule.createPreMutationBackup(...args)
       : loadBackupModule().then((m) => m.createPreMutationBackup(...args)),
   createPreMutationBackupAsync: (...args) => loadBackupModule().then((m) => m.createPreMutationBackupAsync(...args)),
-  // Never wait on the store lock: our own background snapshot could not release it while we block.
-  setBackupSnapshotPinned: (id, pinned) =>
-    loadBackupModule().then((m) => m.setBackupSnapshotPinned(id, pinned, { lockTimeoutMs: 0 })),
+  // Non-blocking async lock acquisition so pinning/deleting/pruning/exporting never stalls the TUI (#645).
+  setBackupSnapshotPinned: (...args) => loadBackupModule().then((m) => m.setBackupSnapshotPinnedAsync(...args)),
+  deleteBackupSnapshot: (...args) => loadBackupModule().then((m) => m.deleteBackupSnapshotAsync(...args)),
+  pruneBackupStore: (...args) => loadBackupModule().then((m) => m.pruneBackupStoreAsync(...args)),
+  exportBackupSnapshot: (...args) => loadBackupModule().then((m) => m.exportBackupSnapshotAsync(...args)),
   runAutoBackup: (...args) => loadAutoBackupModule().then((m) => m.runAutoBackup(...args)),
   preloadAutoBackup: () => loadAutoBackupModule().catch(() => {}),
   currentBackupScope: () => cachedAutoBackupModule?.stateScope() ?? null,
   snapshotSettingsSession,
+  getSettingsSessionBackupId,
   diffBackupSnapshot: (...args) => loadBackupModule().then((m) => m.diffBackupSnapshotAsync(...args)),
   restoreBackupSnapshot: (...args) => loadBackupModule().then((m) => m.restoreBackupSnapshotAsync(...args)),
   shouldEmitTerminalOsc,

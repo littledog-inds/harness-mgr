@@ -3064,7 +3064,8 @@ export async function runLiveMutateSuite(opts, deps = {}) {
 
           const diffRes = await hmRunner.runHm(['backup', 'diff', precheckBackupId, '--json']);
           const diffJson = parseJsonSafe(diffRes.stdout);
-          const diffOk = Boolean(diffRes.ok && diffJson.ok && diffJson.data?.ok === true && diffJson.data?.hasErrors === false);
+          const diffHasNonErrorChanges = diffRes.exitCode === 1 && diffJson.data?.hasDifferences === true;
+          const diffOk = Boolean((diffRes.ok || diffHasNonErrorChanges) && diffJson.ok && diffJson.data?.ok === true && diffJson.data?.hasErrors === false);
           checks.push({ name: 'backup-diff', ok: diffOk });
           if (!diffOk) {
             flowFindings.push({

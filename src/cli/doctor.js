@@ -2405,6 +2405,7 @@ export async function runDoctorFixCli(
     failed,
   };
   const exitCode = cancelled ? 130 : ok ? 0 : 1;
+  if (backupIds.length > 0) ctx.activity?.set?.({ backupId: backupIds[backupIds.length - 1] });
   if (cancelled) ctx.activity?.set({ outcome: 'cancelled' });
 
   if (isJson) {

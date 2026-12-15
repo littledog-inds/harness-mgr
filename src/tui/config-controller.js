@@ -41,7 +41,7 @@ export class ConfigController {
     });
   }
 
-  recordConfigActivity = (keys, res, summary) => {
+  recordConfigActivity = (keys, res, summary, backupId = null) => {
     const { state } = this.session;
     const targets = (Array.isArray(keys) ? keys : []).filter((k) => !this.UNLOGGED_CONFIG_KEYS.has(k));
     if (Array.isArray(keys) && keys.length > 0 && targets.length === 0) return;
@@ -51,6 +51,7 @@ export class ConfigController {
         targets,
         outcome: res?.ok ? 'ok' : 'failed',
         summary,
+        ...(backupId ? { backupId } : {}),
         ...(res?.ok ? {} : { error: res?.error || 'write error' }),
       },
       { config: res?.ok && res.config ? res.config : state.config }
@@ -59,7 +60,12 @@ export class ConfigController {
 
   persistConfig = (patch, expectedFields = undefined) => {
     const { passedRemoteOpts, state, notices, remoteRequested, remote, lifecycle, screen } = this.session;
-    const { snapshotSettingsSession: requestSettingsSnapshot, saveConfig, loadConfig } = this.session.services;
+    const {
+      snapshotSettingsSession: requestSettingsSnapshot,
+      getSettingsSessionBackupId,
+      saveConfig,
+      loadConfig,
+    } = this.session.services;
     const keys = Object.keys(patch || {});
     if (
       getInputSource() === 'remote' &&
@@ -77,12 +83,19 @@ export class ConfigController {
       return { ok: false, code: 'REMOTE_SESSION', error, config: state.config, path: '' };
     }
     // Covers shortcuts too (view, density, icons); one snapshot per Preferences window or session.
-    const backup = requestSettingsSnapshot?.(state.settingsModal || state);
+    const sessionObj = state.settingsModal || state;
+    const backup = requestSettingsSnapshot?.(sessionObj);
+    const settingsBackupId =
+      backup?.backupId ||
+      backup?.snapshot?.id ||
+      getSettingsSessionBackupId?.(sessionObj) ||
+      requestSettingsSnapshot?.getBackupId?.(sessionObj) ||
+      null;
     const res = saveConfig(patch, { keepRemoteDisabled: remoteRequested, expectedFields });
     if (res?.ok && res.config?.remoteControlEnabled === false) {
       remote.stopRemoteControl('Remote control disabled');
     }
-    this.recordConfigActivity(Object.keys(patch || {}), res, 'Preferences saved');
+    this.recordConfigActivity(Object.keys(patch || {}), res, 'Preferences saved', settingsBackupId);
     if (!res?.ok) {
       const codePart = res?.code ? ` (${res.code})` : '';
       notices.setNotice('error', `Failed to save config${codePart}: ${res?.error || 'write error'}`);
@@ -100,7 +113,7 @@ export class ConfigController {
     return res;
   };
 
-  replacePersistedConfig = (nextConfig, expectedHash = undefined) => {
+  replacePersistedConfig = (nextConfig, expectedHash = undefined, backupId = null) => {
     const { remoteRequested, remote, notices, state } = this.session;
     const { replaceConfigSafe, loadConfig } = this.session.services;
     // "Reset all" restores defaults, which must not quietly turn remote control back on.
@@ -108,7 +121,7 @@ export class ConfigController {
     if (res?.ok && res.config?.remoteControlEnabled === false) {
       remote.stopRemoteControl('Remote control disabled');
     }
-    this.recordConfigActivity([], res, 'Preferences reset');
+    this.recordConfigActivity([], res, 'Preferences reset', backupId);
     if (!res?.ok) {
       const codePart = res?.code ? ` (${res.code})` : '';
       notices.setNotice('error', `Failed to reset config${codePart}: ${res?.error || 'write error'}`);

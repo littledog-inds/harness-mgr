@@ -159,5 +159,6 @@ export async function configureLspAfterInstall(ctx, target, selection, deps = {}
   if (harnesses.some((t) => t.id === 'claude' && (t.status === 'added' || t.status === 'replaced'))) {
     log(c.dim('  Claude Code loads the hm-lsp plugin when its next session starts.'));
   }
+  if (applied.backupId) ctx?.activity?.set?.({ backupId: applied.backupId });
   return { ok: applied.ok, value: { configure: true, serverName: plan.serverName, command: plan.command, backupId: applied.backupId, harnesses } };
 }

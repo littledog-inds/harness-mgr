@@ -200,8 +200,9 @@ export async function cmdLog(ctx) {
   } else {
     for (const e of entries) {
       const targets = e.targets.length > 0 ? `${c.bold(cleanSingleLine(e.targets.join(', ')))}  ` : '';
+      const backupPart = e.backupId ? `  ${c.gray(`backup:${cleanSingleLine(e.backupId)}`)}` : '';
       lines.push(
-        `  ${c.gray(formatLocalTimestamp(e.timestamp))}  ${padRight(e.source, 3)}  ${c.cyan(padRight(e.action, 11))} ${colorOutcome(e.outcome)} ${padRight(formatDuration(e.durationMs), 7)} ${targets}${cleanSingleLine(e.summary)}`
+        `  ${c.gray(formatLocalTimestamp(e.timestamp))}  ${padRight(e.source, 3)}  ${c.cyan(padRight(e.action, 11))} ${colorOutcome(e.outcome)} ${padRight(formatDuration(e.durationMs), 7)} ${targets}${cleanSingleLine(e.summary)}${backupPart}`
       );
       if (e.error) lines.push(`      ${c.red(`error: ${cleanSingleLine(e.error)}`)}`);
     }

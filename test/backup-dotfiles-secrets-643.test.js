@@ -186,9 +186,9 @@ test('#643 backup diff never shows opaque MCP keys in CLI, TUI or MCP output', a
     assert.match(coreText, /old/);
     assert.match(coreText, /new/);
 
-    // CLI
+    // CLI (#645: diff exits 1 when files differ)
     const cli = runHm(['backup', 'diff', snap.snapshot.id, '--json'], sb);
-    assert.equal(cli.status, 0, cli.stderr);
+    assert.equal(cli.status, 1, cli.stderr);
     assertNoOpaque(cli.stdout + cli.stderr, 'CLI diff');
     const human = runHm(['backup', 'diff', snap.snapshot.id], sb);
     assertNoOpaque(human.stdout + human.stderr, 'CLI human diff');

@@ -3212,6 +3212,9 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'uninstall', option: 'harness refused', args: ['uninstall', 'claude', '--dry-run'], expectExit: [1] },
     { command: 'update', option: '(nonexistent)', args: ['update', 'nonexistent-harness-xyz'], expectExit: [1] },
     { command: 'config', option: 'theme list', args: ['config', 'theme', 'list'], expectExit: [0] },
+    // #645: hm undo / hm backup rollback filter flags (--harness, --path, --action)
+    { command: 'undo', option: '--dry-run --harness --path --json', args: ['undo', '--dry-run', '--harness', 'claude', '--path', 'settings.json', '--json'], expectExit: [0, 1], expectJson: true },
+    { command: 'backup', option: 'rollback --dry-run --action --json', args: ['backup', 'rollback', '--dry-run', '--action', 'config', '--json'], expectExit: [0, 1], expectJson: true },
     { command: 'setup', option: '--json', args: ['setup', '--json'], expectExit: [0], expectJson: true },
     { command: 'setup', option: '--scope harnesses --json', args: ['setup', '--scope', 'harnesses', '--json'], expectExit: [0], expectJson: true },
     { command: 'setup', option: '--scope hm --json', args: ['setup', '--scope', 'hm', '--json'], expectExit: [0], expectJson: true },
