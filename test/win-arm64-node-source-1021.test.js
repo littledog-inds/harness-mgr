@@ -7,9 +7,11 @@ import {
   classifyNodeManager,
   isProgramFilesNode,
   probeWingetNodePackage,
+  resolveNodeRuntime,
 } from '../src/node-runtime.js';
 import {
   attachCachedNodeUtility,
+  buildNodeUtilityAction,
   classifyNodeUtilitySource,
   nodeManagerToUtilitySource,
   refreshNodeUtility,
@@ -1222,4 +1224,329 @@ test('#1021: refineWingetUtilityOwnershipAsync and refreshNodeUtility upgrade of
   assert.equal(row.source, 'PATH');
   assert.equal(row.wingetPackageId, undefined);
   assert.equal(row.nodeRuntime.managerId, 'unknown');
+});
+
+test('#1021: review hardening — resolved target checks, portable coexistence, uninstall path guard, WeakMap target check, channel re-probe, distro symlink, drive inference, and local-bin delegation', async (t) => {
+  const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-1021-review-'));
+  t.after(() => fs.rmSync(cacheDir, { recursive: true, force: true }));
+  fs.writeFileSync(
+    path.join(cacheDir, 'node-lts.json'),
+    JSON.stringify({
+      schemaVersion: 1,
+      fetchedAt: new Date().toISOString(),
+      activeLts: { version: '24.12.0', major: 24, codename: 'Krypton', date: '2025-10-28' },
+      latestByMajor: { 22: '22.15.0', 24: '24.12.0' },
+    })
+  );
+
+  // 1. Program Files\nodejs\node.exe resolving to C:\Tools\node.exe must NOT classify as MSI or probe WinGet
+  const retargetedRealpath = () => 'C:\\Tools\\node.exe';
+  assert.equal(
+    classifyNodeManager('C:\\Program Files\\nodejs\\node.exe', {
+      platform: 'win32',
+      env: {},
+      wingetPackageId: 'OpenJS.NodeJS.LTS',
+      realpathSync: retargetedRealpath,
+      existsSync: () => false,
+    }).id,
+    'unknown'
+  );
+  assert.equal(
+    isWindowsMsiUtilityPath('C:\\Program Files\\nodejs\\node.exe', {
+      platform: 'win32',
+      env: {},
+      realpathSync: retargetedRealpath,
+    }),
+    false
+  );
+  let retargetedProbes = 0;
+  const retargetedResolver = createWingetUtilityOwnerResolver({
+    platform: 'win32',
+    env: {},
+    realpathSync: retargetedRealpath,
+    runner: () => {
+      retargetedProbes += 1;
+      return { ok: true, stdout: WINGET_NODE_LTS_STDOUT };
+    },
+  });
+  assert.equal(
+    classifyNodeUtilitySource('C:\\Program Files\\nodejs\\node.exe', {
+      platform: 'win32',
+      env: {},
+      realpathSync: retargetedRealpath,
+      existsSync: () => false,
+      wingetIds: extractValidatedWingetIds(NODE_SPEC),
+      wingetOwnerResolver: retargetedResolver,
+    }),
+    null
+  );
+  assert.equal(retargetedProbes, 0);
+  const retargetedRow = {
+    id: 'util-node',
+    installed: true,
+    activePath: 'C:\\Program Files\\nodejs\\node.exe',
+    source: 'official installer',
+  };
+  await refineWingetUtilityOwnershipAsync([retargetedRow], [NODE_SPEC], {
+    platform: 'win32',
+    env: {},
+    realpathSync: retargetedRealpath,
+    existsSync: () => false,
+    runCapture: async () => {
+      retargetedProbes += 1;
+      return { ok: true, stdout: WINGET_NODE_LTS_STDOUT };
+    },
+  });
+  assert.equal(retargetedRow.source, 'official installer');
+  assert.equal(retargetedProbes, 0);
+  const retargetedRt = await resolveNodeRuntime({
+    platform: 'win32',
+    env: {},
+    execPath: 'C:\\Program Files\\nodejs\\node.exe',
+    nodeVersion: '22.10.0',
+    cacheDir,
+    realpathSync: retargetedRealpath,
+    existsSync: () => false,
+    runCapture: async () => {
+      retargetedProbes += 1;
+      return { ok: true, stdout: WINGET_NODE_LTS_STDOUT };
+    },
+  });
+  assert.equal(retargetedRt.manager.id, 'unknown');
+  assert.equal(retargetedProbes, 0);
+
+  // 2. buildUtilityUninstallAction for util-node must never return an uninstall without a confirmed direct WinGet path
+  assert.equal(
+    buildUtilityUninstallAction({ ...NODE_SPEC, wingetPackageId: 'OpenJS.NodeJS.LTS' }, 'winget', {
+      platform: 'win32',
+    }),
+    null
+  );
+  assert.equal(
+    buildUtilityUninstallAction(
+      { ...NODE_SPEC, wingetPackageId: 'OpenJS.NodeJS.LTS', activePath: 'C:\\Program Files\\nodejs\\node.exe' },
+      'winget',
+      { platform: 'win32', env: {} }
+    ),
+    null
+  );
+  assert.equal(
+    buildUtilityUninstallAction(
+      {
+        ...NODE_SPEC,
+        wingetPackageId: 'OpenJS.NodeJS.LTS',
+        activePath: 'C:\\Users\\dev\\AppData\\Local\\Microsoft\\WinGet\\Links\\node.exe',
+      },
+      'winget',
+      { platform: 'win32', env: {}, homeDir: 'C:\\Users\\dev', realpathSync: null }
+    ),
+    null
+  );
+  assert.deepEqual(
+    buildUtilityUninstallAction(
+      {
+        ...NODE_SPEC,
+        activePath: 'C:\\Program Files (Arm)\\WinGet\\Packages\\OpenJS.NodeJS.LTS_1\\node.exe',
+      },
+      'winget',
+      { platform: 'win32', env: {}, realpathSync: null }
+    ),
+    { cmd: 'winget', args: ['uninstall', '--id', 'OpenJS.NodeJS.LTS', '-e'], label: 'winget uninstall --id OpenJS.NodeJS.LTS -e' }
+  );
+
+  // 3. Coexisting portable WinGet Node package prevents claiming Program Files MSI as WinGet-owned
+  const portableExists = (p) =>
+    p.toLowerCase() === 'c:\\users\\dev\\appdata\\local\\microsoft\\winget\\links\\node.exe';
+  const portableReaddir = (dir) =>
+    dir.toLowerCase().endsWith('\\winget\\packages') ? ['OpenJS.NodeJS.LTS_Microsoft.Winget.Source_8wekyb3d8bbwe'] : [];
+  assert.equal(
+    classifyNodeManager('C:\\Program Files\\nodejs\\node.exe', {
+      platform: 'win32',
+      env: { LOCALAPPDATA: 'C:\\Users\\dev\\AppData\\Local' },
+      wingetPackageId: 'OpenJS.NodeJS.LTS',
+      realpathSync: null,
+      existsSync: portableExists,
+    }).id,
+    'official'
+  );
+  assert.equal(
+    classifyNodeManager('C:\\Program Files\\nodejs\\node.exe', {
+      platform: 'win32',
+      env: { LOCALAPPDATA: 'C:\\Users\\dev\\AppData\\Local' },
+      wingetPackageId: 'OpenJS.NodeJS.LTS',
+      realpathSync: null,
+      existsSync: () => false,
+      readdirSync: portableReaddir,
+    }).id,
+    'official'
+  );
+  let portableProbes = 0;
+  const portableRow = {
+    id: 'util-node',
+    installed: true,
+    activePath: 'C:\\Program Files\\nodejs\\node.exe',
+    source: 'official installer',
+  };
+  await refineWingetUtilityOwnershipAsync([portableRow], [NODE_SPEC], {
+    platform: 'win32',
+    env: { LOCALAPPDATA: 'C:\\Users\\dev\\AppData\\Local' },
+    realpathSync: null,
+    existsSync: () => false,
+    readdirSync: portableReaddir,
+    runCapture: async () => {
+      portableProbes += 1;
+      return { ok: true, stdout: WINGET_NODE_LTS_STDOUT };
+    },
+  });
+  assert.equal(portableRow.source, 'official installer');
+  assert.equal(portableProbes, 0);
+
+  // 4. buildNodeUtilityAction preserves original row WeakMap key so retargeted symlink invalidates stale wingetPackageId
+  let linkTarget = 'C:\\Program Files\\nodejs\\node.exe';
+  const trackedRow = {
+    id: 'util-node',
+    installed: true,
+    inPath: true,
+    version: '22.10.0',
+    activePath: 'C:\\Program Files\\nodejs\\node.exe',
+    source: 'winget',
+    wingetPackageId: 'OpenJS.NodeJS.LTS',
+  };
+  attachCachedNodeUtility(trackedRow, {
+    platform: 'win32',
+    env: {},
+    cacheDir,
+    realpathSync: () => linkTarget,
+    existsSync: () => false,
+  });
+  assert.equal(trackedRow.updateAction?.cmd, 'winget');
+  // Retarget to another executable under the same literal path (samePath === true)
+  linkTarget = 'C:\\Program Files\\nodejs\\node.cmd';
+  assert.equal(
+    buildNodeUtilityAction(trackedRow, {
+      platform: 'win32',
+      env: {},
+      cacheDir,
+      activePath: trackedRow.activePath,
+      realpathSync: () => linkTarget,
+      existsSync: () => false,
+    }),
+    null,
+    'retargeted symlink must invalidate stale cached wingetPackageId even when literal activePath is unchanged'
+  );
+
+  // 5. Multi-channel sync resolver re-probes both Node channels rather than trusting cached absence
+  let currentInstalled = false;
+  let multiCalls = 0;
+  const multiResolver = createWingetUtilityOwnerResolver({
+    platform: 'win32',
+    env: {},
+    realpathSync: null,
+    existsSync: () => false,
+    runner: (_cmd, args) => {
+      multiCalls += 1;
+      if (args[2] === 'OpenJS.NodeJS.LTS') return { ok: true, stdout: WINGET_NODE_LTS_STDOUT };
+      if (args[2] === 'OpenJS.NodeJS' && currentInstalled) return { ok: true, stdout: WINGET_NODE_CURRENT_STDOUT };
+      return { ok: false, stdout: WINGET_NOT_FOUND_STDOUT };
+    },
+  });
+  const nodeIds = extractValidatedWingetIds(NODE_SPEC);
+  assert.equal(multiResolver.resolveOwner(nodeIds, 'C:\\Program Files\\nodejs\\node.exe'), 'OpenJS.NodeJS.LTS');
+  currentInstalled = true;
+  assert.equal(
+    multiResolver.resolveOwner(nodeIds, 'C:\\Program Files\\nodejs\\node.exe'),
+    null,
+    'newly installed Current channel must be detected on re-probe rather than masked by cached absence'
+  );
+  assert.equal(multiCalls, 4);
+
+  // 6. Distro-owned /usr/bin/node symlink to /usr/bin/node-22 preserves distro ownership
+  const hyphenatedDistro = classifyNodeManager('/usr/bin/node', {
+    platform: 'linux',
+    env: {},
+    realpathSync: () => '/usr/bin/node-22',
+    osPkgResolver: { resolve: (p) => (p === '/usr/bin/node' ? { manager: 'apt', packageName: 'nodejs' } : null) },
+  });
+  assert.deepEqual([hyphenatedDistro.id, hyphenatedDistro.packageName], ['apt', 'nodejs']);
+  assert.equal(
+    classifyNodeManager('/usr/bin/node', {
+      platform: 'linux',
+      env: {},
+      realpathSync: () => '/usr/bin/node-22',
+    }).id,
+    'system'
+  );
+
+  // 7. Only ProgramFiles=C:\Program Files set (no SystemDrive / secondary vars) still infers C: standard secondary roots
+  const pfOnlyEnv = { ProgramFiles: 'C:\\Program Files' };
+  assert.equal(
+    classifyNodeManager('C:\\Program Files (Arm)\\nodejs\\node.exe', {
+      platform: 'win32',
+      env: pfOnlyEnv,
+      realpathSync: null,
+      existsSync: () => false,
+    }).id,
+    'official'
+  );
+  assert.equal(
+    classifyNodeManager('C:\\Program Files (x86)\\nodejs\\node.exe', {
+      platform: 'win32',
+      env: pfOnlyEnv,
+      realpathSync: null,
+      existsSync: () => false,
+    }).id,
+    'official'
+  );
+  assert.deepEqual(
+    (() => {
+      const m = classifyNodeManager(
+        'C:\\Program Files (Arm)\\WinGet\\Packages\\OpenJS.NodeJS.LTS_Microsoft.Winget.Source_8wekyb3d8bbwe\\node.exe',
+        { platform: 'win32', env: pfOnlyEnv, realpathSync: null, existsSync: () => false }
+      );
+      return [m.id, m.packageName];
+    })(),
+    ['winget', 'OpenJS.NodeJS.LTS']
+  );
+  // Explicit custom ProgramFiles root override still rejects standard Program Files paths on that drive
+  assert.equal(
+    classifyNodeManager('E:\\Program Files (Arm)\\nodejs\\node.exe', {
+      platform: 'win32',
+      env: { ProgramFiles: 'E:\\Apps' },
+      realpathSync: null,
+      existsSync: () => false,
+    }).id,
+    'unknown'
+  );
+
+  // 8. ~/.local/bin/node symlink resolving to nvm/Volta classifies as nvm/volta; unmanaged stays user-bin
+  assert.equal(
+    classifyUtilitySource('/home/dev/.local/bin/node', '/home/dev/.local/bin', true, null, {
+      platform: 'linux',
+      env: {},
+      homeDir: '/home/dev',
+      utilityId: 'util-node',
+      realpathSync: () => '/home/dev/.nvm/versions/node/v22.12.0/bin/node',
+    }),
+    'nvm'
+  );
+  assert.equal(
+    classifyUtilitySource('/home/dev/.local/bin/node', '/home/dev/.local/bin', true, null, {
+      platform: 'linux',
+      env: {},
+      homeDir: '/home/dev',
+      utilityId: 'util-node',
+      realpathSync: () => '/home/dev/.volta/tools/image/node/22.12.0/bin/node',
+    }),
+    'volta'
+  );
+  assert.equal(
+    classifyUtilitySource('/home/dev/.local/bin/node', '/home/dev/.local/bin', true, null, {
+      platform: 'linux',
+      env: {},
+      homeDir: '/home/dev',
+      utilityId: 'util-node',
+      realpathSync: () => '/home/dev/.local/bin/node',
+    }),
+    'user-bin'
+  );
 });

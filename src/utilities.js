@@ -654,12 +654,8 @@ export function classifyUtilitySource(activePath, activeDir, inPath, npmBinDir, 
   }
   if (isWin && /^[a-z]:\/windows\//.test(norm)) return 'system';
   const wingetIds = Array.isArray(opts.wingetIds) ? opts.wingetIds : opts.wingetId ? [opts.wingetId] : [];
-  const isNodeUtil = opts.utilityId === 'util-node' || (!opts.npmPkg && /(?:^|\/)node(?:\.exe)?$/i.test(norm));
-  if (isNodeUtil) {
-    const nodeSrc = classifyNodeUtilitySource(activePath, { ...opts, wingetIds });
-    if (nodeSrc) return nodeSrc;
-    if (norm.includes('/.local/bin/')) return 'user-bin';
-    return inPath ? 'PATH' : 'user-bin';
+  if (opts.utilityId === 'util-node' || (!opts.npmPkg && /(?:^|\/)node(?:\.exe)?$/i.test(norm))) {
+    return classifyNodeUtilitySource(activePath, { ...opts, wingetIds }) || (norm.includes('/.local/bin/') ? 'user-bin' : inPath ? 'PATH' : 'user-bin');
   }
   if (norm.includes('/.local/bin/')) return 'user-bin';
   if (norm.includes('/go/bin/')) return 'go';
@@ -2522,16 +2518,8 @@ function scanInstalledUtilitiesWithContext(opts, scanCtx) {
     const platformOpt = typeof opts.platform === 'string' ? { platform: opts.platform } : {};
     const wingetIds = extractValidatedWingetIds(u);
     const classifyOpts = {
-      ...platformOpt,
-      homeDir,
-      localAppDataDir: rawLocalAppData,
-      osPkgResolver,
-      wingetOwnerResolver,
-      wingetId: wingetIds[0] || null,
-      wingetIds,
-      utilityId: u.id,
-      env: scanCtx.envObj,
-      npmPkg: u.npmPkg,
+      ...platformOpt, homeDir, localAppDataDir: rawLocalAppData, osPkgResolver, wingetOwnerResolver,
+      wingetId: wingetIds[0] || null, wingetIds, utilityId: u.id, env: scanCtx.envObj, npmPkg: u.npmPkg,
       ...(opts.realpathSync !== undefined ? { realpathSync: opts.realpathSync } : {}),
       ...(typeof opts.existsSync === 'function' ? { existsSync: opts.existsSync } : {}),
       ...(typeof opts.readdirSync === 'function' ? { readdirSync: opts.readdirSync } : {}),
@@ -2778,9 +2766,8 @@ export async function scanInstalledUtilitiesAsync(opts = {}) {
           ...(typeof opts.platform === 'string' ? { platform: opts.platform } : {}),
           env: scanCtx.envObj, homeDir: scanCtx.homeDir, localAppDataDir: scanCtx.rawLocalAppData, cwd: opts.cwd,
           signal, wingetProbes: opts.wingetProbes, cacheOnly: opts.cacheOnly, offline: opts.offline, configOffline: opts.configOffline,
-          runCapture: opts.wingetRunCapture, resolveCommand: resolveStandaloneInstallerCommand, realpathSync: opts.realpathSync,
-          ...(typeof opts.existsSync === 'function' ? { existsSync: opts.existsSync } : {}),
-          ...(typeof opts.readdirSync === 'function' ? { readdirSync: opts.readdirSync } : {}),
+          runCapture: opts.wingetRunCapture, resolveCommand: resolveStandaloneInstallerCommand,
+          realpathSync: opts.realpathSync, existsSync: opts.existsSync, readdirSync: opts.readdirSync,
           isRowExcluded: (u) => !isDirSafeForProbe(u.activeDir, scanCtx.excludedRoots) || isExecutableInsideExcludedRoots(u.activePath, scanCtx.excludedRoots),
         }).catch(() => {});
   if (!probeVersions || signal?.aborted) {

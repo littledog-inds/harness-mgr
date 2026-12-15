@@ -62,8 +62,11 @@ const ALLOWED_NODE_WINGET_IDS = new Set(['OpenJS.NodeJS.LTS', 'OpenJS.NodeJS']);
 export function resolveNodeWingetUninstallId(item, opts = {}) {
   const rawExplicit = opts.wingetPackageId || item?.wingetPackageId || null;
   const explicit = typeof rawExplicit === 'string' && ALLOWED_NODE_WINGET_IDS.has(rawExplicit) ? rawExplicit : null;
-  const activePath = typeof opts.activePath === 'string' && opts.activePath.trim() ? opts.activePath.trim() : null;
-  if (!activePath) return explicit;
+  const activePath =
+    (typeof opts.activePath === 'string' && opts.activePath.trim()) ||
+    (typeof item?.activePath === 'string' && item.activePath.trim()) ||
+    null;
+  if (!activePath) return null;
   const env = opts.env && typeof opts.env === 'object' ? opts.env : process.env;
   const mgr = classifyNodeManager(activePath, {
     platform: 'win32',
@@ -104,6 +107,7 @@ export function nodeManagerToUtilitySource(manager) {
  *   localAppDataDir?: string | null,
  *   realpathSync?: ((p: string) => string) | null,
  *   existsSync?: (p: string) => boolean,
+ *   readdirSync?: (p: string) => string[],
  *   osPkgResolver?: any,
  *   wingetOwnerResolver?: any,
  *   wingetIds?: string[],
@@ -119,6 +123,7 @@ export function classifyNodeUtilitySource(activePath, opts = {}) {
     ...(typeof opts.localAppDataDir === 'string' && opts.localAppDataDir.trim() ? { localAppDataDir: opts.localAppDataDir } : {}),
     ...(opts.realpathSync !== undefined ? { realpathSync: opts.realpathSync } : {}),
     ...(typeof opts.existsSync === 'function' ? { existsSync: opts.existsSync } : {}),
+    ...(typeof opts.readdirSync === 'function' ? { readdirSync: opts.readdirSync } : {}),
     osPkgResolver: opts.osPkgResolver,
   });
   if (nodeMgr.id !== 'unknown' && nodeMgr.id !== 'official') {
@@ -126,14 +131,20 @@ export function classifyNodeUtilitySource(activePath, opts = {}) {
   }
   if (nodeMgr.id === 'official') {
     const existsFn = typeof opts.existsSync === 'function' ? opts.existsSync : isWin && process.platform === 'win32' ? undefined : () => false;
+    const readdirFn = typeof opts.readdirSync === 'function' ? opts.readdirSync : isWin && process.platform === 'win32' ? undefined : () => [];
+    const targetPath = resolveTrackedTarget(activePath, opts) || activePath;
     if (
       isWin &&
       Array.isArray(opts.wingetIds) &&
       opts.wingetIds.length > 0 &&
-      isProgramFilesNode(activePath, opts.env) &&
-      !hasCoexistingSecondaryNode(opts.env, existsFn)
+      isProgramFilesNode(targetPath, opts.env) &&
+      !hasCoexistingSecondaryNode(opts.env, existsFn, {
+        homeDir: opts.homeDir,
+        localAppDataDir: opts.localAppDataDir,
+        readdirSync: readdirFn,
+      })
     ) {
-      if (resolveWingetOwnerId(opts.wingetOwnerResolver, opts.wingetIds, activePath)) return 'winget';
+      if (resolveWingetOwnerId(opts.wingetOwnerResolver, opts.wingetIds, targetPath)) return 'winget';
     }
     return 'official installer';
   }
@@ -148,7 +159,7 @@ function runtimeOptions(row, opts, { reuseWingetId = true } = {}) {
     (!prev ||
       (prev.execPath === row.activePath &&
         prev.resolvedTarget === currentTarget &&
-        (prev.wingetPath === row.activePath || isProgramFilesNode(row.activePath, opts.env))));
+        (prev.wingetPath === row.activePath || isProgramFilesNode(currentTarget, opts.env))));
   const wingetPackageId = opts.wingetPackageId ?? (sameWingetInstall ? row.wingetPackageId : null) ?? undefined;
   return {
     ...opts, execPath: row.activePath, nodeVersion: row.version || '',
@@ -177,7 +188,8 @@ export function nodeUtilityAction(rt, opts = {}) {
 export function buildNodeUtilityAction(row, opts) {
   if (!opts.activePath) return null;
   const samePath = Boolean(row.activePath && row.activePath === opts.activePath);
-  const rtOpts = runtimeOptions({ ...row, activePath: opts.activePath }, opts, { reuseWingetId: samePath });
+  const targetRow = samePath ? row : { ...row, activePath: opts.activePath };
+  const rtOpts = runtimeOptions(targetRow, opts, { reuseWingetId: samePath });
   return nodeUtilityAction(detectNodeRuntimeSync(rtOpts), opts);
 }
 
@@ -199,7 +211,7 @@ function attachReport(row, rt, opts, { isRefresh = false } = {}) {
         (prev.resolvedTarget && currentTarget && prev.resolvedTarget !== currentTarget))
   );
   const wingetPath =
-    rt.manager.id === 'winget' && rt.manager.packageName && isProgramFilesNode(rt.execPath, opts.env)
+    rt.manager.id === 'winget' && rt.manager.packageName && isProgramFilesNode(currentTarget, opts.env)
       ? rt.execPath
       : null;
   const existingSource = typeof row.source === 'string' ? row.source : '';

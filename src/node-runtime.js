@@ -17,6 +17,13 @@ import {
 import { compareSemver, fetchJson } from './versions.js';
 import { isOfflineMode } from './net.js';
 import { getEnvCaseInsensitive } from './win-system-exe.js';
+import {
+  classifyDirectWingetNode,
+  hasCoexistingSecondaryNode,
+  isProgramFilesNode,
+  isSecondaryProgramFilesNode,
+} from './node-win-paths.js';
+export { hasCoexistingSecondaryNode, isProgramFilesNode };
 import { NEXT_MIN_NODE_MAJOR } from './cli/node-deprecation.js';
 import { NODE_MANAGER_UPGRADE_COMMANDS } from './doctor-fix-node.js';
 import {
@@ -201,41 +208,14 @@ function makeManager(id, extra = {}) {
   };
 }
 
-function classifyDirectWingetNode(rawNorm, realNorm, winLocal, env, norm) {
-  const pkgRoots = [
-    ...(winLocal ? [`${norm(winLocal)}/microsoft/winget/packages`] : []),
-    ...listMachineProgramFilesRoots(env)
-      .filter((d) => typeof d === 'string' && d.trim())
-      .map((d) => `${norm(d)}/winget/packages`),
-  ];
-  const pkgIdFor = (/** @type {string | null} */ p) => {
-    if (!p) return null;
-    for (const root of pkgRoots) {
-      const prefix = `${root}/`;
-      if (!p.startsWith(prefix)) continue;
-      const seg = p.slice(prefix.length).split('/')[0] || '';
-      const m = /^(openjs\.nodejs(?:\.lts)?)_[^/]+$/i.exec(seg);
-      if (m) return /\.lts$/i.test(m[1]) ? 'OpenJS.NodeJS.LTS' : 'OpenJS.NodeJS';
-    }
-    return null;
-  };
-  const targetNorm = realNorm || rawNorm;
-  const targetPkg = pkgIdFor(targetNorm);
-  const rawPkg = realNorm && realNorm !== rawNorm ? pkgIdFor(rawNorm) : targetPkg;
-  if (targetPkg) {
-    if (rawPkg && rawPkg !== targetPkg) return makeManager('winget');
-    return makeManager('winget', { packageName: targetPkg });
+function classifyPosixDistroNode(rawPath, opts) {
+  const resolver = opts.osPkgResolver;
+  const owner = resolver && typeof resolver.resolve === 'function' ? resolver.resolve(rawPath) : null;
+  if (owner?.manager && DISTRO_MANAGERS.has(owner.manager)) {
+    const pkg = typeof owner.packageName === 'string' && OS_PKG_RE.test(owner.packageName) ? owner.packageName : null;
+    return makeManager(owner.manager, { packageName: pkg });
   }
-  const linkRoots = [
-    ...(winLocal ? [`${norm(winLocal)}/microsoft/winget/links`] : []),
-    ...listMachineProgramFilesRoots(env)
-      .filter((d) => typeof d === 'string' && d.trim())
-      .map((d) => `${norm(d)}/winget/links`),
-  ];
-  if (linkRoots.some((root) => rawNorm === `${root}/node.exe` || rawNorm === `${root}/node` || targetNorm === `${root}/node.exe` || targetNorm === `${root}/node`)) {
-    return makeManager('winget');
-  }
-  return null;
+  return makeManager('system');
 }
 
 /**
@@ -248,6 +228,7 @@ function classifyDirectWingetNode(rawNorm, realNorm, winLocal, env, norm) {
  *   env?: Record<string, string | undefined>,
  *   realpathSync?: ((p: string) => string) | null,
  *   existsSync?: (p: string) => boolean,
+ *   readdirSync?: (p: string) => string[],
  *   osPkgResolver?: { resolve: (p: string) => { manager?: string, packageName?: string } | null } | null,
  *   wingetPackageId?: string | null,
  *   homedir?: string | null,
@@ -386,7 +367,7 @@ export function classifyNodeManager(execPath, opts = {}) {
   const rawNorm = norm(raw);
   const realNorm = typeof real === 'string' && real ? norm(real) : null;
   const directWinget = classifyDirectWingetNode(rawNorm, realNorm, winLocal, env, norm);
-  if (directWinget) return directWinget;
+  if (directWinget) return makeManager('winget', directWinget);
 
   if (!isWin) {
     if (nodeTarballLayout(real || raw)) return makeManager('tarball');
@@ -407,18 +388,27 @@ export function classifyNodeManager(execPath, opts = {}) {
   }
 
   if (isWin) {
-    if (cands.some((c) => isProgramFilesNode(c, env))) {
+    const targetPath = real || raw;
+    if (isProgramFilesNode(targetPath, env)) {
       const chocoRoot = envGet('ChocolateyInstall') || 'C:\\ProgramData\\chocolatey';
       for (const name of ['nodejs-lts', 'nodejs']) {
         if (existsFn(path.win32.join(chocoRoot, 'lib', name))) return makeManager('choco', { packageName: name });
       }
       const wingetId = typeof opts.wingetPackageId === 'string' ? opts.wingetPackageId : null;
-      if (wingetId && WINGET_IDS.includes(wingetId) && !hasCoexistingSecondaryNode(env, existsFn)) {
+      if (
+        wingetId &&
+        WINGET_IDS.includes(wingetId) &&
+        !hasCoexistingSecondaryNode(env, existsFn, {
+          homeDir: home,
+          localAppDataDir: winLocal,
+          readdirSync: opts.readdirSync,
+        })
+      ) {
         return makeManager('winget', { packageName: wingetId });
       }
       return makeManager('official');
     }
-    if (cands.some((c) => isSecondaryProgramFilesNode(c, env))) {
+    if (isSecondaryProgramFilesNode(targetPath, env)) {
       return makeManager('official');
     }
     return makeManager('unknown');
@@ -429,24 +419,10 @@ export function classifyNodeManager(execPath, opts = {}) {
     return makeManager('official', { installStyle: 'archive' });
   }
   if (/^\/(?:usr\/)?bin\/node(?:js)?(?:\d{1,3})?$/.test(target) || target.startsWith('/usr/lib/node')) {
-    const resolver = opts.osPkgResolver;
-    const owner = resolver && typeof resolver.resolve === 'function' ? resolver.resolve(real || raw) : null;
-    if (owner?.manager && DISTRO_MANAGERS.has(owner.manager)) {
-      const pkg = typeof owner.packageName === 'string' && OS_PKG_RE.test(owner.packageName) ? owner.packageName : null;
-      return makeManager(owner.manager, { packageName: pkg });
-    }
-    return makeManager('system');
+    return classifyPosixDistroNode(real || raw, opts);
   }
   if (target.startsWith('/usr/local/bin/')) return makeManager('official', platform === 'darwin' ? {} : { installStyle: 'archive' });
-  if (!real && match(/^\/(?:usr\/)?bin\/node(?:js)?$/)) {
-    const resolver = opts.osPkgResolver;
-    const owner = resolver && typeof resolver.resolve === 'function' ? resolver.resolve(raw) : null;
-    if (owner?.manager && DISTRO_MANAGERS.has(owner.manager)) {
-      const pkg = typeof owner.packageName === 'string' && OS_PKG_RE.test(owner.packageName) ? owner.packageName : null;
-      return makeManager(owner.manager, { packageName: pkg });
-    }
-    return makeManager('system');
-  }
+  if (/^\/(?:usr\/)?bin\/node(?:js)?$/.test(rawNorm)) return classifyPosixDistroNode(raw, opts);
   return makeManager('unknown');
 }
 
@@ -466,96 +442,7 @@ function safeCwd() {
   }
 }
 
-function listPrimaryProgramFilesRoots(env = process.env) {
-  const pf = String(getEnvCaseInsensitive(env, 'ProgramFiles') || '').trim();
-  const pw64 = String(getEnvCaseInsensitive(env, 'ProgramW6432') || '').trim();
-  const pfArm = String(getEnvCaseInsensitive(env, 'ProgramFiles(Arm)') || '').trim();
-  const pf86 = String(getEnvCaseInsensitive(env, 'ProgramFiles(x86)') || '').trim();
-  const sysDriveEnv = /^[A-Za-z]:/.exec(String(getEnvCaseInsensitive(env, 'SystemDrive') || '').trim())?.[0] || null;
-  const hasExplicitPf = Boolean(pf || pw64 || pfArm || pf86);
-  const sysDrive = sysDriveEnv || 'C:';
-  // Under WOW64, ProgramW6432 points to the native 64-bit Program Files while ProgramFiles points to (x86).
-  if (pw64) return [pw64];
-  if (pf) return [pf];
-  return [!hasExplicitPf || sysDriveEnv ? `${sysDrive}\\Program Files` : ''];
-}
-
-function listSecondaryProgramFilesRoots(env = process.env) {
-  const pf = String(getEnvCaseInsensitive(env, 'ProgramFiles') || '').trim();
-  const pw64 = String(getEnvCaseInsensitive(env, 'ProgramW6432') || '').trim();
-  const pfArm = String(getEnvCaseInsensitive(env, 'ProgramFiles(Arm)') || '').trim();
-  const pf86 = String(getEnvCaseInsensitive(env, 'ProgramFiles(x86)') || '').trim();
-  const sysDriveEnv = /^[A-Za-z]:/.exec(String(getEnvCaseInsensitive(env, 'SystemDrive') || '').trim())?.[0] || null;
-  const hasExplicitPf = Boolean(pf || pw64 || pfArm || pf86);
-  const sysDrive = sysDriveEnv || 'C:';
-  return [
-    ...(pw64 && pf && pf.toLowerCase() !== pw64.toLowerCase() ? [pf] : []),
-    pfArm || (!hasExplicitPf || sysDriveEnv ? `${sysDrive}\\Program Files (Arm)` : ''),
-    pf86 || (!hasExplicitPf || sysDriveEnv ? `${sysDrive}\\Program Files (x86)` : ''),
-  ];
-}
-
-function listMachineProgramFilesRoots(env = process.env) {
-  return [...listPrimaryProgramFilesRoots(env), ...listSecondaryProgramFilesRoots(env)];
-}
-
 const WINGET_NO_APP_FOUND_CODES = new Set([-1978335212, 0x8a150014]);
-
-function isNodeUnderRoots(execPath, rawRoots) {
-  if (typeof execPath !== 'string' || !execPath) return false;
-  const raw = execPath.replace(/^"|"$/g, '').trim();
-  if (!raw || /^(?:\\\\|\/\/|\\\\\?\\UNC\\)/i.test(raw)) return false;
-  const p = path.win32.normalize(raw.replace(/\//g, '\\')).replace(/\\/g, '/').toLowerCase();
-  const dirs = rawRoots
-    .filter((d) => typeof d === 'string' && d.trim() && !/^(?:\\\\|\/\/|\\\\\?\\UNC\\)/i.test(d.trim()))
-    .map((d) => path.win32.normalize(d.trim().replace(/\//g, '\\')).replace(/\\/g, '/').toLowerCase().replace(/\/+$/, ''))
-    .filter((d) => d.length > 1 && !/^[a-z]:$/.test(d))
-    .map((d) => `${d}/nodejs/`);
-  return dirs.some((d) => {
-    if (!p.startsWith(d)) return false;
-    const rel = p.slice(d.length);
-    return rel === 'node.exe' || rel === 'node' || rel === 'node.cmd';
-  });
-}
-
-function isSecondaryProgramFilesNode(execPath, env = process.env) {
-  return isNodeUnderRoots(execPath, listSecondaryProgramFilesRoots(env));
-}
-
-/** True when a secondary Windows Program Files architecture root (e.g. x86/Arm) also has `nodejs\node.exe`. */
-export function hasCoexistingSecondaryNode(env = process.env, existsFn = process.platform === 'win32' ? fs.existsSync : () => false) {
-  if (typeof existsFn !== 'function') return false;
-  const primaryRoots = listPrimaryProgramFilesRoots(env).filter((d) => typeof d === 'string' && d.trim());
-  const primarySet = new Set(
-    primaryRoots.map((d) => path.win32.normalize(d.trim().replace(/\//g, '\\')).toLowerCase().replace(/\\+$/, ''))
-  );
-  const inferredDrive =
-    /^[A-Za-z]:/.exec(String(getEnvCaseInsensitive(env, 'SystemDrive') || '').trim())?.[0] ||
-    primaryRoots.map((d) => /^[A-Za-z]:/.exec(d.trim())?.[0]).find(Boolean) ||
-    null;
-  const candidateRoots = [
-    ...listSecondaryProgramFilesRoots(env),
-    ...(inferredDrive ? [`${inferredDrive}\\Program Files (Arm)`, `${inferredDrive}\\Program Files (x86)`] : []),
-  ];
-  const seen = new Set();
-  for (const root of candidateRoots) {
-    if (typeof root !== 'string' || !root.trim()) continue;
-    const normRoot = path.win32.normalize(root.trim().replace(/\//g, '\\')).toLowerCase().replace(/\\+$/, '');
-    if (!normRoot || primarySet.has(normRoot) || seen.has(normRoot)) continue;
-    seen.add(normRoot);
-    try {
-      if (existsFn(path.win32.join(root.trim(), 'nodejs', 'node.exe'))) return true;
-    } catch {
-      // Unreadable secondary root is ignored rather than throwing during classification.
-    }
-  }
-  return false;
-}
-
-/** True when a Windows `node.exe` lives in the primary native `%ProgramFiles%\nodejs` MSI install root. */
-export function isProgramFilesNode(execPath, env = process.env) {
-  return isNodeUnderRoots(execPath, listPrimaryProgramFilesRoots(env));
-}
 
 /**
  * Ask WinGet whether it can upgrade the MSI Node.js install (read-only `winget list`).
@@ -858,7 +745,7 @@ export function hostProbesAllowed(env = process.env) {
  * bounded fetch). On Windows an MSI install in `%ProgramFiles%\nodejs` is matched to WinGet with a
  * read-only `winget list` probe.
  *
- * @param {Parameters<typeof getNodeLtsInfo>[0] & { nodeVersion?: string, execPath?: string, platform?: string, ltsInfo?: ReturnType<typeof getNodeLtsInfo>, probeWinget?: boolean, runCapture?: any, osPkgResolver?: any, realpathSync?: any, existsSync?: any, cwd?: string | null, readFileSync?: any }} [opts]
+ * @param {Parameters<typeof getNodeLtsInfo>[0] & { nodeVersion?: string, execPath?: string, platform?: string, ltsInfo?: ReturnType<typeof getNodeLtsInfo>, probeWinget?: boolean, runCapture?: any, osPkgResolver?: any, realpathSync?: any, existsSync?: any, readdirSync?: any, homedir?: string | null, localAppDataDir?: string | null, cwd?: string | null, readFileSync?: any }} [opts]
  */
 export async function resolveNodeRuntime(opts = {}) {
   const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
@@ -877,13 +764,30 @@ export async function resolveNodeRuntime(opts = {}) {
   }
   const classifyOpts = { ...opts, env, platform, osPkgResolver };
   let manager = classifyNodeManager(execPath, classifyOpts);
+  const sameHost = platform === process.platform;
+  const realpathFn = opts.realpathSync === undefined ? (sameHost ? fs.realpathSync : null) : opts.realpathSync;
+  const existsFn = typeof opts.existsSync === 'function' ? opts.existsSync : sameHost ? fs.existsSync : () => false;
+  let resolvedExecPath = execPath;
+  if (typeof execPath === 'string' && execPath.trim() && typeof realpathFn === 'function') {
+    try {
+      const r = realpathFn(execPath.trim());
+      if (typeof r === 'string' && r) resolvedExecPath = r;
+    } catch {
+      // Fall back to literal execPath when target cannot be resolved.
+    }
+  }
   // Only an MSI install that nothing else claims (nvm-windows, Chocolatey) needs the WinGet probe.
   const wantsWinget =
     platform === 'win32' &&
     manager.id === 'official' &&
     opts.probeWinget !== false &&
     (hostProbes || typeof opts.runCapture === 'function') &&
-    isProgramFilesNode(execPath, env) &&
+    isProgramFilesNode(resolvedExecPath, env) &&
+    !hasCoexistingSecondaryNode(env, existsFn, {
+      homedir: opts.homedir,
+      localAppDataDir: opts.localAppDataDir,
+      readdirSync: opts.readdirSync,
+    }) &&
     !isOfflineMode({ env, offline: opts.offline });
   const [lts, wingetPackageId] = await Promise.all([
     opts.ltsInfo ?? getNodeLtsInfo({ ...opts, env, now }),
