@@ -246,7 +246,9 @@ test('#595: winget probe parses `winget list` output and never uses a shell', as
   const calls = [];
   const runCapture = async (cmd, args, o) => {
     calls.push({ cmd, args, o });
-    return { ok: args.includes('OpenJS.NodeJS'), stdout: 'Name     Id             Version\nNode.js  OpenJS.NodeJS  27.0.0\n' };
+    return args.includes('OpenJS.NodeJS')
+      ? { ok: true, stdout: 'Name     Id             Version\nNode.js  OpenJS.NodeJS  27.0.0\n' }
+      : { ok: false, stdout: 'No installed package found matching input criteria.\n' };
   };
   assert.equal(await probeWingetNodePackage({ runCapture }), 'OpenJS.NodeJS');
   assert.deepEqual(calls.map((c) => c.args[2]), ['OpenJS.NodeJS.LTS', 'OpenJS.NodeJS']);
@@ -647,7 +649,7 @@ test('#595: resolveNodeRuntime combines classification, EOL status and cached LT
     cacheDir: dir,
     offline: false,
     fetchFn: async () => jsonResponse(INDEX),
-    runCapture: async (_cmd, args) => ({ ok: true, stdout: args.includes('OpenJS.NodeJS.LTS') ? 'Node.js OpenJS.NodeJS.LTS 22.11.0' : '' }),
+    runCapture: async (_cmd, args) => ({ ok: true, stdout: args.includes('OpenJS.NodeJS.LTS') ? 'Node.js OpenJS.NodeJS.LTS 22.11.0' : 'No installed package found matching input criteria.' }),
     now: NOW,
   });
   assert.equal(rt.manager.id, 'winget');
