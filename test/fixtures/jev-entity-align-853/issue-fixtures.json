@@ -1,0 +1,66 @@
+{
+  "newIssue": {
+    "number": 999,
+    "state": "open",
+    "title": "hm doctor crashes with EPERM on Windows NTFS skill junction",
+    "labels": [{ "name": "type: bug" }, { "name": "area: doctor" }],
+    "body": "Running `hm doctor --json` on Windows 11 throws `EPERM: operation not permitted` when scanning an NTFS junction inside `C:\\Users\\tester\\AppData\\Local\\skills`."
+  },
+  "exactTitleNewIssue": {
+    "number": 998,
+    "state": "open",
+    "title": "[BUG] fix(doctor): hm doctor fails with EPERM reading NTFS skill junction on Windows 11",
+    "labels": [{ "name": "type: bug" }],
+    "body": "Same crash observed on Windows 11."
+  },
+  "unrelatedNewIssue": {
+    "number": 997,
+    "state": "open",
+    "title": "Add Solarized Light palette preset to TUI color themes",
+    "labels": [{ "name": "type: feature" }],
+    "body": "Support a Solarized Light palette option for bright terminal backgrounds."
+  },
+  "openIssues": [
+    {
+      "number": 101,
+      "state": "open",
+      "title": "hm doctor fails with EPERM reading NTFS skill junction on Windows 11",
+      "html_url": "https://github.com/littledog-inds/harness-mgr/issues/101",
+      "labels": [{ "name": "type: bug" }, { "name": "area: doctor" }],
+      "body": "On Windows 11, `hm doctor` hits EPERM when opening a skill directory backed by an NTFS junction point."
+    },
+    {
+      "number": 102,
+      "state": "open",
+      "title": "hm doctor should warn about stale Windows PATH shims and junction permissions",
+      "html_url": "https://github.com/littledog-inds/harness-mgr/issues/102",
+      "labels": [{ "name": "type: feature" }, { "name": "area: doctor" }],
+      "body": "Feature request: add a doctor check that inspects Windows PATH shims and warns when directory permissions look too broad."
+    },
+    {
+      "number": 103,
+      "state": "open",
+      "title": "Add Homebrew shell completion script for zsh",
+      "html_url": "https://github.com/littledog-inds/harness-mgr/issues/103",
+      "labels": [{ "name": "type: feature" }, { "name": "area: cli" }],
+      "body": "Ship zsh completion definitions in the Homebrew formula."
+    },
+    {
+      "number": 104,
+      "state": "open",
+      "title": "hm doctor crashes with EPERM on Windows NTFS skill junction",
+      "html_url": "https://github.com/littledog-inds/harness-mgr/pull/104",
+      "pull_request": { "url": "https://api.github.com/repos/littledog-inds/harness-mgr/pulls/104" },
+      "labels": [],
+      "body": "Draft PR fixing EPERM."
+    },
+    {
+      "number": 105,
+      "state": "closed",
+      "title": "hm doctor crashes with EPERM on Windows NTFS skill junction",
+      "html_url": "https://github.com/littledog-inds/harness-mgr/issues/105",
+      "labels": [{ "name": "type: bug" }],
+      "body": "Already closed historical issue."
+    }
+  ]
+}

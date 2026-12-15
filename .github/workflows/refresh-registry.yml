@@ -54,12 +54,14 @@ jobs:
         id: refresh
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
           EVENT_NAME: ${{ github.event_name }}
           EVENT_SCHEDULE: ${{ github.event.schedule }}
           DISPATCH_MODE: ${{ inputs.mode || 'all' }}
         run: |
           set -euo pipefail
           CANDIDATES_MD="${RUNNER_TEMP}/discover-candidates.md"
+          ALIGN_JSON="${RUNNER_TEMP}/discover-alignment.json"
           if { [ "$EVENT_NAME" = "schedule" ] && [ "$EVENT_SCHEDULE" = "27 */6 * * *" ]; } || { [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$DISPATCH_MODE" = "feeds" ]; }; then
             {
               echo "mode=feeds"
@@ -73,18 +75,27 @@ jobs:
               echo "branch=chore/refresh-registry"
               echo "pr_title=chore(catalog): weekly registry refresh & radar"
             } >> "$GITHUB_OUTPUT"
-            node scripts/discover-radar.mjs --refresh-stars --discover-candidates --pr-summary "$CANDIDATES_MD"
+            node scripts/discover-radar.mjs --refresh-stars --discover-candidates --pr-summary "$CANDIDATES_MD" --align-report "$ALIGN_JSON"
           else
             {
               echo "mode=all"
               echo "branch=chore/refresh-registry"
               echo "pr_title=chore(catalog): weekly registry refresh & radar"
             } >> "$GITHUB_OUTPUT"
-            node scripts/discover-radar.mjs --refresh-stars --discover-candidates --refresh-feeds --pr-summary "$CANDIDATES_MD"
+            node scripts/discover-radar.mjs --refresh-stars --discover-candidates --refresh-feeds --pr-summary "$CANDIDATES_MD" --align-report "$ALIGN_JSON"
           fi
 
       - name: Validate discovery feed snapshots
         run: node scripts/discover-radar.mjs --validate-feeds
+
+      - name: Upload advisory alignment telemetry
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: discover-radar-alignment
+          path: ${{ runner.temp }}/discover-alignment.json
+          if-no-files-found: ignore
+          retention-days: 30
 
       - name: Run lint checks
         run: npm run lint

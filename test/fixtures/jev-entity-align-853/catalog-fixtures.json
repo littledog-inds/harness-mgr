@@ -1,0 +1,119 @@
+{
+  "registry": {
+    "schemaVersion": 2,
+    "updatedAt": "2026-12-08",
+    "apps": [],
+    "utilities": [
+      {
+        "id": "util-ripgrep",
+        "name": "ripgrep",
+        "vendor": "BurntSushi",
+        "category": "CLI Utility",
+        "githubRepo": "BurntSushi/ripgrep",
+        "homepage": "https://github.com/BurntSushi/ripgrep",
+        "description": "Fast recursive line-oriented search tool that respects gitignore rules."
+      }
+    ],
+    "mcps": [
+      {
+        "id": "mcp-context7",
+        "name": "Context7",
+        "vendor": "Upstash",
+        "category": "MCP Server",
+        "githubRepo": "upstash/context7",
+        "homepage": "https://context7.com",
+        "description": "Up-to-date library documentation and code examples MCP server for AI coding assistants."
+      },
+      {
+        "id": "mcp-playwright",
+        "name": "Playwright MCP",
+        "vendor": "Microsoft",
+        "category": "MCP Server",
+        "githubRepo": "microsoft/playwright-mcp",
+        "homepage": "https://github.com/microsoft/playwright-mcp",
+        "description": "Browser automation and accessibility snapshot MCP server powered by Playwright."
+      }
+    ],
+    "skills": [],
+    "lsps": [],
+    "harnesses": [
+      {
+        "id": "harness-codex",
+        "name": "Codex CLI",
+        "vendor": "OpenAI",
+        "category": "Coding Agent",
+        "githubRepo": "openai/codex",
+        "homepage": "https://github.com/openai/codex",
+        "description": "Lightweight terminal coding agent that runs locally."
+      }
+    ]
+  },
+  "candidates": {
+    "exactSlugMatch": {
+      "id": "mcp-context7-dup",
+      "name": "Context7 Docs",
+      "category": "mcps",
+      "githubRepo": "Upstash/Context7",
+      "homepage": "https://github.com/upstash/context7",
+      "stars": 12000,
+      "pushedAt": "2026-12-01",
+      "description": "Documentation lookup server for coding agents.",
+      "source": "github-search"
+    },
+    "exactHomepageMatch": {
+      "id": "mcp-c7-mirror",
+      "name": "Context7 Mirror",
+      "category": "mcps",
+      "githubRepo": "example-mirror/context7-docs",
+      "homepage": "https://www.context7.com/",
+      "stars": 420,
+      "pushedAt": "2026-12-01",
+      "description": "Mirror distribution of Context7 documentation server.",
+      "source": "mcp-registry"
+    },
+    "borderlineDuplicate": {
+      "id": "mcp-context7-alt",
+      "name": "Context7 MCP Docs",
+      "category": "mcps",
+      "githubRepo": "upstash-labs/context7-mcp-server",
+      "homepage": "https://docs.context7.example/mcp",
+      "stars": 650,
+      "pushedAt": "2026-12-05",
+      "description": "Official Upstash Context7 MCP server delivering up-to-date library documentation examples.",
+      "source": "mcp-registry"
+    },
+    "borderlineNoise": {
+      "id": "mcp-starter-kit",
+      "name": "Awesome MCP Starter Template",
+      "category": "mcps",
+      "githubRepo": "sample-org/mcp-starter-boilerplate",
+      "homepage": "https://github.com/sample-org/mcp-starter-boilerplate",
+      "stars": 380,
+      "pushedAt": "2026-12-04",
+      "description": "Curated list and starter boilerplate template tutorial for learning MCP servers.",
+      "source": "github-search"
+    },
+    "borderlineNewTool": {
+      "id": "mcp-playwright-a11y",
+      "name": "Playwright Accessibility Auditor MCP",
+      "category": "mcps",
+      "githubRepo": "sample-org/playwright-a11y-mcp",
+      "homepage": "https://github.com/sample-org/playwright-a11y-mcp",
+      "stars": 510,
+      "pushedAt": "2026-12-06",
+      "description": "Independent WCAG 2.2 accessibility auditing MCP server built on Playwright and axe-core.",
+      "source": "github-search"
+    },
+    "clearNewCandidate": {
+      "id": "lsp-ziggy",
+      "name": "Ziggy Schema LSP",
+      "category": "lsps",
+      "githubRepo": "sample-org/ziggy-schema-lsp",
+      "homepage": "https://ziggy-schema.example.dev",
+      "stars": 840,
+      "pushedAt": "2026-12-07",
+      "description": "Standalone language server providing diagnostics, hover docs, and formatting for Ziggy schema files.",
+      "source": "github-search"
+    }
+  }
+}
