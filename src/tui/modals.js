@@ -261,25 +261,28 @@ function wrapStyledRuns(runs, width) {
  *
  * @param {{ toggles?: Array<{ label: string, note?: string, checked: boolean }>, togglesTitle?: string } | null | undefined} cf
  * @param {number} [width]
+ * @param {Array<{ idx: number, start: number, end: number }> | null} [spans]
  * @returns {string[]}
  */
-export function buildConfirmToggleLines(cf, width = Infinity) {
+export function buildConfirmToggleLines(cf, width = Infinity, spans = null) {
   const rows = Array.isArray(cf?.toggles) ? cf.toggles.slice(0, 9) : [];
   if (rows.length === 0) return [];
   const out = ['', theme.subtle(cf?.togglesTitle || 'Options (1-9 toggle, a = all):')];
   rows.forEach((t, i) => {
+    const start = out.length;
     const prefix = `${t.checked ? theme.ok('[x]') : theme.muted('[ ]')} ${theme.keyCap(String(i + 1))} `;
     const label = sanitizeText(String(t.label || ''));
     const note = t.note ? sanitizeText(String(t.note)) : '';
     const line = `${prefix}${label}${note ? ` ${theme.muted(note)}` : ''}`;
     if (!Number.isFinite(width) || visibleLength(line) <= width) {
       out.push(line);
-      return;
+    } else {
+      const prefixW = visibleLength(prefix);
+      const runs = [{ text: label }, ...(note ? [{ text: ` ${note}`, style: theme.muted }] : [])];
+      const hang = ' '.repeat(prefixW);
+      wrapStyledRuns(runs, width - prefixW).forEach((part, j) => out.push(`${j === 0 ? prefix : hang}${part}`));
     }
-    const prefixW = visibleLength(prefix);
-    const runs = [{ text: label }, ...(note ? [{ text: ` ${note}`, style: theme.muted }] : [])];
-    const hang = ' '.repeat(prefixW);
-    wrapStyledRuns(runs, width - prefixW).forEach((part, j) => out.push(`${j === 0 ? prefix : hang}${part}`));
+    if (spans) spans.push({ idx: i, start, end: out.length - 1 });
   });
   return out;
 }
@@ -290,35 +293,25 @@ export function buildConfirmModal(cf, totalW, maxH = null, meta = null) {
   const innerW = Math.max(16, boxW - 2);
   const isAscii = getIconMode() === 'ascii';
   const isDestructive = Boolean(cf?.destructive);
-  const sel =
-    typeof cf?.selected === 'number'
-      ? cf.selected === 1
-        ? 1
-        : 0
-      : isDestructive
-        ? 1
-        : 0; // 0 = Confirm & Run, 1 = Cancel
+  const sel = typeof cf?.selected === 'number' ? (cf.selected === 1 ? 1 : 0) : isDestructive ? 1 : 0; // 0 = Confirm & Run, 1 = Cancel
   const bodyWrapW = Math.max(12, innerW - 2);
-  const rawLines = [...(Array.isArray(cf?.lines) ? cf.lines : []), ...buildConfirmToggleLines(cf, bodyWrapW)];
+  const toggleSpans = [];
+  const toggleLines = buildConfirmToggleLines(cf, bodyWrapW, toggleSpans);
   const allBodyLines = [];
-  for (const raw of rawLines) {
-    if (!raw) {
-      allBodyLines.push('');
-      continue;
+  const pushBodyRaw = (raw) => {
+    if (!raw) return void allBodyLines.push('');
+    for (const sub of String(raw).split(/\r?\n/)) {
+      if (!sub) allBodyLines.push('');
+      else if (visibleLength(sub) <= bodyWrapW) allBodyLines.push(' ' + sub);
+      else for (const wl of wrapLiteralByWidth(stripAnsi(sub), bodyWrapW)) allBodyLines.push(' ' + theme.text(wl));
     }
-    const subLines = String(raw).split(/\r?\n/);
-    for (const sub of subLines) {
-      if (!sub) {
-        allBodyLines.push('');
-      } else if (visibleLength(sub) <= bodyWrapW) {
-        allBodyLines.push(' ' + sub);
-      } else {
-        for (const wl of wrapLiteralByWidth(stripAnsi(sub), bodyWrapW)) {
-          allBodyLines.push(' ' + theme.text(wl));
-        }
-      }
-    }
-  }
+  };
+  for (const raw of Array.isArray(cf?.lines) ? cf.lines : []) pushBodyRaw(raw);
+  const toggleLineRanges = toggleLines.map((raw) => {
+    const start = allBodyLines.length;
+    pushBodyRaw(raw);
+    return [start, allBodyLines.length - 1];
+  });
   if (Number.isInteger(cf?.overflowCount) && cf.overflowCount > 0) {
     const ellipsis = isAscii ? '...' : '…';
     allBodyLines.push(' ' + theme.muted(`${ellipsis} and ${cf.overflowCount} more`));
@@ -385,14 +378,13 @@ export function buildConfirmModal(cf, totalW, maxH = null, meta = null) {
   if (meta && typeof meta === 'object') {
     meta.maxScroll = maxScroll;
     meta.btnRowOffset = btnRowOffset;
-    meta.confirmBtnRange = {
-      start: 1 + yesStartOff,
-      end: Math.min(innerW, 1 + yesStartOff + yesW - 1),
-    };
-    meta.cancelBtnRange = {
-      start: 1 + noStartOff,
-      end: Math.min(innerW, 1 + noStartOff + noW - 1),
-    };
+    meta.confirmBtnRange = { start: 1 + yesStartOff, end: Math.min(innerW, 1 + yesStartOff + yesW - 1) };
+    meta.cancelBtnRange = { start: 1 + noStartOff, end: Math.min(innerW, 1 + noStartOff + noW - 1) };
+    meta.toggleRows = toggleSpans.flatMap(({ idx, start, end }) => {
+      const visStart = Math.max(toggleLineRanges[start][0], scrollOff);
+      const visEnd = Math.min(toggleLineRanges[end][1], scrollOff + maxBodyLines - 1);
+      return visStart <= visEnd ? [{ idx, rowStartOff: 2 + visStart - scrollOff, rowEndOff: 2 + visEnd - scrollOff }] : [];
+    });
   }
 
   const titleColor = isDestructive ? theme.err : theme.warn;

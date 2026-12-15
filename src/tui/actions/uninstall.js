@@ -104,10 +104,12 @@ export function describeUninstallPlan(p) {
  * @param {{ state: any, runtime: any, services: any, core: any, actions: Record<string, any> }} ctx
  */
 export function createUninstallActions(ctx) {
-  const { state, services, core } = ctx;
+  const { state, runtime, services, core } = ctx;
   const { setNotice, render, runInModal } = core;
+  let planningUninstall = false;
 
   async function confirmUninstallItem(row) {
+    if (planningUninstall || state.confirm) return;
     const target = resolveTuiUninstallTarget(row, state.discoverCatalog || []);
     if ('error' in target) {
       setNotice('warn', target.error);
@@ -122,6 +124,7 @@ export function createUninstallActions(ctx) {
     }
     const homeOpt = services.homeDir ? { homeDir: services.homeDir } : {};
     const skillOpt = target.skillNames ? { skillNames: target.skillNames } : {};
+    planningUninstall = true;
     let plan;
     try {
       plan = await planUninstall(target.item, { ...homeOpt, ...skillOpt, ...services.uninstallPlanOpts });
@@ -129,7 +132,10 @@ export function createUninstallActions(ctx) {
       setNotice('error', `Could not plan the uninstall: ${err?.message || err}`);
       render();
       return;
+    } finally {
+      planningUninstall = false;
     }
+    if (runtime?.exited || state.confirm) return;
     const name = plan.name || target.item.id;
     if (!plan.hasWork) {
       setNotice('warn', plan.package?.status === 'manual' ? plan.package.reason : `${name} is not installed`);
@@ -145,10 +151,11 @@ export function createUninstallActions(ctx) {
             ...(hasPackage ? [{ id: PACKAGE_TOGGLE, label: 'Uninstall the package', note: plan.package.action.label, checked: true }] : []),
           ]
         : null;
-    state.confirm = {
+    const confirmSpec = {
       title: `Uninstall ${name}`,
       destructive: true,
       selected: 1, // Safe default: Cancel
+      deferClose: true,
       lines: [
         ...describeUninstallPlan(publicUninstallPlan(plan)),
         ...(toggles && hasPackage ? [theme.subtle('The package is removed only with every harness checked.')] : []),
@@ -170,6 +177,7 @@ export function createUninstallActions(ctx) {
           render();
           return;
         }
+        if (state.confirm === confirmSpec) state.confirm = null;
         await runInModal(
           `Uninstalling ${name}`,
           (onLine, signal) =>
@@ -185,6 +193,7 @@ export function createUninstallActions(ctx) {
         );
       },
     };
+    state.confirm = confirmSpec;
     render();
   }
 

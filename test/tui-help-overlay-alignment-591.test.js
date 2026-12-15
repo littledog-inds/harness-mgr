@@ -29,8 +29,7 @@ const DESC_PREFIXES = [
   'Category filter',
   'Actions menu',
   'Theme / Notices',
-  'Self-update / Backups /',
-  'Help / Quit',
+  'Self-update / Bug+Diag',
   'Refresh selected item',
   'Update / Update ALL',
   'Launch / Toggle apps',
@@ -42,6 +41,7 @@ const DESC_PREFIXES = [
 
 const VIEWPORTS = [
   [60, 18],
+  [80, 24],
   [110, 32],
   [140, 40],
 ];
@@ -110,14 +110,13 @@ test('#591: long key groups wrap consistently at 60x18 with descriptions on the 
 
   const ctrlUIdx = bodyLines.findIndex((l) => l.includes('[Ctrl+U]') && l.includes('[Ctrl+B]') && l.includes('[!]'));
   assert.notEqual(ctrlUIdx, -1, 'long key group row must be present');
-  assert.ok(bodyLines[ctrlUIdx].includes('Self-update / Backups /'), 'key group must show Ctrl+B Backups description');
-  const wrappedDescLine = bodyLines[ctrlUIdx + 1];
-  assert.ok(wrappedDescLine.includes('Bug+Diag'), 'long description must wrap onto aligned continuation line at 60x18');
-  assert.equal(
-    visibleLength(wrappedDescLine.slice(0, wrappedDescLine.indexOf('Bug+Diag'))),
-    sharedCol,
-    'wrapped description must align with the shared description column'
-  );
+  assert.ok(bodyLines[ctrlUIdx].includes('[!]/[Ctrl+B] [?] [q]'), 'keep aliases and Help / Quit together');
+  const descLines = bodyLines.slice(ctrlUIdx + 1, ctrlUIdx + 3);
+  assert.ok(descLines[0].includes('Self-update / Bug+Diag / Help'));
+  assert.ok(descLines[1].includes('/ Quit'));
+  for (const [i, prefix] of ['Self-update', '/ Quit'].entries()) {
+    assert.equal(visibleLength(descLines[i].slice(0, descLines[i].indexOf(prefix))), sharedCol, 'wrapped description must align with the shared description column');
+  }
 });
 
 test('#591: wide viewports (110x32 and 140x40) fit all shortcuts on single lines without truncating descriptions', () => {
@@ -132,6 +131,10 @@ test('#591: wide viewports (110x32 and 140x40) fit all shortcuts on single lines
     assert.ok(
       plain.some((l) => l.includes('Fix / All / Cache prune / Clean .old / Doctors / Copy report')),
       `${cols}x${rows} should not truncate the longest description`
+    );
+    assert.ok(
+      plain.some((l) => l.includes('Self-update / Bug+Diag / Help / Quit')),
+      `${cols}x${rows} should show the grouped Bug+Diag description`
     );
     assert.ok(
       plain.some((l) => l.includes('Refresh selected item / Refresh everything (bypass caches)')),

@@ -508,7 +508,7 @@ export async function handleConfirmModalKeypress(ctx, str, key) {
   if (str === 'y' || ((isEnterKey(key, str) || key?.name === 'space') && cf.selected === 0)) {
     const fn = cf.onConfirm;
     const toggles = Array.isArray(cf.toggles) ? cf.toggles.map((t) => ({ ...t })) : null;
-    state.confirm = null;
+    if (!cf.deferClose) state.confirm = null;
     await fn({ source: getInputSource(), ...(toggles ? { toggles } : {}) });
     return true;
   }

@@ -116,13 +116,12 @@ export function buildHelpOverlay(totalW, state = null, totalH = 25, meta = null)
         { keys: `${theme.keyCap('V')}`, desc: 'Toggle Simple / Full View (tabs, chips & inspector)' },
         { keys: `${theme.keyCap('Space')} / ${theme.keyCap('I')}`, desc: 'Inspect selected item details popup' },
         { keys: `${theme.keyCap('P')} / ${theme.keyCap(',')}`, desc: "Open Preferences (view, tabs, Welcome & What's New)" },
-        { keys: `${theme.keyCap(':')} / ${theme.keyCap('Ctrl+P')}`, desc: 'Command Palette (includes hidden tabs & Welcome)' },
+        { keys: `${theme.keyCap(':')} / ${theme.keyCap('Ctrl+P')}`, desc: 'Command Palette (Backups, hidden tabs & Welcome)' },
         { keys: `${theme.keyCap(g.arrowsUD)} ${theme.keyCap('PgUp/Dn')} ${theme.keyCap('j k')}`, desc: 'Move selection (Home / End)' },
         { keys: `${theme.keyCap('g')} ${theme.keyCap('s')} ${theme.keyCap('/')}`, desc: 'Category filter / Sort / Live search' },
         { keys: `${theme.keyCap('Enter')} ${theme.keyCap('[ ]')} ${theme.keyCap('v')}`, desc: 'Actions menu / Scroll Inspector / Preview notes' },
         { keys: `${theme.keyCap('t')} ${theme.keyCap('N')} ${theme.keyCap('M')} ${theme.keyCap('n')} ${theme.keyCap('m')}`, desc: 'Theme / Notices / RAM / Icons / Mouse' },
-        { keys: `${theme.keyCap('Ctrl+U')} ${theme.keyCap('Ctrl+B')} ${theme.keyCap('!')}`, desc: 'Self-update / Backups / Bug+Diag' },
-        { keys: `${theme.keyCap('?')} ${theme.keyCap('q')}`, desc: 'Help / Quit' },
+        { keys: `${theme.keyCap('Ctrl+U')} ${theme.keyCap('!')}/${theme.keyCap('Ctrl+B')} ${theme.keyCap('?')} ${theme.keyCap('q')}`, desc: 'Self-update / Bug+Diag / Help / Quit' },
         { keys: `${theme.keyCap('r')} / ${theme.keyCap('R')}`, desc: 'Refresh selected item / Refresh everything (bypass caches)' },
       ],
     },
@@ -802,6 +801,52 @@ export function renderFrame(state, cols, rows, hitMap = null) {
   return buildAsciiFrame(() => buildFrame(state, cols, rows, hitMap));
 }
 
+function resetBodyHitMap(hitMap) {
+  hitMap.rows = [];
+  hitMap.modalItems = [];
+  hitMap.confirmBtns = null;
+  hitMap.confirmMaxScroll = 0;
+  hitMap.skillDriftMaxScroll = 0;
+  hitMap.skillDriftBounds = null;
+  hitMap.pathShadowMaxScroll = 0;
+  hitMap.inspectorBounds = null;
+  hitMap.inspectorMaxScroll = 0;
+  hitMap.textModalMaxScroll = 0;
+  hitMap.bugReportMaxScroll = 0;
+  hitMap.bugReportEditBtn = null;
+  hitMap.diffModalMaxScroll = 0;
+  hitMap.diffModalHunkLines = [];
+  hitMap.helpMaxScroll = 0;
+  hitMap.helpBounds = null;
+  hitMap.detailPopupBounds = null;
+  hitMap.detailPopupMaxScroll = 0;
+  hitMap.welcomeMaxScroll = 0;
+  hitMap.welcomeSize = null;
+  hitMap.psMaxScroll = 0;
+  hitMap.psBounds = null;
+  hitMap.noticesMaxScroll = 0;
+  hitMap.noticesBounds = null;
+  hitMap.noticesItems = [];
+  hitMap.settingsCategories = [];
+  hitMap.settingsBounds = null;
+  hitMap.settingsLeftPaneBounds = null;
+  hitMap.settingsConfirmBtns = null;
+  hitMap.backupBounds = null;
+  hitMap.backupMaxScroll = 0;
+  hitMap.filterPills = [];
+  hitMap.filterPillArrows = [];
+  hitMap.skillCategoryPills = [];
+  hitMap.skillCategoryArrows = [];
+  hitMap.subCategoryPills = [];
+  hitMap.subCategoryArrows = [];
+  hitMap.sortPill = null;
+  hitMap.discoverHideBtn = null;
+  hitMap.discoverLimitBtn = null;
+  hitMap.ecoGroupBtn = null;
+  hitMap.ecoHideBtn = null;
+  hitMap.ecoPivotBtn = null;
+}
+
 function buildFrame(state, cols, rows, hitMap) {
   const hasCols = typeof cols === 'number' && Number.isFinite(cols) && cols > 0;
   const hasRows = typeof rows === 'number' && Number.isFinite(rows) && rows > 0;
@@ -812,46 +857,9 @@ function buildFrame(state, cols, rows, hitMap) {
       hitMap.tabs = [];
       hitMap.topChips = [];
       hitMap.selfUpdateBtn = null;
-      hitMap.filterPills = [];
-      hitMap.filterPillArrows = [];
-      hitMap.sortPill = null;
-      hitMap.rows = [];
-      hitMap.modalItems = [];
       hitMap.helpBtn = null;
       hitMap.prefsBtn = null;
-      hitMap.confirmBtns = null;
-      hitMap.confirmMaxScroll = 0;
-      hitMap.inspectorBounds = null;
-      hitMap.inspectorMaxScroll = 0;
-      hitMap.textModalMaxScroll = 0;
-      hitMap.bugReportMaxScroll = 0;
-      hitMap.bugReportEditBtn = null;
-      hitMap.diffModalMaxScroll = 0;
-      hitMap.diffModalHunkLines = [];
-      hitMap.helpMaxScroll = 0;
-      hitMap.helpBounds = null;
-      hitMap.detailPopupBounds = null;
-      hitMap.detailPopupMaxScroll = 0;
-      hitMap.psMaxScroll = 0;
-      hitMap.psBounds = null;
-      hitMap.noticesMaxScroll = 0;
-      hitMap.noticesBounds = null;
-      hitMap.noticesItems = [];
-      hitMap.settingsCategories = [];
-      hitMap.settingsBounds = null;
-      hitMap.settingsLeftPaneBounds = null;
-      hitMap.settingsConfirmBtns = null;
-      hitMap.backupBounds = null;
-      hitMap.backupMaxScroll = 0;
-      hitMap.discoverHideBtn = null;
-      hitMap.discoverLimitBtn = null;
-      hitMap.skillCategoryPills = [];
-      hitMap.skillCategoryArrows = [];
-      hitMap.subCategoryPills = [];
-      hitMap.subCategoryArrows = [];
-      hitMap.ecoGroupBtn = null;
-      hitMap.ecoHideBtn = null;
-      hitMap.ecoPivotBtn = null;
+      resetBodyHitMap(hitMap);
     }
     return buildSmallTerminalFrame(physW, physH);
   }
@@ -973,46 +981,7 @@ function buildFrame(state, cols, rows, hitMap) {
       prefsW > 0
         ? { row: 2, startCol: Math.max(1, W - helpW - prefsW + 1), endCol: Math.max(1, W - helpW) }
         : null;
-    hitMap.rows = [];
-    hitMap.modalItems = [];
-    hitMap.confirmBtns = null;
-    hitMap.confirmMaxScroll = 0;
-    hitMap.inspectorBounds = null;
-    hitMap.inspectorMaxScroll = 0;
-    hitMap.textModalMaxScroll = 0;
-    hitMap.bugReportMaxScroll = 0;
-    hitMap.bugReportEditBtn = null;
-    hitMap.diffModalMaxScroll = 0;
-    hitMap.diffModalHunkLines = [];
-    hitMap.helpMaxScroll = 0;
-    hitMap.helpBounds = null;
-    hitMap.detailPopupBounds = null;
-    hitMap.detailPopupMaxScroll = 0;
-    hitMap.welcomeMaxScroll = 0;
-    hitMap.welcomeSize = null;
-    hitMap.psMaxScroll = 0;
-    hitMap.psBounds = null;
-    hitMap.noticesMaxScroll = 0;
-    hitMap.noticesBounds = null;
-    hitMap.noticesItems = [];
-    hitMap.settingsCategories = [];
-    hitMap.settingsBounds = null;
-    hitMap.settingsLeftPaneBounds = null;
-    hitMap.settingsConfirmBtns = null;
-    hitMap.backupBounds = null;
-    hitMap.backupMaxScroll = 0;
-    hitMap.filterPills = [];
-    hitMap.filterPillArrows = [];
-    hitMap.skillCategoryPills = [];
-    hitMap.skillCategoryArrows = [];
-    hitMap.subCategoryPills = [];
-    hitMap.subCategoryArrows = [];
-    hitMap.sortPill = null;
-    hitMap.discoverHideBtn = null;
-    hitMap.discoverLimitBtn = null;
-    hitMap.ecoGroupBtn = null;
-    hitMap.ecoHideBtn = null;
-    hitMap.ecoPivotBtn = null;
+    resetBodyHitMap(hitMap);
   }
 
   const bodyH = Math.max(10, H - 3); // 2 header lines + 1 footer line
@@ -1057,6 +1026,12 @@ function buildFrame(state, cols, rows, hitMap) {
     lines.push(...placement.lines);
     if (hitMap) {
       hitMap.skillDriftMaxScroll = driftMeta.maxScroll;
+      hitMap.skillDriftBounds = {
+        startCol: placement.leftPad + 1,
+        endCol: placement.leftPad + placement.modalW,
+        startRow: 3 + placement.topPad,
+        endRow: 3 + placement.topPad + placement.modalH - 1,
+      };
       const firstRow = 3 + placement.topPad + built.firstOptionOffset;
       SKILL_DRIFT_OPTIONS.forEach((_, idx) => {
         hitMap.modalItems.push({
@@ -1321,12 +1296,21 @@ function buildFrame(state, cols, rows, hitMap) {
     }
   } else if (topModal === 'confirm') {
     const bgLines = getBgLines();
-    const confirmMeta = { maxScroll: 0, btnRowOffset: 0, confirmBtnRange: null, cancelBtnRange: null };
+    const confirmMeta = { maxScroll: 0, btnRowOffset: 0, confirmBtnRange: null, cancelBtnRange: null, toggleRows: [] };
     const modalLines = buildConfirmModal(renderState.confirm, W, bodyH, confirmMeta);
     const placement = renderCenteredOverlay(W, bodyH, modalLines, true, bgLines);
     lines.push(...placement.lines);
     if (hitMap) {
       hitMap.confirmMaxScroll = Math.max(0, Math.floor(Number(confirmMeta.maxScroll) || 0));
+      for (const tr of confirmMeta.toggleRows || []) {
+        hitMap.modalItems.push({
+          idx: tr.idx,
+          rowStart: 3 + placement.topPad + tr.rowStartOff,
+          rowEnd: 3 + placement.topPad + tr.rowEndOff,
+          startCol: placement.leftPad + 2,
+          endCol: placement.leftPad + placement.modalW - 1,
+        });
+      }
       const btnRow = 3 + placement.topPad + confirmMeta.btnRowOffset;
       if (
         confirmMeta.confirmBtnRange &&

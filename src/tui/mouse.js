@@ -155,7 +155,7 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
       const sm = state.skillDriftModal;
       if (isWheelUp || isWheelDown) {
         const maxScroll = Math.max(0, Math.floor(Number(runtime.lastHitMap.skillDriftMaxScroll) || 0));
-        const next = Math.min(maxScroll, sm.scroll) + (isWheelUp ? -2 : 2);
+        const next = Math.min(maxScroll, sm.scroll || 0) + (isWheelUp ? -2 : 2);
         sm.scroll = Math.max(0, Math.min(maxScroll, next));
         render();
       } else if (isLeftClick) {
@@ -165,6 +165,10 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
         if (hit) {
           sm.selected = hit.idx;
           await actions.runSkillDriftOption(SKILL_DRIFT_OPTIONS[hit.idx].id);
+        } else {
+          const sb = runtime.lastHitMap.skillDriftBounds;
+          const inside = sb && col >= sb.startCol && col <= sb.endCol && row >= sb.startRow && row <= sb.endRow;
+          if (!inside) await actions.runSkillDriftOption('cancel');
         }
       }
       return;
@@ -469,17 +473,27 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
         render();
         return;
       }
-      const cb = runtime.lastHitMap.confirmBtns;
-      if (isLeftClick && cb && row === cb.row) {
-        if (col >= cb.yesStart && col <= cb.yesEnd) {
-          const fn = state.confirm.onConfirm;
-          const toggles = Array.isArray(state.confirm.toggles) ? state.confirm.toggles.map((t) => ({ ...t })) : null;
-          state.confirm = null;
-          await fn({ source: getInputSource(), ...(toggles ? { toggles } : {}) });
-        } else if (col >= cb.noStart && col <= cb.noEnd) {
-          state.confirm = null;
-          state.statusMessage = 'Cancelled';
+      if (isLeftClick) {
+        const toggleHit = (runtime.lastHitMap.modalItems || []).find(
+          (it) => row >= it.rowStart && row <= it.rowEnd && col >= it.startCol && col <= it.endCol
+        );
+        if (toggleHit && Array.isArray(cf.toggles) && cf.toggles[toggleHit.idx]) {
+          cf.toggles[toggleHit.idx].checked = !cf.toggles[toggleHit.idx].checked;
           render();
+          return;
+        }
+        const cb = runtime.lastHitMap.confirmBtns;
+        if (cb && row === cb.row) {
+          if (col >= cb.yesStart && col <= cb.yesEnd) {
+            const fn = state.confirm.onConfirm;
+            const toggles = Array.isArray(state.confirm.toggles) ? state.confirm.toggles.map((t) => ({ ...t })) : null;
+            if (!state.confirm.deferClose) state.confirm = null;
+            await fn({ source: getInputSource(), ...(toggles ? { toggles } : {}) });
+          } else if (col >= cb.noStart && col <= cb.noEnd) {
+            state.confirm = null;
+            state.statusMessage = 'Cancelled';
+            render();
+          }
         }
       }
       return;
