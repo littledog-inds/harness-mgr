@@ -47,7 +47,7 @@ import { createActivityTracker } from '../activity-log.js';
 import { recordError } from '../error-journal.js';
 import { stripAnsi } from '../text.js';
 import { isPathInsideDir } from '../fs-safe.js';
-import { redactJsonSecretValues, redactPemBlocks } from '../redaction.js';
+import { redactHttpUrlsInText, redactJsonSecretValues, redactPemBlocks, redactUrlOriginPath } from '../redaction.js';
 import { JSON_SCHEMA_VERSION } from '../json-contracts.js';
 import { HM_GITHUB_REPO, getAppVersion } from '../app-version.js';
 import {
@@ -1512,21 +1512,11 @@ export function cleanSingleLine(val) {
 }
 
 export function redactUrlForLog(rawUrl) {
-  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return '';
-  try {
-    const u = new URL(rawUrl);
-    if (u.origin && u.origin !== 'null') {
-      return `${u.origin}${u.pathname}`;
-    }
-    return `${u.protocol}//<redacted>`;
-  } catch {
-    return '<invalid-url>';
-  }
+  return redactUrlOriginPath(rawUrl);
 }
 
 export function redactUrlsInText(text) {
-  if (typeof text !== 'string' || !text) return '';
-  return text.replace(/https?:\/\/[^\s"<>]+/gi, (match) => redactUrlForLog(match.replace(/'+$/, '')));
+  return redactHttpUrlsInText(text);
 }
 
 export function linkUrl(url, label = url, stream = process.stdout) {

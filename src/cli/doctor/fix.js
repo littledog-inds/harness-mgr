@@ -193,15 +193,11 @@ async function handleHmShadowedPlan(plan, state) {
     isInteractive,
     noInputFlag,
     dryRun,
-    targetCwd,
-    signal,
-    onLine,
-    isTrustedStaleLockPath,
     runCommand,
     unlinkFile,
     removeDir,
     skipped,
-    record,
+    applyAndRecord,
   } = state;
   let effectivePlan = plan;
 
@@ -262,19 +258,11 @@ async function handleHmShadowedPlan(plan, state) {
     if (!effectivePlan) return;
   }
 
-  const t0 = Date.now();
-  const res = await applyDoctorFix(effectivePlan, {
-    cwd: targetCwd,
-    signal,
-    onLine,
-    isTrustedStaleLockPath,
-    deferPostVerify: true,
-    source: 'cli',
+  await applyAndRecord(effectivePlan, {
     ...(typeof runCommand === 'function' ? { runCommand } : {}),
     ...(typeof unlinkFile === 'function' ? { unlinkFile } : {}),
     ...(typeof removeDir === 'function' ? { removeDir } : {}),
   });
-  record(res, effectivePlan, t0);
 }
 
 async function confirmTier2Plan(plan, state) {
@@ -316,36 +304,20 @@ async function executeDoctorFixPlans(planBundle, tier2Plans, state) {
     dryRun,
     signal,
     askLine,
-    onLine,
-    isTrustedStaleLockPath,
     batches,
     beforeErrorKeys,
     appliedPairs,
     skipped,
-    record,
+    applyAndRecord,
   } = state;
 
   try {
     // 1. Apply Tier 1 (safe-auto) fixes cleanly without interactive prompts
+    const forceFlag = Boolean(ctx?.flags?.has?.('--force') || ctx?.flags?.has?.('-f'));
     for (const plan of planBundle.tier1) {
       if (state.cancelled) break;
       throwIfAborted(signal);
-      const t0 = Date.now();
-      record(
-        await applyDoctorFix(plan, {
-          cwd: targetCwd,
-          signal,
-          onLine,
-          isTrustedStaleLockPath,
-          force: Boolean(ctx?.flags?.has?.('--force') || ctx?.flags?.has?.('-f')),
-          batches,
-          beforeErrorKeys,
-          source: 'cli',
-          deferPostVerify: true,
-        }),
-        plan,
-        t0
-      );
+      await applyAndRecord(plan, { force: forceFlag, batches });
     }
 
     // 2. Apply Tier 2 (confirm-with-diff) fixes with preview + explicit Cancel-default confirmation
@@ -388,21 +360,7 @@ async function executeDoctorFixPlans(planBundle, tier2Plans, state) {
       }
 
       if (!(await confirmTier2Plan(plan, state))) continue;
-      const t0 = Date.now();
-      record(
-        await applyDoctorFix(plan, {
-          cwd: targetCwd,
-          signal,
-          onLine,
-          isTrustedStaleLockPath,
-          batches,
-          beforeErrorKeys,
-          source: 'cli',
-          deferPostVerify: true,
-        }),
-        plan,
-        t0
-      );
+      await applyAndRecord(plan, { batches });
     }
   } catch (err) {
     // Ctrl+C between fixes: report the fixes that already ran instead of dropping them.
@@ -713,6 +671,7 @@ export async function runDoctorFixCli(
     else if (!quiet) console.log(line);
   };
 
+  // A bulk run shares one pre-change snapshot per kind (repair, duplicate), not one per harness.
   const batches = createDoctorFixBatches([...planBundle.tier1, ...tier2Plans]);
   const beforeErrorKeys = new Set(
     (diagnostics?.items || []).filter((it) => it?.severity === 'error' && it.key).map((it) => it.key)
@@ -731,8 +690,6 @@ export async function runDoctorFixCli(
     signal,
     askLine,
     askConfirm,
-    onLine,
-    isTrustedStaleLockPath,
     runCommand,
     unlinkFile,
     removeDir,
@@ -743,7 +700,18 @@ export async function runDoctorFixCli(
     failed,
     failedRawPairs,
     cancelled: false,
-    record: (res, plan = null, startedAt = Date.now()) => {
+    applyAndRecord: async (plan, extraOpts = {}) => {
+      const startedAt = Date.now();
+      const res = await applyDoctorFix(plan, {
+        cwd: targetCwd,
+        signal,
+        onLine,
+        isTrustedStaleLockPath,
+        beforeErrorKeys,
+        source: 'cli',
+        deferPostVerify: true,
+        ...extraOpts,
+      });
       const durationMs = Math.max(0, Date.now() - startedAt);
       if (res.backupId) {
         backupIds.push(res.backupId);

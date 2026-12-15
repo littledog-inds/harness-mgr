@@ -5,6 +5,7 @@ import { largeSkillFindings } from './skill-overlap.js';
 import path from 'node:path';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { IS_WIN, normalizeFsPath } from './platform.js';
+import { formatBytes } from './text.js';
 import { getItemFixTier, summarizeFixTiers } from './doctor-fixers.js';
 import { getDoctorKindRank } from './doctor-kinds.js';
 import { attachDoctorGuidance } from './doctor-guidance.js';
@@ -33,15 +34,6 @@ async function loadRunDoctorDiagnostics() {
   const mod = await import(DOCTOR_ENGINE_URL.href);
   cachedRunDoctorDiagnostics = mod.runDoctorDiagnostics;
   return cachedRunDoctorDiagnostics;
-}
-
-function formatBytes(bytes) {
-  const n = Number(bytes || 0);
-  if (!Number.isFinite(n) || n <= 0) return '0 B';
-  if (n < 1024) return `${Math.round(n)} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
-  return `${(n / (1024 * 1024 * 1024)).toFixed(1)} GB`;
 }
 
 function getBatchNativeDoctorTargets(harnesses = []) {

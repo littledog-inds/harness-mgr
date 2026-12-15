@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { IS_WIN, IS_WSL, normalizeFsPath } from '../platform.js';
+import { IS_WIN, IS_WSL, normalizeFsPath, toForwardSlashes as toForwardSlash } from '../platform.js';
 import { isWslInteropDir, partitionWslPathDirs } from '../inventory-cache.js';
 import { isExecutableFile } from '../fs-safe.js';
 import { resolveSandboxedDiscoveryRoots } from '../repro/overlay.js';
@@ -387,9 +387,7 @@ export function findKnownLocationInstalls(commandName, harness, pathDirSet, know
   return hits;
 }
 
-export function toForwardSlash(p) {
-  return typeof p === 'string' ? p.replace(/\\/g, '/') : '';
-}
+export { toForwardSlash };
 
 export function trimTrailingSlashes(s) {
   if (!s) return '';

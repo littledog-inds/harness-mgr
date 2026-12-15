@@ -10,7 +10,7 @@ import {
   extractMarkdownAtImports,
   parseMdcFrontmatter,
 } from '../ecosystem/rules.js';
-import { buildDuplicateParagraphFinding } from '../doctor/duplicate-paragraph.js';
+import { buildDeprecatedCursorrulesItems, buildDuplicateParagraphItems } from '../doctor/duplicate-paragraph.js';
 import { startupBudgetFindings } from '../doctor/skill-budget.js';
 import { collectWorkspaceSkills } from '../ecosystem/skill-tiers.js';
 import { computeSkillContextBudget } from '../ecosystem/skill-budget.js';
@@ -358,21 +358,13 @@ export function auditProjectInstructions({ absCwd, absContainmentRoot, containme
   });
 
   // 1a. Legacy .cursorrules deprecation
-  for (const dep of budget.deprecatedRules) {
-    const rel = toPosixRelPath(dep.path, absCwd);
-    pushItem({
-      key: `instruction-hygiene:deprecated-cursorrules:${hashKeyToken(normalizeFsPath(dep.path))}`,
-      kind: 'instruction-hygiene',
-      severity: 'warn',
-      title: `Deprecated legacy ${dep.fileName}`,
-      subtitle: 'deprecated',
-      detail: `${rel} uses the deprecated legacy .cursorrules format. Migrate rules to .cursor/rules/*.mdc with YAML frontmatter (description, globs, alwaysApply).`,
-      harness: 'cursor',
-      path: dep.path,
-      relPath: rel,
-      line: 1,
-      sizeBytes: 0,
-    });
+  const showRepoPath = (f) => toPosixRelPath(f, absCwd);
+  for (const item of buildDeprecatedCursorrulesItems(budget.deprecatedRules, {
+    showPath: showRepoPath,
+    keyToken: hashKeyToken,
+    includeLocation: true,
+  })) {
+    pushItem(item);
   }
 
   // 1b. Startup token budget thresholds: rules chain + auto-invocable repo skill descriptions (#742)
@@ -383,19 +375,12 @@ export function auditProjectInstructions({ absCwd, absContainmentRoot, containme
   }
 
   // 1c. Duplicate paragraphs across project instruction files
-  for (const dup of budget.duplicateParagraphs.slice(0, 10)) {
-    const relFiles = dup.files.map((f) => toPosixRelPath(f, absCwd));
-    pushItem({
-      ...buildDuplicateParagraphFinding(dup, (f) => toPosixRelPath(f, absCwd)),
-      key: `instruction-hygiene:duplicate-paragraph:${dup.hash}`,
-      kind: 'instruction-hygiene',
-      subtitle: `${dup.classification} · ${relFiles.slice(0, 2).join(' & ')}`,
-      harness: null,
-      path: dup.files[0] || null,
-      relPath: relFiles[0] || null,
-      line: dup.occurrences[0]?.lineStart || 1,
-      sizeBytes: dup.charLength,
-    });
+  for (const item of buildDuplicateParagraphItems(budget.duplicateParagraphs, {
+    limit: 10,
+    showPath: showRepoPath,
+    includeLocation: true,
+  })) {
+    pushItem(item);
   }
 
   const instructionTargets = collectInstructionTargets(absCwd, absContainmentRoot, containmentRoots, budget);

@@ -1,7 +1,7 @@
 // Doctor submodule: install-inspect.js
 
 import path from 'node:path';
-import { IS_WIN, getConfigDir, isHomebrewCellarPath } from '../platform.js';
+import { IS_WIN, getConfigDir, isHomebrewCellarPath, normalizeFsPath } from '../platform.js';
 import { isPathInsideDir, lstatSafe, realpathSafe, statSafe } from '../fs-safe.js';
 import { readFileBoundedSingleFd } from '../diff.js';
 import { parseNpmShimEntry } from '../doctor-fixers.js';
@@ -34,14 +34,7 @@ const TRUSTED_HOMEBREW_PREFIXES = new Set(['/opt/homebrew', '/usr/local', '/home
 
 export function normalizePathKey(rawPath, isWin) {
   if (typeof rawPath !== 'string' || !rawPath) return '';
-  let resolved;
-  try {
-    resolved = path.resolve(rawPath);
-  } catch {
-    resolved = rawPath;
-  }
-  const trimmed = resolved.length > 3 ? resolved.replace(/[\\/]+$/, '') : resolved;
-  return isWin || IS_WIN ? trimmed.toLowerCase() : trimmed;
+  return normalizeFsPath(rawPath, { isWin: Boolean(isWin || IS_WIN), preserveWinDriveRoot: true });
 }
 
 export function quoteShellPathForCleanup(filePath, isWin) {

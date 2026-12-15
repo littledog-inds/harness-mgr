@@ -95,9 +95,28 @@ export class RefreshController {
     }
   };
 
-  streamHostInventory = async ({ isRefreshCurrent, bypassCaches, inventoryGen, signal }) => {
+  reconcileConfigPinsAndIgnores = (harnesses, cfg = null) => {
+    const { state } = this.session;
+    const latestCfg = cfg || this.session.services.loadConfig();
+    applyConfigPinsAndIgnores(harnesses, latestCfg);
+    if (state.config && typeof state.config === 'object' && latestCfg && typeof latestCfg === 'object') {
+      state.config = {
+        ...state.config,
+        pinnedVersions: latestCfg.pinnedVersions,
+        ignoredHarnesses: latestCfg.ignoredHarnesses,
+        advisorDecisions: latestCfg.advisorDecisions,
+        advisorLastReviewedVersion: latestCfg.advisorLastReviewedVersion,
+        advisorNoticeDismissedVersion: latestCfg.advisorNoticeDismissedVersion,
+        advisorNoticeDismissedHarnesses: latestCfg.advisorNoticeDismissedHarnesses,
+        advisorSeenHarnesses: latestCfg.advisorSeenHarnesses,
+      };
+    }
+    return latestCfg;
+  };
+
+  streamHostInventory = async ({ isRefreshCurrent, bypassCaches, inventoryGen, signal, refreshCfg = null }) => {
     const { state, inventory, settings, screen, configExisted, stdin, stdout, isCi, appVersion, env } = this.session;
-    const { scanHostHarnesses, loadConfig, listWslDistros, scanInstalledUtilitiesAsync } = this.session.services;
+    const { scanHostHarnesses, listWslDistros, scanInstalledUtilitiesAsync } = this.session.services;
     let harnesses = null;
     const harnessTask = Promise.resolve(
       bypassCaches ? scanHostHarnesses({ bypassVersionCache: true }) : scanHostHarnesses()
@@ -113,20 +132,7 @@ export class RefreshController {
       if (state.processInfo) {
         attachProcessInfo(scanned, state.detectDesktopApps ? state.desktopInfo : null, state.processInfo);
       }
-      const latestRefreshCfg = loadConfig();
-      applyConfigPinsAndIgnores(scanned, latestRefreshCfg);
-      if (state.config && typeof state.config === 'object') {
-        state.config = {
-          ...state.config,
-          pinnedVersions: latestRefreshCfg.pinnedVersions,
-          ignoredHarnesses: latestRefreshCfg.ignoredHarnesses,
-          advisorDecisions: latestRefreshCfg.advisorDecisions,
-          advisorLastReviewedVersion: latestRefreshCfg.advisorLastReviewedVersion,
-          advisorNoticeDismissedVersion: latestRefreshCfg.advisorNoticeDismissedVersion,
-          advisorNoticeDismissedHarnesses: latestRefreshCfg.advisorNoticeDismissedHarnesses,
-          advisorSeenHarnesses: latestRefreshCfg.advisorSeenHarnesses,
-        };
-      }
+      const latestRefreshCfg = this.reconcileConfigPinsAndIgnores(scanned, refreshCfg);
       // Harness rows carry attached desktop/process objects: compare the scan identity only and always take the live rows.
       harnesses = patchInventoryBucket(state, 'harnesses', state.harnesses, scanned, {
         signatureOf: harnessRowSignature,
@@ -146,11 +152,11 @@ export class RefreshController {
       // Always rebuild Discover from (latestRemoteRegistry, latest host inventory) when a fresh host scan commits
       settings.rebuildDiscoverCatalog();
       const hasPersistedAdvisorBaseline = Boolean(
-        latestRefreshCfg.advisorLastReviewedVersion ||
-          (Array.isArray(latestRefreshCfg.advisorSeenHarnesses) && latestRefreshCfg.advisorSeenHarnesses.length > 0)
+        latestRefreshCfg?.advisorLastReviewedVersion ||
+          (Array.isArray(latestRefreshCfg?.advisorSeenHarnesses) && latestRefreshCfg.advisorSeenHarnesses.length > 0)
       );
       const noticeEligible = Boolean(configExisted || hasPersistedAdvisorBaseline);
-      if (noticeEligible && stdin.isTTY && stdout.isTTY && !isCi) {
+      if (noticeEligible && stdin?.isTTY && stdout?.isTTY && !isCi) {
         maybeAttachAdvisorUpgradeNotice(state, latestRefreshCfg, appVersion, env, noticeEligible, null, null, state.harnesses);
       }
       state.loading = false;
@@ -190,7 +196,7 @@ export class RefreshController {
     return harnesses;
   };
 
-  refreshUpstream = async ({ localOnly, catalogGen, forceOnline, signal, reqId, footprintTask, inventoryGen }) => {
+  refreshUpstream = async ({ localOnly, catalogGen, forceOnline, signal, reqId, footprintTask, inventoryGen, refreshCfg = null }) => {
     const { hydrateFromVersionCache, state, env, lifecycle, inventory, settings } = this.session;
     const {
       loadConfig,
@@ -201,7 +207,7 @@ export class RefreshController {
       refreshSubscribedFeeds,
       scanInstalledUtilitiesAsync,
     } = this.session.services;
-    const activeCfg = loadConfig();
+    const activeCfg = refreshCfg || loadConfig();
     const shouldRefreshCatalog = !localOnly && this.catalogTracker.isCurrent(catalogGen);
     const startFeedGen = state.discoverFeedGen || 0;
     let regRes = null;
@@ -261,15 +267,7 @@ export class RefreshController {
         markBucketFresh(state, 'versions', oldestLatestCheckedAt(state.harnesses));
       }
     }
-    const postCheckCfg = loadConfig();
-    applyConfigPinsAndIgnores(state.harnesses, postCheckCfg);
-    if (state.config && typeof state.config === 'object') {
-      state.config = {
-        ...state.config,
-        pinnedVersions: postCheckCfg.pinnedVersions,
-        ignoredHarnesses: postCheckCfg.ignoredHarnesses,
-      };
-    }
+    this.reconcileConfigPinsAndIgnores(state.harnesses, activeCfg);
     if (state.settingsModal) {
       inventory.syncSettingsHarnessesSafe(state.settingsModal, state.harnesses);
     }
@@ -326,6 +324,36 @@ export class RefreshController {
       })
     );
   }
+
+  reportRefreshCompletionNotice = ({ forceOnline, localOnly, suppressRefreshNotice, catalogGen, regRes, regError, bgRes }) => {
+    const { state, notices } = this.session;
+    if (forceOnline) {
+      const catalogCurrent = this.catalogTracker.isCurrent(catalogGen);
+      const summary = summarizeManualRefreshNotice({
+        regRes: catalogCurrent ? regRes : null,
+        regError: catalogCurrent ? regError : null,
+        catalogSuperseded: !catalogCurrent,
+        harnesses: state.harnesses,
+      });
+      if (bgRes?.errors?.length) {
+        const warnText = `${summary.text} (${bgRes.errors.join('; ')})`;
+        if (suppressRefreshNotice) notices.recordNoticeHistoryOnly('warn', warnText);
+        else notices.setNotice('warn', warnText);
+      } else if (suppressRefreshNotice) {
+        if (summary.level === 'warn' || summary.level === 'error') {
+          notices.recordNoticeHistoryOnly(summary.level, summary.text);
+        }
+      } else {
+        notices.setNotice(summary.level, summary.text);
+      }
+    } else if (localOnly && !suppressRefreshNotice) {
+      if (bgRes?.errors?.length) {
+        notices.setNotice('warn', `Local host refreshed with errors (${bgRes.errors.join('; ')})`);
+      } else {
+        notices.setNotice('ok', 'Local host refreshed (no network; upstream versions unchanged)');
+      }
+    }
+  };
 
   /**
    * @param {boolean} [forceOnline]
@@ -388,11 +416,12 @@ export class RefreshController {
           ? await inventory.readInventoryWipeMarkerAsync(signal)
           : inventory.readInventoryWipeMarker();
         if (!isRefreshCurrent()) return;
+        const refreshCfg = loadConfig();
         if (!forceOnline && state.harnesses.length === 0) {
           const fast = await scanHostHarnessesFast().catch(() => null);
           if (!isRefreshCurrent()) return;
           if (fast && Array.isArray(fast.harnesses)) {
-            applyConfigPinsAndIgnores(fast.harnesses, loadConfig());
+            this.reconcileConfigPinsAndIgnores(fast.harnesses, refreshCfg);
             state.harnesses = fast.harnesses;
             state.artifacts = Array.isArray(fast.artifacts) ? fast.artifacts : [];
             if (state.settingsModal) {
@@ -413,7 +442,7 @@ export class RefreshController {
         const bgPromise = inventory.scheduleBackgroundHydration(reqId, hostReadyPromise, startWipeMarker);
 
         // Stream each discovery bucket into the UI as it resolves (#260): no bucket waits for the slowest scanner.
-        const harnesses = await this.streamHostInventory({ isRefreshCurrent, bypassCaches, inventoryGen, signal });
+        const harnesses = await this.streamHostInventory({ isRefreshCurrent, bypassCaches, inventoryGen, signal, refreshCfg });
         if (!isRefreshCurrent() || !harnesses) return;
 
         if (!state.detectDesktopApps) {
@@ -443,6 +472,7 @@ export class RefreshController {
           reqId,
           footprintTask,
           inventoryGen,
+          refreshCfg,
         });
         if (!upstream || !isRefreshCurrent()) return;
         const { regRes, regError } = upstream;
@@ -468,34 +498,16 @@ export class RefreshController {
           if (!isRefreshCurrent()) return;
         }
 
-        if (forceOnline && !lifecycle.exited && this.refreshTracker.isCurrent(reqId)) {
-          const catalogCurrent = this.catalogTracker.isCurrent(catalogGen);
-          const summary = summarizeManualRefreshNotice({
-            regRes: catalogCurrent ? regRes : null,
-            regError: catalogCurrent ? regError : null,
-            catalogSuperseded: !catalogCurrent,
-            harnesses: state.harnesses,
+        if (!lifecycle.exited && this.refreshTracker.isCurrent(reqId)) {
+          this.reportRefreshCompletionNotice({
+            forceOnline,
+            localOnly,
+            suppressRefreshNotice,
+            catalogGen,
+            regRes,
+            regError,
+            bgRes,
           });
-          if (bgRes?.errors?.length) {
-            const warnText = `${summary.text} (${bgRes.errors.join('; ')})`;
-            if (suppressRefreshNotice) {
-              notices.recordNoticeHistoryOnly('warn', warnText);
-            } else {
-              notices.setNotice('warn', warnText);
-            }
-          } else if (suppressRefreshNotice) {
-            if (summary.level === 'warn' || summary.level === 'error') {
-              notices.recordNoticeHistoryOnly(summary.level, summary.text);
-            }
-          } else {
-            notices.setNotice(summary.level, summary.text);
-          }
-        } else if (localOnly && !suppressRefreshNotice && !lifecycle.exited && this.refreshTracker.isCurrent(reqId)) {
-          if (bgRes?.errors?.length) {
-            notices.setNotice('warn', `Local host refreshed with errors (${bgRes.errors.join('; ')})`);
-          } else {
-            notices.setNotice('ok', 'Local host refreshed (no network; upstream versions unchanged)');
-          }
         }
       } catch (err) {
         if (!lifecycle.exited && this.refreshTracker.isCurrent(reqId)) {
@@ -578,7 +590,7 @@ export class RefreshController {
           }),
       ]);
       if (!stillCurrent()) return;
-      applyConfigPinsAndIgnores(state.harnesses, loadConfig());
+      this.reconcileConfigPinsAndIgnores(state.harnesses, activeCfg);
       markInventoryBucketStreamed(state, 'versions');
       if (state.harnesses.some((h) => h?.latestCheckStatus === 'fresh')) {
         markBucketFresh(state, 'versions');
@@ -625,7 +637,6 @@ export class RefreshController {
       checkUtilityLatestVersions,
       scanWslDistro,
       scanDesktopApps,
-      loadConfig,
     } = this.session.services;
     const quiet = Boolean(targetOpts && targetOpts.quiet);
     if (!target || target.kind === 'local') {
@@ -740,15 +751,7 @@ export class RefreshController {
         return undefined;
       }
       // Pins and ignores saved by another process apply to every row: it is one config read, no rescan (#305).
-      const latestCfg = loadConfig();
-      applyConfigPinsAndIgnores(state.harnesses, latestCfg);
-      if (state.config && typeof state.config === 'object') {
-        state.config = {
-          ...state.config,
-          pinnedVersions: latestCfg.pinnedVersions,
-          ignoredHarnesses: latestCfg.ignoredHarnesses,
-        };
-      }
+      this.reconcileConfigPinsAndIgnores(state.harnesses);
       if (state.settingsModal) inventory.syncSettingsHarnessesSafe(state.settingsModal, state.harnesses);
       inventory.refreshInventoryStale();
       inventory.recomputeDoctorDiagnostics();

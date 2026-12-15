@@ -10,6 +10,7 @@ import { matchesPinnedAncestor, physicalPath } from './physical-dir.js';
 
 import { HOVER_MODES, ASK_AGENT_IDS, normalizeAskAgent, normalizeNetworkTimeout, normalizeAdvisorDecisions, normalizeAdvisorSeenHarnesses, normalizeAdvisorVersion, BACKUP_CONFIG_KEY_ENTRIES, DEFAULT_BACKUP_CONFIG, mergeBackupConfig, normalizeBackupConfig } from './config-values.js';
 import { DEFAULT_DISCOVER_CONFIG, normalizeDiscoverConfig, mergeDiscoverConfig } from './discover-feeds-config.js';
+import { RESERVED_THEME_IDS, THEME_ID_RE } from './themes.js';
 export { ASK_AGENT_IDS, resolveAskAgentArg, MIN_CONFIG_NETWORK_TIMEOUT_MS, MAX_CONFIG_NETWORK_TIMEOUT_MS, ADVISOR_DECISION_VALUES, MAX_ADVISOR_DECISIONS, MAX_ADVISOR_SEEN_HARNESSES, normalizeAdvisorDecisions, normalizeAdvisorSeenHarnesses, normalizeAdvisorVersion } from './config-values.js';
 
 // Windows refuses to rename over a file that a reader or scanner holds open. Config readers take no
@@ -76,8 +77,6 @@ export const DEFAULT_CONFIG = {
 const MAX_SYMLINK_HOPS = 16;
 const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]{1,64})?$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const THEME_ID_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
-const RESERVED_THEME_IDS = new Set(['list', 'default', 'reset', 'help']);
 const CTRL_CHAR_RE = /[\x00-\x1f\x7f]/;
 const COMMAND_BAD_CTRL_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/;
 const CTRL_OR_WS_RE = /[\s\x00-\x1f\x7f]/;

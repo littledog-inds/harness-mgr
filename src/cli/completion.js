@@ -169,11 +169,6 @@ ${rootFlagDescEntries}
   $globalFlags = @(${globalArr})
   $rootOnlyFlags = @(${rootOnlyArr})
 
-  $tokens = @()
-  foreach ($el in $commandAst.CommandElements | Select-Object -Skip 1) {
-    $tokens += $el.Extent.Text
-  }
-
   $results = @()
   $elementsBeforeCursor = @()
   foreach ($el in $commandAst.CommandElements | Select-Object -Skip 1) {

@@ -395,6 +395,100 @@ function buildGitPathspecs(candidates) {
 }
 
 /**
+ * Prepare shared repo/candidate/git-argument plan for both sync and async `.gitignore` leak checks.
+ *
+ * @param {string} cwd
+ * @param {boolean} repoOnly
+ * @param {{ gitBin?: string, timeoutMs?: number, env?: Record<string, string | undefined> }} opts
+ * @returns {
+ *   | { earlyResult: ReturnType<typeof buildGitignoreLeakReport> }
+ *   | {
+ *       earlyResult: null,
+ *       candidates: any[],
+ *       gitRoot: string,
+ *       repoOnly: boolean,
+ *       resolvedGit: string,
+ *       timeoutMs: number,
+ *       gitEnv: Record<string, string | undefined>,
+ *       lsArgs: string[],
+ *       ignoreArgs: string[],
+ *     }
+ * }
+ */
+function prepareGitignoreLeaksPlan(cwd, repoOnly, opts) {
+  const repo = findGitRepoRoot(cwd);
+  if (!repo.isGitRepo || !repo.gitRoot) {
+    return {
+      earlyResult: { isGitRepo: false, gitRoot: null, usedFallback: false, fallbackReason: null, findings: [], items: [], suggestedPatterns: [] },
+    };
+  }
+  const candidates = collectGitignoreLeakCandidates(cwd, repo.gitRoot);
+  if (candidates.length === 0) {
+    return {
+      earlyResult: { isGitRepo: true, gitRoot: repo.gitRoot, usedFallback: false, fallbackReason: null, findings: [], items: [], suggestedPatterns: [] },
+    };
+  }
+
+  const resolvedGit = resolveGitExecutableOutsideRepo(repo.gitRoot, cwd, opts.gitBin || 'git');
+  if (!resolvedGit) {
+    return {
+      earlyResult: buildGitignoreLeakReport(candidates, repo.gitRoot, cwd, {
+        trackedSet: new Set(),
+        ignoredSet: new Set(),
+        lsOk: false,
+        ignoreOk: false,
+        repoOnly,
+        fallbackReason: 'git binary unavailable',
+      }),
+    };
+  }
+
+  const timeoutMs = opts.timeoutMs || GIT_TIMEOUT_MS;
+  const gitEnv = buildGitEnv({ repoOnly, baseEnv: opts.env });
+  const { lsSpecs, ignoreSpecs } = buildGitPathspecs(candidates);
+  const { lsArgs, ignoreArgs } = buildGitCheckArgs(repo.gitRoot, { repoOnly, lsSpecs, ignoreSpecs });
+  return {
+    earlyResult: null,
+    candidates,
+    gitRoot: repo.gitRoot,
+    repoOnly,
+    resolvedGit,
+    timeoutMs,
+    gitEnv,
+    lsArgs,
+    ignoreArgs,
+  };
+}
+
+/**
+ * Evaluate git subprocess results and build the final `.gitignore` leak report.
+ *
+ * @param {{ candidates: any[], gitRoot: string, repoOnly: boolean }} plan
+ * @param {string} cwd
+ * @param {any} lsRes
+ * @param {any} ignoreRes
+ */
+function finalizeGitignoreLeaksReport(plan, cwd, lsRes, ignoreRes) {
+  const lsTruncated = Buffer.byteLength(lsRes.stdout || '', 'utf8') >= GIT_MAX_STDOUT_BYTES;
+  const ignoreTruncated = Buffer.byteLength(ignoreRes.stdout || '', 'utf8') >= GIT_MAX_STDOUT_BYTES;
+  const lsOk = !lsRes.error && !lsRes.timedOut && lsRes.code === 0 && !lsTruncated;
+  const ignoreOk = !ignoreRes.error && !ignoreRes.timedOut && (ignoreRes.code === 0 || ignoreRes.code === 1) && !ignoreTruncated;
+  const fallbackReason =
+    !lsOk || !ignoreOk
+      ? describeGitFallbackReason({ ok: lsOk, res: lsRes, truncated: lsTruncated }, { ok: ignoreOk, res: ignoreRes, truncated: ignoreTruncated })
+      : null;
+
+  return buildGitignoreLeakReport(plan.candidates, plan.gitRoot, cwd, {
+    trackedSet: lsOk ? parseGitNullOutput(lsRes.stdout) : new Set(),
+    ignoredSet: ignoreOk && ignoreRes.code === 0 ? parseGitLineOutput(ignoreRes.stdout) : new Set(),
+    lsOk,
+    ignoreOk,
+    repoOnly: plan.repoOnly,
+    fallbackReason,
+  });
+}
+
+/**
  * Check for tracked or unignored personal/local agent files in a Git repository (async via `captureSubprocess`).
  * Resolves `git` strictly outside the audited repository, never mutates `.gitignore`, and falls back gracefully if `git` is unavailable.
  * Defaults to `repoOnly: true` for deterministic `--project`/CI audits.
@@ -405,67 +499,21 @@ function buildGitPathspecs(candidates) {
  * @boundary Runs git, resolved outside the audited repository, with shell: false to list tracked and ignored local agent files.
  */
 export async function checkGitignoreLeaksAsync(cwd, opts = {}) {
-  const repoOnly = opts.repoOnly !== false;
-  const repo = findGitRepoRoot(cwd);
-  if (!repo.isGitRepo || !repo.gitRoot) {
-    return { isGitRepo: false, gitRoot: null, usedFallback: false, fallbackReason: null, findings: [], items: [], suggestedPatterns: [] };
-  }
-  const candidates = collectGitignoreLeakCandidates(cwd, repo.gitRoot);
-  if (candidates.length === 0) {
-    return { isGitRepo: true, gitRoot: repo.gitRoot, usedFallback: false, fallbackReason: null, findings: [], items: [], suggestedPatterns: [] };
-  }
+  const plan = prepareGitignoreLeaksPlan(cwd, opts.repoOnly !== false, opts);
+  if (plan.earlyResult) return plan.earlyResult;
 
-  const resolvedGit = resolveGitExecutableOutsideRepo(repo.gitRoot, cwd, opts.gitBin || 'git');
-  if (!resolvedGit) {
-    return buildGitignoreLeakReport(candidates, repo.gitRoot, cwd, {
-      trackedSet: new Set(),
-      ignoredSet: new Set(),
-      lsOk: false,
-      ignoreOk: false,
-      repoOnly,
-      fallbackReason: 'git binary unavailable',
-    });
-  }
-
-  const timeoutMs = opts.timeoutMs || GIT_TIMEOUT_MS;
-  const gitEnv = buildGitEnv({ repoOnly, baseEnv: opts.env });
-  const { lsSpecs, ignoreSpecs } = buildGitPathspecs(candidates);
-  const { lsArgs, ignoreArgs } = buildGitCheckArgs(repo.gitRoot, { repoOnly, lsSpecs, ignoreSpecs });
-
+  const baseSubprocessOpts = {
+    cwd: plan.gitRoot,
+    env: plan.gitEnv,
+    timeoutMs: plan.timeoutMs,
+    maxStdoutBytes: GIT_MAX_STDOUT_BYTES,
+    ...(opts.signal ? { signal: opts.signal } : {}),
+  };
   const [lsRes, ignoreRes] = await Promise.all([
-    captureSubprocess(resolvedGit, lsArgs, {
-      cwd: repo.gitRoot,
-      env: gitEnv,
-      timeoutMs,
-      maxStdoutBytes: GIT_MAX_STDOUT_BYTES,
-      ...(opts.signal ? { signal: opts.signal } : {}),
-    }),
-    captureSubprocess(resolvedGit, ignoreArgs, {
-      cwd: repo.gitRoot,
-      env: gitEnv,
-      timeoutMs,
-      maxStdoutBytes: GIT_MAX_STDOUT_BYTES,
-      ...(opts.signal ? { signal: opts.signal } : {}),
-    }),
+    captureSubprocess(plan.resolvedGit, plan.lsArgs, baseSubprocessOpts),
+    captureSubprocess(plan.resolvedGit, plan.ignoreArgs, baseSubprocessOpts),
   ]);
-
-  const lsTruncated = Buffer.byteLength(lsRes.stdout || '', 'utf8') >= GIT_MAX_STDOUT_BYTES;
-  const ignoreTruncated = Buffer.byteLength(ignoreRes.stdout || '', 'utf8') >= GIT_MAX_STDOUT_BYTES;
-  const lsOk = !lsRes.error && !lsRes.timedOut && lsRes.code === 0 && !lsTruncated;
-  const ignoreOk = !ignoreRes.error && !ignoreRes.timedOut && (ignoreRes.code === 0 || ignoreRes.code === 1) && !ignoreTruncated;
-  const fallbackReason =
-    !lsOk || !ignoreOk
-      ? describeGitFallbackReason({ ok: lsOk, res: lsRes, truncated: lsTruncated }, { ok: ignoreOk, res: ignoreRes, truncated: ignoreTruncated })
-      : null;
-
-  return buildGitignoreLeakReport(candidates, repo.gitRoot, cwd, {
-    trackedSet: lsOk ? parseGitNullOutput(lsRes.stdout) : new Set(),
-    ignoredSet: ignoreOk && ignoreRes.code === 0 ? parseGitLineOutput(ignoreRes.stdout) : new Set(),
-    lsOk,
-    ignoreOk,
-    repoOnly,
-    fallbackReason,
-  });
+  return finalizeGitignoreLeaksReport(plan, cwd, lsRes, ignoreRes);
 }
 
 /**
@@ -479,61 +527,16 @@ export async function checkGitignoreLeaksAsync(cwd, opts = {}) {
  * @boundary Runs git, resolved outside the audited repository, with shell: false to list tracked and ignored local agent files.
  */
 export function checkGitignoreLeaksSync(cwd, opts = {}) {
-  const repoOnly = opts.repoOnly === true;
-  const repo = findGitRepoRoot(cwd);
-  if (!repo.isGitRepo || !repo.gitRoot) {
-    return { isGitRepo: false, gitRoot: null, usedFallback: false, fallbackReason: null, findings: [], items: [], suggestedPatterns: [] };
-  }
-  const candidates = collectGitignoreLeakCandidates(cwd, repo.gitRoot);
-  if (candidates.length === 0) {
-    return { isGitRepo: true, gitRoot: repo.gitRoot, usedFallback: false, fallbackReason: null, findings: [], items: [], suggestedPatterns: [] };
-  }
+  const plan = prepareGitignoreLeaksPlan(cwd, opts.repoOnly === true, opts);
+  if (plan.earlyResult) return plan.earlyResult;
 
-  const resolvedGit = resolveGitExecutableOutsideRepo(repo.gitRoot, cwd, opts.gitBin || 'git');
-  if (!resolvedGit) {
-    return buildGitignoreLeakReport(candidates, repo.gitRoot, cwd, {
-      trackedSet: new Set(),
-      ignoredSet: new Set(),
-      lsOk: false,
-      ignoreOk: false,
-      repoOnly,
-      fallbackReason: 'git binary unavailable',
-    });
-  }
-
-  const timeoutMs = opts.timeoutMs || GIT_TIMEOUT_MS;
-  const gitEnv = buildGitEnv({ repoOnly, baseEnv: opts.env });
-  const { lsSpecs, ignoreSpecs } = buildGitPathspecs(candidates);
-  const { lsArgs, ignoreArgs } = buildGitCheckArgs(repo.gitRoot, { repoOnly, lsSpecs, ignoreSpecs });
-
-  const lsRes = captureSubprocessSync(resolvedGit, lsArgs, {
-    cwd: repo.gitRoot,
-    env: gitEnv,
-    timeoutMs,
+  const baseSubprocessOpts = {
+    cwd: plan.gitRoot,
+    env: plan.gitEnv,
+    timeoutMs: plan.timeoutMs,
     maxBuffer: GIT_MAX_STDOUT_BYTES,
-  });
-  const ignoreRes = captureSubprocessSync(resolvedGit, ignoreArgs, {
-    cwd: repo.gitRoot,
-    env: gitEnv,
-    timeoutMs,
-    maxBuffer: GIT_MAX_STDOUT_BYTES,
-  });
-
-  const lsTruncated = Buffer.byteLength(lsRes.stdout || '', 'utf8') >= GIT_MAX_STDOUT_BYTES;
-  const ignoreTruncated = Buffer.byteLength(ignoreRes.stdout || '', 'utf8') >= GIT_MAX_STDOUT_BYTES;
-  const lsOk = !lsRes.error && !lsRes.timedOut && lsRes.code === 0 && !lsTruncated;
-  const ignoreOk = !ignoreRes.error && !ignoreRes.timedOut && (ignoreRes.code === 0 || ignoreRes.code === 1) && !ignoreTruncated;
-  const fallbackReason =
-    !lsOk || !ignoreOk
-      ? describeGitFallbackReason({ ok: lsOk, res: lsRes, truncated: lsTruncated }, { ok: ignoreOk, res: ignoreRes, truncated: ignoreTruncated })
-      : null;
-
-  return buildGitignoreLeakReport(candidates, repo.gitRoot, cwd, {
-    trackedSet: lsOk ? parseGitNullOutput(lsRes.stdout) : new Set(),
-    ignoredSet: ignoreOk && ignoreRes.code === 0 ? parseGitLineOutput(ignoreRes.stdout) : new Set(),
-    lsOk,
-    ignoreOk,
-    repoOnly,
-    fallbackReason,
-  });
+  };
+  const lsRes = captureSubprocessSync(plan.resolvedGit, plan.lsArgs, baseSubprocessOpts);
+  const ignoreRes = captureSubprocessSync(plan.resolvedGit, plan.ignoreArgs, baseSubprocessOpts);
+  return finalizeGitignoreLeaksReport(plan, cwd, lsRes, ignoreRes);
 }

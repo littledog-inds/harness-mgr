@@ -636,12 +636,14 @@ Single-pass scrubbing of credentials, PEM private keys, JWTs, URLs, auth headers
 | --- | --- |
 | `redactCliArgCredentials` | Redacts credential values that follow secret-bearing CLI flags without touching already-redacted or placeholder values. |
 | `redactClippedHomePaths` | Screen captures only; matches fragments of the current home directory next to a clip edge. |
+| `redactHttpUrlsInText` | Redacts credentials, query parameters, and fragments from embedded HTTP(S) URLs in text. |
 | `redactJsonSecretValues` | Redacts JSON secret field values (strings, scalars, arrays, objects) in linear time without regex backtracking. |
 | `redactPemBlocks` | Redacts PEM and OpenPGP private key blocks fail-closed, including truncated streams missing a BEGIN marker. |
 | `redactSecretsText` | Applies single-pass secret redaction to arbitrary diagnostic or log text before display or export. |
 | `redactSensitiveOutput` | Runs the full single-pass redaction pipeline stripping ANSI/control chars, home paths, PEM keys, JSON/YAML secrets, URLs, API tokens, auth headers, CLI flags, and JWTs. |
 | `redactStandaloneJwts` | Redacts standalone three-part base64url JWT tokens in linear time. |
 | `redactUrlMatch` | Redacts URL userinfo credentials, non-diagnostic query parameters, webhook capability paths, and non-anchor URL fragments. |
+| `redactUrlOriginPath` | Strips URL credentials, query strings, and fragments before logging or displaying URLs. |
 | `redactYamlSecretBlocks` | Redacts YAML secret key lines and indented multiline continuation blocks fail-closed. |
 
 ### [`src/remote/compare-bridge.js`](../src/remote/compare-bridge.js)

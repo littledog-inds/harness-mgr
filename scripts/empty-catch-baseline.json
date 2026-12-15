@@ -34,7 +34,7 @@
     "src/remote/win-security.js": 3,
     "src/safe-env.js": 6,
     "src/session-usage.js": 4,
-    "src/sessions.js": 22,
+    "src/sessions.js": 16,
     "src/subprocess.js": 16,
     "src/sync/drift-store.js": 4,
     "src/themes.js": 1,
