@@ -20,6 +20,7 @@ import {
   resetDiscoverSubCategory,
 } from '../state.js';
 import { getDiscoverWslInstallCmd, getSelectedBatchItems } from '../lists.js';
+import { runBatchHarnessUpdates } from '../batch-update.js';
 import { detectMcpInstallHarnesses, runMcpConfigure } from '../../mcp-install.js';
 import { detectSkillInstallHarnesses, runSkillHarnessLink } from '../../skill-install.js';
 
@@ -364,110 +365,26 @@ export function createInstallActions(ctx) {
       ],
       onConfirm: async () => {
         clearBatchSelection(state);
-        await runInModal(`Update Selected (${items.length})`, async (onLine, signal) => {
-          const total = items.length;
-          let succeeded = 0;
-          let failed = 0;
-          const results = [];
-          const blockedInstallScripts = [];
-          const allowScriptsGroups = [];
-          if (state.modal) {
-            state.modal.batch = {
-              current: 1,
-              total,
-              completed: 0,
-              succeeded: 0,
-              failed: 0,
-              currentLabel: items[0]?.name || '',
-            };
-            state.modal.progressPct = 0;
-          }
-          render();
-
-          // One pre-change snapshot for the whole batch, not one per harness.
-          const mutationBatch = { harnessIds: items.map((it) => it.id), result: null };
-          for (let i = 0; i < total; i++) {
-            if (signal.aborted) {
-              if (state.modal?.batch) {
-                state.modal.batch.completed = succeeded + failed;
-                state.modal.batch.succeeded = succeeded;
-                state.modal.batch.failed = failed;
-              }
-              onLine(`\n=== Cancelled after ${succeeded + failed}/${total} (${succeeded} ok, ${failed} failed) ===`, true);
-              return { ok: false, cancelled: true };
-            }
-            const h = items[i];
-            const isRepair = h.health === 'needs-repair' && h.repairAction?.cmd;
-            const verb = isRepair ? 'Repairing' : 'Updating';
-            if (state.modal) {
-              state.modal.batch = {
-                current: i + 1,
-                total,
-                completed: i,
-                succeeded,
-                failed,
-                currentLabel: `${verb} ${h.name}`,
-              };
-              state.modal.progressPct = Math.round((i / total) * 100);
-            }
-            render();
-            onLine(`\n=== [${i + 1}/${total}] ${verb} ${h.name} ===`, false);
-            const r = isRepair
-              ? await repairHostHarness(h, onLine, { runDoctorAfter: true, signal, mutationBatch })
-              : await updateHostHarness(h, onLine, { signal, mutationBatch });
-            if (r?.cancelled || signal.aborted) {
-              if (state.modal?.batch) {
-                state.modal.batch.completed = succeeded + failed;
-                state.modal.batch.succeeded = succeeded;
-                state.modal.batch.failed = failed;
-              }
-              onLine(`\n=== Cancelled during ${h.name} (${succeeded} ok, ${failed} failed) ===`, true);
-              return { ok: false, cancelled: true };
-            }
-            if (Array.isArray(r?.blockedInstallScripts) && r.blockedInstallScripts.length > 0) {
-              blockedInstallScripts.push(...r.blockedInstallScripts);
-              if (r.allowScriptsRemediation?.canRunInPrefix && r.allowScriptsRemediation.pkgNames?.length) {
-                allowScriptsGroups.push({
-                  prefixDir: r.allowScriptsRemediation.prefixDir,
-                  pkgNames: r.allowScriptsRemediation.pkgNames,
-                  entries: r.blockedInstallScripts,
-                  commands: r.allowScriptsRemediation.commands || [],
-                });
-              }
-            }
-            if (r?.ok) {
-              succeeded += 1;
-              results.push({ name: h.name, ok: true });
-            } else {
-              failed += 1;
-              results.push({ name: h.name, ok: false });
-            }
-            const completed = succeeded + failed;
-            if (state.modal) {
-              state.modal.batch = {
-                current: Math.min(total, i + 1),
-                total,
-                completed,
-                succeeded,
-                failed,
-                currentLabel: h.name,
-              };
-              state.modal.progressPct = Math.round((completed / total) * 100);
-            }
-            render();
-          }
-
-          onLine(`\n=== Summary: ${succeeded}/${total} succeeded, ${failed} failed ===`, failed > 0);
-          for (const entry of results) {
-            onLine(`  ${entry.ok ? icons.check : icons.error} ${entry.name}: ${entry.ok ? 'ok' : 'failed'}`, !entry.ok);
-          }
-          return {
-            ok: failed === 0,
-            blockedInstallScripts,
-            hasBlockedInstallScripts: blockedInstallScripts.length > 0,
-            allowScriptsGroups,
-          };
-        });
+        const cmdSummary = items
+          .map((h) => (h.health === 'needs-repair' && h.repairAction?.cmd ? h.repairAction.label : h.updateAction?.label))
+          .filter(Boolean)
+          .join(' && ');
+        await runInModal(
+          `Update Selected (${items.length})`,
+          (onLine, signal) =>
+            runBatchHarnessUpdates({
+              state,
+              items,
+              updateHostHarness,
+              repairHostHarness,
+              render,
+              onLine,
+              signal,
+              allowRepair: true,
+              showVersions: true,
+            }),
+          { commandLabel: cmdSummary || null }
+        );
       },
     };
     render();

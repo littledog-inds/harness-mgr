@@ -150,7 +150,7 @@ export class RunModalController {
       const elapsedMs = Math.max(0, Date.now() - modal.startedAt);
       modal.running = false;
       modal.done = true;
-      modal.cancelled = Boolean(res?.cancelled || controller.signal.aborted);
+      modal.cancelled = Boolean(res?.cancelled || (!res?.ok && controller.signal.aborted));
       modal.ok = Boolean(res?.ok) && !modal.cancelled;
       modal.signal = res?.signal || null;
       const rawExitCode = Number.isInteger(res?.code)

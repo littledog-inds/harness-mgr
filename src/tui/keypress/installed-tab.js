@@ -1,6 +1,7 @@
 // TUI keypress controller: installed-tab
 
 import { buildScopedUpdateAllConfirm } from '../state.js';
+import { runBatchHarnessUpdates } from '../batch-update.js';
 import { getSelectedBatchItems, getScopedUpdateTargets, toggleBatchSelectVisibleOutdated } from '../lists.js';
 import { resolveInstalledOwnedUpdate, runOwnedTargetUpdate } from '../owned-update.js';
 import { formatAlreadyUpToDateNotice, isItemAlreadyUpToDate } from '../update-gating.js';
@@ -294,37 +295,17 @@ export async function handleInstalledTabKeypress(ctx, str, _key) {
       onConfirm: async () => {
         await runInModal(
           cf.title,
-          async (onLine, signal) => {
-            let allOk = true;
-            const blockedInstallScripts = [];
-            const allowScriptsGroups = [];
-            // One pre-change snapshot for the whole batch, not one per harness.
-            const mutationBatch = { harnessIds: targets.map((t) => t.id), result: null };
-            for (const h of targets) {
-              if (signal.aborted) return { ok: false, cancelled: true };
-              onLine(`\n=== ${h.name} (${h.installedVersion || '—'} → ${h.latestVersion || '—'}) ===`, false);
-              const r = await updateHostHarness(h, onLine, { signal, mutationBatch });
-              if (!r.ok) allOk = false;
-              if (Array.isArray(r?.blockedInstallScripts) && r.blockedInstallScripts.length > 0) {
-                blockedInstallScripts.push(...r.blockedInstallScripts);
-                if (r.allowScriptsRemediation?.canRunInPrefix && r.allowScriptsRemediation.pkgNames?.length) {
-                  allowScriptsGroups.push({
-                    prefixDir: r.allowScriptsRemediation.prefixDir,
-                    pkgNames: r.allowScriptsRemediation.pkgNames,
-                    entries: r.blockedInstallScripts,
-                    commands: r.allowScriptsRemediation.commands || [],
-                  });
-                }
-              }
-              if (r.cancelled) return { ok: false, cancelled: true };
-            }
-            return {
-              ok: allOk,
-              blockedInstallScripts,
-              hasBlockedInstallScripts: blockedInstallScripts.length > 0,
-              allowScriptsGroups,
-            };
-          },
+          (onLine, signal) =>
+            runBatchHarnessUpdates({
+              state,
+              items: targets,
+              updateHostHarness,
+              render,
+              onLine,
+              signal,
+              allowRepair: false,
+              showVersions: true,
+            }),
           { commandLabel: cmdSummary || null }
         );
       },

@@ -30,6 +30,7 @@ import { formatBytes } from '../updater.js';
 import { renderReportTabTitle } from './error-inbox.js';
 import { renderSideBySideDiff, renderUnifiedDiff } from '../diff.js';
 import { normalizeAsciiChrome } from './ascii-chrome.js';
+import { formatBatchOutcomeDetail } from './batch-update.js';
 
 export { buildActionMenuModal } from './action-menu-modal.js';
 
@@ -1239,6 +1240,11 @@ export function canModalApproveBlockedScripts(m) {
   );
 }
 
+function formatModalExitPart(m) {
+  if (Number.isInteger(m?.exitCode)) return `exit ${m.exitCode}`;
+  return typeof m?.signal === 'string' && m.signal.trim() ? `signal ${sanitizeText(m.signal.trim())}` : null;
+}
+
 /**
  * Build the color-coded completion outcome banner for a finished Log Modal.
  * Survives NO_COLOR (zero ANSI escapes) and --ascii mode, fitted to `maxWidth`.
@@ -1248,6 +1254,7 @@ export function formatLogModalOutcomeBanner(m, maxWidth) {
   const sep = isAscii ? '|' : '·';
   const dash = isAscii ? '-' : '—';
   const elapsedStr = formatLogModalElapsed(m);
+  const batchPart = formatBatchOutcomeDetail(m);
   const safeW = Math.max(10, Math.floor(Number(maxWidth) || 78));
 
   const pickBanner = (candidates) =>
@@ -1255,8 +1262,10 @@ export function formatLogModalOutcomeBanner(m, maxWidth) {
 
   if (m?.cancelled) {
     const glyph = isAscii ? '[X]' : icons.cancel;
+    const cancelDetail = batchPart ? `${batchPart} ${sep} after ${elapsedStr}s` : `after ${elapsedStr}s`;
     return pickBanner([
-      ` ${c.bold(theme.warn(`${glyph} Cancelled`))} ${theme.warn(`(after ${elapsedStr}s)`)}`,
+      ` ${c.bold(theme.warn(`${glyph} Cancelled`))} ${theme.warn(`(${cancelDetail})`)}`,
+      ` ${c.bold(theme.warn(`${glyph} Cancelled`))} ${theme.warn(`(${batchPart || `${elapsedStr}s`})`)}`,
       ` ${c.bold(theme.warn(`${glyph} Cancelled`))} ${theme.warn(`(${elapsedStr}s)`)}`,
     ]);
   }
@@ -1265,10 +1274,12 @@ export function formatLogModalOutcomeBanner(m, maxWidth) {
     if (hasModalBlockedInstallScripts(m)) {
       const warnGlyph = isAscii ? '[!]' : icons.warn;
       const cnt = m.blockedInstallScripts.length;
+      const cntDetail = batchPart ? `${cnt} ${sep} ${batchPart}` : `${cnt}`;
       const canApprove = canModalApproveBlockedScripts(m);
       const lead = ` ${c.bold(theme.warn(`${warnGlyph} Updated with unreviewed install scripts`))}`;
       if (canApprove) {
         return pickBanner([
+          `${lead} ${theme.warn(`(${cntDetail})`)} ${theme.subtle(`${dash} press`)} ${c.bold(theme.warn('[A]'))} ${theme.text('Approve policy')}`,
           `${lead} ${theme.warn(`(${cnt})`)} ${theme.subtle(`${dash} press`)} ${c.bold(theme.warn('[A]'))} ${theme.text('Approve policy')}`,
           `${lead} ${theme.subtle(dash)} ${c.bold(theme.warn('[A]'))} ${theme.text('Approve policy')}`,
           ` ${c.bold(theme.warn(`${warnGlyph} ${cnt} unreviewed script(s)`))} ${theme.subtle(dash)} ${c.bold(theme.warn('[A]'))} ${theme.text('Approve')}`,
@@ -1276,6 +1287,7 @@ export function formatLogModalOutcomeBanner(m, maxWidth) {
         ]);
       }
       return pickBanner([
+        `${lead} ${theme.warn(`(${cntDetail})`)} ${theme.subtle(`${dash} review allowScripts policy`)}`,
         `${lead} ${theme.warn(`(${cnt})`)} ${theme.subtle(`${dash} review allowScripts policy`)}`,
         ` ${c.bold(theme.warn(`${warnGlyph} ${cnt} unreviewed install script(s)`))} ${theme.subtle(`${dash} review allowScripts`)}`,
         ` ${c.bold(theme.warn(`${warnGlyph} Unreviewed scripts (${cnt})`))}`,
@@ -1285,21 +1297,17 @@ export function formatLogModalOutcomeBanner(m, maxWidth) {
     const hasExitCode = Number.isInteger(m.exitCode);
     const delta = formatVersionDelta(m.beforeVersion, m.afterVersion);
     const deltaPart = delta ? ` ${theme.muted(sep)} ${c.bold(theme.accent2(delta))}` : '';
-    const okDetail = hasExitCode ? `exit ${m.exitCode} ${sep} ${elapsedStr}s` : `${elapsedStr}s`;
+    const okDetail = [batchPart, hasExitCode ? `exit ${m.exitCode}` : null, `${elapsedStr}s`].filter(Boolean).join(` ${sep} `);
     return pickBanner([
       ` ${c.bold(theme.ok(`${glyph} Succeeded`))} ${theme.ok(`(${okDetail})`)}${deltaPart}`,
-      ` ${c.bold(theme.ok(`${glyph} Succeeded`))} ${theme.ok(`(${elapsedStr}s)`)}${deltaPart}`,
+      ` ${c.bold(theme.ok(`${glyph} Succeeded`))} ${theme.ok(`(${batchPart || `${elapsedStr}s`})`)}${deltaPart}`,
       ` ${c.bold(theme.ok(`${glyph} Succeeded`))} ${theme.ok(hasExitCode ? `(exit ${m.exitCode})` : `(${elapsedStr}s)`)}`,
     ]);
   }
 
   const glyph = isAscii ? '[ERR]' : icons.error;
-  const exitPart = Number.isInteger(m?.exitCode)
-    ? `exit ${m.exitCode}`
-    : typeof m?.signal === 'string' && m.signal.trim()
-      ? `signal ${sanitizeText(m.signal.trim())}`
-      : null;
-  const detail = exitPart ? `${exitPart} ${sep} ${elapsedStr}s` : `${elapsedStr}s`;
+  const exitPart = formatModalExitPart(m);
+  const detail = [batchPart, exitPart, `${elapsedStr}s`].filter(Boolean).join(` ${sep} `);
   const lead = ` ${c.bold(theme.err(`${glyph} Failed`))} ${theme.err(`(${detail})`)}`;
   return pickBanner([
     `${lead} ${theme.subtle(`${dash} press`)} ${c.bold(theme.accent2('[a]'))} ${theme.text('Ask Agent')}, ${c.bold(theme.text('[c]'))} ${theme.subtle('Copy log')}, ${theme.subtle('or')} ${c.bold(theme.text('[B]'))} ${theme.subtle('Report bug')}`,
@@ -1319,40 +1327,25 @@ export function formatLogModalOutcomeNotice(m) {
   const sep = isAscii ? '|' : '·';
   const label = sanitizeText(m.actionLabel || m.title || 'Command').trim() || 'Command';
   const elapsedStr = formatLogModalElapsed(m);
+  const batchPart = formatBatchOutcomeDetail(m);
 
   if (m.cancelled) {
-    return {
-      level: 'warn',
-      text: `${label} cancelled (after ${elapsedStr}s)`,
-    };
+    const cancelDetail = batchPart ? `${batchPart} ${sep} after ${elapsedStr}s` : `after ${elapsedStr}s`;
+    return { level: 'warn', text: `${label} cancelled (${cancelDetail})` };
   }
   if (m.ok) {
     if (hasModalBlockedInstallScripts(m)) {
       const cnt = m.blockedInstallScripts.length;
-      return {
-        level: 'warn',
-        text: `${label} updated with ${cnt} unreviewed install script(s) — review in Doctor or approve allowScripts policy`,
-      };
+      const batchNote = batchPart ? ` (${batchPart})` : '';
+      return { level: 'warn', text: `${label} updated${batchNote} with ${cnt} unreviewed install script(s) — review in Doctor or approve allowScripts policy` };
     }
     const hasExitCode = Number.isInteger(m.exitCode);
     const delta = formatVersionDelta(m.beforeVersion, m.afterVersion);
-    const baseDetail = hasExitCode ? `exit ${m.exitCode} ${sep} ${elapsedStr}s` : `${elapsedStr}s`;
-    const detail = delta ? `${baseDetail} ${sep} ${delta}` : baseDetail;
-    return {
-      level: 'ok',
-      text: `${label} succeeded (${detail})`,
-    };
+    const detail = [batchPart, hasExitCode ? `exit ${m.exitCode}` : null, `${elapsedStr}s`, delta || null].filter(Boolean).join(` ${sep} `);
+    return { level: 'ok', text: `${label} succeeded (${detail})` };
   }
-  const exitPart = Number.isInteger(m.exitCode)
-    ? `exit ${m.exitCode}`
-    : typeof m.signal === 'string' && m.signal.trim()
-      ? `signal ${sanitizeText(m.signal.trim())}`
-      : null;
-  const detail = exitPart ? `${exitPart} ${sep} ${elapsedStr}s` : `${elapsedStr}s`;
-  return {
-    level: 'error',
-    text: `${label} failed (${detail})`,
-  };
+  const detail = [batchPart, formatModalExitPart(m), `${elapsedStr}s`].filter(Boolean).join(` ${sep} `);
+  return { level: 'error', text: `${label} failed (${detail})` };
 }
 
 export function getLogModalLayout(m, totalH) {
