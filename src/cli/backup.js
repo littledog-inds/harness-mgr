@@ -173,8 +173,15 @@ async function runBackupVerify(ctx) {
     if (!quiet) console.log(c.green(`Backup store OK: ${res.checkedSnapshots} snapshot(s), ${res.checkedBlobs} blob(s) checked${res.quarantined.length ? `; quarantined ${res.quarantined.length} unreadable manifest(s)` : ''}.`));
     return;
   }
-  const unresolved = res.corruptManifests.filter((m) => !m.quarantinedTo && !m.transient && !m.unsupported && !m.oversized).length;
-  if (unresolved > 0 && !repair) console.error('Run `hm backup verify --repair` to move unreadable manifests into the quarantine folder so prune and GC run again.');
+  const quarantinable = res.corruptManifests.filter((m) => !m.quarantinedTo && !m.transient && !m.unsupported && !m.oversized).length;
+  const keptActive = res.corruptManifests.filter((m) => !m.quarantinedTo && (m.transient || m.unsupported || m.oversized)).length;
+  if (quarantinable > 0 && !repair) {
+    if (keptActive > 0) {
+      console.error(`Run \`hm backup verify --repair\` to quarantine ${quarantinable} malformed manifest(s) (${keptActive} newer-schema, oversized, or unreadable manifest(s) will be left in place and keep prune/GC blocked).`);
+    } else {
+      console.error('Run `hm backup verify --repair` to move unreadable manifests into the quarantine folder so prune and GC run again.');
+    }
+  }
   if (res.missingBlobs.length + res.corruptBlobs.filter((b) => !b.transient).length > 0) console.error('Snapshots that need a missing or corrupt blob cannot be restored in full; remove them with `hm backup delete <id>`.');
   if (res.corruptBlobs.some((b) => b.transient) || res.corruptManifests.some((m) => m.transient && !m.unsupported && !m.oversized)) console.error('Unreadable files may be intact: fix their permissions in the backup store, then run `hm backup verify` again.');
 }

@@ -1903,7 +1903,7 @@ export async function saveConfig(config, opts = {}) {
     const { saveConfigSafe, replaceConfigSafe } = await loadInternalModule('config');
     const backup = await (await loadInternalModule('configBackup')).backupConfigBeforeSave(cfgOpts, signal);
     if (backup.code === 'ECONFLICT') throwIfInternalFailure(backup, 'CONFIG_WRITE_FAILED', 'Failed to save configuration.');
-    const writeOpts = { ...cfgOpts, expectedTarget: backup.expectedTarget, ...(backup.expectedHash === undefined ? {} : { expectedHash: backup.expectedHash }) };
+    const writeOpts = { ...cfgOpts, expectedTarget: backup.expectedTarget, ...(backup.expectedAncestor ? { expectedAncestor: backup.expectedAncestor } : {}), ...(backup.expectedHash === undefined ? {} : { expectedHash: backup.expectedHash }) };
     // Last cancellation point: the write is synchronous, so nothing can cancel it once it starts.
     assertNotAborted(signal);
     if (deadlineAt !== null && performance.now() >= deadlineAt) throw new ApiOperationError('TIMEOUT', `Operation timed out after ${timeoutMs}ms.`);

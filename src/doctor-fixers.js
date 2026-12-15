@@ -8,7 +8,7 @@ import crypto from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
 import { IS_WIN, normalizeFsPath } from './platform.js';
 import { acquireWriterLock } from './file-lock.js';
-import { removePinnedFile, stageInPhysicalDir } from './physical-dir.js';
+import { removePinnedFile, stageInPhysicalDir, verifyStagedFile } from './physical-dir.js';
 import {
   writeFileAtomic,
   lstatSafe,
@@ -1566,15 +1566,29 @@ async function applyPathHygieneFix(plan, opts = {}) {
     // Stage directly via O_CREAT|O_EXCL in a verified physical directory, pinning dev/ino on the open fd (#644).
     const staged = stageInPhysicalDir(configDir, `path-hygiene-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.json`, backupPayload);
     if (!staged.ok) return { ...plan, ok: false, status: 'failed', error: `Aborted: ${staged.error}` };
-    let backup, cleanup;
+    let backup, stagedCheck, cleanup;
     try {
       backup = await invokeBackupStrict('doctor-fix-path-hygiene', [staged.filePath], {
         ...opts, note: 'Before cleaning the Windows User PATH', fileTargets: [staged.filePath], expectedFileIds: staged.expectedFileIds, requireComplete: true,
       });
+      if (backup.ok) {
+        // Re-verify the staged PATH record content (fd/stat/SHA-256 + physical dir chain) and captured snapshot hash before registry write (#837).
+        stagedCheck = verifyStagedFile(configDir, staged);
+        if (stagedCheck.ok && Array.isArray(backup.snapshot?.entries)) {
+          const targetNorm = normalizeFsPath(path.resolve(staged.filePath));
+          const matchedEntry = backup.snapshot.entries.some(
+            (e) => e?.kind === 'file' && typeof e.path === 'string' && normalizeFsPath(path.resolve(e.path)) === targetNorm && e.sha256 === staged.sha256
+          );
+          if (!matchedEntry && (typeof opts.createBackup !== 'function' || backup.snapshot.entries.length > 0)) {
+            stagedCheck = { ok: false, error: 'backup snapshot did not capture the verified PATH record hash' };
+          }
+        }
+      }
     } finally {
       cleanup = removePinnedFile(staged.filePath, staged.stat, staged.sha256, staged.fd); // keeps POSIX fd open until cleanup finishes
     }
     if (!backup.ok) return { ...plan, ok: false, status: 'failed', error: `Aborted: ${backup.error}${cleanup.ok ? '' : ` (staged PATH record retained at ${staged.filePath}: ${cleanup.error})`}` };
+    if (stagedCheck && !stagedCheck.ok) return { ...plan, ok: false, status: 'failed', error: `Aborted: ${stagedCheck.error}${cleanup.ok ? '' : ` (staged PATH record retained at ${staged.filePath}: ${cleanup.error})`}` };
     if (!cleanup.ok) return { ...plan, ok: false, status: 'failed', error: `Aborted: backup ${backup.backupId} succeeded, but could not remove staged PATH record at ${staged.filePath}: ${cleanup.error}` };
     if (opts.signal?.aborted) return { ...plan, ok: false, status: 'cancelled', cancelled: true, error: 'Cancelled before the User PATH was written' };
     // The backup can wait on the store lock: never write over a PATH that changed in the meantime.
