@@ -150,6 +150,18 @@ export function applyRestore(request, bytes) {
     fs.symlinkSync(recovery.symlinkTarget, name, recovery.recoveryType);
     return;
   }
+  if (request.replaceFile) {
+    const existing = fs.lstatSync(name, { throwIfNoEntry: false });
+    if (existing && (existing.isSymbolicLink() || !existing.isFile())) {
+      throw Object.assign(new Error(`Refused to overwrite non-regular file at ${name}`), { code: 'EACCES' });
+    }
+    writeFileAtomic(name, bytes, { mode, mkdir: false, ignorableFsyncCodes: BACKUP_FSYNC_FALLBACK_CODES });
+    return;
+  }
+  if (request.createOnly) {
+    writeFileAtomic(name, bytes, { mode, mkdir: false, expectedHash: null, ignorableFsyncCodes: BACKUP_FSYNC_FALLBACK_CODES });
+    return;
+  }
   if (!expectedHash) {
     writeFileAtomic(name, bytes, {
       mode, mkdir: false, publishExclusive: fs.linkSync, ignorableFsyncCodes: BACKUP_FSYNC_FALLBACK_CODES,
@@ -159,6 +171,10 @@ export function applyRestore(request, bytes) {
   const checkCurrent = () => {
     const current = readCurrent(name, limit);
     if (current.hash !== expectedHash) throw restoreConflict();
+    if (Number.isFinite(request.expectedMode)) {
+      const modeMask = process.platform === 'win32' ? 0o200 : 0o777;
+      if ((current.mode & modeMask) !== (Number(request.expectedMode) & modeMask)) throw restoreConflict();
+    }
     return current.hash === sha256 && current.mode === mode;
   };
   if (!checkCurrent()) writeFileAtomic(name, bytes, { mode, mkdir: false, beforePublish: checkCurrent });

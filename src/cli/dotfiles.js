@@ -19,6 +19,58 @@ import {
   throwMissingArgumentError,
 } from './shared.js';
 import { guardPreMutation } from './pre-mutation.js';
+import { appendActivity } from '../activity-log.js';
+
+function recordDotfilesActivity(sub, outcome, backupId = null, targets = []) {
+  appendActivity({
+    source: 'cli',
+    action: 'dotfiles',
+    targets,
+    outcome,
+    summary: `hm dotfiles ${sub}`,
+    ...(backupId ? { backupId } : {}),
+  });
+}
+
+async function runDotfilesProtect(ctx, sourceDir, { dryRun, jsonMode, flags }) {
+  if (!sourceDir) {
+    throwMissingArgumentError(
+      {
+        name: 'dotfiles',
+        usage: 'hm dotfiles protect --source <dir> [--hook] [--dry-run|-n] [--yes|-y] [--json]',
+        examples: ['hm dotfiles protect --source ~/src/agent-dotfiles --dry-run', 'hm dotfiles protect --source ~/src/agent-dotfiles --hook --yes'],
+      },
+      'Missing required dotfiles source directory (`--source <dir>`) for `hm dotfiles protect`.'
+    );
+  }
+  const hook = flags.has('--hook');
+  if (!dryRun) {
+    const ok = await confirmMutation(
+      ctx,
+      `Write a protective .gitignore block${hook ? ' and a git pre-commit hook' : ''} into "${cleanSingleLine(sourceDir)}"? [y/N]: `,
+      `hm dotfiles protect --source ${cleanSingleLine(sourceDir)}${hook ? ' --hook' : ''}`
+    );
+    if (!ok) {
+      console.log(c.gray('Cancelled.'));
+      return;
+    }
+  }
+  const res = protectDotfilesSource(sourceDir, { dryRun, hook });
+  if (!res.ok) {
+    if (!dryRun) recordDotfilesActivity('protect', 'failed', null, [sourceDir]);
+    reportDotfilesError(res, 1);
+    return;
+  }
+  if (!dryRun) recordDotfilesActivity('protect', 'ok', null, [sourceDir]);
+  if (jsonMode) {
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+  console.log(res.dryRun ? c.cyan('Dry run — would protect the dotfiles source:') : c.green('Protected the dotfiles source:'));
+  for (const a of res.actions) {
+    console.log(`  [${a.action}] ${cleanSingleLine(a.kind)} ${cleanSingleLine(a.path)}`);
+  }
+}
 
 const DOTFILES_USAGE_LINE =
   'hm dotfiles <status|link|unlink|export|protect> [--source <dir>] [--repo <dir>] [--wsl [--scan]] [--fail-on-secrets] [--hook] [--dry-run|-n] [--yes|-y] [--json]';
@@ -387,6 +439,7 @@ export async function cmdDotfiles(ctx) {
 
     const hostRes = sourceDir ? linkDotfiles(sourceDir, { dryRun }) : null;
     if (hostRes && !hostRes.ok) {
+      if (!dryRun) recordDotfilesActivity('link', 'failed', hostRes.backupSnapshotId || null, sourceDir ? [sourceDir] : []);
       reportDotfilesError(hostRes, 1);
       return;
     }
@@ -403,12 +456,17 @@ export async function cmdDotfiles(ctx) {
         })
       : null;
     if (wslRes && !wslRes.ok && !hostRes) {
+      if (!dryRun) recordDotfilesActivity('link', 'failed', null, ['wsl']);
       reportDotfilesError(wslRes, 1);
       return;
     }
 
     // Host link done but WSL sync failed: keep the host result, report a partial failure, exit non-zero.
     const wslFailed = Boolean(hostRes && wslRes && !wslRes.ok);
+    if (!dryRun && (hostRes || wslRes)) {
+      const linkTargets = [...(sourceDir ? [sourceDir] : []), ...(wslRes ? ['wsl'] : [])];
+      recordDotfilesActivity('link', wslFailed ? 'failed' : 'ok', hostRes?.backupSnapshotId || null, linkTargets);
+    }
     const combined = hostRes
       ? {
           ...hostRes,
@@ -475,41 +533,7 @@ export async function cmdDotfiles(ctx) {
   }
 
   if (sub === 'protect') {
-    if (!sourceDir) {
-      throwMissingArgumentError(
-        {
-          name: 'dotfiles',
-          usage: 'hm dotfiles protect --source <dir> [--hook] [--dry-run|-n] [--yes|-y] [--json]',
-          examples: ['hm dotfiles protect --source ~/src/agent-dotfiles --dry-run', 'hm dotfiles protect --source ~/src/agent-dotfiles --hook --yes'],
-        },
-        'Missing required dotfiles source directory (`--source <dir>`) for `hm dotfiles protect`.'
-      );
-    }
-    const hook = flags.has('--hook');
-    if (!dryRun) {
-      const ok = await confirmMutation(
-        ctx,
-        `Write a protective .gitignore block${hook ? ' and a git pre-commit hook' : ''} into "${cleanSingleLine(sourceDir)}"? [y/N]: `,
-        `hm dotfiles protect --source ${cleanSingleLine(sourceDir)}${hook ? ' --hook' : ''}`
-      );
-      if (!ok) {
-        console.log(c.gray('Cancelled.'));
-        return;
-      }
-    }
-    const res = protectDotfilesSource(sourceDir, { dryRun, hook });
-    if (!res.ok) {
-      reportDotfilesError(res, 1);
-      return;
-    }
-    if (jsonMode) {
-      console.log(JSON.stringify(res, null, 2));
-      return;
-    }
-    console.log(res.dryRun ? c.cyan('Dry run — would protect the dotfiles source:') : c.green('Protected the dotfiles source:'));
-    for (const a of res.actions) {
-      console.log(`  [${a.action}] ${cleanSingleLine(a.kind)} ${cleanSingleLine(a.path)}`);
-    }
+    await runDotfilesProtect(ctx, sourceDir, { dryRun, jsonMode, flags });
     return;
   }
 
@@ -527,9 +551,11 @@ export async function cmdDotfiles(ctx) {
     }
     const res = unlinkDotfiles({ sourceDir, dryRun });
     if (!res.ok) {
+      if (!dryRun) recordDotfilesActivity('unlink', 'failed', res.backupSnapshotId || null, sourceDir ? [sourceDir] : []);
       reportDotfilesError(res, 1);
       return;
     }
+    if (!dryRun) recordDotfilesActivity('unlink', 'ok', res.backupSnapshotId || null, sourceDir ? [sourceDir] : []);
     if (jsonMode) {
       console.log(JSON.stringify(res, null, 2));
       return;

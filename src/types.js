@@ -564,7 +564,7 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @typedef {Object} ActivityEntry
  * @property {string} timestamp - ISO-8601 UTC timestamp.
  * @property {'cli' | 'tui'} source
- * @property {'install' | 'uninstall' | 'update' | 'self-update' | 'repair' | 'clean' | 'dedupe' | 'backup' | 'restore' | 'config' | 'wsl' | 'remote' | 'skills-sync' | 'notice'} action
+ * @property {'install' | 'uninstall' | 'update' | 'self-update' | 'repair' | 'clean' | 'dedupe' | 'backup' | 'restore' | 'config' | 'wsl' | 'remote' | 'skills-sync' | 'dotfiles' | 'notice'} action
  * @property {string[]} targets - Redacted target ids (harness ids, config keys, snapshot ids).
  * @property {'ok' | 'warn' | 'info' | 'failed' | 'cancelled' | 'dry-run'} outcome
  * @property {number} durationMs
@@ -575,7 +575,7 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @property {string} [ruleVersion] - Doctor rule version active when the fix was applied (#923).
  * @property {string} [fixAction] - Deterministic Doctor fix action slug (#923).
  * @property {string} [targetPath] - Redacted target file/directory path modified by a Doctor fix (#923).
- * @property {string} [backupId] - Pre-mutation backup snapshot ID associated with the fix (#923).
+ * @property {string} [backupId] - Snapshot ID created before or by this operation, when present (#645, #923).
  * @property {string} [beforeSha256] - SHA-256 hex digest of the target file before the fix (#923).
  * @property {string} [afterSha256] - SHA-256 hex digest of the target file after the fix (#923).
  * @property {string} [hmVersion] - Harness Manager version that applied the fix (#923).

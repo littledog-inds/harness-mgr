@@ -102,8 +102,9 @@ function throwMissingConfigArg(usage, examples, message) {
  * @param {string[]} keys
  * @param {string | null} [error]
  * @param {'set' | 'reset' | 'purge'} [verb]
+ * @param {string | null} [backupId]
  */
-function recordConfigActivity(outcome, keys, error = null, verb = 'set') {
+function recordConfigActivity(outcome, keys, error = null, verb = 'set', backupId = null) {
   const targets = Array.isArray(keys) ? keys.filter((k) => typeof k === 'string' && k) : [];
   appendActivity({
     source: 'cli',
@@ -111,6 +112,7 @@ function recordConfigActivity(outcome, keys, error = null, verb = 'set') {
     targets,
     outcome,
     summary: `hm config ${verb}`,
+    ...(backupId ? { backupId } : {}),
     ...(error ? { error } : {}),
   });
 }
@@ -128,7 +130,7 @@ export function persistConfigOrFail(ctx, patch, actionDesc, expectedFields = und
     console.error(cErr.yellow(`Warning: pre-config backup failed: ${cleanSingleLine(backup.error)}`));
   }
   const res = saveConfigSafe(patch, { expectedFields });
-  recordConfigActivity(res.ok ? 'ok' : 'failed', Object.keys(patch || {}), res.ok === true ? null : res.error);
+  recordConfigActivity(res.ok ? 'ok' : 'failed', Object.keys(patch || {}), res.ok === true ? null : res.error, 'set', backup?.ok ? backup.backupId : null);
   if (!res.ok) {
     reportConfigWriteFailure(ctx, res, actionDesc);
     return null;
@@ -1568,7 +1570,7 @@ export async function cmdConfig(ctx) {
       }
     }
     const res = replaceConfigSafe({ ...DEFAULT_CONFIG, lastSeenVersion: getAppVersion() }, { expectedHash });
-    recordConfigActivity(res.ok ? 'ok' : 'failed', [], res.ok === true ? null : res.error, 'reset');
+    recordConfigActivity(res.ok ? 'ok' : 'failed', [], res.ok === true ? null : res.error, 'reset', backupId);
     if (!res.ok) {
       reportConfigWriteFailure(ctx, res, 'reset configuration', cfgPath);
       return;

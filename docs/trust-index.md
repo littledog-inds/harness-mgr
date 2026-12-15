@@ -514,6 +514,21 @@ Content-addressable config snapshots, auth-file exclusions, atomic restores, del
 | --- | --- |
 | `undoCreation` | Checks the generated file against its creation receipt before removing it during backup restore. |
 
+### [`src/backup-export-helpers.js`](../src/backup-export-helpers.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `exportBackupSnapshotUnlockedAsync` | Exports snapshot blobs asynchronously into a validated local directory, checking symlink escapes and optional redaction before atomic 0600 writes. |
+
+### [`src/backup-ops.js`](../src/backup-ops.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `deleteSnapshotUnlocked` | Resolves snapshot refs, refuses symlinks and non-regular files via lstat before unlink, and garbage-collects unreferenced blobs when manifests are healthy. |
+| `deleteSnapshotUnlockedAsync` | Resolves snapshot refs asynchronously, refuses symlinks and non-regular files via lstat before unlink, and garbage-collects unreferenced blobs when manifests are healthy. |
+| `pinSnapshotUnlocked` | Resolves snapshot refs under the store lock, checks manifest byte caps, and updates pinned metadata atomically with 0600 permissions. |
+| `pinSnapshotUnlockedAsync` | Resolves snapshot refs asynchronously under the store lock, checks manifest byte caps, and updates pinned metadata atomically with 0600 permissions. |
+
 ### [`src/backup-path-rules.js`](../src/backup-path-rules.js)
 
 | Symbol | Boundary |
@@ -553,7 +568,7 @@ Content-addressable config snapshots, auth-file exclusions, atomic restores, del
 
 | Symbol | Boundary |
 | --- | --- |
-| `cmdBackup` | Dispatches CLI backup create, list, diff, restore, delete, prune, export, and import operations with confirmation and dry-run guards. |
+| `cmdBackup` | Dispatches CLI backup create, list, show, diff, restore, rollback, pin, unpin, delete, prune, verify, export, and import operations with confirmation and dry-run guards. |
 
 ### [`src/config-backup.js`](../src/config-backup.js)
 

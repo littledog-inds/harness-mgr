@@ -36,6 +36,8 @@ import {
   VALUE_FLAG_MAP,
   FLAG_DESCRIPTIONS,
   COMMAND_SPECS,
+  createExtraFlagValues,
+  mapExtraFlagValues,
 } from './command-specs.js';
 
 export {
@@ -229,15 +231,7 @@ export function parseCliArgs(argv) {
   let cliTitle = null;
   let cliDescription = null;
   let cliSavePath = null;
-  /** @type {Record<string, string | null>} */
-  const extraVals = {
-    '--remote-listen': null, '--remote-tls-cert': null, '--remote-tls-key': null, '--remote-ttl': null,
-    '--url': null, '--token-file': null, '--ca': null, '--pid': null, '--session': null, '--session-file': null,
-    '--cols': null, '--rows': null, '--out': null, '--actions': null, '--thresholds': null, '--scenario': null,
-    '--tab': null, '--modal': null, '--text': null, '--on-drift': null, '--strategy': null, '--source': null,
-    '--repo': null, '--targets': null, '--harnesses': null, '--show': null, '--preset': null, '--segments': null,
-    '--globs': null, '--paths': null,
-  };
+  const extraVals = createExtraFlagValues();
   let sessionEqualsForm = false;
   let cliArgError = null;
   let afterDoubleDash = false;
@@ -573,16 +567,19 @@ export function parseCliArgs(argv) {
       const eq = a.indexOf('=');
       const keyName = a.slice(0, eq);
       const rawVal = a.slice(eq + 1);
-      const val = keyName === '--text' ? rawVal : rawVal.trim();
+      const val = keyName === '--text' || keyName === '--path' ? rawVal : rawVal.trim();
       flags.add(keyName);
       if (keyName === '--session') sessionEqualsForm = true;
-      if (val.length === 0) {
+      const isBlank = keyName === '--text' ? val.length === 0 : val.trim().length === 0;
+      if (isBlank) {
         if (!cliArgError) cliArgError = `Option \`${keyName}\` requires a non-empty value.`;
         continue;
       }
       extraVals[keyName] = val;
       if (keyName === '--source') extraVals['--repo'] = val;
       else if (keyName === '--session' || keyName === '--session-file') extraVals['--session-file'] = val;
+    } else if (/^-\d+$/.test(a) && ['backup', 'backups', 'undo'].includes(nonFlags[0]?.toLowerCase() || '')) {
+      nonFlags.push(a);
     } else if (a.startsWith('-') && a.length > 2 && !a.startsWith('--')) {
       const chars = a.slice(1).split('');
       if (chars.every((ch) => KNOWN_SHORT_FLAGS.has(ch))) {
@@ -629,7 +626,6 @@ export function parseCliArgs(argv) {
     cliLimitOverride,
     cliTimeoutOverride,
     cliDiffTarget,
-    cliShow: extraVals['--show'],
     cliCategoryOverride,
     cliNote,
     cliAction,
@@ -640,34 +636,7 @@ export function parseCliArgs(argv) {
     cliTitle,
     cliDescription,
     cliSavePath,
-    cliRemoteListen: extraVals['--remote-listen'],
-    cliRemoteTlsCert: extraVals['--remote-tls-cert'],
-    cliRemoteTlsKey: extraVals['--remote-tls-key'],
-    cliRemoteTtl: extraVals['--remote-ttl'],
-    cliRemoteUrl: extraVals['--url'],
-    cliTokenFile: extraVals['--token-file'],
-    cliCaFile: extraVals['--ca'],
-    cliPid: extraVals['--pid'],
-    cliSessionFile: extraVals['--session-file'],
-    cliCols: extraVals['--cols'],
-    cliOutPath: extraVals['--out'],
-    cliSoakActions: extraVals['--actions'],
-    cliThresholdsPath: extraVals['--thresholds'],
-    cliScenario: extraVals['--scenario'],
-    cliRows: extraVals['--rows'],
-    cliWaitTab: extraVals['--tab'],
-    cliWaitModal: extraVals['--modal'],
-    cliWaitText: extraVals['--text'],
-    cliOnDrift: extraVals['--on-drift'],
-    cliStrategy: extraVals['--strategy'],
-    cliSource: extraVals['--source'],
-    cliSourceDir: extraVals['--repo'],
-    cliTargets: extraVals['--targets'],
-    cliHarnesses: extraVals['--harnesses'],
-    cliPreset: extraVals['--preset'],
-    cliSegments: extraVals['--segments'],
-    cliGlobs: extraVals['--globs'],
-    cliPaths: extraVals['--paths'],
+    ...mapExtraFlagValues(extraVals),
     cliViewModeOverride,
     cliIconOverride,
     cliMouseOverride,
@@ -926,6 +895,8 @@ export function createCliContext(
     cliSourceDir: /** @type {any} */ (parsed).cliSourceDir ?? null,
     cliTargets: /** @type {any} */ (parsed).cliTargets ?? null,
     cliHarnesses: /** @type {any} */ (parsed).cliHarnesses ?? null,
+    cliHarness: /** @type {any} */ (parsed).cliHarness ?? null,
+    cliPath: /** @type {any} */ (parsed).cliPath ?? null,
     cliPreset: /** @type {any} */ (parsed).cliPreset ?? null,
     cliSegments: /** @type {any} */ (parsed).cliSegments ?? null,
     cliGlobs: /** @type {any} */ (parsed).cliGlobs ?? null,
@@ -2908,7 +2879,8 @@ const HELP_COMMAND_SIGNATURES = {
   repair: 'hm repair [id|--all] [-n] [-y] [-q]',
   dedupe: 'hm dedupe [id] [-n] [-y] [--json]',
   clean: 'hm clean [--all|--purge] [-n] [-y] [--json]',
-  backup: 'hm backup <create|list|show|diff|restore|delete|prune|export|import>',
+  backup: 'hm backup <create|list|show|diff|restore|rollback|pin|unpin|delete|prune|export|import>',
+  undo: 'hm undo [--harness <id>] [--action <type>] [--path <path>] [-n] [-y]',
   'self-update': 'hm self-update [--check|-n|--apply] [-f]',
   ecosystem: 'hm ecosystem [--plain|--json]',
   mcp: 'hm mcp [sync] [--grouped] [--plain|--json]',

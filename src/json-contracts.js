@@ -7,6 +7,7 @@
 
 import { validateGuidance } from './guidance-schema.js';
 import { validateSkillSizeActionPayload } from './json-contracts-skills.js';
+import { validateBackupPayload as validateBackupPayloadImpl, validateUndoPayload as validateUndoPayloadImpl } from './backup-json-contracts.js';
 
 /** Current version of the `--json` contracts and API envelopes. */
 export const JSON_SCHEMA_VERSION = 1;
@@ -138,8 +139,17 @@ export const CLI_JSON_CONTRACTS = Object.freeze({
     schemaVersion: JSON_SCHEMA_VERSION,
     rootType: 'object',
     versionedField: true,
-    summary: 'Content-addressable local backup operation results (`list`, `create`, `show`, `diff`, `restore`, `delete`, `prune`, `verify`, `export`, `import`).',
-    variants: Object.freeze(['list', 'create', 'show', 'diff', 'restore', 'delete', 'prune', 'verify', 'export', 'import']),
+    summary: 'Content-addressable local backup operation results (`list`, `create`, `show`, `diff`, `restore`, `rollback`, `pin`, `unpin`, `delete`, `prune`, `verify`, `export`, `import`).',
+    variants: Object.freeze(['list', 'create', 'show', 'diff', 'restore', 'rollback', 'pin', 'unpin', 'delete', 'prune', 'verify', 'export', 'import']),
+  }),
+  undo: Object.freeze({
+    command: 'undo',
+    aliases: Object.freeze([]),
+    schemaVersion: JSON_SCHEMA_VERSION,
+    rootType: 'object',
+    versionedField: true,
+    summary: 'Pre-op snapshot rollback result (`hm undo`, alias for `hm backup rollback`).',
+    variants: Object.freeze(['rollback']),
   }),
   ps: Object.freeze({
     command: 'ps',
@@ -586,90 +596,14 @@ function validateHooksPayload(payload, errors) {
   }
 }
 
-/**
- * @param {unknown} payload
- * @param {string[]} errors
- */
+/** @param {unknown} payload @param {string[]} errors */
 function validateBackupPayload(payload, errors) {
-  if (!isPlainObject(payload)) {
-    errors.push('backup: payload must be a JSON object');
-    return;
-  }
-  checkSchemaVersionField(payload, errors, 'backup', { required: true });
-  if (typeof payload.ok !== 'boolean') {
-    errors.push('backup: "ok" must be a boolean');
-    return;
-  }
+  validateBackupPayloadImpl(payload, errors, JSON_SCHEMA_VERSION);
+}
 
-  // `backup list`
-  if (Array.isArray(payload.snapshots)) {
-    if (typeof payload.storeDir !== 'string') errors.push('backup(list): "storeDir" must be a string');
-    if (!isFiniteNumber(payload.totalBlobBytes)) errors.push('backup(list): "totalBlobBytes" must be a number');
-    if (!isFiniteNumber(payload.blobCount)) errors.push('backup(list): "blobCount" must be a number');
-    if (!Array.isArray(payload.scanErrors)) errors.push('backup(list): "scanErrors" must be an array');
-    return;
-  }
-
-  // `backup create` or `backup show`
-  if (isPlainObject(payload.snapshot)) {
-    if (!isNonEmptyString(payload.snapshot.id)) errors.push('backup(snapshot): "snapshot.id" must be a non-empty string');
-    if (!Array.isArray(payload.snapshot.entries)) errors.push('backup(snapshot): "snapshot.entries" must be an array');
-    return;
-  }
-
-  // `backup diff`
-  if (Array.isArray(payload.files)) {
-    if (typeof payload.snapshotId !== 'string') errors.push('backup(diff): "snapshotId" must be a string');
-    if (typeof payload.hasErrors !== 'boolean') errors.push('backup(diff): "hasErrors" must be a boolean');
-    return;
-  }
-
-  // `backup restore`
-  if (Array.isArray(payload.restored)) {
-    if (typeof payload.dryRun !== 'boolean') errors.push('backup(restore): "dryRun" must be a boolean');
-    if (typeof payload.snapshotId !== 'string') errors.push('backup(restore): "snapshotId" must be a string');
-    if (!Array.isArray(payload.skipped)) errors.push('backup(restore): "skipped" must be an array');
-    return;
-  }
-
-  // `backup prune`
-  if (Array.isArray(payload.prunedSnapshots)) {
-    if (!isFiniteNumber(payload.removedBlobs)) errors.push('backup(prune): "removedBlobs" must be a number');
-    if (!isFiniteNumber(payload.freedBytes)) errors.push('backup(prune): "freedBytes" must be a number');
-    return;
-  }
-
-  // `backup import`
-  if (Array.isArray(payload.imported)) {
-    if (typeof payload.snapshotId !== 'string') errors.push('backup(import): "snapshotId" must be a string');
-    if (!Array.isArray(payload.skipped)) errors.push('backup(import): "skipped" must be an array');
-    return;
-  }
-
-  // `backup export`
-  if (Array.isArray(payload.exported)) {
-    if (typeof payload.snapshotId !== 'string') errors.push('backup(export): "snapshotId" must be a string');
-    if (typeof payload.destDir !== 'string') errors.push('backup(export): "destDir" must be a string');
-    if (typeof payload.redacted !== 'boolean') errors.push('backup(export): "redacted" must be a boolean');
-    return;
-  }
-
-  // `backup verify`
-  if (Array.isArray(payload.corruptManifests)) {
-    if (typeof payload.healthy !== 'boolean') errors.push('backup(verify): "healthy" must be a boolean');
-    if (!isFiniteNumber(payload.checkedSnapshots)) errors.push('backup(verify): "checkedSnapshots" must be a number');
-    if (!isFiniteNumber(payload.checkedBlobs)) errors.push('backup(verify): "checkedBlobs" must be a number');
-    if (!Array.isArray(payload.quarantined)) errors.push('backup(verify): "quarantined" must be an array');
-    return;
-  }
-
-  // `backup delete`
-  if (typeof payload.id === 'string' && isFiniteNumber(payload.removedBlobs)) {
-    if (!isFiniteNumber(payload.freedBytes)) errors.push('backup(delete): "freedBytes" must be a number');
-    return;
-  }
-
-  errors.push('backup: payload does not match any known backup subcommand contract');
+/** @param {unknown} payload @param {string[]} errors */
+function validateUndoPayload(payload, errors) {
+  validateUndoPayloadImpl(payload, errors, JSON_SCHEMA_VERSION);
 }
 
 /**
@@ -911,6 +845,7 @@ const VALIDATORS = {
   statusline: validateStatuslinePayload,
   errors: validateErrorsPayload,
   backup: validateBackupPayload,
+  undo: validateUndoPayload,
   ps: validatePsPayload,
   wsl: validateWslPayload,
   sessions: validateSessionsPayload,

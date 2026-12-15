@@ -194,6 +194,7 @@ async function runUninstallCommand(ctx, deps) {
   } catch {
     // The TUI cache is an optimization; a stale entry refreshes on its own.
   }
+  if (applied.backupId) ctx?.activity?.set?.({ backupId: applied.backupId });
   const result = publicUninstallPlan(plan, applied);
   const note = applied.package?.note || null;
   if (json) {

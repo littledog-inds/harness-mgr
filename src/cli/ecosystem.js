@@ -1875,6 +1875,7 @@ async function cmdSkillsSync(ctx) {
       outcome: ok ? 'ok' : 'failed',
       summary: `hm skills sync: ${appliedNames.length} skill(s) synced${backupId ? ` (backup ${backupId})` : ''}`,
       targets: appliedNames,
+      ...(backupId ? { backupId } : {}),
     });
 
     if (jsonMode) {

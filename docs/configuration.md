@@ -16,7 +16,7 @@ Where `hm` keeps its files, every `config.json` key and environment variable, cu
 Files inside these directories:
 
 - `config.json`: persistent user preferences (written atomically with `0600` permissions on POSIX)
-- `activity.jsonl`: bounded, secret-redacted log of past CLI and TUI mutations (`hm log`; mode `0600`)
+- `activity.jsonl`: bounded, secret-redacted log of past CLI and TUI mutations, including `backupId` when a pre-mutation or backup snapshot was created (`hm log`; mode `0600`)
 - `inventory-cache.json`: non-sensitive first-frame TUI inventory cache (mode `0600`; skipped with `hm --fresh`)
 - `backups/`: local content-addressable backup store (`blobs/<sha256>.gz`, `snapshots/<id>.json`, and `quarantine/` for manifests that `hm backup verify --repair` moved aside)
 - `themes/*.json`: user-defined custom color themes
@@ -256,7 +256,7 @@ If a backup fails before `hm config reset`, `hm config purge`, `hm dedupe`, `hm 
 
 Cancelling `hm clean` or `hm doctor --fix` (Ctrl+C) still reports what was removed, what failed and the space freed, then exits with code 130. In the TUI, artifact cleanup runs in a progress window that blocks other keys; press Esc (or `x`) to cancel it.
 
-Retention keeps the newest 20 pre-change snapshots, plus 14 daily and 8 weekly automatic ones, within 50 MiB. Manual and pinned snapshots are never pruned automatically; `hm backup prune --include-manual` also trims old manual ones. Snapshots from the MCP `hm_backup_create` tool (trigger `auto:mcp-backup`) count as pre-change snapshots. Pin a snapshot with `p` in the TUI Backups window.
+Retention keeps the newest 20 pre-change snapshots, plus 14 daily and 8 weekly automatic ones, within 50 MiB. Manual and pinned snapshots are never pruned automatically; `hm backup prune --include-manual` also trims old manual ones. Snapshots from the MCP `hm_backup_create` tool (trigger `auto:mcp-backup`) count as pre-change snapshots. Pin or unpin a snapshot with `hm backup pin <ref>` / `hm backup unpin <ref>` or `p` in the TUI Backups window. Roll back the latest pre-op snapshot with `hm undo` (alias for `hm backup rollback`), including safe replacement of `hm`-managed symlinks from `hm dotfiles link` and `hm skills sync`.
 
 One unreadable snapshot manifest stops `hm backup prune` and blob cleanup, because they cannot tell which blobs it still needs. `hm backup verify` reads every manifest, checks the SHA-256 of every blob that a manifest names, and exits with code 1 when it finds a problem. `hm backup verify --repair` moves each malformed manifest into `backups/quarantine/` so prune and cleanup run again. A manifest that fails only with a read error (for example, wrong permissions) stays in place, because moving it would let cleanup delete the blobs it needs. It never deletes a blob: it lists each snapshot that needs a missing or corrupt blob, so you can remove it with `hm backup delete <id>`.
 

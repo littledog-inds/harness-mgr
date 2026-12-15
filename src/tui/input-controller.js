@@ -6,6 +6,7 @@ import {
   loadBugReportModule,
 } from './default-services.js';
 import { handleCommandPalettePaste } from './palette.js';
+import { handleBackupModalPaste } from './keypress/backup-modal.js';
 import { sanitizeText } from '../ansi.js';
 import { createInputDemuxer, isSuspendKey } from './input.js';
 import { PassThrough } from 'node:stream';
@@ -22,7 +23,7 @@ export class InputController {
   }
 
   handlePaste = (pastedText) => {
-    const { lifecycle, handoff, screen, state } = this.session;
+    const { lifecycle, handoff, screen, state, notices } = this.session;
     if (lifecycle.exited || handoff.tuiSuspended || screen.isSmallTerminal()) return;
     const topModal = getTopActiveModal(state);
     if (topModal) {
@@ -72,6 +73,12 @@ export class InputController {
               }
             })
             .catch(() => {});
+        }
+        return;
+      }
+      if (topModal === 'backup') {
+        if (handleBackupModalPaste(state.backupModal, pastedText, notices.setNotice)) {
+          screen.render();
         }
         return;
       }

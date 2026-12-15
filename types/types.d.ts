@@ -570,7 +570,7 @@ export type ActivityEntry = {
      */
     timestamp: string;
     source: 'cli' | 'tui';
-    action: 'install' | 'uninstall' | 'update' | 'self-update' | 'repair' | 'clean' | 'dedupe' | 'backup' | 'restore' | 'config' | 'wsl' | 'remote' | 'skills-sync' | 'notice';
+    action: 'install' | 'uninstall' | 'update' | 'self-update' | 'repair' | 'clean' | 'dedupe' | 'backup' | 'restore' | 'config' | 'wsl' | 'remote' | 'skills-sync' | 'dotfiles' | 'notice';
     /**
      * - Redacted target ids (harness ids, config keys, snapshot ids).
      */
@@ -581,6 +581,10 @@ export type ActivityEntry = {
      * - Short redacted single-line summary.
      */
     summary: string;
+    /**
+     * - Snapshot ID created before or by this operation, when present.
+     */
+    backupId?: string;
     /**
      * - Redacted error summary for failed actions.
      */
@@ -1430,11 +1434,12 @@ export type CliJsonValidationResult = {
  * @typedef {Object} ActivityEntry
  * @property {string} timestamp - ISO-8601 UTC timestamp.
  * @property {'cli' | 'tui'} source
- * @property {'install' | 'uninstall' | 'update' | 'self-update' | 'repair' | 'clean' | 'dedupe' | 'backup' | 'restore' | 'config' | 'wsl' | 'remote' | 'skills-sync' | 'notice'} action
+ * @property {'install' | 'uninstall' | 'update' | 'self-update' | 'repair' | 'clean' | 'dedupe' | 'backup' | 'restore' | 'config' | 'wsl' | 'remote' | 'skills-sync' | 'dotfiles' | 'notice'} action
  * @property {string[]} targets - Redacted target ids (harness ids, config keys, snapshot ids).
  * @property {'ok' | 'warn' | 'info' | 'failed' | 'cancelled' | 'dry-run'} outcome
  * @property {number} durationMs
  * @property {string} summary - Short redacted single-line summary.
+ * @property {string} [backupId] - Snapshot ID created before or by this operation, when present.
  * @property {string} [error] - Redacted error summary for failed actions.
  * @property {string} [command] - Redacted command line, when one is known.
  * @property {string} [ruleId] - Doctor rule/sub-rule identifier for recorded Doctor fixes (#923).

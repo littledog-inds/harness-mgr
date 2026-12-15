@@ -11,7 +11,16 @@ import {
   pruneBackupStore,
   exportBackupSnapshot,
   importBackupSnapshot,
+  resolveBackupSnapshotRef,
 } from '../backup.js';
+import { formatLocalBackupTime } from '../backup-time.js';
+import {
+  formatCliTriggerBadge,
+  formatDryRunActionTag,
+  runBackupPinCommand,
+  runBackupRollback,
+  runUndoCommand,
+} from './backup-undo.js';
 import {
   canPromptInteractively,
   isDryRun,
@@ -58,7 +67,7 @@ function resolveValidatedBackupCwd(flags, cliCwd) {
   }
 }
 
-const BACKUP_USAGE_LINE = 'hm backup <create|list|show|diff|restore|delete|prune|verify|export|import> [args...]';
+const BACKUP_USAGE_LINE = 'hm backup <create|list|show|diff|restore|rollback|pin|unpin|delete|prune|verify|export|import> [args...]';
 const BACKUP_DEFAULT_EXAMPLES = ['hm backup create --note "before edit"', 'hm backup list'];
 
 function failUsage(_ctx, message, { usage = BACKUP_USAGE_LINE, examples = BACKUP_DEFAULT_EXAMPLES } = {}) {
@@ -104,15 +113,14 @@ function reportError(_ctx, result, fallbackCode = 1) {
   });
 }
 
-function formatTriggerBadge(trigger) {
-  if (trigger === 'manual') return c.cyan('manual');
-  if (trigger === 'pre-restore') return c.yellow('pre-restore');
-  return c.gray(cleanSingleLine(trigger || 'auto'));
+/** Top-level `hm undo` handler (alias for `hm backup rollback`, #645). */
+export async function cmdUndo(ctx) {
+  return runUndoCommand(ctx, { resolveCwd: resolveValidatedBackupCwd, reportError });
 }
 
 /**
  * @feature backup-store
- * @boundary Dispatches CLI backup create, list, diff, restore, delete, prune, export, and import operations with confirmation and dry-run guards.
+ * @boundary Dispatches CLI backup create, list, show, diff, restore, rollback, pin, unpin, delete, prune, verify, export, and import operations with confirmation and dry-run guards.
  */
 export async function cmdBackup(ctx) {
   const sub = ctx.positional[0]?.toLowerCase() || '';
@@ -124,9 +132,9 @@ export async function cmdBackup(ctx) {
     return withCliActivity(ctx, { action: 'backup', targets: [], summary: 'hm backup verify --repair' }, () => runBackupVerify(ctx));
   }
   const action =
-    sub === 'restore'
+    sub === 'restore' || sub === 'rollback'
       ? 'restore'
-      : sub === 'create' || sub === 'delete' || sub === 'rm' || sub === 'prune' || sub === 'import'
+      : sub === 'create' || sub === 'delete' || sub === 'rm' || sub === 'prune' || sub === 'import' || sub === 'pin' || sub === 'unpin'
         ? 'backup'
         : null;
   if (!action) return runBackupCommand(ctx);
@@ -145,7 +153,7 @@ const VERIFY_EXAMPLES = ['hm backup verify', 'hm backup verify --repair'];
 async function runBackupVerify(ctx) {
   const { flags, positional } = ctx;
   if (positional.length > 1) failUsage(ctx, 'Unexpected positional argument(s) for `hm backup verify`.', { usage: VERIFY_USAGE, examples: VERIFY_EXAMPLES });
-  const extra = ['--dry-run', '-n', '--include-manual', '--note', '--cwd', '--redact', '--yes', '-y'].find((f) => flags.has(f));
+  const extra = ['--dry-run', '-n', '--include-manual', '--note', '--cwd', '--redact', '--yes', '-y', '--harness', '--action', '--path'].find((f) => flags.has(f));
   if (extra) failUsage(ctx, `Option \`${extra}\` is not supported for \`hm backup verify\`.`, { usage: VERIFY_USAGE, examples: VERIFY_EXAMPLES });
   const repair = flags.has('--repair');
   const res = verifyBackupStore({ repair });
@@ -200,29 +208,22 @@ async function runBackupCommand(ctx) {
   }
 
   // Strictly reject flags on subcommands that do not support them (Finding #7)
-  if (dryRun && sub !== 'restore') {
-    failUsage(ctx, `Option \`--dry-run\`/\`-n\` is only supported for \`hm backup restore\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);
-    return;
+  if (dryRun && sub !== 'restore' && sub !== 'rollback') return failUsage(ctx, `Option \`--dry-run\`/\`-n\` is only supported for \`hm backup restore\` and \`hm backup rollback\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);
+  if (flags.has('--include-manual') && sub !== 'prune') return failUsage(ctx, `Option \`--include-manual\` is only supported for \`hm backup prune\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);
+  if (flags.has('--note') && sub !== 'create') return failUsage(ctx, `Option \`--note\` is only supported for \`hm backup create\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);
+  if (flags.has('--cwd') && sub !== 'diff' && sub !== 'restore' && sub !== 'rollback') return failUsage(ctx, `Option \`--cwd\` is only supported for \`hm backup diff\`, \`hm backup restore\`, and \`hm backup rollback\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);
+  if (flags.has('--redact') && sub !== 'export') return failUsage(ctx, `Option \`--redact\` is only supported for \`hm backup export\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);
+  if (autoYes && sub !== 'restore' && sub !== 'rollback' && sub !== 'delete' && sub !== 'rm') return failUsage(ctx, `Option \`--yes\`/\`-y\` is only supported for \`hm backup restore\`, \`hm backup rollback\`, and \`hm backup delete\`.`);
+  const rollbackFlag = ['--harness', '--action', '--path'].find((f) => flags.has(f));
+  if (rollbackFlag && sub !== 'rollback') return failUsage(ctx, `Option \`${rollbackFlag}\` is only supported for \`hm backup rollback\` / \`hm undo\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);
+
+  if (sub === 'rollback') {
+    if (positional.length > 2) return failUsage(ctx, 'Too many arguments for `hm backup rollback [ref]`.');
+    const hasExplicitRef = positional.length >= 2;
+    return runBackupRollback(ctx, { aliasCommand: 'hm backup rollback', hasExplicitRef, ref: hasExplicitRef ? positional[1] : null, resolveCwd: resolveValidatedBackupCwd, reportError });
   }
-  if (flags.has('--include-manual') && sub !== 'prune') {
-    failUsage(ctx, `Option \`--include-manual\` is only supported for \`hm backup prune\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);
-    return;
-  }
-  if (flags.has('--note') && sub !== 'create') {
-    failUsage(ctx, `Option \`--note\` is only supported for \`hm backup create\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);
-    return;
-  }
-  if (flags.has('--cwd') && sub !== 'diff' && sub !== 'restore') {
-    failUsage(ctx, `Option \`--cwd\` is only supported for \`hm backup diff\` and \`hm backup restore\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);
-    return;
-  }
-  if (flags.has('--redact') && sub !== 'export') {
-    failUsage(ctx, `Option \`--redact\` is only supported for \`hm backup export\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);
-    return;
-  }
-  if (autoYes && sub !== 'restore' && sub !== 'delete' && sub !== 'rm') {
-    failUsage(ctx, `Option \`--yes\`/\`-y\` is only supported for \`hm backup restore\` and \`hm backup delete\`.`);
-    return;
+  if (sub === 'pin' || sub === 'unpin') {
+    return runBackupPinCommand(ctx, sub === 'pin', { reportError, failUsage, throwMissingBackupArg });
   }
 
   if (sub === 'create') {
@@ -236,6 +237,7 @@ async function runBackupCommand(ctx) {
       reportError(ctx, res, 1);
       return;
     }
+    ctx.activity?.set?.({ targets: [res.snapshot.id], backupId: res.snapshot.id });
     if (jsonMode) {
       console.log(
         JSON.stringify(
@@ -318,10 +320,10 @@ async function runBackupCommand(ctx) {
         `${c.gray(`Store: ${formatBytes(res.totalBlobBytes)} compressed (${res.blobCount} blobs)`)}\n`
     );
     for (const s of res.snapshots) {
-      const timeStr = cleanSingleLine((s.createdAt || '').replace('T', ' ').slice(0, 19));
+      const timeStr = cleanSingleLine(formatLocalBackupTime(s.createdAt));
       const noteStr = s.note ? `  ${c.gray(cleanSingleLine(s.note))}` : '';
       console.log(
-        `  ${padRight(c.cyan(s.id), 28)} ${padRight(c.gray(timeStr), 21)} ${padRight(formatTriggerBadge(s.trigger), 20)} ` +
+        `  ${padRight(c.cyan(s.id), 28)} ${padRight(c.gray(timeStr), 27)} ${padRight(formatCliTriggerBadge(s.trigger, s.pinned === true), 26)} ` +
           `${padRight(`${s.entryCount} file(s)`, 12)} ${padRight(formatBytes(s.totalSizeBytes), 10)}${noteStr}`
       );
     }
@@ -360,8 +362,9 @@ async function runBackupCommand(ctx) {
     }
     const s = res.snapshot;
     console.log(`\n${c.bold(c.cyan(`Snapshot ${s.id}`))}`);
-    console.log(`  Created:  ${cleanSingleLine(s.createdAt)}`);
-    console.log(`  Trigger:  ${formatTriggerBadge(s.trigger)}`);
+    console.log(`  Created:  ${cleanSingleLine(formatLocalBackupTime(s.createdAt))} ${c.gray(`(${cleanSingleLine(s.createdAt)})`)}`);
+    console.log(`  Trigger:  ${formatCliTriggerBadge(s.trigger, s.pinned === true)}`);
+    if (s.pinned) console.log(`  Pinned:   ${c.green('yes')}`);
     if (s.note) console.log(`  Note:     ${cleanSingleLine(s.note)}`);
     console.log(`  Platform: ${cleanSingleLine(s.platform)} (hm v${cleanSingleLine(s.hmVersion || '?')})`);
     console.log(`\n${c.bold(`Files (${s.entries.length}):`)}`);
@@ -410,9 +413,10 @@ async function runBackupCommand(ctx) {
       return;
     }
     const hasErrors = res.files.some((f) => f.status === 'error');
+    const hasDifferences = res.files.some((f) => f.status !== 'identical' && f.status !== 'error');
     if (jsonMode) {
-      console.log(JSON.stringify({ schemaVersion: JSON_SCHEMA_VERSION, ...res, ok: !hasErrors, hasErrors }, null, 2));
-      if (hasErrors) process.exitCode = 1;
+      console.log(JSON.stringify({ schemaVersion: JSON_SCHEMA_VERSION, ...res, ok: !hasErrors, hasErrors, hasDifferences }, null, 2));
+      if (hasErrors || hasDifferences) process.exitCode = 1;
       return;
     }
     let changedCount = 0;
@@ -430,13 +434,11 @@ async function runBackupCommand(ctx) {
       });
       console.log('');
     }
-    if (hasErrors) {
+    if (hasErrors || changedCount > 0) {
       process.exitCode = 1;
       return;
     }
-    if (changedCount === 0) {
-      console.log(c.green(`No differences between snapshot ${id} and live disk.`));
-    }
+    console.log(c.green(`No differences between snapshot ${res.snapshotId} and live disk.`));
     return;
   }
 
@@ -460,34 +462,22 @@ async function runBackupCommand(ctx) {
       return;
     }
     const targetPath = hasTargetArg ? rawTarget : null;
-
+    const legacyStore = dryRun ? findPendingLegacyBackupDir() : null;
+    let resolvedId = id;
     if (!dryRun && !autoYes) {
       if (jsonMode || !canPromptInteractively(ctx)) {
-        // Preserve target scope in non-interactive retry hint so users never drop [path] (Finding #10)
-        const scopeHint = targetPath
-          ? ` (target scope: "${asciiVerbatim(cleanSingleLine(targetPath))}")`
-          : '';
-        const reason = noInputFlag
-          ? 'Interactive input disabled (`--no-input`)'
-          : 'Non-interactive terminal detected';
+        const scopeHint = targetPath ? ` (target scope: "${asciiVerbatim(cleanSingleLine(targetPath))}")` : '';
+        const reason = noInputFlag ? 'Interactive input disabled (`--no-input`)' : 'Non-interactive terminal detected';
         throw new CliError(
           `${reason}; re-run your restore command with \`--yes\` (-y) to confirm or \`--dry-run\` (-n) to preview${scopeHint}.`,
-          {
-            exitCode: 2,
-            code: noInputFlag ? 'INTERACTION_DISABLED' : 'CONFIRMATION_REQUIRED',
-            hint: `Pass --yes (-y) to confirm non-interactively, or --dry-run (-n) to preview${scopeHint}.`,
-          }
+          { exitCode: 2, code: noInputFlag ? 'INTERACTION_DISABLED' : 'CONFIRMATION_REQUIRED', hint: `Pass --yes (-y) to confirm non-interactively, or --dry-run (-n) to preview${scopeHint}.` }
         );
       }
-      const targetDesc = targetPath ? `"${asciiVerbatim(cleanSingleLine(targetPath))}" from snapshot ${cleanSingleLine(id)}` : `all files from snapshot ${cleanSingleLine(id)}`;
-      const ok = await promptConfirm(
-        `Restore ${targetDesc}? (A pre-restore safety snapshot will be created first) [y/N]: `,
-        {
-          input: ctx?.stdin || process.stdin,
-          output: ctx?.stderr || process.stderr,
-          signal: ctx?.signal || null,
-        }
-      );
+      const refRes = resolveBackupSnapshotRef(id);
+      if (!refRes.ok) return reportError(ctx, refRes, 1);
+      resolvedId = refRes.id;
+      const targetDesc = targetPath ? `"${asciiVerbatim(cleanSingleLine(targetPath))}" from snapshot ${cleanSingleLine(resolvedId)}` : `all files from snapshot ${cleanSingleLine(resolvedId)}`;
+      const ok = await promptConfirm(`Restore ${targetDesc}? (A pre-restore safety snapshot will be created first) [y/N]: `, { input: ctx?.stdin || process.stdin, output: ctx?.stderr || process.stderr, signal: ctx?.signal || null });
       if (!ok) {
         ctx.activity?.set({ outcome: 'cancelled' });
         if (!quiet) console.log(c.gray('Cancelled.'));
@@ -496,8 +486,7 @@ async function runBackupCommand(ctx) {
     }
 
     const projectCwd = resolveValidatedBackupCwd(flags, ctx.cliCwd);
-    const legacyStore = dryRun ? findPendingLegacyBackupDir() : null;
-    const res = restoreBackupSnapshot(id, {
+    const res = restoreBackupSnapshot(resolvedId, {
       ...(legacyStore ? { backupDir: legacyStore } : {}),
       ...(hasTargetArg ? { targetPath } : {}),
       ...(projectCwd ? { extraAllowedRoots: [projectCwd] } : {}),
@@ -506,6 +495,9 @@ async function runBackupCommand(ctx) {
     if (!res.ok) {
       reportError(ctx, res, 1);
       return;
+    }
+    if (!res.dryRun) {
+      ctx.activity?.set?.({ targets: [res.snapshotId], backupId: res.preRestoreSnapshotId || res.snapshotId });
     }
     if (jsonMode) {
       console.log(
@@ -519,17 +511,20 @@ async function runBackupCommand(ctx) {
     }
     if (res.dryRun) {
       if (!quiet) {
-        console.log(c.cyan(`Dry run — would restore ${res.restored.length} file(s) from snapshot ${id}:`));
-        const links = new Set(res.restored.map(item => item.detachLink).filter(Boolean));
-        for (const link of links) console.log(`  [detach link] ${asciiVerbatim(cleanSingleLine(link))}`);
+        const changedCount = res.restored.filter((item) => item.action !== 'unchanged').length;
+        const unchangedCount = res.restored.length - changedCount;
+        const detail = unchangedCount > 0 ? ` (${changedCount} changed, ${unchangedCount} unchanged)` : '';
+        console.log(c.cyan(`Dry run — would restore ${res.restored.length} file(s) from snapshot ${res.snapshotId}${detail}:`));
+        const links = new Set(res.restored.map((item) => item.detachLink).filter(Boolean));
+        for (const link of links) console.log(`  ${c.yellow('[detach link]')} ${asciiVerbatim(cleanSingleLine(link))}`);
         for (const item of res.restored) {
-          console.log(`  [${item.action}] ${asciiVerbatim(cleanSingleLine(item.path))} (${formatBytes(item.sizeBytes)})`);
+          console.log(`  ${formatDryRunActionTag(item.action)} ${asciiVerbatim(cleanSingleLine(item.path))} (${formatBytes(item.sizeBytes)})`);
         }
       }
       return;
     }
     if (!quiet) {
-      console.log(c.green(`Restored ${res.restored.length} file(s) from snapshot ${id}.`));
+      console.log(c.green(`Restored ${res.restored.length} file(s) from snapshot ${res.snapshotId}.`));
       if (res.preRestoreSnapshotId) {
         console.log(`  Pre-restore backup: ${c.cyan(res.preRestoreSnapshotId)}`);
       }
@@ -553,32 +548,25 @@ async function runBackupCommand(ctx) {
         'Missing required snapshot <id> for `hm backup delete <id>`.'
       );
     }
+    let deleteTargetId = id;
     if (!autoYes) {
       if (jsonMode || !canPromptInteractively(ctx)) {
-        const reason = noInputFlag
-          ? 'Interactive input disabled (`--no-input`)'
-          : 'Non-interactive terminal detected';
-        throw new CliError(
-          `${reason}; re-run with \`hm backup delete ${cleanSingleLine(id)} --yes\` (-y) to confirm.`,
-          {
-            exitCode: 2,
-            code: noInputFlag ? 'INTERACTION_DISABLED' : 'CONFIRMATION_REQUIRED',
-            hint: `Pass --yes (-y): run 'hm backup delete ${cleanSingleLine(id)} --yes' to confirm.`,
-          }
-        );
+        const reason = noInputFlag ? 'Interactive input disabled (`--no-input`)' : 'Non-interactive terminal detected';
+        throw new CliError(`${reason}; re-run with \`hm backup delete ${cleanSingleLine(id)} --yes\` (-y) to confirm.`, {
+          exitCode: 2, code: noInputFlag ? 'INTERACTION_DISABLED' : 'CONFIRMATION_REQUIRED', hint: `Pass --yes (-y): run 'hm backup delete ${cleanSingleLine(id)} --yes' to confirm.`,
+        });
       }
-      const ok = await promptConfirm(`Permanently delete backup snapshot ${cleanSingleLine(id)}? [y/N]: `, {
-        input: ctx?.stdin || process.stdin,
-        output: ctx?.stderr || process.stderr,
-        signal: ctx?.signal || null,
-      });
+      const refRes = resolveBackupSnapshotRef(id);
+      if (!refRes.ok) return reportError(ctx, refRes, 1);
+      deleteTargetId = refRes.id;
+      const ok = await promptConfirm(`Permanently delete backup snapshot ${cleanSingleLine(deleteTargetId)}? [y/N]: `, { input: ctx?.stdin || process.stdin, output: ctx?.stderr || process.stderr, signal: ctx?.signal || null });
       if (!ok) {
         ctx.activity?.set({ outcome: 'cancelled' });
         if (!quiet) console.log(c.gray('Cancelled.'));
         return;
       }
     }
-    const res = deleteBackupSnapshot(id);
+    const res = deleteBackupSnapshot(deleteTargetId);
     if (!res.ok) {
       reportError(ctx, res, 1);
       return;
@@ -693,6 +681,7 @@ async function runBackupCommand(ctx) {
       reportError(ctx, res, 1);
       return;
     }
+    ctx.activity?.set?.({ targets: [res.snapshotId], backupId: res.snapshotId });
     if (jsonMode) {
       console.log(JSON.stringify({ schemaVersion: JSON_SCHEMA_VERSION, ...res }, null, 2));
       return;

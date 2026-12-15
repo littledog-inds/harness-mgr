@@ -442,6 +442,7 @@ export async function dispatchCommand(ctx, cmd, { dumbTerminal, willLaunchTui })
     case 'config': await (await loadConfig()).cmdConfig(ctx); break;
     case 'setup': await (await loadSetup()).cmdSetup(ctx); break;
     case 'backup': await (await loadBackup()).cmdBackup(ctx); break;
+    case 'undo': await (await loadBackup()).cmdUndo(ctx); break;
     case 'dotfiles': await (await loadDotfiles()).cmdDotfiles(ctx); break;
     case 'shell': await (await loadShell()).cmdShell(ctx); break;
     case 'log': await (await loadLog()).cmdLog(ctx); break;

@@ -372,7 +372,7 @@ const READ_ONLY_SUBACTIONS = new Map([
 
 /** Commands that support `--dry-run` as a true preview; with it they run live in the sandbox. */
 const DRY_RUN_COMMANDS = new Set([
-  'doctor', 'repair', 'dedupe', 'clean', 'install', 'mcp', 'rules', 'skills', 'dotfiles', 'workspace', 'launch', 'backup',
+  'doctor', 'repair', 'dedupe', 'clean', 'install', 'mcp', 'rules', 'skills', 'dotfiles', 'workspace', 'launch', 'backup', 'undo',
   'errors', 'statusline', 'setup',
 ]);
 
@@ -418,6 +418,7 @@ export const STATIC_ONLY_COMMAND_REASONS = Object.freeze({
   wsl: 'stops or scans WSL distros on the host',
   refresh: 'refreshes inventory and versions over the network',
   backup: 'creates, restores or prunes snapshots',
+  undo: 'restores the latest pre-op backup snapshot',
   dotfiles: 'links or exports dotfiles',
   workspace: 'opens a multi-pane workspace',
   mcp: 'writes MCP configs into harnesses',
