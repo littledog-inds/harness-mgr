@@ -380,7 +380,7 @@ test('#768: file-system-race keeps scanning past a reassignment that does not do
   const flagged = [
     'fs.statSync(p);\nif (redirect) p = other;\nfs.writeFileSync(p, d);',
     'fs.statSync(p);\nif (redirect) {\n  p = other;\n}\nfs.writeFileSync(p, d);',
-    'fs.statSync(p);\nif (a) p = x;\nelse p = y;\nfs.writeFileSync(p, d);',
+    'fs.statSync(p);\nif (a) p = x;\nelse log();\nfs.writeFileSync(p, d);',
     'fs.statSync(p);\nfor (const q of qs) p = q;\nfs.writeFileSync(p, d);',
     'fs.statSync(p);\nredirect && (p = other);\nfs.writeFileSync(p, d);',
     'fs.statSync(p);\nwhile (x) {\n  p = next();\n}\nfs.writeFileSync(p, d);',
@@ -394,6 +394,152 @@ test('#768: file-system-race keeps scanning past a reassignment that does not do
     'fs.statSync(p);\nif (a) b();\np = other;\nfs.writeFileSync(p, d);',
   ];
   for (const src of quiet) assert.deepEqual(rulesAt(src, 'file-system-race'), [], src);
+});
+
+test('#851: file-system-race recognizes ASI (no semicolon) reassignments without losing conditional races', () => {
+  const quiet = [
+    'fs.statSync(p)\np = other\nfs.writeFileSync(p, d)',
+    'fs.statSync(p)\r\np = other\r\nfs.writeFileSync(p, d)',
+    'fs.statSync(p)\nconst n = 1\np = other\nfs.writeFileSync(p, d)',
+    'fs.statSync(p)\nconst s = "a"\np = other\nfs.writeFileSync(p, d)',
+    'fs.statSync(p)\nconst arr = list[0]\np = other\nfs.writeFileSync(p, d)',
+    'fs.statSync(p)\ni++\np = other\nfs.writeFileSync(p, d)',
+    'fs.statSync(p)\nconst v = obj.default\np = other\nfs.writeFileSync(p, d)',
+    'fs.statSync(p)\nif (a) return\np = other\nfs.writeFileSync(p, d)',
+    'fs.statSync(p)\n// comment\np = other\nfs.writeFileSync(p, d)',
+    'fs.statSync(p)\ndo {} while (cond)\np = other\nfs.writeFileSync(p, d)',
+    'fs.statSync(p); p = other, fs.writeFileSync(p, d);',
+    'fs.statSync(p); p = join(a, b), fs.writeFileSync(p, d);',
+    'if (!fs.existsSync(p)) return\np = other\nfs.unlinkSync(p)',
+  ];
+  for (const src of quiet) assert.deepEqual(rulesAt(src, 'file-system-race'), [], src);
+
+  const flagged = [
+    'fs.statSync(p)\nif (redirect)\n  p = other\nfs.writeFileSync(p, d)',
+    'fs.statSync(p)\nwhile (cond)\n  p = next()\nfs.writeFileSync(p, d)',
+    'fs.statSync(p)\nfor (const q of qs)\n  p = q\nfs.writeFileSync(p, d)',
+    'fs.statSync(p)\nfor await (const q of qs)\n  p = q\nfs.writeFileSync(p, d)',
+    'fs.statSync(p)\nif (a) foo()\nelse\n  p = other\nfs.writeFileSync(p, d)',
+    'fs.statSync(p)\nredirect &&\n  (p = other)\nfs.writeFileSync(p, d)',
+    'fs.statSync(p)\nconst f = () =>\n  p = other\nfs.writeFileSync(p, d)',
+    'fs.statSync(p)\nconst v = cond\n  ? p = other\n  : fallback\nfs.writeFileSync(p, d)',
+    'fs.statSync(p)\nconst v = cond ? a\n  : p = other\nfs.writeFileSync(p, d)',
+    'fs.statSync(p)\nfor (let i = 0; i < n; p = next()) {\n  fs.writeFileSync(p, d)\n}',
+    'for (let s = fs.statSync(p); ok; p = next()) {\n  fs.writeFileSync(p, d)\n}',
+    'fs.statSync(p)\nconst { p = other } = obj\nfs.writeFileSync(p, d)',
+    'fs.statSync(p)\nclass C {\n  p = other\n}\nfs.writeFileSync(p, d)',
+  ];
+  for (const src of flagged) {
+    const lines = src.split('\n');
+    const expectedLine = lines.findIndex((l) => l.includes('writeFileSync')) + 1;
+    assert.deepEqual(rulesAt(src, 'file-system-race'), [expectedLine], src);
+  }
+
+  // A use on the RHS of the reassignment runs before the variable is overwritten.
+  assert.deepEqual(
+    rulesAt("fs.statSync(p)\np = fs.readFileSync(p, 'utf8')\nfs.writeFileSync(p, d)", 'file-system-race'),
+    [2]
+  );
+});
+
+test('#851: file-system-race respects in-branch reassignment while still flagging uses outside that branch', () => {
+  const quiet = [
+    'fs.statSync(p); if (ok) { p = other; fs.writeFileSync(p, d); }',
+    'fs.statSync(p)\nif (ok) {\n  log()\n  p = other\n  fs.writeFileSync(p, d)\n}',
+    'fs.statSync(p);\nif (ok) {\n  p = other;\n  if (nested) {\n    fs.writeFileSync(p, d);\n  }\n}',
+    'if (fs.existsSync(p)) {\n  p = other;\n  fs.rmSync(p);\n}',
+    'fs.statSync(p);\nfor (const item of items) {\n  p = item;\n  fs.writeFileSync(p, d);\n}',
+  ];
+  for (const src of quiet) assert.deepEqual(rulesAt(src, 'file-system-race'), [], src);
+
+  // Reassignment in a branch protects writes after it inside that branch, not writes after the branch.
+  assert.deepEqual(
+    rulesAt('fs.statSync(p);\nif (ok) {\n  p = other;\n  fs.writeFileSync(p, d);\n}\nfs.writeFileSync(p, d);', 'file-system-race'),
+    [6]
+  );
+  // A write before the in-branch reassignment is still flagged.
+  assert.deepEqual(
+    rulesAt('fs.statSync(p);\nif (ok) {\n  fs.writeFileSync(p, d);\n  p = other;\n}', 'file-system-race'),
+    [3]
+  );
+  // A reassignment in a nested if inside the branch does not protect the rest of the branch.
+  assert.deepEqual(
+    rulesAt('fs.statSync(p);\nif (ok) {\n  if (extra) {\n    p = other;\n  }\n  fs.writeFileSync(p, d);\n}', 'file-system-race'),
+    [6]
+  );
+  // Else branch does not inherit the then branch reassignment.
+  assert.deepEqual(
+    rulesAt('fs.statSync(p);\nif (ok) {\n  p = other;\n  fs.writeFileSync(p, d);\n} else {\n  fs.writeFileSync(p, d);\n}', 'file-system-race'),
+    [6]
+  );
+  // Catch block does not inherit a reassignment inside try.
+  assert.deepEqual(
+    rulesAt('fs.statSync(p);\ntry {\n  p = other;\n  fs.writeFileSync(p, d);\n} catch (e) {\n  fs.writeFileSync(p, d);\n}', 'file-system-race'),
+    [6]
+  );
+  // Switch case reassignment directly after a case/default label protects that case, not later cases.
+  assert.deepEqual(
+    rulesAt('fs.statSync(p);\nswitch (x) {\n  case 1:\n    p = other;\n    fs.writeFileSync(p, d);\n    break;\n  case 2:\n    fs.writeFileSync(p, d);\n    break;\n}', 'file-system-race'),
+    [8]
+  );
+  assert.deepEqual(
+    rulesAt('fs.statSync(p);\nswitch (x) {\n  case a ? 1 : 2:\n    p = other;\n    fs.writeFileSync(p, d);\n    break;\n  default:\n    p = other;\n    fs.writeFileSync(p, d);\n}', 'file-system-race'),
+    []
+  );
+});
+
+test('#851: file-system-race stops when all if/else branches replace the path variable', () => {
+  const quiet = [
+    'fs.statSync(p);\nif (a) p = x;\nelse p = y;\nfs.writeFileSync(p, d);',
+    'fs.statSync(p)\nif (a) p = x\nelse p = y\nfs.writeFileSync(p, d)',
+    'fs.statSync(p);\nif (a) {\n  p = x;\n} else {\n  p = y;\n}\nfs.writeFileSync(p, d);',
+    'fs.statSync(p);\nif (a) {\n  log();\n  p = x;\n} else p = y;\nfs.writeFileSync(p, d);',
+    'fs.statSync(p);\nif (a) p = x;\nelse {\n  log();\n  p = y;\n}\nfs.writeFileSync(p, d);',
+    'fs.statSync(p);\nif (a) p = x;\nelse if (b) p = y;\nelse p = z;\nfs.writeFileSync(p, d);',
+    'fs.statSync(p)\nif (a) {\n  p = x\n} else if (b) {\n  p = y\n} else {\n  p = z\n}\nfs.writeFileSync(p, d)',
+    'fs.statSync(p);\nif (a) {\n  if (b) p = x;\n  else p = y;\n} else {\n  p = z;\n}\nfs.writeFileSync(p, d);',
+    'fs.statSync(p);\nif (a) {\n  do {} while (b)\n  p = x;\n} else p = y;\nfs.writeFileSync(p, d);',
+    'fs.statSync(p);\nif (a) {\n  let { q = p } = obj;\n  p = x;\n} else p = y;\nfs.writeFileSync(p, d);',
+    'fs.statSync(p);\nif (a) p = x;\nelse return;\nfs.writeFileSync(p, d);',
+    'fs.statSync(p);\nif (a) throw new Error("bad");\nelse p = y;\nfs.writeFileSync(p, d);',
+  ];
+  for (const src of quiet) assert.deepEqual(rulesAt(src, 'file-system-race'), [], src);
+
+  // Scoped if/else inside an outer branch protects the rest of that branch, not outside it.
+  assert.deepEqual(
+    rulesAt('fs.statSync(p);\nif (ok) {\n  if (a) p = x;\n  else p = y;\n  fs.writeFileSync(p, d);\n}\nfs.writeFileSync(p, d);', 'file-system-race'),
+    [7]
+  );
+
+  // Uses before reassignment inside a branch or condition are still flagged; the later write is quiet.
+  assert.deepEqual(
+    rulesAt('fs.statSync(p);\nif (a) {\n  fs.writeFileSync(p, d);\n  p = x;\n} else {\n  p = y;\n}\nfs.writeFileSync(p, d);', 'file-system-race'),
+    [3]
+  );
+  assert.deepEqual(
+    rulesAt("fs.statSync(p);\nif (a) p = x;\nelse if (fs.readFileSync(p, 'utf8')) p = y;\nelse p = z;\nfs.writeFileSync(p, d);", 'file-system-race'),
+    [3]
+  );
+  assert.deepEqual(
+    rulesAt("fs.statSync(p);\nif (a) p = fs.readFileSync(p, 'utf8');\nelse p = y;\nfs.writeFileSync(p, d);", 'file-system-race'),
+    [2]
+  );
+
+  // Incomplete if/else shapes must still flag the later write.
+  const flagged = [
+    'fs.statSync(p);\nif (a) p = x;\nelse if (b) p = y;\nfs.writeFileSync(p, d);',
+    'fs.statSync(p);\nif (a) p = x;\nelse if (b) log();\nelse p = z;\nfs.writeFileSync(p, d);',
+    'fs.statSync(p);\nif (a) {\n  if (b) p = x;\n} else {\n  p = y;\n}\nfs.writeFileSync(p, d);',
+    'fs.statSync(p);\nif (a) if (b) p = x; else p = y;\nfs.writeFileSync(p, d);',
+    'fs.statSync(p);\nif (a) foo();\nelse if (b) p = x;\nelse p = y;\nfs.writeFileSync(p, d);',
+    'fs.statSync(p);\nif (a) { const p = x; } else { const p = y; }\nfs.writeFileSync(p, d);',
+    'fs.statSync(p);\nif (a) { let p; p = x; } else p = y;\nfs.writeFileSync(p, d);',
+    'fs.statSync(p);\nif (a) { let a = 1, p; p = x; } else p = y;\nfs.writeFileSync(p, d);',
+    'fs.statSync(p);\nif (a) { let { p } = obj; p = x; } else p = y;\nfs.writeFileSync(p, d);',
+  ];
+  for (const src of flagged) {
+    assert.deepEqual(rulesAt(src, 'file-system-race'), [src.split('\n').length], src);
+  }
 });
 
 test('#768: tokenizeJs decodes string escapes', () => {
@@ -417,6 +563,32 @@ test('#768: tokenizeJs decodes string escapes', () => {
   assert.deepEqual(toks.map((t) => [t.value, t.line]), [['ab', 1], ['x', 2], ['cd', 3], ['y', 4]]);
   // A trailing backslash at end of input does not hang or throw.
   assert.equal(str("'abc\\"), 'abc\\');
+});
+
+test('#851: tokenizeJs decodes long braced Unicode escapes and counts U+2028/U+2029 line continuations', () => {
+  const str = (src) => tokenizeJs(src).find((t) => t.type === 'string')?.value;
+  // Braced Unicode escapes may carry arbitrary leading zeros.
+  assert.equal(str("'\\u{000000070}'"), 'p');
+  assert.equal(str("'\\u{00000000000000000070}'"), 'p');
+  assert.equal(str("'\\u{000000000}'"), '\0');
+  assert.equal(str("'\\u{0000010FFFF}'"), '\u{10FFFF}');
+  // Out-of-range and empty braced escapes still fall back to literal text.
+  assert.equal(str("'\\u{00000110000}'"), 'u{00000110000}');
+  assert.equal(str("'\\u{100000000000000000000}'"), 'u{100000000000000000000}');
+  assert.equal(str("'\\u{}'"), 'u{}');
+
+  // Matching escaped path with > 8 hex digits in file-system-race.
+  assert.deepEqual(rulesAt("fs.statSync('p');\nfs.writeFileSync('\\u{000000070}', d);", 'file-system-race'), [2]);
+
+  // Backslash before literal U+2028 / U+2029 increments line count so later tokens keep exact lines.
+  const lsToks = tokenizeJs("'a\\\u2028b' x\n'c\\\u2029d' y");
+  assert.deepEqual(lsToks.map((t) => [t.value, t.line]), [['ab', 1], ['x', 2], ['cd', 3], ['y', 4]]);
+
+  // End-to-end finding line numbers and hm-lint-ignore alignment after U+2028 / U+2029 continuations.
+  const srcWithLsPs = "const s = 'a\\\u2028b\\\u2029c';\nfs.statSync(p);\nfs.writeFileSync(p, d);";
+  assert.deepEqual(rulesAt(srcWithLsPs, 'file-system-race'), [5]);
+  const suppressedWithLsPs = "const s = 'a\\\u2028b\\\u2029c';\nfs.statSync(p);\nfs.writeFileSync(p, d); // hm-lint-ignore[file-system-race] intentional";
+  assert.deepEqual(rulesAt(suppressedWithLsPs, 'file-system-race'), []);
 });
 
 test('#768: file-system-race matches paths written with escapes and imports are unchanged', () => {
