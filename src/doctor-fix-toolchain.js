@@ -170,7 +170,9 @@ export function findToolchainInstallerBinary(cmd, opts = {}) {
   const isWin = platform === 'win32';
   const isWsl = platform === 'linux' && (typeof opts.isWsl === 'boolean' ? opts.isWsl : IS_WSL);
   const env = opts.env && typeof opts.env === 'object' ? opts.env : process.env;
-  const isSandbox = Boolean(getEnvCI(env, 'HM_SANDBOX_ROOT'));
+  const isSandbox =
+    Boolean(String(getEnvCI(env, 'HM_SANDBOX_ROOT') || '').trim()) ||
+    /^(?:1|true|yes)$/i.test(String(getEnvCI(env, 'HM_DISABLE_HOST_DISCOVERY') || '').trim());
   const simulatedOtherPlatform = typeof opts.platform === 'string' && opts.platform !== process.platform;
   const isHostWin = process.platform === 'win32';
   const isAbsForProbe = (p) =>

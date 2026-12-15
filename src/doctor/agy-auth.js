@@ -5,6 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { lstatSafe } from '../fs-safe.js';
 import { resolveLocalPathSafe } from '../ecosystem/shared.js';
 import { resolveAuthoritativeWindowsSystemRoot } from '../platform.js';
+import { getEnvCaseInsensitive } from '../win-system-exe.js';
 
 export function hasAgyTokenFile(homeDir) {
   const home = resolveLocalPathSafe(homeDir, { rejectProtectedAuth: false });
@@ -29,7 +30,13 @@ export function agyKeyringPresence(homeDir, {
   platform = process.platform, account = os.userInfo, env = process.env, run = spawnSync,
   systemRoot = resolveAuthoritativeWindowsSystemRoot,
 } = {}) {
-  if (!homeDir || env.HM_SANDBOX_ROOT) return null;
+  if (
+    !homeDir ||
+    String(getEnvCaseInsensitive(env, 'HM_SANDBOX_ROOT')).trim() ||
+    /^(?:1|true|yes)$/i.test(String(getEnvCaseInsensitive(env, 'HM_DISABLE_HOST_DISCOVERY')).trim())
+  ) {
+    return null;
+  }
   try {
     const paths = platform === 'win32' ? path.win32 : path.posix;
     const { homedir, uid } = account();

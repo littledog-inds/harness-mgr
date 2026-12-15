@@ -8,6 +8,7 @@ import crypto from 'node:crypto';
 import { lstatSafe, realpathSafe } from '../../fs-safe.js';
 import { removePinnedFile, stageInPhysicalDir, verifyStagedFile } from '../../physical-dir.js';
 import { normalizeFsPath } from '../../platform.js';
+import { getEnvCaseInsensitive } from '../../win-system-exe.js';
 import { splitPathQuoteAware } from '../path-split.js';
 import { computeFileSha256Safe } from '../fix-ledger.js';
 import { isLinuxUserPrivateGroup } from '../posix-path-profiles.js';
@@ -262,6 +263,13 @@ export function computeCleanedUserPath(rawUserPath, opts = {}) {
   };
 }
 
+function isWinUserPathProbeDisabled(opts = {}) {
+  if (opts.winUserPathAdapter) return false;
+  const effectiveEnv = opts.env || process.env;
+  if (String(getEnvCaseInsensitive(effectiveEnv, 'HM_SANDBOX_ROOT')).trim()) return true;
+  return /^(?:1|true|yes)$/i.test(String(getEnvCaseInsensitive(effectiveEnv, 'HM_DISABLE_HOST_DISCOVERY')).trim());
+}
+
 /**
  * @feature subprocess
  * @boundary Runs PowerShell with shell: false to read the Windows user PATH.
@@ -350,6 +358,16 @@ export async function planPathHygieneFix(item, opts = {}) {
     };
   }
 
+  if (isWinUserPathProbeDisabled(opts)) {
+    return {
+      ...base,
+      fixTier: FIX_TIERS.MANUAL_GUIDED,
+      ok: true,
+      status: 'skipped',
+      reason: 'Windows User PATH registry probe is disabled when host discovery is disabled or sandboxed',
+    };
+  }
+
   const adapter = opts.winUserPathAdapter || createDefaultWinUserPathAdapter();
   try {
     const cur = await adapter.readUserPath();
@@ -429,6 +447,15 @@ export async function resolveValidatedBackupStoreDir(opts = {}) {
 export async function applyPathHygieneFix(plan, opts = {}) {
   const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
   if (platform !== 'win32') return { ...plan, ok: true, status: 'skipped', message: plan.reason || 'POSIX PATH profiles are not auto-rewritten' };
+  if (isWinUserPathProbeDisabled(opts)) {
+    return {
+      ...plan,
+      ok: true,
+      status: 'skipped',
+      message: 'Windows User PATH registry access is disabled when host discovery is disabled or sandboxed',
+    };
+  }
+
   const adapter = opts.winUserPathAdapter || createDefaultWinUserPathAdapter();
   try {
     const cur = await adapter.readUserPath();

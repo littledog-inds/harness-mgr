@@ -3,6 +3,7 @@
 import path from 'node:path';
 import os from 'node:os';
 import { IS_WIN, normalizeFsPath } from '../platform.js';
+import { getEnvCaseInsensitive } from '../win-system-exe.js';
 import { resolveWorkspaceCwd } from '../wsl-workspace.js';
 import { auditRulesBudget } from '../ecosystem/rules.js';
 import { hostSkillBudgetFindings } from './skill-budget.js';
@@ -138,6 +139,32 @@ function markPersistedPathFixes(items, { platform, env, homeDir, expandedHome, r
   }
 }
 
+function isHostDiscoveryDisabled(env = process.env) {
+  if (String(getEnvCaseInsensitive(env, 'HM_SANDBOX_ROOT')).trim()) return true;
+  return /^(?:1|true|yes)$/i.test(String(getEnvCaseInsensitive(env, 'HM_DISABLE_HOST_DISCOVERY')).trim());
+}
+
+/**
+ * True only when Doctor should spawn Windows PowerShell to read the host registry PATH.
+ * Disabled off Windows, under explicit fixture `pathEnv`/`env`/non-Windows `platform` overrides,
+ * inside `HM_SANDBOX_ROOT`, or when `HM_DISABLE_HOST_DISCOVERY` is enabled (#1062).
+ *
+ * @param {{ hostPlatform?: string, platform?: string, pathEnv?: string, env?: Record<string, string | undefined>, processEnv?: Record<string, string | undefined> }} [opts]
+ * @returns {boolean}
+ */
+export function shouldReadWindowsUserPath({
+  hostPlatform = process.platform,
+  platform,
+  pathEnv,
+  env,
+  processEnv = process.env,
+} = {}) {
+  if (hostPlatform !== 'win32') return false;
+  if (platform && platform !== 'win32') return false;
+  if (pathEnv !== undefined || env !== undefined) return false;
+  return !isHostDiscoveryDisabled(processEnv);
+}
+
 function collectPathAndToolchains(items, {
   pathEnv,
   pathExt,
@@ -156,9 +183,10 @@ function collectPathAndToolchains(items, {
   const effectivePlatform = platform || process.platform;
   const effectiveEnv = env || process.env;
   const expandedHome = env?.HOME || effectiveHomeDir;
+  const hostDiscoveryDisabled = isHostDiscoveryDisabled(effectiveEnv);
   const effectiveReadUserPath =
     readUserPath ??
-    (IS_WIN && pathEnv === undefined && env === undefined && !process.env.HM_SANDBOX_ROOT
+    (shouldReadWindowsUserPath({ hostPlatform: IS_WIN ? 'win32' : process.platform, platform, pathEnv, env })
       ? () => readWindowsUserPath(resolveWindowsPowerShellExe())
       : null);
   let cachedSavedPath;
@@ -186,7 +214,8 @@ function collectPathAndToolchains(items, {
     localAppDataDir,
     harnesses,
     ecosystem,
-    includeSystemDirs: isDefaultHomeDir && pathEnv === undefined && env === undefined && !platform,
+    includeSystemDirs:
+      isDefaultHomeDir && pathEnv === undefined && env === undefined && !platform && !hostDiscoveryDisabled,
     getSavedPathDirs: () => getSavedPath()?.allDirs || [],
   });
   items.push(...pathAndTools.items);
