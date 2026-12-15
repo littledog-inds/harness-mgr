@@ -10,6 +10,7 @@ import { isExecutableFilePure, isRemoteOrWslUncPathLocal, isWslUncPath } from '.
 import { splitPathQuoteAware } from './path-split.js';
 import { isLinuxUserPrivateGroup } from './posix-path-profiles.js';
 import { CORE_TOOLCHAINS } from './constants.js';
+import { hasAvailableToolchainInstaller } from '../doctor-fix-toolchain.js';
 
 const ESSENTIAL_TOOLCHAINS = new Set(['node', 'npm', 'git']);
 const MAC_CRYPTEX_PATH_RE =
@@ -388,8 +389,13 @@ function isDirSafeForAutoAddPath(dirPath, isWin, platform = process.platform) {
   return checkChain(resolved) && (realDir === resolved || checkChain(realDir));
 }
 
-function buildToolchainFindingItems(toolchains, isWin, platform) {
+function buildToolchainFindingItems(toolchains, isWin, platform, probeOpts) {
   const items = [];
+  const uvEntry = toolchains.find((t) => t.name === 'uv');
+  const uvxEntry = toolchains.find((t) => t.name === 'uvx');
+  const isMissingToolchain = (t) => Boolean(t && !t.available && !(t.offPath && t.path && t.dir));
+  const dedupeUvxIntoUv = isMissingToolchain(uvEntry) && isMissingToolchain(uvxEntry);
+
   for (const t of toolchains) {
     if (t.available) continue;
     if (t.offPath && t.path && t.dir) {
@@ -410,19 +416,27 @@ function buildToolchainFindingItems(toolchains, isWin, platform) {
         actions: canAutoAdd ? ['add-path'] : [],
       });
     } else {
+      // `uvx` ships inside the `uv` package: when both are missing, emit one deduplicated finding (#924).
+      if (t.name === 'uvx' && dedupeUvxIntoUv) continue;
+      const combinedUv = t.name === 'uv' && dedupeUvxIntoUv;
+      const installerAvailable = hasAvailableToolchainInstaller(t.name, probeOpts);
       items.push({
         key: `toolchain:${t.name}`,
         kind: 'toolchain',
         severity: t.essential ? 'warn' : 'info',
-        title: `Toolchain missing: ${t.name}`,
+        title: combinedUv ? 'Toolchain missing: uv (uvx)' : `Toolchain missing: ${t.name}`,
         subtitle: t.essential ? 'core' : 'optional',
-        detail: `${t.name} executable was not found on PATH.`,
+        detail: combinedUv
+          ? 'uv and uvx executables were not found on PATH (both are provided by uv).'
+          : `${t.name} executable was not found on PATH.`,
         harness: null,
         path: null,
         sizeBytes: 0,
-        toolchain: t,
+        toolchain: combinedUv ? { ...t, alsoMissing: ['uvx'] } : t,
+        platform,
+        installerAvailable,
         discoverQuery: t.name === 'uvx' ? 'uv' : t.name,
-        actions: ['install-toolchain', 'discover'],
+        actions: installerAvailable ? ['install-toolchain', 'discover'] : ['discover'],
       });
     }
   }
@@ -597,7 +611,22 @@ export function checkPathAndToolchains(opts = {}) {
     });
   }
 
-  items.push(...buildToolchainFindingItems(toolchains, isWin, platform));
+  const probeOpts = {
+    platform,
+    isWsl,
+    env,
+    pathEnv: rawPath,
+    pathExt: opts.pathExt ?? env.PATHEXT,
+    homeDir: opts.homeDir,
+    cwd: opts.cwd,
+    ...(opts.appDataDir !== undefined ? { appDataDir: opts.appDataDir } : {}),
+    ...(opts.localAppDataDir !== undefined ? { localAppDataDir: opts.localAppDataDir } : {}),
+    ...(opts.hasBrew !== undefined ? { hasBrew: opts.hasBrew } : {}),
+    ...(opts.brewCmd !== undefined ? { brewCmd: opts.brewCmd } : {}),
+    ...(typeof opts.resolveInstallerCommand === 'function' ? { resolveInstallerCommand: opts.resolveInstallerCommand } : {}),
+    ...(opts.registry !== undefined ? { registry: opts.registry } : {}),
+  };
+  items.push(...buildToolchainFindingItems(toolchains, isWin, platform, probeOpts));
 
   return {
     pathHygiene: {

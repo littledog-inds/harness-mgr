@@ -1158,7 +1158,7 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
       content.push('');
       content.push(kvRow('Ready', theme.ok(sanitizeText(ready)), innerW));
     }
-    actionRows.push(`${theme.keyCap('f')} ${theme.accent2('install')}  ${theme.keyCap('i')} ${theme.accent2('discover')}`);
+    actionRows.push(`${isItemAutoFixable(item) ? `${theme.keyCap('f')} ${theme.accent2('install')}  ` : ''}${theme.keyCap('i')} ${theme.accent2('discover')}`);
   } else if (kind === 'skill-duplicate') {
     const sk = item.skill || {};
     content.push(` ${c.bold(theme.warn(sanitizeText(sk.name || item.title || 'Duplicate Skill')))} ${theme.muted('· duplicate skill')}`);

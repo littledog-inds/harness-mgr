@@ -1201,6 +1201,11 @@ driver = sys.argv[3]
 
 pid, master_fd = pty.fork()
 if pid == 0:
+    def normalize_termios(attrs):
+        # Mask off kernel-managed BSD/macOS PENDIN (0x20000000) set by XNU on ~ICANON->ICANON transitions.
+        pendin = getattr(termios, 'PENDIN', 0)
+        return [attrs[0], attrs[1], attrs[2], attrs[3] & ~pendin, attrs[4], attrs[5], attrs[6]]
+
     orig_pgrp = os.tcgetpgrp(0)
     orig_termios = termios.tcgetattr(0)
     proc = subprocess.run([node_bin, driver])
@@ -1211,7 +1216,7 @@ if pid == 0:
             'driverRc': proc.returncode,
             'origPgrp': orig_pgrp,
             'afterPgrp': after_pgrp,
-            'termiosMatched': orig_termios == after_termios,
+            'termiosMatched': normalize_termios(orig_termios) == normalize_termios(after_termios),
         }, f)
     os._exit(0)
 
@@ -1438,7 +1443,7 @@ if pid == 0:
         res['stopped1'] = os.WIFSTOPPED(st1)
         res['stopSig1'] = os.WSTOPSIG(st1) if os.WIFSTOPPED(st1) else None
         res['fgOnStop1'] = os.tcgetpgrp(0)
-        res['termiosOnStop1Matched'] = (termios.tcgetattr(0) == shell_termios)
+        res['termiosOnStop1Matched'] = (normalize_termios(termios.tcgetattr(0)) == normalize_termios(shell_termios))
 
         # Shell reclaims terminal for prompt, then runs fg
         os.tcsetpgrp(0, shell_pgrp)
@@ -1474,7 +1479,7 @@ if pid == 0:
         res['stoppedBg'] = os.WIFSTOPPED(st_bg)
         res['stopSigBg'] = os.WSTOPSIG(st_bg) if os.WIFSTOPPED(st_bg) else None
         res['fgAfterBgStop'] = os.tcgetpgrp(0)
-        res['termiosAfterBgStopMatched'] = (termios.tcgetattr(0) == shell_termios)
+        res['termiosAfterBgStopMatched'] = (normalize_termios(termios.tcgetattr(0)) == normalize_termios(shell_termios))
 
         # Now fg from backgrounded SIGTTIN stop
         os.tcsetpgrp(0, hm_pid)
@@ -1491,7 +1496,7 @@ if pid == 0:
             raise RuntimeError('hm job did not exit after final fg')
         res['exited'] = os.WIFEXITED(st_exit)
         res['exitCode'] = os.WEXITSTATUS(st_exit) if os.WIFEXITED(st_exit) else None
-        res['afterTermiosMatched'] = (termios.tcgetattr(0) == shell_termios)
+        res['afterTermiosMatched'] = (normalize_termios(termios.tcgetattr(0)) == normalize_termios(shell_termios))
     except Exception as exc:
         res['error'] = str(exc)
         for hm_child in list(pinned_hm):
@@ -2090,6 +2095,11 @@ result_file, ready_file, cont_file, node_bin, driver = sys.argv[1:6]
 
 pid, master_fd = pty.fork()
 if pid == 0:
+    def normalize_termios(attrs):
+        # Mask off kernel-managed BSD/macOS PENDIN (0x20000000) set by XNU on ~ICANON->ICANON transitions.
+        pendin = getattr(termios, 'PENDIN', 0)
+        return [attrs[0], attrs[1], attrs[2], attrs[3] & ~pendin, attrs[4], attrs[5], attrs[6]]
+
     orig_pgrp = os.tcgetpgrp(0)
     orig_termios = termios.tcgetattr(0)
     orig_termios[3] |= (termios.ICANON | termios.ECHO | termios.ISIG)
@@ -2102,7 +2112,7 @@ if pid == 0:
             'driverRc': proc.returncode,
             'origPgrp': orig_pgrp,
             'afterPgrp': os.tcgetpgrp(0),
-            'termiosMatched': termios.tcgetattr(0) == orig_termios,
+            'termiosMatched': normalize_termios(termios.tcgetattr(0)) == normalize_termios(orig_termios),
         }, f)
     os._exit(0)
 

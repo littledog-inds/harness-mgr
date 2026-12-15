@@ -147,6 +147,8 @@ function collectPathAndToolchains(items, {
   effectiveCwd,
   effectiveHomeDir,
   isDefaultHomeDir,
+  appDataDir,
+  localAppDataDir,
   readUserPath,
 }) {
   const effectivePlatform = platform || process.platform;
@@ -178,6 +180,8 @@ function collectPathAndToolchains(items, {
     ...(typeof isWsl === 'boolean' ? { isWsl } : {}),
     cwd: effectiveCwd,
     homeDir: effectiveHomeDir,
+    appDataDir,
+    localAppDataDir,
     includeSystemDirs: isDefaultHomeDir && pathEnv === undefined && env === undefined && !platform,
     getSavedPathDirs: () => getSavedPath()?.allDirs || [],
   });
@@ -583,7 +587,7 @@ export function runDoctorDiagnostics({
 
   // 5. PATH hygiene & toolchain readiness
   const pathAndTools = collectPathAndToolchains(items, {
-    pathEnv, pathExt, env, platform, isWsl, effectiveCwd, effectiveHomeDir, isDefaultHomeDir, readUserPath,
+    pathEnv, pathExt, env, platform, isWsl, effectiveCwd, effectiveHomeDir, isDefaultHomeDir, appDataDir, localAppDataDir, readUserPath,
   });
 
   // 5b. Harness Manager (hm) PATH shadowing & cloud-synced git checkout hygiene (#256)

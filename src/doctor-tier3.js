@@ -8,11 +8,7 @@ import path from 'node:path';
 import { redactSensitiveOutput, redactYamlSecretBlocks } from './redaction.js';
 import { readFileBoundedSingleFd } from './diff.js';
 import {
-  MAX_ECO_READ_BYTES,
-  isProtectedAuthFile,
-  lstatSafe,
-  resolveLocalPathSafe,
-  stripJsoncComments,
+  MAX_ECO_READ_BYTES, isProtectedAuthFile, lstatSafe, resolveLocalPathSafe, stripJsoncComments,
 } from './ecosystem/shared.js';
 import { buildNodeUpgradeGuidance } from './doctor-fix-node.js';
 import { buildArchRemediationSteps } from './doctor/arch.js';
@@ -21,6 +17,7 @@ import {
   isDanglingSymlinkFinding, resolveDanglingSymlinkTargetDisplay, resolveSkillScopeFallbackLabel,
 } from './doctor/dangling-preview.js';
 import { buildArtifactRemediationSteps } from './doctor/artifacts.js';
+import { buildToolchainGuidance } from './doctor-fix-toolchain.js';
 
 /**
  * The 10 canonical Tier 3 (manual-guided) Doctor diagnostic kinds standardized in #280.
@@ -617,12 +614,9 @@ export function buildTier3RemediationSteps(item, opts = {}) {
       break;
     }
     case 'node-eol':
-    case 'node-outdated':
-      steps = buildNodeUpgradeGuidance(item);
-      break;
-    case 'artifact':
-      steps = buildArtifactRemediationSteps(item, safePath);
-      break;
+    case 'node-outdated': steps = buildNodeUpgradeGuidance(item); break;
+    case 'artifact': steps = buildArtifactRemediationSteps(item, safePath); break;
+    case 'toolchain': steps = buildToolchainGuidance(item); break;
     case 'shim': {
       steps = [
         `Install the standalone CLI for ${harnessName} if you want to invoke it outside the IDE shim${safePath ? ` (${safePath})` : ''}.`,
