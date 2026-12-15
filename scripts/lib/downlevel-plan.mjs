@@ -15,7 +15,7 @@ export const MAX_STEPS = 60;
 // Every fake install and self-update lands on this version; every seeded version is older.
 export const TARGET_VERSION = '9.8.7';
 // One sub-stream per dimension: adding a dimension never perturbs an existing seed.
-export const DIMENSIONS = Object.freeze(['env', 'harness', 'items', 'skills', 'mode', 'walk']);
+export const DIMENSIONS = Object.freeze(['env', 'runtime', 'harness', 'items', 'skills', 'mode', 'walk']);
 // The harnesses #680 names first; the rest of the catalog's CLI harnesses are a smaller tail.
 export const HARNESS_POOL = Object.freeze(['claude', 'codex', 'opencode', 'hermes', 'gemini', 'cursor', 'pi']);
 export const HARNESS_TAIL = Object.freeze(['amp', 'aider', 'goose', 'herdr', 'copilot', 'crush', 'kilocode', 'cline', 'grok']);
@@ -128,7 +128,7 @@ export function buildDownlevelPlan({ seed, platform = process.platform, steps = 
   }
   // The draw happens even with an override, so `--profile` never shifts the other env choices.
   const drawn = rng.env.pick(choices);
-  const drawnRuntime = rng.env.pick(FOREIGN_RUNTIME_PROFILES);
+  const drawnRuntime = rng.runtime.pick(FOREIGN_RUNTIME_PROFILES);
   const env = {
     profile: profile || drawn,
     runtimeProfile: runtimeProfile || drawnRuntime,

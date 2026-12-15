@@ -405,12 +405,30 @@ export const DOCUMENTED_NO_LATEST_REASONS = Object.freeze({
   'util-rustup': 'Rustup self-updates via `rustup self update` and does not publish standard GitHub Releases.',
 });
 
-const hasExecutableUpdateAction = (entry) =>
-  typeof entry?.updateAction?.cmd === 'string' && entry.updateAction.cmd.trim().length > 0;
+const normalizeCmdTool = (cmd, isWin = process.platform === 'win32') => {
+  const raw = typeof cmd === 'string' ? cmd.trim().replace(/^["']|["']$/g, '') : '';
+  if (!raw) return '';
+  const base = raw.replace(/\\/g, '/').split('/').pop() || '';
+  return isWin ? base.toLowerCase().replace(/\.(?:exe|cmd|bat|ps1|com)$/i, '') : base;
+};
+
+const hasExplicitCmdPath = (cmd) => /[\\/]/.test(String(cmd || '').trim().replace(/^["']|["']$/g, ''));
+const hasWinCmdExt = (cmd) => /\.(?:exe|cmd|bat|ps1|com)$/i.test(String(cmd || '').trim().replace(/^["']|["']$/g, ''));
+
+const hasExecutableUpdateAction = (entry, isCommandAvailable = null, isWin = process.platform === 'win32') => {
+  const cmd = typeof entry?.updateAction?.cmd === 'string' ? entry.updateAction.cmd.trim() : '';
+  if (!cmd) return false;
+  if (typeof isCommandAvailable !== 'function') return true;
+  if (hasExplicitCmdPath(cmd)) return Boolean(isCommandAvailable(cmd));
+  const tool = normalizeCmdTool(cmd, isWin);
+  if (tool === 'hm' && (!isWin || !hasWinCmdExt(cmd))) return true;
+  if (isWin && !hasWinCmdExt(cmd)) return Boolean(isCommandAvailable(cmd) || (tool && isCommandAvailable(tool)));
+  return Boolean(isCommandAvailable(cmd));
+};
 
 const hasActionableUpdateGuidance = (entry, kind) => {
   if (typeof entry?.updateGuidance === 'string' && entry.updateGuidance.trim().length > 0) return true;
-  if (kind === 'harness') {
+  if (kind === 'harness' && !(typeof entry?.updateAction?.cmd === 'string' && entry.updateAction.cmd.trim().length > 0)) {
     const lbl = typeof entry?.updateAction?.label === 'string' ? entry.updateAction.label.trim() : '';
     if (lbl && lbl !== 'Manual update required') return true;
   }
@@ -420,15 +438,16 @@ const hasActionableUpdateGuidance = (entry, kind) => {
 /**
  * Non-circular seeded-version & actionability oracle (#723): derives expected updates purely from
  * the seeded downlevel version vs. the expected target version (NEVER trusting hm's own `outdated`
- * flag). Asserts every installed downlevel runtime/utility/harness reports `outdated: true` (or
- * `updateStatus: 'outdated'` for harnesses) AND exposes either an executable `updateAction` or a
- * non-empty actionable `updateGuidance`.
+ * flag). Always checks baseline detection and actionability (including tools with a documented
+ * lack of a `latestVersion` feed); exempts only the unavailable `latestVersion`/`outdated` checks
+ * for `DOCUMENTED_NO_LATEST_REASONS`.
  *
  * @param {{
- *   seeded: Array<{ id: string, kind: string, from: string, target?: string | null, requireGuidance?: boolean }>,
+ *   seeded: Array<{ id: string, kind: string, from: string, target?: string | null, overrideNoLatest?: boolean }>,
  *   statusJson: any,
  *   target?: string | null,
  *   nodeLtsTarget?: string | null,
+ *   isCommandAvailable?: ((cmd: string) => boolean) | null,
  *   command?: string,
  * }} opts
  * @returns {{ id: string, kind: string, item: string, command: string, detail: string }[]}
@@ -438,8 +457,11 @@ export function checkSeededDownlevelActionability({
   statusJson,
   target = null,
   nodeLtsTarget = null,
+  isCommandAvailable = null,
+  platform = process.platform,
   command = 'hm status',
 }) {
+  const isWin = platform === 'win32';
   const out = [];
   const harnessList = Array.isArray(statusJson)
     ? statusJson
@@ -451,14 +473,18 @@ export function checkSeededDownlevelActionability({
   const utilities = new Map(utilityList.filter((u) => u && typeof u.id === 'string').map((u) => [u.id, u]));
 
   for (const item of Array.isArray(seeded) ? seeded : []) {
-    if (!item || typeof item.id !== 'string' || !item.id) continue;
+    if (!item || typeof item.id !== 'string' || !item.id || !item.from) continue;
     const kind = item.kind === 'harness' ? 'harness' : 'utility';
-    if (Object.hasOwn(DOCUMENTED_NO_LATEST_REASONS, item.id) && item.overrideNoLatest !== true) continue;
+    const hasNoLatestReason = Object.hasOwn(DOCUMENTED_NO_LATEST_REASONS, item.id) && item.overrideNoLatest !== true;
     const expectedTarget =
       item.target !== undefined ? item.target : item.id === 'util-node' ? nodeLtsTarget : target;
-    if (!expectedTarget || !item.from) continue;
-    const cmp = compareSemver(item.from, expectedTarget);
-    if (cmp === null || cmp >= 0) continue;
+    let expectOutdated = false;
+    if (!hasNoLatestReason) {
+      if (!expectedTarget) continue;
+      const cmp = compareSemver(item.from, expectedTarget);
+      if (cmp === null || cmp >= 0) continue;
+      expectOutdated = true;
+    }
 
     const observed = kind === 'harness' ? harnesses.get(item.id) : utilities.get(item.id);
     if (!observed || !observed.installed) {
@@ -467,38 +493,42 @@ export function checkSeededDownlevelActionability({
         kind,
         item: item.id,
         command,
-        detail: `${item.id}@${item.from} was seeded downlevel (< ${expectedTarget}) but hm did not detect it as installed`,
+        detail: `${item.id}@${item.from} was seeded${expectOutdated ? ` downlevel (< ${expectedTarget})` : ''} but hm did not detect it as installed`,
       });
       continue;
     }
-    if (!observed.latestVersion) {
-      out.push({
-        id: 'downlevel-missing-latest',
-        kind,
-        item: item.id,
-        command,
-        detail: `${item.id}@${item.from} reported latestVersion: null (expected ${expectedTarget})`,
-      });
-      continue;
+
+    if (expectOutdated) {
+      if (!observed.latestVersion) {
+        out.push({
+          id: 'downlevel-missing-latest',
+          kind,
+          item: item.id,
+          command,
+          detail: `${item.id}@${item.from} reported latestVersion: null (expected ${expectedTarget})`,
+        });
+      } else {
+        const isMarkedOutdated =
+          kind === 'harness' ? observed.updateStatus === 'outdated' || observed.outdated === true : observed.outdated === true;
+        if (!isMarkedOutdated) {
+          out.push({
+            id: 'downlevel-not-outdated',
+            kind,
+            item: item.id,
+            command,
+            detail: `${item.id}@${item.from} (< ${expectedTarget}) reported outdated=${observed.outdated} updateStatus=${observed.updateStatus}`,
+          });
+        }
+      }
     }
-    const isMarkedOutdated =
-      kind === 'harness' ? observed.updateStatus === 'outdated' || observed.outdated === true : observed.outdated === true;
-    if (!isMarkedOutdated) {
-      out.push({
-        id: 'downlevel-not-outdated',
-        kind,
-        item: item.id,
-        command,
-        detail: `${item.id}@${item.from} (< ${expectedTarget}) reported outdated=${observed.outdated} updateStatus=${observed.updateStatus}`,
-      });
-    }
-    if (item.requireGuidance !== false && !hasExecutableUpdateAction(observed) && !hasActionableUpdateGuidance(observed, kind)) {
+
+    if (!hasExecutableUpdateAction(observed, isCommandAvailable, isWin) && !hasActionableUpdateGuidance(observed, kind)) {
       out.push({
         id: 'downlevel-not-actionable',
         kind,
         item: item.id,
         command,
-        detail: `${item.id}@${item.from} is downlevel (< ${expectedTarget}) but exposes neither an executable updateAction nor non-empty updateGuidance`,
+        detail: `${item.id}@${item.from}${expectOutdated ? ` is downlevel (< ${expectedTarget})` : ' is installed'} but exposes neither an executable updateAction nor non-empty updateGuidance`,
       });
     }
   }
@@ -509,7 +539,8 @@ export function checkSeededDownlevelActionability({
  * Prerequisite-chain actionability invariant (#723): every catalog install with missing
  * prerequisites on a given platform/environment must resolve either a native distro package
  * manager or an executable single-prompt ordered `installPlan` — never a dead-end `"install X
- * first"` refusal (`plan.blocked !== null`).
+ * first"` refusal (`plan.blocked !== null`) and never a step whose command is unavailable in the
+ * modeled environment (accounting for tools provided by earlier prerequisite steps).
  *
  * @param {{
  *   registry: { utilities?: any[], mcps?: any[], lsps?: any[] },
@@ -537,9 +568,57 @@ export function checkPrerequisiteChainActionability({
   const resolveOpts = { platform, hasBrew, brewCmd, nativePackageManager };
   const planOpts = { ...resolveOpts, registry, isCommandAvailable };
 
+  const isWin = platform === 'win32';
+  const addProvidedTools = (provided, step) => {
+    const names = [step?.tool, step?.item?.checkCmd, ...(Array.isArray(step?.item?.altCmds) ? step.item.altCmds : [])];
+    for (const raw of names) {
+      const t = normalizeCmdTool(raw, isWin);
+      if (!t) continue;
+      provided.add(t);
+      const lower = t.toLowerCase();
+      if (lower === 'uv') provided.add('uvx');
+      if (lower === 'rustup') provided.add('cargo');
+      if (lower === 'node') {
+        provided.add('npm');
+        provided.add('npx');
+      }
+    }
+  };
+
+  const isStepExecutable = (step, provided) => {
+    const rawCmd = typeof step?.installAction?.cmd === 'string' ? step.installAction.cmd.trim() : '';
+    if (!rawCmd) return false;
+    const explicitPath = hasExplicitCmdPath(rawCmd);
+    const tool = normalizeCmdTool(rawCmd, isWin);
+    if (
+      step.installAction.nativePackageManager &&
+      nativePackageManager &&
+      step.installAction.nativePackageManager === nativePackageManager.manager
+    ) {
+      const expectedCmd = nativePackageManager.isRoot ? nativePackageManager.path : nativePackageManager.sudoPath;
+      if (expectedCmd && rawCmd === expectedCmd) return true;
+    }
+    if (hasBrew && ((brewCmd && rawCmd === brewCmd) || (!explicitPath && tool === 'brew'))) return true;
+    if (explicitPath) return Boolean(isCommandAvailable(rawCmd));
+    if (tool && (!isWin || !hasWinCmdExt(rawCmd)) && provided.has(tool)) return true;
+    if (isWin && !hasWinCmdExt(rawCmd)) return Boolean(isCommandAvailable(rawCmd) || (tool && isCommandAvailable(tool)));
+    return Boolean(isCommandAvailable(rawCmd));
+  };
+
   const checkEntry = (entry, kind, act) => {
     if (!act?.cmd) return;
-    if (act.nativePackageManager) return;
+    if (act.nativePackageManager) {
+      if (!isStepExecutable({ installAction: act }, new Set())) {
+        out.push({
+          id: 'prerequisite-unexecutable-step',
+          kind,
+          item: String(entry?.id || ''),
+          command,
+          detail: `${entry?.id} native install action '${act.cmd}' is not executable in the modeled environment`,
+        });
+      }
+      return;
+    }
     const plan = buildInstallPlan({ ...entry, defaultInstall: act }, planOpts);
     if (plan.blocked) {
       out.push({
@@ -551,15 +630,19 @@ export function checkPrerequisiteChainActionability({
       });
       return;
     }
-    const unexecutable = plan.steps.find((s) => !s.installAction?.cmd);
-    if (unexecutable) {
-      out.push({
-        id: 'prerequisite-unexecutable-step',
-        kind,
-        item: String(entry?.id || ''),
-        command,
-        detail: `${entry?.id} installPlan step ${unexecutable.id} has no executable command`,
-      });
+    const provided = new Set();
+    for (const step of plan.steps) {
+      if (!isStepExecutable(step, provided)) {
+        out.push({
+          id: 'prerequisite-unexecutable-step',
+          kind,
+          item: String(entry?.id || ''),
+          command,
+          detail: `${entry?.id} installPlan step ${step.id} command '${step.installAction?.cmd || ''}' is not executable in the modeled environment`,
+        });
+        return;
+      }
+      if (step.role === 'prereq') addProvidedTools(provided, step);
     }
   };
 

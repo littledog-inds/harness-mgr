@@ -61,9 +61,9 @@ export function checkHarnessUpdate({ id, before, after, claimedOk, target, comma
  * expose either an executable `updateAction` or actionable `updateGuidance`, appear in `results`
  * (or `manualTargets`), and hold up under `checkHarnessUpdate`.
  *
- * @param {{ json: any, code: number | null, before: Map<string, any>, after: Map<string, any>, target: string, seeded: Set<string>, seededVersions?: Map<string, string> | Array<{ id: string, from: string }> }} o
+ * @param {{ json: any, code: number | null, before: Map<string, any>, after: Map<string, any>, target: string, seeded: Set<string>, seededVersions?: Map<string, string> | Array<{ id: string, from: string }>, isCommandAvailable?: ((cmd: string) => boolean) | null }} o
  */
-export function checkUpdateAll({ json, code, before, after, target, seeded, seededVersions = null }) {
+export function checkUpdateAll({ json, code, before, after, target, seeded, seededVersions = null, isCommandAvailable = null }) {
   const command = 'hm update --all';
   const out = [];
   const results = Array.isArray(json?.results) ? json.results : null;
@@ -81,7 +81,7 @@ export function checkUpdateAll({ json, code, before, after, target, seeded, seed
   if (seededMap && seededMap.size > 0) {
     const statusList = [...before.values()];
     const seededList = [...seededMap.entries()].map(([id, from]) => ({ id, kind: 'harness', from, target }));
-    out.push(...checkSeededDownlevelActionability({ seeded: seededList, statusJson: { harnesses: statusList }, target, command }));
+    out.push(...checkSeededDownlevelActionability({ seeded: seededList, statusJson: { harnesses: statusList }, target, isCommandAvailable, command }));
   }
 
   // `manualTargets` is for harnesses with no update command; an updatable one must be in `results`.

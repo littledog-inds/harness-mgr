@@ -17,7 +17,8 @@ import {
 } from './fs-safe.js';
 import { captureSubprocess, captureSubprocessSync } from './subprocess.js';
 import { nodeTarballLayout } from './node-tarball-layout.js';
-import { detectPythonToolOwner } from './python-tool-owner.js';
+import { detectPythonToolOwner, extractUtilityPypiPackage, isWindowsPythonToolLauncherPath } from './python-tool-owner.js';
+import { getSandboxProbeGuard, isSandboxBlockedStub, loadSandboxOsPkgOwners, resolveSandboxOsPkgOwner } from './sandbox-probes.js';
 import { attachCachedNodeUtility, buildNodeUtilityAction, classifyNodeUtilitySource, classifyNodeVersionManagerSource, finishNodeUtilityProbe, refreshNodeUtility, resolveNodeWingetUninstallId } from './node-utility.js';
 import { getActiveRegistry, loadBundledRegistry, resolveRegistryInstallAction, validateInstallAction } from './registry.js';
 import { formatWorksWith } from './discover.js';
@@ -313,16 +314,24 @@ function isExecutableFile(candidate, fsOps = fs, isWin = IS_WIN) {
   }
 }
 
-function findCommandInDirs(cmdNames, dirs, winExts, { fsOps = fs, isWin = IS_WIN } = {}) {
+function findCommandInDirs(cmdNames, dirs, winExts, { fsOps = fs, isWin = IS_WIN, sandboxGuard = null, blockedCmds = null } = {}) {
+  const blocked = blockedCmds || (sandboxGuard ? new Set() : null);
   for (const dir of dirs) {
     if (!dir || isUncPath(dir)) continue;
     for (const cmdName of cmdNames) {
+      const cmdKey = isWin ? cmdName.toLowerCase() : cmdName;
+      if (blocked?.has(cmdKey)) continue;
       const lowerCmd = cmdName.toLowerCase();
       const hasWinExt = isWin && winExts.some((ext) => lowerCmd.endsWith(ext));
       const exts = isWin ? (hasWinExt ? [''] : winExts) : [''];
       for (const ext of exts) {
         const cand = path.join(dir, cmdName + ext);
         if (isExecutableFile(cand, fsOps, isWin)) {
+          if (sandboxGuard && !sandboxGuard.contains(cand)) continue;
+          if (sandboxGuard && isSandboxBlockedStub(cand, fsOps)) {
+            blocked.add(cmdKey);
+            break;
+          }
           return { command: cmdName, path: cand, dir, ext: path.extname(cand).toLowerCase() };
         }
       }
@@ -620,6 +629,8 @@ export function classifyUtilitySource(activePath, activeDir, inPath, npmBinDir, 
   if (norm.includes('/.cargo/bin/')) return 'cargo';
   if (norm.includes('/opt/homebrew/') || norm.includes('/linuxbrew/') || norm.includes('/usr/local/cellar/')) return 'brew';
   if (isUvManagedExecutable(activePath)) return 'uv';
+  const pyCtx = { platform: isWin ? 'win32' : process.platform, env: opts.env || process.env, home: typeof opts.homeDir === 'string' ? opts.homeDir : HOME };
+  if (isWin && opts.pypiPackage && isWindowsPythonToolLauncherPath(activePath, { ...pyCtx, manager: 'uv' }) && detectPythonToolOwner({ realPath: activePath, pypiPackage: opts.pypiPackage, ...pyCtx, ...(opts.fs ? { fs: opts.fs } : {}) })?.manager === 'uv') return 'uv';
   // Before the `~/.local/bin` rule: a symlink there to an OS package binary belongs to that package (#458).
   if (!isWin) {
     // An injected realpath means a virtual filesystem: never mix it with real readlink results.
@@ -631,6 +642,9 @@ export function classifyUtilitySource(activePath, activeDir, inPath, npmBinDir, 
       const owner = opts.osPkgResolver && typeof opts.osPkgResolver.resolve === 'function' ? opts.osPkgResolver.resolve(osTarget) : null;
       return owner?.manager || 'system';
     }
+    const sandboxGuard = getSandboxProbeGuard(opts.env || process.env);
+    const sandboxOwner = sandboxGuard && sandboxGuard.contains(activePath) && typeof opts.osPkgResolver?.resolve === 'function' ? opts.osPkgResolver.resolve(activePath) : null;
+    if (sandboxOwner?.manager && isOsManagedUtilitySource(sandboxOwner.manager)) return sandboxOwner.manager;
   }
   if (isWin && /^[a-z]:\/windows\//.test(norm)) return 'system';
   const wingetIds = Array.isArray(opts.wingetIds) ? opts.wingetIds : opts.wingetId ? [opts.wingetId] : [];
@@ -822,9 +836,12 @@ export function createOsPackageOwnerResolver(opts = {}) {
   const runner = injectedRunner || defaultOsPkgProbeRunner;
   const existsSyncFn = typeof opts.existsSync === 'function' ? opts.existsSync : fs.existsSync;
   const realpathSyncFn = typeof opts.realpathSync === 'function' ? opts.realpathSync : fs.realpathSync;
+  const env = opts.env || process.env;
+  const sandboxGuard = getSandboxProbeGuard(env);
   const probesEnabled = opts.probes !== false && platform !== 'win32';
-  const useSharedCache = !injectedRunner && typeof opts.existsSync !== 'function' && platform === process.platform;
+  const useSharedCache = !sandboxGuard && !injectedRunner && typeof opts.existsSync !== 'function' && platform === process.platform;
   const cache = useSharedCache ? sharedOsPkgOwnerCache : new Map();
+  const sandboxOwnersMap = platform !== 'win32' ? loadSandboxOsPkgOwners(env, sandboxGuard, (f) => readSafeRegularJsonFile(f, opts)) : null;
   const now = typeof opts.now === 'function' ? opts.now : Date.now;
   const readlinkSyncFn = typeof opts.readlinkSync === 'function' ? opts.readlinkSync : fs.readlinkSync;
   const budgetMs = Number.isFinite(opts.budgetMs) && opts.budgetMs >= 0 ? opts.budgetMs : OS_PKG_PROBE_BUDGET_MS;
@@ -961,6 +978,8 @@ export function createOsPackageOwnerResolver(opts = {}) {
       if (platform === 'win32') return null;
       const posixPath = toPosixAbsPath(activePath);
       if (!posixPath) return null;
+      const sandboxOwner = resolveSandboxOsPkgOwner(sandboxOwnersMap, sandboxGuard, posixPath, realpathSyncFn);
+      if (sandboxOwner) return sandboxOwner;
       if (scanLocal.has(posixPath)) return scanLocal.get(posixPath);
       const hit = cache.get(posixPath);
       if (hit && (!useSharedCache || now() - hit.at < OS_PKG_CACHE_TTL_MS)) return hit.value;
@@ -1065,18 +1084,11 @@ export function describeUtilityPackageOwner(u, source, activePath, opts = {}) {
   const none = { osPackageManager: null, osPackageName: null, updateGuidance: null };
   if (!activePath || typeof source !== 'string') return none;
   if (isOsManagedUtilitySource(source)) {
-    const owner = opts.osPkgResolver && typeof opts.osPkgResolver.resolve === 'function' ? opts.osPkgResolver.resolve(activePath) : null;
+    const owner = typeof opts.osPkgResolver?.resolve === 'function' ? opts.osPkgResolver.resolve(activePath) : null;
     const packageName = owner && owner.manager === source ? owner.packageName : null;
     const posixPath = toPosixAbsPath(activePath);
-    return {
-      osPackageManager: source,
-      osPackageName: packageName,
-      updateGuidance: buildUtilityUpdateGuidance(source, packageName, {
-        nixSystemProfile:
-          (typeof opts.platform === 'string' ? opts.platform : process.platform) === 'linux' &&
-          Boolean(posixPath && posixPath.startsWith('/run/current-system/')),
-      }),
-    };
+    const nixSystemProfile = (typeof opts.platform === 'string' ? opts.platform : process.platform) === 'linux' && Boolean(posixPath && posixPath.startsWith('/run/current-system/'));
+    return { osPackageManager: source, osPackageName: packageName, updateGuidance: buildUtilityUpdateGuidance(source, packageName, { nixSystemProfile }) };
   }
   if (source === 'brew') {
     const formula = resolveBrewKeg(activePath, opts)?.formula || null;
@@ -1084,11 +1096,7 @@ export function describeUtilityPackageOwner(u, source, activePath, opts = {}) {
   }
   if (source === 'scoop') {
     const app = resolveScoopApp(activePath, opts);
-    return {
-      osPackageManager: 'scoop',
-      osPackageName: app,
-      updateGuidance: buildUtilityUpdateGuidance('scoop', app, { scoopGlobal: isGlobalScoopPath(activePath) }),
-    };
+    return { osPackageManager: 'scoop', osPackageName: app, updateGuidance: buildUtilityUpdateGuidance('scoop', app, { scoopGlobal: isGlobalScoopPath(activePath) }) };
   }
   if (source === 'choco') {
     // A Chocolatey shim does not record its package, and `choco upgrade <id>` installs an id that is
@@ -1099,15 +1107,12 @@ export function describeUtilityPackageOwner(u, source, activePath, opts = {}) {
   const realpathSyncFn = typeof opts.realpathSync === 'function' ? opts.realpathSync : fs.realpathSync;
   let resolvedPath;
   try { resolvedPath = realpathSyncFn(activePath); } catch { resolvedPath = activePath; }
-  const pyOwner = detectPythonToolOwner({
-    realPath: resolvedPath,
-    platform: typeof opts.platform === 'string' ? opts.platform : process.platform,
-    env: opts.env || process.env,
-    home: typeof opts.homeDir === 'string' ? opts.homeDir : HOME,
-  });
-  if (pyOwner?.manager === 'pipx') {
-    return { osPackageManager: 'pipx', osPackageName: pyOwner.packageName, updateGuidance: `pipx upgrade ${pyOwner.packageName}` };
-  }
+  const pyPlatform = typeof opts.platform === 'string' ? opts.platform : process.platform;
+  const pyCtx = { platform: pyPlatform, env: opts.env || process.env, home: typeof opts.homeDir === 'string' ? opts.homeDir : HOME };
+  const pyOwner = detectPythonToolOwner({ realPath: resolvedPath, pypiPackage: isWindowsPythonToolLauncherPath(activePath, pyCtx) ? extractUtilityPypiPackage(u) : null, ...pyCtx, ...(opts.fs ? { fs: opts.fs } : {}) });
+  const pyAllowed = !pyOwner?.manager || pyPlatform !== 'win32' || resolvedPath !== activePath || isWindowsPythonToolLauncherPath(activePath, { ...pyCtx, manager: pyOwner.manager });
+  if (pyAllowed && pyOwner?.manager === 'pipx') return { osPackageManager: 'pipx', osPackageName: pyOwner.packageName, updateGuidance: `pipx upgrade ${pyOwner.packageName}` };
+  if (pyAllowed && pyOwner?.manager === 'uv') return { osPackageManager: 'uv', osPackageName: pyOwner.packageName, updateGuidance: `uv tool upgrade ${pyOwner.packageName}` };
   return none;
 }
 
@@ -2474,12 +2479,16 @@ function scanInstalledUtilitiesWithContext(opts, scanCtx) {
   const results = [];
   // One resolver per scan: each owned path is queried at most once, and never during a cache-only scan.
   const wingetOwnerResolver = resolveScanWingetOwnerResolver(opts, scanCtx, resolveStandaloneInstallerCommand);
+  const sandboxGuard = getSandboxProbeGuard(scanCtx.envObj);
+  const blockedCmds = sandboxGuard ? new Set() : null;
+  const findCmd = (cmds, dirs, exts) => findCommandInDirs(cmds, dirs, exts, { sandboxGuard, blockedCmds });
   const osPkgResolver =
     opts.osPkgResolver && typeof opts.osPkgResolver.resolve === 'function'
       ? opts.osPkgResolver
       : createOsPackageOwnerResolver({
           runner: opts.osPkgProbeRunner,
           probes: opts.osPkgProbes !== false && opts.cacheOnly !== true,
+          env: scanCtx.envObj,
         });
 
   for (const u of catalogUtilities) {
@@ -2498,7 +2507,7 @@ function scanInstalledUtilitiesWithContext(opts, scanCtx) {
       }
     }
 
-    const { hit, inPath } = resolveUtilityCommandHit(u, cmdNames, pathDirs, wellKnownDirs, winExts, findCommandInDirs);
+    const { hit, inPath } = resolveUtilityCommandHit(u, cmdNames, pathDirs, wellKnownDirs, winExts, findCmd);
 
     const installed = Boolean(hit);
     if (onlyInstalled && !installed) continue;
@@ -2511,6 +2520,7 @@ function scanInstalledUtilitiesWithContext(opts, scanCtx) {
     const classifyOpts = {
       ...platformOpt, homeDir, localAppDataDir: rawLocalAppData, osPkgResolver, wingetOwnerResolver,
       wingetId: wingetIds[0] || null, wingetIds, utilityId: u.id, env: scanCtx.envObj, npmPkg: u.npmPkg,
+      pypiPackage: extractUtilityPypiPackage(u),
       ...(u.id === 'util-node' ? { onWingetPackageId: (id) => { matchedNodeWingetId = id; } } : {}),
       ...(opts.realpathSync !== undefined ? { realpathSync: opts.realpathSync } : {}),
       ...(typeof opts.existsSync === 'function' ? { existsSync: opts.existsSync } : {}),

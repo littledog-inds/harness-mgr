@@ -15,7 +15,9 @@ import { fileURLToPath } from 'node:url';
 
 import { writeFileAtomic } from '../../src/fs-safe.js';
 import { writeNodeLtsCache } from '../../src/node-runtime.js';
-import { NATIVE_LINUX_PM_BINS, writeLauncher, writePmShims } from './fuzz-monkey-shim-runtime.mjs';
+import { isConfinedToSandbox, isSandboxBlockedStub } from '../../src/sandbox-probes.js';
+import { readVersionCache, writeVersionCache } from '../../src/versions.js';
+import { NATIVE_LINUX_PM_BINS, writeBlockedShimStub, writeLauncher, writePmShims } from './fuzz-monkey-shim-runtime.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const HM_BIN = path.resolve(HERE, '..', '..', 'bin', 'hm.js');
@@ -110,7 +112,9 @@ export function createFuzzMonkeySandbox(envRow, { parent = os.tmpdir() } = {}) {
 
   const shimConfig = path.join(dirs.fuzzMonkey, 'shim-config.json');
   const shimFaults = path.join(dirs.fuzzMonkey, 'shim-faults.json');
+  const osPkgOwners = path.join(dirs.fuzzMonkey, 'os-pkg-owners.json');
   writePrivate(shimFaults, '{}\n');
+  writePrivate(osPkgOwners, '{}\n');
 
   const inherited = {};
   for (const key of ['SystemRoot', 'windir', 'ComSpec', 'PATHEXT', 'SystemDrive', 'ProgramFiles', 'ProgramData']) {
@@ -143,6 +147,7 @@ export function createFuzzMonkeySandbox(envRow, { parent = os.tmpdir() } = {}) {
     HM_BACKUP_DIR: dirs.hmBackups,
     HM_SANDBOX_ROOT: root,
     HM_SANDBOX_PROBES: '1',
+    HM_SANDBOX_OS_PKG_OWNERS: osPkgOwners,
     HM_FUZZ_MONKEY_SHIM_CONFIG: shimConfig,
     HM_FUZZ_MONKEY_SHIM_FAULTS: shimFaults,
     npm_config_prefix: dirs.npmPrefix,
@@ -168,7 +173,7 @@ export function createFuzzMonkeySandbox(envRow, { parent = os.tmpdir() } = {}) {
     'apt-get': dirs.localBin, dnf: dirs.localBin, yum: dirs.localBin, pacman: dirs.localBin, apk: dirs.localBin, zypper: dirs.localBin,
     default: dirs.localBin,
   };
-  const sb = { top, root, ...dirs, npmBin, configs, targets, env, launchers, shimConfig, shimFaults, binDirByPm, slowMs: envRow.shims === 'slow' ? 1500 : 0, foreignSeeded: [] };
+  const sb = { top, root, ...dirs, npmBin, configs, targets, env, launchers, shimConfig, shimFaults, osPkgOwners, binDirByPm, slowMs: envRow.shims === 'slow' ? 1500 : 0, foreignSeeded: [] };
   if (envRow.runtimeProfile && envRow.runtimeProfile !== 'default') {
     sb.foreignSeeded = seedForeignRuntimeProfile(sb, envRow.runtimeProfile);
   }
@@ -195,9 +200,81 @@ export function setupNativePmShims(sandbox, pmName) {
 }
 
 /**
+ * Record sandbox-confined OS package ownership for `binPath` so `hm` resolves real distro
+ * package ownership and update guidance inside `HM_SANDBOX_ROOT` without touching host `/usr/bin`.
+ *
+ * @param {any} sandbox
+ * @param {string} binPath
+ * @param {{ manager: string, packageName: string }} owner
+ */
+export function recordSandboxOsPkgOwner(sandbox, binPath, { manager, packageName }) {
+  if (!sandbox?.osPkgOwners || !binPath || !manager || !packageName) return;
+  let current = {};
+  try {
+    const parsed = JSON.parse(fs.readFileSync(sandbox.osPkgOwners, 'utf8'));
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) current = parsed;
+  } catch {}
+  let real = binPath;
+  try {
+    real = fs.realpathSync(binPath);
+  } catch {}
+  current[binPath] = { manager, packageName };
+  if (real !== binPath) current[real] = { manager, packageName };
+  writePrivate(sandbox.osPkgOwners, `${JSON.stringify(current, null, 2)}\n`);
+}
+
+/**
+ * Predicate checking whether `cmd` is executable inside `sandbox` (ignoring marked blocked PM
+ * stubs; `'hm'` is always treated as available because `hm` itself is running).
+ *
+ * @param {any} sandbox
+ * @returns {(cmd: string) => boolean}
+ */
+export function sandboxCommandAvailable(sandbox) {
+  const lexRoot = path.resolve(sandbox.root || sandbox.top);
+  let realRoot = lexRoot;
+  try {
+    realRoot = fs.realpathSync(lexRoot);
+  } catch {}
+  const probeCandidate = (cand) => {
+    if (!isConfinedToSandbox(cand, lexRoot, realRoot)) return 'missing';
+    try {
+      const st = fs.statSync(cand);
+      if (!st.isFile() || st.size <= 0) return 'missing';
+      if (!IS_WIN) fs.accessSync(cand, fs.constants.X_OK);
+      return isSandboxBlockedStub(cand, fs) ? 'blocked' : 'ok';
+    } catch {
+      return 'missing';
+    }
+  };
+  return (rawCmd) => {
+    const cmd = typeof rawCmd === 'string' ? rawCmd.trim().replace(/^["']|["']$/g, '') : '';
+    if (!cmd) return false;
+    if (path.isAbsolute(cmd) || /[\\/]/.test(cmd)) {
+      return path.isAbsolute(cmd) && probeCandidate(cmd) === 'ok';
+    }
+    const hasWinExt = IS_WIN && /\.(?:exe|cmd|bat|ps1|com)$/i.test(cmd);
+    const base = IS_WIN ? cmd.toLowerCase().replace(/\.(?:exe|cmd|bat|ps1|com)$/i, '') : cmd;
+    if (base === 'hm' && !hasWinExt) return true;
+    const exts = IS_WIN ? (hasWinExt ? [''] : ['.exe', '.com', '.cmd', '.bat']) : [''];
+    const dirs = String(sandbox.env?.PATH || '')
+      .split(path.delimiter)
+      .filter((d) => d && isConfinedToSandbox(d, lexRoot, realRoot));
+    for (const dir of dirs) {
+      for (const ext of exts) {
+        const state = probeCandidate(path.join(dir, cmd + ext));
+        if (state === 'blocked') return false;
+        if (state === 'ok') return true;
+      }
+    }
+    return false;
+  };
+}
+
+/**
  * Seed a foreign-install / downlevel runtime profile inside `sandbox` (#723): standalone Node.js
  * tarball symlink (`~/.local/bin/node -> ~/.local/share/node-v<old>-<plat>-<arch>/bin/node`),
- * `nvm`, `asdf`, `pipx`, `distro-apt`, or `bare-linux` (zero `brew`, zero `go`).
+ * `nvm`, `asdf`, `pipx`, `distro-apt` (apt-owned `nodejs`), or `bare-linux` (zero `brew`, zero `go`).
  *
  * Returns the list of seeded foreign runtime records `{ id, kind, bin, from, target, manager }`.
  *
@@ -214,8 +291,23 @@ export function seedForeignRuntimeProfile(sandbox, profile, { nodeVersion = NODE
       { cacheDir: sandbox.hmConfig }
     );
   };
+  const mergeVersionCache = (entries) => {
+    const existing = readVersionCache({ cacheDir: sandbox.hmConfig }) || {};
+    const ts = Date.now();
+    const next = { ...existing };
+    for (const [k, v] of Object.entries(entries)) next[k] = { version: v, ts };
+    writeVersionCache(next, { cacheDir: sandbox.hmConfig });
+  };
   const prependPath = (dir) => {
     sandbox.env.PATH = `${dir}${path.delimiter}${sandbox.env.PATH || ''}`;
+  };
+  const blockDroppedPms = () => {
+    // Preserve a deterministic helper-tool PATH (/usr/bin, /bin) and hide only excluded managers
+    // behind marked exit-127 stubs that confined discovery treats as unavailable.
+    for (const drop of ['brew', 'go', 'winget']) {
+      for (const n of [drop, `${drop}.cmd`]) fs.rmSync(path.join(sandbox.shims, n), { force: true });
+      writeBlockedShimStub(sandbox.shims, drop);
+    }
   };
 
   if (profile === 'node-tarball') {
@@ -248,39 +340,35 @@ export function seedForeignRuntimeProfile(sandbox, profile, { nodeVersion = NODE
     prependPath(asdfBin);
     seeded.push({ id: 'util-node', kind: 'utility', bin: 'node', from: nodeVersion, target: nodeLtsTarget, manager: 'asdf' });
   } else if (profile === 'pipx') {
-    const pipxBin = path.join(sandbox.home, '.local', 'pipx', 'venvs', 'gitingest', 'bin');
-    fs.mkdirSync(pipxBin, { recursive: true, mode: 0o700 });
-    const target = writeLauncher(pipxBin, 'gitingest', launcherOpts('0.1.0'));
+    mergeVersionCache({ 'github:cyclotruc/gitingest': FIXTURE_VERSION });
+    const pipxVenv = path.join(sandbox.home, '.local', 'pipx', 'venvs', 'gitingest');
     if (!IS_WIN) {
+      const pipxBin = path.join(pipxVenv, 'bin');
+      fs.mkdirSync(pipxBin, { recursive: true, mode: 0o700 });
+      const target = writeLauncher(pipxBin, 'gitingest', launcherOpts('0.1.0'));
       const link = path.join(sandbox.localBin, 'gitingest');
       fs.rmSync(link, { force: true });
       fs.symlinkSync(target, link);
     } else {
-      prependPath(pipxBin);
+      // Windows pipx copies launchers into ~/.local/bin and records ownership in pipx_metadata.json.
+      writeLauncher(sandbox.localBin, 'gitingest', launcherOpts('0.1.0'));
+      writePrivate(path.join(pipxVenv, 'pipx_metadata.json'), `${JSON.stringify({ main_package: { package: 'gitingest' } })}\n`);
     }
     seeded.push({ id: 'util-gitingest', kind: 'utility', bin: 'gitingest', from: '0.1.0', target: FIXTURE_VERSION, manager: 'pipx' });
-  } else if (profile === 'distro-apt' || profile === 'bare-linux') {
-    // Bare Linux/WSL without brew or go: remove their shims AND strip any host PATH directory
-    // containing brew/go/winget so the binaries are genuinely absent (triggering prerequisite plans)
-    // and host copies (e.g. /usr/bin/go) can never leak through PATH.
-    const dropNames = ['brew', 'go', 'winget'];
-    for (const drop of dropNames) {
-      for (const n of [drop, `${drop}.cmd`]) fs.rmSync(path.join(sandbox.shims, n), { force: true });
+  } else if (profile === 'distro-apt') {
+    blockDroppedPms();
+    if (!IS_WIN) setupNativePmShims(sandbox, 'apt-get');
+    seedNodeCache();
+    if (!IS_WIN) {
+      const distroBin = path.join(sandbox.root, 'distro-bin');
+      fs.mkdirSync(distroBin, { recursive: true, mode: 0o700 });
+      const nodePath = writeLauncher(distroBin, 'node', launcherOpts(nodeVersion));
+      prependPath(distroBin);
+      recordSandboxOsPkgOwner(sandbox, nodePath, { manager: 'apt', packageName: 'nodejs' });
+      seeded.push({ id: 'util-node', kind: 'utility', bin: 'node', from: nodeVersion, target: nodeLtsTarget, manager: 'apt' });
     }
-    const hasDroppedBin = (dir) =>
-      dropNames.some((name) =>
-        (IS_WIN ? [name, `${name}.exe`, `${name}.cmd`] : [name]).some((file) => {
-          try {
-            return fs.statSync(path.join(dir, file)).isFile();
-          } catch {
-            return false;
-          }
-        })
-      );
-    const filteredDirs = String(sandbox.env.PATH || '')
-      .split(path.delimiter)
-      .filter((d) => d && (d.startsWith(sandbox.top + path.sep) || !hasDroppedBin(d)));
-    sandbox.env.PATH = filteredDirs.join(path.delimiter);
+  } else if (profile === 'bare-linux') {
+    blockDroppedPms();
     if (!IS_WIN) setupNativePmShims(sandbox, 'apt-get');
     seedNodeCache();
     if (!IS_WIN) {

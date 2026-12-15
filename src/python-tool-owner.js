@@ -12,11 +12,66 @@ import { getEnvCaseInsensitive } from './win-system-exe.js';
 
 const PY_PKG_RE = /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,98}[A-Za-z0-9])?$/;
 
+/**
+ * True when a Windows copied launcher `activePath` sits directly inside `manager`'s effective bin
+ * directory (`UV_TOOL_BIN_DIR` / `XDG_BIN_HOME` / `<home>/.local/bin` for `uv`; `PIPX_BIN_DIR` /
+ * `<home>/.local/bin` for `pipx`), so receipt lookup never misattributes a binary in another dir.
+ *
+ * @param {string} activePath
+ * @param {{ platform?: string, env?: Record<string, string | undefined>, home?: string, manager?: 'uv' | 'pipx' | null }} [opts]
+ * @returns {boolean}
+ */
+export function isWindowsPythonToolLauncherPath(
+  activePath,
+  { platform = process.platform, env = process.env, home = '', manager = null } = {}
+) {
+  if (platform !== 'win32' || typeof activePath !== 'string' || !activePath) return false;
+  const norm = (p) => path.win32.normalize(String(p).replace(/\//g, '\\')).replace(/\\+$/, '').toLowerCase();
+  const dir = norm(path.win32.dirname(activePath));
+  const resolvedHome =
+    nonEmpty(home) || nonEmpty(getEnvCaseInsensitive(env, 'USERPROFILE')) || nonEmpty(getEnvCaseInsensitive(env, 'HOME'));
+  const defaultBin = resolvedHome && path.win32.isAbsolute(resolvedHome) ? norm(path.win32.join(resolvedHome, '.local', 'bin')) : null;
+  const effectiveFor = (mgr) => {
+    const keys = mgr === 'uv' ? ['UV_TOOL_BIN_DIR', 'XDG_BIN_HOME'] : ['PIPX_BIN_DIR'];
+    for (const key of keys) {
+      const val = nonEmpty(getEnvCaseInsensitive(env, key));
+      if (val) return path.win32.isAbsolute(val) ? norm(val) : null;
+    }
+    return defaultBin;
+  };
+  if (manager === 'uv' || manager === 'pipx') return effectiveFor(manager) === dir;
+  return effectiveFor('uv') === dir || effectiveFor('pipx') === dir;
+}
+
 /** Return a PEP 508 project name, or null when the value is not a plain, safe name. */
 export function sanitizePythonPkgName(name) {
   if (typeof name !== 'string') return null;
   const trimmed = name.trim();
   return PY_PKG_RE.test(trimmed) ? trimmed : null;
+}
+
+/**
+ * Extract the validated PyPI package name for a catalog utility from explicit `pypiPackage` or
+ * validated `uv tool install <pkg>` / `pipx install <pkg>` install specs.
+ * @param {any} u
+ * @returns {string | null}
+ */
+export function extractUtilityPypiPackage(u) {
+  const explicit = sanitizePythonPkgName(u?.pypiPackage);
+  if (explicit) return explicit;
+  for (const cand of [u?.install, u?.installWin, u?.installMac, u?.installLinux]) {
+    if (!cand || typeof cand !== 'object' || !Array.isArray(cand.args)) continue;
+    const args = cand.args.map((a) => String(a));
+    if (cand.cmd === 'uv' && args.length === 3 && args[0] === 'tool' && args[1] === 'install') {
+      const pkg = sanitizePythonPkgName(args[2]);
+      if (pkg) return pkg;
+    }
+    if (cand.cmd === 'pipx' && args.length === 2 && args[0] === 'install') {
+      const pkg = sanitizePythonPkgName(args[1]);
+      if (pkg) return pkg;
+    }
+  }
+  return null;
 }
 
 function nonEmpty(v) {

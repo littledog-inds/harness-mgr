@@ -25,6 +25,14 @@ const EXIT_UNSUPPORTED = 127;
 export const NATIVE_LINUX_PM_BINS = new Set(['apt-get', 'dnf', 'yum', 'pacman', 'apk', 'zypper']);
 export const SHIM_PM_BINS = new Set(['uv', 'pipx', 'cargo', 'go', 'rustup', 'brew', 'winget', 'npm', 'npx', ...NATIVE_LINUX_PM_BINS]);
 export const BLOCKED_STUB_MARKER = 'not available in this package-manager profile (Fuzz Monkey downlevel)';
+const NATIVE_PM_BIN_TO_MANAGER = Object.freeze({
+  'apt-get': 'apt',
+  dnf: 'dnf',
+  yum: 'yum',
+  pacman: 'pacman',
+  apk: 'apk',
+  zypper: 'zypper',
+});
 
 const readJson = (file, fallback) => {
   try {
@@ -172,6 +180,7 @@ export function classifyCommand(pm, args, npmPrefix = process.env.npm_config_pre
     }
     case 'uv':
     case 'pipx': {
+      if (pm === 'uv' && sub === 'self' && rest[0] === 'update') return { op: 'self-update', keys: [] };
       const words = pm === 'uv' ? (sub === 'tool' ? rest : []) : args;
       const [verb, ...pkgArgs] = words;
       const pkgs = positional(pkgArgs).map((p) => p.split(/[=<>[]/)[0]);
@@ -346,8 +355,11 @@ function answerQuery(pm, query, state, args) {
   if (query === 'view') return `${state.config.version}\n`;
   if (query === 'outdated') return args.includes('--json') ? '{}\n' : '';
   if (query === 'noop') return `${pm}: ok\n`;
+  const selfUpdated = state.installed[`self-update:${pm}`]?.version;
   const installed = Object.entries(state.installed).find(([key]) => state.config.packages?.[key]?.bins?.includes(pm));
-  return `${pm} ${installed?.[1].version || state.config.pmVersion || '10.9.0'}\n`;
+  const ver = selfUpdated || installed?.[1]?.version || state.config.pmVersions?.[pm] || state.config.pmVersion || '10.9.0';
+  if (pm === 'go') return `go version go${ver} ${process.platform}/${process.arch}\n`;
+  return `${pm} ${ver}\n`;
 }
 
 /** Remove a downlevel blocked-PM stub in `shimsDir` so a newly installed PM resolves on PATH. */
@@ -397,6 +409,160 @@ export function removeBlockedShimStub(shimsDir, name) {
   return removed;
 }
 
+function updateSandboxOsPkgOwners(updates, removals = []) {
+  const ownersFile = process.env.HM_SANDBOX_OS_PKG_OWNERS;
+  if (!ownersFile || !insideSandboxRoot(ownersFile)) return;
+  try {
+    if (fs.lstatSync(ownersFile).isSymbolicLink()) return;
+  } catch (err) {
+    if (err?.code !== 'ENOENT') return;
+  }
+  const map = readJson(ownersFile, {});
+  const out = map && typeof map === 'object' && !Array.isArray(map) ? { ...map } : {};
+  for (const p of removals) delete out[p];
+  for (const [p, entry] of Object.entries(updates || {})) out[p] = entry;
+  writePrivate(ownersFile, `${JSON.stringify(out, null, 2)}\n`);
+}
+
+function confinedAncestorReal(target) {
+  let probe = path.resolve(target);
+  const rest = [];
+  for (;;) {
+    try {
+      const real = fs.realpathSync(probe);
+      return path.join(real, ...rest);
+    } catch {
+      const parent = path.dirname(probe);
+      if (parent === probe) return null;
+      rest.unshift(path.basename(probe));
+      probe = parent;
+    }
+  }
+}
+
+function insideSandboxRoot(target) {
+  const sandboxRoot = process.env.HM_SANDBOX_ROOT;
+  if (!sandboxRoot || !path.isAbsolute(sandboxRoot)) return false;
+  if (!target || !path.isAbsolute(target)) return false;
+  const lexRoot = path.resolve(sandboxRoot);
+  const realRoot = realOf(sandboxRoot);
+  const lexTarget = path.resolve(target);
+  const lexRel = path.relative(lexRoot, lexTarget);
+  if (!lexRel || lexRel.startsWith('..') || path.isAbsolute(lexRel)) return false;
+  const realTarget = confinedAncestorReal(lexTarget);
+  if (!realTarget) return false;
+  const realRel = path.relative(realRoot, realTarget);
+  return Boolean(realRel) && !realRel.startsWith('..') && !path.isAbsolute(realRel);
+}
+
+function requireConfinedWrite(...paths) {
+  if (!process.env.HM_SANDBOX_ROOT) return true;
+  return paths.every((p) => insideSandboxRoot(p));
+}
+
+function installUvOrPipxPackage(pm, pkg, spec, opts, { binDir, partial }) {
+  const home = process.env.HOME || process.env.USERPROFILE || '';
+  const fallbackBase = path.dirname(binDir);
+  if (!requireConfinedWrite(binDir)) return null;
+  const files = [];
+  if (pm === 'uv') {
+    if (IS_WIN) {
+      const rawAppData = process.env.APPDATA || path.join(home, 'AppData', 'Roaming');
+      const candDir = path.join(rawAppData, 'uv', 'data', 'tools', pkg);
+      const envDir = insideSandboxRoot(candDir) ? candDir : path.join(fallbackBase, 'uv', 'data', 'tools', pkg);
+      const receiptPath = path.join(envDir, 'uv-receipt.toml');
+      if (!partial) {
+        if (!requireConfinedWrite(envDir, receiptPath)) return null;
+        writePrivate(receiptPath, `[tool]\nrequirements = [{ name = ${JSON.stringify(pkg)} }]\n`);
+        files.push(envDir);
+      }
+      for (const name of spec.bins || []) {
+        const dest = path.join(binDir, `${name}.cmd`);
+        if (!requireConfinedWrite(dest)) return null;
+        files.push(writeLauncher(binDir, name, { ...opts, empty: partial }));
+      }
+    } else {
+      const rawXdgData = process.env.XDG_DATA_HOME || path.join(home, '.local', 'share');
+      const candDir = path.join(rawXdgData, 'uv', 'tools', pkg);
+      const candBin = path.join(candDir, 'bin');
+      const useCand = insideSandboxRoot(candDir) && insideSandboxRoot(candBin);
+      const envDir = useCand ? candDir : path.join(fallbackBase, 'uv', 'tools', pkg);
+      const envBin = path.join(envDir, 'bin');
+      if (!requireConfinedWrite(envDir, envBin)) return null;
+      fs.mkdirSync(envBin, { recursive: true, mode: 0o700 });
+      fs.mkdirSync(binDir, { recursive: true, mode: 0o700 });
+      files.push(envDir);
+      for (const name of spec.bins || []) {
+        const targetPath = path.join(envBin, name);
+        const link = path.join(binDir, name);
+        if (!requireConfinedWrite(targetPath, link)) return null;
+        const target = writeLauncher(envBin, name, { ...opts, empty: partial });
+        fs.rmSync(link, { force: true });
+        fs.symlinkSync(target, link);
+        files.push(link);
+      }
+    }
+    return files;
+  }
+  const rawPipxHome = process.env.PIPX_HOME || path.join(home, '.local', 'pipx');
+  const candVenv = path.join(rawPipxHome, 'venvs', pkg);
+  const candVenvBin = path.join(candVenv, 'bin');
+  const useCandVenv = insideSandboxRoot(candVenv) && (IS_WIN || insideSandboxRoot(candVenvBin));
+  const venvDir = useCandVenv ? candVenv : path.join(fallbackBase, 'pipx', 'venvs', pkg);
+  if (IS_WIN) {
+    const metaPath = path.join(venvDir, 'pipx_metadata.json');
+    if (!partial) {
+      if (!requireConfinedWrite(venvDir, metaPath)) return null;
+      writePrivate(metaPath, `${JSON.stringify({ main_package: { package: pkg } })}\n`);
+      files.push(venvDir);
+    }
+    for (const name of spec.bins || []) {
+      const dest = path.join(binDir, `${name}.cmd`);
+      if (!requireConfinedWrite(dest)) return null;
+      files.push(writeLauncher(binDir, name, { ...opts, empty: partial }));
+    }
+  } else {
+    const venvBin = path.join(venvDir, 'bin');
+    if (!requireConfinedWrite(venvDir, venvBin)) return null;
+    fs.mkdirSync(venvBin, { recursive: true, mode: 0o700 });
+    fs.mkdirSync(binDir, { recursive: true, mode: 0o700 });
+    files.push(venvDir);
+    for (const name of spec.bins || []) {
+      const targetPath = path.join(venvBin, name);
+      const link = path.join(binDir, name);
+      if (!requireConfinedWrite(targetPath, link)) return null;
+      const target = writeLauncher(venvBin, name, { ...opts, empty: partial });
+      fs.rmSync(link, { force: true });
+      fs.symlinkSync(target, link);
+      files.push(link);
+    }
+  }
+  return files;
+}
+
+function installBrewFormula(pkg, spec, opts, { binDir, partial }) {
+  const brewRoot = path.dirname(binDir);
+  const kegDir = path.join(brewRoot, 'Cellar', pkg, opts.version);
+  const kegBin = path.join(kegDir, 'bin');
+  if (!requireConfinedWrite(kegDir, kegBin, binDir)) return null;
+  fs.mkdirSync(kegBin, { recursive: true, mode: 0o700 });
+  fs.mkdirSync(binDir, { recursive: true, mode: 0o700 });
+  const files = [kegDir];
+  for (const name of spec.bins || []) {
+    const targetPath = path.join(kegBin, name);
+    const link = path.join(binDir, name);
+    if (!requireConfinedWrite(targetPath, link)) return null;
+    const target =
+      !partial && SHIM_PM_BINS.has(name)
+        ? writePmShims(kegBin, [name], opts)[0]
+        : writeLauncher(kegBin, name, { ...opts, empty: partial });
+    fs.rmSync(link, { force: true });
+    fs.symlinkSync(path.relative(binDir, target), link);
+    files.push(link);
+  }
+  return files;
+}
+
 function installKey(key, pm, state) {
   const spec = state.config.packages?.[key];
   // A pinned (downlevel) version the seeder asked for (#680), else the fixture version.
@@ -424,17 +590,43 @@ function installKey(key, pm, state) {
   if (fault === 'offpath') for (const name of spec.bins || []) for (const n of [name, `${name}.cmd`]) fs.rmSync(path.join(normalDir, n), { force: true });
   const files = [];
   const opts = { node: state.config.node, runtime: state.config.runtime, kind: spec.kind, version };
+  const pkgName = key.slice(pm.length + 1);
   if (pm === 'npm') {
-    files.push(...installNpmPackage(key.slice(4), spec, { ...opts, binDir, partial: fault === 'partial' }));
+    files.push(...installNpmPackage(pkgName, spec, { ...opts, binDir, partial: fault === 'partial' }));
+  } else if ((pm === 'uv' || pm === 'pipx') && fault !== 'offpath' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,98}$/.test(pkgName)) {
+    const installedFiles = installUvOrPipxPackage(pm, pkgName, spec, opts, { binDir, partial: fault === 'partial' });
+    if (!installedFiles) {
+      process.stderr.write(`${pm}: refusing install outside HM_SANDBOX_ROOT\n`);
+      return 1;
+    }
+    files.push(...installedFiles);
+  } else if (pm === 'brew' && !IS_WIN && fault !== 'offpath' && /^[A-Za-z0-9][A-Za-z0-9@._+-]{0,127}$/.test(pkgName)) {
+    const installedFiles = installBrewFormula(pkgName, spec, opts, { binDir, partial: fault === 'partial' });
+    if (!installedFiles) {
+      process.stderr.write(`${pm}: refusing install outside HM_SANDBOX_ROOT\n`);
+      return 1;
+    }
+    files.push(...installedFiles);
+    if (fault !== 'partial') {
+      for (const name of spec.bins || []) if (SHIM_PM_BINS.has(name)) removeBlockedShimStub(state.config.shimsDir, name);
+    }
   } else {
+    const ownerUpdates = {};
+    const nativeManager = !IS_WIN && NATIVE_LINUX_PM_BINS.has(pm) ? NATIVE_PM_BIN_TO_MANAGER[pm] : null;
     for (const name of spec.bins || []) {
+      let written;
       if (fault !== 'partial' && SHIM_PM_BINS.has(name)) {
-        files.push(writePmShims(binDir, [name], opts)[0]);
+        written = writePmShims(binDir, [name], opts)[0];
         if (fault !== 'offpath') removeBlockedShimStub(state.config.shimsDir, name);
       } else {
-        files.push(writeLauncher(binDir, name, { ...opts, empty: fault === 'partial' }));
+        written = writeLauncher(binDir, name, { ...opts, empty: fault === 'partial' });
+      }
+      files.push(written);
+      if (nativeManager && fault !== 'partial' && fault !== 'offpath') {
+        ownerUpdates[realOf(written)] = { manager: nativeManager, packageName: pkgName };
       }
     }
+    if (Object.keys(ownerUpdates).length > 0) updateSandboxOsPkgOwners(ownerUpdates);
   }
   if (spec.kind === 'skill' && pm === 'npx') files.push(...installSkills(spec, state, fault));
   state.installed[key] = { id: spec.id, version, files };
@@ -526,7 +718,11 @@ function installSkills(spec, state, fault = null) {
 function uninstallKey(key, state) {
   const rec = state.installed[key];
   if (!rec) return 0;
-  for (const f of rec.files || []) fs.rmSync(f, { recursive: true, force: true });
+  const hasSandboxRoot = Boolean(process.env.HM_SANDBOX_ROOT && path.isAbsolute(process.env.HM_SANDBOX_ROOT));
+  const safeFiles = (rec.files || []).filter((f) => !hasSandboxRoot || insideSandboxRoot(f));
+  const removals = safeFiles.map((f) => realOf(f));
+  for (const f of safeFiles) fs.rmSync(f, { recursive: true, force: true });
+  if (removals.length > 0) updateSandboxOsPkgOwners({}, removals);
   delete state.installed[key];
   return 0;
 }
@@ -573,6 +769,14 @@ async function runPm(pm, args, state) {
   }
   if (cls.op === 'query') {
     process.stdout.write(answerQuery(pm, cls.query, state, args));
+    return 0;
+  }
+  if (cls.op === 'self-update') {
+    const target = state.config.version;
+    state.installed[`self-update:${pm}`] = { id: `util-${pm}`, version: target, files: [] };
+    writePrivate(state.installedFile, `${JSON.stringify(state.installed, null, 2)}\n`);
+    process.stdout.write(`Updated ${pm} to ${target}\n`);
+    logCall(state, pm, args, 0);
     return 0;
   }
   const slow = cls.keys.map((k) => state.config.packages?.[k]?.id).some((id) => id && state.faults[id] === 'slow');

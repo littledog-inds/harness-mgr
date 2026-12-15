@@ -21,9 +21,10 @@ import {
   validateLinuxPackages,
 } from '../src/registry.js';
 import { buildInstallPlan, listInstallRequirements } from '../src/install-plan.js';
+import { isCommandOnExecPath, resolveInstalledPrerequisiteTarget } from '../src/discover.js';
 import { nativeInstallFailureHint } from '../src/cli/packages.js';
 import { attachCachedNodeUtility } from '../src/node-utility.js';
-import { describeUtilityPackageOwner } from '../src/utilities.js';
+import { classifyUtilitySource, describeUtilityPackageOwner } from '../src/utilities.js';
 import {
   DOCUMENTED_NO_LATEST_REASONS,
   checkPrerequisiteChainActionability,
@@ -45,11 +46,16 @@ import {
   createFuzzMonkeySandbox,
   installArgv,
   runHm,
+  runIn,
+  sandboxCommandAvailable,
   writeShimConfig,
 } from '../scripts/lib/fuzz-monkey-sandbox.mjs';
 import { compareSemver } from '../src/versions.js';
 import { ENV_AXES, pairwiseCoveringArray } from '../scripts/lib/fuzz-monkey-plan.mjs';
-import { FOREIGN_RUNTIME_PROFILES, PM_PROFILES, TARGET_VERSION } from '../scripts/lib/downlevel-plan.mjs';
+import { FOREIGN_RUNTIME_PROFILES, PM_PROFILES, TARGET_VERSION, buildDownlevelPlan, poolsFromSources, profilesFor } from '../scripts/lib/downlevel-plan.mjs';
+import { createStream } from '../scripts/lib/rng.mjs';
+import { createDownlevelSandbox, destroySandbox, probeBin, seedEnvironment } from '../scripts/lib/downlevel-sandbox.mjs';
+import { runDownlevelPlan } from '../scripts/lib/downlevel-walk.mjs';
 import {
   EXPECTED_NATIVE_SPECS,
   checkBareDistroResults,
@@ -341,7 +347,7 @@ test('#723 non-circular oracle: fails loudly on broken fixtures and passes on HE
       ],
     },
   });
-  assert.deepEqual(brokenSilent.map((v) => v.id), ['downlevel-missing-latest']);
+  assert.deepEqual(brokenSilent.map((v) => v.id), ['downlevel-missing-latest', 'downlevel-not-actionable']);
 
   // Deliberately broken fixture 2: latestVersion present but outdated: false AND no action/guidance.
   const brokenNotOutdatedOrActionable = checkSeededDownlevelActionability({
@@ -442,14 +448,134 @@ test('#723 non-circular oracle: fails loudly on broken fixtures and passes on HE
   );
   assert.equal(customPipxOwner.osPackageManager, 'pipx');
   assert.equal(customPipxOwner.updateGuidance, 'pipx upgrade gitingest');
-  // Documented no-latest harnesses (e.g. cursor) are respected even when a generic fixture target is passed.
+  // Documented no-latest tools (cursor, util-go) still enforce detection and actionability while
+  // exempting only unavailable latestVersion/outdated checks.
   assert.deepEqual(
     checkSeededDownlevelActionability({
       seeded: [{ id: 'cursor', kind: 'harness', from: '1.0.0', target: TARGET_VERSION }],
-      statusJson: { harnesses: [{ id: 'cursor', installed: true, installedVersion: '1.0.0', latestVersion: null, updateStatus: 'managed' }] },
+      statusJson: {
+        harnesses: [
+          {
+            id: 'cursor',
+            installed: true,
+            installedVersion: '1.0.0',
+            latestVersion: null,
+            updateStatus: 'managed',
+            updateAction: { label: 'Auto-updates via Cursor app', cmd: null, args: [] },
+          },
+        ],
+      },
       target: TARGET_VERSION,
     }),
     []
+  );
+  assert.deepEqual(
+    checkSeededDownlevelActionability({
+      seeded: [
+        { id: 'util-go', kind: 'utility', from: '1.21.0', target: null },
+        { id: 'cursor', kind: 'harness', from: '1.0.0', target: TARGET_VERSION },
+      ],
+      statusJson: {
+        harnesses: [{ id: 'cursor', installed: true, installedVersion: '1.0.0', latestVersion: null, updateStatus: 'managed', updateAction: null, updateGuidance: null }],
+        utilities: [{ id: 'util-go', installed: false }],
+      },
+      target: TARGET_VERSION,
+    }).map((v) => `${v.id}:${v.item}`),
+    ['downlevel-not-detected:util-go', 'downlevel-not-actionable:cursor']
+  );
+
+  // Unavailable updateAction.cmd fails actionability when isCommandAvailable is supplied and updateGuidance is absent.
+  assert.deepEqual(
+    checkSeededDownlevelActionability({
+      seeded: [{ id: 'util-ripgrep', kind: 'utility', from: '1.3.0', target: FIXTURE_VERSION }],
+      statusJson: {
+        utilities: [
+          {
+            id: 'util-ripgrep',
+            installed: true,
+            version: '1.3.0',
+            latestVersion: FIXTURE_VERSION,
+            outdated: true,
+            updateAction: { cmd: 'cargo', args: ['install', 'ripgrep'] },
+            updateGuidance: null,
+          },
+        ],
+      },
+      isCommandAvailable: () => false,
+    }).map((v) => v.id),
+    ['downlevel-not-actionable']
+  );
+
+  // Windows copied ~/.local/bin launchers detect pipx and uv ownership via receipts using validated catalog package identity.
+  const winPipxRoot = 'C:\\Users\\test\\.local\\pipx\\venvs\\gitingest\\pipx_metadata.json';
+  const winPipxOwner = describeUtilityPackageOwner(
+    registry.utilities.find((u) => u.id === 'util-gitingest'),
+    'user-bin',
+    'C:\\Users\\test\\.local\\bin\\gitingest.exe',
+    {
+      platform: 'win32',
+      homeDir: 'C:\\Users\\test',
+      env: { USERPROFILE: 'C:\\Users\\test', LOCALAPPDATA: 'C:\\Users\\test\\AppData\\Local', APPDATA: 'C:\\Users\\test\\AppData\\Roaming' },
+      realpathSync: (p) => p,
+      fs: fakeFs(['C:\\Users\\test\\.local\\pipx', winPipxRoot]),
+    }
+  );
+  assert.equal(winPipxOwner.osPackageManager, 'pipx');
+  assert.equal(winPipxOwner.updateGuidance, 'pipx upgrade gitingest');
+
+  const winUvReceipt = 'C:\\Users\\test\\AppData\\Roaming\\uv\\data\\tools\\gitingest\\uv-receipt.toml';
+  const winUvSource = classifyUtilitySource(
+    'C:\\Users\\test\\.local\\bin\\gitingest.exe',
+    'C:\\Users\\test\\.local\\bin',
+    true,
+    null,
+    {
+      platform: 'win32',
+      homeDir: 'C:\\Users\\test',
+      env: { USERPROFILE: 'C:\\Users\\test', LOCALAPPDATA: 'C:\\Users\\test\\AppData\\Local', APPDATA: 'C:\\Users\\test\\AppData\\Roaming' },
+      pypiPackage: 'gitingest',
+      fs: fakeFs([winUvReceipt]),
+    }
+  );
+  assert.equal(winUvSource, 'uv');
+
+  // Unrelated directory C:\other\.local\bin\gitingest.exe must NOT be misattributed to Alice's uv/pipx receipts.
+  const unrelatedWinUv = classifyUtilitySource(
+    'C:\\other\\.local\\bin\\gitingest.exe',
+    'C:\\other\\.local\\bin',
+    true,
+    null,
+    {
+      platform: 'win32',
+      homeDir: 'C:\\Users\\test',
+      env: { USERPROFILE: 'C:\\Users\\test', LOCALAPPDATA: 'C:\\Users\\test\\AppData\\Local', APPDATA: 'C:\\Users\\test\\AppData\\Roaming' },
+      pypiPackage: 'gitingest',
+      fs: fakeFs([winUvReceipt]),
+    }
+  );
+  assert.notEqual(unrelatedWinUv, 'uv');
+
+  // Explicit Windows .exe extension does not fall back to extensionless cargo.
+  assert.deepEqual(
+    checkSeededDownlevelActionability({
+      seeded: [{ id: 'util-ripgrep', kind: 'utility', from: '1.3.0', target: FIXTURE_VERSION }],
+      statusJson: {
+        utilities: [
+          {
+            id: 'util-ripgrep',
+            installed: true,
+            version: '1.3.0',
+            latestVersion: FIXTURE_VERSION,
+            outdated: true,
+            updateAction: { cmd: 'cargo.exe', args: ['install', 'ripgrep'] },
+            updateGuidance: null,
+          },
+        ],
+      },
+      platform: 'win32',
+      isCommandAvailable: (c) => c === 'cargo',
+    }).map((v) => v.id),
+    ['downlevel-not-actionable']
   );
   const pipxRow = {
     id: 'util-gitingest',
@@ -539,7 +665,7 @@ test('#723 e2e sandbox: standalone Node tarball symlink passes non-circular acti
 // ---------------------------------------------------------------------------------------------
 // 5. Prerequisite-chain actionability invariant (fails loudly on broken fixture, passes on HEAD)
 
-test('#723 prerequisite-chain invariant: fails loudly on dead-end fixture and passes on HEAD across all 6 distros, WSL, macOS, Windows', () => {
+test('#723 prerequisite-chain invariant: fails loudly on dead-end fixture and passes on HEAD across all 6 distros, WSL, macOS, Windows', (t) => {
   // Deliberately broken dead-end fixture: util-go has no installer on bare Linux.
   const brokenRegistry = {
     utilities: [
@@ -584,6 +710,7 @@ test('#723 prerequisite-chain invariant: fails loudly on dead-end fixture and pa
   assert.equal(reqs[0]?.blocked, false);
 
   // HEAD passes across ALL 6 bare-Linux distro families (zero brew, zero go, zero cargo, zero uv).
+  const linuxBaseAvail = (cmd) => ['npm', 'npx', 'bash', 'curl'].includes(String(cmd).toLowerCase());
   for (const mgr of NATIVE_LINUX_PACKAGE_MANAGERS) {
     const nativePackageManager = { manager: mgr.id, path: mgr.bins[0], sudoPath: '/usr/bin/sudo', isRoot: false };
     const violations = checkPrerequisiteChainActionability({
@@ -593,25 +720,66 @@ test('#723 prerequisite-chain invariant: fails loudly on dead-end fixture and pa
       hasBrew: false,
       brewCmd: null,
       nativePackageManager,
-      isCommandAvailable: () => false,
+      isCommandAvailable: linuxBaseAvail,
     });
     assert.deepEqual(violations, [], `bare linux (${mgr.id}) must have zero dead-end prerequisite refusals`);
   }
 
   // HEAD passes on WSL (bare apt, zero brew, zero go), macOS (Homebrew), and Windows (WinGet).
-  for (const [label, opts] of [
-    ['wsl-apt', { platform: 'linux', hasBrew: false, brewCmd: null, nativePackageManager: aptNative }],
-    ['darwin-brew', { platform: 'darwin', hasBrew: true, brewCmd: 'brew' }],
-    ['win32-winget', { platform: 'win32', hasBrew: false, brewCmd: null }],
+  for (const [label, opts, isCommandAvailable] of [
+    ['wsl-apt', { platform: 'linux', hasBrew: false, brewCmd: null, nativePackageManager: aptNative }, linuxBaseAvail],
+    ['darwin-brew', { platform: 'darwin', hasBrew: true, brewCmd: 'brew' }, (cmd) => ['npm', 'npx', 'bash', 'curl', 'brew'].includes(String(cmd).toLowerCase())],
+    ['win32-winget', { platform: 'win32', hasBrew: false, brewCmd: null }, (cmd) => ['npm', 'npx', 'winget', 'pwsh', 'powershell'].includes(String(cmd).toLowerCase())],
   ]) {
     const violations = checkPrerequisiteChainActionability({
       registry,
       harnesses: HARNESS_CATALOG,
       ...opts,
-      isCommandAvailable: () => false,
+      isCommandAvailable,
     });
     assert.deepEqual(violations, [], `${label} must have zero dead-end prerequisite refusals`);
   }
+
+  // Windows Cargo prerequisite fails when winget is unavailable in the modeled environment.
+  const winNoWinget = checkPrerequisiteChainActionability({
+    registry: {
+      utilities: [
+        registry.utilities.find((u) => u.id === 'util-rustup'),
+        {
+          id: 'util-cargo-only',
+          name: 'Cargo Only',
+          checkCmd: 'cargo-only',
+          platforms: ['win32'],
+          install: { label: 'cargo install cargo-only', cmd: 'cargo', args: ['install', 'cargo-only'] },
+        },
+      ],
+      mcps: [],
+      lsps: [],
+    },
+    platform: 'win32',
+    hasBrew: false,
+    brewCmd: null,
+    isCommandAvailable: () => false,
+  });
+  assert.ok(
+    winNoWinget.some((v) => v.id === 'prerequisite-unexecutable-step' && v.item === 'util-cargo-only'),
+    'Windows Cargo prerequisite must fail when winget is unavailable'
+  );
+
+  // Custom CARGO_HOME absent from PATH is included when resolving a newly installed cargo prerequisite.
+  const customCargoRoot = tmp(t);
+  const customCargoHome = path.join(customCargoRoot, 'my-cargo');
+  const customCargoBin = path.join(customCargoHome, 'bin');
+  fs.mkdirSync(customCargoBin, { recursive: true });
+  const cargoBin = path.join(customCargoBin, IS_WIN ? 'cargo.exe' : 'cargo');
+  fs.writeFileSync(cargoBin, '#!/bin/sh\necho cargo 1.80.0\n', { mode: 0o700 });
+  const prepared = resolveInstalledPrerequisiteTarget(
+    { id: 'util-ripgrep', name: 'ripgrep', defaultInstall: { cmd: 'cargo', args: ['install', 'ripgrep'], label: 'cargo install ripgrep' } },
+    { tool: 'cargo', name: 'Rustup (cargo)' },
+    { env: { PATH: '', CARGO_HOME: customCargoHome }, homeDir: path.join(customCargoRoot, 'empty-home'), isWin: IS_WIN, readWindowsRegistryPath: false }
+  );
+  assert.equal(prepared.resolved, true, 'resolveInstalledPrerequisiteTarget must find cargo in custom CARGO_HOME/bin');
+  assert.equal(prepared.executablePath, cargoBin);
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -625,7 +793,8 @@ test('#723 profiles and bare-distro smoke: pairwise ENV_AXES, downlevel runtime 
     }
   }
 
-  // Bare-linux runtime profile removes brew/go/winget shims AND excludes any host PATH dir containing them.
+  // Bare-linux runtime profile preserves deterministic PATH (/usr/bin, /bin), replaces brew/go/winget
+  // with exit-127 blocked stubs, and confined prerequisite discovery treats those stubs as absent.
   const bareSb = createFuzzMonkeySandbox(
     {
       color: 'NO_COLOR',
@@ -643,15 +812,33 @@ test('#723 profiles and bare-distro smoke: pairwise ENV_AXES, downlevel runtime 
     { parent: tmp(t) }
   );
   t.after(() => rmTemp(bareSb.top));
+  if (!IS_WIN) {
+    const pathDirs = String(bareSb.env.PATH || '').split(path.delimiter);
+    assert.ok(pathDirs.includes('/usr/bin'), 'bare-linux preserves /usr/bin on sandbox PATH');
+    assert.ok(pathDirs.includes('/bin'), 'bare-linux preserves /bin on sandbox PATH');
+  }
   for (const droppedPm of ['brew', 'go', 'winget']) {
     const stub = path.join(bareSb.shims, IS_WIN ? `${droppedPm}.cmd` : droppedPm);
-    assert.equal(fs.existsSync(stub), false, `bare-linux omits ${droppedPm} shim so prerequisite plans trigger`);
-    const foundOnPath = String(bareSb.env.PATH || '')
-      .split(path.delimiter)
-      .filter(Boolean)
-      .some((d) => fs.existsSync(path.join(d, IS_WIN ? `${droppedPm}.cmd` : droppedPm)));
-    assert.equal(foundOnPath, false, `bare-linux PATH must not expose host ${droppedPm}`);
+    assert.equal(fs.existsSync(stub), true, `bare-linux installs refusing blocked stub for ${droppedPm}`);
+    assert.equal(isCommandOnExecPath(droppedPm, bareSb.env), false, `confined discovery treats blocked ${droppedPm} stub as absent`);
+    assert.equal(sandboxCommandAvailable(bareSb)(droppedPm), false, `sandboxCommandAvailable treats blocked ${droppedPm} stub as absent`);
   }
+  if (!IS_WIN) {
+    const goExec = await runIn(bareSb, path.join(bareSb.shims, 'go'), ['version'], { timeoutMs: 10_000 });
+    assert.equal(goExec.code, 127, 'executing blocked go stub exits 127 instead of running host go');
+  }
+
+  // Downlevel plan: runtimeProfile draws from its own stream without perturbing rng.env choices.
+  const pools = poolsFromSources(HARNESS_CATALOG, registry);
+  const plan42 = buildDownlevelPlan({ seed: 42, platform: 'linux', steps: 6, pools });
+  const envRng = createStream(42, 'env');
+  assert.equal(plan42.env.profile, envRng.pick(profilesFor('linux')));
+  assert.equal(plan42.env.sandboxPath, envRng.pick(['plain', 'spaces', 'unicode']));
+  assert.equal(plan42.env.npmPrefix, envRng.pick(['default', 'custom']));
+  assert.equal(plan42.env.codexHome, envRng.pick(['default', 'custom']));
+  assert.equal(plan42.env.xdg, envRng.pick(['default', 'custom']));
+  assert.equal(plan42.env.lang, envRng.pick(['utf8', 'C']));
+  assert.equal(plan42.env.color, envRng.pick(['NO_COLOR', 'FORCE_COLOR=0']));
 
   // Lifecycle QA pairwise covering array covers all foreign-install & bare-linux profiles.
   const rows = pairwiseCoveringArray(ENV_AXES);
@@ -750,4 +937,108 @@ test('#723 profiles and bare-distro smoke: pairwise ENV_AXES, downlevel runtime 
   ]) {
     assert.ok(yml.includes(needle), `distro-pkg-matrix.yml contains ${needle}`);
   }
+});
+
+test('#723 e2e sandbox: distro-apt, pipx, core-runtimes functional shims, and downlevel reinstall sync', { timeout: 120_000 }, async (t) => {
+  const baseRow = {
+    color: 'NO_COLOR',
+    term: 'dumb',
+    lang: 'C',
+    sandboxPath: 'plain',
+    npmPrefix: 'default',
+    codexHome: 'default',
+    xdg: 'default',
+    offline: 'online',
+    shims: 'fast',
+    targets: 'codex',
+  };
+
+  // 1. distro-apt seeds an apt-owned Node binary (not a tarball) with real apt update guidance.
+  if (!IS_WIN) {
+    const aptSb = createFuzzMonkeySandbox({ ...baseRow, runtimeProfile: 'distro-apt' }, { parent: tmp(t) });
+    t.after(() => rmTemp(aptSb.top));
+    const st = await runHm(aptSb, ['status', '--json']);
+    assert.equal(st.code, 0, st.stderr);
+    const nodeRow = st.json?.utilities?.find((u) => u.id === 'util-node');
+    assert.ok(nodeRow?.installed, 'distro-apt detects util-node');
+    assert.equal(nodeRow.nodeRuntime?.managerId, 'apt', 'distro-apt classifies util-node as apt-owned');
+    assert.equal(nodeRow.outdated, true);
+    assert.match(String(nodeRow.updateGuidance || ''), /apt/);
+    assert.deepEqual(
+      checkSeededDownlevelActionability({
+        seeded: aptSb.foreignSeeded,
+        statusJson: st.json,
+        target: FIXTURE_VERSION,
+        nodeLtsTarget: NODE_LTS_TARGET,
+        isCommandAvailable: sandboxCommandAvailable(aptSb),
+      }),
+      []
+    );
+  }
+
+  // 2. pipx profile seeds util-gitingest with version cache and recognizable pipx ownership on POSIX and Windows.
+  const pipxSb = createFuzzMonkeySandbox({ ...baseRow, runtimeProfile: 'pipx' }, { parent: tmp(t) });
+  t.after(() => rmTemp(pipxSb.top));
+  const pipxSt = await runHm(pipxSb, ['status', '--json']);
+  assert.equal(pipxSt.code, 0, pipxSt.stderr);
+  const gitingest = pipxSt.json?.utilities?.find((u) => u.id === 'util-gitingest');
+  assert.ok(gitingest?.installed, 'pipx profile detects util-gitingest');
+  assert.equal(gitingest.outdated, true);
+  assert.equal(gitingest.osPackageManager, 'pipx');
+  assert.equal(gitingest.updateGuidance, 'pipx upgrade gitingest');
+  assert.deepEqual(
+    checkSeededDownlevelActionability({
+      seeded: pipxSb.foreignSeeded,
+      statusJson: pipxSt.json,
+      target: FIXTURE_VERSION,
+      nodeLtsTarget: NODE_LTS_TARGET,
+      isCommandAvailable: sandboxCommandAvailable(pipxSb),
+    }),
+    []
+  );
+
+  // 3. core-runtimes seeds functional downlevel go/uv shims that report their downlevel version AND install tools.
+  const profile = IS_WIN ? 'winget-dev' : process.platform === 'darwin' ? 'brew' : 'polyglot';
+  const corePlan = {
+    kind: 'hm-downlevel-plan',
+    schema: 1,
+    seed: 723,
+    platform: process.platform,
+    hmVersion: 'test',
+    target: TARGET_VERSION,
+    env: { profile, runtimeProfile: 'core-runtimes', sandboxPath: 'plain', npmPrefix: 'default', codexHome: 'default', xdg: 'default', lang: 'C', color: 'NO_COLOR' },
+    harnesses: [{ id: 'codex', from: '1.0.0' }],
+    items: [{ id: 'util-gitingest', kind: 'utility', from: '0.1.0' }],
+    skills: [],
+    updateMode: 'batch',
+    walk: [
+      { i: 0, action: 'reinstall', item: 'codex' },
+      { i: 1, action: 'update-all' },
+      { i: 2, action: 'status' },
+    ],
+  };
+  const coreSb = createDownlevelSandbox(corePlan, { parent: tmp(t) });
+  t.after(() => destroySandbox(coreSb));
+  const disc = await runHm(coreSb, ['discover', '--limit', 'all', '--json']);
+  assert.equal(disc.code, 0, disc.stderr);
+  const seededEnv = await seedEnvironment(coreSb, corePlan, disc.json);
+  const uvVer = await runIn(coreSb, IS_WIN ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe') : 'uv', IS_WIN ? ['/d', '/s', '/c', 'uv.cmd', '--version'] : ['--version'], { timeoutMs: 15_000 });
+  assert.equal(uvVer.code, 0, uvVer.stderr);
+  assert.match(uvVer.stdout, /0\.4\.0/, 'seeded downlevel uv shim reports 0.4.0');
+  const goVer = await runIn(coreSb, IS_WIN ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe') : 'go', IS_WIN ? ['/d', '/s', '/c', 'go.cmd', 'version'] : ['version'], { timeoutMs: 15_000 });
+  assert.equal(goVer.code, 0, goVer.stderr);
+  assert.match(goVer.stdout, /1\.21\.0/, 'seeded downlevel go shim reports 1.21.0');
+  const uvInst = await runIn(coreSb, IS_WIN ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe') : 'uv', IS_WIN ? ['/d', '/s', '/c', 'uv.cmd', 'tool', 'install', 'gitingest'] : ['tool', 'install', 'gitingest'], { timeoutMs: 15_000 });
+  assert.equal(uvInst.code, 0, uvInst.stderr);
+  assert.ok(fs.existsSync(path.join(coreSb.localBin, IS_WIN ? 'gitingest.cmd' : 'gitingest')), 'functional downlevel uv shim installs requested binary');
+  assert.deepEqual(await probeBin(coreSb, 'go'), { count: 1, version: '1.21.0' }, 'probeBin parses realistic go version output');
+  const uvSelfUp = await runIn(coreSb, IS_WIN ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe') : 'uv', IS_WIN ? ['/d', '/s', '/c', 'uv.cmd', 'self', 'update'] : ['self', 'update'], { timeoutMs: 15_000 });
+  assert.equal(uvSelfUp.code, 0, uvSelfUp.stderr);
+  assert.deepEqual(await probeBin(coreSb, 'uv'), { count: 1, version: TARGET_VERSION }, 'uv self update advances shim version to target');
+  assert.ok(seededEnv.foreignSeeded.some((f) => f.id === 'util-go'), 'core-runtimes seeded util-go on profile keeping go');
+  assert.ok(seededEnv.foreignSeeded.some((f) => f.id === 'util-uv'), 'core-runtimes seeded util-uv on profile keeping uv');
+
+  // 4. Downlevel walk keeps seededHarnessVersions synced after reinstall before update-all, and checks all baseline seeds without exemptions.
+  const walkRes = await runDownlevelPlan(corePlan, { parent: tmp(t) });
+  assert.deepEqual(walkRes.violations, [], `downlevel walk with core-runtimes + reinstall before update-all must have zero violations: ${JSON.stringify(walkRes.violations)}`);
 });

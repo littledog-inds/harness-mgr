@@ -11,8 +11,9 @@ import { fileURLToPath } from 'node:url';
 import { findIdentityLeaks } from '../e2e-lifecycle-smoke.mjs';
 import { GENERIC_ACCOUNTS } from './bug-filer.mjs';
 import { checkCommandInvariants } from './fuzz-monkey-oracle.mjs';
-import { CANARY, NODE_LTS_TARGET, hostManifest, runHm, setShimFaults } from './fuzz-monkey-sandbox.mjs';
+import { CANARY, NODE_LTS_TARGET, hostManifest, runHm, sandboxCommandAvailable, setShimFaults } from './fuzz-monkey-sandbox.mjs';
 import { NATIVE_LINUX_PM_BINS } from './fuzz-monkey-shim-runtime.mjs';
+import { PM_PROFILES } from './downlevel-plan.mjs';
 import { checkBackupRecorded, checkCommandOnPath, checkMcpWiring, checkSeededDownlevelActionability, checkSkillConverged, checkUpdateAll, checkUpdateOne, checkUserFiles, isUpdatable, maxVersion, statusById } from './downlevel-oracle.mjs';
 import { configDigest, createDownlevelSandbox, destroySandbox, digestFiles, ownsInstall, probeBin, readMcpConfigs, readSkillCopies, seedEnvironment, skillText } from './downlevel-sandbox.mjs';
 
@@ -114,21 +115,40 @@ export async function runDownlevelPlan(plan, { keep = false, log = () => {}, par
       }
     }
     if (baseline.code === 0 && baseline.json) {
-      const baselineSeeded = [
+      const keptPms = new Set(PM_PROFILES[plan.env.profile]?.pms || []);
+      const isCmdAvail = sandboxCommandAvailable(sb);
+      const seededUtilities = seededEnv.seeded.filter((s) => s.kind === 'utility');
+      const activeUtilities = seededUtilities.filter((s) => keptPms.has(s.pm) || NATIVE_LINUX_PM_BINS.has(s.pm));
+      const droppedPmUtilities = seededUtilities.filter((s) => !keptPms.has(s.pm) && !NATIVE_LINUX_PM_BINS.has(s.pm));
+      const activeSeeded = [
         ...seededEnv.seeded.filter((s) => s.kind === 'harness').map((s) => ({ id: s.id, kind: 'harness', from: s.from, target: plan.target })),
-        ...seededEnv.seeded
-          .filter((s) => s.kind === 'utility')
-          .map((s) => ({
-            id: s.id,
-            kind: 'utility',
-            from: s.from,
-            target: s.id === 'util-node' ? NODE_LTS_TARGET : plan.target,
-            requireGuidance: !NATIVE_LINUX_PM_BINS.has(s.pm),
-          })),
-        ...(seededEnv.foreignSeeded || []).map((f) => ({ id: f.id, kind: f.kind || 'utility', from: f.from, target: f.target, requireGuidance: f.requireGuidance !== false })),
+        ...activeUtilities.map((s) => ({ id: s.id, kind: 'utility', from: s.from, target: s.id === 'util-node' ? NODE_LTS_TARGET : plan.target })),
+        ...(seededEnv.foreignSeeded || []).map((f) => ({ id: f.id, kind: f.kind || 'utility', from: f.from, target: f.target })),
       ];
-      for (const v of checkSeededDownlevelActionability({ seeded: baselineSeeded, statusJson: baseline.json, target: plan.target, nodeLtsTarget: NODE_LTS_TARGET, command: 'hm status' })) {
+      for (const v of checkSeededDownlevelActionability({
+        seeded: activeSeeded,
+        statusJson: baseline.json,
+        target: plan.target,
+        nodeLtsTarget: NODE_LTS_TARGET,
+        isCommandAvailable: isCmdAvail,
+        command: 'hm status',
+      })) {
         violations.push({ step: -1, action: 'seed', ...v, detail: redact(v.detail) });
+      }
+      // Utilities whose owning PM was intentionally dropped after seeding still verify detection,
+      // latestVersion, outdated, and an updateAction targeting their owning PM (or updateGuidance).
+      for (const u of droppedPmUtilities) {
+        const allowOwnPm = (cmd) => isCmdAvail(cmd) || String(cmd).toLowerCase() === String(u.pm).toLowerCase();
+        for (const v of checkSeededDownlevelActionability({
+          seeded: [{ id: u.id, kind: 'utility', from: u.from, target: u.id === 'util-node' ? NODE_LTS_TARGET : plan.target }],
+          statusJson: baseline.json,
+          target: plan.target,
+          nodeLtsTarget: NODE_LTS_TARGET,
+          isCommandAvailable: allowOwnPm,
+          command: 'hm status',
+        })) {
+          violations.push({ step: -1, action: 'seed', ...v, detail: redact(v.detail) });
+        }
       }
     }
     const fallback = seededEnv.seeded.find((h) => h.fallback);
@@ -173,7 +193,7 @@ export async function runDownlevelPlan(plan, { keep = false, log = () => {}, par
           const r = await hm(single ? ['update', item, '--json'] : ['update', '--all', '--json']);
           const after = await status();
           if (step.action === 'update-all') {
-            found.push(...checkUpdateAll({ json: r.json, code: r.code, before, after, target: plan.target, seeded: harnessIds, seededVersions: seededHarnessVersions }));
+            found.push(...checkUpdateAll({ json: r.json, code: r.code, before, after, target: plan.target, seeded: harnessIds, seededVersions: seededHarnessVersions, isCommandAvailable: sandboxCommandAvailable(sb) }));
             for (const row of Array.isArray(r.json?.results) ? r.json.results : []) {
               if (row?.ok && after.get(row.id)?.installedVersion) seededHarnessVersions.set(row.id, after.get(row.id).installedVersion);
             }
@@ -204,6 +224,10 @@ export async function runDownlevelPlan(plan, { keep = false, log = () => {}, par
             for (const [i, b] of bins.entries()) {
               found.push(...checkCommandOnPath({ item, kind: kindOf(item), bin: b, before: probesBefore[i], after: await probeBin(sb, b), target: plan.target, command }));
             }
+            if (kindOf(item) === 'harness') {
+              harnessIds.add(item);
+              seededHarnessVersions.set(item, plan.target);
+            }
           }
           // #259: a config the install changed must have been snapshotted first.
           if (configDigest(sb) !== cfg) found.push(...checkBackupRecorded({ before: snaps, after: await backups(), trigger: 'auto:install', command, kind: kindOf(item), item }));
@@ -211,6 +235,8 @@ export async function runDownlevelPlan(plan, { keep = false, log = () => {}, par
       } else if (step.action === 'uninstall') {
         const r = await hm(['uninstall', item, '--yes', '--json']);
         if (r.code === 0 && r.json?.ok === true) {
+          harnessIds.delete(item);
+          seededHarnessVersions.delete(item);
           for (const b of binsOf(item)) {
             const p = await probeBin(sb, b);
             if (p.count > 0) found.push({ id: 'uninstall-left-binary', kind: kindOf(item), item, command, detail: `${b} is still on PATH after a successful hm uninstall ${item}` });
