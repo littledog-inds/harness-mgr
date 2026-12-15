@@ -1097,7 +1097,7 @@ export function describeUtilityPackageOwner(u, source, activePath, opts = {}) {
     return { osPackageManager: 'choco', osPackageName: guess, updateGuidance: buildUtilityUpdateGuidance('choco', guess) };
   }
   const realpathSyncFn = typeof opts.realpathSync === 'function' ? opts.realpathSync : fs.realpathSync;
-  let resolvedPath = activePath;
+  let resolvedPath;
   try { resolvedPath = realpathSyncFn(activePath); } catch { resolvedPath = activePath; }
   const pyOwner = detectPythonToolOwner({
     realPath: resolvedPath,
