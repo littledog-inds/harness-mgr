@@ -31,7 +31,7 @@ import {
   stopAllChildren,
   writeShimConfig,
 } from './fuzz-monkey-sandbox.mjs';
-import { BLOCKED_STUB_MARKER, classifyCommand, writeLauncher, writePmShims } from './fuzz-monkey-shim-runtime.mjs';
+import { BLOCKED_STUB_MARKER, SHIM_PM_BINS, classifyCommand, writeLauncher, writePmShims } from './fuzz-monkey-shim-runtime.mjs';
 import { PM_PROFILES, TARGET_VERSION } from './downlevel-plan.mjs';
 
 const IS_WIN = process.platform === 'win32';
@@ -44,6 +44,16 @@ export function createDownlevelSandbox(plan, { parent } = {}) {
   const e = plan.env;
   const row = { sandboxPath: e.sandboxPath, npmPrefix: e.npmPrefix, codexHome: e.codexHome, xdg: e.xdg, lang: e.lang === 'C' ? 'C' : 'utf8', color: e.color, term: 'xterm-256color', offline: 'online', shims: 'fast', targets: 'none', runtimeProfile: 'default' };
   const sb = createFuzzMonkeySandbox(row, parent ? { parent } : {});
+  // Refusing fallback stubs live after all sandbox install dirs and before host dirs, so
+  // uninstalling a seeded PM-shim utility (util-uv/util-go/util-rustup) never exposes host PATH.
+  const blockedFallbackDir = path.join(sb.root, 'shims-blocked');
+  fs.mkdirSync(blockedFallbackDir, { recursive: true, mode: 0o700 });
+  sb.blockedFallbackDir = blockedFallbackDir;
+  const pathParts = String(sb.env.PATH || '').split(path.delimiter);
+  const hostIdx = pathParts.findIndex((d) => d && !d.startsWith(sb.top + path.sep));
+  if (hostIdx >= 0) pathParts.splice(hostIdx, 0, blockedFallbackDir);
+  else pathParts.push(blockedFallbackDir);
+  sb.env.PATH = pathParts.join(path.delimiter);
   const nativePm = PM_PROFILES[e.profile]?.nativePm;
   if (nativePm && !IS_WIN) setupNativePmShims(sb, nativePm);
   liveSandboxes.add(sb.top);
@@ -166,7 +176,19 @@ export async function seedEnvironment(sb, plan, discovered) {
   };
   const rmShim = (name) => {
     for (const n of [name, `${name}.cmd`]) fs.rmSync(path.join(sb.shims, n), { force: true });
+    if (sb.blockedFallbackDir) writeBlockedStub(sb.blockedFallbackDir, name);
   };
+  // Utilities whose command is also a pre-seeded PM shim (util-uv -> uv, util-go -> go,
+  // util-rustup -> rustup/cargo) were installed by seedOne into their owning PM bin dir with
+  // real package ownership; drop the generic shim in sb.shims so PATH resolves the installed
+  // binary instead of shadowing it (and never replace it with a blocked stub below).
+  for (const s of seeded) {
+    for (const bin of s.bins || []) {
+      if (!SHIM_PM_BINS.has(bin)) continue;
+      rmShim(bin);
+      seededPmShims.add(bin);
+    }
+  }
   if (runtimeProfile === 'core-runtimes') {
     const bareLinux = Boolean(nativeManager) && !IS_WIN;
     for (const rt of CORE_DOWNLEVEL_RUNTIMES) {
@@ -401,7 +423,7 @@ export async function probeBin(sb, bin) {
       return false;
     }
   });
-  const count = hits.filter((f) => path.dirname(f) !== sb.shims).length;
+  const count = hits.filter((f) => path.dirname(f) !== sb.shims && path.dirname(f) !== sb.blockedFallbackDir).length;
   if (!count) return { count: 0, version: null };
   // Use a fixed working directory and a restricted basename. No directory or user text enters cmd syntax.
   const verArg = bin.toLowerCase() === 'go' ? 'version' : '--version';

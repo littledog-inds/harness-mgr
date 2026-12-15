@@ -1041,4 +1041,26 @@ test('#723 e2e sandbox: distro-apt, pipx, core-runtimes functional shims, and do
   // 4. Downlevel walk keeps seededHarnessVersions synced after reinstall before update-all, and checks all baseline seeds without exemptions.
   const walkRes = await runDownlevelPlan(corePlan, { parent: tmp(t) });
   assert.deepEqual(walkRes.violations, [], `downlevel walk with core-runtimes + reinstall before update-all must have zero violations: ${JSON.stringify(walkRes.violations)}`);
+
+  // 5. Seeding a PM-shim utility (util-uv) via plan.items drops the generic pre-seeded shim in sb.shims
+  // so hm status resolves the real installed binary and its package-manager ownership/actionability,
+  // while keeping a refusing fallback stub after sandbox bin dirs so uninstall never reaches host PATH.
+  const uvItemPlan = {
+    ...corePlan,
+    seed: 3,
+    env: { ...corePlan.env, runtimeProfile: 'none' },
+    items: [{ id: 'util-uv', kind: 'utility', from: '1.11.23' }],
+    walk: [{ i: 0, action: 'status' }],
+  };
+  const uvSb = createDownlevelSandbox(uvItemPlan, { parent: tmp(t) });
+  t.after(() => destroySandbox(uvSb));
+  const uvDisc = await runHm(uvSb, ['discover', '--limit', 'all', '--json']);
+  assert.equal(uvDisc.code, 0, uvDisc.stderr);
+  const uvSeeded = await seedEnvironment(uvSb, uvItemPlan, uvDisc.json);
+  assert.ok(uvSeeded.seeded.some((s) => s.id === 'util-uv' && s.from === '1.11.23'), 'util-uv@1.11.23 must actually be seeded');
+  assert.equal(fs.existsSync(path.join(uvSb.shims, IS_WIN ? 'uv.cmd' : 'uv')), false, 'generic sb.shims uv shim removed');
+  assert.equal(fs.existsSync(path.join(uvSb.blockedFallbackDir, IS_WIN ? 'uv.cmd' : 'uv')), true, 'blocked fallback stub placed after sandbox bin dirs');
+  const uvWalkRes = await runDownlevelPlan(uvItemPlan, { parent: tmp(t) });
+  assert.ok(uvWalkRes.seeded.some((s) => s.id === 'util-uv' && s.from === '1.11.23'), 'runDownlevelPlan must seed util-uv@1.11.23');
+  assert.deepEqual(uvWalkRes.violations, [], `seeded util-uv item must expose real PM ownership without shim shadowing: ${JSON.stringify(uvWalkRes.violations)}`);
 });

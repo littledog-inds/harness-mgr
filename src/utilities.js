@@ -63,7 +63,7 @@ function getTrustedBundledUtilityCmds() {
 }
 
 const HOME = os.homedir();
-const DEFAULT_VERSION_TIMEOUT_MS = 1500;
+const DEFAULT_VERSION_TIMEOUT_MS = IS_WIN ? 5000 : 1500;
 const DEFAULT_PROBE_CONCURRENCY = 6;
 const MAX_PROBE_CONCURRENCY = 16;
 const MAX_PROBE_BUFFER_BYTES = 256 * 1024;
