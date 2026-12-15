@@ -1,4 +1,5 @@
-// WinGet utility upgrade derivation and MSI/Program-Files ownership detection (#933).
+// WinGet utility upgrade derivation and MSI/Program-Files ownership detection (#933, #1019).
+import fs from 'node:fs';
 import path from 'node:path';
 import { IS_WIN } from './platform.js';
 import { validateInstallAction } from './registry.js';
@@ -8,72 +9,135 @@ import { hostProbesAllowed } from './node-runtime.js';
 import { getEnvCaseInsensitive } from './win-system-exe.js';
 
 const CTRL_CHAR_RE = /[\x00-\x1f\x7f]/;
+const NON_WS_CTRL_RE_G = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g;
 const ANSI_CSI_RE_G = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
+const ANSI_OSC_RE_G = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
 const WINGET_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{1,95}$/;
-const WINGET_PROBE_TIMEOUT_MS = 4000;
-const WINGET_SYNC_TIMEOUT_MS = 2500;
-const WINGET_SYNC_BUDGET_MS = 4000;
+const WINGET_PROBE_TIMEOUT_MS = 8000;
+const WINGET_SYNC_TIMEOUT_MS = 4000;
+const WINGET_SYNC_BUDGET_MS = 8000;
 const WINGET_CACHE_TTL_MS = 10 * 60 * 1000;
 const WINGET_MAX_STDOUT_BYTES = 64 * 1024;
-const WINGET_ASYNC_CONCURRENCY = 4;
+const WINGET_ASYNC_CONCURRENCY = 2;
 
 const EXCLUDED_MSI_PATH_RE =
-  /(?:^|\/)(?:microsoft\/windowsapps|program files(?: \(x86\))?\/windowsapps|site-packages|dist-packages|pipx\/venvs|uv\/tools|\.venv|venv|virtualenv|conda|miniconda\d*|anaconda\d*|mambaforge|pyenv(?:-win)?|node_modules|\.cargo\/bin|\.bun\/bin|scoop|chocolatey)\//i;
+  /(?:^|\/)(?:microsoft\/windowsapps|program files(?: \((?:x86|arm)\))?\/windowsapps|site-packages|dist-packages|pipx\/venvs|uv\/tools|\.venv|venv|virtualenv|conda|miniconda\d*|anaconda\d*|mambaforge|pyenv(?:-win)?|node_modules|\.cargo\/bin|\.bun\/bin|scoop|chocolatey)\//i;
 const PYTHON_SCRIPTS_RE = /\/python[^/]*\/scripts\//i;
-const DIRECT_WINGET_PKG_RE = /\/(?:microsoft|program files(?: \(x86\))?)\/winget\/packages\//i;
+const DIRECT_WINGET_PKG_RE = /\/(?:microsoft|program files(?: \((?:x86|arm)\))?)\/winget\/packages\//i;
 const DIRECT_WINGET_LINKS_RE = /\/winget\/links\//i;
-const STANDARD_PROGRAM_FILES_RE = /^[a-z]:\/program files(?: \(x86\))?\//i;
+const STANDARD_PROGRAM_FILES_RE = /^[a-z]:\/program files(?: \((?:x86|arm)\))?\//i;
 const STANDARD_LOCAL_PROGRAMS_RE = /^[a-z]:\/users\/[^/]+\/appdata\/local\/programs\//i;
+const EXTENDED_WIN_DRIVE_RE = /^\\\\\?\\([A-Za-z]:[\\/])/;
+const WINGET_TABLE_SEP_RE = /^-{5,}$/;
+const WINGET_SOURCE_ERROR_RE =
+  /(?:failed when searching source|source requires|source agreements|agreement|msstore|0x8a150045|0x8a15000f|0x8a15000e|unexpected error occurred)/i;
 
 /** @type {Map<string, { owned: boolean, at: number }>} */
 const sharedWingetOwnerCache = new Map();
 
+function stripExtendedWinDrivePrefix(raw) {
+  return raw.replace(EXTENDED_WIN_DRIVE_RE, '$1');
+}
+
 function isUncPath(raw) {
   if (typeof raw !== 'string') return false;
-  return /^(?:\\\\|\/\/|\\\\\?\\UNC\\)/i.test(raw.trim());
+  const trimmed = raw.trim();
+  if (EXTENDED_WIN_DRIVE_RE.test(trimmed)) return false;
+  return /^(?:\\\\|\/\/|\\\\\?\\UNC\\)/i.test(trimmed);
 }
 
 function normalizeWinPath(raw) {
   if (typeof raw !== 'string') return '';
-  const cleaned = raw.replace(/^"|"$/g, '').trim();
+  const cleaned = stripExtendedWinDrivePrefix(raw.replace(/^"|"$/g, '').trim());
   if (!cleaned || CTRL_CHAR_RE.test(cleaned) || isUncPath(cleaned)) return '';
   const norm = path.win32.normalize(cleaned.replace(/\//g, '\\')).replace(/\\/g, '/');
   const stripped = norm.length > 1 && !/^[A-Za-z]:\/$/.test(norm) ? norm.replace(/\/+$/, '') : norm;
   return stripped.toLowerCase();
 }
 
-/**
- * Return true when `rawPath` lives inside a direct WinGet portable package or Links directory
- * (both user-scope `%LOCALAPPDATA%\Microsoft\WinGet\{Links,Packages}` and machine-scope `%ProgramFiles%\WinGet\{Links,Packages}`).
- *
- * @param {string | null | undefined} rawPath
- * @returns {boolean}
- */
-export function isDirectWingetUtilityPath(rawPath) {
-  if (typeof rawPath !== 'string' || !rawPath || CTRL_CHAR_RE.test(rawPath)) return false;
-  const norm = rawPath.replace(/\\/g, '/').toLowerCase();
-  return DIRECT_WINGET_LINKS_RE.test(norm) || DIRECT_WINGET_PKG_RE.test(norm);
+function resolveOptionalRealpath(rawPath, opts = {}) {
+  const isWin = typeof opts.platform === 'string' ? opts.platform === 'win32' : IS_WIN;
+  if (!isWin || typeof rawPath !== 'string' || !rawPath) return null;
+  const realpathFn =
+    typeof opts.realpathSync === 'function'
+      ? opts.realpathSync
+      : typeof opts.platform !== 'string' || opts.platform === process.platform
+        ? fs.realpathSync?.native || fs.realpathSync
+        : null;
+  if (!realpathFn) return null;
+  try {
+    const resolved = realpathFn(rawPath);
+    return typeof resolved === 'string' && resolved ? resolved : null;
+  } catch {
+    // Missing or unreadable target falls back to the literal path.
+    return null;
+  }
+}
+
+function isDirectWingetNormalizedPath(norm) {
+  return Boolean(norm && (DIRECT_WINGET_LINKS_RE.test(norm) || DIRECT_WINGET_PKG_RE.test(norm)));
 }
 
 /**
- * Return true when `rawPath` is a Windows MSI/EXE installer location (Program Files, Program Files (x86),
- * or `%LOCALAPPDATA%\Programs`) that could be owned by a WinGet package like `GitHub.cli`
- * (`C:\Program Files\GitHub CLI\gh.exe`), excluding direct WinGet dirs, WindowsApps, Windows system dirs,
- * Python Scripts/venvs, and other package managers.
+ * Return true when `rawPath` (or its resolved Windows physical path) lives inside a direct WinGet
+ * portable package or Links directory (both user-scope `%LOCALAPPDATA%\Microsoft\WinGet\{Links,Packages}`
+ * and machine-scope `%ProgramFiles%\WinGet\{Links,Packages}`, including Windows ARM64).
  *
  * @param {string | null | undefined} rawPath
- * @param {{ platform?: string, env?: Record<string, string | undefined>, localAppDataDir?: string | null }} [opts]
+ * @param {{ platform?: string, realpathSync?: (p: string) => string }} [opts]
+ * @returns {boolean}
+ */
+export function isDirectWingetUtilityPath(rawPath, opts = {}) {
+  if (typeof rawPath !== 'string' || !rawPath || CTRL_CHAR_RE.test(rawPath) || isUncPath(rawPath)) return false;
+  const cleaned = stripExtendedWinDrivePrefix(rawPath.replace(/^"|"$/g, '').trim());
+  if (!cleaned) return false;
+  const norm = cleaned.replace(/\\/g, '/').toLowerCase();
+  if (isDirectWingetNormalizedPath(norm)) return true;
+  const real = resolveOptionalRealpath(rawPath, opts);
+  if (!real || CTRL_CHAR_RE.test(real) || isUncPath(real)) return false;
+  const normReal = stripExtendedWinDrivePrefix(real.replace(/^"|"$/g, '').trim()).replace(/\\/g, '/').toLowerCase();
+  return isDirectWingetNormalizedPath(normReal);
+}
+
+function isExcludedMsiNormPath(norm) {
+  if (!norm) return true;
+  if (isDirectWingetNormalizedPath(norm)) return true;
+  if (/^[a-z]:\/windows\//.test(norm)) return true;
+  return EXCLUDED_MSI_PATH_RE.test(norm) || PYTHON_SCRIPTS_RE.test(norm);
+}
+
+function matchesMsiRoots(norm, roots) {
+  if (STANDARD_PROGRAM_FILES_RE.test(norm) || STANDARD_LOCAL_PROGRAMS_RE.test(norm)) return true;
+  for (const root of roots) {
+    const normRoot = normalizeWinPath(root);
+    if (normRoot && norm.startsWith(`${normRoot}/`)) return true;
+  }
+  return false;
+}
+
+/**
+ * Return true when `rawPath` (or its resolved Windows physical path, e.g. from an 8.3 short path or
+ * symlink/junction) is a Windows MSI/EXE installer location (Program Files, Program Files (x86),
+ * Program Files (Arm), or `%LOCALAPPDATA%\Programs`) that could be owned by a WinGet package like
+ * `GitHub.cli` (`C:\Program Files\GitHub CLI\gh.exe`), excluding direct WinGet dirs, WindowsApps,
+ * Windows system dirs, Python Scripts/venvs, and other package managers.
+ *
+ * @param {string | null | undefined} rawPath
+ * @param {{ platform?: string, env?: Record<string, string | undefined>, localAppDataDir?: string | null, realpathSync?: (p: string) => string }} [opts]
  * @returns {boolean}
  */
 export function isWindowsMsiUtilityPath(rawPath, opts = {}) {
   const isWin = typeof opts.platform === 'string' ? opts.platform === 'win32' : IS_WIN;
   if (!isWin) return false;
   const norm = normalizeWinPath(rawPath);
-  if (!norm) return false;
-  if (isDirectWingetUtilityPath(norm)) return false;
-  if (/^[a-z]:\/windows\//.test(norm)) return false;
-  if (EXCLUDED_MSI_PATH_RE.test(norm) || PYTHON_SCRIPTS_RE.test(norm)) return false;
-  if (STANDARD_PROGRAM_FILES_RE.test(norm) || STANDARD_LOCAL_PROGRAMS_RE.test(norm)) return true;
+  if (isExcludedMsiNormPath(norm)) return false;
+
+  const realRaw = resolveOptionalRealpath(rawPath, opts);
+  let normReal = '';
+  if (realRaw) {
+    normReal = normalizeWinPath(realRaw);
+    if (isExcludedMsiNormPath(normReal)) return false;
+  }
 
   const canReadEnv =
     (opts.env && typeof opts.env === 'object') ||
@@ -83,6 +147,7 @@ export function isWindowsMsiUtilityPath(rawPath, opts = {}) {
   const roots = [
     getEnvCaseInsensitive(envObj, 'ProgramFiles'),
     getEnvCaseInsensitive(envObj, 'ProgramFiles(x86)'),
+    getEnvCaseInsensitive(envObj, 'ProgramFiles(Arm)'),
     getEnvCaseInsensitive(envObj, 'ProgramW6432'),
   ];
   const localAppData =
@@ -90,10 +155,8 @@ export function isWindowsMsiUtilityPath(rawPath, opts = {}) {
     String(getEnvCaseInsensitive(envObj, 'LOCALAPPDATA') || '').trim();
   if (localAppData) roots.push(path.win32.join(localAppData, 'Programs'));
 
-  for (const root of roots) {
-    const normRoot = normalizeWinPath(root);
-    if (normRoot && norm.startsWith(`${normRoot}/`)) return true;
-  }
+  if (matchesMsiRoots(norm, roots)) return true;
+  if (normReal && matchesMsiRoots(normReal, roots)) return true;
   return false;
 }
 
@@ -148,6 +211,14 @@ export function extractValidatedWingetId(u) {
   return act ? act.args[2] : null;
 }
 
+function cleanWingetOutput(stdout) {
+  return stdout
+    .replace(/\uFEFF/g, '')
+    .replace(ANSI_OSC_RE_G, '')
+    .replace(ANSI_CSI_RE_G, '')
+    .replace(NON_WS_CTRL_RE_G, ' ');
+}
+
 /**
  * Check whether `winget list --id <wingetId> -e` stdout reports `wingetId` as an exact whitespace-delimited token.
  *
@@ -160,16 +231,94 @@ export function parseWingetListHasPackageId(stdout, wingetId) {
   const target = wingetId.trim();
   if (!WINGET_ID_RE.test(target)) return false;
   const targetLower = target.toLowerCase();
-  const clean = stdout.replace(ANSI_CSI_RE_G, '');
+  const clean = cleanWingetOutput(stdout);
   for (const tok of clean.split(/\s+/)) {
     if (tok && tok.toLowerCase() === targetLower) return true;
   }
   return false;
 }
 
+const WINGET_VERSION_TOKEN_RE = /^(?:v?\d+(?:\.\d+){0,3}(?:[-+][A-Za-z0-9._-]+)?|unknown)$/i;
+
+function hasWingetVersionAfterId(tokens, idIndex) {
+  if (idIndex < 0 || idIndex + 1 >= tokens.length) return false;
+  const next = tokens[idIndex + 1];
+  if (WINGET_VERSION_TOKEN_RE.test(next)) return true;
+  if ((next === '<' || next === '>' || next === '<=' || next === '>=') && idIndex + 2 < tokens.length) {
+    return WINGET_VERSION_TOKEN_RE.test(tokens[idIndex + 2]);
+  }
+  return false;
+}
+
+/**
+ * Stricter table-row check used when `winget list` exits non-zero (e.g. partial source failure when
+ * `msstore` fails or requires agreements while `winget` still emitted the package table). Requires
+ * a horizontal separator line (`-----`) followed by a data row containing `wingetId` as an exact
+ * token immediately followed by a version column token.
+ *
+ * @param {string | null | undefined} stdout
+ * @param {string | null | undefined} wingetId
+ * @returns {boolean}
+ */
+export function parseWingetListTableHasPackageId(stdout, wingetId) {
+  if (typeof stdout !== 'string' || !stdout || typeof wingetId !== 'string') return false;
+  const target = wingetId.trim();
+  if (!WINGET_ID_RE.test(target)) return false;
+  const targetLower = target.toLowerCase();
+  const lines = cleanWingetOutput(stdout).split(/\r?\n|\r/);
+  let inTable = false;
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) {
+      if (inTable) inTable = false;
+      continue;
+    }
+    if (!inTable) {
+      if (WINGET_TABLE_SEP_RE.test(trimmed)) inTable = true;
+      continue;
+    }
+    const tokens = trimmed.split(/\s+/);
+    const idIdx = tokens.findIndex((tok) => tok.toLowerCase() === targetLower);
+    if (idIdx >= 1 && hasWingetVersionAfterId(tokens, idIdx)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function isCleanNotFoundOutput(stdout, stderr) {
   const combined = `${stdout || ''}\n${stderr || ''}`.toLowerCase();
-  return combined.includes('no installed package found') && !combined.includes('agreement');
+  return (
+    combined.includes('no installed package found') &&
+    !WINGET_SOURCE_ERROR_RE.test(combined)
+  );
+}
+
+function shouldRetryWithWingetSource(res) {
+  if (!res || res.ok || res.timedOut || res.aborted) return false;
+  if (typeof res.error === 'string' && /ENOENT/i.test(res.error)) return false;
+  if (isCleanNotFoundOutput(res.stdout, res.stderr)) return false;
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  return WINGET_SOURCE_ERROR_RE.test(combined);
+}
+
+function isWingetProbeResultOwned(res, wingetId) {
+  if (!res || res.timedOut || res.aborted) return false;
+  if (res.ok) return parseWingetListHasPackageId(res.stdout, wingetId);
+  if (!res.error && parseWingetListTableHasPackageId(res.stdout, wingetId)) return true;
+  return false;
+}
+
+function buildWingetResolveOpts(opts, env, platform) {
+  return {
+    env,
+    platform,
+    ...(typeof opts.homeDir === 'string' && opts.homeDir.trim() ? { homeDir: opts.homeDir } : {}),
+    ...(typeof opts.localAppDataDir === 'string' && opts.localAppDataDir.trim()
+      ? { localAppDataDir: opts.localAppDataDir }
+      : {}),
+    ...(typeof opts.cwd === 'string' && opts.cwd.trim() ? { cwd: opts.cwd } : {}),
+  };
 }
 
 function isWingetProbeAllowed(opts, hasInjectedRunner) {
@@ -199,12 +348,13 @@ function isWingetProbeAllowed(opts, hasInjectedRunner) {
  *   timeoutMs?: number,
  *   budgetMs?: number,
  *   now?: () => number,
+ *   realpathSync?: (p: string) => string,
  *   resolveCommand?: (cmd: string, opts?: any) => { ok: boolean, path?: string, env?: any, cwd?: string },
  *   runner?: (cmd: string, args: string[], opts: any) => { ok: boolean, stdout?: string, stderr?: string, timedOut?: boolean, error?: string | null },
  * }} [opts]
  * @returns {{ isOwned: (wingetId: string, activePath: string) => boolean }}
  * @feature subprocess
- * @boundary Runs read-only `winget list --id <wingetId> -e --disable-interactivity` (no agreement acceptance) with shell: false and a bounded timeout to detect WinGet-managed MSI utility installs.
+ * @boundary Runs read-only `winget list --id <wingetId> -e --disable-interactivity` (and on source/agreement errors, retries with `--source winget`; never accepts agreements) with shell: false and a bounded timeout to detect WinGet-managed MSI utility installs.
  */
 export function createWingetUtilityOwnerResolver(opts = {}) {
   const injectedRunner = typeof opts.runner === 'function' ? opts.runner : null;
@@ -231,21 +381,44 @@ export function createWingetUtilityOwnerResolver(opts = {}) {
       wingetResolved = null;
       return null;
     }
-    const res = opts.resolveCommand('winget', {
-      env,
-      platform,
-      ...(typeof opts.homeDir === 'string' && opts.homeDir.trim() ? { homeDir: opts.homeDir } : {}),
-      ...(typeof opts.cwd === 'string' && opts.cwd.trim() ? { cwd: opts.cwd } : {}),
-    });
+    const res = opts.resolveCommand('winget', buildWingetResolveOpts(opts, env, platform));
     wingetResolved = res?.ok && res.path ? { path: res.path, env: res.env, cwd: res.cwd } : null;
     return wingetResolved;
+  };
+
+  const runSyncQuery = (exe, args) => {
+    const remainingMs = budgetMs - spentMs;
+    if (remainingMs <= 0) return null;
+    const runOpts = {
+      timeoutMs: Math.min(timeoutMs, remainingMs),
+      env: exe.env,
+      cwd: exe.cwd,
+      maxBuffer: WINGET_MAX_STDOUT_BYTES,
+    };
+    const startedAt = now();
+    let res = null;
+    try {
+      res = injectedRunner ? injectedRunner(exe.path, args, runOpts) : captureSubprocessSync(exe.path, args, runOpts);
+    } catch {
+      // Inconclusive probe error: leave ownership false without poisoning shared cache.
+      res = null;
+    }
+    spentMs += Math.max(0, now() - startedAt);
+    return res;
   };
 
   return {
     isOwned(wingetId, activePath) {
       if (!enabled) return false;
       if (typeof wingetId !== 'string' || !WINGET_ID_RE.test(wingetId)) return false;
-      if (!isWindowsMsiUtilityPath(activePath, { platform, env, localAppDataDir: opts.localAppDataDir })) {
+      if (
+        !isWindowsMsiUtilityPath(activePath, {
+          platform,
+          env,
+          localAppDataDir: opts.localAppDataDir,
+          realpathSync: opts.realpathSync,
+        })
+      ) {
         return false;
       }
       const key = wingetId.toLowerCase();
@@ -257,41 +430,47 @@ export function createWingetUtilityOwnerResolver(opts = {}) {
           return hit.owned;
         }
       }
-      const remainingMs = budgetMs - spentMs;
-      if (remainingMs <= 0) return false;
+      if (budgetMs - spentMs <= 0) return false;
       const exe = resolveWinget();
       if (!exe) {
         scanLocal.set(key, false);
         return false;
       }
-      const args = ['list', '--id', wingetId, '-e', '--disable-interactivity'];
-      const runOpts = {
-        timeoutMs: Math.min(timeoutMs, remainingMs),
-        env: exe.env,
-        cwd: exe.cwd,
-        maxBuffer: WINGET_MAX_STDOUT_BYTES,
-      };
-      const startedAt = now();
-      let res = null;
-      try {
-        res = injectedRunner ? injectedRunner(exe.path, args, runOpts) : captureSubprocessSync(exe.path, args, runOpts);
-      } catch {
-        // Inconclusive probe error: leave ownership false without poisoning shared cache.
-        res = null;
-      }
-      spentMs += Math.max(0, now() - startedAt);
+      let res = runSyncQuery(exe, ['list', '--id', wingetId, '-e', '--disable-interactivity']);
       if (!res || res.timedOut) {
         scanLocal.set(key, false);
         return false;
       }
+      if (isWingetProbeResultOwned(res, wingetId)) {
+        scanLocal.set(key, true);
+        if (useSharedCache) sharedWingetOwnerCache.set(key, { owned: true, at: now() });
+        return true;
+      }
       if (res.ok) {
-        const owned = parseWingetListHasPackageId(res.stdout, wingetId);
-        scanLocal.set(key, owned);
-        if (useSharedCache) sharedWingetOwnerCache.set(key, { owned, at: now() });
-        return owned;
+        scanLocal.set(key, false);
+        if (useSharedCache) sharedWingetOwnerCache.set(key, { owned: false, at: now() });
+        return false;
       }
       if (typeof res.error === 'string' && /ENOENT/i.test(res.error)) {
         wingetResolved = null;
+        scanLocal.set(key, false);
+        return false;
+      }
+      if (shouldRetryWithWingetSource(res) && budgetMs - spentMs > 0) {
+        const retryRes = runSyncQuery(exe, ['list', '--id', wingetId, '-e', '--source', 'winget', '--disable-interactivity']);
+        if (retryRes && !retryRes.timedOut) {
+          res = retryRes;
+          if (isWingetProbeResultOwned(res, wingetId)) {
+            scanLocal.set(key, true);
+            if (useSharedCache) sharedWingetOwnerCache.set(key, { owned: true, at: now() });
+            return true;
+          }
+          if (res.ok) {
+            scanLocal.set(key, false);
+            if (useSharedCache) sharedWingetOwnerCache.set(key, { owned: false, at: now() });
+            return false;
+          }
+        }
       }
       scanLocal.set(key, false);
       if (useSharedCache && !res.error && isCleanNotFoundOutput(res.stdout, res.stderr)) {
@@ -311,6 +490,7 @@ export function createWingetUtilityOwnerResolver(opts = {}) {
  *   platform?: string,
  *   env?: Record<string, string | undefined>,
  *   homeDir?: string,
+ *   localAppDataDir?: string | null,
  *   cwd?: string,
  *   signal?: AbortSignal | null,
  *   timeoutMs?: number,
@@ -326,7 +506,7 @@ export function createWingetUtilityOwnerResolver(opts = {}) {
  * }} [opts]
  * @returns {Promise<boolean>}
  * @feature subprocess
- * @boundary Asynchronously runs read-only `winget list --id <wingetId> -e --disable-interactivity` (no agreement acceptance) with shell: false, AbortSignal, and a bounded timeout to detect WinGet-managed MSI utility installs.
+ * @boundary Asynchronously runs read-only `winget list --id <wingetId> -e --disable-interactivity` (and on source/agreement errors, retries with `--source winget`; never accepts agreements) with shell: false, AbortSignal, and a bounded timeout to detect WinGet-managed MSI utility installs.
  */
 export async function probeWingetUtilityPackageAsync(wingetId, opts = {}) {
   if (typeof wingetId !== 'string' || !WINGET_ID_RE.test(wingetId)) return false;
@@ -353,12 +533,7 @@ export async function probeWingetUtilityPackageAsync(wingetId, opts = {}) {
         const mod = await import('./utilities.js');
         resolveFn = mod.resolveStandaloneInstallerCommand;
       }
-      const r = resolveFn('winget', {
-        env: opts.env,
-        platform,
-        ...(typeof opts.homeDir === 'string' && opts.homeDir.trim() ? { homeDir: opts.homeDir } : {}),
-        ...(typeof opts.cwd === 'string' && opts.cwd.trim() ? { cwd: opts.cwd } : {}),
-      });
+      const r = resolveFn('winget', buildWingetResolveOpts(opts, opts.env, platform));
       resolved = r?.ok && r.path ? { path: r.path, env: r.env, cwd: r.cwd } : null;
     }
     if (!resolved || !resolved.path) return false;
@@ -369,24 +544,48 @@ export async function probeWingetUtilityPackageAsync(wingetId, opts = {}) {
   const run = injectedRun || captureSubprocess;
   const timeoutMs =
     Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? Math.trunc(opts.timeoutMs) : WINGET_PROBE_TIMEOUT_MS;
-  let res = null;
-  try {
-    res = await run(cmdPath, ['list', '--id', wingetId, '-e', '--disable-interactivity'], {
-      ...runOpts,
-      timeoutMs,
-      signal: opts.signal || undefined,
-      maxStdoutBytes: WINGET_MAX_STDOUT_BYTES,
-      unrefTimer: true,
-    });
-  } catch {
-    // Inconclusive async probe failure: leave ownership false without caching.
+  const deadline = now() + timeoutMs;
+  const execQuery = async (args, queryTimeoutMs) => {
+    try {
+      return await run(cmdPath, args, {
+        ...runOpts,
+        timeoutMs: queryTimeoutMs,
+        signal: opts.signal || undefined,
+        maxStdoutBytes: WINGET_MAX_STDOUT_BYTES,
+        unrefTimer: true,
+      });
+    } catch {
+      // Inconclusive async probe failure: leave ownership false without caching.
+      return null;
+    }
+  };
+
+  let res = await execQuery(['list', '--id', wingetId, '-e', '--disable-interactivity'], timeoutMs);
+  if (!res || res.timedOut || res.aborted || opts.signal?.aborted) return false;
+  if (isWingetProbeResultOwned(res, wingetId)) {
+    if (useSharedCache) sharedWingetOwnerCache.set(key, { owned: true, at: now() });
+    return true;
+  }
+  if (res.ok) {
+    if (useSharedCache) sharedWingetOwnerCache.set(key, { owned: false, at: now() });
     return false;
   }
-  if (!res || res.timedOut || res.aborted || opts.signal?.aborted) return false;
-  if (res.ok) {
-    const owned = parseWingetListHasPackageId(res.stdout, wingetId);
-    if (useSharedCache) sharedWingetOwnerCache.set(key, { owned, at: now() });
-    return owned;
+  const remainingMs = Math.trunc(deadline - now());
+  if (shouldRetryWithWingetSource(res) && remainingMs > 0 && !opts.signal?.aborted) {
+    const retryRes = await execQuery(
+      ['list', '--id', wingetId, '-e', '--source', 'winget', '--disable-interactivity'],
+      remainingMs
+    );
+    if (!retryRes || retryRes.timedOut || retryRes.aborted || opts.signal?.aborted) return false;
+    res = retryRes;
+    if (isWingetProbeResultOwned(res, wingetId)) {
+      if (useSharedCache) sharedWingetOwnerCache.set(key, { owned: true, at: now() });
+      return true;
+    }
+    if (res.ok) {
+      if (useSharedCache) sharedWingetOwnerCache.set(key, { owned: false, at: now() });
+      return false;
+    }
   }
   if (useSharedCache && !res.error && isCleanNotFoundOutput(res.stdout, res.stderr)) {
     sharedWingetOwnerCache.set(key, { owned: false, at: now() });
@@ -416,6 +615,7 @@ export function resolveScanWingetOwnerResolver(opts, scanCtx, resolveCommand) {
     offline: opts?.offline,
     configOffline: opts?.configOffline,
     runner: opts?.wingetProbeRunner,
+    realpathSync: opts?.realpathSync,
     resolveCommand,
   });
 }
@@ -440,6 +640,7 @@ export function resolveScanWingetOwnerResolver(opts, scanCtx, resolveCommand) {
  *   offline?: boolean,
  *   configOffline?: boolean,
  *   isRowExcluded?: (row: any) => boolean,
+ *   realpathSync?: (p: string) => string,
  *   resolveCommand?: (cmd: string, opts?: any) => { ok: boolean, path?: string, env?: any, cwd?: string },
  *   runCapture?: (cmd: string, args: string[], opts: any) => Promise<any>,
  *   now?: () => number,
@@ -467,11 +668,18 @@ export async function refineWingetUtilityOwnershipAsync(rows, catalogEntries, op
     if (!row || !row.installed || !row.activePath) continue;
     if (row.source !== 'PATH' && row.source !== 'user-bin') continue;
     if (typeof opts.isRowExcluded === 'function' && opts.isRowExcluded(row)) continue;
-    if (!isWindowsMsiUtilityPath(row.activePath, { platform, env, localAppDataDir: opts.localAppDataDir })) {
+    if (
+      !isWindowsMsiUtilityPath(row.activePath, {
+        platform,
+        env,
+        localAppDataDir: opts.localAppDataDir,
+        realpathSync: opts.realpathSync,
+      })
+    ) {
       continue;
     }
     const catalogEntry = catalogById.get(row.id) || null;
-    const upgradeAction = pickValidatedWingetUpgrade(catalogEntry || row);
+    const upgradeAction = pickValidatedWingetUpgrade(catalogEntry) || pickValidatedWingetUpgrade(row);
     if (!upgradeAction) continue;
     const wingetId = upgradeAction.args[2];
     const key = wingetId.toLowerCase();
@@ -492,12 +700,7 @@ export async function refineWingetUtilityOwnershipAsync(rows, catalogEntries, op
         const mod = await import('./utilities.js');
         resolveFn = mod.resolveStandaloneInstallerCommand;
       }
-      const r = resolveFn('winget', {
-        env,
-        platform,
-        ...(typeof opts.homeDir === 'string' && opts.homeDir.trim() ? { homeDir: opts.homeDir } : {}),
-        ...(typeof opts.cwd === 'string' && opts.cwd.trim() ? { cwd: opts.cwd } : {}),
-      });
+      const r = resolveFn('winget', buildWingetResolveOpts(opts, env, platform));
       if (!r?.ok || !r.path) return;
       resolvedWinget = { path: r.path, env: r.env, cwd: r.cwd };
     } catch {
