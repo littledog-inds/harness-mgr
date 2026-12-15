@@ -289,35 +289,35 @@ function escapeRegExpLiteral(str) {
  */
 export function buildOriginWorkspaceMaskers(originCwd, homeDir) {
   if (typeof originCwd !== 'string' || !originCwd.trim()) return [];
-  const raw = path.resolve(originCwd);
-  const real = realpathSafe(raw);
-  const variants = new Set();
-  const addVariants = (cand) => {
-    if (!cand || cand === path.parse(cand).root) return;
-    const stripped = cand.replace(/[\\/]+$/, '');
-    if (!stripped || stripped === '~') return;
-    variants.add(stripped);
-    variants.add(stripped.replace(/\\/g, '/'));
-    if (stripped.includes('/')) variants.add(stripped.replace(/\//g, '\\'));
+  const trimmed = originCwd.trim();
+  const raw = path.resolve(trimmed);
+  const stripNonRoot = (/** @type {string | null | undefined} */ cand) => {
+    const s = cand ? cand.replace(/[\\/]+$/, '') : '';
+    const winRoot = cand ? path.win32.parse(cand).root.replace(/[\\/]+$/, '') : '';
+    return !s || s === '~' || /^[A-Za-z]:$/.test(s) || (!!winRoot && s === winRoot) ? '' : s;
   };
-  for (const cand of [raw, real]) {
-    if (!cand || cand === path.parse(cand).root) continue;
-    addVariants(cand);
+  const variants = new Set();
+  const addVariants = (/** @type {string} */ cand) => {
+    const s = stripNonRoot(cand);
+    if (!s) return;
+    variants.add(s);
+    variants.add(s.replace(/\\/g, '/'));
+    if (s.includes('/')) variants.add(s.replace(/\//g, '\\'));
+  };
+  const cands = path.posix.isAbsolute(trimmed) || path.win32.isAbsolute(trimmed) ? [trimmed, raw, realpathSafe(raw)] : [raw, realpathSafe(raw)];
+  for (const cand of cands) {
+    const s = stripNonRoot(cand);
+    if (!s) continue;
+    addVariants(s);
     const homeRedacted = redactDoctorHomePath(cand, { homeDir });
-    if (homeRedacted && homeRedacted !== cand && (homeRedacted.startsWith('~/') || homeRedacted.startsWith('~\\'))) {
-      addVariants(homeRedacted);
-    }
+    if (homeRedacted && homeRedacted !== cand && (homeRedacted.startsWith('~/') || homeRedacted.startsWith('~\\'))) addVariants(homeRedacted);
     const sentinel = '/__hm_ws__';
-    const homeRedactedExact = redactDoctorHomePath(`${cand.replace(/[\\/]+$/, '')}${sentinel}`, { homeDir });
-    if (homeRedactedExact && homeRedactedExact.endsWith(sentinel)) {
-      const exactPrefix = homeRedactedExact.slice(0, -sentinel.length);
-      if (exactPrefix.startsWith('~/') || exactPrefix.startsWith('~\\')) addVariants(exactPrefix);
-    }
+    const homeExact = redactDoctorHomePath(`${s}${sentinel}`, { homeDir });
+    const exactPrefix = homeExact && homeExact.endsWith(sentinel) ? homeExact.slice(0, -sentinel.length) : '';
+    if (exactPrefix.startsWith('~/') || exactPrefix.startsWith('~\\')) addVariants(exactPrefix);
   }
   const flags = process.platform === 'win32' ? 'gi' : 'g';
-  return [...variants]
-    .sort((a, b) => b.length - a.length)
-    .map((v) => new RegExp(escapeRegExpLiteral(v), flags));
+  return [...variants].sort((a, b) => b.length - a.length).map((v) => new RegExp(escapeRegExpLiteral(v), flags));
 }
 
 function maskOriginWorkspaceText(text, maskers) {

@@ -497,7 +497,29 @@ test('#1026 review fixes: split env strips inherited token, forwards HM_CACHE_DI
     triggerScope: 'host',
     originCwd: '/srv/client-private-clip',
   });
-  assert.ok(!wrappedOrigin.includes('client-private-clip'), 'buildSandboxClipboardBundle must mask originCwd');
+  assert.ok(!wrappedOrigin.includes('client-private-clip'), 'buildSandboxClipboardBundle must mask POSIX originCwd across platforms');
+  const nativeOrigin = path.join(root, 'native-private-clip');
+  const wrappedNativeOrigin = buildSandboxClipboardBundle(`Error at ${path.join(nativeOrigin, 'app.js')}`, {
+    allowWrite: false,
+    trigger: 'run-modal',
+    triggerScope: 'host',
+    originCwd: nativeOrigin,
+  });
+  assert.ok(!wrappedNativeOrigin.includes('native-private-clip'), 'buildSandboxClipboardBundle must mask native originCwd');
+  const wrappedWinOrigin = buildSandboxClipboardBundle('Error at C:\\srv\\win-private-clip\\app.js', {
+    allowWrite: false,
+    trigger: 'run-modal',
+    triggerScope: 'host',
+    originCwd: 'C:\\srv\\win-private-clip',
+  });
+  assert.ok(!wrappedWinOrigin.includes('win-private-clip'), 'buildSandboxClipboardBundle must mask Windows originCwd across platforms');
+  const wrappedWinRoot = buildSandboxClipboardBundle('Drive C:\\stays intact', {
+    allowWrite: false,
+    trigger: 'run-modal',
+    triggerScope: 'host',
+    originCwd: 'C:\\',
+  });
+  assert.ok(wrappedWinRoot.includes('Drive C:\\stays intact'), 'buildSandboxClipboardBundle must not mask drive roots');
 
   // 6. HandoffController enforces effective remoteControl.readonly even when allowMutations is true
   const remoteSessions = [];
