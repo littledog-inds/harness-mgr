@@ -124,12 +124,12 @@ function normalizeSha256(raw) {
  * @param {unknown} raw
  * @returns {string}
  */
-function sanitizeActivityTargetPath(raw) {
+function sanitizeActivityTargetPath(raw, homeDir = undefined) {
   if (typeof raw !== 'string') return '';
   const trimmed = raw.trim();
   if (!trimmed) return '';
   if (/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(trimmed)) return '[REDACTED_PATH]';
-  const redacted = redactSensitiveOutput(trimmed)
+  const redacted = redactSensitiveOutput(trimmed, homeDir ? { homeDir, homeBoundaryOnly: true } : { homeBoundaryOnly: true })
     .replace(ENV_ASSIGN_RE, '$1$2=[REDACTED]')
     .replace(AUTH_PATH_RE, '[REDACTED_PATH]')
     .replace(/(\[REDACTED(?:_PATH)?\])\]+/g, '$1')
@@ -143,7 +143,7 @@ function sanitizeActivityTargetPath(raw) {
  * Normalize an arbitrary record into the strict activity-log schema (unknown keys are dropped).
  *
  * @param {unknown} raw
- * @param {{ now?: number }} [opts]
+ * @param {{ now?: number, homeDir?: string }} [opts]
  * @returns {import('./types.js').ActivityEntry | null}
  * @feature secret-redaction
  * @boundary Allow-lists the activity-log schema and redacts summary, targets, error, command, and Doctor fix ledger fields (ruleId, ruleVersion, fixAction, targetPath, backupId, beforeSha256, afterSha256, hmVersion) so no unvetted key or raw secret is written to or rendered from activity.jsonl.
@@ -169,7 +169,7 @@ export function sanitizeActivityEntry(raw, opts = {}) {
   const ruleId = redactActivityText(src.ruleId, MAX_RULE_ID_CHARS);
   const ruleVersion = redactActivityText(src.ruleVersion, MAX_VERSION_CHARS);
   const fixAction = redactActivityText(src.fixAction, MAX_FIX_ACTION_CHARS);
-  const targetPath = sanitizeActivityTargetPath(src.targetPath);
+  const targetPath = sanitizeActivityTargetPath(src.targetPath, opts.homeDir);
   const backupId = redactActivityText(src.backupId, MAX_BACKUP_ID_CHARS);
   const beforeSha256 = normalizeSha256(src.beforeSha256);
   const afterSha256 = normalizeSha256(src.afterSha256);
@@ -335,7 +335,7 @@ function serializeBounded(entries) {
  * Append one redacted record. Never throws: a failed append must not fail the command that produced it.
  *
  * @param {unknown} rawEntry
- * @param {{ configDir?: string, enabled?: boolean, config?: Record<string, unknown> | null, now?: number, lockWaitMs?: number, platform?: string }} [opts]
+ * @param {{ configDir?: string, homeDir?: string, enabled?: boolean, config?: Record<string, unknown> | null, now?: number, lockWaitMs?: number, platform?: string }} [opts]
  * @returns {{ ok: boolean, written: boolean, reason?: string, code?: string | null, entry?: import('./types.js').ActivityEntry, path?: string }}
  * @feature config-writes
  * @boundary Appends one redacted JSON line to <configDir>/activity.jsonl through a single O_APPEND|O_NOFOLLOW descriptor (0600), and while holding an O_EXCL writer lock atomically rewrites the file when it would exceed 500 entries or 512 KiB; writes nothing when activityLogEnabled is false.
@@ -345,7 +345,7 @@ export function appendActivity(rawEntry, opts = {}) {
   let releaseLock = null;
   let releaseWrite = null;
   try {
-    const entry = sanitizeActivityEntry(rawEntry, { now: opts.now });
+    const entry = sanitizeActivityEntry(rawEntry, { now: opts.now, homeDir: opts.homeDir });
     if (!entry) return { ok: false, written: false, reason: 'invalid-entry' };
     if (isUnisolatedTestRunner(opts)) return { ok: true, written: false, reason: 'test-runner', entry };
     if (!isActivityLogEnabled(opts)) return { ok: true, written: false, reason: 'disabled', entry };

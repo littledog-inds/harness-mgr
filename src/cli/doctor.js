@@ -30,6 +30,7 @@ import { isQuietMode } from './plain.js';
 import { runDedupeRemovalPlan } from '../updater.js';
 import { isRemoteOrWslUncPath, resolveLocalPathSafe } from '../ecosystem/shared.js';
 import { formatNodeRuntimeSummary } from '../node-runtime.js';
+import { projectDoctorFixOutcomeRecord } from '../doctor/fix-ledger.js';
 import {
   FIXABLE_DOCTOR_KINDS,
   FIX_TIERS,
@@ -107,6 +108,43 @@ function expandFixPathAlias(ctx) {
   return { ...ctx, flags: new Set([...flags, '--fix']), positional: ['hm-shadowed'] };
 }
 
+function validateDoctorModeFlags(flags, { isFixMode, isBugReportMode, isProjectMode, isSafeOnly, hasDryRunFlag, hasYesFlag }) {
+  if (
+    !isBugReportMode &&
+    ['--open', '--gh', '--save', '--output', '-o', '--title', '--description'].some((f) => flags.has(f))
+  ) {
+    throw new CliError(
+      'Options `--open`, `--gh`, `--save`, `--output`, `-o`, `--title`, and `--description` on `hm doctor` require `--bug-report`.',
+      { exitCode: 2, code: 'INVALID_OPTION', hint: "Run 'hm doctor --bug-report --open' or standalone 'hm bug-report --open'." }
+    );
+  }
+  if (isBugReportMode && (isFixMode || flags.has('--report') || isProjectMode)) {
+    throw new CliError('Option `--bug-report` cannot be combined with `--fix`, `--report`, or `--project`.', {
+      exitCode: 2,
+      code: 'CONFLICTING_OPTIONS',
+      hint: "Run 'hm doctor --bug-report [--open|--gh|--save <path>|--json]'.",
+    });
+  }
+  if ((isSafeOnly || flags.has('--globs') || flags.has('--paths') || flags.has('--disable-model-invocation')) && !isFixMode) {
+    const f = isSafeOnly ? '--safe-only' : flags.has('--globs') ? '--globs' : flags.has('--paths') ? '--paths' : '--disable-model-invocation';
+    throw new CliError(`Option \`${f}\` requires \`--fix\`.`, { exitCode: 2, code: 'INVALID_OPTION', hint: "Run 'hm doctor --fix --dry-run' to preview automated fixes." });
+  }
+  if (hasDryRunFlag && !isFixMode) {
+    throw new CliError('Option `--dry-run`/`-n` on `hm doctor` requires `--fix`.', {
+      exitCode: 2,
+      code: 'INVALID_OPTION',
+      hint: "Run 'hm doctor --fix --dry-run' to preview fixable issues without modifying disk.",
+    });
+  }
+  if (hasYesFlag && !isFixMode && !(isBugReportMode && flags.has('--gh'))) {
+    throw new CliError('Option `--yes`/`-y` on `hm doctor` requires `--fix` or `--bug-report --gh`.', {
+      exitCode: 2,
+      code: 'INVALID_OPTION',
+      hint: "Run 'hm doctor --fix --yes' or 'hm doctor --bug-report --gh --yes'.",
+    });
+  }
+}
+
 export async function cmdDoctor(rawCtx) {
   const ctx = expandFixPathAlias(rawCtx);
   const { flags, positional, signal, cliCwd, cliFormat } = ctx;
@@ -153,65 +191,14 @@ export async function cmdDoctor(rawCtx) {
   const targetCwd = flags.has('--cwd') ? resolveValidatedDirFlag(cliCwd) : null;
 
   const isFixMode = flags.has('--fix');
-  const isAuditFixesMode = flags.has('--audit-fixes');
   const isBugReportMode = flags.has('--bug-report');
   const isSafeOnly = flags.has('--safe-only');
   const hasDryRunFlag = isDryRun(flags);
   const hasYesFlag = flags.has('--yes') || flags.has('-y');
 
-  if (
-    !isBugReportMode &&
-    (flags.has('--open') ||
-      flags.has('--gh') ||
-      flags.has('--save') ||
-      flags.has('--output') ||
-      flags.has('-o') ||
-      flags.has('--title') ||
-      flags.has('--description'))
-  ) {
-    throw new CliError(
-      'Options `--open`, `--gh`, `--save`, `--output`, `-o`, `--title`, and `--description` on `hm doctor` require `--bug-report`.',
-      {
-        exitCode: 2,
-        code: 'INVALID_OPTION',
-        hint: "Run 'hm doctor --bug-report --open' or standalone 'hm bug-report --open'.",
-      }
-    );
-  }
-  if (isBugReportMode && (isFixMode || flags.has('--report') || isProjectMode)) {
-    throw new CliError('Option `--bug-report` cannot be combined with `--fix`, `--report`, or `--project`.', {
-      exitCode: 2,
-      code: 'CONFLICTING_OPTIONS',
-      hint: "Run 'hm doctor --bug-report [--open|--gh|--save <path>|--json]'.",
-    });
-  }
-  if ((isSafeOnly || flags.has('--globs') || flags.has('--paths') || flags.has('--disable-model-invocation')) && !isFixMode) {
-    const f = isSafeOnly ? '--safe-only' : flags.has('--globs') ? '--globs' : flags.has('--paths') ? '--paths' : '--disable-model-invocation';
-    throw new CliError(`Option \`${f}\` requires \`--fix\`.`, { exitCode: 2, code: 'INVALID_OPTION', hint: "Run 'hm doctor --fix --dry-run' to preview automated fixes." });
-  }
-  if (hasDryRunFlag && !isFixMode) {
-    throw new CliError('Option `--dry-run`/`-n` on `hm doctor` requires `--fix`.', {
-      exitCode: 2,
-      code: 'INVALID_OPTION',
-      hint: "Run 'hm doctor --fix --dry-run' to preview fixable issues without modifying disk.",
-    });
-  }
-  if (hasYesFlag && !isFixMode && !(isBugReportMode && flags.has('--gh'))) {
-    throw new CliError('Option `--yes`/`-y` on `hm doctor` requires `--fix` or `--bug-report --gh`.', {
-      exitCode: 2,
-      code: 'INVALID_OPTION',
-      hint: "Run 'hm doctor --fix --yes' or 'hm doctor --bug-report --gh --yes'.",
-    });
-  }
+  validateDoctorModeFlags(flags, { isFixMode, isBugReportMode, isProjectMode, isSafeOnly, hasDryRunFlag, hasYesFlag });
 
-  if (isAuditFixesMode) {
-    const conflicts = ['--fix', '--project', '--report', '--bug-report', '--live', '--allow-workspace-mcp'].filter((f) => flags.has(f));
-    if (conflicts.length > 0 || positional.length > 0 || effectiveFormat === 'github') {
-      throw new CliError(
-        '`hm doctor --audit-fixes` cannot be combined with `--fix`, `--project`, `--report`, `--bug-report`, `--live`, `--format github`, or a positional argument.',
-        { exitCode: 2, code: 'CONFLICTING_OPTIONS', hint: 'Run `hm doctor --audit-fixes [--json] [--ci] [--strict]`.' }
-      );
-    }
+  if (flags.has('--audit-fixes')) {
     const { runDoctorAuditFixesCli } = await import('../doctor/fix-audit.js');
     runDoctorAuditFixesCli(ctx, { effectiveFormat, isCiMode, isStrictMode });
     return;
@@ -1800,43 +1787,7 @@ export async function runDoctorFixCli(
     return { ...rec, ...extra };
   };
 
-  const projectOutcomeRecord = (r) => ({
-    key: r.key ?? null,
-    kind: r.kind ?? null,
-    fixTier: r.fixTier ?? getItemFixTier(r),
-    title: r.title ?? null,
-    status: r.status ?? null,
-    ok: Boolean(r.ok),
-    ...(r.targetPath ? { targetPath: r.targetPath } : {}),
-    ...(r.message ? { message: r.message } : {}),
-    ...(r.backupId ? { backupId: r.backupId } : {}),
-    ...(r.ruleId ? { ruleId: r.ruleId, ruleVersion: r.ruleVersion ?? null, fixAction: r.fixAction ?? null } : {}),
-    ...(r.beforeSha256 ? { beforeSha256: r.beforeSha256 } : {}), ...(r.afterSha256 ? { afterSha256: r.afterSha256 } : {}),
-    ...(r.verification ? { verification: r.verification } : {}),
-    ...(r.backupPath ? { backupPath: r.backupPath } : {}),
-    ...(r.manifestPath ? { manifestPath: r.manifestPath } : {}),
-    ...(Number.isFinite(r.freedBytes) && r.freedBytes > 0 ? { freedBytes: r.freedBytes } : {}),
-    ...(Number.isFinite(r.removedCount) ? { removedCount: r.removedCount } : {}),
-    ...(r.warnings?.length ? { warnings: r.warnings } : {}),
-    ...(r.error ? { error: r.error } : {}),
-    ...(r.kind === 'hm-shadowed'
-      ? {
-          kept: r.kept ?? null,
-          removed:
-            r.status === 'skipped' || r.status === 'noop'
-              ? []
-              : Array.isArray(r.removed)
-                ? r.removed
-                : [],
-          skipped: Array.isArray(r.skipped) ? r.skipped : [],
-          ...(r.partial && Array.isArray(r.leftoverDirs) && r.leftoverDirs.length > 0
-            ? { partial: true, leftoverDirs: r.leftoverDirs }
-            : {}),
-          dryRun: false,
-          configPreserved: true,
-        }
-      : {}),
-  });
+  const projectOutcomeRecord = (r) => projectDoctorFixOutcomeRecord(r, getItemFixTier);
 
   const buildHmShadowedTopLevelFields = (records) => {
     if (kindFilter !== 'hm-shadowed') return {};

@@ -249,7 +249,7 @@ export const UX_SURFACES = Object.freeze([
     seedModal: 'text',
     routeKeys: [],
     openers: ['openReleaseNotesModal', 'openRedactedBundleModal'],
-    renderers: ['renderTextModal', 'buildManualGuidanceModal'],
+    renderers: ['renderTextModal', 'buildManualGuidanceModal', 'buildDoctorFixAuditModal'],
     keypressFiles: ['src/tui/keypress/viewer-modals.js'],
   }),
   surface({

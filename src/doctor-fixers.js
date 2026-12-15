@@ -643,6 +643,25 @@ function readFileSingleFd(targetPath, maxBytes = MAX_FIX_TEXT_BYTES, fsOps = fs)
   }
 }
 
+function sameDirIdentity(a, b) {
+  if (a === b) return true;
+  try {
+    const sa = fs.lstatSync(a, { bigint: true });
+    const sb = fs.lstatSync(b, { bigint: true });
+    return sa.isDirectory() && sb.isDirectory() && sa.dev === sb.dev && sa.ino === sb.ino;
+  } catch {
+    return false;
+  }
+}
+
+function ancestorAtDepth(targetPath, depth) {
+  let cur = targetPath;
+  for (let i = 0; i < depth; i++) {
+    cur = path.dirname(cur);
+  }
+  return cur;
+}
+
 /**
  * Verify that neither `targetPath` nor any ancestor between `anchorDir` and `targetPath` is a symlink/junction,
  * and that the canonical realpath stays inside `anchorDir`.
@@ -658,14 +677,19 @@ export function verifyNoSymlinkedAncestors(anchorDir, targetPath, label = 'targe
   if (!anchorDir || !targetPath) {
     return { ok: false, error: `Invalid ${label} path` };
   }
+  const fsPlatform = process.platform === 'win32' ? 'win32' : platform;
   const absAnchor = path.resolve(anchorDir);
   const absTarget = path.resolve(targetPath);
-  if (!isPathInsideDir(absTarget, absAnchor, platform)) {
+  if (!isPathInsideDir(absTarget, absAnchor, fsPlatform)) {
     return { ok: false, error: `Refusing ${label} outside trusted root (${absAnchor})` };
   }
   const rel = path.relative(absAnchor, absTarget);
   const segs = rel ? rel.split(path.sep).filter(Boolean) : [];
-  let cur = absAnchor;
+  const targetAnchor = ancestorAtDepth(absTarget, segs.length);
+  if (!sameDirIdentity(absAnchor, targetAnchor)) {
+    return { ok: false, error: `Refusing ${label} outside trusted root (${absAnchor})` };
+  }
+  let cur = targetAnchor;
   for (const seg of segs) {
     cur = path.join(cur, seg);
     const lst = lstatSafe(cur);
@@ -678,7 +702,12 @@ export function verifyNoSymlinkedAncestors(anchorDir, targetPath, label = 'targe
   }
   const realAnchor = realpathSafe(absAnchor);
   const realTarget = realpathSafe(absTarget);
-  if (!realAnchor || !realTarget || !isPathInsideDir(realTarget, realAnchor, platform)) {
+  if (!realAnchor || !realTarget || !isPathInsideDir(realTarget, realAnchor, fsPlatform)) {
+    return { ok: false, error: `${label} realpath escapes trusted root` };
+  }
+  const realRel = path.relative(realAnchor, realTarget);
+  const realSegs = realRel ? realRel.split(path.sep).filter(Boolean) : [];
+  if (!sameDirIdentity(realAnchor, ancestorAtDepth(realTarget, realSegs.length))) {
     return { ok: false, error: `${label} realpath escapes trusted root` };
   }
   return { ok: true, realDir: realTarget, resolvedPath: absTarget };
@@ -7516,6 +7545,7 @@ async function finalizeDoctorFixApply(plan, rawResult, preBeforeSha256, startedA
   if (opts.skipActivityLog !== true) {
     const logOpts = {
       configDir: opts.configDir,
+      homeDir: opts.homeDir,
       source: /** @type {'cli' | 'tui'} */ (opts.source === 'tui' ? 'tui' : 'cli'),
       hmVersion: opts.hmVersion,
       beforeSha256,

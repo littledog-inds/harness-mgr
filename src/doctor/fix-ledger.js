@@ -364,15 +364,64 @@ export function buildDoctorFixLedgerEntry(plan, result, opts = {}) {
  *
  * @param {Record<string, any>} plan
  * @param {Record<string, any>} result
- * @param {{ configDir?: string, enabled?: boolean, config?: Record<string, unknown> | null, now?: number, source?: 'cli' | 'tui', hmVersion?: string, beforeSha256?: string | null, afterSha256?: string | null, durationMs?: number, platform?: string }} [opts]
+ * @param {{ configDir?: string, homeDir?: string, enabled?: boolean, config?: Record<string, unknown> | null, now?: number, source?: 'cli' | 'tui', hmVersion?: string, beforeSha256?: string | null, afterSha256?: string | null, durationMs?: number, platform?: string }} [opts]
  */
 export function recordDoctorFixActivity(plan, result, opts = {}) {
   const payload = buildDoctorFixLedgerEntry(plan, result, opts);
   return appendActivity(payload, {
     ...(opts.configDir ? { configDir: opts.configDir } : {}),
+    ...(opts.homeDir ? { homeDir: opts.homeDir } : {}),
     ...(typeof opts.enabled === 'boolean' ? { enabled: opts.enabled } : {}),
     ...(opts.config !== undefined ? { config: opts.config } : {}),
     ...(Number.isFinite(opts.now) ? { now: opts.now } : {}),
     ...(opts.platform ? { platform: opts.platform } : {}),
   });
+}
+
+/**
+ * Project a Doctor fix apply result into the stable JSON outcome record emitted by `hm doctor --fix --json`.
+ *
+ * @param {Record<string, any>} r
+ * @param {(item: any) => string} getItemFixTier
+ * @returns {Record<string, any>}
+ */
+export function projectDoctorFixOutcomeRecord(r, getItemFixTier) {
+  return {
+    key: r.key ?? null,
+    kind: r.kind ?? null,
+    fixTier: r.fixTier ?? getItemFixTier(r),
+    title: r.title ?? null,
+    status: r.status ?? null,
+    ok: Boolean(r.ok),
+    ...(r.targetPath ? { targetPath: r.targetPath } : {}),
+    ...(r.message ? { message: r.message } : {}),
+    ...(r.backupId ? { backupId: r.backupId } : {}),
+    ...(r.ruleId ? { ruleId: r.ruleId, ruleVersion: r.ruleVersion ?? null, fixAction: r.fixAction ?? null } : {}),
+    ...(r.beforeSha256 ? { beforeSha256: r.beforeSha256 } : {}),
+    ...(r.afterSha256 ? { afterSha256: r.afterSha256 } : {}),
+    ...(r.verification ? { verification: r.verification } : {}),
+    ...(r.backupPath ? { backupPath: r.backupPath } : {}),
+    ...(r.manifestPath ? { manifestPath: r.manifestPath } : {}),
+    ...(Number.isFinite(r.freedBytes) && r.freedBytes > 0 ? { freedBytes: r.freedBytes } : {}),
+    ...(Number.isFinite(r.removedCount) ? { removedCount: r.removedCount } : {}),
+    ...(r.warnings?.length ? { warnings: r.warnings } : {}),
+    ...(r.error ? { error: r.error } : {}),
+    ...(r.kind === 'hm-shadowed'
+      ? {
+          kept: r.kept ?? null,
+          removed:
+            r.status === 'skipped' || r.status === 'noop'
+              ? []
+              : Array.isArray(r.removed)
+                ? r.removed
+                : [],
+          skipped: Array.isArray(r.skipped) ? r.skipped : [],
+          ...(r.partial && Array.isArray(r.leftoverDirs) && r.leftoverDirs.length > 0
+            ? { partial: true, leftoverDirs: r.leftoverDirs }
+            : {}),
+          dryRun: false,
+          configPreserved: true,
+        }
+      : {}),
+  };
 }

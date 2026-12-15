@@ -10,7 +10,7 @@ import { readActivityLog } from '../activity-log.js';
 import { listBackupSnapshots } from '../backup.js';
 import { JSON_SCHEMA_VERSION } from '../json-contracts.js';
 import { c, cErr, getIconMode } from '../ansi.js';
-import { cleanSingleLine } from '../cli/shared.js';
+import { cleanSingleLine, CliError } from '../cli/shared.js';
 import { dividerLine, resolveCliColumns, wrapIndentedText } from '../cli/layout.js';
 import { isQuietMode } from '../cli/plain.js';
 import { redactDoctorHomePath, redactDoctorText } from '../doctor-tier3.js';
@@ -719,6 +719,15 @@ export function formatDoctorFixAuditText(audit, opts = {}) {
  * @param {{ effectiveFormat: string, isCiMode: boolean, isStrictMode: boolean, configDir?: string, homeDir?: string, backupDir?: string }} opts
  */
 export function runDoctorAuditFixesCli(ctx, { effectiveFormat, isCiMode, isStrictMode, configDir, homeDir, backupDir }) {
+  const flags = ctx?.flags || new Set();
+  const positional = Array.isArray(ctx?.positional) ? ctx.positional : [];
+  const conflicts = ['--fix', '--project', '--report', '--bug-report', '--live', '--allow-workspace-mcp'].filter((f) => flags.has(f));
+  if (conflicts.length > 0 || positional.length > 0 || effectiveFormat === 'github') {
+    throw new CliError(
+      '`hm doctor --audit-fixes` cannot be combined with `--fix`, `--project`, `--report`, `--bug-report`, `--live`, `--format github`, or a positional argument.',
+      { exitCode: 2, code: 'CONFLICTING_OPTIONS', hint: 'Run `hm doctor --audit-fixes [--json] [--ci] [--strict]`.' }
+    );
+  }
   const quiet = isQuietMode(ctx);
   const audit = auditPastDoctorFixes({
     ...(configDir ? { configDir } : {}),

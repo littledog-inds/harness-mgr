@@ -32,9 +32,10 @@ function getRetentionManagedStateDirs(homeDir) {
 
 export function isRetentionManagedStateDir(dirPath, homeDir = null, platform = process.platform) {
   if (typeof dirPath !== 'string' || !dirPath.trim()) return false;
+  const fsPlatform = process.platform === 'win32' ? 'win32' : platform;
   const resolved = path.resolve(dirPath.trim());
   const retentionDirs = getRetentionManagedStateDirs(homeDir || os.homedir());
-  if (retentionDirs.some((rmd) => isPathInsideDir(resolved, rmd, platform))) {
+  if (retentionDirs.some((rmd) => isPathInsideDir(resolved, rmd, fsPlatform))) {
     return true;
   }
   const segs = resolved
@@ -339,8 +340,9 @@ export function planCacheBloatFix(item, { FIX_TIERS, verifyNoSymlinkedAncestors 
       excludedRetentionDirs.push(resolved);
       continue;
     }
-    const anchor = localAppData && isPathInsideDir(resolved, localAppData, platform) ? localAppData : homeDir;
-    const check = verifyNoSymlinkedAncestors(anchor, resolved, 'cache directory', platform);
+    const fsPlatform = process.platform === 'win32' ? 'win32' : platform;
+    const anchor = localAppData && isPathInsideDir(resolved, localAppData, fsPlatform) ? localAppData : homeDir;
+    const check = verifyNoSymlinkedAncestors(anchor, resolved, 'cache directory', fsPlatform);
     if (!check.ok) {
       return { ...base, ok: false, status: 'failed', error: check.error };
     }

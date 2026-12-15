@@ -461,7 +461,7 @@ test('#923 AC3 CLI: hm doctor --audit-fixes [--json|--ci|--strict] end-to-end an
         afterSha256: sha256(badText),
         hmVersion: '2.15.0',
       },
-      { configDir: isoConfig }
+      { configDir: isoConfig, homeDir: isoHome }
     );
     assert.equal(appended.written, true);
 
@@ -633,10 +633,16 @@ test('#923 R1: post-fix verification never reads protected auth.json contents an
     fs.writeFileSync(authPath, JSON.stringify({ api_key: ['sk', 'dummy', '123456789012'].join('-') }), 'utf8');
     if (process.platform !== 'win32') fs.chmodSync(authPath, 0o600);
 
+    const mockMode600Fs = {
+      constants: { O_RDONLY: 0, O_NOFOLLOW: 0x20000, O_NONBLOCK: 0x800 },
+      openSync: () => 99,
+      fstatSync: () => ({ isFile: () => true, mode: 0o100600 }),
+      closeSync: () => {},
+    };
     const authVerify = await verifyDoctorFixPostApply(
       { kind: 'auth-perms', key: `auth-perms:${authPath}`, targetPath: authPath },
       { ok: true, status: 'applied', kind: 'auth-perms', targetPath: authPath },
-      { platform: 'linux', homeDir: tmp }
+      { platform: 'linux', homeDir: tmp, ...(process.platform === 'win32' ? { fsOps: mockMode600Fs } : {}) }
     );
     assert.equal(authVerify.ok, true, `auth-perms verify should pass without syntax-reading auth.json: ${JSON.stringify(authVerify.issues)}`);
     assert.equal(authVerify.syntaxOk, true);
@@ -681,9 +687,18 @@ test('#923 R2: ruleVersion precedence, exact targetPath spacing, TOML per-sectio
     assert.equal(v2Audit.findings[0].status, 'ok', 'v2 fix on hm 2.15.0 must NOT be flagged as retracted v1');
 
     // 2. Repeated spaces in targetPath are preserved; overlong paths become [PATH_TOO_LONG]
+    const spacedTildePath = '~/my  project/settings.json';
+    const spacedTildeEntry = sanitizeActivityEntry({ action: 'repair', ruleId: 'config-syntax:json', targetPath: spacedTildePath });
+    assert.equal(spacedTildeEntry?.targetPath, spacedTildePath);
     const spacedPath = path.join(tmp, 'my  project', 'settings.json');
-    const spacedEntry = sanitizeActivityEntry({ action: 'repair', ruleId: 'config-syntax:json', targetPath: spacedPath });
-    assert.equal(spacedEntry?.targetPath, spacedPath);
+    const spacedEntry = sanitizeActivityEntry({ action: 'repair', ruleId: 'config-syntax:json', targetPath: spacedPath }, { homeDir: tmp });
+    assert.equal(spacedEntry?.targetPath, path.join('~', 'my  project', 'settings.json'));
+    const siblingSpacePath = path.join(path.dirname(tmp), `${path.basename(tmp)} copy`, 'settings.json');
+    const siblingEntry = sanitizeActivityEntry(
+      { action: 'repair', ruleId: 'config-syntax:json', targetPath: siblingSpacePath },
+      { homeDir: tmp }
+    );
+    assert.ok(!siblingEntry?.targetPath?.startsWith('~ '), 'homeDir boundary must not rewrite sibling dir with space suffix into "~ copy/..."');
     const overlongEntry = sanitizeActivityEntry({ action: 'repair', ruleId: 'config-syntax:json', targetPath: `/tmp/${'a'.repeat(600)}/x.json` });
     assert.equal(overlongEntry?.targetPath, '[PATH_TOO_LONG]');
 
