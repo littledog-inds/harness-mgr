@@ -11,6 +11,22 @@ import { isPathInsideDir, lstatSafe } from '../fs-safe.js';
 import { normalizeFsPath } from '../platform.js';
 import { MAX_ECO_READ_BYTES, resolveLocalPathSafe, stripYamlScalar } from './shared.js';
 import { parseSkillFrontmatter } from './skill-frontmatter.js';
+import {
+  codeSpanAt,
+  extractSentence,
+  findExternalMarkdownLinkLabels,
+  findInlineCodeSpans,
+  hasTemplateOrGlobSuffix,
+  hasTraversalSegment,
+  inspectLineDirectives,
+  isColonExternalRepoPrefix,
+  isExternalRepoReference,
+  isIllustrativeReference,
+  isInsideRange,
+  isMarkdownLinkTarget,
+  isPlaceholderLink,
+  scanLineTokens,
+} from './skill-link-context.js';
 
 export const TIER3_DIRS = Object.freeze(['references', 'scripts']);
 const MAX_TIER3_DEPTH = 6;
@@ -165,11 +181,286 @@ export function parseSkillDisclosure(text, fallbackName = 'unknown') {
 /** Characters that end a link target in Markdown prose. */
 const LINK_TERMINATORS = new Set([' ', '\t', ')', '`', "'", '"', '<', '>', ']', '#', '?', '|', '*']);
 /** Characters allowed directly before a `references/` link. */
-const LINK_PREFIXES = new Set(['(', '`', '"', "'", '[', '<', ' ', '\t', ':']);
+const LINK_PREFIXES = new Set(['(', '`', '"', "'", '[', '<', '>', '*', ' ', '\t', ':']);
+const MAX_PARAGRAPH_WINDOW = 1024;
 
 /**
- * Find `references/...` and `scripts/...` link targets in a SKILL.md body, skipping fenced code.
- * Linear scan (no regex backtracking).
+ * @typedef {{
+ *   inFence: boolean,
+ *   maskedLine: string,
+ *   codeSpans: import('./skill-link-context.js').CodeSpan[],
+ *   lineSuppressed: boolean,
+ *   blockquoteDepth: number,
+ *   bqPrefixLen: number,
+ *   hasPipe: boolean,
+ *   isStandaloneBlock: boolean,
+ *   startsNewBlock: boolean,
+ *   paragraphCtx: { text: string, lineOffset: number, codeSpans: import('./skill-link-context.js').CodeSpan[] } | null,
+ * }} Tier3LineState
+ */
+
+/**
+ * True when `s` is a CommonMark thematic break (`---`, `***`, `___`) or Setext underline (`===`)
+ * in strict O(n) time without regex backtracking.
+ *
+ * @param {string} s
+ * @returns {boolean}
+ */
+function isThematicOrSetextLine(s) {
+  if (!s) return false;
+  const marker = s[0];
+  if (marker !== '-' && marker !== '*' && marker !== '_' && marker !== '=') return false;
+  let count = 0;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === marker) {
+      count++;
+    } else if (ch === ' ' || ch === '\t') {
+      if (marker === '=') {
+        for (let j = i + 1; j < s.length; j++) {
+          if (s[j] !== ' ' && s[j] !== '\t') return false;
+        }
+        break;
+      }
+    } else {
+      return false;
+    }
+  }
+  return marker === '=' ? count >= 1 : count >= 3;
+}
+
+/**
+ * True when `s` is a GFM table delimiter row (e.g. `--- | ---`, `| :---: | ---: |`) in O(n) time.
+ *
+ * @param {string} s
+ * @returns {boolean}
+ */
+function isTableDelimiterLine(s) {
+  let hasPipe = false;
+  let hasDash = false;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === '|') hasPipe = true;
+    else if (ch === '-') hasDash = true;
+    else if (ch !== ':' && ch !== ' ' && ch !== '\t') return false;
+  }
+  return hasPipe && hasDash;
+}
+
+/**
+ * True when `maskedLine` contains an unescaped `|` outside inline code spans from `startPos` onward.
+ *
+ * @param {string} maskedLine
+ * @param {import('./skill-link-context.js').CodeSpan[]} codeSpans
+ * @param {number} startPos
+ * @returns {boolean}
+ */
+function hasUnquotedPipe(maskedLine, codeSpans, startPos) {
+  let from = startPos;
+  while (from < maskedLine.length) {
+    const pipe = maskedLine.indexOf('|', from);
+    if (pipe === -1) return false;
+    const span = codeSpans.length > 0 ? codeSpanAt(codeSpans, pipe) : null;
+    if (span) {
+      from = span.end;
+      continue;
+    }
+    if (pipe > 0 && maskedLine[pipe - 1] === '\\') {
+      from = pipe + 1;
+      continue;
+    }
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Inspect leading blockquote markers and block-boundary syntax on a comment-masked Markdown line.
+ *
+ * @param {string} maskedLine
+ * @param {import('./skill-link-context.js').CodeSpan[]} codeSpans
+ * @returns {{ blockquoteDepth: number, bqPrefixLen: number, hasPipe: boolean, isStandaloneBlock: boolean, startsNewBlock: boolean }}
+ */
+function classifyMarkdownLine(maskedLine, codeSpans) {
+  let pos = 0;
+  let blockquoteDepth = 0;
+  while (pos < maskedLine.length) {
+    let spaces = 0;
+    while (spaces < 3 && pos + spaces < maskedLine.length && maskedLine[pos + spaces] === ' ') spaces++;
+    if (pos + spaces < maskedLine.length && maskedLine[pos + spaces] === '>') {
+      blockquoteDepth++;
+      pos += spaces + 1;
+      if (pos < maskedLine.length && maskedLine[pos] === ' ') pos++;
+    } else {
+      break;
+    }
+  }
+  const inner = maskedLine.slice(pos);
+  const innerTrim = inner.trimStart();
+  const isBlank = innerTrim.length === 0;
+  const isHeading = /^#{1,6}(?:\s|$)/.test(innerTrim);
+  const isThematicOrSetext = isThematicOrSetextLine(innerTrim);
+  const hasPipe = maskedLine.indexOf('|', pos) !== -1 && hasUnquotedPipe(maskedLine, codeSpans, pos);
+  const isTableRow = innerTrim.startsWith('|') || (hasPipe && isTableDelimiterLine(innerTrim));
+  const isRefDef = /^ {0,3}\[[^\]\r\n]+\]:/.test(inner);
+  const isListStart = /^(?:[-*+]|\d{1,9}[.)])\s+/.test(innerTrim);
+  const isStandaloneBlock = isBlank || isHeading || isThematicOrSetext || isTableRow || isRefDef;
+  return {
+    blockquoteDepth,
+    bqPrefixLen: pos,
+    hasPipe,
+    isStandaloneBlock,
+    startsNewBlock: isStandaloneBlock || isListStart,
+  };
+}
+
+/**
+ * True when `cur` is a soft-wrapped continuation of `prev` within the same Markdown paragraph/list item.
+ *
+ * @param {Tier3LineState} prev
+ * @param {Tier3LineState} cur
+ * @returns {boolean}
+ */
+function canJoinSoftLines(prev, cur) {
+  if (prev.inFence || cur.inFence) return false;
+  if (prev.lineSuppressed || cur.lineSuppressed) return false;
+  if (prev.isStandaloneBlock || cur.startsNewBlock) return false;
+  if (prev.hasPipe && cur.hasPipe) return false;
+  return prev.blockquoteDepth === cur.blockquoteDepth;
+}
+
+/**
+ * Create a lazy sequential line/paragraph scanner for `extractTier3Links` so each line is
+ * tokenized at most once while preserving fence, multiline HTML comment, and opt-out directive state.
+ *
+ * @param {string[]} lines
+ * @returns {{ getLineState: (idx: number) => Tier3LineState, getParagraphContext: (li: number) => { text: string, lineOffset: number, codeSpans: import('./skill-link-context.js').CodeSpan[] } }}
+ */
+function createTier3LineScanner(lines) {
+  /** @type {string | null} opening fence delimiter (``` or ~~~, 3+ chars) */
+  let fence = null;
+  let inHtmlComment = false;
+  let inExternalRegion = false;
+  let suppressNextLine = false;
+  /** @type {Tier3LineState[]} */
+  const lineStates = [];
+
+  /** @param {string} line @param {boolean} carryComment */
+  const pushProseState = (line, carryComment) => {
+    const tok = scanLineTokens(line, carryComment);
+    inHtmlComment = tok.inHtmlComment;
+    const dirState = tok.comments.length > 0 ? inspectLineDirectives(line, tok.comments) : null;
+    if (dirState?.startRegion) inExternalRegion = true;
+    const lineSuppressed = inExternalRegion || Boolean(dirState?.lineSuppress) || suppressNextLine;
+    if (dirState?.endRegion) inExternalRegion = false;
+    if (dirState?.nextLineSuppress) suppressNextLine = true;
+    else if (suppressNextLine && tok.maskedLine.trim().length > 0) suppressNextLine = false;
+    lineStates.push({
+      inFence: false,
+      maskedLine: tok.maskedLine,
+      codeSpans: tok.codeSpans,
+      lineSuppressed,
+      ...classifyMarkdownLine(tok.maskedLine, tok.codeSpans),
+      paragraphCtx: null,
+    });
+  };
+
+  const pushFenceState = () => {
+    lineStates.push({
+      inFence: true,
+      maskedLine: '',
+      codeSpans: [],
+      lineSuppressed: true,
+      blockquoteDepth: 0,
+      bqPrefixLen: 0,
+      hasPipe: false,
+      isStandaloneBlock: true,
+      startsNewBlock: true,
+      paragraphCtx: null,
+    });
+  };
+
+  /** @param {number} targetIdx */
+  const getLineState = (targetIdx) => {
+    while (lineStates.length <= targetIdx) {
+      const line = lines[lineStates.length];
+      if (inHtmlComment) {
+        pushProseState(line, true);
+        continue;
+      }
+      const trimmed = line.trimStart();
+      const fenceMatch = /^(?:`{3,}|~{3,})/.exec(trimmed);
+      if (fence === null) {
+        if (fenceMatch) {
+          fence = fenceMatch[0];
+          // A pending `<!-- hm-external -->` applies to this fenced block and must not leak past it.
+          suppressNextLine = false;
+          pushFenceState();
+          continue;
+        }
+      } else {
+        // CommonMark: a closing fence uses the same character, is at least as long, and has nothing after it.
+        const delim = fenceMatch ? fenceMatch[0] : '';
+        if (delim && delim[0] === fence[0] && delim.length >= fence.length && !trimmed.slice(delim.length).trim()) fence = null;
+        pushFenceState();
+        continue;
+      }
+      pushProseState(line, false);
+    }
+    return lineStates[targetIdx];
+  };
+
+  /** @param {number} li */
+  const getParagraphContext = (li) => {
+    const state = getLineState(li);
+    if (state.paragraphCtx) return state.paragraphCtx;
+    if (state.maskedLine.length > MAX_PARAGRAPH_WINDOW * 2 || state.isStandaloneBlock) {
+      state.paragraphCtx = { text: state.maskedLine, lineOffset: 0, codeSpans: state.codeSpans };
+      return state.paragraphCtx;
+    }
+    let pStart = li;
+    let beforeLen = 0;
+    while (pStart > 0) {
+      const prev = getLineState(pStart - 1);
+      if (!canJoinSoftLines(prev, lineStates[pStart])) break;
+      if (beforeLen + prev.maskedLine.length + 1 > MAX_PARAGRAPH_WINDOW) break;
+      beforeLen += prev.maskedLine.length + 1;
+      pStart--;
+    }
+    let pEnd = li;
+    let afterLen = 0;
+    while (pEnd + 1 < lines.length) {
+      const next = getLineState(pEnd + 1);
+      if (!canJoinSoftLines(lineStates[pEnd], next)) break;
+      if (afterLen + next.maskedLine.length + 1 > MAX_PARAGRAPH_WINDOW) break;
+      afterLen += next.maskedLine.length + 1;
+      pEnd++;
+    }
+    if (pStart === li && pEnd === li) {
+      state.paragraphCtx = { text: state.maskedLine, lineOffset: 0, codeSpans: state.codeSpans };
+      return state.paragraphCtx;
+    }
+    let text = '';
+    let lineOffset = 0;
+    for (let j = pStart; j <= pEnd; j++) {
+      if (j > pStart) text += ' ';
+      if (j === li) lineOffset = text.length;
+      const st = lineStates[j];
+      if (j > pStart && st.bqPrefixLen > 0) text += ' '.repeat(st.bqPrefixLen) + st.maskedLine.slice(st.bqPrefixLen);
+      else text += st.maskedLine;
+    }
+    const ctxCodeSpans = text.includes('`') ? findInlineCodeSpans(text) : [];
+    state.paragraphCtx = { text, lineOffset, codeSpans: ctxCodeSpans };
+    return state.paragraphCtx;
+  };
+
+  return { getLineState, getParagraphContext };
+}
+
+/**
+ * Find `references/...` and `scripts/...` link targets in a SKILL.md body, skipping fenced code,
+ * HTML comments (single- and multi-line), external-repo attributions, illustrative/placeholder
+ * examples, and lines marked with `<!-- hm-external -->`. Linear scan (no regex backtracking).
  *
  * @param {string} body
  * @param {number} [firstLine] 1-based line number of the body's first line in SKILL.md
@@ -181,40 +472,59 @@ export function extractTier3Links(body, firstLine = 1) {
   const seen = new Set();
   if (typeof body !== 'string' || !body) return out;
   const lines = body.split(/\r?\n/);
-  /** @type {string | null} opening fence delimiter (``` or ~~~, 3+ chars) */
-  let fence = null;
+  const { getLineState, getParagraphContext } = createTier3LineScanner(lines);
+
   for (let li = 0; li < lines.length && out.length < MAX_REFERENCE_LINKS; li++) {
-    const line = lines[li];
-    const trimmed = line.trimStart();
-    const fenceMatch = /^(?:`{3,}|~{3,})/.exec(trimmed);
-    if (fence === null) {
-      if (fenceMatch) {
-        fence = fenceMatch[0];
-        continue;
-      }
-    } else {
-      // CommonMark: a closing fence uses the same character, is at least as long, and has nothing after it.
-      const delim = fenceMatch ? fenceMatch[0] : '';
-      if (delim && delim[0] === fence[0] && delim.length >= fence.length && !trimmed.slice(delim.length).trim()) fence = null;
-      continue;
-    }
+    const state = getLineState(li);
+    if (state.inFence) continue;
+    const maskedLine = state.maskedLine;
+    if (!maskedLine.includes('/')) continue;
+    const codeSpans = state.codeSpans;
+    const externalLinkLabels = maskedLine.includes('](') ? findExternalMarkdownLinkLabels(maskedLine, codeSpans) : [];
     for (const dir of TIER3_DIRS) {
       const needle = `${dir}/`;
       let from = 0;
-      while (from < line.length) {
-        const idx = line.indexOf(needle, from);
+      while (from < maskedLine.length) {
+        const idx = maskedLine.indexOf(needle, from);
         if (idx === -1) break;
         from = idx + needle.length;
         let start = idx;
-        if (idx >= 2 && line[idx - 1] === '/' && line[idx - 2] === '.') start = idx - 2;
-        const before = start > 0 ? line[start - 1] : ' ';
+        if (idx >= 2 && maskedLine[idx - 1] === '/' && maskedLine[idx - 2] === '.') start = idx - 2;
+        const before = start > 0 ? maskedLine[start - 1] : ' ';
         if (!LINK_PREFIXES.has(before)) continue;
         let end = idx + needle.length;
-        while (end < line.length && !LINK_TERMINATORS.has(line[end]) && end - idx < MAX_REFERENCE_SPEC_LEN) end++;
-        let link = line.slice(idx, end);
+        while (end < maskedLine.length && !LINK_TERMINATORS.has(maskedLine[end]) && end - idx < MAX_REFERENCE_SPEC_LEN) end++;
+        let link = maskedLine.slice(idx, end);
         while (link.length > needle.length && /[.,:;!]$/.test(link)) link = link.slice(0, -1);
-        if (link.length <= needle.length || link.includes('{') || link.includes('$')) continue;
+        const trimmedEnd = idx + link.length;
+        if (
+          link.length <= needle.length ||
+          link.includes('{') ||
+          link.includes('$') ||
+          link.includes('<') ||
+          link.includes('>') ||
+          link.includes('*')
+        ) {
+          continue;
+        }
         if (seen.has(link)) continue;
+        if (externalLinkLabels.length > 0 && isInsideRange(externalLinkLabels, idx, trimmedEnd)) continue;
+        if (!hasTraversalSegment(link)) {
+          const lineCodeSpan = codeSpans.length > 0 ? codeSpanAt(codeSpans, idx) : null;
+          if (hasTemplateOrGlobSuffix(maskedLine, end, { inCodeSpan: Boolean(lineCodeSpan) })) continue;
+          if (state.lineSuppressed) continue;
+          if (lineCodeSpan || !isMarkdownLinkTarget(maskedLine, start)) {
+            if (isPlaceholderLink(link) || isColonExternalRepoPrefix(maskedLine, start)) continue;
+            const para = getParagraphContext(li);
+            const ctxIdx = para.lineOffset + idx;
+            const ctxStart = para.lineOffset + start;
+            const ctxEnd = para.lineOffset + trimmedEnd;
+            const ctxCodeSpan = para.codeSpans.length > 0 ? codeSpanAt(para.codeSpans, ctxIdx) : null;
+            const sentence = extractSentence(para.text, ctxCodeSpan ? ctxCodeSpan.start : ctxStart, para.codeSpans);
+            if (isExternalRepoReference({ line: para.text, start: ctxStart, end: ctxEnd, codeSpan: ctxCodeSpan, codeSpans: para.codeSpans, sentence })) continue;
+            if (isIllustrativeReference({ line: para.text, link, start: ctxStart, codeSpan: ctxCodeSpan, codeSpans: para.codeSpans, sentence })) continue;
+          }
+        }
         seen.add(link);
         out.push({ link, line: firstLine + li });
         if (out.length >= MAX_REFERENCE_LINKS) break;
@@ -243,7 +553,7 @@ export function findDanglingTier3Links(body, skillRealDir, firstLine = 1) {
     } catch {
       decoded = link;
     }
-    const segments = decoded.split('/').filter(Boolean);
+    const segments = (process.platform === 'win32' ? decoded.split(/[\\/]/) : decoded.split('/')).filter(Boolean);
     if (!isPathInsideDir(path.resolve(skillRealDir, ...segments), skillRealDir)) {
       out.push({ link, line, reason: 'outside-skill' });
       continue;

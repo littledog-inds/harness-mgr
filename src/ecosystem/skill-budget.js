@@ -330,7 +330,7 @@ export function lintSkillDisclosure({
         detail:
           ref.reason === 'outside-skill'
             ? `${shown}:${ref.line} links ${ref.link}, which resolves outside the skill directory. Keep references/ and scripts/ links inside the skill.`
-            : `${shown}:${ref.line} links ${ref.link}, but that file does not exist. The agent cannot load it on demand. Add the file or fix the link.`,
+            : `${shown}:${ref.line} links ${ref.link}, but that file does not exist. The agent cannot load it on demand. Add the file, fix the link, or mark an external/example path with <!-- hm-external -->.`,
         harness: null,
         path: copy.path,
         line: ref.line,

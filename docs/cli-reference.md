@@ -396,7 +396,7 @@ Harnesses load skills in three tiers. Tier 1 is the frontmatter `name` and `desc
 |---|---|---|
 | `skill-budget` | error / warn | A description over the agentskills.io maximum of 1,024 characters (error) or over `maxDescriptionChars` (warn). Total Tier 1 tokens for one harness over `maxDiscoveryTokens`. A body over `maxBodyLines` lines with no `references/` files. |
 | `skill-eager-load` | warn | A Cursor rule with `alwaysApply: true` and no `globs`. A startup `@import` that pulls in a `SKILL.md` or a skill's `references/` or `scripts/` file. |
-| `skill-broken-reference` | error | A `references/` or `scripts/` link in a `SKILL.md` body (outside code fences) that names a missing file or leaves the skill directory. |
+| `skill-broken-reference` | error | A `references/` or `scripts/` link in a `SKILL.md` body (outside code fences) that names a missing file or leaves the skill directory. Prose mentions attributed to an external repository (for example, ``from `owner/repo` ``), illustrative/placeholder examples, and lines marked with `<!-- hm-external -->` are skipped. |
 
 Set the limits in the [`hm.json`](./configuration.md#project-manifest-hmjson) `skills` field. `hm skills lint` exits `0` when it finds no errors, `1` on errors, and `1` on warnings too with `--strict`. A usage error exits `2`.
 
