@@ -373,13 +373,61 @@ const TOML_BARE_SCALAR_PATTERNS = [
   /^0b[01](?:_?[01])*$/,
   /^[+-]?(?:0|[1-9](?:_?[0-9])*)(?:\.[0-9](?:_?[0-9])*(?:[eE][+-]?[0-9](?:_?[0-9])*)?|[eE][+-]?[0-9](?:_?[0-9])*)$/,
   /^[+-]?(?:inf|nan)$/,
-  /^(?:\d{4}-\d{2}-\d{2}(?:[Tt ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-]\d{2}:\d{2})?)?|\d{2}:\d{2}:\d{2}(?:\.\d+)?)$/,
 ];
+
+const TOML_DATE_TIME_RE =
+  /^(\d{4})-(\d{2})-(\d{2})(?:[Tt ](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:([Zz])|([+-])(\d{2}):(\d{2}))?)?$/;
+const TOML_LOCAL_TIME_RE = /^(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?$/;
+
+function isValidTomlTimeParts(hour, minute, second, allowLeapSecond = false) {
+  return (
+    hour >= 0 &&
+    hour <= 23 &&
+    minute >= 0 &&
+    minute <= 59 &&
+    second >= 0 &&
+    second <= (allowLeapSecond ? 60 : 59)
+  );
+}
+
+function isValidTomlDateTime(s) {
+  const dt = TOML_DATE_TIME_RE.exec(s);
+  if (dt) {
+    const year = Number(dt[1]);
+    const month = Number(dt[2]);
+    const day = Number(dt[3]);
+    if (month < 1 || month > 12 || day < 1) return false;
+    const isLeap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+    const daysInMonth = [31, isLeap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
+    if (day > daysInMonth) return false;
+    const hasOffset = dt[7] !== undefined || dt[8] !== undefined;
+    let offMinutes = 0;
+    if (dt[8] !== undefined) {
+      const offH = Number(dt[9]);
+      const offM = Number(dt[10]);
+      if (offH < 0 || offH > 23 || offM < 0 || offM > 59) return false;
+      offMinutes = (dt[8] === '+' ? 1 : -1) * (offH * 60 + offM);
+    }
+    if (dt[4] !== undefined) {
+      const hour = Number(dt[4]);
+      const minute = Number(dt[5]);
+      const second = Number(dt[6]);
+      if (!isValidTomlTimeParts(hour, minute, second, hasOffset)) return false;
+      if (second === 60) {
+        const utcTotal = (((hour * 60 + minute - offMinutes) % 1440) + 1440) % 1440;
+        if (utcTotal !== 23 * 60 + 59) return false;
+      }
+    }
+    return true;
+  }
+  const tm = TOML_LOCAL_TIME_RE.exec(s);
+  return tm ? isValidTomlTimeParts(Number(tm[1]), Number(tm[2]), Number(tm[3]), false) : false;
+}
 
 function isValidTomlBareScalar(token) {
   const s = String(token ?? '').trim();
   if (!s) return false;
-  return TOML_BARE_SCALAR_PATTERNS.some((re) => re.test(s));
+  return TOML_BARE_SCALAR_PATTERNS.some((re) => re.test(s)) || isValidTomlDateTime(s);
 }
 
 function scanTomlValueFragment(str, lineNum, bracketStack, opts = {}) {

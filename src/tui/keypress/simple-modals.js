@@ -215,9 +215,10 @@ export async function handleSettingsModalKeypress(ctx, str, key) {
  * @returns {Promise<boolean>} true when the key was consumed.
  */
 export async function handleAdvisorModalKeypress(ctx, str, key) {
-  const { state, core, actions } = ctx;
+  const { state, runtime, core, actions } = ctx;
   const { render } = core;
-  handleAdvisorModalKey(state.advisorModal, str, key, actions.getAdvisorCallbacks?.());
+  const maxScroll = Math.max(0, Math.floor(Number(runtime?.lastHitMap?.advisorMaxScroll) || 0));
+  handleAdvisorModalKey(state.advisorModal, str, key, actions.getAdvisorCallbacks?.(), { maxScroll });
   render();
   return true;
 }

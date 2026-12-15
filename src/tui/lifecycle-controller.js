@@ -36,9 +36,20 @@ export class LifecycleController {
     this.autoBackupTimer = null;
     /** @type {Promise<unknown> | null} */
     this.autoBackupInFlight = null;
+    /** @type {Set<Promise<unknown>>} */
+    this.activeAdvisorOps = new Set();
+    this.trackAdvisorOp = (promise) => {
+      if (!promise || typeof promise.finally !== 'function') return promise;
+      this.activeAdvisorOps.add(promise);
+      promise.finally(() => this.activeAdvisorOps.delete(promise)).catch(() => {});
+      return promise;
+    };
     this.mutationBackupsPending = () => (cachedAutoBackupModule?.pendingMutationBackups() ?? 0) > 0;
     this.backupsBusy = () =>
-      this.activeBackupRestores.size > 0 || this.autoBackupInFlight !== null || this.mutationBackupsPending();
+      this.activeBackupRestores.size > 0 ||
+      this.autoBackupInFlight !== null ||
+      this.activeAdvisorOps.size > 0 ||
+      this.mutationBackupsPending();
   }
 
   settleExitPromise = (code = 0) => {
@@ -383,6 +394,7 @@ export class LifecycleController {
     let timer = null;
     const writers = [
       this.autoBackupInFlight,
+      ...this.activeAdvisorOps,
       this.mutationBackupsPending() ? cachedAutoBackupModule.settleMutationBackups() : null,
     ].filter(Boolean);
     const lockReleased =

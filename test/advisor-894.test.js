@@ -78,6 +78,7 @@ function createSandbox(prefix = 'hm-894-') {
       HM_CACHE_DIR: cacheDir,
       HM_NO_PATH_CHECK: '1',
       HM_NO_DEPRECATION: '1',
+      HM_DISABLE_HOST_DISCOVERY: '1',
       NO_COLOR: '1',
     },
     cleanup() {
@@ -705,7 +706,7 @@ test('#894 planHmRecommendations handles skipped-only session cleanly without wr
   assert.deepEqual(plan.skipped, ['auto-sync-skills']);
   assert.equal(plan.nextLastReviewedVersion, null);
 
-  const status = getAdvisorStatus(DEFAULT_CONFIG, { platform: 'darwin', isWsl: false });
+  const status = getAdvisorStatus(DEFAULT_CONFIG, { platform: 'darwin', isWsl: false }, { scope: 'hm' });
   assert.ok(status.totalCatalog === ADVISOR_CATALOG.length);
   assert.ok(status.pendingCount > 0);
 });

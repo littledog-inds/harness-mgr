@@ -1,20 +1,65 @@
 // TUI action controller: settings advisor
 
 import { setIconMode, setTheme } from '../../ansi.js';
-import { applyHmRecommendations, dismissAdvisorUpgradeNotice } from '../../advisor.js';
+import {
+  applyHarnessRecommendations,
+  applyHmRecommendations,
+  dismissAdvisorUpgradeNotice,
+  extractDetectedHarnessIds,
+  normalizeAdvisorScope,
+} from '../../advisor.js';
 import { createAdvisorModalState } from '../advisor.js';
 
+function resolveAdvisorSaveNotice(res, harnessRes, preBackup) {
+  if (!res?.ok) {
+    if (harnessRes?.wrote && harnessRes.changes?.length > 0) {
+      const changedFiles = [...new Set(harnessRes.changes.map((ch) => ch.displayPath))].join(', ');
+      const backupSuffix = harnessRes.backupId ? ` (backup ${harnessRes.backupId})` : '';
+      return {
+        level: 'warn',
+        text: `Could not save hm config.json (${res?.error || 'write error'}), but applied ${harnessRes.changes.length} external edit(s) to ${changedFiles}${backupSuffix}.`,
+      };
+    }
+    return { level: 'warn', text: `Could not save settings advisor changes: ${res?.error || 'write error'}` };
+  }
+  if (harnessRes?.code === 'BACKUP_FAILED') {
+    return {
+      level: 'warn',
+      text: `Settings Advisor: external harness edits aborted because backup failed (${harnessRes.error || 'backup error'}).`,
+    };
+  }
+  const harnessFailed = Boolean(harnessRes && !harnessRes.ok);
+  const extApplied = harnessRes?.changes?.length || 0;
+  const totalApplied = (res.changes?.length || 0) + extApplied;
+  if (harnessFailed && !res.wrote && extApplied === 0) {
+    return { level: 'warn', text: `Settings Advisor: external harness edit failed: ${harnessRes.error || 'write error'}` };
+  }
+  if (!res.wrote && extApplied === 0) return null;
+  const backupSuffix = harnessRes?.backupId ? ` (backup ${harnessRes.backupId})` : '';
+  const summary =
+    totalApplied > 0
+      ? `Settings Advisor: applied ${totalApplied} setting${totalApplied === 1 ? '' : 's'}${backupSuffix}`
+      : `Settings Advisor: saved ${(res.kept?.length || 0) + (res.dismissed?.length || 0) + (res.applied?.length || 0) + (harnessRes?.decisionRecords?.length || 0)} decision(s)`;
+  if (harnessFailed) return { level: 'warn', text: `${summary} — some harness edits failed: ${harnessRes.error}` };
+  if (preBackup && typeof preBackup.then !== 'function' && !preBackup.ok) {
+    return { level: 'warn', text: `${summary} (pre-session backup failed: ${preBackup.error})` };
+  }
+  return { level: 'ok', text: summary };
+}
+
 /**
- * Settings advisor modal & new-release notice actions.
+ * Settings advisor modal & new-release / newly-detected-harness notice actions.
  * @param {{ state: any, runtime: any, services: any, core: any, actions: Record<string, any> }} ctx
  */
 export function createAdvisorActions(ctx) {
-  const { state, services, core, actions } = ctx;
+  const { state, runtime, services, core, actions } = ctx;
   const { loadConfig, resolveIconMode } = services;
   const {
     stdout,
     env = process.env,
     iconOverride = null,
+    advisorAbortSignal = null,
+    trackAdvisorOp = null,
     applyOscProgressMode,
     applyUseGithubTokenConfig,
     resetFrameBuffer,
@@ -25,7 +70,15 @@ export function createAdvisorActions(ctx) {
     render,
   } = core;
 
-  function openAdvisorModal({ onlyNew = false, includeDecided = false, catalog = null } = {}) {
+  function openAdvisorModal({
+    onlyNew = false,
+    includeDecided = false,
+    scope = 'all',
+    catalog = null,
+    harnessCatalog = null,
+    homeDir = undefined,
+    detectedHarnesses = undefined,
+  } = {}) {
     state.filtering = false;
     state.settingsModal = null;
     state.welcomeModal = null;
@@ -38,8 +91,12 @@ export function createAdvisorActions(ctx) {
       env,
       onlyNew: Boolean(onlyNew),
       includeDecided: Boolean(includeDecided),
+      scope: normalizeAdvisorScope(scope, 'all'),
+      detectedHarnesses: detectedHarnesses !== undefined ? detectedHarnesses : state.harnesses,
+      homeDir,
       version: state.appVersion,
       catalog,
+      harnessCatalog,
     });
     render();
   }
@@ -59,46 +116,94 @@ export function createAdvisorActions(ctx) {
 
   function getAdvisorCallbacks() {
     return {
-      onSave: (decisions, { markReviewed = true } = {}) => {
+      onSave: (decisions, { markReviewed = true, detectedHarnessIds = null } = {}) => {
         const am = state.advisorModal;
-        const preBackup = decisions?.length ? services.snapshotSettingsSession?.(am || state) : null;
-        const res = applyHmRecommendations(decisions, {
-          config: am?.configSnapshot || state.config,
-          version: state.appVersion,
-          markReviewed,
-          catalog: am?.catalog || null,
-          saveConfigFn: (patch) => persistConfig(patch),
-        });
-        state.advisorModal = null;
-        if (!res?.ok) {
-          setNotice('warn', `Could not save settings advisor changes: ${res?.error || 'write error'}`);
-          render();
-          return;
-        }
-        if (res.wrote) {
-          applyLiveEffects(res.configPatch || {});
-          applyConfigState(res.config || loadConfig(), {
-            clearSessionViewOverride: 'viewMode' in (res.configPatch || {}),
-            clearSessionThemeOverride: 'theme' in (res.configPatch || {}),
-            clearSessionIconOverride: 'icons' in (res.configPatch || {}),
-          });
-          if (state.notice?.kind === 'advisor-upgrade') state.notice = null;
-          const summary = res.changes.length > 0
-            ? `Settings Advisor: applied ${res.changes.length} setting${res.changes.length === 1 ? '' : 's'} (${res.kept.length} kept, ${res.dismissed.length} dismissed)`
-            : `Settings Advisor: saved ${res.kept.length + res.dismissed.length + res.applied.length} decision(s)`;
-          setNotice('ok', summary);
-          if (preBackup && typeof preBackup.then !== 'function' && !preBackup.ok) {
-            setNotice('warn', `${summary} (pre-session backup failed: ${preBackup.error})`);
+        if (!am || am.saving) return;
+        am.saving = true;
+        const isCancelled = () => Boolean(runtime?.exited || advisorAbortSignal?.aborted);
+        const runSave = (async () => {
+          try {
+            if (isCancelled()) return;
+            const harnessEvalItems = (am.items || []).filter((r) => r.kind === 'harness');
+            const harnessIdSet = new Set(harnessEvalItems.map((r) => r.id));
+            const hmDecisions = (decisions || []).filter((d) => !harnessIdSet.has(d.id));
+            const harnessDecisions = (decisions || []).filter((d) => harnessIdSet.has(d.id));
+
+            const preBackup = hmDecisions.length ? services.snapshotSettingsSession?.(am || state) : null;
+            const harnessRes =
+              harnessDecisions.length > 0
+                ? await applyHarnessRecommendations(harnessDecisions, harnessEvalItems, {
+                    homeDir: am.homeDir,
+                    configDir: services.configDir,
+                    env,
+                    confirmExternalWrites: true,
+                    source: 'tui',
+                    signal: advisorAbortSignal,
+                    isCancelled,
+                    harnessCatalog: am.harnessCatalog || null,
+                    createBackupSnapshotFn: services.createBackupSnapshot,
+                  })
+                : null;
+            if (isCancelled() || harnessRes?.code === 'CANCELLED') return;
+
+            const harnessFailed = Boolean(harnessRes && !harnessRes.ok);
+            const allCompleted = markReviewed && !harnessFailed;
+            const effectiveMarkReviewed = allCompleted && am.scope === 'all';
+            const seenHarnesses =
+              allCompleted && am.scope !== 'hm' ? detectedHarnessIds || am.detectedHarnessIds || [] : [];
+
+            const res = applyHmRecommendations(hmDecisions, {
+              config: am.configSnapshot || state.config,
+              version: state.appVersion,
+              markReviewed: effectiveMarkReviewed,
+              catalog: am.catalog || null,
+              extraDecisions: harnessRes?.decisionRecords || [],
+              seenHarnesses,
+              loadLatestConfigFn: () =>
+                typeof services.loadConfigReadOnly === 'function' ? services.loadConfigReadOnly() : loadConfig(),
+              saveConfigFn: (patch, saveOpts) => persistConfig(patch, saveOpts?.expectedFields),
+            });
+            if (isCancelled()) return;
+            state.advisorModal = null;
+
+            if (res?.ok && res.wrote) {
+              applyLiveEffects(res.configPatch || {});
+              applyConfigState(res.config || loadConfig(), {
+                clearSessionViewOverride: 'viewMode' in (res.configPatch || {}),
+                clearSessionThemeOverride: 'theme' in (res.configPatch || {}),
+                clearSessionIconOverride: 'icons' in (res.configPatch || {}),
+              });
+              if (state.notice?.kind === 'advisor-upgrade') state.notice = null;
+            }
+
+            const notice = resolveAdvisorSaveNotice(res, harnessRes, preBackup);
+            if (notice) setNotice(notice.level, notice.text);
+            render();
+          } catch (err) {
+            if (isCancelled()) return;
+            state.advisorModal = null;
+            setNotice('warn', `Settings Advisor save failed: ${err?.message || 'unexpected error'}`);
+            render();
+          } finally {
+            am.saving = false;
           }
-        }
-        render();
+        })();
+        trackAdvisorOp?.(runSave);
+        return runSave;
       },
       onCancel: () => {
         state.advisorModal = null;
         render();
       },
       onReviewAll: () => {
-        openAdvisorModal({ onlyNew: false, includeDecided: true, catalog: state.advisorModal?.catalog || null });
+        openAdvisorModal({
+          onlyNew: false,
+          includeDecided: true,
+          scope: state.advisorModal?.scope || 'all',
+          catalog: state.advisorModal?.catalog || null,
+          harnessCatalog: state.advisorModal?.harnessCatalog || null,
+          homeDir: state.advisorModal?.homeDir,
+        });
       },
       onQuit: () => {
         triggerExit(0);
@@ -108,10 +213,23 @@ export function createAdvisorActions(ctx) {
 
   function dismissAdvisorNoticeAction() {
     const version = state.notice?.version || state.appVersion;
+    const ignoredSet = new Set(
+      (Array.isArray(state.config?.ignoredHarnesses) ? state.config.ignoredHarnesses : [])
+        .map((id) => String(id || '').trim().toLowerCase())
+        .filter(Boolean)
+    );
+    const dismissedHarnesses = [
+      ...(Array.isArray(state.notice?.detectedHarnesses) ? state.notice.detectedHarnesses : []),
+      ...extractDetectedHarnessIds(state.harnesses).filter((id) => !ignoredSet.has(id)),
+    ];
     state.notice = null;
     state.toast = null;
+    const readLatest = () =>
+      typeof services.loadConfigReadOnly === 'function' ? services.loadConfigReadOnly() : loadConfig();
     const res = dismissAdvisorUpgradeNotice(version, {
-      saveConfigFn: (patch) => services.saveConfigSafe(patch),
+      dismissedHarnesses,
+      loadLatestConfigFn: readLatest,
+      saveConfigFn: (patch, saveOpts) => services.saveConfigSafe(patch, saveOpts),
     });
     if (res?.ok && res.config) {
       applyConfigState(res.config);

@@ -680,6 +680,8 @@ test('#304: checkConfigSurfaceParity passes on live repo and fails on missing Pr
     'advisorDecisions',
     'advisorLastReviewedVersion',
     'advisorNoticeDismissedVersion',
+    'advisorNoticeDismissedHarnesses',
+    'advisorSeenHarnesses',
   ]);
   assert.deepEqual(PREFS_OR_FILE_ONLY_CONFIG_KEYS, [
     'ui',
@@ -689,6 +691,8 @@ test('#304: checkConfigSurfaceParity passes on live repo and fails on missing Pr
     'advisorDecisions',
     'advisorLastReviewedVersion',
     'advisorNoticeDismissedVersion',
+    'advisorNoticeDismissedHarnesses',
+    'advisorSeenHarnesses',
   ]);
 
   // Build an isolated copy of the 4 parity-checked files to simulate adding a new DEFAULT_CONFIG key

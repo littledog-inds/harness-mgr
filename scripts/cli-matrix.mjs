@@ -3213,6 +3213,8 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'update', option: '(nonexistent)', args: ['update', 'nonexistent-harness-xyz'], expectExit: [1] },
     { command: 'config', option: 'theme list', args: ['config', 'theme', 'list'], expectExit: [0] },
     { command: 'setup', option: '--json', args: ['setup', '--json'], expectExit: [0], expectJson: true },
+    { command: 'setup', option: '--scope harnesses --json', args: ['setup', '--scope', 'harnesses', '--json'], expectExit: [0], expectJson: true },
+    { command: 'setup', option: '--scope hm --json', args: ['setup', '--scope', 'hm', '--json'], expectExit: [0], expectJson: true },
     { command: 'setup', option: '--apply-recommended --dry-run --json', args: ['setup', '--apply-recommended', '--dry-run', '--json'], expectExit: [0], expectJson: true },
     { command: 'setup', option: '--reset --dry-run --json', args: ['setup', '--reset', '--dry-run', '--json'], expectExit: [0], expectJson: true },
     { command: 'log', option: '--action --limit', args: ['log', '--action', 'update', '--limit', '5'], expectExit: [0] },

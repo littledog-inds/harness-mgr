@@ -386,12 +386,6 @@ export class InventoryController {
       }
     }
 
-    if (themeSelection.warning) {
-      notices.setNotice('warn', themeSelection.warning);
-    } else if (!initialWelcomeModal && configExisted && stdin.isTTY && stdout.isTTY && !isCi) {
-      maybeAttachAdvisorUpgradeNotice(state, cfg, appVersion, env, configExisted);
-    }
-
     if (opts.skipInitialRefresh) {
       state.loading = false;
     } else if (!freshLaunch && opts.inventoryCache !== false && !opts.initialState?.harnesses) {
@@ -419,6 +413,19 @@ export class InventoryController {
         state.inventoryRefreshing = true;
         state.inventoryCacheInfo.hydrateMs = performance.now() - hydrateStart;
       }
+    }
+
+    if (themeSelection.warning) {
+      notices.setNotice('warn', themeSelection.warning);
+    } else if (
+      !initialWelcomeModal &&
+      configExisted &&
+      stdin.isTTY &&
+      stdout.isTTY &&
+      !isCi &&
+      (state.harnesses.length > 0 || opts.skipInitialRefresh)
+    ) {
+      maybeAttachAdvisorUpgradeNotice(state, cfg, appVersion, env, configExisted, null, null, state.harnesses);
     }
     screen.render();
   };

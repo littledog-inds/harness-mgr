@@ -80,11 +80,14 @@ function firstPlainLine(text) {
  * The script travels as `-EncodedCommand`; data travels in environment variables, never in script text.
  *
  * @param {string} script
- * @param {{ env?: Record<string, string>, spawnSync?: SpawnSyncLike, resolveSystemRoot?: () => string | null }} [opts]
+ * @param {{ env?: Record<string, string>, input?: string | Buffer, spawnSync?: SpawnSyncLike, resolveSystemRoot?: () => string | null }} [opts]
  * @feature remote-control
  * @boundary Spawns `<kernel SystemRoot>\System32\WindowsPowerShell\v1.0\powershell.exe` (shell: false, -NoProfile, timeout) to read Windows owner SIDs and named-pipe server identity.
  */
-export function runTrustedPowerShell(script, { env = {}, spawnSync = nodeSpawnSync, resolveSystemRoot = resolveAuthoritativeWindowsSystemRoot } = {}) {
+export function runTrustedPowerShell(
+  script,
+  { env = {}, input = undefined, spawnSync = nodeSpawnSync, resolveSystemRoot = resolveAuthoritativeWindowsSystemRoot } = {}
+) {
   const root = resolveSystemRoot();
   if (!root) throw winSecurityError('Cannot establish the Windows system root.');
   const res = spawnSync(powerShellExe(root), powerShellArgs(script), {
@@ -93,6 +96,7 @@ export function runTrustedPowerShell(script, { env = {}, spawnSync = nodeSpawnSy
     windowsHide: true,
     timeout: PROBE_TIMEOUT_MS,
     env: { ...powerShellEnv(root), ...env },
+    ...(input !== undefined ? { input } : {}),
   });
   if (res.error || res.status !== 0) {
     const detail = firstPlainLine(res.stderr) || res.error?.message || `exit ${res.status}`;

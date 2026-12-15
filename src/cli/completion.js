@@ -32,12 +32,20 @@ const REQUIRED_VALUE_FLAGS = COMPLETION_VALUE_FLAGS.filter((flag) => !OPTIONAL_V
 
 const ROOT_ONLY_FLAGS = Object.freeze([...ROOT_ALLOWED_FLAGS].filter((f) => !GLOBAL_FLAG_SET.has(f)));
 
-function resolveValueFlagChoices(meta) {
+function resolveValueFlagChoices(meta, cmdName = null) {
   if (!meta) return null;
   if (meta.enumKind === 'theme') return BUILTIN_THEME_IDS;
   if (meta.enumKind === 'category') return DISCOVER_CATEGORY_SLUGS;
+  if (cmdName && meta.valuesByCommand && Array.isArray(meta.valuesByCommand[cmdName]) && meta.valuesByCommand[cmdName].length > 0) {
+    return meta.valuesByCommand[cmdName];
+  }
   if (meta.kind === 'enum' && Array.isArray(meta.values) && meta.values.length > 0) return meta.values;
   return null;
+}
+
+function getCommandAliases(cmdName) {
+  const spec = COMMAND_SPECS.find((s) => s.name === cmdName);
+  return spec ? [spec.name, ...spec.aliases] : [cmdName];
 }
 
 function zshLabelForMeta(meta) {
@@ -107,6 +115,20 @@ export function generatePwshCompletion() {
     if (meta.enumKind === 'category') {
       return `  if ($prevToken -eq '--category') {\n    foreach ($cat in $categorySlugs) {\n      if ($cat -like "$wordToComplete*") {\n        $results += [System.Management.Automation.CompletionResult]::new($cat, $cat, 'ParameterValue', "Discover category ($cat)")\n      }\n    }\n    return $results\n  }`;
     }
+    if (meta.kind === 'enum' && meta.valuesByCommand && typeof meta.valuesByCommand === 'object') {
+      const label = esc(meta.flag.replace(/^--/, ''));
+      const branches = Object.entries(meta.valuesByCommand)
+        .map(([cmdName, list]) => {
+          const names = getCommandAliases(cmdName)
+            .map((n) => `'${esc(n)}'`)
+            .join(', ');
+          const vals = list.map((v) => `'${esc(v)}'`).join(', ');
+          return `      { @(${names}) -contains $_ } { @(${vals}) }`;
+        })
+        .join('\n');
+      const fallbackVals = (meta.values || []).map((v) => `'${esc(v)}'`).join(', ');
+      return `  if ($prevToken -eq '${esc(meta.flag)}') {\n    $enumVals = switch ($activeCmd) {\n${branches}\n      default { @(${fallbackVals}) }\n    }\n    foreach ($val in $enumVals) {\n      if ($val -like "$wordToComplete*") {\n        $results += [System.Management.Automation.CompletionResult]::new($val, $val, 'ParameterValue', "${label} ($val)")\n      }\n    }\n    return $results\n  }`;
+    }
     if (meta.kind === 'enum' && Array.isArray(meta.values) && meta.values.length > 0) {
       const vals = meta.values.map((v) => `'${esc(v)}'`).join(', ');
       const label = esc(meta.flag.replace(/^--/, ''));
@@ -160,7 +182,6 @@ ${rootFlagDescEntries}
     }
   }
   $prevToken = if ($elementsBeforeCursor.Count -gt 0) { $elementsBeforeCursor[$elementsBeforeCursor.Count - 1] } else { $null }
-${pwshEnumChecks}
 
   $activeCmd = $null
   $positionalBeforeCursor = @()
@@ -181,6 +202,7 @@ ${pwshEnumChecks}
       $positionalBeforeCursor += $tok
     }
   }
+${pwshEnumChecks}
 
   if (-not $activeCmd) {
     if ($wordToComplete.StartsWith('-')) {
@@ -243,6 +265,13 @@ export function generateBashCompletion() {
   const categoryStr = DISCOVER_CATEGORY_SLUGS.join(' ');
   const bashSkipCase = COMPLETION_VALUE_FLAGS.join('|');
   const bashEnumChecks = VALUE_FLAGS.map((meta) => {
+    if (meta.kind === 'enum' && meta.valuesByCommand && typeof meta.valuesByCommand === 'object') {
+      const cases = Object.entries(meta.valuesByCommand)
+        .map(([cmdName, list]) => `      ${getCommandAliases(cmdName).join('|')}) flag_vals="${list.join(' ')}" ;;`)
+        .join('\n');
+      const fallback = Array.isArray(meta.values) ? meta.values.join(' ') : '';
+      return `  if [[ "$prev" == "${meta.flag}" ]] || [[ "$prev" == "=" && "$COMP_CWORD" -ge 2 && "\${COMP_WORDS[COMP_CWORD-2]}" == "${meta.flag}" ]]; then\n    local flag_vals="${fallback}"\n    case "$cmd" in\n${cases}\n    esac\n    COMPREPLY=( $(compgen -W "$flag_vals" -- "$cur") )\n    return 0\n  fi`;
+    }
     const wordExpr =
       meta.enumKind === 'theme'
         ? '"$theme_ids"'
@@ -292,8 +321,6 @@ _hm_completions() {
   local theme_ids="${themeStr}"
   local category_slugs="${categoryStr}"
 
-${bashEnumChecks}
-
   cmd=""
   config_key=""
   pos_count=0
@@ -328,6 +355,8 @@ ${bashEnumChecks}
         ;;
     esac
   done
+
+${bashEnumChecks}
 
   if [[ -z "$cmd" ]]; then
     if [[ "$cur" == -* ]]; then
@@ -387,7 +416,7 @@ export function generateZshCompletion() {
       return `'${base}'`;
     }
     if (meta.optionalOnCommands?.includes(cmdName)) return `'${base}::file:_files'`;
-    const choices = resolveValueFlagChoices(meta);
+    const choices = resolveValueFlagChoices(meta, cmdName);
     if (choices && choices.length > 0) {
       return `'${base}:${escZsh(zshLabelForMeta(meta))}:(${choices.join(' ')})'`;
     }
@@ -472,7 +501,7 @@ export function generateFishCompletion() {
     let value = '';
     if (meta?.optionalOnCommands?.includes(cmdName)) value = ' -F';
     else if (takesValue) {
-      const choices = resolveValueFlagChoices(meta);
+      const choices = resolveValueFlagChoices(meta, cmdName);
       if (choices && choices.length > 0) value = ` -x -a '${esc(choices.join(' '))}'`;
       else if (meta.kind === 'dir' || meta.kind === 'path') value = ' -r -F';
       else value = ' -x';
