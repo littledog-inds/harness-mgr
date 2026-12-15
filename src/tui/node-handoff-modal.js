@@ -1,0 +1,410 @@
+// TUI modal flow for Windows in-place Node.js detached handoff & side-by-side manager choice (#1060).
+// Zero runtime npm dependencies.
+
+import { c, sanitizeText, theme } from '../ansi.js';
+import { isOfflineMode } from '../net.js';
+import { recordDoctorFixActivity } from '../doctor/fix-ledger.js';
+import { getTopActiveModal } from './state.js';
+import {
+  buildWindowsNodeHandoffPlan,
+  detectWindowsNodeSelfLock,
+  queryWindowsNodeLockHolders,
+  spawnWindowsNodeHandoff,
+} from '../node-win-handoff.js';
+
+let handoffProbeGen = 0;
+
+/**
+ * Format scrollable, copyable migration instructions for a side-by-side Node.js version manager
+ * (`fnm`, `Volta`, or `mise`) in `state.textModal`.
+ *
+ * @param {Record<string, any>} manager
+ * @param {Record<string, any>} sideBySideOptions
+ * @returns {string[]}
+ */
+export function formatTuiSideBySideManagerLines(manager, sideBySideOptions) {
+  const lines = [
+    c.bold(theme.accent(`Switch to ${sanitizeText(manager.label)} (Side-by-Side Node.js Manager)`)),
+    '',
+    theme.text(sanitizeText(sideBySideOptions.summary || '')),
+    theme.subtle(sanitizeText(sideBySideOptions.noStackingNote || '')),
+  ];
+  if (sideBySideOptions.stackingWarning) {
+    lines.push('', theme.warn(`Warning: ${sanitizeText(sideBySideOptions.stackingWarning)}`));
+  }
+  lines.push('', c.bold(theme.text('Migration commands (press [c] to copy):')));
+  for (const cmd of Array.isArray(manager.setupCommands) ? manager.setupCommands : []) {
+    lines.push(`  $ ${theme.accent2(sanitizeText(cmd))}`);
+  }
+  if (manager.shellHook) {
+    lines.push('', c.bold(theme.text('PowerShell $PROFILE hook:')));
+    lines.push(`  ${theme.accent2(sanitizeText(manager.shellHook))}`);
+  }
+  if (Array.isArray(manager.notes) && manager.notes.length > 0) {
+    lines.push('', c.bold(theme.text('Notes:')));
+    for (const note of manager.notes) {
+      lines.push(`  • ${theme.subtle(sanitizeText(note))}`);
+    }
+  }
+  return lines;
+}
+
+/**
+ * Format detected Windows `node.exe` lock-holder processes for `state.textModal`.
+ *
+ * @param {ReturnType<typeof buildWindowsNodeHandoffPlan>} plan
+ * @param {{ warning?: string | null, lockHolders?: any[] }} lockCheck
+ * @returns {string[]}
+ */
+export function formatTuiLockHoldersLines(plan, lockCheck) {
+  const dir = sanitizeText(plan.selfLock?.targetInstallDirDisplay || 'the active Node.js directory');
+  const holders = Array.isArray(lockCheck?.lockHolders) ? lockCheck.lockHolders : [];
+  const lines = [
+    c.bold(theme.warn(`Detected node.exe Lock Holders (${holders.length})`)),
+    '',
+    theme.subtle(`Install directory: ${dir}`),
+  ];
+  if (lockCheck?.warning) {
+    lines.push('', theme.warn(sanitizeText(lockCheck.warning)));
+  }
+  lines.push('');
+  for (const proc of holders) {
+    lines.push(`  • ${c.bold(theme.text(`PID ${proc.pid}`))} — ${theme.subtle(sanitizeText(proc.hint || 'node.exe'))}`);
+  }
+  lines.push(
+    '',
+    theme.subtle('Close these processes before confirming the MSI upgrade, or switch to fnm, Volta, or mise to avoid Windows MSI locks permanently.')
+  );
+  return lines;
+}
+
+/**
+ * Build body lines for the TUI confirmation dialog before starting the detached PowerShell handoff.
+ *
+ * @param {ReturnType<typeof buildWindowsNodeHandoffPlan>} plan
+ * @param {{ warning?: string | null, lockHolders?: any[], available?: boolean, incomplete?: boolean, error?: string | null }} lockCheck
+ * @returns {string[]}
+ */
+export function buildTuiDetachedUpgradeConfirmLines(plan, lockCheck) {
+  const dir = sanitizeText(plan.selfLock?.targetInstallDirDisplay || 'the active Node.js directory');
+  const cmdLabel = sanitizeText(plan.upgradeStep?.label || 'winget upgrade --id OpenJS.NodeJS.LTS -e');
+  const holders = Array.isArray(lockCheck?.lockHolders) ? lockCheck.lockHolders : [];
+  const lines = [
+    `Install dir: ${theme.accent2(dir)}`,
+    `Command:     ${theme.accent2(cmdLabel)}`,
+    'Handoff:     Restores terminal, starts detached PowerShell, exits hm to unlock node.exe, upgrades Node.js, refreshes PATH, and relaunches hm.',
+  ];
+  if (holders.length > 0) {
+    lines.push('');
+    lines.push(theme.warn(`Warning: ${sanitizeText(lockCheck.warning || `${holders.length} other node.exe process(es) detected.`)}`));
+    for (const proc of holders.slice(0, 8)) {
+      lines.push(`  • PID ${proc.pid}: ${sanitizeText(proc.hint || 'node.exe')}`);
+    }
+    if (holders.length > 8) {
+      lines.push(theme.muted(`  ... and ${holders.length - 8} more node.exe process(es)`));
+    }
+  } else if (lockCheck?.incomplete && lockCheck?.warning) {
+    lines.push('', theme.warn(`Warning: ${sanitizeText(lockCheck.warning)}`));
+  } else if (!lockCheck?.available) {
+    const reason = lockCheck?.error ? ` (${sanitizeText(lockCheck.error)})` : '';
+    lines.push(
+      '',
+      theme.warn(`Warning: Could not check for other running node.exe lock holders${reason}. Close other Node.js apps before continuing.`)
+    );
+  } else {
+    lines.push('', theme.ok('Pre-flight check: no other node.exe processes detected in this install directory.'));
+  }
+  lines.push(
+    '',
+    theme.subtle('Tip: Cancel and choose fnm, Volta, or mise from the previous menu to avoid Windows MSI file locks permanently.')
+  );
+  return lines;
+}
+
+/**
+ * Cleanly restore TUI terminal state, spawn the detached PowerShell helper, and exit hm.
+ *
+ * @param {{
+ *   plan: ReturnType<typeof buildWindowsNodeHandoffPlan>,
+ *   core: Record<string, any>,
+ *   services?: Record<string, any>,
+ *   state?: Record<string, any>,
+ *   doctorPlan?: Record<string, any> | null,
+ *   env?: Record<string, string | undefined>,
+ * }} params
+ */
+export async function executeTuiDetachedNodeHandoff({ plan, core, services = {}, state = null, doctorPlan = null, env }) {
+  if (services?.authorizeMutation?.('upgrade Node.js via detached Windows handoff') === false) {
+    return { ok: false, handedOff: false, blocked: true };
+  }
+  const effectiveEnv = env || core?.env || process.env;
+  const offline = typeof services?.isOfflineMode === 'function'
+    ? Boolean(services.isOfflineMode({ env: effectiveEnv }))
+    : isOfflineMode({ env: effectiveEnv });
+  if (offline) {
+    const msg = 'Offline mode is active (--offline / HM_OFFLINE=1 / offlineMode); Node.js upgrades are disabled.';
+    core?.setNotice?.('warn', msg);
+    core?.render?.();
+    return { ok: false, handedOff: false, offline: true, error: msg };
+  }
+  const spawnHandoff = typeof services?.spawnWindowsNodeHandoff === 'function'
+    ? services.spawnWindowsNodeHandoff
+    : spawnWindowsNodeHandoff;
+  const stdout = core?.stdout || process.stdout;
+  core?.exitAltScreen?.();
+  const res = await spawnHandoff(plan, { env: effectiveEnv });
+  if (!res?.ok) {
+    try {
+      stdout.write(`\n[hm] Failed to start detached Windows Node.js upgrade helper: ${sanitizeText(res?.error || 'unknown error')}\n`);
+    } catch {
+      // Ignore write failures if stdout is already closed during exit.
+    }
+    core?.triggerExit?.(1);
+    return res || { ok: false, handedOff: false };
+  }
+  if (doctorPlan) {
+    const recordAudit = typeof services?.recordDoctorFixActivity === 'function'
+      ? services.recordDoctorFixActivity
+      : recordDoctorFixActivity;
+    try {
+      recordAudit(
+        doctorPlan,
+        {
+          ok: true,
+          status: 'pending',
+          verification: { checked: false, ok: false },
+          message: `Handed off Node.js upgrade (${plan.upgradeStep?.label || 'winget upgrade'}) to detached Windows PowerShell (outcome pending completion)`,
+        },
+        { source: 'tui', config: state?.config }
+      );
+    } catch {
+      // Best-effort audit record; never block exit after detached handoff is armed.
+    }
+  }
+  const pidPart = res.pid ? ` (PID ${res.pid})` : '';
+  try {
+    stdout.write(
+      `\n[hm] Handed off Node.js upgrade (${sanitizeText(plan.upgradeStep?.label || 'winget upgrade')}) to detached PowerShell${pidPart}. Exiting hm...\n`
+    );
+  } catch {
+    // Ignore write failures if stdout is already closed during exit.
+  }
+  core?.triggerExit?.(0);
+  return res;
+}
+
+function buildManualSelfLockLines(plan, lockCheck, item) {
+  const dir = sanitizeText(plan.selfLock?.targetInstallDirDisplay || 'the active Node.js directory');
+  const lines = [
+    c.bold(theme.warn('Windows In-Place Node.js Upgrade (Manual Handoff Required)')),
+    '',
+    theme.text(`hm is currently running under ${dir}. Exit hm before running the upgrade so Windows releases node.exe.`),
+  ];
+  if (lockCheck?.warning) {
+    lines.push('', theme.warn(sanitizeText(lockCheck.warning)));
+    for (const proc of lockCheck.lockHolders || []) {
+      lines.push(`  • PID ${proc.pid}: ${sanitizeText(proc.hint || 'node.exe')}`);
+    }
+  }
+  const cmds = Array.isArray(item?.nodeRuntime?.upgradeCommands) ? item.nodeRuntime.upgradeCommands : [];
+  const notes = Array.isArray(item?.nodeRuntime?.upgradeNotes) ? item.nodeRuntime.upgradeNotes : [];
+  if (cmds.length > 0) {
+    lines.push('', c.bold(theme.text('Commands to run after exiting hm:')));
+    for (const cmd of cmds) lines.push(`  $ ${theme.accent2(sanitizeText(cmd))}`);
+    for (const note of notes) lines.push(`  • ${theme.subtle(sanitizeText(note))}`);
+  } else if (item?.updateGuidance) {
+    lines.push('', theme.subtle(sanitizeText(item.updateGuidance)));
+    for (const note of notes) {
+      if (!String(item.updateGuidance).includes(note)) lines.push(`  • ${theme.subtle(sanitizeText(note))}`);
+    }
+  }
+  lines.push('', theme.subtle(sanitizeText(plan.sideBySideOptions?.summary || '')));
+  return lines;
+}
+
+/**
+ * Check whether upgrading `item` hits Windows in-place Node.js self-lock; if so, open the
+ * TUI choice modal (detached PowerShell handoff vs side-by-side version manager migration)
+ * and return `true`. Returns `false` for macOS, Linux, WSL, and Windows side-by-side managers.
+ *
+ * @param {{
+ *   item: Record<string, any> | null | undefined,
+ *   state: Record<string, any>,
+ *   core: Record<string, any>,
+ *   services?: Record<string, any>,
+ *   opts?: Record<string, any>,
+ * }} params
+ * @returns {Promise<boolean>}
+ */
+export async function maybeOpenWindowsNodeHandoff({ item, state, core, services = {}, opts = {} }) {
+  if (!item || (item.id !== 'util-node' && !opts.forceNodeTarget)) return false;
+  const env = opts.env || core?.env || process.env;
+  const platform = opts.platform ?? services?.winNodeHandoffPlatform;
+  const execPath = opts.execPath ?? services?.winNodeHandoffExecPath;
+  const realpathSync = opts.realpathSync ?? services?.winNodeHandoffRealpathSync;
+
+  const selfLock = detectWindowsNodeSelfLock(item, { platform, execPath, realpathSync, env });
+  if (!selfLock.selfLocked) return false;
+
+  const myGen = ++handoffProbeGen;
+  const originTab = state.tab;
+  const originTabFilter = state.tabFilter?.installed;
+  const originTopModal = getTopActiveModal(state);
+  const originSelIdx = typeof core?.getActiveSelectionIdx === 'function' ? core.getActiveSelectionIdx() : null;
+  const originActiveId =
+    !opts.forceNodeTarget && typeof core?.getActiveItem === 'function'
+      ? core.getActiveItem('installed')?.id ?? null
+      : null;
+
+  const queryLocks = typeof services?.queryWindowsNodeLockHolders === 'function'
+    ? services.queryWindowsNodeLockHolders
+    : queryWindowsNodeLockHolders;
+  const lockCheck = await queryLocks(selfLock.targetInstallDir, {
+    platform,
+    targetInstallDirDisplay: selfLock.targetInstallDirDisplay,
+    currentPid: opts.parentPid ?? services?.winNodeHandoffParentPid,
+    env,
+    powershellBin: opts.powershellBin ?? services?.winNodeHandoffPowerShellBin,
+    realpathSync,
+  });
+
+  const curSelIdx = typeof core?.getActiveSelectionIdx === 'function' ? core.getActiveSelectionIdx() : null;
+  const curActiveId =
+    !opts.forceNodeTarget && typeof core?.getActiveItem === 'function'
+      ? core.getActiveItem('installed')?.id ?? null
+      : null;
+
+  // Discard stale probe results if the user switched tabs, moved selection, opened any TUI overlay (e.g. Help), or started a newer probe.
+  if (
+    myGen !== handoffProbeGen ||
+    core?.isExited?.() ||
+    state.tab !== originTab ||
+    state.tabFilter?.installed !== originTabFilter ||
+    getTopActiveModal(state) !== originTopModal ||
+    (originSelIdx !== null && curSelIdx !== originSelIdx) ||
+    (originActiveId !== null && curActiveId !== originActiveId)
+  ) {
+    return true;
+  }
+
+  const plan = buildWindowsNodeHandoffPlan(item, {
+    platform,
+    execPath,
+    parentPid: opts.parentPid ?? services?.winNodeHandoffParentPid,
+    relaunch: true,
+    lockHolders: lockCheck.lockHolders,
+    powershellBin: opts.powershellBin ?? services?.winNodeHandoffPowerShellBin,
+    wingetBin: opts.wingetBin ?? services?.winNodeHandoffWingetBin,
+    hmEntryScript: opts.hmEntryScript ?? services?.winNodeHandoffHmEntryScript,
+    resolveWindowsCommand: opts.resolveWindowsCommand ?? services?.resolveWindowsCommand,
+    resolveWindowsPowerShellExe: opts.resolveWindowsPowerShellExe ?? services?.resolveWindowsPowerShellExe,
+    realpathSync,
+    env,
+  });
+
+  const holders = Array.isArray(lockCheck.lockHolders) ? lockCheck.lockHolders : [];
+  const lockCheckUnverified = !lockCheck?.available || Boolean(lockCheck?.incomplete);
+  const defaultCancel = Boolean(opts.defaultCancel) || holders.length > 0 || lockCheckUnverified;
+  const actions = [];
+
+  if (plan.canHandoff) {
+    actions.push({
+      label: 'Continue with detached Windows upgrade',
+      hint: 'exits hm, runs winget, relaunches hm',
+      run: () => {
+        state.confirm = {
+          title: 'Detached Windows Node.js Upgrade',
+          destructive: defaultCancel,
+          selected: defaultCancel ? 1 : 0,
+          scrollOffset: 0,
+          lines: buildTuiDetachedUpgradeConfirmLines(plan, lockCheck),
+          onConfirm: () => executeTuiDetachedNodeHandoff({ plan, core, services, state, doctorPlan: opts.doctorPlan || null, env }),
+        };
+        core.render();
+      },
+    });
+  } else {
+    actions.push({
+      label: 'View manual Windows upgrade steps',
+      hint: 'exit hm before upgrading MSI/choco',
+      run: () => {
+        state.textModal = {
+          title: 'Node.js Upgrade (Windows MSI Lock)',
+          lines: buildManualSelfLockLines(plan, lockCheck, item),
+          scrollOffset: 0,
+        };
+        core.render();
+      },
+    });
+  }
+
+  for (const mgr of plan.sideBySideOptions.managers) {
+    actions.push({
+      label: `Switch to ${mgr.label} (side-by-side)`,
+      hint: 'avoids Windows MSI file locks',
+      run: () => {
+        state.textModal = {
+          title: `Migrate Node.js to ${mgr.label}`,
+          lines: formatTuiSideBySideManagerLines(mgr, plan.sideBySideOptions),
+          scrollOffset: 0,
+        };
+        core.render();
+      },
+    });
+  }
+
+  if (holders.length > 0) {
+    actions.push({
+      label: `Inspect detected node.exe lock holders (${holders.length})`,
+      hint: 'PIDs & hints — MSI may prompt to close',
+      run: () => {
+        state.textModal = {
+          title: `Node.js Lock Holders (${holders.length})`,
+          lines: formatTuiLockHoldersLines(plan, lockCheck),
+          scrollOffset: 0,
+        };
+        core.render();
+      },
+    });
+  }
+
+  state.actionMenu = {
+    title: 'Node.js Upgrade (Windows MSI Lock)',
+    subtitle:
+      holders.length > 0
+        ? `Found ${holders.length} other node.exe lock holder${holders.length === 1 ? '' : 's'} — MSI may prompt to close them`
+        : lockCheckUnverified
+          ? 'Could not verify other node.exe lock holders — close other Node.js apps or switch to fnm / Volta / mise'
+          : 'hm locks node.exe — use detached handoff or switch to fnm / Volta / mise',
+    selected: 0,
+    actions,
+  };
+  core.render();
+  return true;
+}
+
+/**
+ * Doctor-tab entry point: route `node-eol` / `node-outdated` Windows self-lock fixes into the
+ * detached handoff / side-by-side manager choice modal.
+ *
+ * @param {Record<string, any> | null | undefined} plan
+ * @param {Record<string, any> | null | undefined} item
+ * @param {{ state: Record<string, any>, core: Record<string, any>, services?: Record<string, any> }} ctx
+ * @returns {Promise<boolean>}
+ */
+export async function maybeOpenWindowsNodeDoctorHandoff(plan, item, { state, core, services }) {
+  if (plan?.kind !== 'node-eol' && plan?.kind !== 'node-outdated') return false;
+  const nodeTarget = {
+    id: 'util-node',
+    nodeRuntime: item?.nodeRuntime,
+    activePath: item?.nodeRuntime?.execPath,
+    updateAction: { upgradeSteps: plan.upgradeSteps },
+  };
+  return maybeOpenWindowsNodeHandoff({
+    item: nodeTarget,
+    state,
+    core,
+    services,
+    opts: { forceNodeTarget: true, defaultCancel: true, doctorPlan: plan },
+  });
+}

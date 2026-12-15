@@ -33,6 +33,7 @@ import {
   loadStatus,
   loadDoctor,
   loadPackages,
+  loadUpdateNode,
   loadUninstall,
   loadLaunch,
   loadWorkspace,
@@ -113,7 +114,7 @@ function resolveStartupError(parsed, isMetaHelpOrVersion) {
 }
 
 const SIGNAL_AWARE_COMMANDS = new Set([
-  'status', 'check', 'refresh', 'update', 'discover', 'registry',
+  'status', 'check', 'refresh', 'update', 'update-node', 'discover', 'registry',
   'self-update', 'install', 'uninstall', 'desktop', 'ps', 'launch', 'workspace', 'changelog', 'wsl', 'bug-report', 'remote', 'mcp-server', 'dotfiles', 'errors',
 ]);
 
@@ -160,7 +161,7 @@ export function analyzeStartup(parsed) {
     !flags.has('--apply-recommended') &&
     !flags.has('--reset');
   // Previews, update checks, and usage errors must never migrate legacy directories, even from deep inside a handler.
-  const isUpdateCheck = (resolvedCmdName === 'update' || resolvedCmdName === 'self-update') && flags.has('--check');
+  const isUpdateCheck = (resolvedCmdName === 'update' || resolvedCmdName === 'update-node' || resolvedCmdName === 'self-update') && flags.has('--check');
   const isReadOnlyInvocation =
     flags.has('--dry-run') || flags.has('-n') || isUpdateCheck || startupError !== null || isUsageErrorInvocation(parsed);
   const shouldSkipConfigLoad =
@@ -419,6 +420,7 @@ export async function dispatchCommand(ctx, cmd, { dumbTerminal, willLaunchTui })
       await (updateRoute?.self ? packages.cmdSelfUpdate(ctx) : packages.cmdUpdate(ctx));
       break;
     }
+    case 'update-node': await (await loadUpdateNode()).cmdUpdateNode(ctx); break;
     case 'install': await (await loadPackages()).cmdInstall(ctx); break;
     case 'uninstall': await (await loadUninstall()).cmdUninstall(ctx); break;
     case 'desktop': await (await loadStatus()).cmdDesktop(ctx); break;

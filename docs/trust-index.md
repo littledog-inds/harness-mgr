@@ -275,6 +275,13 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | --- | --- |
 | `probeWingetNodePackage` | Runs read-only `winget list --id OpenJS.NodeJS[.LTS] -e --disable-interactivity` (no agreement acceptance) with shell: false and a bounded timeout to find the package that owns an MSI Node.js install. |
 
+### [`src/node-win-handoff.js`](../src/node-win-handoff.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `queryWindowsNodeLockHolders` | Queries running Windows node.exe processes via trusted PowerShell (shell: false, -NoProfile -NonInteractive, static script) to warn about MSI lock holders before detached handoff. |
+| `spawnWindowsNodeHandoff` | Spawns a detached PowerShell helper (shell: false, detached: true, unref) that opens an interactive console, waits for hm to exit and acknowledge the gate file, and runs the exact allowlisted winget.exe Node.js upgrade argv. |
+
 ### [`src/platform.js`](../src/platform.js)
 
 | Symbol | Boundary |

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { classifyNodeManager, detectNodeRuntimeSync, hasCoexistingSecondaryNode, hostProbesAllowed, isProgramFilesNode, resolveNodeRuntime } from './node-runtime.js';
 import { applyNodeUpgradeFix, validateNodeUpgradeSteps } from './doctor-fix-node.js';
+import { buildWindowsNodeHandoffPlan, detectWindowsNodeSelfLock, spawnWindowsNodeHandoff } from './node-win-handoff.js';
 import { checkedTarballLocation, NodeTarballError, tarballGuidance } from './node-tarball-layout.js';
 import { resolveWingetOwnerId } from './winget-owner.js';
 import { isOfflineMode } from './net.js';
@@ -232,7 +233,7 @@ export function buildNodeUtilityAction(row, opts) {
 function attachReport(row, rt, opts, { isRefresh = false } = {}) {
   row.nodeRuntime = {
     managerId: rt.manager.id, managerLabel: rt.manager.label, status: rt.status, eolDate: rt.eol.date,
-    activeLts: rt.lts.activeVersion, upgradeCommands: rt.upgrade.commands,
+    activeLts: rt.lts.activeVersion, upgradeCommands: rt.upgrade.commands, upgradeNotes: rt.upgrade.notes,
   };
   if (rt.manager.id === 'winget' && rt.manager.packageName) {
     row.wingetPackageId = rt.manager.packageName;
@@ -335,6 +336,29 @@ export async function runNodeUtilityUpdate(row, onLine, opts) {
       // Native fs errors may contain home paths. Only expose our own diagnostic text.
       return fail(err instanceof NodeTarballError ? err.message : 'Could not update standalone Node.js. Check network access, directory permissions and existing links.');
     }
+  }
+  const selfLock = detectWindowsNodeSelfLock(row, {
+    platform: opts.platform,
+    execPath: opts.execPath,
+    realpathSync: opts.realpathSync,
+    env: opts.env,
+  });
+  if (selfLock.selfLocked) {
+    if (opts.allowDetachedHandoff && selfLock.canHandoff) {
+      const plan = buildWindowsNodeHandoffPlan(row, opts);
+      const handoffRes = await spawnWindowsNodeHandoff(plan, opts);
+      if (!handoffRes.ok) return fail(handoffRes.error || 'Failed to launch detached Windows Node.js upgrade.');
+      onLine(
+        `Handed off Node.js upgrade to detached PowerShell (${plan.upgradeStep.label}). Exiting hm so Windows can release node.exe...`,
+        false
+      );
+      return { ok: true, code: 0, handedOff: true, pid: handoffRes.pid ?? null, handoffPlan: plan };
+    }
+    const msg =
+      `Cannot upgrade Windows Node.js inline while hm runs from ${selfLock.targetInstallDirDisplay || 'the same install directory'} ` +
+      '(Windows MSI locks running node.exe). Run `hm update-node` for a detached PowerShell handoff, or switch to fnm, Volta, or mise.';
+    onLine(msg, true);
+    return { ok: false, code: 1, selfLocked: true, handoffRequired: selfLock.canHandoff, error: msg };
   }
   const { runInstallerStep } = await import('./doctor-fixers.js');
   const result = await applyNodeUpgradeFix({ managerId: rt?.managerId, upgradeSteps: row.updateAction.upgradeSteps }, {

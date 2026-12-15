@@ -5,6 +5,7 @@ import { runBatchHarnessUpdates } from '../batch-update.js';
 import { getSelectedBatchItems, getScopedUpdateTargets, toggleBatchSelectVisibleOutdated } from '../lists.js';
 import { resolveInstalledOwnedUpdate, runOwnedTargetUpdate } from '../owned-update.js';
 import { formatAlreadyUpToDateNotice, isItemAlreadyUpToDate } from '../update-gating.js';
+import { maybeOpenWindowsNodeHandoff } from '../node-handoff-modal.js';
 
 /**
  * Status-bar text for `u` on an Installed item that has no runnable update command (#441).
@@ -88,6 +89,9 @@ async function handleInstalledUpdateKey(ctx, item) {
     if (typeof setNotice === 'function') setNotice('info', msg);
     state.statusMessage = msg;
     render();
+    return true;
+  }
+  if (item.id === 'util-node' && (await maybeOpenWindowsNodeHandoff({ item, state, core, services }))) {
     return true;
   }
   if (!item.updateAction?.cmd) {

@@ -355,6 +355,9 @@ Let `backup export` mask secrets and home paths in the exported copy
 .B \-\-refresh
 Fetch live GitHub issue status for `hm errors` now, ignoring the 15\-minute cache
 .TP
+.B \-\-relaunch
+Relaunch hm after a detached Windows Node.js upgrade completes
+.TP
 .B \-\-repair
 Let `backup verify` move unreadable snapshot manifests into the store quarantine folder
 .TP
@@ -1287,6 +1290,21 @@ Update hm itself (no argument), one harness, utility, language server, or app, o
 \ \ hm update lsp:pyright
 .br
 \ \ hm update app:claude\-desktop \-\-json
+.TP
+.B hm update\-node [\-\-dry\-run|\-n|\-\-check] [\-\-relaunch] [\-\-yes|\-y] [\-\-json]
+Upgrade the active Node.js runtime (uses detached PowerShell handoff on Windows MSI/WinGet installs)
+.br
+\fBOptions:\fR \-\-dry\-run, \-n, \-\-check, \-\-relaunch, \-\-yes, \-y, \-\-json
+.br
+\fBExamples:\fR
+.br
+\ \ hm update\-node \-\-check
+.br
+\ \ hm update\-node \-\-dry\-run \-\-json
+.br
+\ \ hm update\-node
+.br
+\ \ hm update\-node \-\-relaunch
 .TP
 .B hm usage [id] [\-\-days <N>] [\-\-plain|\-\-json]
 Summarize local daily/weekly token usage and estimated cost from on\-disk session logs (offline, read\-only)

@@ -3242,6 +3242,9 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'update', option: 'target --check (not installed)', args: ['update', 'claude', '--check'], expectExit: [1] },
     { command: 'update', option: 'target -n (not installed)', args: ['update', 'claude', '-n'], expectExit: [1] },
     { command: 'self-update', option: '--dry-run --json', args: ['self-update', '--dry-run', '--json'], expectExit: [0, 1], expectJson: true },
+    // #1060: read-only `hm update-node` preview modes (--dry-run/-n, --check, --relaunch, --json).
+    { command: 'update-node', option: '--dry-run --relaunch --json', args: ['update-node', '--dry-run', '--relaunch', '--json'], expectExit: [0, 1], expectJson: true },
+    { command: 'update-node', option: '--check --json', args: ['update-node', '--check', '--json'], expectExit: [0, 1], expectJson: true },
     // #254: root `hm --update` / `-U` dispatch to `hm update`.
     { command: 'update', option: 'root --update --check', args: ['--update', '--check'], expectExit: [0, 1] },
     { command: 'update', option: 'root -U --check', args: ['-U', '--check'], expectExit: [0, 1] },
