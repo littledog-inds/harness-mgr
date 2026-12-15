@@ -572,8 +572,7 @@ export function normalizeConfig(raw) {
   return {
     ...defaults,
     ...cleaned,
-    detectDesktopApps:
-      typeof cleaned.detectDesktopApps === 'boolean' ? cleaned.detectDesktopApps : defaults.detectDesktopApps,
+    detectDesktopApps: typeof cleaned.detectDesktopApps === 'boolean' ? cleaned.detectDesktopApps : defaults.detectDesktopApps,
     icons: normalizeIconConfig(cleaned.icons),
     theme: normalizeThemeId(cleaned.theme),
     noColor: typeof cleaned.noColor === 'boolean' ? cleaned.noColor : defaults.noColor,
@@ -584,15 +583,10 @@ export function normalizeConfig(raw) {
     registryUrl: normalizeRegistryUrl(cleaned.registryUrl),
     askAgent: normalizeAskAgent(cleaned.askAgent),
     discoverLimitPerCategory: normalizeDiscoverLimit(cleaned.discoverLimitPerCategory),
-    discoverCategoryBreakdown:
-      typeof cleaned.discoverCategoryBreakdown === 'boolean'
-        ? cleaned.discoverCategoryBreakdown
-        : defaults.discoverCategoryBreakdown,
+    discoverCategoryBreakdown: typeof cleaned.discoverCategoryBreakdown === 'boolean' ? cleaned.discoverCategoryBreakdown : defaults.discoverCategoryBreakdown,
     mouse: typeof cleaned.mouse === 'boolean' ? cleaned.mouse : defaults.mouse,
-    keepLatestOldBackup:
-      typeof cleaned.keepLatestOldBackup === 'boolean' ? cleaned.keepLatestOldBackup : defaults.keepLatestOldBackup,
-    autoBackupEnabled:
-      typeof cleaned.autoBackupEnabled === 'boolean' ? cleaned.autoBackupEnabled : defaults.autoBackupEnabled,
+    keepLatestOldBackup: typeof cleaned.keepLatestOldBackup === 'boolean' ? cleaned.keepLatestOldBackup : defaults.keepLatestOldBackup,
+    autoBackupEnabled: typeof cleaned.autoBackupEnabled === 'boolean' ? cleaned.autoBackupEnabled : defaults.autoBackupEnabled,
     autoBackupIntervalHours:
       Number.isFinite(cleaned.autoBackupIntervalHours) &&
       Number(cleaned.autoBackupIntervalHours) >= 1 &&
@@ -603,21 +597,16 @@ export function normalizeConfig(raw) {
     density: normalizeDensity(cleaned.density),
     reducedMotion: typeof cleaned.reducedMotion === 'boolean' ? cleaned.reducedMotion : defaults.reducedMotion,
     showWhatsNew: typeof cleaned.showWhatsNew === 'boolean' ? cleaned.showWhatsNew : defaults.showWhatsNew,
-    bugReportEnabled:
-      typeof cleaned.bugReportEnabled === 'boolean' ? cleaned.bugReportEnabled : defaults.bugReportEnabled,
+    bugReportEnabled: typeof cleaned.bugReportEnabled === 'boolean' ? cleaned.bugReportEnabled : defaults.bugReportEnabled,
     troubleshootAllowWrite: typeof cleaned.troubleshootAllowWrite === 'boolean' ? cleaned.troubleshootAllowWrite : defaults.troubleshootAllowWrite,
     // Kill-switch: only an absent or literal `true` value enables, so a typo like "false" stays off.
     remoteControlEnabled: cleaned.remoteControlEnabled === undefined || cleaned.remoteControlEnabled === true,
-    activityLogEnabled:
-      typeof cleaned.activityLogEnabled === 'boolean' ? cleaned.activityLogEnabled : defaults.activityLogEnabled,
-    errorJournalEnabled:
-      typeof cleaned.errorJournalEnabled === 'boolean' ? cleaned.errorJournalEnabled : defaults.errorJournalEnabled,
+    activityLogEnabled: typeof cleaned.activityLogEnabled === 'boolean' ? cleaned.activityLogEnabled : defaults.activityLogEnabled,
+    errorJournalEnabled: typeof cleaned.errorJournalEnabled === 'boolean' ? cleaned.errorJournalEnabled : defaults.errorJournalEnabled,
     autoSyncSkills: typeof cleaned.autoSyncSkills === 'boolean' ? cleaned.autoSyncSkills : defaults.autoSyncSkills,
     environmentId: normalizeEnvironmentId(cleaned.environmentId),
-    shareEnvironmentId:
-      typeof cleaned.shareEnvironmentId === 'boolean' ? cleaned.shareEnvironmentId : defaults.shareEnvironmentId,
-    shareSystemInfo:
-      typeof cleaned.shareSystemInfo === 'boolean' ? cleaned.shareSystemInfo : defaults.shareSystemInfo,
+    shareEnvironmentId: typeof cleaned.shareEnvironmentId === 'boolean' ? cleaned.shareEnvironmentId : defaults.shareEnvironmentId,
+    shareSystemInfo: typeof cleaned.shareSystemInfo === 'boolean' ? cleaned.shareSystemInfo : defaults.shareSystemInfo,
     lastSeenVersion: normalizeLastSeenVersion(cleaned.lastSeenVersion),
     advisorDecisions: normalizeAdvisorDecisions(cleaned.advisorDecisions),
     advisorLastReviewedVersion: normalizeAdvisorVersion(cleaned.advisorLastReviewedVersion),

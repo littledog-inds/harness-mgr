@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { rmTemp } from './helpers/rm-temp.js';
+import { writeFileAtomic } from '../src/fs-safe.js';
 
 import {
   createTroubleshootSession,
@@ -459,7 +460,7 @@ test('#1026 PR #1032 review fixes: async modal reservation, failed ack stops bat
     render: () => {},
     openBugReportModal: () => {
       // Simulate file replaced on disk before ack runs (inode/size changes -> ack returns false)
-      fs.writeFileSync(e1.path, JSON.stringify({ replaced: true, pad: 'x'.repeat(200) }));
+      writeFileAtomic(e1.path, JSON.stringify({ replaced: true, pad: 'x'.repeat(200) }), { mode: 0o600, mkdir: false });
       return true;
     },
     now: () => ackTs,
