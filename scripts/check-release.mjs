@@ -22,6 +22,10 @@ import { checkScreenshotsFreshness } from './capture-screenshot.mjs';
 import { checkTrustIndex } from './generate-trust-index.mjs';
 import { checkNarrativeDocFreshness } from './lib/narrative-freshness.mjs';
 import {
+  evaluateDoctorRuleFreshness,
+  formatDoctorRuleFreshnessSummary,
+} from '../src/doctor/rule-quality.js';
+import {
   GENERIC_SECRET_SCANNING_TYPES,
   GENERIC_SECRET_SCANNING_TYPES_QUERY,
   dedupeSecretScanningAlerts,
@@ -2677,6 +2681,26 @@ export function runReleaseChecks(options = {}) {
     summary.push(
       `narrative-docs: ${docRes.ok ? 'OK' : 'FAIL'} (${docRes.checkedFiles} file(s), ${docRes.countChecks} count check(s))`
     );
+  }
+
+  if (options.checkDoctorRuleFreshness !== false) {
+    const freshness = evaluateDoctorRuleFreshness({
+      ...(options.now !== undefined ? { now: options.now } : {}),
+      ...(options.maxRuleAgeDays !== undefined ? { maxAgeDays: options.maxRuleAgeDays } : {}),
+    });
+    for (const inv of freshness.invalidRules) {
+      errors.push(`Doctor rule "${inv.ruleId}" has invalid verifiedAt metadata: ${inv.reason}`);
+    }
+    if (freshness.staleRules.length > 0) {
+      const sample = freshness.staleRules
+        .slice(0, 5)
+        .map((r) => `${r.ruleId} (${r.verifiedAt}, ${r.ageDays}d)`)
+        .join(', ');
+      warnings.push(
+        `${freshness.staleRules.length} Doctor rule(s) exceed the ${freshness.maxAgeDays}-day verifiedAt review cadence: ${sample}`
+      );
+    }
+    summary.push(formatDoctorRuleFreshnessSummary(freshness));
   }
 
   if (options.checkAdvisories) {

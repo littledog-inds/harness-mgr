@@ -335,30 +335,32 @@ function validateDoctorPayload(payload, errors) {
   // Variant 1: `hm doctor --project --json`
   if (payload.mode === 'project') {
     if (typeof payload.cwd !== 'string') errors.push('doctor(project): "cwd" must be a string');
-    if (payload.gitRoot !== null && typeof payload.gitRoot !== 'string') {
-      errors.push('doctor(project): "gitRoot" must be a string or null');
-    }
+    if (payload.gitRoot !== null && typeof payload.gitRoot !== 'string') errors.push('doctor(project): "gitRoot" must be a string or null');
     if (typeof payload.ok !== 'boolean') errors.push('doctor(project): "ok" must be a boolean');
     if (!Number.isInteger(payload.exitCode)) errors.push('doctor(project): "exitCode" must be an integer');
     if (!isPlainObject(payload.summary)) errors.push('doctor(project): "summary" must be an object');
     checkGuidanceArray(payload.items, errors, 'doctor(project): "items"', 'doctor(project).items');
     if (!isPlainObject(payload.budget)) errors.push('doctor(project): "budget" must be an object');
     if (!isPlainObject(payload.gitignore)) errors.push('doctor(project): "gitignore" must be an object');
-    if (payload.failOn !== 'error' && payload.failOn !== 'warn') {
-      errors.push('doctor(project): "failOn" must be "error" or "warn"');
-    }
+    if (payload.failOn !== 'error' && payload.failOn !== 'warn') errors.push('doctor(project): "failOn" must be "error" or "warn"');
     return;
   }
-
+  // Variant 1b: `hm doctor --audit-fixes --json` (#923)
+  if (payload.mode === 'audit-fixes') {
+    if (typeof payload.ok !== 'boolean') errors.push('doctor(audit-fixes): "ok" must be a boolean');
+    if (!isPlainObject(payload.summary)) errors.push('doctor(audit-fixes): "summary" must be an object');
+    else for (const k of ['total', 'ok', 'drifted', 'superseded', 'restorable']) if (!isFiniteNumber(payload.summary[k])) errors.push(`doctor(audit-fixes): "summary.${k}" must be a number`);
+    if (!Array.isArray(payload.findings)) errors.push('doctor(audit-fixes): "findings" must be an array');
+    else for (let i = 0; i < payload.findings.length; i++) if (!['ok', 'drifted', 'superseded'].includes(payload.findings[i]?.status)) errors.push(`doctor(audit-fixes): "findings[${i}].status" must be ok|drifted|superseded`);
+    return;
+  }
   // Variant 2: `hm doctor --fix [--dry-run] --json`
   if (typeof payload.dryRun === 'boolean' && Array.isArray(payload.applied) && Array.isArray(payload.skipped)) {
     if (typeof payload.ok !== 'boolean') errors.push('doctor(fix): "ok" must be a boolean');
     if (typeof payload.safeOnly !== 'boolean') errors.push('doctor(fix): "safeOnly" must be a boolean');
     if (!isPlainObject(payload.summary)) errors.push('doctor(fix): "summary" must be an object');
     if (!Array.isArray(payload.failed)) errors.push('doctor(fix): "failed" must be an array');
-    if (payload.kindFilter !== null && typeof payload.kindFilter !== 'string') {
-      errors.push('doctor(fix): "kindFilter" must be a string or null');
-    }
+    if (payload.kindFilter !== null && typeof payload.kindFilter !== 'string') errors.push('doctor(fix): "kindFilter" must be a string or null');
     return;
   }
 
@@ -377,15 +379,8 @@ function validateDoctorPayload(payload, errors) {
   }
 
   // Variant 4: default `hm doctor [--live] --json`
-  if (!isPlainObject(payload.summary)) {
-    errors.push('doctor: "summary" must be an object');
-  } else {
-    for (const k of ['total', 'errors', 'warnings', 'info']) {
-      if (!isFiniteNumber(payload.summary[k])) {
-        errors.push(`doctor: "summary.${k}" must be a number`);
-      }
-    }
-  }
+  if (!isPlainObject(payload.summary)) errors.push('doctor: "summary" must be an object');
+  else for (const k of ['total', 'errors', 'warnings', 'info']) if (!isFiniteNumber(payload.summary[k])) errors.push(`doctor: "summary.${k}" must be a number`);
   checkGuidanceArray(payload.items, errors, 'doctor: "items"', 'doctor.items');
   if (!Array.isArray(payload.configSyntax)) errors.push('doctor: "configSyntax" must be an array');
   if (!isPlainObject(payload.pathHygiene)) errors.push('doctor: "pathHygiene" must be an object');
@@ -393,9 +388,7 @@ function validateDoctorPayload(payload, errors) {
   if (!Array.isArray(payload.toolchains)) errors.push('doctor: "toolchains" must be an array');
   if (!isPlainObject(payload.authPresence)) errors.push('doctor: "authPresence" must be an object');
   if (!Array.isArray(payload.nativeDoctorTargets)) errors.push('doctor: "nativeDoctorTargets" must be an array');
-  if (payload.liveProbes !== undefined && !isPlainObject(payload.liveProbes)) {
-    errors.push('doctor: "liveProbes" must be an object when present');
-  }
+  if (payload.liveProbes !== undefined && !isPlainObject(payload.liveProbes)) errors.push('doctor: "liveProbes" must be an object when present');
 }
 
 /**

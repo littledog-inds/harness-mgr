@@ -85,6 +85,18 @@ import {
   validateSkillDirInsideAllowedRoots,
   evaluateSkillDuplicateCopies,
 } from './doctor/skill-tree.js';
+import { isProtectedBackupAuthPath } from './backup-path-rules.js';
+import {
+  computeFileSha256Safe,
+  getDoctorRuleVersion,
+  recordDoctorFixActivity,
+  resolveDoctorFixAction,
+  resolveDoctorFixRuleId,
+} from './doctor/fix-ledger.js';
+import {
+  formatPostFixVerificationWarning,
+  verifyDoctorFixPostApply,
+} from './doctor/fix-verify.js';
 
 export {
   TIER3_STANDARDIZED_KINDS,
@@ -284,6 +296,7 @@ export const FIX_TIER_BY_KIND = Object.freeze({
   'live-auth-conflict': 'manual-guided',
   'live-auth-status': 'manual-guided',
   arch: 'manual-guided',
+  'desktop-cli': 'manual-guided',
   'arch-mismatch': 'manual-guided',
   'hm-cloud-git': 'manual-guided',
   'hm-wsl-interop': 'manual-guided',
@@ -333,6 +346,23 @@ export function isFixableWinTomlBackslashItem(item) {
 }
 
 /**
+ * Strict allowlist of built-in harness self-repair commands eligible for Tier 1 `safe-auto`.
+ * Any other repair action (including external package managers such as `volta`, `npm`, `brew`,
+ * `winget`, `uv`, etc.) requires explicit confirmation (`confirm-with-diff`).
+ *
+ * @param {{ cmd?: string, args?: string[] } | null | undefined} repairAction
+ * @returns {boolean}
+ */
+function isBuiltinSafeAutoRepairAction(repairAction) {
+  if (!repairAction || typeof repairAction !== 'object') return false;
+  const cmd = typeof repairAction.cmd === 'string' ? repairAction.cmd.trim() : '';
+  if (!cmd) return false;
+  const base = path.basename(cmd.replace(/\\/g, '/')).toLowerCase();
+  const args = Array.isArray(repairAction.args) ? repairAction.args.map((a) => String(a)) : [];
+  return (base === 'hermes' || base === 'hermes.exe') && args.length === 2 && args[0] === 'pm' && args[1] === 'repair';
+}
+
+/**
  * Item-aware fixability tier resolver used uniformly by diagnostics, summaries, planning, CLI, and TUI.
  * @param {any} item
  * @param {{ platform?: string, [key: string]: any }} [opts]
@@ -354,16 +384,24 @@ export function getItemFixTier(item, opts) {
     if (isOptionalUnrequiredToolchainItem(item)) return FIX_TIERS.MANUAL_GUIDED;
     return isToolchainAutoFixable(item, opts) ? FIX_TIERS.CONFIRM_WITH_DIFF : FIX_TIERS.MANUAL_GUIDED;
   }
+  const effectivePlatform =
+    typeof opts?.platform === 'string'
+      ? opts.platform
+      : typeof item.platform === 'string'
+        ? item.platform
+        : process.platform;
+  if (item.kind === 'auth-perms' && effectivePlatform === 'win32') {
+    return FIX_TIERS.MANUAL_GUIDED;
+  }
   if (item.kind === 'path-hygiene') {
-    const platform =
-      typeof opts?.platform === 'string'
-        ? opts.platform
-        : typeof item.platform === 'string'
-          ? item.platform
-          : process.platform;
-    if (platform !== 'win32' || item.hygieneKind === 'skipped-wsl') {
+    if (effectivePlatform !== 'win32' || item.hygieneKind === 'skipped-wsl') {
       return FIX_TIERS.MANUAL_GUIDED;
     }
+  }
+  if (item.kind === 'repair' && item.harness && typeof item.harness === 'object') {
+    const repairAction = item.harness.repairAction;
+    if (!repairAction?.cmd) return FIX_TIERS.MANUAL_GUIDED;
+    if (!isBuiltinSafeAutoRepairAction(repairAction)) return FIX_TIERS.CONFIRM_WITH_DIFF;
   }
   if (item.kind === 'lsp-unwired' && isLspUnwiredManualOnly(item)) {
     return FIX_TIERS.MANUAL_GUIDED;
@@ -610,6 +648,25 @@ function readFileSingleFd(targetPath, maxBytes = MAX_FIX_TEXT_BYTES, fsOps = fs)
   }
 }
 
+function sameDirIdentity(a, b) {
+  if (a === b) return true;
+  try {
+    const sa = fs.lstatSync(a, { bigint: true });
+    const sb = fs.lstatSync(b, { bigint: true });
+    return sa.isDirectory() && sb.isDirectory() && sa.dev === sb.dev && sa.ino === sb.ino;
+  } catch {
+    return false;
+  }
+}
+
+function ancestorAtDepth(targetPath, depth) {
+  let cur = targetPath;
+  for (let i = 0; i < depth; i++) {
+    cur = path.dirname(cur);
+  }
+  return cur;
+}
+
 /**
  * Verify that neither `targetPath` nor any ancestor between `anchorDir` and `targetPath` is a symlink/junction,
  * and that the canonical realpath stays inside `anchorDir`.
@@ -625,14 +682,19 @@ export function verifyNoSymlinkedAncestors(anchorDir, targetPath, label = 'targe
   if (!anchorDir || !targetPath) {
     return { ok: false, error: `Invalid ${label} path` };
   }
+  const fsPlatform = process.platform === 'win32' ? 'win32' : platform;
   const absAnchor = path.resolve(anchorDir);
   const absTarget = path.resolve(targetPath);
-  if (!isPathInsideDir(absTarget, absAnchor, platform)) {
+  if (!isPathInsideDir(absTarget, absAnchor, fsPlatform)) {
     return { ok: false, error: `Refusing ${label} outside trusted root (${absAnchor})` };
   }
   const rel = path.relative(absAnchor, absTarget);
   const segs = rel ? rel.split(path.sep).filter(Boolean) : [];
-  let cur = absAnchor;
+  const targetAnchor = ancestorAtDepth(absTarget, segs.length);
+  if (!sameDirIdentity(absAnchor, targetAnchor)) {
+    return { ok: false, error: `Refusing ${label} outside trusted root (${absAnchor})` };
+  }
+  let cur = targetAnchor;
   for (const seg of segs) {
     cur = path.join(cur, seg);
     const lst = lstatSafe(cur);
@@ -645,7 +707,12 @@ export function verifyNoSymlinkedAncestors(anchorDir, targetPath, label = 'targe
   }
   const realAnchor = realpathSafe(absAnchor);
   const realTarget = realpathSafe(absTarget);
-  if (!realAnchor || !realTarget || !isPathInsideDir(realTarget, realAnchor, platform)) {
+  if (!realAnchor || !realTarget || !isPathInsideDir(realTarget, realAnchor, fsPlatform)) {
+    return { ok: false, error: `${label} realpath escapes trusted root` };
+  }
+  const realRel = path.relative(realAnchor, realTarget);
+  const realSegs = realRel ? realRel.split(path.sep).filter(Boolean) : [];
+  if (!sameDirIdentity(realAnchor, ancestorAtDepth(realTarget, realSegs.length))) {
     return { ok: false, error: `${label} realpath escapes trusted root` };
   }
   return { ok: true, realDir: realTarget, resolvedPath: absTarget };
@@ -873,6 +940,7 @@ function planAuthPermsFix(item, opts = {}) {
   if (platform === 'win32') {
     return {
       ...base,
+      fixTier: FIX_TIERS.MANUAL_GUIDED,
       ok: true,
       status: 'skipped',
       reason: 'POSIX chmod 0600 is not applicable on Windows',
@@ -2059,12 +2127,14 @@ async function applyAddToPathFix(plan, opts = {}) {
     return { ...plan, ok: false, status: 'failed', error: `Aborted: ${trust.error}` };
   }
   let fn = opts.addDirToUserPath;
+  const updaterMod = await loadLazyMod('updater', UPDATER_MOD_URL);
   if (typeof fn !== 'function') {
-    const updaterMod = await loadLazyMod('updater', UPDATER_MOD_URL);
     const { createGuardedMutators } = await loadLazyMod('autoBackup', AUTO_BACKUP_MOD_URL);
     // Snapshots the shell profile before the PATH line is appended.
     fn = createGuardedMutators(updaterMod, null).addDirToUserPath;
   }
+  const posixProfile = platform !== 'win32' ? updaterMod.resolveUserPathProfile?.({ isWin: false })?.profilePath || null : null;
+  const profileBeforeSha256 = posixProfile ? computeFileSha256Safe(posixProfile, { fsOps: opts.fsOps }) : null;
   const lines = [];
   const res = await fn(
     trust.dir,
@@ -2078,10 +2148,14 @@ async function applyAddToPathFix(plan, opts = {}) {
   if (!res?.ok) {
     return { ...plan, ok: false, status: 'failed', error: res?.error || lines.join(' ') || 'Failed to add directory to PATH' };
   }
+  const modifiedProfile = res.profilePath || posixProfile;
   return {
     ...plan,
     ok: true,
-    status: 'applied', ...(res.backupId ? { backupId: res.backupId } : {}),
+    status: 'applied',
+    ...(modifiedProfile ? { targetPath: modifiedProfile, addPathDir: trust.dir } : {}),
+    ...(profileBeforeSha256 ? { beforeSha256: profileBeforeSha256 } : {}),
+    ...(res.backupId ? { backupId: res.backupId } : {}),
     message: lines[lines.length - 1] || `Added ${trust.dir} to User PATH`,
   };
 }
@@ -2100,15 +2174,21 @@ async function applyCacheBloatFix(plan, opts = {}) {
 
 function planRepairFix(item) {
   const h = item?.harness;
+  const repairAction = h?.repairAction;
+  const fixTier = !repairAction?.cmd
+    ? FIX_TIERS.MANUAL_GUIDED
+    : isBuiltinSafeAutoRepairAction(repairAction)
+      ? FIX_TIERS.SAFE_AUTO
+      : FIX_TIERS.CONFIRM_WITH_DIFF;
   const base = {
     kind: 'repair',
     key: item?.key || `repair:${h?.id || 'unknown'}`,
     title: item?.title || 'Repair harness',
-    fixTier: FIX_TIERS.SAFE_AUTO,
+    fixTier,
     targetPath: h?.activePath || item?.path || null,
     item,
   };
-  if (!h?.repairAction?.cmd) {
+  if (!repairAction?.cmd) {
     return { ...base, ok: true, status: 'skipped', reason: 'Harness has no automated repair command configured' };
   }
   return {
@@ -2142,10 +2222,12 @@ async function applyRepairFix(plan, opts = {}) {
   if (!res?.ok) {
     return { ...plan, ok: false, status: 'failed', error: res?.error || `Repair exited with code ${res?.code ?? 1}` };
   }
+  const repairBackupId = res.backupId || opts.batches?.repair?.result?.backupId || null;
   return {
     ...plan,
     ok: true,
     status: 'applied',
+    ...(repairBackupId ? { backupId: repairBackupId } : {}),
     message: `Repaired ${plan.item.harness.name || plan.item.harness.id}`,
   };
 }
@@ -7371,30 +7453,7 @@ export function createDoctorFixBatches(plans = []) {
   };
 }
 
-/**
- * Execute a previously planned Doctor fix.
- *
- * @param {any} plan
- * @param {any} [opts]
- * @feature config-writes
- * @boundary Executes planned Doctor remediations (config rewrites, chmod 0600 auth fixes, CRLF stripping, PATH cleanup, and lock removal) with pre-mutation backups.
- */
-export async function applyDoctorFix(plan, opts = {}) {
-  if (!plan || typeof plan !== 'object') {
-    return { ok: false, status: 'failed', error: 'Invalid fix plan' };
-  }
-  if (plan.status !== 'planned') {
-    return {
-      ...plan,
-      ok: plan.status === 'skipped' || plan.status === 'noop',
-      message: plan.reason || plan.error || 'Nothing to apply',
-    };
-  }
-  // A sandbox session (#443) has a temporary home, but these reach the real machine.
-  if (process.env.HM_SANDBOX_ROOT && HOST_REACHING_FIX_KINDS.has(plan.kind)) {
-    const refusal = await sandboxFixRefusal(plan, opts);
-    if (refusal) return { ...plan, ok: false, status: 'failed', error: refusal };
-  }
+async function dispatchDoctorFixApply(plan, opts) {
   if (isTextPlan(plan)) return applyText(plan, opts, FINDING_IO);
   if (plan.operation === 'unlink-dangling-instruction') return applyDanglingFix(plan, opts, FINDING_IO);
   if (plan.operation === 'skill-split') return applySkillSplitDoctorFix(plan, opts, FINDING_IO);
@@ -7448,6 +7507,106 @@ export async function applyDoctorFix(plan, opts = {}) {
     default:
       return { ...plan, ok: true, status: 'skipped', message: 'No automated fixer registered' };
   }
+}
+
+async function finalizeDoctorFixApply(plan, rawResult, preBeforeSha256, startedAt, opts) {
+  if (!rawResult || typeof rawResult !== 'object' || rawResult.status !== 'applied' || opts.dryRun) {
+    return rawResult;
+  }
+  const targetPath = rawResult.targetPath || plan.targetPath || plan.item?.path || null;
+  const isProtectedAuth = plan.kind === 'auth-perms' || (typeof targetPath === 'string' && isProtectedBackupAuthPath(targetPath));
+  const beforeSha256 = isProtectedAuth ? null : rawResult.beforeSha256 || plan.beforeSha256 || preBeforeSha256 || null;
+  const afterSha256 = isProtectedAuth ? null : rawResult.afterSha256 || computeFileSha256Safe(targetPath, { fsOps: opts.fsOps });
+  const ruleId = resolveDoctorFixRuleId(plan, rawResult);
+  const ruleVersion = getDoctorRuleVersion(ruleId);
+  const fixAction = resolveDoctorFixAction(plan, rawResult);
+
+  let verification = null;
+  const warnings = Array.isArray(rawResult.warnings) ? [...rawResult.warnings] : [];
+  if (opts.skipPostVerify !== true) {
+    verification = await verifyDoctorFixPostApply(plan, rawResult, {
+      platform: opts.platform,
+      fsOps: opts.fsOps,
+      beforeErrorKeys: opts.beforeErrorKeys,
+      runPostDiagnostics: opts.runPostDiagnostics,
+      homeDir: opts.homeDir,
+      cwd: opts.cwd,
+    });
+    if (verification.checked && !verification.ok) {
+      warnings.push(formatPostFixVerificationWarning(verification));
+    }
+  }
+
+  const enriched = {
+    ...rawResult,
+    ruleId,
+    ruleVersion,
+    fixAction,
+    ...(beforeSha256 ? { beforeSha256 } : {}),
+    ...(afterSha256 ? { afterSha256 } : {}),
+    ...(verification && verification.checked ? { verification } : {}),
+    ...(warnings.length > 0 ? { warnings } : {}),
+  };
+
+  if (opts.skipActivityLog !== true) {
+    const logOpts = {
+      configDir: opts.configDir,
+      homeDir: opts.homeDir,
+      source: /** @type {'cli' | 'tui'} */ (opts.source === 'tui' ? 'tui' : 'cli'),
+      hmVersion: opts.hmVersion,
+      beforeSha256,
+      afterSha256,
+      durationMs: Date.now() - startedAt,
+      platform: opts.platform,
+    };
+    const combinedRules = Array.isArray(plan.combinedRules) && plan.combinedRules.length > 1 ? plan.combinedRules : null;
+    if (combinedRules) {
+      for (const cr of combinedRules) {
+        const subPlan = { ...plan, kind: cr.kind, key: cr.key, ruleId: cr.ruleId };
+        const subRes = { ...enriched, kind: cr.kind, key: cr.key, ruleId: cr.ruleId, ruleVersion: getDoctorRuleVersion(cr.ruleId), fixAction: resolveDoctorFixAction(subPlan, { kind: cr.kind }) };
+        recordDoctorFixActivity(subPlan, subRes, logOpts);
+      }
+    } else {
+      recordDoctorFixActivity(plan, enriched, logOpts);
+    }
+  }
+  return enriched;
+}
+
+/**
+ * Execute a previously planned Doctor fix.
+ *
+ * @param {any} plan
+ * @param {any} [opts]
+ * @feature config-writes
+ * @boundary Executes planned Doctor remediations (config rewrites, chmod 0600 auth fixes, CRLF stripping, PATH cleanup, and lock removal) with pre-mutation backups, immediate post-fix verification, and structured secret-redacted ledger logging.
+ */
+export async function applyDoctorFix(plan, opts = {}) {
+  if (!plan || typeof plan !== 'object') {
+    return { ok: false, status: 'failed', error: 'Invalid fix plan' };
+  }
+  if (plan.status !== 'planned') {
+    return {
+      ...plan,
+      ok: plan.status === 'skipped' || plan.status === 'noop',
+      message: plan.reason || plan.error || 'Nothing to apply',
+    };
+  }
+  // A sandbox session (#443) has a temporary home, but these reach the real machine.
+  if (process.env.HM_SANDBOX_ROOT && HOST_REACHING_FIX_KINDS.has(plan.kind)) {
+    const refusal = await sandboxFixRefusal(plan, opts);
+    if (refusal) return { ...plan, ok: false, status: 'failed', error: refusal };
+  }
+  if (opts.dryRun) {
+    return { ...plan, ok: true, status: 'planned' };
+  }
+  const startedAt = Date.now();
+  const initialTarget = plan.targetPath || plan.item?.path || null;
+  const skipHash = plan.kind === 'auth-perms' || (typeof initialTarget === 'string' && isProtectedBackupAuthPath(initialTarget));
+  const preBeforeSha256 =
+    skipHash ? null : plan.beforeSha256 || computeFileSha256Safe(initialTarget, { fsOps: opts.fsOps });
+  const rawResult = await dispatchDoctorFixApply(plan, opts);
+  return finalizeDoctorFixApply(plan, rawResult, preBeforeSha256, startedAt, opts);
 }
 
 /**

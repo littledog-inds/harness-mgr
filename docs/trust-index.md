@@ -383,7 +383,7 @@ Single-pass scrubbing of credentials, PEM private keys, JWTs, URLs, auth headers
 | Symbol | Boundary |
 | --- | --- |
 | `redactActivityText` | Redacts secrets, bearer tokens, API keys, URL credentials, environment assignments, and credential-file paths from every activity-log field before it is persisted or displayed. |
-| `sanitizeActivityEntry` | Allow-lists the activity-log schema and redacts summary, targets, error, and command fields so no unvetted key or raw value is written to or rendered from activity.jsonl. |
+| `sanitizeActivityEntry` | Allow-lists the activity-log schema and redacts summary, targets, error, command, and Doctor fix ledger fields (ruleId, ruleVersion, fixAction, targetPath, backupId, beforeSha256, afterSha256, hmVersion) so no unvetted key or raw secret is written to or rendered from activity.jsonl. |
 
 ### [`src/backup-path-rules.js`](../src/backup-path-rules.js)
 
@@ -615,7 +615,7 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | Symbol | Boundary |
 | --- | --- |
 | `acquireHmCleanupLock` | Creates, reclaims, and removes the exclusive lockfile for shadowed hm install cleanup. |
-| `applyDoctorFix` | Executes planned Doctor remediations (config rewrites, chmod 0600 auth fixes, CRLF stripping, PATH cleanup, and lock removal) with pre-mutation backups. |
+| `applyDoctorFix` | Executes planned Doctor remediations (config rewrites, chmod 0600 auth fixes, CRLF stripping, PATH cleanup, and lock removal) with pre-mutation backups, immediate post-fix verification, and structured secret-redacted ledger logging. |
 | `applyHookCrlfFix` | Atomically rewrites a hook script with LF line endings. |
 | `applyLspUnwiredFix` | Adds a catalog language server to the OpenCode and Claude Code LSP configs after a strict pre-mutation backup; never replaces a different existing entry. |
 | `applyMcpWindowsFix` | Atomically rewrites an MCP config file with the planned Windows command wrapper. |

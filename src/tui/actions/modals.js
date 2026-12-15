@@ -248,6 +248,7 @@ export function createModalActions(ctx) {
       selfUpdate: () => actions.confirmSelfUpdate(),
       runAllDoctors: () => actions.runBatchNativeDoctors(),
       copyDoctorReport: () => actions.copyRedactedDoctorReport(),
+      auditDoctorFixes: () => actions.openDoctorFixAuditModal?.(),
       toggleDesktopApps: () => actions.toggleDesktopDetection(),
       toggleDensity: () => actions.toggleDensityAction(),
       toggleReducedMotion: () => actions.toggleReducedMotionAction(),

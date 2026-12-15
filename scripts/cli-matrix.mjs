@@ -2882,6 +2882,7 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'doctor', option: '--fix --dry-run --json', args: ['doctor', '--fix', '--dry-run', '--json'], expectExit: [0] },
     { command: 'doctor', option: '--fix --safe-only --dry-run --json', args: ['doctor', '--fix', '--safe-only', '--dry-run', '--json'], expectExit: [0] },
     { command: 'doctor', option: '--fix-path --dry-run --json', args: ['doctor', '--fix-path', '--dry-run', '--json'], expectExit: [0] },
+    { command: 'doctor', option: '--audit-fixes --json', args: ['doctor', '--audit-fixes', '--json'], expectExit: [0] },
     { command: 'doctor', option: '--live --json', args: ['doctor', '--live', '--json'], expectExit: [0] },
     // `mutatesHost` turns the case into an explicit skip unless the caller passes `hostIsolation: true`.
     { command: 'repair', option: '--all --json', args: ['repair', '--all', '--json'], expectExit: [0], mutatesHost: true },
