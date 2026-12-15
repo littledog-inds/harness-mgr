@@ -685,3 +685,92 @@ test('#1017: interactive runTui batch Update Selected (B then u) shares summary,
     stdout.destroy();
   }
 });
+
+test('#1017: tail abort as final batch item succeeds keeps modal outcome consistent with batch summary', async () => {
+  const stdin = new PassThrough();
+  stdin.isTTY = true;
+  stdin.setRawMode = () => {};
+  const stdout = new PassThrough();
+  stdout.isTTY = true;
+  stdout.columns = 104;
+  stdout.rows = 28;
+  stdout.resume();
+
+  const harnesses = [
+    makeOutdatedHarness('codex', 'OpenAI Codex CLI', '0.177.3', '0.177.4', 'codex update'),
+    makeOutdatedHarness('hermes', 'Hermes Agent', '1.0.2', '1.0.4', 'hermes update'),
+  ];
+
+  const signalTarget = new EventEmitter();
+  let ctl;
+  ctl = await runTui({
+    stdin,
+    stdout,
+    signalTarget,
+    env: { HM_NO_WELCOME: '1', NO_COLOR: '1' },
+    exitFn: () => {},
+    escapeCodeTimeout: 5,
+    services: {
+      configFileExists: () => true,
+      loadConfig: () => ({
+        theme: 'default',
+        viewMode: 'full',
+        noColor: true,
+        reducedMotion: true,
+        welcomeCompleted: true,
+        lastSeenVersion: '9.9.9',
+      }),
+      saveConfig: () => {},
+      saveConfigSafe: () => ({ ok: true }),
+      replaceConfigSafe: () => ({ ok: true }),
+      loadWslCache: () => new Map(),
+      resolveIconMode: () => 'unicode',
+      attachDiskFootprints: async () => {},
+      scanHostHarnessesFast: async () => ({ harnesses, artifacts: [] }),
+      scanHostHarnesses: async () => ({ harnesses, artifacts: [] }),
+      listWslDistros: async () => ({ available: false, distros: [] }),
+      scanWslDistro: async () => ({ harnesses: [], lsps: [] }),
+      scanDesktopApps: async () => ({ apps: [] }),
+      scanRunningProcesses: async () => ({
+        totalAiRamBytes: 0,
+        wslVm: { running: false, ramBytes: 0 },
+        activeProcesses: [],
+        byHarness: new Map(),
+        byApp: new Map(),
+      }),
+      scanInstalledUtilitiesAsync: async () => [],
+      scanEcosystem: async () => ({ mcpServers: [], skills: [], hooks: [], configs: [], lsps: [] }),
+      checkLatestVersions: async () => {},
+      checkUtilityLatestVersions: async () => {},
+      checkSelfUpdate: async () => ({ updateAvailable: false, currentVersion: '2.15.0' }),
+      refreshRemoteRegistry: async () => ({ ok: true, cached: true, registry: null }),
+      updateHostHarness: async (h, onLine) => {
+        onLine(`Updated ${h.name}`, false);
+        if (h.id === 'hermes') {
+          // User hits cancel just as the final item finishes with ok: true
+          ctl.state.modal?.controller?.abort();
+        }
+        return { ok: true, code: 0 };
+      },
+    },
+  });
+
+  try {
+    await waitFor(() => ctl.state.harnesses.length === 2 && !ctl.state.loading);
+    stdin.write('U');
+    await waitFor(() => Boolean(ctl.state.confirm));
+    stdin.write('y');
+    await waitFor(() => Boolean(ctl.state.modal && ctl.state.modal.done && !ctl.state.modal.running));
+
+    assert.equal(ctl.state.modal.ok, true);
+    assert.equal(ctl.state.modal.cancelled, false);
+    assert.equal(ctl.state.modal.batch.succeeded, 2);
+    assert.equal(ctl.state.modal.batch.failed, 0);
+    const logText = ctl.state.modal.lines.map((l) => stripAnsi(String(l))).join('\n');
+    assert.ok(logText.includes('=== Summary: 2/2 succeeded, 0 failed ==='), logText);
+  } finally {
+    ctl?.exitAltScreen({ skipTty: true });
+    stdin.destroy();
+    stdout.destroy();
+  }
+});
