@@ -1,0 +1,23 @@
+{
+  "kind": "hm-fuzz-monkey-lifecycle-tape",
+  "schema": 1,
+  "seed": 302,
+  "originalSteps": 11,
+  "violation": {
+    "step": 5,
+    "action": "uninstall",
+    "id": "uninstall-failed",
+    "detail": "hm uninstall skill-better-auth exited 1: Aborting uninstall: pre-mutation backup failed (backup skipped 2 file(s): <sandbox>\\sand box dir\\home\\.claude\\skills\\better-auth-best-practices (pro"
+  },
+  "plan": {
+    "schema": 1,
+    "seed": 302,
+    "steps": 2,
+    "hmVersion": "2.15.0",
+    "env": { "sandboxPath": "spaces", "offline": "online" },
+    "walk": [
+      { "i": 0, "action": "install", "item": "skill-better-auth", "kind": "skill" },
+      { "i": 1, "action": "uninstall", "item": "skill-better-auth", "kind": "skill" }
+    ]
+  }
+}

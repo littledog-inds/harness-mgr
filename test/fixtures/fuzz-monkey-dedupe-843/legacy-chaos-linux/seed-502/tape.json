@@ -1,0 +1,22 @@
+{
+  "kind": "hm-chaos-lifecycle-tape",
+  "schema": 1,
+  "seed": 502,
+  "originalSteps": 8,
+  "violation": {
+    "step": 2,
+    "action": "install",
+    "id": "install-false-success",
+    "detail": "hm install util-uv reported success under shim fault offpath"
+  },
+  "plan": {
+    "schema": 1,
+    "seed": 502,
+    "steps": 1,
+    "hmVersion": "2.14.0",
+    "env": { "offline": "online" },
+    "walk": [
+      { "i": 0, "action": "install", "item": "util-uv", "kind": "utility", "shimFault": "offpath" }
+    ]
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "kind": "hm-fuzz-monkey-lifecycle-tape",
+  "schema": 1,
+  "seed": 402,
+  "originalSteps": 10,
+  "violation": {
+    "step": 4,
+    "action": "verify",
+    "id": "discover-disagrees",
+    "detail": "hm discover says util-yq is not installed; PATH says installed"
+  },
+  "plan": {
+    "schema": 1,
+    "seed": 402,
+    "steps": 2,
+    "hmVersion": "2.15.0",
+    "env": { "offline": "online" },
+    "walk": [
+      { "i": 0, "action": "install", "item": "util-yq", "kind": "utility" },
+      { "i": 1, "action": "verify" }
+    ]
+  }
+}
