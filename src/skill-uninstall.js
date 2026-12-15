@@ -6,6 +6,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { normalizeFsPath } from './platform.js';
+import { resolveLocalPathSafe } from './ecosystem/shared.js';
+import { resolveSkillHermesHome } from './skill-roots.js';
 import { readFileUtf8Safe, writeManagedFileAtomic } from './sync/drift-store.js';
 
 /** A skill directory name: one plain path component, never `.`/`..`, a separator, or a drive. */
@@ -14,7 +16,7 @@ export const isSafeSkillName = (name) => typeof name === 'string' && SKILL_NAME_
 
 const LOCK_FILE_NAMES = ['.skill-lock.json', '.skills-lock.json', 'skills-lock.json'];
 
-const homeOf = (opts) => path.resolve(opts?.homeDir || os.homedir());
+const homeOf = (opts) => path.resolve(opts?.homeDir || opts?.home || os.homedir());
 /** `~/...` for a path inside `home`, so output never names the user. */
 const tilde = (p, home) => {
   const rel = path.relative(home, p);
@@ -27,13 +29,23 @@ export const agentsSkillsDir = (opts = {}) => path.join(homeOf(opts), '.agents',
 /**
  * Harness skill directories that may hold a link to a canonical skill.
  *
- * @param {{ homeDir?: string, platform?: string, localAppData?: string }} [opts]
+ * @param {{ homeDir?: string, home?: string, platform?: string, localAppData?: string, localAppDataDir?: string, hermesHome?: string, env?: Record<string, string | undefined> }} [opts]
  * @returns {{ id: string, dir: string }[]}
  */
 export function harnessSkillDirs(opts = {}) {
   const home = homeOf(opts);
+  const hermesHome = resolveSkillHermesHome(opts);
   const isWin = (opts.platform || process.platform) === 'win32';
-  const localAppData = opts.localAppData || process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
+  const isCustomHome = Boolean(opts.homeDir || opts.home) && !sameFsPath(home, os.homedir());
+  const defaultLocal = opts.localAppData || opts.localAppDataDir || (!isCustomHome ? process.env.LOCALAPPDATA : null) || path.join(home, 'AppData', 'Local');
+  const defaultHermes = isWin ? path.join(defaultLocal, 'hermes') : path.join(home, '.hermes');
+  const hermesDirs = [];
+  if (hermesHome) {
+    hermesDirs.push({ id: 'hermes', dir: path.join(hermesHome, 'skills') });
+    if (!sameFsPath(hermesHome, defaultHermes)) {
+      hermesDirs.push({ id: 'hermes', dir: path.join(defaultHermes, 'skills') });
+    }
+  }
   return [
     { id: 'claude', dir: path.join(home, '.claude', 'skills') },
     { id: 'codex', dir: path.join(home, '.codex', 'skills') },
@@ -42,8 +54,22 @@ export function harnessSkillDirs(opts = {}) {
     { id: 'antigravity', dir: path.join(home, '.gemini', 'antigravity', 'skills') },
     { id: 'opencode', dir: path.join(home, '.config', 'opencode', 'skills') },
     { id: 'opencode', dir: path.join(home, '.config', 'opencode', 'skill') },
-    { id: 'hermes', dir: isWin ? path.join(localAppData, 'hermes', 'skills') : path.join(home, '.hermes', 'skills') },
+    ...hermesDirs,
   ];
+}
+
+/** Validated external harness skill roots referenced by a skill uninstall plan (e.g. custom `HERMES_HOME`). */
+export function skillUninstallExtraRoots(plan) {
+  if (!plan || !Array.isArray(plan.skills)) return [];
+  const roots = new Set();
+  for (const s of plan.skills) {
+    for (const l of s.links || []) {
+      const parent = path.dirname(l.path);
+      const res = resolveLocalPathSafe(parent, { rejectProtectedAuth: true });
+      if (res.ok && res.isDirectory && res.path) roots.add(parent);
+    }
+  }
+  return [...roots];
 }
 
 function lstatOrNull(p) {
@@ -171,7 +197,7 @@ export function installedSkillNamesForEntry(entry, opts = {}) {
  * Plan removing `names`. Reads only. Paths in the plan are absolute; `publicSkillPlan` makes them `~/`.
  *
  * @param {string[]} names
- * @param {{ homeDir?: string, platform?: string, localAppData?: string }} [opts]
+ * @param {{ homeDir?: string, home?: string, platform?: string, localAppData?: string, localAppDataDir?: string, hermesHome?: string, env?: Record<string, string | undefined> }} [opts]
  */
 export function planSkillUninstall(names, opts = {}) {
   const home = homeOf(opts);
@@ -185,9 +211,15 @@ export function planSkillUninstall(names, opts = {}) {
     const canonicalReal = realOrNull(canonical);
     const links = [];
     const kept = [];
+    const seenHarnessRoots = new Set();
     for (const h of harnessSkillDirs(opts)) {
+      const hRes = resolveLocalPathSafe(h.dir, { rejectProtectedAuth: false });
+      if (!hRes.ok || !hRes.isDirectory || !hRes.path) continue;
+      const hKey = normalizeFsPath(hRes.path);
+      if (seenHarnessRoots.has(hKey)) continue;
+      seenHarnessRoots.add(hKey);
       // A harness directory that is itself a link to ~/.agents/skills shows the canonical copy.
-      if (rootReal && sameFsPath(realOrNull(h.dir), rootReal)) continue;
+      if (rootReal && sameFsPath(hRes.path, rootReal)) continue;
       const p = path.join(h.dir, name);
       const ls = lstatOrNull(p);
       if (!ls) continue;
@@ -195,7 +227,15 @@ export function planSkillUninstall(names, opts = {}) {
         const target = linkTarget(p);
         const real = realOrNull(p);
         if (sameFsPath(target, canonical) || (canonicalReal && sameFsPath(real, canonicalReal)) || (rootReal && sameFsPath(target, path.join(rootReal, name)))) {
-          links.push({ harness: h.id, path: p });
+          let rawLinkTarget = null;
+          try {
+            rawLinkTarget = fs.readlinkSync(p);
+          } catch {
+            // Unreadable link target; skip unsafe removal.
+          }
+          if (typeof rawLinkTarget === 'string') {
+            links.push({ harness: h.id, path: p, linkTarget: rawLinkTarget, parentReal: hRes.path });
+          }
         } else {
           kept.push({ harness: h.id, path: p, reason: 'links somewhere else' });
         }
@@ -265,16 +305,51 @@ export async function applySkillUninstallPlan(plan, opts) {
     ...plan.lockFiles.map((l) => l.absPath),
   ];
   if (paths.length === 0) return { ok: plan.errors.length === 0, backupId: null, status: new Map(), errors: [] };
+  const t = (p) => tilde(p, plan.home);
+  const verifyPlannedLink = (l) => {
+    const ls = lstatOrNull(l.path);
+    if (!ls || !ls.isSymbolicLink()) {
+      throw Object.assign(new Error(`${t(l.path)} is no longer a symbolic link; kept it`), { code: 'ECHANGED' });
+    }
+    if (l.parentReal && !sameFsPath(realOrNull(path.dirname(l.path)), l.parentReal)) {
+      throw Object.assign(new Error(`${t(l.path)} parent changed after planning; kept it`), { code: 'ECHANGED' });
+    }
+    if (typeof l.linkTarget === 'string') {
+      let liveRaw = null;
+      try {
+        liveRaw = fs.readlinkSync(l.path);
+      } catch {
+        // Unreadable link target fails verification below.
+      }
+      if (liveRaw !== l.linkTarget) {
+        throw Object.assign(new Error(`${t(l.path)} link target changed after planning; kept it`), { code: 'ECHANGED' });
+      }
+    }
+  };
+  const status = new Map();
+  const errors = [];
+  const plannedLinks = plan.skills.flatMap((s) => s.links);
+  for (const l of plannedLinks) {
+    try {
+      verifyPlannedLink(l);
+    } catch (err) {
+      errors.push({ path: t(l.path), reason: String(err?.message || err).replaceAll(plan.home, '~') });
+    }
+  }
+  if (errors.length > 0) return { ok: false, backupId: null, status, errors };
   const before = new Map();
   for (const p of paths.slice(0, paths.length - plan.lockFiles.length)) before.set(p, await treeIdentity(p));
   const backupId = await opts.snapshot(paths);
-  const status = new Map();
-  const errors = [];
-  const t = (p) => tilde(p, plan.home);
-  const removeTree = async (p) => {
+  const removeTree = async (p, linkSpec = null) => {
     const listed = [];
     const now = await treeIdentity(p, listed);
     if (!now || now !== before.get(p)) throw Object.assign(new Error(`${t(p)} changed after the backup; kept it`), { code: 'ECHANGED' });
+    if (linkSpec) {
+      verifyPlannedLink(linkSpec);
+      if (listed.length !== 1 || listed[0].isDirectory) {
+        throw Object.assign(new Error(`${t(p)} is no longer a symbolic link; kept it`), { code: 'ECHANGED' });
+      }
+    }
     opts.checkParents?.();
     removeListedTree(listed);
   };
@@ -282,12 +357,16 @@ export async function applySkillUninstallPlan(plan, opts) {
     opts.signal?.throwIfAborted();
     let failed = false;
     // Links first: a link is never left pointing at a removed directory.
-    for (const target of [...s.links.map((l) => l.path), ...(s.canonical ? [s.canonical.path] : [])]) {
+    const items = [
+      ...s.links.map((l) => ({ path: l.path, linkSpec: l })),
+      ...(s.canonical ? [{ path: s.canonical.path, linkSpec: null }] : []),
+    ];
+    for (const item of items) {
       try {
-        await removeTree(target);
+        await removeTree(item.path, item.linkSpec);
       } catch (err) {
         failed = true;
-        errors.push({ path: t(target), reason: String(err?.message || err).replaceAll(plan.home, '~') });
+        errors.push({ path: t(item.path), reason: String(err?.message || err).replaceAll(plan.home, '~') });
         break;
       }
     }

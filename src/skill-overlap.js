@@ -13,12 +13,32 @@ import { LEAN_SKILLS_CATALOG } from './lean-skills-catalog.js';
 
 let registrySkills;
 export const leanCatalog = () => LEAN_SKILLS_CATALOG;
-const ignored = new Set('a an and the to for of with using use when this that skill skills code safe best practices help your'.split(' '));
+const ignored = new Set(
+  (
+    'a an and the to for of with using use used when this that skill skills code safe best practices help your ' +
+    'in or on at by as is it be do if no so up am are was were been being has have had does did can could may ' +
+    'might must shall should will would from into onto over under about above after before between through during ' +
+    'without within against across along around below also only just more most some any all each every both few many ' +
+    'other such than then them they their there these those what which while where who whom whose why how not but ' +
+    'nor yet its our you via per out off own same too very us we me my he she him her his'
+  ).split(' ')
+);
+
+function stem(w) {
+  if (w.length >= 5 && w.endsWith('ing')) return w.slice(0, -3);
+  if (w.length >= 4 && w.endsWith('ed')) return w.slice(0, -2);
+  if (w.length >= 3 && w.endsWith('s') && !w.endsWith('ss')) return w.slice(0, -1);
+  return w;
+}
 
 function words(text) {
-  return new Set(String(text || '').slice(0, 2048).replace(/([a-z])([A-Z])/g, '$1 $2')
-    .toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 1 && !ignored.has(w))
-    .map((w) => w.replace(/(?:ing|ed|s)$/, '')));
+  return new Set(
+    String(text || '').slice(0, 2048).replace(/([a-z])([A-Z])/g, '$1 $2')
+      .toLowerCase().split(/[^a-z0-9]+/)
+      .filter((w) => w.length > 1 && !ignored.has(w))
+      .map(stem)
+      .filter((w) => w.length > 1 && !ignored.has(w))
+  );
 }
 
 function shared(a, b) {
@@ -29,10 +49,61 @@ export function footprintLabel(fp) {
   return `${fp.lines}${fp.capped ? '+' : ''} lines · ${fp.bytes} bytes · ~${fp.tokens} tokens · ${fp.provenance}`;
 }
 
-// A keep applies to one physical SKILL.md and its links, including after a restart.
+// A keep applies to one physical SKILL.md installation (bound to its path, inode, and content).
 export function keptFile(home, realFile) {
   const key = createHash('sha256').update(normalizeFsPath(realFile)).digest('hex');
   return path.join(home, '.agents', '.hm-kept-skills', key);
+}
+
+function contentDigestNoFollow(realFile) {
+  let fd = null;
+  try {
+    fd = fs.openSync(realFile, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
+    const st = fs.fstatSync(fd);
+    const limit = 16 * 1024 * 1024;
+    if (!st.isFile() || st.size > limit) return null;
+    const hash = createHash('sha256');
+    const buf = Buffer.allocUnsafe(65536);
+    let total = 0;
+    while (total <= limit) {
+      const n = fs.readSync(fd, buf, 0, Math.min(buf.length, limit - total + 1), null);
+      if (n <= 0) break;
+      total += n;
+      if (total > limit) return null;
+      hash.update(n === buf.length ? buf : buf.subarray(0, n));
+    }
+    return total === st.size ? `${st.size}:${hash.digest('hex')}` : null;
+  } catch {
+    // Missing, non-regular, or unreadable file returns null so keep verification fails closed.
+    return null;
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Ignore close errors on a read-only descriptor.
+      }
+    }
+  }
+}
+
+export function keepRecordContent(realFile, sk) {
+  // Bind to content hash (streaming when scanSkills truncated) so same-size edits invalidate
+  // suppression while restoring a backed-up skill + keep record preserves `keptLarge: true`.
+  const digest = sk?.contentHash || contentDigestNoFollow(realFile);
+  if (!digest) return null;
+  const id = createHash('sha256')
+    .update(normalizeFsPath(realFile))
+    .update('\0')
+    .update(String(digest))
+    .update('\0')
+    .update(`${sk?.footprint?.bytes ?? ''}:${sk?.footprint?.lines ?? ''}`)
+    .digest('hex');
+  return `keep:${id}\n`;
+}
+
+export function skillCopySelector(id, realPath) {
+  return id + '@' + createHash('sha256').update(normalizeFsPath(realPath)).digest('hex').slice(0, 16);
 }
 
 // An override can be large even when the primary copy is lean. Its selector
@@ -47,10 +118,11 @@ export function additionalLargeCopies(copies, metadata) {
     const dir = path.dirname(copy.path);
     const id = path.basename(dir);
     const meta = metadata.get(copy)?.meta || {};
-    const selector = id + '@' + createHash('sha256').update(key).digest('hex').slice(0, 16);
+    const selector = skillCopySelector(id, key);
+    const matching = copies.filter((c) => normalizeFsPath(c.realPath) === key);
     largeCopies.push({ id, selector, dir, name: meta.name || id, description: meta.description || '',
       scope: copy.scope, path: copy.path, lockSource: copy.lockSource, skillCategory: meta.skillCategory,
-      contentHash: copy.hash, copyHashes: [copy], footprint: copy.footprint });
+      contentHash: copy.hash, copyHashes: [copy, ...matching.filter((c) => c !== copy)], footprint: copy.footprint });
   }
   return largeCopies.length ? { largeCopies } : {};
 }
@@ -72,10 +144,11 @@ export function annotateSkillOverlap(skills, home) {
     const options = [];
     for (const other of skills) {
       const fp = other.footprint;
-      if (other === sk || !isSafeSkillName(other.id) || !fp || fp.capped || fp.bloated || !leaner(fp.lines, fp.bytes)) continue;
+      const otherName = other.dir ? path.basename(other.dir) : other.id;
+      if (other === sk || !isSafeSkillName(otherName) || !fp || fp.capped || fp.bloated || !leaner(fp.lines, fp.bytes)) continue;
       const hits = shared(desc, words(other.description));
       if (!shared(name, words(other.name)) && (hits < 2 || hits < desc.size / 3)) continue;
-      options.push({ kind: 'installed', id: other.id, name: other.id, lines: fp.lines, bytes: fp.bytes });
+      options.push({ kind: 'installed', id: other.selector || other.id, name: otherName, lines: fp.lines, bytes: fp.bytes });
     }
     const repo = normalizeSkillSource(sk.lockSource || sk.source);
     const pack = registry.find((r) => repo && r.skillRepo.toLowerCase() === repo) ||
@@ -86,8 +159,11 @@ export function annotateSkillOverlap(skills, home) {
       options.push({ kind: 'catalog', id: r.id, name: p.name, lines: p.lines, bytes: p.bytes });
     }
     sk.alternatives = options.sort((a, b) => a.bytes - b.bytes || a.id.localeCompare(b.id));
-    const file = keptFile(home, sk.copyHashes[0].realPath);
-    sk.keptLarge = readRegularFileNoFollowSafe(file, { maxBytes: 16 }).raw === 'keep\n';
+    const realFile = sk.copyHashes[0].realPath;
+    const file = keptFile(home, realFile);
+    const rawKeep = readRegularFileNoFollowSafe(file, { maxBytes: 256 }).raw;
+    const expectedKeep = typeof rawKeep === 'string' && rawKeep.startsWith('keep:') ? keepRecordContent(realFile, sk) : null;
+    sk.keptLarge = Boolean(expectedKeep && rawKeep === expectedKeep);
   }
   return skills;
 }
@@ -118,7 +194,7 @@ export function largeSkillFinding(sk, homeDir = null) {
   if (!sk.footprint?.bloated || sk.keptLarge) return null;
   const alternatives = sk.alternatives || [];
   const kind = alternatives.length ? 'skill-overlap' : 'skill-size';
-  const safe = isSafeSkillName(sk.id);
+  const safe = isSafeSkillName(sk.dir ? path.basename(sk.dir) : sk.id);
   const selector = sk.selector || sk.id;
   const realPath = sk.copyHashes?.[0]?.realPath || sk.path;
   const hints = alternatives.map((a) => `${a.kind} ${a.id} (${a.lines} lines, ${a.bytes} bytes)`);
@@ -135,7 +211,7 @@ export function largeSkillFinding(sk, homeDir = null) {
 }
 
 export function measureSkillFootprint(resolvedRealPath, readRes, provenance) {
-  const counted = readRes.truncated ? readInstructionFileNoFollowSafe(resolvedRealPath, { countExactLines: true }) : null;
+  const counted = readRes.truncated ? readInstructionFileNoFollowSafe(resolvedRealPath, { hardMaxBytes: null, countExactLines: true }) : null;
   const lines = counted?.lineCount || countTextLines(readRes.text);
   const fm = inspectSkillFrontmatter(counted?.text || readRes.text, {
     truncatedRead: Boolean(counted?.truncatedRead || readRes.truncated), totalFileLines: lines,

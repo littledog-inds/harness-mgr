@@ -1,24 +1,61 @@
+import os from 'node:os';
 import path from 'node:path';
-import { isPathInsideDir, realpathSafe } from './fs-safe.js';
+import { isPathInsideDir } from './fs-safe.js';
 import { normalizeFsPath } from './platform.js';
-import { isLspInsideOrEqualDir, readJsonBoundedSafe, isRemoteOrWslUncPath } from './ecosystem/shared.js';
+import { isLspInsideOrEqualDir, readJsonBoundedSafe, isRemoteOrWslUncPath, resolveLocalPathSafe } from './ecosystem/shared.js';
 import { hasDistinctWorkspaceDir } from './wsl-workspace.js';
+
+export function resolveSkillHermesHome(opts = {}) {
+  const home = path.resolve(opts.homeDir || opts.home || os.homedir());
+  if (opts.hermesHome === null) return null;
+  if (typeof opts.hermesHome === 'string' && opts.hermesHome.trim()) {
+    const raw = opts.hermesHome.trim();
+    if (isRemoteOrWslUncPath(raw)) return null;
+    return path.resolve(/^~(?:[\\/]|$)/.test(raw) ? path.join(home, raw.slice(1)) : raw);
+  }
+  const hasCustomHome = Boolean(opts.homeDir || opts.home) && normalizeFsPath(home) !== normalizeFsPath(os.homedir());
+  const env = opts.env !== undefined ? opts.env : hasCustomHome ? null : process.env;
+  const fromEnv = env && typeof env.HERMES_HOME === 'string' ? env.HERMES_HOME.trim() : '';
+  if (fromEnv) {
+    if (isRemoteOrWslUncPath(fromEnv)) return null;
+    return path.resolve(/^~(?:[\\/]|$)/.test(fromEnv) ? path.join(home, fromEnv.slice(1)) : fromEnv);
+  }
+  const isWin = (opts.platform || process.platform) === 'win32';
+  const localAppData =
+    opts.localAppData ||
+    opts.localAppDataDir ||
+    (hasCustomHome ? path.join(home, 'AppData', 'Local') : process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'));
+  return isWin ? path.join(localAppData, 'hermes') : path.join(home, '.hermes');
+}
+
+export function hermesAnchorFor(hermesHome, home) {
+  return isLspInsideOrEqualDir(hermesHome, home) ? home : path.dirname(path.resolve(hermesHome));
+}
 
 // Only registered installations inside the local Claude cache count. Old cached
 // versions and installPath values outside this directory are not active skills.
 export function installedPluginSkillRoots(home) {
   const dir = path.join(home, '.claude', 'plugins');
   const cache = path.join(dir, 'cache');
-  const realHome = realpathSafe(home);
-  if (!realHome || normalizeFsPath(realpathSafe(dir)) !== normalizeFsPath(path.join(realHome, '.claude', 'plugins'))) return [];
-  const installed = readJsonBoundedSafe(path.join(dir, 'installed_plugins.json'));
+  const homeRes = resolveLocalPathSafe(home, { rejectProtectedAuth: false });
+  if (!homeRes.ok || !homeRes.isDirectory || !homeRes.path) return [];
+  const realHome = homeRes.path;
+  const dirRes = resolveLocalPathSafe(dir, { rejectProtectedAuth: false });
+  if (!dirRes.ok || !dirRes.isDirectory || !dirRes.path) return [];
+  if (normalizeFsPath(dirRes.path) !== normalizeFsPath(path.join(realHome, '.claude', 'plugins'))) return [];
+  const installedFile = path.join(dir, 'installed_plugins.json');
+  const fileRes = resolveLocalPathSafe(installedFile, { rejectProtectedAuth: true });
+  if (!fileRes.ok || !fileRes.isFile) return [];
+  const installed = readJsonBoundedSafe(installedFile);
   const roots = new Set();
   for (const entry of Object.values(installed?.plugins || {})) {
     for (const record of Array.isArray(entry) ? entry : [entry]) {
       const p = record?.installPath;
       if (typeof p !== 'string' || !path.isAbsolute(p) || isRemoteOrWslUncPath(p) || !isPathInsideDir(p, cache)) continue;
       const skills = path.join(p, 'skills');
-      if (normalizeFsPath(realpathSafe(skills)) !== normalizeFsPath(path.join(realHome, path.relative(home, skills)))) continue;
+      const skillsRes = resolveLocalPathSafe(skills, { rejectProtectedAuth: false });
+      if (!skillsRes.ok || !skillsRes.isDirectory || !skillsRes.path) continue;
+      if (normalizeFsPath(skillsRes.path) !== normalizeFsPath(path.join(realHome, path.relative(home, skills)))) continue;
       roots.add(skills);
     }
   }
@@ -26,12 +63,12 @@ export function installedPluginSkillRoots(home) {
 }
 
 export function scanSkillRoots(home, hermesHome, workDir, opts = {}) {
-  const hermesAnchor = isLspInsideOrEqualDir(hermesHome, home) ? home : path.dirname(path.resolve(hermesHome));
+  const hermesAnchor = hermesHome ? hermesAnchorFor(hermesHome, home) : null;
   const rawSkillRoots = [
     { scope: 'Universal (~/.agents)', dir: path.join(home, '.agents', 'skills'), anchor: home, isWorkspace: false },
     { scope: 'Claude (~/.claude)', dir: path.join(home, '.claude', 'skills'), anchor: home, isWorkspace: false },
     { scope: 'Antigravity', dir: path.join(home, '.gemini', 'antigravity', 'skills'), anchor: home, isWorkspace: false },
-    { scope: 'Hermes', dir: path.join(hermesHome, 'skills'), anchor: hermesAnchor, isWorkspace: false },
+    ...(hermesHome && hermesAnchor ? [{ scope: 'Hermes', dir: path.join(hermesHome, 'skills'), anchor: hermesAnchor, isWorkspace: false }] : []),
     // #617: `hm install skill-*` links skills into these harness roots too, so `hm skills` must see them.
     { scope: 'Codex (~/.codex)', dir: path.join(home, '.codex', 'skills'), anchor: home, isWorkspace: false },
     { scope: 'Gemini (~/.gemini)', dir: path.join(home, '.gemini', 'skills'), anchor: home, isWorkspace: false },

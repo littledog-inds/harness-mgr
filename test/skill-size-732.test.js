@@ -6,10 +6,14 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { scanSkills } from '../src/ecosystem/skills.js';
+import { SKILL_SCOPE_HARNESSES } from '../src/ecosystem/skill-budget.js';
+import { installedPluginSkillRoots } from '../src/skill-roots.js';
 import { actOnLargeSkill } from '../src/skill-size-actions.js';
-import { keptFile, largeSkillFinding, leanCatalog } from '../src/skill-overlap.js';
+import { keptFile, largeSkillFinding, leanCatalog, measureSkillFootprint } from '../src/skill-overlap.js';
 import { loadBundledRegistry } from '../src/registry.js';
 import { getItemFixTier } from '../src/doctor-fixers.js';
+import { validateCliJsonPayload } from '../src/json-contracts.js';
+import { getBackupSnapshot, restoreBackupSnapshot } from '../src/backup.js';
 import { rmTemp } from './helpers/rm-temp.js';
 
 const bin = fileURLToPath(new URL('../bin/hm.js', import.meta.url));
@@ -35,7 +39,8 @@ function sandbox(t) {
   const cwd = path.join(homeDir, 'project');
   fs.mkdirSync(cwd);
   const localAppData = path.join(homeDir, 'AppData', 'Local');
-  const opts = { homeDir, localAppData, cwd };
+  const backupDir = path.join(homeDir, 'backups');
+  const opts = { homeDir, localAppData, cwd, backupDir };
   const args = (action, alt, extra) => actOnLargeSkill(action, 'refactor', alt, { ...opts, ...extra });
   const cli = (...argv) => {
     const res = spawnSync(process.execPath, [bin, ...argv], { cwd, encoding: 'utf8', shell: false, timeout: 60_000,
@@ -125,8 +130,10 @@ test('CLI keep persists across scans and applies only to the chosen skill', (t) 
   assert.equal(finding.alternatives[0].id, 'safe-refactor');
   assert.equal(sb.cli('skills', 'keep', 'refactor', '--dry-run', '--json').json().dryRun, true);
   assert.equal(fs.existsSync(kept), false);
-  assert.ok(sb.cli('skills', 'keep', 'refactor', '--yes', '--json').json().backupId);
-  assert.equal(fs.readFileSync(kept, 'utf8'), 'keep\n');
+  const keepDone = sb.cli('skills', 'keep', 'refactor', '--yes', '--json').json();
+  assert.ok(keepDone.backupId);
+  assert.equal(validateCliJsonPayload('skills', keepDone).ok, true);
+  assert.match(fs.readFileSync(kept, 'utf8'), /^keep:[0-9a-f]{64}\n$/);
   const rows = sb.cli('skills', '--json').json();
   assert.equal(largeSkillFinding(rows.find((r) => r.id === 'refactor')), null);
   assert.equal(sb.cli('doctor', '--json').json().items.some((it) =>
@@ -212,6 +219,8 @@ test('Doctor action menu previews removal, checks authorization, then removes th
   assert.ok(choices.some((c) => c.label.includes('Keep large skill')));
   assert.ok(choices.some((c) => c.label.includes('Replace with safe-refactor')));
   await choices.find((c) => c.label.includes('Remove large skill')).run();
+  assert.equal(state.confirm.destructive, true);
+  assert.equal(state.confirm.selected, 1);
   assert.ok(state.confirm.lines.some((l) => l.includes('universal/refactor')));
   await state.confirm.onConfirm();
   assert.ok(fs.existsSync(sb.src));
@@ -276,4 +285,402 @@ test('static lean skills catalog stays aligned with bundled registry skillRepo a
     assert.equal(pin.skillRepo, entry.skillRepo);
     assert.ok(entry.skillIds.includes(pin.name), `${id} missing ${pin.name} in skillIds`);
   }
+});
+
+test('CLI rejects unsupported flags like --cwd and validates remove/replace/keep JSON and 5-column --plain output', (t) => {
+  const sb = sandbox(t);
+  for (const flag of ['--cwd', '--budget', '--strict', '--plain', '--paths', '--disable-model-invocation']) {
+    const argv = flag === '--cwd' ? ['skills', 'remove', 'refactor', '--cwd', sb.homeDir, '--dry-run']
+      : flag === '--paths' ? ['skills', 'remove', 'refactor', '--paths', 'src/**', '--dry-run']
+      : ['skills', 'remove', 'refactor', flag, '--dry-run'];
+    const res = sb.cli(...argv);
+    assert.equal(res.status, 2, `expected exit 2 for ${flag}`);
+  }
+  const preview = sb.cli('skills', 'remove', 'refactor', '--dry-run', '--json').json();
+  assert.equal(validateCliJsonPayload('skills', preview).ok, true);
+  assert.equal(validateCliJsonPayload('skills', { ...preview, replacement: { kind: 'installed', id: 'x', name: 'x', lines: 1, bytes: 1 } }).ok, false);
+  const replacePreview = sb.cli('skills', 'replace', 'refactor', 'safe-refactor', '--dry-run', '--json').json();
+  assert.equal(validateCliJsonPayload('skills', replacePreview).ok, true);
+  assert.equal(validateCliJsonPayload('skills', { ...replacePreview, replacement: {} }).ok, false);
+  const plainRes = sb.cli('skills', '--plain');
+  assert.equal(plainRes.status, 0, plainRes.stderr);
+  const lines = plainRes.stdout.trim().split(/\r?\n/).filter(Boolean);
+  assert.ok(lines.length >= 2);
+  for (const line of lines) assert.equal(line.split('\t').length, 5, `expected 5 TSV columns: ${line}`);
+});
+
+test('stopwords do not cause false overlap, canonical ID is preserved, and new scopes map in SKILL_SCOPE_HARNESSES', (t) => {
+  const sb = sandbox(t);
+  skill(sb.root, 'pr-audit', 520, 'Review code in PRs or diffs as needed');
+  skill(sb.root, 'kitchen', 5, 'Cook meals in oven or stove as planned');
+  skill(sb.root, 'foo', 5, 'Shared frontmatter demo');
+  const claudeBar = skill(path.join(sb.homeDir, '.claude', 'skills'), 'bar', 5, 'Shared frontmatter demo');
+  write(path.join(sb.root, 'foo', 'SKILL.md'), '---\nname: SharedDemo\ndescription: Universal copy\n---\nbody\n');
+  write(path.join(claudeBar, 'SKILL.md'), '---\nname: SharedDemo\ndescription: Claude copy\n---\nbody\n');
+  link(claudeBar, path.join(sb.homeDir, '.codex', 'skills', 'bar-link'));
+  const rows = sb.scan();
+  assert.equal(rows.find((r) => r.id === 'pr-audit').alternatives.some((a) => a.id === 'kitchen'), false);
+  const sharedRow = rows.find((r) => r.name === 'SharedDemo');
+  assert.equal(sharedRow.id, 'foo');
+  assert.deepEqual(SKILL_SCOPE_HARNESSES['Gemini (~/.gemini)'], ['gemini']);
+  assert.deepEqual(SKILL_SCOPE_HARNESSES['OpenCode (~/.config/opencode/skill)'], ['opencode']);
+  assert.deepEqual(SKILL_SCOPE_HARNESSES['Claude (plugin)'], ['claude']);
+  // Remote/UNC symlink in ~/.claude/plugins is rejected before traversal
+  const uncHome = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hm-unc-')));
+  t.after(() => rmTemp(uncHome));
+  fs.mkdirSync(path.join(uncHome, '.claude'), { recursive: true });
+  let uncLinked = false;
+  try {
+    fs.symlinkSync('\\\\server\\share\\plugins', path.join(uncHome, '.claude', 'plugins'), 'dir');
+    uncLinked = true;
+  } catch (err) {
+    if (process.platform !== 'win32' || (err?.code !== 'EPERM' && err?.code !== 'EACCES')) throw err;
+  }
+  if (uncLinked) assert.deepEqual(installedPluginSkillRoots(uncHome), []);
+  assert.deepEqual(installedPluginSkillRoots('\\\\server\\share\\home'), []);
+});
+
+test('keep suppression invalidates when skill is removed or replaced with a new installation', async (t) => {
+  const sb = sandbox(t);
+  await sb.args('keep', null, { dryRun: false });
+  assert.equal(sb.scan().find((r) => r.id === 'refactor').keptLarge, true);
+  const kept = keptFile(sb.homeDir, fs.realpathSync.native(path.join(sb.src, 'SKILL.md')));
+  assert.equal(fs.existsSync(kept), true);
+  const removedKept = await sb.args('remove', null, { dryRun: false });
+  assert.equal(fs.existsSync(kept), false);
+  // Restoring the backup of a removed kept skill restores both SKILL.md and its keep decision
+  const restoredKept = restoreBackupSnapshot(removedKept.backupId, { homeDir: sb.homeDir, backupDir: sb.backupDir });
+  assert.equal(restoredKept.ok, true);
+  assert.equal(sb.scan().find((r) => r.id === 'refactor').keptLarge, true);
+  // Re-removing and installing fresh without restore does NOT inherit suppression
+  await sb.args('remove', null, { dryRun: false });
+  assert.equal(fs.existsSync(kept), false);
+  skill(sb.root, 'refactor', 501);
+  assert.equal(sb.scan().find((r) => r.id === 'refactor').keptLarge, false);
+  await sb.args('keep', null, { dryRun: false });
+  assert.equal(sb.scan().find((r) => r.id === 'refactor').keptLarge, true);
+  skill(sb.root, 'refactor', 520, 'Different replacement skill');
+  assert.equal(sb.scan().find((r) => r.id === 'refactor').keptLarge, false);
+  // Re-keeping after content change (and after a legacy keep\n record) succeeds by replacing the stale record
+  const rekept = await sb.args('keep', null, { dryRun: false });
+  assert.equal(rekept.ok, true);
+  assert.equal(sb.scan().find((r) => r.id === 'refactor').keptLarge, true);
+  write(kept, 'keep\n');
+  assert.equal(sb.scan().find((r) => r.id === 'refactor').keptLarge, false);
+  const upgraded = await sb.args('keep', null, { dryRun: false });
+  assert.equal(upgraded.ok, true);
+  assert.equal(sb.scan().find((r) => r.id === 'refactor').keptLarge, true);
+  // Truncated (>256 KiB) skill: same-size edit invalidates keep, while backup restore preserves keep
+  const truncPath = path.join(sb.root, 'trunc-big', 'SKILL.md');
+  const truncHeader = '---\nname: trunc-big\ndescription: Truncated skill\n---\n';
+  const lineA = 'a'.repeat(512) + '\n';
+  const lineB = 'b'.repeat(512) + '\n';
+  write(truncPath, truncHeader + lineA.repeat(600));
+  assert.equal(sb.scan().find((r) => r.id === 'trunc-big').contentHash, null);
+  await actOnLargeSkill('keep', 'trunc-big', null, { ...sb, dryRun: false });
+  assert.equal(sb.scan().find((r) => r.id === 'trunc-big').keptLarge, true);
+  // Same-size, same-line edit invalidates keep
+  write(truncPath, truncHeader + lineB.repeat(600));
+  assert.equal(sb.scan().find((r) => r.id === 'trunc-big').keptLarge, false);
+  // Re-keep, remove, then restore -> keptLarge survives restore!
+  await actOnLargeSkill('keep', 'trunc-big', null, { ...sb, dryRun: false });
+  assert.equal(sb.scan().find((r) => r.id === 'trunc-big').keptLarge, true);
+  const truncRem = await actOnLargeSkill('remove', 'trunc-big', null, { ...sb, dryRun: false });
+  assert.equal(truncRem.ok, true);
+  const truncRest = restoreBackupSnapshot(truncRem.backupId, { homeDir: sb.homeDir, backupDir: sb.backupDir });
+  assert.equal(truncRest.ok, true);
+  assert.equal(sb.scan().find((r) => r.id === 'trunc-big').keptLarge, true);
+});
+
+test('in-place swap replaces oversized override with lean primary skill behind backup', async (t) => {
+  const sb = sandbox(t);
+  skill(sb.root, 'refactor', 10);
+  const override = skill(path.join(sb.homeDir, '.claude', 'skills'), 'refactor', 550);
+  const sk = sb.scan().find((r) => r.id === 'refactor');
+  const copy = sk.largeCopies[0];
+  assert.ok(copy.alternatives.some((a) => a.id === 'refactor'));
+  const preview = await actOnLargeSkill('replace', copy.selector, 'refactor', { ...sb, dryRun: true });
+  assert.equal(preview.canonical, 'claude/refactor');
+  assert.deepEqual(preview.linkTo, ['claude/refactor']);
+  const done = await actOnLargeSkill('replace', copy.selector, 'refactor', { ...sb, dryRun: false });
+  assert.equal(done.ok, true);
+  assert.ok(done.backupId);
+  assert.equal(fs.lstatSync(override).isSymbolicLink(), true);
+  assert.equal(fs.realpathSync.native(override), fs.realpathSync.native(sb.src));
+});
+
+test('file symlink alias in same root refuses deletion for both primary and secondary large copies', async (t) => {
+  const sb = sandbox(t);
+  const claude = path.join(sb.homeDir, '.claude', 'skills');
+  link(sb.src, path.join(claude, 'dir-alias'));
+  const wrapper = path.join(claude, 'file-alias');
+  fs.mkdirSync(wrapper, { recursive: true });
+  try {
+    fs.symlinkSync(path.join(sb.src, 'SKILL.md'), path.join(wrapper, 'SKILL.md'), 'file');
+  } catch (err) {
+    if (process.platform === 'win32' && (err?.code === 'EPERM' || err?.code === 'EACCES')) {
+      t.skip('Windows file symlinks require elevated privileges');
+      return;
+    }
+    throw err;
+  }
+  await assert.rejects(sb.args('remove', null, { dryRun: true }), /file symlink|file-symlink/);
+  assert.ok(fs.existsSync(sb.src));
+  // Also test secondary large copy with an omitted file-symlink alias when both copies are linked
+  skill(sb.root, 'refactor', 10);
+  link(sb.src, path.join(sb.homeDir, '.cursor', 'skills', 'primary-link'));
+  fs.unlinkSync(path.join(claude, 'dir-alias'));
+  fs.rmSync(wrapper, { recursive: true, force: true });
+  const bigOverride = skill(claude, 'refactor', 550);
+  const codex = path.join(sb.homeDir, '.codex', 'skills');
+  link(bigOverride, path.join(codex, 'dir-alias'));
+  const codexWrap = path.join(codex, 'file-alias');
+  fs.mkdirSync(codexWrap, { recursive: true });
+  fs.symlinkSync(path.join(bigOverride, 'SKILL.md'), path.join(codexWrap, 'SKILL.md'), 'file');
+  const copy = sb.scan().find((r) => r.id === 'refactor').largeCopies[0];
+  assert.ok(copy.copyHashes.length >= 3);
+  await assert.rejects(actOnLargeSkill('remove', copy.selector, null, { ...sb, dryRun: true }), /file symlink|file-symlink/);
+});
+
+test('external checkout link, workspace lockfiles outside HOME, custom HERMES_HOME, and WSL boundary work safely', async (t) => {
+  const sb = sandbox(t);
+  const backupDir = path.join(sb.homeDir, 'backups');
+  const outside = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hm-ext-')));
+  t.after(() => rmTemp(outside));
+  // 1. External checkout link: keep, remove, manifest capture, and lockfile restore succeed without touching checkout
+  const extSkill = skill(path.join(outside, 'checkout'), 'ext-big', 520);
+  const extLink = path.join(sb.root, 'ext-big');
+  const agentsLock = path.join(sb.homeDir, '.agents', '.skill-lock.json');
+  write(agentsLock, JSON.stringify({ skills: { 'ext-big': { version: '1' } } }));
+  link(extSkill, extLink);
+  const keepRes = await actOnLargeSkill('keep', 'ext-big', null, { ...sb, backupDir, dryRun: false });
+  assert.equal(keepRes.ok, true);
+  assert.ok(keepRes.backupId);
+  assert.equal(restoreBackupSnapshot(keepRes.backupId, { homeDir: sb.homeDir, backupDir }).ok, true);
+  const remRes = await actOnLargeSkill('remove', 'ext-big', null, { ...sb, backupDir, dryRun: false });
+  assert.equal(remRes.ok, true);
+  assert.ok(remRes.backupId);
+  assert.equal(fs.lstatSync(extLink, { throwIfNoEntry: false }), undefined);
+  assert.ok(fs.existsSync(extSkill));
+  const snap = getBackupSnapshot(remRes.backupId, { homeDir: sb.homeDir, backupDir });
+  assert.equal(snap.ok, true);
+  assert.ok(snap.snapshot.entries.some((e) => e.kind === 'symlink' && e.path === extLink && e.symlinkTarget === extSkill));
+  const extRestore = restoreBackupSnapshot(remRes.backupId, { homeDir: sb.homeDir, backupDir });
+  assert.equal(extRestore.ok, true);
+  assert.deepEqual(JSON.parse(fs.readFileSync(agentsLock, 'utf8')), { skills: { 'ext-big': { version: '1' } } });
+  // 2. Workspace outside HOME with workspace lockfiles + full round-trip restore via --cwd (extraAllowedRoots)
+  const wsDir = path.join(outside, 'workspace');
+  const wsSkill = skill(path.join(wsDir, '.agents', 'skills'), 'ws-big', 520);
+  const wsLock = path.join(wsDir, '.agents', '.skill-lock.json');
+  const rootLock = path.join(wsDir, 'skills-lock.json');
+  write(wsLock, JSON.stringify({ skills: { 'ws-big': { version: '1' } } }));
+  write(rootLock, JSON.stringify({ skills: { 'ws-big': { version: '1' } } }));
+  const wsDone = await actOnLargeSkill('remove', 'ws-big', null, { ...sb, cwd: wsDir, backupDir, dryRun: false });
+  assert.equal(wsDone.ok, true);
+  assert.ok(wsDone.backupId);
+  assert.equal(fs.existsSync(wsSkill), false);
+  assert.deepEqual(JSON.parse(fs.readFileSync(wsLock, 'utf8')), { skills: {} });
+  assert.deepEqual(JSON.parse(fs.readFileSync(rootLock, 'utf8')), { skills: {} });
+  const wsRestore = restoreBackupSnapshot(wsDone.backupId, { homeDir: sb.homeDir, backupDir, extraAllowedRoots: [wsDir] });
+  assert.equal(wsRestore.ok, true);
+  assert.equal(fs.existsSync(path.join(wsSkill, 'SKILL.md')), true);
+  assert.deepEqual(JSON.parse(fs.readFileSync(wsLock, 'utf8')), { skills: { 'ws-big': { version: '1' } } });
+  assert.deepEqual(JSON.parse(fs.readFileSync(rootLock, 'utf8')), { skills: { 'ws-big': { version: '1' } } });
+  // 3. Custom HERMES_HOME outside HOME (both via opts and via process.env.HERMES_HOME in CLI)
+  const customHermes = path.join(outside, 'custom-hermes');
+  const hermesAlias = path.join(customHermes, 'skills', 'hermes-alias');
+  link(sb.src, hermesAlias);
+  const hermesCli = spawnSync(process.execPath, [bin, 'skills', 'remove', 'refactor', '--dry-run', '--json'], {
+    cwd: sb.cwd, encoding: 'utf8', shell: false, timeout: 60_000,
+    env: {
+      ...process.env, HOME: sb.homeDir, USERPROFILE: sb.homeDir, LOCALAPPDATA: sb.localAppData,
+      HERMES_HOME: customHermes, HM_CONFIG_DIR: path.join(sb.homeDir, 'config'), HM_BACKUP_DIR: backupDir, HM_OFFLINE: '1',
+    },
+  });
+  assert.equal(hermesCli.status, 0, hermesCli.stderr);
+  assert.ok(JSON.parse(hermesCli.stdout).removeLinks.includes('hermes/hermes-alias'));
+  const hermesRes = await sb.args('remove', null, { hermesHome: customHermes, backupDir, dryRun: false });
+  assert.equal(hermesRes.ok, true);
+  assert.ok(hermesRes.removeLinks.includes('hermes/hermes-alias'));
+  assert.equal(fs.lstatSync(hermesAlias, { throwIfNoEntry: false }), undefined);
+  // 4. WSL workspace boundary excludes /mnt/c/Users/<user> even when a matching alias exists there
+  skill(sb.root, 'refactor', 501);
+  const wslTarget = path.join(outside, 'wsl-winhome');
+  const wslAlias = path.join(wslTarget, '.agents', 'skills', 'wsl-alias');
+  link(sb.src, wslAlias);
+  const wslLink = path.join(outside, 'wsl-cwd-link');
+  link(wslTarget, wslLink);
+  const nonWslPreview = await sb.args('remove', null, { cwd: wslLink, isWsl: false, dryRun: true });
+  assert.ok(nonWslPreview.removeLinks.includes('workspace-agents/wsl-alias'));
+  const wslPreview = await sb.args('remove', null, {
+    cwd: wslLink,
+    isWsl: true,
+    realpathSync: (p) => (path.resolve(p) === path.resolve(wslLink) ? '/mnt/c/Users/testuser' : fs.realpathSync(p)),
+    dryRun: true,
+  });
+  assert.equal(wslPreview.removeLinks.includes('workspace-agents/wsl-alias'), false);
+});
+
+test('primary selector mismatch, keep TOCTOU, in-place lockfile failure, and external HERMES_HOME uninstall', async (t) => {
+  const sb = sandbox(t);
+  // 1. Primary copy whose directory name differs from canonical sk.id uses its own selector
+  const fooDir = skill(sb.root, 'foo', 5, 'Shared frontmatter');
+  const barDir = skill(path.join(sb.homeDir, '.claude', 'skills'), 'bar', 520, 'Shared frontmatter');
+  write(path.join(fooDir, 'SKILL.md'), '---\nname: SharedBig\ndescription: Shared\n---\nlean\n');
+  write(path.join(barDir, 'SKILL.md'), '---\nname: SharedBig\ndescription: Shared\n---\n' + 'line\n'.repeat(520));
+  link(barDir, path.join(sb.homeDir, '.codex', 'skills', 'bar-link'));
+  const shared = sb.scan().find((r) => r.name === 'SharedBig');
+  assert.equal(shared.id, 'foo');
+  assert.match(shared.selector, /^bar@[0-9a-f]{16}$/);
+  assert.equal(shared.scope, 'Claude (~/.claude)');
+  await assert.rejects(actOnLargeSkill('remove', 'foo', null, { ...sb, dryRun: true }), /exact directory name/);
+  const barRemoved = await actOnLargeSkill('remove', shared.selector, null, { ...sb, dryRun: false });
+  assert.equal(barRemoved.ok, true);
+  assert.equal(fs.existsSync(barDir), false);
+  assert.equal(fs.existsSync(fooDir), true);
+
+  // 2. Keep rejects if SKILL.md is replaced with identical bytes during backup
+  const origBytes = fs.readFileSync(path.join(sb.src, 'SKILL.md'), 'utf8');
+  await assert.rejects(
+    sb.args('keep', null, {
+      snapshot: async () => {
+        fs.unlinkSync(path.join(sb.src, 'SKILL.md'));
+        fs.writeFileSync(path.join(sb.src, 'SKILL.md'), origBytes);
+        return { ok: true, backupId: 'snap-keep-toctou' };
+      },
+    }),
+    /changed/
+  );
+  assert.equal(sb.scan().find((r) => r.id === 'refactor').keptLarge, false);
+
+  // 3. In-place swap still installs replacement symlink when only the lockfile write fails
+  skill(sb.root, 'refactor', 10);
+  const claudeDir = path.join(sb.homeDir, '.claude');
+  const bigClaude = skill(path.join(claudeDir, 'skills'), 'refactor', 550);
+  const claudeLock = path.join(claudeDir, '.skill-lock.json');
+  write(claudeLock, JSON.stringify({ skills: { refactor: { version: '1' } } }));
+  const overrideCopy = sb.scan().find((r) => r.id === 'refactor').largeCopies[0];
+  const canLockDir = process.platform !== 'win32' && typeof process.getuid === 'function' && process.getuid() !== 0;
+  if (canLockDir) {
+    fs.chmodSync(claudeDir, 0o500);
+    t.after(() => { try { fs.chmodSync(claudeDir, 0o700); } catch {} });
+  }
+  const lockFailRes = await actOnLargeSkill('replace', overrideCopy.selector, 'refactor', { ...sb, dryRun: false });
+  if (canLockDir) {
+    fs.chmodSync(claudeDir, 0o700);
+    assert.equal(lockFailRes.ok, false);
+    assert.ok(lockFailRes.backupId);
+  } else {
+    assert.equal(lockFailRes.ok, true);
+  }
+  assert.equal(fs.lstatSync(bigClaude).isSymbolicLink(), true);
+  assert.equal(fs.realpathSync.native(bigClaude), fs.realpathSync.native(sb.src));
+
+  // 4. Ordinary skill uninstall covers external HERMES_HOME + legacy default Hermes root and passes backup extraAllowedRoots
+  const { planSkillUninstall, skillUninstallExtraRoots } = await import('../src/skill-uninstall.js');
+  const { requiredUninstallSnapshot } = await import('../src/uninstall.js');
+  const extHermes = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hm-hermes-uninst-')));
+  t.after(() => rmTemp(extHermes));
+  const canonSkill = skill(sb.root, 'demo-hermes', 10);
+  const extHermesLink = path.join(extHermes, 'skills', 'demo-hermes');
+  const legacyHermesBase = process.platform === 'win32' ? path.join(sb.localAppData, 'hermes') : path.join(sb.homeDir, '.hermes');
+  const legacyHermesLink = path.join(legacyHermesBase, 'skills', 'demo-hermes');
+  link(canonSkill, extHermesLink);
+  link(canonSkill, legacyHermesLink);
+  const plan = planSkillUninstall(['demo-hermes'], { homeDir: sb.homeDir, localAppData: sb.localAppData, hermesHome: extHermes });
+  const linkPaths = plan.skills[0].links.map((l) => l.path);
+  assert.ok(linkPaths.includes(extHermesLink));
+  assert.ok(linkPaths.includes(legacyHermesLink));
+  const extraRoots = skillUninstallExtraRoots(plan);
+  assert.ok(extraRoots.includes(path.join(extHermes, 'skills')));
+  const snapFn = requiredUninstallSnapshot(null, { homeDir: sb.homeDir, backupDir: sb.backupDir, extraAllowedRoots: extraRoots });
+  const backupId = await snapFn([extHermesLink, legacyHermesLink, canonSkill]);
+  assert.ok(backupId);
+  // Deduplicate harness roots when HERMES_HOME points to ~/.claude
+  const dupLink = path.join(sb.homeDir, '.claude', 'skills', 'demo-hermes');
+  link(canonSkill, dupLink);
+  const dupPlan = planSkillUninstall(['demo-hermes'], { homeDir: sb.homeDir, hermesHome: path.join(sb.homeDir, '.claude') });
+  assert.equal(dupPlan.skills[0].links.filter((l) => l.path === dupLink).length, 1);
+  // Forced relink into custom HERMES_HOME succeeds via allowedSkillRoots and verifies under the same profile
+  const { planSkillHarnessLinks, applySkillHarnessLinks, verifySkillHarnessLinks } = await import('../src/skill-install.js');
+  const altDir = skill(sb.root, 'other-target', 5);
+  fs.unlinkSync(extHermesLink);
+  link(altDir, extHermesLink);
+  const linkPlan = await planSkillHarnessLinks(['demo-hermes'], ['hermes'], { homeDir: sb.homeDir, hermesHome: extHermes });
+  const linkApplied = await applySkillHarnessLinks(linkPlan, { force: true, backupDir: sb.backupDir });
+  assert.equal(linkApplied.ok, true);
+  assert.equal(fs.realpathSync.native(extHermesLink), fs.realpathSync.native(canonSkill));
+  const linkVerified = await verifySkillHarnessLinks(linkApplied);
+  assert.equal(linkVerified.skills[0].harnesses[0].configured, true);
+  // Remote HERMES_HOME is reported as blocked and apply returns ok: false
+  const remotePlan = await planSkillHarnessLinks(['demo-hermes'], ['hermes'], { homeDir: sb.homeDir, hermesHome: '\\\\server\\share\\hermes' });
+  assert.equal(remotePlan.skills[0].targets[0].status, 'blocked');
+  assert.equal((await applySkillHarnessLinks(remotePlan)).ok, false);
+  // Symlinked HERMES_HOME (including missing child or external symlinked parent) is blocked before writing through it
+  const symHermes = path.join(sb.homeDir, 'sym-hermes');
+  link(extHermes, symHermes);
+  const symPlan = await planSkillHarnessLinks(['demo-hermes'], ['hermes'], { homeDir: sb.homeDir, hermesHome: symHermes });
+  assert.equal(symPlan.skills[0].targets[0].status, 'blocked');
+  const nestedSymPlan = await planSkillHarnessLinks(['demo-hermes'], ['hermes'], { homeDir: sb.homeDir, hermesHome: path.join(symHermes, 'missing-child') });
+  assert.equal(nestedSymPlan.skills[0].targets[0].status, 'blocked');
+  const extSymParent = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hm-ext-sym-')));
+  t.after(() => rmTemp(extSymParent));
+  const extSymDir = path.join(extSymParent, 'link-parent');
+  link(extHermes, extSymDir);
+  const extSymChild = path.join(extSymDir, 'sub-profile');
+  fs.mkdirSync(extSymChild, { recursive: true });
+  const extSymPlan = await planSkillHarnessLinks(['demo-hermes'], ['hermes'], { homeDir: sb.homeDir, hermesHome: extSymChild });
+  assert.equal(extSymPlan.skills[0].targets[0].status, 'blocked');
+  // External link replaced by a directory between planning and apply is refused without deleting the directory
+  const { applySkillUninstallPlan } = await import('../src/skill-uninstall.js');
+  const swappedPlan = planSkillUninstall(['demo-hermes'], { homeDir: sb.homeDir, localAppData: sb.localAppData, hermesHome: extHermes });
+  fs.unlinkSync(extHermesLink);
+  const replacedFile = path.join(extHermesLink, 'keep.txt');
+  write(replacedFile, 'do not delete');
+  const swappedRes = await applySkillUninstallPlan(swappedPlan, { snapshot: async () => 'unused' });
+  assert.equal(swappedRes.ok, false);
+  assert.equal(fs.readFileSync(replacedFile, 'utf8'), 'do not delete');
+  // Lean primary copy with selector is usable as a replacement alternative
+  const leanAlt = skill(sb.root, 'lean-orig', 4, 'Shared replace target');
+  const leanBar = skill(path.join(sb.homeDir, '.claude', 'skills'), 'lean-bar', 4, 'Shared replace target');
+  write(path.join(leanAlt, 'SKILL.md'), '---\nname: LeanTarget\ndescription: Review and refactor modules\n---\nlean\n');
+  write(path.join(leanBar, 'SKILL.md'), '---\nname: LeanTarget\ndescription: Review and refactor modules\n---\nlean\n');
+  link(leanBar, path.join(sb.homeDir, '.codex', 'skills', 'lean-bar-link'));
+  const bigRev = skill(sb.root, 'big-rev', 520, 'Review and refactor modules');
+  assert.ok(fs.existsSync(bigRev));
+  const bigRow = sb.scan().find((r) => r.id === 'big-rev');
+  const selAlt = bigRow.alternatives.find((a) => a.name === 'lean-bar');
+  assert.ok(selAlt && selAlt.id.startsWith('lean-bar@'));
+  const selPreview = await actOnLargeSkill('replace', 'big-rev', selAlt.id, { ...sb, dryRun: true });
+  assert.equal(selPreview.ok, true);
+});
+
+test('over-4MiB SKILL.md still counts lines past 256 KiB prefix and TUI renders large skill warning badge', async (t) => {
+  const sb = sandbox(t);
+  const bigFile = path.join(sb.root, 'huge-file', 'SKILL.md');
+  const padLine = 'x'.repeat(2048) + '\n';
+  const bigContent = '---\nname: huge-file\ndescription: Huge file\n---\n' + padLine.repeat(2100);
+  write(bigFile, bigContent);
+  const statBytes = Buffer.byteLength(bigContent, 'utf8');
+  assert.ok(statBytes > 4 * 1024 * 1024);
+  const fp = measureSkillFootprint(bigFile, { text: bigContent.slice(0, 256 * 1024), truncated: true, sizeBytes: statBytes }, 'user-authored');
+  assert.equal(fp.bloated, true);
+  assert.equal(fp.capped, true);
+  // TUI ecosystem rendering shows warning status and badge for unique unsuppressed large skill
+  const { getEcosystemItems, buildEcosystemMasterPanel } = await import('../src/tui/ecosystem.js');
+  const { createInitialTuiState } = await import('../src/tui/state.js');
+  const skills = sb.scan();
+  const state = createInitialTuiState({ loading: false });
+  state.tab = 'ecosystem';
+  state.ecoSection = 'issues';
+  state.ecosystem = { skills, mcpServers: [], mcpGroups: [], lsps: [], configs: [], rules: [], hooks: [] };
+  const issueRows = getEcosystemItems(state);
+  const bigRow = issueRows.find((r) => r.kind === 'skill' && r.skill?.id === 'refactor');
+  assert.equal(bigRow.hasIssue, true);
+  assert.equal(bigRow.isLargeSkill, true);
+  const issuesScreen = buildEcosystemMasterPanel(state, 120, 30).join('\n');
+  assert.ok(issuesScreen.includes('large skill'), 'Issues view should show large skill status');
+  state.ecoSection = 'skill';
+  const skillScreen = buildEcosystemMasterPanel(state, 120, 30).join('\n');
+  assert.ok(skillScreen.includes('large skill'), 'Skills table should show large skill badge');
 });

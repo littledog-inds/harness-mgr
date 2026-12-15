@@ -2,7 +2,7 @@
 // 100% pure rendering & data transforms — zero filesystem or network I/O.
 
 import { ecosystemRow as kvRow, ecosystemLabelWidth } from './primitives.js';
-import { largeSkillLabel, skillIssueStatus } from './skill-size.js';
+import { hasLargeSkillIssue, largeSkillLabel, skillIssueStatus } from './skill-size.js';
 import path from 'node:path';
 import { memoDerived } from './derived.js';
 import {
@@ -761,6 +761,7 @@ function matchesEcosystemQuery(row, query) {
       row.skill.commit,
       row.skill.duplicateStatus,
       row.hasDanglingSymlink || row.skill.hasDanglingSymlink ? 'broken symlink dangling' : null,
+      row.isLargeSkill ? 'large skill bloated' : null,
       (row.symlinkCount || row.skill.symlinkCount || 0) > 0 ? 'symlink' : null,
       ...(row.skill.copyHashes || []).map((c) => c?.symlinkTarget),
       ...(row.skill.copyVersions || []),
@@ -1078,6 +1079,9 @@ function renderRowStatusBadge(row) {
     if (dupStatus === 'identical') {
       return theme.warn(`${icons.dup} dup (identical)`);
     }
+    if (row.isLargeSkill ?? hasLargeSkillIssue(row.skill || row)) {
+      return theme.warn(`${icons.warn} large skill`);
+    }
     if (dupStatus === 'override') {
       return theme.accent2(`${icons.auto} override (modified)`);
     }
@@ -1171,6 +1175,7 @@ function renderKindBadge(row) {
     if (hasDangling) return theme.err(`${icons.error} skill`);
     const dupStatus = resolveSkillDuplicateStatus(row, row.hasIssue);
     if (dupStatus === 'identical') return theme.warn(`${icons.dup} skill`);
+    if (row.isLargeSkill ?? hasLargeSkillIssue(row.skill || row)) return theme.warn(`${icons.warn} skill`);
     if (dupStatus === 'override') return theme.accent2(`${icons.auto} skill`);
     return theme.ok(`${icons.star} skill`);
   }
@@ -1427,16 +1432,19 @@ export function buildEcosystemMasterPanel(state, width, height, hitMap = null, o
       const hasDangling = Boolean(it.hasDanglingSymlink || sk.hasDanglingSymlink || (sk.danglingCount || 0) > 0);
       const symCnt = it.symlinkCount || sk.symlinkCount || 0;
       const dupStatus = resolveSkillDuplicateStatus(it, it.hasIssue);
+      const isLarge = Boolean(it.isLargeSkill ?? hasLargeSkillIssue(sk));
       const compactScopes = formatCompactScopes(sk.scopes || []);
       const scopeCell = hasDangling
         ? theme.err(c.bold(`${icons.error} broken symlink`))
         : dupStatus === 'identical'
           ? theme.warn(`${icons.dup} dup (identical)`)
-          : dupStatus === 'override'
-            ? theme.accent2(`${icons.auto} override (modified)`)
-            : symCnt > 0
-              ? theme.ok(`${icons.ok} +${symCnt} symlink${symCnt === 1 ? '' : 's'}`)
-              : theme.accent2(compactScopes);
+          : isLarge
+            ? theme.warn(`${icons.warn} large skill`)
+            : dupStatus === 'override'
+              ? theme.accent2(`${icons.auto} override (modified)`)
+              : symCnt > 0
+                ? theme.ok(`${icons.ok} +${symCnt} symlink${symCnt === 1 ? '' : 's'}`)
+                : theme.accent2(compactScopes);
       const descStr = sanitizeText(sk.description || (hasDangling ? 'Dangling symlink (target missing)' : '—'));
       return formatRow(
         nameStyled,

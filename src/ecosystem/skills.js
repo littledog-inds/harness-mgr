@@ -1,12 +1,11 @@
-import { scanSkillRoots } from '../skill-roots.js';
-import { additionalLargeCopies, annotateSkillOverlap, leanCatalog, measureSkillFootprint } from '../skill-overlap.js';
+import { resolveSkillHermesHome, scanSkillRoots } from '../skill-roots.js';
+import { additionalLargeCopies, annotateSkillOverlap, leanCatalog, measureSkillFootprint, skillCopySelector } from '../skill-overlap.js';
 import fs from 'node:fs';
 import path from 'node:path';
-import { IS_WIN, normalizeFsPath } from '../platform.js';
+import { normalizeFsPath } from '../platform.js';
 import { readFileBoundedSingleFd } from '../diff.js';
 import {
   HOME,
-  LOCAL_APPDATA,
   MAX_ECO_READ_BYTES,
   buildSymlinkReferencedRealKeySet,
   classifyDuplicateStatus,
@@ -510,12 +509,7 @@ export function toSkillStatusRecord(sk) {
 
 export function scanSkills(params = {}) {
   const home = params.home || params.homeDir || HOME;
-  const localAppData =
-    params.localAppData ||
-    params.localAppDataDir ||
-    (params.home || params.homeDir ? path.join(home, 'AppData', 'Local') : LOCAL_APPDATA);
-  const hermesHome =
-    params.hermesHome || (IS_WIN ? path.join(localAppData, 'hermes') : path.join(home, '.hermes'));
+  const hermesHome = resolveSkillHermesHome(params);
   // 3. Skills Inventory across global (~/.agents, ~/.claude, ~/.gemini/antigravity, hermes, codex, cursor, opencode)
   // and workspace (.agents/skills, .claude/skills) roots.
   // Merge by skill name and compute normalized SHA-256 hashes per copy (#81) + version/lock provenance (#82)
@@ -865,11 +859,16 @@ export function scanSkills(params = {}) {
       const primarySource = primaryEntryMeta
         ? primaryEntryMeta.meta?.source || primaryCopy?.lockSource || null
         : sk.source;
+      const primaryDirName = path.basename(primaryDir);
+      const primarySelector =
+        primaryCopy?.realPath && primaryDirName && primaryDirName !== sk.id
+          ? skillCopySelector(primaryDirName, primaryCopy.realPath)
+          : null;
       return {
         ...sk,
+        ...(primarySelector ? { selector: primarySelector, scope: primaryCopy.scope } : {}),
         footprint: primaryCopy?.footprint || null,
         ...additionalLargeCopies(orderedValidLocations, copyMetaByRecord),
-        id: path.basename(primaryDir),
         skillCategory: primaryEntryMeta?.meta?.skillCategory || null,
         description: primaryDescription,
         version: primaryVersion,

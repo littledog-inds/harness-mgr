@@ -50,11 +50,14 @@ const HARNESS_LABELS = Object.freeze({
 export const SKILL_SCOPE_HARNESSES = Object.freeze({
   'Universal (~/.agents)': ['codex', 'gemini', 'opencode'],
   'Claude (~/.claude)': ['claude', 'opencode'],
+  'Claude (plugin)': ['claude'],
   Antigravity: ['gemini'],
   Hermes: ['hermes'],
   'Codex (~/.codex)': ['codex'],
+  'Gemini (~/.gemini)': ['gemini'],
   'Cursor (~/.cursor)': ['cursor'],
   'OpenCode (~/.config/opencode)': ['opencode'],
+  'OpenCode (~/.config/opencode/skill)': ['opencode'],
   'Workspace (.agents)': ['codex', 'gemini', 'opencode'],
   'Workspace (.claude)': ['claude', 'opencode'],
 });

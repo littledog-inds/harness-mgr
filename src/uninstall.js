@@ -19,6 +19,7 @@ import {
   planSkillUninstall,
   publicSkillPlan,
   skillPlanHasWork,
+  skillUninstallExtraRoots,
 } from './skill-uninstall.js';
 import { planAppUninstall, planHarnessUninstall } from './uninstall-targets.js';
 
@@ -289,12 +290,19 @@ async function runPackageAction(action, opts) {
  * The #259 snapshot for uninstall. It throws when the backup fails, so nothing changes.
  *
  * @param {AbortSignal | null | undefined} signal
+ * @param {{ homeDir?: string, backupDir?: string, extraAllowedRoots?: string[] }} [opts]
  * @returns {(paths: string[]) => Promise<string | null>}
  */
-export function requiredUninstallSnapshot(signal) {
+export function requiredUninstallSnapshot(signal, opts = {}) {
   return async (paths) => {
     const { snapshotBeforeMutation } = await import('./auto-backup.js');
-    const res = await snapshotBeforeMutation('uninstall', paths, signal ? { signal } : {});
+    const extraAllowedRoots = Array.isArray(opts.extraAllowedRoots) && opts.extraAllowedRoots.length > 0 ? opts.extraAllowedRoots : undefined;
+    const res = await snapshotBeforeMutation('uninstall', paths, {
+      ...(signal ? { signal } : {}),
+      ...(opts.homeDir ? { homeDir: opts.homeDir } : {}),
+      ...(opts.backupDir ? { backupDir: opts.backupDir } : {}),
+      ...(extraAllowedRoots ? { extraAllowedRoots } : {}),
+    });
     signal?.throwIfAborted();
     if (!res.ok) {
       throw Object.assign(new Error(`Pre-mutation backup failed (${res.error || 'unknown error'}); nothing was removed.`), { code: 'PRE_BACKUP_FAILED' });
@@ -326,8 +334,9 @@ export async function runUninstall(item, onLine = () => {}, opts = {}) {
   }
   onLine(`=== Uninstalling ${plan.name} ===`, false);
   try {
+    const extraAllowedRoots = skillUninstallExtraRoots(plan.skills);
     const res = await applyUninstall(plan, {
-      snapshot: opts.snapshot || requiredUninstallSnapshot(opts.signal),
+      snapshot: opts.snapshot || requiredUninstallSnapshot(opts.signal, { homeDir: opts.homeDir, extraAllowedRoots }),
       onLine,
       signal: opts.signal || null,
       homeDir: opts.homeDir,

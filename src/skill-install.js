@@ -7,6 +7,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { lstatSafe, readRegularFileNoFollowSafe, realpathSafe } from './fs-safe.js';
 import { normalizeFsPath } from './platform.js';
+import { resolveLocalPathSafe } from './ecosystem/shared.js';
+import { resolveSkillHermesHome } from './skill-roots.js';
+import { getAllowedSkillRootSpecs } from './doctor/skill-tree.js';
+import { verifyNoSymlinkedAncestors } from './doctor/fixers/shared.js';
 import { parseSafeSkillRepo, parseSafeSkillSelector } from './registry.js';
 
 /** Skill roots that `hm install` links into. Every root is also a #583 trusted skill root. */
@@ -35,18 +39,13 @@ const homeOf = (opts) => path.resolve(opts?.homeDir || os.homedir());
 const platformOf = (opts) => (typeof opts?.platform === 'string' ? opts.platform : process.platform);
 const isSafeSkillName = (name) => typeof name === 'string' && SAFE_SKILL_NAME_RE.test(name) && !name.includes('..');
 
-/** Absolute skill root of a harness. Hermes on native Windows lives under `%LOCALAPPDATA%`. */
+/** Absolute skill root of a harness. Hermes honors `HERMES_HOME` or `%LOCALAPPDATA%\hermes` on Windows. */
 function rootOf(t, opts) {
-  const home = homeOf(opts);
-  if (t.id === 'hermes' && platformOf(opts) === 'win32') {
-    const isCustomHome = Boolean(opts?.homeDir) && normalizeFsPath(home) !== normalizeFsPath(os.homedir());
-    const local = path.resolve(
-      opts?.localAppDataDir ||
-        (isCustomHome ? path.join(home, 'AppData', 'Local') : process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'))
-    );
-    return path.join(local, 'hermes', 'skills');
+  if (t.id === 'hermes') {
+    const hermesHome = resolveSkillHermesHome(opts);
+    return hermesHome ? path.join(hermesHome, 'skills') : null;
   }
-  return path.join(home, ...t.rel);
+  return path.join(homeOf(opts), ...t.rel);
 }
 
 /** Replace the home directory with `~` so output never names the user. */
@@ -93,10 +92,13 @@ export function detectSkillInstallHarnesses(opts = {}) {
   const installed = new Set([...(opts.installedHarnessIds || [])].map((id) => String(id).toLowerCase()));
   return SKILL_INSTALL_TARGETS.map((t) => {
     const root = rootOf(t, opts);
+    if (!root) {
+      return { id: t.id, label: t.label, path: 'remote (unsupported)', detected: false };
+    }
     const detected =
       t.scanIds.some((id) => installed.has(id)) ||
       Boolean(lstatSafe(root)) ||
-      Boolean(lstatSafe(t.id === 'hermes' && platformOf(opts) === 'win32' ? path.dirname(root) : path.join(home, ...t.detect)));
+      Boolean(lstatSafe(t.id === 'hermes' ? path.dirname(root) : path.join(home, ...t.detect)));
     return { id: t.id, label: t.label, path: display(root, home), detected };
   });
 }
@@ -189,6 +191,41 @@ function canonicalInfo(name, skill, opts) {
 
 const linkTypeOf = (lst, platform) => (lst?.isSymbolicLink() ? (platform === 'win32' ? 'junction' : 'symlink') : 'shared-root');
 
+function isHermesHomeSafe(hermesHome, home, platform) {
+  if (!hermesHome) return false;
+  const absHermes = path.resolve(hermesHome);
+  const absHome = path.resolve(home);
+  const relToHome = path.relative(absHome, absHermes);
+  const insideHome = relToHome === '' || (!relToHome.startsWith('..') && !path.isAbsolute(relToHome));
+  if (insideHome) {
+    let existing = absHermes;
+    while (!lstatSafe(existing) && normalizeFsPath(existing) !== normalizeFsPath(absHome) && path.dirname(existing) !== existing) {
+      existing = path.dirname(existing);
+    }
+    if (lstatSafe(existing)?.isSymbolicLink()) return false;
+    return verifyNoSymlinkedAncestors(absHome, existing, 'Hermes home', platform).ok;
+  }
+  let existing = absHermes;
+  const fsRoot = path.parse(existing).root;
+  while (!lstatSafe(existing) && normalizeFsPath(existing) !== normalizeFsPath(fsRoot) && path.dirname(existing) !== existing) {
+    existing = path.dirname(existing);
+  }
+  const res = resolveLocalPathSafe(existing, { rejectProtectedAuth: true });
+  if (!res.ok || !res.isDirectory) return false;
+  const parts = path.relative(fsRoot, existing).split(path.sep).filter(Boolean);
+  let cur = fsRoot;
+  for (const part of parts) {
+    cur = path.join(cur, part);
+    const st = lstatSafe(cur);
+    if (!st) return false;
+    if (st.isSymbolicLink()) {
+      const isDarwinSystemAlias = platform === 'darwin' && (cur === '/var' || cur === '/tmp');
+      if (!isDarwinSystemAlias) return false;
+    }
+  }
+  return true;
+}
+
 /**
  * Plan how each skill reaches each harness. Pure with respect to disk writes.
  *
@@ -199,7 +236,7 @@ const linkTypeOf = (lst, platform) => (lst?.isSymbolicLink() ? (platform === 'wi
  *
  * @param {string[]} names
  * @param {string[]} harnessIds
- * @param {{ homeDir?: string, platform?: string, localAppDataDir?: string, strategy?: 'link'|'copy',
+ * @param {{ homeDir?: string, platform?: string, localAppDataDir?: string, hermesHome?: string, strategy?: 'link'|'copy',
  *   preview?: boolean, skills?: any[], fixers?: any }} opts
  */
 export async function planSkillHarnessLinks(names, harnessIds, opts = {}) {
@@ -207,10 +244,24 @@ export async function planSkillHarnessLinks(names, harnessIds, opts = {}) {
   const platform = platformOf(opts);
   const strategy = opts.strategy === 'copy' ? 'copy' : 'link';
   const fixers = opts.fixers || (await import('./doctor-fixers.js'));
+  const hermesHome = resolveSkillHermesHome(opts);
+  const hermesHomeSafe = isHermesHomeSafe(hermesHome, home, platform);
+  const hermesSkillsDir = hermesHome && hermesHomeSafe ? path.join(hermesHome, 'skills') : null;
   const skills = Array.isArray(opts.skills)
     ? opts.skills
-    : (await import('./ecosystem/skills.js')).scanSkills({ home, cwd: home, ...(opts.localAppDataDir ? { localAppData: opts.localAppDataDir } : {}) });
-  const fixOpts = { homeDir: home, platform, strategy, ...(opts.localAppDataDir ? { localAppDataDir: opts.localAppDataDir } : {}) };
+    : (await import('./ecosystem/skills.js')).scanSkills({
+        home,
+        hermesHome,
+        cwd: home,
+        ...(opts.localAppDataDir ? { localAppData: opts.localAppDataDir } : {}),
+      });
+  const fixOpts = {
+    homeDir: home,
+    platform,
+    strategy,
+    ...(hermesSkillsDir ? { allowedSkillRoots: [hermesSkillsDir] } : {}),
+    ...(opts.localAppDataDir ? { localAppDataDir: opts.localAppDataDir } : {}),
+  };
   const targets = SKILL_INSTALL_TARGETS.filter((t) => harnessIds.includes(t.id));
   const out = [];
   for (const name of names.filter(isSafeSkillName)) {
@@ -218,9 +269,18 @@ export async function planSkillHarnessLinks(names, harnessIds, opts = {}) {
     const canon = canonicalInfo(name, skill, opts);
     const rows = [];
     for (const t of targets) {
-      const dir = path.join(rootOf(t, opts), name);
+      const rootDir = rootOf(t, opts);
+      if (!rootDir) {
+        rows.push({ id: t.id, label: t.label, path: 'remote (unsupported)', status: 'blocked', reason: 'HERMES_HOME points to an unsupported remote path', version: null, _dir: null, _plan: null, _relink: false });
+        continue;
+      }
+      const dir = path.join(rootDir, name);
       const row = { id: t.id, label: t.label, path: display(dir, home), status: 'link', reason: '', version: null, _dir: dir, _plan: null, _relink: false };
       rows.push(row);
+      if (t.id === 'hermes' && !hermesHomeSafe) {
+        Object.assign(row, { status: 'blocked', reason: 'Hermes home uses a symbolic link' });
+        continue;
+      }
       if (!canon.present) {
         Object.assign(row, opts.preview ? { status: 'pending', reason: 'linked after the install' } : { status: 'blocked', reason: `no canonical copy at ${canon.path}` });
         continue;
@@ -236,7 +296,19 @@ export async function planSkillHarnessLinks(names, harnessIds, opts = {}) {
         continue;
       }
       if (lst.isSymbolicLink()) {
-        Object.assign(row, { status: 'conflict', reason: real ? 'links to a different directory' : 'is a broken link', _relink: true });
+        let relinkTarget = null;
+        try {
+          relinkTarget = fs.readlinkSync(dir);
+        } catch {
+          // Unreadable link target is recorded as null and refused on apply if link verification fails.
+        }
+        Object.assign(row, {
+          status: 'conflict',
+          reason: real ? 'links to a different directory' : 'is a broken link',
+          _relink: true,
+          _relinkTarget: relinkTarget,
+          _relinkParentReal: realpathSafe(path.dirname(dir)),
+        });
         continue;
       }
       if (!lst.isDirectory()) {
@@ -269,7 +341,7 @@ export async function planSkillHarnessLinks(names, harnessIds, opts = {}) {
     }
     out.push({ name, canonical: { path: canon.path, present: canon.present, version: canon.version, lockVersion: canon.lockVersion }, targets: rows });
   }
-  return { ok: true, strategy, home, platform, skills: out, _fixOpts: fixOpts };
+  return { ok: true, strategy, home, platform, hermesHome, skills: out, _fixOpts: fixOpts };
 }
 
 /** Plan without internal fields, for `--json` and previews. */
@@ -285,7 +357,7 @@ export function publicSkillPlan(plan) {
 }
 
 function publicRow(r) {
-  const { _dir, _plan, _relink, ...rest } = r;
+  const { _dir, _plan, _relink, _relinkTarget, _relinkParentReal, ...rest } = r;
   return rest;
 }
 
@@ -325,16 +397,53 @@ export async function applySkillHarnessLinks(plan, opts = {}) {
   for (const { s, r } of rows) {
     if (results.has(r)) continue;
     if (r.status === 'link' || (r.status === 'conflict' && r._relink && forced(s, r))) {
+      const canonDir = path.join(plan.home, '.agents', 'skills', s.name);
+      if (r.id === 'hermes' && !isHermesHomeSafe(path.dirname(path.dirname(path.resolve(r._dir))), plan.home, plan.platform)) {
+        results.set(r, { status: 'error', reason: 'Hermes home uses a symbolic link' });
+        continue;
+      }
       if (r._relink) {
+        const parentDir = path.dirname(path.resolve(r._dir));
+        const rootNorm = normalizeFsPath(parentDir);
+        const spec = getAllowedSkillRootSpecs(plan._fixOpts).find(
+          (sp) => normalizeFsPath(path.resolve(sp.rootPath)) === rootNorm
+        );
+        if (!spec) {
+          results.set(r, { status: 'error', reason: scrub(`Refusing a skill link outside known skill roots (${r._dir})`, plan.home) });
+          continue;
+        }
+        const parentCheck = verifyNoSymlinkedAncestors(spec.anchor, parentDir, 'skill root', plan.platform);
+        const liveParentReal = realpathSafe(parentDir);
+        const liveLst = lstatSafe(r._dir);
+        let liveTarget = null;
+        if (liveLst?.isSymbolicLink()) {
+          try {
+            liveTarget = fs.readlinkSync(r._dir);
+          } catch {
+            // Unreadable link target fails the identity check below and keeps the entry intact.
+          }
+        }
+        if (
+          !parentCheck.ok ||
+          !liveParentReal ||
+          !r._relinkParentReal ||
+          normalizeFsPath(liveParentReal) !== normalizeFsPath(r._relinkParentReal) ||
+          !liveLst?.isSymbolicLink() ||
+          typeof r._relinkTarget !== 'string' ||
+          typeof liveTarget !== 'string' ||
+          liveTarget !== r._relinkTarget
+        ) {
+          results.set(r, { status: 'error', reason: 'existing link changed before replacement; kept it' });
+          continue;
+        }
         try {
-          // A link holds no data; it is removed only when the user forced this target.
+          // A link holds no data; it is removed only after re-verifying its parent and link identity.
           fs.unlinkSync(r._dir);
         } catch (err) {
           results.set(r, { status: 'error', reason: `cannot remove the old link: ${err?.code || err?.message || err}` });
           continue;
         }
       }
-      const canonDir = path.join(plan.home, '.agents', 'skills', s.name);
       const made = fixers.createSkillHarnessLink(canonDir, r._dir, plan._fixOpts);
       results.set(r, made.ok ? { status: 'linked', reason: r._relink ? 'replaced a link to another directory' : r.reason, linkType: made.linkType } : { status: 'error', reason: scrub(made.error, plan.home) });
     }
@@ -343,7 +452,7 @@ export async function applySkillHarnessLinks(plan, opts = {}) {
     ...s,
     targets: s.targets.map((r) => ({ ...r, ...results.get(r) })),
   }));
-  const ok = skills.every((s) => s.targets.every((r) => r.status !== 'error'));
+  const ok = skills.every((s) => s.targets.every((r) => r.status !== 'error' && r.status !== 'blocked'));
   return { ...plan, ok, backupId, skills };
 }
 
@@ -357,13 +466,15 @@ export async function applySkillHarnessLinks(plan, opts = {}) {
 export async function verifySkillHarnessLinks(applied, opts = {}) {
   const names = applied.skills.map((s) => s.name);
   const ids = [...new Set(applied.skills.flatMap((s) => s.targets.map((r) => r.id)))];
+  const hermesOpt = applied.hermesHome !== undefined ? { hermesHome: applied.hermesHome } : {};
   const scanned = Array.isArray(opts.skills)
     ? opts.skills
-    : (await import('./ecosystem/skills.js')).scanSkills({ home: applied.home, cwd: applied.home, ...(opts.localAppDataDir ? { localAppData: opts.localAppDataDir } : {}) });
+    : (await import('./ecosystem/skills.js')).scanSkills({ home: applied.home, ...hermesOpt, cwd: applied.home, ...(opts.localAppDataDir ? { localAppData: opts.localAppDataDir } : {}) });
   const fresh = await planSkillHarnessLinks(names, ids, {
     homeDir: applied.home,
     platform: applied.platform,
     strategy: applied.strategy,
+    ...hermesOpt,
     skills: scanned,
     ...(opts.localAppDataDir ? { localAppDataDir: opts.localAppDataDir } : {}),
     ...(opts.fixers ? { fixers: opts.fixers } : {}),

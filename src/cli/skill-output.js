@@ -16,7 +16,6 @@ export function plainSkillRecord(sk) {
     status,
     uniqueCsv(sk.scopes || []),
     sk.path || (sk.paths || [])[0] || null,
-    ...largeInstallations(sk).map((copy) => footprintLabel(copy.footprint)),
   ];
 }
 
