@@ -7,8 +7,7 @@ import crypto from 'node:crypto';
 import { IS_WIN, normalizeFsPath } from '../platform.js';
 import { isWslWindowsHomeBoundary } from '../wsl-workspace.js';
 import { isPathInsideDir, lstatSafe, realpathSafe } from '../fs-safe.js';
-import { isProtectedAuthFile } from '../ecosystem.js';
-import { advanceTomlMultilineState, parseTomlStringArray, resolveLocalPathSafe } from '../ecosystem/shared.js';
+import { isProtectedAuthFile, advanceTomlMultilineState, parseTomlStringArray, resolveLocalPathSafe } from '../ecosystem/shared.js';
 import {
   CLAUDE_MD_MAX_BYTES,
   DEFAULT_CODEX_PROJECT_DOC_MAX_BYTES,

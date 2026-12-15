@@ -6,6 +6,7 @@
  */
 
 import { validateGuidance } from './guidance-schema.js';
+import { validateSkillSizeActionPayload } from './json-contracts-skills.js';
 
 /** Current version of the `--json` contracts and API envelopes. */
 export const JSON_SCHEMA_VERSION = 1;
@@ -74,8 +75,8 @@ export const CLI_JSON_CONTRACTS = Object.freeze({
     schemaVersion: JSON_SCHEMA_VERSION,
     rootType: 'object|array',
     versionedField: false,
-    summary: 'Array of installed skill records (`hm skills --json`) or redacted multi-copy diff payload (`hm skills --diff <name> --json`).',
-    variants: Object.freeze(['list', 'diff']),
+    summary: 'Array of installed skill records (`hm skills --json`), redacted multi-copy diff payload (`hm skills --diff <name> --json`), or large-skill action result (`remove`, `replace`, `keep`).',
+    variants: Object.freeze(['list', 'diff', 'remove', 'replace', 'keep']),
   }),
   lsp: Object.freeze({
     command: 'lsp',
@@ -492,16 +493,15 @@ function validateSkillsPayload(payload, errors) {
     }
     return;
   }
-  // Variant: `hm skills --diff <name> --json`
+  // Variant: `hm skills remove|replace|keep ... --json` or `hm skills --diff <name> --json`
   if (isPlainObject(payload)) {
+    if (validateSkillSizeActionPayload(payload, errors, checkSchemaVersionField)) return;
     checkSchemaVersionField(payload, errors, 'skills(diff)', { required: true });
     if (typeof payload.ok !== 'boolean') errors.push('skills(diff): "ok" must be a boolean');
     if (typeof payload.skill !== 'string') errors.push('skills(diff): "skill" must be a string');
     if (typeof payload.identical !== 'boolean') errors.push('skills(diff): "identical" must be a boolean');
     if (!Array.isArray(payload.pairs)) errors.push('skills(diff): "pairs" must be an array');
-    if (typeof payload.duplicateStatus !== 'string') {
-      errors.push('skills(diff): "duplicateStatus" must be a string');
-    }
+    if (typeof payload.duplicateStatus !== 'string') errors.push('skills(diff): "duplicateStatus" must be a string');
     for (const key of ['differsOnlyInRedacted', 'truncated']) {
       if (typeof payload[key] !== 'boolean') errors.push(`skills(diff): "${key}" must be a boolean`);
     }
@@ -511,7 +511,7 @@ function validateSkillsPayload(payload, errors) {
     if (typeof payload.unifiedDiff !== 'string') errors.push('skills(diff): "unifiedDiff" must be a string');
     return;
   }
-  errors.push('skills: payload must be a JSON array or diff object');
+  errors.push('skills: payload must be a JSON array, diff object, or skill action object');
 }
 
 /**

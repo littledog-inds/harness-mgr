@@ -1,11 +1,11 @@
+import { resolveSkillHermesHome, scanSkillRoots } from '../skill-roots.js';
+import { additionalLargeCopies, annotateSkillOverlap, leanCatalog, measureSkillFootprint, skillCopySelector } from '../skill-overlap.js';
 import fs from 'node:fs';
 import path from 'node:path';
-import { IS_WIN, normalizeFsPath } from '../platform.js';
+import { normalizeFsPath } from '../platform.js';
 import { readFileBoundedSingleFd } from '../diff.js';
-import { hasDistinctWorkspaceDir } from '../wsl-workspace.js';
 import {
   HOME,
-  LOCAL_APPDATA,
   MAX_ECO_READ_BYTES,
   buildSymlinkReferencedRealKeySet,
   classifyDuplicateStatus,
@@ -100,7 +100,6 @@ function readSkillsLockMap(candidateDirs) {
                 ? val.sourceUrl.trim()
                 : null;
         const lockSource = rawSource ? sanitizeDisplayUrl(rawSource) : null;
-        // An entry with nothing usable must not shadow a later one.
         if (!lockVersion && !lockSource && Object.keys(provenance).length === 0) return;
         const next = { lockVersion, lockSource, provenance };
         const prev = lockMap.get(key);
@@ -510,40 +509,13 @@ export function toSkillStatusRecord(sk) {
 
 export function scanSkills(params = {}) {
   const home = params.home || params.homeDir || HOME;
-  const localAppData =
-    params.localAppData ||
-    params.localAppDataDir ||
-    (params.home || params.homeDir ? path.join(home, 'AppData', 'Local') : LOCAL_APPDATA);
-  const hermesHome =
-    params.hermesHome || (IS_WIN ? path.join(localAppData, 'hermes') : path.join(home, '.hermes'));
-  const cwd = params.cwd;
-  // 3. Skills Inventory across global and workspace roots (hash/duplicate #81, provenance #82, symlinks #257).
-  const workDir = cwd !== undefined ? cwd : process.cwd();
-  const hermesAnchor = isLspInsideOrEqualDir(hermesHome, home) ? home : path.dirname(path.resolve(hermesHome));
-  const rawSkillRoots = [
-    { scope: 'Universal (~/.agents)', dir: path.join(home, '.agents', 'skills'), anchor: home, isWorkspace: false },
-    { scope: 'Claude (~/.claude)', dir: path.join(home, '.claude', 'skills'), anchor: home, isWorkspace: false },
-    { scope: 'Antigravity', dir: path.join(home, '.gemini', 'antigravity', 'skills'), anchor: home, isWorkspace: false },
-    { scope: 'Hermes', dir: path.join(hermesHome, 'skills'), anchor: hermesAnchor, isWorkspace: false },
-    // #617: `hm install skill-*` links skills into these harness roots too, so `hm skills` must see them.
-    { scope: 'Codex (~/.codex)', dir: path.join(home, '.codex', 'skills'), anchor: home, isWorkspace: false },
-    { scope: 'Cursor (~/.cursor)', dir: path.join(home, '.cursor', 'skills'), anchor: home, isWorkspace: false },
-    { scope: 'OpenCode (~/.config/opencode)', dir: path.join(home, '.config', 'opencode', 'skills'), anchor: home, isWorkspace: false },
-  ];
-  if (hasDistinctWorkspaceDir(workDir, home, params)) {
-    rawSkillRoots.push(
-      { scope: 'Workspace (.agents)', dir: path.join(workDir, '.agents', 'skills'), anchor: workDir, isWorkspace: true },
-      { scope: 'Workspace (.claude)', dir: path.join(workDir, '.claude', 'skills'), anchor: workDir, isWorkspace: true }
-    );
-  }
-  const seenSkillRootDirs = new Set();
-  const skillRoots = [];
-  for (const r of rawSkillRoots) {
-    const norm = normalizeFsPath(r.dir);
-    if (seenSkillRootDirs.has(norm)) continue;
-    seenSkillRootDirs.add(norm);
-    skillRoots.push(r);
-  }
+  const hermesHome = resolveSkillHermesHome(params);
+  // 3. Skills Inventory across global (~/.agents, ~/.claude, ~/.gemini/antigravity, hermes, codex, cursor, opencode)
+  // and workspace (.agents/skills, .claude/skills) roots.
+  // Merge by skill name and compute normalized SHA-256 hashes per copy (#81) + version/lock provenance (#82)
+  // + accurate symlink/junction & dangling-symlink metadata (#257).
+  const workDir = params.cwd !== undefined ? params.cwd : process.cwd();
+  const skillRoots = scanSkillRoots(home, hermesHome, workDir, params);
 
   const skillByKey = new Map();
   const copyMetaByRecord = new WeakMap();
@@ -554,6 +526,7 @@ export function scanSkills(params = {}) {
   const claudePlugins = { dir: path.join(home, '.claude', 'plugins'), installed: undefined };
   // `skills.sh` locks its canonical copies in ~/.agents; other agent roots reach them through symlinks.
   const agentsSkillsDir = path.join(home, '.agents', 'skills');
+  const physicalHome = resolveSymlinkTargetSafe(home, { rejectProtectedAuth: false }) || home;
   const agentsSkillsReal =
     resolveSymlinkTargetSafe(agentsSkillsDir, { rejectProtectedAuth: false }) || agentsSkillsDir;
   const agentsLockMap = readSkillsLockMap([agentsSkillsDir, path.dirname(agentsSkillsDir)]);
@@ -753,7 +726,22 @@ export function scanSkills(params = {}) {
               ? `#${lockInfo.provenance.skillFolderHash.slice(0, 7)}`
               : null);
       const copyVersion = primaryCopyVersion || fallbackVersion || null;
+      let footprint = null;
+      if (readRes.ok) {
+        const realDir = path.dirname(resolvedRealPath);
+        const plugin = ['.claude', '.codex'].some((agent) =>
+          isLspInsideOrEqualDir(realDir, path.join(physicalHome, agent, 'plugins')));
+        const receipt = readJsonBoundedSafe(path.join(realDir, '.hm-catalog.json'), 1024);
+        const installedPin = receipt && Object.hasOwn(leanCatalog(), receipt.id) ? leanCatalog()[receipt.id] : null;
+        const fromCatalog = installedPin?.name === path.basename(realDir) && installedPin.revision === receipt?.revision;
+        const provenance = plugin || /^(plugin|marketplace)$/i.test(lockInfo?.provenance.sourceType || '')
+          ? 'marketplace/plugin' : lockInfo ? 'skills.sh'
+            : fromCatalog || /^(?:github:|git@|https?:\/\/(?:github|gitlab)\.|[\w.-]+\/[\w.-]+$)/i.test(meta.source || '') || readSkillGitHeadVersion(realDir, skillGitCache, rootDisallowedGitContainers)
+              ? 'git repo' : 'user-authored';
+        footprint = measureSkillFootprint(resolvedRealPath, readRes, provenance);
+      }
       const copyRecord = {
+        footprint,
         path: skillFile,
         realPath: resolvedRealPath || (isDanglingSymlink ? physicalSkillFile : skillFile),
         scope: root.scope,
@@ -871,8 +859,17 @@ export function scanSkills(params = {}) {
       const primarySource = primaryEntryMeta
         ? primaryEntryMeta.meta?.source || primaryCopy?.lockSource || null
         : sk.source;
+      const primaryDirName = path.basename(primaryDir);
+      const primarySelector =
+        primaryCopy?.realPath && primaryDirName && primaryDirName !== sk.id
+          ? skillCopySelector(primaryDirName, primaryCopy.realPath)
+          : null;
       return {
         ...sk,
+        ...(primarySelector ? { selector: primarySelector, scope: primaryCopy.scope } : {}),
+        footprint: primaryCopy?.footprint || null,
+        ...additionalLargeCopies(orderedValidLocations, copyMetaByRecord),
+        skillCategory: primaryEntryMeta?.meta?.skillCategory || null,
         description: primaryDescription,
         version: primaryVersion,
         installedVersion: primaryInstalledVersion,
@@ -904,5 +901,6 @@ export function scanSkills(params = {}) {
     })
     .sort((a, b) => a.name.localeCompare(b.name));
 
-  return params.measureDisclosure === true ? attachSkillDisclosure(skills) : skills;
+  const annotated = annotateSkillOverlap(skills, home);
+  return params.measureDisclosure === true ? attachSkillDisclosure(annotated) : annotated;
 }

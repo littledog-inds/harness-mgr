@@ -2,6 +2,7 @@
 
 import { fixableInstructionLink } from './dangling-links.js';
 import { inferSkillHarnessFromScopeOrPath } from './dangling-preview.js';
+import { largeSkillFindings } from '../skill-overlap.js';
 import path from 'node:path';
 import { normalizeFsPath } from '../platform.js';
 import { realpathSafe } from '../fs-safe.js';
@@ -190,6 +191,7 @@ export function checkEcosystemHealth(ecosystem, opts = {}) {
   const seenDanglingSkillKeys = new Set();
   for (const sk of ecosystem.skills || []) {
     if (!sk || typeof sk !== 'object') continue;
+    items.push(...largeSkillFindings(sk, opts.homeDir));
     const paths = Array.isArray(sk.paths) ? sk.paths : [];
     const scopes = Array.isArray(sk.scopes) ? sk.scopes : [];
     const locInfo = classifySkillLocations(sk);
@@ -205,13 +207,7 @@ export function checkEcosystemHealth(ecosystem, opts = {}) {
       if (seenDanglingSkillKeys.has(danglingKey)) continue;
       seenDanglingSkillKeys.add(danglingKey);
       const isLoop = dl.danglingReason === 'loop';
-      const targetNote = dl.symlinkTarget
-        ? isLoop
-          ? ` (cycles via ${dl.symlinkTarget})`
-          : ` (points to missing target ${dl.symlinkTarget})`
-        : isLoop
-          ? ''
-          : ' (target does not exist)';
+      const targetNote = danglingTargetNote(dl.symlinkTarget, isLoop);
       const detail = isLoop
         ? `${linkPath} is a circular symlink loop or exceeds max symlink depth${targetNote}. Break the symlink cycle or replace it with a valid target.`
         : `${linkPath} is a dangling skill symlink${targetNote}. Remove the broken symlink or recreate/relink its target.`;
@@ -308,4 +304,14 @@ export function checkEcosystemHealth(ecosystem, opts = {}) {
     windowsMcpIssues,
     hookHygieneIssues,
   };
+}
+
+function danglingTargetNote(target, isLoop) {
+  return target
+    ? isLoop
+      ? ` (cycles via ${target})`
+      : ` (points to missing target ${target})`
+    : isLoop
+      ? ''
+      : ' (target does not exist)';
 }

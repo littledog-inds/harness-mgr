@@ -1124,12 +1124,14 @@ List shell startup profiles with PATH and AI env summaries, backup drift, and re
 .br
 \ \ hm shell \-\-diff ~/.zshrc
 .TP
-.B hm skills [sync <name>|sync \-\-all|split <skill>|lazy\-load <skill>|lint] [\-\-budget] [\-\-diff <name>] [\-\-strategy <link|copy>] [\-\-source <scope>] [\-\-disable\-model\-invocation|\-\-paths <list>] [\-\-cwd <dir>] [\-\-strict] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-plain|\-\-json]
-List installed agent skills, diff multi\-copy overrides across scopes, sync drifted copies, split monolithic SKILL.md into references/, toggle lazy\-load frontmatter, show context budget, or lint progressive disclosure
+.B hm skills [sync <name>|sync \-\-all|split <skill>|lazy\-load <skill>|lint|remove <name>|replace <name> <alternative>|keep <name>] [\-\-budget] [\-\-diff <name>] [\-\-strategy <link|copy>] [\-\-source <scope>] [\-\-disable\-model\-invocation|\-\-paths <list>] [\-\-cwd <dir>] [\-\-strict] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-plain|\-\-json]
+List installed agent skills, diff multi\-copy overrides across scopes, sync drifted copies, split monolithic SKILL.md into references/, toggle lazy\-load frontmatter, review/replace oversized skills, show context budget, or lint progressive disclosure
 .br
 \fBOptions:\fR \-\-diff, \-\-all, \-\-strategy, \-\-source, \-\-budget, \-\-cwd, \-\-strict, \-\-disable\-model\-invocation, \-\-paths, \-\-dry\-run, \-n, \-\-yes, \-y, \-\-plain, \-\-json
 .br
 \fBExamples:\fR
+.br
+\ \ hm skills replace refactor safe\-refactor \-\-dry\-run \-\-json
 .br
 \ \ hm skills
 .br

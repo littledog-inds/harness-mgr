@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { skillScopeId } from './skill-roots.js';
 import { normalizeFsPath } from './platform.js';
 import { isPathInsideDir, lstatSafe, realpathSafe, writeFileAtomic } from './fs-safe.js';
 import { compareSemver } from './versions.js';
@@ -21,48 +22,7 @@ export const SKILL_SYNC_STRATEGIES = Object.freeze(['link', 'copy']);
 const MAX_DIFF_LINES_PER_TARGET = 60;
 const MAX_FILE_CHANGES_LISTED = 12;
 
-const SCOPE_LABEL_IDS = Object.freeze({
-  'universal (~/.agents)': 'agents',
-  'claude (~/.claude)': 'claude',
-  antigravity: 'antigravity',
-  hermes: 'hermes',
-  'codex (~/.codex)': 'codex',
-  'cursor (~/.cursor)': 'cursor',
-  'opencode (~/.config/opencode)': 'opencode',
-  'workspace (.agents)': 'workspace-agents',
-  'workspace (.claude)': 'workspace-claude',
-});
-
-const ROOT_SCOPE_IDS = Object.freeze([
-  ['.agents/skills', 'agents'],
-  ['.claude/skills', 'claude'],
-  ['.codex/skills', 'codex'],
-  ['.cursor/skills', 'cursor'],
-  ['.gemini/antigravity/skills', 'antigravity'],
-  ['.hermes/skills', 'hermes'],
-  ['.config/opencode/skills', 'opencode'],
-  ['hermes/skills', 'hermes'],
-]);
-
-/**
- * Short, stable scope id for a skill copy (`agents`, `claude`, `antigravity`, ...).
- * Uses the scanner's scope label first, then the skill root the directory sits in.
- *
- * @param {string|null|undefined} label
- * @param {string|null} [dir]
- */
-export function skillScopeId(label, dir = null) {
-  const key = typeof label === 'string' ? label.trim().toLowerCase() : '';
-  if (key && SCOPE_LABEL_IDS[key]) return SCOPE_LABEL_IDS[key];
-  if (typeof dir === 'string' && dir) {
-    const parent = path.dirname(path.resolve(dir)).replace(/\\/g, '/').toLowerCase();
-    for (const [suffix, id] of ROOT_SCOPE_IDS) {
-      if (parent.endsWith(`/${suffix}`)) return id;
-    }
-  }
-  const slug = key.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
-  return slug || 'custom';
-}
+export { skillScopeId };
 
 function firstSemver(...values) {
   for (const v of values) {

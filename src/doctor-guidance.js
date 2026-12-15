@@ -172,6 +172,15 @@ export const DOCTOR_RULE_GUIDANCE = Object.freeze({
     basis: 'hm-heuristic',
     source: 'hm duplicate harness installation detection',
   }),
+  'skill-overlap': g({
+    basis: 'hm-heuristic',
+    source: 'hm oversized skill overlap and leaner-alternative heuristic',
+  }),
+  'skill-size': g({
+    basis: 'spec',
+    source: 'Agent Skills Specification (SKILL.md 500-Line Budget)',
+    url: 'https://agentskills.io/specification',
+  }),
   'skill-duplicate': g({
     basis: 'hm-heuristic',
     source: 'hm duplicate skill copy detection',

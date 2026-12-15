@@ -7,6 +7,7 @@ import { sanitizeDisplayUrl, stripYamlScalar } from './shared.js';
  * Parse YAML frontmatter (`name`, `description`, `version`, `author`, `source`, and nested `metadata.*`) from a SKILL.md file.
  */
 export function parseSkillFrontmatter(text, fallbackName = 'unknown') {
+  /** @type {{ name: string, description: string, version: string | null, author: string | null, source: string | null, skillCategory?: string }} */
   const result = {
     name: fallbackName,
     description: '',
@@ -88,6 +89,8 @@ export function parseSkillFrontmatter(text, fallbackName = 'unknown') {
       } else if (key === 'author') {
         const val = stripYamlScalar(rawVal);
         if (val) result.author = val;
+      } else if (key === 'skillcategory' || key === 'skill-category') {
+        result.skillCategory = stripYamlScalar(rawVal);
       } else if (key === 'source') {
         const val = stripYamlScalar(rawVal);
         if (val) result.source = sanitizeDisplayUrl(val);
@@ -99,6 +102,8 @@ export function parseSkillFrontmatter(text, fallbackName = 'unknown') {
       } else if (key === 'author' && !result.author) {
         const val = stripYamlScalar(rawVal);
         if (val) result.author = val;
+      } else if ((key === 'skillcategory' || key === 'skill-category') && !result.skillCategory) {
+        result.skillCategory = stripYamlScalar(rawVal);
       } else if (key === 'source' && !result.source) {
         const val = stripYamlScalar(rawVal);
         if (val) result.source = sanitizeDisplayUrl(val);

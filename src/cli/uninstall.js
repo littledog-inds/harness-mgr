@@ -9,6 +9,7 @@ import { registryAppDesktopId } from '../desktop-registry.js';
 import { MCP_INSTALL_HARNESS_IDS, parseMcpHarnessList } from '../mcp-install.js';
 import { isSafeSkillName } from '../skill-uninstall.js';
 import { applyUninstall, planUninstall, publicUninstallPlan, uninstallKindOf, uninstallRefusal } from '../uninstall.js';
+import { skillUninstallExtraRoots } from '../skill-uninstall.js';
 import { isQuietMode } from './plain.js';
 import {
   canPromptInteractively,
@@ -176,7 +177,10 @@ async function runUninstallCommand(ctx, deps) {
     if (isErr) console.error(cErr.red(text));
     else if (!quiet) console.log(text);
   };
-  const snapshot = deps.snapshot || ((paths) => guardPreMutation(ctx, 'uninstall', paths, { destructive: true }));
+  const extraAllowedRoots = skillUninstallExtraRoots(plan.skills);
+  const snapshot =
+    deps.snapshot ||
+    ((paths) => guardPreMutation(ctx, 'uninstall', paths, { destructive: true, ...(extraAllowedRoots.length ? { extraAllowedRoots } : {}) }));
   let applied;
   try {
     applied = await applyUninstall(plan, { snapshot, onLine, signal, ...homeOpt, ...deps.applyOpts });

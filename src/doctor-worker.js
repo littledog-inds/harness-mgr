@@ -1,6 +1,7 @@
 // Worker-thread runner + pure in-memory inventory diagnostics for Doctor (Issue #267).
 // Zero runtime dependencies; uses Node stdlib only (node:worker_threads, node:path).
 
+import { largeSkillFindings } from './skill-overlap.js';
 import path from 'node:path';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { IS_WIN, normalizeFsPath } from './platform.js';
@@ -88,6 +89,8 @@ export const IN_MEMORY_DOCTOR_KINDS = Object.freeze(
     'lsp-off-path',
     'hook-broken',
     'hook-duplicate',
+    'skill-size',
+    'skill-overlap',
     'skill-duplicate',
     'skill-override',
   ])
@@ -398,27 +401,18 @@ export function computeInMemoryDoctorDiagnostics({
 
     for (const sk of ecosystem.skills || []) {
       if (!sk || typeof sk !== 'object') continue;
+      items.push(...largeSkillFindings(sk));
       const paths = Array.isArray(sk.paths) ? sk.paths : [];
       const scopes = Array.isArray(sk.scopes) ? sk.scopes : [];
       if (paths.length < 2 && scopes.length < 2) continue;
 
-      const distinctPhysical = new Set();
-      if (Array.isArray(sk.copyHashes) && sk.copyHashes.length > 0) {
-        for (const rec of sk.copyHashes) {
-          const candidate = rec?.realPath || rec?.path || null;
-          if (candidate) distinctPhysical.add(normalizeFsPath(candidate));
-        }
-      } else {
-        for (const p of paths) {
-          if (p) distinctPhysical.add(normalizeFsPath(p));
-        }
-      }
-      const physicalCount =
-        typeof sk.physicalCopyCount === 'number'
-          ? sk.physicalCopyCount
-          : distinctPhysical.size > 0
-            ? distinctPhysical.size
-            : Math.max(paths.length, scopes.length);
+      const copyPaths = Array.isArray(sk.copyHashes) && sk.copyHashes.length
+        ? sk.copyHashes.map((rec) => rec?.realPath || rec?.path)
+        : paths;
+      const distinctPhysical = new Set(copyPaths.filter(Boolean).map((p) => normalizeFsPath(p)));
+      const physicalCount = typeof sk.physicalCopyCount === 'number'
+        ? sk.physicalCopyCount
+        : distinctPhysical.size || Math.max(paths.length, scopes.length);
       if (physicalCount < 2) continue;
 
       const status = sk.duplicateStatus || (sk.isDuplicate ? 'identical' : null);

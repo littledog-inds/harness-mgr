@@ -86,3 +86,16 @@ export function isQuietMode(ctx) {
     ctx?.quiet || ctx?.quietMode || ctx?.flags?.has?.('-q') || ctx?.flags?.has?.('--quiet')
   );
 }
+
+export function uniqueCsv(values) {
+  const seen = new Set();
+  const out = [];
+  for (const raw of values) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  return out.join(',');
+}

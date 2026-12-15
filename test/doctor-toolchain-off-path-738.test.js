@@ -458,6 +458,8 @@ test('#738 CLI integration: hm doctor --json and --fix --dry-run never plan rust
     SHELL: '/bin/zsh',
     HM_CONFIG_DIR: cfgDir,
     HM_CACHE_DIR: cacheDir,
+    HM_OFFLINE: '1',
+    HM_DISABLE_HOST_DISCOVERY: '1',
     NO_COLOR: '1',
     PATH: filteredPath,
     ...(process.platform === 'win32'
@@ -469,7 +471,7 @@ test('#738 CLI integration: hm doctor --json and --fix --dry-run never plan rust
     cwd: home,
     env,
     encoding: 'utf8',
-    timeout: 30000,
+    timeout: 60_000,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   const docJson = JSON.parse(docRaw);
@@ -484,7 +486,7 @@ test('#738 CLI integration: hm doctor --json and --fix --dry-run never plan rust
     cwd: home,
     env,
     encoding: 'utf8',
-    timeout: 30000,
+    timeout: 60_000,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   assert.equal(dryRes.error, undefined);

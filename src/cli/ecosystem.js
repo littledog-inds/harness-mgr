@@ -1,4 +1,5 @@
 import { getSkillsMode, validateSkillsSyncArgs } from './skills-args.js';
+import { plainSkillRecord, printLargeSkillDetails } from './skill-output.js';
 import { asciiVerbatim, c, cErr, stripAnsi, visibleLength } from '../ansi.js';
 import {
   canPromptInteractively,
@@ -11,7 +12,7 @@ import {
   withCliActivity,
   writePagedOutput,
 } from './shared.js';
-import { isPlainMode, isQuietMode, writePlainRecords } from './plain.js';
+import { isPlainMode, isQuietMode, uniqueCsv, writePlainRecords } from './plain.js';
 import {
   classifySkillLocations,
   formatSkillLocationBreakdown,
@@ -63,19 +64,6 @@ function resolveLspPlainStatus(l) {
   if (l?.inPath) return 'ok';
   if (l?.status && l.status !== 'ok') return l.status;
   return 'off-path';
-}
-
-function uniqueCsv(values) {
-  const seen = new Set();
-  const out = [];
-  for (const raw of values) {
-    if (typeof raw !== 'string') continue;
-    const trimmed = raw.trim();
-    if (!trimmed || seen.has(trimmed)) continue;
-    seen.add(trimmed);
-    out.push(trimmed);
-  }
-  return out.join(',');
 }
 
 export async function cmdEcosystem(ctx) {
@@ -1912,6 +1900,9 @@ async function cmdSkillsSync(ctx) {
 
 export async function cmdSkills(ctx) {
   const { flags, positional, cliDiffTarget } = ctx;
+  if (['remove', 'replace', 'keep'].includes(positional?.[0])) {
+    return (await import('./skill-size.js')).cmdSkillSizeAction(ctx);
+  }
   if (typeof positional?.[0] === 'string' && positional[0].toLowerCase() === 'sync') {
     return cmdSkillsSync(ctx);
   }
@@ -2105,22 +2096,7 @@ export async function cmdSkills(ctx) {
     return;
   }
   if (isPlainMode(ctx)) {
-    writePlainRecords(
-      skills.map((sk) => {
-        const locInfo = classifySkillLocations(sk);
-        const status =
-          locInfo.danglingCount > 0 && locInfo.physicalCopyCount === 0
-            ? 'broken-symlink'
-            : sk.duplicateStatus || 'unique';
-        return [
-          sk.name || sk.id || null,
-          sk.version || sk.installedVersion || null,
-          status,
-          uniqueCsv(sk.scopes || []),
-          sk.path || (sk.paths || [])[0] || null,
-        ];
-      })
-    );
+    writePlainRecords(skills.map(plainSkillRecord));
     return;
   }
   const cols = resolveCliColumns();
@@ -2194,6 +2170,7 @@ export async function cmdSkills(ctx) {
     } else {
       statusCell = c.gray(scopeStr || 'Universal');
     }
+    printLargeSkillDetails(sk);
     const nameStyled =
       locInfo.danglingCount > 0 && locInfo.physicalCopyCount === 0
         ? c.red(cleanSingleLine(sk.name))
