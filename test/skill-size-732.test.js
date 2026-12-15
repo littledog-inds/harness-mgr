@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { scanSkills } from '../src/ecosystem/skills.js';
 import { actOnLargeSkill } from '../src/skill-size-actions.js';
 import { keptFile, largeSkillFinding, leanCatalog } from '../src/skill-overlap.js';
+import { loadBundledRegistry } from '../src/registry.js';
 import { getItemFixTier } from '../src/doctor-fixers.js';
 import { rmTemp } from './helpers/rm-temp.js';
 
@@ -265,4 +266,14 @@ test('a large override has its own remove and keep target when the primary copy 
   assert.equal(result.canonical, 'claude/refactor');
   assert.equal(fs.existsSync(override), false);
   assert.ok(fs.existsSync(sb.src));
+});
+
+test('static lean skills catalog stays aligned with bundled registry skillRepo and skillIds', () => {
+  const bundled = loadBundledRegistry().skills;
+  for (const [id, pin] of Object.entries(leanCatalog())) {
+    const entry = bundled.find((r) => r.id === id);
+    assert.ok(entry, `missing bundled registry entry for ${id}`);
+    assert.equal(pin.skillRepo, entry.skillRepo);
+    assert.ok(entry.skillIds.includes(pin.name), `${id} missing ${pin.name} in skillIds`);
+  }
 });

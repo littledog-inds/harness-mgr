@@ -3,7 +3,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { fetchWithNetPolicy } from './net.js';
 import { loadBundledRegistry, readResponseBytesLimited } from './registry.js';
-import { leanCatalog } from './skill-overlap.js';
+import { LEAN_SKILLS_CATALOG } from './lean-skills-catalog.js';
 import { assertSafeProjectPath, writeManagedFileAtomic } from './sync/drift-store.js';
 
 /**
@@ -11,12 +11,14 @@ import { assertSafeProjectPath, writeManagedFileAtomic } from './sync/drift-stor
  * @boundary Downloads only files named in the shipped skill manifest from a pinned GitHub revision, through the offline-aware network policy. Checks every SHA-256 before installation.
  */
 export async function fetchCatalogSkill(id, signal, fetchFn = undefined) {
-  const pin = leanCatalog()[id];
-  const entry = loadBundledRegistry().skills.find((r) => r.id === id && r.skillIds.includes(pin?.name));
-  if (!entry?.skillRepo || !pin) throw new Error('Unknown catalog replacement.');
+  const pin = Object.hasOwn(LEAN_SKILLS_CATALOG, id) ? LEAN_SKILLS_CATALOG[id] : null;
+  const verifiedInRegistry = pin
+    ? loadBundledRegistry().skills.some((r) => r.id === id && r.skillRepo === pin.skillRepo && r.skillIds.includes(pin.name))
+    : false;
+  if (!pin || !verifiedInRegistry) throw new Error('Unknown catalog replacement.');
   const files = [];
   for (const { path: name, sha256, executable } of pin.files) {
-    const url = `https://raw.githubusercontent.com/${entry.skillRepo}/${pin.revision}/${pin.directory}/${name}`;
+    const url = `https://raw.githubusercontent.com/${pin.skillRepo}/${pin.revision}/${pin.directory}/${name}`;
     const response = await fetchWithNetPolicy(url, { redirect: 'error', signal }, {
       purpose: 'Catalog skill replacement', maxBytes: 512 * 1024, fetchFn,
     });

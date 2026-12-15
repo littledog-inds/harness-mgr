@@ -9,10 +9,10 @@ import { readRegularFileNoFollowSafe } from './fs-safe.js';
 
 import { countTextLines, inspectSkillFrontmatter, readInstructionFileNoFollowSafe } from './doctor/instruction-files.js';
 import { SKILL_MD_BODY_MAX_LINES } from './doctor/constants.js';
+import { LEAN_SKILLS_CATALOG } from './lean-skills-catalog.js';
 
-let catalog;
 let registrySkills;
-export const leanCatalog = () => catalog ??= JSON.parse(fs.readFileSync(new URL('../catalog/lean-skills.json', import.meta.url), 'utf8'));
+export const leanCatalog = () => LEAN_SKILLS_CATALOG;
 const ignored = new Set('a an and the to for of with using use when this that skill skills code safe best practices help your'.split(' '));
 
 function words(text) {
