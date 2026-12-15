@@ -12,17 +12,19 @@ import {
   buildSideBySideManagerOptions,
   buildWindowsNodeHandoffPlan,
   detectWindowsNodeSelfLock,
+  formatPowerShellExeCommand,
   formatWindowsHandoffJson,
   parseNodeLockHolders,
   queryWindowsNodeLockHolders,
   resolveHandoffPowerShell,
   resolveHandoffWinget,
+  sanitizeWindowsGuidanceText,
   spawnWindowsNodeHandoff,
   summarizeNodeCommandHint,
 } from '../src/node-win-handoff.js';
 import { runNodeUtilityUpdate } from '../src/node-utility.js';
 import { applyNodeUpgradeDoctorFix } from '../src/doctor/fixers/install.js';
-import { cmdUpdateNode, updateNodeFromCli } from '../src/cli/update-node.js';
+import { cmdUpdateNode, formatWindowsNodeCliGuidance, updateNodeFromCli } from '../src/cli/update-node.js';
 import {
   executeTuiDetachedNodeHandoff,
   maybeOpenWindowsNodeDoctorHandoff,
@@ -849,14 +851,24 @@ test('#1060: updateNodeFromCli handles Option 1, Option 2, EOF cancellation, and
 
   // cmdUpdateNode --check skips activity logging even on non-Windows preview.
   const checkCtx = { flags: new Set(['--check']), jsonMode: false, signal: null };
+  let checkActivityFinish = null;
   await cmdUpdateNode(checkCtx, {
     platform: 'linux',
-    getInstalledUtilitiesAsync: async () => [{ ...row, activePath: '/usr/bin/node', nodeRuntime: { managerId: 'apt' } }],
+    getInstalledUtilitiesAsync: async () => {
+      assert.ok(checkCtx.activity && typeof checkCtx.activity.finish === 'function');
+      const origFinish = checkCtx.activity.finish;
+      checkCtx.activity.finish = (...args) => {
+        checkActivityFinish = origFinish.apply(checkCtx.activity, args);
+        return checkActivityFinish;
+      };
+      return [{ ...row, activePath: '/usr/bin/node', nodeRuntime: { managerId: 'apt' } }];
+    },
     checkUtilityLatestVersions: async () => {},
     log: () => {},
     logErr: () => {},
   });
-  assert.equal(checkCtx.activity?.isSkipped?.() ?? true, true);
+  assert.equal(checkActivityFinish?.reason, 'skipped');
+  assert.equal(checkActivityFinish?.written, false);
 
   // Self-locked Chocolatey install prints manual Chocolatey upgrade command alongside Option 2 side-by-side options.
   const chocoLines = [];
@@ -1315,4 +1327,320 @@ test('#1060: TUI non-Windows and Windows side-by-side managers keep inline updat
   assert.equal(menuRunInModal, 0);
   assert.ok(state.actionMenu);
   assert.equal(formatWindowsHandoffJson(buildWindowsNodeHandoffPlan(winRow, { platform: 'darwin' })).selfLocked, false);
+
+  // Extended local drive paths (\\?\C:\...) are validated and preserved for MAX_PATH-safe --relaunch handoff.
+  const longDir = 'a'.repeat(120) + '\\' + 'b'.repeat(120);
+  const extendedEntry = `\\\\?\\C:\\Users\\dev\\${longDir}\\hm\\bin\\hm.js`;
+  const extendedNode = '\\\\?\\C:\\Program Files\\nodejs\\node.exe';
+  const extendedWinRow = makeWinWingetNodeRow({ activePath: extendedNode });
+  const extendedPlan = buildWindowsNodeHandoffPlan(extendedWinRow, {
+    platform: 'win32',
+    execPath: extendedNode,
+    parentPid: 43210,
+    powershellBin: PWSH_EXE,
+    wingetBin: WINGET_EXE,
+    realpathSync: null,
+    relaunch: true,
+    hmEntryScript: extendedEntry,
+  });
+  assert.equal(extendedPlan.selfLocked, true);
+  assert.equal(extendedPlan.canHandoff, true);
+  assert.equal(extendedPlan.nodeExe, extendedNode);
+  assert.equal(extendedPlan.hmEntryScript, extendedEntry);
+  assert.equal(extendedPlan.handoffEnv?.HM_HANDOFF_NODE_EXE, extendedNode);
+  assert.equal(extendedPlan.handoffEnv?.HM_HANDOFF_HM_ENTRY, extendedEntry);
+
+  // runNodeUtilityUpdate with allowDetachedHandoff + dryRun returns dryRun preview without spawning or claiming handoff.
+  const dryLogs = [];
+  const dryUtilRes = await runNodeUtilityUpdate(winRow, (l) => dryLogs.push(l), {
+    platform: 'win32',
+    execPath: 'C:\\Program Files\\nodejs\\node.exe',
+    powershellBin: PWSH_EXE,
+    wingetBin: WINGET_EXE,
+    realpathSync: null,
+    allowDetachedHandoff: true,
+    dryRun: true,
+  });
+  assert.equal(dryUtilRes.ok, true);
+  assert.equal(dryUtilRes.dryRun, true);
+  assert.equal(dryUtilRes.handedOff, false);
+  assert.equal(dryLogs.some((l) => /started|handed off/i.test(l)), false);
+
+  // TUI manual self-lock guide falls back to nodeRuntime.upgrade.commands when upgradeCommands is absent.
+  const legacyUpgradeRow = makeWinWingetNodeRow({
+    wingetPackageId: null,
+    updateAction: null,
+    nodeRuntime: {
+      managerId: 'choco',
+      managerLabel: 'Chocolatey',
+      upgrade: {
+        commands: ['choco upgrade nodejs-lts -y'],
+        notes: ['Run elevated after exiting hm.'],
+      },
+    },
+  });
+  const manualState = { tab: 'installed', actionMenu: null, textModal: null };
+  const manualOpened = await maybeOpenWindowsNodeHandoff({
+    item: legacyUpgradeRow,
+    state: manualState,
+    core: { ...core, getActiveItem: () => legacyUpgradeRow },
+    services: {
+      winNodeHandoffPlatform: 'win32',
+      winNodeHandoffExecPath: 'C:\\Program Files\\nodejs\\node.exe',
+      winNodeHandoffPowerShellBin: PWSH_EXE,
+      winNodeHandoffWingetBin: WINGET_EXE,
+      winNodeHandoffRealpathSync: null,
+      queryWindowsNodeLockHolders: async () => ({ available: true, lockHolders: [], warning: null, error: null }),
+    },
+  });
+  assert.equal(manualOpened, true);
+  manualState.actionMenu.actions[0].run();
+  assert.ok(manualState.textModal);
+  assert.match(manualState.textModal.lines.join('\n'), /choco upgrade nodejs-lts -y/);
+  assert.match(manualState.textModal.lines.join('\n'), /Run elevated after exiting hm/);
+
+  // TUI & CLI withhold bare `winget` commands in both Option 1 (manual) and Option 2 (side-by-side) when trusted winget.exe lookup fails.
+  const shadowedWingetRow = makeWinWingetNodeRow({
+    nodeRuntime: {
+      managerId: 'winget',
+      managerLabel: 'WinGet',
+      activeLts: '24.2.0',
+      upgradeCommands: [WINGET_STEP.label],
+    },
+    updateGuidance: WINGET_STEP.label,
+  });
+  const blockedWingetState = { tab: 'installed', actionMenu: null, textModal: null };
+  const blockedOpened = await maybeOpenWindowsNodeHandoff({
+    item: shadowedWingetRow,
+    state: blockedWingetState,
+    core: { ...core, getActiveItem: () => shadowedWingetRow },
+    services: {
+      winNodeHandoffPlatform: 'win32',
+      winNodeHandoffExecPath: 'C:\\Program Files\\nodejs\\node.exe',
+      winNodeHandoffPowerShellBin: PWSH_EXE,
+      resolveWindowsCommand: (cmd) =>
+        cmd === 'winget' ? { path: 'C:\\repo\\winget.exe', blockedCwdShadow: true, isBatch: false } : null,
+      winNodeHandoffRealpathSync: null,
+      queryWindowsNodeLockHolders: async () => ({ available: true, lockHolders: [], warning: null, error: null }),
+    },
+  });
+  assert.equal(blockedOpened, true);
+  blockedWingetState.actionMenu.actions[0].run();
+  const blockedManualText = blockedWingetState.textModal.lines.join('\n');
+  assert.match(blockedManualText, /trusted winget\.exe/i);
+  assert.doesNotMatch(blockedManualText, /winget upgrade --id OpenJS\.NodeJS\.LTS/);
+  // Side-by-side fnm modal also withholds bare `winget install` / `winget uninstall`, omits Windows Settings prose from setupCommands, and offers the official installer URL.
+  blockedWingetState.actionMenu.actions[1].run();
+  const blockedFnmText = blockedWingetState.textModal.lines.join('\n');
+  assert.match(blockedFnmText, /https:\/\/github\.com\/Schniz\/fnm\/releases/);
+  assert.doesNotMatch(blockedFnmText, /\bwinget\s+(?:install|uninstall)\b/i);
+  // CLI guidance mirrors the same withholding across both Option 1 and Option 2.
+  const blockedCliPlan = buildWindowsNodeHandoffPlan(shadowedWingetRow, {
+    platform: 'win32',
+    execPath: 'C:\\Program Files\\nodejs\\node.exe',
+    powershellBin: PWSH_EXE,
+    resolveWindowsCommand: (cmd) =>
+      cmd === 'winget' ? { path: 'C:\\repo\\winget.exe', blockedCwdShadow: true, isBatch: false } : null,
+    realpathSync: null,
+  });
+  assert.equal(blockedCliPlan.wingetTrusted, false);
+  for (const mgr of blockedCliPlan.sideBySideOptions.managers) {
+    assert.equal(mgr.setupCommands.some((c) => /Windows Settings/i.test(c)), false, 'prose Settings instruction must live in notes, not setupCommands');
+    assert.ok(mgr.notes.some((n) => /Windows Settings/i.test(n)), 'Settings instruction must appear in notes');
+  }
+  const blockedCliText = formatWindowsNodeCliGuidance(
+    blockedCliPlan,
+    { available: true, lockHolders: [], warning: null, error: null },
+    { upgradeCommands: [WINGET_STEP.label], guidance: WINGET_STEP.label }
+  ).join('\n');
+  assert.doesNotMatch(blockedCliText, /\bwinget\s+(?:upgrade|install|uninstall)\b/i);
+  assert.match(blockedCliText, /https:\/\/volta\.sh/);
+
+  // Manual OpenJS.NodeJS Current -> LTS channel-switch plan rewrites manual & side-by-side WinGet commands to the quoted resolved winget.exe path (never bare `winget`).
+  const currentChannelRow = makeWinWingetNodeRow({
+    wingetPackageId: 'OpenJS.NodeJS',
+    packageName: 'OpenJS.NodeJS',
+    updateAction: null,
+    updateGuidance: 'winget uninstall --id OpenJS.NodeJS -e && winget install --id OpenJS.NodeJS.LTS -e',
+    nodeRuntime: {
+      managerId: 'winget',
+      managerLabel: 'WinGet',
+      activeLts: '24.2.0',
+      upgradeCommands: ['winget uninstall --id OpenJS.NodeJS -e', 'winget install --id OpenJS.NodeJS.LTS -e'],
+    },
+  });
+  const currentPlan = buildWindowsNodeHandoffPlan(currentChannelRow, {
+    platform: 'win32',
+    execPath: 'C:\\Program Files\\nodejs\\node.exe',
+    powershellBin: PWSH_EXE,
+    wingetBin: WINGET_EXE,
+    realpathSync: null,
+  });
+  assert.equal(currentPlan.canHandoff, false);
+  assert.equal(currentPlan.wingetTrusted, true);
+  assert.equal(currentPlan.wingetExe, WINGET_EXE);
+  const quotedWinget = `& '${WINGET_EXE}'`;
+  assert.ok(
+    currentPlan.sideBySideOptions.managers[0].setupCommands.some((c) => c === `${quotedWinget} install --id Schniz.fnm -e`),
+    'side-by-side install command must use quoted resolved winget.exe'
+  );
+  const currentCliText = formatWindowsNodeCliGuidance(
+    currentPlan,
+    { available: true, lockHolders: [], warning: null, error: null },
+    { upgradeCommands: currentChannelRow.nodeRuntime.upgradeCommands }
+  ).join('\n');
+  assert.ok(currentCliText.includes(`${quotedWinget} uninstall --id OpenJS.NodeJS -e`));
+  assert.ok(currentCliText.includes(`${quotedWinget} install --id OpenJS.NodeJS.LTS -e`));
+  assert.doesNotMatch(currentCliText, /^\s*winget\s+(?:install|uninstall|upgrade)\b/im);
+  const currentTuiState = { tab: 'installed', actionMenu: null, textModal: null };
+  await maybeOpenWindowsNodeHandoff({
+    item: currentChannelRow,
+    state: currentTuiState,
+    core: { ...core, getActiveItem: () => currentChannelRow },
+    services: {
+      winNodeHandoffPlatform: 'win32',
+      winNodeHandoffExecPath: 'C:\\Program Files\\nodejs\\node.exe',
+      winNodeHandoffPowerShellBin: PWSH_EXE,
+      winNodeHandoffWingetBin: WINGET_EXE,
+      winNodeHandoffRealpathSync: null,
+      queryWindowsNodeLockHolders: async () => ({ available: true, lockHolders: [], warning: null, error: null }),
+    },
+  });
+  currentTuiState.actionMenu.actions[0].run();
+  const currentTuiText = currentTuiState.textModal.lines.join('\n');
+  assert.ok(currentTuiText.includes(`${quotedWinget} uninstall --id OpenJS.NodeJS -e`));
+  assert.ok(currentTuiText.includes(`${quotedWinget} install --id OpenJS.NodeJS.LTS -e`));
+
+  // `--json` preview withholds bare WinGet commands in `guidance` when trusted WinGet lookup fails.
+  const jsonBlockedLines = [];
+  await updateNodeFromCli(
+    { flags: new Set(['--dry-run', '--json']), jsonMode: true, signal: null },
+    {
+      platform: 'win32',
+      execPath: 'C:\\Program Files\\nodejs\\node.exe',
+      powershellBin: PWSH_EXE,
+      resolveWindowsCommand: (cmd) =>
+        cmd === 'winget' ? { path: 'C:\\repo\\winget.exe', blockedCwdShadow: true, isBatch: false } : null,
+      realpathSync: null,
+      getInstalledUtilitiesAsync: async () => [currentChannelRow],
+      checkUtilityLatestVersions: async () => {},
+      queryWindowsNodeLockHolders: async () => ({ available: true, lockHolders: [], warning: null, error: null }),
+      log: (l) => jsonBlockedLines.push(l),
+      logErr: () => {},
+    }
+  );
+  const blockedJsonPayload = JSON.parse(jsonBlockedLines[0]);
+  assert.doesNotMatch(blockedJsonPayload.guidance, /\bwinget\s+(?:install|uninstall|upgrade)\b/i);
+  assert.match(blockedJsonPayload.guidance, /https:\/\/nodejs\.org/);
+
+  // Official MSI install recommending `winget upgrade` also withholds bare WinGet when trusted lookup fails and preserves https://nodejs.org fallback.
+  const officialWinRow = makeWinWingetNodeRow({
+    wingetPackageId: null,
+    packageName: null,
+    updateAction: null,
+    updateGuidance: 'winget upgrade --id OpenJS.NodeJS.LTS -e',
+    nodeRuntime: {
+      managerId: 'official',
+      managerLabel: 'Official MSI',
+      activeLts: '24.2.0',
+      upgradeCommands: ['winget upgrade --id OpenJS.NodeJS.LTS -e'],
+    },
+  });
+  const officialBlockedPlan = buildWindowsNodeHandoffPlan(officialWinRow, {
+    platform: 'win32',
+    execPath: 'C:\\Program Files\\nodejs\\node.exe',
+    powershellBin: PWSH_EXE,
+    resolveWindowsCommand: (cmd) =>
+      cmd === 'winget' ? { path: 'C:\\repo\\winget.exe', blockedCwdShadow: true, isBatch: false } : null,
+    realpathSync: null,
+  });
+  const officialCliText = formatWindowsNodeCliGuidance(
+    officialBlockedPlan,
+    { available: true, lockHolders: [], warning: null, error: null },
+    { upgradeCommands: officialWinRow.nodeRuntime.upgradeCommands, guidance: officialWinRow.updateGuidance }
+  ).join('\n');
+  assert.doesNotMatch(officialCliText, /\bwinget\s+(?:upgrade|install|uninstall)\b/i);
+  assert.match(officialCliText, /https:\/\/nodejs\.org/);
+
+  const officialTuiState = { tab: 'installed', actionMenu: null, textModal: null };
+  await maybeOpenWindowsNodeHandoff({
+    item: officialWinRow,
+    state: officialTuiState,
+    core: { ...core, getActiveItem: () => officialWinRow },
+    services: {
+      winNodeHandoffPlatform: 'win32',
+      winNodeHandoffExecPath: 'C:\\Program Files\\nodejs\\node.exe',
+      winNodeHandoffPowerShellBin: PWSH_EXE,
+      resolveWindowsCommand: (cmd) =>
+        cmd === 'winget' ? { path: 'C:\\repo\\winget.exe', blockedCwdShadow: true, isBatch: false } : null,
+      winNodeHandoffRealpathSync: null,
+      queryWindowsNodeLockHolders: async () => ({ available: true, lockHolders: [], warning: null, error: null }),
+    },
+  });
+  officialTuiState.actionMenu.actions[0].run();
+  const officialTuiText = officialTuiState.textModal.lines.join('\n');
+  assert.doesNotMatch(officialTuiText, /\bwinget\s+(?:upgrade|install|uninstall)\b/i);
+  assert.match(officialTuiText, /https:\/\/nodejs\.org/);
+
+  // HM_DISABLE_HOST_DISCOVERY=1 skips WinGet/PowerShell host probes completely and falls back to official installer links.
+  let probeCalled = 0;
+  const disabledDiscoveryPlan = buildWindowsNodeHandoffPlan(officialWinRow, {
+    platform: 'win32',
+    execPath: 'C:\\Program Files\\nodejs\\node.exe',
+    env: { HM_DISABLE_HOST_DISCOVERY: '1' },
+    resolveWindowsCommand: () => {
+      probeCalled++;
+      return { path: WINGET_EXE, blockedCwdShadow: false, isBatch: false };
+    },
+    realpathSync: null,
+  });
+  assert.equal(probeCalled, 0, 'HM_DISABLE_HOST_DISCOVERY=1 must not probe host PATH/WindowsApps');
+  assert.equal(disabledDiscoveryPlan.canHandoff, false);
+  assert.equal(disabledDiscoveryPlan.wingetTrusted, false);
+  assert.equal(disabledDiscoveryPlan.sideBySideOptions.wingetWithheld, true);
+  assert.match(disabledDiscoveryPlan.sideBySideOptions.wingetWarning || '', /Host discovery is disabled/i);
+
+  // HM_DISABLE_HOST_DISCOVERY=1 on a WinGet LTS row also omits upgradeStep from JSON metadata so no bare command leaks.
+  const disabledWingetPlan = buildWindowsNodeHandoffPlan(winRow, {
+    platform: 'win32',
+    execPath: 'C:\\Program Files\\nodejs\\node.exe',
+    env: { HM_DISABLE_HOST_DISCOVERY: '1' },
+    realpathSync: null,
+  });
+  const disabledWingetJson = formatWindowsHandoffJson(disabledWingetPlan);
+  assert.equal(disabledWingetJson.canHandoff, false);
+  assert.equal(disabledWingetJson.upgradeCommand, null);
+  assert.equal(disabledWingetJson.upgradeArgv, null);
+
+  // PowerShell smart single quotes (e.g. U+2019 in C:\Users\O’Brien\...) are doubled in both commands and guidance/notes,
+  // `winget list` notes are rewritten, and manual WinGet commands are clearly labeled for PowerShell.
+  const smartQuoteWinget = 'C:\\Users\\O\u2019Brien\\AppData\\Local\\Microsoft\\WindowsApps\\winget.exe';
+  const expectedSmartQuoted = `& 'C:\\Users\\O\u2019\u2019Brien\\AppData\\Local\\Microsoft\\WindowsApps\\winget.exe'`;
+  assert.equal(
+    formatPowerShellExeCommand(smartQuoteWinget, 'upgrade --id OpenJS.NodeJS.LTS -e'),
+    `${expectedSmartQuoted} upgrade --id OpenJS.NodeJS.LTS -e`
+  );
+  assert.equal(
+    sanitizeWindowsGuidanceText('Check with `winget list node` first.', { wingetExe: smartQuoteWinget, wingetTrusted: true }),
+    `Check with \`${expectedSmartQuoted} list node\` first.`
+  );
+  const smartPlan = buildWindowsNodeHandoffPlan(currentChannelRow, {
+    platform: 'win32',
+    execPath: 'C:\\Program Files\\nodejs\\node.exe',
+    powershellBin: PWSH_EXE,
+    wingetBin: smartQuoteWinget,
+    realpathSync: null,
+  });
+  const smartCliText = formatWindowsNodeCliGuidance(
+    smartPlan,
+    { available: true, lockHolders: [], warning: null, error: null },
+    {
+      upgradeCommands: currentChannelRow.nodeRuntime.upgradeCommands,
+      upgradeNotes: ['Verify with `winget list node` first.'],
+    }
+  ).join('\n');
+  assert.match(smartCliText, /run in PowerShell:/);
+  assert.ok(smartCliText.includes(`${expectedSmartQuoted} list node`));
+  assert.ok(smartCliText.includes(`${expectedSmartQuoted} uninstall --id OpenJS.NodeJS -e`));
+  assert.doesNotMatch(smartCliText, /\bwinget\s+(?:list|install|uninstall|upgrade)\b/i);
 });

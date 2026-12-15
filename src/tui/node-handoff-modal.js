@@ -9,6 +9,8 @@ import {
   buildWindowsNodeHandoffPlan,
   detectWindowsNodeSelfLock,
   queryWindowsNodeLockHolders,
+  sanitizeWindowsGuidanceText,
+  sanitizeWindowsManualCommands,
   spawnWindowsNodeHandoff,
 } from '../node-win-handoff.js';
 
@@ -31,6 +33,12 @@ export function formatTuiSideBySideManagerLines(manager, sideBySideOptions) {
   ];
   if (sideBySideOptions.stackingWarning) {
     lines.push('', theme.warn(`Warning: ${sanitizeText(sideBySideOptions.stackingWarning)}`));
+  }
+  if (sideBySideOptions.wingetWarning) {
+    lines.push('', theme.warn(`Warning: ${sanitizeText(sideBySideOptions.wingetWarning)}`));
+  }
+  if (!manager.installCmd && manager.installUrl) {
+    lines.push('', c.bold(theme.text('Official installer:')), `  ${theme.accent2(sanitizeText(manager.installUrl))}`);
   }
   lines.push('', c.bold(theme.text('Migration commands (press [c] to copy):')));
   for (const cmd of Array.isArray(manager.setupCommands) ? manager.setupCommands : []) {
@@ -200,22 +208,62 @@ function buildManualSelfLockLines(plan, lockCheck, item) {
     '',
     theme.text(`hm is currently running under ${dir}. Exit hm before running the upgrade so Windows releases node.exe.`),
   ];
+  if (plan.error) {
+    lines.push('', theme.warn(`Note: ${sanitizeText(plan.error)}`));
+  }
   if (lockCheck?.warning) {
     lines.push('', theme.warn(sanitizeText(lockCheck.warning)));
     for (const proc of lockCheck.lockHolders || []) {
       lines.push(`  • PID ${proc.pid}: ${sanitizeText(proc.hint || 'node.exe')}`);
     }
   }
-  const cmds = Array.isArray(item?.nodeRuntime?.upgradeCommands) ? item.nodeRuntime.upgradeCommands : [];
-  const notes = Array.isArray(item?.nodeRuntime?.upgradeNotes) ? item.nodeRuntime.upgradeNotes : [];
-  if (cmds.length > 0) {
-    lines.push('', c.bold(theme.text('Commands to run after exiting hm:')));
-    for (const cmd of cmds) lines.push(`  $ ${theme.accent2(sanitizeText(cmd))}`);
+  const rawCmds = Array.isArray(item?.nodeRuntime?.upgradeCommands) && item.nodeRuntime.upgradeCommands.length > 0
+    ? item.nodeRuntime.upgradeCommands
+    : Array.isArray(item?.nodeRuntime?.upgrade?.commands) && item.nodeRuntime.upgrade.commands.length > 0
+      ? item.nodeRuntime.upgrade.commands
+      : [];
+  const { commands: safeCmds, withheldWinget } = sanitizeWindowsManualCommands(rawCmds, {
+    wingetExe: plan.wingetExe,
+    wingetTrusted: plan.wingetTrusted,
+  });
+  const wingetTextOpts = {
+    wingetExe: plan.wingetExe,
+    wingetTrusted: plan.wingetTrusted,
+    managerId: plan.selfLock?.managerId,
+  };
+  const safeGuidance = sanitizeWindowsGuidanceText(item?.updateGuidance, wingetTextOpts);
+  const rawNotes = Array.isArray(item?.nodeRuntime?.upgradeNotes) && item.nodeRuntime.upgradeNotes.length > 0
+    ? item.nodeRuntime.upgradeNotes
+    : Array.isArray(item?.nodeRuntime?.upgrade?.notes)
+      ? item.nodeRuntime.upgrade.notes
+      : [];
+  const notes = rawNotes
+    .filter(Boolean)
+    .map((note) => sanitizeWindowsGuidanceText(note, wingetTextOpts))
+    .filter(Boolean);
+  if (safeCmds.length > 0) {
+    const usesPowerShell = safeCmds.some((cmd) => cmd.startsWith("& '"));
+    lines.push(
+      '',
+      c.bold(theme.text(usesPowerShell ? 'Commands to run in PowerShell after exiting hm:' : 'Commands to run after exiting hm:'))
+    );
+    for (const cmd of safeCmds) lines.push(`  $ ${theme.accent2(sanitizeText(cmd))}`);
+    if (withheldWinget) {
+      lines.push(`  • ${theme.subtle('Bare winget commands were withheld because a trusted winget.exe could not be resolved outside the current directory.')}`);
+    }
     for (const note of notes) lines.push(`  • ${theme.subtle(sanitizeText(note))}`);
-  } else if (item?.updateGuidance) {
-    lines.push('', theme.subtle(sanitizeText(item.updateGuidance)));
+  } else if (withheldWinget) {
+    const officialHint = plan.selfLock?.managerId === 'official'
+      ? ' Download the official Node.js LTS installer from https://nodejs.org, or switch to fnm, Volta, or mise.'
+      : ' Change to a safe directory, download the Node.js LTS installer from https://nodejs.org, or switch to fnm, Volta, or mise.';
+    lines.push(
+      '',
+      theme.subtle(`WinGet command withheld because a trusted winget.exe could not be resolved outside the current directory.${officialHint}`)
+    );
+  } else if (safeGuidance) {
+    lines.push('', theme.subtle(sanitizeText(safeGuidance)));
     for (const note of notes) {
-      if (!String(item.updateGuidance).includes(note)) lines.push(`  • ${theme.subtle(sanitizeText(note))}`);
+      if (!safeGuidance.includes(note)) lines.push(`  • ${theme.subtle(sanitizeText(note))}`);
     }
   }
   lines.push('', theme.subtle(sanitizeText(plan.sideBySideOptions?.summary || '')));

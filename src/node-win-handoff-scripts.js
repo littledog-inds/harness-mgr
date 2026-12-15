@@ -172,18 +172,132 @@ export const WINDOWS_NODE_HANDOFF_SCRIPT = [
   'exit 0',
 ].join('\n');
 
-function resolveUninstallOldNodeCommand(managerId, packageName) {
+const BARE_WINGET_CMD_RE = /^(?:&\s+)?["']?winget(?:\.exe)?["']?(?:\s+([\s\S]*))?$/i;
+const BARE_WINGET_ANYWHERE_RE = /(?:^|[\s`("'])winget(?:\.exe)?\s+(?:upgrade|install|uninstall|list)\b/i;
+// PowerShell Tokenizer.IsSingleQuote treats ASCII ' plus Unicode smart single quotes as delimiters.
+const PS_SINGLE_QUOTE_RE = /['\u2018\u2019\u201a\u201b]/g;
+
+/**
+ * Encode an arbitrary string as a PowerShell single-quoted literal, doubling every character
+ * recognized by PowerShell's lexer as a single-quote delimiter (`'`, `\u2018`, `\u2019`, `\u201a`, `\u201b`).
+ *
+ * @param {string} value
+ * @returns {string}
+ */
+export function encodePowerShellSingleQuotedLiteral(value) {
+  return `'${String(value).replace(PS_SINGLE_QUOTE_RE, '$&$&')}'`;
+}
+
+/**
+ * Format an absolute Windows executable path and argument string as a PowerShell invocation
+ * using single quotes so neither CWD shadowing, smart quotes, nor `$`/`%` expansion can hijack it.
+ *
+ * @param {string} exePath
+ * @param {string} argsText
+ * @returns {string}
+ */
+export function formatPowerShellExeCommand(exePath, argsText) {
+  const literal = encodePowerShellSingleQuotedLiteral(exePath);
+  const trimmedArgs = String(argsText || '').trim();
+  return trimmedArgs ? `& ${literal} ${trimmedArgs}` : `& ${literal}`;
+}
+
+/**
+ * Sanitize manual upgrade commands for Windows display/copy-paste:
+ * - Any bare `winget` / `winget.exe` command (regardless of manager ID, including `official` MSI)
+ *   is rewritten to invoke the resolved trusted `wingetExe` via PowerShell `& '...'`, or withheld
+ *   completely when trusted WinGet lookup failed / host probes were disabled.
+ * - Non-WinGet commands (e.g. `choco ...`) pass through unchanged.
+ *
+ * @param {unknown} rawCommands
+ * @param {{ wingetExe?: string | null, wingetTrusted?: boolean }} [opts]
+ * @returns {{ commands: string[], withheldWinget: boolean }}
+ */
+export function sanitizeWindowsManualCommands(rawCommands, opts = {}) {
+  const input = Array.isArray(rawCommands) ? rawCommands : [];
+  const wingetExe = typeof opts.wingetExe === 'string' && opts.wingetExe.trim() ? opts.wingetExe.trim() : null;
+  const wingetTrusted = opts.wingetTrusted !== false && Boolean(wingetExe);
+  const commands = [];
+  let withheldWinget = false;
+  for (const raw of input) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const match = BARE_WINGET_CMD_RE.exec(trimmed);
+    if (match) {
+      if (wingetTrusted && wingetExe) {
+        commands.push(formatPowerShellExeCommand(wingetExe, match[1] || ''));
+      } else {
+        withheldWinget = true;
+      }
+      continue;
+    }
+    commands.push(trimmed);
+  }
+  return { commands, withheldWinget };
+}
+
+/**
+ * Sanitize free-form guidance or note text (including `--json` `guidance`) so bare `winget` commands
+ * (`upgrade`, `install`, `uninstall`, `list`) are either rewritten to the resolved trusted `winget.exe`
+ * PowerShell literal or withheld with a safe fallback.
+ *
+ * @param {unknown} guidance
+ * @param {{ wingetExe?: string | null, wingetTrusted?: boolean, managerId?: string | null }} [opts]
+ * @returns {string}
+ */
+export function sanitizeWindowsGuidanceText(guidance, opts = {}) {
+  if (typeof guidance !== 'string') return '';
+  const trimmed = guidance.trim();
+  if (!trimmed || !BARE_WINGET_ANYWHERE_RE.test(trimmed)) return trimmed;
+  const wingetExe = typeof opts.wingetExe === 'string' && opts.wingetExe.trim() ? opts.wingetExe.trim() : null;
+  const wingetTrusted = opts.wingetTrusted !== false && Boolean(wingetExe);
+  if (wingetTrusted && wingetExe) {
+    const literal = encodePowerShellSingleQuotedLiteral(wingetExe);
+    return trimmed.replace(
+      /(^|[\s`("'])winget(?:\.exe)?(\s+(?:upgrade|install|uninstall|list)\b)/gi,
+      (_, pre, rest) => `${pre}& ${literal}${rest}`
+    );
+  }
+  if (opts.managerId === 'official') {
+    return 'WinGet command withheld because a trusted winget.exe could not be resolved outside the current directory. Exit hm and download the latest Node.js LTS installer from https://nodejs.org, or switch to fnm, Volta, or mise.';
+  }
+  return 'WinGet command withheld because a trusted winget.exe could not be resolved outside the current directory. Change to a safe directory before upgrading, download the Node.js LTS installer from https://nodejs.org, or switch to fnm, Volta, or mise.';
+}
+
+function resolveUninstallOldNodeGuidance(managerId, packageName, { wingetTrusted, wingetExe }) {
+  const fmtWinget = (argsText) => {
+    if (!wingetTrusted) return null;
+    return wingetExe ? formatPowerShellExeCommand(wingetExe, argsText) : `winget ${argsText}`;
+  };
   if (managerId === 'winget') {
-    if (packageName === 'OpenJS.NodeJS') return 'winget uninstall --id OpenJS.NodeJS -e';
-    if (packageName === 'OpenJS.NodeJS.LTS') return 'winget uninstall --id OpenJS.NodeJS.LTS -e';
-    return 'Check the WinGet package id with `winget list node` and uninstall it with `winget uninstall --id <package-id> -e`';
+    if (!wingetTrusted) {
+      return {
+        command: null,
+        note: 'After verifying `where.exe node`, exit hm and uninstall the old Node.js MSI from Windows Settings > Installed apps (bare winget command withheld until a trusted winget.exe is resolved).',
+      };
+    }
+    if (packageName === 'OpenJS.NodeJS') return { command: fmtWinget('uninstall --id OpenJS.NodeJS -e'), note: null };
+    if (packageName === 'OpenJS.NodeJS.LTS') return { command: fmtWinget('uninstall --id OpenJS.NodeJS.LTS -e'), note: null };
+    return {
+      command: null,
+      note: wingetExe
+        ? `Check the WinGet package id with \`${formatPowerShellExeCommand(wingetExe, 'list node')}\` and uninstall it with \`${formatPowerShellExeCommand(wingetExe, 'uninstall --id <package-id> -e')}\`.`
+        : 'Check the WinGet package id with `winget list node` and uninstall it with `winget uninstall --id <package-id> -e`.',
+    };
   }
   if (managerId === 'choco') {
-    if (packageName === 'nodejs') return 'choco uninstall nodejs -y';
-    if (packageName === 'nodejs-lts') return 'choco uninstall nodejs-lts -y';
-    return 'Check the Chocolatey package with `choco list nodejs` and uninstall it from an elevated terminal';
+    if (packageName === 'nodejs') return { command: 'choco uninstall nodejs -y', note: null };
+    if (packageName === 'nodejs-lts') return { command: 'choco uninstall nodejs-lts -y', note: null };
+    return {
+      command: null,
+      note: 'Check the Chocolatey package with `choco list nodejs` and uninstall it from an elevated terminal.',
+    };
   }
-  return 'Uninstall the old Node.js MSI from Windows Settings > Installed apps';
+  return {
+    command: null,
+    note: 'After verifying `where.exe node`, exit hm and uninstall the old Node.js MSI from Windows Settings > Installed apps.',
+  };
 }
 
 /**
@@ -195,24 +309,41 @@ function resolveUninstallOldNodeCommand(managerId, packageName) {
  *   packageName?: string | null,
  *   wingetPackageId?: string | null,
  *   existingVersionManager?: string | null,
+ *   wingetTrusted?: boolean,
+ *   wingetExe?: string | null,
+ *   hostDiscoveryDisabled?: boolean,
  * }} [opts]
  */
 export function buildSideBySideManagerOptions(opts = {}) {
   const managerId = typeof opts.managerId === 'string' ? opts.managerId : 'winget';
   const pkg = opts.packageName ?? opts.wingetPackageId ?? null;
-  const uninstallOldCmd = resolveUninstallOldNodeCommand(managerId, pkg);
+  const wingetExe = typeof opts.wingetExe === 'string' && opts.wingetExe.trim() ? opts.wingetExe.trim() : null;
+  const wingetTrusted = opts.wingetTrusted !== false;
+  const hostDiscoveryDisabled = Boolean(opts.hostDiscoveryDisabled);
+  const fmtWinget = (argsText) => {
+    if (!wingetTrusted) return null;
+    return wingetExe ? formatPowerShellExeCommand(wingetExe, argsText) : `winget ${argsText}`;
+  };
+  const uninstallGuidance = resolveUninstallOldNodeGuidance(managerId, pkg, { wingetTrusted, wingetExe });
   const existing = typeof opts.existingVersionManager === 'string' && opts.existingVersionManager.trim()
     ? opts.existingVersionManager.trim()
     : null;
+
+  const fnmInstallCmd = fmtWinget('install --id Schniz.fnm -e');
+  const voltaInstallCmd = fmtWinget('install --id Volta.Volta -e');
+  const miseInstallCmd = fmtWinget('install --id jdx.mise -e');
+  const uninstallNoteList = uninstallGuidance.note ? [uninstallGuidance.note] : [];
+  const uninstallCmdList = uninstallGuidance.command ? [uninstallGuidance.command] : [];
 
   const managers = [
     {
       id: 'fnm',
       label: 'fnm (Fast Node Manager)',
-      installCmd: 'winget install --id Schniz.fnm -e',
+      installCmd: fnmInstallCmd,
+      installUrl: 'https://github.com/Schniz/fnm/releases',
       shellHook: 'fnm env --use-on-cd --shell powershell | Out-String | Invoke-Expression',
       setupCommands: [
-        'winget install --id Schniz.fnm -e',
+        ...(fnmInstallCmd ? [fnmInstallCmd] : []),
         'fnm env --use-on-cd --shell powershell | Out-String | Invoke-Expression',
         'fnm install --lts',
         'fnm default lts-latest',
@@ -220,53 +351,64 @@ export function buildSideBySideManagerOptions(opts = {}) {
         'where.exe node',
         'node -v',
         'npm -v',
-        uninstallOldCmd,
+        ...uninstallCmdList,
         'npm install -g harness-mgr',
       ],
       notes: [
-        'Open a new PowerShell session after installing fnm via WinGet so `fnm` is on PATH before running `fnm env` and `fnm install`.',
+        wingetTrusted
+          ? 'Open a new PowerShell session after installing fnm via WinGet so `fnm` is on PATH before running `fnm env` and `fnm install`.'
+          : 'Download and install fnm from https://github.com/Schniz/fnm/releases and open a new PowerShell session so `fnm` is on PATH before running `fnm env` and `fnm install`.',
         'Add `fnm env --use-on-cd --shell powershell | Out-String | Invoke-Expression` to your PowerShell `$PROFILE` so future terminals activate fnm automatically.',
-        'Copy these commands and exit hm before running the uninstall command so the old node.exe is no longer locked, and stop before uninstalling unless the first path printed by `where.exe node` belongs to fnm.',
+        ...uninstallNoteList,
+        'Copy these commands and exit hm before running the uninstall step so the old node.exe is no longer locked, and stop before uninstalling unless the first path printed by `where.exe node` belongs to fnm.',
       ],
     },
     {
       id: 'volta',
       label: 'Volta',
-      installCmd: 'winget install --id Volta.Volta -e',
+      installCmd: voltaInstallCmd,
+      installUrl: 'https://volta.sh',
       shellHook: null,
       setupCommands: [
-        'winget install --id Volta.Volta -e',
+        ...(voltaInstallCmd ? [voltaInstallCmd] : []),
         'volta install node@lts',
         'where.exe node',
         'node -v',
         'npm -v',
-        uninstallOldCmd,
+        ...uninstallCmdList,
         'volta install harness-mgr',
       ],
       notes: [
-        'Open a new terminal after installing Volta so its shims are first on PATH. Copy these commands and exit hm before uninstalling the old Node.js, and stop unless the first path from `where.exe node` belongs to Volta.',
+        wingetTrusted
+          ? 'Open a new terminal after installing Volta so its shims are first on PATH. Copy these commands and exit hm before uninstalling the old Node.js, and stop unless the first path from `where.exe node` belongs to Volta.'
+          : 'Download and install Volta from https://volta.sh (Windows MSI installer), open a new terminal so its shims are first on PATH, copy these commands, exit hm before uninstalling the old Node.js, and stop unless the first path from `where.exe node` belongs to Volta.',
+        ...uninstallNoteList,
         'Volta pins global tools per Node.js version; reinstall hm with `volta install harness-mgr`.',
       ],
     },
     {
       id: 'mise',
       label: 'mise',
-      installCmd: 'winget install --id jdx.mise -e',
+      installCmd: miseInstallCmd,
+      installUrl: 'https://mise.jdx.dev/installing-mise.html',
       shellHook: 'mise activate pwsh | Out-String | Invoke-Expression',
       setupCommands: [
-        'winget install --id jdx.mise -e',
+        ...(miseInstallCmd ? [miseInstallCmd] : []),
         'mise activate pwsh | Out-String | Invoke-Expression',
         'mise use -g node@lts',
         'where.exe node',
         'node -v',
         'npm -v',
-        uninstallOldCmd,
+        ...uninstallCmdList,
         'npm install -g harness-mgr',
       ],
       notes: [
-        'Open a new PowerShell session after installing mise via WinGet so `mise` is on PATH before running `mise activate` and `mise use`.',
+        wingetTrusted
+          ? 'Open a new PowerShell session after installing mise via WinGet so `mise` is on PATH before running `mise activate` and `mise use`.'
+          : 'Install mise from https://mise.jdx.dev/installing-mise.html and open a new PowerShell session so `mise` is on PATH before running `mise activate` and `mise use`.',
         'Add `mise activate pwsh | Out-String | Invoke-Expression` to your PowerShell `$PROFILE` so future terminals activate mise automatically.',
-        'Copy these commands and exit hm before running the uninstall command so the old node.exe is no longer locked, and stop before uninstalling unless the first path printed by `where.exe node` belongs to mise.',
+        ...uninstallNoteList,
+        'Copy these commands and exit hm before running the uninstall step so the old node.exe is no longer locked, and stop before uninstalling unless the first path printed by `where.exe node` belongs to mise.',
       ],
     },
   ];
@@ -279,7 +421,13 @@ export function buildSideBySideManagerOptions(opts = {}) {
     stackingWarning: existing
       ? `${existing} is already detected on this machine. Use ${existing} instead of installing a second Node.js version manager.`
       : null,
-    uninstallOldCommand: uninstallOldCmd,
+    wingetWithheld: !wingetTrusted,
+    wingetWarning: !wingetTrusted
+      ? hostDiscoveryDisabled
+        ? 'Host discovery is disabled in this session, so WinGet was not probed. Use the official installer links below.'
+        : 'Bare winget commands were withheld because a trusted winget.exe could not be resolved outside the current working directory. Use the official installer links below or switch to a trusted directory.'
+      : null,
+    uninstallOldCommand: uninstallGuidance.command || uninstallGuidance.note,
     managers,
   };
 }

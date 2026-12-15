@@ -348,6 +348,9 @@ export async function runNodeUtilityUpdate(row, onLine, opts) {
       const plan = buildWindowsNodeHandoffPlan(row, opts);
       const handoffRes = await spawnWindowsNodeHandoff(plan, opts);
       if (!handoffRes.ok) return fail(handoffRes.error || 'Failed to launch detached Windows Node.js upgrade.');
+      if (handoffRes.dryRun) {
+        return { ok: true, code: 0, handedOff: false, dryRun: true, handoffPlan: plan };
+      }
       onLine(
         `Handed off Node.js upgrade to detached PowerShell (${plan.upgradeStep.label}). Exiting hm so Windows can release node.exe...`,
         false

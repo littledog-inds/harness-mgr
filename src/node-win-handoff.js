@@ -9,6 +9,7 @@ import path from 'node:path';
 import { execFile, spawn } from 'node:child_process';
 import { validateNodeUpgradeSteps } from './doctor-fix-node.js';
 import { hostProbesAllowed } from './node-runtime.js';
+import { stripExtendedWinDrivePrefix } from './node-win-paths.js';
 import { collectExcludedCheckoutDirs, isPathInsideExcludedCheckout } from './mux/detect.js';
 import { resolveSafeExternalCommand } from './safe-env.js';
 import { getEnvCaseInsensitive } from './win-system-exe.js';
@@ -18,11 +19,14 @@ import {
   WINDOWS_NODE_HANDOFF_WORKER_SCRIPT,
   WINDOWS_NODE_LOCK_HOLDERS_SCRIPT,
   buildSideBySideManagerOptions,
+  formatPowerShellExeCommand,
   formatWinInstallDirDisplay,
   getWinNodeInstallDir,
   isPathInsideWinInstallDir,
   normalizeWinNodePath,
   parseNodeLockHolders,
+  sanitizeWindowsGuidanceText,
+  sanitizeWindowsManualCommands,
   summarizeNodeCommandHint,
 } from './node-win-handoff-scripts.js';
 
@@ -31,10 +35,13 @@ export {
   WINDOWS_NODE_HANDOFF_WORKER_SCRIPT,
   WINDOWS_NODE_LOCK_HOLDERS_SCRIPT,
   buildSideBySideManagerOptions,
+  formatPowerShellExeCommand,
   getWinNodeInstallDir,
   isPathInsideWinInstallDir,
   normalizeWinNodePath,
   parseNodeLockHolders,
+  sanitizeWindowsGuidanceText,
+  sanitizeWindowsManualCommands,
   summarizeNodeCommandHint,
 };
 
@@ -147,7 +154,7 @@ export function detectWindowsNodeSelfLock(target, opts = {}) {
 
 function isSafeAbsoluteWinExe(raw, expectedBasenameRe = null) {
   if (typeof raw !== 'string') return false;
-  const trimmed = raw.trim();
+  const trimmed = stripExtendedWinDrivePrefix(raw.trim());
   if (!trimmed || CONTROL_CHAR_RE.test(trimmed) || WIN_UNC_RE.test(trimmed)) return false;
   if (!WIN_ABS_DRIVE_RE.test(trimmed) && !trimmed.startsWith('/')) return false;
   if (expectedBasenameRe) {
@@ -159,7 +166,7 @@ function isSafeAbsoluteWinExe(raw, expectedBasenameRe = null) {
 
 function isSafeHmEntryScript(raw) {
   if (typeof raw !== 'string') return false;
-  const trimmed = raw.trim();
+  const trimmed = stripExtendedWinDrivePrefix(raw.trim());
   if (!trimmed || CONTROL_CHAR_RE.test(trimmed) || WIN_UNC_RE.test(trimmed)) return false;
   if (!WIN_ABS_DRIVE_RE.test(trimmed) && !trimmed.startsWith('/')) return false;
   return /\.(?:m?js|cjs)$/i.test(trimmed);
@@ -452,11 +459,17 @@ export async function queryWindowsNodeLockHolders(targetInstallDir, opts = {}) {
  */
 export function buildWindowsNodeHandoffPlan(target, opts = {}) {
   const selfLock = detectWindowsNodeSelfLock(target, opts);
+  const probesAllowed = hostProbesAllowed() && hostProbesAllowed(opts.env || process.env);
+  const wingetExe = selfLock.selfLocked && probesAllowed ? resolveHandoffWinget(opts) : null;
+  const wingetTrusted = selfLock.selfLocked ? Boolean(wingetExe) : true;
   const sideBySideOptions = buildSideBySideManagerOptions({
     managerId: selfLock.managerId,
     packageName: selfLock.packageName,
     wingetPackageId: selfLock.wingetPackageId,
     existingVersionManager: opts.existingVersionManager || null,
+    wingetTrusted,
+    wingetExe,
+    hostDiscoveryDisabled: !probesAllowed,
   });
   const lockHolders = Array.isArray(opts.lockHolders) ? opts.lockHolders : [];
   const makeGuided = (extra = {}) => ({
@@ -472,7 +485,8 @@ export function buildWindowsNodeHandoffPlan(target, opts = {}) {
     nodeExe: null,
     hmEntryScript: null,
     command: null,
-    wingetExe: null,
+    wingetExe,
+    wingetTrusted,
     args: null,
     handoffEnv: null,
     upgradeStep: null,
@@ -492,8 +506,20 @@ export function buildWindowsNodeHandoffPlan(target, opts = {}) {
   const validPid = Number.isInteger(parentPid) && parentPid > 0 && parentPid <= 0x7fffffff;
   const relaunch = Boolean(opts.relaunch);
 
+  if (!probesAllowed) {
+    return makeGuided({
+      parentPid: validPid ? parentPid : null,
+      error: 'Host discovery is disabled in this session; PowerShell and WinGet were not probed.',
+    });
+  }
+
   if (!selfLock.canHandoff || !selfLock.upgradeStep) {
-    return makeGuided({ parentPid: validPid ? parentPid : null });
+    return makeGuided({
+      parentPid: validPid ? parentPid : null,
+      ...(selfLock.managerId === 'winget' && !wingetTrusted
+        ? { error: 'Could not locate a trusted winget.exe outside the current working directory.' }
+        : {}),
+    });
   }
   if (!validPid) {
     return makeGuided({
@@ -511,12 +537,10 @@ export function buildWindowsNodeHandoffPlan(target, opts = {}) {
     });
   }
 
-  const wingetExe = resolveHandoffWinget(opts);
   if (!wingetExe) {
     return makeGuided({
       parentPid,
       command: psBin,
-      upgradeStep: selfLock.upgradeStep,
       error: 'Could not locate a trusted winget.exe outside the current working directory.',
     });
   }
@@ -527,6 +551,8 @@ export function buildWindowsNodeHandoffPlan(target, opts = {}) {
       ? opts.cwd.trim()
       : process.cwd();
   const relaunchCwd = rawRelaunchCwd && !CONTROL_CHAR_RE.test(rawRelaunchCwd) ? rawRelaunchCwd : '';
+  // Validate extended drive paths (`\\?\C:\...`) via stripped drive check, but preserve the trimmed original path
+  // so Windows paths exceeding MAX_PATH keep their `\\?\` prefix for filesystem checks in the PowerShell worker.
   const nodeExe = isSafeAbsoluteWinExe(selfLock.targetNodeExe, /^node\.exe$/i) ? selfLock.targetNodeExe.trim() : '';
   const rawEntry = typeof opts.hmEntryScript === 'string' ? opts.hmEntryScript : process.argv[1];
   const hmEntryScript = isSafeHmEntryScript(rawEntry) ? rawEntry.trim() : '';
@@ -559,6 +585,7 @@ export function buildWindowsNodeHandoffPlan(target, opts = {}) {
     hmEntryScript: relaunch && hmEntryScript ? hmEntryScript : null,
     command: psBin,
     wingetExe,
+    wingetTrusted,
     args,
     handoffEnv,
     upgradeStep: selfLock.upgradeStep,

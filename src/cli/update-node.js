@@ -7,6 +7,8 @@ import {
   detectWindowsNodeSelfLock,
   formatWindowsHandoffJson,
   queryWindowsNodeLockHolders,
+  sanitizeWindowsGuidanceText,
+  sanitizeWindowsManualCommands,
   spawnWindowsNodeHandoff,
 } from '../node-win-handoff.js';
 import {
@@ -55,16 +57,43 @@ export function formatWindowsNodeCliGuidance(plan, lockCheck, opts = {}) {
       );
     } else {
       if (plan.error) lines.push(`Note: ${plan.error}`);
-      const manualCmds = Array.isArray(opts.upgradeCommands) ? opts.upgradeCommands.filter(Boolean) : [];
-      const manualNotes = Array.isArray(opts.upgradeNotes) ? opts.upgradeNotes.filter(Boolean) : [];
+      const { commands: manualCmds, withheldWinget } = sanitizeWindowsManualCommands(opts.upgradeCommands, {
+        wingetExe: plan.wingetExe,
+        wingetTrusted: plan.wingetTrusted,
+      });
+      const wingetTextOpts = {
+        wingetExe: plan.wingetExe,
+        wingetTrusted: plan.wingetTrusted,
+        managerId: plan.selfLock?.managerId,
+      };
+      const safeGuidance = sanitizeWindowsGuidanceText(opts.guidance, wingetTextOpts);
+      const manualNotes = Array.isArray(opts.upgradeNotes)
+        ? opts.upgradeNotes
+            .filter(Boolean)
+            .map((note) => sanitizeWindowsGuidanceText(note, wingetTextOpts))
+            .filter(Boolean)
+        : [];
       if (manualCmds.length > 0) {
-        lines.push('Option 1 (manual): Exit hm first so Windows releases node.exe, then run:');
+        const usesPowerShell = manualCmds.some((cmd) => cmd.startsWith("& '"));
+        lines.push(
+          usesPowerShell
+            ? 'Option 1 (manual): Exit hm first so Windows releases node.exe, then run in PowerShell:'
+            : 'Option 1 (manual): Exit hm first so Windows releases node.exe, then run:'
+        );
         for (const cmd of manualCmds) lines.push(`  ${cmd}`);
+        if (withheldWinget) {
+          lines.push('  Note: Bare winget commands were withheld because a trusted winget.exe was not resolved outside the current directory.');
+        }
         for (const note of manualNotes) lines.push(`  Note: ${cleanSingleLine(note)}`);
-      } else if (typeof opts.guidance === 'string' && opts.guidance.trim()) {
-        lines.push(`Option 1 (manual): Exit hm first so Windows releases node.exe, then follow: ${cleanSingleLine(opts.guidance)}`);
+      } else if (withheldWinget) {
+        const officialHint = plan.selfLock?.managerId === 'official'
+          ? ' Download the official Node.js LTS installer from https://nodejs.org, or switch to fnm, Volta, or mise using the official installers below.'
+          : ' Change to a safe directory before upgrading, download the Node.js LTS installer from https://nodejs.org, or switch to fnm, Volta, or mise using the official installers below.';
+        lines.push(`Option 1 (manual): WinGet command withheld because a trusted winget.exe could not be resolved outside the current directory.${officialHint}`);
+      } else if (safeGuidance) {
+        lines.push(`Option 1 (manual): Exit hm first so Windows releases node.exe, then follow: ${cleanSingleLine(safeGuidance)}`);
         for (const note of manualNotes) {
-          if (!opts.guidance.includes(note)) lines.push(`  Note: ${cleanSingleLine(note)}`);
+          if (!safeGuidance.includes(note)) lines.push(`  Note: ${cleanSingleLine(note)}`);
         }
       }
     }
@@ -74,9 +103,13 @@ export function formatWindowsNodeCliGuidance(plan, lockCheck, opts = {}) {
     lines.push(`Option 2 (lock-free alternative): Switch to a side-by-side Node.js version manager (fnm, Volta, or mise).`);
     lines.push(`  ${sbs.summary}`);
     if (sbs.stackingWarning) lines.push(`  Warning: ${sbs.stackingWarning}`);
+    if (sbs.wingetWarning) lines.push(`  Warning: ${sbs.wingetWarning}`);
     lines.push(`  ${sbs.noStackingNote}`);
     for (const mgr of sbs.managers || []) {
       lines.push(`  ${mgr.label}:`);
+      if (!mgr.installCmd && mgr.installUrl) {
+        lines.push(`    Installer: ${mgr.installUrl}`);
+      }
       for (const note of mgr.notes || []) {
         lines.push(`    Note: ${note}`);
       }
@@ -91,11 +124,56 @@ export function formatWindowsNodeCliGuidance(plan, lockCheck, opts = {}) {
   return lines;
 }
 
-async function flushStdout() {
+async function flushStdout(timeoutMs = 1500) {
   if (!process.stdout.writableNeedDrain) return;
   await new Promise((resolve) => {
-    process.stdout.once('drain', resolve);
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      process.stdout.off('drain', done);
+      resolve(undefined);
+    };
+    const timer = setTimeout(done, timeoutMs);
+    timer.unref?.();
+    process.stdout.once('drain', done);
   });
+}
+
+async function promptWindowsSelfLockChoice(ctx, plan, lockCheck, manualOpts, { deps, log, logErr, quiet }) {
+  writeLines(formatWindowsNodeCliGuidance(plan, lockCheck, manualOpts), log);
+  const ask = typeof deps.promptLine === 'function' ? deps.promptLine : promptLine;
+  const answer = await ask(
+    'Choose [1] Detached upgrade (exits hm), [2] Side-by-side manager guide (fnm/Volta/mise), or [c] Cancel [1]: ',
+    { signal: ctx.signal }
+  );
+  ctx.signal?.throwIfAborted();
+  if (answer === null || answer === undefined) {
+    ctx.activity?.set?.({ outcome: 'cancelled', summary: 'Cancelled Node.js upgrade' });
+    if (!quiet) log('Cancelled Node.js upgrade.');
+    process.exitCode = 0;
+    return false;
+  }
+  const normalized = String(answer).trim().toLowerCase();
+  if (normalized === '2' || normalized === 's' || normalized === 'switch') {
+    ctx.activity?.skip?.();
+    writeLines(formatWindowsNodeCliGuidance(plan, lockCheck, { showOnlySideBySide: true }), log);
+    process.exitCode = 0;
+    return false;
+  }
+  if (normalized === 'c' || normalized === 'n' || normalized === 'q' || normalized === 'cancel') {
+    ctx.activity?.set?.({ outcome: 'cancelled', summary: 'Cancelled Node.js upgrade' });
+    if (!quiet) log('Cancelled Node.js upgrade.');
+    process.exitCode = 0;
+    return false;
+  }
+  if (normalized !== '' && normalized !== '1' && normalized !== 'y' && normalized !== 'yes') {
+    logErr(`Unrecognized choice "${cleanSingleLine(normalized)}"; cancelling Node.js upgrade.`);
+    process.exitCode = 1;
+    return false;
+  }
+  return true;
 }
 
 async function handleWindowsSelfLockCli(ctx, row, guidance, selfLock, deps) {
@@ -167,11 +245,26 @@ async function handleWindowsSelfLockCli(ctx, row, guidance, selfLock, deps) {
   });
 
   const handoffMeta = formatWindowsHandoffJson(plan, lockCheck);
+  const safeGuidance = sanitizeWindowsGuidanceText(guidance, {
+    wingetExe: plan.wingetExe,
+    wingetTrusted: plan.wingetTrusted,
+    managerId: selfLock.managerId,
+  });
 
   const manualOpts = {
-    guidance,
-    upgradeCommands: Array.isArray(row.nodeRuntime?.upgradeCommands) ? row.nodeRuntime.upgradeCommands : [],
-    upgradeNotes: Array.isArray(row.nodeRuntime?.upgradeNotes) ? row.nodeRuntime.upgradeNotes : [],
+    guidance: safeGuidance,
+    upgradeCommands:
+      Array.isArray(row.nodeRuntime?.upgradeCommands) && row.nodeRuntime.upgradeCommands.length > 0
+        ? row.nodeRuntime.upgradeCommands
+        : Array.isArray(row.nodeRuntime?.upgrade?.commands)
+          ? row.nodeRuntime.upgrade.commands
+          : [],
+    upgradeNotes:
+      Array.isArray(row.nodeRuntime?.upgradeNotes) && row.nodeRuntime.upgradeNotes.length > 0
+        ? row.nodeRuntime.upgradeNotes
+        : Array.isArray(row.nodeRuntime?.upgrade?.notes)
+          ? row.nodeRuntime.upgrade.notes
+          : [],
   };
 
   // --dry-run, --check, and `hm update-node --json` never spawn a detached process: emit structured metadata.
@@ -193,7 +286,7 @@ async function handleWindowsSelfLockCli(ctx, row, guidance, selfLock, deps) {
           : {}),
         id: row.id,
         latestVersion: row.latestVersion ?? null,
-        guidance,
+        guidance: safeGuidance,
         windowsHandoff: handoffMeta,
       }));
       if (liveTargetJsonBlocked) process.exitCode = 1;
@@ -238,37 +331,8 @@ async function handleWindowsSelfLockCli(ctx, row, guidance, selfLock, deps) {
   }
 
   if (interactive) {
-    writeLines(formatWindowsNodeCliGuidance(plan, lockCheck, manualOpts), log);
-    const ask = typeof deps.promptLine === 'function' ? deps.promptLine : promptLine;
-    const answer = await ask(
-      'Choose [1] Detached upgrade (exits hm), [2] Side-by-side manager guide (fnm/Volta/mise), or [c] Cancel [1]: ',
-      { signal: ctx.signal }
-    );
-    ctx.signal?.throwIfAborted();
-    if (answer === null || answer === undefined) {
-      ctx.activity?.set?.({ outcome: 'cancelled', summary: 'Cancelled Node.js upgrade' });
-      if (!quiet) log('Cancelled Node.js upgrade.');
-      process.exitCode = 0;
-      return;
-    }
-    const normalized = String(answer).trim().toLowerCase();
-    if (normalized === '2' || normalized === 's' || normalized === 'switch') {
-      ctx.activity?.skip?.();
-      writeLines(formatWindowsNodeCliGuidance(plan, lockCheck, { showOnlySideBySide: true }), log);
-      process.exitCode = 0;
-      return;
-    }
-    if (normalized === 'c' || normalized === 'n' || normalized === 'q' || normalized === 'cancel') {
-      ctx.activity?.set?.({ outcome: 'cancelled', summary: 'Cancelled Node.js upgrade' });
-      if (!quiet) log('Cancelled Node.js upgrade.');
-      process.exitCode = 0;
-      return;
-    }
-    if (normalized !== '' && normalized !== '1' && normalized !== 'y' && normalized !== 'yes') {
-      logErr(`Unrecognized choice "${cleanSingleLine(normalized)}"; cancelling Node.js upgrade.`);
-      process.exitCode = 1;
-      return;
-    }
+    const proceed = await promptWindowsSelfLockChoice(ctx, plan, lockCheck, manualOpts, { deps, log, logErr, quiet });
+    if (!proceed) return;
   } else if (!quiet) {
     if (lockCheck.warning) {
       logErr(`Warning: ${lockCheck.warning}`);
