@@ -11,10 +11,25 @@ import path from 'node:path';
 
 import { HARNESS_CATALOG } from '../../src/catalog.js';
 import { getWinPathExts, writeFileAtomic } from '../../src/fs-safe.js';
+import { writeNodeLtsCache } from '../../src/node-runtime.js';
+import { loadBundledRegistry } from '../../src/registry.js';
 import { resolveStandaloneInstallerCommand } from '../../src/utilities.js';
 import { writeVersionCache } from '../../src/versions.js';
-import { SHIM_RUNTIME, buildShimPackages, createFuzzMonkeySandbox, installArgv, runIn, shutdownChildren, stopAllChildren, writeShimConfig } from './fuzz-monkey-sandbox.mjs';
-import { BLOCKED_STUB_MARKER, classifyCommand } from './fuzz-monkey-shim-runtime.mjs';
+import {
+  CORE_DOWNLEVEL_RUNTIMES,
+  NODE_LTS_TARGET,
+  SHIM_RUNTIME,
+  buildShimPackages,
+  createFuzzMonkeySandbox,
+  installArgv,
+  runIn,
+  seedForeignRuntimeProfile,
+  setupNativePmShims,
+  shutdownChildren,
+  stopAllChildren,
+  writeShimConfig,
+} from './fuzz-monkey-sandbox.mjs';
+import { BLOCKED_STUB_MARKER, classifyCommand, writeLauncher } from './fuzz-monkey-shim-runtime.mjs';
 import { PM_PROFILES, TARGET_VERSION } from './downlevel-plan.mjs';
 
 const IS_WIN = process.platform === 'win32';
@@ -25,8 +40,10 @@ const writePrivate = (file, text) => writeFileAtomic(file, text, { mode: 0o600 }
 /** The #630 sandbox for a downlevel plan: online, fast shims, no preinstalled harness launchers. */
 export function createDownlevelSandbox(plan, { parent } = {}) {
   const e = plan.env;
-  const row = { sandboxPath: e.sandboxPath, npmPrefix: e.npmPrefix, codexHome: e.codexHome, xdg: e.xdg, lang: e.lang === 'C' ? 'C' : 'utf8', color: e.color, term: 'xterm-256color', offline: 'online', shims: 'fast', targets: 'none' };
+  const row = { sandboxPath: e.sandboxPath, npmPrefix: e.npmPrefix, codexHome: e.codexHome, xdg: e.xdg, lang: e.lang === 'C' ? 'C' : 'utf8', color: e.color, term: 'xterm-256color', offline: 'online', shims: 'fast', targets: 'none', runtimeProfile: 'default' };
   const sb = createFuzzMonkeySandbox(row, parent ? { parent } : {});
+  const nativePm = PM_PROFILES[e.profile]?.nativePm;
+  if (nativePm && !IS_WIN) setupNativePmShims(sb, nativePm);
   liveSandboxes.add(sb.top);
   return sb;
 }
@@ -65,7 +82,7 @@ export const skillText = (name, version) => `---\nname: ${name}\ndescription: Fu
 export async function seedEnvironment(sb, plan, discovered) {
   const { packages, runnable } = buildShimPackages(discovered, classifyCommand);
   writeShimConfig(sb, packages);
-  const specs = new Map(Object.values(packages).map((p) => [p.id, p]));
+  const specs = new Map(Object.values(packages).filter((p) => !p.companion).map((p) => [p.id, p]));
   const byId = new Map((Array.isArray(discovered) ? discovered : []).map((x) => [x.id, x]));
   const wanted = [...plan.harnesses.map((h) => ({ ...h, kind: 'harness' })), ...plan.items];
   // If no planned harness can be seeded on this platform (Windows PowerShell installers, say), the
@@ -99,7 +116,7 @@ export async function seedEnvironment(sb, plan, discovered) {
   setPins(sb, null);
 
   // hm reads "latest" from its version cache when the registry is unreachable (the sandbox proxy
-  // is dead), so every harness source resolves to the target version.
+  // is dead), so every harness and utility with an upstream source resolves to its target version.
   const cache = {};
   const ts = Date.now();
   for (const h of HARNESS_CATALOG) {
@@ -107,10 +124,59 @@ export async function seedEnvironment(sb, plan, discovered) {
     const key = s && s.type !== 'none' ? s.pkg || s.repo : null;
     if (key) cache[`${s.type}:${key}`] = { version: TARGET_VERSION, ts };
   }
+  const bundled = loadBundledRegistry();
+  for (const u of bundled?.utilities || []) {
+    if (typeof u?.npmPkg === 'string' && u.npmPkg.trim()) {
+      cache[`npm:${u.npmPkg.trim()}`] = { version: TARGET_VERSION, ts };
+    } else {
+      const gh =
+        (typeof u?.githubRepo === 'string' && u.githubRepo.trim()) ||
+        (typeof u?.homepage === 'string' && /^https:\/\/github\.com\/([^/]+\/[^/]+)/.exec(u.homepage)?.[1]) ||
+        null;
+      if (gh) cache[`github:${gh.replace(/\.git$/, '')}`] = { version: TARGET_VERSION, ts };
+    }
+  }
   writeVersionCache(cache, { cacheDir: sb.hmConfig });
+  writeNodeLtsCache(
+    { schemaVersion: 1, fetchedAt: new Date(ts).toISOString(), activeLts: { version: NODE_LTS_TARGET, major: Number(NODE_LTS_TARGET.split('.')[0]) || 26 }, latestByMajor: {} },
+    { cacheDir: sb.hmConfig }
+  );
+
+  // Seed foreign-install & downlevel core runtime profiles (#723) when planned.
+  const keep = new Set(PM_PROFILES[plan.env.profile].pms);
+  const foreignSeeded = [];
+  const runtimeProfile = plan.env?.runtimeProfile || 'none';
+  if (runtimeProfile === 'core-runtimes') {
+    const bareLinux = Boolean(PM_PROFILES[plan.env.profile]?.nativePm);
+    for (const rt of CORE_DOWNLEVEL_RUNTIMES) {
+      if (rt.id === 'util-node') {
+        foreignSeeded.push(...seedForeignRuntimeProfile(sb, 'node-tarball'));
+        continue;
+      }
+      if (rt.id === 'util-go' && (bareLinux || keep.has('go'))) continue;
+      if (rt.id === 'util-uv' && keep.has('uv')) continue;
+      if (seeded.some((s) => s.id === rt.id)) continue;
+      const targetDir =
+        rt.id === 'util-ripgrep'
+          ? sb.cargoBin
+          : rt.id === 'util-uv' && IS_WIN
+            ? sb.cargoBin
+            : rt.id === 'util-gh' && !bareLinux
+              ? sb.goBin
+              : sb.localBin;
+      writeLauncher(targetDir, rt.bin, { node: process.execPath, runtime: SHIM_RUNTIME, kind: 'utility', version: rt.version });
+      if (rt.id === 'util-uv' && !IS_WIN) {
+        const receiptDir = path.join(sb.xdgConfig, 'uv');
+        writePrivate(path.join(receiptDir, 'uv-receipt.json'), `${JSON.stringify({ install_prefix: sb.localBin, install_layout: 'flat', binaries: ['uv'] })}\n`);
+      }
+      const requireGuidance = rt.id !== 'util-gh' || !bareLinux;
+      foreignSeeded.push({ id: rt.id, kind: 'utility', bin: rt.bin, from: rt.version, target: rt.target, manager: targetDir === sb.cargoBin ? 'cargo' : targetDir === sb.goBin ? 'go' : 'user-bin', requireGuidance });
+    }
+  } else if (runtimeProfile !== 'none') {
+    foreignSeeded.push(...seedForeignRuntimeProfile(sb, runtimeProfile));
+  }
 
   // The profile's package managers stay; the others vanish, as if uninstalled after the seed.
-  const keep = new Set(PM_PROFILES[plan.env.profile].pms);
   const blocked = [];
   for (const name of fs.readdirSync(sb.shims)) {
     const pm = name.replace(/\.cmd$/i, '');
@@ -128,7 +194,7 @@ export async function seedEnvironment(sb, plan, discovered) {
     for (const c of sk.copies) writePrivate(path.join(sb.home, ...c.scope.split('/'), sk.name, 'SKILL.md'), skillText(sk.name, c.version));
   }
   const userFiles = seedUserFiles(sb);
-  return { seeded, skipped, specs, runnable, userFiles, blocked };
+  return { seeded, foreignSeeded, skipped, specs, runnable, userFiles, blocked };
 }
 
 /** Check PATH and the standalone installer's fallback directories for a host command. */

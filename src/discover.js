@@ -907,11 +907,9 @@ export function resolveCatalogUtilityInstallAction(utilId, opts = {}) {
   if (opts.brewCmd !== undefined) resolveOpts.brewCmd = opts.brewCmd;
   if (opts.hasBrew !== undefined) resolveOpts.hasBrew = opts.hasBrew;
   if (opts.nativePackageManager !== undefined) resolveOpts.nativePackageManager = opts.nativePackageManager;
+  if (opts.env !== undefined) resolveOpts.env = opts.env;
   const resolved = resolveRegistryInstallAction(entry, 'utility', resolveOpts);
-  return {
-    entry,
-    installAction: resolved && resolved.cmd ? resolved : null,
-  };
+  return { entry, installAction: resolved && resolved.cmd ? resolved : null };
 }
 
 /**
@@ -1070,10 +1068,10 @@ export function listInstallRequirements(installAction, opts = {}) {
     ...(typeof opts.platform === 'string' ? { platform: opts.platform } : {}),
     ...(opts.brewCmd !== undefined ? { brewCmd: opts.brewCmd } : {}),
     ...(opts.hasBrew !== undefined ? { hasBrew: opts.hasBrew } : {}),
+    ...(opts.nativePackageManager !== undefined ? { nativePackageManager: opts.nativePackageManager } : {}),
     ...(typeof opts.isCommandAvailable === 'function' ? { isCommandAvailable: opts.isCommandAvailable } : {}),
     ...(opts.env !== undefined ? { env: opts.env } : {}),
-    ...(typeof opts.isWin === 'boolean' ? { isWin: opts.isWin } : {}),
-    ...(opts.fs ? { fs: opts.fs } : {}),
+    ...(typeof opts.isWin === 'boolean' ? { isWin: opts.isWin } : {}), ...(opts.fs ? { fs: opts.fs } : {}),
   };
   const seen = new Set();
   if (typeof opts.targetId === 'string' && opts.targetId.trim()) seen.add(opts.targetId.trim().toLowerCase());

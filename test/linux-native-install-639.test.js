@@ -76,10 +76,15 @@ test('#639 agy: Discover offers the cask on macOS, WinGet on Windows, and instal
 });
 
 test('#639 validateLinuxPackages accepts known managers and rejects unsafe names', () => {
-  assert.deepEqual(validateLinuxPackages({ apt: 'gh', apk: ['nodejs', 'npm'] }), { apt: ['gh'], apk: ['nodejs', 'npm'] });
+  assert.deepEqual(validateLinuxPackages({ apt: 'gh', yum: 'gh', zypper: 'gh', apk: ['nodejs', 'npm'] }), {
+    apt: ['gh'],
+    yum: ['gh'],
+    zypper: ['gh'],
+    apk: ['nodejs', 'npm'],
+  });
   assert.equal(validateLinuxPackages(undefined), null);
   assert.equal(validateLinuxPackages({}), null);
-  assert.equal(validateLinuxPackages({ yum: 'gh' }), null, 'unknown manager');
+  assert.equal(validateLinuxPackages({ emerge: 'gh' }), null, 'unknown manager');
   assert.equal(validateLinuxPackages({ apt: '-o=Dpkg::Pre-Invoke=x' }), null, 'leading dash');
   assert.equal(validateLinuxPackages({ apt: '../evil' }), null, 'path traversal');
   assert.equal(validateLinuxPackages({ apt: 'GH' }), null, 'uppercase');
@@ -225,7 +230,9 @@ test('#639 resolveNativeLinuxPackageManager probes fixed system paths only', () 
     'sandbox sessions never reach the host package manager'
   );
   assert.equal(resolveNativeLinuxPackageManager({ platform: 'darwin', isRoot: true, fs: fakeFs(['/usr/bin/apt-get']) }), null);
-  assert.equal(buildNativeLinuxPackageInstallAction({ manager: 'yum', path: '/usr/bin/yum', isRoot: true }, ['gh']), null);
+  assert.equal(buildNativeLinuxPackageInstallAction({ manager: 'emerge', path: '/usr/bin/emerge', isRoot: true }, ['gh']), null);
+  assert.equal(buildNativeLinuxPackageInstallAction({ manager: 'yum', path: '/usr/bin/yum', isRoot: true }, ['gh']).nativePackageManager, 'yum');
+  assert.equal(buildNativeLinuxPackageInstallAction({ manager: 'zypper', path: '/usr/bin/zypper', isRoot: true }, ['gh']).nativePackageManager, 'zypper');
 });
 
 test('#639 prerequisite chain: missing go on Linux without brew resolves to apt golang-go', () => {

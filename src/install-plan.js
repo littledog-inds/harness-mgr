@@ -29,6 +29,7 @@ function detectOpts(opts) {
     ...(typeof opts.platform === 'string' ? { platform: opts.platform } : {}),
     ...(opts.brewCmd !== undefined ? { brewCmd: opts.brewCmd } : {}),
     ...(opts.hasBrew !== undefined ? { hasBrew: opts.hasBrew } : {}),
+    ...(opts.nativePackageManager !== undefined ? { nativePackageManager: opts.nativePackageManager } : {}),
     ...(typeof opts.isCommandAvailable === 'function' ? { isCommandAvailable: opts.isCommandAvailable } : {}),
     ...(opts.env !== undefined ? { env: opts.env } : {}),
     ...(typeof opts.isWin === 'boolean' ? { isWin: opts.isWin } : {}),

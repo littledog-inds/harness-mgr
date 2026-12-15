@@ -1170,9 +1170,10 @@ export function resolveInstallCandidate(
   return { target: null, exact: false, unsupported: null, ambiguous: null };
 }
 
-// Package-index refresh commands (dnf refreshes stale metadata itself; pacman needs a full -Syu, never a bare -Sy).
+// Package-index refresh commands (dnf/yum refresh stale metadata automatically; pacman needs a full -Syu, never a bare -Sy).
 const NATIVE_REFRESH_COMMANDS = Object.freeze({
   apt: '`sudo apt-get update`',
+  zypper: '`sudo zypper refresh`',
   pacman: '`sudo pacman -Syu` (this upgrades the whole system)',
   apk: '`sudo apk update`',
 });

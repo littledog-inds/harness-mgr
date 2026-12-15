@@ -4,6 +4,13 @@
 // `{ id, kind, command, detail }`; an empty list means the step held.
 
 import { compareSemver } from '../../src/versions.js';
+import {
+  DOCUMENTED_NO_LATEST_REASONS,
+  checkPrerequisiteChainActionability,
+  checkSeededDownlevelActionability,
+} from './fuzz-monkey-oracle.mjs';
+
+export { DOCUMENTED_NO_LATEST_REASONS, checkPrerequisiteChainActionability, checkSeededDownlevelActionability };
 
 /** Harness entries from `hm status --json` (an array, or `{ harnesses }`), by id. */
 export function statusById(json) {
@@ -49,12 +56,14 @@ export function checkHarnessUpdate({ id, before, after, claimedOk, target, comma
 }
 
 /**
- * `hm update --all`: every harness that was updatable must appear in `results` (or in
- * `manualTargets`), and each result must hold up under checkHarnessUpdate.
+ * `hm update --all`: every harness that was seeded downlevel (derived non-circularly from
+ * `seededVersions` when provided, never trusting hm's own `outdated` flag) must report outdated,
+ * expose either an executable `updateAction` or actionable `updateGuidance`, appear in `results`
+ * (or `manualTargets`), and hold up under `checkHarnessUpdate`.
  *
- * @param {{ json: any, code: number | null, before: Map<string, any>, after: Map<string, any>, target: string, seeded: Set<string> }} o
+ * @param {{ json: any, code: number | null, before: Map<string, any>, after: Map<string, any>, target: string, seeded: Set<string>, seededVersions?: Map<string, string> | Array<{ id: string, from: string }> }} o
  */
-export function checkUpdateAll({ json, code, before, after, target, seeded }) {
+export function checkUpdateAll({ json, code, before, after, target, seeded, seededVersions = null }) {
   const command = 'hm update --all';
   const out = [];
   const results = Array.isArray(json?.results) ? json.results : null;
@@ -62,15 +71,42 @@ export function checkUpdateAll({ json, code, before, after, target, seeded }) {
   if (results.some((r) => typeof r?.id !== 'string' || !r.id || typeof r.ok !== 'boolean')) {
     return [{ id: 'update-bad-json', kind: 'harness', item: '', command, detail: 'hm update --all returned a result without an id or a boolean ok' }];
   }
+  const seededMap = seededVersions instanceof Map
+    ? seededVersions
+    : Array.isArray(seededVersions)
+      ? new Map(seededVersions.filter((s) => s?.id && s?.from).map((s) => [s.id, s.from]))
+      : null;
+
+  // Non-circular check: derive expected outdated harnesses from seeded versions vs target.
+  if (seededMap && seededMap.size > 0) {
+    const statusList = [...before.values()];
+    const seededList = [...seededMap.entries()].map(([id, from]) => ({ id, kind: 'harness', from, target }));
+    out.push(...checkSeededDownlevelActionability({ seeded: seededList, statusJson: { harnesses: statusList }, target, command }));
+  }
+
   // `manualTargets` is for harnesses with no update command; an updatable one must be in `results`.
   const reported = new Set(results.map((r) => r?.id));
   const manual = new Set(Array.isArray(json.manualTargets) ? json.manualTargets.map((row) => row?.id) : []);
-  for (const [id, entry] of before) {
-    if (!seeded.has(id)) continue;
-    if (entry.installed && !entry.ignored && !entry.pinnedVersion && entry.updateStatus === 'outdated' && !entry.updateAction?.cmd && !manual.has(id)) {
+  const checkIds = new Set([...(seeded || []), ...(seededMap ? seededMap.keys() : [])]);
+  for (const id of checkIds) {
+    const entry = before.get(id);
+    if (!entry) continue;
+    const seededFrom = seededMap?.get(id) || null;
+    const expectedOutdatedBySeed = Boolean(
+      seededFrom &&
+      !Object.hasOwn(DOCUMENTED_NO_LATEST_REASONS, id) &&
+      compareSemver(seededFrom, target) === -1
+    );
+    const shouldUpdate = expectedOutdatedBySeed
+      ? Boolean(entry.installed && !entry.ignored && !entry.pinnedVersion)
+      : Boolean(entry.installed && !entry.ignored && !entry.pinnedVersion && entry.updateStatus === 'outdated');
+    if (!shouldUpdate) continue;
+    if (!entry.updateAction?.cmd && !manual.has(id)) {
       out.push({ id: 'update-skipped-manual', kind: 'harness', item: id, command, detail: `${id} needs a manual update but hm did not list it` });
     }
-    if (isUpdatable(entry) && !reported.has(id)) out.push({ id: 'update-skipped-outdated', kind: 'harness', item: id, command, detail: `${id} was outdated (${entry.installedVersion} -> ${entry.latestVersion}) but hm update --all skipped it` });
+    if (entry.updateAction?.cmd && !reported.has(id)) {
+      out.push({ id: 'update-skipped-outdated', kind: 'harness', item: id, command, detail: `${id} was outdated (${entry.installedVersion || seededFrom} -> ${entry.latestVersion || target}) but hm update --all skipped it` });
+    }
   }
   for (const r of results) {
     out.push(...checkHarnessUpdate({ id: r.id, before: before.get(r.id), after: after.get(r.id), claimedOk: r.ok === true, target, command }));

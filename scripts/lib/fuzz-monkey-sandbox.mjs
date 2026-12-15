@@ -14,7 +14,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { writeFileAtomic } from '../../src/fs-safe.js';
-import { writeLauncher, writePmShims } from './fuzz-monkey-shim-runtime.mjs';
+import { writeNodeLtsCache } from '../../src/node-runtime.js';
+import { NATIVE_LINUX_PM_BINS, writeLauncher, writePmShims } from './fuzz-monkey-shim-runtime.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const HM_BIN = path.resolve(HERE, '..', '..', 'bin', 'hm.js');
@@ -22,12 +23,22 @@ export const SHIM_RUNTIME = path.join(HERE, 'fuzz-monkey-shim-runtime.mjs');
 const IS_WIN = process.platform === 'win32';
 
 export const FIXTURE_VERSION = '9.8.7';
+export const NODE_DOWNLEVEL_VERSION = '22.11.0';
+export const NODE_LTS_TARGET = '26.1.0';
 export const USER_MARKER = 'hmfuzzmonkey630';
 // Synthetic and assembled at run time, so secret scanners do not flag this file.
 export const CANARY = ['ghp', 'FuzzMonkey630Canary'.repeat(3)].join('_');
-// Package managers the runner may let `hm install` really run: each resolves through PATH to a shim.
-export const SHIMMED_PMS = Object.freeze(['npm', 'npx', 'uv', 'pipx', 'cargo', 'go', 'bash']);
-const ALL_SHIMS = ['npm', 'npx', 'uv', 'pipx', 'cargo', 'go', 'brew', 'winget', 'rustup', 'curl', 'bash'];
+// Package managers the runner may let `hm install` really run: each resolves through PATH or nativePmDir to a shim.
+export const SHIMMED_PMS = Object.freeze(['npm', 'npx', 'uv', 'pipx', 'cargo', 'go', 'bash', 'sudo', ...NATIVE_LINUX_PM_BINS]);
+const ALL_SHIMS = ['npm', 'npx', 'uv', 'pipx', 'cargo', 'go', 'brew', 'winget', 'rustup', 'curl', 'bash', ...NATIVE_LINUX_PM_BINS];
+export const RUNTIME_PROFILES = Object.freeze(['default', 'node-tarball', 'nvm', 'asdf', 'pipx', 'distro-apt', 'bare-linux']);
+export const CORE_DOWNLEVEL_RUNTIMES = Object.freeze([
+  { id: 'util-node', bin: 'node', version: NODE_DOWNLEVEL_VERSION, target: NODE_LTS_TARGET },
+  { id: 'util-go', bin: 'go', version: '1.21.0', target: null },
+  { id: 'util-uv', bin: 'uv', version: '0.4.0', target: FIXTURE_VERSION },
+  { id: 'util-gh', bin: 'gh', version: '2.40.0', target: FIXTURE_VERSION },
+  { id: 'util-ripgrep', bin: 'rg', version: '1.3.0', target: FIXTURE_VERSION },
+]);
 const HARNESS_BINS = { claude: 'claude', codex: 'codex', gemini: 'gemini' };
 const SANDBOX_DIR_NAMES = { plain: 'sbx', spaces: 'sand box dir', unicode: 'sändbox-沙箱' };
 
@@ -51,6 +62,7 @@ export function createFuzzMonkeySandbox(envRow, { parent = os.tmpdir() } = {}) {
     hmBackups: path.join(root, 'hm-backups'),
     tmp: path.join(root, 'tmp'),
     shims: path.join(root, 'shims'),
+    nativePmDir: path.join(root, 'native-pm'),
     offPath: path.join(root, 'offpath-bin'),
     fuzzMonkey: path.join(root, 'fuzz-monkey'),
     npmPrefix: envRow.npmPrefix === 'custom' ? path.join(root, 'custom npm prefix') : path.join(root, 'npm-global'),
@@ -127,6 +139,7 @@ export function createFuzzMonkeySandbox(envRow, { parent = os.tmpdir() } = {}) {
     LC_ALL: envRow.lang === 'C' ? 'C' : 'en_US.UTF-8',
     TERM: envRow.term || 'xterm-256color',
     HM_CONFIG_DIR: dirs.hmConfig,
+    HM_CACHE_DIR: dirs.hmConfig,
     HM_BACKUP_DIR: dirs.hmBackups,
     HM_SANDBOX_ROOT: root,
     HM_SANDBOX_PROBES: '1',
@@ -149,8 +162,140 @@ export function createFuzzMonkeySandbox(envRow, { parent = os.tmpdir() } = {}) {
   if (envRow.codexHome === 'custom') env.CODEX_HOME = dirs.codexHome;
   if (envRow.offline === 'offline') env.HM_OFFLINE = '1';
 
-  const binDirByPm = { npm: npmBin, npx: npmBin, uv: dirs.localBin, pipx: dirs.localBin, cargo: dirs.cargoBin, rustup: dirs.cargoBin, go: dirs.goBin, brew: dirs.brewBin, winget: dirs.wingetBin, curl: dirs.localBin, default: dirs.localBin };
-  return { top, root, ...dirs, npmBin, configs, targets, env, launchers, shimConfig, shimFaults, binDirByPm, slowMs: envRow.shims === 'slow' ? 1500 : 0 };
+  const binDirByPm = {
+    npm: npmBin, npx: npmBin, uv: dirs.localBin, pipx: dirs.localBin, cargo: dirs.cargoBin, rustup: dirs.cargoBin,
+    go: dirs.goBin, brew: dirs.brewBin, winget: dirs.wingetBin, curl: dirs.localBin,
+    'apt-get': dirs.localBin, dnf: dirs.localBin, yum: dirs.localBin, pacman: dirs.localBin, apk: dirs.localBin, zypper: dirs.localBin,
+    default: dirs.localBin,
+  };
+  const sb = { top, root, ...dirs, npmBin, configs, targets, env, launchers, shimConfig, shimFaults, binDirByPm, slowMs: envRow.shims === 'slow' ? 1500 : 0, foreignSeeded: [] };
+  if (envRow.runtimeProfile && envRow.runtimeProfile !== 'default') {
+    sb.foreignSeeded = seedForeignRuntimeProfile(sb, envRow.runtimeProfile);
+  }
+  return sb;
+}
+
+/**
+ * Configure `sandbox.nativePmDir` with fake shims for `pmName` (`apt-get`, `dnf`, `yum`, `pacman`,
+ * `apk`, `zypper`) plus a fake `sudo` shim, and expose `HM_SANDBOX_NATIVE_PM_DIR` so hm resolves
+ * that native distro package manager inside the sandbox without touching host `/usr/bin/*`.
+ *
+ * @param {any} sandbox
+ * @param {string} pmName
+ */
+export function setupNativePmShims(sandbox, pmName) {
+  if (!NATIVE_LINUX_PM_BINS.has(pmName)) throw new Error(`unknown native Linux package manager: ${pmName}`);
+  fs.mkdirSync(sandbox.nativePmDir, { recursive: true, mode: 0o700 });
+  for (const existing of fs.readdirSync(sandbox.nativePmDir)) {
+    fs.rmSync(path.join(sandbox.nativePmDir, existing), { force: true });
+  }
+  writePmShims(sandbox.nativePmDir, [pmName, 'sudo'], { node: process.execPath, runtime: SHIM_RUNTIME });
+  sandbox.env.HM_SANDBOX_NATIVE_PM_DIR = sandbox.nativePmDir;
+  return sandbox.nativePmDir;
+}
+
+/**
+ * Seed a foreign-install / downlevel runtime profile inside `sandbox` (#723): standalone Node.js
+ * tarball symlink (`~/.local/bin/node -> ~/.local/share/node-v<old>-<plat>-<arch>/bin/node`),
+ * `nvm`, `asdf`, `pipx`, `distro-apt`, or `bare-linux` (zero `brew`, zero `go`).
+ *
+ * Returns the list of seeded foreign runtime records `{ id, kind, bin, from, target, manager }`.
+ *
+ * @param {any} sandbox
+ * @param {string} profile
+ * @param {{ nodeVersion?: string, nodeLtsTarget?: string }} [opts]
+ */
+export function seedForeignRuntimeProfile(sandbox, profile, { nodeVersion = NODE_DOWNLEVEL_VERSION, nodeLtsTarget = NODE_LTS_TARGET } = {}) {
+  const seeded = [];
+  const launcherOpts = (version) => ({ node: process.execPath, runtime: SHIM_RUNTIME, kind: 'utility', version });
+  const seedNodeCache = () => {
+    writeNodeLtsCache(
+      { schemaVersion: 1, fetchedAt: new Date().toISOString(), activeLts: { version: nodeLtsTarget, major: Number(nodeLtsTarget.split('.')[0]) || 26 }, latestByMajor: {} },
+      { cacheDir: sandbox.hmConfig }
+    );
+  };
+  const prependPath = (dir) => {
+    sandbox.env.PATH = `${dir}${path.delimiter}${sandbox.env.PATH || ''}`;
+  };
+
+  if (profile === 'node-tarball') {
+    seedNodeCache();
+    if (IS_WIN) {
+      writeLauncher(sandbox.localBin, 'node', launcherOpts(nodeVersion));
+    } else {
+      const plat = process.platform === 'darwin' ? 'darwin' : 'linux';
+      const arch = process.arch === 'arm64' ? 'arm64' : 'x64';
+      const extractBin = path.join(sandbox.home, '.local', 'share', `node-v${nodeVersion}-${plat}-${arch}`, 'bin');
+      fs.mkdirSync(extractBin, { recursive: true, mode: 0o700 });
+      const target = writeLauncher(extractBin, 'node', launcherOpts(nodeVersion));
+      const link = path.join(sandbox.localBin, 'node');
+      fs.rmSync(link, { force: true });
+      fs.symlinkSync(target, link);
+    }
+    seeded.push({ id: 'util-node', kind: 'utility', bin: 'node', from: nodeVersion, target: nodeLtsTarget, manager: 'tarball' });
+  } else if (profile === 'nvm') {
+    seedNodeCache();
+    const nvmBin = path.join(sandbox.home, '.nvm', 'versions', 'node', `v${nodeVersion}`, 'bin');
+    fs.mkdirSync(nvmBin, { recursive: true, mode: 0o700 });
+    writeLauncher(nvmBin, 'node', launcherOpts(nodeVersion));
+    prependPath(nvmBin);
+    seeded.push({ id: 'util-node', kind: 'utility', bin: 'node', from: nodeVersion, target: nodeLtsTarget, manager: 'nvm' });
+  } else if (profile === 'asdf') {
+    seedNodeCache();
+    const asdfBin = path.join(sandbox.home, '.asdf', 'installs', 'nodejs', nodeVersion, 'bin');
+    fs.mkdirSync(asdfBin, { recursive: true, mode: 0o700 });
+    writeLauncher(asdfBin, 'node', launcherOpts(nodeVersion));
+    prependPath(asdfBin);
+    seeded.push({ id: 'util-node', kind: 'utility', bin: 'node', from: nodeVersion, target: nodeLtsTarget, manager: 'asdf' });
+  } else if (profile === 'pipx') {
+    const pipxBin = path.join(sandbox.home, '.local', 'pipx', 'venvs', 'gitingest', 'bin');
+    fs.mkdirSync(pipxBin, { recursive: true, mode: 0o700 });
+    const target = writeLauncher(pipxBin, 'gitingest', launcherOpts('0.1.0'));
+    if (!IS_WIN) {
+      const link = path.join(sandbox.localBin, 'gitingest');
+      fs.rmSync(link, { force: true });
+      fs.symlinkSync(target, link);
+    } else {
+      prependPath(pipxBin);
+    }
+    seeded.push({ id: 'util-gitingest', kind: 'utility', bin: 'gitingest', from: '0.1.0', target: FIXTURE_VERSION, manager: 'pipx' });
+  } else if (profile === 'distro-apt' || profile === 'bare-linux') {
+    // Bare Linux/WSL without brew or go: remove their shims AND strip any host PATH directory
+    // containing brew/go/winget so the binaries are genuinely absent (triggering prerequisite plans)
+    // and host copies (e.g. /usr/bin/go) can never leak through PATH.
+    const dropNames = ['brew', 'go', 'winget'];
+    for (const drop of dropNames) {
+      for (const n of [drop, `${drop}.cmd`]) fs.rmSync(path.join(sandbox.shims, n), { force: true });
+    }
+    const hasDroppedBin = (dir) =>
+      dropNames.some((name) =>
+        (IS_WIN ? [name, `${name}.exe`, `${name}.cmd`] : [name]).some((file) => {
+          try {
+            return fs.statSync(path.join(dir, file)).isFile();
+          } catch {
+            return false;
+          }
+        })
+      );
+    const filteredDirs = String(sandbox.env.PATH || '')
+      .split(path.delimiter)
+      .filter((d) => d && (d.startsWith(sandbox.top + path.sep) || !hasDroppedBin(d)));
+    sandbox.env.PATH = filteredDirs.join(path.delimiter);
+    if (!IS_WIN) setupNativePmShims(sandbox, 'apt-get');
+    seedNodeCache();
+    if (!IS_WIN) {
+      const plat = process.platform === 'darwin' ? 'darwin' : 'linux';
+      const arch = process.arch === 'arm64' ? 'arm64' : 'x64';
+      const extractBin = path.join(sandbox.home, '.local', 'share', `node-v${nodeVersion}-${plat}-${arch}`, 'bin');
+      fs.mkdirSync(extractBin, { recursive: true, mode: 0o700 });
+      const target = writeLauncher(extractBin, 'node', launcherOpts(nodeVersion));
+      const link = path.join(sandbox.localBin, 'node');
+      fs.rmSync(link, { force: true });
+      fs.symlinkSync(target, link);
+      seeded.push({ id: 'util-node', kind: 'utility', bin: 'node', from: nodeVersion, target: nodeLtsTarget, manager: 'tarball' });
+    }
+  }
+  return seeded;
 }
 
 /**
@@ -164,11 +309,20 @@ export function installArgv(spec) {
   const args = Array.isArray(spec.args) ? spec.args.map(String) : [];
   if (spec.cmd === 'bash' && (args[0] === '-lc' || args[0] === '-c')) {
     const text = String(args[1] || '').replace(/^\s*set -o pipefail\s*;\s*/, '');
-    const curl = /^curl\s.*?(https:\/\/\S+)\s*\|\s*(?:ba)?sh$/.exec(text);
+    const curl = /^curl\s.*?(https:\/\/\S+)\s*\|\s*(?:ba)?sh(?:\s+-s\s+--\s+-y)?$/.exec(text);
     if (curl) return ['curl', curl[1]];
     if (/[|;&$`<>()]/.test(text)) return null;
     return text.split(/\s+/).filter(Boolean);
   }
+  const baseCmd = path.posix.basename(spec.cmd.replace(/\\/g, '/'));
+  if (baseCmd === 'sudo') {
+    let idx = 0;
+    while (idx < args.length && (args[idx] === '-n' || args[idx] === '--non-interactive')) idx++;
+    const inner = args[idx];
+    if (!inner) return null;
+    return [path.posix.basename(inner.replace(/\\/g, '/')), ...args.slice(idx + 1)];
+  }
+  if (NATIVE_LINUX_PM_BINS.has(baseCmd)) return [baseCmd, ...args];
   return [spec.cmd, ...args];
 }
 
@@ -190,13 +344,19 @@ export function buildShimPackages(discovered, classify) {
     if (!id || !argv) continue;
     const cls = classify(argv[0], argv.slice(1));
     if (!cls || cls.op !== 'install' || cls.keys.length === 0) continue;
-    const bins = kind === 'mcp' ? [item?.mcpConfig?.command].filter((c) => c && !/^(?:npx|uvx|node|python3?|docker)$/.test(c)) : kind === 'harness' ? item?.commands || [] : [item?.checkCmd].filter(Boolean);
+    const bins = kind === 'mcp'
+      ? [item?.mcpConfig?.command].filter((c) => c && !/^(?:npx|uvx|node|python3?|docker)$/.test(c))
+      : kind === 'harness'
+        ? item?.commands || []
+        : [...new Set([item?.checkCmd, ...(Array.isArray(item?.altCmds) ? item.altCmds : [])].filter(Boolean))];
     const spec = { id, kind, bins: bins.filter((b) => /^[\w.-]{1,64}$/.test(b)), skills: kind === 'skill' ? (item?.skillIds || []).slice(0, 4) : [], repo: item?.skillRepo || '' };
-    // The item's own package (catalog `npmPkg`, else the last one named) provides the commands; the
-    // others are dependencies (`typescript` beside `typescript-language-server`).
-    const own = cls.keys.find((k) => item?.npmPkg && k === `npm:${item.npmPkg}`) || cls.keys[cls.keys.length - 1];
+    // The item's own package (catalog `npmPkg`, else the last one named — or first for native multi-package installs like nodejs+npm) provides the commands.
+    const own = cls.keys.find((k) => item?.npmPkg && k === `npm:${item.npmPkg}`) || (NATIVE_LINUX_PM_BINS.has(argv[0]) ? cls.keys[0] : cls.keys[cls.keys.length - 1]);
     packages[own] = spec;
-    if (SHIMMED_PMS.includes(argv[0]) || (argv[0] === 'curl' && (item?.defaultInstall?.cmd === 'bash'))) runnable.add(id);
+    if (NATIVE_LINUX_PM_BINS.has(argv[0]) && cls.keys.length > 1) {
+      for (const extra of cls.keys) if (extra !== own && !packages[extra]) packages[extra] = { id, kind, bins: [], skills: [], repo: '', companion: true };
+    }
+    if (SHIMMED_PMS.includes(argv[0]) || (argv[0] === 'curl' && item?.defaultInstall?.cmd === 'bash')) runnable.add(id);
   }
   return { packages, runnable };
 }

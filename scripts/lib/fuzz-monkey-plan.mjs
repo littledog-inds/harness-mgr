@@ -43,6 +43,7 @@ export const ENV_AXES = Object.freeze({
   offline: ['online', 'offline'],
   shims: ['fast', 'slow'],
   targets: ['all', 'claude', 'codex', 'gemini', 'claude+codex', 'codex+gemini'],
+  runtimeProfile: ['default', 'node-tarball', 'nvm', 'asdf', 'pipx', 'distro-apt', 'bare-linux'],
 });
 
 const sha256 = (text) => crypto.createHash('sha256').update(text).digest('hex');

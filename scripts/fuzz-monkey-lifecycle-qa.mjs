@@ -26,8 +26,8 @@ import { writeFileAtomic } from '../src/fs-safe.js';
 import { HARNESS_CATALOG } from '../src/catalog.js';
 import { findIdentityLeaks, mcpHandshake } from './e2e-lifecycle-smoke.mjs';
 import { CONFIG_FAULTS, DEFAULT_STEPS, MAX_STEPS, PLAN_SCHEMA_VERSION, buildPlan, planHash, snapshotFromSources } from './lib/fuzz-monkey-plan.mjs';
-import { FAULT_ORACLE, checkCommandInvariants, doctorFindingKeys, doctorItemsFor, fixOutcomes, fixableFindings, matchKnownGap, treeDiff, treeFingerprint } from './lib/fuzz-monkey-oracle.mjs';
-import { CANARY, buildShimPackages, callHmMcpTool, createFuzzMonkeySandbox, hasNpmRecord, hostManifest, kindOfId, runHm, runIn, setShimFaults, stopAllChildren, writeShimConfig } from './lib/fuzz-monkey-sandbox.mjs';
+import { FAULT_ORACLE, checkCommandInvariants, checkSeededDownlevelActionability, doctorFindingKeys, doctorItemsFor, fixOutcomes, fixableFindings, matchKnownGap, treeDiff, treeFingerprint } from './lib/fuzz-monkey-oracle.mjs';
+import { CANARY, FIXTURE_VERSION, NODE_LTS_TARGET, buildShimPackages, callHmMcpTool, createFuzzMonkeySandbox, hasNpmRecord, hostManifest, kindOfId, runHm, runIn, setShimFaults, stopAllChildren, writeShimConfig } from './lib/fuzz-monkey-sandbox.mjs';
 import { classifyCommand } from './lib/fuzz-monkey-shim-runtime.mjs';
 import { shrinkActions } from './lib/fuzz-remote-core.mjs';
 import { parseSeed } from './lib/rng.mjs';
@@ -185,7 +185,7 @@ export async function runPlan(plan, { keep = false, log = () => {} } = {}) {
     const discovered = Array.isArray(disc.json) ? disc.json : [];
     const { packages, runnable } = buildShimPackages(discovered, classifyCommand);
     writeShimConfig(sb, packages);
-    const specs = new Map(Object.values(packages).map((p) => [p.id, p]));
+    const specs = new Map(Object.values(packages).filter((p) => !p.companion).map((p) => [p.id, p]));
     const bins = (id) => specs.get(id)?.bins || [];
 
     for (const step of plan.walk) {
@@ -250,7 +250,14 @@ export async function runPlan(plan, { keep = false, log = () => {} } = {}) {
           }
         }
       } else if (step.action === 'verify') {
-        await hm(['status', '--json']);
+        const st = await hm(['status', '--json']);
+        if (!offline && st.code === 0 && st.json && Array.isArray(sb.foreignSeeded) && sb.foreignSeeded.length > 0) {
+          // Only assert downlevel actionability for foreign installs whose latest cache was seeded (util-node).
+          const cachedForeign = sb.foreignSeeded.filter((f) => f.id === 'util-node');
+          for (const v of checkSeededDownlevelActionability({ seeded: cachedForeign, statusJson: st.json, target: FIXTURE_VERSION, nodeLtsTarget: NODE_LTS_TARGET, command: 'hm status' })) {
+            expect(false, v.id, v.detail);
+          }
+        }
         const d = await hm(['discover', '--limit', 'all', '--json']);
         const byId = new Map((Array.isArray(d.json) ? d.json : []).map((x) => [x.id, x]));
         // The same question through the MCP server (`hm_discover`) must get the same answer.

@@ -22,7 +22,8 @@ import { fileURLToPath } from 'node:url';
 
 const IS_WIN = process.platform === 'win32';
 const EXIT_UNSUPPORTED = 127;
-export const SHIM_PM_BINS = new Set(['uv', 'pipx', 'cargo', 'go', 'rustup', 'brew', 'winget', 'npm', 'npx']);
+export const NATIVE_LINUX_PM_BINS = new Set(['apt-get', 'dnf', 'yum', 'pacman', 'apk', 'zypper']);
+export const SHIM_PM_BINS = new Set(['uv', 'pipx', 'cargo', 'go', 'rustup', 'brew', 'winget', 'npm', 'npx', ...NATIVE_LINUX_PM_BINS]);
 export const BLOCKED_STUB_MARKER = 'not available in this package-manager profile (Fuzz Monkey downlevel)';
 
 const readJson = (file, fallback) => {
@@ -104,8 +105,11 @@ export function parseShellScript(script) {
     if (pipe.length === 2) {
       const left = splitWords(pipe[0]);
       const right = splitWords(pipe[1]);
-      const url = left?.find((w) => w.startsWith("https://"));
-      if (!left || left[0] !== 'curl' || !url || !right || right.length !== 1 || !/^(?:ba)?sh$/.test(right[0])) return null;
+      const url = left?.find((w) => w.startsWith('https://'));
+      const shellOk =
+        Boolean(right && right.length >= 1 && /^(?:ba)?sh$/.test(right[0])) &&
+        (right.length === 1 || (right.length === 4 && right[1] === '-s' && right[2] === '--' && right[3] === '-y'));
+      if (!left || left[0] !== 'curl' || !url || !shellOk) return null;
       out.push(['curl', url]);
       continue;
     }
@@ -191,8 +195,70 @@ export function classifyCommand(pm, args, npmPrefix = process.env.npm_config_pre
       if (sub === 'component' && rest[0] === 'add') return { op: 'install', keys: positional(rest.slice(1)).map((p) => `rustup:${p}`) };
       if (sub === 'component' && rest[0] === 'remove') return { op: 'uninstall', keys: positional(rest.slice(1)).map((p) => `rustup:${p}`) };
       return null;
+    case 'apt-get': {
+      if (!sub || ['--version', '-v', '-V'].includes(sub)) return { op: 'query', keys: [], query: 'version' };
+      if (sub === 'update') return { op: 'query', keys: [], query: 'noop' };
+      const pkgs = [];
+      for (let i = 0; i < rest.length; i++) {
+        const arg = rest[i];
+        if (arg === '-o' || arg === '-t') {
+          i++;
+          continue;
+        }
+        if (arg.startsWith('-')) continue;
+        if (!/^[a-z0-9][a-z0-9+._-]{0,63}$/.test(arg) || arg.includes('..')) return null;
+        pkgs.push(arg);
+      }
+      if (['install', 'upgrade', 'dist-upgrade'].includes(sub)) return { op: 'install', keys: pkgs.map((p) => `apt-get:${p}`) };
+      if (['remove', 'purge', 'uninstall'].includes(sub)) return { op: 'uninstall', keys: pkgs.map((p) => `apt-get:${p}`) };
+      return null;
+    }
+    case 'dnf':
+    case 'yum': {
+      if (!sub || ['--version', '-v', '-V'].includes(sub)) return { op: 'query', keys: [], query: 'version' };
+      if (sub === 'makecache') return { op: 'query', keys: [], query: 'noop' };
+      const pkgs = positional(rest);
+      if (pkgs.some((p) => !/^[a-z0-9][a-z0-9+._-]{0,63}$/.test(p) || p.includes('..'))) return null;
+      if (['install', 'upgrade', 'update'].includes(sub)) return { op: 'install', keys: pkgs.map((p) => `${pm}:${p}`) };
+      if (['remove', 'erase', 'uninstall'].includes(sub)) return { op: 'uninstall', keys: pkgs.map((p) => `${pm}:${p}`) };
+      return null;
+    }
+    case 'zypper': {
+      if (!sub || ['--version', '-v', '-V'].includes(sub)) return { op: 'query', keys: [], query: 'version' };
+      let idx = 0;
+      while (idx < args.length && args[idx].startsWith('-')) idx++;
+      const cmd = args[idx];
+      const cmdRest = args.slice(idx + 1);
+      if (!cmd) return null;
+      if (cmd === 'refresh' || cmd === 'ref') return { op: 'query', keys: [], query: 'noop' };
+      const pkgs = positional(cmdRest);
+      if (pkgs.some((p) => !/^[a-z0-9][a-z0-9+._-]{0,63}$/.test(p) || p.includes('..'))) return null;
+      if (['install', 'in', 'update', 'up'].includes(cmd)) return { op: 'install', keys: pkgs.map((p) => `zypper:${p}`) };
+      if (['remove', 'rm'].includes(cmd)) return { op: 'uninstall', keys: pkgs.map((p) => `zypper:${p}`) };
+      return null;
+    }
+    case 'pacman': {
+      if (!sub || ['--version', '-v', '-V'].includes(sub)) return { op: 'query', keys: [], query: 'version' };
+      const pkgs = positional(args);
+      if (pkgs.some((p) => !/^[a-z0-9][a-z0-9+._-]{0,63}$/.test(p) || p.includes('..'))) return null;
+      if (/^-S[a-z]*$/i.test(sub)) {
+        if (pkgs.length === 0) return { op: 'query', keys: [], query: 'noop' };
+        return { op: 'install', keys: pkgs.map((p) => `pacman:${p}`) };
+      }
+      if (/^-R[a-z]*$/i.test(sub)) return { op: 'uninstall', keys: pkgs.map((p) => `pacman:${p}`) };
+      return null;
+    }
+    case 'apk': {
+      if (!sub || ['--version', '-v', '-V'].includes(sub)) return { op: 'query', keys: [], query: 'version' };
+      if (sub === 'update') return { op: 'query', keys: [], query: 'noop' };
+      const pkgs = positional(rest);
+      if (pkgs.some((p) => !/^[a-z0-9][a-z0-9+._-]{0,63}$/.test(p) || p.includes('..'))) return null;
+      if (['add', 'upgrade'].includes(sub)) return { op: 'install', keys: pkgs.map((p) => `apk:${p}`) };
+      if (['del', 'delete'].includes(sub)) return { op: 'uninstall', keys: pkgs.map((p) => `apk:${p}`) };
+      return null;
+    }
     case 'curl': {
-      const url = args.find((a) => a.startsWith("https://"));
+      const url = args.find((a) => a.startsWith('https://'));
       return url ? { op: 'install', keys: [`curl:${url}`] } : null;
     }
     default:
@@ -217,6 +283,16 @@ export function writeLauncher(dir, name, { node, runtime, kind, version, empty =
       : `#!/bin/sh\nexec ${shQuote(node)} ${shQuote(runtime)} bin ${shQuote(kind)} ${shQuote(name)} ${shQuote(version)} "$@"\n`;
   }
   writePrivate(file, text, empty ? 0o600 : 0o700);
+  return file;
+}
+
+/** Write a refusing stub for `pm` (exit 127) so a host binary on PATH can never leak into a bare profile. */
+export function writeBlockedShimStub(dir, pm) {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const msg = `${pm}: ${BLOCKED_STUB_MARKER}`;
+  const file = path.join(dir, IS_WIN ? `${pm}.cmd` : pm);
+  const text = IS_WIN ? `@echo off\r\necho ${msg} 1>&2\r\nexit /b 127\r\n` : `#!/bin/sh\necho '${msg}' >&2\nexit 127\n`;
+  writePrivate(file, text, 0o700);
   return file;
 }
 
@@ -269,6 +345,7 @@ function answerQuery(pm, query, state, args) {
   }
   if (query === 'view') return `${state.config.version}\n`;
   if (query === 'outdated') return args.includes('--json') ? '{}\n' : '';
+  if (query === 'noop') return `${pm}: ok\n`;
   const installed = Object.entries(state.installed).find(([key]) => state.config.packages?.[key]?.bins?.includes(pm));
   return `${pm} ${installed?.[1].version || state.config.pmVersion || '10.9.0'}\n`;
 }
@@ -455,6 +532,26 @@ function uninstallKey(key, state) {
 }
 
 async function runPm(pm, args, state) {
+  if (pm === 'sudo') {
+    let idx = 0;
+    while (idx < args.length && (args[idx] === '-n' || args[idx] === '--non-interactive')) idx++;
+    const target = args[idx];
+    if (!target) return EXIT_UNSUPPORTED;
+    const base = path.posix.basename(String(target).replace(/\\/g, '/'));
+    if (!NATIVE_LINUX_PM_BINS.has(base)) {
+      process.stderr.write(`sudo: fuzz-monkey shim only elevates native package-manager shims\n`);
+      return EXIT_UNSUPPORTED;
+    }
+    const sandboxRoot = process.env.HM_SANDBOX_ROOT;
+    if (sandboxRoot && path.isAbsolute(target)) {
+      const rel = path.relative(realOf(sandboxRoot), realOf(target));
+      if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+        process.stderr.write(`sudo: refusing target outside sandbox root\n`);
+        return EXIT_UNSUPPORTED;
+      }
+    }
+    return runPm(base, args.slice(idx + 1), state);
+  }
   if (pm === 'bash') {
     const flag = args.findIndex((a) => a === '-c' || a === '-lc' || a === '-cl');
     const cmds = flag >= 0 ? parseShellScript(args[flag + 1] || '') : null;

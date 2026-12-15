@@ -13,6 +13,10 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { buildInstallPlan } from '../../src/install-plan.js';
+import { resolveHarnessInstallSpec } from '../../src/install-spec.js';
+import { resolveRegistryInstallAction } from '../../src/registry.js';
+import { compareSemver } from '../../src/versions.js';
 
 const IS_WIN = process.platform === 'win32';
 
@@ -383,4 +387,195 @@ export const KNOWN_GAPS = Object.freeze([]);
  */
 export function matchKnownGap(violation, { kind = null } = {}) {
   return KNOWN_GAPS.find((g) => g.id === violation.id && (!g.kinds || g.kinds.includes(String(kind)))) || null;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Non-circular seeded-version, actionability, and prerequisite-chain invariants (#723)
+
+/**
+ * Catalog tools that intentionally lack a public npm/GitHub-Releases `latestVersion` feed, with
+ * the explicit reason why. Any other catalog tool detected without a `latestSource` / `latestVersion`
+ * fails the catalog-wide and seeded-version invariants.
+ */
+export const DOCUMENTED_NO_LATEST_REASONS = Object.freeze({
+  agy: 'Antigravity CLI has no public npm or GitHub Releases feed; managed via its native installer or cask.',
+  cursor: 'Cursor Agent CLI has no public npm or GitHub Releases feed; managed via Cursor installer/app.',
+  'util-git': 'Git publishes tags (not GitHub Releases) and is managed by OS package managers / Xcode / WinGet.',
+  'util-go': 'Go does not publish GitHub Releases on golang/go; version tracking uses go.dev or OS package managers.',
+  'util-rustup': 'Rustup self-updates via `rustup self update` and does not publish standard GitHub Releases.',
+});
+
+const hasExecutableUpdateAction = (entry) =>
+  typeof entry?.updateAction?.cmd === 'string' && entry.updateAction.cmd.trim().length > 0;
+
+const hasActionableUpdateGuidance = (entry, kind) => {
+  if (typeof entry?.updateGuidance === 'string' && entry.updateGuidance.trim().length > 0) return true;
+  if (kind === 'harness') {
+    const lbl = typeof entry?.updateAction?.label === 'string' ? entry.updateAction.label.trim() : '';
+    if (lbl && lbl !== 'Manual update required') return true;
+  }
+  return false;
+};
+
+/**
+ * Non-circular seeded-version & actionability oracle (#723): derives expected updates purely from
+ * the seeded downlevel version vs. the expected target version (NEVER trusting hm's own `outdated`
+ * flag). Asserts every installed downlevel runtime/utility/harness reports `outdated: true` (or
+ * `updateStatus: 'outdated'` for harnesses) AND exposes either an executable `updateAction` or a
+ * non-empty actionable `updateGuidance`.
+ *
+ * @param {{
+ *   seeded: Array<{ id: string, kind: string, from: string, target?: string | null, requireGuidance?: boolean }>,
+ *   statusJson: any,
+ *   target?: string | null,
+ *   nodeLtsTarget?: string | null,
+ *   command?: string,
+ * }} opts
+ * @returns {{ id: string, kind: string, item: string, command: string, detail: string }[]}
+ */
+export function checkSeededDownlevelActionability({
+  seeded,
+  statusJson,
+  target = null,
+  nodeLtsTarget = null,
+  command = 'hm status',
+}) {
+  const out = [];
+  const harnessList = Array.isArray(statusJson)
+    ? statusJson
+    : Array.isArray(statusJson?.harnesses)
+      ? statusJson.harnesses
+      : [];
+  const utilityList = Array.isArray(statusJson?.utilities) ? statusJson.utilities : [];
+  const harnesses = new Map(harnessList.filter((h) => h && typeof h.id === 'string').map((h) => [h.id, h]));
+  const utilities = new Map(utilityList.filter((u) => u && typeof u.id === 'string').map((u) => [u.id, u]));
+
+  for (const item of Array.isArray(seeded) ? seeded : []) {
+    if (!item || typeof item.id !== 'string' || !item.id) continue;
+    const kind = item.kind === 'harness' ? 'harness' : 'utility';
+    if (Object.hasOwn(DOCUMENTED_NO_LATEST_REASONS, item.id) && item.overrideNoLatest !== true) continue;
+    const expectedTarget =
+      item.target !== undefined ? item.target : item.id === 'util-node' ? nodeLtsTarget : target;
+    if (!expectedTarget || !item.from) continue;
+    const cmp = compareSemver(item.from, expectedTarget);
+    if (cmp === null || cmp >= 0) continue;
+
+    const observed = kind === 'harness' ? harnesses.get(item.id) : utilities.get(item.id);
+    if (!observed || !observed.installed) {
+      out.push({
+        id: 'downlevel-not-detected',
+        kind,
+        item: item.id,
+        command,
+        detail: `${item.id}@${item.from} was seeded downlevel (< ${expectedTarget}) but hm did not detect it as installed`,
+      });
+      continue;
+    }
+    if (!observed.latestVersion) {
+      out.push({
+        id: 'downlevel-missing-latest',
+        kind,
+        item: item.id,
+        command,
+        detail: `${item.id}@${item.from} reported latestVersion: null (expected ${expectedTarget})`,
+      });
+      continue;
+    }
+    const isMarkedOutdated =
+      kind === 'harness' ? observed.updateStatus === 'outdated' || observed.outdated === true : observed.outdated === true;
+    if (!isMarkedOutdated) {
+      out.push({
+        id: 'downlevel-not-outdated',
+        kind,
+        item: item.id,
+        command,
+        detail: `${item.id}@${item.from} (< ${expectedTarget}) reported outdated=${observed.outdated} updateStatus=${observed.updateStatus}`,
+      });
+    }
+    if (item.requireGuidance !== false && !hasExecutableUpdateAction(observed) && !hasActionableUpdateGuidance(observed, kind)) {
+      out.push({
+        id: 'downlevel-not-actionable',
+        kind,
+        item: item.id,
+        command,
+        detail: `${item.id}@${item.from} is downlevel (< ${expectedTarget}) but exposes neither an executable updateAction nor non-empty updateGuidance`,
+      });
+    }
+  }
+  return out;
+}
+
+/**
+ * Prerequisite-chain actionability invariant (#723): every catalog install with missing
+ * prerequisites on a given platform/environment must resolve either a native distro package
+ * manager or an executable single-prompt ordered `installPlan` — never a dead-end `"install X
+ * first"` refusal (`plan.blocked !== null`).
+ *
+ * @param {{
+ *   registry: { utilities?: any[], mcps?: any[], lsps?: any[] },
+ *   harnesses?: any[],
+ *   platform: string,
+ *   hasBrew?: boolean,
+ *   brewCmd?: string | null,
+ *   nativePackageManager?: { manager: string, path: string, sudoPath?: string | null, isRoot?: boolean } | null,
+ *   isCommandAvailable?: (cmd: string) => boolean,
+ *   command?: string,
+ * }} opts
+ * @returns {{ id: string, kind: string, item: string, command: string, detail: string }[]}
+ */
+export function checkPrerequisiteChainActionability({
+  registry,
+  harnesses = [],
+  platform,
+  hasBrew = false,
+  brewCmd = hasBrew ? 'brew' : null,
+  nativePackageManager = null,
+  isCommandAvailable = () => false,
+  command = 'hm install <id>',
+}) {
+  const out = [];
+  const resolveOpts = { platform, hasBrew, brewCmd, nativePackageManager };
+  const planOpts = { ...resolveOpts, registry, isCommandAvailable };
+
+  const checkEntry = (entry, kind, act) => {
+    if (!act?.cmd) return;
+    if (act.nativePackageManager) return;
+    const plan = buildInstallPlan({ ...entry, defaultInstall: act }, planOpts);
+    if (plan.blocked) {
+      out.push({
+        id: 'prerequisite-dead-end',
+        kind,
+        item: String(entry?.id || ''),
+        command,
+        detail: `${entry?.id} on ${platform} (${nativePackageManager?.manager || (hasBrew ? 'brew' : 'bare')}) hit a dead-end prerequisite refusal on ${plan.blocked.catalogId} (${plan.blocked.tool})`,
+      });
+      return;
+    }
+    const unexecutable = plan.steps.find((s) => !s.installAction?.cmd);
+    if (unexecutable) {
+      out.push({
+        id: 'prerequisite-unexecutable-step',
+        kind,
+        item: String(entry?.id || ''),
+        command,
+        detail: `${entry?.id} installPlan step ${unexecutable.id} has no executable command`,
+      });
+    }
+  };
+
+  for (const [kind, list] of [
+    ['utility', registry?.utilities || []],
+    ['mcp', registry?.mcps || []],
+    ['lsp', registry?.lsps || []],
+  ]) {
+    for (const entry of list) {
+      const act = resolveRegistryInstallAction(entry, kind, resolveOpts);
+      checkEntry(entry, kind, act);
+    }
+  }
+  for (const h of harnesses || []) {
+    const act = resolveHarnessInstallSpec(h, resolveOpts);
+    checkEntry(h, 'harness', act);
+  }
+  return out;
 }

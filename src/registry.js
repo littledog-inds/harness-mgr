@@ -23,12 +23,25 @@ import {
   REGISTRY_SUB_CATEGORIES,
   VALID_SUB_CATEGORIES,
 } from './catalog.js';
+import {
+  NATIVE_LINUX_PACKAGE_MANAGERS,
+  NATIVE_LINUX_PACKAGE_MANAGER_IDS,
+  buildNativeLinuxPackageInstallAction,
+  resolveBuiltinUnixCoreFallback,
+  resolveNativeLinuxPackageManager,
+  validateLinuxPackages,
+} from './linux-packages.js';
 
 export {
   SKILL_CATEGORIES,
   VALID_SKILL_CATEGORIES,
   REGISTRY_SUB_CATEGORIES,
   VALID_SUB_CATEGORIES,
+  NATIVE_LINUX_PACKAGE_MANAGERS,
+  NATIVE_LINUX_PACKAGE_MANAGER_IDS,
+  buildNativeLinuxPackageInstallAction,
+  resolveNativeLinuxPackageManager,
+  validateLinuxPackages,
 };
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -532,51 +545,7 @@ export function validateInstallAction(raw) {
   return { label, cmd, args };
 }
 
-// Native Linux package managers in preference order, each at fixed absolute paths (never resolved via PATH,
-// so a checkout or user-writable PATH entry cannot stand in for the system package manager).
-/** @type {ReadonlyArray<{ id: string, bins: readonly string[], args: readonly string[], hiddenArgs?: readonly string[] }>} */
-const NATIVE_LINUX_PACKAGE_MANAGERS = Object.freeze([
-  // No `env` wrapper: sudo must see `/usr/bin/apt-get install ...` so `NOPASSWD: /usr/bin/apt-get` and
-  // `NOPASSWD: /usr/bin/apt-get install *` sudoers rules both match (which also rules out DEBIAN_FRONTEND).
-  // stdin is closed, so dpkg keeps existing conffiles instead of prompting. A debconf question falls back to the
-  // Teletype frontend, which reads EOF and takes the default; that is best-effort and can print warnings.
-  Object.freeze({
-    id: 'apt',
-    bins: Object.freeze(['/usr/bin/apt-get']),
-    hiddenArgs: Object.freeze(['-o', 'Dpkg::Options::=--force-confdef', '-o', 'Dpkg::Options::=--force-confold']),
-    args: Object.freeze(['install', '-y']),
-  }),
-  Object.freeze({ id: 'dnf', bins: Object.freeze(['/usr/bin/dnf']), args: Object.freeze(['install', '-y']) }),
-  Object.freeze({
-    id: 'pacman',
-    bins: Object.freeze(['/usr/bin/pacman']),
-    args: Object.freeze(['-S', '--needed', '--noconfirm']),
-  }),
-  Object.freeze({ id: 'apk', bins: Object.freeze(['/sbin/apk', '/usr/sbin/apk', '/usr/bin/apk']), args: Object.freeze(['add']) }),
-]);
-/** @type {readonly string[]} */
-const NATIVE_LINUX_PACKAGE_MANAGER_IDS = Object.freeze(NATIVE_LINUX_PACKAGE_MANAGERS.map((m) => m.id));
-const SUDO_BINS = Object.freeze(['/usr/bin/sudo', '/bin/sudo']);
 const NATIVE_CANDIDATE = Symbol('native-linux-package');
-// Debian/RPM/Arch/Alpine package names: lowercase alphanumerics plus `+._-`, never a leading dash.
-const NATIVE_PKG_NAME_RE = /^[a-z0-9][a-z0-9+._-]{0,63}$/;
-
-/**
- * Validate a utility's `linuxPackages` map (`{ apt?, dnf?, pacman?, apk? }`, each a package name or a list of
- * 1-3 names). Returns a frozen `{ manager: string[] }` map, or `null` when the field is absent or malformed.
- */
-export function validateLinuxPackages(raw) {
-  if (!isPlainObject(raw)) return null;
-  const out = {};
-  for (const [key, val] of Object.entries(raw)) {
-    if (!NATIVE_LINUX_PACKAGE_MANAGER_IDS.includes(key)) return null;
-    const list = typeof val === 'string' ? [val] : val;
-    if (!Array.isArray(list) || list.length === 0 || list.length > 3) return null;
-    if (!list.every((p) => typeof p === 'string' && NATIVE_PKG_NAME_RE.test(p) && !p.includes('..'))) return null;
-    out[key] = Object.freeze([...new Set(list)]);
-  }
-  return Object.keys(out).length > 0 ? Object.freeze(out) : null;
-}
 
 function validateEntry(raw, kind) {
   if (!isPlainObject(raw)) return null;
@@ -1898,69 +1867,6 @@ export function resolveHomebrewExecutable(opts = {}) {
   return null;
 }
 
-function isExecutableFileSync(fsOps, cand) {
-  try {
-    if (!fsOps.statSync(cand).isFile()) return false;
-    if (typeof fsOps.accessSync === 'function') fsOps.accessSync(cand, fs.constants.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Detect the host's native Linux package manager (`apt`, `dnf`, `pacman`, `apk`) and how to elevate it.
- * Returns `{ manager, path, sudoPath, isRoot }` or `null` (not Linux, sandbox session, no manager, or no
- * root and no `sudo`). Only fixed system paths are probed; PATH is never consulted.
- */
-export function resolveNativeLinuxPackageManager(opts = {}) {
-  const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
-  if (platform !== 'linux') return null;
-  const env = opts.env || process.env;
-  // A sandbox session (#443) must never reach the host's system package manager.
-  if (env?.HM_SANDBOX_ROOT) return null;
-  const fsOps = opts.fs || fs;
-  const isRoot =
-    typeof opts.isRoot === 'boolean' ? opts.isRoot : typeof process.geteuid === 'function' && process.geteuid() === 0;
-  for (const mgr of NATIVE_LINUX_PACKAGE_MANAGERS) {
-    const bin = mgr.bins.find((cand) => isExecutableFileSync(fsOps, cand));
-    if (!bin) continue;
-    const sudoPath = isRoot ? null : SUDO_BINS.find((cand) => isExecutableFileSync(fsOps, cand)) || null;
-    if (!isRoot && !sudoPath) return null;
-    return { manager: mgr.id, path: bin, sudoPath, isRoot };
-  }
-  return null;
-}
-
-/**
- * Build a `shell: false` install action for `pkgs` with a detected native package manager. Without root it runs
- * `sudo -n` (non-interactive: hm streams output with stdin closed, so sudo must not wait on a password prompt);
- * `manualHint` carries the interactive command to show when sudo needs a password.
- *
- * @feature subprocess
- * @boundary Builds the elevated (`sudo -n`) native package-manager install argv from fixed system paths and validated package names only.
- */
-export function buildNativeLinuxPackageInstallAction(native, pkgs) {
-  const mgr = NATIVE_LINUX_PACKAGE_MANAGERS.find((m) => m.id === native?.manager);
-  if (!mgr || typeof native.path !== 'string' || !Array.isArray(pkgs) || pkgs.length === 0) return null;
-  const hiddenArgs = mgr.hiddenArgs || [];
-  const argv = [native.path, ...mgr.args, ...hiddenArgs, ...pkgs];
-  const shown = [path.posix.basename(native.path), ...mgr.args, ...hiddenArgs, ...pkgs].join(' ');
-  // The interactive command a user runs by hand has a TTY, so it needs none of the stdin-closed overrides.
-  const shownCmd = [path.posix.basename(native.path), ...mgr.args, ...pkgs].join(' ');
-  if (native.isRoot) {
-    return { label: shown, cmd: argv[0], args: argv.slice(1), nativePackageManager: mgr.id, manualHint: shownCmd };
-  }
-  if (typeof native.sudoPath !== 'string') return null;
-  return {
-    label: `sudo -n ${shown}`,
-    cmd: native.sudoPath,
-    args: ['-n', ...argv],
-    nativePackageManager: mgr.id,
-    manualHint: `sudo ${shownCmd}`,
-  };
-}
-
 /**
  * Convert a validated registry entry's install specification into an executable action object.
  *
@@ -2092,6 +1998,8 @@ export function resolveRegistryInstallAction(entry, kind, opts = {}) {
   }
   const chosen = selectEligible(orderedCandidates);
   if (chosen) return chosen;
+  const unixFallback = resolveBuiltinUnixCoreFallback(entry, kind, platform, opts);
+  if (unixFallback) return unixFallback;
   return {
     label: entry.homepage ? `See ${entry.homepage}` : 'Manual install',
     cmd: null,

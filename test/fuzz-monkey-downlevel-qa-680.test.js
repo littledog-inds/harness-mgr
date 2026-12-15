@@ -105,7 +105,7 @@ test('#680 plan: seeds cover every named harness plus utilities, MCP servers, LS
 });
 
 test('#680 plan: package-manager profiles vary per platform, including apt-only without brew', () => {
-  assert.deepEqual(profilesFor('linux'), ['apt-only', 'linuxbrew', 'npm-only', 'polyglot']);
+  assert.deepEqual(profilesFor('linux'), ['apt-only', 'dnf-only', 'yum-only', 'zypper-only', 'pacman-only', 'apk-only', 'linuxbrew', 'npm-only', 'polyglot']);
   assert.deepEqual(profilesFor('darwin'), ['brew', 'npm-only', 'polyglot']);
   assert.deepEqual(profilesFor('win32'), ['winget-only', 'winget-dev', 'npm-only', 'polyglot']);
   assert.deepEqual(profilesFor('freebsd'), profilesFor('linux'));

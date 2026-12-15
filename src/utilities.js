@@ -17,6 +17,7 @@ import {
 } from './fs-safe.js';
 import { captureSubprocess, captureSubprocessSync } from './subprocess.js';
 import { nodeTarballLayout } from './node-tarball-layout.js';
+import { detectPythonToolOwner } from './python-tool-owner.js';
 import { attachCachedNodeUtility, buildNodeUtilityAction, classifyNodeUtilitySource, classifyNodeVersionManagerSource, finishNodeUtilityProbe, refreshNodeUtility, resolveNodeWingetUninstallId } from './node-utility.js';
 import { getActiveRegistry, loadBundledRegistry, resolveRegistryInstallAction, validateInstallAction } from './registry.js';
 import { formatWorksWith } from './discover.js';
@@ -1094,6 +1095,18 @@ export function describeUtilityPackageOwner(u, source, activePath, opts = {}) {
     // absent: only an explicit catalog `chocoPkg` yields a command, never a guess from the command name.
     const guess = isSafeOsPkgName(u?.chocoPkg) ? u.chocoPkg : null;
     return { osPackageManager: 'choco', osPackageName: guess, updateGuidance: buildUtilityUpdateGuidance('choco', guess) };
+  }
+  const realpathSyncFn = typeof opts.realpathSync === 'function' ? opts.realpathSync : fs.realpathSync;
+  let resolvedPath = activePath;
+  try { resolvedPath = realpathSyncFn(activePath); } catch { resolvedPath = activePath; }
+  const pyOwner = detectPythonToolOwner({
+    realPath: resolvedPath,
+    platform: typeof opts.platform === 'string' ? opts.platform : process.platform,
+    env: opts.env || process.env,
+    home: typeof opts.homeDir === 'string' ? opts.homeDir : HOME,
+  });
+  if (pyOwner?.manager === 'pipx') {
+    return { osPackageManager: 'pipx', osPackageName: pyOwner.packageName, updateGuidance: `pipx upgrade ${pyOwner.packageName}` };
   }
   return none;
 }
@@ -2505,7 +2518,7 @@ function scanInstalledUtilitiesWithContext(opts, scanCtx) {
     };
     const source = installed ? classifyUtilitySource(activePath, activeDir, inPath, npmBinDir, classifyOpts) : null;
     const pkgOwner = installed
-      ? describeUtilityPackageOwner(u, source, activePath, { osPkgResolver })
+      ? describeUtilityPackageOwner(u, source, activePath, { ...platformOpt, osPkgResolver, env: scanCtx.envObj, homeDir })
       : { osPackageManager: null, osPackageName: null, updateGuidance: null };
     const bundledInfo =
       installed && typeof source === 'string' && source.startsWith('bundled (')
