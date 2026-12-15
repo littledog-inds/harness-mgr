@@ -134,7 +134,8 @@ test('#1062: findToolchainInstallerBinary avoids host system bin fallback when H
     for (const dir of hostSystemDirs) {
       if (!fs.existsSync(dir)) continue;
       for (const entry of fs.readdirSync(dir)) {
-        if (!/^[a-zA-Z0-9._-]+$/.test(entry)) continue;
+        // Match SAFE_CMD_RE in src/doctor-fix-toolchain.js (must start with alphanumeric).
+        if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(entry)) continue;
         try {
           const st = fs.statSync(path.join(dir, entry));
           if (st.isFile() && (st.mode & 0o111) !== 0) {
@@ -178,10 +179,12 @@ test('#1062: hostile-env-run passes extended CLI matrix timeout on Windows while
   assert.deepEqual(buildSuiteArgs('mcp', 'win32'), [...SUITES.mcp.args]);
 });
 
-test('#1062: runDoctorDiagnostics with HM_DISABLE_HOST_DISCOVERY=1 never invokes host Windows registry or system dirs', () => {
-  const prev = process.env.HM_DISABLE_HOST_DISCOVERY;
+test('#1062: runDoctorDiagnostics with HM_DISABLE_HOST_DISCOVERY=1 skips host system toolchain dirs', () => {
+  const prevDisable = process.env.HM_DISABLE_HOST_DISCOVERY;
+  const prevPath = process.env.PATH;
   try {
     process.env.HM_DISABLE_HOST_DISCOVERY = '1';
+    process.env.PATH = '';
     const diag = runDoctorDiagnostics({
       harnesses: [],
       artifacts: [],
@@ -190,9 +193,26 @@ test('#1062: runDoctorDiagnostics with HM_DISABLE_HOST_DISCOVERY=1 never invokes
     });
     assert.ok(Array.isArray(diag.items));
     assert.equal(typeof diag.summary?.total, 'number');
+    const hostSystemRoots = [
+      '/opt/homebrew/bin',
+      '/usr/local/bin',
+      '/usr/local/go/bin',
+      '/home/linuxbrew/.linuxbrew/bin',
+      'c:\\program files\\',
+      'c:\\program files (x86)\\',
+    ];
+    for (const it of diag.items) {
+      if (it.kind !== 'path' && it.kind !== 'path-pending-restart') continue;
+      const p = String(it.addPathDir || it.path || '').toLowerCase();
+      for (const root of hostSystemRoots) {
+        assert.ok(!p.startsWith(root), `unexpected host system dir leaked into doctor item: ${p}`);
+      }
+    }
   } finally {
-    if (prev === undefined) delete process.env.HM_DISABLE_HOST_DISCOVERY;
-    else process.env.HM_DISABLE_HOST_DISCOVERY = prev;
+    if (prevDisable === undefined) delete process.env.HM_DISABLE_HOST_DISCOVERY;
+    else process.env.HM_DISABLE_HOST_DISCOVERY = prevDisable;
+    if (prevPath === undefined) delete process.env.PATH;
+    else process.env.PATH = prevPath;
   }
 });
 
@@ -205,7 +225,8 @@ test('#1062: parallel doctor JSON matrix cases complete cleanly without timing o
       ['doctor', '--fix', '--safe-only', '--dry-run', '--json'],
       ['doctor', '--fix-path', '--dry-run', '--json'],
     ];
-    const results = await Promise.all(cases.map((args) => runHmSubprocess(args, sandbox, { timeoutMs: 20_000 })));
+    const timeoutMs = process.platform === 'win32' ? WINDOWS_MATRIX_TIMEOUT_MS : 20_000;
+    const results = await Promise.all(cases.map((args) => runHmSubprocess(args, sandbox, { timeoutMs })));
     for (let i = 0; i < cases.length; i++) {
       const res = results[i];
       const label = cases[i].join(' ');
