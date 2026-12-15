@@ -679,6 +679,7 @@ function mutationBackupOptions(opts, paths = [], fileTargets = null) {
    ...(opts.expectedFileIds ? { expectedFileIds: opts.expectedFileIds } : {}),
     ...(opts.signal ? { signal: opts.signal } : {}),
     ...(opts.maxSnapshotCompressedBytes ? { maxSnapshotCompressedBytes: opts.maxSnapshotCompressedBytes } : {}),
+    ...(Array.isArray(opts.keepSnapshotIds) && opts.keepSnapshotIds.length > 0 ? { keepSnapshotIds: opts.keepSnapshotIds } : {}),
     stopAtStoreCap: true,
   };
 }
@@ -833,16 +834,14 @@ export function withPreMutationSnapshot(action, getTargets, mutate, opts = {}) {
     if (signal?.aborted) return { ok: false, cancelled: true, code: 130, error: 'Cancelled' };
     if (opts.when && !opts.when(...args)) return mutate(...args);
     const batch = args.find((a) => a?.mutationBatch)?.mutationBatch;
+    const keepSnapshotIds = args.find((a) => Array.isArray(a?.keepSnapshotIds) && a.keepSnapshotIds.length > 0)?.keepSnapshotIds;
+    const snapOpts = { ...opts, signal, ...(keepSnapshotIds ? { keepSnapshotIds } : {}) };
     let res;
     let warn = true;
     try {
-      if (batch) {
-        const shared = await batchSnapshot(batch, action, { ...opts, signal }, () => getTargets(...args));
-        res = shared.res;
-        warn = shared.first;
-      } else {
-        res = await snapshotBeforeMutation(action, await getTargets(...args), { ...opts, signal });
-      }
+      const shared = batch ? await batchSnapshot(batch, action, snapOpts, () => getTargets(...args)) : null;
+      res = shared ? shared.res : await snapshotBeforeMutation(action, await getTargets(...args), snapOpts);
+      if (shared) warn = shared.first;
     } catch (err) {
       res = { ok: false, error: err?.message || String(err) };
     }
@@ -1096,9 +1095,10 @@ export function createGuardedMutators(updater, selfUpdate) {
       const checkKept = opts?.keptPath ? watchKeptInstall(opts.keptPath) : null;
       const signal = opts?.signal;
       // A bulk dedupe shares one snapshot (`mutationBatch`), so it spends one retention slot.
+      const dedupeSnapOpts = { signal, ...(Array.isArray(opts?.keepSnapshotIds) && opts.keepSnapshotIds.length > 0 ? { keepSnapshotIds: opts.keepSnapshotIds } : {}) };
       const backup = opts?.mutationBatch
-        ? (await batchSnapshot(opts.mutationBatch, 'dedupe', { signal })).res
-        : await snapshotBeforeMutation('dedupe', await harnessBackupTargetsAsync(ids), { signal });
+        ? (await batchSnapshot(opts.mutationBatch, 'dedupe', dedupeSnapOpts)).res
+        : await snapshotBeforeMutation('dedupe', await harnessBackupTargetsAsync(ids), dedupeSnapOpts);
       // `local-npm-dir` removal never looks at the signal, so check it here.
       if (opts?.signal?.aborted) return { ok: false, cancelled: true, code: 130, error: 'Cancelled' };
       let unsafe;
@@ -1130,7 +1130,7 @@ export function createGuardedMutators(updater, selfUpdate) {
       for (const p of doomed) before.set(p, await treeIdentity(p));
       if (signal?.aborted) return cancelled;
       // Leftover binaries are excluded from backups by design, so skips are expected here.
-      const backup = await snapshotBeforeMutation('clean', doomed, { allowSkipped: true, signal });
+      const backup = await snapshotBeforeMutation('clean', doomed, { allowSkipped: true, signal, ...(Array.isArray(opts?.keepSnapshotIds) && opts.keepSnapshotIds.length > 0 ? { keepSnapshotIds: opts.keepSnapshotIds } : {}) });
       if (signal?.aborted) return cancelled;
       // Destructive (#644): a failed backup removes nothing unless forced, or repeated where allowed.
       const gate = opts?.force === true ? { proceed: true } : opts?.repeatOverrides ? gateClean(JSON.stringify(doomed), backup) : { proceed: backup.ok };

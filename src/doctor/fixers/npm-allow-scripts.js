@@ -6,6 +6,7 @@ import {
   AUTO_BACKUP_MOD_URL,
   FIX_TIERS,
   UPDATER_MOD_URL,
+  collectBatchKeepSnapshotIds,
   isRemoteOrWslUncPathLocal,
   isWslUncPathLocal,
   loadLazyMod,
@@ -137,6 +138,7 @@ export async function applyNpmAllowScriptsFix(plan, opts = {}) {
     : plan.spec
       ? [plan.spec]
       : [];
+  const keepSnapshotIds = collectBatchKeepSnapshotIds(opts);
   const res = await approveAndRebuildNpmScripts({
     pkgNames: Array.isArray(plan.pkgNames) ? plan.pkgNames : [],
     specs,
@@ -144,6 +146,7 @@ export async function applyNpmAllowScriptsFix(plan, opts = {}) {
     rebuild: Boolean(opts.rebuild),
     onLine: opts.onLine || (() => {}),
     signal: opts.signal || null,
+    ...(keepSnapshotIds.length > 0 ? { keepSnapshotIds } : {}),
     ...(typeof opts.spawnFn === 'function' ? { spawnFn: opts.spawnFn } : {}),
     ...(typeof opts.runCommand === 'function' ? { runCommand: opts.runCommand } : {}),
   });

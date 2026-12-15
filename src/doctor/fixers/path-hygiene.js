@@ -19,6 +19,7 @@ import {
   FIX_TIERS,
   POSIX_SHARED_TMP_ROOT_RE,
   UPDATER_MOD_URL,
+  collectBatchKeepSnapshotIds,
   isRemoteOrWslUncPathLocal,
   isWslUncPathLocal,
   invokeBackupStrict,
@@ -517,7 +518,7 @@ export async function applyPathHygieneFix(plan, opts = {}) {
     const writeRes = await adapter.writeUserPath(cleaned.cleanedPath, cur.kind);
     if (writeRes && writeRes.ok === false) return { ...plan, ok: false, status: 'failed', error: writeRes.error || 'Failed to write User PATH' };
     return {
-      ...plan, ok: true, status: 'applied', backupId: backup.backupId, valueKind: cur.kind, removedDead: cleaned.removedDead, removedDuplicates: cleaned.removedDuplicates,
+      ...plan, ok: true, status: 'applied', backupId: backup.backupId, manualRollbackOnly: true, valueKind: cur.kind, removedDead: cleaned.removedDead, removedDuplicates: cleaned.removedDuplicates,
       message: `Cleaned User PATH: removed ${cleaned.removedDead.length} dead, ${cleaned.removedDuplicates.length} duplicate entry(ies) (preserved ${cur.kind}; backup: ${backup.backupId})`,
     };
   } catch (err) {
@@ -690,6 +691,7 @@ export async function applyAddToPathFix(plan, opts = {}) {
   const posixProfile = platform !== 'win32' ? updaterMod.resolveUserPathProfile?.({ isWin: false })?.profilePath || null : null;
   const profileBeforeSha256 = posixProfile ? computeFileSha256Safe(posixProfile, { fsOps: opts.fsOps }) : null;
   const lines = [];
+  const keepSnapshotIds = collectBatchKeepSnapshotIds(opts);
   const res = await fn(
     trust.dir,
     (line) => {
@@ -697,18 +699,78 @@ export async function applyAddToPathFix(plan, opts = {}) {
       if (typeof opts.onLine === 'function') opts.onLine(line, false);
     },
     // A fix-all run appends every PATH line to the same profile: one snapshot covers them all.
-    { signal: opts.signal, requireBackup: opts.requireBackup === true, ...(opts.batches?.path ? { mutationBatch: opts.batches.path } : {}) }
+    {
+      signal: opts.signal,
+      requireBackup: opts.requireBackup === true,
+      ...(opts.batches?.path ? { mutationBatch: opts.batches.path } : {}),
+      ...(keepSnapshotIds.length > 0 ? { keepSnapshotIds } : {}),
+    }
   );
   if (!res?.ok) {
     return { ...plan, ok: false, status: 'failed', error: res?.error || lines.join(' ') || 'Failed to add directory to PATH' };
   }
   const modifiedProfile = res.profilePath || posixProfile;
+  const writeTimeBeforeSha = typeof res.beforeSha256 === 'string' && /^[0-9a-f]{64}$/i.test(res.beforeSha256.trim()) ? res.beforeSha256.trim().toLowerCase() : null;
+  const writeTimeSha = typeof res.afterSha256 === 'string' && /^[0-9a-f]{64}$/i.test(res.afterSha256.trim()) ? res.afterSha256.trim().toLowerCase() : null;
+  const writeTimeBeforeMode = platform !== 'win32' && Number.isInteger(res.beforeMode) && res.beforeMode >= 0 && res.beforeMode <= 0o777 ? res.beforeMode : null;
+  const writeTimeMode = platform !== 'win32' && Number.isInteger(res.afterMode) && res.afterMode >= 0 && res.afterMode <= 0o777 ? res.afterMode : null;
+  let rollbackPreimageVerified = false;
+  if (modifiedProfile && writeTimeSha && writeTimeBeforeSha) {
+    const absProf = path.resolve(modifiedProfile);
+    const batchChain = opts.batches?.path?.lastVerifiedProfileSha256;
+    const batchModeChain = opts.batches?.path?.lastVerifiedProfileMode;
+    if (batchChain instanceof Map && batchChain.has(absProf)) {
+      const modeMatch =
+        platform === 'win32' ||
+        (writeTimeBeforeMode !== null &&
+          writeTimeMode !== null &&
+          writeTimeMode === writeTimeBeforeMode &&
+          batchModeChain instanceof Map &&
+          batchModeChain.get(absProf) === writeTimeBeforeMode);
+      rollbackPreimageVerified = batchChain.get(absProf) === writeTimeBeforeSha && modeMatch;
+    } else if (res.backupId) {
+      try {
+        const { getBackupSnapshotAsync } = await loadLazyMod('backup', BACKUP_MOD_URL);
+        const snapRes = await getBackupSnapshotAsync(res.backupId, {
+          ...(opts.backupDir || opts.storeDir ? { storeDir: opts.backupDir || opts.storeDir } : {}),
+          ...(opts.homeDir ? { homeDir: opts.homeDir } : {}),
+        });
+        const entries = Array.isArray(snapRes?.snapshot?.entries) ? snapRes.snapshot.entries : [];
+        const matchEntry = entries.find((e) => e?.kind === 'file' && typeof e.path === 'string' && normalizeFsPath(path.resolve(e.path)) === normalizeFsPath(absProf));
+        const shaMatch = Boolean(matchEntry && typeof matchEntry.sha256 === 'string' && matchEntry.sha256.toLowerCase() === writeTimeBeforeSha);
+        const snapMode = Number.isInteger(matchEntry?.mode) ? matchEntry.mode & 0o777 : null;
+        const modeMatch =
+          platform === 'win32' ||
+          (snapMode !== null &&
+            writeTimeBeforeMode !== null &&
+            writeTimeMode !== null &&
+            writeTimeBeforeMode === snapMode &&
+            writeTimeMode === snapMode);
+        rollbackPreimageVerified = shaMatch && modeMatch;
+      } catch {
+        // Snapshot lookup failed; leave automatic rollback preimage unverified.
+        rollbackPreimageVerified = false;
+      }
+    }
+    if (rollbackPreimageVerified && opts.batches?.path) {
+      if (!(opts.batches.path.lastVerifiedProfileSha256 instanceof Map)) opts.batches.path.lastVerifiedProfileSha256 = new Map();
+      opts.batches.path.lastVerifiedProfileSha256.set(absProf, writeTimeSha);
+      if (platform !== 'win32' && writeTimeMode !== null) {
+        if (!(opts.batches.path.lastVerifiedProfileMode instanceof Map)) opts.batches.path.lastVerifiedProfileMode = new Map();
+        opts.batches.path.lastVerifiedProfileMode.set(absProf, writeTimeMode);
+      }
+    }
+  }
   return {
     ...plan,
     ok: true,
     status: 'applied',
-    ...(modifiedProfile ? { targetPath: modifiedProfile, addPathDir: trust.dir } : {}),
-    ...(profileBeforeSha256 ? { beforeSha256: profileBeforeSha256 } : {}),
+    ...(modifiedProfile ? { targetPath: modifiedProfile, addPathDir: trust.dir } : { manualRollbackOnly: true }),
+    ...(writeTimeBeforeSha || profileBeforeSha256 ? { beforeSha256: writeTimeBeforeSha || profileBeforeSha256 } : {}),
+    ...(writeTimeSha ? { afterSha256: writeTimeSha } : {}),
+    ...(modifiedProfile && writeTimeSha && rollbackPreimageVerified ? { afterSha256ByPath: { [path.resolve(modifiedProfile)]: writeTimeSha } } : {}),
+    ...(modifiedProfile && writeTimeSha && rollbackPreimageVerified && writeTimeMode !== null ? { afterModeByPath: { [path.resolve(modifiedProfile)]: writeTimeMode } } : {}),
+    ...(typeof res.addedProcessPathDir === 'string' && res.addedProcessPathDir ? { addedProcessPathDir: res.addedProcessPathDir } : {}),
     ...(res.backupId ? { backupId: res.backupId } : {}),
     message: lines[lines.length - 1] || `Added ${trust.dir} to User PATH`,
   };

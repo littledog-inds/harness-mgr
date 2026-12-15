@@ -287,6 +287,27 @@ export function killSurvivingProcessGroup(pgid) {
 }
 
 /**
+ * Append a subprocess stream chunk within per-stream and combined byte budgets.
+ * @param {Buffer[]} chunks
+ * @param {Buffer | string} chunk
+ * @param {number} streamLen
+ * @param {number} maxStreamBytes
+ * @param {number} combinedLen
+ * @param {number} maxCombinedBytes
+ * @returns {{ added: number, truncated: boolean }}
+ */
+function appendCaptureChunk(chunks, chunk, streamLen, maxStreamBytes, combinedLen, maxCombinedBytes) {
+  const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+  let budget = maxStreamBytes - streamLen;
+  if (maxCombinedBytes > 0) budget = Math.min(budget, maxCombinedBytes - combinedLen);
+  const truncated = buf.length > Math.max(0, budget);
+  if (budget <= 0) return { added: 0, truncated };
+  const slice = buf.length > budget ? buf.subarray(0, budget) : buf;
+  chunks.push(slice);
+  return { added: slice.length, truncated };
+}
+
+/**
  * Run a subprocess asynchronously with `shell: false`, timeout, `AbortSignal`,
  * Windows hide, bounded stdout/stderr capture, and signal-aware exit handling.
  *
@@ -317,6 +338,7 @@ export function killSurvivingProcessGroup(pgid) {
  *   timedOut: boolean,
  *   aborted: boolean,
  *   truncated?: boolean,
+ *   stderrTruncated?: boolean,
  *   error: string | null,
  * }>}
  * @feature subprocess
@@ -374,6 +396,7 @@ export function captureSubprocess(cmd, args = [], opts = {}) {
     let errLen = 0;
     let combinedLen = 0;
     let stdoutTruncated = false;
+    let stderrTruncated = false;
     let settled = false;
     let terminated = false;
     let child = null;
@@ -415,6 +438,7 @@ export function captureSubprocess(cmd, args = [], opts = {}) {
         timedOut,
         aborted,
         truncated: stdoutTruncated,
+        stderrTruncated,
         error,
       });
     };
@@ -481,31 +505,18 @@ export function captureSubprocess(cmd, args = [], opts = {}) {
 
       child.stdout?.on?.('data', (d) => {
         if (settled || !d) return;
-        const buf = Buffer.isBuffer(d) ? d : Buffer.from(String(d));
-        let budget = maxStdoutBytes - outLen;
-        if (maxCombinedBytes > 0) {
-          budget = Math.min(budget, maxCombinedBytes - combinedLen);
-        }
-        if (buf.length > Math.max(0, budget)) stdoutTruncated = true;
-        if (budget <= 0) return;
-        const slice = buf.length > budget ? buf.subarray(0, budget) : buf;
-        outChunks.push(slice);
-        outLen += slice.length;
-        combinedLen += slice.length;
+        const r = appendCaptureChunk(outChunks, d, outLen, maxStdoutBytes, combinedLen, maxCombinedBytes);
+        if (r.truncated) stdoutTruncated = true;
+        outLen += r.added;
+        combinedLen += r.added;
       });
 
       child.stderr?.on?.('data', (d) => {
         if (settled || !d) return;
-        const buf = Buffer.isBuffer(d) ? d : Buffer.from(String(d));
-        let budget = maxStderrBytes - errLen;
-        if (maxCombinedBytes > 0) {
-          budget = Math.min(budget, maxCombinedBytes - combinedLen);
-        }
-        if (budget <= 0) return;
-        const slice = buf.length > budget ? buf.subarray(0, budget) : buf;
-        errChunks.push(slice);
-        errLen += slice.length;
-        combinedLen += slice.length;
+        const r = appendCaptureChunk(errChunks, d, errLen, maxStderrBytes, combinedLen, maxCombinedBytes);
+        if (r.truncated) stderrTruncated = true;
+        errLen += r.added;
+        combinedLen += r.added;
       });
 
       child.on?.('close', (code, exitSignal) => {

@@ -331,7 +331,16 @@ export function buildDoctorFixLedgerEntry(plan, result, opts = {}) {
   const afterSha256 = normalizeDigest(opts.afterSha256 ?? result?.afterSha256);
   const hmVersion = typeof opts.hmVersion === 'string' && opts.hmVersion.trim() ? opts.hmVersion.trim() : getAppVersion();
   const source = opts.source === 'tui' ? 'tui' : 'cli';
-  const verificationFailed = result?.verification && result.verification.ok === false;
+  const verificationStatus =
+    (typeof result?.verification?.verificationStatus === 'string' && result.verification.verificationStatus.trim()) ||
+    (typeof result?.verificationStatus === 'string' && result.verificationStatus.trim()) ||
+    null;
+  const verificationDetail =
+    (typeof result?.verification?.verificationDetail === 'string' && result.verification.verificationDetail.trim()) ||
+    (typeof result?.verificationDetail === 'string' && result.verificationDetail.trim()) ||
+    null;
+  const verificationFailed =
+    (result?.verification && result.verification.ok === false) || verificationStatus === 'verification-failed';
   const outcome = !result?.ok ? 'failed' : verificationFailed ? 'warn' : 'ok';
   const summary =
     (typeof result?.message === 'string' && result.message.trim()) ||
@@ -354,6 +363,8 @@ export function buildDoctorFixLedgerEntry(plan, result, opts = {}) {
     ...(beforeSha256 ? { beforeSha256 } : {}),
     ...(afterSha256 ? { afterSha256 } : {}),
     ...(hmVersion ? { hmVersion } : {}),
+    ...(verificationStatus ? { verificationStatus } : {}),
+    ...(verificationDetail ? { verificationDetail } : {}),
     ...(result?.error ? { error: String(result.error) } : {}),
   };
 }
@@ -379,6 +390,33 @@ export function recordDoctorFixActivity(plan, result, opts = {}) {
 }
 
 /**
+ * Record an enriched Doctor fix result (including combinedRules fan-out) into `activity.jsonl`.
+ *
+ * @param {Record<string, any>} plan
+ * @param {Record<string, any>} enriched
+ * @param {{ configDir?: string, homeDir?: string, enabled?: boolean, config?: Record<string, unknown> | null, now?: number, source?: 'cli' | 'tui', hmVersion?: string, beforeSha256?: string | null, afterSha256?: string | null, durationMs?: number, platform?: string }} [opts]
+ */
+export function recordDoctorFixResultActivity(plan, enriched, opts = {}) {
+  const combinedRules = Array.isArray(plan?.combinedRules) && plan.combinedRules.length > 1 ? plan.combinedRules : null;
+  if (combinedRules) {
+    for (const cr of combinedRules) {
+      const subPlan = { ...plan, kind: cr.kind, key: cr.key, ruleId: cr.ruleId };
+      const subRes = {
+        ...enriched,
+        kind: cr.kind,
+        key: cr.key,
+        ruleId: cr.ruleId,
+        ruleVersion: getDoctorRuleVersion(cr.ruleId),
+        fixAction: resolveDoctorFixAction(subPlan, { kind: cr.kind }),
+      };
+      recordDoctorFixActivity(subPlan, subRes, opts);
+    }
+    return;
+  }
+  recordDoctorFixActivity(plan, enriched, opts);
+}
+
+/**
  * Project a Doctor fix apply result into the stable JSON outcome record emitted by `hm doctor --fix --json`.
  *
  * @param {Record<string, any>} r
@@ -400,6 +438,12 @@ export function projectDoctorFixOutcomeRecord(r, getItemFixTier) {
     ...(r.beforeSha256 ? { beforeSha256: r.beforeSha256 } : {}),
     ...(r.afterSha256 ? { afterSha256: r.afterSha256 } : {}),
     ...(r.verification ? { verification: r.verification } : {}),
+    ...(r.verificationStatus || r.verification?.verificationStatus
+      ? { verificationStatus: r.verificationStatus || r.verification.verificationStatus }
+      : {}),
+    ...(r.verificationDetail || r.verification?.verificationDetail
+      ? { verificationDetail: r.verificationDetail || r.verification.verificationDetail }
+      : {}),
     ...(r.backupPath ? { backupPath: r.backupPath } : {}),
     ...(r.manifestPath ? { manifestPath: r.manifestPath } : {}),
     ...(Number.isFinite(r.freedBytes) && r.freedBytes > 0 ? { freedBytes: r.freedBytes } : {}),

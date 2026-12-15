@@ -25,6 +25,7 @@ import {
   PROTECTED_AUTH_BASENAMES,
   SESSIONS_MOD_URL,
   UPDATER_MOD_URL,
+  collectBatchKeepSnapshotIds,
   formatBytes,
   invokeBackupStrict,
   isBuiltinSafeAutoRepairAction,
@@ -198,6 +199,7 @@ export async function applyStaleLockFix(plan, opts = {}) {
       status: 'applied',
       freedBytes: preId.size,
       backupId: backup.backupId,
+      afterSha256ByPath: { [path.resolve(lockPath)]: '__ABSENT__' },
       message: `Removed stale lockfile ${path.basename(lockPath)} (backup: ${backup.backupId})`,
     };
   } catch (err) {
@@ -271,8 +273,9 @@ export async function applyArtifactFix(plan, opts) {
     clean = createGuardedMutators(updater, null).cleanLeftoverArtifacts;
   }
   const list = Array.isArray(plan.artifacts) ? plan.artifacts : plan.artifact ? [plan.artifact] : [];
+  const keepSnapshotIds = collectBatchKeepSnapshotIds(opts);
   // A failed backup blocks the deletion unless `--force` (#644); MCP and the TUI fix list never force.
-  const res = await clean(list, { includeDirs: Boolean(plan.includeDirs), keepLatestOld: false, signal: opts.signal, force: opts.force === true });
+  const res = await clean(list, { includeDirs: Boolean(plan.includeDirs), keepLatestOld: false, signal: opts.signal, force: opts.force === true, ...(keepSnapshotIds.length > 0 ? { keepSnapshotIds } : {}) });
   if (res.backupBlocked) return { ...plan, ok: false, status: 'failed', error: `${res.backupWarning} Pass --force to remove it without a backup.` };
   const errors = Array.isArray(res.errors) ? res.errors : [];
   // A failed backup or a skipped item is worth knowing even when other items were removed.
@@ -305,11 +308,23 @@ export async function applyArtifactFix(plan, opts) {
   if (errors.length) {
     return { ...plan, ...counts, ok: false, status: 'failed', warnings, error: errorText };
   }
+  const removedPaths = (
+    Array.isArray(res.removedPaths)
+      ? res.removedPaths
+      : counts.removedCount === list.length && !res.backupWarning
+        ? list.map((a) => a?.path)
+        : []
+  )
+    .filter((p) => typeof p === 'string' && p.trim())
+    .map((p) => path.resolve(p));
   return {
     ...plan,
     ...counts,
     ok: true,
     status: 'applied',
+    ...(removedPaths.length > 0
+      ? { targetPaths: removedPaths, afterSha256ByPath: Object.fromEntries(removedPaths.map((p) => [p, '__ABSENT__'])) }
+      : {}),
     warnings, ...(res.backupId ? { backupId: res.backupId } : {}),
     message: `Removed ${counts.removedCount} leftover artifact(s), freed ${formatBytes(counts.freedBytes)}`,
   };
@@ -369,10 +384,12 @@ export async function applyRepairFix(plan, opts = {}) {
       onWarn: (message) => opts.onLine?.(message, true),
     });
   }
+  const keepSnapshotIds = collectBatchKeepSnapshotIds(opts);
   const res = await repairFn(plan.item.harness, opts.onLine || (() => {}), {
     runDoctorAfter: true,
     signal: opts.signal,
     ...(opts.batches?.repair ? { mutationBatch: opts.batches.repair } : {}),
+    ...(keepSnapshotIds.length > 0 ? { keepSnapshotIds } : {}),
   });
   if (!res?.ok) {
     return { ...plan, ok: false, status: 'failed', error: res?.error || `Repair exited with code ${res?.code ?? 1}` };
@@ -382,6 +399,7 @@ export async function applyRepairFix(plan, opts = {}) {
     ...plan,
     ok: true,
     status: 'applied',
+    settingsBackupOnly: true,
     ...(repairBackupId ? { backupId: repairBackupId } : {}),
     message: `Repaired ${plan.item.harness.name || plan.item.harness.id}`,
   };

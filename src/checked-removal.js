@@ -72,7 +72,7 @@ export function removeListedTree(listed) {
  * @boundary Deletes leftover artifacts only when each still matches the identity recorded before its backup.
  */
 export async function removeCheckedArtifacts(items, before, remove, signal = null) {
-  const total = { removedCount: 0, freedBytes: 0, errors: [], changed: [] };
+  const total = { removedCount: 0, freedBytes: 0, errors: [], changed: [], removedPaths: [] };
   for (const item of items) {
     const expected = before.get(item.path);
     const listed = [];
@@ -87,9 +87,9 @@ export async function removeCheckedArtifacts(items, before, remove, signal = nul
     if (item.isDirectory) {
       try {
         removeListedTree(listed);
-        res = { removedCount: 1, freedBytes: item.sizeBytes || 0, errors: [] };
+        res = { removedCount: 1, freedBytes: item.sizeBytes || 0, errors: [], removedPaths: [item.path] };
       } catch (err) {
-        res = { removedCount: 0, freedBytes: 0, errors: [{ path: item.path, error: err.message, code: err.code, type: item.type }] };
+        res = { removedCount: 0, freedBytes: 0, errors: [{ path: item.path, error: err.message, code: err.code, type: item.type }], removedPaths: [] };
       }
     } else {
       res = remove([item]);
@@ -97,6 +97,11 @@ export async function removeCheckedArtifacts(items, before, remove, signal = nul
     total.removedCount += res.removedCount;
     total.freedBytes += res.freedBytes;
     total.errors.push(...res.errors);
+    if (Array.isArray(res.removedPaths)) {
+      total.removedPaths.push(...res.removedPaths);
+    } else if (res.removedCount > 0 && (!Array.isArray(res.errors) || res.errors.length === 0)) {
+      total.removedPaths.push(item.path);
+    }
   }
   return total;
 }

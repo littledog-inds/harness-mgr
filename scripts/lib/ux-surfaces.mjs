@@ -236,7 +236,7 @@ export const UX_SURFACES = Object.freeze([
     modalId: 'confirm',
     fixture: 'default',
     routeKeys: ['i'],
-    openers: ['confirmInstallDiscoverItem'],
+    openers: ['confirmInstallDiscoverItem', 'openDoctorRollbackModal'],
     renderers: ['buildConfirmModal'],
     keypressFiles: ['src/tui/keypress/list-modals.js'],
     expectedKeypressesToFix: 1,

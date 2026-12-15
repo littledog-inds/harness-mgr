@@ -11,11 +11,52 @@ import {
   getBatchNativeDoctorTargets,
   isTrustedStaleLockPath,
 } from '../../doctor.js';
-import { FIX_TIERS, planDoctorFix, applyDoctorFix, planDoctorFixes, createDoctorFixBatches } from '../../doctor-fixers.js';
+import { FIX_TIERS, planDoctorFix, applyDoctorFix, finalizeDoctorFixBatch, planDoctorFixes, createDoctorFixBatches } from '../../doctor-fixers.js';
 import { isLinuxUserPrivateGroup } from '../../doctor/posix-path-profiles.js';
 import { POSIX_SHARED_TMP_ROOT_RE, resolveResolvablePathDir } from '../state.js';
 import { openDoctorFixAuditModalImpl } from '../doctor-audit.js';
 import { maybeOpenWindowsNodeDoctorHandoff } from '../node-handoff-modal.js';
+import {
+  finalizeAndStreamTuiDoctorBatch,
+  flushTuiDoctorFixesOnError,
+  openDoctorRollbackModal,
+  reportSingleTuiDoctorFixOutcome,
+} from '../doctor-verify.js';
+
+function createTuiPostDiagnosticsRunner(state, services, signal = null) {
+  return async () => {
+    if (signal?.aborted) return null;
+    const scanOpts = signal ? { signal } : {};
+    const freshHost = typeof services.scanHostHarnesses === 'function' ? await services.scanHostHarnesses(scanOpts) : null;
+    if (signal?.aborted) return null;
+    const harnesses = freshHost?.harnesses || state.harnesses || [];
+    const artifacts = freshHost?.artifacts || state.artifacts || [];
+    if (typeof services.attachDiskFootprints === 'function') {
+      await services.attachDiskFootprints(harnesses, scanOpts);
+      if (signal?.aborted) return null;
+    }
+    const ecosystem =
+      typeof services.scanEcosystem === 'function'
+        ? await services.scanEcosystem({ installedHarnesses: harnesses, cwd: process.cwd(), probeLspVersions: false, ...scanOpts })
+        : state.ecosystem || {};
+    if (signal?.aborted) return null;
+    const diagOpts = {
+      harnesses,
+      artifacts,
+      ecosystem,
+      desktopInfo: state.desktopInfo,
+      detectDesktopApps: state.detectDesktopApps,
+      keepLatestOldBackup: state.config?.keepLatestOldBackup !== false,
+      cwd: process.cwd(),
+      ...scanOpts,
+    };
+    if (typeof services.runDoctorDiagnostics === 'function') {
+      return await services.runDoctorDiagnostics(diagOpts);
+    }
+    const { runDoctorDiagnosticsAsync } = await import('../../doctor-worker.js');
+    return await runDoctorDiagnosticsAsync(diagOpts);
+  };
+}
 
 function isTrustedPosixOwner(uid, myUid) {
   return uid === 0 || (myUid !== null && uid === myUid);
@@ -343,53 +384,39 @@ export function createDoctorFixActions(ctx) {
         if (services.authorizeMutation?.('apply a Doctor fix') === false) return;
         invalidateInventory({ buckets: ['ecosystem'] }); // a doctor fix can rewrite MCP and config files
         if (isStreamingCmd) {
+          let streamBatch = null;
           await runInModal(`Fixing ${item.title || item.kind}`, async (onLine, signal) => {
+            const t0 = Date.now();
             const r = await applyDoctorFix(plan, {
-              cwd: process.cwd(),
-              signal,
-              onLine,
-              isTrustedStaleLockPath,
-              source: 'tui', beforeErrorKeys: doctorErrorKeysOf(state.doctorDiagnostics),
-              ...opts,
+              cwd: process.cwd(), signal, onLine, isTrustedStaleLockPath,
+              source: 'tui', beforeErrorKeys: doctorErrorKeysOf(state.doctorDiagnostics), deferPostVerify: true, ...opts,
             });
+            if (r.ok && r.status === 'applied') {
+              streamBatch = await finalizeAndStreamTuiDoctorBatch([{ plan, result: r, startedAt: t0, durationMs: Math.max(0, Date.now() - t0) }], onLine, {
+                harnesses: state.harnesses, cwd: process.cwd(), configOffline: Boolean(state.config?.offlineMode),
+                runPostDiagnostics: createTuiPostDiagnosticsRunner(state, services, signal), beforeErrorKeys: doctorErrorKeysOf(state.doctorDiagnostics), source: 'tui', signal, ...opts,
+              });
+            }
             for (const left of Array.isArray(r.leftoverDirs) ? r.leftoverDirs : []) {
-              onLine(
-                `Partially removed: ${left.path} is still on disk (${left.code}). Remove it manually: ${left.recoveryCommand}`,
-                true
-              );
+              onLine(`Partially removed: ${left.path} is still on disk (${left.code}). Remove it manually: ${left.recoveryCommand}`, true);
             }
             if (plan.kind === 'artifact') {
-              // The log keeps the outcome, partial counts included, and any backup warning.
               onLine(r.ok ? r.message || 'Done' : r.error || 'Fix failed', !r.ok);
               for (const w of Array.isArray(r.warnings) ? r.warnings : []) onLine(`Warning: ${w}`, true);
             }
-            return { ok: Boolean(r.ok), error: r.error, cancelled: r.status === 'cancelled' };
+            const verOk = !streamBatch || streamBatch.ok !== false;
+            return { ok: Boolean(r.ok && verOk), error: r.error, cancelled: r.status === 'cancelled' };
           }, plan.kind === 'artifact' ? { escCancels: true } : {});
           await refreshAfterMutation();
+          if (streamBatch?.summary?.verificationFailed > 0) openDoctorRollbackModal(streamBatch, ctx, { mode: 'failed' });
           return;
         }
-        const res = await applyDoctorFix(plan, {
-          cwd: process.cwd(),
-          isTrustedStaleLockPath,
-          source: 'tui', beforeErrorKeys: doctorErrorKeysOf(state.doctorDiagnostics),
-          ...opts,
-        });
-        const warnings = Array.isArray(res.warnings) ? res.warnings : [];
-        if (!res.ok) {
-          actions.showErrorDetails(`Doctor Fix · ${item.kind}`, [
-            { path: plan.targetPath || item.kind, error: res.error || 'Fix failed' },
-            ...warnings.map((w) => ({ path: 'backup', error: w })),
-          ]);
-        } else if (res.status === 'skipped' || res.status === 'noop') {
-          setNotice('info', res.message || 'No changes needed');
-        } else if (res.partial) {
-          setNotice('warn', res.message || `Partially applied fix for ${item.kind}`);
-        } else if (warnings.length > 0) {
-          // The fix removed files, but the backup before it was incomplete: say both.
-          setNotice('warn', `${res.message || `Applied fix for ${item.kind}`}. ${warnings.join('; ')}`);
-        } else {
-          setNotice('ok', res.message || `Applied fix for ${item.kind}`);
-        }
+        const t0 = Date.now();
+        const rawRes = await applyDoctorFix(plan, { cwd: process.cwd(), isTrustedStaleLockPath, deferPostVerify: true, source: 'tui', beforeErrorKeys: doctorErrorKeysOf(state.doctorDiagnostics), ...opts });
+        const fin = rawRes.ok && rawRes.status === 'applied'
+          ? await finalizeDoctorFixBatch([{ plan, result: rawRes, startedAt: t0, durationMs: Math.max(0, Date.now() - t0) }], { harnesses: state.harnesses, cwd: process.cwd(), configOffline: Boolean(state.config?.offlineMode), runPostDiagnostics: createTuiPostDiagnosticsRunner(state, services), beforeErrorKeys: doctorErrorKeysOf(state.doctorDiagnostics), source: 'tui', ...opts })
+          : { results: [rawRes], batch: null };
+        reportSingleTuiDoctorFixOutcome(item, plan, fin.results[0] || rawRes, ctx, fin.batch);
         await refreshAfterMutation();
       },
     };
@@ -426,41 +453,56 @@ export function createDoctorFixActions(ctx) {
       onConfirm: async () => {
         if (services.authorizeMutation?.('apply Doctor fixes') === false) return;
         invalidateInventory({ buckets: ['ecosystem'] }); // safe-auto fixes can rewrite MCP and config files
+        let batchVerify = null;
         await runInModal(`Applying ${bundle.tier1.length} safe-auto fix(es)`, async (onLine, signal) => {
           let allOk = true;
           let appliedCount = 0;
-          // One pre-change snapshot per bulk kind (repair, duplicate), not one per harness.
+          const appliedPairs = [];
           const batches = createDoctorFixBatches(bundle.tier1);
-          const cancelledAt = () => {
+          const cancelledAt = async () => {
+            if (appliedPairs.length > 0) {
+              await finalizeDoctorFixBatch(appliedPairs, { harnesses: state.harnesses, cwd: process.cwd(), offline: true, skipPostVerify: true, source: 'tui' });
+              onLine('Verification stopped on cancellation; completed fixes were recorded in activity.jsonl.', true);
+            }
             onLine(`\nCancelled after ${appliedCount}/${bundle.tier1.length} applied.`, true);
             return { ok: false, cancelled: true };
           };
-          for (const plan of bundle.tier1) {
-            if (signal.aborted) return cancelledAt();
-            onLine(`[${plan.kind}] ${plan.summary || plan.title}`, false);
-            const r = await applyDoctorFix(plan, {
-              cwd: process.cwd(),
-              signal,
-              onLine,
-              isTrustedStaleLockPath,
-              batches,
-              source: 'tui', beforeErrorKeys: doctorErrorKeysOf(state.doctorDiagnostics),
-            });
-            if (r.ok && r.status === 'applied') {
-              appliedCount++;
-              if (r.message) onLine(`  ${okMark} ${r.message}`, false);
-            } else if (!r.ok) {
-              allOk = false;
-              onLine(`  ${errMark} ${r.error || 'Failed'}`, true);
+          try {
+            for (const plan of bundle.tier1) {
+              if (signal.aborted) return await cancelledAt();
+              onLine(`[${plan.kind}] ${plan.summary || plan.title}`, false);
+              const t0 = Date.now();
+              const r = await applyDoctorFix(plan, { cwd: process.cwd(), signal, onLine, isTrustedStaleLockPath, batches, deferPostVerify: true, source: 'tui', beforeErrorKeys: doctorErrorKeysOf(state.doctorDiagnostics) });
+              if (r.backupId) batches.keepSnapshotIds?.add(r.backupId);
+              if (r.ok && r.status === 'applied') {
+                appliedCount++;
+                appliedPairs.push({ plan, result: r, startedAt: t0, durationMs: Math.max(0, Date.now() - t0) });
+                if (r.message) onLine(`  ${okMark} ${r.message}`, false);
+              } else if (!r.ok) {
+                allOk = false;
+                onLine(`  ${errMark} ${r.error || 'Failed'}`, true);
+              }
+              for (const w of Array.isArray(r.warnings) ? r.warnings : []) onLine(`  ! ${w}`, true);
+              if (r.status === 'cancelled') return await cancelledAt();
             }
-            // A backup warning matters even when the fix removed something.
-            for (const w of Array.isArray(r.warnings) ? r.warnings : []) onLine(`  ! ${w}`, true);
-            if (r.status === 'cancelled') return cancelledAt();
+          } catch (err) {
+            await flushTuiDoctorFixesOnError(appliedPairs, { harnesses: state.harnesses, cwd: process.cwd() });
+            throw err;
+          }
+          if (appliedPairs.length > 0) {
+            batchVerify = await finalizeAndStreamTuiDoctorBatch(appliedPairs, onLine, {
+              harnesses: state.harnesses, cwd: process.cwd(), configOffline: Boolean(state.config?.offlineMode),
+              runPostDiagnostics: createTuiPostDiagnosticsRunner(state, services, signal), beforeErrorKeys: doctorErrorKeysOf(state.doctorDiagnostics), source: 'tui', signal,
+            });
+            if (batchVerify && batchVerify.ok === false) allOk = false;
           }
           onLine(`\nCompleted: ${appliedCount}/${bundle.tier1.length} applied.`, !allOk);
           return { ok: allOk };
         });
         await refreshAfterMutation();
+        if (batchVerify?.summary?.verificationFailed > 0) {
+          openDoctorRollbackModal(batchVerify, ctx, { mode: batchVerify.summary.total > batchVerify.summary.verificationFailed ? 'failed' : 'all' });
+        }
       },
     };
     render();

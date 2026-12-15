@@ -172,3 +172,232 @@ export function isConfinedToSandbox(target, lexicalRoot, realRoot) {
     probe = parent;
   }
 }
+
+const SANDBOX_DIR_ENV_KEYS = Object.freeze([
+  'HOME',
+  'USERPROFILE',
+  'TMPDIR',
+  'TEMP',
+  'TMP',
+  'XDG_CACHE_HOME',
+  'XDG_CONFIG_HOME',
+  'XDG_DATA_HOME',
+  'XDG_STATE_HOME',
+  'XDG_RUNTIME_DIR',
+  'APPDATA',
+  'LOCALAPPDATA',
+  'npm_config_cache',
+  'UV_CACHE_DIR',
+  'PIP_CACHE_DIR',
+]);
+const SANDBOX_DIR_ENV_SET = new Set(SANDBOX_DIR_ENV_KEYS.map((k) => k.toUpperCase()));
+const SANDBOX_LIST_ENV_SET = new Set(['XDG_CONFIG_DIRS', 'XDG_DATA_DIRS']);
+
+function isUncLike(p) {
+  return typeof p === 'string' && (/^[/\\]{2}/.test(p) || /^\\\\\?\\UNC\\/i.test(p));
+}
+
+function isConfinedEnvPath(val, sandboxGuard) {
+  if (typeof val !== 'string') return false;
+  if (!val || val !== val.trim() || val.includes('\0') || isUncLike(val)) return false;
+  if (!path.isAbsolute(val)) return false;
+  return sandboxGuard.contains(val);
+}
+
+/**
+ * Confine a child process environment's home, config, cache, state, and temporary directory
+ * variables inside `sandboxGuard` (redirecting any host/unset values to `confinedDir`).
+ * Fails closed (`{ ok: false }`) if explicit server `targetEnv` overrides point outside the sandbox.
+ *
+ * @param {Record<string, string | undefined>} childEnv
+ * @param {{ contains: (target: unknown) => boolean } | null | undefined} sandboxGuard
+ * @param {string | null | undefined} confinedDir
+ * @param {Record<string, unknown> | null | undefined} [targetEnv]
+ * @returns {{ ok: boolean, blockedKey?: string }}
+ */
+export function confineSandboxChildEnv(childEnv, sandboxGuard, confinedDir, targetEnv = null) {
+  if (!sandboxGuard) return { ok: true };
+  if (!isConfinedEnvPath(confinedDir, sandboxGuard)) return { ok: false, blockedKey: 'confinedDir' };
+  const safeDir = path.resolve(String(confinedDir));
+
+  if (targetEnv && typeof targetEnv === 'object') {
+    for (const [k, raw] of Object.entries(targetEnv)) {
+      const upper = k.toUpperCase();
+      const val = typeof raw === 'string' ? raw : String(raw ?? '');
+      if (!val) continue;
+      if (SANDBOX_DIR_ENV_SET.has(upper) && !isConfinedEnvPath(val, sandboxGuard)) {
+        return { ok: false, blockedKey: k };
+      }
+      if (SANDBOX_LIST_ENV_SET.has(upper)) {
+        const parts = val.split(path.delimiter).filter(Boolean);
+        if (parts.some((p) => !isConfinedEnvPath(p, sandboxGuard))) {
+          return { ok: false, blockedKey: k };
+        }
+      }
+    }
+  }
+
+  if (!childEnv || typeof childEnv !== 'object') return { ok: true };
+  const isWin = process.platform === 'win32';
+  const seenKeys = new Set();
+  for (const k of Object.keys(childEnv)) {
+    const upper = k.toUpperCase();
+    const seenKey = isWin ? upper : k;
+    if (SANDBOX_DIR_ENV_SET.has(upper)) {
+      seenKeys.add(seenKey);
+      if (!isConfinedEnvPath(childEnv[k], sandboxGuard)) {
+        childEnv[k] = safeDir;
+      }
+    } else if (SANDBOX_LIST_ENV_SET.has(upper)) {
+      seenKeys.add(seenKey);
+      const raw = typeof childEnv[k] === 'string' ? childEnv[k] : '';
+      const kept = raw
+        .split(path.delimiter)
+        .filter((p) => isConfinedEnvPath(p, sandboxGuard));
+      childEnv[k] = kept.length > 0 ? kept.join(path.delimiter) : safeDir;
+    } else if (upper === 'HOMEDRIVE' || upper === 'HOMEPATH') {
+      delete childEnv[k];
+    }
+  }
+  for (const canonical of [...SANDBOX_DIR_ENV_KEYS, ...SANDBOX_LIST_ENV_SET]) {
+    const checkKey = isWin ? canonical.toUpperCase() : canonical;
+    if (!seenKeys.has(checkKey)) {
+      childEnv[canonical] = safeDir;
+    }
+  }
+  return { ok: true };
+}
+
+function removePinnedTreeNoFollow(curDir, stageDir, counter) {
+  let entries;
+  try {
+    entries = fs.readdirSync(curDir);
+  } catch (err) {
+    if (err?.code === 'ENOENT') return;
+    throw err;
+  }
+  for (const name of entries) {
+    const entryPath = path.join(curDir, name);
+    let st;
+    try {
+      st = fs.lstatSync(entryPath, { bigint: true });
+    } catch (err) {
+      if (err?.code === 'ENOENT') continue;
+      throw err;
+    }
+    if (st.isDirectory() && !st.isSymbolicLink()) {
+      if (st.ino === 0n) {
+        throw new Error('Child directory has no verifiable filesystem identity');
+      }
+      // Move child directory into our private 0700 stage dir and re-verify identity before recursing
+      // so a lingering probe descendant cannot swap a checked directory for a symlink before readdirSync.
+      const subClaimed = path.join(stageDir, `sub-${counter.next++}`);
+      try {
+        fs.renameSync(entryPath, subClaimed);
+      } catch (err) {
+        if (err?.code === 'ENOENT') continue;
+        throw err;
+      }
+      const claimedSt = fs.lstatSync(subClaimed, { bigint: true });
+      if (!claimedSt.isDirectory() || claimedSt.isSymbolicLink()) {
+        try { fs.unlinkSync(subClaimed); } catch (err) { if (err?.code !== 'ENOENT') throw err; }
+        continue;
+      }
+      if (claimedSt.dev !== st.dev || claimedSt.ino !== st.ino) {
+        throw new Error('Child directory identity changed during cleanup claim');
+      }
+      removePinnedTreeNoFollow(subClaimed, stageDir, counter);
+    } else {
+      try {
+        fs.unlinkSync(entryPath);
+      } catch (err) {
+        if (err?.code !== 'ENOENT') throw err;
+      }
+    }
+  }
+  try {
+    fs.rmdirSync(curDir);
+  } catch (err) {
+    if (err?.code !== 'ENOENT') throw err;
+  }
+}
+
+/**
+ * Remove a temporary probe directory safely without following symlinks and without ever
+ * deleting a directory that was replaced at the same path by another process.
+ *
+ * @param {string} dir
+ * @param {{ dev: bigint, ino: bigint }} origStat
+ * @returns {{ ok: boolean, error?: string, preservedPath?: string }}
+ * @feature config-writes
+ * @boundary Removes only the identity-verified temporary probe directory created by `createPrivateProbeCwd` without following symlinks or deleting replaced directories.
+ */
+export function cleanupIdentityCheckedDir(dir, origStat) {
+  if (!origStat || typeof origStat.ino !== 'bigint' || origStat.ino === 0n) {
+    return { ok: false, error: 'probe directory has no verifiable filesystem identity' };
+  }
+  const matchesOrig = (st) =>
+    Boolean(st) &&
+    st.isDirectory() &&
+    !st.isSymbolicLink() &&
+    st.dev === origStat.dev &&
+    st.ino === origStat.ino;
+  let stage = null;
+  let claimed = null;
+  let claimedDir = false;
+  try {
+    const cur = fs.lstatSync(dir, { bigint: true });
+    if (!matchesOrig(cur)) return { ok: false, error: 'probe directory identity changed' };
+    // Always claim into a private 0700 staging directory BEFORE removing (even when empty)
+    // so a concurrent replacement between lstat and rmdir can never be removed unchecked.
+    stage = fs.mkdtempSync(path.join(path.dirname(dir), '.hm-probe-rm-'));
+    if (process.platform !== 'win32') {
+      try { fs.chmodSync(stage, 0o700); } catch { /* Best-effort POSIX tighten. */ }
+    }
+    claimed = path.join(stage, 'dir');
+    fs.renameSync(dir, claimed);
+    claimedDir = true;
+    const claimedSt = fs.lstatSync(claimed, { bigint: true });
+    if (!matchesOrig(claimedSt)) {
+      if (!claimedSt.isDirectory()) {
+        // Atomic no-replace restore via linkSync: fails with EEXIST if a newer entry now occupies `dir`.
+        try {
+          fs.linkSync(claimed, dir);
+          try { fs.unlinkSync(claimed); } catch { /* Best-effort cleanup of linked staging copy. */ }
+          try { fs.rmdirSync(stage); } catch { /* Best-effort empty stage cleanup. */ }
+          return { ok: false, error: 'probe directory replaced during cleanup claim' };
+        } catch {
+          return { ok: false, preservedPath: claimed, error: `probe directory replaced during cleanup claim (staged entry preserved at ${claimed})` };
+        }
+      }
+      // Node.js has no atomic RENAME_NOREPLACE for directories; preserve the staged directory intact rather than risking overwriting a newer entry at `dir`.
+      return { ok: false, preservedPath: claimed, error: `probe directory replaced during cleanup claim (staged entry preserved at ${claimed})` };
+    }
+    try {
+      fs.rmdirSync(claimed);
+    } catch (err) {
+      if (err?.code !== 'ENOTEMPTY' && err?.code !== 'EEXIST' && err?.code !== 'EPERM') {
+        throw err;
+      }
+      removePinnedTreeNoFollow(claimed, stage, { next: 0 });
+    }
+    try {
+      fs.lstatSync(claimed, { bigint: true });
+      return { ok: false, preservedPath: claimed, error: `probe directory cleanup incomplete (remaining entry at ${claimed})` };
+    } catch (err) {
+      if (err?.code !== 'ENOENT') throw err;
+    }
+    try { fs.rmdirSync(stage); } catch { /* Best-effort empty stage cleanup. */ }
+    return { ok: true };
+  } catch (err) {
+    if (stage && !claimedDir) {
+      try { fs.rmdirSync(stage); } catch { /* Best-effort empty stage cleanup. */ }
+    }
+    if (!claimedDir && err?.code === 'ENOENT') return { ok: true };
+    return {
+      ok: false,
+      ...(claimedDir && claimed ? { preservedPath: claimed } : {}),
+      error: err?.message || String(err),
+    };
+  }
+}

@@ -18,7 +18,7 @@ import { IS_WIN, getCodexHome, getConfigDir, getLegacyConfigDir, migrateLegacyAp
 import { validCreationPath, isDotfilesLinkCreationReceipt, creationReceipt, creationDiff, createdFileId, undoCreation, expectedPinId, pinRejectsHardLink, pinnedRead } from './backup-created-file.js';
 import { canonicalPhysicalLeaf, canonicalizeNonLinkPrefix, isCaseInsensitiveDir, realpathPhysical, resolveClosestPhysicalPath } from './physical-dir.js';
 import { sanitizeText } from './text.js';
-import { inspectRestorePath, storeUsesLink } from './backup-restore-path.js';
+import { findExpectedRestoreMode, inspectRestorePath, resolveRestorePrecondition, storeUsesLink } from './backup-restore-path.js';
 import { runRestoreWorker } from './backup-restore-worker.js';
 import { extraHarnessConfigFiles, extraHarnessRuleFiles } from './backup-extra-targets.js';
 import {
@@ -4386,21 +4386,30 @@ function checkRestoreRoot(item) {
   }
 }
 
-function commitRestoreItem(item, bytes, hashes, replaced, asyncMode = false, expectedModes = null) {
+function commitRestoreItem(item, bytes, hashes, replaced, asyncMode = false, expectedModes = null, expectedCurrentHashes = null, createdAbsentDirs = null, expectedCurrentModes = null) {
   checkRestoreRoot(item);
   const link = item.link && !replaced.has(item.link.key) ? item.link : null;
   const key = exactFsKey(item.path);
-  const expectedHash = hashes.get(key);
-  const expectedMode = expectedModes instanceof Map && expectedModes.has(key) ? expectedModes.get(key) : undefined;
-  if (item.liveExists && !expectedHash) {
-    throw Object.assign(new Error('Missing pre-restore file hash'), { code: 'EPREBACKUP' });
+  const { expectedHash, expectedMode: explicitExpectedMode, absentDir, absentDirConstraint } =
+    resolveRestorePrecondition(item, hashes.get(key), expectedCurrentHashes, createdAbsentDirs, expectedCurrentModes);
+  const preMode = expectedModes instanceof Map && expectedModes.has(key) ? expectedModes.get(key) : undefined;
+  let expectedMode = explicitExpectedMode !== undefined ? explicitExpectedMode : preMode;
+  if (explicitExpectedMode !== undefined && preMode !== undefined) {
+    const modeMask = process.platform === 'win32' ? 0o200 : 0o777;
+    if ((Number(explicitExpectedMode) & modeMask) !== (Number(preMode) & modeMask)) {
+      throw Object.assign(new Error('Restore refused: target file permissions changed since preview'), { code: 'ECONFLICT' });
+    }
   }
-  return runRestoreWorker({
+  const req = {
     anchor: item.anchor, parts: item.parts, link, recovery: item.recovery, expectedHash,
     ...(item.replaceManagedCopy ? { replaceManagedCopy: true } : {}),
     ...(expectedMode !== undefined ? { expectedMode } : {}),
     mode: item.mode, sha256: item.sha256, limit: MAX_FILE_BYTES,
-  }, bytes, asyncMode);
+    ...(absentDirConstraint ? { absentDirConstraint } : {}),
+  };
+  const out = runRestoreWorker(req, bytes, asyncMode);
+  if (!absentDir || !absentDirConstraint?.mustCreateExclusive || !createdAbsentDirs) return out;
+  return asyncMode ? out.then((id) => { if (id) createdAbsentDirs.set(absentDir, id); }) : (out && createdAbsentDirs.set(absentDir, out));
 }
 
 // Node's Windows lstat identifies a link, but cannot distinguish a junction, a directory
@@ -4607,14 +4616,14 @@ function restoreBackupSnapshotUnlocked(dirs, rawId, opts = {}) {
     ...extra,
   });
 
-  const replacedLinks = new Set();
+  const replacedLinks = new Set(), createdAbsentDirs = new Map();
   for (const item of verifiedPlan) {
     if (item.kind === 'absent') {
       if (classifyPathExclusion(item.path, { allowedRoots, storeDir: dirs.storeDir }) !== null ||
           (!isDotfilesLinkCreationReceipt(item) && preCapturedHashByPath.get(exactFsKey(item.path)) !== item.createdSha256)) {
         return makePartialFailure('ECONFLICT', 'Restore refused because the target changed.', item.path);
       }
-      const undone = undoCreation(item, readFileSingleFdForBackup, MAX_FILE_BYTES, resolveClosestPhysicalPath);
+      const undone = undoCreation(item, readFileSingleFdForBackup, MAX_FILE_BYTES, resolveClosestPhysicalPath, process.platform === 'win32' ? undefined : findExpectedRestoreMode(item.path, opts.expectedCurrentModes));
       if (!undone.ok) return makePartialFailure(undone.code, undone.error, item.path);
       restored.push({ path: item.path, sizeBytes: 0, sha256: null, action: 'remove' });
       continue;
@@ -4632,7 +4641,7 @@ function restoreBackupSnapshotUnlocked(dirs, rawId, opts = {}) {
     }
 
     try {
-      commitRestoreItem(item, blob.buffer, preCapturedHashByPath, replacedLinks, false, preExpectedModes);
+      commitRestoreItem(item, blob.buffer, preCapturedHashByPath, replacedLinks, false, preExpectedModes, opts.expectedCurrentHashes, createdAbsentDirs, opts.expectedCurrentModes);
       if (item.link) replacedLinks.add(item.link.key);
     } catch (err) {
       return makePartialFailure(err.code || 'EIO', err.message, item.path);
@@ -4650,7 +4659,7 @@ function restoreBackupSnapshotUnlocked(dirs, rawId, opts = {}) {
   if (preRestoreSnapshotId && !opts.skipPrune) {
     const pruneRes = pruneBackupStoreUnlocked(dirs, {
       ...opts,
-      keepSnapshotIds: [id, preRestoreSnapshotId],
+      keepSnapshotIds: [...new Set([id, preRestoreSnapshotId, ...(Array.isArray(opts.keepSnapshotIds) ? opts.keepSnapshotIds : [])])],
     });
     // A prune that succeeded can still warn (e.g. a blob it could not delete).
     retentionWarning = pruneRes?.ok === false ? pruneRes.error || 'Retention prune could not complete cleanly' : /** @type {any} */ (pruneRes)?.warning || null;
@@ -4662,7 +4671,7 @@ function restoreBackupSnapshotUnlocked(dirs, rawId, opts = {}) {
     snapshotId: id,
     preRestoreSnapshotId,
     restored,
-    skipped,
+    skipped, ...(Array.isArray(snapshot.skipped) && snapshot.skipped.length > 0 ? { snapshotSkipped: snapshot.skipped } : {}),
     ...(retentionWarning ? { retentionWarning } : {}),
   };
 }
@@ -4842,7 +4851,7 @@ async function restoreBackupSnapshotUnlockedAsync(dirs, rawId, opts = {}) {
     ...extra,
   });
 
-  const replacedLinks = new Set();
+  const replacedLinks = new Set(), createdAbsentDirs = new Map();
   for (const item of verifiedPlan) {
     await yieldAsyncTick(signal);
     if (signal?.aborted) {
@@ -4854,7 +4863,7 @@ async function restoreBackupSnapshotUnlockedAsync(dirs, rawId, opts = {}) {
           (!isDotfilesLinkCreationReceipt(item) && preCapturedHashByPath.get(exactFsKey(item.path)) !== item.createdSha256)) {
         return makePartialFailure('ECONFLICT', 'Restore refused because the target changed.', item.path);
       }
-      const undone = undoCreation(item, readFileSingleFdForBackup, MAX_FILE_BYTES, resolveClosestPhysicalPath);
+      const undone = undoCreation(item, readFileSingleFdForBackup, MAX_FILE_BYTES, resolveClosestPhysicalPath, process.platform === 'win32' ? undefined : findExpectedRestoreMode(item.path, opts.expectedCurrentModes));
       if (!undone.ok) return makePartialFailure(undone.code, undone.error, item.path);
       restored.push({ path: item.path, sizeBytes: 0, sha256: null, action: 'remove' });
       continue;
@@ -4874,7 +4883,7 @@ async function restoreBackupSnapshotUnlockedAsync(dirs, rawId, opts = {}) {
 
     // Validate physical parent containment AFTER async decompression and BEFORE creating directories
     try {
-      await commitRestoreItem(item, blob.buffer, preCapturedHashByPath, replacedLinks, true, preExpectedModes);
+      await commitRestoreItem(item, blob.buffer, preCapturedHashByPath, replacedLinks, true, preExpectedModes, opts.expectedCurrentHashes, createdAbsentDirs, opts.expectedCurrentModes);
       if (item.link) replacedLinks.add(item.link.key);
     } catch (err) {
       return makePartialFailure(err.code || 'EIO', err.message, item.path);
@@ -4893,7 +4902,7 @@ async function restoreBackupSnapshotUnlockedAsync(dirs, rawId, opts = {}) {
     await yieldAsyncTick(null);
     const pruneRes = await pruneBackupStoreUnlockedAsync(dirs, {
       ...opts,
-      keepSnapshotIds: [id, preRestoreSnapshotId],
+      keepSnapshotIds: [...new Set([id, preRestoreSnapshotId, ...(Array.isArray(opts.keepSnapshotIds) ? opts.keepSnapshotIds : [])])],
     });
     // A prune that succeeded can still warn (e.g. a blob it could not delete).
     retentionWarning = pruneRes?.ok === false ? pruneRes.error || 'Retention prune could not complete cleanly' : /** @type {any} */ (pruneRes)?.warning || null;
@@ -4905,7 +4914,7 @@ async function restoreBackupSnapshotUnlockedAsync(dirs, rawId, opts = {}) {
     snapshotId: id,
     preRestoreSnapshotId,
     restored,
-    skipped,
+    skipped, ...(Array.isArray(snapshot.skipped) && snapshot.skipped.length > 0 ? { snapshotSkipped: snapshot.skipped } : {}),
     ...(retentionWarning ? { retentionWarning } : {}),
   };
 }

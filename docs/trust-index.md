@@ -237,6 +237,18 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | --- | --- |
 | `runGitUpdateRefBatchDelete` | Runs git update-ref --stdin with shell: false and hooks disabled to delete refs in a batch. |
 
+### [`src/doctor/harness-verify.js`](../src/doctor/harness-verify.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `probeHarnessAcceptance` | Runs read-only, non-mutating harness CLI acceptance checks (shell: false, neutral CWD, bounded timeout, no workspace binaries, offline-gated) to verify post-fix configs are accepted without schema or parse errors. |
+
+### [`src/doctor/lsp-live-probe.js`](../src/doctor/lsp-live-probe.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `probeLspServerLive` | Spawns a wired language server binary with shell: false, neutral CWD, sanitized environment, bounded Content-Length JSON-RPC initialize/shutdown/exit handshake, and guaranteed process-tree teardown. |
+
 ### [`src/dotfiles.js`](../src/dotfiles.js)
 
 | Symbol | Boundary |
@@ -432,7 +444,7 @@ Single-pass scrubbing of credentials, PEM private keys, JWTs, URLs, auth headers
 | Symbol | Boundary |
 | --- | --- |
 | `redactActivityText` | Redacts secrets, bearer tokens, API keys, URL credentials, environment assignments, and credential-file paths from every activity-log field before it is persisted or displayed. |
-| `sanitizeActivityEntry` | Allow-lists the activity-log schema and redacts summary, targets, error, command, and Doctor fix ledger fields (ruleId, ruleVersion, fixAction, targetPath, backupId, beforeSha256, afterSha256, hmVersion) so no unvetted key or raw secret is written to or rendered from activity.jsonl. |
+| `sanitizeActivityEntry` | Allow-lists the activity-log schema and redacts summary, targets, error, command, and Doctor fix ledger fields (ruleId, ruleVersion, fixAction, targetPath, backupId, beforeSha256, afterSha256, hmVersion, verificationStatus, verificationDetail) so no unvetted key or raw secret is written to or rendered from activity.jsonl. |
 
 ### [`src/backup-path-rules.js`](../src/backup-path-rules.js)
 
@@ -923,6 +935,12 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | Symbol | Boundary |
 | --- | --- |
 | `removeVerifiedEntry` | Moves a single entry to a private sibling directory, verifies it before unlink, and preserves concurrent replacements. |
+
+### [`src/sandbox-probes.js`](../src/sandbox-probes.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `cleanupIdentityCheckedDir` | Removes only the identity-verified temporary probe directory created by `createPrivateProbeCwd` without following symlinks or deleting replaced directories. |
 
 ### [`src/sessions.js`](../src/sessions.js)
 

@@ -51,7 +51,9 @@ function descend(name) {
   const dir = fs.lstatSync(name, { bigint: true });
   if (!dir.isDirectory()) throw restoreConflict();
   process.chdir(name);
-  if (!sameIdentity(fs.statSync('.', { bigint: true }), dir)) throw restoreConflict();
+  const current = fs.statSync('.', { bigint: true });
+  if (!sameIdentity(current, dir)) throw restoreConflict();
+  return { dev: String(current.dev), ino: String(current.ino) };
 }
 
 function readCurrent(name, limit) {
@@ -192,7 +194,7 @@ function moveVerifiedFile(name, expectedHash, expectedMode, limit, install) {
  * @boundary Writes relative to a pinned parent directory. Rechecks link identity before replacement and live file contents before atomic publication.
  */
 export function applyRestore(request, bytes) {
-  const { anchor, parts, link, recovery, mode, expectedHash, sha256, limit } = request;
+  const { anchor, parts, link, recovery, mode, expectedHash, expectedMode, sha256, limit, absentDirConstraint } = request;
   if (!parts.length || !sameIdentity(fs.statSync('.', { bigint: true }), anchor) ||
       path.relative(anchor.path, realpathPhysical('.'))) throw restoreConflict();
   parts.forEach(checkedName);
@@ -223,7 +225,55 @@ export function applyRestore(request, bytes) {
       }
     });
   }
-  for (const dir of parts.slice(0, -1)) {
+  let createdDirIdentity = null;
+  for (let i = 0; i < parts.length - 1; i++) {
+    const dir = parts[i];
+    if (absentDirConstraint && i === absentDirConstraint.partIndex) {
+      if (absentDirConstraint.mustCreateExclusive) {
+        const stage = fs.mkdtempSync('.hm-restore-dir-');
+        const stagedDir = path.join(stage, 'dir');
+        let pinnedIdentity;
+        try {
+          fs.mkdirSync(stagedDir, { mode: 0o700 });
+          const st = fs.lstatSync(stagedDir, { bigint: true });
+          pinnedIdentity = { dev: String(st.dev), ino: String(st.ino) };
+          if (process.platform === 'win32') {
+            fs.renameSync(stagedDir, dir);
+          } else {
+            publishNoReplace(stagedDir, dir, { allowChildDir: true });
+          }
+        } catch (err) {
+          try { fs.rmdirSync(stagedDir); } catch { /* Already moved or absent. */ }
+          try { fs.rmdirSync(stage); } catch { /* Best-effort staging cleanup. */ }
+          if (err?.code === 'EEXIST' || err?.code === 'ENOTEMPTY' || err?.code === 'EPERM') {
+            throw Object.assign(new Error('Restore refused: deleted target directory was recreated since the fix was applied'), { code: 'ECONFLICT' });
+          }
+          throw err;
+        }
+        try { fs.rmdirSync(stage); } catch { /* Best-effort staging cleanup. */ }
+        const entered = descend(dir);
+        if (!sameIdentity(entered, pinnedIdentity)) {
+          throw restoreConflict();
+        }
+        createdDirIdentity = pinnedIdentity;
+      } else if (absentDirConstraint.expectedIdentity) {
+        let existing;
+        try {
+          existing = fs.lstatSync(dir, { bigint: true });
+        } catch (err) {
+          if (err?.code === 'ENOENT') throw restoreConflict();
+          throw err;
+        }
+        if (!existing.isDirectory() || !sameIdentity(existing, absentDirConstraint.expectedIdentity)) {
+          throw restoreConflict();
+        }
+        const entered = descend(dir);
+        if (!sameIdentity(entered, absentDirConstraint.expectedIdentity)) {
+          throw restoreConflict();
+        }
+      }
+      continue;
+    }
     if (!fs.lstatSync(dir, { throwIfNoEntry: false })) {
       fs.mkdirSync(dir, { mode: 0o700 });
     }
@@ -239,7 +289,7 @@ export function applyRestore(request, bytes) {
       return;
     }
     fs.symlinkSync(recovery.symlinkTarget, name, recovery.recoveryType);
-    return;
+    return createdDirIdentity;
   }
   if (request.replaceFile) {
     const existing = fs.lstatSync(name, { throwIfNoEntry: false });
@@ -257,18 +307,21 @@ export function applyRestore(request, bytes) {
     writeFileAtomic(name, bytes, {
       mode, mkdir: false, publishExclusive: fs.linkSync, ignorableFsyncCodes: BACKUP_FSYNC_FALLBACK_CODES,
     });
-    return;
+    return createdDirIdentity;
   }
   const checkCurrent = () => {
     const current = readCurrent(name, limit);
     if (current.hash !== expectedHash) throw restoreConflict();
-    if (Number.isFinite(request.expectedMode)) {
+    if (Number.isFinite(expectedMode)) {
       const modeMask = process.platform === 'win32' ? 0o200 : 0o777;
-      if ((current.mode & modeMask) !== (Number(request.expectedMode) & modeMask)) throw restoreConflict();
+      if ((current.mode & modeMask) !== (Number(expectedMode) & modeMask)) {
+        throw Object.assign(new Error('Restore refused: target file permissions changed since the fix was applied'), { code: 'ECONFLICT' });
+      }
     }
     return current.hash === sha256 && current.mode === mode;
   };
   if (!checkCurrent()) writeFileAtomic(name, bytes, { mode, mkdir: false, beforePublish: checkCurrent });
+  return createdDirIdentity;
 }
 
 function main() {
@@ -276,8 +329,8 @@ function main() {
     const input = fs.readFileSync(0);
     const newline = input.indexOf(10);
     if (newline < 0) throw new Error('Invalid restore request');
-    applyRestore(JSON.parse(input.subarray(0, newline).toString('utf8')), input.subarray(newline + 1));
-    process.stdout.write('ok');
+    const createdDirIdentity = applyRestore(JSON.parse(input.subarray(0, newline).toString('utf8')), input.subarray(newline + 1));
+    process.stdout.write(createdDirIdentity ? `ok:${JSON.stringify(createdDirIdentity)}` : 'ok');
   } catch (err) {
     process.stderr.write(JSON.stringify({ code: err.code || 'EIO', error: err.message }));
     process.exitCode = 1;

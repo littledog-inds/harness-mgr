@@ -21,18 +21,19 @@ const FUNCTION_LINE_CAP = 200;
 
 // Public surface of src/doctor-fixers.js before the #485 split (v2.16.0). The facade must keep it.
 const EXPECTED_EXPORTS = [
-  'FIXABLE_DOCTOR_KINDS', 'FIX_TIERS', 'FIX_TIER_BY_KIND', 'KNOWN_DOCTOR_KINDS',
+  'FIXABLE_DOCTOR_KINDS', 'FIX_TIERS', 'FIX_TIER_BY_KIND', 'KNOWN_DOCTOR_KINDS', 'POST_FIX_VERIFICATION_STATUS',
   'TIER3_FILE_BACKED_PREVIEW_KINDS', 'TIER3_STANDARDIZED_KINDS', 'WIN_WRITE_USER_PATH_PS',
   'applyDoctorFix', 'applyDuplicateWithBackup', 'applySkillDriftResolutions',
   'buildRedactedDoctorHandoffPrompt', 'buildRedactedDoctorPreview', 'buildRedactedUnifiedDiff',
   'buildTier3RemediationSteps', 'computeCleanedUserPath', 'createDoctorFixBatches',
   'createSkillHarnessLink', 'detectBrewUninstallIdentityDrift', 'doesHmRemovalOverlapKeep',
-  'escapeUnescapedWindowsBackslashesInToml', 'executeHmShadowedFix', 'getFixTierBadge', 'getFixTierForKind',
+  'escapeUnescapedWindowsBackslashesInToml', 'executeHmShadowedFix', 'finalizeDoctorFixBatch', 'getFixTierBadge', 'getFixTierForKind',
   'getFixTierLabel', 'getItemFixTier', 'getTier3RemediationContract', 'isFixableWinTomlBackslashItem',
   'isItemAutoFixable', 'isValidDoctorKind', 'parseNpmShimEntry', 'planDoctorFix', 'planDoctorFixes',
   'planHmShadowedFix', 'planSkillDriftResolution', 'promotedTier', 'readWindowsUserPath', 'redactDoctorHomePath',
   'redactDoctorText', 'removeEmptiedParentDirs', 'rewriteBareWinMcpInJsonText', 'rewriteBareWinMcpInTomlText',
-  'runInstallerStep', 'stripCrlfBuffer', 'summarizeFixTiers', 'verifyNoSymlinkedAncestors', 'windowsUserPathEntries',
+  'rollbackDoctorFixBatch', 'runInstallerStep', 'stripCrlfBuffer', 'summarizeFixTiers', 'verifyDoctorFixBatch',
+  'verifyNoSymlinkedAncestors', 'windowsUserPathEntries',
 ];
 
 // Modules named in the #485 scope; extra modules (helpers split out to honor the cap) are allowed.

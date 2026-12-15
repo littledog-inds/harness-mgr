@@ -3,6 +3,7 @@
 
 import path from 'node:path';
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 import { jsoncAstToPlain, parseJsoncWithSpans } from '../../jsonc.js';
 import { normalizeFsPath } from '../../platform.js';
 import { isPathInsideDir, writeFileAtomic } from '../../fs-safe.js';
@@ -300,6 +301,8 @@ export async function planMcpWindowsFix(itemOrItems, opts = {}) {
   const summaries = [];
   const unsafeArgServers = [];
   const nativeRunnerServers = [];
+  const changedServerNames = new Set();
+  const changedItemKeys = new Set();
 
   for (const it of items) {
     const isNativeRunner = createWinMcpNativeRunnerCheck(opts, { implicitHostLookup: true, item: it });
@@ -309,6 +312,8 @@ export async function planMcpWindowsFix(itemOrItems, opts = {}) {
         const escaped = escapeUnescapedWindowsBackslashesInToml(afterText);
         if (escaped.changed) {
           afterText = escaped.text;
+          if (typeof it?.key === 'string' && it.key) changedItemKeys.add(it.key);
+          if (typeof it?.mcp?.name === 'string' && it.mcp.name) changedServerNames.add(it.mcp.name);
           summaries.push(`Escape ${escaped.replacements} unescaped Windows backslash(es) in ${path.basename(read.path)}`);
         }
       }
@@ -323,6 +328,8 @@ export async function planMcpWindowsFix(itemOrItems, opts = {}) {
         if (mcpToml.skippedNativeRunners?.length) nativeRunnerServers.push(...mcpToml.skippedNativeRunners);
         if (mcpToml.changed) {
           afterText = mcpToml.text;
+          if (typeof it?.key === 'string' && it.key) changedItemKeys.add(it.key);
+          if (typeof it?.mcp?.name === 'string' && it.mcp.name) changedServerNames.add(it.mcp.name);
           summaries.push(`Wrap bare ${it?.runner || 'npx'} with cmd /c for ${it?.mcp?.name || 'server'} in ${path.basename(read.path)}`);
         }
       }
@@ -338,6 +345,10 @@ export async function planMcpWindowsFix(itemOrItems, opts = {}) {
       if (rewritten.skippedNativeRunners?.length) nativeRunnerServers.push(...rewritten.skippedNativeRunners);
       if (rewritten.changed) {
         afterText = rewritten.text;
+        if (typeof it?.key === 'string' && it.key) changedItemKeys.add(it.key);
+        for (const srv of rewritten.updatedServers || []) {
+          if (typeof srv === 'string' && srv) changedServerNames.add(srv);
+        }
         summaries.push(`Wrap bare ${it?.runner || 'npx'} -> cmd /c for ${rewritten.updatedServers.join(', ')} in ${path.basename(read.path)}`);
       }
     }
@@ -402,6 +413,8 @@ export async function planMcpWindowsFix(itemOrItems, opts = {}) {
     status: 'planned',
     targetPath: read.path,
     ...(workspaceAnchor ? { workspaceAnchor } : {}),
+    changedServerNames: [...changedServerNames],
+    changedItemKeys: [...changedItemKeys],
     beforeSha256: read.sha256,
     beforeIno: read.stat.ino,
     beforeDev: read.stat.dev,
@@ -483,11 +496,16 @@ export async function applyMcpWindowsFix(plan, opts = {}) {
       tmpPrefix: '.hm-mcp-fix',
       expectedHash: pre.read.sha256,
     });
+    const afterSha256 = crypto.createHash('sha256').update(plan.afterText, 'utf8').digest('hex');
     return {
       ...plan,
+      ...(workspaceAnchor ? { workspaceAnchor } : {}),
       ok: true,
       status: 'applied',
       backupId: backup.backupId,
+      afterSha256,
+      afterSha256ByPath: { [path.resolve(post.read.path)]: afterSha256 },
+      ...(platform !== 'win32' ? { afterModeByPath: { [path.resolve(post.read.path)]: 0o600 } } : {}),
       message: `${plan.summary} (backup: ${backup.backupId})`,
     };
   } catch (err) {

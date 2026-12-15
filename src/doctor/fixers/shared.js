@@ -371,6 +371,18 @@ export function mergeExtraAllowedRoots(existing, ...anchors) {
   return out;
 }
 
+export function collectBatchKeepSnapshotIds(opts = {}) {
+  const ids = new Set();
+  if (Array.isArray(opts.keepSnapshotIds)) {
+    for (const id of opts.keepSnapshotIds) if (typeof id === 'string' && id) ids.add(id);
+  }
+  const batchIds = opts.batches?.keepSnapshotIds;
+  if (batchIds instanceof Set || Array.isArray(batchIds)) {
+    for (const id of batchIds) if (typeof id === 'string' && id) ids.add(id);
+  }
+  return [...ids];
+}
+
 /**
  * Execute pre-mutation backup and strictly verify completeness before destructive changes.
  * Aborts if backup fails, lacks a snapshot ID, skips any unexpected target asset, or omits requested files.
@@ -389,6 +401,7 @@ export async function invokeBackupStrict(actionName, targetPaths, opts = {}) {
   }
   const stopAtStoreCap = opts.stopAtStoreCap === true;
   const extraAllowedRoots = mergeExtraAllowedRoots(opts.extraAllowedRoots);
+  const keepSnapshotIds = collectBatchKeepSnapshotIds(opts);
   const backupCallOpts = {
     note: opts.note || `Before ${actionName}`,
     ...(opts.configDir ? { configDir: opts.configDir } : {}),
@@ -405,6 +418,7 @@ export async function invokeBackupStrict(actionName, targetPaths, opts = {}) {
     ...(opts.fileTargets ? { fileTargets: opts.fileTargets, requireComplete: opts.requireComplete === true } : {}),
     ...(opts.expectedCreation ? { expectedCreation: opts.expectedCreation } : {}),
     ...(opts.expectedFileIds ? { expectedFileIds: opts.expectedFileIds } : {}),
+    ...(keepSnapshotIds.length > 0 ? { keepSnapshotIds } : {}),
   };
   try {
     const res = await Promise.resolve(fn(actionName, targetPaths, backupCallOpts));
@@ -443,6 +457,9 @@ export async function invokeBackupStrict(actionName, targetPaths, opts = {}) {
     }
 
     const backupId = res.snapshot?.id ? String(res.snapshot.id) : null;
+    if (backupId && opts.batches?.keepSnapshotIds instanceof Set) {
+      opts.batches.keepSnapshotIds.add(backupId);
+    }
     if (!backupId) {
       return {
         ok: false,

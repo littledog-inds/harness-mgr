@@ -579,6 +579,8 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @property {string} [beforeSha256] - SHA-256 hex digest of the target file before the fix (#923).
  * @property {string} [afterSha256] - SHA-256 hex digest of the target file after the fix (#923).
  * @property {string} [hmVersion] - Harness Manager version that applied the fix (#923).
+ * @property {'verified-live' | 'verified-static' | 'verification-failed'} [verificationStatus] - Post-fix verification outcome (#1027).
+ * @property {string} [verificationDetail] - Redacted post-fix verification detail (#1027).
  */
 
 /**

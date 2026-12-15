@@ -124,17 +124,65 @@ function checkAuthPermsCleared(filePath, platform, fsOps) {
   }
 }
 
+const SAFE_RESTORE_SELECTOR_RE = /^[A-Za-z0-9._/@+-]+$/;
+
 /**
  * Build a safe 1-step restore command when a backup snapshot ID is present.
+ * Optionally scopes the command to a safe relative target selector (`hm backup restore <id> <relPath>`).
  *
  * @param {string | null | undefined} backupId
+ * @param {{ targetSelector?: string | null }} [opts]
  * @returns {string | null}
  */
-export function buildBackupRestoreCommand(backupId) {
+export function buildBackupRestoreCommand(backupId, opts = {}) {
   if (typeof backupId !== 'string') return null;
   const clean = backupId.trim();
   if (!clean || /[\s"'`;&|<>]/.test(clean)) return null;
+  const sel = typeof opts?.targetSelector === 'string' ? opts.targetSelector.trim() : '';
+  if (sel) {
+    const segs = sel.split('/');
+    if (!SAFE_RESTORE_SELECTOR_RE.test(sel) || sel.startsWith('-') || segs.includes('..') || segs.includes('.')) {
+      return `hm backup restore ${clean}`;
+    }
+    return `hm backup restore ${clean} ${sel}`;
+  }
   return `hm backup restore ${clean}`;
+}
+
+function collectAbsentDeletedPaths(result) {
+  const afterMap = result?.afterSha256ByPath && typeof result.afterSha256ByPath === 'object' ? result.afterSha256ByPath : null;
+  const out = new Set();
+  if (!afterMap) return out;
+  for (const [p, h] of Object.entries(afterMap)) {
+    if (typeof h === 'string' && h.trim() === '__ABSENT__' && typeof p === 'string' && p.trim()) {
+      out.add(path.resolve(p));
+    }
+  }
+  return out;
+}
+
+function verifyDeletedPathsAbsent(absentPaths, fsOps, homeDir, issues) {
+  let cleared = null;
+  for (const absDeleted of absentPaths) {
+    const safePath = redactDoctorHomePath(absDeleted, { homeDir });
+    try {
+      const st = fsOps.lstatSync(absDeleted, { throwIfNoEntry: false });
+      if (st) {
+        cleared = false;
+        issues.push(`Deleted target ${safePath} still exists after fix`);
+      } else if (cleared !== false) {
+        cleared = true;
+      }
+    } catch (err) {
+      if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') {
+        if (cleared !== false) cleared = true;
+      } else {
+        cleared = false;
+        issues.push(`Could not verify deletion of ${safePath}: ${err?.code || err?.message || 'filesystem error'}`);
+      }
+    }
+  }
+  return cleared;
 }
 
 /**
@@ -152,10 +200,13 @@ export function buildBackupRestoreCommand(backupId) {
  *   runPostDiagnostics?: () => Promise<{ items?: any[] } | null> | { items?: any[] } | null,
  *   homeDir?: string,
  *   cwd?: string,
+ *   skipDiagnostics?: boolean,
  * }} [opts]
  * @returns {Promise<{
  *   ok: boolean,
  *   checked: boolean,
+ *   verificationStatus: 'verified-live' | 'verified-static' | 'verification-failed' | null,
+ *   verificationDetail: string,
  *   syntaxOk: boolean,
  *   targetCleared: boolean | null,
  *   newErrors: Array<{ kind: string, key: string | null, title: string }>,
@@ -169,13 +220,37 @@ export async function verifyDoctorFixPostApply(plan, result, opts = {}) {
   const kind = String(result?.kind || plan?.kind || '');
 
   if (!result?.ok || result?.status !== 'applied') {
-    return { ok: true, checked: false, syntaxOk: true, targetCleared: null, newErrors: [], issues: [], restoreCommand };
+    return {
+      ok: true,
+      checked: false,
+      verificationStatus: null,
+      verificationDetail: 'Fix not applied',
+      syntaxOk: true,
+      targetCleared: null,
+      newErrors: [],
+      issues: [],
+      restoreCommand,
+    };
   }
 
+  const absentPaths = collectAbsentDeletedPaths(result);
   const paths = collectModifiedFilePaths(plan, result);
-  const shouldVerify = FILE_VERIFIABLE_KINDS.has(kind) || paths.some((p) => inferConfigSyntaxFormat(p, plan) !== null);
+  const shouldVerify =
+    FILE_VERIFIABLE_KINDS.has(kind) ||
+    absentPaths.size > 0 ||
+    paths.some((p) => !absentPaths.has(path.resolve(p)) && inferConfigSyntaxFormat(p, plan) !== null);
   if (!shouldVerify) {
-    return { ok: true, checked: false, syntaxOk: true, targetCleared: null, newErrors: [], issues: [], restoreCommand };
+    return {
+      ok: true,
+      checked: false,
+      verificationStatus: null,
+      verificationDetail: 'No static file verification required',
+      syntaxOk: true,
+      targetCleared: null,
+      newErrors: [],
+      issues: [],
+      restoreCommand,
+    };
   }
 
   const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
@@ -183,13 +258,14 @@ export async function verifyDoctorFixPostApply(plan, result, opts = {}) {
   /** @type {Array<{ kind: string, key: string | null, title: string }>} */
   const newErrors = [];
   let syntaxOk = true;
+  let checked = absentPaths.size > 0;
   /** @type {boolean | null} */
-  let targetCleared = null;
-  let checked = false;
+  let targetCleared = absentPaths.size > 0 ? verifyDeletedPathsAbsent(absentPaths, opts.fsOps || fs, opts.homeDir, issues) : null;
 
   // 1. Re-validate syntax of every modified JSON / JSONC / TOML / YAML file (never read protected auth/credential files!)
   if (kind !== 'auth-perms') {
     for (const filePath of paths) {
+      if (absentPaths.has(path.resolve(filePath))) continue;
       if (isProtectedBackupAuthPath(filePath)) continue;
       const format = inferConfigSyntaxFormat(filePath, plan);
       if (!format) continue;
@@ -265,6 +341,7 @@ export async function verifyDoctorFixPostApply(plan, result, opts = {}) {
 
   // 3. Caller-provided OR lightweight local targeted Doctor re-check (confirms target cleared & no new Doctor errors)
   const localTargetedDiagFn =
+    opts.skipDiagnostics !== true &&
     typeof opts.runPostDiagnostics !== 'function' &&
     (kind === 'hook-hygiene' || kind === 'hook-duplicate' || (kind === 'mcp-windows' && platform === 'win32'))
       ? () => {
@@ -274,7 +351,7 @@ export async function verifyDoctorFixPostApply(plan, result, opts = {}) {
           return { items: collectWindowsMcpIssues({ mcpServers: [] }, scanOpts)?.items || [] };
         }
       : null;
-  const diagFn = typeof opts.runPostDiagnostics === 'function' ? opts.runPostDiagnostics : localTargetedDiagFn;
+  const diagFn = opts.skipDiagnostics === true ? null : typeof opts.runPostDiagnostics === 'function' ? opts.runPostDiagnostics : localTargetedDiagFn;
 
   if (typeof diagFn === 'function') {
     checked = true;
@@ -290,7 +367,8 @@ export async function verifyDoctorFixPostApply(plan, result, opts = {}) {
       );
       const targetKey = plan?.key || plan?.item?.key || null;
       if (targetKey) {
-        const stillPresent = postItems.some((it) => it && it.key === targetKey);
+        const isPathKind = kind === 'path' || kind === 'not-in-path' || kind === 'lsp-off-path' || kind === 'path-hygiene';
+        const stillPresent = postItems.some((it) => it && it.key === targetKey && !(isPathKind && it.kind === 'path-pending-restart'));
         if (stillPresent) {
           targetCleared = false;
           issues.push(`Targeted Doctor finding (${targetKey}) did not clear after applying fix`);
@@ -315,20 +393,33 @@ export async function verifyDoctorFixPostApply(plan, result, opts = {}) {
   }
 
   const ok = syntaxOk && newErrors.length === 0 && targetCleared !== false && issues.length === 0;
-  return { ok, checked, syntaxOk, targetCleared, newErrors, issues, restoreCommand };
+  /** @type {'verified-live' | 'verified-static' | 'verification-failed' | null} */
+  const verificationStatus = !ok ? 'verification-failed' : checked ? 'verified-static' : null;
+  const verificationDetail = !ok
+    ? issues.slice(0, 2).join('; ') || 'Post-fix verification failed'
+    : checked
+      ? 'Static config and finding checks passed'
+      : 'No static or live verification check applies';
+  return { ok, checked, verificationStatus, verificationDetail, syntaxOk, targetCleared, newErrors, issues, restoreCommand };
 }
 
 /**
  * Format a clear, secret-redacted warning string when post-fix verification fails,
  * including the 1-step backup restore command when available.
  *
- * @param {{ issues: string[], restoreCommand: string | null }} verification
+ * @param {{ issues: string[], restoreCommand: string | null, restoreScope?: 'target' | 'snapshot' | 'full-snapshot' | 'receipt-only' | 'settings-only' }} verification
  * @returns {string}
  */
 export function formatPostFixVerificationWarning(verification) {
   const detail = (verification?.issues || []).slice(0, 3).join('; ') || 'Post-fix verification failed';
   const restoreHint = verification?.restoreCommand
-    ? ` Restore previous state with: ${verification.restoreCommand}`
+    ? verification?.restoreScope === 'receipt-only'
+      ? ` Manual recovery (restores backup receipt only, not system PATH/registry): ${verification.restoreCommand}`
+      : verification?.restoreScope === 'settings-only'
+        ? ` Manual settings recovery (restores settings only, not installed binary): ${verification.restoreCommand}`
+        : verification?.restoreScope === 'full-snapshot'
+          ? ` Full-snapshot rollback (restores all files in snapshot): ${verification.restoreCommand}`
+          : ` Restore previous state with: ${verification.restoreCommand}`
     : ' Review the modified file and restore from backup if needed.';
   return `Post-fix verification failed: ${detail}.${restoreHint}`;
 }
