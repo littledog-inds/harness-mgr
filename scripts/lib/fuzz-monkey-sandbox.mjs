@@ -437,7 +437,7 @@ export function buildShimPackages(discovered, classify) {
       : kind === 'harness'
         ? item?.commands || []
         : [...new Set([item?.checkCmd, ...(Array.isArray(item?.altCmds) ? item.altCmds : [])].filter(Boolean))];
-    const spec = { id, kind, bins: bins.filter((b) => /^[\w.-]{1,64}$/.test(b)), skills: kind === 'skill' ? (item?.skillIds || []).slice(0, 4) : [], repo: item?.skillRepo || '' };
+    const spec = { id, kind, pm: argv[0], bins: bins.filter((b) => /^[\w.-]{1,64}$/.test(b)), skills: kind === 'skill' ? (item?.skillIds || []).slice(0, 4) : [], repo: item?.skillRepo || '' };
     // The item's own package (catalog `npmPkg`, else the last one named — or first for native multi-package installs like nodejs+npm) provides the commands.
     const own = cls.keys.find((k) => item?.npmPkg && k === `npm:${item.npmPkg}`) || (NATIVE_LINUX_PM_BINS.has(argv[0]) ? cls.keys[0] : cls.keys[cls.keys.length - 1]);
     packages[own] = spec;

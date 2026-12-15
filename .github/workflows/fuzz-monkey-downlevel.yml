@@ -1,18 +1,20 @@
 name: Fuzz Monkey Downlevel
 
-# Continuous Fuzz Monkey downlevel QA (#680), inspired by Netflix's Chaos Monkey
-# (https://netflix.github.io/chaosmonkey/). Every 3 hours, each leg runs fresh random seeds: a
+# Continuous Fuzz Monkey downlevel QA (#680, #727), inspired by Netflix's Chaos Monkey
+# (https://netflix.github.io/chaosmonkey/). Every hour (:17), each leg runs fresh random seeds: a
 # brand-new sandbox per round with outdated harnesses, utilities, MCP servers, LSPs, and drifted
 # skills under a random package-manager profile, random batch / one-at-a-time hm updates mixed with
 # other hm commands, invariant checks after every step, and teardown of the sandbox. The Linux
 # container leg has no Homebrew (apt-only profile). Failing rounds upload a shrunk replay tape; the
-# file-bugs job then files deduplicated GitHub issues (at most 3 new ones per run). Reproduce one
-# locally with:
+# file-bugs job files deduplicated GitHub issues (at most 3 new ones per run); and publish-ledger
+# optionally appends sanitized ledger records + tapes to private littledog-inds/hm-qa when
+# QA_HISTORY_TOKEN is configured in the qa-ledger environment (strictly no-op when absent).
+# Reproduce a failing round locally with:
 #   node scripts/fuzz-monkey-downlevel-qa.mjs --replay <seed-N>/tape.json
 
 on:
   schedule:
-    - cron: '41 */3 * * *'
+    - cron: '17 * * * *'
   workflow_dispatch:
     inputs:
       rounds:
@@ -118,7 +120,7 @@ jobs:
           case "${steps}" in (''|*[!0-9]*) echo "::error::steps must be 1-60"; exit 2 ;; esac
           if [ "${rounds}" -lt 1 ] || [ "${rounds}" -gt 50 ]; then echo "::error::rounds must be 1-50"; exit 2; fi
           if [ "${steps}" -lt 1 ] || [ "${steps}" -gt 60 ]; then echo "::error::steps must be 1-60"; exit 2; fi
-          node scripts/fuzz-monkey-downlevel-qa.mjs --rounds "${rounds}" --steps "${steps}" --platform-label "${LEG}" --profile apt-only --out downlevel-out
+          node scripts/fuzz-monkey-downlevel-qa.mjs --rounds "${rounds}" --steps "${steps}" --platform-label "${LEG}" --profile apt-only --suite distro --out downlevel-out
 
       - name: Upload replay tapes and failure records
         if: always()
@@ -160,7 +162,64 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPORTS: ${{ runner.temp }}/downlevel-all
+          FILED_MAP: ${{ runner.temp }}/filed-issues/filed-issues.json
         run: |
           set -euo pipefail
           if [ ! -d "${REPORTS}" ]; then echo "No failure records."; exit 0; fi
-          node scripts/fuzz-monkey-downlevel-qa.mjs --file-bugs-from "${REPORTS}" --repo "${GITHUB_REPOSITORY}" --max-issues 3
+          node scripts/fuzz-monkey-downlevel-qa.mjs --file-bugs-from "${REPORTS}" --repo "${GITHUB_REPOSITORY}" --max-issues 3 --filed-issues-out "${FILED_MAP}"
+
+      - name: Upload filed issue links for ledger enrichment
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-monkey-downlevel-filed-issues
+          path: ${{ runner.temp }}/filed-issues/filed-issues.json
+          if-no-files-found: ignore
+          retention-days: 7
+
+  publish-ledger:
+    name: Publish Fuzz Monkey ledger to hm-qa
+    needs: [fuzz-monkey, fuzz-monkey-container, file-bugs]
+    if: ${{ always() && github.ref == 'refs/heads/main' && github.repository == 'littledog-inds/harness-mgr' }}
+    environment: qa-ledger
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 26
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+
+      - name: Download ledger batches and replay tapes
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: fuzz-monkey-downlevel-*
+          path: ${{ runner.temp }}/downlevel-ledger
+
+      - name: Publish sanitized ledger batch (no-op when QA_HISTORY_TOKEN is absent)
+        shell: bash
+        env:
+          QA_HISTORY_TOKEN: ${{ secrets.QA_HISTORY_TOKEN }}
+          BATCH_DIR: ${{ runner.temp }}/downlevel-ledger
+        run: |
+          set -euo pipefail
+          if [ -z "${QA_HISTORY_TOKEN}" ]; then
+            echo "QA_HISTORY_TOKEN not set; skipping hm-qa ledger publish."
+            exit 0
+          fi
+          if [ ! -d "${BATCH_DIR}" ]; then
+            echo "No ledger batch artifacts found."
+            exit 0
+          fi
+          extra=()
+          if [ -f "${BATCH_DIR}/fuzz-monkey-downlevel-filed-issues/filed-issues.json" ]; then
+            extra+=(--issues-map "${BATCH_DIR}/fuzz-monkey-downlevel-filed-issues/filed-issues.json")
+          fi
+          node scripts/qa-history-publish.mjs --input "${BATCH_DIR}" --repo littledog-inds/hm-qa "${extra[@]}"

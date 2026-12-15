@@ -697,9 +697,9 @@ test('#680 CLI: GitHub refusing an issue fails the run', { skip: IS_WIN && 'POSI
   assert.deepEqual(JSON.parse(r.stdout).filing.skipped.map((x) => x.reason), ['create-failed']);
 });
 
-test('#680 workflow: scheduled every 3 hours on all three OSes plus a no-brew container, with tapes and capped filing', () => {
+test('#680/#727 workflow: scheduled hourly on all three OSes plus a no-brew container, with tapes, capped filing, and optional ledger publish', () => {
   const yml = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'fuzz-monkey-downlevel.yml'), 'utf8');
-  assert.match(yml, /cron: '41 \*\/3 \* \* \*'/);
+  assert.match(yml, /cron: '17 \* \* \* \*'/);
   assert.match(yml, /workflow_dispatch:/);
   for (const os_ of ['ubuntu-latest', 'macos-latest', 'windows-latest']) assert.ok(yml.includes(`os: ${os_}`), os_);
   assert.match(yml, /image: node:26-bookworm-slim@sha256:[0-9a-f]{64}/);

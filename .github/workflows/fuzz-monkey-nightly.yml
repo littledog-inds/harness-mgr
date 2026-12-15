@@ -71,14 +71,58 @@ jobs:
           echo "Seeds ${start}..${end}"
           npm run test:fuzz-monkey:lifecycle -- --seed-range "${start}:${end}" --out "${RUNNER_TEMP}/fuzz-monkey"
 
-      - name: Upload replay tapes of failing seeds, with every plan and report
-        if: failure()
+      - name: Upload ledger records and failing replay tapes
+        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fuzz-monkey-lifecycle-tapes-${{ matrix.os }}
           path: |
+            ${{ runner.temp }}/fuzz-monkey/ledger.jsonl
             ${{ runner.temp }}/fuzz-monkey/**/tape.json
             ${{ runner.temp }}/fuzz-monkey/**/report.json
             ${{ runner.temp }}/fuzz-monkey/**/plan.json
           if-no-files-found: ignore
           retention-days: 30
+
+  publish-ledger:
+    name: Publish Fuzz Monkey ledger to hm-qa
+    needs: [fuzz-monkey]
+    if: ${{ always() && github.ref == 'refs/heads/main' && github.repository == 'littledog-inds/harness-mgr' }}
+    environment: qa-ledger
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 26
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+
+      - name: Download ledger batches and replay tapes
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: fuzz-monkey-lifecycle-tapes-*
+          path: ${{ runner.temp }}/lifecycle-ledger
+
+      - name: Publish sanitized ledger batch (no-op when QA_HISTORY_TOKEN is absent)
+        shell: bash
+        env:
+          QA_HISTORY_TOKEN: ${{ secrets.QA_HISTORY_TOKEN }}
+          BATCH_DIR: ${{ runner.temp }}/lifecycle-ledger
+        run: |
+          set -euo pipefail
+          if [ -z "${QA_HISTORY_TOKEN}" ]; then
+            echo "QA_HISTORY_TOKEN not set; skipping hm-qa ledger publish."
+            exit 0
+          fi
+          if [ ! -d "${BATCH_DIR}" ]; then
+            echo "No ledger batch artifacts found."
+            exit 0
+          fi
+          node scripts/qa-history-publish.mjs --input "${BATCH_DIR}" --repo littledog-inds/hm-qa

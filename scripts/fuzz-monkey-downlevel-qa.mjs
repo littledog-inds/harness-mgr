@@ -29,6 +29,7 @@ import { destroyAllSandboxes } from './lib/downlevel-sandbox.mjs';
 import { DEFAULT_STEPS, MAX_STEPS, PM_PROFILES, buildDownlevelPlan, planHash, poolsFromSources, validatePlan } from './lib/downlevel-plan.mjs';
 import { STEP_COMMANDS, runDownlevelPlan } from './lib/downlevel-walk.mjs';
 import { shrinkActions } from './lib/fuzz-remote-core.mjs';
+import { LEDGER_SUITES, appendJsonlFile, buildLedgerRecord, normalizeInstallLayout, normalizeIssueRef, pkgManagersFromProfile } from './lib/fuzz-monkey-ledger.mjs';
 import { parseSeed } from './lib/rng.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -55,12 +56,15 @@ Options:
   --platform-label <s>   Platform name used in bug fingerprints (default: the OS, e.g. linux).
   --replay <file>        Run the plan in a replay tape exactly.
   --plan-only            Print the plan of each seed; run nothing.
-  --out <dir>            Write plan.json, report.json, tape.json, and failures.json of failing rounds.
+  --out <dir>            Write plan.json, report.json, tape.json, ledger.jsonl, and failures.json.
+  --ledger-out <file>    Append redacted schema v1 JSONL ledger records to <file>.
+  --suite <name>         Ledger suite label (${LEDGER_SUITES.join(', ')}). Default: update.
   --no-shrink            Do not shrink a failing walk.
   --keep                 Keep the sandbox of a single round and print its path.
   --file-bugs            File deduplicated GitHub issues for the failures (needs gh and a token).
   --dry-run-bugs         Print the issues --file-bugs would file; post nothing.
   --file-bugs-from <dir> File issues for every failures.json under <dir>; run no rounds.
+  --filed-issues-out <f> Write JSON mapping of filed/linked GH issue numbers for ledger enrichment.
   --repo <owner/name>    Repository for --file-bugs. Default: ${DEFAULT_REPO}.
   --max-issues <n>       New issues per run (0-${HARD_MAX_ISSUES}). Default: ${DEFAULT_MAX_ISSUES}.
   --json                 Print one JSON summary on stdout.
@@ -71,7 +75,7 @@ Exit codes: 0 every round passed, 1 a round failed, 2 usage error.
 
 /** @param {string[]} argv */
 export function parseDownlevelArgs(argv) {
-  const opts = { help: false, seeds: [], rounds: null, steps: DEFAULT_STEPS, profile: null, platformLabel: null, replay: null, planOnly: false, out: null, shrink: true, keep: false, fileBugs: false, dryRunBugs: false, fileBugsFrom: null, repo: DEFAULT_REPO, maxIssues: DEFAULT_MAX_ISSUES, json: false };
+  const opts = { help: false, seeds: [], rounds: null, steps: DEFAULT_STEPS, profile: null, platformLabel: null, replay: null, planOnly: false, out: null, ledgerOut: null, suite: 'update', shrink: true, keep: false, fileBugs: false, dryRunBugs: false, fileBugsFrom: null, filedIssuesOut: null, repo: DEFAULT_REPO, maxIssues: DEFAULT_MAX_ISSUES, json: false };
   try {
     for (let i = 0; i < argv.length; i++) {
       const arg = String(argv[i]);
@@ -120,7 +124,14 @@ export function parseDownlevelArgs(argv) {
         opts.repo = r;
       } else if (flag === '--replay') opts.replay = take();
       else if (flag === '--out') opts.out = take();
+      else if (flag === '--ledger-out') opts.ledgerOut = take();
+      else if (flag === '--suite') {
+        const s = take();
+        if (!['update', 'distro'].includes(s)) throw new Error('--suite must be update or distro');
+        opts.suite = s;
+      }
       else if (flag === '--file-bugs-from') opts.fileBugsFrom = take();
+      else if (flag === '--filed-issues-out') opts.filedIssuesOut = take();
       else if (flag === '--no-shrink') {
         if (eq > 0) throw new Error(`${flag} takes no value`);
         opts.shrink = false;
@@ -197,6 +208,84 @@ export function failureRecords({ plan, res, tape, platform, tapeFile }) {
 }
 
 /**
+ * Build a schema v1 ledger record for one completed downlevel round (passing or failing).
+ *
+ * @param {{ plan: any, res: any, durationMs: number, suite?: string }} info
+ */
+export function buildDownlevelLedgerRecord({ plan, res, durationMs, suite = 'update', platform = process.platform, replayFile = null }) {
+  const env = plan.env || {};
+  const profile = env.profile || 'npm-only';
+  const runtimeProfile = env.runtimeProfile && env.runtimeProfile !== 'none' ? env.runtimeProfile : '';
+  const envProfile = runtimeProfile ? `${profile}+${runtimeProfile}` : profile;
+  const installed = [
+    ...(Array.isArray(res?.seeded) ? res.seeded : []).map((s) => ({
+      id: s.id,
+      kind: s.kind || 'item',
+      version: s.from || 'unknown',
+      layout: normalizeInstallLayout({ pm: s.pm }),
+    })),
+    ...(Array.isArray(res?.installed) ? res.installed : []).map((s) => ({
+      id: s.id,
+      kind: s.kind || 'item',
+      version: s.version || 'unknown',
+      layout: normalizeInstallLayout({ pm: s.pm, layout: s.layout }),
+    })),
+    ...(Array.isArray(res?.foreignSeeded) ? res.foreignSeeded : []).map((f) => ({
+      id: f.id,
+      kind: f.kind || 'utility',
+      version: f.from || 'unknown',
+      layout: normalizeInstallLayout({ layout: f.layout, runtimeProfile }),
+    })),
+  ];
+  const actions = (Array.isArray(res?.steps) ? res.steps : []).flatMap((st) => (
+    Array.isArray(st.commands) && st.commands.length
+      ? st.commands.map((c) => `hm ${Array.isArray(c.args) ? c.args.join(' ') : ''}`.trim())
+      : [st.label].filter(Boolean)
+  ));
+  const errors = (Array.isArray(res?.violations) ? res.violations : []).map((v) => {
+    const fp = failureFingerprint({
+      id: v.id || 'unknown',
+      kind: v.kind || 'item',
+      command: v.command || '',
+      detail: redactForIssue(v.detail || '', { secrets: [CANARY] }),
+      platform,
+    });
+    return {
+      step: Number.isInteger(v.step) ? v.step : -1,
+      oracle: v.id || 'unknown',
+      summary: v.detail || '',
+      issue: null,
+      fingerprint: fp.fingerprint,
+    };
+  });
+  return buildLedgerRecord(
+    {
+      runner: 'downlevel',
+      suite,
+      seed: plan.seed,
+      planHash: planHash(plan),
+      profile,
+      steps: plan.walk.length,
+      replayFile: replayFile ? path.basename(replayFile) : null,
+      machine: {
+        os: process.platform,
+        arch: process.arch,
+        pkgManagers: pkgManagersFromProfile(profile, PM_PROFILES),
+        envProfile,
+        pathShape: env.sandboxPath || 'plain',
+      },
+      installed,
+      actions,
+      upgraded: Array.isArray(res?.upgraded) ? res.upgraded : [],
+      outcome: res?.ok ? 'pass' : 'fail',
+      errors,
+      durationMs,
+    },
+    { secrets: [CANARY] }
+  );
+}
+
+/**
  * Run the rounds (or the replay). Every round's sandbox is gone before the next one starts.
  *
  * @param {any} opts parsed options
@@ -208,6 +297,25 @@ export async function runRounds(opts, { log = (l) => process.stdout.write(`${l}\
   const version = hmVersion();
   const summary = { rounds: 0, passed: 0, failed: 0, failureCount: 0, failures: [], results: [] };
   const kept = new Set();
+  const ledgerTargets = [];
+  if (opts.ledgerOut) ledgerTargets.push(path.resolve(opts.ledgerOut));
+  if (opts.out) {
+    const outLedger = path.join(path.resolve(opts.out), 'ledger.jsonl');
+    if (!ledgerTargets.includes(outLedger)) ledgerTargets.push(outLedger);
+  }
+  if (opts.replay && ledgerTargets.length > 0) {
+    const replayReal = fs.realpathSync(path.resolve(opts.replay));
+    for (const target of ledgerTargets) {
+      let targetReal = target;
+      try { targetReal = fs.realpathSync(target); } catch { /* target may not exist yet */ }
+      if (targetReal === replayReal) {
+        throw new Error('--ledger-out cannot point to the --replay input file');
+      }
+    }
+  }
+  const emitLedger = (record) => {
+    for (const target of ledgerTargets) appendJsonlFile(target, [record], { secrets: [CANARY], dedupe: false });
+  };
   const plans = opts.replay ? [validatePlan(JSON.parse(fs.readFileSync(path.resolve(opts.replay), 'utf8')))] : seedSequence(opts, random);
   for (const item of plans) {
     if (shouldStop()) break;
@@ -236,6 +344,7 @@ export async function runRounds(opts, { log = (l) => process.stdout.write(`${l}\
     // A rerun of a seed replaces its own old artifacts (a stale failures.json must never be filed);
     // anything else in the folder is left alone. Plan-only runs establish nothing, so they keep them.
     if (dir) for (const name of ARTIFACTS) fs.rmSync(path.join(dir, name), { force: true });
+    const roundStarted = Date.now();
     let res;
     try {
       res = await run(plan, { keep: opts.keep, log: (l) => log(`  ${l}`) });
@@ -244,6 +353,7 @@ export async function runRounds(opts, { log = (l) => process.stdout.write(`${l}\
       res = { ok: false, steps: [], seeded: [], skipped: [], violations: [{ step: -1, action: 'runner', id: 'runner-error', kind: 'runner', item: '', command: 'runner', detail: redactForIssue(err?.message || err, { secrets: [CANARY], max: 300 }) }] };
       stopAllChildren();
     }
+    emitLedger(buildDownlevelLedgerRecord({ plan, res, durationMs: res.durationMs ?? (Date.now() - roundStarted), suite: opts.suite || 'update', platform, replayFile: opts.replay }));
     const entry = { seed: plan.seed, planHash: hash, ok: res.ok, profile: plan.env.profile, updateMode: plan.updateMode, steps: res.steps.length, seeded: res.seeded, skipped: res.skipped, violations: res.violations };
     if (res.ok) summary.passed++;
     else {
@@ -323,6 +433,37 @@ export async function main(argv = process.argv.slice(2), { shouldStop = () => fa
   if (opts.fileBugs || opts.fileBugsFrom) {
     try {
       filing = await fileBugs(summary.failures, { repo: opts.repo, dryRun: opts.dryRunBugs, maxIssues: opts.maxIssues, secrets: [CANARY], log: say });
+      if (opts.filedIssuesOut && filing) {
+        const byOracle = {};
+        const byFingerprint = {};
+        const fpToOracle = new Map();
+        const fpToFamily = new Map();
+        const familyToFps = new Map();
+        for (const f of summary.failures) {
+          const { fingerprint, family } = failureFingerprint(f);
+          if (f.id) fpToOracle.set(fingerprint, f.id);
+          fpToFamily.set(fingerprint, family);
+          if (!familyToFps.has(family)) familyToFps.set(family, new Set());
+          familyToFps.get(family).add(fingerprint);
+        }
+        const recordLink = (fp, rawRef) => {
+          const ref = normalizeIssueRef(rawRef);
+          if (!ref) return;
+          if (fp) byFingerprint[fp] = ref;
+          const fam = fpToFamily.get(fp);
+          if (fam && familyToFps.has(fam)) {
+            for (const siblingFp of familyToFps.get(fam)) byFingerprint[siblingFp] = ref;
+          }
+          const oracle = fpToOracle.get(fp);
+          if (oracle && !byOracle[oracle]) byOracle[oracle] = ref;
+        };
+        for (const c of filing.created || []) recordLink(c.fingerprint, c.url);
+        for (const c of filing.commented || []) recordLink(c.fingerprint, c.number);
+        for (const s of filing.skipped || []) if (s.number) recordLink(s.fingerprint, s.number);
+        const outPath = path.resolve(opts.filedIssuesOut);
+        fs.mkdirSync(path.dirname(outPath), { recursive: true, mode: 0o700 });
+        writeFileAtomic(outPath, `${JSON.stringify({ byFingerprint, byOracle }, null, 2)}\n`, { mode: 0o600 });
+      }
     } catch (err) {
       process.stderr.write(`fuzz-monkey-downlevel-qa: bug filing failed: ${String(err?.message || err).slice(0, 300)}\n`);
       return EXIT_FAIL;

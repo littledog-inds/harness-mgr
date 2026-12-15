@@ -77,6 +77,7 @@ export function updateGuard(status, root, item, command) {
  * @param {{ keep?: boolean, log?: (line: string) => void, parent?: string }} [opts]
  */
 export async function runDownlevelPlan(plan, { keep = false, log = () => {}, parent } = {}) {
+  const runStarted = Date.now();
   const sb = createDownlevelSandbox(plan, { parent });
   const hostBefore = hostManifest();
   const expectedDirs = [path.dirname(process.execPath), path.dirname(fs.realpathSync(process.execPath)), ROOT, sb.top];
@@ -84,7 +85,9 @@ export async function runDownlevelPlan(plan, { keep = false, log = () => {}, par
   /** @type {any[]} */
   const violations = [];
   const steps = [];
-  let seed = { seeded: [], skipped: [] };
+  const upgraded = [];
+  const freshInstalled = [];
+  let seed = { seeded: [], skipped: [], foreignSeeded: [] };
   let teardown = { ok: true, residue: null };
   try {
     const disc = await runHm(sb, ['discover', '--limit', 'all', '--json']);
@@ -195,10 +198,21 @@ export async function runDownlevelPlan(plan, { keep = false, log = () => {}, par
           if (step.action === 'update-all') {
             found.push(...checkUpdateAll({ json: r.json, code: r.code, before, after, target: plan.target, seeded: harnessIds, seededVersions: seededHarnessVersions, isCommandAvailable: sandboxCommandAvailable(sb) }));
             for (const row of Array.isArray(r.json?.results) ? r.json.results : []) {
-              if (row?.ok && after.get(row.id)?.installedVersion) seededHarnessVersions.set(row.id, after.get(row.id).installedVersion);
+              if (!row || typeof row.id !== 'string') continue;
+              const fromVer = before.get(row.id)?.installedVersion || seededHarnessVersions.get(row.id) || 'unknown';
+              const toVer = after.get(row.id)?.installedVersion || 'unknown';
+              upgraded.push({ id: row.id, kind: kindOf(row.id), from: fromVer, to: toVer, ok: Boolean(row.ok) });
+              if (row.ok && after.get(row.id)?.installedVersion) seededHarnessVersions.set(row.id, after.get(row.id).installedVersion);
             }
           } else {
             found.push(...checkUpdateOne({ id: item, json: r.json, code: r.code, before: before.get(item), after: after.get(item), target: plan.target }));
+            upgraded.push({
+              id: item,
+              kind: kindOf(item),
+              from: before.get(item)?.installedVersion || seededHarnessVersions.get(item) || 'unknown',
+              to: after.get(item)?.installedVersion || 'unknown',
+              ok: r.code === 0 && r.json?.ok === true,
+            });
             if (r.code === 0 && r.json?.ok === true && after.get(item)?.installedVersion) {
               seededHarnessVersions.set(item, after.get(item).installedVersion);
             }
@@ -217,12 +231,34 @@ export async function runDownlevelPlan(plan, { keep = false, log = () => {}, par
         const snaps = await backups();
         const cfg = configDigest(sb);
         const r = await hm(['install', item, ...(step.action === 'reinstall' ? ['--force'] : []), '--yes', '--json']);
+        const skipped = Boolean(r.json?.skipped || r.json?.alreadyInstalled);
+        const probesAfter = (r.code === 0 && r.json?.ok === true && (!skipped || step.action === 'reinstall'))
+          ? await Promise.all(bins.map((b) => probeBin(sb, b)))
+          : null;
+        if (step.action === 'reinstall') {
+          const observedFrom = probesBefore.find((p) => p?.version)?.version || 'unknown';
+          const observedTo = probesAfter?.find((p) => p?.version)?.version || observedFrom;
+          upgraded.push({
+            id: item,
+            kind: kindOf(item),
+            from: observedFrom,
+            to: observedTo,
+            ok: r.code === 0 && r.json?.ok === true && !skipped,
+          });
+        }
         if (r.code === 0 && r.json?.ok === true) {
-          const skipped = r.json.skipped || r.json.alreadyInstalled;
           if (skipped && step.action === 'reinstall') found.push({ id: 'reinstall-skipped', kind: kindOf(item), item, command, detail: 'hm skipped an explicit forced reinstall' });
           if (!skipped || step.action === 'reinstall') {
             for (const [i, b] of bins.entries()) {
-              found.push(...checkCommandOnPath({ item, kind: kindOf(item), bin: b, before: probesBefore[i], after: await probeBin(sb, b), target: plan.target, command }));
+              found.push(...checkCommandOnPath({ item, kind: kindOf(item), bin: b, before: probesBefore[i], after: probesAfter[i], target: plan.target, command }));
+            }
+            if (step.action === 'install' && !skipped) {
+              freshInstalled.push({
+                id: item,
+                kind: kindOf(item),
+                version: probesAfter?.find((p) => p?.version)?.version || String(r.json?.version || plan.target),
+                pm: seededEnv.specs.get(item)?.pm || 'npm',
+              });
             }
             if (kindOf(item) === 'harness') {
               harnessIds.add(item);
@@ -297,5 +333,16 @@ export async function runDownlevelPlan(plan, { keep = false, log = () => {}, par
     else teardown = destroySandbox(sb);
   }
   if (!teardown.ok) violations.push({ step: -1, action: 'teardown', id: 'teardown-residue', kind: 'sandbox', item: '', command: 'teardown', detail: 'the round sandbox survived teardown' });
-  return { ok: violations.length === 0, violations, steps, seeded: seed.seeded.map(({ id, kind, from, pm }) => ({ id, kind, from, pm })), skipped: seed.skipped, teardown };
+  return {
+    ok: violations.length === 0,
+    violations,
+    steps,
+    seeded: seed.seeded.map(({ id, kind, from, pm }) => ({ id, kind, from, pm })),
+    installed: freshInstalled,
+    foreignSeeded: (Array.isArray(seed.foreignSeeded) ? seed.foreignSeeded : []).map((f) => ({ id: f.id, kind: f.kind || 'utility', from: f.from, layout: f.manager || f.layout || f.pm || plan.env.runtimeProfile })),
+    upgraded,
+    durationMs: Date.now() - runStarted,
+    skipped: seed.skipped,
+    teardown,
+  };
 }

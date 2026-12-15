@@ -102,8 +102,8 @@ The gate runs `hm install util-gh --yes --json`, checks the apt-get command and 
 | [`scorecard.yml`](../.github/workflows/scorecard.yml) | Push to `main`, Mondays 05:29 UTC | OpenSSF Scorecard supply-chain audit, uploaded to Code Scanning | None |
 | [`zizmor.yml`](../.github/workflows/zizmor.yml) | Pull requests and pushes to `main` that touch `.github/workflows/**` | Security analysis of the workflows; uploads SARIF to Code Scanning and fails on findings (`ci.yml`'s `security-lint` enforces the required merge gate) | `uvx zizmor@1.33.1 .` |
 | [`actionlint.yml`](../.github/workflows/actionlint.yml) | Pull requests and pushes to `main` that touch `.github/workflows/**` or `.github/actionlint.yaml` | Standalone workflow YAML, expression, and `run:` script (`shellcheck`) check (`ci.yml`'s `security-lint` enforces the required merge gate) | `actionlint` (1.7.12, with `shellcheck` on `PATH`) |
-| [`fuzz-monkey-nightly.yml`](../.github/workflows/fuzz-monkey-nightly.yml) | Daily 07:23 UTC, manual | 200 seeds of the Fuzz Monkey lifecycle runner on ubuntu, macOS, and Windows; uploads failing replay tapes (see [Fuzz Monkey lifecycle QA](#fuzz-monkey-lifecycle-qa)) | `npm run test:fuzz-monkey:lifecycle -- --seed-range 0:199` |
-| [`fuzz-monkey-downlevel.yml`](../.github/workflows/fuzz-monkey-downlevel.yml) | Every 3 hours (:41), manual | Fresh random Fuzz Monkey downlevel rounds on ubuntu, macOS, Windows, and a Debian container without Homebrew; uploads replay tapes and files deduplicated bug issues (see [Fuzz Monkey downlevel QA](#fuzz-monkey-downlevel-qa)) | `npm run test:fuzz-monkey:downlevel -- --rounds 6 --steps 14` |
+| [`fuzz-monkey-nightly.yml`](../.github/workflows/fuzz-monkey-nightly.yml) | Daily 07:23 UTC, manual | 200 seeds of the Fuzz Monkey lifecycle runner on ubuntu, macOS, and Windows; uploads ledger records + replay tapes and optionally publishes to `littledog-inds/hm-qa` (see [Fuzz Monkey lifecycle QA](#fuzz-monkey-lifecycle-qa)) | `npm run test:fuzz-monkey:lifecycle -- --seed-range 0:199` |
+| [`fuzz-monkey-downlevel.yml`](../.github/workflows/fuzz-monkey-downlevel.yml) | Hourly (:17), manual | Fresh random Fuzz Monkey downlevel rounds on ubuntu, macOS, Windows, and a Debian container without Homebrew; uploads replay tapes + ledger records, files deduplicated bug issues, and optionally publishes to `littledog-inds/hm-qa` (see [Fuzz Monkey downlevel QA](#fuzz-monkey-downlevel-qa)) | `npm run test:fuzz-monkey:downlevel -- --rounds 6 --steps 14` |
 | [`link-check.yml`](../.github/workflows/link-check.yml) | Mondays 06:47 UTC, manual | Checks links in `README.md`, `docs/**/*.md`, and `catalog/registry.json`, plus live upstream skill selectors (see [Link check](#link-check)) | `lychee --config .lychee.toml README.md 'docs/**/*.md' catalog/registry.json` and `HM_LIVE_UPSTREAM=1 node --test test/skill-context7-selector-682.test.js` |
 
 Run **Verify release and QA secrets** in Actions to check the configured credentials. Set the `scope` input to pick one environment. `release` checks `HOMEBREW_TAP_TOKEN` and `WINGET_GITHUB_TOKEN`. `qa-ledger` checks `QA_HISTORY_TOKEN`. `HOMEBREW_TAP_TOKEN` and `QA_HISTORY_TOKEN` are required. For each token, it checks the push permission that GitHub reports. It checks that the release credential helper returns the configured token, that Git advertises the push service, and that `git ls-remote` succeeds. These read-only checks leave branch protection and rules for individual ref updates untested. An unset WinGet token skips only the WinGet check.
@@ -277,7 +277,9 @@ At the end of every round, pass or fail, the runner stops every child process an
 
 `--file-bugs` files GitHub issues for the failures. A failure's fingerprint hashes the invariant id, item kind, command, normalized error text, and platform; its family key is the same hash without the platform. For each family, the filer looks for an open issue that carries the family marker. If none exists, it files a `type: bug`, `triage: needed` issue assigned to the owner, with the OS, seed, replay command, shrunk steps, and redacted diagnostics, at most 3 new issues per run (`--max-issues`). If one exists, it comments only when this platform's fingerprint is not on the issue yet. Bodies go to `gh` on stdin. Tokens, home and sandbox paths, the user name, and the hostname are redacted. `--dry-run-bugs` prints the payloads and posts nothing.
 
-[`fuzz-monkey-downlevel.yml`](../.github/workflows/fuzz-monkey-downlevel.yml) runs 6 rounds per leg every 3 hours on ubuntu, macOS, Windows, and a `node:26-bookworm-slim` container with the `apt-only` profile. Each leg uploads its tapes and failure records. The `file-bugs` job then files issues from all legs at once, with `issues: write` only in that job.
+[`fuzz-monkey-downlevel.yml`](../.github/workflows/fuzz-monkey-downlevel.yml) runs 6 rounds per leg every hour (:17) on ubuntu, macOS, Windows, and a `node:26-bookworm-slim` container with the `apt-only` profile. Each leg uploads its tapes, failure records, and redacted `ledger.jsonl` records. The `file-bugs` job files deduplicated issues from all legs at once (`issues: write` scoped strictly to that job), and `publish-ledger` (bound to `environment: qa-ledger`) appends sanitized ledger batches and replay tapes into private `littledog-inds/hm-qa` and regenerates its static dashboard when `QA_HISTORY_TOKEN` is set (no-op when absent). For dedicated local workstations (such as a Mac Studio), [`runners/fuzz-monkey-continuous.sh`](../runners/fuzz-monkey-continuous.sh) runs continuous `--rounds infinite` or periodic publishing batches.
+
+Inspect a local clone of `hm-qa` or any fetched ledger directory with `npm run qa:history`:
 
 ```sh
 npm run test:fuzz-monkey:downlevel -- --seed 7 --steps 20
@@ -285,6 +287,8 @@ npm run test:fuzz-monkey:downlevel -- --rounds infinite --out /tmp/downlevel
 npm run test:fuzz-monkey:downlevel -- --rounds 20 --profile npm-only --file-bugs --dry-run-bugs
 npm run test:fuzz-monkey:downlevel -- --replay /tmp/downlevel/seed-7/tape.json
 npm run test:fuzz-monkey:downlevel -- --file-bugs-from ./artifacts --dry-run-bugs
+npm run qa:history -- --dir ../hm-qa --heatmap --errors
+npm run qa:history -- --dir ../hm-qa --os linux --failed --since 7d --expand
 ```
 
 `npm run lint` and `npm run typecheck` skip Oxlint or `tsc` checks when those tools are not installed. CI requires them; set `HM_REQUIRE_OXLINT=1` and `HM_REQUIRE_TSC=1` to do the same locally.
@@ -404,7 +408,7 @@ Publishing and scheduled automation credentials live in GitHub Environments, not
 | Environment | Deployment rule | Secrets | Bound jobs |
 |---|---|---|---|
 | `release` | Selected tags: `v*` | `HOMEBREW_TAP_TOKEN`, `WINGET_GITHUB_TOKEN`, `NPM_TOKEN` (if used) | `release`, `homebrew-bump`, and `winget-publish` in `release.yml`, and the `release` scope of `verify-secrets.yml` |
-| `qa-ledger` | Selected branches: `main` | `QA_HISTORY_TOKEN` | The job that pushes to `littledog-inds/hm-qa`, and the `qa-ledger` scope of `verify-secrets.yml` |
+| `qa-ledger` | Selected branches: `main` | `QA_HISTORY_TOKEN` | `publish-ledger` in `fuzz-monkey-downlevel.yml` and `fuzz-monkey-nightly.yml` (pushing to `littledog-inds/hm-qa`), and the `qa-ledger` scope of `verify-secrets.yml` |
 | `refresh-registry` | Selected branches: `main` | `OPENAI_API_KEY`, `REFRESH_PR_TOKEN` | `refresh-registry` in `refresh-registry.yml` |
 
 A QA ledger push job must set `environment: qa-ledger`. A job that uses `QA_HISTORY_TOKEN` without it gets an empty value.

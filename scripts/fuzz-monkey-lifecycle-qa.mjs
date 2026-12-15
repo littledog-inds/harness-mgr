@@ -30,6 +30,7 @@ import { FAULT_ORACLE, checkCommandInvariants, checkSeededDownlevelActionability
 import { CANARY, FIXTURE_VERSION, NODE_LTS_TARGET, buildShimPackages, callHmMcpTool, createFuzzMonkeySandbox, hasNpmRecord, hostManifest, kindOfId, runHm, runIn, sandboxCommandAvailable, setShimFaults, stopAllChildren, writeShimConfig } from './lib/fuzz-monkey-sandbox.mjs';
 import { classifyCommand } from './lib/fuzz-monkey-shim-runtime.mjs';
 import { shrinkActions } from './lib/fuzz-remote-core.mjs';
+import { LEDGER_SUITES, appendJsonlFile, buildLedgerRecord, normalizeInstallLayout } from './lib/fuzz-monkey-ledger.mjs';
 import { parseSeed } from './lib/rng.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -53,7 +54,9 @@ Options:
   --steps <n>         Steps per walk (1-${MAX_STEPS}). Default: ${DEFAULT_STEPS}.
   --replay <file>     Run the plan in a replay tape (or plan.json) exactly.
   --plan-only         Write plan.json and print its hash; run nothing.
-  --out <dir>         Write plan.json, report.json, and failing tapes here.
+  --out <dir>         Write plan.json, report.json, ledger.jsonl, and failing tapes here.
+  --ledger-out <file> Append redacted schema v1 JSONL ledger records to <file>.
+  --suite <name>      Ledger suite label (${LEDGER_SUITES.join(', ')}). Default: lifecycle.
   --no-shrink         Do not shrink a failing walk.
   --keep              Keep each sandbox and print its path.
   --json              Print one JSON summary on stdout.
@@ -66,7 +69,7 @@ Exit codes: 0 every seed passed, 1 a seed failed, 2 usage error.
  * @param {string[]} argv
  */
 export function parseFuzzMonkeyArgs(argv) {
-  const opts = { help: false, seeds: [], steps: DEFAULT_STEPS, replay: null, out: null, shrink: true, keep: false, json: false, planOnly: false };
+  const opts = { help: false, seeds: [], steps: DEFAULT_STEPS, replay: null, out: null, ledgerOut: null, suite: 'lifecycle', shrink: true, keep: false, json: false, planOnly: false };
   const value = (i, flag) => {
     const v = argv[i + 1];
     if (v === undefined || v.startsWith('--')) throw new Error(`${flag} needs a value`);
@@ -94,6 +97,12 @@ export function parseFuzzMonkeyArgs(argv) {
         opts.steps = n;
       } else if (flag === '--replay') opts.replay = take();
       else if (flag === '--out') opts.out = take();
+      else if (flag === '--ledger-out') opts.ledgerOut = take();
+      else if (flag === '--suite') {
+        const s = take();
+        if (!['lifecycle', 'distro'].includes(s)) throw new Error('--suite must be lifecycle or distro');
+        opts.suite = s;
+      }
       else if (flag === '--no-shrink' && inline === undefined) opts.shrink = false;
       else if (flag === '--keep' && inline === undefined) opts.keep = true;
       else if (flag === '--json' && inline === undefined) opts.json = true;
@@ -141,6 +150,16 @@ export function readReplay(file) {
 
 const isOnPath = (sb, name) => sandboxCommandAvailable(sb)(name);
 
+const probeVersion = async (sb, binName) => {
+  if (!binName || !isOnPath(sb, binName)) return null;
+  const [cmd, args] = IS_WIN
+    ? [path.join(sb.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe'), ['/d', '/s', '/c', `${binName}.cmd`, '--version']]
+    : [binName, ['--version']];
+  const r = await runIn(sb, cmd, args, { timeoutMs: 10_000 });
+  const m = /\b(\d+\.\d+\.\d+)\b/.exec(`${r.stdout}\n${r.stderr}`);
+  return m ? m[1] : null;
+};
+
 const installedFlag = (item) => Boolean(item?.installed || item?.alreadyInstalled || item?.inPath);
 
 /** Spawn a fixture language server and run LSP `initialize` -> `shutdown`. */
@@ -159,12 +178,16 @@ function lspInitialize(sb, command) {
  * @param {{ keep?: boolean, log?: (line: string) => void }} [opts]
  */
 export async function runPlan(plan, { keep = false, log = () => {} } = {}) {
+  const runStarted = Date.now();
   const sb = createFuzzMonkeySandbox(plan.env);
   const hostBefore = hostManifest();
   const transcript = [];
   /** @type {{ step: number, action: string, id: string, detail: string }[]} */
   const violations = [];
   const steps = [];
+  const installedMeta = [];
+  const upgraded = [];
+  let observedPkgManagers = [];
   const model = { installed: new Set(), faults: [], backups: [], mutatedForeign: new Set() };
   const offline = plan.env.offline === 'offline';
   const expectedDirs = [path.dirname(process.execPath), path.dirname(fs.realpathSync(process.execPath)), ROOT, sb.top];
@@ -184,6 +207,22 @@ export async function runPlan(plan, { keep = false, log = () => {} } = {}) {
     writeShimConfig(sb, packages);
     const specs = new Map(Object.values(packages).filter((p) => !p.companion).map((p) => [p.id, p]));
     const bins = (id) => specs.get(id)?.bins || [];
+
+    const KNOWN_SANDBOX_PMS = ['npm', 'npx', 'brew', 'winget', 'uv', 'pipx', 'cargo', 'rustup', 'go', 'apt-get', 'dnf', 'yum', 'pacman', 'apk', 'zypper'];
+    const isAvail = sandboxCommandAvailable(sb);
+    observedPkgManagers = KNOWN_SANDBOX_PMS.filter((pm) => isAvail(pm));
+
+    for (const h of Array.isArray(sb.targets) ? sb.targets : []) {
+      installedMeta.push({ id: String(h), kind: 'harness', version: FIXTURE_VERSION, layout: 'shim' });
+    }
+    for (const f of Array.isArray(sb.foreignSeeded) ? sb.foreignSeeded : []) {
+      installedMeta.push({
+        id: f.id,
+        kind: f.kind || 'utility',
+        version: f.from || 'unknown',
+        layout: normalizeInstallLayout({ layout: f.manager || f.layout, pm: f.pm, runtimeProfile: plan.env.runtimeProfile }),
+      });
+    }
 
     // Check seeded foreign-runtime actionability at baseline before any walk step mutates or faults them.
     if (!offline && Array.isArray(sb.foreignSeeded) && sb.foreignSeeded.length > 0) {
@@ -254,7 +293,11 @@ export async function runPlan(plan, { keep = false, log = () => {} } = {}) {
           if (shouldWork) {
             if (expect(r.code === 0 && r.json?.ok === true, 'install-failed', `hm install ${item} exited ${r.code}: ${String(r.json?.error || r.stderr).slice(0, 200)}`)) {
               model.installed.add(item);
-              if (foreignIds.has(item) && !r.json?.skipped && !r.json?.alreadyInstalled) model.mutatedForeign.add(item);
+              const skippedInstall = Boolean(r.json?.skipped || r.json?.alreadyInstalled);
+              if (!skippedInstall) {
+                installedMeta.push({ id: item, kind: kind || 'item', version: String(r.json?.version || FIXTURE_VERSION), layout: normalizeInstallLayout({ pm: specs.get(item)?.pm || 'npm' }) });
+              }
+              if (foreignIds.has(item) && !skippedInstall) model.mutatedForeign.add(item);
               for (const b of bins(item)) {
                 expect(isOnPath(sb, b), 'install-not-on-path', `${b} is not on PATH after hm install ${item}`);
               }
@@ -365,9 +408,23 @@ export async function runPlan(plan, { keep = false, log = () => {} } = {}) {
         const applied = Number(again.json?.summary?.applied ?? (Array.isArray(again.json?.applied) ? again.json.applied.length : 0));
         expect(applied === 0, 'fix-not-idempotent', `a second hm doctor --fix applied ${applied} fixes`);
       } else if (step.action === 'update') {
+        const primaryBin = bins(item)[0] || null;
+        const beforeVer = await probeVersion(sb, primaryBin);
         const r = await hm(['update', item, '--yes', '--json']);
+        const afterVer = await probeVersion(sb, primaryBin);
         const changed = r.code === 0 && r.json?.ok === true && !r.json?.skipped && !r.json?.upToDate && r.json?.status !== 'up-to-date';
         if (changed && foreignIds.has(item)) model.mutatedForeign.add(item);
+        const updateOk = r.code === 0 && r.json?.ok === true;
+        const versionChanged = Boolean(beforeVer && afterVer && beforeVer !== afterVer);
+        if (versionChanged || !updateOk) {
+          upgraded.push({
+            id: item,
+            kind: kind || 'item',
+            from: beforeVer || 'unknown',
+            to: afterVer || 'unknown',
+            ok: updateOk && versionChanged,
+          });
+        }
       } else if (step.action === 'sync') {
         await hm(['skills', 'sync', '--all', '--yes', '--json']);
         await hm(['refresh', '--local', '--json']);
@@ -420,7 +477,17 @@ export async function runPlan(plan, { keep = false, log = () => {} } = {}) {
     if (keep) log(`sandbox kept: ${sb.root}`);
     else fs.rmSync(sb.top, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
-  return { ok: violations.length === 0, violations, known: steps.flatMap((st) => st.known.map((k) => ({ step: st.i, ...k }))), steps, transcript };
+  return {
+    ok: violations.length === 0,
+    violations,
+    known: steps.flatMap((st) => st.known.map((k) => ({ step: st.i, ...k }))),
+    steps,
+    transcript,
+    installed: installedMeta,
+    upgraded,
+    pkgManagers: observedPkgManagers,
+    durationMs: Date.now() - runStarted,
+  };
 }
 
 /**
@@ -452,6 +519,55 @@ const writeJson = (dir, name, value) => {
 };
 
 /**
+ * Build a schema v1 ledger record for a completed lifecycle seed run (passing or failing).
+ *
+ * @param {{ plan: any, res?: any, entry: any, durationMs: number, suite?: string, replayFile?: string | null }} info
+ */
+export function buildLifecycleLedgerRecord({ plan, res, entry, durationMs, suite = 'lifecycle', replayFile = null }) {
+  const env = plan.env || {};
+  const envProfile = env.runtimeProfile && env.runtimeProfile !== 'default'
+    ? `${env.runtimeProfile}/row-${env.row ?? 0}`
+    : `row-${env.row ?? 0}/${env.rows ?? 1}`;
+  const actions = Array.isArray(res?.steps)
+    ? res.steps.flatMap((st) => (Array.isArray(st.commands) && st.commands.length
+      ? st.commands.map((c) => `hm ${Array.isArray(c.args) ? c.args.join(' ') : ''}`.trim())
+      : [st.label].filter(Boolean)))
+    : [];
+  const installed = Array.isArray(res?.installed) ? res.installed : [];
+  const pkgManagers = Array.isArray(res?.pkgManagers) ? res.pkgManagers : [];
+  const errors = (Array.isArray(entry.violations) ? entry.violations : []).map((v) => ({
+    step: Number.isInteger(v.step) ? v.step : -1,
+    oracle: v.id || 'unknown',
+    summary: v.detail || '',
+    issue: null,
+  }));
+  return buildLedgerRecord(
+    {
+      runner: 'lifecycle',
+      suite,
+      seed: plan.seed,
+      planHash: entry?.planHash || planHash(plan),
+      steps: plan.walk.length,
+      replayFile: replayFile ? path.basename(replayFile) : null,
+      machine: {
+        os: process.platform,
+        arch: process.arch,
+        pkgManagers,
+        envProfile,
+        pathShape: env.sandboxPath || 'plain',
+      },
+      installed,
+      actions,
+      upgraded: Array.isArray(res?.upgraded) ? res.upgraded : [],
+      outcome: entry.ok ? 'pass' : 'fail',
+      errors,
+      durationMs,
+    },
+    { secrets: [CANARY] }
+  );
+}
+
+/**
  * Run every requested seed (or the replay) and write the artifacts.
  *
  * @param {ReturnType<typeof parseFuzzMonkeyArgs> & { ok: true }} opts
@@ -461,6 +577,25 @@ export async function runFuzzMonkey(opts, { log = (line) => process.stdout.write
   const version = hmVersion();
   const plans = opts.replay ? [readReplay(opts.replay)] : opts.seeds.map((seed) => buildPlan({ seed, steps: opts.steps, catalog, hmVersion: version }));
   const summary = [];
+  const ledgerTargets = [];
+  if (opts.ledgerOut) ledgerTargets.push(path.resolve(opts.ledgerOut));
+  if (opts.out) {
+    const outLedger = path.join(path.resolve(opts.out), 'ledger.jsonl');
+    if (!ledgerTargets.includes(outLedger)) ledgerTargets.push(outLedger);
+  }
+  if (opts.replay && ledgerTargets.length > 0) {
+    const replayReal = fs.realpathSync(path.resolve(opts.replay));
+    for (const target of ledgerTargets) {
+      let targetReal = target;
+      try { targetReal = fs.realpathSync(target); } catch { /* target may not exist yet */ }
+      if (targetReal === replayReal) {
+        throw new Error('--ledger-out cannot point to the --replay input file');
+      }
+    }
+  }
+  const emitLedger = (record) => {
+    for (const target of ledgerTargets) appendJsonlFile(target, [record], { secrets: [CANARY], dedupe: false });
+  };
   for (const plan of plans) {
     const hash = planHash(plan);
     const dir = opts.out ? path.join(path.resolve(opts.out), `seed-${plan.seed}`) : null;
@@ -470,6 +605,7 @@ export async function runFuzzMonkey(opts, { log = (line) => process.stdout.write
       summary.push({ seed: plan.seed, planHash: hash, ok: true, steps: 0 });
       continue;
     }
+    const seedStarted = Date.now();
     let res;
     try {
       res = await run(plan, { keep: opts.keep, log: (l) => log(`  ${l}`) });
@@ -478,6 +614,7 @@ export async function runFuzzMonkey(opts, { log = (line) => process.stdout.write
       const entry = { seed: plan.seed, planHash: hash, ok: false, steps: 0, violations: [{ step: -1, action: 'runner', id: 'runner-error', detail: String(err?.message || err).slice(0, 300) }], known: [] };
       log(`  FAIL runner error: ${entry.violations[0].detail}`);
       if (dir) writeJson(dir, 'report.json', entry);
+      emitLedger(buildLifecycleLedgerRecord({ plan, res: null, entry, durationMs: Date.now() - seedStarted, suite: opts.suite || 'lifecycle', replayFile: opts.replay }));
       summary.push(entry);
       continue;
     }
@@ -501,6 +638,7 @@ export async function runFuzzMonkey(opts, { log = (line) => process.stdout.write
       entry.shrunkSteps = tape.plan.walk.length;
     }
     if (dir) writeJson(dir, 'report.json', { ...entry, stepsDetail: res.steps });
+    emitLedger(buildLifecycleLedgerRecord({ plan, res, entry, durationMs: res.durationMs ?? (Date.now() - seedStarted), suite: opts.suite || 'lifecycle', replayFile: opts.replay }));
     summary.push(entry);
   }
   return summary;

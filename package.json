@@ -50,6 +50,7 @@
     "qa:upstream-drift": "node ./scripts/qa-upstream-drift.mjs",
     "qa:fleet": "node ./scripts/fleet-contact-sheet.mjs",
     "qa:ux:review": "node ./scripts/qa-ux-review.mjs",
+    "qa:history": "node ./scripts/qa-history.mjs",
     "release:check": "node ./scripts/check-release.mjs",
     "test": "node --test",
     "test:unit": "node --test test/hm.test.js test/unit-coverage.test.js",
