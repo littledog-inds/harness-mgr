@@ -15,6 +15,9 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
 const SUITE_TIMEOUT_MS = 20 * 60 * 1000;
 // Full unsharded `node --test` on loaded Windows runners can exceed 20m; leave headroom inside the 45m job cap.
 const UNIT_SUITE_TIMEOUT_MS = 35 * 60 * 1000;
+// Loaded Windows CI runners running hostile paths + Defender can occasionally spike past the 20s default
+// CLI matrix per-subprocess cap; give the matrix suite 45s per-case headroom on Windows (#1062).
+export const WINDOWS_MATRIX_TIMEOUT_MS = 45_000;
 
 // `hostileTmp: false` keeps the default temp directory. The unit tests build their own fixtures in
 // it and some assert 7-bit ASCII output, which no path with non-ASCII characters can satisfy. The
@@ -32,6 +35,22 @@ const HELP = [
   '  --long-path     Put APPDATA and LOCALAPPDATA past the Windows MAX_PATH limit (Windows only)',
   '  -h, --help      Show this help',
 ].join('\n');
+
+/**
+ * Resolve child arguments for a hostile suite on `platform`.
+ *
+ * @param {keyof typeof SUITES} name
+ * @param {NodeJS.Platform} [platform]
+ * @returns {string[]}
+ */
+export function buildSuiteArgs(name, platform = process.platform) {
+  const suite = SUITES[name];
+  if (!suite) return [];
+  if (name === 'matrix' && platform === 'win32') {
+    return [...suite.args, '--timeout-ms', String(WINDOWS_MATRIX_TIMEOUT_MS)];
+  }
+  return [...suite.args];
+}
 
 /**
  * @param {string[]} argv
@@ -92,7 +111,7 @@ async function main() {
         break;
       }
       process.stdout.write(`\n== hostile suite: ${name} (home ${home.length} characters, base ${base.length}, LANG=${env.LANG}, TZ=${env.TZ}) ==\n`);
-      const proc = spawn(process.execPath, suite.args, { cwd: REPO_ROOT, env: hostileChildEnv(process.env, env), stdio: 'inherit', shell: false });
+      const proc = spawn(process.execPath, buildSuiteArgs(name), { cwd: REPO_ROOT, env: hostileChildEnv(process.env, env), stdio: 'inherit', shell: false });
       child = proc;
       const timer = setTimeout(() => proc.kill('SIGKILL'), suite.timeoutMs ?? SUITE_TIMEOUT_MS);
       const res = await new Promise((resolve) => {
