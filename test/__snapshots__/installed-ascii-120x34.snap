@@ -11,7 +11,7 @@
 |   MCP    context7            -         -         ~ auto                 | | Path      /usr/local/bin/claude          |
 |   SKL    brainstorming       -         -         ~ auto                 | | Update    npm i -g @anthropic-ai/claude. |
 |   LSP    typescript-languag. 4.3.3     -         ~ auto                 | | ---------------------------------------- |
-|                                                                         | |  u  update                               |
+|                                                                         | |  X  uninstall   u  update                |
 |                                                                         | |                                          |
 |                                                                         | |                                          |
 |                                                                         | |                                          |

@@ -30,6 +30,7 @@ import {
   renderShellInspector,
   buildShellActionMenuEntries,
 } from './shell-profiles.js';
+import { buildShellTable, buildStatuslineTable } from './ecosystem-tables.js';
 import { buildDetailPopupFooter } from './modals.js';
 import { fitActionHints } from './hints.js';
 import { groupMcpServers, normalizeTransport } from '../ecosystem/mcp.js';
@@ -802,13 +803,16 @@ function matchesEcosystemQuery(row, query) {
       row.hook.command,
       row.hook.issue
     );
+  } else if (row.statusline) {
+    const sl = row.statusline; // the command and script make `/ccstatusline` find its row (#813)
+    fields.push(sl.command, sl.scriptPath, sl.provider, sl.format, sl.scope, sl.issue, ...(Array.isArray(sl.segments) ? sl.segments : []));
   }
   return fields.some((v) => v && String(v).toLowerCase().includes(q));
 }
 
 function sortEcosystemItems(rows, sortId) {
   const list = [...rows];
-  const kindRank = { 'mcp-group': 0, mcp: 0, skill: 1, lsp: 2, config: 3, rule: 4, hook: 5, shell: 6 };
+  const kindRank = { 'mcp-group': 0, mcp: 0, skill: 1, lsp: 2, config: 3, rule: 4, hook: 5, shell: 6, statusline: 7 };
   if (sortId === 'name') {
     list.sort((a, b) => (a.name || '').localeCompare(b.name || '') || (a.key || '').localeCompare(b.key || ''));
   } else if (sortId === 'source') {
@@ -1571,26 +1575,8 @@ export function buildEcosystemMasterPanel(state, width, height, hitMap = null, o
         renderRowStatusBadge(it),
       );
     };
-  } else if (activeSection === 'statusline') {
-    // HARNESS / SCOPE | SETTING | VALUE | STATUS
-    const statusW = Math.min(14, Math.max(10, Math.floor(avail * 0.18)));
-    const srcW = Math.min(24, Math.max(12, Math.floor(avail * 0.28)));
-    const keyW = Math.min(26, Math.max(10, Math.floor(avail * 0.24)));
-    const valW = Math.max(6, avail - srcW - keyW - statusW);
-
-    const formatRow = createTableRowFormatter(avail, [srcW, keyW, valW, statusW]);
-    headerLine = '  ' + theme.muted(formatRow('HARNESS / SCOPE', 'SETTING', 'VALUE', 'STATUS'));
-
-    renderDataRow = (it, isSel) => {
-      const sl = it.statusline || {};
-      const srcStr = sanitizeText(it.source || formatHarnessLabel(it.harnessId));
-      return formatRow(
-        isSel ? c.bold(theme.text(srcStr)) : theme.text(srcStr),
-        theme.subtle(sanitizeText(it.name)),
-        theme.muted(sanitizeText(sl.broken ? sl.issue || sl.detail || '' : sl.detail || '')),
-        renderRowStatusBadge(it),
-      );
-    };
+  } else if (activeSection === 'statusline' || activeSection === 'shell') {
+    ({ headerLine, renderDataRow } = (activeSection === 'shell' ? buildShellTable : buildStatuslineTable)(avail, { statusBadge: renderRowStatusBadge, harnessLabel: formatHarnessLabel }));
   } else {
     // all / issues: TYPE | NAME | HARNESS / SOURCE | STATUS
     const typeW = 10;

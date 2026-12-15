@@ -1435,7 +1435,7 @@ function buildFrame(state, cols, rows, hitMap) {
     // Pad the idle footer: a trailing empty string reads as a missing row in screen captures.
     lines.push(notice ? renderFooterNotice(notice, W, { dismissible: topModal !== 'about', reportable: false }) : ' '.repeat(W));
   } else {
-    lines.push(buildFooter(renderState, W));
+    lines.push((f => f + ' '.repeat(Math.max(0, W - visibleLength(f))))(buildFooter(renderState, W)));
   }
 
   return lines.slice(0, H).join('\n');
