@@ -40,7 +40,7 @@ import {
   recordBinaryVersionCache,
 } from './versions.js';
 import { getLocalCacheWipeGeneration, isOfflineMode } from './net.js';
-import { applyBrewUtilityLatestResults, applyCachedBrewUtilityLatestVersions, extractToolSpecificVersion, fetchBrewOutdatedForUtilities, resolveUtilityCommandHit, resolveUtilityDisplayMeta } from './utility-version-helpers.js';
+import { applyBrewUtilityLatestResults, applyCachedBrewUtilityLatestVersions, collectUtilityCommandNames, extractToolSpecificVersion, fetchBrewOutdatedForUtilities, isSafeCmdName, resolveUtilityCommandHit, resolveUtilityDisplayMeta } from './utility-version-helpers.js';
 import { REX_SERVER_UTILITY_ID, applyRexUtilityMetadata, finishRexServerUtilityScanAsync, resolveRexUtilitySyncHit } from './utility-rex.js';
 
 const SAFE_NPM_PKG_RE = /^(?:@[a-z0-9][a-z0-9._-]{0,63}\/)?[a-z0-9][a-z0-9._-]{0,127}$/;
@@ -103,15 +103,6 @@ export function isUncPath(dir) {
 function isWindowsMountInWsl(dir) {
   // Shared with the host harness scan: `/mnt/<drive>` interop dirs are never probed synchronously (#260).
   return isWslInteropDir(dir, { isWsl: IS_WSL });
-}
-
-function isSafeCmdName(name) {
-  if (typeof name !== 'string') return false;
-  const trimmed = name.trim();
-  if (!trimmed || trimmed.length > 64) return false;
-  if (CTRL_CHAR_RE.test(trimmed)) return false;
-  if (trimmed.includes('/') || trimmed.includes('\\') || trimmed.includes('..')) return false;
-  return true;
 }
 
 function getEnvCaseInsensitive(env, key) {
@@ -2487,18 +2478,7 @@ function scanInstalledUtilitiesWithContext(opts, scanCtx) {
   for (const u of catalogUtilities) {
     if (!u || typeof u !== 'object' || !u.id) continue;
 
-    const rawCandidates = [u.checkCmd, ...(Array.isArray(u.altCmds) ? u.altCmds : [])];
-    const cmdNames = [];
-    const seenCmds = new Set();
-    for (const raw of rawCandidates) {
-      if (!isSafeCmdName(raw)) continue;
-      const trimmed = raw.trim();
-      const key = IS_WIN ? trimmed.toLowerCase() : trimmed;
-      if (!seenCmds.has(key)) {
-        seenCmds.add(key);
-        cmdNames.push(trimmed);
-      }
-    }
+    const cmdNames = collectUtilityCommandNames(u, IS_WIN);
 
     const isRexUtil = u.id === REX_SERVER_UTILITY_ID;
     const rexSync = isRexUtil ? resolveRexUtilitySyncHit(opts, scanCtx, { probeVersions }) : null;
