@@ -26,6 +26,7 @@ import {
   stripExtendedWinDrivePrefix,
 } from './node-win-paths.js';
 export { hasCoexistingSecondaryNode, isProgramFilesNode };
+import { getSandboxProbeGuard } from './sandbox-probes.js';
 import { NEXT_MIN_NODE_MAJOR } from './cli/node-deprecation.js';
 import { NODE_MANAGER_UPGRADE_COMMANDS } from './doctor-fix-node.js';
 import {
@@ -218,6 +219,27 @@ function classifyPosixDistroNode(rawPath, opts) {
     return makeManager(owner.manager, { packageName: pkg });
   }
   return makeManager('system');
+}
+
+function classifyPosixSystemNode(real, raw, rawNorm, norm, platform, env, opts) {
+  const target = norm(real || raw);
+  if (target.startsWith('/usr/local/lib/nodejs/') || /^\/opt\/node[^/]*(?:\/(?:node[^/]*|current))?\/bin\/node$/.test(target)) {
+    return makeManager('official', { installStyle: 'archive' });
+  }
+  if (/^\/(?:usr\/)?bin\/node(?:js)?(?:\d{1,3})?$/.test(target) || target.startsWith('/usr/lib/node')) {
+    return classifyPosixDistroNode(real || raw, opts);
+  }
+  if (target.startsWith('/usr/local/bin/')) return makeManager('official', platform === 'darwin' ? {} : { installStyle: 'archive' });
+  if (/^\/(?:usr\/)?bin\/node(?:js)?$/.test(rawNorm)) return classifyPosixDistroNode(raw, opts);
+  const sandboxGuard = getSandboxProbeGuard(env);
+  if (sandboxGuard && sandboxGuard.contains(real || raw) && opts.osPkgResolver && typeof opts.osPkgResolver.resolve === 'function') {
+    const owner = opts.osPkgResolver.resolve(real || raw);
+    if (owner?.manager && DISTRO_MANAGERS.has(owner.manager)) {
+      const pkg = typeof owner.packageName === 'string' && OS_PKG_RE.test(owner.packageName) ? owner.packageName : null;
+      return makeManager(owner.manager, { packageName: pkg });
+    }
+  }
+  return makeManager('unknown');
 }
 
 /**
@@ -428,16 +450,7 @@ export function classifyNodeManager(execPath, opts = {}) {
     return makeManager('unknown');
   }
 
-  const target = norm(real || raw);
-  if (target.startsWith('/usr/local/lib/nodejs/') || /^\/opt\/node[^/]*(?:\/(?:node[^/]*|current))?\/bin\/node$/.test(target)) {
-    return makeManager('official', { installStyle: 'archive' });
-  }
-  if (/^\/(?:usr\/)?bin\/node(?:js)?(?:\d{1,3})?$/.test(target) || target.startsWith('/usr/lib/node')) {
-    return classifyPosixDistroNode(real || raw, opts);
-  }
-  if (target.startsWith('/usr/local/bin/')) return makeManager('official', platform === 'darwin' ? {} : { installStyle: 'archive' });
-  if (/^\/(?:usr\/)?bin\/node(?:js)?$/.test(rawNorm)) return classifyPosixDistroNode(raw, opts);
-  return makeManager('unknown');
+  return classifyPosixSystemNode(real, raw, rawNorm, norm, platform, env, opts);
 }
 
 function safeHomedir() {

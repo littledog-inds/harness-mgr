@@ -15,7 +15,7 @@ export const MAX_STEPS = 60;
 // Every fake install and self-update lands on this version; every seeded version is older.
 export const TARGET_VERSION = '9.8.7';
 // One sub-stream per dimension: adding a dimension never perturbs an existing seed.
-export const DIMENSIONS = Object.freeze(['env', 'harness', 'items', 'skills', 'mode', 'walk']);
+export const DIMENSIONS = Object.freeze(['env', 'runtime', 'harness', 'items', 'skills', 'mode', 'walk']);
 // The harnesses #680 names first; the rest of the catalog's CLI harnesses are a smaller tail.
 export const HARNESS_POOL = Object.freeze(['claude', 'codex', 'opencode', 'hermes', 'gemini', 'cursor', 'pi']);
 export const HARNESS_TAIL = Object.freeze(['amp', 'aider', 'goose', 'herdr', 'copilot', 'crush', 'kilocode', 'cline', 'grok']);
@@ -52,12 +52,19 @@ const FILLER = Object.freeze([
 export const SKILL_SCOPES = Object.freeze(['.agents/skills', '.claude/skills', '.codex/skills', '.gemini/antigravity/skills']);
 
 // Package managers the host may have. `npm`/`npx` ship with Node, and `bash`/`curl` stay shimmed so
-// a missing shim never lets a real installer run, so those are on every profile. The native Linux
-// managers (apt, dnf, pacman, apk) are disabled inside an hm sandbox, so "apt-only" means "no brew,
-// no winget": hm must fall back to another manager or fail honestly (#639).
+// a missing shim never lets a real installer run, so those are on every profile. Bare-Linux distro
+// profiles (`apt-only`, `dnf-only`, `yum-only`, `zypper-only`, `pacman-only`, `apk-only`) carry their
+// fake native distro package-manager shim (zero `brew`, zero `go`) so native routes and prerequisite
+// plans are exercised end-to-end (#639, #723).
 const BASE_PMS = Object.freeze(['npm', 'npx', 'bash', 'curl']);
+export const FOREIGN_RUNTIME_PROFILES = Object.freeze(['none', 'node-tarball', 'nvm', 'asdf', 'pipx', 'core-runtimes']);
 export const PM_PROFILES = Object.freeze({
-  'apt-only': Object.freeze({ platforms: ['linux'], pms: [...BASE_PMS, 'uv', 'pipx', 'go'] }),
+  'apt-only': Object.freeze({ platforms: ['linux'], pms: [...BASE_PMS, 'uv', 'pipx', 'apt-get'], nativePm: 'apt-get' }),
+  'dnf-only': Object.freeze({ platforms: ['linux'], pms: [...BASE_PMS, 'uv', 'pipx', 'dnf'], nativePm: 'dnf' }),
+  'yum-only': Object.freeze({ platforms: ['linux'], pms: [...BASE_PMS, 'uv', 'pipx', 'yum'], nativePm: 'yum' }),
+  'zypper-only': Object.freeze({ platforms: ['linux'], pms: [...BASE_PMS, 'uv', 'pipx', 'zypper'], nativePm: 'zypper' }),
+  'pacman-only': Object.freeze({ platforms: ['linux'], pms: [...BASE_PMS, 'uv', 'pipx', 'pacman'], nativePm: 'pacman' }),
+  'apk-only': Object.freeze({ platforms: ['linux'], pms: [...BASE_PMS, 'uv', 'pipx', 'apk'], nativePm: 'apk' }),
   'linuxbrew': Object.freeze({ platforms: ['linux'], pms: [...BASE_PMS, 'brew', 'uv', 'pipx', 'cargo', 'rustup', 'go'] }),
   'brew': Object.freeze({ platforms: ['darwin'], pms: [...BASE_PMS, 'brew', 'uv', 'cargo', 'rustup', 'go'] }),
   'winget-only': Object.freeze({ platforms: ['win32'], pms: [...BASE_PMS, 'winget'] }),
@@ -112,14 +119,19 @@ function sample(rng, list, n) {
  *
  * @param {{ seed: number, platform?: string, steps?: number, pools: ReturnType<typeof poolsFromSources>, profile?: string | null, hmVersion?: string }} opts
  */
-export function buildDownlevelPlan({ seed, platform = process.platform, steps = DEFAULT_STEPS, pools, profile = null, hmVersion = '' }) {
+export function buildDownlevelPlan({ seed, platform = process.platform, steps = DEFAULT_STEPS, pools, profile = null, runtimeProfile = null, hmVersion = '' }) {
   const rng = createStreams(seed, DIMENSIONS);
   const choices = profilesFor(platform);
   if (profile && !choices.includes(profile)) throw new Error(`profile ${profile} is not available on ${platform}`);
+  if (runtimeProfile && !FOREIGN_RUNTIME_PROFILES.includes(runtimeProfile)) {
+    throw new Error(`runtimeProfile ${runtimeProfile} is unknown`);
+  }
   // The draw happens even with an override, so `--profile` never shifts the other env choices.
   const drawn = rng.env.pick(choices);
+  const drawnRuntime = rng.runtime.pick(FOREIGN_RUNTIME_PROFILES);
   const env = {
     profile: profile || drawn,
+    runtimeProfile: runtimeProfile || drawnRuntime,
     sandboxPath: rng.env.pick(['plain', 'spaces', 'unicode']),
     npmPrefix: rng.env.pick(['default', 'custom']),
     codexHome: rng.env.pick(['default', 'custom']),
@@ -238,6 +250,9 @@ export function validatePlan(raw) {
   if (!Number.isInteger(plan.seed) || plan.seed < 0 || plan.seed > 0xffffffff) throw new Error('plan has a bad seed');
   if (plan.target !== TARGET_VERSION) throw new Error(`plan targets ${String(plan.target).slice(0, 20)}, not ${TARGET_VERSION}`);
   if (!Object.hasOwn(PM_PROFILES, String(plan.env.profile))) throw new Error('plan has an unknown package-manager profile');
+  if (plan.env.runtimeProfile !== undefined && !FOREIGN_RUNTIME_PROFILES.includes(String(plan.env.runtimeProfile))) {
+    throw new Error('plan has an unknown runtime profile');
+  }
   const safeId = (id) => typeof id === 'string' && /^[a-z0-9][\w.-]{0,79}$/i.test(id);
   const semver = (v) => /^\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(String(v));
   for (const h of plan.harnesses) if (!safeId(h?.id) || !semver(h?.from)) throw new Error('plan has a bad harness entry');

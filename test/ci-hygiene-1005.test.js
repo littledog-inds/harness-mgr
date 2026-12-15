@@ -320,13 +320,27 @@ test('#1005: governance workflows move write permissions from top-level to job-l
   }
 });
 
-test('#1005: distro-pkg-matrix.yml pins non-rolling image digests, uses version-independent labels, and Renovate tracks all 5 digests', () => {
+test('#1005: distro-pkg-matrix.yml pins non-rolling image digests, uses version-independent labels, and Renovate tracks all digests', () => {
   const yml = read('.github', 'workflows', 'distro-pkg-matrix.yml');
   assert.match(yml, /^ {4}name: \$\{\{ matrix\.label \}\} \(\$\{\{ matrix\.expect \}\}\)$/m);
   assert.match(yml, /# Intentional rolling exception:[\s\S]*?- image: archlinux:latest\n/);
 
-  const labels = [...yml.matchAll(/^ {12}label: (\S+)$/gm)].map((m) => m[1]);
-  assert.deepEqual(labels, ['debian', 'fedora', 'rockylinux', 'opensuse/leap', 'archlinux', 'alpine']);
+  const labels = [...yml.matchAll(/^ {10}(?:- | {2})label: (\S+)$/gm)].map((m) => m[1]);
+  assert.deepEqual(labels, [
+    'debian',
+    'fedora',
+    'rockylinux',
+    'opensuse/leap',
+    'archlinux',
+    'alpine',
+    'ubuntu',
+    'debian-mint',
+    'fedora',
+    'almalinux-yum',
+    'archlinux',
+    'alpine',
+    'opensuse-leap',
+  ]);
   for (const label of labels) {
     assert.doesNotMatch(label, /[:0-9]/, `label '${label}' must stay version-independent`);
   }
@@ -337,7 +351,7 @@ test('#1005: distro-pkg-matrix.yml pins non-rolling image digests, uses version-
   const orgMatches = [...yml.matchAll(orgRenovateRe)].map((m) => m.groups);
   assert.deepEqual(
     orgMatches.map((g) => g.depName),
-    ['fedora', 'rockylinux', 'opensuse/leap', 'alpine'],
+    ['fedora', 'rockylinux', 'opensuse/leap', 'alpine', 'ubuntu', 'fedora', 'almalinux', 'alpine', 'opensuse/leap'],
   );
 
   // Repo-local Renovate customManager tracks debian:bookworm-slim digest updates
@@ -349,9 +363,11 @@ test('#1005: distro-pkg-matrix.yml pins non-rolling image digests, uses version-
   const rawPattern = debianMgr.matchStrings[0].replace(/^\(\?m:/, '').replace(/\)$/, '');
   const debianRe = new RegExp(rawPattern, 'gm');
   const debianMatches = [...yml.matchAll(debianRe)].map((m) => m.groups);
-  assert.equal(debianMatches.length, 1);
-  assert.equal(debianMatches[0].depName, 'debian');
-  assert.equal(debianMatches[0].currentValue, 'bookworm-slim');
+  assert.equal(debianMatches.length, 2);
+  for (const dm of debianMatches) {
+    assert.equal(dm.depName, 'debian');
+    assert.equal(dm.currentValue, 'bookworm-slim');
+  }
 
   const debianDigestOnlyRule = renovateCfg.packageRules?.find(
     (r) => r.matchDepNames?.includes('debian') && r.matchCurrentValue === 'bookworm-slim',

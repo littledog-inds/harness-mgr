@@ -26,8 +26,8 @@ import { writeFileAtomic } from '../src/fs-safe.js';
 import { HARNESS_CATALOG } from '../src/catalog.js';
 import { findIdentityLeaks, mcpHandshake } from './e2e-lifecycle-smoke.mjs';
 import { CONFIG_FAULTS, DEFAULT_STEPS, MAX_STEPS, PLAN_SCHEMA_VERSION, buildPlan, planHash, snapshotFromSources } from './lib/fuzz-monkey-plan.mjs';
-import { FAULT_ORACLE, checkCommandInvariants, doctorFindingKeys, doctorItemsFor, fixOutcomes, fixableFindings, matchKnownGap, treeDiff, treeFingerprint } from './lib/fuzz-monkey-oracle.mjs';
-import { CANARY, buildShimPackages, callHmMcpTool, createFuzzMonkeySandbox, hasNpmRecord, hostManifest, kindOfId, runHm, runIn, setShimFaults, stopAllChildren, writeShimConfig } from './lib/fuzz-monkey-sandbox.mjs';
+import { FAULT_ORACLE, checkCommandInvariants, checkSeededDownlevelActionability, doctorFindingKeys, doctorItemsFor, fixOutcomes, fixableFindings, matchKnownGap, treeDiff, treeFingerprint } from './lib/fuzz-monkey-oracle.mjs';
+import { CANARY, FIXTURE_VERSION, NODE_LTS_TARGET, buildShimPackages, callHmMcpTool, createFuzzMonkeySandbox, hasNpmRecord, hostManifest, kindOfId, runHm, runIn, sandboxCommandAvailable, setShimFaults, stopAllChildren, writeShimConfig } from './lib/fuzz-monkey-sandbox.mjs';
 import { classifyCommand } from './lib/fuzz-monkey-shim-runtime.mjs';
 import { shrinkActions } from './lib/fuzz-remote-core.mjs';
 import { parseSeed } from './lib/rng.mjs';
@@ -139,17 +139,7 @@ export function readReplay(file) {
 // ---------------------------------------------------------------------------------------------
 // Running one plan
 
-const isOnPath = (sb, name) =>
-  sb.env.PATH.split(path.delimiter).some((dir) => fs.existsSync(path.join(dir, IS_WIN ? `${name}.cmd` : name)) && (IS_WIN || isExecutable(path.join(dir, name))));
-
-function isExecutable(file) {
-  try {
-    fs.accessSync(file, fs.constants.X_OK);
-    return fs.statSync(file).size > 0;
-  } catch {
-    return false;
-  }
-}
+const isOnPath = (sb, name) => sandboxCommandAvailable(sb)(name);
 
 const installedFlag = (item) => Boolean(item?.installed || item?.alreadyInstalled || item?.inPath);
 
@@ -175,20 +165,61 @@ export async function runPlan(plan, { keep = false, log = () => {} } = {}) {
   /** @type {{ step: number, action: string, id: string, detail: string }[]} */
   const violations = [];
   const steps = [];
-  const model = { installed: new Set(), faults: [], backups: [] };
+  const model = { installed: new Set(), faults: [], backups: [], mutatedForeign: new Set() };
   const offline = plan.env.offline === 'offline';
   const expectedDirs = [path.dirname(process.execPath), path.dirname(fs.realpathSync(process.execPath)), ROOT, sb.top];
-  // Reports and tapes are CI artifacts: sandbox and home paths never reach them.
-  const redact = (text) => String(text).replaceAll(sb.top, '<sandbox>').replaceAll(os.homedir(), '~');
+  // Reports and tapes are CI artifacts: sandbox, home paths, and canaries never reach them.
+  const redact = (text) => String(text).replaceAll(CANARY, '<canary>').replaceAll(sb.top, '<sandbox>').replaceAll(os.homedir(), '~');
+  const foreignIds = new Set((Array.isArray(sb.foreignSeeded) ? sb.foreignSeeded : []).map((f) => f.id));
+  const foreignFaulted = (f) =>
+    model.faults.some((flt) => {
+      if (!FAULT_ORACLE[flt.fault]?.present(flt.target)) return false;
+      const base = path.basename(String(flt.target || '')).toLowerCase().replace(/\.(?:exe|cmd|bat)$/i, '');
+      return Boolean(f.bin && base === String(f.bin).toLowerCase());
+    });
   try {
     const disc = await runHm(sb, ['discover', '--limit', 'all', '--json']);
     const discovered = Array.isArray(disc.json) ? disc.json : [];
     const { packages, runnable } = buildShimPackages(discovered, classifyCommand);
     writeShimConfig(sb, packages);
-    const specs = new Map(Object.values(packages).map((p) => [p.id, p]));
+    const specs = new Map(Object.values(packages).filter((p) => !p.companion).map((p) => [p.id, p]));
     const bins = (id) => specs.get(id)?.bins || [];
 
+    // Check seeded foreign-runtime actionability at baseline before any walk step mutates or faults them.
+    if (!offline && Array.isArray(sb.foreignSeeded) && sb.foreignSeeded.length > 0) {
+      const baselineSt = await runHm(sb, ['status', '--json']);
+      transcript.push(`$ hm ${baselineSt.args.join(' ')}\n${baselineSt.stdout}\n${baselineSt.stderr}`);
+      for (const v of checkCommandInvariants(baselineSt)) {
+        violations.push({ step: -1, action: 'seed', id: v.id, detail: redact(v.detail) });
+      }
+      const baselineLeaks = findIdentityLeaks(`${baselineSt.stdout}\n${baselineSt.stderr}`, { expectedDirs, secret: CANARY });
+      if (baselineLeaks.length) {
+        violations.push({ step: -1, action: 'seed', id: 'leak', detail: `output names the ${baselineLeaks.join(', ')}` });
+      }
+      if (baselineSt.code !== 0 || !baselineSt.json) {
+        violations.push({
+          step: -1,
+          action: 'seed',
+          id: 'baseline-status-failed',
+          detail: redact(`baseline hm status --json exited ${baselineSt.code}: ${String(baselineSt.stderr || '').slice(0, 200)}`),
+        });
+      } else {
+        const baselineViolations = checkSeededDownlevelActionability({
+          seeded: sb.foreignSeeded,
+          statusJson: baselineSt.json,
+          target: FIXTURE_VERSION,
+          nodeLtsTarget: NODE_LTS_TARGET,
+          isCommandAvailable: sandboxCommandAvailable(sb),
+          command: 'hm status',
+        });
+        for (const v of baselineViolations) {
+          violations.push({ step: -1, action: 'seed', id: v.id, detail: redact(v.detail) });
+        }
+      }
+    }
+
     for (const step of plan.walk) {
+      if (violations.length) break;
       const started = Date.now();
       /** @type {any[]} */
       const results = [];
@@ -223,6 +254,7 @@ export async function runPlan(plan, { keep = false, log = () => {} } = {}) {
           if (shouldWork) {
             if (expect(r.code === 0 && r.json?.ok === true, 'install-failed', `hm install ${item} exited ${r.code}: ${String(r.json?.error || r.stderr).slice(0, 200)}`)) {
               model.installed.add(item);
+              if (foreignIds.has(item) && !r.json?.skipped && !r.json?.alreadyInstalled) model.mutatedForeign.add(item);
               for (const b of bins(item)) {
                 expect(isOnPath(sb, b), 'install-not-on-path', `${b} is not on PATH after hm install ${item}`);
               }
@@ -240,17 +272,34 @@ export async function runPlan(plan, { keep = false, log = () => {} } = {}) {
         const stillOnPath = bins(item).length === 0 || bins(item).some((b) => isOnPath(sb, b));
         if (model.installed.has(item) && !stillOnPath) {
           model.installed.delete(item);
+          if (foreignIds.has(item)) model.mutatedForeign.add(item);
         } else if (model.installed.has(item) && manual) {
           const why = String(r.json?.error || r.json?.package?.reason || '');
           expect(r.code === 1 && r.json?.ok === false && /remove it with that tool/.test(why), 'uninstall-manual-unclear', `hm uninstall ${item} refused without naming the owning tool`);
         } else if (model.installed.has(item)) {
           if (expect(r.code === 0, 'uninstall-failed', `hm uninstall ${item} exited ${r.code}: ${String(r.json?.error || r.stderr).slice(0, 200)}`)) {
             model.installed.delete(item);
+            if (foreignIds.has(item)) model.mutatedForeign.add(item);
             for (const b of bins(item)) expect(!isOnPath(sb, b), 'uninstall-left-binary', `${b} is still on PATH after hm uninstall ${item}`);
           }
         }
       } else if (step.action === 'verify') {
-        await hm(['status', '--json']);
+        const st = await hm(['status', '--json']);
+        if (!offline && st.code === 0 && st.json && Array.isArray(sb.foreignSeeded) && sb.foreignSeeded.length > 0) {
+          const intactForeign = sb.foreignSeeded.filter((f) => !model.mutatedForeign.has(f.id) && !foreignFaulted(f));
+          if (intactForeign.length > 0) {
+            for (const v of checkSeededDownlevelActionability({
+              seeded: intactForeign,
+              statusJson: st.json,
+              target: FIXTURE_VERSION,
+              nodeLtsTarget: NODE_LTS_TARGET,
+              isCommandAvailable: sandboxCommandAvailable(sb),
+              command: 'hm status',
+            })) {
+              expect(false, v.id, v.detail);
+            }
+          }
+        }
         const d = await hm(['discover', '--limit', 'all', '--json']);
         const byId = new Map((Array.isArray(d.json) ? d.json : []).map((x) => [x.id, x]));
         // The same question through the MCP server (`hm_discover`) must get the same answer.
@@ -316,7 +365,9 @@ export async function runPlan(plan, { keep = false, log = () => {} } = {}) {
         const applied = Number(again.json?.summary?.applied ?? (Array.isArray(again.json?.applied) ? again.json.applied.length : 0));
         expect(applied === 0, 'fix-not-idempotent', `a second hm doctor --fix applied ${applied} fixes`);
       } else if (step.action === 'update') {
-        await hm(['update', item, '--yes', '--json']);
+        const r = await hm(['update', item, '--yes', '--json']);
+        const changed = r.code === 0 && r.json?.ok === true && !r.json?.skipped && !r.json?.upToDate && r.json?.status !== 'up-to-date';
+        if (changed && foreignIds.has(item)) model.mutatedForeign.add(item);
       } else if (step.action === 'sync') {
         await hm(['skills', 'sync', '--all', '--yes', '--json']);
         await hm(['refresh', '--local', '--json']);
@@ -434,7 +485,7 @@ export async function runFuzzMonkey(opts, { log = (line) => process.stdout.write
     if (!res.ok) {
       const violation = res.violations[0];
       let shrunk = null;
-      if (opts.shrink && plan.walk.length > 1) {
+      if (opts.shrink && violation.step >= 0 && plan.walk.length > 1) {
         const failingPrefix = { ...plan, walk: plan.walk.slice(0, violation.step + 1), steps: violation.step + 1 };
         try {
           shrunk = await shrinkPlan(failingPrefix, violation.id, { run: (p) => run(p, { keep: false }) });

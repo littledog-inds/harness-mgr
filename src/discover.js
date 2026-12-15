@@ -4,7 +4,7 @@ import os from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { IS_WIN, IS_WSL, resolveAuthoritativeWindowsSystemRoot } from './platform.js';
 import { isWslInteropDir } from './inventory-cache.js';
-import { getSandboxProbeGuard } from './sandbox-probes.js';
+import { getConfiguredCargoBinDir, getSandboxProbeGuard, isSandboxBlockedStub } from './sandbox-probes.js';
 import { classifyInstallActionPlatform, resolveHarnessInstallSpec } from './install-spec.js';
 import { HARNESS_CATALOG, SUB_CATEGORIES_BY_KIND, ALL_SUB_CATEGORIES } from './catalog.js';
 import { registryAppDesktopId } from './desktop-registry.js';
@@ -404,23 +404,13 @@ function isCommandInstalled(cmdName) {
   if (process.env.HM_SANDBOX_ROOT && !sandbox) return false;
   const pathEnv = process.env.PATH || process.env.Path || '';
   const sep = IS_WIN ? ';' : ':';
-  const extraDirs = IS_WIN
-    ? [
-        path.join(HOME, '.local', 'bin'),
-        path.join(HOME, '.cargo', 'bin'),
-        path.join(HOME, 'go', 'bin'),
-        path.join(APPDATA, 'npm'),
-        path.join(HOME, '.bun', 'bin'),
-      ]
-    : [
-        path.join(HOME, '.local', 'bin'),
-        path.join(HOME, '.opencode', 'bin'),
-        path.join(HOME, '.cargo', 'bin'),
-        path.join(HOME, 'go', 'bin'),
-        path.join(HOME, '.bun', 'bin'),
-        '/opt/homebrew/bin',
-        '/usr/local/bin',
-      ];
+  const customCargoBin = getConfiguredCargoBinDir(process.env, IS_WIN);
+  const extraDirs = [
+    ...(customCargoBin ? [customCargoBin] : []),
+    ...(IS_WIN
+      ? [path.join(HOME, '.local', 'bin'), path.join(HOME, '.cargo', 'bin'), path.join(HOME, 'go', 'bin'), path.join(APPDATA, 'npm'), path.join(HOME, '.bun', 'bin')]
+      : [path.join(HOME, '.local', 'bin'), path.join(HOME, '.opencode', 'bin'), path.join(HOME, '.cargo', 'bin'), path.join(HOME, 'go', 'bin'), path.join(HOME, '.bun', 'bin'), '/opt/homebrew/bin', '/usr/local/bin']),
+  ];
   const dirs = [
     ...pathEnv
       .split(sep)
@@ -436,6 +426,7 @@ function isCommandInstalled(cmdName) {
         if (sandbox && !sandbox.contains(p)) continue;
         if (!fs.existsSync(p) || !fs.statSync(p).isFile()) continue;
         if (!IS_WIN) fs.accessSync(p, fs.constants.X_OK);
+        if (sandbox && isSandboxBlockedStub(p, fs)) return false;
         return true;
       } catch {}
     }
@@ -631,6 +622,7 @@ export function findExecutableInDirs(cmdName, dirs, opts = {}) {
       try {
         if (!fsOps.existsSync(candidate) || !fsOps.statSync(candidate).isFile()) continue;
         if (!isWin) fsOps.accessSync(candidate, fs.constants.X_OK);
+        if (guard && isSandboxBlockedStub(candidate, fsOps)) return null;
         return candidate;
       } catch {}
     }
@@ -661,36 +653,26 @@ export function getStandardPrerequisiteBinDirs(opts = {}) {
       sandbox.contains(d)
     );
   }
+  const customCargoBin = getConfiguredCargoBinDir(env, isWin);
   if (isWin) {
     const localAppData = env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
     const appData = env.APPDATA || path.join(home, 'AppData', 'Roaming');
     const programFiles = env.ProgramFiles || 'C:\\Program Files';
     const programFilesX86 = env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
     return [
-      path.join(home, '.local', 'bin'),
-      path.join(localAppData, 'Microsoft', 'WinGet', 'Links'),
-      path.join(home, '.cargo', 'bin'),
-      path.join(home, 'go', 'bin'),
-      path.join(programFiles, 'Go', 'bin'),
-      path.join(programFiles, 'Git', 'cmd'),
-      path.join(programFiles, 'Git', 'bin'),
-      path.join(programFilesX86, 'Git', 'cmd'),
-      path.join(localAppData, 'Programs', 'Git', 'cmd'),
-      path.join(home, 'scoop', 'shims'),
-      path.join(appData, 'npm'),
-      path.join(home, '.bun', 'bin'),
+      path.join(home, '.local', 'bin'), path.join(localAppData, 'Microsoft', 'WinGet', 'Links'),
+      ...(customCargoBin ? [customCargoBin] : []), path.join(home, '.cargo', 'bin'),
+      path.join(home, 'go', 'bin'), path.join(programFiles, 'Go', 'bin'),
+      path.join(programFiles, 'Git', 'cmd'), path.join(programFiles, 'Git', 'bin'),
+      path.join(programFilesX86, 'Git', 'cmd'), path.join(localAppData, 'Programs', 'Git', 'cmd'),
+      path.join(home, 'scoop', 'shims'), path.join(appData, 'npm'), path.join(home, '.bun', 'bin'),
     ];
   }
   return [
-    path.join(home, '.local', 'bin'),
-    path.join(home, '.cargo', 'bin'),
-    path.join(home, 'go', 'bin'),
-    '/usr/local/go/bin',
-    '/opt/homebrew/bin',
-    '/usr/local/bin',
+    path.join(home, '.local', 'bin'), ...(customCargoBin ? [customCargoBin] : []), path.join(home, '.cargo', 'bin'),
+    path.join(home, 'go', 'bin'), '/usr/local/go/bin', '/opt/homebrew/bin', '/usr/local/bin',
     ...((opts.platform ?? process.platform) === 'darwin' ? [] : ['/home/linuxbrew/.linuxbrew/bin']),
-    path.join(home, '.linuxbrew', 'bin'),
-    path.join(home, '.bun', 'bin'),
+    path.join(home, '.linuxbrew', 'bin'), path.join(home, '.bun', 'bin'),
   ];
 }
 
@@ -907,11 +889,9 @@ export function resolveCatalogUtilityInstallAction(utilId, opts = {}) {
   if (opts.brewCmd !== undefined) resolveOpts.brewCmd = opts.brewCmd;
   if (opts.hasBrew !== undefined) resolveOpts.hasBrew = opts.hasBrew;
   if (opts.nativePackageManager !== undefined) resolveOpts.nativePackageManager = opts.nativePackageManager;
+  if (opts.env !== undefined) resolveOpts.env = opts.env;
   const resolved = resolveRegistryInstallAction(entry, 'utility', resolveOpts);
-  return {
-    entry,
-    installAction: resolved && resolved.cmd ? resolved : null,
-  };
+  return { entry, installAction: resolved && resolved.cmd ? resolved : null };
 }
 
 /**
@@ -1070,10 +1050,10 @@ export function listInstallRequirements(installAction, opts = {}) {
     ...(typeof opts.platform === 'string' ? { platform: opts.platform } : {}),
     ...(opts.brewCmd !== undefined ? { brewCmd: opts.brewCmd } : {}),
     ...(opts.hasBrew !== undefined ? { hasBrew: opts.hasBrew } : {}),
+    ...(opts.nativePackageManager !== undefined ? { nativePackageManager: opts.nativePackageManager } : {}),
     ...(typeof opts.isCommandAvailable === 'function' ? { isCommandAvailable: opts.isCommandAvailable } : {}),
     ...(opts.env !== undefined ? { env: opts.env } : {}),
-    ...(typeof opts.isWin === 'boolean' ? { isWin: opts.isWin } : {}),
-    ...(opts.fs ? { fs: opts.fs } : {}),
+    ...(typeof opts.isWin === 'boolean' ? { isWin: opts.isWin } : {}), ...(opts.fs ? { fs: opts.fs } : {}),
   };
   const seen = new Set();
   if (typeof opts.targetId === 'string' && opts.targetId.trim()) seen.add(opts.targetId.trim().toLowerCase());

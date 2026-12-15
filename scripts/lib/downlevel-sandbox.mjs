@@ -11,10 +11,27 @@ import path from 'node:path';
 
 import { HARNESS_CATALOG } from '../../src/catalog.js';
 import { getWinPathExts, writeFileAtomic } from '../../src/fs-safe.js';
-import { resolveStandaloneInstallerCommand } from '../../src/utilities.js';
+import { writeNodeLtsCache } from '../../src/node-runtime.js';
+import { loadBundledRegistry } from '../../src/registry.js';
+import { extractSemver, resolveStandaloneInstallerCommand } from '../../src/utilities.js';
+import { extractToolSpecificVersion } from '../../src/utility-version-helpers.js';
 import { writeVersionCache } from '../../src/versions.js';
-import { SHIM_RUNTIME, buildShimPackages, createFuzzMonkeySandbox, installArgv, runIn, shutdownChildren, stopAllChildren, writeShimConfig } from './fuzz-monkey-sandbox.mjs';
-import { BLOCKED_STUB_MARKER, classifyCommand } from './fuzz-monkey-shim-runtime.mjs';
+import {
+  CORE_DOWNLEVEL_RUNTIMES,
+  NODE_LTS_TARGET,
+  SHIM_RUNTIME,
+  buildShimPackages,
+  createFuzzMonkeySandbox,
+  installArgv,
+  recordSandboxOsPkgOwner,
+  runIn,
+  seedForeignRuntimeProfile,
+  setupNativePmShims,
+  shutdownChildren,
+  stopAllChildren,
+  writeShimConfig,
+} from './fuzz-monkey-sandbox.mjs';
+import { BLOCKED_STUB_MARKER, SHIM_PM_BINS, classifyCommand, writeLauncher, writePmShims } from './fuzz-monkey-shim-runtime.mjs';
 import { PM_PROFILES, TARGET_VERSION } from './downlevel-plan.mjs';
 
 const IS_WIN = process.platform === 'win32';
@@ -25,8 +42,20 @@ const writePrivate = (file, text) => writeFileAtomic(file, text, { mode: 0o600 }
 /** The #630 sandbox for a downlevel plan: online, fast shims, no preinstalled harness launchers. */
 export function createDownlevelSandbox(plan, { parent } = {}) {
   const e = plan.env;
-  const row = { sandboxPath: e.sandboxPath, npmPrefix: e.npmPrefix, codexHome: e.codexHome, xdg: e.xdg, lang: e.lang === 'C' ? 'C' : 'utf8', color: e.color, term: 'xterm-256color', offline: 'online', shims: 'fast', targets: 'none' };
+  const row = { sandboxPath: e.sandboxPath, npmPrefix: e.npmPrefix, codexHome: e.codexHome, xdg: e.xdg, lang: e.lang === 'C' ? 'C' : 'utf8', color: e.color, term: 'xterm-256color', offline: 'online', shims: 'fast', targets: 'none', runtimeProfile: 'default' };
   const sb = createFuzzMonkeySandbox(row, parent ? { parent } : {});
+  // Refusing fallback stubs live after all sandbox install dirs and before host dirs, so
+  // uninstalling a seeded PM-shim utility (util-uv/util-go/util-rustup) never exposes host PATH.
+  const blockedFallbackDir = path.join(sb.root, 'shims-blocked');
+  fs.mkdirSync(blockedFallbackDir, { recursive: true, mode: 0o700 });
+  sb.blockedFallbackDir = blockedFallbackDir;
+  const pathParts = String(sb.env.PATH || '').split(path.delimiter);
+  const hostIdx = pathParts.findIndex((d) => d && !d.startsWith(sb.top + path.sep));
+  if (hostIdx >= 0) pathParts.splice(hostIdx, 0, blockedFallbackDir);
+  else pathParts.push(blockedFallbackDir);
+  sb.env.PATH = pathParts.join(path.delimiter);
+  const nativePm = PM_PROFILES[e.profile]?.nativePm;
+  if (nativePm && !IS_WIN) setupNativePmShims(sb, nativePm);
   liveSandboxes.add(sb.top);
   return sb;
 }
@@ -65,7 +94,7 @@ export const skillText = (name, version) => `---\nname: ${name}\ndescription: Fu
 export async function seedEnvironment(sb, plan, discovered) {
   const { packages, runnable } = buildShimPackages(discovered, classifyCommand);
   writeShimConfig(sb, packages);
-  const specs = new Map(Object.values(packages).map((p) => [p.id, p]));
+  const specs = new Map(Object.values(packages).filter((p) => !p.companion).map((p) => [p.id, p]));
   const byId = new Map((Array.isArray(discovered) ? discovered : []).map((x) => [x.id, x]));
   const wanted = [...plan.harnesses.map((h) => ({ ...h, kind: 'harness' })), ...plan.items];
   // If no planned harness can be seeded on this platform (Windows PowerShell installers, say), the
@@ -99,7 +128,7 @@ export async function seedEnvironment(sb, plan, discovered) {
   setPins(sb, null);
 
   // hm reads "latest" from its version cache when the registry is unreachable (the sandbox proxy
-  // is dead), so every harness source resolves to the target version.
+  // is dead), so every harness and utility with an upstream source resolves to its target version.
   const cache = {};
   const ts = Date.now();
   for (const h of HARNESS_CATALOG) {
@@ -107,14 +136,169 @@ export async function seedEnvironment(sb, plan, discovered) {
     const key = s && s.type !== 'none' ? s.pkg || s.repo : null;
     if (key) cache[`${s.type}:${key}`] = { version: TARGET_VERSION, ts };
   }
+  const bundled = loadBundledRegistry();
+  for (const u of bundled?.utilities || []) {
+    if (typeof u?.npmPkg === 'string' && u.npmPkg.trim()) {
+      cache[`npm:${u.npmPkg.trim()}`] = { version: TARGET_VERSION, ts };
+    } else {
+      const gh =
+        (typeof u?.githubRepo === 'string' && u.githubRepo.trim()) ||
+        (typeof u?.homepage === 'string' && /^https:\/\/github\.com\/([^/]+\/[^/]+)/.exec(u.homepage)?.[1]) ||
+        null;
+      if (gh) cache[`github:${gh.replace(/\.git$/, '')}`] = { version: TARGET_VERSION, ts };
+    }
+  }
   writeVersionCache(cache, { cacheDir: sb.hmConfig });
+  writeNodeLtsCache(
+    { schemaVersion: 1, fetchedAt: new Date(ts).toISOString(), activeLts: { version: NODE_LTS_TARGET, major: Number(NODE_LTS_TARGET.split('.')[0]) || 26 }, latestByMajor: {} },
+    { cacheDir: sb.hmConfig }
+  );
+
+  // Seed foreign-install & downlevel core runtime profiles (#723) when planned.
+  const keep = new Set(PM_PROFILES[plan.env.profile].pms);
+  const foreignSeeded = [];
+  const pmVersions = {};
+  const seededPmShims = new Set();
+  const runtimeProfile = plan.env?.runtimeProfile || 'none';
+  const nativePmBin = PM_PROFILES[plan.env.profile]?.nativePm || null;
+  const nativeManager = nativePmBin === 'apt-get' ? 'apt' : nativePmBin;
+  const writeBrewCellarBin = (formula, version, bin, { functionalPm = false } = {}) => {
+    const brewRoot = path.dirname(sb.brewBin);
+    const kegBin = path.join(brewRoot, 'Cellar', formula, version, 'bin');
+    fs.mkdirSync(kegBin, { recursive: true, mode: 0o700 });
+    const target = functionalPm
+      ? writePmShims(kegBin, [bin], { node: process.execPath, runtime: SHIM_RUNTIME })[0]
+      : writeLauncher(kegBin, bin, { node: process.execPath, runtime: SHIM_RUNTIME, kind: 'utility', version });
+    const link = path.join(sb.brewBin, bin);
+    fs.rmSync(link, { force: true });
+    fs.symlinkSync(path.relative(sb.brewBin, target), link);
+    return link;
+  };
+  const rmShim = (name) => {
+    for (const n of [name, `${name}.cmd`]) fs.rmSync(path.join(sb.shims, n), { force: true });
+    if (sb.blockedFallbackDir) writeBlockedStub(sb.blockedFallbackDir, name);
+  };
+  // Utilities whose command is also a pre-seeded PM shim (util-uv -> uv, util-go -> go,
+  // util-rustup -> rustup/cargo) were installed by seedOne into their owning PM bin dir with
+  // real package ownership; drop the generic shim in sb.shims so PATH resolves the installed
+  // binary instead of shadowing it (and never replace it with a blocked stub below).
+  for (const s of seeded) {
+    for (const bin of s.bins || []) {
+      if (!SHIM_PM_BINS.has(bin)) continue;
+      rmShim(bin);
+      seededPmShims.add(bin);
+    }
+  }
+  if (runtimeProfile === 'core-runtimes') {
+    const bareLinux = Boolean(nativeManager) && !IS_WIN;
+    for (const rt of CORE_DOWNLEVEL_RUNTIMES) {
+      if (rt.id === 'util-node') {
+        foreignSeeded.push(...seedForeignRuntimeProfile(sb, 'node-tarball'));
+        continue;
+      }
+      if (seeded.some((s) => s.id === rt.id)) continue;
+      if (rt.id === 'util-go') {
+        if (bareLinux || !keep.has('go')) continue;
+        let manager = null;
+        if (!IS_WIN && keep.has('brew')) {
+          writeBrewCellarBin('go', rt.version, 'go', { functionalPm: true });
+          manager = 'brew';
+        } else if (IS_WIN && keep.has('winget')) {
+          writePmShims(sb.wingetBin, ['go'], { node: process.execPath, runtime: SHIM_RUNTIME });
+          manager = 'winget';
+        } else if (process.platform === 'linux') {
+          const goPath = writePmShims(sb.localBin, ['go'], { node: process.execPath, runtime: SHIM_RUNTIME })[0];
+          recordSandboxOsPkgOwner(sb, goPath, { manager: 'apt', packageName: 'golang-go' });
+          manager = 'apt';
+        } else {
+          continue;
+        }
+        rmShim('go');
+        seededPmShims.add('go');
+        pmVersions.go = rt.version;
+        foreignSeeded.push({ id: rt.id, kind: 'utility', bin: rt.bin, from: rt.version, target: rt.target, manager });
+        continue;
+      }
+      if (rt.id === 'util-uv') {
+        if (!keep.has('uv')) continue;
+        let manager = null;
+        if (!IS_WIN) {
+          writePmShims(sb.localBin, ['uv'], { node: process.execPath, runtime: SHIM_RUNTIME });
+          const receiptDir = path.join(sb.xdgConfig, 'uv');
+          writePrivate(path.join(receiptDir, 'uv-receipt.json'), `${JSON.stringify({ install_prefix: sb.localBin, install_layout: 'flat', binaries: ['uv'] })}\n`);
+          manager = 'user-bin';
+        } else if (keep.has('cargo')) {
+          writePmShims(sb.cargoBin, ['uv'], { node: process.execPath, runtime: SHIM_RUNTIME });
+          manager = 'cargo';
+        } else if (keep.has('winget')) {
+          writePmShims(sb.wingetBin, ['uv'], { node: process.execPath, runtime: SHIM_RUNTIME });
+          manager = 'winget';
+        } else {
+          continue;
+        }
+        rmShim('uv');
+        seededPmShims.add('uv');
+        pmVersions.uv = rt.version;
+        foreignSeeded.push({ id: rt.id, kind: 'utility', bin: rt.bin, from: rt.version, target: rt.target, manager });
+        continue;
+      }
+      if (rt.id === 'util-gh') {
+        let manager = null;
+        if (bareLinux) {
+          const ghPkg = nativeManager === 'pacman' || nativeManager === 'apk' ? 'github-cli' : 'gh';
+          const ghPath = writeLauncher(sb.localBin, rt.bin, { node: process.execPath, runtime: SHIM_RUNTIME, kind: 'utility', version: rt.version });
+          recordSandboxOsPkgOwner(sb, ghPath, { manager: nativeManager, packageName: ghPkg });
+          manager = nativeManager;
+        } else if (!IS_WIN && keep.has('brew')) {
+          writeBrewCellarBin('gh', rt.version, rt.bin);
+          manager = 'brew';
+        } else if (IS_WIN && keep.has('winget')) {
+          writeLauncher(sb.wingetBin, rt.bin, { node: process.execPath, runtime: SHIM_RUNTIME, kind: 'utility', version: rt.version });
+          manager = 'winget';
+        } else if (keep.has('go')) {
+          writeLauncher(sb.goBin, rt.bin, { node: process.execPath, runtime: SHIM_RUNTIME, kind: 'utility', version: rt.version });
+          manager = 'go';
+        } else {
+          continue;
+        }
+        foreignSeeded.push({ id: rt.id, kind: 'utility', bin: rt.bin, from: rt.version, target: rt.target, manager });
+        continue;
+      }
+      if (rt.id === 'util-ripgrep') {
+        let manager = null;
+        if (bareLinux) {
+          const rgPath = writeLauncher(sb.localBin, rt.bin, { node: process.execPath, runtime: SHIM_RUNTIME, kind: 'utility', version: rt.version });
+          recordSandboxOsPkgOwner(sb, rgPath, { manager: nativeManager, packageName: 'ripgrep' });
+          manager = nativeManager;
+        } else if (keep.has('cargo')) {
+          writeLauncher(sb.cargoBin, rt.bin, { node: process.execPath, runtime: SHIM_RUNTIME, kind: 'utility', version: rt.version });
+          manager = 'cargo';
+        } else if (!IS_WIN && keep.has('brew')) {
+          writeBrewCellarBin('ripgrep', rt.version, rt.bin);
+          manager = 'brew';
+        } else if (IS_WIN && keep.has('winget')) {
+          writeLauncher(sb.wingetBin, rt.bin, { node: process.execPath, runtime: SHIM_RUNTIME, kind: 'utility', version: rt.version });
+          manager = 'winget';
+        } else {
+          continue;
+        }
+        foreignSeeded.push({ id: rt.id, kind: 'utility', bin: rt.bin, from: rt.version, target: rt.target, manager });
+      }
+    }
+  } else if (runtimeProfile !== 'none') {
+    foreignSeeded.push(...seedForeignRuntimeProfile(sb, runtimeProfile));
+  }
+  if (Object.keys(pmVersions).length > 0) {
+    const config = JSON.parse(fs.readFileSync(sb.shimConfig, 'utf8'));
+    config.pmVersions = { ...config.pmVersions, ...pmVersions };
+    writePrivate(sb.shimConfig, `${JSON.stringify(config, null, 2)}\n`);
+  }
 
   // The profile's package managers stay; the others vanish, as if uninstalled after the seed.
-  const keep = new Set(PM_PROFILES[plan.env.profile].pms);
   const blocked = [];
   for (const name of fs.readdirSync(sb.shims)) {
     const pm = name.replace(/\.cmd$/i, '');
-    if (keep.has(pm)) continue;
+    if (keep.has(pm) || seededPmShims.has(pm)) continue;
     fs.rmSync(path.join(sb.shims, name), { force: true });
     // A host copy of a dropped manager (Node's own dir, /usr/bin, System32) must never run: it gets
     // a stub that fails like a missing command instead.
@@ -128,7 +312,7 @@ export async function seedEnvironment(sb, plan, discovered) {
     for (const c of sk.copies) writePrivate(path.join(sb.home, ...c.scope.split('/'), sk.name, 'SKILL.md'), skillText(sk.name, c.version));
   }
   const userFiles = seedUserFiles(sb);
-  return { seeded, skipped, specs, runnable, userFiles, blocked };
+  return { seeded, foreignSeeded, skipped, specs, runnable, userFiles, blocked };
 }
 
 /** Check PATH and the standalone installer's fallback directories for a host command. */
@@ -239,20 +423,21 @@ export async function probeBin(sb, bin) {
       return false;
     }
   });
-  const count = hits.filter((f) => path.dirname(f) !== sb.shims).length;
+  const count = hits.filter((f) => path.dirname(f) !== sb.shims && path.dirname(f) !== sb.blockedFallbackDir).length;
   if (!count) return { count: 0, version: null };
   // Use a fixed working directory and a restricted basename. No directory or user text enters cmd syntax.
+  const verArg = bin.toLowerCase() === 'go' ? 'version' : '--version';
   let r;
   if (IS_WIN) {
     if (!/^[a-z0-9][a-z0-9._-]*$/i.test(bin)) return { count, version: null };
     const cmd = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe');
-    r = await runIn({ ...sb, work: path.dirname(hits[0]) }, cmd, ['/d', '/v:off', '/c', `.\\${bin}.cmd`, '--version'], { timeoutMs: 20_000 });
+    r = await runIn({ ...sb, work: path.dirname(hits[0]) }, cmd, ['/d', '/v:off', '/c', `.\\${bin}.cmd`, verArg], { timeoutMs: 20_000 });
   } else {
-    r = await runIn(sb, hits[0], ['--version'], { timeoutMs: 20_000 });
+    r = await runIn(sb, hits[0], [verArg], { timeoutMs: 20_000 });
   }
   if (r.code !== 0 || r.timedOut) return { count, version: null };
-  const m = /\b(\d+\.\d+\.\d+)\b/.exec(r.stdout);
-  return { count, version: m ? m[1] : null };
+  const parsed = extractToolSpecificVersion(r.stdout, hits[0], extractSemver);
+  return { count, version: parsed || null };
 }
 
 /**

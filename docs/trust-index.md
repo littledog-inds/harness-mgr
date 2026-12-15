@@ -238,6 +238,12 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | `probeLspBinaryAsync` | Asynchronously runs a detected language server binary with a version flag and a timeout. |
 | `probeLspBinarySync` | Runs a detected language server binary with a version flag and a timeout. |
 
+### [`src/linux-packages.js`](../src/linux-packages.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `buildNativeLinuxPackageInstallAction` | Builds the elevated (`sudo -n`) native package-manager install argv from fixed system paths and validated package names only. |
+
 ### [`src/live-probes.js`](../src/live-probes.js)
 
 | Symbol | Boundary |
@@ -289,7 +295,6 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 
 | Symbol | Boundary |
 | --- | --- |
-| `buildNativeLinuxPackageInstallAction` | Builds the elevated (`sudo -n`) native package-manager install argv from fixed system paths and validated package names only. |
 | `validateInstallAction` | Validates remote registry install actions against an allowlisted package-manager grammar (npm, uv, cargo, winget, rustup, go, brew, flatpak) and derives deterministic labels. |
 
 ### [`src/remote/ansi-render.js`](../src/remote/ansi-render.js)

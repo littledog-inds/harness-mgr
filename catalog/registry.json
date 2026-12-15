@@ -1157,6 +1157,8 @@
       "linuxPackages": {
         "apt": "ripgrep",
         "dnf": "ripgrep",
+        "yum": "ripgrep",
+        "zypper": "ripgrep",
         "pacman": "ripgrep",
         "apk": "ripgrep"
       },
@@ -1211,6 +1213,8 @@
       },
       "linuxPackages": {
         "dnf": "fd-find",
+        "yum": "fd-find",
+        "zypper": "fd",
         "pacman": "fd",
         "apk": "fd"
       },
@@ -1266,6 +1270,8 @@
       "linuxPackages": {
         "apt": "fzf",
         "dnf": "fzf",
+        "yum": "fzf",
+        "zypper": "fzf",
         "pacman": "fzf",
         "apk": "fzf"
       },
@@ -1314,6 +1320,8 @@
       "linuxPackages": {
         "apt": "jq",
         "dnf": "jq",
+        "yum": "jq",
+        "zypper": "jq",
         "pacman": "jq",
         "apk": "jq"
       },
@@ -1468,6 +1476,8 @@
       "linuxPackages": {
         "apt": "git-delta",
         "dnf": "git-delta",
+        "yum": "git-delta",
+        "zypper": "git-delta",
         "pacman": "git-delta",
         "apk": "delta"
       },
@@ -1532,6 +1542,8 @@
       "linuxPackages": {
         "apt": "gh",
         "dnf": "gh",
+        "yum": "gh",
+        "zypper": "gh",
         "pacman": "github-cli",
         "apk": "github-cli"
       },
@@ -1596,6 +1608,8 @@
       },
       "linuxPackages": {
         "dnf": "uv",
+        "yum": "uv",
+        "zypper": "uv",
         "pacman": "uv",
         "apk": "uv"
       },
@@ -1643,6 +1657,8 @@
       "linuxPackages": {
         "apt": "gitleaks",
         "dnf": "gitleaks",
+        "yum": "gitleaks",
+        "zypper": "gitleaks",
         "pacman": "gitleaks"
       },
       "lastPushedAt": "2026-11-25"
@@ -1747,6 +1763,8 @@
       "linuxPackages": {
         "apt": "git",
         "dnf": "git",
+        "yum": "git",
+        "zypper": "git",
         "pacman": "git",
         "apk": "git"
       }
@@ -1802,6 +1820,8 @@
       "linuxPackages": {
         "apt": "golang-go",
         "dnf": "golang",
+        "yum": "golang",
+        "zypper": "go",
         "pacman": "go",
         "apk": "go"
       }
@@ -1912,6 +1932,14 @@
           "npm"
         ],
         "dnf": [
+          "nodejs",
+          "npm"
+        ],
+        "yum": [
+          "nodejs",
+          "npm"
+        ],
+        "zypper": [
           "nodejs",
           "npm"
         ],

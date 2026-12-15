@@ -36,6 +36,8 @@ export const INTERNAL_ENV_ALLOWLIST = Object.freeze({
   HM_REMOVE_PATH_DIR: 'Internal PowerShell helper parameter for removing a directory from Windows User PATH (src/updater.js)',
   HM_RESTORE_LINK: 'Internal PowerShell helper parameter for Windows junction restore verification (src/backup-restore-path.js)',
   HM_SANDBOX_FOREGROUND: 'Internal foreground sandbox child marker (src/remote/sandbox.js)',
+  HM_SANDBOX_NATIVE_PM_DIR: 'Internal confined native Linux package-manager shim directory inside HM_SANDBOX_ROOT (src/linux-packages.js)',
+  HM_SANDBOX_OS_PKG_OWNERS: 'Internal confined sandbox OS package-ownership manifest path inside HM_SANDBOX_ROOT (src/sandbox-probes.js)',
   HM_SANDBOX_OWNER: 'Internal sandbox ownership marker token (src/remote/sandbox.js)',
   HM_SANDBOX_SESSION_DIR: 'Internal sandbox session directory path passed to child (src/remote/sandbox.js)',
   HM_SOAK_OWNER: 'Internal soak-session ownership token (src/remote/soak-session.js)',

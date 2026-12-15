@@ -1,18 +1,25 @@
 name: Distro package manager matrix
 
 # Installs ripgrep and jq with each distro's real package manager inside its official minimal
-# container, then asserts hm attributes them to that manager (#422).
+# container, then asserts hm attributes them to that manager (#422), plus a nightly bare-distro
+# smoke matrix (zero brew, zero go; #723) verifying `hm install util-gh --dry-run --json`,
+# prerequisite-chain resolution, and `hm status --json` across all 6 Linux package-manager families.
 
 on:
   workflow_dispatch:
   schedule:
-    - cron: '23 5 * * 1'
+    - cron: '23 5 * * *'
   pull_request:
     paths:
+      - 'src/linux-packages.js'
+      - 'src/registry.js'
+      - 'src/install-plan.js'
       - 'src/utilities.js'
       - 'src/tui/action-menu.js'
       - 'src/tui/lists.js'
+      - 'catalog/registry.json'
       - 'scripts/verify-distro-pkg-manager.mjs'
+      - 'scripts/verify-bare-distro-smoke.mjs'
       - '.github/workflows/distro-pkg-matrix.yml'
 
 permissions:
@@ -98,3 +105,92 @@ jobs:
             -e INSTALL_CMD -e EXPECT -e NODE_BIN="${NODE_BIN}" \
             "${IMAGE}" \
             sh -ec 'eval "$INSTALL_CMD"; "$NODE_BIN" --version; "$NODE_BIN" /repo/scripts/verify-distro-pkg-manager.mjs --expect "$EXPECT"'
+
+  bare-distro-smoke:
+    name: Bare distro smoke (${{ matrix.label }} / ${{ matrix.expect }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: ubuntu
+            image: ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
+            expect: apt
+            node: host
+            prep: apt-get update && apt-get install -y --no-install-recommends libatomic1
+            expect_os_id: ''
+          - label: debian-mint
+            image: debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+            expect: apt
+            node: host
+            prep: apt-get update && apt-get install -y --no-install-recommends libatomic1 && printf 'NAME="Linux Mint"\nVERSION="22.1 (Xia)"\nID=linuxmint\nID_LIKE="ubuntu debian"\n' > /etc/os-release
+            expect_os_id: linuxmint
+          - label: fedora
+            image: fedora:46@sha256:78bb31de333664aa76c4bf54306791cd294c0bd4fbcfc4346e2286261de544c4
+            expect: dnf
+            node: host
+            prep: dnf install -y libatomic
+            expect_os_id: ''
+          - label: almalinux-yum
+            image: almalinux:9@sha256:02df05719ef287ebd0df0a1eedb9172a00bd70703aed7b25660e426b8e0d6047
+            expect: yum
+            node: host
+            prep: yum install -y libatomic && rm -f /usr/bin/dnf
+            expect_os_id: ''
+          # Intentional rolling exception: Arch Linux is a rolling release whose keyrings/mirrors
+          # are not tracked by Renovate's numeric tag regex.
+          - label: archlinux
+            image: archlinux:latest
+            expect: pacman
+            node: host
+            prep: 'true'
+            expect_os_id: ''
+          # musl: the runner's glibc Node cannot run here, so use Alpine's own.
+          - label: alpine
+            image: alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+            expect: apk
+            node: distro
+            prep: apk add --no-cache nodejs
+            expect_os_id: ''
+          - label: opensuse-leap
+            image: opensuse/leap:16.1@sha256:90af7b645d646c8c48d562039294e7073ffee7597752b5d447505171d7d1a446
+            expect: zypper
+            node: host
+            prep: zypper --non-interactive install libatomic1
+            expect_os_id: ''
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 26
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+
+      - name: Verify native util-gh dry-run, prerequisite plan, and hm status on bare distro
+        shell: bash
+        env:
+          IMAGE: ${{ matrix.image }}
+          EXPECT: ${{ matrix.expect }}
+          NODE_MODE: ${{ matrix.node }}
+          PREP_CMD: ${{ matrix.prep }}
+          EXPECT_OS_ID: ${{ matrix.expect_os_id }}
+        run: |
+          set -euo pipefail
+          HOST_NODE_DIR="$(dirname "$(dirname "$(command -v node)")")"
+          if [ "${NODE_MODE}" = "host" ]; then
+            NODE_BIN=/opt/hostnode/bin/node
+          else
+            NODE_BIN=node
+          fi
+          docker run --rm \
+            -v "${GITHUB_WORKSPACE}:/repo:ro" \
+            -v "${HOST_NODE_DIR}:/opt/hostnode:ro" \
+            -w /tmp \
+            -e PREP_CMD -e EXPECT -e EXPECT_OS_ID -e NODE_BIN="${NODE_BIN}" \
+            "${IMAGE}" \
+            sh -ec 'eval "$PREP_CMD"; "$NODE_BIN" --version; if [ -n "$EXPECT_OS_ID" ]; then "$NODE_BIN" /repo/scripts/verify-bare-distro-smoke.mjs --expect "$EXPECT" --expect-os-id "$EXPECT_OS_ID"; else "$NODE_BIN" /repo/scripts/verify-bare-distro-smoke.mjs --expect "$EXPECT"; fi'
