@@ -375,7 +375,6 @@ test('#909: CLI hm doctor --fix --dry-run --json never plans optional go/cargo/u
     createFakeBin(binDir, 'git');
 
     const env = {
-      ...process.env,
       HOME: tmp,
       USERPROFILE: tmp,
       APPDATA: path.join(tmp, 'appdata'),
@@ -384,10 +383,23 @@ test('#909: CLI hm doctor --fix --dry-run --json never plans optional go/cargo/u
       XDG_DATA_HOME: path.join(tmp, 'xdg-data'),
       HM_CONFIG_DIR: cfgDir,
       HM_CACHE_DIR: cacheDir,
+      HM_SANDBOX_ROOT: tmp,
       HM_OFFLINE: '1',
       NO_COLOR: '1',
       PATH: binDir,
-      ...(process.platform === 'win32' ? { Path: binDir } : {}),
+      ...(process.platform === 'win32'
+        ? {
+            Path: binDir,
+            PATHEXT: '.EXE;.CMD;.BAT',
+            SystemRoot: process.env.SystemRoot || 'C:\\Windows',
+            COMSPEC: process.env.COMSPEC || 'C:\\Windows\\System32\\cmd.exe',
+            TEMP: process.env.TEMP || os.tmpdir(),
+            TMP: process.env.TMP || os.tmpdir(),
+          }
+        : {
+            SHELL: '/bin/sh',
+            TMPDIR: process.env.TMPDIR || os.tmpdir(),
+          }),
     };
 
     const rawFix = execFileSync(process.execPath, [BIN_PATH, 'doctor', '--fix', '--dry-run', '--json'], {
