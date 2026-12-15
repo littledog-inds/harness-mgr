@@ -37,6 +37,28 @@ const CLI_BIN = fileURLToPath(new URL('../bin/hm.js', import.meta.url));
 const WINGET_STEP = { cmd: 'winget', args: ['upgrade', '--id', 'OpenJS.NodeJS.LTS', '-e'], label: 'winget upgrade --id OpenJS.NodeJS.LTS -e' };
 const PWSH_EXE = 'C:\\Program Files\\PowerShell\\7\\pwsh.exe';
 const WINGET_EXE = 'C:\\Users\\dev\\AppData\\Local\\Microsoft\\WindowsApps\\winget.exe';
+const URL_TRIM_LEADING = new Set(['`', '"', "'", '(', '[', '<']);
+const URL_TRIM_TRAILING = new Set(['`', '"', "'", ')', ']', '>', '.', ',', ';', ':']);
+
+function hasExactHttpsUrl(text, expectedHref) {
+  const expected = new URL(expectedHref);
+  for (const token of String(text || '').split(/\s+/)) {
+    let start = 0;
+    let end = token.length;
+    while (start < end && URL_TRIM_LEADING.has(token[start])) start++;
+    while (end > start && URL_TRIM_TRAILING.has(token[end - 1])) end--;
+    if (start === end) continue;
+    const candidate = token.slice(start, end);
+    if (!candidate.includes('://')) continue;
+    try {
+      const parsed = new URL(candidate);
+      if (parsed.protocol === 'https:' && parsed.href === expected.href) return true;
+    } catch {
+      // ignore non-URL tokens
+    }
+  }
+  return false;
+}
 
 function makeWinWingetNodeRow(overrides = {}) {
   return {
@@ -1432,7 +1454,7 @@ test('#1060: TUI non-Windows and Windows side-by-side managers keep inline updat
   // Side-by-side fnm modal also withholds bare `winget install` / `winget uninstall`, omits Windows Settings prose from setupCommands, and offers the official installer URL.
   blockedWingetState.actionMenu.actions[1].run();
   const blockedFnmText = blockedWingetState.textModal.lines.join('\n');
-  assert.ok(blockedFnmText.includes('https://github.com/Schniz/fnm/releases'));
+  assert.equal(hasExactHttpsUrl(blockedFnmText, 'https://github.com/Schniz/fnm/releases'), true);
   assert.doesNotMatch(blockedFnmText, /\bwinget\s+(?:install|uninstall)\b/i);
   // CLI guidance mirrors the same withholding across both Option 1 and Option 2.
   const blockedCliPlan = buildWindowsNodeHandoffPlan(shadowedWingetRow, {
@@ -1454,7 +1476,7 @@ test('#1060: TUI non-Windows and Windows side-by-side managers keep inline updat
     { upgradeCommands: [WINGET_STEP.label], guidance: WINGET_STEP.label }
   ).join('\n');
   assert.doesNotMatch(blockedCliText, /\bwinget\s+(?:upgrade|install|uninstall)\b/i);
-  assert.ok(blockedCliText.includes('https://volta.sh'));
+  assert.equal(hasExactHttpsUrl(blockedCliText, 'https://volta.sh'), true);
 
   // Manual OpenJS.NodeJS Current -> LTS channel-switch plan rewrites manual & side-by-side WinGet commands to the quoted resolved winget.exe path (never bare `winget`).
   const currentChannelRow = makeWinWingetNodeRow({
@@ -1531,7 +1553,7 @@ test('#1060: TUI non-Windows and Windows side-by-side managers keep inline updat
   );
   const blockedJsonPayload = JSON.parse(jsonBlockedLines[0]);
   assert.doesNotMatch(blockedJsonPayload.guidance, /\bwinget\s+(?:install|uninstall|upgrade)\b/i);
-  assert.ok(blockedJsonPayload.guidance.includes('https://nodejs.org'));
+  assert.equal(hasExactHttpsUrl(blockedJsonPayload.guidance, 'https://nodejs.org'), true);
 
   // Official MSI install recommending `winget upgrade` also withholds bare WinGet when trusted lookup fails and preserves https://nodejs.org fallback.
   const officialWinRow = makeWinWingetNodeRow({
@@ -1560,7 +1582,7 @@ test('#1060: TUI non-Windows and Windows side-by-side managers keep inline updat
     { upgradeCommands: officialWinRow.nodeRuntime.upgradeCommands, guidance: officialWinRow.updateGuidance }
   ).join('\n');
   assert.doesNotMatch(officialCliText, /\bwinget\s+(?:upgrade|install|uninstall)\b/i);
-  assert.ok(officialCliText.includes('https://nodejs.org'));
+  assert.equal(hasExactHttpsUrl(officialCliText, 'https://nodejs.org'), true);
 
   const officialTuiState = { tab: 'installed', actionMenu: null, textModal: null };
   await maybeOpenWindowsNodeHandoff({
@@ -1580,7 +1602,7 @@ test('#1060: TUI non-Windows and Windows side-by-side managers keep inline updat
   officialTuiState.actionMenu.actions[0].run();
   const officialTuiText = officialTuiState.textModal.lines.join('\n');
   assert.doesNotMatch(officialTuiText, /\bwinget\s+(?:upgrade|install|uninstall)\b/i);
-  assert.ok(officialTuiText.includes('https://nodejs.org'));
+  assert.equal(hasExactHttpsUrl(officialTuiText, 'https://nodejs.org'), true);
 
   // HM_DISABLE_HOST_DISCOVERY=1 skips WinGet/PowerShell host probes completely and falls back to official installer links.
   let probeCalled = 0;
