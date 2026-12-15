@@ -90,12 +90,104 @@ export class HandoffController {
     );
   }
 
+  async tryOpenSplitHandoff({
+    agent,
+    launchPlan,
+    session,
+    myHandoffGen,
+    probeCtrl,
+    releasePending,
+    safeAgentName,
+    copied,
+    pasteAction,
+  }) {
+    const { lifecycle, env, notices, screen } = this.session;
+    const { detectActiveMux: detectActiveMuxService, openSplitHandoff: openSplitHandoffService } =
+      this.session.services;
+    try {
+      const mux = await detectActiveMuxService({ env, includeFallback: false, signal: probeCtrl.signal });
+      if (lifecycle.exited || !this.handoffPending || this.handoffGen !== myHandoffGen || probeCtrl.signal.aborted) {
+        releasePending();
+        return true;
+      }
+      // Split only with session-env evidence that the mux contains this `hm`, and never for a
+      // cmd-batch agent (the full-screen handoff does its verbatim quoting).
+      if (shouldUseSplitHandoff(mux, agent)) {
+        const splitArgs = launchPlan.buildArgs(mux?.backend || null);
+        const splitRes = await openSplitHandoffService(agent.cmd, splitArgs, {
+          env: launchPlan.buildSplitEnv(env),
+          paneEnv: launchPlan.splitPaneEnv,
+          mux,
+          cwd: session.sessionDir,
+          signal: probeCtrl.signal,
+        });
+        if (lifecycle.exited || !this.handoffPending || this.handoffGen !== myHandoffGen || probeCtrl.signal.aborted) {
+          releasePending();
+          return true;
+        }
+        if (splitRes?.ok) {
+          releasePending();
+          this.troubleshootReturn.watchSplitSession(session);
+          notices.setNotice(
+            'ok',
+            copied
+              ? `Opened ${safeAgentName} in ${splitRes.backend} right split — press ${pasteAction} to paste redacted bundle`
+              : `Opened ${safeAgentName} in ${splitRes.backend} right split`
+          );
+          screen.render();
+          return true;
+        }
+      }
+    } catch {
+      /* A failed mux probe falls back to the full-screen handoff. */
+    }
+    return false;
+  }
+
+  resumeAfterFullscreenHandoff(handoffRelinquishedTty) {
+    const { lifecycle, screen, stdin, stdout } = this.session;
+    const { isPosixForegroundTty } = this.session.services;
+    const stillBackgrounded =
+      !lifecycle.exited &&
+      !IS_WIN &&
+      Boolean(stdin.isTTY) &&
+      (handoffRelinquishedTty ||
+        !isPosixForegroundTty({
+          isTTY: Boolean(stdin.isTTY),
+          isProcessStdin: stdin === process.stdin,
+          failClosed: true,
+        }));
+    if (stillBackgrounded) {
+      this.savedHandoffTermios = null;
+      lifecycle.triggerExit(1, { skipTty: true });
+      return;
+    }
+    this.tuiSuspended = false;
+    this.restoreSavedPosixTermios();
+    if (!lifecycle.exited) {
+      screen.lastOscTitle = '';
+      screen.lastOscProgress = '';
+      lifecycle.enterAltScreen();
+      stdout.on?.('resize', screen.onResize);
+      try {
+        if (stdin.isTTY && typeof stdin.setRawMode === 'function') stdin.setRawMode(true);
+      } catch {
+        /* A detached terminal can reject mode changes during a handoff. */
+      }
+      try {
+        stdin.resume?.();
+      } catch {
+        /* A closed input stream needs no further reads. */
+      }
+      screen.updateSpinnerLifecycle();
+    }
+  }
+
   launchTroubleshootingAgent = async (agent, bundle, shortPrompt, { copied = false, troubleshootContext = null } = {}) => {
     const {
       lifecycle,
       mutationGate,
       rawServices,
-      env,
       notices,
       screen,
       needsLazyHandoff,
@@ -105,12 +197,7 @@ export class HandoffController {
       remoteRequested,
       passedRemoteOpts,
     } = this.session;
-    const {
-      detectActiveMux: detectActiveMuxService,
-      openSplitHandoff: openSplitHandoffService,
-      startInteractiveHandoff,
-      isPosixForegroundTty,
-    } = this.session.services;
+    const { startInteractiveHandoff } = this.session.services;
     if (lifecycle.exited || this.tuiSuspended || this.handoffPending || !agent?.cmd) return;
     if (!mutationGate.authorize('launch an agent')) return;
     // Reserve handoff ownership BEFORE any async mux probe so overlapping triggers or TUI exit
@@ -168,48 +255,18 @@ export class HandoffController {
       typeof rawServices.openSplitHandoff !== 'function' &&
       typeof rawServices.detectActiveMux !== 'function';
     if (!skipSplitForMockedFullscreen) {
-      try {
-        const mux = await detectActiveMuxService({ env, includeFallback: false, signal: probeCtrl.signal });
-        if (lifecycle.exited || !this.handoffPending || this.handoffGen !== myHandoffGen || probeCtrl.signal.aborted) {
-          releasePending();
-          return;
-        }
-        // Split only with session-env evidence that the mux contains this `hm`, and never for a
-        // cmd-batch agent (the full-screen handoff does its verbatim quoting).
-        if (shouldUseSplitHandoff(mux, agent)) {
-          const splitArgs = launchPlan.buildArgs(mux?.backend || null);
-          const splitRes = await openSplitHandoffService(agent.cmd, splitArgs, {
-            env: launchPlan.buildSplitEnv(env),
-            paneEnv: launchPlan.splitPaneEnv,
-            mux,
-            cwd: session.sessionDir,
-            signal: probeCtrl.signal,
-          });
-          if (
-            lifecycle.exited ||
-            !this.handoffPending ||
-            this.handoffGen !== myHandoffGen ||
-            probeCtrl.signal.aborted
-          ) {
-            releasePending();
-            return;
-          }
-          if (splitRes?.ok) {
-            releasePending();
-            this.troubleshootReturn.watchSplitSession(session);
-            notices.setNotice(
-              'ok',
-              copied
-                ? `Opened ${safeAgentName} in ${splitRes.backend} right split — press ${pasteAction} to paste redacted bundle`
-                : `Opened ${safeAgentName} in ${splitRes.backend} right split`
-            );
-            screen.render();
-            return;
-          }
-        }
-      } catch {
-        /* A failed mux probe falls back to the full-screen handoff. */
-      }
+      const handled = await this.tryOpenSplitHandoff({
+        agent,
+        launchPlan,
+        session,
+        myHandoffGen,
+        probeCtrl,
+        releasePending,
+        safeAgentName,
+        copied,
+        pasteAction,
+      });
+      if (handled) return;
     }
 
     if (needsLazyHandoff && !cachedHandoffModule) {
@@ -260,40 +317,7 @@ export class HandoffController {
         }
       }
       this.activeHandoff = null;
-      const stillBackgrounded =
-        !lifecycle.exited &&
-        !IS_WIN &&
-        Boolean(stdin.isTTY) &&
-        (handoffRelinquishedTty ||
-          !isPosixForegroundTty({
-            isTTY: Boolean(stdin.isTTY),
-            isProcessStdin: stdin === process.stdin,
-            failClosed: true,
-          }));
-      if (stillBackgrounded) {
-        this.savedHandoffTermios = null;
-        lifecycle.triggerExit(1, { skipTty: true });
-      } else {
-        this.tuiSuspended = false;
-        this.restoreSavedPosixTermios();
-        if (!lifecycle.exited) {
-          screen.lastOscTitle = '';
-          screen.lastOscProgress = '';
-          lifecycle.enterAltScreen();
-          stdout.on?.('resize', screen.onResize);
-          try {
-            if (stdin.isTTY && typeof stdin.setRawMode === 'function') stdin.setRawMode(true);
-          } catch {
-            /* A detached terminal can reject mode changes during a handoff. */
-          }
-          try {
-            stdin.resume?.();
-          } catch {
-            /* A closed input stream needs no further reads. */
-          }
-          screen.updateSpinnerLifecycle();
-        }
-      }
+      this.resumeAfterFullscreenHandoff(handoffRelinquishedTty);
     }
 
     if (!lifecycle.exited) {

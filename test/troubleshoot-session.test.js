@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { rmTemp } from './helpers/rm-temp.js';
+import { writeFileAtomic } from '../src/fs-safe.js';
 
 import {
   HM_TROUBLESHOOT_SESSION_ACTIVE_ENV,
@@ -244,7 +245,7 @@ test('#1026: outbox enqueue/drain handles atomic 0600 delivery, redaction, malfo
   assert.ok(!q1.event.summary.includes(secret));
 
   // Inject malformed JSON and a symlink into outbox
-  fs.writeFileSync(path.join(session.outboxDir, '999-bad.json'), '{broken json', 'utf8');
+  writeFileAtomic(path.join(session.outboxDir, '999-bad.json'), '{broken json', { mode: 0o600, mkdir: false });
   if (process.platform !== 'win32') {
     const outside = path.join(root, 'outside.json');
     fs.writeFileSync(outside, '{"schema":"hm-troubleshoot-outbox-v1","type":"recheck"}', 'utf8');
@@ -440,10 +441,10 @@ test('#1026 R3: ackTroubleshootOutboxFile binds unlink to the verified file iden
 
   // Conflicting sessionId in manual outbox entry is rejected and never copied unredacted
   const badSess = createTroubleshootSession({ baseDir: path.join(root, 'bad-id'), trigger: 'text-modal', lines: ['a'] });
-  fs.writeFileSync(
+  writeFileAtomic(
     path.join(badSess.outboxDir, '001-spoof.json'),
     JSON.stringify({ schema: 'hm-troubleshoot-outbox-v1', eventId: '1234567890abcdef', sessionId: 'secret-spoofed-id', type: 'recheck' }),
-    'utf8'
+    { mode: 0o600, mkdir: false }
   );
   const drainedSpoof = drainTroubleshootOutbox(badSess.sessionDir);
   assert.equal(drainedSpoof.events.length, 0);

@@ -30,24 +30,10 @@ import {
 import { terminateChildProcess } from '../subprocess.js';
 import { damerauLevenshtein } from '../edit-distance.js';
 import {
-  KNOWN_SHORT_FLAGS,
-  GLOBAL_FLAGS,
-  GLOBAL_FLAG_SET,
-  VALUE_FLAG_MAP,
-  FLAG_DESCRIPTIONS,
-  COMMAND_SPECS,
-  createExtraFlagValues,
-  mapExtraFlagValues,
+  KNOWN_SHORT_FLAGS, GLOBAL_FLAGS, GLOBAL_FLAG_SET, VALUE_FLAG_MAP, FLAG_DESCRIPTIONS, COMMAND_SPECS, createExtraFlagValues, mapExtraFlagValues,
 } from './command-specs.js';
-
 export {
-  KNOWN_SHORT_FLAGS,
-  GLOBAL_FLAGS,
-  GLOBAL_FLAG_SET,
-  VALUE_FLAGS,
-  VALUE_FLAG_MAP,
-  FLAG_DESCRIPTIONS,
-  COMMAND_SPECS,
+  KNOWN_SHORT_FLAGS, GLOBAL_FLAGS, GLOBAL_FLAG_SET, VALUE_FLAGS, VALUE_FLAG_MAP, FLAG_DESCRIPTIONS, COMMAND_SPECS,
 } from './command-specs.js';
 import {
   setConfigNetworkTimeoutMs,
