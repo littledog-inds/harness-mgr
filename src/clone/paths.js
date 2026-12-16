@@ -282,7 +282,7 @@ export function resolveLogicalPath(logicalPath, targetRoots) {
  * @returns {string}
  */
 function replacePathPrefixSafe(text, sourcePrefix, targetPrefix, opts) {
-  if (!sourcePrefix || !targetPrefix || sourcePrefix === targetPrefix) return text;
+  if (sourcePrefix === targetPrefix) return text;
   const isEnvTokenSrc = sourcePrefix.startsWith('$');
   const variants = [...new Set([sourcePrefix, sourcePrefix.replace(/\\/g, '/'), sourcePrefix.replace(/\\/g, '\\\\')])].filter(Boolean);
   const stopRe = opts.targetIsWin ? /["'\r\n\t ,;)\]}]/ : /["'\r\n\t ,;)\]}:]/;

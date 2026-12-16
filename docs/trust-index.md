@@ -534,19 +534,6 @@ Single-pass scrubbing of credentials, PEM private keys, JWTs, URLs, auth headers
 | --- | --- |
 | `isProtectedBackupAuthPath` | Identifies protected credential, auth, and private key paths excluded from backup snapshots, dotfiles, and restores. |
 
-### [`src/doctor-bundle-redact.js`](../src/doctor-bundle-redact.js)
-
-| Symbol | Boundary |
-| --- | --- |
-| `redactEnterpriseText` | Strips secrets, tokens, env values, usernames, hostnames, home and workspace paths, corporate repo/org URLs and names, and email addresses before any offline diagnostic bundle is written. |
-| `verifyBundleRedaction` | Audits serialized offline diagnostic bundles before disk write and fails closed if any secret, username, hostname, home/workspace path, work repository name, or email remains. |
-
-### [`src/doctor-bundle.js`](../src/doctor-bundle.js)
-
-| Symbol | Boundary |
-| --- | --- |
-| `readAndParseDoctorBundle` | Reads offline diagnostic bundles through a single bounded O_NOFOLLOW descriptor, validates the bundle schema, and re-sanitizes all imported findings and error journal entries. |
-
 ### [`src/clone/bundle.js`](../src/clone/bundle.js)
 
 | Symbol | Boundary |
@@ -565,6 +552,19 @@ Single-pass scrubbing of credentials, PEM private keys, JWTs, URLs, auth headers
 | Symbol | Boundary |
 | --- | --- |
 | `captureSetupSnapshot` | Captures installed tool inventories and logical-root-mapped configs while strictly excluding protected auth/credential paths and masking secrets when --redacted. |
+
+### [`src/doctor-bundle-redact.js`](../src/doctor-bundle-redact.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `redactEnterpriseText` | Strips secrets, tokens, env values, usernames, hostnames, home and workspace paths, corporate repo/org URLs and names, and email addresses before any offline diagnostic bundle is written. |
+| `verifyBundleRedaction` | Audits serialized offline diagnostic bundles before disk write and fails closed if any secret, username, hostname, home/workspace path, work repository name, or email remains. |
+
+### [`src/doctor-bundle.js`](../src/doctor-bundle.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `readAndParseDoctorBundle` | Reads offline diagnostic bundles through a single bounded O_NOFOLLOW descriptor, validates the bundle schema, and re-sanitizes all imported findings and error journal entries. |
 
 ### [`src/error-journal.js`](../src/error-journal.js)
 
