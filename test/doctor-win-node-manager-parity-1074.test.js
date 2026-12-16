@@ -15,7 +15,7 @@ import {
   resolveNodeRuntime,
 } from '../src/node-runtime.js';
 import { probeWingetNodeOwnerAsync, refineWingetUtilityOwnershipAsync } from '../src/winget-owner.js';
-import { terminateChildProcess } from '../src/subprocess.js';
+import { captureSubprocess, terminateChildProcess } from '../src/subprocess.js';
 import { buildDoctorReport, runDoctorDiagnostics } from '../src/doctor.js';
 import { buildDoctorJsonPayload } from '../src/cli/doctor-json.js';
 
@@ -541,35 +541,131 @@ test('#1074: non-Windows platforms remain unaffected and live CLI doctor --json 
   }
 });
 
-test('#1074: terminateChildProcess unrefs timed-out child handles so CLI exit never stalls on Windows', () => {
-  let killed = 0;
-  let unreffed = 0;
-  let stdoutDestroyed = 0;
-  let stderrDestroyed = 0;
-  const fakeChild = {
-    pid: 42424,
-    exitCode: null,
-    signalCode: null,
-    kill() {
-      killed += 1;
-    },
-    unref() {
-      unreffed += 1;
-    },
-    stdout: {
-      destroy() {
-        stdoutDestroyed += 1;
+test('#1074: terminateChildProcess unrefs killed child handles by default, including captureSubprocess timeouts', async () => {
+  const makeFakeChild = () => {
+    const state = { killed: 0, unreffed: 0, stdoutDestroyed: 0, stderrDestroyed: 0 };
+    const child = {
+      pid: 42424,
+      exitCode: null,
+      signalCode: null,
+      on() {},
+      kill() {
+        state.killed += 1;
       },
-    },
-    stderr: {
-      destroy() {
-        stderrDestroyed += 1;
+      unref() {
+        state.unreffed += 1;
       },
-    },
+      stdout: {
+        on() {},
+        destroy() {
+          state.stdoutDestroyed += 1;
+        },
+      },
+      stderr: {
+        on() {},
+        destroy() {
+          state.stderrDestroyed += 1;
+        },
+      },
+    };
+    return { child, state };
   };
-  terminateChildProcess(fakeChild, { isWin: true, isRealSpawn: false });
-  assert.equal(killed, 1);
-  assert.equal(stdoutDestroyed, 1);
-  assert.equal(stderrDestroyed, 1);
-  assert.equal(unreffed, 1, 'timed-out child handle must be unreffed after async teardown');
+
+  // Default async teardown unrefs the child handle so callers that settle without awaiting exit never stall CLI exit.
+  const defaultCase = makeFakeChild();
+  terminateChildProcess(defaultCase.child, { isWin: true, isRealSpawn: false });
+  assert.equal(defaultCase.state.killed, 1);
+  assert.equal(defaultCase.state.stdoutDestroyed, 1);
+  assert.equal(defaultCase.state.stderrDestroyed, 1);
+  assert.equal(defaultCase.state.unreffed, 1, 'timed-out child handle must be unreffed after async teardown');
+
+  // captureSubprocess settles immediately on timeout without awaiting child exit, so its child handle is unreffed.
+  const timeoutCase = makeFakeChild();
+  const res = await captureSubprocess('winget', ['list'], {
+    timeoutMs: 15,
+    platform: 'win32',
+    spawn: () => /** @type {any} */ (timeoutCase.child),
+  });
+  assert.equal(res.timedOut, true);
+  assert.equal(timeoutCase.state.killed, 1);
+  assert.equal(timeoutCase.state.unreffed, 1, 'timed-out captureSubprocess child handle must be unreffed');
+});
+
+test('#1074: MCP and LSP bounded exit waits stay alive after terminateChildProcess unrefs the child', () => {
+  const liveProbesHref = JSON.stringify(new URL('../src/live-probes.js', import.meta.url).href);
+  const lspProbeHref = JSON.stringify(new URL('../src/doctor/lsp-live-probe.js', import.meta.url).href);
+  const script = `
+import { EventEmitter } from 'node:events';
+const { probeStdioMcpServer } = await import(${liveProbesHref});
+const { probeLspServerLive } = await import(${lspProbeHref});
+
+const makeHangingChild = () => {
+  const ch = new EventEmitter();
+  ch.pid = 42424;
+  ch.exitCode = null;
+  ch.signalCode = null;
+  ch.stdin = Object.assign(new EventEmitter(), { writable: true, write() { return true; }, end() {}, destroy() {} });
+  ch.stdout = Object.assign(new EventEmitter(), { destroy() {} });
+  ch.stderr = Object.assign(new EventEmitter(), { destroy() {} });
+  ch.kill = () => {};
+  ch.unref = () => { ch.unreffed = true; };
+  return ch;
+};
+
+let mcpChild;
+const mcpAc = new AbortController();
+const mcpRes = await probeStdioMcpServer(
+  { name: 'hang-mcp', command: process.execPath, args: ['-v'], scope: 'global' },
+  {
+    offline: false,
+    configOffline: false,
+    signal: mcpAc.signal,
+    spawnFn: () => {
+      mcpChild = makeHangingChild();
+      setTimeout(() => mcpAc.abort(), 10);
+      return mcpChild;
+    },
+  }
+);
+
+let lspChild;
+const lspAc = new AbortController();
+const lspRes = await probeLspServerLive(
+  { serverId: 'hang-lsp', command: process.execPath, args: ['-v'] },
+  {
+    offline: false,
+    configOffline: false,
+    signal: lspAc.signal,
+    spawnFn: () => {
+      lspChild = makeHangingChild();
+      setTimeout(() => lspAc.abort(), 10);
+      return lspChild;
+    },
+  }
+);
+
+process.stdout.write(JSON.stringify({
+  mcpStatus: mcpRes.status,
+  mcpUnreffed: Boolean(mcpChild?.unreffed),
+  lspStatus: lspRes.status,
+  lspUnreffed: Boolean(lspChild?.unreffed),
+}));
+`;
+  const childEnv = { ...process.env };
+  delete childEnv.HM_OFFLINE;
+  const run = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+    env: childEnv,
+    encoding: 'utf8',
+    shell: false,
+    windowsHide: true,
+    timeout: 15_000,
+  });
+  assert.equal(run.status, 0, `standalone top-level await must settle cleanly (stderr: ${run.stderr})`);
+  const parsed = JSON.parse(run.stdout);
+  assert.deepEqual(parsed, {
+    mcpStatus: 'aborted',
+    mcpUnreffed: true,
+    lspStatus: 'aborted',
+    lspUnreffed: true,
+  });
 });
