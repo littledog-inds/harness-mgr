@@ -166,7 +166,7 @@ export function detectInstallMode(installDir = REPO_ROOT, opts = {}) {
     return { mode: 'git', installDir: dir, canSelfUpdate: true };
   }
 
-  let realDir = dir;
+  let realDir;
   try {
     realDir = fs.realpathSync.native(dir);
   } catch {
