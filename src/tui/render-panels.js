@@ -444,7 +444,7 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
   };
   const padCol = (str, colW) => padRight(truncateVisible(str, Math.max(1, colW - 1)), colW);
   const tabBatchCount =
-    tabId === 'installed' || tabId === 'discover' ? getSelectedBatchItems(state, tabId).length : 0;
+    tabId === 'installed' || tabId === 'discover' || tabId === 'doctor' ? getSelectedBatchItems(state, tabId).length : 0;
   const showBatchCheckboxes =
     ((tabId === 'installed' && activeFilter !== 'wsl') || tabId === 'discover') && tabBatchCount > 0;
   const formatCheckbox = (rowItem) => {
@@ -1694,6 +1694,7 @@ export function getFooterPrimaryVerb(state, tabId, batchCount = 0) {
   }
   if (tabId === 'discover') return batchCount > 0 ? ['i', `install selected (${batchCount})`] : ['i', 'install'];
   if (tabId === 'doctor') {
+    if (batchCount > 0) return ['f', `fix selected (${batchCount})`];
     if (!cur) return null;
     if (cur.fixTier === 'manual-guided') return ['a', 'ask agent'];
     return ['f', cur.kind === 'skill-override' ? 'resolve' : 'fix'];
@@ -1711,7 +1712,7 @@ export function compactFooterLabel(lbl) {
   if (lbl === 'commands') return 'cmds';
   return lbl
     .replace(/^(?:update|install) all /, 'all ')
-    .replace(/^(?:update|install) selected /, 'sel ')
+    .replace(/^(?:update|install|fix) selected /, 'sel ')
     .replace(/^(\d+) new errors?$/, '$1 err');
 }
 
@@ -1738,7 +1739,8 @@ export function buildFooter(state, width) {
   }
 
   const tabId = getTabId(clampTabIndex(state?.tab, state), state);
-  const batchCount = tabId === 'installed' || tabId === 'discover' ? getSelectedBatchItems(state, tabId).length : 0;
+  const batchCount =
+    tabId === 'installed' || tabId === 'discover' || tabId === 'doctor' ? getSelectedBatchItems(state, tabId).length : 0;
   // Subtle badge while recorded errors wait for `!` > U U (#675, #863); it takes the `/ filter` slot.
   const unfiledErrors = Math.max(0, Math.floor(Number(state?.errorInboxUnfiled) || 0));
   const lead = unfiledErrors > 0 ? ['!', `${unfiledErrors} new error${unfiledErrors === 1 ? '' : 's'}`] : null;

@@ -17,8 +17,9 @@ import { canPromptInteractively, promptConfirm, cleanSingleLine, findCommandSpec
 import { JSON_SCHEMA_VERSION } from '../json-contracts.js';
 import { isQuietMode } from './plain.js';
 
-const ACTIONS = ['list', 'upload', 'dismiss', 'clear'];
+const ACTIONS = ['list', 'upload', 'import', 'dismiss', 'clear'];
 const UPLOAD_ONLY_FLAGS = ['--select', '--dismiss-offline', '--dry-run', '-n'];
+const IMPORT_ONLY_FLAGS = ['--upload', '--merge'];
 
 function pad2(n) {
   return String(n).padStart(2, '0');
@@ -403,10 +404,16 @@ export async function cmdErrors(ctx, deps = {}) {
       hint: `Valid actions: ${ACTIONS.join(', ')}.`,
     });
   }
-  if (action !== 'upload') {
+  if (action !== 'upload' && action !== 'import') {
     const bad = UPLOAD_ONLY_FLAGS.find((f) => flags.has(f));
     if (bad) {
-      throw new CliError(`Option \`${bad}\` only applies to \`hm errors upload\`.`, { exitCode: 2, code: 'INVALID_OPTION' });
+      throw new CliError(`Option \`${bad}\` only applies to \`hm errors upload\` or \`hm errors import\`.`, { exitCode: 2, code: 'INVALID_OPTION' });
+    }
+  }
+  if (action !== 'import') {
+    const badImport = IMPORT_ONLY_FLAGS.find((f) => flags.has(f));
+    if (badImport) {
+      throw new CliError(`Option \`${badImport}\` only applies to \`hm errors import\`.`, { exitCode: 2, code: 'INVALID_OPTION' });
     }
   }
   if ((action === 'list' || action === 'clear') && args.length > 0) {
@@ -417,6 +424,7 @@ export async function cmdErrors(ctx, deps = {}) {
   }
   if (action === 'list') return runList(ctx, deps);
   if (action === 'upload') return runUpload(ctx, deps, args);
+  if (action === 'import') return (await import('./doctor-bundle.js')).runErrorsImportCli(ctx, deps);
   if (action === 'dismiss') return runDismiss(ctx, deps, args);
   return runClear(ctx, deps);
 }

@@ -178,6 +178,9 @@ Apply all applicable recommended settings in `hm setup` without prompting (print
 .B \-\-audit\-fixes
 Audit past recorded Doctor fixes against current rules and the retracted/superseded\-fix registry
 .TP
+.B \-\-batch
+Run grouped Doctor fixes under one confirmation and one pre\-mutation backup (requires `\-\-fix`)
+.TP
 .B \-\-budget
 Audit startup context budget and token estimates: duplicate paragraphs for `hm rules`; Always\-Loaded vs. On\-Demand skill and rule totals per harness for `hm skills`
 .TP
@@ -251,7 +254,7 @@ Let `dotfiles status` exit 1 when the source tree holds plaintext secrets
 Include only failing, degraded, shadowed, or mismatched entries in `hm repro capture`
 .TP
 .B \-\-fix
-Run automated Doctor fixes (Tier 1 safe\-auto + confirmed Tier 2; optional <kind>, \-\-safe\-only, \-\-dry\-run, \-\-yes)
+Run automated Doctor fixes (Tier 1 safe\-auto + confirmed Tier 2; optional <kind>, \-\-safe\-only, \-\-batch, \-\-group, \-\-dry\-run, \-\-yes)
 .TP
 .B \-\-fix\-path
 Fix multiple `hm` installs on PATH (same as `\-\-fix hm\-shadowed`; optional \-\-dry\-run, \-\-yes)
@@ -273,6 +276,9 @@ Submit the redacted GitHub issue via authenticated `gh` CLI (requires a GitHub a
 .TP
 .B \-\-globs
 Comma\-separated glob patterns for Cursor `.cursor/rules/*.mdc` lazy\-load conversion (`hm rules lazy\-load` or `hm doctor \-\-fix skill\-eager\-load`) (<list>)
+.TP
+.B \-\-group
+Doctor fix batch group (<tier1|mcp|skills|path|hooks|lsp|all>; requires `\-\-fix`)
 .TP
 .B \-\-grouped
 Group MCP servers into a cross\-harness sync matrix
@@ -324,6 +330,9 @@ Run opt\-in live MCP server handshakes, context\-token estimates, and read\-only
 .TP
 .B \-\-local
 Refresh the local host inventory only on `hm refresh` (no network, safe offline)
+.TP
+.B \-\-merge
+Merge unfiled #675 errors from an imported offline diagnostic bundle into the local error journal
 .TP
 .B \-\-modal
 Wait until the remote TUI shows <modal> (or `none`)
@@ -525,6 +534,9 @@ Filter `backup log` entries by snapshot trigger family (`manual`, `auto`, `pre\-
 .TP
 .B \-\-update
 Refresh the remote Discover registry and show a change summary
+.TP
+.B \-\-upload
+File deduplicated GitHub issues from an imported offline diagnostic bundle (`hm doctor import` / `hm errors import`)
 .TP
 .B \-\-url
 Remote hm HTTP(S) endpoint URL (e.g. https://192.168.1.50:45821)
@@ -773,16 +785,22 @@ Browse available AI harnesses, apps, utilities, MCPs, skills, and LSPs
 .br
 \ \ hm discover mcp \-\-json
 .TP
-.B hm doctor [id|\-\-fix [kind]|\-\-fix\-path|\-\-audit\-fixes|\-\-report|\-\-bug\-report|\-\-project] [\-\-safe\-only] [\-\-report\-failures] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-globs <list>] [\-\-paths <list>] [\-\-disable\-model\-invocation] [\-\-live [\-\-allow\-workspace\-mcp]] [\-\-open|\-\-gh] [\-\-save|\-\-output|\-o <path>] [\-\-title <text>] [\-\-description <text>] [\-\-ci] [\-\-cwd <dir>] [\-\-format <text|json|github>] [\-\-strict] [\-\-force|\-f] [\-\-json]
-Diagnose issues, run opt\-in live MCP/auth probes or repo\-only CI project audits, output redacted Markdown report, open bug report, run native doctor, or auto\-fix
+.B hm doctor [id|export \-o <path>|import <bundle>|\-\-all|\-\-fix [kind] [\-\-batch \-\-group <tier1|mcp|skills|path|hooks|lsp|all>]|\-\-fix\-path|\-\-audit\-fixes|\-\-report|\-\-bug\-report|\-\-project] [\-\-safe\-only] [\-\-report\-failures] [\-\-upload] [\-\-merge] [\-\-select] [\-\-dismiss\-offline] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-globs <list>] [\-\-paths <list>] [\-\-disable\-model\-invocation] [\-\-live [\-\-allow\-workspace\-mcp]] [\-\-open|\-\-gh] [\-\-save|\-\-output|\-o <path>] [\-\-title <text>] [\-\-description <text>] [\-\-ci] [\-\-cwd <dir>] [\-\-format <text|json|github|md>] [\-\-strict] [\-\-force|\-f] [\-\-json]
+Diagnose issues, run full grouped sweeps (\-\-all), batch fixes, work\-safe offline export/import bundles, live probes, project audits, or native doctor
 .br
-\fBOptions:\fR \-\-fix, \-\-fix\-path, \-\-audit\-fixes, \-\-safe\-only, \-\-report\-failures, \-\-dry\-run, \-n, \-\-yes, \-y, \-\-globs, \-\-paths, \-\-disable\-model\-invocation, \-\-report, \-\-bug\-report, \-\-open, \-\-gh, \-\-save, \-\-output, \-o, \-\-title, \-\-description, \-\-live, \-\-allow\-workspace\-mcp, \-\-project, \-\-cwd, \-\-format, \-\-strict, \-\-force, \-f, \-\-json
+\fBOptions:\fR \-\-all, \-\-fix, \-\-batch, \-\-group, \-\-fix\-path, \-\-audit\-fixes, \-\-safe\-only, \-\-report\-failures, \-\-upload, \-\-merge, \-\-select, \-\-dismiss\-offline, \-\-dry\-run, \-n, \-\-yes, \-y, \-\-globs, \-\-paths, \-\-disable\-model\-invocation, \-\-report, \-\-bug\-report, \-\-open, \-\-gh, \-\-save, \-\-output, \-o, \-\-title, \-\-description, \-\-live, \-\-allow\-workspace\-mcp, \-\-project, \-\-cwd, \-\-format, \-\-strict, \-\-force, \-f, \-\-json
 .br
 \fBExamples:\fR
 .br
 \ \ hm doctor
 .br
+\ \ hm doctor \-\-all \-\-json
+.br
 \ \ hm doctor \-\-fix \-\-dry\-run
+.br
+\ \ hm doctor \-\-fix \-\-batch \-\-group tier1 \-\-dry\-run
+.br
+\ \ hm doctor \-\-fix \-\-batch \-\-group hooks \-\-yes
 .br
 \ \ hm doctor \-\-fix \-\-safe\-only
 .br
@@ -794,29 +812,23 @@ Diagnose issues, run opt\-in live MCP/auth probes or repo\-only CI project audit
 .br
 \ \ hm doctor \-\-audit\-fixes
 .br
-\ \ hm doctor \-\-audit\-fixes \-\-json
-.br
 \ \ hm doctor \-\-live
 .br
 \ \ hm doctor \-\-live \-\-allow\-workspace\-mcp
-.br
-\ \ hm doctor \-\-live \-\-json
 .br
 \ \ hm doctor \-\-project \-\-ci
 .br
 \ \ hm doctor \-\-project \-\-format github \-\-cwd .
 .br
-\ \ hm doctor \-\-report
+\ \ hm doctor export \-o ./hm\-doctor\-bundle.json
 .br
-\ \ hm doctor \-\-bug\-report
+\ \ hm doctor import ./hm\-doctor\-bundle.json \-\-upload \-\-dry\-run
+.br
+\ \ hm doctor \-\-report
 .br
 \ \ hm doctor \-\-bug\-report \-\-open
 .br
-\ \ hm doctor \-\-json
-.br
 \ \ hm doctor hermes
-.br
-\ \ hm doctor \-\-fix
 .TP
 .B hm dotfiles <status|link|unlink|export|protect> [\-\-source <dir>] [\-\-repo <dir>] [\-\-wsl [\-\-scan]] [\-\-fail\-on\-secrets] [\-\-hook] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-json]
 Inspect, export, link, unlink, and protect portable secret\-safe agent dotfiles across OS and WSL
@@ -858,12 +870,12 @@ Show unified summary of MCP servers, skills, LSPs, configs/auth, rules, and hook
 .br
 \ \ hm ecosystem \-\-json
 .TP
-.B hm errors [list|upload [<id>...]|dismiss <id>...|clear] [\-\-all] [\-\-refresh] [\-\-dry\-run|\-n] [\-\-select] [\-\-dismiss\-offline] [\-\-yes|\-y] [\-\-json]
+.B hm errors [list|upload [<id>...]|import <bundle> [<id>...]|dismiss <id>...|clear] [\-\-all] [\-\-refresh] [\-\-upload] [\-\-merge] [\-\-dry\-run|\-n] [\-\-select] [\-\-dismiss\-offline] [\-\-yes|\-y] [\-\-json]
 List redacted errors that hm recorded, with live GitHub issue status; file new ones as issues in one batch, or dismiss them
 .br
 \fBAliases:\fR error
 .br
-\fBOptions:\fR \-\-all, \-\-refresh, \-\-dry\-run, \-n, \-\-select, \-\-dismiss\-offline, \-\-yes, \-y, \-\-json
+\fBOptions:\fR \-\-all, \-\-refresh, \-\-upload, \-\-merge, \-\-dry\-run, \-n, \-\-select, \-\-dismiss\-offline, \-\-yes, \-y, \-\-json
 .br
 \fBExamples:\fR
 .br
@@ -874,6 +886,8 @@ List redacted errors that hm recorded, with live GitHub issue status; file new o
 \ \ hm errors upload \-\-dry\-run
 .br
 \ \ hm errors upload \-\-yes
+.br
+\ \ hm errors import ./hm\-doctor\-bundle.json \-\-upload \-\-dry\-run
 .br
 \ \ hm errors dismiss 1a2b3c4d
 .br

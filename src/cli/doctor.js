@@ -97,7 +97,7 @@ function resolveValidatedDirFlag(rawCwd) {
 function expandFixPathAlias(ctx) {
   const { flags, positional } = ctx;
   if (!flags.has('--fix-path')) return ctx;
-  const conflicts = ['--fix', '--audit-fixes', '--safe-only', '--project', '--report', '--bug-report', '--live', '--ci', '--strict'].filter((f) => flags.has(f));
+  const conflicts = ['--all', '--fix', '--batch', '--group', '--audit-fixes', '--safe-only', '--project', '--report', '--bug-report', '--live', '--ci', '--strict'].filter((f) => flags.has(f));
   if (conflicts.length > 0 || positional.length > 0) {
     throw new CliError(`\`--fix-path\` cannot be combined with ${conflicts.length > 0 ? `\`${conflicts[0]}\`` : 'a positional argument'}.`, {
       exitCode: 2,
@@ -116,6 +116,8 @@ function expandFixPathAlias(ctx) {
 }
 
 function validateDoctorModeFlags(flags, { isFixMode, isBugReportMode, isProjectMode, isSafeOnly, hasDryRunFlag, hasYesFlag }) {
+  const importOnly = ['--upload', '--merge', '--select', '--dismiss-offline'].find((f) => flags.has(f));
+  if (importOnly) throw new CliError(`Option \`${importOnly}\` only applies to \`hm doctor import\`.`, { exitCode: 2, code: 'INVALID_OPTION', hint: "Example: hm doctor import ./hm-doctor-bundle.json --upload --dry-run" });
   const isReportFailuresMode = flags.has('--report-failures');
   if (isReportFailuresMode && !isFixMode) {
     throw new CliError('Option `--report-failures` requires `--fix`.', {
@@ -148,8 +150,8 @@ function validateDoctorModeFlags(flags, { isFixMode, isBugReportMode, isProjectM
       hint: "Run 'hm doctor --bug-report [--open|--gh|--save <path>|--json]'.",
     });
   }
-  if ((isSafeOnly || flags.has('--globs') || flags.has('--paths') || flags.has('--disable-model-invocation')) && !isFixMode) {
-    const f = isSafeOnly ? '--safe-only' : flags.has('--globs') ? '--globs' : flags.has('--paths') ? '--paths' : '--disable-model-invocation';
+  if ((isSafeOnly || flags.has('--batch') || flags.has('--group') || flags.has('--globs') || flags.has('--paths') || flags.has('--disable-model-invocation')) && !isFixMode) {
+    const f = isSafeOnly ? '--safe-only' : flags.has('--batch') ? '--batch' : flags.has('--group') ? '--group' : flags.has('--globs') ? '--globs' : flags.has('--paths') ? '--paths' : '--disable-model-invocation';
     throw new CliError(`Option \`${f}\` requires \`--fix\`.`, { exitCode: 2, code: 'INVALID_OPTION', hint: "Run 'hm doctor --fix --dry-run' to preview automated fixes." });
   }
   if (hasDryRunFlag && !isFixMode) {
@@ -171,6 +173,26 @@ function validateDoctorModeFlags(flags, { isFixMode, isBugReportMode, isProjectM
 export async function cmdDoctor(rawCtx) {
   const ctx = expandFixPathAlias(rawCtx);
   const { flags, positional, signal, cliCwd, cliFormat } = ctx;
+  const subCmd = positional[0]?.toLowerCase();
+  if (!flags.has('--fix') && !flags.has('--project') && !flags.has('--bug-report') && (subCmd === 'export' || subCmd === 'import')) {
+    const unsupported =
+      subCmd === 'export'
+        ? ['--dry-run', '-n', '--yes', '-y', '--safe-only', '--report', '--ci', '--strict', '--audit-fixes', '--batch', '--group', '--report-failures', '--upload', '--merge', '--select', '--dismiss-offline']
+        : ['--all', '--live', '--safe-only', '--report', '--ci', '--strict', '--audit-fixes', '--batch', '--group', '--report-failures', '--allow-workspace-mcp'];
+    const bad = unsupported.find((f) => flags.has(f));
+    if (bad) {
+      throw new CliError(`Option \`${bad}\` is not supported with \`hm doctor ${subCmd}\`.`, {
+        exitCode: 2,
+        code: 'INVALID_OPTION',
+        hint: subCmd === 'export' ? 'Example: hm doctor export -o ./hm-doctor-bundle.json [--format json|md] [--live] [--all]' : 'Example: hm doctor import ./hm-doctor-bundle.json [--merge] [--upload] [--dry-run]',
+      });
+    }
+    const targetCwd = flags.has('--cwd') ? resolveValidatedDirFlag(cliCwd) : null;
+    const mod = await import('./doctor-bundle.js');
+    const deps = targetCwd ? { targetCwd } : {};
+    return subCmd === 'export' ? mod.runDoctorExportCli(ctx, deps) : mod.runDoctorImportCli(ctx, deps);
+  }
+  const isAllMode = flags.has('--all');
   const isProjectMode = flags.has('--project');
   const isCiMode = flags.has('--ci');
   const isStrictMode = flags.has('--strict');
@@ -220,6 +242,10 @@ export async function cmdDoctor(rawCtx) {
   const hasYesFlag = flags.has('--yes') || flags.has('-y');
 
   validateDoctorModeFlags(flags, { isFixMode, isBugReportMode, isProjectMode, isSafeOnly, hasDryRunFlag, hasYesFlag });
+  if (isAllMode && (isFixMode || isProjectMode || isBugReportMode || flags.has('--audit-fixes') || positional.length > 0)) {
+    throw new CliError('Option `--all` cannot be combined with `--fix`, `--project`, `--bug-report`, `--audit-fixes`, or a harness `<id>`.', { exitCode: 2, code: 'CONFLICTING_OPTIONS', hint: "Run 'hm doctor --all [--json|--report|--allow-workspace-mcp]'." });
+  }
+  if (isFixMode && flags.has('--group')) (await import('./doctor-all.js')).resolveDoctorBatchGroup(ctx);
   if (isFixMode) validateDoctorFixReportFlags(ctx);
 
   if (flags.has('--audit-fixes')) {
@@ -278,7 +304,7 @@ export async function cmdDoctor(rawCtx) {
   const targetId = positional[0]?.toLowerCase();
   const isLiveMode = flags.has('--live');
   const allowWorkspaceMcp = flags.has('--allow-workspace-mcp');
-  const isNativeDoctorMode = !isFixMode && !isBugReportMode && !flags.has('--report') && effectiveFormat === 'text' && !isLiveMode && Boolean(targetId);
+  const isNativeDoctorMode = !isAllMode && !isFixMode && !isBugReportMode && !flags.has('--report') && effectiveFormat === 'text' && !isLiveMode && Boolean(targetId);
 
   if (isFixMode && flags.has('--report')) {
     throw new CliError('Option `--fix` cannot be combined with `--report`.', {
@@ -301,12 +327,8 @@ export async function cmdDoctor(rawCtx) {
       hint: `Fixable kinds: ${FIXABLE_DOCTOR_KINDS.join(', ')}.`,
     });
   }
-  if (allowWorkspaceMcp && !isLiveMode) {
-    throw new CliError('Option `--allow-workspace-mcp` requires `--live`.', {
-      exitCode: 2,
-      code: 'INVALID_OPTION',
-      hint: "Run 'hm doctor --live --allow-workspace-mcp' to probe repository/workspace-scoped MCP servers.",
-    });
+  if (allowWorkspaceMcp && !isLiveMode && !isAllMode) {
+    throw new CliError('Option `--allow-workspace-mcp` requires `--live` or `--all`.', { exitCode: 2, code: 'INVALID_OPTION', hint: "Run 'hm doctor --live --allow-workspace-mcp' or 'hm doctor --all --allow-workspace-mcp'." });
   }
   if (isLiveMode && (isFixMode || Boolean(targetId))) {
     throw new CliError('Option `--live` cannot be combined with `--fix` or a native harness doctor target.', {
@@ -454,22 +476,21 @@ export async function cmdDoctor(rawCtx) {
     progress.stop();
   }
 
-  // `hm doctor --fix [kind] [--safe-only] [--dry-run|-n] [--yes|-y] [--json]`
+  if (isAllMode) {
+    const { runDoctorAllCli } = await import('./doctor-all.js');
+    await runDoctorAllCli(ctx, { diagnostics, harnesses, artifacts, ecosystem, desktopInfo, detectDesktopApps, keepLatestOldBackup: cfg.keepLatestOldBackup !== false, targetCwd: targetCwd || process.cwd(), effectiveFormat, arch: getHostArch(), runNativeDoctor });
+    return;
+  }
+
+  // `hm doctor --fix [kind] [--batch --group <...>] [--safe-only] [--dry-run|-n] [--yes|-y] [--json]`
   if (isFixMode) {
-    const runFix = () =>
-      runDoctorFixCli(ctx, {
-        diagnostics, harnesses, ecosystem, offline: flags.has('--offline') ? true : undefined, configOffline: Boolean(cfg.offlineMode),
-        ...(typeof ctx._runPostDiagnostics === 'function' ? { runPostDiagnostics: ctx._runPostDiagnostics } : {}),
-        effectiveFormat,
-        targetCwd: targetCwd || process.cwd(),
-        kindFilter: targetId || null,
-        safeOnly: isSafeOnly,
-        dryRun: hasDryRunFlag,
-        assumeYes: hasYesFlag,
-        signal,
-        isTrustedStaleLockPath,
-        formatBytes,
-      });
+    const isBatchFix = flags.has('--batch') || flags.has('--group');
+    const fixDeps = {
+      diagnostics, harnesses, ecosystem, offline: flags.has('--offline') ? true : undefined, configOffline: Boolean(cfg.offlineMode),
+      ...(typeof ctx._runPostDiagnostics === 'function' ? { runPostDiagnostics: ctx._runPostDiagnostics } : {}),
+      effectiveFormat, targetCwd: targetCwd || process.cwd(), kindFilter: targetId || null, safeOnly: isSafeOnly, dryRun: hasDryRunFlag, assumeYes: hasYesFlag, signal, isTrustedStaleLockPath, formatBytes,
+    };
+    const runFix = async () => isBatchFix ? (await import('./doctor-all.js')).runDoctorBatchFixCli(ctx, fixDeps) : runDoctorFixCli(ctx, fixDeps);
     // `hm doctor --fix --dry-run` is contractually zero-write (it even skips config migration), so it is not recorded.
     if (hasDryRunFlag) {
       await runFix();

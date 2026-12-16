@@ -6,6 +6,7 @@ import { createModalActions } from './actions/modals.js';
 import { createPickerActions } from './actions/pickers.js';
 import { createPreviewActions } from './actions/preview.js';
 import { createDoctorFixActions } from './actions/doctor-fixes.js';
+import { createDoctorBatchActions } from './actions/doctor-batch.js';
 import { createCleanupActions } from './actions/cleanup.js';
 import { createInstallActions } from './actions/install.js';
 import { createUninstallActions } from './actions/uninstall.js';
@@ -34,6 +35,7 @@ export function createTuiActions({ state, runtime, services, core }) {
     createPickerActions(ctx),
     createPreviewActions(ctx),
     createDoctorFixActions(ctx),
+    createDoctorBatchActions(ctx),
     createCleanupActions(ctx),
     createInstallActions(ctx),
     createUninstallActions(ctx),
@@ -90,6 +92,12 @@ export function createTuiActions({ state, runtime, services, core }) {
     runBatchNativeDoctors: actions.runBatchNativeDoctors,
     copyRedactedDoctorReport: actions.copyRedactedDoctorReport,
     openDoctorFixAuditModal: actions.openDoctorFixAuditModal,
+    toggleDoctorBatchSelectCurrent: actions.toggleDoctorBatchSelectCurrent,
+    toggleDoctorBatchSelectAllFixable: actions.toggleDoctorBatchSelectAllFixable,
+    openDoctorBatchGroupPicker: actions.openDoctorBatchGroupPicker,
+    confirmApplySelectedDoctorBatch: actions.confirmApplySelectedDoctorBatch,
+    exportDoctorBundleAction: actions.exportDoctorBundleAction,
+    openDoctorExportBundleMenu: actions.openDoctorExportBundleMenu,
     confirmInstallDiscoverItem: actions.confirmInstallDiscoverItem,
     confirmUninstallItem: actions.confirmUninstallItem,
     confirmInstallDiscoverInWsl: actions.confirmInstallDiscoverInWsl,

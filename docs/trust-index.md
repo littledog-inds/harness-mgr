@@ -34,6 +34,12 @@ Outbound HTTP(S) requests, proxy/NO_PROXY routing, remote registry fetches, and 
 | --- | --- |
 | `runScopedRefresh` | `hm refresh <id>` fetches that one install's latest upstream version; `hm refresh --local` and `hm refresh <id> --local` open no socket. |
 
+### [`src/doctor-bundle.js`](../src/doctor-bundle.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `uploadImportedBundleItems` | Files deduplicated GitHub issues from an imported strictly redacted offline bundle through #675's uploadErrorBatch and gh issue search/create (shell: false). |
+
 ### [`src/error-upload.js`](../src/error-upload.js)
 
 | Symbol | Boundary |
@@ -478,6 +484,19 @@ Single-pass scrubbing of credentials, PEM private keys, JWTs, URLs, auth headers
 | --- | --- |
 | `isProtectedBackupAuthPath` | Identifies protected credential, auth, and private key paths excluded from backup snapshots and restores. |
 
+### [`src/doctor-bundle-redact.js`](../src/doctor-bundle-redact.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `redactEnterpriseText` | Strips secrets, tokens, env values, usernames, hostnames, home and workspace paths, corporate repo/org URLs and names, and email addresses before any offline diagnostic bundle is written. |
+| `verifyBundleRedaction` | Audits serialized offline diagnostic bundles before disk write and fails closed if any secret, username, hostname, home/workspace path, work repository name, or email remains. |
+
+### [`src/doctor-bundle.js`](../src/doctor-bundle.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `readAndParseDoctorBundle` | Reads offline diagnostic bundles through a single bounded O_NOFOLLOW descriptor, validates the bundle schema, and re-sanitizes all imported findings and error journal entries. |
+
 ### [`src/error-journal.js`](../src/error-journal.js)
 
 | Symbol | Boundary |
@@ -668,6 +687,12 @@ Content-addressable config snapshots, auth-file exclusions, atomic restores, del
 | --- | --- |
 | `backupConfigBeforeSave` | Reads hm's config file to hash it and snapshots it into the local backup store; never writes the config. |
 
+### [`src/doctor-batch.js`](../src/doctor-batch.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `createSingleBackupDoctorBatch` | Creates one consolidated pre-mutation backup snapshot covering every file target of a grouped Doctor fix batch before any fix mutates disk, aborting fail-closed if the backup fails. |
+
 ### [`src/doctor/dangling-links.js`](../src/doctor/dangling-links.js)
 
 | Symbol | Boundary |
@@ -783,6 +808,12 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | Symbol | Boundary |
 | --- | --- |
 | `coordParentCandidates` | Selects an ACL-checked OS account profile on Windows or a user-owned POSIX parent with protected ancestry. Never falls back to the process temp directory. |
+
+### [`src/doctor-bundle.js`](../src/doctor-bundle.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `writeOfflineDoctorBundle` | Writes strictly redacted offline diagnostic bundles atomically with mode 0600 after passing the pre-save redaction self-check, refusing symlinks and remote/UNC paths. |
 
 ### [`src/doctor-fix-dup-paragraph.js`](../src/doctor-fix-dup-paragraph.js)
 

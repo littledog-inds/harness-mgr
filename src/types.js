@@ -821,6 +821,7 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @property {string | null} [cliDir]
  * @property {string | null} [cliEmitScript]
  * @property {string | null} [cliReproBundle]
+ * @property {string | null} [cliGroup]
  * @property {'simple' | 'full' | null} cliViewModeOverride
  * @property {'ascii' | 'nerd' | 'unicode' | null} cliIconOverride
  * @property {boolean | null} cliMouseOverride
@@ -855,6 +856,7 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @property {string | null} [cliDir]
  * @property {string | null} [cliEmitScript]
  * @property {string | null} [cliReproBundle]
+ * @property {string | null} [cliGroup]
  * @property {'simple' | 'full' | null} cliViewModeOverride
  * @property {'ascii' | 'nerd' | 'unicode' | null} cliIconOverride
  * @property {boolean | null} cliMouseOverride

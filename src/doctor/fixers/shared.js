@@ -392,6 +392,49 @@ export function collectBatchKeepSnapshotIds(opts = {}) {
  * @param {any} [opts]
  */
 export async function invokeBackupStrict(actionName, targetPaths, opts = {}) {
+  const shared = opts.batches?.sharedBatchBackup;
+  if (
+    shared?.ok &&
+    shared.backupId &&
+    !opts.expectedCreation &&
+    Array.isArray(targetPaths) &&
+    targetPaths.length > 0 &&
+    shared.capturedPaths instanceof Set
+  ) {
+    const captured = shared.capturedPaths;
+    if (!(shared.touchedPaths instanceof Set)) shared.touchedPaths = new Set();
+    const touched = shared.touchedPaths;
+    const requestedNorms = [];
+    const allCovered = targetPaths.every((tp) => {
+      const abs = path.resolve(tp);
+      const norm = normalizeFsPath(abs);
+      requestedNorms.push(norm);
+      if (touched.has(norm)) return false;
+      const lst = lstatSafe(abs);
+      if (lst?.isDirectory()) {
+        for (const t of touched) {
+          if (t === norm || t.startsWith(norm + path.sep)) return false;
+        }
+        for (const cp of captured) {
+          if (cp === norm || cp.startsWith(norm + path.sep)) return true;
+        }
+        return false;
+      }
+      return captured.has(norm);
+    });
+    if (allCovered) {
+      for (const n of requestedNorms) touched.add(n);
+      return {
+        ok: true,
+        backupId: shared.backupId,
+        snapshot: shared.snapshot || null,
+        reusedBatchBackup: true,
+        storeCapExhausted: false,
+        storeCapSkipped: [],
+        error: null,
+      };
+    }
+  }
   const usingCustomMock = typeof opts.createBackup === 'function';
   let fn = opts.createBackup;
   if (!usingCustomMock) {

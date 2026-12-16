@@ -27,6 +27,7 @@ import { formatDiskFootprint } from '../sessions.js';
 import { buildDetailPopupFooter } from './modals.js';
 import { appendDoctorLspInspector } from './doctor-lsp.js';
 import { renderPathPendingRestartInspector } from './doctor-path.js';
+import { countDoctorBatchSelected, formatDoctorBatchRowPrefix, formatDoctorBatchSummaryBadge } from './doctor-batch.js';
 import { buildHarnessArchDoctorItem } from '../doctor/arch.js';
 import { resolveDanglingSymlinkTargetDisplay } from '../doctor/dangling-preview.js';
 import { redactDoctorHomePath } from '../doctor-tier3.js';
@@ -515,15 +516,12 @@ export function buildDoctorMasterPanel(state, width, height, hitMap = null, opts
     summary.toolchainsTotal > 0
       ? `  ${(summary.toolchainsReady === summary.toolchainsTotal ? theme.ok : theme.subtle)(`(${summary.toolchainsReady}/${summary.toolchainsTotal} tools)`)}`
       : '';
-  const rightActions =
-    innerW >= 62
-      ? `${theme.keyCap('B')} ${theme.muted('doctors')} ${theme.keyCap('c')} ${theme.muted('report')}`
-      : '';
+  const rightActions = innerW >= 62 ? `${theme.keyCap('B')} ${theme.muted('doctors')} ${theme.keyCap('E')} ${theme.muted('export')} ${theme.keyCap('c')} ${theme.muted('report')}` : '';
   // #595: the Node.js runtime shows even when it is healthy (no finding).
   const rt = state?.doctorDiagnostics?.nodeRuntime;
   const nodeTone = rt?.eol?.isEol || rt?.eol?.approaching ? theme.warn : rt?.status === 'outdated' ? theme.info : theme.subtle;
   const nodePart = rt?.version ? `  ${nodeTone(`node v${sanitizeText(rt.version)} · ${sanitizeText(rt.manager?.label || 'unknown')}`)}` : '';
-  const sumLeft = ` ${errChip}  ${warnChip}${toolPart}${nodePart}`;
+  const sumLeft = ` ${errChip}  ${warnChip}${formatDoctorBatchSummaryBadge(state)}${toolPart}${nodePart}`;
   if (rightActions && visibleLength(sumLeft) + visibleLength(rightActions) + 2 <= innerW) {
     const gap = Math.max(1, innerW - visibleLength(sumLeft) - visibleLength(rightActions) - 1);
     content.push(sumLeft + ' '.repeat(gap) + rightActions + ' ');
@@ -536,10 +534,12 @@ export function buildDoctorMasterPanel(state, width, height, hitMap = null, opts
   const showTierCol = innerW >= 58;
   const tierW = showTierCol ? 9 : 0;
   const subW = innerW >= 54 ? 13 : 10;
-  const titleW = Math.max(12, innerW - 3 - sevW - tierW - subW);
+  const batchSelCount = countDoctorBatchSelected(state);
+  const prefixW = batchSelCount > 0 ? (getIconMode() === 'ascii' ? 6 : 4) : 2;
+  const titleW = Math.max(12, innerW - 1 - prefixW - sevW - tierW - subW);
 
-  const formatRow = createTableRowFormatter(innerW - 2, [sevW, titleW, tierW, subW]);
-  content.push('  ' + theme.muted(formatRow('TYPE', 'ISSUE / CHECK', 'FIX', 'INFO / SIZE')));
+  const formatRow = createTableRowFormatter(innerW - prefixW, [sevW, titleW, tierW, subW]);
+  content.push(' '.repeat(prefixW) + theme.muted(formatRow('TYPE', 'ISSUE / CHECK', 'FIX', 'INFO / SIZE')));
   content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
 
   // Data rows start at `baseRow + 4`
@@ -578,7 +578,7 @@ export function buildDoctorMasterPanel(state, width, height, hitMap = null, opts
       const it = visible[i];
       const isSel = idx === sel;
       const badge = doctorKindBadge(it);
-      const prefix = isSel ? theme.accent(`${icons.pointer} `) : '  ';
+      const prefix = formatDoctorBatchRowPrefix(state, it, isSel, batchSelCount);
       const cleanTitle = sanitizeText(it.title || it.kind || '');
       const cleanSub = sanitizeText(it.subtitle || '');
       const titleStyled = isSel ? c.bold(theme.text(cleanTitle)) : theme.text(cleanTitle);

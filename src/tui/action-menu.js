@@ -317,6 +317,15 @@ export function createActionMenuController({ state, services, core, actions }) {
         scope: 'tab',
         run: () => copyRedactedDoctorReport(),
       });
+      if (typeof actions.openDoctorExportBundleMenu === 'function') {
+        tabActions.push({
+          id: 'tab:export-doctor-bundle',
+          label: 'Export work-safe offline bundle',
+          hint: '[E]',
+          scope: 'tab',
+          run: () => actions.openDoctorExportBundleMenu(),
+        });
+      }
       if (typeof openDoctorFixAuditModal === 'function') {
         tabActions.push({
           id: 'tab:audit-doctor-fixes',

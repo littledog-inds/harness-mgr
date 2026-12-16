@@ -9,10 +9,38 @@ import {
   isFixableWinTomlBackslashItem,
   isItemAutoFixable,
 } from '../../doctor-fixers.js';
+import { countDoctorBatchSelected } from '../doctor-batch.js';
 
 // A saved PATH entry that waits for a shell restart must not be added again.
 export function doctorItemAllowsAddPath(item) {
   return Boolean(item) && item.kind !== 'path-pending-restart' && item.autoAddPath !== false;
+}
+
+async function handleDoctorBatchKeys(ctx, str, key, item) {
+  const { state, actions } = ctx;
+  const {
+    askAgentForDoctorItem,
+    toggleDoctorBatchSelectCurrent,
+    toggleDoctorBatchSelectAllFixable,
+    openDoctorBatchGroupPicker,
+    confirmApplySelectedDoctorBatch,
+    openDoctorExportBundleMenu,
+    openDoctorFixAuditModal,
+  } = actions;
+  if (str === ' ' || key?.name === 'space') { toggleDoctorBatchSelectCurrent?.(); return true; }
+  if (str === 'g') { openDoctorBatchGroupPicker?.(); return true; }
+  if (str === 'E') { openDoctorExportBundleMenu?.(); return true; }
+  if (str === 'A') { await openDoctorFixAuditModal?.(); return true; }
+  if (str === 'a') {
+    if (typeof toggleDoctorBatchSelectAllFixable === 'function') toggleDoctorBatchSelectAllFixable();
+    else if (item) askAgentForDoctorItem?.(item);
+    return true;
+  }
+  if (str === 'f' && countDoctorBatchSelected(state) > 0 && typeof confirmApplySelectedDoctorBatch === 'function') {
+    await confirmApplySelectedDoctorBatch();
+    return true;
+  }
+  return false;
 }
 
 // Tab: Doctor & Cleanup
@@ -36,7 +64,6 @@ export async function handleDoctorTabKeypress(ctx, str, _key) {
   const { setNotice, getActiveItem, render, runInModal } = core;
   const {
     openDedupePicker,
-    askAgentForDoctorItem,
     confirmFixArch,
     confirmAddDirToPath,
     confirmAddToPath,
@@ -46,11 +73,9 @@ export async function handleDoctorTabKeypress(ctx, str, _key) {
     confirmFixAllSafeAutoDoctorItems,
     runBatchNativeDoctors,
     copyRedactedDoctorReport,
-    openDoctorFixAuditModal,
   } = actions;
   const item = getActiveItem('doctor');
-  if (str === 'A') { await openDoctorFixAuditModal?.(); return true; }
-  if (str === 'a' && item) { askAgentForDoctorItem?.(item); return true; }
+  if (await handleDoctorBatchKeys(ctx, str, _key, item)) return true;
   if (str === 'B') { await runBatchNativeDoctors(); return true; }
   // `c` copies everywhere else too; `R` is the global full refresh (#266) and never reaches this handler.
   if (str === 'c') { copyRedactedDoctorReport(); return true; }

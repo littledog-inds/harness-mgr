@@ -25,7 +25,7 @@ import {
   reportSingleTuiDoctorFixOutcome,
 } from '../doctor-verify.js';
 
-function createTuiPostDiagnosticsRunner(state, services, signal = null) {
+export function createTuiPostDiagnosticsRunner(state, services, signal = null) {
   return async () => {
     if (signal?.aborted) return null;
     const scanOpts = signal ? { signal } : {};

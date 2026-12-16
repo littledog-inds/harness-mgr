@@ -201,7 +201,7 @@ function createExtraFlagValues() {
     '--tab': null, '--modal': null, '--text': null, '--on-drift': null, '--strategy': null, '--source': null,
     '--repo': null, '--targets': null, '--harnesses': null, '--harness': null, '--path': null, '--trigger': null,
     '--show': null, '--preset': null, '--segments': null, '--globs': null, '--paths': null, '--dir': null,
-    '--emit-script': null, '--repro-bundle': null,
+    '--emit-script': null, '--repro-bundle': null, '--group': null,
   };
 }
 
@@ -217,7 +217,7 @@ function mapExtraFlagValues(extraVals) {
     cliSourceDir: extraVals['--repo'], cliTargets: extraVals['--targets'], cliHarnesses: extraVals['--harnesses'], cliHarness: extraVals['--harness'],
     cliPath: extraVals['--path'], cliTrigger: extraVals['--trigger'], cliPreset: extraVals['--preset'], cliSegments: extraVals['--segments'],
     cliGlobs: extraVals['--globs'], cliPaths: extraVals['--paths'], cliDir: extraVals['--dir'],
-    cliEmitScript: extraVals['--emit-script'], cliReproBundle: extraVals['--repro-bundle'],
+    cliEmitScript: extraVals['--emit-script'], cliReproBundle: extraVals['--repro-bundle'], cliGroup: extraVals['--group'],
   };
 }
 
@@ -913,6 +913,7 @@ export function createCliContext(
     cliDir: /** @type {any} */ (parsed).cliDir ?? null,
     cliEmitScript: /** @type {any} */ (parsed).cliEmitScript ?? null,
     cliReproBundle: /** @type {any} */ (parsed).cliReproBundle ?? null,
+    cliGroup: /** @type {any} */ (parsed).cliGroup ?? null,
     cliTargets: /** @type {any} */ (parsed).cliTargets ?? null,
     cliHarnesses: /** @type {any} */ (parsed).cliHarnesses ?? null,
     cliHarness: /** @type {any} */ (parsed).cliHarness ?? null,
