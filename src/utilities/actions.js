@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { IS_WIN } from '../platform.js';
 import { deriveWingetUpgradeAction, pickValidatedWingetUpgrade } from '../winget-owner.js';
+import { buildNodeUtilityAction, resolveNodeWingetUninstallId } from '../node-utility.js';
 import { resolveRegistryInstallAction, validateInstallAction } from '../registry.js';
 import { buildStandaloneRustupUpdateAction } from '../utility-version-helpers.js';
 import { normalizeCrossPlatformPath, SAFE_NPM_PKG_RE } from './paths.js';
@@ -167,6 +168,9 @@ export function buildUtilityUpdateWithheldReason({
 }
 
 export function buildUtilityUpdateAction(u, source = null, opts = {}) {
+  if (u?.id === 'util-node') {
+    return source?.startsWith('bundled (') ? null : buildNodeUtilityAction(u, opts);
+  }
   const isWin = typeof opts.platform === 'string' ? opts.platform === 'win32' : IS_WIN;
   const hasSafeNpm = typeof u?.npmPkg === 'string' && SAFE_NPM_PKG_RE.test(u.npmPkg.trim());
   const makeValidatedNpm = () => {
@@ -281,7 +285,11 @@ export function buildUtilityUninstallAction(u, source, opts = {}) {
     return crate ? make('cargo', ['uninstall', crate]) : null;
   }
   if (source === 'winget') {
-    const id = isWin ? pick('winget')?.args[2] : null;
+    const id = !isWin
+      ? null
+      : u?.id === 'util-node'
+        ? resolveNodeWingetUninstallId(u, opts)
+        : pick('winget')?.args[2];
     return id ? make('winget', ['uninstall', '--id', id, '-e']) : null;
   }
   if (source === 'brew' && !isWin && opts.activePath) {

@@ -2,8 +2,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { IS_WIN, isHomebrewCellarPath, normalizeFsPath } from '../platform.js';
 import { isConfiguredWindowsNpmShim } from '../windows-npm-owner.js';
-import { isDirectWingetUtilityPath } from '../winget-owner.js';
-import { readFileBoundedSingleFd } from '../diff.js';
+import { isDirectWingetUtilityPath, resolveWingetOwnerId } from '../winget-owner.js';
+import { nodeTarballLayout } from '../node-tarball-layout.js';
+import { detectPythonToolOwner, isWindowsPythonToolLauncherPath } from '../python-tool-owner.js';
+import { getSandboxProbeGuard } from '../sandbox-probes.js';
+import { classifyNodeUtilitySource, classifyNodeVersionManagerSource } from '../node-utility.js';
 import {
   CTRL_CHAR_RE,
   HOME,
@@ -11,8 +14,9 @@ import {
   hasExactDirSegmentSequence,
   isDynamicVersionManagerShim,
   normalizeCrossPlatformPath,
+  readSafeRegularJsonFile,
 } from './paths.js';
-import { detectOsPackagePrefix, resolveOsPackageTarget } from './os-owners.js';
+import { detectOsPackagePrefix, isOsManagedUtilitySource, resolveOsPackageTarget } from './os-owners.js';
 
 function isUvManagedExecutable(activePath) {
   if (!activePath || typeof activePath !== 'string') return false;
@@ -245,23 +249,26 @@ export function detectBundledUtilityHarness(activePath, opts = {}) {
 export function classifyUtilitySource(activePath, activeDir, inPath, npmBinDir, opts = {}) {
   if (!activePath) return null;
   const isWin = typeof opts.platform === 'string' ? opts.platform === 'win32' : IS_WIN;
-  const realpathSyncFn = typeof opts.realpathSync === 'function' ? opts.realpathSync : fs.realpathSync;
+  const realpathSyncFn = opts.realpathSync === null ? null : typeof opts.realpathSync === 'function' ? opts.realpathSync : fs.realpathSync;
   const norm = activePath.replace(/\\/g, '/').toLowerCase();
   const normDir = activeDir ? normalizeFsPath(activeDir) : '';
   const normNpmBin = npmBinDir ? normalizeFsPath(npmBinDir) : '';
+  const isNodeCandidate = opts.utilityId === 'util-node' || (!opts.npmPkg && /(?:^|\/)node(?:\.exe)?$/i.test(norm));
 
-  // Homebrew Cellar formulas (including Node-based formulas under Cellar/<formula>/<ver>/libexec/lib/node_modules/)
-  // must be classified as brew before /node_modules/ checks, while keeping Homebrew-Node global npm installs
-  // under /opt/homebrew/lib/node_modules, /usr/local/lib/node_modules, or Linuxbrew lib/node_modules as npm.
+  // Homebrew Cellar formulas must classify as brew before /node_modules/ checks, while keeping Homebrew-Node global npm as npm.
   if (isHomebrewCellarPath(activePath, isWin)) return 'brew';
 
   let real = null;
   let realSlash = null;
-  if (!isWin) {
+  let realIsBrewCellar = false;
+  if (!isWin && realpathSyncFn) {
     try {
       const realRaw = realpathSyncFn(activePath);
       if (typeof realRaw === 'string' && realRaw) {
-        if (isHomebrewCellarPath(realRaw, isWin)) return 'brew';
+        if (isHomebrewCellarPath(realRaw, isWin)) {
+          if (!isNodeCandidate) return 'brew';
+          realIsBrewCellar = true;
+        }
         realSlash = realRaw.replace(/\\/g, '/');
         real = realSlash.toLowerCase();
       }
@@ -272,6 +279,7 @@ export function classifyUtilitySource(activePath, activeDir, inPath, npmBinDir, 
 
   const bundled = detectBundledUtilityHarness(activePath, opts);
   if (bundled) return bundled.source;
+  if (!isWin && nodeTarballLayout(realSlash || activePath)) return 'standalone tarball';
   if (isWin && isConfiguredWindowsNpmShim(activePath, opts.npmPkg, opts.env ?? process.env)) return 'npm';
 
   if (
@@ -282,16 +290,19 @@ export function classifyUtilitySource(activePath, activeDir, inPath, npmBinDir, 
   ) {
     return 'npm';
   }
-
-  if (real) {
-    if (real.includes('/node_modules/')) return 'npm';
-    if (
-      real.includes('/opt/homebrew/') ||
+  if (real && real.includes('/node_modules/')) return realIsBrewCellar ? 'brew' : 'npm';
+  if (isNodeCandidate) {
+    const vm = classifyNodeVersionManagerSource(activePath, opts);
+    if (vm) return vm;
+  }
+  if (realIsBrewCellar) return 'brew';
+  if (
+    real &&
+    (real.includes('/opt/homebrew/') ||
       real.includes('/linuxbrew/') ||
-      /\/Cellar\/[A-Za-z0-9][A-Za-z0-9@._+-]*\/(?:\d[A-Za-z0-9._+-]*|HEAD(?:-[A-Za-z0-9._+-]+)?)\/(?:bin|sbin)\//.test(realSlash)
-    ) {
-      return 'brew';
-    }
+      /\/Cellar\/[A-Za-z0-9][A-Za-z0-9@._+-]*\/(?:\d[A-Za-z0-9._+-]*|HEAD(?:-[A-Za-z0-9._+-]+)?)\/(?:bin|sbin)\//.test(realSlash))
+  ) {
+    return 'brew';
   }
 
   if (norm.includes('/.cargo/bin/')) return 'cargo';
@@ -299,6 +310,15 @@ export function classifyUtilitySource(activePath, activeDir, inPath, npmBinDir, 
     return 'brew';
   }
   if (isUvManagedExecutable(activePath)) return 'uv';
+  const pyCtx = { platform: isWin ? 'win32' : process.platform, env: opts.env || process.env, home: typeof opts.homeDir === 'string' ? opts.homeDir : HOME };
+  if (
+    isWin &&
+    opts.pypiPackage &&
+    isWindowsPythonToolLauncherPath(activePath, { ...pyCtx, manager: 'uv' }) &&
+    detectPythonToolOwner({ realPath: activePath, pypiPackage: opts.pypiPackage, ...pyCtx, ...(opts.fs ? { fs: opts.fs } : {}) })?.manager === 'uv'
+  ) {
+    return 'uv';
+  }
   // Before the `~/.local/bin` rule: a symlink there to an OS package binary belongs to that package (#458).
   if (!isWin) {
     // An injected realpath means a virtual filesystem: never mix it with real readlink results.
@@ -308,19 +328,28 @@ export function classifyUtilitySource(activePath, activeDir, inPath, npmBinDir, 
     const osKind = osTarget ? detectOsPackagePrefix(osTarget) : null;
     if (osKind === 'snap' || osKind === 'nix' || osKind === 'port') return osKind;
     if (osKind === 'system') {
-      const resolver = opts.osPkgResolver;
-      const owner = resolver && typeof resolver.resolve === 'function' ? resolver.resolve(osTarget) : null;
+      const owner = opts.osPkgResolver && typeof opts.osPkgResolver.resolve === 'function' ? opts.osPkgResolver.resolve(osTarget) : null;
       return owner?.manager || 'system';
     }
+    const sandboxGuard = getSandboxProbeGuard(opts.env || process.env);
+    const sandboxOwner =
+      sandboxGuard && sandboxGuard.contains(activePath) && typeof opts.osPkgResolver?.resolve === 'function'
+        ? opts.osPkgResolver.resolve(activePath)
+        : null;
+    if (sandboxOwner?.manager && isOsManagedUtilitySource(sandboxOwner.manager)) return sandboxOwner.manager;
   }
   if (isWin && /^[a-z]:\/windows\//.test(norm)) return 'system';
+  const wingetIds = Array.isArray(opts.wingetIds) ? opts.wingetIds : opts.wingetId ? [opts.wingetId] : [];
+  if (isNodeCandidate) {
+    return classifyNodeUtilitySource(activePath, { ...opts, wingetIds }) || (norm.includes('/.local/bin/') ? 'user-bin' : inPath ? 'PATH' : 'user-bin');
+  }
   if (norm.includes('/.local/bin/')) return 'user-bin';
   if (norm.includes('/go/bin/')) return 'go';
   if (norm.includes('/.bun/bin/')) return 'bun';
   if (norm.includes('/scoop/shims/')) return 'scoop';
-  if (isDirectWingetUtilityPath(activePath)) return 'winget';
+  if (isDirectWingetUtilityPath(activePath, { platform: isWin ? 'win32' : opts.platform, realpathSync: opts.realpathSync })) return 'winget';
   if (norm.includes('/chocolatey/bin/')) return 'choco';
-  if (isWin && opts.wingetId && opts.wingetOwnerResolver?.isOwned?.(opts.wingetId, activePath)) return 'winget';
+  if (isWin && wingetIds.length > 0 && resolveWingetOwnerId(opts.wingetOwnerResolver, wingetIds, activePath)) return 'winget';
   return inPath ? 'PATH' : 'user-bin';
 }
 
@@ -382,7 +411,7 @@ export function classifyExternalManagedPath(rawPath, isWin = IS_WIN) {
     }
   } else {
     if (/^[a-z]:\/windows\//.test(lower)) return { kind: 'system', dir: 'Windows' };
-    if (/^[a-z]:\/program files(?: \(x86\))?\//.test(lower)) return { kind: 'system', dir: 'Program Files' };
+    if (/^[a-z]:\/program files(?: \((?:x86|arm)\))?\//.test(lower)) return { kind: 'system', dir: 'Program Files' };
   }
   return null;
 }
@@ -426,27 +455,6 @@ export function hasPyvenvCfgForExecutable(rawPath, { isWin = IS_WIN, existsSyncF
     return Boolean(existsSyncFn(pathMod.join(envRoot, 'pyvenv.cfg')));
   } catch {
     return false;
-  }
-}
-
-function readSafeRegularJsonFile(filePath, opts = {}) {
-  if (typeof opts.readFileSync === 'function') {
-    try {
-      const text = opts.readFileSync(filePath, 'utf8');
-      if (typeof text !== 'string' || !text.trim() || text.length > 64 * 1024) return null;
-      return JSON.parse(text);
-    } catch {
-      return null;
-    }
-  }
-  try {
-    const lst = fs.lstatSync(filePath);
-    if (lst.isSymbolicLink() || !lst.isFile()) return null;
-    const res = readFileBoundedSingleFd(filePath, 64 * 1024);
-    if (!res.ok || res.truncated || !res.text) return null;
-    return JSON.parse(res.text);
-  } catch {
-    return null;
   }
 }
 
