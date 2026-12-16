@@ -400,6 +400,7 @@ export async function renderAnsiToPng(ansi, outPath, opts = {}) {
       hint: 'Save an SVG instead (`--out screen.svg`), or set HM_BROWSER_PATH to a Chromium-based browser.',
     });
   }
+  const scale = Number.isFinite(opts.scale) && opts.scale > 0 && opts.scale <= 4 ? opts.scale : PNG_SCALE;
   const expectedHash = opts.expectedHash === undefined ? readFileHash(outPath) : opts.expectedHash;
   const svg = renderAnsiToSvg(ansi, opts);
   const { width, height } = layoutSvg(ansi, opts);
@@ -418,7 +419,7 @@ export async function renderAnsiToPng(ansi, outPath, opts = {}) {
       '--disable-extensions',
       '--hide-scrollbars',
       `--user-data-dir=${path.join(tmpDir, 'profile')}`,
-      `--force-device-scale-factor=${PNG_SCALE}`,
+      `--force-device-scale-factor=${scale}`,
       // Headless Chromium's viewport is shorter than its window, so over-size it and crop after.
       `--window-size=${width},${height + WINDOW_SLACK_PX}`,
       `--screenshot=${pngPath}`,
@@ -444,7 +445,9 @@ export async function renderAnsiToPng(ansi, outPath, opts = {}) {
         hint: 'Save an SVG instead (`--out screen.svg`).',
       });
     }
-    writeFileAtomic(outPath, cropPngHeight(png, height * PNG_SCALE), { mode: 0o600, expectedHash, tmpPrefix: '.hm-remote-shot' });
+    const outPng = cropPngHeight(png, Math.round(height * scale));
+    writeFileAtomic(outPath, outPng, { mode: 0o600, expectedHash, tmpPrefix: '.hm-remote-shot' });
+    return outPng;
   } finally {
     try {
       fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });

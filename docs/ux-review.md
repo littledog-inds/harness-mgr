@@ -48,6 +48,29 @@ For each frame, open the PNG and read its `geometry.json` next to it. Look for:
 
 The renderer fits every text run to its cell width, so a PNG cannot show how far a specific terminal font overflows. Treat a tight glyph as a place to check in a real terminal.
 
+### Optional advisory visual outlier ranking (`--jev` / `ux-gallery-jev.mjs`)
+
+For large sweeps, you can optionally rank frames by visual outlier score using TypeSafe's `jev-1.14.0` image endpoint (`POST https://api.typesafe.ai/v1/systemone` with `TypeSafe-Danger-Zone-Images: true`):
+
+```sh
+# Capture 1x PNGs (280–1568 px per side) and attach advisory Jev outlier scores
+npm run ux:gallery -- --out /tmp/hm-ux --jev
+
+# Or score an existing ux:gallery directory (oversized 2x PNGs are downscaled in memory to <=1568 px)
+node scripts/ux-gallery-jev.mjs --gallery /tmp/hm-ux --out /tmp/hm-ux/jev-outliers.json
+
+# Or score standalone PNG files
+node scripts/ux-gallery-jev.mjs --png docs/images/screenshot-installed.png
+
+# Or run the seeded BEFORE/AFTER evaluation corpus (clean + intentionally broken renders)
+node scripts/ux-gallery-jev.mjs eval --out /tmp/hm-jev-eval
+```
+
+- **Deterministic first, strictly advisory:** geometry checks and `findTightPuaGlyphs` always run first. Jev evaluates three typed questions (`text_clipped_or_overlapping` Noul, `low_contrast_unreadable` Noul explicitly excluding intentionally dimmed modal backdrops, and `visual_quality` 0–3 Score) purely for advisory outlier ranking—never as a blocking CI gate.
+- **Image opt-in & limits:** set `TYPESAFE_API_KEY` and enable image API usage for your key/account at `https://console.typesafe.ai/usage`. Jev requires still PNG/JPEG images sized `280–1568 px` per side (`<=1568 px` max edge); `--jev` captures at 1x scale, and `ux-gallery-jev.mjs` downscales oversized 2x Retina PNGs automatically in memory.
+- **Fail-open behavior:** missing `TYPESAFE_API_KEY`, disabled-image HTTP errors (with a hint pointing to `console.typesafe.ai/usage`), dimension/resize errors, timeouts (`15s`), non-200 responses, or malformed JSON all fail open with a warning and exit `0`.
+- **Seeded evaluation (pre-nightly-QA gate):** On the 11-frame synthetic seeded corpus using ordinary UI copy with no defect-naming labels (5 clean/dimmed-modal controls + 6 broken renders spanning clipped labels, broken light-theme contrast, overlapping modals, and Nerd Font collisions; 156 ms avg latency), deterministic checks alone achieved `P=1.00, R=0.50` (catching clipped labels and tight PUA glyphs), while adding Jev advisory ranking raised combined recall to `P=1.00, R=0.83` (`2` Jev-only high-threshold catches on broken light-theme contrast, overlapping modal ranked #3 at `clip=0.68`, all `6` broken renders ranked above all `5` clean/dimmed-modal controls, and `0` dimmed-modal backdrop false positives). Advisory Jev checks remain opt-in and are not yet enabled in `nightly-qa.yml` pending a `>=30` blind-labeled corpus clearing the `>=90%` Wilson 95% precision lower bound.
+
 ## 3. File findings with captured evidence
 
 Never type a mockup of the current screen by hand. Generate the evidence block and paste it into the issue:
