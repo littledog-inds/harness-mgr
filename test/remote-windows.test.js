@@ -1,3 +1,4 @@
+import { withoutV8Coverage } from '../scripts/lib/v8-coverage-env.mjs';
 import test, { describe, after } from 'node:test';
 import { isolateProcessEnv } from './helpers/sandbox.js';
 import assert from 'node:assert/strict';
@@ -1203,7 +1204,11 @@ async function startForeignPipeServer(endpoint) {
     srv.listen(process.argv[1], () => process.stdout.write('ready\\n'));
     process.stdin.on('data', () => { process.stdout.write(JSON.stringify({ got }) + '\\n'); srv.close(); process.exit(0); });
   `;
-  const child = spawn(process.execPath, ['-e', script, endpoint], { stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
+  const child = spawn(process.execPath, ['-e', script, endpoint], {
+    env: withoutV8Coverage(),
+    stdio: ['pipe', 'pipe', 'inherit'],
+    windowsHide: true,
+  });
   let out = '';
   child.stdout.setEncoding('utf8');
   await new Promise((resolve, reject) => {

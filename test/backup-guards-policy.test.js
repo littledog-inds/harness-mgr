@@ -1,3 +1,4 @@
+import { withoutV8Coverage } from '../scripts/lib/v8-coverage-env.mjs';
 import test, { describe } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -1466,7 +1467,11 @@ const res = await tryWithBackupStoreLock({ configDir: process.argv[3] }, () => {
 process.stdout.write(res.ok ? 'released\\n' : 'failed ' + res.error + '\\n');
 `
   );
-  const child = spawn(process.execPath, [script, BACKUP_URL, s.configDir, String(holdMs)], { shell: false, windowsHide: true });
+  const child = spawn(process.execPath, [script, BACKUP_URL, s.configDir, String(holdMs)], {
+    env: withoutV8Coverage(),
+    shell: false,
+    windowsHide: true,
+  });
   const done = new Promise((resolve) => child.on('exit', resolve));
   t.after(async () => {
     child.kill();
