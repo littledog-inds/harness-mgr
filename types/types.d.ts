@@ -908,6 +908,14 @@ export type ParsedCliArgs = {
     cliEmitScript?: string | null;
     cliReproBundle?: string | null;
     cliGroup?: string | null;
+    cliFromSnapshot?: string | null;
+    cliPassphraseFile?: string | null;
+    cliKeyFile?: string | null;
+    cliRecoveryKeyFile?: string | null;
+    cliRclonePath?: string | null;
+    cliGraceDays?: string | null;
+    cliMachine?: string | null;
+    cliSnapshot?: string | null;
     cliViewModeOverride: 'simple' | 'full' | null;
     cliIconOverride: 'ascii' | 'nerd' | 'unicode' | null;
     cliMouseOverride: boolean | null;
@@ -940,6 +948,14 @@ export type CliContext = {
     cliEmitScript?: string | null;
     cliReproBundle?: string | null;
     cliGroup?: string | null;
+    cliFromSnapshot?: string | null;
+    cliPassphraseFile?: string | null;
+    cliKeyFile?: string | null;
+    cliRecoveryKeyFile?: string | null;
+    cliRclonePath?: string | null;
+    cliGraceDays?: string | null;
+    cliMachine?: string | null;
+    cliSnapshot?: string | null;
     cliViewModeOverride: 'simple' | 'full' | null;
     cliIconOverride: 'ascii' | 'nerd' | 'unicode' | null;
     cliMouseOverride: boolean | null;
@@ -1717,6 +1733,14 @@ export type CliJsonValidationResult = {
  * @property {string | null} [cliEmitScript]
  * @property {string | null} [cliReproBundle]
  * @property {string | null} [cliGroup]
+ * @property {string | null} [cliFromSnapshot]
+ * @property {string | null} [cliPassphraseFile]
+ * @property {string | null} [cliKeyFile]
+ * @property {string | null} [cliRecoveryKeyFile]
+ * @property {string | null} [cliRclonePath]
+ * @property {string | null} [cliGraceDays]
+ * @property {string | null} [cliMachine]
+ * @property {string | null} [cliSnapshot]
  * @property {'simple' | 'full' | null} cliViewModeOverride
  * @property {'ascii' | 'nerd' | 'unicode' | null} cliIconOverride
  * @property {boolean | null} cliMouseOverride
@@ -1751,6 +1775,14 @@ export type CliJsonValidationResult = {
  * @property {string | null} [cliEmitScript]
  * @property {string | null} [cliReproBundle]
  * @property {string | null} [cliGroup]
+ * @property {string | null} [cliFromSnapshot]
+ * @property {string | null} [cliPassphraseFile]
+ * @property {string | null} [cliKeyFile]
+ * @property {string | null} [cliRecoveryKeyFile]
+ * @property {string | null} [cliRclonePath]
+ * @property {string | null} [cliGraceDays]
+ * @property {string | null} [cliMachine]
+ * @property {string | null} [cliSnapshot]
  * @property {'simple' | 'full' | null} cliViewModeOverride
  * @property {'ascii' | 'nerd' | 'unicode' | null} cliIconOverride
  * @property {boolean | null} cliMouseOverride

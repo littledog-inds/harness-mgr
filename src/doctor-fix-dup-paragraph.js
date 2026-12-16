@@ -720,6 +720,7 @@ export async function applyDuplicateParagraphFix(plan, opts, io) {
   const targets = plan.edits.map((e) => e.path);
   const backup = await io.invokeBackupStrict('doctor-fix-duplicate-paragraph', targets, {
     ...opts,
+    ...(plan.projectRoot ? { projectRoot: plan.projectRoot } : {}),
     extraAllowedRoots: io.mergeExtraAllowedRoots(opts.extraAllowedRoots, plan.projectRoot, ...targets.map((t) => path.dirname(t))),
     note: 'Before duplicate instruction paragraph fix',
   });

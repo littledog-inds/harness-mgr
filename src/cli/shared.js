@@ -201,7 +201,7 @@ function createExtraFlagValues() {
     '--tab': null, '--modal': null, '--text': null, '--on-drift': null, '--strategy': null, '--source': null,
     '--repo': null, '--targets': null, '--harnesses': null, '--harness': null, '--path': null, '--trigger': null,
     '--show': null, '--preset': null, '--segments': null, '--globs': null, '--paths': null, '--dir': null,
-    '--emit-script': null, '--repro-bundle': null, '--group': null,
+    '--emit-script': null, '--repro-bundle': null, '--group': null, '--from-snapshot': null, '--passphrase-file': null, '--key-file': null, '--recovery-key-file': null, '--rclone-path': null, '--grace-days': null, '--machine': null, '--snapshot': null,
   };
 }
 
@@ -217,7 +217,7 @@ function mapExtraFlagValues(extraVals) {
     cliSourceDir: extraVals['--repo'], cliTargets: extraVals['--targets'], cliHarnesses: extraVals['--harnesses'], cliHarness: extraVals['--harness'],
     cliPath: extraVals['--path'], cliTrigger: extraVals['--trigger'], cliPreset: extraVals['--preset'], cliSegments: extraVals['--segments'],
     cliGlobs: extraVals['--globs'], cliPaths: extraVals['--paths'], cliDir: extraVals['--dir'],
-    cliEmitScript: extraVals['--emit-script'], cliReproBundle: extraVals['--repro-bundle'], cliGroup: extraVals['--group'],
+    cliEmitScript: extraVals['--emit-script'], cliReproBundle: extraVals['--repro-bundle'], cliGroup: extraVals['--group'], cliFromSnapshot: extraVals['--from-snapshot'], cliPassphraseFile: extraVals['--passphrase-file'], cliKeyFile: extraVals['--key-file'], cliRecoveryKeyFile: extraVals['--recovery-key-file'], cliRclonePath: extraVals['--rclone-path'], cliGraceDays: extraVals['--grace-days'], cliMachine: extraVals['--machine'], cliSnapshot: extraVals['--snapshot'],
   };
 }
 
@@ -923,6 +923,7 @@ export function createCliContext(
     cliSegments: /** @type {any} */ (parsed).cliSegments ?? null,
     cliGlobs: /** @type {any} */ (parsed).cliGlobs ?? null,
     cliPaths: /** @type {any} */ (parsed).cliPaths ?? null,
+    cliFromSnapshot: /** @type {any} */ (parsed).cliFromSnapshot ?? null, cliPassphraseFile: /** @type {any} */ (parsed).cliPassphraseFile ?? null, cliKeyFile: /** @type {any} */ (parsed).cliKeyFile ?? null, cliRecoveryKeyFile: /** @type {any} */ (parsed).cliRecoveryKeyFile ?? null, cliRclonePath: /** @type {any} */ (parsed).cliRclonePath ?? null, cliGraceDays: /** @type {any} */ (parsed).cliGraceDays ?? null, cliMachine: /** @type {any} */ (parsed).cliMachine ?? null, cliSnapshot: /** @type {any} */ (parsed).cliSnapshot ?? null,
     cliViewModeOverride: parsed.cliViewModeOverride,
     cliIconOverride: parsed.cliIconOverride,
     cliMouseOverride: parsed.cliMouseOverride,

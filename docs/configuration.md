@@ -135,6 +135,7 @@ Each entry records which scopes to keep separate and the canonical copy's versio
 | `HM_CONFIG_DIR=<path>` | Override config directory (`config.json` and `themes/`) |
 | `HM_CACHE_DIR=<path>` | Override cache directory (version, registry, WSL, self-update caches, and remote session files). `hm config purge` cleans it only when the directory is named `harness-mgr` (or legacy `harness-manager`, in any letter case) and is not a symlink |
 | `HM_BACKUP_DIR=<path>` | Override local CAS backup store directory |
+| `HM_BACKUP_PASSPHRASE=<secret>` | Passphrase used to derive the encryption key for `scrypt`-encrypted offsite backup remotes (overridden by `--passphrase-file`) |
 | `HM_NO_AUTO_BACKUP=1` | Skip the non-blocking CLI periodic auto-backup cooldown check for one run |
 | `HM_DOTFILES_DIR=<path>` | Default source directory for `hm dotfiles` when `<dir>` is omitted |
 | `HM_NO_REMOTE=1` | Hard kill-switch disabling all `hm remote` subcommands and `--remote-*` flags (overrides `config.remoteControlEnabled` and `HM_REMOTE_CONTROL`) |

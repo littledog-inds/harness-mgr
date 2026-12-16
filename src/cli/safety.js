@@ -134,6 +134,25 @@ export function validateInvocation(spec, flags, positional, cliScope = undefined
       );
     }
   }
+  if (spec.name === 'install' && flags.has('--from-snapshot')) {
+    if (positional.length > 0) {
+      throw new CliError('Positional install targets cannot be combined with `--from-snapshot`.', {
+        exitCode: 2,
+        code: 'CONFLICTING_OPTIONS',
+        hint: 'Run `hm install --from-snapshot <ref>` without a positional package/harness ID.',
+      });
+    }
+    const incompatible = ['--harnesses', '--all-harnesses', '--no-configure', '--no-link', '--strategy', '--desktop', '--no-desktop'].find((f) =>
+      flags.has(f)
+    );
+    if (incompatible) {
+      throw new CliError(`Option \`${incompatible}\` cannot be combined with \`--from-snapshot\`.`, {
+        exitCode: 2,
+        code: 'CONFLICTING_OPTIONS',
+        hint: 'Run `hm install --from-snapshot <ref> [--dry-run] [--yes] [--force] [--json]`.',
+      });
+    }
+  }
   if (spec.name === 'repair') assertNoIdWithAll(spec, flags, positional);
   if (spec.name !== 'wsl' || !flags.has('--shutdown')) return null;
   if (flags.has('--stop')) {
@@ -173,7 +192,7 @@ export function isUsageErrorInvocation({ cmd, flags, positional, cliScope = null
   } catch {
     return true;
   }
-  if (positional.length > 0 || flags.has('--all')) return false;
+  if (positional.length > 0 || flags.has('--all') || (spec.name === 'install' && flags.has('--from-snapshot'))) return false;
   if (spec.name === 'install' || spec.name === 'uninstall') return true;
   if (spec.name !== 'repair' || isDryRun(flags)) return false;
   return !canConfirmBareRepair({ flags, noInput: flags.has('--no-input') || flags.has('--ci') });

@@ -92,6 +92,12 @@ export function validateBackupPayload(payload, errors, schemaVersion) {
     }
     return;
   }
+  if (Array.isArray(payload.remotes) || isPlainObject(payload.remote) || isPlainObject(payload.removed)) return;
+  if (typeof payload.name === 'string' && typeof payload.type === 'string') return;
+  if (typeof payload.name === 'string' && typeof payload.branch === 'string') return;
+  if (typeof payload.remote === 'string' && isPlainObject(payload.meta)) return;
+  if (typeof payload.remote === 'string' && isFiniteNumber(payload.uploadedSnapshots)) return;
+  if (typeof payload.remote === 'string' && isFiniteNumber(payload.pulledSnapshots)) return;
   errors.push('backup: payload does not match any known backup subcommand contract');
 }
 

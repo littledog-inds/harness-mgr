@@ -41,6 +41,7 @@ import { JSON_SCHEMA_VERSION } from '../json-contracts.js';
 import { isRemoteOrWslUncPath, resolveLocalPathSafe } from '../ecosystem/shared.js';
 import { verifyBackupStore } from '../backup-verify.js';
 import { runBackupAutoCommand } from './backup-auto.js';
+import { runBackupPullCommand, runBackupPushCommand, runBackupRebaseRestoreCommand, runBackupRemoteCommand } from './backup-remote.js';
 
 function resolveValidatedBackupCwd(flags, cliCwd) {
   if (!flags.has('--cwd')) return null;
@@ -72,7 +73,7 @@ function resolveValidatedBackupCwd(flags, cliCwd) {
   }
 }
 
-const BACKUP_USAGE_LINE = 'hm backup <create|list|show|log|diff|restore|rollback|pin|unpin|delete|prune|verify|export|import|auto> [args...]';
+const BACKUP_USAGE_LINE = 'hm backup <create|list|show|log|diff|restore|rollback|pin|unpin|delete|prune|verify|export|import|auto|remote|push|pull> [args...]';
 const BACKUP_DEFAULT_EXAMPLES = ['hm backup create --note "before edit"', 'hm backup list'];
 
 function failUsage(_ctx, message, { usage = BACKUP_USAGE_LINE, examples = BACKUP_DEFAULT_EXAMPLES } = {}) {
@@ -145,7 +146,7 @@ export async function cmdBackup(ctx) {
   const action =
     sub === 'restore' || sub === 'rollback'
       ? 'restore'
-      : sub === 'create' || sub === 'auto' || sub === 'delete' || sub === 'rm' || sub === 'prune' || sub === 'import' || sub === 'pin' || sub === 'unpin'
+      : sub === 'create' || sub === 'auto' || sub === 'delete' || sub === 'rm' || sub === 'prune' || sub === 'import' || sub === 'pin' || sub === 'unpin' || sub === 'push'
         ? 'backup'
         : null;
   if (!action) return runBackupCommand(ctx);
@@ -164,7 +165,8 @@ const VERIFY_EXAMPLES = ['hm backup verify', 'hm backup verify --repair'];
 async function runBackupVerify(ctx) {
   const { flags, positional } = ctx;
   if (positional.length > 1) failUsage(ctx, 'Unexpected positional argument(s) for `hm backup verify`.', { usage: VERIFY_USAGE, examples: VERIFY_EXAMPLES });
-  const extra = ['--dry-run', '-n', '--include-manual', '--note', '--cwd', '--redact', '--yes', '-y', '--force', '-f', '--stat', '--live', '--changed', '--exact', '--harness', '--action', '--path', '--trigger', '--limit'].find((f) => flags.has(f));
+  const backupSpecFlags = findCommandSpec('backup')?.allowedFlags || [];
+  const extra = backupSpecFlags.find((f) => f !== '--repair' && f !== '--json' && flags.has(f));
   if (extra) failUsage(ctx, `Option \`${extra}\` is not supported for \`hm backup verify\`.`, { usage: VERIFY_USAGE, examples: VERIFY_EXAMPLES });
   const repair = flags.has('--repair');
   const res = verifyBackupStore({ repair });
@@ -220,15 +222,15 @@ async function runBackupCommand(ctx) {
 
   // Strictly reject flags on subcommands that do not support them (Finding #7)
   if (dryRun && sub !== 'restore' && sub !== 'rollback') return failUsage(ctx, `Option \`--dry-run\`/\`-n\` is only supported for \`hm backup restore\` and \`hm backup rollback\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);
-  if ((flags.has('--force') || flags.has('-f')) && sub !== 'auto') {
+  if ((flags.has('--force') || flags.has('-f')) && sub !== 'auto' && sub !== 'remote') {
     const f = flags.has('--force') ? '--force' : '-f';
-    return failUsage(ctx, `Option \`${f}\` is only supported for \`hm backup auto\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);
+    return failUsage(ctx, `Option \`${f}\` is only supported for \`hm backup auto\` and \`hm backup remote add\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);
   }
   if (flags.has('--include-manual') && sub !== 'prune') return failUsage(ctx, `Option \`--include-manual\` is only supported for \`hm backup prune\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);
   if (flags.has('--note') && sub !== 'create') return failUsage(ctx, `Option \`--note\` is only supported for \`hm backup create\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);
   if (flags.has('--cwd') && sub !== 'diff' && sub !== 'restore' && sub !== 'rollback') return failUsage(ctx, `Option \`--cwd\` is only supported for \`hm backup diff\`, \`hm backup restore\`, and \`hm backup rollback\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);
   if (flags.has('--redact') && sub !== 'export') return failUsage(ctx, `Option \`--redact\` is only supported for \`hm backup export\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);
-  if (autoYes && sub !== 'restore' && sub !== 'rollback' && sub !== 'delete' && sub !== 'rm') return failUsage(ctx, `Option \`--yes\`/\`-y\` is only supported for \`hm backup restore\`, \`hm backup rollback\`, and \`hm backup delete\`.`);
+  if (autoYes && sub !== 'restore' && sub !== 'rollback' && sub !== 'delete' && sub !== 'rm' && sub !== 'remote') return failUsage(ctx, `Option \`--yes\`/\`-y\` is only supported for \`hm backup restore\`, \`hm backup rollback\`, \`hm backup delete\`, and \`hm backup remote\`.`);
   const rollbackFlag = ['--action', '--path'].find((f) => flags.has(f));
   if (rollbackFlag && sub !== 'rollback') return failUsage(ctx, `Option \`${rollbackFlag}\` is only supported for \`hm backup rollback\` / \`hm undo\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);
   if (flags.has('--harness') && sub !== 'rollback' && sub !== 'log') return failUsage(ctx, `Option \`--harness\` is only supported for \`hm backup rollback\` and \`hm backup log\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);
@@ -238,10 +240,24 @@ async function runBackupCommand(ctx) {
   }
   if (flags.has('--changed') && sub !== 'show') return failUsage(ctx, `Option \`--changed\` is only supported for \`hm backup show\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);
   if (flags.has('--exact') && sub !== 'restore') return failUsage(ctx, `Option \`--exact\` is only supported for \`hm backup restore\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);
+  if (flags.has('--rebase') && sub !== 'restore') return failUsage(ctx, `Option \`--rebase\` is only supported for \`hm backup restore\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);
+  if (flags.has('--allow-redacted') && sub !== 'restore') return failUsage(ctx, `Option \`--allow-redacted\` is only supported for \`hm backup restore\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);
+  if (flags.has('--plaintext') && sub !== 'remote') return failUsage(ctx, `Option \`--plaintext\` is only supported for \`hm backup remote\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);
+  if (flags.has('--shared-lock') && sub !== 'remote') return failUsage(ctx, `Option \`--shared-lock\` is only supported for \`hm backup remote\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);
+  if (flags.has('--gc') && sub !== 'push') return failUsage(ctx, `Option \`--gc\` is only supported for \`hm backup push\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);
+  if (flags.has('--grace-days') && sub !== 'remote' && sub !== 'push') return failUsage(ctx, `Option \`--grace-days\` is only supported for \`hm backup remote\` and \`hm backup push\`.`);
+  if (flags.has('--machine') && sub !== 'pull') return failUsage(ctx, `Option \`--machine\` is only supported for \`hm backup pull\`.`);
+  if (flags.has('--snapshot') && sub !== 'push') return failUsage(ctx, `Option \`--snapshot\` is only supported for \`hm backup push\`.`);
+  const remoteAuthFlag = ['--passphrase-file', '--key-file', '--recovery-key-file', '--rclone-path'].find((f) => flags.has(f));
+  if (remoteAuthFlag && sub !== 'remote' && sub !== 'push' && sub !== 'pull') return failUsage(ctx, `Option \`${remoteAuthFlag}\` is only supported for \`hm backup remote\`, \`push\`, and \`pull\`.`);
   if ((flags.has('--trigger') || flags.has('--limit')) && sub !== 'log') {
     const f = flags.has('--trigger') ? '--trigger' : '--limit';
     return failUsage(ctx, `Option \`${f}\` is only supported for \`hm backup log\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);
   }
+
+  if (sub === 'remote') return runBackupRemoteCommand(ctx, { failUsage, reportError });
+  if (sub === 'push') return runBackupPushCommand(ctx, { failUsage, reportError });
+  if (sub === 'pull') return runBackupPullCommand(ctx, { failUsage, reportError });
 
   if (sub === 'auto') {
     return runBackupAutoCommand(ctx, { failUsage, reportError });
@@ -400,16 +416,21 @@ async function runBackupCommand(ctx) {
     const exactMode = flags.has('--exact');
     if (!rawRef) {
       throwMissingBackupArg(
-        'hm backup restore <ref> [path] [--exact] [--dry-run|-n] [--yes|-y] [--json]',
+        'hm backup restore <ref> [path] [--exact] [--rebase] [--dry-run|-n] [--yes|-y] [--json]',
         ['hm backup restore <id> --dry-run', 'hm backup restore <id> --exact --dry-run', 'hm backup restore <id> --yes'],
         'Missing required snapshot <id> for `hm backup restore <id> [path]`.'
       );
+    }
+    const legacyStore = dryRun ? findPendingLegacyBackupDir() : null;
+    if (flags.has('--rebase')) {
+      if (hasTargetArg) failUsage(ctx, '`--rebase` restores a full snapshot and does not take a `[path]` argument.');
+      if (exactMode) failUsage(ctx, '`--rebase` cannot be combined with `--exact`.');
+      return runBackupRebaseRestoreCommand(ctx, { reportError, projectCwd: resolveValidatedBackupCwd(flags, ctx.cliCwd), rawRef, backupDir: legacyStore });
     }
     if (hasTargetArg && !rawTarget.trim()) {
       failUsage(ctx, 'Target [path] for `hm backup restore <id> [path]` cannot be empty or whitespace.');
       return;
     }
-    const legacyStore = dryRun ? findPendingLegacyBackupDir() : null;
     const storeOpts = legacyStore ? { backupDir: legacyStore } : {};
     const resolvedRef = resolveCliSnapshotId(rawRef, legacyStore ? listBackupSnapshots(storeOpts) : null, storeOpts);
     const targetPath = hasTargetArg ? rawTarget : null;

@@ -71,10 +71,12 @@ const SANDBOX_STATE_OUTCOMES = new Map([
   ['hm workspace up --dry-run', 'HARNESS_NOT_INSTALLED'],
   ['hm backup restore latest --dry-run', 'ENOENT'],
   ['hm backup restore latest --exact --dry-run', 'ENOENT'],
+  ['hm backup restore machine-id/latest --rebase --dry-run', 'ENOENT'],
   ['hm backup rollback --harness claude --dry-run', 'ENOENT'],
   ['hm undo --dry-run', 'ENOENT'],
   ['hm undo --harness claude --dry-run', 'ENOENT'],
   ['hm undo --path ~/.claude/settings.json --dry-run', 'ENOENT'],
+  ['hm install --from-snapshot latest --dry-run', 'ENOENT'],
   ['hm sbom --cached', 'CACHE_MISS'],
 ]);
 

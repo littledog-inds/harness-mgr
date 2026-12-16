@@ -302,6 +302,11 @@ export async function createSingleBackupDoctorBatch(plans = [], opts = {}) {
     createFn = backupMod.createPreMutationBackupAsync;
   }
 
+  const batchProjectRoot =
+    (typeof opts.projectRoot === 'string' && opts.projectRoot.trim()) ||
+    plans.find((p) => typeof p?.projectRoot === 'string' && p.projectRoot.trim())?.projectRoot ||
+    null;
+
   try {
     const res = await Promise.resolve(
       createFn(actionName, targetPaths, {
@@ -309,6 +314,7 @@ export async function createSingleBackupDoctorBatch(plans = [], opts = {}) {
         ...(opts.configDir ? { configDir: opts.configDir } : {}),
         ...(opts.backupDir ? { backupDir: opts.backupDir } : {}),
         ...(opts.homeDir ? { homeDir: opts.homeDir } : {}),
+        ...(batchProjectRoot ? { projectRoot: batchProjectRoot } : {}),
         ...(extraAllowedRoots.length > 0 ? { extraAllowedRoots } : {}),
         ...(keepSnapshotIds.length > 0 ? { keepSnapshotIds } : {}),
         ...(opts.signal ? { signal: opts.signal } : {}),

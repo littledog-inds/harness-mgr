@@ -854,6 +854,7 @@ test('cli-matrix-373 review P2#8 / P2#12: failed backup setup is a check with sk
         'json:backup:export --redact --json',
         'json:backup:restore --dry-run --json',
         'json:backup:restore --exact --dry-run --json',
+        'json:backup:restore --rebase --dry-run --json',
         'json:backup:show --changed --json',
         'json:backup:show --json',
         'opt:backup:export',
