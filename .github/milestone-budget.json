@@ -10,7 +10,7 @@
   "defaultMaxPoints": 28,
   "defaultMaxIssues": 12,
   "activeReleaseMaxPoints": 32,
-  "frozenMilestones": ["v3.0.0", "v4.0.0"],
+  "frozenMilestones": ["v3.0.0", "v4.0.0", "Dev Tooling & CI"],
   "backlogMilestone": "Backlog",
   "pinLabel": "milestone: pinned",
   "inProgressLabel": "status: in progress",

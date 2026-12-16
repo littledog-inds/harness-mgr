@@ -14,7 +14,7 @@ describe('milestone-budget.json config invariants', () => {
     assert.equal(cfg.defaultMaxPoints, 28);
     assert.equal(cfg.defaultMaxIssues, 12);
     assert.equal(cfg.activeReleaseMaxPoints, 32);
-    assert.deepEqual(cfg.frozenMilestones, ['v3.0.0', 'v4.0.0']);
+    assert.deepEqual(cfg.frozenMilestones, ['v3.0.0', 'v4.0.0', 'Dev Tooling & CI']);
     assert.equal(cfg.backlogMilestone, 'Backlog');
     assert.equal(cfg.pinLabel, 'milestone: pinned');
     assert.equal(cfg.inProgressLabel, 'status: in progress');
