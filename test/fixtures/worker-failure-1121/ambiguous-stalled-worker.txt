@@ -1,0 +1,4 @@
+2026-12-15T10:30:01.000Z [worker] Investigating schema mismatch between local cache and remote endpoint
+2026-12-15T10:34:45.000Z [worker] Re-running smoke probe against local fixture harness
+2026-12-15T10:42:00.000Z [worker] Subprocess produced no additional output before supervisor deadline (FAILED_3)
+2026-12-15T10:42:00.010Z [worker] Terminating worker session after stall window

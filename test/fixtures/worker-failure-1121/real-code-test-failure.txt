@@ -1,0 +1,7 @@
+2026-12-15T10:24:09.000Z ✔ parses default options (2.11ms)
+2026-12-15T10:24:09.015Z ✖ rejects malformed payload (4.32ms)
+2026-12-15T10:24:09.020Z ✖ failing tests:
+2026-12-15T10:24:09.021Z test at test/example.test.js:42:1
+2026-12-15T10:24:09.022Z   AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+2026-12-15T10:24:09.023Z   'fallback' !== 'rules'
+2026-12-15T10:24:09.030Z # fail 1

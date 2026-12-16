@@ -73,6 +73,7 @@ test('#484: every include entry resolves to files, and scripts/ entries stay exp
     [
       'scripts/ci-changes.mjs',
       'scripts/ci-failure-triage.mjs',
+      'scripts/classify-worker-failure-jev.mjs',
       'scripts/external-tool.mjs',
       'scripts/fuzz-monkey-dedupe.mjs',
       'scripts/lib/ci-triage-core.mjs',

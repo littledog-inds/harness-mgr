@@ -1,0 +1,5 @@
+2026-12-15T10:15:11.000Z [worker] Syncing feature branch with origin/main
+Auto-merging src/cli/commands.js
+CONFLICT (content): Merge conflict in src/cli/commands.js
+Automatic merge failed; fix conflicts and then commit the result.
+[worker] Command `git rebase origin/main` exited with code 1 (FAILED_EXIT_1)

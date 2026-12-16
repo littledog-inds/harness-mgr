@@ -1,0 +1,6 @@
+✔ handles HTTP 429 usage limit gracefully (1.2ms)
+ok 1 - handles ETIMEDOUT and CONFLICT (content) safely
+# Subtest: handles [codex-review] REPEATED HIGH FINDING ESCALATED
+✖ handles ETIMEDOUT fallback without throwing (3.4ms)
+  AssertionError [ERR_ASSERTION]: Expected 200 to equal 500
+# fail 1

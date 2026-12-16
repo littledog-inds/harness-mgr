@@ -1,0 +1,4 @@
+2026-12-15T10:21:00.123Z [codex-review] Starting pre-commit adversarial review round 3/3...
+[codex-review] REPEATED HIGH FINDING ESCALATED on HEAD 416574f4.
+[codex-review] Refusing to start round 3 automatically: a prior round's HIGH finding came back reworded. Stop and report it to the maintainer, or reset after sign-off with `HM_REVIEW_RESET_ROUNDS=1`.
+[worker] Commit hook blocked repeatedly; exiting FAILED_EXIT_1
