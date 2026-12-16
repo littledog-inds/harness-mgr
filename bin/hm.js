@@ -51,10 +51,10 @@ const DEBUG_ENABLED = isDebugEnabled(flags, process.env);
 const startup = analyzeStartup(parsed);
 const {
   isHelpFlag, isReadOnlyInvocation, isMetaHelpOrVersion, dumbTerminal, resolvedCmdName, isProjectDoctorFastPath, isMcpServerReadOnly,
-  shouldSkipConfigLoad, isPureVersionFastPath, willLaunchTui, shouldInterceptSignals,
+  isWslTargetedInvocation, shouldSkipConfigLoad, isPureVersionFastPath, willLaunchTui, shouldInterceptSignals,
 } = startup;
 let { startupError } = startup;
-setLegacyMigrationSuspended(isReadOnlyInvocation);
+setLegacyMigrationSuspended(isReadOnlyInvocation || isWslTargetedInvocation);
 
 // Run config/cache migration and reload custom themes BEFORE validating `--theme`,
 // while keeping `--version` / `--help`, `doctor --project`, and malformed-arg fast paths strictly read-only
@@ -256,7 +256,7 @@ main()
       return;
     }
     // Usage errors (exit 2) and read-only fast paths leave no record; every other failure goes to `hm errors` (#675).
-    const mayRecord = !isReadOnlyInvocation && !isProjectDoctorFastPath && !isPureVersionFastPath && !isMcpServerReadOnly;
+    const mayRecord = !isReadOnlyInvocation && !isProjectDoctorFastPath && !isPureVersionFastPath && !isMcpServerReadOnly && !isWslTargetedInvocation;
     if (err instanceof CliError) {
       if (mayRecord && err.exitCode !== 2 && err.exitCode !== 130) recordCliFailure(err, resolvedCmdName, ctx);
       process.exitCode = renderCliError(err, ctx);

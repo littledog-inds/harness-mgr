@@ -139,11 +139,21 @@ export async function planInstallFix(item, opts = {}) {
 /**
  * Run one installer step (`{ cmd, args, label }`) with shell: false: through `opts.runCommand` when
  * injected, else resolved outside the current checkout and streamed.
- * @returns {Promise<{ ok: boolean, error?: string }>}
+ * @returns {Promise<{ ok: boolean, cancelled?: boolean, error?: string }>}
  */
 export async function runInstallerStep(act, opts = {}) {
   const args = Array.isArray(act.args) ? act.args : [];
+  const enforceWslGuard = process.env.HM_WSL_BRIDGED === '1' || Boolean(opts.enforceWslPackageGuard);
   if (typeof opts.runCommand === 'function') {
+    if (enforceWslGuard) {
+      const { enforceBridgedWslInstallGuard } = await import('../../wsl-bridge.js');
+      const guardRes = await enforceBridgedWslInstallGuard(
+        { cmd: act.cmd, args, label: act.label, cwd: act.cwd },
+        opts.onLine || (() => {}),
+        { env: opts.env, cwd: opts.cwd || act.cwd, signal: opts.signal, execCapture: opts.execCapture }
+      );
+      if (guardRes) return guardRes.cancelled ? { ok: false, cancelled: true } : { ok: false, error: guardRes.error || 'Blocked Windows-backed WSL package destination' };
+    }
     const res = await opts.runCommand(act.cmd, args, { signal: opts.signal, onLine: opts.onLine });
     return res?.ok ? { ok: true } : { ok: false, error: res?.error || `Installer exited with code ${res?.code ?? 1}` };
   }
@@ -158,6 +168,15 @@ export async function runInstallerStep(act, opts = {}) {
   });
   if (!resolvedCmd.ok || !resolvedCmd.path) {
     return { ok: false, error: resolvedCmd.error || `Installer "${act.cmd}" not found on PATH` };
+  }
+  if (enforceWslGuard) {
+    const { enforceBridgedWslInstallGuard } = await import('../../wsl-bridge.js');
+    const guardRes = await enforceBridgedWslInstallGuard(
+      { cmd: resolvedCmd.path, args, label: act.label, cwd: resolvedCmd.cwd || act.cwd },
+      opts.onLine || (() => {}),
+      { env: resolvedCmd.env || opts.env, cwd: resolvedCmd.cwd || opts.cwd || act.cwd, signal: opts.signal, execCapture: opts.execCapture }
+    );
+    if (guardRes) return guardRes.cancelled ? { ok: false, cancelled: true } : { ok: false, error: guardRes.error || 'Blocked Windows-backed WSL package destination' };
   }
   const res = await runStreamingCommand(resolvedCmd.path, args, {
     onLine: opts.onLine || (() => {}),

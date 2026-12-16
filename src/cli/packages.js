@@ -764,6 +764,7 @@ function requireOnlinePackageCommand(command) {
 }
 
 export async function cmdUpdate(ctx, deps = null) {
+  if (ctx?.flags?.has('--wsl')) return (await import('./wsl-packages.js')).runWslUpdateCommand(ctx, deps);
   const targetId = ctx.positional[0]?.toLowerCase();
   const targets = ctx.flags.has('--all') ? ['all'] : targetId ? [targetId] : [];
   return withCliActivity(ctx, { action: 'update', targets }, () => runUpdateCommand(ctx, deps));
@@ -1531,6 +1532,7 @@ function reportInstallVerification(lines) {
 }
 
 export async function cmdInstall(ctx, deps = null) {
+  if (ctx?.flags?.has('--wsl')) return (await import('./wsl-packages.js')).runWslInstallCommand(ctx, deps);
   const fromSnap = Boolean(ctx?.flags?.has('--from-snapshot'));
   const targetId = fromSnap ? (ctx.cliFromSnapshot ? `snapshot:${ctx.cliFromSnapshot}` : 'snapshot') : ctx.positional[0]?.toLowerCase();
   return withCliActivity(ctx, { action: 'install', targets: targetId ? [targetId] : [] }, async () =>

@@ -200,6 +200,7 @@ export async function cmdUndo(ctx) {
  * @boundary Dispatches CLI backup create, list, show, diff, restore, rollback, pin, unpin, delete, prune, verify, export, and import operations with confirmation and dry-run guards.
  */
 export async function cmdBackup(ctx, deps = {}) {
+  if (ctx?.flags?.has('--wsl')) return (await import('../wsl-bridge.js')).runWslBridgeCommand('backup', ctx, deps);
   const sub = ctx.positional[0]?.toLowerCase() || '';
   if (ctx.flags.has('--repair') && sub !== 'verify') {
     failUsage(ctx, `Option \`--repair\` is only supported for \`hm backup verify\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);

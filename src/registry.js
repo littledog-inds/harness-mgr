@@ -18,6 +18,7 @@ import { resolveAppManualInstallLabel, resolveUtilityManualInstallAction, valida
 import { createLinkedTimeoutController, fetchWithNetPolicy, getOfflineOverrideReason, isOfflineError, resolveNetworkTimeoutMs } from './net.js';
 import { getMinimalUserAgent, HM_GITHUB_REPO } from './app-version.js';
 import { isWindowsReservedDeviceName } from './win-device-names.js';
+import { isPathOrSubtreeWindowsMountInWsl } from './checked-removal.js';
 import { SKILL_CATEGORIES, VALID_SKILL_CATEGORIES, REGISTRY_SUB_CATEGORIES, VALID_SUB_CATEGORIES } from './catalog.js';
 import {
   NATIVE_LINUX_PACKAGE_MANAGERS,
@@ -1242,9 +1243,8 @@ export function writeCachedRemoteRegistry(data, url, fetchedAtOrOpts = Date.now(
 // Null means a competing record superseded this one; false means persistence was unavailable.
 function persistCachedRemoteRegistry(data, url, fetchedAtOrOpts, cacheDirArg, refreshHash = undefined) {
   const canonical = safeHttpsUrl(url);
-  if (!canonical) return false;
-  const validated = validateRegistryPayload(data);
-  if (!validated) return false;
+  const validated = canonical ? validateRegistryPayload(data) : null;
+  if (!canonical || !validated) return false;
 
   let fetchedAt = Date.now();
   let cacheDir = extractCacheDir(cacheDirArg);
@@ -1262,6 +1262,7 @@ function persistCachedRemoteRegistry(data, url, fetchedAtOrOpts, cacheDirArg, re
   fetchedAt = Math.max(0, Math.trunc(fetchedAt));
 
   const dir = getRegistryCacheDir(cacheDir);
+  if (isPathOrSubtreeWindowsMountInWsl(dir, { checkSubtree: false })) return false;
   const hash = hashRegistryUrl(canonical);
   if (!SHA256_HEX_RE.test(hash)) return false;
   const destFile = path.join(dir, `${hash}.json`);

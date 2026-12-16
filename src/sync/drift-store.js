@@ -5,15 +5,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { IS_WIN, getConfigDir } from '../platform.js';
-import {
-  isPathInsideDir,
-  lstatSafe,
-  realpathSafe,
-  writeFileAtomic,
-  isPidAlive,
-  parseLockOwner,
-  acquireFileLock,
-} from '../fs-safe.js';
+import { isPathInsideDir, lstatSafe, realpathSafe, writeFileAtomic, isPidAlive, parseLockOwner, acquireFileLock } from '../fs-safe.js';
+import { isProjectPathWindowsMountInWsl } from '../checked-removal.js';
 import { computeLineDiff, renderSideBySideDiff, renderUnifiedDiff } from '../diff.js';
 import { redactSecretsText } from '../redaction.js';
 import { isRemoteOrWslUncPath, resolveLocalPathSafe } from '../ecosystem/shared.js';
@@ -798,7 +791,7 @@ function canonicalizeKeepLeaf(absPath) {
  *
  * @param {string} projectRoot
  * @param {string} candidatePath
- * @param {{ allowLeafSymlinkInsideRoot?: boolean }} [opts]
+ * @param {{ allowLeafSymlinkInsideRoot?: boolean, isWsl?: boolean, mountsText?: string | null }} [opts]
  * @returns {{
  *   ok: boolean,
  *   absPath: string | null,
@@ -903,6 +896,11 @@ export function assertSafeProjectPath(projectRoot, candidatePath, opts = {}) {
         error: `Parent path component is not a directory: ${relNative.split(path.sep).join('/')}`,
       };
     }
+  }
+
+  if (isProjectPathWindowsMountInWsl(absRoot, absTarget, opts)) {
+    const relPosix = relNative ? relNative.split(path.sep).join('/') : '.';
+    return { ok: false, absPath: null, relPath: null, realProjectRoot: realRoot, reason: 'wsl-windows-mount', error: `Refused Windows-backed WSL mount path: ${relPosix}` };
   }
 
   return {

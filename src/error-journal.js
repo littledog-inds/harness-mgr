@@ -12,6 +12,7 @@ import { getConfigPath, loadConfigReadOnly } from './config.js';
 import { readRegularFileNoFollowSafe, writeFileAtomic } from './fs-safe.js';
 import { acquireWriterLock, retryWinTransient } from './file-lock.js';
 import { IS_WIN } from './platform.js';
+import { isPathOrSubtreeWindowsMountInWsl } from './checked-removal.js';
 import { redactActivityText } from './activity-log.js';
 import { getAppVersion } from './app-version.js';
 
@@ -486,13 +487,17 @@ export function readErrorJournal(opts = {}) {
  *
  * @template T
  * @param {(entries: import('./types.js').ErrorJournalEntry[]) => { entries: import('./types.js').ErrorJournalEntry[], result: T, changed?: boolean }} mutate
- * @param {{ configDir?: string, lockWaitMs?: number, platform?: string }} [opts]
+ * @param {{ configDir?: string, lockWaitMs?: number, platform?: string, isWsl?: boolean, mountsText?: string | null }} [opts]
  * @returns {{ ok: boolean, result?: T, path: string, reason?: string, code?: string | null }}
  * @feature config-writes
  * @boundary Rewrites <configDir>/errors.jsonl atomically with mode 0600 while holding an O_EXCL writer lock, keeping at most 200 redacted records.
  */
 export function updateErrorJournal(mutate, opts = {}) {
   const filePath = getErrorJournalPath(opts);
+  const wslMountOpts = { isWsl: opts.isWsl, mountsText: opts.mountsText, checkSubtree: false };
+  if (isPathOrSubtreeWindowsMountInWsl(filePath, wslMountOpts) || isPathOrSubtreeWindowsMountInWsl(path.dirname(filePath), wslMountOpts)) {
+    return { ok: false, path: filePath, reason: 'unsafe-target', code: 'EUNSAFE' };
+  }
   let releaseLock = null;
   try {
     fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
