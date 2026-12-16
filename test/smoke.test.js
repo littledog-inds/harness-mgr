@@ -775,6 +775,7 @@ test('smoke: Windows ConPTY interactive TUI startup, resize, Ctrl+C & hm.exe PE 
   const sandbox = createIsolatedSandbox({ interactive: true, seedCaches: true });
   sandbox.env.HM_NO_PATH_CHECK = '1';
   sandbox.env.HM_OFFLINE = '1';
+  sandbox.env.HM_DISABLE_HOST_DISCOVERY = '1';
 
   try {
     const { exePath: driverExe } = compileConPtyDriver(path.join(buildTmp, 'driver'));

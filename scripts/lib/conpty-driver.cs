@@ -12,6 +12,7 @@ using System.Threading;
 internal static class HmConPtyDriver
 {
     private const uint EXTENDED_STARTUPINFO_PRESENT = 0x00080000;
+    private const int STARTF_USESTDHANDLES = 0x00000100;
     private const uint INFINITE = 0xFFFFFFFF;
     private const uint WAIT_OBJECT_0 = 0x00000000;
     private const int STD_INPUT_HANDLE = -10;
@@ -50,14 +51,6 @@ internal static class HmConPtyDriver
         public ushort wAttributes;
         public SMALL_RECT srWindow;
         public COORD dwMaximumWindowSize;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct CONSOLE_CURSOR_INFO
-    {
-        public uint dwSize;
-        [MarshalAs(UnmanagedType.Bool)]
-        public bool bVisible;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -230,14 +223,29 @@ internal static class HmConPtyDriver
 
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool GetConsoleCursorInfo(IntPtr hConsoleOutput, out CONSOLE_CURSOR_INFO lpConsoleCursorInfo);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetConsoleScreenBufferInfo(
         IntPtr hConsoleOutput,
         out CONSOLE_SCREEN_BUFFER_INFO lpConsoleScreenBufferInfo
     );
+
+    private static bool TryGetCursorVisible(out bool visible)
+    {
+        try
+        {
+            visible = Console.CursorVisible;
+            return true;
+        }
+        catch (IOException)
+        {
+            visible = false;
+            return false;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            visible = false;
+            return false;
+        }
+    }
 
     private static string JsonEscape(string s)
     {
@@ -339,7 +347,7 @@ internal static class HmConPtyDriver
         private char[] EnsureRow(int rowNum)
         {
             char[] row;
-            if (!_grid.TryGetValue(rowNum, out row) || row.Length < _cols)
+            if (!_grid.TryGetValue(rowNum, out row) || row == null || row.Length < _cols)
             {
                 char[] next = new char[_cols];
                 for (int i = 0; i < _cols; i++) next[i] = ' ';
@@ -395,12 +403,12 @@ internal static class HmConPtyDriver
                 else if (mode == 0)
                 {
                     ClearEol();
-                    List<int> drop = new List<int>();
-                    foreach (int k in _grid.Keys)
+                    int[] keys = new int[_grid.Count];
+                    _grid.Keys.CopyTo(keys, 0);
+                    for (int i = 0; i < keys.Length; i++)
                     {
-                        if (k > _curRow) drop.Add(k);
+                        if (keys[i] > _curRow) _grid.Remove(keys[i]);
                     }
-                    for (int i = 0; i < drop.Count; i++) _grid.Remove(drop[i]);
                 }
             }
             else if (finalCh == 'K')
@@ -543,7 +551,7 @@ internal static class HmConPtyDriver
         public string RowText(int rowNum)
         {
             char[] row;
-            if (!_grid.TryGetValue(rowNum, out row)) return "";
+            if (!_grid.TryGetValue(rowNum, out row) || row == null) return "";
             int len = Math.Min(_cols, row.Length);
             return new string(row, 0, len);
         }
@@ -592,8 +600,8 @@ internal static class HmConPtyDriver
         bool hasInitialIn = GetConsoleMode(hStdIn, out initialInMode);
         bool hasInitialOut = GetConsoleMode(hStdOut, out initialOutMode);
 
-        CONSOLE_CURSOR_INFO initialCursor = new CONSOLE_CURSOR_INFO();
-        bool hasInitialCursor = GetConsoleCursorInfo(hStdOut, out initialCursor);
+        bool initialCursorVisible;
+        bool hasInitialCursor = TryGetCursorVisible(out initialCursorVisible);
 
         CONSOLE_SCREEN_BUFFER_INFO initialSb = new CONSOLE_SCREEN_BUFFER_INFO();
         bool hasInitialSb = GetConsoleScreenBufferInfo(hStdOut, out initialSb);
@@ -649,63 +657,64 @@ internal static class HmConPtyDriver
             observedSizes.Add(s0);
         }
 
-        ManualResetEvent stopPoll = new ManualResetEvent(false);
-        Thread pollThread = new Thread(delegate()
+        uint exitCode = 1;
+        using (ManualResetEvent stopPoll = new ManualResetEvent(false))
         {
-            while (!stopPoll.WaitOne(10))
+            Thread pollThread = new Thread(delegate()
             {
-                uint curIn;
-                if (GetConsoleMode(hStdIn, out curIn))
+                while (!stopPoll.WaitOne(10))
                 {
-                    bool lineOff = (curIn & ENABLE_LINE_INPUT) == 0;
-                    bool echoOff = (curIn & ENABLE_ECHO_INPUT) == 0;
-                    if (lineOff && echoOff)
+                    uint curIn;
+                    if (GetConsoleMode(hStdIn, out curIn))
                     {
-                        sawRawMode = true;
-                        observedRawInMode = curIn;
-                    }
-                    if ((curIn & ENABLE_PROCESSED_INPUT) == 0) sawProcessedInputOff = true;
-                    if ((curIn & ENABLE_VIRTUAL_TERMINAL_INPUT) != 0) sawVtInputOn = true;
-                    if ((curIn & ENABLE_WINDOW_INPUT) != 0) sawWindowInputOn = true;
-                }
-                uint curOut;
-                if (GetConsoleMode(hStdOut, out curOut))
-                {
-                    if ((curOut & ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0) sawVtOutputOn = true;
-                }
-                CONSOLE_SCREEN_BUFFER_INFO sb;
-                if (GetConsoleScreenBufferInfo(hStdOut, out sb))
-                {
-                    int w = sb.srWindow.Right - sb.srWindow.Left + 1;
-                    int h = sb.srWindow.Bottom - sb.srWindow.Top + 1;
-                    if (w > 0 && h > 0)
-                    {
-                        string key = w + "x" + h;
-                        if (!seenSizes.ContainsKey(key))
+                        bool lineOff = (curIn & ENABLE_LINE_INPUT) == 0;
+                        bool echoOff = (curIn & ENABLE_ECHO_INPUT) == 0;
+                        if (lineOff && echoOff)
                         {
-                            seenSizes[key] = true;
-                            observedSizes.Add(key);
+                            sawRawMode = true;
+                            observedRawInMode = curIn;
+                        }
+                        if ((curIn & ENABLE_PROCESSED_INPUT) == 0) sawProcessedInputOff = true;
+                        if ((curIn & ENABLE_VIRTUAL_TERMINAL_INPUT) != 0) sawVtInputOn = true;
+                        if ((curIn & ENABLE_WINDOW_INPUT) != 0) sawWindowInputOn = true;
+                    }
+                    uint curOut;
+                    if (GetConsoleMode(hStdOut, out curOut) && (curOut & ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0)
+                    {
+                        sawVtOutputOn = true;
+                    }
+                    CONSOLE_SCREEN_BUFFER_INFO sb;
+                    if (GetConsoleScreenBufferInfo(hStdOut, out sb))
+                    {
+                        int w = sb.srWindow.Right - sb.srWindow.Left + 1;
+                        int h = sb.srWindow.Bottom - sb.srWindow.Top + 1;
+                        if (w > 0 && h > 0)
+                        {
+                            string key = w + "x" + h;
+                            if (!seenSizes.ContainsKey(key))
+                            {
+                                seenSizes[key] = true;
+                                observedSizes.Add(key);
+                            }
                         }
                     }
                 }
-            }
-        });
-        pollThread.IsBackground = true;
-        pollThread.Start();
+            });
+            pollThread.IsBackground = true;
+            pollThread.Start();
 
-        uint exitCode = 1;
-        try
-        {
-            WaitForSingleObject(pi.hProcess, INFINITE);
-            GetExitCodeProcess(pi.hProcess, out exitCode);
-        }
-        finally
-        {
-            stopPoll.Set();
-            pollThread.Join(1500);
-            stopPoll.Close();
-            if (pi.hThread != IntPtr.Zero) CloseHandle(pi.hThread);
-            if (pi.hProcess != IntPtr.Zero) CloseHandle(pi.hProcess);
+            try
+            {
+                WaitForSingleObject(pi.hProcess, INFINITE);
+                GetExitCodeProcess(pi.hProcess, out exitCode);
+            }
+            finally
+            {
+                stopPoll.Set();
+                pollThread.Join(1500);
+                if (pi.hThread != IntPtr.Zero) CloseHandle(pi.hThread);
+                if (pi.hProcess != IntPtr.Zero) CloseHandle(pi.hProcess);
+            }
         }
 
         uint afterInMode = 0;
@@ -713,8 +722,8 @@ internal static class HmConPtyDriver
         bool hasAfterIn = GetConsoleMode(hStdIn, out afterInMode);
         bool hasAfterOut = GetConsoleMode(hStdOut, out afterOutMode);
 
-        CONSOLE_CURSOR_INFO afterCursor = new CONSOLE_CURSOR_INFO();
-        bool hasAfterCursor = GetConsoleCursorInfo(hStdOut, out afterCursor);
+        bool afterCursorVisible;
+        bool hasAfterCursor = TryGetCursorVisible(out afterCursorVisible);
 
         CONSOLE_SCREEN_BUFFER_INFO afterSb = new CONSOLE_SCREEN_BUFFER_INFO();
         bool hasAfterSb = GetConsoleScreenBufferInfo(hStdOut, out afterSb);
@@ -739,8 +748,8 @@ internal static class HmConPtyDriver
         json.Append("\"sawVtInputOn\":").Append(sawVtInputOn ? "true" : "false").Append(',');
         json.Append("\"sawWindowInputOn\":").Append(sawWindowInputOn ? "true" : "false").Append(',');
         json.Append("\"sawVtOutputOn\":").Append(sawVtOutputOn ? "true" : "false").Append(',');
-        json.Append("\"initialCursorVisible\":").Append((hasInitialCursor && initialCursor.bVisible) ? "true" : "false").Append(',');
-        json.Append("\"afterCursorVisible\":").Append((hasAfterCursor && afterCursor.bVisible) ? "true" : "false").Append(',');
+        json.Append("\"initialCursorVisible\":").Append((hasInitialCursor && initialCursorVisible) ? "true" : "false").Append(',');
+        json.Append("\"afterCursorVisible\":").Append((hasAfterCursor && afterCursorVisible) ? "true" : "false").Append(',');
         json.Append("\"initialWidth\":").Append(initialWidth).Append(',');
         json.Append("\"initialHeight\":").Append(initialHeight).Append(',');
         json.Append("\"afterWidth\":").Append(afterWidth).Append(',');
@@ -871,321 +880,334 @@ internal static class HmConPtyDriver
         PROCESS_INFORMATION pi = new PROCESS_INFORMATION();
 
         object sync = new object();
-        MemoryStream rawOut = new MemoryStream();
+        bool readerStop = false;
         VtScreen screen = new VtScreen(initialCols, initialRows);
         List<string> stepResultsJson = new List<string>();
         bool timedOut = false;
         bool renderedInitial = false;
         uint exitCode = 1;
         Thread readerThread = null;
-
-        try
-        {
-            if (!CreatePipe(out hInRead, out hInWrite, ref sa, 0) ||
-                !CreatePipe(out hOutRead, out hOutWrite, ref sa, 0))
-            {
-                throw new Exception("CreatePipe failed: " + Marshal.GetLastWin32Error());
-            }
-
-            COORD initSize = new COORD();
-            initSize.X = (short)initialCols;
-            initSize.Y = (short)initialRows;
-            int hr = CreatePseudoConsole(initSize, hInRead, hOutWrite, 0, out hPC);
-            if (hr != 0)
-            {
-                throw new Exception("CreatePseudoConsole failed with HRESULT 0x" + hr.ToString("X8"));
-            }
-
-            // Close ConPTY-side pipe ends in host so EOF propagates on ClosePseudoConsole.
-            CloseHandle(hInRead);
-            hInRead = IntPtr.Zero;
-            CloseHandle(hOutWrite);
-            hOutWrite = IntPtr.Zero;
-
-            IntPtr attrSize = IntPtr.Zero;
-            InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref attrSize);
-            attrList = Marshal.AllocHGlobal(attrSize);
-            if (!InitializeProcThreadAttributeList(attrList, 1, 0, ref attrSize))
-            {
-                throw new Exception("InitializeProcThreadAttributeList failed: " + Marshal.GetLastWin32Error());
-            }
-            attrInitialized = true;
-
-            if (!UpdateProcThreadAttribute(
-                attrList,
-                0,
-                PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
-                hPC,
-                new IntPtr(IntPtr.Size),
-                IntPtr.Zero,
-                IntPtr.Zero
-            ))
-            {
-                throw new Exception("UpdateProcThreadAttribute failed: " + Marshal.GetLastWin32Error());
-            }
-
-            STARTUPINFOEX siEx = new STARTUPINFOEX();
-            siEx.StartupInfo.cb = Marshal.SizeOf(typeof(STARTUPINFOEX));
-            siEx.lpAttributeList = attrList;
-
-            StringBuilder cmdLine = new StringBuilder();
-            cmdLine.Append(QuoteWindowsArg(launchExe));
-            for (int i = 0; i < launchArgs.Count; i++)
-            {
-                cmdLine.Append(' ');
-                cmdLine.Append(QuoteWindowsArg(launchArgs[i]));
-            }
-
-            if (!CreateProcessExW(
-                launchExe,
-                cmdLine,
-                IntPtr.Zero,
-                IntPtr.Zero,
-                false,
-                EXTENDED_STARTUPINFO_PRESENT,
-                IntPtr.Zero,
-                cwd,
-                ref siEx,
-                out pi
-            ))
-            {
-                throw new Exception("CreateProcessExW failed: " + Marshal.GetLastWin32Error());
-            }
-
-            IntPtr readerHandle = hOutRead;
-            readerThread = new Thread(delegate()
-            {
-                byte[] chunk = new byte[4096];
-                while (true)
-                {
-                    uint readCount = 0;
-                    if (!ReadFile(readerHandle, chunk, (uint)chunk.Length, out readCount, IntPtr.Zero) || readCount == 0)
-                    {
-                        break;
-                    }
-                    lock (sync)
-                    {
-                        rawOut.Write(chunk, 0, (int)readCount);
-                        screen.Feed(chunk, (int)readCount);
-                    }
-                }
-            });
-            readerThread.IsBackground = true;
-            readerThread.Start();
-
-            for (int idx = 0; idx < steps.Count; idx++)
-            {
-                string[] parts = steps[idx].Split('|');
-                string stype = parts[0];
-                bool ok = true;
-                string detail = "";
-
-                if (WaitForSingleObject(pi.hProcess, 0) == WAIT_OBJECT_0 && stype != "exit_wait")
-                {
-                    ok = false;
-                    detail = "process exited early";
-                    stepResultsJson.Add("{\"index\":" + idx + ",\"type\":" + JsonEscape(stype) + ",\"ok\":false,\"error\":" + JsonEscape(detail) + "}");
-                    break;
-                }
-
-                if (stype == "wait_initial")
-                {
-                    ok = WaitUntil(stepTimeoutMs, delegate()
-                    {
-                        lock (sync)
-                        {
-                            return screen.HasText("Installed") || screen.HasText("Harness Manager");
-                        }
-                    }, pi.hProcess);
-                    renderedInitial = ok;
-                    if (ok) Thread.Sleep(300);
-                    stepResultsJson.Add("{\"index\":" + idx + ",\"type\":\"wait_initial\",\"ok\":" + (ok ? "true" : "false") + "}");
-                }
-                else if (stype == "resize")
-                {
-                    int cols = int.Parse(parts[1]);
-                    int rows = int.Parse(parts[2]);
-                    int minLen = parts.Length > 3 ? int.Parse(parts[3]) : Math.Max(40, cols - 10);
-                    COORD next = new COORD();
-                    next.X = (short)cols;
-                    next.Y = (short)rows;
-                    int rHr = ResizePseudoConsole(hPC, next);
-                    lock (sync)
-                    {
-                        screen.Resize(cols, rows);
-                    }
-                    ok = (rHr == 0) && WaitUntil(stepTimeoutMs, delegate()
-                    {
-                        lock (sync)
-                        {
-                            return !screen.HasText("Too small") && screen.MaxVisibleRowWidth() >= minLen;
-                        }
-                    }, pi.hProcess);
-                    int maxW;
-                    lock (sync) { maxW = screen.MaxVisibleRowWidth(); }
-                    stepResultsJson.Add(
-                        "{\"index\":" + idx +
-                        ",\"type\":\"resize\",\"ok\":" + (ok ? "true" : "false") +
-                        ",\"cols\":" + cols + ",\"rows\":" + rows +
-                        ",\"maxVisibleWidth\":" + maxW + "}"
-                    );
-                }
-                else if (stype == "resize_storm")
-                {
-                    string[] pairs = parts[1].Split(new char[] { ',' }, StringSplitOptions.RemoveEmptyEntries);
-                    int delayMs = int.Parse(parts[2]);
-                    int finalCols = int.Parse(parts[3]);
-                    int finalRows = int.Parse(parts[4]);
-                    int minLen = parts.Length > 5 ? int.Parse(parts[5]) : Math.Max(40, finalCols - 10);
-                    bool sawTooSmall = false;
-                    int applied = 0;
-                    for (int p = 0; p < pairs.Length; p++)
-                    {
-                        string[] dims = pairs[p].Split('x');
-                        if (dims.Length != 2) continue;
-                        int c = int.Parse(dims[0]);
-                        int r = int.Parse(dims[1]);
-                        COORD sz = new COORD();
-                        sz.X = (short)c;
-                        sz.Y = (short)r;
-                        ResizePseudoConsole(hPC, sz);
-                        lock (sync) { screen.Resize(c, r); }
-                        applied++;
-                        Thread.Sleep(Math.Max(10, delayMs));
-                        lock (sync)
-                        {
-                            if (screen.HasText("Too small")) sawTooSmall = true;
-                        }
-                        if (WaitForSingleObject(pi.hProcess, 0) == WAIT_OBJECT_0) break;
-                    }
-                    COORD fin = new COORD();
-                    fin.X = (short)finalCols;
-                    fin.Y = (short)finalRows;
-                    int fHr = ResizePseudoConsole(hPC, fin);
-                    lock (sync) { screen.Resize(finalCols, finalRows); }
-                    ok = (fHr == 0) && WaitUntil(stepTimeoutMs, delegate()
-                    {
-                        lock (sync)
-                        {
-                            return !screen.HasText("Too small") && screen.MaxVisibleRowWidth() >= minLen;
-                        }
-                    }, pi.hProcess);
-                    int maxW;
-                    bool stuckTooSmall;
-                    lock (sync)
-                    {
-                        maxW = screen.MaxVisibleRowWidth();
-                        stuckTooSmall = screen.HasText("Too small");
-                    }
-                    stepResultsJson.Add(
-                        "{\"index\":" + idx +
-                        ",\"type\":\"resize_storm\",\"ok\":" + (ok ? "true" : "false") +
-                        ",\"appliedCount\":" + applied +
-                        ",\"sawTooSmall\":" + (sawTooSmall ? "true" : "false") +
-                        ",\"stuckTooSmall\":" + (stuckTooSmall ? "true" : "false") +
-                        ",\"finalCols\":" + finalCols + ",\"finalRows\":" + finalRows +
-                        ",\"maxVisibleWidth\":" + maxW + "}"
-                    );
-                }
-                else if (stype == "write_b64")
-                {
-                    byte[] payload = Convert.FromBase64String(parts[1]);
-                    ok = WritePipeAll(hInWrite, payload);
-                    int settleMs = parts.Length > 2 ? int.Parse(parts[2]) : 80;
-                    if (settleMs > 0) Thread.Sleep(settleMs);
-                    stepResultsJson.Add("{\"index\":" + idx + ",\"type\":\"write_b64\",\"ok\":" + (ok ? "true" : "false") + "}");
-                }
-                else if (stype == "wait_screen")
-                {
-                    string needle = parts[1];
-                    ok = WaitUntil(stepTimeoutMs, delegate()
-                    {
-                        lock (sync) { return screen.HasText(needle); }
-                    }, pi.hProcess);
-                    stepResultsJson.Add(
-                        "{\"index\":" + idx + ",\"type\":\"wait_screen\",\"ok\":" + (ok ? "true" : "false") +
-                        ",\"contains\":" + JsonEscape(needle) + "}"
-                    );
-                }
-                else if (stype == "wait_screen_absent")
-                {
-                    string needle = parts[1];
-                    ok = WaitUntil(stepTimeoutMs, delegate()
-                    {
-                        lock (sync) { return !screen.HasText(needle); }
-                    }, pi.hProcess);
-                    stepResultsJson.Add(
-                        "{\"index\":" + idx + ",\"type\":\"wait_screen_absent\",\"ok\":" + (ok ? "true" : "false") +
-                        ",\"absent\":" + JsonEscape(needle) + "}"
-                    );
-                }
-                else if (stype == "assert_alive")
-                {
-                    int waitMs = parts.Length > 1 ? int.Parse(parts[1]) : 150;
-                    Thread.Sleep(Math.Max(0, waitMs));
-                    ok = WaitForSingleObject(pi.hProcess, 0) != WAIT_OBJECT_0;
-                    stepResultsJson.Add("{\"index\":" + idx + ",\"type\":\"assert_alive\",\"ok\":" + (ok ? "true" : "false") + "}");
-                }
-                else if (stype == "exit_wait")
-                {
-                    stepResultsJson.Add("{\"index\":" + idx + ",\"type\":\"exit_wait\",\"ok\":true}");
-                }
-                else
-                {
-                    stepResultsJson.Add("{\"index\":" + idx + ",\"type\":" + JsonEscape(stype) + ",\"ok\":false,\"error\":\"unknown step\"}");
-                }
-            }
-
-            uint waitRes = WaitForSingleObject(pi.hProcess, (uint)stepTimeoutMs);
-            if (waitRes != WAIT_OBJECT_0)
-            {
-                timedOut = true;
-                TerminateProcess(pi.hProcess, 1);
-                WaitForSingleObject(pi.hProcess, 3000);
-            }
-            GetExitCodeProcess(pi.hProcess, out exitCode);
-
-            if (hPC != IntPtr.Zero)
-            {
-                ClosePseudoConsole(hPC);
-                hPC = IntPtr.Zero;
-            }
-            if (readerThread != null)
-            {
-                readerThread.Join(2500);
-            }
-        }
-        finally
-        {
-            if (pi.hProcess != IntPtr.Zero)
-            {
-                if (WaitForSingleObject(pi.hProcess, 0) != WAIT_OBJECT_0)
-                {
-                    TerminateProcess(pi.hProcess, 1);
-                }
-                CloseHandle(pi.hProcess);
-            }
-            if (pi.hThread != IntPtr.Zero) CloseHandle(pi.hThread);
-            if (hPC != IntPtr.Zero) ClosePseudoConsole(hPC);
-            if (readerThread != null && readerThread.IsAlive) readerThread.Join(1000);
-            if (attrInitialized) DeleteProcThreadAttributeList(attrList);
-            if (attrList != IntPtr.Zero) Marshal.FreeHGlobal(attrList);
-            if (hInRead != IntPtr.Zero) CloseHandle(hInRead);
-            if (hInWrite != IntPtr.Zero) CloseHandle(hInWrite);
-            if (hOutRead != IntPtr.Zero) CloseHandle(hOutRead);
-            if (hOutWrite != IntPtr.Zero) CloseHandle(hOutWrite);
-        }
-
         byte[] outBytes;
         List<string> rowsSnapshot;
         int finalColsOut;
         int finalRowsOut;
-        lock (sync)
+
+        using (MemoryStream rawOut = new MemoryStream())
         {
-            outBytes = rawOut.ToArray();
-            rowsSnapshot = screen.AllRows();
-            finalColsOut = screen.Cols;
-            finalRowsOut = screen.Rows;
+            try
+            {
+                if (!CreatePipe(out hInRead, out hInWrite, ref sa, 0) ||
+                    !CreatePipe(out hOutRead, out hOutWrite, ref sa, 0))
+                {
+                    throw new InvalidOperationException("CreatePipe failed: " + Marshal.GetLastWin32Error());
+                }
+
+                COORD initSize = new COORD();
+                initSize.X = (short)initialCols;
+                initSize.Y = (short)initialRows;
+                int hr = CreatePseudoConsole(initSize, hInRead, hOutWrite, 0, out hPC);
+                if (hr != 0)
+                {
+                    throw new InvalidOperationException("CreatePseudoConsole failed with HRESULT 0x" + hr.ToString("X8"));
+                }
+
+                // Close ConPTY-side pipe ends in host so EOF propagates on ClosePseudoConsole.
+                CloseHandle(hInRead);
+                hInRead = IntPtr.Zero;
+                CloseHandle(hOutWrite);
+                hOutWrite = IntPtr.Zero;
+
+                IntPtr attrSize = IntPtr.Zero;
+                InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref attrSize);
+                attrList = Marshal.AllocHGlobal(attrSize);
+                if (!InitializeProcThreadAttributeList(attrList, 1, 0, ref attrSize))
+                {
+                    throw new InvalidOperationException("InitializeProcThreadAttributeList failed: " + Marshal.GetLastWin32Error());
+                }
+                attrInitialized = true;
+
+                if (!UpdateProcThreadAttribute(
+                    attrList,
+                    0,
+                    PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
+                    hPC,
+                    new IntPtr(IntPtr.Size),
+                    IntPtr.Zero,
+                    IntPtr.Zero
+                ))
+                {
+                    throw new InvalidOperationException("UpdateProcThreadAttribute failed: " + Marshal.GetLastWin32Error());
+                }
+
+                STARTUPINFOEX siEx = new STARTUPINFOEX();
+                siEx.StartupInfo.cb = Marshal.SizeOf(typeof(STARTUPINFOEX));
+                // Set STARTF_USESTDHANDLES with null std handles so Win32 does not duplicate
+                // this host driver's redirected stdio pipes into the ConPTY child process
+                // (microsoft/terminal#15814); the child binds cleanly to hPC instead.
+                siEx.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+                siEx.StartupInfo.hStdInput = IntPtr.Zero;
+                siEx.StartupInfo.hStdOutput = IntPtr.Zero;
+                siEx.StartupInfo.hStdError = IntPtr.Zero;
+                siEx.lpAttributeList = attrList;
+
+                StringBuilder cmdLine = new StringBuilder();
+                cmdLine.Append(QuoteWindowsArg(launchExe));
+                for (int i = 0; i < launchArgs.Count; i++)
+                {
+                    cmdLine.Append(' ');
+                    cmdLine.Append(QuoteWindowsArg(launchArgs[i]));
+                }
+
+                if (!CreateProcessExW(
+                    launchExe,
+                    cmdLine,
+                    IntPtr.Zero,
+                    IntPtr.Zero,
+                    false,
+                    EXTENDED_STARTUPINFO_PRESENT,
+                    IntPtr.Zero,
+                    cwd,
+                    ref siEx,
+                    out pi
+                ))
+                {
+                    throw new InvalidOperationException("CreateProcessExW failed: " + Marshal.GetLastWin32Error());
+                }
+
+                IntPtr readerHandle = hOutRead;
+                readerThread = new Thread(delegate()
+                {
+                    byte[] chunk = new byte[4096];
+                    while (true)
+                    {
+                        uint readCount = 0;
+                        if (!ReadFile(readerHandle, chunk, (uint)chunk.Length, out readCount, IntPtr.Zero) || readCount == 0)
+                        {
+                            break;
+                        }
+                        lock (sync)
+                        {
+                            if (!readerStop)
+                            {
+                                rawOut.Write(chunk, 0, (int)readCount);
+                                screen.Feed(chunk, (int)readCount);
+                            }
+                        }
+                    }
+                });
+                readerThread.IsBackground = true;
+                readerThread.Start();
+
+                for (int idx = 0; idx < steps.Count; idx++)
+                {
+                    string[] parts = steps[idx].Split('|');
+                    string stype = parts[0];
+
+                    if (WaitForSingleObject(pi.hProcess, 0) == WAIT_OBJECT_0 && stype != "exit_wait")
+                    {
+                        stepResultsJson.Add("{\"index\":" + idx + ",\"type\":" + JsonEscape(stype) + ",\"ok\":false,\"error\":\"process exited early\"}");
+                        break;
+                    }
+
+                    if (stype == "wait_initial")
+                    {
+                        bool ok = WaitUntil(stepTimeoutMs, delegate()
+                        {
+                            lock (sync)
+                            {
+                                return screen.HasText("Installed") || screen.HasText("Harness Manager");
+                            }
+                        }, pi.hProcess);
+                        renderedInitial = ok;
+                        if (ok) Thread.Sleep(300);
+                        stepResultsJson.Add("{\"index\":" + idx + ",\"type\":\"wait_initial\",\"ok\":" + (ok ? "true" : "false") + "}");
+                    }
+                    else if (stype == "resize")
+                    {
+                        int cols = int.Parse(parts[1]);
+                        int rows = int.Parse(parts[2]);
+                        int minLen = parts.Length > 3 ? int.Parse(parts[3]) : Math.Max(40, cols - 10);
+                        COORD next = new COORD();
+                        next.X = (short)cols;
+                        next.Y = (short)rows;
+                        int rHr = ResizePseudoConsole(hPC, next);
+                        lock (sync)
+                        {
+                            screen.Resize(cols, rows);
+                        }
+                        bool ok = (rHr == 0) && WaitUntil(stepTimeoutMs, delegate()
+                        {
+                            lock (sync)
+                            {
+                                return !screen.HasText("Too small") && screen.MaxVisibleRowWidth() >= minLen;
+                            }
+                        }, pi.hProcess);
+                        int maxW;
+                        lock (sync) { maxW = screen.MaxVisibleRowWidth(); }
+                        stepResultsJson.Add(
+                            "{\"index\":" + idx +
+                            ",\"type\":\"resize\",\"ok\":" + (ok ? "true" : "false") +
+                            ",\"cols\":" + cols + ",\"rows\":" + rows +
+                            ",\"maxVisibleWidth\":" + maxW + "}"
+                        );
+                    }
+                    else if (stype == "resize_storm")
+                    {
+                        string[] pairs = parts[1].Split(new char[] { ',' }, StringSplitOptions.RemoveEmptyEntries);
+                        int delayMs = int.Parse(parts[2]);
+                        int finalCols = int.Parse(parts[3]);
+                        int finalRows = int.Parse(parts[4]);
+                        int minLen = parts.Length > 5 ? int.Parse(parts[5]) : Math.Max(40, finalCols - 10);
+                        bool sawTooSmall = false;
+                        int applied = 0;
+                        for (int p = 0; p < pairs.Length; p++)
+                        {
+                            string[] dims = pairs[p].Split('x');
+                            if (dims.Length != 2) continue;
+                            int c = int.Parse(dims[0]);
+                            int r = int.Parse(dims[1]);
+                            COORD sz = new COORD();
+                            sz.X = (short)c;
+                            sz.Y = (short)r;
+                            ResizePseudoConsole(hPC, sz);
+                            lock (sync) { screen.Resize(c, r); }
+                            applied++;
+                            Thread.Sleep(Math.Max(10, delayMs));
+                            lock (sync)
+                            {
+                                if (screen.HasText("Too small")) sawTooSmall = true;
+                            }
+                            if (WaitForSingleObject(pi.hProcess, 0) == WAIT_OBJECT_0) break;
+                        }
+                        COORD fin = new COORD();
+                        fin.X = (short)finalCols;
+                        fin.Y = (short)finalRows;
+                        int fHr = ResizePseudoConsole(hPC, fin);
+                        lock (sync) { screen.Resize(finalCols, finalRows); }
+                        bool ok = (fHr == 0) && WaitUntil(stepTimeoutMs, delegate()
+                        {
+                            lock (sync)
+                            {
+                                return !screen.HasText("Too small") && screen.MaxVisibleRowWidth() >= minLen;
+                            }
+                        }, pi.hProcess);
+                        int maxW;
+                        bool stuckTooSmall;
+                        lock (sync)
+                        {
+                            maxW = screen.MaxVisibleRowWidth();
+                            stuckTooSmall = screen.HasText("Too small");
+                        }
+                        stepResultsJson.Add(
+                            "{\"index\":" + idx +
+                            ",\"type\":\"resize_storm\",\"ok\":" + (ok ? "true" : "false") +
+                            ",\"appliedCount\":" + applied +
+                            ",\"sawTooSmall\":" + (sawTooSmall ? "true" : "false") +
+                            ",\"stuckTooSmall\":" + (stuckTooSmall ? "true" : "false") +
+                            ",\"finalCols\":" + finalCols + ",\"finalRows\":" + finalRows +
+                            ",\"maxVisibleWidth\":" + maxW + "}"
+                        );
+                    }
+                    else if (stype == "write_b64")
+                    {
+                        byte[] payload = Convert.FromBase64String(parts[1]);
+                        bool ok = WritePipeAll(hInWrite, payload);
+                        int settleMs = parts.Length > 2 ? int.Parse(parts[2]) : 80;
+                        if (settleMs > 0) Thread.Sleep(settleMs);
+                        stepResultsJson.Add("{\"index\":" + idx + ",\"type\":\"write_b64\",\"ok\":" + (ok ? "true" : "false") + "}");
+                    }
+                    else if (stype == "wait_screen")
+                    {
+                        string needle = parts[1];
+                        bool ok = WaitUntil(stepTimeoutMs, delegate()
+                        {
+                            lock (sync) { return screen.HasText(needle); }
+                        }, pi.hProcess);
+                        stepResultsJson.Add(
+                            "{\"index\":" + idx + ",\"type\":\"wait_screen\",\"ok\":" + (ok ? "true" : "false") +
+                            ",\"contains\":" + JsonEscape(needle) + "}"
+                        );
+                    }
+                    else if (stype == "wait_screen_absent")
+                    {
+                        string needle = parts[1];
+                        bool ok = WaitUntil(stepTimeoutMs, delegate()
+                        {
+                            lock (sync) { return !screen.HasText(needle); }
+                        }, pi.hProcess);
+                        stepResultsJson.Add(
+                            "{\"index\":" + idx + ",\"type\":\"wait_screen_absent\",\"ok\":" + (ok ? "true" : "false") +
+                            ",\"absent\":" + JsonEscape(needle) + "}"
+                        );
+                    }
+                    else if (stype == "assert_alive")
+                    {
+                        int waitMs = parts.Length > 1 ? int.Parse(parts[1]) : 150;
+                        Thread.Sleep(Math.Max(0, waitMs));
+                        bool ok = WaitForSingleObject(pi.hProcess, 0) != WAIT_OBJECT_0;
+                        stepResultsJson.Add("{\"index\":" + idx + ",\"type\":\"assert_alive\",\"ok\":" + (ok ? "true" : "false") + "}");
+                    }
+                    else if (stype == "exit_wait")
+                    {
+                        stepResultsJson.Add("{\"index\":" + idx + ",\"type\":\"exit_wait\",\"ok\":true}");
+                    }
+                    else
+                    {
+                        stepResultsJson.Add("{\"index\":" + idx + ",\"type\":" + JsonEscape(stype) + ",\"ok\":false,\"error\":\"unknown step\"}");
+                    }
+                }
+
+                uint waitRes = WaitForSingleObject(pi.hProcess, (uint)stepTimeoutMs);
+                if (waitRes != WAIT_OBJECT_0)
+                {
+                    timedOut = true;
+                    TerminateProcess(pi.hProcess, 1);
+                    WaitForSingleObject(pi.hProcess, 3000);
+                }
+                GetExitCodeProcess(pi.hProcess, out exitCode);
+
+                if (hPC != IntPtr.Zero)
+                {
+                    ClosePseudoConsole(hPC);
+                    hPC = IntPtr.Zero;
+                }
+                if (readerThread != null)
+                {
+                    readerThread.Join(2500);
+                }
+            }
+            finally
+            {
+                if (pi.hProcess != IntPtr.Zero)
+                {
+                    if (WaitForSingleObject(pi.hProcess, 0) != WAIT_OBJECT_0)
+                    {
+                        TerminateProcess(pi.hProcess, 1);
+                    }
+                    CloseHandle(pi.hProcess);
+                }
+                if (pi.hThread != IntPtr.Zero) CloseHandle(pi.hThread);
+                if (hPC != IntPtr.Zero) ClosePseudoConsole(hPC);
+                if (readerThread != null && readerThread.IsAlive) readerThread.Join(1000);
+                lock (sync)
+                {
+                    readerStop = true;
+                }
+                if (attrInitialized) DeleteProcThreadAttributeList(attrList);
+                if (attrList != IntPtr.Zero) Marshal.FreeHGlobal(attrList);
+                if (hInRead != IntPtr.Zero) CloseHandle(hInRead);
+                if (hInWrite != IntPtr.Zero) CloseHandle(hInWrite);
+                if (hOutRead != IntPtr.Zero) CloseHandle(hOutRead);
+                if (hOutWrite != IntPtr.Zero) CloseHandle(hOutWrite);
+            }
+
+            lock (sync)
+            {
+                outBytes = rawOut.ToArray();
+                rowsSnapshot = screen.AllRows();
+                finalColsOut = screen.Cols;
+                finalRowsOut = screen.Rows;
+            }
         }
 
         string probeJson = "null";
@@ -1222,6 +1244,12 @@ internal static class HmConPtyDriver
         return 0;
     }
 
+    private static int ReportHostError(Exception ex)
+    {
+        Console.Error.WriteLine("conpty-driver error: " + ex.Message);
+        return 1;
+    }
+
     public static int Main(string[] args)
     {
         if (args.Length >= 4 && args[0] == "--child-probe" && args[2] == "--")
@@ -1238,10 +1266,29 @@ internal static class HmConPtyDriver
             {
                 return RunHostPlan(args[1]);
             }
-            catch (Exception ex)
+            catch (InvalidOperationException ex)
             {
-                Console.Error.WriteLine("conpty-driver error: " + ex.Message);
-                return 1;
+                return ReportHostError(ex);
+            }
+            catch (IOException ex)
+            {
+                return ReportHostError(ex);
+            }
+            catch (UnauthorizedAccessException ex)
+            {
+                return ReportHostError(ex);
+            }
+            catch (ArgumentException ex)
+            {
+                return ReportHostError(ex);
+            }
+            catch (FormatException ex)
+            {
+                return ReportHostError(ex);
+            }
+            catch (OverflowException ex)
+            {
+                return ReportHostError(ex);
             }
         }
         Console.Error.WriteLine("Usage: conpty-driver.exe --plan <plan.txt> | --child-probe <probe.json> -- <exe> [args...]");

@@ -277,8 +277,9 @@ test('#651: POSIX PTY Python driver and Windows ConPTY C# driver satisfy static 
     'InitializeProcThreadAttributeList',
     'UpdateProcThreadAttribute',
     'EXTENDED_STARTUPINFO_PRESENT',
+    'STARTF_USESTDHANDLES',
     'GetConsoleMode',
-    'GetConsoleCursorInfo',
+    'Console.CursorVisible',
     'GetConsoleScreenBufferInfo',
     'ENABLE_VIRTUAL_TERMINAL_INPUT',
     'ENABLE_VIRTUAL_TERMINAL_PROCESSING',
@@ -286,8 +287,10 @@ test('#651: POSIX PTY Python driver and Windows ConPTY C# driver satisfy static 
   ]) {
     assert.ok(csSource.includes(sym), `conpty-driver.cs must include ${sym}`);
   }
-  // Must compile with only mscorlib.dll + System.dll (no System.Core HashSet dependency)
+  // Must compile with only mscorlib.dll + System.dll (no System.Core HashSet or System.Linq dependency)
   assert.equal(csSource.includes('HashSet<'), false, 'conpty-driver.cs must not depend on System.Core HashSet');
+  assert.equal(csSource.includes('using System.Linq'), false, 'conpty-driver.cs must not depend on System.Core System.Linq');
+  assert.equal(csSource.includes('catch (Exception'), false, 'conpty-driver.cs must use specific catch clauses');
 
   // Verify Python syntax on POSIX without writing __pycache__ into the repository
   const py = resolvePython3();

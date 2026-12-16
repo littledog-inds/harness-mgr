@@ -632,6 +632,7 @@ export function createPtySandbox(options = {}) {
   env.HM_NO_WELCOME = '1';
   env.HM_NO_PATH_CHECK = '1';
   env.HM_OFFLINE = '1';
+  env.HM_DISABLE_HOST_DISCOVERY = '1';
   env.TERM = term;
 
   for (const [key, value] of Object.entries(extraEnv || {})) {
@@ -726,7 +727,17 @@ export function runPosixPtyScenario(options) {
       );
     }
 
-    const payload = JSON.parse(res.stdout);
+    /** @type {Record<string, any>} */
+    let payload;
+    try {
+      payload = JSON.parse(res.stdout);
+    } catch (err) {
+      const snippet = String(res.stdout || '').slice(0, 400);
+      const stderrSnippet = String(res.stderr || '').slice(0, 400);
+      throw new Error(
+        `ConPTY driver emitted invalid JSON (${err instanceof Error ? err.message : String(err)})\nstdout:\n${snippet}\nstderr:\n${stderrSnippet}`
+      );
+    }
     const ptyOutput = Buffer.from(payload.outputB64 || '', 'base64').toString('utf8');
     const cleanRestore = evaluatePosixPtyRestore(payload, ptyOutput, {
       requireOscProgressClear,
@@ -935,7 +946,17 @@ export function runWindowsConPtyScenario(options) {
       throw new Error(`ConPTY driver exited ${res.status}\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`);
     }
 
-    const payload = JSON.parse(res.stdout);
+    /** @type {Record<string, any>} */
+    let payload;
+    try {
+      payload = JSON.parse(res.stdout);
+    } catch (err) {
+      const snippet = String(res.stdout || '').slice(0, 400);
+      const stderrSnippet = String(res.stderr || '').slice(0, 400);
+      throw new Error(
+        `ConPTY driver emitted invalid JSON (${err instanceof Error ? err.message : String(err)})\nstdout:\n${snippet}\nstderr:\n${stderrSnippet}`
+      );
+    }
     const ptyOutput = Buffer.from(payload.outputB64 || '', 'base64').toString('utf8');
     const consoleRestore = useProbe
       ? evaluateConPtyConsoleRestore(payload.probe, ptyOutput)
