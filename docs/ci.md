@@ -142,7 +142,7 @@ The suite (`scripts/e2e-lifecycle-smoke.mjs`) runs `hm install`, then `hm uninst
 
 `npm run test:e2e:lifecycle -- --live-network --sandbox` installs the real upstream packages instead (npm registry and GitHub), still inside the sandbox. Without `--sandbox` or `--live-mutate`, `--live-network` exits `2`. Use it on a test host before a release.
 
-Ready pull requests that change runtime, test, installer, launcher, hostile-env, workflow, or unrecognized files (`hostile_env_relevant=true`), plus manual CI runs and nightly QA, run `npm run test:hostile` on Ubuntu, macOS, and Windows. The Windows long-path leg (`npm run test:hostile -- --long-path`) runs on Ready pull requests only when `hostile_long_path_relevant=true` (path, filesystem, backup, symlink, Windows-path, or hostile-env files, or fail-closed diffs), and always runs on manual CI runs and nightly QA. Pushes to `main` skip `hostile-env` because Ready PRs, Merge Queue, and nightly QA already cover it. Merge groups run only the Ubuntu leg when `hostile_env_relevant=true`, and skip `hostile-env` only when the verified merge-group diff proves `docs_only=true` or `hostile_env_relevant=false` (never blindly skipped for code changes, because merge groups batch up to 5 PRs). `CI Gate` requires every selected leg to pass. Each environment runs the full unit suite, the CLI matrix, and the MCP E2E with a `HOME` that has spaces, non-ASCII characters, and shell metacharacters, `LANG=tr_TR.UTF-8`, and `TZ=Pacific/Chatham`.
+Ready pull requests that change runtime, test, installer, launcher, hostile-env, workflow, or unrecognized files (`hostile_env_relevant=true`), plus manual CI runs and nightly QA, run `npm run test:hostile` on Ubuntu, macOS, and Windows. The Windows long-path leg (`npm run test:hostile -- --long-path`) runs on Ready pull requests only when `hostile_long_path_relevant=true` (path, filesystem, backup, symlink, Windows-path, or hostile-env files, or fail-closed diffs), and always runs on manual CI runs and nightly QA. Pushes to `main` skip `hostile-env` because Ready PRs, Merge Queue, and nightly QA already cover it. Merge groups run only the Ubuntu leg when `hostile_env_relevant=true`, and skip `hostile-env` only when the verified merge-group diff proves `docs_only=true` or `hostile_env_relevant=false` (never blindly skipped for code changes, because merge groups batch up to 5 PRs). `CI Gate` requires every selected leg to pass. Each environment runs the `hm` runtime test tiers (`unit` and `integration`, skipping `scripts`-only tooling tests), the CLI matrix, and the MCP E2E with a `HOME` that has spaces, non-ASCII characters, and shell metacharacters, `LANG=tr_TR.UTF-8`, and `TZ=Pacific/Chatham`.
 
 Each Windows job runs up to two unit test files at once. Both Windows path modes use four unit shards (`--unit-shard=1/4` through `--unit-shard=4/4`). Only shard 1 runs the CLI matrix and MCP E2E for each mode. To run the second standard Windows shard locally, use `npm run test:hostile -- --unit-shard=2/4`. Omit `--unit-shard` to run all suites.
 
@@ -601,6 +601,26 @@ npm publishing is skipped unless the `NPM_TRUSTED_PUBLISHER` variable is `true` 
 3. **True-positive / false-positive fixtures and `verifiedAt` freshness:** Cross-OS fixtures cover both true-positive detection and false-positive non-triggering, and `evaluateDoctorRuleFreshness()` (`src/doctor/rule-quality.js`) checks every rule and sub-rule entry in `src/doctor-guidance.js`.
 
 **Recurring review cadence (180 days):** Every Doctor rule and sub-rule carries a `verifiedAt` ISO date (`YYYY-MM-DD`). Both the nightly upstream drift monitor (`npm run qa:upstream-drift`, which flags stale rules as `doctor-rule-stale` findings) and the pre-release gate (`npm run release:check`) check `verifiedAt` against the 180-day review window. When upstream harness behavior changes or a rule ages past 180 days, re-audit the rule against current vendor docs and real harness configs, bump `DOCTOR_RULE_VERSIONS` (`src/doctor/fix-ledger.js`), add an entry to `SUPERSEDED_DOCTOR_FIXES` (`src/doctor/fix-audit.js`) if a previous automated fix should be retracted or rolled back via `hm doctor --audit-fixes`, and refresh `verifiedAt`.
+
+## Test tiers, timing profiler, and duration budget
+
+`scripts/lib/test-tiers.mjs` and `scripts/run-test-tier.mjs` classify 100% of `test/**/*.test.{js,mjs}` files deterministically into three disjoint execution tiers (zero orphaned test files):
+
+| Script | Tier | Scope | File count |
+| --- | --- | --- | --- |
+| `npm run test:unit` | `unit` | Fast in-process `src/` and `bin/` unit tests (measured `9.37s` wall-clock / `78.36s` summed file time local) | 112 |
+| `npm run test:integration` | `integration` | Subprocess CLI, PTY/TUI, remote, worker, and installer tests | 261 |
+| `npm run test:scripts` | `scripts` | `scripts/` and `.github/workflows/` tooling, doc, and release tests | 63 |
+| `npm test` | all | Runs `node --test` across the full suite | 436 |
+
+`scripts/hostile-env-run.mjs` launches `node --test` directly on the `runtime` tier (`unit` + `integration` = 373 files) instead of running `scripts`-only tooling tests redundantly on every OS leg. Skipping those 63 `scripts`-only tooling files removes roughly one-fifth to one-third of per-leg elapsed test time across Ubuntu, macOS, Windows, and Windows long-path (measured `351.00s` summed file time / `124.21s` wall-clock across all script-classified files before mixed-runtime promotions) while keeping all `hm` runtime, CLI, TUI, filesystem, launcher, lifecycle, and installer tests running on every platform.
+
+To profile suite timings or enforce per-file duration ceilings against `scripts/lib/test-duration-budget.json`:
+
+```sh
+npm run test:profile -- --json --top 20
+npm run test:budget
+```
 
 ## Troubleshooting
 
