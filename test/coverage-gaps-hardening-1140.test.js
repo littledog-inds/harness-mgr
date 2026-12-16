@@ -203,7 +203,7 @@ test('#1140 duplicate-harness: applyDuplicateHarnessFix covers unsafe abort, inj
     title: 'Remove dup',
     item: {
       harness: { id: 'codex', name: 'Codex', source: 'npm', activePath: '', installedVersion: '1.0.0' },
-      duplicate: { source: 'brew', path: '/tmp/dup-codex', removeAction: { label: 'rm', kind: 'unlink' } },
+      duplicate: { source: 'brew', path: '/home/tester/.local/bin/dup-codex', removeAction: { label: 'rm', kind: 'unlink' } },
     },
   };
   const unsafeRes = await applyDuplicateHarnessFix(unsafePlan);
@@ -245,11 +245,12 @@ test('#1140 duplicate-harness: applyDuplicateHarnessFix covers unsafe abort, inj
 // ── 2. src/doctor/fixers/auth-perms.js ──────────────────────────────────────
 
 test('#1140 auth-perms: planAuthPermsFix & applyAuthPermsFix cover cross-OS, symlink, mode, and fs error branches', () => {
+  const mockAuthPath = '/home/tester/.codex/auth.json';
   assert.equal(planAuthPermsFix({ path: '' }).status, 'failed');
   assert.equal(planAuthPermsFix({ path: 'a\0b' }).status, 'failed');
   assert.match(planAuthPermsFix({ path: '\\\\wsl$\\Ubuntu\\home\\a\\.auth.json' }).error, /remote\/UNC\/WSL/);
 
-  const winPlan = planAuthPermsFix({ path: '/tmp/auth.json' }, { platform: 'win32' });
+  const winPlan = planAuthPermsFix({ path: mockAuthPath }, { platform: 'win32' });
   assert.equal(winPlan.status, 'skipped');
   assert.equal(winPlan.fixTier, 'manual-guided');
   const winApply = applyAuthPermsFix(winPlan, { platform: 'win32' });
@@ -279,26 +280,26 @@ test('#1140 auth-perms: planAuthPermsFix & applyAuthPermsFix cover cross-OS, sym
   };
 
   assert.match(
-    planAuthPermsFix({ path: '/tmp/auth.json' }, { platform: 'linux', fsOps: makeMockFs({ isSymlink: true }) }).error,
+    planAuthPermsFix({ path: mockAuthPath }, { platform: 'linux', fsOps: makeMockFs({ isSymlink: true }) }).error,
     /symlinked credential/
   );
   assert.match(
-    planAuthPermsFix({ path: '/tmp/auth.json' }, { platform: 'linux', fsOps: makeMockFs({ isFile: false }) }).error,
+    planAuthPermsFix({ path: mockAuthPath }, { platform: 'linux', fsOps: makeMockFs({ isFile: false }) }).error,
     /non-regular/
   );
   assert.match(
-    planAuthPermsFix({ path: '/tmp/auth.json' }, { platform: 'linux', fsOps: makeMockFs({ openErr: Object.assign(new Error('eloop'), { code: 'ELOOP' }) }) }).error,
+    planAuthPermsFix({ path: mockAuthPath }, { platform: 'linux', fsOps: makeMockFs({ openErr: Object.assign(new Error('eloop'), { code: 'ELOOP' }) }) }).error,
     /ELOOP/
   );
   assert.match(
-    planAuthPermsFix({ path: '/tmp/auth.json' }, { platform: 'linux', fsOps: makeMockFs({ openErr: new Error('enoent') }) }).error,
+    planAuthPermsFix({ path: mockAuthPath }, { platform: 'linux', fsOps: makeMockFs({ openErr: new Error('enoent') }) }).error,
     /enoent/
   );
 
-  const noopPlan = planAuthPermsFix({ path: '/tmp/auth.json' }, { platform: 'linux', fsOps: makeMockFs({ mode: 0o100600, closeErr: true }) });
+  const noopPlan = planAuthPermsFix({ path: mockAuthPath }, { platform: 'linux', fsOps: makeMockFs({ mode: 0o100600, closeErr: true }) });
   assert.equal(noopPlan.status, 'noop');
 
-  const planned = planAuthPermsFix({ path: '/tmp/auth.json' }, { platform: 'linux', fsOps: makeMockFs({ mode: 0o100644 }) });
+  const planned = planAuthPermsFix({ path: mockAuthPath }, { platform: 'linux', fsOps: makeMockFs({ mode: 0o100644 }) });
   assert.equal(planned.status, 'planned');
   assert.equal(planned.fromMode, '644');
 
