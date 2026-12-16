@@ -493,6 +493,27 @@ test('#1028: collectDoctorFixFailurePackets captures apply, verification-failed,
     { homeDir: '/home/other' }
   );
   assert.equal(wslAfterRollback[0].rollbackStatus, 'rollback-failed', '13th target path failure must not be hidden by display cap');
+
+  // Flat apply-failure entry without nested .plan/.result retains stderr, backupId, and error.
+  const flatApplyPackets = collectDoctorFixFailurePackets(
+    {
+      failed: [
+        {
+          kind: 'auth-perms',
+          title: 'Flat apply failure',
+          status: 'failed',
+          error: 'EACCES flat apply',
+          stderr: `flat stderr at ${fakeHome}/.claude/auth.json`,
+          backupId: 'snap-flat-1',
+        },
+      ],
+    },
+    { homeDir: fakeHome }
+  );
+  assert.equal(flatApplyPackets.length, 1);
+  assert.equal(flatApplyPackets[0].applyError, 'EACCES flat apply');
+  assert.equal(flatApplyPackets[0].backupId, 'snap-flat-1');
+  assert.ok(flatApplyPackets[0].verifierOutput.some((l) => l.includes('flat stderr') && l.includes('~/.claude/auth.json')));
 });
 
 test('#1028: buildBugReportDraft formats consolidated and per-rule Doctor fix failure reports with safe fences and redaction', () => {

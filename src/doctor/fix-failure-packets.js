@@ -371,8 +371,8 @@ function attachPacketMeta(packet, rawKey, allRawPaths = []) {
 
 function buildApplyFailurePacket(entry, meta, rollback, combinedRule = null) {
   const { homeDir, hmVersion, osMeta } = meta;
-  const plan = entry?.plan && typeof entry.plan === 'object' ? entry.plan : entry || {};
-  const result = entry?.result && typeof entry.result === 'object' ? entry.result : entry || {};
+  const plan = entry.plan && typeof entry.plan === 'object' ? entry.plan : entry;
+  const result = entry.result && typeof entry.result === 'object' ? entry.result : entry;
   const rawPaths = collectRawPaths(plan, result, entry);
   const profilePrefixes = extractProfilePrefixes(rawPaths);
   const kind = redactPacketText(combinedRule?.kind || result.kind || plan.kind || 'doctor', homeDir, 64, profilePrefixes) || 'doctor';
