@@ -403,8 +403,11 @@ function inspectSingleFileBundle(absPath) {
     }
   }
 
+  const rawBuf = Buffer.isBuffer(read.bytes) ? read.bytes : Buffer.from(read.raw, 'utf8');
+  const fileSha256 = sha256Hex(rawBuf);
+
   return buildInspectionResult({
-    format: 'single-file', bundlePath: absPath, bom, env, configs, integrityOk, secretScanClean, errors, warnings,
+    format: 'single-file', bundlePath: absPath, bom, env, configs, integrityOk, secretScanClean, errors, warnings, fileSha256,
   });
 }
 
@@ -616,16 +619,18 @@ function sanitizeInspectNetworkTls(rawTls) {
  *   secretScanClean: boolean,
  *   errors: string[],
  *   warnings: string[],
+ *   fileSha256?: string | null,
  * }} info
  */
 function buildInspectionResult(info) {
-  const { format, bundlePath, bom, env, configs, integrityOk, secretScanClean, errors, warnings } = info;
+  const { format, bundlePath, bom, env, configs, integrityOk, secretScanClean, errors, warnings, fileSha256 = null } = info;
   const components = Array.isArray(bom?.components) ? bom.components : [];
   const configKeys = Object.keys(configs);
   return {
     ok: errors.length === 0 && integrityOk,
     format,
     path: bundlePath,
+    ...(fileSha256 ? { fileSha256 } : {}),
     integrityOk,
     secretScanClean,
     schemaVersion: typeof env?.schemaVersion === 'number' ? env.schemaVersion : null,

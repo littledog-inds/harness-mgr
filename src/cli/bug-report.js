@@ -32,6 +32,61 @@ import {
 } from './shared.js';
 import { createCliProgress } from './progress.js';
 import { detectTroubleshootSessionGuard } from '../troubleshoot-session.js';
+import { inspectSingleFileReproForBugReport } from '../repro/bug-report-repro.js';
+import { isUncPath } from '../repro/overlay.js';
+
+function resolveCliReproBundle(rawPath, saveTarget = null, opts = {}) {
+  if (!rawPath) return null;
+  const trimmed = typeof rawPath === 'string' ? rawPath.trim() : '';
+  if (!trimmed || trimmed.includes('\0') || isUncPath(trimmed)) {
+    throw new CliError('Invalid `--repro-bundle` path (empty, null byte, or UNC path refused).', {
+      exitCode: 2,
+      code: 'INVALID_OPTION',
+      hint: 'Pass a local `--single-file` bundle from `hm repro capture --single-file --out <file>.hm-repro.json`.',
+    });
+  }
+  if (saveTarget) {
+    const absIn = path.resolve(trimmed);
+    const realIn = realpathSafe(absIn) || absIn;
+    const realOut = realpathSafe(saveTarget) || saveTarget;
+    let sameFile = process.platform === 'win32' ? realIn.toLowerCase() === realOut.toLowerCase() : realIn === realOut;
+    if (!sameFile) {
+      try {
+        const stIn = fs.lstatSync(absIn, { bigint: true });
+        const stOut = fs.lstatSync(saveTarget, { bigint: true });
+        if (stIn.dev === stOut.dev && stIn.ino === stOut.ino) sameFile = true;
+      } catch {
+        // Save target may not exist yet.
+      }
+    }
+    if (sameFile) {
+      throw new CliError('Refused to overwrite `--repro-bundle` input file with `--save`/`--output`.', {
+        exitCode: 2,
+        code: 'CONFLICTING_OPTIONS',
+        hint: 'Write the bug report to a different output path so the referenced `.hm-repro.json` bundle stays intact.',
+      });
+    }
+  }
+  const res = inspectSingleFileReproForBugReport(trimmed);
+  if (res.ok === false) {
+    throw new CliError(res.error, {
+      exitCode: 2,
+      code: 'INVALID_OPTION',
+      hint: 'Pass a valid `--single-file` bundle from `hm repro capture --single-file --out <file>.hm-repro.json`.',
+    });
+  }
+  if (opts.shareEnvironmentId === false && res.containsEnvironmentId) {
+    throw new CliError(
+      'Refused to reference `--repro-bundle`: bundle contains `environmentId` in config.json while `shareEnvironmentId` is disabled.',
+      {
+        exitCode: 2,
+        code: 'PRIVACY_CONFLICT',
+        hint: 'Recapture the bundle while `shareEnvironmentId` is disabled (`hm repro capture --single-file --out <file>.hm-repro.json`) so `environmentId` is omitted.',
+      }
+    );
+  }
+  return res.summary;
+}
 
 /**
  * @feature config-writes
@@ -202,6 +257,8 @@ export async function runBugReportCli(ctx, opts = {}) {
   const enabled = isBugReportEnabled(cfg);
   const saveToStdout = savePathRaw === '-';
   const saveTarget = savePathRaw !== null && !saveToStdout ? resolveSafeSavePath(savePathRaw) : null;
+  const reproBundle =
+    opts.reproBundle ?? resolveCliReproBundle(ctx.cliReproBundle ?? null, saveTarget, { shareEnvironmentId: cfg.shareEnvironmentId !== false });
   const expectedHash = saveTarget ? readFileHash(saveTarget) : null;
   const validatedCwd = ctx.cliCwd !== null && ctx.cliCwd !== undefined ? resolveSafeWorkspaceCwd(ctx.cliCwd) : process.cwd();
 
@@ -275,10 +332,7 @@ export async function runBugReportCli(ctx, opts = {}) {
     contextKind,
     titleOverride,
     userDescription: descOverride,
-    includeDiagnostics,
-    diagnosticScope,
-    diagnosticsBundle,
-    harnesses: opts.harnesses,
+    includeDiagnostics, diagnosticScope, diagnosticsBundle, reproBundle, harnesses: opts.harnesses,
     ecosystem: opts.ecosystem,
     config: cfg,
     doctorDiagnostics: opts.doctorDiagnostics, doctorFixFailures: opts.doctorFixFailures, doctorFixBatchSummary: opts.doctorFixBatchSummary,
@@ -307,6 +361,7 @@ export async function runBugReportCli(ctx, opts = {}) {
             includeDiagnostics: draft.includeDiagnostics,
             diagnosticScope: draft.diagnosticScope,
             bugReportEnabled: enabled,
+            ...(reproBundle ? { reproBundle } : {}),
             diagnostics: diagnosticsBundle,
           },
           null,
@@ -636,6 +691,7 @@ export async function runBugReportCli(ctx, opts = {}) {
           includeDiagnostics: draft.includeDiagnostics,
           diagnosticScope: draft.diagnosticScope,
           bugReportEnabled: enabled,
+          ...(reproBundle ? { reproBundle } : {}),
           ...(saveTarget ? { savedPath: saveTarget } : {}),
           diagnostics: diagnosticsBundle,
         },

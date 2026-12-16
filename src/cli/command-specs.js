@@ -50,7 +50,11 @@ export const VALUE_FLAGS = Object.freeze([
   Object.freeze({ flag: '--harness', metavar: '<id>', kind: 'string' }),
   Object.freeze({ flag: '--path', metavar: '<path>', kind: 'path' }),
   Object.freeze({ flag: '--cwd', metavar: '<dir>', kind: 'dir' }),
-  Object.freeze({ flag: '--format', metavar: '<text|json|github>', kind: 'enum', values: Object.freeze(['text', 'json', 'github']) }),
+  Object.freeze({
+    flag: '--format', metavar: '<format>', kind: 'enum',
+    values: Object.freeze(['text', 'json', 'github', 'ps1', 'sh', 'dockerfile']),
+    valuesByCommand: Object.freeze({ doctor: Object.freeze(['text', 'json', 'github']), repro: Object.freeze(['ps1', 'sh', 'dockerfile']) }),
+  }),
   Object.freeze({
     flag: '--scope',
     metavar: '<scope>',
@@ -104,6 +108,8 @@ export const VALUE_FLAGS = Object.freeze([
   Object.freeze({ flag: '--paths', metavar: '<list>', kind: 'string' }),
   Object.freeze({ flag: '--trigger', metavar: '<type>', kind: 'string' }),
   Object.freeze({ flag: '--dir', metavar: '<path>', kind: 'dir' }),
+  Object.freeze({ flag: '--emit-script', metavar: '<file>', kind: 'path', allowDash: true }),
+  Object.freeze({ flag: '--repro-bundle', metavar: '<path>', kind: 'path' }),
 ]);
 
 /** @type {Map<string, ValueFlagSpec>} */
@@ -157,7 +163,7 @@ export const FLAG_DESCRIPTIONS = {
   '--cwd': 'Target repository/workspace directory (<dir>)',
   '--usage': 'Show local daily/weekly token usage and estimated cost from on-disk session logs',
   '--days': 'Number of daily usage rows to show (<N>, 1-90; default 7)',
-  '--format': 'Output format for doctor audit (<text|json|github>)',
+  '--format': 'Output format: doctor audit (<text|json|github>) or `hm repro apply --provision` script (<ps1|sh|dockerfile>)',
   '--strict': 'Fail with exit code 1 on warnings as well as errors in CI/project doctor mode and `hm skills lint`',
   '--budget': 'Audit startup context budget and token estimates: duplicate paragraphs for `hm rules`; Always-Loaded vs. On-Demand skill and rule totals per harness for `hm skills`',
   '--effective': 'Show effective instruction/config file precedence (winning vs. shadowed) across Tier-1 harnesses',
@@ -285,6 +291,11 @@ export const FLAG_DESCRIPTIONS = {
   '--exec': 'Run an `hm` command inside the isolated repro sandbox (pass child args after `--`)',
   '--shell': 'Launch an environment-only replay shell with a [hm-repro] prompt (redirects env/PATH only; no OS filesystem/network isolation)',
   '--keep': 'Keep the temporary repro sandbox directory after `hm repro apply` exits',
+  '--provision': 'Generate a provisioning script or (with `--apply --i-understand-this-modifies-host`) provision a disposable VM/container from a repro bundle',
+  '--emit-script': 'Write the generated provisioning script (.ps1, .sh, or Dockerfile) to a file (`-` for stdout)',
+  '--i-understand-this-modifies-host': 'Explicit safety acknowledgement required alongside `hm repro apply --provision --apply`',
+  '--include-configs': 'Include bundle-relative redacted config copy steps in `--provision` scripts or restore them on `--apply` (with pre-backup and no-clobber default)',
+  '--repro-bundle': 'Reference a validated `--single-file` redacted `.hm-repro.json` bundle summary in `hm bug-report` (<path>)',
 };
 
 export const COMMAND_SPECS = [
@@ -819,8 +830,8 @@ export const COMMAND_SPECS = [
     aliases: ['bug', 'diagnostics'],
     group: 'Config & Tools',
     summary: 'Generate a strictly redacted diagnostic bundle and pre-filled GitHub bug report (read-only by default)',
-    usage: 'hm bug-report [--title <text>] [--description <text>] [--diagnostics|--no-diagnostics] [--scope focused|full] [--open|--gh [--yes|-y]] [--output|-o|--save <path>] [--cwd <dir>] [--json]',
-    allowedFlags: ['--title', '--description', '--diagnostics', '--no-diagnostics', '--scope', '--open', '--gh', '--yes', '-y', '--save', '--output', '-o', '--cwd', '--json'],
+    usage: 'hm bug-report [--title <text>] [--description <text>] [--diagnostics|--no-diagnostics] [--scope focused|full] [--repro-bundle <path>] [--open|--gh [--yes|-y]] [--output|-o|--save <path>] [--cwd <dir>] [--json]',
+    allowedFlags: ['--title', '--description', '--diagnostics', '--no-diagnostics', '--scope', '--repro-bundle', '--open', '--gh', '--yes', '-y', '--save', '--output', '-o', '--cwd', '--json'],
     maxPositionals: 0,
     examples: [
       'hm bug-report',
@@ -900,19 +911,19 @@ export const COMMAND_SPECS = [
     name: 'repro',
     aliases: [],
     group: 'Config & Tools',
-    summary: 'Capture, inspect, and replay portable redacted environment bundles in an isolated sandbox',
+    summary: 'Capture, inspect, replay in an isolated sandbox, or provision from portable redacted environment bundles',
     usage: 'hm repro <capture|inspect|apply> [args...]',
     allowedFlags: [
       '--out', '--output', '-o', '--single-file', '--no-configs', '--no-doctor', '--failed-only', '--online', '--note',
-      '--sandbox', '--dir', '--simulate-host', '--exec', '--shell', '--keep', '--json',
+      '--sandbox', '--dir', '--simulate-host', '--exec', '--shell', '--keep',
+      '--provision', '--emit-script', '--format', '--apply', '--i-understand-this-modifies-host', '--dry-run', '-n', '--include-configs', '--force', '-f', '--json',
     ],
     subactions: ['capture', 'inspect', 'apply'],
     examples: [
-      'hm repro capture --out <dir>',
-      'hm repro capture --single-file --out <file> --json',
-      'hm repro inspect <bundle-path> --json',
-      'hm repro apply <bundle-path> --sandbox --exec -- status --json',
-      'hm repro apply <bundle-path> --sandbox --simulate-host --shell',
+      'hm repro capture --out <dir>', 'hm repro capture --single-file --out <file> --json',
+      'hm repro inspect <bundle-path> --json', 'hm repro apply <bundle-path> --sandbox --exec -- status --json',
+      'hm repro apply <bundle-path> --provision --format sh --emit-script <file>',
+      'hm repro apply <bundle-path> --provision --format dockerfile --include-configs',
     ],
   },
   {
@@ -964,37 +975,3 @@ export const COMMAND_SPECS = [
     examples: ['hm version', 'hm --version'],
   },
 ];
-
-/** @returns {Record<string, string | null>} */
-export function createExtraFlagValues() {
-  return {
-    '--remote-listen': null, '--remote-tls-cert': null, '--remote-tls-key': null, '--remote-ttl': null,
-    '--url': null, '--token-file': null, '--ca': null, '--pid': null, '--session': null, '--session-file': null,
-    '--cols': null, '--rows': null, '--out': null, '--actions': null, '--thresholds': null, '--scenario': null,
-    '--tab': null, '--modal': null, '--text': null, '--on-drift': null, '--strategy': null, '--source': null,
-    '--repo': null, '--targets': null, '--harnesses': null, '--harness': null, '--path': null, '--trigger': null, '--show': null, '--preset': null, '--segments': null,
-    '--globs': null, '--paths': null, '--dir': null,
-  };
-}
-
-/** @param {Record<string, string | null>} extraVals */
-export function mapExtraFlagValues(extraVals) {
-  return {
-    cliShow: extraVals['--show'], cliRemoteListen: extraVals['--remote-listen'],
-    cliRemoteTlsCert: extraVals['--remote-tls-cert'], cliRemoteTlsKey: extraVals['--remote-tls-key'],
-    cliRemoteTtl: extraVals['--remote-ttl'], cliRemoteUrl: extraVals['--url'],
-    cliTokenFile: extraVals['--token-file'], cliCaFile: extraVals['--ca'],
-    cliPid: extraVals['--pid'], cliSessionFile: extraVals['--session-file'],
-    cliCols: extraVals['--cols'], cliOutPath: extraVals['--out'],
-    cliSoakActions: extraVals['--actions'], cliThresholdsPath: extraVals['--thresholds'],
-    cliScenario: extraVals['--scenario'], cliRows: extraVals['--rows'],
-    cliWaitTab: extraVals['--tab'], cliWaitModal: extraVals['--modal'],
-    cliWaitText: extraVals['--text'], cliOnDrift: extraVals['--on-drift'],
-    cliStrategy: extraVals['--strategy'], cliSource: extraVals['--source'],
-    cliSourceDir: extraVals['--repo'], cliTargets: extraVals['--targets'],
-    cliHarnesses: extraVals['--harnesses'], cliHarness: extraVals['--harness'],
-    cliPath: extraVals['--path'], cliTrigger: extraVals['--trigger'], cliPreset: extraVals['--preset'],
-    cliSegments: extraVals['--segments'], cliGlobs: extraVals['--globs'],
-    cliPaths: extraVals['--paths'], cliDir: extraVals['--dir'],
-  };
-}

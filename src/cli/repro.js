@@ -10,6 +10,7 @@ import { isOfflineMode } from '../net.js';
 import { resolveAuthoritativeWindowsSystemRoot } from '../platform.js';
 import { captureReproBundle } from '../repro/capture.js';
 import { inspectReproBundle } from '../repro/inspect.js';
+import { executeReproProvision } from '../repro/provision-apply.js';
 import {
   prepareReproSandbox,
   runReproSandboxExec,
@@ -52,6 +53,33 @@ export function extractExecPassthroughArgs(rawArgs) {
   return { hasDoubleDash: true, afterDoubleDash: rawArgs.slice(idx + 1) };
 }
 
+const APPLY_ONLY_REPRO_FLAGS = [
+  '--sandbox', '--dir', '--simulate-host', '--exec', '--shell', '--keep',
+  '--provision', '--emit-script', '--format', '--apply', '--i-understand-this-modifies-host',
+  '--include-configs', '--dry-run', '-n', '--force', '-f',
+];
+
+const CAPTURE_ONLY_REPRO_FLAGS = [
+  '--single-file', '--no-configs', '--no-doctor', '--failed-only', '--online',
+  '--out', '--output', '-o', '--note',
+];
+
+/**
+ * Reject `apply`-only flags when passed to `hm repro capture` or `hm repro inspect`.
+ *
+ * @param {Set<string>} flags
+ * @param {'capture' | 'inspect'} subcommand
+ */
+function assertNoApplyOnlyFlags(flags, subcommand) {
+  const disallowed = APPLY_ONLY_REPRO_FLAGS.filter((f) => flags.has(f));
+  if (disallowed.length > 0) {
+    throw new CliError(
+      `Option(s) ${disallowed.map((f) => `\`${f}\``).join(', ')} are only supported with \`hm repro apply\`, not \`hm repro ${subcommand}\`.`,
+      { exitCode: 2, code: 'INVALID_OPTION' }
+    );
+  }
+}
+
 /**
  * Handle `hm repro capture`.
  *
@@ -60,6 +88,7 @@ export function extractExecPassthroughArgs(rawArgs) {
 async function runReproCapture(ctx) {
   const { flags, signal } = ctx;
   throwIfAborted(signal);
+  assertNoApplyOnlyFlags(flags, 'capture');
   const online = flags.has('--online');
   const singleFile = flags.has('--single-file');
   const includeConfigs = !flags.has('--no-configs');
@@ -222,6 +251,7 @@ async function runReproCapture(ctx) {
  * @param {string | undefined} bundlePath
  */
 function runReproInspect(ctx, bundlePath) {
+  assertNoApplyOnlyFlags(ctx.flags, 'inspect');
   if (!bundlePath) {
     throw new CliError('Missing required `<bundle-path>` for `hm repro inspect`.', {
       exitCode: 2,
@@ -255,7 +285,180 @@ function runReproInspect(ctx, bundlePath) {
 }
 
 /**
- * Handle `hm repro apply <bundle-path> --sandbox [...]`.
+ * Format and print human-readable post-provision SBOM fidelity diff.
+ *
+ * @param {any} fidelity
+ */
+function printHumanFidelityDiff(fidelity) {
+  if (!fidelity?.summary) return;
+  const s = fidelity.summary;
+  console.log(
+    `${c.bold('Post-Provision SBOM Fidelity Diff:')} exact-match=${c.green(String(s.exactMatch))} | version-drift=${c.yellow(String(s.versionDrift))} | source-drift=${c.yellow(String(s.sourceDrift))} | missing=${c.red(String(s.missing))} | manual-only=${c.gray(String(s.manualOnly))}`
+  );
+  for (const item of fidelity.items || []) {
+    const label = cleanSingleLine(item.bomRef || item.name || 'unknown');
+    const verInfo =
+      item.expectedVersion || item.actualVersion
+        ? ` (expected: ${cleanSingleLine(item.expectedVersion || 'any')}, actual: ${cleanSingleLine(item.actualVersion || 'none')})`
+        : '';
+    const srcInfo =
+      item.status === 'source-drift'
+        ? ` [source: ${cleanSingleLine(item.expectedSource)} -> ${cleanSingleLine(item.actualSource || 'unknown')}]`
+        : '';
+    const tag =
+      item.status === 'exact-match'
+        ? c.green('[exact-match]')
+        : item.status === 'version-drift'
+          ? c.yellow('[version-drift]')
+          : item.status === 'source-drift'
+            ? c.yellow('[source-drift]')
+            : item.status === 'missing'
+              ? c.red('[missing]')
+              : c.gray('[manual-only]');
+    console.log(`  ${tag} ${label}${verInfo}${srcInfo}`);
+  }
+}
+
+/**
+ * Handle `hm repro apply <bundle-path> --provision [...]`.
+ *
+ * @param {any} ctx
+ * @param {string} bundlePath
+ */
+async function runReproProvision(ctx, bundlePath) {
+  const { flags, signal } = ctx;
+  const sandboxOnlyFlags = ['--exec', '--shell', '--keep', '--dir', '--simulate-host'].filter((f) => flags.has(f));
+  if (sandboxOnlyFlags.length > 0) {
+    throw new CliError(`Option(s) ${sandboxOnlyFlags.map((f) => `\`${f}\``).join(', ')} cannot be combined with \`--provision\`.`, {
+      exitCode: 2,
+      code: 'CONFLICTING_OPTIONS',
+    });
+  }
+
+  const isJson = flags.has('--json');
+  const wantsApply = flags.has('--apply') && !ctx.dryRun;
+  if (wantsApply && ctx.cliEmitScript === '-') {
+    throw new CliError('Option `--emit-script -` (stdout) cannot be combined with `--apply`.', {
+      exitCode: 2,
+      code: 'CONFLICTING_OPTIONS',
+      hint: 'Pass a file path to `--emit-script <file>`, or omit `--apply` to write the script to stdout.',
+    });
+  }
+  const cfg = loadConfigReadOnly();
+  let res;
+  try {
+    res = await executeReproProvision(bundlePath, {
+      format: ctx.cliFormat || null,
+      emitScript: ctx.cliEmitScript || null,
+      apply: wantsApply,
+      dryRun: ctx.dryRun,
+      iUnderstandThisModifiesHost: flags.has('--i-understand-this-modifies-host'),
+      includeConfigs: flags.has('--include-configs'),
+      force: flags.has('--force') || flags.has('-f'),
+      offline: flags.has('--offline'),
+      configOffline: cfg.offlineMode === true,
+      signal,
+      discoveryRoots: ctx.discoveryRoots,
+      onLine: (line, isErr) => {
+        if (isJson || ctx.quietMode) return;
+        const text = `${cleanSingleLine(line)}\n`;
+        if (isErr) process.stderr.write(text);
+        else process.stdout.write(text);
+      },
+    });
+  } catch (err) {
+    if (isAbortError(err) || signal?.aborted) throw err;
+    throw new CliError(err?.message || String(err), {
+      exitCode: err?.code === 'EINVAL' ? 2 : 1,
+      code: err?.code || 'REPRO_PROVISION_FAILED',
+    });
+  }
+
+  if (!res.ok && res.exitCode === 2) {
+    if (isJson) {
+      console.log(
+        JSON.stringify(
+          {
+            ok: false,
+            code: res.code || 'INVALID_OPTION',
+            error: res.error,
+            ...(Array.isArray(res.errors) ? { errors: res.errors } : {}),
+            ...(Array.isArray(res.rejected) ? { rejected: res.rejected } : {}),
+            ...(res.hint ? { hint: res.hint } : {}),
+          },
+          null,
+          2
+        )
+      );
+      process.exitCode = 2;
+      return;
+    }
+    throw new CliError(res.error || 'Provisioning request refused.', {
+      exitCode: 2,
+      code: res.code || 'INVALID_OPTION',
+      ...(res.hint ? { hint: res.hint } : {}),
+    });
+  }
+
+  if (res.mode === 'dry-run') {
+    if (isJson) {
+      console.log(JSON.stringify(res, null, 2));
+      return;
+    }
+    if (ctx.cliEmitScript === '-') {
+      process.stdout.write(res.script);
+      return;
+    }
+    if (res.emittedScriptPath) {
+      console.log(`${c.green('Emitted provisioning script')} (${cleanSingleLine(res.format)}): ${cleanSingleLine(res.emittedScriptPath)}`);
+      console.log(
+        `  steps: ${res.plan.steps.length} | manual: ${res.plan.manualSteps.length} | configs: ${res.plan.configSteps.length} | inactive skipped: ${res.plan.skippedInactive.length}`
+      );
+      console.log(c.gray('Review the generated script before running it on a disposable VM, WSL distro, or container.'));
+      return;
+    }
+    console.log(
+      `${c.bold('Provisioning Plan (dry-run)')} (${cleanSingleLine(res.format)}): ${res.plan.steps.length} step(s), ${res.plan.manualSteps.length} manual, ${res.plan.configSteps.length} config(s)`
+    );
+    process.stdout.write(`${res.script}`);
+    return;
+  }
+
+  process.exitCode = res.exitCode ?? (res.ok ? 0 : 1);
+  if (isJson) {
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+
+  const stepOk = (res.executedSteps || []).filter((s) => s.ok).length;
+  const stepTotal = (res.executedSteps || []).length;
+  console.log(`${c.bold('Provisioning Apply:')} ${stepOk}/${stepTotal} package step(s) succeeded`);
+  for (const st of res.executedSteps || []) {
+    const badge = st.ok ? c.green('ok') : c.red('failed');
+    console.log(`  [${badge}] ${cleanSingleLine(`${st.command} ${st.args.join(' ')}`)}${st.error ? ` — ${cleanSingleLine(st.error)}` : ''}`);
+  }
+  if (res.plan?.includeConfigs) {
+    const written = (res.configResults || []).filter((r) => r.status === 'written' || r.status === 'overwritten').length;
+    const skipped = (res.configResults || []).filter((r) => r.status === 'skipped-exists').length;
+    console.log(
+      `  configs: ${written} written, ${skipped} skipped (existing)${res.backupId ? ` | pre-backup: ${cleanSingleLine(res.backupId)}` : ''}`
+    );
+    if (res.backupError) {
+      process.stderr.write(`${cErr.red('Config pre-backup error:')} ${cleanSingleLine(res.backupError)}\n`);
+    }
+    for (const cfgErr of res.configErrors || []) {
+      process.stderr.write(`${cErr.red('Config restore error:')} ${cleanSingleLine(cfgErr)}\n`);
+    }
+  }
+  if (res.fidelityDiff) {
+    printHumanFidelityDiff(res.fidelityDiff);
+  } else if (res.postSbomError) {
+    console.log(`${c.yellow('Post-provision SBOM scan failed:')} ${cleanSingleLine(res.postSbomError)}`);
+  }
+}
+
+/**
+ * Handle `hm repro apply <bundle-path> --sandbox|--provision [...]`.
  *
  * @param {any} ctx
  * @param {string | undefined} bundlePath
@@ -268,15 +471,48 @@ async function runReproApply(ctx, bundlePath) {
     throw new CliError('Missing required `<bundle-path>` for `hm repro apply`.', {
       exitCode: 2,
       code: 'MISSING_ARGUMENT',
-      usage: 'hm repro apply <bundle-path> --sandbox [--dir <path>] [--simulate-host] [--exec -- <hm-args...>] [--shell] [--keep] [--json]',
+      usage: 'hm repro apply <bundle-path> --sandbox|--provision [options]',
     });
   }
-  if (!flags.has('--sandbox')) {
+  const hasSandbox = flags.has('--sandbox');
+  const hasProvision = flags.has('--provision');
+  if (hasSandbox && hasProvision) {
+    throw new CliError('Options `--sandbox` and `--provision` cannot be combined on `hm repro apply`.', {
+      exitCode: 2,
+      code: 'CONFLICTING_OPTIONS',
+    });
+  }
+  if (!hasSandbox && !hasProvision) {
     const runPrefix = process.platform === 'win32' ? 'Run (PowerShell):' : 'Run:';
-    throw new CliError('`hm repro apply` requires `--sandbox` to prevent modifying the host environment.', {
+    throw new CliError('`hm repro apply` requires `--sandbox` (isolated replay) or `--provision` (script emission / guarded host apply).', {
       exitCode: 2,
       code: 'SANDBOX_REQUIRED',
       hint: `${runPrefix} hm repro apply ${quoteShellDisplayArg(bundlePath)} --sandbox --exec -- status`,
+    });
+  }
+  const captureOnly = CAPTURE_ONLY_REPRO_FLAGS.filter((f) => flags.has(f));
+  if (captureOnly.length > 0) {
+    const usedOut = captureOnly.some((f) => f === '--out' || f === '--output' || f === '-o');
+    throw new CliError(
+      `Option(s) ${captureOnly.map((f) => `\`${f}\``).join(', ')} are only supported with \`hm repro capture\`, not \`hm repro apply\`.`,
+      {
+        exitCode: 2,
+        code: 'INVALID_OPTION',
+        ...(usedOut && hasProvision ? { hint: 'Use `--emit-script <file>` to write a provisioning script.' } : {}),
+      }
+    );
+  }
+  if (hasProvision) {
+    await runReproProvision(ctx, bundlePath);
+    return;
+  }
+  const provisionOnlyFlags = ['--emit-script', '--format', '--apply', '--i-understand-this-modifies-host', '--include-configs', '--dry-run', '-n', '--force', '-f'].filter(
+    (f) => flags.has(f)
+  );
+  if (provisionOnlyFlags.length > 0) {
+    throw new CliError(`Option(s) ${provisionOnlyFlags.map((f) => `\`${f}\``).join(', ')} require \`--provision\` and cannot be combined with \`--sandbox\`.`, {
+      exitCode: 2,
+      code: 'CONFLICTING_OPTIONS',
     });
   }
   const hasExec = flags.has('--exec');

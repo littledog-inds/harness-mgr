@@ -235,6 +235,9 @@ Preview actions without making changes
 .B \-\-effective
 Show effective instruction/config file precedence (winning vs. shadowed) across Tier\-1 harnesses
 .TP
+.B \-\-emit\-script
+Write the generated provisioning script (.ps1, .sh, or Dockerfile) to a file (`\-` for stdout)
+.TP
 .B \-\-exact
 Opt\-in for `backup restore`: also remove files added after the snapshot inside captured directory groups (captured in pre\-restore backup first)
 .TP
@@ -260,7 +263,7 @@ Proceed even if a safety check fails (release check, or the backup before a dest
 Run `hm remote spawn` in the foreground instead of detaching
 .TP
 .B \-\-format
-Output format for doctor audit (<text|json|github>)
+Output format: doctor audit (<text|json|github>) or `hm repro apply \-\-provision` script (<ps1|sh|dockerfile>)
 .TP
 .B \-\-geometry
 Audit the `hm remote screen` layout: torn borders, overflows, truncations, leaks
@@ -289,8 +292,14 @@ Let `dotfiles protect` also write a git pre\-commit hook that blocks commits wit
 .B \-\-http
 Enable loopback HTTP(S) remote control for `hm remote spawn`
 .TP
+.B \-\-i\-understand\-this\-modifies\-host
+Explicit safety acknowledgement required alongside `hm repro apply \-\-provision \-\-apply`
+.TP
 .B \-\-idle
 Wait until the remote TUI finishes loading and busy work
+.TP
+.B \-\-include\-configs
+Include bundle\-relative redacted config copy steps in `\-\-provision` scripts or restore them on `\-\-apply` (with pre\-backup and no\-clobber default)
 .TP
 .B \-\-include\-manual
 Let `backup prune` remove old manual snapshots too (pinned ones are always kept)
@@ -379,6 +388,9 @@ Curated canonical statusline preset for `hm statusline sync` (<minimal|standard|
 .B \-\-project
 Run a fast, read\-only, repo\-only project audit without scanning home directories or WSL
 .TP
+.B \-\-provision
+Generate a provisioning script or (with `\-\-apply \-\-i\-understand\-this\-modifies\-host`) provision a disposable VM/container from a repro bundle
+.TP
 .B \-\-prune
 On `hm rules sync`, remove previously synced targets that this run no longer selects (needs `\-\-targets` or `\-\-all`; unmodified copies are backed up, then deleted; their baselines are dropped)
 .TP
@@ -408,6 +420,9 @@ Output a strictly redacted Markdown diagnostic report
 .TP
 .B \-\-report\-failures
 Build redacted bug\-report draft(s) for failed or unverified Doctor fixes (requires `\-\-fix`; respects `\-\-offline` and `hm bug\-report` confirmation)
+.TP
+.B \-\-repro\-bundle
+Reference a validated `\-\-single\-file` redacted `.hm\-repro.json` bundle summary in `hm bug\-report` (<path>)
 .TP
 .B \-\-reset
 Clear saved settings\-advisor decisions and review markers in `hm setup` so all applicable recommendations appear again
@@ -593,12 +608,12 @@ Create, inspect, log, diff, restore, rollback, pin, export, import, prune, and v
 .br
 \ \ hm backup import ./backup\-export
 .TP
-.B hm bug\-report [\-\-title <text>] [\-\-description <text>] [\-\-diagnostics|\-\-no\-diagnostics] [\-\-scope focused|full] [\-\-open|\-\-gh [\-\-yes|\-y]] [\-\-output|\-o|\-\-save <path>] [\-\-cwd <dir>] [\-\-json]
+.B hm bug\-report [\-\-title <text>] [\-\-description <text>] [\-\-diagnostics|\-\-no\-diagnostics] [\-\-scope focused|full] [\-\-repro\-bundle <path>] [\-\-open|\-\-gh [\-\-yes|\-y]] [\-\-output|\-o|\-\-save <path>] [\-\-cwd <dir>] [\-\-json]
 Generate a strictly redacted diagnostic bundle and pre\-filled GitHub bug report (read\-only by default)
 .br
 \fBAliases:\fR bug, diagnostics
 .br
-\fBOptions:\fR \-\-title, \-\-description, \-\-diagnostics, \-\-no\-diagnostics, \-\-scope, \-\-open, \-\-gh, \-\-yes, \-y, \-\-save, \-\-output, \-o, \-\-cwd, \-\-json
+\fBOptions:\fR \-\-title, \-\-description, \-\-diagnostics, \-\-no\-diagnostics, \-\-scope, \-\-repro\-bundle, \-\-open, \-\-gh, \-\-yes, \-y, \-\-save, \-\-output, \-o, \-\-cwd, \-\-json
 .br
 \fBExamples:\fR
 .br
@@ -1104,9 +1119,9 @@ Repair broken harness environments and verify with doctor
 \ \ hm repair \-\-all \-\-dry\-run
 .TP
 .B hm repro <capture|inspect|apply> [args...]
-Capture, inspect, and replay portable redacted environment bundles in an isolated sandbox
+Capture, inspect, replay in an isolated sandbox, or provision from portable redacted environment bundles
 .br
-\fBOptions:\fR \-\-out, \-\-output, \-o, \-\-single\-file, \-\-no\-configs, \-\-no\-doctor, \-\-failed\-only, \-\-online, \-\-note, \-\-sandbox, \-\-dir, \-\-simulate\-host, \-\-exec, \-\-shell, \-\-keep, \-\-json
+\fBOptions:\fR \-\-out, \-\-output, \-o, \-\-single\-file, \-\-no\-configs, \-\-no\-doctor, \-\-failed\-only, \-\-online, \-\-note, \-\-sandbox, \-\-dir, \-\-simulate\-host, \-\-exec, \-\-shell, \-\-keep, \-\-provision, \-\-emit\-script, \-\-format, \-\-apply, \-\-i\-understand\-this\-modifies\-host, \-\-dry\-run, \-n, \-\-include\-configs, \-\-force, \-f, \-\-json
 .br
 \fBExamples:\fR
 .br
@@ -1118,7 +1133,9 @@ Capture, inspect, and replay portable redacted environment bundles in an isolate
 .br
 \ \ hm repro apply <bundle\-path> \-\-sandbox \-\-exec \-\- status \-\-json
 .br
-\ \ hm repro apply <bundle\-path> \-\-sandbox \-\-simulate\-host \-\-shell
+\ \ hm repro apply <bundle\-path> \-\-provision \-\-format sh \-\-emit\-script <file>
+.br
+\ \ hm repro apply <bundle\-path> \-\-provision \-\-format dockerfile \-\-include\-configs
 .TP
 .B hm rules [sync|lazy\-load [<file>|\-\-all]] [\-\-budget|\-\-effective] [\-\-cwd <dir>] [\-\-source <path>] [\-\-targets <list>|\-\-all] [\-\-prune] [\-\-on\-drift <keep\-local|pull|overwrite>] [\-\-globs <list>] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-plain|\-\-json]
 List detected agent rules/instruction files, audit startup context budget, inspect effective precedence, sync canonical AGENTS.md, or convert eager Cursor .mdc rules to glob\-scoped lazy loading

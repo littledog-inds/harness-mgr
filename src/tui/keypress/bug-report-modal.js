@@ -33,6 +33,7 @@ export async function handleBugReportModalKeypress(ctx, str, key) {
     closeBugReportModal,
     toggleBugReportDiagnostics,
     toggleBugReportGuid,
+    toggleBugReportReproBundle,
     updateBugReportDescription,
     submitBugReportBrowser,
     submitBugReportGh,
@@ -132,18 +133,22 @@ export async function handleBugReportModalKeypress(ctx, str, key) {
     }
     return true;
   }
-  if (!bm.submitting && str === 'e') {
+  if (!bm.submitting && !bm.capturingRepro && str === 'e') {
     bm.editingDescription = true;
     bm.editBuffer = String(bm.description || '');
     render();
     return true;
   }
-  if (!bm.submitting && str === 'd') {
+  if (!bm.submitting && !bm.capturingRepro && str === 'd') {
     toggleBugReportDiagnostics?.(bm);
     return true;
   }
-  if (!bm.submitting && str === 'u') {
+  if (!bm.submitting && !bm.capturingRepro && str === 'u') {
     toggleBugReportGuid?.(bm);
+    return true;
+  }
+  if (!bm.submitting && !bm.capturingRepro && str === 'r') {
+    await toggleBugReportReproBundle?.(bm);
     return true;
   }
   if (handleDoctorFixReportNav(bm, str, key, actions)) return true;
@@ -170,19 +175,19 @@ export async function handleBugReportModalKeypress(ctx, str, key) {
   }
   const justCommittedEdit =
     Number.isFinite(bm._lastEditCommitAt) && Date.now() - bm._lastEditCommitAt < 25;
-  if (!bm.submitting && !justCommittedEdit && (str === 'o' || isEnterKey(key, str))) {
+  if (!bm.submitting && !bm.capturingRepro && !justCommittedEdit && (str === 'o' || isEnterKey(key, str))) {
     if (typeof submitBugReportBrowser === 'function') {
       await submitBugReportBrowser(bm);
     }
     return true;
   }
-  if (!bm.submitting && !justCommittedEdit && str === 'g') {
+  if (!bm.submitting && !bm.capturingRepro && !justCommittedEdit && str === 'g') {
     if (typeof submitBugReportGh === 'function') {
       await submitBugReportGh(bm);
     }
     return true;
   }
-  if (!bm.submitting && !justCommittedEdit && str === 'i') {
+  if (!bm.submitting && !bm.capturingRepro && !justCommittedEdit && str === 'i') {
     if (typeof installGhFromBugReport === 'function') {
       await installGhFromBugReport(bm);
     }

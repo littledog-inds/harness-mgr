@@ -1569,6 +1569,7 @@ export function renderBugReportModal(bm, totalW, totalH, opts = null) {
     innerW >= 80 ? `Diagnostics: ${DIAGNOSTIC_SCOPE_LABELS[diagScope]}` : `Diag: ${diagScope}`;
   const diagBadge = diagOn ? theme.ok(diagText) : theme.muted(diagText);
   const guidBadge = guidOn ? theme.ok('GUID: ON') : theme.muted('GUID: OFF');
+  const reproBadge = bm?.capturingRepro ? ` ${theme.muted(sep)} ${theme.accent('Repro: capturing...')}` : bm?.reproBundle ? ` ${theme.muted(sep)} ${theme.ok('Repro: ON')}` : '';
   const ghBadge = !enabled
     ? theme.warn('submission disabled in Preferences')
     : bm?.submitting
@@ -1597,7 +1598,7 @@ export function renderBugReportModal(bm, totalW, totalH, opts = null) {
   const fixHint = formatDoctorFixModalHint(bm, isAscii);
   const headerLines = [
     clipHeader(` ${theme.muted('Title:')} ${c.bold(theme.text(safeTitle))}`),
-    clipHeader(` ${theme.muted('Source:')} ${theme.accent2(contextLabel)} ${theme.muted(sep)} ${diagBadge} ${theme.muted(sep)} ${guidBadge} ${theme.muted(sep)} ${ghBadge}`),
+    clipHeader(` ${theme.muted('Source:')} ${theme.accent2(contextLabel)} ${theme.muted(sep)} ${diagBadge} ${theme.muted(sep)} ${guidBadge}${reproBadge} ${theme.muted(sep)} ${ghBadge}`),
     ...(fixHint ? [clipHeader(` ${theme.accent2(fixHint)}`)] : []),
   ];
 
@@ -1708,6 +1709,7 @@ export function renderBugReportModal(bm, totalW, totalH, opts = null) {
 
   const diagSeg = `${theme.keyCap('d')} ${diagOn ? theme.ok(`diag:${diagScope}`) : theme.subtle('diag')}`;
   const guidSeg = `${theme.keyCap('u')} ${guidOn ? theme.ok('guid:on') : theme.subtle('guid:off')}`;
+  const reproSeg = `${theme.keyCap('r')} ${bm?.capturingRepro ? theme.accent('repro...') : bm?.reproBundle ? theme.ok('repro:on') : theme.subtle('repro')}`;
   const editSeg = `${theme.keyCap('e')} ${theme.accent2('edit')}`;
   const makeCand = (prefix, suffix) => ({
     prefix,
@@ -1741,65 +1743,32 @@ export function renderBugReportModal(bm, totalW, totalH, opts = null) {
     ];
   } else if (!enabled || isOffline) {
     footerCandidates = [
-      makeCand(' ', `  ${diagSeg}  ${guidSeg}  ${theme.keyCap('c')} ${c.bold(theme.ok('Copy'))}  ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('Esc')} ${theme.text('close')}`),
-      makeCand(' ', `  ${diagSeg}  ${guidSeg}  ${theme.keyCap('c')} ${c.bold(theme.ok('Copy'))}  ${theme.keyCap('Esc')} ${theme.text('close')}`),
+      makeCand(' ', `  ${diagSeg}  ${guidSeg}  ${reproSeg}  ${theme.keyCap('c')} ${c.bold(theme.ok('Copy'))}  ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('Esc')} ${theme.text('close')}`),
+      makeCand(' ', `  ${diagSeg}  ${guidSeg}  ${reproSeg}  ${theme.keyCap('c')} ${c.bold(theme.ok('Copy'))}  ${theme.keyCap('Esc')} ${theme.text('close')}`),
       makeCand(' ', `  ${theme.keyCap('c')} ${c.bold(theme.ok('Copy'))}  ${theme.keyCap('Esc')} ${theme.text('close')}`),
     ];
   } else if (ghReady) {
     footerCandidates = [
-      makeCand(
-        ` ${theme.keyCap('o')}/${theme.keyCap('Enter')} ${c.bold(theme.ok('Browser'))}  ${theme.keyCap('g')} ${theme.accent2('gh issue')}  `,
-        `  ${diagSeg}  ${guidSeg}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('Esc')} ${theme.text('close')}`
-      ),
-      makeCand(
-        ` ${theme.keyCap('o')} ${c.bold(theme.ok('Browser'))}  ${theme.keyCap('g')} ${theme.accent2('gh')}  `,
-        `  ${diagSeg}  ${guidSeg}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`
-      ),
-      makeCand(
-        ` ${theme.keyCap('o')} ${theme.ok('Web')}  ${theme.keyCap('g')} ${theme.accent2('gh')}  `,
-        `  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`
-      ),
+      makeCand(` ${theme.keyCap('o')}/${theme.keyCap('Enter')} ${c.bold(theme.ok('Browser'))}  ${theme.keyCap('g')} ${theme.accent2('gh issue')}  `, `  ${diagSeg}  ${guidSeg}  ${reproSeg}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('Esc')} ${theme.text('close')}`),
+      makeCand(` ${theme.keyCap('o')} ${c.bold(theme.ok('Browser'))} ${theme.keyCap('g')} ${theme.accent2('gh')} `, ` ${diagSeg} ${guidSeg} ${reproSeg} ${theme.keyCap('c')} ${theme.subtle('copy')} ${theme.keyCap('Esc')} ${theme.text('close')}`),
+      makeCand(` ${theme.keyCap('o')} ${theme.ok('Web')}  ${theme.keyCap('g')} ${theme.accent2('gh')}  `, `  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`),
     ];
   } else if (ghTimedOut) {
     footerCandidates = [
-      makeCand(
-        ` ${theme.keyCap('o')}/${theme.keyCap('Enter')} ${c.bold(theme.ok('Browser'))}  ${theme.keyCap('g')} ${theme.warn('retry gh')}  `,
-        `  ${diagSeg}  ${guidSeg}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('Esc')} ${theme.text('close')}`
-      ),
-      makeCand(
-        ` ${theme.keyCap('o')} ${c.bold(theme.ok('Browser'))}  ${theme.keyCap('g')} ${theme.warn('retry gh')}  `,
-        `  ${guidSeg}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`
-      ),
+      makeCand(` ${theme.keyCap('o')}/${theme.keyCap('Enter')} ${c.bold(theme.ok('Browser'))}  ${theme.keyCap('g')} ${theme.warn('retry gh')}  `, `  ${diagSeg}  ${guidSeg}  ${reproSeg}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('Esc')} ${theme.text('close')}`),
+      makeCand(` ${theme.keyCap('o')} ${c.bold(theme.ok('Browser'))} ${theme.keyCap('g')} ${theme.warn('retry')} `, ` ${guidSeg} ${reproSeg} ${theme.keyCap('c')} ${theme.subtle('copy')} ${theme.keyCap('Esc')} ${theme.text('close')}`),
     ];
   } else if (ghUnavailable && hasGhInstaller) {
     footerCandidates = [
-      makeCand(
-        ` ${theme.keyCap('o')}/${theme.keyCap('Enter')} ${c.bold(theme.ok('Browser'))}  ${theme.keyCap('i')} ${theme.accent2('Install gh')}  `,
-        `  ${diagSeg}  ${guidSeg}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('Esc')} ${theme.text('close')}`
-      ),
-      makeCand(
-        ` ${theme.keyCap('o')} ${c.bold(theme.ok('Browser'))}  ${theme.keyCap('i')} ${theme.accent2('Install gh')}  `,
-        `  ${diagSeg}  ${guidSeg}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`
-      ),
-      makeCand(
-        ` ${theme.keyCap('o')} ${theme.ok('Web')}  ${theme.keyCap('i')} ${theme.accent2('gh')}  `,
-        `  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`
-      ),
+      makeCand(` ${theme.keyCap('o')}/${theme.keyCap('Enter')} ${c.bold(theme.ok('Browser'))}  ${theme.keyCap('i')} ${theme.accent2('Install gh')}  `, `  ${diagSeg}  ${guidSeg}  ${reproSeg}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('Esc')} ${theme.text('close')}`),
+      makeCand(` ${theme.keyCap('o')} ${c.bold(theme.ok('Browser'))} ${theme.keyCap('i')} ${theme.accent2('Install gh')} `, ` ${diagSeg} ${guidSeg} ${reproSeg} ${theme.keyCap('c')} ${theme.subtle('copy')} ${theme.keyCap('Esc')} ${theme.text('close')}`),
+      makeCand(` ${theme.keyCap('o')} ${theme.ok('Web')}  ${theme.keyCap('i')} ${theme.accent2('Install gh')}  `, `  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`),
     ];
   } else {
     footerCandidates = [
-      makeCand(
-        ` ${theme.keyCap('o')}/${theme.keyCap('Enter')} ${c.bold(theme.ok('Open in Browser'))}  `,
-        `  ${diagSeg}  ${guidSeg}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('Esc')} ${theme.text('close')}`
-      ),
-      makeCand(
-        ` ${theme.keyCap('o')} ${c.bold(theme.ok('Browser'))}  `,
-        `  ${diagSeg}  ${guidSeg}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('Esc')} ${theme.text('close')}`
-      ),
-      makeCand(
-        ` ${theme.keyCap('o')} ${theme.ok('Web')}  `,
-        `  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`
-      ),
+      makeCand(` ${theme.keyCap('o')}/${theme.keyCap('Enter')} ${c.bold(theme.ok('Open in Browser'))}  `, `  ${diagSeg}  ${guidSeg}  ${reproSeg}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('Esc')} ${theme.text('close')}`),
+      makeCand(` ${theme.keyCap('o')} ${c.bold(theme.ok('Browser'))} `, ` ${diagSeg} ${guidSeg} ${reproSeg} ${theme.keyCap('c')} ${theme.subtle('copy')} ${theme.keyCap('Esc')} ${theme.text('close')}`),
+      makeCand(` ${theme.keyCap('o')} ${theme.ok('Web')}  `, `  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`),
     ];
   }
   const picked =

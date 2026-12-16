@@ -138,7 +138,7 @@ function buildHarnessComponents(h, ctx, hmVersion) {
   const anonName = anonymizeReproText(h.name || h.id || 'unknown', ctx);
   const baseId = safeRefSeg(anonId);
 
-  /** @type {Array<{ active: boolean, slot: number, path: string, version: string, source: string, pkgMgr: string, pkgName: string, inPath: boolean, arch: string, archMismatch: boolean, health: string }>} */
+  /** @type {Array<{ active: boolean, slot: number, path: string, version: string, source: string, pkgMgr: string, pkgName: string, inPath: boolean, arch: string, archMismatch: boolean, health: string, isLocal: boolean, localRegistrySpecValid: boolean | null }>} */
   const slots = [
     {
       active: true,
@@ -152,6 +152,12 @@ function buildHarnessComponents(h, ctx, hmVersion) {
       arch: h.arch || '',
       archMismatch: Boolean(h.archMismatch),
       health: h.health || 'ok',
+      isLocal:
+        Boolean(h.localPackageManager) ||
+        h.localRegistrySpecValid === false ||
+        /^local\b/i.test(String(h.source || '')) ||
+        /(?:^|[\\/])node_modules[\\/]\.bin(?:[\\/]|$)/i.test(String(h.activePath || '')),
+      localRegistrySpecValid: typeof h.localRegistrySpecValid === 'boolean' ? h.localRegistrySpecValid : null,
     },
   ];
 
@@ -171,6 +177,12 @@ function buildHarnessComponents(h, ctx, hmVersion) {
       arch: dup.arch || '',
       archMismatch: Boolean(dup.archMismatch),
       health: 'shadowed',
+      isLocal:
+        Boolean(dup.localPackageManager) ||
+        dup.localRegistrySpecValid === false ||
+        /^local\b/i.test(String(dup.source || '')) ||
+        /(?:^|[\\/])node_modules[\\/]\.bin(?:[\\/]|$)/i.test(String(dup.path || '')),
+      localRegistrySpecValid: typeof dup.localRegistrySpecValid === 'boolean' ? dup.localRegistrySpecValid : null,
     });
   }
 
@@ -191,6 +203,8 @@ function buildHarnessComponents(h, ctx, hmVersion) {
     if (slot.arch) pushProp(props, 'hm:arch', slot.arch);
     if (slot.archMismatch) pushProp(props, 'hm:archMismatch', 'true');
     if (slot.health) pushProp(props, 'hm:health', slot.health);
+    if (slot.isLocal) pushProp(props, 'hm:installScope', 'local');
+    if (slot.localRegistrySpecValid === false) pushProp(props, 'hm:localRegistrySpecValid', 'false');
     if (slot.active && h.latestVersion) pushProp(props, 'hm:latestVersion', anonymizeReproText(h.latestVersion, ctx));
     if (h.pinnedVersion) pushProp(props, 'hm:pinnedVersion', anonymizeReproText(h.pinnedVersion, ctx));
 

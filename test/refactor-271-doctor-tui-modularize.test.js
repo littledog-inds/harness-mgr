@@ -180,6 +180,8 @@ const EXPECTED_ACTION_KEYS = [
   'openAboutModal',
   'runAboutAction',
   'openAboutLink',
+  'confirmCaptureReproBundle',
+  'runReproBundleCaptureAsync',
 ];
 
 const DOCTOR_SUBMODULE_HOME = {

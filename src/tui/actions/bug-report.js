@@ -15,6 +15,7 @@ import { loadErrorInbox, resolveBugReportActiveContext } from '../error-inbox.js
 import { cachedBugReportModule, loadBugReportModule } from '../default-services.js';
 import { getListForTab } from '../lists.js';
 import { advanceDoctorFixBugReportAfterSubmit, applyDoctorFixBugReportSwitch, getDoctorFixDescriptionKey, resolveDoctorFixBugReportInit } from '../doctor-verify.js';
+import { detachReproBundleForGuidOptOut, toggleBugReportReproBundleAction } from './repro.js';
 
 export class BugReportController {
   /** @param {import('../session.js').TuiSession} session */
@@ -23,28 +24,21 @@ export class BugReportController {
     this.bugReportTracker = createAsyncRequestTracker();
     this.bugReportAbortController = null;
     this.bugReportActionController = null;
+    this.reproCaptureController = null;
   }
 
   cancelBugReportProbe = () => {
     this.bugReportTracker.invalidate();
-    if (this.bugReportAbortController) {
-      try {
-        this.bugReportAbortController.abort();
-      } catch {
-        /* Continue cleanup even if a cancellation listener fails. */
-      }
-      this.bugReportAbortController = null;
-    }
+    if (!this.bugReportAbortController) return;
+    try { this.bugReportAbortController.abort(); } catch { /* Continue cleanup even if a cancellation listener fails. */ }
+    this.bugReportAbortController = null;
   };
 
   cancelBugReportAction = () => {
-    if (this.bugReportActionController) {
-      try {
-        this.bugReportActionController.abort();
-      } catch {
-        /* Continue cleanup even if a cancellation listener fails. */
-      }
-      this.bugReportActionController = null;
+    for (const key of ['bugReportActionController', 'reproCaptureController']) {
+      if (!this[key]) continue;
+      try { this[key].abort(); } catch { /* Continue cleanup even if a cancellation listener fails. */ }
+      this[key] = null;
     }
   };
 
@@ -201,8 +195,7 @@ export class BugReportController {
           : !allowGh
             ? 'Open in browser [o], add details [e], or attach diagnostics [d]'
             : null,
-      submitting: false,
-      submittingAction: null,
+      submitting: false, submittingAction: null, capturingRepro: false, reproBundle: draft.reproBundle || null,
       statusMessage: null, statusKind: null,
       doctorFixAllFailures: dfInit.allFailures, doctorFixReportMode: dfInit.reportMode,
       doctorFixFailureIndex: dfInit.failureIndex, doctorFixFiledIndices: [],
@@ -323,8 +316,9 @@ export class BugReportController {
 
   toggleBugReportGuidWithMod = (bugReportMod, bm) => {
     const { state, screen } = this.session;
-    if (!bm || bm.submitting || state.bugReportModal !== bm) return;
+    if (!bm || bm.submitting || bm.capturingRepro || state.bugReportModal !== bm) return;
     const nextIncludeGuid = bm.includeEnvironmentId === false;
+    const detachedReproForGuidOptOut = detachReproBundleForGuidOptOut(state, bm, nextIncludeGuid);
     const bundle = bm.includeDiagnostics
       ? this.collectLiveDiagnostics({
           diagnosticScope: resolveDiagnosticScope(bm),
@@ -335,14 +329,8 @@ export class BugReportController {
       : null;
     const rebuilt = bugReportMod.rebuildBugReportDraftWithEnvironmentId(bm, nextIncludeGuid, bundle);
     if (bm._draftOpts && typeof bm._draftOpts === 'object') {
-      bm._draftOpts = {
-        ...bm._draftOpts,
-        includeEnvironmentId: nextIncludeGuid,
-        ...(bundle ? { diagnosticsBundle: bundle } : {}),
-      };
-      if (!bm.includeDiagnostics) {
-        delete bm._draftOpts.diagnosticsBundle;
-      }
+      bm._draftOpts = { ...bm._draftOpts, includeEnvironmentId: nextIncludeGuid, ...(bundle ? { diagnosticsBundle: bundle } : {}) };
+      if (!bm.includeDiagnostics) delete bm._draftOpts.diagnosticsBundle;
     }
     bm.title = rebuilt.title;
     bm.body = rebuilt.body;
@@ -351,19 +339,24 @@ export class BugReportController {
     bm.urlTruncated = rebuilt.urlTruncated;
     bm.includeDiagnostics = rebuilt.includeDiagnostics;
     bm.includeEnvironmentId = rebuilt.includeEnvironmentId;
+    bm.reproBundle = rebuilt.reproBundle || null;
     bm.description = rebuilt.description;
     bm.autoDescription = rebuilt.autoDescription;
     bm.userDescription = rebuilt.userDescription;
     if (bm.doctorFixAllFailures) (bm.doctorFixUserDescriptions ||= {})[getDoctorFixDescriptionKey(bm)] = rebuilt.userDescription;
     bm.scrollOffset = 0;
     bm.statusKind = 'ok';
-    bm.statusMessage = nextIncludeGuid ? 'Environment GUID included in draft' : 'Environment GUID omitted from draft';
+    bm.statusMessage = nextIncludeGuid
+      ? 'Environment GUID included in draft'
+      : detachedReproForGuidOptOut
+        ? 'Environment GUID omitted (detached repro bundle; press [r] to recapture without GUID)'
+        : 'Environment GUID omitted from draft';
     screen.render();
   };
 
   toggleBugReportGuid = (bm) => {
     const { state, lifecycle } = this.session;
-    if (!bm || bm.submitting || state.bugReportModal !== bm) return;
+    if (!bm || bm.submitting || bm.capturingRepro || state.bugReportModal !== bm) return;
     if (cachedBugReportModule) {
       this.toggleBugReportGuidWithMod(cachedBugReportModule, bm);
       return;
@@ -374,6 +367,9 @@ export class BugReportController {
       })
       .catch(() => {});
   };
+
+  toggleBugReportReproBundle = (bm) =>
+    toggleBugReportReproBundleAction(this, bm, { cachedBugReportModule, loadBugReportModule });
 
   switchDoctorFixReport = (bm, nextMode, nextIndex) => {
     const { state, screen, lifecycle } = this.session;
@@ -434,9 +430,9 @@ export class BugReportController {
 
   submitBugReportBrowser = async (bm) => {
     const { state, lifecycle, notices, screen, env, rawServices, openExternalTarget } = this.session;
-    if (!bm || bm.submitting || state.bugReportModal !== bm) return;
+    if (!bm || bm.submitting || bm.capturingRepro || state.bugReportModal !== bm) return;
     const bugReportMod = await loadBugReportModule();
-    if (lifecycle.exited || bm.submitting || state.bugReportModal !== bm) return;
+    if (lifecycle.exited || bm.submitting || bm.capturingRepro || state.bugReportModal !== bm) return;
     const enabled = bugReportMod.isBugReportEnabled(state);
     bm.bugReportEnabled = enabled;
     if (!enabled) {
@@ -516,9 +512,9 @@ export class BugReportController {
   submitBugReportGh = async (bm) => {
     const { state, lifecycle, notices, screen, env } = this.session;
     const { submitBugReportViaGh } = this.session.services;
-    if (!bm || bm.submitting || state.bugReportModal !== bm) return;
+    if (!bm || bm.submitting || bm.capturingRepro || state.bugReportModal !== bm) return;
     const bugReportMod = await loadBugReportModule();
-    if (lifecycle.exited || bm.submitting || state.bugReportModal !== bm) return;
+    if (lifecycle.exited || bm.submitting || bm.capturingRepro || state.bugReportModal !== bm) return;
     const enabled = bugReportMod.isBugReportEnabled(state);
     bm.bugReportEnabled = enabled;
     if (!enabled) {

@@ -56,6 +56,7 @@ export const GUARDED_SERVICES = Object.freeze({
   terminateWslDistro: ['stop a WSL distribution', refuseAsync],
   shutdownWsl: ['shut down WSL', refuseAsync],
   submitBugReportViaGh: ['create a GitHub issue', refuseAsync],
+  captureReproBundle: ['capture a repro bundle', refuseAsync],
 });
 
 /**

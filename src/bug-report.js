@@ -21,6 +21,7 @@ import { getAppVersion } from './app-version.js';
 import { buildNoticeBugReportSection } from './bug-report-notice.js';
 import { formatFieldFixPreview, formatTroubleshootBugDraftPreview } from './troubleshoot-session.js';
 import { buildDoctorFixFailureBugSection } from './doctor/fix-failure-packets.js';
+import { formatReproBundleMarkdownSection } from './repro/bug-report-repro.js';
 import {
   buildSafeHandoffEnv,
   resolveSafeExternalCommand,
@@ -889,6 +890,8 @@ export function buildBugReportDraft(opts = {}) {
     title = cleanTitleOverride;
   }
 
+  const reproBundleSection = opts.reproBundle ? formatReproBundleMarkdownSection(opts.reproBundle) : '';
+  if (reproBundleSection) bodyLines.push('', reproBundleSection);
   if (diagnosticsMarkdown) {
     bodyLines.push('', diagnosticsMarkdown);
   }
@@ -951,6 +954,7 @@ export function buildBugReportDraft(opts = {}) {
     includeDiagnostics,
     includeEnvironmentId,
     diagnosticScope,
+    reproBundle: opts.reproBundle || null,
     description: finalDescription,
     autoDescription,
     userDescription: cleanUserDescription,

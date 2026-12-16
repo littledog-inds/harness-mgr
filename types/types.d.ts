@@ -895,6 +895,8 @@ export type ParsedCliArgs = {
     cliCategoryOverride: string | null;
     cliSourceDir?: string | null;
     cliDir?: string | null;
+    cliEmitScript?: string | null;
+    cliReproBundle?: string | null;
     cliViewModeOverride: 'simple' | 'full' | null;
     cliIconOverride: 'ascii' | 'nerd' | 'unicode' | null;
     cliMouseOverride: boolean | null;
@@ -924,6 +926,8 @@ export type CliContext = {
     cliScope?: string | null;
     cliSourceDir?: string | null;
     cliDir?: string | null;
+    cliEmitScript?: string | null;
+    cliReproBundle?: string | null;
     cliViewModeOverride: 'simple' | 'full' | null;
     cliIconOverride: 'ascii' | 'nerd' | 'unicode' | null;
     cliMouseOverride: boolean | null;
@@ -1697,6 +1701,8 @@ export type CliJsonValidationResult = {
  * @property {string | null} cliCategoryOverride
  * @property {string | null} [cliSourceDir]
  * @property {string | null} [cliDir]
+ * @property {string | null} [cliEmitScript]
+ * @property {string | null} [cliReproBundle]
  * @property {'simple' | 'full' | null} cliViewModeOverride
  * @property {'ascii' | 'nerd' | 'unicode' | null} cliIconOverride
  * @property {boolean | null} cliMouseOverride
@@ -1728,6 +1734,8 @@ export type CliJsonValidationResult = {
  * @property {string | null} [cliScope]
  * @property {string | null} [cliSourceDir]
  * @property {string | null} [cliDir]
+ * @property {string | null} [cliEmitScript]
+ * @property {string | null} [cliReproBundle]
  * @property {'simple' | 'full' | null} cliViewModeOverride
  * @property {'ascii' | 'nerd' | 'unicode' | null} cliIconOverride
  * @property {boolean | null} cliMouseOverride

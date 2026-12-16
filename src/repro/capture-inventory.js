@@ -220,6 +220,8 @@ export function buildRedactedOverlayInventory(inventory, ctx, opts = {}) {
       latestVersion: h.latestVersion || null,
       source: anonymizePackageSource(h.source || h.packageManager || 'unknown', ctx),
       packageManager: h.packageManager ? anonymizePackageSource(h.packageManager, ctx) : null,
+      localPackageManager: typeof h.localPackageManager === 'string' && h.localPackageManager ? h.localPackageManager : null,
+      localRegistrySpecValid: typeof h.localRegistrySpecValid === 'boolean' ? h.localRegistrySpecValid : null,
       packageName: h.packageName || h.npmPackage || null,
       npmPackage: h.npmPackage || null,
       arch: h.arch || null,
