@@ -671,7 +671,7 @@ test('#647 CLI non-blocking cooldown check: triggers on eligible CLI command, ho
   assert.equal(cli2.status, 0, cli2.stderr);
   // Wait for any detached worker guard to settle, then also invoke `hm backup auto --json` directly to verify cooldown.
   const guardKey = [sb.backupDir, sb.configDir, sb.homeDir, sb.opts.xdgConfigHome, sb.opts.appData, sb.opts.localAppData, '', '', ''].join('\0');
-  const guardPath = path.join(os.tmpdir(), `hm-auto-worker-${crypto.createHash('sha256').update(guardKey).digest('hex').slice(0, 16)}.lock`);
+  const guardPath = path.join(sb.cacheDir, 'locks', `hm-auto-worker-${crypto.createHash('sha256').update(guardKey).digest('hex').slice(0, 16)}.lock`);
   const settleEnd = Date.now() + 5000;
   while (fs.existsSync(guardPath) && Date.now() < settleEnd) {
     await new Promise((r) => setTimeout(r, 50));

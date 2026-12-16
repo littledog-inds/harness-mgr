@@ -2,13 +2,13 @@
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { c, cErr } from '../ansi.js';
 import { isPidAlive } from '../fs-safe.js';
 import { JSON_SCHEMA_VERSION } from '../json-contracts.js';
+import { getCacheDir } from '../platform.js';
 import { isQuietMode } from './plain.js';
 import { cleanSingleLine } from './shared.js';
 
@@ -17,16 +17,26 @@ const DETACHED_SETTLE_MS = 50;
 const DETACHED_LOCK_RETRY_MAX = 8;
 const DETACHED_LOCK_RETRY_MS = 150;
 
-function workerGuardPath(storeKey) {
-  const digest = crypto.createHash('sha256').update(String(storeKey || 'default')).digest('hex').slice(0, 16);
-  return path.join(os.tmpdir(), `hm-auto-worker-${digest}.lock`);
+function workerGuardDir(opts = {}, env = process.env) {
+  const envOverride = typeof env?.HM_CACHE_DIR === 'string' ? env.HM_CACHE_DIR.trim() : '';
+  const baseDir = envOverride
+    ? path.resolve(envOverride)
+    : typeof opts?.cacheDir === 'string' && opts.cacheDir.trim()
+      ? path.resolve(opts.cacheDir.trim())
+      : getCacheDir();
+  return path.join(baseDir, 'locks');
 }
 
-function isValidWorkerGuardPath(candidate) {
+function workerGuardPath(storeKey, guardDir) {
+  const digest = crypto.createHash('sha256').update(String(storeKey || 'default')).digest('hex').slice(0, 16);
+  return path.join(guardDir, `hm-auto-worker-${digest}.lock`);
+}
+
+function isValidWorkerGuardPath(candidate, guardDir = workerGuardDir()) {
   if (typeof candidate !== 'string' || !candidate) return false;
   const resolved = path.resolve(candidate);
-  const tmpDir = path.resolve(os.tmpdir());
-  return path.dirname(resolved) === tmpDir && /^hm-auto-worker-[0-9a-f]{16}\.lock$/.test(path.basename(resolved));
+  const expectedDir = path.resolve(guardDir);
+  return path.dirname(resolved) === expectedDir && /^hm-auto-worker-[0-9a-f]{16}\.lock$/.test(path.basename(resolved));
 }
 
 const FRESH_GUARD_GRACE_MS = 5_000;
@@ -67,8 +77,17 @@ function readWorkerGuardSingleFd(guardFile) {
   }
 }
 
-function tryAcquireLocalWorkerGuard(storeKey) {
-  const guardFile = workerGuardPath(storeKey);
+function tryAcquireLocalWorkerGuard(storeKey, guardDir) {
+  try {
+    fs.mkdirSync(guardDir, { recursive: true, mode: 0o700 });
+    const dirStat = fs.lstatSync(guardDir);
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+      return { acquired: false, guardFile: null, reason: 'guard-unavailable' };
+    }
+  } catch {
+    return { acquired: false, guardFile: null, reason: 'guard-unavailable' };
+  }
+  const guardFile = workerGuardPath(storeKey, guardDir);
   const reclaimFile = `${guardFile}.reclaim`;
   const payload = JSON.stringify({ pid: process.pid, createdAt: Date.now() }) + '\n';
   const createGuardExclusive = () => {
@@ -139,8 +158,8 @@ function tryAcquireLocalWorkerGuard(storeKey) {
   }
 }
 
-function updateWorkerGuardPid(guardFile, childPid) {
-  if (!isValidWorkerGuardPath(guardFile) || !Number.isInteger(childPid) || childPid <= 0) return;
+function updateWorkerGuardPid(guardFile, childPid, guardDir) {
+  if (!isValidWorkerGuardPath(guardFile, guardDir) || !Number.isInteger(childPid) || childPid <= 0) return;
   const tmpFile = `${guardFile}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
   let fd = null;
   try {
@@ -382,13 +401,15 @@ export function spawnDetachedAutoBackup(opts = {}, env = process.env) {
     const docsPart = normGuardPart((typeof opts.documentsDir === 'string' && opts.documentsDir) || '');
     const oneDrivePart = normGuardPart((typeof opts.oneDriveDir === 'string' && opts.oneDriveDir) || env?.OneDrive || '');
     const storeKey = [storePart, configPart, homePart, xdgPart, appDataPart, localAppDataPart, codexPart, docsPart, oneDrivePart].join('\0');
-    const guard = tryAcquireLocalWorkerGuard(storeKey);
+    const guardDir = workerGuardDir(opts, env);
+    const guard = tryAcquireLocalWorkerGuard(storeKey, guardDir);
     if (!guard.acquired) return guard.reason !== 'guard-unavailable';
     guardFile = guard.guardFile;
     const childEnv = {
       ...env,
       HM_NO_AUTO_BACKUP: '1',
       ...(guardFile ? { HM_AUTO_WORKER_GUARD: guardFile } : {}),
+      ...(typeof opts.cacheDir === 'string' && opts.cacheDir && !env?.HM_CACHE_DIR ? { HM_CACHE_DIR: opts.cacheDir } : {}),
       ...(typeof opts.configDir === 'string' && opts.configDir ? { HM_CONFIG_DIR: opts.configDir } : {}),
       ...(typeof opts.backupDir === 'string' && opts.backupDir ? { HM_BACKUP_DIR: opts.backupDir } : {}),
       ...(typeof opts.homeDir === 'string' && opts.homeDir
@@ -402,7 +423,7 @@ export function spawnDetachedAutoBackup(opts = {}, env = process.env) {
       windowsHide: true,
       env: childEnv,
     });
-    if (child.pid) updateWorkerGuardPid(guardFile, child.pid);
+    if (child.pid) updateWorkerGuardPid(guardFile, child.pid, guardDir);
     child.on('error', () => {
       // Best-effort background worker: never propagate spawn errors to CLI exit.
       if (guardFile) {
