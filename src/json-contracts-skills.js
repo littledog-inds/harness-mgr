@@ -4,13 +4,7 @@
  * Zero runtime dependencies, zero I/O or stdout/stderr side effects on import.
  */
 
-/**
- * @param {unknown} v
- * @returns {v is Record<string, any>}
- */
-function isPlainObject(v) {
-  return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
-}
+import { isPlainObject } from './json-equal.js';
 
 /**
  * @param {unknown} v
