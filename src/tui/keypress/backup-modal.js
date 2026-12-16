@@ -1,8 +1,301 @@
-// TUI keypress controller: backup-modal
+// TUI keypress controller: backup-modal (Time Machine explorer, Issues #199, #646)
 
 import { sanitizeText, segmentGraphemes, stripAnsi } from '../../ansi.js';
-import { isEnterKey, isUpKey, isDownKey, isLeftKey } from '../input.js';
+import { isEnterKey, isUpKey, isDownKey, isLeftKey, isRightKey } from '../input.js';
 import { scrubRedactedCopyText } from '../render.js';
+import { getFilteredSnapshots, getVisibleBackupFiles } from '../backup-explorer.js';
+
+function isBackspaceKey(str, key) {
+  return key?.name === 'backspace' || str === '\x7f' || str === '\b';
+}
+
+async function handleSharedTimeMachineKey(bm, str, key, { core, actions }) {
+  if (str === '[') {
+    await actions.stepBackupSnapshotAction?.(bm, 1);
+    return true;
+  }
+  if (str === ']') {
+    await actions.stepBackupSnapshotAction?.(bm, -1);
+    return true;
+  }
+  if (str === 'f') {
+    await actions.cycleTimelineFilterAction?.(bm);
+    return true;
+  }
+  if (str === 'm') {
+    await actions.toggleDiffModeAction?.(bm);
+    return true;
+  }
+  if (str === 'b') {
+    await actions.toggleCompareMarkAction?.(bm);
+    return true;
+  }
+  if (str === 'u') {
+    await actions.undoLatestPreOpAction?.(bm);
+    return true;
+  }
+  if (key?.name === 'tab') {
+    const order = ['snapshots', 'files', 'diff'];
+    const idx = order.indexOf(bm.view);
+    const next = order[(idx + 1) % order.length];
+    if (next === 'files' && !bm.activeSnapshot) {
+      actions.openBackupSnapshotFiles?.(bm);
+    } else if (next === 'diff' && (!bm.diffLines || bm.diffLines.length === 0)) {
+      actions.openBackupFileDiff?.(bm);
+    } else {
+      bm.view = next;
+      core.render?.();
+    }
+    return true;
+  }
+  return false;
+}
+
+function handleDiffPaneKey(bm, str, key, maxScroll, { core, actions }) {
+  const { render, setNotice, copyTextToClipboard } = core;
+  if (isBackspaceKey(str, key)) {
+    bm.view = 'files';
+    bm.diffScroll = 0;
+    render?.();
+    return true;
+  }
+  if (isLeftKey(key)) {
+    actions.stepBackupSnapshotAction?.(bm, 1);
+    return true;
+  }
+  if (isRightKey(key)) {
+    actions.stepBackupSnapshotAction?.(bm, -1);
+    return true;
+  }
+  if (str === 'n') {
+    actions.jumpFileChangeAction?.(bm, -1);
+    return true;
+  }
+  if (str === 'p') {
+    actions.jumpFileChangeAction?.(bm, 1);
+    return true;
+  }
+  if (str === 'H') {
+    actions.openFileHistoryAction?.(bm);
+    return true;
+  }
+  if (str === 'c') {
+    const rawLines = Array.isArray(bm.diffLines) ? bm.diffLines : [];
+    const payload = rawLines.map((l) => stripAnsi(String(l ?? ''))).join('\n').trimEnd();
+    if (!payload) {
+      setNotice?.('info', 'Nothing to copy');
+      render?.();
+      return true;
+    }
+    copyTextToClipboard?.(scrubRedactedCopyText(payload), {
+      onResult: (ok) => setNotice?.(ok ? 'ok' : 'warn', ok ? 'Copied redacted backup diff to clipboard' : 'Clipboard unavailable'),
+    });
+    return true;
+  }
+  if (str === 'r' && bm.diffTargetPath) {
+    actions.confirmRestoreBackup?.(bm, bm.diffTargetPath);
+    return true;
+  }
+  if (str === 'R') {
+    actions.confirmRestoreBackup?.(bm, null);
+    return true;
+  }
+  if (isUpKey(key) || str === 'k') {
+    bm.diffScroll = Math.max(0, Math.min(maxScroll, bm.diffScroll || 0) - 1);
+    render?.();
+    return true;
+  }
+  if (isDownKey(key) || str === 'j') {
+    bm.diffScroll = Math.min(maxScroll, (bm.diffScroll || 0) + 1);
+    render?.();
+    return true;
+  }
+  if (key?.name === 'pageup') {
+    bm.diffScroll = Math.max(0, Math.min(maxScroll, bm.diffScroll || 0) - 8);
+    render?.();
+    return true;
+  }
+  if (key?.name === 'pagedown') {
+    bm.diffScroll = Math.min(maxScroll, (bm.diffScroll || 0) + 8);
+    render?.();
+    return true;
+  }
+  if (key?.name === 'home') {
+    bm.diffScroll = 0;
+    render?.();
+    return true;
+  }
+  if (key?.name === 'end') {
+    bm.diffScroll = maxScroll;
+    render?.();
+    return true;
+  }
+  return true;
+}
+
+function handleHistoryPaneKey(bm, str, key, { core, actions }) {
+  const { render } = core;
+  const revs = Array.isArray(bm.historyRevisions) ? bm.historyRevisions : [];
+  if (isBackspaceKey(str, key) || str === 'H') {
+    bm.view = 'files';
+    render?.();
+    actions.refreshActiveDiffPreview?.(bm);
+    return true;
+  }
+  const move = (nextIdx) => {
+    if (revs.length === 0) return;
+    bm.selectedHistory = Math.max(0, Math.min(revs.length - 1, nextIdx));
+    render?.();
+    actions.refreshHistoryDiffPreview?.(bm);
+  };
+  if (isUpKey(key) || str === 'k' || str === 'n') {
+    move((bm.selectedHistory || 0) - 1);
+    return true;
+  }
+  if (isDownKey(key) || str === 'j' || str === 'p') {
+    move((bm.selectedHistory || 0) + 1);
+    return true;
+  }
+  if (key?.name === 'home') {
+    move(0);
+    return true;
+  }
+  if (key?.name === 'end') {
+    move(revs.length - 1);
+    return true;
+  }
+  if (isEnterKey(key, str)) {
+    const rev = revs[bm.selectedHistory || 0];
+    if (rev?.snapshotId) {
+      let snaps = getFilteredSnapshots(bm);
+      let idx = snaps.findIndex((s) => s.id === rev.snapshotId);
+      if (idx < 0 && bm.timelineFilter && bm.timelineFilter !== 'all') {
+        const allIdx = (Array.isArray(bm.snapshots) ? bm.snapshots : []).findIndex((s) => s.id === rev.snapshotId);
+        if (allIdx >= 0) {
+          bm.timelineFilter = 'all';
+          idx = allIdx;
+          core.setNotice?.('info', 'Cleared timeline filter to jump to revision');
+        }
+      }
+      if (idx < 0) {
+        core.setNotice?.('warn', `Snapshot ${rev.snapshotId} is no longer available in the timeline`);
+        render?.();
+        return true;
+      }
+      bm.selectedSnap = idx;
+      bm.view = 'files';
+      actions.loadSnapshotPreview?.(bm, rev.path);
+    }
+    return true;
+  }
+  if (str === 'r') {
+    const rev = revs[bm.selectedHistory || 0];
+    if (rev?.kind === 'absent' || rev?.status === 'absent-receipt') {
+      core.setNotice?.('info', 'This revision is a Doctor creation receipt (restoring it removes the file); use `hm backup restore <id>` explicitly');
+      render?.();
+      return true;
+    }
+    if (rev?.status === 'removed') {
+      if (rev.previousSnapshotId && rev.path) {
+        actions.confirmRestoreBackup?.(bm, rev.path, { id: rev.previousSnapshotId });
+      } else {
+        core.setNotice?.('info', 'This revision records file removal; select an earlier revision to restore');
+        render?.();
+      }
+      return true;
+    }
+    if (rev?.snapshotId && rev.path) {
+      actions.confirmRestoreBackup?.(bm, rev.path, { id: rev.snapshotId });
+    }
+    return true;
+  }
+  return true;
+}
+
+async function handleFilesPaneKey(bm, str, key, { core, actions }) {
+  const { render } = core;
+  const entries = getVisibleBackupFiles(bm);
+  if (isBackspaceKey(str, key) || isLeftKey(key)) {
+    bm.view = 'snapshots';
+    bm.activeSnapshot = null;
+    bm.selectedFile = 0;
+    bm.fileScroll = 0;
+    render?.();
+    return true;
+  }
+  if (isRightKey(key)) {
+    actions.openBackupFileDiff?.(bm);
+    return true;
+  }
+  const move = (nextIdx) => {
+    if (entries.length === 0) return;
+    bm.selectedFile = Math.max(0, Math.min(entries.length - 1, nextIdx));
+    render?.();
+    actions.refreshActiveDiffPreview?.(bm);
+  };
+  if (isUpKey(key) || str === 'k') {
+    move((bm.selectedFile || 0) - 1);
+    return true;
+  }
+  if (isDownKey(key) || str === 'j') {
+    move((bm.selectedFile || 0) + 1);
+    return true;
+  }
+  if (key?.name === 'pageup') {
+    move((bm.selectedFile || 0) - 6);
+    return true;
+  }
+  if (key?.name === 'pagedown') {
+    move((bm.selectedFile || 0) + 6);
+    return true;
+  }
+  if (key?.name === 'home') {
+    move(0);
+    return true;
+  }
+  if (key?.name === 'end') {
+    move(entries.length - 1);
+    return true;
+  }
+  if (str === 'c') {
+    await actions.toggleChangedOnlyAction?.(bm);
+    return true;
+  }
+  if (str === 'H') {
+    await actions.openFileHistoryAction?.(bm);
+    return true;
+  }
+  if (str === 'n') {
+    await actions.jumpFileChangeAction?.(bm, -1);
+    return true;
+  }
+  if (str === 'p') {
+    await actions.jumpFileChangeAction?.(bm, 1);
+    return true;
+  }
+  if (str === 'v' || isEnterKey(key, str)) {
+    actions.openBackupFileDiff?.(bm);
+    return true;
+  }
+  if (str === 'r') {
+    const entry = entries[bm.selectedFile || 0];
+    if (entry?.path) actions.confirmRestoreBackup?.(bm, entry.path);
+    return true;
+  }
+  if (str === 'R') {
+    actions.confirmRestoreBackup?.(bm, null);
+    return true;
+  }
+  if (str === 'e') {
+    actions.startBackupExportPrompt?.(bm, bm.activeSnapshot);
+    return true;
+  }
+  if (str === 'd' || key?.name === 'delete') {
+    actions.confirmDeleteBackup?.(bm, bm.activeSnapshot);
+    return true;
+  }
+  return true;
+}
 
 const MAX_BACKUP_NOTE_CHARS = 240;
 const MAX_BACKUP_EXPORT_CHARS = 1024;
@@ -46,13 +339,13 @@ async function handleBackupPromptKeypress(bm, str, key, { render, setNotice, act
       bm.promptMode = null;
       bm.promptBuffer = '';
       bm.promptSnapshotId = null;
-      render();
+      render?.();
     }
     return true;
   }
   if (bm.promptMode === 'export' && (key?.name === 'tab' || str === '\t')) {
     bm.promptRedact = bm.promptRedact === false;
-    render();
+    render?.();
     return true;
   }
   if (isEnterKey(key, str)) {
@@ -70,12 +363,12 @@ async function handleBackupPromptKeypress(bm, str, key, { render, setNotice, act
   }
   if (key?.ctrl && key?.name === 'u') {
     bm.promptBuffer = '';
-    render();
+    render?.();
     return true;
   }
   if (key?.ctrl && key?.name === 'w') {
     bm.promptBuffer = String(bm.promptBuffer || '').replace(/\S+\s*$/, '');
-    render();
+    render?.();
     return true;
   }
   if (key?.name === 'backspace' || str === '\x7f' || str === '\b') {
@@ -83,54 +376,15 @@ async function handleBackupPromptKeypress(bm, str, key, { render, setNotice, act
     if (chars.length > 0) {
       chars.pop();
       bm.promptBuffer = chars.join('');
-      render();
+      render?.();
     }
     return true;
   }
   if (str && !key?.ctrl && !key?.meta) {
-    if (appendBackupPromptText(bm, str, setNotice)) render();
+    if (appendBackupPromptText(bm, str, setNotice)) render?.();
   }
   return true;
 }
-
-function handleBackupDiffKeypress(bm, str, key, { maxScroll, render, setNotice, copyTextToClipboard, confirmRestoreBackup }) {
-  if (key?.name === 'backspace' || str === '\x7f' || str === '\b' || isLeftKey(key)) {
-    bm.view = 'files';
-    bm.diffScroll = 0;
-    render();
-    return true;
-  }
-  if (str === 'c') {
-    const rawLines = Array.isArray(bm.diffLines) ? bm.diffLines : [];
-    const payload = rawLines.map((l) => stripAnsi(String(l ?? ''))).join('\n').trimEnd();
-    if (!payload) {
-      setNotice('info', 'Nothing to copy');
-      render();
-      return true;
-    }
-    copyTextToClipboard(scrubRedactedCopyText(payload), {
-      onResult: (ok) => {
-        setNotice(ok ? 'ok' : 'warn', ok ? 'Copied redacted backup diff to clipboard' : 'Clipboard unavailable');
-      },
-    });
-    return true;
-  }
-  if (str === 'r' && bm.diffTargetPath) {
-    confirmRestoreBackup?.(bm, bm.diffTargetPath);
-    return true;
-  }
-  if (isUpKey(key) || str === 'k') bm.diffScroll = Math.max(0, Math.min(maxScroll, bm.diffScroll || 0) - 1);
-  else if (isDownKey(key) || str === 'j') bm.diffScroll = Math.min(maxScroll, (bm.diffScroll || 0) + 1);
-  else if (key?.name === 'pageup') bm.diffScroll = Math.max(0, Math.min(maxScroll, bm.diffScroll || 0) - 8);
-  else if (key?.name === 'pagedown') bm.diffScroll = Math.min(maxScroll, (bm.diffScroll || 0) + 8);
-  else if (key?.name === 'home') bm.diffScroll = 0;
-  else if (key?.name === 'end') bm.diffScroll = maxScroll;
-  else return true;
-  render();
-  return true;
-}
-
-// Backups & Restore modal (#199)
 /**
  * Backup snapshots modal keys.
  * @param {Record<string, any>} ctx Keypress context ({ state, runtime, services, core, actions, actionMenu }).
@@ -140,152 +394,92 @@ function handleBackupDiffKeypress(bm, str, key, { maxScroll, render, setNotice, 
  */
 export async function handleBackupModalKeypress(ctx, str, key) {
   const { state, runtime, core, actions } = ctx;
-  const { render, setNotice, copyTextToClipboard } = core;
-  const {
-    createManualBackupAction,
-    toggleBackupPinAction,
-    openBackupSnapshotFiles,
-    openBackupFileDiff,
-    confirmRestoreBackup,
-    startBackupNotePrompt,
-    startBackupExportPrompt,
-    confirmDeleteBackup,
-    confirmPruneBackups,
-  } = actions;
   const bm = state.backupModal;
-  const maxScroll = Math.max(0, Math.floor(Number(runtime.lastHitMap.backupMaxScroll) || 0));
+  const maxScroll = Math.max(0, Math.floor(Number(runtime.lastHitMap?.backupMaxScroll) || 0));
   if (bm.promptMode === 'note' || bm.promptMode === 'export') {
-    return handleBackupPromptKeypress(bm, str, key, { render, setNotice, actions });
+    return handleBackupPromptKeypress(bm, str, key, { render: core.render, setNotice: core.setNotice, actions });
   }
   if (key?.name === 'escape' || str === 'q') {
     state.backupModal = null;
-    render();
+    core.render?.();
     return true;
   }
-  if (bm.view === 'diff') {
-    return handleBackupDiffKeypress(bm, str, key, { maxScroll, render, setNotice, copyTextToClipboard, confirmRestoreBackup });
-  }
-  if (bm.view === 'files') {
-    const entries = Array.isArray(bm.activeSnapshot?.entries) ? bm.activeSnapshot.entries : [];
-    if (key?.name === 'backspace' || str === '\x7f' || str === '\b' || isLeftKey(key)) {
-      bm.view = 'snapshots';
-      bm.activeSnapshot = null;
-      bm.selectedFile = 0;
-      bm.fileScroll = 0;
-      render();
-      return true;
-    }
-    if (isUpKey(key) || str === 'k') {
-      if (entries.length > 0) bm.selectedFile = Math.max(0, (bm.selectedFile || 0) - 1);
-      render();
-      return true;
-    }
-    if (isDownKey(key) || str === 'j') {
-      if (entries.length > 0) bm.selectedFile = Math.min(entries.length - 1, (bm.selectedFile || 0) + 1);
-      render();
-      return true;
-    }
-    if (key?.name === 'pageup') {
-      if (entries.length > 0) bm.selectedFile = Math.max(0, (bm.selectedFile || 0) - 6);
-      render();
-      return true;
-    }
-    if (key?.name === 'pagedown') {
-      if (entries.length > 0) bm.selectedFile = Math.min(entries.length - 1, (bm.selectedFile || 0) + 6);
-      render();
-      return true;
-    }
-    if (key?.name === 'home') {
-      bm.selectedFile = 0;
-      render();
-      return true;
-    }
-    if (key?.name === 'end') {
-      bm.selectedFile = Math.max(0, entries.length - 1);
-      render();
-      return true;
-    }
-    if (str === 'v' || isEnterKey(key, str)) {
-      openBackupFileDiff?.(bm);
-      return true;
-    }
-    if (str === 'r') {
-      const entry = entries[bm.selectedFile];
-      if (entry?.path) confirmRestoreBackup?.(bm, entry.path);
-      return true;
-    }
-    if (str === 'R') {
-      confirmRestoreBackup?.(bm, null);
-      return true;
-    }
-    if (str === 'e') {
-      startBackupExportPrompt?.(bm, bm.activeSnapshot);
-      return true;
-    }
-    if (str === 'd' || key?.name === 'delete') {
-      confirmDeleteBackup?.(bm, bm.activeSnapshot);
-      return true;
-    }
-    return true;
-  }
-  // snapshots view
-  const snaps = Array.isArray(bm.snapshots) ? bm.snapshots : [];
+  if (await handleSharedTimeMachineKey(bm, str, key, { core, actions })) return true;
+  if (bm.view === 'diff') return handleDiffPaneKey(bm, str, key, maxScroll, { core, actions });
+  if (bm.view === 'history') return handleHistoryPaneKey(bm, str, key, { core, actions });
+  if (bm.view === 'files') return await handleFilesPaneKey(bm, str, key, { core, actions });
+
+  // Timeline (`snapshots`) view
+  const snaps = getFilteredSnapshots(bm);
   if (str === 'n') {
-    createManualBackupAction?.('TUI checkpoint');
+    actions.createManualBackupAction?.('TUI checkpoint');
     return true;
   }
   if (str === 'N') {
-    startBackupNotePrompt?.(bm);
+    actions.startBackupNotePrompt?.(bm);
     return true;
   }
   if (str === 'p') {
-    await toggleBackupPinAction?.(bm);
+    await actions.toggleBackupPinAction?.(bm);
     return true;
   }
   if (str === 'P') {
-    confirmPruneBackups?.(bm);
+    actions.confirmPruneBackups?.(bm);
     return true;
   }
   if (str === 'd' || str === 'x' || key?.name === 'delete') {
-    confirmDeleteBackup?.(bm);
+    actions.confirmDeleteBackup?.(bm, snaps[bm.selectedSnap || 0]);
     return true;
   }
   if (str === 'e') {
-    startBackupExportPrompt?.(bm);
+    actions.startBackupExportPrompt?.(bm, snaps[bm.selectedSnap || 0]);
     return true;
   }
+  if (isLeftKey(key)) {
+    actions.stepBackupSnapshotAction?.(bm, 1);
+    return true;
+  }
+  if (isRightKey(key)) {
+    actions.stepBackupSnapshotAction?.(bm, -1);
+    return true;
+  }
+  if (str === 'R') {
+    const highlighted = snaps[bm.selectedSnap || 0];
+    if (highlighted?.id) actions.confirmRestoreBackup?.(bm, null, highlighted);
+    return true;
+  }
+  const move = (nextIdx) => {
+    if (snaps.length === 0) return;
+    bm.selectedSnap = Math.max(0, Math.min(snaps.length - 1, nextIdx));
+    core.render?.();
+    actions.loadSnapshotPreview?.(bm);
+  };
   if (isUpKey(key) || str === 'k') {
-    if (snaps.length > 0) bm.selectedSnap = Math.max(0, (bm.selectedSnap || 0) - 1);
-    render();
+    move((bm.selectedSnap || 0) - 1);
     return true;
   }
   if (isDownKey(key) || str === 'j') {
-    if (snaps.length > 0) bm.selectedSnap = Math.min(snaps.length - 1, (bm.selectedSnap || 0) + 1);
-    render();
+    move((bm.selectedSnap || 0) + 1);
     return true;
   }
   if (key?.name === 'pageup') {
-    if (snaps.length > 0) bm.selectedSnap = Math.max(0, (bm.selectedSnap || 0) - 6);
-    render();
+    move((bm.selectedSnap || 0) - 6);
     return true;
   }
   if (key?.name === 'pagedown') {
-    if (snaps.length > 0) bm.selectedSnap = Math.min(snaps.length - 1, (bm.selectedSnap || 0) + 6);
-    render();
+    move((bm.selectedSnap || 0) + 6);
     return true;
   }
   if (key?.name === 'home') {
-    bm.selectedSnap = 0;
-    render();
+    move(0);
     return true;
   }
   if (key?.name === 'end') {
-    bm.selectedSnap = Math.max(0, snaps.length - 1);
-    render();
+    move(snaps.length - 1);
     return true;
   }
   if (isEnterKey(key, str)) {
-    openBackupSnapshotFiles?.(bm);
+    actions.openBackupSnapshotFiles?.(bm);
     return true;
   }
   return true;

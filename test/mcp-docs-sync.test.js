@@ -46,7 +46,7 @@ function findDocDrift(doc, tools) {
 }
 
 test('#476: docs/mcp-server.md documents every registered tool, parameter, and enum value', () => {
-  assert.equal(TOOLS.length, 14);
+  assert.equal(TOOLS.length, 15);
   assert.deepEqual(findDocDrift(DOC, TOOLS), []);
 });
 
