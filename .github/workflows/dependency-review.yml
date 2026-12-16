@@ -15,7 +15,7 @@ jobs:
   review:
     permissions:
       contents: read
-    uses: littledog-inds/.github/.github/workflows/dependency-review-reusable.yml@7457ef4cc8dfde10f633f3f5761c3cea3478e834 # v1.2.0
+    uses: littledog-inds/.github/.github/workflows/dependency-review-reusable.yml@34ec7c91781bedd09d08bd48ee45f77d615f393d # v1.2.1
     with:
       fail_on_severity: moderate
       forbid_runtime_deps: true

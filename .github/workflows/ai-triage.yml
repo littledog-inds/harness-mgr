@@ -39,10 +39,10 @@ jobs:
          (github.event.comment.author_association == 'OWNER' || github.event.comment.author_association == 'MEMBER' ||
           (github.event.comment.user.login == 'ookla-ariel-ride' && github.event.comment.user.id == 42082417)) &&
          (github.event.comment.body == '/triage' || startsWith(github.event.comment.body, '/triage ')))))
-    uses: littledog-inds/.github/.github/workflows/ai-triage-reusable.yml@7457ef4cc8dfde10f633f3f5761c3cea3478e834 # v1.2.0
+    uses: littledog-inds/.github/.github/workflows/ai-triage-reusable.yml@34ec7c91781bedd09d08bd48ee45f77d615f393d # v1.2.1
     with:
       issue_number: ${{ format('{0}', github.event.issue.number || inputs.issue_number) }}
-      helper_ref: '7457ef4cc8dfde10f633f3f5761c3cea3478e834'
+      helper_ref: '34ec7c91781bedd09d08bd48ee45f77d615f393d'
       model: 'openai/gpt-4.1-mini'
       trigger_mode: ${{ github.event_name == 'issues' && 'opened' || 'command' }}
       comment_id: ${{ format('{0}', github.event.comment.id || '') }}
@@ -55,9 +55,9 @@ jobs:
     if: >-
       github.event_name == 'schedule' ||
       (github.event_name == 'workflow_dispatch' && inputs.issue_number == '')
-    uses: littledog-inds/.github/.github/workflows/ai-triage-reusable.yml@7457ef4cc8dfde10f633f3f5761c3cea3478e834 # v1.2.0
+    uses: littledog-inds/.github/.github/workflows/ai-triage-reusable.yml@34ec7c91781bedd09d08bd48ee45f77d615f393d # v1.2.1
     with:
-      helper_ref: '7457ef4cc8dfde10f633f3f5761c3cea3478e834'
+      helper_ref: '34ec7c91781bedd09d08bd48ee45f77d615f393d'
       model: 'openai/gpt-4.1-mini'
       trigger_mode: 'sweep'
       max_sweep_issues: '5'
