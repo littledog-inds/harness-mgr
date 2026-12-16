@@ -156,7 +156,7 @@ export const RULES = Object.freeze([
   {
     id: 'usage-or-rate-limit',
     category: 'transient_infra_or_rate_limit',
-    re: /\b(?:usage limit|rate[- ]?limit(?:ed| exceeded)?|quota exceeded|insufficient_quota|RESOURCE_EXHAUSTED|overloaded_error|API is currently overloaded)\b/i,
+    re: /\b(?:usage limit|rate[- ]?limited|rate[- ]?limit\s+(?:exceeded|reached|hit|error)|hit\s+(?:the\s+|a\s+)?rate[- ]?limit|quota exceeded|insufficient_quota|RESOURCE_EXHAUSTED|overloaded_error|API is currently overloaded)\b/i,
   },
   {
     id: 'http-5xx-gateway',
@@ -386,7 +386,11 @@ export async function readTailFromStream(stream, tailBytes = DEFAULT_TAIL_BYTES)
   let tail = Buffer.alloc(0);
   let totalBytes = 0;
   for await (const chunk of stream) {
-    const part = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8');
+    const part = Buffer.isBuffer(chunk)
+      ? chunk
+      : chunk instanceof Uint8Array
+        ? Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength)
+        : Buffer.from(String(chunk), 'utf8');
     totalBytes += part.length;
     if (part.length >= cap) {
       tail = part.subarray(part.length - cap);
@@ -449,21 +453,29 @@ export function redactTail(text, opts = {}) {
   /** @type {string[]} */
   const out = [];
   let chunk = '';
-  const flush = () => {
-    if (!chunk) return;
-    let scrubbed = redactForIssue(chunk, { ...opts, max: Number.MAX_SAFE_INTEGER });
-    scrubbed = scrubbed
+  const scrubChunk = (/** @type {string} */ textChunk) =>
+    redactForIssue(textChunk, { ...opts, max: Number.MAX_SAFE_INTEGER })
       .replace(EXTRA_ENV_ASSIGN_RE, '$1[REDACTED]')
       .replace(TYPESAFE_KEY_RE, '[REDACTED]')
       .replace(WSL_USER_PATH_RE, '~')
       .replace(WIN_FWD_USER_PATH_RE, '~');
-    out.push(scrubbed);
+  const flush = () => {
+    if (!chunk) return;
+    out.push(scrubChunk(chunk));
     chunk = '';
   };
   for (const line of normalized.split('\n')) {
-    const piece = line.length > REDACT_CHUNK ? line.slice(-REDACT_CHUNK) : line;
-    if (chunk.length + piece.length + 1 > REDACT_CHUNK) flush();
-    chunk += chunk ? `\n${piece}` : piece;
+    if (line.length > REDACT_CHUNK) {
+      flush();
+      let scrubbedLine = '';
+      for (let i = 0; i < line.length; i += REDACT_CHUNK) {
+        scrubbedLine += scrubChunk(line.slice(i, i + REDACT_CHUNK));
+      }
+      out.push(scrubbedLine);
+      continue;
+    }
+    if (chunk.length + line.length + 1 > REDACT_CHUNK) flush();
+    chunk += chunk ? `\n${line}` : line;
   }
   flush();
   return out.join('\n');
@@ -614,10 +626,10 @@ export function parseJevResponse(body) {
   ) {
     return null;
   }
-  const rawIn = Number(b?.usage?.input_tokens);
-  const rawOut = Number(b?.usage?.output_tokens);
-  const inputTokens = Number.isFinite(rawIn) && rawIn >= 0 ? Math.trunc(rawIn) : 0;
-  const outputTokens = Number.isFinite(rawOut) && rawOut >= 0 ? Math.trunc(rawOut) : 0;
+  const rawIn = b?.usage?.input_tokens;
+  const rawOut = b?.usage?.output_tokens;
+  const inputTokens = typeof rawIn === 'number' && Number.isFinite(rawIn) && rawIn >= 0 ? Math.trunc(rawIn) : 0;
+  const outputTokens = typeof rawOut === 'number' && Number.isFinite(rawOut) && rawOut >= 0 ? Math.trunc(rawOut) : 0;
   return {
     choice: /** @type {JevFailureCategory} */ (cat.choice),
     probabilities: /** @type {Record<JevFailureCategory, number>} */ (probabilities),
@@ -661,6 +673,11 @@ export async function askJev(request, { apiKey, fetchImpl = globalThis.fetch, ti
     };
   }
   if (!res || res.status !== 200) {
+    try {
+      await /** @type {any} */ (res)?.body?.cancel?.();
+    } catch {
+      // Best-effort cancellation of unused HTTP error response body.
+    }
     return { status: 'error', reason: `http_${Number(res?.status) || 0}` };
   }
   let body;

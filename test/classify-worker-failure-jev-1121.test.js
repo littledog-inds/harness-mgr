@@ -624,4 +624,52 @@ test('#1121: helper units normalizeTail, redactTail, and askJev handle edge inpu
   assert.equal(redactTail('', IDENTITY), '');
   const noFetch = await askJev({ model: JEV_MODEL }, { apiKey: FAKE_TYPESAFE_KEY, fetchImpl: /** @type {any} */ (null) });
   assert.deepEqual(noFetch, { status: 'error', reason: 'no_fetch' });
+
+  // Informational rate-limit header followed by AssertionError must not false-positive as rate limit.
+  const rateHeaderPlusAssertion = await classifyWorkerFailure({
+    rawLog: 'Rate limit remaining: 4999\nAssertionError [ERR_ASSERTION]: expected true',
+    env: {},
+    identity: IDENTITY,
+  });
+  assert.equal(rateHeaderPlusAssertion.category, 'real_code_or_test_failure');
+  assert.equal(rateHeaderPlusAssertion.source, 'rules');
+
+  // Uint8Array chunks on stream preserve raw bytes (not comma-separated decimals).
+  const u8Stream = Readable.from([new TextEncoder().encode('connect ETIMEDOUT 10.0.0.1:443\n')]);
+  const u8Read = await readTailFromStream(u8Stream, 256);
+  assert.equal(u8Read.text, 'connect ETIMEDOUT 10.0.0.1:443\n');
+  assert.equal(u8Read.totalBytes, Buffer.byteLength('connect ETIMEDOUT 10.0.0.1:443\n', 'utf8'));
+
+  // Long (> 32 KiB) single-line log preserves leading diagnostic for rule evaluation.
+  const longSingleLine = `AssertionError: mismatch ${'x'.repeat(40_000)}`;
+  const longRes = await classifyWorkerFailure({ rawLog: longSingleLine, tailBytes: 65_536, env: {}, identity: IDENTITY });
+  assert.equal(longRes.category, 'real_code_or_test_failure');
+  assert.equal(longRes.source, 'rules');
+
+  // Non-primitive usage token object ({ toString: null }) never throws and stays fail-open.
+  const weirdUsage = jevBody({ choice: 'git_merge_conflict', p: 0.9, hasClearCause: 0.9 });
+  weirdUsage.usage = /** @type {any} */ ({ input_tokens: { toString: null }, output_tokens: { valueOf: null } });
+  const parsedWeird = parseJevResponse(weirdUsage);
+  assert.ok(parsedWeird);
+  assert.equal(parsedWeird.totalTokens, 0);
+
+  // Non-200 HTTP response cancels unused response body without throwing.
+  let cancelled = false;
+  const errRes = await askJev(
+    { model: JEV_MODEL },
+    {
+      apiKey: FAKE_TYPESAFE_KEY,
+      fetchImpl: async () =>
+        /** @type {any} */ ({
+          status: 502,
+          body: {
+            cancel: async () => {
+              cancelled = true;
+            },
+          },
+        }),
+    },
+  );
+  assert.deepEqual(errRes, { status: 'error', reason: 'http_502' });
+  assert.equal(cancelled, true);
 });
