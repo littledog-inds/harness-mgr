@@ -274,7 +274,7 @@ export function createModalActions(ctx) {
         void actions.refreshLiveMuxPanes();
       },
       openNotices: () => openNoticesModal(),
-      openBackups: () => actions.openBackupsModal(),
+      openBackups: () => actions.openBackupsModal(), openCompare: () => actions.openCompareModal(),
       createManualBackup: () => actions.createManualBackupAction('TUI checkpoint'),
       openHelp: () => { state.showHelp = true; state.helpScroll = 0; render(); },
       refreshAll: () => refreshAll(true),

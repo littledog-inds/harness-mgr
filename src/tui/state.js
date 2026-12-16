@@ -369,6 +369,7 @@ export function createInitialTuiState(overrides = {}) {
     settingsModal: null,
     paletteModal: null,
     backupModal: null,
+    compareModal: null,
     psModal: false,
     psModalGen: 0,
     muxRefreshGen: 0,
@@ -637,6 +638,7 @@ export const MODAL_PRECEDENCE = Object.freeze([
   ['picker', 'picker'],
   ['confirm', 'confirm'],
   ['backupModal', 'backup'],
+  ['compareModal', 'compare'],
   ['modal', 'modal'],
   // Opened by the user from Doctor/Ecosystem; its confirm, diff and text dialogs stack above it (#583).
   ['skillDriftModal', 'skillDrift'],
@@ -758,6 +760,9 @@ export function dismissActiveModal(state) {
     case 'backup':
       state.backupModal = null;
       return 'backup';
+    case 'compare':
+      state.compareModal = null;
+      return 'compare';
     case 'modal':
       if (!state.modal.running) {
         state.modal = null;

@@ -232,6 +232,9 @@ export class RemoteController {
                   case 'backup':
                     bindings.actions.openBackupsModal?.();
                     return true;
+                  case 'compare':
+                    bindings.actions.openCompareModal?.();
+                    return true;
                   case 'bug-report':
                     reports.openBugReportForActiveContext({ includeDiagnostics: true });
                     return true;

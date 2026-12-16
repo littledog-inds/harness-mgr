@@ -275,6 +275,17 @@ export const UX_SURFACES = Object.freeze([
     keypressFiles: ['src/tui/keypress/viewer-modals.js'],
   }),
   surface({
+    id: 'compare-modal',
+    kind: 'modal',
+    modalId: 'compare',
+    fixture: 'default',
+    seedModal: 'compare',
+    routeKeys: [],
+    openers: ['openCompareModal'],
+    renderers: ['renderCompareModal', 'renderCompareOverlay'],
+    keypressFiles: ['src/tui/keypress/compare-modal.js'],
+  }),
+  surface({
     id: 'skill-drift',
     kind: 'modal',
     modalId: 'skillDrift',

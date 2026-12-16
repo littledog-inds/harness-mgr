@@ -2693,6 +2693,7 @@ export const FLAG_COVERAGE_SKIPS = Object.freeze({
   '--i-understand-this-modifies-host': 'explicit host-modification acknowledgement for `hm repro apply --provision --apply`; tested in test/repro-provision-tui-1071.test.js',
   '--include-configs': 'includes bundle-relative config copy/restore in `hm repro apply --provision`; tested in test/repro-provision-tui-1071.test.js',
   '--repro-bundle': 'attaches a validated `--single-file` repro bundle summary to `hm bug-report`; tested in test/repro-provision-tui-1071.test.js',
+  '--tui': 'opens the interactive TUI compare modal directly from `hm remote compare`; tested in test/remote-compare-tui-669.test.js',
 });
 
 /**

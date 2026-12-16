@@ -339,6 +339,12 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | --- | --- |
 | `renderAnsiToPng` | Launches a locally installed Edge/Chromium without a shell, on a private temporary profile, to rasterize an already home-path-redacted screen capture. |
 
+### [`src/remote/compare-wsl.js`](../src/remote/compare-wsl.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `collectWslInventorySnapshot` | Collects a read-only, strictly redacted WSL distro inventory via wsl.exe with shell: false and --noprofile --norc, never reading protected auth files. |
+
 ### [`src/remote/headless.js`](../src/remote/headless.js)
 
 | Symbol | Boundary |
@@ -517,6 +523,31 @@ Single-pass scrubbing of credentials, PEM private keys, JWTs, URLs, auth headers
 | `redactUrlMatch` | Redacts URL userinfo credentials, non-diagnostic query parameters, webhook capability paths, and non-anchor URL fragments. |
 | `redactYamlSecretBlocks` | Redacts YAML secret key lines and indented multiline continuation blocks fail-closed. |
 
+### [`src/remote/compare-bridge.js`](../src/remote/compare-bridge.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `buildGoldSetupManifest` | Builds a strictly redacted, OS-neutral Gold Setup bridge manifest from selected compared items with zero auth files or raw secrets. |
+
+### [`src/remote/compare-wsl.js`](../src/remote/compare-wsl.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `buildWslCompareProbeScript` | Probes only allowlisted non-auth dotfiles, global rules, skills, utilities, and shell profiles inside a WSL distro using bounded reads and base64 framing. |
+
+### [`src/remote/compare.js`](../src/remote/compare.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `compareInventories` | Compares two strictly redacted host inventory snapshots across tools, skills, MCPs, statuslines, global rules, configs, and shell profiles, emitting only redacted unified diffs and excluding protected auth paths. |
+
+### [`src/remote/data-rpc.js`](../src/remote/data-rpc.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `collectLocalInventorySnapshot` | Collects a read-only, strictly redacted local inventory snapshot (tools, skills, MCPs, statuslines, global rules, non-auth configs, shell profiles) with zero auth-file reads and deep secret scrubbing. |
+| `handleRemoteDataRpc` | Serves typed read-only data RPCs over authenticated hm remote sessions using deeply-redacted source-host projections. |
+
 ### [`src/remote/recorder.js`](../src/remote/recorder.js)
 
 | Symbol | Boundary |
@@ -673,6 +704,12 @@ Content-addressable config snapshots, auth-file exclusions, atomic restores, del
 | Symbol | Boundary |
 | --- | --- |
 | `createCheckedInstructionLink` | Recreates a verified link by basename in a child process whose working directory matches the checked parent. |
+
+### [`src/remote/compare-bridge.js`](../src/remote/compare-bridge.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `applyCompareSelection` | Applies only explicitly allowlisted non-auth compared rules/configs atomically with mode 0600 after taking a #259 pre-mutation backup, refusing untrusted peer paths, auth files, symlink escapes, and placeholder overwrites without --force. |
 
 ### [`src/repro/backup-sbom.js`](../src/repro/backup-sbom.js)
 
@@ -1013,6 +1050,13 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | --- | --- |
 | `writeCachedRemoteRegistry` | Atomically writes schema-validated remote registry snapshots to per-URL SHA-256 cache files with mode 0600 and bounded cache pruning. |
 
+### [`src/remote/compare-bridge.js`](../src/remote/compare-bridge.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `applyCompareSelection` | Applies only explicitly allowlisted non-auth compared rules/configs atomically with mode 0600 after taking a #259 pre-mutation backup, refusing untrusted peer paths, auth files, symlink escapes, and placeholder overwrites without --force. |
+| `exportGoldSetupManifest` | Writes a redacted Gold Setup manifest atomically with mode 0600, refusing symlinked destinations. |
+
 ### [`src/remote/protocol.js`](../src/remote/protocol.js)
 
 | Symbol | Boundary |
@@ -1187,6 +1231,13 @@ Read-only WSL distro enumeration, batched Linux inventory probes, and explicit d
 | --- | --- |
 | `partitionWslPathDirs` | Classifies PATH entries by string pattern only (`/mnt/<drive>`); performs no filesystem access. |
 
+### [`src/remote/compare-wsl.js`](../src/remote/compare-wsl.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `buildWslCompareProbeScript` | Probes only allowlisted non-auth dotfiles, global rules, skills, utilities, and shell profiles inside a WSL distro using bounded reads and base64 framing. |
+| `collectWslInventorySnapshot` | Collects a read-only, strictly redacted WSL distro inventory via wsl.exe with shell: false and --noprofile --norc, never reading protected auth files. |
+
 ### [`src/updater.js`](../src/updater.js)
 
 | Symbol | Boundary |
@@ -1258,6 +1309,25 @@ Opt-in local IPC and HTTP(S) TUI debug server, constant-time bearer auth, headle
 | --- | --- |
 | `callRemote` | Sends authenticated JSON-RPC commands to a local IPC pipe/socket or remote HTTP(S) hm debug server. |
 | `watchRemoteEvents` | Subscribes to authenticated NDJSON event streams from a local IPC or remote HTTP(S) hm instance. |
+
+### [`src/remote/compare-bridge.js`](../src/remote/compare-bridge.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `buildGoldSetupManifest` | Builds a strictly redacted, OS-neutral Gold Setup bridge manifest from selected compared items with zero auth files or raw secrets. |
+
+### [`src/remote/compare.js`](../src/remote/compare.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `compareInventories` | Compares two strictly redacted host inventory snapshots across tools, skills, MCPs, statuslines, global rules, configs, and shell profiles, emitting only redacted unified diffs and excluding protected auth paths. |
+
+### [`src/remote/data-rpc.js`](../src/remote/data-rpc.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `collectLocalInventorySnapshot` | Collects a read-only, strictly redacted local inventory snapshot (tools, skills, MCPs, statuslines, global rules, non-auth configs, shell profiles) with zero auth-file reads and deep secret scrubbing. |
+| `handleRemoteDataRpc` | Serves typed read-only data RPCs over authenticated hm remote sessions using deeply-redacted source-host projections. |
 
 ### [`src/remote/headless.js`](../src/remote/headless.js)
 

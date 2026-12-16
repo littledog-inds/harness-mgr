@@ -36,6 +36,7 @@ import { buildSkillDriftModal, SKILL_DRIFT_OPTIONS } from './skill-drift.js';
 import { buildCommandPaletteItems, buildCommandPaletteModal } from './palette.js';
 import { buildTopChipSpecs, TOP_CHIP_DROP_ORDER } from './render-chips.js';
 import { renderBackupModal } from './backup.js';
+import { renderCompareOverlay } from './compare-modal.js';
 import { redactSensitiveOutput } from './troubleshoot.js';
 import { redactSecretsText } from '../diff.js';
 import {
@@ -1371,6 +1372,8 @@ function buildFrame(state, cols, rows, hitMap) {
         }
       }
     }
+  } else if (topModal === 'compare') {
+    lines.push(...renderCompareOverlay(renderState.compareModal, W, bodyH, getBgLines(), hitMap));
   } else if (topModal === 'modal') {
     const modalSpinGlyph = effectiveUi.reducedMotion
       ? isAscii

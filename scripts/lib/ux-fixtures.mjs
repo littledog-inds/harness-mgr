@@ -434,6 +434,61 @@ export function applySeedModal(state, seedModal) {
         },
       };
       break;
+    case 'compare':
+      state.compareModal = {
+        view: 'list',
+        loading: false,
+        error: null,
+        statusMessage: null,
+        targetLabel: 'https://192.168.1.50:45821',
+        activeTarget: null,
+        isWsl: false,
+        wslDistro: null,
+        targets: [],
+        selectedTarget: 0,
+        statusFilter: 'all',
+        categoryFilter: 'all',
+        selectedIdx: 0,
+        scrollOffset: 0,
+        diffScroll: 0,
+        checkedIds: new Set(),
+        report: {
+          local: { label: 'macOS Local' },
+          remote: { label: 'Windows Remote', target: 'https://192.168.1.50:45821' },
+          summary: { total: 2, drifted: 1, remoteOnly: 1, localOnly: 0, inSync: 0 },
+          items: [
+            {
+              id: 'rules:~/.claude/claude.md',
+              category: 'rules',
+              categoryLabel: 'Global Rules',
+              key: '~/.claude/claude.md',
+              name: 'CLAUDE.md',
+              displayPath: '~/.claude/CLAUDE.md',
+              status: 'drifted',
+              driftReason: 'content',
+              localSummary: '#aaa11111 (24B)',
+              remoteSummary: '#bbb22222 (42B)',
+              hasDiff: true,
+              diff: { identical: false, added: 1, removed: 0, truncated: false, unifiedLines: ['--- local:~/.claude/CLAUDE.md', '+++ remote:~/.claude/CLAUDE.md', '@@ -1 +1,2 @@', ' # Rules', '+Always run tests.'] },
+            },
+            {
+              id: 'harnesses:gemini',
+              category: 'harnesses',
+              categoryLabel: 'Harnesses',
+              key: 'gemini',
+              name: 'Gemini CLI',
+              displayPath: null,
+              status: 'remote-only',
+              driftReason: null,
+              localSummary: null,
+              remoteSummary: 'v0.9.0',
+              hasDiff: false,
+              diff: null,
+            },
+          ],
+        },
+      };
+      break;
     default:
       throw new Error(`Unknown seedModal "${seedModal}".`);
   }

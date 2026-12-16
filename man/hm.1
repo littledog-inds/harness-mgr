@@ -523,6 +523,9 @@ Sort Discover entries by star momentum / velocity
 .B \-\-trigger
 Filter `backup log` entries by snapshot trigger family (`manual`, `auto`, `pre\-op`, `pre\-restore`, or exact trigger)
 .TP
+.B \-\-tui
+Open the interactive TUI compare modal directly from `hm remote compare`
+.TP
 .B \-\-update
 Refresh the remote Discover registry and show a change summary
 .TP
@@ -539,7 +542,7 @@ Refresh upstream latest versions and the Discover registry only on `hm refresh` 
 Launch agent in a new multiplexer window or tab
 .TP
 .B \-\-wsl
-Include WSL distros: dotfiles compare/sync with running distros (stopped ones need \-\-scan), or scan every distro on `hm refresh \-\-all` (can start stopped ones)
+Include WSL distros: dotfiles compare/sync with running distros (stopped ones need \-\-scan), `hm remote compare \-\-wsl`, or scan every distro on `hm refresh \-\-all` (can start stopped ones)
 .TP
 .B \-\-yes
 Confirm non\-interactively without prompting
@@ -1062,12 +1065,12 @@ Inspect or refresh the remote Discover catalog registry
 .br
 \ \ hm registry update \-\-json
 .TP
-.B hm remote <sessions|spawn|info|ping|screen|screenshot|resize|record|replay|animate|soak|state|diagnostics|bug\-report|key|keys|type|paste|mouse|action|wait|watch|quit> [args...]
+.B hm remote <sessions|spawn|info|ping|screen|screenshot|resize|record|replay|animate|soak|state|compare|diagnostics|bug\-report|key|keys|type|paste|mouse|action|wait|watch|quit> [args...]
 Inspect or drive a local, headless, or LAN remote\-controlled hm TUI instance (opt\-in debugging)
 .br
 \fBAliases:\fR ctl
 .br
-\fBOptions:\fR \-\-url, \-\-token\-file, \-\-pid, \-\-session, \-\-session\-file, \-\-ca, \-\-ansi, \-\-hitmap, \-\-geometry, \-\-out, \-\-output, \-o, \-\-actions, \-\-thresholds, \-\-save, \-\-open, \-\-gh, \-\-yes, \-y, \-\-title, \-\-description, \-\-cols, \-\-rows, \-\-http, \-\-lan, \-\-readonly, \-\-allow\-insecure\-lan, \-\-foreground, \-\-skip\-refresh, \-\-sandbox, \-\-scenario, \-\-remote\-http, \-\-remote\-lan, \-\-remote\-listen, \-\-remote\-readonly, \-\-remote\-allow\-mutations, \-\-remote\-allow\-insecure\-lan, \-\-remote\-tls\-cert, \-\-remote\-tls\-key, \-\-remote\-ttl, \-\-show\-token, \-\-allow\-insecure\-http, \-\-idle, \-\-tab, \-\-modal, \-\-text, \-\-json
+\fBOptions:\fR \-\-url, \-\-token\-file, \-\-pid, \-\-session, \-\-session\-file, \-\-ca, \-\-ansi, \-\-hitmap, \-\-geometry, \-\-out, \-\-output, \-o, \-\-actions, \-\-thresholds, \-\-save, \-\-open, \-\-gh, \-\-yes, \-y, \-\-title, \-\-description, \-\-cols, \-\-rows, \-\-http, \-\-lan, \-\-readonly, \-\-allow\-insecure\-lan, \-\-foreground, \-\-skip\-refresh, \-\-sandbox, \-\-scenario, \-\-remote\-http, \-\-remote\-lan, \-\-remote\-listen, \-\-remote\-readonly, \-\-remote\-allow\-mutations, \-\-remote\-allow\-insecure\-lan, \-\-remote\-tls\-cert, \-\-remote\-tls\-key, \-\-remote\-ttl, \-\-show\-token, \-\-allow\-insecure\-http, \-\-wsl, \-\-scan, \-\-diff, \-\-targets, \-\-apply, \-\-dry\-run, \-n, \-\-force, \-f, \-\-all, \-\-tui, \-\-idle, \-\-tab, \-\-modal, \-\-text, \-\-json
 .br
 \fBExamples:\fR
 .br
@@ -1078,6 +1081,12 @@ Inspect or drive a local, headless, or LAN remote\-controlled hm TUI instance (o
 \ \ hm remote info
 .br
 \ \ hm remote screen
+.br
+\ \ hm remote compare \-\-json
+.br
+\ \ hm remote compare https://192.168.1.50:45821 \-\-diff
+.br
+\ \ hm remote compare \-\-wsl
 .br
 \ \ hm remote key down
 .br

@@ -253,6 +253,8 @@ const DEFAULT_TUI_SERVICES = Object.freeze({
   buildBackupLog: (...args) => loadBackupCatalogModule().then((m) => m.buildBackupLogAsync(...args)),
   computeBackupEntryDrift: (...args) => (cachedBackupCatalogModule ? cachedBackupCatalogModule.computeEntryLiveDrift(...args) : null),
   restoreBackupSnapshot: (...args) => loadBackupModule().then((m) => m.restoreBackupSnapshotAsync(...args)),
+  exportGoldSetupManifest: (outPath, report, opts) => import('../remote/compare-bridge.js').then((m) => m.exportGoldSetupManifest(outPath, report, opts)),
+  applyCompareSelection: (report, opts) => import('../remote/compare-bridge.js').then((m) => m.applyCompareSelection(report, opts)),
   shouldEmitTerminalOsc,
   shouldEmitOscProgress,
   recordTelemetryEvent,

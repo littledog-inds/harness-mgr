@@ -510,7 +510,20 @@ export function encodeMouseSgr(action, col, row) {
 }
 
 export const READONLY_ALLOWED_METHODS = Object.freeze(
-  new Set(['ping', 'info', 'screen', 'state', 'diagnostics', 'wait', 'record'])
+  new Set([
+    'ping',
+    'info',
+    'screen',
+    'state',
+    'diagnostics',
+    'wait',
+    'record',
+    'inventory',
+    'doctor.report',
+    'usage.summary',
+    'backups.status',
+    'ps',
+  ])
 );
 
 export const REMOTE_RESIZE_LIMITS = Object.freeze({ minCols: 40, maxCols: 300, minRows: 12, maxRows: 120 });

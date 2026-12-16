@@ -620,7 +620,7 @@ export function parseCliArgs(argv) {
       cliArgError = 'Option `--session` does not take a value for `hm launch` (use `--session` alone).';
     }
   }
-  if (diffMissingValue && !['shell', 'sbom'].includes(findCommandSpec(cmd)?.name || '') && !cliArgError) {
+  if (diffMissingValue && !['shell', 'sbom', 'remote'].includes(findCommandSpec(cmd)?.name || '') && !cliArgError) {
     cliArgError = 'Option `--diff` requires a skill name (e.g. `hm skills --diff <name>`).';
   }
   const cliViewModeOverride = flags.has('--simple') ? 'simple' : flags.has('--full') ? 'full' : null;

@@ -13,6 +13,7 @@ import { activateActionMenuEntry, getActionMenuEntries } from './action-menu-mod
 import { PATH_SHADOW_OPTIONS } from './path-shadow.js';
 import { SKILL_DRIFT_OPTIONS } from './skill-drift.js';
 import { getFilteredSnapshots, getVisibleBackupFiles, scrollBackupModal } from './backup.js';
+import { handleCompareModalMouse } from './compare-modal.js';
 import {
   buildCommandPaletteItems,
   filterPaletteItems,
@@ -542,17 +543,13 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
       }
       return;
     }
+    if (topModal === 'compare') {
+      if (handleCompareModalMouse(state.compareModal, { isWheelUp, isWheelDown, maxScroll: runtime.lastHitMap.compareMaxScroll })) render();
+      return;
+    }
     if (topModal === 'detailPopup') {
-      if (isWheelUp) {
-        scrollDetailPopup(-2);
-        render();
-        return;
-      }
-      if (isWheelDown) {
-        scrollDetailPopup(2);
-        render();
-        return;
-      }
+      if (isWheelUp) { scrollDetailPopup(-2); render(); return; }
+      if (isWheelDown) { scrollDetailPopup(2); render(); return; }
       if (isLeftClick) {
         const dp = runtime.lastHitMap.detailPopupBounds;
         const inside = dp && col >= dp.startCol && col <= dp.endCol && row >= dp.startRow && row <= dp.endRow;
