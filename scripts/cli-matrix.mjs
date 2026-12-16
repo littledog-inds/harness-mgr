@@ -2882,6 +2882,7 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'doctor', option: '--project --format json', args: ['doctor', '--project', '--format', 'json', '--cwd', sandbox.work], expectExit: [0, 1] },
     { command: 'doctor', option: '--fix --dry-run --json', args: ['doctor', '--fix', '--dry-run', '--json'], expectExit: [0] },
     { command: 'doctor', option: '--fix --safe-only --dry-run --json', args: ['doctor', '--fix', '--safe-only', '--dry-run', '--json'], expectExit: [0] },
+    { command: 'doctor', option: '--fix --safe-only --report-failures --json', args: ['doctor', '--fix', '--safe-only', '--report-failures', '--json'], expectExit: [0, 1], mutatesHost: true },
     { command: 'doctor', option: '--fix-path --dry-run --json', args: ['doctor', '--fix-path', '--dry-run', '--json'], expectExit: [0] },
     { command: 'doctor', option: '--audit-fixes --json', args: ['doctor', '--audit-fixes', '--json'], expectExit: [0] },
     { command: 'doctor', option: '--live --json', args: ['doctor', '--live', '--json'], expectExit: [0] },

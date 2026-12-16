@@ -373,6 +373,8 @@ function validateDoctorPayload(payload, errors) {
     if (!Array.isArray(payload.failed)) errors.push('doctor(fix): "failed" must be an array');
     if (payload.kindFilter !== null && typeof payload.kindFilter !== 'string') errors.push('doctor(fix): "kindFilter" must be a string or null');
     if (payload.verificationSummary !== undefined && !isPlainObject(payload.verificationSummary)) errors.push('doctor(fix): "verificationSummary" must be an object');
+    if (payload.failedFixes !== undefined && !Array.isArray(payload.failedFixes)) errors.push('doctor(fix): "failedFixes" must be an array');
+    if (payload.failureReport !== undefined && !isPlainObject(payload.failureReport)) errors.push('doctor(fix): "failureReport" must be an object');
     return;
   }
 

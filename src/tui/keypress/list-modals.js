@@ -489,6 +489,10 @@ export async function handleConfirmModalKeypress(ctx, str, key) {
       return true;
     }
   }
+  if (str === 'B' && typeof cf.onBugReport === 'function') {
+    await cf.onBugReport(ctx);
+    return true;
+  }
   if (str === 'y' || ((isEnterKey(key, str) || key?.name === 'space') && cf.selected === 0)) {
     const fn = cf.onConfirm;
     const toggles = Array.isArray(cf.toggles) ? cf.toggles.map((t) => ({ ...t })) : null;

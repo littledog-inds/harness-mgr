@@ -713,6 +713,12 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | --- | --- |
 | `applyDuplicateParagraphFix` | Backs up, re-checks hashes, then atomically rewrites, deletes, or symlinks the planned instruction files. |
 
+### [`src/doctor/cli-fix-report.js`](../src/doctor/cli-fix-report.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `saveFailureDraftIfRequested` | Writes redacted Doctor fix failure drafts atomically with mode 0600 inside the verified real parent directory, using the pre-fix expectedHash and re-verifying ancestor/directory identity before publication. |
+
 ### [`src/doctor/fix-instruction-findings.js`](../src/doctor/fix-instruction-findings.js)
 
 | Symbol | Boundary |

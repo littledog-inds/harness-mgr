@@ -1,6 +1,7 @@
 // TUI keypress controller: bug-report-modal
 
-import { isEnterKey, isUpKey, isDownKey } from '../input.js';
+import { isEnterKey, isUpKey, isDownKey, isLeftKey, isRightKey } from '../input.js';
+import { groupDoctorFixFailuresByRule } from '../../doctor/fix-failure-packets.js';
 import { handleErrorInboxKeypress } from './error-inbox.js';
 import { sanitizeText, segmentGraphemes } from '../../ansi.js';
 import {
@@ -8,6 +9,14 @@ import {
   truncateBugDescriptionSafe,
   rebuildBugReportDraftWithDescription,
 } from '../bug-report.js';
+
+function handleDoctorFixReportNav(bm, str, key, actions) {
+  if (bm.submitting || groupDoctorFixFailuresByRule(bm.doctorFixAllFailures).length <= 1) return false;
+  if (str === 'm') { actions.toggleDoctorFixBugReportMode?.(bm); return true; }
+  if (str === '[' || isLeftKey(key)) { actions.stepDoctorFixBugReportFailure?.(bm, -1); return true; }
+  if (str === ']' || isRightKey(key)) { actions.stepDoctorFixBugReportFailure?.(bm, 1); return true; }
+  return false;
+}
 
 // Bug Report Preview modal overlay (#206, #314) — stacks cleanly above log modal & detail popup
 /**
@@ -137,6 +146,7 @@ export async function handleBugReportModalKeypress(ctx, str, key) {
     toggleBugReportGuid?.(bm);
     return true;
   }
+  if (handleDoctorFixReportNav(bm, str, key, actions)) return true;
   if (str === 'c') {
     const text = String(bm.body || '');
     if (!text) {
