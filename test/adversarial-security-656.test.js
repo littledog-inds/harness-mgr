@@ -998,10 +998,14 @@ test('#656: writeFileAtomic, assertAtomicDestination, applyRestore, backup expor
       windowsHide: true,
       timeout: 20_000,
     });
-    assert.equal(cliDiff.status, 0, `hm backup diff --json failed: ${cliDiff.stderr}`);
+    // `hm backup diff` exits 1 when differences exist (diff(1) convention, #646) with `ok: true, hasDifferences: true`.
+    assert.equal(cliDiff.status, 1, `hm backup diff --json failed: ${cliDiff.stderr}`);
     assert.equal(cliDiff.stdout.includes('K'.repeat(24)), false, 'hm backup diff --json must redact credential in files[].path');
     assert.equal(BIDI_RE.test(cliDiff.stdout), false, 'hm backup diff --json must strip bidi from files[].path');
     const cliDiffJson = JSON.parse(cliDiff.stdout);
+    assert.equal(cliDiffJson.ok, true);
+    assert.equal(cliDiffJson.hasErrors, false);
+    assert.equal(cliDiffJson.hasDifferences, true);
     assert.ok(cliDiffJson.files[0].path.includes('[REDACTED]'), 'redacted files[0].path must contain [REDACTED]');
     // Ordinary home file in `hm backup diff --json` keeps its absolute path (not `~`) so it remains
     // directly usable as a selector for `hm backup restore`.
@@ -1024,8 +1028,10 @@ test('#656: writeFileAtomic, assertAtomicDestination, applyRestore, backup expor
       windowsHide: true,
       timeout: 20_000,
     });
-    assert.equal(normalDiff.status, 0, normalDiff.stderr);
+    assert.equal(normalDiff.status, 1, normalDiff.stderr);
     const normalDiffJson = JSON.parse(normalDiff.stdout);
+    assert.equal(normalDiffJson.ok, true);
+    assert.equal(normalDiffJson.hasDifferences, true);
     assert.equal(normalDiffJson.files[0].path, normalHomeFile, 'ordinary JSON diff path must stay absolute for restore selectors');
     assert.equal(normalDiffJson.files[0].restoreSelector, normalHomeFile);
     assert.equal(cliDiffJson.files[0].restoreSelector, null, 'redacted JSON diff path must not be emitted as a restoreSelector');
@@ -1053,8 +1059,10 @@ test('#656: writeFileAtomic, assertAtomicDestination, applyRestore, backup expor
       windowsHide: true,
       timeout: 20_000,
     });
-    assert.equal(nlPairDiff.status, 0, nlPairDiff.stderr);
+    assert.equal(nlPairDiff.status, 1, nlPairDiff.stderr);
     const nlPairJson = JSON.parse(nlPairDiff.stdout);
+    assert.equal(nlPairJson.ok, true);
+    assert.equal(nlPairJson.hasDifferences, true);
     assert.notEqual(nlPairJson.files[0].path, nlPairJson.files[1].path, 'a\\nb and a b must never collide in JSON diff output');
     assert.deepEqual(new Set(nlPairJson.files.map((f) => f.restoreSelector)), new Set([nlFile, spFile]));
 
@@ -1078,8 +1086,10 @@ test('#656: writeFileAtomic, assertAtomicDestination, applyRestore, backup expor
       windowsHide: true,
       timeout: 20_000,
     });
-    assert.equal(crPairDiff.status, 0, crPairDiff.stderr);
+    assert.equal(crPairDiff.status, 1, crPairDiff.stderr);
     const crPairJson = JSON.parse(crPairDiff.stdout);
+    assert.equal(crPairJson.ok, true);
+    assert.equal(crPairJson.hasDifferences, true);
     const crEntry = crPairJson.files.find((f) => f.path === crFile);
     assert.ok(crEntry, 'a\\rb must retain its literal carriage return in JSON diff path');
     assert.equal(crEntry.restoreSelector, crFile);
@@ -1108,9 +1118,11 @@ test('#656: writeFileAtomic, assertAtomicDestination, applyRestore, backup expor
       windowsHide: true,
       timeout: 20_000,
     });
-    assert.equal(pwdAssignDiff.status, 0, pwdAssignDiff.stderr);
+    assert.equal(pwdAssignDiff.status, 1, pwdAssignDiff.stderr);
     assert.equal(pwdAssignDiff.stdout.includes('opaquevalue1234567890'), false, 'PWD= filename secret must be redacted in JSON diff');
     const pwdAssignJson = JSON.parse(pwdAssignDiff.stdout);
+    assert.equal(pwdAssignJson.ok, true);
+    assert.equal(pwdAssignJson.hasDifferences, true);
     assert.equal(pwdAssignJson.files[0].restoreSelector, null);
     assert.equal(pwdAssignJson.files[0].pathRedacted, true);
     assert.ok(pwdAssignJson.files[0].path.includes('PWD=[REDACTED]'));

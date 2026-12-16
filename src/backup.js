@@ -32,16 +32,7 @@ import { IS_WIN, getCodexHome, getConfigDir, getLegacyConfigDir, migrateLegacyAp
 import { validCreationPath, isDotfilesLinkCreationReceipt, creationReceipt, creationDiff, createdFileId, undoCreation, expectedPinId, pinRejectsHardLink, pinnedRead } from './backup-created-file.js';
 import { canonicalPhysicalLeaf, canonicalizeNonLinkPrefix, isCaseInsensitiveDir, realpathPhysical, resolveClosestPhysicalPath } from './physical-dir.js';
 import { sanitizeText } from './text.js';
-import {
-  findExpectedRestoreMode,
-  findUnrestorableReservedEntries,
-  handleRestorePlanError,
-  inspectRestorePath,
-  recordUnrestorableRequiredPaths,
-  redactBackupPath,
-  resolveRestorePrecondition,
-  storeUsesLink,
-} from './backup-restore-path.js';
+import { findExpectedRestoreMode, findUnrestorableReservedEntries, handleRestorePlanError, inspectRestorePath, recordUnrestorableRequiredPaths, redactBackupPath, resolveRestorePrecondition, storeUsesLink } from './backup-restore-path.js';
 import { runRestoreWorker } from './backup-restore-worker.js';
 import { extraHarnessConfigFiles, extraHarnessRuleFiles } from './backup-extra-targets.js';
 import {

@@ -25,6 +25,7 @@ import { ALL_TABS, MODAL_PRECEDENCE, createInitialTuiState, getTopActiveModal } 
 import { buildAboutInfo } from '../src/tui/about.js';
 import { createAdvisorModalState } from '../src/tui/advisor.js';
 import { createBackupModalState } from '../src/tui/backup.js';
+import { createCompareModalState } from '../src/tui/compare-modal.js';
 import { createCommandPaletteState } from '../src/tui/palette.js';
 import { createSettingsModalState } from '../src/tui/settings.js';
 import { createWelcomeModalState } from '../src/tui/welcome.js';
@@ -292,6 +293,19 @@ function buildModalPatches(baseState) {
             totalSizeBytes: 1024,
           },
         ],
+      }),
+    },
+    compare: {
+      compareModal: createCompareModalState({
+        view: 'list',
+        targetLabel: 'remote-dev (linux/x64)',
+        report: {
+          items: [
+            { id: 'claude-code', label: 'Claude Code', category: 'harnesses', status: 'drifted', localSummary: '2.1.0', remoteSummary: '2.0.5' },
+            { id: 'mcp-github', label: 'GitHub MCP', category: 'mcps', status: 'in-sync', localSummary: 'present', remoteSummary: 'present' },
+          ],
+          summary: { drifted: 1, remoteOnly: 0, localOnly: 0, inSync: 1 },
+        },
       }),
     },
     modal: {
@@ -586,7 +600,7 @@ async function runPool(items, concurrency, worker) {
   async function loop() {
     while (next < items.length) {
       const idx = next++;
-      results[idx] = await worker(items[idx], idx);
+      results[idx] = await worker(items[idx]);
     }
   }
   await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, loop));

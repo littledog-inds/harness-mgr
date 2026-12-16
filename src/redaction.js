@@ -935,23 +935,14 @@ function applyRedactionPass(input, { homeDir, homeBoundaryOnly, preserveHomePath
  */
 export function redactSensitiveOutput(text, homeDirOrOpts = {}) {
   if (text === null || text === undefined) return '';
-  const homeDir =
-    typeof homeDirOrOpts === 'string'
-      ? homeDirOrOpts
-      : typeof homeDirOrOpts?.homeDir === 'string'
-        ? homeDirOrOpts.homeDir
-        : undefined;
-
-  const truncatedHead = Boolean(typeof homeDirOrOpts === 'object' && homeDirOrOpts?.truncatedHead);
-  const homeBoundaryOnly = Boolean(typeof homeDirOrOpts === 'object' && homeDirOrOpts?.homeBoundaryOnly);
-  const rawMaxChars = typeof homeDirOrOpts === 'object' ? Number(homeDirOrOpts?.maxInputChars) : NaN;
-  const maxInputChars = Number.isInteger(rawMaxChars) && rawMaxChars >= 1024
-    ? Math.min(rawMaxChars, 512 * 1024)
-    : MAX_REDACT_INPUT_CHARS;
-  const preserveHomePaths = Boolean(typeof homeDirOrOpts === 'object' && homeDirOrOpts?.preserveHomePaths);
-  const sanitizeUntrustedMetadata = Boolean(
-    typeof homeDirOrOpts === 'object' && homeDirOrOpts?.sanitizeUntrustedMetadata
-  );
+  const isObj = typeof homeDirOrOpts === 'object' && homeDirOrOpts !== null;
+  const homeDir = typeof homeDirOrOpts === 'string' ? homeDirOrOpts : isObj && typeof homeDirOrOpts.homeDir === 'string' ? homeDirOrOpts.homeDir : undefined;
+  const truncatedHead = Boolean(isObj && homeDirOrOpts.truncatedHead);
+  const homeBoundaryOnly = Boolean(isObj && homeDirOrOpts.homeBoundaryOnly);
+  const rawMaxChars = isObj ? Number(homeDirOrOpts.maxInputChars) : NaN;
+  const maxInputChars = Number.isInteger(rawMaxChars) && rawMaxChars >= 1024 ? Math.min(rawMaxChars, 512 * 1024) : MAX_REDACT_INPUT_CHARS;
+  const preserveHomePaths = Boolean(isObj && homeDirOrOpts.preserveHomePaths);
+  const sanitizeUntrustedMetadata = Boolean(isObj && homeDirOrOpts.sanitizeUntrustedMetadata);
   let rawText = String(text);
   let wasHeadTruncated = truncatedHead;
   if (rawText.length > maxInputChars) {
