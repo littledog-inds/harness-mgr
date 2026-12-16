@@ -7,6 +7,7 @@ import {
   getBackupSnapshot,
   readBackupEntryBytes,
 } from '../backup.js';
+import { decodeBackupTextBuffer } from '../backup-catalog-helpers.js';
 import { computeLineDiff, renderUnifiedDiff } from '../diff.js';
 import { maskShellSecrets } from './mask.js';
 import { readShellProfileBytes, sha256Hex } from './scan.js';
@@ -27,7 +28,7 @@ function pathKey(p) {
  * @param {Record<string, any>} [backupOpts] passed to the backup API (`configDir`, `backupDir`, `homeDir`)
  */
 export function createSnapshotLookup(backupOpts = {}) {
-  /** @type {{ id: string, createdAt: string, entries: Map<string, any> }[] | null} */
+  /** @type {{ id: string, createdAt: string, entries: Map<string, any>, links: Map<string, any> }[] | null} */
   let loaded = null;
   let listError = null;
   const ensure = () => {
@@ -45,12 +46,33 @@ export function createSnapshotLookup(backupOpts = {}) {
       const got = getBackupSnapshot(s.id, backupOpts);
       if (!got?.ok) continue;
       const entries = new Map();
+      const links = new Map();
       for (const e of got.snapshot.entries || []) {
         if (e?.kind === 'file' && typeof e.path === 'string') entries.set(pathKey(e.path), e);
+        else if (e?.kind === 'symlink' && typeof e.path === 'string' && typeof e.symlinkTarget === 'string') links.set(pathKey(e.path), e);
       }
-      loaded.push({ id: s.id, createdAt: s.createdAt, entries });
+      loaded.push({ id: s.id, createdAt: s.createdAt, entries, links });
     }
     return loaded;
+  };
+  const resolveEntryInSnapshot = (s, startKey) => {
+    let curKey = startKey;
+    for (let hop = 0; hop < 8; hop += 1) {
+      const entry = s.entries.get(curKey);
+      if (entry) return entry;
+      const link = s.links.get(curKey);
+      if (!link) return null;
+      // Prefer the physical target recorded in the snapshot at capture time (never follow live disk symlinks).
+      if (typeof link.resolvedTarget === 'string' && link.resolvedTarget) {
+        const recorded = s.entries.get(pathKey(link.resolvedTarget));
+        if (recorded) return recorded;
+      }
+      const nextPath = path.resolve(path.dirname(link.path), link.symlinkTarget);
+      const nextKey = pathKey(nextPath);
+      if (nextKey === curKey) return null;
+      curKey = nextKey;
+    }
+    return null;
   };
   return {
     /** @returns {{ error: string | null, snapshotId?: string, createdAt?: string, entry?: any }} */
@@ -59,7 +81,7 @@ export function createSnapshotLookup(backupOpts = {}) {
       if (listError) return { error: listError };
       const key = pathKey(filePath);
       for (const s of snaps) {
-        const entry = s.entries.get(key);
+        const entry = resolveEntryInSnapshot(s, key);
         if (entry) return { error: null, snapshotId: s.id, createdAt: s.createdAt, entry };
       }
       return { error: null };
@@ -125,17 +147,17 @@ export function diffShellProfile(profile, backupOpts = {}, renderOpts = {}) {
   if (!found.entry || !found.snapshotId) {
     return { ok: false, code: 'ENOBACKUP', error: `No backup snapshot contains ${profile.name}. Run \`hm backup create\` after adding it to your backup targets.` };
   }
-  const saved = readBackupEntryBytes(found.snapshotId, profile.path, backupOpts);
+  const saved = readBackupEntryBytes(found.snapshotId, found.entry.path || profile.path, backupOpts);
   if (!saved.ok) return { ok: false, code: saved.code, error: saved.error };
   let liveText = '';
   let liveHash = null;
   if (profile.exists) {
     const live = readShellProfileBytes(profile.path);
     if (!live.ok) return { ok: false, code: live.code, error: `Cannot read ${profile.name}: ${live.error}` };
-    liveText = live.buffer.toString('utf8');
+    liveText = decodeBackupTextBuffer(live.buffer, profile.path, 'shell-profile', { partial: Boolean(live.truncated) }).text;
     liveHash = live.truncated ? null : sha256Hex(live.buffer);
   }
-  const leftText = maskShellSecrets(saved.buffer.toString('utf8'));
+  const leftText = maskShellSecrets(decodeBackupTextBuffer(saved.buffer, found.entry.path || profile.path, 'shell-profile').text);
   const rightText = maskShellSecrets(liveText);
   const diff = computeLineDiff(leftText, rightText, { contextLines: renderOpts.contextLines ?? 3 });
   const lines = renderUnifiedDiff(diff, {

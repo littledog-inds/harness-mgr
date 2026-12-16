@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { IS_WIN } from './platform.js';
 import { redactSecretsText } from './redaction.js';
-import { redactStructuredConfigText } from './structured-redaction.js';
+import { inferStructuredFormat, parseJsoncWithSpans, redactStructuredConfigText } from './structured-redaction.js';
 import { maskShellSecrets } from './shell-profiles/mask.js';
 
 const HEAD_TILDE_RE = /^(?:HEAD)?~(\d+)$/i;
@@ -86,6 +86,124 @@ export function isShellMaskTarget(filePath, category = null) {
   if (category === 'shell-profile') return true;
   const s = String(filePath ?? '');
   return isShellProfilePath(s) || SHELL_SCRIPT_EXT_RE.test(s);
+}
+
+/**
+ * Detect a UTF-16LE (`FF FE`, excluding UTF-32LE `FF FE 00 00`) or UTF-16BE (`FE FF`) BOM.
+ *
+ * @param {Buffer} buf
+ * @returns {'utf16le' | 'utf16be' | null}
+ */
+export function detectUtf16Bom(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 2) return null;
+  if (buf[0] === 0xff && buf[1] === 0xfe) {
+    if (buf.length >= 4 && buf[2] === 0x00 && buf[3] === 0x00) return null;
+    return 'utf16le';
+  }
+  if (buf[0] === 0xfe && buf[1] === 0xff) return 'utf16be';
+  return null;
+}
+
+/**
+ * Decode a BOM-marked UTF-16 buffer when it contains valid text (no embedded NUL code units).
+ *
+ * @param {Buffer} buf
+ * @param {{ partial?: boolean }} [opts]
+ * @returns {{ encoding: 'utf16le' | 'utf16be', text: string } | null}
+ */
+export function decodeUtf16TextBuffer(buf, { partial = false } = {}) {
+  const encoding = detectUtf16Bom(buf);
+  if (!encoding) return null;
+  if (!partial && buf.length % 2 !== 0) return null;
+  const bodyLen = ((buf.length - 2) >> 1) << 1;
+  const body = buf.subarray(2, 2 + bodyLen);
+  let text;
+  if (encoding === 'utf16le') {
+    text = body.toString('utf16le');
+  } else {
+    const swapped = Buffer.from(body);
+    swapped.swap16();
+    text = swapped.toString('utf16le');
+  }
+  if (text.includes('\u0000')) return null;
+  return { encoding, text };
+}
+
+/**
+ * Binary check that recognizes BOM-marked UTF-16 Windows PowerShell / shell profiles as text.
+ *
+ * @param {Buffer} buf
+ * @param {(b: Buffer) => boolean} isBinaryBufferFn
+ * @param {string} [filePath]
+ * @param {string | null} [category]
+ * @param {{ partial?: boolean }} [opts]
+ * @returns {boolean}
+ */
+export function isBinaryBufferForBackup(buf, isBinaryBufferFn, filePath = '', category = null, opts = {}) {
+  if (isShellMaskTarget(filePath, category) && decodeUtf16TextBuffer(buf, opts) !== null) {
+    return false;
+  }
+  return isBinaryBufferFn(buf);
+}
+
+/**
+ * Decode a buffer that starts with a UTF-16 BOM, stripping any trailing odd byte or NUL code units
+ * so display/redaction paths never fall back to UTF-8 and expose unmasked UTF-16 secrets.
+ *
+ * @param {Buffer} buf
+ * @param {'utf16le' | 'utf16be'} encoding
+ * @returns {{ encoding: 'utf16le' | 'utf16be', text: string }}
+ */
+function forceDecodeUtf16WithBom(buf, encoding) {
+  const bodyLen = ((buf.length - 2) >> 1) << 1;
+  const body = buf.subarray(2, 2 + bodyLen);
+  let text;
+  if (encoding === 'utf16le') {
+    text = body.toString('utf16le');
+  } else {
+    const swapped = Buffer.from(body);
+    swapped.swap16();
+    text = swapped.toString('utf16le');
+  }
+  return { encoding, text: text.replace(/\u0000/g, '\ufffd') };
+}
+
+/**
+ * Decode a backup/profile text buffer (UTF-16LE/BE with BOM for shell targets, UTF-8 otherwise).
+ *
+ * @param {Buffer} buf
+ * @param {string} [filePath]
+ * @param {string | null} [category]
+ * @param {{ partial?: boolean }} [opts]
+ * @returns {{ text: string, encoding: 'utf8' | 'utf16le' | 'utf16be' }}
+ */
+export function decodeBackupTextBuffer(buf, filePath = '', category = null, opts = {}) {
+  if (isShellMaskTarget(filePath, category)) {
+    const u16 = decodeUtf16TextBuffer(buf, opts);
+    if (u16) return u16;
+    const bom = detectUtf16Bom(buf);
+    if (bom) return forceDecodeUtf16WithBom(buf, bom);
+  }
+  return { text: buf.toString('utf8'), encoding: 'utf8' };
+}
+
+/**
+ * Re-encode text back into its original backup text encoding (preserving UTF-16 BOM when present).
+ *
+ * @param {string} text
+ * @param {'utf8' | 'utf16le' | 'utf16be'} [encoding]
+ * @returns {Buffer}
+ */
+export function encodeBackupTextBuffer(text, encoding = 'utf8') {
+  if (encoding === 'utf16le') {
+    return Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, 'utf16le')]);
+  }
+  if (encoding === 'utf16be') {
+    const body = Buffer.from(text, 'utf16le');
+    body.swap16();
+    return Buffer.concat([Buffer.from([0xfe, 0xff]), body]);
+  }
+  return Buffer.from(text, 'utf8');
 }
 
 /**
@@ -178,8 +296,21 @@ export function inferEntryHarness(entryPath, category = null) {
 export function redactBackupDiffText(text, entryPath = '', category = null) {
   const raw = String(text ?? '');
   if (!raw) return '';
-  if (isShellMaskTarget(entryPath, category)) {
-    return redactSecretsText(maskShellSecrets(raw), { homeDir: '' });
+  const format = inferStructuredFormat(entryPath, raw);
+  const isShell = isShellMaskTarget(entryPath, category);
+  let validJson = false;
+  if (format === 'json') {
+    try {
+      parseJsoncWithSpans(raw);
+      validJson = true;
+    } catch {
+      validJson = false;
+    }
+  }
+  if (isShell && !validJson) {
+    const shellMasked = maskShellSecrets(raw);
+    const afterStruct = format ? redactStructuredConfigText(shellMasked, { filePath: entryPath, homeDir: '' }) : shellMasked;
+    return redactSecretsText(afterStruct, { homeDir: '' });
   }
   return redactStructuredConfigText(raw, { filePath: entryPath, homeDir: '' });
 }
