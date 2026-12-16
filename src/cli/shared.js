@@ -29,6 +29,7 @@ import {
 } from '../ansi.js';
 import { terminateChildProcess } from '../subprocess.js';
 import { damerauLevenshtein } from '../edit-distance.js';
+import { resolveWslOptionAfterParse } from './wsl-args.js';
 import {
   KNOWN_SHORT_FLAGS, GLOBAL_FLAGS, GLOBAL_FLAG_SET, VALUE_FLAG_MAP, FLAG_DESCRIPTIONS, COMMAND_SPECS,
 } from './command-specs.js';
@@ -230,6 +231,8 @@ export function parseCliArgs(argv) {
   const rawArgs = Array.isArray(argv) ? [...argv] : [];
   const flags = new Set();
   const nonFlags = [];
+  const nonFlagRawIndices = [];
+  const wslEntries = [];
   let cliThemeOverride = null;
   let cliLimitOverride = null;
   let cliTimeoutOverride = null;
@@ -259,7 +262,7 @@ export function parseCliArgs(argv) {
         const eq = tok.indexOf('=');
         if (eq === -1) {
           const meta = VALUE_FLAG_MAP.get(tok);
-          if (meta && tok !== '--session') j += 1;
+          if (meta && tok !== '--session' && tok !== '--wsl') j += 1;
         }
         continue;
       }
@@ -272,6 +275,7 @@ export function parseCliArgs(argv) {
     const a = rawArgs[i];
     if (afterDoubleDash) {
       nonFlags.push(a);
+      nonFlagRawIndices.push(i);
       continue;
     }
     if (a === '--') {
@@ -596,6 +600,18 @@ export function parseCliArgs(argv) {
       else if (keyName === '--session' || keyName === '--session-file') extraVals['--session-file'] = val;
     } else if (/^-\d+$/.test(a) && ['backup', 'backups', 'undo'].includes(nonFlags[0]?.toLowerCase() || '')) {
       nonFlags.push(a);
+      nonFlagRawIndices.push(i);
+    } else if (a === '--wsl') {
+      flags.add('--wsl');
+      const next = rawArgs[i + 1];
+      wslEntries.push({ rawIdx: i, equalsValue: null, nextNonFlagIdx: next !== undefined && !next.startsWith('-') && next !== '--' ? nonFlags.length : null });
+    } else if (a.startsWith('--wsl=')) {
+      flags.add('--wsl');
+      const val = a.slice('--wsl='.length).trim();
+      if ((!val || val.startsWith('-')) && !cliArgError) {
+        cliArgError = 'Option `--wsl` requires a non-empty WSL distro name when given with `=` (e.g. `--wsl=Ubuntu`).';
+      }
+      wslEntries.push({ rawIdx: i, equalsValue: val && !val.startsWith('-') ? val : '', nextNonFlagIdx: null });
     } else if (a.startsWith('-') && a.length > 2 && !a.startsWith('--')) {
       const chars = a.slice(1).split('');
       if (chars.every((ch) => KNOWN_SHORT_FLAGS.has(ch))) {
@@ -607,29 +623,25 @@ export function parseCliArgs(argv) {
       flags.add(a);
     } else {
       nonFlags.push(a);
+      nonFlagRawIndices.push(i);
     }
   }
 
-  const cmd = nonFlags[0] ? nonFlags[0].toLowerCase() : null;
-  const positional = nonFlags.slice(1);
+  const wslResolved = resolveWslOptionAfterParse({
+    rawArgs, flags, nonFlags, nonFlagRawIndices, wslEntries, cliArgError, findCommandSpec,
+  });
+  const { cmd, positional, cliWslDistro, cliWslForwardArgs } = wslResolved;
+  cliArgError = wslResolved.cliArgError;
   // `--session` is a boolean mode flag for `hm launch`; only `hm remote` takes `--session=<file>`
   if (cmd === 'launch' && sessionEqualsForm) {
     extraVals['--session-file'] = null;
-    if (!cliArgError) {
-      cliArgError = 'Option `--session` does not take a value for `hm launch` (use `--session` alone).';
-    }
+    if (!cliArgError) cliArgError = 'Option `--session` does not take a value for `hm launch` (use `--session` alone).';
   }
   if (diffMissingValue && !['shell', 'sbom', 'remote'].includes(findCommandSpec(cmd)?.name || '') && !cliArgError) {
     cliArgError = 'Option `--diff` requires a skill name (e.g. `hm skills --diff <name>`).';
   }
   const cliViewModeOverride = flags.has('--simple') ? 'simple' : flags.has('--full') ? 'full' : null;
-  const cliIconOverride = flags.has('--ascii')
-    ? 'ascii'
-    : flags.has('--nerd')
-      ? 'nerd'
-      : flags.has('--no-nerd') || flags.has('--unicode')
-        ? 'unicode'
-        : null;
+  const cliIconOverride = flags.has('--ascii') ? 'ascii' : flags.has('--nerd') ? 'nerd' : flags.has('--no-nerd') || flags.has('--unicode') ? 'unicode' : null;
   const cliMouseOverride = flags.has('--mouse') ? true : flags.has('--no-mouse') ? false : null;
 
   return /** @type {import('../types.js').ParsedCliArgs & { cliNote: string | null, cliTimeoutOverride: string | null, cliCwd: string | null, cliFormat: string | null }} */ ({
@@ -653,6 +665,8 @@ export function parseCliArgs(argv) {
     cliDescription,
     cliSavePath,
     ...mapExtraFlagValues(extraVals),
+    cliWslDistro,
+    cliWslForwardArgs,
     cliViewModeOverride,
     cliIconOverride,
     cliMouseOverride,
@@ -923,6 +937,8 @@ export function createCliContext(
     cliGlobs: /** @type {any} */ (parsed).cliGlobs ?? null,
     cliPaths: /** @type {any} */ (parsed).cliPaths ?? null,
     cliFromSnapshot: /** @type {any} */ (parsed).cliFromSnapshot ?? null, cliPassphraseFile: /** @type {any} */ (parsed).cliPassphraseFile ?? null, cliKeyFile: /** @type {any} */ (parsed).cliKeyFile ?? null, cliRecoveryKeyFile: /** @type {any} */ (parsed).cliRecoveryKeyFile ?? null, cliRclonePath: /** @type {any} */ (parsed).cliRclonePath ?? null, cliGraceDays: /** @type {any} */ (parsed).cliGraceDays ?? null, cliMachine: /** @type {any} */ (parsed).cliMachine ?? null, cliSnapshot: /** @type {any} */ (parsed).cliSnapshot ?? null, cliFeed: /** @type {any} */ (parsed).cliFeed ?? null,
+    cliWslDistro: /** @type {any} */ (parsed).cliWslDistro ?? null,
+    cliWslForwardArgs: /** @type {any} */ (parsed).cliWslForwardArgs ?? null,
     cliViewModeOverride: parsed.cliViewModeOverride,
     cliIconOverride: parsed.cliIconOverride,
     cliMouseOverride: parsed.cliMouseOverride,
