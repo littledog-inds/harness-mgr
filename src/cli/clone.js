@@ -64,15 +64,44 @@ async function resolvePassphrase(ctx, opts) {
   }
 
   const askHidden = (prompt) =>
-    new Promise((resolve) => {
+    new Promise((resolve, reject) => {
+      if (ctx.signal?.aborted) {
+        reject(new CliError('Cancelled.', { exitCode: 130, code: 'ABORTED' }));
+        return;
+      }
       const rl = readline.createInterface({ input: process.stdin, output: process.stderr, terminal: true });
+      let settled = false;
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        try { rl.close(); } catch { /* best-effort readline close */ }
+        reject(new CliError('Cancelled.', { exitCode: 130, code: 'ABORTED' }));
+      };
+      const onClose = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve('');
+      };
+      const cleanup = () => {
+        ctx.signal?.removeEventListener('abort', onAbort);
+        rl.removeListener('SIGINT', onAbort);
+        rl.removeListener('close', onClose);
+      };
       const origWrite = rl._writeToOutput;
       rl._writeToOutput = function maskedWrite(str) {
         if (str.startsWith(prompt)) {
           origWrite.call(this, prompt);
         }
       };
+      ctx.signal?.addEventListener('abort', onAbort, { once: true });
+      rl.once('SIGINT', onAbort);
+      rl.once('close', onClose);
       rl.question(prompt, (ans) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
         rl.close();
         process.stderr.write('\n');
         resolve(ans);
@@ -101,7 +130,7 @@ async function resolvePassphrase(ctx, opts) {
 function printClonePlanSummary(plan, c, dryRun) {
   const arrow = isAsciiMode() ? '->' : '→';
   const hdr = dryRun ? 'Clone Preview (dry-run — no changes written):' : 'Clone Plan:';
-  console.log(c.bold(`${hdr} profile "${cleanSingleLine(plan.profile)}" (${plan.source?.platform || 'unknown'} ${arrow} ${plan.target?.platform})`));
+  console.log(c.bold(`${hdr} profile "${cleanSingleLine(plan.profile)}" (${cleanSingleLine(plan.source?.platform || 'unknown')} ${arrow} ${cleanSingleLine(plan.target?.platform || '')})`));
 
   const toolGroups = [
     ['Harnesses', plan.harnesses],
@@ -118,10 +147,10 @@ function printClonePlanSummary(plan, c, dryRun) {
     for (const item of toInstall) {
       const tr = item.translation;
       const mgr = tr?.translated ? `${tr.sourceManager} ${arrow} ${tr.targetManager}` : tr?.targetManager || 'native';
-      console.log(`    ${c.green('+')} ${item.name} (${mgr}): ${tr?.installAction?.label || 'install'}`);
+      console.log(`    ${c.green('+')} ${cleanSingleLine(item.name)} (${cleanSingleLine(mgr)}): ${cleanSingleLine(tr?.installAction?.label || 'install')}`);
     }
     for (const item of manual) {
-      console.log(`    ${c.yellow('!')} ${item.name}: ${item.translation?.manualReason || 'manual install required'}`);
+      console.log(`    ${c.yellow('!')} ${cleanSingleLine(item.name)}: ${cleanSingleLine(item.translation?.manualReason || 'manual install required')}`);
     }
   }
 
@@ -139,7 +168,7 @@ function printClonePlanSummary(plan, c, dryRun) {
   const skippedOs = (plan.files || []).filter((f) => f.status === 'os-skipped');
   console.log(`  ${c.bold('Files')}: ${writeFiles.length} to write, ${plan.summary?.filesIdentical || 0} identical, ${skippedOs.length} OS-skipped`);
   for (const f of writeFiles.slice(0, 12)) {
-    console.log(`    ${f.status === 'create' ? c.green('+') : c.cyan('~')} [${f.category}] ${f.logicalPath} ${arrow} ${f.targetPath}`);
+    console.log(`    ${f.status === 'create' ? c.green('+') : c.cyan('~')} [${cleanSingleLine(f.category)}] ${cleanSingleLine(f.logicalPath)} ${arrow} ${cleanSingleLine(f.targetPath)}`);
   }
   if (writeFiles.length > 12) {
     console.log(`    ${c.gray(`... and ${writeFiles.length - 12} more file(s)`)}`);
@@ -157,7 +186,7 @@ function printPostCloneChecklist(result, c) {
   console.log('');
   console.log(c.bold('Post-Clone Checklist:'));
   if (cl.rollback?.backupId) {
-    console.log(`  ${c.gray('Rollback')}: backup ${cl.rollback.backupId} saved (run \`${cl.rollback.undoCommand}\` to revert)`);
+    console.log(`  ${c.gray('Rollback')}: backup ${cleanSingleLine(cl.rollback.backupId)} saved (run \`${cleanSingleLine(cl.rollback.undoCommand)}\` to revert)`);
   }
   const doc = cl.doctor || {};
   if (!doc.skipped) {
@@ -167,25 +196,25 @@ function printPostCloneChecklist(result, c) {
   if (cl.authLogins?.length) {
     console.log(`  ${c.yellow('Auth Logins Required:')}`);
     for (const a of cl.authLogins) {
-      console.log(`    - ${a.name}: ${a.instruction}`);
+      console.log(`    - ${cleanSingleLine(a.name)}: ${cleanSingleLine(a.instruction)}`);
     }
   }
   if (cl.requiredMcpEnvVars?.length) {
     console.log(`  ${c.yellow('Required MCP Environment Variables:')}`);
     for (const e of cl.requiredMcpEnvVars) {
-      console.log(`    - ${e.name} (used by: ${e.servers.join(', ')})`);
+      console.log(`    - ${cleanSingleLine(e.name)} (used by: ${e.servers.map(cleanSingleLine).join(', ')})`);
     }
   }
   if (cl.manualDesktopApps?.length) {
     console.log(`  ${c.yellow('Manual Installs Needed:')}`);
     for (const m of cl.manualDesktopApps) {
-      console.log(`    - ${m.name} (${m.kind}): ${m.reason}${m.homepage ? ` — ${m.homepage}` : ''}`);
+      console.log(`    - ${cleanSingleLine(m.name)} (${cleanSingleLine(m.kind)}): ${cleanSingleLine(m.reason)}${m.homepage ? ` — ${cleanSingleLine(m.homepage)}` : ''}`);
     }
   }
   if (cl.shellProfileNotes?.length) {
     console.log(`  ${c.gray('Shell Profile Notes:')}`);
     for (const n of cl.shellProfileNotes) {
-      console.log(`    - ${n.logicalPath}: ${n.note}`);
+      console.log(`    - ${cleanSingleLine(n.logicalPath)}: ${cleanSingleLine(n.note)}`);
     }
   }
 }
@@ -222,10 +251,23 @@ export async function cmdSetupExport(ctx, opts = {}) {
   if (redacted && ctx.cliPassphraseFile) {
     throw new CliError('Cannot combine `--redacted` with `--passphrase-file`.', {
       exitCode: 2,
-      code: 'CONFLICTING_FLAGS',
+      code: 'CONFLICTING_OPTIONS',
     });
   }
-  const rawTarget = ctx.cliOutPath || ctx.cliSavePath || positional[1];
+  const flagOut = ctx.cliOutPath || ctx.cliSavePath;
+  if (flagOut && positional[1]) {
+    throw new CliError('Specify either a positional export target or `--out`/`--output`, not both.', {
+      exitCode: 2,
+      code: 'CONFLICTING_OPTIONS',
+    });
+  }
+  const rawTarget = flagOut || positional[1];
+  if (rawTarget === '-') {
+    throw new CliError('`hm setup export` does not support writing binary/JSON bundle envelopes to stdout (`-`); specify a file path or remote.', {
+      exitCode: 2,
+      code: 'INVALID_OPTION',
+    });
+  }
   const profRes = normalizeProfileName(ctx.cliProfile);
   if (!profRes.ok) {
     throw new CliError(profRes.error, { exitCode: 2, code: 'INVALID_OPTION' });
@@ -237,11 +279,13 @@ export async function cmdSetupExport(ctx, opts = {}) {
   const target = rawTarget || `hm-setup-${profRes.value}.hmbundle`;
   const passphrase = redacted
     ? null
-    : await resolvePassphrase(ctx, {
-        required: true,
-        confirm: true,
-        promptLabel: 'Passphrase to encrypt setup bundle: ',
-      });
+    : dryRun
+      ? (ctx.cliPassphraseFile || process.env.HM_SETUP_PASSPHRASE ? await resolvePassphrase(ctx, { required: false }) : 'dry-run-placeholder-key')
+      : await resolvePassphrase(ctx, {
+          required: true,
+          confirm: true,
+          promptLabel: 'Passphrase to encrypt setup bundle: ',
+        });
 
   const cfg = loadConfigReadOnly(opts.configDir ? { configDir: opts.configDir } : {});
   const offline = isOfflineMode({ ...(flags.has('--offline') ? { offline: true } : {}), configOffline: cfg.offlineMode });
@@ -293,6 +337,35 @@ export async function cmdSetupExport(ctx, opts = {}) {
   );
 }
 
+function printCloneResultJson(plan, result) {
+  console.log(
+    JSON.stringify(
+      {
+        schemaVersion: JSON_SCHEMA_VERSION,
+        command: 'clone',
+        ok: result.ok,
+        ...(result.code ? { code: result.code, error: result.error } : {}),
+        dryRun: false,
+        profile: plan.profile,
+        summary: plan.summary,
+        result: {
+          backupId: result.backupId,
+          installedTools: result.installedTools,
+          failedTools: result.failedTools,
+          skills: result.skills,
+          mcps: result.mcps,
+          lsps: result.lsps,
+          files: result.files.map(({ targetPath: _tp, ...rest }) => rest),
+          statuslinePatches: result.statuslinePatches,
+        },
+        checklist: result.checklist,
+      },
+      null,
+      2
+    )
+  );
+}
+
 /**
  * CLI handler for `hm clone <path.hmbundle|remote> [...]`.
  *
@@ -322,7 +395,7 @@ export async function cmdClone(ctx, opts = {}) {
       hint: 'Run in an interactive terminal or pass `--yes` (-y) without `--interactive`.',
     });
   }
-  if (!dryRun && !yesConfirmed && !canPrompt && !hasDriver) {
+  if (!dryRun && !yesConfirmed && (jsonMode || (!canPrompt && !hasDriver))) {
     throw new CliError(
       '`hm clone` modifies tools and configuration files and requires `--yes` (-y) in non-interactive or `--json` mode.',
       {
@@ -332,7 +405,7 @@ export async function cmdClone(ctx, opts = {}) {
       }
     );
   }
-  const interactive = !dryRun && !yesConfirmed && (canPrompt || hasDriver);
+  const interactive = !dryRun && !jsonMode && !yesConfirmed && (canPrompt || hasDriver);
   const catCheck = parseCloneCategoryFilter({ only: ctx.cliOnly, exclude: ctx.cliExclude });
   if (!catCheck.ok) {
     throw new CliError(catCheck.error, { exitCode: 2, code: 'INVALID_OPTION' });
@@ -371,15 +444,22 @@ export async function cmdClone(ctx, opts = {}) {
   } catch {
     needsPassphrase = false;
   }
-  const passphrase = await resolvePassphrase(ctx, {
-    required: needsPassphrase,
-    confirm: false,
-    promptLabel: 'Passphrase to decrypt setup bundle: ',
-  });
+  const envPass = process.env.HM_SETUP_PASSPHRASE;
+  const suppliedPass = Boolean(ctx.cliPassphraseFile) || (typeof envPass === 'string' && envPass.length > 0);
+  const passphrase = needsPassphrase || suppliedPass
+    ? await resolvePassphrase(ctx, {
+        required: needsPassphrase,
+        confirm: false,
+        promptLabel: 'Passphrase to decrypt setup bundle: ',
+      })
+    : null;
 
   let decoded;
   try {
-    decoded = decodeSetupBundle(rawBundle, { passphrase });
+    decoded = decodeSetupBundle(rawBundle, {
+      passphrase,
+      requireEncrypted: needsPassphrase || suppliedPass,
+    });
   } catch (err) {
     const exitCode = err?.code === 'PASSPHRASE_REQUIRED' ? 2 : 1;
     throw new CliError(err?.message || String(err), { exitCode, code: err?.code || 'INVALID_BUNDLE' });
@@ -445,41 +525,20 @@ export async function cmdClone(ctx, opts = {}) {
     runDoctorFn: opts.runDoctorFn,
   });
 
-  if (!result.ok && result.code === 'PRE_BACKUP_FAILED') {
+  if (!result.ok && result.code === 'PRE_BACKUP_FAILED' && !Array.isArray(result.files)) {
     throw new CliError(result.error, { exitCode: 1, code: 'PRE_BACKUP_FAILED' });
   }
 
   if (jsonMode) {
-    console.log(
-      JSON.stringify(
-        {
-          schemaVersion: JSON_SCHEMA_VERSION,
-          command: 'clone',
-          ok: result.ok,
-          dryRun: false,
-          profile: plan.profile,
-          summary: plan.summary,
-          result: {
-            backupId: result.backupId,
-            installedTools: result.installedTools,
-            failedTools: result.failedTools,
-            skills: result.skills,
-            mcps: result.mcps,
-            lsps: result.lsps,
-            files: result.files.map(({ targetPath: _tp, ...rest }) => rest),
-            statuslinePatches: result.statuslinePatches,
-          },
-          checklist: result.checklist,
-        },
-        null,
-        2
-      )
-    );
+    printCloneResultJson(plan, result);
     if (!result.ok) process.exitCode = 1;
     return;
   }
 
   printClonePlanSummary(plan, c, false);
+  if (result.code && result.error) {
+    console.error(c.red(cleanSingleLine(result.error)));
+  }
   printPostCloneChecklist(result, c);
   if (!result.ok) process.exitCode = 1;
 }

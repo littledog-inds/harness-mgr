@@ -313,10 +313,18 @@ test('#664 AES-256-GCM bundle round-trip, wrong-key rejection, tamper detection,
     assert.equal(mode, 0o600);
   }
 
-  // Symlink bundle read refused
+  // Symlink bundle read refused (skip on Windows runners without Developer Mode symlink privilege)
   const symPath = path.join(sb.root, 'sym.hmbundle');
-  fs.symlinkSync(bundlePath, symPath);
-  assert.throws(() => readSetupBundleFile(symPath), /symlink/i);
+  let createdSym = false;
+  try {
+    fs.symlinkSync(bundlePath, symPath);
+    createdSym = true;
+  } catch (err) {
+    if (err?.code !== 'EPERM') throw err;
+  }
+  if (createdSym) {
+    assert.throws(() => readSetupBundleFile(symPath), /symlink/i);
+  }
 
   // Decrypt succeeds with right passphrase
   const raw = readSetupBundleFile(bundlePath);
@@ -814,12 +822,19 @@ test('#664 hardening: category-path safety, symlink preservation, Linux xdgConfi
     (/** @type {any} */ err) => err?.code === 'SECRET_LEAK_BLOCKED'
   );
 
-  // Forged category/path entries + symlinked target preserved when !force
+  // Forged category/path entries + symlinked target preserved when !force (skip symlink checks if EPERM on Windows)
   const symTarget = path.join(dst.homeDir, '.zshrc');
   const dotRepoFile = path.join(dst.root, 'dotfiles-zshrc');
   writeFile(dotRepoFile, '# keep my symlink\n');
   fs.mkdirSync(path.dirname(symTarget), { recursive: true });
-  fs.symlinkSync(dotRepoFile, symTarget);
+  let hasTargetSym = false;
+  try {
+    fs.symlinkSync(dotRepoFile, symTarget);
+    hasTargetSym = true;
+  } catch (err) {
+    if (err?.code !== 'EPERM') throw err;
+    writeFile(symTarget, '# regular target fallback\n');
+  }
 
   const forgedPayload = {
     schemaVersion: 2,
@@ -867,7 +882,7 @@ test('#664 hardening: category-path safety, symlink preservation, Linux xdgConfi
   assert.equal(hardenPlan.files.find((f) => f.logicalPath.includes('.git/hooks'))?.status, 'blocked');
   assert.equal(hardenPlan.files.find((f) => f.logicalPath.includes('$HM_CONFIG/backups'))?.status, 'blocked');
   assert.equal(hardenPlan.files.find((f) => f.logicalPath.includes('LaunchAgents'))?.status, 'blocked');
-  assert.equal(hardenPlan.files.find((f) => f.logicalPath === '$HOME/.zshrc')?.status, 'symlink-blocked');
+  assert.equal(hardenPlan.files.find((f) => f.logicalPath === '$HOME/.zshrc')?.status, hasTargetSym ? 'symlink-blocked' : 'update');
 
   // TOML rebasing on Windows must use forward slashes (no `\U` escape corruption) and POSIX PATH must split at `:`
   const macSrcToml = buildHostRoots({ platform: 'darwin', homeDir: '/Users/ann', configDir: '/Users/ann/.config/harness-mgr' });
@@ -902,7 +917,9 @@ test('#664 hardening: category-path safety, symlink preservation, Linux xdgConfi
     createBackupFn: async () => ({ ok: true, backupId: 'snap-harden' }),
   });
   assert.equal(applyHarden.ok, true);
-  assert.equal(fs.lstatSync(symTarget).isSymbolicLink(), true);
+  if (hasTargetSym) {
+    assert.equal(fs.lstatSync(symTarget).isSymbolicLink(), true);
+  }
   const mergedLock = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
   assert.equal(Array.isArray(mergedLock.skills), true);
   assert.deepEqual(mergedLock.skills.map((s) => s.name), ['existing-skill', 'new-skill']);
@@ -978,6 +995,15 @@ test('#664 hardening: category-path safety, symlink preservation, Linux xdgConfi
   const redEnv = JSON.parse(fs.readFileSync(redOut, 'utf8'));
   assert.equal(redEnv.encrypted, false);
   assert.equal(redEnv.mode, 'redacted');
+
+  // CLI downgrade protection: cloning unencrypted bundle with HM_SETUP_PASSPHRASE set fails closed
+  const downgradeCli = runHmCli(
+    ['clone', redOut, '--dry-run', '--json'],
+    dst,
+    { HM_SETUP_PASSPHRASE: 'expected-encrypted-passphrase' }
+  );
+  assert.equal(downgradeCli.status, 1);
+  assert.match(downgradeCli.stdout, /INVALID_BUNDLE/);
 
   // Downgrade attack: supplying a passphrase refuses unencrypted redacted bundle
   assert.throws(
