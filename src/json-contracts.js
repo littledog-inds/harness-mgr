@@ -6,7 +6,7 @@
  */
 
 import { validateGuidance } from './guidance-schema.js';
-import { validateSkillSizeActionPayload } from './json-contracts-skills.js';
+import { validateSkillSizeActionPayload, validateSkillSubcommandPayload } from './json-contracts-skills.js';
 import { validateBackupPayload as validateBackupPayloadImpl, validateUndoPayload as validateUndoPayloadImpl } from './backup-json-contracts.js';
 import { validateAgentStatusContract } from './mux/agent-status.js';
 import { validateTelemetryCliPayload as validateTelemetryCliPayloadImpl } from './telemetry-schema.js';
@@ -515,28 +515,7 @@ function validateSkillsPayload(payload, errors) {
   // Variant: `hm skills remove|replace|keep|lint|--budget|sync|--diff ... --json`
   if (isPlainObject(payload)) {
     if (validateSkillSizeActionPayload(payload, errors, checkSchemaVersionField)) return;
-    if (payload.mode === 'skills-lint') {
-      checkSchemaVersionField(payload, errors, 'skills(lint)', { required: true });
-      if (typeof payload.strict !== 'boolean') errors.push('skills(lint): "strict" must be a boolean');
-      if (typeof payload.cwd !== 'string') errors.push('skills(lint): "cwd" must be a string');
-      if (!isPlainObject(payload.limits) || !isPlainObject(payload.summary)) errors.push('skills(lint): "limits" and "summary" must be objects');
-      if (!Array.isArray(payload.items)) errors.push('skills(lint): "items" must be an array');
-      if (!Number.isInteger(payload.skillCount) || payload.skillCount < 0) errors.push('skills(lint): "skillCount" must be a non-negative integer');
-      return;
-    }
-    if (isPlainObject(payload.thresholds) && isPlainObject(payload.totals)) {
-      checkSchemaVersionField(payload, errors, 'skills(budget)', { required: true });
-      if (typeof payload.truncated !== 'boolean') errors.push('skills(budget): "truncated" must be a boolean');
-      if (!Array.isArray(payload.harnesses) || !Array.isArray(payload.skills)) errors.push('skills(budget): "harnesses" and "skills" must be arrays');
-      return;
-    }
-    if (typeof payload.strategy === 'string' && Array.isArray(payload.skills)) {
-      checkSchemaVersionField(payload, errors, 'skills(sync)', { required: true });
-      if (payload.strategy !== 'link' && payload.strategy !== 'copy') errors.push('skills(sync): "strategy" must be "link" or "copy"');
-      if (typeof payload.ok !== 'boolean' || typeof payload.dryRun !== 'boolean') errors.push('skills(sync): "ok" and "dryRun" must be booleans');
-      if (payload.backupId !== null && typeof payload.backupId !== 'string') errors.push('skills(sync): "backupId" must be a string or null');
-      return;
-    }
+    if (validateSkillSubcommandPayload(payload, errors, checkSchemaVersionField)) return;
     checkSchemaVersionField(payload, errors, 'skills(diff)', { required: true });
     if (typeof payload.ok !== 'boolean') errors.push('skills(diff): "ok" must be a boolean');
     if (typeof payload.skill !== 'string') errors.push('skills(diff): "skill" must be a string');

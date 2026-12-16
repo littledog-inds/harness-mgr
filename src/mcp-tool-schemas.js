@@ -393,6 +393,11 @@ export const MCP_TOOL_OUTPUT_SCHEMAS = Object.freeze({
           returnedFiles: NON_NEG_INT,
           truncated: Object.freeze({ type: 'boolean' }),
           legacyStore: Object.freeze({ type: 'boolean' }),
+          mode: Object.freeze({ type: 'string', enum: Object.freeze(['snapshot-to-live', 'snapshot-to-snapshot']) }),
+          against: Object.freeze({ type: 'string' }),
+          fromSnapshotId: STRING_OR_NULL,
+          toSnapshotId: Object.freeze({ type: 'string' }),
+          summary: Object.freeze({ type: 'object' }),
           files: arr(
             obj(
               {
@@ -422,6 +427,133 @@ export const MCP_TOOL_OUTPUT_SCHEMAS = Object.freeze({
           'legacyStore',
           'files',
         ]
+      ),
+    }),
+  }),
+  hm_backup_log: Object.freeze({
+    variants: Object.freeze({
+      timeline: obj(
+        {
+          ok: Object.freeze({ type: 'boolean', const: true }),
+          mode: Object.freeze({ type: 'string', const: 'timeline' }),
+          totalSnapshots: NON_NEG_INT,
+          returnedSnapshots: NON_NEG_INT,
+          truncated: Object.freeze({ type: 'boolean' }),
+          entries: arr(
+            obj(
+              {
+                id: NON_EMPTY_STRING,
+                createdAt: STRING_OR_NULL,
+                trigger: STRING_OR_NULL,
+                note: Object.freeze({ type: 'string' }),
+                pinned: Object.freeze({ type: 'boolean' }),
+                entryCount: NON_NEG_INT,
+                totalSizeBytes: NON_NEG_NUMBER,
+                previousSnapshotId: STRING_OR_NULL,
+                delta: obj(
+                  {
+                    added: NON_NEG_INT,
+                    removed: NON_NEG_INT,
+                    modified: NON_NEG_INT,
+                    symlinkChanged: NON_NEG_INT,
+                    unchanged: NON_NEG_INT,
+                  },
+                  ['added', 'removed', 'modified', 'symlinkChanged', 'unchanged']
+                ),
+                categories: arr(Object.freeze({ type: 'string' })),
+                hasShellProfile: Object.freeze({ type: 'boolean' }),
+                hasShellProfileChanges: Object.freeze({ type: 'boolean' }),
+                changedFileCount: NON_NEG_INT,
+                changedFilesTruncated: Object.freeze({ type: 'boolean' }),
+                changedFiles: arr(
+                  obj(
+                    {
+                      path: Object.freeze({ type: 'string' }),
+                      status: Object.freeze({ type: 'string' }),
+                      kind: Object.freeze({ type: 'string' }),
+                      category: Object.freeze({ type: 'string' }),
+                      harness: Object.freeze({ type: 'string' }),
+                      sizeDelta: Object.freeze({ type: 'number' }),
+                    },
+                    ['path', 'status', 'kind', 'category', 'harness', 'sizeDelta']
+                  )
+                ),
+              },
+              [
+                'id',
+                'createdAt',
+                'trigger',
+                'note',
+                'pinned',
+                'entryCount',
+                'totalSizeBytes',
+                'previousSnapshotId',
+                'delta',
+                'categories',
+                'hasShellProfile',
+                'hasShellProfileChanges',
+                'changedFileCount',
+                'changedFilesTruncated',
+                'changedFiles',
+              ]
+            )
+          ),
+          incomplete: Object.freeze({ type: 'boolean' }),
+          unreadableSnapshots: arr(Object.freeze({ type: 'string' })),
+          legacyStore: Object.freeze({ type: 'boolean' }),
+        },
+        ['ok', 'mode', 'totalSnapshots', 'returnedSnapshots', 'truncated', 'entries', 'legacyStore']
+      ),
+      path: obj(
+        {
+          ok: Object.freeze({ type: 'boolean', const: true }),
+          mode: Object.freeze({ type: 'string', const: 'path' }),
+          query: Object.freeze({ type: 'string' }),
+          path: Object.freeze({ type: 'string' }),
+          totalRevisions: NON_NEG_INT,
+          returnedCount: NON_NEG_INT,
+          truncated: Object.freeze({ type: 'boolean' }),
+          revisions: arr(
+            obj(
+              {
+                snapshotId: NON_EMPTY_STRING,
+                createdAt: STRING_OR_NULL,
+                trigger: STRING_OR_NULL,
+                note: Object.freeze({ type: 'string' }),
+                pinned: Object.freeze({ type: 'boolean' }),
+                path: Object.freeze({ type: 'string' }),
+                kind: Object.freeze({ type: 'string' }),
+                status: Object.freeze({ type: 'string' }),
+                sha256Prefix: STRING_OR_NULL,
+                sizeBytes: NON_NEG_NUMBER,
+                sizeDelta: Object.freeze({ type: 'number' }),
+                category: Object.freeze({ type: 'string' }),
+                harness: Object.freeze({ type: 'string' }),
+                previousSnapshotId: STRING_OR_NULL,
+              },
+              [
+                'snapshotId',
+                'createdAt',
+                'trigger',
+                'note',
+                'pinned',
+                'path',
+                'kind',
+                'status',
+                'sha256Prefix',
+                'sizeBytes',
+                'sizeDelta',
+                'category',
+                'harness',
+                'previousSnapshotId',
+              ]
+            )
+          ),
+          incomplete: Object.freeze({ type: 'boolean' }),
+          unreadableSnapshots: arr(Object.freeze({ type: 'string' })),
+          legacyStore: Object.freeze({ type: 'boolean' }),
+        },
+        ['ok', 'mode', 'query', 'path', 'totalRevisions', 'returnedCount', 'truncated', 'revisions', 'legacyStore']
       ),
     }),
   }),

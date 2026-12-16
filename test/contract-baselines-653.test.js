@@ -1542,3 +1542,201 @@ test('#653: Codex Round-1 regressions — branch intersection, structural enum/c
   });
   assert.equal(goodSync.ok, true);
 });
+
+test('#653: telemetry CLI schemas, hm_backup_log MCP schemas, and modularized skills validators', () => {
+  // telemetry status / preview / off variants
+  assert.equal(
+    validateValueAgainstJsonSchema(
+      {
+        schemaVersion: 1,
+        command: 'telemetry',
+        subcommand: 'status',
+        optedIn: false,
+        enabled: false,
+        mode: 'local-only',
+        networkTransmission: false,
+        suppressedBy: [],
+        reason: 'not-opted-in',
+        statsPath: '/tmp/usage-stats.json',
+        statsExists: false,
+        totals: { commands: 0, tuiTabs: 0 },
+      },
+      CLI_JSON_OUTPUT_SCHEMAS.telemetry.variants.status,
+      'telemetry.status'
+    ).ok,
+    true
+  );
+  assert.equal(
+    validateValueAgainstJsonSchema(
+      {
+        schemaVersion: 1,
+        os: 'darwin',
+        arch: 'arm64',
+        hmVersion: '2.15.0',
+        nodeMajor: 22,
+        command: { status: 3 },
+        tuiTab: { installed: 1 },
+      },
+      CLI_JSON_OUTPUT_SCHEMAS.telemetry.variants.preview,
+      'telemetry.preview'
+    ).ok,
+    true
+  );
+  assert.equal(
+    validateValueAgainstJsonSchema(
+      {
+        schemaVersion: 1,
+        os: 'darwin',
+        arch: 'arm64',
+        hmVersion: '2.15.0',
+        nodeMajor: 22,
+        command: { status: 0 },
+        tuiTab: {},
+      },
+      CLI_JSON_OUTPUT_SCHEMAS.telemetry.variants.preview,
+      'telemetry.preview'
+    ).ok,
+    false
+  );
+  assert.equal(
+    validateValueAgainstJsonSchema(
+      {
+        schemaVersion: 1,
+        command: 'telemetry',
+        subcommand: 'off',
+        ok: true,
+        optedIn: false,
+        enabled: false,
+        mode: 'local-only',
+        networkTransmission: false,
+        path: '/tmp/config.json',
+      },
+      CLI_JSON_OUTPUT_SCHEMAS.telemetry.variants.off,
+      'telemetry.off'
+    ).ok,
+    true
+  );
+
+  // hm_backup_log timeline and path variants
+  assert.equal(
+    validateValueAgainstJsonSchema(
+      {
+        ok: true,
+        mode: 'timeline',
+        totalSnapshots: 1,
+        returnedSnapshots: 1,
+        truncated: false,
+        entries: [
+          {
+            id: '20260401-120000-001',
+            createdAt: '2026-04-01T12:00:00.000Z',
+            trigger: 'manual',
+            note: 'test',
+            pinned: false,
+            entryCount: 1,
+            totalSizeBytes: 42,
+            previousSnapshotId: null,
+            delta: { added: 1, removed: 0, modified: 0, symlinkChanged: 0, unchanged: 0 },
+            categories: ['harness-config'],
+            hasShellProfile: false,
+            hasShellProfileChanges: false,
+            changedFileCount: 1,
+            changedFilesTruncated: false,
+            changedFiles: [
+              { path: '/tmp/a.json', status: 'added', kind: 'file', category: 'harness-config', harness: 'claude', sizeDelta: 42 },
+            ],
+          },
+        ],
+        legacyStore: false,
+      },
+      MCP_TOOL_OUTPUT_SCHEMAS.hm_backup_log.variants.timeline,
+      'hm_backup_log.timeline'
+    ).ok,
+    true
+  );
+  assert.equal(
+    validateValueAgainstJsonSchema(
+      {
+        ok: true,
+        mode: 'path',
+        query: '~/.zshrc',
+        path: '/home/u/.zshrc',
+        totalRevisions: 1,
+        returnedCount: 1,
+        truncated: false,
+        revisions: [
+          {
+            snapshotId: '20260401-120000-001',
+            createdAt: '2026-04-01T12:00:00.000Z',
+            trigger: 'manual',
+            note: '',
+            pinned: false,
+            path: '/home/u/.zshrc',
+            kind: 'file',
+            status: 'added',
+            sha256Prefix: 'abcdef123456',
+            sizeBytes: 120,
+            sizeDelta: 120,
+            category: 'shell-profile',
+            harness: 'shell',
+            previousSnapshotId: null,
+          },
+        ],
+        legacyStore: false,
+      },
+      MCP_TOOL_OUTPUT_SCHEMAS.hm_backup_log.variants.path,
+      'hm_backup_log.path'
+    ).ok,
+    true
+  );
+  assert.equal(
+    validateValueAgainstJsonSchema(
+      {
+        ok: true,
+        hasErrors: false,
+        snapshotId: 'snap-2',
+        totalFiles: 1,
+        identicalFiles: 1,
+        changedFiles: 0,
+        returnedFiles: 0,
+        truncated: false,
+        legacyStore: false,
+        mode: 'snapshot-to-snapshot',
+        against: 'snap-1',
+        fromSnapshotId: 'snap-1',
+        toSnapshotId: 'snap-2',
+        summary: { added: 0, removed: 0, modified: 0, identical: 1 },
+        files: [],
+      },
+      MCP_TOOL_OUTPUT_SCHEMAS.hm_backup_diff.variants.default,
+      'hm_backup_diff.default'
+    ).ok,
+    true
+  );
+
+  // Modularized skills(lint) and skills(budget) validators in src/json-contracts-skills.js
+  assert.equal(
+    validateCliJsonPayload('skills', {
+      schemaVersion: 1,
+      mode: 'skills-lint',
+      strict: false,
+      cwd: '/tmp',
+      limits: {},
+      summary: {},
+      items: [],
+      skillCount: 0,
+    }).ok,
+    true
+  );
+  assert.equal(
+    validateCliJsonPayload('skills', {
+      schemaVersion: 1,
+      thresholds: {},
+      totals: {},
+      truncated: false,
+      harnesses: [],
+      skills: [],
+    }).ok,
+    true
+  );
+});
