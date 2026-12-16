@@ -321,6 +321,46 @@ function formatGeometrySummary(g) {
   return lines.join('\n');
 }
 
+/** @param {boolean} jsonMode */
+function cmdRemoteSessions(jsonMode) {
+  const sessions = cleanRemoteValue(listLocalSessions());
+  if (jsonMode) {
+    const safeSessions = sessions.map((s) => ({
+      pid: s.pid,
+      environmentId: s.environmentId || null,
+      appVersion: s.appVersion || null,
+      osFamily: s.osFamily || null,
+      platform: s.platform || null,
+      arch: s.arch || null,
+      mode: s.mode || 'ipc',
+      readonly: Boolean(s.readonly),
+      startedAt: s.startedAt || null,
+      cols: s.cols || null,
+      rows: s.rows || null,
+      ipcEndpoint: s.ipcEndpoint || null,
+      httpUrl: s.httpUrl || null,
+      lanUrls: Array.isArray(s.lanUrls) ? s.lanUrls : [],
+      sessionFile: s.sessionFile || null,
+    }));
+    console.log(JSON.stringify({ ok: true, count: safeSessions.length, sessions: safeSessions }, null, 2));
+    return;
+  }
+  if (sessions.length === 0) {
+    console.log(c.gray('No active local hm remote-control sessions.'));
+    console.log(c.gray('Start one with `hm --remote-control`, `hm --remote-lan`, or `hm remote spawn`.'));
+    return;
+  }
+  console.log(c.bold(c.cyan(`Active local hm remote sessions (${sessions.length}):`)));
+  for (const s of sessions) {
+    const envTag = s.environmentId ? `env=${s.environmentId.slice(0, 8)}` : 'env=opted-out';
+    const roTag = s.readonly ? ' [readonly]' : '';
+    const netPart = s.lanUrls?.length ? ` · LAN: ${s.lanUrls.join(', ')}` : s.httpUrl ? ` · HTTP: ${s.httpUrl}` : '';
+    console.log(
+      `  PID ${c.bold(String(s.pid))} · v${s.appVersion || '?'} · ${s.mode || 'ipc'}${roTag} · ${envTag} · ${s.cols || '?'}x${s.rows || '?'}${netPart}`
+    );
+  }
+}
+
 async function cmdRemoteServe(rest, ctx, deps = {}) {
   for (const [present, flagName] of [
     [Boolean(ctx.cliRemoteUrl), '--url'],
@@ -405,42 +445,7 @@ export async function cmdRemote(ctx, deps = {}) {
   }
 
   if (sub === 'sessions' || sub === 'ls' || sub === 'list') {
-    const sessions = cleanRemoteValue(listLocalSessions());
-    if (jsonMode) {
-      const safeSessions = sessions.map((s) => ({
-        pid: s.pid,
-        environmentId: s.environmentId || null,
-        appVersion: s.appVersion || null,
-        osFamily: s.osFamily || null,
-        platform: s.platform || null,
-        arch: s.arch || null,
-        mode: s.mode || 'ipc',
-        readonly: Boolean(s.readonly),
-        startedAt: s.startedAt || null,
-        cols: s.cols || null,
-        rows: s.rows || null,
-        ipcEndpoint: s.ipcEndpoint || null,
-        httpUrl: s.httpUrl || null,
-        lanUrls: Array.isArray(s.lanUrls) ? s.lanUrls : [],
-        sessionFile: s.sessionFile || null,
-      }));
-      console.log(JSON.stringify({ ok: true, count: safeSessions.length, sessions: safeSessions }, null, 2));
-      return;
-    }
-    if (sessions.length === 0) {
-      console.log(c.gray('No active local hm remote-control sessions.'));
-      console.log(c.gray('Start one with `hm --remote-control`, `hm --remote-lan`, or `hm remote spawn`.'));
-      return;
-    }
-    console.log(c.bold(c.cyan(`Active local hm remote sessions (${sessions.length}):`)));
-    for (const s of sessions) {
-      const envTag = s.environmentId ? `env=${s.environmentId.slice(0, 8)}` : 'env=opted-out';
-      const roTag = s.readonly ? ' [readonly]' : '';
-      const netPart = s.lanUrls?.length ? ` · LAN: ${s.lanUrls.join(', ')}` : s.httpUrl ? ` · HTTP: ${s.httpUrl}` : '';
-      console.log(
-        `  PID ${c.bold(String(s.pid))} · v${s.appVersion || '?'} · ${s.mode || 'ipc'}${roTag} · ${envTag} · ${s.cols || '?'}x${s.rows || '?'}${netPart}`
-      );
-    }
+    cmdRemoteSessions(jsonMode);
     return;
   }
 
