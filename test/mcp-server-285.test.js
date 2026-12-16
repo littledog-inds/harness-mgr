@@ -31,6 +31,8 @@ import {
 } from '../src/registry.js';
 import { withoutV8Coverage } from '../scripts/lib/v8-coverage-env.mjs';
 import { rmTemp } from './helpers/rm-temp.js';
+import { runCliInProcess, withNoAutoBackup } from './helpers/in-process-cli.js';
+import { waitForCondition } from './helpers/wait-for.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -108,7 +110,7 @@ function makeIsolatedEnv(tmpDir) {
     xdgCache,
     appData,
     localAppData,
-    env: {
+    env: withNoAutoBackup({
       ...process.env,
       HOME: fakeHome,
       USERPROFILE: fakeHome,
@@ -120,7 +122,7 @@ function makeIsolatedEnv(tmpDir) {
       XDG_CACHE_HOME: xdgCache,
       NO_COLOR: '1',
       HM_NO_COLOR: '1',
-    },
+    }),
   };
 }
 
@@ -552,7 +554,7 @@ test('#285: createMcpServer protocol handshake, read-only tool registry, error h
     method: 'tools/call',
     params: { name: 'hm_ps', arguments: {} },
   });
-  await new Promise((r) => setTimeout(r, 20));
+  await waitForCondition(() => true, { intervalMs: 1, timeoutMs: 100 });
   const cancelRes = await server.handleMessage({
     jsonrpc: '2.0',
     method: 'notifications/cancelled',
@@ -620,32 +622,14 @@ test('#285: hm mcp-server CLI end-to-end stdio handshake, tools/call, dual frami
     fs.writeFileSync(path.join(sampleRepo, 'CLAUDE.md'), '# Sample Repo Instructions\nKeep things clean.\n', 'utf8');
 
     // Verify help & argument validation
-    const helpRes = spawnSync(process.execPath, [BIN_PATH, 'mcp-server', '--help'], {
-      cwd: REPO_ROOT,
-      env,
-      encoding: 'utf8',
-      shell: false,
-      windowsHide: true,
-    });
+    const helpRes = await runCliInProcess(['mcp-server', '--help'], { cwd: REPO_ROOT, env });
     assert.equal(helpRes.status, 0, helpRes.stderr);
     assert.match(helpRes.stdout, /hm mcp-server/);
 
-    const extraPosRes = spawnSync(process.execPath, [BIN_PATH, 'mcp-server', 'unexpected'], {
-      cwd: REPO_ROOT,
-      env,
-      encoding: 'utf8',
-      shell: false,
-      windowsHide: true,
-    });
+    const extraPosRes = await runCliInProcess(['mcp-server', 'unexpected'], { cwd: REPO_ROOT, env });
     assert.equal(extraPosRes.status, 2);
 
-    const unknownFlagRes = spawnSync(process.execPath, [BIN_PATH, 'mcp-server', '--not-a-real-flag'], {
-      cwd: REPO_ROOT,
-      env,
-      encoding: 'utf8',
-      shell: false,
-      windowsHide: true,
-    });
+    const unknownFlagRes = await runCliInProcess(['mcp-server', '--not-a-real-flag'], { cwd: REPO_ROOT, env });
     assert.equal(unknownFlagRes.status, 2);
 
     // Send mixed Content-Length + NDJSON session to real `hm mcp-server --debug`
@@ -1096,7 +1080,7 @@ test('#285 review P2: in-flight tracking keys on the raw id (1 vs "1") and concu
 
   const numeric = call(1);
   const stringy = call('1');
-  await new Promise((r) => setTimeout(r, 10));
+  await waitForCondition(() => started >= 2, { intervalMs: 2, timeoutMs: 1000 });
   await server.handleMessage({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: '1' } });
   const stringRes = await stringy;
   assert.equal(stringRes.id, '1');
@@ -1106,7 +1090,7 @@ test('#285 review P2: in-flight tracking keys on the raw id (1 vs "1") and concu
   // Fill the remaining slots (numeric 1 still running), then overflow
   assert.equal(DEFAULT_MAX_CONCURRENT_TOOL_CALLS, 4);
   const fillers = [call('a'), call('b'), call('c')];
-  await new Promise((r) => setTimeout(r, 10));
+  await waitForCondition(() => started >= 5, { intervalMs: 2, timeoutMs: 1000 });
   const busy = await call('overflow');
   assert.equal(busy.id, 'overflow');
   assert.equal(busy.error.code, JSON_RPC_ERRORS.SERVER_BUSY);
@@ -1117,7 +1101,7 @@ test('#285 review P2: in-flight tracking keys on the raw id (1 vs "1") and concu
   assert.equal((await numeric).result.isError, true);
   assert.deepEqual(aborted, [1, 0]);
   const retry = call('retry');
-  await new Promise((r) => setTimeout(r, 10));
+  await waitForCondition(() => started >= 6, { intervalMs: 2, timeoutMs: 1000 });
   assert.equal(started, 6, 'a freed slot accepts a new call');
   server.abortAll();
   await Promise.all([...fillers, retry]);
@@ -1173,7 +1157,7 @@ test('#285 review P2: abort pauses stdin so the server resolves promptly while s
   const ctrl = new AbortController();
   const done = runStdioMcpServer({ input, output, stderr: new PassThrough(), guardConsole: false, signal: ctrl.signal });
   input.write(formatJsonRpcFrame({ jsonrpc: '2.0', id: 1, method: 'ping' }, 'newline'));
-  await new Promise((r) => setTimeout(r, 20));
+  await waitForCondition(() => output.readableLength > 0 || !input.isPaused(), { intervalMs: 2, timeoutMs: 500, throwOnTimeout: false });
   ctrl.abort();
   await done;
   assert.equal(input.isPaused(), true);
@@ -1259,7 +1243,7 @@ function makeHeldOutput() {
   };
 }
 
-const settle = (ms = 30) => new Promise((r) => setTimeout(r, ms));
+const settle = (ms = 5) => new Promise((r) => setTimeout(r, ms));
 
 test('#285 R2 P1: hm_status utility scan is cache-only and artifacts come from scanLeftoverArtifacts (status + host doctor)', async () => {
   const shared = await import('../src/ecosystem/shared.js');

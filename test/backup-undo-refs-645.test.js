@@ -53,6 +53,7 @@ import { createTuiActions } from '../src/tui/actions.js';
 import { handleBackupModalKeypress, handleBackupModalPaste } from '../src/tui/keypress/backup-modal.js';
 import { createMutationGate, guardMutationServices, runWithInputSource } from '../src/remote/capability.js';
 import { rmTemp } from './helpers/rm-temp.js';
+import { runCliInProcess, withNoAutoBackup } from './helpers/in-process-cli.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const HM_BIN = path.join(REPO_ROOT, 'bin', 'hm.js');
@@ -67,7 +68,7 @@ function createSandbox(t) {
   const backupDir = path.join(configDir, 'backups');
   for (const d of [homeDir, configDir, cacheDir]) fs.mkdirSync(d, { recursive: true });
   const opts = { homeDir, configDir, cacheDir, backupDir };
-  const env = {
+  const env = withNoAutoBackup({
     ...process.env,
     HOME: homeDir,
     USERPROFILE: homeDir,
@@ -84,17 +85,24 @@ function createSandbox(t) {
     HM_NO_PATH_CHECK: '1',
     HM_NO_DEPRECATION: '1',
     NO_COLOR: '1',
-  };
+  });
   return { base, homeDir, configDir, cacheDir, backupDir, opts, env };
 }
 
-function runHm(args, sb, extraEnv = {}, spawnOpts = {}) {
+function runHmSubprocess(args, sb, extraEnv = {}, spawnOpts = {}) {
   return spawnSync(process.execPath, [HM_BIN, ...args], {
     shell: false,
     encoding: 'utf8',
     timeout: process.platform === 'win32' ? 60_000 : 25_000,
     ...spawnOpts,
-    env: { ...sb.env, ...extraEnv },
+    env: withNoAutoBackup({ ...sb.env, ...extraEnv }),
+  });
+}
+
+async function runHm(args, sb, extraEnv = {}, spawnOpts = {}) {
+  return runCliInProcess(args, {
+    cwd: spawnOpts.cwd,
+    env: withNoAutoBackup({ ...sb.env, ...extraEnv }),
   });
 }
 
@@ -182,7 +190,21 @@ test('#645 ref resolver: unit checks for latest, unique/ambiguous prefix, -N, be
   }
 });
 
-test('#645 ref resolver end-to-end across show, diff, restore, pin, unpin, delete, export (core & CLI)', (t) => {
+test('#645 CLI E2E smoke: backup create and undo across real subprocess boundary', (t) => {
+  const sb = createSandbox(t);
+  const cfg = writeFile(path.join(sb.homeDir, '.claude', 'settings.json'), '{"v":"before"}\n');
+  const created = runHmSubprocess(['backup', 'create', '--note', 'e2e-645', '--json'], sb);
+  assert.equal(created.status, 0, created.stderr);
+  const pre = createPreMutationBackup('config', [cfg], sb.opts);
+  assert.equal(pre.ok, true, pre.error);
+  writeFile(cfg, '{"v":"after"}\n');
+  const undone = runHmSubprocess(['undo', '--harness', 'claude', '--yes', '--json'], sb);
+  assert.equal(undone.status, 0, undone.stderr);
+  assert.equal(JSON.parse(undone.stdout).snapshotId, pre.snapshot.id);
+  assert.equal(fs.readFileSync(cfg, 'utf8'), '{"v":"before"}\n');
+});
+
+test('#645 ref resolver end-to-end across show, diff, restore, pin, unpin, delete, export (core & CLI)', async (t) => {
   const sb = createSandbox(t);
   const cfg = writeFile(path.join(sb.homeDir, '.claude', 'settings.json'), '{"v":1}\n');
   const s1 = createBackupSnapshot({ ...sb.opts, trigger: 'manual', note: 'first', nowMs: new Date(2026, 11, 14, 9, 0, 0).getTime() });
@@ -207,60 +229,60 @@ test('#645 ref resolver end-to-end across show, diff, restore, pin, unpin, delet
     [uniquePrefix, s1.snapshot.id],
     ['before:2026-12-14 10:00', s1.snapshot.id],
   ]) {
-    const showRes = runHm(['backup', 'show', ref, '--json'], sb);
+    const showRes = await runHm(['backup', 'show', ref, '--json'], sb);
     assert.equal(showRes.status, 0, `${ref}: ${showRes.stderr}`);
     assert.equal(JSON.parse(showRes.stdout).snapshot.id, expectedId);
   }
 
   // CLI diff with -1 exits 1 when live differs
-  const diffCli = runHm(['backup', 'diff', '-1'], sb);
+  const diffCli = await runHm(['backup', 'diff', '-1'], sb);
   assert.equal(diffCli.status, 1);
   assert.match(diffCli.stdout, /"v":1/);
   assert.match(diffCli.stdout, /"v":3/);
 
   // CLI pin/unpin with refs + [pinned] in list & show
-  const pinRes = runHm(['backup', 'pin', '-1', '--json'], sb);
+  const pinRes = await runHm(['backup', 'pin', '-1', '--json'], sb);
   assert.equal(pinRes.status, 0, pinRes.stderr);
   assert.deepEqual(
     { ok: JSON.parse(pinRes.stdout).ok, id: JSON.parse(pinRes.stdout).id, pinned: JSON.parse(pinRes.stdout).pinned },
     { ok: true, id: s1.snapshot.id, pinned: true }
   );
-  const listPinned = runHm(['backup', 'list'], sb);
+  const listPinned = await runHm(['backup', 'list'], sb);
   assert.equal(listPinned.status, 0, listPinned.stderr);
   assert.match(listPinned.stdout, /\[pinned\]/);
-  const showPinned = runHm(['backup', 'show', '-1'], sb);
+  const showPinned = await runHm(['backup', 'show', '-1'], sb);
   assert.equal(showPinned.status, 0);
   assert.match(showPinned.stdout, /Pinned:\s+yes/);
 
-  const unpinRes = runHm(['backup', 'unpin', s1.snapshot.id.slice(0, 14), '--json'], sb);
+  const unpinRes = await runHm(['backup', 'unpin', s1.snapshot.id.slice(0, 14), '--json'], sb);
   assert.equal(unpinRes.status, 0, unpinRes.stderr);
   assert.equal(JSON.parse(unpinRes.stdout).pinned, false);
 
   // CLI restore with -1 creates pre-restore snapshot, then last-pre-restore resolves it
-  const restRes = runHm(['backup', 'restore', '-1', '--yes', '--json'], sb);
+  const restRes = await runHm(['backup', 'restore', '-1', '--yes', '--json'], sb);
   assert.equal(restRes.status, 0, restRes.stderr);
   const restJson = JSON.parse(restRes.stdout);
   assert.equal(restJson.snapshotId, s1.snapshot.id);
   assert.ok(restJson.preRestoreSnapshotId);
   assert.equal(fs.readFileSync(cfg, 'utf8'), '{"v":1}\n');
 
-  const showPre = runHm(['backup', 'show', 'last-pre-restore', '--json'], sb);
+  const showPre = await runHm(['backup', 'show', 'last-pre-restore', '--json'], sb);
   assert.equal(showPre.status, 0, showPre.stderr);
   assert.equal(JSON.parse(showPre.stdout).snapshot.id, restJson.preRestoreSnapshotId);
 
   // Distinct [pre-restore] badge in CLI list
-  const listAfterRestore = runHm(['backup', 'list'], sb);
+  const listAfterRestore = await runHm(['backup', 'list'], sb);
   assert.equal(listAfterRestore.status, 0);
   assert.match(listAfterRestore.stdout, /\[pre-restore\]/);
 
   // CLI export with last-pre-restore
   const expDir = path.join(sb.base, 'export-pre');
-  const expRes = runHm(['backup', 'export', 'last-pre-restore', expDir, '--redact', '--json'], sb);
+  const expRes = await runHm(['backup', 'export', 'last-pre-restore', expDir, '--redact', '--json'], sb);
   assert.equal(expRes.status, 0, expRes.stderr);
   assert.equal(JSON.parse(expRes.stdout).snapshotId, restJson.preRestoreSnapshotId);
 
   // CLI delete with last-pre-restore
-  const delRes = runHm(['backup', 'delete', 'last-pre-restore', '--yes', '--json'], sb);
+  const delRes = await runHm(['backup', 'delete', 'last-pre-restore', '--yes', '--json'], sb);
   assert.equal(delRes.status, 0, delRes.stderr);
   assert.equal(JSON.parse(delRes.stdout).id, restJson.preRestoreSnapshotId);
 });
@@ -278,7 +300,7 @@ test('#645 accurate dry-run distinguishes unchanged vs overwrite vs create, and 
   assert.equal(snap.ok, true, snap.error);
 
   // Identical state -> CLI diff exits 0
-  const diffClean = runHm(['backup', 'diff', 'latest'], sb);
+  const diffClean = await runHm(['backup', 'diff', 'latest'], sb);
   assert.equal(diffClean.status, 0, diffClean.stderr);
   assert.match(diffClean.stdout, /No differences/);
 
@@ -299,7 +321,7 @@ test('#645 accurate dry-run distinguishes unchanged vs overwrite vs create, and 
     assert.equal(byPath.get(modifiedFile), 'overwrite');
     assert.equal(byPath.get(missingFile), 'create');
   }
-  const dryCli = runHm(['backup', 'restore', 'latest', '--dry-run'], sb);
+  const dryCli = await runHm(['backup', 'restore', 'latest', '--dry-run'], sb);
   assert.equal(dryCli.status, 0, dryCli.stderr);
   assert.match(dryCli.stdout, /\[unchanged\]/);
   assert.match(dryCli.stdout, /\[overwrite\]/);
@@ -317,12 +339,12 @@ test('#645 accurate dry-run distinguishes unchanged vs overwrite vs create, and 
   }
 
   // CLI diff exits 1 when differences exist (human & json)
-  const diffHuman = runHm(['backup', 'diff', 'latest'], sb);
+  const diffHuman = await runHm(['backup', 'diff', 'latest'], sb);
   assert.equal(diffHuman.status, 1);
   assert.ok(diffHuman.stdout.includes('absent:'), 'Added file header should show absent in backup');
   assert.ok(!diffHuman.stdout.includes('secret-opaque-token-12345'));
 
-  const diffJson = runHm(['backup', 'diff', 'latest', '--json'], sb);
+  const diffJson = await runHm(['backup', 'diff', 'latest', '--json'], sb);
   assert.equal(diffJson.status, 1);
   const parsed = JSON.parse(diffJson.stdout);
   assert.equal(parsed.ok, true);
@@ -333,7 +355,7 @@ test('#645 accurate dry-run distinguishes unchanged vs overwrite vs create, and 
 
 // ── 4. hm undo / hm backup rollback + symlink rollback (dotfiles link & skills sync) ──
 
-test('#645 hm undo & hm backup rollback: filters (--harness, --action, --path), preview, pre-restore, and activity backupId', (t) => {
+test('#645 hm undo & hm backup rollback: filters (--harness, --action, --path), preview, pre-restore, and activity backupId', async (t) => {
   const sb = createSandbox(t);
   const claudeCfg = writeFile(path.join(sb.homeDir, '.claude', 'settings.json'), '{"claude":"before"}\n');
   const codexCfg = writeFile(path.join(sb.homeDir, '.codex', 'config.toml'), 'model = "before"\n');
@@ -366,7 +388,7 @@ test('#645 hm undo & hm backup rollback: filters (--harness, --action, --path), 
   assert.equal(foundDefault.snapshot.id, preCodex.snapshot.id);
 
   // Filter by --harness claude selects preClaude
-  const undoClaudeDry = runHm(['undo', '--harness', 'claude', '--dry-run', '--json'], sb);
+  const undoClaudeDry = await runHm(['undo', '--harness', 'claude', '--dry-run', '--json'], sb);
   assert.equal(undoClaudeDry.status, 0, undoClaudeDry.stderr);
   const dryJson = JSON.parse(undoClaudeDry.stdout);
   assert.equal(dryJson.dryRun, true);
@@ -374,11 +396,11 @@ test('#645 hm undo & hm backup rollback: filters (--harness, --action, --path), 
   assert.equal(dryJson.changedFiles.length, 1);
 
   // Non-interactive without --yes exits 2
-  const noYes = runHm(['undo', '--harness', 'claude'], sb);
+  const noYes = await runHm(['undo', '--harness', 'claude'], sb);
   assert.equal(noYes.status, 2);
 
   // Execute `hm undo --harness claude --yes --json`
-  const undoClaude = runHm(['undo', '--harness', 'claude', '--yes', '--json'], sb);
+  const undoClaude = await runHm(['undo', '--harness', 'claude', '--yes', '--json'], sb);
   assert.equal(undoClaude.status, 0, undoClaude.stderr);
   const undoJson = JSON.parse(undoClaude.stdout);
   assert.equal(undoJson.ok, true);
@@ -388,7 +410,7 @@ test('#645 hm undo & hm backup rollback: filters (--harness, --action, --path), 
   assert.equal(fs.readFileSync(codexCfg, 'utf8'), 'model = "after"\n');
 
   // Alias `hm backup rollback --action update --path config.toml --yes`
-  const rollbackCodex = runHm(['backup', 'rollback', '--action', 'update', '--path', 'config.toml', '--yes', '--json'], sb);
+  const rollbackCodex = await runHm(['backup', 'rollback', '--action', 'update', '--path', 'config.toml', '--yes', '--json'], sb);
   assert.equal(rollbackCodex.status, 0, rollbackCodex.stderr);
   assert.equal(JSON.parse(rollbackCodex.stdout).snapshotId, preCodex.snapshot.id);
   assert.equal(fs.readFileSync(codexCfg, 'utf8'), 'model = "before"\n');
@@ -401,7 +423,7 @@ test('#645 hm undo & hm backup rollback: filters (--harness, --action, --path), 
   assert.ok(restoreEntries.every((e) => typeof e.backupId === 'string' && e.backupId.length > 10));
 });
 
-test('#645 hm undo safely reverses hm dotfiles link and hm skills sync managed symlinks', (t) => {
+test('#645 hm undo safely reverses hm dotfiles link and hm skills sync managed symlinks', async (t) => {
   const sb = createSandbox(t);
 
   // 1) hm dotfiles link -> hm undo --action dotfiles-link
@@ -409,7 +431,7 @@ test('#645 hm undo safely reverses hm dotfiles link and hm skills sync managed s
   const dotRepo = path.join(sb.base, 'dotfiles');
   const repoClaude = writeFile(path.join(dotRepo, 'configs', 'claude', 'settings.json'), '{"repo":"linked"}\n');
 
-  const linkRes = runHm(['dotfiles', 'link', '--source', dotRepo, '--yes', '--json'], sb);
+  const linkRes = await runHm(['dotfiles', 'link', '--source', dotRepo, '--yes', '--json'], sb);
   assert.equal(linkRes.status, 0, linkRes.stderr || linkRes.stdout);
   const linkJson = JSON.parse(linkRes.stdout);
   assert.ok(linkJson.backupSnapshotId, 'dotfiles link must record a pre-op backup');
@@ -421,7 +443,7 @@ test('#645 hm undo safely reverses hm dotfiles link and hm skills sync managed s
   );
 
   // Undo dotfiles link
-  const undoDotfiles = runHm(['undo', '--action', 'dotfiles-link', '--yes', '--json'], sb);
+  const undoDotfiles = await runHm(['undo', '--action', 'dotfiles-link', '--yes', '--json'], sb);
   assert.equal(undoDotfiles.status, 0, undoDotfiles.stderr || undoDotfiles.stdout);
   assert.equal(fs.readFileSync(liveClaude, 'utf8'), '{"local":"original"}\n');
   const liveStat = fs.lstatSync(liveClaude);
@@ -452,7 +474,7 @@ test('#645 hm undo safely reverses hm dotfiles link and hm skills sync managed s
   fs.symlinkSync(canonicalSkillDir, skillCopyDir, DIR_LINK_TYPE);
   assert.equal(fs.lstatSync(skillCopyDir).isSymbolicLink(), true);
 
-  const undoSkills = runHm(['undo', '--action', 'skills-sync', '--yes', '--json'], sb);
+  const undoSkills = await runHm(['undo', '--action', 'skills-sync', '--yes', '--json'], sb);
   assert.equal(undoSkills.status, 0, undoSkills.stderr || undoSkills.stdout);
   assert.equal(fs.lstatSync(skillCopyDir).isDirectory(), true);
   assert.equal(fs.lstatSync(skillCopyDir).isSymbolicLink(), false);
@@ -460,7 +482,7 @@ test('#645 hm undo safely reverses hm dotfiles link and hm skills sync managed s
   assert.match(fs.readFileSync(canonSkillMd, 'utf8'), /canonical body/);
 });
 
-test('#645 activity.jsonl: sanitizeActivityEntry validates backupId strictly and hm config records backupId', (t) => {
+test('#645 activity.jsonl: sanitizeActivityEntry validates backupId strictly and hm config records backupId', async (t) => {
   const valid = sanitizeActivityEntry({
     action: 'config',
     outcome: 'ok',
@@ -480,7 +502,7 @@ test('#645 activity.jsonl: sanitizeActivityEntry validates backupId strictly and
   // Real CLI `hm config` mutation records backupId when config.json already exists
   const sb = createSandbox(t);
   writeFile(path.join(sb.configDir, 'config.json'), JSON.stringify({ theme: 'copper-slate' }, null, 2) + '\n');
-  const cfgRes = runHm(['config', 'density', 'compact'], sb);
+  const cfgRes = await runHm(['config', 'density', 'compact'], sb);
   assert.equal(cfgRes.status, 0, cfgRes.stderr);
   const log = readActivityLog({ configDir: sb.configDir });
   const cfgEntry = log.entries.find((e) => e.action === 'config');
@@ -744,7 +766,7 @@ test('#645 review hardening: absolute --path never falls back to suffix, incompl
   }
 
   // 9) Rollback-only flags rejected on `hm backup verify`
-  const badVerify = runHm(['backup', 'verify', '--harness', 'claude'], sb);
+  const badVerify = await runHm(['backup', 'verify', '--harness', 'claude'], sb);
   assert.equal(badVerify.status, 2);
 });
 
@@ -797,13 +819,13 @@ test('#645 round-3 review fixes: blank selectors, harness isolation, undo scope,
     ['undo', '   ', '--yes'],
     ['backup', 'rollback', '   ', '--yes'],
   ]) {
-    const r = runHm(args, sb);
+    const r = await runHm(args, sb);
     assert.equal(r.status, 2, `expected exit 2 for ${args.join(' ')}, got ${r.status}: ${r.stderr}`);
   }
   assert.equal(findUndoBackupSnapshot({ ...sb.opts, targetPath: '   ' }).code, 'EINVAL');
 
   // P1 #5: when all files already match, undo does not write or create a pre-restore snapshot
-  const noopUndo = runHm(['undo', '--yes', '--json'], sb);
+  const noopUndo = await runHm(['undo', '--yes', '--json'], sb);
   assert.equal(noopUndo.status, 0, noopUndo.stderr);
   const noopJson = JSON.parse(noopUndo.stdout);
   assert.equal(noopJson.ok, true);
@@ -813,7 +835,7 @@ test('#645 round-3 review fixes: blank selectors, harness isolation, undo scope,
 
   // Modify only claudeCfg (openCodeAgents & bigFile stay unchanged); verify only the 1 changed file is restored & redo hint uses exact ID
   writeFile(claudeCfg, '{"claude":2}\n');
-  const liveUndo = runHm(['undo', '--yes'], sb);
+  const liveUndo = await runHm(['undo', '--yes'], sb);
   assert.equal(liveUndo.status, 0, liveUndo.stderr);
   assert.match(liveUndo.stdout, /restoring 1 file\(s\)/);
   assert.match(liveUndo.stdout, /hm backup restore 20\d{6}T\d{6}Z-[0-9a-f]+ --yes/);
@@ -941,7 +963,7 @@ test('#645 round-3 review fixes: blank selectors, harness isolation, undo scope,
 
   // Non-interactive retry message reminds caller to keep selectors when appending --yes
   writeFile(claudeCfg, '{"claude":4}\n');
-  const noInputUndo = runHm(['undo', '--path', claudeCfg, '--no-input'], sb);
+  const noInputUndo = await runHm(['undo', '--path', claudeCfg, '--no-input'], sb);
   assert.equal(noInputUndo.status, 2);
   assert.match(noInputUndo.stderr, /keeping its snapshot ref and selectors/i);
 
@@ -966,7 +988,7 @@ test('#645 round-3 review fixes: blank selectors, harness isolation, undo scope,
     const symSnap = createPreMutationBackup('custom-sym', [symOnlyLink], { ...sb.opts, nowMs: new Date(2026, 11, 14, 12, 0, 0).getTime() });
     assert.equal(symSnap.ok, true);
     assert.equal(symSnap.snapshot.entries.some((e) => e.kind === 'symlink'), true);
-    const symUndo = runHm(['undo', symSnap.snapshot.id, '--yes'], sb);
+    const symUndo = await runHm(['undo', symSnap.snapshot.id, '--yes'], sb);
     assert.equal(symUndo.status, 0, symUndo.stderr);
     assert.match(symUndo.stdout, /skipped/i);
     assert.doesNotMatch(symUndo.stdout, /all 0 file\(s\) already match/i);
@@ -1013,13 +1035,13 @@ test('#645 round-3 review fixes: blank selectors, harness isolation, undo scope,
   fs.rmSync(multiSkillLive, { recursive: true, force: true });
   fs.symlinkSync(multiSkillCanon, multiSkillLive, DIR_LINK_TYPE);
 
-  const refusedScoped = runHm(['undo', preMultiSkill.snapshot.id, '--path', skillFileA, '--yes'], sb);
+  const refusedScoped = await runHm(['undo', preMultiSkill.snapshot.id, '--path', skillFileA, '--yes'], sb);
   assert.equal(refusedScoped.status, 1);
   assert.match(refusedScoped.stderr, /parent directory symlink/i);
   assert.equal(fs.lstatSync(multiSkillLive).isSymbolicLink(), true, 'directory symlink must remain intact after refusal');
 
   // Targeting the full linked directory succeeds and restores both files
-  const fullDirUndo = runHm(['undo', preMultiSkill.snapshot.id, '--path', multiSkillLive, '--yes'], sb);
+  const fullDirUndo = await runHm(['undo', preMultiSkill.snapshot.id, '--path', multiSkillLive, '--yes'], sb);
   assert.equal(fullDirUndo.status, 0, fullDirUndo.stderr);
   assert.equal(fs.lstatSync(multiSkillLive).isSymbolicLink(), false);
   assert.equal(fs.readFileSync(skillFileA, 'utf8'), '# local A\n');
@@ -1029,14 +1051,14 @@ test('#645 round-3 review fixes: blank selectors, harness isolation, undo scope,
   // P2 #4: dry-run undo preview does not write `.store.lock`
   const lockPath = path.join(sb.backupDir, '.store.lock');
   assert.equal(fs.existsSync(lockPath), false);
-  const dryNoLock = runHm(['undo', snap1.snapshot.id, '--dry-run', '--json'], sb);
+  const dryNoLock = await runHm(['undo', snap1.snapshot.id, '--dry-run', '--json'], sb);
   assert.equal(dryNoLock.status, 0, dryNoLock.stderr);
   assert.equal(fs.existsSync(lockPath), false, 'dry-run preview must not create .store.lock');
 
   // P2 #5: redo hint qualifies recreated files when undo recreates a deleted file alongside an overwrite
   writeFile(claudeCfg, '{"claude":5}\n');
   fs.unlinkSync(openCodeAgents);
-  const mixedUndo = runHm(['undo', snap1.snapshot.id, '--yes'], sb);
+  const mixedUndo = await runHm(['undo', snap1.snapshot.id, '--yes'], sb);
   assert.equal(mixedUndo.status, 0, mixedUndo.stderr);
   assert.match(mixedUndo.stdout, /recreated file\(s\) will remain on disk/i);
 
@@ -1111,7 +1133,7 @@ test('#645 round-3 review fixes: blank selectors, harness isolation, undo scope,
   });
   assert.equal(unsafeSnap.ok, true);
   writeFile(unsafeRule, '# after\n');
-  const unsafeUndo = runHm(['undo', unsafeSnap.snapshot.id, '--cwd', unsafeProj, '--yes'], sb);
+  const unsafeUndo = await runHm(['undo', unsafeSnap.snapshot.id, '--cwd', unsafeProj, '--yes'], sb);
   assert.equal(unsafeUndo.status, 0, unsafeUndo.stderr);
   assert.match(unsafeUndo.stdout, /--cwd <project-dir> --yes/);
   assert.doesNotMatch(unsafeUndo.stdout, /`hm backup restore [^`]*;[^`]*`/);
@@ -1137,7 +1159,7 @@ test('#645 round-3 review fixes: blank selectors, harness isolation, undo scope,
   assert.equal(snapAB.ok, true);
   writeFile(fileA, '# A after\n');
   writeFile(fileB, '# B after\n');
-  const cwdBUndo = runHm(['undo', snapAB.snapshot.id, '--cwd', projB, '--path', 'CLAUDE.md', '--yes'], sb, {}, { cwd: projA });
+  const cwdBUndo = await runHm(['undo', snapAB.snapshot.id, '--cwd', projB, '--path', 'CLAUDE.md', '--yes'], sb, {}, { cwd: projA });
   assert.equal(cwdBUndo.status, 0, cwdBUndo.stderr);
   assert.equal(fs.readFileSync(fileB, 'utf8'), '# B before\n', '--cwd projB must restore projB/CLAUDE.md');
   assert.equal(fs.readFileSync(fileA, 'utf8'), '# A after\n', 'projA/CLAUDE.md must remain untouched');
@@ -1149,7 +1171,7 @@ test('#645 round-3 review fixes: blank selectors, harness isolation, undo scope,
   const backupClaudeTmp = path.join(sb.base, 'claude-real-backup');
   fs.renameSync(savedClaudeDir, backupClaudeTmp);
   fs.symlinkSync(customDir, savedClaudeDir, DIR_LINK_TYPE);
-  const unmanagedRefused = runHm(['undo', snap1.snapshot.id, '--yes'], sb);
+  const unmanagedRefused = await runHm(['undo', snap1.snapshot.id, '--yes'], sb);
   assert.equal(unmanagedRefused.status, 1);
   assert.match(unmanagedRefused.stderr, /unmanaged parent directory symlink/i);
   assert.equal(fs.lstatSync(savedClaudeDir).isSymbolicLink(), true);
@@ -1181,7 +1203,7 @@ test('#645 round-3 review fixes: blank selectors, harness isolation, undo scope,
   assert.equal(normalizeUndoHarnessId('agy'), 'antigravity');
   assert.equal(matchesHarnessEntryPath(claudeCfg, 'claude-test', { homeDir: sb.homeDir }), false);
   writeFile(claudeCfg, '{"claude":99}\n');
-  const badHarness = runHm(['undo', '--harness', 'claude-test', '--yes'], sb);
+  const badHarness = await runHm(['undo', '--harness', 'claude-test', '--yes'], sb);
   assert.equal(badHarness.status, 2);
   assert.match(badHarness.stderr, /unknown --harness/i);
   assert.equal(fs.readFileSync(claudeCfg, 'utf8'), '{"claude":99}\n', 'unknown --harness must never restore Claude files');
@@ -1255,7 +1277,7 @@ test('#645 round-3 review fixes: blank selectors, harness isolation, undo scope,
   const savedClaudeBak2 = path.join(sb.base, 'claude-real-bak-2');
   fs.renameSync(savedClaudeDir2, savedClaudeBak2);
   fs.symlinkSync(customDotDir, savedClaudeDir2, DIR_LINK_TYPE);
-  const dotRefused = runHm(['undo', preDotfiles.snapshot.id, '--yes'], sb);
+  const dotRefused = await runHm(['undo', preDotfiles.snapshot.id, '--yes'], sb);
   assert.equal(dotRefused.status, 1);
   assert.match(dotRefused.stderr, /unmanaged parent directory symlink/i);
   assert.equal(fs.lstatSync(savedClaudeDir2).isSymbolicLink(), true);
@@ -1461,7 +1483,7 @@ test('#645 round-3 high-effort review fixes: volume casing, diff scope/errors/ba
     const userLinkTarget = writeFile(path.join(sb.base, 'user-custom.json'), '{"mine":true}\n');
     fs.unlinkSync(claudeCfg);
     fs.symlinkSync(userLinkTarget, claudeCfg);
-    const leafRefused = runHm(['undo', preCfg.snapshot.id, '--yes'], sb);
+    const leafRefused = await runHm(['undo', preCfg.snapshot.id, '--yes'], sb);
     assert.equal(leafRefused.status, 1);
     assert.match(leafRefused.stderr, /unmanaged symlink/i);
     assert.equal(fs.lstatSync(claudeCfg).isSymbolicLink(), true, 'unmanaged leaf symlink must remain intact');
@@ -1489,7 +1511,7 @@ test('#645 round-3 high-effort review fixes: volume casing, diff scope/errors/ba
   );
   fs.rmSync(codexDestSkill, { recursive: true, force: true });
   fs.symlinkSync(claudeSrcSkill, codexDestSkill, DIR_LINK_TYPE);
-  const undoClaudeSource = runHm(['undo', preSrcSync.snapshot.id, '--yes'], sb);
+  const undoClaudeSource = await runHm(['undo', preSrcSync.snapshot.id, '--yes'], sb);
   assert.equal(undoClaudeSource.status, 0, undoClaudeSource.stderr);
   assert.equal(fs.lstatSync(codexDestSkill).isSymbolicLink(), false);
   assert.equal(fs.readFileSync(codexSkillMd, 'utf8'), '# codex original\n');
@@ -1503,7 +1525,7 @@ test('#645 round-3 high-effort review fixes: volume casing, diff scope/errors/ba
   assert.equal(preUnrelated.ok, true);
   fs.rmSync(claudeManualSkill, { recursive: true, force: true });
   fs.symlinkSync(agentsCanon, claudeManualSkill, DIR_LINK_TYPE);
-  const unrelatedRefused = runHm(['undo', preUnrelated.snapshot.id, '--yes'], sb);
+  const unrelatedRefused = await runHm(['undo', preUnrelated.snapshot.id, '--yes'], sb);
   assert.equal(unrelatedRefused.status, 1);
   assert.match(unrelatedRefused.stderr, /unmanaged parent directory symlink/i);
   assert.equal(fs.lstatSync(claudeManualSkill).isSymbolicLink(), true);
@@ -1528,7 +1550,7 @@ test('#645 round-3 high-effort review fixes: volume casing, diff scope/errors/ba
   );
   fs.rmSync(binSkillTarget, { recursive: true, force: true });
   fs.symlinkSync(binSkillCanon, binSkillTarget, DIR_LINK_TYPE);
-  const binRefused = runHm(['undo', preBinSync.snapshot.id, '--yes'], sb);
+  const binRefused = await runHm(['undo', preBinSync.snapshot.id, '--yes'], sb);
   assert.equal(binRefused.status, 1);
   assert.match(binRefused.stderr, /manifest-only asset/i);
   assert.equal(fs.lstatSync(binSkillTarget).isSymbolicLink(), true);
@@ -1538,7 +1560,7 @@ test('#645 round-3 high-effort review fixes: volume casing, diff scope/errors/ba
   const oversizedDry = restoreBackupSnapshot(preCfg.snapshot.id, { ...sb.opts, targetPaths: [claudeCfg], dryRun: true });
   assert.equal(oversizedDry.ok, true);
   assert.ok(oversizedDry.restored[0].previewState.liveReadError, 'oversized preview must record liveReadError');
-  const oversizedUndo = runHm(['undo', preCfg.snapshot.id, '--yes'], sb);
+  const oversizedUndo = await runHm(['undo', preCfg.snapshot.id, '--yes'], sb);
   assert.equal(oversizedUndo.status, 1);
   assert.match(oversizedUndo.stderr, /could not read existing file/i);
   // Even if replaced with a smaller file during confirmation, applying the stale unhashed preview must still fail with ECONFLICT
@@ -1785,7 +1807,7 @@ test('#645 Copilot review fixes: mcp-backup exclusion, lexical skill scope, diff
   assert.equal(linkFresh.ok, true);
   assert.ok(linkFresh.backupSnapshotId, 'linking previously absent targets must still create a dotfiles-link snapshot with creation receipts');
   assert.equal(fs.existsSync(hostGeminiRule), true);
-  const undoFresh = runHm(['undo', linkFresh.backupSnapshotId, '--yes'], sb);
+  const undoFresh = await runHm(['undo', linkFresh.backupSnapshotId, '--yes'], sb);
   assert.equal(undoFresh.status, 0, `undo initial creation failed: ${undoFresh.stderr}`);
   assert.equal(fs.lstatSync(hostGeminiRule, { throwIfNoEntry: false }), undefined, 'initial creation undo must remove created dotfile');
 
@@ -1802,7 +1824,7 @@ test('#645 Copilot review fixes: mcp-backup exclusion, lexical skill scope, diff
   assert.equal(linkB.ok, true);
   assert.ok(linkB.backupSnapshotId);
   assert.equal(fs.readFileSync(hostCodexRule, 'utf8'), '# Repo B agents\n');
-  const undoB = runHm(['undo', linkB.backupSnapshotId, '--yes'], sb);
+  const undoB = await runHm(['undo', linkB.backupSnapshotId, '--yes'], sb);
   assert.equal(undoB.status, 0, `undo repo B failed: ${undoB.stderr}`);
   assert.equal(fs.readFileSync(hostCodexRule, 'utf8'), '# Repo A agents\n');
   if (linkA.linked[0]?.method === 'symlink') {
@@ -1816,7 +1838,7 @@ test('#645 Copilot review fixes: mcp-backup exclusion, lexical skill scope, diff
   // 5) Expected undo ENOENT does NOT journal a defect in the real error journal (`errors.jsonl`)
   const journalPath = path.join(sb.configDir, ERROR_JOURNAL_FILENAME);
   const beforeJournal = fs.existsSync(journalPath) ? fs.readFileSync(journalPath, 'utf8') : '';
-  const noMatchUndo = runHm(['undo', '--action', 'nonexistent-action', '--yes'], sb);
+  const noMatchUndo = await runHm(['undo', '--action', 'nonexistent-action', '--yes'], sb);
   assert.equal(noMatchUndo.status, 1);
   const afterJournal = fs.existsSync(journalPath) ? fs.readFileSync(journalPath, 'utf8') : '';
   assert.equal(afterJournal, beforeJournal, 'expected undo ENOENT must not write to defect error journal');
@@ -1836,7 +1858,7 @@ test('#645 Copilot review fixes: mcp-backup exclusion, lexical skill scope, diff
 
   // 7) CLI `hm backup list` preserves [pinned] outside trigger column even for long trigger `[auto:dotfiles-link]`
   assert.equal(setBackupSnapshotPinned(linkA.backupSnapshotId, true, sb.opts).ok, true);
-  const listOut = runHm(['backup', 'list'], sb);
+  const listOut = await runHm(['backup', 'list'], sb);
   assert.equal(listOut.status, 0);
   const pinnedLine = listOut.stdout.split(/\r?\n/).find((l) => l.includes(linkA.backupSnapshotId));
   assert.ok(pinnedLine && pinnedLine.includes('[auto:dotfiles-link]') && pinnedLine.includes('[pinned]'), `expected full trigger + [pinned] on list line, got: ${pinnedLine}`);
@@ -1845,7 +1867,7 @@ test('#645 Copilot review fixes: mcp-backup exclusion, lexical skill scope, diff
   const exportDest = path.join(sb.base, 'dotfiles-export-dest');
   writeFile(path.join(exportDest, 'rules', 'claude', 'CLAUDE.md'), '# old exported rule\n');
   writeFile(path.join(sb.homeDir, '.claude', 'CLAUDE.md'), '# live host rule\n');
-  const expRun = runHm(['dotfiles', 'export', '--source', exportDest, '--yes'], sb);
+  const expRun = await runHm(['dotfiles', 'export', '--source', exportDest, '--yes'], sb);
   assert.equal(expRun.status, 0, `dotfiles export failed: ${expRun.stderr}`);
   const actEntries = readActivityLog({ configDir: sb.configDir }).entries || [];
   const exportAct = actEntries.find((e) => e.action === 'dotfiles' && /hm dotfiles export/i.test(e.summary || ''));
@@ -1974,13 +1996,13 @@ test('#645 pre-commit review fixes: symlink-to-copy undo, unchanged-copy ownersh
 
     // If user modifies B's managed copy, undo must refuse replacement rather than clobbering user edits
     fs.writeFileSync(liveClaude, '# user local edit\n', 'utf8');
-    const driftedUndo = runHm(['undo', linkB.backupSnapshotId, '--yes'], sb);
+    const driftedUndo = await runHm(['undo', linkB.backupSnapshotId, '--yes'], sb);
     assert.equal(driftedUndo.status, 1, 'undo must refuse replacing modified managed copy with prior symlink');
     assert.equal(fs.readFileSync(liveClaude, 'utf8'), '# user local edit\n');
 
     // Restore exact managed copy bytes -> undo succeeds, recreates Repo A symlink, and saves B's copy in pre-restore snapshot
     fs.writeFileSync(liveClaude, '# from repo B copy\n', 'utf8');
-    const okUndo = runHm(['undo', linkB.backupSnapshotId, '--yes', '--json'], sb);
+    const okUndo = await runHm(['undo', linkB.backupSnapshotId, '--yes', '--json'], sb);
     assert.equal(okUndo.status, 0, `symlink-to-copy undo failed: ${okUndo.stderr}`);
     const okPayload = JSON.parse(okUndo.stdout);
     assert.ok(okPayload.preRestoreSnapshotId, 'must capture replaced managed copy in pre-restore snapshot');
@@ -2009,7 +2031,7 @@ test('#645 pre-commit review fixes: symlink-to-copy undo, unchanged-copy ownersh
   assert.equal(switchB.ok, true);
   assert.equal(loadDotfilesState(dotEnv2).sourceDir, copyRepoB);
 
-  const undoSwitch = runHm(['undo', switchB.backupSnapshotId, '--yes'], sb2);
+  const undoSwitch = await runHm(['undo', switchB.backupSnapshotId, '--yes'], sb2);
   assert.equal(undoSwitch.status, 0, `switch undo failed: ${undoSwitch.stderr}`);
   const stAfterSwitch = loadDotfilesState(dotEnv2);
   const claudeRec = Object.values(stAfterSwitch.entries || {}).find((e) => e?.targetPath === path.join(sb2.homeDir, '.claude', 'CLAUDE.md'));
@@ -2028,7 +2050,7 @@ test('#645 pre-commit review fixes: symlink-to-copy undo, unchanged-copy ownersh
   assert.equal(linkC.ok, true);
   assert.ok(Object.values(loadDotfilesState(dotEnv3).entries || {}).some((e) => e?.targetPath === personalFile), 'repo C should own target after link');
 
-  const undoUnmanaged = runHm(['undo', linkC.backupSnapshotId, '--yes'], sb3);
+  const undoUnmanaged = await runHm(['undo', linkC.backupSnapshotId, '--yes'], sb3);
   assert.equal(undoUnmanaged.status, 0, `unmanaged undo failed: ${undoUnmanaged.stderr}`);
   assert.equal(fs.readFileSync(personalFile, 'utf8'), '# my personal unmanaged rules\n');
   const stAfterUnmanaged = loadDotfilesState(dotEnv3);
@@ -2071,7 +2093,7 @@ test('#645 round-2 pre-commit review fixes: dir copy ownership, partial dir undo
 
   const dirSwitchB = linkDotfiles(dirRepoB, { ...dotEnv1, preferCopy: true });
   assert.equal(dirSwitchB.ok, true);
-  const undoDirSwitch = runHm(['undo', dirSwitchB.backupSnapshotId, '--yes'], sb1);
+  const undoDirSwitch = await runHm(['undo', dirSwitchB.backupSnapshotId, '--yes'], sb1);
   assert.equal(undoDirSwitch.status, 0, `dir copy switch undo failed: ${undoDirSwitch.stderr}`);
   const stAfterDirUndo = loadDotfilesState(dotEnv1);
   const dirRec = Object.values(stAfterDirUndo.entries || {}).find((e) => e?.kind === 'dir');
@@ -2092,7 +2114,7 @@ test('#645 round-2 pre-commit review fixes: dir copy ownership, partial dir undo
   writeFile(path.join(betaRepo, '.claude', 'skills', 'beta', 'extra.txt'), 'repo extra\n');
   const linkBeta = linkDotfiles(betaRepo, { ...dotEnv2, preferCopy: true });
   assert.equal(linkBeta.ok, true);
-  const partialUndo = runHm(['undo', linkBeta.backupSnapshotId, '--path', liveSkillA, '--yes'], sb2);
+  const partialUndo = await runHm(['undo', linkBeta.backupSnapshotId, '--path', liveSkillA, '--yes'], sb2);
   assert.equal(partialUndo.status, 0, `partial child undo failed: ${partialUndo.stderr}`);
   assert.equal(fs.readFileSync(liveSkillA, 'utf8'), '# personal beta\n');
   assert.ok(
@@ -2113,7 +2135,7 @@ test('#645 round-2 pre-commit review fixes: dir copy ownership, partial dir undo
     assert.equal(linkAdopt.ok, true);
     assert.ok(linkAdopt.backupSnapshotId, 'adoption must create an undoable snapshot');
     assert.ok(Object.values(loadDotfilesState(dotEnv3).entries || {}).some((e) => e?.targetPath === liveAdopted));
-    const undoAdopt = runHm(['undo', linkAdopt.backupSnapshotId, '--yes'], sb3);
+    const undoAdopt = await runHm(['undo', linkAdopt.backupSnapshotId, '--yes'], sb3);
     assert.equal(undoAdopt.status, 0, `adopted symlink undo failed: ${undoAdopt.stderr}`);
     assert.equal(fs.lstatSync(liveAdopted).isSymbolicLink(), true, 'user symlink must stay intact');
     assert.equal(
@@ -2133,7 +2155,7 @@ test('#645 round-2 pre-commit review fixes: dir copy ownership, partial dir undo
   assert.equal(linkFresh.ok, true);
   assert.ok(Object.values(loadDotfilesState(dotEnv4).entries || {}).some((e) => e?.targetPath === liveFresh));
   fs.unlinkSync(liveFresh);
-  const undoAbsent = runHm(['undo', linkFresh.backupSnapshotId, '--yes'], sb4);
+  const undoAbsent = await runHm(['undo', linkFresh.backupSnapshotId, '--yes'], sb4);
   assert.equal(undoAbsent.status, 0, `already-absent undo failed: ${undoAbsent.stderr}`);
   assert.equal(
     Object.values(loadDotfilesState(dotEnv4).entries || {}).some((e) => e?.targetPath === liveFresh),
@@ -2234,7 +2256,7 @@ test('#645 round-3 pre-commit review fixes: allowlist ownership target, locked c
   assert.equal(linkDotfiles(dA, { ...dotEnvDir, preferCopy: true }).ok, true);
   const swB = linkDotfiles(dB, { ...dotEnvDir, preferCopy: true });
   assert.equal(swB.ok, true);
-  const undoMixedDir = runHm(['undo', swB.backupSnapshotId, '--yes', '--json'], sbDir);
+  const undoMixedDir = await runHm(['undo', swB.backupSnapshotId, '--yes', '--json'], sbDir);
   assert.equal(undoMixedDir.status, 0);
   const mixedPayload = JSON.parse(undoMixedDir.stdout);
   assert.match(String(mixedPayload.warning || ''), /extra file/i, 'mixed directory with leftover B file must report warning');
@@ -2272,7 +2294,7 @@ test('#645 round-3 pre-commit review fixes: allowlist ownership target, locked c
   assert.equal(linkDotfiles(ownA, { ...dotEnvOwn, preferCopy: true }).ok, true);
   const swOwn = linkDotfiles(ownB, { ...dotEnvOwn, preferCopy: true });
   assert.equal(swOwn.ok, true);
-  const dryOwn = runHm(['undo', swOwn.backupSnapshotId, '--dry-run', '--json'], sbOwn);
+  const dryOwn = await runHm(['undo', swOwn.backupSnapshotId, '--dry-run', '--json'], sbOwn);
   assert.equal(dryOwn.status, 0);
   const dryOwnPayload = JSON.parse(dryOwn.stdout);
   assert.deepEqual(dryOwnPayload.ownershipSyncPaths, [path.join(sbOwn.homeDir, '.claude', 'CLAUDE.md')]);
@@ -2323,7 +2345,7 @@ test('#645 round-3 pre-commit review fixes: allowlist ownership target, locked c
   const swCorrupt = linkDotfiles(cRepoB, { ...dotEnvCorrupt, preferCopy: true });
   assert.equal(swCorrupt.ok, true);
   fs.writeFileSync(path.join(sbCorruptState.configDir, 'dotfiles-state.json'), '{not-valid-json', 'utf8');
-  const undoCorrupt = runHm(['undo', swCorrupt.backupSnapshotId, '--yes'], sbCorruptState);
+  const undoCorrupt = await runHm(['undo', swCorrupt.backupSnapshotId, '--yes'], sbCorruptState);
   assert.equal(undoCorrupt.status, 1, 'corrupt dotfiles-state.json must fail undo instead of reporting no-op');
   assert.match(undoCorrupt.stderr, /dotfiles ownership state/i);
 

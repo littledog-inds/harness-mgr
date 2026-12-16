@@ -45,6 +45,8 @@ import { createReproActions } from '../src/tui/actions/repro.js';
 import { createMutationGate, guardMutationServices, runWithInputSource } from '../src/remote/capability.js';
 import { BugReportController } from '../src/tui/actions/bug-report.js';
 import { handleBugReportModalKeypress } from '../src/tui/keypress/bug-report-modal.js';
+import { rmTemp } from './helpers/rm-temp.js';
+import { runCliInProcess, withNoAutoBackup } from './helpers/in-process-cli.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -466,7 +468,7 @@ test('#1071 buildProvisionPlan + renderProvisionScript emits valid bundle-relati
     assert.ok(shScript.includes('Refused symlink or directory target'));
     assert.ok(shScript.includes('Refused symlinked ancestor'));
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -568,7 +570,7 @@ test('#1071 buildProvisionPlan fails closed on malicious PURL or disallowed conf
     assert.equal(leakyPlan.ok, false);
     assert.ok(leakyPlan.errors.some((e) => /secret scanner/i.test(e)));
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -763,7 +765,7 @@ test('#1071 executeReproProvision guards: defaults to dry-run, requires --i-unde
     assert.equal(fs.readFileSync(cancelCfg, 'utf8'), '{"keep":true}\n');
     assert.equal(stepFailRes.configResults[0]?.status, 'skipped-step-failed');
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -985,7 +987,7 @@ test('#1071 --provision --apply --include-configs takes pre-backup, skips existi
     assert.equal(raceRes.ok, false);
     assert.equal(fs.readFileSync(raceConfigFile, 'utf8'), '{"createdByOtherProcess":true}\n');
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -1042,7 +1044,7 @@ test('#1071 writeProvisionScriptFile and applyProvisionConfigs refuse symlinks a
     const rawPsBytes = fs.readFileSync(psOut);
     assert.deepEqual([...rawPsBytes.subarray(0, 3)], [0xef, 0xbb, 0xbf]);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -1160,7 +1162,7 @@ test('#1071 computeProvisionFidelityDiff ignores inactive shadowed components an
 // 4. End-to-end CLI tests (`hm repro apply --provision` + `hm bug-report --repro-bundle`)
 // ---------------------------------------------------------------------------
 
-test('#1071 CLI hm repro apply --provision emits scripts, refuses unguarded apply, and rejects conflicting flags', () => {
+test('#1071 CLI hm repro apply --provision emits scripts, refuses unguarded apply, and rejects conflicting flags', async () => {
   const tmp = makeTempDir('hm-1071-cli-');
   try {
     const bundleDir = path.join(tmp, 'cli-bundle');
@@ -1172,9 +1174,9 @@ test('#1071 CLI hm repro apply --provision emits scripts, refuses unguarded appl
     });
 
     const scriptOut = path.join(tmp, 'provision.sh');
-    const env = { ...process.env, HM_CONFIG_DIR: path.join(tmp, 'cfg'), HM_OFFLINE: '1' };
+    const env = withNoAutoBackup({ ...process.env, HM_CONFIG_DIR: path.join(tmp, 'cfg'), HM_OFFLINE: '1' });
 
-    // Emit script + JSON output
+    // Emit script + JSON output (real subprocess E2E smoke)
     const out = execFileSync(
       process.execPath,
       [HM_BIN, 'repro', 'apply', bundleDir, '--provision', '--format', 'sh', '--include-configs', '--emit-script', scriptOut, '--json'],
@@ -1191,65 +1193,39 @@ test('#1071 CLI hm repro apply --provision emits scripts, refuses unguarded appl
     assert.ok(written.includes('configs/home/.claude/settings.json'));
 
     // Emit to stdout via `--emit-script -`
-    const stdoutScript = execFileSync(
-      process.execPath,
-      [HM_BIN, 'repro', 'apply', bundleDir, '--provision', '--format', 'dockerfile', '--include-configs', '--emit-script', '-'],
-      { env, encoding: 'utf8' }
+    const stdoutScriptRes = await runCliInProcess(
+      ['repro', 'apply', bundleDir, '--provision', '--format', 'dockerfile', '--include-configs', '--emit-script', '-'],
+      { env }
     );
+    assert.equal(stdoutScriptRes.status, 0, stdoutScriptRes.stderr);
+    const stdoutScript = stdoutScriptRes.stdout;
     assert.ok(stdoutScript.includes('FROM node:22-bookworm-slim'));
     assert.ok(stdoutScript.includes('COPY ["configs/home/.claude/settings.json","/root/.claude/settings.json"]'));
 
     // Missing --i-understand-this-modifies-host -> exit 2
-    let errNoAck = null;
-    try {
-      execFileSync(process.execPath, [HM_BIN, 'repro', 'apply', bundleDir, '--provision', '--apply', '--json'], {
-        env,
-        encoding: 'utf8',
-      });
-    } catch (e) {
-      errNoAck = e;
-    }
-    assert.equal(errNoAck?.status, 2);
+    const errNoAck = await runCliInProcess(['repro', 'apply', bundleDir, '--provision', '--apply', '--json'], { env });
+    assert.equal(errNoAck.status, 2);
     const noAckJson = JSON.parse(errNoAck.stdout);
     assert.equal(noAckJson.code, 'CONFIRMATION_REQUIRED');
 
     // Cross-OS apply refusal -> exit 2
-    let errCross = null;
-    try {
-      execFileSync(
-        process.execPath,
-        [HM_BIN, 'repro', 'apply', bundleDir, '--provision', '--apply', '--i-understand-this-modifies-host', '--json'],
-        { env, encoding: 'utf8' }
-      );
-    } catch (e) {
-      errCross = e;
-    }
-    assert.equal(errCross?.status, 2);
+    const errCross = await runCliInProcess(
+      ['repro', 'apply', bundleDir, '--provision', '--apply', '--i-understand-this-modifies-host', '--json'],
+      { env }
+    );
+    assert.equal(errCross.status, 2);
     const crossJson = JSON.parse(errCross.stdout);
     assert.equal(crossJson.code, 'CROSS_OS_REFUSED');
 
     // Conflicting --sandbox + --provision -> exit 2
-    let errConflict = null;
-    try {
-      execFileSync(process.execPath, [HM_BIN, 'repro', 'apply', bundleDir, '--sandbox', '--provision'], {
-        env,
-        encoding: 'utf8',
-      });
-    } catch (e) {
-      errConflict = e;
-    }
-    assert.equal(errConflict?.status, 2);
+    const errConflict = await runCliInProcess(['repro', 'apply', bundleDir, '--sandbox', '--provision'], { env });
+    assert.equal(errConflict.status, 2);
 
     // --dry-run must be rejected on `hm repro capture` and `hm repro apply --sandbox`
-    let errCaptureDry = null;
-    try {
-      execFileSync(process.execPath, [HM_BIN, 'repro', 'capture', '--dry-run', '--out', path.join(tmp, 'nope')], { env, encoding: 'utf8' });
-    } catch (e) {
-      errCaptureDry = e;
-    }
-    assert.equal(errCaptureDry?.status, 2);
+    const errCaptureDry = await runCliInProcess(['repro', 'capture', '--dry-run', '--out', path.join(tmp, 'nope')], { env });
+    assert.equal(errCaptureDry.status, 2);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -1276,7 +1252,8 @@ test('#1071 CLI hm bug-report --repro-bundle attaches validated single-file reda
     assert.equal(inspectRes.ok, true);
     assert.equal(inspectRes.summary.componentCount, 1);
 
-    const env = { ...process.env, HM_CONFIG_DIR: path.join(tmp, 'cfg'), HM_OFFLINE: '1' };
+    const env = withNoAutoBackup({ ...process.env, HM_CONFIG_DIR: path.join(tmp, 'cfg'), HM_OFFLINE: '1' });
+    // Real subprocess E2E smoke for `hm bug-report --repro-bundle`
     const out = execFileSync(
       process.execPath,
       [HM_BIN, 'bug-report', '--no-diagnostics', '--repro-bundle', singleFile, '--json'],
@@ -1292,34 +1269,22 @@ test('#1071 CLI hm bug-report --repro-bundle attaches validated single-file reda
     assert.equal(Object.hasOwn(parsed.reproBundle, 'redactedPath'), false, 'exported bug-report JSON must not expose directory path');
 
     // Saving bug report directly over the --repro-bundle input file must be refused
-    let errSameOut = null;
-    try {
-      execFileSync(
-        process.execPath,
-        [HM_BIN, 'bug-report', '--no-diagnostics', '--repro-bundle', singleFile, '--output', singleFile],
-        { env, encoding: 'utf8' }
-      );
-    } catch (e) {
-      errSameOut = e;
-    }
-    assert.equal(errSameOut?.status, 2);
+    const errSameOut = await runCliInProcess(
+      ['bug-report', '--no-diagnostics', '--repro-bundle', singleFile, '--output', singleFile],
+      { env }
+    );
+    assert.equal(errSameOut.status, 2);
 
     // Directory bundle must be rejected for --repro-bundle
     const dirBundle = path.join(tmp, 'dir-bundle');
     writeValidDirectoryBundle(dirBundle, { components: [] });
-    let errDir = null;
-    try {
-      execFileSync(
-        process.execPath,
-        [HM_BIN, 'bug-report', '--no-diagnostics', '--repro-bundle', dirBundle, '--json'],
-        { env, encoding: 'utf8' }
-      );
-    } catch (e) {
-      errDir = e;
-    }
-    assert.equal(errDir?.status, 2);
+    const errDir = await runCliInProcess(
+      ['bug-report', '--no-diagnostics', '--repro-bundle', dirBundle, '--json'],
+      { env }
+    );
+    assert.equal(errDir.status, 2);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -1459,7 +1424,7 @@ test('#1071 TUI Command Palette exposes Capture Redacted Repro Bundle, renderFra
     assert.equal(fs.existsSync(localOut), true);
     assert.equal(gatedState.lastCapturedReproBundlePath, localOut);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -1705,7 +1670,7 @@ test('#1071 generated scripts: reject CR/LF config paths, preserve POSIX backsla
       const backupContents = backups.map((f) => fs.readFileSync(path.join(cfgDir, f), 'utf8'));
       assert.ok(backupContents.includes('{"theme":"original"}\n'), 'original pre-restore content must remain preserved in first backup');
     } finally {
-      fs.rmSync(tmp, { recursive: true, force: true });
+      rmTemp(tmp);
     }
   }
 });
@@ -1794,7 +1759,7 @@ test('#1071 hardening: anonymized sources, UNC refusal, Windows path aliases, ba
       assert.match(res.stderr, /Refused config restore inside backup store/);
       assert.equal(fs.existsSync(path.join(cfgDir, 'settings.json')), false);
     } finally {
-      fs.rmSync(tmp, { recursive: true, force: true });
+      rmTemp(tmp);
     }
   }
 
@@ -1840,16 +1805,15 @@ test('#1071 hardening: anonymized sources, UNC refusal, Windows path aliases, ba
   const tmpUnc = makeTempDir('hm-1071-unc-');
   try {
     const outFile = path.join(tmpUnc, 'report.md');
-    const uncRun = spawnSync(
-      process.execPath,
-      [HM_BIN, 'bug-report', '--no-diagnostics', '--repro-bundle', '\\\\attacker.invalid\\share\\bundle.hm-repro.json', '--output', outFile],
-      { encoding: 'utf8', env: { ...process.env, HM_OFFLINE: '1', NO_COLOR: '1' } }
+    const uncRun = await runCliInProcess(
+      ['bug-report', '--no-diagnostics', '--repro-bundle', '\\\\attacker.invalid\\share\\bundle.hm-repro.json', '--output', outFile],
+      { env: withNoAutoBackup({ ...process.env, HM_OFFLINE: '1', NO_COLOR: '1' }) }
     );
     assert.equal(uncRun.status, 2);
     assert.match(uncRun.stderr, /UNC path refused|INVALID_OPTION/);
     assert.equal(fs.existsSync(outFile), false);
   } finally {
-    fs.rmSync(tmpUnc, { recursive: true, force: true });
+    rmTemp(tmpUnc);
   }
 
   // 7. New configDir under /tmp (symlinked to /private/tmp on macOS) works cleanly via closest-ancestor canonicalization + pinned worker
@@ -1878,7 +1842,7 @@ test('#1071 hardening: anonymized sources, UNC refusal, Windows path aliases, ba
       assert.equal(res.ok, true, `applyProvisionConfigs failed on new /tmp root: ${res.errors.join('; ')}`);
       assert.equal(fs.readFileSync(path.join(newCfgRoot, 'settings.json'), 'utf8'), cfgContent);
     } finally {
-      fs.rmSync(path.posix.join('/tmp', uniq), { recursive: true, force: true });
+      rmTemp(path.posix.join('/tmp', uniq));
     }
   }
 
@@ -1912,7 +1876,7 @@ test('#1071 hardening: anonymized sources, UNC refusal, Windows path aliases, ba
     assert.equal(cancelRes.ok, false);
     assert.equal(cancelRes.cancelled, true);
   } finally {
-    fs.rmSync(tmpW, { recursive: true, force: true });
+    rmTemp(tmpW);
   }
 });
 
@@ -1991,7 +1955,7 @@ test('#1071 round-3 hardening: npm archives, excluded dirs, Docker COPY glob esc
     assert.equal(res.cancelled, true);
     assert.equal(fs.existsSync(outScript), false);
   } finally {
-    fs.rmSync(tmpAbort, { recursive: true, force: true });
+    rmTemp(tmpAbort);
   }
 
   // 6. Case-insensitive / directory-identity backup-store containment check
@@ -2025,7 +1989,7 @@ test('#1071 round-3 hardening: npm archives, excluded dirs, Docker COPY glob esc
     assert.match(applyRes.errors.join(' '), /backup store/i);
     assert.equal(fs.existsSync(path.join(upperArchive, 'settings.json')), false);
   } finally {
-    fs.rmSync(tmpBak, { recursive: true, force: true });
+    rmTemp(tmpBak);
   }
 
   // 7. GUID opt-out strips environmentId in captureReproBundleAsync worker and TUI modal detaches/recaptures without GUID + blocks submission while capturing
@@ -2136,7 +2100,7 @@ test('#1071 round-3 hardening: npm archives, excluded dirs, Docker COPY glob esc
     assert.equal(captureOptsSeen[1].includeEnvironmentId, false);
     assert.equal(bm.reproBundle.sha256, 'd'.repeat(64));
   } finally {
-    fs.rmSync(tmpGuid, { recursive: true, force: true });
+    rmTemp(tmpGuid);
   }
 });
 
@@ -2218,7 +2182,7 @@ test('#1071 round-4 hardening: project-local provenance, pinned script emit + ex
       assert.equal(fs.readFileSync(normalFile, 'utf8'), '# original plan.sh\n', 'plan.sh must not be overwritten when writing "plan.sh "');
       assert.ok(fs.readFileSync(spacedFile, 'utf8').includes('echo spaced'));
     } finally {
-      fs.rmSync(tmpSpace, { recursive: true, force: true });
+      rmTemp(tmpSpace);
     }
   }
 
@@ -2258,7 +2222,7 @@ test('#1071 round-4 hardening: project-local provenance, pinned script emit + ex
         assert.equal(fs.existsSync(path.join(upperArchive, 'settings.json')), false);
       }
     } finally {
-      fs.rmSync(tmpApfs, { recursive: true, force: true });
+      rmTemp(tmpApfs);
     }
   }
 
@@ -2293,10 +2257,9 @@ test('#1071 round-4 hardening: project-local provenance, pinned script emit + ex
       JSON.stringify({ shareEnvironmentId: false, environmentId: fakeGuid }, null, 2) + '\n',
       'utf8'
     );
-    const conflictRun = spawnSync(
-      process.execPath,
-      [HM_BIN, 'bug-report', '--no-diagnostics', '--repro-bundle', guidBundle, '--json'],
-      { encoding: 'utf8', env: { ...process.env, HM_CONFIG_DIR: cfgDir, HM_OFFLINE: '1', NO_COLOR: '1' } }
+    const conflictRun = await runCliInProcess(
+      ['bug-report', '--no-diagnostics', '--repro-bundle', guidBundle, '--json'],
+      { env: withNoAutoBackup({ ...process.env, HM_CONFIG_DIR: cfgDir, HM_OFFLINE: '1', NO_COLOR: '1' }) }
     );
     assert.equal(conflictRun.status, 2);
     assert.match(`${conflictRun.stdout}\n${conflictRun.stderr}`, /PRIVACY_CONFLICT|environmentId/);
@@ -2313,7 +2276,7 @@ test('#1071 round-4 hardening: project-local provenance, pinned script emit + ex
     assert.equal(memInsp.ok, false);
     assert.match(memInsp.error, /excluded by capture policy|blocked-personal-memory/);
   } finally {
-    fs.rmSync(tmpBr, { recursive: true, force: true });
+    rmTemp(tmpBr);
   }
 
   // 5. applyProvisionConfigsAsync checks AbortSignal before writing
@@ -2340,7 +2303,7 @@ test('#1071 round-4 hardening: project-local provenance, pinned script emit + ex
     assert.equal(cancelRes.cancelled, true);
     assert.equal(fs.existsSync(path.join(tmpCancel, 'cfg', 'a.json')), false);
   } finally {
-    fs.rmSync(tmpCancel, { recursive: true, force: true });
+    rmTemp(tmpCancel);
   }
 
   // 6. CLI `hm repro apply --provision` rejects capture-only flags (`--no-configs`, `--out`)
@@ -2348,22 +2311,21 @@ test('#1071 round-4 hardening: project-local provenance, pinned script emit + ex
   try {
     const bDir = path.join(tmpFlags, 'b');
     writeValidDirectoryBundle(bDir, { components: [], platform: process.platform, arch: process.arch });
-    const noCfgRun = spawnSync(
-      process.execPath,
-      [HM_BIN, 'repro', 'apply', bDir, '--provision', '--include-configs', '--no-configs'],
-      { encoding: 'utf8', env: { ...process.env, HM_OFFLINE: '1', NO_COLOR: '1' } }
+    const envFlags = withNoAutoBackup({ ...process.env, HM_OFFLINE: '1', NO_COLOR: '1' });
+    const noCfgRun = await runCliInProcess(
+      ['repro', 'apply', bDir, '--provision', '--include-configs', '--no-configs'],
+      { env: envFlags }
     );
     assert.equal(noCfgRun.status, 2);
     assert.match(noCfgRun.stderr, /--no-configs.*hm repro capture/);
 
-    const outRun = spawnSync(
-      process.execPath,
-      [HM_BIN, 'repro', 'apply', bDir, '--provision', '--out', path.join(tmpFlags, 'x.sh')],
-      { encoding: 'utf8', env: { ...process.env, HM_OFFLINE: '1', NO_COLOR: '1' } }
+    const outRun = await runCliInProcess(
+      ['repro', 'apply', bDir, '--provision', '--out', path.join(tmpFlags, 'x.sh')],
+      { env: envFlags }
     );
     assert.equal(outRun.status, 2);
     assert.match(outRun.stderr, /--emit-script/);
   } finally {
-    fs.rmSync(tmpFlags, { recursive: true, force: true });
+    rmTemp(tmpFlags);
   }
 });

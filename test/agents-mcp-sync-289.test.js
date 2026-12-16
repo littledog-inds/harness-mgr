@@ -35,6 +35,7 @@ import { parseMdcFrontmatter } from '../src/ecosystem/rules.js';
 import { parseTomlMcpServers } from '../src/ecosystem/mcp.js';
 import { getBackupSnapshot, listBackupSnapshots } from '../src/backup.js';
 import { rmTemp } from './helpers/rm-temp.js';
+import { runCliInProcess, withNoAutoBackup } from './helpers/in-process-cli.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -64,22 +65,55 @@ function nonCanonicalAlias(dir, linkPath) {
   return linkPath;
 }
 
-function runHmCli(args, { cwd, configDir, env = {} }) {
+function runHmCliSubprocess(args, { cwd, configDir, env = {} }) {
   return spawnSync(process.execPath, [BIN_PATH, ...args], {
     cwd,
     encoding: 'utf8',
     shell: false,
     windowsHide: true,
-    env: {
+    env: withNoAutoBackup({
       ...process.env,
       HM_CONFIG_DIR: configDir,
       NO_COLOR: '1',
       ...env,
-    },
+    }),
   });
 }
 
-test('#289: hm rules sync --dry-run previews all targets with zero writes, real sync creates targets/baselines/backup, deduplicates workspace AGENTS.md, and reports legacy .cursorrules', (t) => {
+async function runHmCli(args, { cwd, configDir, env = {} }) {
+  return runCliInProcess(args, {
+    cwd,
+    env: withNoAutoBackup({
+      ...process.env,
+      HM_CONFIG_DIR: configDir,
+      NO_COLOR: '1',
+      ...env,
+    }),
+  });
+}
+
+test('#289 CLI subprocess E2E smoke: rules sync and mcp sync across real process boundary', (t) => {
+  const { root, projectDir, configDir } = makeSandbox('hm-sync-289-e2e-');
+  t.after(() => rmTemp(root));
+  fs.writeFileSync(path.join(projectDir, 'AGENTS.md'), '# E2E Rules\n\n- Keep clean.\n', 'utf8');
+  const rulesRes = runHmCliSubprocess(['rules', 'sync', '--all', '--json', '--no-input'], { cwd: projectDir, configDir });
+  assert.equal(rulesRes.status, 0, rulesRes.stderr);
+  assert.equal(JSON.parse(rulesRes.stdout).ok, true);
+
+  fs.writeFileSync(
+    path.join(projectDir, '.mcp.json'),
+    JSON.stringify({ mcpServers: { e2e: { command: 'node', args: ['srv.js'] } } }) + '\n',
+    'utf8'
+  );
+  const mcpRes = runHmCliSubprocess(['mcp', 'sync', '--targets', 'cursor', '--json', '--no-input'], {
+    cwd: projectDir,
+    configDir,
+  });
+  assert.equal(mcpRes.status, 0, mcpRes.stderr);
+  assert.deepEqual(JSON.parse(mcpRes.stdout).syncedServers, ['e2e']);
+});
+
+test('#289: hm rules sync --dry-run previews all targets with zero writes, real sync creates targets/baselines/backup, deduplicates workspace AGENTS.md, and reports legacy .cursorrules', async (t) => {
   const { root, projectDir, configDir } = makeSandbox('hm-rules-sync-');
   t.after(() => rmTemp(root));
 
@@ -94,7 +128,7 @@ test('#289: hm rules sync --dry-run previews all targets with zero writes, real 
   fs.writeFileSync(path.join(projectDir, '.cursorrules'), 'legacy cursor rule\n', 'utf8');
 
   // 1. Dry-run performs ZERO writes (codex+opencode deduplicate to workspace AGENTS.md which is source)
-  const dryRes = runHmCli(['rules', 'sync', '--all', '--dry-run', '--json', '--no-input'], {
+  const dryRes = await runHmCli(['rules', 'sync', '--all', '--dry-run', '--json', '--no-input'], {
     cwd: projectDir,
     configDir,
   });
@@ -113,7 +147,7 @@ test('#289: hm rules sync --dry-run previews all targets with zero writes, real 
   assert.equal(fs.existsSync(path.join(configDir, 'backups')), false);
 
   // 2. Real sync creates all targets + baselines + pre-mutation backup
-  const syncRes = runHmCli(['rules', 'sync', '--all', '--json', '--no-input'], {
+  const syncRes = await runHmCli(['rules', 'sync', '--all', '--json', '--no-input'], {
     cwd: projectDir,
     configDir,
   });
@@ -149,14 +183,14 @@ test('#289: hm rules sync --dry-run previews all targets with zero writes, real 
   assert.equal(Object.keys(loadedBaselines.entries).length, 4);
 
   // 3. Re-running sync with no edits reports all non-source targets unchanged
-  const noopRes = runHmCli(['rules', 'sync', '--all', '--json', '--no-input'], { cwd: projectDir, configDir });
+  const noopRes = await runHmCli(['rules', 'sync', '--all', '--json', '--no-input'], { cwd: projectDir, configDir });
   assert.equal(noopRes.status, 0);
   const noopJson = JSON.parse(noopRes.stdout);
   assert.ok(noopJson.operations.every((op) => op.status === 'unchanged' || op.status === 'source'));
 
   // 4. Editing canonical AGENTS.md updates all managed targets cleanly (matching baseline hashes)
   fs.writeFileSync(path.join(projectDir, 'AGENTS.md'), `${canonicalContent}- Keep diffs minimal.\n`, 'utf8');
-  const updRes = runHmCli(['rules', 'sync', '--all', '--json', '--no-input'], { cwd: projectDir, configDir });
+  const updRes = await runHmCli(['rules', 'sync', '--all', '--json', '--no-input'], { cwd: projectDir, configDir });
   assert.equal(updRes.status, 0, `canonical update sync failed: ${updRes.stderr}`);
   const updJson = JSON.parse(updRes.stdout);
   assert.equal(updJson.operations.find((o) => o.targetId === 'gemini').appliedAction, 'updated');
@@ -166,7 +200,7 @@ test('#289: hm rules sync --dry-run previews all targets with zero writes, real 
   const altDir = path.join(root, 'alt-project');
   fs.mkdirSync(path.join(altDir, 'docs'), { recursive: true });
   fs.writeFileSync(path.join(altDir, 'docs', 'rules.md'), '# Shared Rules\n\n- From docs.\n', 'utf8');
-  const altRes = runHmCli(['rules', 'sync', '--source', 'docs/rules.md', '--targets', 'codex,opencode', '--json', '--no-input'], {
+  const altRes = await runHmCli(['rules', 'sync', '--source', 'docs/rules.md', '--targets', 'codex,opencode', '--json', '--no-input'], {
     cwd: altDir,
     configDir,
   });
@@ -183,7 +217,7 @@ test('#289: bidirectional drift protection, Claude import merge/refusal, dry-run
 
   fs.writeFileSync(path.join(projectDir, 'AGENTS.md'), '# Rules\n\n- Original rule.\n', 'utf8');
 
-  const initRes = runHmCli(['rules', 'sync', '--all', '--json', '--no-input'], { cwd: projectDir, configDir });
+  const initRes = await runHmCli(['rules', 'sync', '--all', '--json', '--no-input'], { cwd: projectDir, configDir });
   assert.equal(initRes.status, 0, initRes.stderr);
 
   const geminiPath = path.join(projectDir, 'GEMINI.md');
@@ -191,13 +225,13 @@ test('#289: bidirectional drift protection, Claude import merge/refusal, dry-run
   fs.writeFileSync(geminiPath, localEdit, 'utf8');
 
   // 1. Under --no-input without --on-drift (even with --yes!), MUST refuse overwrite and exit non-zero
-  const blockedRes = runHmCli(['rules', 'sync', '--all', '--no-input', '--yes'], { cwd: projectDir, configDir });
+  const blockedRes = await runHmCli(['rules', 'sync', '--all', '--no-input', '--yes'], { cwd: projectDir, configDir });
   assert.equal(blockedRes.status, 1);
   assert.match(blockedRes.stdout, /DRIFT CONFLICT/);
   assert.equal(fs.readFileSync(geminiPath, 'utf8'), localEdit);
 
   // 2. P2: --dry-run --on-drift pull previews canonicalDiff & propagated target diffs without writing!
-  const dryPullRes = runHmCli(['rules', 'sync', '--all', '--dry-run', '--on-drift', 'pull', '--json', '--no-input'], {
+  const dryPullRes = await runHmCli(['rules', 'sync', '--all', '--dry-run', '--on-drift', 'pull', '--json', '--no-input'], {
     cwd: projectDir,
     configDir,
   });
@@ -209,7 +243,7 @@ test('#289: bidirectional drift protection, Claude import merge/refusal, dry-run
   assert.ok(!fs.readFileSync(path.join(projectDir, 'AGENTS.md'), 'utf8').includes('Added locally in Gemini'));
 
   // 3. --on-drift keep-local preserves local edit
-  const keepRes = runHmCli(['rules', 'sync', '--all', '--no-input', '--on-drift', 'keep-local', '--json'], {
+  const keepRes = await runHmCli(['rules', 'sync', '--all', '--no-input', '--on-drift', 'keep-local', '--json'], {
     cwd: projectDir,
     configDir,
   });
@@ -218,7 +252,7 @@ test('#289: bidirectional drift protection, Claude import merge/refusal, dry-run
 
   // 4. --on-drift pull backs up first, pulls into AGENTS.md, and propagates to other targets
   const snapsBeforePull = listBackupSnapshots({ configDir }).snapshots.length;
-  const pullRes = runHmCli(['rules', 'sync', '--all', '--no-input', '--on-drift', 'pull', '--json'], {
+  const pullRes = await runHmCli(['rules', 'sync', '--all', '--no-input', '--on-drift', 'pull', '--json'], {
     cwd: projectDir,
     configDir,
   });
@@ -234,7 +268,7 @@ test('#289: bidirectional drift protection, Claude import merge/refusal, dry-run
   const pullSnapId = pullJson.backup.snapshotId;
   // Regression: `--cwd` given as a non-canonical path (8.3 short name / symlink) must still match snapshot entries.
   const aliasCwd = nonCanonicalAlias(projectDir, path.join(root, 'project-alias'));
-  const restoreRes = runHmCli(['backup', 'restore', pullSnapId, '--cwd', aliasCwd, '--yes', '--json'], {
+  const restoreRes = await runHmCli(['backup', 'restore', pullSnapId, '--cwd', aliasCwd, '--yes', '--json'], {
     cwd: projectDir,
     configDir,
   });
@@ -242,12 +276,12 @@ test('#289: bidirectional drift protection, Claude import merge/refusal, dry-run
   assert.ok(!fs.readFileSync(path.join(projectDir, 'AGENTS.md'), 'utf8').includes('Added locally in Gemini'));
 
   // Re-apply pull so baselines are in sync before testing CLAUDE.md import bridge pull
-  runHmCli(['rules', 'sync', '--all', '--no-input', '--on-drift', 'overwrite', '--json'], { cwd: projectDir, configDir });
+  await runHmCli(['rules', 'sync', '--all', '--no-input', '--on-drift', 'overwrite', '--json'], { cwd: projectDir, configDir });
 
   // 6. P1: Pulling from CLAUDE.md with @AGENTS.md intact MERGES appended line into canonical (does NOT wipe prior rules!)
   const claudePath = path.join(projectDir, 'CLAUDE.md');
   fs.writeFileSync(claudePath, '<!-- hm-managed: source=AGENTS.md -->\n@AGENTS.md\n\n- Claude-appended rule.\n', 'utf8');
-  const claudePullRes = runHmCli(['rules', 'sync', '--no-input', '--targets', 'claude', '--on-drift', 'pull', '--json'], {
+  const claudePullRes = await runHmCli(['rules', 'sync', '--no-input', '--targets', 'claude', '--on-drift', 'pull', '--json'], {
     cwd: projectDir,
     configDir,
   });
@@ -258,7 +292,7 @@ test('#289: bidirectional drift protection, Claude import merge/refusal, dry-run
 
   // 7. P1: Removing @AGENTS.md from CLAUDE.md refuses blind pull replacement!
   fs.writeFileSync(claudePath, 'Only a replacement line without import\n', 'utf8');
-  const blindPullRes = runHmCli(['rules', 'sync', '--no-input', '--targets', 'claude', '--on-drift', 'pull', '--json'], {
+  const blindPullRes = await runHmCli(['rules', 'sync', '--no-input', '--targets', 'claude', '--on-drift', 'pull', '--json'], {
     cwd: projectDir,
     configDir,
   });
@@ -267,7 +301,7 @@ test('#289: bidirectional drift protection, Claude import merge/refusal, dry-run
   assert.ok(fs.readFileSync(path.join(projectDir, 'AGENTS.md'), 'utf8').includes('- Original rule.'));
 });
 
-test('#289: cross-format MCP sync translates env syntax, preserves security settings, skips disabled on Gemini/Cursor, handles TOML multiline/[[array]] & pull schema', (t) => {
+test('#289: cross-format MCP sync translates env syntax, preserves security settings, skips disabled on Gemini/Cursor, handles TOML multiline/[[array]] & pull schema', async (t) => {
   const { root, projectDir, configDir } = makeSandbox('hm-mcp-sync-');
   t.after(() => rmTemp(root));
 
@@ -365,7 +399,7 @@ test('#289: cross-format MCP sync translates env syntax, preserves security sett
   };
   fs.writeFileSync(path.join(projectDir, 'hm.mcp.json'), JSON.stringify(canonicalMcp, null, 2) + '\n', 'utf8');
 
-  const syncRes = runHmCli(['mcp', 'sync', '--no-input', '--on-drift', 'overwrite', '--json'], {
+  const syncRes = await runHmCli(['mcp', 'sync', '--no-input', '--on-drift', 'overwrite', '--json'], {
     cwd: projectDir,
     configDir,
   });
@@ -425,7 +459,7 @@ test('#289: cross-format MCP sync translates env syntax, preserves security sett
   // P2: Pulling from Gemini SSE target back into `hm.mcp.json` preserves `servers` root key AND SSE transport!
   geminiCfg.mcpServers['sse-feed'].url = 'https://sse.example.com/v2/events';
   fs.writeFileSync(path.join(projectDir, '.gemini', 'settings.json'), JSON.stringify(geminiCfg, null, 2) + '\n', 'utf8');
-  const gemPullRes = runHmCli(['mcp', 'sync', '--no-input', '--targets', 'gemini', '--on-drift', 'pull', '--json'], {
+  const gemPullRes = await runHmCli(['mcp', 'sync', '--no-input', '--targets', 'gemini', '--on-drift', 'pull', '--json'], {
     cwd: projectDir,
     configDir,
   });
@@ -481,7 +515,7 @@ test('#289: adversarial secret refusal, conflict-diff high-entropy redaction, an
   };
   fs.writeFileSync(path.join(projectDir, 'hm.mcp.json'), JSON.stringify(mixedCanonical, null, 2) + '\n', 'utf8');
 
-  const syncRes = runHmCli(['mcp', 'sync', '--json', '--no-input'], { cwd: projectDir, configDir });
+  const syncRes = await runHmCli(['mcp', 'sync', '--json', '--no-input'], { cwd: projectDir, configDir });
   assert.equal(syncRes.status, 0, syncRes.stderr);
   const syncJson = JSON.parse(syncRes.stdout);
   assert.deepEqual(syncJson.syncedServers, ['clean-server']);
@@ -503,7 +537,7 @@ test('#289: adversarial secret refusal, conflict-diff high-entropy redaction, an
   const localText = JSON.stringify(localWithHighEntropy, null, 2) + '\n';
   fs.writeFileSync(cursorPath, localText, 'utf8');
 
-  const conflictJsonRes = runHmCli(['mcp', 'sync', '--targets', 'cursor', '--no-input', '--json'], {
+  const conflictJsonRes = await runHmCli(['mcp', 'sync', '--targets', 'cursor', '--no-input', '--json'], {
     cwd: projectDir,
     configDir,
   });
@@ -511,7 +545,7 @@ test('#289: adversarial secret refusal, conflict-diff high-entropy redaction, an
   assert.ok(!conflictJsonRes.stdout.includes(opaqueHighEntropyArg), 'JSON conflict diff leaked opaque high-entropy arg!');
   assert.ok(conflictJsonRes.stdout.includes('[REDACTED]'), 'JSON conflict diff should redact unsafe arg');
 
-  const conflictHumanRes = runHmCli(['mcp', 'sync', '--targets', 'cursor', '--no-input'], {
+  const conflictHumanRes = await runHmCli(['mcp', 'sync', '--targets', 'cursor', '--no-input'], {
     cwd: projectDir,
     configDir,
   });
@@ -519,7 +553,7 @@ test('#289: adversarial secret refusal, conflict-diff high-entropy redaction, an
   assert.ok(!conflictHumanRes.stdout.includes(opaqueHighEntropyArg), 'Terminal conflict diff leaked opaque high-entropy arg!');
 
   // Pull on cursor MUST refuse with PULL_REFUSED_SECRET and leave local credential-bearing config intact!
-  const pullSecretRes = runHmCli(['mcp', 'sync', '--targets', 'cursor', '--on-drift', 'pull', '--no-input', '--json'], {
+  const pullSecretRes = await runHmCli(['mcp', 'sync', '--targets', 'cursor', '--on-drift', 'pull', '--no-input', '--json'], {
     cwd: projectDir,
     configDir,
   });
@@ -643,18 +677,18 @@ test('#289: P1/P2 safety gates — TOCTOU hash recheck, backup coverage in node_
   assert.equal(travMcp.code, 'UNSAFE_PATH');
 
   // 6. P2: CLI validation — empty `--targets ,`, trailing positionals, `--cwd` on non-sync `hm mcp`, invalid `--on-drift`
-  assert.equal(runHmCli(['rules', 'sync', '--targets', ','], { cwd: projectDir, configDir }).status, 2);
-  assert.equal(runHmCli(['mcp', 'sync', '--targets', ' , '], { cwd: projectDir, configDir }).status, 2);
-  const trailingRules = runHmCli(['rules', 'sync', 'gemini'], { cwd: projectDir, configDir });
+  assert.equal((await runHmCli(['rules', 'sync', '--targets', ','], { cwd: projectDir, configDir })).status, 2);
+  assert.equal((await runHmCli(['mcp', 'sync', '--targets', ' , '], { cwd: projectDir, configDir })).status, 2);
+  const trailingRules = await runHmCli(['rules', 'sync', 'gemini'], { cwd: projectDir, configDir });
   assert.equal(trailingRules.status, 2);
   assert.match(trailingRules.stderr, /--targets gemini/);
-  const trailingMcp = runHmCli(['mcp', 'sync', 'codex'], { cwd: projectDir, configDir });
+  const trailingMcp = await runHmCli(['mcp', 'sync', 'codex'], { cwd: projectDir, configDir });
   assert.equal(trailingMcp.status, 2);
   assert.match(trailingMcp.stderr, /--targets codex/);
-  assert.equal(runHmCli(['mcp', '--cwd', projectDir], { cwd: projectDir, configDir }).status, 2);
-  assert.equal(runHmCli(['rules', 'sync', '--on-drift', 'bogus'], { cwd: projectDir, configDir }).status, 2);
-  assert.equal(runHmCli(['rules', 'sync', '--budget'], { cwd: projectDir, configDir }).status, 2);
-  assert.equal(runHmCli(['mcp', 'sync', '--grouped'], { cwd: projectDir, configDir }).status, 2);
+  assert.equal((await runHmCli(['mcp', '--cwd', projectDir], { cwd: projectDir, configDir })).status, 2);
+  assert.equal((await runHmCli(['rules', 'sync', '--on-drift', 'bogus'], { cwd: projectDir, configDir })).status, 2);
+  assert.equal((await runHmCli(['rules', 'sync', '--budget'], { cwd: projectDir, configDir })).status, 2);
+  assert.equal((await runHmCli(['mcp', 'sync', '--grouped'], { cwd: projectDir, configDir })).status, 2);
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -1035,12 +1069,12 @@ test('#289 review P2-13: stale baseline lock recovery is serialized and leaves n
   );
 });
 
-test('#289 review P2-14/P2-15: `hm backup --cwd` only on diff/restore, and every --targets name is validated before `all` expands', (t) => {
+test('#289 review P2-14/P2-15: `hm backup --cwd` only on diff/restore, and every --targets name is validated before `all` expands', async (t) => {
   const { root, projectDir, configDir } = makeSandbox('hm-sync-cli-');
   t.after(() => rmTemp(root));
 
   for (const sub of [['list'], ['create'], ['show', 'some-id'], ['delete', 'some-id'], ['prune'], ['export', 'some-id']]) {
-    const res = runHmCli(['backup', ...sub, '--cwd', projectDir], { cwd: projectDir, configDir });
+    const res = await runHmCli(['backup', ...sub, '--cwd', projectDir], { cwd: projectDir, configDir });
     assert.equal(res.status, 2, `hm backup ${sub[0]} --cwd: ${res.stderr}`);
     assert.match(res.stderr, /--cwd.*only supported for.*hm backup diff.*hm backup restore/s);
   }
@@ -1061,10 +1095,10 @@ test('#289 review P2-14/P2-15: `hm backup --cwd` only on diff/restore, and every
 
   fs.writeFileSync(path.join(projectDir, 'AGENTS.md'), '# Rules\n', 'utf8');
   writeJson(path.join(projectDir, '.mcp.json'), { mcpServers: { a: { command: 'a-cmd' } } });
-  const mcpCli = runHmCli(['mcp', 'sync', '--targets', 'typo,all', '--dry-run'], { cwd: projectDir, configDir });
+  const mcpCli = await runHmCli(['mcp', 'sync', '--targets', 'typo,all', '--dry-run'], { cwd: projectDir, configDir });
   assert.equal(mcpCli.status, 2, mcpCli.stderr);
   assert.match(mcpCli.stderr, /typo/);
-  const rulesCli = runHmCli(['rules', 'sync', '--targets', 'typo,all', '--dry-run'], { cwd: projectDir, configDir });
+  const rulesCli = await runHmCli(['rules', 'sync', '--targets', 'typo,all', '--dry-run'], { cwd: projectDir, configDir });
   assert.equal(rulesCli.status, 2, rulesCli.stderr);
   assert.match(rulesCli.stderr, /typo/);
 });
@@ -1379,12 +1413,12 @@ test('#289 review R2 P2-9: a diff preview cut off at the line cap carries `trunc
   t.after(() => rmTemp(root));
   fs.writeFileSync(path.join(projectDir, 'AGENTS.md'), big('new'), 'utf8');
   fs.writeFileSync(path.join(projectDir, 'GEMINI.md'), big('old'), 'utf8');
-  const cli = runHmCli(['rules', 'sync', '--targets', 'gemini', '--dry-run', '--json', '--no-input'], { cwd: projectDir, configDir });
+  const cli = await runHmCli(['rules', 'sync', '--targets', 'gemini', '--dry-run', '--json', '--no-input'], { cwd: projectDir, configDir });
   assert.equal(cli.status, 0, cli.stderr);
   const json = JSON.parse(cli.stdout);
   assert.equal(json.conflicts[0].diff.truncated, true);
   assert.match(json.conflicts[0].diff.warning, /truncated/);
-  const text = runHmCli(['rules', 'sync', '--targets', 'gemini', '--dry-run', '--no-input'], { cwd: projectDir, configDir });
+  const text = await runHmCli(['rules', 'sync', '--targets', 'gemini', '--dry-run', '--no-input'], { cwd: projectDir, configDir });
   assert.match(text.stdout, /GEMINI\.md is truncated/);
 });
 
@@ -1805,7 +1839,7 @@ test('#289 review R3 P2-16: under the commit lock, a baseline-only target is rec
   t.after(() => rmTemp(rules.root));
   const rulesProject = fs.realpathSync(rules.projectDir);
   fs.writeFileSync(path.join(rulesProject, 'AGENTS.md'), '# Rules\n\n- One.\n', 'utf8');
-  const seed = runHmCli(['rules', 'sync', '--targets', 'gemini', '--json', '--no-input'], { cwd: rulesProject, configDir: rules.configDir });
+  const seed = await runHmCli(['rules', 'sync', '--targets', 'gemini', '--json', '--no-input'], { cwd: rulesProject, configDir: rules.configDir });
   assert.equal(seed.status, 0, seed.stderr);
   fs.rmSync(path.join(rules.configDir, 'sync-baselines.json'));
   const geminiPath = path.join(rulesProject, 'GEMINI.md');
@@ -1815,7 +1849,7 @@ test('#289 review R3 P2-16: under the commit lock, a baseline-only target is rec
   assert.deepEqual(Object.keys(loadSyncBaselines({ configDir: rules.configDir }).entries), []);
 });
 
-test('#289 review R3 P2-17: `--yes` / `-y` suppresses the interactive drift prompt', () => {
+test('#289 review R3 P2-17: `--yes` / `-y` suppresses the interactive drift prompt', async () => {
   const tty = { isTTY: true };
   const ctx = (flags) => ({ flags: new Set(flags), jsonMode: false, noInput: false, stdin: tty, stdout: tty, stderr: tty });
   // A CI runner sets `CI=true`, which turns prompting off even for a TTY. Clear the CI
@@ -1838,10 +1872,10 @@ test('#289 review R3 P2-17: `--yes` / `-y` suppresses the interactive drift prom
   const { root, projectDir, configDir } = makeSandbox('hm-sync-r3-yes-');
   try {
     writeJson(path.join(projectDir, '.mcp.json'), { mcpServers: { a: { command: 'a-cmd' } } });
-    assert.equal(runHmCli(['mcp', 'sync', '--targets', 'cursor', '--yes', '--json'], { cwd: projectDir, configDir }).status, 0);
+    assert.equal((await runHmCli(['mcp', 'sync', '--targets', 'cursor', '--yes', '--json'], { cwd: projectDir, configDir })).status, 0);
     const cursorPath = path.join(projectDir, '.cursor', 'mcp.json');
     writeJson(cursorPath, { mcpServers: { a: { command: 'local-edit' } } });
-    const res = runHmCli(['mcp', 'sync', '--targets', 'cursor', '-y', '--json'], { cwd: projectDir, configDir });
+    const res = await runHmCli(['mcp', 'sync', '--targets', 'cursor', '-y', '--json'], { cwd: projectDir, configDir });
     assert.equal(res.status, 1);
     assert.equal(JSON.parse(res.stdout).code, 'DRIFT_CONFLICT');
     assert.equal(readJson(cursorPath).mcpServers.a.command, 'local-edit');

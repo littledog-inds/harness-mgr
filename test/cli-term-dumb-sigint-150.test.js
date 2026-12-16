@@ -22,6 +22,7 @@ import { checkSelfUpdate, runSelfUpdate, hasActiveProtectedSwap } from '../src/s
 import { runStreamingCommand, forceKillActiveStreamingProcesses } from '../src/updater.js';
 import { withoutV8Coverage } from '../scripts/lib/v8-coverage-env.mjs';
 import { rmTemp } from './helpers/rm-temp.js';
+import { waitForCondition } from './helpers/wait-for.js';
 
 const HAS_MODULE_REGISTER = typeof Module.register === 'function';
 
@@ -1046,10 +1047,7 @@ test('#150 review #2 & #7: 2nd Ctrl+C (and Ctrl+C after SIGTERM) force-kills act
     assert.deepEqual(exitCodes, [130], '2nd SIGINT must call exitFn(130)');
 
     // Wait briefly for OS reaping and verify child is genuinely dead
-    const deadline = Date.now() + 3000;
-    while (Date.now() < deadline && isPidAlive(childPid)) {
-      await new Promise((r) => setTimeout(r, 25));
-    }
+    await waitForCondition(() => !isPidAlive(childPid), { intervalMs: 10, timeoutMs: 3000, throwOnTimeout: false });
     assert.equal(isPidAlive(childPid), false, `Trapped child PID ${childPid} must be dead after 2nd SIGINT force-kill`);
 
     const res = await cmdPromise;

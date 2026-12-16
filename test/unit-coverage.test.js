@@ -25,6 +25,7 @@ async function importWithIsolatedEnv(loader) {
     LOCALAPPDATA: ISOLATED_LOCAL,
     XDG_CONFIG_HOME: ISOLATED_LOCAL,
     XDG_CACHE_HOME: ISOLATED_LOCAL,
+    HM_NO_AUTO_BACKUP: '1',
   };
   const saved = new Map();
   for (const [k, v] of Object.entries(overrides)) {

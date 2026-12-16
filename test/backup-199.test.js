@@ -47,6 +47,8 @@ import {
 import { buildCommandPaletteItems, filterPaletteItems } from '../src/tui/palette.js';
 import { createInitialTuiState, dismissActiveModal, renderFrame, runTui } from '../src/tui.js';
 import { rmTemp } from './helpers/rm-temp.js';
+import { runCliInProcess, withNoAutoBackup } from './helpers/in-process-cli.js';
+import { waitForCondition } from './helpers/wait-for.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -73,7 +75,7 @@ function createSandbox(prefix = 'hm-backup-199-') {
     fs.mkdirSync(d, { recursive: true });
   }
 
-  const env = {
+  const env = withNoAutoBackup({
     ...process.env,
     HOME: homeDir,
     USERPROFILE: homeDir,
@@ -86,7 +88,7 @@ function createSandbox(prefix = 'hm-backup-199-') {
     NO_COLOR: '1',
     TERM: 'xterm-256color',
     CI: '1',
-  };
+  });
   // Isolate subprocesses from any ambient developer HM_BACKUP_DIR (Round 3 H1)
   delete env.HM_BACKUP_DIR;
 
@@ -112,10 +114,10 @@ function createSandbox(prefix = 'hm-backup-199-') {
   };
 }
 
-function runHmCli(args, sb, extraEnv = {}) {
+function runHmSubprocess(args, sb, extraEnv = {}) {
   const result = spawnSync(process.execPath, [HM_BIN, ...args], {
     cwd: sb.root,
-    env: { ...sb.env, ...extraEnv },
+    env: withNoAutoBackup({ ...sb.env, ...extraEnv }),
     encoding: 'utf8',
     shell: false,
     windowsHide: true,
@@ -125,6 +127,13 @@ function runHmCli(args, sb, extraEnv = {}) {
   assert.ifError(result.error);
   assert.equal(result.signal, null, `hm ${args[0]} ${args[1] ?? ''} stopped by ${result.signal}`);
   return result;
+}
+
+async function runHmCli(args, sb, extraEnv = {}) {
+  return runCliInProcess(args, {
+    cwd: sb.root,
+    env: withNoAutoBackup({ ...sb.env, ...extraEnv }),
+  });
 }
 
 function writeFileEnsure(filePath, content, opts = undefined) {
@@ -538,25 +547,42 @@ test('#199 core: discoverBackupTargets finds hm config, themes, harness configs,
   }
 });
 
-test('#199 cli: hm backup subcommands, --json, --dry-run, --yes, exit code 2 guards, and config pre-mutation hooks', () => {
+test('#199 cli subprocess E2E smoke: create, list, show, and missing-id exit code across real process boundary', () => {
+  const sb = createSandbox('hm-backup-199-e2e-');
+  try {
+    writeFileEnsure(path.join(sb.configDir, 'config.json'), '{"theme":"nord"}\n', 'utf8');
+    const created = runHmSubprocess(['backup', 'create', '--note', 'e2e-smoke', '--json'], sb);
+    assert.equal(created.status, 0, created.stderr);
+    const snapId = JSON.parse(created.stdout).snapshot.id;
+    const listed = runHmSubprocess(['backup', 'list', '--json'], sb);
+    assert.equal(listed.status, 0, listed.stderr);
+    assert.ok(JSON.parse(listed.stdout).snapshots.some((s) => s.id === snapId));
+    const missing = runHmSubprocess(['backup', 'show', '20260101T000000Z-deadbeef'], sb);
+    assert.equal(missing.status, 1);
+  } finally {
+    sb.cleanup();
+  }
+});
+
+test('#199 cli: hm backup subcommands, --json, --dry-run, --yes, exit code 2 guards, and config pre-mutation hooks', async () => {
   const sb = createSandbox();
   try {
     const hmCfg = writeFileEnsure(path.join(sb.configDir, 'config.json'), '{"theme":"nord"}\n', 'utf8');
     writeFileEnsure(path.join(sb.homeDir, '.claude', 'CLAUDE.md'), '# Initial rules\n', 'utf8');
 
     // Missing / unknown subaction exits 2
-    const noSub = runHmCli(['backup'], sb);
+    const noSub = await runHmCli(['backup'], sb);
     assert.equal(noSub.status, 2);
     assert.match(noSub.stderr, /Usage:/i);
 
-    const badSub = runHmCli(['backup', 'nonexistent'], sb);
+    const badSub = await runHmCli(['backup', 'nonexistent'], sb);
     assert.equal(badSub.status, 2);
 
-    const missingId = runHmCli(['backup', 'show'], sb);
+    const missingId = await runHmCli(['backup', 'show'], sb);
     assert.equal(missingId.status, 2);
 
     // Create manual checkpoint
-    const createRes = runHmCli(['backup', 'create', '--note', 'cli test checkpoint', '--json'], sb);
+    const createRes = await runHmCli(['backup', 'create', '--note', 'cli test checkpoint', '--json'], sb);
     assert.equal(createRes.status, 0, createRes.stderr);
     const created = JSON.parse(createRes.stdout);
     assert.equal(created.ok, true);
@@ -564,14 +590,14 @@ test('#199 cli: hm backup subcommands, --json, --dry-run, --yes, exit code 2 gua
     const snapId = created.snapshot.id;
 
     // List snapshots
-    const listRes = runHmCli(['backup', 'list', '--json'], sb);
+    const listRes = await runHmCli(['backup', 'list', '--json'], sb);
     assert.equal(listRes.status, 0, listRes.stderr);
     const listed = JSON.parse(listRes.stdout);
     assert.equal(listed.ok, true);
     assert.ok(listed.snapshots.some((s) => s.id === snapId));
 
     // Show snapshot
-    const showRes = runHmCli(['backup', 'show', snapId, '--json'], sb);
+    const showRes = await runHmCli(['backup', 'show', snapId, '--json'], sb);
     assert.equal(showRes.status, 0, showRes.stderr);
     const shown = JSON.parse(showRes.stdout);
     assert.equal(shown.ok, true);
@@ -579,24 +605,24 @@ test('#199 cli: hm backup subcommands, --json, --dry-run, --yes, exit code 2 gua
 
     // Edit file & diff (#645: diff exits 1 when differences exist)
     fs.writeFileSync(hmCfg, '{"theme":"dracula"}\n', 'utf8');
-    const diffRes = runHmCli(['backup', 'diff', snapId], sb);
+    const diffRes = await runHmCli(['backup', 'diff', snapId], sb);
     assert.equal(diffRes.status, 1, diffRes.stderr);
     assert.match(diffRes.stdout, /nord/);
     assert.match(diffRes.stdout, /dracula/);
 
     // Restore without --yes or --dry-run in non-TTY exits 2
-    const restoreRefused = runHmCli(['backup', 'restore', snapId], sb);
+    const restoreRefused = await runHmCli(['backup', 'restore', snapId], sb);
     assert.equal(restoreRefused.status, 2);
     assert.match(restoreRefused.stderr, /--yes/);
 
     // Restore --dry-run succeeds without overwriting
-    const dryRes = runHmCli(['backup', 'restore', snapId, '--dry-run', '--json'], sb);
+    const dryRes = await runHmCli(['backup', 'restore', snapId, '--dry-run', '--json'], sb);
     assert.equal(dryRes.status, 0, dryRes.stderr);
     assert.equal(JSON.parse(dryRes.stdout).dryRun, true);
     assert.equal(fs.readFileSync(hmCfg, 'utf8'), '{"theme":"dracula"}\n');
 
     // Restore --yes restores file and records pre-restore snapshot
-    const restoreYes = runHmCli(['backup', 'restore', snapId, '--yes', '--json'], sb);
+    const restoreYes = await runHmCli(['backup', 'restore', snapId, '--yes', '--json'], sb);
     assert.equal(restoreYes.status, 0, restoreYes.stderr);
     const restoredJson = JSON.parse(restoreYes.stdout);
     assert.equal(restoredJson.ok, true);
@@ -604,25 +630,25 @@ test('#199 cli: hm backup subcommands, --json, --dry-run, --yes, exit code 2 gua
     assert.equal(fs.readFileSync(hmCfg, 'utf8'), '{"theme":"nord"}\n');
 
     // Export
-    const expRes = runHmCli(['backup', 'export', snapId, sb.exportDir, '--json'], sb);
+    const expRes = await runHmCli(['backup', 'export', snapId, sb.exportDir, '--json'], sb);
     assert.equal(expRes.status, 0, expRes.stderr);
     assert.equal(JSON.parse(expRes.stdout).ok, true);
     assert.equal(fs.existsSync(path.join(sb.exportDir, 'manifest.json')), true);
 
     // Prune
-    const pruneRes = runHmCli(['backup', 'prune', '--json'], sb);
+    const pruneRes = await runHmCli(['backup', 'prune', '--json'], sb);
     assert.equal(pruneRes.status, 0, pruneRes.stderr);
     assert.equal(JSON.parse(pruneRes.stdout).ok, true);
 
     // Delete without --yes in non-TTY exits 2; with --yes succeeds
-    const delRefused = runHmCli(['backup', 'delete', snapId], sb);
+    const delRefused = await runHmCli(['backup', 'delete', snapId], sb);
     assert.equal(delRefused.status, 2);
-    const delYes = runHmCli(['backup', 'delete', snapId, '--yes', '--json'], sb);
+    const delYes = await runHmCli(['backup', 'delete', snapId, '--yes', '--json'], sb);
     assert.equal(delYes.status, 0, delYes.stderr);
     assert.equal(JSON.parse(delYes.stdout).ok, true);
 
     // Pre-mutation hooks on `hm config reset --yes` and `hm config purge --yes`
-    const cfgReset = runHmCli(['config', 'reset', '--yes', '--json'], sb);
+    const cfgReset = await runHmCli(['config', 'reset', '--yes', '--json'], sb);
     assert.equal(cfgReset.status, 0, cfgReset.stderr);
     const afterResetSnaps = listBackupSnapshots(sb.opts).snapshots;
     assert.ok(
@@ -630,7 +656,7 @@ test('#199 cli: hm backup subcommands, --json, --dry-run, --yes, exit code 2 gua
       'hm config reset must create auto:config-reset snapshot'
     );
 
-    const cfgPurge = runHmCli(['config', 'purge', '--yes', '--json'], sb);
+    const cfgPurge = await runHmCli(['config', 'purge', '--yes', '--json'], sb);
     assert.equal(cfgPurge.status, 0, cfgPurge.stderr);
     const afterPurgeSnaps = listBackupSnapshots(sb.opts).snapshots;
     assert.ok(
@@ -757,7 +783,7 @@ test('#199 tui: interactive Backup modal navigation, checkpoint creation, diff, 
       }),
     });
 
-    const waitTick = () => new Promise((r) => setTimeout(r, 30));
+    const waitTick = () => new Promise((r) => setTimeout(r, 10));
 
     // Open Command Palette (`:`), type `backups`, press Enter
     stdin.write(':');
@@ -814,7 +840,7 @@ test('#199 tui: interactive Backup modal navigation, checkpoint creation, diff, 
     await waitTick();
     assert.equal(app.state.backupModal.view, 'snapshots');
     stdin.write('\x1b');
-    await new Promise((r) => setTimeout(r, 150));
+    await waitForCondition(() => app.state.backupModal === null, { intervalMs: 10, timeoutMs: 1000, throwOnTimeout: false });
     assert.equal(app.state.backupModal, null);
 
     app.exit(0);
@@ -824,74 +850,74 @@ test('#199 tui: interactive Backup modal navigation, checkpoint creation, diff, 
     sb.cleanup();
   }
 });
-test('#199 cli: human-readable output across all hm backup subcommands and error codes', () => {
+test('#199 cli: human-readable output across all hm backup subcommands and error codes', async () => {
   const sb = createSandbox();
   try {
     const cfg = writeFileEnsure(path.join(sb.configDir, 'config.json'), '{"theme":"nord"}\n', 'utf8');
 
     // Empty list
-    const emptyList = runHmCli(['backup', 'list'], sb);
+    const emptyList = await runHmCli(['backup', 'list'], sb);
     assert.equal(emptyList.status, 0);
     assert.match(emptyList.stdout, /No backup snapshots/i);
 
     // Human create
-    const createHuman = runHmCli(['backup', 'create', '--note=human note'], sb);
+    const createHuman = await runHmCli(['backup', 'create', '--note=human note'], sb);
     assert.equal(createHuman.status, 0, createHuman.stderr);
     assert.match(createHuman.stdout, /Created backup snapshot/i);
     assert.match(createHuman.stdout, /human note/);
 
-    const listHuman = runHmCli(['backup', 'list'], sb);
+    const listHuman = await runHmCli(['backup', 'list'], sb);
     assert.equal(listHuman.status, 0);
     assert.match(listHuman.stdout, /Backup Snapshots/i);
 
     const snapId = listBackupSnapshots(sb.opts).snapshots[0].id;
 
-    const showHuman = runHmCli(['backup', 'show', snapId], sb);
+    const showHuman = await runHmCli(['backup', 'show', snapId], sb);
     assert.equal(showHuman.status, 0);
     assert.match(showHuman.stdout, /Files \(/);
 
     // Identical diff
-    const diffSame = runHmCli(['backup', 'diff', snapId], sb);
+    const diffSame = await runHmCli(['backup', 'diff', snapId], sb);
     assert.equal(diffSame.status, 0);
     assert.match(diffSame.stdout, /No differences/i);
 
     // Dry-run & real restore human output
     fs.writeFileSync(cfg, '{"theme":"dracula"}\n', 'utf8');
-    const dryHuman = runHmCli(['backup', 'restore', snapId, '--dry-run'], sb);
+    const dryHuman = await runHmCli(['backup', 'restore', snapId, '--dry-run'], sb);
     assert.equal(dryHuman.status, 0);
     assert.match(dryHuman.stdout, /Dry run/i);
 
-    const restoreHuman = runHmCli(['backup', 'restore', snapId, '--yes'], sb);
+    const restoreHuman = await runHmCli(['backup', 'restore', snapId, '--yes'], sb);
     assert.equal(restoreHuman.status, 0);
     assert.match(restoreHuman.stdout, /Restored/i);
     assert.match(restoreHuman.stdout, /Pre-restore backup:/i);
 
     // Export human + error on missing dest
-    const expBad = runHmCli(['backup', 'export', snapId], sb);
+    const expBad = await runHmCli(['backup', 'export', snapId], sb);
     assert.equal(expBad.status, 2);
 
-    const expHuman = runHmCli(['backup', 'export', snapId, sb.exportDir], sb);
+    const expHuman = await runHmCli(['backup', 'export', snapId, sb.exportDir], sb);
     assert.equal(expHuman.status, 0, expHuman.stderr);
     assert.match(expHuman.stdout, /Exported/i);
 
     // Prune human
-    const pruneHuman = runHmCli(['backup', 'prune'], sb);
+    const pruneHuman = await runHmCli(['backup', 'prune'], sb);
     assert.equal(pruneHuman.status, 0);
     assert.match(pruneHuman.stdout, /Pruned/i);
 
     // Delete human + invalid ID exit 2 + missing ID exit 1
-    const delHuman = runHmCli(['backup', 'delete', snapId, '--yes'], sb);
+    const delHuman = await runHmCli(['backup', 'delete', snapId, '--yes'], sb);
     assert.equal(delHuman.status, 0);
     assert.match(delHuman.stdout, /Deleted snapshot/i);
 
-    const invalidId = runHmCli(['backup', 'show', '../bad-id'], sb);
+    const invalidId = await runHmCli(['backup', 'show', '../bad-id'], sb);
     assert.equal(invalidId.status, 2);
 
-    const missingSnap = runHmCli(['backup', 'show', '20260101T000000Z-deadbeef'], sb);
+    const missingSnap = await runHmCli(['backup', 'show', '20260101T000000Z-deadbeef'], sb);
     assert.equal(missingSnap.status, 1);
 
     // Help output includes backup
-    const helpRes = runHmCli(['backup', '--help'], sb);
+    const helpRes = await runHmCli(['backup', '--help'], sb);
     assert.equal(helpRes.status, 0);
     assert.match(helpRes.stdout, /hm backup/);
   } finally {
@@ -1031,7 +1057,7 @@ test('#199 tui: backup modal empty state, mouse isolation, full snapshot restore
       }),
     });
 
-    const waitTick = () => new Promise((r) => setTimeout(r, 30));
+    const waitTick = () => new Promise((r) => setTimeout(r, 10));
 
     // Enter files view -> press `R` (full snapshot restore) -> confirm with `y`
     stdin.write('\r');
@@ -1319,11 +1345,11 @@ test('#199 review fixes (H4, H11, H12, H13, M16, M18, M19, M20, M22): ambiguity,
   }
 });
 
-test('#199 review fixes (H7, H10, M17, M23): CLI --dry-run guard, scoped restore hint, diff error exit 1, and purge backup discoverability', () => {
+test('#199 review fixes (H7, H10, M17, M23): CLI --dry-run guard, scoped restore hint, diff error exit 1, and purge backup discoverability', async () => {
   const sb = createSandbox('hm-backup-rev3-');
   try {
     const cfg = writeFileEnsure(path.join(sb.configDir, 'config.json'), '{"theme":"nord"}\n', 'utf8');
-    const created = runHmCli(['backup', 'create', '--json'], sb);
+    const created = await runHmCli(['backup', 'create', '--json'], sb);
     assert.equal(created.status, 0, created.stderr);
     const snapId = JSON.parse(created.stdout).snapshot.id;
 
@@ -1333,24 +1359,24 @@ test('#199 review fixes (H7, H10, M17, M23): CLI --dry-run guard, scoped restore
       ['backup', 'delete', snapId, '--dry-run', '--yes'],
       ['backup', 'create', '--dry-run'],
     ]) {
-      const res = runHmCli(badArgs, sb);
+      const res = await runHmCli(badArgs, sb);
       assert.equal(res.status, 2, `Expected exit 2 for hm ${badArgs.join(' ')}`);
     }
     assert.equal(getBackupSnapshot(snapId, sb.opts).ok, true, 'delete --dry-run must NOT delete snapshot');
 
     // H10: Non-interactive targeted restore without --yes preserves target scope in hint
-    const scopedRefused = runHmCli(['backup', 'restore', snapId, 'config.json'], sb);
+    const scopedRefused = await runHmCli(['backup', 'restore', snapId, 'config.json'], sb);
     assert.equal(scopedRefused.status, 2);
     assert.match(scopedRefused.stderr, /config\.json/);
     assert.match(scopedRefused.stderr, /--yes/);
 
     // M23: Per-file diff error exits 1 in both human and --json modes
     fs.writeFileSync(cfg, Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x00, 0x02]));
-    const diffErrHuman = runHmCli(['backup', 'diff', snapId], sb);
+    const diffErrHuman = await runHmCli(['backup', 'diff', snapId], sb);
     assert.equal(diffErrHuman.status, 1, 'hm backup diff must exit 1 on per-file error');
     assert.match(diffErrHuman.stderr, /live-file-is-binary/);
 
-    const diffErrJson = runHmCli(['backup', 'diff', snapId, '--json'], sb);
+    const diffErrJson = await runHmCli(['backup', 'diff', snapId, '--json'], sb);
     assert.equal(diffErrJson.status, 1, 'hm backup diff --json must exit 1 on per-file error');
     const diffErrParsed = JSON.parse(diffErrJson.stdout);
     assert.equal(diffErrParsed.ok, false);
@@ -1360,7 +1386,7 @@ test('#199 review fixes (H7, H10, M17, M23): CLI --dry-run guard, scoped restore
     const customHmDir = path.join(sb.root, 'alt-cfg', 'harness-mgr');
     writeFileEnsure(path.join(customHmDir, 'config.json'), '{"theme":"dracula"}\n', 'utf8');
     // #259: the canonical config.json is binary here, so it cannot be backed up and needs --force.
-    const purgeJsonRes = runHmCli(['config', 'purge', '--yes', '--force', '--json'], sb, { HM_CONFIG_DIR: customHmDir });
+    const purgeJsonRes = await runHmCli(['config', 'purge', '--yes', '--force', '--json'], sb, { HM_CONFIG_DIR: customHmDir });
     assert.equal(purgeJsonRes.status, 0, purgeJsonRes.stderr);
     const purgePayload = JSON.parse(purgeJsonRes.stdout);
     assert.equal(purgePayload.ok, true);
@@ -1614,11 +1640,11 @@ test('#199 round-2 core (H1, H2, H3, H4, H6, H7, H8, M10, M11, M12, M13, M14): p
   }
 });
 
-test('#199 round-2 cli (H3, H5, M9, M12): empty target exit 2, symlinked config reset target, HM_BACKUP_DIR purge restore, prune warning', () => {
+test('#199 round-2 cli (H3, H5, M9, M12): empty target exit 2, symlinked config reset target, HM_BACKUP_DIR purge restore, prune warning', async () => {
   const sb = createSandbox('hm-backup-r2-cli-');
   try {
     const cfg = writeFileEnsure(path.join(sb.configDir, 'config.json'), '{"theme":"nord"}\n', 'utf8');
-    const created = runHmCli(['backup', 'create', '--json'], sb);
+    const created = await runHmCli(['backup', 'create', '--json'], sb);
     assert.equal(created.status, 0, created.stderr);
     const snapId = JSON.parse(created.stdout).snapshot.id;
 
@@ -1629,14 +1655,14 @@ test('#199 round-2 cli (H3, H5, M9, M12): empty target exit 2, symlinked config 
       ['backup', 'diff', snapId, ''],
       ['backup', 'diff', snapId, '   '],
     ]) {
-      const r = runHmCli(badArgs, sb);
+      const r = await runHmCli(badArgs, sb);
       assert.equal(r.status, 2, `Expected exit 2 for hm ${badArgs.join(' ')}`);
     }
 
     // M9: Separate HM_CONFIG_DIR purge -> human stderr advertises HM_BACKUP_DIR, and HM_BACKUP_DIR restores it cleanly
     const customHmDir = path.join(sb.root, 'sep-cfg', 'harness-mgr');
     const customCfg = writeFileEnsure(path.join(customHmDir, 'config.json'), '{"theme":"gruvbox"}\n', 'utf8');
-    const purgeHuman = runHmCli(['config', 'purge', '--yes'], sb, { HM_CONFIG_DIR: customHmDir });
+    const purgeHuman = await runHmCli(['config', 'purge', '--yes'], sb, { HM_CONFIG_DIR: customHmDir });
     assert.equal(purgeHuman.status, 0, purgeHuman.stderr);
     assert.match(purgeHuman.stderr, /HM_BACKUP_DIR=/);
     assert.equal(fs.existsSync(customCfg), false);
@@ -1645,7 +1671,7 @@ test('#199 round-2 cli (H3, H5, M9, M12): empty target exit 2, symlinked config 
     const purgeBackupId = backupIdMatch[1];
     const canonicalStoreDir = path.join(sb.configDir, 'backups');
 
-    const listWithBackupEnv = runHmCli(['backup', 'list', '--json'], sb, {
+    const listWithBackupEnv = await runHmCli(['backup', 'list', '--json'], sb, {
       HM_CONFIG_DIR: customHmDir,
       HM_BACKUP_DIR: canonicalStoreDir,
     });
@@ -1653,7 +1679,7 @@ test('#199 round-2 cli (H3, H5, M9, M12): empty target exit 2, symlinked config 
     const listed = JSON.parse(listWithBackupEnv.stdout);
     assert.ok(listed.snapshots.some((s) => s.id === purgeBackupId));
 
-    const restorePurged = runHmCli(['backup', 'restore', purgeBackupId, '--yes', '--json'], sb, {
+    const restorePurged = await runHmCli(['backup', 'restore', purgeBackupId, '--yes', '--json'], sb, {
       HM_CONFIG_DIR: customHmDir,
       HM_BACKUP_DIR: canonicalStoreDir,
     });
@@ -1665,7 +1691,7 @@ test('#199 round-2 cli (H3, H5, M9, M12): empty target exit 2, symlinked config 
       const realCfgTarget = writeFileEnsure(path.join(sb.homeDir, 'real-hm-cfg.json'), '{"theme":"solarized"}\n', 'utf8');
       fs.unlinkSync(cfg);
       fs.symlinkSync(realCfgTarget, cfg, 'file');
-      const resetRes = runHmCli(['config', 'reset', '--yes', '--json'], sb);
+      const resetRes = await runHmCli(['config', 'reset', '--yes', '--json'], sb);
       assert.equal(resetRes.status, 0, resetRes.stderr);
       const resetParsed = JSON.parse(resetRes.stdout);
       assert.ok(resetParsed.backupId, 'Symlinked config.json under allowed root should produce a backupId');
@@ -1678,8 +1704,8 @@ test('#199 round-2 cli (H3, H5, M9, M12): empty target exit 2, symlinked config 
       fs.unlinkSync(cfg);
       fs.symlinkSync(extTarget, cfg, 'file');
       // #259: no backup possible, so the destructive reset is blocked unless forced.
-      assert.equal(runHmCli(['config', 'reset', '--yes', '--json'], sb).status, 1);
-      const resetExt = runHmCli(['config', 'reset', '--yes', '--force', '--json'], sb);
+      assert.equal((await runHmCli(['config', 'reset', '--yes', '--json'], sb)).status, 1);
+      const resetExt = await runHmCli(['config', 'reset', '--yes', '--force', '--json'], sb);
       assert.equal(resetExt.status, 0, resetExt.stderr);
       const resetExtParsed = JSON.parse(resetExt.stdout);
       assert.equal(resetExtParsed.backupId, undefined, 'Outside-root symlink target must not claim a backupId');
@@ -1690,10 +1716,10 @@ test('#199 round-2 cli (H3, H5, M9, M12): empty target exit 2, symlinked config 
     // M12 (CLI): Corrupt sibling manifest surfaces retentionWarning in JSON & human stderr
     const corruptManifest = path.join(sb.configDir, 'backups', 'snapshots', '20260105T000000Z-cafebabe.json');
     fs.writeFileSync(corruptManifest, '{broken', 'utf8');
-    const createWarnJson = runHmCli(['backup', 'create', '--json'], sb);
+    const createWarnJson = await runHmCli(['backup', 'create', '--json'], sb);
     assert.equal(createWarnJson.status, 0, createWarnJson.stderr);
     assert.ok(JSON.parse(createWarnJson.stdout).retentionWarning);
-    const createWarnHuman = runHmCli(['backup', 'create'], sb);
+    const createWarnHuman = await runHmCli(['backup', 'create'], sb);
     assert.equal(createWarnHuman.status, 0, createWarnHuman.stderr);
     assert.match(createWarnHuman.stderr, /retention prune failed/i);
     fs.unlinkSync(corruptManifest);
@@ -2065,7 +2091,7 @@ test('#199 round-3 cli & tui (H5, H7, M8, M13, M14, M15): surplus args exit 2, p
   const sb = createSandbox('hm-backup-r3-clitui-');
   try {
     const cfg = writeFileEnsure(path.join(sb.configDir, 'config.json'), '{"theme":"nord"}\n', 'utf8');
-    const created = runHmCli(['backup', 'create', '--json'], sb);
+    const created = await runHmCli(['backup', 'create', '--json'], sb);
     assert.equal(created.status, 0, created.stderr);
     const snapId = JSON.parse(created.stdout).snapshot.id;
 
@@ -2080,7 +2106,7 @@ test('#199 round-3 cli & tui (H5, H7, M8, M13, M14, M15): surplus args exit 2, p
       ['backup', 'prune', 'extra'],
       ['backup', 'export', snapId, sb.exportDir, 'extra'],
     ]) {
-      const r = runHmCli(extraArgs, sb);
+      const r = await runHmCli(extraArgs, sb);
       assert.equal(r.status, 2, `Expected exit 2 for surplus args: hm ${extraArgs.join(' ')}`);
     }
 
@@ -2088,7 +2114,7 @@ test('#199 round-3 cli & tui (H5, H7, M8, M13, M14, M15): surplus args exit 2, p
     const externalBackupStore = path.join(sb.root, 'external-backups');
     const customHmDir1 = path.join(sb.root, 'purge-ext', 'harness-manager');
     writeFileEnsure(path.join(customHmDir1, 'config.json'), '{"theme":"dracula"}\n', 'utf8');
-    const purgeHonor = runHmCli(['config', 'purge', '--yes', '--json'], sb, {
+    const purgeHonor = await runHmCli(['config', 'purge', '--yes', '--json'], sb, {
       HM_CONFIG_DIR: customHmDir1,
       HM_BACKUP_DIR: externalBackupStore,
     });
@@ -2100,7 +2126,7 @@ test('#199 round-3 cli & tui (H5, H7, M8, M13, M14, M15): surplus args exit 2, p
     const customHmDir2 = path.join(sb.root, 'purge-inside', 'harness-manager');
     writeFileEnsure(path.join(customHmDir2, 'config.json'), '{"theme":"tokyo"}\n', 'utf8');
     const insideBackupDir = path.join(customHmDir2, 'backups');
-    const purgeFallback = runHmCli(['config', 'purge', '--yes'], sb, {
+    const purgeFallback = await runHmCli(['config', 'purge', '--yes'], sb, {
       HM_CONFIG_DIR: customHmDir2,
       HM_BACKUP_DIR: insideBackupDir,
     });
@@ -2112,7 +2138,7 @@ test('#199 round-3 cli & tui (H5, H7, M8, M13, M14, M15): surplus args exit 2, p
     try {
       const corruptSnap = path.join(sbCorrupt.configDir, 'backups', 'snapshots', '20260108T000000Z-deadbeef.json');
       writeFileEnsure(corruptSnap, '{bad-json', 'utf8');
-      const listCorrupt = runHmCli(['backup', 'list'], sbCorrupt);
+      const listCorrupt = await runHmCli(['backup', 'list'], sbCorrupt);
       assert.equal(listCorrupt.status, 1, 'Should exit 1 when store has only unreadable manifests');
       assert.match(listCorrupt.stderr, /unreadable\/corrupt/i);
       assert.doesNotMatch(listCorrupt.stdout, /No backup snapshots found/i);
@@ -2264,7 +2290,7 @@ test('#259 tui: p pins, Preferences takes a session backup, and the periodic che
         runAutoBackup: async () => ((autoRuns += 1), { status: 'cooldown' }),
       }),
     });
-    const waitTick = () => new Promise((r) => setTimeout(r, 30));
+    const waitTick = () => new Promise((r) => setTimeout(r, 10));
     stdin.write(':');
     await waitTick();
     stdin.write('backups');

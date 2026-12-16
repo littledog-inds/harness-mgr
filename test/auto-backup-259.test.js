@@ -22,6 +22,8 @@ import {
   createSessionSnapshot,
 } from '../src/auto-backup.js';
 import { normalizeConfig } from '../src/config.js';
+import { rmTemp } from './helpers/rm-temp.js';
+import { runCliInProcess, withNoAutoBackup } from './helpers/in-process-cli.js';
 
 const BIN = fileURLToPath(new URL('../bin/hm.js', import.meta.url));
 const HOUR = 3_600_000;
@@ -29,7 +31,7 @@ const DAY = 24 * HOUR;
 
 function sandbox(t) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hm-259-')));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
   const homeDir = path.join(root, 'home');
   const configDir = path.join(root, 'cfg', 'harness-mgr');
   fs.mkdirSync(configDir, { recursive: true });
@@ -288,56 +290,77 @@ test('restore is explicit and leaves a pre-restore undo snapshot', async (t) => 
 });
 
 /** Point this process at the sandbox for code paths that take no explicit roots. */
-function cli(t, args) {
-  const s = args.s;
-  return spawnSync(process.execPath, [BIN, ...args.argv], {
-    shell: false,
-    encoding: 'utf8',
-    env: {
-      ...process.env,
-      HOME: s.homeDir,
-      USERPROFILE: s.homeDir,
-      HM_CONFIG_DIR: s.configDir,
-      HM_BACKUP_DIR: '',
-      CODEX_HOME: path.join(s.homeDir, '.codex'),
-      APPDATA: path.join(s.homeDir, 'AppData', 'Roaming'),
-      LOCALAPPDATA: path.join(s.homeDir, 'AppData', 'Local'),
-      XDG_CONFIG_HOME: path.join(s.homeDir, '.config'),
-      XDG_CACHE_HOME: path.join(s.homeDir, '.cache'),
-      NO_COLOR: '1',
-    },
+function cliEnv(s) {
+  return withNoAutoBackup({
+    ...process.env,
+    HOME: s.homeDir,
+    USERPROFILE: s.homeDir,
+    HOMEPATH: undefined,
+    HOMEDRIVE: undefined,
+    HM_CONFIG_DIR: s.configDir,
+    HM_BACKUP_DIR: '',
+    CODEX_HOME: path.join(s.homeDir, '.codex'),
+    APPDATA: path.join(s.homeDir, 'AppData', 'Roaming'),
+    LOCALAPPDATA: path.join(s.homeDir, 'AppData', 'Local'),
+    XDG_CONFIG_HOME: path.join(s.homeDir, '.config'),
+    XDG_CACHE_HOME: path.join(s.homeDir, '.cache'),
+    NO_COLOR: '1',
   });
 }
 
-test('hm config writes take a pre-mutation snapshot; hm config auto-backup toggles', (t) => {
+function cliSubprocess(args) {
+  return spawnSync(process.execPath, [BIN, ...args.argv], {
+    shell: false,
+    encoding: 'utf8',
+    env: cliEnv(args.s),
+  });
+}
+
+async function cli(_t, args) {
+  return runCliInProcess(args.argv, {
+    env: cliEnv(args.s),
+  });
+}
+
+test('hm config writes take a pre-mutation snapshot (CLI subprocess E2E smoke)', (t) => {
   const s = sandbox(t);
   const cfg = path.join(s.configDir, 'config.json');
   fs.writeFileSync(cfg, '{}\n');
-  const res = cli(t, { s, argv: ['config', 'auto-backup', 'off'] });
+  const res = cliSubprocess({ s, argv: ['config', 'auto-backup', 'off'] });
   assert.equal(res.status, 0, res.stderr);
   assert.equal(JSON.parse(fs.readFileSync(cfg, 'utf8')).autoBackupEnabled, false);
   assert.equal(listBackupSnapshots({ configDir: s.configDir }).snapshots[0].trigger, 'auto:config');
-  assert.equal(cli(t, { s, argv: ['config', 'auto-backup', '12'] }).status, 0);
+});
+
+test('hm config writes take a pre-mutation snapshot; hm config auto-backup toggles', async (t) => {
+  const s = sandbox(t);
+  const cfg = path.join(s.configDir, 'config.json');
+  fs.writeFileSync(cfg, '{}\n');
+  const res = await cli(t, { s, argv: ['config', 'auto-backup', 'off'] });
+  assert.equal(res.status, 0, res.stderr);
+  assert.equal(JSON.parse(fs.readFileSync(cfg, 'utf8')).autoBackupEnabled, false);
+  assert.equal(listBackupSnapshots({ configDir: s.configDir }).snapshots[0].trigger, 'auto:config');
+  assert.equal((await cli(t, { s, argv: ['config', 'auto-backup', '12'] })).status, 0);
   assert.equal(JSON.parse(fs.readFileSync(cfg, 'utf8')).autoBackupIntervalHours, 12);
 });
 
-test('hm config reset blocks when the safety backup fails, unless --force', (t) => {
+test('hm config reset blocks when the safety backup fails, unless --force', async (t) => {
   const s = sandbox(t);
   const cfg = path.join(s.configDir, 'config.json');
   fs.writeFileSync(cfg, '{"mouse": false}\n');
   fs.writeFileSync(s.store, 'not a directory');
-  const blocked = cli(t, { s, argv: ['config', 'reset', '--yes'] });
+  const blocked = await cli(t, { s, argv: ['config', 'reset', '--yes'] });
   assert.equal(blocked.status, 1, blocked.stdout);
   assert.match(blocked.stderr, /--force/);
   assert.equal(JSON.parse(fs.readFileSync(cfg, 'utf8')).mouse, false);
-  const forced = cli(t, { s, argv: ['config', 'reset', '--yes', '--force'] });
+  const forced = await cli(t, { s, argv: ['config', 'reset', '--yes', '--force'] });
   assert.equal(forced.status, 0, forced.stderr);
   assert.equal(JSON.parse(fs.readFileSync(cfg, 'utf8')).mouse, true);
 });
 
-test('hm backup prune accepts --include-manual', (t) => {
+test('hm backup prune accepts --include-manual', async (t) => {
   const s = sandbox(t);
-  const res = cli(t, { s, argv: ['backup', 'prune', '--include-manual', '--json'] });
+  const res = await cli(t, { s, argv: ['backup', 'prune', '--include-manual', '--json'] });
   assert.equal(res.status, 0, res.stderr);
 });
 
@@ -375,7 +398,7 @@ test('Preferences exposes both auto-backup settings', async () => {
   assert.equal(rows.find((r) => r.key === 'autoBackupIntervalHours').displayValue, '24h');
 });
 
-test('hm config purge blocks when a theme cannot be captured', (t) => {
+test('hm config purge blocks when a theme cannot be captured', async (t) => {
   const s = sandbox(t);
   const configDir = path.join(s.root, 'cfg2', 'harness-mgr');
   fs.mkdirSync(path.join(configDir, 'themes'), { recursive: true });
@@ -383,7 +406,7 @@ test('hm config purge blocks when a theme cannot be captured', (t) => {
   const theme = path.join(configDir, 'themes', 'huge.json');
   fs.writeFileSync(theme, 'x'.repeat(3 * 1024 * 1024));
   const env = { ...s, configDir };
-  const res = cli(t, { s: env, argv: ['config', 'purge', '--yes'] });
+  const res = await cli(t, { s: env, argv: ['config', 'purge', '--yes'] });
   assert.equal(res.status, 1, res.stdout);
   assert.match(res.stderr, /--force/);
   assert.equal(fs.existsSync(theme), true);
@@ -510,10 +533,10 @@ test('a snapshot that hit a capture limit is reported as partial', async (t) => 
   assert.match(res.warning, /partial.*store-cap/i);
 });
 
-test('hm config auto-backup honours --quiet', (t) => {
+test('hm config auto-backup honours --quiet', async (t) => {
   const s = sandbox(t);
   for (const value of ['off', '12']) {
-    const res = cli(t, { s, argv: ['config', 'auto-backup', value, '--quiet'] });
+    const res = await cli(t, { s, argv: ['config', 'auto-backup', value, '--quiet'] });
     assert.equal(res.status, 0, res.stderr);
     assert.equal(res.stdout, '');
   }
@@ -727,21 +750,21 @@ test('a file that vanishes before an empty capture is retried', async (t) => {
   assert.equal((await runAutoBackup({ ...s.opts, nowMs: t0 + HOUR })).status, 'created');
 });
 
-test('a blocked reset never publishes an empty snapshot', (t) => {
+test('a blocked reset never publishes an empty snapshot', async (t) => {
   const s = sandbox(t);
   const cfg = path.join(s.configDir, 'config.json');
   fs.writeFileSync(cfg, Buffer.from([0, 1, 2, 3]));
-  assert.equal(cli(t, { s, argv: ['config', 'reset', '--yes'] }).status, 1);
+  assert.equal((await cli(t, { s, argv: ['config', 'reset', '--yes'] })).status, 1);
   assert.equal(listBackupSnapshots({ configDir: s.configDir }).snapshots?.length ?? 0, 0);
 });
 
-test('a purge blocked by an uncapturable file publishes nothing and prunes nothing', (t) => {
+test('a purge blocked by an uncapturable file publishes nothing and prunes nothing', async (t) => {
   const s = sandbox(t);
   const configDir = path.join(s.root, 'cfg3', 'harness-mgr');
   fs.mkdirSync(path.join(configDir, 'themes'), { recursive: true });
   fs.writeFileSync(path.join(configDir, 'config.json'), '{}\n');
   fs.writeFileSync(path.join(configDir, 'themes', 'huge.json'), 'x'.repeat(3 * 1024 * 1024));
-  const res = cli(t, { s: { ...s, configDir }, argv: ['config', 'purge', '--yes'] });
+  const res = await cli(t, { s: { ...s, configDir }, argv: ['config', 'purge', '--yes'] });
   assert.equal(res.status, 1, res.stdout);
   // Purge writes to the canonical store, not under the custom HM_CONFIG_DIR.
   const base = process.platform === 'win32' ? ['AppData', 'Local'] : ['.config'];
@@ -790,7 +813,7 @@ test('a config link through `alias/..` backs up the file the writer would change
   assert.ok(!paths.includes(decoy));
 });
 
-test('hm config reset backs up the file a `alias/..` config link really points at', (t) => {
+test('hm config reset backs up the file a `alias/..` config link really points at', async (t) => {
   if (process.platform === 'win32') return t.skip('needs symlinks');
   const s = sandbox(t);
   const real = s.write('dotfiles/config.json', '{"viewMode":"compact"}\n');
@@ -800,7 +823,7 @@ test('hm config reset backs up the file a `alias/..` config link really points a
   fs.writeFileSync(path.join(configDir, 'config.json.decoy'), '{}\n');
   fs.symlinkSync(path.join(s.homeDir, 'dotfiles', 'sub'), path.join(configDir, 'alias'));
   fs.symlinkSync('alias/../config.json', path.join(configDir, 'config.json'));
-  const res = cli(t, { s: { ...s, configDir }, argv: ['config', 'reset', '--yes'] });
+  const res = await cli(t, { s: { ...s, configDir }, argv: ['config', 'reset', '--yes'] });
   assert.equal(res.status, 0, res.stderr);
   const store = { ...s.opts, configDir, backupDir: path.join(configDir, 'backups') };
   const [snap] = listBackupSnapshots(store).snapshots;
@@ -846,19 +869,19 @@ test('a damaged manifest entry cannot make a new snapshot lose its blobs', (t) =
   assert.equal(res.retentionWarning, undefined);
 });
 
-test('hm config reset refuses to replace a config that is not a regular file', (t) => {
+test('hm config reset refuses to replace a config that is not a regular file', async (t) => {
   if (process.platform === 'win32') return t.skip('needs mkfifo');
   const s = sandbox(t);
   const configDir = path.join(s.homeDir, 'cfg5', 'harness-mgr');
   fs.mkdirSync(configDir, { recursive: true });
   const fifo = path.join(configDir, 'config.json');
   assert.equal(spawnSync('mkfifo', [fifo]).status, 0);
-  const res = cli(t, { s: { ...s, configDir }, argv: ['config', 'reset', '--yes'] });
+  const res = await cli(t, { s: { ...s, configDir }, argv: ['config', 'reset', '--yes'] });
   assert.equal(res.status, 1, res.stdout);
   assert.equal(fs.lstatSync(fifo).isFIFO(), true);
 });
 
-test('purge backs up the bytes of a config link whose target it also deletes', (t) => {
+test('purge backs up the bytes of a config link whose target it also deletes', async (t) => {
   if (process.platform === 'win32') return t.skip('needs symlinks');
   const s = sandbox(t);
   const configDir = path.join(s.root, 'cfg6', 'harness-mgr');
@@ -866,7 +889,7 @@ test('purge backs up the bytes of a config link whose target it also deletes', (
   const target = path.join(configDir, 'inventory-cache.json');
   fs.writeFileSync(target, '{"viewMode":"compact"}\n');
   fs.symlinkSync(target, path.join(configDir, 'config.json'));
-  const res = cli(t, { s: { ...s, configDir }, argv: ['config', 'purge', '--yes'] });
+  const res = await cli(t, { s: { ...s, configDir }, argv: ['config', 'purge', '--yes'] });
   assert.equal(res.status, 0, res.stderr);
   const canonical = path.join(s.homeDir, '.config', 'harness-mgr');
   const store = { ...s.opts, configDir: canonical, backupDir: path.join(canonical, 'backups') };
@@ -987,7 +1010,7 @@ test('a directory alias that passes through a link under .ssh is refused', async
   assert.ok(!stored.some((e) => e.path === innocuous));
 });
 
-test('hm config purge blocks on a theme link whose target cannot be recorded, unless --force', (t) => {
+test('hm config purge blocks on a theme link whose target cannot be recorded, unless --force', async (t) => {
   if (process.platform === 'win32') return t.skip('needs symlinks');
   const s = sandbox(t);
   const configDir = path.join(s.root, 'cfg3', 'harness-mgr');
@@ -996,11 +1019,11 @@ test('hm config purge blocks on a theme link whose target cannot be recorded, un
   const link = path.join(configDir, 'themes', 'outside.json');
   fs.symlinkSync('/etc/hosts', link);
   const env = { ...s, configDir };
-  const res = cli(t, { s: env, argv: ['config', 'purge', '--yes'] });
+  const res = await cli(t, { s: env, argv: ['config', 'purge', '--yes'] });
   assert.equal(res.status, 1, res.stdout);
   assert.match(res.stderr, /outside-root/);
   assert.equal(fs.lstatSync(link).isSymbolicLink(), true);
-  const forced = cli(t, { s: env, argv: ['config', 'purge', '--yes', '--force'] });
+  const forced = await cli(t, { s: env, argv: ['config', 'purge', '--yes', '--force'] });
   assert.equal(forced.status, 0, forced.stderr);
 });
 
@@ -1076,7 +1099,7 @@ test('purge link check records intermediate links that purge removes', async (t)
   assert.deepEqual(purgeLinkTargets(plans, [path.join(dir, 'themes')]), { targets: [middle], error: null });
 });
 
-test('hm config purge records a dangling config.json link', (t) => {
+test('hm config purge records a dangling config.json link', async (t) => {
   if (process.platform === 'win32') return t.skip('needs symlinks');
   const s = sandbox(t);
   const configDir = path.join(s.root, 'cfg4', 'harness-mgr');
@@ -1084,7 +1107,7 @@ test('hm config purge records a dangling config.json link', (t) => {
   const cfg = path.join(configDir, 'config.json');
   const missing = path.join(s.homeDir, 'dotfiles', 'gone.json');
   fs.symlinkSync(missing, cfg);
-  const res = cli(t, { s: { ...s, configDir }, argv: ['config', 'purge', '--yes', '--json'] });
+  const res = await cli(t, { s: { ...s, configDir }, argv: ['config', 'purge', '--yes', '--json'] });
   assert.equal(res.status, 0, res.stderr);
   const { backupId } = JSON.parse(res.stdout);
   assert.ok(backupId);

@@ -6,6 +6,7 @@ import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { rmTemp } from './helpers/rm-temp.js';
+import { waitForCondition } from './helpers/wait-for.js';
 
 // Isolate home/config/cache BEFORE importing app modules so tests never read or write real user files.
 const ISOLATED_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-tui-interactive-env-'));
@@ -87,17 +88,12 @@ function createMockTty({ cols = 120, rows = 34 } = {}) {
   return { stdin, stdout, signalTarget, exitCodes, exitFn };
 }
 
-function flush(ms = 25) {
+function flush(ms = 10) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function waitFor(predicate, timeoutMs = 1500, stepMs = 12) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (predicate()) return true;
-    await flush(stepMs);
-  }
-  return Boolean(predicate());
+async function waitFor(predicate, timeoutMs = 1500, stepMs = 5) {
+  return waitForCondition(predicate, { timeoutMs, intervalMs: stepMs, throwOnTimeout: false });
 }
 
 async function assertWaitFor(predicate, label, timeoutMs = 2000) {
@@ -115,7 +111,7 @@ async function dismissModalAndWaitForRefresh(stdin, ctl, label, timeoutMs = 5000
   await assertWaitFor(() => !ctl.state.busy, `${label} idle`, timeoutMs);
 }
 
-async function sendKey(stdin, seq, waitMs = 30) {
+async function sendKey(stdin, seq, waitMs = 10) {
   stdin.write(seq);
   await flush(waitMs);
 }

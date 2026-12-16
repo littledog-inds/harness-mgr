@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import { getEffectiveCatalog } from '../src/catalog.js';
@@ -14,6 +14,7 @@ import {
 } from '../src/registry.js';
 import { writeVersionCache } from '../src/versions.js';
 import { rmTemp } from './helpers/rm-temp.js';
+import { runCliInProcess, withNoAutoBackup } from './helpers/in-process-cli.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -146,6 +147,7 @@ function createIsolatedSandbox({ interactive = false, seedCaches = true } = {}) 
   env.APPDATA = appdata;
   env.LOCALAPPDATA = localappdata;
   env.HM_CONFIG_DIR = configDir;
+  env.HM_NO_AUTO_BACKUP = '1';
   env.HM_NO_WELCOME = '1';
 
   if (interactive) {
@@ -176,11 +178,47 @@ function createIsolatedSandbox({ interactive = false, seedCaches = true } = {}) 
 function runHm(args, sandbox, { timeout = SUBPROCESS_TIMEOUT_MS } = {}) {
   return spawnSync(process.execPath, [HM_BIN, ...args], {
     cwd: sandbox.work,
-    env: sandbox.env,
+    env: withNoAutoBackup(sandbox.env),
     encoding: 'utf8',
     shell: false,
     windowsHide: true,
     timeout,
+  });
+}
+
+function runHmAsync(args, sandbox, { timeout = SUBPROCESS_TIMEOUT_MS } = {}) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [HM_BIN, ...args], {
+      cwd: sandbox.work,
+      env: withNoAutoBackup(sandbox.env),
+      stdio: ['ignore', 'pipe', 'pipe'],
+      shell: false,
+      windowsHide: true,
+    });
+    const out = [];
+    const err = [];
+    let settled = false;
+    const timer = setTimeout(() => {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // already exited
+      }
+    }, timeout);
+    child.stdout.on('data', (c) => out.push(c));
+    child.stderr.on('data', (c) => err.push(c));
+    child.on('error', (error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ status: null, signal: null, error, stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(err).toString('utf8') });
+    });
+    child.on('close', (status, signal) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ status, signal, error: undefined, stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(err).toString('utf8') });
+    });
   });
 }
 
@@ -243,7 +281,7 @@ test('smoke: CLI help, version, and invalid flag POSIX exit codes', () => {
   }
 });
 
-test('smoke: CLI read-only JSON & plain subcommands across isolated sandbox', () => {
+test('smoke: CLI read-only JSON & plain subcommands across isolated sandbox', async () => {
   const sandbox = createIsolatedSandbox({ seedCaches: true });
   try {
     const jsonChecks = [
@@ -347,9 +385,9 @@ test('smoke: CLI read-only JSON & plain subcommands across isolated sandbox', ()
       },
     ];
 
-    for (const check of jsonChecks) {
+    const runJsonCheck = async (check) => {
       const label = `hm ${check.args.join(' ')}`;
-      const res = runHm(check.args, sandbox);
+      const res = await runHmAsync(check.args, sandbox);
       assertCleanExecution(res, label);
       let parsed;
       try {
@@ -358,9 +396,16 @@ test('smoke: CLI read-only JSON & plain subcommands across isolated sandbox', ()
         assert.fail(`${label}: invalid JSON output (${err.message})\nstdout:\n${res.stdout}`);
       }
       check.validate(parsed);
+    };
+    const CONCURRENCY = 4;
+    for (let i = 0; i < jsonChecks.length; i += CONCURRENCY) {
+      await Promise.all(jsonChecks.slice(i, i + CONCURRENCY).map(runJsonCheck));
     }
 
-    const asciiStatusRes = runHm(['status', '--ascii', '--no-color', '--no-desktop'], sandbox);
+    const [asciiStatusRes, doctorReportRes] = await Promise.all([
+      runHmAsync(['status', '--ascii', '--no-color', '--no-desktop'], sandbox),
+      runHmAsync(['doctor', '--report'], sandbox),
+    ]);
     assertCleanExecution(asciiStatusRes, 'hm status --ascii --no-color');
     assert.ok(asciiStatusRes.stdout.trim().length > 0, 'status --ascii --no-color should produce output');
     assert.equal(
@@ -369,7 +414,6 @@ test('smoke: CLI read-only JSON & plain subcommands across isolated sandbox', ()
       'status --ascii --no-color must not contain Unicode box-drawing characters'
     );
 
-    const doctorReportRes = runHm(['doctor', '--report'], sandbox);
     assertCleanExecution(doctorReportRes, 'hm doctor --report');
     assert.ok(doctorReportRes.stdout.trim().length > 0, 'doctor --report should produce non-empty report');
     assert.ok(doctorReportRes.stdout.includes('#'), 'doctor --report should output Markdown headings');
@@ -378,8 +422,9 @@ test('smoke: CLI read-only JSON & plain subcommands across isolated sandbox', ()
   }
 });
 
-test('smoke: CLI shell completions & isolated config mutations', () => {
+test('smoke: CLI shell completions & isolated config mutations', async () => {
   const sandbox = createIsolatedSandbox({ seedCaches: false });
+  const runInProc = (args) => runCliInProcess(args, { cwd: sandbox.work, env: withNoAutoBackup(sandbox.env) });
   try {
     const completionChecks = [
       { shell: 'pwsh', expectedToken: 'Register-ArgumentCompleter' },
@@ -388,7 +433,7 @@ test('smoke: CLI shell completions & isolated config mutations', () => {
     ];
 
     for (const { shell, expectedToken } of completionChecks) {
-      const res = runHm(['completion', shell], sandbox);
+      const res = await runInProc(['completion', shell]);
       assertCleanExecution(res, `hm completion ${shell}`);
       assert.ok(res.stdout.trim().length > 0, `completion ${shell} should be non-empty`);
       assert.ok(
@@ -406,14 +451,14 @@ test('smoke: CLI shell completions & isolated config mutations', () => {
     ];
 
     for (const args of mutations) {
-      const res = runHm(args, sandbox);
+      const res = await runInProc(args);
       assertCleanExecution(res, `hm ${args.join(' ')}`);
     }
 
-    assert.equal(runHm(['config', 'hover', 'invalid'], sandbox).status, 2);
-    assert.equal(runHm(['config', 'hover'], sandbox).status, 2);
-    assert.match(runHm(['config', 'show'], sandbox).stdout, /hover:\s+auto/);
-    const afterMutateRes = runHm(['config', '--json'], sandbox);
+    assert.equal((await runInProc(['config', 'hover', 'invalid'])).status, 2);
+    assert.equal((await runInProc(['config', 'hover'])).status, 2);
+    assert.match((await runInProc(['config', 'show'])).stdout, /hover:\s+auto/);
+    const afterMutateRes = await runInProc(['config', '--json']);
     assertCleanExecution(afterMutateRes, 'hm config --json (after mutations)');
     const mutated = JSON.parse(afterMutateRes.stdout);
     assertPathInside(mutated.path, sandbox.tmp, 'mutated config path');
@@ -429,10 +474,10 @@ test('smoke: CLI shell completions & isolated config mutations', () => {
     assert.equal(persistedRaw.icons, 'ascii');
     assert.equal(persistedRaw.reducedMotion, true);
 
-    const resetRes = runHm(['config', 'reset', '--yes'], sandbox);
+    const resetRes = await runInProc(['config', 'reset', '--yes']);
     assertCleanExecution(resetRes, 'hm config reset --yes');
 
-    const afterResetRes = runHm(['config', '--json'], sandbox);
+    const afterResetRes = await runInProc(['config', '--json']);
     assertCleanExecution(afterResetRes, 'hm config --json (after reset)');
     const restored = JSON.parse(afterResetRes.stdout);
     assertPathInside(restored.path, sandbox.tmp, 'restored config path');

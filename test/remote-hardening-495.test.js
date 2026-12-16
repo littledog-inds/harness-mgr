@@ -12,6 +12,8 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { rmTemp } from './helpers/rm-temp.js';
 import { disableV8CoverageForChildren } from '../scripts/lib/v8-coverage-env.mjs';
+import { runCliInProcess, withNoAutoBackup } from './helpers/in-process-cli.js';
+import { waitForCondition } from './helpers/wait-for.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BIN_PATH = path.join(REPO_ROOT, 'bin', 'hm.js');
@@ -28,6 +30,7 @@ Object.assign(process.env, {
   XDG_CACHE_HOME: CACHE_DIR,
   HM_CONFIG_DIR: CONFIG_DIR,
   HM_CACHE_DIR: CACHE_DIR,
+  HM_NO_AUTO_BACKUP: '1',
 });
 for (const k of ['HM_NO_REMOTE', 'HM_REMOTE_CONTROL', 'HM_REMOTE_URL', 'HM_REMOTE_TOKEN']) delete process.env[k];
 after(() => {
@@ -58,9 +61,13 @@ const lanIp = protocol.listLanIpv4Addresses().find((ip) => policy.isLanSourceAll
 function hm(args, env = {}) {
   return spawnSync(process.execPath, [BIN_PATH, ...args], {
     encoding: 'utf8',
-    env: { ...process.env, ...env },
+    env: withNoAutoBackup({ ...process.env, ...env }),
     timeout: 30_000,
   });
+}
+
+function hmInProcess(args, env = {}) {
+  return runCliInProcess(args, { env: withNoAutoBackup({ ...process.env, ...env }) });
 }
 
 function fakeBridge(over = {}) {
@@ -152,10 +159,10 @@ test('#495 config: remoteControlEnabled defaults on and a malformed value fails 
   assert.equal(normalizeConfig({ remoteControlEnabled: 'false' }).remoteControlEnabled, false);
 });
 
-test('#495 an unparseable config.json fails closed', () => {
+test('#495 an unparseable config.json fails closed', async () => {
   fs.writeFileSync(CONFIG_FILE, '{ "remoteControlEnabled": false,');
   try {
-    const res = hm(['remote', 'sessions']);
+    const res = await hmInProcess(['remote', 'sessions']);
     assert.equal(res.status, 2, res.stderr);
   } finally {
     resetConfig();
@@ -180,27 +187,27 @@ const REMOTE_ENTRY_POINTS = [
   ['--remote-ttl', '1h'],
 ];
 
-test('#495 `hm config remote-control off` fails every remote entry point with exit 2', () => {
+test('#495 `hm config remote-control off` fails every remote entry point with exit 2', async () => {
   try {
-    const off = hm(['config', 'remote-control', 'off', '--json']);
+    const off = await hmInProcess(['config', 'remote-control', 'off', '--json']);
     assert.equal(off.status, 0, off.stderr);
     assert.equal(JSON.parse(off.stdout).value, false);
     for (const args of REMOTE_ENTRY_POINTS) {
-      const res = hm(args);
+      const res = await hmInProcess(args);
       assert.equal(res.status, 2, `${args.join(' ')}: ${res.stdout}${res.stderr}`);
       assert.match(res.stderr, /Remote control is disabled/i, args.join(' '));
     }
-    assert.equal(hm([], { HM_REMOTE_CONTROL: '1' }).status, 2);
-    assert.equal(hm(['config', 'remote-control', 'on']).status, 0);
-    assert.equal(hm(['remote', 'sessions']).status, 0);
+    assert.equal((await hmInProcess([], { HM_REMOTE_CONTROL: '1' })).status, 2);
+    assert.equal((await hmInProcess(['config', 'remote-control', 'on'])).status, 0);
+    assert.equal((await hmInProcess(['remote', 'sessions'])).status, 0);
   } finally {
     resetConfig();
   }
 });
 
-test('#495 HM_NO_REMOTE=1 overrides an enabled config on every remote entry point', () => {
+test('#495 HM_NO_REMOTE=1 overrides an enabled config on every remote entry point', async () => {
   for (const args of REMOTE_ENTRY_POINTS) {
-    const res = hm(args, { HM_NO_REMOTE: '1' });
+    const res = await hmInProcess(args, { HM_NO_REMOTE: '1' });
     assert.equal(res.status, 2, `${args.join(' ')}: ${res.stderr}`);
     assert.match(res.stderr, /HM_NO_REMOTE/);
   }
@@ -243,8 +250,11 @@ test('#495 a running server closes when the config is switched off from another 
   try {
     const { sessionFile } = ctl.remoteServer;
     saveConfigSafe({ remoteControlEnabled: false });
-    const deadline = Date.now() + 6000;
-    while (fs.existsSync(sessionFile) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));
+    await waitForCondition(() => !fs.existsSync(sessionFile), {
+      intervalMs: 10,
+      timeoutMs: 6000,
+      throwOnTimeout: false,
+    });
     assert.equal(fs.existsSync(sessionFile), false);
   } finally {
     ctl.exit(0);
@@ -305,7 +315,7 @@ test('#495 `hm remote spawn` omits the bearer token unless --show-token', async 
   }
 });
 
-test('#495 client refuses to send a token over non-loopback http without --allow-insecure-http', () => {
+test('#495 client refuses to send a token over non-loopback http without --allow-insecure-http', async () => {
   const token = 'a'.repeat(32);
   assert.throws(() => resolveRemoteTarget({ url: 'http://192.168.1.50:1', token, env: {} }), /--allow-insecure-http/);
   assert.throws(() => resolveRemoteTarget({ env: { HM_REMOTE_URL: 'http://example.test:1', HM_REMOTE_TOKEN: token } }), /--allow-insecure-http/);
@@ -313,7 +323,7 @@ test('#495 client refuses to send a token over non-loopback http without --allow
   for (const url of ['http://127.0.0.1:1', 'http://localhost:1', 'http://[::1]:1', 'https://192.168.1.50:1']) {
     assert.ok(resolveRemoteTarget({ url, token, env: {} }), url);
   }
-  const res = hm(['remote', '--url', 'http://192.168.1.50:1', 'ping'], { HM_REMOTE_TOKEN: token });
+  const res = await hmInProcess(['remote', '--url', 'http://192.168.1.50:1', 'ping'], { HM_REMOTE_TOKEN: token });
   assert.match(res.stderr, /--allow-insecure-http/);
 });
 
@@ -356,8 +366,12 @@ test('#495 insecure LAN forces readonly, requires a strong token, and defaults t
 
 test('#495 --remote-ttl expiry closes the server and removes the session file', async () => {
   let reason = null;
-  await withServer({ ttlMs: 150, onShutdown: (r) => (reason = r) }, async (srv) => {
-    await new Promise((r) => setTimeout(r, 400));
+  await withServer({ ttlMs: 40, onShutdown: (r) => (reason = r) }, async (srv) => {
+    await waitForCondition(() => reason === 'ttl' && !fs.existsSync(srv.sessionFile), {
+      intervalMs: 5,
+      timeoutMs: 2000,
+      throwOnTimeout: false,
+    });
     assert.equal(fs.existsSync(srv.sessionFile), false);
     assert.equal(reason, 'ttl');
   });
@@ -471,16 +485,23 @@ test('#495 at most 4 concurrent waits per connection, one frame scrub per render
       for (let i = 0; i < 5; i++) {
         sock.write(`${JSON.stringify({ id: i, token: srv.token, method: 'wait', params: { text: 'never', timeoutMs: 20_000 } })}\n`);
       }
-      await new Promise((r) => setTimeout(r, 150));
+      await waitForCondition(() => replies.length >= 1, { intervalMs: 5, timeoutMs: 2000, throwOnTimeout: false });
       assert.equal(replies.length, 1);
       assert.equal(replies[0].code, 'TOO_MANY_WAITS');
       frameReads = 0;
       srv.notifyRender();
       assert.equal(frameReads, 1);
+      const sockClosed = new Promise((r) => sock.once('close', r));
       sock.destroy();
-      await new Promise((r) => setTimeout(r, 100));
-      frameReads = 0;
-      srv.notifyRender();
+      await sockClosed;
+      await waitForCondition(
+        () => {
+          frameReads = 0;
+          srv.notifyRender();
+          return frameReads === 0;
+        },
+        { intervalMs: 5, timeoutMs: 2000, throwOnTimeout: false }
+      );
       assert.equal(frameReads, 0, 'waiters of a closed socket are dropped');
     },
     bridge
@@ -526,7 +547,7 @@ test('#495 replay allows navigation steps only', async () => {
 test('#495 `hm remote replay` requires --yes and a headless session', async () => {
   const tape = path.join(ROOT, 'tape.json');
   fs.writeFileSync(tape, JSON.stringify({ schemaVersion: 1, events: [] }));
-  const noYes = hm(['remote', 'replay', tape]);
+  const noYes = await hmInProcess(['remote', 'replay', tape]);
   assert.equal(noYes.status, 2);
   assert.match(noYes.stderr, /--yes/);
 
@@ -622,8 +643,8 @@ test('#495 --session files must be private, owned, and point at a socket', { ski
 
 test('#495 idle TTL shuts the server down', async () => {
   let reason = null;
-  await withServer({ idleTtlMs: 150, onShutdown: (r) => (reason = r) }, async () => {
-    await new Promise((r) => setTimeout(r, 500));
+  await withServer({ idleTtlMs: 40, onShutdown: (r) => (reason = r) }, async () => {
+    await waitForCondition(() => reason === 'idle', { intervalMs: 5, timeoutMs: 2000, throwOnTimeout: false });
     assert.equal(reason, 'idle');
   });
 });
@@ -644,12 +665,15 @@ setInterval(() => {}, 1000);
 `
   );
   await assert.rejects(
-    spawnHeadlessRemoteProcess({ sessionDir, entry: stub, timeoutMs: 1200, killGraceMs: 200 }),
+    spawnHeadlessRemoteProcess({ sessionDir, entry: stub, timeoutMs: 500, killGraceMs: 150 }),
     /Timed out/
   );
   const pid = Number(fs.readFileSync(pidFile, 'utf8'));
-  const deadline = Date.now() + 3000;
-  while (protocol.isProcessAlive(pid) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+  await waitForCondition(() => !protocol.isProcessAlive(pid), {
+    intervalMs: 10,
+    timeoutMs: 3000,
+    throwOnTimeout: false,
+  });
   assert.equal(protocol.isProcessAlive(pid), false);
 });
 
@@ -739,7 +763,7 @@ test('#495 queued keys stop as soon as the server closes', async () => {
       await assert.rejects(
         callRemote({ transport: 'ipc', ipcEndpoint: srv.ipcEndpoint, token: srv.token }, 'keys', { keys: ['down', 'down', 'down', 'down'] })
       );
-      await new Promise((r) => setTimeout(r, 150));
+      await waitForCondition(() => injected === 2, { intervalMs: 5, timeoutMs: 1000, throwOnTimeout: false });
       assert.equal(injected, 2);
     },
     bridge
@@ -830,10 +854,10 @@ test('#495 the persisted kill-switch wins over a stale in-memory config', async 
   }
 });
 
-test('#495 a config directory that is a file fails closed', { skip: process.platform === 'win32' }, () => {
+test('#495 a config directory that is a file fails closed', { skip: process.platform === 'win32' }, async () => {
   const notDir = path.join(ROOT, 'not-a-dir');
   fs.writeFileSync(notDir, 'x');
-  const res = hm(['remote', 'sessions'], { HM_CONFIG_DIR: notDir });
+  const res = await hmInProcess(['remote', 'sessions'], { HM_CONFIG_DIR: notDir });
   assert.equal(res.status, 2, res.stderr);
 });
 
@@ -844,8 +868,11 @@ test('#495 switching off then on again still revokes a running server', async ()
     const { sessionFile } = ctl.remoteServer;
     saveConfigSafe({ remoteControlEnabled: false });
     saveConfigSafe({ remoteControlEnabled: true });
-    const deadline = Date.now() + 6000;
-    while (fs.existsSync(sessionFile) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));
+    await waitForCondition(() => !fs.existsSync(sessionFile), {
+      intervalMs: 10,
+      timeoutMs: 6000,
+      throwOnTimeout: false,
+    });
     assert.equal(fs.existsSync(sessionFile), false);
   } finally {
     ctl.exit(0);
@@ -971,7 +998,7 @@ test('#495 the running server enforces its connection limits', async () => {
       });
     const conns = [];
     for (let i = 0; i < 17; i++) conns.push(await open());
-    await new Promise((r) => setTimeout(r, 100));
+    await waitForCondition(() => conns[16].closed, { intervalMs: 5, timeoutMs: 2000, throwOnTimeout: false });
     assert.equal(conns.filter((c) => !c.closed).length, 16);
     assert.equal(conns[16].closed, true);
     conns.forEach((c) => c.s.destroy());
@@ -1057,18 +1084,18 @@ test('#495 an enormous line is refused before it is parsed into cells', () => {
   assert.ok(Date.now() - started < 500);
 });
 
-test('#495 help examples work with the safety flags', () => {
-  const help = hm(['remote', '--help']).stdout;
+test('#495 help examples work with the safety flags', async () => {
+  const help = (await hmInProcess(['remote', '--help'])).stdout;
   assert.match(help, /replay tape\.json --yes/);
   assert.doesNotMatch(help, /--url http:\/\/192/);
 });
 
-test('#495 a FIFO config lock fails the write instead of hanging', { skip: process.platform === 'win32' }, () => {
+test('#495 a FIFO config lock fails the write instead of hanging', { skip: process.platform === 'win32' }, async () => {
   resetConfig();
   const lock = `${CONFIG_FILE}.lock`;
   assert.equal(spawnSync('mkfifo', [lock]).status, 0);
   try {
-    const res = hm(['config', 'remote-control', 'off']);
+    const res = await hmInProcess(['config', 'remote-control', 'off']);
     assert.notEqual(res.status, null, 'must not hang');
     assert.notEqual(res.status, 0);
   } finally {
@@ -1295,7 +1322,7 @@ test('#495 a command already authenticated is refused at dispatch after a switch
       setTimeout(() => {
         saveConfigSafe({ remoteControlEnabled: false });
         req.end(body.slice(5));
-      }, 150);
+      }, 30);
     });
     assert.equal(status, 403);
   } finally {
@@ -1405,7 +1432,7 @@ test('#495 an open watch ends when this machine switches remote control off', as
   try {
     const target = { transport: 'http', url: `http://127.0.0.1:${server.address().port}`, token: 't' };
     const watch = watchRemoteEvents(target, () => {}, { signal: controller.signal });
-    setTimeout(() => saveConfigSafe({ remoteControlEnabled: false }), 100);
+    setTimeout(() => saveConfigSafe({ remoteControlEnabled: false }), 20);
     await assert.rejects(watch, { code: 'REMOTE_DISABLED' });
   } finally {
     clearTimeout(giveUp);
