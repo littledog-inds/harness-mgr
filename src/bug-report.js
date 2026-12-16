@@ -20,6 +20,7 @@ import {
 import { getAppVersion } from './app-version.js';
 import { buildNoticeBugReportSection } from './bug-report-notice.js';
 import { formatFieldFixPreview, formatTroubleshootBugDraftPreview } from './troubleshoot-session.js';
+import { buildDoctorFixFailureBugSection } from './doctor/fix-failure-packets.js';
 import {
   buildSafeHandoffEnv,
   resolveSafeExternalCommand,
@@ -751,6 +752,12 @@ export function buildBugReportDraft(opts = {}) {
       '',
       ...envLines,
     ];
+  } else if (contextKind === 'doctor' && Array.isArray(opts.doctorFixFailures) && opts.doctorFixFailures.length > 0) {
+    ({ title, autoDescription, finalDescription, bodyLines } = buildDoctorFixFailureBugSection(opts, {
+      envLines,
+      homeDir,
+      cleanUserDescription,
+    }));
   } else if (contextKind === 'doctor') {
     const docDiag = opts.doctorDiagnostics || state.doctorDiagnostics || null;
     const item = opts.item && typeof opts.item === 'object' ? opts.item : null;

@@ -1007,10 +1007,11 @@ test('cli-matrix-373 R2 P1#1 / R3 P1#1+#3: repair --all is always skipped unless
     }
   }
   // A fixed platform keeps the total identical on every host (Windows also skips real-WSL cases)
+  const mutatingIds = [...repairIds, 'json:doctor:--fix --safe-only --report-failures --json'];
   const linux = buildExecutionMatrix(meta, PLACEHOLDER_SANDBOX, { wslDryRunExit: [1], platform: 'linux' });
-  assert.equal(linux.filter((c) => c.skipReason).length, repairIds.length);
+  assert.equal(linux.filter((c) => c.skipReason).length, mutatingIds.length);
   const optedIn = buildExecutionMatrix(meta, PLACEHOLDER_SANDBOX, { wslDryRunExit: [1], platform: 'linux', hostIsolation: true });
-  for (const id of repairIds) assert.equal(optedIn.find((c) => c.id === id).skipReason ?? null, null);
+  for (const id of mutatingIds) assert.equal(optedIn.find((c) => c.id === id).skipReason ?? null, null);
 
   // End to end with defaults: the skipped case never spawns hm
   const res = await runExecutionMatrix({ repoRoot: REPO_ROOT, caseId: repairIds[0] });

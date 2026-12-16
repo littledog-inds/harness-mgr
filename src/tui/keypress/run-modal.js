@@ -15,6 +15,22 @@ import { c, theme, sanitizeText } from '../../ansi.js';
 import { getTabId } from '../state.js';
 import { buildRedactedModalText } from '../render.js';
 
+function openRunModalBugReport(m, openBugReportModal) {
+  if (Array.isArray(m?.doctorFixFailures) && m.doctorFixFailures.length > 0) {
+    openBugReportModal?.({
+      contextKind: 'doctor',
+      doctorFixFailures: m.doctorFixFailures,
+      doctorFixAllFailures: m.doctorFixFailures,
+      doctorFixBatchSummary: m.doctorFixBatchSummary || null,
+      doctorFixReportMode: 'consolidated',
+      doctorFixFailureIndex: 0,
+      includeDiagnostics: true,
+    });
+  } else {
+    openBugReportModal?.({ contextKind: 'log', modal: m });
+  }
+}
+
 // Live output modal
 /**
  * Streaming run/log modal keys.
@@ -187,7 +203,7 @@ export async function handleRunModalKeypress(ctx, str, key) {
     return true;
   }
   if (!m.running && str === 'B') {
-    openBugReportModal?.({ contextKind: 'log', modal: m });
+    openRunModalBugReport(m, openBugReportModal);
     return true;
   }
   if (m.running && (str === 'x' || (m.escCancels && key?.name === 'escape'))) {

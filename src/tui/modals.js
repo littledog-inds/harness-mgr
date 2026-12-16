@@ -1,6 +1,7 @@
 import { buildModalFooter } from './primitives.js';
 import os from 'node:os';
 import { resolveDiagnosticScope, DIAGNOSTIC_SCOPE_LABELS } from '../diagnostic-scope.js';
+import { formatDoctorFixModalHint } from '../doctor/fix-failure-packets.js';
 import { IS_WIN } from '../platform.js';
 import {
   c,
@@ -355,7 +356,8 @@ export function buildConfirmModal(cf, totalW, maxH = null, meta = null) {
   const navArrows = isAscii ? '<>' : '←→';
   const scrollArrows = isAscii ? '^v' : '↑↓';
   const sepDot = isAscii ? '|' : '·';
-  const navHint = maxScroll > 0 ? `${scrollArrows} scroll ${sepDot} ${navArrows} / Enter` : `${navArrows} / Enter`;
+  const bugHint = typeof cf?.onBugReport === 'function' ? ` ${sepDot} [B] File bug(s)` : '';
+  const navHint = (maxScroll > 0 ? `${scrollArrows} scroll ${sepDot} ${navArrows} / Enter` : `${navArrows} / Enter`) + bugHint;
   const lead = ' ';
   const wideGap = '   ';
   const tightGap = ' ';
@@ -1515,11 +1517,12 @@ export function renderLogModal(m, totalW, totalH, spinIdx, opts = {}) {
       ])
     );
   } else {
+    const bugCap = Array.isArray(m.doctorFixFailures) && m.doctorFixFailures.length > 0 ? c.bold(theme.warn('File bug(s)')) : theme.subtle('bug');
     content.push(
       pickFooter([
-        ` ${followBadge}  ${theme.keyCap('Enter')} ${theme.text('Return & refresh')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}  ${theme.keyCap('B')} ${theme.subtle('bug')}  ${followHints}`,
-        ` ${followBadge}  ${theme.keyCap('Enter')} ${theme.text('done')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}  ${theme.keyCap('B')} ${theme.subtle('bug')}`,
-        ` ${followBadge}  ${theme.keyCap('Enter')} ${theme.text('done')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('agent')}  ${theme.keyCap('B')} ${theme.subtle('bug')}`,
+        ` ${followBadge}  ${theme.keyCap('Enter')} ${theme.text('Return & refresh')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}  ${theme.keyCap('B')} ${bugCap}  ${followHints}`,
+        ` ${followBadge}  ${theme.keyCap('Enter')} ${theme.text('done')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}  ${theme.keyCap('B')} ${bugCap}`,
+        ` ${followBadge}  ${theme.keyCap('Enter')} ${theme.text('done')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('agent')}  ${theme.keyCap('B')} ${bugCap}`,
       ])
     );
   }
@@ -1602,9 +1605,11 @@ export function renderBugReportModal(bm, totalW, totalH, opts = null) {
     const out = truncateVisible(s, innerW);
     return isAscii ? out.replaceAll('…', '...') : out;
   };
+  const fixHint = formatDoctorFixModalHint(bm, isAscii);
   const headerLines = [
     clipHeader(` ${theme.muted('Title:')} ${c.bold(theme.text(safeTitle))}`),
     clipHeader(` ${theme.muted('Source:')} ${theme.accent2(contextLabel)} ${theme.muted(sep)} ${diagBadge} ${theme.muted(sep)} ${guidBadge} ${theme.muted(sep)} ${ghBadge}`),
+    ...(fixHint ? [clipHeader(` ${theme.accent2(fixHint)}`)] : []),
   ];
 
   const isEditing = Boolean(bm?.editingDescription);

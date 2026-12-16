@@ -14,6 +14,7 @@ import {
 import { loadErrorInbox, resolveBugReportActiveContext } from '../error-inbox.js';
 import { cachedBugReportModule, loadBugReportModule } from '../default-services.js';
 import { getListForTab } from '../lists.js';
+import { advanceDoctorFixBugReportAfterSubmit, applyDoctorFixBugReportSwitch, getDoctorFixDescriptionKey, resolveDoctorFixBugReportInit } from '../doctor-verify.js';
 
 export class BugReportController {
   /** @param {import('../session.js').TuiSession} session */
@@ -146,9 +147,8 @@ export class BugReportController {
     const diagBundle = includeDiagnostics
       ? this.collectLiveDiagnostics({ diagnosticScope, contextKind: bugOpts.contextKind, item: bugOpts.item })
       : null;
-    const draftOpts = {
-      ...bugOpts,
-      includeDiagnostics,
+    const dfInit = resolveDoctorFixBugReportInit(bugOpts);
+    const draftOpts = { ...bugOpts, ...(dfInit.activeFailures ? { doctorFixFailures: dfInit.activeFailures } : {}), includeDiagnostics,
       diagnosticScope,
       ...(diagBundle ? { diagnosticsBundle: diagBundle } : {}),
       config: state.config,
@@ -203,8 +203,9 @@ export class BugReportController {
             : null,
       submitting: false,
       submittingAction: null,
-      statusMessage: null,
-      statusKind: null,
+      statusMessage: null, statusKind: null,
+      doctorFixAllFailures: dfInit.allFailures, doctorFixReportMode: dfInit.reportMode,
+      doctorFixFailureIndex: dfInit.failureIndex, doctorFixFiledIndices: [],
       view: bugOpts.view === 'errors' ? 'errors' : 'report',
       errorTabCount: bugOpts.view === 'errors' ? 0 : loadErrorInbox().entries.length,
     };
@@ -285,6 +286,7 @@ export class BugReportController {
     bm.description = rebuilt.description;
     bm.autoDescription = rebuilt.autoDescription;
     bm.userDescription = rebuilt.userDescription;
+    if (bm.doctorFixAllFailures) (bm.doctorFixUserDescriptions ||= {})[getDoctorFixDescriptionKey(bm)] = rebuilt.userDescription;
     bm.scrollOffset = 0;
     bm.statusKind = 'ok';
     bm.statusMessage = `Diagnostics: ${DIAGNOSTIC_SCOPE_LABELS[scope]}`;
@@ -352,6 +354,7 @@ export class BugReportController {
     bm.description = rebuilt.description;
     bm.autoDescription = rebuilt.autoDescription;
     bm.userDescription = rebuilt.userDescription;
+    if (bm.doctorFixAllFailures) (bm.doctorFixUserDescriptions ||= {})[getDoctorFixDescriptionKey(bm)] = rebuilt.userDescription;
     bm.scrollOffset = 0;
     bm.statusKind = 'ok';
     bm.statusMessage = nextIncludeGuid ? 'Environment GUID included in draft' : 'Environment GUID omitted from draft';
@@ -372,6 +375,16 @@ export class BugReportController {
       .catch(() => {});
   };
 
+  switchDoctorFixReport = (bm, nextMode, nextIndex) => {
+    const { state, screen, lifecycle } = this.session;
+    if (!bm || bm.submitting || state.bugReportModal !== bm) return;
+    const run = (mod) => { if (!lifecycle.exited && state.bugReportModal === bm && applyDoctorFixBugReportSwitch(mod, bm, nextMode, nextIndex)) screen.render(); };
+    if (cachedBugReportModule) run(cachedBugReportModule);
+    else loadBugReportModule().then(run).catch(() => { /* ignore lazy-load failure if modal closed */ });
+  };
+  toggleDoctorFixBugReportMode = (bm) => this.switchDoctorFixReport(bm, bm?.doctorFixReportMode === 'per-rule' ? 'consolidated' : 'per-rule', bm?.doctorFixFailureIndex || 0);
+  stepDoctorFixBugReportFailure = (bm, delta = 1) => this.switchDoctorFixReport(bm, 'per-rule', (bm?.doctorFixReportMode === 'per-rule' ? Number(bm.doctorFixFailureIndex) || 0 : delta > 0 ? -1 : 0) + (delta >= 0 ? 1 : -1));
+
   updateBugReportDescriptionWithMod = (bugReportMod, bm, nextDescription) => {
     const { state, screen } = this.session;
     if (!bm || state.bugReportModal !== bm) return;
@@ -386,6 +399,7 @@ export class BugReportController {
     bm.description = rebuilt.description;
     bm.autoDescription = rebuilt.autoDescription;
     bm.userDescription = rebuilt.userDescription;
+    if (bm.doctorFixAllFailures) (bm.doctorFixUserDescriptions ||= {})[getDoctorFixDescriptionKey(bm)] = rebuilt.userDescription;
     bm.editingDescription = false;
     bm.editBuffer = '';
     bm.scrollOffset = 0;
@@ -537,6 +551,11 @@ export class BugReportController {
       this.probeGhForBugReportWithMod(bugReportMod, bm);
       return;
     }
+    if (bm.doctorFixReportMode === 'per-rule' && Array.isArray(bm.doctorFixFiledIndices) && bm.doctorFixFiledIndices.includes(bm.doctorFixFailureIndex)) {
+      const msg = 'An issue has already been filed for this rule — press [→] to step to another rule';
+      bm.statusKind = 'info'; bm.statusMessage = msg; notices.setNotice('info', msg); screen.render();
+      return;
+    }
     if (bm.ghStatus !== 'ready') {
       const reason = bm.ghReason || (bm.ghStatus === 'checking' ? 'Still checking gh CLI' : 'gh CLI unavailable');
       const msg = `${reason} — press [o] to open in browser or [c] to copy`;
@@ -577,6 +596,11 @@ export class BugReportController {
     if (lifecycle.exited || controller.signal.aborted || res?.aborted) return;
     const stillActive = state.bugReportModal && state.bugReportModal.id === bm.id;
     if (res?.ok) {
+      if (stillActive && advanceDoctorFixBugReportAfterSubmit(bugReportMod, bm)) {
+        notices.setNotice('ok', `Created GitHub issue: ${res.issueUrl}`);
+        screen.render();
+        return;
+      }
       if (stillActive) {
         state.bugReportModal = null;
       }
