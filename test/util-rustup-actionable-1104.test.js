@@ -116,8 +116,8 @@ test('#1104 buildUtilityUpdateAction preserves PM-owned rustup and rejects cargo
   assert.equal(
     buildUtilityUpdateAction(RUSTUP_CANONICAL, 'brew', {
       platform: 'linux',
-      activePath: '/tmp/custom-brew/bin/rustup',
-      realpathSync: (p) => p,
+      activePath: '/opt/custom-brew/bin/rustup',
+      realpathSync: () => '/opt/custom-brew/Cellar/rustup/1.28.0/bin/rustup',
     }),
     null
   );
