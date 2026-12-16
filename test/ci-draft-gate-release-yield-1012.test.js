@@ -41,13 +41,19 @@ test('#1012: ci.yml triggers on ready_for_review and gates heavy macOS/E2E legs 
   const macos = jobBlock('test-macos', ciYml);
   assert.match(
     macos,
-    /\n {4}if: github\.event_name != 'merge_group' && needs\.changes\.outputs\.docs_only != 'true' && \(github\.event_name != 'pull_request' \|\| github\.event\.pull_request\.draft == false\)\n/
+    /\n {4}if: github\.event_name != 'merge_group' && github\.event_name != 'push' && needs\.changes\.outputs\.docs_only != 'true' && \(github\.event_name != 'pull_request' \|\| github\.event\.pull_request\.draft == false\)\n/
+  );
+
+  const windows = jobBlock('test-windows', ciYml);
+  assert.match(
+    windows,
+    /\n {4}if: needs\.changes\.outputs\.docs_only != 'true' && \(github\.event_name != 'pull_request' \|\| github\.event\.pull_request\.draft == false\)\n/
   );
 
   const hostile = jobBlock('hostile-env', ciYml);
   assert.match(
     hostile,
-    /\n {4}if: needs\.changes\.outputs\.docs_only != 'true' && needs\.changes\.outputs\.hostile_env_relevant != 'false' && \(github\.event_name != 'pull_request' \|\| github\.event\.pull_request\.draft == false\)\n/
+    /\n {4}if: github\.event_name != 'push' && needs\.changes\.outputs\.docs_only != 'true' && needs\.changes\.outputs\.hostile_env_relevant != 'false' && \(github\.event_name != 'pull_request' \|\| github\.event\.pull_request\.draft == false\)\n/
   );
 
   const prepublish = jobBlock('prepublish-e2e', ciYml);
@@ -56,8 +62,8 @@ test('#1012: ci.yml triggers on ready_for_review and gates heavy macOS/E2E legs 
     /\n {4}if: github\.event_name != 'merge_group' && \(github\.event_name != 'pull_request' \|\| \(github\.event\.pull_request\.draft == false && needs\.static-analysis\.outputs\.installer_changed == 'true'\)\)\n/
   );
 
-  // Fast Ubuntu + Windows + Fuzz Monkey feedback still runs on Draft PRs.
-  for (const fastJob of ['test', 'test-windows', 'fuzz-monkey-lifecycle']) {
+  // Fast Ubuntu + Fuzz Monkey feedback still runs on Draft PRs.
+  for (const fastJob of ['test', 'fuzz-monkey-lifecycle']) {
     const block = jobBlock(fastJob, ciYml);
     assert.doesNotMatch(block, /pull_request\.draft/, `${fastJob} should still run on Draft PRs`);
   }
@@ -122,6 +128,7 @@ test('#1012: CI Gate allows skipping macOS/hostile/prepublish only on Draft PRs 
         PR_DRAFT: 'false',
         DOCS_ONLY: 'false',
         HOSTILE_ENV_RELEVANT: 'true',
+        HOSTILE_LONG_PATH_RELEVANT: 'true',
         INSTALLER_CHANGED: 'true',
         ...overrides,
       },
@@ -130,23 +137,22 @@ test('#1012: CI Gate allows skipping macOS/hostile/prepublish only on Draft PRs 
     return res;
   };
 
-  // 1. Draft PR skipping heavy macOS / hostile-env / prepublish-e2e legs -> PASS
+  // 1. Draft PR skipping heavy macOS / Windows / hostile-env / prepublish-e2e legs -> PASS
   const draftPass = runGate({
     PR_DRAFT: 'true',
     RESULT_TEST_MACOS: 'skipped',
+    RESULT_TEST_WINDOWS: 'skipped',
     RESULT_HOSTILE_ENV: 'skipped',
     RESULT_INSTALLER: 'skipped',
-    RESULT_TEST_NODE20_COMPAT: 'skipped',
-    RESULT_TEST_NODE_LTS: 'skipped',
-    RESULT_FULL_E2E: 'skipped',
   });
   assert.equal(draftPass.status, 0, draftPass.stdout + draftPass.stderr);
 
-  // 2. Draft PR skipping fast required legs (test, test-windows, fuzz-monkey, static-analysis, changes) -> FAIL
-  for (const key of ['RESULT_CHANGES', 'RESULT_STATIC_ANALYSIS', 'RESULT_TEST', 'RESULT_TEST_WINDOWS', 'RESULT_FUZZ_MONKEY_LIFECYCLE']) {
+  // 2. Draft PR skipping fast required legs (test, fuzz-monkey, static-analysis, changes, security-lint) -> FAIL
+  for (const key of ['RESULT_CHANGES', 'RESULT_STATIC_ANALYSIS', 'RESULT_SECURITY_LINT', 'RESULT_TEST', 'RESULT_FUZZ_MONKEY_LIFECYCLE']) {
     const res = runGate({
       PR_DRAFT: 'true',
       RESULT_TEST_MACOS: 'skipped',
+      RESULT_TEST_WINDOWS: 'skipped',
       RESULT_HOSTILE_ENV: 'skipped',
       RESULT_INSTALLER: 'skipped',
       [key]: 'skipped',
@@ -155,7 +161,7 @@ test('#1012: CI Gate allows skipping macOS/hostile/prepublish only on Draft PRs 
   }
 
   // 3. Draft PR with failure or cancellation on heavy legs -> STILL FAIL
-  for (const key of ['RESULT_TEST_MACOS', 'RESULT_HOSTILE_ENV', 'RESULT_INSTALLER']) {
+  for (const key of ['RESULT_TEST_MACOS', 'RESULT_TEST_WINDOWS', 'RESULT_HOSTILE_ENV', 'RESULT_INSTALLER']) {
     for (const bad of ['failure', 'cancelled', '']) {
       const res = runGate({ PR_DRAFT: 'true', [key]: bad });
       assert.equal(res.status, 1, `Draft PR must reject ${key}=${bad}`);
@@ -164,19 +170,27 @@ test('#1012: CI Gate allows skipping macOS/hostile/prepublish only on Draft PRs 
 
   // 4. Ready PR (draft=false or missing/invalid PR_DRAFT) skipping any heavy leg -> FAIL
   for (const draftVal of ['false', '', 'yes', '1']) {
-    for (const key of ['RESULT_TEST_MACOS', 'RESULT_HOSTILE_ENV', 'RESULT_INSTALLER']) {
+    for (const key of ['RESULT_TEST_MACOS', 'RESULT_TEST_WINDOWS', 'RESULT_HOSTILE_ENV', 'RESULT_INSTALLER']) {
       const res = runGate({ PR_DRAFT: draftVal, [key]: 'skipped' });
       assert.equal(res.status, 1, `Ready PR (PR_DRAFT=${draftVal}) must reject skipped ${key}`);
     }
   }
 
   // 5. Non-PR events MUST ignore PR_DRAFT=true (fail-closed)
-  for (const event of ['push', 'workflow_dispatch']) {
-    for (const key of ['RESULT_TEST_MACOS', 'RESULT_HOSTILE_ENV', 'RESULT_INSTALLER']) {
-      const res = runGate({ EVENT_NAME: event, PR_DRAFT: 'true', [key]: 'skipped' });
-      assert.equal(res.status, 1, `${event} must never allow Draft skip for ${key}`);
-    }
+  // workflow_dispatch never allows skipping any leg; push only skips redundant macOS/hostile-env (never test-windows or prepublish-e2e).
+  for (const key of ['RESULT_TEST_MACOS', 'RESULT_TEST_WINDOWS', 'RESULT_HOSTILE_ENV', 'RESULT_INSTALLER']) {
+    const res = runGate({ EVENT_NAME: 'workflow_dispatch', PR_DRAFT: 'true', [key]: 'skipped' });
+    assert.equal(res.status, 1, `workflow_dispatch must never allow Draft skip for ${key}`);
   }
+  for (const key of ['RESULT_TEST_WINDOWS', 'RESULT_INSTALLER']) {
+    const res = runGate({ EVENT_NAME: 'push', PR_DRAFT: 'true', [key]: 'skipped' });
+    assert.equal(res.status, 1, `push must never allow Draft skip for ${key}`);
+  }
+  assert.equal(
+    runGate({ EVENT_NAME: 'push', RESULT_TEST_MACOS: 'skipped', RESULT_HOSTILE_ENV: 'skipped' }).status,
+    0,
+    'push: main permits skipping redundant test-macos and hostile-env'
+  );
   const mqHostileSkip = runGate({
     EVENT_NAME: 'merge_group',
     PR_DRAFT: 'true',
@@ -185,6 +199,14 @@ test('#1012: CI Gate allows skipping macOS/hostile/prepublish only on Draft PRs 
     RESULT_HOSTILE_ENV: 'skipped',
   });
   assert.equal(mqHostileSkip.status, 1, 'merge_group must ignore PR_DRAFT=true for hostile-env');
+  const mqWindowsSkip = runGate({
+    EVENT_NAME: 'merge_group',
+    PR_DRAFT: 'true',
+    RESULT_TEST_MACOS: 'skipped',
+    RESULT_INSTALLER: 'skipped',
+    RESULT_TEST_WINDOWS: 'skipped',
+  });
+  assert.equal(mqWindowsSkip.status, 1, 'merge_group must ignore PR_DRAFT=true for test-windows');
 });
 
 test('#1012: ci-yield-draft-runs validators reject unsafe URLs, slugs, workflows, and statuses', () => {

@@ -10,6 +10,7 @@ import {
   classifyChangedFiles,
   evaluateCiChanges,
   formatGithubOutputs,
+  isHostileLongPathRelevantPath,
   isValidCommitSha,
   main as runCiChangesCli,
   normalizeChangedPath,
@@ -84,6 +85,7 @@ test('#834: classifies pure docs, markdown, image, and man/hm.1 diffs as docs_on
     assert.equal(res.docs_only, true, `expected docs_only for ${JSON.stringify(files)}`);
     assert.equal(res.code_or_scripts, false);
     assert.equal(res.hostile_env_relevant, false);
+    assert.equal(res.hostile_long_path_relevant, false);
     assert.equal(res.workflows, false);
     assert.equal(res.fail_closed, false);
   }
@@ -139,6 +141,7 @@ test('#834: allowlisted static configs, types, and non-runtime scripts run runti
     assert.equal(res.docs_only, false, `must run runtime suites: ${JSON.stringify(files)}`);
     assert.equal(res.code_or_scripts, true);
     assert.equal(res.hostile_env_relevant, false, `may skip hostile-env: ${JSON.stringify(files)}`);
+    assert.equal(res.hostile_long_path_relevant, false, `may skip long-path hostile-env: ${JSON.stringify(files)}`);
     assert.equal(res.workflows, false);
     assert.equal(res.fail_closed, false);
   }
@@ -148,8 +151,67 @@ test('#834: allowlisted static configs, types, and non-runtime scripts run runti
   assert.equal(actionlintCfg.docs_only, false);
   assert.equal(actionlintCfg.code_or_scripts, true);
   assert.equal(actionlintCfg.hostile_env_relevant, false);
+  assert.equal(actionlintCfg.hostile_long_path_relevant, false);
   assert.equal(actionlintCfg.workflows, true);
   assert.equal(actionlintCfg.fail_closed, false);
+});
+
+test('#1087: hostile_long_path_relevant scopes Windows long-path leg to path, FS, backup, symlink, Windows-path, and hostile-env changes', () => {
+  const longPathCases = [
+    ['src/fs-safe.js'],
+    ['src/backup.js'],
+    ['src/backup-restore-path.js'],
+    ['src/auto-backup.js'],
+    ['src/atomic-stage.js'],
+    ['src/file-lock.js'],
+    ['src/physical-dir.js'],
+    ['src/platform.js'],
+    ['src/dotfiles.js'],
+    ['src/skill-roots.js'],
+    ['src/doctor/dangling-links.js'],
+    ['src/ecosystem/skill-link-context.js'],
+    ['src/node-win-paths.js'],
+    ['src/windows-file-operation.js'],
+    ['src/win-system-exe.js'],
+    ['src/doctor/fixers/mcp-windows-toml.js'],
+    ['src/tui/path-resolve.js'],
+    ['scripts/hostile-env-run.mjs'],
+    ['scripts/lib/hostile-env.mjs'],
+    ['scripts/install.ps1'],
+    ['packaging/winget/manifests/LittleDogInds.HarnessManager.installer.yaml'],
+    ['.github/workflows/hostile-env.yml'],
+    ['.github/workflows/ci.yml'],
+    ['test/hostile-env-652.test.js'],
+    ['test/backup-restore.test.js'],
+    ['test/fs-safe.test.js'],
+  ];
+
+  for (const files of longPathCases) {
+    const res = classifyChangedFiles(files);
+    assert.equal(res.hostile_env_relevant, true, `expected hostile_env_relevant for ${JSON.stringify(files)}`);
+    assert.equal(res.hostile_long_path_relevant, true, `expected hostile_long_path_relevant for ${JSON.stringify(files)}`);
+    assert.equal(isHostileLongPathRelevantPath(files[0]), true, files[0]);
+  }
+
+  const nonLongPathCases = [
+    ['src/tui/render.js'],
+    ['src/themes.js'],
+    ['src/ansi.js'],
+    ['src/text.js'],
+    ['src/cli/plain.js'],
+    ['src/diff-window.js'],
+    ['src/advisor.js'],
+    ['catalog/registry.json'],
+    ['.github/workflows/refresh-registry.yml'],
+    ['test/tui-render.test.js'],
+  ];
+
+  for (const files of nonLongPathCases) {
+    const res = classifyChangedFiles(files);
+    assert.equal(res.hostile_env_relevant, true, `expected hostile_env_relevant for ${JSON.stringify(files)}`);
+    assert.equal(res.hostile_long_path_relevant, false, `must not trigger long-path for ${JSON.stringify(files)}`);
+    assert.equal(isHostileLongPathRelevantPath(files[0]), false, files[0]);
+  }
 });
 
 test('#834: fails closed on empty lists, unrecognized files, code inside docs/man, and malformed paths', () => {
@@ -175,6 +237,7 @@ test('#834: fails closed on empty lists, unrecognized files, code inside docs/ma
     assert.equal(res.docs_only, false, `must fail closed: ${JSON.stringify(files)}`);
     assert.equal(res.code_or_scripts, true);
     assert.equal(res.hostile_env_relevant, true);
+    assert.equal(res.hostile_long_path_relevant, true);
     assert.equal(res.fail_closed, true, `expected fail_closed=true for ${JSON.stringify(files)}`);
   }
 });
@@ -201,6 +264,7 @@ test('#834: validates commit SHAs, path normalization, null-delimited diff parsi
     docs_only: true,
     code_or_scripts: false,
     hostile_env_relevant: false,
+    hostile_long_path_relevant: false,
     workflows: false,
     fail_closed: false,
     reason: 'docs-only\ndocs_only=false\r\ninjected',
@@ -208,9 +272,10 @@ test('#834: validates commit SHAs, path normalization, null-delimited diff parsi
     unrecognized: [],
   });
   const lines = formatted.trimEnd().split('\n');
-  assert.equal(lines.length, 6);
+  assert.equal(lines.length, 7);
   assert.equal(lines[0], 'docs_only=true');
-  assert.equal(lines[5], 'reason=docs-only docs_only=false injected');
+  assert.equal(lines[3], 'hostile_long_path_relevant=false');
+  assert.equal(lines[6], 'reason=docs-only docs_only=false injected');
 });
 
 test('#834: git integration handles PR merge commits, renames (--no-renames), Unicode paths, and merge_group diffs', () => {
@@ -282,6 +347,7 @@ test('#834: git integration handles PR merge commits, renames (--no-renames), Un
       assert.equal(res.docs_only, false);
       assert.equal(res.code_or_scripts, true);
       assert.equal(res.hostile_env_relevant, true);
+      assert.equal(res.hostile_long_path_relevant, true);
       assert.equal(res.fail_closed, false);
     }
 
@@ -290,6 +356,7 @@ test('#834: git integration handles PR merge commits, renames (--no-renames), Un
     assert.equal(unknown.fail_closed, true);
     assert.equal(unknown.docs_only, false);
     assert.equal(unknown.hostile_env_relevant, true);
+    assert.equal(unknown.hostile_long_path_relevant, true);
 
     // 7. CLI writes GITHUB_OUTPUT cleanly
     const ghOut = path.join(dir, 'github_output.txt');
@@ -304,6 +371,7 @@ test('#834: git integration handles PR merge commits, renames (--no-renames), Un
     assert.ok(written.includes('docs_only=true\n'));
     assert.ok(written.includes('code_or_scripts=false\n'));
     assert.ok(written.includes('hostile_env_relevant=false\n'));
+    assert.ok(written.includes('hostile_long_path_relevant=false\n'));
     assert.ok(written.includes('workflows=false\n'));
   } finally {
     rmTemp(dir);
@@ -329,7 +397,7 @@ test('#834: ci.yml has no top-level paths filter, defines internal changes job, 
   assert.ok(changes.includes('runs-on: ubuntu-slim'));
   assert.ok(changes.includes('persist-credentials: false'));
   assert.ok(changes.includes('fetch-depth: 0'));
-  for (const key of ['docs_only', 'code_or_scripts', 'hostile_env_relevant', 'workflows']) {
+  for (const key of ['docs_only', 'code_or_scripts', 'hostile_env_relevant', 'hostile_long_path_relevant', 'workflows']) {
     assert.ok(changes.includes(`${key}: \${{ steps.classify.outputs.${key} }}`), `changes must expose ${key}`);
   }
   assert.ok(changes.includes('run: node scripts/ci-changes.mjs'));
@@ -374,7 +442,14 @@ test('#834: CI Gate enforces fast-path, hostile-env, fail-closed, and output-val
       encoding: 'utf8',
       shell: false,
       timeout: 5000,
-      env: { ...baseEnv, INSTALLER_CHANGED: 'true', DOCS_ONLY: 'false', HOSTILE_ENV_RELEVANT: 'true', ...overrides },
+      env: {
+        ...baseEnv,
+        INSTALLER_CHANGED: 'true',
+        DOCS_ONLY: 'false',
+        HOSTILE_ENV_RELEVANT: 'true',
+        HOSTILE_LONG_PATH_RELEVANT: 'true',
+        ...overrides,
+      },
     });
     assert.ifError(run.error);
     return run;
@@ -396,6 +471,7 @@ test('#834: CI Gate enforces fast-path, hostile-env, fail-closed, and output-val
       EVENT_NAME: event,
       DOCS_ONLY: 'true',
       HOSTILE_ENV_RELEVANT: 'false',
+      HOSTILE_LONG_PATH_RELEVANT: 'false',
       RESULT_TEST: 'skipped',
       RESULT_TEST_MACOS: 'skipped',
       RESULT_TEST_WINDOWS: 'skipped',
@@ -415,6 +491,7 @@ test('#834: CI Gate enforces fast-path, hostile-env, fail-closed, and output-val
           EVENT_NAME: event,
           DOCS_ONLY: 'true',
           HOSTILE_ENV_RELEVANT: 'false',
+          HOSTILE_LONG_PATH_RELEVANT: 'false',
           RESULT_TEST: 'skipped',
           RESULT_TEST_MACOS: 'skipped',
           RESULT_TEST_WINDOWS: 'skipped',
@@ -432,6 +509,7 @@ test('#834: CI Gate enforces fast-path, hostile-env, fail-closed, and output-val
         EVENT_NAME: event,
         DOCS_ONLY: 'true',
         HOSTILE_ENV_RELEVANT: 'false',
+        HOSTILE_LONG_PATH_RELEVANT: 'false',
         RESULT_FUZZ_MONKEY_LIFECYCLE: bad,
       });
       assert.equal(fuzzBad.status, 1, `${event} docs-only RESULT_FUZZ_MONKEY_LIFECYCLE=${bad} must fail`);
@@ -443,6 +521,7 @@ test('#834: CI Gate enforces fast-path, hostile-env, fail-closed, and output-val
     EVENT_NAME: 'pull_request',
     DOCS_ONLY: 'false',
     HOSTILE_ENV_RELEVANT: 'false',
+    HOSTILE_LONG_PATH_RELEVANT: 'false',
     RESULT_HOSTILE_ENV: 'skipped',
   });
   assert.equal(nonHostilePass.status, 0, nonHostilePass.stdout);
@@ -451,6 +530,7 @@ test('#834: CI Gate enforces fast-path, hostile-env, fail-closed, and output-val
     EVENT_NAME: 'pull_request',
     DOCS_ONLY: 'false',
     HOSTILE_ENV_RELEVANT: 'false',
+    HOSTILE_LONG_PATH_RELEVANT: 'false',
     RESULT_TEST: 'skipped',
     RESULT_HOSTILE_ENV: 'skipped',
   });
@@ -460,6 +540,7 @@ test('#834: CI Gate enforces fast-path, hostile-env, fail-closed, and output-val
     EVENT_NAME: 'pull_request',
     DOCS_ONLY: 'false',
     HOSTILE_ENV_RELEVANT: 'false',
+    HOSTILE_LONG_PATH_RELEVANT: 'false',
     RESULT_FUZZ_MONKEY_LIFECYCLE: 'skipped',
     RESULT_HOSTILE_ENV: 'skipped',
   });
@@ -471,21 +552,25 @@ test('#834: CI Gate enforces fast-path, hostile-env, fail-closed, and output-val
     EVENT_NAME: 'pull_request',
     DOCS_ONLY: 'false',
     HOSTILE_ENV_RELEVANT: 'true',
+    HOSTILE_LONG_PATH_RELEVANT: 'false',
     RESULT_HOSTILE_ENV: 'skipped',
   });
   assert.equal(hostileSkippedOnCode.status, 1);
 
   // 4. push / workflow_dispatch MUST reject fast-path skips and inconsistent outputs
   for (const event of ['push', 'workflow_dispatch']) {
-    assert.equal(runGate({ EVENT_NAME: event, DOCS_ONLY: 'true', HOSTILE_ENV_RELEVANT: 'false' }).status, 1);
-    assert.equal(runGate({ EVENT_NAME: event, DOCS_ONLY: 'false', HOSTILE_ENV_RELEVANT: 'false' }).status, 1);
-    assert.equal(runGate({ EVENT_NAME: event, DOCS_ONLY: 'false', HOSTILE_ENV_RELEVANT: 'true' }).status, 0);
+    assert.equal(runGate({ EVENT_NAME: event, DOCS_ONLY: 'true', HOSTILE_ENV_RELEVANT: 'false', HOSTILE_LONG_PATH_RELEVANT: 'false' }).status, 1);
+    assert.equal(runGate({ EVENT_NAME: event, DOCS_ONLY: 'false', HOSTILE_ENV_RELEVANT: 'false', HOSTILE_LONG_PATH_RELEVANT: 'false' }).status, 1);
+    assert.equal(runGate({ EVENT_NAME: event, DOCS_ONLY: 'false', HOSTILE_ENV_RELEVANT: 'true', HOSTILE_LONG_PATH_RELEVANT: 'false' }).status, 1);
+    assert.equal(runGate({ EVENT_NAME: event, DOCS_ONLY: 'false', HOSTILE_ENV_RELEVANT: 'true', HOSTILE_LONG_PATH_RELEVANT: 'true' }).status, 0);
   }
 
   // 5. Invalid or inconsistent classifier outputs MUST FAIL
-  assert.equal(runGate({ EVENT_NAME: 'pull_request', DOCS_ONLY: '', HOSTILE_ENV_RELEVANT: 'false' }).status, 1);
-  assert.equal(runGate({ EVENT_NAME: 'pull_request', DOCS_ONLY: 'false', HOSTILE_ENV_RELEVANT: '' }).status, 1);
-  assert.equal(runGate({ EVENT_NAME: 'pull_request', DOCS_ONLY: 'true', HOSTILE_ENV_RELEVANT: 'true' }).status, 1);
+  assert.equal(runGate({ EVENT_NAME: 'pull_request', DOCS_ONLY: '', HOSTILE_ENV_RELEVANT: 'false', HOSTILE_LONG_PATH_RELEVANT: 'false' }).status, 1);
+  assert.equal(runGate({ EVENT_NAME: 'pull_request', DOCS_ONLY: 'false', HOSTILE_ENV_RELEVANT: '', HOSTILE_LONG_PATH_RELEVANT: 'false' }).status, 1);
+  assert.equal(runGate({ EVENT_NAME: 'pull_request', DOCS_ONLY: 'false', HOSTILE_ENV_RELEVANT: 'true', HOSTILE_LONG_PATH_RELEVANT: '' }).status, 1);
+  assert.equal(runGate({ EVENT_NAME: 'pull_request', DOCS_ONLY: 'true', HOSTILE_ENV_RELEVANT: 'true', HOSTILE_LONG_PATH_RELEVANT: 'false' }).status, 1);
+  assert.equal(runGate({ EVENT_NAME: 'pull_request', DOCS_ONLY: 'false', HOSTILE_ENV_RELEVANT: 'false', HOSTILE_LONG_PATH_RELEVANT: 'true' }).status, 1);
 });
 
 test('#834: docs/ci.md documents the changed-files fast-path, buckets, fail-closed policy, and hostile-env policy', () => {
@@ -496,6 +581,7 @@ test('#834: docs/ci.md documents the changed-files fast-path, buckets, fail-clos
     '`docs_only`',
     '`code_or_scripts`',
     '`hostile_env_relevant`',
+    '`hostile_long_path_relevant`',
     '`workflows`',
     '`man/hm.1`',
     'fail-closed',

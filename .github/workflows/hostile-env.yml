@@ -2,6 +2,12 @@ name: Hostile env
 
 on:
   workflow_call:
+    inputs:
+      include_long_path:
+        description: 'Include the Windows long-path leg (MAX_PATH > 260) in the matrix.'
+        required: false
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -17,12 +23,18 @@ jobs:
         include: >-
           ${{ fromJSON(github.event_name == 'merge_group'
             && '[{"name":"ubuntu","os":"ubuntu-latest","args":""}]'
-            || '[
-              {"name":"ubuntu","os":"ubuntu-latest","args":""},
-              {"name":"macos","os":"macos-latest","args":""},
-              {"name":"windows","os":"windows-latest","args":""},
-              {"name":"windows long path","os":"windows-latest","args":"--long-path"}
-            ]') }}
+            || (inputs.include_long_path
+              && '[
+                {"name":"ubuntu","os":"ubuntu-latest","args":""},
+                {"name":"macos","os":"macos-latest","args":""},
+                {"name":"windows","os":"windows-latest","args":""},
+                {"name":"windows long path","os":"windows-latest","args":"--long-path"}
+              ]'
+              || '[
+                {"name":"ubuntu","os":"ubuntu-latest","args":""},
+                {"name":"macos","os":"macos-latest","args":""},
+                {"name":"windows","os":"windows-latest","args":""}
+              ]')) }}
 
     steps:
       - name: Checkout repository

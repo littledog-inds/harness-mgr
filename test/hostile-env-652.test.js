@@ -130,7 +130,7 @@ test('#652: hostile-env CI leg and pre-publish E2E are declared, gated, and docu
   assert.ok(docs.includes('npm run test:hostile') && docs.includes('npm run test:prepublish'));
 });
 
-test('#748: CI and nightly QA use the same hostile suite, with only Ubuntu in the merge queue', () => {
+test('#748, #1087: CI and nightly QA use the same hostile suite, scoping long-path via include_long_path and keeping Ubuntu in merge_group', () => {
   const workflow = (name) => read('.github', 'workflows', name);
   const ci = workflow('ci.yml');
   const nightly = workflow('nightly-qa.yml');
@@ -141,24 +141,25 @@ test('#748: CI and nightly QA use the same hostile suite, with only Ubuntu in th
   assert.match(nightly, /\n  schedule:\n    - cron:/);
   assert.match(
     ci,
-    /\n  hostile-env:(?: #[^\n]*)?\n    needs: changes\n    if: needs\.changes\.outputs\.docs_only != 'true' && needs\.changes\.outputs\.hostile_env_relevant != 'false' && \(github\.event_name != 'pull_request' \|\| github\.event\.pull_request\.draft == false\)\n    uses: \.\/\.github\/workflows\/hostile-env\.yml\n(?=\n  \S)/
+    /\n  hostile-env:(?: #[^\n]*)?\n    needs: changes\n    if: github\.event_name != 'push' && needs\.changes\.outputs\.docs_only != 'true' && needs\.changes\.outputs\.hostile_env_relevant != 'false' && \(github\.event_name != 'pull_request' \|\| github\.event\.pull_request\.draft == false\)\n    uses: \.\/\.github\/workflows\/hostile-env\.yml\n    with:\n      include_long_path: \$\{\{ github\.event_name != 'pull_request' \|\| needs\.changes\.outputs\.hostile_long_path_relevant == 'true' \|\| needs\.changes\.outputs\.fail_closed == 'true' \}\}\n(?=\n  \S)/
   );
   assert.match(nightly, /\n  hostile-env:(?: #[^\n]*)?\n    uses: \.\/\.github\/workflows\/hostile-env\.yml\n(?=\n  \S)/);
-  assert.match(hostile, /\n  workflow_call:\n/);
+  assert.match(hostile, /\n  workflow_call:\n    inputs:\n      include_long_path:\n[\s\S]*?type: boolean\n        default: true\n/);
   assert.match(hostile, /runs-on: \$\{\{ matrix\.os \}\}/);
   assert.ok(hostile.includes('HOSTILE_ARGS: ${{ matrix.args }}'));
   assert.ok(hostile.includes('npm run test:hostile -- "${HOSTILE_ARGS}"'));
   assert.match(hostile, /npm run test:hostile\n/);
-  const matrix = hostile.match(/include: >-\s+\$\{\{ fromJSON\(github\.event_name == 'merge_group'\s+&& '([^']+)'\s+\|\| '([^']+)'\) \}\}/);
+  const matrix = hostile.match(
+    /include: >-\s+\$\{\{ fromJSON\(github\.event_name == 'merge_group'\s+&& '([^']+)'\s+\|\| \(inputs\.include_long_path\s+&& '([^']+)'\s+\|\| '([^']+)'\)\) \}\}/
+  );
   assert.ok(matrix, 'select the include list before Actions allocates runners');
   const ubuntu = { name: 'ubuntu', os: 'ubuntu-latest', args: '' };
+  const macos = { name: 'macos', os: 'macos-latest', args: '' };
+  const windows = { name: 'windows', os: 'windows-latest', args: '' };
+  const windowsLongPath = { name: 'windows long path', os: 'windows-latest', args: '--long-path' };
   assert.deepEqual(JSON.parse(matrix[1]), [ubuntu]);
-  assert.deepEqual(JSON.parse(matrix[2]), [
-    ubuntu,
-    { name: 'macos', os: 'macos-latest', args: '' },
-    { name: 'windows', os: 'windows-latest', args: '' },
-    { name: 'windows long path', os: 'windows-latest', args: '--long-path' },
-  ]);
+  assert.deepEqual(JSON.parse(matrix[2]), [ubuntu, macos, windows, windowsLongPath]);
+  assert.deepEqual(JSON.parse(matrix[3]), [ubuntu, macos, windows]);
 });
 
 test('#652: a hook under a home with $, quotes, and spaces still gets its CRLF shebang check', () => {

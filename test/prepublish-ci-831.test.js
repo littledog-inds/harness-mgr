@@ -79,7 +79,7 @@ test('#831: CI Gate rejects failed, cancelled and missing installer results, and
     ['push', '', 'skipped', 1], ['workflow_dispatch', '', 'skipped', 1],
   ]) {
     const res = runStep(script, undefined, {
-      ...passing, DOCS_ONLY: 'false', HOSTILE_ENV_RELEVANT: 'true', EVENT_NAME: event, INSTALLER_CHANGED: changed, RESULT_INSTALLER: result,
+      ...passing, DOCS_ONLY: 'false', HOSTILE_ENV_RELEVANT: 'true', HOSTILE_LONG_PATH_RELEVANT: 'true', EVENT_NAME: event, INSTALLER_CHANGED: changed, RESULT_INSTALLER: result,
     });
     assert.equal(res.status, expected, res.stdout + res.stderr);
   }
