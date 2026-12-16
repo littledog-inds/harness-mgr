@@ -25,22 +25,25 @@ test('#498: link check runs weekly and on demand, never on pull requests or push
   assert.doesNotMatch(yml, /^ {2}(pull_request|pull_request_target|push|merge_group):/m);
 });
 
-test('#498: link check uses a SHA-pinned lychee-action with read-only permissions', () => {
+test('#498/#984: link check calls SHA-pinned link-check-reusable.yml with read-only permissions', () => {
   const yml = workflow();
-  assert.match(yml, /uses: lycheeverse\/lychee-action@[0-9a-f]{40} # v\d+\.\d+\.\d+$/m);
+  assert.match(
+    yml,
+    /uses: littledog-inds\/\.github\/\.github\/workflows\/link-check-reusable\.yml@[0-9a-f]{40} # v\d+\.\d+\.\d+$/m,
+  );
   assert.match(yml, /^permissions:\n {2}contents: read\n/m);
-  assert.doesNotMatch(yml, /: write\b/);
+  assert.doesNotMatch(yml, /: write\b|secrets:\s*inherit/);
 });
 
 test('#498: link check covers the three targets, loads the config, and fails into the job summary', () => {
-  const args = /^ {10}args: (.+)$/m.exec(workflow())?.[1] ?? '';
+  const args = /^ {6}args: (.+)$/m.exec(workflow())?.[1] ?? '';
   // lychee only auto-loads `lychee.toml`, so the dotfile must be named explicitly.
   assert.match(args, /--config \.lychee\.toml /);
   for (const target of ['README.md', "'docs/**/*.md'", 'catalog/registry.json']) {
     assert.ok(args.split(/\s+/).includes(target), `args must include ${target}`);
   }
-  assert.match(workflow(), /^ {10}fail: true$/m);
-  assert.match(workflow(), /^ {10}jobSummary: true$/m);
+  assert.match(workflow(), /^ {6}fail: true$/m);
+  assert.match(workflow(), /^ {6}job_summary: true$/m);
 });
 
 test('#498: lychee config bounds timeouts and retries and tolerates rate limiting', () => {

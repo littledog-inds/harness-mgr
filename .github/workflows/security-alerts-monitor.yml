@@ -13,35 +13,19 @@ concurrency:
 
 jobs:
   monitor:
-    name: Track open security alerts
-    # Always run the script from main: this job holds issues: write and an optional PAT.
+    # Always run from main: this job holds issues: write and an optional PAT.
     if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
     permissions:
       contents: read
       issues: write
       security-events: read
       vulnerability-alerts: read
-    # Holds SECURITY_ALERTS_TOKEN. Restrict this environment to main in the repository settings.
-    environment: security-monitor
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Setup Node.js 26
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '26'
-
-      - name: Sync the security alerts tracking issue
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Optional fine-grained PAT with "Secret scanning alerts: read". GITHUB_TOKEN cannot read them.
-          # scripts/security-alerts-monitor.mjs queries both default provider and generic/non-provider
-          # secret_type patterns (#1006); keep org-level security-alerts-monitor-reusable.yml (#984) in sync.
-          SECURITY_ALERTS_TOKEN: ${{ secrets.SECURITY_ALERTS_TOKEN }}
-        run: node scripts/security-alerts-monitor.mjs
+    uses: littledog-inds/.github/.github/workflows/security-alerts-monitor-reusable.yml@7457ef4cc8dfde10f633f3f5761c3cea3478e834 # v1.2.0
+    with:
+      helper_ref: '7457ef4cc8dfde10f633f3f5761c3cea3478e834'
+      environment: 'security-monitor'
+      default_branch: 'main'
+      issue_labels: 'type: chore,priority: P1,area: cli'
+      issue_assignees: 'ookla-ariel-ride'
+    secrets:
+      SECURITY_ALERTS_TOKEN: ${{ secrets.SECURITY_ALERTS_TOKEN }}

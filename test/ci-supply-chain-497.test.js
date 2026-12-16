@@ -145,48 +145,62 @@ test('#497: no checkout persists credentials and release jobs restore no package
   assert.deepEqual(stepsMissingFalse(publishHalf, 'actions/setup-node', 'package-manager-cache'), []);
 });
 
-test('#497: scorecard.yml runs on main and weekly, and uploads SARIF without publishing', () => {
+test('#497/#984: scorecard.yml runs on main and weekly via SHA-pinned scorecard-reusable.yml', () => {
   const yml = workflow('scorecard.yml');
   assert.match(yml, /\n {2}push:\n {4}branches: \[main\]\n/);
   assert.match(yml, /\n {2}schedule:\n {4}- cron: '\d+ \d+ \* \* \d'\n/);
-  assert.doesNotMatch(yml, /pull_request/);
-  assert.match(yml, /\npermissions:\n {2}contents: read\n/);
-  assert.match(yml, /security-events: write/);
-  assert.match(yml, /uses: ossf\/scorecard-action@[0-9a-f]{40} /);
-  assert.match(yml, /results_format: sarif/);
-  assert.match(yml, /publish_results: false/);
-  assert.doesNotMatch(yml, /id-token: write/);
-  assert.match(yml, /uses: github\/codeql-action\/upload-sarif@[0-9a-f]{40} /);
+  assert.doesNotMatch(yml, /pull_request|id-token: write|secrets:\s*inherit/);
+  assert.match(yml, /\npermissions: \{\}\n/);
+  assert.match(yml, /\n {6}contents: read\n/);
+  assert.match(yml, /\n {6}security-events: write\n/);
+  assert.match(
+    yml,
+    /uses: littledog-inds\/\.github\/\.github\/workflows\/scorecard-reusable\.yml@[0-9a-f]{40} # v\d+\.\d+\.\d+$/m,
+  );
 });
 
 for (const name of ['zizmor.yml', 'actionlint.yml']) {
-  test(`#497: ${name} runs on pull requests that touch workflows, without privileged triggers`, () => {
+  test(`#497/#984: ${name} runs on pull requests that touch workflows via SHA-pinned org reusable without privileged triggers`, () => {
     const yml = workflow(name);
+    const stem = name.replace(/\.yml$/, '');
     assert.match(yml, /\n {2}pull_request:\n {4}paths:\n(?: {6}- .*\n)*? {6}- '\.github\/workflows\/\*\*'\n/);
-    assert.doesNotMatch(yml, /pull_request_target|continue-on-error/);
-    assert.match(yml, /\npermissions:\n {2}contents: read\n/);
+    assert.doesNotMatch(yml, /pull_request_target|continue-on-error|secrets:\s*inherit/);
+    assert.match(yml, /\npermissions: \{\}\n/);
+    assert.match(yml, /\n {6}contents: read\n/);
+    assert.match(
+      yml,
+      new RegExp(`uses: littledog-inds/\\.github/\\.github/workflows/${stem}-reusable\\.yml@[0-9a-f]{40} # v\\d+\\.\\d+\\.\\d+$`, 'm'),
+    );
   });
 }
 
-test('#497: zizmor uploads SARIF and also fails the check on findings', () => {
+test('#497/#984: zizmor.yml enables SARIF upload with minimal job permissions', () => {
   const yml = workflow('zizmor.yml');
-  assert.match(yml, /security-events: write/);
-  const steps = stepsUsing(yml, 'zizmorcore/zizmor-action');
-  // SARIF mode exits 0 on findings, so a second plain-output step is the gate.
-  assert.equal(steps.length, 2);
-  assert.match(steps[0], /advanced-security: true/);
-  assert.match(steps[1], /advanced-security: false/);
-  assert.match(steps[1], /if: \$\{\{ !cancelled\(\) \}\}/);
-  for (const step of steps) assert.match(step, /version: \d+\.\d+\.\d+\n/);
+  assert.match(yml, /\n {6}security-events: write\n/);
+  assert.match(yml, /\n {6}upload_sarif: true\n/);
 });
 
-test('#497: actionlint verifies the checksum before it runs the downloaded binary', () => {
-  const yml = workflow('actionlint.yml');
-  assert.match(yml, /ACTIONLINT_VERSION: \d+\.\d+\.\d+\n/);
-  assert.match(yml, /ACTIONLINT_SHA256: [0-9a-f]{64}\n/);
-  assert.match(yml, /set -euo pipefail/);
-  const check = yml.indexOf('sha256sum -c -');
-  assert.ok(check > 0 && check < yml.indexOf('tar -xzf'), 'checksum must be checked before extraction');
+test('#497/#984: dependency-review.yml calls dependency-review-reusable.yml with zero-dep guard and preserves required check name', () => {
+  const yml = workflow('dependency-review.yml');
+  assert.match(yml, /\npermissions: \{\}\n/);
+  assert.match(
+    yml,
+    /uses: littledog-inds\/\.github\/\.github\/workflows\/dependency-review-reusable\.yml@[0-9a-f]{40} # v\d+\.\d+\.\d+$/m,
+  );
+  assert.match(yml, /\n {6}forbid_runtime_deps: true\n/);
+  assert.match(yml, /\n {4}name: Dependency Review & Zero-Dep Guard\n/);
+  assert.match(yml, /\n {4}needs: \[review\]\n/);
+  assert.match(yml, /\n {4}if: always\(\)\n/);
+  assert.doesNotMatch(yml, /secrets:\s*inherit/);
+});
+
+test('#983/#984: no workflow uses secrets: inherit and pr-ac-gate.yml grants checks/statuses read', () => {
+  for (const name of workflows) {
+    assert.doesNotMatch(workflow(name), /^\s*secrets:\s*inherit\b/m, `${name} must never use secrets: inherit`);
+  }
+  const acGate = workflow('pr-ac-gate.yml');
+  assert.match(acGate, /\n {6}checks: read\n/);
+  assert.match(acGate, /\n {6}statuses: read\n/);
 });
 
 test('#497: actionlint ignores stay scoped to the two scopes it does not know', () => {
@@ -211,10 +225,13 @@ test('#497: docs/ci.md documents the three new workflows', () => {
   }
 });
 
-test('#612: secrets.yml checks out the default ref and never the PR head', () => {
-  const steps = stepsUsing(workflow('secrets.yml'), 'actions/checkout');
-  assert.equal(steps.length, 1);
-  assert.doesNotMatch(steps[0], /^\s+(?:ref|repository):/m);
+test('#612/#984: secrets.yml never checks out PR code and delegates to SHA-pinned secrets-reusable.yml', () => {
+  const yml = workflow('secrets.yml');
+  assert.equal(stepsUsing(yml, 'actions/checkout').length, 0);
+  assert.match(
+    yml,
+    /uses: littledog-inds\/\.github\/\.github\/workflows\/secrets-reusable\.yml@[0-9a-f]{40} # v\d+\.\d+\.\d+$/m,
+  );
 });
 
 test('#612: workflow tool installs use npm ci with exact, hashed lockfiles', () => {

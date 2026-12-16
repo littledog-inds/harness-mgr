@@ -43,7 +43,6 @@ export const NON_HOSTILE_SCRIPTS = new Set([
   'scripts/generate-trust-index.mjs',
   'scripts/lint.mjs',
   'scripts/qa-ux-review.mjs',
-  'scripts/security-alerts-monitor.mjs',
   'scripts/size-ratchet.mjs',
   'scripts/typecheck.mjs',
   'scripts/ux-check.mjs',

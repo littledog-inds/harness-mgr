@@ -27,7 +27,6 @@ concurrency:
 
 jobs:
   rebalance:
-    name: Rebalance release milestones
     # Always run from main and strictly gate /apply-milestones to trusted maintainer login + stable account ID.
     if: >-
       github.ref == 'refs/heads/main' &&
@@ -41,46 +40,20 @@ jobs:
           github.event.comment.user.id == 42082417)) &&
         (github.event.comment.body == '/apply-milestones' ||
          startsWith(github.event.comment.body, '/apply-milestones '))))
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
     permissions:
       contents: read
       issues: write
+      pull-requests: read
       models: read
-    # Optional ANTHROPIC_API_KEY secret can be scoped to this environment in repository settings.
-    environment: milestone-rebalancer
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Setup Node.js 26
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '26'
-
-      - name: Run milestone rebalancer
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          MILESTONE_REBALANCE_APPLY: ${{ vars.MILESTONE_REBALANCE_APPLY }}
-          EVENT_NAME: ${{ github.event_name }}
-          INPUT_MODE: ${{ inputs.mode }}
-          INPUT_DRY_RUN: ${{ inputs.dry_run }}
-          ISSUE_NUMBER: ${{ github.event.issue.number }}
-        run: |
-          ARGS=()
-          if [ "$EVENT_NAME" = "issue_comment" ]; then
-            ARGS+=(--apply-comment --issue "$ISSUE_NUMBER")
-          elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            if [ -n "$INPUT_MODE" ]; then
-              ARGS+=(--mode "$INPUT_MODE")
-            fi
-            if [ "$INPUT_DRY_RUN" = "true" ]; then
-              ARGS+=(--dry-run)
-            fi
-          fi
-          node scripts/milestone-rebalance.mjs "${ARGS[@]}"
-
+    uses: littledog-inds/.github/.github/workflows/milestone-rebalance-reusable.yml@7457ef4cc8dfde10f633f3f5761c3cea3478e834 # v1.2.0
+    with:
+      helper_ref: '7457ef4cc8dfde10f633f3f5761c3cea3478e834'
+      mode: ${{ github.event_name == 'issue_comment' && 'apply-comment' || (github.event_name == 'workflow_dispatch' && inputs.mode || '') }}
+      dry_run: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
+      issue_number: ${{ github.event_name == 'issue_comment' && format('{0}', github.event.issue.number) || '' }}
+      comment_id: ${{ github.event_name == 'issue_comment' && format('{0}', github.event.comment.id) || '' }}
+      budget_path: '.github/milestone-budget.json'
+      apply_enabled: ${{ vars.MILESTONE_REBALANCE_APPLY == 'true' }}
+      default_branch: 'main'
+    secrets:
+      anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}

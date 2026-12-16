@@ -5,45 +5,34 @@ on:
   merge_group:
     types: [checks_requested]
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  review:
+    permissions:
+      contents: read
+    uses: littledog-inds/.github/.github/workflows/dependency-review-reusable.yml@7457ef4cc8dfde10f633f3f5761c3cea3478e834 # v1.2.0
+    with:
+      fail_on_severity: moderate
+      forbid_runtime_deps: true
+
   dependency-review:
     name: Dependency Review & Zero-Dep Guard
+    needs: [review]
+    if: always()
     runs-on: ubuntu-slim
-    timeout-minutes: 10
-
+    timeout-minutes: 5
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Run GitHub Dependency Review
-        if: github.event_name == 'pull_request'
-        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
-        with:
-          fail-on-severity: moderate
-
-      - name: Verify zero runtime npm dependencies
+      - name: Verify Dependency Review passed
+        env:
+          REVIEW_RESULT: ${{ needs.review.result }}
         run: |
-          # shellcheck disable=SC2016 # single quotes are intentional: the text must not expand
-          node -e '
-            const fs = require("node:fs");
-            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
-            const bad = ["dependencies", "optionalDependencies", "peerDependencies", "bundleDependencies", "bundledDependencies"]
-              .filter((field) => {
-                const v = pkg[field];
-                return Array.isArray(v) ? v.length > 0 : v && typeof v === "object" && Object.keys(v).length > 0;
-              });
-            if (bad.length > 0) {
-              console.error(`Zero-dependency invariant violated: non-empty ${bad.join(", ")}`);
-              process.exit(1);
-            }
-            console.log("Zero runtime/peer/optional/bundled dependencies verified.");
-          '
+          set -euo pipefail
+          if [ "$REVIEW_RESULT" != "success" ]; then
+            echo "Dependency Review reusable job finished with result: ${REVIEW_RESULT}" >&2
+            exit 1
+          fi
