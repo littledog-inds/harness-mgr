@@ -52,11 +52,15 @@ export function collectTargets({ registry, harnesses, exemptions = VERSION_EXEMP
   for (const h of harnesses || []) {
     const src = h?.latestSource;
     const type = src?.type;
+    const ghReleaseRepo = type === 'github' ? str(src.repo) : null;
     if (type === 'npm') add('npm', str(src.pkg), h.id, true);
     else if (type === 'pypi') add('pypi', str(src.pkg), h.id, true);
-    else if (type === 'github') add('github-release', str(src.repo), h.id, true);
+    else if (ghReleaseRepo) add('github-release', ghReleaseRepo, h.id, true);
     for (const p of h?.npmPackages || []) add('npm', str(p), h.id);
-    add('github-repo', str(h?.githubRepo), h.id);
+    const ghRepo = str(h?.githubRepo);
+    if (ghRepo && (!ghReleaseRepo || ghRepo.toLowerCase() !== ghReleaseRepo.toLowerCase())) {
+      add('github-repo', ghRepo, h.id);
+    }
   }
   for (const cat of REGISTRY_CATEGORIES) {
     for (const e of registry?.[cat] || []) {

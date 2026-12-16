@@ -299,7 +299,7 @@
       "popularRank": 8,
       "stars": null,
       "addedAt": "2026-09-01",
-      "homepage": "https://block.github.io/goose",
+      "homepage": "https://goose-docs.ai/",
       "platforms": [
         "win32",
         "darwin",
@@ -2453,8 +2453,8 @@
         "supabase-mcp"
       ],
       "npmPkg": "@supabase/mcp-server-supabase",
-      "githubRepo": "supabase-community/supabase-mcp",
-      "homepage": "https://github.com/supabase-community/supabase-mcp",
+      "githubRepo": "supabase/mcp",
+      "homepage": "https://github.com/supabase/mcp",
       "platforms": [
         "win32",
         "darwin",
@@ -2562,8 +2562,8 @@
         "sentry-mcp"
       ],
       "npmPkg": "@sentry/mcp-server",
-      "githubRepo": "getsentry/sentry-mcp",
-      "homepage": "https://github.com/getsentry/sentry-mcp",
+      "githubRepo": "getsentry/toolkit",
+      "homepage": "https://github.com/getsentry/toolkit",
       "platforms": [
         "win32",
         "darwin",
@@ -2612,8 +2612,8 @@
         "firecrawl-mcp"
       ],
       "npmPkg": "firecrawl-mcp",
-      "githubRepo": "mendableai/firecrawl-mcp-server",
-      "homepage": "https://github.com/mendableai/firecrawl-mcp-server",
+      "githubRepo": "firecrawl/firecrawl-mcp-server",
+      "homepage": "https://github.com/firecrawl/firecrawl-mcp-server",
       "platforms": [
         "win32",
         "darwin",
