@@ -55,16 +55,36 @@ export function checkHarnessUpdate({ id, before, after, claimedOk, target, comma
   return out;
 }
 
+const matchesDroppedPm = (cmd, ownPm, isWin) =>
+  Boolean(ownPm) && (isWin ? String(cmd).toLowerCase() === ownPm.toLowerCase() : String(cmd) === ownPm);
+
+const normalizeDroppedPmMap = (droppedPms) => {
+  const map = new Map();
+  if (droppedPms instanceof Map) {
+    for (const [k, v] of droppedPms.entries()) {
+      if (typeof k === 'string' && k && typeof v === 'string' && v) map.set(k, v);
+    }
+    return map;
+  }
+  if (droppedPms && typeof droppedPms === 'object') {
+    for (const [k, v] of Object.entries(droppedPms)) {
+      if (k && typeof v === 'string' && v) map.set(k, v);
+    }
+  }
+  return map;
+};
+
 /**
  * `hm update --all`: every harness that was seeded downlevel (derived non-circularly from
  * `seededVersions` when provided, never trusting hm's own `outdated` flag) must report outdated,
  * expose either an executable `updateAction` or actionable `updateGuidance`, appear in `results`
  * (or `manualTargets`), and hold up under `checkHarnessUpdate`.
  *
- * @param {{ json: any, code: number | null, before: Map<string, any>, after: Map<string, any>, target: string, seeded: Set<string>, seededVersions?: Map<string, string> | Array<{ id: string, from: string }>, isCommandAvailable?: ((cmd: string) => boolean) | null }} o
+ * @param {{ json: any, code: number | null, before: Map<string, any>, after: Map<string, any>, target: string, seeded: Set<string>, seededVersions?: Map<string, string> | Array<{ id: string, from: string }>, isCommandAvailable?: ((cmd: string) => boolean) | null, droppedPms?: Map<string, string> | Record<string, string> | null, platform?: string }} o
  */
-export function checkUpdateAll({ json, code, before, after, target, seeded, seededVersions = null, isCommandAvailable = null }) {
+export function checkUpdateAll({ json, code, before, after, target, seeded, seededVersions = null, isCommandAvailable = null, droppedPms = null, platform = process.platform }) {
   const command = 'hm update --all';
+  const isWin = platform === 'win32';
   const out = [];
   const results = Array.isArray(json?.results) ? json.results : null;
   if (!results) return [{ id: 'update-bad-json', kind: 'harness', item: '', command, detail: `hm update --all --json exited ${code} without a results array` }];
@@ -80,8 +100,29 @@ export function checkUpdateAll({ json, code, before, after, target, seeded, seed
   // Non-circular check: derive expected outdated harnesses from seeded versions vs target.
   if (seededMap && seededMap.size > 0) {
     const statusList = [...before.values()];
-    const seededList = [...seededMap.entries()].map(([id, from]) => ({ id, kind: 'harness', from, target }));
-    out.push(...checkSeededDownlevelActionability({ seeded: seededList, statusJson: { harnesses: statusList }, target, isCommandAvailable, command }));
+    const droppedPmMap = normalizeDroppedPmMap(droppedPms);
+    const activeList = [];
+    for (const [id, from] of seededMap.entries()) {
+      const ownPm = droppedPmMap.get(id);
+      if (ownPm && typeof isCommandAvailable === 'function') {
+        const allowOwnPm = (cmd) => isCommandAvailable(cmd) || matchesDroppedPm(cmd, ownPm, isWin);
+        out.push(
+          ...checkSeededDownlevelActionability({
+            seeded: [{ id, kind: 'harness', from, target }],
+            statusJson: { harnesses: statusList },
+            target,
+            isCommandAvailable: allowOwnPm,
+            platform,
+            command,
+          })
+        );
+      } else {
+        activeList.push({ id, kind: 'harness', from, target });
+      }
+    }
+    if (activeList.length > 0) {
+      out.push(...checkSeededDownlevelActionability({ seeded: activeList, statusJson: { harnesses: statusList }, target, isCommandAvailable, platform, command }));
+    }
   }
 
   // `manualTargets` is for harnesses with no update command; an updatable one must be in `results`.
