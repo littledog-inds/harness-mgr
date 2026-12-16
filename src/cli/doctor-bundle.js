@@ -96,7 +96,6 @@ export async function runDoctorExportCli(ctx, deps = {}) {
 
   let diagnostics = deps.diagnostics || null;
   let harnesses = deps.harnesses || [];
-  let ecosystem = deps.ecosystem || null;
   let liveProbes = diagnostics?.liveProbes || null;
   let nativeDoctors = Array.isArray(deps.nativeDoctors) ? deps.nativeDoctors : null;
   let projectAudit = deps.projectAudit || null;
@@ -129,7 +128,7 @@ export async function runDoctorExportCli(ctx, deps = {}) {
     ]);
     harnesses = scanned.harnesses || [];
     attachDiskFootprints(harnesses);
-    ecosystem = scanEcosystem({ installedHarnesses: harnesses, probeLspVersions: false, cwd: targetCwd });
+    const ecosystem = deps.ecosystem || scanEcosystem({ installedHarnesses: harnesses, probeLspVersions: false, cwd: targetCwd });
     diagnostics = runDoctorDiagnostics({
       harnesses,
       artifacts: scanned.artifacts || [],

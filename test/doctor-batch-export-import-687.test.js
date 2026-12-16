@@ -1397,11 +1397,22 @@ test('#687 Round-3 regressions: per-kind batch backup targets, workspace-under-h
       errorEntries: [],
     });
     assert.equal(corpUrlBundle.redactionSelfCheck.passed, true, `Corp URL bundle must pass self-check: ${corpUrlBundle.redactionSelfCheck.summary}`);
-    assert.equal(corpUrlBundle.jsonText.includes('acmecorp.io'), false);
-    assert.equal(corpUrlBundle.jsonText.includes('acme-corp.com'), false);
-    assert.equal(corpUrlBundle.jsonText.includes('code.acme.com'), false);
+    const corpFinding = corpUrlBundle.bundle.findings[0];
+    assert.equal(corpFinding.title, 'MCP probe failed for https://[REDACTED_HOST]');
+    assert.equal(
+      corpFinding.detail,
+      'getaddrinfo ENOTFOUND [REDACTED_HOST] while fetching https://[REDACTED_HOST] (ok: https://github.com/littledog-inds/harness-mgr)'
+    );
+    const serializedUrls = [...corpUrlBundle.jsonText.matchAll(/https?:\/\/[^\s"'`),;]+/gi)]
+      .map((m) => m[0])
+      .filter((u) => u !== 'https://[REDACTED_HOST]');
+    assert.equal(serializedUrls.length, 1, 'Only the allowlisted public repo URL should remain unredacted');
+    const parsedAllowedUrl = new URL(serializedUrls[0]);
+    assert.equal(parsedAllowedUrl.protocol, 'https:');
+    assert.equal(parsedAllowedUrl.hostname, 'github.com');
+    assert.equal(parsedAllowedUrl.pathname, '/littledog-inds/harness-mgr');
+    assert.equal(/\bacme(?:corp|-corp)?\b/i.test(corpUrlBundle.jsonText), false, 'Corporate domain tokens must be redacted');
     assert.equal(corpUrlBundle.jsonText.includes('billing-svc'), false);
-    assert.equal(corpUrlBundle.jsonText.includes('https://github.com/littledog-inds/harness-mgr'), true, 'Allowed public repo URL must be preserved');
 
     assert.equal(verifyBundleRedaction('{"detail":"https://mcp.acmecorp.io/sse"}', foreignCtx).passed, false, 'Self-check must catch non-allowlisted URL hosts');
     assert.equal(verifyBundleRedaction('{"detail":"getaddrinfo ENOTFOUND mcp.acme-corp.com"}', foreignCtx).passed, false, 'Self-check must catch bare non-allowlisted DNS FQDNs');

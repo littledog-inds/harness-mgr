@@ -423,7 +423,7 @@ export function readAndParseDoctorBundle(bundlePath) {
 
   let parsed = null;
   /** @type {'json' | 'md'} */
-  let format = 'json';
+  let format;
   const trimmed = read.raw.trim();
   if (trimmed.startsWith('{')) {
     try {
