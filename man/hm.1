@@ -557,16 +557,20 @@ Write command output to a local file (<path>, alias for \-\-output / \-\-out / \
 Confirm non\-interactively without prompting
 .SH COMMANDS
 .TP
-.B hm backup <create|list|show|diff|restore|rollback|pin|unpin|log|delete|prune|verify|export|import> [args...] [\-\-note <text>] [\-\-harness <id>] [\-\-action <type>] [\-\-path <path>] [\-\-trigger <type>] [\-\-limit <N|all>] [\-\-stat] [\-\-live] [\-\-changed] [\-\-exact] [\-\-cwd <dir>] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-include\-manual] [\-\-repair] [\-\-redact] [\-\-json]
+.B hm backup <create|list|show|diff|restore|rollback|pin|unpin|log|delete|prune|verify|export|import|auto> [args...] [\-\-note <text>] [\-\-harness <id>] [\-\-action <type>] [\-\-path <path>] [\-\-trigger <type>] [\-\-limit <N|all>] [\-\-stat] [\-\-live] [\-\-changed] [\-\-exact] [\-\-cwd <dir>] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-force|\-f] [\-\-include\-manual] [\-\-repair] [\-\-redact] [\-\-json]
 Create, inspect, log, diff, restore, rollback, pin, export, import, prune, and verify local file backups
 .br
 \fBAliases:\fR backups
 .br
-\fBOptions:\fR \-\-note, \-\-harness, \-\-action, \-\-path, \-\-trigger, \-\-limit, \-\-stat, \-\-live, \-\-changed, \-\-exact, \-\-cwd, \-\-dry\-run, \-n, \-\-yes, \-y, \-\-include\-manual, \-\-repair, \-\-redact, \-\-json
+\fBOptions:\fR \-\-note, \-\-harness, \-\-action, \-\-path, \-\-trigger, \-\-limit, \-\-stat, \-\-live, \-\-changed, \-\-exact, \-\-cwd, \-\-dry\-run, \-n, \-\-yes, \-y, \-\-force, \-f, \-\-include\-manual, \-\-repair, \-\-redact, \-\-json
 .br
 \fBExamples:\fR
 .br
 \ \ hm backup create \-\-note "before mcp edit"
+.br
+\ \ hm backup auto
+.br
+\ \ hm backup auto \-\-force \-\-json
 .br
 \ \ hm backup list
 .br
@@ -687,7 +691,7 @@ Generate opt\-in shell completion scripts for pwsh (alias: powershell), bash, zs
 .br
 \ \ hm completion fish
 .TP
-.B hm config [show|view|density|theme|no\-color|color|osc\-progress|desktop|icons|mouse|reduced\-motion|whats\-new|bug\-report|troubleshoot\-allow\-write|auto\-backup|remote\-control|activity\-log|error\-journal|telemetry|auto\-sync\-skills|env\-id|share\-env\-id|system\-info|keep\-backup|discover\-limit|discover\-categories|timeout|offline|github\-token|registry|pin|ignore|ask\-agent|pinned\-skill\-overrides|ui.<key>|ui.tabs.<tab>|reset|purge] [args...]
+.B hm config [show|view|density|theme|no\-color|color|osc\-progress|desktop|icons|mouse|reduced\-motion|whats\-new|bug\-report|troubleshoot\-allow\-write|auto\-backup|backup\-retention|backup\-cap|backup\-shell\-profiles|remote\-control|activity\-log|error\-journal|telemetry|auto\-sync\-skills|env\-id|share\-env\-id|system\-info|keep\-backup|discover\-limit|discover\-categories|timeout|offline|github\-token|registry|pin|ignore|ask\-agent|pinned\-skill\-overrides|ui.<key>|ui.tabs.<tab>|reset|purge] [args...]
 View, edit, reset, or purge harness\-mgr configuration
 .br
 \fBOptions:\fR \-\-json, \-\-yes, \-y, \-\-force, \-f
@@ -705,6 +709,12 @@ View, edit, reset, or purge harness\-mgr configuration
 \ \ hm config no\-color on
 .br
 \ \ hm config auto\-backup off
+.br
+\ \ hm config backup\-retention preOp 40
+.br
+\ \ hm config backup\-cap 100mb
+.br
+\ \ hm config backup\-shell\-profiles off
 .br
 \ \ hm config color off
 .br

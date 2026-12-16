@@ -16,6 +16,7 @@ export const INTERNAL_ENV_ALLOWLIST = Object.freeze({
   HM_ACL_DST: 'Internal PowerShell helper parameter for Windows ACL-preserving advisor staging path (src/advisor-harnesses.js)',
   HM_ACL_SRC: 'Internal PowerShell helper parameter for Windows ACL-preserving advisor source path (src/advisor-harnesses.js)',
   HM_ADD_PATH_DIR: 'Internal PowerShell helper parameter for adding a directory to Windows User PATH (src/updater.js)',
+  HM_AUTO_WORKER_GUARD: 'Internal detached CLI auto-backup worker lock-guard file path passed to child (src/cli/backup-auto.js)',
   HM_BACKUP_LINK: 'Internal PowerShell helper parameter for Windows junction target inspection during backup (src/backup.js)',
   HM_COORD_DEEPEST: 'Internal PowerShell helper parameter for Windows cache coordination directory chain verification (src/windows-coord-parent.js)',
   HM_COORD_PRIVATE_DIRS: 'Internal PowerShell helper parameter for Windows cache coordination private directory count (src/windows-coord-parent.js)',

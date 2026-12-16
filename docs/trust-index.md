@@ -472,11 +472,11 @@ Single-pass scrubbing of credentials, PEM private keys, JWTs, URLs, auth headers
 | `redactActivityText` | Redacts secrets, bearer tokens, API keys, URL credentials, environment assignments, and credential-file paths from every activity-log field before it is persisted or displayed. |
 | `sanitizeActivityEntry` | Allow-lists the activity-log schema and redacts summary, targets, error, command, and Doctor fix ledger fields (ruleId, ruleVersion, fixAction, targetPath, backupId, beforeSha256, afterSha256, hmVersion, verificationStatus, verificationDetail) so no unvetted key or raw secret is written to or rendered from activity.jsonl. |
 
-### [`src/backup-path-rules.js`](../src/backup-path-rules.js)
+### [`src/backup-policy.js`](../src/backup-policy.js)
 
 | Symbol | Boundary |
 | --- | --- |
-| `isProtectedBackupAuthPath` | Identifies protected credential, auth, and private key paths excluded from backup snapshots and restores. |
+| `isProtectedBackupAuthPath` | Identifies protected credential, auth, and private key paths excluded from backup snapshots, dotfiles, and restores. |
 
 ### [`src/error-journal.js`](../src/error-journal.js)
 
@@ -613,11 +613,11 @@ Content-addressable config snapshots, auth-file exclusions, atomic restores, del
 | `pinSnapshotUnlocked` | Resolves snapshot refs under the store lock, checks manifest byte caps, and updates pinned metadata atomically with 0600 permissions. |
 | `pinSnapshotUnlockedAsync` | Resolves snapshot refs asynchronously under the store lock, checks manifest byte caps, and updates pinned metadata atomically with 0600 permissions. |
 
-### [`src/backup-path-rules.js`](../src/backup-path-rules.js)
+### [`src/backup-policy.js`](../src/backup-policy.js)
 
 | Symbol | Boundary |
 | --- | --- |
-| `isProtectedBackupAuthPath` | Identifies protected credential, auth, and private key paths excluded from backup snapshots and restores. |
+| `isProtectedBackupAuthPath` | Identifies protected credential, auth, and private key paths excluded from backup snapshots, dotfiles, and restores. |
 
 ### [`src/backup-restore-worker.js`](../src/backup-restore-worker.js)
 
@@ -655,6 +655,12 @@ Content-addressable config snapshots, auth-file exclusions, atomic restores, del
 | --- | --- |
 | `removeCheckedArtifacts` | Deletes leftover artifacts only when each still matches the identity recorded before its backup. |
 | `removeListedTree` | Deletes only the listed, identity-checked entries with unlink and non-recursive rmdir; never follows a link. |
+
+### [`src/cli/backup-auto.js`](../src/cli/backup-auto.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `spawnDetachedAutoBackup` | Spawns detached `hm backup auto --quiet` with shell: false, stdio: ignore, and HM_NO_AUTO_BACKUP=1 when foreground auto-backup discovery exceeds the CLI exit budget. |
 
 ### [`src/cli/backup.js`](../src/cli/backup.js)
 

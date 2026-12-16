@@ -230,6 +230,13 @@ async function main() {
   if (startupError) throw startupError;
 
   await dispatchCommand(ctx, cmd, { dumbTerminal, willLaunchTui, skipTelemetryWrite: shouldSkipConfigLoad });
+
+  if (!process.exitCode && !cliAbortController?.signal.aborted && !willLaunchTui) {
+    const { isEligibleForCliAutoBackup, maybeRunCliAutoBackup } = await import('../src/cli/backup-auto.js');
+    if (isEligibleForCliAutoBackup(ctx, startup, initialConfig, process.env)) {
+      await maybeRunCliAutoBackup(ctx, startup, initialConfig);
+    }
+  }
 }
 
 main()

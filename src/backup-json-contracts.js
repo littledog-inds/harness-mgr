@@ -86,6 +86,12 @@ export function validateBackupPayload(payload, errors, schemaVersion) {
     return;
   }
   if (typeof payload.id === 'string' && typeof payload.pinned === 'boolean') return;
+  if (typeof payload.status === 'string' && ['created', 'unchanged', 'cooldown', 'disabled', 'locked', 'aborted'].includes(payload.status)) {
+    if (payload.status === 'created' && !isNonEmptyString(payload.snapshotId)) {
+      errors.push('backup(auto): "snapshotId" must be a non-empty string when status is "created"');
+    }
+    return;
+  }
   errors.push('backup: payload does not match any known backup subcommand contract');
 }
 
