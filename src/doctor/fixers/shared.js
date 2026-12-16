@@ -411,15 +411,7 @@ export async function invokeBackupStrict(actionName, targetPaths, opts = {}) {
       requestedNorms.push(norm);
       if (touched.has(norm)) return false;
       const lst = lstatSafe(abs);
-      if (lst?.isDirectory()) {
-        for (const t of touched) {
-          if (t === norm || t.startsWith(norm + path.sep)) return false;
-        }
-        for (const cp of captured) {
-          if (cp === norm || cp.startsWith(norm + path.sep)) return true;
-        }
-        return false;
-      }
+      if (lst?.isDirectory()) return false;
       return captured.has(norm);
     });
     if (allCovered) {

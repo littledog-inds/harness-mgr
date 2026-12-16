@@ -305,13 +305,13 @@ async function confirmBatchFixExecution(ctx, { group, groupMeta, planned, assume
     console.log(`  ${c.cyan(getFixTierBadge(p.fixTier))} ${cleanSingleLine(p.kind)} — ${cleanSingleLine(redactDoctorText(p.summary || p.title || ''))}`);
     if (p.fixTier === FIX_TIERS.CONFIRM_WITH_DIFF) {
       if (p.diffText) {
-        for (const dl of String(p.diffText).split('\n').slice(0, 12)) {
+        for (const dl of String(p.diffText).split('\n')) {
           const safeDl = asciiVerbatim(dl);
           const styled = dl.startsWith('+') ? c.green(safeDl) : dl.startsWith('-') ? c.red(safeDl) : c.gray(safeDl);
           console.log(`    ${styled}`);
         }
       } else if (Array.isArray(p.previewLines)) {
-        for (const pl of p.previewLines.slice(0, 6)) console.log(`    ${c.gray(cleanSingleLine(redactDoctorText(pl)))}`);
+        for (const pl of p.previewLines) console.log(`    ${c.gray(cleanSingleLine(redactDoctorText(pl)))}`);
       }
     }
   }

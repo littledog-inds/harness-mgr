@@ -21,7 +21,8 @@ const GENERIC_IDENTITY_RE =
 const SECRET_LEAK_RE =
   /\b(?:sk-(?:ant-|proj-|svcacct-|or-v1-)?[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|AIza[A-Za-z0-9_-]{20,}|xai-[A-Za-z0-9_-]{12,}|npm_[A-Za-z0-9]{20,}|glpat-[A-Za-z0-9_-]{16,}|xox[baprs]-[A-Za-z0-9-]{12,}|AKIA[0-9A-Z]{16})\b/;
 const PEM_LEAK_RE = /-----BEGIN [A-Z0-9 ]{0,48}PRIVATE KEY(?: BLOCK)?-----/;
-const AUTH_LEAK_RE = /\b(?:Bearer|Basic)[ \t]+(?!\[REDACTED\])[A-Za-z0-9._~+/=-]{8,}/i;
+const AUTH_LEAK_RE =
+  /\b(?:Bearer[ \t]+(?!\[REDACTED\])[A-Za-z0-9._~+/=-]{8,}|Basic[ \t]+(?!\[REDACTED\])[A-Za-z0-9+/=]{8,})/i;
 const JWT_LEAK_RE = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{2,}\.[A-Za-z0-9_-]{8,}\b/;
 const ANY_HOME_PATH_RE =
   /(?:\/(?:Users|home)\/[A-Za-z0-9._-]{2,64}|[A-Za-z]:\\Users\\[A-Za-z0-9._-]{2,64}|\/mnt\/[a-z]\/Users\/[A-Za-z0-9._-]{2,64})(?=[\\/\s"'`),;:\]]|$)/g;

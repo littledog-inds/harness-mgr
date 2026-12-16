@@ -715,10 +715,24 @@ export async function uploadImportedBundleItems(bundle, opts = {}) {
 
   const findingCandidates = Array.isArray(opts.doctorFindings) ? opts.doctorFindings : [];
   const findingResults = [];
+  /** @type {Map<string, { issueNumber: number | null, issueUrl: string | null }>} */
+  const seenFingerprints = new Map();
   const submit = typeof opts.submit === 'function' ? opts.submit : submitBugReportViaGh;
   for (const f of findingCandidates) {
     const base = { fingerprint: f.fingerprint, kind: f.kind, title: f.title };
+    const fp = typeof f.fingerprint === 'string' ? f.fingerprint : '';
+    if (fp && seenFingerprints.has(fp)) {
+      const prev = seenFingerprints.get(fp);
+      findingResults.push({
+        ...base,
+        action: opts.dryRun ? 'skipped' : 'linked',
+        issueNumber: prev?.issueNumber ?? null,
+        issueUrl: prev?.issueUrl ?? null,
+      });
+      continue;
+    }
     if (opts.dryRun) {
+      if (fp) seenFingerprints.set(fp, { issueNumber: null, issueUrl: null });
       findingResults.push({ ...base, action: 'would-create', issueNumber: null, issueUrl: null });
       continue;
     }
@@ -728,6 +742,7 @@ export async function uploadImportedBundleItems(bundle, opts = {}) {
     }
     const existing = await findExistingDoctorFindingIssue(f.fingerprint, opts);
     if (existing?.issueNumber) {
+      if (fp) seenFingerprints.set(fp, { issueNumber: existing.issueNumber, issueUrl: existing.issueUrl });
       findingResults.push({ ...base, action: 'linked', issueNumber: existing.issueNumber, issueUrl: existing.issueUrl });
       continue;
     }
@@ -745,7 +760,9 @@ export async function uploadImportedBundleItems(bundle, opts = {}) {
       continue;
     }
     const issueNumber = parseIssueNumber(res.issueUrl);
-    findingResults.push({ ...base, action: 'created', issueNumber, issueUrl: issueNumber ? res.issueUrl : null });
+    const issueUrl = issueNumber ? res.issueUrl : null;
+    if (fp) seenFingerprints.set(fp, { issueNumber, issueUrl });
+    findingResults.push({ ...base, action: 'created', issueNumber, issueUrl });
   }
 
   return { errorResults: errorRes.results, findingResults };
