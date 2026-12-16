@@ -25,7 +25,7 @@ export const CYCLONEDX_SCHEMA_URL = 'http://cyclonedx.org/schema/bom-1.6.schema.
  * @returns {string}
  */
 function encodePurlSegment(seg) {
-  return encodeURIComponent(String(seg || '').trim()).replace(/%20/g, '%20');
+  return encodeURIComponent(String(seg || '').trim());
 }
 
 /**
