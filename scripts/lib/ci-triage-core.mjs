@@ -349,5 +349,33 @@ export function formatSummary(report) {
     }
   } else out.push('No failed jobs to triage.');
   if (report.skipped.length) out.push('', `Skipped: ${report.skipped.map((s) => `${cell(s.name)} (${cell(s.reason)})`).join(', ')}`);
+  const audited = report.jobs.filter(
+    (j) =>
+      j.leak_audit &&
+      (j.leak_audit.status === 'error' ||
+        (j.leak_audit.findings?.length ?? 0) > 0 ||
+        Boolean(j.leak_audit.warning))
+  );
+  if (audited.length) {
+    out.push('', '### Advisory leak audit', '');
+    for (const j of audited) {
+      if (j.leak_audit.status === 'error') {
+        out.push(`- ${cell(j.name)}: leak audit unavailable (${cell(j.leak_audit.reason)}); relied on deterministic redaction.`);
+      } else if ((j.leak_audit.findings?.length ?? 0) > 0) {
+        const label = cell(j.leak_audit.findings[0]?.source || (j.id !== undefined ? `job-${j.id}` : j.name));
+        for (const f of j.leak_audit.findings) {
+          const tags = (f.categories || []).map((c) => `${c.label} p=${Number(c.noul).toFixed(2)}`).join(', ');
+          out.push(`- ${cell(f.source || label)}:${Number(f.lineNumber) || 0} [${cell(tags)}] (text omitted from CI summary)`);
+        }
+        if (j.leak_audit.partial_error || j.leak_audit.truncated) {
+          const why = j.leak_audit.partial_error ? cell(j.leak_audit.partial_error) : 'input exceeded line/length limit';
+          out.push(`- ${label}: incomplete audit coverage (${why}).`);
+        }
+      } else if (j.leak_audit.warning) {
+        const label = cell(j.id !== undefined ? `job-${j.id}` : j.name);
+        out.push(`- ${label}: ${cell(j.leak_audit.warning)}`);
+      }
+    }
+  }
   return `${out.join('\n')}\n`;
 }

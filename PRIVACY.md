@@ -24,6 +24,7 @@ Metadata, version, release-note, Discover catalog, and self-update lookups flow 
 | `raw.githubusercontent.com` | `hm registry update`, `hm refresh`, `hm discover --update`, TUI Discover refresh | Fetch the signed-off default Discover catalog (`catalog/registry.json`) |
 | Custom `registryUrl` (optional) | Only if you set `hm config registry <https://...>` | Fetch your custom Discover catalog JSON (HTTPS-only, 512 KiB cap) |
 | Configured HTTP/SSE MCP URLs (optional) | Only when you explicitly run `hm doctor --live` | Perform opt-in MCP `initialize` and `tools/list` health probes |
+| `api.typesafe.ai` (optional) | Only when `TYPESAFE_API_KEY` is explicitly set in your environment during `hm errors upload` or `hm backup export --redact` (never contacted by default; skipped under `--offline` / `HM_OFFLINE=1`) | Opt-in advisory second-pass PII and secret-leak audit (`jev-1.14.0`) on already-redacted text before upload or export |
 
 ### Shell `GITHUB_TOKEN` / `GH_TOKEN` Handling
 

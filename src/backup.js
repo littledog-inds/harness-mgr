@@ -9,6 +9,7 @@ import zlib from 'node:zlib';
 import { promisify } from 'node:util';
 import { classifyDirentSync, classifyDirentAsync } from './dirent-kind.js';
 import { isWriteLockPath } from './atomic-stage.js';
+import { captureDestSnapshot, cleanupAuditedExportStaging, prepareExportDestination, publishAuditedExportStaging } from './backup-export-stage.js';
 import { runWindowsFileOperation } from './windows-file-operation.js';
 import { AUTH_DIR_SEGMENTS, classifyWalkedDirExclusion, excludedBackupPathReason, isProtectedBackupAuthPath } from './backup-path-rules.js';
 import {
@@ -21,7 +22,7 @@ import {
 import { loadConfigStrict } from './config.js';
 export { isProtectedBackupAuthPath };
 // Store internals shared with `backup-verify.js` (#644).
-export { hasExplicitBackupStoreOverride, isBackupTempFileName, readAndVerifyBlob, readAndVerifyBlobAsync, readSnapshotManifestFile, withBackupStoreLock, withBackupStoreLockAsync, createBackupSnapshotUnlocked, createBackupSnapshotUnlockedAsync, pruneBackupStoreUnlocked, pruneBackupStoreUnlockedAsync, classifyLiveBackupPath, writeBlobAtomic, getAllowedBackupRoots, classifyPathExclusion, readFileSingleFdForBackup, writeFileAtomicSecure, generateSnapshotId, exactFsKey, validateManifestEntry, loadAllSnapshotsDetailed };
+export { hasExplicitBackupStoreOverride, isBackupTempFileName, isPathInsideOrEqual, readAndVerifyBlob, readAndVerifyBlobAsync, readSnapshotManifestFile, withBackupStoreLock, withBackupStoreLockAsync, createBackupSnapshotUnlocked, createBackupSnapshotUnlockedAsync, pruneBackupStoreUnlocked, pruneBackupStoreUnlockedAsync, classifyLiveBackupPath, writeBlobAtomic, getAllowedBackupRoots, classifyPathExclusion, readFileSingleFdForBackup, writeFileAtomicSecure, generateSnapshotId, exactFsKey, validateManifestEntry, loadAllSnapshotsDetailed };
 import { isSupportedBackupSchema, validateLogicalPathToken, enrichSnapshotManifestV2 } from './backup-manifest-v2.js';
 import { decodeBackupTextBuffer, isBinaryBufferForBackup, redactBackupDiffText } from './backup-catalog-helpers.js';
 import { commitExactRestoreRemovals, commitExactRestoreRemovalsAsync, computeCompleteCapturedDirs, isRecordedCapturedDirTarget, planExactRestoreRemovals, planExactRestoreRemovalsAsync } from './backup-exact-restore.js';
@@ -101,7 +102,6 @@ import {
 } from './fs-safe.js';
 import {
   EXPORT_FORMAT_VERSION,
-  ensureCleanExportDestination,
   exportBackupSnapshotUnlockedAsync,
   isSafeExportRelPath,
   mapEntryToExportRelPath,
@@ -5219,16 +5219,8 @@ export function exportBackupSnapshot(id, destDir, opts = {}) {
     return { ok: false, code: 'EACCES', error: 'Refused to export directly into filesystem root or home directory' };
   }
 
-  try {
-    const lst = fs.lstatSync(absDest);
-    if (lst.isSymbolicLink() || !lst.isDirectory()) {
-      return { ok: false, code: 'EACCES', error: 'Export destination must be a non-symlink directory' };
-    }
-  } catch (err) {
-    if (err?.code !== 'ENOENT') {
-      return { ok: false, code: err?.code || 'EIO', error: err?.message || String(err) };
-    }
-  }
+  const initialDest = captureDestSnapshot(absDest);
+  if (initialDest.ok === false) return initialDest;
 
   const storeDir = getBackupStoreDir(opts);
   return withBackupStoreLock(
@@ -5239,7 +5231,7 @@ export function exportBackupSnapshot(id, destDir, opts = {}) {
       const snapId = resolved.id;
       const got = readSnapshotManifestFile(dirs.snapshotsDir, snapId);
       if (!got.ok) return got;
-
+      if (opts.expectedManifestDigest && crypto.createHash('sha256').update(JSON.stringify(got.snapshot)).digest('hex') !== opts.expectedManifestDigest) return { ok: false, code: 'ESTALE', error: 'Snapshot changed while leak audit or confirmation was pending; re-run export' };
       const { snapshot } = got;
       const plan = [];
       const skipped = [];
@@ -5286,23 +5278,24 @@ export function exportBackupSnapshot(id, destDir, opts = {}) {
         });
       }
 
-      const destCheck = ensureCleanExportDestination(absDest, { redact });
-      if (!destCheck.ok) return destCheck;
-      const realDest = destCheck.realDest;
-
+      const prep = prepareExportDestination(absDest, { requireEmptyDest: Boolean(opts.requireEmptyDest), redact, initialDestSnapshot: initialDest.snapshot, expectedDestPin: opts.expectedDestPin || null, plan });
+      if (!prep.ok) return prep;
+      const { writeRoot, stage, releaseDestLock } = prep;
+      let realDest = prep.finalDest;
+      try {
       const exported = [];
       /** @type {Array<{ path: string, relPath: string, sha256: string }>} */
       const exportFiles = [];
       for (const item of plan) {
-        const outPath = path.resolve(realDest, item.relPath);
+        const outPath = path.resolve(writeRoot, item.relPath);
         const outParent = path.dirname(outPath);
-        const ancCheck = validateAncestorsNoSymlinkEscape(outParent, realDest);
+        const ancCheck = validateAncestorsNoSymlinkEscape(outParent, writeRoot);
         if (!ancCheck.ok) {
           return { ok: false, code: 'EACCES', error: ancCheck.error };
         }
         fs.mkdirSync(outParent, { recursive: true });
         const realParent = fs.realpathSync(outParent);
-        if (!isPathInsideOrEqual(realParent, realDest)) {
+        if (!isPathInsideOrEqual(realParent, writeRoot)) {
           return { ok: false, code: 'EACCES', error: `Refused symlinked export subdirectory: ${outParent}` };
         }
         try {
@@ -5333,7 +5326,7 @@ export function exportBackupSnapshot(id, destDir, opts = {}) {
         writeFileAtomicSecure(outPath, outBuf, item.mode & 0o700 || 0o600);
         exported.push({
           originalPath: item.originalPath,
-          exportedPath: outPath,
+          exportedPath: path.resolve(realDest, item.relPath),
           sizeBytes: outBuf.length,
           ...(redact ? { redacted: wasRedacted } : {}),
         });
@@ -5344,7 +5337,7 @@ export function exportBackupSnapshot(id, destDir, opts = {}) {
         });
       }
 
-      const manifestOut = path.join(realDest, 'manifest.json');
+      const manifestOut = path.join(writeRoot, 'manifest.json');
       try {
         const lst = fs.lstatSync(manifestOut);
         if (lst.isSymbolicLink() || lst.isDirectory()) {
@@ -5368,12 +5361,16 @@ export function exportBackupSnapshot(id, destDir, opts = {}) {
           }
         : { ...snapshot, export: exportInfo };
       writeFileAtomicSecure(manifestOut, JSON.stringify(manifestPayload, null, 2) + '\n', 0o600);
-
+      if (stage) {
+        const pub = publishAuditedExportStaging(stage);
+        if (!pub.ok) return pub;
+        realDest = pub.destDir;
+      }
       return {
         ok: true,
         snapshotId: snapId,
         destDir: realDest,
-        manifestPath: manifestOut,
+        manifestPath: path.join(realDest, 'manifest.json'),
         redacted: redact,
         ...(redact
           ? {}
@@ -5384,6 +5381,7 @@ export function exportBackupSnapshot(id, destDir, opts = {}) {
         exported,
         skipped,
       };
+      } finally { cleanupAuditedExportStaging(stage); releaseDestLock?.(); }
     },
     {
       create: false,
