@@ -358,8 +358,8 @@ function normalizeStatuslines(eco, { homeDir, includeContent, budget }) {
       ...(detail && detail !== command ? [`detail: ${detail}`] : []),
     ];
     let content = `${summaryLines.join('\n')}\n`;
-    if (includeContent && sl.scriptPath && !isAuthOrSecretPath(sl.scriptPath) && budget.remaining > 0 && budget.files > 0) {
-      const scriptRead = readRedactedTextFile(sl.scriptPath, { homeDir, maxBytes: Math.min(MAX_DIFF_CONTENT_BYTES, budget.remaining) });
+    if (sl.scriptPath && !isAuthOrSecretPath(sl.scriptPath)) {
+      const scriptRead = readRedactedTextFile(sl.scriptPath, { homeDir, maxBytes: MAX_DIFF_CONTENT_BYTES });
       if (scriptRead.ok) {
         content += `\n# script (${toLogicalPath(sl.scriptPath, { homeDir })})\n${scriptRead.text}`;
       }

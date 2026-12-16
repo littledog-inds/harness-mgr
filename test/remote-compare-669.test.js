@@ -826,3 +826,71 @@ test('#669 integration: sandboxed hm remote headless session serves redacted F1 
   assert.equal(wslJson.remote.target, 'wsl:Ubuntu');
   assert.equal(wslJson.summary.drifted, 1);
 });
+
+test('#669 security regression: statusline scriptPath fingerprint is independent of includeContent and blocks auth paths', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-compare-sl-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const homeDir = path.join(root, 'home');
+  const scriptPath = path.join(homeDir, '.claude', 'statusline.sh');
+  const authPath = path.join(homeDir, '.claude', '.credentials.json');
+  writeFile(scriptPath, `#!/bin/sh\nexport ANTHROPIC_API_KEY="${DECOY_ANTHROPIC}"\necho "model:opus"\n`);
+  writeFile(authPath, JSON.stringify({ refresh_token: DECOY_AUTH_TOKEN }));
+
+  const baseOpts = {
+    homeDir,
+    configDir: path.join(root, 'cfg'),
+    env: { HOME: homeDir },
+    includeDesktop: false,
+    loadConfigFn: () => ({}),
+    registry: { harnesses: [], utilities: [] },
+    scanHarnesses: async () => ({ harnesses: [] }),
+    scanUtilities: async () => [],
+    scanShellProfilesFn: () => [],
+    scanEcosystem: async () => ({
+      lsps: [],
+      mcpServers: [],
+      skills: [],
+      rules: [],
+      configs: [],
+      statuslines: [
+        {
+          harness: 'claude',
+          harnessName: 'Claude Code',
+          key: 'statusLine',
+          configured: true,
+          format: 'script',
+          command: 'sh ~/.claude/statusline.sh',
+          scriptPath,
+          configPath: path.join(homeDir, '.claude', 'settings.json'),
+        },
+        {
+          harness: 'codex',
+          harnessName: 'Codex CLI',
+          key: 'statusLine',
+          configured: true,
+          format: 'script',
+          command: 'cat creds',
+          scriptPath: authPath,
+          configPath: path.join(homeDir, '.codex', 'config.toml'),
+        },
+      ],
+    }),
+  };
+
+  const withContent = await collectLocalInventorySnapshot({ ...baseOpts, includeContent: true });
+  const withoutContent = await collectLocalInventorySnapshot({ ...baseOpts, includeContent: false });
+
+  const claudeWith = withContent.statuslines.find((s) => s.key === 'claude:statusLine');
+  const claudeWithout = withoutContent.statuslines.find((s) => s.key === 'claude:statusLine');
+  assert.ok(claudeWith && claudeWithout);
+  assert.equal(claudeWith.fingerprint, claudeWithout.fingerprint, 'fingerprint must remain identical regardless of includeContent');
+  assert.equal(typeof claudeWith.content, 'string');
+  assert.ok(claudeWith.content.includes('echo "model:opus"'));
+  assert.equal(claudeWithout.content, undefined, 'includeContent=false must omit statusline content');
+
+  const codexWith = withContent.statuslines.find((s) => s.key === 'codex:statusLine');
+  assert.ok(codexWith);
+  assert.equal(codexWith.content.includes('# script'), false, 'auth scriptPath must never be read or appended');
+  assertNoDecoysOrAuthFiles(withContent, 'statusline scriptPath withContent');
+  assertNoDecoysOrAuthFiles(withoutContent, 'statusline scriptPath withoutContent');
+});
