@@ -2002,8 +2002,8 @@ function scanAssessmentLines(rawLines, { reviewer, allowPass }) {
           /\b(?:critical|high)\s+severity\b/i.test(plainLine) ||
           /\[P[01]\]/i.test(plainLine);
 
-        // Strict whitelist: verdict-less advisory pass requires every non-empty top-level line
-        // in the final section to parse as a `- [P2]`/`- [P3]` entry or its indented continuation.
+        // Diagnostic whitelist: detects when every non-empty top-level line in the final section
+        // parses as a `- [P2]`/`- [P3]` entry or its indented continuation (never a standalone pre-commit PASS).
         if (allowPass && /^-\s*\[P[23]\](?:\s|:|\()/.test(rawLine)) {
           hasNativeAdvisory = true;
           inAdvisoryItem = true;
@@ -2286,6 +2286,7 @@ export function detectReviewerFallbackReason(result, reviewer, { isPreCommit = f
     // A successful manual review may legitimately discuss provider limits.
     return stdout.trim() ? null : matchReviewerDiagnostic(diagnosticStderr, reviewer);
   }
+  // Check provider diagnostics before verdict recovery on verdict-less pre-commit output.
   const stderrReason = matchReviewerDiagnostic(diagnosticStderr, reviewer);
   if (stderrReason) return stderrReason;
   // A verdict-less review can discuss authentication or quota handling. Only accept a short
@@ -3105,10 +3106,7 @@ export function finalizeReviewResult(
       return 1;
     }
 
-    const advisoryAccepted =
-      assessment.hasNativeAdvisoryOnly &&
-      !(reviewer === 'codex' && detectCodexFallbackReason(result, { isPreCommit: true }) !== null);
-    if (!assessment.hasVerdict && !assessment.hasNativeComments && !advisoryAccepted) {
+    if (!assessment.hasVerdict && !assessment.hasNativeComments) {
       if (result.verdictRecoveryFailed) {
         console.error(
           '\n[codex-review] BLOCKED: Review did not emit a terminal `VERDICT: PASS` or `VERDICT: BLOCK` line and verdict recovery failed; refusing to fail open.'
@@ -3137,11 +3135,7 @@ export function didReviewPass(result, reviewer = 'codex') {
   if (result.code !== 0 || result.stdoutTruncated) return false;
   const assessment = extractPreCommitAssessment(result.stdout, reviewer);
   if (assessment.isBlock) return false;
-  if (assessment.isPass || assessment.hasNativeComments) return true;
-  return (
-    assessment.hasNativeAdvisoryOnly &&
-    !(reviewer === 'codex' && detectCodexFallbackReason(result, { isPreCommit: true }) !== null)
-  );
+  return assessment.isPass || assessment.hasNativeComments;
 }
 
 // ---------------------------------------------------------------------------
@@ -3494,7 +3488,6 @@ export function needsVerdictRecovery(result, reviewer = 'codex') {
     assessment.isBlock ||
     assessment.hasVerdict ||
     assessment.hasNativeComments ||
-    assessment.hasNativeAdvisoryOnly ||
     assessment.hasUnclosedFence
   ) {
     return false;
@@ -4382,7 +4375,7 @@ export function shouldCountBlockedRound(result, reviewer = 'codex') {
     return false;
   }
   const assessment = extractPreCommitAssessment(result.stdout, reviewer);
-  return !assessment.hasVerdict && !assessment.hasNativeComments && !assessment.hasNativeAdvisoryOnly;
+  return !assessment.hasVerdict && !assessment.hasNativeComments;
 }
 
 function collectStagedDiffStats(gitBin, fallbackFiles) {
