@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -25,6 +24,8 @@ import {
 import { cmdDotfiles } from '../src/cli/dotfiles.js';
 import { cleanSingleLine } from '../src/cli/shared.js';
 import { listBackupSnapshots, getBackupSnapshot } from '../src/backup.js';
+import { createSandbox as createSharedSandbox } from './helpers/sandbox.js';
+import { runHm as runSharedHm } from './helpers/run-hm.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -47,62 +48,15 @@ const FAKE_JWT = [
 ].join('.');
 
 function createSandbox(prefix = 'hm-dotfiles-290-') {
-  const rawRoot = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-  const root =
-    typeof fs.realpathSync.native === 'function' ? fs.realpathSync.native(rawRoot) : fs.realpathSync(rawRoot);
-  const homeDir = path.join(root, 'home');
-  const configDir = path.join(root, 'config', 'harness-mgr');
-  const backupDir = path.join(root, 'backups');
-  const xdgConfigHome = path.join(homeDir, '.config');
-  const appData = path.join(root, 'appdata');
-  const localAppData = path.join(root, 'localappdata');
-  const sourceDir = path.join(root, 'dotfiles-repo');
-
-  for (const d of [homeDir, configDir, backupDir, xdgConfigHome, appData, localAppData, sourceDir]) {
-    fs.mkdirSync(d, { recursive: true });
-  }
-
-  const opts = {
-    homeDir,
-    configDir,
-    backupDir,
-    xdgConfigHome,
-    appData,
-    localAppData,
-  };
-
-  const env = {
-    ...process.env,
-    HOME: homeDir,
-    USERPROFILE: homeDir,
-    HM_CONFIG_DIR: configDir,
-    HM_NO_AUTO_BACKUP: '1',
-    HM_BACKUP_DIR: backupDir,
-    XDG_CONFIG_HOME: xdgConfigHome,
-    XDG_CACHE_HOME: path.join(root, 'xdg-cache'),
-    APPDATA: appData,
-    LOCALAPPDATA: localAppData,
-    NO_COLOR: '1',
-    TERM: 'xterm-256color',
-  };
-  delete env.CI;
-  delete env.HM_DOTFILES_DIR;
-
-  return {
-    root,
-    homeDir,
-    configDir,
-    backupDir,
-    xdgConfigHome,
-    appData,
-    localAppData,
-    sourceDir,
-    opts,
-    env,
-    cleanup() {
-      rmTemp(root);
-    },
-  };
+  const sb = createSharedSandbox({
+    prefix,
+    deleteCi: true,
+    deleteEnv: ['HM_DOTFILES_DIR'],
+    extraEnv: { TERM: 'xterm-256color' },
+  });
+  const sourceDir = path.join(sb.root, 'dotfiles-repo');
+  fs.mkdirSync(sourceDir, { recursive: true });
+  return { ...sb, sourceDir };
 }
 
 /** Create a file symlink; `false` when the host forbids it (non-elevated Windows without Developer Mode). */
@@ -178,14 +132,7 @@ function assertLinkedOrManagedCopy(targetPath, sourcePath, method) {
 }
 
 function runHm(args, env) {
-  return spawnSync(process.execPath, [BIN_PATH, ...args], {
-    cwd: REPO_ROOT,
-    env,
-    encoding: 'utf8',
-    shell: false,
-    windowsHide: true,
-    timeout: 25_000,
-  });
+  return runSharedHm(args, { env, cwd: REPO_ROOT }, {}, { timeout: 25_000 });
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -2044,7 +1991,6 @@ test('#290 R3 WSL: allowlisted directories (hooks, commands, skills) are probed,
 
 import crypto from 'node:crypto';
 import { PassThrough } from 'node:stream';
-import { rmTemp } from './helpers/rm-temp.js';
 
 // Opaque credential fixture with no known token prefix: only the `headers`/`env` key name marks it.
 const OPAQUE_KEY = ['opaque', 'fixture', 'value', '0042'].join('-');

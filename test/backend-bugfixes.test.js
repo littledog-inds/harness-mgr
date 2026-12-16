@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { formatStars, fetchReleaseNotes } from '../src/versions.js';
 import { checkCacheAndLocks, DEFAULT_CACHE_BLOAT_BYTES, MAX_CONFIG_VALIDATION_BYTES } from '../src/doctor.js';
@@ -178,17 +178,65 @@ test('#68: checkCacheAndLocks flags harnesses exceeding threshold via h.dataByte
   assert.equal(resUnder.dataFootprints.length, 0);
 });
 
-// ── 4. #68: cmdDoctor wires desktopInfo & detectDesktopApps into diagnostics ─
-test('#68: CLI cmdDoctor reads cfg.detectDesktopApps and passes desktopInfo & detectDesktopApps to runDoctorDiagnostics', () => {
-  const doctorCliSource = fs.readFileSync(path.join(REPO_ROOT, 'src', 'cli', 'doctor', 'doctor.js'), 'utf8');
-  assert.match(doctorCliSource, /export async function cmdDoctor\(/);
-  assert.match(doctorCliSource, /detectDesktopApps/, 'cmdDoctor must read detectDesktopApps');
-  assert.match(doctorCliSource, /scanDesktopApps\s*\(/, 'cmdDoctor must scan desktop apps when enabled');
-  assert.match(
-    doctorCliSource,
-    /runDoctorDiagnostics\s*\(\s*\{[^}]*desktopInfo[^}]*detectDesktopApps[^}]*\}\s*\)/s,
-    'cmdDoctor must pass desktopInfo and detectDesktopApps to runDoctorDiagnostics'
-  );
+// ── 4. #68: cmdDoctor & runDoctorDiagnostics honor cfg.detectDesktopApps ─────
+test('#68: CLI hm doctor honors cfg.detectDesktopApps and runDoctorDiagnostics emits desktop arch items only when enabled', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-bug-doc-desktop-'));
+  try {
+    const { env, isoConfigDir } = createIsolatedEnv(tmp);
+    const loaderPath = path.join(tmp, 'desktop-stub-loader.mjs');
+    const registerPath = path.join(tmp, 'desktop-stub-register.mjs');
+    // Keep stub coverage separate from the real desktop.js source and its line offsets.
+    const scanned = path.join(tmp, 'scanned');
+    fs.writeFileSync(path.join(tmp, 'desktop-stub.mjs'), `
+      import { writeFileSync } from 'node:fs';
+      export async function scanDesktopApps() {
+        writeFileSync(new URL('./scanned', import.meta.url), 'yes');
+        const fake = { id: 'claude-desktop', name: 'Claude Desktop', archMismatch: true, archNote: 'x64 under emulation' };
+        return { available: true, apps: [fake], installed: [fake] };
+      }
+    `);
+    fs.writeFileSync(loaderPath, `
+      export async function resolve(specifier, context, nextResolve) {
+        if (context.parentURL?.endsWith('/src/cli/doctor/doctor.js') && specifier === '../../desktop.js') {
+          return { url: new URL('./desktop-stub.mjs', import.meta.url).href, shortCircuit: true };
+        }
+        return nextResolve(specifier, context);
+      }
+    `);
+    fs.writeFileSync(
+      registerPath,
+      `import { register } from 'node:module';\nregister(${JSON.stringify(pathToFileURL(loaderPath).href)});\n`,
+      'utf8'
+    );
+    const runDoctorWithStub = () => spawnSync(
+      process.execPath,
+      ['--import', pathToFileURL(registerPath).href, BIN_PATH, 'doctor', '--json', '--offline'],
+      { cwd: tmp, env, encoding: 'utf8', shell: false, windowsHide: true, timeout: 30_000 }
+    );
+
+    fs.writeFileSync(path.join(isoConfigDir, 'config.json'), JSON.stringify({ detectDesktopApps: false }), 'utf8');
+    const offRes = runDoctorWithStub();
+    assert.equal(offRes.status, 0, offRes.stderr);
+    assert.equal(fs.existsSync(scanned), false, 'disabled desktop detection must not run the scan');
+    const offPayload = JSON.parse(offRes.stdout);
+    assert.equal(offPayload.items.some((i) => i.key === 'arch-app:claude-desktop'), false);
+
+    fs.writeFileSync(path.join(isoConfigDir, 'config.json'), JSON.stringify({ detectDesktopApps: true }), 'utf8');
+    const onRes = runDoctorWithStub();
+    assert.equal(onRes.status, 0, onRes.stderr);
+    assert.equal(fs.readFileSync(scanned, 'utf8'), 'yes');
+    const onPayload = JSON.parse(onRes.stdout);
+    assert.equal(onPayload.items.some((i) => i.key === 'arch-app:claude-desktop'), true);
+
+    const { runDoctorDiagnostics } = await import('../src/doctor.js');
+    const fakeDesktop = { installed: [{ id: 'claude-desktop', name: 'Claude Desktop', archMismatch: true, archNote: 'x64 under emulation' }] };
+    const diagDisabled = runDoctorDiagnostics({ harnesses: [], configFiles: [], pathEnv: '', homeDir: tmp, desktopInfo: fakeDesktop, detectDesktopApps: false });
+    assert.equal(diagDisabled.items.some((i) => i.key === 'arch-app:claude-desktop'), false);
+    const diagEnabled = runDoctorDiagnostics({ harnesses: [], configFiles: [], pathEnv: '', homeDir: tmp, desktopInfo: fakeDesktop, detectDesktopApps: true });
+    assert.equal(diagEnabled.items.some((i) => i.key === 'arch-app:claude-desktop'), true);
+  } finally {
+    rmTemp(tmp);
+  }
 });
 
 // ── 5. #68: hm doctor does not count valid:null configs as valid & prints note ─

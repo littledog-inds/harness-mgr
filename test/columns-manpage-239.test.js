@@ -43,30 +43,32 @@ import {
   runGenerateManCli,
 } from '../scripts/generate-man.mjs';
 import { rmTemp } from './helpers/rm-temp.js';
+import { createSandbox as createSharedSandbox, writeFileEnsure } from './helpers/sandbox.js';
+import { runHm as runSharedHm } from './helpers/run-hm.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
-const BIN_PATH = path.join(REPO_ROOT, 'bin', 'hm.js');
 const GEN_MAN_SCRIPT = path.join(REPO_ROOT, 'scripts', 'generate-man.mjs');
 const INSTALL_SH = path.join(REPO_ROOT, 'scripts', 'install.sh');
 
 function createIsolatedCliSandbox() {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-239-'));
-  const home = path.join(tmp, 'home');
-  const configDir = path.join(tmp, 'config');
-  const cacheDir = path.join(tmp, 'xdg-cache');
-  const cwd = path.join(tmp, 'workspace');
-  fs.mkdirSync(home, { recursive: true });
-  fs.mkdirSync(configDir, { recursive: true });
-  fs.mkdirSync(cacheDir, { recursive: true });
-  fs.mkdirSync(cwd, { recursive: true });
+  const sb = createSharedSandbox({
+    prefix: 'hm-239-',
+    extraEnv: { HM_ICONS: 'unicode', TERM: 'xterm-256color' },
+    deleteEnv: ['COLUMNS', 'FORCE_COLOR'],
+    config: {
+      detectDesktopApps: false,
+      discoverLimitPerCategory: 3,
+      registryUrl: 'https://127.0.0.1:1/registry.json',
+    },
+  });
+  const tmp = sb.root;
+  const { home, configDir, cwd, env } = sb;
 
   // Seed one local skill, one MCP server, one rules file, and one hook so CLI tables render rows
-  const skillDir = path.join(home, '.agents', 'skills', 'demo-wide-skill');
-  fs.mkdirSync(skillDir, { recursive: true });
-  fs.writeFileSync(
-    path.join(skillDir, 'SKILL.md'),
+  writeFileEnsure(
+    path.join(home, '.agents', 'skills', 'demo-wide-skill', 'SKILL.md'),
     [
       '---',
       'name: demo-wide-skill',
@@ -74,12 +76,11 @@ function createIsolatedCliSandbox() {
       'description: A deliberately long skill description used to verify COLUMNS-aware truncation and expansion across 60, 80, and 140 column terminals without overflowing.',
       '---',
       '# Demo Wide Skill',
-    ].join('\n'),
-    'utf8'
+    ].join('\n')
   );
 
   // Seed a Claude MCP config so `hm mcp` renders a healthy + broken/disabled row
-  fs.writeFileSync(
+  writeFileEnsure(
     path.join(home, '.claude.json'),
     JSON.stringify(
       {
@@ -96,57 +97,17 @@ function createIsolatedCliSandbox() {
       },
       null,
       2
-    ),
-    'utf8'
+    )
   );
 
   // Seed a workspace CLAUDE.md rule file
-  fs.writeFileSync(path.join(cwd, 'CLAUDE.md'), '# Workspace rules\nKeep answers concise.\n', 'utf8');
-
-  // Seed bundled hm config disabling desktop scan & live remote fetches for fast deterministic runs
-  fs.writeFileSync(
-    path.join(configDir, 'config.json'),
-    JSON.stringify(
-      {
-        detectDesktopApps: false,
-        discoverLimitPerCategory: 3,
-        registryUrl: 'https://127.0.0.1:1/registry.json',
-      },
-      null,
-      2
-    ),
-    'utf8'
-  );
-
-  const env = {
-    ...process.env,
-    HOME: home,
-    USERPROFILE: home,
-    APPDATA: path.join(home, 'AppData', 'Roaming'),
-    LOCALAPPDATA: path.join(home, 'AppData', 'Local'),
-    XDG_CONFIG_HOME: path.join(home, '.config'),
-    XDG_CACHE_HOME: cacheDir,
-    XDG_DATA_HOME: path.join(home, '.local', 'share'),
-    HM_CONFIG_DIR: configDir,
-    HM_ICONS: 'unicode',
-    NO_COLOR: '1',
-    TERM: 'xterm-256color',
-  };
-  delete env.COLUMNS;
-  delete env.FORCE_COLOR;
+  writeFileEnsure(path.join(cwd, 'CLAUDE.md'), '# Workspace rules\nKeep answers concise.\n');
 
   return { tmp, home, configDir, cwd, env };
 }
 
 function runHm(args, sandbox, extraEnv = {}) {
-  return spawnSync(process.execPath, [BIN_PATH, ...args], {
-    cwd: sandbox.cwd,
-    env: { ...sandbox.env, ...extraEnv },
-    encoding: 'utf8',
-    shell: false,
-    windowsHide: true,
-    timeout: 30_000,
-  });
+  return runSharedHm(args, sandbox, extraEnv);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
