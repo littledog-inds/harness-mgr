@@ -112,7 +112,7 @@ export const GIT_ENV_OVERRIDES_UPPER = new Set([
   'GIT_PREFIX',
 ]);
 
-export const BENIGN_MANIFEST_ONLY_REASONS = new Set(['binary', 'exceeds-size-cap', 'ephemeral-cache', 'excluded-dir', 'store-cap']);
+export const BENIGN_MANIFEST_ONLY_REASONS = new Set(['binary', 'exceeds-size-cap', 'ephemeral-cache', 'excluded-dir', 'store-cap', 'sqlite-or-history']);
 
 export const PROTECTED_AUTH_BASENAMES = new Set([
   '.credentials.json',

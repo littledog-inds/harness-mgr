@@ -2,6 +2,7 @@ import { computeScrollWindow, isEscapeKey, isSpaceKey, ruleLine } from './primit
 import { ASK_AGENT_IDS, DEFAULT_CONFIG, getConfigPath, normalizeConfig, resolveEffectiveUi, generateEnvironmentId } from '../config.js';
 import { getPendingRecommendations } from '../advisor.js';
 import { DEFAULT_REGISTRY_URL } from '../registry.js';
+import { formatBackupCapBytes, normalizeBackupConfig } from '../config-values.js';
 import { getGlyphs, clipText, padCell } from './settings-glyphs.js';
 import {
   c,
@@ -940,34 +941,28 @@ export function getSettingsRows(sm, currentThemeName) {
       hint: 'Allow opening pre-filled GitHub issues or submitting via gh CLI from the bug report preview.',
     },
     {
-      key: 'autoBackupEnabled',
-      categoryId: 'advanced',
-      section: 'Catalog & Advanced',
-      kind: 'boolean',
-      label: 'Automatic Backups',
-      value: cfg.autoBackupEnabled !== false,
-      displayValue: cfg.autoBackupEnabled !== false ? 'ON' : 'OFF',
-      defaultValue: DEFAULT_CONFIG.autoBackupEnabled,
-      resetPatch: { autoBackupEnabled: DEFAULT_CONFIG.autoBackupEnabled },
+      key: 'autoBackupEnabled', categoryId: 'advanced', section: 'Catalog & Advanced', kind: 'boolean', label: 'Automatic Backups',
+      value: cfg.autoBackupEnabled !== false, displayValue: cfg.autoBackupEnabled !== false ? 'ON' : 'OFF',
+      defaultValue: DEFAULT_CONFIG.autoBackupEnabled, resetPatch: { autoBackupEnabled: DEFAULT_CONFIG.autoBackupEnabled },
       modified: (cfg.autoBackupEnabled !== false) !== DEFAULT_CONFIG.autoBackupEnabled,
-      keywords: ['auto', 'backup', 'snapshot', 'restore', 'safety'],
-      hint: 'Snapshot changed configs in the background. Restore is always manual.',
+      keywords: ['auto', 'backup', 'snapshot', 'restore', 'safety'], hint: 'Snapshot changed configs in the background. Restore is always manual.',
     },
     {
-      key: 'autoBackupIntervalHours',
-      categoryId: 'advanced',
-      section: 'Catalog & Advanced',
-      kind: 'enum',
-      options: [1, 6, 12, 24, 48, 168],
-      label: 'Automatic Backup Interval',
+      key: 'autoBackupIntervalHours', categoryId: 'advanced', section: 'Catalog & Advanced', kind: 'enum',
+      options: [1, 6, 12, 24, 48, 168], label: 'Automatic Backup Interval',
       value: cfg.autoBackupIntervalHours ?? DEFAULT_CONFIG.autoBackupIntervalHours,
       displayValue: `${cfg.autoBackupIntervalHours ?? DEFAULT_CONFIG.autoBackupIntervalHours}h`,
-      defaultValue: DEFAULT_CONFIG.autoBackupIntervalHours,
-      resetPatch: { autoBackupIntervalHours: DEFAULT_CONFIG.autoBackupIntervalHours },
-      modified:
-        (cfg.autoBackupIntervalHours ?? DEFAULT_CONFIG.autoBackupIntervalHours) !== DEFAULT_CONFIG.autoBackupIntervalHours,
-      keywords: ['auto', 'backup', 'interval', 'hours', 'cooldown', 'frequency'],
-      hint: 'Minimum hours between automatic snapshots.',
+      defaultValue: DEFAULT_CONFIG.autoBackupIntervalHours, resetPatch: { autoBackupIntervalHours: DEFAULT_CONFIG.autoBackupIntervalHours },
+      modified: (cfg.autoBackupIntervalHours ?? DEFAULT_CONFIG.autoBackupIntervalHours) !== DEFAULT_CONFIG.autoBackupIntervalHours,
+      keywords: ['auto', 'backup', 'interval', 'hours', 'cooldown', 'frequency'], hint: 'Minimum hours between automatic snapshots.',
+    },
+    {
+      key: 'backup', categoryId: 'advanced', section: 'Catalog & Advanced', kind: 'config-file', label: 'Backup Retention & Store Cap',
+      value: normalizeBackupConfig(cfg.backup), defaultValue: DEFAULT_CONFIG.backup, resetPatch: { backup: DEFAULT_CONFIG.backup },
+      displayValue: (() => { const b = normalizeBackupConfig(cfg.backup); return `${formatBackupCapBytes(b.maxStoreBytes)} · ${b.retention.preOp}/${b.retention.daily}d/${b.retention.weekly}w/${b.retention.manual}m · shell:${b.includeShellProfiles ? 'on' : 'off'}`; })(),
+      modified: JSON.stringify(normalizeBackupConfig(cfg.backup)) !== JSON.stringify(DEFAULT_CONFIG.backup),
+      keywords: ['backup', 'retention', 'cap', 'store', 'preop', 'daily', 'weekly', 'manual', 'shell', 'profile'],
+      hint: 'Configure via `hm config backup-retention`, `hm config backup-cap`, `hm config backup-shell-profiles`, or edit config.json.',
     },
     {
       key: 'remoteControlEnabled',

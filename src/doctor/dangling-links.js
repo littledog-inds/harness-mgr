@@ -46,7 +46,7 @@ export function safeDanglingTarget(link, raw, roots) {
   if (firstName >= 0 && segments.slice(firstName).includes('..')) return false;
   const target = path.resolve(path.dirname(link), normalizedRaw);
   const root = roots.find((dir) => isPathInsideDir(target, dir));
-  if (!root || target === root || target === link || excludedBackupPathReason(link) || excludedBackupPathReason(target)) return false;
+  if (!root || target === root || target === link || excludedBackupPathReason(link, { roots }) || excludedBackupPathReason(target, { roots })) return false;
   let cur = root;
   try {
     if (!fs.lstatSync(root).isDirectory()) return false;

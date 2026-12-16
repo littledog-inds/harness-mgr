@@ -674,6 +674,7 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @property {boolean} autoSbom
  * @property {boolean} autoBackupEnabled
  * @property {number} autoBackupIntervalHours
+ * @property {{ retention: { preOp: number, daily: number, weekly: number, manual: number }, maxStoreBytes: number, includeShellProfiles: boolean }} backup
  * @property {string | null} environmentId
  * @property {boolean} shareEnvironmentId
  * @property {boolean} shareSystemInfo

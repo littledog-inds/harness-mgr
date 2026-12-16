@@ -8,6 +8,8 @@ import { runRestoreWorker } from './backup-restore-worker.js';
 import { IS_WIN } from './platform.js';
 import { redactSecretsText } from './redaction.js';
 import { inferStructuredFormat, maskStructuredSecrets, parseJsoncWithSpans } from './structured-redaction.js';
+import { decodeBackupTextBuffer, encodeBackupTextBuffer, isBinaryBufferForBackup, isShellMaskTarget } from './backup-catalog-helpers.js';
+import { maskShellSecrets } from './shell-profiles/mask.js';
 
 export const EXPORT_FORMAT_VERSION = 1;
 const MAX_EXPORT_REDACT_CHARS = 256 * 1024;
@@ -40,29 +42,36 @@ export function tildeHomePath(p, homeDir) {
  * @param {(b: Buffer) => boolean} isBinaryBuffer
  * @returns {{ ok: true, buffer: Buffer, redacted: boolean } | { ok: false, reason: string }}
  */
-export function redactExportBuffer(buf, entryPath, homeDir, isBinaryBuffer) {
-  if (isBinaryBuffer(buf)) return { ok: false, reason: 'binary-not-redactable' };
-  const text = buf.toString('utf8');
+export function redactExportBuffer(buf, entryPath, homeDir, isBinaryBuffer, category = null) {
+  if (isBinaryBufferForBackup(buf, isBinaryBuffer, entryPath, category)) return { ok: false, reason: 'binary-not-redactable' };
+  const { text, encoding } = decodeBackupTextBuffer(buf, entryPath, category);
   if (text.length > MAX_EXPORT_REDACT_CHARS) return { ok: false, reason: 'too-large-to-redact' };
   const format = inferStructuredFormat(entryPath, text);
-  const masked = maskStructuredSecrets(text, { format });
-  const out = redactSecretsText(masked.text, { homeDir });
+  const isShell = isShellMaskTarget(entryPath, category);
+  let validJson = false;
   if (format === 'json') {
-    let validBefore = true;
     try {
       parseJsoncWithSpans(text);
+      validJson = true;
     } catch {
-      validBefore = false;
-    }
-    if (validBefore) {
-      try {
-        parseJsoncWithSpans(out);
-      } catch {
-        return { ok: false, reason: 'redaction-invalid-json' };
-      }
+      validJson = false;
     }
   }
-  return { ok: true, buffer: Buffer.from(out, 'utf8'), redacted: out !== text };
+  if (!format && isShell) {
+    const out = redactSecretsText(maskShellSecrets(text), { homeDir });
+    return { ok: true, buffer: encodeBackupTextBuffer(out, encoding), redacted: out !== text };
+  }
+  const masked = maskStructuredSecrets(text, { format });
+  const stage2 = isShell && !validJson ? maskShellSecrets(masked.text) : masked.text;
+  const out = redactSecretsText(stage2, { homeDir });
+  if (validJson) {
+    try {
+      parseJsoncWithSpans(out);
+    } catch {
+      return { ok: false, reason: 'redaction-invalid-json' };
+    }
+  }
+  return { ok: true, buffer: encodeBackupTextBuffer(out, encoding), redacted: out !== text };
 }
 
 function encodeExportSegment(seg) {
@@ -299,7 +308,7 @@ export async function exportBackupSnapshotUnlockedAsync(dirs, id, destDir, opts,
     const exportKey = h.exactFsKey(outPath);
     if (seenExportPaths.has(exportKey)) return { ok: false, code: 'ECOLLISION', error: `Export filename collision at "${relPath}" for "${entry.path}"` };
     seenExportPaths.add(exportKey);
-    plan.push({ originalPath: entry.path, relPath, sha256: entry.sha256, mode: (Number(entry.mode) & 0o777) || 0o600 });
+    plan.push({ originalPath: entry.path, relPath, sha256: entry.sha256, mode: (Number(entry.mode) & 0o777) || 0o600, category: entry.category || null });
   }
   const destCheck = await ensureCleanExportDestinationAsync(absDest, { redact });
   if (!destCheck.ok) return destCheck;
@@ -314,7 +323,7 @@ export async function exportBackupSnapshotUnlockedAsync(dirs, id, destDir, opts,
     let outBuf = blob.buffer;
     let wasRedacted = false;
     if (redact) {
-      const red = redactExportBuffer(blob.buffer, item.originalPath, homeDir, h.isBinaryBuffer);
+      const red = redactExportBuffer(blob.buffer, item.originalPath, homeDir, h.isBinaryBuffer, item.category);
       if (red.ok === false) {
         skipped.push({ path: item.originalPath, reason: red.reason });
         continue;

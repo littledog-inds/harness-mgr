@@ -6,6 +6,7 @@ import path from 'node:path';
 import { IS_WIN } from './platform.js';
 import { sanitizeText } from './text.js';
 import { computeLineDiff, renderUnifiedDiff } from './diff.js';
+import { decodeBackupTextBuffer, isBinaryBufferForBackup } from './backup-catalog-helpers.js';
 
 const LIVE_DISCOVERY_ERROR_REASONS = new Set([
   'read-error',
@@ -27,12 +28,13 @@ const LIVE_DISCOVERY_ERROR_REASONS = new Set([
  *   readFileSingleFd: (p: string, limit: number) => any,
  *   maxFileBytes: number,
  *   isBinaryBuffer: (buf: Buffer) => boolean,
- *   redactForBackupDiff: (text: string, p: string) => string,
+ *   redactForBackupDiff: (text: string, p: string, category?: string | null) => string,
  *   isCapturableLink?: (linkPath: string, rawTarget: string) => boolean,
  * }} ctx
+ * @param {string | null} [category]
  * @returns {Record<string, any> | null}
  */
-function buildAddedDiffEntry(livePath, ctx) {
+function buildAddedDiffEntry(livePath, ctx, category = null) {
   const safePath = sanitizeText(String(livePath || '')).replace(/[\r\n]+/g, ' ');
   let lst;
   try {
@@ -102,9 +104,9 @@ function buildAddedDiffEntry(livePath, ctx) {
       stats: { added: 0, removed: 0, modified: 0, unchanged: 0 },
     };
   }
-  if (ctx.isBinaryBuffer(liveRead.buffer)) return null;
+  if (isBinaryBufferForBackup(liveRead.buffer, ctx.isBinaryBuffer, livePath, category)) return null;
 
-  const liveText = ctx.redactForBackupDiff(liveRead.buffer.toString('utf8'), livePath);
+  const liveText = ctx.redactForBackupDiff(decodeBackupTextBuffer(liveRead.buffer, livePath, category).text, livePath, category);
   const diff = computeLineDiff('', liveText, { contextLines: ctx.opts.contextLines ?? 3 });
   const unifiedLines = renderUnifiedDiff(diff, {
     leftLabel: `backup:${ctx.id} (absent: ${safePath})`,
@@ -167,7 +169,11 @@ export function buildDiffDiscoveryOpts(snapshot, opts = {}) {
       ...(scope.localAppData === null ? { localAppData: null } : typeof scope.localAppData === 'string' && scope.localAppData ? { localAppData: scope.localAppData } : {}),
       ...(scope.xdgConfigHome === null ? { xdgConfigHome: null } : typeof scope.xdgConfigHome === 'string' && scope.xdgConfigHome ? { xdgConfigHome: scope.xdgConfigHome } : {}),
       codexHome: scope.codexHome === null ? null : typeof scope.codexHome === 'string' ? scope.codexHome : '',
+      ...(scope.documentsDir === null ? { documentsDir: null } : typeof scope.documentsDir === 'string' && scope.documentsDir ? { documentsDir: scope.documentsDir } : {}),
+      ...(scope.oneDriveDir === null ? { oneDriveDir: null } : typeof scope.oneDriveDir === 'string' && scope.oneDriveDir ? { oneDriveDir: scope.oneDriveDir } : {}),
       ...(typeof scope.skipSkills === 'boolean' ? { skipSkills: scope.skipSkills } : {}),
+      // Preserve the snapshot's shell-profile policy (snapshots predating shell-profile discovery default to false).
+      includeShellProfiles: typeof scope.includeShellProfiles === 'boolean' ? scope.includeShellProfiles : false,
       ...(Number.isFinite(Number(scope.maxWalkDepth)) ? { maxWalkDepth: Number(scope.maxWalkDepth) } : {}),
       ...(Number.isFinite(Number(scope.maxWalkEntries)) ? { maxWalkEntries: Number(scope.maxWalkEntries) } : {}),
     };
@@ -242,7 +248,7 @@ export function buildLiveDiscoveryErrorEntries(discoveredSkipped, knownKeys, ski
  * Only runs for full-discovery snapshots (`snapshot.targeted !== true`) when no narrower targetPath was requested.
  * Paths under directories skipped during snapshot discovery are treated as unknown rather than added.
  *
- * @param {Array<{ path: string }>} discoveredTargets
+ * @param {Array<{ path: string, category?: string, shellProfile?: boolean }>} discoveredTargets
  * @param {Set<string>} knownKeys
  * @param {(p: string) => string} exactFsKey
  * @param {Parameters<typeof buildAddedDiffEntry>[1] & { skippedPrefixes?: string[] }} ctx
@@ -258,13 +264,13 @@ export function buildAddedDiffEntriesFromTargets(discoveredTargets, knownKeys, e
     const key = exactFsKey(p);
     if (seen.has(key) || isUnderSkippedPrefix(key, skippedPrefixes)) continue;
     seen.add(key);
-    const entry = buildAddedDiffEntry(p, ctx);
+    const entry = buildAddedDiffEntry(p, ctx, t?.shellProfile ? 'shell-profile' : t?.category || null);
     if (entry) added.push(entry);
   }
   return added;
 }
 
-async function buildAddedDiffEntryAsync(livePath, ctx) {
+async function buildAddedDiffEntryAsync(livePath, ctx, category = null) {
   if (ctx.signal?.aborted) return null;
   const safePath = sanitizeText(String(livePath || '')).replace(/[\r\n]+/g, ' ');
   let lst;
@@ -337,9 +343,9 @@ async function buildAddedDiffEntryAsync(livePath, ctx) {
       stats: { added: 0, removed: 0, modified: 0, unchanged: 0 },
     };
   }
-  if (ctx.isBinaryBuffer(liveRead.buffer)) return null;
+  if (isBinaryBufferForBackup(liveRead.buffer, ctx.isBinaryBuffer, livePath, category)) return null;
 
-  const liveText = ctx.redactForBackupDiff(liveRead.buffer.toString('utf8'), livePath);
+  const liveText = ctx.redactForBackupDiff(decodeBackupTextBuffer(liveRead.buffer, livePath, category).text, livePath, category);
   const diff = computeLineDiff('', liveText, { contextLines: ctx.opts.contextLines ?? 3 });
   const unifiedLines = renderUnifiedDiff(diff, {
     leftLabel: `backup:${ctx.id} (absent: ${safePath})`,
@@ -362,7 +368,7 @@ async function buildAddedDiffEntryAsync(livePath, ctx) {
 /**
  * Async variant that uses async file reads and yields between entries so TUI diffs never block the event loop.
  *
- * @param {Array<{ path: string }>} discoveredTargets
+ * @param {Array<{ path: string, category?: string, shellProfile?: boolean }>} discoveredTargets
  * @param {Set<string>} knownKeys
  * @param {(p: string) => string} exactFsKey
  * @param {{
@@ -372,7 +378,7 @@ async function buildAddedDiffEntryAsync(livePath, ctx) {
  *   readFileSingleFdAsync: (p: string, limit: number) => Promise<any>,
  *   maxFileBytes: number,
  *   isBinaryBuffer: (buf: Buffer) => boolean,
- *   redactForBackupDiff: (text: string, p: string) => string,
+ *   redactForBackupDiff: (text: string, p: string, category?: string | null) => string,
  *   isCapturableLink?: (linkPath: string, rawTarget: string) => boolean,
  *   skippedPrefixes?: string[],
  *   signal?: AbortSignal | null,
@@ -392,7 +398,7 @@ export async function buildAddedDiffEntriesFromTargetsAsync(discoveredTargets, k
     const key = exactFsKey(p);
     if (seen.has(key) || isUnderSkippedPrefix(key, skippedPrefixes)) continue;
     seen.add(key);
-    const entry = await buildAddedDiffEntryAsync(p, ctx);
+    const entry = await buildAddedDiffEntryAsync(p, ctx, t?.shellProfile ? 'shell-profile' : t?.category || null);
     if (ctx.signal?.aborted) return { aborted: true, entries: added };
     if (entry) added.push(entry);
   }
@@ -471,8 +477,8 @@ export function reconcileDiffDiscoveryScope(snapshot, opts, isRootAllowed) {
   const out = { ...discoverOpts };
   const isWin = process.platform === 'win32';
   const rootFields = isWin
-    ? ['homeDir', 'configDir', 'appData', 'localAppData', 'xdgConfigHome', 'codexHome']
-    : ['homeDir', 'configDir', 'xdgConfigHome', 'codexHome'];
+    ? ['homeDir', 'configDir', 'appData', 'localAppData', 'xdgConfigHome', 'codexHome', 'documentsDir', 'oneDriveDir']
+    : ['homeDir', 'configDir', 'xdgConfigHome', 'codexHome', 'documentsDir', 'oneDriveDir'];
   if (!isWin) {
     out.appData = null;
     out.localAppData = null;

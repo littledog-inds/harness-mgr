@@ -743,6 +743,16 @@ export type HmConfig = {
     autoSbom: boolean;
     autoBackupEnabled: boolean;
     autoBackupIntervalHours: number;
+    backup: {
+        retention: {
+            preOp: number;
+            daily: number;
+            weekly: number;
+            manual: number;
+        };
+        maxStoreBytes: number;
+        includeShellProfiles: boolean;
+    };
     environmentId: string | null;
     shareEnvironmentId: boolean;
     shareSystemInfo: boolean;
@@ -1561,6 +1571,7 @@ export type CliJsonValidationResult = {
  * @property {boolean} autoSbom
  * @property {boolean} autoBackupEnabled
  * @property {number} autoBackupIntervalHours
+ * @property {{ retention: { preOp: number, daily: number, weekly: number, manual: number }, maxStoreBytes: number, includeShellProfiles: boolean }} backup
  * @property {string | null} environmentId
  * @property {boolean} shareEnvironmentId
  * @property {boolean} shareSystemInfo

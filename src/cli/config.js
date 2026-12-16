@@ -14,6 +14,7 @@ import {
   setOscProgressEnabled,
 } from '../ansi.js';
 import { printConfigThemeList } from './config-theme-list.js';
+import { formatBackupConfigSummary, parseBackupConfigCommand } from './backup-config.js';
 import { getThemesDir } from '../themes.js';
 import {
   ASK_AGENT_IDS,
@@ -281,6 +282,7 @@ export async function cmdConfig(ctx) {
     console.log(`  showWhatsNew:      ${(cfg.showWhatsNew ?? true) ? c.green('on') : c.yellow('off')}`);
     console.log(`  bugReportEnabled:  ${(cfg.bugReportEnabled ?? true) ? c.green('on') : c.yellow('off')}`);
     console.log(`  autoBackupEnabled: ${(cfg.autoBackupEnabled ?? true) ? c.green('on') : c.yellow('off')} ${c.gray(`(Automatic backups, at most every ${cfg.autoBackupIntervalHours ?? 24}h)`)}`);
+    console.log(`  backup:            ${c.cyan(formatBackupConfigSummary(cfg.backup))}`);
     console.log(`  remoteControlEnabled: ${(cfg.remoteControlEnabled ?? true) ? c.green('on') : c.yellow('off')}`);
     console.log(`  activityLogEnabled:${(cfg.activityLogEnabled ?? true) ? c.green(' on') : c.yellow(' off')} ${c.gray('(Persist redacted activity log for `hm log`)')}`);
     console.log(`  errorJournalEnabled:${(cfg.errorJournalEnabled ?? true) ? c.green(' on') : c.yellow(' off')} ${c.gray('(Record redacted errors locally for `hm errors`)')}`);
@@ -785,31 +787,36 @@ export async function cmdConfig(ctx) {
   if (key === 'auto-backup' || key === 'autobackup' || key === 'autobackupenabled') {
     const usage = 'hm config auto-backup <on|off|hours>';
     const examples = ['hm config auto-backup on', 'hm config auto-backup off', 'hm config auto-backup 12'];
-    if (!val) {
-      throwMissingConfigArg(usage, examples, 'Missing required value <on|off|hours> for `hm config auto-backup`.');
-    }
+    if (!val) throwMissingConfigArg(usage, examples, 'Missing required value <on|off|hours> for `hm config auto-backup`.');
     const hours = /^\d+$/.test(val) ? Number(val) : null;
     if (hours !== null && hours >= 1 && hours <= 8760) {
       const saved = persistConfigOrFail(ctx, { autoBackupIntervalHours: hours }, 'save auto-backup interval');
       if (!saved) return;
-      if (flags.has('--json')) { console.log(JSON.stringify({ ok: true, key: 'autoBackupIntervalHours', value: hours, path: saved.path || getConfigPath() }, null, 2)); return; }
+      if (flags.has('--json')) return void console.log(JSON.stringify({ ok: true, key: 'autoBackupIntervalHours', value: hours, path: saved.path || getConfigPath() }, null, 2));
       logWrite(`Automatic backups now run at most every ${hours}h.`);
       return;
     }
     if (val !== 'on' && val !== 'off' && val !== 'true' && val !== 'false') {
-      reportConfigError(ctx, `Invalid auto-backup setting "${cleanSingleLine(val)}". Expected \`on\`, \`off\`, or hours (1-8760).`, 2, {
-        usage,
-        examples,
-        hint: "Run 'hm config --help' for details.",
-      });
+      reportConfigError(ctx, `Invalid auto-backup setting "${cleanSingleLine(val)}". Expected \`on\`, \`off\`, or hours (1-8760).`, 2, { usage, examples, hint: "Run 'hm config --help' for details." });
     }
     const enabled = val === 'on' || val === 'true';
     const saved = persistConfigOrFail(ctx, { autoBackupEnabled: enabled }, 'save auto-backup setting');
     if (!saved) return;
-    if (flags.has('--json')) { console.log(JSON.stringify({ ok: true, key: 'autoBackupEnabled', value: enabled, path: saved.path || getConfigPath() }, null, 2)); return; }
-    logWrite(
-      `Automatic backups are now ${enabled ? c.green('ON') : c.yellow('OFF')} (${c.gray(cleanSingleLine(getConfigPath()))}).`
-    );
+    if (flags.has('--json')) return void console.log(JSON.stringify({ ok: true, key: 'autoBackupEnabled', value: enabled, path: saved.path || getConfigPath() }, null, 2));
+    logWrite(`Automatic backups are now ${enabled ? c.green('ON') : c.yellow('OFF')} (${c.gray(cleanSingleLine(getConfigPath()))}).`);
+    return;
+  }
+
+  const isBackupDotKey = key.startsWith('backup.');
+  if (key === 'backup' || key === 'backup-retention' || key === 'backup-cap' || key === 'backup-max-store' || key === 'backup-shell-profiles' || isBackupDotKey) {
+    const res = parseBackupConfigCommand(key, positional.slice(1), loadConfig().backup);
+    if (!res.ok) return res.isMissingArg ? throwMissingConfigArg(res.usage, res.examples, res.error) : reportConfigError(ctx, res.error, 2, { usage: res.usage, examples: res.examples, hint: "Run 'hm config --help' for details." });
+    if (res.mode === 'show') return void console.log(flags.has('--json') ? JSON.stringify({ ok: true, key: res.jsonKey, value: res.value, path: getConfigPath() }, null, 2) : res.message);
+    const saved = persistConfigOrFail(ctx, { backup: res.backupPatch }, 'save backup policy setting');
+    if (saved) {
+      if (flags.has('--json')) console.log(JSON.stringify({ ok: true, key: res.jsonKey, value: res.jsonValue, backup: saved.config?.backup ?? res.nextBackup, path: saved.path || getConfigPath() }, null, 2));
+      else logWrite(`${res.message} (${c.gray(configPathText())}).`);
+    }
     return;
   }
 
