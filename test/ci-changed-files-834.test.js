@@ -163,6 +163,8 @@ test('#1087: hostile_long_path_relevant scopes Windows long-path leg to path, FS
     ['src/backup-restore-path.js'],
     ['src/auto-backup.js'],
     ['src/atomic-stage.js'],
+    ['src/cache-prune.js'],
+    ['src/discover.js'],
     ['src/file-lock.js'],
     ['src/physical-dir.js'],
     ['src/platform.js'],

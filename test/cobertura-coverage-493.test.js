@@ -192,7 +192,8 @@ test('#493, #1087: the single ubuntu test job checks the merge commit and produc
   assert.ok(block.includes('npm run test:coverage -- --cobertura coverage/cobertura.xml'));
   assert.ok(block.includes('run: npm run test:coverage\n'));
   // The XML is written before the threshold gate, so keep it when the gate fails (and skip when not generated).
-  assert.match(block, /- name: Save Cobertura report\n {8}if: \$\{\{ !cancelled\(\) && steps\.coverage-cobertura\.outcome != 'skipped' \}\}\n/);
+  // continue-on-error ensures an artifact-service outage never blocks CI Gate.
+  assert.match(block, /- name: Save Cobertura report\n {8}if: \$\{\{ !cancelled\(\) && steps\.coverage-cobertura\.outcome != 'skipped' \}\}\n {8}continue-on-error: true\n/);
   assert.ok(block.includes('path: coverage/cobertura.xml'));
   assert.doesNotMatch(block, /\n +code-quality:/, 'the job that runs PR code gets no write scope');
 });
