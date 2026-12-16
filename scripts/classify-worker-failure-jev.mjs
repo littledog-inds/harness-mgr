@@ -26,6 +26,7 @@ export const MIN_CLEAR_CAUSE_NOUL = 0.5;
 
 const MAX_HINT_CHARS = 200;
 const REDACT_CHUNK = 32 * 1024;
+const MAX_JEV_RESPONSE_BYTES = 64 * 1024;
 
 /** @typedef {'transient_infra_or_rate_limit' | 'git_merge_conflict' | 'flaky_ci_or_network' | 'codex_review_loop' | 'real_code_or_test_failure' | 'unknown'} FailureCategory */
 /** @typedef {'transient_infra_or_rate_limit' | 'git_merge_conflict' | 'flaky_ci_or_network' | 'codex_review_loop' | 'real_code_or_test_failure'} JevFailureCategory */
@@ -657,6 +658,7 @@ export async function askJev(request, { apiKey, fetchImpl = globalThis.fetch, ti
   try {
     res = await fetchImpl(JEV_URL, {
       method: 'POST',
+      redirect: 'error',
       headers: {
         authorization: `Bearer ${trimmedKey}`,
         'content-type': 'application/json',
@@ -682,9 +684,38 @@ export async function askJev(request, { apiKey, fetchImpl = globalThis.fetch, ti
   }
   let body;
   try {
-    body = await res.json();
-  } catch {
-    return { status: 'error', reason: 'malformed_output' };
+    const stream = /** @type {any} */ (res).body;
+    if (stream && typeof stream[Symbol.asyncIterator] === 'function') {
+      /** @type {Buffer[]} */
+      const chunks = [];
+      let total = 0;
+      for await (const chunk of stream) {
+        const part = Buffer.isBuffer(chunk)
+          ? chunk
+          : chunk instanceof Uint8Array
+            ? Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength)
+            : Buffer.from(String(chunk), 'utf8');
+        total += part.length;
+        if (total > MAX_JEV_RESPONSE_BYTES) {
+          try {
+            await stream.cancel?.();
+          } catch {
+            // Best-effort cancellation of oversized response stream.
+          }
+          return { status: 'error', reason: 'malformed_output' };
+        }
+        chunks.push(part);
+      }
+      body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    } else {
+      body = await res.json();
+    }
+  } catch (err) {
+    const name = /** @type {any} */ (err)?.name;
+    return {
+      status: 'error',
+      reason: name === 'TimeoutError' || name === 'AbortError' ? 'timeout' : 'malformed_output',
+    };
   }
   const answer = parseJevResponse(body);
   return answer ? { status: 'ok', answer } : { status: 'error', reason: 'malformed_output' };

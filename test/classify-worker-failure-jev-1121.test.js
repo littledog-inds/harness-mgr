@@ -16,6 +16,7 @@ import {
   JEV_TIMEOUT_MS,
   JEV_URL,
   MAX_JEV_TAIL_BYTES,
+  MAX_TAIL_BYTES,
   RECOMMENDED_ACTIONS,
   askJev,
   buildJevRequest,
@@ -35,7 +36,11 @@ import { rmTemp } from './helpers/rm-temp.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const FIXTURES = path.join(ROOT, 'test', 'fixtures', 'worker-failure-1121');
-const fixture = (name) => fs.readFileSync(path.join(FIXTURES, name), 'utf8');
+const fixture = (name) => {
+  const res = readTailBytesFromFile(path.join(FIXTURES, name), MAX_TAIL_BYTES);
+  assert.equal(res.ok, true, `expected readable fixture ${name}: ${res.reason}`);
+  return res.text;
+};
 const IDENTITY = { home: '/home/tester-home', user: 'tester-user', host: 'tester-host' };
 
 // Assemble token-shaped test strings at runtime so no secret-shaped literal sits in the repo.
@@ -184,6 +189,7 @@ test('#1121: ambiguous logs route to jev-1.14.0 and map every concrete category 
     });
     assert.equal(calls.length, 1);
     assert.equal(calls[0].url, JEV_URL);
+    assert.equal(calls[0].init?.redirect, 'error');
     assert.equal(calls[0].body.model, JEV_MODEL);
     assert.equal(calls[0].body.state.exit_status, 'FAILED_3');
     assert.equal(calls[0].body.state.exit_code, 124);
@@ -672,4 +678,41 @@ test('#1121: helper units normalizeTail, redactTail, and askJev handle edge inpu
   );
   assert.deepEqual(errRes, { status: 'error', reason: 'http_502' });
   assert.equal(cancelled, true);
+
+  // Streaming response body parses valid JSON and fails open when response exceeds byte cap.
+  const streamedOk = await askJev(
+    { model: JEV_MODEL },
+    {
+      apiKey: FAKE_TYPESAFE_KEY,
+      fetchImpl: async () =>
+        /** @type {any} */ ({
+          status: 200,
+          body: Readable.from([new TextEncoder().encode(JSON.stringify(jevBody({ choice: 'codex_review_loop', p: 0.9, hasClearCause: 0.9 })))]),
+        }),
+    },
+  );
+  assert.equal(streamedOk.status, 'ok');
+  if (streamedOk.status === 'ok') assert.equal(streamedOk.answer.choice, 'codex_review_loop');
+
+  let oversizeCancelled = false;
+  const oversized = await askJev(
+    { model: JEV_MODEL },
+    {
+      apiKey: FAKE_TYPESAFE_KEY,
+      fetchImpl: async () =>
+        /** @type {any} */ ({
+          status: 200,
+          body: {
+            async *[Symbol.asyncIterator]() {
+              yield Buffer.alloc(70 * 1024, 0x78);
+            },
+            cancel: async () => {
+              oversizeCancelled = true;
+            },
+          },
+        }),
+    },
+  );
+  assert.deepEqual(oversized, { status: 'error', reason: 'malformed_output' });
+  assert.equal(oversizeCancelled, true);
 });
