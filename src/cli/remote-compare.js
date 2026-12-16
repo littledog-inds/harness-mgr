@@ -66,6 +66,24 @@ function resolveCompareRemoteTarget(targetArg, ctx, remoteEnv, deps) {
   }
 }
 
+function resolveCompareExportPath(cliOutPath, dryRun) {
+  if (!cliOutPath) return null;
+  if (dryRun) {
+    throw new CliError('`--dry-run` / `-n` cannot be combined with `--out` / `--output` / `-o` on `hm remote compare`.', {
+      exitCode: 2,
+      code: 'CONFLICTING_OPTIONS',
+      hint: 'Omit `--out` during a dry run, or drop `--dry-run` to write the Gold Setup manifest.',
+    });
+  }
+  if (cliOutPath === '-') {
+    throw new CliError('`hm remote compare --out` requires a file path (use `--json` to print to stdout).', {
+      exitCode: 2,
+      code: 'INVALID_OPTION',
+    });
+  }
+  return resolveSafeSavePath(cliOutPath, '--out');
+}
+
 /**
  * Execute `hm remote compare [target] [--wsl] [--diff [item]] [--targets <cats>] [--out <file>] [--apply] [--tui] [--json]`.
  *
@@ -136,16 +154,7 @@ export async function cmdRemoteCompare(rest, ctx, { remoteEnv = {}, deps = {}, r
     });
   }
 
-  let exportPath = null;
-  if (ctx.cliOutPath) {
-    if (ctx.cliOutPath === '-') {
-      throw new CliError('`hm remote compare --out` requires a file path (use `--json` to print to stdout).', {
-        exitCode: 2,
-        code: 'INVALID_OPTION',
-      });
-    }
-    exportPath = resolveSafeSavePath(ctx.cliOutPath, '--out');
-  }
+  const exportPath = resolveCompareExportPath(ctx.cliOutPath, dryRun);
 
   const collectLocal = deps.collectLocalInventorySnapshot || collectLocalInventorySnapshot;
   let remoteSnapshot;

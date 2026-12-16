@@ -215,7 +215,7 @@ test('#871: every module under src/cli/shared/ and the facade is <= 1,000 LOC wi
 
   assert.deepEqual(findImportCycles(allFiles), []);
 
-  // Submodules must not import sibling src/cli/*.js modules or heavy runtime modules.
+  // Submodules must not import sibling src/cli/*.js modules (except declarative command-specs.js) or heavy runtime modules.
   const heavyModules = [
     'tui.js', 'scanner.js', 'ecosystem.js', 'doctor.js', 'discover.js',
     'desktop.js', 'processes.js', 'utilities.js', 'wsl.js', 'sessions.js',
@@ -225,8 +225,8 @@ test('#871: every module under src/cli/shared/ and the facade is <= 1,000 LOC wi
     const src = readRel(rel);
     assert.doesNotMatch(
       src,
-      /from\s+['"]\.\.\/(?!\.\.\/)[^'"]+\.js['"]/,
-      `${rel} must not import sibling src/cli/* modules`
+      /from\s+['"]\.\.\/(?!\.\.\/)(?!command-specs\.js['"])[^'"]+\.js['"]/,
+      `${rel} must not import sibling src/cli/* modules (other than command-specs.js)`
     );
     for (const heavy of heavyModules) {
       assert.equal(src.includes(`../../${heavy}`), false, `${rel} must not import heavy module ../../${heavy}`);
@@ -316,6 +316,47 @@ test('#871: decomposed parseCliArgs preserves custom, generic, optional, and err
   const dd = shared.parseCliArgs(['status', '--', '--json', '-y']);
   assert.equal(dd.flags.has('--json'), false);
   assert.deepEqual(dd.positional, ['--json', '-y']);
+
+  // Negative numeric offsets for sbom --diff and backup/undo positionals
+  const sbomDiffSpace = shared.parseCliArgs(['sbom', '--diff', '-1']);
+  assert.equal(sbomDiffSpace.cliDiffTarget, '-1');
+  assert.equal(sbomDiffSpace.cliArgError, null);
+
+  const sbomDiffEq = shared.parseCliArgs(['sbom', '--diff=-2']);
+  assert.equal(sbomDiffEq.cliDiffTarget, '-2');
+  assert.equal(sbomDiffEq.cliArgError, null);
+
+  const backupNeg = shared.parseCliArgs(['backup', 'diff', '-1']);
+  assert.deepEqual(backupNeg.positional, ['diff', '-1']);
+  assert.equal(backupNeg.cliArgError, null);
+
+  // --path= preserves leading/trailing spaces while rejecting blank values; --scope accepts non-empty values
+  const pathEq = shared.parseCliArgs(['undo', '--path= /tmp/dir ', '--scope=project']);
+  assert.equal(pathEq.cliPath, ' /tmp/dir ');
+  assert.equal(pathEq.cliScope, 'project');
+  assert.equal(pathEq.cliArgError, null);
+
+  // Space-separated repro paths reject whitespace-only values while preserving spaces in valid paths
+  const blankDir = shared.parseCliArgs(['repro', 'apply', '--dir', '   ', 'bundle.json']);
+  assert.equal(blankDir.cliDir, null);
+  assert.match(blankDir.cliArgError || '', /Option `--dir` requires a value/);
+
+  const blankEmit = shared.parseCliArgs(['repro', 'apply', '--emit-script', '  ', 'bundle.json']);
+  assert.equal(blankEmit.cliEmitScript, null);
+  assert.match(blankEmit.cliArgError || '', /Option `--emit-script` requires a value/);
+
+  const spacedRepro = shared.parseCliArgs(['repro', 'apply', '--dir', '/tmp/my dir ', '--emit-script=/tmp/out script.sh']);
+  assert.equal(spacedRepro.cliDir, '/tmp/my dir ');
+  assert.equal(spacedRepro.cliEmitScript, '/tmp/out script.sh');
+  assert.equal(spacedRepro.cliArgError, null);
+
+  const ctx = shared.createCliContext(pathEq);
+  assert.equal(ctx.cliPath, ' /tmp/dir ');
+
+  // CliError supports journal: false
+  const quietErr = new shared.CliError('skip journal', { journal: false });
+  assert.equal(quietErr.journal, false);
+  assert.equal(new shared.CliError('default journal').journal, true);
 });
 
 test('#871: decomposed writePagedOutput handles bypass, fallback, success, and abort cleanly', async () => {

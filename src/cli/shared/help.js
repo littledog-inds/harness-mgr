@@ -51,7 +51,8 @@ const HELP_COMMAND_SIGNATURES = {
   status: 'hm status [--fresh] [--plain|--json]',
   check: 'hm check [--plain|--json]',
   refresh: 'hm refresh [id] [--local|--versions|--all] [-q] [--json]',
-  update: 'hm update [id|--all] [-q]',
+  update: 'hm update [id|--all] [-n|--check] [-q]',
+  'update-node': 'hm update-node [-n|--check] [--relaunch] [-y] [--json]',
   install: 'hm install <id> [-n] [-q]',
   uninstall: 'hm uninstall <id> [-n] [-y]',
   launch: 'hm launch <agent> [--split|--window|--new-session]',
@@ -62,8 +63,9 @@ const HELP_COMMAND_SIGNATURES = {
   repair: 'hm repair [id|--all] [-n] [-y] [-q]',
   dedupe: 'hm dedupe [id] [-n] [-y] [--json]',
   clean: 'hm clean [--all|--purge] [-n] [-y] [--json]',
-  backup: 'hm backup <create|list|show|diff|restore|delete|prune|export|import>',
-  'self-update': 'hm self-update [--check|--apply] [--force|-f]',
+  backup: 'hm backup <create|list|show|diff|restore|rollback|pin|unpin|delete|prune|export|import>',
+  undo: 'hm undo [--harness <id>] [--action <type>] [--path <path>] [-n] [-y]',
+  'self-update': 'hm self-update [--check|-n|--apply] [-f]',
   ecosystem: 'hm ecosystem [--plain|--json]',
   mcp: 'hm mcp [sync] [--grouped] [--plain|--json]',
   'mcp-server': 'hm mcp-server [--allow-write] [--allow-network] [--session <dir>] | hm mcp-server install|uninstall|verify [--harnesses <list>|--all-harnesses] [--json] [--dry-run] [--force] [--allow-write]',
@@ -84,6 +86,7 @@ const HELP_COMMAND_SIGNATURES = {
   log: 'hm log [--limit <N|all>] [--clear]',
   errors: 'hm errors [list|upload|dismiss|clear]',
   'bug-report': 'hm bug-report [--open|--gh|-o <path>]',
+  'troubleshoot-report': 'hm troubleshoot-report <bug|fix|recheck> [--json-stdin] [--session <dir>]',
   remote: 'hm remote <sessions|spawn|info|screen|state|...>',
   completion: 'hm completion <pwsh|bash|zsh|fish>',
   help: 'hm help [subcommand]',
@@ -111,7 +114,7 @@ ${c.bold('Usage:')}
   hm <command> [options] [args...]     Run a CLI subcommand
   hm help [subcommand]                 Show general help or scoped help for any subcommand (\`<cmd> --help\`)
   hm version                           Show installed hm version
-  hm update [--check|--apply]          Update hm itself
+  hm update [--check|-n|--apply]       Update hm itself
   hm --update, -U                      Shorthand for \`hm update\`
 
 ${c.bold('Examples:')}

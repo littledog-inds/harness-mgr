@@ -1,3 +1,4 @@
+import { damerauLevenshtein } from '../../edit-distance.js';
 import {
   GLOBAL_FLAGS,
   KNOWN_SHORT_FLAGS,
@@ -7,6 +8,8 @@ import {
 import { findCommandSpec, COMMAND_SPECS } from './commands.js';
 import { cleanSingleLine } from './format.js';
 import { CliError } from './errors.js';
+
+export { damerauLevenshtein };
 
 const isSignedNumeric = (tok) => typeof tok === 'string' && /^-\d/.test(tok);
 
@@ -67,7 +70,7 @@ const CUSTOM_VALUE_FLAG_RULES = new Map([
     {
       field: 'cliDiffTarget',
       optionalSpace: true,
-      eqErr: 'Option `--diff` requires a non-empty skill name (e.g. `hm skills --diff <name>`).',
+      eqErr: 'Option `--diff` requires a non-empty target (e.g. `hm skills --diff <name>` or `hm sbom --diff -1`).',
       eqRejectDash: true,
     },
   ],
@@ -170,9 +173,17 @@ const GENERIC_VALUE_FLAG_FIELD_MAP = new Map([
   ['--repo', 'cliSourceDir'],
   ['--targets', 'cliTargets'],
   ['--harnesses', 'cliHarnesses'],
+  ['--harness', 'cliHarness'],
+  ['--path', 'cliPath'],
+  ['--trigger', 'cliTrigger'],
   ['--show', 'cliShow'],
   ['--preset', 'cliPreset'],
   ['--segments', 'cliSegments'],
+  ['--globs', 'cliGlobs'],
+  ['--paths', 'cliPaths'],
+  ['--dir', 'cliDir'],
+  ['--emit-script', 'cliEmitScript'],
+  ['--repro-bundle', 'cliReproBundle'],
 ]);
 
 function createInitialParseState() {
@@ -219,8 +230,16 @@ function createInitialParseState() {
     cliSourceDir: null,
     cliTargets: null,
     cliHarnesses: null,
+    cliHarness: null,
+    cliPath: null,
+    cliTrigger: null,
     cliPreset: null,
     cliSegments: null,
+    cliGlobs: null,
+    cliPaths: null,
+    cliDir: null,
+    cliEmitScript: null,
+    cliReproBundle: null,
     cliArgError: null,
   };
 }
@@ -242,10 +261,11 @@ function assignGenericValueFlag(keyName, val, state) {
  * @param {string[]} rawArgs
  * @param {number} i
  * @param {Set<string>} flags
+ * @param {string[]} nonFlags
  * @param {ReturnType<typeof createInitialParseState>} state
  * @returns {number}
  */
-function parseCustomValueFlag(a, rawArgs, i, flags, state) {
+function parseCustomValueFlag(a, rawArgs, i, flags, nonFlags, state) {
   const eq = a.indexOf('=');
   if (a === '--scope' || a.startsWith('--scope=')) {
     flags.add('--scope');
@@ -253,8 +273,8 @@ function parseCustomValueFlag(a, rawArgs, i, flags, state) {
     let nextIdx = i;
     const val = a === '--scope' ? (next && !next.startsWith('-') ? rawArgs[++nextIdx] : '') : a.slice('--scope='.length);
     state.cliScope = val.trim().toLowerCase();
-    if (state.cliScope !== 'focused' && state.cliScope !== 'full' && !state.cliArgError) {
-      state.cliArgError = 'Option `--scope` requires `focused` or `full`.';
+    if (!state.cliScope && !state.cliArgError) {
+      state.cliArgError = 'Option `--scope` requires a value.';
     }
     return nextIdx;
   }
@@ -294,7 +314,10 @@ function parseCustomValueFlag(a, rawArgs, i, flags, state) {
     if (!rule) return -1;
     flags.add(a);
     const next = rawArgs[i + 1];
-    const invalidNext = !next || (next.startsWith('-') && !(rule.allowSignedSpace && isSignedNumeric(next)));
+    const allowNegDiffOffset =
+      a === '--diff' && typeof next === 'string' && /^-\d+$/.test(next) && nonFlags[0]?.toLowerCase() === 'sbom';
+    const invalidNext =
+      !next || (next.startsWith('-') && !(rule.allowSignedSpace && isSignedNumeric(next)) && !allowNegDiffOffset);
     if (invalidNext) {
       if (rule.optionalSpace) state.diffMissingValue = true;
       else if (!state.cliArgError) state.cliArgError = rule.spaceErr;
@@ -311,7 +334,13 @@ function parseCustomValueFlag(a, rawArgs, i, flags, state) {
   const rawVal = a.slice(eq + 1);
   const val = rule.preserveEqWhitespace ? rawVal : rawVal.trim();
   const isEmpty = rule.preserveEqWhitespace ? !val.trim() : !val;
-  const rejectedDash = Boolean(rule.eqRejectDash) && val.startsWith('-') && !(rule.allowSignedEq && isSignedNumeric(val));
+  const allowNegDiffOffset =
+    keyName === '--diff' && /^-\d+$/.test(val) && nonFlags[0]?.toLowerCase() === 'sbom';
+  const rejectedDash =
+    Boolean(rule.eqRejectDash) &&
+    val.startsWith('-') &&
+    !(rule.allowSignedEq && isSignedNumeric(val)) &&
+    !allowNegDiffOffset;
   if (isEmpty || rejectedDash) {
     if (!state.cliArgError) state.cliArgError = rule.eqErr;
     return i;
@@ -345,8 +374,9 @@ function parseGenericValueFlag(a, rawArgs, i, flags, nonFlags, state) {
     const next = rawArgs[i + 1];
     const flagMeta = VALUE_FLAG_MAP.get(a);
     // `--text` accepts dash-prefixed values, but never swallows a help flag (#522).
+    const nonEmptyNext = typeof next === 'string' && (a === '--text' ? next.length > 0 : next.trim().length > 0);
     const allowsNext =
-      Boolean(next) &&
+      nonEmptyNext &&
       (!next.startsWith('-') ||
         (Boolean(flagMeta?.allowAnyValue) && next !== '-h' && next !== '--help') ||
         (Boolean(flagMeta?.allowDash) && next === '-') ||
@@ -365,10 +395,14 @@ function parseGenericValueFlag(a, rawArgs, i, flags, nonFlags, state) {
   if (!GENERIC_VALUE_FLAG_FIELD_MAP.has(keyName)) return -1;
 
   const rawVal = a.slice(eq + 1);
-  const val = keyName === '--text' ? rawVal : rawVal.trim();
+  const val =
+    keyName === '--text' || keyName === '--path' || keyName === '--dir' || keyName === '--emit-script'
+      ? rawVal
+      : rawVal.trim();
   flags.add(keyName);
   if (keyName === '--session') state.sessionEqualsForm = true;
-  if (val.length === 0) {
+  const isBlank = keyName === '--text' ? val.length === 0 : val.trim().length === 0;
+  if (isBlank) {
     if (!state.cliArgError) state.cliArgError = `Option \`${keyName}\` requires a non-empty value.`;
     return i;
   }
@@ -399,7 +433,7 @@ export function parseCliArgs(argv) {
       afterDoubleDash = true;
       continue;
     }
-    const customNext = parseCustomValueFlag(a, rawArgs, i, flags, state);
+    const customNext = parseCustomValueFlag(a, rawArgs, i, flags, nonFlags, state);
     if (customNext !== -1) {
       i = customNext;
       continue;
@@ -409,7 +443,9 @@ export function parseCliArgs(argv) {
       i = genericNext;
       continue;
     }
-    if (a.startsWith('-') && a.length > 2 && !a.startsWith('--')) {
+    if (/^-\d+$/.test(a) && ['backup', 'backups', 'undo'].includes(nonFlags[0]?.toLowerCase() || '')) {
+      nonFlags.push(a);
+    } else if (a.startsWith('-') && a.length > 2 && !a.startsWith('--')) {
       const chars = a.slice(1).split('');
       if (chars.every((ch) => KNOWN_SHORT_FLAGS.has(ch))) {
         for (const ch of chars) flags.add(`-${ch}`);
@@ -432,7 +468,7 @@ export function parseCliArgs(argv) {
       state.cliArgError = 'Option `--session` does not take a value for `hm launch` (use `--session` alone).';
     }
   }
-  if (state.diffMissingValue && findCommandSpec(cmd)?.name !== 'shell' && !state.cliArgError) {
+  if (state.diffMissingValue && !['shell', 'sbom', 'remote'].includes(findCommandSpec(cmd)?.name || '') && !state.cliArgError) {
     state.cliArgError = 'Option `--diff` requires a skill name (e.g. `hm skills --diff <name>`).';
   }
   const cliViewModeOverride = flags.has('--simple') ? 'simple' : flags.has('--full') ? 'full' : null;
@@ -581,45 +617,6 @@ export function validateStartupOptions(parsed) {
     }
   }
   return null;
-}
-
-/**
- * Compute optimal string alignment (restricted Damerau-Levenshtein) edit distance between two strings,
- * treating adjacent character transpositions (e.g. `stauts` -> `status`) as edit distance 1.
- *
- * @param {string} a
- * @param {string} b
- * @returns {number}
- */
-export function damerauLevenshtein(a, b) {
-  const s = String(a ?? '');
-  const t = String(b ?? '');
-  const m = s.length;
-  const n = t.length;
-  if (m === 0) return n;
-  if (n === 0) return m;
-  if (s === t) return 0;
-
-  /** @type {number[][]} */
-  const dp = Array.from({ length: m + 1 }, () => Array.from({ length: n + 1 }, () => 0));
-  for (let i = 0; i <= m; i++) dp[i][0] = i;
-  for (let j = 0; j <= n; j++) dp[0][j] = j;
-
-  for (let i = 1; i <= m; i++) {
-    for (let j = 1; j <= n; j++) {
-      const cost = s[i - 1] === t[j - 1] ? 0 : 1;
-      let best = Math.min(
-        dp[i - 1][j] + 1,
-        dp[i][j - 1] + 1,
-        dp[i - 1][j - 1] + cost
-      );
-      if (i > 1 && j > 1 && s[i - 1] === t[j - 2] && s[i - 2] === t[j - 1]) {
-        best = Math.min(best, dp[i - 2][j - 2] + 1);
-      }
-      dp[i][j] = best;
-    }
-  }
-  return dp[m][n];
 }
 
 /**
