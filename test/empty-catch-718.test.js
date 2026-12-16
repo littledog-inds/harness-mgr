@@ -9,6 +9,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import { checkEmptyCatches, loadEmptyCatchBaseline } from '../scripts/lib/empty-catch.mjs';
+import { withoutV8Coverage } from '../scripts/lib/v8-coverage-env.mjs';
 import { buildWslDotfilesWriterScript, syncWslDotfiles } from '../src/dotfiles.js';
 import { cmdDotfiles } from '../src/cli/dotfiles.js';
 import { rmTemp } from './helpers/rm-temp.js';
@@ -81,7 +82,7 @@ function writeUnlinkFaultPreload(dir) {
 
 function runWslWriterNode({ wslHome, preloadPath, req, unlinkCode = '' }) {
   const env = {
-    ...process.env,
+    ...withoutV8Coverage(),
     HOME: wslHome,
     USERPROFILE: wslHome,
     HM_TEST_ORIG_UNLINK_CODE: unlinkCode,
