@@ -116,6 +116,7 @@ const DIRECT_NODE_SHIM_RE = new RegExp(
     '"\\s+%\\*$',
   'i'
 );
+const DIRECT_ABS_NODE_SHIM_RE = new RegExp(`^(?:@?ECHO\\s+off\\n)?(?:@?SETLOCAL\\n)?"([A-Za-z]:[\\\\/][^"\\0\\r\\n%<>|&^]+)"\\s+"%~dp0${SHIM_REL_SCRIPT_PATTERN}"\\s+%\\*$`, 'i');
 const CMD_BATCH_UNSAFE_CONTROL_RE = /[\0\r\n]/;
 
 function extractStandardNodeShimRelativeScript(content, forOwnership) {
@@ -146,8 +147,11 @@ function extractStandardNodeShimRelativeScript(content, forOwnership) {
   }
 
   const directMatch = normalized.match(DIRECT_NODE_SHIM_RE);
-  if (directMatch) {
-    return directMatch[1];
+  if (directMatch) return directMatch[1];
+  const absMatch = forOwnership ? normalized.match(DIRECT_ABS_NODE_SHIM_RE) : null;
+  if (absMatch) {
+    const segs = absMatch[1].split(/[\\/]/);
+    if (!absMatch[1].slice(2).includes(':') && !segs.includes('..') && segs.at(-1)?.toLowerCase() === 'node.exe') return absMatch[2];
   }
 
   return null;

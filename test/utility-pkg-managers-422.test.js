@@ -20,6 +20,7 @@ import { createActionMenuController } from '../src/tui/action-menu.js';
 import { createInitialTuiState } from '../src/tui.js';
 import { formatLatestDisplay, getScopedUpdateTargets, resolveStatusBadgeKey } from '../src/tui/lists.js';
 import { statusBadge, stripAnsi } from '../src/ansi.js';
+import { checkSeededDownlevelActionability } from '../scripts/lib/fuzz-monkey-oracle.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ENOENT = { error: Object.assign(new Error('spawn ENOENT'), { code: 'ENOENT' }) };
@@ -609,4 +610,119 @@ test('#756 Windows custom prefix owns only shims for the expected npm package', 
   assert.equal(classify(shim, env), 'PATH');
   fs.writeFileSync(shim, '@echo hand-written wrapper\r\n');
   assert.equal(classify(shim, env), 'PATH');
+});
+
+test('#1105 Windows custom npm prefix recognizes direct absolute node.exe shims as npm and surfaces actionable updateAction', (t) => {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'hm-1105-')));
+  t.after(() => rmTemp(root));
+  const prefix = path.join(root, 'sändbox-沙箱', 'custom npm prefix');
+  const pkg = 'ccstatusline';
+  const script = path.join(prefix, 'node_modules', pkg, 'bin', 'ccstatusline.js');
+  fs.mkdirSync(path.dirname(script), { recursive: true });
+  fs.writeFileSync(script, '// cli\n');
+  fs.writeFileSync(
+    path.join(prefix, 'node_modules', pkg, 'package.json'),
+    JSON.stringify({ name: pkg, version: '6.0.9', bin: { ccstatusline: 'bin/ccstatusline.js' } })
+  );
+  const shim = path.join(prefix, 'ccstatusline.cmd');
+  const writeShim = (content) => fs.writeFileSync(shim, content);
+  writeShim(
+    `@ECHO off\r\nSETLOCAL\r\n"C:\\hostedtoolcache\\windows\\node\\26.15.0\\x64\\node.exe" "%~dp0\\node_modules\\ccstatusline\\bin\\ccstatusline.js" %*\r\n`
+  );
+
+  const onDrive = (dir) => (process.platform === 'win32' ? dir : `Z:${dir}`);
+  if (process.platform !== 'win32') {
+    const stat = fs.statSync;
+    t.mock.method(fs, 'statSync', (file, ...args) =>
+      stat(typeof file === 'string' && file.startsWith('Z:/') ? file.slice(2) : file, ...args)
+    );
+  }
+  const env = { npm_config_prefix: onDrive(prefix) };
+  const classify = (file, testEnv = env, npmPkg = pkg, platform = 'win32') =>
+    classifyUtilitySource(file, path.dirname(file), true, null, { env: testEnv, platform, npmPkg });
+
+  assert.equal(classify(shim), 'npm');
+  assert.equal(classify(shim, {}), 'PATH');
+  for (const platform of ['darwin', 'linux']) {
+    assert.equal(classify(shim, env, pkg, platform), 'PATH', platform);
+  }
+  assert.equal(resolveWindowsNpmNodeShim(shim), null, 'execution path must remain unchanged');
+  assert.equal(resolveWindowsNpmNodeShim(shim, fs, { forOwnership: true }), script);
+
+  const utilCatalogEntry = {
+    id: 'util-ccstatusline',
+    name: 'ccstatusline',
+    npmPkg: 'ccstatusline',
+    install: { label: 'npm install -g ccstatusline', cmd: 'npm', args: ['install', '-g', 'ccstatusline'] },
+  };
+  const updateAction = buildUtilityUpdateAction(utilCatalogEntry, 'npm', { platform: 'win32', activePath: shim, env });
+  assert.deepEqual(updateAction, {
+    cmd: 'npm',
+    args: ['install', '-g', 'ccstatusline@latest'],
+    label: 'npm install -g ccstatusline@latest',
+  });
+  const violations = checkSeededDownlevelActionability({
+    seeded: [{ id: 'util-ccstatusline', kind: 'utility', from: '6.0.9' }],
+    statusJson: {
+      harnesses: [],
+      utilities: [
+        {
+          id: 'util-ccstatusline',
+          installed: true,
+          version: '6.0.9',
+          latestVersion: '9.8.7',
+          outdated: true,
+          source: 'npm',
+          updateAction,
+          updateGuidance: null,
+        },
+      ],
+    },
+    target: '9.8.7',
+    platform: 'win32',
+    isCommandAvailable: (c) => c === 'npm',
+  });
+  assert.deepEqual(violations, []);
+
+  // Scoped npm utility with forward-slash node.exe path
+  const scopedPkg = '@tokenade/cli';
+  const scopedScript = path.join(prefix, 'node_modules', '@tokenade', 'cli', 'bin', 'tokenade.js');
+  fs.mkdirSync(path.dirname(scopedScript), { recursive: true });
+  fs.writeFileSync(scopedScript, '// tokenade\n');
+  fs.writeFileSync(
+    path.join(prefix, 'node_modules', '@tokenade', 'cli', 'package.json'),
+    JSON.stringify({ name: scopedPkg, version: '1.0.0', bin: { tokenade: 'bin/tokenade.js' } })
+  );
+  const scopedShim = path.join(prefix, 'tokenade.cmd');
+  fs.writeFileSync(
+    scopedShim,
+    `"C:/Program Files/nodejs/node.exe" "%~dp0\\node_modules\\@tokenade\\cli\\bin\\tokenade.js" %*\r\n`
+  );
+  assert.equal(classify(scopedShim, env, scopedPkg), 'npm');
+
+  // Negative security cases: all must be rejected for ownership & execution
+  const rejectedShims = [
+    ['non-node executable', '"C:\\Program Files\\nodejs\\evil.exe" "%~dp0\\node_modules\\ccstatusline\\bin\\ccstatusline.js" %*\r\n'],
+    ['UNC path', '"\\\\server\\share\\node.exe" "%~dp0\\node_modules\\ccstatusline\\bin\\ccstatusline.js" %*\r\n'],
+    ['parent traversal', '"C:\\nodejs\\..\\evil\\node.exe" "%~dp0\\node_modules\\ccstatusline\\bin\\ccstatusline.js" %*\r\n'],
+    ['NTFS ADS colon', '"C:\\nodejs\\node.exe:stream" "%~dp0\\node_modules\\ccstatusline\\bin\\ccstatusline.js" %*\r\n'],
+    ['extra SET line', '@ECHO off\r\nSET FOO=1\r\n"C:\\nodejs\\node.exe" "%~dp0\\node_modules\\ccstatusline\\bin\\ccstatusline.js" %*\r\n'],
+    ['shell metachar &', '"C:\\nodejs&calc\\node.exe" "%~dp0\\node_modules\\ccstatusline\\bin\\ccstatusline.js" %*\r\n'],
+    ['shell metachar |', '"C:\\nodejs|calc\\node.exe" "%~dp0\\node_modules\\ccstatusline\\bin\\ccstatusline.js" %*\r\n'],
+    ['shell metachar %', '"C:\\nodejs%PATH%\\node.exe" "%~dp0\\node_modules\\ccstatusline\\bin\\ccstatusline.js" %*\r\n'],
+    ['extra args before %*', '"C:\\nodejs\\node.exe" --eval "%~dp0\\node_modules\\ccstatusline\\bin\\ccstatusline.js" %*\r\n'],
+  ];
+  for (const [label, body] of rejectedShims) {
+    writeShim(body);
+    assert.equal(resolveWindowsNpmNodeShim(shim, fs, { forOwnership: true }), null, label);
+    assert.equal(classify(shim), 'PATH', label);
+  }
+
+  // Mismatched package.json bin entry must also reject
+  writeShim(`@ECHO off\r\nSETLOCAL\r\n"C:\\nodejs\\node.exe" "%~dp0\\node_modules\\ccstatusline\\bin\\ccstatusline.js" %*\r\n`);
+  fs.writeFileSync(
+    path.join(prefix, 'node_modules', pkg, 'package.json'),
+    JSON.stringify({ name: pkg, version: '6.0.9', bin: { ccstatusline: 'bin/other.js' } })
+  );
+  assert.equal(classify(shim), 'PATH', 'mismatched package.json bin');
 });
