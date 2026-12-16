@@ -20,7 +20,8 @@ import {
 import { loadConfigStrict } from './config.js';
 export { isProtectedBackupAuthPath };
 // Store internals shared with `backup-verify.js` (#644).
-export { hasExplicitBackupStoreOverride, isBackupTempFileName, readAndVerifyBlob, readAndVerifyBlobAsync, readSnapshotManifestFile, withBackupStoreLock, classifyLiveBackupPath };
+export { hasExplicitBackupStoreOverride, isBackupTempFileName, readAndVerifyBlob, readAndVerifyBlobAsync, readSnapshotManifestFile, withBackupStoreLock, withBackupStoreLockAsync, createBackupSnapshotUnlocked, createBackupSnapshotUnlockedAsync, pruneBackupStoreUnlocked, pruneBackupStoreUnlockedAsync, classifyLiveBackupPath, writeBlobAtomic, getAllowedBackupRoots, classifyPathExclusion, readFileSingleFdForBackup, writeFileAtomicSecure, generateSnapshotId, exactFsKey, validateManifestEntry, loadAllSnapshotsDetailed };
+import { isSupportedBackupSchema, validateLogicalPathToken, enrichSnapshotManifestV2 } from './backup-manifest-v2.js';
 import { decodeBackupTextBuffer, isBinaryBufferForBackup, redactBackupDiffText } from './backup-catalog-helpers.js';
 import { commitExactRestoreRemovals, commitExactRestoreRemovalsAsync, computeCompleteCapturedDirs, isRecordedCapturedDirTarget, planExactRestoreRemovals, planExactRestoreRemovalsAsync } from './backup-exact-restore.js';
 import { DANGLING_BACKUP_ACTION, createCheckedInstructionLink, instructionLinkRoot, safeDanglingTarget } from './doctor/dangling-links.js';
@@ -110,7 +111,7 @@ import {
 import { getAppVersion } from './app-version.js';
 import { listStatuslineScriptPaths } from './statusline/scan.js';
 
-export const BACKUP_SCHEMA_VERSION = 1;
+export const BACKUP_SCHEMA_VERSION = 2;
 export const MAX_FILE_BYTES = 2 * 1024 * 1024; // 2 MiB
 export const MAX_SKILL_DIR_BYTES = 25 * 1024 * 1024; // 25 MiB
 export const MAX_STORE_BYTES = DEFAULT_MAX_STORE_BYTES; // 50 MiB default (configurable via config.backup.maxStoreBytes)
@@ -311,6 +312,7 @@ function getAllowedBackupRoots(opts = {}) {
   // directory itself must be an allowed root (#630).
   addRoot(localCodexHome(opts));
 
+  if (typeof opts?.projectRoot === 'string' && opts.projectRoot.trim()) addRoot(opts.projectRoot);
   if (Array.isArray(opts?.extraAllowedRoots)) {
     for (const extra of opts.extraAllowedRoots) addRoot(extra);
   }
@@ -841,7 +843,7 @@ function hasExplicitBackupStoreOverride(opts = {}) {
  * pre-upgrade hm process or incomplete EXDEV copy). Guard applies whenever the resolved storeDir targets
  * the canonical default backup store — even when callers like `hm config purge` pass `configDir: canonicalCfgDir`.
  */
-function ensureDefaultBackupStoreMigrated(storeDir, opts = {}) {
+export function ensureDefaultBackupStoreMigrated(storeDir, opts = {}) {
   if (opts.hasExplicitStoreOverride) return { ok: true };
   if (process.env.HM_BACKUP_DIR && process.env.HM_BACKUP_DIR.trim()) {
     return { ok: true };
@@ -1986,6 +1988,7 @@ function isAbsolutePathAnyPlatform(p) {
 function validateManifestEntry(entry) {
   if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return false;
   if (typeof entry.path !== 'string' || !entry.path || !isAbsolutePathAnyPlatform(entry.path)) return false;
+  if (entry.logicalPath !== undefined && !validateLogicalPathToken(entry.logicalPath)) return false;
   if (entry.kind === 'absent') {
     return isAbsolutePathAnyPlatform(entry.physicalParent) && typeof entry.createdSha256 === 'string' && SHA256_HEX_RE.test(entry.createdSha256);
   }
@@ -2013,7 +2016,7 @@ function readSnapshotManifestFile(snapshotsDir, fileId) {
   }
   try {
     const parsed = JSON.parse(read.buffer.toString('utf8'));
-    if (!parsed || typeof parsed !== 'object' || parsed.schema !== BACKUP_SCHEMA_VERSION || !Array.isArray(parsed.entries)) {
+    if (!parsed || typeof parsed !== 'object' || !isSupportedBackupSchema(parsed.schema) || !Array.isArray(parsed.entries)) {
       // A newer hm wrote it: unreadable here, but never damage to quarantine (#644).
       const reason = Number.isSafeInteger(parsed?.schema) && parsed.schema > BACKUP_SCHEMA_VERSION ? 'unsupported-schema' : 'corrupt';
       return { ok: false, code: 'ECORRUPT', reason, error: `Snapshot "${fileId}" has an unsupported or corrupt manifest` };
@@ -2250,7 +2253,7 @@ async function readSnapshotManifestFileAsync(snapshotsDir, fileId) {
   }
   try {
     const parsed = JSON.parse(read.buffer.toString('utf8'));
-    if (!parsed || typeof parsed !== 'object' || parsed.schema !== BACKUP_SCHEMA_VERSION || !Array.isArray(parsed.entries)) {
+    if (!parsed || typeof parsed !== 'object' || !isSupportedBackupSchema(parsed.schema) || !Array.isArray(parsed.entries)) {
       // A newer hm wrote it: unreadable here, but never damage to quarantine (#644).
       const reason = Number.isSafeInteger(parsed?.schema) && parsed.schema > BACKUP_SCHEMA_VERSION ? 'unsupported-schema' : 'corrupt';
       return { ok: false, code: 'ECORRUPT', reason, error: `Snapshot "${fileId}" has an unsupported or corrupt manifest` };
@@ -3233,7 +3236,7 @@ function createBackupSnapshotUnlocked(dirs, opts = {}, recoveryLinks = []) {
     const nowMs = Number.isFinite(Number(opts.nowMs)) ? Number(opts.nowMs) : Date.now();
     const id = generateSnapshotId(nowMs);
     const sbomMeta = attachSbomToBackupSnapshot(storeDir, id, opts);
-    const snapshot = {
+    const snapshot = enrichSnapshotManifestV2({
       schema: BACKUP_SCHEMA_VERSION,
       exactPaths: true,
       ...buildSnapshotScopeProps(opts, discoveryScope, captureRoots, captureIncompleteRoots, budgetExhausted || entryCapReached),
@@ -3246,7 +3249,7 @@ function createBackupSnapshotUnlocked(dirs, opts = {}, recoveryLinks = []) {
       hmVersion: getAppVersion(),
       ...(sbomMeta ? { sbom: sbomMeta } : {}),
       entries, skipped, ...(() => { const d = computeCompleteCapturedDirs(candidateQueue.filter((c) => !c.noExactCapture), skipped, budgetExhausted || entryCapReached, exactFsKey, walkedDirs); return d.length > 0 ? { capturedDirs: d } : {}; })(),
-    };
+    }, opts, { storeDir, configDir: opts.configDir === null ? '' : resolveBackupConfigDir(opts), discoveryScope, codexHome: localCodexHome(opts) });
 
     const manifestPayload = JSON.stringify(snapshot, null, 2) + '\n';
     if (Buffer.byteLength(manifestPayload, 'utf8') > maxManifestBytes) {
@@ -3609,7 +3612,7 @@ async function createBackupSnapshotUnlockedAsync(dirs, opts = {}, recoveryLinks 
     const nowMs = Number.isFinite(Number(opts.nowMs)) ? Number(opts.nowMs) : Date.now();
     const id = generateSnapshotId(nowMs);
     const sbomMeta = attachSbomToBackupSnapshot(storeDir, id, opts);
-    const snapshot = {
+    const snapshot = enrichSnapshotManifestV2({
       schema: BACKUP_SCHEMA_VERSION,
       exactPaths: true,
       ...buildSnapshotScopeProps(opts, discoveryScope, captureRoots, captureIncompleteRoots, budgetExhausted || entryCapReached),
@@ -3622,7 +3625,7 @@ async function createBackupSnapshotUnlockedAsync(dirs, opts = {}, recoveryLinks 
       hmVersion: getAppVersion(),
       ...(sbomMeta ? { sbom: sbomMeta } : {}),
       entries, skipped, ...(() => { const d = computeCompleteCapturedDirs(candidateQueue.filter((c) => !c.noExactCapture), skipped, budgetExhausted || entryCapReached, exactFsKey, walkedDirs); return d.length > 0 ? { capturedDirs: d } : {}; })(),
-    };
+    }, opts, { storeDir, configDir: opts.configDir === null ? '' : resolveBackupConfigDir(opts), discoveryScope, codexHome: localCodexHome(opts) });
 
     const manifestPayload = JSON.stringify(snapshot, null, 2) + '\n';
     if (Buffer.byteLength(manifestPayload, 'utf8') > maxManifestBytes) {
@@ -5472,7 +5475,7 @@ export function importBackupSnapshot(srcDir, opts = {}) {
   } catch {
     return { ok: false, code: 'ECORRUPT', error: 'Import manifest.json is not valid JSON' };
   }
-  if (!manifest || typeof manifest !== 'object' || manifest.schema !== BACKUP_SCHEMA_VERSION || !Array.isArray(manifest.entries)) {
+  if (!manifest || typeof manifest !== 'object' || !isSupportedBackupSchema(manifest.schema) || !Array.isArray(manifest.entries)) {
     return { ok: false, code: 'ECORRUPT', error: 'Import manifest.json is not a supported backup export manifest' };
   }
   if (manifest.export?.redacted === true) {
@@ -5595,14 +5598,14 @@ export function importBackupSnapshot(srcDir, opts = {}) {
         const nextBlobBytes = Number(blob.compressedBytes) || prevBlobBytes;
         blobScan.sizes.set(sha256, nextBlobBytes);
         usedBytes += nextBlobBytes - prevBlobBytes;
-        entries.push({ path: entry.path, kind: 'file', sha256, sizeBytes: file.buffer.length, mode: (Number(entry.mode) & 0o777) || 0o600, mtimeMs: Number.isFinite(Number(entry.mtimeMs)) ? Math.trunc(Number(entry.mtimeMs)) : 0, ...(typeof entry.category === 'string' && entry.category ? { category: entry.category } : {}), ...(entry.shellProfile === true ? { shellProfile: true } : {}) });
+        entries.push({ path: entry.path, kind: 'file', sha256, sizeBytes: file.buffer.length, mode: (Number(entry.mode) & 0o777) || 0o600, mtimeMs: Number.isFinite(Number(entry.mtimeMs)) ? Math.trunc(Number(entry.mtimeMs)) : 0, ...(typeof entry.category === 'string' && entry.category ? { category: entry.category } : {}), ...(entry.shellProfile === true ? { shellProfile: true } : {}), ...(validateLogicalPathToken(entry.logicalPath) ? { logicalPath: entry.logicalPath } : {}) });
         imported.push({ path: entry.path, sizeBytes: file.buffer.length });
       }
 
       const sourceId = isValidSnapshotId(manifest.id) ? manifest.id : null;
       const id = generateSnapshotId();
       const importScope = typeof opts.scope === 'string' ? opts.scope : opts.scope === null ? '' : computeBackupScope(opts);
-      const snapshot = {
+      const snapshot = enrichSnapshotManifestV2({
         schema: BACKUP_SCHEMA_VERSION,
         exactPaths: true,
         id,
@@ -5615,7 +5618,11 @@ export function importBackupSnapshot(srcDir, opts = {}) {
         ...(sourceId ? { importedFrom: sourceId } : {}),
         entries,
         skipped: skipped.map((sk) => ({ path: sk.path, reason: sk.reason })),
-      };
+      }, {
+        ...opts,
+        installedHarnesses: Array.isArray(manifest.installedHarnesses) ? manifest.installedHarnesses : [],
+        ...(typeof manifest.projectRoot === 'string' && manifest.projectRoot.trim() ? { projectRoot: manifest.projectRoot } : {}),
+      }, { storeDir: dirs.storeDir, configDir, codexHome: localCodexHome(opts) });
       const payload = JSON.stringify(snapshot, null, 2) + '\n';
       if (Buffer.byteLength(payload, 'utf8') > MAX_MANIFEST_BYTES) {
         return abort({ ok: false, code: 'EMANIFESTSIZE', error: 'Imported snapshot manifest exceeds the maximum size' });

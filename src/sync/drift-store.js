@@ -1224,6 +1224,7 @@ export function summarizeSyncDiff(diff) {
  *   requiredHashes?: Array<{ path: string, sha256: string }>,
  *   configDir?: string,
  *   backupDir?: string,
+ *   homeDir?: string,
  *   note?: string,
  *   signal?: AbortSignal | null,
  * }} opts
@@ -1292,26 +1293,19 @@ export async function createSyncPreMutationBackup(actionName, filePaths, opts) {
   }
 
   if (uniqueExisting.length === 0) {
-    return {
-      ok: true,
-      skipped: true,
-      snapshotId: null,
-      backedUpCount: 0,
-      storeDir: null,
-      code: null,
-      error: null,
-    };
+    return { ok: true, skipped: true, snapshotId: null, backedUpCount: 0, storeDir: null, code: null, error: null };
   }
 
   const projectRoot = path.resolve(opts.projectRoot);
   const realRoot = realpathSafe(projectRoot);
   const extraAllowedRoots = realRoot && realRoot !== projectRoot ? [projectRoot, realRoot] : [projectRoot];
-
   const backupOpts = {
+    projectRoot,
     extraAllowedRoots,
     note: opts.note || `Pre-mutation backup before ${actionName}`,
     ...(opts.configDir ? { configDir: opts.configDir } : {}),
     ...(opts.backupDir ? { backupDir: opts.backupDir } : {}),
+    ...(opts.homeDir ? { homeDir: opts.homeDir } : {}),
     ...(opts.signal ? { signal: opts.signal } : {}),
   };
 

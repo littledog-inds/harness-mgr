@@ -1570,9 +1570,10 @@ function reportInstallVerification(lines) {
 }
 
 export async function cmdInstall(ctx, deps = null) {
-  const targetId = ctx.positional[0]?.toLowerCase();
-  return withCliActivity(ctx, { action: 'install', targets: targetId ? [targetId] : [] }, () =>
-    runInstallCommand(ctx, deps)
+  const fromSnap = Boolean(ctx?.flags?.has('--from-snapshot'));
+  const targetId = fromSnap ? (ctx.cliFromSnapshot ? `snapshot:${ctx.cliFromSnapshot}` : 'snapshot') : ctx.positional[0]?.toLowerCase();
+  return withCliActivity(ctx, { action: 'install', targets: targetId ? [targetId] : [] }, async () =>
+    fromSnap ? (await import('./install-from-snapshot.js')).runInstallFromSnapshot(ctx, { runInstallWithPrerequisiteCheck, ...deps }) : runInstallCommand(ctx, deps)
   );
 }
 

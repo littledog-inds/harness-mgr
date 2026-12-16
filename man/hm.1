@@ -160,6 +160,9 @@ Allow sending the bearer token to a non\-loopback http:// remote URL
 .B \-\-allow\-insecure\-lan
 Explicitly allow unencrypted HTTP on LAN binds for `hm remote spawn`
 .TP
+.B \-\-allow\-redacted
+Explicit consent to `\-\-rebase` restore a `[REDACTED]` plaintext Git snapshot
+.TP
 .B \-\-allow\-workspace\-mcp
 Allow \-\-live doctor probes to execute repository/workspace\-scoped MCP servers
 .TP
@@ -268,6 +271,12 @@ Run `hm remote spawn` in the foreground instead of detaching
 .B \-\-format
 Output format: doctor audit/export (<text|json|github|md>) or `hm repro apply \-\-provision` script (<ps1|sh|dockerfile>)
 .TP
+.B \-\-from\-snapshot
+Reinstall harnesses recorded in a Manifest v2 backup snapshot (<ref> or <machineId>/<ref>)
+.TP
+.B \-\-gc
+Run mark\-and\-sweep remote garbage collection after `hm backup push`
+.TP
 .B \-\-geometry
 Audit the `hm remote screen` layout: torn borders, overflows, truncations, leaks
 .TP
@@ -276,6 +285,9 @@ Submit the redacted GitHub issue via authenticated `gh` CLI (requires a GitHub a
 .TP
 .B \-\-globs
 Comma\-separated glob patterns for Cursor `.cursor/rules/*.mdc` lazy\-load conversion (`hm rules lazy\-load` or `hm doctor \-\-fix skill\-eager\-load`) (<list>)
+.TP
+.B \-\-grace\-days
+Grace window in days before remote GC deletes unreferenced blobs (<N>, default 7)
 .TP
 .B \-\-group
 Doctor fix batch group (<tier1|mcp|skills|path|hooks|lsp|all>; requires `\-\-fix`)
@@ -319,6 +331,9 @@ Keep the temporary repro sandbox directory after `hm repro apply` exits
 .B \-\-keep\-package
 Uninstall an MCP server from harness configs only; keep its npm/uv package installed
 .TP
+.B \-\-key\-file
+Path to a 32\-byte offsite backup keyfile (<path>, stored 0600 outside synced directories)
+.TP
 .B \-\-lan
 Enable LAN HTTP(S) remote control (0.0.0.0) for `hm remote spawn` (requires TLS unless \-\-allow\-insecure\-lan)
 .TP
@@ -330,6 +345,9 @@ Run opt\-in live MCP server handshakes, context\-token estimates, and read\-only
 .TP
 .B \-\-local
 Refresh the local host inventory only on `hm refresh` (no network, safe offline)
+.TP
+.B \-\-machine
+Filter `hm backup pull` to snapshots from a single machineId (<id>)
 .TP
 .B \-\-merge
 Merge unfiled #675 errors from an imported offline diagnostic bundle into the local error journal
@@ -382,6 +400,9 @@ Output file for `hm remote screenshot` (.svg or .png), `record`, `animate` (.svg
 .B \-\-output
 Write command output to a local file (<path>, alias for \-\-out / \-\-save; use `\-` for stdout on text outputs)
 .TP
+.B \-\-passphrase\-file
+Read offsite remote encryption passphrase from a local file (<path>; overrides HM_BACKUP_PASSPHRASE)
+.TP
 .B \-\-path
 Filter `hm undo` / `hm backup rollback` to snapshots touching a file or directory (<path>)
 .TP
@@ -390,6 +411,9 @@ Comma\-separated `paths:` scoping globs for Claude Code skill lazy\-load (`hm sk
 .TP
 .B \-\-pid
 Target a specific local remote\-control hm session by PID (<pid>)
+.TP
+.B \-\-plaintext
+Opt\-in unencrypted Git backup mode (permitted only for `git` remotes after strict dotfile redaction and fail\-closed secret verification)
 .TP
 .B \-\-preset
 Curated canonical statusline preset for `hm statusline sync` (<minimal|standard|full>)
@@ -406,8 +430,17 @@ On `hm rules sync`, remove previously synced targets that this run no longer sel
 .B \-\-purge
 Remove all .old backups without retaining the newest copy
 .TP
+.B \-\-rclone\-path
+Absolute path to user\-installed rclone executable for opt\-in `rclone` offsite remotes (<path>)
+.TP
 .B \-\-readonly
 Start `hm remote spawn` in read\-only observer mode
+.TP
+.B \-\-rebase
+Remap Manifest v2 logical paths to the current machine during `hm backup restore` (flags OS\-incompatible paths and prints auth re\-login checklist)
+.TP
+.B \-\-recovery\-key\-file
+Read an HMRK\-... backup recovery key from a file when connecting a new machine (<path>)
 .TP
 .B \-\-redact
 Let `backup export` mask secrets and home paths in the exported copy
@@ -469,6 +502,9 @@ Target a local remote session descriptor JSON file (<path>, for hm remote), a tr
 .B \-\-session\-file
 Target a local remote session descriptor JSON file (<path>, unambiguous alias for \-\-session on hm remote)
 .TP
+.B \-\-shared\-lock
+Declare that a `dir` remote directory sits on a single host / POSIX\-locked mount safe for concurrent init and `\-\-gc`
+.TP
 .B \-\-shell
 Launch an environment\-only replay shell with a [hm\-repro] prompt (redirects env/PATH only; no OS filesystem/network isolation)
 .TP
@@ -489,6 +525,9 @@ Write the repro bundle as a single portable .hm\-repro.json file instead of a di
 .TP
 .B \-\-skip\-refresh
 Skip initial host/online scans in `hm remote spawn` for fast debugging
+.TP
+.B \-\-snapshot
+Push only the specified local snapshot reference in `hm backup push` (<ref>)
 .TP
 .B \-\-source
 Sync source: canonical source file for agents/mcp sync, the portable agent dotfiles repository directory for hm dotfiles, or the winning skill scope (agents, claude, antigravity, hermes) or skill directory for `hm skills sync` (<path>)
@@ -572,12 +611,12 @@ Write command output to a local file (<path>, alias for \-\-output / \-\-out / \
 Confirm non\-interactively without prompting
 .SH COMMANDS
 .TP
-.B hm backup <create|list|show|diff|restore|rollback|pin|unpin|log|delete|prune|verify|export|import|auto> [args...] [\-\-note <text>] [\-\-harness <id>] [\-\-action <type>] [\-\-path <path>] [\-\-trigger <type>] [\-\-limit <N|all>] [\-\-stat] [\-\-live] [\-\-changed] [\-\-exact] [\-\-cwd <dir>] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-force|\-f] [\-\-include\-manual] [\-\-repair] [\-\-redact] [\-\-json]
-Create, inspect, log, diff, restore, rollback, pin, export, import, prune, and verify local file backups
+.B hm backup <create|list|show|diff|restore|rollback|pin|unpin|log|delete|prune|verify|export|import|auto|remote|push|pull> [args...] [\-\-note <text>] [\-\-harness <id>] [\-\-action <type>] [\-\-path <path>] [\-\-trigger <type>] [\-\-limit <N|all>] [\-\-stat] [\-\-live] [\-\-changed] [\-\-exact] [\-\-rebase] [\-\-allow\-redacted] [\-\-cwd <dir>] [\-\-plaintext] [\-\-shared\-lock] [\-\-gc] [\-\-grace\-days <N>] [\-\-passphrase\-file <path>] [\-\-key\-file <path>] [\-\-recovery\-key\-file <path>] [\-\-rclone\-path <path>] [\-\-machine <id>] [\-\-snapshot <ref>] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-force|\-f] [\-\-include\-manual] [\-\-repair] [\-\-redact] [\-\-json]
+Create, inspect, log, diff, restore, rollback, pin, export, import, prune, verify, and sync offsite backups
 .br
 \fBAliases:\fR backups
 .br
-\fBOptions:\fR \-\-note, \-\-harness, \-\-action, \-\-path, \-\-trigger, \-\-limit, \-\-stat, \-\-live, \-\-changed, \-\-exact, \-\-cwd, \-\-dry\-run, \-n, \-\-yes, \-y, \-\-force, \-f, \-\-include\-manual, \-\-repair, \-\-redact, \-\-json
+\fBOptions:\fR \-\-note, \-\-harness, \-\-action, \-\-path, \-\-trigger, \-\-limit, \-\-stat, \-\-live, \-\-changed, \-\-exact, \-\-rebase, \-\-allow\-redacted, \-\-cwd, \-\-plaintext, \-\-shared\-lock, \-\-gc, \-\-grace\-days, \-\-passphrase\-file, \-\-key\-file, \-\-recovery\-key\-file, \-\-rclone\-path, \-\-machine, \-\-snapshot, \-\-dry\-run, \-n, \-\-yes, \-y, \-\-force, \-f, \-\-include\-manual, \-\-repair, \-\-redact, \-\-json
 .br
 \fBExamples:\fR
 .br
@@ -611,6 +650,8 @@ Create, inspect, log, diff, restore, rollback, pin, export, import, prune, and v
 .br
 \ \ hm backup restore last\-pre\-restore \-\-yes
 .br
+\ \ hm backup restore machine\-id/latest \-\-rebase \-\-dry\-run
+.br
 \ \ hm backup rollback \-\-harness claude \-\-dry\-run
 .br
 \ \ hm backup pin latest
@@ -626,6 +667,14 @@ Create, inspect, log, diff, restore, rollback, pin, export, import, prune, and v
 \ \ hm backup export latest ./share \-\-redact
 .br
 \ \ hm backup import ./backup\-export
+.br
+\ \ hm backup remote add cloud dir ~/Dropbox/hm\-backups
+.br
+\ \ hm backup remote init cloud \-\-yes
+.br
+\ \ hm backup push cloud
+.br
+\ \ hm backup pull cloud
 .TP
 .B hm bug\-report [\-\-title <text>] [\-\-description <text>] [\-\-diagnostics|\-\-no\-diagnostics] [\-\-scope focused|full] [\-\-repro\-bundle <path>] [\-\-open|\-\-gh [\-\-yes|\-y]] [\-\-output|\-o|\-\-save <path>] [\-\-cwd <dir>] [\-\-json]
 Generate a strictly redacted diagnostic bundle and pre\-filled GitHub bug report (read\-only by default)
@@ -932,10 +981,10 @@ List detected harness hooks, plugins, custom commands, and agent configs
 .br
 \ \ hm hooks \-\-json
 .TP
-.B hm install <id> [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-json] [\-\-desktop|\-\-no\-desktop] [\-\-harnesses <list>|\-\-all\-harnesses|\-\-no\-configure|\-\-no\-link] [\-\-strategy <link|copy>] [\-\-force|\-f]
+.B hm install [<id>|\-\-from\-snapshot <ref>] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-json] [\-\-desktop|\-\-no\-desktop] [\-\-harnesses <list>|\-\-all\-harnesses|\-\-no\-configure|\-\-no\-link] [\-\-strategy <link|copy>] [\-\-force|\-f]
 Install a harness, desktop app, utility, MCP server, skill pack, or LSP
 .br
-\fBOptions:\fR \-\-dry\-run, \-n, \-\-yes, \-y, \-\-json, \-\-desktop, \-\-no\-desktop, \-\-harnesses, \-\-all\-harnesses, \-\-no\-configure, \-\-no\-link, \-\-strategy, \-\-force, \-f
+\fBOptions:\fR \-\-from\-snapshot, \-\-dry\-run, \-n, \-\-yes, \-y, \-\-json, \-\-desktop, \-\-no\-desktop, \-\-harnesses, \-\-all\-harnesses, \-\-no\-configure, \-\-no\-link, \-\-strategy, \-\-force, \-f
 .br
 \fBExamples:\fR
 .br
@@ -944,6 +993,8 @@ Install a harness, desktop app, utility, MCP server, skill pack, or LSP
 \ \ hm install gemini \-\-dry\-run
 .br
 \ \ hm install gemini \-\-force
+.br
+\ \ hm install \-\-from\-snapshot latest \-\-dry\-run
 .br
 \ \ hm install util\-tokenade
 .br

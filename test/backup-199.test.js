@@ -179,7 +179,7 @@ function createFakeTtyStreams(cols = 110, rows = 30) {
 test('#199 core: CAS snapshot creation, schema v1, deduplication, and POSIX permissions', () => {
   const sb = createSandbox();
   try {
-    assert.equal(BACKUP_SCHEMA_VERSION, 1);
+    assert.equal(BACKUP_SCHEMA_VERSION, 2);
     assert.equal(MAX_FILE_BYTES, 2 * 1024 * 1024);
     assert.equal(MAX_SKILL_DIR_BYTES, 25 * 1024 * 1024);
     assert.equal(MAX_STORE_BYTES, 50 * 1024 * 1024);
@@ -195,7 +195,7 @@ test('#199 core: CAS snapshot creation, schema v1, deduplication, and POSIX perm
       targets: [cfgFile, claudeCfg],
     });
     assert.equal(res1.ok, true);
-    assert.equal(res1.snapshot.schema, 1);
+    assert.equal(res1.snapshot.schema, 2);
     assert.ok(isValidSnapshotId(res1.snapshot.id), `Invalid snapshot id: ${res1.snapshot.id}`);
     assert.equal(res1.snapshot.trigger, 'manual');
     assert.equal(res1.snapshot.note, 'first checkpoint');

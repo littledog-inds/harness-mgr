@@ -134,6 +134,18 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | `readWindowsSid` | Runs whoami.exe from the kernel-reported System32 directory to read the current Windows account SID. |
 | `stagePrefixAsync` | Resolves the Windows account SID asynchronously before staging an async restore. |
 
+### [`src/backup-remote-git.js`](../src/backup-remote-git.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `createGitRemoteAdapter` | Syncs per-machine backup branches (hm-backup/<machineId>) via git subprocesses with shell: false and GIT_TERMINAL_PROMPT=0. |
+
+### [`src/backup-remote-rclone.js`](../src/backup-remote-rclone.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `createRcloneRemoteAdapter` | Invokes validated absolute rclone binaries with shell: false and strict remote key/target validation. |
+
 ### [`src/bug-report.js`](../src/bug-report.js)
 
 | Symbol | Boundary |
@@ -484,6 +496,12 @@ Single-pass scrubbing of credentials, PEM private keys, JWTs, URLs, auth headers
 | `redactActivityText` | Redacts secrets, bearer tokens, API keys, URL credentials, environment assignments, and credential-file paths from every activity-log field before it is persisted or displayed. |
 | `sanitizeActivityEntry` | Allow-lists the activity-log schema and redacts summary, targets, error, command, and Doctor fix ledger fields (ruleId, ruleVersion, fixAction, targetPath, backupId, beforeSha256, afterSha256, hmVersion, verificationStatus, verificationDetail) so no unvetted key or raw secret is written to or rendered from activity.jsonl. |
 
+### [`src/backup-crypto.js`](../src/backup-crypto.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `redactAndVerifyPlaintextEntry` | Enforces strict dotfile redaction plus fail-closed detectPlaintextSecrets and scanForSurvivingSecrets checks before plaintext Git push. |
+
 ### [`src/backup-policy.js`](../src/backup-policy.js)
 
 | Symbol | Boundary |
@@ -641,6 +659,14 @@ Content-addressable config snapshots, auth-file exclusions, atomic restores, del
 | --- | --- |
 | `undoCreation` | Checks the generated file or dotfile link against its creation receipt before removing it during backup restore. |
 
+### [`src/backup-crypto.js`](../src/backup-crypto.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `deriveMasterKeyFromPassphrase` | Derives a 256-bit backup master key from a user passphrase with scrypt without persisting the passphrase. |
+| `encryptEnvelope` | Encrypts backup blobs and manifests with HKDF per-object subkeys and AES-256-GCM authenticated against object context AAD. |
+| `writeKeyfileAtomic` | Persists 32-byte backup encryption keyfiles atomically with 0600 permissions outside synced remote folders. |
+
 ### [`src/backup-exact-restore.js`](../src/backup-exact-restore.js)
 
 | Symbol | Boundary |
@@ -653,6 +679,12 @@ Content-addressable config snapshots, auth-file exclusions, atomic restores, del
 | Symbol | Boundary |
 | --- | --- |
 | `exportBackupSnapshotUnlockedAsync` | Exports snapshot blobs asynchronously into a validated local directory, checking symlink escapes and optional redaction before atomic 0600 writes. |
+
+### [`src/backup-manifest-v2.js`](../src/backup-manifest-v2.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `getOrCreateBackupMachineId` | Persists an independent random backup machineId (0600) in the local backup store without reading host hardware or telemetry IDs. |
 
 ### [`src/backup-ops.js`](../src/backup-ops.js)
 
@@ -668,6 +700,55 @@ Content-addressable config snapshots, auth-file exclusions, atomic restores, del
 | Symbol | Boundary |
 | --- | --- |
 | `isProtectedBackupAuthPath` | Identifies protected credential, auth, and private key paths excluded from backup snapshots, dotfiles, and restores. |
+
+### [`src/backup-rebase.js`](../src/backup-rebase.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `restoreRebasedSnapshot` | Re-maps Manifest v2 logical paths to target host roots, checks OS compatibility and path boundaries, and writes restored files atomically. |
+
+### [`src/backup-remote-auth.js`](../src/backup-remote-auth.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `ensureVerifiedPulledBlob` | Persists active remote metadata fingerprints and downloads, verifies, and caches pulled remote blobs with 0600 atomic writes. |
+
+### [`src/backup-remote-dir.js`](../src/backup-remote-dir.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `createDirRemoteAdapter` | Reads and writes offsite backup objects in a validated non-symlink directory with 0600 atomic writes and symlink-escape checks. |
+
+### [`src/backup-remote-gc.js`](../src/backup-remote-gc.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `gcBackupRemote` | Marks referenced blobs across all machine manifests and sweeps unreferenced blobs only after the configured grace window expires. |
+
+### [`src/backup-remote-git.js`](../src/backup-remote-git.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `createGitRemoteAdapter` | Syncs per-machine backup branches (hm-backup/<machineId>) via git subprocesses with shell: false and GIT_TERMINAL_PROMPT=0. |
+
+### [`src/backup-remote-rclone.js`](../src/backup-remote-rclone.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `createRcloneRemoteAdapter` | Invokes validated absolute rclone binaries with shell: false and strict remote key/target validation. |
+
+### [`src/backup-remote-sync.js`](../src/backup-remote-sync.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `pullBackupRemote` | Downloads, decrypts, and SHA-256-verifies offsite snapshots and blobs into the local pulled remote cache. |
+| `pushBackupRemote` | Encrypts local blobs and manifests (or fails closed through plaintext redaction) before pushing to offsite remotes. |
+
+### [`src/backup-remote.js`](../src/backup-remote.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `saveRemotesRegistry` | Persists configured offsite remote definitions atomically with 0600 permissions without storing passphrases or raw key bytes. |
 
 ### [`src/backup-restore-worker.js`](../src/backup-restore-worker.js)
 
@@ -788,6 +869,12 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | Symbol | Boundary |
 | --- | --- |
 | `reapAbandonedStages` | Removes sibling temp files for the same destination after their local writer exits. |
+
+### [`src/backup-rebase.js`](../src/backup-rebase.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `restoreRebasedSnapshot` | Re-maps Manifest v2 logical paths to target host roots, checks OS compatibility and path boundaries, and writes restored files atomically. |
 
 ### [`src/backup-restore-io.js`](../src/backup-restore-io.js)
 

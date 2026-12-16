@@ -119,7 +119,7 @@ function resolveStartupError(parsed, isMetaHelpOrVersion) {
 }
 
 const SIGNAL_AWARE_COMMANDS = new Set([
-  'status', 'check', 'refresh', 'update', 'update-node', 'discover', 'registry',
+  'status', 'check', 'refresh', 'update', 'update-node', 'discover', 'registry', 'backup',
   'self-update', 'install', 'uninstall', 'desktop', 'ps', 'launch', 'workspace', 'changelog', 'wsl', 'bug-report', 'troubleshoot-report', 'remote', 'mcp-server', 'dotfiles', 'errors', 'sbom', 'repro',
 ]);
 

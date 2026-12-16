@@ -2694,6 +2694,18 @@ export const FLAG_COVERAGE_SKIPS = Object.freeze({
   '--include-configs': 'includes bundle-relative config copy/restore in `hm repro apply --provision`; tested in test/repro-provision-tui-1071.test.js',
   '--repro-bundle': 'attaches a validated `--single-file` repro bundle summary to `hm bug-report`; tested in test/repro-provision-tui-1071.test.js',
   '--tui': 'opens the interactive TUI compare modal directly from `hm remote compare`; tested in test/remote-compare-tui-669.test.js',
+  '--allow-redacted': 'allows --rebase restore from redacted --plaintext snapshots; tested in test/backup-manifest-v2-offsite-648.test.js',
+  '--from-snapshot': 'installs harnesses recorded in a Manifest v2 backup snapshot; tested in test/backup-manifest-v2-offsite-648.test.js',
+  '--gc': 'triggers offsite remote mark-and-sweep GC during backup push; tested in test/backup-manifest-v2-offsite-648.test.js',
+  '--grace-days': 'configures offsite remote GC orphan grace window; tested in test/backup-manifest-v2-offsite-648.test.js',
+  '--key-file': 'selects an external 0600 backup encryption keyfile; tested in test/backup-manifest-v2-offsite-648.test.js',
+  '--machine': 'filters backup pull/list to a specific offsite machineId; tested in test/backup-manifest-v2-offsite-648.test.js',
+  '--passphrase-file': 'reads an offsite backup encryption passphrase from a 0600 file; tested in test/backup-manifest-v2-offsite-648.test.js',
+  '--plaintext': 'configures opt-in redacted plaintext Git backup remote; tested in test/backup-manifest-v2-offsite-648.test.js',
+  '--rclone-path': 'sets a validated absolute rclone executable path for opt-in rclone remotes; tested in test/backup-manifest-v2-offsite-648.test.js',
+  '--recovery-key-file': 'reads a recovery kit keyfile when connecting an encrypted offsite remote; tested in test/backup-manifest-v2-offsite-648.test.js',
+  '--shared-lock': 'enables coordinated POSIX locking on single-host dir offsite remotes; tested in test/backup-manifest-v2-offsite-648.test.js',
+  '--snapshot': 'pushes a single backup snapshot ID to an offsite remote; tested in test/backup-manifest-v2-offsite-648.test.js',
 });
 
 /**
@@ -2960,6 +2972,7 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
       { command: 'backup', option: 'diff --stat --json', args: ['backup', 'diff', seedBackupId, '--stat', '--json'], expectExit: [0], needsSeedBackup: true },
       { command: 'backup', option: 'restore --dry-run --json', args: ['backup', 'restore', seedBackupId, '--dry-run', '--json'], expectExit: [0], needsSeedBackup: true },
       { command: 'backup', option: 'restore --exact --dry-run --json', args: ['backup', 'restore', seedBackupId, '--exact', '--dry-run', '--json'], expectExit: [0], needsSeedBackup: true },
+      { command: 'backup', option: 'restore --rebase --dry-run --json', args: ['backup', 'restore', seedBackupId, '--rebase', '--dry-run', '--json'], expectExit: [0], needsSeedBackup: true },
       // #643: a redacted export writes only inside the sandbox work directory.
       { command: 'backup', option: 'export --redact --json', args: ['backup', 'export', seedBackupId, path.join(sandbox.work, 'hm-export-redacted'), '--redact', '--json'], expectExit: [0], needsSeedBackup: true }
     );

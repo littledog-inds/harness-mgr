@@ -823,6 +823,14 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @property {string | null} [cliEmitScript]
  * @property {string | null} [cliReproBundle]
  * @property {string | null} [cliGroup]
+ * @property {string | null} [cliFromSnapshot]
+ * @property {string | null} [cliPassphraseFile]
+ * @property {string | null} [cliKeyFile]
+ * @property {string | null} [cliRecoveryKeyFile]
+ * @property {string | null} [cliRclonePath]
+ * @property {string | null} [cliGraceDays]
+ * @property {string | null} [cliMachine]
+ * @property {string | null} [cliSnapshot]
  * @property {'simple' | 'full' | null} cliViewModeOverride
  * @property {'ascii' | 'nerd' | 'unicode' | null} cliIconOverride
  * @property {boolean | null} cliMouseOverride
@@ -858,6 +866,14 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @property {string | null} [cliEmitScript]
  * @property {string | null} [cliReproBundle]
  * @property {string | null} [cliGroup]
+ * @property {string | null} [cliFromSnapshot]
+ * @property {string | null} [cliPassphraseFile]
+ * @property {string | null} [cliKeyFile]
+ * @property {string | null} [cliRecoveryKeyFile]
+ * @property {string | null} [cliRclonePath]
+ * @property {string | null} [cliGraceDays]
+ * @property {string | null} [cliMachine]
+ * @property {string | null} [cliSnapshot]
  * @property {'simple' | 'full' | null} cliViewModeOverride
  * @property {'ascii' | 'nerd' | 'unicode' | null} cliIconOverride
  * @property {boolean | null} cliMouseOverride

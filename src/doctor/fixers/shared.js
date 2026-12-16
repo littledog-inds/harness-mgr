@@ -442,6 +442,7 @@ export async function invokeBackupStrict(actionName, targetPaths, opts = {}) {
     ...(opts.configDir ? { configDir: opts.configDir } : {}),
     ...(opts.backupDir ? { backupDir: opts.backupDir } : {}),
     ...(opts.homeDir ? { homeDir: opts.homeDir } : {}),
+    ...(opts.projectRoot ? { projectRoot: opts.projectRoot } : {}),
     ...(extraAllowedRoots.length > 0 ? { extraAllowedRoots } : {}),
     ...(Number.isFinite(Number(opts.maxStoreBytes)) && Number(opts.maxStoreBytes) > 0
       ? { maxStoreBytes: Math.floor(Number(opts.maxStoreBytes)) }
