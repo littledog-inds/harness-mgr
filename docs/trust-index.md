@@ -199,6 +199,12 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | --- | --- |
 | `cmdWorkspace` | Repo-defined layouts need explicit confirmation (prompt or `--yes`) before any pane runs; panes start only through the shell-free mux adapters. |
 
+### [`src/clone/remote.js`](../src/clone/remote.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `runGitSafe` | Runs shell-free `git` with `protocol.ext.allow=never`, null hooksPath, and non-interactive terminal guards. |
+
 ### [`src/desktop-rex.js`](../src/desktop-rex.js)
 
 | Symbol | Boundary |
@@ -541,6 +547,25 @@ Single-pass scrubbing of credentials, PEM private keys, JWTs, URLs, auth headers
 | --- | --- |
 | `readAndParseDoctorBundle` | Reads offline diagnostic bundles through a single bounded O_NOFOLLOW descriptor, validates the bundle schema, and re-sanitizes all imported findings and error journal entries. |
 
+### [`src/clone/bundle.js`](../src/clone/bundle.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `assertRedactedPayloadClean` | Fails closed if any unredacted credential, private key, JWT, or home path survives inside a redacted setup bundle. |
+| `encodeSetupBundle` | Serializes and optionally encrypts (AES-256-GCM + scrypt) a Gold Setup bundle; unencrypted output is allowed only for verified --redacted bundles. |
+
+### [`src/clone/export-helpers.js`](../src/clone/export-helpers.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `prepareExportFileContent` | Redacts secrets and home paths from exported setup files, failing closed on unredactable binary or oversized inputs. |
+
+### [`src/clone/export.js`](../src/clone/export.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `captureSetupSnapshot` | Captures installed tool inventories and logical-root-mapped configs while strictly excluding protected auth/credential paths and masking secrets when --redacted. |
+
 ### [`src/error-journal.js`](../src/error-journal.js)
 
 | Symbol | Boundary |
@@ -838,6 +863,32 @@ Content-addressable config snapshots, auth-file exclusions, atomic restores, del
 | --- | --- |
 | `cmdBackup` | Dispatches CLI backup create, list, show, diff, restore, rollback, pin, unpin, delete, prune, verify, export, and import operations with confirmation and dry-run guards. |
 
+### [`src/clone/apply.js`](../src/clone/apply.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `applyClonePlan` | Executes staged setup clone after taking a mandatory #259 pre-clone CAS backup and running post-clone hm doctor verification. |
+
+### [`src/clone/bundle.js`](../src/clone/bundle.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `decodeSetupBundle` | Parses and decrypts (AES-256-GCM) a Gold Setup bundle with bounded decompression and SHA-256 verification. |
+| `encodeSetupBundle` | Serializes and optionally encrypts (AES-256-GCM + scrypt) a Gold Setup bundle; unencrypted output is allowed only for verified --redacted bundles. |
+
+### [`src/clone/export.js`](../src/clone/export.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `captureSetupSnapshot` | Captures installed tool inventories and logical-root-mapped configs while strictly excluding protected auth/credential paths and masking secrets when --redacted. |
+
+### [`src/clone/remote.js`](../src/clone/remote.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `fetchBundleFromGitRemote` | Clones a validated Git setup remote into an isolated 0700 temp directory and reads the requested profile bundle without following symlinks. |
+| `pushBundleToGitRemote` | Clones, commits, and pushes an encoded setup bundle to a validated Git setup remote without shell interpolation. |
+
 ### [`src/config-backup.js`](../src/config-backup.js)
 
 | Symbol | Boundary |
@@ -975,6 +1026,27 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | Symbol | Boundary |
 | --- | --- |
 | `withCliActivity` | Wraps mutating CLI commands so each appends one secret-redacted record to activity.jsonl; an append failure never changes the command result or exit code. |
+
+### [`src/clone/apply-helpers.js`](../src/clone/apply-helpers.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `applyCloneMcps` | Wires catalog and custom MCP server definitions into user-level harness configs atomically (0600) while preserving ${VAR} env placeholders (#613). |
+| `applyCloneSkills` | Restores custom local skills into ~/.agents/skills and merges .skill-lock.json atomically (0600) before linking skills into harnesses (#617). |
+| `applyCloneStatuslinePatches` | Patches native statusline keys in harness configs atomically (0600) when --only statuslines runs without overwriting unrelated settings. |
+
+### [`src/clone/apply.js`](../src/clone/apply.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `applyClonePlan` | Executes staged setup clone after taking a mandatory #259 pre-clone CAS backup and running post-clone hm doctor verification. |
+| `writePlannedFileSafe` | Atomically restores a rebased setup file after checking auth exclusions and verifying no symlinked ancestor escape. |
+
+### [`src/clone/bundle.js`](../src/clone/bundle.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `writeSetupBundleFile` | Writes .hmbundle files atomically with mode 0600 after refusing symlink destinations. |
 
 ### [`src/config.js`](../src/config.js)
 
