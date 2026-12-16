@@ -6,37 +6,35 @@ import { invalidateInventoryCache } from './inventory-cache.js';
 import { getCacheWipeLockIdentity, withCacheWipeLock, writeCacheWipeMarker } from './fs-safe.js';
 import { clearInMemoryRegistryCache } from './registry.js';
 import { bumpLocalCacheWipeGeneration } from './net.js';
-import { getCacheDir, getConfigDir, getLegacyCacheDir, getLegacyConfigDir, IS_WIN } from './platform.js';
+import { getCacheDir, getConfigDir, getLegacyCacheDir, getLegacyConfigDir, IS_WIN, readPlatformEnvVar, resolveExplicitEnvHomeDir, tracePathResolutionSteps } from './platform.js';
 
 const CACHE_FILES_TO_WIPE = ['version-cache.json', 'self-update-cache.json', 'wsl-cache.json', 'registry-cache.json', 'node-lts.json', 'usage-stats.json'];
 const CACHE_DIRS_TO_WIPE = ['registry-cache'];
 
-function resolveConfigRoot(explicitDir) {
+function resolveConfigRoot(explicitDir, env) {
   if (typeof explicitDir === 'string' && explicitDir.trim()) {
     return path.resolve(explicitDir.trim());
   }
-  const envVal = process.env.HM_CONFIG_DIR;
-  if (typeof envVal === 'string' && envVal.trim()) {
-    return path.resolve(envVal.trim());
-  }
-  return path.resolve(getConfigDir());
+  const srcEnv = env && typeof env === 'object' ? env : process.env;
+  const envVal = readPlatformEnvVar(srcEnv, 'HM_CONFIG_DIR', IS_WIN);
+  if (envVal) return path.resolve(envVal);
+  return path.resolve(getConfigDir(env ? { env: srcEnv } : undefined));
 }
 
-function resolveCacheRoot(explicitCacheDir) {
+function resolveCacheRoot(explicitCacheDir, env) {
   if (typeof explicitCacheDir === 'string' && explicitCacheDir.trim()) {
     return path.resolve(explicitCacheDir.trim());
   }
-  return path.resolve(getCacheDir());
+  return path.resolve(getCacheDir(env ? { env } : undefined));
 }
 
-function resolveBackupRoot(configDir, explicitBackupDir) {
+function resolveBackupRoot(configDir, explicitBackupDir, env) {
   if (typeof explicitBackupDir === 'string' && explicitBackupDir.trim()) {
     return path.resolve(explicitBackupDir.trim());
   }
-  const envVal = process.env.HM_BACKUP_DIR;
-  if (typeof envVal === 'string' && envVal.trim()) {
-    return path.resolve(envVal.trim());
-  }
+  const srcEnv = env && typeof env === 'object' ? env : process.env;
+  const envVal = readPlatformEnvVar(srcEnv, 'HM_BACKUP_DIR', IS_WIN);
+  if (envVal) return path.resolve(envVal);
   return path.join(configDir, 'backups');
 }
 
@@ -121,6 +119,22 @@ export function isSameOrAncestorPath(candidateDir, protectedPath) {
   return false;
 }
 
+function collectProtectedHomes(env) {
+  const raw = [os.homedir()];
+  for (const src of env ? [process.env, env] : [process.env]) {
+    const explicit = resolveExplicitEnvHomeDir(src, IS_WIN);
+    if (explicit) raw.push(explicit);
+    const homeVal = readPlatformEnvVar(src, 'HOME', IS_WIN, { trim: IS_WIN });
+    if (homeVal && path.isAbsolute(homeVal)) raw.push(homeVal);
+    const upVal = readPlatformEnvVar(src, 'USERPROFILE', IS_WIN);
+    if (upVal && path.isAbsolute(upVal)) raw.push(upVal);
+    const hd = readPlatformEnvVar(src, 'HOMEDRIVE', IS_WIN);
+    const hp = readPlatformEnvVar(src, 'HOMEPATH', IS_WIN);
+    if (/^[A-Za-z]:$/.test(hd) && /^[\\/]/.test(hp)) raw.push(`${hd}${hp}`);
+  }
+  return [...new Set(raw.map((p) => path.resolve(p)))];
+}
+
 /**
  * Verify a target wipe root directory is safe to operate inside BEFORE touching any files:
  * - Never filesystem root or user home directory.
@@ -128,16 +142,18 @@ export function isSameOrAncestorPath(candidateDir, protectedPath) {
  *   below `os.tmpdir()` / `os.homedir()` (avoiding macOS `/var -> /private/var` false positives).
  *
  * @param {string} dirPath
+ * @param {Record<string, string | undefined>} [env]
  * @returns {{ safe: boolean, exists: boolean, reason?: string }}
  */
-function verifySafeWipeRoot(dirPath) {
+function verifySafeWipeRoot(dirPath, env) {
   const resolved = path.resolve(dirPath);
   const root = path.parse(resolved).root;
   const home = path.resolve(os.homedir());
+  const protectedHomes = collectProtectedHomes(env);
   const tmp = path.resolve(os.tmpdir());
   const norm = (p) => stripTrailingPathSeps(IS_WIN ? p.toLowerCase() : p);
 
-  if (!norm(resolved) || norm(resolved) === norm(root) || norm(resolved) === norm(home)) {
+  if (!norm(resolved) || norm(resolved) === norm(root) || protectedHomes.some((h) => norm(resolved) === norm(h))) {
     return { safe: false, exists: true, reason: 'Refused unsafe root or home directory target' };
   }
 
@@ -145,12 +161,12 @@ function verifySafeWipeRoot(dirPath) {
   // home/root on case-insensitive macOS/Windows volumes are always rejected.
   const targetId = tryStatIdentity(resolved);
   if (targetId) {
-    const homeId = tryStatIdentity(home);
     const rootId = tryStatIdentity(root);
-    if (
-      (homeId && targetId.dev === homeId.dev && targetId.ino === homeId.ino) ||
-      (rootId && targetId.dev === rootId.dev && targetId.ino === rootId.ino)
-    ) {
+    const matchesProtectedHome = protectedHomes.some((h) => {
+      const hId = tryStatIdentity(h);
+      return Boolean(hId && targetId.dev === hId.dev && targetId.ino === hId.ino);
+    });
+    if (matchesProtectedHome || (rootId && targetId.dev === rootId.dev && targetId.ino === rootId.ino)) {
       return { safe: false, exists: true, reason: 'Refused unsafe root or home directory target' };
     }
   }
@@ -223,6 +239,76 @@ function removeRegularDirNoFollow(dirPath, removed, errors) {
   }
 }
 
+function collectProtectedConfigChain(configDirs) {
+  /** @type {string[]} */
+  const configChainPaths = [];
+  /** @type {string[]} */
+  const configChainDirs = [];
+  /** @type {Array<{ dev: bigint, ino: bigint }>} */
+  const configFileIds = [];
+  for (const cfgDir of configDirs) {
+    if (!cfgDir) continue;
+    try {
+      const cfgFilePath = path.join(cfgDir, 'config.json');
+      const traced = tracePathResolutionSteps(fs, cfgFilePath);
+      configChainDirs.push(...traced.traversedPaths);
+      for (const f of traced.fileLinkTargets) {
+        configChainPaths.push(f);
+        configChainDirs.push(path.dirname(f));
+      }
+      const finalReal = tryRealpathNorm(cfgFilePath);
+      if (finalReal) {
+        configChainPaths.push(finalReal);
+        configChainDirs.push(path.dirname(finalReal));
+      }
+      const id = tryFileIdentity(cfgFilePath);
+      if (id) configFileIds.push(id);
+    } catch { /* Ignore broken or inaccessible symlink hop while collecting protected paths. */ }
+  }
+  return { configChainPaths, configChainDirs, configFileIds };
+}
+
+function checkCacheSubdirOverlaps(cacheDir, configDirs, configChainDirs, protectedBackupDirs, protectedThemeDirs, env, errors) {
+  const protectedHomes = collectProtectedHomes(env);
+  for (const subDir of CACHE_DIRS_TO_WIPE) {
+    const candidateDir = path.join(cacheDir, subDir);
+    if (protectedHomes.some((h) => isSameOrAncestorPath(candidateDir, h))) {
+      errors.push({
+        path: candidateDir,
+        error: 'Refused recursive cache removal overlapping home directory',
+      });
+    } else if (configDirs.some((dir) => isSameOrAncestorPath(candidateDir, dir))) {
+      errors.push({
+        path: candidateDir,
+        error: 'Refused recursive cache removal overlapping active config directory',
+      });
+    } else if (configChainDirs.some((dir) => isSameOrAncestorPath(candidateDir, dir))) {
+      errors.push({
+        path: candidateDir,
+        error: 'Refused recursive cache removal overlapping resolved config.json symlink chain',
+      });
+    } else if (
+      protectedBackupDirs.some(
+        (bd) => isSameOrAncestorPath(candidateDir, bd) || isSameOrAncestorPath(bd, candidateDir)
+      )
+    ) {
+      errors.push({
+        path: candidateDir,
+        error: 'Refused recursive cache removal overlapping protected backup directory',
+      });
+    } else if (
+      protectedThemeDirs.some(
+        (td) => isSameOrAncestorPath(candidateDir, td) || isSameOrAncestorPath(td, candidateDir)
+      )
+    ) {
+      errors.push({
+        path: candidateDir,
+        error: 'Refused recursive cache removal overlapping protected themes directory',
+      });
+    }
+  }
+}
+
 /**
  * Wipe hm-owned local caches (`version-cache.json`, `self-update-cache.json`, `wsl-cache.json`,
  * `registry-cache.json`, `registry-cache/`, `inventory-cache.json`) and the persistent activity log
@@ -231,15 +317,15 @@ function removeRegularDirNoFollow(dirPath, removed, errors) {
  * before touching any file, and always targets the actual cache root (`getCacheDir()`) for
  * registry/self-update/WSL caches even when `HM_CONFIG_DIR` overrides the config root.
  *
- * @param {{ configDir?: string | null, cacheDir?: string | null, backupDir?: string | null }} [opts]
+ * @param {{ configDir?: string | null, cacheDir?: string | null, backupDir?: string | null, env?: Record<string, string | undefined> }} [opts]
  * @returns {{ ok: boolean, removed: string[], activityCleared: boolean, errors: Array<{ path: string, error: string }>, legacyRemaining?: string[] }}
  * @feature config-writes
  * @boundary Validates config, cache, and protected backup roots before deleting hm-owned local cache files and activity.jsonl without following symlinks while preserving config.json, themes, and backups.
  */
 export function clearLocalCachesAndActivityLog(opts = {}) {
-  const configDir = resolveConfigRoot(opts?.configDir);
-  const cacheDir = resolveCacheRoot(opts?.cacheDir);
-  const backupDir = resolveBackupRoot(configDir, opts?.backupDir);
+  const configDir = resolveConfigRoot(opts?.configDir, opts?.env);
+  const cacheDir = resolveCacheRoot(opts?.cacheDir, opts?.env);
+  const backupDir = resolveBackupRoot(configDir, opts?.backupDir, opts?.env);
 
   /** @type {string[]} */
   const removed = [];
@@ -247,7 +333,7 @@ export function clearLocalCachesAndActivityLog(opts = {}) {
   const errors = [];
   let activityCleared = false;
 
-  const cfgCheck = verifySafeWipeRoot(configDir);
+  const cfgCheck = verifySafeWipeRoot(configDir, opts?.env);
   if (!cfgCheck.safe) {
     errors.push({ path: configDir, error: cfgCheck.reason || 'Unsafe config directory' });
   }
@@ -260,49 +346,32 @@ export function clearLocalCachesAndActivityLog(opts = {}) {
   const configLockId = getCacheWipeLockIdentity(configDir);
   const sameLock =
     sameRoot || Boolean(cacheLockId && configLockId && cacheLockId === configLockId);
-  const cacheCheck = verifySafeWipeRoot(cacheDir);
+  const cacheCheck = verifySafeWipeRoot(cacheDir, opts?.env);
   if (!cacheCheck.safe && !sameRoot) {
     errors.push({ path: cacheDir, error: cacheCheck.reason || 'Unsafe cache directory' });
   }
 
-  // Protect active config.json (including EVERY intermediate symlink in its resolution chain and
-  // hardlinked/final targets) from BOTH recursive cache-subdir deletions AND individual file
-  // deletions before touching anything.
-  /** @type {string[]} */
-  const configChainPaths = [];
-  /** @type {string[]} */
-  const configChainDirs = [];
-  let configFileId = null;
-  try {
-    const cfgFilePath = path.join(configDir, 'config.json');
-    const seenChain = new Set();
-    let cur = path.resolve(cfgFilePath);
-    for (let hop = 0; hop < 32; hop++) {
-      const key = normKey(cur);
-      if (seenChain.has(key)) break;
-      seenChain.add(key);
-      let st;
-      try {
-        st = fs.lstatSync(cur);
-      } catch {
-        break;
-      }
-      configChainPaths.push(cur);
-      configChainDirs.push(path.dirname(cur));
-      if (!st.isSymbolicLink()) break;
-      const rawTarget = fs.readlinkSync(cur);
-      cur = path.resolve(path.dirname(cur), rawTarget);
-    }
-    const finalReal = tryRealpathNorm(cfgFilePath);
-    if (finalReal) {
-      configChainPaths.push(finalReal);
-      configChainDirs.push(path.dirname(finalReal));
-    }
-    configFileId = tryFileIdentity(cfgFilePath);
-  } catch { /* Ignore broken or inaccessible symlink hop while collecting protected paths. */ }
+  // Protect active config.json, host config.json, AND unmigrated legacy config/themes/backups
+  // (including EVERY intermediate symlink hop and raw link prefix before `..`) before touching anything.
+  const legacyConfigDirs = [
+    ...new Set([
+      path.resolve(getLegacyConfigDir(opts?.env ? { env: opts.env } : undefined)),
+      ...(opts?.env ? [path.resolve(getLegacyConfigDir())] : []),
+    ]),
+  ];
+  const protectedConfigDirs = [
+    ...new Set([
+      configDir,
+      ...(opts?.env ? [resolveConfigRoot(null, opts.env), resolveConfigRoot(null, undefined)] : []),
+    ]),
+  ];
+  const { configChainPaths, configChainDirs, configFileIds } = collectProtectedConfigChain([
+    ...protectedConfigDirs,
+    ...legacyConfigDirs,
+  ]);
 
   const matchesProtectedConfigFile = (candidateFile) => {
-    if (configChainPaths.length === 0 && !configFileId) return false;
+    if (configChainPaths.length === 0 && configFileIds.length === 0) return false;
     const candNorm = normKey(candidateFile);
     const realCand = tryRealpathNorm(candidateFile);
     for (const protectedPath of configChainPaths) {
@@ -311,9 +380,9 @@ export function clearLocalCachesAndActivityLog(opts = {}) {
       const realProt = tryRealpathNorm(protectedPath);
       if (realProt && (candNorm === realProt || (realCand && realCand === realProt))) return true;
     }
-    if (configFileId) {
+    if (configFileIds.length > 0) {
       const candId = tryFileIdentity(candidateFile);
-      if (candId && candId.dev === configFileId.dev && candId.ino === configFileId.ino) {
+      if (candId && configFileIds.some((id) => candId.dev === id.dev && candId.ino === id.ino)) {
         return true;
       }
     }
@@ -328,34 +397,41 @@ export function clearLocalCachesAndActivityLog(opts = {}) {
     ...(!sameRoot ? [path.join(configDir, 'version-cache.json')] : []),
     ...CACHE_FILES_TO_WIPE.map((fileName) => path.join(cacheDir, fileName)),
   ];
+  const protectedBackupDirs = [
+    ...new Set([
+      backupDir,
+      ...legacyConfigDirs.map((d) => path.join(d, 'backups')),
+      ...(opts?.env
+        ? [
+            resolveBackupRoot(resolveConfigRoot(null, opts.env), null, opts.env),
+            resolveBackupRoot(resolveConfigRoot(null, undefined), null, undefined),
+          ]
+        : []),
+    ]),
+  ];
+  const protectedThemeDirs = [
+    ...new Set([...protectedConfigDirs, ...legacyConfigDirs].map((d) => path.join(d, 'themes'))),
+  ];
   for (const candidateFile of plannedFiles) {
     if (matchesProtectedConfigFile(candidateFile)) {
       errors.push({
         path: candidateFile,
         error: 'Refused cache deletion targeting active config.json',
       });
+    } else if (protectedBackupDirs.some((bd) => isSameOrAncestorPath(bd, candidateFile))) {
+      errors.push({
+        path: candidateFile,
+        error: 'Refused cache deletion overlapping protected backup directory',
+      });
+    } else if (protectedThemeDirs.some((td) => isSameOrAncestorPath(td, candidateFile))) {
+      errors.push({
+        path: candidateFile,
+        error: 'Refused cache deletion overlapping protected themes directory',
+      });
     }
   }
 
-  for (const subDir of CACHE_DIRS_TO_WIPE) {
-    const candidateDir = path.join(cacheDir, subDir);
-    if (isSameOrAncestorPath(candidateDir, configDir)) {
-      errors.push({
-        path: candidateDir,
-        error: 'Refused recursive cache removal overlapping active config directory',
-      });
-    } else if (configChainDirs.some((dir) => isSameOrAncestorPath(candidateDir, dir))) {
-      errors.push({
-        path: candidateDir,
-        error: 'Refused recursive cache removal overlapping resolved config.json symlink chain',
-      });
-    } else if (isSameOrAncestorPath(candidateDir, backupDir)) {
-      errors.push({
-        path: candidateDir,
-        error: 'Refused recursive cache removal overlapping protected backup directory',
-      });
-    }
-  }
+  checkCacheSubdirOverlaps(cacheDir, protectedConfigDirs, configChainDirs, protectedBackupDirs, protectedThemeDirs, opts?.env, errors);
 
   // Abort completely without deleting anything if ANY target root or overlap check failed.
   if (errors.length > 0) {
@@ -470,8 +546,8 @@ export function clearLocalCachesAndActivityLog(opts = {}) {
   /** @type {string[]} */
   const legacyRemaining = [];
   if (!opts?.configDir && !opts?.cacheDir) {
-    const legacyCfg = path.resolve(getLegacyConfigDir());
-    const legacyCache = path.resolve(getLegacyCacheDir());
+    const legacyCfg = path.resolve(getLegacyConfigDir(opts?.env ? { env: opts.env } : undefined));
+    const legacyCache = path.resolve(getLegacyCacheDir(opts?.env ? { env: opts.env } : undefined));
     const checkLegacy = (p) => {
       try {
         fs.lstatSync(p);

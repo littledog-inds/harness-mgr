@@ -164,8 +164,15 @@ export function createReproAnonymizer(opts = {}) {
     detectedHost = '';
   }
 
-  const homeRaw = opts.homeDir || readEnvCI(env, 'HOME') || readEnvCI(env, 'USERPROFILE') || os.homedir() || '';
+  const envHomeRaw = readEnvCI(env, 'HOME');
   const userProfileRaw = readEnvCI(env, 'USERPROFILE');
+  const homeDriveRaw = readEnvCI(env, 'HOMEDRIVE');
+  const homePathRaw = readEnvCI(env, 'HOMEPATH');
+  const driveProfileRaw =
+    /^[A-Za-z]:$/.test(homeDriveRaw) && /^[\\/]/.test(homePathRaw) && !/^[\\/]+$/.test(homePathRaw)
+      ? `${homeDriveRaw}${homePathRaw}`
+      : '';
+  const homeRaw = opts.homeDir || envHomeRaw || userProfileRaw || driveProfileRaw || os.homedir() || '';
   const localAppDataRaw = readEnvCI(env, 'LOCALAPPDATA');
   const appDataRaw = readEnvCI(env, 'APPDATA');
   const programFilesRaw = readEnvCI(env, 'PROGRAMFILES');
@@ -183,7 +190,7 @@ export function createReproAnonymizer(opts = {}) {
    */
   const addPathRoot = (raw, token) => {
     const clean = trimTrailingSep(String(raw || '').trim());
-    if (!clean || clean.length < 2) return;
+    if (!clean || clean.length < 2 || /^[A-Za-z]:$/.test(clean)) return;
     const caseInsensitive = isWinLike || WIN_DRIVE_RE.test(clean);
     const bs = clean.replace(/\//g, '\\');
     const spellings = new Set([clean, clean.replace(/\\/g, '/'), bs, bs.replace(/\\/g, '\\\\')]);
@@ -203,6 +210,8 @@ export function createReproAnonymizer(opts = {}) {
   addPathRoot(programFilesRaw, '<PROGRAMFILES>');
   addPathRoot(homebrewPrefixRaw, '<HOMEBREW_PREFIX>');
   addPathRoot(userProfileRaw, '<HOME>');
+  addPathRoot(driveProfileRaw, '<HOME>');
+  addPathRoot(envHomeRaw, '<HOME>');
   addPathRoot(homeRaw, '<HOME>');
 
   pathPairs.sort((a, b) => b.raw.length - a.raw.length);
@@ -213,8 +222,9 @@ export function createReproAnonymizer(opts = {}) {
     const u = String(cand || '').trim();
     if (u.length >= 3) userSet.add(u);
   }
-  if (homeRaw) {
-    const base = path.basename(trimTrailingSep(homeRaw));
+  for (const homeCandidate of [homeRaw, envHomeRaw, userProfileRaw, driveProfileRaw]) {
+    if (!homeCandidate) continue;
+    const base = path.basename(trimTrailingSep(homeCandidate).replace(/\\/g, '/'));
     if (base.length >= 3 && !/^(?:home|users|root|tmp|var)$/i.test(base)) {
       userSet.add(base);
     }

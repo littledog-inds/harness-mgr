@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { getConfigDir, getLegacyConfigDir, migrateLegacyAppDirs, normalizeFsPath } from './platform.js';
+import { IS_WIN, getConfigDir, getLegacyConfigDir, migrateLegacyAppDirs, normalizeFsPath, readPlatformEnvVar } from './platform.js';
 import { readFileHash, writeFileAtomic } from './fs-safe.js';
 import { acquireWriterLock } from './file-lock.js';
 import { jsonDeepEqual } from './json-equal.js';
@@ -648,10 +648,10 @@ function resolveConfigDir(opts = {}) {
   if (opts && typeof opts.configDir === 'string' && opts.configDir.trim()) {
     return path.resolve(opts.configDir.trim());
   }
-  if (process.env.HM_CONFIG_DIR && process.env.HM_CONFIG_DIR.trim()) {
-    return path.resolve(process.env.HM_CONFIG_DIR.trim());
-  }
-  return getConfigDir();
+  const env = opts?.env && typeof opts.env === 'object' ? opts.env : process.env;
+  const envConfigDir = readPlatformEnvVar(env, 'HM_CONFIG_DIR', IS_WIN);
+  if (envConfigDir) return path.resolve(envConfigDir);
+  return getConfigDir(opts?.env ? { env } : undefined);
 }
 
 export function getConfigPath(opts = {}) {
@@ -661,7 +661,7 @@ export function getConfigPath(opts = {}) {
 /**
  * Check whether config.json exists on disk (including symlinks) without throwing on ENOENT.
  *
- * @param {{ configDir?: string }} [opts]
+ * @param {{ configDir?: string, env?: Record<string, string | undefined> }} [opts]
  * @returns {boolean}
  */
 export function configFileExists(opts = {}) {
@@ -743,8 +743,8 @@ function hasExplicitConfigOpt(opts = {}) {
 
 function hasExplicitConfigDir(opts = {}) {
   if (hasExplicitConfigOpt(opts)) return true;
-  if (process.env.HM_CONFIG_DIR && process.env.HM_CONFIG_DIR.trim()) return true;
-  return false;
+  const env = opts?.env && typeof opts.env === 'object' ? opts.env : process.env;
+  return Boolean(readPlatformEnvVar(env, 'HM_CONFIG_DIR', IS_WIN));
 }
 
 function readRegularConfigNoFollow(filePath) {
@@ -863,7 +863,8 @@ export function loadRemoteControlConfig(opts = {}) {
 /** @returns {{ remoteControlEnabled: boolean, unreadable?: boolean }} */
 function readRemotePolicy(opts) {
   const files = [getConfigPath(opts)];
-  if (!hasExplicitConfigDir(opts)) files.push(path.join(getLegacyConfigDir(), 'config.json'));
+  const dirOpts = opts?.env ? { env: opts.env } : undefined;
+  if (!hasExplicitConfigDir(opts)) files.push(path.join(getLegacyConfigDir(dirOpts), 'config.json'));
   for (const file of files) {
     const { text, err } = readRegularFileNonBlocking(file);
     if (text === null && err?.code === 'ENOENT') {
@@ -889,7 +890,7 @@ function readRemotePolicy(opts) {
  * Read and normalize `config.json` strictly read-only (no legacy directory migration or filesystem writes).
  * Uses `O_NONBLOCK` + regular-file verification so non-regular files (e.g. POSIX FIFOs) never block startup.
  *
- * @param {{ configDir?: string }} [opts]
+ * @param {{ configDir?: string, env?: Record<string, string | undefined> }} [opts]
  * @returns {import('./types.js').HmConfig}
  */
 export function loadConfigReadOnly(opts = {}) {
@@ -905,7 +906,7 @@ export function loadConfigReadOnly(opts = {}) {
       primary.err?.code === 'EACCES' ||
       primary.err?.code === 'EPERM')
   ) {
-    text = readRegularConfigNoFollow(path.join(getLegacyConfigDir(), 'config.json'));
+    text = readRegularConfigNoFollow(path.join(getLegacyConfigDir(opts?.env ? { env: opts.env } : undefined), 'config.json'));
   }
   return (text === null ? null : parseConfigText(text)) || createDefaultConfig();
 }
@@ -914,7 +915,7 @@ export function loadConfigReadOnly(opts = {}) {
  * Like `loadConfigReadOnly`, but null when a config file exists and cannot be read or parsed.
  * One nonblocking read supplies both that verdict and the settings.
  *
- * @param {{ configDir?: string }} [opts]
+ * @param {{ configDir?: string, env?: Record<string, string | undefined> }} [opts]
  * @returns {import('./types.js').HmConfig | null}
  */
 export function loadConfigStrict(opts = {}) {
@@ -923,7 +924,7 @@ export function loadConfigStrict(opts = {}) {
     // A dangling link also reads as ENOENT, and its target may hold an opt-out.
     if (err?.code !== 'ENOENT' || fs.lstatSync(getConfigPath(opts), { throwIfNoEntry: false })) return null;
     if (hasExplicitConfigDir(opts)) return createDefaultConfig();
-    const legacyFile = path.join(getLegacyConfigDir(), 'config.json');
+    const legacyFile = path.join(getLegacyConfigDir(opts?.env ? { env: opts.env } : undefined), 'config.json');
     const legacy = readRegularConfigNoFollow(legacyFile);
     if (legacy !== null) return parseConfigText(legacy);
     try {
@@ -955,7 +956,7 @@ export function loadConfig(opts = {}) {
   // Still migrate separate default XDG cache dir when HM_CONFIG_DIR env var is set
   // (migrateLegacyAppDirs itself skips config dir migration whenever HM_CONFIG_DIR is set).
   if (!explicitOpt) {
-    migrateLegacyAppDirs();
+    migrateLegacyAppDirs(opts?.env ? { env: opts.env } : undefined);
   }
   return loadConfigReadOnly(opts);
 }
@@ -1200,7 +1201,7 @@ function readExistingConfigStrict(targetPath, displayPath) {
 
 /**
  * @param {Record<string, unknown>} input
- * @param {{ configDir?: string, replace?: boolean, keepRemoteDisabled?: boolean, expectedFields?: Record<string, unknown>, expectedHash?: string | null, expectedTarget?: string | null, expectedAncestor?: { path: string, dev: bigint, ino: bigint } | null, fsOps?: typeof fs, platform?: string }} [opts]
+ * @param {{ configDir?: string, env?: Record<string, string | undefined>, replace?: boolean, keepRemoteDisabled?: boolean, expectedFields?: Record<string, unknown>, expectedHash?: string | null, expectedTarget?: string | null, expectedAncestor?: { path: string, dev: bigint, ino: bigint } | null, fsOps?: typeof fs, platform?: string }} [opts]
  * @param {{ replace?: boolean }} [mode]
  * @returns {{ ok: true, config: import('./types.js').HmConfig, path: string } | { ok: false, error: string, code: string | null, config: import('./types.js').HmConfig, path: string }}
  */
@@ -1255,7 +1256,7 @@ function writeConfigAtomic(input, opts = {}, mode = {}) {
 
 /**
  * @param {Record<string, unknown>} input
- * @param {{ configDir?: string, replace?: boolean, keepRemoteDisabled?: boolean, expectedFields?: Record<string, unknown>, expectedHash?: string | null, expectedTarget?: string | null, expectedAncestor?: { path: string, dev: bigint, ino: bigint } | null, fsOps?: typeof fs, platform?: string }} [opts]
+ * @param {{ configDir?: string, env?: Record<string, string | undefined>, replace?: boolean, keepRemoteDisabled?: boolean, expectedFields?: Record<string, unknown>, expectedHash?: string | null, expectedTarget?: string | null, expectedAncestor?: { path: string, dev: bigint, ino: bigint } | null, fsOps?: typeof fs, platform?: string }} [opts]
  * @param {{ replace?: boolean, target?: any }} [mode]
  * @returns {{ ok: true, config: import('./types.js').HmConfig, path: string } | { ok: false, error: string, code: string | null, config: import('./types.js').HmConfig, path: string }}
  */
@@ -1290,7 +1291,7 @@ function writeConfigLocked(input, opts = {}, { replace = false, target: lockedTa
         expectedHash = snapshot.hash;
       } else if (!hasExplicitConfigDir(opts)) {
         // Migration may leave the legacy file as the only copy; preserve its settings.
-        const legacyText = readRegularConfigNoFollow(path.join(getLegacyConfigDir(), 'config.json'));
+        const legacyText = readRegularConfigNoFollow(path.join(getLegacyConfigDir(opts?.env ? { env: opts.env } : undefined), 'config.json'));
         if (legacyText !== null) existing = parseConfigText(legacyText) || existing;
       }
       if (opts.expectedHash !== undefined && expectedHash !== opts.expectedHash) {

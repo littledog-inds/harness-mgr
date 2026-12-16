@@ -7,7 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { IS_WSL, getConfigDir } from './platform.js';
+import { IS_WIN, IS_WSL, getConfigDir, readPlatformEnvVar } from './platform.js';
 import { hasCacheWipeOccurred, withCacheWipeLock, writeFileAtomic } from './fs-safe.js';
 
 export const INVENTORY_CACHE_SCHEMA_VERSION = 1;
@@ -275,25 +275,43 @@ export function hashPathEnv(pathEnv = process.env.PATH ?? process.env.Path ?? ''
   return crypto.createHash('sha256').update(String(pathEnv ?? '')).digest('hex').slice(0, 16);
 }
 
-/** @param {{ configDir?: string, cacheFile?: string }} [opts] */
+/** @param {{ configDir?: string, cacheFile?: string, env?: Record<string, string | undefined> }} [opts] */
 export function getInventoryCachePath(opts = {}) {
   if (typeof opts.cacheFile === 'string' && opts.cacheFile.trim()) return path.resolve(opts.cacheFile.trim());
+  const env = opts.env && typeof opts.env === 'object' ? opts.env : process.env;
+  const envConfigDir = readPlatformEnvVar(env, 'HM_CONFIG_DIR', IS_WIN);
   const dir =
     typeof opts.configDir === 'string' && opts.configDir.trim()
       ? path.resolve(opts.configDir.trim())
-      : process.env.HM_CONFIG_DIR && process.env.HM_CONFIG_DIR.trim()
-        ? path.resolve(process.env.HM_CONFIG_DIR.trim())
-        : getConfigDir();
+      : envConfigDir
+        ? path.resolve(envConfigDir)
+        : getConfigDir(opts.env ? { env } : undefined);
   return path.join(dir, INVENTORY_CACHE_FILE);
+}
+
+/**
+ * @param {Record<string, string | undefined>} env
+ * @param {boolean} isWin
+ */
+function readRawPathEnv(env, isWin) {
+  if (!isWin) return typeof env.PATH === 'string' ? env.PATH : '';
+  const matches = Object.keys(env).filter((k) => k.toLowerCase() === 'path' && typeof env[k] === 'string');
+  if (matches.length === 0) return '';
+  if (matches.length === 1) return /** @type {string} */ (env[matches[0]]);
+  matches.sort();
+  return matches.map((k) => `${k}=${env[k]}`).join('\0');
 }
 
 /** @param {any} opts */
 function resolveEnvIdentity(opts) {
+  const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
+  const pathFromEnv =
+    opts.env && typeof opts.env === 'object' ? readRawPathEnv(opts.env, platform === 'win32') : undefined;
   return {
-    platform: typeof opts.platform === 'string' ? opts.platform : process.platform,
+    platform,
     arch: typeof opts.arch === 'string' ? opts.arch : process.arch,
     wsl: typeof opts.isWsl === 'boolean' ? opts.isWsl : IS_WSL,
-    pathHash: hashPathEnv(opts.pathEnv === undefined ? undefined : opts.pathEnv),
+    pathHash: hashPathEnv(opts.pathEnv !== undefined ? opts.pathEnv : pathFromEnv),
   };
 }
 
