@@ -337,7 +337,7 @@ export async function peekMuxPane(backend, paneId, opts = {}) {
 function normalizeCommandKey(raw) {
   if (typeof raw !== 'string' || !raw.trim()) return '';
   const firstTok = raw.trim().split(/\s+/)[0];
-  const base = path.basename(firstTok).toLowerCase();
+  const base = path.win32.basename(firstTok).toLowerCase();
   return base.endsWith('.exe') ? base.slice(0, -4) : base;
 }
 
@@ -475,6 +475,7 @@ export function joinProcessesWithMuxPanes(procInfo, panes, opts = {}) {
       backend: pane.backend,
       paneId: pane.paneId,
       session: pane.session || null,
+      ...(pane.sessionId ? { sessionId: pane.sessionId } : {}),
       window: pane.window || null,
       label: pane.label || pane.paneId,
       displayLabel: `${pane.backend} ${pane.label || pane.paneId}`,

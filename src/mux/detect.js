@@ -1182,7 +1182,7 @@ async function detectRex(opts = {}) {
     if (items && items.length > 0) {
       const focused = items.find((it) => it && (it.active || it.focused)) || items[0];
       if (!session && focused) {
-        const candidateSess = focused.label ?? focused.name ?? focused.session ?? focused.session_name ?? focused.id;
+        const candidateSess = focused.label ?? focused.name ?? focused.session ?? focused.session_name ?? focused.id ?? focused.session_id;
         if (typeof candidateSess === 'string' && candidateSess.trim()) {
           session = candidateSess.trim();
         }
