@@ -669,6 +669,7 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @property {boolean} remoteControlEnabled
  * @property {boolean} activityLogEnabled
  * @property {boolean} errorJournalEnabled
+ * @property {boolean} telemetry
  * @property {boolean} autoSyncSkills
  * @property {boolean} autoSbom
  * @property {boolean} autoBackupEnabled
@@ -702,6 +703,17 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @property {boolean} isCliViewOverride
  */
 
+/**
+ * Inspectable minimal Phase 1 anonymous feature usage payload (`hm telemetry preview`, #302).
+ * @typedef {Object} TelemetryPayload
+ * @property {number} schemaVersion
+ * @property {string} os
+ * @property {string} arch
+ * @property {string} hmVersion
+ * @property {number} nodeMajor
+ * @property {Record<string, number>} command
+ * @property {Record<string, number>} tuiTab
+ */
 /**
  * Top-level TUI tab definition.
  * @typedef {Object} TuiTabDef

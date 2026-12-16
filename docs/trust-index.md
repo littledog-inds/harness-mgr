@@ -1286,4 +1286,11 @@ Opt-in local IPC and HTTP(S) TUI debug server, constant-time bearer auth, headle
 
 Opt-in telemetry boundaries.
 
-No annotated entrypoints.
+### [`src/telemetry.js`](../src/telemetry.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `buildTelemetryPayload` | Builds and schema-validates the minimal coarse-bucket telemetry preview payload while excluding all paths, arguments, hostnames, and machine identifiers. |
+| `clearUsageStats` | Safely deletes usage-stats.json under the cache-wipe lock while refusing symlinks or non-regular files. |
+| `recordTelemetryEvent` | Atomically persists allowlisted local usage counters to usage-stats.json (mode 0600) only after verifying opt-in and zero active suppression gates. |
+| `resolveTelemetryPolicy` | Enforces strict default-off opt-in (config.telemetry === true) and hard suppression gates (DO_NOT_TRACK, HM_NO_TELEMETRY, CI, --ci, --no-input, --json) with zero network transmission. |

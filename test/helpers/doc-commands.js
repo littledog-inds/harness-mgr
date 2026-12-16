@@ -354,7 +354,7 @@ export function validateHmCommand(command) {
 const READ_ONLY_COMMANDS = new Set([
   'status', 'check', 'doctor', 'log', 'usage', 'sessions', 'lsp', 'skills', 'hooks', 'mcp', 'rules', 'desktop',
   'ps', 'completion', 'discover', 'changelog', 'ecosystem', 'registry', 'backup', 'dotfiles', 'workspace',
-  'config', 'bug-report', 'errors', 'help', 'version', 'shell', 'statusline', 'sbom',
+  'config', 'bug-report', 'errors', 'help', 'version', 'shell', 'statusline', 'sbom', 'telemetry',
 ]);
 
 /** Subactions of read-only commands that only read. Any other subaction is a write. */
@@ -368,6 +368,7 @@ const READ_ONLY_SUBACTIONS = new Map([
   ['skills', new Set()],
   ['errors', new Set(['list'])],
   ['statusline', new Set(['render'])],
+  ['telemetry', new Set(['status', 'preview'])],
 ]);
 
 /** Commands that support `--dry-run` as a true preview; with it they run live in the sandbox. */
@@ -428,6 +429,7 @@ export const STATIC_ONLY_COMMAND_REASONS = Object.freeze({
   config: 'changes hm config',
   registry: 'replaces the Discover registry cache over the network',
   errors: 'files GitHub issues or changes the local error journal',
+  telemetry: 'disables telemetry in config.json',
   'troubleshoot-report': 'enqueues events into an active troubleshooting session outbox (requires active session and stdin payload)',
   repro: 'captures or replays repro bundles on disk',
 });

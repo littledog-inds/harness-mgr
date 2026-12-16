@@ -79,6 +79,14 @@ const ENVIRONMENT_SPECS = Object.freeze([
     description: 'Prevent ambient GITHUB_TOKEN/GH_TOKEN from being attached to api.github.com requests when set to 1/true (overrides config.useGithubToken).',
   },
   {
+    name: 'DO_NOT_TRACK',
+    description: 'Disable opt-in local feature usage metrics when set to 1/true (or any non-off value).',
+  },
+  {
+    name: 'HM_NO_TELEMETRY',
+    description: 'Disable opt-in local feature usage metrics when set to 1/true (or any non-off value).',
+  },
+  {
     name: 'HM_OSC_PROGRESS',
     description: 'Override OSC 9;4 terminal taskbar/tab progress emission (0/false/off disables, 1/true/on enables; overrides saved oscProgress config).',
   },

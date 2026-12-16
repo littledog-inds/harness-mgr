@@ -672,7 +672,7 @@ Generate opt\-in shell completion scripts for pwsh (alias: powershell), bash, zs
 .br
 \ \ hm completion fish
 .TP
-.B hm config [show|view|density|theme|no\-color|color|osc\-progress|desktop|icons|mouse|reduced\-motion|whats\-new|bug\-report|troubleshoot\-allow\-write|auto\-backup|remote\-control|activity\-log|error\-journal|auto\-sync\-skills|env\-id|share\-env\-id|system\-info|keep\-backup|discover\-limit|discover\-categories|timeout|offline|github\-token|registry|pin|ignore|ask\-agent|pinned\-skill\-overrides|ui.<key>|ui.tabs.<tab>|reset|purge] [args...]
+.B hm config [show|view|density|theme|no\-color|color|osc\-progress|desktop|icons|mouse|reduced\-motion|whats\-new|bug\-report|troubleshoot\-allow\-write|auto\-backup|remote\-control|activity\-log|error\-journal|telemetry|auto\-sync\-skills|env\-id|share\-env\-id|system\-info|keep\-backup|discover\-limit|discover\-categories|timeout|offline|github\-token|registry|pin|ignore|ask\-agent|pinned\-skill\-overrides|ui.<key>|ui.tabs.<tab>|reset|purge] [args...]
 View, edit, reset, or purge harness\-mgr configuration
 .br
 \fBOptions:\fR \-\-json, \-\-yes, \-y, \-\-force, \-f
@@ -1321,6 +1321,23 @@ List harness statuslines (Claude Code, Codex, Gemini CLI, OpenCode, Hermes), syn
 .br
 \ \ hm statusline render \-\-segments model,context,cwd
 .TP
+.B hm telemetry [status|preview|off] [\-\-json]
+Inspect opt\-in anonymous usage metrics status, preview exact JSON payload, or turn telemetry off
+.br
+\fBOptions:\fR \-\-json
+.br
+\fBExamples:\fR
+.br
+\ \ hm telemetry status
+.br
+\ \ hm telemetry preview
+.br
+\ \ hm telemetry off
+.br
+\ \ hm telemetry status \-\-json
+.br
+\ \ hm telemetry preview \-\-json
+.TP
 .B hm troubleshoot\-report <bug|fix|recheck> [\-\-json\-stdin] [\-\-session <dir>] [\-\-title <text>] [\-\-description <text>] [\-\-json]
 Queue a redacted bug draft, field\-fix report, or Doctor recheck into an active hm troubleshooting session (CLI fallback for non\-MCP agents)
 .br
@@ -1523,6 +1540,12 @@ Print every redacted outbound HTTP(S) request URL and purpose to stderr when set
 .TP
 .B HM_NO_GITHUB_AUTH
 Prevent ambient GITHUB_TOKEN/GH_TOKEN from being attached to api.github.com requests when set to 1/true (overrides config.useGithubToken).
+.TP
+.B DO_NOT_TRACK
+Disable opt\-in local feature usage metrics when set to 1/true (or any non\-off value).
+.TP
+.B HM_NO_TELEMETRY
+Disable opt\-in local feature usage metrics when set to 1/true (or any non\-off value).
 .TP
 .B HM_OSC_PROGRESS
 Override OSC 9;4 terminal taskbar/tab progress emission (0/false/off disables, 1/true/on enables; overrides saved oscProgress config).

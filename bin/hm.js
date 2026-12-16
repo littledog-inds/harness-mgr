@@ -229,7 +229,7 @@ async function main() {
   if (!uiConfigured) await ensureThemeAndIconsConfigured();
   if (startupError) throw startupError;
 
-  await dispatchCommand(ctx, cmd, { dumbTerminal, willLaunchTui });
+  await dispatchCommand(ctx, cmd, { dumbTerminal, willLaunchTui, skipTelemetryWrite: shouldSkipConfigLoad });
 }
 
 main()

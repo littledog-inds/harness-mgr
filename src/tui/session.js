@@ -30,7 +30,7 @@ import {
 } from '../net.js';
 import { getAppVersion } from '../app-version.js';
 import { loadBundledWhatsNew, determineWelcomeMode, createWelcomeModalState } from './welcome.js';
-import { createInitialTuiState } from './state.js';
+import { createInitialTuiState, getVisibleTabs } from './state.js';
 import { loadErrorInbox } from './error-inbox.js';
 import { onNewErrorRecorded } from '../error-journal.js';
 
@@ -97,6 +97,12 @@ export function createSession(opts) {
       // Injected config I/O must never snapshot (or prune) the process user's real store.
       // Nothing to preload then, so keys must not wait for the import.
       ...(injectsConfigIo(rawServices) ? { snapshotSettingsSession: () => null, preloadAutoBackup: () => null } : {}),
+      ...(injectsConfigIo(rawServices) && typeof rawServices.recordTelemetryEvent !== 'function'
+        ? { recordTelemetryEvent: () => ({ recorded: false, reason: 'mocked-services', path: null }) }
+        : {}),
+      ...(injectsConfigIo(rawServices) && typeof rawServices.recordTelemetryDeltasAsync !== 'function'
+        ? { recordTelemetryDeltasAsync: async () => ({ recorded: false, reason: 'mocked-services', path: null }) }
+        : {}),
       ...rawServices,
     },
     mutationGate
@@ -132,8 +138,10 @@ export function createSession(opts) {
   }
   const scans = createScanServices(opts, rawServices, services);
   const ui = createSessionUi(opts, { stdin, stdout, stderr, env, rawServices, services });
+  const initialTabId = getVisibleTabs(ui.state)[ui.state.tab]?.id || 'installed';
   const session = {
     opts,
+    flags: opts.flags || null,
     stdin,
     stdout,
     stderr,
@@ -201,6 +209,7 @@ export function createSession(opts) {
   const remote = new RemoteController(session);
   const input = new InputController(session);
   const bindings = new ActionBindings(session);
+  screen.recordTabVisit(initialTabId, null);
   return session;
 }
 

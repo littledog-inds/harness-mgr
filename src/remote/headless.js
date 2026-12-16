@@ -54,6 +54,7 @@ export async function runHeadlessRemoteTui(opts = {}) {
     TERM: process.env.TERM && process.env.TERM !== 'dumb' ? process.env.TERM : 'xterm-256color',
     HM_NO_WELCOME: process.env.HM_NO_WELCOME ?? '1',
     ...opts.env,
+    ...(opts.suppressTelemetry ? { HM_NO_TELEMETRY: '1' } : {}),
   };
 
   const launchNonce = env.HM_REMOTE_LAUNCH_NONCE || null;
@@ -87,6 +88,8 @@ export async function runHeadlessRemoteTui(opts = {}) {
       maxTtlMs: HEADLESS_MAX_TTL_MS,
       idleTtlMs: opts.idleTtlMs || HEADLESS_IDLE_TTL_MS,
     },
+    ...(opts.suppressTelemetry ? { telemetrySuppressed: true } : {}),
+    ...(opts.flags ? { flags: opts.flags } : {}),
     ...(opts.services ? { services: opts.services } : {}),
     ...(opts.onFrame ? { onFrame: opts.onFrame } : {}),
     ...(opts.onSafetyHooks ? { onSafetyHooks: opts.onSafetyHooks } : {}),
@@ -198,6 +201,7 @@ export async function spawnHeadlessRemoteProcess(opts = {}) {
     HM_NO_WELCOME: baseEnv.HM_NO_WELCOME ?? '1',
     TERM: baseEnv.TERM && baseEnv.TERM !== 'dumb' ? baseEnv.TERM : 'xterm-256color',
     ...opts.env,
+    ...(opts.suppressTelemetry ? { HM_NO_TELEMETRY: '1' } : {}),
     HM_REMOTE_LAUNCH_NONCE: launchNonce,
   };
 

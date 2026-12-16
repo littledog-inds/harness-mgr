@@ -284,6 +284,7 @@ export async function cmdConfig(ctx) {
     console.log(`  remoteControlEnabled: ${(cfg.remoteControlEnabled ?? true) ? c.green('on') : c.yellow('off')}`);
     console.log(`  activityLogEnabled:${(cfg.activityLogEnabled ?? true) ? c.green(' on') : c.yellow(' off')} ${c.gray('(Persist redacted activity log for `hm log`)')}`);
     console.log(`  errorJournalEnabled:${(cfg.errorJournalEnabled ?? true) ? c.green(' on') : c.yellow(' off')} ${c.gray('(Record redacted errors locally for `hm errors`)')}`);
+    console.log(`  telemetry:         ${cfg.telemetry ? c.green('on') : c.yellow('off')} ${c.gray('(Strictly opt-in local usage counters; zero network)')}`);
     console.log(`  autoSyncSkills: ${cfg.autoSyncSkills ? c.green('on') : c.yellow('off')} ${c.gray('(Relink strictly-older skill copies after a skill update)')}`);
     console.log(`  autoSbom:          ${(cfg.autoSbom ?? true) ? c.green('on') : c.yellow('off')} ${c.gray('(Maintain change-only local CycloneDX sbom.cdx.json on full scans)')}`);
     console.log(
@@ -791,12 +792,7 @@ export async function cmdConfig(ctx) {
     if (hours !== null && hours >= 1 && hours <= 8760) {
       const saved = persistConfigOrFail(ctx, { autoBackupIntervalHours: hours }, 'save auto-backup interval');
       if (!saved) return;
-      if (flags.has('--json')) {
-        console.log(
-          JSON.stringify({ ok: true, key: 'autoBackupIntervalHours', value: hours, path: saved.path || getConfigPath() }, null, 2)
-        );
-        return;
-      }
+      if (flags.has('--json')) { console.log(JSON.stringify({ ok: true, key: 'autoBackupIntervalHours', value: hours, path: saved.path || getConfigPath() }, null, 2)); return; }
       logWrite(`Automatic backups now run at most every ${hours}h.`);
       return;
     }
@@ -810,12 +806,7 @@ export async function cmdConfig(ctx) {
     const enabled = val === 'on' || val === 'true';
     const saved = persistConfigOrFail(ctx, { autoBackupEnabled: enabled }, 'save auto-backup setting');
     if (!saved) return;
-    if (flags.has('--json')) {
-      console.log(
-        JSON.stringify({ ok: true, key: 'autoBackupEnabled', value: enabled, path: saved.path || getConfigPath() }, null, 2)
-      );
-      return;
-    }
+    if (flags.has('--json')) { console.log(JSON.stringify({ ok: true, key: 'autoBackupEnabled', value: enabled, path: saved.path || getConfigPath() }, null, 2)); return; }
     logWrite(
       `Automatic backups are now ${enabled ? c.green('ON') : c.yellow('OFF')} (${c.gray(cleanSingleLine(getConfigPath()))}).`
     );
@@ -925,18 +916,21 @@ export async function cmdConfig(ctx) {
     const enabled = val === 'on' || val === 'true';
     const saved = persistConfigOrFail(ctx, { errorJournalEnabled: enabled }, 'save error-journal setting');
     if (!saved) return;
-    if (flags.has('--json')) {
-      console.log(
-        JSON.stringify({ ok: true, key: 'errorJournalEnabled', value: enabled, path: saved.path || getConfigPath() }, null, 2)
-      );
-      return;
-    }
+    if (flags.has('--json')) { console.log(JSON.stringify({ ok: true, key: 'errorJournalEnabled', value: enabled, path: saved.path || getConfigPath() }, null, 2)); return; }
     console.log(
       `Local error journal is now ${enabled ? c.green('ON') : c.yellow('OFF')} (${c.gray(cleanSingleLine(getConfigPath()))}).`
     );
     if (!enabled) {
       console.log(c.gray('Existing records are kept. Run `hm errors clear` to delete them.'));
     }
+    return;
+  }
+
+  if (key === 'telemetry' || key === 'telemetryenabled' || key === 'telemetry-enabled') {
+    const { parseTelemetryToggle, renderTelemetryConfigSaved } = await import('./telemetry.js');
+    const enabled = parseTelemetryToggle(ctx, val);
+    const saved = persistConfigOrFail(ctx, { telemetry: enabled }, 'save telemetry setting');
+    if (saved) renderTelemetryConfigSaved(ctx, enabled, saved, logWrite);
     return;
   }
 
@@ -1588,7 +1582,7 @@ export async function cmdConfig(ctx) {
   if (key === 'purge') {
     const CONFIG_OWNED_FILES = ['config.json', 'inventory-cache.json', ACTIVITY_LOG_FILENAME, ERROR_JOURNAL_FILENAME];
     const CONFIG_OWNED_DIRS = ['themes'];
-    const CACHE_OWNED_FILES = ['version-cache.json', 'self-update-cache.json', 'wsl-cache.json', 'registry-cache.json', 'node-lts.json'];
+    const CACHE_OWNED_FILES = ['version-cache.json', 'self-update-cache.json', 'wsl-cache.json', 'registry-cache.json', 'node-lts.json', 'usage-stats.json'];
     const CACHE_OWNED_DIRS = ['registry-cache'];
 
     const planByKey = new Map();
@@ -2053,7 +2047,7 @@ export async function cmdConfig(ctx) {
 
   reportConfigError(
     ctx,
-    `Unknown config key: ${cleanSingleLine(key)}. Supported: view, density, theme, no-color, color, osc-progress, desktop, icons, mouse, reduced-motion, whats-new, bug-report, auto-backup, activity-log, error-journal, auto-sync-skills, env-id, share-env-id, system-info, keep-backup, discover-limit, discover-categories, timeout, offline, github-token, registry, pin, ignore, ask-agent, pinned-skill-overrides, ui.<key>, ui.tabs.<tab>, reset, purge`,
+    `Unknown config key: ${cleanSingleLine(key)}. Supported: view, density, theme, no-color, color, osc-progress, desktop, icons, mouse, reduced-motion, whats-new, bug-report, auto-backup, activity-log, error-journal, telemetry, auto-sync-skills, env-id, share-env-id, system-info, keep-backup, discover-limit, discover-categories, timeout, offline, github-token, registry, pin, ignore, ask-agent, pinned-skill-overrides, ui.<key>, ui.tabs.<tab>, reset, purge`,
     2
   );
 }

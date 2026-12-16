@@ -9,6 +9,7 @@ import { validateGuidance } from './guidance-schema.js';
 import { validateSkillSizeActionPayload } from './json-contracts-skills.js';
 import { validateBackupPayload as validateBackupPayloadImpl, validateUndoPayload as validateUndoPayloadImpl } from './backup-json-contracts.js';
 import { validateAgentStatusContract } from './mux/agent-status.js';
+import { validateTelemetryPayload } from './telemetry-schema.js';
 
 /** Current version of the `--json` contracts and API envelopes. */
 export const JSON_SCHEMA_VERSION = 1;
@@ -196,6 +197,15 @@ export const CLI_JSON_CONTRACTS = Object.freeze({
     versionedField: true,
     summary: 'Guided settings advisor status (`--json`), non-interactive apply (`--apply-recommended --json`), or decision reset (`--reset --json`).',
     variants: Object.freeze(['pending', 'new', 'all', 'apply-recommended', 'reset']),
+  }),
+  telemetry: Object.freeze({
+    command: 'telemetry',
+    aliases: Object.freeze([]),
+    schemaVersion: JSON_SCHEMA_VERSION,
+    rootType: 'object',
+    versionedField: true,
+    summary: 'Opt-in anonymous local usage metrics status (`status`), inspectable payload (`preview`), or opt-out (`off`).',
+    variants: Object.freeze(['status', 'preview', 'off']),
   }),
   error: Object.freeze({
     command: 'error',
@@ -884,6 +894,42 @@ function validateSetupPayload(payload, errors) {
   }
 }
 
+/** @param {unknown} payload @param {string[]} errors */
+function validateTelemetryCliPayload(payload, errors) {
+  const obj = checkVersionedObject(payload, errors, 'telemetry');
+  if (!obj) return;
+  if (obj.command === 'telemetry' && obj.subcommand === 'status') {
+    for (const k of ['optedIn', 'enabled', 'statsExists']) {
+      if (typeof obj[k] !== 'boolean') errors.push(`telemetry(status): "${k}" must be a boolean`);
+    }
+    if (obj.networkTransmission !== false) errors.push('telemetry(status): "networkTransmission" must be false');
+    if (!Array.isArray(obj.suppressedBy) || !obj.suppressedBy.every((s) => typeof s === 'string')) {
+      errors.push('telemetry(status): "suppressedBy" must be an array of strings');
+    }
+    if (!isNonEmptyString(obj.statsPath)) errors.push('telemetry(status): "statsPath" must be a non-empty string');
+    if (!isPlainObject(obj.totals)) {
+      errors.push('telemetry(status): "totals" must be an object');
+    } else {
+      for (const k of ['commands', 'tuiTabs']) {
+        const val = obj.totals[k];
+        if (typeof val !== 'number' || !Number.isSafeInteger(val) || val < 0) {
+          errors.push(`telemetry(status): "totals.${k}" must be a non-negative integer`);
+        }
+      }
+    }
+    return;
+  }
+  if (obj.command === 'telemetry' && obj.subcommand === 'off') {
+    if (obj.ok !== true || obj.optedIn !== false || obj.enabled !== false || obj.networkTransmission !== false) {
+      errors.push('telemetry(off): invalid opt-out state fields');
+    }
+    if (!isNonEmptyString(obj.path)) errors.push('telemetry(off): "path" must be a non-empty string');
+    return;
+  }
+  const checked = validateTelemetryPayload(obj);
+  if (!checked.ok) errors.push(...checked.errors);
+}
+
 /** @type {Record<string, (payload: unknown, errors: string[]) => void>} */
 const VALIDATORS = {
   status: validateStatusPayload,
@@ -905,6 +951,7 @@ const VALIDATORS = {
   sessions: validateSessionsPayload,
   config: validateConfigPayload,
   setup: validateSetupPayload,
+  telemetry: validateTelemetryCliPayload,
   error: validateErrorPayload,
 };
 

@@ -648,7 +648,7 @@ export const COMMAND_SPECS = [
     aliases: [],
     group: 'Config & Tools',
     summary: 'View, edit, reset, or purge harness-mgr configuration',
-    usage: 'hm config [show|view|density|theme|no-color|color|osc-progress|desktop|icons|mouse|reduced-motion|whats-new|bug-report|troubleshoot-allow-write|auto-backup|remote-control|activity-log|error-journal|auto-sync-skills|env-id|share-env-id|system-info|keep-backup|discover-limit|discover-categories|timeout|offline|github-token|registry|pin|ignore|ask-agent|pinned-skill-overrides|ui.<key>|ui.tabs.<tab>|reset|purge] [args...]',
+    usage: 'hm config [show|view|density|theme|no-color|color|osc-progress|desktop|icons|mouse|reduced-motion|whats-new|bug-report|troubleshoot-allow-write|auto-backup|remote-control|activity-log|error-journal|telemetry|auto-sync-skills|env-id|share-env-id|system-info|keep-backup|discover-limit|discover-categories|timeout|offline|github-token|registry|pin|ignore|ask-agent|pinned-skill-overrides|ui.<key>|ui.tabs.<tab>|reset|purge] [args...]',
     allowedFlags: ['--json', '--yes', '-y', '--force', '-f'],
     subactions: getConfigSubactions(),
     examples: [
@@ -913,6 +913,23 @@ export const COMMAND_SPECS = [
       'hm repro inspect <bundle-path> --json',
       'hm repro apply <bundle-path> --sandbox --exec -- status --json',
       'hm repro apply <bundle-path> --sandbox --simulate-host --shell',
+    ],
+  },
+  {
+    name: 'telemetry',
+    aliases: [],
+    group: 'Config & Tools',
+    summary: 'Inspect opt-in anonymous usage metrics status, preview exact JSON payload, or turn telemetry off',
+    usage: 'hm telemetry [status|preview|off] [--json]',
+    allowedFlags: ['--json'],
+    subactions: ['status', 'preview', 'off'],
+    maxPositionals: 1,
+    examples: [
+      'hm telemetry status',
+      'hm telemetry preview',
+      'hm telemetry off',
+      'hm telemetry status --json',
+      'hm telemetry preview --json',
     ],
   },
   {

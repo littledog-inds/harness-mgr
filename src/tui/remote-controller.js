@@ -183,21 +183,24 @@ export class RemoteController {
               screen.resetTabSelection(tabId);
               screen.render();
             },
-            selectTab: (target) => {
-              const visible = getVisibleTabs(state);
-              const raw = String(target).trim().toLowerCase();
-              let idx = visible.findIndex((t) => t.id === raw);
-              if (idx < 0 && /^\d+$/.test(raw)) {
-                const num = Number.parseInt(raw, 10) - 1;
-                if (num >= 0 && num < visible.length) idx = num;
-              }
-              if (idx < 0) return false;
-              state.tab = idx;
-              state.inspectorScroll = 0;
-              screen.syncSelection(visible[idx].id);
-              screen.render();
-              return true;
-            },
+            selectTab: (target) =>
+              runWithInputSource('remote', () => {
+                const visible = getVisibleTabs(state);
+                const prevTabId = visible[state.tab]?.id || null;
+                const raw = String(target).trim().toLowerCase();
+                let idx = visible.findIndex((t) => t.id === raw);
+                if (idx < 0 && /^\d+$/.test(raw)) {
+                  const num = Number.parseInt(raw, 10) - 1;
+                  if (num >= 0 && num < visible.length) idx = num;
+                }
+                if (idx < 0) return false;
+                state.tab = idx;
+                state.inspectorScroll = 0;
+                screen.syncSelection(visible[idx].id);
+                screen.recordTabVisit?.(visible[idx].id, prevTabId);
+                screen.render();
+                return true;
+              }),
             getDenialCount: mutationGate.getDenialCount,
             getLastDenial: mutationGate.getLastDenial,
             openModal: (modalName) =>

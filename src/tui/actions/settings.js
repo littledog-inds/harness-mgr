@@ -227,17 +227,13 @@ export function createSettingsActions(ctx) {
 
   function switchToTab(tabId, filterId = null) {
     if (!TAB_BY_ID.has(tabId)) return;
-    const effective = getEffectiveUi(state);
-    if (effective.visibleTabIds.includes(tabId)) {
-      if (state.tempRevealedTab && state.tempRevealedTab !== tabId) {
-        state.tempRevealedTab = null;
-      }
-    } else {
-      state.tempRevealedTab = tabId;
-    }
+    const prevTabId = getVisibleTabs(state)[state.tab]?.id || null;
+    if (!getEffectiveUi(state).visibleTabIds.includes(tabId)) state.tempRevealedTab = tabId;
+    else if (state.tempRevealedTab && state.tempRevealedTab !== tabId) state.tempRevealedTab = null;
     const visible = getVisibleTabs(state);
     const visIdx = visible.findIndex((t) => t.id === tabId);
     state.tab = visIdx >= 0 ? visIdx : 0;
+    core.recordTabVisit?.(visible[state.tab]?.id || null, prevTabId);
     if (filterId) {
       state.tabFilter[tabId] = normalizeSectionFilter(tabId, filterId);
       if (state.tabFilterScroll && typeof state.tabFilterScroll === 'object') {

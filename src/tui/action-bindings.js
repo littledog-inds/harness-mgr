@@ -123,6 +123,7 @@ export class ActionBindings {
       getActiveItem: session.screen.getActiveItem,
       setSelection: session.screen.setSelection,
       selectVisibleTab: session.screen.selectVisibleTab,
+      recordTabVisit: session.screen.recordTabVisit,
       applyConfigState: session.settings.applyConfigState,
       render: session.screen.render,
       recomputeDoctorDiagnostics: session.inventory.recomputeDoctorDiagnostics,

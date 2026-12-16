@@ -196,6 +196,7 @@ export class ConfigController {
     if (nextIdx < 0) {
       state.tempRevealedTab = null;
       state.detailPopup = null;
+      screen.recordTabVisit?.(vis[0]?.id || null, prevTabId);
     }
     state.inspectorScroll = 0;
 

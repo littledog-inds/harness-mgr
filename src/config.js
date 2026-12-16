@@ -47,6 +47,7 @@ export const DEFAULT_CONFIG = {
   remoteControlEnabled: true, // false hard-disables every remote-control server and client entry point (HM_NO_REMOTE=1 always wins)
   activityLogEnabled: true, // persist the secret-redacted activity log (<configDir>/activity.jsonl; `hm log`)
   errorJournalEnabled: true, // record redacted errors locally (<configDir>/errors.jsonl; `hm errors`)
+  telemetry: false, // strictly opt-in anonymous local usage counters (respects DO_NOT_TRACK/HM_NO_TELEMETRY/CI)
   environmentId: null, // random UUIDv4 uniquely identifying this hm environment (opt-outable, resettable)
   shareEnvironmentId: true, // include environmentId in bug reports, diagnostics, and remote control info
   shareSystemInfo: true, // include extended OS/Node/runtime/terminal metadata in bug reports & diagnostics
@@ -203,6 +204,7 @@ export const CONFIG_KEY_REGISTRY = Object.freeze([
   Object.freeze({ name: 'remote-control', aliases: Object.freeze(['remotecontrol', 'remotecontrolenabled']), configPath: 'remoteControlEnabled', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'activity-log', aliases: Object.freeze(['activitylog', 'activitylogenabled']), configPath: 'activityLogEnabled', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'error-journal', aliases: Object.freeze(['errorjournal', 'errorjournalenabled']), configPath: 'errorJournalEnabled', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
+  Object.freeze({ name: 'telemetry', aliases: Object.freeze(['telemetryenabled', 'telemetry-enabled']), configPath: 'telemetry', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'auto-sync-skills', aliases: Object.freeze(['autosyncskills']), configPath: 'autoSyncSkills', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'auto-sbom', aliases: Object.freeze(['autosbom']), configPath: 'autoSbom', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'env-id', aliases: Object.freeze(['envid', 'environment-id', 'environmentid']), configPath: 'environmentId', kind: 'action', values: Object.freeze(['regenerate', 'clear']) }),
@@ -603,6 +605,7 @@ export function normalizeConfig(raw) {
     remoteControlEnabled: cleaned.remoteControlEnabled === undefined || cleaned.remoteControlEnabled === true,
     activityLogEnabled: typeof cleaned.activityLogEnabled === 'boolean' ? cleaned.activityLogEnabled : defaults.activityLogEnabled,
     errorJournalEnabled: typeof cleaned.errorJournalEnabled === 'boolean' ? cleaned.errorJournalEnabled : defaults.errorJournalEnabled,
+    telemetry: cleaned.telemetry === true,
     autoSyncSkills: typeof cleaned.autoSyncSkills === 'boolean' ? cleaned.autoSyncSkills : defaults.autoSyncSkills,
     autoSbom: typeof cleaned.autoSbom === 'boolean' ? cleaned.autoSbom : defaults.autoSbom,
     environmentId: normalizeEnvironmentId(cleaned.environmentId),

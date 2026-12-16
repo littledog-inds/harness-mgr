@@ -24,6 +24,8 @@ import { withDerivedFrame } from './derived.js';
 import { runWithInputSource, getInputSource } from '../remote/capability.js';
 import { buildTerminalTabTitle, buildTerminalProgressSequence, renderFrame, buildFrameDiffPayload } from './render.js';
 import { createAboutAnimator } from './about-animation.js';
+import { DEFAULT_TUI_SERVICES, injectsConfigIo } from './default-services.js';
+import { isTelemetryEnabled } from '../telemetry.js';
 
 export class ScreenController {
   /** @param {import('./session.js').TuiSession} session */
@@ -39,6 +41,8 @@ export class ScreenController {
     });
     this.activeBusyOps = 0;
     this.pendingReleaseNotesReqId = 0;
+    this.pendingTabTelemetry = new Map();
+    this.telemetryTimer = null;
     this.oscTitleEnabled =
       typeof session.opts.oscTitleEnabled === 'boolean'
         ? session.opts.oscTitleEnabled
@@ -205,10 +209,74 @@ export class ScreenController {
     state.selectedKey[slot] = itemKey(tid, list[clamped]);
   };
 
+  clearTelemetryTimer = () => {
+    if (this.telemetryTimer) {
+      clearTimeout(this.telemetryTimer);
+      this.telemetryTimer = null;
+    }
+  };
+
+  flushTabTelemetry = () => {
+    this.clearTelemetryTimer();
+    if (this.pendingTabTelemetry.size === 0) return null;
+    const deltas = Object.fromEntries(this.pendingTabTelemetry);
+    this.pendingTabTelemetry.clear();
+    const { state } = this.session;
+    const usesMockedConfig = injectsConfigIo(this.session.rawServices || {});
+    if (
+      usesMockedConfig &&
+      typeof this.session.rawServices?.recordTelemetryDeltasAsync !== 'function' &&
+      typeof this.session.rawServices?.recordTelemetryEvent !== 'function'
+    ) {
+      return null;
+    }
+    const telemetryOpts = {
+      config: usesMockedConfig ? state.config : undefined,
+      env: this.session.env,
+      flags: this.session.flags || null,
+      noInput: Boolean(this.session.opts?.noInput || this.session.opts?.telemetrySuppressed),
+    };
+    if (
+      this.session.services?.recordTelemetryDeltasAsync === DEFAULT_TUI_SERVICES.recordTelemetryDeltasAsync &&
+      !isTelemetryEnabled(telemetryOpts)
+    ) {
+      return null;
+    }
+    if (typeof this.session.services?.recordTelemetryDeltasAsync === 'function') {
+      const p = Promise.resolve(
+        this.session.services.recordTelemetryDeltasAsync({ tuiTab: deltas }, telemetryOpts)
+      ).catch(() => null);
+      this.session.lifecycle?.trackAdvisorOp?.(p);
+      return p;
+    }
+    if (typeof this.session.services?.recordTelemetryEvent === 'function') {
+      for (const [tid, count] of Object.entries(deltas)) {
+        for (let i = 0; i < count; i++) {
+          this.session.services.recordTelemetryEvent('tuiTab', tid, telemetryOpts);
+        }
+      }
+    }
+    return null;
+  };
+
+  recordTabVisit = (tabId, prevTabId = null) => {
+    if (!tabId || tabId === prevTabId) return;
+    if (getInputSource() === 'remote' && this.session.passedRemoteOpts?.allowMutations !== true) return;
+    this.pendingTabTelemetry.set(tabId, (this.pendingTabTelemetry.get(tabId) || 0) + 1);
+    if (!this.telemetryTimer) {
+      this.telemetryTimer = setTimeout(() => {
+        this.telemetryTimer = null;
+        this.flushTabTelemetry();
+      }, 250);
+      this.telemetryTimer.unref?.();
+    }
+  };
+
   selectVisibleTab = (nextIdx) => {
     const { state } = this.session;
     const visible = getVisibleTabs(state);
     if (visible.length === 0) return;
+    const prevTabId = visible[state.tab]?.id || null;
     const clamped = Math.max(0, Math.min(nextIdx, visible.length - 1));
     const target = visible[clamped];
     if (!target) return;
@@ -222,10 +290,12 @@ export class ScreenController {
     }
     state.inspectorScroll = 0;
     state.filtering = false;
+    this.recordTabVisit(target.id, prevTabId);
   };
 
   stopScreenUpdates = () => {
     const { notices, stdout } = this.session;
+    this.clearTelemetryTimer();
     notices.clearToastTimer();
     this.streamRepaint.cancel();
     this.aboutAnimator.stop();

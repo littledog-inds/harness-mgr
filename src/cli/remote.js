@@ -467,6 +467,7 @@ export async function cmdRemote(ctx, deps = {}) {
       ttlMs,
       skipInitialRefresh,
       offline: Boolean(ctx.offlineMode || flags.has('--offline')),
+      suppressTelemetry: Boolean(jsonMode || ctx.noInput || flags.has('--ci') || flags.has('--no-input') || flags.has('--json')),
       iconOverride: ctx.cliIconOverride,
       themeOverride: ctx.cliThemeOverride,
       viewModeOverride: ctx.cliViewModeOverride,
@@ -476,7 +477,10 @@ export async function cmdRemote(ctx, deps = {}) {
     try {
       if (flags.has('--foreground')) {
         // `remoteEnv` holds the `HM_REMOTE_*` values that were scrubbed from `process.env`.
-        const foregroundOpts = { ...spawnOpts, env: remoteEnv };
+        const foregroundOpts = {
+          ...spawnOpts,
+          env: { ...remoteEnv, ...(spawnOpts.suppressTelemetry ? { HM_NO_TELEMETRY: '1' } : {}) },
+        };
         if (sandbox) return await runSandboxForeground({ ...foregroundOpts, token: remoteEnv.HM_REMOTE_TOKEN, scenario, signal });
         const ctl = await (deps.runHeadlessRemoteTui || runHeadlessRemoteTui)(foregroundOpts);
         watchSoakParent(ctl);

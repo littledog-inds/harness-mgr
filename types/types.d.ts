@@ -738,6 +738,7 @@ export type HmConfig = {
     remoteControlEnabled: boolean;
     activityLogEnabled: boolean;
     errorJournalEnabled: boolean;
+    telemetry: boolean;
     autoSyncSkills: boolean;
     autoSbom: boolean;
     autoBackupEnabled: boolean;
@@ -771,6 +772,15 @@ export type EffectiveUi = {
     visibleTabIds: string[];
     asciiMode: boolean;
     isCliViewOverride: boolean;
+};
+export type TelemetryPayload = {
+    schemaVersion: number;
+    os: string;
+    arch: string;
+    hmVersion: string;
+    nodeMajor: number;
+    command: Record<string, number>;
+    tuiTab: Record<string, number>;
 };
 export type TuiTabDef = {
     id: string;
@@ -1542,6 +1552,7 @@ export type CliJsonValidationResult = {
  * @property {boolean} remoteControlEnabled
  * @property {boolean} activityLogEnabled
  * @property {boolean} errorJournalEnabled
+ * @property {boolean} telemetry
  * @property {boolean} autoSyncSkills
  * @property {boolean} autoSbom
  * @property {boolean} autoBackupEnabled
@@ -1572,6 +1583,17 @@ export type CliJsonValidationResult = {
  * @property {string[]} visibleTabIds
  * @property {boolean} asciiMode
  * @property {boolean} isCliViewOverride
+ */
+/**
+ * Inspectable minimal Phase 1 anonymous feature usage payload (`hm telemetry preview`, #302).
+ * @typedef {Object} TelemetryPayload
+ * @property {number} schemaVersion
+ * @property {string} os
+ * @property {string} arch
+ * @property {string} hmVersion
+ * @property {number} nodeMajor
+ * @property {Record<string, number>} command
+ * @property {Record<string, number>} tuiTab
  */
 /**
  * Top-level TUI tab definition.
