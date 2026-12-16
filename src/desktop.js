@@ -193,7 +193,7 @@ export const DESKTOP_CATALOG = attachCliCompanions([
       path.join(LOCAL_APPDATA, 'Programs', 'Goose', 'Goose.exe'),
       path.join(LOCAL_APPDATA, 'Goose', 'Goose.exe'),
     ],
-    homepage: 'https://block.github.io/goose/',
+    homepage: 'https://goose-docs.ai/',
     description: 'Block Goose desktop companion app with built-in MCP extensions.',
   },
   {

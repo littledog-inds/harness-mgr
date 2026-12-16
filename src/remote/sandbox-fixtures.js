@@ -8,7 +8,7 @@ const HARNESSES = [
 
 // The harnesses whose bundled utilities `bundled-utils` shows.
 const BUNDLE_OWNERS = [
-  ['pi', 'Pi Coding Agent', 'Community', '1.0.0', '@mariozechner/pi-coding-agent', 'badlogic/pi-mono', '~/.pi/agent/bin/pi'],
+  ['pi', 'Pi Coding Agent', 'Community', '1.0.0', '@mariozechner/pi-coding-agent', 'earendil-works/pi', '~/.pi/agent/bin/pi'],
   ['hermes', 'Hermes Agent', 'Nous Research', '1.0.0', 'hermes-agent', 'NousResearch/hermes-agent', '~/.hermes/bin/hermes'],
 ];
 
