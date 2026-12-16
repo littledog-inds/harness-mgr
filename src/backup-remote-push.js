@@ -75,7 +75,9 @@ export function prepareAddRemoteAuth(candidate, meta, params, opts) {
   let needCreateKeyfile = false;
   if (!plaintext) {
     const passRes = readPassphraseFromOpts(opts);
-    if (!passRes.ok) return /** @type {any} */ (passRes);
+    if (!passRes.ok) {
+      return { ok: false, code: /** @type {any} */ (passRes).code, error: /** @type {any} */ (passRes).error };
+    }
     if (meta) {
       if (meta.kdf === 'scrypt' && keyFilePath) {
         return { ok: false, code: 'EINVAL', error: 'Remote uses scrypt passphrase encryption; --key-file cannot be used with a scrypt remote' };
@@ -84,7 +86,9 @@ export function prepareAddRemoteAuth(candidate, meta, params, opts) {
         return { ok: false, code: 'EINVAL', error: 'Remote uses keyfile encryption; --passphrase-file cannot be combined with a keyfile remote' };
       }
       const auth = resolveRemoteAuth({ ...candidate, keyFilePath }, meta, opts);
-      if (!auth.ok) return auth;
+      if (!auth.ok) {
+        return { ok: false, code: auth.code, error: auth.error };
+      }
       if (meta.kdf === 'scrypt' || meta.kdf === 'keyfile') {
         candidate.kdf = meta.kdf;
       }

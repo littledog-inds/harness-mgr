@@ -1411,7 +1411,7 @@ test('#648 Round-3 regressions: Windows xdgConfig root, uninitialized replacemen
   await recordRemoteMetaFingerprint(staleRemoteSnap, 'stale-fingerprint-should-ignore', sb.opts);
   const regAfterStale = loadRemotesRegistry(sb.opts);
   assert.equal(regAfterStale.ok, true);
-  assert.equal(regAfterStale.registry.remotes.fpr.target, fs.realpathSync(fpTarget2));
+  assert.equal(regAfterStale.registry.remotes.fpr.target, fs.realpathSync.native(fpTarget2));
   assert.equal(regAfterStale.registry.remotes.fpr.metaFingerprint, undefined);
 
   // 4. Separate-process stale lock reclamation serializes cleanly and never deletes another process's .reclaim.<sig> guard.
@@ -1612,6 +1612,15 @@ test('#648 Post-reset Round-1 regressions: Git env isolation, non-branch lock re
   const passRes = readPassphraseFromOpts({ passphraseFile: hugePass });
   assert.equal(passRes.ok, false);
   assert.equal(passRes.code, 'EFBIG');
+  const hugeTarget = path.join(sb.root, 'huge-pass-dir');
+  fs.mkdirSync(hugeTarget, { recursive: true });
+  const addHugeRes = await addBackupRemote(
+    { name: 'hugepass', type: 'dir', target: hugeTarget, sharedLock: true },
+    { ...sb.opts, passphraseFile: hugePass }
+  );
+  assert.equal(addHugeRes.ok, false);
+  assert.equal(addHugeRes.code, 'EFBIG');
+  assert.equal(typeof addHugeRes.error, 'string');
 
   assert.deepEqual(
     classifyOsIncompatibility(

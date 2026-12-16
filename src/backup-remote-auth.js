@@ -180,7 +180,7 @@ export function resolveRemoteAuth(remoteConfig, meta, opts = {}) {
   }
 
   const passRes = readPassphraseFromOpts(opts);
-  if (!passRes.ok) return /** @type {any} */ (passRes);
+  if (!passRes.ok) return { ok: false, code: /** @type {any} */ (passRes).code, error: /** @type {any} */ (passRes).error };
 
   if (meta) {
     if (remoteConfig.kdf && meta.kdf && remoteConfig.kdf !== meta.kdf) {
