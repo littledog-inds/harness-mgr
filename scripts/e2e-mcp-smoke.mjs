@@ -28,6 +28,7 @@ const SECRET = ['sk', 'ant', 'api03', 'E2e477'.repeat(8)].join('-');
 
 const READ_TOOLS = [
   'hm_backup_diff',
+  'hm_backup_log',
   'hm_backups_list',
   'hm_discover',
   'hm_doctor',
@@ -625,12 +626,33 @@ async function runBackupReadMatrix(server, snapshotId, sandbox) {
   const long = await server.call('hm_backup_diff', { id, maxLines: 2000 });
   assert.equal(long.truncated, false);
   assert.ok(shown(long) > 600, `maxLines 2000 shows the whole diff (${shown(long)} lines)`);
+  const diffLive = await server.call('hm_backup_diff', { id, against: 'live', maxLines: 50 });
+  assert.equal(diffLive.mode, 'snapshot-to-live');
+  const diffPrev = await server.call('hm_backup_diff', { id, against: 'prev' });
+  assert.equal(diffPrev.mode, 'snapshot-to-snapshot');
+
+  const logAll = await server.call('hm_backup_log');
+  assert.equal(logAll.mode, 'timeline');
+  assert.ok(logAll.totalSnapshots >= 2);
+  assert.equal((await server.call('hm_backup_log', { limit: 1 })).returnedSnapshots, 1);
+  assert.equal((await server.call('hm_backup_log', { limit: 500 })).returnedSnapshots, logAll.totalSnapshots);
+  const logFiltered = await server.call('hm_backup_log', { harness: 'claude', trigger: 'manual' });
+  assert.equal(logFiltered.mode, 'timeline');
+  assert.ok(Array.isArray(logFiltered.entries));
+  const logPath = await server.call('hm_backup_log', { path: sandbox.settings });
+  assert.equal(logPath.mode, 'path');
+  assert.ok(Array.isArray(logPath.revisions) && logPath.revisions.length >= 1);
 
   for (const bad of ['../../../etc/passwd', '..\\..\\secrets', '/etc/passwd', ...REMOTE_PATHS]) {
     await server.fails('hm_backup_diff', { id: bad }, /must be a snapshot id/);
+    await server.fails('hm_backup_diff', { id, against: bad }, /must be a snapshot id/);
     await server.fails('hm_backup_diff', { id, path: bad }, /not found in snapshot/);
   }
+  await server.fails('hm_backup_diff', { id, against: '   ' }, /must not be blank/);
   await server.fails('hm_backup_diff', { id, path: '   ' }, /must not be blank/);
+  await server.fails('hm_backup_log', { path: '   ' }, /must not be blank/);
+  await server.fails('hm_backup_log', { harness: '   ' }, /must not be blank/);
+  await server.fails('hm_backup_log', { trigger: '   ' }, /must not be blank/);
   await server.fails('hm_backup_diff', { id: '20000101T000000Z-000000' }, /Snapshot .* not found/);
   console.log('  ok unsafe snapshot ids and paths refused');
 }

@@ -409,39 +409,40 @@ export function renderThreePaneBody(bm, innerW, bodyRows, isAscii) {
 
 /**
  * Build context-sensitive footer line for the Time Machine modal.
+ * Keeps every view within the TUI modal footer budget (<= 4 hint groups + Esc).
  *
  * @param {any} bm
  * @param {number} innerW
- * @param {string} arrowKey
+ * @param {string} [_arrowKey]
  * @returns {string}
  */
-export function buildTimeMachineFooter(bm, innerW, arrowKey) {
+export function buildTimeMachineFooter(bm, innerW, _arrowKey) {
   const view = bm?.view || 'snapshots';
   /** @type {string[]} */
   let candidates;
   if (view === 'diff') {
     candidates = [
-      ` ${theme.keyCap(arrowKey)} ${theme.subtle('scroll')}  ${theme.keyCap('[/]')} ${theme.subtle('step')}  ${theme.keyCap('m')} ${theme.accent('mode')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('r')} ${c.bold(theme.ok('Restore File'))}  ${theme.keyCap('Bksp')} ${theme.subtle('back')}  ${theme.keyCap('Esc')} ${theme.subtle('close')}`,
-      ` ${theme.keyCap('[/]')} step ${theme.keyCap('m')} mode ${theme.keyCap('c')} copy ${theme.keyCap('r')} Restore File ${theme.keyCap('Bksp')} back`,
-      ` ${theme.keyCap('c')} copy ${theme.keyCap('r')} restore ${theme.keyCap('Bksp')} back ${theme.keyCap('Esc')} close`,
+      ` ${theme.keyCap('[/]')} ${theme.subtle('step')}  ${theme.keyCap('m')}/${theme.keyCap('c')} ${theme.accent('mode/copy')}  ${theme.keyCap('r')} ${c.bold(theme.ok('Restore File'))}  ${theme.keyCap('Bksp')} ${theme.subtle('back')}  ${theme.keyCap('Esc')}`,
+      ` ${theme.keyCap('m')}/${theme.keyCap('c')} ${theme.accent('mode/copy')}  ${theme.keyCap('r')} ${c.bold(theme.ok('Restore File'))}  ${theme.keyCap('Bksp')} ${theme.subtle('back')}  ${theme.keyCap('Esc')}`,
+      ` ${theme.keyCap('r')} ${theme.ok('Restore File')}  ${theme.keyCap('Bksp')} ${theme.subtle('back')}  ${theme.keyCap('Esc')}`,
     ];
   } else if (view === 'history') {
     candidates = [
-      ` ${theme.keyCap(arrowKey)} ${theme.subtle('rev')}  ${theme.keyCap('Enter')} ${theme.accent('jump')}  ${theme.keyCap('m')} ${theme.subtle('mode')}  ${theme.keyCap('r')} ${theme.ok('Restore File')}  ${theme.keyCap('H/Bksp')} ${theme.subtle('back')}  ${theme.keyCap('Esc')} ${theme.subtle('close')}`,
-      ` ${theme.keyCap('Enter')} jump ${theme.keyCap('r')} restore ${theme.keyCap('Bksp')} back ${theme.keyCap('Esc')} close`,
+      ` ${theme.keyCap('Enter')} ${theme.accent('jump')}  ${theme.keyCap('m')} ${theme.subtle('mode')}  ${theme.keyCap('r')} ${theme.ok('Restore File')}  ${theme.keyCap('H')}/${theme.keyCap('Bksp')} ${theme.subtle('back')}  ${theme.keyCap('Esc')}`,
+      ` ${theme.keyCap('Enter')} ${theme.accent('jump')}  ${theme.keyCap('r')} ${theme.ok('Restore File')}  ${theme.keyCap('Bksp')} ${theme.subtle('back')}  ${theme.keyCap('Esc')}`,
     ];
   } else if (view === 'files') {
     candidates = [
-      ` ${theme.keyCap(arrowKey)} ${theme.subtle('file')}  ${theme.keyCap('[/]')} ${theme.subtle('step')}  ${theme.keyCap('c')} ${theme.subtle('chg')}  ${theme.keyCap('H')} ${theme.accent('hist')}  ${theme.keyCap('m')} ${theme.subtle('mode')}  ${theme.keyCap('r')} ${theme.ok('Restore File')}  ${theme.keyCap('R')} ${theme.warn('Restore All')}  ${theme.keyCap('u')} ${theme.subtle('undo')}`,
-      ` ${theme.keyCap('c')} chg ${theme.keyCap('H')} hist ${theme.keyCap('r')} file ${theme.keyCap('R')} Restore All ${theme.keyCap('Bksp')} back`,
-      ` ${theme.keyCap('v')} diff ${theme.keyCap('r')} file ${theme.keyCap('R')} all ${theme.keyCap('Bksp')} back`,
+      ` ${theme.keyCap('r')} ${theme.ok('Restore File')}  ${theme.keyCap('R')} ${theme.warn('Restore All')}  ${theme.keyCap('c')}/${theme.keyCap('H')}/${theme.keyCap('m')} ${theme.accent('chg/hist/mode')}  ${theme.keyCap('[/]')}/${theme.keyCap('u')} ${theme.subtle('step/undo')}  ${theme.keyCap('Esc')}`,
+      ` ${theme.keyCap('r')} ${theme.ok('Restore File')}  ${theme.keyCap('R')} ${theme.warn('Restore All')}  ${theme.keyCap('H')} ${theme.accent('hist')}  ${theme.keyCap('Bksp')} ${theme.subtle('back')}  ${theme.keyCap('Esc')}`,
+      ` ${theme.keyCap('r')} ${theme.ok('file')}  ${theme.keyCap('R')} ${theme.warn('all')}  ${theme.keyCap('Bksp')} ${theme.subtle('back')}  ${theme.keyCap('Esc')}`,
     ];
   } else {
-    // Timeline view: preserves `New Checkpoint` (#261) and `p pin` (#259, #1022).
+    // Timeline view: preserves `New Checkpoint` (#261), `p pin` (#259, #1022), and <= 4 footer items (#755).
     candidates = [
-      ` ${theme.keyCap(arrowKey)} ${theme.subtle('move')}  ${theme.keyCap('Enter')} ${c.bold(theme.ok('Files'))}  ${theme.keyCap('f')} ${theme.subtle('filter')}  ${theme.keyCap('n')} ${theme.accent('New Checkpoint')}  ${theme.keyCap('p')} ${theme.subtle('pin')}  ${theme.keyCap('u')} ${theme.subtle('undo')}  ${theme.keyCap('Esc')} ${theme.subtle('close')}`,
-      ` ${theme.keyCap('Enter')} files ${theme.keyCap('f')} filter ${theme.keyCap('n')} New Checkpoint ${theme.keyCap('p')} pin ${theme.keyCap('Esc')} close`,
-      ` ${theme.keyCap('Enter')} files ${theme.keyCap('n')} new ${theme.keyCap('p')} pin ${theme.keyCap('Esc')} close`,
+      ` ${theme.keyCap('Enter')} ${c.bold(theme.ok('Files'))}  ${theme.keyCap('n')} ${theme.accent('New Checkpoint')}  ${theme.keyCap('p')} ${theme.subtle('pin')}  ${theme.keyCap('f')}/${theme.keyCap('u')} ${theme.subtle('filter/undo')}  ${theme.keyCap('Esc')}`,
+      ` ${theme.keyCap('Enter')} ${c.bold(theme.ok('Files'))}  ${theme.keyCap('n')} ${theme.accent('New Checkpoint')}  ${theme.keyCap('p')} ${theme.subtle('pin')}  ${theme.keyCap('Esc')}`,
+      ` ${theme.keyCap('Enter')} ${theme.ok('files')}  ${theme.keyCap('n')} ${theme.accent('new')}  ${theme.keyCap('p')} ${theme.subtle('pin')}  ${theme.keyCap('Esc')}`,
     ];
   }
   const picked = candidates.find((cand) => visibleLength(cand) <= innerW) || candidates[candidates.length - 1];

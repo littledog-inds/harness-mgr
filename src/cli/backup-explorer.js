@@ -379,8 +379,6 @@ export function runBackupDiff(ctx, { failUsage, throwMissingBackupArg, reportErr
   };
   const resolvedA = resolveRefForDiff(refA);
   let isSnapToSnap = false;
-  /** @type {string | null} */
-  let refB = null;
   let resolvedRefA = resolvedA?.ok && resolvedA.snapshot?.id ? resolvedA.snapshot.id : refA;
   /** @type {string | null} */
   let resolvedRefB = null;
@@ -388,7 +386,7 @@ export function runBackupDiff(ctx, { failUsage, throwMissingBackupArg, reportErr
 
   if (!forceLive && positional.length === 4) {
     isSnapToSnap = true;
-    refB = String(positional[2]);
+    const refB = String(positional[2]);
     const maybeB = resolveRefForDiff(refB, { relativeToIndex: resolvedA?.index });
     if (maybeB?.ok) {
       resolvedRefB = maybeB.isEmpty ? null : maybeB.snapshot?.id || refB;
@@ -404,7 +402,6 @@ export function runBackupDiff(ctx, { failUsage, throwMissingBackupArg, reportErr
     const maybeB = resolveRefForDiff(arg2, { relativeToIndex: resolvedA?.index });
     if (maybeB?.ok) {
       isSnapToSnap = true;
-      refB = arg2;
       resolvedRefB = maybeB.isEmpty ? null : maybeB.snapshot?.id || arg2;
     } else if (maybeB?.code === 'EAMBIGUOUS') {
       reportError(ctx, maybeB, 2);
