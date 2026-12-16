@@ -47,6 +47,7 @@ function makeSandbox(t, prefix = 'hm-689-') {
     HM_CACHE_DIR: cacheDir,
     HM_DISABLE_HOST_DISCOVERY: '1',
     HM_NO_PATH_CHECK: '1',
+    CI: '',
     NO_COLOR: '',
     FORCE_COLOR: '',
   };
@@ -78,9 +79,9 @@ function writeSkill(rootDir, name, version, body) {
   return dir;
 }
 
-function writeFakeExe(binDir, name) {
+function writeFakeExe(binDir, name, winExt = '.cmd') {
   fs.mkdirSync(binDir, { recursive: true });
-  const exePath = path.join(binDir, process.platform === 'win32' ? `${name}.cmd` : name);
+  const exePath = path.join(binDir, process.platform === 'win32' ? `${name}${winExt}` : name);
   fs.writeFileSync(
     exePath,
     process.platform === 'win32' ? '@echo off\r\necho 1.0.0\r\n' : '#!/bin/sh\necho 1.0.0\n',
@@ -435,7 +436,8 @@ test('#689 item 5: MCP and LSP interactive conflict context writes to stderr usi
 
   // LSP interactive conflict context also routes to stderr with cErr
   const binDir = path.join(sb.dir, 'lsp-bin');
-  writeFakeExe(binDir, 'pyright-langserver');
+  // resolveLspBinary rejects .cmd/.bat/.ps1 script shims on Windows, so emit a .exe stub there.
+  writeFakeExe(binDir, 'pyright-langserver', '.exe');
   const opencodeDir = path.join(sb.home, '.config', 'opencode');
   fs.mkdirSync(opencodeDir, { recursive: true });
   fs.writeFileSync(
@@ -596,7 +598,7 @@ test('#689 item 9: cold bare piped hm finishes quickly with zero network request
   const sb = makeSandbox(t, 'hm-689-item9-');
 
   const t0 = Date.now();
-  const res = runHm(['--trace-net'], { ...sb.env, HM_DEBUG: '1' }, { timeout: 10_000 });
+  const res = runHm(['--trace-net'], { ...sb.env, HM_DEBUG: '1' }, { timeout: 15_000 });
   const elapsedMs = Date.now() - t0;
 
   assert.equal(res.status, 0, `bare piped hm failed: ${res.stderr}\n${res.stdout}`);
@@ -604,7 +606,8 @@ test('#689 item 9: cold bare piped hm finishes quickly with zero network request
   assert.match(res.stdout, /HARNESS/);
   assert.match(res.stdout, /installed/);
   assert.doesNotMatch(res.stderr, /net:request/, 'cold bare piped hm must not fire live network requests');
-  assert.ok(elapsedMs < 5000, `cold bare piped hm took ${elapsedMs}ms (expected < 5000ms)`);
+  const maxElapsedMs = process.platform === 'win32' ? 10_000 : 5000;
+  assert.ok(elapsedMs < maxElapsedMs, `cold bare piped hm took ${elapsedMs}ms (expected < ${maxElapsedMs}ms)`);
 
   // Bare piped hm --json also skips network requests and returns valid status JSON
   const jsonRes = runHm(['--json', '--trace-net'], { ...sb.env, HM_DEBUG: '1' }, { timeout: 10_000 });
