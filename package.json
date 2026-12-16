@@ -58,6 +58,7 @@
     "qa:history": "node ./scripts/qa-history.mjs",
     "release:check": "node ./scripts/check-release.mjs",
     "test": "node ./scripts/run-tests.mjs",
+    "test:affected": "node ./scripts/test-affected.mjs",
     "test:unit": "node --test test/hm.test.js test/unit-coverage.test.js",
     "test:integration": "node --test test/integration.test.js",
     "test:smoke": "node --test test/smoke.test.js",

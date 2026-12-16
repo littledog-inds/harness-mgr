@@ -86,6 +86,7 @@ test('#484: every include entry resolves to files, and scripts/ entries stay exp
       'scripts/lib/discover-live-core.mjs',
       'scripts/lib/discover-live-issues.mjs',
       'scripts/lib/docs-parity.mjs',
+      'scripts/lib/esm-imports.mjs',
       'scripts/lib/fuzz-monkey-dedupe-core.mjs',
       'scripts/lib/jev-entity-align.mjs',
       'scripts/lib/js-tokenize.mjs',
@@ -94,6 +95,7 @@ test('#484: every include entry resolves to files, and scripts/ entries stay exp
       'scripts/lib/workflow-lint.mjs',
       'scripts/lib/worker-watchdog-core.mjs',
       'scripts/pr-ac-gate-pending.mjs',
+      'scripts/test-affected.mjs',
       'scripts/typecheck.mjs',
       'scripts/worker-watchdog.mjs',
     ]
