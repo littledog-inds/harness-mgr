@@ -9,7 +9,11 @@ import { rmTemp } from './helpers/rm-temp.js';
 const mutators = ['backup', 'auto-backup', 'updater', 'self-update', 'dotfiles', 'config', 'fs-safe'];
 
 test('each mutator enforces its own line and branch floors at the exact boundary', () => {
-  const files = Object.keys(DEFAULT_MODULE_FLOORS).map(file => ({ file, linesPct: 100, branchesPct: 100 }));
+  const files = Object.keys(DEFAULT_MODULE_FLOORS).map((key) => ({
+    file: key.endsWith('/') ? `${key}sample.js` : key,
+    linesPct: 100,
+    branchesPct: 100,
+  }));
   for (const name of mutators) {
     const file = `src/${name}.js`;
     const entry = files.find(row => row.file === file);

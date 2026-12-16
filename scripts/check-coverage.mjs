@@ -11,12 +11,17 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 
-// The Windows baseline is about 90% lines and 79% branches in LCOV.
-// The Node 20 spec fallback weights branches by file length and reports about 77%.
+// Cross-OS LCOV baseline: ~91.6% lines, ~80.3% branches, ~91.2% funcs across Ubuntu/macOS/Windows.
+// The Node 20 spec fallback weights branches by file length and also clears these floors.
 export const DEFAULT_THRESHOLDS = Object.freeze({
-  minLines: 89,
-  minBranches: 76,
-  minFuncs: 55,
+  minLines: 90,
+  minBranches: 80,
+  minFuncs: 89,
+});
+
+export const DEFAULT_GAP_THRESHOLDS = Object.freeze({
+  gapLines: 75,
+  gapBranches: 65,
 });
 
 /**
@@ -59,7 +64,7 @@ export const DEFAULT_MODULE_FLOORS = Object.freeze({
   'src/jsonc.js': 85,
   'src/toml-scan.js': 85,
   'src/net.js': 80,
-  'src/mcp-server.js': 85,
+  'src/mcp-server.js': Object.freeze({ lines: 85, branches: 80 }),
   'src/mcp-server-tools.js': 85,
   'src/redaction.js': 85,
   'src/redaction-controls.js': 85,
@@ -87,6 +92,14 @@ export const DEFAULT_MODULE_FLOORS = Object.freeze({
   'src/remote/soak-session.js': 75,
   'src/remote/soak.js': 85,
   'src/remote/win-security.js': 75,
+  'src/cli/backup-auto.js': Object.freeze({ lines: 80, branches: 65 }),
+  'src/remote/': Object.freeze({ lines: 75, branches: 60 }),
+  'src/repro/': Object.freeze({ lines: 75, branches: 55 }),
+  'src/mux/': Object.freeze({ lines: 75, branches: 45 }),
+  'src/sync/': Object.freeze({ lines: 80, branches: 70 }),
+  'src/shell-profiles/': Object.freeze({ lines: 75, branches: 55 }),
+  'src/doctor/fixers/': Object.freeze({ lines: 70, branches: 50 }),
+  'src/ecosystem/': Object.freeze({ lines: 70, branches: 50 }),
 });
 
 const MAX_COVERAGE_BUFFER = 64 * 1024 * 1024;
@@ -231,6 +244,7 @@ function appendMissingSourceFiles(files, seenKeys, absRepoRoot) {
       linesPct: 0,
       branchesFound: hasCode ? 1 : 0,
       branchesHit: 0,
+      branchesUncovered: hasCode ? 1 : 0,
       branchesPct: 0,
       functionsFound: hasCode ? 1 : 0,
       functionsHit: 0,
@@ -547,6 +561,7 @@ export function parseLcovReport(lcovText, repoRoot = REPO_ROOT) {
       linesPct: acc.lf !== null || acc.lineHits.size > 0 ? calcPct(linesHit, linesFound) : null,
       branchesFound,
       branchesHit,
+      branchesUncovered: Math.max(0, branchesFound - branchesHit),
       branchesPct: acc.brf !== null || acc.branchHits.size > 0 ? calcPct(branchesHit, branchesFound) : null,
       functionsFound,
       functionsHit,
@@ -719,6 +734,7 @@ export function parseSpecCoverageReport(output, repoRoot = REPO_ROOT) {
       linesPct,
       branchesFound: weight,
       branchesHit: (branchesPct / 100) * weight,
+      branchesUncovered: Math.max(0, Math.round(weight - (branchesPct / 100) * weight)),
       branchesPct,
       functionsFound: weight,
       functionsHit: (functionsPct / 100) * weight,
@@ -755,6 +771,9 @@ export function parseCliArgs(argv) {
     minBranches: DEFAULT_THRESHOLDS.minBranches,
     minFuncs: DEFAULT_THRESHOLDS.minFuncs,
     noFail: false,
+    gaps: false,
+    gapLines: DEFAULT_GAP_THRESHOLDS.gapLines,
+    gapBranches: DEFAULT_GAP_THRESHOLDS.gapBranches,
     help: false,
     cobertura: null,
   };
@@ -769,6 +788,10 @@ export function parseCliArgs(argv) {
       options.noFail = true;
       continue;
     }
+    if (arg === '--gaps') {
+      options.gaps = true;
+      continue;
+    }
 
     const eqIdx = arg.indexOf('=');
     const flag = eqIdx >= 0 ? arg.slice(0, eqIdx) : arg;
@@ -781,12 +804,20 @@ export function parseCliArgs(argv) {
       continue;
     }
 
-    if (flag === '--min-lines' || flag === '--min-branches' || flag === '--min-funcs') {
+    if (
+      flag === '--min-lines' ||
+      flag === '--min-branches' ||
+      flag === '--min-funcs' ||
+      flag === '--gap-lines' ||
+      flag === '--gap-branches'
+    ) {
       const rawValue = inlineVal !== null ? inlineVal : argv[++i];
       const parsed = parseThresholdValue(flag, rawValue);
       if (flag === '--min-lines') options.minLines = parsed;
       else if (flag === '--min-branches') options.minBranches = parsed;
-      else options.minFuncs = parsed;
+      else if (flag === '--min-funcs') options.minFuncs = parsed;
+      else if (flag === '--gap-lines') options.gapLines = parsed;
+      else options.gapBranches = parsed;
       continue;
     }
 
@@ -841,6 +872,107 @@ export function formatCoverageTable(report) {
   ];
 
   return lines.join('\n');
+}
+
+/**
+ * Collect files falling below configured line or branch thresholds, sorted by uncovered branches descending.
+ */
+export function collectCoverageGaps(
+  files,
+  { gapLines = DEFAULT_GAP_THRESHOLDS.gapLines, gapBranches = DEFAULT_GAP_THRESHOLDS.gapBranches } = {}
+) {
+  const gaps = [];
+  for (const entry of files || []) {
+    const branchesUncovered =
+      Number.isFinite(entry.branchesFound) && Number.isFinite(entry.branchesHit)
+        ? Math.max(0, Math.round(entry.branchesFound - entry.branchesHit))
+        : Number.isFinite(entry.branchesUncovered)
+          ? Math.max(0, Math.round(entry.branchesUncovered))
+          : 0;
+    const linesUncovered = Number.isFinite(entry.linesUncovered)
+      ? Math.max(0, Math.round(entry.linesUncovered))
+      : Number.isFinite(entry.linesFound) && Number.isFinite(entry.linesHit)
+        ? Math.max(0, Math.round(entry.linesFound - entry.linesHit))
+        : 0;
+    const belowLines =
+      entry.missingFromReport === true || (Number.isFinite(entry.linesPct) && entry.linesPct < gapLines);
+    const belowBranches =
+      entry.missingFromReport === true || (Number.isFinite(entry.branchesPct) && entry.branchesPct < gapBranches);
+    if (!belowLines && !belowBranches) continue;
+    gaps.push({
+      file: entry.file,
+      linesPct: entry.linesPct ?? null,
+      branchesPct: entry.branchesPct ?? null,
+      functionsPct: entry.functionsPct ?? null,
+      linesUncovered,
+      branchesUncovered,
+      branchesFound: entry.branchesFound ?? 0,
+      branchesHit: entry.branchesHit ?? 0,
+      belowLines,
+      belowBranches,
+    });
+  }
+
+  const cmpNumAsc = (a, b) => {
+    const va = Number.isFinite(a) ? a : Number.POSITIVE_INFINITY;
+    const vb = Number.isFinite(b) ? b : Number.POSITIVE_INFINITY;
+    return va - vb;
+  };
+  gaps.sort(
+    (a, b) =>
+      b.branchesUncovered - a.branchesUncovered ||
+      cmpNumAsc(a.branchesPct, b.branchesPct) ||
+      b.linesUncovered - a.linesUncovered ||
+      cmpNumAsc(a.linesPct, b.linesPct) ||
+      (a.file < b.file ? -1 : a.file > b.file ? 1 : 0)
+  );
+  return gaps;
+}
+
+/**
+ * Format coverage gap entries as an aligned table sorted by uncovered branches.
+ */
+export function formatCoverageGapsTable(
+  gaps,
+  { gapLines = DEFAULT_GAP_THRESHOLDS.gapLines, gapBranches = DEFAULT_GAP_THRESHOLDS.gapBranches } = {}
+) {
+  if (!gaps || gaps.length === 0) {
+    return `No files below ${formatPct(gapLines)} lines or ${formatPct(gapBranches)} branches.`;
+  }
+
+  const headers = ['File', 'Uncov Br', 'Branches %', 'Lines %', 'Funcs %', 'Uncov Ln'];
+  const rows = gaps.map((entry) => [
+    entry.file,
+    String(entry.branchesUncovered),
+    formatPct(entry.branchesPct),
+    formatPct(entry.linesPct),
+    formatPct(entry.functionsPct),
+    String(entry.linesUncovered),
+  ]);
+  let totalUncovBr = 0;
+  let totalUncovLn = 0;
+  for (const entry of gaps) {
+    totalUncovBr += entry.branchesUncovered;
+    totalUncovLn += entry.linesUncovered;
+  }
+  const totalRow = [`TOTAL (${gaps.length} files)`, String(totalUncovBr), '', '', '', String(totalUncovLn)];
+
+  const widths = headers.map((h) => h.length);
+  for (const row of [...rows, totalRow]) {
+    for (let idx = 0; idx < row.length; idx++) {
+      if (row[idx].length > widths[idx]) {
+        widths[idx] = row[idx].length;
+      }
+    }
+  }
+
+  const formatRow = (cols) =>
+    cols
+      .map((col, idx) => (idx === 0 ? col.padEnd(widths[idx]) : col.padStart(widths[idx])))
+      .join('  ');
+
+  const divider = widths.map((w) => '-'.repeat(w)).join('  ');
+  return [formatRow(headers), divider, ...rows.map(formatRow), divider, formatRow(totalRow)].join('\n');
 }
 
 const SUMMARY_METRIC_RE =
@@ -978,37 +1110,87 @@ export function checkZeroCoverageFiles(files, allowlist = ZERO_COVERAGE_ALLOWLIS
   return { ok: violations.length === 0, violations, allowlisted };
 }
 
-/**
- * Check each configured metric for each module.
- */
-export function checkModuleFloors(files, floors = DEFAULT_MODULE_FLOORS) {
-  const byFile = new Map();
-  for (const entry of files) {
-    const key = process.platform === 'win32' ? entry.file.toLowerCase() : entry.file;
-    byFile.set(key, entry);
+function normFloorKey(filePath, platform) {
+  const posix = String(filePath || '').replace(/\\/g, '/');
+  return platform === 'win32' ? posix.toLowerCase() : posix;
+}
+
+function evaluateFloorMetrics(label, entry, floor, failures, floorSuffix = '') {
+  const metrics = typeof floor === 'number' ? { lines: floor } : floor;
+  for (const [metric, minimum] of Object.entries(metrics)) {
+    const actual = entry[`${metric}Pct`];
+    if (!Number.isFinite(actual)) {
+      failures.push(`${label} missing ${metric} coverage${floorSuffix}`);
+    } else if (actual < minimum) {
+      failures.push(`${label} ${metric} ${formatPct(actual)} < ${formatPct(minimum)}${floorSuffix}`);
+    }
   }
+}
+
+/**
+ * Check each configured metric for each explicit module or directory-prefix floor.
+ * Exact file floors take precedence over directory-prefix floors; among prefixes, longest match wins.
+ */
+export function checkModuleFloors(files, floors = DEFAULT_MODULE_FLOORS, { platform = process.platform } = {}) {
+  const byFile = new Map();
+  for (const entry of files || []) {
+    byFile.set(normFloorKey(entry.file, platform), entry);
+  }
+
+  const exactFloors = new Map();
+  const prefixMap = new Map();
+  for (const [key, floor] of Object.entries(floors || {})) {
+    const normKey = normFloorKey(key, platform);
+    if (normKey.endsWith('/')) {
+      prefixMap.set(normKey, { key, normPrefix: normKey, floor });
+    } else {
+      exactFloors.set(normKey, { key, floor });
+    }
+  }
+  const prefixList = [...prefixMap.values()].sort(
+    (a, b) => b.normPrefix.length - a.normPrefix.length || (a.normPrefix < b.normPrefix ? -1 : 1)
+  );
 
   const failures = [];
-  const entries = Object.entries(floors || {});
-  for (const [relFile, floor] of entries) {
-    const key = process.platform === 'win32' ? relFile.toLowerCase() : relFile;
-    const found = byFile.get(key);
+  let checked = 0;
+
+  for (const { key, floor } of exactFloors.values()) {
+    checked++;
+    const found = byFile.get(normFloorKey(key, platform));
     if (!found || found.missingFromReport) {
-      failures.push(`${relFile} missing from coverage report`);
+      failures.push(`${key} missing from coverage report`);
       continue;
     }
-    const metrics = typeof floor === 'number' ? { lines: floor } : floor;
-    for (const [metric, minimum] of Object.entries(metrics)) {
-      const actual = found[`${metric}Pct`];
-      if (!Number.isFinite(actual)) {
-        failures.push(`${relFile} missing ${metric} coverage`);
-      } else if (actual < minimum) {
-        failures.push(`${relFile} ${metric} ${formatPct(actual)} < ${formatPct(minimum)}`);
+    evaluateFloorMetrics(key, found, floor, failures);
+  }
+
+  const matchedPrefixes = new Set();
+  for (const entry of files || []) {
+    const normFile = normFloorKey(entry.file, platform);
+    let bestPrefix = null;
+    for (const prefixEntry of prefixList) {
+      if (normFile.startsWith(prefixEntry.normPrefix) && normFile.length > prefixEntry.normPrefix.length) {
+        matchedPrefixes.add(prefixEntry.normPrefix);
+        if (!bestPrefix) bestPrefix = prefixEntry;
       }
+    }
+    if (exactFloors.has(normFile) || !bestPrefix) continue;
+    checked++;
+    if (entry.missingFromReport) {
+      failures.push(`${entry.file} missing from coverage report (floor ${bestPrefix.key})`);
+    } else {
+      evaluateFloorMetrics(entry.file, entry, bestPrefix.floor, failures, ` (floor ${bestPrefix.key})`);
     }
   }
 
-  return { ok: failures.length === 0, failures, checked: entries.length };
+  for (const prefixEntry of prefixList) {
+    if (!matchedPrefixes.has(prefixEntry.normPrefix)) {
+      checked++;
+      failures.push(`${prefixEntry.key} matched no files in coverage report`);
+    }
+  }
+
+  return { ok: failures.length === 0, failures, checked };
 }
 
 function printUsage() {
@@ -1020,6 +1202,9 @@ function printUsage() {
       `  --min-lines=<n>     Minimum overall line coverage % (default: ${DEFAULT_THRESHOLDS.minLines})`,
       `  --min-branches=<n>  Minimum overall branch coverage % (default: ${DEFAULT_THRESHOLDS.minBranches})`,
       `  --min-funcs=<n>     Minimum overall function coverage % (default: ${DEFAULT_THRESHOLDS.minFuncs})`,
+      '  --gaps              List src/ and bin/ files below gap thresholds, sorted by uncovered branches',
+      `  --gap-lines=<n>     Line % cutoff for --gaps report (default: ${DEFAULT_GAP_THRESHOLDS.gapLines})`,
+      `  --gap-branches=<n>  Branch % cutoff for --gaps report (default: ${DEFAULT_GAP_THRESHOLDS.gapBranches})`,
       '  --cobertura <path>  Also write line coverage as Cobertura XML (needs the lcov reporter)',
       '  --no-fail           Report coverage without failing on threshold violations',
       '  -h, --help          Show this help message',
@@ -1215,7 +1400,15 @@ function main() {
   } else {
     console.log('');
   }
-  console.log(formatCoverageTable(report));
+  if (options.gaps) {
+    const gaps = collectCoverageGaps(report.files, options);
+    console.log(
+      `[coverage] Coverage gaps (${gaps.length} file(s) below ${formatPct(options.gapLines)} lines or ${formatPct(options.gapBranches)} branches, sorted by uncovered branches):`
+    );
+    console.log(formatCoverageGapsTable(gaps, options));
+  } else {
+    console.log(formatCoverageTable(report));
+  }
   if (report.missingFiles > 0) {
     console.warn(
       `\n[coverage] Note: ${report.missingFiles} production file(s) under src/ or bin/ were not imported during tests (counted at 0.00%).`
