@@ -390,7 +390,7 @@ export function lintSkillDisclosure({
     const isPluginCache = isPluginCacheCopy(copy);
     const contentKey = budgetContentKey(copy);
 
-    const descChars = countChars(d.description);
+    const descChars = typeof d.rawDescriptionChars === 'number' ? d.rawDescriptionChars : countChars(d.description);
     const overSpec = descChars > SPEC_MAX_DESCRIPTION_CHARS;
     const overLimit = lim.maxDescriptionChars !== false && descChars > lim.maxDescriptionChars && !d.disableModelInvocation;
     if ((overSpec || overLimit) && !(contentKey && seenDescContent.has(contentKey))) {

@@ -32,7 +32,16 @@ import { IS_WIN, getCodexHome, getConfigDir, getLegacyConfigDir, migrateLegacyAp
 import { validCreationPath, isDotfilesLinkCreationReceipt, creationReceipt, creationDiff, createdFileId, undoCreation, expectedPinId, pinRejectsHardLink, pinnedRead } from './backup-created-file.js';
 import { canonicalPhysicalLeaf, canonicalizeNonLinkPrefix, isCaseInsensitiveDir, realpathPhysical, resolveClosestPhysicalPath } from './physical-dir.js';
 import { sanitizeText } from './text.js';
-import { findExpectedRestoreMode, inspectRestorePath, resolveRestorePrecondition, storeUsesLink } from './backup-restore-path.js';
+import {
+  findExpectedRestoreMode,
+  findUnrestorableReservedEntries,
+  handleRestorePlanError,
+  inspectRestorePath,
+  recordUnrestorableRequiredPaths,
+  redactBackupPath,
+  resolveRestorePrecondition,
+  storeUsesLink,
+} from './backup-restore-path.js';
 import { runRestoreWorker } from './backup-restore-worker.js';
 import { extraHarnessConfigFiles, extraHarnessRuleFiles } from './backup-extra-targets.js';
 import {
@@ -3190,7 +3199,7 @@ function createBackupSnapshotUnlocked(dirs, opts = {}, recoveryLinks = []) {
     // A skipped link counts too: removing it would lose the only record of its target. The caller may
     // exempt a link that leaves the allowed roots, when it reports that removal itself.
     const incomplete = opts.requireComplete
-      ? skipped.filter((s) => !(s.reason === 'outside-root' && opts.droppableLinks?.includes(s.path)))
+      ? (skipped.push(...findUnrestorableReservedEntries(entries, allowedRoots)), skipped.filter((s) => !(s.reason === 'outside-root' && opts.droppableLinks?.includes(s.path))))
       : [];
     if (incomplete.length > 0) {
       // Before publishing, so a refused backup never costs an older snapshot its retention slot.
@@ -3207,7 +3216,7 @@ function createBackupSnapshotUnlocked(dirs, opts = {}, recoveryLinks = []) {
       const capturedFileKeys = new Set(
         entries.filter((e) => e?.kind === 'file' && typeof e.sha256 === 'string').map((e) => exactFsKey(e.path))
       );
-      const uncaptured = opts.requiredPaths.filter((p) => !capturedFileKeys.has(exactFsKey(p)));
+      const uncaptured = ((bad) => opts.requiredPaths.filter((p) => !capturedFileKeys.has(exactFsKey(p)) || bad.has(p)))(recordUnrestorableRequiredPaths(opts.requiredPaths, allowedRoots, skipped));
       if (uncaptured.length > 0) {
         // Abort BEFORE publishing manifest & clean up staged blobs so no orphan snapshot accumulates (Round 3 M10)
         cleanupStagedBlobs();
@@ -3567,7 +3576,7 @@ async function createBackupSnapshotUnlockedAsync(dirs, opts = {}, recoveryLinks 
     // A skipped link counts too: removing it would lose the only record of its target. The caller may
     // exempt a link that leaves the allowed roots, when it reports that removal itself.
     const incomplete = opts.requireComplete
-      ? skipped.filter((s) => !(s.reason === 'outside-root' && opts.droppableLinks?.includes(s.path)))
+      ? (skipped.push(...findUnrestorableReservedEntries(entries, allowedRoots)), skipped.filter((s) => !(s.reason === 'outside-root' && opts.droppableLinks?.includes(s.path))))
       : [];
     if (incomplete.length > 0) {
       // Before publishing, so a refused backup never costs an older snapshot its retention slot.
@@ -3584,7 +3593,7 @@ async function createBackupSnapshotUnlockedAsync(dirs, opts = {}, recoveryLinks 
       const capturedFileKeys = new Set(
         entries.filter((e) => e?.kind === 'file' && typeof e.sha256 === 'string').map((e) => exactFsKey(e.path))
       );
-      const uncaptured = opts.requiredPaths.filter((p) => !capturedFileKeys.has(exactFsKey(p)));
+      const uncaptured = ((bad) => opts.requiredPaths.filter((p) => !capturedFileKeys.has(exactFsKey(p)) || bad.has(p)))(recordUnrestorableRequiredPaths(opts.requiredPaths, allowedRoots, skipped));
       if (uncaptured.length > 0) {
         cleanupStagedBlobs();
         const skipReasons = new Map(skipped.map((s) => [exactFsKey(s.path), s.reason]));
@@ -4113,6 +4122,8 @@ function refusedDiffEntry(filePath, kind, dctx) {
   return excl === null ? null : diffErrorEntry(filePath, kind, `Refused live diff for excluded target (${excl})`);
 }
 
+const sanitizeDiffPath = (raw) => sanitizeText(redactBackupPath(raw, { preserveHomePaths: false, singleLine: true }).path).replace(/[\r\n]+/g, ' ');
+
 /** Compare one symlink entry with the live path. Shared by the sync and async diff so they cannot drift. */
 function diffSymlinkEntry(entry, effectivePath, safeEntryPath, dctx) {
   const refused = refusedDiffEntry(effectivePath, 'symlink', dctx);
@@ -4125,7 +4136,7 @@ function diffSymlinkEntry(entry, effectivePath, safeEntryPath, dctx) {
     if (lst.isSymbolicLink()) {
       const liveTarget = fs.readlinkSync(effectivePath);
       if (liveTarget === expectedTarget) status = 'identical';
-      liveLine = `${status === 'identical' ? ' ' : '+'}symlink -> ${sanitizeText(liveTarget).replace(/[\r\n]+/g, ' ')}`;
+      liveLine = `${status === 'identical' ? ' ' : '+'}symlink -> ${sanitizeDiffPath(liveTarget)}`;
     } else {
       liveLine = `+live path is ${lst.isDirectory() ? 'directory' : 'regular file'} (not symlink)`;
     }
@@ -4141,7 +4152,7 @@ function diffSymlinkEntry(entry, effectivePath, safeEntryPath, dctx) {
     kind: 'symlink',
     status,
     identical: same,
-    unifiedLines: same ? [...header, liveLine] : [...header, `-symlink -> ${sanitizeText(expectedTarget).replace(/[\r\n]+/g, ' ')}`, liveLine],
+    unifiedLines: same ? [...header, liveLine] : [...header, `-symlink -> ${sanitizeDiffPath(expectedTarget)}`, liveLine],
     stats: { added: same ? 0 : 1, removed: same ? 0 : 1, modified: 0, unchanged: same ? 1 : 0 },
   };
 }
@@ -4255,7 +4266,8 @@ export function diffBackupSnapshot(id, targetPath = undefined, opts = {}) {
         const effectivePath = allowLegacyRemap
           ? remapLegacyConfigEntryPath(entry.path, opts, snapshotEntryKeys)
           : entry.path;
-        const safeEntryPath = sanitizeText(String(effectivePath || '')).replace(/[\r\n]+/g, ' ');
+        const safeEntryPath = sanitizeDiffPath(effectivePath);
+        // Reject ANY non-null exclusion reason before reading live disk (Finding #7)
         const refused = refusedDiffEntry(effectivePath, entry.kind, dctx);
         if (refused) files.push(refused);
         else if (entry.kind === 'absent') files.push(creationDiff(entry, readFileSingleFdForBackup, MAX_FILE_BYTES, resolveClosestPhysicalPath));
@@ -4349,7 +4361,7 @@ export async function diffBackupSnapshotAsync(id, targetPath = undefined, opts =
         const effectivePath = allowLegacyRemap
           ? remapLegacyConfigEntryPath(entry.path, opts, snapshotEntryKeys)
           : entry.path;
-        const safeEntryPath = sanitizeText(String(effectivePath || '')).replace(/[\r\n]+/g, ' ');
+        const safeEntryPath = sanitizeDiffPath(effectivePath);
         const refused = refusedDiffEntry(effectivePath, entry.kind, dctx);
         if (refused) files.push(refused);
         else if (entry.kind === 'absent') files.push(creationDiff(entry, readFileSingleFdForBackup, MAX_FILE_BYTES, resolveClosestPhysicalPath));
@@ -4562,7 +4574,7 @@ function commitRestoreItem(item, bytes, hashes, replaced, asyncMode = false, exp
     }
   }
   const req = {
-    anchor: item.anchor, parts: item.parts, link, recovery: item.recovery, expectedHash,
+    anchor: item.anchor, parts: item.parts, hostRootParts: item.hostRootParts, link, recovery: item.recovery, expectedHash,
     ...(item.replaceManagedCopy ? { replaceManagedCopy: true } : {}),
     ...(expectedMode !== undefined ? { expectedMode } : {}),
     mode: item.mode, sha256: item.sha256, limit: MAX_FILE_BYTES,
@@ -4695,7 +4707,7 @@ function restoreBackupSnapshotUnlocked(dirs, rawId, opts = {}) {
         continue;
       }
     } catch (err) {
-      return { ok: false, code: err?.code || 'EIO', error: err.message, path: absTarget };
+      const fail = handleRestorePlanError(err, absTarget, targetPath, skipped); if (fail) return fail; continue;
     }
 
     const verified = readAndVerifyBlob(dirs.storeDir, entry.sha256, MAX_FILE_BYTES, { keepBuffer: false });
@@ -4944,7 +4956,7 @@ async function restoreBackupSnapshotUnlockedAsync(dirs, rawId, opts = {}) {
         continue;
       }
     } catch (err) {
-      return { ok: false, code: err?.code || 'EIO', error: err.message, path: absTarget };
+      const fail = handleRestorePlanError(err, absTarget, targetPath, skipped); if (fail) return fail; continue;
     }
 
     const verified = await readAndVerifyBlobAsync(dirs.storeDir, entry.sha256, MAX_FILE_BYTES, { keepBuffer: false });

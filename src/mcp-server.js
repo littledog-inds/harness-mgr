@@ -263,6 +263,7 @@ export function redactPayloadDeep(value, opts = {}) {
   const homeDir = typeof opts?.homeDir === 'string' && opts.homeDir.trim() ? opts.homeDir.trim() : os.homedir();
   const redactOpts = {
     homeDir,
+    sanitizeUntrustedMetadata: true,
     ...(Number.isInteger(opts?.maxInputChars) ? { maxInputChars: opts.maxInputChars } : {}),
   };
   const seen = new WeakSet();
@@ -295,8 +296,7 @@ export function redactPayloadDeep(value, opts = {}) {
         return Number.isNaN(node.getTime()) ? null : node.toISOString();
       }
       if (Array.isArray(node)) {
-        // Redact opaque values that follow a secret flag in a separate argv element
-        // (`['--token', '<opaque>']`) or inline (`'--token=<opaque>'`) before walking strings.
+        // Redact opaque values after secret argv flags (`['--token', '<v>']` or `'--token=<v>'`).
         let redactNext = false;
         return node.map((item) => {
           if (typeof item !== 'string') {
@@ -307,13 +307,14 @@ export function redactPayloadDeep(value, opts = {}) {
             redactNext = false;
             return '[REDACTED]';
           }
-          const flagMatch = item.match(ARG_FLAG_RE);
+          const normItem = walk(item, depth + 1);
+          const flagMatch = item.match(ARG_FLAG_RE) || (typeof normItem === 'string' ? normItem.match(ARG_FLAG_RE) : null);
           if (flagMatch && isSecretArgFlag(flagMatch[1])) {
             if (flagMatch[2] !== undefined) return `${flagMatch[1]}=[REDACTED]`;
             redactNext = true;
             return flagMatch[1];
           }
-          return walk(item, depth + 1);
+          return normItem;
         });
       }
 
@@ -327,7 +328,7 @@ export function redactPayloadDeep(value, opts = {}) {
         if (DISALLOWED_OBJECT_KEYS.has(safeKey)) continue;
 
         // Blanket-redact values inside raw env / headers maps so opaque secrets never leak
-        if (SECRET_CONTAINER_KEYS.has(rawKey) && isPlainObject(childVal)) {
+        if ((SECRET_CONTAINER_KEYS.has(rawKey) || SECRET_CONTAINER_KEYS.has(safeKey)) && isPlainObject(childVal)) {
           /** @type {Record<string, string>} */
           const scrubbedMap = {};
           for (const mapKey of Object.keys(childVal)) {
@@ -339,8 +340,8 @@ export function redactPayloadDeep(value, opts = {}) {
           continue;
         }
 
-        if (!SAFE_METADATA_KEYS.has(rawKey) && SECRET_KEY_NAME_RE.test(rawKey)) {
-          if (childVal === null || typeof childVal === 'boolean' || isTokenCountField(rawKey, childVal)) {
+        if (!(SAFE_METADATA_KEYS.has(rawKey) && safeKey === rawKey) && (SECRET_KEY_NAME_RE.test(rawKey) || SECRET_KEY_NAME_RE.test(safeKey))) {
+          if (childVal === null || typeof childVal === 'boolean' || (isTokenCountField(rawKey, childVal) && isTokenCountField(safeKey, childVal))) {
             out[safeKey] = childVal;
           } else if (Array.isArray(childVal)) {
             out[safeKey] = ['[REDACTED]'];

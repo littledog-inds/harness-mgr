@@ -10,6 +10,7 @@ import { redactSecretsText } from './redaction.js';
 import { inferStructuredFormat, maskStructuredSecrets, parseJsoncWithSpans } from './structured-redaction.js';
 import { decodeBackupTextBuffer, encodeBackupTextBuffer, isBinaryBufferForBackup, isShellMaskTarget } from './backup-catalog-helpers.js';
 import { maskShellSecrets } from './shell-profiles/mask.js';
+import { isWindowsReservedDeviceName } from './win-device-names.js';
 
 export const EXPORT_FORMAT_VERSION = 1;
 const MAX_EXPORT_REDACT_CHARS = 256 * 1024;
@@ -75,7 +76,8 @@ export function redactExportBuffer(buf, entryPath, homeDir, isBinaryBuffer, cate
 }
 
 function encodeExportSegment(seg) {
-  return seg.replace(/[%\\/:*?"<>|\x00-\x1f]/g, (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0')}`);
+  const encoded = seg.replace(/[%\\/:*?"<>|\x00-\x1f]/g, (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0')}`);
+  return isWindowsReservedDeviceName(encoded) ? `%${encoded.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0')}${encoded.slice(1)}` : encoded;
 }
 
 /**

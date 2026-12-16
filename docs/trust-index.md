@@ -657,6 +657,13 @@ Single-pass scrubbing of credentials, PEM private keys, JWTs, URLs, auth headers
 | --- | --- |
 | `sanitizeSessionText` | Redacts credentials, tokens, and home paths from troubleshooting session context, outbox payloads, and field-fix records before disk write or display. |
 
+### [`src/untrusted-text.js`](../src/untrusted-text.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `sanitizeUntrustedMetadataText` | Sanitizes untrusted SKILL.md and MCP metadata by stripping bidi/tag stealth characters and neutralizing indirect prompt-injection delimiters and override directives. |
+| `stripBidiAndStealthChars` | Strips Trojan Source Unicode bidi controls and Unicode Tag smuggling sequences from untrusted text. |
+
 ### [`src/versions.js`](../src/versions.js)
 
 | Symbol | Boundary |
@@ -1394,6 +1401,13 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | Symbol | Boundary |
 | --- | --- |
 | `writeVersionCache` | Sanitizes and atomically writes version-cache.json with mode 0600. |
+
+### [`src/win-device-names.js`](../src/win-device-names.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `assertNotWindowsReservedPath` | Refuses filesystem targets containing Windows reserved device name segments (CON, PRN, AUX, NUL, COM1-9, LPT1-9). |
+| `isWindowsReservedDeviceName` | Detects Windows reserved DOS device names across case, extensions, trailing dots/spaces, and NTFS streams. |
 
 ### [`src/wsl.js`](../src/wsl.js)
 

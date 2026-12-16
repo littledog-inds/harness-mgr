@@ -23,6 +23,9 @@ import {
   runUndoCommand,
 } from './backup-undo.js';
 import {
+  cleanRedactedSingleLine,
+  redactBackupDiffText,
+  redactBackupJsonPath,
   resolveCliSnapshotId,
   runBackupDiff,
   runBackupLog,
@@ -104,19 +107,22 @@ function throwMissingBackupArg(usage, examples, message) {
 }
 
 function reportError(_ctx, result, fallbackCode = 1, { journal = true } = {}) {
-  const msg = cleanSingleLine(result?.error || 'Backup operation failed');
-  const exitCode = result?.code === 'EINVAL' || result?.code === 'EAMBIGUOUS' ? 2 : fallbackCode;
+  const msg = cleanRedactedSingleLine(result?.error || 'Backup operation failed');
+  const exitCode =
+    (result?.code === 'EINVAL' && result?.reason !== 'windows-reserved-device-name') || result?.code === 'EAMBIGUOUS'
+      ? 2
+      : fallbackCode;
   const hintParts = [];
   if (Array.isArray(result?.restored) && result.restored.length > 0) {
     hintParts.push(
-      `Partially restored ${result.restored.length} file(s) before failing${result.failedPath ? ` at ${asciiVerbatim(cleanSingleLine(result.failedPath))}` : ''}.`
+      `Partially restored ${result.restored.length} file(s) before failing${result.failedPath ? ` at ${asciiVerbatim(cleanRedactedSingleLine(result.failedPath))}` : ''}.`
     );
   }
   if (Array.isArray(result?.removed) && result.removed.length > 0) {
     hintParts.push(`Removed ${result.removed.length} extra file(s) before failing.`);
   }
   if (result?.preRestoreSnapshotId) {
-    hintParts.push(`Pre-restore safety snapshot available: ${cleanSingleLine(result.preRestoreSnapshotId)}`);
+    hintParts.push(`Pre-restore safety snapshot available: ${cleanRedactedSingleLine(result.preRestoreSnapshotId)}`);
   }
   throw new CliError(msg, {
     exitCode,
@@ -125,15 +131,59 @@ function reportError(_ctx, result, fallbackCode = 1, { journal = true } = {}) {
     journal,
     details: {
       code: result?.code || null,
-      ...(result?.failedPath ? { failedPath: result.failedPath } : {}),
-      ...(Array.isArray(result?.restored) ? { restored: result.restored } : {}),
-      ...(Array.isArray(result?.removed) ? { removed: result.removed } : {}),
+      ...(result?.failedPath ? { failedPath: redactBackupJsonPath(result.failedPath).path } : {}),
+      ...(Array.isArray(result?.restored)
+        ? {
+            restored: result.restored.map((r) =>
+              typeof r === 'string'
+                ? redactBackupJsonPath(r).path
+                : r && typeof r === 'object'
+                  ? { ...r, ...(r.path ? { path: redactBackupJsonPath(r.path).path } : {}) }
+                  : r
+            ),
+          }
+        : {}),
+      ...(Array.isArray(result?.removed)
+        ? {
+            removed: result.removed.map((r) =>
+              typeof r === 'string'
+                ? redactBackupJsonPath(r).path
+                : r && typeof r === 'object'
+                  ? { ...r, ...(r.path ? { path: redactBackupJsonPath(r.path).path } : {}) }
+                  : r
+            ),
+          }
+        : {}),
       ...(result?.preRestoreSnapshotId
         ? { preRestoreSnapshotId: result.preRestoreSnapshotId, preRestoreBackupId: result.preRestoreSnapshotId }
         : {}),
-      ...(Array.isArray(result?.matches) ? { matches: result.matches } : {}),
-      ...(Array.isArray(result?.scanErrors) && result.scanErrors.length > 0 ? { scanErrors: result.scanErrors } : {}),
-      ...(result?.warning ? { warning: cleanSingleLine(result.warning) } : {}),
+      ...(Array.isArray(result?.matches)
+        ? {
+            matches: result.matches.map((m) =>
+              typeof m === 'string'
+                ? redactBackupJsonPath(m).path
+                : m && typeof m === 'object'
+                  ? { ...m, ...(m.path ? { path: redactBackupJsonPath(m.path).path } : {}) }
+                  : m
+            ),
+          }
+        : {}),
+      ...(Array.isArray(result?.scanErrors) && result.scanErrors.length > 0
+        ? {
+            scanErrors: result.scanErrors.map((e) =>
+              typeof e === 'string'
+                ? redactBackupDiffText(e)
+                : e && typeof e === 'object'
+                  ? {
+                      ...e,
+                      ...(e.path ? { path: redactBackupDiffText(e.path) } : {}),
+                      ...(e.error ? { error: redactBackupDiffText(e.error) } : {}),
+                    }
+                  : e
+            ),
+          }
+        : {}),
+      ...(result?.warning ? { warning: cleanRedactedSingleLine(result.warning) } : {}),
     },
   });
 }

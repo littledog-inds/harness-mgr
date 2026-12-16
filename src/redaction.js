@@ -6,11 +6,14 @@ import os from 'node:os';
 import { stripAnsi, visibleLength } from './text.js';
 import { sliceVisible } from './ansi.js';
 import { IS_WIN } from './platform.js';
-
-const ANSI_EXTRA_CSI_RE = /\x1b\[[0-?]*[ -/]*[@-~]/g;
-const ANSI_EXTRA_OSC_RE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
-const ANSI_EXTRA_ESC_RE = /\x1b[@-Z\\-_]/g;
-const C0_CONTROL_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g;
+import { sanitizeUntrustedMetadataText } from './untrusted-text.js';
+import {
+  applyJoinBoundaryRedaction,
+  projectOffsetsThroughEdits,
+  projectOffsetsThroughVerbatim,
+  replaceWithOffsetTracking,
+  stripControlsWithJoinOffsets,
+} from './redaction-controls.js';
 
 const URL_CANDIDATE_RE = /[a-z][a-z0-9+.-]{1,23}:\/\/[^\s"<>]+/gi;
 const SAFE_DIAGNOSTIC_QUERY_KEY_RE =
@@ -116,20 +119,26 @@ function stripTrailingProsePunctuation(rawMatch) {
  * Fails closed if head truncation cut off the BEGIN marker before an END marker.
  *
  * @param {string} text
+ * @param {{ verbatim?: Array<{ inStart: number, inEnd: number, outStart: number }> }} [opts]
  * @returns {string}
  * @feature secret-redaction
  * @boundary Redacts PEM and OpenPGP private key blocks fail-closed, including truncated streams missing a BEGIN marker.
  */
-export function redactPemBlocks(text) {
+export function redactPemBlocks(text, opts) {
   if (typeof text !== 'string' || !text.includes('PRIVATE KEY')) return String(text ?? '');
+  const verbatim = Array.isArray(opts?.verbatim) ? opts.verbatim : null;
   const lines = text.split('\n');
   const out = [];
   let inPem = false;
+  let lineOffset = 0;
+  let outLen = 0;
   for (const line of lines) {
     const startedInPem = inPem;
     PEM_MARKER_RE.lastIndex = 0;
     let pos = 0;
     let lineOut = '';
+    /** @type {Array<{ inStart: number, inEnd: number, localOut: number }> | null} */
+    const lineSegs = verbatim ? [] : null;
     let match;
     while ((match = PEM_MARKER_RE.exec(line)) !== null) {
       const isBegin = match[1] === 'BEGIN';
@@ -144,9 +153,15 @@ export function redactPemBlocks(text) {
         // Fail closed if truncation (256 KiB cap or rolling modal buffer) cut off the BEGIN marker:
         // drop the retained prefix through the unmatched END marker, then keep scanning forward.
         out.length = 0;
+        outLen = 0;
+        if (verbatim) verbatim.length = 0;
+        if (lineSegs) lineSegs.length = 0;
         lineOut = '[REDACTED PRIVATE KEY]';
         pos = match.index + match[0].length;
         continue;
+      }
+      if (lineSegs && match.index > pos) {
+        lineSegs.push({ inStart: lineOffset + pos, inEnd: lineOffset + match.index, localOut: lineOut.length });
       }
       lineOut += line.slice(pos, match.index) + '[REDACTED PRIVATE KEY]';
       inPem = true;
@@ -154,13 +169,25 @@ export function redactPemBlocks(text) {
     }
 
     if (!inPem && pos < line.length) {
+      if (lineSegs) {
+        lineSegs.push({ inStart: lineOffset + pos, inEnd: lineOffset + line.length, localOut: lineOut.length });
+      }
       lineOut += line.slice(pos);
     }
 
     if (startedInPem && !lineOut.trim()) {
+      lineOffset += line.length + 1;
       continue;
     }
+    const lineOutStart = out.length > 0 ? outLen + 1 : 0;
+    if (verbatim && lineSegs) {
+      for (const seg of lineSegs) {
+        verbatim.push({ inStart: seg.inStart, inEnd: seg.inEnd, outStart: lineOutStart + seg.localOut });
+      }
+    }
     out.push(lineOut);
+    outLen = lineOutStart + lineOut.length;
+    lineOffset += line.length + 1;
   }
   return out.join('\n');
 }
@@ -170,7 +197,7 @@ export function redactPemBlocks(text) {
  * in linear time without backtracking.
  *
  * @param {string} text
- * @param {{ strictMultilineQuoted?: boolean }} [opts]
+ * @param {{ strictMultilineQuoted?: boolean, edits?: Array<{ start: number, end: number, repLen: number }> }} [opts]
  * @returns {string}
  * @feature secret-redaction
  * @boundary Redacts JSON secret field values (strings, scalars, arrays, objects) in linear time without regex backtracking.
@@ -178,6 +205,7 @@ export function redactPemBlocks(text) {
 export function redactJsonSecretValues(text, opts = {}) {
   if (typeof text !== 'string' || !text.includes(':')) return String(text ?? '');
   const strictMultilineQuoted = Boolean(opts?.strictMultilineQuoted);
+  const edits = Array.isArray(opts?.edits) ? opts.edits : null;
   JSON_SECRET_KEY_COLON_RE.lastIndex = 0;
   let out = '';
   let cursor = 0;
@@ -299,6 +327,7 @@ export function redactJsonSecretValues(text, opts = {}) {
       continue;
     }
 
+    if (edits) edits.push({ start: prefixEnd, end: valEnd, repLen: replacement.length });
     out += text.slice(cursor, prefixEnd) + replacement;
     cursor = valEnd;
     JSON_SECRET_KEY_COLON_RE.lastIndex = cursor;
@@ -311,66 +340,86 @@ export function redactJsonSecretValues(text, opts = {}) {
  * Redact YAML secret key blocks (including indented multiline continuations).
  *
  * @param {string} text
- * @param {{ dropLeadingIndented?: boolean, preserveLines?: boolean }} [opts] `preserveLines` replaces dropped
+ * @param {{ dropLeadingIndented?: boolean, preserveLines?: boolean, verbatim?: Array<{ inStart: number, inEnd: number, outStart: number }> }} [opts] `preserveLines` replaces dropped
  *   continuation lines with a `[REDACTED]` placeholder so line numbers stay aligned with the source.
  * @returns {string}
  * @feature secret-redaction
  * @boundary Redacts YAML secret key lines and indented multiline continuation blocks fail-closed.
  */
-export function redactYamlSecretBlocks(text, { dropLeadingIndented = false, preserveLines = false } = {}) {
+export function redactYamlSecretBlocks(text, { dropLeadingIndented = false, preserveLines = false, verbatim } = {}) {
   if (typeof text !== 'string') return String(text ?? '');
   if (!dropLeadingIndented && !text.includes(':')) return text;
+  const verbatimOut = Array.isArray(verbatim) ? verbatim : null;
   const lines = text.split('\n');
   const out = [];
   let blockIndent = -1;
   let droppingHead = Boolean(dropLeadingIndented);
+  let lineOffset = 0;
+  let outLen = 0;
+  const pushLine = (str, verbatimLen = 0) => {
+    const start = out.length > 0 ? outLen + 1 : 0;
+    if (verbatimOut && verbatimLen > 0) {
+      verbatimOut.push({ inStart: lineOffset, inEnd: lineOffset + verbatimLen, outStart: start });
+    }
+    out.push(str);
+    outLen = start + str.length;
+  };
   for (const line of lines) {
     if (droppingHead) {
       if (line === '[... earlier output truncated ...]') {
-        out.push(line);
+        pushLine(line, line.length);
+        lineOffset += line.length + 1;
         continue;
       }
       if (/^[ \t]*$/.test(line) || /^[ \t]+\S/.test(line)) {
         // Drop unclassifiable leading indented continuation lines after head truncation
+        lineOffset += line.length + 1;
         continue;
       }
       droppingHead = false;
     }
     if (blockIndent !== -1) {
       if (/^[ \t]*$/.test(line)) {
-        if (preserveLines) out.push('');
+        if (preserveLines) pushLine('');
+        lineOffset += line.length + 1;
         continue;
       }
       const curIndent = line.match(/^[ \t]*/)[0].length;
       if (curIndent > blockIndent) {
-        if (preserveLines) out.push(`${line.match(/^[ \t]*/)[0]}[REDACTED]`);
+        if (preserveLines) pushLine(`${line.match(/^[ \t]*/)[0]}[REDACTED]`);
+        lineOffset += line.length + 1;
         continue;
       }
       blockIndent = -1;
     }
     const trimmedStart = line.trimStart();
     if (trimmedStart.startsWith('{') || trimmedStart.startsWith('[')) {
-      out.push(line);
+      pushLine(line, line.length);
+      lineOffset += line.length + 1;
       continue;
     }
     const m = line.match(YAML_SECRET_KEY_LINE_RE);
     if (m) {
       const rest = m[2];
       if (rest.startsWith('//')) {
-        out.push(line);
+        pushLine(line, line.length);
+        lineOffset += line.length + 1;
         continue;
       }
       const restTrimmed = rest.trim();
       // Preserve Authorization: Bearer/Basic scheme handling in dedicated header matchers
       if (/\bauthorization[ \t]*:$/i.test(m[1].trim()) && /^(?:Bearer|Basic)[ \t]+/i.test(restTrimmed)) {
-        out.push(line);
+        pushLine(line, line.length);
+        lineOffset += line.length + 1;
         continue;
       }
       blockIndent = line.match(/^[ \t]*/)[0].length;
-      out.push(`${m[1]} [REDACTED]`);
+      pushLine(`${m[1]} [REDACTED]`, m[1].length);
+      lineOffset += line.length + 1;
       continue;
     }
-    out.push(line);
+    pushLine(line, line.length);
+    lineOffset += line.length + 1;
   }
   return out.join('\n');
 }
@@ -500,6 +549,41 @@ export function redactUrlMatch(rawMatch) {
   return `${parsed.protocol}//${authPrefix}${parsed.host}${pathnameOut}${queryOut}${hashOut}${suffix}`;
 }
 
+function redactStandaloneJwtRun(run) {
+  if (!run.includes('.')) return run;
+  const parts = run.split('.');
+  if (parts.length < 3) return run;
+  let changed = false;
+  const out = [];
+  for (let i = 0; i < parts.length; ) {
+    const seg = parts[i];
+    let hdrStart = -1;
+    if (seg.startsWith('eyJ') && seg.length >= 11) {
+      hdrStart = 0;
+    } else {
+      const dashIdx = seg.indexOf('-eyJ');
+      if (dashIdx !== -1 && seg.length - (dashIdx + 1) >= 11) {
+        hdrStart = dashIdx + 1;
+      }
+    }
+    if (
+      hdrStart !== -1 &&
+      i + 2 < parts.length &&
+      parts[i + 1].length >= 2 &&
+      parts[i + 2].length >= 8
+    ) {
+      const prefix = hdrStart > 0 ? seg.slice(0, hdrStart) : '';
+      out.push(`${prefix}[REDACTED]`);
+      i += 3;
+      changed = true;
+    } else {
+      out.push(seg);
+      i += 1;
+    }
+  }
+  return changed ? out.join('.') : run;
+}
+
 /**
  * Redact standalone JWTs (`eyJ...` 3-part base64url runs) in strict O(n) time.
  *
@@ -510,40 +594,7 @@ export function redactUrlMatch(rawMatch) {
  */
 export function redactStandaloneJwts(text) {
   if (typeof text !== 'string' || !text.includes('.')) return String(text ?? '');
-  return text.replace(STANDALONE_DOT_RUN_RE, (run) => {
-    if (!run.includes('.')) return run;
-    const parts = run.split('.');
-    if (parts.length < 3) return run;
-    let changed = false;
-    const out = [];
-    for (let i = 0; i < parts.length; ) {
-      const seg = parts[i];
-      let hdrStart = -1;
-      if (seg.startsWith('eyJ') && seg.length >= 11) {
-        hdrStart = 0;
-      } else {
-        const dashIdx = seg.indexOf('-eyJ');
-        if (dashIdx !== -1 && seg.length - (dashIdx + 1) >= 11) {
-          hdrStart = dashIdx + 1;
-        }
-      }
-      if (
-        hdrStart !== -1 &&
-        i + 2 < parts.length &&
-        parts[i + 1].length >= 2 &&
-        parts[i + 2].length >= 8
-      ) {
-        const prefix = hdrStart > 0 ? seg.slice(0, hdrStart) : '';
-        out.push(`${prefix}[REDACTED]`);
-        i += 3;
-        changed = true;
-      } else {
-        out.push(seg);
-        i += 1;
-      }
-    }
-    return changed ? out.join('.') : run;
-  });
+  return text.replace(STANDALONE_DOT_RUN_RE, redactStandaloneJwtRun);
 }
 
 const REDACTED_OR_PLACEHOLDER_ARG_RE =
@@ -627,16 +678,23 @@ function homeCandidates(homeDir) {
 const homeFlags = (home) => (IS_WIN || WIN_DRIVE_PREFIX_RE.test(home) ? 'gi' : 'g');
 
 /** Replace intact home directory paths with `~`. */
-function redactHomePaths(text, homeDir, { boundaryOnly = false } = {}) {
+function redactHomePathsWithOffsets(text, homeDir, { boundaryOnly = false } = {}, offsets = null) {
   let out = text;
+  let tracked = offsets;
   for (const h of homeCandidates(homeDir)) {
     const re = boundaryOnly
       ? new RegExp('^' + escapeRegExp(h) + '(?=[\\\\/]|$)', homeFlags(h))
       : // A box-drawing character or an ellipsis ends a path too: panels print them right after it.
         new RegExp(escapeRegExp(h) + '(?=[\\\\/\\s"\'`)|,;:\\u2026\\u2500-\\u257f]|\\.\\.\\.|$)', homeFlags(h));
-    out = out.replace(re, '~');
+    const res = replaceWithOffsetTracking(out, re, '~', tracked);
+    out = res.text;
+    tracked = res.offsets;
   }
-  return out;
+  return { text: out, offsets: tracked };
+}
+
+function redactHomePaths(text, homeDir, { boundaryOnly = false } = {}) {
+  return redactHomePathsWithOffsets(text, homeDir, { boundaryOnly }, null).text;
 }
 
 /**
@@ -778,6 +836,91 @@ export function realignRedactedRows(originalPlain, scrubbedPlain) {
   return outLines.join('\n');
 }
 
+function applyStructuralRedactionPass(input, { wasHeadTruncated }, offsets = null) {
+  let out = input;
+  let tracked = offsets;
+
+  if (tracked && tracked.length > 0 && out.includes('PRIVATE KEY')) {
+    /** @type {Array<{ inStart: number, inEnd: number, outStart: number }>} */
+    const pemVerbatim = [];
+    const nextPem = redactPemBlocks(out, { verbatim: pemVerbatim });
+    if (nextPem !== out) {
+      tracked = projectOffsetsThroughVerbatim(tracked, pemVerbatim);
+      out = nextPem;
+    }
+  } else {
+    out = redactPemBlocks(out);
+  }
+
+  // Redact JSON sensitive fields (strings, scalars, arrays, objects, and incomplete values) BEFORE YAML pass
+  if (tracked && tracked.length > 0 && out.includes(':')) {
+    /** @type {Array<{ start: number, end: number, repLen: number }>} */
+    const jsonEdits = [];
+    const nextJson = redactJsonSecretValues(out, { edits: jsonEdits });
+    if (jsonEdits.length > 0) {
+      tracked = projectOffsetsThroughEdits(tracked, jsonEdits);
+      out = nextJson;
+    }
+  } else {
+    out = redactJsonSecretValues(out);
+  }
+
+  if (tracked && tracked.length > 0 && (wasHeadTruncated || out.includes(':'))) {
+    /** @type {Array<{ inStart: number, inEnd: number, outStart: number }>} */
+    const yamlVerbatim = [];
+    const nextYaml = redactYamlSecretBlocks(out, { dropLeadingIndented: wasHeadTruncated, verbatim: yamlVerbatim });
+    if (nextYaml !== out) {
+      tracked = projectOffsetsThroughVerbatim(tracked, yamlVerbatim);
+      out = nextYaml;
+    }
+  } else {
+    out = redactYamlSecretBlocks(out, { dropLeadingIndented: wasHeadTruncated });
+  }
+  return { text: out, offsets: tracked };
+}
+
+function applyRedactionPass(input, { homeDir, homeBoundaryOnly, preserveHomePaths, wasHeadTruncated }, offsets = null) {
+  const homeRes = preserveHomePaths
+    ? { text: input, offsets }
+    : redactHomePathsWithOffsets(input, homeDir, { boundaryOnly: homeBoundaryOnly }, offsets);
+  const structRes = applyStructuralRedactionPass(homeRes.text, { wasHeadTruncated }, homeRes.offsets);
+  let out = structRes.text;
+  let tracked = structRes.offsets;
+
+  const regexSteps = [
+    [URL_CANDIDATE_RE, redactUrlMatch],
+    [SECRET_TOKEN_RE, '[REDACTED]'],
+    [AUTH_BEARER_RE, '$1[REDACTED]'],
+    [AUTH_BASIC_RE, '$1[REDACTED]'],
+    [AUTH_HEADER_RE, '$1[REDACTED]'],
+    [COOKIE_HEADER_RE, '$1[REDACTED]'],
+    [ENV_LINE_SECRET_ASSIGN_RE, '$1[REDACTED]'],
+    [SERIALIZED_FLAG_ARG_RE, '$1"[REDACTED]"'],
+    [CURL_USER_CRED_RE, '$1[REDACTED]'],
+    [
+      CURL_ATTACHED_USER_RE,
+      (m) => {
+        const flagIdx = m.search(/-[uUb]/);
+        return flagIdx >= 0 ? `${m.slice(0, flagIdx + 2)}[REDACTED]` : '[REDACTED]';
+      },
+    ],
+    [CLI_FLAG_SECRET_RE, '$1[REDACTED]'],
+    [INLINE_SECRET_ASSIGN_RE, '$1[REDACTED]'],
+    [QUERY_SECRET_ASSIGN_RE, '$1[REDACTED]'],
+  ];
+  for (const [re, replacer] of regexSteps) {
+    const res = replaceWithOffsetTracking(out, /** @type {RegExp} */ (re), /** @type {any} */ (replacer), tracked);
+    out = res.text;
+    tracked = res.offsets;
+  }
+  if (out.includes('.')) {
+    const jwtRes = replaceWithOffsetTracking(out, STANDALONE_DOT_RUN_RE, redactStandaloneJwtRun, tracked);
+    out = jwtRes.text;
+    tracked = jwtRes.offsets;
+  }
+  return { text: out, offsets: tracked };
+}
+
 /**
  * Single-pass redaction pipeline: strips ANSI escape sequences & control characters,
  * replaces home directory prefixes with `~`, and redacts PEM private keys, JSON/YAML
@@ -785,7 +928,7 @@ export function realignRedactedRows(originalPlain, scrubbedPlain) {
  * headers, CLI secret flags, inline/env/query secrets, and standalone JWTs.
  *
  * @param {unknown} text
- * @param {string | { homeDir?: string, truncatedHead?: boolean, homeBoundaryOnly?: boolean, maxInputChars?: number }} [homeDirOrOpts]
+ * @param {string | { homeDir?: string, truncatedHead?: boolean, homeBoundaryOnly?: boolean, maxInputChars?: number, preserveHomePaths?: boolean, sanitizeUntrustedMetadata?: boolean }} [homeDirOrOpts]
  * @returns {string}
  * @feature secret-redaction
  * @boundary Runs the full single-pass redaction pipeline stripping ANSI/control chars, home paths, PEM keys, JSON/YAML secrets, URLs, API tokens, auth headers, CLI flags, and JWTs.
@@ -805,6 +948,10 @@ export function redactSensitiveOutput(text, homeDirOrOpts = {}) {
   const maxInputChars = Number.isInteger(rawMaxChars) && rawMaxChars >= 1024
     ? Math.min(rawMaxChars, 512 * 1024)
     : MAX_REDACT_INPUT_CHARS;
+  const preserveHomePaths = Boolean(typeof homeDirOrOpts === 'object' && homeDirOrOpts?.preserveHomePaths);
+  const sanitizeUntrustedMetadata = Boolean(
+    typeof homeDirOrOpts === 'object' && homeDirOrOpts?.sanitizeUntrustedMetadata
+  );
   let rawText = String(text);
   let wasHeadTruncated = truncatedHead;
   if (rawText.length > maxInputChars) {
@@ -818,37 +965,24 @@ export function redactSensitiveOutput(text, homeDirOrOpts = {}) {
         : '[... oversized single-line output truncated ...]';
   }
 
-  let out = stripAnsi(rawText)
-    .replace(ANSI_EXTRA_OSC_RE, '')
-    .replace(ANSI_EXTRA_CSI_RE, '')
-    .replace(ANSI_EXTRA_ESC_RE, '')
-    .replace(/\r\n?/g, '\n')
-    .replace(C0_CONTROL_RE, '');
-
-  out = redactHomePaths(out, homeDir, { boundaryOnly: homeBoundaryOnly });
-
-  out = redactPemBlocks(out);
-  // Redact JSON sensitive fields (strings, scalars, arrays, objects, and incomplete values) BEFORE YAML pass
-  out = redactJsonSecretValues(out);
-  out = redactYamlSecretBlocks(out, { dropLeadingIndented: wasHeadTruncated });
-  out = out.replace(URL_CANDIDATE_RE, redactUrlMatch);
-  out = out
-    .replace(SECRET_TOKEN_RE, '[REDACTED]')
-    .replace(AUTH_BEARER_RE, '$1[REDACTED]')
-    .replace(AUTH_BASIC_RE, '$1[REDACTED]')
-    .replace(AUTH_HEADER_RE, '$1[REDACTED]')
-    .replace(COOKIE_HEADER_RE, '$1[REDACTED]')
-    .replace(ENV_LINE_SECRET_ASSIGN_RE, '$1[REDACTED]')
-    .replace(SERIALIZED_FLAG_ARG_RE, '$1"[REDACTED]"')
-    .replace(CURL_USER_CRED_RE, '$1[REDACTED]')
-    .replace(CURL_ATTACHED_USER_RE, (m) => {
-      const flagIdx = m.search(/-[uUb]/);
-      return flagIdx >= 0 ? `${m.slice(0, flagIdx + 2)}[REDACTED]` : '[REDACTED]';
-    })
-    .replace(CLI_FLAG_SECRET_RE, '$1[REDACTED]')
-    .replace(INLINE_SECRET_ASSIGN_RE, '$1[REDACTED]')
-    .replace(QUERY_SECRET_ASSIGN_RE, '$1[REDACTED]');
-  out = redactStandaloneJwts(out);
+  // 1) Strip C1/ANSI/C0/bidi/BOM controls in one linear pass while tracking join offsets.
+  // 2) Run structural PEM/JSON/YAML redaction on the control-stripped text FIRST so ANSI/bidi splits
+  //    inside recognized keys (`access_\x1b[31mtoken: |\n  ...`) still redact multiline blocks whole.
+  // 3) Pre-mark outer credential prefixes (`Bearer `, `--token `, `API_KEY=`, etc.) before Pass 1
+  //    so a preceding token never swallows a second credential's label, then run Pass 2 standalone.
+  const { stripped, joinOffsets } = stripControlsWithJoinOffsets(rawText, { stripC1: sanitizeUntrustedMetadata });
+  const hasJoins = Boolean(joinOffsets && joinOffsets.length > 0);
+  const structRes = hasJoins
+    ? applyStructuralRedactionPass(stripped, { wasHeadTruncated }, joinOffsets)
+    : { text: stripped, offsets: joinOffsets };
+  const passOpts = { homeDir, homeBoundaryOnly, preserveHomePaths, wasHeadTruncated: hasJoins ? false : wasHeadTruncated };
+  let out = applyJoinBoundaryRedaction(structRes.text, structRes.offsets, {
+    homeDir: preserveHomePaths ? undefined : homeDir,
+    runPass: (input, offsets) => applyRedactionPass(input, passOpts, offsets),
+  });
+  if (sanitizeUntrustedMetadata) {
+    out = sanitizeUntrustedMetadataText(out);
+  }
 
   return out;
 }
@@ -857,7 +991,7 @@ export function redactSensitiveOutput(text, homeDirOrOpts = {}) {
  * Single-pass string secret redaction helper (returns `''` for empty/non-string input).
  *
  * @param {string} text
- * @param {string | { homeDir?: string, truncatedHead?: boolean }} [opts]
+ * @param {string | { homeDir?: string, truncatedHead?: boolean, homeBoundaryOnly?: boolean, preserveHomePaths?: boolean, sanitizeUntrustedMetadata?: boolean }} [opts]
  * @returns {string}
  * @feature secret-redaction
  * @boundary Applies single-pass secret redaction to arbitrary diagnostic or log text before display or export.
