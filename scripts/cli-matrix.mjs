@@ -2682,6 +2682,12 @@ export const FLAG_COVERAGE_SKIPS = Object.freeze({
   '--open': 'the flag opens the default browser on the host',
   '--gh': 'the flag files a real GitHub issue through the host `gh` login',
   '--json-stdin': 'reads a JSON payload from stdin inside an active hm troubleshooting session (covered by test/cli-troubleshoot-report.test.js)',
+  '--online': 'opts into live upstream network requests; matrix runs strictly offline',
+  '--dir': 'creates a persistent repro sandbox directory; tested in test/sbom-repro-1070.test.js',
+  '--simulate-host': 'wires cross-OS HM_REPRO_OVERLAY inside a repro sandbox; tested in test/sbom-repro-1070.test.js',
+  '--exec': 'spawns nested child hm inside a repro sandbox; tested in test/sbom-repro-1070.test.js',
+  '--shell': 'launches an interactive shell session inside a repro sandbox',
+  '--keep': 'keeps a temporary repro sandbox directory after exit; tested in test/sbom-repro-1070.test.js',
 });
 
 /**
@@ -2934,6 +2940,8 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'bug-report', option: '--no-diagnostics --json', args: ['bug-report', '--no-diagnostics', '--json'], expectExit: [0] },
     { command: 'bug-report', option: '--title --description --no-diagnostics --json', args: ['bug-report', '--no-diagnostics', '--title', 'Matrix test', '--description', 'Sample', '--json'], expectExit: [0] },
     { command: 'remote', option: 'sessions --json', args: ['remote', 'sessions', '--json'], expectExit: [0] },
+    { command: 'sbom', option: '--cached --no-desktop --no-mcp --no-skills --json', args: ['sbom', '--cached', '--no-desktop', '--no-mcp', '--no-skills', '--json'], expectExit: [0, 1] },
+    { command: 'repro', option: 'capture --single-file --no-configs --no-doctor --failed-only --json', args: ['repro', 'capture', '--single-file', '--no-configs', '--no-doctor', '--failed-only', '--out', path.join(sandbox.work, 'matrix.hm-repro.json'), '--json'], expectExit: [0] },
   ];
   if (seedBackupId) {
     jsonCases.push(

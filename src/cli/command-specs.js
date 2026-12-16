@@ -60,7 +60,7 @@ export const VALUE_FLAGS = Object.freeze([
   Object.freeze({ flag: '--theme', metavar: '<id>', kind: 'enum', enumKind: 'theme' }),
   Object.freeze({ flag: '--limit', metavar: '<N|all>', kind: 'string', signedNumber: true }),
   Object.freeze({ flag: '--timeout', metavar: '<duration>', kind: 'enum', values: Object.freeze(['5s', '10s', '30s', '60s', '2m']), signedNumber: true }),
-  Object.freeze({ flag: '--diff', metavar: '<name>', kind: 'string', optionalOnCommands: Object.freeze(['shell']) }),
+  Object.freeze({ flag: '--diff', metavar: '<name>', kind: 'string', optionalOnCommands: Object.freeze(['shell', 'sbom']) }),
   Object.freeze({ flag: '--category', metavar: '<slug>', kind: 'enum', enumKind: 'category' }),
   Object.freeze({ flag: '--note', metavar: '<text>', kind: 'string' }),
   Object.freeze({
@@ -125,6 +125,7 @@ export const VALUE_FLAGS = Object.freeze([
   Object.freeze({ flag: '--globs', metavar: '<list>', kind: 'string' }),
   Object.freeze({ flag: '--paths', metavar: '<list>', kind: 'string' }),
   Object.freeze({ flag: '--trigger', metavar: '<type>', kind: 'string' }),
+  Object.freeze({ flag: '--dir', metavar: '<path>', kind: 'dir' }),
 ]);
 
 /** @type {Map<string, ValueFlagSpec>} */
@@ -183,7 +184,7 @@ export const FLAG_DESCRIPTIONS = {
   '--budget': 'Audit startup context budget and token estimates: duplicate paragraphs for `hm rules`; Always-Loaded vs. On-Demand skill and rule totals per harness for `hm skills`',
   '--effective': 'Show effective instruction/config file precedence (winning vs. shadowed) across Tier-1 harnesses',
   '--grouped': 'Group MCP servers into a cross-harness sync matrix',
-  '--diff': 'Show redacted unified diff across copies of a multi-location skill, or (hm shell) of a shell profile against its latest backup',
+  '--diff': 'Show redacted unified diff across copies of a multi-location skill, of a shell profile against its latest backup, or (hm sbom) against a prior SBOM or backup snapshot',
   '--show': 'Print one detected shell profile with secret assignments masked (<name|path>)',
   '--dry-run': 'Preview actions without making changes',
   '-n': 'Preview actions without making changes (alias for --dry-run)',
@@ -293,6 +294,19 @@ export const FLAG_DESCRIPTIONS = {
   '--no-configure': 'Install the package only; do not edit any harness MCP or LSP config or skill directory',
   '--no-link': 'Alias for --no-configure on a skill item: install the skills without linking them into harnesses',
   '--keep-package': 'Uninstall an MCP server from harness configs only; keep its npm/uv package installed',
+  '--cached': 'Use local cached SBOM or inventory cache without running live host scans',
+  '--no-mcp': 'Omit MCP servers from the generated CycloneDX SBOM',
+  '--no-skills': 'Omit installed skills from the generated CycloneDX SBOM',
+  '--online': 'Opt-in: query upstream registries/latest versions while generating an SBOM or repro bundle (offline by default)',
+  '--single-file': 'Write the repro bundle as a single portable .hm-repro.json file instead of a directory bundle',
+  '--no-configs': 'Omit redacted harness/hm config files from the captured repro bundle',
+  '--no-doctor': 'Skip Doctor diagnostics during `hm repro capture`',
+  '--failed-only': 'Include only failing, degraded, shadowed, or mismatched entries in `hm repro capture`',
+  '--dir': 'Target directory for an isolated repro sandbox (<path>)',
+  '--simulate-host': 'Enable read-only HM_REPRO_OVERLAY host simulation during `hm repro apply --sandbox` (auto-enabled on cross-OS mismatch)',
+  '--exec': 'Run an `hm` command inside the isolated repro sandbox (pass child args after `--`)',
+  '--shell': 'Launch an environment-only replay shell with a [hm-repro] prompt (redirects env/PATH only; no OS filesystem/network isolation)',
+  '--keep': 'Keep the temporary repro sandbox directory after `hm repro apply` exits',
 };
 
 export const COMMAND_SPECS = [
@@ -890,6 +904,40 @@ export const COMMAND_SPECS = [
     ],
   },
   {
+    name: 'sbom',
+    aliases: [],
+    group: 'Config & Tools',
+    summary: 'Generate a redacted CycloneDX 1.6 JSON SBOM of installed harnesses, utilities, apps, MCPs, and skills',
+    usage: 'hm sbom [--out <file>] [--cached] [--diff [<prev-sbom-or-snapshot>]] [--no-desktop] [--no-mcp] [--no-skills] [--online] [--json]',
+    allowedFlags: ['--out', '--output', '-o', '--cached', '--diff', '--no-desktop', '--no-mcp', '--no-skills', '--online', '--json'],
+    maxPositionals: 0,
+    examples: [
+      'hm sbom',
+      'hm sbom --out <file> --json',
+      'hm sbom --cached',
+      'hm sbom --diff <prev-sbom-or-snapshot>',
+    ],
+  },
+  {
+    name: 'repro',
+    aliases: [],
+    group: 'Config & Tools',
+    summary: 'Capture, inspect, and replay portable redacted environment bundles in an isolated sandbox',
+    usage: 'hm repro <capture|inspect|apply> [args...]',
+    allowedFlags: [
+      '--out', '--output', '-o', '--single-file', '--no-configs', '--no-doctor', '--failed-only', '--online', '--note',
+      '--sandbox', '--dir', '--simulate-host', '--exec', '--shell', '--keep', '--json',
+    ],
+    subactions: ['capture', 'inspect', 'apply'],
+    examples: [
+      'hm repro capture --out <dir>',
+      'hm repro capture --single-file --out <file> --json',
+      'hm repro inspect <bundle-path> --json',
+      'hm repro apply <bundle-path> --sandbox --exec -- status --json',
+      'hm repro apply <bundle-path> --sandbox --simulate-host --shell',
+    ],
+  },
+  {
     name: 'completion',
     aliases: [],
     group: 'Config & Tools',
@@ -930,7 +978,7 @@ export function createExtraFlagValues() {
     '--cols': null, '--rows': null, '--out': null, '--actions': null, '--thresholds': null, '--scenario': null,
     '--tab': null, '--modal': null, '--text': null, '--on-drift': null, '--strategy': null, '--source': null,
     '--repo': null, '--targets': null, '--harnesses': null, '--harness': null, '--path': null, '--trigger': null, '--show': null, '--preset': null, '--segments': null,
-    '--globs': null, '--paths': null,
+    '--globs': null, '--paths': null, '--dir': null,
   };
 }
 
@@ -969,5 +1017,6 @@ export function mapExtraFlagValues(extraVals) {
     cliSegments: extraVals['--segments'],
     cliGlobs: extraVals['--globs'],
     cliPaths: extraVals['--paths'],
+    cliDir: extraVals['--dir'],
   };
 }

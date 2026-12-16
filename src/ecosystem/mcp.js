@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { IS_WIN } from '../platform.js';
+import { inferMcpPackageSpec } from '../repro/cyclonedx.js';
 import { resolveHarnessMcpPaths } from './mcp-paths.js';
 import { resolveHermesHome } from './hooks-hermes.js';
 import { getCursorAuthEntries } from './cursor-auth.js';
@@ -130,7 +131,7 @@ function buildMcpEntry({
   source,
   harnessId = null,
   configPath,
-  rawCommand,
+  rawCommand, rawArgs = null,
   rawUrl = null,
   rawTransport = null,
   enabled = true,
@@ -205,6 +206,7 @@ function buildMcpEntry({
     ? sanitizedUrl || '(missing url)'
     : safeCommand || (hasMalformedCommand ? '(invalid command)' : '(missing command)');
 
+  const packageSpec = inferMcpPackageSpec(command, Array.isArray(rawArgs) ? rawArgs : Array.isArray(rawCommand) ? rawCommand.slice(1) : null);
   return {
     name,
     source,
@@ -212,6 +214,7 @@ function buildMcpEntry({
     configPath,
     transport,
     command: safeCommand,
+    ...(packageSpec ? { packageSpec } : {}),
     url: sanitizedUrl,
     target,
     resolvedPath,
@@ -494,7 +497,7 @@ export function extractJsonMcpServers(obj, sourceLabel, filePath, opts = {}) {
         source: entrySource,
         harnessId: resolvedHarnessId,
         configPath: filePath,
-        rawCommand: cfg.command,
+        rawCommand: cfg.command, rawArgs: cfg.args,
         rawUrl: url,
         rawTransport: cfg.type ?? cfg.transport,
         enabled: !isDisabled,

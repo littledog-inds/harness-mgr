@@ -34,10 +34,9 @@ export const DEFAULT_CONFIG = {
   autoBackupIntervalHours: 24, // minimum hours between automatic snapshots (1..8760)
   pinnedVersions: {}, // e.g. { "opencode": "2.4.5" }
   ignoredHarnesses: [], // e.g. ["copilot"]
-  // Skill drift pins (#583): Doctor hides `skill-override` for a skill until the canonical major rises.
-  pinnedSkillOverrides: {}, // e.g. { "pdf": { "scopes": ["claude"], "canonicalVersion": "1.2.0" } }
-  // Post-update skill auto-sync (#584): relink strictly-older unlinked harness copies after a skill update.
-  autoSyncSkills: false,
+  pinnedSkillOverrides: {}, // skill drift pins (#583)
+  autoSyncSkills: false, // post-update skill auto-sync (#584)
+  autoSbom: true, // change-only local CycloneDX auto-SBOM (#1070)
   updateOverrides: {}, // e.g. { "claude": "npm install -g @anthropic-ai/claude-code@latest" }
   customHarnesses: [], // array of catalog-shaped custom harness definitions
   viewMode: 'simple', // 'simple' | 'full'
@@ -205,6 +204,7 @@ export const CONFIG_KEY_REGISTRY = Object.freeze([
   Object.freeze({ name: 'activity-log', aliases: Object.freeze(['activitylog', 'activitylogenabled']), configPath: 'activityLogEnabled', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'error-journal', aliases: Object.freeze(['errorjournal', 'errorjournalenabled']), configPath: 'errorJournalEnabled', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'auto-sync-skills', aliases: Object.freeze(['autosyncskills']), configPath: 'autoSyncSkills', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
+  Object.freeze({ name: 'auto-sbom', aliases: Object.freeze(['autosbom']), configPath: 'autoSbom', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'env-id', aliases: Object.freeze(['envid', 'environment-id', 'environmentid']), configPath: 'environmentId', kind: 'action', values: Object.freeze(['regenerate', 'clear']) }),
   Object.freeze({ name: 'share-env-id', aliases: Object.freeze(['shareenvid', 'share-environment-id', 'shareenvironmentid']), configPath: 'shareEnvironmentId', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'system-info', aliases: Object.freeze(['systeminfo', 'share-system-info', 'sharesysteminfo']), configPath: 'shareSystemInfo', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
@@ -604,6 +604,7 @@ export function normalizeConfig(raw) {
     activityLogEnabled: typeof cleaned.activityLogEnabled === 'boolean' ? cleaned.activityLogEnabled : defaults.activityLogEnabled,
     errorJournalEnabled: typeof cleaned.errorJournalEnabled === 'boolean' ? cleaned.errorJournalEnabled : defaults.errorJournalEnabled,
     autoSyncSkills: typeof cleaned.autoSyncSkills === 'boolean' ? cleaned.autoSyncSkills : defaults.autoSyncSkills,
+    autoSbom: typeof cleaned.autoSbom === 'boolean' ? cleaned.autoSbom : defaults.autoSbom,
     environmentId: normalizeEnvironmentId(cleaned.environmentId),
     shareEnvironmentId: typeof cleaned.shareEnvironmentId === 'boolean' ? cleaned.shareEnvironmentId : defaults.shareEnvironmentId,
     shareSystemInfo: typeof cleaned.shareSystemInfo === 'boolean' ? cleaned.shareSystemInfo : defaults.shareSystemInfo,

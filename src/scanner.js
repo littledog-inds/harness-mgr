@@ -26,6 +26,7 @@ import { detectPythonToolOwner, sanitizePythonPkgName } from './python-tool-owne
 import { SAFE_NPM_PKG_RE, sanitizeNpmPkgName, sanitizeScoopPkgName, sanitizeWingetPackageId, sanitizeBrewPkgName } from './package-names.js';
 export { sanitizeNpmPkgName, sanitizeWingetPackageId, sanitizeBrewPkgName };
 import { resolveHarnessInstallSpec } from './install-spec.js';
+import { getReproOverlayHarnesses, isConfinedSandboxExecutable, resolveSandboxedDiscoveryRoots } from './repro/overlay.js';
 
 const HOME = os.homedir();
 const LOCAL_APPDATA = process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local');
@@ -69,6 +70,8 @@ function hostDiscoveryDisabledByEnv() {
 }
 
 function resolveDiscoveryRoots(opts = {}) {
+  const sandboxed = resolveSandboxedDiscoveryRoots(opts);
+  if (sandboxed) return sandboxed;
   const dr = opts?.discoveryRoots && typeof opts.discoveryRoots === 'object' ? opts.discoveryRoots : null;
   const envDisabled = hostDiscoveryDisabledByEnv();
   const isolateHost = Boolean(opts?.disableHostDiscoveryRoots || dr || envDisabled);
@@ -3269,18 +3272,12 @@ function normalizeOnlyIds(raw) {
  * Scan the host for all cataloged harnesses, duplicates, off-PATH installs, architecture mismatches, and leftover artifacts.
  */
 export async function scanHostHarnesses(opts = {}) {
+  if ((opts?.env || process.env)?.HM_REPRO_OVERLAY) { const ov = getReproOverlayHarnesses(opts); if (ov) return ov; }
   const startWipeGen = getLocalCacheWipeGeneration();
   const signal = opts?.signal || null;
-  if (signal?.aborted) {
-    return { harnesses: [], artifacts: [] };
-  }
+  if (signal?.aborted) return { harnesses: [], artifacts: [] };
   const cacheDir = opts?.cacheDir ?? null;
   const useCachedInstalledOnly = Boolean(opts?.useCachedInstalledOnly);
-  const offlineSkipProbes = isOfflineMode({
-    env: opts?.env || process.env,
-    offline: opts?.offline,
-    configOffline: opts?.configOffline,
-  });
   const skipCacheWrite = Boolean(opts?.skipCacheWrite);
   const cacheOpts = cacheDir ? { cacheDir } : {};
   const versionCacheDir = path.dirname(getVersionCachePath(cacheOpts));
@@ -3300,6 +3297,7 @@ export async function scanHostHarnesses(opts = {}) {
       .filter(Boolean)
   );
   const discovery = resolveDiscoveryRoots(opts);
+  const offlineSkipProbes = !('confinedProbes' in discovery && discovery.confinedProbes) && isOfflineMode({ env: opts?.env || process.env, offline: opts?.offline, configOffline: opts?.configOffline });
   const globalNpm = readGlobalNpmPackages(discovery.npmRoots);
   const { dirs: pathDirs, dirSet: pathDirSet } = getPathDirInfo(discovery.pathDirs);
   const hostArch = getHostArch();
@@ -3311,7 +3309,7 @@ export async function scanHostHarnesses(opts = {}) {
       const knownHits = [];
       for (const cmd of harness.commands) {
         for (const hit of findKnownLocationInstalls(cmd, harness, pathDirSet, discovery.knownBinDirs)) {
-          knownHits.push(hit);
+          if (!('confinedProbes' in discovery && discovery.confinedProbes) || isConfinedSandboxExecutable(hit.path, opts?.env || process.env)) knownHits.push(hit);
         }
       }
 
@@ -3319,7 +3317,7 @@ export async function scanHostHarnesses(opts = {}) {
       const pathHits = [];
       for (const cmd of harness.commands) {
         for (const hit of findAllOnPath(cmd, pathDirs)) {
-          pathHits.push(hit);
+          if (!('confinedProbes' in discovery && discovery.confinedProbes) || isConfinedSandboxExecutable(hit.path, opts?.env || process.env)) pathHits.push(hit);
         }
       }
 

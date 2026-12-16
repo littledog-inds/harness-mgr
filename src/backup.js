@@ -51,6 +51,7 @@ import {
   gcOrphanedSkillSyncManifests,
   gcOrphanedSkillSyncManifestsAsync,
 } from './backup-sidecars.js';
+import { attachSbomToBackupSnapshot, gcOrphanedBackupSboms, mergeBackupSbomSizes } from './repro/backup-sbom.js';
 import {
   buildAsyncDryRunRestoreItems,
   buildDryRunRestoreItem,
@@ -2456,6 +2457,7 @@ function pruneBackupStoreUnlocked(dirs, opts = {}) {
   let records = loaded.records.slice();
   const { sizes: blobSizes, errors: blobScanErrors } = scanBlobSizes(blobsDir);
   const sidecarSizes = scanSkillSyncManifestSizes(storeDir);
+  mergeBackupSbomSizes(storeDir, sidecarSizes);
 
   const calcReferencedBytes = (list) => {
     const seen = new Set();
@@ -2514,6 +2516,10 @@ function pruneBackupStoreUnlocked(dirs, opts = {}) {
 
   const gc = gcUnreferencedBlobs(blobsDir, records);
   const sidecarGc = gcOrphanedSkillSyncManifests(storeDir, records, noteGcError);
+  const sbomGc = gcOrphanedBackupSboms(storeDir, records, noteGcError);
+  sidecarGc.remainingBytes += sbomGc.remainingBytes;
+  sidecarGc.freedBytes += sbomGc.freedBytes;
+  sidecarGc.errors.push(...sbomGc.errors);
   const totalRemainingBytes = gc.remainingBytes + sidecarGc.remainingBytes;
   const unreclaimableSidecarBytes = sidecarSizes.unownedBytes;
   const reclaimableRemainingBytes = gc.remainingBytes + Math.max(0, sidecarGc.remainingBytes - unreclaimableSidecarBytes);
@@ -2667,6 +2673,7 @@ async function pruneBackupStoreUnlockedAsync(dirs, opts = {}) {
   }
 
   let records = loaded.records.slice();
+  mergeBackupSbomSizes(storeDir, sidecarSizes);
   const blobSizes = blobScan.sizes;
   const blobScanErrors = blobScan.errors;
 
@@ -2745,6 +2752,10 @@ async function pruneBackupStoreUnlockedAsync(dirs, opts = {}) {
 
   const gc = await gcUnreferencedBlobsAsync(blobsDir, records);
   const sidecarGc = await gcOrphanedSkillSyncManifestsAsync(storeDir, records, noteGcError);
+  const sbomGc = gcOrphanedBackupSboms(storeDir, records, noteGcError);
+  sidecarGc.remainingBytes += sbomGc.remainingBytes;
+  sidecarGc.freedBytes += sbomGc.freedBytes;
+  sidecarGc.errors.push(...sbomGc.errors);
   const totalRemainingBytes = gc.remainingBytes + sidecarGc.remainingBytes;
   const unreclaimableSidecarBytes = sidecarSizes.unownedBytes;
   const reclaimableRemainingBytes = gc.remainingBytes + Math.max(0, sidecarGc.remainingBytes - unreclaimableSidecarBytes);
@@ -3082,6 +3093,7 @@ function createBackupSnapshotUnlocked(dirs, opts = {}, recoveryLinks = []) {
 
     const nowMs = Number.isFinite(Number(opts.nowMs)) ? Number(opts.nowMs) : Date.now();
     const id = generateSnapshotId(nowMs);
+    const sbomMeta = attachSbomToBackupSnapshot(storeDir, id, opts);
     const snapshot = {
       schema: BACKUP_SCHEMA_VERSION,
       exactPaths: true,
@@ -3093,6 +3105,7 @@ function createBackupSnapshotUnlocked(dirs, opts = {}, recoveryLinks = []) {
       note,
       platform: process.platform,
       hmVersion: getAppVersion(),
+      ...(sbomMeta ? { sbom: sbomMeta } : {}),
       entries, skipped, ...(() => { const d = computeCompleteCapturedDirs(candidateQueue, skipped, budgetExhausted, exactFsKey, walkedDirs); return d.length > 0 ? { capturedDirs: d } : {}; })(),
     };
 
@@ -3455,6 +3468,7 @@ async function createBackupSnapshotUnlockedAsync(dirs, opts = {}, recoveryLinks 
 
     const nowMs = Number.isFinite(Number(opts.nowMs)) ? Number(opts.nowMs) : Date.now();
     const id = generateSnapshotId(nowMs);
+    const sbomMeta = attachSbomToBackupSnapshot(storeDir, id, opts);
     const snapshot = {
       schema: BACKUP_SCHEMA_VERSION,
       exactPaths: true,
@@ -3466,6 +3480,7 @@ async function createBackupSnapshotUnlockedAsync(dirs, opts = {}, recoveryLinks 
       note,
       platform: process.platform,
       hmVersion: getAppVersion(),
+      ...(sbomMeta ? { sbom: sbomMeta } : {}),
       entries, skipped, ...(() => { const d = computeCompleteCapturedDirs(candidateQueue, skipped, budgetExhausted, exactFsKey, walkedDirs); return d.length > 0 ? { capturedDirs: d } : {}; })(),
     };
 
@@ -4982,8 +4997,16 @@ const BACKUP_OPS_HELPERS = {
   scanBlobSizesAsync,
   gcUnreferencedBlobs,
   gcUnreferencedBlobsAsync,
-  gcOrphanedSkillSyncManifests: (storeDir, survivingRecords) => gcOrphanedSkillSyncManifests(storeDir, survivingRecords, noteGcError),
-  gcOrphanedSkillSyncManifestsAsync: (storeDir, survivingRecords, o) => gcOrphanedSkillSyncManifestsAsync(storeDir, survivingRecords, noteGcError, o),
+  gcOrphanedSkillSyncManifests: (storeDir, survivingRecords) => {
+    const res = gcOrphanedSkillSyncManifests(storeDir, survivingRecords, noteGcError);
+    const sbomGc = gcOrphanedBackupSboms(storeDir, survivingRecords, noteGcError);
+    return { ...res, remainingBytes: res.remainingBytes + sbomGc.remainingBytes, freedBytes: res.freedBytes + sbomGc.freedBytes, errors: [...(res.errors || []), ...sbomGc.errors] };
+  },
+  gcOrphanedSkillSyncManifestsAsync: async (storeDir, survivingRecords, o) => {
+    const res = await gcOrphanedSkillSyncManifestsAsync(storeDir, survivingRecords, noteGcError, o);
+    const sbomGc = gcOrphanedBackupSboms(storeDir, survivingRecords, noteGcError);
+    return { ...res, remainingBytes: res.remainingBytes + sbomGc.remainingBytes, freedBytes: res.freedBytes + sbomGc.freedBytes, errors: [...(res.errors || []), ...sbomGc.errors] };
+  },
   joinGcWarning,
   maxManifestBytes: MAX_MANIFEST_BYTES,
 };

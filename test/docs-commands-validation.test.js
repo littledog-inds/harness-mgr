@@ -75,6 +75,7 @@ const SANDBOX_STATE_OUTCOMES = new Map([
   ['hm undo --dry-run', 'ENOENT'],
   ['hm undo --harness claude --dry-run', 'ENOENT'],
   ['hm undo --path ~/.claude/settings.json --dry-run', 'ENOENT'],
+  ['hm sbom --cached', 'CACHE_MISS'],
 ]);
 
 const ALL = extractAllDocCommands(REPO_ROOT);

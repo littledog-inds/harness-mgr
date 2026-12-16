@@ -17,6 +17,7 @@ import {
   resolveRexWindowsClientPaths,
 } from './desktop-rex.js';
 import { isUncPathEntry, resolveScopedRexFs } from './rex-sandbox.js';
+import { getReproOverlayDesktopApps } from './repro/overlay.js';
 
 const HOME = os.homedir();
 const LOCAL_APPDATA = process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local');
@@ -2781,6 +2782,7 @@ function matchSharedAppx(pkg, shared, fsOps) {
  * @param {Record<string, any>} [opts]
  */
 export async function scanDesktopApps(opts = {}) {
+  if ((opts?.env || process.env)?.HM_REPRO_OVERLAY || (opts?.env || process.env)?.HM_SANDBOX_ROOT) { const ov = getReproOverlayDesktopApps(opts); if (ov) return ov; }
   let catalog = opts.catalog;
   if (!Array.isArray(catalog)) {
     let registryApps = opts.registryApps;

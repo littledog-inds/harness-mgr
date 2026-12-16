@@ -187,6 +187,9 @@ Generate a strictly redacted GitHub bug report draft from Doctor diagnostics
 .B \-\-ca
 Custom CA or self\-signed certificate PEM file to trust for HTTPS remote endpoints (<path>)
 .TP
+.B \-\-cached
+Use local cached SBOM or inventory cache without running live host scans
+.TP
 .B \-\-category
 Filter Discover items by normalized sub\-category slug across any type (e.g. ai\-ide, ai\-context, docs\-search, writing, python, cli\-agent)
 .TP
@@ -215,7 +218,10 @@ Pre\-fill a sanitized GitHub issue description (<text>)
 Include the full redacted diagnostic snapshot in the bug report (default)
 .TP
 .B \-\-diff
-Show redacted unified diff across copies of a multi\-location skill, or (hm shell) of a shell profile against its latest backup
+Show redacted unified diff across copies of a multi\-location skill, of a shell profile against its latest backup, or (hm sbom) against a prior SBOM or backup snapshot
+.TP
+.B \-\-dir
+Target directory for an isolated repro sandbox (<path>)
 .TP
 .B \-\-disable\-model\-invocation
 Set `disable\-model\-invocation: true` in Claude Code `SKILL.md` frontmatter for manual\-only skills (`hm skills lazy\-load` or `hm doctor \-\-fix skill\-budget`)
@@ -232,8 +238,14 @@ Show effective instruction/config file precedence (winning vs. shadowed) across 
 .B \-\-exact
 Opt\-in for `backup restore`: also remove files added after the snapshot inside captured directory groups (captured in pre\-restore backup first)
 .TP
+.B \-\-exec
+Run an `hm` command inside the isolated repro sandbox (pass child args after `\-\-`)
+.TP
 .B \-\-fail\-on\-secrets
 Let `dotfiles status` exit 1 when the source tree holds plaintext secrets
+.TP
+.B \-\-failed\-only
+Include only failing, degraded, shadowed, or mismatched entries in `hm repro capture`
 .TP
 .B \-\-fix
 Run automated Doctor fixes (Tier 1 safe\-auto + confirmed Tier 2; optional <kind>, \-\-safe\-only, \-\-dry\-run, \-\-yes)
@@ -286,6 +298,9 @@ Let `backup prune` remove old manual snapshots too (pinned ones are always kept)
 .B \-\-json\-stdin
 Read a bounded JSON payload from stdin (for hm troubleshoot\-report)
 .TP
+.B \-\-keep
+Keep the temporary repro sandbox directory after `hm repro apply` exits
+.TP
 .B \-\-keep\-package
 Uninstall an MCP server from harness configs only; keep its npm/uv package installed
 .TP
@@ -310,20 +325,35 @@ Show only recently added and trending Discover entries, or (on `hm setup`) only 
 .B \-\-new\-session
 Launch agent in a new multiplexer session (unambiguous alias for \-\-session on hm launch)
 .TP
+.B \-\-no\-configs
+Omit redacted harness/hm config files from the captured repro bundle
+.TP
 .B \-\-no\-configure
 Install the package only; do not edit any harness MCP or LSP config or skill directory
 .TP
 .B \-\-no\-diagnostics
 Omit full host/doctor scans for an instant environment\-only bug report
 .TP
+.B \-\-no\-doctor
+Skip Doctor diagnostics during `hm repro capture`
+.TP
 .B \-\-no\-link
 Alias for \-\-no\-configure on a skill item: install the skills without linking them into harnesses
+.TP
+.B \-\-no\-mcp
+Omit MCP servers from the generated CycloneDX SBOM
+.TP
+.B \-\-no\-skills
+Omit installed skills from the generated CycloneDX SBOM
 .TP
 .B \-\-note
 Attach a short descriptive note to a backup snapshot (<text>)
 .TP
 .B \-\-on\-drift
 Drift resolution policy when a managed target has local edits (<keep\-local|pull|overwrite>)
+.TP
+.B \-\-online
+Opt\-in: query upstream registries/latest versions while generating an SBOM or repro bundle (offline by default)
 .TP
 .B \-\-open
 Open the pre\-filled GitHub issue URL in the default browser (requires signing in to a GitHub account)
@@ -415,6 +445,9 @@ Target a local remote session descriptor JSON file (<path>, for hm remote), a tr
 .B \-\-session\-file
 Target a local remote session descriptor JSON file (<path>, unambiguous alias for \-\-session on hm remote)
 .TP
+.B \-\-shell
+Launch an environment\-only replay shell with a [hm\-repro] prompt (redirects env/PATH only; no OS filesystem/network isolation)
+.TP
 .B \-\-show
 Print one detected shell profile with secret assignments masked (<name|path>)
 .TP
@@ -423,6 +456,12 @@ Print the bearer token in `hm remote spawn` output (hidden by default)
 .TP
 .B \-\-shutdown
 Shut down WSL2 completely to free RAM
+.TP
+.B \-\-simulate\-host
+Enable read\-only HM_REPRO_OVERLAY host simulation during `hm repro apply \-\-sandbox` (auto\-enabled on cross\-OS mismatch)
+.TP
+.B \-\-single\-file
+Write the repro bundle as a single portable .hm\-repro.json file instead of a directory bundle
 .TP
 .B \-\-skip\-refresh
 Skip initial host/online scans in `hm remote spawn` for fast debugging
@@ -1064,6 +1103,23 @@ Repair broken harness environments and verify with doctor
 .br
 \ \ hm repair \-\-all \-\-dry\-run
 .TP
+.B hm repro <capture|inspect|apply> [args...]
+Capture, inspect, and replay portable redacted environment bundles in an isolated sandbox
+.br
+\fBOptions:\fR \-\-out, \-\-output, \-o, \-\-single\-file, \-\-no\-configs, \-\-no\-doctor, \-\-failed\-only, \-\-online, \-\-note, \-\-sandbox, \-\-dir, \-\-simulate\-host, \-\-exec, \-\-shell, \-\-keep, \-\-json
+.br
+\fBExamples:\fR
+.br
+\ \ hm repro capture \-\-out <dir>
+.br
+\ \ hm repro capture \-\-single\-file \-\-out <file> \-\-json
+.br
+\ \ hm repro inspect <bundle\-path> \-\-json
+.br
+\ \ hm repro apply <bundle\-path> \-\-sandbox \-\-exec \-\- status \-\-json
+.br
+\ \ hm repro apply <bundle\-path> \-\-sandbox \-\-simulate\-host \-\-shell
+.TP
 .B hm rules [sync|lazy\-load [<file>|\-\-all]] [\-\-budget|\-\-effective] [\-\-cwd <dir>] [\-\-source <path>] [\-\-targets <list>|\-\-all] [\-\-prune] [\-\-on\-drift <keep\-local|pull|overwrite>] [\-\-globs <list>] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-plain|\-\-json]
 List detected agent rules/instruction files, audit startup context budget, inspect effective precedence, sync canonical AGENTS.md, or convert eager Cursor .mdc rules to glob\-scoped lazy loading
 .br
@@ -1096,6 +1152,21 @@ List detected agent rules/instruction files, audit startup context budget, inspe
 \ \ hm rules lazy\-load .cursor/rules/ts.mdc \-\-globs "**/*.ts,**/*.tsx" \-\-dry\-run
 .br
 \ \ hm rules \-\-json
+.TP
+.B hm sbom [\-\-out <file>] [\-\-cached] [\-\-diff [<prev\-sbom\-or\-snapshot>]] [\-\-no\-desktop] [\-\-no\-mcp] [\-\-no\-skills] [\-\-online] [\-\-json]
+Generate a redacted CycloneDX 1.6 JSON SBOM of installed harnesses, utilities, apps, MCPs, and skills
+.br
+\fBOptions:\fR \-\-out, \-\-output, \-o, \-\-cached, \-\-diff, \-\-no\-desktop, \-\-no\-mcp, \-\-no\-skills, \-\-online, \-\-json
+.br
+\fBExamples:\fR
+.br
+\ \ hm sbom
+.br
+\ \ hm sbom \-\-out <file> \-\-json
+.br
+\ \ hm sbom \-\-cached
+.br
+\ \ hm sbom \-\-diff <prev\-sbom\-or\-snapshot>
 .TP
 .B hm self\-update [\-\-check|\-\-dry\-run|\-n|\-\-apply] [\-\-force|\-f] [\-\-yes|\-y] [\-\-json]
 Deprecated alias for hm update: self\-update via git, release installer, or global npm

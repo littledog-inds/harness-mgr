@@ -21,3 +21,5 @@ export const loadCompletion = () => import(/** @type {string} */ ('./completion.
 export const loadStatusline = () => import(/** @type {string} */ ('./statusline.js'));
 export const loadTui = () => import(/** @type {string} */ ('../tui.js'));
 export const loadShell = () => import(/** @type {string} */ ('./shell.js'));
+export const loadSbom = () => import(/** @type {string} */ ('./sbom.js'));
+export const loadRepro = () => import(/** @type {string} */ ('./repro.js'));
