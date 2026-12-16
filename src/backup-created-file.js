@@ -3,7 +3,8 @@ import fs from 'node:fs';
 // It stores a content hash, never the generated contents.
 import { removeVerifiedEntry } from './remove-verified-entry.js';
 import { publishNoReplace } from './publish-no-replace.js';
-import { IS_WIN, getConfigDir } from './platform.js';
+import { IS_WIN, getCodexHome, getConfigDir } from './platform.js';
+import { PORTABLE_DIR_SPECS, PORTABLE_FILE_SPECS } from './backup-portable-specs.js';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -15,48 +16,6 @@ const names = {
   'auto:doctor-fix-project-instruction-missing': ['AGENTS.md', 'CLAUDE.md', 'GEMINI.md'],
   'auto:doctor-fix-project-mcp-missing': ['.mcp.json', 'opencode.json', '.gemini/settings.json', '.cursor/mcp.json', '.codex/config.toml'],
 };
-
-const DOTFILES_HOME_EXACT_FILES = [
-  '.claude/CLAUDE.md',
-  '.codex/AGENTS.md',
-  '.agents/AGENTS.md',
-  '.gemini/GEMINI.md',
-  '.hermes/SOUL.md',
-  '.hermes/USER.md',
-  '.hermes/MEMORY.md',
-  '.claude/settings.json',
-  '.claude/keybindings.json',
-  '.codex/config.toml',
-  '.gemini/settings.json',
-  '.gemini/antigravity/mcp_config.json',
-  '.gemini/antigravity-cli/settings.json',
-  '.gemini/antigravity-cli/config.json',
-  '.hermes/config.yaml',
-  '.pi/agent/settings.json',
-  '.cursor/mcp.json',
-  '.cursor/cli-config.json',
-  '.grok/config.json',
-  '.cursor/hooks.json',
-  '.gemini/antigravity-cli/hooks.json',
-];
-const DOTFILES_XDG_EXACT_FILES = ['opencode/AGENTS.md', 'opencode/opencode.json', 'opencode/opencode.jsonc', 'opencode/tui.json'];
-const DOTFILES_HOME_SKILL_DIRS = [
-  '.agents/skills',
-  '.claude/skills',
-  '.codex/skills',
-  '.gemini/antigravity/skills',
-  '.hermes/skills',
-  '.cursor/skills',
-];
-const DOTFILES_HOME_FILE_DIRS = [
-  '.claude/hooks',
-  '.claude/commands',
-  '.claude/agents',
-  '.gemini/commands',
-  '.gemini/antigravity-cli/hooks',
-  '.gemini/antigravity-cli/rules',
-];
-const DOTFILES_XDG_FILE_DIRS = ['opencode/commands', 'opencode/agents', 'opencode/plugins'];
 
 function normAllowPath(p) {
   const resolved = path.resolve(String(p || ''));
@@ -72,6 +31,31 @@ function isChildUnderDir(targetNorm, dirPath, immediateOnly) {
   const segs = rel.split(/[\\/]+/);
   if (segs.some((s) => !s || s === '.' || s === '..')) return false;
   return immediateOnly ? segs.length === 1 : segs.length >= 1;
+}
+
+function isRemoteUncLike(p) {
+  if (typeof p !== 'string') return false;
+  const trimmed = p.trimStart();
+  if (!trimmed) return false;
+  if (IS_WIN && /^[\\/]{2}\?[\\/][A-Za-z]:[\\/]/.test(trimmed)) return false;
+  return /^[\\/]{2}/.test(trimmed);
+}
+
+function resolveCreationCodexHome(scopeOpts, hasExplicitHome, homeDir) {
+  if (scopeOpts?.codexHome === null) return null;
+  if (typeof scopeOpts?.codexHome === 'string' && scopeOpts.codexHome.trim()) {
+    const raw = scopeOpts.codexHome.trim();
+    if (isRemoteUncLike(raw)) return null;
+    const resolved = path.resolve(raw);
+    return isRemoteUncLike(resolved) ? null : resolved;
+  }
+  if (!hasExplicitHome && typeof process.env.CODEX_HOME === 'string' && process.env.CODEX_HOME.trim()) {
+    const raw = process.env.CODEX_HOME.trim();
+    if (isRemoteUncLike(raw)) return null;
+    const resolved = getCodexHome(homeDir);
+    return isRemoteUncLike(resolved) ? null : resolved;
+  }
+  return null;
 }
 
 function isValidDotfilesCreationTarget(target, scopeOpts = null) {
@@ -93,18 +77,40 @@ function isValidDotfilesCreationTarget(target, scopeOpts = null) {
       : !hasExplicitHome && !IS_WIN && process.env.XDG_CONFIG_HOME && process.env.XDG_CONFIG_HOME.trim()
         ? path.resolve(process.env.XDG_CONFIG_HOME.trim())
         : path.join(homeDir, '.config');
+  const appData =
+    typeof scopeOpts?.appData === 'string' && scopeOpts.appData.trim()
+      ? path.resolve(scopeOpts.appData.trim())
+      : !hasExplicitHome && IS_WIN && process.env.APPDATA && process.env.APPDATA.trim()
+        ? path.resolve(process.env.APPDATA.trim())
+        : path.join(homeDir, 'AppData', 'Roaming');
+  const localAppData =
+    typeof scopeOpts?.localAppData === 'string' && scopeOpts.localAppData.trim()
+      ? path.resolve(scopeOpts.localAppData.trim())
+      : !hasExplicitHome && IS_WIN && process.env.LOCALAPPDATA && process.env.LOCALAPPDATA.trim()
+        ? path.resolve(process.env.LOCALAPPDATA.trim())
+        : path.join(homeDir, 'AppData', 'Local');
+  const codexHome = resolveCreationCodexHome(scopeOpts, hasExplicitHome, homeDir);
 
   const xdgCandidates = [...new Set([xdgConfigHome, path.join(homeDir, '.config')])];
-  if (targetNorm === normAllowPath(path.join(configDir, 'config.json'))) return true;
-  if (DOTFILES_HOME_EXACT_FILES.some((rel) => targetNorm === normAllowPath(path.join(homeDir, ...rel.split('/'))))) return true;
+  const codexCandidates = [...new Set([codexHome, path.join(homeDir, '.codex')])];
   for (const xdg of xdgCandidates) {
-    if (DOTFILES_XDG_EXACT_FILES.some((rel) => targetNorm === normAllowPath(path.join(xdg, ...rel.split('/'))))) return true;
-    if (isChildUnderDir(targetNorm, path.join(xdg, 'opencode', 'skills'), true)) return true;
-    if (DOTFILES_XDG_FILE_DIRS.some((rel) => isChildUnderDir(targetNorm, path.join(xdg, ...rel.split('/')), false))) return true;
+    for (const cHome of codexCandidates) {
+      const env = {
+        homeDir,
+        configDir,
+        appData,
+        localAppData,
+        xdgConfigHome: xdg,
+        codexHome: cHome,
+        platform: process.platform,
+        isWin: IS_WIN,
+      };
+      if (PORTABLE_FILE_SPECS.some((spec) => targetNorm === normAllowPath(spec.resolveHostPath(env)))) return true;
+      if (PORTABLE_DIR_SPECS.some((spec) => isChildUnderDir(targetNorm, spec.resolveHostDir(env), spec.entryKind === 'dir'))) {
+        return true;
+      }
+    }
   }
-  if (DOTFILES_HOME_SKILL_DIRS.some((rel) => isChildUnderDir(targetNorm, path.join(homeDir, ...rel.split('/')), true))) return true;
-  if (DOTFILES_HOME_FILE_DIRS.some((rel) => isChildUnderDir(targetNorm, path.join(homeDir, ...rel.split('/')), false))) return true;
-  if (isChildUnderDir(targetNorm, path.join(configDir, 'themes'), false)) return true;
   return false;
 }
 

@@ -1,5 +1,6 @@
 // Shell profile viewer: discovery, redacted contents, and backup drift (issue #668).
 
+import { decodeBackupTextBuffer } from '../backup-catalog-helpers.js';
 import { maskShellSecrets } from './mask.js';
 import { readShellProfileBytes, scanShellProfiles } from './scan.js';
 import { attachShellProfileDrift } from './drift.js';
@@ -18,7 +19,8 @@ export function showShellProfile(profile) {
   if (!profile.exists) return { ok: false, code: 'ENOENT', error: `${profile.name} does not exist` };
   const read = readShellProfileBytes(profile.path);
   if (!read.ok) return { ok: false, code: read.code, error: `Cannot read ${profile.name}: ${read.error}` };
-  return { ok: true, text: maskShellSecrets(read.buffer.toString('utf8')), truncated: read.truncated, size: read.size };
+  const text = decodeBackupTextBuffer(read.buffer, profile.path, 'shell-profile', { partial: Boolean(read.truncated) }).text;
+  return { ok: true, text: maskShellSecrets(text), truncated: read.truncated, size: read.size };
 }
 
 /** TUI loader: never throws, returns an empty list when discovery or the backup store fails. */

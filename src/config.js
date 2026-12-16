@@ -7,7 +7,7 @@ import { acquireWriterLock } from './file-lock.js';
 import { jsonDeepEqual } from './json-equal.js';
 import { matchesPinnedAncestor, physicalPath } from './physical-dir.js';
 
-import { ASK_AGENT_IDS, normalizeAskAgent, normalizeNetworkTimeout, normalizeAdvisorDecisions, normalizeAdvisorSeenHarnesses, normalizeAdvisorVersion } from './config-values.js';
+import { ASK_AGENT_IDS, normalizeAskAgent, normalizeNetworkTimeout, normalizeAdvisorDecisions, normalizeAdvisorSeenHarnesses, normalizeAdvisorVersion, BACKUP_CONFIG_KEY_ENTRIES, DEFAULT_BACKUP_CONFIG, mergeBackupConfig, normalizeBackupConfig } from './config-values.js';
 export { ASK_AGENT_IDS, resolveAskAgentArg, MIN_CONFIG_NETWORK_TIMEOUT_MS, MAX_CONFIG_NETWORK_TIMEOUT_MS, ADVISOR_DECISION_VALUES, MAX_ADVISOR_DECISIONS, MAX_ADVISOR_SEEN_HARNESSES, normalizeAdvisorDecisions, normalizeAdvisorSeenHarnesses, normalizeAdvisorVersion } from './config-values.js';
 
 // Windows refuses to rename over a file that a reader or scanner holds open. Config readers take no
@@ -30,8 +30,9 @@ export const DEFAULT_CONFIG = {
   discoverCategoryBreakdown: true, // show normalized sub-category accordion/pills and group dividers in Discover
   mouse: true,
   keepLatestOldBackup: true,
-  autoBackupEnabled: true, // change-detected background snapshots while the TUI runs (restore stays manual)
+  autoBackupEnabled: true, // change-detected periodic snapshots in TUI & CLI (restore stays manual)
   autoBackupIntervalHours: 24, // minimum hours between automatic snapshots (1..8760)
+  backup: DEFAULT_BACKUP_CONFIG, // retention tiers (preOp/daily/weekly/manual), maxStoreBytes, includeShellProfiles
   pinnedVersions: {}, // e.g. { "opencode": "2.4.5" }
   ignoredHarnesses: [], // e.g. ["copilot"]
   pinnedSkillOverrides: {}, // skill drift pins (#583)
@@ -201,6 +202,7 @@ export const CONFIG_KEY_REGISTRY = Object.freeze([
   Object.freeze({ name: 'whats-new', aliases: Object.freeze(['showwhatsnew']), configPath: 'showWhatsNew', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'bug-report', aliases: Object.freeze(['bugreport', 'bugreportenabled']), configPath: 'bugReportEnabled', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'auto-backup', aliases: Object.freeze(['autobackup', 'autobackupenabled']), configPath: 'autoBackupEnabled', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
+  ...BACKUP_CONFIG_KEY_ENTRIES,
   Object.freeze({ name: 'remote-control', aliases: Object.freeze(['remotecontrol', 'remotecontrolenabled']), configPath: 'remoteControlEnabled', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'activity-log', aliases: Object.freeze(['activitylog', 'activitylogenabled']), configPath: 'activityLogEnabled', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'error-journal', aliases: Object.freeze(['errorjournal', 'errorjournalenabled']), configPath: 'errorJournalEnabled', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
@@ -538,6 +540,7 @@ function createDefaultConfig() {
     advisorDecisions: {},
     advisorNoticeDismissedHarnesses: [],
     advisorSeenHarnesses: [],
+    backup: normalizeBackupConfig(null),
     ui: normalizeUi(null),
   };
 }
@@ -589,12 +592,10 @@ export function normalizeConfig(raw) {
     mouse: typeof cleaned.mouse === 'boolean' ? cleaned.mouse : defaults.mouse,
     keepLatestOldBackup: typeof cleaned.keepLatestOldBackup === 'boolean' ? cleaned.keepLatestOldBackup : defaults.keepLatestOldBackup,
     autoBackupEnabled: typeof cleaned.autoBackupEnabled === 'boolean' ? cleaned.autoBackupEnabled : defaults.autoBackupEnabled,
-    autoBackupIntervalHours:
-      Number.isFinite(cleaned.autoBackupIntervalHours) &&
-      Number(cleaned.autoBackupIntervalHours) >= 1 &&
-      Number(cleaned.autoBackupIntervalHours) <= 8760
-        ? Number(cleaned.autoBackupIntervalHours)
-        : defaults.autoBackupIntervalHours,
+    autoBackupIntervalHours: Number.isFinite(cleaned.autoBackupIntervalHours) && Number(cleaned.autoBackupIntervalHours) >= 1 && Number(cleaned.autoBackupIntervalHours) <= 8760
+      ? Number(cleaned.autoBackupIntervalHours)
+      : defaults.autoBackupIntervalHours,
+    backup: normalizeBackupConfig(cleaned.backup),
     viewMode: normalizeViewMode(cleaned.viewMode),
     density: normalizeDensity(cleaned.density),
     reducedMotion: typeof cleaned.reducedMotion === 'boolean' ? cleaned.reducedMotion : defaults.reducedMotion,
@@ -1306,6 +1307,9 @@ function writeConfigLocked(input, opts = {}, { replace = false, target: lockedTa
       const mergedInput = { ...existing, ...cleanPatch };
       if (Object.hasOwn(cleanPatch, 'ui') && cleanPatch.ui && typeof cleanPatch.ui === 'object' && !Array.isArray(cleanPatch.ui)) {
         mergedInput.ui = mergeUiObjects(existing.ui, cleanPatch.ui);
+      }
+      if (Object.hasOwn(cleanPatch, 'backup') && cleanPatch.backup && typeof cleanPatch.backup === 'object' && !Array.isArray(cleanPatch.backup)) {
+        mergedInput.backup = mergeBackupConfig(existing.backup, cleanPatch.backup);
       }
       next = normalizeConfig(mergedInput);
     }

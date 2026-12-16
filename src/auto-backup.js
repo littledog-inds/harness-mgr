@@ -5,6 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import {
+  computeBackupScope,
+  computeCompatibleBackupScopes,
   createPreMutationBackup,
   createPreMutationBackupAsync,
   discoverBackupTargetsDetailed,
@@ -19,8 +21,11 @@ import {
   MAX_FILE_BYTES,
   MAX_SKILL_DIR_BYTES,
   MAX_STORE_BYTES,
+  resolveBackupPolicy,
   tryWithBackupStoreLock,
 } from './backup.js';
+import { CAPTURE_FAILURE_REASONS as CAPTURE_FAILURES, DESIGNED_EXCLUSION_REASONS as DESIGNED_EXCLUSIONS, HARNESS_PATH_SEGMENTS } from './backup-policy.js';
+import { isBinaryBufferForBackup } from './backup-catalog-helpers.js';
 import { getConfigPath, loadConfigStrict } from './config.js';
 import { isMissingPathError, writeFileAtomic } from './fs-safe.js';
 import { isRemoteOrWslUncPath } from './ecosystem/shared.js';
@@ -36,11 +41,7 @@ const MAX_STATE_BYTES = 4 * 1024 * 1024;
 const MAX_SCOPES = 8;
 /** Profiles past `MAX_SCOPES` keep only their cooldown metadata, which is tiny. */
 const MAX_COOLDOWNS = 256;
-/** Skips that mean content was missed, as opposed to files excluded by design. */
-const CAPTURE_FAILURES = new Set(['changed-identity', 'read-error', 'store-cap', 'walk-limit', 'max-depth', 'exceeds-dir-cap', 'exceeds-size-cap', 'not-found']);
 const HOUR_MS = 3_600_000;
-/** Harness trees always hold some of these (`.DS_Store`, token files); they never block a change. */
-const DESIGNED_EXCLUSIONS = new Set(['binary', 'ephemeral-cache', 'protected-auth']);
 /** A leftover tree about to be deleted must not crowd real snapshots out of the store. */
 const MAX_CLEAN_SNAPSHOT_BYTES = 5 * 1024 * 1024;
 /** How long a synchronous pre-mutation backup waits for a store lock that another backup holds. */
@@ -50,15 +51,7 @@ const MAX_SCAN_BYTES = 4 * MAX_STORE_BYTES;
 
 /** Profiles can share one store (`HM_BACKUP_DIR`), so state is keyed by what each one watches. */
 export function stateScope(opts = {}) {
-  const roots = [
-    path.resolve(opts.homeDir || os.homedir()),
-    path.dirname(getConfigPath(configOpts(opts))),
-    opts.xdgConfigHome || (opts.homeDir ? '' : process.env.XDG_CONFIG_HOME || ''),
-    opts.appData || (opts.homeDir ? '' : process.env.APPDATA || ''),
-    opts.localAppData || (opts.homeDir ? '' : process.env.LOCALAPPDATA || ''),
-    effectiveCodexHome(opts) || '',
-  ];
-  return crypto.createHash('sha256').update(roots.join('\0')).digest('hex').slice(0, 16);
+  return computeBackupScope(opts);
 }
 
 function configOpts(opts) {
@@ -185,7 +178,7 @@ function captureWarning(skipped, retentionWarning, codexHome = null) {
 }
 
 /** `isLink` is the scan's `lstat` verdict: a link is never opened, even if `readlink` fails on it. */
-async function hashFile(p, chunk, isLink) {
+async function hashFile(p, chunk, isLink, category = null) {
   let handle;
   try {
     if (isLink) return `link:${fs.readlinkSync(p)}`;
@@ -202,7 +195,7 @@ async function hashFile(p, chunk, isLink) {
     while (length <= MAX_FILE_BYTES) {
       const { bytesRead } = await handle.read(chunk, 0, chunk.length, null);
       if (bytesRead === 0) return hash.digest('hex');
-      if (length === 0 && isBinaryBuffer(chunk.subarray(0, bytesRead))) return 'skip:binary';
+      if (length === 0 && isBinaryBufferForBackup(chunk.subarray(0, bytesRead), isBinaryBuffer, p, category, { partial: true })) return 'skip:binary';
       length += bytesRead;
       hash.update(chunk.subarray(0, bytesRead));
     }
@@ -237,13 +230,13 @@ async function scanWatched(opts, state) {
   const chunk = Buffer.alloc(64 * 1024); // reused: files are hashed one at a time
   const tree = crypto.createHash('sha256');
   const homeDir = path.resolve(opts.homeDir || os.homedir());
-  const maxScanBytes = opts.maxScanBytes ?? MAX_SCAN_BYTES;
+  const policyCapBytes = resolveBackupPolicy(opts).maxStoreBytes;
+  const maxScanBytes = opts.maxScanBytes ?? Math.max(MAX_SCAN_BYTES, 4 * policyCapBytes);
   const groupBytes = new Map();
-  let scannedBytes = 0;
-  let captured = 0;
+  const maxEntries = Number.isFinite(Number(opts.maxSnapshotEntries)) && Number(opts.maxSnapshotEntries) >= 1 ? Math.floor(Number(opts.maxSnapshotEntries)) : MAX_AUTO_SNAPSHOT_ENTRIES;
+  let scannedBytes = 0, captured = 0, entryCap = 0;
   const treeParts = [];
-  // Discovery order, because capture applies its limits in that order.
-  for (const { path: file, groupDir } of targets) {
+  for (const { path: file, groupDir, category, shellProfile } of targets) {
     if (opts.signal?.aborted) return null;
     const sig = watch(file);
     const entry = Object.hasOwn(cached, file) ? cached[file] : null;
@@ -255,13 +248,14 @@ async function scanWatched(opts, state) {
     // Capture stores a link without charging its bytes.
     const readable = !stat?.isSymbolicLink() && size <= MAX_FILE_BYTES;
     let hash;
-    if (captured >= MAX_AUTO_SNAPSHOT_ENTRIES || (groupDir && readable && used + size > MAX_SKILL_DIR_BYTES)) {
+    if (captured >= maxEntries || (groupDir && readable && used + size > MAX_SKILL_DIR_BYTES)) {
+      if (captured >= maxEntries) entryCap = maxEntries;
       hash = 'skip:cap'; // capture omits it too
     } else if (readable && scannedBytes + size > maxScanBytes) {
       hash = `stat:${sig[1]}:${sig[2]}:${sig[3]}`; // not read, but a change is still noticed
     } else {
       const reusable = prev && sameStat([file, ...prev], sig) && !/^(skip:cap$|stat:)/.test(prev[3]);
-      hash = reusable ? prev[3] : await hashFile(file, chunk, stat?.isSymbolicLink() === true);
+      hash = reusable ? prev[3] : await hashFile(file, chunk, stat?.isSymbolicLink() === true, shellProfile ? 'shell-profile' : category || null);
       const refusedLink = hash.startsWith('link:') && !isCapturableLink(file, hash.slice(5), opts);
       // Never stored, so retargeting it is nothing to back up.
       if (refusedLink) hash = 'skip:link';
@@ -284,7 +278,7 @@ async function scanWatched(opts, state) {
   }
   if (opts.signal?.aborted) return null;
   for (const [, part] of treeParts.sort(([a], [b]) => (a < b ? -1 : 1))) tree.update(part);
-  return { signature: [...watched.values()], hashes, treeHash: tree.digest('hex'), unreadable, skipped };
+  return { signature: [...watched.values()], hashes, treeHash: tree.digest('hex'), entryCap, unreadable, skipped };
 }
 
 function isInCooldown(state, nowMs, intervalHours) {
@@ -292,11 +286,27 @@ function isInCooldown(state, nowMs, intervalHours) {
   return last > 0 && nowMs >= last && nowMs - last < intervalHours * HOUR_MS;
 }
 
+const readScopeState = (storeDir, opts) => { const scopes = readScopes(storeDir); for (const k of computeCompatibleBackupScopes(opts)) if (scopes[k]) return scopes[k]; return null; };
+
+const resolveLocalAutoStoreDir = (opts) => { const raw = typeof opts.backupDir === 'string' && opts.backupDir ? opts.backupDir : (!opts.configDir ? process.env.HM_BACKUP_DIR || '' : ''); if (raw && isRemoteOrWslUncPath(raw)) return null; const s = getBackupStoreDir(opts); return isRemoteOrWslUncPath(s) ? null : s; };
+
+/** Fast read-only cooldown check for CLI periodic auto-backup (#647). Never locks or throws. */
+export function isAutoBackupDue(opts = {}) {
+  try {
+    const config = opts.config && typeof opts.config === 'object' ? opts.config : loadConfigStrict(configOpts(opts));
+    if (!config) return { due: false, reason: 'error' };
+    if (config.autoBackupEnabled === false) return { due: false, reason: 'disabled' };
+    const storeDir = resolveLocalAutoStoreDir(opts);
+    if (!storeDir) return { due: false, reason: 'error' };
+    return isInCooldown(readScopeState(storeDir, opts), Number.isFinite(opts.nowMs) ? opts.nowMs : Date.now(), config.autoBackupIntervalHours) ? { due: false, reason: 'cooldown' } : { due: true, reason: 'due' };
+  } catch { return { due: false, reason: 'error' }; }
+}
+
 /**
  * Periodic snapshot: cooldown, then a stat-only signature check, then a content-hash comparison,
  * and only then a deduplicated snapshot. Never waits for the store lock and never throws.
  *
- * @param {Record<string, any>} [opts] `homeDir`, `configDir`, `signal`, `nowMs`; `createSnapshot` for tests.
+ * @param {Record<string, any>} [opts] `homeDir`, `configDir`, `signal`, `nowMs`, `force`; `createSnapshot` for tests.
  * @returns {Promise<{ status: string, snapshotId?: string, newBlobCount?: number, signatureMs?: number, error?: string, warning?: string }>}
  *   `status` is `created`, `unchanged`, `cooldown`, `disabled`, `locked`, `aborted`, or `error`.
  * @feature backup-store
@@ -309,31 +319,34 @@ export async function runAutoBackup(opts = {}) {
     // The defaults would silently override an opt-out recorded in that file.
     if (!config) return { status: 'error', error: 'config.json cannot be read; automatic backup skipped' };
     if (config.autoBackupEnabled === false) return { status: 'disabled' };
+    const force = opts.force === true;
     const nowMs = Number.isFinite(opts.nowMs) ? opts.nowMs : Date.now();
-    const storeDir = getBackupStoreDir(opts);
+    const storeDir = resolveLocalAutoStoreDir(opts);
+    if (!storeDir) return { status: 'error', error: 'Refused remote SMB or WSL UNC backup store path' };
     const started = performance.now();
     const scope = stateScope(opts);
-    const state = readScopes(storeDir)[scope] || null;
-    if (isInCooldown(state, nowMs, config.autoBackupIntervalHours)) return { status: 'cooldown' };
-    if (state?.signature && snapshotStillStored(storeDir, state) && (await signatureUnchanged(state.signature, opts.signal))) {
+    const policyVersion = `2:shell=${resolveBackupPolicy({ ...opts, config }).includeShellProfiles ? 1 : 0}`;
+    const maxEntries = Number.isFinite(Number(opts.maxSnapshotEntries)) && Number(opts.maxSnapshotEntries) >= 1 ? Math.floor(Number(opts.maxSnapshotEntries)) : MAX_AUTO_SNAPSHOT_ENTRIES;
+    const state = readScopeState(storeDir, opts);
+    if (!force && isInCooldown(state, nowMs, config.autoBackupIntervalHours)) return { status: 'cooldown' };
+    if (state?.policyVersion === policyVersion && !state?.incomplete && (!state?.entryCap || state.entryCap === maxEntries) && state?.signature && snapshotStillStored(storeDir, state) && (await signatureUnchanged(state.signature, opts.signal))) {
       return { status: 'unchanged', signatureMs: performance.now() - started };
     }
 
     const res = await tryWithBackupStoreLock(opts, async ({ createSnapshot }) => {
-      // Re-read under the lock: another process may have just finished the same work.
-      const current = readScopes(storeDir)[scope] || null;
-      if (isInCooldown(current, nowMs, config.autoBackupIntervalHours)) return { status: 'cooldown' };
-      const scanned = await scanWatched(opts, current);
+      const current = readScopeState(storeDir, opts);
+      if (!force && isInCooldown(current, nowMs, config.autoBackupIntervalHours)) return { status: 'cooldown' };
+      const scanned = await scanWatched(opts, current?.policyVersion === policyVersion ? current : null);
       if (!scanned) return { status: 'aborted' };
       const { unreadable, skipped: undiscovered, ...scan } = scanned;
       const unread = Object.keys(scan.hashes).filter((p) => String(scan.hashes[p][3]).startsWith('error:'));
       markPending(scan, new Set([...unread, ...unreadable.map((s) => s.path)]));
       const stored = snapshotStillStored(storeDir, current);
-      const save = (lastSnapshotAt, snapshotId = current?.snapshotId) => {
-        const next = { ...scan, lastSnapshotAt, snapshotId };
+      const save = (lastSnapshotAt, snapshotId = current?.snapshotId, incomplete = false, cap = scan.entryCap) => {
+        const next = { ...scan, entryCap: cap, policyVersion, lastSnapshotAt, snapshotId, ...(incomplete ? { incomplete: true } : {}) };
         if (JSON.stringify(next) !== JSON.stringify(current)) writeState(storeDir, scope, next);
       };
-      if (stored && current?.treeHash === scan.treeHash) {
+      if (stored && !current?.incomplete && current?.policyVersion === policyVersion && (current?.entryCap || 0) === scan.entryCap && current?.treeHash && current.treeHash === scan.treeHash) {
         save(current.lastSnapshotAt);
         return { status: 'unchanged', ...captureWarning(undiscovered, null, effectiveCodexHome(opts)) };
       }
@@ -359,9 +372,12 @@ export async function runAutoBackup(opts = {}) {
           : { status: 'error', error: snap?.error || 'Backup failed' };
       }
       const skipped = snap.snapshot ? snap.snapshot.skipped : snap.skipped;
-      const missed = new Set((skipped || []).filter((s) => s.reason === 'read-error' || s.reason === 'not-found').map((s) => s.path));
-      if (missed.size > 0) {
-        markPending(scan, missed);
+      const missed = new Set(
+        (skipped || []).filter((s) => s.reason === 'read-error' || s.reason === 'not-found' || s.reason === 'store-cap').map((s) => s.path)
+      );
+      const isStoreCapIncomplete = Boolean(snap.storeCapExhausted || (skipped || []).some((s) => s.reason === 'store-cap'));
+      if (missed.size > 0 || isStoreCapIncomplete) {
+        if (missed.size > 0) markPending(scan, missed);
         scan.treeHash = null;
       }
       if (!snap.snapshot) {
@@ -396,7 +412,7 @@ export async function runAutoBackup(opts = {}) {
         markPending(scan, new Set([...[...stale, ...reclassified].map((e) => e.path), ...omitted]));
         scan.treeHash = null;
       }
-      save(nowMs, snap.snapshot.id);
+      save(nowMs, snap.snapshot.id, isStoreCapIncomplete, (snap.entryCapReached || (skipped || []).some((s) => s.reason === 'entry-cap')) ? (scan.entryCap || maxEntries) : 0);
       return {
         status: 'created',
         snapshotId: snap.snapshot.id,
@@ -418,29 +434,17 @@ function effectiveCodexHome(opts) {
   return localCodexHome(opts);
 }
 
-const HARNESS_PATH_SEGMENTS = {
-  claude: ['.claude', '.claude.json', 'claude'],
-  codex: ['.codex'],
-  opencode: ['opencode'],
-  gemini: ['.gemini'],
-  antigravity: ['.gemini'],
-  hermes: ['.hermes', 'hermes'],
-  pi: ['.pi'],
-  cursor: ['.cursor'],
-  grok: ['.grok'],
-};
-
 /**
  * Configs, instructions, and hooks that mutating `harnessIds` could touch. An unrecognized or empty
  * id list covers every harness, so nothing is silently left out.
  */
 export function harnessBackupTargets(harnessIds = [], opts = {}) {
-  return selectHarnessTargets(discoverBackupTargetsDetailed({ ...opts, skipSkills: true }), harnessIds, opts);
+  return selectHarnessTargets(discoverBackupTargetsDetailed({ ...opts, skipSkills: true, includeShellProfiles: false }), harnessIds, opts);
 }
 
 /** `harnessBackupTargets` without blocking the event loop: the TUI stays responsive while it walks. */
 export async function harnessBackupTargetsAsync(harnessIds = [], opts = {}) {
-  const found = await discoverBackupTargetsDetailedAsync({ ...opts, skipSkills: true });
+  const found = await discoverBackupTargetsDetailedAsync({ ...opts, skipSkills: true, includeShellProfiles: false });
   return selectHarnessTargets(found, harnessIds, opts);
 }
 

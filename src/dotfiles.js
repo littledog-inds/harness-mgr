@@ -31,10 +31,22 @@ import {
   redactCliArgCredentials,
 } from './redaction.js';
 import {
-  isProtectedAuthFile,
   isRemoteOrWslUncPath,
   parseJsoncSafe,
 } from './ecosystem/shared.js';
+import {
+  AUTH_DIR_SEGMENTS,
+  EPHEMERAL_CACHE_BASENAMES,
+  EXCLUDED_DIR_SEGMENTS,
+  PORTABLE_DIR_SPECS,
+  PORTABLE_FILE_SPECS,
+  SKILL_NAMESPACE_NAMES,
+  SQLITE_OR_HISTORY_BASENAMES,
+  STATE_OR_HISTORY_DIR_SEGMENTS,
+  classifyPolicyPathExclusion,
+  classifyWalkedDirExclusion,
+  isProtectedBackupAuthPath,
+} from './backup-policy.js';
 import { computeLineDiff, renderUnifiedDiff } from './diff.js';
 
 // `src/backup.js` and `src/scanner.js` are outside `jsconfig.typecheck.json` (they pull in
@@ -44,9 +56,9 @@ const BACKUP_CREATED_MOD_URL = new URL('./backup-created-file.js', import.meta.u
 const SCANNER_MOD_URL = new URL('./scanner.js', import.meta.url);
 /** @type {Record<string, any>} */
 const {
-  isProtectedBackupAuthPath,
   isBinaryBuffer,
   createPreMutationBackup,
+  localCodexHome,
   publishDotfilesCreations,
   resolveBackupConfigDir,
   getBackupStoreDir,
@@ -78,59 +90,6 @@ const DOTFILES_LOCK_STALE_MS = 10 * 60 * 1000;
 const DOTFILES_RECLAIM_GUARD_STALE_MS = 30 * 1000;
 const MAX_EXPORT_DIR_BYTES = 32 * 1024 * 1024; // aggregate redacted bytes buffered per exported directory
 const MAX_BACKUP_COVERAGE_ENTRIES = 5000;
-
-const EXCLUDED_DIR_SEGMENTS = new Set([
-  '.git',
-  'node_modules',
-  '.ssh',
-  '.gnupg',
-  'sessions',
-  'session',
-  'history',
-  'transcripts',
-  'cache',
-  'caches',
-  'logs',
-  'backups',
-  'registry-cache',
-  'telemetry',
-  'blobs',
-  'snapshots',
-]);
-
-const STATE_OR_HISTORY_DIR_SEGMENTS = new Set([
-  'sessions',
-  'session',
-  'history',
-  'transcripts',
-  'telemetry',
-]);
-
-const AUTH_DIR_SEGMENTS = new Set(['.ssh', '.gnupg']);
-
-const SQLITE_OR_HISTORY_EXT_RE =
-  /\.(?:sqlite|sqlite3|sqlite-wal|sqlite-shm|db|db-wal|db-shm|ldb|vscdb|log|jsonl)$/i;
-
-const SQLITE_OR_HISTORY_BASENAMES = new Set([
-  'history.jsonl',
-  'history.json',
-  'sessions.json',
-  'state.json',
-  'state.vscdb',
-  'state.vscdb.backup',
-  'dotfiles-state.json',
-  'hm-dotfiles.json',
-]);
-
-const EPHEMERAL_CACHE_BASENAMES = new Set([
-  'version-cache.json',
-  'wsl-cache.json',
-  'self-update-cache.json',
-  'registry-cache.json',
-]);
-
-const BINARY_EXT_RE =
-  /\.(?:exe|dll|so|dylib|bin|node|wasm|o|obj|a|lib|zip|tar|gz|bz2|xz|7z|png|jpe?g|gif|webp|ico|pdf|mp3|mp4|wav|mov|avi|pyc|pyo|class|jar)$/i;
 
 const SECRET_JSON_KEY_RE =
   /^(?!has[_-]?auth$)[A-Za-z0-9_.-]{0,48}(?:api[_-]?keys?|access[_-]?tokens?|refresh[_-]?tokens?|auth[_-]?tokens?|id[_-]?tokens?|session[_-]?tokens?|security[_-]?tokens?|secret[_-]?access[_-]?keys?|access[_-]?keys?(?:[_-]?id)?|secret[_-]?keys?|client[_-]?secrets?|private[_-]?keys?|signing[_-]?keys?|signing[_-]?secrets?|webhook[_-]?secrets?|subscription[_-]?keys?|passwords?|passwd|pwd|tokens?|secrets?|credentials?|authorization|_?auth|set[_-]?cookie|cookies?)$/i;
@@ -208,412 +167,13 @@ const SYMLINK_FALLBACK_CODES = new Set(['EPERM', 'EACCES', 'ENOTSUP', 'ENOSYS', 
  * @property {string} xdgConfigHome
  * @property {string} appData
  * @property {string} localAppData
+ * @property {string | null} codexHome
+ * @property {string} [oneDriveDir]
+ * @property {string} [documentsDir]
  * @property {string} platform
  * @property {boolean} isWin
  * @property {typeof fs} fsOps
  */
-
-/**
- * @typedef {Object} PortableFileSpec
- * @property {string} repoRel
- * @property {string | null} mirrorRel
- * @property {DotfileCategory} category
- * @property {boolean} redactTemplate
- * @property {(env: DotfileEnv) => string} resolveHostPath
- * @property {string | null} wslRel
- */
-
-/**
- * @typedef {Object} PortableDirSpec
- * @property {string} repoRel
- * @property {string | null} mirrorRel
- * @property {DotfileCategory} category
- * @property {DotfileEntryKind} entryKind
- * @property {boolean} redactTemplate
- * @property {(env: DotfileEnv) => string} resolveHostDir
- * @property {string | null} wslRel
- */
-
-/** @type {readonly PortableFileSpec[]} */
-const PORTABLE_FILE_SPECS = Object.freeze([
-  // Rules / Instructions
-  {
-    repoRel: 'rules/claude/CLAUDE.md',
-    mirrorRel: '.claude/CLAUDE.md',
-    category: 'rules',
-    redactTemplate: false,
-    resolveHostPath: (env) => path.join(env.homeDir, '.claude', 'CLAUDE.md'),
-    wslRel: '.claude/CLAUDE.md',
-  },
-  {
-    repoRel: 'rules/codex/AGENTS.md',
-    mirrorRel: '.codex/AGENTS.md',
-    category: 'rules',
-    redactTemplate: false,
-    resolveHostPath: (env) => path.join(env.homeDir, '.codex', 'AGENTS.md'),
-    wslRel: '.codex/AGENTS.md',
-  },
-  {
-    repoRel: 'rules/agents/AGENTS.md',
-    mirrorRel: '.agents/AGENTS.md',
-    category: 'rules',
-    redactTemplate: false,
-    resolveHostPath: (env) => path.join(env.homeDir, '.agents', 'AGENTS.md'),
-    wslRel: '.agents/AGENTS.md',
-  },
-  {
-    repoRel: 'rules/gemini/GEMINI.md',
-    mirrorRel: '.gemini/GEMINI.md',
-    category: 'rules',
-    redactTemplate: false,
-    resolveHostPath: (env) => path.join(env.homeDir, '.gemini', 'GEMINI.md'),
-    wslRel: '.gemini/GEMINI.md',
-  },
-  {
-    repoRel: 'rules/opencode/AGENTS.md',
-    mirrorRel: '.config/opencode/AGENTS.md',
-    category: 'rules',
-    redactTemplate: false,
-    resolveHostPath: (env) => path.join(env.xdgConfigHome, 'opencode', 'AGENTS.md'),
-    wslRel: '.config/opencode/AGENTS.md',
-  },
-  {
-    repoRel: 'rules/hermes/SOUL.md',
-    mirrorRel: '.hermes/SOUL.md',
-    category: 'rules',
-    redactTemplate: false,
-    resolveHostPath: (env) => path.join(env.homeDir, '.hermes', 'SOUL.md'),
-    wslRel: '.hermes/SOUL.md',
-  },
-  {
-    repoRel: 'rules/hermes/USER.md',
-    mirrorRel: '.hermes/USER.md',
-    category: 'rules',
-    redactTemplate: false,
-    resolveHostPath: (env) => path.join(env.homeDir, '.hermes', 'USER.md'),
-    wslRel: '.hermes/USER.md',
-  },
-  {
-    repoRel: 'rules/hermes/MEMORY.md',
-    mirrorRel: '.hermes/MEMORY.md',
-    category: 'rules',
-    redactTemplate: false,
-    resolveHostPath: (env) => path.join(env.homeDir, '.hermes', 'MEMORY.md'),
-    wslRel: '.hermes/MEMORY.md',
-  },
-
-  // Non-secret Configs & Redacted MCP Templates
-  {
-    repoRel: 'configs/hm/config.json',
-    mirrorRel: null,
-    category: 'configs',
-    redactTemplate: true,
-    resolveHostPath: (env) => path.join(env.configDir, 'config.json'),
-    wslRel: '.config/harness-mgr/config.json',
-  },
-  {
-    repoRel: 'configs/claude/settings.json',
-    mirrorRel: '.claude/settings.json',
-    category: 'configs',
-    redactTemplate: true,
-    resolveHostPath: (env) => path.join(env.homeDir, '.claude', 'settings.json'),
-    wslRel: '.claude/settings.json',
-  },
-  {
-    repoRel: 'configs/claude/keybindings.json',
-    mirrorRel: '.claude/keybindings.json',
-    category: 'configs',
-    redactTemplate: true,
-    resolveHostPath: (env) => path.join(env.homeDir, '.claude', 'keybindings.json'),
-    wslRel: '.claude/keybindings.json',
-  },
-  {
-    repoRel: 'configs/codex/config.toml',
-    mirrorRel: '.codex/config.toml',
-    category: 'configs',
-    redactTemplate: true,
-    resolveHostPath: (env) => path.join(env.homeDir, '.codex', 'config.toml'),
-    wslRel: '.codex/config.toml',
-  },
-  {
-    repoRel: 'configs/opencode/opencode.json',
-    mirrorRel: '.config/opencode/opencode.json',
-    category: 'configs',
-    redactTemplate: true,
-    resolveHostPath: (env) => path.join(env.xdgConfigHome, 'opencode', 'opencode.json'),
-    wslRel: '.config/opencode/opencode.json',
-  },
-  {
-    repoRel: 'configs/opencode/opencode.jsonc',
-    mirrorRel: '.config/opencode/opencode.jsonc',
-    category: 'configs',
-    redactTemplate: true,
-    resolveHostPath: (env) => path.join(env.xdgConfigHome, 'opencode', 'opencode.jsonc'),
-    wslRel: '.config/opencode/opencode.jsonc',
-  },
-  {
-    repoRel: 'configs/opencode/tui.json',
-    mirrorRel: '.config/opencode/tui.json',
-    category: 'configs',
-    redactTemplate: true,
-    resolveHostPath: (env) => path.join(env.xdgConfigHome, 'opencode', 'tui.json'),
-    wslRel: '.config/opencode/tui.json',
-  },
-  {
-    repoRel: 'configs/gemini/settings.json',
-    mirrorRel: '.gemini/settings.json',
-    category: 'configs',
-    redactTemplate: true,
-    resolveHostPath: (env) => path.join(env.homeDir, '.gemini', 'settings.json'),
-    wslRel: '.gemini/settings.json',
-  },
-  {
-    repoRel: 'configs/gemini/antigravity/mcp_config.json',
-    mirrorRel: '.gemini/antigravity/mcp_config.json',
-    category: 'configs',
-    redactTemplate: true,
-    resolveHostPath: (env) => path.join(env.homeDir, '.gemini', 'antigravity', 'mcp_config.json'),
-    wslRel: '.gemini/antigravity/mcp_config.json',
-  },
-  {
-    repoRel: 'configs/gemini/antigravity-cli/settings.json',
-    mirrorRel: '.gemini/antigravity-cli/settings.json',
-    category: 'configs',
-    redactTemplate: true,
-    resolveHostPath: (env) => path.join(env.homeDir, '.gemini', 'antigravity-cli', 'settings.json'),
-    wslRel: '.gemini/antigravity-cli/settings.json',
-  },
-  {
-    repoRel: 'configs/gemini/antigravity-cli/config.json',
-    mirrorRel: '.gemini/antigravity-cli/config.json',
-    category: 'configs',
-    redactTemplate: true,
-    resolveHostPath: (env) => path.join(env.homeDir, '.gemini', 'antigravity-cli', 'config.json'),
-    wslRel: '.gemini/antigravity-cli/config.json',
-  },
-  {
-    repoRel: 'configs/hermes/config.yaml',
-    mirrorRel: '.hermes/config.yaml',
-    category: 'configs',
-    redactTemplate: true,
-    resolveHostPath: (env) => path.join(env.homeDir, '.hermes', 'config.yaml'),
-    wslRel: '.hermes/config.yaml',
-  },
-  {
-    repoRel: 'configs/pi/settings.json',
-    mirrorRel: '.pi/agent/settings.json',
-    category: 'configs',
-    redactTemplate: true,
-    resolveHostPath: (env) => path.join(env.homeDir, '.pi', 'agent', 'settings.json'),
-    wslRel: '.pi/agent/settings.json',
-  },
-  {
-    repoRel: 'configs/cursor/mcp.json',
-    mirrorRel: '.cursor/mcp.json',
-    category: 'configs',
-    redactTemplate: true,
-    resolveHostPath: (env) => path.join(env.homeDir, '.cursor', 'mcp.json'),
-    wslRel: '.cursor/mcp.json',
-  },
-  {
-    repoRel: 'configs/cursor/cli-config.json',
-    mirrorRel: '.cursor/cli-config.json',
-    category: 'configs',
-    redactTemplate: true,
-    resolveHostPath: (env) => path.join(env.homeDir, '.cursor', 'cli-config.json'),
-    wslRel: '.cursor/cli-config.json',
-  },
-  {
-    repoRel: 'configs/grok/config.json',
-    mirrorRel: '.grok/config.json',
-    category: 'configs',
-    redactTemplate: true,
-    resolveHostPath: (env) => path.join(env.homeDir, '.grok', 'config.json'),
-    wslRel: '.grok/config.json',
-  },
-
-  // Hooks single-file configs
-  {
-    repoRel: 'hooks/cursor/hooks.json',
-    mirrorRel: '.cursor/hooks.json',
-    category: 'hooks',
-    redactTemplate: true,
-    resolveHostPath: (env) => path.join(env.homeDir, '.cursor', 'hooks.json'),
-    wslRel: '.cursor/hooks.json',
-  },
-  {
-    repoRel: 'hooks/antigravity-cli/hooks.json',
-    mirrorRel: '.gemini/antigravity-cli/hooks.json',
-    category: 'hooks',
-    redactTemplate: true,
-    resolveHostPath: (env) => path.join(env.homeDir, '.gemini', 'antigravity-cli', 'hooks.json'),
-    wslRel: '.gemini/antigravity-cli/hooks.json',
-  },
-]);
-
-/** @type {readonly PortableDirSpec[]} */
-const PORTABLE_DIR_SPECS = Object.freeze([
-  // Skills (each immediate subdirectory is linked as a dir unit -> supports NTFS junctions on Windows)
-  {
-    repoRel: 'skills/agents',
-    mirrorRel: '.agents/skills',
-    category: 'skills',
-    entryKind: 'dir',
-    redactTemplate: false,
-    resolveHostDir: (env) => path.join(env.homeDir, '.agents', 'skills'),
-    wslRel: '.agents/skills',
-  },
-  {
-    repoRel: 'skills/claude',
-    mirrorRel: '.claude/skills',
-    category: 'skills',
-    entryKind: 'dir',
-    redactTemplate: false,
-    resolveHostDir: (env) => path.join(env.homeDir, '.claude', 'skills'),
-    wslRel: '.claude/skills',
-  },
-  {
-    repoRel: 'skills/codex',
-    mirrorRel: '.codex/skills',
-    category: 'skills',
-    entryKind: 'dir',
-    redactTemplate: false,
-    resolveHostDir: (env) => path.join(env.homeDir, '.codex', 'skills'),
-    wslRel: '.codex/skills',
-  },
-  {
-    repoRel: 'skills/gemini',
-    mirrorRel: '.gemini/antigravity/skills',
-    category: 'skills',
-    entryKind: 'dir',
-    redactTemplate: false,
-    resolveHostDir: (env) => path.join(env.homeDir, '.gemini', 'antigravity', 'skills'),
-    wslRel: '.gemini/antigravity/skills',
-  },
-  {
-    repoRel: 'skills/opencode',
-    mirrorRel: '.config/opencode/skills',
-    category: 'skills',
-    entryKind: 'dir',
-    redactTemplate: false,
-    resolveHostDir: (env) => path.join(env.xdgConfigHome, 'opencode', 'skills'),
-    wslRel: '.config/opencode/skills',
-  },
-  {
-    repoRel: 'skills/hermes',
-    mirrorRel: '.hermes/skills',
-    category: 'skills',
-    entryKind: 'dir',
-    redactTemplate: false,
-    resolveHostDir: (env) => path.join(env.homeDir, '.hermes', 'skills'),
-    wslRel: '.hermes/skills',
-  },
-  {
-    repoRel: 'skills/cursor',
-    mirrorRel: '.cursor/skills',
-    category: 'skills',
-    entryKind: 'dir',
-    redactTemplate: false,
-    resolveHostDir: (env) => path.join(env.homeDir, '.cursor', 'skills'),
-    wslRel: '.cursor/skills',
-  },
-
-  // Custom themes (JSON files inside <configDir>/themes)
-  {
-    repoRel: 'themes',
-    mirrorRel: null,
-    category: 'themes',
-    entryKind: 'file',
-    redactTemplate: true,
-    resolveHostDir: (env) => path.join(env.configDir, 'themes'),
-    wslRel: '.config/harness-mgr/themes',
-  },
-
-  // Hooks, commands, agents, plugins, rules directories
-  {
-    repoRel: 'hooks/claude/hooks',
-    mirrorRel: '.claude/hooks',
-    category: 'hooks',
-    entryKind: 'file',
-    redactTemplate: true,
-    resolveHostDir: (env) => path.join(env.homeDir, '.claude', 'hooks'),
-    wslRel: '.claude/hooks',
-  },
-  {
-    repoRel: 'hooks/claude/commands',
-    mirrorRel: '.claude/commands',
-    category: 'hooks',
-    entryKind: 'file',
-    redactTemplate: true,
-    resolveHostDir: (env) => path.join(env.homeDir, '.claude', 'commands'),
-    wslRel: '.claude/commands',
-  },
-  {
-    repoRel: 'hooks/claude/agents',
-    mirrorRel: '.claude/agents',
-    category: 'hooks',
-    entryKind: 'file',
-    redactTemplate: true,
-    resolveHostDir: (env) => path.join(env.homeDir, '.claude', 'agents'),
-    wslRel: '.claude/agents',
-  },
-  {
-    repoRel: 'hooks/opencode/commands',
-    mirrorRel: '.config/opencode/commands',
-    category: 'hooks',
-    entryKind: 'file',
-    redactTemplate: true,
-    resolveHostDir: (env) => path.join(env.xdgConfigHome, 'opencode', 'commands'),
-    wslRel: '.config/opencode/commands',
-  },
-  {
-    repoRel: 'hooks/opencode/agents',
-    mirrorRel: '.config/opencode/agents',
-    category: 'hooks',
-    entryKind: 'file',
-    redactTemplate: true,
-    resolveHostDir: (env) => path.join(env.xdgConfigHome, 'opencode', 'agents'),
-    wslRel: '.config/opencode/agents',
-  },
-  {
-    repoRel: 'hooks/opencode/plugins',
-    mirrorRel: '.config/opencode/plugins',
-    category: 'hooks',
-    entryKind: 'file',
-    redactTemplate: true,
-    resolveHostDir: (env) => path.join(env.xdgConfigHome, 'opencode', 'plugins'),
-    wslRel: '.config/opencode/plugins',
-  },
-  {
-    repoRel: 'hooks/gemini/commands',
-    mirrorRel: '.gemini/commands',
-    category: 'hooks',
-    entryKind: 'file',
-    redactTemplate: true,
-    resolveHostDir: (env) => path.join(env.homeDir, '.gemini', 'commands'),
-    wslRel: '.gemini/commands',
-  },
-  {
-    repoRel: 'hooks/antigravity-cli/hooks',
-    mirrorRel: '.gemini/antigravity-cli/hooks',
-    category: 'hooks',
-    entryKind: 'file',
-    redactTemplate: true,
-    resolveHostDir: (env) => path.join(env.homeDir, '.gemini', 'antigravity-cli', 'hooks'),
-    wslRel: '.gemini/antigravity-cli/hooks',
-  },
-  {
-    repoRel: 'hooks/antigravity-cli/rules',
-    mirrorRel: '.gemini/antigravity-cli/rules',
-    category: 'hooks',
-    entryKind: 'file',
-    redactTemplate: true,
-    resolveHostDir: (env) => path.join(env.homeDir, '.gemini', 'antigravity-cli', 'rules'),
-    wslRel: '.gemini/antigravity-cli/rules',
-  },
-]);
-
-const SKILL_NAMESPACE_NAMES = new Set(['agents', 'claude', 'codex', 'gemini', 'opencode', 'hermes', 'cursor']);
 
 /**
  * Convert a relative path to normalized POSIX forward-slash form.
@@ -914,6 +474,15 @@ export function resolveDotfilesEnv(opts = {}) {
         ? path.join(homeDir, 'AppData', 'Local')
         : process.env.LOCALAPPDATA || path.join(homeDir, 'AppData', 'Local');
 
+  const codexHome = localCodexHome(opts);
+  const oneDriveDir =
+    typeof opts.oneDriveDir === 'string' && opts.oneDriveDir.trim()
+      ? path.resolve(opts.oneDriveDir.trim())
+      : !hasExplicitHome && isWin && typeof process.env.OneDrive === 'string' && process.env.OneDrive.trim()
+        ? path.resolve(process.env.OneDrive.trim())
+        : '';
+  const documentsDir = typeof opts.documentsDir === 'string' && opts.documentsDir.trim() ? path.resolve(opts.documentsDir.trim()) : '';
+
   return {
     homeDir,
     configDir,
@@ -921,6 +490,9 @@ export function resolveDotfilesEnv(opts = {}) {
     xdgConfigHome,
     appData,
     localAppData,
+    codexHome,
+    ...(oneDriveDir ? { oneDriveDir } : {}),
+    ...(documentsDir ? { documentsDir } : {}),
     platform,
     isWin,
     fsOps,
@@ -1051,44 +623,7 @@ export function saveDotfilesState(state, expectedHash, opts = {}) {
  * @returns {string | null}
  */
 export function classifyDotfilePathExclusion(filePath) {
-  if (typeof filePath !== 'string' || !filePath.trim() || filePath.includes('\0')) {
-    return 'invalid-path';
-  }
-  if (isRemoteOrWslUncPath(filePath)) {
-    return 'remote-unc';
-  }
-  const normalized = filePath.replace(/\\/g, '/');
-  const segments = normalized
-    .split('/')
-    .filter(Boolean)
-    .map((s) => s.toLowerCase());
-
-  const base = path.basename(filePath).toLowerCase().trim();
-  if (!base) return 'invalid-path';
-
-  if (isProtectedBackupAuthPath(filePath) || isProtectedAuthFile(filePath)) {
-    return 'protected-auth';
-  }
-  if (base === '.env' || base.startsWith('.env.') || /\.(?:key|pem|p12|pfx|jks|keystore|kdbx|gpg|asc|pgp|ppk)$/i.test(base)) {
-    return 'protected-auth';
-  }
-
-  for (const seg of segments) {
-    if (AUTH_DIR_SEGMENTS.has(seg)) return 'protected-auth';
-    if (STATE_OR_HISTORY_DIR_SEGMENTS.has(seg)) return 'sqlite-or-history';
-    if (EXCLUDED_DIR_SEGMENTS.has(seg)) return 'excluded-dir';
-  }
-
-  if (SQLITE_OR_HISTORY_BASENAMES.has(base) || SQLITE_OR_HISTORY_EXT_RE.test(base)) {
-    return 'sqlite-or-history';
-  }
-  if (EPHEMERAL_CACHE_BASENAMES.has(base)) {
-    return 'ephemeral-cache';
-  }
-  if (BINARY_EXT_RE.test(base)) {
-    return 'binary';
-  }
-  return null;
+  return classifyPolicyPathExclusion(filePath, { excludeDotfilesManifest: true });
 }
 
 /**
@@ -2572,7 +2107,7 @@ export function resolveAllowlistedSourceRelPath(rawRel, env) {
  */
 function isWithinHostRoots(candidatePath, env) {
   if (!candidatePath || isRemoteOrWslUncPath(candidatePath)) return false;
-  const roots = [env.homeDir, env.configDir, env.xdgConfigHome, env.appData, env.localAppData].filter(Boolean);
+  const roots = [env.homeDir, env.configDir, env.xdgConfigHome, env.appData, env.localAppData, env.codexHome].filter(Boolean);
   if (!roots.some((root) => isPathInsideDir(candidatePath, root, env.platform))) return false;
   // Physical check: a symlinked parent (e.g. `~/.claude -> /elsewhere`) must not move the target out of the host roots.
   const physLeaf = resolvePhysicalLeafPath(candidatePath, env.fsOps);
@@ -2592,14 +2127,15 @@ function isWithinHostRoots(candidatePath, env) {
  * @returns {string[]}
  */
 function getApprovedReferentRoots(env, opts = {}) {
-  const lexical = [env.homeDir, env.configDir, env.xdgConfigHome, env.appData, env.localAppData];
+  const lexical = [env.homeDir, env.configDir, env.xdgConfigHome, env.appData, env.localAppData, env.codexHome];
   const tracked = loadDotfilesState(opts).sourceDir;
   if (tracked && !isRemoteOrWslUncPath(tracked)) lexical.push(tracked);
   const roots = [];
   for (const root of lexical) {
-    if (!root) continue;
+    if (!root || isProtectedBackupAuthPath(root)) continue;
     const phys = resolvePhysicalPath(root, env.fsOps);
-    if (phys && !roots.includes(phys)) roots.push(phys);
+    if (!phys || isProtectedBackupAuthPath(phys)) continue;
+    if (!roots.includes(phys)) roots.push(phys);
   }
   return roots.sort((a, b) => b.length - a.length);
 }
@@ -2614,9 +2150,11 @@ function getApprovedReferentRoots(env, opts = {}) {
  * @returns {{ ok: true, realPath: string } | { ok: false, reason: string }}
  */
 function resolveApprovedReferent(hostPath, env, approvedRoots) {
+  if (isProtectedBackupAuthPath(hostPath)) return { ok: false, reason: 'protected-auth' };
   const real = realpathSafe(hostPath, env.fsOps);
   if (!real) return { ok: false, reason: lstatSafe(hostPath, env.fsOps) ? 'broken-symlink' : 'not-found' };
   if (isRemoteOrWslUncPath(real)) return { ok: false, reason: 'remote-unc' };
+  if (isProtectedBackupAuthPath(real)) return { ok: false, reason: 'protected-auth' };
   const root = approvedRoots.find((r) => isPathInsideDir(real, r, env.platform));
   if (!root) return { ok: false, reason: 'symlink-escape' };
   const tail = path.relative(root, real);
@@ -2676,6 +2214,7 @@ export function discoverHostDotfiles(opts = {}) {
   const auditDirs = [
     path.join(env.homeDir, '.claude'),
     path.join(env.homeDir, '.codex'),
+    ...(env.codexHome ? [env.codexHome] : []),
     path.join(env.homeDir, '.gemini'),
     path.join(env.homeDir, '.cursor'),
     path.join(env.homeDir, '.hermes'),
@@ -2758,6 +2297,11 @@ export function discoverHostDotfiles(opts = {}) {
       for (const child of children) {
         if (!isSafeRelativePath(child)) continue;
         const childPath = path.join(hostDir, child);
+        const childDirExcl = classifyWalkedDirExclusion(child, { parentDir: hostDir });
+        if (childDirExcl) {
+          recordExcluded(childPath, childDirExcl);
+          continue;
+        }
         const pathExcl = classifyDotfilePathExclusion(childPath);
         if (pathExcl) {
           recordExcluded(childPath, pathExcl);
@@ -3286,7 +2830,7 @@ function exactPathKey(p, env) {
  * @returns {string | null}
  */
 function classifyTargetProtection(targetPath, env) {
-  const roots = [env.homeDir, env.configDir, env.xdgConfigHome, env.appData, env.localAppData].filter(Boolean);
+  const roots = [env.homeDir, env.configDir, env.xdgConfigHome, env.appData, env.localAppData, env.codexHome].filter(Boolean);
   const physRoots = [];
   for (const root of roots) {
     const phys = resolvePhysicalPath(root, env.fsOps);
@@ -3811,7 +3355,11 @@ function runMandatoryPreMutationBackup(actionName, existingTargets, env, extra =
   }
   const res = backupFn(actionName, allTargets, {
     homeDir: env.homeDir, configDir: env.configDir, backupDir: env.backupDir,
-    xdgConfigHome: env.xdgConfigHome, appData: env.appData, localAppData: env.localAppData, extraAllowedRoots,
+    xdgConfigHome: env.xdgConfigHome, appData: env.appData, localAppData: env.localAppData,
+    ...(env.codexHome ? { codexHome: env.codexHome } : {}),
+    ...(env.oneDriveDir ? { oneDriveDir: env.oneDriveDir } : {}),
+    ...(env.documentsDir ? { documentsDir: env.documentsDir } : {}),
+    extraAllowedRoots,
     ...(absentTargets.length > 0 ? { expectedDotfilesCreations: absentTargets } : {}),
     ...(extra.managedLinkTargets?.length > 0 ? { managedLinkTargets: extra.managedLinkTargets } : {}),
     ...(extra.unmanagedTargets?.length > 0 ? { unmanagedDotfilesTargets: extra.unmanagedTargets } : {}),
@@ -4954,9 +4502,11 @@ const WSL_PROBE_PROTECTED_BASENAMES = new Set([
   'secring.gpg',
   'pubring.kbx',
   'trustdb.gpg',
+  'hm-dotfiles.json',
   ...SQLITE_OR_HISTORY_BASENAMES,
   ...EPHEMERAL_CACHE_BASENAMES,
 ]);
+const WSL_PROBE_EXCLUDED_REL_DIRS = ['.claude/skills/synced'];
 
 const WSL_EXE_UNRESOLVED = 'Unable to resolve wsl.exe under the authoritative Windows system root.';
 
@@ -5057,7 +4607,7 @@ const WSL_PROBE_BEGIN = '<<<HM_DOTFILES_PROBE_BEGIN>>>';
 const WSL_PROBE_END = '<<<HM_DOTFILES_PROBE_END>>>';
 const WSL_PROBE_SCRIPT_TEMPLATE = String.raw`
 const fs=require("fs"),path=require("path"),os=require("os"),crypto=require("crypto");
-const specs=__SPECS__,dirSpecs=__DIRS__,skipDirs=new Set(__SKIPDIRS__);
+const specs=__SPECS__,dirSpecs=__DIRS__,skipDirs=new Set(__SKIPDIRS__),skipRelDirs=new Set(__SKIPRELDIRS__);
 const skipNames=new Set(__SKIPNAMES__);
 const skipRes=[/^\.env(\..*)?$/i,/^\.(netrc|npmrc|pypirc)$/i,/^id_(rsa|ed25519|ecdsa|dsa)/i,
 /\.(key|pem|p12|pfx|jks|keystore|kdbx|gpg|asc|pgp|ppk)$/i,
@@ -5130,7 +4680,8 @@ for(const d of dirSpecs){
         try{lst=fs.lstatSync(abs);}catch(_){out.statuses[key]="unreadable";continue;}
         if(lst.isSymbolicLink())out.statuses[key]="symlink";
         else if(lst.isDirectory()){
-          if(skipDirs.has(name.toLowerCase())||cur.depth+1>__DEPTH__)out.statuses[key]="unreadable";
+          const wslRelDir=(d.wslRel+"/"+rel).toLowerCase();
+          if(skipDirs.has(name.toLowerCase())||skipRelDirs.has(wslRelDir)||cur.depth+1>__DEPTH__)out.statuses[key]="unreadable";
           else stack.push({abs,rel,depth:cur.depth+1});
         }
         else if(!lst.isFile()||skipFile.test(name))out.statuses[key]="unreadable";
@@ -5257,7 +4808,8 @@ export function buildWslDotfilesProbeScript() {
   const allowlistedDirs = PORTABLE_DIR_SPECS.filter((s) => Boolean(s.wslRel)).map(toProbeSpec);
   const script = WSL_PROBE_SCRIPT_TEMPLATE.replace('__SPECS__', () => JSON.stringify(allowlistedFiles))
     .replace('__DIRS__', () => JSON.stringify(allowlistedDirs))
-    .replace('__SKIPDIRS__', () => JSON.stringify([...EXCLUDED_DIR_SEGMENTS]))
+    .replace('__SKIPDIRS__', () => JSON.stringify([...new Set([...EXCLUDED_DIR_SEGMENTS, ...AUTH_DIR_SEGMENTS])]))
+    .replace('__SKIPRELDIRS__', () => JSON.stringify(WSL_PROBE_EXCLUDED_REL_DIRS))
     .replace('__SKIPNAMES__', () => JSON.stringify([...WSL_PROBE_PROTECTED_BASENAMES]))
     .replace('__BEGIN__', WSL_PROBE_BEGIN)
     .replace('__END__', WSL_PROBE_END)

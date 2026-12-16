@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { decodeBackupTextBuffer } from '../backup-catalog-helpers.js';
 import { parseShellProfile } from './mask.js';
 
 export const MAX_PROFILE_BYTES = 2 * 1024 * 1024;
@@ -163,7 +164,9 @@ export function scanShellProfiles(opts = {}) {
       base.size = read.size;
       base.modified = new Date(read.mtimeMs).toISOString();
       base.truncated = read.truncated;
-      const parsed = parseShellProfile(read.buffer.toString('utf8'));
+      const parsed = parseShellProfile(
+        decodeBackupTextBuffer(read.buffer, loc.path, 'shell-profile', { partial: Boolean(read.truncated) }).text
+      );
       base.pathAdditions = parsed.pathAdditions;
       base.aiEnvNames = parsed.aiEnvNames;
       base.maskedAssignments = parsed.maskedAssignments;

@@ -40,6 +40,7 @@ import { findPendingLegacyBackupDir } from './safety.js';
 import { JSON_SCHEMA_VERSION } from '../json-contracts.js';
 import { isRemoteOrWslUncPath, resolveLocalPathSafe } from '../ecosystem/shared.js';
 import { verifyBackupStore } from '../backup-verify.js';
+import { runBackupAutoCommand } from './backup-auto.js';
 
 function resolveValidatedBackupCwd(flags, cliCwd) {
   if (!flags.has('--cwd')) return null;
@@ -71,7 +72,7 @@ function resolveValidatedBackupCwd(flags, cliCwd) {
   }
 }
 
-const BACKUP_USAGE_LINE = 'hm backup <create|list|show|log|diff|restore|rollback|pin|unpin|delete|prune|verify|export|import> [args...]';
+const BACKUP_USAGE_LINE = 'hm backup <create|list|show|log|diff|restore|rollback|pin|unpin|delete|prune|verify|export|import|auto> [args...]';
 const BACKUP_DEFAULT_EXAMPLES = ['hm backup create --note "before edit"', 'hm backup list'];
 
 function failUsage(_ctx, message, { usage = BACKUP_USAGE_LINE, examples = BACKUP_DEFAULT_EXAMPLES } = {}) {
@@ -144,11 +145,11 @@ export async function cmdBackup(ctx) {
   const action =
     sub === 'restore' || sub === 'rollback'
       ? 'restore'
-      : sub === 'create' || sub === 'delete' || sub === 'rm' || sub === 'prune' || sub === 'import' || sub === 'pin' || sub === 'unpin'
+      : sub === 'create' || sub === 'auto' || sub === 'delete' || sub === 'rm' || sub === 'prune' || sub === 'import' || sub === 'pin' || sub === 'unpin'
         ? 'backup'
         : null;
   if (!action) return runBackupCommand(ctx);
-  const snapshotId = sub === 'create' || sub === 'prune' || sub === 'import' ? null : ctx.positional[1];
+  const snapshotId = sub === 'create' || sub === 'auto' || sub === 'prune' || sub === 'import' ? null : ctx.positional[1];
   return withCliActivity(
     ctx,
     { action, targets: snapshotId ? [snapshotId] : [], summary: `hm backup ${sub}` },
@@ -163,7 +164,7 @@ const VERIFY_EXAMPLES = ['hm backup verify', 'hm backup verify --repair'];
 async function runBackupVerify(ctx) {
   const { flags, positional } = ctx;
   if (positional.length > 1) failUsage(ctx, 'Unexpected positional argument(s) for `hm backup verify`.', { usage: VERIFY_USAGE, examples: VERIFY_EXAMPLES });
-  const extra = ['--dry-run', '-n', '--include-manual', '--note', '--cwd', '--redact', '--yes', '-y', '--stat', '--live', '--changed', '--exact', '--harness', '--action', '--path', '--trigger', '--limit'].find((f) => flags.has(f));
+  const extra = ['--dry-run', '-n', '--include-manual', '--note', '--cwd', '--redact', '--yes', '-y', '--force', '-f', '--stat', '--live', '--changed', '--exact', '--harness', '--action', '--path', '--trigger', '--limit'].find((f) => flags.has(f));
   if (extra) failUsage(ctx, `Option \`${extra}\` is not supported for \`hm backup verify\`.`, { usage: VERIFY_USAGE, examples: VERIFY_EXAMPLES });
   const repair = flags.has('--repair');
   const res = verifyBackupStore({ repair });
@@ -219,6 +220,10 @@ async function runBackupCommand(ctx) {
 
   // Strictly reject flags on subcommands that do not support them (Finding #7)
   if (dryRun && sub !== 'restore' && sub !== 'rollback') return failUsage(ctx, `Option \`--dry-run\`/\`-n\` is only supported for \`hm backup restore\` and \`hm backup rollback\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);
+  if ((flags.has('--force') || flags.has('-f')) && sub !== 'auto') {
+    const f = flags.has('--force') ? '--force' : '-f';
+    return failUsage(ctx, `Option \`${f}\` is only supported for \`hm backup auto\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);
+  }
   if (flags.has('--include-manual') && sub !== 'prune') return failUsage(ctx, `Option \`--include-manual\` is only supported for \`hm backup prune\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);
   if (flags.has('--note') && sub !== 'create') return failUsage(ctx, `Option \`--note\` is only supported for \`hm backup create\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);
   if (flags.has('--cwd') && sub !== 'diff' && sub !== 'restore' && sub !== 'rollback') return failUsage(ctx, `Option \`--cwd\` is only supported for \`hm backup diff\`, \`hm backup restore\`, and \`hm backup rollback\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);
@@ -238,6 +243,9 @@ async function runBackupCommand(ctx) {
     return failUsage(ctx, `Option \`${f}\` is only supported for \`hm backup log\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);
   }
 
+  if (sub === 'auto') {
+    return runBackupAutoCommand(ctx, { failUsage, reportError });
+  }
   if (sub === 'rollback') {
     if (positional.length > 2) return failUsage(ctx, 'Too many arguments for `hm backup rollback [ref]`.');
     const hasExplicitRef = positional.length >= 2;

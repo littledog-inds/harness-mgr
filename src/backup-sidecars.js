@@ -6,6 +6,9 @@ import path from 'node:path';
 import { removeVerifiedEntry } from './remove-verified-entry.js';
 import { IS_WIN } from './platform.js';
 import { isDotfilesLinkCreationReceipt, checkCreatedFile, validCreationPath } from './backup-created-file.js';
+import { buildCanonicalBackupTargets, classifyPolicyPathExclusion, classifyWalkedDirExclusion, isProtectedBackupAuthPath } from './backup-policy.js';
+import { isRemoteOrWslUncPath } from './ecosystem/shared.js';
+import { gcOrphanedBackupSboms, mergeBackupSbomSizes } from './repro/backup-sbom.js';
 
 const SKILL_SYNC_MANIFEST_RE = /^skill-sync-manifest-.*\.json$/;
 const MAX_SKILL_SYNC_MANIFEST_BYTES = 2 * 1024 * 1024;
@@ -34,6 +37,7 @@ export function buildDiscoveryScope(base, opts, walkOpts, incompleteRoots) {
   return {
     ...base,
     skipSkills: Boolean(opts.skipSkills),
+    ...(typeof opts.includeShellProfiles === 'boolean' ? { includeShellProfiles: opts.includeShellProfiles } : {}),
     maxWalkDepth: walkOpts.maxDepth,
     maxWalkEntries: walkOpts.maxEntries,
     ...(incompleteRoots.size > 0 ? { incompleteRoots: [...incompleteRoots] } : {}),
@@ -100,6 +104,21 @@ export function resolveDiscoveryEnv(opts, deps) {
     maxEntries: Number.isFinite(Number(opts.maxWalkEntries)) ? Number(opts.maxWalkEntries) : deps.defaultMaxWalkEntries,
   };
 
+  const documentsDir =
+    opts?.documentsDir === null
+      ? ''
+      : typeof opts?.documentsDir === 'string' && opts.documentsDir.trim()
+        ? path.resolve(opts.documentsDir.trim())
+        : '';
+  const oneDriveDir =
+    opts?.oneDriveDir === null
+      ? ''
+      : typeof opts?.oneDriveDir === 'string' && opts.oneDriveDir.trim()
+        ? path.resolve(opts.oneDriveDir.trim())
+        : !hasExplicitHome && IS_WIN && typeof process.env.OneDrive === 'string' && process.env.OneDrive.trim()
+          ? path.resolve(process.env.OneDrive.trim())
+          : '';
+
   const buildScope = (incompleteRoots) =>
     buildDiscoveryScope(
       {
@@ -108,6 +127,8 @@ export function resolveDiscoveryEnv(opts, deps) {
         ...(IS_WIN ? { appData: opts?.appData === null ? null : appData, localAppData: opts?.localAppData === null ? null : localAppData } : {}),
         xdgConfigHome: opts?.xdgConfigHome === null ? null : xdgConfigHome,
         codexHome: opts?.codexHome === null ? null : deps.localCodexHome(opts) || '',
+        ...(opts?.documentsDir === null || documentsDir ? { documentsDir: opts?.documentsDir === null ? null : documentsDir } : {}),
+        ...(opts?.oneDriveDir === null || oneDriveDir ? { oneDriveDir: opts?.oneDriveDir === null ? null : oneDriveDir } : {}),
       },
       opts,
       walkOpts,
@@ -123,6 +144,8 @@ export function resolveDiscoveryEnv(opts, deps) {
     appData,
     localAppData,
     xdgConfigHome,
+    documentsDir,
+    oneDriveDir,
     opencodeDirs,
     walkOpts,
     buildScope,
@@ -130,113 +153,10 @@ export function resolveDiscoveryEnv(opts, deps) {
 }
 
 export function buildDiscoveryTargetGroups(env, opts, deps) {
-  const { homeDir, appData, localAppData, xdgConfigHome, opencodeDirs } = env;
-  const harnessConfigFiles = [
-    ...(homeDir
-      ? [
-          path.join(homeDir, '.claude.json'),
-          path.join(homeDir, '.claude', 'settings.json'),
-          path.join(homeDir, '.claude', 'settings.local.json'),
-          path.join(homeDir, '.claude', 'keybindings.json'),
-          path.join(homeDir, '.codex', 'config.toml'),
-        ]
-      : []),
-    ...deps.codexProfileFiles(opts, 'config.toml'),
-    ...opencodeDirs.flatMap((d) => [
-      path.join(d, 'opencode.json'),
-      path.join(d, 'opencode.jsonc'),
-      path.join(d, 'tui.json'),
-      path.join(d, 'cli.json'),
-    ]),
-    ...(homeDir
-      ? [
-          path.join(homeDir, '.gemini', 'settings.json'),
-          path.join(homeDir, '.gemini', 'antigravity', 'mcp_config.json'),
-          path.join(homeDir, '.gemini', 'antigravity-cli', 'settings.json'),
-          path.join(homeDir, '.gemini', 'antigravity-cli', 'config.json'),
-          path.join(homeDir, '.hermes', 'config.yaml'),
-          path.join(homeDir, '.hermes', 'config.yml'),
-          path.join(homeDir, '.pi', 'agent', 'settings.json'),
-          path.join(homeDir, '.cursor', 'mcp.json'),
-          path.join(homeDir, '.cursor', 'cli-config.json'),
-          path.join(homeDir, '.grok', 'config.json'),
-          ...deps.extraHarnessConfigFiles(homeDir, localAppData, IS_WIN),
-        ]
-      : IS_WIN && localAppData
-        ? [path.join(localAppData, 'hermes', 'config.yaml'), path.join(localAppData, 'hermes', 'config.yml')]
-        : []),
-  ];
-  if (IS_WIN) {
-    if (appData) harnessConfigFiles.push(path.join(appData, 'Claude', 'claude_desktop_config.json'));
-  } else if (process.platform === 'darwin') {
-    if (homeDir) harnessConfigFiles.push(path.join(homeDir, 'Library', 'Application Support', 'Claude', 'claude_desktop_config.json'));
-    if (xdgConfigHome) harnessConfigFiles.push(path.join(xdgConfigHome, 'Claude', 'claude_desktop_config.json'));
-    if (homeDir) harnessConfigFiles.push(path.join(homeDir, '.config', 'Claude', 'claude_desktop_config.json'));
-  } else {
-    if (xdgConfigHome) harnessConfigFiles.push(path.join(xdgConfigHome, 'Claude', 'claude_desktop_config.json'));
-    if (homeDir) harnessConfigFiles.push(path.join(homeDir, '.config', 'Claude', 'claude_desktop_config.json'));
-  }
-
-  const ruleFiles = [
-    ...(homeDir ? [path.join(homeDir, '.claude', 'CLAUDE.md'), path.join(homeDir, '.codex', 'AGENTS.md')] : []),
-    ...deps.codexProfileFiles(opts, 'AGENTS.md'),
-    ...(homeDir ? [path.join(homeDir, '.codex', 'AGENTS.override.md')] : []),
-    ...deps.codexProfileFiles(opts, 'AGENTS.override.md'),
-    ...(homeDir ? [path.join(homeDir, '.agents', 'AGENTS.md'), path.join(homeDir, '.gemini', 'GEMINI.md')] : []),
-    ...opencodeDirs.map((d) => path.join(d, 'AGENTS.md')),
-    ...(homeDir
-      ? [
-          path.join(homeDir, '.hermes', 'SOUL.md'),
-          path.join(homeDir, '.hermes', 'MEMORY.md'),
-          path.join(homeDir, '.hermes', 'USER.md'),
-          path.join(homeDir, '.hermes', 'memories', 'SOUL.md'),
-          path.join(homeDir, '.hermes', 'memories', 'MEMORY.md'),
-          path.join(homeDir, '.hermes', 'memories', 'USER.md'),
-        ]
-      : []),
-    ...deps.extraHarnessRuleFiles(localAppData, IS_WIN),
-  ];
-
-  const hookFiles = homeDir
-    ? [path.join(homeDir, '.cursor', 'hooks.json'), path.join(homeDir, '.gemini', 'antigravity-cli', 'hooks.json')]
-    : [];
-
-  const hookDirs = [
-    ...(homeDir ? [path.join(homeDir, '.claude', 'hooks'), path.join(homeDir, '.claude', 'commands'), path.join(homeDir, '.claude', 'agents')] : []),
-    ...opencodeDirs.flatMap((d) => [
-      path.join(d, 'commands'),
-      path.join(d, 'command'),
-      path.join(d, 'agents'),
-      path.join(d, 'agent'),
-      path.join(d, 'plugins'),
-      path.join(d, 'plugin'),
-    ]),
-    ...(homeDir
-      ? [
-          path.join(homeDir, '.gemini', 'commands'),
-          path.join(homeDir, '.gemini', 'antigravity-cli', 'hooks'),
-          path.join(homeDir, '.gemini', 'antigravity-cli', 'plugins'),
-          path.join(homeDir, '.gemini', 'antigravity-cli', 'rules'),
-        ]
-      : []),
-  ];
-
-  const skillRoots = [
-    ...(homeDir
-      ? [
-          path.join(homeDir, '.agents', 'skills'),
-          path.join(homeDir, '.claude', 'skills'),
-          path.join(homeDir, '.gemini', 'antigravity', 'skills'),
-          path.join(homeDir, '.hermes', 'skills'),
-          path.join(homeDir, '.codex', 'skills'),
-          path.join(homeDir, '.cursor', 'skills'),
-        ]
-      : []),
-    ...opencodeDirs.map((d) => path.join(d, 'skills')),
-    ...(IS_WIN && localAppData ? [path.join(localAppData, 'hermes', 'skills')] : []),
-  ];
-
-  return { harnessConfigFiles, ruleFiles, hookFiles, hookDirs, skillRoots };
+  return buildCanonicalBackupTargets(env, opts, {
+    codexProfileFiles: deps.codexProfileFiles,
+    includeShellProfiles: deps.includeShellProfiles,
+  });
 }
 
 export function buildManagedLinkKindsMap(trigger, opts, exactFsKey) {
@@ -391,7 +311,7 @@ export function resolveRecoveryEntry(entry, trigger) {
 
 export function planAbsentRestoreEntry(entry, absTarget, snapshot, ctx) {
   const { allowedRoots, storeDir, classifyPathExclusion, readFileSingleFd, maxFileBytes, resolveClosestPhysicalPath, exactFsKey } = ctx;
-  const excl = classifyPathExclusion(absTarget, { allowedRoots, storeDir });
+  const excl = classifyPathExclusion(absTarget, { allowedRoots, storeDir, configDir: ctx.scopeOpts?.configDir });
   if (excl !== null) {
     return { ok: false, code: 'EACCES', error: `Refused to restore excluded target "${absTarget}" (${excl})`, path: absTarget };
   }
@@ -559,7 +479,7 @@ function readSkillSyncManifestBackupIdSync(fullPath) {
     }
   } catch (err) {
     if (err?.code === 'ENOENT' || err?.code === 'ELOOP' || err?.code === 'ENXIO') return null;
-    return { size: 0, backupId: null, error: err?.code || err?.message || 'sidecar-read-error' };
+    return { size: 0, backupId: null, error: err?.code || err?.message || 'sidecar-read-error', sizeUnknown: true };
   } finally {
     if (fd !== null) {
       try {
@@ -607,7 +527,7 @@ async function readSkillSyncManifestBackupIdAsync(fullPath) {
     }
   } catch (err) {
     if (err?.code === 'ENOENT' || err?.code === 'ELOOP' || err?.code === 'ENXIO') return null;
-    return { size: 0, backupId: null, error: err?.code || err?.message || 'sidecar-read-error' };
+    return { size: 0, backupId: null, error: err?.code || err?.message || 'sidecar-read-error', sizeUnknown: true };
   } finally {
     if (handle) {
       try {
@@ -632,12 +552,12 @@ export function scanSkillSyncManifestSizes(storeDir) {
       const full = path.join(storeDir, ent.name);
       const info = readSkillSyncManifestBackupIdSync(full);
       if (!info) continue;
-      if (info.error) errors.push({ path: full, error: info.error });
+      if (info.error) errors.push({ path: full, error: info.error, ...(info.sizeUnknown ? { sizeUnknown: true } : {}) });
       if (info.backupId) bySnapshotId.set(info.backupId, (bySnapshotId.get(info.backupId) || 0) + info.size);
       else unownedBytes += info.size;
     }
-  } catch {
-    // store dir missing or unreadable; handled by caller
+  } catch (err) {
+    if (err?.code !== 'ENOENT') errors.push({ path: storeDir, code: err?.code || 'EIO', error: err?.message || String(err), sizeUnknown: true });
   } finally {
     if (d) {
       try {
@@ -664,12 +584,12 @@ export async function scanSkillSyncManifestSizesAsync(storeDir, { signal = null 
       const full = path.join(storeDir, ent.name);
       const info = await readSkillSyncManifestBackupIdAsync(full);
       if (!info) continue;
-      if (info.error) errors.push({ path: full, error: info.error });
+      if (info.error) errors.push({ path: full, error: info.error, ...(info.sizeUnknown ? { sizeUnknown: true } : {}) });
       if (info.backupId) bySnapshotId.set(info.backupId, (bySnapshotId.get(info.backupId) || 0) + info.size);
       else unownedBytes += info.size;
     }
-  } catch {
-    // store dir missing or unreadable; handled by caller
+  } catch (err) {
+    if (err?.code !== 'ENOENT') errors.push({ path: storeDir, code: err?.code || 'EIO', error: err?.message || String(err), sizeUnknown: true });
   } finally {
     if (d) {
       try {
@@ -813,4 +733,262 @@ export async function gcOrphanedSkillSyncManifestsAsync(storeDir, survivingRecor
     }
   }
   return { removedSidecars, freedBytes, remainingBytes, errors };
+}
+
+/**
+ * Component-by-component local symlink resolver for skill directories (#647).
+ * Checks remote UNC, protected auth paths, and backup exclusion rules at EVERY component and EVERY
+ * symlink hop (including parent-directory aliases like `~/alias/sub` where `~/alias -> ~/.ssh`),
+ * rejecting chains exceeding `maxHops` without ever calling `realpathSync` on an unverified target.
+ *
+ * @param {string} linkPath
+ * @param {{ allowedRoots: string[], storeDir?: string, maxHops?: number, expectType?: 'dir' | 'file', isPathInsideOrEqual: (c: string, b: string) => boolean }} opts
+ * @returns {{ ok: boolean, realTarget?: string, reason?: string, watchTarget?: string, watchLinks?: string[] }}
+ */
+export function resolveSkillLinkComponentWalk(linkPath, { allowedRoots, storeDir = '', maxHops = 16, expectType = 'dir', isPathInsideOrEqual }) {
+  const isWin = process.platform === 'win32';
+  const splitNativeSegments = (raw) => (isWin ? raw.split(/[\\/]+/) : raw.split('/')).filter(Boolean);
+  const splitTarget = (p) => {
+    const abs = path.resolve(p);
+    const root = path.parse(abs).root;
+    return { root, segments: splitNativeSegments(abs.slice(root.length)) };
+  };
+  const isInAllowedRoot = (candidate) => allowedRoots.some((r) => isPathInsideOrEqual(candidate, r));
+  const checkPath = (candidate) => {
+    if (isRemoteOrWslUncPath(candidate)) return 'outside-root';
+    if (storeDir && isPathInsideOrEqual(candidate, storeDir)) return 'backup-store';
+    if (isProtectedBackupAuthPath(candidate)) return 'protected-auth';
+    // Apply root-relative exclusions (`cache/`, `backups/`, `logs/`, `sessions/`) only inside an allowed backup root,
+    // so an ancestor above home (e.g. `/srv/backups/alice`) never falsely excludes eligible linked skills.
+    if (!isInAllowedRoot(candidate)) return null;
+    return classifyPolicyPathExclusion(candidate, { roots: allowedRoots });
+  };
+
+  if (isRemoteOrWslUncPath(linkPath)) return { ok: false, reason: 'outside-root' };
+  const initialAbs = path.resolve(linkPath);
+  const initial = splitTarget(initialAbs);
+  let cur = initial.root;
+  const queue = [...initial.segments];
+  const watchLinks = [];
+  const fail = (reason, extra = {}) => ({ ok: false, reason, ...(watchLinks.length > 0 ? { watchLinks } : {}), ...extra });
+  let hops = 0;
+
+  while (queue.length > 0) {
+    const seg = queue.shift();
+    if (!seg || seg === '.') continue;
+    if (seg === '..') {
+      cur = path.dirname(cur);
+      const upExcl = checkPath(cur);
+      if (upExcl) return fail(upExcl);
+      continue;
+    }
+    cur = path.join(cur, seg);
+    const excl = checkPath(cur);
+    if (excl) return fail(excl);
+    let st;
+    try {
+      st = fs.lstatSync(cur);
+    } catch (err) {
+      if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') {
+        const missingFull = queue.length > 0 ? path.resolve(cur, ...queue) : cur;
+        const missingExcl = checkPath(missingFull);
+        const watchOk = !missingExcl && isInAllowedRoot(missingFull);
+        return fail('symlink-dir', watchOk ? { watchTarget: missingFull } : {});
+      }
+      return fail('symlink-dir');
+    }
+    if (st.isSymbolicLink()) {
+      if (cur !== initialAbs && isInAllowedRoot(cur)) watchLinks.push(cur);
+      hops += 1;
+      if (hops > maxHops) return fail('symlink-dir');
+      let rawTarget;
+      try {
+        rawTarget = fs.readlinkSync(cur);
+      } catch {
+        return fail('symlink-dir');
+      }
+      if (isRemoteOrWslUncPath(rawTarget)) return fail('outside-root');
+      // Preserve `..` segments until reached so `alias/../skill` resolves against `alias`'s physical target.
+      if (path.isAbsolute(rawTarget)) {
+        const root = path.parse(rawTarget).root;
+        const segs = splitNativeSegments(rawTarget.slice(root.length));
+        cur = root;
+        queue.unshift(...segs);
+      } else {
+        const segs = splitNativeSegments(rawTarget);
+        cur = path.dirname(cur);
+        queue.unshift(...segs);
+      }
+    }
+  }
+  const finalExcl = checkPath(cur);
+  if (finalExcl) return fail(finalExcl);
+  if (!isInAllowedRoot(cur)) return fail('outside-root');
+  try {
+    const finalSt = fs.lstatSync(cur);
+    if (expectType === 'file' ? !finalSt.isFile() : !finalSt.isDirectory()) {
+      return fail(expectType === 'file' ? 'not-regular-file' : 'symlink-dir');
+    }
+  } catch {
+    return fail(expectType === 'file' ? 'not-regular-file' : 'symlink-dir');
+  }
+  return { ok: true, realTarget: cur, ...(watchLinks.length > 0 ? { watchLinks } : {}) };
+}
+
+/** Walk one skill root's immediate children (including safe in-root symlinked skill dirs) synchronously (#647). */
+export function walkSkillChildrenSync(walkRoot, absDir, category, ctx) {
+  const { allowedRoots, storeDir, walkOpts, directWalkedRealDirs, symlinkWalkedRealDirs, walkedDirs, skipped, incompleteRoots, addFileIfExists, resolveSafeLinkedSkillDir, exactFsKey, realpathIfExists, walkDirectoryBounded, viaSymlinkRoot = false } = ctx;
+  let d = null;
+  try {
+    d = fs.opendirSync(walkRoot);
+    let ent;
+    while ((ent = d.readSync()) !== null) {
+      const childPath = path.join(walkRoot, ent.name);
+      const childDirExcl = classifyWalkedDirExclusion(ent.name, {
+        parentDir: walkRoot,
+        aliasParentDir: absDir !== walkRoot ? absDir : '',
+      });
+      if (childDirExcl) { skipped.push({ path: childPath, reason: childDirExcl }); continue; }
+      if (ent.isSymbolicLink()) {
+        const linked = resolveSafeLinkedSkillDir(childPath, allowedRoots, storeDir);
+        if (Array.isArray(linked.watchLinks)) {
+          for (const wl of linked.watchLinks) walkOpts.onDir?.(wl);
+        }
+        if (!linked.ok) {
+          if (linked.watchTarget) walkOpts.onDir?.(linked.watchTarget);
+          skipped.push({ path: childPath, reason: linked.reason });
+          continue;
+        }
+        addFileIfExists(childPath, category, walkRoot, viaSymlinkRoot);
+        const rKey = exactFsKey(linked.realTarget);
+        if (!directWalkedRealDirs.has(rKey) && !symlinkWalkedRealDirs.has(rKey)) {
+          symlinkWalkedRealDirs.add(rKey);
+          walkOpts.onDir?.(linked.realTarget);
+          const walked = walkDirectoryBounded(linked.realTarget, walkOpts);
+          // Never grant `--exact` removal authority over a physical directory reached only via a skill symlink.
+          appendWalkSkipped(skipped, walked.skipped, linked.realTarget, incompleteRoots);
+          for (const f of walked.files) addFileIfExists(f, category, linked.realTarget, true);
+        }
+        continue;
+      }
+      if (ent.isDirectory()) {
+        const rKey = exactFsKey(realpathIfExists(childPath) || childPath);
+        if (viaSymlinkRoot) {
+          if (directWalkedRealDirs.has(rKey) || symlinkWalkedRealDirs.has(rKey)) continue;
+          symlinkWalkedRealDirs.add(rKey);
+        } else {
+          if (directWalkedRealDirs.has(rKey)) continue;
+          directWalkedRealDirs.add(rKey);
+        }
+        const walked = walkDirectoryBounded(childPath, walkOpts);
+        if (!viaSymlinkRoot && walked.skipped.length === 0) walkedDirs.push(childPath);
+        appendWalkSkipped(skipped, walked.skipped, childPath, incompleteRoots);
+        for (const f of walked.files) addFileIfExists(f, category, childPath, viaSymlinkRoot);
+      } else if (ent.isFile()) {
+        addFileIfExists(childPath, category, walkRoot, viaSymlinkRoot);
+      }
+    }
+  } catch {
+    skipped.push({ path: absDir, reason: 'read-error' });
+    incompleteRoots.add(absDir);
+  } finally {
+    if (d) { try { d.closeSync(); } catch { /* best-effort close of directory handle */ } }
+  }
+}
+
+/** Combined skill-sync + SBOM sidecar size scan (sync). */
+export function scanAllBackupSidecarSizes(storeDir) {
+  const sizes = scanSkillSyncManifestSizes(storeDir);
+  mergeBackupSbomSizes(storeDir, sizes);
+  return sizes;
+}
+
+/** Combined skill-sync + SBOM sidecar size scan (async). */
+export async function scanAllBackupSidecarSizesAsync(storeDir, opts = {}) {
+  const sizes = await scanSkillSyncManifestSizesAsync(storeDir, opts);
+  mergeBackupSbomSizes(storeDir, sizes);
+  return sizes;
+}
+
+/** Combined skill-sync + SBOM sidecar orphan GC (sync). */
+export function gcAllOrphanedBackupSidecars(storeDir, survivingRecords, noteGcError) {
+  const res = gcOrphanedSkillSyncManifests(storeDir, survivingRecords, noteGcError);
+  const sbomGc = gcOrphanedBackupSboms(storeDir, survivingRecords, noteGcError);
+  return { ...res, remainingBytes: res.remainingBytes + sbomGc.remainingBytes, freedBytes: res.freedBytes + sbomGc.freedBytes, errors: [...(res.errors || []), ...sbomGc.errors] };
+}
+
+/** Combined skill-sync + SBOM sidecar orphan GC (async). */
+export async function gcAllOrphanedBackupSidecarsAsync(storeDir, survivingRecords, noteGcError, opts = {}) {
+  const res = await gcOrphanedSkillSyncManifestsAsync(storeDir, survivingRecords, noteGcError, opts);
+  const sbomGc = gcOrphanedBackupSboms(storeDir, survivingRecords, noteGcError);
+  return { ...res, remainingBytes: res.remainingBytes + sbomGc.remainingBytes, freedBytes: res.freedBytes + sbomGc.freedBytes, errors: [...(res.errors || []), ...sbomGc.errors] };
+}
+
+/** Async counterpart of `walkSkillChildrenSync` (#647). */
+export async function walkSkillChildrenAsync(walkRoot, absDir, category, ctx) {
+  const { allowedRoots, storeDir, walkOpts, directWalkedRealDirs, symlinkWalkedRealDirs, walkedDirs, skipped, incompleteRoots, addFileIfExistsAsync, resolveSafeLinkedSkillDir, exactFsKey, realpathIfExists, walkDirectoryBoundedAsync, signal, viaSymlinkRoot = false } = ctx;
+  let d = null;
+  try {
+    d = await fs.promises.opendir(walkRoot);
+    let ent;
+    while ((ent = await d.read()) !== null) {
+      if (signal?.aborted) break;
+      const childPath = path.join(walkRoot, ent.name);
+      const childDirExcl = classifyWalkedDirExclusion(ent.name, {
+        parentDir: walkRoot,
+        aliasParentDir: absDir !== walkRoot ? absDir : '',
+      });
+      if (childDirExcl) { skipped.push({ path: childPath, reason: childDirExcl }); continue; }
+      if (ent.isSymbolicLink()) {
+        const linked = resolveSafeLinkedSkillDir(childPath, allowedRoots, storeDir);
+        if (Array.isArray(linked.watchLinks)) {
+          for (const wl of linked.watchLinks) walkOpts.onDir?.(wl);
+        }
+        if (!linked.ok) {
+          if (linked.watchTarget) walkOpts.onDir?.(linked.watchTarget);
+          skipped.push({ path: childPath, reason: linked.reason });
+          continue;
+        }
+        await addFileIfExistsAsync(childPath, category, walkRoot, viaSymlinkRoot);
+        const rKey = exactFsKey(linked.realTarget);
+        if (!directWalkedRealDirs.has(rKey) && !symlinkWalkedRealDirs.has(rKey)) {
+          symlinkWalkedRealDirs.add(rKey);
+          const walked = await walkDirectoryBoundedAsync(linked.realTarget, walkOpts);
+          if (signal?.aborted) break;
+          // Never grant `--exact` removal authority over a physical directory reached only via a skill symlink.
+          appendWalkSkipped(skipped, walked.skipped, linked.realTarget, incompleteRoots);
+          for (const f of walked.files) {
+            await addFileIfExistsAsync(f, category, linked.realTarget, true);
+            if (signal?.aborted) break;
+          }
+        }
+        continue;
+      }
+      if (ent.isDirectory()) {
+        const rKey = exactFsKey(realpathIfExists(childPath) || childPath);
+        if (viaSymlinkRoot) {
+          if (directWalkedRealDirs.has(rKey) || symlinkWalkedRealDirs.has(rKey)) continue;
+          symlinkWalkedRealDirs.add(rKey);
+        } else {
+          if (directWalkedRealDirs.has(rKey)) continue;
+          directWalkedRealDirs.add(rKey);
+        }
+        const walked = await walkDirectoryBoundedAsync(childPath, walkOpts);
+        if (!viaSymlinkRoot && !signal?.aborted && walked.skipped.length === 0) walkedDirs.push(childPath);
+        if (signal?.aborted) break;
+        appendWalkSkipped(skipped, walked.skipped, childPath, incompleteRoots);
+        for (const f of walked.files) {
+          await addFileIfExistsAsync(f, category, childPath, viaSymlinkRoot);
+          if (signal?.aborted) break;
+        }
+      } else if (ent.isFile()) {
+        await addFileIfExistsAsync(childPath, category, walkRoot, viaSymlinkRoot);
+      }
+    }
+  } catch {
+    skipped.push({ path: absDir, reason: 'read-error' });
+    incompleteRoots.add(absDir);
+  } finally {
+    if (d) { try { await d.close(); } catch { /* best-effort close of directory handle */ } }
+  }
 }

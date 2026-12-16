@@ -1,5 +1,6 @@
 // Read-only, secret-masked preview of one shell profile for the TUI viewer (no backup access).
 
+import { decodeBackupTextBuffer } from '../backup-catalog-helpers.js';
 import { maskShellSecrets, parseShellProfile } from './mask.js';
 import { scanShellProfiles, resolveShellProfile, readShellProfileBytes } from './scan.js';
 
@@ -18,7 +19,7 @@ export function previewShellProfile(item) {
   if (!p.exists) return fail(`${p.name} does not exist`);
   const read = readShellProfileBytes(p.path);
   if (!read.ok) return fail(`Cannot read ${p.name}: ${read.error}`);
-  const text = read.buffer.toString('utf8');
+  const text = decodeBackupTextBuffer(read.buffer, p.path, 'shell-profile', { partial: Boolean(read.truncated) }).text;
   const parsed = parseShellProfile(text);
   const masked = maskShellSecrets(text);
   const lines = [

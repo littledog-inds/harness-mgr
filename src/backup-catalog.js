@@ -24,7 +24,9 @@ import { readRegularFileNoFollowSafe } from './fs-safe.js';
 import {
   classifyBackupEntryCategory,
   classifyTriggerFamily,
+  decodeBackupTextBuffer,
   inferEntryHarness,
+  isBinaryBufferForBackup,
   isShellMaskTarget,
   isShellProfilePath,
   matchesTriggerFilter,
@@ -182,7 +184,14 @@ function buildJoinedDiffFile(joined, { fromLabel, toLabel, blobA = null, blobB =
   }
   const bufA = blobA?.ok ? blobA.buffer : null;
   const bufB = blobB?.ok ? blobB.buffer : null;
-  if ((bufA && isBinaryBuffer(bufA)) || (bufB && isBinaryBuffer(bufB))) {
+  const pathA = joined.before?.path || joined.path;
+  const pathB = joined.after?.path || joined.path;
+  const maskCatA = joined.before ? (joined.before.shellProfile === true ? 'shell-profile' : classifyBackupEntryCategory(joined.before)) : joined.category;
+  const maskCatB = joined.after ? (joined.after.shellProfile === true ? 'shell-profile' : classifyBackupEntryCategory(joined.after)) : joined.category;
+  if (
+    (bufA && isBinaryBufferForBackup(bufA, isBinaryBuffer, pathA, maskCatA)) ||
+    (bufB && isBinaryBufferForBackup(bufB, isBinaryBuffer, pathB, maskCatB))
+  ) {
     return {
       ...base,
       identical: false,
@@ -192,8 +201,8 @@ function buildJoinedDiffFile(joined, { fromLabel, toLabel, blobA = null, blobB =
       stats: { added: 0, removed: 0, modified: 1, unchanged: 0 },
     };
   }
-  const leftText = bufA ? redactBackupDiffText(bufA.toString('utf8'), joined.path, joined.category) : '';
-  const rightText = bufB ? redactBackupDiffText(bufB.toString('utf8'), joined.path, joined.category) : '';
+  const leftText = bufA ? redactBackupDiffText(decodeBackupTextBuffer(bufA, pathA, maskCatA).text, pathA, maskCatA) : '';
+  const rightText = bufB ? redactBackupDiffText(decodeBackupTextBuffer(bufB, pathB, maskCatB).text, pathB, maskCatB) : '';
   const diff = computeLineDiff(leftText, rightText, { contextLines: opts.contextLines ?? 3 });
   const differsOnlyInRedacted = joined.status === 'modified' && Boolean(diff.identical);
   const unifiedLines = renderUnifiedDiff(diff, {
@@ -256,9 +265,10 @@ async function loadSnapshotRefAsync(refOrSnap, opts, listedSnapshots, relOpts = 
 
 function finalizeSnapshotFileRead(snap, entry, blob) {
   if (!blob.ok) return { ok: false, code: 'ECORRUPT', error: String(blob.error || 'blob verification failed') };
-  const binary = isBinaryBuffer(blob.buffer);
   const category = classifyBackupEntryCategory(entry);
-  const text = binary ? null : blob.buffer.toString('utf8');
+  const maskCat = entry?.shellProfile === true ? 'shell-profile' : category;
+  const binary = isBinaryBufferForBackup(blob.buffer, isBinaryBuffer, entry.path, maskCat);
+  const text = binary ? null : decodeBackupTextBuffer(blob.buffer, entry.path, maskCat).text;
   return {
     ok: true,
     snapshotId: snap.id,
@@ -272,7 +282,7 @@ function finalizeSnapshotFileRead(snap, entry, blob) {
     isBinary: binary,
     buffer: blob.buffer,
     text,
-    redactedText: text === null ? null : redactBackupDiffText(text, entry.path, category),
+    redactedText: text === null ? null : redactBackupDiffText(text, entry.path, maskCat),
     entry,
   };
 }
