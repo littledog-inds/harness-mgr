@@ -2688,6 +2688,11 @@ export const FLAG_COVERAGE_SKIPS = Object.freeze({
   '--exec': 'spawns nested child hm inside a repro sandbox; tested in test/sbom-repro-1070.test.js',
   '--shell': 'launches an interactive shell session inside a repro sandbox',
   '--keep': 'keeps a temporary repro sandbox directory after exit; tested in test/sbom-repro-1070.test.js',
+  '--provision': 'generates or applies provisioning scripts from a repro bundle; tested in test/repro-provision-tui-1071.test.js',
+  '--emit-script': 'writes a generated provisioning script file; tested in test/repro-provision-tui-1071.test.js',
+  '--i-understand-this-modifies-host': 'explicit host-modification acknowledgement for `hm repro apply --provision --apply`; tested in test/repro-provision-tui-1071.test.js',
+  '--include-configs': 'includes bundle-relative config copy/restore in `hm repro apply --provision`; tested in test/repro-provision-tui-1071.test.js',
+  '--repro-bundle': 'attaches a validated `--single-file` repro bundle summary to `hm bug-report`; tested in test/repro-provision-tui-1071.test.js',
 });
 
 /**

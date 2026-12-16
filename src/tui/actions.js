@@ -18,6 +18,7 @@ import { createAboutActions } from './actions/about.js';
 import { createPathShadowActions } from './actions/path-shadow.js';
 import { createSkillDriftActions } from './actions/skill-drift.js';
 import { createShellProfileActions } from './actions/shell.js';
+import { createReproActions } from './actions/repro.js';
 
 export { formatSafeAgentName } from './actions/pickers.js';
 export { doesDoctorPlanDeleteFiles } from './actions/doctor-fixes.js';
@@ -45,6 +46,7 @@ export function createTuiActions({ state, runtime, services, core }) {
     createPathShadowActions(ctx),
     createSkillDriftActions(ctx),
     createShellProfileActions(ctx),
+    createReproActions(ctx),
   );
 
   return {
@@ -153,5 +155,7 @@ export function createTuiActions({ state, runtime, services, core }) {
     openAboutModal: actions.openAboutModal,
     runAboutAction: actions.runAboutAction,
     openAboutLink: actions.openAboutLink,
+    confirmCaptureReproBundle: actions.confirmCaptureReproBundle,
+    runReproBundleCaptureAsync: actions.runReproBundleCaptureAsync,
   };
 }

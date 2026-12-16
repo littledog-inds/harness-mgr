@@ -32,6 +32,7 @@ export class ActionBindings {
       closeBugReportModal: session.reports.closeBugReportModal,
       toggleBugReportDiagnostics: session.reports.toggleBugReportDiagnostics,
       toggleBugReportGuid: session.reports.toggleBugReportGuid,
+      toggleBugReportReproBundle: session.reports.toggleBugReportReproBundle,
       toggleDoctorFixBugReportMode: session.reports.toggleDoctorFixBugReportMode,
       stepDoctorFixBugReportFailure: session.reports.stepDoctorFixBugReportFailure,
       updateBugReportDescription: session.reports.updateBugReportDescription,
@@ -46,6 +47,7 @@ export class ActionBindings {
           session.reports.openBugReportModal({ contextKind: 'general', view: o?.view === 'errors' ? 'errors' : 'report' }),
         sendFullDiagnostics: () =>
           session.reports.openBugReportForActiveContext({ includeDiagnostics: true, diagnosticScope: 'full' }),
+        captureReproBundle: () => this.baseActions.confirmCaptureReproBundle?.(),
         openRemoteInfo: () => session.remote.openRemoteInfoModal(),
         // #754: palette hotkey entries replay the key through the normal dispatcher.
         pressKey: (k) => this.handleKeypress(k, { name: k.toLowerCase(), sequence: k, shift: k !== k.toLowerCase() }),
@@ -193,6 +195,7 @@ export class ActionBindings {
       openExternalTarget: this.guardedOpenExternalTarget,
       checkGhCliAvailability: session.services.checkGhCliAvailability,
       submitBugReportViaGh: session.services.submitBugReportViaGh,
+      captureReproBundle: session.services.captureReproBundle,
       updateHostHarness: session.services.updateHostHarness,
       installDiscoverHarness: session.services.installDiscoverHarness,
       updateWslHarness: session.services.updateWslHarness,

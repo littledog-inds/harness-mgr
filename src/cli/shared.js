@@ -555,7 +555,7 @@ export function parseCliArgs(argv) {
       const eq = a.indexOf('=');
       const keyName = a.slice(0, eq);
       const rawVal = a.slice(eq + 1);
-      const val = keyName === '--text' || keyName === '--path' ? rawVal : rawVal.trim();
+      const val = keyName === '--text' || keyName === '--path' || keyName === '--emit-script' ? rawVal : rawVal.trim();
       flags.add(keyName);
       if (keyName === '--session') sessionEqualsForm = true;
       const isBlank = keyName === '--text' ? val.length === 0 : val.trim().length === 0;
@@ -882,6 +882,8 @@ export function createCliContext(
     cliSource: /** @type {any} */ (parsed).cliSource ?? null,
     cliSourceDir: /** @type {any} */ (parsed).cliSourceDir ?? null,
     cliDir: /** @type {any} */ (parsed).cliDir ?? null,
+    cliEmitScript: /** @type {any} */ (parsed).cliEmitScript ?? null,
+    cliReproBundle: /** @type {any} */ (parsed).cliReproBundle ?? null,
     cliTargets: /** @type {any} */ (parsed).cliTargets ?? null,
     cliHarnesses: /** @type {any} */ (parsed).cliHarnesses ?? null,
     cliHarness: /** @type {any} */ (parsed).cliHarness ?? null,

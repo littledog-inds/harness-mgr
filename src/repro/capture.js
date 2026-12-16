@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { getAppVersion } from '../app-version.js';
 import { IS_WSL, getConfigDir } from '../platform.js';
 import { isPathInsideDir, readRegularFileNoFollowSafe, writeFileAtomic } from '../fs-safe.js';
@@ -132,6 +133,7 @@ export function collectPathEntries(pathEnv, ctx, opts = {}) {
  *   env?: Record<string, string | undefined>,
  *   ctx: import('./redact.js').ReproAnonymizerContext,
  *   discoverTargetsFn?: Function,
+ *   includeEnvironmentId?: boolean,
  *   signal?: AbortSignal | null,
  * }} opts
  * @returns {Promise<{
@@ -139,10 +141,12 @@ export function collectPathEntries(pathEnv, ctx, opts = {}) {
  *   buffers: Map<string, string>,
  *   skippedSensitiveCount: number,
  *   skipped: Array<{ path: string, reason: string }>,
+ *   containsEnvironmentId: boolean,
  * }>}
  */
 async function collectRedactedConfigsStateless(opts) {
   const { homeDir, configDir, env, ctx, signal } = opts;
+  const allowEnvironmentId = opts.includeEnvironmentId !== false;
   const hostPlatform = process.platform;
   const discoverFn = typeof opts.discoverTargetsFn === 'function' ? opts.discoverTargetsFn : discoverBackupTargetsDetailedAsync;
   const discoverOpts = {
@@ -164,6 +168,7 @@ async function collectRedactedConfigsStateless(opts) {
   const skipped = [];
   let skippedSensitiveCount = 0;
   let collectedBytes = 0;
+  let containsEnvironmentId = false;
   const maxConfigFiles = Math.max(0, MAX_BUNDLE_FILES - 3);
   const seenRelPaths = new Set();
 
@@ -236,20 +241,21 @@ async function collectRedactedConfigsStateless(opts) {
 
     let redactedText = red.buffer.toString('utf8');
     let extraRedacted = false;
-    // Strip `environmentId` from exported hm `config.json` when `shareEnvironmentId` is disabled,
+    // Strip `environmentId` from exported hm `config.json` when `shareEnvironmentId` is disabled or caller opted out,
     // and anonymize decoded JSON string values (so JSON-escaped Windows backslashes & mixed case never survive).
+    const isHmConfigJson =
+      path.basename(absPath).toLowerCase() === 'config.json' && isPathInsideDir(absPath, configDir, hostPlatform);
     if (path.extname(absPath).toLowerCase() === '.json') {
       try {
         const parsedJson = JSON.parse(redactedText);
         if (parsedJson && typeof parsedJson === 'object' && !Array.isArray(parsedJson)) {
-          if (
-            path.basename(absPath).toLowerCase() === 'config.json' &&
-            isPathInsideDir(absPath, configDir, hostPlatform) &&
-            parsedJson.shareEnvironmentId === false &&
-            parsedJson.environmentId
-          ) {
-            delete parsedJson.environmentId;
-            extraRedacted = true;
+          if (isHmConfigJson && parsedJson.environmentId) {
+            if (!allowEnvironmentId || parsedJson.shareEnvironmentId === false) {
+              delete parsedJson.environmentId;
+              extraRedacted = true;
+            } else {
+              containsEnvironmentId = true;
+            }
           }
         }
         const anonymizedObj = anonymizeReproValue(parsedJson, ctx);
@@ -257,6 +263,11 @@ async function collectRedactedConfigsStateless(opts) {
         redactedText = Buffer.byteLength(pretty, 'utf8') <= MAX_CONFIG_BYTES ? pretty : JSON.stringify(anonymizedObj) + '\n';
         extraRedacted = true;
       } catch {
+        if (isHmConfigJson && !allowEnvironmentId) {
+          skippedSensitiveCount += 1;
+          skipped.push({ path: anonOrig, reason: 'guid-opt-out-unparseable-config' });
+          continue;
+        }
         // Non-strict JSON (e.g. JSONC with comments) falls through to raw text anonymization below.
       }
     }
@@ -306,7 +317,7 @@ async function collectRedactedConfigsStateless(opts) {
   }
 
   files.sort((a, b) => (a.relPath < b.relPath ? -1 : a.relPath > b.relPath ? 1 : 0));
-  return { files, buffers, skippedSensitiveCount, skipped };
+  return { files, buffers, skippedSensitiveCount, skipped, containsEnvironmentId };
 }
 
 /**
@@ -444,6 +455,7 @@ function assertBundleBudget(artifacts, integrityText, singleFile) {
  *   singleFile?: boolean,
  *   includeConfigs?: boolean,
  *   includeDoctor?: boolean,
+ *   includeEnvironmentId?: boolean,
  *   failedOnly?: boolean,
  *   online?: boolean,
  *   note?: string | null,
@@ -465,6 +477,7 @@ function assertBundleBudget(artifacts, integrityText, singleFile) {
  *   componentCount: number,
  *   configCount: number,
  *   skippedSensitiveCount: number,
+ *   containsEnvironmentId: boolean,
  *   sha256: string,
  *   integrity: Record<string, any>,
  * }>}
@@ -528,9 +541,10 @@ export async function captureReproBundle(opts) {
         env,
         ctx,
         discoverTargetsFn: opts.discoverTargetsFn,
+        includeEnvironmentId: opts.includeEnvironmentId,
         signal: opts.signal,
       })
-    : { files: [], buffers: new Map(), skippedSensitiveCount: 0, skipped: [] };
+    : { files: [], buffers: new Map(), skippedSensitiveCount: 0, skipped: [], containsEnvironmentId: false };
 
   const shellRaw = env.SHELL || env.ComSpec || '';
   const shellName = shellRaw ? path.basename(shellRaw) : null;
@@ -625,6 +639,7 @@ export async function captureReproBundle(opts) {
       componentCount: Array.isArray(bom.components) ? bom.components.length : 0,
       configCount: artifacts.configBuffers.size,
       skippedSensitiveCount: configResult.skippedSensitiveCount,
+      containsEnvironmentId: configResult.containsEnvironmentId,
       sha256,
       integrity,
     };
@@ -641,7 +656,130 @@ export async function captureReproBundle(opts) {
     componentCount: Array.isArray(bom.components) ? bom.components.length : 0,
     configCount: artifacts.configBuffers.size,
     skippedSensitiveCount: configResult.skippedSensitiveCount,
+    containsEnvironmentId: configResult.containsEnvironmentId,
     sha256: sha256Hex(Buffer.from(integrityText, 'utf8')),
     integrity,
   };
+}
+
+const CAPTURE_WORKER_SENTINEL = '__hmReproCaptureWorker';
+const CAPTURE_WORKER_URL = new URL('./capture.js', import.meta.url);
+
+/**
+ * Serialize capture options to a structured-clone-safe plain payload for worker-thread execution.
+ *
+ * @param {Record<string, any>} opts
+ */
+function buildWorkerCaptureOptions(opts) {
+  const plainEnv = {};
+  const srcEnv = opts.env && typeof opts.env === 'object' ? opts.env : process.env;
+  for (const [k, v] of Object.entries(srcEnv)) {
+    if (typeof v === 'string') plainEnv[k] = v;
+  }
+  const cloneJson = (/** @type {any} */ v) => {
+    if (v === undefined || v === null) return v ?? null;
+    try {
+      return JSON.parse(JSON.stringify(v));
+    } catch {
+      return null;
+    }
+  };
+  return {
+    inventory: cloneJson(opts.inventory) || {},
+    diagnostics: cloneJson(opts.diagnostics),
+    outPath: opts.outPath,
+    singleFile: Boolean(opts.singleFile),
+    includeConfigs: opts.includeConfigs !== false,
+    includeDoctor: opts.includeDoctor !== false,
+    includeEnvironmentId: opts.includeEnvironmentId !== false,
+    failedOnly: Boolean(opts.failedOnly),
+    online: Boolean(opts.online),
+    note: typeof opts.note === 'string' ? opts.note : undefined,
+    homeDir: typeof opts.homeDir === 'string' ? opts.homeDir : undefined,
+    configDir: typeof opts.configDir === 'string' ? opts.configDir : undefined,
+    platform: typeof opts.platform === 'string' ? opts.platform : undefined,
+    arch: typeof opts.arch === 'string' ? opts.arch : undefined,
+    release: typeof opts.release === 'string' ? opts.release : undefined,
+    isWsl: typeof opts.isWsl === 'boolean' ? opts.isWsl : undefined,
+    env: plainEnv,
+  };
+}
+
+/**
+ * Run `captureReproBundle` off the main thread in a cancellable worker thread so TUI rendering
+ * and keyboard input stay responsive even for large config captures.
+ *
+ * @param {Record<string, any>} opts
+ */
+export function captureReproBundleAsync(opts) {
+  if (typeof opts?.discoverTargetsFn === 'function') {
+    return captureReproBundle(/** @type {any} */ (opts));
+  }
+  const signal = opts?.signal || null;
+  if (signal?.aborted) {
+    const err = new Error('Repro capture cancelled');
+    err.name = 'AbortError';
+    return Promise.reject(err);
+  }
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const worker = new Worker(CAPTURE_WORKER_URL, {
+      workerData: {
+        [CAPTURE_WORKER_SENTINEL]: true,
+        opts: buildWorkerCaptureOptions(opts || {}),
+      },
+    });
+    const cleanup = () => {
+      if (signal) signal.removeEventListener('abort', onAbort);
+    };
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      worker.terminate().catch(() => undefined);
+      const err = new Error('Repro capture cancelled');
+      err.name = 'AbortError';
+      reject(err);
+    };
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+    worker.once('message', (msg) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      worker.terminate().catch(() => undefined);
+      if (msg?.ok) resolve(msg.result);
+      else {
+        const err = new Error(msg?.error || 'Repro capture failed');
+        if (msg?.code) /** @type {any} */ (err).code = msg.code;
+        if (msg?.name) err.name = msg.name;
+        reject(err);
+      }
+    });
+    worker.once('error', (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      worker.terminate().catch(() => undefined);
+      reject(err);
+    });
+    worker.once('exit', (code) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error(`Repro capture worker exited unexpectedly (code ${code}).`));
+    });
+  });
+}
+
+if (!isMainThread && workerData && workerData[CAPTURE_WORKER_SENTINEL] === true) {
+  captureReproBundle(workerData.opts)
+    .then((result) => parentPort?.postMessage({ ok: true, result }))
+    .catch((err) =>
+      parentPort?.postMessage({
+        ok: false,
+        error: err?.message || String(err),
+        code: err?.code || null,
+        name: err?.name || null,
+      })
+    );
 }

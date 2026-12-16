@@ -346,6 +346,19 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | --- | --- |
 | `runSandboxForeground` | Re-runs hm with shell: false and a sandbox-only environment, forwarding termination signals. |
 
+### [`src/repro/provision-apply.js`](../src/repro/provision-apply.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `executeReproProvision` | Guarded repro provisioning runner enforcing --i-understand-this-modifies-host, same-OS policy, strict allowlisted shell: false argv, pre-backup no-clobber configs, and post-provision SBOM fidelity diff. |
+
+### [`src/repro/provision-validate.js`](../src/repro/provision-validate.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `validateAllowlistedArgv` | Enforces strict executable and argv allowlist invariants before script emission or shell-free provisioning execution. |
+| `validateProvisionPurl` | Validates every PURL ecosystem, package ID, scope, and version against strict per-ecosystem allowlist regexes before command generation. |
+
 ### [`src/repro/sandbox.js`](../src/repro/sandbox.js)
 
 | Symbol | Boundary |
@@ -504,6 +517,12 @@ Single-pass scrubbing of credentials, PEM private keys, JWTs, URLs, auth headers
 | Symbol | Boundary |
 | --- | --- |
 | `redactRecordedPayload` | Redacts remote input on ingest: typed/pasted text is dropped, keys entered into text fields are masked, and action values are secret- and home-path-redacted. |
+
+### [`src/repro/bug-report-repro.js`](../src/repro/bug-report-repro.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `inspectSingleFileReproForBugReport` | Validates a single-file repro bundle read-only (integrity + clean secret scan) before referencing its redacted summary in a bug report. |
 
 ### [`src/repro/capture.js`](../src/repro/capture.js)
 
@@ -1012,6 +1031,13 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | Symbol | Boundary |
 | --- | --- |
 | `readReproOverlay` | Loads a read-only HM_REPRO_OVERLAY snapshot for cross-OS replay, stripping executable actions to display-only fields and refusing symlinks, UNC paths, oversized files, and paths outside HM_SANDBOX_ROOT. |
+
+### [`src/repro/provision-apply.js`](../src/repro/provision-apply.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `applyProvisionConfigs` | Applies allowlisted redacted config files atomically (0600) with symlink containment, pre-mutation backup, and no-clobber default. |
+| `writeProvisionScriptFile` | Writes emitted provisioning scripts atomically (0600/0700) through a pinned directory handle after refusing UNC paths, symlinks, symlinked ancestors, input-bundle overlaps, and directories. |
 
 ### [`src/sandbox-probes.js`](../src/sandbox-probes.js)
 

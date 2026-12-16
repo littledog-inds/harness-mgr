@@ -203,6 +203,7 @@ const DEFAULT_TUI_SERVICES = Object.freeze({
   openExternalTarget,
   checkGhCliAvailability: (...args) => loadBugReportModule().then((m) => m.checkGhCliAvailabilityAsync(...args)),
   submitBugReportViaGh: (...args) => loadBugReportModule().then((m) => m.submitBugReportViaGh(...args)),
+  captureReproBundle: (opts) => import('../repro/capture.js').then((m) => m.captureReproBundleAsync(opts)),
   updateHostHarness: (...args) => callGuarded('updateHostHarness', 2, args),
   installDiscoverHarness: (...args) => callGuarded('installDiscoverHarness', 2, args),
   updateWslHarness: (...args) => loadUpdaterModule().then((m) => m.updateWslHarness(...args)),

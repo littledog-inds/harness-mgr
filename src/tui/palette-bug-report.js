@@ -34,5 +34,13 @@ export function buildBugReportPaletteItems(s, act) {
       ...(s.config?.bugReportEnabled === false ? { badge: 'disabled', badgeTone: 'muted' } : {}),
       run: () => act.sendFullDiagnostics?.(),
     },
+    {
+      id: 'action:capture-repro-bundle',
+      category: 'Actions',
+      label: 'Capture Redacted Repro Bundle',
+      hint: 'repro',
+      keywords: ['repro', 'bundle', 'sbom', 'capture', 'redacted', 'sandbox', 'bug', 'report', 'export'],
+      run: () => act.captureReproBundle?.(),
+    },
   ];
 }
