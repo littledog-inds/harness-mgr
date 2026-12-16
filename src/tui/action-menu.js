@@ -1168,7 +1168,7 @@ export function createActionMenuController({ state, services, core, actions }) {
           });
         }
       }
-      if (item.kind === 'skill-override' && item.skill && typeof openSkillDriftModal === 'function') {
+      if (item.kind === 'skill-override' && item.skill && typeof openSkillDriftModal === 'function' && isItemAutoFixable(item)) {
         actions.push({
           label: 'Resolve skill drift (link, copy or keep)',
           hint: '[f]',
@@ -1177,17 +1177,19 @@ export function createActionMenuController({ state, services, core, actions }) {
         });
       }
       if (item.kind === 'skill-duplicate' && item.skill) {
-        actions.push({
-          label: 'Convert duplicate copy to symlink/junction (preserve multi-harness)',
-          hint: '[f] confirm',
-          run: () => confirmApplyDoctorItemFix(item, { skillMode: 'symlink' }),
-        });
-        actions.push({
-          label: 'Remove duplicate skill copy (with backup)',
-          hint: 'confirm',
-          destructive: true,
-          run: () => confirmApplyDoctorItemFix(item, { skillMode: 'remove' }),
-        });
+        if (isItemAutoFixable(item)) {
+          actions.push({
+            label: 'Convert duplicate copy to symlink/junction (preserve multi-harness)',
+            hint: '[f] confirm',
+            run: () => confirmApplyDoctorItemFix(item, { skillMode: 'symlink' }),
+          });
+          actions.push({
+            label: 'Remove duplicate skill copy (with backup)',
+            hint: 'confirm',
+            destructive: true,
+            run: () => confirmApplyDoctorItemFix(item, { skillMode: 'remove' }),
+          });
+        }
         if (item.path) {
           actions.push({
             label: 'Preview SKILL.md',

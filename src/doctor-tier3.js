@@ -19,6 +19,7 @@ import {
 import { buildArtifactRemediationSteps } from './doctor/artifacts.js';
 import { buildToolchainGuidance } from './doctor-fix-toolchain.js';
 import { buildOptionalToolchainGuidance, isOptionalUnrequiredToolchainItem } from './doctor/toolchains.js';
+import { buildReadOnlyPluginCacheTier3Steps } from './doctor/plugin-cache-skills.js';
 
 /**
  * The 10 canonical Tier 3 (manual-guided) Doctor diagnostic kinds standardized in #280.
@@ -328,6 +329,8 @@ export function buildTier3RemediationSteps(item, opts = {}) {
   const rawPath = resolveItemFilePath(item);
   const safePath = rawPath ? redactDoctorHomePath(rawPath, opts) : '';
   const pathLabel = safePath || 'the affected config file';
+  const pluginSteps = buildReadOnlyPluginCacheTier3Steps(item, pathLabel);
+  if (pluginSteps) return pluginSteps.map((s) => formatCleanSingleLine(s, opts)).filter(Boolean);
   const { line, column } = resolveLineColumn(item);
   const locPhrase = formatLocationPhrase(line, column);
   const envVar = extractEnvVarName(item);

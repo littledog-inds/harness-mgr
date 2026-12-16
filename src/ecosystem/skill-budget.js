@@ -4,6 +4,7 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { normalizeFsPath } from '../platform.js';
+import { isReadOnlyPluginCachePath, isReadOnlyPluginCacheSkill } from '../skill-roots.js';
 import { DEFAULT_STARTUP_TOKEN_ERROR, DEFAULT_STARTUP_TOKEN_WARN } from './rules.js';
 import { countChars } from './skill-tiers.js';
 
@@ -101,6 +102,12 @@ export function skillCopiesFromScan(skills) {
         scope: copy.scope,
         path: copy.path,
         harnessIds: [...(SKILL_SCOPE_HARNESSES[copy.scope] || [])],
+        contentHash:
+          typeof copy.hash === 'string' && copy.hash
+            ? copy.hash
+            : typeof copy.disclosure?.contentHash === 'string' && copy.disclosure.contentHash
+              ? copy.disclosure.contentHash
+              : null,
         disclosure: copy.disclosure,
       });
     }
@@ -279,27 +286,65 @@ export function lintSkillDisclosure({
       line: null,
     });
   }
+  /** @param {SkillCopy} copy */
+  const isPluginCacheCopy = (copy) =>
+    isReadOnlyPluginCacheSkill(copy.scope, copy.path) || isReadOnlyPluginCachePath(copy.disclosure?.realPath);
+
+  /** @param {SkillCopy} copy */
+  const budgetContentKey = (copy) => {
+    const nameKey = String(copy.name || '').trim().toLowerCase();
+    const hash =
+      typeof copy.contentHash === 'string' && copy.contentHash
+        ? copy.contentHash
+        : typeof copy.disclosure?.contentHash === 'string' && copy.disclosure.contentHash
+          ? copy.disclosure.contentHash
+          : null;
+    if (hash) return `hash:${nameKey}:${hash}`;
+    const d = copy.disclosure;
+    if (!d) return null;
+    return `meta:${nameKey}:${d.description}:${d.tier2?.lines ?? 0}:${d.tier2?.bytes ?? 0}:${Boolean(d.disableModelInvocation)}`;
+  };
+
+  // Process user-editable copies before read-only plugin cache copies so identical SKILL.md
+  // content across user roots and plugin caches reports once against the editable user copy.
+  const orderedSkills = [
+    ...skills.filter((c) => !isPluginCacheCopy(c)),
+    ...skills.filter((c) => isPluginCacheCopy(c)),
+  ];
+
   const seenSkill = new Set();
-  for (const copy of skills) {
+  const seenDescContent = new Set();
+  const seenMonoContent = new Set();
+  for (const copy of orderedSkills) {
     const d = copy.disclosure;
     const realKey = normalizeFsPath(d.realPath || copy.path);
     if (seenSkill.has(realKey)) continue;
     seenSkill.add(realKey);
     const shown = displayPath(copy.path);
     const h = keyHash(realKey);
+    const isPluginCache = isPluginCacheCopy(copy);
+    const contentKey = budgetContentKey(copy);
 
     const descChars = countChars(d.description);
     const overSpec = descChars > SPEC_MAX_DESCRIPTION_CHARS;
     const overLimit = lim.maxDescriptionChars !== false && descChars > lim.maxDescriptionChars && !d.disableModelInvocation;
-    if (overSpec || overLimit) {
+    if ((overSpec || overLimit) && !(contentKey && seenDescContent.has(contentKey))) {
+      if (contentKey) seenDescContent.add(contentKey);
       const limit = overSpec ? SPEC_MAX_DESCRIPTION_CHARS : lim.maxDescriptionChars;
       items.push({
         key: `skill-budget:description-chars:${h}`,
         kind: 'skill-budget',
-        severity: overSpec ? 'error' : 'warn',
-        title: `Skill description is ${descChars} chars (limit ${limit}): ${copy.name}`,
-        subtitle: `~${d.tier1.estimatedTokens} tok always loaded`,
-        detail: `${shown} has a ${descChars}-character description${overSpec ? `, over the agentskills.io maximum of ${SPEC_MAX_DESCRIPTION_CHARS}` : ''}. Harnesses load every auto-invocable skill description at startup. Keep it to what the skill does and when to use it, and move detail into the SKILL.md body.`,
+        severity: isPluginCache ? 'info' : overSpec ? 'error' : 'warn',
+        ...(isPluginCache ? { fixTier: 'manual-guided', readOnlyPluginCache: true } : {}),
+        title: isPluginCache
+          ? `Plugin skill description is ${descChars} chars (limit ${limit}): ${copy.name}`
+          : `Skill description is ${descChars} chars (limit ${limit}): ${copy.name}`,
+        subtitle: isPluginCache
+          ? `~${d.tier1.estimatedTokens} tok · plugin cache (read-only)`
+          : `~${d.tier1.estimatedTokens} tok always loaded`,
+        detail: isPluginCache
+          ? `${shown} has a ${descChars}-character description${overSpec ? `, over the agentskills.io maximum of ${SPEC_MAX_DESCRIPTION_CHARS}` : ''}. This file is inside the read-only Claude plugin cache (overwritten by plugin updates) — do not edit it locally; report upstream to the plugin author or disable the plugin if unused.`
+          : `${shown} has a ${descChars}-character description${overSpec ? `, over the agentskills.io maximum of ${SPEC_MAX_DESCRIPTION_CHARS}` : ''}. Harnesses load every auto-invocable skill description at startup. Keep it to what the skill does and when to use it, and move detail into the SKILL.md body.`,
         harness: null,
         harnessIds: Array.isArray(copy.harnessIds) ? [...copy.harnessIds] : [],
         path: copy.path,
@@ -308,14 +353,27 @@ export function lintSkillDisclosure({
     }
 
     const bodyLines = d.tier2.lines;
-    if (lim.maxBodyLines !== false && bodyLines > lim.maxBodyLines && d.tier3.referencesFiles === 0) {
+    if (
+      lim.maxBodyLines !== false &&
+      bodyLines > lim.maxBodyLines &&
+      d.tier3.referencesFiles === 0 &&
+      !(contentKey && seenMonoContent.has(contentKey))
+    ) {
+      if (contentKey) seenMonoContent.add(contentKey);
       items.push({
         key: `skill-budget:monolithic-body:${h}`,
         kind: 'skill-budget',
-        severity: 'warn',
-        title: `Monolithic SKILL.md body: ${bodyLines} lines and no references/ (${copy.name})`,
-        subtitle: `${bodyLines} body lines · ~${d.tier2.estimatedTokens} tok`,
-        detail: `${shown} has a ${bodyLines}-line body (limit ${lim.maxBodyLines}) and no files under references/. The whole body loads every time the skill runs. Move deep material into references/*.md and link to it from the body.`,
+        severity: isPluginCache ? 'info' : 'warn',
+        ...(isPluginCache ? { fixTier: 'manual-guided', readOnlyPluginCache: true } : {}),
+        title: isPluginCache
+          ? `Monolithic plugin SKILL.md body: ${bodyLines} lines and no references/ (${copy.name})`
+          : `Monolithic SKILL.md body: ${bodyLines} lines and no references/ (${copy.name})`,
+        subtitle: isPluginCache
+          ? `${bodyLines} body lines · ~${d.tier2.estimatedTokens} tok · plugin cache (read-only)`
+          : `${bodyLines} body lines · ~${d.tier2.estimatedTokens} tok`,
+        detail: isPluginCache
+          ? `${shown} has a ${bodyLines}-line body (limit ${lim.maxBodyLines}) and no files under references/. This file is inside the read-only Claude plugin cache (overwritten by plugin updates) — do not edit it locally; report upstream to the plugin author or disable the plugin if unused.`
+          : `${shown} has a ${bodyLines}-line body (limit ${lim.maxBodyLines}) and no files under references/. The whole body loads every time the skill runs. Move deep material into references/*.md and link to it from the body.`,
         harness: null,
         harnessIds: Array.isArray(copy.harnessIds) ? [...copy.harnessIds] : [],
         path: copy.path,
@@ -345,7 +403,11 @@ export function lintSkillDisclosure({
     for (const h of budget?.harnesses || []) {
       const t = h.alwaysLoaded.skillDescriptionTokens;
       if (t <= lim.maxDiscoveryTokens) continue;
-      const topSkill = (h.topOffenders?.alwaysLoaded || []).find((o) => o.kind === 'skill-description' && o.path);
+      const topSkill =
+        (h.topOffenders?.alwaysLoaded || []).find(
+          (o) => o.kind === 'skill-description' && o.path && !isReadOnlyPluginCachePath(o.path)
+        ) ||
+        (h.topOffenders?.alwaysLoaded || []).find((o) => o.kind === 'skill-description' && o.path);
       items.push({
         key: `skill-budget:discovery-tokens:${h.harnessId}`,
         kind: 'skill-budget',

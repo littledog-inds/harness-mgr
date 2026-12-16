@@ -284,7 +284,7 @@ function openSkillActions(item, ctx) {
     ctx.actionMenu.openActionMenu();
     return true;
   }
-  if (item?.kind === 'skill-override' && item.skill) {
+  if (item?.kind === 'skill-override' && item.skill && isItemAutoFixable(item)) {
     ctx.actions.openSkillDriftModal(item);
     return true;
   }
