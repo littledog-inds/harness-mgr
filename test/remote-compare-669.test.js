@@ -60,6 +60,8 @@ const ALL_DECOYS = [
   DECOY_PEM_BODY,
 ];
 
+const EXPECTED_SHELL_PROFILE_KEY = process.platform === 'win32' ? 'pwsh' : 'zshrc';
+
 function assertNoDecoysOrAuthFiles(payload, label = 'payload') {
   const serialized = typeof payload === 'string' ? payload : JSON.stringify(payload);
   for (const secret of ALL_DECOYS) {
@@ -127,7 +129,7 @@ function plantMachineFixtures(homeDir, variant = 'local') {
     writeFile(path.join(homeDir, '.claude', 'skills', 'local-skill', 'SKILL.md'), '---\nname: local-skill\nversion: 1.2.0\n---\n# Local Only\n');
   }
 
-  // Shell profile with exported secrets
+  // Shell profile with exported secrets (POSIX .zshrc + Windows PowerShell profile)
   writeFile(
     path.join(homeDir, '.zshrc'),
     [
@@ -135,6 +137,15 @@ function plantMachineFixtures(homeDir, variant = 'local') {
       `export ANTHROPIC_API_KEY="${DECOY_ANTHROPIC}"`,
       `export OPENAI_API_KEY="${DECOY_OPENAI}"`,
       isRemote ? 'alias gs="git status -sb"' : 'alias gs="git status"',
+    ].join('\n') + '\n'
+  );
+  writeFile(
+    path.join(homeDir, 'Documents', 'PowerShell', 'Microsoft.PowerShell_profile.ps1'),
+    [
+      '$env:PATH = "$HOME\\.local\\bin;$env:PATH"',
+      `$env:ANTHROPIC_API_KEY = "${DECOY_ANTHROPIC}"`,
+      `$env:OPENAI_API_KEY = "${DECOY_OPENAI}"`,
+      isRemote ? 'function gs { git status -sb }' : 'function gs { git status }',
     ].join('\n') + '\n'
   );
 
@@ -257,7 +268,7 @@ test('#669 F1: all 5 typed data RPCs are read-only allowed and work over IPC + H
   assert.ok(inv.mcps.some((m) => m.key === 'context7'));
   assert.ok(inv.rules.some((r) => r.displayPath.endsWith('CLAUDE.md')));
   assert.ok(inv.configs.some((cfg) => cfg.displayPath.endsWith('settings.json')));
-  assert.ok(inv.shellProfiles.some((sp) => sp.key === 'zshrc'));
+  assert.ok(inv.shellProfiles.some((sp) => sp.key === EXPECTED_SHELL_PROFILE_KEY));
   assert.ok(inv.statuslines.some((sl) => sl.harness === 'claude'));
   assertNoDecoysOrAuthFiles(inv, 'IPC inventory');
   assert.equal(JSON.stringify(inv).includes(homeDir), false, 'inventory must not leak raw homeDir path');
@@ -369,9 +380,9 @@ test('#669 compare engine: groups Local-only, Remote-only, Drifted, In-sync acro
   assert.ok(cfgDiff && cfgDiff.hasDiff, 'drifted settings.json must include redacted unified diff');
   assertNoDecoysOrAuthFiles(cfgDiff.diff.unifiedLines.join('\n'), 'settings.json diff');
 
-  const shellDiff = report.groups.drifted.find((i) => i.category === 'shellProfiles' && i.key === 'zshrc');
-  assert.ok(shellDiff && shellDiff.hasDiff, 'drifted .zshrc must include redacted unified diff');
-  assertNoDecoysOrAuthFiles(shellDiff.diff.unifiedLines.join('\n'), '.zshrc diff');
+  const shellDiff = report.groups.drifted.find((i) => i.category === 'shellProfiles' && i.key === EXPECTED_SHELL_PROFILE_KEY);
+  assert.ok(shellDiff && shellDiff.hasDiff, `drifted ${EXPECTED_SHELL_PROFILE_KEY} must include redacted unified diff`);
+  assertNoDecoysOrAuthFiles(shellDiff.diff.unifiedLines.join('\n'), `${EXPECTED_SHELL_PROFILE_KEY} diff`);
 
   const slDiff = report.groups.drifted.find((i) => i.category === 'statuslines' && i.key === 'claude:statusLine');
   assert.ok(slDiff && slDiff.hasDiff, 'drifted Claude statusline must include diff');
@@ -700,13 +711,19 @@ test('#669 integration: sandboxed hm remote headless session serves redacted F1 
   plantMachineFixtures(sandbox.env.HOME, 'remote');
 
   const prevHome = process.env.HOME;
+  const prevUserProfile = process.env.USERPROFILE;
+  const prevOneDrive = process.env.OneDrive;
   const prevCfg = process.env.HM_CONFIG_DIR;
   const prevCache = process.env.HM_CACHE_DIR;
   process.env.HOME = sandbox.env.HOME;
+  process.env.USERPROFILE = sandbox.env.USERPROFILE;
+  delete process.env.OneDrive;
   process.env.HM_CONFIG_DIR = sandbox.env.HM_CONFIG_DIR;
   process.env.HM_CACHE_DIR = sandbox.env.HM_CACHE_DIR;
   t.after(() => {
     if (prevHome === undefined) delete process.env.HOME; else process.env.HOME = prevHome;
+    if (prevUserProfile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = prevUserProfile;
+    if (prevOneDrive === undefined) delete process.env.OneDrive; else process.env.OneDrive = prevOneDrive;
     if (prevCfg === undefined) delete process.env.HM_CONFIG_DIR; else process.env.HM_CONFIG_DIR = prevCfg;
     if (prevCache === undefined) delete process.env.HM_CACHE_DIR; else process.env.HM_CACHE_DIR = prevCache;
   });
@@ -742,7 +759,7 @@ test('#669 integration: sandboxed hm remote headless session serves redacted F1 
   assert.equal(remoteInv.redacted, true);
   assert.ok(remoteInv.harnesses.some((h) => h.id === 'claude'));
   assert.ok(remoteInv.rules.some((r) => r.displayPath.endsWith('CLAUDE.md')));
-  assert.ok(remoteInv.shellProfiles.some((sp) => sp.key === 'zshrc'));
+  assert.ok(remoteInv.shellProfiles.some((sp) => sp.key === EXPECTED_SHELL_PROFILE_KEY));
   assertNoDecoysOrAuthFiles(remoteInv, 'sandboxed headless remote inventory');
 
   // Exercise CLI `hm remote compare <url> --json --out <file>` against the live sandboxed server!
@@ -893,4 +910,35 @@ test('#669 security regression: statusline scriptPath fingerprint is independent
   assert.equal(codexWith.content.includes('# script'), false, 'auth scriptPath must never be read or appended');
   assertNoDecoysOrAuthFiles(withContent, 'statusline scriptPath withContent');
   assertNoDecoysOrAuthFiles(withoutContent, 'statusline scriptPath withoutContent');
+});
+
+test('#669 cross-OS shell profiles: Windows PowerShell profile IDs normalize to canonical keys with secrets masked', async (t) => {
+  const root = makeTempDir('hm-669-win-shell-');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const homeDir = path.join(root, 'home');
+  const pwshPath = path.join(homeDir, 'Documents', 'PowerShell', 'Microsoft.PowerShell_profile.ps1');
+  const winPsPath = path.join(homeDir, 'Documents', 'WindowsPowerShell', 'Microsoft.PowerShell_profile.ps1');
+  writeFile(pwshPath, `$env:ANTHROPIC_API_KEY = "${DECOY_ANTHROPIC}"\nfunction gs { git status -sb }\n`);
+  writeFile(winPsPath, `$env:OPENAI_API_KEY = "${DECOY_OPENAI}"\nfunction ll { Get-ChildItem }\n`);
+
+  const snap = await collectLocalInventorySnapshot({
+    homeDir,
+    configDir: path.join(root, 'cfg'),
+    env: { HOME: homeDir, USERPROFILE: homeDir },
+    platform: 'win32',
+    includeDesktop: false,
+    loadConfigFn: () => ({}),
+    registry: { harnesses: [], utilities: [] },
+    scanHarnesses: async () => ({ harnesses: [] }),
+    scanUtilities: async () => [],
+    scanEcosystem: async () => ({ lsps: [], mcpServers: [], skills: [], rules: [], configs: [], statuslines: [] }),
+    scanShellProfilesFn: () => [
+      { id: 'pwsh-onedrive', name: 'OneDrive/Documents/PowerShell/Microsoft.PowerShell_profile.ps1', shell: 'pwsh', path: pwshPath, exists: true, pathAdditions: [], aiEnvNames: ['ANTHROPIC_API_KEY'], maskedAssignments: 1 },
+      { id: 'windows-powershell', name: 'Documents/WindowsPowerShell/Microsoft.PowerShell_profile.ps1', shell: 'powershell', path: winPsPath, exists: true, pathAdditions: [], aiEnvNames: ['OPENAI_API_KEY'], maskedAssignments: 1 },
+    ],
+  });
+
+  assert.ok(snap.shellProfiles.some((sp) => sp.key === 'pwsh' && sp.content.includes('function gs')));
+  assert.ok(snap.shellProfiles.some((sp) => sp.key === 'powershell' && sp.content.includes('function ll')));
+  assertNoDecoysOrAuthFiles(snap, 'Windows PowerShell inventory snapshot');
 });

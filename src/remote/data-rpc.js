@@ -57,8 +57,12 @@ const SHELL_LOGICAL_KEYS = Object.freeze({
   bash_profile: 'bash_profile',
   profile: 'profile',
   fish: 'fish',
+  pwsh: 'pwsh',
+  'pwsh-onedrive': 'pwsh',
   'pwsh-core': 'pwsh',
   'pwsh-core-onedrive': 'pwsh',
+  'windows-powershell': 'powershell',
+  'windows-powershell-onedrive': 'powershell',
   'pwsh-win': 'powershell',
   'pwsh-win-onedrive': 'powershell',
 });
