@@ -959,6 +959,8 @@ export type ParsedCliArgs = {
     cliGraceDays?: string | null;
     cliMachine?: string | null;
     cliSnapshot?: string | null;
+    cliWslDistro?: string | null;
+    cliWslForwardArgs?: string[] | null;
     cliViewModeOverride: 'simple' | 'full' | null;
     cliIconOverride: 'ascii' | 'nerd' | 'unicode' | null;
     cliMouseOverride: boolean | null;
@@ -1000,6 +1002,8 @@ export type CliContext = {
     cliGraceDays?: string | null;
     cliMachine?: string | null;
     cliSnapshot?: string | null;
+    cliWslDistro?: string | null;
+    cliWslForwardArgs?: string[] | null;
     cliViewModeOverride: 'simple' | 'full' | null;
     cliIconOverride: 'ascii' | 'nerd' | 'unicode' | null;
     cliMouseOverride: boolean | null;
@@ -1825,6 +1829,8 @@ export type CliJsonValidationResult = {
  * @property {string | null} [cliGraceDays]
  * @property {string | null} [cliMachine]
  * @property {string | null} [cliSnapshot]
+ * @property {string | null} [cliWslDistro]
+ * @property {string[] | null} [cliWslForwardArgs]
  * @property {'simple' | 'full' | null} cliViewModeOverride
  * @property {'ascii' | 'nerd' | 'unicode' | null} cliIconOverride
  * @property {boolean | null} cliMouseOverride
@@ -1868,6 +1874,8 @@ export type CliJsonValidationResult = {
  * @property {string | null} [cliGraceDays]
  * @property {string | null} [cliMachine]
  * @property {string | null} [cliSnapshot]
+ * @property {string | null} [cliWslDistro]
+ * @property {string[] | null} [cliWslForwardArgs]
  * @property {'simple' | 'full' | null} cliViewModeOverride
  * @property {'ascii' | 'nerd' | 'unicode' | null} cliIconOverride
  * @property {boolean | null} cliMouseOverride

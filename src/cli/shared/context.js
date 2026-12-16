@@ -274,6 +274,8 @@ export function createCliContext(
     cliGraceDays: /** @type {any} */ (parsed).cliGraceDays ?? null,
     cliMachine: /** @type {any} */ (parsed).cliMachine ?? null,
     cliSnapshot: /** @type {any} */ (parsed).cliSnapshot ?? null,
+    cliWslDistro: /** @type {any} */ (parsed).cliWslDistro ?? null,
+    cliWslForwardArgs: /** @type {any} */ (parsed).cliWslForwardArgs ?? null,
     cliViewModeOverride: parsed.cliViewModeOverride,
     cliIconOverride: parsed.cliIconOverride,
     cliMouseOverride: parsed.cliMouseOverride,

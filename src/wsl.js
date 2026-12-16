@@ -6,6 +6,7 @@ import { getActiveRegistry } from './registry.js';
 import { compareSemver } from './versions.js';
 import { parseWslCache } from './wsl-cache.js';
 import { buildWslUpdate, classifyWslInstall } from './wsl-update.js';
+import { WSL_MOUNT_GUARD_FUNCS, WSL_PROBE_EXEC_GUARD_FUNCS } from './wsl-mount-guard.js';
 import { getLocalCacheWipeGeneration, isOfflineMode } from './net.js';
 import { IS_WIN, getCacheDir } from './platform.js';
 import { resolveWslExePath as resolveTrustedWslExe } from './probe-security.js';
@@ -387,34 +388,40 @@ export function buildWslProbeScript(opts = {}) {
 
   return [
     'cd / 2>/dev/null || true',
+    WSL_MOUNT_GUARD_FUNCS,
+    WSL_PROBE_EXEC_GUARD_FUNCS,
     'orig_path="$PATH"',
-    'extra_paths="$HOME/.local/bin:$HOME/.opencode/bin:$HOME/.cargo/bin:$HOME/go/bin:$HOME/.bun/bin:$HOME/.npm-global/bin:$HOME/.volta/bin:$HOME/.local/share/mise/shims:$HOME/.asdf/shims:$HOME/.local/share/fnm/aliases/default/bin:$HOME/.nvm/current/bin:/usr/local/bin:/usr/bin"',
+    'export PATH="/usr/bin:/bin:/usr/sbin:/sbin"',
+    'extra_paths="$HOME/.local/bin:$HOME/.opencode/bin:$HOME/.cargo/bin:$HOME/go/bin:$HOME/.bun/bin:$HOME/.npm-global/bin:$HOME/.volta/bin:$HOME/.local/share/mise/shims:$HOME/.asdf/shims:$HOME/.local/share/fnm/aliases/default/bin:$HOME/.nvm/current/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin"',
     'if [ -d "$HOME/.nvm/versions/node" ]; then',
     '  nvm_latest=$(ls -1d "$HOME/.nvm/versions/node"/*/bin 2>/dev/null | sort -V | tail -n 1 || true)',
     '  if [ -n "$nvm_latest" ]; then extra_paths="$nvm_latest:$extra_paths"; fi',
     'fi',
+    'filter_native_dirs() {',
+    '  local d out=""; local -a arr; IFS=: read -ra arr <<< "$1"',
+    '  for d in "${arr[@]}"; do',
+    '    case "$d" in /*) ;; *) continue ;; esac',
+    '    is_windows_backed_path "$d" && continue',
+    '    case ":$out:" in *":$d:"*) continue ;; esac',
+    '    out="${out:+${out}:}${d}"',
+    '  done; printf "%s" "$out"',
+    '}',
+    'orig_path=$(filter_native_dirs "$orig_path")',
+    'extra_paths=$(filter_native_dirs "$extra_paths")',
     'find_native_bin() {',
-    '  local name="$1" dirs="$2" d cand',
-    '  local -a arr',
-    '  IFS=: read -ra arr <<< "$dirs"',
+    '  local name="$1" dirs="$2" d cand; local -a arr; IFS=: read -ra arr <<< "$dirs"',
     '  for d in "${arr[@]}"; do',
     '    [ -n "$d" ] || continue',
-    '    case "$d" in /mnt/[a-zA-Z]|/mnt/[a-zA-Z]/*) continue ;; esac',
     '    cand="${d%/}/$name"',
-    '    if [ -f "$cand" ] && [ -x "$cand" ]; then',
-    '      printf "%s" "$cand"',
-    '      return 0',
-    '    fi',
-    '  done',
-    '  return 1',
+    '    if [ -f "$cand" ] && [ -x "$cand" ] && ! is_windows_backed_path "$cand"; then printf "%s" "$cand"; return 0; fi',
+    '  done; return 1',
     '}',
     'has_prefix_npm() {',
     '  case "$1" in */lib/node_modules/*) ;; *) return 1 ;; esac',
     '  local bin="${1%%/lib/node_modules/*}/bin" exe target',
     '  for exe in "$bin/node" "$bin/npm"; do',
     '    [ -f "$exe" ] && [ -x "$exe" ] || return 1',
-    '    target=$(readlink -f -- "$exe" 2>/dev/null) || return 1',
-    '    case "$target" in /mnt/[a-zA-Z]|/mnt/[a-zA-Z]/*) return 1 ;; esac',
+    '    is_windows_backed_path "$exe" && return 1',
     '  done',
     '  return 0',
     '}',
@@ -436,7 +443,7 @@ export function buildWslProbeScript(opts = {}) {
     '  case "$cmd" in "~/"*) cmd="$HOME/${cmd:2}" ;; esac',
     '  case "$cmd" in',
     '    /*)',
-    '      case "$cmd" in /mnt/[a-zA-Z]|/mnt/[a-zA-Z]/*) return 1 ;; esac',
+    '      is_windows_backed_path "$cmd" && return 1',
     '      if [ -f "$cmd" ] && [ -x "$cmd" ]; then',
     '        local dir="${cmd%/*}"',
     '        [ -n "$dir" ] || dir="/"',
@@ -469,13 +476,13 @@ export function buildWslProbeScript(opts = {}) {
     // Fields 4 and 5 identify the package owner and whether its prefix supplies both npm and Node.
     '    r=$(readlink -f -- "$p" 2>/dev/null || true)',
     '    case "$p$r" in *[[:cntrl:]]*) continue ;; esac',
-    '    has_npm=0',
-    '    if has_prefix_npm "$r"; then has_npm=1; fi',
+    '    has_npm=0; if has_prefix_npm "$r"; then has_npm=1; fi',
+    '    safe_exec=0; if is_safe_probe_exec "$p"; then safe_exec=1; fi',
     ...(offline
-      ? ['    printf "%s\\t%s\\t\\t%s\\t%s\\n" "$cmd" "$p" "$r" "$has_npm"']
+      ? ['    printf "%s\\t%s\\t\\t%s\\t%s\\t%s\\n" "$cmd" "$p" "$r" "$has_npm" "$safe_exec"']
       : [
-          '    v=$(timeout 3 "$p" --version 2>&1 | head -n 2 | tr "\\r\\n\\t" "   " || true)',
-          '    printf "%s\\t%s\\t%s\\t%s\\t%s\\n" "$cmd" "$p" "$v" "$r" "$has_npm"',
+          '    v=""; if [ "$safe_exec" = "1" ]; then v=$(timeout 3 "$p" --version 2>&1 | head -n 2 | tr "\\r\\n\\t" "   " || true); fi',
+          '    printf "%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n" "$cmd" "$p" "$v" "$r" "$has_npm" "$safe_exec"',
         ]),
     '  fi',
     'done',
@@ -494,7 +501,7 @@ export function buildWslProbeScript(opts = {}) {
     'for oc_dir in "$cfg_root" "$HOME/.config/opencode"; do',
     '  [ -n "$oc_dir" ] || continue',
     '  for oc_name in opencode.jsonc opencode.json; do',
-    '    if [ -f "$oc_dir/$oc_name" ]; then',
+    '    if [ -f "$oc_dir/$oc_name" ] && ! is_windows_backed_path "$oc_dir/$oc_name"; then',
     '      oc_cfg="$oc_dir/$oc_name"',
     '      break 2',
     '    fi',
@@ -504,12 +511,12 @@ export function buildWslProbeScript(opts = {}) {
     '  oc_lines=""',
     '  native_py3=$(find_native_bin python3 "$extra_paths:$orig_path" || true)',
     '  native_node=$(find_native_bin node "$extra_paths:$orig_path" || true)',
-    '  if [ -n "$native_py3" ]; then',
+    '  if [ -n "$native_py3" ] && is_safe_probe_exec "$native_py3"; then',
     '    oc_lines=$(cd / && timeout 3 "$native_py3" -I - "$oc_cfg" 2>/dev/null <<\'__HM_PY__\'',
     PYTHON_OPENCODE_LSP_SNIPPET,
     '__HM_PY__',
     '    )',
-    '  elif [ -n "$native_node" ]; then',
+    '  elif [ -n "$native_node" ] && is_safe_probe_exec "$native_node"; then',
     '    oc_lines=$(cd / && NODE_PATH= timeout 3 "$native_node" - "$oc_cfg" 2>/dev/null <<\'__HM_NODE__\'',
     NODE_OPENCODE_LSP_SNIPPET,
     '__HM_NODE__',
@@ -523,8 +530,7 @@ export function buildWslProbeScript(opts = {}) {
     '      if [ -n "$oc_cmd" ]; then',
     '        resolved=$(resolve_lsp_cmd "$oc_cmd" || true)',
     '        if [ -n "$resolved" ]; then',
-    '          oc_path="${resolved%$\'\\t\'*}"',
-    '          oc_onpath="${resolved#*$\'\\t\'}"',
+    '          IFS=$\'\\t\' read -r oc_path oc_onpath <<< "$resolved"',
     '        fi',
     '      fi',
     '      printf "%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n" "$oc_key" "$oc_dis" "$oc_cmd" "$oc_path" "$oc_onpath" "$oc_has_cmd"',
@@ -768,6 +774,9 @@ export function parseWslLspProbeOutput(rawOutput, distroName = '', opts = {}) {
 
 /** Update fields for a WSL harness row (#632): the owning manager's command, or null with a note. */
 function wslUpdateFields(entry, hit) {
+  if (hit.unsafeExec) {
+    return { ...(hit.realPath ? { realPath: hit.realPath } : {}), updateOwner: 'manual', updateLabel: null, updateNote: 'Executable or its interpreter is not a verified Linux-native binary; update manually inside WSL.', unsafeExec: true };
+  }
   const owner = classifyWslInstall(hit.path, hit.realPath || '');
   const upd = buildWslUpdate(entry, owner, hit);
   return {
@@ -787,7 +796,7 @@ export function parseWslProbeOutput(rawOutput, distroName = '', opts = {}) {
 
   const foundByCmd = new Map();
   for (const line of harnessLines) {
-    const [cmd, binPath, rawVer, rawReal, hasPrefixNpm] = line.split('\t');
+    const [cmd, binPath, rawVer, rawReal, hasPrefixNpm, rawSafeExec] = line.split('\t');
     const realPath = typeof rawReal === 'string' && rawReal.trim().startsWith('/') ? rawReal.trim() : null;
     // A Linux link into a Windows mount is a Windows binary: never a WSL harness to update (#632).
     if (cmd && binPath && !WIN_MNT_PATH_RE.test(binPath.trim()) && !(realPath && WIN_MNT_PATH_RE.test(realPath))) {
@@ -796,6 +805,7 @@ export function parseWslProbeOutput(rawOutput, distroName = '', opts = {}) {
         path: binPath.trim(),
         realPath,
         hasPrefixNpm: hasPrefixNpm === '1',
+        unsafeExec: rawSafeExec === '0',
         version: parseVersionString(rawVer) || 'unknown',
         raw: (rawVer || '').trim(),
       });
@@ -858,15 +868,17 @@ export async function scanWslDistro(distroName, opts = {}) {
     configOffline: opts?.configOffline,
   });
   const bashScript = buildWslProbeScript({ ...opts, offline });
-  // In offline mode, unset BASH_ENV and disable login/rc profiles (`--noprofile --norc`) so
-  // user shell startup hooks cannot open outbound sockets before the probe script runs.
-  const bashArgs = offline
-    ? ['-d', distroName, '--', 'env', '-u', 'BASH_ENV', 'bash', '--noprofile', '--norc', '-c', bashScript]
-    : ['-d', distroName, '--', 'bash', '-lc', bashScript];
+  // Always unset host-inherited startup/runtime env vars and skip login/rc profiles so host-touching hooks never run before isolation checks.
+  const bashArgs = ['-d', distroName, '--cd', '/', '--exec', 'env', '-u', 'BASH_ENV', '-u', 'ENV', '-u', 'NODE_OPTIONS', '-u', 'NODE_V8_COVERAGE', '-u', 'NODE_COMPILE_CACHE', '-u', 'NODE_REDIRECT_WARNINGS', '-u', 'GIT_TRACE', '-u', 'GIT_TRACE2', '-u', 'GIT_TRACE2_EVENT', '-u', 'GIT_TRACE2_PERF', '-u', 'SSLKEYLOGFILE', 'bash', '--noprofile', '--norc', '-c', bashScript];
 
   const wslExe = resolveTrustedWslExe(opts);
   if (!wslExe) return { distro: distroName, scanned: false, cached: false, complete: false, lspsScanned: false, error: 'WSL executable could not be resolved in System32', harnesses: [], lsps: [] };
-  const res = await execCapture(wslExe, bashArgs, { timeoutMs: 15000, signal });
+  const captureFn = typeof opts?.execCapture === 'function' ? opts.execCapture : execCapture;
+  const res = await captureFn(wslExe, bashArgs, {
+    timeoutMs: 15000,
+    ...(opts?.env ? { env: opts.env } : {}),
+    signal,
+  });
 
   if (signal?.aborted || res.aborted) {
     return {
@@ -983,15 +995,17 @@ export async function scanWslDistro(distroName, opts = {}) {
     harnesses,
     lsps,
   };
-  withCacheWipeLock(wslCacheDir, () => {
-    if (
-      getLocalCacheWipeGeneration() !== startWipeGen ||
-      hasCacheWipeOccurred(wslCacheDir, startWipeMarker)
-    ) {
-      return;
-    }
-    saveWslDistroCache(distroName, result, opts.cacheFile);
-  });
+  if (!opts?.skipCacheWrite) {
+    withCacheWipeLock(wslCacheDir, () => {
+      if (
+        getLocalCacheWipeGeneration() !== startWipeGen ||
+        hasCacheWipeOccurred(wslCacheDir, startWipeMarker)
+      ) {
+        return;
+      }
+      saveWslDistroCache(distroName, result, opts.cacheFile);
+    });
+  }
   return result;
 }
 

@@ -6,6 +6,7 @@ import {
   VALUE_FLAG_MAP,
 } from './constants.js';
 import { REMOVED_COMMANDS, RETIRED_COMMAND_ALIASES } from '../command-specs.js';
+import { resolveWslOptionAfterParse } from '../wsl-args.js';
 import { findCommandSpec, COMMAND_SPECS } from './commands.js';
 import { cleanSingleLine } from './format.js';
 import { CliError } from './errors.js';
@@ -27,7 +28,7 @@ function isLaunchSubcommandAhead(rawArgs, fromIdx) {
       const eq = tok.indexOf('=');
       if (eq === -1) {
         const meta = VALUE_FLAG_MAP.get(tok);
-        if (meta && tok !== '--session') j += 1;
+        if (meta && tok !== '--session' && tok !== '--wsl') j += 1;
       }
       continue;
     }
@@ -441,6 +442,8 @@ export function parseCliArgs(argv) {
   const rawArgs = Array.isArray(argv) ? [...argv] : [];
   const flags = new Set();
   const nonFlags = [];
+  const nonFlagRawIndices = [];
+  const wslEntries = [];
   const state = createInitialParseState();
   let afterDoubleDash = false;
 
@@ -448,10 +451,25 @@ export function parseCliArgs(argv) {
     const a = rawArgs[i];
     if (afterDoubleDash) {
       nonFlags.push(a);
+      nonFlagRawIndices.push(i);
       continue;
     }
     if (a === '--') {
       afterDoubleDash = true;
+      continue;
+    }
+    if (a === '--wsl') {
+      flags.add('--wsl');
+      const next = rawArgs[i + 1];
+      wslEntries.push({ rawIdx: i, equalsValue: null, nextNonFlagIdx: next !== undefined && !next.startsWith('-') && next !== '--' ? nonFlags.length : null });
+      continue;
+    } else if (a.startsWith('--wsl=')) {
+      flags.add('--wsl');
+      const val = a.slice('--wsl='.length).trim();
+      if ((!val || val.startsWith('-')) && !state.cliArgError) {
+        state.cliArgError = 'Option `--wsl` requires a non-empty WSL distro name when given with `=` (e.g. `--wsl=Ubuntu`).';
+      }
+      wslEntries.push({ rawIdx: i, equalsValue: val && !val.startsWith('-') ? val : '', nextNonFlagIdx: null });
       continue;
     }
     const customNext = parseCustomValueFlag(a, rawArgs, i, flags, nonFlags, state);
@@ -466,6 +484,7 @@ export function parseCliArgs(argv) {
     }
     if (/^-\d+$/.test(a) && ['backup', 'backups', 'undo'].includes(nonFlags[0]?.toLowerCase() || '')) {
       nonFlags.push(a);
+      nonFlagRawIndices.push(i);
     } else if (a.startsWith('-') && a.length > 2 && !a.startsWith('--')) {
       const chars = a.slice(1).split('');
       if (chars.every((ch) => KNOWN_SHORT_FLAGS.has(ch))) {
@@ -477,11 +496,15 @@ export function parseCliArgs(argv) {
       flags.add(a);
     } else {
       nonFlags.push(a);
+      nonFlagRawIndices.push(i);
     }
   }
 
-  const cmd = nonFlags[0] ? nonFlags[0].toLowerCase() : null;
-  const positional = nonFlags.slice(1);
+  const wslResolved = resolveWslOptionAfterParse({
+    rawArgs, flags, nonFlags, nonFlagRawIndices, wslEntries, cliArgError: state.cliArgError, findCommandSpec,
+  });
+  const { cmd, positional, cliWslDistro, cliWslForwardArgs } = wslResolved;
+  state.cliArgError = wslResolved.cliArgError;
   // `--session` on `hm launch` was renamed to `--new-session` in v3.0.0.
   if (cmd === 'launch' && state.sessionEqualsForm) {
     state.cliSessionFile = null;
@@ -510,6 +533,8 @@ export function parseCliArgs(argv) {
     cmd,
     positional,
     ...parsedFields,
+    cliWslDistro,
+    cliWslForwardArgs,
     cliViewModeOverride,
     cliIconOverride,
     cliMouseOverride,
