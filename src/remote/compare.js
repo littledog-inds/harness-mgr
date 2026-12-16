@@ -69,11 +69,15 @@ const STATUS_ORDER = Object.freeze({
  * @returns {{ ok: boolean, categories?: string[] | null, error?: string }}
  */
 export function parseCompareCategories(raw) {
-  if (!raw) return { ok: true, categories: null };
+  if (raw === null || raw === undefined) return { ok: true, categories: null };
   const tokens = (Array.isArray(raw) ? raw : String(raw).split(','))
     .map((s) => String(s || '').trim().toLowerCase())
     .filter(Boolean);
-  if (tokens.length === 0 || tokens.includes('all')) return { ok: true, categories: null };
+  if (tokens.length === 0) {
+    const valid = ['all', 'tools', 'harnesses', 'utilities', 'lsps', 'apps', 'mcps', 'skills', 'statuslines', 'rules', 'configs', 'shell'];
+    return { ok: false, error: `Compare target filter cannot be empty. Expected one of: ${valid.join(', ')}.` };
+  }
+  if (tokens.includes('all')) return { ok: true, categories: null };
   const out = new Set();
   for (const tok of tokens) {
     if (!Object.hasOwn(CATEGORY_ALIASES, tok)) {

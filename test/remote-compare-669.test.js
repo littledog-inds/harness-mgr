@@ -942,3 +942,56 @@ test('#669 cross-OS shell profiles: Windows PowerShell profile IDs normalize to 
   assert.ok(snap.shellProfiles.some((sp) => sp.key === 'powershell' && sp.content.includes('function ll')));
   assertNoDecoysOrAuthFiles(snap, 'Windows PowerShell inventory snapshot');
 });
+
+test('#669 remote validation: reject --dry-run/-n outside compare and reject empty --targets filters', async () => {
+  let called = false;
+  const baseCtx = {
+    flags: new Set(['--dry-run']),
+    positional: ['quit'],
+    jsonMode: false,
+    signal: null,
+  };
+  await assert.rejects(
+    () => cmdRemote(baseCtx, { callRemote: async () => { called = true; return {}; } }),
+    (err) => err?.exitCode === 2 && err?.code === 'INVALID_OPTION'
+  );
+  await assert.rejects(
+    () => cmdRemote({ ...baseCtx, flags: new Set(['-n']) }, { callRemote: async () => { called = true; return {}; } }),
+    (err) => err?.exitCode === 2 && err?.code === 'INVALID_OPTION'
+  );
+  assert.equal(called, false, 'callRemote must never be invoked when --dry-run/-n is passed to non-compare remote action');
+
+  assert.equal(parseCompareCategories(null).ok, true);
+  assert.equal(parseCompareCategories(undefined).ok, true);
+  assert.equal(parseCompareCategories('').ok, false);
+  assert.equal(parseCompareCategories('   ').ok, false);
+  assert.equal(parseCompareCategories(', ,').ok, false);
+  assert.equal(parseCompareCategories([]).ok, false);
+
+  // --dry-run / -n with --out must fail before touching remote or creating output parent dirs
+  const dryRoot = makeTempDir('hm-669-dryrun-out-');
+  try {
+    const outFile = path.join(dryRoot, 'nested-never-created', 'plan.json');
+    let remoteCalled = false;
+    for (const dryFlag of ['--dry-run', '-n']) {
+      await assert.rejects(
+        () =>
+          cmdRemote(
+            {
+              flags: new Set([dryFlag, '--out']),
+              positional: ['compare'],
+              cliOutPath: outFile,
+              jsonMode: false,
+              signal: null,
+            },
+            { callRemote: async () => { remoteCalled = true; return {}; } }
+          ),
+        (err) => err?.exitCode === 2 && err?.code === 'CONFLICTING_OPTIONS'
+      );
+    }
+    assert.equal(remoteCalled, false);
+    assert.equal(fs.existsSync(path.dirname(outFile)), false, 'dry-run must not create export parent directory');
+  } finally {
+    fs.rmSync(dryRoot, { recursive: true, force: true });
+  }
+});

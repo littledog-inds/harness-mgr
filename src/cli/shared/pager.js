@@ -127,7 +127,7 @@ function isPathInsideBlockedRoots(candidatePath, blocked, platform) {
   const pathMod = platform === 'win32' ? path.win32 : path.posix;
   let cur = candidatePath;
   const seenAncestors = new Set();
-  while (cur && !seenAncestors.has(cur)) {
+  while (!seenAncestors.has(cur)) {
     seenAncestors.add(cur);
     const idKey = getPathIdentityKey(cur);
     if (idKey && blocked.identities.has(idKey)) return true;

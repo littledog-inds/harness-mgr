@@ -250,10 +250,18 @@ export function createCliContext(
     cliFeed: /** @type {any} */ (parsed).cliFeed ?? null,
     cliSource: /** @type {any} */ (parsed).cliSource ?? null,
     cliSourceDir: /** @type {any} */ (parsed).cliSourceDir ?? null,
+    cliDir: /** @type {any} */ (parsed).cliDir ?? null,
+    cliEmitScript: /** @type {any} */ (parsed).cliEmitScript ?? null,
+    cliReproBundle: /** @type {any} */ (parsed).cliReproBundle ?? null,
     cliTargets: /** @type {any} */ (parsed).cliTargets ?? null,
     cliHarnesses: /** @type {any} */ (parsed).cliHarnesses ?? null,
+    cliHarness: /** @type {any} */ (parsed).cliHarness ?? null,
+    cliPath: /** @type {any} */ (parsed).cliPath ?? null,
+    cliTrigger: /** @type {any} */ (parsed).cliTrigger ?? null,
     cliPreset: /** @type {any} */ (parsed).cliPreset ?? null,
     cliSegments: /** @type {any} */ (parsed).cliSegments ?? null,
+    cliGlobs: /** @type {any} */ (parsed).cliGlobs ?? null,
+    cliPaths: /** @type {any} */ (parsed).cliPaths ?? null,
     cliViewModeOverride: parsed.cliViewModeOverride,
     cliIconOverride: parsed.cliIconOverride,
     cliMouseOverride: parsed.cliMouseOverride,
@@ -286,6 +294,7 @@ const NON_DEFECT_ERROR_CODES = new Set([
  */
 export function recordCliFailure(err, subcommand, ctx = null, kind = null) {
   try {
+    if (err && typeof err === 'object' && /** @type {any} */ (err).journal === false) return;
     const code = /** @type {any} */ (err)?.code;
     if (typeof code === 'string' && NON_DEFECT_ERROR_CODES.has(code)) return;
     recordError(err, {

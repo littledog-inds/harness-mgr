@@ -43,11 +43,12 @@ export class CliError extends Error {
    *   details?: Record<string, unknown> | null,
    *   usage?: string | null,
    *   examples?: string[] | null,
+   *   journal?: boolean,
    * }} [options]
    */
   constructor(
     message,
-    { exitCode = 1, hint = null, code = null, details = null, usage = null, examples = null } = {}
+    { exitCode = 1, hint = null, code = null, details = null, usage = null, examples = null, journal = true } = {}
   ) {
     super(String(message ?? 'Command failed'));
     this.name = 'CliError';
@@ -59,6 +60,7 @@ export class CliError extends Error {
     this.examples = Array.isArray(examples)
       ? examples.map((e) => String(e ?? '').trim()).filter(Boolean)
       : null;
+    this.journal = journal !== false;
   }
 }
 
