@@ -10,6 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { createHostileHome, hostileChildEnv, hostileRootParent, WINDOWS_MAX_PATH } from './lib/hostile-env.mjs';
+import { appendTestConcurrencyArg } from './lib/test-concurrency.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SUITE_TIMEOUT_MS = 20 * 60 * 1000;
@@ -41,13 +42,17 @@ const HELP = [
  *
  * @param {keyof typeof SUITES} name
  * @param {NodeJS.Platform} [platform]
+ * @param {Record<string, string | undefined>} [env]
  * @returns {string[]}
  */
-export function buildSuiteArgs(name, platform = process.platform) {
+export function buildSuiteArgs(name, platform = process.platform, env = process.env) {
   const suite = SUITES[name];
   if (!suite) return [];
   if (name === 'matrix' && platform === 'win32') {
     return [...suite.args, '--timeout-ms', String(WINDOWS_MATRIX_TIMEOUT_MS)];
+  }
+  if (name === 'unit') {
+    return appendTestConcurrencyArg(suite.args, env);
   }
   return [...suite.args];
 }

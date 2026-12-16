@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { readRegularFileNoFollowSafe, writeFileAtomic } from '../src/fs-safe.js';
 import { buildExternalEnv, resolveExternalTool } from './external-tool.mjs';
+import { appendTestConcurrencyArg } from './lib/test-concurrency.mjs';
 import { redactSmokeText } from './lib/smoke-remote-core.mjs';
 
 const MODEL = 'jev-1.14.0';
@@ -641,8 +642,9 @@ async function assess(issue, base, tests, { commit = false, fallbackBase = undef
   return finalizeCompactedVerdict(result, { diffBytes, compacted });
 }
 
-export function runCheck(args) {
-  return spawnSync(process.execPath, args, { ...childOptions(), stdio: ['inherit', 2, 2] }).status;
+export function runCheck(args, env = process.env) {
+  const finalArgs = appendTestConcurrencyArg(args, env);
+  return spawnSync(process.execPath, finalArgs, { ...childOptions(), stdio: ['inherit', 2, 2] }).status;
 }
 
 export function runCommit() {

@@ -5,6 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import { writeCoberturaReport } from './lib/cobertura.mjs';
+import { appendTestConcurrencyArg } from './lib/test-concurrency.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1021,7 +1022,7 @@ export function isTransientV8CoverageJsonFlake(res, reporter, { platform = proce
 }
 
 function runCoverageSubprocess(reporter) {
-  const args =
+  const baseArgs =
     reporter === 'lcov'
       ? [
           '--test',
@@ -1032,6 +1033,7 @@ function runCoverageSubprocess(reporter) {
           '--test-reporter-destination=stderr',
         ]
       : ['--test', '--experimental-test-coverage', `--test-reporter=${reporter}`];
+  const args = appendTestConcurrencyArg(baseArgs, process.env);
 
   return spawnSync(process.execPath, args, {
     cwd: REPO_ROOT,
@@ -1128,7 +1130,7 @@ function main() {
     console.error(
       `[coverage] Test suite failed with exit code ${res.status}. Re-running default \`node --test\` for failure diagnostics:`
     );
-    spawnSync(process.execPath, ['--test'], {
+    spawnSync(process.execPath, appendTestConcurrencyArg(['--test'], process.env), {
       cwd: REPO_ROOT,
       stdio: 'inherit',
       shell: false,
