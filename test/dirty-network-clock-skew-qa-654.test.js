@@ -953,18 +953,19 @@ test('#654 clock skew: backward and forward clock jumps invalidate future-dated/
   let liveNotesTag = 'v2.0.0';
 
   const mockVersionsFetch = async (url) => {
-    if (url.includes('registry.npmjs.org')) {
+    const parsed = new URL(url);
+    if (parsed.hostname === 'registry.npmjs.org') {
       versionFetchCount += 1;
       return new Response(JSON.stringify({ version: liveVer }), { status: 200, headers: { 'content-type': 'application/json' } });
     }
-    if (url.endsWith('/releases/latest')) {
+    if (parsed.hostname === 'api.github.com' && parsed.pathname.endsWith('/releases/latest')) {
       notesFetchCount += 1;
       return new Response(
         JSON.stringify({ tag_name: liveNotesTag, published_at: '2026-07-15T00:00:00Z', body: `Release ${liveNotesTag}` }),
         { status: 200, headers: { 'content-type': 'application/json' } }
       );
     }
-    if (url.includes('api.github.com/repos/')) {
+    if (parsed.hostname === 'api.github.com' && parsed.pathname.startsWith('/repos/')) {
       starsFetchCount += 1;
       return new Response(JSON.stringify({ stargazers_count: liveStars }), { status: 200, headers: { 'content-type': 'application/json' } });
     }
@@ -1159,12 +1160,12 @@ test('#654 clock skew: backward and forward clock jumps invalidate future-dated/
     return { ok: true, code: 0, stdout: JSON.stringify({ formulae: [{ name: 'jq', current_version: '1.7.1' }] }) };
   };
   fakeNow = FUTURE + 60_000;
-  const brewHit = await fetchBrewOutdatedForUtilities([brewUtil], { cacheDir: brewCacheDir, env: {}, captureSubprocess: mockBrewCapture }, brewDeps);
+  const brewHit = await fetchBrewOutdatedForUtilities([brewUtil], { platform: 'darwin', cacheDir: brewCacheDir, env: {}, captureSubprocess: mockBrewCapture }, brewDeps);
   assert.equal(brewSubprocessCalls, 0, 'normal TTL should serve cached brew version');
   assert.equal(brewHit.cachedByFormula.get('jq'), '1.7.0');
 
   fakeNow = T0;
-  const brewState = await fetchBrewOutdatedForUtilities([brewUtil], { cacheDir: brewCacheDir, env: {}, captureSubprocess: mockBrewCapture }, brewDeps);
+  const brewState = await fetchBrewOutdatedForUtilities([brewUtil], { platform: 'darwin', cacheDir: brewCacheDir, env: {}, captureSubprocess: mockBrewCapture }, brewDeps);
   assert.equal(brewSubprocessCalls, 1, 'backward clock jump must invalidate future-dated brew cache');
   assert.equal(brewState.cachedByFormula.has('jq'), false);
 });
