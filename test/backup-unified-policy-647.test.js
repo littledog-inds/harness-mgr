@@ -572,6 +572,10 @@ test('#647 CLI non-blocking cooldown check: triggers on eligible CLI command, ho
   assert.equal(isEligibleForCliAutoBackup({ flags: new Set(['--ci']) }, baseStartup, cfgOn, {}), false);
   assert.equal(isEligibleForCliAutoBackup(ctxOk, baseStartup, { autoBackupEnabled: false }, {}), false);
   assert.equal(isEligibleForCliAutoBackup(ctxOk, baseStartup, cfgOn, { HM_NO_AUTO_BACKUP: '1' }), false);
+  assert.equal(isEligibleForCliAutoBackup(ctxOk, baseStartup, cfgOn, { CI: '1' }), false);
+  assert.equal(isEligibleForCliAutoBackup(ctxOk, baseStartup, cfgOn, { CI: 'true' }), false);
+  assert.equal(isEligibleForCliAutoBackup(ctxOk, baseStartup, cfgOn, { CI: '0' }), true);
+  assert.equal(isEligibleForCliAutoBackup(ctxOk, baseStartup, cfgOn, { CI: 'false' }), true);
 
   // Due check + bounded budget handoff to detached worker when foreground scan stalls (proves non-blocking + finishes).
   assert.equal(isAutoBackupDue({ ...sb.opts, config: cfgOn }).due, true);
@@ -689,6 +693,35 @@ test('#647 CLI non-blocking cooldown check: triggers on eligible CLI command, ho
   const cliOff = runHm(['status', '--json'], sbOff);
   assert.equal(cliOff.status, 0, cliOff.stderr);
   assert.equal(listBackupSnapshots(sbOff.opts).snapshots.length, 0);
+
+  // Relative `HM_BACKUP_DIR` resolves against the caller's cwd before detached worker spawns with a neutral cwd.
+  const sbRel = createSandbox(t, 'hm-647-cli-rel-');
+  writeFileEnsure(path.join(sbRel.homeDir, '.claude', 'settings.json'), '{"rel":1}\n');
+  saveConfigSafe({ autoBackupEnabled: true, autoBackupIntervalHours: 12 }, { configDir: sbRel.configDir });
+  const relBackupDir = path.join(sbRel.root, 'rel-backups');
+  const cliRel = spawnSync(process.execPath, [HM_BIN, 'status', '--json'], {
+    cwd: sbRel.root,
+    env: { ...sbRel.env, HM_BACKUP_DIR: './rel-backups' },
+    encoding: 'utf8',
+    shell: false,
+    windowsHide: true,
+    timeout: 30_000,
+  });
+  assert.equal(cliRel.status, 0, cliRel.stderr);
+  const relStateFile = path.join(relBackupDir, 'auto-state.json');
+  const relDeadline = Date.now() + 8000;
+  let relSnaps = listBackupSnapshots({ ...sbRel.opts, backupDir: relBackupDir }).snapshots.filter((s) => s.trigger === 'auto:periodic');
+  while ((relSnaps.length === 0 || !fs.existsSync(relStateFile)) && Date.now() < relDeadline) {
+    await new Promise((r) => setTimeout(r, 50));
+    relSnaps = listBackupSnapshots({ ...sbRel.opts, backupDir: relBackupDir }).snapshots.filter((s) => s.trigger === 'auto:periodic');
+  }
+  assert.equal(relSnaps.length, 1, 'detached worker must still write into caller-relative HM_BACKUP_DIR');
+  const relGuardKey = [relBackupDir, sbRel.configDir, sbRel.homeDir, sbRel.opts.xdgConfigHome, sbRel.opts.appData, sbRel.opts.localAppData, '', '', ''].join('\0');
+  const relGuardPath = path.join(sbRel.cacheDir, 'locks', `hm-auto-worker-${crypto.createHash('sha256').update(relGuardKey).digest('hex').slice(0, 16)}.lock`);
+  const relSettleEnd = Date.now() + 5000;
+  while (fs.existsSync(relGuardPath) && Date.now() < relSettleEnd) {
+    await new Promise((r) => setTimeout(r, 50));
+  }
 });
 
 test('#647 review hardening: dotfiles excludes activity.jsonl, linked skills root watches realTarget, OneDrive PowerShell paths & partial backup patches', async (t) => {
@@ -1689,8 +1722,8 @@ test('#647 round-3b review fixes: parent-alias .ssh hop, piped here-string & com
     fs.mkdirSync(path.dirname(skillLinkDotDot), { recursive: true });
     fs.symlinkSync(`${aliasInHome}/../target-skill`, skillLinkDotDot, 'dir');
     const discDotDot = discoverBackupTargetsDetailed(sbDotDot.opts);
-    const realTargetMd = fs.realpathSync(realSkillMd);
-    assert.ok(discDotDot.targets.some((x) => fs.realpathSync(x.path) === realTargetMd), 'alias/../target-skill must resolve .. after following alias symlink');
+    const realTargetMd = fs.realpathSync.native(realSkillMd);
+    assert.ok(discDotDot.targets.some((x) => fs.realpathSync.native(x.path) === realTargetMd), 'alias/../target-skill must resolve .. after following alias symlink');
 
     // 11. POSIX directory containing a literal backslash in its name is preserved when linked as a skill.
     const bsDir = path.join(sbDotDot.homeDir, 'skills-bs', 'my\\skill');
@@ -1698,8 +1731,8 @@ test('#647 round-3b review fixes: parent-alias .ssh hop, piped here-string & com
     const bsLink = path.join(sbDotDot.homeDir, '.claude', 'skills', 'bs-skill');
     fs.symlinkSync(bsDir, bsLink, 'dir');
     const discBs = discoverBackupTargetsDetailed(sbDotDot.opts);
-    const realBsMd = fs.realpathSync(bsMd);
-    assert.ok(discBs.targets.some((x) => fs.realpathSync(x.path) === realBsMd), 'POSIX skill dir with literal backslash must be preserved');
+    const realBsMd = fs.realpathSync.native(bsMd);
+    assert.ok(discBs.targets.some((x) => fs.realpathSync.native(x.path) === realBsMd), 'POSIX skill dir with literal backslash must be preserved');
   }
 
   // 12. Two exported files sharing the same new blob succeed at import even when the first file fills the cap.
@@ -2090,7 +2123,7 @@ test('#647 round-3b review fixes: parent-alias .ssh hop, piped here-string & com
          const r = await maybeRunCliAutoBackup({ command: 'list', flags: new Set() }, { interactive: false }, { autoBackupEnabled: true, autoBackupIntervalHours: 24 }, { homeDir: ${JSON.stringify(sbBadTmp.homeDir)}, configDir: ${JSON.stringify(sbBadTmp.configDir)}, backupDir: ${JSON.stringify(sbBadTmp.backupDir)} });
          console.log(JSON.stringify(r));`,
       ],
-      { cwd: REPO_ROOT, env: { ...process.env, HM_CACHE_DIR: badCachePath, HM_NO_AUTO_BACKUP: '' }, encoding: 'utf8', shell: false }
+      { cwd: REPO_ROOT, env: { ...process.env, CI: '', HM_CACHE_DIR: badCachePath, HM_NO_AUTO_BACKUP: '' }, encoding: 'utf8', shell: false }
     );
     assert.equal(childProbe.status, 0, childProbe.stderr);
     const probeJson = JSON.parse(childProbe.stdout.trim().split('\n').pop());

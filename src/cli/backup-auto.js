@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { c, cErr } from '../ansi.js';
+import { c, cErr, isCiEnv } from '../ansi.js';
 import { isPidAlive } from '../fs-safe.js';
 import { JSON_SCHEMA_VERSION } from '../json-contracts.js';
 import { getCacheDir } from '../platform.js';
@@ -350,7 +350,7 @@ export function isEligibleForCliAutoBackup(ctx, startup, initialConfig, env = pr
   ) {
     return false;
   }
-  if (env?.HM_NO_AUTO_BACKUP === '1') return false;
+  if (env?.HM_NO_AUTO_BACKUP === '1' || isCiEnv(env)) return false;
   if (ctx?.flags?.has?.('--ci')) return false;
   if (startup.resolvedCmdName && CLI_AUTO_BACKUP_SKIP_COMMANDS.has(startup.resolvedCmdName)) return false;
   // `hm sessions --usage` / `hm sessions --days` route to read-only token usage reports.
@@ -403,19 +403,37 @@ export function spawnDetachedAutoBackup(opts = {}, env = process.env) {
     const guard = tryAcquireLocalWorkerGuard(storeKey, guardDir);
     if (!guard.acquired) return guard.reason !== 'guard-unavailable';
     guardFile = guard.guardFile;
+    /** @type {Record<string, string | undefined>} */
     const childEnv = {
       ...env,
       HM_NO_AUTO_BACKUP: '1',
       HM_NO_TELEMETRY: '1',
       ...(guardFile ? { HM_AUTO_WORKER_GUARD: guardFile } : {}),
-      ...(typeof opts.cacheDir === 'string' && opts.cacheDir && !env?.HM_CACHE_DIR ? { HM_CACHE_DIR: opts.cacheDir } : {}),
-      ...(typeof opts.configDir === 'string' && opts.configDir ? { HM_CONFIG_DIR: opts.configDir } : {}),
-      ...(typeof opts.backupDir === 'string' && opts.backupDir ? { HM_BACKUP_DIR: opts.backupDir } : {}),
-      ...(typeof opts.homeDir === 'string' && opts.homeDir
-        ? { HOME: opts.homeDir, USERPROFILE: opts.homeDir }
-        : {}),
     };
+    const PATH_ENV_RE = /^(?:HM_BACKUP_DIR|HM_CONFIG_DIR|HM_CACHE_DIR|HOME|USERPROFILE|XDG_CONFIG_HOME|XDG_CACHE_HOME|XDG_DATA_HOME|APPDATA|LOCALAPPDATA|CODEX_HOME|ONEDRIVE)$/i;
+    for (const key of Object.keys(childEnv)) {
+      if (!PATH_ENV_RE.test(key)) continue;
+      const raw = typeof childEnv[key] === 'string' ? childEnv[key].trim() : '';
+      if (raw && !path.isAbsolute(raw) && !raw.startsWith('\\\\') && !raw.startsWith('//')) {
+        childEnv[key] = path.resolve(raw);
+      }
+    }
+    if (typeof opts.cacheDir === 'string' && opts.cacheDir.trim() && !env?.HM_CACHE_DIR) {
+      childEnv.HM_CACHE_DIR = path.resolve(opts.cacheDir.trim());
+    }
+    if (typeof opts.configDir === 'string' && opts.configDir.trim()) {
+      childEnv.HM_CONFIG_DIR = path.resolve(opts.configDir.trim());
+    }
+    if (typeof opts.backupDir === 'string' && opts.backupDir.trim()) {
+      childEnv.HM_BACKUP_DIR = path.resolve(opts.backupDir.trim());
+    }
+    if (typeof opts.homeDir === 'string' && opts.homeDir.trim()) {
+      const resolvedHome = path.resolve(opts.homeDir.trim());
+      childEnv.HOME = resolvedHome;
+      childEnv.USERPROFILE = resolvedHome;
+    }
     const child = spawn(process.execPath, [HM_BIN_PATH, 'backup', 'auto', '--quiet'], {
+      cwd: path.dirname(HM_BIN_PATH),
       detached: true,
       stdio: 'ignore',
       shell: false,
