@@ -249,7 +249,7 @@ test('#436: `hm completion fish` prints Fish completions for every command, alia
 });
 
 test('#436: fish, bash, and pwsh agree on the value-taking flags that completion skips', () => {
-  const requiredFlags = completion.COMPLETION_VALUE_FLAGS.filter((flag) => flag !== '--diff');
+  const requiredFlags = completion.COMPLETION_VALUE_FLAGS.filter((flag) => flag !== '--diff' && flag !== '--wsl');
   const bashCase = completion
     .generateBashCompletion()
     .split('\n')
@@ -280,9 +280,9 @@ test('#812 optional shell diff accepts a path or another option in all completio
   const fish = completion.generateFishCompletion();
   assert.match(fish, /__hm_using_command shell shells' -l diff -F -d /);
   assert.match(fish, /__hm_using_command skills' -l diff -x -d /);
-  assert.match(fish, /case --diff\s+set optional_value 1/);
+  assert.match(fish, /case --diff(?: --wsl)?\s+set optional_value 1/);
   const pwsh = completion.generatePwshCompletion();
-  assert.ok(pwsh.includes("if ($tok -eq '--diff') { $optionalValue = $true; continue }"));
+  assert.ok(pwsh.includes("$tok -eq '--diff'") && pwsh.includes('{ $optionalValue = $true; continue }'));
   assert.ok(pwsh.includes("if (-not $tok.StartsWith('-')) { continue }"));
   assert.equal(shared.parseCliArgs(['shells', '--diff', '--json']).cliArgError, null);
   assert.match(shared.parseCliArgs(['skills', '--diff', '--json']).cliArgError, /requires a skill name/);
@@ -352,7 +352,7 @@ test('#436: exactly the commands that take no positionals declare maxPositionals
   for (const spec of shared.COMMAND_SPECS) {
     if (spec.maxPositionals !== 0) continue;
     assert.doesNotMatch(
-      spec.usage.replace(/--[a-z-]+ <[^>]+>/g, ''),
+      spec.usage.replace(/--[a-z-]+ (?:<[^>]+>|\[[^\]]+\])/g, ''),
       /<[a-z|]+>|\[(?!-)[a-z|]+\]/i,
       `hm ${spec.name} usage documents a positional, so it must not reject them`
     );

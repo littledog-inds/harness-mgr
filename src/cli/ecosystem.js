@@ -750,6 +750,7 @@ function renderSyncOutcome(kind, result, ctx) {
  * @param {{ scanInstalledRulesTargetIds?: (o: { signal?: AbortSignal | null }) => Promise<{ targetIds: string[], scanFailed: boolean }> }} [deps]
  */
 export async function cmdRules(ctx, deps = {}) {
+  if (ctx?.flags?.has('--wsl')) return (await import('../wsl-bridge.js')).runWslBridgeCommand('rules', ctx, deps);
   const { flags, cliCwd, positional } = ctx;
   const subaction = typeof positional?.[0] === 'string' ? positional[0].toLowerCase() : null;
   const targetCwd = resolveValidatedCliCwd(flags, cliCwd);
@@ -1211,10 +1212,10 @@ export async function cmdRules(ctx, deps = {}) {
   console.log('');
 }
 
-export async function cmdMcp(ctx) {
+export async function cmdMcp(ctx, deps = null) {
+  if (ctx?.flags?.has('--wsl')) return (await import('../wsl-bridge.js')).runWslBridgeCommand('mcp', ctx, deps);
   const { flags, cliCwd, positional } = ctx;
   const subaction = typeof positional?.[0] === 'string' ? positional[0].toLowerCase() : null;
-
   if (subaction === 'sync') {
     if (positional.length > 1) {
       const extra = cleanSingleLine(positional[1]);
@@ -1471,7 +1472,8 @@ export async function cmdMcp(ctx) {
   console.log('');
 }
 
-export async function cmdHooks(ctx) {
+export async function cmdHooks(ctx, deps = null) {
+  if (ctx?.flags?.has('--wsl')) return (await import('../wsl-bridge.js')).runWslBridgeCommand('hooks', ctx, deps);
   const { flags } = ctx;
   const { scanHooksAndPlugins } = await import('../ecosystem/hooks.js');
   const hooks = scanHooksAndPlugins();
@@ -1885,7 +1887,8 @@ async function cmdSkillsSync(ctx) {
   });
 }
 
-export async function cmdSkills(ctx) {
+export async function cmdSkills(ctx, deps = null) {
+  if (ctx?.flags?.has('--wsl')) return (await import('../wsl-bridge.js')).runWslBridgeCommand('skills', ctx, deps);
   const { flags, positional, cliDiffTarget } = ctx;
   if (['remove', 'replace', 'keep'].includes(positional?.[0])) {
     return (await import('./skill-size.js')).cmdSkillSizeAction(ctx);

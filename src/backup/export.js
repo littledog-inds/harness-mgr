@@ -1,5 +1,6 @@
 // Snapshot export (sync/async, optionally redacted) and verified snapshot import.
 
+import { isPathOrSubtreeWindowsMountInWsl, isProjectPathWindowsMountInWsl } from '../checked-removal.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -68,6 +69,8 @@ function validateExportDestinationSync(destDir, opts) {
   }
 
   const absDest = path.resolve(destDir.trim());
+  const mountOpts = { isWsl: opts.isWsl, mountsText: opts.mountsText };
+  if (isPathOrSubtreeWindowsMountInWsl(absDest, { ...mountOpts, checkSubtree: false })) return { ok: false, error: { ok: false, code: 'EACCES', error: 'Refused to export to Windows-backed WSL mount' } };
   if (isWriteLockPath(absDest)) {
     return { ok: false, error: { ok: false, code: 'EINVAL', error: 'Export destination is reserved for the atomic write lock.' } };
   }
@@ -82,10 +85,10 @@ function validateExportDestinationSync(destDir, opts) {
   const initialDest = captureDestSnapshot(absDest);
   if (initialDest.ok === false) return { ok: false, error: initialDest };
 
-  return { ok: true, absDest, homeDir, configDir, initialDestSnapshot: initialDest.snapshot };
+  return { ok: true, absDest, homeDir, configDir, mountOpts, initialDestSnapshot: initialDest.snapshot };
 }
 
-function planExportSnapshotItems(dirs, snapshot, absDest, homeDir, configDir) {
+function planExportSnapshotItems(dirs, snapshot, absDest, homeDir, configDir, mountOpts) {
   const plan = [];
   const skipped = [];
   const seenExportPaths = new Set();
@@ -112,6 +115,7 @@ function planExportSnapshotItems(dirs, snapshot, absDest, homeDir, configDir) {
     if (!isPathInsideOrEqual(outPath, absDest) || exactFsKey(outPath) === exactFsKey(absDest)) {
       return { ok: false, error: { ok: false, code: 'EACCES', error: `Export path traversal blocked for "${entry.path}"` } };
     }
+    if (isProjectPathWindowsMountInWsl(absDest, outPath, mountOpts)) return { ok: false, error: { ok: false, code: 'EACCES', error: `Refused to export onto Windows-backed WSL mount: ${outPath}` } };
     const exportKey = exactFsKey(outPath);
     if (seenExportPaths.has(exportKey)) {
       return {
@@ -137,7 +141,7 @@ function planExportSnapshotItems(dirs, snapshot, absDest, homeDir, configDir) {
   return { ok: true, plan, skipped };
 }
 
-function writeExportedSnapshotFiles(dirs, snapId, snapshot, plan, skipped, prep, homeDir, redact) {
+function writeExportedSnapshotFiles(dirs, snapId, snapshot, plan, skipped, prep, homeDir, redact, mountOpts) {
   const { writeRoot, stage } = prep;
   let realDest = prep.finalDest;
   const exported = [];
@@ -145,6 +149,7 @@ function writeExportedSnapshotFiles(dirs, snapId, snapshot, plan, skipped, prep,
   const exportFiles = [];
   for (const item of plan) {
     const outPath = path.resolve(writeRoot, item.relPath);
+    if (isProjectPathWindowsMountInWsl(writeRoot, outPath, mountOpts)) return { ok: false, code: 'EACCES', error: `Refused to export onto Windows-backed WSL mount: ${outPath}` };
     const outParent = path.dirname(outPath);
     const ancCheck = validateAncestorsNoSymlinkEscape(outParent, writeRoot);
     if (!ancCheck.ok) {
@@ -195,6 +200,7 @@ function writeExportedSnapshotFiles(dirs, snapId, snapshot, plan, skipped, prep,
   }
 
   const manifestOut = path.join(writeRoot, 'manifest.json');
+  if (isProjectPathWindowsMountInWsl(writeRoot, manifestOut, mountOpts)) return { ok: false, code: 'EACCES', error: `Refused to export onto Windows-backed WSL mount: ${manifestOut}` };
   try {
     const lst = fs.lstatSync(manifestOut);
     if (lst.isSymbolicLink() || lst.isDirectory()) {
@@ -249,7 +255,7 @@ export function exportBackupSnapshot(id, destDir, opts = {}) {
   const redact = Boolean(opts.redact);
   const destInfo = validateExportDestinationSync(destDir, opts);
   if (!destInfo.ok) return destInfo.error;
-  const { absDest, homeDir, configDir, initialDestSnapshot } = destInfo;
+  const { absDest, homeDir, configDir, mountOpts, initialDestSnapshot } = destInfo;
 
   const storeDir = getBackupStoreDir(opts);
   return withBackupStoreLock(
@@ -265,9 +271,10 @@ export function exportBackupSnapshot(id, destDir, opts = {}) {
       }
 
       const { snapshot } = got;
-      const planned = planExportSnapshotItems(dirs, snapshot, absDest, homeDir, configDir);
+      const planned = planExportSnapshotItems(dirs, snapshot, absDest, homeDir, configDir, mountOpts);
       if (!planned.ok) return planned.error;
 
+      if (isProjectPathWindowsMountInWsl(absDest, path.join(absDest, 'manifest.json'), mountOpts)) return { ok: false, code: 'EACCES', error: 'Refused to export onto Windows-backed WSL mount' };
       const prep = prepareExportDestination(absDest, {
         requireEmptyDest: Boolean(opts.requireEmptyDest),
         redact,
@@ -277,7 +284,7 @@ export function exportBackupSnapshot(id, destDir, opts = {}) {
       });
       if (!prep.ok) return prep;
       using _resources = prep.resources;
-      return writeExportedSnapshotFiles(dirs, snapId, snapshot, planned.plan, planned.skipped, prep, homeDir, redact);
+      return writeExportedSnapshotFiles(dirs, snapId, snapshot, planned.plan, planned.skipped, prep, homeDir, redact, mountOpts);
     },
     {
       create: false,
@@ -327,6 +334,8 @@ function planImportSnapshotEntries(srcDir, opts) {
     return { ok: false, error: { ok: false, code: 'EACCES', error: 'Refused to import from remote/UNC path' } };
   }
   const absSrc = path.resolve(srcDir.trim());
+  const mountOpts = { isWsl: opts.isWsl, mountsText: opts.mountsText };
+  if (isPathOrSubtreeWindowsMountInWsl(absSrc, { ...mountOpts, checkSubtree: false })) return { ok: false, error: { ok: false, code: 'EACCES', error: 'Refused to import from Windows-backed WSL mount' } };
   let realSrc;
   try {
     const lst = fs.lstatSync(absSrc);
@@ -339,7 +348,9 @@ function planImportSnapshotEntries(srcDir, opts) {
     return { ok: false, error: { ok: false, code: err?.code || 'EIO', error: err?.message || String(err) } };
   }
 
-  const read = readFileSingleFdForBackup(path.join(realSrc, 'manifest.json'), MAX_MANIFEST_BYTES);
+  const manifestPath = path.join(realSrc, 'manifest.json');
+  if (isProjectPathWindowsMountInWsl(realSrc, manifestPath, mountOpts)) return { ok: false, error: { ok: false, code: 'EACCES', error: 'Refused to import manifest from Windows-backed WSL mount' } };
+  const read = readFileSingleFdForBackup(manifestPath, MAX_MANIFEST_BYTES);
   if (read.status !== 'file') {
     return {
       ok: false,
@@ -418,6 +429,7 @@ function planImportSnapshotEntries(srcDir, opts) {
     }
     const anc = validateAncestorsNoSymlinkEscape(path.dirname(filePath), realSrc);
     if (!anc.ok) return { ok: false, error: { ok: false, code: 'EACCES', error: anc.error } };
+    if (isProjectPathWindowsMountInWsl(realSrc, filePath, mountOpts)) return { ok: false, error: { ok: false, code: 'EACCES', error: `Refused to import from Windows-backed WSL mount: ${filePath}` } };
     plan.push({ entry, filePath });
   }
   if (plan.length === 0) {

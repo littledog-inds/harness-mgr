@@ -104,6 +104,11 @@ export async function installDiscoverHarness(harness, onLine, opts = {}) {
     onLine(`[${harness.name}] ${inst?.label || 'No automated install command available.'}`, false);
     return { ok: false, skipped: true };
   }
+  if (process.env.HM_WSL_BRIDGED === '1' || opts.enforceWslPackageGuard) {
+    const { enforceBridgedWslInstallGuard } = await import('../wsl-bridge.js');
+    const guardRes = await enforceBridgedWslInstallGuard(inst, onLine, opts);
+    if (guardRes) return guardRes;
+  }
   const runCmd = approvedRunner(opts, onLine);
   const res = await runActionWithTlsDiagnostics(inst, onLine, opts, runCmd);
   return attachHarnessAllowScriptsFallback(res, inst, harness);
@@ -137,10 +142,21 @@ export async function updateWslHarness(wslHarness, onLine, opts = {}) {
     onLine(`[WSL:${wslHarness.distro}] WSL executable could not be resolved in System32.`, true);
     return { ok: false, error: 'WSL executable could not be resolved in System32' };
   }
+  const prelude = typeof opts.wslPrelude === 'string' && opts.wslPrelude.trim()
+    ? `${opts.wslPrelude}\n`
+    : opts.isolateCwd
+      ? 'cd "$HOME" 2>/dev/null || cd /\n'
+      : '';
+  const script = `${prelude}${wrapBashPipefail(cmdStr)}`;
+  const wslArgs = Array.isArray(opts.envUnsetArgs) && opts.envUnsetArgs.length > 0
+    ? ['-d', wslHarness.distro, '--cd', '/', '--exec', 'env', ...opts.envUnsetArgs, 'bash', '--noprofile', '--norc', '-c', script]
+    : opts.isolateCwd
+      ? ['-d', wslHarness.distro, '--cd', '/', '--', 'bash', '-lc', script]
+      : ['-d', wslHarness.distro, '--', 'bash', '-lc', script];
   return runActionWithTlsDiagnostics(
-    { cmd: wslExe, args: ['-d', wslHarness.distro, '--', 'bash', '-lc', wrapBashPipefail(cmdStr)] },
+    { cmd: wslExe, args: wslArgs },
     onLine,
-    { signal: opts.signal, emitFailureHint: opts.emitFailureHint },
+    { signal: opts.signal, emitFailureHint: opts.emitFailureHint, ...(opts.env ? { env: opts.env } : {}) },
     runCmd
   );
 }

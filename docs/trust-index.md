@@ -583,6 +583,13 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | `createWingetUtilityOwnerResolver` | Runs read-only `winget list --id <wingetId> -e --disable-interactivity` (and on source/agreement errors, retries with `--source winget`; never accepts agreements) with shell: false and a bounded timeout to detect WinGet-managed MSI utility installs. |
 | `probeWingetUtilityPackageAsync` | Asynchronously runs read-only `winget list --id <wingetId> -e --disable-interactivity` (and on source/agreement errors or timeout, retries with `--source winget`; never accepts agreements) with shell: false, AbortSignal, and a bounded timeout to detect WinGet-managed MSI utility installs. |
 
+### [`src/wsl-bridge.js`](../src/wsl-bridge.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `recordWslGuestActivity` | Appends one redacted CLI mutation record inside the target WSL distribution without modifying Windows host state. |
+| `runWslBridgeCommand` | Executes hm inside the target WSL distribution through authoritative wsl.exe with shell: false, isolated env, and zero Windows host mutations. |
+
 ### [`src/wsl.js`](../src/wsl.js)
 
 | Symbol | Boundary |
@@ -1013,6 +1020,12 @@ Content-addressable config snapshots, auth-file exclusions, atomic restores, del
 | Symbol | Boundary |
 | --- | --- |
 | `inspectReproBundle` | Strictly read-only repro bundle validator verifying integrity.json SHA-256 hashes on single-read buffers, schema versions, memory bounds, and symlink/UNC/path-traversal safety. |
+
+### [`src/wsl-policy.js`](../src/wsl-policy.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `runWslPreMutationBackup` | Captures a scoped pre-mutation config recovery snapshot inside the target WSL distro via the isolated WSL bridge without touching Windows host backups. |
 
 <a id="config-writes"></a>
 ## `config-writes` - Config & File Writes
@@ -1616,6 +1629,12 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | --- | --- |
 | `createPersistentPowerShellClient` | Spawns one persistent `<kernel SystemRoot>\\System32\\WindowsPowerShell\\v1.0\\powershell.exe` helper (shell: false, -NoProfile) to verify Windows coordination directory ACLs, owners, and reparse points without per-call startup overhead. |
 
+### [`src/wsl-bridge.js`](../src/wsl-bridge.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `recordWslGuestActivity` | Appends one redacted CLI mutation record inside the target WSL distribution without modifying Windows host state. |
+
 ### [`src/wsl.js`](../src/wsl.js)
 
 | Symbol | Boundary |
@@ -1652,6 +1671,25 @@ Read-only WSL distro enumeration, batched Linux inventory probes, and explicit d
 | Symbol | Boundary |
 | --- | --- |
 | `updateWslHarness` | Executes a harness update inside a specified WSL distribution via wsl.exe with bash pipefail wrapping (refused when offline mode is active). |
+
+### [`src/wsl-bridge.js`](../src/wsl-bridge.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `runWslBridgeCommand` | Executes hm inside the target WSL distribution through authoritative wsl.exe with shell: false, isolated env, and zero Windows host mutations. |
+
+### [`src/wsl-policy.js`](../src/wsl-policy.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `readWslDistroConfig` | Reads pinnedVersions, ignoredHarnesses, and offlineMode read-only from the target WSL distro's Linux config.json without touching Windows config. |
+| `runWslPreMutationBackup` | Captures a scoped pre-mutation config recovery snapshot inside the target WSL distro via the isolated WSL bridge without touching Windows host backups. |
+
+### [`src/wsl-target.js`](../src/wsl-target.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `listWslDistrosTrusted` | Enumerates WSL distributions read-only through the authoritative System32 wsl.exe without waking stopped VMs. |
 
 ### [`src/wsl.js`](../src/wsl.js)
 

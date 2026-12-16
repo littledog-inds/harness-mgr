@@ -608,7 +608,7 @@ Refresh upstream latest versions and the Discover registry only on `hm refresh` 
 Launch agent in a new multiplexer window or tab
 .TP
 .B \-\-wsl
-Include WSL distros: dotfiles compare/sync with running distros (stopped ones need \-\-scan), `hm remote compare \-\-wsl`, or scan every distro on `hm refresh \-\-all` (can start stopped ones)
+Target a WSL distro on Windows (`\-\-wsl [distro]` for install, update, doctor, backup, clean, mcp, hooks, rules, skills; boolean on dotfiles, `hm remote compare \-\-wsl`, and `hm refresh \-\-all`)
 .TP
 .B \-\-yes
 Confirm non\-interactively without prompting
@@ -626,12 +626,12 @@ Write command output to a local file (<path>, alias for \-\-output / \-\-out / \
 Confirm non\-interactively without prompting
 .SH COMMANDS
 .TP
-.B hm backup <create|list|show|diff|restore|rollback|pin|unpin|log|delete|prune|verify|export|import|auto|remote|push|pull> [args...] [\-\-note <text>] [\-\-harness <id>] [\-\-action <type>] [\-\-path <path>] [\-\-trigger <type>] [\-\-limit <N|all>] [\-\-stat] [\-\-live] [\-\-changed] [\-\-exact] [\-\-rebase] [\-\-allow\-redacted] [\-\-cwd <dir>] [\-\-plaintext] [\-\-shared\-lock] [\-\-gc] [\-\-grace\-days <N>] [\-\-passphrase\-file <path>] [\-\-key\-file <path>] [\-\-recovery\-key\-file <path>] [\-\-rclone\-path <path>] [\-\-machine <id>] [\-\-snapshot <ref>] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-force|\-f] [\-\-include\-manual] [\-\-repair] [\-\-redact] [\-\-json|\-\-format <text|json>]
+.B hm backup <create|list|show|diff|restore|rollback|pin|unpin|log|delete|prune|verify|export|import|auto|remote|push|pull> [args...] [\-\-wsl [distro]] [\-\-note <text>] [\-\-harness <id>] [\-\-action <type>] [\-\-path <path>] [\-\-trigger <type>] [\-\-limit <N|all>] [\-\-stat] [\-\-live] [\-\-changed] [\-\-exact] [\-\-rebase] [\-\-allow\-redacted] [\-\-cwd <dir>] [\-\-plaintext] [\-\-shared\-lock] [\-\-gc] [\-\-grace\-days <N>] [\-\-passphrase\-file <path>] [\-\-key\-file <path>] [\-\-recovery\-key\-file <path>] [\-\-rclone\-path <path>] [\-\-machine <id>] [\-\-snapshot <ref>] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-force|\-f] [\-\-include\-manual] [\-\-repair] [\-\-redact] [\-\-json|\-\-format <text|json|plain>]
 Create, inspect, log, diff, restore, rollback, pin, export, import, prune, verify, and sync offsite backups
 .br
 \fBAliases:\fR backups
 .br
-\fBOptions:\fR \-\-note, \-\-harness, \-\-action, \-\-path, \-\-trigger, \-\-limit, \-\-stat, \-\-live, \-\-changed, \-\-exact, \-\-rebase, \-\-allow\-redacted, \-\-cwd, \-\-plaintext, \-\-shared\-lock, \-\-gc, \-\-grace\-days, \-\-passphrase\-file, \-\-key\-file, \-\-recovery\-key\-file, \-\-rclone\-path, \-\-machine, \-\-snapshot, \-\-dry\-run, \-n, \-\-yes, \-y, \-\-force, \-f, \-\-include\-manual, \-\-repair, \-\-redact, \-\-json, \-\-format
+\fBOptions:\fR \-\-wsl, \-\-note, \-\-harness, \-\-action, \-\-path, \-\-trigger, \-\-limit, \-\-stat, \-\-live, \-\-changed, \-\-exact, \-\-rebase, \-\-allow\-redacted, \-\-cwd, \-\-plaintext, \-\-shared\-lock, \-\-gc, \-\-grace\-days, \-\-passphrase\-file, \-\-key\-file, \-\-recovery\-key\-file, \-\-rclone\-path, \-\-machine, \-\-snapshot, \-\-dry\-run, \-n, \-\-yes, \-y, \-\-force, \-f, \-\-include\-manual, \-\-repair, \-\-redact, \-\-json, \-\-format
 .br
 \fBExamples:\fR
 .br
@@ -642,6 +642,8 @@ Create, inspect, log, diff, restore, rollback, pin, export, import, prune, verif
 \ \ hm backup auto \-\-force \-\-json
 .br
 \ \ hm backup list
+.br
+\ \ hm backup list \-\-wsl
 .br
 \ \ hm backup log \-\-limit 10
 .br
@@ -740,10 +742,10 @@ Force an online version check for all installed harnesses
 .br
 \ \ hm check \-\-json
 .TP
-.B hm clean [\-\-all|\-\-purge] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-force|\-f] [\-\-json|\-\-format <text|json>]
+.B hm clean [\-\-wsl [distro]] [\-\-all|\-\-purge] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-force|\-f] [\-\-json|\-\-format <text|json>]
 Remove leftover .old backup binaries and .broken\-* directories
 .br
-\fBOptions:\fR \-\-all, \-\-purge, \-\-dry\-run, \-n, \-\-yes, \-y, \-\-force, \-f, \-\-json, \-\-format
+\fBOptions:\fR \-\-wsl, \-\-all, \-\-purge, \-\-dry\-run, \-n, \-\-yes, \-y, \-\-force, \-f, \-\-json, \-\-format
 .br
 \fBExamples:\fR
 .br
@@ -756,6 +758,8 @@ Remove leftover .old backup binaries and .broken\-* directories
 \ \ hm clean \-\-purge \-\-yes
 .br
 \ \ hm clean \-\-all \-\-yes
+.br
+\ \ hm clean \-\-wsl \-\-dry\-run
 .TP
 .B hm completion <pwsh|bash|zsh|fish>
 Generate opt\-in shell completion scripts for pwsh (alias: powershell), bash, zsh, or fish
@@ -893,16 +897,20 @@ Browse available AI harnesses, apps, utilities, MCPs, skills, and LSPs, or manag
 .br
 \ \ hm discover mcp \-\-json
 .TP
-.B hm doctor [id|fix [kind]|export \-o <path>|import <bundle>|\-\-all|\-\-fix [kind] [\-\-batch \-\-group <tier1|mcp|skills|path|hooks|lsp|all>]|\-\-fix\-path|\-\-audit\-fixes|\-\-report|\-\-bug\-report|\-\-project] [\-\-safe\-only] [\-\-report\-failures] [\-\-upload] [\-\-merge] [\-\-select] [\-\-dismiss\-offline] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-globs <list>] [\-\-paths <list>] [\-\-disable\-model\-invocation] [\-\-live [\-\-allow\-workspace\-mcp]] [\-\-open|\-\-gh] [\-\-save|\-\-output|\-o <path>] [\-\-title <text>] [\-\-description <text>] [\-\-ci] [\-\-cwd <dir>] [\-\-format <text|json|github|md>] [\-\-strict] [\-\-force|\-f] [\-\-json]
+.B hm doctor [id|fix [kind]|export \-o <path>|import <bundle>|\-\-all|\-\-fix [kind] [\-\-batch \-\-group <tier1|mcp|skills|path|hooks|lsp|all>]|\-\-fix\-path|\-\-audit\-fixes|\-\-report|\-\-bug\-report|\-\-project] [\-\-wsl [distro]] [\-\-safe\-only] [\-\-report\-failures] [\-\-upload] [\-\-merge] [\-\-select] [\-\-dismiss\-offline] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-globs <list>] [\-\-paths <list>] [\-\-disable\-model\-invocation] [\-\-live [\-\-allow\-workspace\-mcp]] [\-\-open|\-\-gh] [\-\-save|\-\-output|\-o <path>] [\-\-title <text>] [\-\-description <text>] [\-\-ci] [\-\-cwd <dir>] [\-\-format <text|json|github|md>] [\-\-strict] [\-\-force|\-f] [\-\-json]
 Diagnose issues, run full grouped sweeps (\-\-all), batch fixes, work\-safe offline export/import bundles, live probes, project audits, or native doctor
 .br
-\fBOptions:\fR \-\-all, \-\-fix, \-\-batch, \-\-group, \-\-fix\-path, \-\-audit\-fixes, \-\-safe\-only, \-\-report\-failures, \-\-upload, \-\-merge, \-\-select, \-\-dismiss\-offline, \-\-dry\-run, \-n, \-\-yes, \-y, \-\-globs, \-\-paths, \-\-disable\-model\-invocation, \-\-report, \-\-bug\-report, \-\-open, \-\-gh, \-\-save, \-\-output, \-o, \-\-title, \-\-description, \-\-live, \-\-allow\-workspace\-mcp, \-\-project, \-\-cwd, \-\-format, \-\-strict, \-\-force, \-f, \-\-json
+\fBOptions:\fR \-\-wsl, \-\-all, \-\-fix, \-\-batch, \-\-group, \-\-fix\-path, \-\-audit\-fixes, \-\-safe\-only, \-\-report\-failures, \-\-upload, \-\-merge, \-\-select, \-\-dismiss\-offline, \-\-dry\-run, \-n, \-\-yes, \-y, \-\-globs, \-\-paths, \-\-disable\-model\-invocation, \-\-report, \-\-bug\-report, \-\-open, \-\-gh, \-\-save, \-\-output, \-o, \-\-title, \-\-description, \-\-live, \-\-allow\-workspace\-mcp, \-\-project, \-\-cwd, \-\-format, \-\-strict, \-\-force, \-f, \-\-json
 .br
 \fBExamples:\fR
 .br
 \ \ hm doctor
 .br
 \ \ hm doctor \-\-all \-\-json
+.br
+\ \ hm doctor \-\-wsl
+.br
+\ \ hm doctor \-\-wsl Ubuntu \-\-json
 .br
 \ \ hm doctor fix \-\-dry\-run
 .br
@@ -1035,31 +1043,37 @@ Show general help or scoped help for a specific subcommand
 .br
 \ \ hm help registry
 .TP
-.B hm hooks [\-\-plain|\-\-json|\-\-format <text|json|plain>]
+.B hm hooks [\-\-wsl [distro]] [\-\-plain|\-\-json|\-\-format <text|json|plain>]
 List detected harness hooks, plugins, custom commands, and agent configs
 .br
 \fBAliases:\fR plugins
 .br
-\fBOptions:\fR \-\-plain, \-\-json, \-\-format
+\fBOptions:\fR \-\-wsl, \-\-plain, \-\-json, \-\-format
 .br
 \fBExamples:\fR
 .br
 \ \ hm hooks
 .br
+\ \ hm hooks \-\-wsl
+.br
 \ \ hm hooks \-\-plain
 .br
 \ \ hm hooks \-\-json
 .TP
-.B hm install [<id>|\-\-from\-snapshot <ref>] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-json|\-\-format <text|json>] [\-\-desktop|\-\-no\-desktop] [\-\-harnesses <list>|\-\-all\-harnesses|\-\-no\-configure|\-\-no\-link] [\-\-strategy <link|copy>] [\-\-force|\-f] [\-\-allow\-write]
+.B hm install [<id>|\-\-from\-snapshot <ref>] [\-\-wsl [distro]] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-json|\-\-format <text|json>] [\-\-desktop|\-\-no\-desktop] [\-\-harnesses <list>|\-\-all\-harnesses|\-\-no\-configure|\-\-no\-link] [\-\-strategy <link|copy>] [\-\-force|\-f] [\-\-allow\-write]
 Install a harness, desktop app, utility, MCP server, skill pack, or LSP
 .br
-\fBOptions:\fR \-\-from\-snapshot, \-\-dry\-run, \-n, \-\-yes, \-y, \-\-json, \-\-format, \-\-desktop, \-\-no\-desktop, \-\-harnesses, \-\-all\-harnesses, \-\-no\-configure, \-\-no\-link, \-\-strategy, \-\-force, \-f, \-\-allow\-write
+\fBOptions:\fR \-\-from\-snapshot, \-\-wsl, \-\-dry\-run, \-n, \-\-yes, \-y, \-\-json, \-\-format, \-\-desktop, \-\-no\-desktop, \-\-harnesses, \-\-all\-harnesses, \-\-no\-configure, \-\-no\-link, \-\-strategy, \-\-force, \-f, \-\-allow\-write
 .br
 \fBExamples:\fR
 .br
 \ \ hm install mcp\-hm \-\-all\-harnesses
 .br
 \ \ hm install gemini
+.br
+\ \ hm install claude \-\-wsl
+.br
+\ \ hm install codex \-\-wsl Ubuntu \-\-dry\-run
 .br
 \ \ hm install gemini \-\-dry\-run
 .br
@@ -1128,14 +1142,16 @@ List installed and harness\-configured Language Servers (LSPs)
 .br
 \ \ hm lsp \-\-json
 .TP
-.B hm mcp [sync] [\-\-grouped] [\-\-cwd <dir>] [\-\-source <path>] [\-\-targets <list>] [\-\-on\-drift <keep\-local|pull|overwrite>] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-plain|\-\-json|\-\-format <text|json|plain>]
+.B hm mcp [sync] [\-\-wsl [distro]] [\-\-grouped] [\-\-cwd <dir>] [\-\-source <path>] [\-\-targets <list>] [\-\-on\-drift <keep\-local|pull|overwrite>] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-plain|\-\-json|\-\-format <text|json|plain>]
 List MCP servers, show cross\-harness sync matrix, or sync non\-secret MCP definitions across JSON and TOML harnesses
 .br
-\fBOptions:\fR \-\-grouped, \-\-cwd, \-\-source, \-\-targets, \-\-on\-drift, \-\-dry\-run, \-n, \-\-yes, \-y, \-\-plain, \-\-json, \-\-format
+\fBOptions:\fR \-\-wsl, \-\-grouped, \-\-cwd, \-\-source, \-\-targets, \-\-on\-drift, \-\-dry\-run, \-n, \-\-yes, \-y, \-\-plain, \-\-json, \-\-format
 .br
 \fBExamples:\fR
 .br
 \ \ hm mcp
+.br
+\ \ hm mcp \-\-wsl
 .br
 \ \ hm mcp \-\-grouped
 .br
@@ -1298,14 +1314,16 @@ Capture, inspect, replay in an isolated sandbox, or provision from portable reda
 .br
 \ \ hm repro apply <bundle\-path> \-\-provision \-\-format dockerfile \-\-include\-configs
 .TP
-.B hm rules [sync|lazy\-load [<file>|\-\-all]] [\-\-budget|\-\-effective] [\-\-cwd <dir>] [\-\-source <path>] [\-\-targets <list>|\-\-all] [\-\-prune] [\-\-on\-drift <keep\-local|pull|overwrite>] [\-\-globs <list>] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-plain|\-\-json|\-\-format <text|json|plain>]
+.B hm rules [sync|lazy\-load [<file>|\-\-all]] [\-\-wsl [distro]] [\-\-budget|\-\-effective] [\-\-cwd <dir>] [\-\-source <path>] [\-\-targets <list>|\-\-all] [\-\-prune] [\-\-on\-drift <keep\-local|pull|overwrite>] [\-\-globs <list>] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-plain|\-\-json|\-\-format <text|json|plain>]
 List detected agent rules/instruction files, audit startup context budget, inspect effective precedence, sync canonical AGENTS.md, or convert eager Cursor .mdc rules to glob\-scoped lazy loading
 .br
-\fBOptions:\fR \-\-budget, \-\-effective, \-\-cwd, \-\-source, \-\-targets, \-\-all, \-\-prune, \-\-on\-drift, \-\-globs, \-\-dry\-run, \-n, \-\-yes, \-y, \-\-plain, \-\-json, \-\-format
+\fBOptions:\fR \-\-wsl, \-\-budget, \-\-effective, \-\-cwd, \-\-source, \-\-targets, \-\-all, \-\-prune, \-\-on\-drift, \-\-globs, \-\-dry\-run, \-n, \-\-yes, \-y, \-\-plain, \-\-json, \-\-format
 .br
 \fBExamples:\fR
 .br
 \ \ hm rules
+.br
+\ \ hm rules \-\-wsl
 .br
 \ \ hm rules \-\-plain
 .br
@@ -1407,16 +1425,18 @@ List shell startup profiles with PATH and AI env summaries, backup drift, and re
 .br
 \ \ hm shell \-\-diff ~/.zshrc
 .TP
-.B hm skills [sync <name>|sync \-\-all|split <skill>|lazy\-load <skill>|lint|remove <name>|replace <name> <alternative>|keep <name>] [\-\-budget] [\-\-diff <name>] [\-\-strategy <link|copy>] [\-\-source <scope>] [\-\-disable\-model\-invocation|\-\-paths <list>] [\-\-cwd <dir>] [\-\-strict] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-plain|\-\-json|\-\-format <text|json|plain>]
+.B hm skills [sync <name>|sync \-\-all|split <skill>|lazy\-load <skill>|lint|remove <name>|replace <name> <alternative>|keep <name>] [\-\-wsl [distro]] [\-\-budget] [\-\-diff <name>] [\-\-strategy <link|copy>] [\-\-source <scope>] [\-\-disable\-model\-invocation|\-\-paths <list>] [\-\-cwd <dir>] [\-\-strict] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-plain|\-\-json|\-\-format <text|json|plain>]
 List installed agent skills, diff multi\-copy overrides across scopes, sync drifted copies, split monolithic SKILL.md into references/, toggle lazy\-load frontmatter, review/replace oversized skills, show context budget, or lint progressive disclosure
 .br
-\fBOptions:\fR \-\-diff, \-\-all, \-\-strategy, \-\-source, \-\-budget, \-\-cwd, \-\-strict, \-\-disable\-model\-invocation, \-\-paths, \-\-dry\-run, \-n, \-\-yes, \-y, \-\-plain, \-\-json, \-\-format
+\fBOptions:\fR \-\-wsl, \-\-diff, \-\-all, \-\-strategy, \-\-source, \-\-budget, \-\-cwd, \-\-strict, \-\-disable\-model\-invocation, \-\-paths, \-\-dry\-run, \-n, \-\-yes, \-y, \-\-plain, \-\-json, \-\-format
 .br
 \fBExamples:\fR
 .br
 \ \ hm skills replace refactor safe\-refactor \-\-dry\-run \-\-json
 .br
 \ \ hm skills
+.br
+\ \ hm skills \-\-wsl
 .br
 \ \ hm skills \-\-plain
 .br
@@ -1556,10 +1576,10 @@ Uninstall a catalog MCP server, skill pack or skill, utility, LSP, desktop app, 
 .br
 \ \ hm uninstall gemini \-n
 .TP
-.B hm update [self|hm] [\-\-check|\-\-dry\-run|\-n|\-\-apply] [\-\-force|\-f] [\-\-yes|\-y] [\-\-json|\-\-format <text|json>] | hm update <id>|<kind>:<id>|\-\-all [\-\-dry\-run|\-n|\-\-check] [\-\-json|\-\-format <text|json>]
+.B hm update [self|hm] [\-\-check|\-\-dry\-run|\-n|\-\-apply] [\-\-force|\-f] [\-\-yes|\-y] [\-\-json|\-\-format <text|json>] | hm update <id>|<kind>:<id>|\-\-all [\-\-dry\-run|\-n|\-\-check] [\-\-json|\-\-format <text|json>] [\-\-wsl [distro]]
 Update hm itself (no argument), one harness, utility, language server, or app, or everything outdated
 .br
-\fBOptions:\fR \-\-all, \-\-dry\-run, \-n, \-\-check, \-\-apply, \-\-force, \-f, \-\-yes, \-y, \-\-json, \-\-format
+\fBOptions:\fR \-\-all, \-\-wsl, \-\-dry\-run, \-n, \-\-check, \-\-apply, \-\-force, \-f, \-\-yes, \-y, \-\-json, \-\-format
 .br
 \fBExamples:\fR
 .br
@@ -1578,6 +1598,10 @@ Update hm itself (no argument), one harness, utility, language server, or app, o
 \ \ hm update \-\-all \-\-dry\-run
 .br
 \ \ hm update \-\-all \-\-check \-\-json
+.br
+\ \ hm update claude \-\-wsl
+.br
+\ \ hm update \-\-all \-\-wsl Ubuntu \-\-dry\-run
 .br
 \ \ hm update \-\-all \-q
 .br

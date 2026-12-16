@@ -1,5 +1,6 @@
 // Backup root containment, exclusion classification, retention/scope policy, and legacy path matching.
 
+import { isPathOrSubtreeWindowsMountInWsl } from '../checked-removal.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { ownFd } from '../file-lock.js';
@@ -287,6 +288,7 @@ export function classifyPathVariants(candidates, storeCtx) {
 export function classifyPathExclusion(filePath, { allowedRoots, storeDir, configDir = '' }) {
   if (typeof filePath !== 'string' || !filePath.trim()) return 'invalid-path';
   if (isRemoteOrWslUncPath(filePath)) return 'outside-root';
+  if (isPathOrSubtreeWindowsMountInWsl(filePath, { checkSubtree: false })) return 'outside-root';
   const abs = path.resolve(filePath);
   const realStoreDir = storeDir ? resolveClosestPhysicalPath(storeDir) : null;
 
@@ -366,14 +368,14 @@ export function isBinaryBuffer(buf) {
  * using a single-FD bounded header probe (never chains lstat -> readFileSync).
  *
  * @param {string} filePath
- * @param {{ maxFileBytes?: number, storeDir?: string, configDir?: string | null, backupDir?: string, checkContent?: boolean, allowedRoots?: readonly string[] }} [opts]
+ * @param {{ maxFileBytes?: number, storeDir?: string, configDir?: string | null, backupDir?: string, checkContent?: boolean, allowedRoots?: readonly string[], isWsl?: boolean, mountsText?: string | null }} [opts]
  * @returns {{ eligible: boolean, reason: string | null, sizeBytes?: number }}
  */
 export function classifyBackupTargetEligibility(filePath, opts = {}) {
   if (typeof filePath !== 'string' || !filePath.trim()) {
     return { eligible: false, reason: 'invalid-path' };
   }
-  if (isRemoteOrWslUncPath(filePath)) {
+  if (isRemoteOrWslUncPath(filePath) || isPathOrSubtreeWindowsMountInWsl(filePath, { isWsl: opts.isWsl, mountsText: opts.mountsText, checkSubtree: false })) {
     return { eligible: false, reason: 'outside-root' };
   }
   const abs = path.resolve(filePath);

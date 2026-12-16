@@ -8,6 +8,7 @@ import path from 'node:path';
 import { computeLineDiff, readFileBoundedSingleFd, renderUnifiedDiff } from '../diff.js';
 import { isMissingPathError, isPathInsideDir, lstatSafe, writeFileAtomic } from '../fs-safe.js';
 import { normalizeFsPath } from '../platform.js';
+import { isPathOrSubtreeWindowsMountInWsl } from '../checked-removal.js';
 import { redactSecretsText } from '../redaction.js';
 import { stripAnsi } from '../text.js';
 import { MAX_ECO_READ_BYTES, hashTextNormalized, isRemoteOrWslUncPath, resolveLocalPathSafe } from './shared.js';
@@ -593,6 +594,8 @@ function rollbackCreatedRefs(created, createdRefsDir) {
  *   configDir?: string,
  *   homeDir?: string,
  *   extraAllowedRoots?: string[],
+ *   isWsl?: boolean,
+ *   mountsText?: string | null,
  *   signal?: AbortSignal | null,
  *   invokeBackup?: (action: string, targets: string[], opts: any) => Promise<any>,
  *   maxBodyLines?: number,
@@ -618,6 +621,14 @@ export async function applySkillSplit(plan, opts = {}) {
 
   const verifyOriginal = () => {
     opts.signal?.throwIfAborted();
+    const refsDir = path.join(skillDir, 'references');
+    if (
+      isPathOrSubtreeWindowsMountInWsl(skillPath, { isWsl: opts.isWsl, mountsText: opts.mountsText }) ||
+      isPathOrSubtreeWindowsMountInWsl(skillDir, { isWsl: opts.isWsl, mountsText: opts.mountsText, checkSubtree: false }) ||
+      isPathOrSubtreeWindowsMountInWsl(refsDir, { isWsl: opts.isWsl, mountsText: opts.mountsText, checkSubtree: false })
+    ) {
+      throw new Error(`Refused to modify Windows-backed WSL path: ${skillPath}`);
+    }
     const st = lstatSafe(skillPath);
     if (!st?.isFile() || st.isSymbolicLink()) throw new Error('SKILL.md is no longer a regular local file.');
     if (plan.beforeStat && (st.dev !== plan.beforeStat.dev || st.ino !== plan.beforeStat.ino)) {

@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { isPathOrSubtreeWindowsMountInWsl } from '../checked-removal.js';
 import { HARNESS_CATALOG } from '../catalog.js';
 import { loadConfig } from '../config.js';
 import { IS_WIN } from '../platform.js';
@@ -91,8 +92,10 @@ export function scanLeftoverArtifacts(opts = {}) {
     return knownPrefixes.has(base);
   };
 
+  const wslMode = typeof opts?.isWsl === 'boolean' ? opts.isWsl : process.env.HM_WSL_BRIDGED === '1';
   for (const dir of checkDirs) {
     try {
+      if (wslMode && isPathOrSubtreeWindowsMountInWsl(dir, { isWsl: true, mountsText: opts?.mountsText, checkSubtree: false })) continue;
       if (!fs.existsSync(dir)) continue;
       for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
         const name = entry.name;
@@ -100,6 +103,7 @@ export function scanLeftoverArtifacts(opts = {}) {
         const isBrokenDir = /\.broken-[0-9-]+$/i.test(name);
         if ((isOldBinary || isBrokenDir) && isHarnessOwnedArtifact(name, dir)) {
           const fullPath = path.join(dir, name);
+          if (wslMode && isPathOrSubtreeWindowsMountInWsl(fullPath, { isWsl: true, mountsText: opts?.mountsText })) continue;
           let mtimeMs = 0;
           try { mtimeMs = fs.lstatSync(fullPath).mtimeMs || 0; } catch { /* unreadable mtime falls back to planBackupCleanup */ }
           artifacts.push({

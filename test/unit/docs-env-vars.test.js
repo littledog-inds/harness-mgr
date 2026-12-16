@@ -59,6 +59,7 @@ export const INTERNAL_ENV_ALLOWLIST = Object.freeze({
   HM_SUP_ARGV: 'Internal POSIX harness probe supervisor argv JSON payload (src/doctor/harness-verify.js)',
   HM_SUP_ENV: 'Internal POSIX harness probe supervisor env JSON payload (src/doctor/harness-verify.js)',
   HM_TARGET: 'Internal PowerShell helper parameter for atomic replace destination path (src/doctor/replace-existing.js)',
+  HM_WSL_BRIDGED: 'Internal WSL bridge child recursion guard marker (src/wsl-bridge.js)',
 });
 
 /**

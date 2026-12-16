@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import crypto from 'node:crypto';
 import { lstatSafe, realpathSafe, writeFileAtomic } from '../../fs-safe.js';
 import { normalizeFsPath } from '../../platform.js';
+import { hasDescendantOrSelfLinuxMount, isPathOrSubtreeWindowsMountInWsl } from '../../checked-removal.js';
 import { collectSkillBackupFiles } from '../../skill-drift.js';
 import {
   evaluateSkillDuplicateCopies,
@@ -171,6 +172,22 @@ function canonicalTreeMatchesPlan(fp, plan) {
   return true;
 }
 
+function checkSkillDirMountBlocked(dupDir, opts) {
+  const mountOpts = { isWsl: opts.isWsl, mountsText: opts.mountsText };
+  return isPathOrSubtreeWindowsMountInWsl(dupDir, mountOpts) || hasDescendantOrSelfLinuxMount(dupDir, mountOpts);
+}
+
+function samePhysicalDir(dirA, dirB, lstatFn = fs.lstatSync) {
+  try {
+    const a = lstatFn(dirA, { bigint: true });
+    const b = lstatFn(dirB, { bigint: true });
+    return a.isDirectory() && b.isDirectory() && a.ino !== 0n && a.dev === b.dev && a.ino === b.ino;
+  } catch {
+    // Unreadable or vanished directories cannot be confirmed distinct — fail closed.
+    return true;
+  }
+}
+
 /**
  * @feature config-writes
  * @boundary Replaces a duplicate skill directory with a link to the canonical copy, or deletes it, with rollback.
@@ -198,7 +215,10 @@ export async function applySkillDuplicateFix(plan, opts = {}) {
     if (!check.ok) {
       return { ...plan, ok: false, status: 'failed', error: check.error };
     }
-    if (normalizeFsPath(check.realDir) === normalizeFsPath(canonReal)) {
+    if (checkSkillDirMountBlocked(dupDir, opts)) {
+      return { ...plan, ok: false, status: 'failed', error: `Aborted: duplicate skill directory ${dupDir} resides on or contains a mounted filesystem` };
+    }
+    if (normalizeFsPath(check.realDir) === normalizeFsPath(canonReal) || samePhysicalDir(dupDir, plan.canonicalDir, opts.lstatSync)) {
       return { ...plan, ok: false, status: 'failed', error: 'Duplicate path resolves to canonical physical directory' };
     }
     const dupFp = fingerprintSkillTree(dupDir, { platform, readFile: readFileSingleFd });
@@ -270,6 +290,12 @@ export async function applySkillDuplicateFix(plan, opts = {}) {
     const postFp = fingerprintSkillTree(dupDir, { platform, readFile: readFileSingleFd });
     if (!postFp.ok || postFp.treeHash !== canonFp.treeHash) {
       return { ...plan, ok: false, status: 'failed', error: `Aborted after backup: ${dupDir} changed while backup ran` };
+    }
+    if (checkSkillDirMountBlocked(dupDir, opts)) {
+      return { ...plan, ok: false, status: 'failed', error: `Aborted after backup: duplicate skill directory ${dupDir} resides on or contains a mounted filesystem` };
+    }
+    if (normalizeFsPath(recheck.realDir) === normalizeFsPath(canonReal) || samePhysicalDir(dupDir, plan.canonicalDir, opts.lstatSync)) {
+      return { ...plan, ok: false, status: 'failed', error: 'Aborted after backup: duplicate path resolves to canonical physical directory' };
     }
 
     if (plan.mode === 'remove') {

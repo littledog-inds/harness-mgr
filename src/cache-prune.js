@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { IS_WIN } from './platform.js';
+import { hasDescendantOrSelfLinuxMount, isPathOrSubtreeWindowsMountInWsl } from './checked-removal.js';
 
 const DEFAULT_PRUNE_MEASURE_DEPTH = 3;
 const MAX_PRUNE_WALK_DEPTH = 16;
@@ -196,7 +197,7 @@ function pruneDirWithRecencyGuard(dir, cutoffMs, state, depth = 0, realRoot = nu
  * @feature config-writes
  * @boundary Deletes entries only inside verified non-symlink harness cache subdirectories under HOME or LOCALAPPDATA, preserving recent files when `minAgeMs` is set.
  * @param {{ cacheDirs?: string[] } | null | undefined} harness
- * @param {{ minAgeMs?: number, nowMs?: number, homeDir?: string, localAppDataDir?: string }} [opts]
+ * @param {{ minAgeMs?: number, nowMs?: number, homeDir?: string, localAppDataDir?: string, isWsl?: boolean, mountsText?: string | null }} [opts]
  */
 export function pruneHarnessCacheSafe(harness, opts = {}) {
   const dirs = Array.isArray(harness?.cacheDirs) ? harness.cacheDirs : [];
@@ -217,6 +218,11 @@ export function pruneHarnessCacheSafe(harness, opts = {}) {
     if (check.status === 'missing') continue;
     if (check.status !== 'ok') {
       state.errors.push({ path: dir, error: 'Skipped redirected or symlinked cache root for safety' });
+      continue;
+    }
+    const mountOpts = { isWsl: opts?.isWsl, mountsText: opts?.mountsText };
+    if (isPathOrSubtreeWindowsMountInWsl(dir, mountOpts) || hasDescendantOrSelfLinuxMount(dir, mountOpts)) {
+      state.errors.push({ path: dir, error: 'Skipped cache root residing on or containing a mounted filesystem for safety' });
       continue;
     }
 

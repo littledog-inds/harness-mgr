@@ -17,6 +17,7 @@ import { loadConfigReadOnly } from './config.js';
 import { isShellSafeSkillName, redactDoctorHomePath, redactDoctorText } from './doctor-tier3.js';
 import { insufficientCopiesReason, resolveExplicitSource } from './skill-drift-source.js';
 import { buildGitProtectedSkipPlan, findNewerSkillCopy, formatGitApplyAbortError, formatGitProtectedNote, hasGitMetadata } from './skill-drift-git.js';
+import { hasDescendantOrSelfLinuxMount, isPathOrSubtreeWindowsMountInWsl } from './checked-removal.js';
 
 export const SKILL_SYNC_STRATEGIES = Object.freeze(['link', 'copy']);
 
@@ -703,8 +704,9 @@ export async function applySkillDriftPlans(plans, opts, io) {
   const fail = (plan, error) => results.set(plan, { ...plan, ok: false, status: 'failed', error: scrub(error) });
 
   const { classifyBackupTargetEligibility } = await io.loadBackupMod();
+  const mountOpts = { isWsl: opts.isWsl, mountsText: opts.mountsText };
   const classify = (file) =>
-    classifyBackupTargetEligibility(file, { configDir: opts.configDir, backupDir: opts.backupDir, checkContent: true });
+    classifyBackupTargetEligibility(file, { configDir: opts.configDir, backupDir: opts.backupDir, checkContent: true, isWsl: opts.isWsl, mountsText: opts.mountsText });
   const files = { eligible: [], manifestOnly: [] };
 
   for (const plan of plans) {
@@ -726,6 +728,10 @@ export async function applySkillDriftPlans(plans, opts, io) {
       const check = io.validateSkillDirInsideAllowedRoots(t.dir, rootSpecs, platform);
       if (!check.ok) {
         bad = check.error;
+        break;
+      }
+      if (isPathOrSubtreeWindowsMountInWsl(t.dir, mountOpts) || hasDescendantOrSelfLinuxMount(t.dir, mountOpts)) {
+        bad = `Aborted: ${t.path} resides on or contains a mounted filesystem`;
         break;
       }
       if (normalizeFsPath(check.realDir) === normalizeFsPath(canonCheck.realDir)) {
@@ -831,6 +837,10 @@ export async function applySkillDriftPlans(plans, opts, io) {
         error = postGit ? formatGitApplyAbortError(t.path) : `Aborted after backup: ${t.path} changed while the backup ran`;
         break;
       }
+      if (isPathOrSubtreeWindowsMountInWsl(t.dir, mountOpts) || hasDescendantOrSelfLinuxMount(t.dir, mountOpts)) {
+        error = `Aborted after backup: ${t.path} resides on or contains a mounted filesystem`;
+        break;
+      }
       const swapped = swapTarget(plan, t, canonReal, canonTree, opts, io);
       if (!swapped.ok) {
         error = swapped.error;
@@ -863,7 +873,7 @@ export async function applySkillDriftPlans(plans, opts, io) {
  *
  * @param {string} canonicalDir
  * @param {string} targetDir
- * @param {{ strategy?: 'link'|'copy', platform?: string, homeDir?: string }} opts
+ * @param {{ strategy?: 'link'|'copy', platform?: string, homeDir?: string, isWsl?: boolean, mountsText?: string | null }} opts
  * @param {any} io helpers from doctor-fixers.js
  * @returns {{ ok: true, linkType: 'junction'|'symlink'|'copy' } | { ok: false, code: string, error: string }}
  * @feature config-writes
@@ -882,6 +892,10 @@ export function placeSkillLink(canonicalDir, targetDir, opts, io) {
   const root = path.dirname(target);
   const spec = rootSpecs.find((s) => normalizeFsPath(path.resolve(s.rootPath)) === normalizeFsPath(root));
   if (!spec) return fail('OUTSIDE_SKILL_ROOTS', `Refusing a skill link outside known skill roots (${target})`);
+  const mountOpts = { isWsl: opts.isWsl, mountsText: opts.mountsText };
+  if (isPathOrSubtreeWindowsMountInWsl(root, { ...mountOpts, checkSubtree: false }) || isPathOrSubtreeWindowsMountInWsl(target, mountOpts)) {
+    return fail('ROOT_UNSAFE', `Refusing to place skill on a Windows-backed WSL mount (${target})`);
+  }
   // Check the nearest existing ancestor first, so mkdir never creates a directory through a link.
   let existing = root;
   while (!lstatSafe(existing) && path.dirname(existing) !== existing) existing = path.dirname(existing);

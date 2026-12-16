@@ -7,6 +7,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { IS_WIN, normalizeFsPath } from './platform.js';
 import { readFileUtf8Safe, writeManagedFileAtomic } from './sync/drift-store.js';
+import { isProjectPathWindowsMountInWsl } from './checked-removal.js';
 import { findExecutableInDirs, getWinPathExts, parseJsoncSafe, parsePathEnvDirs } from './ecosystem/shared.js';
 import { getLspExtraBinDirs } from './ecosystem/lsps.js';
 import {
@@ -341,7 +342,10 @@ export function planLspInstall(entry, opts) {
  * @feature config-writes
  * @boundary Writes one planned OpenCode or Claude Code LSP config file inside `root` with an atomic, hash-checked 0600 replace; refuses symlinked targets.
  */
-export function writeLspConfigFile(root, file, signal) {
+export function writeLspConfigFile(root, file, signal, opts = {}) {
+  if (isProjectPathWindowsMountInWsl(root, file.absPath, opts)) {
+    return { ok: false, code: 'EACCES', error: `Refused to write LSP config onto a Windows-backed WSL mount: ${file.absPath}` };
+  }
   if (file.expectedHash === null) {
     try {
       fs.mkdirSync(path.dirname(file.absPath), { recursive: true, mode: 0o700 });
