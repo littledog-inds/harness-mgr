@@ -1024,6 +1024,7 @@ internal static class HmConPtyDriver
                     }
                     else if (stype == "resize")
                     {
+                        if (parts.Length < 3) throw new FormatException("Malformed resize step: " + steps[idx]);
                         int cols = int.Parse(parts[1]);
                         int rows = int.Parse(parts[2]);
                         int minLen = parts.Length > 3 ? int.Parse(parts[3]) : Math.Max(40, cols - 10);
@@ -1053,6 +1054,7 @@ internal static class HmConPtyDriver
                     }
                     else if (stype == "resize_storm")
                     {
+                        if (parts.Length < 5) throw new FormatException("Malformed resize_storm step: " + steps[idx]);
                         string[] pairs = parts[1].Split(new char[] { ',' }, StringSplitOptions.RemoveEmptyEntries);
                         int delayMs = int.Parse(parts[2]);
                         int finalCols = int.Parse(parts[3]);
@@ -1110,6 +1112,7 @@ internal static class HmConPtyDriver
                     }
                     else if (stype == "write_b64")
                     {
+                        if (parts.Length < 2) throw new FormatException("Malformed write_b64 step: " + steps[idx]);
                         byte[] payload = Convert.FromBase64String(parts[1]);
                         bool ok = WritePipeAll(hInWrite, payload);
                         int settleMs = parts.Length > 2 ? int.Parse(parts[2]) : 80;
@@ -1118,6 +1121,7 @@ internal static class HmConPtyDriver
                     }
                     else if (stype == "wait_screen")
                     {
+                        if (parts.Length < 2) throw new FormatException("Malformed wait_screen step: " + steps[idx]);
                         string needle = parts[1];
                         bool ok = WaitUntil(stepTimeoutMs, delegate()
                         {
@@ -1130,6 +1134,7 @@ internal static class HmConPtyDriver
                     }
                     else if (stype == "wait_screen_absent")
                     {
+                        if (parts.Length < 2) throw new FormatException("Malformed wait_screen_absent step: " + steps[idx]);
                         string needle = parts[1];
                         bool ok = WaitUntil(stepTimeoutMs, delegate()
                         {
@@ -1287,6 +1292,10 @@ internal static class HmConPtyDriver
                 return ReportHostError(ex);
             }
             catch (OverflowException ex)
+            {
+                return ReportHostError(ex);
+            }
+            catch (EntryPointNotFoundException ex)
             {
                 return ReportHostError(ex);
             }

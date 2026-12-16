@@ -735,7 +735,7 @@ export function runPosixPtyScenario(options) {
       const snippet = String(res.stdout || '').slice(0, 400);
       const stderrSnippet = String(res.stderr || '').slice(0, 400);
       throw new Error(
-        `ConPTY driver emitted invalid JSON (${err instanceof Error ? err.message : String(err)})\nstdout:\n${snippet}\nstderr:\n${stderrSnippet}`
+        `POSIX PTY driver emitted invalid JSON (${err instanceof Error ? err.message : String(err)})\nstdout:\n${snippet}\nstderr:\n${stderrSnippet}`
       );
     }
     const ptyOutput = Buffer.from(payload.outputB64 || '', 'base64').toString('utf8');
