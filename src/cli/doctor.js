@@ -319,16 +319,11 @@ export async function cmdDoctor(rawCtx) {
   let ecosystem = null;
   let diagnostics;
 
-  // #595/#1074: the Node.js runtime report (cached Active LTS, else one bounded fetch) resolves alongside the scan.
-  // Share one per-scan WinGet probe cache between resolveNodeRuntime and scanInstalledUtilitiesAsync so they
-  // never spawn competing winget.exe processes or diverge on OpenJS.NodeJS ownership.
-  // `--fix --dry-run` stays zero-write, so it never refreshes the LTS cache.
+  // #595/#1074: resolve Node.js runtime with a shared per-scan WinGet probe cache (`--fix --dry-run` skips cache writes).
   const wingetProbeCache = new Map();
   const nodeRuntimePromise = isNativeDoctorMode
     ? Promise.resolve(null)
-    : import('../node-runtime.js')
-        .then((m) => m.resolveNodeRuntime({ signal, cwd: targetCwd || process.cwd(), skipCacheWrite: Boolean(isFixMode && hasDryRunFlag), wingetProbeCache }))
-        .catch(() => null);
+    : import('../node-runtime.js').then((m) => m.resolveNodeRuntime({ signal, cwd: targetCwd || process.cwd(), skipCacheWrite: Boolean(isFixMode && hasDryRunFlag), wingetProbeCache })).catch(() => null);
 
   progress.start('Scanning harnesses for doctor...');
   try {
@@ -1396,14 +1391,10 @@ export async function cmdDoctor(rawCtx) {
     for (const note of rt.upgrade?.notes || []) logWrapped(cleanSingleLine(note), { prefix: 'Note:    ', style: c.gray });
     if (rt.reinstall?.notice) logWrapped(asciiVerbatim(cleanSingleLine(rt.reinstall.notice)), { prefix: 'Globals: ', style: c.yellow });
     logPath('Binary:', it.path);
-    logWrapped(
-      rt.upgrade?.auto
-        ? `Run hm doctor --fix ${it.kind} (or press [f] in Doctor tab)`
-        : rt.upgrade?.commands?.length
-          ? 'Run the upgrade commands above in your shell'
-          : 'Follow the upgrade guidance above',
-      { prefix: 'Resolve: ' }
-    );
+    const resolveHint = rt.upgrade?.auto
+      ? `Run hm doctor --fix ${it.kind} (or press [f] in Doctor tab)`
+      : rt.upgrade?.commands?.length ? 'Run the upgrade commands above in your shell' : 'Follow the upgrade guidance above';
+    logWrapped(resolveHint, { prefix: 'Resolve: ' });
     logGuidance(it);
     console.log('');
   }

@@ -744,7 +744,7 @@ export function detectNodeRuntimeSync(opts = {}) {
  * bounded fetch). On Windows an MSI install in `%ProgramFiles%\nodejs` is matched to WinGet with a
  * read-only `winget list` probe.
  *
- * @param {Parameters<typeof getNodeLtsInfo>[0] & { nodeVersion?: string, execPath?: string, platform?: string, ltsInfo?: ReturnType<typeof getNodeLtsInfo>, probeWinget?: boolean, wingetTimeoutMs?: number, wingetProbeCache?: Map<string, Promise<'owned' | 'absent' | 'unknown'>> | null, runCapture?: any, resolveCommand?: any, osPkgResolver?: any, realpathSync?: any, existsSync?: any, readdirSync?: any, homedir?: string | null, localAppDataDir?: string | null, cwd?: string | null, readFileSync?: any }} [opts]
+ * @param {Parameters<typeof getNodeLtsInfo>[0] & { nodeVersion?: string, execPath?: string, platform?: string, ltsInfo?: ReturnType<typeof getNodeLtsInfo>, probeWinget?: boolean, wingetTimeoutMs?: number, wingetProbeCache?: Map<string, any> | null, runCapture?: any, resolveCommand?: any, osPkgResolver?: any, realpathSync?: any, existsSync?: any, readdirSync?: any, homedir?: string | null, localAppDataDir?: string | null, cwd?: string | null, readFileSync?: any }} [opts]
  */
 export async function resolveNodeRuntime(opts = {}) {
   const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;

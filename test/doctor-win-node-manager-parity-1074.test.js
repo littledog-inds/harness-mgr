@@ -305,7 +305,8 @@ test('#1074: probeWingetNodePackage handles partial msstore failure, --source wi
   assert.ok(retryCalls.every((a) => !a.some((tok) => /accept/i.test(tok))), 'never accepts WinGet agreements');
   assert.ok(retryCalls.some((a) => a.includes('--source') && a.includes('winget')));
 
-  // 3. Default all-sources timeout retries with --source winget within default 20s budget (12s first + 8s retry)
+  // 3. Default all-sources timeout retries with --source winget within default 12s per-probe / 15s scan budget
+  //    (6s first + 6s retry), and once --source winget succeeds, subsequent IDs go straight to --source winget.
   let clock = 1000;
   const timeoutBudgets = [];
   const timeoutRetry = await probeWingetNodeOwnerAsync({
@@ -313,9 +314,10 @@ test('#1074: probeWingetNodePackage handles partial msstore failure, --source wi
     runCapture: async (_cmd, args, opts) => {
       timeoutBudgets.push({ id: args[2], hasSource: args.includes('--source'), timeoutMs: opts.timeoutMs });
       if (!args.includes('--source')) {
-        clock += 12000;
+        clock += 6000;
         return { ok: false, timedOut: true, stdout: '', stderr: '' };
       }
+      clock += 1000;
       return args[2] === 'OpenJS.NodeJS'
         ? { ok: true, code: 0, stdout: WINGET_NODE_CURRENT_STDOUT, stderr: '' }
         : { ok: false, code: -1978335212, stdout: WINGET_NOT_FOUND_STDOUT, stderr: '' };
@@ -323,11 +325,100 @@ test('#1074: probeWingetNodePackage handles partial msstore failure, --source wi
   });
   assert.deepEqual(timeoutRetry, { packageId: 'OpenJS.NodeJS', status: 'owned' });
   assert.deepEqual(timeoutBudgets, [
-    { id: 'OpenJS.NodeJS.LTS', hasSource: false, timeoutMs: 12000 },
-    { id: 'OpenJS.NodeJS.LTS', hasSource: true, timeoutMs: 8000 },
-    { id: 'OpenJS.NodeJS', hasSource: false, timeoutMs: 12000 },
+    { id: 'OpenJS.NodeJS.LTS', hasSource: false, timeoutMs: 6000 },
+    { id: 'OpenJS.NodeJS.LTS', hasSource: true, timeoutMs: 6000 },
     { id: 'OpenJS.NodeJS', hasSource: true, timeoutMs: 8000 },
   ]);
+});
+
+test('#1074: unresponsive WinGet circuit breaker and scan budget cap slow multi-utility scans cleanly', async () => {
+  const mkRow = (id, exeName) => ({
+    id,
+    installed: true,
+    version: '1.0.0',
+    activePath: `C:\\Program Files\\${id}\\${exeName}`,
+    activeDir: `C:\\Program Files\\${id}`,
+    source: 'PATH',
+  });
+  const mkSpec = (id, wingetId) => ({
+    id,
+    name: id,
+    checkCmd: id,
+    installWin: {
+      cmd: 'winget',
+      args: ['install', '--id', wingetId, '-e'],
+      label: `winget install --id ${wingetId} -e`,
+    },
+  });
+
+  // 1. When both default and --source winget time out, the per-scan circuit breaker trips and
+  //    prevents later utility groups and shared Node probes from spawning doomed winget processes.
+  const sharedCache = new Map();
+  let hungClock = 1000;
+  const hungCalls = [];
+  const rows = [
+    mkRow('util-a', 'a.exe'),
+    mkRow('util-b', 'b.exe'),
+    mkRow('util-c', 'c.exe'),
+    mkRow('util-d', 'd.exe'),
+  ];
+  const specs = [
+    mkSpec('util-a', 'Vendor.ToolA'),
+    mkSpec('util-b', 'Vendor.ToolB'),
+    mkSpec('util-c', 'Vendor.ToolC'),
+    mkSpec('util-d', 'Vendor.ToolD'),
+  ];
+  await refineWingetUtilityOwnershipAsync(rows, specs, {
+    platform: 'win32',
+    env: WIN_ENV,
+    homeDir: 'C:\\Users\\dev',
+    localAppDataDir: 'C:\\Users\\dev\\AppData\\Local',
+    realpathSync: null,
+    offline: false,
+    wingetProbeCache: sharedCache,
+    now: () => hungClock,
+    runCapture: async (_cmd, args) => {
+      hungCalls.push({ id: args[2], hasSource: args.includes('--source') });
+      hungClock += 6000;
+      return { ok: false, timedOut: true, stdout: '', stderr: '' };
+    },
+  });
+  // Only the initial concurrent wave (at most 2 groups) can spawn before unresponsive short-circuits the rest.
+  const probedIds = new Set(hungCalls.map((c) => c.id));
+  assert.ok(probedIds.size <= 2, `expected circuit breaker to skip remaining utility groups, probed: ${[...probedIds]}`);
+  // A subsequent Node probe sharing the same scan cache must also short-circuit with zero spawns.
+  const callsBeforeNode = hungCalls.length;
+  const nodeAfterHung = await probeWingetNodeOwnerAsync({
+    wingetProbeCache: sharedCache,
+    now: () => hungClock,
+    runCapture: async () => {
+      hungCalls.push({ id: 'unexpected', hasSource: false });
+      return { ok: false, timedOut: true, stdout: '', stderr: '' };
+    },
+  });
+  assert.deepEqual(nodeAfterHung, { packageId: null, status: 'inconclusive' });
+  assert.equal(hungCalls.length, callsBeforeNode, 'shared unresponsive scan state must not spawn more winget probes');
+
+  // 2. Explicit scan budgetMs stops probing once exhausted without poisoning later scans.
+  let budgetClock = 1000;
+  const budgetCalls = [];
+  const budgetRows = [mkRow('util-a', 'a.exe'), mkRow('util-b', 'b.exe'), mkRow('util-c', 'c.exe')];
+  await refineWingetUtilityOwnershipAsync(budgetRows, specs.slice(0, 3), {
+    platform: 'win32',
+    env: WIN_ENV,
+    homeDir: 'C:\\Users\\dev',
+    localAppDataDir: 'C:\\Users\\dev\\AppData\\Local',
+    realpathSync: null,
+    offline: false,
+    budgetMs: 5000,
+    now: () => budgetClock,
+    runCapture: async (_cmd, args) => {
+      budgetCalls.push(args[2]);
+      budgetClock += 5000;
+      return { ok: false, code: -1978335212, stdout: WINGET_NOT_FOUND_STDOUT, stderr: '' };
+    },
+  });
+  assert.ok(budgetCalls.length <= 2, `expected budgetMs to halt remaining probes, got ${budgetCalls.length}`);
 });
 
 test('#1074: shared wingetProbeCache deduplicates concurrent resolveNodeRuntime and refineWingetUtilityOwnershipAsync probes', async (t) => {
