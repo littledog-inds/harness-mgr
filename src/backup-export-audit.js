@@ -11,15 +11,22 @@ import {
   MAX_FILE_BYTES,
   getBackupStoreDir,
   hasExplicitBackupStoreOverride,
-  mapEntryToExportRelPath,
+  isBinaryBuffer,
+  isPathInsideOrEqual,
+  loadAllSnapshotsDetailed,
   readAndVerifyBlob,
   readSnapshotManifestFile,
-  redactExportBuffer,
   resolveBackupConfigDir,
-  tildeHomePath,
-  validateAncestorsNoSymlinkEscape,
   withBackupStoreLock,
 } from './backup.js';
+import { decodeBackupTextBuffer } from './backup-catalog-helpers.js';
+import {
+  mapEntryToExportRelPath,
+  redactExportBuffer,
+  tildeHomePath,
+  validateAncestorsNoSymlinkEscape,
+} from './backup-export-helpers.js';
+import { resolveRefInStore } from './backup-ops.js';
 import { assertTrustedStagingParent, getSiblingExportLockPath } from './backup-export-stage.js';
 import { isRemoteOrWslUncPath } from './ecosystem/shared.js';
 import { isWriteLockPath } from './atomic-stage.js';
@@ -310,7 +317,9 @@ export function collectRedactedBackupAuditItems(id, opts = {}) {
       if (!dirs.exists) {
         return { ok: false, code: 'ENOENT', error: `Snapshot "${String(id ?? '')}" not found` };
       }
-      const got = readSnapshotManifestFile(dirs.snapshotsDir, id);
+      const resolved = resolveRefInStore(dirs, id, loadAllSnapshotsDetailed, opts);
+      if (!resolved.ok) return resolved;
+      const got = readSnapshotManifestFile(dirs.snapshotsDir, resolved.id);
       if (!got.ok) return got;
       const manifestDigest = crypto.createHash('sha256').update(JSON.stringify(got.snapshot)).digest('hex');
       if (targetRoot) {
@@ -321,6 +330,7 @@ export function collectRedactedBackupAuditItems(id, opts = {}) {
             homeDir,
             configDir,
             platform: got.snapshot.platform || process.platform,
+            isPathInsideOrEqual,
           });
           const outPath = path.resolve(targetRoot, relPath);
           if (isWriteLockPath(outPath)) {
@@ -395,10 +405,11 @@ export function collectRedactedBackupAuditItems(id, opts = {}) {
         if (!blob.ok) {
           return { ok: false, code: 'ECORRUPT', error: blob.error };
         }
-        const red = redactExportBuffer(blob.buffer, entry.path, homeDir);
+        const category = entry.shellProfile ? 'shell-profile' : entry.category || null;
+        const red = redactExportBuffer(blob.buffer, entry.path, homeDir, isBinaryBuffer, category);
         if (red.ok === false) continue;
         const extracted = extractAuditCandidateLines(
-          [{ source: opaqueId, text: red.buffer.toString('utf8') }],
+          [{ source: opaqueId, text: decodeBackupTextBuffer(red.buffer, entry.path, category).text }],
           {
             maxLines: remaining > 0 ? remaining + 1 : 1,
             maxLocalFindings: remainingLocal > 0 ? remainingLocal + 1 : 1,

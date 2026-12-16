@@ -2819,3 +2819,40 @@ test('#854 CI triage logs: --leak-audit runs strictly after redactLog, reports a
   // Sanity check empty warning formatter.
   assert.equal(formatLeakAuditWarning({ status: 'skipped', reason: 'no_api_key', model: LEAK_AUDIT_MODEL, threshold: 0.7, auditedLines: 0, truncated: false, findings: [], warning: null, latencyMs: 0, inputTokens: 0, outputTokens: 0 }), '');
 });
+
+test('#854 backup audit ref resolution, UTF-16LE shell profile decoding, and non-empty export parity', () => {
+  const root = freshDir('backup-ref-utf16');
+  const homeDir = path.join(root, 'home');
+  const configDir = path.join(root, 'config');
+  const backupDir = path.join(root, 'backups');
+  fs.mkdirSync(path.join(homeDir, 'Documents', 'PowerShell'), { recursive: true });
+  fs.mkdirSync(configDir, { recursive: true });
+  fs.mkdirSync(backupDir, { recursive: true });
+
+  const psProfile = path.join(homeDir, 'Documents', 'PowerShell', 'Microsoft.PowerShell_profile.ps1');
+  const psText = '$env:OPENAI_API_KEY = "super-secret-value-12345"\n# Maintained by Casey Rivera on ops.corp.internal\n';
+  fs.writeFileSync(psProfile, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(psText, 'utf16le')]));
+
+  const backupOpts = { homeDir, configDir, backupDir };
+  const snap = createBackupSnapshot({ ...backupOpts, trigger: 'manual', targets: [psProfile] });
+  assert.equal(snap.ok, true, snap.error);
+
+  const preview = collectRedactedBackupAuditItems('latest', backupOpts);
+  assert.equal(preview.ok, true, preview.ok ? '' : preview.error);
+  assert.ok(preview.items.length > 0, 'UTF-16LE PowerShell profile should yield decoded candidate lines');
+  const joined = preview.items.map((i) => i.text).join('\n');
+  assert.ok(!joined.includes('\u0000'), 'decoded audit lines must not contain UTF-16 NUL bytes');
+  assert.ok(!joined.includes('super-secret-value-12345'), 'shell secret must be redacted before audit');
+  assert.match(joined, /ops\.corp\.internal/, 'residual non-regex text remains visible to second-pass audit');
+
+  // Non-empty destination returns EEXIST for unaudited redacted export (#645) and ENOTEMPTY for audited export (#854).
+  const nonEmptyDest = path.join(root, 'non-empty');
+  fs.mkdirSync(nonEmptyDest, { recursive: true });
+  fs.writeFileSync(path.join(nonEmptyDest, 'stale.txt'), 'plaintext\n', 'utf8');
+  const unauditedRed = exportBackupSnapshot('latest', nonEmptyDest, { ...backupOpts, redact: true });
+  assert.equal(unauditedRed.ok, false);
+  assert.equal(unauditedRed.code, 'EEXIST');
+  const auditedRed = exportBackupSnapshot('latest', nonEmptyDest, { ...backupOpts, redact: true, requireEmptyDest: true });
+  assert.equal(auditedRed.ok, false);
+  assert.equal(auditedRed.code, 'ENOTEMPTY');
+});

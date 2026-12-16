@@ -455,7 +455,7 @@ function resolveAuditedDestParent(absDest, expectedDestPin) {
       return { ok: /** @type {const} */ (false), code: 'EACCES', error: 'Export destination must be a non-symlink directory' };
     }
     const finalDest = fs.realpathSync(absDest);
-    return { ok: /** @type {const} */ (true), finalDest, realParent: path.dirname(finalDest), destExisted: true };
+    return { ok: /** @type {const} */ (true), finalDest, realParent: path.dirname(finalDest) };
   }
   try {
     let parentDir = path.dirname(absDest);
@@ -477,7 +477,7 @@ function resolveAuditedDestParent(absDest, expectedDestPin) {
     if (!fs.statSync(realParent).isDirectory()) {
       return { ok: /** @type {const} */ (false), code: 'ENOTDIR', error: `Export destination parent is not a directory: ${parentDir}` };
     }
-    return { ok: /** @type {const} */ (true), finalDest: path.join(realParent, path.basename(absDest)), realParent, destExisted: false };
+    return { ok: /** @type {const} */ (true), finalDest: path.join(realParent, path.basename(absDest)), realParent };
   } catch (err) {
     return { ok: /** @type {const} */ (false), code: errCode(err), error: errMsg(err) };
   }
@@ -497,7 +497,7 @@ export function prepareAuditedExportStaging(absDest, opts = {}) {
   const resolved = resolveAuditedDestParent(absDest, opts.expectedDestPin);
   if (resolved.ok === false) return resolved;
   const { finalDest, realParent } = resolved;
-  let { destExisted } = resolved;
+  let destExisted;
 
   const pinCheck = verifyExpectedDestPin(finalDest, realParent, opts.expectedDestPin);
   if (pinCheck.ok === false) return pinCheck;
@@ -596,7 +596,6 @@ export function publishAuditedExportStaging(stage) {
       if (fs.readdirSync(winBackupDir).length > 0) {
         try {
           fs.renameSync(winBackupDir, stage.finalDest);
-          winMovedAside = false;
         } catch (rbErr) {
           return {
             ok: false,
@@ -683,10 +682,10 @@ function acquireDirectSiblingLock(siblingLockPath, destAlreadyExists) {
  * directory (unredacted/unaudited export), rejecting overlapping export bundles and replaced ancestors.
  *
  * @param {string} absDest
- * @param {{ requireEmptyDest?: boolean, initialDestSnapshot?: DestSnapshot, expectedDestPin?: DestPin | null, plan?: Array<{ relPath: string }>, winOps?: Record<string, any>, posixOps?: Record<string, any> }} [opts]
+ * @param {{ requireEmptyDest?: boolean, redact?: boolean, initialDestSnapshot?: DestSnapshot, expectedDestPin?: DestPin | null, plan?: Array<{ relPath: string }>, winOps?: Record<string, any>, posixOps?: Record<string, any> }} [opts]
  * @returns {{ ok: true, writeRoot: string, finalDest: string, stage: AuditedExportStage | null, releaseDestLock: (() => void) | null } | { ok: false, code: string, error: string }}
  */
-export function prepareExportDestination(absDest, { requireEmptyDest = false, initialDestSnapshot, expectedDestPin, plan, winOps, posixOps } = {}) {
+export function prepareExportDestination(absDest, { requireEmptyDest = false, redact = false, initialDestSnapshot, expectedDestPin, plan, winOps, posixOps } = {}) {
   if (requireEmptyDest) {
     const staged = prepareAuditedExportStaging(absDest, { winOps, posixOps, expectedDestPin });
     if (staged.ok === false) return staged;
@@ -718,6 +717,13 @@ export function prepareExportDestination(absDest, { requireEmptyDest = false, in
       }
       finalDest = fs.realpathSync(absDest);
       destExistsBeforeLock = true;
+      if (redact && fs.readdirSync(finalDest).some((n) => n !== '.hm-export.lock')) {
+        return {
+          ok: false,
+          code: 'EEXIST',
+          error: 'Refused redacted export into non-empty directory; choose an empty or new destination directory so no unredacted files remain.',
+        };
+      }
       const existingAncCheck = checkNoAncestorExportBundle(path.dirname(finalDest));
       if (existingAncCheck.ok === false) return existingAncCheck;
     } catch (err) {
@@ -768,6 +774,13 @@ export function prepareExportDestination(absDest, { requireEmptyDest = false, in
       : postHasManifest;
     if (replacedSincePreInner || replacedSinceStoreWait) {
       return { ok: false, code: 'ECONFLICT', error: 'Export destination was replaced by another export while waiting for lock; re-run export' };
+    }
+    if (redact && fs.readdirSync(realDest).some((n) => n !== '.hm-export.lock')) {
+      return {
+        ok: false,
+        code: 'EEXIST',
+        error: 'Refused redacted export into non-empty directory; choose an empty or new destination directory so no unredacted files remain.',
+      };
     }
     const nestedCheck = checkNoNestedExportBundles(realDest, plan);
     if (nestedCheck.ok === false) return nestedCheck;
