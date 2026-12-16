@@ -850,8 +850,11 @@ test('cli-matrix-373 review P2#8 / P2#12: failed backup setup is a check with sk
       skipped.map((c) => c.id).sort(),
       [
         'json:backup:diff --json',
+        'json:backup:diff --stat --json',
         'json:backup:export --redact --json',
         'json:backup:restore --dry-run --json',
+        'json:backup:restore --exact --dry-run --json',
+        'json:backup:show --changed --json',
         'json:backup:show --json',
         'opt:backup:export',
         'opt:backup:restore -n',

@@ -2,13 +2,23 @@
 
 import path from 'node:path';
 import { normalizeFsPath } from '../../platform.js';
-import { createBackupModalState } from '../backup.js';
+import { createBackupModalState, getFilteredSnapshots, getVisibleBackupFiles } from '../backup.js';
+import { createBackupExplorerActions } from './backup-explorer.js';
 import { c, theme, sanitizeText, setIconMode, setTheme } from '../../ansi.js';
 import { reloadCustomThemes } from '../../themes.js';
 import { DEFAULT_CONFIG, getConfigPath } from '../../config.js';
 import { applyConfigPinsAndIgnores } from '../state.js';
 import { recordTuiActivity } from './activity.js';
 import { createExtraBackupActions } from './backup-extra.js';
+
+function applyBackupListResult(bm, listed) {
+  if (!bm) return;
+  bm.snapshots = Array.isArray(listed?.snapshots) ? listed.snapshots : [];
+  bm.totalBlobBytes = listed?.totalBlobBytes || 0;
+  bm.storeError = listed?.ok === false ? (listed.error || 'Unable to read backup store') : null;
+  bm.scanErrors = Array.isArray(listed?.scanErrors) ? listed.scanErrors : [];
+  bm.selectedSnap = bm.snapshots.length > 0 ? Math.max(0, Math.min(bm.selectedSnap || 0, bm.snapshots.length - 1)) : 0;
+}
 
 /**
  * Backup snapshot list, files, diff, create, and restore.
@@ -50,15 +60,6 @@ export function createBackupActions(ctx) {
   let backupFilesReqId = 0;
   let backupDiffReqId = 0;
 
-  function applyBackupListResult(bm, listed) {
-    if (!bm) return;
-    bm.snapshots = Array.isArray(listed?.snapshots) ? listed.snapshots : [];
-    bm.totalBlobBytes = listed?.totalBlobBytes || 0;
-    bm.storeError = listed?.ok === false ? (listed.error || 'Unable to read backup store') : null;
-    bm.scanErrors = Array.isArray(listed?.scanErrors) ? listed.scanErrors : [];
-    bm.selectedSnap = bm.snapshots.length > 0 ? Math.max(0, Math.min(bm.selectedSnap || 0, bm.snapshots.length - 1)) : 0;
-  }
-
   function openBackupsModal() {
     state.filtering = false;
     state.detailPopup = null;
@@ -87,6 +88,8 @@ export function createBackupActions(ctx) {
             setNotice('warn', `Backup store has ${listed.scanErrors.length} unreadable manifest(s)`);
           }
           render();
+          explorer.hydrateTimelineDeltas(bm);
+          explorer.loadSnapshotPreview(bm);
         })
         .catch((err) => {
           if (runtime.exited || reqId !== backupListReqId || state.backupModal !== bm) return;
@@ -110,6 +113,8 @@ export function createBackupActions(ctx) {
       setNotice('warn', `Backup store has ${maybeRes.scanErrors.length} unreadable manifest(s)`);
     }
     render();
+    explorer.hydrateTimelineDeltas(state.backupModal);
+    explorer.loadSnapshotPreview(state.backupModal);
   }
 
   async function refreshBackupModalSnapshots(bm) {
@@ -128,7 +133,7 @@ export function createBackupActions(ctx) {
   }
 
   async function toggleBackupPinAction(bm) {
-    const snap = bm?.snapshots?.[bm.selectedSnap || 0];
+    const snap = getFilteredSnapshots(bm)[bm?.selectedSnap || 0];
     if (!snap?.id || typeof services.setBackupSnapshotPinned !== 'function') return;
     let res;
     try {
@@ -195,12 +200,7 @@ export function createBackupActions(ctx) {
   }
 
   function applyBackupSnapshotFilesResult(bm, snapId, res) {
-    if (
-      runtime.exited ||
-      state.backupModal !== bm ||
-      bm.view !== 'snapshots' ||
-      bm.snapshots?.[bm.selectedSnap]?.id !== snapId
-    ) {
+    if (runtime.exited || state.backupModal !== bm || bm.view !== 'snapshots' || getFilteredSnapshots(bm)[bm.selectedSnap]?.id !== snapId) {
       return;
     }
     if (!res?.ok || !res.snapshot) {
@@ -209,15 +209,18 @@ export function createBackupActions(ctx) {
       return;
     }
     bm.activeSnapshot = res.snapshot;
+    explorer.applyChangedMapFromDelta(bm, snapId);
+    explorer.computeDriftBadgesForSnapshot(bm, res.snapshot);
     bm.selectedFile = 0;
     bm.fileScroll = 0;
     bm.view = 'files';
     render();
+    explorer.refreshActiveDiffPreview(bm);
   }
 
   function openBackupSnapshotFiles(bm) {
     if (!bm || typeof getBackupSnapshot !== 'function') return;
-    const snapSummary = bm.snapshots?.[bm.selectedSnap];
+    const snapSummary = getFilteredSnapshots(bm)[bm.selectedSnap];
     if (!snapSummary?.id) return;
     const reqId = ++backupFilesReqId;
     const snapId = snapSummary.id;
@@ -249,7 +252,7 @@ export function createBackupActions(ctx) {
       state.backupModal !== bm ||
       bm.view !== 'files' ||
       bm.activeSnapshot?.id !== snapId ||
-      bm.activeSnapshot.entries?.[bm.selectedFile]?.path !== entry.path
+      getVisibleBackupFiles(bm)[bm.selectedFile]?.path !== entry.path
     ) {
       return;
     }
@@ -287,11 +290,11 @@ export function createBackupActions(ctx) {
 
   function openBackupFileDiff(bm) {
     if (!bm?.activeSnapshot || typeof diffBackupSnapshot !== 'function') return;
-    const entry = bm.activeSnapshot.entries?.[bm.selectedFile];
+    const entry = getVisibleBackupFiles(bm)[bm.selectedFile];
     if (!entry?.path) return;
     const reqId = ++backupDiffReqId;
     const snapId = bm.activeSnapshot.id;
-    const maybeRes = diffBackupSnapshot(snapId, entry.path);
+    const maybeRes = explorer.resolveFileDiffCall(bm, snapId, entry.path);
     if (maybeRes && typeof maybeRes.then === 'function') {
       if (typeof beginBusy === 'function') beginBusy(`Diffing ${path.basename(entry.path)}…`);
       render();
@@ -356,11 +359,11 @@ export function createBackupActions(ctx) {
     }
   }
 
-  function confirmRestoreBackup(bm, singleFilePath = null) {
-    const snap = bm?.activeSnapshot;
+  function confirmRestoreBackup(bm, singleFilePath = null, overrideSnap = null) {
+    const snap = overrideSnap || bm?.activeSnapshot;
     if (!snap?.id || typeof restoreBackupSnapshot !== 'function') return;
     const isSingle = typeof singleFilePath === 'string' && singleFilePath.trim().length > 0;
-    const fileCount = isSingle ? 1 : (snap.entries || []).filter((e) => e.kind === 'file').length;
+    const fileCount = isSingle ? 1 : Array.isArray(snap.entries) ? snap.entries.filter((e) => e.kind === 'file').length : Number(snap.entryCount || 0);
     // Sanitize filename & snapshot ID in confirmation modal title/body (Round 3 H7)
     const safeBase = sanitizeText(path.basename(singleFilePath || '')).replace(/[\r\n]+/g, ' ');
     const safeSnapId = sanitizeText(snap.id).replace(/[\r\n]+/g, ' ');
@@ -484,7 +487,9 @@ export function createBackupActions(ctx) {
     render();
   }
 
+  const explorer = createBackupExplorerActions(ctx, { confirmRestoreBackup });
   return {
+    ...explorer,
     applyBackupListResult, openBackupsModal, refreshBackupModalSnapshots,
     createManualBackupAction, toggleBackupPinAction, applyBackupSnapshotFilesResult,
     openBackupSnapshotFiles, applyBackupFileDiffResult, openBackupFileDiff,

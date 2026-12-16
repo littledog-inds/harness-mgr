@@ -2919,6 +2919,7 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'config', option: '--json', args: ['config', '--json'], expectExit: [0] },
     { command: 'config', option: 'show --json', args: ['config', 'show', '--json'], expectExit: [0] },
     { command: 'backup', option: 'list --json', args: ['backup', 'list', '--json'], expectExit: [0] },
+    { command: 'backup', option: 'log --json', args: ['backup', 'log', '--harness', 'claude', '--trigger', 'manual', '--json'], expectExit: [0] },
     { command: 'backup', option: 'prune --json', args: ['backup', 'prune', '--json'], expectExit: [0] },
     { command: 'backup', option: 'prune --include-manual', args: ['backup', 'prune', '--include-manual', '--json'], expectExit: [0] },
     { command: 'backup', option: 'verify --json', args: ['backup', 'verify', '--json'], expectExit: [0] },
@@ -2937,8 +2938,11 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
   if (seedBackupId) {
     jsonCases.push(
       { command: 'backup', option: 'show --json', args: ['backup', 'show', seedBackupId, '--json'], expectExit: [0], needsSeedBackup: true },
+      { command: 'backup', option: 'show --changed --json', args: ['backup', 'show', seedBackupId, '--changed', '--json'], expectExit: [0], needsSeedBackup: true },
       { command: 'backup', option: 'diff --json', args: ['backup', 'diff', seedBackupId, '--json'], expectExit: [0], needsSeedBackup: true },
+      { command: 'backup', option: 'diff --stat --json', args: ['backup', 'diff', seedBackupId, '--stat', '--json'], expectExit: [0], needsSeedBackup: true },
       { command: 'backup', option: 'restore --dry-run --json', args: ['backup', 'restore', seedBackupId, '--dry-run', '--json'], expectExit: [0], needsSeedBackup: true },
+      { command: 'backup', option: 'restore --exact --dry-run --json', args: ['backup', 'restore', seedBackupId, '--exact', '--dry-run', '--json'], expectExit: [0], needsSeedBackup: true },
       // #643: a redacted export writes only inside the sandbox work directory.
       { command: 'backup', option: 'export --redact --json', args: ['backup', 'export', seedBackupId, path.join(sandbox.work, 'hm-export-redacted'), '--redact', '--json'], expectExit: [0], needsSeedBackup: true }
     );

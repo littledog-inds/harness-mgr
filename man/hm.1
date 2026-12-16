@@ -190,6 +190,9 @@ Custom CA or self\-signed certificate PEM file to trust for HTTPS remote endpoin
 .B \-\-category
 Filter Discover items by normalized sub\-category slug across any type (e.g. ai\-ide, ai\-context, docs\-search, writing, python, cli\-agent)
 .TP
+.B \-\-changed
+List only entries changed relative to the previous snapshot in `backup show`
+.TP
 .B \-\-check
 Check for updates and preview planned update commands without modifying anything
 .TP
@@ -226,6 +229,9 @@ Preview actions without making changes
 .B \-\-effective
 Show effective instruction/config file precedence (winning vs. shadowed) across Tier\-1 harnesses
 .TP
+.B \-\-exact
+Opt\-in for `backup restore`: also remove files added after the snapshot inside captured directory groups (captured in pre\-restore backup first)
+.TP
 .B \-\-fail\-on\-secrets
 Let `dotfiles status` exit 1 when the source tree holds plaintext secrets
 .TP
@@ -257,7 +263,7 @@ Comma\-separated glob patterns for Cursor `.cursor/rules/*.mdc` lazy\-load conve
 Group MCP servers into a cross\-harness sync matrix
 .TP
 .B \-\-harness
-Filter `hm undo` / `hm backup rollback` to snapshots touching a harness (<id>, e.g. claude, codex, gemini)
+Filter `hm undo`, `hm backup rollback`, or `hm backup log` to a specific harness or `shell` (<id>, e.g. claude, codex, gemini)
 .TP
 .B \-\-harnesses
 Comma\-separated harnesses to register an MCP server in (<list>: claude, codex, gemini, cursor, opencode), link a skill into (claude, codex, antigravity, cursor, opencode, hermes), or wire a language server into (claude, opencode); on uninstall, the harnesses to remove an MCP server from
@@ -427,6 +433,9 @@ Sync source: canonical source file for agents/mcp sync, the portable agent dotfi
 .B \-\-split
 Launch agent in a split pane inside the active multiplexer
 .TP
+.B \-\-stat
+Show concise per\-file change summary counts for `backup diff` without full patch hunks
+.TP
 .B \-\-stop
 Terminate a specific WSL distro or shut down WSL2
 .TP
@@ -456,6 +465,9 @@ Path to a file containing the remote bearer auth token (<path>)
 .TP
 .B \-\-trending
 Sort Discover entries by star momentum / velocity
+.TP
+.B \-\-trigger
+Filter `backup log` entries by snapshot trigger family (`manual`, `auto`, `pre\-op`, `pre\-restore`, or exact trigger)
 .TP
 .B \-\-update
 Refresh the remote Discover registry and show a change summary
@@ -491,12 +503,12 @@ Write command output to a local file (<path>, alias for \-\-output / \-\-out / \
 Confirm non\-interactively without prompting
 .SH COMMANDS
 .TP
-.B hm backup <create|list|show|diff|restore|rollback|pin|unpin|delete|prune|verify|export|import> [args...] [\-\-note <text>] [\-\-harness <id>] [\-\-action <type>] [\-\-path <path>] [\-\-cwd <dir>] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-include\-manual] [\-\-repair] [\-\-redact] [\-\-json]
-Create, inspect, diff, restore, rollback, pin, export, import, prune, and verify local file backups
+.B hm backup <create|list|show|diff|restore|rollback|pin|unpin|log|delete|prune|verify|export|import> [args...] [\-\-note <text>] [\-\-harness <id>] [\-\-action <type>] [\-\-path <path>] [\-\-trigger <type>] [\-\-limit <N|all>] [\-\-stat] [\-\-live] [\-\-changed] [\-\-exact] [\-\-cwd <dir>] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-include\-manual] [\-\-repair] [\-\-redact] [\-\-json]
+Create, inspect, log, diff, restore, rollback, pin, export, import, prune, and verify local file backups
 .br
 \fBAliases:\fR backups
 .br
-\fBOptions:\fR \-\-note, \-\-harness, \-\-action, \-\-path, \-\-cwd, \-\-dry\-run, \-n, \-\-yes, \-y, \-\-include\-manual, \-\-repair, \-\-redact, \-\-json
+\fBOptions:\fR \-\-note, \-\-harness, \-\-action, \-\-path, \-\-trigger, \-\-limit, \-\-stat, \-\-live, \-\-changed, \-\-exact, \-\-cwd, \-\-dry\-run, \-n, \-\-yes, \-y, \-\-include\-manual, \-\-repair, \-\-redact, \-\-json
 .br
 \fBExamples:\fR
 .br
@@ -504,13 +516,25 @@ Create, inspect, diff, restore, rollback, pin, export, import, prune, and verify
 .br
 \ \ hm backup list
 .br
+\ \ hm backup log \-\-limit 10
+.br
+\ \ hm backup log ~/.zshrc
+.br
 \ \ hm backup verify \-\-repair
 .br
 \ \ hm backup show latest
 .br
+\ \ hm backup show latest \-\-changed
+.br
 \ \ hm backup diff \-1
 .br
+\ \ hm backup diff HEAD~1 HEAD \-\-stat
+.br
+\ \ hm backup diff latest \-\-live
+.br
 \ \ hm backup restore latest \-\-dry\-run
+.br
+\ \ hm backup restore latest \-\-exact \-\-dry\-run
 .br
 \ \ hm backup restore last\-pre\-restore \-\-yes
 .br

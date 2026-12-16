@@ -1,5 +1,5 @@
 import { computeScrollWindow } from './primitives.js';
-// Pure TUI renderer & state helpers for the Backups & Restore modal (Issue #199).
+// Pure TUI renderer & state helpers for the Time Machine Backups & Restore modal (Issues #199, #646).
 // Zero filesystem or network I/O; strictly respects NO_COLOR, --ascii, and grapheme-safe width clamping.
 
 import {
@@ -13,11 +13,23 @@ import {
   paintSelectedRow,
   renderBox,
   sanitizeText,
+  stripAnsi,
+  isColorEnabled,
   getIconMode,
   getUiGlyphs,
 } from '../ansi.js';
 import { formatBytes } from '../updater.js';
-import { formatLocalBackupTimeCompact } from '../backup-time.js';
+import {
+  buildTimeMachineFooter,
+  formatDeltaBadge,
+  formatLocalShortTimestamp,
+  formatTimeMachineTriggerBadges,
+  getFilteredSnapshots,
+  getVisibleBackupFiles,
+  renderThreePaneBody,
+} from './backup-explorer.js';
+
+export { getFilteredSnapshots, getVisibleBackupFiles, BACKUP_FILTER_CHIPS } from './backup-explorer.js';
 
 export function createBackupModalState({
   snapshots = [],
@@ -31,7 +43,7 @@ export function createBackupModalState({
   return {
     autoBackupScope,
     autoBackupEnabled: autoBackupEnabled !== false,
-    view: 'snapshots', // 'snapshots' | 'files' | 'diff'
+    view: 'snapshots', // 'snapshots' | 'files' | 'diff' | 'history'
     snapshots: Array.isArray(snapshots) ? snapshots : [],
     totalBlobBytes: Number.isFinite(Number(totalBlobBytes)) ? Number(totalBlobBytes) : 0,
     storeError: typeof storeError === 'string' && storeError.trim() ? storeError.trim() : null,
@@ -39,13 +51,26 @@ export function createBackupModalState({
     loading: Boolean(loading),
     selectedSnap: 0,
     snapScroll: 0,
+    timelineFilter: 'all',
+    snapshotDeltas: {},
     activeSnapshot: null,
+    activeChangedMap: {},
+    driftByPath: {},
+    changedOnly: false,
     selectedFile: 0,
     fileScroll: 0,
+    diffMode: 'vs-prev', // 'vs-prev' | 'vs-live'
+    compareSnapId: null,
     diffTitle: '',
     diffTargetPath: null,
     diffLines: [],
     diffScroll: 0,
+    diffLoading: false,
+    historyPath: null,
+    historyRevisions: [],
+    selectedHistory: 0,
+    historyScroll: 0,
+    historyLoading: false,
     statusMessage: null,
     promptMode: null, // null | 'note' | 'export'
     promptBuffer: '',
@@ -65,33 +90,28 @@ export function scrollBackupModal(bm, delta, maxScroll = 0) {
     bm.diffScroll = next;
     return next !== prev;
   }
+  if (bm.view === 'history') {
+    const revs = Array.isArray(bm.historyRevisions) ? bm.historyRevisions : [];
+    if (revs.length === 0) return false;
+    const prev = bm.selectedHistory || 0;
+    const next = Math.max(0, Math.min(revs.length - 1, prev + step));
+    bm.selectedHistory = next;
+    return next !== prev;
+  }
   if (bm.view === 'files') {
-    const entries = Array.isArray(bm.activeSnapshot?.entries) ? bm.activeSnapshot.entries : [];
+    const entries = getVisibleBackupFiles(bm);
     if (entries.length === 0) return false;
     const prev = bm.selectedFile || 0;
     const next = Math.max(0, Math.min(entries.length - 1, prev + step));
     bm.selectedFile = next;
     return next !== prev;
   }
-  const snaps = Array.isArray(bm.snapshots) ? bm.snapshots : [];
+  const snaps = getFilteredSnapshots(bm);
   if (snaps.length === 0) return false;
   const prev = bm.selectedSnap || 0;
   const next = Math.max(0, Math.min(snaps.length - 1, prev + step));
   bm.selectedSnap = next;
   return next !== prev;
-}
-
-function formatTriggerBadges(snap) {
-  const trigger = snap?.trigger;
-  const kind =
-    trigger === 'manual'
-      ? theme.accent('[manual]')
-      : trigger === 'pre-restore'
-        ? theme.info('[pre-restore]')
-        : trigger === 'auto:periodic'
-          ? theme.muted('[auto]')
-          : theme.warn('[pre-op]');
-  return snap?.pinned ? `${kind}${theme.ok('[pinned]')}` : kind;
 }
 
 function formatAge(isoStr, nowMs) {
@@ -101,10 +121,6 @@ function formatAge(isoStr, nowMs) {
   if (minutes < 60) return `${minutes}m ago`;
   const hours = Math.floor(minutes / 60);
   return hours < 48 ? `${hours}h ago` : `${Math.floor(hours / 24)}d ago`;
-}
-
-function formatShortTimestamp(isoStr) {
-  return formatLocalBackupTimeCompact(isoStr, getUiGlyphs().dash);
 }
 
 function sliceVisibleSuffix(str, maxCols) {
@@ -125,28 +141,6 @@ function sliceVisibleSuffix(str, maxCols) {
   }
   kept.reverse();
   return `${ell}${kept.join('')}`;
-}
-
-function formatIdForWidth(id, maxCols) {
-  const safe = sanitizeText(id || '');
-  if (!safe || maxCols <= 0 || visibleLength(safe) <= maxCols) return safe;
-  const ell = getUiGlyphs().ellipsis;
-  const ellW = visibleLength(ell);
-  const dashIdx = safe.lastIndexOf('-');
-  const tail = dashIdx >= 0 && safe.length - dashIdx <= Math.max(8, maxCols - ellW)
-    ? safe.slice(dashIdx + 1)
-    : safe.slice(-Math.min(8, Math.max(4, maxCols - ellW)));
-  const tailW = visibleLength(tail);
-  if (tailW + ellW >= maxCols) return sliceVisibleSuffix(safe, maxCols);
-  const headBudget = maxCols - tailW - ellW;
-  if (headBudget >= 4) {
-    const head = truncateVisible(safe, headBudget);
-    const trimmedHead = head.endsWith(ell) ? head.slice(0, -ell.length) : head;
-    if (trimmedHead && visibleLength(trimmedHead) + ellW + tailW <= maxCols) {
-      return `${trimmedHead}${ell}${tail}`;
-    }
-  }
-  return `${ell}${tail}`;
 }
 
 function renderBackupPromptLine(bm, innerW) {
@@ -176,139 +170,24 @@ function renderBackupPromptLine(bm, innerW) {
   return null;
 }
 
-function buildSnapshotsFooter(innerW) {
-  const candidates = [
-    ` ${theme.keyCap('Enter')} ${c.bold(theme.ok('Files'))}  ` +
-      `${theme.keyCap('n')}/${theme.keyCap('N')} ${theme.accent('New Checkpoint/note')}  ` +
-      `${theme.keyCap('p')} ${theme.subtle('pin')}  ` +
-      `${theme.keyCap('d')}/${theme.keyCap('P')}/${theme.keyCap('e')} ${theme.subtle('del/prune/export')}  ` +
-      `${theme.keyCap('Esc')}`,
-    ` ${theme.keyCap('Enter')} ${c.bold(theme.ok('Files'))}  ` +
-      `${theme.keyCap('n')}/${theme.keyCap('N')} ${theme.accent('New Checkpoint')}  ` +
-      `${theme.keyCap('p')} ${theme.subtle('pin')}  ` +
-      `${theme.keyCap('d')}/${theme.keyCap('e')} ${theme.subtle('del/exp')}  ` +
-      `${theme.keyCap('Esc')}`,
-    ` ${theme.keyCap('Enter')} files  ${theme.keyCap('n')}/${theme.keyCap('N')} new  ${theme.keyCap('p')} pin  ${theme.keyCap('d')} del  ${theme.keyCap('Esc')}`,
-  ];
-  return truncateVisible(candidates.find((cand) => visibleLength(cand) <= innerW) || candidates[candidates.length - 1], innerW);
-}
-
-function renderSnapshotRows(visible, visibleStart, sel, innerW) {
-  const showWideStats = innerW >= 92;
-  const rowMeta = visible.map((s) => {
-    const rawTime = formatShortTimestamp(s.createdAt);
-    const trigStr = formatTriggerBadges(s);
-    return { s, rawTime, timeStr: theme.muted(rawTime), trigStr };
-  });
-  const timeColW = Math.max(16, ...rowMeta.map((r) => visibleLength(r.rawTime)));
-  const trigColW = Math.max(8, ...rowMeta.map((r) => visibleLength(r.trigStr)));
-  const rows = [];
-  for (let i = 0; i < rowMeta.length; i++) {
-    const idx = visibleStart + i;
-    const { s, timeStr, trigStr } = rowMeta[i];
-    const isSel = idx === sel;
-    const ptr = isSel ? theme.accent(` ${icons.pointer} `) : '   ';
-    const countStr = theme.subtle(`${s.entryCount ?? (s.entries?.length || 0)}f`);
-    const sizeStr = theme.muted(formatBytes(s.totalSizeBytes || 0));
-    const noteStr = s.note ? `  ${theme.subtle(sanitizeText(s.note))}` : '';
-    const prefixW = showWideStats
-      ? 3 + timeColW + 1 + trigColW + 1 + 5 + 1 + 9 + 1
-      : 3 + timeColW + 1 + trigColW + 1;
-    const idShown = formatIdForWidth(s.id || '', Math.max(6, innerW - prefixW));
-    const idStyled = isSel ? c.bold(theme.text(idShown)) : theme.text(idShown);
-    const row = showWideStats
-      ? `${ptr}${padRight(timeStr, timeColW)} ${padRight(trigStr, trigColW)} ${padRight(countStr, 5)} ${padRight(sizeStr, 9)} ${idStyled}${noteStr}`
-      : `${ptr}${padRight(timeStr, timeColW)} ${padRight(trigStr, trigColW)} ${idStyled}`;
-    rows.push(isSel ? paintSelectedRow(row, innerW) : truncateVisible(row, innerW));
-  }
-  return rows;
-}
-
-/**
- * Pure renderer for the Backups & Restore modal overlay.
- * Returns `{ lines, visibleStart, visibleCount, listStartOffset, maxScroll, view }`.
- */
-export function renderBackupModal(bm, totalW, totalH, meta = null) {
-  const safeW = Math.max(36, Math.floor(Number(totalW) || 80));
-  const safeH = Math.max(10, Math.floor(Number(totalH) || 24));
-  const boxW = Math.min(safeW, Math.max(Math.min(58, safeW), Math.min(108, safeW - 4)));
-  const boxH = Math.min(safeH, Math.max(Math.min(12, safeH), Math.min(30, safeH - 2)));
-  const innerW = Math.max(16, boxW - 2);
-  const innerH = Math.max(4, boxH - 2);
-  const isAscii = getIconMode() === 'ascii';
+function renderCompactSinglePane(bm, view, innerW, bodyRows, isAscii) {
   const g = getUiGlyphs(isAscii);
-  const arrowKey = g.arrowsUD;
-  const hChar = isAscii ? '-' : BOX.h;
-  const ruleLine = ' ' + theme.border(hChar.repeat(Math.max(1, innerW - 2)));
-
-  const view = bm?.view === 'files' || bm?.view === 'diff' ? bm.view : 'snapshots';
-  // Chrome inside inner box: header (1) + top rule (1) + bottom rule (1) + footer (1) = 4
-  const bodyRows = Math.max(1, innerH - 4);
   const content = [];
-  let title = c.bold(theme.accent('Backups & Restore'));
-  let rightTitle = '';
   let visibleStart = 0;
   let visibleCount = 0;
   let maxScroll = 0;
+  let rightTitle = '';
   let scrollbar = null;
-  const listStartOffset = 3; // top border (1) + header (1) + rule (1)
 
   if (view === 'snapshots') {
-    const snaps = Array.isArray(bm?.snapshots) ? bm.snapshots : [];
+    const snaps = getFilteredSnapshots(bm);
     const sel = snaps.length > 0 ? Math.max(0, Math.min(bm?.selectedSnap || 0, snaps.length - 1)) : 0;
-    const storeSizeStr = formatBytes(bm?.totalBlobBytes || 0);
-    const scanErrCount = Array.isArray(bm?.scanErrors) ? bm.scanErrors.length : 0;
-    const scanWarnTag =
-      scanErrCount > 0 ? `  ${theme.warn(`(${scanErrCount} unreadable manifest${scanErrCount === 1 ? '' : 's'})`)}` : '';
-    // Profiles can share a store: only this profile's periodic snapshots count.
-    const lastAuto = snaps.find(
-      (s) => s.trigger === 'auto:periodic' && (!bm?.autoBackupScope || !s.scope || s.scope === bm.autoBackupScope)
-    );
-    const autoState = bm?.autoBackupEnabled === false ? 'OFF' : 'ON';
-    const headerText = ` ${theme.subtle(`Auto-backup: ${autoState} ${g.sep} last ${formatAge(lastAuto?.createdAt, Date.now())} ${g.sep} ${snaps.length} snapshot${snaps.length === 1 ? '' : 's'} ${g.sep} ${storeSizeStr}`)}${scanWarnTag}`;
-    content.push(truncateVisible(headerText, innerW));
-    content.push(ruleLine);
-
     if (bm?.loading) {
       content.push(truncateVisible(`   ${theme.subtle(`Loading backup snapshots${g.ellipsis}`)}`, innerW));
-      while (content.length < 2 + bodyRows) content.push('');
     } else if (bm?.storeError) {
-      content.push(
-        truncateVisible(`   ${theme.err(`Backup store unreadable: ${sanitizeText(bm.storeError)}`)}`, innerW)
-      );
-      if (bodyRows >= 2) {
-        content.push(
-          truncateVisible(
-            `   ${theme.subtle('Check store permissions or HM_BACKUP_DIR, then re-open Backups.')}`,
-            innerW
-          )
-        );
-      }
-      while (content.length < 2 + bodyRows) content.push('');
+      content.push(truncateVisible(`   ${theme.err(`Backup store unreadable: ${sanitizeText(bm.storeError)}`)}`, innerW));
     } else if (snaps.length === 0) {
-      if (scanErrCount > 0) {
-        content.push(
-          truncateVisible(
-            `   ${theme.warn(`Backup store has ${scanErrCount} unreadable/corrupt manifest(s) and 0 readable snapshots.`)}`,
-            innerW
-          )
-        );
-        if (bodyRows >= 2) {
-          const firstErr = sanitizeText(bm.scanErrors[0]?.error || bm.scanErrors[0]?.path || 'corrupt manifest');
-          content.push(truncateVisible(`   ${theme.muted(`First error: ${firstErr}`)}`, innerW));
-        }
-      } else {
-        content.push(truncateVisible(`   ${theme.muted('No backup snapshots yet.')}`, innerW));
-        if (bodyRows >= 2) {
-          content.push(
-            truncateVisible(
-              `   ${theme.subtle('Press')} ${theme.keyCap('n')} ${theme.subtle('to create your first checkpoint.')}`,
-              innerW
-            )
-          );
-        }
-      }
-      while (content.length < 2 + bodyRows) content.push('');
+      content.push(truncateVisible(`   ${theme.muted('No backup snapshots yet.')}`, innerW));
     } else {
       visibleStart = computeScrollWindow(sel, snaps.length, bodyRows, bm?.snapScroll || 0).scrollStart;
       const visible = snaps.slice(visibleStart, visibleStart + bodyRows);
@@ -317,29 +196,25 @@ export function renderBackupModal(bm, totalW, totalH, meta = null) {
         rightTitle = theme.muted(`${sel + 1}/${snaps.length}`);
         scrollbar = { offset: visibleStart, visible: bodyRows, total: snaps.length };
       }
-
-      content.push(...renderSnapshotRows(visible, visibleStart, sel, innerW));
-      while (content.length < 2 + bodyRows) content.push('');
+      for (let i = 0; i < visible.length; i++) {
+        const idx = visibleStart + i;
+        const s = visible[i];
+        const isSel = idx === sel;
+        const ptr = isSel ? theme.accent(` ${icons.pointer} `) : '   ';
+        const trigStr = formatTimeMachineTriggerBadges(s, isAscii);
+        const deltaStr = bm?.snapshotDeltas?.[s.id]?.delta ? ` ${formatDeltaBadge(bm.snapshotDeltas[s.id].delta)}` : '';
+        const idRaw = sanitizeText(s.id || '');
+        const dashIdx = idRaw.lastIndexOf('-');
+        const idShown = innerW < 68 && dashIdx >= 0 ? idRaw.slice(dashIdx + 1) : idRaw;
+        const row = `${ptr}${theme.muted(formatLocalShortTimestamp(s.createdAt, false))} ${trigStr}${deltaStr} ${theme.text(idShown)}`;
+        content.push(isSel ? paintSelectedRow(row, innerW) : truncateVisible(row, innerW));
+      }
     }
-
-    content.push(ruleLine);
-    content.push(renderBackupPromptLine(bm, innerW) || buildSnapshotsFooter(innerW));
   } else if (view === 'files') {
-    const snap = bm?.activeSnapshot || {};
-    const entries = Array.isArray(snap.entries) ? snap.entries : [];
-    const skippedCount = Array.isArray(snap.skipped) ? snap.skipped.length : 0;
+    const entries = getVisibleBackupFiles(bm);
     const sel = entries.length > 0 ? Math.max(0, Math.min(bm?.selectedFile || 0, entries.length - 1)) : 0;
-
-    title = c.bold(theme.accent(`Backup Files ${g.sep} ${sanitizeText(snap.id || '')}`));
-    const notePart = snap.note ? ` ${g.sep} ${sanitizeText(snap.note)}` : '';
-    const skipPart = skippedCount > 0 ? ` ${g.sep} ${skippedCount} skipped` : '';
-    const headerText = ` ${formatTriggerBadges(snap)}  ${theme.muted(formatShortTimestamp(snap.createdAt))}  ${theme.subtle(`${entries.length} file(s)${skipPart}${notePart}`)}`;
-    content.push(truncateVisible(headerText, innerW));
-    content.push(ruleLine);
-
     if (entries.length === 0) {
-      content.push(truncateVisible(`   ${theme.muted('This snapshot contains no backed-up files.')}`, innerW));
-      while (content.length < 2 + bodyRows) content.push('');
+      content.push(truncateVisible(`   ${theme.muted('No files to display.')}`, innerW));
     } else {
       visibleStart = computeScrollWindow(sel, entries.length, bodyRows, bm?.fileScroll || 0).scrollStart;
       const visible = entries.slice(visibleStart, visibleStart + bodyRows);
@@ -348,47 +223,37 @@ export function renderBackupModal(bm, totalW, totalH, meta = null) {
         rightTitle = theme.muted(`${sel + 1}/${entries.length}`);
         scrollbar = { offset: visibleStart, visible: bodyRows, total: entries.length };
       }
-
       for (let i = 0; i < visible.length; i++) {
         const idx = visibleStart + i;
         const e = visible[i];
         const isSel = idx === sel;
         const ptr = isSel ? theme.accent(` ${icons.pointer} `) : '   ';
-        const metaStr =
-          e.kind === 'symlink'
-            ? padRight(theme.warn('symlink'), 9)
-            : padRight(theme.muted(formatBytes(e.sizeBytes || 0)), 9);
-        const pathLabel = sanitizeText(e.path || '');
-        const row = `${ptr}${metaStr} ${isSel ? c.bold(theme.text(pathLabel)) : theme.text(pathLabel)}`;
+        const catTag = e._cat === 'shell-profile' ? `${theme.accent('[shell]')} ` : '';
+        const metaStr = e.kind === 'symlink' ? padRight(theme.warn('symlink'), 9) : padRight(theme.muted(formatBytes(e.sizeBytes || 0)), 9);
+        const row = `${ptr}${metaStr} ${catTag}${isSel ? c.bold(theme.text(sanitizeText(e.path || ''))) : theme.text(sanitizeText(e.path || ''))}`;
         content.push(isSel ? paintSelectedRow(row, innerW) : truncateVisible(row, innerW));
       }
-      while (content.length < 2 + bodyRows) content.push('');
     }
-
-    content.push(ruleLine);
-    const promptLine = renderBackupPromptLine(bm, innerW);
-    if (promptLine) {
-      content.push(promptLine);
+  } else if (view === 'history') {
+    const revs = Array.isArray(bm?.historyRevisions) ? bm.historyRevisions : [];
+    const sel = revs.length > 0 ? Math.max(0, Math.min(bm?.selectedHistory || 0, revs.length - 1)) : 0;
+    if (revs.length === 0) {
+      content.push(truncateVisible(`   ${theme.muted('No recorded file revisions.')}`, innerW));
     } else {
-      const fullFooter =
-        ` ${theme.keyCap(arrowKey)} ${theme.subtle('move')}  ` +
-        `${theme.keyCap('v')} ${theme.accent('Diff')}  ` +
-        `${theme.keyCap('r')} ${theme.ok('Restore File')}  ` +
-        `${theme.keyCap('R')} ${theme.warn('Restore All')}  ` +
-        `${theme.keyCap('e')} ${theme.subtle('export')}  ` +
-        `${theme.keyCap('d')} ${theme.subtle('del')}  ` +
-        `${theme.keyCap('Bksp')} ${theme.subtle('back')}`;
-      const compactFooter = ` ${theme.keyCap('v')} diff ${theme.keyCap('r')} file ${theme.keyCap('R')} all ${theme.keyCap('e')} exp ${theme.keyCap('d')} del ${theme.keyCap('Bksp')} back`;
-      content.push(truncateVisible(visibleLength(fullFooter) <= innerW ? fullFooter : compactFooter, innerW));
+      visibleStart = computeScrollWindow(sel, revs.length, bodyRows, bm?.historyScroll || 0).scrollStart;
+      const visible = revs.slice(visibleStart, visibleStart + bodyRows);
+      visibleCount = visible.length;
+      for (let i = 0; i < visible.length; i++) {
+        const idx = visibleStart + i;
+        const r = visible[i];
+        const isSel = idx === sel;
+        const ptr = isSel ? theme.accent(` ${icons.pointer} `) : '   ';
+        const row = `${ptr}${theme.muted(formatLocalShortTimestamp(r.createdAt, true))} ${theme.text(sanitizeText(r.snapshotId || ''))} ${theme.subtle(sanitizeText(r.status || ''))}`;
+        content.push(isSel ? paintSelectedRow(row, innerW) : truncateVisible(row, innerW));
+      }
     }
   } else {
-    // Diff view
     const diffLines = Array.isArray(bm?.diffLines) ? bm.diffLines : [];
-    title = c.bold(theme.accent(`Backup Diff ${g.sep} ${sanitizeText(bm?.diffTitle || 'File')}`));
-    const headerText = ` ${theme.subtle('Redacted unified diff vs live disk')}  ${theme.muted(sanitizeText(bm?.diffTargetPath || ''))}`;
-    content.push(truncateVisible(headerText, innerW));
-    content.push(ruleLine);
-
     maxScroll = Math.max(0, diffLines.length - bodyRows);
     const scrollOff = Math.max(0, Math.min(Math.floor(Number(bm?.diffScroll) || 0), maxScroll));
     visibleStart = scrollOff;
@@ -397,34 +262,81 @@ export function renderBackupModal(bm, totalW, totalH, meta = null) {
     } else {
       const slice = diffLines.slice(scrollOff, scrollOff + bodyRows);
       visibleCount = slice.length;
+      const colorOn = isColorEnabled();
       for (const dl of slice) {
-        content.push(truncateVisible(' ' + String(dl ?? ''), innerW));
+        const raw = String(dl ?? '');
+        content.push(truncateVisible(' ' + (colorOn ? raw : stripAnsi(raw)), innerW));
       }
       if (maxScroll > 0) {
         rightTitle = theme.muted(`${scrollOff + 1}-${Math.min(diffLines.length, scrollOff + bodyRows)}/${diffLines.length}`);
         scrollbar = { offset: scrollOff, visible: bodyRows, total: diffLines.length };
       }
     }
-    while (content.length < 2 + bodyRows) content.push('');
-
-    content.push(ruleLine);
-    const diffFooterCandidates = [
-      ` ${theme.keyCap(arrowKey)} ${theme.subtle('scroll')}  ` +
-        `${theme.keyCap('c')} ${theme.subtle('copy')}  ` +
-        `${theme.keyCap('r')} ${c.bold(theme.ok('Restore File'))}  ` +
-        `${theme.keyCap('Bksp')} ${theme.subtle('back')}  ` +
-        `${theme.keyCap('Esc')} ${theme.subtle('close')}`,
-      ` ${theme.keyCap(arrowKey)} ${theme.subtle('scroll')}  ` +
-        `${theme.keyCap('c')} ${theme.subtle('copy')}  ` +
-        `${theme.keyCap('r')} ${theme.ok('restore')}  ` +
-        `${theme.keyCap('Bksp')} ${theme.subtle('back')}`,
-      ` ${theme.keyCap('c')} copy ${theme.keyCap('r')} restore ${theme.keyCap('Bksp')} back ${theme.keyCap('Esc')} close`,
-    ];
-    const diffFooter =
-      diffFooterCandidates.find((cand) => visibleLength(cand) <= innerW) ||
-      diffFooterCandidates[diffFooterCandidates.length - 1];
-    content.push(truncateVisible(diffFooter, innerW));
   }
+  while (content.length < bodyRows) content.push('');
+  return { content: content.slice(0, bodyRows), visibleStart, visibleCount, maxScroll, rightTitle, scrollbar };
+}
+
+/**
+ * Pure renderer for the Time Machine Backups & Restore modal overlay.
+ * Returns `{ lines, visibleStart, visibleCount, listStartOffset, maxScroll, view }`.
+ */
+export function renderBackupModal(bm, totalW, totalH, meta = null) {
+  const safeW = Math.max(36, Math.floor(Number(totalW) || 80));
+  const safeH = Math.max(10, Math.floor(Number(totalH) || 24));
+  const boxW = Math.min(safeW, Math.max(Math.min(78, safeW), Math.min(126, safeW - 2)));
+  const boxH = Math.min(safeH, Math.max(Math.min(12, safeH), Math.min(34, safeH - 2)));
+  const innerW = Math.max(16, boxW - 2);
+  const innerH = Math.max(4, boxH - 2);
+  const isAscii = getIconMode() === 'ascii';
+  const g = getUiGlyphs(isAscii);
+  const hChar = isAscii ? '-' : BOX.h;
+  const ruleLine = ' ' + theme.border(hChar.repeat(Math.max(1, innerW - 2)));
+
+  const view = bm?.view === 'files' || bm?.view === 'diff' || bm?.view === 'history' ? bm.view : 'snapshots';
+  const bodyRows = Math.max(1, innerH - 4);
+  const allSnaps = Array.isArray(bm?.snapshots) ? bm.snapshots : [];
+  const lastAuto = allSnaps.find(
+    (s) => s.trigger === 'auto:periodic' && (!bm?.autoBackupScope || !s.scope || s.scope === bm.autoBackupScope)
+  );
+  const scanErrCount = Array.isArray(bm?.scanErrors) ? bm.scanErrors.length : 0;
+  const scanWarnTag = scanErrCount > 0 ? `  ${theme.warn(`(${scanErrCount} unreadable)`)}` : '';
+  const autoState = bm?.autoBackupEnabled === false ? 'OFF' : 'ON';
+  const headerText = ` ${theme.subtle(`Auto-backup: ${autoState} ${g.sep} last ${formatAge(lastAuto?.createdAt, Date.now())} ${g.sep} ${allSnaps.length} snapshot${allSnaps.length === 1 ? '' : 's'} ${g.sep} ${formatBytes(bm?.totalBlobBytes || 0)}`)}${scanWarnTag}`;
+
+  const useThreePane = boxW >= 76 && boxH >= 20;
+  const title = c.bold(theme.accent(`Backups & Restore ${g.sep} Time Machine`));
+  let rightTitle = '';
+  let visibleStart = 0;
+  let visibleCount = 0;
+  let maxScroll = 0;
+  let scrollbar = null;
+  const content = [truncateVisible(headerText, innerW), ruleLine];
+
+  let listStartOffset = 3;
+  let colOffset = 0;
+  let paneWidth = 0;
+  if (useThreePane) {
+    const built = renderThreePaneBody(bm, innerW, bodyRows, isAscii);
+    content.push(...built.lines);
+    visibleStart = built.visibleStart;
+    visibleCount = built.visibleCount;
+    maxScroll = built.maxScroll;
+    listStartOffset = built.listStartOffset;
+    colOffset = built.colOffset;
+    paneWidth = built.paneWidth;
+  } else {
+    const compact = renderCompactSinglePane(bm, view, innerW, bodyRows, isAscii);
+    content.push(...compact.content);
+    visibleStart = compact.visibleStart;
+    visibleCount = compact.visibleCount;
+    maxScroll = compact.maxScroll;
+    rightTitle = compact.rightTitle;
+    scrollbar = compact.scrollbar;
+  }
+
+  content.push(ruleLine);
+  content.push(renderBackupPromptLine(bm, innerW) || buildTimeMachineFooter(bm, innerW, g.arrowsUD));
 
   if (meta && typeof meta === 'object') {
     meta.visibleStart = visibleStart;
@@ -444,12 +356,5 @@ export function renderBackupModal(bm, totalW, totalH, meta = null) {
     scrollbar,
   });
 
-  return {
-    lines,
-    visibleStart,
-    visibleCount,
-    listStartOffset,
-    maxScroll,
-    view,
-  };
+  return { lines, visibleStart, visibleCount, listStartOffset, colOffset, paneWidth, maxScroll, view };
 }

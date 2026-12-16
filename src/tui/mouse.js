@@ -12,7 +12,7 @@ import { scrollWelcomeModal } from './welcome.js';
 import { activateActionMenuEntry, getActionMenuEntries } from './action-menu-model.js';
 import { PATH_SHADOW_OPTIONS } from './path-shadow.js';
 import { SKILL_DRIFT_OPTIONS } from './skill-drift.js';
-import { scrollBackupModal } from './backup.js';
+import { getFilteredSnapshots, getVisibleBackupFiles, scrollBackupModal } from './backup.js';
 import {
   buildCommandPaletteItems,
   filterPaletteItems,
@@ -57,6 +57,12 @@ function handleBugReportMouse(bm, runtime, ev, render) {
     bm.scrollOffset = Math.min(maxScroll, (bm.scrollOffset || 0) + 3);
     render();
   }
+}
+
+function syncBackupMouseSelection(bm, actions) {
+  if (bm.view === 'snapshots') actions.loadSnapshotPreview?.(bm);
+  else if (bm.view === 'files') actions.refreshActiveDiffPreview?.(bm);
+  else if (bm.view === 'history') actions.refreshHistoryDiffPreview?.(bm);
 }
 
 export function createMouseHandler({ state, runtime, services, core, actions, actionMenu }) {
@@ -485,33 +491,33 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
       const maxScroll = Math.max(0, Math.floor(Number(runtime.lastHitMap.backupMaxScroll) || 0));
       if (isWheelUp) {
         const delta = bm.view === 'diff' ? -3 : -1;
-        if (scrollBackupModal(bm, delta, maxScroll)) render();
+        if (scrollBackupModal(bm, delta, maxScroll)) { render(); syncBackupMouseSelection(bm, actions); }
         return;
       }
       if (isWheelDown) {
         const delta = bm.view === 'diff' ? 3 : 1;
-        if (scrollBackupModal(bm, delta, maxScroll)) render();
+        if (scrollBackupModal(bm, delta, maxScroll)) { render(); syncBackupMouseSelection(bm, actions); }
         return;
       }
       if (isLeftClick) {
         const hit = (runtime.lastHitMap.modalItems || []).find(
           (it) => row >= it.rowStart && row <= it.rowEnd && col >= it.startCol && col <= it.endCol
         );
-        if (hit && bm.view === 'snapshots' && bm.snapshots?.[hit.idx]) {
+        if (hit && bm.view === 'snapshots' && getFilteredSnapshots(bm)[hit.idx]) {
           if (bm.selectedSnap === hit.idx) {
             openBackupSnapshotFiles?.(bm);
           } else {
             bm.selectedSnap = hit.idx;
-            render();
+            render(); syncBackupMouseSelection(bm, actions);
           }
           return;
         }
-        if (hit && bm.view === 'files' && bm.activeSnapshot?.entries?.[hit.idx]) {
+        if (hit && bm.view === 'files' && getVisibleBackupFiles(bm)[hit.idx]) {
           if (bm.selectedFile === hit.idx) {
             openBackupFileDiff?.(bm);
           } else {
             bm.selectedFile = hit.idx;
-            render();
+            render(); syncBackupMouseSelection(bm, actions);
           }
           return;
         }

@@ -4,8 +4,6 @@ import { formatBytes } from '../updater.js';
 import {
   createBackupSnapshot,
   listBackupSnapshots,
-  getBackupSnapshot,
-  diffBackupSnapshot,
   restoreBackupSnapshot,
   deleteBackupSnapshot,
   pruneBackupStore,
@@ -21,6 +19,12 @@ import {
   runBackupRollback,
   runUndoCommand,
 } from './backup-undo.js';
+import {
+  resolveCliSnapshotId,
+  runBackupDiff,
+  runBackupLog,
+  runBackupShow,
+} from './backup-explorer.js';
 import {
   canPromptInteractively,
   isDryRun,
@@ -67,7 +71,7 @@ function resolveValidatedBackupCwd(flags, cliCwd) {
   }
 }
 
-const BACKUP_USAGE_LINE = 'hm backup <create|list|show|diff|restore|rollback|pin|unpin|delete|prune|verify|export|import> [args...]';
+const BACKUP_USAGE_LINE = 'hm backup <create|list|show|log|diff|restore|rollback|pin|unpin|delete|prune|verify|export|import> [args...]';
 const BACKUP_DEFAULT_EXAMPLES = ['hm backup create --note "before edit"', 'hm backup list'];
 
 function failUsage(_ctx, message, { usage = BACKUP_USAGE_LINE, examples = BACKUP_DEFAULT_EXAMPLES } = {}) {
@@ -93,6 +97,9 @@ function reportError(_ctx, result, fallbackCode = 1, { journal = true } = {}) {
       `Partially restored ${result.restored.length} file(s) before failing${result.failedPath ? ` at ${asciiVerbatim(cleanSingleLine(result.failedPath))}` : ''}.`
     );
   }
+  if (Array.isArray(result?.removed) && result.removed.length > 0) {
+    hintParts.push(`Removed ${result.removed.length} extra file(s) before failing.`);
+  }
   if (result?.preRestoreSnapshotId) {
     hintParts.push(`Pre-restore safety snapshot available: ${cleanSingleLine(result.preRestoreSnapshotId)}`);
   }
@@ -105,6 +112,7 @@ function reportError(_ctx, result, fallbackCode = 1, { journal = true } = {}) {
       code: result?.code || null,
       ...(result?.failedPath ? { failedPath: result.failedPath } : {}),
       ...(Array.isArray(result?.restored) ? { restored: result.restored } : {}),
+      ...(Array.isArray(result?.removed) ? { removed: result.removed } : {}),
       ...(result?.preRestoreSnapshotId
         ? { preRestoreSnapshotId: result.preRestoreSnapshotId, preRestoreBackupId: result.preRestoreSnapshotId }
         : {}),
@@ -155,7 +163,7 @@ const VERIFY_EXAMPLES = ['hm backup verify', 'hm backup verify --repair'];
 async function runBackupVerify(ctx) {
   const { flags, positional } = ctx;
   if (positional.length > 1) failUsage(ctx, 'Unexpected positional argument(s) for `hm backup verify`.', { usage: VERIFY_USAGE, examples: VERIFY_EXAMPLES });
-  const extra = ['--dry-run', '-n', '--include-manual', '--note', '--cwd', '--redact', '--yes', '-y', '--harness', '--action', '--path'].find((f) => flags.has(f));
+  const extra = ['--dry-run', '-n', '--include-manual', '--note', '--cwd', '--redact', '--yes', '-y', '--stat', '--live', '--changed', '--exact', '--harness', '--action', '--path', '--trigger', '--limit'].find((f) => flags.has(f));
   if (extra) failUsage(ctx, `Option \`${extra}\` is not supported for \`hm backup verify\`.`, { usage: VERIFY_USAGE, examples: VERIFY_EXAMPLES });
   const repair = flags.has('--repair');
   const res = verifyBackupStore({ repair });
@@ -216,8 +224,19 @@ async function runBackupCommand(ctx) {
   if (flags.has('--cwd') && sub !== 'diff' && sub !== 'restore' && sub !== 'rollback') return failUsage(ctx, `Option \`--cwd\` is only supported for \`hm backup diff\`, \`hm backup restore\`, and \`hm backup rollback\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);
   if (flags.has('--redact') && sub !== 'export') return failUsage(ctx, `Option \`--redact\` is only supported for \`hm backup export\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);
   if (autoYes && sub !== 'restore' && sub !== 'rollback' && sub !== 'delete' && sub !== 'rm') return failUsage(ctx, `Option \`--yes\`/\`-y\` is only supported for \`hm backup restore\`, \`hm backup rollback\`, and \`hm backup delete\`.`);
-  const rollbackFlag = ['--harness', '--action', '--path'].find((f) => flags.has(f));
+  const rollbackFlag = ['--action', '--path'].find((f) => flags.has(f));
   if (rollbackFlag && sub !== 'rollback') return failUsage(ctx, `Option \`${rollbackFlag}\` is only supported for \`hm backup rollback\` / \`hm undo\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);
+  if (flags.has('--harness') && sub !== 'rollback' && sub !== 'log') return failUsage(ctx, `Option \`--harness\` is only supported for \`hm backup rollback\` and \`hm backup log\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);
+  if ((flags.has('--stat') || flags.has('--live')) && sub !== 'diff') {
+    const f = flags.has('--stat') ? '--stat' : '--live';
+    return failUsage(ctx, `Option \`${f}\` is only supported for \`hm backup diff\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);
+  }
+  if (flags.has('--changed') && sub !== 'show') return failUsage(ctx, `Option \`--changed\` is only supported for \`hm backup show\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);
+  if (flags.has('--exact') && sub !== 'restore') return failUsage(ctx, `Option \`--exact\` is only supported for \`hm backup restore\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);
+  if ((flags.has('--trigger') || flags.has('--limit')) && sub !== 'log') {
+    const f = flags.has('--trigger') ? '--trigger' : '--limit';
+    return failUsage(ctx, `Option \`${f}\` is only supported for \`hm backup log\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);
+  }
 
   if (sub === 'rollback') {
     if (positional.length > 2) return failUsage(ctx, 'Too many arguments for `hm backup rollback [ref]`.');
@@ -347,113 +366,18 @@ async function runBackupCommand(ctx) {
     return;
   }
 
+  if (sub === 'log') {
+    runBackupLog(ctx, { failUsage, reportError });
+    return;
+  }
+
   if (sub === 'show') {
-    if (positional.length > 2) {
-      failUsage(ctx, 'Too many arguments for `hm backup show <id>`.');
-      return;
-    }
-    const id = positional[1];
-    if (!id) {
-      throwMissingBackupArg(
-        'hm backup show <id> [--json]',
-        ['hm backup show <id>', 'hm backup list'],
-        'Missing required snapshot <id> for `hm backup show <id>`.'
-      );
-    }
-    const res = getBackupSnapshot(id);
-    if (!res.ok) {
-      reportError(ctx, res, 1);
-      return;
-    }
-    if (jsonMode) {
-      console.log(JSON.stringify({ schemaVersion: JSON_SCHEMA_VERSION, ...res }, null, 2));
-      return;
-    }
-    const s = res.snapshot;
-    console.log(`\n${c.bold(c.cyan(`Snapshot ${s.id}`))}`);
-    console.log(`  Created:  ${cleanSingleLine(formatLocalBackupTime(s.createdAt))} ${c.gray(`(${cleanSingleLine(s.createdAt)})`)}`);
-    console.log(`  Trigger:  ${formatCliTriggerBadge(s.trigger, s.pinned === true)}`);
-    if (s.pinned) console.log(`  Pinned:   ${c.green('yes')}`);
-    if (s.note) console.log(`  Note:     ${cleanSingleLine(s.note)}`);
-    console.log(`  Platform: ${cleanSingleLine(s.platform)} (hm v${cleanSingleLine(s.hmVersion || '?')})`);
-    console.log(`\n${c.bold(`Files (${s.entries.length}):`)}`);
-    for (const e of s.entries) {
-      const meta = e.kind === 'symlink' ? c.yellow(`symlink -> ${asciiVerbatim(cleanSingleLine(e.symlinkTarget || ''))}`) : c.gray(formatBytes(e.sizeBytes));
-      console.log(`  ${padRight(meta, 14)} ${asciiVerbatim(cleanSingleLine(e.path))}`);
-    }
-    if (s.skipped.length > 0) {
-      console.log(`\n${c.bold(`Skipped (${s.skipped.length}):`)}`);
-      for (const sk of s.skipped) {
-        console.log(`  ${padRight(c.yellow(cleanSingleLine(sk.reason)), 18)} ${asciiVerbatim(cleanSingleLine(sk.path))}`);
-      }
-    }
-    console.log('');
+    runBackupShow(ctx, { failUsage, throwMissingBackupArg, reportError, formatTriggerBadge: formatCliTriggerBadge });
     return;
   }
 
   if (sub === 'diff') {
-    if (positional.length > 3) {
-      failUsage(ctx, 'Too many arguments for `hm backup diff <id> [path]`. Quote paths containing spaces.');
-      return;
-    }
-    const id = positional[1];
-    const hasTargetArg = positional.length >= 3;
-    const rawTarget = hasTargetArg ? String(positional[2] ?? '') : null;
-    if (!id) {
-      throwMissingBackupArg(
-        'hm backup diff <id> [path] [--json]',
-        ['hm backup diff <id>', 'hm backup diff <id> config.json'],
-        'Missing required snapshot <id> for `hm backup diff <id> [path]`.'
-      );
-    }
-    if (hasTargetArg && !rawTarget.trim()) {
-      failUsage(ctx, 'Target [path] for `hm backup diff <id> [path]` cannot be empty or whitespace.');
-      return;
-    }
-    const targetPath = hasTargetArg ? rawTarget : null;
-    const projectCwd = resolveValidatedBackupCwd(flags, ctx.cliCwd);
-    const res = diffBackupSnapshot(
-      id,
-      targetPath,
-      projectCwd ? { extraAllowedRoots: [projectCwd] } : {}
-    );
-    if (!res.ok) {
-      reportError(ctx, res, 1);
-      return;
-    }
-    const hasErrors = res.files.some((f) => f.status === 'error');
-    const hasDifferences = res.files.some((f) => f.status !== 'identical' && f.status !== 'error');
-    if (jsonMode) {
-      console.log(JSON.stringify({ schemaVersion: JSON_SCHEMA_VERSION, ...res, ok: !hasErrors, hasErrors, hasDifferences }, null, 2));
-      if (hasErrors || hasDifferences) process.exitCode = 1;
-      return;
-    }
-    let changedCount = 0;
-    for (const f of res.files) {
-      if (f.status === 'identical') continue;
-      changedCount += 1;
-      if (f.status === 'error') {
-        console.error(cErr.yellow(`! ${asciiVerbatim(cleanSingleLine(f.path))}: ${cleanSingleLine(f.error || 'diff unavailable')}`));
-        continue;
-      }
-      // Header lines and symlink lines carry the entry path / link target: user data, never chrome.
-      f.unifiedLines.forEach((line, i) => {
-        const isPathLine = i < 2 || (f.kind === 'symlink' && /^[-+ ]symlink -> /.test(line));
-        console.log(isPathLine ? asciiVerbatim(line) : line);
-      });
-      console.log('');
-    }
-    if (hasErrors || changedCount > 0) {
-      if (res.scopeWarning) console.error(cErr.yellow(`Note: ${cleanSingleLine(res.scopeWarning)}`));
-      process.exitCode = 1;
-      return;
-    }
-    if (res.scopeWarning) {
-      console.log(c.green(`No differences in backed-up entries for snapshot ${res.snapshotId}.`));
-      console.error(cErr.yellow(`Note: ${cleanSingleLine(res.scopeWarning)}`));
-      return;
-    }
-    console.log(c.green(`No differences between snapshot ${res.snapshotId} and live disk.`));
+    runBackupDiff(ctx, { failUsage, throwMissingBackupArg, reportError, resolveValidatedBackupCwd });
     return;
   }
 
@@ -462,13 +386,14 @@ async function runBackupCommand(ctx) {
       failUsage(ctx, 'Too many arguments for `hm backup restore <id> [path]`. Quote paths containing spaces.');
       return;
     }
-    const id = positional[1];
+    const rawRef = positional[1];
     const hasTargetArg = positional.length >= 3;
     const rawTarget = hasTargetArg ? String(positional[2] ?? '') : null;
-    if (!id) {
+    const exactMode = flags.has('--exact');
+    if (!rawRef) {
       throwMissingBackupArg(
-        'hm backup restore <id> [path] [--dry-run|-n] [--yes|-y] [--json]',
-        ['hm backup restore <id> --dry-run', 'hm backup restore <id> --yes'],
+        'hm backup restore <ref> [path] [--exact] [--dry-run|-n] [--yes|-y] [--json]',
+        ['hm backup restore <id> --dry-run', 'hm backup restore <id> --exact --dry-run', 'hm backup restore <id> --yes'],
         'Missing required snapshot <id> for `hm backup restore <id> [path]`.'
       );
     }
@@ -476,9 +401,11 @@ async function runBackupCommand(ctx) {
       failUsage(ctx, 'Target [path] for `hm backup restore <id> [path]` cannot be empty or whitespace.');
       return;
     }
-    const targetPath = hasTargetArg ? rawTarget : null;
     const legacyStore = dryRun ? findPendingLegacyBackupDir() : null;
-    let resolvedId = id;
+    const storeOpts = legacyStore ? { backupDir: legacyStore } : {};
+    const resolvedRef = resolveCliSnapshotId(rawRef, legacyStore ? listBackupSnapshots(storeOpts) : null, storeOpts);
+    const targetPath = hasTargetArg ? rawTarget : null;
+    let resolvedId = resolvedRef.ok ? resolvedRef.id : rawRef;
     if (!dryRun && !autoYes) {
       if (jsonMode || !canPromptInteractively(ctx)) {
         const scopeHint = targetPath ? ` (target scope: "${asciiVerbatim(cleanSingleLine(targetPath))}")` : '';
@@ -488,11 +415,14 @@ async function runBackupCommand(ctx) {
           { exitCode: 2, code: noInputFlag ? 'INTERACTION_DISABLED' : 'CONFIRMATION_REQUIRED', hint: `Pass --yes (-y) to confirm non-interactively, or --dry-run (-n) to preview${scopeHint}.` }
         );
       }
-      const refRes = resolveBackupSnapshotRef(id);
-      if (!refRes.ok) return reportError(ctx, refRes, 1);
-      resolvedId = refRes.id;
+      if (!resolvedRef.ok) {
+        const refRes = resolveBackupSnapshotRef(rawRef);
+        if (!refRes.ok) return reportError(ctx, refRes, 1);
+        resolvedId = refRes.id;
+      }
       const targetDesc = targetPath ? `"${asciiVerbatim(cleanSingleLine(targetPath))}" from snapshot ${cleanSingleLine(resolvedId)}` : `all files from snapshot ${cleanSingleLine(resolvedId)}`;
-      const ok = await promptConfirm(`Restore ${targetDesc}? (A pre-restore safety snapshot will be created first) [y/N]: `, { input: ctx?.stdin || process.stdin, output: ctx?.stderr || process.stderr, signal: ctx?.signal || null });
+      const exactNote = exactMode ? ' and remove files added after the snapshot in captured directory groups' : '';
+      const ok = await promptConfirm(`Restore ${targetDesc}${exactNote}? (A pre-restore safety snapshot will be created first) [y/N]: `, { input: ctx?.stdin || process.stdin, output: ctx?.stderr || process.stderr, signal: ctx?.signal || null });
       if (!ok) {
         ctx.activity?.set({ outcome: 'cancelled' });
         if (!quiet) console.log(c.gray('Cancelled.'));
@@ -505,6 +435,7 @@ async function runBackupCommand(ctx) {
       ...(legacyStore ? { backupDir: legacyStore } : {}),
       ...(hasTargetArg ? { targetPath } : {}),
       ...(projectCwd ? { extraAllowedRoots: [projectCwd] } : {}),
+      exact: exactMode,
       dryRun,
     });
     if (!dryRun && res.preRestoreSnapshotId) {
@@ -535,17 +466,24 @@ async function runBackupCommand(ctx) {
         const changedCount = res.restored.filter((item) => item.action !== 'unchanged').length;
         const unchangedCount = res.restored.length - changedCount;
         const detail = unchangedCount > 0 ? ` (${changedCount} changed, ${unchangedCount} unchanged)` : '';
-        console.log(c.cyan(`Dry run — would restore ${res.restored.length} file(s) from snapshot ${res.snapshotId}${detail}:`));
+        const remCount = Array.isArray(res.removed) ? res.removed.length : 0;
+        const remPart = remCount > 0 ? ` and remove ${remCount} extra file(s)` : '';
+        console.log(c.cyan(`Dry run — would restore ${res.restored.length} file(s)${remPart} from snapshot ${res.snapshotId}${detail}:`));
         const links = new Set(res.restored.map((item) => item.detachLink).filter(Boolean));
         for (const link of links) console.log(`  ${c.yellow('[detach link]')} ${asciiVerbatim(cleanSingleLine(link))}`);
         for (const item of res.restored) {
           console.log(`  ${formatDryRunActionTag(item.action)} ${asciiVerbatim(cleanSingleLine(item.path))} (${formatBytes(item.sizeBytes)})`);
         }
+        for (const item of Array.isArray(res.removed) ? res.removed : []) {
+          console.log(`  [${item.action}] ${asciiVerbatim(cleanSingleLine(item.path))} (${formatBytes(item.sizeBytes)})`);
+        }
       }
       return;
     }
     if (!quiet) {
-      console.log(c.green(`Restored ${res.restored.length} file(s) from snapshot ${res.snapshotId}.`));
+      const remCount = Array.isArray(res.removed) ? res.removed.length : 0;
+      const remPart = remCount > 0 ? ` and removed ${remCount} extra file(s)` : '';
+      console.log(c.green(`Restored ${res.restored.length} file(s)${remPart} from snapshot ${res.snapshotId}.`));
       if (res.preRestoreSnapshotId) {
         console.log(`  Pre-restore backup: ${c.cyan(res.preRestoreSnapshotId)}`);
       }

@@ -21,6 +21,14 @@ import {
 
 let cachedAutoBackupModule = null;
 let autoBackupModulePromise = null;
+let cachedBackupCatalogModule = null;
+let backupCatalogModulePromise = null;
+function loadBackupCatalogModule() {
+  if (!backupCatalogModulePromise) {
+    backupCatalogModulePromise = import('../backup-catalog.js').then((mod) => (cachedBackupCatalogModule = mod));
+  }
+  return backupCatalogModulePromise;
+}
 function loadAutoBackupModule() {
   if (!autoBackupModulePromise) {
     autoBackupModulePromise = import('../auto-backup.js').then((mod) => (cachedAutoBackupModule = mod));
@@ -238,6 +246,10 @@ const DEFAULT_TUI_SERVICES = Object.freeze({
   snapshotSettingsSession,
   getSettingsSessionBackupId,
   diffBackupSnapshot: (...args) => loadBackupModule().then((m) => m.diffBackupSnapshotAsync(...args)),
+  diffBackupSnapshots: (...args) => loadBackupCatalogModule().then((m) => m.diffSnapshotsAsync(...args)),
+  getBackupPathHistory: (...args) => loadBackupCatalogModule().then((m) => m.pathHistoryAsync(...args)),
+  buildBackupLog: (...args) => loadBackupCatalogModule().then((m) => m.buildBackupLogAsync(...args)),
+  computeBackupEntryDrift: (...args) => (cachedBackupCatalogModule ? cachedBackupCatalogModule.computeEntryLiveDrift(...args) : null),
   restoreBackupSnapshot: (...args) => loadBackupModule().then((m) => m.restoreBackupSnapshotAsync(...args)),
   shouldEmitTerminalOsc,
   shouldEmitOscProgress,

@@ -883,6 +883,7 @@ export function createCliContext(
     cliHarnesses: /** @type {any} */ (parsed).cliHarnesses ?? null,
     cliHarness: /** @type {any} */ (parsed).cliHarness ?? null,
     cliPath: /** @type {any} */ (parsed).cliPath ?? null,
+    cliTrigger: /** @type {any} */ (parsed).cliTrigger ?? null,
     cliPreset: /** @type {any} */ (parsed).cliPreset ?? null,
     cliSegments: /** @type {any} */ (parsed).cliSegments ?? null,
     cliGlobs: /** @type {any} */ (parsed).cliGlobs ?? null,

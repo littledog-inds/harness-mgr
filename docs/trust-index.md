@@ -539,6 +539,13 @@ Content-addressable config snapshots, auth-file exclusions, atomic restores, del
 | --- | --- |
 | `undoCreation` | Checks the generated file or dotfile link against its creation receipt before removing it during backup restore. |
 
+### [`src/backup-exact-restore.js`](../src/backup-exact-restore.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `commitExactRestoreRemovals` | Atomically claims and unlinks post-snapshot files inside recorded captured directory groups only during opt-in `--exact` restore after verifying pre-restore SHA-256 parity. |
+| `commitExactRestoreRemovalsAsync` | Yields and checks AbortSignal between atomic claim-and-unlink removals during async `--exact` restore. |
+
 ### [`src/backup-export-helpers.js`](../src/backup-export-helpers.js)
 
 | Symbol | Boundary |
