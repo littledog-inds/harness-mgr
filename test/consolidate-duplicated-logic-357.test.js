@@ -552,6 +552,8 @@ test('no duplicate local formatBytes or isPlainObject definitions remain in src/
     }
   };
   walk(srcRoot);
+  formatBytesDefs.sort();
+  isPlainObjDefs.sort();
   assert.deepEqual(formatBytesDefs, ['text.js']);
   // `telemetry-schema.js` intentionally keeps a tiny local guard because `telemetry-302.test.js` enforces zero imports there.
   assert.deepEqual(isPlainObjDefs, ['json-equal.js', 'telemetry-schema.js']);
