@@ -1195,11 +1195,16 @@ export async function inspectWorktree(
 
   const topRes = await execGit(resolvedRoot, ['rev-parse', '--is-inside-work-tree']);
   if (topRes.code !== 0) {
-    if (/not a git repository/i.test(topRes.stderr)) {
-      // A `.git` entry that Git cannot open (e.g. a linked worktree whose gitdir is gone) is broken
-      // metadata, not a plain directory: never report it as a clean, complete scan.
-      if (lstatSafe(path.join(findEnclosingRepoBoundary(resolvedRoot), '.git'))) {
-        throw new Error('Git inspection failed (a .git entry exists but Git cannot open the repository)');
+    const detail = stripTerminalControls(topRes.stderr || topRes.stdout || `exit ${topRes.code}`).trim().slice(0, 160);
+    const notAGitRepo = /not a git repository/i.test(topRes.stderr);
+    const invalidGitfile = /gitfile does not point to a valid repository/i.test(topRes.stderr);
+    if (notAGitRepo || invalidGitfile) {
+      // A `.git` entry that Git cannot open (e.g. a linked worktree whose gitdir is gone, or an
+      // empty/corrupt `.git` directory) is broken metadata, not a plain directory: never report it
+      // as a clean, complete scan. Git 2.56+ reports invalid gitfiles as
+      // `fatal: gitfile does not point to a valid repository` instead of `not a git repository`.
+      if (invalidGitfile || lstatSafe(path.join(findEnclosingRepoBoundary(resolvedRoot), '.git'))) {
+        throw new Error(`Git inspection failed (a .git entry exists but Git cannot open the repository: ${detail})`);
       }
       const scan = scanDirectoryMtimeFallback(resolvedRoot, excludedList, { maxAllowedMtimeMs });
       return {
@@ -1225,7 +1230,6 @@ export async function inspectWorktree(
         worktreeScanComplete: scan.complete,
       };
     }
-    const detail = stripTerminalControls(topRes.stderr || topRes.stdout || `exit ${topRes.code}`).trim().slice(0, 160);
     throw new Error(`Git inspection failed (${detail})`);
   }
   if (topRes.stdout.trim() !== 'true') {
