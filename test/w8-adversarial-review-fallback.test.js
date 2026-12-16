@@ -2317,11 +2317,12 @@ test('#1130 subprocess: pre-commit recovers verdict for advisory-only Codex outp
     const realGitDir = path.join(repoDir, '.git');
     const headOid = spawnSync(SYSTEM_GIT_BIN, ['rev-parse', 'HEAD'], {
       cwd: repoDir,
+      env: stripEnvVars(process.env, GIT_REPO_ENV_VARS),
       encoding: 'utf8',
       shell: false,
       windowsHide: true,
     }).stdout.trim();
-    assert.match(headOid, /^[0-9a-f]{40}$/i);
+    assert.match(headOid, /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i);
 
     const sid = '019d8000-0000-7000-8000-000000001130';
     const header = `OpenAI Codex v0.177.3\n--------\nmodel: gpt-6.2-astra\nsession id: ${sid}\n--------\n`;
@@ -2389,6 +2390,7 @@ test('#1130 subprocess: pre-commit recovers verdict for advisory-only Codex outp
     assert.equal(calls1.length, 2, 'must run initial review plus one same-session verdict re-ask');
     assert.equal(calls1[0].argv[0], 'review');
     assert.deepEqual(calls1[1].argv.slice(0, 2), ['exec', 'resume']);
+    assert.deepEqual(calls1[1].argv.slice(-2), [sid, '-']);
 
     // 2. Advisory-only output with session id where re-ask omits verdict -> fails closed (even under CODEX_REVIEW_FAIL_OPEN=1) and records blocked round.
     const cacheEnv2 = makeCacheEnv('fail');
