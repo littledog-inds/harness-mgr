@@ -75,6 +75,7 @@
     "test:hostile": "node ./scripts/hostile-env-run.mjs",
     "test:prepublish": "node ./scripts/prepublish-e2e.mjs",
     "test:coverage": "node ./scripts/check-coverage.mjs",
+    "test:mutation": "node ./scripts/run-mutation.mjs",
     "test:flake": "node ./scripts/flake-detector.mjs",
     "review": "node ./scripts/adversarial-review.mjs",
     "setup:hooks": "git config core.hooksPath .githooks"
