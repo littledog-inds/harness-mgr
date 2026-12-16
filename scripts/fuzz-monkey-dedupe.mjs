@@ -167,7 +167,7 @@ function hasLinkedAncestorDir(absTarget) {
  */
 function canonicalAliasKey(targetPath) {
   const abs = path.resolve(targetPath);
-  let canonical = abs;
+  let canonical;
   try {
     canonical = fs.realpathSync.native(abs);
   } catch {
@@ -796,7 +796,7 @@ export async function main(
     // Reject tape-named outputs inside any input directory (even beyond depth/file scan limits).
     if (isTapeFilename(path.basename(targetPath))) {
       const absTarget = path.resolve(targetPath);
-      let resolvedTarget = absTarget;
+      let resolvedTarget;
       try {
         resolvedTarget = path.join(fs.realpathSync.native(path.dirname(absTarget)), path.basename(absTarget));
       } catch {
@@ -806,7 +806,7 @@ export async function main(
         if (isInsideDir(resolvedTarget, dir)) return true;
       }
       if (evalBaseDir) {
-        let realEvalDir = evalBaseDir;
+        let realEvalDir;
         try {
           realEvalDir = fs.realpathSync.native(evalBaseDir);
         } catch {

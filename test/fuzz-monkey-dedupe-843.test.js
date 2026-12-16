@@ -1004,7 +1004,10 @@ test('#843: CLI parseDedupeArgs, main(), atomic 0600 --out write, --summary, and
 test('#843: computeExactSignature and formatDedupeSummary handle empty and special-character inputs cleanly', () => {
   const sigA = computeExactSignature({ violationId: 'install-failed', failingAction: 'install', normalizedError: 'err' });
   const sigB = computeExactSignature({ violationId: 'INSTALL-FAILED', failingAction: 'Install', normalizedError: 'ERR' });
+  const sigC = computeExactSignature({ violationId: 'install-failed', failingAction: 'remove', normalizedError: 'err' });
   assert.equal(sigA.exactSignature, sigB.exactSignature);
+  assert.match(sigA.exactSignature, /^[0-9a-f]{16}$/);
+  assert.notEqual(sigA.exactSignature, sigC.exactSignature);
 
   const emptySummary = formatDedupeSummary({
     baseline: { total_tapes: 0, exact_groups: 0, exact_collapsed_tapes: 0, exact_reduction_pct: 0, residual_pairs: 0 },

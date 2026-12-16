@@ -6,8 +6,6 @@
 // Every Jev failure (missing API key, timeout, network error, non-200 HTTP status, malformed JSON,
 // non-finite or out-of-[0,1] score) fails open and leaves tapes separate. No tape is ever dropped.
 
-import crypto from 'node:crypto';
-
 import { normalizeError, redactForIssue } from './bug-filer.mjs';
 
 export const JEV_URL = 'https://api.typesafe.ai/v1/systemone';
@@ -52,7 +50,28 @@ export const JEV_QUESTIONS = Object.freeze({
   },
 });
 
-const sha16 = (text) => crypto.createHash('sha256').update(text).digest('hex').slice(0, 16);
+const FNV64_OFFSET = 0xcbf29ce484222325n;
+const FNV64_PRIME = 0x100000001b3n;
+const MASK64 = 0xffffffffffffffffn;
+
+/**
+ * Deterministic 64-bit non-cryptographic fingerprint (FNV-1a + Murmur3 fmix64) for exact-group
+ * bucket keys. Never used for passwords or authentication; inputs are redacted failure signatures.
+ * @param {string} text
+ * @returns {string}
+ */
+function fingerprint64(text) {
+  let h = FNV64_OFFSET;
+  for (const byte of Buffer.from(text, 'utf8')) {
+    h = ((h ^ BigInt(byte)) * FNV64_PRIME) & MASK64;
+  }
+  h ^= h >> 33n;
+  h = (h * 0xff51afd7ed558ccdn) & MASK64;
+  h ^= h >> 33n;
+  h = (h * 0xc4ceb9fe1a85ec53n) & MASK64;
+  h ^= h >> 33n;
+  return h.toString(16).padStart(16, '0');
+}
 const KNOWN_TAPE_KINDS = new Set(TAPE_KINDS);
 
 /**
@@ -236,7 +255,7 @@ export function computeExactSignature({ violationId, failingAction, normalizedEr
     String(failingAction || 'unknown').trim().toLowerCase(),
     String(normalizedError || '').trim().toLowerCase(),
   ].join('\u0000');
-  return { exactKey, exactSignature: sha16(exactKey) };
+  return { exactKey, exactSignature: fingerprint64(exactKey) };
 }
 
 /**
