@@ -41,6 +41,14 @@ const SYSTEM_GIT_BIN = resolveSafeGitBin();
 assert.ok(SYSTEM_GIT_BIN, 'system git must be available for review tests');
 
 function createIsolatedGitPathDir(tempRoot) {
+  const gitDir = path.dirname(SYSTEM_GIT_BIN);
+  const checkNames =
+    process.platform === 'win32'
+      ? ['codex.exe', 'codex.cmd', 'codex.bat', 'claude.exe', 'claude.cmd', 'claude.bat']
+      : ['codex', 'claude'];
+  if (!checkNames.some((n) => fs.existsSync(path.join(gitDir, n)))) {
+    return gitDir;
+  }
   const dir = path.join(tempRoot, 'git-only-bin');
   fs.mkdirSync(dir, { recursive: true });
   const name = process.platform === 'win32' ? 'git.exe' : 'git';
@@ -278,7 +286,7 @@ test('#1091: parseRawDiffZ and diffStagedFileStates detect added, modified, remo
   assert.equal(Object.getPrototypeOf(prev.states), null);
   assert.equal(prev.truncated, false);
   assert.match(prev.digest || '', /^[0-9a-f]{16}$/);
-  assert.equal(prev.states.constructor, `M:${'2'.repeat(12)}`);
+  assert.equal(prev.states.constructor, `M:100644:${'2'.repeat(12)}`);
   assert.deepEqual(
     diffStagedFileStates(prev.states, curr.states, { prevDigest: prev.digest, currDigest: curr.digest }),
     ['constructor', 'src/a.js', 'src/new.js']
@@ -290,17 +298,52 @@ test('#1091: parseRawDiffZ and diffStagedFileStates detect added, modified, remo
   assert.equal(diffStagedFileStates({}, curr.states), null);
   assert.equal(diffStagedFileStates(null, curr.states), null);
 
-  // Truncated (>100 files) snapshot where change happened past index 100 must NOT falsely report [] (unchanged)
-  const makeBigRaw = (tailOid) => {
+  // Mode-only change (e.g. chmod +x on a hook) must be detected even when blob OID is unchanged
+  const hookNonExec = parseRawDiffZ(`:000000 100644 ${'0'.repeat(40)} ${oid2} A\0.githooks/pre-commit\0`);
+  const hookExec = parseRawDiffZ(`:000000 100755 ${'0'.repeat(40)} ${oid2} A\0.githooks/pre-commit\0`);
+  assert.deepEqual(
+    diffStagedFileStates(hookNonExec.states, hookExec.states, {
+      prevDigest: hookNonExec.digest,
+      currDigest: hookExec.digest,
+    }),
+    ['.githooks/pre-commit']
+  );
+
+  // Raw Buffer hashing distinguishes distinct non-UTF-8 Linux path bytes and marks snapshot incomplete
+  const rawBad1 = Buffer.concat([
+    Buffer.from(`:000000 100644 ${'0'.repeat(40)} ${oid2} A\0`, 'utf8'),
+    Buffer.from([0x80, 0x2e, 0x6a, 0x73, 0x00]),
+  ]);
+  const rawBad2 = Buffer.concat([
+    Buffer.from(`:000000 100644 ${'0'.repeat(40)} ${oid2} A\0`, 'utf8'),
+    Buffer.from([0x81, 0x2e, 0x6a, 0x73, 0x00]),
+  ]);
+  const bad1 = parseRawDiffZ(rawBad1);
+  const bad2 = parseRawDiffZ(rawBad2);
+  assert.equal(bad1.truncated, true);
+  assert.equal(bad2.truncated, true);
+  assert.notEqual(bad1.digest, bad2.digest);
+  assert.equal(
+    diffStagedFileStates(bad1.states, bad2.states, {
+      prevDigest: bad1.digest,
+      currDigest: bad2.digest,
+      prevTruncated: bad1.truncated,
+      currTruncated: bad2.truncated,
+    }),
+    null
+  );
+
+  // Truncated (>100 files) snapshot where change happened past index 100 (or in both index 0 and 104) omits partial list
+  const makeBigRaw = (headOid, tailOid) => {
     const tokens = [];
     for (let i = 0; i < 105; i++) {
-      const o = i === 104 ? tailOid : oid2;
+      const o = i === 0 ? headOid : i === 104 ? tailOid : oid2;
       tokens.push(`:100644 100644 ${oid1} ${o} M`, `file_${String(i).padStart(3, '0')}.js`);
     }
     return `${tokens.join('\0')}\0`;
   };
-  const big1 = parseRawDiffZ(makeBigRaw(oid2));
-  const big2 = parseRawDiffZ(makeBigRaw(oid3));
+  const big1 = parseRawDiffZ(makeBigRaw(oid2, oid2));
+  const big2 = parseRawDiffZ(makeBigRaw(oid3, oid3));
   assert.equal(big1.truncated, true);
   assert.equal(big2.truncated, true);
   assert.notEqual(big1.digest, big2.digest);
@@ -312,7 +355,7 @@ test('#1091: parseRawDiffZ and diffStagedFileStates detect added, modified, remo
       currTruncated: big2.truncated,
     }),
     null,
-    'truncated snapshot with different digest and no change in first 100 files must return null, not []'
+    'incomplete snapshot with differing digest must return null instead of a partial changed-file list'
   );
   assert.deepEqual(
     diffStagedFileStates(big1.states, big1.states, {
@@ -468,7 +511,7 @@ test('#1091: buildPriorRoundContext returns null on Round 1 and builds concise r
   assert.match(unchangedCtx, /No staged file contents changed since Round 1\./);
   assert.doesNotMatch(unchangedCtx, /BEGIN PRIOR-ROUND FINDINGS/);
 
-  // Bounding: caps findings list and changed files list
+  // Bounding: caps findings list and changed files list, and long paths NEVER crowd out prior findings
   const manyFiles = Array.from({ length: MAX_PROMPT_CHANGED_FILES + 5 }, (_, i) => `src/f${i}.js`);
   const manyFindings = Array.from(
     { length: MAX_PROMPT_PRIOR_FINDINGS + 4 },
@@ -480,20 +523,28 @@ test('#1091: buildPriorRoundContext returns null on Round 1 and builds concise r
     changedSincePriorRound: manyFiles,
   });
   assert.ok(bounded);
-  assert.match(bounded, /\(\+5 more\)/);
+  assert.match(bounded, /\(\+\d+ more\)/);
   const findingBullets = bounded.split('\n').filter((l) => l.startsWith('- [R2] '));
-  assert.ok(findingBullets.length <= MAX_PROMPT_PRIOR_FINDINGS);
+  assert.ok(findingBullets.length >= 1 && findingBullets.length <= MAX_PROMPT_PRIOR_FINDINGS);
   assert.ok(bounded.length <= MAX_PRIOR_CONTEXT_CHARS);
 
-  // Echoed prior-round findings mentioning "rate limit" / "HTTP 429" must NOT trigger false quota fallback
+  const longPaths = Array.from({ length: 20 }, (_, i) => `packages/very/long/nested/module_${i}/${'segment_'.repeat(18)}file_${i}.js`);
+  const reservedFindings = buildPriorRoundContext({
+    currentRound: 2,
+    priorRounds: [{ round: 1, highFindings: ['Severity: HIGH — src/auth.js:10 bypasses signature check'] }],
+    changedSincePriorRound: longPaths,
+  });
+  assert.ok(reservedFindings);
+  assert.ok(reservedFindings.length <= MAX_PRIOR_CONTEXT_CHARS);
+  assert.match(reservedFindings, /bypasses signature check/, 'long file lists must never crowd out prior blocking findings');
+
+  // Verdict-less echoed prior-round findings mentioning "rate limit" / "HTTP 429" must NOT trigger false quota fallback
   const echoedWithQuotaWords = [
     'Follow-up pre-commit re-review context (Round 2; prior blocked round(s): R1):',
     '--- BEGIN PRIOR-ROUND FINDINGS ---',
     '- [R1] Severity: HIGH — src/net.js:90 HTTP 429 rate limit retry loops infinitely',
     '--- END PRIOR-ROUND FINDINGS ---',
-    'codex',
-    'Fixed cleanly.',
-    'VERDICT: PASS',
+    'Reviewing the change now.',
   ].join('\n');
   assert.equal(
     detectCodexFallbackReason(
@@ -501,6 +552,13 @@ test('#1091: buildPriorRoundContext returns null on Round 1 and builds concise r
       { isPreCommit: true }
     ),
     null
+  );
+  // Control: real quota error outside the delimited prompt block MUST still trigger fallback
+  assert.ok(
+    detectCodexFallbackReason(
+      { notFound: false, spawnError: null, code: 0, signal: null, stdout: echoedWithQuotaWords, stderr: 'HTTP 429 Too Many Requests\n' },
+      { isPreCommit: true }
+    )
   );
 
   // buildReviewPrompt embeds priorRoundContext when present and omits it when null
