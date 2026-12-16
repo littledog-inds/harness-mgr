@@ -18,14 +18,15 @@ import { compareSemver, fetchJson } from './versions.js';
 import { isOfflineMode } from './net.js';
 import { getEnvCaseInsensitive } from './win-system-exe.js';
 import {
-  WINGET_SOURCE_ERROR_RE,
   classifyDirectWingetNode,
   hasCoexistingSecondaryNode,
+  hostProbesAllowed,
   isProgramFilesNode,
   isSecondaryProgramFilesNode,
   stripExtendedWinDrivePrefix,
 } from './node-win-paths.js';
-export { hasCoexistingSecondaryNode, isProgramFilesNode };
+export { hasCoexistingSecondaryNode, hostProbesAllowed, isProgramFilesNode };
+import { probeWingetNodeOwnerAsync } from './winget-owner.js';
 import { getSandboxProbeGuard } from './sandbox-probes.js';
 import { NEXT_MIN_NODE_MAJOR } from './cli/node-deprecation.js';
 import { NODE_MANAGER_UPGRADE_COMMANDS } from './doctor-fix-node.js';
@@ -55,7 +56,6 @@ export const NODE_LTS_CACHE_FILE = 'node-lts.json';
 export const NODE_LTS_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const NODE_LTS_CACHE_MAX_BYTES = 64 * 1024;
 const NODE_LTS_FETCH_DEFAULT_TIMEOUT_MS = 4000;
-const WINGET_PROBE_TIMEOUT_MS = 8000;
 const MAX_INDEX_ENTRIES = 5000;
 /** Doctor warns this many days before a release line reaches end-of-life. */
 export const NODE_APPROACHING_EOL_DAYS = 180;
@@ -95,7 +95,6 @@ const MISE_TOML_FILES = Object.freeze([
 const MISE_IDIOMATIC_FILES = Object.freeze(['.node-version', '.nvmrc']);
 const MISE_PIN_MAX_BYTES = 32 * 1024;
 const MISE_WALK_MAX_DEPTH = 64;
-const ANSI_CSI_RE_G = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
 const WINGET_IDS = Object.freeze(['OpenJS.NodeJS.LTS', 'OpenJS.NodeJS']);
 const DISTRO_MANAGERS = new Set(['apt', 'dnf', 'yum', 'zypper', 'rpm', 'pacman', 'apk']);
 
@@ -208,6 +207,12 @@ function makeManager(id, extra = {}) {
     ...(extra.rootMismatch ? { rootMismatch: true } : {}),
     ...(typeof extra.localPin === 'string' && extra.localPin ? { localPin: extra.localPin } : {}),
     ...(extra.installStyle === 'archive' ? { installStyle: 'archive' } : {}),
+    ...(extra.wingetProbe === 'inconclusive' ||
+    extra.wingetProbe === 'ambiguous' ||
+    extra.wingetProbe === 'offline' ||
+    extra.wingetProbe === 'skipped'
+      ? { wingetProbe: extra.wingetProbe }
+      : {}),
   };
 }
 
@@ -469,60 +474,29 @@ function safeCwd() {
   }
 }
 
-const WINGET_NO_APP_FOUND_CODES = new Set([-1978335212, 0x8a150014]);
+/**
+ * Ask WinGet whether it owns an MSI Node.js install, distinguishing confirmed absence from
+ * ambiguous coexistence or inconclusive probe failures (timeout / source error / missing winget).
+ *
+ * @param {Parameters<typeof probeWingetNodeOwnerAsync>[0]} [opts]
+ * @returns {Promise<{ packageId: string | null, status: 'owned' | 'absent' | 'ambiguous' | 'inconclusive' }>}
+ */
+export async function probeWingetNodePackageDetailed(opts = {}) {
+  return probeWingetNodeOwnerAsync(opts);
+}
 
 /**
  * Ask WinGet whether it can upgrade the MSI Node.js install (read-only `winget list`).
  * Returns the matching package id, or `null`. It never accepts source agreements: when WinGet needs
- * consent, the probe finds nothing and ownership stays `official`.
+ * consent, the probe retries with `--source winget` (still without accepting agreements) and leaves
+ * ownership `official` if still unconfirmed.
  *
- * @param {{ signal?: AbortSignal | null, env?: Record<string, string | undefined>, timeoutMs?: number, runCapture?: (cmd: string, args: string[], o: any) => Promise<{ ok: boolean, code?: number | null, stdout?: string, stderr?: string, timedOut?: boolean, aborted?: boolean, truncated?: boolean, error?: string | null }> }} [opts]
+ * @param {Parameters<typeof probeWingetNodeOwnerAsync>[0]} [opts]
  * @feature subprocess
- * @boundary Runs read-only `winget list --id OpenJS.NodeJS[.LTS] -e --disable-interactivity` (no agreement acceptance) with shell: false and a bounded timeout to find the package that owns an MSI Node.js install.
+ * @boundary Runs read-only `winget list --id OpenJS.NodeJS[.LTS] -e --disable-interactivity` (and on source/agreement errors or timeout, retries with `--source winget`; never accepts agreements) with shell: false, AbortSignal, and a bounded timeout to find the package that owns an MSI Node.js install.
  */
 export async function probeWingetNodePackage(opts = {}) {
-  let run = opts.runCapture;
-  let cmdPath = 'winget';
-  let runOpts = {};
-  if (typeof run !== 'function') {
-    const [{ resolveStandaloneInstallerCommand }, { captureSubprocess }] = await Promise.all([
-      import('./utilities.js'),
-      import('./subprocess.js'),
-    ]);
-    const resolved = resolveStandaloneInstallerCommand('winget', { env: opts.env });
-    if (!resolved.ok || !resolved.path) return null;
-    cmdPath = resolved.path;
-    runOpts = { env: resolved.env, cwd: resolved.cwd };
-    run = captureSubprocess;
-  }
-  const matched = [];
-  for (const id of WINGET_IDS) {
-    if (opts.signal?.aborted) return null;
-    const res = await run(cmdPath, ['list', '--id', id, '-e', '--disable-interactivity'], {
-      ...runOpts,
-      timeoutMs: opts.timeoutMs || WINGET_PROBE_TIMEOUT_MS,
-      signal: opts.signal || undefined,
-      maxStdoutBytes: 64 * 1024,
-    });
-    if (!res || res.timedOut || res.aborted || res.truncated || res.error || opts.signal?.aborted) return null;
-    const combined = `${res.stdout || ''}\n${res.stderr || ''}`
-      .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
-      .replace(ANSI_CSI_RE_G, '')
-      .toLowerCase();
-    if (combined.includes('agreement')) return null;
-    // Whole-token case-insensitive match (stripping ANSI escapes): the ID column is whitespace-delimited in `winget list` output.
-    const clean = String(res.stdout || '').replace(ANSI_CSI_RE_G, '');
-    const idLower = id.toLowerCase();
-    if (res.ok && clean.split(/\s+/).some((tok) => tok.toLowerCase() === idLower)) {
-      matched.push(id);
-      continue;
-    }
-    if (WINGET_SOURCE_ERROR_RE.test(combined)) return null;
-    const cleanNotFound = WINGET_NO_APP_FOUND_CODES.has(Number(res.code)) || combined.includes('no installed package found');
-    if (!cleanNotFound) return null;
-  }
-  // If both OpenJS.NodeJS.LTS and OpenJS.NodeJS are installed side by side, ownership of the active binary is ambiguous.
-  return matched.length === 1 ? matched[0] : null;
+  return (await probeWingetNodePackageDetailed(opts)).packageId;
 }
 
 /**
@@ -765,18 +739,12 @@ export function detectNodeRuntimeSync(opts = {}) {
   });
 }
 
-/** False in a sandbox session or with host discovery disabled: no package-owner or WinGet probes. */
-export function hostProbesAllowed(env = process.env) {
-  if (String(env.HM_SANDBOX_ROOT || '').trim()) return false;
-  return !/^(?:1|true|yes)$/i.test(String(env.HM_DISABLE_HOST_DISCOVERY || '').trim());
-}
-
 /**
  * Runtime report for the `node` running hm: manager, EOL status and Active LTS (cached, else one
  * bounded fetch). On Windows an MSI install in `%ProgramFiles%\nodejs` is matched to WinGet with a
  * read-only `winget list` probe.
  *
- * @param {Parameters<typeof getNodeLtsInfo>[0] & { nodeVersion?: string, execPath?: string, platform?: string, ltsInfo?: ReturnType<typeof getNodeLtsInfo>, probeWinget?: boolean, runCapture?: any, osPkgResolver?: any, realpathSync?: any, existsSync?: any, readdirSync?: any, homedir?: string | null, localAppDataDir?: string | null, cwd?: string | null, readFileSync?: any }} [opts]
+ * @param {Parameters<typeof getNodeLtsInfo>[0] & { nodeVersion?: string, execPath?: string, platform?: string, ltsInfo?: ReturnType<typeof getNodeLtsInfo>, probeWinget?: boolean, wingetTimeoutMs?: number, wingetProbeCache?: Map<string, any> | null, runCapture?: any, resolveCommand?: any, osPkgResolver?: any, realpathSync?: any, existsSync?: any, readdirSync?: any, homedir?: string | null, localAppDataDir?: string | null, cwd?: string | null, readFileSync?: any }} [opts]
  */
 export async function resolveNodeRuntime(opts = {}) {
   const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
@@ -815,25 +783,50 @@ export async function resolveNodeRuntime(opts = {}) {
     }
   }
   // Only an MSI install that nothing else claims (nvm-windows, Chocolatey) needs the WinGet probe.
-  const wantsWinget =
+  const isPrimaryPfNode =
     platform === 'win32' &&
     manager.id === 'official' &&
-    opts.probeWinget !== false &&
-    (hostProbes || typeof opts.runCapture === 'function') &&
-    isProgramFilesNode(resolvedExecPath, env, { platform, realpathSync: realpathFn }) &&
-    !hasCoexistingSecondaryNode(env, existsFn, {
+    isProgramFilesNode(resolvedExecPath, env, { platform, realpathSync: realpathFn });
+  const offline = isOfflineMode({ env, offline: opts.offline });
+  const probePermitted = opts.probeWinget !== false && (hostProbes || typeof opts.runCapture === 'function');
+  const hasCoexisting =
+    isPrimaryPfNode &&
+    probePermitted &&
+    !offline &&
+    hasCoexistingSecondaryNode(env, existsFn, {
       homedir: opts.homedir,
       localAppDataDir: opts.localAppDataDir,
       readdirSync: opts.readdirSync,
-    }) &&
-    !isOfflineMode({ env, offline: opts.offline });
-  const [lts, wingetPackageId] = await Promise.all([
+    });
+  const wantsWinget = isPrimaryPfNode && probePermitted && !offline && !hasCoexisting;
+  const [lts, wingetProbeResult] = await Promise.all([
     opts.ltsInfo ?? getNodeLtsInfo({ ...opts, env, now }),
     wantsWinget
-      ? probeWingetNodePackage({ signal: opts.signal, env, runCapture: opts.runCapture }).catch(() => null)
+      ? probeWingetNodePackageDetailed({
+          signal: opts.signal,
+          env,
+          platform,
+          ...(typeof opts.homedir === 'string' && opts.homedir.trim() ? { homeDir: opts.homedir } : {}),
+          localAppDataDir: opts.localAppDataDir,
+          ...(typeof opts.cwd === 'string' && opts.cwd.trim() ? { cwd: opts.cwd } : {}),
+          offline: opts.offline,
+          timeoutMs: opts.wingetTimeoutMs,
+          wingetProbeCache: opts.wingetProbeCache,
+          runCapture: opts.runCapture,
+          resolveCommand: opts.resolveCommand,
+        }).catch(() => ({ packageId: null, status: /** @type {'inconclusive'} */ ('inconclusive') }))
       : Promise.resolve(null),
   ]);
-  if (wingetPackageId) manager = classifyNodeManager(execPath, { ...classifyOpts, wingetPackageId });
+  if (wingetProbeResult?.packageId) {
+    manager = classifyNodeManager(execPath, { ...classifyOpts, wingetPackageId: wingetProbeResult.packageId });
+  } else if (isPrimaryPfNode) {
+    let wingetProbe = null;
+    if (hasCoexisting || wingetProbeResult?.status === 'ambiguous') wingetProbe = 'ambiguous';
+    else if (wingetProbeResult?.status === 'inconclusive') wingetProbe = 'inconclusive';
+    else if (offline) wingetProbe = 'offline';
+    else if (opts.probeWinget === false || (!hostProbes && typeof opts.runCapture !== 'function')) wingetProbe = 'skipped';
+    if (wingetProbe) manager = makeManager(manager.id, { ...manager, wingetProbe });
+  }
   return buildNodeRuntimeReport({
     nodeVersion: opts.nodeVersion ?? process.versions.node,
     execPath,

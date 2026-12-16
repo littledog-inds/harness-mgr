@@ -2762,7 +2762,7 @@ export async function scanInstalledUtilitiesAsync(opts = {}) {
       : refineWingetUtilityOwnershipAsync(list, registryForWinget?.utilities, {
           ...(typeof opts.platform === 'string' ? { platform: opts.platform } : {}),
           env: scanCtx.envObj, homeDir: scanCtx.homeDir, localAppDataDir: scanCtx.rawLocalAppData, cwd: opts.cwd,
-          signal, wingetProbes: opts.wingetProbes, cacheOnly: opts.cacheOnly, offline: opts.offline, configOffline: opts.configOffline,
+          signal, wingetProbes: opts.wingetProbes, wingetProbeCache: opts.wingetProbeCache, cacheOnly: opts.cacheOnly, offline: opts.offline, configOffline: opts.configOffline,
           runCapture: opts.wingetRunCapture, resolveCommand: resolveStandaloneInstallerCommand,
           realpathSync: opts.realpathSync, existsSync: opts.existsSync, readdirSync: opts.readdirSync,
           isRowExcluded: (u) => !isDirSafeForProbe(u.activeDir, scanCtx.excludedRoots) || isExecutableInsideExcludedRoots(u.activePath, scanCtx.excludedRoots),

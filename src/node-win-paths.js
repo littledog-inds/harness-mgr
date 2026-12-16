@@ -285,3 +285,9 @@ export function hasCoexistingSecondaryNode(
 export function isProgramFilesNode(execPath, env = process.env, opts = {}) {
   return isNodeUnderRoots(execPath, listPrimaryProgramFilesRoots(env), opts);
 }
+
+/** False in a sandbox session or with host discovery disabled: no package-owner or WinGet probes. */
+export function hostProbesAllowed(env = process.env) {
+  if (String(env.HM_SANDBOX_ROOT || '').trim()) return false;
+  return !/^(?:1|true|yes)$/i.test(String(env.HM_DISABLE_HOST_DISCOVERY || '').trim());
+}

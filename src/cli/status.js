@@ -501,29 +501,21 @@ export async function cmdStatus(ctx, force = false) {
       }),
       scanController.signal
     );
-    const desktopBranch = detectDesktop
-      ? scanDesktopApps({ signal: scanController.signal })
-      : Promise.resolve(null);
+    const desktopBranch = detectDesktop ? scanDesktopApps({ signal: scanController.signal }) : Promise.resolve(null);
+    const wingetProbeCache = new Map();
     const ltsInfo = runtime.getNodeLtsInfo({ signal: scanController.signal, force: Boolean(force) });
-    const utilitiesBranch = getInstalledUtilitiesAsync({
-      probeVersions: true,
-      signal: scanController.signal,
-    }).then(async (utils) => {
-      if (scanController.signal.aborted) return utils;
-      await raceWithAbort(
-        checkUtilityLatestVersions(utils, {
-          force,
-          ltsInfo,
-          cacheOnly: !force,
-          signal: scanController.signal,
-        }),
-        scanController.signal
-      );
-      return utils;
-    });
+    const utilitiesBranch = getInstalledUtilitiesAsync({ probeVersions: true, signal: scanController.signal, wingetProbeCache })
+      .then(async (utils) => {
+        if (scanController.signal.aborted) return utils;
+        await raceWithAbort(
+          checkUtilityLatestVersions(utils, { force, ltsInfo, cacheOnly: !force, wingetProbeCache, signal: scanController.signal }),
+          scanController.signal
+        );
+        return utils;
+      });
     const ecosystemBranch = scanEcosystemAsync({ signal: scanController.signal });
-    // #595: Node.js runtime manager + EOL / Active LTS status (cached, else one bounded fetch).
-    const nodeRuntimeBranch = runtime.resolveNodeRuntime({ signal: scanController.signal, ltsInfo })
+    // #595/#1074: Node.js runtime manager + EOL / Active LTS status (cached, else one bounded fetch).
+    const nodeRuntimeBranch = runtime.resolveNodeRuntime({ signal: scanController.signal, ltsInfo, wingetProbeCache })
       .then((report) => {
         nodeRuntimeSummary = runtime.formatNodeRuntimeSummary(report);
         return report;

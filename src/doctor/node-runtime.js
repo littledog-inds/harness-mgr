@@ -33,7 +33,20 @@ export function collectNodeRuntimeItems(nodeRuntime, opts = {}) {
     includeHarnessMgr: opts.hmInstallType == null || opts.hmInstallType === 'npm',
   });
   const target = lts.activeVersion ? `Active LTS v${lts.activeVersion}` : 'the current Node.js LTS release';
-  const how = upgrade.commands?.length ? ` Upgrade with ${manager.label}: \`${upgrade.commands.join(' && ')}\`.` : '';
+  let how = '';
+  if (upgrade.commands?.length) {
+    how = ` Upgrade with ${manager.label}: \`${upgrade.commands.join(' && ')}\`.`;
+  } else if (upgrade.notes?.length) {
+    const detailNotes =
+      manager.id === 'official' &&
+      (manager.wingetProbe === 'inconclusive' ||
+        manager.wingetProbe === 'ambiguous' ||
+        manager.wingetProbe === 'offline' ||
+        manager.wingetProbe === 'skipped')
+        ? upgrade.notes.slice(0, 2)
+        : [upgrade.notes[0]];
+    how = ` ${detailNotes.join(' ')}`;
+  }
   let title;
   let reason;
   if (eol.isEol) {

@@ -407,8 +407,8 @@ function waitForChildExitBounded(child, waitMs = LSP_EXIT_GRACE_MS) {
       child.off?.('close', finish);
       done(undefined);
     };
+    // Keep timer ref'd: terminateChildProcess() unrefs child, so this waitMs bound keeps the loop alive until exit/close.
     const t = setTimeout(finish, waitMs);
-    t.unref?.();
     child.once('exit', finish);
     child.once('close', finish);
   });

@@ -151,6 +151,11 @@ export function terminateChildProcess(child, opts = {}) {
   try {
     child.stderr?.destroy?.();
   } catch {}
+  try {
+    child.unref?.();
+  } catch {
+    // Best-effort unref so a killed child handle cannot keep the event loop alive on exit.
+  }
 }
 
 const hasExited = (child) => typeof child.exitCode === 'number' || typeof child.signalCode === 'string';

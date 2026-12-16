@@ -388,8 +388,8 @@ test('#714: Linux archive installs get archive extraction/symlink guidance inste
   assert.equal(macPkg.installStyle, undefined);
   assert.match(buildNodeUpgradePlan(macPkg, { ltsMajor: 26, platform: 'darwin' }).notes[0], /Download the LTS installer/);
 
-  // Windows official MSI still suggests WinGet + installer fallback.
+  // Windows official MSI guides using the official installer without emitting a contradictory winget upgrade command (#1074).
   const winPlan = buildNodeUpgradePlan(win('C:\\Program Files\\nodejs\\node.exe'), { ltsMajor: 26, platform: 'win32' });
-  assert.deepEqual(winPlan.commands, ['winget upgrade --id OpenJS.NodeJS.LTS -e']);
+  assert.deepEqual(winPlan.commands, []);
   assert.ok(winPlan.notes.some((n) => /Download the LTS installer/.test(n)));
 });

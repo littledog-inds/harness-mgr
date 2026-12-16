@@ -2743,8 +2743,8 @@ export async function probeStdioMcpServer(server, opts = {}) {
           child.off?.('close', complete);
           done(undefined);
         };
+        // Keep exitTimer ref'd: terminateChildProcess() unrefs child, so this 300ms bound keeps the loop alive until exit/close.
         const exitTimer = setTimeout(complete, 300);
-        exitTimer.unref?.();
         child.once('exit', complete);
         child.once('close', complete);
       });
