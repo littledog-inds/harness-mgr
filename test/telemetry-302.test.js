@@ -602,6 +602,7 @@ test('#302: corrupt or unrecognized usage-stats.json fails closed without modify
         config: { telemetry: true },
         configDir: sb.configDir,
         cacheDir: sb.cacheDir,
+        env: sb.env(),
       });
       assert.equal(rec.recorded, false);
       assert.equal(rec.reason, 'corrupt-stats');
