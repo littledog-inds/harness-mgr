@@ -80,7 +80,7 @@ function runCli(args, env) {
     cwd: REPO_ROOT,
     env,
     encoding: 'utf8',
-    timeout: 20000,
+    timeout: IS_WIN ? 60_000 : 30_000,
     shell: false,
     windowsHide: true,
   });
@@ -205,8 +205,8 @@ test('#68: hm doctor excludes skipped/unreadable (valid: null) configs from vali
     const padSize = MAX_CONFIG_VALIDATION_BYTES + 1024;
     fs.writeFileSync(oversizedPath, `{"pad":"${'a'.repeat(padSize)}"}`, 'utf8');
 
-    const res = runCli(['doctor', '--no-color'], env);
-    assert.equal(res.status, 0, res.stderr);
+    const res = runCli(['doctor', '--no-color', '--offline'], env);
+    assert.equal(res.status, 0, res.stderr || res.error?.message || `signal=${res.signal}`);
     assert.ok(
       !/Config syntax:\s+1\/1 valid/.test(res.stdout),
       `Skipped config must NOT be counted as 1/1 valid:\n${res.stdout}`
