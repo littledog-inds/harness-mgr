@@ -111,7 +111,6 @@ function tryAcquireLocalWorkerGuard(storeKey, guardDir) {
   if (initialGuard.status === 'special') return { acquired: false, guardFile: null };
 
   // Serialize stale-guard reclamation with an exclusive reclaim lock and recheck ownership before removing.
-  let reclaimHeld = false;
   try {
     const rfd = fs.openSync(reclaimFile, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY, 0o600);
     try {
@@ -119,7 +118,6 @@ function tryAcquireLocalWorkerGuard(storeKey, guardDir) {
     } finally {
       fs.closeSync(rfd);
     }
-    reclaimHeld = true;
   } catch (err) {
     if (err?.code === 'EEXIST') {
       // Clear a dead reclaim lock left by a crashed process only after verifying its owner PID is gone.
@@ -130,7 +128,6 @@ function tryAcquireLocalWorkerGuard(storeKey, guardDir) {
       try {
         const rfd = fs.openSync(reclaimFile, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY, 0o600);
         try { fs.writeSync(rfd, payload); } finally { fs.closeSync(rfd); }
-        reclaimHeld = true;
       } catch {
         return { acquired: false, guardFile };
       }
@@ -152,9 +149,7 @@ function tryAcquireLocalWorkerGuard(storeKey, guardDir) {
       return { acquired: false, guardFile };
     }
   } finally {
-    if (reclaimHeld) {
-      try { fs.unlinkSync(reclaimFile); } catch { /* ignore cleanup error */ }
-    }
+    try { fs.unlinkSync(reclaimFile); } catch { /* ignore cleanup error */ }
   }
 }
 
@@ -221,6 +216,9 @@ export const CLI_AUTO_BACKUP_SKIP_COMMANDS = new Set([
   'rules',
   'hooks',
   'usage',
+  'sbom',
+  'repro',
+  'telemetry',
 ]);
 
 /**
@@ -408,6 +406,7 @@ export function spawnDetachedAutoBackup(opts = {}, env = process.env) {
     const childEnv = {
       ...env,
       HM_NO_AUTO_BACKUP: '1',
+      HM_NO_TELEMETRY: '1',
       ...(guardFile ? { HM_AUTO_WORKER_GUARD: guardFile } : {}),
       ...(typeof opts.cacheDir === 'string' && opts.cacheDir && !env?.HM_CACHE_DIR ? { HM_CACHE_DIR: opts.cacheDir } : {}),
       ...(typeof opts.configDir === 'string' && opts.configDir ? { HM_CONFIG_DIR: opts.configDir } : {}),

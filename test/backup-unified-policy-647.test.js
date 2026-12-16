@@ -2075,10 +2075,12 @@ test('#647 round-3b review fixes: parent-alias .ssh hop, piped here-string & com
     );
   }
 
-  // 33. Unwritable temp dir causes detached CLI worker scheduling to skip (return error) rather than spawning unguarded workers.
+  // 33. Unwritable cache guard dir causes detached CLI worker scheduling to skip (return error) rather than spawning unguarded workers.
   if (process.platform !== 'win32') {
     const sbBadTmp = createSandbox(t, 'hm-647-bad-tmp-');
-    const badTmpPath = path.join(sbBadTmp.root, 'nonexistent-tmp-dir', 'nested');
+    const badCacheBlocker = path.join(sbBadTmp.root, 'guard-blocker');
+    fs.writeFileSync(badCacheBlocker, 'not-a-directory', 'utf8');
+    const badCachePath = path.join(badCacheBlocker, 'nested');
     const childProbe = spawnSync(
       process.execPath,
       [
@@ -2088,11 +2090,11 @@ test('#647 round-3b review fixes: parent-alias .ssh hop, piped here-string & com
          const r = await maybeRunCliAutoBackup({ command: 'list', flags: new Set() }, { interactive: false }, { autoBackupEnabled: true, autoBackupIntervalHours: 24 }, { homeDir: ${JSON.stringify(sbBadTmp.homeDir)}, configDir: ${JSON.stringify(sbBadTmp.configDir)}, backupDir: ${JSON.stringify(sbBadTmp.backupDir)} });
          console.log(JSON.stringify(r));`,
       ],
-      { cwd: REPO_ROOT, env: { ...process.env, TMPDIR: badTmpPath, HM_NO_AUTO_BACKUP: '' }, encoding: 'utf8', shell: false }
+      { cwd: REPO_ROOT, env: { ...process.env, HM_CACHE_DIR: badCachePath, HM_NO_AUTO_BACKUP: '' }, encoding: 'utf8', shell: false }
     );
     assert.equal(childProbe.status, 0, childProbe.stderr);
     const probeJson = JSON.parse(childProbe.stdout.trim().split('\n').pop());
-    assert.equal(probeJson.status, 'error', 'unavailable worker guard temp dir must skip background scheduling instead of spawning unguarded workers');
+    assert.equal(probeJson.status, 'error', 'unavailable worker guard cache dir must skip background scheduling instead of spawning unguarded workers');
   }
 
   // 34. Rootless policy checks ignore ancestor folder names before harness dirs; invalid mergeBackupConfig patch preserves existing values; relative auth paths resolve cwd.

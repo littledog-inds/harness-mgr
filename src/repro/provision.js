@@ -74,9 +74,6 @@ export function classifyProvisionConfigRelPath(relPath) {
   if (policy.inner.some((seg) => /[\x00-\x1f\x7f]/.test(seg))) {
     return { ok: false, reason: 'control-char' };
   }
-  if (policy.inner.some((seg) => EXCLUDED_DIR_SEGMENTS.has(seg.toLowerCase()))) {
-    return { ok: false, reason: 'excluded-dir-segment' };
-  }
   const syntheticPosix = `/${policy.inner.join('/')}`;
   if (isProtectedBackupAuthPath(syntheticPosix)) {
     return { ok: false, reason: 'protected-auth-path' };
@@ -86,6 +83,9 @@ export function classifyProvisionConfigRelPath(relPath) {
     policy.inner.some((seg, idx) => seg.toLowerCase() === 'harness-mgr' && policy.inner[idx + 1]?.toLowerCase() === 'backups')
   ) {
     return { ok: false, reason: 'backup-store-excluded' };
+  }
+  if (policy.inner.some((seg) => EXCLUDED_DIR_SEGMENTS.has(seg.toLowerCase()))) {
+    return { ok: false, reason: 'excluded-dir-segment' };
   }
   if (policy.bucket === 'home' && policy.inner[0]?.toLowerCase() === 'appdata') {
     if (policy.inner.length < 4) return { ok: false, reason: 'disallowed-appdata-root' };
