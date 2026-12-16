@@ -15,6 +15,7 @@ import {
   resolveNodeRuntime,
 } from '../src/node-runtime.js';
 import { probeWingetNodeOwnerAsync, refineWingetUtilityOwnershipAsync } from '../src/winget-owner.js';
+import { terminateChildProcess } from '../src/subprocess.js';
 import { buildDoctorReport, runDoctorDiagnostics } from '../src/doctor.js';
 import { buildDoctorJsonPayload } from '../src/cli/doctor-json.js';
 
@@ -314,7 +315,7 @@ test('#1074: probeWingetNodePackage handles partial msstore failure, --source wi
     runCapture: async (_cmd, args, opts) => {
       timeoutBudgets.push({ id: args[2], hasSource: args.includes('--source'), timeoutMs: opts.timeoutMs });
       if (!args.includes('--source')) {
-        clock += 6000;
+        clock += 4000;
         return { ok: false, timedOut: true, stdout: '', stderr: '' };
       }
       clock += 1000;
@@ -325,9 +326,9 @@ test('#1074: probeWingetNodePackage handles partial msstore failure, --source wi
   });
   assert.deepEqual(timeoutRetry, { packageId: 'OpenJS.NodeJS', status: 'owned' });
   assert.deepEqual(timeoutBudgets, [
-    { id: 'OpenJS.NodeJS.LTS', hasSource: false, timeoutMs: 6000 },
-    { id: 'OpenJS.NodeJS.LTS', hasSource: true, timeoutMs: 6000 },
-    { id: 'OpenJS.NodeJS', hasSource: true, timeoutMs: 8000 },
+    { id: 'OpenJS.NodeJS.LTS', hasSource: false, timeoutMs: 4000 },
+    { id: 'OpenJS.NodeJS.LTS', hasSource: true, timeoutMs: 4000 },
+    { id: 'OpenJS.NodeJS', hasSource: true, timeoutMs: 5000 },
   ]);
 });
 
@@ -538,4 +539,37 @@ test('#1074: non-Windows platforms remain unaffected and live CLI doctor --json 
     assert.doesNotMatch(nodeItem.detail, /Upgrade with official installer:/);
     assert.doesNotMatch(reportRes.stdout, /Upgrade with official installer:/);
   }
+});
+
+test('#1074: terminateChildProcess unrefs timed-out child handles so CLI exit never stalls on Windows', () => {
+  let killed = 0;
+  let unreffed = 0;
+  let stdoutDestroyed = 0;
+  let stderrDestroyed = 0;
+  const fakeChild = {
+    pid: 42424,
+    exitCode: null,
+    signalCode: null,
+    kill() {
+      killed += 1;
+    },
+    unref() {
+      unreffed += 1;
+    },
+    stdout: {
+      destroy() {
+        stdoutDestroyed += 1;
+      },
+    },
+    stderr: {
+      destroy() {
+        stderrDestroyed += 1;
+      },
+    },
+  };
+  terminateChildProcess(fakeChild, { isWin: true, isRealSpawn: false });
+  assert.equal(killed, 1);
+  assert.equal(stdoutDestroyed, 1);
+  assert.equal(stderrDestroyed, 1);
+  assert.equal(unreffed, 1, 'timed-out child handle must be unreffed after async teardown');
 });

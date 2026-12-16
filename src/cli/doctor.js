@@ -365,6 +365,19 @@ export async function cmdDoctor(rawCtx) {
       return runDoctorDiagnostics({ harnesses: freshHost.harnesses, artifacts: freshHost.artifacts, ecosystem: freshEco, desktopInfo, detectDesktopApps, keepLatestOldBackup: cfg.keepLatestOldBackup !== false, cwd: targetCwd || process.cwd() });
     };
 
+    const dryRunRegistry = !isNativeDoctorMode && isFixMode && hasDryRunFlag
+      ? (await import('../registry.js')).getActiveRegistry({ registryUrl: cfg.registryUrl || '', readOnly: true })
+      : null;
+    let desktopError = null;
+    let utilitiesError = null;
+    const desktopPromise = !isNativeDoctorMode && detectDesktopApps
+      ? scanDesktopApps({ signal }).catch((err) => { if (isAbortError(err) || signal?.aborted) desktopError = err; return null; })
+      : Promise.resolve(null);
+    const utilitiesPromise = isNativeDoctorMode
+      ? Promise.resolve([])
+      : scanInstalledUtilitiesAsync({ onlyInstalled: true, probeVersions: false, signal, wingetProbeCache, ...(dryRunRegistry ? { registry: dryRunRegistry } : {}) })
+          .catch((err) => { if (isAbortError(err) || signal?.aborted) utilitiesError = err; return []; });
+
     ({ harnesses, artifacts } = await scanHostHarnesses({
       signal,
       ...(isFixMode && hasDryRunFlag ? { skipCacheWrite: true, config: cfg } : {}),
@@ -373,21 +386,7 @@ export async function cmdDoctor(rawCtx) {
 
     if (!isNativeDoctorMode) {
       progress.update('Running doctor diagnostics...');
-      if (detectDesktopApps) {
-        try {
-          desktopInfo = await scanDesktopApps({ signal });
-        } catch (err) {
-          if (isAbortError(err) || signal?.aborted) throw err;
-          desktopInfo = null;
-        }
-      }
-      throwIfAborted(signal);
       attachDiskFootprints(harnesses);
-      let dryRunRegistry = null;
-      if (isFixMode && hasDryRunFlag) {
-        const { getActiveRegistry } = await import('../registry.js');
-        dryRunRegistry = getActiveRegistry({ registryUrl: cfg.registryUrl || '', readOnly: true });
-      }
       ecosystem = scanEcosystem({
         installedHarnesses: harnesses,
         // #631: run trusted catalog LSP binaries' version flag so a broken one (a rustup proxy without
@@ -397,19 +396,16 @@ export async function cmdDoctor(rawCtx) {
         ...(dryRunRegistry ? { registry: dryRunRegistry, skipCacheWrite: true } : {}),
         ...(targetCwd ? { cwd: targetCwd } : {}),
       });
-      let utilities = [];
-      try {
-        utilities = await scanInstalledUtilitiesAsync({ onlyInstalled: true, probeVersions: false, signal, wingetProbeCache, ...(dryRunRegistry ? { registry: dryRunRegistry } : {}) });
-      } catch (err) {
-        if (isAbortError(err) || signal?.aborted) throw err;
-        utilities = [];
-      }
+      const [resolvedDesktop, utilities, nodeRuntime] = await Promise.all([desktopPromise, utilitiesPromise, nodeRuntimePromise]);
+      if (desktopError) throw desktopError;
+      if (utilitiesError) throw utilitiesError;
       throwIfAborted(signal);
+      desktopInfo = resolvedDesktop;
       diagnostics = runDoctorDiagnostics({
         harnesses, artifacts, ecosystem, desktopInfo, detectDesktopApps, utilities,
         keepLatestOldBackup: cfg.keepLatestOldBackup !== false,
         cwd: targetCwd || process.cwd(),
-        nodeRuntime: await nodeRuntimePromise,
+        nodeRuntime,
       });
       if (dryRunRegistry) {
         diagnostics._dryRunRegistry = dryRunRegistry;
