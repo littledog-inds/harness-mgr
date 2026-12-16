@@ -8,6 +8,7 @@
 //   - peek:    `herdr pane read --source recent-unwrapped --lines <N> <id>` + mandatory redaction
 
 import { redactSensitiveOutput } from '../redaction.js';
+import { normalizeHerdrAgentStatus, pickMoreUrgentAgentStatus } from './agent-status.js';
 import {
   buildSafeMuxPath,
   redactThenDropLeadingLine,
@@ -243,6 +244,7 @@ function normalizeHerdrItem(item) {
   const pid = Number.isInteger(pidNum) && pidNum > 0 ? pidNum : null;
   const active = Boolean(item.focused ?? item.active);
   const label = title && title !== paneId ? `${title} (${paneId})` : paneId;
+  const agentStatus = normalizeHerdrAgentStatus(item);
 
   return {
     backend: /** @type {'herdr'} */ ('herdr'),
@@ -255,6 +257,7 @@ function normalizeHerdrItem(item) {
     pid,
     active,
     label,
+    agentStatus,
   };
 }
 
@@ -350,6 +353,7 @@ function parseHerdrSnapshotResult(stdout) {
           session: prev.session || norm.session,
           window: prev.window || norm.window,
           active: prev.active || norm.active,
+          agentStatus: pickMoreUrgentAgentStatus(prev.agentStatus, norm.agentStatus),
         });
       }
     }
@@ -380,6 +384,7 @@ function parseHerdrSnapshotResult(stdout) {
       pid,
       active: false,
       label: paneId,
+      agentStatus: null,
     });
   }
   return { recognized: out.length > 0, panes: out };

@@ -4,6 +4,7 @@ import { getInputSource } from '../../remote/capability.js';
 import { IS_WIN } from '../../platform.js';
 import { isEnterKey, isUpKey, isDownKey, isLeftKey, isRightKey } from '../input.js';
 import { attachProcessInfo } from '../../processes.js';
+import { findFirstBlockedMuxPaneIndex } from '../../mux/agent-status.js';
 import {
   activateActionMenuEntry,
   closeMoreOptions,
@@ -46,6 +47,17 @@ export async function handleProcessesModalKeypress(ctx, str, key) {
     state.psModal = false;
     state.psScroll = 0;
     render();
+    return true;
+  }
+  if (str === 'b') {
+    const blockedIdx = findFirstBlockedMuxPaneIndex(muxPanes);
+    if (blockedIdx >= 0 && typeof focusSelectedMuxPane === 'function') {
+      state.psSelectedPane = blockedIdx;
+      await focusSelectedMuxPane();
+    } else {
+      state.statusMessage = 'No blocked agent panes';
+      render();
+    }
     return true;
   }
   if (str === 'f' && muxPanes.length > 0 && typeof focusSelectedMuxPane === 'function') {

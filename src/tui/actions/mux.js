@@ -1,7 +1,7 @@
 // TUI action controller: mux
 
 import { sanitizeText } from '../../ansi.js';
-import { joinProcessesWithMuxPanes } from '../../mux/index.js';
+import { joinProcessesWithMuxPanes, resolvePreservedMuxPaneIndex } from '../../mux/index.js';
 
 // cli/launch.js pulls in cli/shared.js; load it on the first launch so TUI startup stays lean (#269).
 let launchModulePromise = null;
@@ -33,10 +33,9 @@ export function createMuxActions(ctx) {
       const joined = joinProcessesWithMuxPanes(state.processInfo, muxRes?.panes || [], {
         harnesses: state.harnesses,
       });
+      const prevPanes = Array.isArray(state.muxPanes) ? state.muxPanes : [];
       state.muxPanes = joined.matchedPanes;
-      if (state.psSelectedPane >= state.muxPanes.length) {
-        state.psSelectedPane = Math.max(0, state.muxPanes.length - 1);
-      }
+      state.psSelectedPane = resolvePreservedMuxPaneIndex(prevPanes, state.psSelectedPane, state.muxPanes);
       render();
       return state.muxPanes;
     } catch {

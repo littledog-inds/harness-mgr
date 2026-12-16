@@ -918,7 +918,7 @@ export async function cmdDesktop(ctx) {
 export async function cmdPs(ctx, deps = null) {
   const { flags, signal } = ctx;
   throwIfAborted(signal);
-  const [{ scanRunningProcesses }, { listLiveMuxPanes, joinProcessesWithMuxPanes }] = await Promise.all([
+  const [{ scanRunningProcesses }, { listLiveMuxPanes, joinProcessesWithMuxPanes, countBlockedMuxPanes, formatAgentStatusPlainLabel, formatCliAgentStatusBadge }] = await Promise.all([
     import('../processes.js'),
     import('../mux/index.js'),
   ]);
@@ -1013,19 +1013,21 @@ export async function cmdPs(ctx, deps = null) {
     const row = [c.cyan(p.name), String(p.pidCount), c.bold(formatBytes(p.ramBytes))];
     if (hasMuxPanes) {
       const labels = Array.isArray(p.muxPanes)
-        ? p.muxPanes.map((mp) => cleanSingleLine(mp.displayLabel || `${mp.backend} ${mp.label}`)).join(', ')
+        ? p.muxPanes.map((mp) => `${cleanSingleLine(mp.displayLabel || `${mp.backend} ${mp.label}`)}${mp.agentStatus ? ` ${formatAgentStatusPlainLabel(mp.agentStatus)}` : ''}`).join(', ')
         : '—';
       row.push(Array.isArray(p.muxPanes) && p.muxPanes.length > 0 ? c.magenta(labels) : c.gray('—'));
     }
     console.log(formatTableRow(row, psCols, 2, 2));
   }
   if (hasMuxPanes) {
-    console.log(`\n  ${c.bold('Live Agent Panes:')}`);
+    const waitingCount = countBlockedMuxPanes(joined.matchedPanes);
+    console.log(`\n  ${c.bold('Live Agent Panes')}${waitingCount > 0 ? ` ${c.bold(c.yellow(`(${waitingCount} waiting)`))}` : ''}${c.bold(':')}`);
     for (const pane of joined.matchedPanes) {
       const pidLabel = pane.pid ? ` pid ${pane.pid}` : '';
       const cmdLabel = pane.harnessId || pane.processName || pane.command || '';
+      const stateBadge = formatCliAgentStatusBadge(pane.agentStatus, c);
       console.log(
-        `    ${c.magenta(`[${cleanSingleLine(pane.backend)}]`)} ${c.bold(cleanSingleLine(pane.label))}${c.gray(`${pidLabel}${cmdLabel ? ` · ${cleanSingleLine(cmdLabel)}` : ''}`)}`
+        `    ${c.magenta(`[${cleanSingleLine(pane.backend)}]`)}${stateBadge ? ` ${stateBadge}` : ''} ${c.bold(cleanSingleLine(pane.label))}${c.gray(`${pidLabel}${cmdLabel ? ` · ${cleanSingleLine(cmdLabel)}` : ''}`)}`
       );
     }
   }

@@ -45,6 +45,21 @@ import {
   openHerdrSplit,
   peekHerdrPane,
 } from './herdr.js';
+import {
+  AGENT_APP_HARNESS_ALIASES,
+  AGENT_STATUS_ORDER,
+  countBlockedMuxPanes,
+  findFirstBlockedMuxPaneIndex,
+  formatAgentStatusPlainLabel,
+  formatCliAgentStatusBadge,
+  formatTuiAgentStatusBadge,
+  normalizeAgentStatus,
+  normalizeHerdrAgentStatus,
+  parseRexProgramStatusOutput,
+  pickMoreUrgentAgentStatus,
+  resolvePreservedMuxPaneIndex,
+  sortMuxPanesByUrgency,
+} from './agent-status.js';
 
 export {
   detectActiveMux,
@@ -58,6 +73,20 @@ export {
   validateSafeCwd,
 };
 export { buildTmuxLaunchArgs, escapeTmuxArg, escapeTmuxCwd, buildRexLaunchArgs, buildHerdrLaunchPlanArgs };
+export {
+  AGENT_STATUS_ORDER,
+  countBlockedMuxPanes,
+  findFirstBlockedMuxPaneIndex,
+  formatAgentStatusPlainLabel,
+  formatCliAgentStatusBadge,
+  formatTuiAgentStatusBadge,
+  normalizeAgentStatus,
+  normalizeHerdrAgentStatus,
+  parseRexProgramStatusOutput,
+  pickMoreUrgentAgentStatus,
+  resolvePreservedMuxPaneIndex,
+  sortMuxPanesByUrgency,
+};
 
 /**
  * Encode a value for Windows Terminal (`wt.exe`) CLI parsing, where `;` separates
@@ -438,6 +467,7 @@ export function joinProcessesWithMuxPanes(procInfo, panes, opts = {}) {
 
   for (const pane of paneList) {
     if (!pane || typeof pane !== 'object' || !pane.paneId || !pane.backend) continue;
+    const agentStatus = pane.backend === 'tmux' ? null : normalizeAgentStatus(pane.agentStatus);
     let match = null;
     let matchType = /** @type {'pid' | 'command'} */ ('pid');
 
@@ -446,23 +476,28 @@ export function joinProcessesWithMuxPanes(procInfo, panes, opts = {}) {
       matchType = 'pid';
     } else {
       const cmdKey = normalizeCommandKey(pane.command);
-      const harnessId = cmdKey ? cmdToHarnessId.get(cmdKey) || null : null;
-      if (harnessId && runningHarnessIds.has(harnessId)) {
-        const rt = procInfo.byHarness instanceof Map ? procInfo.byHarness.get(harnessId) : null;
-        const activeProc = activeProcByKey.get(cmdKey) || null;
+      const cmdHarnessId = cmdKey ? cmdToHarnessId.get(cmdKey) || null : null;
+      const appKey = normalizeCommandKey(agentStatus?.app);
+      const appHarnessId = appKey ? AGENT_APP_HARNESS_ALIASES[appKey] || cmdToHarnessId.get(appKey) || null : null;
+      const runningHarnessId =
+        (cmdHarnessId && runningHarnessIds.has(cmdHarnessId) ? cmdHarnessId : null) ||
+        (appHarnessId && runningHarnessIds.has(appHarnessId) ? appHarnessId : null);
+      if (runningHarnessId) {
+        const rt = procInfo.byHarness instanceof Map ? procInfo.byHarness.get(runningHarnessId) : null;
+        const activeProc = (cmdKey && activeProcByKey.get(cmdKey)) || activeProcByKey.get(runningHarnessId) || null;
         match = {
-          harnessId,
-          processName: activeProc?.name || cmdKey || harnessId,
-          harnessName: harnessNameById.get(harnessId) || harnessId,
+          harnessId: runningHarnessId,
+          processName: activeProc?.name || cmdKey || runningHarnessId,
+          harnessName: harnessNameById.get(runningHarnessId) || runningHarnessId,
           ramBytes: rt?.ramBytes || activeProc?.ramBytes || 0,
         };
         matchType = 'command';
       } else if (cmdKey && activeProcByKey.has(cmdKey)) {
         const activeProc = activeProcByKey.get(cmdKey);
         match = {
-          harnessId: harnessId || null,
+          harnessId: cmdHarnessId || null,
           processName: activeProc.name,
-          harnessName: harnessId ? harnessNameById.get(harnessId) || null : null,
+          harnessName: cmdHarnessId ? harnessNameById.get(cmdHarnessId) || null : null,
           ramBytes: activeProc.ramBytes || 0,
         };
         matchType = 'command';
@@ -484,6 +519,7 @@ export function joinProcessesWithMuxPanes(procInfo, panes, opts = {}) {
       title: pane.title || null,
       cwd: pane.cwd || null,
       active: Boolean(pane.active),
+      agentStatus,
       harnessId: match.harnessId,
       processName: match.processName,
       harnessName: match.harnessName || null,
@@ -509,5 +545,13 @@ export function joinProcessesWithMuxPanes(procInfo, panes, opts = {}) {
     }
   }
 
-  return { matchedPanes, panesByHarness, panesByProcessName };
+  const sortedMatchedPanes = sortMuxPanesByUrgency(matchedPanes);
+  for (const [k, list] of panesByHarness.entries()) {
+    panesByHarness.set(k, sortMuxPanesByUrgency(list));
+  }
+  for (const [k, list] of panesByProcessName.entries()) {
+    panesByProcessName.set(k, sortMuxPanesByUrgency(list));
+  }
+
+  return { matchedPanes: sortedMatchedPanes, panesByHarness, panesByProcessName };
 }

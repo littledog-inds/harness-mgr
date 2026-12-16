@@ -16,7 +16,7 @@ import {
 } from './state.js';
 import { attachDesktopApps } from '../desktop.js';
 import { attachProcessInfo } from '../processes.js';
-import { joinProcessesWithMuxPanes } from '../mux/index.js';
+import { joinProcessesWithMuxPanes, resolvePreservedMuxPaneIndex } from '../mux/index.js';
 import { getEffectiveCatalog } from '../catalog.js';
 import { maybeAttachAdvisorUpgradeNotice } from './advisor.js';
 
@@ -307,7 +307,9 @@ export class InventoryController {
                   const joined = joinProcessesWithMuxPanes(state.processInfo, muxRes?.panes || [], {
                     harnesses: state.harnesses,
                   });
+                  const prevPanes = Array.isArray(state.muxPanes) ? state.muxPanes : [];
                   state.muxPanes = joined.matchedPanes;
+                  state.psSelectedPane = resolvePreservedMuxPaneIndex(prevPanes, state.psSelectedPane, state.muxPanes);
                 }
               }
             } catch {
