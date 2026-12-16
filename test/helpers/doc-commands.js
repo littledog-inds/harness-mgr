@@ -385,7 +385,7 @@ const READ_ONLY_SUBACTIONS = new Map([
 /** Commands that support `--dry-run` as a true preview; with it they run live in the sandbox. */
 const DRY_RUN_COMMANDS = new Set([
   'doctor', 'repair', 'dedupe', 'clean', 'install', 'mcp', 'rules', 'skills', 'dotfiles', 'workspace', 'launch', 'backup', 'undo',
-  'errors', 'statusline', 'setup',
+  'errors', 'statusline', 'setup', 'clone',
 ]);
 
 /**
@@ -445,6 +445,7 @@ export const STATIC_ONLY_COMMAND_REASONS = Object.freeze({
   telemetry: 'disables telemetry in config.json',
   'troubleshoot-report': 'enqueues events into an active troubleshooting session outbox (requires active session and stdin payload)',
   repro: 'captures or replays repro bundles on disk',
+  clone: 'installs tools and restores Gold Setup bundles on disk',
 });
 
 /**
@@ -482,6 +483,10 @@ export function classifyHmCommand({ spec, parsed }) {
     return { live: false, reason: 'hm log clear: clears the activity log' };
   }
   if (dryRun && DRY_RUN_COMMANDS.has(name)) return { live: true, reason: null };
+  if (name === 'setup' && String(positional[0] || '').toLowerCase() === 'export') {
+    if (dryRun) return { live: true, reason: null };
+    return { live: false, reason: 'hm setup export: writes a Gold Setup bundle on disk' };
+  }
   if (name === 'setup' && !flags.has('--apply-recommended') && !flags.has('--reset')) return { live: true, reason: null };
   // The documentation sandbox forces offline mode, so sync can only read the local pack.
   if (name === 'data' && ['status', 'sync'].includes(positional[0])) return { live: true, reason: null };

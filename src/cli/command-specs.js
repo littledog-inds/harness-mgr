@@ -129,6 +129,11 @@ export const VALUE_FLAGS = Object.freeze([
   Object.freeze({ flag: '--grace-days', metavar: '<N>', kind: 'string', signedNumber: true }),
   Object.freeze({ flag: '--machine', metavar: '<id>', kind: 'string' }),
   Object.freeze({ flag: '--snapshot', metavar: '<ref>', kind: 'string', signedNumber: true }),
+  Object.freeze({ flag: '--profile', metavar: '<name>', kind: 'string' }),
+  Object.freeze({ flag: '--only', metavar: '<list>', kind: 'string' }),
+  Object.freeze({ flag: '--exclude', metavar: '<list>', kind: 'string' }),
+  Object.freeze({ flag: '--from-host', metavar: '<alias>', kind: 'string' }),
+  Object.freeze({ flag: '--host', metavar: '<alias>', kind: 'string' }),
 ]);
 
 /** @type {Map<string, ValueFlagSpec>} */
@@ -330,7 +335,7 @@ export const FLAG_DESCRIPTIONS = {
   '--plaintext': 'Opt-in unencrypted Git backup mode (permitted only for `git` remotes after strict dotfile redaction and fail-closed secret verification)',
   '--gc': 'Run mark-and-sweep remote garbage collection after `hm backup push`',
   '--from-snapshot': 'Reinstall harnesses recorded in a Manifest v2 backup snapshot (<ref> or <machineId>/<ref>)',
-  '--passphrase-file': 'Read offsite remote encryption passphrase from a local file (<path>; overrides HM_BACKUP_PASSPHRASE)',
+  '--passphrase-file': 'Read encryption/decryption passphrase from a local file for offsite backup remotes or setup bundles (<path>; overrides HM_BACKUP_PASSPHRASE)',
   '--key-file': 'Path to a 32-byte offsite backup keyfile (<path>, stored 0600 outside synced directories)',
   '--recovery-key-file': 'Read an HMRK-... backup recovery key from a file when connecting a new machine (<path>)',
   '--rclone-path': 'Absolute path to user-installed rclone executable for opt-in `rclone` offsite remotes (<path>)',
@@ -338,6 +343,13 @@ export const FLAG_DESCRIPTIONS = {
   '--grace-days': 'Grace window in days before remote GC deletes unreferenced blobs (<N>, default 7)',
   '--machine': 'Filter `hm backup pull` to snapshots from a single machineId (<id>)',
   '--snapshot': 'Push only the specified local snapshot reference in `hm backup push` (<ref>)',
+  '--profile': 'Named Gold Setup profile (<name>, default: gold)',
+  '--only': 'Comma-separated Gold Setup categories to include (tools,harnesses,utilities,lsps,apps,mcps,skills,configs,rules,hooks,settings,statuslines,shell-profiles)',
+  '--exclude': 'Comma-separated Gold Setup categories to exclude (<list>)',
+  '--from-host': 'Source host alias to pull from a Git setup remote (<alias>)',
+  '--host': 'Host alias to tag this machine under on a Git setup remote (<alias>)',
+  '--redacted': 'Export a shareable unencrypted setup bundle with secrets and home paths stripped',
+  '--interactive': 'Open interactive TUI category checklist before applying `hm clone`',
 };
 
 export const COMMAND_SPECS = [
@@ -666,11 +678,21 @@ export const COMMAND_SPECS = [
     name: 'setup',
     aliases: ['advisor'],
     group: 'Config & Tools',
-    summary: 'Review and apply recommended harness-mgr and detected AI harness settings',
-    usage: 'hm setup [--scope hm|harnesses|all] [--new] [--all] [--apply-recommended [--yes|-y] [--force|-f]] [--reset] [--dry-run|-n] [--json|--format <text|json>]',
-    allowedFlags: ['--scope', '--new', '--all', '--apply-recommended', '--yes', '-y', '--force', '-f', '--reset', '--dry-run', '-n', '--json', '--format'],
-    maxPositionals: 0,
-    examples: ['hm setup', 'hm setup --scope harnesses', 'hm setup --scope hm --new', 'hm setup --all', 'hm setup --apply-recommended --dry-run', 'hm setup --apply-recommended --yes', 'hm setup --json'],
+    summary: 'Review and apply recommended settings, or export a cross-OS Gold Setup bundle (`hm setup export`)',
+    usage: 'hm setup [--scope hm|harnesses|all] [--new] [--all] [--apply-recommended [--yes|-y] [--force|-f]] [--reset] [--dry-run|-n] [--json|--format <text|json>] | hm setup export [<path.hmbundle|remote>] [--profile <name>] [--host <alias>] [--only <list>] [--exclude <list>] [--redacted] [--passphrase-file <path>] [--out <path>] [--dry-run|-n] [--json]',
+    allowedFlags: ['--scope', '--new', '--all', '--apply-recommended', '--yes', '-y', '--force', '-f', '--reset', '--dry-run', '-n', '--json', '--format', '--out', '--output', '-o', '--profile', '--host', '--only', '--exclude', '--redacted', '--passphrase-file'],
+    subactions: ['export'],
+    examples: ['hm setup', 'hm setup --scope harnesses', 'hm setup --scope hm --new', 'hm setup --all', 'hm setup --apply-recommended --dry-run', 'hm setup --apply-recommended --yes', 'hm setup --json', 'hm setup export <path.hmbundle> --redacted --dry-run', 'hm setup export <remote-or-git-url> --profile gold --redacted --dry-run'],
+  },
+  {
+    name: 'clone',
+    aliases: [],
+    group: 'Config & Tools',
+    summary: 'Restore a cross-OS Gold Setup bundle or Git setup remote (tools, skills, MCPs, LSPs, configs, rules, hooks, statuslines, shell profiles)',
+    usage: 'hm clone <path.hmbundle|remote> [--profile <name>] [--from-host <alias>] [--only <list>] [--exclude <list>] [--strategy <link|copy>] [--passphrase-file <path>] [--interactive] [--dry-run|-n] [--yes|-y] [--force|-f] [--json]',
+    allowedFlags: ['--profile', '--from-host', '--only', '--exclude', '--strategy', '--passphrase-file', '--interactive', '--dry-run', '-n', '--yes', '-y', '--force', '-f', '--json'],
+    maxPositionals: 1,
+    examples: ['hm clone <path.hmbundle> --dry-run', 'hm clone <path.hmbundle> --only tools,configs,statuslines --yes', 'hm clone <path.hmbundle> --only shell-profiles --dry-run --json', 'hm clone <remote-or-git-url> --from-host <alias> --profile gold --dry-run'],
   },
   {
     name: 'config',

@@ -331,7 +331,7 @@ test('#436: an unsupported or missing shell exits 2 and names the four supported
 
 const NO_POSITIONAL_COMMANDS = [
   'status', 'check', 'clean', 'desktop', 'ps', 'ecosystem', 'lsp', 'hooks',
-  'setup', 'update-node', 'bug-report', 'sbom', 'version',
+  'update-node', 'bug-report', 'sbom', 'version',
 ];
 
 test('#1258: mcp-server accepts one known action and rejects stray arguments before startup', () => {
