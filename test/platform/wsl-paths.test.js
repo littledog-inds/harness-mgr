@@ -181,7 +181,7 @@ test('#746 WSL probe and update use the off-PATH nvm runtime', { skip: process.p
   fs.mkdirSync(bin, { recursive: true });
   const codex = path.join(prefix, 'lib', 'node_modules', '@openai', 'codex', 'cli.js');
   fs.mkdirSync(path.dirname(codex), { recursive: true });
-  fs.writeFileSync(codex, '', { mode: 0o755 });
+  fs.writeFileSync(codex, '#!/usr/bin/env node\n', { mode: 0o755 });
   fs.symlinkSync(codex, path.join(bin, 'codex'));
 
   const loginBin = path.join(home, 'login-bin');

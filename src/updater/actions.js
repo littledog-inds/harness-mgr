@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { buildWslHarnessUpdateInvocation } from '../wsl-mount-guard.js';
 import { wrapBashPipefail } from './shell.js';
 import {
   isNpmGlobalArgs,
@@ -142,23 +143,8 @@ export async function updateWslHarness(wslHarness, onLine, opts = {}) {
     onLine(`[WSL:${wslHarness.distro}] WSL executable could not be resolved in System32.`, true);
     return { ok: false, error: 'WSL executable could not be resolved in System32' };
   }
-  const prelude = typeof opts.wslPrelude === 'string' && opts.wslPrelude.trim()
-    ? `${opts.wslPrelude}\n`
-    : opts.isolateCwd
-      ? 'cd "$HOME" 2>/dev/null || cd /\n'
-      : '';
-  const script = `${prelude}${wrapBashPipefail(cmdStr)}`;
-  const wslArgs = Array.isArray(opts.envUnsetArgs) && opts.envUnsetArgs.length > 0
-    ? ['-d', wslHarness.distro, '--cd', '/', '--exec', 'env', ...opts.envUnsetArgs, 'bash', '--noprofile', '--norc', '-c', script]
-    : opts.isolateCwd
-      ? ['-d', wslHarness.distro, '--cd', '/', '--', 'bash', '-lc', script]
-      : ['-d', wslHarness.distro, '--', 'bash', '-lc', script];
-  return runActionWithTlsDiagnostics(
-    { cmd: wslExe, args: wslArgs },
-    onLine,
-    { signal: opts.signal, emitFailureHint: opts.emitFailureHint, ...(opts.env ? { env: opts.env } : {}) },
-    runCmd
-  );
+  const inv = buildWslHarnessUpdateInvocation(wslHarness.distro, wrapBashPipefail(cmdStr), { ...opts, wslExe });
+  return runActionWithTlsDiagnostics({ cmd: inv.cmd, args: inv.args }, onLine, inv.runOpts, runCmd);
 }
 
 /**

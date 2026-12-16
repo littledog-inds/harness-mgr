@@ -6,7 +6,7 @@ import {
   VALUE_FLAG_MAP,
 } from './constants.js';
 import { REMOVED_COMMANDS, RETIRED_COMMAND_ALIASES } from '../command-specs.js';
-import { resolveWslOptionAfterParse } from '../wsl-args.js';
+import { recordWslFlagToken, resolveWslOptionAfterParse } from '../wsl-args.js';
 import { findCommandSpec, COMMAND_SPECS } from './commands.js';
 import { cleanSingleLine } from './format.js';
 import { CliError } from './errors.js';
@@ -458,18 +458,8 @@ export function parseCliArgs(argv) {
       afterDoubleDash = true;
       continue;
     }
-    if (a === '--wsl') {
-      flags.add('--wsl');
-      const next = rawArgs[i + 1];
-      wslEntries.push({ rawIdx: i, equalsValue: null, nextNonFlagIdx: next !== undefined && !next.startsWith('-') && next !== '--' ? nonFlags.length : null });
-      continue;
-    } else if (a.startsWith('--wsl=')) {
-      flags.add('--wsl');
-      const val = a.slice('--wsl='.length).trim();
-      if ((!val || val.startsWith('-')) && !state.cliArgError) {
-        state.cliArgError = 'Option `--wsl` requires a non-empty WSL distro name when given with `=` (e.g. `--wsl=Ubuntu`).';
-      }
-      wslEntries.push({ rawIdx: i, equalsValue: val && !val.startsWith('-') ? val : '', nextNonFlagIdx: null });
+    if (a === '--wsl' || a.startsWith('--wsl=')) {
+      state.cliArgError = recordWslFlagToken(a, i, rawArgs, flags, nonFlags, wslEntries, state.cliArgError);
       continue;
     }
     const customNext = parseCustomValueFlag(a, rawArgs, i, flags, nonFlags, state);

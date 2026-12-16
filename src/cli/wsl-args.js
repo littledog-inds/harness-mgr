@@ -18,7 +18,38 @@ export const WSL_BRIDGED_COMMANDS = Object.freeze(
 );
 
 /** Commands that treat `--wsl` strictly as a boolean flag (no `[distro]` value). */
-export const WSL_BOOLEAN_ONLY_COMMANDS = Object.freeze(new Set(['dotfiles', 'refresh']));
+export const WSL_BOOLEAN_ONLY_COMMANDS = Object.freeze(new Set(['dotfiles', 'refresh', 'remote']));
+
+/**
+ * Record one `--wsl` or `--wsl=<distro>` CLI token during `parseCliArgs`.
+ *
+ * @param {string} tok
+ * @param {number} rawIdx
+ * @param {string[]} rawArgs
+ * @param {Set<string>} flags
+ * @param {string[]} nonFlags
+ * @param {Array<{ rawIdx: number, equalsValue: string | null, nextNonFlagIdx: number | null }>} wslEntries
+ * @param {string | null} cliArgError
+ * @returns {string | null}
+ */
+export function recordWslFlagToken(tok, rawIdx, rawArgs, flags, nonFlags, wslEntries, cliArgError) {
+  flags.add('--wsl');
+  if (tok === '--wsl') {
+    const next = rawArgs[rawIdx + 1];
+    wslEntries.push({
+      rawIdx,
+      equalsValue: null,
+      nextNonFlagIdx: next !== undefined && !next.startsWith('-') && next !== '--' ? nonFlags.length : null,
+    });
+    return cliArgError;
+  }
+  const val = tok.slice('--wsl='.length).trim();
+  const nextErr = (!val || val.startsWith('-')) && !cliArgError
+    ? 'Option `--wsl` requires a non-empty WSL distro name when given with `=` (e.g. `--wsl=Ubuntu`).'
+    : cliArgError;
+  wslEntries.push({ rawIdx, equalsValue: val && !val.startsWith('-') ? val : '', nextNonFlagIdx: null });
+  return nextErr;
+}
 
 /** Subaction aliases accepted by handlers beyond `spec.subactions`. */
 const EXTRA_SUBACTION_ALIASES = Object.freeze({

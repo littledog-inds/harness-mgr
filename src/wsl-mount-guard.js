@@ -227,3 +227,31 @@ export const WSL_PROBE_EXEC_GUARD_FUNCS = [
   '  return 0',
   '}',
 ].join('\n');
+
+/**
+ * Build the `wsl.exe` command and arguments for updating a harness inside WSL (#638).
+ *
+ * @param {string} distro
+ * @param {string} wrappedScript
+ * @param {Record<string, any>} [opts]
+ * @returns {{ cmd: string, args: string[], runOpts: Record<string, any> }}
+ */
+export function buildWslHarnessUpdateInvocation(distro, wrappedScript, opts = {}) {
+  const cmd = typeof opts?.wslExe === 'string' && opts.wslExe.trim() ? opts.wslExe.trim() : 'wsl.exe';
+  const prelude = typeof opts.wslPrelude === 'string' && opts.wslPrelude.trim()
+    ? `${opts.wslPrelude}\n`
+    : opts.isolateCwd
+      ? 'cd "$HOME" 2>/dev/null || cd /\n'
+      : '';
+  const script = `${prelude}${wrappedScript}`;
+  const args = Array.isArray(opts.envUnsetArgs) && opts.envUnsetArgs.length > 0
+    ? ['-d', distro, '--cd', '/', '--exec', 'env', ...opts.envUnsetArgs, 'bash', '--noprofile', '--norc', '-c', script]
+    : opts.isolateCwd
+      ? ['-d', distro, '--cd', '/', '--', 'bash', '-lc', script]
+      : ['-d', distro, '--', 'bash', '-lc', script];
+  return {
+    cmd,
+    args,
+    runOpts: { signal: opts.signal, emitFailureHint: opts.emitFailureHint, ...(opts.env ? { env: opts.env } : {}) },
+  };
+}
