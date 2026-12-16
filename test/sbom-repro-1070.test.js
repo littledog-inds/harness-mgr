@@ -1061,6 +1061,18 @@ test('#1070 round-3 hardening: overlay strips actions, --exec blocks outside wri
   // Unreadable/missing HM_REPRO_OVERLAY fails closed for desktop discovery (never returns null to scan host /Applications)
   const failedDesktop = getReproOverlayDesktopApps({ env: { HM_REPRO_OVERLAY: path.join(root, 'missing-overlay.json') } });
   assert.deepEqual(failedDesktop, { apps: [], installed: [], appxAvailable: false, simulatedHost: true });
+  // Non-repro HM_SANDBOX_ROOT (no desktop-overlay.json / path-slots) returns null so planted sandbox apps stay discoverable,
+  // while a repro sandbox with path-slots but missing/corrupt desktop-overlay.json still fails closed.
+  const regularSandboxDir = path.join(root, 'regular-sandbox');
+  fs.mkdirSync(regularSandboxDir, { recursive: true });
+  assert.equal(getReproOverlayDesktopApps({ env: { HM_SANDBOX_ROOT: regularSandboxDir } }), null);
+  const corruptReproDir = path.join(root, 'corrupt-repro-sandbox');
+  fs.mkdirSync(path.join(corruptReproDir, 'path-slots'), { recursive: true });
+  assert.deepEqual(getReproOverlayDesktopApps({ env: { HM_SANDBOX_ROOT: corruptReproDir } }), {
+    apps: [],
+    installed: [],
+    appxAvailable: false,
+  });
 
   // Normalized hash ignores volatile `hm:offline` scan mode
   const bomOff = buildCycloneDxSbom({ harnesses: [] }, { offline: true });
@@ -1158,15 +1170,19 @@ test('#1070 round-4 hardening: anonymized bom-ref/purl, mixed UNC, repro migrati
   assert.equal(startupInspect.isReadOnlyInvocation, true);
 
   // 4. Real CLI `hm repro apply --sandbox --dir <customDir>` respects `--dir` and preserves directory
+  const foreignPlatform = process.platform === 'win32' ? 'linux' : 'win32';
+  const foreignRelease = foreignPlatform === 'win32' ? '10.0.26100' : '6.8.0-generic';
+  const foreignActivePath = foreignPlatform === 'win32' ? 'C:\\Tools\\claude.exe' : '/usr/local/bin/claude';
+  const foreignSource = foreignPlatform === 'win32' ? 'winget' : 'npm';
   const simpleBundle = path.join(root, 'dir-test.hm-repro.json');
   await captureReproBundle({
-    platform: 'win32',
+    platform: foreignPlatform,
     arch: 'x64',
-    release: '10.0.26100',
+    release: foreignRelease,
     includeConfigs: false,
     includeDoctor: false,
     inventory: {
-      harnesses: [{ id: 'claude', name: 'Claude', installed: true, installedVersion: '2.0.0', source: 'winget', activeCommand: 'claude', activePath: 'C:\\Tools\\claude.exe', health: 'warn', healthNote: '--version timed out' }],
+      harnesses: [{ id: 'claude', name: 'Claude', installed: true, installedVersion: '2.0.0', source: foreignSource, activeCommand: 'claude', activePath: foreignActivePath, health: 'warn', healthNote: '--version timed out' }],
       utilities: [],
       ecosystem: {
         mcpServers: [
@@ -1190,12 +1206,12 @@ test('#1070 round-4 hardening: anonymized bom-ref/purl, mixed UNC, repro migrati
   assert.equal(cliApplyJson.sandbox.kept, true);
   assert.ok(fs.existsSync(path.join(cliDirTarget, 'overlay.json')));
 
-  // 5. Cross-OS replay `--exec -- sbom` identifies the captured Windows OS (not replay host OS)
+  // 5. Cross-OS replay `--exec -- sbom` identifies the captured foreign OS (not replay host OS)
   const crossSbomExec = runHm(['repro', 'apply', simpleBundle, '--sandbox', '--exec', '--json', '--', 'sbom', '--no-desktop', '--no-mcp', '--no-skills'], cli.env);
   assert.equal(crossSbomExec.status, 0, crossSbomExec.stderr);
   const crossBom = JSON.parse(JSON.parse(crossSbomExec.stdout).exec.stdout);
-  assert.equal(crossBom.metadata.component['bom-ref'], 'host:win32:x64');
-  assert.equal(crossBom.metadata.component.properties.find((p) => p.name === 'hm:platform')?.value, 'win32');
+  assert.equal(crossBom.metadata.component['bom-ref'], `host:${foreignPlatform}:x64`);
+  assert.equal(crossBom.metadata.component.properties.find((p) => p.name === 'hm:platform')?.value, foreignPlatform);
 
   // 6. Failed probe outcomes (`health: 'warn'` / timeout) preserved with non-zero exit + stderr
   const capturedSingle = JSON.parse(fs.readFileSync(simpleBundle, 'utf8'));

@@ -230,16 +230,29 @@ export function getReproOverlayDesktopApps(opts = {}) {
     };
   }
   // Same-OS repro sandbox: never scan host /Applications or WindowsApps; return captured desktop apps or empty list.
+  // Regular non-repro HM_SANDBOX_ROOT sandboxes (e.g. MCP E2E with planted desktop fixtures) have neither
+  // `desktop-overlay.json` nor `path-slots` and fall through to normal desktop discovery.
   const sandboxRoot = typeof env?.HM_SANDBOX_ROOT === 'string' ? env.HM_SANDBOX_ROOT.trim() : '';
-  if (sandboxRoot && !opts?.platform && !opts?.fs) {
-    const desktopOverlayPath = path.join(path.resolve(sandboxRoot), 'desktop-overlay.json');
-    const parsed = readOverlayFileSafe(desktopOverlayPath, env);
-    if (parsed) {
-      const rawApps = Array.isArray(parsed.apps) ? parsed.apps : [];
-      const apps = rawApps.map(sanitizeOverlayDesktopApp).filter(Boolean);
-      return { apps, installed: apps.filter((a) => Boolean(a.installed)), appxAvailable: Boolean(parsed.appxAvailable) };
+  if (sandboxRoot && !sandboxRoot.includes('\0') && !isUncPath(sandboxRoot) && !opts?.platform && !opts?.fs) {
+    const resolvedRoot = path.resolve(sandboxRoot);
+    const desktopOverlayPath = path.join(resolvedRoot, 'desktop-overlay.json');
+    let isReproSandbox = false;
+    try {
+      isReproSandbox =
+        Boolean(fs.lstatSync(desktopOverlayPath, { throwIfNoEntry: false })) ||
+        Boolean(fs.lstatSync(path.join(resolvedRoot, 'path-slots'), { throwIfNoEntry: false }));
+    } catch {
+      isReproSandbox = false;
     }
-    return { apps: [], installed: [], appxAvailable: false };
+    if (isReproSandbox) {
+      const parsed = readOverlayFileSafe(desktopOverlayPath, env);
+      if (parsed) {
+        const rawApps = Array.isArray(parsed.apps) ? parsed.apps : [];
+        const apps = rawApps.map(sanitizeOverlayDesktopApp).filter(Boolean);
+        return { apps, installed: apps.filter((a) => Boolean(a.installed)), appxAvailable: Boolean(parsed.appxAvailable) };
+      }
+      return { apps: [], installed: [], appxAvailable: false };
+    }
   }
   return null;
 }

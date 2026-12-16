@@ -129,7 +129,6 @@ export function collectPathEntries(pathEnv, ctx, opts = {}) {
  * @param {{
  *   homeDir: string,
  *   configDir: string,
- *   platform: string,
  *   env?: Record<string, string | undefined>,
  *   ctx: import('./redact.js').ReproAnonymizerContext,
  *   discoverTargetsFn?: Function,
@@ -143,7 +142,8 @@ export function collectPathEntries(pathEnv, ctx, opts = {}) {
  * }>}
  */
 async function collectRedactedConfigsStateless(opts) {
-  const { homeDir, configDir, platform, env, ctx, signal } = opts;
+  const { homeDir, configDir, env, ctx, signal } = opts;
+  const hostPlatform = process.platform;
   const discoverFn = typeof opts.discoverTargetsFn === 'function' ? opts.discoverTargetsFn : discoverBackupTargetsDetailedAsync;
   const discoverOpts = {
     homeDir,
@@ -182,8 +182,8 @@ async function collectRedactedConfigsStateless(opts) {
     const innerRel = mapEntryToExportRelPath(absPath, {
       homeDir,
       configDir,
-      platform,
-      isPathInsideOrEqual: (a, b) => isPathInsideDir(a, b, platform),
+      platform: hostPlatform,
+      isPathInsideOrEqual: (a, b) => isPathInsideDir(a, b, hostPlatform),
     });
     const normalizedInner = innerRel.split(path.sep).join('/');
     if (!isSafeExportRelPath(normalizedInner)) {
@@ -244,7 +244,7 @@ async function collectRedactedConfigsStateless(opts) {
         if (parsedJson && typeof parsedJson === 'object' && !Array.isArray(parsedJson)) {
           if (
             path.basename(absPath).toLowerCase() === 'config.json' &&
-            isPathInsideDir(absPath, configDir, platform) &&
+            isPathInsideDir(absPath, configDir, hostPlatform) &&
             parsedJson.shareEnvironmentId === false &&
             parsedJson.environmentId
           ) {
@@ -525,7 +525,6 @@ export async function captureReproBundle(opts) {
     ? await collectRedactedConfigsStateless({
         homeDir,
         configDir,
-        platform,
         env,
         ctx,
         discoverTargetsFn: opts.discoverTargetsFn,
