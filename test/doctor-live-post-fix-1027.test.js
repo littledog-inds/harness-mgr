@@ -11,6 +11,7 @@ import path from 'node:path';
 import { disableV8CoverageForChildren } from '../scripts/lib/v8-coverage-env.mjs';
 import { rmTemp } from './helpers/rm-temp.js';
 import { isolateDoctorStore } from './helpers/doctor-store.js';
+import { waitForCondition } from './helpers/wait-for.js';
 
 import {
   createLspFrameParser,
@@ -2604,13 +2605,18 @@ process.stdin.on('data', (c) => {
     assert.equal(leakyRes.ok, true, leakyRes.error || '');
     const workerPid = Number(fs.readFileSync(workerPidFile, 'utf8').trim());
     assert.ok(Number.isInteger(workerPid) && workerPid > 0);
-    await new Promise((r) => setTimeout(r, 120));
-    let stillAlive = true;
-    try {
-      process.kill(workerPid, 0);
-    } catch (err) {
-      if (err && err.code === 'ESRCH') stillAlive = false;
-    }
+    const reaped = await waitForCondition(
+      () => {
+        try {
+          process.kill(workerPid, 0);
+          return false;
+        } catch (err) {
+          return Boolean(err && err.code === 'ESRCH');
+        }
+      },
+      { intervalMs: 10, timeoutMs: 1000, throwOnTimeout: false }
+    );
+    const stillAlive = !reaped;
     if (stillAlive) {
       try { process.kill(workerPid, 'SIGKILL'); } catch { /* cleanup on unexpected failure */ }
     }
@@ -5735,9 +5741,19 @@ test('#1027 R21: stop overlapping rollback after conflict, child-cwd relative MC
     assert.equal(hangRes.status, 'timeout');
     const workerPid = Number(fs.readFileSync(pidFile, 'utf8').trim());
     assert.ok(Number.isInteger(workerPid) && workerPid > 0);
-    await new Promise((r) => setTimeout(r, 100));
-    let workerAlive = false;
-    try { process.kill(workerPid, 0); workerAlive = true; } catch { workerAlive = false; }
+    const workerReaped = await waitForCondition(
+      () => {
+        try {
+          process.kill(workerPid, 0);
+          return false;
+        } catch {
+          // errno ESRCH means process has exited
+          return true;
+        }
+      },
+      { intervalMs: 10, timeoutMs: 1000, throwOnTimeout: false }
+    );
+    const workerAlive = !workerReaped;
     assert.equal(workerAlive, false, 'POSIX harness probe supervisor must reap lingering worker before returning timeout');
   }
 

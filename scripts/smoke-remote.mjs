@@ -178,18 +178,6 @@ function delayMs(ms, signal = null) {
   });
 }
 
-function delayRetry(signal = null) {
-  return delayMs(RETRY_DELAY_MS, signal);
-}
-
-function delaySettle(signal = null) {
-  return delayMs(SETTLE_DELAY_MS, signal);
-}
-
-function delayPoll(signal = null) {
-  return delayMs(POLL_DELAY_MS, signal);
-}
-
 export function formatSmokeHelp() {
   return [
     'Usage:',
@@ -452,7 +440,8 @@ export function buildSandboxEnv(fixture, hostEnv = process.env) {
     ['CODEX_HOME', codexHome],
     ['TERM', 'xterm-256color'],
     ['COLORTERM', 'truecolor'],
-    ['HM_NO_WELCOME', '1']
+    ['HM_NO_WELCOME', '1'],
+    ['HM_NO_AUTO_BACKUP', '1']
   );
   return Object.fromEntries(entries);
 }
@@ -647,7 +636,7 @@ function isTransientConnRefused(res, subcommand) {
 async function runHmRemote(
   targetArgs,
   subArgs,
-  { env, cwd, retry = true, timeoutMs = DEFAULT_CMD_TIMEOUT_MS, signal = null } = {}
+  { env, cwd, retry = true, timeoutMs = DEFAULT_CMD_TIMEOUT_MS, signal = null, retryDelayMs = RETRY_DELAY_MS } = {}
 ) {
   const fullArgs = [HM_BIN, 'remote', ...targetArgs, ...subArgs];
   let lastRes = null;
@@ -664,7 +653,7 @@ async function runHmRemote(
       return lastRes;
     }
     if (attempt + 1 < maxAttempts && isTransientConnRefused(lastRes, subArgs[0])) {
-      await delayRetry(signal);
+      await delayMs(retryDelayMs, signal);
       continue;
     }
     return lastRes;
@@ -1986,6 +1975,15 @@ export async function runSmokeSuite(opts) {
   const { hostBugReportEnabled, hostSystemInfoOptedOut } = readHostReportingPolicy();
   const maxIdlePolls =
     Number.isInteger(opts?.maxIdlePolls) && opts.maxIdlePolls > 0 ? opts.maxIdlePolls : MAX_IDLE_POLLS;
+  const retryDelayMs =
+    Number.isFinite(opts?.retryDelayMs) && opts.retryDelayMs >= 0 ? opts.retryDelayMs : RETRY_DELAY_MS;
+  const settleDelayMs =
+    Number.isFinite(opts?.settleDelayMs) && opts.settleDelayMs >= 0 ? opts.settleDelayMs : SETTLE_DELAY_MS;
+  const pollDelayMs =
+    Number.isFinite(opts?.pollDelayMs) && opts.pollDelayMs >= 0 ? opts.pollDelayMs : POLL_DELAY_MS;
+  const delayRetry = (signal = null) => delayMs(retryDelayMs, signal);
+  const delaySettle = (signal = null) => delayMs(settleDelayMs, signal);
+  const delayPoll = (signal = null) => delayMs(pollDelayMs, signal);
 
   const checks = [];
   const cliChecks = [];
@@ -2194,6 +2192,7 @@ export async function runSmokeSuite(opts) {
         cwd: execCwd,
         retry,
         signal: abortController.signal,
+        retryDelayMs,
       });
       recordCanaryCheck(`remote:${subArgs.join(' ')}`, `${res.stdout}\n${res.stderr}`);
       const parsed = parseJsonSafe(res.stdout);

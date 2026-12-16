@@ -8,6 +8,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { rmTemp } from './helpers/rm-temp.js';
+import { runCliInProcess, withNoAutoBackup } from './helpers/in-process-cli.js';
+import { waitForCondition } from './helpers/wait-for.js';
 
 // Isolate process-level home/config/cache BEFORE importing app modules so live TUI tests
 // never touch or migrate the developer's real user directories.
@@ -177,14 +179,21 @@ function createCliSandbox(prefix = 'hm-305-cli-') {
   };
 }
 
-function runHm(args, sandbox, extraEnv = {}) {
+function runHmSubprocess(args, sandbox, extraEnv = {}) {
   return spawnSync(process.execPath, ['--import', sandbox.offlineStubUrl, BIN_PATH, ...args], {
     cwd: sandbox.work,
-    env: sandbox.env(extraEnv),
+    env: withNoAutoBackup(sandbox.env(extraEnv)),
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
     timeout: 25_000,
     windowsHide: true,
+  });
+}
+
+async function runHm(args, sandbox, extraEnv = {}) {
+  return runCliInProcess(args, {
+    cwd: sandbox.work,
+    env: withNoAutoBackup(sandbox.env(extraEnv)),
   });
 }
 
@@ -208,11 +217,11 @@ function createMockTty({ cols = 110, rows = 30 } = {}) {
   };
 }
 
-function waitTick(ms = 20) {
+function waitTick(ms = 10) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function sendKey(stdin, seq, ms = 25) {
+async function sendKey(stdin, seq, ms = 12) {
   stdin.write(seq);
   await waitTick(ms);
 }
@@ -668,9 +677,12 @@ test('#305 live TUI: session overrides clear cleanly, invalid HM_THEME falls bac
     async function escapeTo(expectedMode) {
       tty.stdin.write('\x1b');
       // Both the input demuxer and readline buffer a lone Escape before dispatch.
-      const deadline = Date.now() + 5000;
-      const mode = () => ctl.state.settingsModal === null ? null : ctl.state.settingsModal.mode;
-      while (mode() !== expectedMode && Date.now() < deadline) await waitTick();
+      const mode = () => (ctl.state.settingsModal === null ? null : ctl.state.settingsModal.mode);
+      await waitForCondition(() => mode() === expectedMode, {
+        intervalMs: 10,
+        timeoutMs: 5000,
+        throwOnTimeout: false,
+      });
       assert.equal(mode(), expectedMode, 'Escape must reach the expected Preferences state');
     }
 
@@ -836,7 +848,7 @@ test('#305 unified CI=false / CI=0 handling never treats falsy CI values as CI',
 
 // ── 6. Conflicting CLI flags, HM_THEME fallback, blank registry/pin, timeout & ui.* CLI setters ──
 
-test('#305 CLI: conflicting flags exit 2 without mutating config', () => {
+test('#305 CLI: conflicting flags exit 2 without mutating config', async () => {
   const conflictPairs = [
     ['--mouse', '--no-mouse'],
     ['--ascii', '--nerd'],
@@ -854,8 +866,12 @@ test('#305 CLI: conflicting flags exit 2 without mutating config', () => {
 
   const sb = createCliSandbox('hm-305-conflicts-');
   try {
+    const e2eRes = runHmSubprocess(['--ascii', '--unicode', 'config', 'show'], sb);
+    assert.equal(e2eRes.status, 2, `Expected E2E exit 2, got ${e2eRes.status}: ${e2eRes.stderr}`);
+    assert.match(e2eRes.stderr, /Conflicting options/i);
+
     for (const pair of conflictPairs) {
-      const res = runHm([...pair, 'config', 'show'], sb);
+      const res = await runHm([...pair, 'config', 'show'], sb);
       assert.equal(res.status, 2, `Expected exit 2 for ${pair.join(' ')}, got ${res.status}: ${res.stderr}`);
       assert.match(res.stderr, /Conflicting options/i);
     }
@@ -864,28 +880,28 @@ test('#305 CLI: conflicting flags exit 2 without mutating config', () => {
   }
 });
 
-test('#305 CLI: hm config timeout, ui.* setters, blank registry/pin rejection, invalid HM_THEME fallback, and value-aware completions', () => {
+test('#305 CLI: hm config timeout, ui.* setters, blank registry/pin rejection, invalid HM_THEME fallback, and value-aware completions', async () => {
   const sb = createCliSandbox('hm-305-cli-');
   try {
     // 1. hm config timeout <ms|duration|auto|off> + validation
-    const setMs = runHm(['config', 'timeout', '15000', '--json'], sb);
+    const setMs = await runHm(['config', 'timeout', '15000', '--json'], sb);
     assert.equal(setMs.status, 0, setMs.stderr || setMs.stdout);
     assert.deepEqual(JSON.parse(setMs.stdout).value, 15_000);
     assert.equal(JSON.parse(setMs.stdout).key, 'networkTimeout');
 
-    const setDur = runHm(['config', 'network-timeout', '45s', '--json'], sb);
+    const setDur = await runHm(['config', 'network-timeout', '45s', '--json'], sb);
     assert.equal(setDur.status, 0, setDur.stderr || setDur.stdout);
     assert.equal(JSON.parse(setDur.stdout).value, 45_000);
 
-    const showTimeout = runHm(['config', 'show'], sb);
+    const showTimeout = await runHm(['config', 'show'], sb);
     assert.equal(showTimeout.status, 0, showTimeout.stderr || showTimeout.stdout);
     assert.match(showTimeout.stdout, /networkTimeout:\s+45s \(45000ms\)/);
 
-    const setAuto = runHm(['config', 'timeout', 'auto', '--json'], sb);
+    const setAuto = await runHm(['config', 'timeout', 'auto', '--json'], sb);
     assert.equal(setAuto.status, 0, setAuto.stderr || setAuto.stdout);
     assert.equal(JSON.parse(setAuto.stdout).value, null);
 
-    const setOff = runHm(['config', 'timeout', 'off', '--json'], sb);
+    const setOff = await runHm(['config', 'timeout', 'off', '--json'], sb);
     assert.equal(setOff.status, 0, setOff.stderr || setOff.stdout);
     assert.equal(JSON.parse(setOff.stdout).value, null);
 
@@ -898,7 +914,7 @@ test('#305 CLI: hm config timeout, ui.* setters, blank registry/pin rejection, i
       ['config', 'timeout', '-5000'],
       ['config', 'timeout', 'nope'],
     ]) {
-      const bad = runHm(badArgs, sb);
+      const bad = await runHm(badArgs, sb);
       assert.equal(bad.status, 2, `Expected exit 2 for hm ${badArgs.join(' ')}, got ${bad.status}`);
     }
 
@@ -922,7 +938,7 @@ test('#305 CLI: hm config timeout, ui.* setters, blank registry/pin rejection, i
       { args: ['config', 'ui.tabs.ecosystem', 'auto', '--json'], key: 'ui.tabs.ecosystem', value: null },
     ];
     for (const chk of uiChecks) {
-      const res = runHm(chk.args, sb);
+      const res = await runHm(chk.args, sb);
       assert.equal(res.status, 0, `hm ${chk.args.join(' ')} failed: ${res.stderr || res.stdout}`);
       const parsed = JSON.parse(res.stdout);
       assert.equal(parsed.ok, true);
@@ -930,21 +946,21 @@ test('#305 CLI: hm config timeout, ui.* setters, blank registry/pin rejection, i
       assert.equal(parsed.value, chk.value);
     }
 
-    assert.equal(runHm(['config', 'ui.inspectorMode'], sb).status, 2);
-    assert.equal(runHm(['config', 'ui.inspectorMode', 'bogus'], sb).status, 2);
-    assert.equal(runHm(['config', 'ui.tabs.doctor', 'maybe'], sb).status, 2);
+    assert.equal((await runHm(['config', 'ui.inspectorMode'], sb)).status, 2);
+    assert.equal((await runHm(['config', 'ui.inspectorMode', 'bogus'], sb)).status, 2);
+    assert.equal((await runHm(['config', 'ui.tabs.doctor', 'maybe'], sb)).status, 2);
 
     // 3. Blank `hm config registry` and `hm config pin <id>` exit 2 without wiping existing settings
-    assert.equal(runHm(['config', 'registry', 'https://example.com/custom.json'], sb).status, 0);
-    assert.equal(runHm(['config', 'pin', 'claude', '2.1.0'], sb).status, 0);
+    assert.equal((await runHm(['config', 'registry', 'https://example.com/custom.json'], sb)).status, 0);
+    assert.equal((await runHm(['config', 'pin', 'claude', '2.1.0'], sb)).status, 0);
 
-    const blankReg = runHm(['config', 'registry'], sb);
+    const blankReg = await runHm(['config', 'registry'], sb);
     assert.equal(blankReg.status, 2, 'Blank `hm config registry` must exit 2 instead of resetting');
-    const blankPin = runHm(['config', 'pin', 'claude'], sb);
+    const blankPin = await runHm(['config', 'pin', 'claude'], sb);
     assert.equal(blankPin.status, 2, 'Blank `hm config pin <id>` must exit 2 instead of unpinning');
-    const wsPin = runHm(['config', 'pin', 'claude', '   '], sb);
+    const wsPin = await runHm(['config', 'pin', 'claude', '   '], sb);
     assert.equal(wsPin.status, 2, 'Whitespace-only pin version must exit 2 instead of silently unpinning');
-    const protoPin = runHm(['config', 'pin', '__proto__', '1.0.0', '--json'], sb);
+    const protoPin = await runHm(['config', 'pin', '__proto__', '1.0.0', '--json'], sb);
     assert.equal(protoPin.status, 2, 'Reserved prototype key pin ID must exit 2');
 
     const afterBlank = JSON.parse(fs.readFileSync(path.join(sb.configDir, 'config.json'), 'utf8'));
@@ -952,19 +968,19 @@ test('#305 CLI: hm config timeout, ui.* setters, blank registry/pin rejection, i
     assert.equal(afterBlank.pinnedVersions.claude, '2.1.0');
 
     // Explicit default/off works cleanly
-    assert.equal(runHm(['config', 'registry', 'off', '--json'], sb).status, 0);
-    assert.equal(runHm(['config', 'pin', 'claude', 'off', '--json'], sb).status, 0);
+    assert.equal((await runHm(['config', 'registry', 'off', '--json'], sb)).status, 0);
+    assert.equal((await runHm(['config', 'pin', 'claude', 'off', '--json'], sb)).status, 0);
 
     // 4. Invalid HM_THEME falls back to saved config.theme (not default copper-slate)
-    assert.equal(runHm(['config', 'theme', 'dracula'], sb).status, 0);
-    const badThemeShow = runHm(['config', 'show'], sb, { HM_THEME: 'totally-unknown-theme' });
+    assert.equal((await runHm(['config', 'theme', 'dracula'], sb)).status, 0);
+    const badThemeShow = await runHm(['config', 'show'], sb, { HM_THEME: 'totally-unknown-theme' });
     assert.equal(badThemeShow.status, 0, badThemeShow.stderr || badThemeShow.stdout);
     assert.match(badThemeShow.stdout, /theme:\s+dracula\b/);
     assert.match(badThemeShow.stderr, /Ignoring unknown HM_THEME/i);
     assert.match(badThemeShow.stderr, /dracula/);
 
     // --json stays clean even with invalid HM_THEME
-    const badThemeJson = runHm(['config', 'show', '--json'], sb, { HM_THEME: 'totally-unknown-theme' });
+    const badThemeJson = await runHm(['config', 'show', '--json'], sb, { HM_THEME: 'totally-unknown-theme' });
     assert.equal(badThemeJson.status, 0);
     assert.equal(JSON.parse(badThemeJson.stdout).config.theme, 'dracula');
 

@@ -36,6 +36,8 @@ import {
   wrapSegments,
 } from '../src/cli/layout.js';
 import { rmTemp } from './helpers/rm-temp.js';
+import { runCliInProcess, withNoAutoBackup } from './helpers/in-process-cli.js';
+import { waitForCondition } from './helpers/wait-for.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -118,6 +120,7 @@ function createSandbox(parentDir = os.tmpdir()) {
     HM_CONFIG_DIR: configDir,
     HM_NO_AUTO_BACKUP: '1',
     HM_CACHE_DIR: cacheDir,
+    HM_NO_AUTO_BACKUP: '1',
     HM_NO_WELCOME: '1',
     TERM: 'xterm-256color',
   };
@@ -133,7 +136,7 @@ function createSandbox(parentDir = os.tmpdir()) {
       return new Promise((resolve, reject) => {
         const child = spawn(process.execPath, ['--import', offlineStubUrl, BIN_PATH, ...args], {
           cwd: work,
-          env: { ...baseEnv, ...extraEnv },
+          env: withNoAutoBackup({ ...baseEnv, ...extraEnv }),
           stdio: ['ignore', 'pipe', 'pipe'],
           timeout: 60_000,
           windowsHide: true,
@@ -147,12 +150,27 @@ function createSandbox(parentDir = os.tmpdir()) {
         child.on('close', (status, signal) => resolve({ status, signal, stdout, stderr }));
       });
     },
+    async runInProcess(args, extraEnv = {}) {
+      const prevFetch = globalThis.fetch;
+      globalThis.fetch = async (input) => {
+        const u = typeof input === 'string' ? input : input?.url || String(input);
+        throw new Error('offline stub: ' + u);
+      };
+      try {
+        return await runCliInProcess(args, {
+          cwd: work,
+          env: withNoAutoBackup({ ...baseEnv, ...extraEnv }),
+        });
+      } finally {
+        globalThis.fetch = prevFetch;
+      }
+    },
     /** @param {{ imports?: string[], input?: string }} [spawnOpts] extra `--import` preloads and stdin text */
     run(args, extraEnv = {}, { imports = [], input } = {}) {
       const preloads = [offlineStubUrl, ...imports].flatMap((url) => ['--import', url]);
       return spawnSync(process.execPath, [...preloads, BIN_PATH, ...args], {
         cwd: work,
-        env: { ...baseEnv, ...extraEnv },
+        env: withNoAutoBackup({ ...baseEnv, ...extraEnv }),
         encoding: 'utf8',
         ...(input === undefined ? {} : { input }),
         stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
@@ -388,14 +406,14 @@ test('#331 width helpers measure the folded text so --ascii output never overflo
   });
 });
 
-test('#331 CLI: --ascii output respects COLUMNS after glyphs are folded', (t) => {
+test('#331 CLI: --ascii output respects COLUMNS after glyphs are folded', async (t) => {
   const sandbox = createSandbox();
   t.after(() => sandbox.cleanup());
 
   for (const args of [['doctor', '--fix', '--dry-run'], ['doctor', '--project'], ['help', 'doctor'], ['config']]) {
     const label = `COLUMNS=60 hm ${args.join(' ')} --ascii --no-color`;
-    const ascii = sandbox.run([...args, '--ascii', '--no-color'], { COLUMNS: '60' });
-    const plain = sandbox.run([...args, '--no-color'], { COLUMNS: '60' });
+    const ascii = await sandbox.runInProcess([...args, '--ascii', '--no-color'], { COLUMNS: '60' });
+    const plain = await sandbox.runInProcess([...args, '--no-color'], { COLUMNS: '60' });
     assertRan(ascii, label);
     assertStrictAscii(ascii.stdout + ascii.stderr, label);
     const widest = (text) => Math.max(0, ...text.split(/\r?\n/).map((line) => visibleLength(line)));
@@ -412,10 +430,16 @@ test('#331 CLI matrix: --ascii --no-color emits strictly printable ASCII on stdo
   const sandbox = createSandbox();
   t.after(() => sandbox.cleanup());
 
+  await t.test('hm --help --ascii --no-color (CLI subprocess E2E smoke)', () => {
+    const e2e = sandbox.run(['--help', '--ascii', '--no-color']);
+    assertRan(e2e, 'e2e --help --ascii --no-color', { status: 0, marker: 'Usage:' });
+    assertStrictAscii(e2e.stdout + e2e.stderr, 'e2e --help --ascii --no-color');
+  });
+
   for (const { args, status, marker } of ASCII_MATRIX) {
     const label = `hm ${args.join(' ')} --ascii --no-color`;
-    await t.test(label, () => {
-      const result = sandbox.run([...args, '--ascii', '--no-color']);
+    await t.test(label, async () => {
+      const result = await sandbox.runInProcess([...args, '--ascii', '--no-color']);
       assertRan(result, label, { status, marker });
       assertStrictAscii(result.stdout, `${label} stdout`);
       assertStrictAscii(result.stderr, `${label} stderr`);
@@ -423,43 +447,43 @@ test('#331 CLI matrix: --ascii --no-color emits strictly printable ASCII on stdo
   }
 });
 
-test('#331 CLI: --ascii is honored regardless of flag position and of color mode', (t) => {
+test('#331 CLI: --ascii is honored regardless of flag position and of color mode', async (t) => {
   const sandbox = createSandbox();
   t.after(() => sandbox.cleanup());
 
-  const leading = sandbox.run(['--ascii', '--no-color', 'config']);
+  const leading = await sandbox.runInProcess(['--ascii', '--no-color', 'config']);
   assertRan(leading, 'hm --ascii --no-color config');
   assertStrictAscii(leading.stdout + leading.stderr, 'hm --ascii --no-color config');
 
   // With color forced on, only ESC-introduced SGR/OSC sequences may remain non-printable.
-  const colored = sandbox.run(['doctor', '--ascii', '--color']);
+  const colored = await sandbox.runInProcess(['doctor', '--ascii', '--color']);
   assertRan(colored, 'hm doctor --ascii --color');
   assertStrictAscii(stripAnsi(colored.stdout), 'hm doctor --ascii --color stdout (ANSI stripped)');
   assertStrictAscii(stripAnsi(colored.stderr), 'hm doctor --ascii --color stderr (ANSI stripped)');
 });
 
-test('#331 CLI: HM_ICONS=ascii and saved `icons: ascii` are explicit ASCII requests too', (t) => {
+test('#331 CLI: HM_ICONS=ascii and saved `icons: ascii` are explicit ASCII requests too', async (t) => {
   const sandbox = createSandbox();
   t.after(() => sandbox.cleanup());
 
   for (const args of [['--help'], ['status'], ['discover'], ['help', 'doctor']]) {
     const label = `HM_ICONS=ascii hm ${args.join(' ')} --no-color`;
-    const result = sandbox.run([...args, '--no-color'], { HM_ICONS: 'ascii' });
+    const result = await sandbox.runInProcess([...args, '--no-color'], { HM_ICONS: 'ascii' });
     assertRan(result, label);
     assertStrictAscii(result.stdout + result.stderr, label);
   }
 
-  const saved = sandbox.run(['config', 'icons', 'ascii', '--no-color']);
+  const saved = await sandbox.runInProcess(['config', 'icons', 'ascii', '--no-color']);
   assertRan(saved, 'hm config icons ascii');
   for (const args of [['--help'], ['config'], ['ecosystem']]) {
     const label = `(icons: ascii) hm ${args.join(' ')} --no-color`;
-    const result = sandbox.run([...args, '--no-color']);
+    const result = await sandbox.runInProcess([...args, '--no-color']);
     assertRan(result, label);
     assertStrictAscii(result.stdout + result.stderr, label);
   }
 });
 
-test('#331 CLI: Unicode glyphs are preserved when ASCII mode is not requested', (t) => {
+test('#331 CLI: Unicode glyphs are preserved when ASCII mode is not requested', async (t) => {
   const sandbox = createSandbox();
   t.after(() => sandbox.cleanup());
 
@@ -475,15 +499,15 @@ test('#331 CLI: Unicode glyphs are preserved when ASCII mode is not requested', 
   ];
   for (const [args, glyph] of expectations) {
     const label = `hm ${args.join(' ')} --no-color`;
-    const plain = sandbox.run([...args, '--no-color']);
+    const plain = await sandbox.runInProcess([...args, '--no-color']);
     assertRan(plain, label);
     assert.ok(plain.stdout.includes(glyph), `${label} must keep its Unicode glyph when --ascii is not set`);
 
-    const unicode = sandbox.run([...args, '--unicode', '--no-color']);
+    const unicode = await sandbox.runInProcess([...args, '--unicode', '--no-color']);
     assertRan(unicode, `${label} --unicode`);
     assert.ok(unicode.stdout.includes(glyph), `${label} --unicode must keep its Unicode glyph`);
 
-    const ascii = sandbox.run([...args, '--ascii', '--no-color']);
+    const ascii = await sandbox.runInProcess([...args, '--ascii', '--no-color']);
     assertRan(ascii, `${label} --ascii`);
     assert.equal(ascii.status, plain.status, `${label}: --ascii must not change the exit code`);
     assert.equal(
@@ -494,20 +518,20 @@ test('#331 CLI: Unicode glyphs are preserved when ASCII mode is not requested', 
   }
 });
 
-test('#331 CLI: --ascii --json keeps machine-readable data verbatim and parseable', (t) => {
+test('#331 CLI: --ascii --json keeps machine-readable data verbatim and parseable', async (t) => {
   const sandbox = createSandbox();
   t.after(() => sandbox.cleanup());
 
   for (const args of [['status'], ['doctor'], ['config']]) {
     const label = `hm ${args.join(' ')} --ascii --json`;
-    const withAscii = sandbox.run([...args, '--ascii', '--json']);
+    const withAscii = await sandbox.runInProcess([...args, '--ascii', '--json']);
     assertRan(withAscii, label);
     assert.doesNotThrow(() => JSON.parse(withAscii.stdout), `${label} must emit valid JSON`);
   }
 
   // Finding messages are data: the JSON payload is identical with and without --ascii.
-  const plainJson = JSON.parse(sandbox.run(['doctor', '--project', '--json']).stdout);
-  const asciiJson = JSON.parse(sandbox.run(['doctor', '--project', '--ascii', '--json']).stdout);
+  const plainJson = JSON.parse((await sandbox.runInProcess(['doctor', '--project', '--json'])).stdout);
+  const asciiJson = JSON.parse((await sandbox.runInProcess(['doctor', '--project', '--ascii', '--json'])).stdout);
   const stripVolatile = (value) =>
     JSON.parse(
       JSON.stringify(value, (key, v) => (/(At|Ms|duration|timestamp|generated)$/i.test(key) ? undefined : v))
@@ -571,7 +595,7 @@ test('#331 CLI: `remote watch` / `ctl watch` JSONL is never ASCII-folded', async
   });
 
   // Human-readable `remote` output and `watch` help are still folded.
-  const help = sandbox.run(['remote', 'watch', '--help', '--ascii', '--no-color']);
+  const help = await sandbox.runInProcess(['remote', 'watch', '--help', '--ascii', '--no-color']);
   assertRan(help, 'hm remote watch --help --ascii');
   assertStrictAscii(help.stdout + help.stderr, 'hm remote watch --help --ascii');
 });
@@ -654,13 +678,13 @@ test('#331 setAsciiLiterals keeps registered literal paths verbatim while chrome
   });
 });
 
-test('#331 CLI: `config --ascii` prints a Unicode HM_CONFIG_DIR verbatim and folds only UI glyphs', (t) => {
+test('#331 CLI: `config --ascii` prints a Unicode HM_CONFIG_DIR verbatim and folds only UI glyphs', async (t) => {
   const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-331-Ren\u00e9e \u2014 dir-'));
   const sandbox = createSandbox(parent);
   t.after(() => rmTemp(parent));
 
   const label = 'hm config --ascii --no-color (Unicode HM_CONFIG_DIR)';
-  const result = sandbox.run(['config', '--ascii', '--no-color'], { COLUMNS: '400' });
+  const result = await sandbox.runInProcess(['config', '--ascii', '--no-color'], { COLUMNS: '400' });
   assertRan(result, label, { marker: 'Harness Manager Config' });
   assert.ok(
     result.stdout.includes(path.join(sandbox.configDir, 'config.json')),
@@ -803,7 +827,7 @@ test('#331 CLI: `sessions --ascii` prints shell-quoted resume commands verbatim'
   }
 });
 
-test('#331 CLI: `bug-report --save <path> --ascii` confirms the full resolved save path', (t) => {
+test('#331 CLI: `bug-report --save <path> --ascii` confirms the full resolved save path', async (t) => {
   const sandbox = createSandbox();
   t.after(() => sandbox.cleanup());
   const saveDir = path.join(fs.realpathSync(sandbox.tmp), 'work', 'out — dir');
@@ -811,7 +835,7 @@ test('#331 CLI: `bug-report --save <path> --ascii` confirms the full resolved sa
   const savePath = path.join(saveDir, 'report….md');
 
   const label = 'hm bug-report --save --ascii --no-color';
-  const result = sandbox.run(
+  const result = await sandbox.runInProcess(
     ['bug-report', '--no-diagnostics', '--save', path.join('out — dir', 'report….md'), '--ascii', '--no-color'],
     { COLUMNS: '400' }
   );
@@ -830,25 +854,26 @@ test('#331 CLI: `remote spawn --foreground --ascii` headless TUI is not ASCII te
   assertRan(spawned, 'hm remote spawn --ascii --json');
   // The background session is `hm remote spawn --foreground --ascii`.
   const pid = String(JSON.parse(spawned.stdout).session.pid);
-  t.after(() => {
-    const waitForExit = (ms) => {
-      const deadline = Date.now() + ms;
-      while (Date.now() < deadline) {
-        try {
-          process.kill(Number(pid), 0);
-        } catch {
-          return;
-        }
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+  t.after(async () => {
+    const isExited = () => {
+      try {
+        process.kill(Number(pid), 0);
+        return false;
+      } catch {
+        // errno ESRCH means process has exited
+        return true;
       }
     };
     sandbox.run(['remote', '--pid', pid, 'quit']);
-    waitForExit(3000);
-    try {
-      process.kill(Number(pid), 'SIGTERM');
-      // The session must be gone before cleanup: its cwd is inside the sandbox.
-      waitForExit(3000);
-    } catch {}
+    await waitForCondition(isExited, { intervalMs: 15, timeoutMs: 3000, throwOnTimeout: false });
+    if (!isExited()) {
+      try {
+        process.kill(Number(pid), 'SIGTERM');
+        await waitForCondition(isExited, { intervalMs: 15, timeoutMs: 3000, throwOnTimeout: false });
+      } catch {
+        // already exited before kill
+      }
+    }
     sandbox.cleanup();
   });
 
@@ -913,7 +938,7 @@ function createShadowedInstall(sandbox) {
   return { PATH, shadowBin };
 }
 
-test('#331 CLI: `doctor --ascii` prints hm cleanup commands and install paths verbatim', { skip: process.platform === 'win32' }, (t) => {
+test('#331 CLI: `doctor --ascii` prints hm cleanup commands and install paths verbatim', { skip: process.platform === 'win32' }, async (t) => {
   const sandbox = createSandbox();
   t.after(() => sandbox.cleanup());
   const { PATH, shadowBin } = createShadowedInstall(sandbox);
@@ -921,7 +946,7 @@ test('#331 CLI: `doctor --ascii` prints hm cleanup commands and install paths ve
   // Wide: the command shares the label line. Narrow: it moves to its own line and paths wrap.
   for (const columns of ['400', '60']) {
     const label = `hm doctor --ascii --no-color (COLUMNS=${columns})`;
-    const result = sandbox.run(['doctor', '--ascii', '--no-color'], { PATH, COLUMNS: columns });
+    const result = await sandbox.runInProcess(['doctor', '--ascii', '--no-color'], { PATH, COLUMNS: columns });
     assert.equal(result.signal, null, label);
     const out = result.stdout;
     const commands = out.split('\n').filter((line) => /export PATH=|npm uninstall/.test(line));
@@ -940,7 +965,7 @@ test('#331 CLI: `doctor --ascii` prints hm cleanup commands and install paths ve
   }
 });
 
-test('#331 CLI: `config purge --ascii` shows the exact resolved target directories', { skip: process.platform === 'win32' }, (t) => {
+test('#331 CLI: `config purge --ascii` shows the exact resolved target directories', { skip: process.platform === 'win32' }, async (t) => {
   const sandbox = createSandbox();
   t.after(() => sandbox.cleanup());
   // No HM_CONFIG_DIR / HM_CACHE_DIR: targets resolve from XDG_* and are not startup literals.
@@ -977,7 +1002,7 @@ test('#331 CLI: `config purge --ascii` shows the exact resolved target directori
   assertStrictAscii(scrub(prompt.stdout + prompt.stderr).replace(/\x1b\[[0-9;]*[A-Za-z]/g, ''), confirmLabel);
 
   const purgeLabel = 'hm config purge --yes --ascii --no-color';
-  const purged = sandbox.run(['config', 'purge', '--yes', '--ascii', '--no-color'], env);
+  const purged = await sandbox.runInProcess(['config', 'purge', '--yes', '--ascii', '--no-color'], env);
   assertRan(purged, purgeLabel, { marker: `Removed ${path.join(configDir, 'config.json')}` });
   assert.ok(purged.stdout.includes(`Removed ${path.join(cacheDir, 'version-cache.json')}`), purged.stdout);
   assert.equal(fs.existsSync(path.join(configDir, 'config.json')), false);
@@ -1055,12 +1080,12 @@ test('#331 wrapText and wrapIndentedText never split a verbatim marker across li
 
 // ── Codex review round 4 ─────────────────────────────────────────────────────
 
-test('#331 CLI: `doctor --report --ascii` prints cleanup commands verbatim in the Markdown report', { skip: process.platform === 'win32' }, (t) => {
+test('#331 CLI: `doctor --report --ascii` prints cleanup commands verbatim in the Markdown report', { skip: process.platform === 'win32' }, async (t) => {
   const sandbox = createSandbox();
   t.after(() => sandbox.cleanup());
   const { PATH, shadowBin } = createShadowedInstall(sandbox);
   const label = 'hm doctor --report --ascii --no-color';
-  const result = sandbox.run(['doctor', '--report', '--ascii', '--no-color'], { PATH, COLUMNS: '400' });
+  const result = await sandbox.runInProcess(['doctor', '--report', '--ascii', '--no-color'], { PATH, COLUMNS: '400' });
   assert.equal(result.signal, null, label);
   const out = result.stdout;
   const commands = out.split('\n').filter((line) => /export PATH=|npm uninstall/.test(line));
@@ -1077,7 +1102,7 @@ test('#331 CLI: `doctor --report --ascii` prints cleanup commands verbatim in th
   assertStrictAscii(out.split('tools—old').join('tools-old') + result.stderr, label);
 });
 
-test('#331 CLI: `backup restore --ascii` names the real restore target in dry-run output and the confirmation gate', (t) => {
+test('#331 CLI: `backup restore --ascii` names the real restore target in dry-run output and the confirmation gate', async (t) => {
   const sandbox = createSandbox();
   t.after(() => sandbox.cleanup());
   const commandsDir = path.join(sandbox.tmp, 'home', '.claude', 'commands');
@@ -1086,19 +1111,19 @@ test('#331 CLI: `backup restore --ascii` names the real restore target in dry-ru
   fs.writeFileSync(target, 'hi\n', 'utf8');
   const env = { HM_BACKUP_DIR: path.join(sandbox.tmp, 'backups') };
 
-  assertRan(sandbox.run(['backup', 'create', '--no-color'], env), 'hm backup create');
-  const list = JSON.parse(sandbox.run(['backup', 'list', '--json'], env).stdout);
+  assertRan(await sandbox.runInProcess(['backup', 'create', '--no-color'], env), 'hm backup create');
+  const list = JSON.parse((await sandbox.runInProcess(['backup', 'list', '--json'], env)).stdout);
   const id = (Array.isArray(list) ? list : list.snapshots)[0].id;
 
   const dryLabel = 'hm backup restore --dry-run --ascii';
-  const dry = sandbox.run(['backup', 'restore', id, '--dry-run', '--ascii', '--no-color'], env);
+  const dry = await sandbox.runInProcess(['backup', 'restore', id, '--dry-run', '--ascii', '--no-color'], env);
   assertRan(dry, dryLabel, { marker: 'Dry run -- would restore' });
   assert.ok(dry.stdout.includes('review—old.md'), `${dryLabel} must list the real path:\n${dry.stdout}`);
   assert.equal(dry.stdout.includes('review--old.md'), false, `${dryLabel} folded the restore target:\n${dry.stdout}`);
 
   // No TTY: the confirmation gate reports the same target scope that the prompt shows.
   const gateLabel = 'hm backup restore <id> <path> --ascii';
-  const gate = sandbox.run(['backup', 'restore', id, target, '--ascii', '--no-color'], env);
+  const gate = await sandbox.runInProcess(['backup', 'restore', id, target, '--ascii', '--no-color'], env);
   assert.equal(gate.status, 2, `${gateLabel}\n${gate.stderr}`);
   assert.ok(gate.stderr.includes('review—old.md'), `${gateLabel} must name the real target:\n${gate.stderr}`);
   assert.equal(gate.stderr.includes('review--old.md'), false, `${gateLabel} folded the restore target:\n${gate.stderr}`);
@@ -1106,13 +1131,13 @@ test('#331 CLI: `backup restore --ascii` names the real restore target in dry-ru
   assert.equal(fs.readFileSync(target, 'utf8'), 'hi\n');
 });
 
-test('#331 CLI: `config --ascii` prints an XDG_CONFIG_HOME config path and themesDir verbatim', { skip: process.platform === 'win32' }, (t) => {
+test('#331 CLI: `config --ascii` prints an XDG_CONFIG_HOME config path and themesDir verbatim', { skip: process.platform === 'win32' }, async (t) => {
   const sandbox = createSandbox();
   t.after(() => sandbox.cleanup());
   const xdg = path.join(sandbox.tmp, 'settings—old');
   fs.mkdirSync(xdg, { recursive: true });
   const label = 'hm config --ascii --no-color (XDG_CONFIG_HOME, no HM_CONFIG_DIR)';
-  const result = sandbox.run(['config', '--ascii', '--no-color'], {
+  const result = await sandbox.runInProcess(['config', '--ascii', '--no-color'], {
     HM_CONFIG_DIR: undefined,
     XDG_CONFIG_HOME: xdg,
     COLUMNS: '400',
@@ -1265,7 +1290,7 @@ test('#331 `dedupe --ascii` prints install paths and removal commands verbatim',
   check(plan, 'hm dedupe --yes --ascii');
 });
 
-test('#331 CLI: `bug-report --ascii` shows the exact draft title and body in the preview and the `--gh` confirmation', (t) => {
+test('#331 CLI: `bug-report --ascii` shows the exact draft title and body in the preview and the `--gh` confirmation', async (t) => {
   const sandbox = createSandbox();
   t.after(() => sandbox.cleanup());
   const title = 'Crash in a—b ≥ 2';
@@ -1278,7 +1303,7 @@ test('#331 CLI: `bug-report --ascii` shows the exact draft title and body in the
     assert.equal(out.includes('\x1b[9999m'), false, `${label} leaked a verbatim marker`);
   };
 
-  const preview = sandbox.run(args, { COLUMNS: '400' });
+  const preview = await sandbox.runInProcess(args, { COLUMNS: '400' });
   assertRan(preview, 'hm bug-report --ascii', { marker: 'Harness Manager -- Redacted Bug Report Preview' });
   checkDraft(preview.stdout, 'hm bug-report --ascii');
 
@@ -1291,7 +1316,7 @@ test('#331 CLI: `bug-report --ascii` shows the exact draft title and body in the
   );
   const gh = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, BIN_PATH, ...args, '--gh'], {
     cwd: sandbox.tmp,
-    env: {
+    env: withNoAutoBackup({
       PATH: process.env.PATH,
       HOME: path.join(sandbox.tmp, 'home'),
       USERPROFILE: path.join(sandbox.tmp, 'home'),
@@ -1301,7 +1326,7 @@ test('#331 CLI: `bug-report --ascii` shows the exact draft title and body in the
       HM_NO_WELCOME: '1',
       TERM: 'xterm-256color',
       ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
-    },
+    }),
     input: 'n\n',
     encoding: 'utf8',
     timeout: 60_000,
@@ -1312,7 +1337,7 @@ test('#331 CLI: `bug-report --ascii` shows the exact draft title and body in the
   checkDraft(gh.stdout, 'hm bug-report --gh --ascii');
 });
 
-test('#331 CLI: `backup show|diff --ascii` print entry paths and symlink targets verbatim', { skip: process.platform === 'win32' }, (t) => {
+test('#331 CLI: `backup show|diff --ascii` print entry paths and symlink targets verbatim', { skip: process.platform === 'win32' }, async (t) => {
   const sandbox = createSandbox();
   t.after(() => sandbox.cleanup());
   const commandsDir = path.join(sandbox.tmp, 'home', '.claude', 'commands');
@@ -1326,8 +1351,8 @@ test('#331 CLI: `backup show|diff --ascii` print entry paths and symlink targets
   fs.symlinkSync('—1', link);
   const env = { HM_BACKUP_DIR: path.join(sandbox.tmp, 'backups'), COLUMNS: '400' };
 
-  assertRan(sandbox.run(['backup', 'create', '--no-color'], env), 'hm backup create');
-  const list = JSON.parse(sandbox.run(['backup', 'list', '--json'], env).stdout);
+  assertRan(await sandbox.runInProcess(['backup', 'create', '--no-color'], env), 'hm backup create');
+  const list = JSON.parse((await sandbox.runInProcess(['backup', 'list', '--json'], env)).stdout);
   const id = (Array.isArray(list) ? list : list.snapshots)[0].id;
   const noFold = (out, label) => {
     for (const folded of ['review--old', 'link...cmd', '--1', '--2']) {
@@ -1336,7 +1361,7 @@ test('#331 CLI: `backup show|diff --ascii` print entry paths and symlink targets
     assert.equal(out.includes('\x1b[9999m'), false, `${label} leaked a verbatim marker`);
   };
 
-  const show = sandbox.run(['backup', 'show', id, '--ascii', '--no-color'], env);
+  const show = await sandbox.runInProcess(['backup', 'show', id, '--ascii', '--no-color'], env);
   assertRan(show, 'hm backup show --ascii', { marker: `Snapshot ${id}` });
   assert.ok(show.stdout.includes('review—old.md'), show.stdout);
   assert.ok(show.stdout.includes('symlink -> —1'), `the symlink target is verbatim:\n${show.stdout}`);
@@ -1346,7 +1371,7 @@ test('#331 CLI: `backup show|diff --ascii` print entry paths and symlink targets
   fs.writeFileSync(file, 'changed\n', 'utf8');
   fs.unlinkSync(link);
   fs.symlinkSync('—2', link);
-  const diff = sandbox.run(['backup', 'diff', id, '--ascii', '--no-color'], env);
+  const diff = await sandbox.runInProcess(['backup', 'diff', id, '--ascii', '--no-color'], env);
   assert.equal(diff.status, 1, `hm backup diff --ascii should exit 1 when files differ:\n${diff.stderr}`);
   const lines = diff.stdout.split('\n');
   for (const name of ['review—old.md', 'link…cmd.md']) {

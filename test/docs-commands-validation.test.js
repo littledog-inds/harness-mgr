@@ -19,12 +19,14 @@ import {
   validateHmCommand,
 } from './helpers/doc-commands.js';
 import { rmTemp } from './helpers/rm-temp.js';
+import { runCliInProcess, withNoAutoBackup } from './helpers/in-process-cli.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const HM_BIN = path.join(REPO_ROOT, 'bin', 'hm.js');
+const BASE_TMPDIR = os.tmpdir();
 const PKG = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
 const RUN_TIMEOUT_MS = 60_000;
-const CONCURRENCY = Math.max(1, Math.min(4, os.availableParallelism?.() ?? os.cpus().length));
+const CONCURRENCY = Math.max(1, Math.min(6, os.availableParallelism?.() ?? os.cpus().length));
 
 /** Docs the issue names; each must be scanned (guards against a broken `git ls-files`). */
 const REQUIRED_DOCS = [
@@ -209,7 +211,7 @@ const FETCH_STUB = `globalThis.fetch = async (input) => {
 `;
 
 function createSandbox(stubUrl, command = '') {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-docs-cmds-'));
+  const tmp = fs.mkdtempSync(path.join(BASE_TMPDIR, 'hm-docs-cmds-'));
   const dirs = Object.fromEntries(
     ['home', 'config', 'cache', 'backups', 'dotfiles', 'xdg-config', 'xdg-cache', 'appdata', 'localappdata', 'work', 'bin', 'tmp'].map((d) => {
       const p = path.join(tmp, d);
@@ -250,6 +252,7 @@ function createSandbox(stubUrl, command = '') {
     HM_CACHE_DIR: dirs.cache,
     HM_BACKUP_DIR: dirs.backups,
     HM_DOTFILES_DIR: dirs.dotfiles,
+    HM_NO_AUTO_BACKUP: '1',
     HM_OFFLINE: '1',
     HM_NO_REMOTE: '1',
     HM_NO_PATH_CHECK: '1',
@@ -268,11 +271,58 @@ function createSandbox(stubUrl, command = '') {
   return { tmp, cwd: dirs.work, env, nodeArgs: ['--import', stubUrl] };
 }
 
-function runHm(argv, sandbox) {
+const HOME_SNAPSHOT_CMDS = new Set([
+  'clean',
+  'skills',
+  'sessions',
+  'dotfiles',
+  'mcp',
+  'discover',
+  'status',
+  'ecosystem',
+  'desktop',
+  'doctor',
+  'check',
+  'refresh',
+  'self-update',
+  'update',
+]);
+
+async function runHmInProcess(argv, sandbox) {
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = async (input) => {
+    const url = typeof input === 'string' ? input : input?.url || String(input);
+    if (url.includes('catalog/registry.json')) {
+      return new Response(JSON.stringify({ schemaVersion: 1, version: '1.0.0', harps: [], tools: [] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    throw new Error('unexpected outbound fetch: ' + url);
+  };
+  try {
+    const inProcEnv = withNoAutoBackup({ ...sandbox.env });
+    delete inProcEnv.TMPDIR;
+    delete inProcEnv.TEMP;
+    delete inProcEnv.TMP;
+    const res = await runCliInProcess(argv, {
+      cwd: sandbox.cwd,
+      env: inProcEnv,
+    });
+    return { code: res.status, timedOut: false, stdout: res.stdout, stderr: res.stderr };
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+}
+
+function runHm(argv, sandbox, { subprocess = true } = {}) {
+  if (!subprocess) {
+    return runHmInProcess(argv, sandbox);
+  }
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [...sandbox.nodeArgs, HM_BIN, ...argv], {
       cwd: sandbox.cwd,
-      env: sandbox.env,
+      env: withNoAutoBackup(sandbox.env),
       shell: false,
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -324,20 +374,28 @@ function checkRun(command, argv, res, refs) {
 test('#598 safe documented hm commands run live in an isolated offline sandbox', { timeout: 15 * 60_000 }, async () => {
   const { live } = planLiveRuns();
   const refs = nameReferences();
-  const stubDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-docs-stub-'));
+  const stubDir = fs.mkdtempSync(path.join(BASE_TMPDIR, 'hm-docs-stub-'));
   const stubPath = path.join(stubDir, 'fetch-stub.mjs');
   fs.writeFileSync(stubPath, FETCH_STUB, 'utf8');
   const stubUrl = pathToFileURL(stubPath).href;
   const failures = [];
   try {
+    let e2eRemaining = 2;
     const queue = [...live];
     const worker = async () => {
       for (let command = queue.shift(); command !== undefined; command = queue.shift()) {
         const sandbox = createSandbox(stubUrl, command);
         // A shell expands `~/` before hm sees it; spawn without a shell does not, so expand to the sandbox HOME.
         const argv = tokenize(command).slice(1).map((a) => (a.startsWith('~/') ? path.join(sandbox.env.HOME, a.slice(2)) : a));
+        const head = argv[0];
+        const canInProcess =
+          !argv.includes('--help') &&
+          !argv.includes('-h')
+            ? head && !HOME_SNAPSHOT_CMDS.has(head) && ['config', 'completion', 'backup', 'rules', 'bug-report', 'repro', 'registry', 'help', 'errors', 'shells', 'statuslines', 'setup', 'ps', 'wsl'].includes(head)
+            : !HOME_SNAPSHOT_CMDS.has(head);
+        const forceSubprocess = e2eRemaining > 0 && canInProcess && (e2eRemaining-- > 0);
         try {
-          const problem = checkRun(command, argv, await runHm(argv, sandbox), refs);
+          const problem = checkRun(command, argv, await runHm(argv, sandbox, { subprocess: !canInProcess || forceSubprocess }), refs);
           if (problem) failures.push(problem);
         } finally {
           rmTemp(sandbox.tmp);
@@ -353,15 +411,18 @@ test('#598 safe documented hm commands run live in an isolated offline sandbox',
 });
 
 test('#598 documented usage-error examples exit 2 live with their documented code', async () => {
-  const stubDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-docs-stub-'));
+  const stubDir = fs.mkdtempSync(path.join(BASE_TMPDIR, 'hm-docs-stub-'));
   const stubPath = path.join(stubDir, 'fetch-stub.mjs');
   fs.writeFileSync(stubPath, FETCH_STUB, 'utf8');
   try {
+    let first = true;
     for (const [command, code] of EXPECTED_USAGE_ERRORS) {
+      const useSubprocess = first;
+      first = false;
       const sandbox = createSandbox(pathToFileURL(stubPath).href);
       try {
         const argv = [...tokenize(command).slice(1), '--json'].filter((a, i, all) => a !== '--plain' || !all.includes('--json'));
-        const res = await runHm(argv, sandbox);
+        const res = await runHm(argv, sandbox, { subprocess: useSubprocess });
         assert.equal(res.code, 2, `${command} exits 2 (stderr: ${res.stderr.slice(0, 200)})`);
         assert.ok(`${res.stdout}${res.stderr}`.includes(code), `${command} reports ${code}`);
       } finally {

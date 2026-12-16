@@ -17,6 +17,7 @@ import { writeVersionCache } from '../src/versions.js';
 import { getEffectiveCatalog } from '../src/catalog.js';
 import { generateManPage, DEFAULT_MAN_PATH } from '../scripts/generate-man.mjs';
 import { rmTemp } from './helpers/rm-temp.js';
+import { runCliInProcess, withNoAutoBackup } from './helpers/in-process-cli.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -159,6 +160,7 @@ function createSandbox({ seedCaches = true, extraPathDirs = [], extraEnv = {}, c
   env.LOCALAPPDATA = localappdata;
   env.HM_CONFIG_DIR = configDir;
   env.HM_BACKUP_DIR = path.join(configDir, 'backups');
+  env.HM_NO_AUTO_BACKUP = '1';
   env.HM_NO_WELCOME = '1';
   env.HM_NO_DEPRECATION = '1';
   env.CI = '1';
@@ -214,11 +216,15 @@ globalThis.fetch = async (input) => {
   return pathToFileURL(stubPath).href;
 }
 
-function runHm(args, sandbox, { nodeArgs = [], envOverrides = {}, cwd = sandbox.work } = {}) {
+function runHm(args, sandbox, { nodeArgs = [], envOverrides = {}, cwd = sandbox.work, subprocess = false } = {}) {
+  const mergedEnv = withNoAutoBackup({ ...sandbox.env, ...envOverrides });
+  if (!subprocess && nodeArgs.length === 0) {
+    return runCliInProcess(args, { cwd, env: mergedEnv });
+  }
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [...nodeArgs, HM_BIN, ...args], {
       cwd,
-      env: { ...sandbox.env, ...envOverrides },
+      env: mergedEnv,
       shell: false,
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -266,11 +272,14 @@ function runHm(args, sandbox, { nodeArgs = [], envOverrides = {}, cwd = sandbox.
 test('#231: root --help groups commands by workflow, puts examples prominently, includes Docs & Issues URLs, and updates self-update summary', async () => {
   const sandbox = createSandbox({ seedCaches: false });
   try {
-    const [helpLong, helpShort, helpCmd] = await Promise.all([
+    const [helpLong, helpShort, helpCmd, helpE2e] = await Promise.all([
       runHm(['--help'], sandbox),
       runHm(['-h'], sandbox),
       runHm(['help'], sandbox),
+      runHm(['--help'], sandbox, { subprocess: true }),
     ]);
+    assert.equal(helpE2e.status, 0, `--help E2E stderr=${helpE2e.stderr}`);
+    assert.equal(helpE2e.stdout, helpLong.stdout, 'in-process --help must match subprocess E2E');
 
     for (const [label, res] of [
       ['--help', helpLong],
@@ -576,9 +585,9 @@ test('#232: --plain outputs uncolored, non-truncating TSV across all tabular com
       { args: ['ecosystem', '--plain'], cols: 5, minLines: 1, mustInclude: ['demo-mcp', 'demo-skill'] },
     ];
 
-    for (const spec of commands) {
+    const runPlainSpec = async (spec) => {
       const label = `hm ${spec.args.join(' ')}`;
-      const res = await runHm(spec.args, sandbox);
+      const res = await runHm(spec.args, sandbox, { subprocess: true });
       assert.equal(res.status, 0, `${label}: expected exit 0, stderr=${res.stderr}`);
       assert.equal(res.stderr, '', `${label}: expected empty stderr`);
       assert.equal(res.stdout.includes('\x1b'), false, `${label}: --plain must emit zero ANSI escapes`);
@@ -599,6 +608,10 @@ test('#232: --plain outputs uncolored, non-truncating TSV across all tabular com
       for (const forbidden of spec.mustExclude || []) {
         assert.equal(res.stdout.includes(forbidden), false, `${label}: stdout leaked forbidden token "${forbidden}"`);
       }
+    };
+    const CONCURRENCY = 4;
+    for (let i = 0; i < commands.length; i += CONCURRENCY) {
+      await Promise.all(commands.slice(i, i + CONCURRENCY).map(runPlainSpec));
     }
   } finally {
     rmTemp(sandbox.tmp);
@@ -622,14 +635,14 @@ test('#232: -q/--quiet suppresses informational stdout across mutating/refresh/d
     const past = new Date(Date.now() - 120_000);
     fs.utimesSync(oldFile1, past, past);
 
-    const cleanQuiet = await runHm(['clean', '-q'], sandbox);
+    const cleanQuiet = await runHm(['clean', '-q'], sandbox, { subprocess: true });
     assert.equal(cleanQuiet.status, 0, `hm clean -q stderr=${cleanQuiet.stderr}`);
     assert.equal(cleanQuiet.stdout, '', 'hm clean -q must suppress informational stdout');
     assert.equal(cleanQuiet.stderr, '', 'hm clean -q expected empty stderr');
     assert.equal(fs.existsSync(oldFile1), false, 'hm clean -q must still remove older .old file');
 
     // 2. hm clean --quiet when nothing left -> empty stdout, exit 0
-    const cleanNone = await runHm(['clean', '--purge', '--yes', '--quiet'], sandbox);
+    const cleanNone = await runHm(['clean', '--purge', '--yes', '--quiet'], sandbox, { subprocess: true });
     assert.equal(cleanNone.status, 0);
     assert.equal(cleanNone.stdout, '');
 
@@ -948,7 +961,7 @@ test('#232 P1/P2 regressions: isolated cmdUpdate/cmdInstall quiet & manual-only 
     fs.writeFileSync(path.join(skillA, 'SKILL.md'), '---\nname: diff-demo\n---\n# Same\n', 'utf8');
     fs.writeFileSync(path.join(skillB, 'SKILL.md'), '---\nname: diff-demo\n---\n# Same\n', 'utf8');
 
-    const diffIdentical = await runHm(['skills', '--diff', 'diff-demo', '--plain'], sandbox);
+    const diffIdentical = await runHm(['skills', '--diff', 'diff-demo', '--plain'], sandbox, { subprocess: true });
     assert.equal(diffIdentical.status, 0, `identical skills --diff --plain stderr=${diffIdentical.stderr}`);
     const idLines = diffIdentical.stdout.split(/\r?\n/).filter(Boolean);
     assert.equal(idLines.length, 1);
@@ -956,7 +969,7 @@ test('#232 P1/P2 regressions: isolated cmdUpdate/cmdInstall quiet & manual-only 
     assert.equal(idLines[0].split('\t')[0], 'identical');
 
     fs.writeFileSync(path.join(skillB, 'SKILL.md'), '---\nname: diff-demo\n---\n# Modified\nExtra line\n', 'utf8');
-    const diffChanged = await runHm(['skills', '--diff', 'diff-demo', '--plain'], sandbox);
+    const diffChanged = await runHm(['skills', '--diff', 'diff-demo', '--plain'], sandbox, { subprocess: true });
     assert.equal(diffChanged.status, 0, `changed skills --diff --plain stderr=${diffChanged.stderr}`);
     const chLines = diffChanged.stdout.split(/\r?\n/).filter(Boolean);
     assert.equal(chLines.length, 1, 'differing skills --diff --plain must emit 1 TSV record per pair, not multiline diff');
@@ -967,7 +980,7 @@ test('#232 P1/P2 regressions: isolated cmdUpdate/cmdInstall quiet & manual-only 
     const largeSame = `---\nname: diff-demo\n---\n${'same-line\n'.repeat(7000)}`;
     fs.writeFileSync(path.join(skillA, 'SKILL.md'), largeSame, 'utf8');
     fs.writeFileSync(path.join(skillB, 'SKILL.md'), largeSame, 'utf8');
-    const diffUnverified = await runHm(['skills', '--diff', 'diff-demo', '--plain'], sandbox);
+    const diffUnverified = await runHm(['skills', '--diff', 'diff-demo', '--plain'], sandbox, { subprocess: true });
     assert.equal(diffUnverified.status, 0, `truncated skills --diff --plain stderr=${diffUnverified.stderr}`);
     const unvLines = diffUnverified.stdout.split(/\r?\n/).filter(Boolean);
     assert.equal(unvLines.length, 1);
@@ -993,6 +1006,7 @@ test('#232 P1/P2 regressions: isolated cmdUpdate/cmdInstall quiet & manual-only 
     );
     const nativeDocFail = await runHm(['doctor', 'claude', '-q'], sandbox, {
       envOverrides: { PATH: buildMinimalPath([docBinDir]) },
+      subprocess: true,
     });
     assert.equal(nativeDocFail.status, 1, `native doctor -q failure must exit 1, stderr=${nativeDocFail.stderr}`);
     assert.equal(nativeDocFail.stdout, '', 'native doctor -q failure must keep stdout empty');

@@ -65,6 +65,8 @@ import { loadConfigReadOnly, normalizeConfig, saveConfigSafe } from '../src/conf
 import { validateCliJsonPayload } from '../src/json-contracts.js';
 import { checkConfigSurfaceParity } from '../scripts/check-release.mjs';
 import { rmTemp } from './helpers/rm-temp.js';
+import { runCliInProcess, withNoAutoBackup } from './helpers/in-process-cli.js';
+import { waitForCondition } from './helpers/wait-for.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, '..');
@@ -115,7 +117,7 @@ function createSandbox(t, prefix = 'hm-647-') {
   return { root, homeDir, configDir, cacheDir, backupDir, outsideDir, opts, env };
 }
 
-function runHm(args, sb, extraEnv = {}) {
+function runHmSubprocess(args, sb, extraEnv = {}) {
   return spawnSync(process.execPath, [HM_BIN, ...args], {
     cwd: sb.root,
     env: { ...sb.env, ...extraEnv },
@@ -123,6 +125,13 @@ function runHm(args, sb, extraEnv = {}) {
     shell: false,
     windowsHide: true,
     timeout: 30_000,
+  });
+}
+
+async function runHm(args, sb, extraEnv = {}) {
+  return runCliInProcess(args, {
+    cwd: sb.root,
+    env: withNoAutoBackup({ ...sb.env, ...extraEnv }),
   });
 }
 
@@ -357,7 +366,7 @@ test('#647 shell profiles: POSIX & Windows discovery, config opt-out, and diff/e
 
 // ── 4. Configurable retention tiers & maxStoreBytes via `hm config`, per-scope pre-op isolation, total-store cap accounting ──
 
-test('#647 config & retention: hm config backup-retention/cap/shell-profiles, parity gate, custom tiers, and per-scope pre-op isolation', (t) => {
+test('#647 config & retention: hm config backup-retention/cap/shell-profiles, parity gate, custom tiers, and per-scope pre-op isolation', async (t) => {
   const sb = createSandbox(t, 'hm-647-retention-');
 
   // Config defaults & normalization
@@ -382,15 +391,15 @@ test('#647 config & retention: hm config backup-retention/cap/shell-profiles, pa
     [['config', 'backup-shell-profiles', 'off', '--json'], (j) => j.value === false],
     [['config', 'backup.retention.preOp', '3', '--json'], (j) => j.value === 3],
   ]) {
-    const r = runHm(args, sb);
+    const r = await runHm(args, sb);
     assert.equal(r.status, 0, `${args.join(' ')}: ${r.stderr}`);
     const parsed = JSON.parse(r.stdout);
     assert.equal(check(parsed), true, `unexpected output for ${args.join(' ')}: ${r.stdout}`);
   }
-  const badCap = runHm(['config', 'backup-cap', '500b'], sb);
+  const badCap = await runHm(['config', 'backup-cap', '500b'], sb);
   assert.equal(badCap.status, 2);
 
-  const showRes = runHm(['config', 'show'], sb);
+  const showRes = await runHm(['config', 'show'], sb);
   assert.equal(showRes.status, 0, showRes.stderr);
   assert.match(showRes.stdout, /backup:.*10 MiB.*preOp 3 \/ daily 2 \/ weekly 1 \/ manual 2.*shellProfiles off/);
 
@@ -503,12 +512,12 @@ test('#647 total-store cap accounting: pre-write check respects existing protect
 
 // ── 5. CLI periodic auto-backup (`hm backup auto` + non-blocking CLI cooldown check) ──
 
-test('#647 CLI auto-backup: `hm backup auto [--force] [--json]` honors autoBackupEnabled/autoBackupIntervalHours and JSON contract', (t) => {
+test('#647 CLI auto-backup: `hm backup auto [--force] [--json]` honors autoBackupEnabled/autoBackupIntervalHours and JSON contract', async (t) => {
   const sb = createSandbox(t, 'hm-647-cli-auto-');
   const settings = writeFileEnsure(path.join(sb.homeDir, '.claude', 'settings.json'), '{"v":1}\n');
 
   // 1. First run creates a periodic snapshot and satisfies backup JSON contract.
-  const r1 = runHm(['backup', 'auto', '--json'], sb);
+  const r1 = await runHm(['backup', 'auto', '--json'], sb);
   assert.equal(r1.status, 0, r1.stderr);
   const j1 = JSON.parse(r1.stdout);
   assert.equal(j1.ok, true);
@@ -520,14 +529,14 @@ test('#647 CLI auto-backup: `hm backup auto [--force] [--json]` honors autoBacku
 
   // 2. Immediate second run hits cooldown without creating a new snapshot.
   fs.writeFileSync(settings, '{"v":2}\n');
-  const r2 = runHm(['backup', 'auto', '--json'], sb);
+  const r2 = await runHm(['backup', 'auto', '--json'], sb);
   assert.equal(r2.status, 0, r2.stderr);
   const j2 = JSON.parse(r2.stdout);
   assert.equal(j2.status, 'cooldown');
   assert.equal(listBackupSnapshots(sb.opts).snapshots.length, 1);
 
   // 3. `--force` bypasses cooldown and captures the changed file (replacing the same-day periodic snapshot).
-  const r3 = runHm(['backup', 'auto', '--force', '--json'], sb);
+  const r3 = await runHm(['backup', 'auto', '--force', '--json'], sb);
   assert.equal(r3.status, 0, r3.stderr);
   const j3 = JSON.parse(r3.stdout);
   assert.equal(j3.status, 'created');
@@ -535,14 +544,14 @@ test('#647 CLI auto-backup: `hm backup auto [--force] [--json]` honors autoBacku
   assert.equal(listBackupSnapshots(sb.opts).snapshots[0].id, j3.snapshotId);
 
   // 4. `--force` when nothing changed returns `unchanged` (no duplicate snapshot).
-  const r4 = runHm(['backup', 'auto', '--force', '--json'], sb);
+  const r4 = await runHm(['backup', 'auto', '--force', '--json'], sb);
   assert.equal(r4.status, 0, r4.stderr);
   assert.equal(JSON.parse(r4.stdout).status, 'unchanged');
   assert.equal(listBackupSnapshots(sb.opts).snapshots[0].id, j3.snapshotId);
 
   // 5. `autoBackupEnabled: false` disables `hm backup auto` (even with `--force`).
   saveConfigSafe({ autoBackupEnabled: false }, { configDir: sb.configDir });
-  const r5 = runHm(['backup', 'auto', '--force', '--json'], sb);
+  const r5 = await runHm(['backup', 'auto', '--force', '--json'], sb);
   assert.equal(r5.status, 0, r5.stderr);
   assert.equal(JSON.parse(r5.stdout).status, 'disabled');
 });
@@ -683,41 +692,38 @@ test('#647 CLI non-blocking cooldown check: triggers on eligible CLI command, ho
   }
 
   // End-to-end CLI invocation (`hm status --json`): triggers periodic auto-backup once, then respects cooldown.
-  const cli1 = runHm(['status', '--json'], sb);
+  const cli1 = runHmSubprocess(['status', '--json'], sb);
   assert.equal(cli1.status, 0, cli1.stderr);
   assert.doesNotThrow(() => JSON.parse(cli1.stdout), 'stdout JSON must stay clean');
   // Poll briefly so the detached worker finishes writing the snapshot and auto-state.json before assertions.
-  const waitDeadline = Date.now() + 8000;
   const autoStateFile = path.join(sb.backupDir, 'auto-state.json');
-  let snapsAfter1 = listBackupSnapshots(sb.opts).snapshots.filter((s) => s.trigger === 'auto:periodic');
-  while ((snapsAfter1.length === 0 || !fs.existsSync(autoStateFile)) && Date.now() < waitDeadline) {
-    await new Promise((r) => setTimeout(r, 50));
-    snapsAfter1 = listBackupSnapshots(sb.opts).snapshots.filter((s) => s.trigger === 'auto:periodic');
-  }
+  const readPeriodicSnaps = (opts = sb.opts) => listBackupSnapshots(opts).snapshots.filter((s) => s.trigger === 'auto:periodic');
+  await waitForCondition(
+    () => fs.existsSync(autoStateFile) && readPeriodicSnaps().length > 0,
+    { intervalMs: 10, timeoutMs: 8000, throwOnTimeout: false }
+  );
+  const snapsAfter1 = readPeriodicSnaps();
   assert.equal(snapsAfter1.length, 1, 'eligible CLI command should create periodic snapshot when due');
 
   // Mutate file and run `hm status --json` again inside cooldown -> wait for worker & verify no second snapshot.
   fs.writeFileSync(settings, '{"cliAuto":2}\n');
-  const cli2 = runHm(['status', '--json'], sb);
+  const cli2 = runHmSubprocess(['status', '--json'], sb);
   assert.equal(cli2.status, 0, cli2.stderr);
   // Wait for any detached worker guard to settle, then also invoke `hm backup auto --json` directly to verify cooldown.
   const guardKey = [sb.backupDir, sb.configDir, sb.homeDir, sb.opts.xdgConfigHome, sb.opts.appData, sb.opts.localAppData, '', '', ''].join('\0');
   const guardPath = path.join(sb.cacheDir, 'locks', `hm-auto-worker-${crypto.createHash('sha256').update(guardKey).digest('hex').slice(0, 16)}.lock`);
-  const settleEnd = Date.now() + 5000;
-  while (fs.existsSync(guardPath) && Date.now() < settleEnd) {
-    await new Promise((r) => setTimeout(r, 50));
-  }
-  const directCooldown = runHm(['backup', 'auto', '--json'], sb);
+  await waitForCondition(() => !fs.existsSync(guardPath), { intervalMs: 10, timeoutMs: 5000, throwOnTimeout: false });
+  const directCooldown = await runHm(['backup', 'auto', '--json'], sb);
   assert.equal(directCooldown.status, 0, directCooldown.stderr);
   assert.equal(JSON.parse(directCooldown.stdout).status, 'cooldown');
-  const snapsAfter2 = listBackupSnapshots(sb.opts).snapshots.filter((s) => s.trigger === 'auto:periodic');
+  const snapsAfter2 = readPeriodicSnaps();
   assert.equal(snapsAfter2.length, 1, 'CLI cooldown check must skip during autoBackupIntervalHours');
 
   // When disabled (`autoBackupEnabled: false`), `hm status` creates zero periodic snapshots.
   const sbOff = createSandbox(t, 'hm-647-cli-off-');
   writeFileEnsure(path.join(sbOff.homeDir, '.claude', 'settings.json'), '{"off":1}\n');
   saveConfigSafe({ autoBackupEnabled: false }, { configDir: sbOff.configDir });
-  const cliOff = runHm(['status', '--json'], sbOff);
+  const cliOff = runHmSubprocess(['status', '--json'], sbOff);
   assert.equal(cliOff.status, 0, cliOff.stderr);
   assert.equal(listBackupSnapshots(sbOff.opts).snapshots.length, 0);
 
@@ -726,29 +732,18 @@ test('#647 CLI non-blocking cooldown check: triggers on eligible CLI command, ho
   writeFileEnsure(path.join(sbRel.homeDir, '.claude', 'settings.json'), '{"rel":1}\n');
   saveConfigSafe({ autoBackupEnabled: true, autoBackupIntervalHours: 12 }, { configDir: sbRel.configDir });
   const relBackupDir = path.join(sbRel.root, 'rel-backups');
-  const cliRel = spawnSync(process.execPath, [HM_BIN, 'status', '--json'], {
-    cwd: sbRel.root,
-    env: { ...sbRel.env, HM_BACKUP_DIR: './rel-backups' },
-    encoding: 'utf8',
-    shell: false,
-    windowsHide: true,
-    timeout: 30_000,
-  });
+  const cliRel = runHmSubprocess(['status', '--json'], sbRel, { HM_BACKUP_DIR: './rel-backups' });
   assert.equal(cliRel.status, 0, cliRel.stderr);
   const relStateFile = path.join(relBackupDir, 'auto-state.json');
-  const relDeadline = Date.now() + 8000;
-  let relSnaps = listBackupSnapshots({ ...sbRel.opts, backupDir: relBackupDir }).snapshots.filter((s) => s.trigger === 'auto:periodic');
-  while ((relSnaps.length === 0 || !fs.existsSync(relStateFile)) && Date.now() < relDeadline) {
-    await new Promise((r) => setTimeout(r, 50));
-    relSnaps = listBackupSnapshots({ ...sbRel.opts, backupDir: relBackupDir }).snapshots.filter((s) => s.trigger === 'auto:periodic');
-  }
+  await waitForCondition(
+    () => fs.existsSync(relStateFile) && readPeriodicSnaps({ ...sbRel.opts, backupDir: relBackupDir }).length > 0,
+    { intervalMs: 10, timeoutMs: 8000, throwOnTimeout: false }
+  );
+  const relSnaps = readPeriodicSnaps({ ...sbRel.opts, backupDir: relBackupDir });
   assert.equal(relSnaps.length, 1, 'detached worker must still write into caller-relative HM_BACKUP_DIR');
   const relGuardKey = [relBackupDir, sbRel.configDir, sbRel.homeDir, sbRel.opts.xdgConfigHome, sbRel.opts.appData, sbRel.opts.localAppData, '', '', ''].join('\0');
   const relGuardPath = path.join(sbRel.cacheDir, 'locks', `hm-auto-worker-${crypto.createHash('sha256').update(relGuardKey).digest('hex').slice(0, 16)}.lock`);
-  const relSettleEnd = Date.now() + 5000;
-  while (fs.existsSync(relGuardPath) && Date.now() < relSettleEnd) {
-    await new Promise((r) => setTimeout(r, 50));
-  }
+  await waitForCondition(() => !fs.existsSync(relGuardPath), { intervalMs: 10, timeoutMs: 5000, throwOnTimeout: false });
 });
 
 test('#647 review hardening: dotfiles excludes activity.jsonl, linked skills root watches realTarget, OneDrive PowerShell paths & partial backup patches', async (t) => {
@@ -796,7 +791,7 @@ test('#647 review hardening: dotfiles excludes activity.jsonl, linked skills roo
   assert.equal(merged.backup.includeShellProfiles, false);
 
   // 5. Prototype property names (`constructor`, `toString`) are rejected cleanly as unknown retention tiers.
-  const protoTier = runHm(['config', 'backup-retention', 'constructor', '3'], sb);
+  const protoTier = await runHm(['config', 'backup-retention', 'constructor', '3'], sb);
   assert.equal(protoTier.status, 2);
   assert.match(protoTier.stderr, /Unknown backup retention tier/i);
 
@@ -1672,7 +1667,7 @@ test('#647 round-3b review fixes: parent-alias .ssh hop, piped here-string & com
 
   // 6. `hm config backup-cap 1048576 KiB` rejects trailing unexpected arguments instead of silently setting 1 MiB.
   const sbCapExtra = createSandbox(t, 'hm-647-cap-extra-');
-  const badCapRun = runHm(['config', 'backup-cap', '1048576', 'KiB'], sbCapExtra);
+  const badCapRun = await runHm(['config', 'backup-cap', '1048576', 'KiB'], sbCapExtra);
   assert.equal(badCapRun.status, 2, 'trailing unused unit argument must fail usage');
 
   // 7. In-process `maybeRunCliAutoBackup` keeps deadline timer referenced so standalone Node returns `aborted` (never exits code 13).

@@ -7,6 +7,7 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { waitForCondition } from './helpers/wait-for.js';
 
 import { stripAnsi, visibleLength } from '../src/ansi.js';
 import { DEFAULT_CONFIG } from '../src/config.js';
@@ -73,14 +74,11 @@ function makeFakeTty(columns = 100, rows = 30) {
   };
 }
 
-async function waitUntil(pred, timeoutMs = 10000, intervalMs = 15, label = 'condition') {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (pred()) return;
-    await new Promise((r) => setTimeout(r, intervalMs));
+async function waitUntil(pred, timeoutMs = 10000, intervalMs = 10, label = 'condition') {
+  const ok = await waitForCondition(pred, { timeoutMs, intervalMs, throwOnTimeout: false });
+  if (!ok) {
+    throw new Error(`waitUntil timed out waiting for ${label} after ${timeoutMs}ms`);
   }
-  if (pred()) return;
-  throw new Error(`waitUntil timed out waiting for ${label} after ${timeoutMs}ms`);
 }
 
 function makeBaseTuiServices(harnesses, overrides = {}) {
@@ -709,7 +707,7 @@ test('#294 TUI Ask Agent: right split inside tmux, fullscreen fallback, and abor
       ctl.exit(0);
       await ctl.waitForExit();
       resolveProbe?.({ active: false, backend: null, supportsSplitHandoff: false, detected: [] });
-      await new Promise((r) => setTimeout(r, 40));
+      await new Promise((r) => setImmediate(r));
 
       assert.equal(probeAborted, true, 'Exit must abort in-flight mux probe');
       assert.equal(fullscreenCalled, false, 'Must NEVER launch full-screen handoff after TUI exit');
