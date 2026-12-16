@@ -8,6 +8,7 @@ import { typecheckedFiles } from './helpers/typecheck-coverage.js';
 import { rmTemp } from './helpers/rm-temp.js';
 import { measureSource, DEFAULT_LIMITS } from '../scripts/lib/size-ratchet.mjs';
 import { parseTrustAnnotationsFromSource } from '../scripts/generate-trust-index.mjs';
+import { EMPTY_CATCH_AUDITED_FILES } from '../scripts/lib/empty-catch.mjs';
 
 import * as selfUpdate from '../src/self-update.js';
 
@@ -33,6 +34,7 @@ const EXPECTED_SELF_UPDATE_EXPORTS = [
   'readAppVersionFresh',
   'removeVerifiedCollidingLauncher',
   'resolveSelfUpdateBash',
+  'resolveSelfUpdateNpm',
   'runSelfUpdate',
 ];
 
@@ -43,6 +45,7 @@ const SELF_UPDATE_SUBMODULE_HOME = {
   detectInstallMode: 'detect.js',
   checkSelfUpdate: 'check.js',
   resolveSelfUpdateBash: 'subprocess-env.js',
+  resolveSelfUpdateNpm: 'subprocess-env.js',
   parseNpmEexistCollision: 'npm-collision.js',
   inspectCollidingHmLauncher: 'npm-collision.js',
   isExpectedNpmPrefixDestination: 'npm-collision.js',
@@ -144,6 +147,7 @@ test('#870: jsconfig.typecheck.json covers every self-update submodule and .size
   const allFiles = ['src/self-update.js', ...listJs('src/self-update')];
   for (const rel of allFiles) {
     assert.ok(checked.has(rel), `jsconfig.typecheck.json must cover ${rel}`);
+    assert.ok(EMPTY_CATCH_AUDITED_FILES.includes(rel), `EMPTY_CATCH_AUDITED_FILES must audit ${rel}`);
   }
 
   const ratchet = JSON.parse(readRel('.size-ratchet.json'));

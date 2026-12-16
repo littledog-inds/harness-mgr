@@ -286,6 +286,7 @@ export function isKnownHostileRelevantPath(relPath) {
  */
 export function isHostileLongPathRelevantPath(relPath) {
   if (LONG_PATH_EXACT_FILES.has(relPath)) return true;
+  if (relPath.startsWith('src/self-update/')) return true;
   if (relPath.startsWith('packaging/winget/')) return true;
   if (relPath.startsWith('src/') || relPath.startsWith('test/')) {
     return LONG_PATH_SEGMENT_RE.test(relPath);
