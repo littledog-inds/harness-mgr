@@ -208,9 +208,9 @@ export function analyzeStartup(parsed) {
     isDoctorBundleReadOnly ||
     isReadOnlyCommand ||
     isMcpServerReadOnly ||
+    isDotfilesReadOnly ||
     isRemoteServeStdio ||
     isFleetListReadOnly ||
-    isDotfilesReadOnly ||
     isIsolatedRemote ||
     isSetupReadOnly ||
     isTelemetryReadOnly ||
