@@ -168,7 +168,7 @@ export async function handleGlobalShortcutKeypress(ctx, str, key) {
     toggleViewModeAction();
     return true;
   }
-  if (key?.name === 'space' || str === ' ' || str === 'I') {
+  if (str === 'I' || ((key?.name === 'space' || str === ' ') && getTabId(state.tab, state) !== 'doctor')) {
     openDetailPopup();
     return true;
   }
@@ -354,7 +354,7 @@ export async function handleViewKeypress(ctx, str, _key) {
     }
     return true;
   }
-  if (str === 'g' || (str === 'e' && getTabId(state.tab, state) === 'ecosystem')) {
+  if ((str === 'g' && getTabId(state.tab, state) !== 'doctor') || (str === 'e' && getTabId(state.tab, state) === 'ecosystem')) {
     const tid = getTabId(state.tab, state);
     const filterDefs = getOrderedTabFilters(tid, state);
     if (filterDefs.length > 1) {

@@ -391,6 +391,8 @@ export const STATIC_ONLY_FLAG_REASONS = Object.freeze({
   '--reset': 'clears saved settings-advisor decisions',
   '--open': 'opens a browser',
   '--gh': 'submits a GitHub issue via gh',
+  '--upload': 'submits GitHub issues from an imported bundle via gh',
+  '--merge': 'merges imported bundle errors into the local error journal',
   '--live': 'spawns MCP servers and auth probes',
   '--clear': 'clears the activity log',
   '--purge': 'deletes hm state',
@@ -459,6 +461,9 @@ export function classifyHmCommand({ spec, parsed }) {
   }
   const hostPath = parsed.rawArgs.find((a) => path.isAbsolute(a) || /^[A-Za-z]:[\\/]/.test(a) || a.split(/[\\/]/).includes('..'));
   if (hostPath) return { live: false, reason: `${hostPath}: names a path outside the sandbox` };
+  if ((name === 'doctor' || name === 'errors') && positional[0] === 'import') {
+    return { live: false, reason: `hm ${name} import: requires an exported offline bundle file` };
+  }
   if (dryRun && DRY_RUN_COMMANDS.has(name)) return { live: true, reason: null };
   if (name === 'setup' && !flags.has('--apply-recommended') && !flags.has('--reset')) return { live: true, reason: null };
   if (name === 'refresh' && flags.has('--local') && positional.length === 0) return { live: true, reason: null };

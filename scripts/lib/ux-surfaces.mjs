@@ -354,7 +354,7 @@ export const UX_SURFACES = Object.freeze([
     modalId: 'actionMenu',
     fixture: 'outdated-runtime',
     routeKeys: ['enter'],
-    openers: ['openActionMenu'],
+    openers: ['openActionMenu', 'openDoctorBatchGroupPicker', 'openDoctorExportBundleMenu'],
     renderers: ['buildActionMenuModal'],
     keypressFiles: ['src/tui/keypress/list-modals.js'],
     expectedKeypressesToFix: 2,

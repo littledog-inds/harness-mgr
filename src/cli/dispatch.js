@@ -143,6 +143,12 @@ export function analyzeStartup(parsed) {
 
   const resolvedCmdName = cmd ? findCommandSpec(cmd)?.name || null : null;
   const isProjectDoctorFastPath = resolvedCmdName === 'doctor' && flags.has('--project') && !isMetaHelpOrVersion;
+  const isDoctorBundleReadOnly =
+    resolvedCmdName === 'doctor' &&
+    !isMetaHelpOrVersion &&
+    ['export', 'import'].includes(String(positional[0] || '').toLowerCase()) &&
+    !flags.has('--merge') &&
+    !flags.has('--upload');
   // `hm statusline` (list) and `hm statusline render` only read; render runs on every Claude Code statusline refresh.
   const isStatuslineReadOnly =
     resolvedCmdName === 'statusline' && String(positional[0] || '').toLowerCase() !== 'sync';
@@ -186,6 +192,7 @@ export function analyzeStartup(parsed) {
     isReadOnlyInvocation ||
     isMetaHelpOrVersion ||
     isProjectDoctorFastPath ||
+    isDoctorBundleReadOnly ||
     isReadOnlyCommand ||
     isMcpServerReadOnly ||
     isDotfilesReadOnly ||
@@ -213,7 +220,12 @@ export function analyzeStartup(parsed) {
       (resolvedCmdName !== null &&
         (SIGNAL_AWARE_COMMANDS.has(resolvedCmdName) ||
           (resolvedCmdName === 'skills' && ['remove', 'replace', 'keep'].includes(positional[0])) ||
-          (resolvedCmdName === 'doctor' && (flags.has('--live') || flags.has('--fix') || flags.has('--fix-path'))) ||
+          (resolvedCmdName === 'doctor' &&
+            (flags.has('--live') ||
+              flags.has('--all') ||
+              flags.has('--fix') ||
+              flags.has('--fix-path') ||
+              (typeof positional[0] === 'string' && positional[0].toLowerCase() === 'export'))) ||
           ((resolvedCmdName === 'rules' || resolvedCmdName === 'mcp' || resolvedCmdName === 'skills' || resolvedCmdName === 'statusline') &&
             typeof positional[0] === 'string' &&
             positional[0].toLowerCase() === 'sync'))));

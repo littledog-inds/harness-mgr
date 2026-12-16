@@ -94,11 +94,12 @@ On a narrow terminal (down to 60x18) the tab strip drops icons, then counts, the
 | `Installed` / `Discover` / `Ecosystem` | `X` | Uninstall the selected MCP server, skill, utility, LSP, desktop app, or harness (`hm uninstall`): a confirmation dialog with Cancel selected lists every config entry, skill link, and package command; MCP servers with several harnesses or a package get checkboxes; a backup is taken first |
 | `Installed` (`WSL` pill) | `w` / `S` | Wake and scan WSL distro / stop running distro or shut down WSL2 |
 | `Discover` | `i` / `o` / `c` / `C` / `H` / `L` | Install selected or batched items / open homepage / cycle sub-category (`c` forward, `C` backward) / hide installed / cycle category cap (`10` -> `20` -> `All`). An item with missing toolchain prerequisites opens one numbered install plan; `Enter` installs every step in order. The Inspector `Requires:` row shows each prerequisite as installed or missing |
-| `Doctor` | `f` / `F` / `o` | Fix selected issue (Tier 1 auto or Tier 2 confirm-with-diff) / run all Tier 1 safe-auto fixes / open file or native doctor |
-| `Doctor` | `v` / `a` | Preview the redacted file and remediation steps for a `[manual]` finding / Ask Agent |
+| `Doctor` | `f` / `F` / `o` | Fix selected issue (or batch-selected fixes under 1 backup) / run all Tier 1 safe-auto fixes / open file or native doctor |
+| `Doctor` | `Space` / `a` / `g` | Toggle batch selection on item / select all fixable (or Ask Agent when none fixable) / pick fix group (`Tier 1 Safe`, `MCP`, `Skills`, `PATH`, `Hooks`, `LSP`) |
+| `Doctor` | `v` | Preview the redacted file and remediation steps for a `[manual]` finding |
 | `Doctor` | `d` / `D` / `O` / `C` | Remove selected duplicate / all duplicates / clean `.old` backups / purge all including `.broken-*` |
 | `Doctor` | `i` / `x` / `p` | Jump to Discover install (missing MCP, LSP, or toolchain) / open Dedupe Picker or shadowed `hm` fix / add off-`PATH` dir to `PATH` |
-| `Doctor` | `B` / `c` / `K` / `A` | Run batch native doctors / copy redacted Markdown report / prune bloated cache / audit past Doctor fixes |
+| `Doctor` | `B` / `c` / `E` / `K` / `A` | Run batch native doctors / copy redacted Markdown report / export work-safe offline bundle / prune bloated cache / audit past Doctor fixes |
 | `Ecosystem` | `G` / `H` / `b` | Toggle grouped MCP sync matrix / hide unconfigured entries / cycle harness pivot |
 | `Ecosystem` (Shell Profiles) | `d` / `H` / `r` | Diff the selected profile against its latest backup / open its Time Machine history / restore it from the latest backup (`r` refreshes when no backup exists) |
 | `Ecosystem` | `o` / `p` / `i` / `d` / `f` | Open config or skill directory / add off-`PATH` LSP dir to `PATH` / jump to Discover install / remove duplicate skill / resolve skill drift |

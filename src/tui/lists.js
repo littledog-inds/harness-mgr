@@ -2,6 +2,7 @@ import os from 'node:os';
 import { memoDerived, deriveFilterVariant } from './derived.js';
 import { IS_WIN, normalizeFsPath } from '../platform.js';
 import { getDoctorDisplayItems } from './doctor.js';
+import { getSelectedDoctorBatchItems } from './doctor-batch.js';
 import {
   formatSkillVersionTag,
   resolveSkillDuplicateStatus,
@@ -558,6 +559,7 @@ export function getEcosystemRows(state) {
 
 export function getSelectedBatchItems(state, tabId) {
   if (!(state?.batchSelected instanceof Set) || state.batchSelected.size === 0) return [];
+  if (tabId === 'doctor') return getSelectedDoctorBatchItems(state);
   if (tabId !== 'installed' && tabId !== 'discover') return [];
   const fullList =
     tabId === 'installed'

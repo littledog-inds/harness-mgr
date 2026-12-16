@@ -87,11 +87,11 @@ test('#330: hm --help surfaces v2.9.0 doctor and rules flags, and completions co
 
   const bash = generateBashCompletion();
   assert.ok(bash.includes('"$prev" == "--format"'));
-  assert.ok(bash.includes('text json github'));
+  assert.ok(bash.includes('text json github md'));
   assert.ok(bash.includes('--cwd|--format'));
 
   const zsh = generateZshCompletion();
-  assert.ok(zsh.includes(':format:(text json github)'));
+  assert.ok(zsh.includes(':format:(text json github md)'));
   assert.ok(zsh.includes(':directory:_directories'));
 });
 
