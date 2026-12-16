@@ -4,6 +4,8 @@
  * `pipx`, `volta`, native Linux system managers, and leading executables) split from `src/wsl-policy.js` (#638).
  */
 
+import { spawn } from 'node:child_process';
+import { terminateChildProcess } from './subprocess.js';
 import { WSL_PROBE_EXEC_GUARD_FUNCS } from './wsl-mount-guard.js';
 
 const TOML_PARSE_FUNC_LINES = [
@@ -704,4 +706,78 @@ export function buildWslPackageInstallPreludeWithBase(nativePathPrelude, cmdStr,
   if (isGoCmd) probeLines.push(...GO_GUARD_LINES);
 
   return [nativePathPrelude, ...probeLines].join('\n');
+}
+
+/**
+ * Execute a read-only WSL install-guard bash prelude with bounded capture, timeout,
+ * and abort teardown (without routing `'bash'` through shared `captureSubprocess`).
+ *
+ * @param {string} prelude
+ * @param {{ env?: Record<string, string | undefined>, signal?: AbortSignal | null, timeoutMs?: number }} [opts]
+ * @returns {Promise<{ code: number | null, stdout: string, stderr: string, error?: string, aborted?: boolean }>}
+ * @feature subprocess
+ * @boundary Executes a read-only WSL package destination guard bash prelude with shell: false, timeout, and abort teardown.
+ */
+export function runWslGuardBash(prelude, opts = {}) {
+  const signal = opts?.signal || null;
+  const timeoutMs =
+    typeof opts?.timeoutMs === 'number' && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0
+      ? opts.timeoutMs
+      : 10_000;
+  if (signal?.aborted) {
+    return Promise.resolve({ code: -1, stdout: '', stderr: '', error: 'aborted', aborted: true });
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    let errText = '';
+    /** @type {ReturnType<typeof setTimeout> | null} */
+    let timer = null;
+    /** @type {ReturnType<typeof spawn> | null} */
+    let child = null;
+
+    /** @param {number | null} code @param {string | undefined} error @param {boolean} aborted */
+    const finish = (code, error, aborted) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      if (signal) signal.removeEventListener('abort', onAbort);
+      resolve({ code, stdout: '', stderr: errText, ...(error ? { error } : {}), ...(aborted ? { aborted: true } : {}) });
+    };
+    const onAbort = () => {
+      if (child) terminateChildProcess(child);
+      finish(-1, 'aborted', true);
+    };
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+
+    timer = setTimeout(() => {
+      if (child) terminateChildProcess(child);
+      finish(-1, 'timeout', false);
+    }, timeoutMs);
+    timer.unref?.();
+
+    try {
+      child = spawn('bash', ['--noprofile', '--norc', '-c', prelude], {
+        windowsHide: true,
+        shell: false,
+        detached: process.platform !== 'win32',
+        stdio: ['ignore', 'ignore', 'pipe'],
+        env: opts?.env || process.env,
+      });
+      child.once('error', (err) => finish(-1, err?.message || 'spawn error', Boolean(signal?.aborted)));
+      child.stderr?.on('error', () => {});
+      if (settled || signal?.aborted) {
+        terminateChildProcess(child);
+        finish(-1, 'aborted', true);
+        return;
+      }
+      child.stderr?.on('data', (chunk) => {
+        if (errText.length < 65_536) {
+          errText += (Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk)).slice(0, 65_536 - errText.length);
+        }
+      });
+      child.once('close', (code) => finish(Number.isInteger(code) ? code : -1, undefined, Boolean(signal?.aborted)));
+    } catch (err) {
+      finish(-1, err instanceof Error ? err.message : String(err), Boolean(signal?.aborted));
+    }
+  });
 }

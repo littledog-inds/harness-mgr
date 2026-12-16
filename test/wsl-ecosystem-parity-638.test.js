@@ -13,6 +13,8 @@ import {
   WSL_ISOLATION_UNSET_ARGS,
   WSL_POLICY_PRESERVING_UNSET_ARGS,
   WSL_NATIVE_PATH_PRELUDE,
+  WSL_PRE_MUTATION_BACKUP_SCRIPT,
+  WSL_READ_CONFIG_SCRIPT,
   WSL_CONFIG_MAX_BYTES,
   WSL_CONFIG_MAX_STDOUT_BYTES,
   WSL_BRIDGE_UNAVAILABLE_SENTINEL,
@@ -29,6 +31,7 @@ import {
   buildIsolatedWslEnv,
   buildWslPackageInstallPrelude,
   buildWslBridgeSpawnArgs,
+  getWslBridgeLauncherScript,
   collectForwardedTildeExpandSpec,
   readWslDistroConfig,
   recordWslGuestActivity,
@@ -52,6 +55,48 @@ import { writeVersionCache } from '../src/versions.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
 const BIN_PATH = path.join(REPO_ROOT, 'bin', 'hm.js');
+
+/**
+ * Execute the static WSL bridge launcher script with positional args from `buildWslBridgeSpawnArgs`,
+ * verifying the array carries the exact static launcher constant rather than reading the `-c` body
+ * back out of the mixed `spawnArgs` argv array.
+ */
+function runBridgeLauncher(
+  spawnArgs,
+  { checkPackageManagers = false, transformScript = null, bashExe = 'bash', ...spawnOpts } = {}
+) {
+  const scriptIdx = spawnArgs.indexOf('-c') + 1;
+  const expectedScript = getWslBridgeLauncherScript(checkPackageManagers);
+  assert.equal(spawnArgs[scriptIdx], expectedScript);
+  const script = typeof transformScript === 'function' ? transformScript(expectedScript) : expectedScript;
+  const scriptTail = spawnArgs.slice(scriptIdx + 2);
+  return spawnSync(bashExe, ['--noprofile', '--norc', '-c', script, '_', ...scriptTail], spawnOpts);
+}
+
+/**
+ * Synchronous `execCapture`-shaped bash runner for tests so test mocks never route `'bash'`
+ * through shared `captureSubprocess`.
+ */
+async function runCapturedBash(script, tailArgs = [], opts = {}) {
+  const maxStdoutBytes =
+    typeof opts.maxStdoutBytes === 'number' && opts.maxStdoutBytes > 0 ? opts.maxStdoutBytes : 1024 * 1024;
+  const res = spawnSync('bash', ['--noprofile', '--norc', '-c', script, '_', ...tailArgs], {
+    env: opts.env || process.env,
+    encoding: 'utf8',
+    timeout: opts.timeoutMs || 15000,
+    maxBuffer: Math.max(maxStdoutBytes * 2, 1024 * 1024),
+  });
+  const rawStdout = String(res.stdout || '');
+  const truncated = Buffer.byteLength(rawStdout, 'utf8') > maxStdoutBytes;
+  return {
+    code: Number.isInteger(res.status) ? res.status : -1,
+    stdout: truncated ? rawStdout.slice(0, maxStdoutBytes) : rawStdout,
+    stderr: String(res.stderr || ''),
+    error: res.error ? res.error.message : null,
+    aborted: false,
+    truncated,
+  };
+}
 
 function makeSandbox(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-638-'));
@@ -955,10 +1000,7 @@ test('#638 R1 P1#2: normalized /mnt/./c paths are blocked on host and WSL-side s
       checkPaths: ['/mnt/./c/does-not-exist/sub'],
       baseCwd: '',
     });
-    const scriptIdx = spawnArgs.indexOf('-c') + 1;
-    const script = spawnArgs[scriptIdx];
-    const scriptTail = spawnArgs.slice(scriptIdx + 2);
-    const bashRes = spawnSync('bash', ['--noprofile', '--norc', '-c', script, '_', ...scriptTail], {
+    const bashRes = runBridgeLauncher(spawnArgs, {
       env: { ...sb.env, HM_WSL_BRIDGE_PIPED: '1' },
       encoding: 'utf8',
     });
@@ -1053,10 +1095,8 @@ test('#638 R1 P2#4: WSL bridge launcher puts discovered off-PATH native node dir
   }
   const bashExe = ['/bin/bash', '/usr/bin/bash'].find((p) => fs.existsSync(p)) || 'bash';
   const spawnArgs = buildWslBridgeSpawnArgs('Ubuntu', ['hooks', '--json'], { offline: true, hostBinPath: '', piped: true });
-  const scriptIdx = spawnArgs.indexOf('-c') + 1;
-  const script = spawnArgs[scriptIdx];
-  const scriptTail = spawnArgs.slice(scriptIdx + 2);
-  const res = spawnSync(bashExe, ['--noprofile', '--norc', '-c', script, '_', ...scriptTail], {
+  const res = runBridgeLauncher(spawnArgs, {
+    bashExe,
     env: { HOME: sb.root, PATH: sysBin, HM_WSL_BRIDGE_PIPED: '1' },
     encoding: 'utf8',
   });
@@ -1114,10 +1154,8 @@ test('#638 R2 P1#3: custom non-/mnt Windows-backed mount (drvfs/9p) is blocked f
     checkPaths: [exportTarget],
     baseCwd: '',
   });
-  const scriptIdx = spawnArgs.indexOf('-c') + 1;
-  const script = spawnArgs[scriptIdx].replaceAll('/proc/mounts', fakeMounts);
-  const scriptTail = spawnArgs.slice(scriptIdx + 2);
-  const res = spawnSync('bash', ['--noprofile', '--norc', '-c', script, '_', ...scriptTail], {
+  const res = runBridgeLauncher(spawnArgs, {
+    transformScript: (s) => s.replaceAll('/proc/mounts', fakeMounts),
     env: { HOME: sb.root, PATH: '/usr/bin:/bin', HM_WSL_BRIDGE_PIPED: '1' },
     encoding: 'utf8',
   });
@@ -1432,10 +1470,8 @@ test('#638 R4 P1#4 & P1#7: buildWslProbeScript checks mount before running binar
   fs.writeFileSync(fakeMounts, `/dev/sda / ext4 rw 0 0\nC:\\\\ ${fs.realpathSync(winMountDir)} drvfs rw,noatime 0 0\n`);
 
   const spawnArgs = buildWslBridgeSpawnArgs('Ubuntu', ['hooks', '--json'], { offline: true, hostBinPath: '', piped: true });
-  const scriptIdx = spawnArgs.indexOf('-c') + 1;
-  const script = spawnArgs[scriptIdx].replaceAll('/proc/mounts', fakeMounts);
-  const scriptTail = spawnArgs.slice(scriptIdx + 2);
-  const res = spawnSync('bash', ['--noprofile', '--norc', '-c', script, '_', ...scriptTail], {
+  const res = runBridgeLauncher(spawnArgs, {
+    transformScript: (s) => s.replaceAll('/proc/mounts', fakeMounts),
     env: { HOME: sb.root, PATH: `${earlyDir}:${linuxBinDir}:/usr/bin:/bin`, HM_WSL_BRIDGE_PIPED: '1' },
     encoding: 'utf8',
     timeout: 15000,
@@ -1613,10 +1649,7 @@ test('#638 R5 P1#1-#5 & P2#6-#8: harness-mgr state dirs, fail-closed distro poli
       checkPaths: ['H:a/link/../win-link'],
       baseCwd: '',
     });
-    const scriptIdx = spawnArgs.indexOf('-c') + 1;
-    const script = spawnArgs[scriptIdx];
-    const scriptTail = spawnArgs.slice(scriptIdx + 2);
-    const res = spawnSync('bash', ['--noprofile', '--norc', '-c', script, '_', ...scriptTail], {
+    const res = runBridgeLauncher(spawnArgs, {
       env: { HOME: sb.root, PATH: '/usr/bin:/bin', HM_WSL_BRIDGE_PIPED: '1' },
       encoding: 'utf8',
       timeout: 15000,
@@ -1856,19 +1889,19 @@ test('#638 R7 P1#2, P2#5, P2#6: inaccessible config dir fails closed, 100 KiB co
   assert.match(String(truncRes.error), /truncated/i);
 
   if (process.platform === 'win32') return;
-  const { captureSubprocess } = await import('../src/subprocess.js');
   const sb = makeSandbox(t);
   const lockedDirs = [];
   try {
     // Helper that executes the real WSL_READ_CONFIG_SCRIPT inside bash with an optional login-profile banner
     const runRealConfigRead = (fakeHome, bannerPrefix = '') =>
       readWslDistroConfig('Ubuntu', {
-        wslExe: 'bash',
+        wslExe: 'C:\\Windows\\System32\\wsl.exe',
         execCapture: (_exe, args, opts) => {
           const scriptIdx = args.indexOf('-c') + 1;
+          assert.equal(args[scriptIdx], WSL_READ_CONFIG_SCRIPT);
           const nonce = args[args.length - 1];
-          const script = `${bannerPrefix}${args[scriptIdx]}`;
-          return captureSubprocess('bash', ['--noprofile', '--norc', '-c', script, '_', nonce], {
+          const script = `${bannerPrefix}${WSL_READ_CONFIG_SCRIPT}`;
+          return runCapturedBash(script, [nonce], {
             ...opts,
             env: { HOME: fakeHome, PATH: '/usr/bin:/bin', HM_WSL_BRIDGE_PIPED: '1' },
           });
@@ -2104,7 +2137,6 @@ test('#638 R7 P1#3 & P2#7: WSL pre-mutation backups on reinstall/update and sing
 
   // 5. Real runWslPreMutationBackup executes `backup create` inside an isolated WSL-like home (zero host mutations)
   if (process.platform !== 'win32') {
-    const { captureSubprocess } = await import('../src/subprocess.js');
     const sb = makeSandbox(t);
     const wslHome = path.join(sb.root, 'wsl-home');
     const hostBackupDir = path.join(sb.root, 'win-host-backups');
@@ -2118,17 +2150,18 @@ test('#638 R7 P1#3 & P2#7: WSL pre-mutation backups on reinstall/update and sing
     const hmBin = path.join(REPO_ROOT, 'bin', 'hm.js');
     const bakRes = await runWslPreMutationBackup({
       distroName: 'Ubuntu',
-      wslExe: 'bash',
+      wslExe: 'C:\\Windows\\System32\\wsl.exe',
       action: 'update',
       harnessIds: ['claude'],
       hostBinPath: hmBin,
       env: { HOME: wslHome, HM_BACKUP_DIR: hostBackupDir, PATH: `${nodeDir}:/usr/bin:/bin` },
       execCapture: (_exe, args, opts) => {
         const scriptIdx = args.indexOf('-c') + 1;
+        assert.equal(args[scriptIdx], WSL_PRE_MUTATION_BACKUP_SCRIPT);
         const forwarded = args.slice(scriptIdx + 2);
         // Print a noisy login banner with `{` before the backup launcher runs
-        const runner = `echo "Welcome {wsl-user}!"\n${args[scriptIdx]}`;
-        return captureSubprocess('bash', ['--noprofile', '--norc', '-c', runner, '_', ...forwarded], {
+        const runner = `echo "Welcome {wsl-user}!"\n${WSL_PRE_MUTATION_BACKUP_SCRIPT}`;
+        return runCapturedBash(runner, forwarded, {
           ...opts,
           env: { HOME: wslHome, PATH: `${nodeDir}:/usr/bin:/bin`, HM_WSL_BRIDGE_PIPED: '1' },
         });
@@ -2287,8 +2320,7 @@ test('#638 R8 P1#1-#4 & P2#5-#9 & P3#10: blank distro, physical --cwd, bridged i
     baseCwd: '~/winlink/..',
     checkPaths: ['H:~/winlink/..'],
   });
-  const physScriptIdx = physSpawnArgs.indexOf('-c') + 1;
-  const physRes = spawnSync('bash', ['--noprofile', '--norc', '-c', physSpawnArgs[physScriptIdx], '_', ...physSpawnArgs.slice(physScriptIdx + 2)], {
+  const physRes = runBridgeLauncher(physSpawnArgs, {
     env: { HOME: physHome, PATH: '/usr/bin:/bin', HM_WSL_BRIDGE_PIPED: '1' },
     encoding: 'utf8',
     timeout: 15000,
@@ -2299,6 +2331,7 @@ test('#638 R8 P1#1-#4 & P2#5-#9 & P3#10: blank distro, physical --cwd, bridged i
   // P1#3: bridged `hm install` runs npm destination checks BEFORE executing `hm`
   const badNpmDir = path.join(sb.root, 'bridged-bad-npm');
   fs.mkdirSync(badNpmDir, { recursive: true });
+  fs.writeFileSync(path.join(badNpmDir, 'node'), '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "v22.9.0"; exit 0; fi\nexit 0\n', { mode: 0o755 });
   fs.writeFileSync(path.join(badNpmDir, 'npm'), '#!/bin/sh\necho "/mnt/c/Users/dev/npm-global"\n', { mode: 0o755 });
   const installBridgeArgs = buildWslBridgeSpawnArgs('Ubuntu', ['install', 'util-ccusage'], {
     offline: true,
@@ -2306,14 +2339,22 @@ test('#638 R8 P1#1-#4 & P2#5-#9 & P3#10: blank distro, physical --cwd, bridged i
     piped: true,
     checkPackageManagers: true,
   });
-  const instScriptIdx = installBridgeArgs.indexOf('-c') + 1;
-  const instGuardRes = spawnSync('bash', ['--noprofile', '--norc', '-c', installBridgeArgs[instScriptIdx], '_', ...installBridgeArgs.slice(instScriptIdx + 2)], {
+  const instGuardRes = runBridgeLauncher(installBridgeArgs, {
+    checkPackageManagers: true,
     env: { HOME: sb.root, PATH: `${badNpmDir}:/usr/bin:/bin`, HM_WSL_BRIDGE_PIPED: '1' },
     encoding: 'utf8',
     timeout: 15000,
   });
   assert.equal(instGuardRes.status, 2);
   assert.match(instGuardRes.stderr, new RegExp(WSL_HOST_PATH_BLOCKED_SENTINEL));
+  const instGuardDiag = runBridgeLauncher(installBridgeArgs, {
+    checkPackageManagers: true,
+    env: { HOME: sb.root, PATH: `${badNpmDir}:/usr/bin:/bin`, HM_WSL_BRIDGE_PIPED: '0' },
+    encoding: 'utf8',
+    timeout: 15000,
+  });
+  assert.equal(instGuardDiag.status, 2);
+  assert.match(instGuardDiag.stderr, /\/mnt\/c\/Users\/dev\/npm-global/);
 
   // P1#4: pnpm effective store-dir check rejects Windows-backed store-dir and accepts Linux-native store-dir
   const badPnpmDir = path.join(sb.root, 'bad-pnpm');
@@ -2379,8 +2420,10 @@ test('#638 R8 P1#1-#4 & P2#5-#9 & P3#10: blank distro, physical --cwd, bridged i
     stderr: { write: () => {} },
     spawn: (_exe, args) => {
       const scriptIdx = args.indexOf('-c') + 1;
+      const expectedScript = getWslBridgeLauncherScript(false);
+      assert.equal(args[scriptIdx], expectedScript);
       const tail = args.slice(scriptIdx + 2);
-      const runner = `echo "Welcome to Ubuntu 24.04!"\necho "{banner}"\n${args[scriptIdx]}`;
+      const runner = `echo "Welcome to Ubuntu 24.04!"\necho "{banner}"\n${expectedScript}`;
       return spawn('bash', ['--noprofile', '--norc', '-c', runner, '_', ...tail], {
         env: { HOME: sb.root, PATH: `${bannerBinDir}:/usr/bin:/bin`, HM_WSL_BRIDGE_PIPED: '1' },
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -2623,8 +2666,7 @@ test('#638 R10 P1#1-#2 & P2#3-#6: cleanup root guard, env whitespace trimming, t
     baseCwd: '~/project',
     checkPaths: ['H:~/project'],
   });
-  const tildeIdx = tildeArgs.indexOf('-c') + 1;
-  const tildeRes = spawnSync('bash', ['--noprofile', '--norc', '-c', tildeArgs[tildeIdx], '_', ...tildeArgs.slice(tildeIdx + 2)], {
+  const tildeRes = runBridgeLauncher(tildeArgs, {
     env: { HOME: sb.root, PATH: `${tildeBin}:/usr/bin:/bin`, HM_WSL_BRIDGE_PIPED: '1' },
     encoding: 'utf8',
     timeout: 15000,
@@ -2641,8 +2683,7 @@ test('#638 R10 P1#1-#2 & P2#3-#6: cleanup root guard, env whitespace trimming, t
   fs.writeFileSync(path.join(newNodeDir, 'node'), '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "v22.9.0"; exit 0; fi\necho "GOOD_NODE22:$*"\n', { mode: 0o755 });
   fs.writeFileSync(path.join(newNodeDir, 'hm'), '#!/usr/bin/env node\n', { mode: 0o755 });
   const verArgs = buildWslBridgeSpawnArgs('Ubuntu', ['hooks', '--json'], { offline: true, hostBinPath: '', piped: true });
-  const verIdx = verArgs.indexOf('-c') + 1;
-  const verRes = spawnSync('bash', ['--noprofile', '--norc', '-c', verArgs[verIdx], '_', ...verArgs.slice(verIdx + 2)], {
+  const verRes = runBridgeLauncher(verArgs, {
     env: { HOME: sb.root, PATH: `${oldNodeDir}:${newNodeDir}:/usr/bin:/bin`, HM_WSL_BRIDGE_PIPED: '1' },
     encoding: 'utf8',
     timeout: 15000,
@@ -2801,8 +2842,8 @@ test('#638 R11 P1#1-#5 & P2#6-#9: mounted subtrees, finalized-PATH npm guard, ze
     piped: true,
     checkPackageManagers: true,
   });
-  const ordIdx = ordArgs.indexOf('-c') + 1;
-  const ordRes = spawnSync('bash', ['--noprofile', '--norc', '-c', ordArgs[ordIdx], '_', ...ordArgs.slice(ordIdx + 2)], {
+  const ordRes = runBridgeLauncher(ordArgs, {
+    checkPackageManagers: true,
     env: { HOME: sb.root, PATH: `${sys18Bin}:${nvm22Bin}:/usr/bin:/bin`, HM_WSL_BRIDGE_PIPED: '1' },
     encoding: 'utf8',
     timeout: 15000,
@@ -2842,8 +2883,7 @@ test('#638 R11 P1#1-#5 & P2#6-#9: mounted subtrees, finalized-PATH npm guard, ze
     checkPaths: ['H:~/report.md'],
     cmdName: 'doctor',
   });
-  const expIdx = expArgs.indexOf('-c') + 1;
-  const expRes = spawnSync('bash', ['--noprofile', '--norc', '-c', expArgs[expIdx], '_', ...expArgs.slice(expIdx + 2)], {
+  const expRes = runBridgeLauncher(expArgs, {
     env: { HOME: sb.root, PATH: `${expBin}:/usr/bin:/bin`, HM_WSL_BRIDGE_PIPED: '1' },
     encoding: 'utf8',
     timeout: 15000,
@@ -3242,8 +3282,7 @@ test('#638 R14: rule/skill mount guard, backup subdirs, current CLI precedence, 
     piped: true,
     cmdName: 'hooks',
   });
-  const prefIdx = prefArgs.indexOf('-c') + 1;
-  const prefRes = spawnSync('bash', ['--noprofile', '--norc', '-c', prefArgs[prefIdx], '_', ...prefArgs.slice(prefIdx + 2)], {
+  const prefRes = runBridgeLauncher(prefArgs, {
     env: { HOME: sb.root, PATH: `${prefDir}:/usr/bin:/bin`, HM_WSL_BRIDGE_PIPED: '1' },
     encoding: 'utf8',
     timeout: 15000,
@@ -3253,7 +3292,7 @@ test('#638 R14: rule/skill mount guard, backup subdirs, current CLI precedence, 
 
   // If host bin is unreachable, older guest hm lacking enforceBridgedWslInstallGuard is refused (exit 127)
   fs.writeFileSync(path.join(prefDir, 'wslpath'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
-  const oldGuestRes = spawnSync('bash', ['--noprofile', '--norc', '-c', prefArgs[prefIdx], '_', ...prefArgs.slice(prefIdx + 2)], {
+  const oldGuestRes = runBridgeLauncher(prefArgs, {
     env: { HOME: sb.root, PATH: `${prefDir}:/usr/bin:/bin`, HM_WSL_BRIDGE_PIPED: '1' },
     encoding: 'utf8',
     timeout: 15000,
@@ -3786,17 +3825,17 @@ test('#638 R18: skill-duplicate mount guard, npm _cacache/_logs guard, pip cache
     fs.writeFileSync(path.join(oldGuestRoot, 'src', 'backup.js'), '// legacy backup without WSL mount guard\n');
     const bakIsoHome = path.join(sb.root, 'bak-iso-home');
     fs.mkdirSync(bakIsoHome, { recursive: true });
-    const { captureSubprocess } = await import('../src/subprocess.js');
     // Without hostBinPath, legacy guest hm (lacking isPathOrSubtreeWindowsMountInWsl) must be refused (not run manual `hm backup create`)
     const refusedGuestBak = await runWslPreMutationBackup({
       distroName: 'Ubuntu',
-      wslExe: 'bash',
+      wslExe: 'C:\\Windows\\System32\\wsl.exe',
       action: 'update',
       harnessIds: ['claude'],
       hostBinPath: '',
       execCapture: async (_exe, args) => {
         const scriptIdx = args.indexOf('-c') + 1;
-        return captureSubprocess('bash', ['--noprofile', '--norc', '-c', args[scriptIdx], ...args.slice(scriptIdx + 1)], {
+        assert.equal(args[scriptIdx], WSL_PRE_MUTATION_BACKUP_SCRIPT);
+        return runCapturedBash(WSL_PRE_MUTATION_BACKUP_SCRIPT, args.slice(scriptIdx + 2), {
           env: { HOME: bakIsoHome, PATH: `${path.join(oldGuestRoot, 'bin')}:${path.dirname(process.execPath)}:/usr/bin:/bin`, HM_WSL_BRIDGE_PIPED: '1' },
           timeoutMs: 15000,
         });
@@ -4746,16 +4785,15 @@ test('#638 R28: guest policy preservation, Cargo TOML quote parsing, PE/MZ binar
     // Control runtime search directories so `/usr/bin/node` on Linux CI cannot satisfy `find_native_node`.
     const hmRanMarker = path.join(peHome, 'hm-ran');
     fs.writeFileSync(path.join(peBin, 'hm'), `#!/usr/bin/env node\nconsole.log("${hmRanMarker}");\n`, { mode: 0o755 });
-    const bridgeScriptIdx = bridgeNoNodeArgs.indexOf('-c') + 1;
-    const isolatedBridgeScript = bridgeNoNodeArgs[bridgeScriptIdx].replace(
-      ':/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin',
-      ''
-    );
-    const bridgePeRes = spawnSync(
-      '/bin/bash',
-      ['--noprofile', '--norc', '-c', isolatedBridgeScript, '_', ...bridgeNoNodeArgs.slice(bridgeScriptIdx + 2)],
-      { env: { HOME: peHome, PATH: peBin, HM_WSL_BRIDGE_PIPED: '1' }, encoding: 'utf8', timeout: 15000 }
-    );
+    const stripSysExtraPaths = (s) =>
+      s.replace(':/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin', '');
+    const bridgePeRes = runBridgeLauncher(bridgeNoNodeArgs, {
+      bashExe: '/bin/bash',
+      transformScript: stripSysExtraPaths,
+      env: { HOME: peHome, PATH: peBin, HM_WSL_BRIDGE_PIPED: '1' },
+      encoding: 'utf8',
+      timeout: 15000,
+    });
     assert.equal(bridgePeRes.status, 127, 'bridge must refuse PE node and guest hm when no verified native Node >= 20 exists');
     assert.match(bridgePeRes.stderr, new RegExp(WSL_BRIDGE_UNAVAILABLE_SENTINEL));
     assert.equal(fs.existsSync(hmRanMarker), false);
@@ -4763,11 +4801,13 @@ test('#638 R28: guest policy preservation, Cargo TOML quote parsing, PE/MZ binar
     const fallbackNodeBin = path.join(peHome, 'good-node-bin');
     fs.mkdirSync(fallbackNodeBin, { recursive: true });
     fs.symlinkSync(process.execPath, path.join(fallbackNodeBin, 'node'));
-    const fallbackHmRes = spawnSync(
-      '/bin/bash',
-      ['--noprofile', '--norc', '-c', isolatedBridgeScript, '_', ...bridgeNoNodeArgs.slice(bridgeScriptIdx + 2)],
-      { env: { HOME: peHome, PATH: `${peBin}:${fallbackNodeBin}`, HM_WSL_BRIDGE_PIPED: '1' }, encoding: 'utf8', timeout: 15000 }
-    );
+    const fallbackHmRes = runBridgeLauncher(bridgeNoNodeArgs, {
+      bashExe: '/bin/bash',
+      transformScript: stripSysExtraPaths,
+      env: { HOME: peHome, PATH: `${peBin}:${fallbackNodeBin}`, HM_WSL_BRIDGE_PIPED: '1' },
+      encoding: 'utf8',
+      timeout: 15000,
+    });
     assert.equal(fallbackHmRes.status, 0, `bridge should fall back past PE node to valid second native node: ${fallbackHmRes.stderr}`);
     assert.match(fallbackHmRes.stdout, new RegExp(hmRanMarker.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
     // Probe script also rejects PE codex and /mnt/c wrapper aider via is_safe_probe_exec

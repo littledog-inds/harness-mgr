@@ -688,7 +688,7 @@ const WSL_AUTO_BACKUP_NODE_SNIPPET = [
  * snapshots are scoped to the target harnesses with `pre-<action>` retention, falling back to
  * `hm backup create --json` only when a standalone binary has no `src/auto-backup.js`.
  */
-const WSL_PRE_MUTATION_BACKUP_SCRIPT = [
+export const WSL_PRE_MUTATION_BACKUP_SCRIPT = [
   'host_bin_win="$1"; shift',
   'bak_nonce="$1"; shift',
   'bak_action="$1"; shift',

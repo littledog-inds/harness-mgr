@@ -590,6 +590,12 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | `recordWslGuestActivity` | Appends one redacted CLI mutation record inside the target WSL distribution without modifying Windows host state. |
 | `runWslBridgeCommand` | Executes hm inside the target WSL distribution through authoritative wsl.exe with shell: false, isolated env, and zero Windows host mutations. |
 
+### [`src/wsl-pkg-guards.js`](../src/wsl-pkg-guards.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `runWslGuardBash` | Executes a read-only WSL package destination guard bash prelude with shell: false, timeout, and abort teardown. |
+
 ### [`src/wsl.js`](../src/wsl.js)
 
 | Symbol | Boundary |
