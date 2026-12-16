@@ -16,6 +16,7 @@ const CONFIG_RENAME_RETRY_DELAYS_MS = [10, 25, 50, 100, 200, 400];
 
 export const DEFAULT_CONFIG = {
   askAgent: null, // null = show the agent picker; or an installed agent id to hand off directly (#752)
+  troubleshootAllowWrite: true, // pass --allow-write to one-shot hm mcp-server during [a] troubleshooting (#1026)
   detectDesktopApps: true,
   icons: 'auto', // 'auto' | 'nerd' | 'unicode' | 'ascii'
   theme: 'copper-slate', // e.g. 'catppuccin-mocha', 'tokyo-night', 'gruvbox-dark', 'nord', 'dracula', 'system'
@@ -215,6 +216,7 @@ export const CONFIG_KEY_REGISTRY = Object.freeze([
   Object.freeze({ name: 'github-token', aliases: Object.freeze(['usegithubtoken', 'use-github-token', 'githubtoken']), configPath: 'useGithubToken', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'registry', aliases: Object.freeze(['registryurl']), configPath: 'registryUrl', kind: 'url', values: Object.freeze(['default', 'off']) }),
   Object.freeze({ name: 'ask-agent', aliases: Object.freeze(['askagent']), configPath: 'askAgent', kind: 'enum', values: Object.freeze(['prompt', ...ASK_AGENT_IDS]) }),
+  Object.freeze({ name: 'troubleshoot-allow-write', aliases: Object.freeze(['troubleshootallowwrite']), configPath: 'troubleshootAllowWrite', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'pin', aliases: Object.freeze([]), configPath: 'pinnedVersions', kind: 'pin', values: Object.freeze([]) }),
   Object.freeze({ name: 'ignore', aliases: Object.freeze(['ignored']), configPath: 'ignoredHarnesses', kind: 'ignore', values: Object.freeze([]) }),
   Object.freeze({ name: 'pinned-skill-overrides', aliases: Object.freeze(['skill-pins']), configPath: 'pinnedSkillOverrides', kind: 'action', values: Object.freeze(['clear', 'remove']) }),
@@ -570,8 +572,7 @@ export function normalizeConfig(raw) {
   return {
     ...defaults,
     ...cleaned,
-    detectDesktopApps:
-      typeof cleaned.detectDesktopApps === 'boolean' ? cleaned.detectDesktopApps : defaults.detectDesktopApps,
+    detectDesktopApps: typeof cleaned.detectDesktopApps === 'boolean' ? cleaned.detectDesktopApps : defaults.detectDesktopApps,
     icons: normalizeIconConfig(cleaned.icons),
     theme: normalizeThemeId(cleaned.theme),
     noColor: typeof cleaned.noColor === 'boolean' ? cleaned.noColor : defaults.noColor,
@@ -582,15 +583,10 @@ export function normalizeConfig(raw) {
     registryUrl: normalizeRegistryUrl(cleaned.registryUrl),
     askAgent: normalizeAskAgent(cleaned.askAgent),
     discoverLimitPerCategory: normalizeDiscoverLimit(cleaned.discoverLimitPerCategory),
-    discoverCategoryBreakdown:
-      typeof cleaned.discoverCategoryBreakdown === 'boolean'
-        ? cleaned.discoverCategoryBreakdown
-        : defaults.discoverCategoryBreakdown,
+    discoverCategoryBreakdown: typeof cleaned.discoverCategoryBreakdown === 'boolean' ? cleaned.discoverCategoryBreakdown : defaults.discoverCategoryBreakdown,
     mouse: typeof cleaned.mouse === 'boolean' ? cleaned.mouse : defaults.mouse,
-    keepLatestOldBackup:
-      typeof cleaned.keepLatestOldBackup === 'boolean' ? cleaned.keepLatestOldBackup : defaults.keepLatestOldBackup,
-    autoBackupEnabled:
-      typeof cleaned.autoBackupEnabled === 'boolean' ? cleaned.autoBackupEnabled : defaults.autoBackupEnabled,
+    keepLatestOldBackup: typeof cleaned.keepLatestOldBackup === 'boolean' ? cleaned.keepLatestOldBackup : defaults.keepLatestOldBackup,
+    autoBackupEnabled: typeof cleaned.autoBackupEnabled === 'boolean' ? cleaned.autoBackupEnabled : defaults.autoBackupEnabled,
     autoBackupIntervalHours:
       Number.isFinite(cleaned.autoBackupIntervalHours) &&
       Number(cleaned.autoBackupIntervalHours) >= 1 &&
@@ -601,20 +597,16 @@ export function normalizeConfig(raw) {
     density: normalizeDensity(cleaned.density),
     reducedMotion: typeof cleaned.reducedMotion === 'boolean' ? cleaned.reducedMotion : defaults.reducedMotion,
     showWhatsNew: typeof cleaned.showWhatsNew === 'boolean' ? cleaned.showWhatsNew : defaults.showWhatsNew,
-    bugReportEnabled:
-      typeof cleaned.bugReportEnabled === 'boolean' ? cleaned.bugReportEnabled : defaults.bugReportEnabled,
+    bugReportEnabled: typeof cleaned.bugReportEnabled === 'boolean' ? cleaned.bugReportEnabled : defaults.bugReportEnabled,
+    troubleshootAllowWrite: typeof cleaned.troubleshootAllowWrite === 'boolean' ? cleaned.troubleshootAllowWrite : defaults.troubleshootAllowWrite,
     // Kill-switch: only an absent or literal `true` value enables, so a typo like "false" stays off.
     remoteControlEnabled: cleaned.remoteControlEnabled === undefined || cleaned.remoteControlEnabled === true,
-    activityLogEnabled:
-      typeof cleaned.activityLogEnabled === 'boolean' ? cleaned.activityLogEnabled : defaults.activityLogEnabled,
-    errorJournalEnabled:
-      typeof cleaned.errorJournalEnabled === 'boolean' ? cleaned.errorJournalEnabled : defaults.errorJournalEnabled,
+    activityLogEnabled: typeof cleaned.activityLogEnabled === 'boolean' ? cleaned.activityLogEnabled : defaults.activityLogEnabled,
+    errorJournalEnabled: typeof cleaned.errorJournalEnabled === 'boolean' ? cleaned.errorJournalEnabled : defaults.errorJournalEnabled,
     autoSyncSkills: typeof cleaned.autoSyncSkills === 'boolean' ? cleaned.autoSyncSkills : defaults.autoSyncSkills,
     environmentId: normalizeEnvironmentId(cleaned.environmentId),
-    shareEnvironmentId:
-      typeof cleaned.shareEnvironmentId === 'boolean' ? cleaned.shareEnvironmentId : defaults.shareEnvironmentId,
-    shareSystemInfo:
-      typeof cleaned.shareSystemInfo === 'boolean' ? cleaned.shareSystemInfo : defaults.shareSystemInfo,
+    shareEnvironmentId: typeof cleaned.shareEnvironmentId === 'boolean' ? cleaned.shareEnvironmentId : defaults.shareEnvironmentId,
+    shareSystemInfo: typeof cleaned.shareSystemInfo === 'boolean' ? cleaned.shareSystemInfo : defaults.shareSystemInfo,
     lastSeenVersion: normalizeLastSeenVersion(cleaned.lastSeenVersion),
     advisorDecisions: normalizeAdvisorDecisions(cleaned.advisorDecisions),
     advisorLastReviewedVersion: normalizeAdvisorVersion(cleaned.advisorLastReviewedVersion),

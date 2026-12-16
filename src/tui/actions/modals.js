@@ -7,6 +7,44 @@ import { getTabId, getTopActiveModal } from '../state.js';
 import { getListForTab } from '../lists.js';
 import { loadPersistedActivity } from './activity.js';
 
+export function buildModalTroubleshootContext(m, appVersion, originCwd = process.cwd()) {
+  return {
+    trigger: 'run-modal',
+    triggerScope: 'host',
+    originCwd,
+    title: m?.title || 'Command Output',
+    commandLabel: m?.commandLabel || null,
+    ok: m?.running ? undefined : m?.ok,
+    cancelled: Boolean(m?.cancelled),
+    exitCode: Number.isInteger(m?.exitCode) ? m.exitCode : null,
+    signal: m?.signal || null,
+    truncatedHead: Boolean(m?.truncatedHead),
+    lines: Array.isArray(m?.lines) ? m.lines : [],
+    appVersion,
+    platform: process.platform,
+    arch: process.arch,
+    nodeVersion: process.version,
+  };
+}
+
+export function buildTextModalTroubleshootContext(tm, appVersion, originCwd = process.cwd()) {
+  return {
+    trigger: 'text-modal',
+    triggerScope: 'host',
+    originCwd,
+    title: tm?.title || 'Details',
+    commandLabel: tm?.url || null,
+    ok: typeof tm?.title === 'string' && tm.title.startsWith('Error') ? false : undefined,
+    cancelled: false,
+    exitCode: null,
+    lines: Array.isArray(tm?.lines) ? tm.lines : [],
+    appVersion,
+    platform: process.platform,
+    arch: process.arch,
+    nodeVersion: process.version,
+  };
+}
+
 /**
  * Modal bundles, text/detail popups, notices, sessions, release notes, and the command palette.
  * @param {{ state: any, runtime: any, services: any, core: any, actions: Record<string, any> }} ctx Shared TUI context; `actions` is the late-bound aggregate of every action controller.
@@ -261,6 +299,8 @@ export function createModalActions(ctx) {
   return {
     buildModalBundle,
     buildTextModalBundle,
+    buildModalTroubleshootContext: (m) => buildModalTroubleshootContext(m, state.appVersion),
+    buildTextModalTroubleshootContext: (tm) => buildTextModalTroubleshootContext(tm, state.appVersion),
     openReleaseNotesModal,
     openSessionsMenu,
     showErrorDetails,

@@ -277,6 +277,9 @@ Wait until the remote TUI finishes loading and busy work
 .B \-\-include\-manual
 Let `backup prune` remove old manual snapshots too (pinned ones are always kept)
 .TP
+.B \-\-json\-stdin
+Read a bounded JSON payload from stdin (for hm troubleshoot\-report)
+.TP
 .B \-\-keep\-package
 Uninstall an MCP server from harness configs only; keep its npm/uv package installed
 .TP
@@ -398,7 +401,7 @@ Comma\-separated statusline segments for `hm statusline sync` or `render`: model
 Ask before filing each error on `hm errors upload` (interactive only)
 .TP
 .B \-\-session
-Target a local remote session descriptor JSON file (<path>, for hm remote) or launch in a new multiplexer session (for hm launch)
+Target a local remote session descriptor JSON file (<path>, for hm remote), a troubleshooting session workspace (<dir>, for hm mcp\-server / hm troubleshoot\-report), or launch in a new multiplexer session (for hm launch)
 .TP
 .B \-\-session\-file
 Target a local remote session descriptor JSON file (<path>, unambiguous alias for \-\-session on hm remote)
@@ -603,7 +606,7 @@ Generate opt\-in shell completion scripts for pwsh (alias: powershell), bash, zs
 .br
 \ \ hm completion fish
 .TP
-.B hm config [show|view|density|theme|no\-color|color|osc\-progress|desktop|icons|mouse|reduced\-motion|whats\-new|bug\-report|auto\-backup|remote\-control|activity\-log|error\-journal|auto\-sync\-skills|env\-id|share\-env\-id|system\-info|keep\-backup|discover\-limit|discover\-categories|timeout|offline|github\-token|registry|pin|ignore|ask\-agent|pinned\-skill\-overrides|ui.<key>|ui.tabs.<tab>|reset|purge] [args...]
+.B hm config [show|view|density|theme|no\-color|color|osc\-progress|desktop|icons|mouse|reduced\-motion|whats\-new|bug\-report|troubleshoot\-allow\-write|auto\-backup|remote\-control|activity\-log|error\-journal|auto\-sync\-skills|env\-id|share\-env\-id|system\-info|keep\-backup|discover\-limit|discover\-categories|timeout|offline|github\-token|registry|pin|ignore|ask\-agent|pinned\-skill\-overrides|ui.<key>|ui.tabs.<tab>|reset|purge] [args...]
 View, edit, reset, or purge harness\-mgr configuration
 .br
 \fBOptions:\fR \-\-json, \-\-yes, \-y, \-\-force, \-f
@@ -914,16 +917,18 @@ List MCP servers, show cross\-harness sync matrix, or sync non\-secret MCP defin
 .br
 \ \ hm mcp \-\-json
 .TP
-.B hm mcp\-server [\-\-allow\-write]
+.B hm mcp\-server [\-\-allow\-write] [\-\-session <dir>]
 Start a secret\-redacted local stdio MCP server (JSON\-RPC 2.0); read\-only unless \-\-allow\-write is passed
 .br
-\fBOptions:\fR \-\-allow\-write
+\fBOptions:\fR \-\-allow\-write, \-\-session
 .br
 \fBExamples:\fR
 .br
 \ \ hm mcp\-server
 .br
 \ \ hm mcp\-server \-\-allow\-write
+.br
+\ \ hm mcp\-server \-\-session /path/to/session
 .TP
 .B hm ps [\-\-plain|\-\-json]
 Show live running AI harnesses, desktop apps, live mux agent panes, and WSL2 RAM usage
@@ -1215,6 +1220,19 @@ List harness statuslines (Claude Code, Codex, Gemini CLI, OpenCode, Hermes), syn
 \ \ hm statusline sync \-\-segments model,context,git\-branch \-\-targets claude,codex
 .br
 \ \ hm statusline render \-\-segments model,context,cwd
+.TP
+.B hm troubleshoot\-report <bug|fix|recheck> [\-\-json\-stdin] [\-\-session <dir>] [\-\-title <text>] [\-\-description <text>] [\-\-json]
+Queue a redacted bug draft, field\-fix report, or Doctor recheck into an active hm troubleshooting session (CLI fallback for non\-MCP agents)
+.br
+\fBOptions:\fR \-\-json\-stdin, \-\-session, \-\-title, \-\-description, \-\-json
+.br
+\fBExamples:\fR
+.br
+\ \ hm troubleshoot\-report recheck \-\-session /path/to/session
+.br
+\ \ hm troubleshoot\-report bug \-\-json\-stdin
+.br
+\ \ hm troubleshoot\-report fix \-\-json\-stdin
 .TP
 .B hm undo [ref] [\-\-harness <id>] [\-\-action <type>] [\-\-path <path>] [\-\-cwd <dir>] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-json]
 Roll back the latest pre\-op backup snapshot (alias for `hm backup rollback`), including hm\-managed symlinks

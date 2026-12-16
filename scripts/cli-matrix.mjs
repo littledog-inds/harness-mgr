@@ -2681,6 +2681,7 @@ export const FLAG_COVERAGE_SKIPS = Object.freeze({
   '--apply': '`hm update --apply` replaces the installed hm',
   '--open': 'the flag opens the default browser on the host',
   '--gh': 'the flag files a real GitHub issue through the host `gh` login',
+  '--json-stdin': 'reads a JSON payload from stdin inside an active hm troubleshooting session (covered by test/cli-troubleshoot-report.test.js)',
 });
 
 /**

@@ -48,6 +48,7 @@ Inspect active values with `hm config` and update them via `hm config <key> <val
 | `viewMode` | `"simple"` | Default TUI preset (`"simple"` or `"full"`) |
 | `density` | `"comfortable"` | Table row density (`"comfortable"` or `"compact"`) |
 | `askAgent` | `null` | Agent that Doctor **Ask Agent** `[a]` hands off to without the picker: `claude`, `codex`, `opencode`, `agy`, `hermes`, `gemini`, `aider`, or `pi`. `null` shows the picker. If the agent is not installed, the picker opens with a notice. Set it with `hm config ask-agent <id\|prompt>`, in Settings, or with the picker's "Set chosen agent as default" toggle. |
+| `troubleshootAllowWrite` | `true` | Pass `--allow-write` to one-shot `hm mcp-server` instances launched by TUI `[a]` troubleshooting sessions (`hm config troubleshoot-allow-write <on\|off>`). Always forced `false` in read-only remote-control mode; global `hm mcp-server` remains strictly argv-gated. |
 | `theme` | `"copper-slate"` | Active built-in or custom theme ID |
 | `noColor` | `false` | Persist no-color mode (`hm config no-color <on\|off>` or `hm config color <auto\|off>`; overridden by `--color`/`FORCE_COLOR`) |
 | `icons` | `"auto"` | Icon pack (`"auto"`, `"nerd"`, `"unicode"`, or `"ascii"`) |

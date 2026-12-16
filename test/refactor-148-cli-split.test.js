@@ -153,6 +153,7 @@ test('#148: src/cli/* has zero circular imports and shared.js stays free of heav
     'skills-split.js',
     'status.js',
     'statusline.js',
+    'troubleshoot-report.js',
     'uninstall.js',
     'update-node.js',
     'update-plan.js',

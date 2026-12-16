@@ -428,6 +428,7 @@ export const STATIC_ONLY_COMMAND_REASONS = Object.freeze({
   config: 'changes hm config',
   registry: 'replaces the Discover registry cache over the network',
   errors: 'files GitHub issues or changes the local error journal',
+  'troubleshoot-report': 'enqueues events into an active troubleshooting session outbox (requires active session and stdin payload)',
 });
 
 /**

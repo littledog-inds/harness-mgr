@@ -16,6 +16,21 @@ import {
   validateSafeCwd,
 } from './detect.js';
 
+const ALLOWED_PANE_ENV_KEYS = new Set(['HM_TROUBLESHOOT_SESSION_ACTIVE', 'HM_TROUBLESHOOT_SESSION_DIR', 'HM_CACHE_DIR']);
+
+function collectSafePaneEnvEntries(paneEnv) {
+  if (!paneEnv || typeof paneEnv !== 'object') return [];
+  /** @type {Array<[string, string]>} */
+  const out = [];
+  for (const [k, v] of Object.entries(paneEnv)) {
+    if (!ALLOWED_PANE_ENV_KEYS.has(k) || typeof v !== 'string') continue;
+    const trimmed = v.trim();
+    if (!trimmed || /[\0\r\n]/.test(trimmed)) continue;
+    out.push([k, trimmed]);
+  }
+  return out;
+}
+
 /**
  * Build validated rex argv for launching a command in a split block, new window, or new session.
  * Every mode uses `--shell=none`, so Rex starts the command directly and no shell startup file
@@ -30,6 +45,7 @@ import {
  *   cwd?: string | null,
  *   mode?: 'split' | 'window' | 'session',
  *   safePath?: string | null,
+ *   paneEnv?: Record<string, string> | null,
  *   anchorBlock?: string | null,
  *   direction?: 'right' | 'down',
  * }} params
@@ -62,6 +78,9 @@ export function buildRexLaunchArgs(params) {
 
   if (safePath) {
     argv.push('--env', `PATH=${safePath}`);
+  }
+  for (const [k, v] of collectSafePaneEnvEntries(params.paneEnv)) {
+    argv.push('--env', `${k}=${v}`);
   }
   if (cwd) {
     argv.push('--cwd', cwd);
@@ -208,6 +227,7 @@ export async function launchRex(cmd, args = [], opts = {}) {
     cwd: opts.cwd ?? null,
     mode,
     safePath: typeof opts.safePath === 'string' ? opts.safePath : buildSafeMuxPath(opts),
+    paneEnv: opts.paneEnv ?? null,
     anchorBlock: typeof opts.anchorBlock === 'string' ? opts.anchorBlock : (env?.REX_BLOCK ?? null),
     direction: opts.direction,
   });

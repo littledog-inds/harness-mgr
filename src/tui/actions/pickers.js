@@ -7,6 +7,7 @@ import {
 } from '../troubleshoot.js';
 import { sanitizeText } from '../../ansi.js';
 import { planHmShadowedFix } from '../../doctor-fixers.js';
+import { buildOriginWorkspaceMaskers } from '../../troubleshoot-context.js';
 import { getTabId, getTopActiveModal } from '../state.js';
 
 export function formatSafeAgentName(agent) {
@@ -74,7 +75,14 @@ export function createPickerActions(ctx) {
     // Capture the originating tab (and, for Doctor handoffs, the finding key) BEFORE the async clipboard
     // copy so a picker for a finding the user already navigated away from is discarded.
     const sourceTab = state.tab;
-    const { sourceItemKey, forcePicker = false, ...shortPromptOpts } = promptOpts || {};
+    const { sourceItemKey, forcePicker = false, troubleshootContext = null, ...shortPromptOpts } = promptOpts || {};
+    const maskOriginCwd = troubleshootContext?.originCwd || process.cwd();
+    const originMaskers = buildOriginWorkspaceMaskers(maskOriginCwd);
+    const safeBundle =
+      typeof bundle === 'string' && originMaskers.length > 0
+        ? originMaskers.reduce((acc, re) => acc.replace(re, '<workspace>'), bundle)
+        : bundle;
+    const launchExtra = troubleshootContext ? { troubleshootContext } : {};
     const hasSourceItemKey = sourceItemKey !== undefined;
     const isSourceStillActive = () => {
       if (state.tab !== sourceTab) return false;
@@ -84,13 +92,13 @@ export function createPickerActions(ctx) {
     const openRedactedBundleModal = () => {
       state.textModal = {
         title: 'Redacted Troubleshooting Bundle',
-        lines: String(bundle || '').split('\n'),
+        lines: String(safeBundle || '').split('\n'),
         scrollOffset: 0,
       };
       render();
     };
 
-    copyTextToClipboard(bundle, {
+    copyTextToClipboard(safeBundle, {
       pendingMessage: 'Copying redacted bundle…',
       onResult: (copied) => {
         if (runtime.exited || runtime.tuiSuspended || state.modal !== sourceModal || state.textModal !== sourceTextModal) return;
@@ -120,7 +128,7 @@ export function createPickerActions(ctx) {
           if (configuredId) {
             const preferred = agents.find((a) => a.id === configuredId);
             if (preferred && (copied || !preferred.usesClipboardOnly)) {
-              launchTroubleshootingAgent(preferred, bundle, shortPrompt, { copied });
+              launchTroubleshootingAgent(preferred, safeBundle, shortPrompt, { copied, ...launchExtra });
               return;
             }
             if (!preferred) {
@@ -146,7 +154,7 @@ export function createPickerActions(ctx) {
             subtitle: 'Clipboard unavailable — choose a prompt-capable agent or view redacted bundle',
             agents: promptAgents,
             hintFor: () => 'interactive · short prompt (no clipboard)',
-            launchFor: (agent) => launchTroubleshootingAgent(agent, bundle, shortPrompt, { copied: false }),
+            launchFor: (agent) => launchTroubleshootingAgent(agent, safeBundle, shortPrompt, { copied: false, ...launchExtra }),
             extra: [{ label: 'View redacted bundle', hint: 'copy manually from modal', run: openRedactedBundleModal }],
           });
           return;
@@ -160,7 +168,7 @@ export function createPickerActions(ctx) {
           agents,
           hintFor: (agent) =>
             agent.usesClipboardOnly ? `interactive · ${pastePickerKeys} paste` : `prompt + ${pastePickerKeys} paste`,
-          launchFor: (agent) => launchTroubleshootingAgent(agent, bundle, shortPrompt, { copied: true }),
+          launchFor: (agent) => launchTroubleshootingAgent(agent, safeBundle, shortPrompt, { copied: true, ...launchExtra }),
         });
       },
     });

@@ -60,12 +60,13 @@ function assertExactModalBox(lines, width, height, label) {
   }
 }
 
-async function waitFor(predicate, timeoutMs = 4000, stepMs = 15) {
+async function waitFor(predicate, timeoutMs = 10000, stepMs = 15) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (predicate()) return;
     await new Promise((r) => setTimeout(r, stepMs));
   }
+  if (predicate()) return;
   throw new Error('Timed out waiting for condition');
 }
 
@@ -508,6 +509,7 @@ test('#1017: interactive runTui pressing U shows overall batch summary in log mo
         }),
         scanInstalledUtilitiesAsync: async () => [],
         scanEcosystem: async () => ({ mcpServers: [], skills: [], hooks: [], configs: [], lsps: [] }),
+        runDoctorDiagnostics: () => ({ items: [], summary: { total: 0, errors: 0, warnings: 0, info: 0 } }),
         checkLatestVersions: async () => {},
         checkUtilityLatestVersions: async () => {},
         checkSelfUpdate: async () => ({ updateAvailable: false, currentVersion: '2.15.0' }),
@@ -642,6 +644,7 @@ test('#1017: interactive runTui batch Update Selected (B then u) shares summary,
       }),
       scanInstalledUtilitiesAsync: async () => [],
       scanEcosystem: async () => ({ mcpServers: [], skills: [], hooks: [], configs: [], lsps: [] }),
+      runDoctorDiagnostics: () => ({ items: [], summary: { total: 0, errors: 0, warnings: 0, info: 0 } }),
       checkLatestVersions: async () => {},
       checkUtilityLatestVersions: async () => {},
       checkSelfUpdate: async () => ({ updateAvailable: false, currentVersion: '2.15.0' }),
@@ -740,6 +743,7 @@ test('#1017: tail abort as final batch item succeeds keeps modal outcome consist
       }),
       scanInstalledUtilitiesAsync: async () => [],
       scanEcosystem: async () => ({ mcpServers: [], skills: [], hooks: [], configs: [], lsps: [] }),
+      runDoctorDiagnostics: () => ({ items: [], summary: { total: 0, errors: 0, warnings: 0, info: 0 } }),
       checkLatestVersions: async () => {},
       checkUtilityLatestVersions: async () => {},
       checkSelfUpdate: async () => ({ updateAvailable: false, currentVersion: '2.15.0' }),

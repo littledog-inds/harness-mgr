@@ -262,9 +262,12 @@ test('#130: Troubleshoot Picker modal and pre-handoff banner explicitly prompt p
       assert.ok(bannerIdx > altExitIdx, `Pre-handoff banner must appear after leaving alt screen and before spawn:\n${outAtSpawn}`);
       assert.ok(!outAtSpawn.slice(altExitIdx).includes('\x1b[31m'), 'Pre-handoff banner must not pass raw ANSI from agent name');
 
-      assert.equal(capturedArgs.length, 1, 'Positional agent must receive short prompt argument');
-      assert.ok(capturedArgs[0].includes(expectedKey), `Short prompt arg must include ${expectedKey}: ${capturedArgs[0]}`);
-      assert.ok(!capturedArgs[0].includes('sk-ant-leakedtoken'), 'Short prompt arg must never embed untrusted modal lines');
+      const promptArg = capturedArgs[capturedArgs.length - 1];
+      assert.equal(capturedArgs.length, 4, 'Claude must pass --mcp-config <path> -- <prompt>');
+      assert.equal(capturedArgs[0], '--mcp-config', 'Claude must receive one-shot --mcp-config for the isolated sandbox');
+      assert.equal(capturedArgs[2], '--', 'Claude must separate variadic --mcp-config from positional prompt with --');
+      assert.ok(promptArg.includes(expectedKey), `Short prompt arg must include ${expectedKey}: ${promptArg}`);
+      assert.ok(!capturedArgs.join(' ').includes('sk-ant-leakedtoken'), 'Short prompt arg must never embed untrusted modal lines');
 
       ctl.exit(0);
       await ctl.waitForExit();
@@ -337,8 +340,9 @@ test('#130: Troubleshoot Picker modal and pre-handoff banner explicitly prompt p
         outAtSpawn.includes('[hm] Clipboard unavailable — short prompt passed directly. Exit Claude Code to return to hm.'),
         `Expected clipboard-unavailable banner, got:\n${outAtSpawn}`
       );
-      assert.equal(capturedArgs.length, 1);
-      assert.ok(!capturedArgs[0].includes('in my clipboard'));
+      const promptArg2 = capturedArgs[capturedArgs.length - 1];
+      assert.ok(capturedArgs.length >= 1);
+      assert.ok(!promptArg2.includes('in my clipboard'));
 
       ctl.exit(0);
       await ctl.waitForExit();

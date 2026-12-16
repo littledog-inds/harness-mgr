@@ -50,6 +50,8 @@ export function createTuiActions({ state, runtime, services, core }) {
   return {
     buildModalBundle: actions.buildModalBundle,
     buildTextModalBundle: actions.buildTextModalBundle,
+    buildModalTroubleshootContext: actions.buildModalTroubleshootContext,
+    buildTextModalTroubleshootContext: actions.buildTextModalTroubleshootContext,
     openTroubleshootAgentPicker: actions.openTroubleshootAgentPicker,
     openDedupePicker: actions.openDedupePicker,
     openHmShadowedPicker: actions.openHmShadowedPicker,

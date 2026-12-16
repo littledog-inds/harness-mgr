@@ -27,15 +27,18 @@ export function loadErrorInbox(opts = {}) {
  * @param {unknown} errorTabCount
  * @param {number} room Cells left for the title after the right-hand label and the border padding.
  * @param {string} sep
+ * @param {string} [baseTitle='Bug Report Preview']
  * @returns {string}
  */
-export function renderReportTabTitle(errorTabCount, room, sep) {
+export function renderReportTabTitle(errorTabCount, room, sep, baseTitle = 'Bug Report Preview') {
   const count = Math.max(0, Math.floor(Number(errorTabCount) || 0));
-  const full = c.bold(theme.accent('Bug Report Preview'));
+  const label = typeof baseTitle === 'string' && baseTitle.trim() ? baseTitle : 'Bug Report Preview';
+  const shortLabel = label === 'Field Fix / Rule Improvement' ? 'Field Fix' : 'Bug Report';
+  const full = c.bold(theme.accent(label));
   if (count === 0) return full;
   const candidates = [
     `${full} ${theme.muted(sep)} ${theme.muted(`Tab: Recorded Errors (${count})`)}`,
-    `${c.bold(theme.accent('Bug Report'))} ${theme.muted(sep)} ${theme.muted(`Tab: Errors (${count})`)}`,
+    `${c.bold(theme.accent(shortLabel))} ${theme.muted(sep)} ${theme.muted(`Tab: Errors (${count})`)}`,
     theme.muted(`Tab: Errors (${count})`),
   ];
   return candidates.find((t) => visibleLength(t) <= room) || candidates[candidates.length - 1];

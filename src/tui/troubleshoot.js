@@ -1,7 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { redactSensitiveOutput } from '../redaction.js';
 import { buildRedactedDoctorHandoffPrompt } from '../doctor-tier3.js';
+import {
+  TROUBLESHOOT_CONTEXT_MAX_BYTES,
+  TROUBLESHOOT_MCP_SERVER_NAME,
+} from '../troubleshoot-session.js';
+import { buildOriginWorkspaceMaskers } from '../troubleshoot-context.js';
 import {
   buildSafeCmdBatchArgs,
   resolveWindowsCmdExe,
@@ -30,17 +36,191 @@ export {
 } from '../safe-env.js';
 
 const TROUBLESHOOT_AGENT_DEFS = Object.freeze([
-  { id: 'claude', defaultName: 'Claude Code', defaultCmd: 'claude', promptMode: 'positional' },
-  { id: 'codex', defaultName: 'OpenAI Codex CLI', defaultCmd: 'codex', promptMode: 'positional' },
-  { id: 'opencode', defaultName: 'OpenCode', defaultCmd: 'opencode', promptMode: 'interactive' },
-  { id: 'agy', defaultName: 'Antigravity CLI', defaultCmd: 'agy', promptMode: 'interactive' },
-  { id: 'hermes', defaultName: 'Hermes Agent', defaultCmd: 'hermes', promptMode: 'interactive' },
-  { id: 'gemini', defaultName: 'Gemini CLI', defaultCmd: 'gemini', promptMode: 'interactive' },
-  { id: 'aider', defaultName: 'Aider', defaultCmd: 'aider', promptMode: 'interactive' },
-  { id: 'pi', defaultName: 'Pi Coding Agent', defaultCmd: 'pi', promptMode: 'interactive' },
+  { id: 'claude', defaultName: 'Claude Code', defaultCmd: 'claude', promptMode: 'positional', mcpMode: 'mcp-config-flag' },
+  { id: 'codex', defaultName: 'OpenAI Codex CLI', defaultCmd: 'codex', promptMode: 'positional', mcpMode: 'codex-config-override' },
+  { id: 'opencode', defaultName: 'OpenCode', defaultCmd: 'opencode', promptMode: 'flag', promptFlag: '--prompt', mcpMode: 'global-cwd' },
+  { id: 'agy', defaultName: 'Antigravity CLI', defaultCmd: 'agy', promptMode: 'flag', promptFlag: '--prompt-interactive', mcpMode: 'global-cwd' },
+  { id: 'hermes', defaultName: 'Hermes Agent', defaultCmd: 'hermes', promptMode: 'interactive', mcpMode: 'global-cwd' },
+  { id: 'gemini', defaultName: 'Gemini CLI', defaultCmd: 'gemini', promptMode: 'flag', promptFlag: '--prompt-interactive', mcpMode: 'global-cwd' },
+  { id: 'aider', defaultName: 'Aider', defaultCmd: 'aider', promptMode: 'interactive', mcpMode: 'cli-fallback' },
+  { id: 'pi', defaultName: 'Pi Coding Agent', defaultCmd: 'pi', promptMode: 'interactive', mcpMode: 'cli-fallback' },
 ]);
 
 const TROUBLESHOOT_AGENT_MAP = new Map(TROUBLESHOOT_AGENT_DEFS.map((d, idx) => [d.id, { ...d, rank: idx }]));
+const HERDR_PLAIN_WINDOWS_TOKEN_RE = /^[A-Za-z0-9_@+=:,./\\-]+$/;
+const HM_BIN_PATH = fileURLToPath(new URL('../../bin/hm.js', import.meta.url));
+
+/**
+ * Format a string literal for a TOML `-c key="value"` override (escapes `\` before `"`).
+ *
+ * @param {string} val
+ * @returns {string}
+ */
+function tomlQuoteString(val) {
+  return `"${String(val).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+}
+
+/**
+ * Resolve effective `--allow-write` for one-shot troubleshooting MCP servers.
+ * Defaults to `config.troubleshootAllowWrite !== false`, forced `false` in remote read-only mode.
+ *
+ * @param {{ config?: Record<string, any> | null, remoteReadOnly?: boolean, allowMutations?: boolean }} [opts]
+ * @returns {boolean}
+ */
+export function resolveEffectiveTroubleshootAllowWrite({ config, remoteReadOnly = false, allowMutations = true } = {}) {
+  if (remoteReadOnly || allowMutations === false) return false;
+  return config?.troubleshootAllowWrite !== false;
+}
+
+/**
+ * Build safe one-shot MCP CLI flags for a troubleshooting agent when a sandbox session is active.
+ * Never emits flags for `cmd-batch`, and omits `--mcp-config` / `-c` on Windows `herdr` when
+ * paths contain characters (spaces, quotes) incompatible with `buildHerdrPaneCommand`.
+ *
+ * @param {{ id: string, mcpMode?: string, resolution?: string, useCmdBatch?: boolean }} agent
+ * @param {{ sessionDir?: string, mcpConfigPath?: string, allowWrite?: boolean } | null | undefined} session
+ * @param {{ platform?: string, muxBackend?: string | null, nodeExecPath?: string, hmBinPath?: string, enableCodexMcpConfig?: boolean }} [opts]
+ * @returns {string[]}
+ */
+export function buildAgentMcpArgs(agent, session, opts = {}) {
+  if (!agent || !session?.sessionDir || agent.resolution === 'cmd-batch' || agent.useCmdBatch) {
+    return [];
+  }
+  const platform = opts.platform || process.platform;
+  const isWinHerdr = platform === 'win32' && opts.muxBackend === 'herdr';
+  const def = TROUBLESHOOT_AGENT_MAP.get(agent.id);
+  const mcpMode = agent.mcpMode || def?.mcpMode || 'cli-fallback';
+
+  if (mcpMode === 'mcp-config-flag' && typeof session.mcpConfigPath === 'string' && session.mcpConfigPath.trim()) {
+    const cfgPath = session.mcpConfigPath.trim();
+    if (isWinHerdr && !HERDR_PLAIN_WINDOWS_TOKEN_RE.test(cfgPath)) {
+      return [];
+    }
+    return ['--mcp-config', cfgPath];
+  }
+
+  if (mcpMode === 'codex-config-override' && opts.enableCodexMcpConfig !== false) {
+    // Windows herdr pane shells cannot safely quote TOML values with quotes/brackets/spaces.
+    if (isWinHerdr) return [];
+    const nodeExec = typeof opts.nodeExecPath === 'string' && opts.nodeExecPath.trim() ? opts.nodeExecPath.trim() : process.execPath;
+    const hmBin = typeof opts.hmBinPath === 'string' && opts.hmBinPath.trim() ? opts.hmBinPath.trim() : HM_BIN_PATH;
+    const mcpArgs = [hmBin, 'mcp-server', '--session', session.sessionDir];
+    if (session.allowWrite === true) mcpArgs.push('--allow-write');
+    const argsToml = `[${mcpArgs.map(tomlQuoteString).join(', ')}]`;
+    return [
+      '-c',
+      `mcp_servers.${TROUBLESHOOT_MCP_SERVER_NAME}.command=${tomlQuoteString(nodeExec)}`,
+      '-c',
+      `mcp_servers.${TROUBLESHOOT_MCP_SERVER_NAME}.args=${argsToml}`,
+    ];
+  }
+
+  return [];
+}
+
+/**
+ * Build a single-line initial prompt for an isolated troubleshooting sandbox session.
+ * Never embeds untrusted output or secrets.
+ *
+ * @param {{ ok?: boolean, cancelled?: boolean, exitCode?: number | null, signal?: string | null, clipboardCopied?: boolean, platform?: string }} [opts]
+ * @returns {string}
+ */
+export function buildSandboxTroubleshootPrompt({
+  ok = undefined,
+  cancelled = false,
+  exitCode = null,
+  signal = null,
+  clipboardCopied = true,
+  platform = process.platform,
+} = {}) {
+  const statusStr = formatBundleStatus({ ok, cancelled, exitCode, signal });
+  const pasteKey = getPasteShortcutLabel(platform);
+  const clipNote = clipboardCopied ? ` (also copied for ${pasteKey})` : '';
+  const raw =
+    `Help troubleshoot a Harness Manager (hm) issue (status: ${statusStr}). ` +
+    `Read AGENTS.md and context.md in this isolated workspace${clipNote}, and use hm MCP tools or hm troubleshoot-report.`;
+  return sanitizeShortPrompt(raw, 220);
+}
+
+const OVERSIZED_MODAL_REDACT_MARKER =
+  '[... oversized output omitted (> 512 KiB): safe structural secret redaction cannot be guaranteed ...]';
+
+/**
+ * Wrap a redacted diagnostic bundle with isolated sandbox instructions for clipboard-only
+ * harnesses (e.g. Aider, Pi, Hermes, or Windows `.cmd` shims) that do not receive a CLI
+ * prompt argument or automatically load `AGENTS.md`.
+ * Applies the same fail-closed >512 KiB redaction and origin-workspace masking as session files.
+ *
+ * @param {string} bundle
+ * @param {{ allowWrite?: boolean, trigger?: string, triggerScope?: string, originCwd?: string | null, homeDir?: string }} [opts]
+ * @returns {string}
+ */
+export function buildSandboxClipboardBundle(
+  bundle,
+  { allowWrite = true, trigger = 'doctor-item', triggerScope = 'host', originCwd = null, homeDir } = {}
+) {
+  const writeNote = allowWrite
+    ? 'Write tools (`hm_backup_create`, `hm_doctor_fix`) are enabled via `hm_troubleshoot` MCP.'
+    : 'Read-only MCP mode: inspect and guide fixes without mutating via `hm_doctor_fix`.';
+  const header = [
+    '## Harness Manager (`hm`) Troubleshooting Sandbox',
+    'You are running in an isolated temporary scratch workspace (NOT the user\'s project repository).',
+    `- Full redacted diagnostics are in \`context.md\` and \`context.json\` (trigger: \`${trigger}\`, scope: \`${triggerScope}\`). ${writeNote}`,
+    '- Read `AGENTS.md` for full instructions. Return results via `hm_troubleshoot` MCP (`hm_session_context`, `hm_doctor_recheck`, `hm_session_draft_bug`, `hm_session_report_fix`) or CLI fallback:',
+    '  - `hm troubleshoot-report recheck --json-stdin`',
+    '  - `hm troubleshoot-report bug --json-stdin`',
+    '  - `hm troubleshoot-report fix --json-stdin`',
+    '- NEVER run `gh issue create`, `hm bug-report --gh`, or `hm bug-report --open` directly, and never print raw secrets.',
+  ].join('\n');
+  const rawBody = typeof bundle === 'string' ? bundle.trim() : '';
+  if (!rawBody) return header;
+  const maskers = buildOriginWorkspaceMaskers(originCwd, homeDir);
+  const maskText = (text) => maskers.reduce((acc, re) => acc.replace(re, '<workspace>'), text);
+  const preMasked = maskers.length > 0 ? maskText(rawBody) : rawBody;
+  const safeBody =
+    preMasked.length > TROUBLESHOOT_CONTEXT_MAX_BYTES
+      ? OVERSIZED_MODAL_REDACT_MARKER
+      : maskText(redactSensitiveOutput(preMasked, { homeDir, maxInputChars: TROUBLESHOOT_CONTEXT_MAX_BYTES }));
+  return `${header}\n\n${safeBody}`;
+}
+
+/**
+ * Build final launch args for a troubleshooting agent (prefixArgs + optional MCP args + prompt args).
+ *
+ * @param {any} def
+ * @param {string[]} prefixArgs
+ * @param {string} resolution
+ * @param {boolean} usesClipboardOnly
+ * @param {string} prompt
+ * @param {Record<string, any>} [launchOpts]
+ * @returns {string[]}
+ */
+function assembleAgentArgs(def, prefixArgs, resolution, usesClipboardOnly, prompt = '', launchOpts = {}) {
+  if (resolution === 'cmd-batch') {
+    return [...prefixArgs];
+  }
+  const mcpArgs = launchOpts?.session
+    ? buildAgentMcpArgs({ id: def.id, mcpMode: def.mcpMode, resolution }, launchOpts.session, launchOpts)
+    : [];
+  if (usesClipboardOnly) {
+    return [...prefixArgs, ...mcpArgs];
+  }
+  const cleanPrompt = sanitizeShortPrompt(prompt, 240);
+  if (!cleanPrompt) {
+    return [...prefixArgs, ...mcpArgs];
+  }
+  if (def.promptMode === 'positional') {
+    // Claude defines `--mcp-config <configs...>` as variadic: `--` stops it from consuming the prompt as a second config.
+    if (mcpArgs.length > 0 && def.mcpMode === 'mcp-config-flag') {
+      return [...prefixArgs, ...mcpArgs, '--', cleanPrompt];
+    }
+    return [...prefixArgs, ...mcpArgs, cleanPrompt];
+  }
+  if (def.promptMode === 'flag' && typeof def.promptFlag === 'string' && def.promptFlag) {
+    return [...prefixArgs, ...mcpArgs, def.promptFlag, cleanPrompt];
+  }
+  return [...prefixArgs, ...mcpArgs];
+}
 
 function formatBundleStatus({ ok, cancelled, exitCode, signal = null }) {
   if (cancelled) return 'cancelled';
@@ -78,7 +258,14 @@ function normalizeRedactedLines(lines, homeDir, truncatedHead = false) {
       ? lines
       : '';
   if (!rawJoined) return [];
-  const flat = redactSensitiveOutput(rawJoined, { homeDir, truncatedHead }).split('\n');
+  if (rawJoined.length > TROUBLESHOOT_CONTEXT_MAX_BYTES) {
+    return [OVERSIZED_MODAL_REDACT_MARKER];
+  }
+  const flat = redactSensitiveOutput(rawJoined, {
+    homeDir,
+    truncatedHead,
+    maxInputChars: TROUBLESHOOT_CONTEXT_MAX_BYTES,
+  }).split('\n');
   while (flat.length > 0 && flat[flat.length - 1] === '') {
     flat.pop();
   }
@@ -341,16 +528,8 @@ export function listTroubleshootingAgents(harnesses = [], opts = {}) {
       cmd = candidatePosix;
     }
 
-    const argsBuilder = (prompt = '') => {
-      if (resolution === 'cmd-batch' || usesClipboardOnly) {
-        return [...prefixArgs];
-      }
-      const cleanPrompt = sanitizeShortPrompt(prompt, 240);
-      if (def.promptMode === 'positional' && cleanPrompt) {
-        return [...prefixArgs, cleanPrompt];
-      }
-      return [...prefixArgs];
-    };
+    const argsBuilder = (prompt = '', launchOpts = {}) =>
+      assembleAgentArgs(def, prefixArgs, resolution, usesClipboardOnly, prompt, launchOpts);
 
     agents.push({
       id: def.id,
@@ -358,6 +537,9 @@ export function listTroubleshootingAgents(harnesses = [], opts = {}) {
       activePath: rawPath || cmd,
       cmd,
       argsBuilder,
+      promptMode: def.promptMode,
+      promptFlag: def.promptFlag || null,
+      mcpMode: def.mcpMode || 'cli-fallback',
       usesClipboardOnly,
       useCmdBatch: resolution === 'cmd-batch',
       resolution,

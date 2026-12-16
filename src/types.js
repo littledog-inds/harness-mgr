@@ -651,6 +651,7 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @property {boolean} useGithubToken
  * @property {string | null} registryUrl
  * @property {string | null} askAgent
+ * @property {boolean} troubleshootAllowWrite
  * @property {number} discoverLimitPerCategory
  * @property {boolean} discoverCategoryBreakdown
  * @property {boolean} mouse

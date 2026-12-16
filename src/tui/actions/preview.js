@@ -16,6 +16,7 @@ import {
   redactDoctorText,
 } from '../../doctor-fixers.js';
 import { formatBytes } from '../../updater.js';
+import { collectSiblingDoctorFindings, inferDoctorTriggerScope } from '../../troubleshoot-session.js';
 import { getCanonicalTabIndex, getEffectiveUi, getVisibleTabs, itemKey } from '../state.js';
 import {
   normalizeSkillVersionKey,
@@ -24,6 +25,23 @@ import {
   resolveSkillCopyVersionInfo,
   getListForTab,
 } from '../lists.js';
+
+function buildDoctorTroubleshootContext(item, state) {
+  const originCwd = process.cwd();
+  const triggerScope = inferDoctorTriggerScope(item, originCwd);
+  const siblingItems = collectSiblingDoctorFindings(item, state?.doctorDiagnostics?.items);
+  return {
+    trigger: 'doctor-item',
+    triggerScope,
+    originCwd,
+    item,
+    siblingItems,
+    appVersion: state?.appVersion,
+    platform: process.platform,
+    arch: process.arch,
+    nodeVersion: process.version,
+  };
+}
 
 /**
  * Diff, ecosystem, and Doctor item previews.
@@ -583,8 +601,8 @@ export function createPreviewActions(ctx) {
     actions.openTroubleshootAgentPicker(prompt, {
       title: redactDoctorText(item.title || item.kind || 'Doctor diagnostic'),
       ok: item.severity === 'error' ? false : undefined,
-      lines: prompt.split('\n'),
-      sourceItemKey: item.key ?? null,
+      lines: prompt.split('\n'), sourceItemKey: item.key ?? null,
+      troubleshootContext: buildDoctorTroubleshootContext(item, state),
       ...(forcePicker ? { forcePicker: true } : {}),
     });
   }

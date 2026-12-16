@@ -66,11 +66,11 @@ export class BugReportController {
   };
 
   closeBugReportModal = () => {
-    const { state, screen } = this.session;
+    const { state, screen, handoff } = this.session;
     this.cancelBugReportProbe();
     this.cancelBugReportAction();
     state.bugReportModal = null;
-    screen.render();
+    if (!handoff.troubleshootReturn?.openNextPendingDraft()) screen.render();
   };
 
   probeGhForBugReportWithMod = (bugReportMod, bm) => {
@@ -223,15 +223,17 @@ export class BugReportController {
     const modalId = this.bugReportTracker.next();
     if (cachedBugReportModule) {
       this.openBugReportModalWithMod(cachedBugReportModule, bugOpts, modalId);
-      return;
+      return true;
     }
-    loadBugReportModule()
+    return loadBugReportModule()
       .then((mod) => {
         if (!lifecycle.exited && this.bugReportTracker.isCurrent(modalId)) {
           this.openBugReportModalWithMod(mod, bugOpts, modalId);
+          return true;
         }
+        return false;
       })
-      .catch(() => {});
+      .catch(() => false);
   };
 
   openBugReportForActiveContext = (extraOpts = {}) => {

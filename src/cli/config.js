@@ -271,6 +271,7 @@ export async function cmdConfig(ctx) {
     );
     console.log(`  registryUrl:       ${c.gray(linkUrl(safeRegUrl))}`);
     console.log(`  askAgent:          ${cfg.askAgent ? c.cyan(cfg.askAgent) : c.gray('prompt')} ${c.gray('(Doctor Ask Agent handoff target)')}`);
+    console.log(`  troubleshootAllowWrite: ${(cfg.troubleshootAllowWrite ?? true) ? c.green('on') : c.yellow('off')} ${c.gray('(Enable --allow-write on one-shot troubleshooting MCP server)')}`);
     console.log(
       `  icons:             ${c.cyan(cfg.icons || 'auto')} ${c.gray(`(active: ${iconState.mode} · ${iconState.detection.reason})`)}`
     );
@@ -755,32 +756,27 @@ export async function cmdConfig(ctx) {
   }
 
   if (key === 'bug-report' || key === 'bugreport' || key === 'bugreportenabled') {
-    if (!val) {
-      throwMissingConfigArg(
-        'hm config bug-report <on|off>',
-        ['hm config bug-report on', 'hm config bug-report off'],
-        'Missing required value <on|off> for `hm config bug-report`.'
-      );
-    }
+    if (!val) throwMissingConfigArg('hm config bug-report <on|off>', ['hm config bug-report on', 'hm config bug-report off'], 'Missing required value <on|off> for `hm config bug-report`.');
     if (val !== 'on' && val !== 'off' && val !== 'true' && val !== 'false') {
-      reportConfigError(ctx, `Invalid bug-report setting "${cleanSingleLine(val)}". Expected \`on\` or \`off\`.`, 2, {
-        usage: 'hm config bug-report <on|off>',
-        examples: ['hm config bug-report on', 'hm config bug-report off'],
-        hint: "Run 'hm config --help' for details.",
-      });
+      reportConfigError(ctx, `Invalid bug-report setting "${cleanSingleLine(val)}". Expected \`on\` or \`off\`.`, 2, { usage: 'hm config bug-report <on|off>', examples: ['hm config bug-report on', 'hm config bug-report off'], hint: "Run 'hm config --help' for details." });
     }
     const enabled = val === 'on' || val === 'true';
     const saved = persistConfigOrFail(ctx, { bugReportEnabled: enabled }, 'save bug-report setting');
     if (!saved) return;
-    if (flags.has('--json')) {
-      console.log(
-        JSON.stringify({ ok: true, key: 'bugReportEnabled', value: enabled, path: saved.path || getConfigPath() }, null, 2)
-      );
-      return;
+    if (flags.has('--json')) { console.log(JSON.stringify({ ok: true, key: 'bugReportEnabled', value: enabled, path: saved.path || getConfigPath() }, null, 2)); return; }
+    logWrite(`In-app bug reporting is now ${enabled ? c.green('ON') : c.yellow('OFF')} (${c.gray(configPathText())}).`);
+    return;
+  }
+  if (key === 'troubleshoot-allow-write' || key === 'troubleshootallowwrite') {
+    if (!val) throwMissingConfigArg('hm config troubleshoot-allow-write <on|off>', ['hm config troubleshoot-allow-write on', 'hm config troubleshoot-allow-write off'], 'Missing required value <on|off> for `hm config troubleshoot-allow-write`.');
+    if (val !== 'on' && val !== 'off' && val !== 'true' && val !== 'false') {
+      reportConfigError(ctx, `Invalid troubleshoot-allow-write setting "${cleanSingleLine(val)}". Expected \`on\` or \`off\`.`, 2, { usage: 'hm config troubleshoot-allow-write <on|off>', examples: ['hm config troubleshoot-allow-write on', 'hm config troubleshoot-allow-write off'], hint: "Run 'hm config --help' for details." });
     }
-    logWrite(
-      `In-app bug reporting is now ${enabled ? c.green('ON') : c.yellow('OFF')} (${c.gray(configPathText())}).`
-    );
+    const enabled = val === 'on' || val === 'true';
+    const saved = persistConfigOrFail(ctx, { troubleshootAllowWrite: enabled }, 'save troubleshoot-allow-write setting');
+    if (!saved) return;
+    if (flags.has('--json')) { console.log(JSON.stringify({ ok: true, key: 'troubleshootAllowWrite', value: enabled, path: saved.path || getConfigPath() }, null, 2)); return; }
+    logWrite(`Troubleshooting MCP write tools are now ${enabled ? c.green('ON') : c.yellow('OFF')} (${c.gray(configPathText())}).`);
     return;
   }
 

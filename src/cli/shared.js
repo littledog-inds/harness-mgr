@@ -30,24 +30,10 @@ import {
 import { terminateChildProcess } from '../subprocess.js';
 import { damerauLevenshtein } from '../edit-distance.js';
 import {
-  KNOWN_SHORT_FLAGS,
-  GLOBAL_FLAGS,
-  GLOBAL_FLAG_SET,
-  VALUE_FLAG_MAP,
-  FLAG_DESCRIPTIONS,
-  COMMAND_SPECS,
-  createExtraFlagValues,
-  mapExtraFlagValues,
+  KNOWN_SHORT_FLAGS, GLOBAL_FLAGS, GLOBAL_FLAG_SET, VALUE_FLAG_MAP, FLAG_DESCRIPTIONS, COMMAND_SPECS, createExtraFlagValues, mapExtraFlagValues,
 } from './command-specs.js';
-
 export {
-  KNOWN_SHORT_FLAGS,
-  GLOBAL_FLAGS,
-  GLOBAL_FLAG_SET,
-  VALUE_FLAGS,
-  VALUE_FLAG_MAP,
-  FLAG_DESCRIPTIONS,
-  COMMAND_SPECS,
+  KNOWN_SHORT_FLAGS, GLOBAL_FLAGS, GLOBAL_FLAG_SET, VALUE_FLAGS, VALUE_FLAG_MAP, FLAG_DESCRIPTIONS, COMMAND_SPECS,
 } from './command-specs.js';
 import {
   setConfigNetworkTimeoutMs,
@@ -2888,7 +2874,7 @@ const HELP_COMMAND_SIGNATURES = {
   'self-update': 'hm self-update [--check|-n|--apply] [-f]',
   ecosystem: 'hm ecosystem [--plain|--json]',
   mcp: 'hm mcp [sync] [--grouped] [--plain|--json]',
-  'mcp-server': 'hm mcp-server [--allow-write]',
+  'mcp-server': 'hm mcp-server [--allow-write] [--session <dir>]',
   skills: 'hm skills [sync] [--diff <name>] [--json]',
   lsp: 'hm lsp [--plain|--json]',
   rules: 'hm rules [sync] [--budget] [--cwd <dir>] [--plain|--json]',
@@ -2906,6 +2892,7 @@ const HELP_COMMAND_SIGNATURES = {
   log: 'hm log [--limit <N|all>] [--clear]',
   errors: 'hm errors [list|upload|dismiss|clear]',
   'bug-report': 'hm bug-report [--open|--gh|-o <path>]',
+  'troubleshoot-report': 'hm troubleshoot-report <bug|fix|recheck> [--json-stdin] [--session <dir>]',
   remote: 'hm remote <sessions|spawn|info|screen|state|...>',
   completion: 'hm completion <pwsh|bash|zsh|fish>',
   help: 'hm help [subcommand]',

@@ -291,6 +291,7 @@ export class LifecycleController {
     refresh.desktopToggleTracker.invalidate();
     reports.cancelBugReportProbe();
     reports.cancelBugReportAction();
+    handoff.troubleshootReturn?.stop();
     clearInterval(remote.remoteConfigWatch);
     remote.closeRemoteServer('session exit');
     screen.pendingReleaseNotesReqId = 0;
