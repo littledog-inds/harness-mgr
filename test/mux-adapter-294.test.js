@@ -1086,22 +1086,34 @@ test('#294 live panes: real rex/herdr/tmux listing, PID join row indexing, cross
   assert.deepEqual(procInfo.byHarness.get('claude'), { running: true, pidCount: 1, ramBytes: 180 * 1024 * 1024 });
   assert.deepEqual(procInfo.pidsByHarness.get('codex'), [5511]);
 
-  // Representative real fixtures across tmux, rex (`block ls --all --json`), and herdr 0.9.5 (`result.snapshot`)
+  // Representative real fixtures across tmux, rex 1.0.2 (`ls --json` -> `block ls -s <session> --json` -> `api call block.method process`), and herdr 0.9.5 (`result.snapshot`)
   const tmuxListOut = [
     '%1\tmain\t0\t0\t4210\t1\tclaude\t/home/dev/repo\tClaude Code',
     '%2\tmain\t0\t1\t9001\t0\tvim\t/home/dev/repo\tEditor',
   ].join('\n');
-  const rexBlocksFixture = [
-    {
-      id: 'blk-9',
-      session_label: 'bg',
-      window_label: 'code',
-      label: 'codex-block',
-      foreground_command: 'codex',
-      foreground_pid: 5511,
-      focused: false,
-    },
-  ];
+  const rexSessionId = 'session:019c0000-0000-7000-8000-000000000001';
+  const rexBlockId = 'block:019c0000-0000-7000-8000-000000000011';
+  const rexSessionsFixture = {
+    sessions: [{ session_id: rexSessionId, label: 'bg' }],
+  };
+  const rexBlocksFixture = {
+    blocks: [
+      {
+        block_id: rexBlockId,
+        label: 'codex-block',
+        creator_name: 'com.superlogical.terminal',
+        flavor: 'com.superlogical.terminal.shell',
+        host_id: '019c0000-0000-7000-8000-000000000099',
+        placement: 'placed',
+        window_id: 'window:019c0000-0000-7000-8000-000000000021',
+        layer_id: 'layer:019c0000-0000-7000-8000-000000000031',
+      },
+    ],
+  };
+  const rexProcessFixture = {
+    child: { pid: 5500, name: 'bash', argv0: 'bash', cwd: '/home/dev/repo' },
+    foreground: { pid: 5511, name: 'codex', argv0: 'codex', cwd: '/home/dev/repo' },
+  };
   const herdrSnapshotFixture = {
     id: 'req-snap-1',
     ok: true,
@@ -1132,11 +1144,31 @@ test('#294 live panes: real rex/herdr/tmux listing, PID join row indexing, cross
       if (cmd.includes('tmux') && args[0] === 'list-panes') {
         return { ok: true, code: 0, stdout: tmuxListOut, stderr: '' };
       }
-      if (cmd.includes('rex') && args[0] === '--autostart=false' && args[1] === 'ls') {
-        return { ok: true, code: 0, stdout: '[{"id":"s1","label":"bg"}]', stderr: '' };
+      if (cmd.includes('rex') && args[0] === '--autostart=false' && args[1] === 'ls' && args[2] === '--json') {
+        return { ok: true, code: 0, stdout: JSON.stringify(rexSessionsFixture), stderr: '' };
       }
-      if (cmd.includes('rex') && args[0] === '--autostart=false' && args[1] === 'block' && args[2] === 'ls') {
+      if (
+        cmd.includes('rex') &&
+        args[0] === '--autostart=false' &&
+        args[1] === 'block' &&
+        args[2] === 'ls' &&
+        args[3] === '-s' &&
+        args[4] === rexSessionId &&
+        args[5] === '--json'
+      ) {
         return { ok: true, code: 0, stdout: JSON.stringify(rexBlocksFixture), stderr: '' };
+      }
+      if (
+        cmd.includes('rex') &&
+        args[0] === '--autostart=false' &&
+        args[1] === 'api' &&
+        args[2] === 'call' &&
+        args[3] === '-s' &&
+        args[4] === rexSessionId &&
+        args[5] === 'block.method' &&
+        args[6] === JSON.stringify({ block_id: rexBlockId, method: 'process' })
+      ) {
+        return { ok: true, code: 0, stdout: JSON.stringify(rexProcessFixture), stderr: '' };
       }
       if (cmd.includes('herdr') && args[0] === 'pane' && args[1] === 'current') {
         return { ok: true, code: 0, stdout: JSON.stringify({ id: 'req-0', ok: true, result: { pane: { pane_id: 'w1:p7' } } }), stderr: '' };
@@ -1150,8 +1182,35 @@ test('#294 live panes: real rex/herdr/tmux listing, PID join row indexing, cross
 
   assert.equal(muxList.ok, true);
   assert.ok(
-    listCalls.some((c) => c[0] === '/usr/local/bin/rex' && c[1] === '--autostart=false' && c[2] === 'block' && c[3] === 'ls' && c[4] === '--all' && c[5] === '--json'),
-    'Rex live discovery must query `rex --autostart=false block ls --all --json`'
+    listCalls.some(
+      (c) =>
+        c[0] === '/usr/local/bin/rex' &&
+        c[1] === '--autostart=false' &&
+        c[2] === 'block' &&
+        c[3] === 'ls' &&
+        c[4] === '-s' &&
+        c[5] === rexSessionId &&
+        c[6] === '--json'
+    ),
+    'Rex 1.0.2 live discovery must query `rex --autostart=false block ls -s <session_id> --json`'
+  );
+  assert.ok(
+    !listCalls.some((c) => c[0] === '/usr/local/bin/rex' && c.includes('--all')),
+    'Rex 1.0.2 live discovery must never pass rejected `--all` with `block ls --json`'
+  );
+  assert.ok(
+    listCalls.some(
+      (c) =>
+        c[0] === '/usr/local/bin/rex' &&
+        c[1] === '--autostart=false' &&
+        c[2] === 'api' &&
+        c[3] === 'call' &&
+        c[4] === '-s' &&
+        c[5] === rexSessionId &&
+        c[6] === 'block.method' &&
+        c[7] === JSON.stringify({ block_id: rexBlockId, method: 'process' })
+    ),
+    'Rex 1.0.2 live discovery must query terminal process via `block.method` `process`'
   );
   assert.equal(muxList.panes.length, 4);
 
@@ -1179,7 +1238,10 @@ test('#294 live panes: real rex/herdr/tmux listing, PID join row indexing, cross
   assert.equal(joined.matchedPanes.length, 3, 'Unrelated vim pane must not match tracked harnesses');
   const codexPane = joined.matchedPanes.find((p) => p.harnessId === 'codex');
   assert.equal(codexPane.backend, 'rex');
-  assert.equal(codexPane.paneId, 'blk-9');
+  assert.equal(codexPane.paneId, rexBlockId);
+  assert.equal(codexPane.session, 'bg');
+  assert.equal(codexPane.sessionId, rexSessionId);
+  assert.equal(codexPane.pid, 5511);
   assert.equal(codexPane.processName, 'codex', 'PID join must retain actual executable name for cmdPs row matching');
   assert.equal(codexPane.harnessName, 'OpenAI Codex CLI');
   assert.ok(joined.panesByProcessName.get('codex')?.length === 1, 'panesByProcessName must index codex under executable name');
@@ -1192,7 +1254,7 @@ test('#294 live panes: real rex/herdr/tmux listing, PID join row indexing, cross
     return { ok: true, code: 0, stdout: '', stderr: '' };
   };
   const fTmux = await focusMuxPane('tmux', '%1', { binaries: { tmux: '/usr/bin/tmux' }, runner: focusRunner });
-  const fRex = await focusMuxPane('rex', 'blk-9', { binaries: { rex: '/usr/local/bin/rex' }, runner: focusRunner });
+  const fRex = await focusMuxPane('rex', rexBlockId, { sessionId: rexSessionId, binaries: { rex: '/usr/local/bin/rex' }, runner: focusRunner });
   const fHerdr = await focusMuxPane('herdr', 'w1:p7', { binaries: { herdr: '/usr/local/bin/herdr' }, runner: focusRunner });
   assert.equal(fTmux.ok, true);
   assert.equal(fRex.ok, true);
@@ -1200,7 +1262,17 @@ test('#294 live panes: real rex/herdr/tmux listing, PID join row indexing, cross
   assert.ok(focusCalls.some((c) => c[0] === '/usr/bin/tmux' && c[1] === 'switch-client' && c[3] === '%1'), 'tmux focus must switch-client across sessions');
   assert.ok(focusCalls.some((c) => c[0] === '/usr/bin/tmux' && c[1] === 'select-window' && c[3] === '%1'));
   assert.ok(focusCalls.some((c) => c[0] === '/usr/bin/tmux' && c[1] === 'select-pane' && c[3] === '%1'));
-  assert.ok(focusCalls.some((c) => c[0] === '/usr/local/bin/rex' && c[1] === '--autostart=false' && c[2] === 'focus' && c[3] === 'blk-9'));
+  assert.ok(
+    focusCalls.some(
+      (c) =>
+        c[0] === '/usr/local/bin/rex' &&
+        c[1] === '--autostart=false' &&
+        c[2] === 'focus' &&
+        c[3] === '-s' &&
+        c[4] === rexSessionId &&
+        c[5] === rexBlockId
+    )
+  );
   assert.ok(focusCalls.some((c) => c[0] === '/usr/local/bin/herdr' && c[1] === 'agent' && c[2] === 'focus' && c[3] === 'w1:p7'));
 
   // tmux focus propagates switch-client error rather than falsely reporting success
@@ -1234,8 +1306,9 @@ test('#294 live panes: real rex/herdr/tmux listing, PID join row indexing, cross
 
   const peekCalls = [];
   for (const backend of ['tmux', 'rex', 'herdr']) {
-    const targetId = backend === 'tmux' ? '%1' : backend === 'rex' ? 'blk-9' : 'w1:p7';
+    const targetId = backend === 'tmux' ? '%1' : backend === 'rex' ? rexBlockId : 'w1:p7';
     const peekRes = await peekMuxPane(backend, targetId, {
+      ...(backend === 'rex' ? { sessionId: rexSessionId } : {}),
       homeDir: fakeHome,
       lines: 20,
       binaries: { tmux: '/usr/bin/tmux', rex: '/usr/local/bin/rex', herdr: '/usr/local/bin/herdr' },
@@ -1259,10 +1332,20 @@ test('#294 live panes: real rex/herdr/tmux listing, PID join row indexing, cross
     assert.ok(peekRes.text.includes('Ready for prompt.'), `${backend} peek should preserve safe non-secret lines`);
   }
 
-  // Assert exact `rex --autostart=false capture --unwrap --block blk-9` invocation
+  // Assert exact `rex --autostart=false capture -s <session> --unwrap --block <id>` invocation
   assert.ok(
-    peekCalls.some((c) => c[0] === '/usr/local/bin/rex' && c[1] === '--autostart=false' && c[2] === 'capture' && c[3] === '--unwrap' && c[4] === '--block' && c[5] === 'blk-9'),
-    'Rex peek must pass `--autostart=false capture --unwrap --block <id>`'
+    peekCalls.some(
+      (c) =>
+        c[0] === '/usr/local/bin/rex' &&
+        c[1] === '--autostart=false' &&
+        c[2] === 'capture' &&
+        c[3] === '-s' &&
+        c[4] === rexSessionId &&
+        c[5] === '--unwrap' &&
+        c[6] === '--block' &&
+        c[7] === rexBlockId
+    ),
+    'Rex peek must pass `--autostart=false capture -s <session> --unwrap --block <id>`'
   );
 
   // Bounded rolling tail capture preserves LATEST output when Rex scrollback exceeds cap
@@ -1315,7 +1398,7 @@ test('#294 live panes: real rex/herdr/tmux listing, PID join row indexing, cross
   const codexRow = psJson.activeProcesses.find((p) => p.name === 'codex');
   const geminiRow = psJson.activeProcesses.find((p) => p.name === 'gemini');
   assert.equal(claudeRow.muxPanes[0].paneId, '%1');
-  assert.equal(codexRow.muxPanes[0].paneId, 'blk-9', 'codex process row must include joined rex pane');
+  assert.equal(codexRow.muxPanes[0].paneId, rexBlockId, 'codex process row must include joined rex pane');
   assert.equal(geminiRow.muxPanes[0].paneId, 'w1:p7', 'gemini process row must include joined herdr pane');
 
   // Processes modal renders Live Agent Panes within W x H bounds

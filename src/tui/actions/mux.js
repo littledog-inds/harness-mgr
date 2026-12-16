@@ -55,7 +55,7 @@ export function createMuxActions(ctx) {
     const pane = panes[idx];
     if (!pane || typeof focusMuxPane !== 'function') return { ok: false };
     try {
-      const res = await focusMuxPane(pane.backend, pane.paneId, { env });
+      const res = await focusMuxPane(pane.backend, pane.paneId, pane.sessionId ? { env, sessionId: pane.sessionId } : { env });
       if (res?.ok) {
         setNotice('ok', `Focused ${pane.backend} pane ${sanitizeText(pane.label || pane.paneId)}`);
       } else {
@@ -98,7 +98,7 @@ export function createMuxActions(ctx) {
       return !cur || cur.backend !== pane.backend || cur.paneId !== pane.paneId;
     };
     try {
-      const res = await peekMuxPane(pane.backend, pane.paneId, { env, lines: 80 });
+      const res = await peekMuxPane(pane.backend, pane.paneId, pane.sessionId ? { env, lines: 80, sessionId: pane.sessionId } : { env, lines: 80 });
       if (isStale()) return { ...res, stale: true };
       if (!res?.ok) {
         setNotice('error', `Peek failed (${pane.backend} ${sanitizeText(pane.label || pane.paneId)}): ${res?.error || 'unknown error'}`);
