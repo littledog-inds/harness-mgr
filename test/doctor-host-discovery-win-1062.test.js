@@ -175,7 +175,7 @@ test('#1062: hostile-env-run passes extended CLI matrix timeout on Windows while
 
   assert.deepEqual(buildSuiteArgs('matrix', 'linux'), [...SUITES.matrix.args]);
   assert.deepEqual(buildSuiteArgs('matrix', 'darwin'), [...SUITES.matrix.args]);
-  assert.deepEqual(buildSuiteArgs('unit', 'win32'), [...SUITES.unit.args]);
+  assert.deepEqual(buildSuiteArgs('unit', 'win32', {}), [...SUITES.unit.args]);
   assert.deepEqual(buildSuiteArgs('mcp', 'win32'), [...SUITES.mcp.args]);
 });
 
