@@ -192,7 +192,7 @@ test('#405: the six new read-only tools are advertised with read-only annotation
   const names = MCP_TOOL_DEFINITIONS.map((t) => t.name);
   for (const name of READ_TOOL_NAMES_405) assert.ok(names.includes(name), `${name} is in the read-only catalog`);
   assert.equal(new Set(names).size, names.length, 'tool names are unique');
-  assert.equal(names.length, 12);
+  assert.equal(names.length, 13);
   for (const def of MCP_TOOL_DEFINITIONS) {
     assert.equal(def.annotations.readOnlyHint, true, `${def.name} is read-only`);
     assert.equal(def.annotations.destructiveHint, false);

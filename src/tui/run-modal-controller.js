@@ -169,6 +169,8 @@ export class RunModalController {
       modal.cancelled = Boolean(res?.cancelled || (!res?.ok && controller.signal.aborted));
       modal.ok = Boolean(res?.ok) && !modal.cancelled;
       modal.signal = res?.signal || null;
+      modal.doctorFixFailures = Array.isArray(res?.doctorFixFailures) ? res.doctorFixFailures : null;
+      modal.doctorFixBatchSummary = res?.doctorFixBatchSummary || null;
       const rawExitCode = Number.isInteger(res?.code)
         ? res.code
         : Number.isInteger(res?.exitCode)

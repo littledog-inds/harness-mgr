@@ -17,8 +17,10 @@ import { POSIX_SHARED_TMP_ROOT_RE, resolveResolvablePathDir } from '../state.js'
 import { openDoctorFixAuditModalImpl } from '../doctor-audit.js';
 import { maybeOpenWindowsNodeDoctorHandoff } from '../node-handoff-modal.js';
 import {
+  buildTuiDoctorBatchOutcome,
   finalizeAndStreamTuiDoctorBatch,
   flushTuiDoctorFixesOnError,
+  maybeOpenTuiDoctorBatchSummary,
   openDoctorRollbackModal,
   reportSingleTuiDoctorFixOutcome,
 } from '../doctor-verify.js';
@@ -429,9 +431,10 @@ export function createDoctorFixActions(ctx) {
       cwd: process.cwd(),
       isTrustedStaleLockPath,
     });
+    const planFailedPairs = (bundle.failed || []).map((p) => ({ plan: p, result: p }));
     if (bundle.tier1.length === 0) {
-      state.statusMessage = 'No Tier 1 safe-auto fixes available';
-      render();
+      if (planFailedPairs.length > 0) maybeOpenTuiDoctorBatchSummary(null, buildTuiDoctorBatchOutcome(planFailedPairs, null, 0, state), ctx);
+      else { state.statusMessage = 'No Tier 1 safe-auto fixes available'; render(); }
       return;
     }
     const bullet = getIconMode() === 'ascii' ? '-' : '•';
@@ -454,18 +457,21 @@ export function createDoctorFixActions(ctx) {
         if (services.authorizeMutation?.('apply Doctor fixes') === false) return;
         invalidateInventory({ buckets: ['ecosystem'] }); // safe-auto fixes can rewrite MCP and config files
         let batchVerify = null;
+        let batchOutcome = { failurePackets: [], batchSummary: null };
         await runInModal(`Applying ${bundle.tier1.length} safe-auto fix(es)`, async (onLine, signal) => {
-          let allOk = true;
+          let allOk = planFailedPairs.length === 0;
           let appliedCount = 0;
           const appliedPairs = [];
+          const failedPairs = [...planFailedPairs];
           const batches = createDoctorFixBatches(bundle.tier1);
           const cancelledAt = async () => {
             if (appliedPairs.length > 0) {
               await finalizeDoctorFixBatch(appliedPairs, { harnesses: state.harnesses, cwd: process.cwd(), offline: true, skipPostVerify: true, source: 'tui' });
               onLine('Verification stopped on cancellation; completed fixes were recorded in activity.jsonl.', true);
             }
+            batchOutcome = buildTuiDoctorBatchOutcome(failedPairs, null, appliedCount, state);
             onLine(`\nCancelled after ${appliedCount}/${bundle.tier1.length} applied.`, true);
-            return { ok: false, cancelled: true };
+            return { ok: false, cancelled: true, doctorFixFailures: batchOutcome.failurePackets, doctorFixBatchSummary: batchOutcome.batchSummary };
           };
           try {
             for (const plan of bundle.tier1) {
@@ -480,6 +486,7 @@ export function createDoctorFixActions(ctx) {
                 if (r.message) onLine(`  ${okMark} ${r.message}`, false);
               } else if (!r.ok) {
                 allOk = false;
+                if (r.status !== 'cancelled') failedPairs.push({ plan, result: r });
                 onLine(`  ${errMark} ${r.error || 'Failed'}`, true);
               }
               for (const w of Array.isArray(r.warnings) ? r.warnings : []) onLine(`  ! ${w}`, true);
@@ -496,13 +503,12 @@ export function createDoctorFixActions(ctx) {
             });
             if (batchVerify && batchVerify.ok === false) allOk = false;
           }
+          batchOutcome = buildTuiDoctorBatchOutcome(failedPairs, batchVerify, appliedCount, state);
           onLine(`\nCompleted: ${appliedCount}/${bundle.tier1.length} applied.`, !allOk);
-          return { ok: allOk };
+          return { ok: allOk, doctorFixFailures: batchOutcome.failurePackets, doctorFixBatchSummary: batchOutcome.batchSummary };
         });
         await refreshAfterMutation();
-        if (batchVerify?.summary?.verificationFailed > 0) {
-          openDoctorRollbackModal(batchVerify, ctx, { mode: batchVerify.summary.total > batchVerify.summary.verificationFailed ? 'failed' : 'all' });
-        }
+        maybeOpenTuiDoctorBatchSummary(batchVerify, batchOutcome, ctx);
       },
     };
     render();

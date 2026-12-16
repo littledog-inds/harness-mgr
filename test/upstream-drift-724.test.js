@@ -7,6 +7,8 @@ import { fileURLToPath } from 'node:url';
 import { collectTargets, createHttp, runChecks, hasSkill, isParseableVersion } from '../scripts/lib/upstream-drift.mjs';
 import { ISSUE_MARKER, formatIssueBody, mergeWithPrevious, readState, syncIssue } from '../scripts/lib/upstream-drift-issue.mjs';
 import { main, parseArgs } from '../scripts/qa-upstream-drift.mjs';
+import { HARNESS_CATALOG, getHarnessById } from '../src/catalog.js';
+import { DESKTOP_CATALOG } from '../src/desktop.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const json = (body, { status = 200, headers = {} } = {}) => new Response(JSON.stringify(body), { status, headers });
@@ -455,4 +457,77 @@ test('package.json keeps zero runtime dependencies and exposes the script', () =
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   assert.deepEqual(pkg.dependencies, {});
   assert.equal(pkg.scripts['qa:upstream-drift'], 'node ./scripts/qa-upstream-drift.mjs');
+});
+
+test('#1080: collectTargets avoids duplicate github-repo targets when harness latestSource uses the same GitHub repo', () => {
+  const targets = collectTargets({
+    registry: registry(),
+    harnesses: [
+      { id: 'same', latestSource: { type: 'github', repo: 'Org/Repo' }, githubRepo: 'org/repo' },
+      { id: 'diff', latestSource: { type: 'github', repo: 'org/releases' }, githubRepo: 'org/source' },
+    ],
+  });
+  const sameTargets = targets.filter((t) => t.ids.includes('same'));
+  assert.deepEqual(sameTargets.map((t) => [t.kind, t.subject]), [['github-release', 'Org/Repo']]);
+  const diffTargets = targets.filter((t) => t.ids.includes('diff'));
+  assert.deepEqual(
+    diffTargets.map((t) => [t.kind, t.subject]).sort((a, b) => a[0].localeCompare(b[0])),
+    [['github-release', 'org/releases'], ['github-repo', 'org/source']],
+  );
+});
+
+test('#1080: catalog and registry use current canonical upstream repos after upstream moves', () => {
+  const reg = JSON.parse(fs.readFileSync(path.join(ROOT, 'catalog', 'registry.json'), 'utf8'));
+  const pi = getHarnessById('pi');
+  assert.equal(pi?.githubRepo, 'earendil-works/pi');
+  assert.equal(pi?.homepage, 'https://github.com/earendil-works/pi');
+
+  const goose = getHarnessById('goose');
+  assert.equal(goose?.githubRepo, 'aaif-goose/goose');
+  assert.deepEqual(goose?.latestSource, { type: 'github', repo: 'aaif-goose/goose' });
+  assert.equal(goose?.homepage, 'https://goose-docs.ai/');
+  assert.equal(
+    goose?.defaultInstall?.label,
+    'irm https://raw.githubusercontent.com/aaif-goose/goose/main/download_cli.ps1 | iex',
+  );
+  assert.deepEqual(goose?.defaultInstall?.args, [
+    '-NoProfile',
+    '-Command',
+    'irm https://raw.githubusercontent.com/aaif-goose/goose/main/download_cli.ps1 | iex',
+  ]);
+  assert.equal(
+    goose?.wslInstall,
+    'curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh | bash',
+  );
+
+  const gooseDesktop = DESKTOP_CATALOG.find((a) => a.id === 'goose-desktop');
+  assert.equal(gooseDesktop?.homepage, 'https://goose-docs.ai/');
+  const regGooseDesktop = reg.apps.find((a) => a.id === 'app-goose-desktop');
+  assert.equal(regGooseDesktop?.homepage, 'https://goose-docs.ai/');
+
+  const expectedMcps = [
+    ['mcp-supabase', 'supabase/mcp'],
+    ['mcp-sentry', 'getsentry/toolkit'],
+    ['mcp-firecrawl', 'firecrawl/firecrawl-mcp-server'],
+  ];
+  for (const [id, repo] of expectedMcps) {
+    const entry = reg.mcps.find((m) => m.id === id);
+    assert.ok(entry, `missing ${id}`);
+    assert.equal(entry.githubRepo, repo);
+    assert.equal(entry.homepage, `https://github.com/${repo}`);
+  }
+
+  const targets = collectTargets({ registry: reg, harnesses: HARNESS_CATALOG });
+  const staleRepos = new Set([
+    'badlogic/pi-mono',
+    'block/goose',
+    'supabase-community/supabase-mcp',
+    'getsentry/sentry-mcp',
+    'mendableai/firecrawl-mcp-server',
+  ]);
+  for (const t of targets) {
+    assert.ok(!staleRepos.has(t.subject.toLowerCase()), `stale moved repo still targeted: ${t.subject}`);
+  }
+  const gooseTargets = targets.filter((t) => t.subject.toLowerCase() === 'aaif-goose/goose');
+  assert.deepEqual(gooseTargets.map((t) => t.kind), ['github-release']);
 });

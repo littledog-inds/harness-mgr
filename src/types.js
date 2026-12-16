@@ -670,6 +670,7 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @property {boolean} activityLogEnabled
  * @property {boolean} errorJournalEnabled
  * @property {boolean} autoSyncSkills
+ * @property {boolean} autoSbom
  * @property {boolean} autoBackupEnabled
  * @property {number} autoBackupIntervalHours
  * @property {string | null} environmentId
@@ -805,6 +806,7 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @property {string | null} cliShow
  * @property {string | null} cliCategoryOverride
  * @property {string | null} [cliSourceDir]
+ * @property {string | null} [cliDir]
  * @property {'simple' | 'full' | null} cliViewModeOverride
  * @property {'ascii' | 'nerd' | 'unicode' | null} cliIconOverride
  * @property {boolean | null} cliMouseOverride
@@ -836,6 +838,7 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @property {string | null} [cliNote]
  * @property {string | null} [cliScope]
  * @property {string | null} [cliSourceDir]
+ * @property {string | null} [cliDir]
  * @property {'simple' | 'full' | null} cliViewModeOverride
  * @property {'ascii' | 'nerd' | 'unicode' | null} cliIconOverride
  * @property {boolean | null} cliMouseOverride

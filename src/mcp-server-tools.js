@@ -4,6 +4,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { handleMcpBackupDiff, handleMcpBackupLog } from './mcp-backup-tools.js';
 
 export const DEFAULT_LIST_LIMIT = 100;
 export const MAX_LIST_LIMIT = 500;
@@ -136,7 +137,7 @@ export const MCP_EXTRA_READ_TOOL_DEFINITIONS = Object.freeze([
     name: 'hm_backup_diff',
     title: 'Harness Manager Backup Diff',
     description:
-      'Show a secret-redacted unified diff between one backup snapshot and the live files; takes no store lock and migrates nothing (strictly read-only, bounded).',
+      'Show a secret-redacted unified diff between a backup snapshot and either live files (`against: "live"`, default) or another snapshot (`against: "<id>"` or `"prev"`); takes no store lock and migrates nothing (strictly read-only, bounded).',
     inputSchema: Object.freeze({
       type: 'object',
       properties: {
@@ -146,11 +147,17 @@ export const MCP_EXTRA_READ_TOOL_DEFINITIONS = Object.freeze([
           maxLength: 128,
           description: 'Snapshot id from `hm_backups_list`.',
         },
+        against: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 128,
+          description: 'Comparison target: `"live"` (default), `"prev"` (previous snapshot), or another snapshot id/ref.',
+        },
         path: {
           type: 'string',
           minLength: 1,
           maxLength: 1024,
-          description: 'Optional file path (or unique path suffix) inside the snapshot to diff.',
+          description: 'Optional file path (or unique path suffix / `$PROFILE`) inside the snapshot to diff.',
         },
         maxLines: {
           type: 'integer',
@@ -160,6 +167,38 @@ export const MCP_EXTRA_READ_TOOL_DEFINITIONS = Object.freeze([
         },
       },
       required: ['id'],
+      additionalProperties: false,
+    }),
+    annotations: READ_ONLY_ANNOTATIONS,
+  }),
+  Object.freeze({
+    name: 'hm_backup_log',
+    title: 'Harness Manager Backup Log',
+    description:
+      'Show a `git log --stat`-style backup snapshot timeline with per-snapshot change counts, or distinct revision history for a specific file path (including shell startup profiles like `~/.zshrc` or `$PROFILE`); takes no store lock and migrates nothing (strictly read-only, bounded).',
+    inputSchema: Object.freeze({
+      type: 'object',
+      properties: {
+        path: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 1024,
+          description: 'Optional file path, unique suffix, or `$PROFILE` to return distinct per-file revision history.',
+        },
+        harness: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 64,
+          description: 'Optional harness filter (e.g. `claude`, `codex`, `gemini`, `opencode`, `cursor`, `hermes`, or `shell`).',
+        },
+        trigger: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 64,
+          description: 'Optional trigger filter (`manual`, `auto`, `pre-op`, `pre-restore`, or exact trigger name).',
+        },
+        limit: LIMIT_PROPERTY,
+      },
       additionalProperties: false,
     }),
     annotations: READ_ONLY_ANNOTATIONS,
@@ -568,27 +607,16 @@ export function createExtendedToolHandlers(ctx) {
       return { ...counts, hooks: items.map(ctx.projectHookRecord) };
     },
 
-    async hm_backup_diff(args, { signal }) {
-      const backupMod = await ctx.loadSiblingModule('backup');
-      const id = typeof args.id === 'string' ? args.id.trim() : '';
-      if (!id || (typeof backupMod.isValidSnapshotId === 'function' && !backupMod.isValidSnapshotId(id))) {
-        throw new Error('Option "id" must be a snapshot id from hm_backups_list.');
-      }
-      const targetPath = typeof args.path === 'string' ? args.path : null;
-      if (targetPath !== null && !targetPath.trim()) {
-        throw new Error('Option "path" must not be blank.');
-      }
-      const legacyDir = await ctx.resolveReadOnlyBackupDir(backupMod);
-      const res = await backupMod.diffBackupSnapshotAsync(id, targetPath, {
-        signal,
-        lockless: true,
-        ...(legacyDir ? { backupDir: legacyDir } : {}),
+    hm_backup_diff(args, callCtx) {
+      return handleMcpBackupDiff(ctx, args, callCtx, {
+        projectBackupDiff,
+        defaultMaxLines: DEFAULT_DIFF_MAX_LINES,
+        maxDiffLines: MAX_DIFF_MAX_LINES,
       });
-      if (!res?.ok) {
-        throw new Error(res?.error || 'Failed to diff the backup snapshot.');
-      }
-      const maxLines = typeof args.maxLines === 'number' ? args.maxLines : DEFAULT_DIFF_MAX_LINES;
-      return { ...projectBackupDiff(res, Math.min(maxLines, MAX_DIFF_MAX_LINES)), legacyStore: Boolean(legacyDir) };
+    },
+
+    hm_backup_log(args, callCtx) {
+      return handleMcpBackupLog(ctx, args, callCtx);
     },
 
     async hm_wsl_status(_args, { signal }) {

@@ -346,6 +346,14 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | --- | --- |
 | `runSandboxForeground` | Re-runs hm with shell: false and a sandbox-only environment, forwarding termination signals. |
 
+### [`src/repro/sandbox.js`](../src/repro/sandbox.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `prepareReproSandbox` | Builds an isolated repro sandbox confined via HM_SANDBOX_ROOT and HM_SANDBOX_PROBES=1 with strict symlink/traversal containment checks and owner-verified cleanup. |
+| `runReproSandboxExec` | Runs read-only child hm commands inside the repro sandbox using execPath with shell: false, output byte cap, and process-tree teardown. |
+| `runReproSandboxShell` | Launches an interactive shell inside the isolated repro sandbox with shell: false, a [hm-repro] prompt, and signal-safe temp directory cleanup. |
+
 ### [`src/scanner.js`](../src/scanner.js)
 
 | Symbol | Boundary |
@@ -497,6 +505,26 @@ Single-pass scrubbing of credentials, PEM private keys, JWTs, URLs, auth headers
 | --- | --- |
 | `redactRecordedPayload` | Redacts remote input on ingest: typed/pasted text is dropped, keys entered into text fields are masked, and action values are secret- and home-path-redacted. |
 
+### [`src/repro/capture.js`](../src/repro/capture.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `captureReproBundle` | Captures a redacted, anonymized repro bundle statelessly and aborts fail-closed with zero written files if any secret pattern survives. |
+
+### [`src/repro/cyclonedx.js`](../src/repro/cyclonedx.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `buildCycloneDxSbom` | Generates an anonymized CycloneDX 1.6 SBOM JSON document from local inventory without emitting secrets, usernames, or hostnames. |
+
+### [`src/repro/redact.js`](../src/repro/redact.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `anonymizeReproText` | Applies structural path/identity anonymization followed by the full src/redaction.js secret redaction pipeline. |
+| `createReproAnonymizer` | Builds structural path and identity anonymization rules for SBOMs and repro bundles without exposing raw host usernames, hostnames, or user profile paths. |
+| `scanForSurvivingSecrets` | Fail-closed verification pass that blocks writing any SBOM or repro bundle if any src/redaction.js rule or identity check detects surviving sensitive data. |
+
 ### [`src/structured-redaction.js`](../src/structured-redaction.js)
 
 | Symbol | Boundary |
@@ -538,6 +566,13 @@ Content-addressable config snapshots, auth-file exclusions, atomic restores, del
 | Symbol | Boundary |
 | --- | --- |
 | `undoCreation` | Checks the generated file or dotfile link against its creation receipt before removing it during backup restore. |
+
+### [`src/backup-exact-restore.js`](../src/backup-exact-restore.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `commitExactRestoreRemovals` | Atomically claims and unlinks post-snapshot files inside recorded captured directory groups only during opt-in `--exact` restore after verifying pre-restore SHA-256 parity. |
+| `commitExactRestoreRemovalsAsync` | Yields and checks AbortSignal between atomic claim-and-unlink removals during async `--exact` restore. |
 
 ### [`src/backup-export-helpers.js`](../src/backup-export-helpers.js)
 
@@ -615,6 +650,18 @@ Content-addressable config snapshots, auth-file exclusions, atomic restores, del
 | --- | --- |
 | `createCheckedInstructionLink` | Recreates a verified link by basename in a child process whose working directory matches the checked parent. |
 
+### [`src/repro/backup-sbom.js`](../src/repro/backup-sbom.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `attachSbomToBackupSnapshot` | Attaches a verified, secret-redacted CycloneDX bom.cdx.json sidecar (0600) to backup snapshots without modifying snapshot config entries. |
+
+### [`src/repro/inspect.js`](../src/repro/inspect.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `inspectReproBundle` | Strictly read-only repro bundle validator verifying integrity.json SHA-256 hashes on single-read buffers, schema versions, memory bounds, and symlink/UNC/path-traversal safety. |
+
 <a id="config-writes"></a>
 ## `config-writes` — Config & File Writes
 
@@ -687,6 +734,12 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | --- | --- |
 | `cmdLog` | Implements hm log: prints the re-sanitized activity log (text or JSON) and deletes activity.jsonl only for --clear after an interactive confirmation or an explicit --yes, and after a pre-mutation backup (or --force). |
 
+### [`src/cli/sbom.js`](../src/cli/sbom.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `cmdSbom` | Writes redacted CycloneDX 1.6 SBOM files atomically (0600) only after fail-closed secret scanning and symlink/UNC refusal. |
+
 ### [`src/cli/shared.js`](../src/cli/shared.js)
 
 | Symbol | Boundary |
@@ -712,6 +765,12 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | Symbol | Boundary |
 | --- | --- |
 | `applyDuplicateParagraphFix` | Backs up, re-checks hashes, then atomically rewrites, deletes, or symlinks the planned instruction files. |
+
+### [`src/doctor/cli-fix-report.js`](../src/doctor/cli-fix-report.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `saveFailureDraftIfRequested` | Writes redacted Doctor fix failure drafts atomically with mode 0600 inside the verified real parent directory, using the pre-fix expectedHash and re-verifying ancestor/directory identity before publication. |
 
 ### [`src/doctor/fix-instruction-findings.js`](../src/doctor/fix-instruction-findings.js)
 
@@ -941,6 +1000,18 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | Symbol | Boundary |
 | --- | --- |
 | `removeVerifiedEntry` | Moves a single entry to a private sibling directory, verifies it before unlink, and preserves concurrent replacements. |
+
+### [`src/repro/auto-sbom.js`](../src/repro/auto-sbom.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `maybeUpdateAutoSbom` | Atomically persists redacted local CycloneDX SBOM (0600) only when the normalized inventory hash changes, skipping read-only, sandbox, and opted-out runs. |
+
+### [`src/repro/overlay.js`](../src/repro/overlay.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `readReproOverlay` | Loads a read-only HM_REPRO_OVERLAY snapshot for cross-OS replay, stripping executable actions to display-only fields and refusing symlinks, UNC paths, oversized files, and paths outside HM_SANDBOX_ROOT. |
 
 ### [`src/sandbox-probes.js`](../src/sandbox-probes.js)
 

@@ -50,6 +50,8 @@ import {
   loadRemote,
   loadCompletion,
   loadStatusline,
+  loadSbom,
+  loadRepro,
   loadTui,
 } from './command-loaders.js';
 
@@ -116,7 +118,7 @@ function resolveStartupError(parsed, isMetaHelpOrVersion) {
 
 const SIGNAL_AWARE_COMMANDS = new Set([
   'status', 'check', 'refresh', 'update', 'update-node', 'discover', 'registry',
-  'self-update', 'install', 'uninstall', 'desktop', 'ps', 'launch', 'workspace', 'changelog', 'wsl', 'bug-report', 'troubleshoot-report', 'remote', 'mcp-server', 'dotfiles', 'errors',
+  'self-update', 'install', 'uninstall', 'desktop', 'ps', 'launch', 'workspace', 'changelog', 'wsl', 'bug-report', 'troubleshoot-report', 'remote', 'mcp-server', 'dotfiles', 'errors', 'sbom', 'repro',
 ]);
 
 /**
@@ -143,7 +145,7 @@ export function analyzeStartup(parsed) {
   const isStatuslineReadOnly =
     resolvedCmdName === 'statusline' && String(positional[0] || '').toLowerCase() !== 'sync';
   const isReadOnlyCommand =
-    (['bug-report', 'troubleshoot-report', 'workspace', 'shell'].includes(resolvedCmdName) || isStatuslineReadOnly) && !isMetaHelpOrVersion;
+    (['bug-report', 'troubleshoot-report', 'workspace', 'shell', 'repro'].includes(resolvedCmdName) || isStatuslineReadOnly) && !isMetaHelpOrVersion;
   const isMcpServerReadOnly = resolvedCmdName === 'mcp-server' && !isMetaHelpOrVersion;
   // `hm dotfiles status` and every `--dry-run` are read-only: no startup migration of legacy config directories.
   const isDotfilesReadOnly =
@@ -163,8 +165,9 @@ export function analyzeStartup(parsed) {
     !flags.has('--reset');
   // Previews, update checks, and usage errors must never migrate legacy directories, even from deep inside a handler.
   const isUpdateCheck = (resolvedCmdName === 'update' || resolvedCmdName === 'update-node' || resolvedCmdName === 'self-update') && flags.has('--check');
+  const isReproReadOnly = resolvedCmdName === 'repro' && !isMetaHelpOrVersion;
   const isReadOnlyInvocation =
-    flags.has('--dry-run') || flags.has('-n') || isUpdateCheck || startupError !== null || isUsageErrorInvocation(parsed);
+    flags.has('--dry-run') || flags.has('-n') || isUpdateCheck || isReproReadOnly || startupError !== null || isUsageErrorInvocation(parsed);
   const shouldSkipConfigLoad =
     isReadOnlyInvocation ||
     isMetaHelpOrVersion ||
@@ -458,6 +461,8 @@ export async function dispatchCommand(ctx, cmd, { dumbTerminal, willLaunchTui })
       await (await loadPackages()).cmdSelfUpdate(ctx);
       break;
     case 'wsl': await (await loadStatus()).cmdWsl(ctx); break;
+    case 'sbom': await (await loadSbom()).cmdSbom(ctx); break;
+    case 'repro': await (await loadRepro()).cmdRepro(ctx); break;
     case 'completion': (await loadCompletion()).cmdCompletion(ctx); break;
     default:
       throw createUnknownCommandError(cmd);

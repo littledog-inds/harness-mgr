@@ -435,7 +435,7 @@ test('manual app install: points at the download, then rescans when the user con
 
   const later = await capture(() => runManualAppInstall(ctx(), goose, { scan: async () => assert.fail('no rescan without a prompt'), canPrompt: () => false }));
   assert.equal(later.exitCode, 1);
-  assert.match(later.out, /Download and install it from https:\/\/block\.github\.io\/goose/);
+  assert.match(later.out, /Download and install it from https:\/\/goose-docs\.ai\//);
   assert.match(later.out, /Run hm install app-goose-desktop again/);
 
   const confirmed = await capture(() => runManualAppInstall(ctx(), goose, { scan: async () => found, canPrompt: () => true, confirm: async () => true }));
@@ -450,7 +450,7 @@ test('manual app install: points at the download, then rescans when the user con
   // --quiet still says why it failed, on stderr.
   const quiet = await capture(() => runManualAppInstall(ctx(['--quiet']), goose, { scan: async () => assert.fail('no rescan'), quiet: true, canPrompt: () => false }));
   assert.equal(quiet.out, '');
-  assert.match(quiet.err, /needs a manual install: download it from https:\/\/block\.github\.io\/goose/);
+  assert.match(quiet.err, /needs a manual install: download it from https:\/\/goose-docs\.ai\//);
 
   const json = await capture(() => runManualAppInstall(ctx(['--json', '--no-input']), goose, { scan: async () => found, isJson: true, canPrompt: () => true, confirm: async () => assert.fail('no prompt') }));
   const body = JSON.parse(json.out);

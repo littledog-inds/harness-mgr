@@ -70,10 +70,12 @@ const SANDBOX_STATE_OUTCOMES = new Map([
   ['hm shell --diff ~/.zshrc', process.platform === 'win32' ? 'ENOENT' : 'ENOBACKUP'],
   ['hm workspace up --dry-run', 'HARNESS_NOT_INSTALLED'],
   ['hm backup restore latest --dry-run', 'ENOENT'],
+  ['hm backup restore latest --exact --dry-run', 'ENOENT'],
   ['hm backup rollback --harness claude --dry-run', 'ENOENT'],
   ['hm undo --dry-run', 'ENOENT'],
   ['hm undo --harness claude --dry-run', 'ENOENT'],
   ['hm undo --path ~/.claude/settings.json --dry-run', 'ENOENT'],
+  ['hm sbom --cached', 'CACHE_MISS'],
 ]);
 
 const ALL = extractAllDocCommands(REPO_ROOT);

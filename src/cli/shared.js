@@ -313,14 +313,16 @@ export function parseCliArgs(argv) {
     } else if (a === '--diff') {
       flags.add('--diff');
       const next = rawArgs[i + 1];
-      if (!next || next.startsWith('-')) { diffMissingValue = true; continue; }
+      const allowNegOffset = typeof next === 'string' && /^-\d+$/.test(next) && nonFlags[0]?.toLowerCase() === 'sbom';
+      if (!next || (next.startsWith('-') && !allowNegOffset)) { diffMissingValue = true; continue; }
       cliDiffTarget = rawArgs[++i];
     } else if (a.startsWith('--diff=')) {
       flags.add('--diff');
       const val = a.slice('--diff='.length).trim();
-      if (!val || val.startsWith('-')) {
+      const allowNegOffset = /^-\d+$/.test(val) && nonFlags[0]?.toLowerCase() === 'sbom';
+      if (!val || (val.startsWith('-') && !allowNegOffset)) {
         if (!cliArgError) {
-          cliArgError = 'Option `--diff` requires a non-empty skill name (e.g. `hm skills --diff <name>`).';
+          cliArgError = 'Option `--diff` requires a non-empty target (e.g. `hm skills --diff <name>` or `hm sbom --diff -1`).';
         }
         continue;
       }
@@ -589,7 +591,7 @@ export function parseCliArgs(argv) {
       cliArgError = 'Option `--session` does not take a value for `hm launch` (use `--session` alone).';
     }
   }
-  if (diffMissingValue && findCommandSpec(cmd)?.name !== 'shell' && !cliArgError) {
+  if (diffMissingValue && !['shell', 'sbom'].includes(findCommandSpec(cmd)?.name || '') && !cliArgError) {
     cliArgError = 'Option `--diff` requires a skill name (e.g. `hm skills --diff <name>`).';
   }
   const cliViewModeOverride = flags.has('--simple') ? 'simple' : flags.has('--full') ? 'full' : null;
@@ -879,10 +881,12 @@ export function createCliContext(
     cliStrategy: /** @type {any} */ (parsed).cliStrategy ?? null,
     cliSource: /** @type {any} */ (parsed).cliSource ?? null,
     cliSourceDir: /** @type {any} */ (parsed).cliSourceDir ?? null,
+    cliDir: /** @type {any} */ (parsed).cliDir ?? null,
     cliTargets: /** @type {any} */ (parsed).cliTargets ?? null,
     cliHarnesses: /** @type {any} */ (parsed).cliHarnesses ?? null,
     cliHarness: /** @type {any} */ (parsed).cliHarness ?? null,
     cliPath: /** @type {any} */ (parsed).cliPath ?? null,
+    cliTrigger: /** @type {any} */ (parsed).cliTrigger ?? null,
     cliPreset: /** @type {any} */ (parsed).cliPreset ?? null,
     cliSegments: /** @type {any} */ (parsed).cliSegments ?? null,
     cliGlobs: /** @type {any} */ (parsed).cliGlobs ?? null,

@@ -850,8 +850,11 @@ test('cli-matrix-373 review P2#8 / P2#12: failed backup setup is a check with sk
       skipped.map((c) => c.id).sort(),
       [
         'json:backup:diff --json',
+        'json:backup:diff --stat --json',
         'json:backup:export --redact --json',
         'json:backup:restore --dry-run --json',
+        'json:backup:restore --exact --dry-run --json',
+        'json:backup:show --changed --json',
         'json:backup:show --json',
         'opt:backup:export',
         'opt:backup:restore -n',
@@ -1007,10 +1010,11 @@ test('cli-matrix-373 R2 P1#1 / R3 P1#1+#3: repair --all is always skipped unless
     }
   }
   // A fixed platform keeps the total identical on every host (Windows also skips real-WSL cases)
+  const mutatingIds = [...repairIds, 'json:doctor:--fix --safe-only --report-failures --json'];
   const linux = buildExecutionMatrix(meta, PLACEHOLDER_SANDBOX, { wslDryRunExit: [1], platform: 'linux' });
-  assert.equal(linux.filter((c) => c.skipReason).length, repairIds.length);
+  assert.equal(linux.filter((c) => c.skipReason).length, mutatingIds.length);
   const optedIn = buildExecutionMatrix(meta, PLACEHOLDER_SANDBOX, { wslDryRunExit: [1], platform: 'linux', hostIsolation: true });
-  for (const id of repairIds) assert.equal(optedIn.find((c) => c.id === id).skipReason ?? null, null);
+  for (const id of mutatingIds) assert.equal(optedIn.find((c) => c.id === id).skipReason ?? null, null);
 
   // End to end with defaults: the skipped case never spawns hm
   const res = await runExecutionMatrix({ repoRoot: REPO_ROOT, caseId: repairIds[0] });

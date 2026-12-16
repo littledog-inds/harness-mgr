@@ -176,37 +176,34 @@ function jobBlock(id) {
 
 const FORK_GUARD = "github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository";
 
-test('#493: the required test matrix still checks the merge commit', () => {
+test('#493, #1087: the single ubuntu test job checks the merge commit and produces Cobertura XML without a duplicate coverage-report job', () => {
+  const yml = read('.github', 'workflows', 'ci.yml');
+  assert.equal(yml.includes('\n  coverage-report:\n'), false, 'redundant coverage-report job must be removed');
   const block = jobBlock('test');
-  assert.doesNotMatch(block, /ref:|cobertura/i);
-});
-
-test('#493: coverage-report writes Cobertura XML from the PR head commit', () => {
-  const block = jobBlock('coverage-report');
+  assert.doesNotMatch(block, /^\s+ref:/m, 'test job must check out the default merge/event commit');
   assert.ok(block.includes('\n    needs: changes\n'));
-  assert.ok(
-    block.includes(`\n    if: github.event_name != 'merge_group' && needs.changes.outputs.docs_only != 'true' && (${FORK_GUARD})\n`),
-    'forks and docs-only PRs start no runner'
-  );
   assert.ok(block.includes('runs-on: ubuntu-latest'));
-  assert.match(block, /node-version: '(?:22|24|26)'/);
-  assert.ok(block.includes('ref: ${{ github.event.pull_request.head.sha || github.sha }}'));
+  assert.match(block, /NODE_VERSION: '(?:22|24|26)'/);
   assert.ok(block.includes('persist-credentials: false'));
-  // A PR head that predates the flag publishes nothing.
-  assert.ok(block.includes("if grep -q -- '--cobertura' scripts/check-coverage.mjs; then"));
+  assert.ok(
+    block.includes(`if: runner.os == 'Linux' && github.event_name != 'merge_group' && (${FORK_GUARD})\n`),
+    'Cobertura generation runs on Linux only and skips merge_group and fork PRs'
+  );
   assert.ok(block.includes('npm run test:coverage -- --cobertura coverage/cobertura.xml'));
-  // The XML is written before the threshold gate, so keep it when the gate fails.
-  assert.match(block, /- name: Save Cobertura report\n {8}if: \$\{\{ !cancelled\(\) \}\}\n/);
+  assert.ok(block.includes('run: npm run test:coverage\n'));
+  // The XML is written before the threshold gate, so keep it when the gate fails (and skip when not generated).
+  // continue-on-error ensures an artifact-service outage never blocks CI Gate.
+  assert.match(block, /- name: Save Cobertura report\n {8}if: \$\{\{ !cancelled\(\) && steps\.coverage-cobertura\.outcome != 'skipped' \}\}\n {8}continue-on-error: true\n/);
   assert.ok(block.includes('path: coverage/cobertura.xml'));
   assert.doesNotMatch(block, /\n +code-quality:/, 'the job that runs PR code gets no write scope');
 });
 
-test('#493: coverage-upload uses the SHA-pinned action with code-quality: write and a fork guard', () => {
+test('#493, #1087: coverage-upload consumes test artifact with code-quality: write and a fork guard', () => {
   const block = jobBlock('coverage-upload');
-  assert.match(block, /\n {4}needs: coverage-report\n/);
+  assert.match(block, /\n {4}needs: test\n/);
   assert.ok(
-    block.includes(`\n    if: \${{ !cancelled() && needs.coverage-report.result != 'skipped' && github.event_name != 'merge_group' && (${FORK_GUARD}) }}\n`),
-    'job is fork-guarded and skipped when coverage-report is skipped'
+    block.includes(`\n    if: \${{ !cancelled() && needs.test.result != 'skipped' && github.event_name != 'merge_group' && (${FORK_GUARD}) }}\n`),
+    'job is fork-guarded and skipped when test is skipped'
   );
   assert.match(block, /\n {4}permissions:\n {6}contents: read\n {6}code-quality: write\n/);
   assert.match(block, /uses: actions\/upload-code-coverage@[0-9a-f]{40} # v1\n/);

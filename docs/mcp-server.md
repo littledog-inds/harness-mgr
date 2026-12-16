@@ -366,12 +366,13 @@ Prompt: *"What runs before my agent executes a shell command?"*
 
 #### `hm_backup_diff`
 
-A redacted unified diff between one snapshot and the live files.
+A redacted unified diff between one snapshot and either live files (`against: "live"`, default) or another snapshot (`against: "<id>"` or `"prev"`).
 
 | Parameter | Type | Default | Allowed values and notes |
 | --- | --- | --- | --- |
 | `id` | string (1–128 chars) | **required** | Snapshot id from `hm_backups_list` |
-| `path` | string (1–1024 chars) | all files | File path, or unique path suffix, inside the snapshot |
+| `against` | string (1–128 chars) | `"live"` | `"live"`, `"prev"` (previous snapshot), or another snapshot id/ref |
+| `path` | string (1–1024 chars) | all files | File path, unique path suffix, or `$PROFILE` inside the snapshot |
 | `maxLines` | integer 1–2000 | `400` | Diff lines across all files |
 
 At most 100 changed files are returned. Identical files are counted, not listed.
@@ -380,10 +381,33 @@ Prompt: *"What changed in my Claude settings since the last backup?"*
 
 ```json
 {
-  "ok": true, "snapshotId": "20261210T071056Z-d9f8b571", "totalFiles": 4, "identicalFiles": 3, "changedFiles": 1, "truncated": false,
+  "ok": true, "mode": "snapshot-to-live", "against": "live",
+  "snapshotId": "20261210T071056Z-d9f8b571", "totalFiles": 4, "identicalFiles": 3, "changedFiles": 1, "truncated": false,
   "files": [{
     "path": "~/.claude/settings.json", "status": "modified",
     "lines": ["@@ -1,1 +1,1 @@", "-{\"model\":\"opus\"}", "+{\"model\":\"sonnet\"}"]
+  }]
+}
+```
+
+#### `hm_backup_log`
+
+A `git log --stat`-style backup timeline with per-snapshot change counts, or distinct revision history for a specific file path (including shell startup profiles like `~/.zshrc` or `$PROFILE`).
+
+| Parameter | Type | Default | Allowed values and notes |
+| --- | --- | --- | --- |
+| `path` | string (1–1024 chars) | all snapshots | File path, unique suffix, or `$PROFILE` for per-file revision history |
+| `harness` | string (1–64 chars) | all | Harness filter (`claude`, `codex`, `gemini`, `opencode`, `cursor`, `hermes`, `shell`) |
+| `trigger` | string (1–64 chars) | all | Trigger filter (`manual`, `auto`, `pre-op`, `pre-restore`, or exact trigger) |
+| `limit` | integer 1–500 | `50` | Maximum entries or revisions to return |
+
+Prompt: *"Show the revision history of my `.zshrc` across backups."*
+
+```json
+{
+  "ok": true, "mode": "path", "path": "~/.zshrc", "totalRevisions": 2, "returnedCount": 2, "truncated": false,
+  "revisions": [{
+    "snapshotId": "20261210T071056Z-d9f8b571", "trigger": "manual", "status": "modified", "category": "shell-profile"
   }]
 }
 ```

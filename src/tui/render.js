@@ -1365,8 +1365,8 @@ function buildFrame(state, cols, rows, hitMap) {
             idx: built.visibleStart + i,
             rowStart: firstRow + i,
             rowEnd: firstRow + i,
-            startCol: placement.leftPad + 2,
-            endCol: placement.leftPad + placement.modalW - 1,
+            startCol: placement.leftPad + 2 + (built.colOffset || 0),
+            endCol: built.paneWidth ? placement.leftPad + 1 + (built.colOffset || 0) + built.paneWidth : placement.leftPad + placement.modalW - 1,
           });
         }
       }

@@ -60,6 +60,7 @@ const EXPECTED_TOOL_NAMES = [
   'hm_lsp_list',
   'hm_hooks',
   'hm_backup_diff',
+  'hm_backup_log',
   'hm_wsl_status',
 ];
 

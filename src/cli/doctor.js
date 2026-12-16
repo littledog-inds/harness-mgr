@@ -36,6 +36,7 @@ import {
   printCliAppliedFixOutcome,
   printCliBatchVerificationBanner,
 } from '../doctor/cli-fix-verify.js';
+import { finalizeCliDoctorFixOutput, validateDoctorFixReportFlags } from '../doctor/cli-fix-report.js';
 import {
   FIXABLE_DOCTOR_KINDS,
   FIX_TIERS,
@@ -115,13 +116,29 @@ function expandFixPathAlias(ctx) {
 }
 
 function validateDoctorModeFlags(flags, { isFixMode, isBugReportMode, isProjectMode, isSafeOnly, hasDryRunFlag, hasYesFlag }) {
+  const isReportFailuresMode = flags.has('--report-failures');
+  if (isReportFailuresMode && !isFixMode) {
+    throw new CliError('Option `--report-failures` requires `--fix`.', {
+      exitCode: 2,
+      code: 'INVALID_OPTION',
+      hint: "Run 'hm doctor --fix --report-failures' to capture redacted bug-report drafts for failed fixes.",
+    });
+  }
+  if (isReportFailuresMode && hasDryRunFlag) {
+    throw new CliError('Option `--report-failures` cannot be combined with `--dry-run`.', {
+      exitCode: 2,
+      code: 'CONFLICTING_OPTIONS',
+      hint: "Run 'hm doctor --fix --report-failures' without `--dry-run`.",
+    });
+  }
   if (
     !isBugReportMode &&
+    !(isFixMode && isReportFailuresMode) &&
     ['--open', '--gh', '--save', '--output', '-o', '--title', '--description'].some((f) => flags.has(f))
   ) {
     throw new CliError(
-      'Options `--open`, `--gh`, `--save`, `--output`, `-o`, `--title`, and `--description` on `hm doctor` require `--bug-report`.',
-      { exitCode: 2, code: 'INVALID_OPTION', hint: "Run 'hm doctor --bug-report --open' or standalone 'hm bug-report --open'." }
+      'Options `--open`, `--gh`, `--save`, `--output`, `-o`, `--title`, and `--description` on `hm doctor` require `--bug-report` or `--fix --report-failures`.',
+      { exitCode: 2, code: 'INVALID_OPTION', hint: "Run 'hm doctor --bug-report --open' or 'hm doctor --fix --report-failures --open'." }
     );
   }
   if (isBugReportMode && (isFixMode || flags.has('--report') || isProjectMode)) {
@@ -203,6 +220,7 @@ export async function cmdDoctor(rawCtx) {
   const hasYesFlag = flags.has('--yes') || flags.has('-y');
 
   validateDoctorModeFlags(flags, { isFixMode, isBugReportMode, isProjectMode, isSafeOnly, hasDryRunFlag, hasYesFlag });
+  if (isFixMode) validateDoctorFixReportFlags(ctx);
 
   if (flags.has('--audit-fixes')) {
     const { runDoctorAuditFixesCli } = await import('../doctor/fix-audit.js');
@@ -440,7 +458,7 @@ export async function cmdDoctor(rawCtx) {
   if (isFixMode) {
     const runFix = () =>
       runDoctorFixCli(ctx, {
-        diagnostics, harnesses, offline: flags.has('--offline') ? true : undefined, configOffline: Boolean(cfg.offlineMode),
+        diagnostics, harnesses, ecosystem, offline: flags.has('--offline') ? true : undefined, configOffline: Boolean(cfg.offlineMode),
         ...(typeof ctx._runPostDiagnostics === 'function' ? { runPostDiagnostics: ctx._runPostDiagnostics } : {}),
         effectiveFormat,
         targetCwd: targetCwd || process.cwd(),
@@ -1694,7 +1712,7 @@ export async function cmdDoctor(rawCtx) {
  * Run `hm doctor --fix`: plan, confirm, apply, and report the selected fixes.
  *
  * @param {any} ctx
- * @param {{ diagnostics: any, harnesses?: any[], offline?: boolean, configOffline?: boolean, runPostDiagnostics?: () => any, effectiveFormat: string, targetCwd: string, kindFilter?: string | null,
+ * @param {{ diagnostics: any, harnesses?: any[], ecosystem?: any, offline?: boolean, configOffline?: boolean, runPostDiagnostics?: () => any, effectiveFormat: string, targetCwd: string, kindFilter?: string | null,
  *   safeOnly?: boolean, dryRun?: boolean, assumeYes?: boolean, signal?: AbortSignal | null,
  *   isTrustedStaleLockPath?: (p: string) => boolean, formatBytes?: (n: number) => string,
  *   runCommand?: Function, unlinkFile?: Function, removeDir?: Function, restoreBackupSnapshot?: any }} opts
@@ -1702,7 +1720,7 @@ export async function cmdDoctor(rawCtx) {
 export async function runDoctorFixCli(
   ctx,
   {
-    diagnostics, harnesses, offline, configOffline, runPostDiagnostics, effectiveFormat, targetCwd, kindFilter, safeOnly, dryRun, assumeYes,
+    diagnostics, harnesses, ecosystem, offline, configOffline, runPostDiagnostics, effectiveFormat, targetCwd, kindFilter, safeOnly, dryRun, assumeYes,
     signal, isTrustedStaleLockPath, formatBytes, runCommand, unlinkFile, removeDir, restoreBackupSnapshot,
   }
 ) {
@@ -1711,6 +1729,7 @@ export async function runDoctorFixCli(
   const noInputFlag = Boolean(ctx?.noInput || ctx?.flags?.has?.('--no-input'));
   const isInteractive =
     typeof ctx?.isInteractive === 'function' ? Boolean(ctx.isInteractive(ctx)) : canPromptInteractively(ctx);
+  validateDoctorFixReportFlags(ctx, { offline, configOffline, isInteractive, assumeYes, noInput: noInputFlag, checkInteractiveGh: true });
   const askLine =
     typeof ctx?.promptLine === 'function'
       ? ctx.promptLine
@@ -2073,6 +2092,8 @@ export async function runDoctorFixCli(
   const skipped = remainingSkippedPlans.map((p) => projectNonExecutedPlanRecord(p));
   /** @type {Record<string, any>[]} */
   const failed = planBundle.failed.map((p) => projectNonExecutedPlanRecord(p));
+  /** @type {Array<{ plan: any, result: any }>} */
+  const failedRawPairs = planBundle.failed.map((p) => ({ plan: p, result: p }));
   const backupIds = [];
   let totalFreedBytes = 0;
 
@@ -2098,7 +2119,10 @@ export async function runDoctorFixCli(
     if (Number.isFinite(res.freedBytes) && res.freedBytes > 0) totalFreedBytes += res.freedBytes;
     if (res.status === 'applied') appliedPairs.push({ plan: plan || res, result: res, startedAt, durationMs });
     else if (res.status === 'skipped' || res.status === 'noop') skipped.push(projectOutcomeRecord(res));
-    else failed.push(projectOutcomeRecord(res));
+    else {
+      failed.push(projectOutcomeRecord(res));
+      if (res.status !== 'cancelled') failedRawPairs.push({ plan: plan || res, result: res });
+    }
     if (res.status === 'cancelled' || signal?.aborted) cancelled = true;
   };
 
@@ -2252,13 +2276,13 @@ export async function runDoctorFixCli(
               }
             }
             if (effectivePlan.status === 'failed') {
-              failed.push(
-                projectNonExecutedPlanRecord(effectivePlan, {
-                  status: 'failed',
-                  ok: false,
-                  error: effectivePlan.error || 'Selected hm installation cannot be kept safely',
-                })
-              );
+              const failRec = {
+                status: 'failed',
+                ok: false,
+                error: effectivePlan.error || 'Selected hm installation cannot be kept safely',
+              };
+              failed.push(projectNonExecutedPlanRecord(effectivePlan, failRec));
+              failedRawPairs.push({ plan: effectivePlan, result: { ...effectivePlan, ...failRec } });
             } else {
               skipped.push(
                 projectNonExecutedPlanRecord(effectivePlan, {
@@ -2436,83 +2460,41 @@ export async function runDoctorFixCli(
   if (cancelled) ctx.activity?.set({ outcome: 'cancelled' });
   else if (verificationFailed > 0 || hasBatchVerifyErr) ctx.activity?.set({ outcome: 'warn' });
 
-  if (isJson) {
-    console.log(JSON.stringify(payload, null, 2));
-    process.exitCode = exitCode;
-    return;
-  }
-
-  if (quiet) {
-    for (const r of failed) {
-      console.error(cErr.red(`[${cleanSingleLine(r.kind)}] ${cleanSingleLine(r.error || r.title || 'Failed')}`));
-    }
-    for (const fi of verificationBatch?.summary?.failedItems || []) {
-      console.error(cErr.red(`[${cleanSingleLine(fi.kind)}] Verification failed: ${cleanSingleLine(fi.verificationDetail)}${fi.restoreCommand ? ` (${fi.restoreCommand})` : ''}`));
-    }
-    for (const ne of verificationBatch?.summary?.unattributedNewErrors || []) {
-      console.error(cErr.red(`[${cleanSingleLine(ne.kind)}] Post-fix batch error: ${cleanSingleLine(ne.title)}`));
-    }
-    if (cancelled) console.error(cErr.yellow('Cancelled; the remaining fixes did not run.'));
-    process.exitCode = exitCode;
-    return;
-  }
-
-  const summaryCols = resolveCliColumns();
-  const errGlyph = getIconMode() === 'ascii' ? 'x' : '✗';
-  console.log('');
-  if (applied.length === 0 && failed.length === 0) {
-    const tier2Skipped = skipped.filter((s) => s.fixTier === FIX_TIERS.CONFIRM_WITH_DIFF && /Confirmation required/i.test(String(s.reason || '')));
-    if (tier2Skipped.length > 0) {
-      for (const line of wrapIndentedText(
-        `Skipped ${tier2Skipped.length} Tier 2 fix(es) requiring confirmation. Re-run interactively or pass --yes (preview with --dry-run).`,
-        summaryCols,
-        { indent: 0, continuationIndent: 0, style: c.yellow }
-      )) {
-        console.log(line);
-      }
-    } else {
-      console.log(c.green('No fixable issues needed changes.'));
-    }
-  } else {
-    for (const r of applied) {
-      printCliAppliedFixOutcome(r, { cols: summaryCols, recordTextVerbatim });
-    }
-    for (const r of failed) {
-      for (const line of wrapIndentedText(`[${cleanSingleLine(r.kind)}] ${recordTextVerbatim(r.error || r.title || 'Failed', r)}`, summaryCols, {
-        indent: 2,
-        continuationIndent: 4,
-        prefix: `${cErr.red(errGlyph)} `,
-      })) {
-        console.error(line);
-      }
-      for (const w of Array.isArray(r.warnings) ? r.warnings : []) {
-        for (const line of wrapIndentedText(recordTextVerbatim(w, r), summaryCols, {
-          indent: 4,
-          continuationIndent: 6,
-          prefix: `${cErr.yellow('!')} `,
-        })) {
-          console.error(line);
-        }
-      }
-    }
-    const freedNote = totalFreedBytes > 0 ? `, freed ${formatBytes(totalFreedBytes)}` : '';
-    const backupNote = backupIds.length > 0 ? `, ${backupIds.length} backup(s)` : '';
-    console.log('');
-    for (const line of wrapIndentedText(
-      `${applied.length} applied, ${skipped.length} skipped, ${failed.length} failed${freedNote}${backupNote}`,
-      summaryCols,
-      { indent: 2, continuationIndent: 4, prefix: `${c.bold('Summary:')} ` }
-    )) {
-      console.log(line);
-    }
-    printCliBatchVerificationBanner(verificationBatch, summaryCols);
-    await maybePromptCliBatchRollback(verificationBatch, {
-      isInteractive, isJson, quiet, assumeYes, askLine, askConfirm, restoreBackupSnapshot, signal,
-    });
-  }
-  if (cancelled) console.error(cErr.yellow('Cancelled; the remaining fixes did not run.'));
-  console.log('');
-  process.exitCode = exitCode;
+  await finalizeCliDoctorFixOutput(ctx, {
+    payload,
+    exitCode,
+    isJson,
+    quiet,
+    isInteractive,
+    assumeYes,
+    noInputFlag,
+    askLine,
+    askConfirm,
+    restoreBackupSnapshot,
+    signal,
+    applied,
+    failed,
+    failedRawPairs,
+    verificationBatch,
+    diagnostics,
+    harnesses,
+    ecosystem,
+    targetCwd,
+    offline,
+    configOffline,
+    summaryCols: resolveCliColumns(),
+    recordTextVerbatim,
+    printCliAppliedFixOutcome,
+    printCliBatchVerificationBanner,
+    maybePromptCliBatchRollback,
+    FIX_TIERS,
+    formatBytes,
+    totalFreedBytes,
+    backupIds,
+    skipped,
+    cancelled,
+    errGlyph: getIconMode() === 'ascii' ? 'x' : '✗',
+  });
 }
 
 export function getDedupeActiveCopyUnsafeReason(target, activeCopy, toRemove = []) {

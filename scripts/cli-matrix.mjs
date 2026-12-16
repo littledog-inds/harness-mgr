@@ -2682,6 +2682,12 @@ export const FLAG_COVERAGE_SKIPS = Object.freeze({
   '--open': 'the flag opens the default browser on the host',
   '--gh': 'the flag files a real GitHub issue through the host `gh` login',
   '--json-stdin': 'reads a JSON payload from stdin inside an active hm troubleshooting session (covered by test/cli-troubleshoot-report.test.js)',
+  '--online': 'opts into live upstream network requests; matrix runs strictly offline',
+  '--dir': 'creates a persistent repro sandbox directory; tested in test/sbom-repro-1070.test.js',
+  '--simulate-host': 'wires cross-OS HM_REPRO_OVERLAY inside a repro sandbox; tested in test/sbom-repro-1070.test.js',
+  '--exec': 'spawns nested child hm inside a repro sandbox; tested in test/sbom-repro-1070.test.js',
+  '--shell': 'launches an interactive shell session inside a repro sandbox',
+  '--keep': 'keeps a temporary repro sandbox directory after exit; tested in test/sbom-repro-1070.test.js',
 });
 
 /**
@@ -2882,6 +2888,7 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'doctor', option: '--project --format json', args: ['doctor', '--project', '--format', 'json', '--cwd', sandbox.work], expectExit: [0, 1] },
     { command: 'doctor', option: '--fix --dry-run --json', args: ['doctor', '--fix', '--dry-run', '--json'], expectExit: [0] },
     { command: 'doctor', option: '--fix --safe-only --dry-run --json', args: ['doctor', '--fix', '--safe-only', '--dry-run', '--json'], expectExit: [0] },
+    { command: 'doctor', option: '--fix --safe-only --report-failures --json', args: ['doctor', '--fix', '--safe-only', '--report-failures', '--json'], expectExit: [0, 1], mutatesHost: true },
     { command: 'doctor', option: '--fix-path --dry-run --json', args: ['doctor', '--fix-path', '--dry-run', '--json'], expectExit: [0] },
     { command: 'doctor', option: '--audit-fixes --json', args: ['doctor', '--audit-fixes', '--json'], expectExit: [0] },
     { command: 'doctor', option: '--live --json', args: ['doctor', '--live', '--json'], expectExit: [0] },
@@ -2918,6 +2925,7 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'config', option: '--json', args: ['config', '--json'], expectExit: [0] },
     { command: 'config', option: 'show --json', args: ['config', 'show', '--json'], expectExit: [0] },
     { command: 'backup', option: 'list --json', args: ['backup', 'list', '--json'], expectExit: [0] },
+    { command: 'backup', option: 'log --json', args: ['backup', 'log', '--harness', 'claude', '--trigger', 'manual', '--json'], expectExit: [0] },
     { command: 'backup', option: 'prune --json', args: ['backup', 'prune', '--json'], expectExit: [0] },
     { command: 'backup', option: 'prune --include-manual', args: ['backup', 'prune', '--include-manual', '--json'], expectExit: [0] },
     { command: 'backup', option: 'verify --json', args: ['backup', 'verify', '--json'], expectExit: [0] },
@@ -2932,12 +2940,17 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'bug-report', option: '--no-diagnostics --json', args: ['bug-report', '--no-diagnostics', '--json'], expectExit: [0] },
     { command: 'bug-report', option: '--title --description --no-diagnostics --json', args: ['bug-report', '--no-diagnostics', '--title', 'Matrix test', '--description', 'Sample', '--json'], expectExit: [0] },
     { command: 'remote', option: 'sessions --json', args: ['remote', 'sessions', '--json'], expectExit: [0] },
+    { command: 'sbom', option: '--cached --no-desktop --no-mcp --no-skills --json', args: ['sbom', '--cached', '--no-desktop', '--no-mcp', '--no-skills', '--json'], expectExit: [0, 1] },
+    { command: 'repro', option: 'capture --single-file --no-configs --no-doctor --failed-only --json', args: ['repro', 'capture', '--single-file', '--no-configs', '--no-doctor', '--failed-only', '--out', path.join(sandbox.work, 'matrix.hm-repro.json'), '--json'], expectExit: [0] },
   ];
   if (seedBackupId) {
     jsonCases.push(
       { command: 'backup', option: 'show --json', args: ['backup', 'show', seedBackupId, '--json'], expectExit: [0], needsSeedBackup: true },
+      { command: 'backup', option: 'show --changed --json', args: ['backup', 'show', seedBackupId, '--changed', '--json'], expectExit: [0], needsSeedBackup: true },
       { command: 'backup', option: 'diff --json', args: ['backup', 'diff', seedBackupId, '--json'], expectExit: [0], needsSeedBackup: true },
+      { command: 'backup', option: 'diff --stat --json', args: ['backup', 'diff', seedBackupId, '--stat', '--json'], expectExit: [0], needsSeedBackup: true },
       { command: 'backup', option: 'restore --dry-run --json', args: ['backup', 'restore', seedBackupId, '--dry-run', '--json'], expectExit: [0], needsSeedBackup: true },
+      { command: 'backup', option: 'restore --exact --dry-run --json', args: ['backup', 'restore', seedBackupId, '--exact', '--dry-run', '--json'], expectExit: [0], needsSeedBackup: true },
       // #643: a redacted export writes only inside the sandbox work directory.
       { command: 'backup', option: 'export --redact --json', args: ['backup', 'export', seedBackupId, path.join(sandbox.work, 'hm-export-redacted'), '--redact', '--json'], expectExit: [0], needsSeedBackup: true }
     );

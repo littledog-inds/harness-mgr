@@ -69,6 +69,15 @@ export class InventoryController {
       } else {
         saveInventoryCacheSvc(snapshot);
       }
+      if (this.inventoryLive.harnesses && this.inventoryLive.utilities && this.inventoryLive.ecosystem && this.inventoryLive.desktopApps) {
+        import('../repro/auto-sbom.js')
+          .then((m) => {
+            if (lifecycle.exited || generation !== this.inventoryGeneration) return;
+            if (expectedWipeMarker !== undefined && hasCacheWipeOccurred(this.resolveInventoryCacheDir(), expectedWipeMarker)) return;
+            m.maybeUpdateAutoSbom(snapshot, { config: this.session.state?.config || null, env: this.session.env });
+          })
+          .catch(() => {});
+      }
     } catch {
       /* The live rows remain usable if the optional cache write fails. */
     }

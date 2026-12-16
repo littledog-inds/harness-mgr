@@ -19,6 +19,7 @@ import { captureSubprocess, captureSubprocessSync } from './subprocess.js';
 import { nodeTarballLayout } from './node-tarball-layout.js';
 import { describePythonUtilityPackageOwner, detectPythonToolOwner, extractUtilityPypiPackage, isWindowsPythonToolLauncherPath } from './python-tool-owner.js';
 import { getSandboxProbeGuard, isSandboxBlockedStub, loadSandboxOsPkgOwners, resolveSandboxOsPkgOwner } from './sandbox-probes.js';
+import { getReproOverlayUtilities, isConfinedSandboxExecutable } from './repro/overlay.js';
 import { attachCachedNodeUtility, buildNodeUtilityAction, classifyNodeUtilitySource, classifyNodeVersionManagerSource, finishNodeUtilityProbe, refreshNodeUtility, resolveNodeWingetUninstallId } from './node-utility.js';
 import { getActiveRegistry, loadBundledRegistry, resolveRegistryInstallAction, validateInstallAction } from './registry.js';
 import { formatWorksWith } from './discover.js';
@@ -2532,11 +2533,15 @@ function scanInstalledUtilitiesWithContext(opts, scanCtx) {
           if (cachedVer) {
             version = cachedVer;
           } else if (
-            !isOfflineMode({
-              env: opts.env || process.env,
-              offline: opts.offline,
-              configOffline: opts.configOffline,
-            })
+            (!sandboxGuard || isConfinedSandboxExecutable(activePath, opts.env || process.env)) &&
+            !(
+              !sandboxGuard &&
+              isOfflineMode({
+                env: opts.env || process.env,
+                offline: opts.offline,
+                configOffline: opts.configOffline,
+              })
+            )
           ) {
             version = probeUtilityVersion(activePath, { timeoutMs: versionTimeoutMs, env: safeProbeEnv, spawnSyncFn });
             if (version && sig && useVersionCache && !opts.skipCacheWrite) {
@@ -2629,6 +2634,7 @@ function scanInstalledUtilitiesWithContext(opts, scanCtx) {
  * optionally probing `--version` safely with `shell: false`.
  */
 export function scanInstalledUtilities(opts = {}) {
+  if ((opts?.env || process.env)?.HM_REPRO_OVERLAY) { const ov = getReproOverlayUtilities(opts); if (ov) return ov; }
   if (hostUtilityScanDisabledByEnv(opts)) return scanSandboxUtilities(opts);
   return scanInstalledUtilitiesWithContext(opts, buildUtilityScanContext(opts));
 }
@@ -2730,6 +2736,7 @@ export function getInstalledUtilities(opts = {}) {
  * resolved executable path, bounded concurrency, and AbortSignal process-group cleanup).
  */
 export async function scanInstalledUtilitiesAsync(opts = {}) {
+  if ((opts?.env || process.env)?.HM_REPRO_OVERLAY) { const ov = getReproOverlayUtilities(opts); if (ov) return ov; }
   if (hostUtilityScanDisabledByEnv(opts)) return scanSandboxUtilities(opts);
   const startWipeGen = getLocalCacheWipeGeneration();
   const probeVersions = opts.probeVersions !== false;
@@ -2836,10 +2843,11 @@ export async function scanInstalledUtilitiesAsync(opts = {}) {
   }
   // `cacheOnly` or active offline mode: never spawn utility binaries (e.g. go/cargo/uvx shims);
   // versions without a manifest or version-cache hit stay null.
+  const sandboxGuard = getSandboxProbeGuard(opts.env || process.env);
   if (
     jobs.length === 0 ||
     opts.cacheOnly === true ||
-    isOfflineMode({ env: opts.env || process.env, offline: opts.offline, configOffline: opts.configOffline })
+    (!sandboxGuard && isOfflineMode({ env: opts.env || process.env, offline: opts.offline, configOffline: opts.configOffline }))
   ) {
     // Cached and npm-shim versions are set above: attach the Node.js runtime facts before this early return.
     await Promise.all([wingetRefinePromise, rexScanPromise]);
@@ -2854,12 +2862,14 @@ export async function scanInstalledUtilitiesAsync(opts = {}) {
     while (nextIdx < jobs.length) {
       if (
         signal?.aborted ||
-        isOfflineMode({ env: opts.env || process.env, offline: opts.offline, configOffline: opts.configOffline })
+        (!sandboxGuard && isOfflineMode({ env: opts.env || process.env, offline: opts.offline, configOffline: opts.configOffline }))
       ) {
         return;
       }
       const job = jobs[nextIdx++];
-      const ver = await probeUtilityVersionAsync(job.activePath, {
+      const ver = sandboxGuard && !isConfinedSandboxExecutable(job.activePath, opts.env || process.env)
+        ? null
+        : await probeUtilityVersionAsync(job.activePath, {
         timeoutMs: versionTimeoutMs,
         env: safeProbeEnv,
         npmPkg: job.npmPkg,

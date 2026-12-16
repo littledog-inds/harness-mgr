@@ -281,7 +281,7 @@ export async function runBugReportCli(ctx, opts = {}) {
     harnesses: opts.harnesses,
     ecosystem: opts.ecosystem,
     config: cfg,
-    doctorDiagnostics: opts.doctorDiagnostics,
+    doctorDiagnostics: opts.doctorDiagnostics, doctorFixFailures: opts.doctorFixFailures, doctorFixBatchSummary: opts.doctorFixBatchSummary,
     item: opts.item,
     tabId: opts.tabId,
     state: {
@@ -410,7 +410,7 @@ export async function runBugReportCli(ctx, opts = {}) {
       }
     }
 
-    let ghCheck = await checkGhFn({ signal });
+    let ghCheck = await checkGhFn({ signal, cwd: validatedCwd, processCwd: process.cwd() });
     if (!ghCheck.available && !ghCheck.timedOut) {
       const ghCatalog = resolveCatalogUtilityInstallAction('util-gh', {
         registry: opts.registry,
@@ -450,7 +450,7 @@ export async function runBugReportCli(ctx, opts = {}) {
             );
           }
           installedNow = true;
-          ghCheck = await checkGhFn({ signal });
+          ghCheck = await checkGhFn({ signal, cwd: validatedCwd, processCwd: process.cwd() });
         }
       }
 
@@ -518,7 +518,7 @@ export async function runBugReportCli(ctx, opts = {}) {
     const submitRes = await submitGhFn(draft, {
       bugReportEnabled: true,
       ghCmd: ghCheck.ghCmd || undefined,
-      signal,
+      signal, cwd: validatedCwd, processCwd: process.cwd(),
     });
     if (!submitRes.ok) {
       if (jsonMode) {
@@ -577,7 +577,7 @@ export async function runBugReportCli(ctx, opts = {}) {
     }
     const openRes = await openBugReportInBrowser(draft, {
       bugReportEnabled: true,
-      signal,
+      signal, cwd: validatedCwd, processCwd: process.cwd(),
     });
     if (jsonMode) {
       console.log(

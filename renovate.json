@@ -19,7 +19,7 @@
       "description": "Auto-merge only actions that the required checks run before the merge",
       "matchManagers": ["github-actions"],
       "matchUpdateTypes": ["minor", "patch"],
-      "matchPackageNames": ["actions/checkout", "actions/setup-node", "actions/dependency-review-action"],
+      "matchPackageNames": ["actions/checkout", "actions/setup-node"],
       "groupName": "github-actions (auto-merge)",
       "automerge": true
     },

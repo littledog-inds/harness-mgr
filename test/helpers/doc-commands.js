@@ -354,7 +354,7 @@ export function validateHmCommand(command) {
 const READ_ONLY_COMMANDS = new Set([
   'status', 'check', 'doctor', 'log', 'usage', 'sessions', 'lsp', 'skills', 'hooks', 'mcp', 'rules', 'desktop',
   'ps', 'completion', 'discover', 'changelog', 'ecosystem', 'registry', 'backup', 'dotfiles', 'workspace',
-  'config', 'bug-report', 'errors', 'help', 'version', 'shell', 'statusline',
+  'config', 'bug-report', 'errors', 'help', 'version', 'shell', 'statusline', 'sbom',
 ]);
 
 /** Subactions of read-only commands that only read. Any other subaction is a write. */
@@ -429,6 +429,7 @@ export const STATIC_ONLY_COMMAND_REASONS = Object.freeze({
   registry: 'replaces the Discover registry cache over the network',
   errors: 'files GitHub issues or changes the local error journal',
   'troubleshoot-report': 'enqueues events into an active troubleshooting session outbox (requires active session and stdin payload)',
+  repro: 'captures or replays repro bundles on disk',
 });
 
 /**
