@@ -1,5 +1,7 @@
 // Deduplicated tracking issue for the upstream drift monitor (#724).
 // One open issue created by the workflow bot carries the marker; later runs update it in place.
+import { RELEASE_RELEVANCE_LABELS } from './upstream-drift.mjs';
+
 export const ISSUE_MARKER = '<!-- upstream-drift-monitor -->';
 export const ISSUE_TITLE = 'chore(catalog): live upstream drift breaks catalog entries';
 export const ISSUE_LABELS = ['type: chore', 'priority: P2', 'area: ecosystem'];
@@ -14,6 +16,33 @@ export const findingKey = (f) => `${f.kind}|${f.subject}`;
 
 /** Escape text for a markdown table cell. */
 const cell = (s) => String(s).replace(/[\r\n]+/g, ' ').replace(/[|`<>\\]/g, (c) => `\\${c}`).slice(0, 200);
+
+const SAFE_REASON_RE = /^[a-z0-9_:-]{1,48}$/;
+const safeReason = (reason) => (typeof reason === 'string' && SAFE_REASON_RE.test(reason) ? reason : 'unavailable');
+const safeLabel = (label) => (typeof label === 'string' && RELEASE_RELEVANCE_LABELS.includes(label) ? label : null);
+const fmtConfidence = (v) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1 ? v.toFixed(2) : 'n/a');
+
+/** Format a compact, injection-safe relevance cell for a finding row. */
+function formatRelevanceCell(rel) {
+  if (!rel || typeof rel !== 'object') return '—';
+  const label = safeLabel(rel.label);
+  if (rel.status === 'ok' && label) {
+    const conf = fmtConfidence(rel.confidence);
+    if (rel.wouldSuppress && !rel.suppressed) return `\`${label}\` (${conf}, shadow: would filter)`;
+    if (rel.failOpen || rel.uncertain) return `\`${label}\` (${conf}, fail-open)`;
+    return `\`${label}\` (${conf})`;
+  }
+  return `fail-open (${safeReason(rel.reason)})`;
+}
+
+/** Format a compact status label for the Jev release-note relevance table. */
+function formatRelevanceStatus(rel) {
+  if (rel.status !== 'ok') return `fail-open (${safeReason(rel.reason)})`;
+  if (rel.suppressed) return 'suppressed';
+  if (rel.wouldSuppress) return 'shadow (would filter)';
+  if (rel.failOpen || rel.uncertain) return `fail-open (${safeReason(rel.reason)})`;
+  return 'relevant';
+}
 
 /** @param {string} body @returns {string[]} */
 export function readState(body) {
@@ -49,11 +78,29 @@ export function mergeWithPrevious(findings, inconclusive, previousKeys) {
   return { findings, carried };
 }
 
-/** Render the issue body. Only catalog ids, slugs and fixed phrases appear; no tokens or paths. */
-export function formatIssueBody({ findings, carried, inconclusive, checked }) {
-  const rows = findings.slice(0, MAX_ROWS).map((f) =>
-    `| \`${cell(f.kind)}\` | ${cell(f.subject)} | ${cell(f.ids.join(', '))} | ${cell(f.detail)} |`);
+/** Render the issue body. Only catalog ids, slugs, allowlisted Jev labels/scores, and fixed phrases appear; no tokens, raw notes, or paths. */
+export function formatIssueBody({ findings, carried, inconclusive, checked, releaseRelevance = [], jev = null, suppressedFindings = [] }) {
+  const hasFindingRelevance = findings.some((f) => Boolean(f?.relevance));
+  const rows = findings.slice(0, MAX_ROWS).map((f) => (
+    hasFindingRelevance
+      ? `| \`${cell(f.kind)}\` | ${cell(f.subject)} | ${cell(f.ids.join(', '))} | ${cell(f.detail)} | ${formatRelevanceCell(f.relevance)} |`
+      : `| \`${cell(f.kind)}\` | ${cell(f.subject)} | ${cell(f.ids.join(', '))} | ${cell(f.detail)} |`
+  ));
   const keys = [...new Set([...findings.map(findingKey), ...carried])];
+  const relList = Array.isArray(releaseRelevance) ? releaseRelevance : [];
+  const activeRelevance = relList.filter((r) => r && !r.suppressed);
+  const suppressedRelCount = relList.filter((r) => r && r.suppressed).length;
+  const suppressedFindCount = Array.isArray(suppressedFindings) ? suppressedFindings.length : 0;
+  const suppressedTotal = Math.max(suppressedRelCount, suppressedFindCount);
+  const relMode = jev?.mode === 'filter' || jev?.mode === 'shadow'
+    ? jev.mode
+    : (relList.find((r) => r?.mode === 'filter' || r?.mode === 'shadow')?.mode || 'shadow');
+  const relRows = activeRelevance.slice(0, MAX_ROWS).map((r) => {
+    const label = safeLabel(r.label);
+    const labelCell = label ? `\`${label}\`` : 'n/a';
+    const idsCell = Array.isArray(r.ids) ? cell(r.ids.join(', ')) : '';
+    return `| ${cell(r.subject)} | ${idsCell} | ${cell(r.tag || 'latest')} | ${labelCell} | ${fmtConfidence(r.confidence)} | ${formatRelevanceStatus(r)} |`;
+  });
   return [
     ISSUE_MARKER,
     `<!-- upstream-drift-state: ${JSON.stringify(keys)} -->`,
@@ -61,8 +108,30 @@ export function formatIssueBody({ findings, carried, inconclusive, checked }) {
     '',
     `Checked ${checked} upstream sources.`,
     '',
-    ...(rows.length ? ['| Check | Source | Catalog ids | Detail |', '| --- | --- | --- | --- |', ...rows] : []),
+    ...(rows.length
+      ? [
+          hasFindingRelevance ? '| Check | Source | Catalog ids | Detail | Jev relevance |' : '| Check | Source | Catalog ids | Detail |',
+          hasFindingRelevance ? '| --- | --- | --- | --- | --- |' : '| --- | --- | --- | --- |',
+          ...rows,
+        ]
+      : []),
     ...(findings.length > MAX_ROWS ? ['', `${findings.length - MAX_ROWS} more finding(s) not shown. Run \`node scripts/qa-upstream-drift.mjs\` locally.`] : []),
+    ...(relRows.length || suppressedTotal > 0
+      ? [
+          '',
+          `### Release-note relevance (Jev ${relMode} mode)`,
+          ...(relRows.length
+            ? [
+                '',
+                '| Source | Catalog ids | Release | Relevance label | Confidence | Status |',
+                '| --- | --- | --- | --- | --- | --- |',
+                ...relRows,
+              ]
+            : []),
+          ...(activeRelevance.length > MAX_ROWS ? ['', `${activeRelevance.length - MAX_ROWS} more release-note classification(s) not shown.`] : []),
+          ...(suppressedTotal > 0 ? ['', `Suppressed ${suppressedTotal} high-confidence \`irrelevant_feature_or_docs\` release-note entry/entries in filter mode.`] : []),
+        ]
+      : []),
     ...(carried.length ? ['', `Not re-checked this run (rate limit or outage), still listed from the last run: ${carried.length}.`] : []),
     ...(inconclusive.length ? ['', `Inconclusive this run (not drift): ${inconclusive.length} source(s) hit a rate limit, timeout, or server error.`] : []),
     '',
@@ -111,7 +180,15 @@ export async function syncIssue({ result, env = process.env, fetchImpl = fetch, 
   const { findings, carried } = mergeWithPrevious(result.findings, result.inconclusive, readState(tracking?.body));
 
   if (findings.length + carried.length > 0) {
-    const body = formatIssueBody({ findings, carried, inconclusive: result.inconclusive, checked: result.checked });
+    const body = formatIssueBody({
+      findings,
+      carried,
+      inconclusive: result.inconclusive,
+      checked: result.checked,
+      releaseRelevance: result.releaseRelevance || [],
+      jev: result.jev || null,
+      suppressedFindings: result.suppressedFindings || [],
+    });
     if (tracking) {
       if (tracking.body !== body) await send(`${api}/issues/${tracking.number}`, { method: 'PATCH', body: { body } });
       log(`[upstream-drift] Updated issue #${tracking.number}`);

@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 // Nightly live upstream drift monitor (#724). Checks every catalog latestSource, npm package,
-// GitHub repo and skill selector against live upstream APIs. Usage:
+// GitHub repo and skill selector against live upstream APIs. Optional Jev release-note relevance
+// classification (#1123): set HM_DRIFT_JEV_MODE=shadow|filter|off (default: off) + TYPESAFE_API_KEY.
+// Usage:
 //   node scripts/qa-upstream-drift.mjs [--json] [--issue] [--delay-ms N] [--no-node-dist]
 // Exit 0: no drift. Exit 1: drift found. Exit 2: bad usage. Transient API trouble never fails the run.
 import fs from 'node:fs';
@@ -8,7 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { HARNESS_CATALOG } from '../src/catalog.js';
 import { evaluateDoctorRuleFreshness } from '../src/doctor/rule-quality.js';
-import { collectTargets, createHttp, runChecks, DEFAULT_DELAY_MS } from './lib/upstream-drift.mjs';
+import { collectTargets, createHttp, runChecks, resolveDriftJevMode, DEFAULT_DELAY_MS, TYPESAFE_API_KEY_ENV } from './lib/upstream-drift.mjs';
 import { syncIssue } from './lib/upstream-drift-issue.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -31,14 +33,26 @@ export function parseArgs(argv) {
 }
 
 /** Run the monitor. Returns the exit code. */
-export async function main(argv = process.argv.slice(2), { env = process.env, fetchImpl = fetch, out = console.log, err = console.error, registry, harnesses = HARNESS_CATALOG, now, maxRuleAgeDays } = {}) {
+export async function main(argv = process.argv.slice(2), { env = process.env, fetchImpl = fetch, out = console.log, err = console.error, registry, harnesses = HARNESS_CATALOG, now, maxRuleAgeDays, jevTimeoutMs, jevEndpoint } = {}) {
   let opts;
   try { opts = parseArgs(argv); } catch (e) { err(`[upstream-drift] ${e.message}`); return 2; }
   const reg = registry ?? JSON.parse(fs.readFileSync(path.join(ROOT, 'catalog', 'registry.json'), 'utf8'));
   const githubToken = env.GITHUB_TOKEN || env.GH_TOKEN || null;
+  const jevMode = resolveDriftJevMode(env);
+  const typesafeApiKey = typeof env[TYPESAFE_API_KEY_ENV] === 'string' ? env[TYPESAFE_API_KEY_ENV] : '';
   const http = createHttp({ fetchImpl, delayMs: opts.delayMs, githubToken });
   const targets = collectTargets({ registry: reg, harnesses });
-  const result = await runChecks({ targets, http, nodeDist: opts.nodeDist, log: opts.json ? () => {} : out });
+  const result = await runChecks({
+    targets,
+    http,
+    nodeDist: opts.nodeDist,
+    log: opts.json ? () => {} : out,
+    jevMode,
+    typesafeApiKey,
+    fetchImpl,
+    ...(jevTimeoutMs !== undefined ? { jevTimeoutMs } : {}),
+    ...(jevEndpoint !== undefined ? { jevEndpoint } : {}),
+  });
   const doctorRuleFreshness = evaluateDoctorRuleFreshness({
     ...(now !== undefined ? { now } : {}),
     ...(maxRuleAgeDays !== undefined ? { maxAgeDays: maxRuleAgeDays } : {}),
@@ -65,7 +79,15 @@ export async function main(argv = process.argv.slice(2), { env = process.env, fe
   }
   if (opts.json) out(JSON.stringify(result, null, 2));
   else {
-    for (const f of result.findings) out(`DRIFT ${f.kind} ${f.subject} (${f.ids.join(', ')}): ${f.detail}`);
+    for (const f of result.findings) {
+      const rel = f.relevance
+        ? ` [jev: ${f.relevance.status === 'ok' && f.relevance.label ? `${f.relevance.label} ${f.relevance.confidence?.toFixed(2) ?? 'n/a'}` : `fail-open:${f.relevance.reason}`}]`
+        : '';
+      out(`DRIFT ${f.kind} ${f.subject} (${f.ids.join(', ')}): ${f.detail}${rel}`);
+    }
+    if (result.jev) {
+      out(`[upstream-drift] jev (${result.jev.mode}): ${result.jev.evaluated} evaluated, ${result.jev.relevant} relevant, ${result.jev.suppressed} suppressed, ${result.jev.wouldSuppress} would-suppress, ${result.jev.failOpen} fail-open`);
+    }
     out(`[upstream-drift] ${result.checked} sources, ${result.findings.length} finding(s), ${result.inconclusive.length} inconclusive`);
   }
   return result.findings.length ? 1 : 0;
