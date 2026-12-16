@@ -451,7 +451,7 @@ test('#680 fileBugs: files new issues with labels and assignee, bodies only on s
   assert.equal(report.created[0].url, 'https://github.com/o/r/issues/101');
   const create = calls.find((c) => c.args[1] === 'create');
   assert.deepEqual(create.args.slice(0, 4), ['issue', 'create', '--repo', 'o/r']);
-  for (const want of [['--label', 'type: bug'], ['--label', 'triage: needed'], ['--assignee', 'ookla-ariel-ride'], ['--body-file', '-']]) {
+  for (const want of [['--label', 'type: bug'], ['--label', 'triage: needed'], ['--assignee', 'ariel-ookla-ride'], ['--body-file', '-']]) {
     assert.ok(create.args.some((a, i) => a === want[0] && create.args[i + 1] === want[1]), `missing ${want.join(' ')}`);
   }
   assert.ok(!create.args.join(' ').includes('Diagnostics'), 'the body is not on the command line');

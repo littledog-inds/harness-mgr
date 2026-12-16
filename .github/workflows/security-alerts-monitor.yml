@@ -20,12 +20,12 @@ jobs:
       issues: write
       security-events: read
       vulnerability-alerts: read
-    uses: littledog-inds/.github/.github/workflows/security-alerts-monitor-reusable.yml@34ec7c91781bedd09d08bd48ee45f77d615f393d # v1.2.1
+    uses: littledog-inds/.github/.github/workflows/security-alerts-monitor-reusable.yml@236fc311fa15b9266bb4808128b590b7fdc03923 # v1.2.2
     with:
-      helper_ref: '34ec7c91781bedd09d08bd48ee45f77d615f393d'
+      helper_ref: '236fc311fa15b9266bb4808128b590b7fdc03923'
       environment: 'security-monitor'
       default_branch: 'main'
       issue_labels: 'type: chore,priority: P1,area: cli'
-      issue_assignees: 'ookla-ariel-ride'
+      issue_assignees: 'ariel-ookla-ride'
     secrets:
       SECURITY_ALERTS_TOKEN: ${{ secrets.SECURITY_ALERTS_TOKEN }}

@@ -117,7 +117,7 @@ export async function syncIssue({ result, env = process.env, fetchImpl = fetch, 
       log(`[upstream-drift] Updated issue #${tracking.number}`);
       return { action: 'updated', number: tracking.number };
     }
-    const created = await send(`${api}/issues`, { method: 'POST', body: { title: ISSUE_TITLE, body, labels: ISSUE_LABELS, assignees: ['ookla-ariel-ride'] } });
+    const created = await send(`${api}/issues`, { method: 'POST', body: { title: ISSUE_TITLE, body, labels: ISSUE_LABELS, assignees: ['ariel-ookla-ride'] } });
     log(`[upstream-drift] Created issue #${created.number}`);
     return { action: 'created', number: created.number };
   }

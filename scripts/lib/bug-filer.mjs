@@ -15,7 +15,7 @@ import os from 'node:os';
 import { redactSensitiveOutput } from '../../src/redaction.js';
 
 export const DEFAULT_REPO = 'littledog-inds/harness-mgr';
-export const DEFAULT_ASSIGNEE = 'ookla-ariel-ride';
+export const DEFAULT_ASSIGNEE = 'ariel-ookla-ride';
 export const DEFAULT_LABELS = Object.freeze(['type: bug', 'triage: needed']);
 export const DEFAULT_MAX_ISSUES = 3;
 export const HARD_MAX_ISSUES = 3;
