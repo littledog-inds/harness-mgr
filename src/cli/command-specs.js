@@ -450,7 +450,7 @@ export const COMMAND_SPECS = [
     name: 'ps',
     aliases: ['ram'],
     group: 'Ecosystem',
-    summary: 'Show live running AI harnesses, desktop apps, live mux agent panes, and WSL2 RAM usage',
+    summary: 'Show live running AI harnesses, desktop apps, urgency-ordered mux agent panes (with Rex/Herdr agent state), and WSL2 RAM usage',
     usage: 'hm ps [--plain|--json]',
     allowedFlags: ['--plain', '--json'],
     maxPositionals: 0,

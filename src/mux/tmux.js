@@ -202,6 +202,7 @@ function parseTmuxPanesOutput(stdout) {
       pid,
       active,
       label,
+      agentStatus: null,
     });
   }
   return panes;

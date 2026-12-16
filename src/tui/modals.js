@@ -1,4 +1,5 @@
 import { buildModalFooter } from './primitives.js';
+import { buildProcessesMuxPaneSection } from './ps-mux-panes.js';
 import os from 'node:os';
 import { resolveDiagnosticScope, DIAGNOSTIC_SCOPE_LABELS } from '../diagnostic-scope.js';
 import { formatDoctorFixModalHint } from '../doctor/fix-failure-packets.js';
@@ -576,32 +577,18 @@ export function buildProcessesModal(state, totalW, totalH, meta = null) {
     }
   }
 
-  if (muxPanes.length > 0) {
-    const selPaneIdx = Math.max(0, Math.min(Math.floor(Number(state?.psSelectedPane) || 0), muxPanes.length - 1));
-    const paneWindowStart = Math.max(0, Math.min(selPaneIdx - Math.floor(paneSectionMaxRows / 2), muxPanes.length - paneSectionMaxRows));
-    const visiblePanes = muxPanes.slice(paneWindowStart, paneWindowStart + paneSectionMaxRows);
-    if (!tight) content.push('');
-    content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
-    content.push(
-      truncateVisible(
-        ` ${c.bold(theme.accent2('Live Agent Panes'))} ${theme.muted(`(${muxPanes.length} matched)`)}`,
-        innerW
-      )
-    );
-    const selGlyph = isAscii ? '>' : '▸';
-    for (let i = 0; i < visiblePanes.length; i++) {
-      const pane = visiblePanes[i];
-      const absIdx = paneWindowStart + i;
-      const isSel = absIdx === selPaneIdx;
-      const pointer = isSel ? c.bold(theme.accent(selGlyph)) : ' ';
-      const backendTag = `[${sanitizeText(pane.backend || 'mux')}]`;
-      const paneLabel = sanitizeText(pane.label || pane.paneId || '');
-      const cmdLabel = sanitizeText(pane.harnessId || pane.processName || pane.command || '');
-      const pidPart = pane.pid ? ` pid ${pane.pid}` : '';
-      const rowText = ` ${pointer} ${isSel ? c.bold(theme.accent2(backendTag)) : theme.accent2(backendTag)} ${isSel ? c.bold(theme.text(paneLabel)) : theme.text(paneLabel)}${cmdLabel ? ` ${theme.subtle(cmdLabel)}` : ''}${pidPart ? theme.muted(pidPart) : ''}`;
-      content.push(truncateVisible(rowText, innerW));
-    }
+  const paneSection = buildProcessesMuxPaneSection({
+    muxPanes,
+    selectedPane: state?.psSelectedPane,
+    maxRows: paneSectionMaxRows,
+    innerW,
+    tight,
+    isAscii,
+  });
+  if (meta && typeof meta === 'object') {
+    meta.waitingPaneCount = paneSection.waitingCount;
   }
+  content.push(...paneSection.lines);
 
   if (!tight) content.push('');
   content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
@@ -609,11 +596,13 @@ export function buildProcessesModal(state, totalW, totalH, meta = null) {
   const hasMuxPanes = muxPanes.length > 0;
   const scrollArrows = isAscii ? '^v' : '↑↓';
   const scrollPart = maxScroll > 0 ? `${theme.keyCap(scrollArrows)} ${theme.subtle('scroll')}  ` : '';
+  const blockedHintFull = paneSection.waitingCount > 0 ? `${theme.keyCap('b')} ${theme.warn('blocked')}  ` : '';
+  const blockedHintShort = paneSection.waitingCount > 0 ? `${theme.keyCap('b')} ${theme.warn('blk')} ` : '';
   const paneActionsFull = hasMuxPanes
-    ? `${theme.keyCap('f')} ${theme.accent2('jump')}  ${theme.keyCap('p')} ${theme.accent2('peek')}  `
+    ? `${blockedHintFull}${theme.keyCap('f')} ${theme.accent2('jump')}  ${theme.keyCap('p')} ${theme.accent2('peek')}  `
     : '';
   const paneActionsShort = hasMuxPanes
-    ? `${theme.keyCap('f')} ${theme.accent2('jump')} ${theme.keyCap('p')} ${theme.accent2('peek')} `
+    ? `${blockedHintShort}${theme.keyCap('f')} ${theme.accent2('jump')} ${theme.keyCap('p')} ${theme.accent2('peek')} `
     : '';
   const footerCandidates = [
     ` ${scrollPart}${paneActionsFull}${theme.keyCap('r')} ${theme.text('refresh')}   ${theme.keyCap('s')} ${theme.subtle('sort Installed by RAM')}${hasWslStop ? `   ${theme.keyCap('S')} ${theme.warn('stop WSL2')}` : ''}   ${theme.keyCap('Esc')} ${theme.subtle('close')}`,

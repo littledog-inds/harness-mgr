@@ -166,7 +166,21 @@ function makeRex102Runner(overrides = {}) {
 
     if (args[0] === '--autostart=false' && args[1] === 'api' && args[2] === 'call' && args[3] === '-s' && args[5] === 'block.method') {
       const payload = JSON.parse(args[6]);
-      assert.equal(payload.method, 'process');
+      assert.ok(
+        payload.method === 'process' || payload.method === 'program_status',
+        `Unexpected block.method: ${payload.method}`
+      );
+      if (payload.method === 'program_status') {
+        const statusMap = overrides.programStatusByBlock ?? {};
+        if (Object.hasOwn(statusMap, payload.block_id)) {
+          const entry = statusMap[payload.block_id];
+          if (entry instanceof Error) {
+            return { ok: false, code: 1, stdout: '', stderr: entry.message };
+          }
+          return { ok: true, code: 0, stdout: JSON.stringify(entry), stderr: '' };
+        }
+        return { ok: true, code: 0, stdout: JSON.stringify({ records: [] }), stderr: '' };
+      }
       const map = overrides.processByBlock ?? REX_102_PROCESS_BY_BLOCK;
       if (Object.hasOwn(map, payload.block_id)) {
         const entry = map[payload.block_id];

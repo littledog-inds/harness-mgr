@@ -116,7 +116,7 @@ Less common codes appear only in the commands that raise them; the `Code:` line 
 | `hm refresh --versions [--json]` | | Fetch upstream versions and the Discover registry only, with no host scan |
 | `hm refresh --all [--wsl] [--json]` | `--fresh` | Bypass every cache; `--wsl` also scans WSL distros and can start stopped ones |
 | `hm desktop` | `desktops`, `apps` | List detected companion desktop apps (built-in and registry-defined), versions, architectures, and linked CLIs, and show each editor CLI (`code`, `cursor`, `zed`, `windsurf`, ...) that is not on `PATH` with the command that links it. `hm status` and `hm doctor` list the same missing CLIs |
-| `hm ps` | `ram` | Show running AI CLIs, companion desktop apps, live agent panes in `rex`, `tmux`, or `herdr`, and WSL2 memory usage |
+| `hm ps` | `ram` | Show running AI CLIs, companion desktop apps, live agent panes in `rex`, `tmux`, or `herdr` with agent state (`blocked`, `error`, `done`, `working`, `idle` from Rex and Herdr, ordered `blocked` first; `tmux` is `null`; `--json` adds `agentStatus: { state, kind, app, updatedAt } \| null` and omits `msg`/`title`), and WSL2 memory usage |
 | `hm launch <agent> [--cwd <dir>] [--split\|--window\|--new-session\|--session] [-n\|--dry-run] [--json]` | | Check an installed CLI, then open it in the active multiplexer or directly (see [Launching agents](#launching-agents)) |
 | `hm workspace <list\|up [name]> [--cwd <dir>] [-n\|--dry-run] [-y\|--yes] [--json]` | | Open a pane layout in rex, tmux, or herdr (see [Workspace layouts](#workspace-layouts)) |
 | `hm sessions [id]` | | List recent local coding sessions with resume commands |

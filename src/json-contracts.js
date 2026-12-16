@@ -8,6 +8,7 @@
 import { validateGuidance } from './guidance-schema.js';
 import { validateSkillSizeActionPayload } from './json-contracts-skills.js';
 import { validateBackupPayload as validateBackupPayloadImpl, validateUndoPayload as validateUndoPayloadImpl } from './backup-json-contracts.js';
+import { validateAgentStatusContract } from './mux/agent-status.js';
 
 /** Current version of the `--json` contracts and API envelopes. */
 export const JSON_SCHEMA_VERSION = 1;
@@ -157,7 +158,7 @@ export const CLI_JSON_CONTRACTS = Object.freeze({
     schemaVersion: JSON_SCHEMA_VERSION,
     rootType: 'object',
     versionedField: true,
-    summary: 'Live running AI harness/desktop app processes and WSL2 VM RAM telemetry.',
+    summary: 'Live running AI harness/desktop app processes, urgency-ordered mux panes with agentStatus, and WSL2 VM RAM telemetry.',
     variants: Object.freeze(['default']),
   }),
   wsl: Object.freeze({
@@ -631,6 +632,56 @@ function validatePsPayload(payload, errors) {
   }
   if (!Array.isArray(payload.activeProcesses)) {
     errors.push('ps: "activeProcesses" must be an array');
+  } else {
+    for (let i = 0; i < payload.activeProcesses.length; i++) {
+      const proc = payload.activeProcesses[i];
+      if (isPlainObject(proc) && proc.muxPanes !== undefined) {
+        if (!Array.isArray(proc.muxPanes)) {
+          errors.push(`ps: activeProcesses[${i}].muxPanes must be an array`);
+        } else {
+          for (let j = 0; j < proc.muxPanes.length; j++) {
+            const mp = proc.muxPanes[j];
+            if (!isPlainObject(mp)) {
+              errors.push(`ps: activeProcesses[${i}].muxPanes[${j}] must be an object`);
+              continue;
+            }
+            if (!Object.prototype.hasOwnProperty.call(mp, 'agentStatus')) {
+              errors.push(`ps: activeProcesses[${i}].muxPanes[${j}] must include "agentStatus" (object or null)`);
+            } else {
+              validateAgentStatusContract(mp.agentStatus, errors, `ps: activeProcesses[${i}].muxPanes[${j}].agentStatus`);
+            }
+          }
+        }
+      }
+    }
+  }
+  if (payload.mux !== undefined) {
+    if (!isPlainObject(payload.mux)) {
+      errors.push('ps: "mux" must be an object when present');
+    } else {
+      if (payload.mux.backend !== null && typeof payload.mux.backend !== 'string') {
+        errors.push('ps: "mux.backend" must be a string or null');
+      }
+      if (!Array.isArray(payload.mux.backends)) {
+        errors.push('ps: "mux.backends" must be an array');
+      }
+      if (!Array.isArray(payload.mux.panes)) {
+        errors.push('ps: "mux.panes" must be an array');
+      } else {
+        for (let i = 0; i < payload.mux.panes.length; i++) {
+          const pane = payload.mux.panes[i];
+          if (!isPlainObject(pane)) {
+            errors.push(`ps: mux.panes[${i}] must be an object`);
+            continue;
+          }
+          if (!Object.prototype.hasOwnProperty.call(pane, 'agentStatus')) {
+            errors.push(`ps: mux.panes[${i}] must include "agentStatus" (object or null)`);
+          } else {
+            validateAgentStatusContract(pane.agentStatus, errors, `ps: mux.panes[${i}].agentStatus`);
+          }
+        }
+      }
+    }
   }
 }
 

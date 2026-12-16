@@ -6,6 +6,7 @@
 // and strictly redacts peek output.
 
 import { redactSensitiveOutput } from '../redaction.js';
+import { parseRexProgramStatusOutput } from './agent-status.js';
 import {
   buildSafeMuxPath,
   resolveMuxBinary,
@@ -23,6 +24,7 @@ const DEFAULT_REX_SCAN_CONCURRENCY = 4;
 const MAX_REX_SCAN_CONCURRENCY = 16;
 const DEFAULT_REX_SCAN_TOTAL_TIMEOUT_MS = 5000;
 const DEFAULT_REX_CMD_TIMEOUT_MS = 2000;
+const DEFAULT_REX_STATUS_TIMEOUT_MS = 1500;
 const REX_TERMINAL_CREATOR = 'com.superlogical.terminal';
 const GENERIC_RUNTIME_NAMES = new Set([
   'node',
@@ -264,6 +266,7 @@ function parseRexBlocksOutput(stdout, sessionInfo) {
         pid,
         active,
         label,
+        agentStatus: /** @type {import('./agent-status.js').MuxAgentStatus | null} */ (null),
       },
     });
   }
@@ -435,6 +438,66 @@ function runBoundedRexCommand(binary, args, budget) {
     runMuxCommand(binary, args, budget.cmdOpts()),
     budget.stoppedPromise.then(makeStoppedResult),
   ]);
+}
+
+/**
+ * Best-effort `program_status` probe for one Rex terminal block.
+ * Failure, invalid output, or per-call timeout returns `null` and never hides the pane.
+ *
+ * @param {string} binary
+ * @param {string} sessionId
+ * @param {string} blockId
+ * @param {ReturnType<typeof createScanBudget>} budget
+ * @param {number} statusTimeoutMs
+ * @returns {Promise<import('./agent-status.js').MuxAgentStatus | null>}
+ */
+async function probeRexProgramStatus(binary, sessionId, blockId, budget, statusTimeoutMs) {
+  if (budget.isStopped()) return null;
+  const baseOpts = budget.cmdOpts();
+  if (baseOpts.signal?.aborted) return null;
+  const effectiveMs = Math.max(1, Math.min(baseOpts.timeoutMs, statusTimeoutMs));
+  const callCtrl = new AbortController();
+  const onBudgetAbort = () => {
+    if (!callCtrl.signal.aborted) callCtrl.abort();
+  };
+  baseOpts.signal?.addEventListener?.('abort', onBudgetAbort, { once: true });
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let timer = null;
+  const timeoutPromise = new Promise((resolve) => {
+    timer = setTimeout(() => {
+      if (!callCtrl.signal.aborted) callCtrl.abort();
+      resolve({ ok: false, stdout: '', timedOut: true });
+    }, effectiveMs);
+    if (typeof timer.unref === 'function') timer.unref();
+  });
+  const payload = JSON.stringify({ block_id: blockId, method: 'program_status' });
+  try {
+    const cmdPromise = Promise.resolve()
+      .then(() =>
+        runMuxCommand(
+          binary,
+          ['--autostart=false', 'api', 'call', '-s', sessionId, 'block.method', payload],
+          { ...baseOpts, signal: callCtrl.signal, timeoutMs: effectiveMs }
+        )
+      )
+      .catch(() => ({ ok: false, stdout: '' }));
+    const res = await Promise.race([
+      cmdPromise,
+      budget.stoppedPromise.then(() => ({ ok: false, stdout: '', aborted: true })),
+      timeoutPromise,
+    ]);
+    if (!res || !res.ok || budget.isCallerAborted()) return null;
+    return parseRexProgramStatusOutput(res.stdout);
+  } catch {
+    return null;
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+    try {
+      baseOpts.signal?.removeEventListener?.('abort', onBudgetAbort);
+    } catch {
+      // ignore cleanup failures on custom AbortSignal stubs
+    }
+  }
 }
 
 /**
@@ -689,8 +752,14 @@ export async function listRexPanes(opts = {}) {
       return { ok: true, backend: /** @type {'rex'} */ ('rex'), panes: [], error: null };
     }
 
-    // Preserve already-complete panes even if a slow session exhausted the scan deadline;
-    // only blocks needing a `block.method` subprocess are gated by the remaining budget.
+    // Phase 1: run required `process` probes first so a slow optional `program_status` call
+    // can never starve another block's process discovery (even at concurrency 1).
+    const statusTimeoutMs =
+      Number.isFinite(opts.statusTimeoutMs) && opts.statusTimeoutMs > 0
+        ? Math.trunc(opts.statusTimeoutMs)
+        : Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0
+          ? Math.min(Math.trunc(opts.timeoutMs), DEFAULT_REX_STATUS_TIMEOUT_MS)
+          : DEFAULT_REX_STATUS_TIMEOUT_MS;
     /** @type {Array<typeof terminalBlocks[number]['pane'] | null>} */
     const resolvedPanes = terminalBlocks.map((entry) => (entry.needsProcessProbe ? null : entry.pane));
     const probeIndices = [];
@@ -722,9 +791,43 @@ export async function listRexPanes(opts = {}) {
           pid: proc.pid ?? entry.pane.pid,
           command: proc.command ?? entry.pane.command,
           cwd: proc.cwd ?? entry.pane.cwd,
+          agentStatus: null,
         };
       }
     );
+
+    if (budget.isCallerAborted()) {
+      return { ok: false, backend: /** @type {'rex'} */ ('rex'), panes: [], error: 'aborted' };
+    }
+
+    // Phase 2: best-effort `program_status` probes using remaining budget; failure or timeout
+    // leaves `agentStatus: null` and never hides any resolved pane.
+    const statusIndices = [];
+    for (let i = 0; i < resolvedPanes.length; i += 1) {
+      if (resolvedPanes[i]) statusIndices.push(i);
+    }
+    if (statusIndices.length > 0 && !budget.isStopped()) {
+      await mapWithConcurrency(
+        statusIndices,
+        concurrency,
+        () => budget.isStopped(),
+        async (blockIdx) => {
+          const entry = terminalBlocks[blockIdx];
+          const pane = resolvedPanes[blockIdx];
+          if (!pane || budget.isStopped()) return;
+          const agentStatus = await probeRexProgramStatus(
+            binary,
+            entry.sessionId,
+            entry.pane.paneId,
+            budget,
+            statusTimeoutMs
+          );
+          if (agentStatus) {
+            resolvedPanes[blockIdx] = { ...pane, agentStatus };
+          }
+        }
+      );
+    }
 
     if (budget.isCallerAborted()) {
       return { ok: false, backend: /** @type {'rex'} */ ('rex'), panes: [], error: 'aborted' };
