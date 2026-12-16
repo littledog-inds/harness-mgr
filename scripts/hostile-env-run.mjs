@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// Hostile paths and locales CI leg (#652). Runs the unit tests, the CLI matrix, and the live MCP E2E
+// Hostile paths and locales CI leg (#652). Runs the hm runtime tests (unit + integration tiers,
+// skipping scripts-only tooling tests #1137), the CLI matrix, and the live MCP E2E
 // with a HOME that has spaces, Unicode and shell metacharacters, LANG=tr_TR.UTF-8,
 // TZ=Pacific/Chatham, and (with --long-path) APPDATA and LOCALAPPDATA past the Windows MAX_PATH limit.
 // Zero runtime dependencies; Node >=20 ESM; shell: false.
@@ -11,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 
 import { createHostileHome, hostileChildEnv, hostileRootParent, WINDOWS_MAX_PATH } from './lib/hostile-env.mjs';
 import { appendTestConcurrencyArg } from './lib/test-concurrency.mjs';
+import { batchFileArgs, getTierFiles } from './lib/test-tiers.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SUITE_TIMEOUT_MS = 20 * 60 * 1000;
@@ -20,13 +22,15 @@ const UNIT_SUITE_TIMEOUT_MS = 35 * 60 * 1000;
 // CLI matrix per-subprocess cap; give the matrix suite 45s per-case headroom on Windows (#1062).
 export const WINDOWS_MATRIX_TIMEOUT_MS = 45_000;
 
-// `hostileTmp: false` keeps the default temp directory. The unit tests build their own fixtures in
+// `hostileTmp: false` keeps the default temp directory. The runtime tests build their own fixtures in
 // it and some assert 7-bit ASCII output, which no path with non-ASCII characters can satisfy. The
 // matrix and the MCP E2E sandbox themselves under the temp directory, so they run in the hostile one.
+// Runs `unit` + `integration` runtime test files directly with `node --test`, skipping `scripts`-only tooling tests (#1137).
+const RUNTIME_TEST_FILES = Object.freeze(getTierFiles(REPO_ROOT, 'runtime').files);
 export const SUITES = Object.freeze({
-  unit: Object.freeze({ args: ['--test'], hostileTmp: false, timeoutMs: UNIT_SUITE_TIMEOUT_MS }),
-  matrix: Object.freeze({ args: ['scripts/cli-matrix.mjs'], hostileTmp: true, timeoutMs: SUITE_TIMEOUT_MS }),
-  mcp: Object.freeze({ args: ['scripts/e2e-mcp-smoke.mjs'], hostileTmp: true, timeoutMs: SUITE_TIMEOUT_MS }),
+  unit: Object.freeze({ args: Object.freeze(['--test', ...RUNTIME_TEST_FILES]), hostileTmp: false, timeoutMs: UNIT_SUITE_TIMEOUT_MS }),
+  matrix: Object.freeze({ args: Object.freeze(['scripts/cli-matrix.mjs']), hostileTmp: true, timeoutMs: SUITE_TIMEOUT_MS }),
+  mcp: Object.freeze({ args: Object.freeze(['scripts/e2e-mcp-smoke.mjs']), hostileTmp: true, timeoutMs: SUITE_TIMEOUT_MS }),
 });
 
 const HELP = [
@@ -46,18 +50,19 @@ const HELP = [
  * @param {NodeJS.Platform} [platform]
  * @param {Record<string, string | undefined>} [env]
  * @param {string} [unitShard]
+ * @param {readonly string[]} [unitFiles]
  * @returns {string[]}
  */
-export function buildSuiteArgs(name, platform = process.platform, env = process.env, unitShard = '') {
+export function buildSuiteArgs(name, platform = process.platform, env = process.env, unitShard = '', unitFiles = RUNTIME_TEST_FILES) {
   const suite = SUITES[name];
   if (!suite) return [];
   if (name === 'matrix' && platform === 'win32') {
     return [...suite.args, '--timeout-ms', String(WINDOWS_MATRIX_TIMEOUT_MS)];
   }
   if (name === 'unit') {
-    const args = appendTestConcurrencyArg(suite.args, env);
+    const args = appendTestConcurrencyArg(['--test'], env);
     if (unitShard) args.push(`--test-shard=${unitShard}`);
-    return args;
+    return [...args, ...unitFiles];
   }
   return [...suite.args];
 }
@@ -157,22 +162,32 @@ async function main() {
         break;
       }
       process.stdout.write(`\n== hostile suite: ${name} (home ${home.length} characters, base ${base.length}, LANG=${env.LANG}, TZ=${env.TZ}) ==\n`);
-      const args = buildSuiteArgs(name, process.platform, process.env, opts.shard || opts.unitShard);
-      const proc = spawn(process.execPath, args, { cwd: REPO_ROOT, env: hostileChildEnv(process.env, env), stdio: 'inherit', shell: false });
-      child = proc;
-      const timer = setTimeout(() => proc.kill('SIGKILL'), suite.timeoutMs ?? SUITE_TIMEOUT_MS);
-      const res = await new Promise((resolve) => {
-        proc.once('error', (error) => resolve({ error, code: null, signal: null }));
-        proc.once('close', (code, signal) => resolve({ error: null, code, signal }));
-      });
-      clearTimeout(timer);
-      child = null;
-      if (res.error || res.code !== 0 || interrupted) {
-        const why = res.error?.message ?? (res.signal ? `signal ${res.signal}` : interrupted ? `interrupted by ${interrupted}` : `exit ${res.code}`);
-        process.stderr.write(`hostile suite "${name}" failed (${why}).\n`);
-        status = 1;
-        break;
+      const shard = opts.shard || opts.unitShard;
+      const argBatches =
+        name === 'unit' && process.platform === 'win32'
+          ? batchFileArgs(RUNTIME_TEST_FILES).map((files) => buildSuiteArgs(name, process.platform, process.env, shard, files))
+          : [buildSuiteArgs(name, process.platform, process.env, shard)];
+      const deadline = Date.now() + (suite.timeoutMs ?? SUITE_TIMEOUT_MS);
+      for (const suiteArgs of argBatches) {
+        if (interrupted) break;
+        const remainingMs = Math.max(1, deadline - Date.now());
+        const proc = spawn(process.execPath, suiteArgs, { cwd: REPO_ROOT, env: hostileChildEnv(process.env, env), stdio: 'inherit', shell: false });
+        child = proc;
+        const timer = setTimeout(() => proc.kill('SIGKILL'), remainingMs);
+        const res = await new Promise((resolve) => {
+          proc.once('error', (error) => resolve({ error, code: null, signal: null }));
+          proc.once('close', (code, signal) => resolve({ error: null, code, signal }));
+        });
+        clearTimeout(timer);
+        child = null;
+        if (res.error || res.code !== 0 || interrupted) {
+          const why = res.error?.message ?? (res.signal ? `signal ${res.signal}` : interrupted ? `interrupted by ${interrupted}` : `exit ${res.code}`);
+          process.stderr.write(`hostile suite "${name}" failed (${why}).\n`);
+          status = 1;
+          break;
+        }
       }
+      if (status !== 0) break;
     }
   } finally {
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });

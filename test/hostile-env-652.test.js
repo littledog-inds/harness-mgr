@@ -116,7 +116,7 @@ test('#1188: hostile shards split unit files and run the matrix and MCP exactly 
     assert.equal(opts.longPath, true);
     assert.equal(opts.shard, shard);
     assert.deepEqual(opts.suites, ['unit', extra]);
-    assert.deepEqual(buildSuiteArgs('unit', 'win32', {}, opts.shard), ['--test', `--test-shard=${shard}`]);
+    assert.deepEqual(buildSuiteArgs('unit', 'win32', {}, opts.shard), ['--test', `--test-shard=${shard}`, ...SUITES.unit.args.slice(1)]);
     assert.deepEqual(buildSuiteArgs(extra, 'win32', {}, opts.shard), buildSuiteArgs(extra, 'win32', {}));
   }
   assert.match(parseHostileArgs(['--shard=1/2'], '20.4.1').error, /Node 20.5/);
@@ -160,7 +160,11 @@ test('#1194: hostile unit shards preserve concurrency and run the CLI matrix and
     assert.equal(opts.longPath, true);
     assert.deepEqual(opts.suites, i === 1 ? ['unit', 'matrix', 'mcp'] : ['unit']);
     const args = buildSuiteArgs('unit', 'win32', { HM_TEST_CONCURRENCY: '4' }, opts.unitShard);
-    assert.deepEqual(args, [...buildSuiteArgs('unit', 'win32', { HM_TEST_CONCURRENCY: '4' }), `--test-shard=${shard}`]);
+    const files = SUITES.unit.args.slice(1);
+    const flags = buildSuiteArgs('unit', 'win32', { HM_TEST_CONCURRENCY: '4' }).slice(0, -files.length);
+    assert.deepEqual(args, [...flags, `--test-shard=${shard}`, ...files]);
+    const batch = files.slice(0, 2);
+    assert.deepEqual(buildSuiteArgs('unit', 'win32', {}, opts.unitShard, batch), ['--test', `--test-shard=${shard}`, ...batch]);
     for (const name of ['matrix', 'mcp']) {
       assert.deepEqual(buildSuiteArgs(name, 'win32', {}, opts.unitShard), buildSuiteArgs(name, 'win32', {}));
     }
