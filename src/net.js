@@ -1989,18 +1989,10 @@ function sendHttpsViaConnectProxy({
     let originReq = null;
 
     const cleanupSockets = () => {
-      try {
-        tlsSocket?.destroy();
-      } catch {}
-      try {
-        rawSocket?.destroy();
-      } catch {}
+      try { tlsSocket?.destroy(); } catch {}
+      try { rawSocket?.destroy(); } catch {}
     };
-
-    const cleanupAll = () => {
-      cleanupSockets();
-      onStreamDone?.();
-    };
+    const cleanupAll = () => { cleanupSockets(); onStreamDone?.(); };
 
     const finishHeaders = (fn, val, releaseCleanup = true) => {
       if (settled) return;
@@ -2009,21 +2001,16 @@ function sendHttpsViaConnectProxy({
       if (releaseCleanup) cleanupAll();
       fn(val);
     };
+    const failWith = (err) => finishHeaders(reject, sanitizeNetworkError(err, proxyHref), true);
 
     const onAbort = () => {
       const err = makeAbortError(signal?.reason);
-      finishHeaders(reject, sanitizeNetworkError(err, proxyHref), true);
-      try {
-        connectReq?.destroy(err);
-      } catch {}
-      try {
-        originReq?.destroy(err);
-      } catch {}
+      failWith(err);
+      try { connectReq?.destroy(err); } catch {}
+      try { originReq?.destroy(err); } catch {}
     };
 
-    if (signal) {
-      signal.addEventListener('abort', onAbort, { once: true });
-    }
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
 
     // For IP-literal HTTPS proxies, pass `servername: ''` explicitly so Node's HTTPS agent does NOT
     // derive `servername` from `connectHeaders.Host` (the destination authority!) and verifies proxy IP SAN.
@@ -2046,36 +2033,24 @@ function sendHttpsViaConnectProxy({
     try {
       connectReq = connectTransport.request(connectOpts);
     } catch (err) {
-      finishHeaders(reject, sanitizeNetworkError(err, proxyHref), true);
+      failWith(err);
       return;
     }
-
-    connectReq.on('error', (err) => {
-      finishHeaders(reject, sanitizeNetworkError(err, proxyHref), true);
-    });
+    connectReq.on('error', failWith);
 
     connectReq.once('connect', (connectRes, socket, head) => {
-      rawSocket = socket; socket.on('error', (err) => finishHeaders(reject, sanitizeNetworkError(err, proxyHref), true));
-
-      if (signal?.aborted) {
-        finishHeaders(reject, sanitizeNetworkError(makeAbortError(signal.reason), proxyHref), true);
-        return;
-      }
+      rawSocket = socket;
+      socket.on('error', (err) => failWith(tlsSocket?.errored || err));
+      if (signal?.aborted) { failWith(makeAbortError(signal.reason)); return; }
 
       // Per RFC 9110 §9.3.6, any 2xx response to CONNECT establishes the tunnel
       const connectStatus = typeof connectRes.statusCode === 'number' ? connectRes.statusCode : 0;
       if (connectStatus < 200 || connectStatus > 299) {
-        finishHeaders(
-          reject,
-          new Error(`Proxy CONNECT failed with HTTP ${connectStatus} via ${redactProxyUrl(proxyHref)}`),
-          true
-        );
+        finishHeaders(reject, new Error(`Proxy CONNECT failed with HTTP ${connectStatus} via ${redactProxyUrl(proxyHref)}`), true);
         return;
       }
 
-      if (head && head.length > 0) {
-        socket.unshift(head);
-      }
+      if (head && head.length > 0) socket.unshift(head);
 
       try {
         // Always pass `host: targetHost` so Node verifies certificate IP SANs against `targetHost`
@@ -2088,59 +2063,73 @@ function sendHttpsViaConnectProxy({
           ...(tlsCa ? { ca: tlsCa } : {}),
         });
       } catch (err) {
-        finishHeaders(reject, sanitizeNetworkError(err, proxyHref), true);
+        failWith(err);
         return;
       }
 
-      tlsSocket.on('error', (err) => {
-        finishHeaders(reject, sanitizeNetworkError(err, proxyHref), true);
-      });
+      let tlsHandshaked = false;
+      const onTlsClose = () => {
+        if (tlsHandshaked || settled) return;
+        if (tlsSocket?.errored) { failWith(tlsSocket.errored); return; }
+        process.nextTick(() => {
+          if (tlsHandshaked || settled) return;
+          failWith(tlsSocket?.errored || Object.assign(new Error('TLS tunnel closed before handshake completed'), { code: 'ECONNRESET' }));
+        });
+      };
+      tlsSocket.on('error', failWith);
+      tlsSocket.once('close', onTlsClose);
 
-      originHeaders.host = targetUrl.host;
-      originHeaders.connection = 'close';
-      if (!Object.hasOwn(originHeaders, 'accept-encoding') && !Object.hasOwn(originHeaders, 'range')) {
-        originHeaders['accept-encoding'] = 'gzip, deflate, br';
-      }
+      // Wait for verified TLS handshake (`secureConnect`) before creating `originReq` so
+      // `http.ClientRequest`'s `socketCloseListener` cannot race with `TLSSocket._destroy(verifyError)`
+      // and mask TLS cert errors with `ECONNRESET socket hang up`.
+      tlsSocket.once('secureConnect', () => {
+        tlsHandshaked = true;
+        tlsSocket.off('close', onTlsClose);
+        if (settled || signal?.aborted) { failWith(makeAbortError(signal?.reason)); return; }
 
-      try {
-        // IMPORTANT: Do NOT pass `agent: false` here — in Node's http client, `agent: false`
-        // instantiates a new default Agent and ignores `createConnection`, opening a direct socket!
-        // Using `http.request` with `createConnection: () => tlsSocket` (and no `agent`) sends
-        // the HTTP/1.1 request strictly over the established TLS CONNECT tunnel without pooling.
-        originReq = http.request(
-          {
-            host: targetHost,
-            port: targetPort,
-            method,
-            path: `${targetUrl.pathname}${targetUrl.search}`,
-            headers: originHeaders,
-            createConnection: () => tlsSocket,
-          },
-          (originRes) => {
-            const built = buildStreamingNodeResponse(originRes, {
+        originHeaders.host = targetUrl.host;
+        originHeaders.connection = 'close';
+        if (!Object.hasOwn(originHeaders, 'accept-encoding') && !Object.hasOwn(originHeaders, 'range')) {
+          originHeaders['accept-encoding'] = 'gzip, deflate, br';
+        }
+
+        try {
+          // IMPORTANT: Do NOT pass `agent: false` here — in Node's http client, `agent: false`
+          // instantiates a new default Agent and ignores `createConnection`, opening a direct socket!
+          // Using `http.request` with `createConnection: () => tlsSocket` (and no `agent`) sends
+          // the HTTP/1.1 request strictly over the established TLS CONNECT tunnel without pooling.
+          originReq = http.request(
+            {
+              host: targetHost,
+              port: targetPort,
               method,
-              url: targetUrl.href,
-              redirected,
-              redirectMode,
-              maxBytes,
-              signal,
-              proxyHref,
-              onFinish: cleanupAll,
-            });
-            finishHeaders(resolve, built, false);
-          }
-        );
-      } catch (err) {
-        finishHeaders(reject, sanitizeNetworkError(err, proxyHref), true);
-        return;
-      }
+              path: `${targetUrl.pathname}${targetUrl.search}`,
+              headers: originHeaders,
+              createConnection: () => tlsSocket,
+            },
+            (originRes) => {
+              const built = buildStreamingNodeResponse(originRes, {
+                method,
+                url: targetUrl.href,
+                redirected,
+                redirectMode,
+                maxBytes,
+                signal,
+                proxyHref,
+                onFinish: cleanupAll,
+              });
+              finishHeaders(resolve, built, false);
+            }
+          );
+        } catch (err) {
+          failWith(err);
+          return;
+        }
 
-      originReq.on('error', (err) => {
-        finishHeaders(reject, sanitizeNetworkError(err, proxyHref), true);
+        originReq.on('error', failWith);
+        if (bodyBuf !== null) originReq.end(bodyBuf);
+        else originReq.end();
       });
-
-      if (bodyBuf !== null) originReq.end(bodyBuf);
-      else originReq.end();
     });
 
     connectReq.end();

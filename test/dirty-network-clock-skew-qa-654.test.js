@@ -1287,13 +1287,18 @@ test('#654 TLS under proxy CONNECT: NODE_EXTRA_CA_CERTS trusts custom CA (HTTP a
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ ok: true, tls: 'verified' }));
   };
+  let untrustedOriginRequests = 0;
+  const untrustedOriginHandler = (_req, res) => {
+    untrustedOriginRequests += 1;
+    okJsonHandler(_req, res);
+  };
 
   const validOrigin = await startHttpsServer(t, validOriginCert, okJsonHandler);
-  const expiredOrigin = await startHttpsServer(t, expiredOriginCert, okJsonHandler);
-  const futureOrigin = await startHttpsServer(t, futureOriginCert, okJsonHandler);
-  const wrongHostOrigin = await startHttpsServer(t, wrongHostOriginCert, okJsonHandler);
-  const selfSignedOrigin = await startHttpsServer(t, selfSignedOriginCert, okJsonHandler);
-  const rogueCaOrigin = await startHttpsServer(t, rogueCaOriginCert, okJsonHandler);
+  const expiredOrigin = await startHttpsServer(t, expiredOriginCert, untrustedOriginHandler);
+  const futureOrigin = await startHttpsServer(t, futureOriginCert, untrustedOriginHandler);
+  const wrongHostOrigin = await startHttpsServer(t, wrongHostOriginCert, untrustedOriginHandler);
+  const selfSignedOrigin = await startHttpsServer(t, selfSignedOriginCert, untrustedOriginHandler);
+  const rogueCaOrigin = await startHttpsServer(t, rogueCaOriginCert, untrustedOriginHandler);
 
   const allowedOriginPorts = new Set([
     validOrigin.port,
@@ -1493,4 +1498,25 @@ test('#654 TLS under proxy CONNECT: NODE_EXTRA_CA_CERTS trusts custom CA (HTTP a
   });
   const failClosed = JSON.parse(failClosedOut.trim());
   assert.equal(failClosed['missing-ca-must-fail'].ok, false, 'missing NODE_EXTRA_CA_CERTS must fail closed');
+  assert.equal(untrustedOriginRequests, 0, 'origin HTTP requests must never be sent over an unverified TLS CONNECT tunnel');
+
+  // 5d. Proxy closing the tunnel immediately after 200 Connection Established (before TLS handshake) rejects promptly
+  const eofAfterConnectProxy = await startHttpServer(
+    t,
+    (_req, res) => { res.writeHead(405); res.end(); },
+    (_req, clientSocket) => {
+      clientSocket.end('HTTP/1.1 200 Connection Established\r\n\r\n');
+    }
+  );
+  const eofStart = Date.now();
+  await assert.rejects(
+    () =>
+      fetchWithNetPolicy(
+        `https://127.0.0.1:${validOrigin.port}/eof-before-tls`,
+        {},
+        { env: { HTTPS_PROXY: `http://127.0.0.1:${eofAfterConnectProxy.port}` }, timeoutMs: 4000, tlsCa: trustedCa.cert }
+      ),
+    (err) => err?.code === 'ECONNRESET' || /disconnected|closed before handshake/i.test(err?.message || '')
+  );
+  assert.ok(Date.now() - eofStart < 2500, 'EOF before TLS handshake must reject promptly rather than waiting for timeout');
 });
