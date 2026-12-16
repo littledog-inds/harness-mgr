@@ -955,6 +955,24 @@ test('#687 review regressions: batch backup fails closed on missing/skipped entr
     assert.equal(prompts.length, 1, '--select must prompt for the error-severity Doctor finding');
     assert.equal(submitCalls, 0, 'Declining the --select prompt must not submit any GitHub issue');
 
+    // 4b. `--upload --select` refuses under CI env even when streams report TTY
+    await assert.rejects(
+      () =>
+        captureConsole(() =>
+          runDoctorImportCli(
+            { flags: new Set(['--upload', '--select']), positional: ['import', bundleFile], stdin: { isTTY: true }, stdout: { isTTY: true }, stderr: { isTTY: true } },
+            {
+              config: { bugReportEnabled: true },
+              env: { CI: 'true' },
+              checkGh: async () => ({ authenticated: true, ghCmd: 'gh' }),
+              prompt: async () => true,
+              submit: async () => ({ ok: true, issueUrl: 'https://github.com/littledog-inds/harness-mgr/issues/999' }),
+            }
+          )
+        ),
+      (err) => err?.code === 'INTERACTION_DISABLED' && err?.exitCode === 2
+    );
+
     // 5. Re-importing the same bundle is idempotent on error count
     const cfgDir = path.join(tmp, 'cfg-idem');
     fs.mkdirSync(cfgDir, { recursive: true });

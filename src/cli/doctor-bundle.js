@@ -320,7 +320,8 @@ async function runBundleUploadFlow(ctx, deps, bundle, { mode, idFilters = [], be
       hint: "Run 'hm config bug-report on' to allow filing issues.",
     });
   }
-  if (isOfflineMode({ env: deps.env || process.env })) {
+  const effectiveEnv = deps.env ?? ctx?.env ?? process.env;
+  if (isOfflineMode({ env: effectiveEnv })) {
     throw new CliError('Cannot upload issues while offline mode is active.', {
       exitCode: 1,
       code: 'OFFLINE',
@@ -341,9 +342,10 @@ async function runBundleUploadFlow(ctx, deps, bundle, { mode, idFilters = [], be
     typeof deps.prompt === 'function'
       ? deps.prompt
       : (q) => promptConfirm(q, { input: ctx?.stdin || process.stdin, output: ctx?.stderr || process.stderr, signal });
+  const promptCtx = { ...ctx, env: effectiveEnv };
 
   if (select) {
-    if (!canPromptInteractively(ctx) || noInput) {
+    if (!canPromptInteractively(promptCtx) || noInput) {
       throw new CliError('Option `--select` requires an interactive terminal.', {
         exitCode: 2,
         code: 'INTERACTION_DISABLED',
@@ -369,7 +371,7 @@ async function runBundleUploadFlow(ctx, deps, bundle, { mode, idFilters = [], be
       return { ok: true, dryRun: false, errorResults: [], findingResults: [] };
     }
   } else if (!assumeYes) {
-    if (isJson || noInput || !canPromptInteractively(ctx)) {
+    if (isJson || noInput || !canPromptInteractively(promptCtx)) {
       throw new CliError('Refusing to upload imported issues non-interactively without `--yes`.', {
         exitCode: 2,
         code: noInput ? 'INTERACTION_DISABLED' : 'CONFIRMATION_REQUIRED',
@@ -392,7 +394,7 @@ async function runBundleUploadFlow(ctx, deps, bundle, { mode, idFilters = [], be
     dryRun: false,
     persist: flags.has('--merge'),
     configDir: deps.configDir,
-    env: deps.env,
+    env: deps.env ?? ctx?.env,
     offline: flags.has('--offline') ? true : undefined,
     bugReportEnabled: config.bugReportEnabled !== false,
     runGh: deps.runGh,
