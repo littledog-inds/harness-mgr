@@ -30,7 +30,7 @@ import {
 import { terminateChildProcess } from '../subprocess.js';
 import { damerauLevenshtein } from '../edit-distance.js';
 import {
-  KNOWN_SHORT_FLAGS, GLOBAL_FLAGS, GLOBAL_FLAG_SET, VALUE_FLAG_MAP, FLAG_DESCRIPTIONS, COMMAND_SPECS, createExtraFlagValues, mapExtraFlagValues,
+  KNOWN_SHORT_FLAGS, GLOBAL_FLAGS, GLOBAL_FLAG_SET, VALUE_FLAG_MAP, FLAG_DESCRIPTIONS, COMMAND_SPECS,
 } from './command-specs.js';
 export {
   KNOWN_SHORT_FLAGS, GLOBAL_FLAGS, GLOBAL_FLAG_SET, VALUE_FLAGS, VALUE_FLAG_MAP, FLAG_DESCRIPTIONS, COMMAND_SPECS,
@@ -190,6 +190,35 @@ export const ROOT_ALLOWED_FLAGS = new Set([
 export function findCommandSpec(name) {
   if (!name) return null;
   return COMMAND_SPEC_MAP.get(String(name).toLowerCase()) || null;
+}
+
+/** @returns {Record<string, string | null>} */
+function createExtraFlagValues() {
+  return {
+    '--remote-listen': null, '--remote-tls-cert': null, '--remote-tls-key': null, '--remote-ttl': null,
+    '--url': null, '--token-file': null, '--ca': null, '--pid': null, '--session': null, '--session-file': null,
+    '--cols': null, '--rows': null, '--out': null, '--actions': null, '--thresholds': null, '--scenario': null,
+    '--tab': null, '--modal': null, '--text': null, '--on-drift': null, '--strategy': null, '--source': null,
+    '--repo': null, '--targets': null, '--harnesses': null, '--harness': null, '--path': null, '--trigger': null,
+    '--show': null, '--preset': null, '--segments': null, '--globs': null, '--paths': null, '--dir': null,
+    '--emit-script': null, '--repro-bundle': null,
+  };
+}
+
+/** @param {Record<string, string | null>} extraVals */
+function mapExtraFlagValues(extraVals) {
+  return {
+    cliShow: extraVals['--show'], cliRemoteListen: extraVals['--remote-listen'], cliRemoteTlsCert: extraVals['--remote-tls-cert'],
+    cliRemoteTlsKey: extraVals['--remote-tls-key'], cliRemoteTtl: extraVals['--remote-ttl'], cliRemoteUrl: extraVals['--url'],
+    cliTokenFile: extraVals['--token-file'], cliCaFile: extraVals['--ca'], cliPid: extraVals['--pid'], cliSessionFile: extraVals['--session-file'],
+    cliCols: extraVals['--cols'], cliOutPath: extraVals['--out'], cliSoakActions: extraVals['--actions'], cliThresholdsPath: extraVals['--thresholds'],
+    cliScenario: extraVals['--scenario'], cliRows: extraVals['--rows'], cliWaitTab: extraVals['--tab'], cliWaitModal: extraVals['--modal'],
+    cliWaitText: extraVals['--text'], cliOnDrift: extraVals['--on-drift'], cliStrategy: extraVals['--strategy'], cliSource: extraVals['--source'],
+    cliSourceDir: extraVals['--repo'], cliTargets: extraVals['--targets'], cliHarnesses: extraVals['--harnesses'], cliHarness: extraVals['--harness'],
+    cliPath: extraVals['--path'], cliTrigger: extraVals['--trigger'], cliPreset: extraVals['--preset'], cliSegments: extraVals['--segments'],
+    cliGlobs: extraVals['--globs'], cliPaths: extraVals['--paths'], cliDir: extraVals['--dir'],
+    cliEmitScript: extraVals['--emit-script'], cliReproBundle: extraVals['--repro-bundle'],
+  };
 }
 
 /**

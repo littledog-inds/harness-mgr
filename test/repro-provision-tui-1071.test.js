@@ -17,6 +17,7 @@ import { fileURLToPath } from 'node:url';
 
 import { stripAnsi, setColorEnabled, isColorEnabled, setIconMode, getIconMode } from '../src/ansi.js';
 import { buildBugReportDraft } from '../src/bug-report.js';
+import { realpathPhysical } from '../src/physical-dir.js';
 import { captureReproBundle, captureReproBundleAsync } from '../src/repro/capture.js';
 import {
   buildProvisionPlan,
@@ -908,8 +909,8 @@ test('#1071 --provision --apply --include-configs takes pre-backup, skips existi
     assert.equal(resNoForce.ok, true);
     assert.equal(execCalls.length, 4);
     assert.equal(backupCalls.length, 1);
-    assert.deepEqual(backupCalls[0].targets, [fs.realpathSync(existingSettings)]);
-    assert.deepEqual(backupCalls[0].requiredPaths, [fs.realpathSync(existingSettings)]);
+    assert.deepEqual(backupCalls[0].targets, [realpathPhysical(existingSettings)]);
+    assert.deepEqual(backupCalls[0].requiredPaths, [realpathPhysical(existingSettings)]);
     assert.equal(resNoForce.backupId, 'snap-pre-1071');
     // Existing settings preserved (no-clobber default), new config.json written
     assert.equal(fs.readFileSync(existingSettings, 'utf8'), '{"existing":true}\n');
