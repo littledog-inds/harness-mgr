@@ -52,8 +52,10 @@ import {
   loadStatusline,
   loadSbom,
   loadRepro,
+  loadTelemetry,
   loadTui,
 } from './command-loaders.js';
+import { recordTelemetryEvent } from '../telemetry.js';
 
 /**
  * Parse argv, resolve the root `--update` alias, and apply non-interactive mode.
@@ -163,11 +165,22 @@ export function analyzeStartup(parsed) {
     flags.has('--json') &&
     !flags.has('--apply-recommended') &&
     !flags.has('--reset');
+  // `hm telemetry [status|preview]` is strictly read-only.
+  const isTelemetryReadOnly =
+    resolvedCmdName === 'telemetry' &&
+    !isMetaHelpOrVersion &&
+    String(positional[0] || 'status').toLowerCase() !== 'off';
   // Previews, update checks, and usage errors must never migrate legacy directories, even from deep inside a handler.
   const isUpdateCheck = (resolvedCmdName === 'update' || resolvedCmdName === 'update-node' || resolvedCmdName === 'self-update') && flags.has('--check');
   const isReproReadOnly = resolvedCmdName === 'repro' && !isMetaHelpOrVersion;
   const isReadOnlyInvocation =
-    flags.has('--dry-run') || flags.has('-n') || isUpdateCheck || isReproReadOnly || startupError !== null || isUsageErrorInvocation(parsed);
+    flags.has('--dry-run') ||
+    flags.has('-n') ||
+    isUpdateCheck ||
+    isReproReadOnly ||
+    startupError !== null ||
+    isUsageErrorInvocation(parsed) ||
+    isTelemetryReadOnly;
   const shouldSkipConfigLoad =
     isReadOnlyInvocation ||
     isMetaHelpOrVersion ||
@@ -176,7 +189,8 @@ export function analyzeStartup(parsed) {
     isMcpServerReadOnly ||
     isDotfilesReadOnly ||
     isIsolatedRemote ||
-    isSetupReadOnly;
+    isSetupReadOnly ||
+    isTelemetryReadOnly;
   const isPureVersionFastPath = isVersionRequest && !isHelpRequest && startupError === null;
 
   const willLaunchTui =
@@ -360,8 +374,26 @@ async function warnOnPathShadow(ctx, cmdName) {
  * @feature remote-control
  * @boundary Parses CLI/TUI startup flags, forwards opt-in remote-control server options to runTui, and dispatches subcommands.
  */
-export async function dispatchCommand(ctx, cmd, { dumbTerminal, willLaunchTui }) {
+export async function dispatchCommand(ctx, cmd, { dumbTerminal, willLaunchTui, skipTelemetryWrite = false }) {
   const { flags, positional } = ctx;
+  const maybeRecordCliTelemetry = (commandBucket) => {
+    if (
+      skipTelemetryWrite ||
+      commandBucket === 'telemetry' ||
+      commandBucket === 'mcp-server' ||
+      flags.has('--dry-run') ||
+      flags.has('-n') ||
+      (commandBucket === 'doctor' && flags.has('--project'))
+    ) {
+      return;
+    }
+    recordTelemetryEvent('command', commandBucket, {
+      env: process.env,
+      flags,
+      noInput: ctx.noInput,
+      jsonMode: Boolean(ctx.jsonMode),
+    });
+  };
   if (!cmd) {
     validateFlagsForSpec(null, flags);
     // Checked before choosing TUI or plain status so a disabled flag never silently falls through.
@@ -371,9 +403,11 @@ export async function dispatchCommand(ctx, cmd, { dumbTerminal, willLaunchTui })
     if (dumbTerminal && !flags.has('--json') && !flags.has('--plain') && !flags.has('-q') && !flags.has('--quiet')) {
       process.stderr.write(`${DUMB_TERMINAL_FALLBACK_HINT}\n`);
       await warnOnPathShadow(ctx, 'status');
+      maybeRecordCliTelemetry('status');
       const { cmdStatus } = await loadStatus();
       await cmdStatus(ctx, flags.has('--fresh'));
     } else if (willLaunchTui) {
+      maybeRecordCliTelemetry('tui');
       const { runTui } = await loadTui();
       await runTui({
         iconOverride: ctx.cliIconOverride,
@@ -387,6 +421,7 @@ export async function dispatchCommand(ctx, cmd, { dumbTerminal, willLaunchTui })
       });
     } else {
       await warnOnPathShadow(ctx, 'status');
+      maybeRecordCliTelemetry('status');
       const { cmdStatus } = await loadStatus();
       await cmdStatus(ctx, flags.has('--fresh'));
     }
@@ -408,6 +443,13 @@ export async function dispatchCommand(ctx, cmd, { dumbTerminal, willLaunchTui })
 
   // A self-update runs its own check afterwards.
   await warnOnPathShadow(ctx, updateRoute?.self ? 'self-update' : spec.name);
+  const isConfigTelemetryOff =
+    spec.name === 'config' &&
+    ['telemetry', 'telemetryenabled', 'telemetry-enabled'].includes(String(positional[0] || '').toLowerCase()) &&
+    ['off', 'false'].includes(String(positional[1] || '').toLowerCase());
+  if (!isConfigTelemetryOff) {
+    maybeRecordCliTelemetry(spec.name);
+  }
 
   switch (spec.name) {
     case 'status': await (await loadStatus()).cmdStatus(ctx, flags.has('--fresh')); break;
@@ -463,6 +505,7 @@ export async function dispatchCommand(ctx, cmd, { dumbTerminal, willLaunchTui })
     case 'wsl': await (await loadStatus()).cmdWsl(ctx); break;
     case 'sbom': await (await loadSbom()).cmdSbom(ctx); break;
     case 'repro': await (await loadRepro()).cmdRepro(ctx); break;
+    case 'telemetry': await (await loadTelemetry()).cmdTelemetry(ctx); break;
     case 'completion': (await loadCompletion()).cmdCompletion(ctx); break;
     default:
       throw createUnknownCommandError(cmd);

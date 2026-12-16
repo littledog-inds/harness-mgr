@@ -9,6 +9,7 @@ import { validateGuidance } from './guidance-schema.js';
 import { validateSkillSizeActionPayload } from './json-contracts-skills.js';
 import { validateBackupPayload as validateBackupPayloadImpl, validateUndoPayload as validateUndoPayloadImpl } from './backup-json-contracts.js';
 import { validateAgentStatusContract } from './mux/agent-status.js';
+import { validateTelemetryCliPayload as validateTelemetryCliPayloadImpl } from './telemetry-schema.js';
 
 /** Current version of the `--json` contracts and API envelopes. */
 export const JSON_SCHEMA_VERSION = 1;
@@ -196,6 +197,15 @@ export const CLI_JSON_CONTRACTS = Object.freeze({
     versionedField: true,
     summary: 'Guided settings advisor status (`--json`), non-interactive apply (`--apply-recommended --json`), or decision reset (`--reset --json`).',
     variants: Object.freeze(['pending', 'new', 'all', 'apply-recommended', 'reset']),
+  }),
+  telemetry: Object.freeze({
+    command: 'telemetry',
+    aliases: Object.freeze([]),
+    schemaVersion: JSON_SCHEMA_VERSION,
+    rootType: 'object',
+    versionedField: true,
+    summary: 'Opt-in anonymous local usage metrics status (`status`), inspectable payload (`preview`), or opt-out (`off`).',
+    variants: Object.freeze(['status', 'preview', 'off']),
   }),
   error: Object.freeze({
     command: 'error',
@@ -884,6 +894,11 @@ function validateSetupPayload(payload, errors) {
   }
 }
 
+/** @param {unknown} payload @param {string[]} errors */
+function validateTelemetryCliPayload(payload, errors) {
+  validateTelemetryCliPayloadImpl(payload, errors, JSON_SCHEMA_VERSION);
+}
+
 /** @type {Record<string, (payload: unknown, errors: string[]) => void>} */
 const VALIDATORS = {
   status: validateStatusPayload,
@@ -905,6 +920,7 @@ const VALIDATORS = {
   sessions: validateSessionsPayload,
   config: validateConfigPayload,
   setup: validateSetupPayload,
+  telemetry: validateTelemetryCliPayload,
   error: validateErrorPayload,
 };
 

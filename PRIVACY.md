@@ -1,6 +1,6 @@
 # Privacy & Network Transparency
 
-`harness-mgr` (`hm`) runs locally on your machine with **zero telemetry, zero analytics, and zero background tracking**.
+`harness-mgr` (`hm`) runs locally on your machine with **zero network telemetry, zero analytics, and zero background tracking** (optional local-only usage counters are strictly opt-in via `hm config telemetry on` and never leave your machine).
 
 You can verify both claims directly:
 
@@ -73,6 +73,20 @@ HM_DEBUG_NET=1 hm check            # Same live network trace via environment var
 - **Cache directory** (`${XDG_CACHE_HOME:-~/.cache}/harness-mgr` on Linux, macOS, and WSL; `%LOCALAPPDATA%\harness-mgr` on Windows; `HM_CONFIG_DIR` redirects `version-cache.json` to the config override while keeping `self-update-cache.json`, `wsl-cache.json`, `node-lts.json`, and `registry-cache/` in the cache root):
   - `version-cache.json`, `self-update-cache.json`, `wsl-cache.json`, `registry-cache/`
   - `node-lts.json` — the Node.js Active LTS version and the newest release per major, read from `https://nodejs.org/dist/index.json`
+  - `usage-stats.json` — optional local-only command and TUI tab counters (`0600`), written only when explicitly opted in via `hm config telemetry on` and never transmitted over the network
+
+---
+
+## Opt-In Local Feature Usage Metrics
+
+By default (`config.telemetry: false`), feature usage telemetry is off: `hm` records **no usage counters** and sends **no telemetry over the network**.
+
+- Enable local-only counters (`<cacheDir>/usage-stats.json`, `0600`, zero network): `hm config telemetry on`
+- Disable anytime: `hm telemetry off` or `hm config telemetry off`
+- Inspect status or exact schema-validated JSON payload: `hm telemetry status` and `hm telemetry preview`
+- Hard suppression gates: `DO_NOT_TRACK=1`, `HM_NO_TELEMETRY=1`, `CI`, `--ci`, `--no-input`, and `--json` disable recording across all commands.
+- Payload allowlist: `schemaVersion`, `os`, `arch`, `hmVersion`, `nodeMajor`, `command`, and `tuiTab` only — never file paths, arguments, repo names, hostnames, usernames, IPs, secrets, or `environmentId`.
+- Remove only the telemetry file: disable recording with `hm telemetry off` (or `hm config telemetry off`), then delete the `Local counter file` path printed by `hm telemetry status`. Broader data cleanups that also remove other state are Preferences (`P`) → **Clear Local Caches & Activity Log** (wipes active caches and `activity.jsonl` while keeping `config.json`) and `hm config purge --yes` (wipes settings, custom themes, journals, and all caches).
 
 ---
 

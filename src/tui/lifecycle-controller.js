@@ -414,6 +414,7 @@ export class LifecycleController {
   };
 
   triggerExit = (code = 0, exitOpts = {}) => {
+    this.session.screen?.flushTabTelemetry?.();
     if (this.backupsBusy()) {
       if (this.drainingRestoreExit) return;
       this.drainingRestoreExit = true;

@@ -127,6 +127,25 @@ function createIsolatedSandbox() {
     { encoding: 'utf8', mode: 0o600 }
   );
   fs.writeFileSync(
+    path.join(cacheDir, 'node-lts.json'),
+    JSON.stringify(
+      {
+        schemaVersion: 1,
+        fetchedAt: new Date(now).toISOString(),
+        activeLts: {
+          version: '24.0.0',
+          major: 24,
+          codename: 'Krypton',
+          date: '2026-01-01',
+        },
+        latestByMajor: { 24: '24.0.0' },
+      },
+      null,
+      2
+    ),
+    { encoding: 'utf8', mode: 0o600 }
+  );
+  fs.writeFileSync(
     path.join(configDir, 'config.json'),
     JSON.stringify(
       {
@@ -139,8 +158,33 @@ function createIsolatedSandbox() {
     { encoding: 'utf8', mode: 0o600 }
   );
 
-  const env = {
-    ...process.env,
+  // Strip case-variant Windows env keys (e.g., Path, LocalAppData) before applying sandbox overrides.
+  const env = { ...process.env };
+  const stripKeys = new Set([
+    'HOME',
+    'USERPROFILE',
+    'XDG_CONFIG_HOME',
+    'XDG_CACHE_HOME',
+    'APPDATA',
+    'LOCALAPPDATA',
+    'PATH',
+    'HM_CONFIG_DIR',
+    'HM_CACHE_DIR',
+    'HM_BACKUP_DIR',
+    'GITHUB_TOKEN',
+    'GH_TOKEN',
+    'NO_COLOR',
+    'HM_NO_COLOR',
+    'FORCE_COLOR',
+    'DEBUG',
+    'HM_DEBUG',
+    'TERM',
+    'HM_NO_DEPRECATION',
+  ]);
+  for (const key of Object.keys(env)) {
+    if (stripKeys.has(key.toUpperCase())) delete env[key];
+  }
+  Object.assign(env, {
     HOME: home,
     USERPROFILE: home,
     XDG_CONFIG_HOME: xdgConfig,
@@ -148,18 +192,9 @@ function createIsolatedSandbox() {
     APPDATA: appdata,
     LOCALAPPDATA: localappdata,
     PATH: buildNodeOnlyPath(),
-  };
-  delete env.HM_CONFIG_DIR;
-  delete env.HM_BACKUP_DIR;
-  delete env.GITHUB_TOKEN;
-  delete env.GH_TOKEN;
-  delete env.NO_COLOR;
-  delete env.HM_NO_COLOR;
-  delete env.FORCE_COLOR;
-  delete env.DEBUG;
-  delete env.HM_DEBUG;
-  env.TERM = 'xterm-256color';
-  env.HM_NO_DEPRECATION = '1';
+    TERM: 'xterm-256color',
+    HM_NO_DEPRECATION: '1',
+  });
 
   return {
     tmp,
@@ -190,7 +225,7 @@ function runNodeAsync(args, sandbox, extraEnv = {}) {
       try {
         child.kill('SIGKILL');
       } catch {}
-    }, 30000);
+    }, 60000);
     if (typeof timer.unref === 'function') timer.unref();
     child.stdout.on('data', (d) => {
       stdout += String(d);

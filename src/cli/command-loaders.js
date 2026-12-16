@@ -19,6 +19,7 @@ export const loadTroubleshootReport = () => import(/** @type {string} */ ('./tro
 export const loadRemote = () => import(/** @type {string} */ ('./remote.js'));
 export const loadCompletion = () => import(/** @type {string} */ ('./completion.js'));
 export const loadStatusline = () => import(/** @type {string} */ ('./statusline.js'));
+export const loadTelemetry = () => import(/** @type {string} */ ('./telemetry.js'));
 export const loadTui = () => import(/** @type {string} */ ('../tui.js'));
 export const loadShell = () => import(/** @type {string} */ ('./shell.js'));
 export const loadSbom = () => import(/** @type {string} */ ('./sbom.js'));

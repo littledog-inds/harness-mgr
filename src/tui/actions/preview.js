@@ -341,17 +341,13 @@ export function createPreviewActions(ctx) {
     state.filtering = false;
     state.inspectorScroll = 0;
 
-    const effective = getEffectiveUi(state);
-    if (effective.visibleTabIds.includes('doctor')) {
-      if (state.tempRevealedTab && state.tempRevealedTab !== 'doctor') {
-        state.tempRevealedTab = null;
-      }
-    } else {
-      state.tempRevealedTab = 'doctor';
-    }
+    const prevTabId = getVisibleTabs(state)[state.tab]?.id || null;
+    if (!getEffectiveUi(state).visibleTabIds.includes('doctor')) state.tempRevealedTab = 'doctor';
+    else if (state.tempRevealedTab && state.tempRevealedTab !== 'doctor') state.tempRevealedTab = null;
     const visible = getVisibleTabs(state);
     const visIdx = visible.findIndex((t) => t.id === 'doctor');
     state.tab = visIdx >= 0 ? visIdx : 0;
+    core.recordTabVisit?.(visible[state.tab]?.id || null, prevTabId);
 
     const doctorSlot = getCanonicalTabIndex('doctor');
     state.tabFilter.doctor = targetDoctorFilter;

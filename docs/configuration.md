@@ -22,6 +22,7 @@ Files inside these directories:
 - `themes/*.json`: user-defined custom color themes
 - `version-cache.json`: installed binary version cache (keyed by path, size, and mtime), online version cache (10-minute TTL), and GitHub star cache (6-hour TTL)
 - `wsl-cache.json`: last-known WSL harness and LSP inventory per distro for offline viewing
+- `usage-stats.json`: optional local-only command and TUI tab counters written only when `telemetry` is explicitly opted in (`0600` permissions; never sent over the network)
 
 ### Concurrent edits
 
@@ -65,6 +66,7 @@ Inspect active values with `hm config` and update them via `hm config <key> <val
 | `autoBackupIntervalHours` | `24` | Minimum hours between automatic snapshots, 1 to 8760 (`hm config auto-backup <hours>` or TUI Preferences) |
 | `remoteControlEnabled` | `true` | Hard switch for remote control (`hm config remote-control <on\|off>`). `false` makes every `hm remote` subcommand and `--remote-*` flag exit 2 and closes a running remote server. `HM_NO_REMOTE=1` does the same and overrides this key. |
 | `errorJournalEnabled` | `true` | Record secret-redacted errors (fingerprint, count, linked GitHub issue) to `<configDir>/errors.jsonl` for `hm errors` and the TUI `!` → `Tab` Recorded Errors tab (`hm config error-journal <on\|off>`; nothing leaves the machine until you run `hm errors upload`) |
+| `telemetry` | `false` | Strictly opt-in local anonymous feature usage counters (`hm config telemetry <on\|off>`, `hm telemetry status\|preview\|off`; zero network transmission; automatically disabled when `DO_NOT_TRACK=1`, `HM_NO_TELEMETRY=1`, `CI`, `--no-input`, or `--json` is active) |
 | `activityLogEnabled` | `true` | Persist the secret-redacted activity log to `<configDir>/activity.jsonl` for `hm log` and the TUI Activity & Notices popup (`hm config activity-log <on\|off>`; `false` disables all disk writes) |
 | `autoSyncSkills` | `false` | After hm installs or refreshes a skill, relink harness copies that hold a strictly older, unlinked version through the `hm skills sync` resolver, behind a pre-mutation backup (`hm config auto-sync-skills <on\|off>`). Equal-version, unversioned and newer copies are never overwritten; hm prints a `hm skills sync <skill>` hint instead. Skills in `pinnedSkillOverrides` are skipped |
 | `autoSbom` | `true` | Automatically maintain a redacted local CycloneDX 1.6 SBOM (`<configDir>/sbom.cdx.json`, rotating prior versions to `sbom.prev.cdx.json`) on completed full host scans only when the normalized inventory hash changes (`hm config auto-sbom <on\|off>`). Skipped automatically on `--dry-run`, `--check`, `HM_NO_CACHE`, `HM_DISABLE_HOST_DISCOVERY`, `HM_SANDBOX_ROOT`, and `HM_REPRO_OVERLAY` |
@@ -123,6 +125,7 @@ Each entry records which scopes to keep separate and the canonical copy's versio
 | `HM_OFFLINE=1` | Block all outbound HTTP(S) network requests (`0`/`false` forces online over `config.offlineMode`; overridden by `--offline`) |
 | `HM_DEBUG_NET=1` | Print every redacted outbound HTTP(S) request URL and purpose to `stderr` (same as `--trace-net`) |
 | `HM_NO_GITHUB_AUTH=1` | Prevent ambient `GITHUB_TOKEN`/`GH_TOKEN` from being attached to `api.github.com` requests (overrides `config.useGithubToken`) |
+| `DO_NOT_TRACK=1`, `HM_NO_TELEMETRY=1` | Disable opt-in local feature usage metrics (`usage-stats.json`) even when `config.telemetry` is `true` |
 | `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY` | Corporate HTTP(S) proxy and exact IP or hostname-suffix bypass rules |
 | `PAGER` | Override TTY pager for long outputs (`less -FIRX` on POSIX by default; set `PAGER=""` to disable) |
 | `COLUMNS` | Override terminal column width used by responsive CLI tables |

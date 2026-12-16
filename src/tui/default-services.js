@@ -10,6 +10,7 @@ import { checkLatestVersions, fetchReleaseNotes } from '../versions.js';
 import { refreshRemoteRegistry } from '../registry.js';
 import { copyToClipboardAsync, openExternalTarget } from '../platform.js';
 import { shouldEmitTerminalOsc, shouldEmitOscProgress } from '../ansi.js';
+import { recordTelemetryDeltasAsync, recordTelemetryEvent } from '../telemetry.js';
 import {
   detectActiveMux,
   openSplitHandoff,
@@ -253,6 +254,8 @@ const DEFAULT_TUI_SERVICES = Object.freeze({
   restoreBackupSnapshot: (...args) => loadBackupModule().then((m) => m.restoreBackupSnapshotAsync(...args)),
   shouldEmitTerminalOsc,
   shouldEmitOscProgress,
+  recordTelemetryEvent,
+  recordTelemetryDeltasAsync,
   capturePosixTermios: (...args) => (cachedHandoffModule ? cachedHandoffModule.capturePosixTermios(...args) : null),
   isPosixForegroundTty: (...args) => (cachedHandoffModule ? cachedHandoffModule.isPosixForegroundTty(...args) : true),
   restorePosixTermios: (...args) => (cachedHandoffModule ? cachedHandoffModule.restorePosixTermios(...args) : false),
