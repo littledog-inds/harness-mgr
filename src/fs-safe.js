@@ -7,7 +7,8 @@ import crypto from 'node:crypto';
 import { assertAtomicDestination, checkAtomicAlias, stageHasPosixNames, lockWriteTarget, stagePrefix, reapAbandonedStages } from './atomic-stage.js';
 import { retryWinTransient, sleepSyncMs } from './file-lock.js';
 import { publishNoReplace, isHardLinkUnavailable } from './publish-no-replace.js';
-import { CACHE_COORD_DIR_NAME, coordParentCandidates, withLockedCoordParent } from './coord-parents.js';
+import { CACHE_COORD_DIR_NAME, coordParentCandidates, isWindowsCoordMarkerPotentiallyUnreadable, withLockedCoordParent } from './coord-parents.js';
+import { isAsyncCacheWipeLockHeld, runCacheWipeLockAsync } from './cache-wipe-lock-async.js';
 
 export { sleepSyncMs };
 const IS_WIN = process.platform === 'win32';
@@ -786,34 +787,42 @@ function readSmallRecord(filePath) {
 }
 
 /**
- * Read the cross-process cache wipe epoch marker for `dir` from external coordination storage
- * (surviving even when `hm config purge` deletes and removes `dir`). Returns `null` when no wipe
- * or purge epoch has ever been recorded for `dir`.
- *
+ * @param {string} dir
+ * @returns {{ status: 'ok' | 'unavailable', marker: string | null }}
+ */
+export function readCacheWipeMarkerState(dir) {
+  if (!dir || typeof dir !== 'string') return { status: 'ok', marker: null };
+  try {
+    const resolvedDir = path.resolve(dir);
+    const rawParent = path.dirname(resolvedDir);
+    if (!rawParent || rawParent === resolvedDir) return { status: 'ok', marker: null };
+    const key = computeCacheCoordKey(resolvedDir);
+    let sawParent = false;
+    for (const parent of coordParentCandidates(rawParent, false)) {
+      sawParent = true;
+      const check = tryPrepareCoordDirInParent(parent, false);
+      if (check.status === 'missing') continue;
+      if (check.status !== 'ok' || !check.path) return { status: 'unavailable', marker: null };
+      const rec = readRegularFileNoFollowSafe(path.join(check.path, `epoch-${key}.txt`), { maxBytes: 256 });
+      if (rec.status === 'missing') continue;
+      if (rec.status !== 'ok' || rec.truncated) return { status: 'unavailable', marker: null };
+      const val = rec.raw.trim();
+      if (val) return { status: 'ok', marker: val };
+    }
+    if (!sawParent && isWindowsCoordMarkerPotentiallyUnreadable()) return { status: 'unavailable', marker: null };
+    return { status: 'ok', marker: null };
+  } catch {
+    return { status: 'unavailable', marker: null };
+  }
+}
+
+/**
+ * Read the cross-process cache wipe epoch marker for `dir` from external coordination storage.
  * @param {string} dir
  * @returns {string | null}
  */
 export function readCacheWipeMarker(dir) {
-  if (!dir || typeof dir !== 'string') return null;
-  try {
-    const resolvedDir = path.resolve(dir);
-    const rawParent = path.dirname(resolvedDir);
-    if (!rawParent || rawParent === resolvedDir) return null;
-    const key = computeCacheCoordKey(resolvedDir);
-    const candidateParents = coordParentCandidates(rawParent, false);
-
-    for (const parent of candidateParents) {
-      const check = tryPrepareCoordDirInParent(parent, false);
-      if (check.status === 'unsafe') return null;
-      if (check.status !== 'ok' || !check.path) continue;
-      const markerPath = path.join(check.path, `epoch-${key}.txt`);
-      const val = readSmallRecord(markerPath)?.raw;
-      if (val) return val;
-    }
-    return null;
-  } catch {
-    return null;
-  }
+  return readCacheWipeMarkerState(dir).marker;
 }
 
 /**
@@ -828,14 +837,17 @@ export function isCacheWipeMarkerUnchanged(startMarker, currentMarker) {
 }
 
 /**
- * Return `true` when `dir`'s wipe/purge epoch changed since `startMarker` was captured.
+ * Return `true` when `dir`'s wipe/purge epoch changed since `startMarker` was captured, or when
+ * the wipe marker cannot be verified (fail-closed so stale cached data is never reused blindly).
  *
  * @param {string} dir
  * @param {string | null | undefined} startMarker
  * @returns {boolean}
  */
 export function hasCacheWipeOccurred(dir, startMarker) {
-  return !isCacheWipeMarkerUnchanged(startMarker, readCacheWipeMarker(dir));
+  const state = readCacheWipeMarkerState(dir);
+  if (state.status === 'unavailable') return true;
+  return !isCacheWipeMarkerUnchanged(startMarker, state.marker);
 }
 
 /**
@@ -902,11 +914,7 @@ function acquireRecoveryGuard(recoverPath) {
   const payload = `${process.pid}:${token}`;
   let fd = null;
   try {
-    fd = fs.openSync(
-      recoverPath,
-      fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY,
-      0o600
-    );
+    fd = fs.openSync(recoverPath, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY, 0o600);
     try {
       fs.writeFileSync(fd, `${payload}\n`, 'utf8');
     } finally {
@@ -984,6 +992,11 @@ export function withCacheWipeLock(dir, fn, opts = {}) {
     return handleLockUnavailable(opts, preCheck.reason, 'UNSAFE_TARGET');
   }
 
+  const coordKey = computeCacheCoordKey(resolvedDir);
+  if (isAsyncCacheWipeLockHeld(coordKey)) {
+    return handleLockUnavailable(opts, 'Cache directory is locked by an active async operation in this process', 'LOCK_BUSY');
+  }
+
   const coordDir = ensureCacheCoordDir(resolvedDir, { create: true });
   if (!coordDir) {
     return handleLockUnavailable(
@@ -993,7 +1006,6 @@ export function withCacheWipeLock(dir, fn, opts = {}) {
     );
   }
 
-  const coordKey = computeCacheCoordKey(resolvedDir);
   const lockPath = path.join(coordDir, `lock-${coordKey}.lock`);
   const recoverPath = path.join(coordDir, `lock-${coordKey}.recover.lock`);
   const lockToken = crypto.randomBytes(8).toString('hex');
@@ -1011,11 +1023,7 @@ export function withCacheWipeLock(dir, fn, opts = {}) {
   try {
     for (;;) {
       try {
-        const fd = fs.openSync(
-          lockPath,
-          fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY,
-          0o600
-        );
+        const fd = fs.openSync(lockPath, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY, 0o600);
         try {
           fs.writeFileSync(fd, `${lockPayload}\n`, 'utf8');
         } finally {
@@ -1084,4 +1092,19 @@ export function withCacheWipeLock(dir, fn, opts = {}) {
       } catch {}
     }
   }
+}
+
+/**
+ * Non-blocking async cache wipe lock for TUI and async event-loop callers (warms Windows coord
+ * parent asynchronously, uses timer-based contention/release retries honoring `opts.signal`, and
+ * holds the exclusive lock until `fn()` settles).
+ *
+ * @template T
+ * @param {string} dir
+ * @param {() => T | Promise<T>} fn
+ * @param {{ busyValue?: any, onBusy?: (reason?: string, code?: string) => any, onError?: (reason?: string, code?: string) => any, requireExistingDir?: boolean, waitMs?: number, signal?: AbortSignal | null, unref?: boolean }} [opts]
+ * @returns {Promise<T | any>}
+ */
+export function withCacheWipeLockAsync(dir, fn, opts = {}) {
+  return runCacheWipeLockAsync({ validateTargetDirForLock, handleLockUnavailable, ensureCacheCoordDir, computeCacheCoordKey, readSmallRecord, acquireRecoveryGuard, isPidAlive }, dir, fn, opts);
 }

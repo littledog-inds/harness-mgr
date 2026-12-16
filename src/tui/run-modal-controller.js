@@ -126,9 +126,7 @@ export class RunModalController {
     // Every command modal can change the host (install, update, repair, dedupe, clean, fix): invalidate the
     // affected inventory cache entries BEFORE the command runs. `modalOpts.invalidates` narrows the target;
     // `false` opts a read-only command out.
-    if (modalOpts.invalidates !== false) {
-      inventory.invalidateInventory(modalOpts.invalidates || { buckets: ['harnesses', 'utilities', 'desktopApps'] });
-    }
+    const pendingInvalidation = modalOpts.invalidates !== false ? inventory.invalidateInventory(modalOpts.invalidates || { buckets: ['harnesses', 'utilities', 'desktopApps'] }, { signal: controller.signal }) : null;
     screen.render();
 
     // Persist one redacted activity record per mutating Log Modal run (#255), even if the modal was dismissed early.
@@ -153,8 +151,8 @@ export class RunModalController {
     };
 
     try {
-      // updater.js loads lazily (#269): fetch it alongside the command so the npm blocked-script parsers are ready.
-      const [res, updaterMod] = await Promise.all([fn(onLine, controller.signal), loadUpdaterModule()]);
+      if (pendingInvalidation) await pendingInvalidation;
+      const [res, updaterMod] = controller.signal.aborted ? [{ ok: false, cancelled: true }, null] : await Promise.all([fn(onLine, controller.signal), loadUpdaterModule()]);
       // Success wins: pressing cancel after the command already finished must not relabel a completed run.
       const modalBackupId = res?.backupId || res?.backupSnapshotId || res?.preRestoreSnapshotId || null;
       logModalActivity(

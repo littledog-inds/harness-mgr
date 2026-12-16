@@ -384,7 +384,6 @@ export function createDoctorFixActions(ctx) {
       lines,
       onConfirm: async () => {
         if (services.authorizeMutation?.('apply a Doctor fix') === false) return;
-        invalidateInventory({ buckets: ['ecosystem'] }); // a doctor fix can rewrite MCP and config files
         if (isStreamingCmd) {
           let streamBatch = null;
           await runInModal(`Fixing ${item.title || item.kind}`, async (onLine, signal) => {
@@ -408,11 +407,14 @@ export function createDoctorFixActions(ctx) {
             }
             const verOk = !streamBatch || streamBatch.ok !== false;
             return { ok: Boolean(r.ok && verOk), error: r.error, cancelled: r.status === 'cancelled' };
-          }, plan.kind === 'artifact' ? { escCancels: true } : {});
+          }, { invalidates: { buckets: ['harnesses', 'utilities', 'desktopApps', 'ecosystem'] }, ...(plan.kind === 'artifact' ? { escCancels: true } : {}) });
           await refreshAfterMutation();
           if (streamBatch?.summary?.verificationFailed > 0) openDoctorRollbackModal(streamBatch, ctx, { mode: 'failed' });
           return;
         }
+        const confirmRef = state.confirm, exitSig = core.advisorAbortSignal ?? null;
+        const pendingInv = invalidateInventory({ buckets: ['ecosystem'] }, { signal: exitSig });
+        if (pendingInv) { await pendingInv; if (exitSig?.aborted || state.modal || (state.confirm && state.confirm !== confirmRef)) return; }
         const t0 = Date.now();
         const rawRes = await applyDoctorFix(plan, { cwd: process.cwd(), isTrustedStaleLockPath, deferPostVerify: true, source: 'tui', beforeErrorKeys: doctorErrorKeysOf(state.doctorDiagnostics), ...opts });
         const fin = rawRes.ok && rawRes.status === 'applied'
@@ -455,7 +457,6 @@ export function createDoctorFixActions(ctx) {
       ],
       onConfirm: async () => {
         if (services.authorizeMutation?.('apply Doctor fixes') === false) return;
-        invalidateInventory({ buckets: ['ecosystem'] }); // safe-auto fixes can rewrite MCP and config files
         let batchVerify = null;
         let batchOutcome = { failurePackets: [], batchSummary: null };
         await runInModal(`Applying ${bundle.tier1.length} safe-auto fix(es)`, async (onLine, signal) => {
@@ -506,7 +507,7 @@ export function createDoctorFixActions(ctx) {
           batchOutcome = buildTuiDoctorBatchOutcome(failedPairs, batchVerify, appliedCount, state);
           onLine(`\nCompleted: ${appliedCount}/${bundle.tier1.length} applied.`, !allOk);
           return { ok: allOk, doctorFixFailures: batchOutcome.failurePackets, doctorFixBatchSummary: batchOutcome.batchSummary };
-        });
+        }, { invalidates: { buckets: ['harnesses', 'utilities', 'desktopApps', 'ecosystem'] } });
         await refreshAfterMutation();
         maybeOpenTuiDoctorBatchSummary(batchVerify, batchOutcome, ctx);
       },

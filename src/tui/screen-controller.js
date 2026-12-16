@@ -24,6 +24,7 @@ import {
 import { syncSelectionForState, getListForTab } from './lists.js';
 import { withDerivedFrame } from './derived.js';
 import { runWithInputSource, getInputSource } from '../remote/capability.js';
+import { runWithoutSyncWindowsCoordParent } from '../windows-coord-parent.js';
 import { buildTerminalTabTitle, buildTerminalProgressSequence, renderFrame, buildFrameDiffPayload } from './render.js';
 import { createAboutAnimator } from './about-animation.js';
 import { DEFAULT_TUI_SERVICES, injectsConfigIo } from './default-services.js';
@@ -440,13 +441,18 @@ export class ScreenController {
     }
   };
 
+  // Interactive TUI input handlers (keypress, tab switch, mouse, paste) run under
+  // `runWithoutSyncWindowsCoordParent` so keypresses can never freeze the event loop on
+  // `spawnSync('powershell')` on Windows (#1092).
   dispatchInput = (source, fn) => {
     const top = this.getTopModalObject();
     const effective = source === 'remote' || (top && this.remoteModals.has(top)) ? 'remote' : 'local';
-    return runWithInputSource(effective, () => {
-      if (effective === 'remote') this.markRemoteModals();
-      return fn(effective);
-    });
+    return runWithoutSyncWindowsCoordParent(() =>
+      runWithInputSource(effective, () => {
+        if (effective === 'remote') this.markRemoteModals();
+        return fn(effective);
+      })
+    );
   };
 
   onResize = () => {

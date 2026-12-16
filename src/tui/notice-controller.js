@@ -3,6 +3,7 @@ import { formatFooterNoticeText } from './hints.js';
 import { createLatestSerialRunner, recordNoticeEntry } from './state.js';
 import { isRecentTuiFailureToast, recordTuiNotice } from './actions/activity.js';
 import { runWithInputSource } from '../remote/capability.js';
+import { runWithoutSyncWindowsCoordParent } from '../windows-coord-parent.js';
 import { recordError } from '../error-journal.js';
 import { createErrorInboxActions } from './actions/error-inbox.js';
 import { buildDetailPopupPlainText } from './render.js';
@@ -57,74 +58,76 @@ export class NoticeController {
     }
   };
 
-  recordNoticeHistoryOnly = (level, text) => {
-    const { state } = this.session;
-    if (!text) return;
-    const rawStr = String(text);
-    if (!rawStr.trim()) return;
-    const entry = recordNoticeEntry({ noticeHistory: [] }, level, rawStr);
-    if (!entry) return;
-    if (!Array.isArray(state.noticeHistory)) state.noticeHistory = [];
-    state.noticeHistory.unshift(entry);
-    if (state.noticeHistory.length > 50) state.noticeHistory.length = 50;
-    recordTuiNotice(entry, { config: state.config });
-  };
+  recordNoticeHistoryOnly = (level, text) =>
+    runWithoutSyncWindowsCoordParent(() => {
+      const { state } = this.session;
+      if (!text) return;
+      const rawStr = String(text);
+      if (!rawStr.trim()) return;
+      const entry = recordNoticeEntry({ noticeHistory: [] }, level, rawStr);
+      if (!entry) return;
+      if (!Array.isArray(state.noticeHistory)) state.noticeHistory = [];
+      state.noticeHistory.unshift(entry);
+      if (state.noticeHistory.length > 50) state.noticeHistory.length = 50;
+      recordTuiNotice(entry, { config: state.config });
+    });
 
   /**
    * @param {string} level
    * @param {unknown} text
    * @param {{ displayText?: string, code?: string }} [opts]
    */
-  setNotice = (level, text, opts = {}) => {
-    const { state, lifecycle, screen } = this.session;
-    this.clearToastTimer();
-    if (!text) {
-      state.notice = null;
-      state.toast = null;
-      return;
-    }
-    const entry = recordNoticeEntry(state, level, text);
-    if (!entry) {
-      state.notice = null;
-      state.toast = null;
-      return;
-    }
-    const isSevere = entry.level === 'warn' || entry.level === 'error';
-    const displayText = opts?.displayText
-      ? sanitizeText(String(opts.displayText)).replace(/\r?\n/g, ' ').trim()
-      : formatFooterNoticeText(entry.text);
-    if (isSevere) {
-      // Severe notices own the footer exclusively so they never duplicate in both border toast and footer.
-      state.notice = {
-        level: entry.level,
-        text: displayText || entry.text,
-        ...(opts?.code ? { code: opts.code } : {}),
-      };
-      state.toast = null;
-    } else {
-      state.notice = null;
-    }
-    // Skip refused remote input (a policy, not a defect) and a toast that restates a failure the activity log just recorded.
-    if (
-      entry.level === 'error' &&
-      opts?.code !== 'MUTATION_FORBIDDEN' &&
-      !/^MUTATION_FORBIDDEN\b/.test(String(entry.text)) &&
-      !isRecentTuiFailureToast(entry.text)
-    ) {
-      this.recordTuiError({ message: entry.text }, 'tui-toast');
-    }
-    recordTuiNotice(entry, { config: state.config });
-    if (!isSevere) {
-      runWithInputSource('local', () => {
-        this.toastTimer = setTimeout(() => {
-          this.toastTimer = null;
-          state.toast = null;
-          if (!lifecycle.exited) screen.render();
-        }, 4000);
-      });
-      this.toastTimer.unref?.();
-    }
-  };
+  setNotice = (level, text, opts = {}) =>
+    runWithoutSyncWindowsCoordParent(() => {
+      const { state, lifecycle, screen } = this.session;
+      this.clearToastTimer();
+      if (!text) {
+        state.notice = null;
+        state.toast = null;
+        return;
+      }
+      const entry = recordNoticeEntry(state, level, text);
+      if (!entry) {
+        state.notice = null;
+        state.toast = null;
+        return;
+      }
+      const isSevere = entry.level === 'warn' || entry.level === 'error';
+      const displayText = opts?.displayText
+        ? sanitizeText(String(opts.displayText)).replace(/\r?\n/g, ' ').trim()
+        : formatFooterNoticeText(entry.text);
+      if (isSevere) {
+        // Severe notices own the footer exclusively so they never duplicate in both border toast and footer.
+        state.notice = {
+          level: entry.level,
+          text: displayText || entry.text,
+          ...(opts?.code ? { code: opts.code } : {}),
+        };
+        state.toast = null;
+      } else {
+        state.notice = null;
+      }
+      // Skip refused remote input (a policy, not a defect) and a toast that restates a failure the activity log just recorded.
+      if (
+        entry.level === 'error' &&
+        opts?.code !== 'MUTATION_FORBIDDEN' &&
+        !/^MUTATION_FORBIDDEN\b/.test(String(entry.text)) &&
+        !isRecentTuiFailureToast(entry.text)
+      ) {
+        this.recordTuiError({ message: entry.text }, 'tui-toast');
+      }
+      recordTuiNotice(entry, { config: state.config });
+      if (!isSevere) {
+        runWithInputSource('local', () => {
+          this.toastTimer = setTimeout(() => {
+            this.toastTimer = null;
+            state.toast = null;
+            if (!lifecycle.exited) screen.render();
+          }, 4000);
+        });
+        this.toastTimer.unref?.();
+      }
+    });
 
   // Record one TUI error in the local error journal (#675). Never throws into the event loop.
   recordTuiError = (err, kind) => {

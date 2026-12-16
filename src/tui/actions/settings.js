@@ -10,6 +10,7 @@ import { setIconMode, setTheme, getTheme, listThemes } from '../../ansi.js';
 import { reloadCustomThemes } from '../../themes.js';
 import { DEFAULT_CONFIG, getConfigPath, resolveExistingConfigFile } from '../../config.js';
 import { clearLocalCachesAndActivityLog, formatClearLocalDataNotice } from '../../local-data.js';
+import { runWithNonBlockingCoordParent } from '../../coord-parents.js';
 import {
   TAB_FILTERS,
   TAB_BY_ID,
@@ -18,6 +19,31 @@ import {
   redactUrlsInNoticeText,
   applyConfigPinsAndIgnores,
 } from '../state.js';
+
+function applyClearLocalData(ctx) {
+  const pending = runWithNonBlockingCoordParent(
+    true,
+    (deferred) => {
+      const res = clearLocalCachesAndActivityLog();
+      if (res.ok || res.removed.length > 0) {
+        ctx.cancelActiveRefreshes?.();
+        ctx.invalidateCatalogTracker?.();
+        ctx.state.latestRemoteRegistry = null;
+        if (ctx.state.wslScans instanceof Map) {
+          if (res.ok || res.removed.some((p) => path.basename(p) === 'wsl-cache.json')) ctx.state.wslScans.clear();
+        }
+        ctx.invalidateInventory?.(undefined, { memoryOnly: true });
+        ctx.rebuildDiscoverCatalog?.();
+      }
+      const notice = formatClearLocalDataNotice(res);
+      ctx.setNotice(notice.level, notice.text);
+      if (deferred) ctx.render();
+    },
+    { onWarmupError: () => { ctx.setNotice('warn', 'Unable to verify cache lock directory.'); ctx.render(); } }
+  );
+  if (pending) ctx.trackAdvisorOp?.(pending);
+  return pending;
+}
 
 /**
  * Theme, settings, welcome, tab/view/density/icon/mouse preferences.
@@ -718,24 +744,7 @@ export function createSettingsActions(ctx) {
       onOpenThemeSelector: () => openThemeSelector(),
       onOpenWelcome: () => openWelcomeModal('manual'),
       onOpenAdvisor: () => actions.openAdvisorModal?.(),
-      onClearLocalData: () => {
-        const res = clearLocalCachesAndActivityLog();
-        if (res.ok || res.removed.length > 0) {
-          cancelActiveRefreshes?.();
-          invalidateCatalogTracker?.();
-          state.latestRemoteRegistry = null;
-          if (state.wslScans instanceof Map) {
-            const removedWslCache = res.removed.some((p) => path.basename(p) === 'wsl-cache.json');
-            if (res.ok || removedWslCache) {
-              state.wslScans.clear();
-            }
-          }
-          invalidateInventory?.(undefined, { memoryOnly: true });
-          rebuildDiscoverCatalog?.();
-        }
-        const notice = formatClearLocalDataNotice(res);
-        setNotice(notice.level, notice.text);
-      },
+      onClearLocalData: () => applyClearLocalData({ state, cancelActiveRefreshes, invalidateCatalogTracker, invalidateInventory, rebuildDiscoverCatalog, setNotice, render, trackAdvisorOp: core?.trackAdvisorOp }),
       onOpenAbout: () => actions.openAboutModal(),
       onOpenConfigFile: () => {
         const cfgPath = getConfigPath();

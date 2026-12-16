@@ -351,10 +351,11 @@ export class RefreshController {
       const catalogGen = this.catalogTracker.next();
       if (bypassCaches) inventory.invalidateInventory();
       const inventoryGen = inventory.inventoryGeneration;
-      const startWipeMarker = inventory.readInventoryWipeMarker();
       inventory.doctorFsReady = false;
       this.cancelRefreshAbort();
       this.cancelBackgroundHydration();
+      const startWipeMarker = inventory.needsWindowsCoordWarmup() ? await inventory.readInventoryWipeMarkerAsync() : inventory.readInventoryWipeMarker();
+      if (lifecycle.exited || !this.refreshTracker.isCurrent(reqId)) return;
       const refreshCtrl = new AbortController();
       try {
         setMaxListeners(0, refreshCtrl.signal);
@@ -546,7 +547,8 @@ export class RefreshController {
     const reqId = this.refreshTracker.current();
     const catalogGen = this.catalogTracker.next();
     const inventoryGen = inventory.inventoryGeneration;
-    const startWipeMarker = inventory.readInventoryWipeMarker();
+    const startWipeMarker = inventory.needsWindowsCoordWarmup() ? await inventory.readInventoryWipeMarkerAsync() : inventory.readInventoryWipeMarker();
+    if (lifecycle.exited || this.refreshTracker.current() !== reqId) return;
     state.catalogGen = catalogGen;
     // Registered with the targeted controllers, so a full refresh or exit cancels the in-flight checks.
     const controller = new AbortController();
@@ -640,7 +642,8 @@ export class RefreshController {
     if (lifecycle.exited) return undefined;
     const reqId = this.refreshTracker.current();
     const inventoryGen = inventory.inventoryGeneration;
-    const startWipeMarker = inventory.readInventoryWipeMarker();
+    const startWipeMarker = inventory.needsWindowsCoordWarmup() ? await inventory.readInventoryWipeMarkerAsync() : inventory.readInventoryWipeMarker();
+    if (lifecycle.exited || this.refreshTracker.current() !== reqId) return undefined;
     const controller = new AbortController();
     this.targetRefreshControllers.add(controller);
     const { signal } = controller;

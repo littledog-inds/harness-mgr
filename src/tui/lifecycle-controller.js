@@ -9,6 +9,7 @@ import {
   DEFAULT_TUI_SERVICES,
 } from './default-services.js';
 import { IS_WIN } from '../platform.js';
+import { prepareCoordParentAsync } from '../coord-parents.js';
 import { getTopActiveModal } from './state.js';
 import { recordTuiActivity } from './actions.js';
 
@@ -526,6 +527,13 @@ export class LifecycleController {
           if (found) openWhenIdle(found);
         })
         .catch(() => {}); // advisory only
+    }
+
+    // Prewarm the Windows cache coordination parent off the main input thread after Frame 1 (#1092).
+    if (IS_WIN && !injectsConfigIo(rawServices)) {
+      prepareCoordParentAsync(true, { unref: true }).catch(() => {
+        /* Advisory warmup never interrupts the interactive TUI. */
+      });
     }
 
     // Load the backup helper right after frame 1; keys wait for it, so every edit is snapshotted.

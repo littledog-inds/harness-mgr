@@ -1,6 +1,9 @@
 import path from 'node:path';
-import { getConfigDir } from '../platform.js';
+import { getConfigDir, IS_WIN } from '../platform.js';
 import { readCacheWipeMarker, hasCacheWipeOccurred } from '../fs-safe.js';
+import { hasFreshCoordParentCache, prepareCoordParentAsync } from '../coord-parents.js';
+import { runWithoutSyncWindowsCoordParent } from '../windows-coord-parent.js';
+import { invalidateInventoryCache, saveInventoryCache } from '../inventory-cache.js';
 import {
   loadDoctorWorkerModule,
   cachedSettingsModule,
@@ -19,6 +22,9 @@ import { attachProcessInfo } from '../processes.js';
 import { joinProcessesWithMuxPanes, resolvePreservedMuxPaneIndex } from '../mux/index.js';
 import { getEffectiveCatalog } from '../catalog.js';
 import { maybeAttachAdvisorUpgradeNotice } from './advisor.js';
+
+/** Sentinel returned when the starting wipe marker could not be verified (prevents recreating wiped inventory). */
+const WIPE_MARKER_UNAVAILABLE = Symbol('wipe-marker-unavailable');
 
 export class InventoryController {
   /** @param {import('./session.js').TuiSession} session */
@@ -48,44 +54,97 @@ export class InventoryController {
     return path.resolve(getConfigDir());
   };
 
+  needsWindowsCoordWarmup = () =>
+    IS_WIN &&
+    this.session.saveInventoryCacheSvc === saveInventoryCache &&
+    !hasFreshCoordParentCache(true);
+
   readInventoryWipeMarker = () => {
     return readCacheWipeMarker(this.resolveInventoryCacheDir());
   };
 
-  persistInventoryCache = (generation = this.inventoryGeneration, expectedWipeMarker = undefined) => {
+  readInventoryWipeMarkerAsync = async () => {
+    if (this.needsWindowsCoordWarmup()) {
+      const parent = await prepareCoordParentAsync(true, { unref: true }).catch(() => null);
+      if (!parent) return WIPE_MARKER_UNAVAILABLE;
+    }
+    return runWithoutSyncWindowsCoordParent(() => this.readInventoryWipeMarker());
+  };
+
+  /**
+   * @param {number} [generation]
+   * @param {string | null | symbol | undefined} [expectedWipeMarker]
+   * @param {boolean} [afterWarmup]
+   */
+  persistInventoryCache = (generation = this.inventoryGeneration, expectedWipeMarker = undefined, afterWarmup = false) => {
     const { lifecycle, saveInventoryCacheSvc } = this.session;
     if (lifecycle.exited || generation !== this.inventoryGeneration) return;
-    if (expectedWipeMarker !== undefined && hasCacheWipeOccurred(this.resolveInventoryCacheDir(), expectedWipeMarker))
+    if (expectedWipeMarker === WIPE_MARKER_UNAVAILABLE) return;
+    const isRealWinCache = IS_WIN && saveInventoryCacheSvc === saveInventoryCache;
+    if (isRealWinCache && !afterWarmup && !hasFreshCoordParentCache(true)) {
+      prepareCoordParentAsync(true, { unref: true })
+        .then((parent) => {
+          if (parent && !lifecycle.exited && generation === this.inventoryGeneration) {
+            runWithoutSyncWindowsCoordParent(() =>
+              this.persistInventoryCache(generation, expectedWipeMarker, true)
+            );
+          }
+        })
+        .catch(() => {
+          /* The live rows remain usable if background warmup or optional cache write fails. */
+        });
       return;
-    if (!Object.values(this.inventoryLive).some(Boolean)) return;
-    const snapshot = {};
-    for (const bucket of Object.keys(this.inventoryLive)) {
-      const value = this.inventoryLive[bucket] ?? this.inventoryCarry[bucket];
-      if (value) snapshot[bucket] = value;
     }
-    try {
-      if (expectedWipeMarker !== undefined) {
-        saveInventoryCacheSvc(snapshot, { expectedWipeMarker });
-      } else {
-        saveInventoryCacheSvc(snapshot);
+    const write = () => {
+      const expectedMarker = typeof expectedWipeMarker === 'symbol' ? undefined : expectedWipeMarker;
+      if (expectedMarker !== undefined && hasCacheWipeOccurred(this.resolveInventoryCacheDir(), expectedMarker))
+        return;
+      if (!Object.values(this.inventoryLive).some(Boolean)) return;
+      const snapshot = {};
+      for (const bucket of Object.keys(this.inventoryLive)) {
+        const value = this.inventoryLive[bucket] ?? this.inventoryCarry[bucket];
+        if (value) snapshot[bucket] = value;
       }
-      if (this.inventoryLive.harnesses && this.inventoryLive.utilities && this.inventoryLive.ecosystem && this.inventoryLive.desktopApps) {
-        import('../repro/auto-sbom.js')
-          .then((m) => {
-            if (lifecycle.exited || generation !== this.inventoryGeneration) return;
-            if (expectedWipeMarker !== undefined && hasCacheWipeOccurred(this.resolveInventoryCacheDir(), expectedWipeMarker)) return;
-            m.maybeUpdateAutoSbom(snapshot, { config: this.session.state?.config || null, env: this.session.env });
-          })
-          .catch(() => {});
+      try {
+        if (expectedMarker !== undefined) {
+          saveInventoryCacheSvc(snapshot, { expectedWipeMarker: expectedMarker });
+        } else {
+          saveInventoryCacheSvc(snapshot);
+        }
+        if (this.inventoryLive.harnesses && this.inventoryLive.utilities && this.inventoryLive.ecosystem && this.inventoryLive.desktopApps) {
+          import('../repro/auto-sbom.js')
+            .then(async (m) => {
+              if (lifecycle.exited || generation !== this.inventoryGeneration) return;
+              if (isRealWinCache && expectedMarker !== undefined && !hasFreshCoordParentCache(false)) {
+                const parent = await prepareCoordParentAsync(false, { unref: true }).catch(() => null);
+                if (!parent || lifecycle.exited || generation !== this.inventoryGeneration) return;
+              }
+              if (
+                expectedMarker !== undefined &&
+                runWithoutSyncWindowsCoordParent(() => hasCacheWipeOccurred(this.resolveInventoryCacheDir(), expectedMarker))
+              )
+                return;
+              m.maybeUpdateAutoSbom(snapshot, { config: this.session.state?.config || null, env: this.session.env });
+            })
+            .catch(() => {
+              /* Auto-SBOM refresh is advisory. */
+            });
+        }
+      } catch {
+        /* The live rows remain usable if the optional cache write fails. */
       }
-    } catch {
-      /* The live rows remain usable if the optional cache write fails. */
+    };
+    if (isRealWinCache) {
+      runWithoutSyncWindowsCoordParent(write);
+      return;
     }
+    write();
   };
 
   /**
    * Drop cache entries a mutating action is about to make stale, on disk and in memory, before the
    * action runs. `target` follows `invalidateInventoryCache` (undefined = everything).
+   * Returns a Promise when deferred for Windows async coordination warmup, or `null` when done synchronously.
    */
   invalidateInventory = (target, opts = {}) => {
     const { invalidateInventoryCacheSvc } = this.session;
@@ -97,12 +156,34 @@ export class InventoryController {
       delete this.inventoryCarry[bucket];
     }
     if (!opts?.memoryOnly) {
+      const needsLockedRewrite = target !== undefined && target !== null && target !== 'all';
+      if (
+        IS_WIN &&
+        needsLockedRewrite &&
+        invalidateInventoryCacheSvc === invalidateInventoryCache &&
+        !hasFreshCoordParentCache(true)
+      ) {
+        const signal = opts?.signal ?? null;
+        return prepareCoordParentAsync(true, { signal, unref: true })
+          .then((parent) => {
+            if (!parent || signal?.aborted) return;
+            try {
+              runWithoutSyncWindowsCoordParent(() => invalidateInventoryCacheSvc(target));
+            } catch {
+              /* The in-memory generation already invalidated the old scan. */
+            }
+          })
+          .catch(() => {
+            /* The in-memory generation already invalidated the old scan. */
+          });
+      }
       try {
         invalidateInventoryCacheSvc(target);
       } catch {
         /* The in-memory generation already invalidated the old scan. */
       }
     }
+    return null;
   };
 
   ensureDoctorRunner = async () => {
@@ -208,6 +289,11 @@ export class InventoryController {
     screen.render();
   };
 
+  /**
+   * @param {number} reqId
+   * @param {Promise<unknown>} [hostReadyPromise]
+   * @param {string | null | symbol} [startWipeMarker]
+   */
   scheduleBackgroundHydration = (
     reqId,
     hostReadyPromise = Promise.resolve(),
