@@ -5,6 +5,7 @@ import { IS_WIN, normalizeFsPath } from '../platform.js';
 import { collectExcludedCheckoutDirs } from '../mux/detect.js';
 import { getWinPathExts } from '../fs-safe.js';
 import { resolveRegistryInstallAction, validateInstallAction } from '../registry.js';
+import { isSafeCmdName } from '../utility-version-helpers.js';
 import {
   CTRL_CHAR_RE,
   HOME,
@@ -16,7 +17,6 @@ import {
   isDirSafeForProbe,
   isExecutableFile,
   isExecutableInsideExcludedRoots,
-  isSafeCmdName,
   isUncPath,
   isWindowsMountInWsl,
   normalizeCrossPlatformPath,

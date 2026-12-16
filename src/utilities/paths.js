@@ -7,10 +7,13 @@ import { isWslInteropDir } from '../inventory-cache.js';
 import { isExecutableFile as isStandardExecutableFile, realpathSafe } from '../fs-safe.js';
 import { loadBundledRegistry } from '../registry.js';
 import { resolveWindowsNpmNodeShim } from '../updater.js';
+import { readFileBoundedSingleFd } from '../diff.js';
+import { isSandboxBlockedStub } from '../sandbox-probes.js';
+import { REX_SERVER_UTILITY_ID } from '../utility-rex.js';
 
 export const SAFE_NPM_PKG_RE = /^(?:@[a-z0-9][a-z0-9._-]{0,63}\/)?[a-z0-9][a-z0-9._-]{0,127}$/;
 export const HOME = os.homedir();
-export const DEFAULT_VERSION_TIMEOUT_MS = 1500;
+export const DEFAULT_VERSION_TIMEOUT_MS = IS_WIN ? 5000 : 1500;
 export const MAX_PROBE_BUFFER_BYTES = 256 * 1024;
 export const CTRL_CHAR_RE = /[\x00-\x1f\x7f]/;
 const DYNAMIC_SHIM_DIR_RE =
@@ -23,6 +26,7 @@ export function getTrustedBundledUtilityCmds() {
   try {
     const bundled = loadBundledRegistry();
     for (const u of bundled?.utilities || []) {
+      if (u?.id === REX_SERVER_UTILITY_ID) continue;
       for (const raw of [u?.checkCmd, ...(Array.isArray(u?.altCmds) ? u.altCmds : [])]) {
         if (typeof raw === 'string' && raw.trim()) {
           set.add(IS_WIN ? raw.trim().toLowerCase() : raw.trim());
@@ -50,13 +54,25 @@ export function isWindowsMountInWsl(dir) {
   return isWslInteropDir(dir, { isWsl: IS_WSL });
 }
 
-export function isSafeCmdName(name) {
-  if (typeof name !== 'string') return false;
-  const trimmed = name.trim();
-  if (!trimmed || trimmed.length > 64) return false;
-  if (CTRL_CHAR_RE.test(trimmed)) return false;
-  if (trimmed.includes('/') || trimmed.includes('\\') || trimmed.includes('..')) return false;
-  return true;
+export function readSafeRegularJsonFile(filePath, opts = {}) {
+  if (typeof opts.readFileSync === 'function') {
+    try {
+      const text = opts.readFileSync(filePath, 'utf8');
+      if (typeof text !== 'string' || !text.trim() || text.length > 64 * 1024) return null;
+      return JSON.parse(text);
+    } catch {
+      return null;
+    }
+  }
+  try {
+    const lst = fs.lstatSync(filePath);
+    if (lst.isSymbolicLink() || !lst.isFile()) return null;
+    const res = readFileBoundedSingleFd(filePath, 64 * 1024);
+    if (!res.ok || res.truncated || !res.text) return null;
+    return JSON.parse(res.text);
+  } catch {
+    return null;
+  }
 }
 
 export function getEnvCaseInsensitive(env, key) {
@@ -245,7 +261,15 @@ export function isExecutableFile(candidate, fsOps = fs, isWin = IS_WIN) {
     return false;
   } catch (err) {
     const code = /** @type {{ code?: string }} */ (err)?.code;
-    if (code === 'EACCES' || code === 'EPERM' || code === 'UNKNOWN') {
+    if (code === 'ENOENT' && typeof fsOps.readlinkSync === 'function') {
+      try {
+        // Ordinary dangling symlink (readable target) is broken, not an App Execution Alias.
+        if (fsOps.readlinkSync(candidate)) return false;
+      } catch {
+        // App Execution Aliases (IO_REPARSE_TAG_APPEXECLINK) fail readlink; fall through to lstat check.
+      }
+    }
+    if (code !== 'ENOTDIR') {
       if (isWindowsAppExecutionAlias(candidate, fsOps, isWin)) {
         return true;
       }
@@ -259,21 +283,29 @@ export function isExecutableFile(candidate, fsOps = fs, isWin = IS_WIN) {
 
 const WINDOWS_TERMINAL_DIR = /[\\/](?:(?:Microsoft|Program Files(?: \(x86\))?)[\\/]WindowsApps|Microsoft\.WindowsTerminal(?:Preview|Canary)?(?:_[^\\/]+)?)[\\/]/i;
 
-export function findCommandInDirs(cmdNames, dirs, winExts, { fsOps = fs, isWin = IS_WIN, utilityScan = false } = {}) {
+export function findCommandInDirs(cmdNames, dirs, winExts, { fsOps = fs, isWin = IS_WIN, sandboxGuard = null, blockedCmds = null, utilityScan = false } = {}) {
+  const blocked = blockedCmds || (sandboxGuard ? new Set() : null);
   for (const dir of dirs) {
     if (!dir || isUncPath(dir)) continue;
     for (const cmdName of cmdNames) {
+      const cmdKey = isWin ? cmdName.toLowerCase() : cmdName;
+      if (blocked?.has(cmdKey)) continue;
       const lowerCmd = cmdName.toLowerCase();
       const hasWinExt = isWin && winExts.some((ext) => lowerCmd.endsWith(ext));
       const exts = isWin ? (hasWinExt ? [''] : winExts) : [''];
       for (const ext of exts) {
         const cand = path.join(dir, cmdName + ext);
         if (isExecutableFile(cand, fsOps, isWin)) {
+          if (sandboxGuard && !sandboxGuard.contains(cand)) continue;
           // Windows Terminal owns the wt.exe alias. Skip it and junctions to it before probing Worktrunk.
           if (utilityScan && isWin && (cmdName + ext).toLowerCase() === 'wt.exe') {
             if (WINDOWS_TERMINAL_DIR.test(cand)) continue;
             const real = realpathSafe(cand, fsOps);
             if (!real || WINDOWS_TERMINAL_DIR.test(real)) continue;
+          }
+          if (sandboxGuard && isSandboxBlockedStub(cand, fsOps)) {
+            blocked.add(cmdKey);
+            break;
           }
           return { command: cmdName, path: cand, dir, ext: path.extname(cand).toLowerCase() };
         }

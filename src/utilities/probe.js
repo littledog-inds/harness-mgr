@@ -77,7 +77,6 @@ export function resolveUtilityProbeInvocation(activePath, { env = process.env, v
     const resolvedPwsh = resolveWindowsCommand('pwsh', { env });
     let psExe = null;
     if (
-      resolvedPwsh &&
       !resolvedPwsh.blockedCwdShadow &&
       !resolvedPwsh.isBatch &&
       typeof resolvedPwsh.path === 'string' &&
@@ -97,7 +96,7 @@ export function resolveUtilityProbeInvocation(activePath, { env = process.env, v
 function getUtilityVersionArgs(activePath, explicitVersionArgs = null) {
   if (Array.isArray(explicitVersionArgs) && explicitVersionArgs.length > 0) return explicitVersionArgs;
   const base = path.basename(String(activePath || '')).toLowerCase().replace(/\.(?:exe|cmd|bat|ps1)$/, '');
-  if (base === 'go') return ['version'];
+  if (base === 'go' || base === 'rex') return ['version'];
   return ['--version'];
 }
 

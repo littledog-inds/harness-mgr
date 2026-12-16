@@ -108,7 +108,8 @@ function appendDesktopAppRows(rows, usedKeys, desktopInfo, harnesses) {
       typeof app.outdated === 'boolean'
         ? app.outdated
         : app.updateStatus === 'outdated' || computeIsOutdated(version, latestVersion);
-    const hasIssue = Boolean(app.hasIssue || app.archMismatch || (app.health && app.health !== 'ok'));
+    const hasCompanionArchMismatch = Array.isArray(app.companions) && app.companions.some((c) => c?.installed && c?.archMismatch);
+    const hasIssue = Boolean(app.hasIssue || app.archMismatch || hasCompanionArchMismatch || (app.health && app.health !== 'ok'));
     const rawWorksWith = Array.isArray(app.worksWith) ? app.worksWith : app.harnessId ? [app.harnessId] : null;
     const ww = formatWorksWithSafe({ worksWith: rawWorksWith }, harnesses);
     rows.push({
@@ -142,7 +143,7 @@ function appendUtilityRows(rows, usedKeys, utilities, harnesses) {
     const outdated = isNonActionableUtility(u)
       ? false
       : typeof u.outdated === 'boolean' ? u.outdated : u.updateStatus === 'outdated' || computeIsOutdated(version, latestVersion);
-    const hasIssue = Boolean(u.hasIssue || u.inPath === false || (u.health && u.health !== 'ok'));
+    const hasIssue = Boolean(u.hasIssue || u.archMismatch || u.inPath === false || (u.health && u.health !== 'ok'));
     const ww = formatWorksWithSafe(u, harnesses);
     rows.push({
       key: makeUniqueKey(`utility:${id}`, usedKeys),

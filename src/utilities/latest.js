@@ -1,4 +1,5 @@
 import { checkLatestVersions, compareSemver, readVersionCache } from '../versions.js';
+import { refreshNodeUtility } from '../node-utility.js';
 import {
   applyBrewUtilityLatestResults,
   applyCachedBrewUtilityLatestVersions,
@@ -62,6 +63,11 @@ export async function checkUtilityLatestVersions(utilities, opts = {}) {
     if (!u || typeof u !== 'object') continue;
     if (!u.installed) {
       u.outdated = false;
+      continue;
+    }
+    if (u.id === 'util-node') {
+      if (u.nodeRuntime) await refreshNodeUtility(u, opts);
+      applyUtilityUpdateState(u, u.latestVersion);
       continue;
     }
     const latestSource = buildUtilityLatestSource(u);

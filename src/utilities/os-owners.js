@@ -1,7 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { CTRL_CHAR_RE, MAX_PROBE_BUFFER_BYTES } from './paths.js';
+import { describePythonUtilityPackageOwner } from '../python-tool-owner.js';
+import { getSandboxProbeGuard, loadSandboxOsPkgOwners, resolveSandboxOsPkgOwner } from '../sandbox-probes.js';
+import { CTRL_CHAR_RE, HOME, MAX_PROBE_BUFFER_BYTES, readSafeRegularJsonFile } from './paths.js';
 
 /** Utility sources owned by an OS package manager: hm never auto-updates these (sudo / system state). */
 export const OS_MANAGED_UTILITY_SOURCES = Object.freeze([
@@ -180,9 +182,12 @@ export function createOsPackageOwnerResolver(opts = {}) {
   const runner = injectedRunner || defaultOsPkgProbeRunner;
   const existsSyncFn = typeof opts.existsSync === 'function' ? opts.existsSync : fs.existsSync;
   const realpathSyncFn = typeof opts.realpathSync === 'function' ? opts.realpathSync : fs.realpathSync;
+  const env = opts.env || process.env;
+  const sandboxGuard = getSandboxProbeGuard(env);
   const probesEnabled = opts.probes !== false && platform !== 'win32';
-  const useSharedCache = !injectedRunner && typeof opts.existsSync !== 'function' && platform === process.platform;
+  const useSharedCache = !sandboxGuard && !injectedRunner && typeof opts.existsSync !== 'function' && platform === process.platform;
   const cache = useSharedCache ? sharedOsPkgOwnerCache : new Map();
+  const sandboxOwnersMap = platform !== 'win32' ? loadSandboxOsPkgOwners(env, sandboxGuard, (f) => readSafeRegularJsonFile(f, opts)) : null;
   const now = typeof opts.now === 'function' ? opts.now : Date.now;
   const readlinkSyncFn = typeof opts.readlinkSync === 'function' ? opts.readlinkSync : fs.readlinkSync;
   const budgetMs = Number.isFinite(opts.budgetMs) && opts.budgetMs >= 0 ? opts.budgetMs : OS_PKG_PROBE_BUDGET_MS;
@@ -325,9 +330,14 @@ export function createOsPackageOwnerResolver(opts = {}) {
       if (platform === 'win32') return null;
       const posixPath = toPosixAbsPath(activePath);
       if (!posixPath) return null;
+      const sandboxOwner = resolveSandboxOsPkgOwner(sandboxOwnersMap, sandboxGuard, posixPath, realpathSyncFn);
+      if (sandboxOwner) return sandboxOwner;
       if (scanLocal.has(posixPath)) return scanLocal.get(posixPath);
       const hit = cache.get(posixPath);
-      if (hit && (!useSharedCache || now() - hit.at < OS_PKG_CACHE_TTL_MS)) return hit.value;
+      if (hit) {
+        const age = useSharedCache ? now() - hit.at : 0;
+        if (!useSharedCache || (age >= 0 && age < OS_PKG_CACHE_TTL_MS)) return hit.value;
+      }
       inconclusive = false;
       const value = compute(posixPath);
       scanLocal.set(posixPath, value);
@@ -462,5 +472,5 @@ export function describeUtilityPackageOwner(u, source, activePath, opts = {}) {
     const guess = isSafeOsPkgName(u?.chocoPkg) ? u.chocoPkg : null;
     return { osPackageManager: 'choco', osPackageName: guess, updateGuidance: buildUtilityUpdateGuidance('choco', guess) };
   }
-  return none;
+  return describePythonUtilityPackageOwner(u, activePath, opts, HOME) || none;
 }

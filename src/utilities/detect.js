@@ -3,6 +3,7 @@ import { spawnSync, spawn } from 'node:child_process';
 import { IS_WIN, normalizeFsPath } from '../platform.js';
 import {
   extractValidatedWingetId,
+  extractValidatedWingetIds,
   refineWingetUtilityOwnershipAsync,
   resolveScanWingetOwnerResolver,
 } from '../winget-owner.js';
@@ -13,17 +14,29 @@ import {
   readCacheWipeMarker,
   withCacheWipeLock,
 } from '../fs-safe.js';
-import { detectNodeRuntimeSync } from '../node-runtime.js';
+import { extractUtilityPypiPackage } from '../python-tool-owner.js';
+import { getSandboxProbeGuard } from '../sandbox-probes.js';
+import { getReproOverlayUtilities, isConfinedSandboxExecutable } from '../repro/overlay.js';
+import { attachCachedNodeUtility, finishNodeUtilityProbe } from '../node-utility.js';
 import { getActiveRegistry, resolveRegistryInstallAction, validateInstallAction } from '../registry.js';
 import {
-  compareSemver,
   getCachedBinaryVersion,
   getVersionCachePath,
   readVersionCache,
   recordBinaryVersionCache,
 } from '../versions.js';
 import { getLocalCacheWipeGeneration, isOfflineMode } from '../net.js';
-import { resolveUtilityCommandHit, resolveUtilityDisplayMeta } from '../utility-version-helpers.js';
+import {
+  collectUtilityCommandNames,
+  resolveUtilityCommandHit,
+  resolveUtilityDisplayMeta,
+} from '../utility-version-helpers.js';
+import {
+  REX_SERVER_UTILITY_ID,
+  applyRexUtilityMetadata,
+  finishRexServerUtilityScanAsync,
+  resolveRexUtilitySyncHit,
+} from '../utility-rex.js';
 import {
   DEFAULT_VERSION_TIMEOUT_MS,
   HOME,
@@ -34,14 +47,12 @@ import {
   getTrustedBundledUtilityCmds,
   isDirSafeForProbe,
   isExecutableInsideExcludedRoots,
-  isSafeCmdName,
   parseSafePathDirs,
 } from './paths.js';
 import { createOsPackageOwnerResolver, describeUtilityPackageOwner } from './os-owners.js';
 import {
   classifyUtilitySource,
   detectBundledUtilityHarness,
-  isNonActionableUtility,
 } from './classify.js';
 import { cloneInstallAction, resolveStandaloneInstallerCommand } from './installers.js';
 import { buildUtilityUpdateAction, buildUtilityUpdateWithheldReason } from './actions.js';
@@ -165,40 +176,48 @@ export function buildUtilityScanContext(opts = {}) {
   };
 }
 
-/**
- * #595: the PATH `node` row shows its owning manager, EOL date and the cached Active LTS
- * (cache-only: no network, no subprocess). Runs once the row's version is known.
- */
-function attachNodeUtilityRuntime(row, osPkgResolver, env) {
-  if (!row || row.id !== 'util-node' || !row.installed || !row.version || row.nodeRuntime) return;
-  const rt = describeNodeUtilityRuntime(row.activePath, row.version, osPkgResolver, env);
-  if (!rt) return;
-  row.nodeRuntime = rt;
-  if (rt.activeLts) {
-    row.latestVersion = rt.activeLts;
-    row.outdated = !isNonActionableUtility(row) && compareSemver(row.version, rt.activeLts) === -1;
+function resolveSyncUtilityVersion(
+  u,
+  activePath,
+  {
+    opts,
+    probeCache,
+    useVersionCache,
+    versionCache,
+    sandboxGuard,
+    versionTimeoutMs,
+    safeProbeEnv,
+    spawnSyncFn,
+    newBinaryCacheEntries,
   }
-  if (!row.updateAction && !row.updateGuidance && rt.upgradeCommands.length) {
-    row.updateGuidance = rt.upgradeCommands.join(IS_WIN ? '; ' : ' && ');
+) {
+  const dedupKey = resolveProbeDedupKey(activePath);
+  if (dedupKey && probeCache.has(dedupKey)) return probeCache.get(dedupKey);
+  let version = readNpmShimPackageVersion(activePath, u.npmPkg || null);
+  if (!version) {
+    const sig = useVersionCache ? resolveUtilityBinarySignature(activePath) : null;
+    const cachedVer = sig && versionCache ? getCachedBinaryVersion(sig, versionCache) : null;
+    if (cachedVer) {
+      version = cachedVer;
+    } else if (
+      (!sandboxGuard || isConfinedSandboxExecutable(activePath, opts.env || process.env)) &&
+      !(
+        !sandboxGuard &&
+        isOfflineMode({
+          env: opts.env || process.env,
+          offline: opts.offline,
+          configOffline: opts.configOffline,
+        })
+      )
+    ) {
+      version = probeUtilityVersion(activePath, { timeoutMs: versionTimeoutMs, env: safeProbeEnv, spawnSyncFn });
+      if (version && sig && useVersionCache && !opts.skipCacheWrite) {
+        newBinaryCacheEntries.push({ ...sig, version });
+      }
+    }
   }
-}
-
-/** Compact Node.js runtime facts for the `util-node` row (cache-only: no network, no subprocess). */
-function describeNodeUtilityRuntime(activePath, version, osPkgResolver, env) {
-  try {
-    const rt = detectNodeRuntimeSync({ execPath: activePath, nodeVersion: version, osPkgResolver, env });
-    if (!rt.version) return null;
-    return {
-      managerId: rt.manager.id,
-      managerLabel: rt.manager.label,
-      status: rt.status,
-      eolDate: rt.eol.date,
-      activeLts: rt.lts.activeVersion,
-      upgradeCommands: [...rt.upgrade.commands],
-    };
-  } catch {
-    return null;
-  }
+  if (dedupKey) probeCache.set(dedupKey, version);
+  return version;
 }
 
 function scanInstalledUtilitiesWithContext(opts, scanCtx) {
@@ -233,32 +252,27 @@ function scanInstalledUtilitiesWithContext(opts, scanCtx) {
   const results = [];
   // One resolver per scan: each owned path is queried at most once, and never during a cache-only scan.
   const wingetOwnerResolver = resolveScanWingetOwnerResolver(opts, scanCtx, resolveStandaloneInstallerCommand);
-  const findCmd = (cmds, dirs, exts) => findCommandInDirs(cmds, dirs, exts, { utilityScan: true });
+  const sandboxGuard = getSandboxProbeGuard(scanCtx.envObj);
+  const blockedCmds = sandboxGuard ? new Set() : null;
+  const findCmd = (cmds, dirs, exts) => findCommandInDirs(cmds, dirs, exts, { sandboxGuard, blockedCmds, utilityScan: true });
   const osPkgResolver =
     opts.osPkgResolver && typeof opts.osPkgResolver.resolve === 'function'
       ? opts.osPkgResolver
       : createOsPackageOwnerResolver({
           runner: opts.osPkgProbeRunner,
           probes: opts.osPkgProbes !== false && opts.cacheOnly !== true,
+          env: scanCtx.envObj,
         });
 
   for (const u of catalogUtilities) {
     if (!u || typeof u !== 'object' || !u.id) continue;
 
-    const rawCandidates = [u.checkCmd, ...(Array.isArray(u.altCmds) ? u.altCmds : [])];
-    const cmdNames = [];
-    const seenCmds = new Set();
-    for (const raw of rawCandidates) {
-      if (!isSafeCmdName(raw)) continue;
-      const trimmed = raw.trim();
-      const key = IS_WIN ? trimmed.toLowerCase() : trimmed;
-      if (!seenCmds.has(key)) {
-        seenCmds.add(key);
-        cmdNames.push(trimmed);
-      }
-    }
+    const cmdNames = collectUtilityCommandNames(u, IS_WIN);
 
-    const { hit, inPath } = resolveUtilityCommandHit(u, cmdNames, pathDirs, wellKnownDirs, winExts, findCmd);
+    const isRexUtil = u.id === REX_SERVER_UTILITY_ID;
+    const rexSync = isRexUtil ? resolveRexUtilitySyncHit(opts, scanCtx, { probeVersions }) : null;
+    const { hit, inPath } = rexSync || resolveUtilityCommandHit(u, cmdNames, pathDirs, wellKnownDirs, winExts, findCmd);
+    const rexDet = rexSync?.rexDet || null;
 
     const installed = Boolean(hit);
     if (onlyInstalled && !installed) continue;
@@ -266,10 +280,28 @@ function scanInstalledUtilitiesWithContext(opts, scanCtx) {
     const activePath = hit ? hit.path : null;
     const activeDir = hit ? hit.dir : null;
     const platformOpt = typeof opts.platform === 'string' ? { platform: opts.platform } : {};
-    const classifyOpts = { ...platformOpt, homeDir, localAppDataDir: rawLocalAppData, osPkgResolver, wingetOwnerResolver, wingetId: extractValidatedWingetId(u), env: scanCtx.envObj, npmPkg: u.npmPkg };
-    const source = installed ? classifyUtilitySource(activePath, activeDir, inPath, npmBinDir, classifyOpts) : null;
+    const wingetIds = extractValidatedWingetIds(u);
+    let matchedNodeWingetId = null;
+    const classifyOpts = {
+      ...platformOpt,
+      homeDir,
+      localAppDataDir: rawLocalAppData,
+      osPkgResolver,
+      wingetOwnerResolver,
+      wingetId: wingetIds[0] || null,
+      wingetIds,
+      utilityId: u.id,
+      env: scanCtx.envObj,
+      npmPkg: u.npmPkg,
+      pypiPackage: extractUtilityPypiPackage(u),
+      ...(u.id === 'util-node' ? { onWingetPackageId: (id) => { matchedNodeWingetId = id; } } : {}),
+      ...(opts.realpathSync !== undefined ? { realpathSync: opts.realpathSync } : {}),
+      ...(typeof opts.existsSync === 'function' ? { existsSync: opts.existsSync } : {}),
+      ...(typeof opts.readdirSync === 'function' ? { readdirSync: opts.readdirSync } : {}),
+    };
+    const source = installed ? (rexDet?.sourceOverride || classifyUtilitySource(activePath, activeDir, inPath, npmBinDir, classifyOpts)) : null;
     const pkgOwner = installed
-      ? describeUtilityPackageOwner(u, source, activePath, { osPkgResolver })
+      ? describeUtilityPackageOwner(u, source, activePath, { ...platformOpt, osPkgResolver, env: scanCtx.envObj, homeDir })
       : { osPackageManager: null, osPackageName: null, updateGuidance: null };
     const bundledInfo =
       installed && typeof source === 'string' && source.startsWith('bundled (')
@@ -281,45 +313,33 @@ function scanInstalledUtilitiesWithContext(opts, scanCtx) {
       (!isDirSafeForProbe(activeDir, excludedRoots) || isExecutableInsideExcludedRoots(activePath, excludedRoots));
     const probeTrusted =
       (allowUntrustedProbes || Boolean(matchedCmdKey && trustedCmds?.has(matchedCmdKey))) && !inExcludedCheckout;
-    let version = null;
-    if (installed && probeVersions && probeTrusted) {
-      const dedupKey = resolveProbeDedupKey(activePath);
-      if (dedupKey && probeCache.has(dedupKey)) {
-        version = probeCache.get(dedupKey);
-      } else {
-        // Check npm shim package.json directly (spawn-free & always reflects manifest updates) before binary-sig cache.
-        const fastPkgVer = readNpmShimPackageVersion(activePath, u.npmPkg || null);
-        if (fastPkgVer) {
-          version = fastPkgVer;
-        } else {
-          const sig = useVersionCache ? resolveUtilityBinarySignature(activePath) : null;
-          const cachedVer = sig && versionCache ? getCachedBinaryVersion(sig, versionCache) : null;
-          if (cachedVer) {
-            version = cachedVer;
-          } else if (
-            !isOfflineMode({
-              env: opts.env || process.env,
-              offline: opts.offline,
-              configOffline: opts.configOffline,
-            })
-          ) {
-            version = probeUtilityVersion(activePath, { timeoutMs: versionTimeoutMs, env: safeProbeEnv, spawnSyncFn });
-            if (version && sig && useVersionCache && !opts.skipCacheWrite) {
-              newBinaryCacheEntries.push({ ...sig, version });
-            }
-          }
-        }
-        if (dedupKey) probeCache.set(dedupKey, version);
-      }
-    }
+    const version = isRexUtil
+      ? rexDet?.version || null
+      : installed && probeVersions && probeTrusted
+        ? resolveSyncUtilityVersion(u, activePath, {
+            opts,
+            probeCache,
+            useVersionCache,
+            versionCache,
+            sandboxGuard,
+            versionTimeoutMs,
+            safeProbeEnv,
+            spawnSyncFn,
+            newBinaryCacheEntries,
+          })
+        : null;
 
     const ww = formatWorksWithSafe(u, installedHarnesses);
-    const install = resolveRegistryInstallAction(u, 'utility') || cloneInstallAction(u.install) || null;
+    const install = resolveRegistryInstallAction(u, 'utility', {
+      ...platformOpt,
+      ...(typeof opts.isWsl === 'boolean' ? { isWsl: opts.isWsl } : {}),
+    });
     const installWin = cloneInstallAction(validateInstallAction(u.installWin)) || null;
     const installMac = cloneInstallAction(validateInstallAction(u.installMac)) || null;
-    const updateAction = inExcludedCheckout
-      ? null
-      : buildUtilityUpdateAction(u, source, { ...platformOpt, activePath, homeDir, appDataDir: scanCtx.rawAppData, localAppDataDir: rawLocalAppData, env: scanCtx.envObj });
+    const updateAction =
+      inExcludedCheckout || u.id === 'util-node'
+        ? null
+        : buildUtilityUpdateAction(u, source, { ...platformOpt, activePath, homeDir, appDataDir: scanCtx.rawAppData, localAppDataDir: rawLocalAppData, env: scanCtx.envObj });
     const updateWithheldReason =
       installed && !updateAction
         ? buildUtilityUpdateWithheldReason({
@@ -370,7 +390,21 @@ function scanInstalledUtilitiesWithContext(opts, scanCtx) {
       osPackageName: pkgOwner.osPackageName,
       updateGuidance: updateAction ? null : pkgOwner.updateGuidance,
     });
-    attachNodeUtilityRuntime(results[results.length - 1], osPkgResolver, scanCtx.envObj);
+    if (isRexUtil) {
+      applyRexUtilityMetadata(results[results.length - 1], rexDet, u);
+    }
+    if (u.id === 'util-node' && matchedCmdKey === 'node' && probeTrusted && !source?.startsWith('bundled (')) {
+      const matchedWingetId = source === 'winget' ? matchedNodeWingetId : null;
+      attachCachedNodeUtility(results[results.length - 1], {
+        ...opts,
+        ...platformOpt,
+        homeDir,
+        localAppDataDir: rawLocalAppData,
+        env: scanCtx.envObj,
+        osPkgResolver,
+        ...(matchedWingetId ? { wingetPackageId: matchedWingetId } : {}),
+      });
+    }
   }
 
   if (newBinaryCacheEntries.length > 0 && !opts.skipCacheWrite) {
@@ -391,6 +425,10 @@ function scanInstalledUtilitiesWithContext(opts, scanCtx) {
  * @boundary Discovers installed catalog utilities and executes read-only version probes with shell: false outside excluded project checkouts.
  */
 export function scanInstalledUtilities(opts = {}) {
+  if ((opts?.env || process.env)?.HM_REPRO_OVERLAY) {
+    const ov = getReproOverlayUtilities(opts);
+    if (ov) return ov;
+  }
   if (hostUtilityScanDisabledByEnv(opts)) return scanSandboxUtilities(opts);
   return scanInstalledUtilitiesWithContext(opts, buildUtilityScanContext(opts));
 }
@@ -411,6 +449,10 @@ export function getInstalledUtilities(opts = {}) {
  * @boundary Concurrently executes read-only utility version probes via spawn with shell: false, bounded concurrency, checkout exclusions, and AbortSignal teardown.
  */
 export async function scanInstalledUtilitiesAsync(opts = {}) {
+  if ((opts?.env || process.env)?.HM_REPRO_OVERLAY) {
+    const ov = getReproOverlayUtilities(opts);
+    if (ov) return ov;
+  }
   if (hostUtilityScanDisabledByEnv(opts)) return scanSandboxUtilities(opts);
   const startWipeGen = getLocalCacheWipeGeneration();
   const probeVersions = opts.probeVersions !== false;
@@ -419,21 +461,53 @@ export async function scanInstalledUtilitiesAsync(opts = {}) {
   const trustedCmds = allowUntrustedProbes ? null : getTrustedBundledUtilityCmds();
   const scanCtx = buildUtilityScanContext(opts);
   const syncWingetProbes = Boolean(opts.wingetOwnerResolver);
-  const list = scanInstalledUtilitiesWithContext({ ...opts, probeVersions: false, wingetProbes: syncWingetProbes }, scanCtx);
+  const list = scanInstalledUtilitiesWithContext(
+    { ...opts, probeVersions: false, onlyInstalled: false, wingetProbes: syncWingetProbes, _deferRexProbe: true },
+    scanCtx
+  );
   const registryForWinget = opts.registry || getActiveRegistry();
+  const rexScanPromise = signal?.aborted
+    ? Promise.resolve()
+    : finishRexServerUtilityScanAsync(list, opts, scanCtx, {
+        probeVersions,
+        classifyUtilitySource,
+        buildUtilityUpdateAction,
+        describeUtilityPackageOwner,
+        buildUtilityUpdateWithheldReason,
+        extractValidatedWingetId,
+        createOsPackageOwnerResolver,
+        wingetOwnerResolver: resolveScanWingetOwnerResolver(opts, scanCtx, resolveStandaloneInstallerCommand),
+        catalogUtilities: registryForWinget?.utilities,
+      }).catch(() => {});
+  const finalizeList = () => (opts.onlyInstalled ? list.filter((u) => u.installed) : list);
   const wingetRefinePromise =
     syncWingetProbes || signal?.aborted
       ? Promise.resolve()
       : refineWingetUtilityOwnershipAsync(list, registryForWinget?.utilities, {
           ...(typeof opts.platform === 'string' ? { platform: opts.platform } : {}),
-          env: scanCtx.envObj, homeDir: scanCtx.homeDir, localAppDataDir: scanCtx.rawLocalAppData, cwd: opts.cwd,
-          signal, wingetProbes: opts.wingetProbes, cacheOnly: opts.cacheOnly, offline: opts.offline, configOffline: opts.configOffline,
-          runCapture: opts.wingetRunCapture, resolveCommand: resolveStandaloneInstallerCommand,
+          env: scanCtx.envObj,
+          homeDir: scanCtx.homeDir,
+          localAppDataDir: scanCtx.rawLocalAppData,
+          cwd: opts.cwd,
+          signal,
+          wingetProbes: opts.wingetProbes,
+          wingetProbeCache: opts.wingetProbeCache,
+          cacheOnly: opts.cacheOnly,
+          offline: opts.offline,
+          configOffline: opts.configOffline,
+          runCapture: opts.wingetRunCapture,
+          resolveCommand: resolveStandaloneInstallerCommand,
+          realpathSync: opts.realpathSync,
+          existsSync: opts.existsSync,
+          readdirSync: opts.readdirSync,
           isRowExcluded: (u) => !isDirSafeForProbe(u.activeDir, scanCtx.excludedRoots) || isExecutableInsideExcludedRoots(u.activePath, scanCtx.excludedRoots),
         }).catch(() => {});
   if (!probeVersions || signal?.aborted) {
-    if (!signal?.aborted) await wingetRefinePromise;
-    return list;
+    if (!signal?.aborted) {
+      await Promise.all([wingetRefinePromise, rexScanPromise]);
+      finishNodeUtilityProbe(list, { ...opts, homeDir: scanCtx.homeDir, localAppDataDir: scanCtx.rawLocalAppData, env: scanCtx.envObj });
+    }
+    return finalizeList();
   }
 
   const { excludedRoots, safeProbeEnv } = scanCtx;
@@ -459,7 +533,7 @@ export async function scanInstalledUtilitiesAsync(opts = {}) {
   // Group eligible utilities by canonical resolved executable path so duplicates only spawn once.
   const jobsByKey = new Map();
   for (const u of list) {
-    if (!u.installed || !u.activePath) continue;
+    if (!u.installed || !u.activePath || u.id === REX_SERVER_UTILITY_ID) continue;
     if (!isDirSafeForProbe(u.activeDir, excludedRoots) || isExecutableInsideExcludedRoots(u.activePath, excludedRoots)) {
       continue;
     }
@@ -504,15 +578,16 @@ export async function scanInstalledUtilitiesAsync(opts = {}) {
   }
   // `cacheOnly` or active offline mode: never spawn utility binaries (e.g. go/cargo/uvx shims);
   // versions without a manifest or version-cache hit stay null.
+  const sandboxGuard = getSandboxProbeGuard(opts.env || process.env);
   if (
     jobs.length === 0 ||
     opts.cacheOnly === true ||
-    isOfflineMode({ env: opts.env || process.env, offline: opts.offline, configOffline: opts.configOffline })
+    (!sandboxGuard && isOfflineMode({ env: opts.env || process.env, offline: opts.offline, configOffline: opts.configOffline }))
   ) {
     // Cached and npm-shim versions are set above: attach the Node.js runtime facts before this early return.
-    await wingetRefinePromise;
-    for (const row of list) attachNodeUtilityRuntime(row, null, opts.env || process.env);
-    return list;
+    await Promise.all([wingetRefinePromise, rexScanPromise]);
+    finishNodeUtilityProbe(list, { ...opts, homeDir: scanCtx.homeDir, localAppDataDir: scanCtx.rawLocalAppData, env: scanCtx.envObj });
+    return finalizeList();
   }
 
   const newBinaryCacheEntries = [];
@@ -522,18 +597,21 @@ export async function scanInstalledUtilitiesAsync(opts = {}) {
     while (nextIdx < jobs.length) {
       if (
         signal?.aborted ||
-        isOfflineMode({ env: opts.env || process.env, offline: opts.offline, configOffline: opts.configOffline })
+        (!sandboxGuard && isOfflineMode({ env: opts.env || process.env, offline: opts.offline, configOffline: opts.configOffline }))
       ) {
         return;
       }
       const job = jobs[nextIdx++];
-      const ver = await probeUtilityVersionAsync(job.activePath, {
-        timeoutMs: versionTimeoutMs,
-        env: safeProbeEnv,
-        npmPkg: job.npmPkg,
-        signal,
-        spawnFn,
-      });
+      const ver =
+        sandboxGuard && !isConfinedSandboxExecutable(job.activePath, opts.env || process.env)
+          ? null
+          : await probeUtilityVersionAsync(job.activePath, {
+              timeoutMs: versionTimeoutMs,
+              env: safeProbeEnv,
+              npmPkg: job.npmPkg,
+              signal,
+              spawnFn,
+            });
       if (signal?.aborted) return;
       for (const u of job.utilities) {
         u.version = ver;
@@ -544,8 +622,8 @@ export async function scanInstalledUtilitiesAsync(opts = {}) {
     }
   };
 
-  await Promise.all([wingetRefinePromise, ...Array.from({ length: workerCount }, () => runWorker())]);
-  for (const row of list) attachNodeUtilityRuntime(row, null, opts.env || process.env);
+  await Promise.all([wingetRefinePromise, rexScanPromise, ...Array.from({ length: workerCount }, () => runWorker())]);
+  finishNodeUtilityProbe(list, { ...opts, homeDir: scanCtx.homeDir, localAppDataDir: scanCtx.rawLocalAppData, env: scanCtx.envObj });
   if (!signal?.aborted && newBinaryCacheEntries.length > 0 && !opts.skipCacheWrite) {
     withCacheWipeLock(versionCacheDir, () => {
       if (
@@ -557,7 +635,7 @@ export async function scanInstalledUtilitiesAsync(opts = {}) {
       recordBinaryVersionCache(newBinaryCacheEntries, cacheOpts);
     });
   }
-  return list;
+  return finalizeList();
 }
 
 export async function getInstalledUtilitiesAsync(opts = {}) {
