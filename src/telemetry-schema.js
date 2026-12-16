@@ -82,6 +82,11 @@ export function isPlainObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
+/** @param {unknown} value @returns {value is string} */
+function isNonEmptyString(value) {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
 function validateCounterBucketMap(rawMap, allowlist, fieldName, errors) {
   if (!isPlainObject(rawMap)) {
     errors.push(`telemetry: "${fieldName}" must be a plain object`);
@@ -148,4 +153,54 @@ export function validateTelemetryPayload(payload) {
     payload: errors.length === 0 ? /** @type {import('./types.js').TelemetryPayload} */ (obj) : null,
     errors,
   };
+}
+
+/**
+ * Validate a parsed `hm telemetry [status|preview|off] --json` CLI payload.
+ *
+ * @param {unknown} payload
+ * @param {string[]} errors
+ * @param {number} [expectedSchemaVersion]
+ */
+export function validateTelemetryCliPayload(payload, errors, expectedSchemaVersion = TELEMETRY_SCHEMA_VERSION) {
+  if (!isPlainObject(payload)) {
+    errors.push('telemetry: payload must be a JSON object');
+    return;
+  }
+  const obj = /** @type {Record<string, any>} */ (payload);
+  if (obj.schemaVersion === undefined) {
+    errors.push(`telemetry: missing required "schemaVersion" (expected ${expectedSchemaVersion})`);
+  } else if (obj.schemaVersion !== expectedSchemaVersion) {
+    errors.push(`telemetry: "schemaVersion" must be ${expectedSchemaVersion}, got ${JSON.stringify(obj.schemaVersion)}`);
+  }
+  if (obj.command === 'telemetry' && obj.subcommand === 'status') {
+    for (const k of ['optedIn', 'enabled', 'statsExists']) {
+      if (typeof obj[k] !== 'boolean') errors.push(`telemetry(status): "${k}" must be a boolean`);
+    }
+    if (obj.networkTransmission !== false) errors.push('telemetry(status): "networkTransmission" must be false');
+    if (!Array.isArray(obj.suppressedBy) || !obj.suppressedBy.every((s) => typeof s === 'string')) {
+      errors.push('telemetry(status): "suppressedBy" must be an array of strings');
+    }
+    if (!isNonEmptyString(obj.statsPath)) errors.push('telemetry(status): "statsPath" must be a non-empty string');
+    if (!isPlainObject(obj.totals)) {
+      errors.push('telemetry(status): "totals" must be an object');
+    } else {
+      for (const k of ['commands', 'tuiTabs']) {
+        const val = obj.totals[k];
+        if (typeof val !== 'number' || !Number.isSafeInteger(val) || val < 0) {
+          errors.push(`telemetry(status): "totals.${k}" must be a non-negative integer`);
+        }
+      }
+    }
+    return;
+  }
+  if (obj.command === 'telemetry' && obj.subcommand === 'off') {
+    if (obj.ok !== true || obj.optedIn !== false || obj.enabled !== false || obj.networkTransmission !== false) {
+      errors.push('telemetry(off): invalid opt-out state fields');
+    }
+    if (!isNonEmptyString(obj.path)) errors.push('telemetry(off): "path" must be a non-empty string');
+    return;
+  }
+  const checked = validateTelemetryPayload(obj);
+  if (!checked.ok) errors.push(...checked.errors);
 }
