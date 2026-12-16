@@ -22,6 +22,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { terminateChildProcess } from './subprocess.js';
 import { execCapture } from './scanner.js';
+import { runWslGuardBash } from './wsl-pkg-guards.js';
 import { isOfflineMode } from './net.js';
 import { CliError, VALUE_FLAG_MAP, cleanSingleLine, createAbortError, throwIfAborted } from './cli/shared.js';
 import {
@@ -45,6 +46,7 @@ import {
   WSL_ISOLATION_UNSET_ARGS,
   WSL_POLICY_PRESERVING_UNSET_ARGS,
   WSL_NATIVE_PATH_PRELUDE,
+  WSL_PRE_MUTATION_BACKUP_SCRIPT,
   WSL_READ_CONFIG_SCRIPT,
   buildIsolatedWslEnv,
   buildWslPackageInstallPrelude,
@@ -66,6 +68,7 @@ export {
   WSL_ISOLATION_UNSET_ARGS,
   WSL_POLICY_PRESERVING_UNSET_ARGS,
   WSL_NATIVE_PATH_PRELUDE,
+  WSL_PRE_MUTATION_BACKUP_SCRIPT,
   WSL_READ_CONFIG_SCRIPT,
   assertWindowsHostForWsl,
   buildIsolatedWslEnv,
@@ -212,6 +215,15 @@ function buildWslBridgeLauncherScript(includePkgGuards) {
 
 const WSL_BRIDGE_LAUNCHER_SCRIPT_BASE = buildWslBridgeLauncherScript(false);
 const WSL_BRIDGE_LAUNCHER_SCRIPT_PKG = buildWslBridgeLauncherScript(true);
+
+/**
+ * Return the static WSL bridge launcher bash script (with or without package-manager guards).
+ * @param {boolean} [includePkgGuards]
+ * @returns {string}
+ */
+export function getWslBridgeLauncherScript(includePkgGuards = false) {
+  return includePkgGuards ? WSL_BRIDGE_LAUNCHER_SCRIPT_PKG : WSL_BRIDGE_LAUNCHER_SCRIPT_BASE;
+}
 
 /**
  * Collect every parsed path operand (both option values and command-specific positional paths,
@@ -386,7 +398,7 @@ export function buildWslBridgeSpawnArgs(distroName, forwardedArgs, opts = {}) {
     'HM_WSL_BRIDGED=1',
   ];
   const scriptArgs = [hostBin, baseCwd, stdoutMarker, checkPkgMgrs, expandSpec, String(checkPaths.length), ...checkPaths, ...forwardedArgs];
-  const launcherScript = opts.checkPackageManagers ? WSL_BRIDGE_LAUNCHER_SCRIPT_PKG : WSL_BRIDGE_LAUNCHER_SCRIPT_BASE;
+  const launcherScript = getWslBridgeLauncherScript(Boolean(opts.checkPackageManagers));
   // Never run guest login/rc profiles before WSL isolation checks so host-touching startup hooks cannot execute.
   const bashInvocation = ['bash', '--noprofile', '--norc', '-c', launcherScript, '_', ...scriptArgs];
   return ['-d', safeDistro, '--cd', '/', '--exec', 'env', ...envArgs, ...bashInvocation];
@@ -476,12 +488,15 @@ export async function enforceBridgedWslInstallGuard(inst, onLine = () => {}, opt
     guardArgs = [cmd, ...args];
   }
   const prelude = buildWslPackageInstallPrelude(cmdDesc, { owner, nativePackageManager, activePath, args: guardArgs, cwd: effectiveCwd });
-  const runCapture = typeof opts?.execCapture === 'function' ? opts.execCapture : execCapture;
-  const res = await runCapture('bash', ['--noprofile', '--norc', '-c', prelude], {
+  const guardOpts = {
     env: opts?.env || process.env,
     signal: opts?.signal || null,
     timeoutMs: 10_000,
-  });
+  };
+  const res =
+    typeof opts?.execCapture === 'function'
+      ? await opts.execCapture('bash', ['--noprofile', '--norc', '-c', prelude], guardOpts)
+      : await runWslGuardBash(prelude, guardOpts);
   if (opts?.signal?.aborted || res?.aborted) {
     return { ok: false, cancelled: true, code: null };
   }
