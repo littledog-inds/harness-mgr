@@ -285,6 +285,7 @@ export async function cmdConfig(ctx) {
     console.log(`  activityLogEnabled:${(cfg.activityLogEnabled ?? true) ? c.green(' on') : c.yellow(' off')} ${c.gray('(Persist redacted activity log for `hm log`)')}`);
     console.log(`  errorJournalEnabled:${(cfg.errorJournalEnabled ?? true) ? c.green(' on') : c.yellow(' off')} ${c.gray('(Record redacted errors locally for `hm errors`)')}`);
     console.log(`  autoSyncSkills: ${cfg.autoSyncSkills ? c.green('on') : c.yellow('off')} ${c.gray('(Relink strictly-older skill copies after a skill update)')}`);
+    console.log(`  autoSbom:          ${(cfg.autoSbom ?? true) ? c.green('on') : c.yellow('off')} ${c.gray('(Maintain change-only local CycloneDX sbom.cdx.json on full scans)')}`);
     console.log(
       `  environmentId:     ${cfg.environmentId ? c.cyan(cfg.environmentId) : c.gray('not generated (run `hm config env-id regenerate`)')}`
     );
@@ -849,33 +850,27 @@ export async function cmdConfig(ctx) {
     return;
   }
 
-  if (key === 'auto-sync-skills' || key === 'autosyncskills') {
-    if (!val) {
-      throwMissingConfigArg(
-        'hm config auto-sync-skills <on|off>',
-        ['hm config auto-sync-skills on', 'hm config auto-sync-skills off'],
-        'Missing required value <on|off> for `hm config auto-sync-skills`.'
-      );
-    }
+  if (key === 'auto-sync-skills' || key === 'autosyncskills' || key === 'auto-sbom' || key === 'autosbom') {
+    const isSbom = key === 'auto-sbom' || key === 'autosbom';
+    const cliKey = isSbom ? 'auto-sbom' : 'auto-sync-skills';
+    const cfgField = isSbom ? 'autoSbom' : 'autoSyncSkills';
+    if (!val) throwMissingConfigArg(`hm config ${cliKey} <on|off>`, [`hm config ${cliKey} on`, `hm config ${cliKey} off`], `Missing required value <on|off> for \`hm config ${cliKey}\`.`);
     if (val !== 'on' && val !== 'off' && val !== 'true' && val !== 'false') {
-      reportConfigError(ctx, `Invalid auto-sync-skills setting "${cleanSingleLine(val)}". Expected \`on\` or \`off\`.`, 2, {
-        usage: 'hm config auto-sync-skills <on|off>',
-        examples: ['hm config auto-sync-skills on', 'hm config auto-sync-skills off'],
+      reportConfigError(ctx, `Invalid ${cliKey} setting "${cleanSingleLine(val)}". Expected \`on\` or \`off\`.`, 2, {
+        usage: `hm config ${cliKey} <on|off>`,
+        examples: [`hm config ${cliKey} on`, `hm config ${cliKey} off`],
         hint: "Run 'hm config --help' for details.",
       });
     }
     const enabled = val === 'on' || val === 'true';
-    const saved = persistConfigOrFail(ctx, { autoSyncSkills: enabled }, 'save auto-sync-skills setting');
+    const saved = persistConfigOrFail(ctx, isSbom ? { autoSbom: enabled } : { autoSyncSkills: enabled }, `save ${cliKey} setting`);
     if (!saved) return;
     if (flags.has('--json')) {
-      console.log(
-        JSON.stringify({ ok: true, key: 'autoSyncSkills', value: enabled, path: saved.path || getConfigPath() }, null, 2)
-      );
+      console.log(JSON.stringify({ ok: true, key: cfgField, value: enabled, path: saved.path || getConfigPath() }, null, 2));
       return;
     }
-    console.log(
-      `Skill auto-sync after updates is now ${enabled ? c.green('ON') : c.yellow('OFF')} (${c.gray(cleanSingleLine(getConfigPath()))}).`
-    );
+    const label = isSbom ? 'Local change-only auto-SBOM' : 'Skill auto-sync after updates';
+    console.log(`${label} is now ${enabled ? c.green('ON') : c.yellow('OFF')} (${c.gray(cleanSingleLine(getConfigPath()))}).`);
     return;
   }
 

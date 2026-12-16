@@ -552,6 +552,13 @@ export async function cmdStatus(ctx, force = false) {
   }
   const { harnesses, artifacts } = hostRes;
   if (desktopInfo) attachDesktopApps(harnesses, desktopInfo);
+  if (detectDesktop && !isPlainMode(ctx)) {
+    try {
+      const [{ maybeUpdateAutoSbom }, { isOfflineMode }] = await Promise.all([import('../repro/auto-sbom.js'), import('../net.js')]);
+      const offline = isOfflineMode({ ...(flags.has('--offline') ? { offline: true } : {}), configOffline: cfg.offlineMode });
+      maybeUpdateAutoSbom({ harnesses, utilities: installedUtilities, desktopApps: desktopInfo, ecosystem }, { config: cfg, dryRun: isDryRun(flags), check: flags.has('--check'), offline });
+    } catch { /* Auto-SBOM maintenance is best-effort and never blocks status output. */ }
+  }
 
   if (flags.has('--json')) {
     console.log(

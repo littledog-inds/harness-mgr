@@ -331,7 +331,7 @@ test('#436: an unsupported or missing shell exits 2 and names the four supported
 
 const NO_POSITIONAL_COMMANDS = [
   'status', 'check', 'clean', 'desktop', 'ps', 'ecosystem', 'mcp-server', 'lsp', 'hooks',
-  'setup', 'self-update', 'update-node', 'bug-report', 'version',
+  'setup', 'self-update', 'update-node', 'bug-report', 'sbom', 'version',
 ];
 
 test('#436: exactly the commands that take no positionals declare maxPositionals: 0', () => {

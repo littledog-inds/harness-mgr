@@ -739,6 +739,7 @@ export type HmConfig = {
     activityLogEnabled: boolean;
     errorJournalEnabled: boolean;
     autoSyncSkills: boolean;
+    autoSbom: boolean;
     autoBackupEnabled: boolean;
     autoBackupIntervalHours: number;
     environmentId: string | null;
@@ -883,6 +884,7 @@ export type ParsedCliArgs = {
     cliShow: string | null;
     cliCategoryOverride: string | null;
     cliSourceDir?: string | null;
+    cliDir?: string | null;
     cliViewModeOverride: 'simple' | 'full' | null;
     cliIconOverride: 'ascii' | 'nerd' | 'unicode' | null;
     cliMouseOverride: boolean | null;
@@ -911,6 +913,7 @@ export type CliContext = {
     cliNote?: string | null;
     cliScope?: string | null;
     cliSourceDir?: string | null;
+    cliDir?: string | null;
     cliViewModeOverride: 'simple' | 'full' | null;
     cliIconOverride: 'ascii' | 'nerd' | 'unicode' | null;
     cliMouseOverride: boolean | null;
@@ -1540,6 +1543,7 @@ export type CliJsonValidationResult = {
  * @property {boolean} activityLogEnabled
  * @property {boolean} errorJournalEnabled
  * @property {boolean} autoSyncSkills
+ * @property {boolean} autoSbom
  * @property {boolean} autoBackupEnabled
  * @property {number} autoBackupIntervalHours
  * @property {string | null} environmentId
@@ -1670,6 +1674,7 @@ export type CliJsonValidationResult = {
  * @property {string | null} cliShow
  * @property {string | null} cliCategoryOverride
  * @property {string | null} [cliSourceDir]
+ * @property {string | null} [cliDir]
  * @property {'simple' | 'full' | null} cliViewModeOverride
  * @property {'ascii' | 'nerd' | 'unicode' | null} cliIconOverride
  * @property {boolean | null} cliMouseOverride
@@ -1700,6 +1705,7 @@ export type CliJsonValidationResult = {
  * @property {string | null} [cliNote]
  * @property {string | null} [cliScope]
  * @property {string | null} [cliSourceDir]
+ * @property {string | null} [cliDir]
  * @property {'simple' | 'full' | null} cliViewModeOverride
  * @property {'ascii' | 'nerd' | 'unicode' | null} cliIconOverride
  * @property {boolean | null} cliMouseOverride
