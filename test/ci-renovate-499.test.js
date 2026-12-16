@@ -43,7 +43,6 @@ test('#499: only aged minor/patch releases of actions that required checks run a
   assert.deepEqual(merging[0].matchPackageNames, [
     'actions/checkout',
     'actions/setup-node',
-    'actions/dependency-review-action',
   ]);
 });
 

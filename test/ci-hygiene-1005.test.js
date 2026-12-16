@@ -413,22 +413,22 @@ test('#1005: cron schedules avoid :00 and collisions, e2e-upgrades names Node 26
   assert.doesNotMatch(doc, /Known gap: `refresh-registry\.yml` still expects/);
 });
 
-test('#1005: secrets.yml, refresh-registry.yml, and release.yml align Gitleaks 8.30.1 and secrets.yml uses GIT_CONFIG_* env auth', () => {
-  for (const file of ['secrets.yml', 'refresh-registry.yml']) {
-    const yml = read('.github', 'workflows', file);
-    assert.match(yml, new RegExp(`GITLEAKS_VERSION: ${EXPECTED_GITLEAKS_VERSION.replaceAll('.', '\\.')}\\b`), file);
-    assert.match(yml, new RegExp(`GITLEAKS_SHA256: ${EXPECTED_GITLEAKS_SHA256}\\b`), file);
-    assert.doesNotMatch(yml, /8\.24\.2/, file);
-  }
+test('#1005/#984: secrets.yml calls SHA-pinned secrets-reusable.yml, and refresh-registry.yml + release.yml align Gitleaks 8.30.1', () => {
+  const refreshYml = read('.github', 'workflows', 'refresh-registry.yml');
+  assert.match(refreshYml, new RegExp(`GITLEAKS_VERSION: ${EXPECTED_GITLEAKS_VERSION.replaceAll('.', '\\.')}\\b`), 'refresh-registry.yml');
+  assert.match(refreshYml, new RegExp(`GITLEAKS_SHA256: ${EXPECTED_GITLEAKS_SHA256}\\b`), 'refresh-registry.yml');
+  assert.doesNotMatch(refreshYml, /8\.24\.2/, 'refresh-registry.yml');
 
   const releaseYml = read('.github', 'workflows', 'release.yml');
   assert.ok(releaseYml.includes(`GITLEAKS_VERSION="${EXPECTED_GITLEAKS_VERSION}"`));
   assert.ok(releaseYml.includes(`GITLEAKS_SHA256="${EXPECTED_GITLEAKS_SHA256}"`));
 
   const secretsYml = read('.github', 'workflows', 'secrets.yml');
-  assert.doesNotMatch(secretsYml, /git\s+-c\s+["']?http\.https:\/\/github\.com\/\.extraheader=/);
-  assert.match(secretsYml, /GIT_CONFIG_COUNT=1/);
-  assert.match(secretsYml, /GIT_CONFIG_KEY_0="http\.https:\/\/github\.com\/\.extraheader"/);
-  assert.match(secretsYml, /GIT_CONFIG_VALUE_0="AUTHORIZATION: basic \$\{AUTH_B64\}"/);
-  assert.match(secretsYml, /unset AUTH_B64/);
+  assert.match(secretsYml, /^permissions: \{\}$/m);
+  assert.match(secretsYml, /^ {6}contents: read$/m);
+  assert.match(
+    secretsYml,
+    /uses: littledog-inds\/\.github\/\.github\/workflows\/secrets-reusable\.yml@[0-9a-f]{40} # v\d+\.\d+\.\d+$/m,
+  );
+  assert.doesNotMatch(secretsYml, /actions\/checkout|secrets:\s*inherit/);
 });

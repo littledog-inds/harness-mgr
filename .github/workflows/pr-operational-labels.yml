@@ -3,13 +3,13 @@ name: PR Operational Labels
 on:
   pull_request:
     branches: [main]
-    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft, auto_merge_enabled, auto_merge_disabled]
-  # Fork PRs have a read-only pull_request token. Only the base branch supplies code.
-  pull_request_target: # zizmor: ignore[dangerous-triggers] fork labels only; checks out refs/heads/main
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+  # Fork PRs have a read-only pull_request token; SHA-pinned reusable helper never checks out PR code.
+  pull_request_target: # zizmor: ignore[dangerous-triggers] fork labels only; SHA-pinned reusable helper never checks out PR code
     branches: [main]
-    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft, auto_merge_enabled, auto_merge_disabled]
-  workflow_run: # zizmor: ignore[dangerous-triggers] reads PR numbers only; never consumes artifacts or head code
-    workflows: [CI, CodeQL, CodeQL - Code Quality, Dependency Review]
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+  workflow_run: # zizmor: ignore[dangerous-triggers] reads PR numbers or commit SHA only; never consumes artifacts or head code
+    workflows: [CI, CodeQL, Dependency Review]
     types: [completed]
   push:
     branches: [main]
@@ -26,31 +26,16 @@ jobs:
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
       (github.event_name != 'pull_request_target' || github.event.pull_request.head.repo.full_name != github.repository) &&
       (github.event_name != 'workflow_run' || github.event.workflow_run.event == 'pull_request' || github.event.workflow_run.event == 'dynamic')
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
     permissions:
       contents: read
       checks: read
       statuses: read
       security-events: read
       pull-requests: write
-    # Serialize read/diff/write across PR events and sweeps. Keep pending events.
-    concurrency:
-      group: pr-operational-labels
-      queue: max
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: refs/heads/main
-          persist-credentials: false
-          sparse-checkout: scripts/pr-operational-labels.mjs
-          sparse-checkout-cone-mode: false
-      - name: Sync operational labels
-        # During initial rollout the helper does not exist on main yet.
-        if: hashFiles('scripts/pr-operational-labels.mjs') != ''
-        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
-        with:
-          script: |
-            const { syncLabels } = await import(require('node:url').pathToFileURL(
-              require('node:path').join(process.env.GITHUB_WORKSPACE, 'scripts/pr-operational-labels.mjs')));
-            await syncLabels(github, context, core.warning);
+    uses: littledog-inds/.github/.github/workflows/pr-operational-labels-reusable.yml@7457ef4cc8dfde10f633f3f5761c3cea3478e834 # v1.2.0
+    with:
+      helper_ref: '7457ef4cc8dfde10f633f3f5761c3cea3478e834'
+      pr_number: ${{ format('{0}', github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number || '') }}
+      head_sha: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.pull_requests[0].number == null && github.event.workflow_run.head_sha || '' }}
+      mode: ${{ github.event_name == 'push' && 'push' || ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'sweep' || 'pr') }}
+      base_branch: 'main'
