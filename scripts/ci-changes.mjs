@@ -91,10 +91,54 @@ export const NON_HOSTILE_REPO_FILES = new Set([
 ]);
 
 /**
+ * Explicit allowlist of exact files that always warrant the Windows long-path
+ * (`MAX_PATH > 260`) hostile-env leg when changed on a pull request.
+ */
+export const LONG_PATH_EXACT_FILES = new Set([
+  '.github/workflows/ci.yml',
+  '.github/workflows/hostile-env.yml',
+  'scripts/hostile-env-run.mjs',
+  'scripts/lib/hostile-env.mjs',
+  'scripts/install.ps1',
+  'scripts/winget-path.ps1',
+  'scripts/build-windows-launcher.mjs',
+  'scripts/build-windows-zip.mjs',
+  'scripts/verify-winget-install.ps1',
+  'src/atomic-stage.js',
+  'src/cache-prune.js',
+  'src/checked-removal.js',
+  'src/config-backup.js',
+  'src/config.js',
+  'src/discover.js',
+  'src/doctor/fix-cache-bloat.js',
+  'src/doctor/fixers/cleanup.js',
+  'src/doctor/install-cleanup.js',
+  'src/doctor/skill-tree.js',
+  'src/dotfiles.js',
+  'src/ecosystem/shared.js',
+  'src/file-lock.js',
+  'src/fs-safe.js',
+  'src/physical-dir.js',
+  'src/platform.js',
+  'src/publish-no-replace.js',
+  'src/remove-verified-entry.js',
+  'src/self-update.js',
+  'src/skill-drift.js',
+  'src/skill-install.js',
+  'src/skill-roots.js',
+  'src/skill-uninstall.js',
+  'src/workspace-layout.js',
+]);
+
+const LONG_PATH_SEGMENT_RE =
+  /(?:^|[/-])(?:backup|dotfile|dotfiles|fs-safe|atomic-stage|file-lock|physical-dir|checked-removal|remove-verified|publish-no-replace|symlink|symlinks|dangling-links?|skill-link|junction|long-?path|max-?path|hostile-env|hostile|paths?|win|windows|win32|winget)(?:[./-]|$)/i;
+
+/**
  * @typedef {Object} ClassificationResult
  * @property {boolean} docs_only
  * @property {boolean} code_or_scripts
  * @property {boolean} hostile_env_relevant
+ * @property {boolean} hostile_long_path_relevant
  * @property {boolean} workflows
  * @property {boolean} fail_closed
  * @property {string} reason
@@ -225,6 +269,21 @@ export function isKnownHostileRelevantPath(relPath) {
 }
 
 /**
+ * Matches path, filesystem, backup, symlink, Windows-path, and hostile-env files
+ * that warrant running the `Hostile env (windows long path)` leg on Ready PRs.
+ * @param {string} relPath
+ * @returns {boolean}
+ */
+export function isHostileLongPathRelevantPath(relPath) {
+  if (LONG_PATH_EXACT_FILES.has(relPath)) return true;
+  if (relPath.startsWith('packaging/winget/')) return true;
+  if (relPath.startsWith('src/') || relPath.startsWith('test/')) {
+    return LONG_PATH_SEGMENT_RE.test(relPath);
+  }
+  return false;
+}
+
+/**
  * Builds a fail-closed classification requiring full runtime and hostile-env checks.
  * @param {string} reason
  * @param {{ workflows?: boolean, fileCount?: number, unrecognized?: string[] }} [extra]
@@ -235,6 +294,7 @@ export function buildFailClosedResult(reason, extra = {}) {
     docs_only: false,
     code_or_scripts: true,
     hostile_env_relevant: true,
+    hostile_long_path_relevant: true,
     workflows: Boolean(extra.workflows),
     fail_closed: true,
     reason,
@@ -256,6 +316,7 @@ export function classifyChangedFiles(files) {
 
   let hasCodeOrScripts = false;
   let hasHostileRelevant = false;
+  let hasHostileLongPathRelevant = false;
   let hasWorkflows = false;
   /** @type {string[]} */
   const unrecognized = [];
@@ -277,6 +338,9 @@ export function classifyChangedFiles(files) {
     if (isWorkflowPath(relPath)) {
       hasWorkflows = true;
       hasHostileRelevant = true;
+      if (isHostileLongPathRelevantPath(relPath)) {
+        hasHostileLongPathRelevant = true;
+      }
       continue;
     }
 
@@ -291,11 +355,15 @@ export function classifyChangedFiles(files) {
 
     if (isKnownHostileRelevantPath(relPath)) {
       hasHostileRelevant = true;
+      if (isHostileLongPathRelevantPath(relPath)) {
+        hasHostileLongPathRelevant = true;
+      }
       continue;
     }
 
     // Unrecognized file: fail closed to full runtime + hostile-env checks.
     hasHostileRelevant = true;
+    hasHostileLongPathRelevant = true;
     unrecognized.push(relPath);
   }
 
@@ -318,6 +386,7 @@ export function classifyChangedFiles(files) {
     docs_only: docsOnly,
     code_or_scripts: hasCodeOrScripts,
     hostile_env_relevant: hasHostileRelevant,
+    hostile_long_path_relevant: hasHostileLongPathRelevant,
     workflows: hasWorkflows,
     fail_closed: failClosed,
     reason,
@@ -439,6 +508,7 @@ export function evaluateCiChanges(options) {
       docs_only: false,
       code_or_scripts: true,
       hostile_env_relevant: true,
+      hostile_long_path_relevant: true,
       workflows: false,
       fail_closed: false,
       reason: `event ${eventName} always runs full CI matrix`,
@@ -489,6 +559,7 @@ export function formatGithubOutputs(result) {
     `docs_only=${result.docs_only ? 'true' : 'false'}`,
     `code_or_scripts=${result.code_or_scripts ? 'true' : 'false'}`,
     `hostile_env_relevant=${result.hostile_env_relevant ? 'true' : 'false'}`,
+    `hostile_long_path_relevant=${result.hostile_long_path_relevant ? 'true' : 'false'}`,
     `workflows=${result.workflows ? 'true' : 'false'}`,
     `fail_closed=${result.fail_closed ? 'true' : 'false'}`,
     `reason=${sanitizeOutputValue(result.reason)}`,
@@ -540,6 +611,7 @@ export function main(argv = process.argv.slice(2), env = process.env) {
       `docs_only=${result.docs_only} ` +
       `code_or_scripts=${result.code_or_scripts} ` +
       `hostile_env_relevant=${result.hostile_env_relevant} ` +
+      `hostile_long_path_relevant=${result.hostile_long_path_relevant} ` +
       `workflows=${result.workflows} ` +
       `fail_closed=${result.fail_closed} ` +
       `files=${result.file_count} ` +

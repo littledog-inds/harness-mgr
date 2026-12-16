@@ -126,7 +126,8 @@ test('#1004: every non-reusable job in .github/workflows/*.yml declares an expli
   assert.deepEqual(invalid, [], `jobs with invalid timeout-minutes: ${invalid.join(', ')}`);
 });
 
-test('#1004: no workflow cancels push: main, merge_group, or schedule runs and docs/ci.md matches', () => {
+test('#1004, #1087: no workflow cancels merge_group or schedule runs, only ci.yml coalesces push: main via ci-main, and docs/ci.md matches', () => {
+  const CI_MAIN_CANCEL_EXPR = "${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}";
   for (const file of workflowFiles) {
     const yml = read('.github', 'workflows', file);
     const onSection = parseOnSection(yml);
@@ -139,8 +140,17 @@ test('#1004: no workflow cancels push: main, merge_group, or schedule runs and d
       assert.notEqual(expr, 'true', `${file} must not unconditionally cancel push/merge_group/schedule runs`);
       assert.doesNotMatch(
         expr,
-        /\b(?:push|merge_group|schedule)\b/,
-        `${file} cancel-in-progress must not include push, merge_group, or schedule: ${expr}`,
+        /\b(?:merge_group|schedule)\b/,
+        `${file} cancel-in-progress must not include merge_group or schedule: ${expr}`,
+      );
+      if (file === 'ci.yml') {
+        assert.equal(expr, CI_MAIN_CANCEL_EXPR, `ci.yml must coalesce only pull_request and push: main: ${expr}`);
+        continue;
+      }
+      assert.doesNotMatch(
+        expr,
+        /\bpush\b/,
+        `${file} cancel-in-progress must not include push: ${expr}`,
       );
       const allowed =
         expr === 'false' ||
@@ -150,7 +160,12 @@ test('#1004: no workflow cancels push: main, merge_group, or schedule runs and d
     }
   }
 
-  for (const file of ['ci.yml', 'dependency-review.yml', 'actionlint.yml', 'zizmor.yml', 'distro-pkg-matrix.yml']) {
+  assert.match(
+    read('.github', 'workflows', 'ci.yml'),
+    /^concurrency:\n {2}group: \$\{\{ github\.event_name == 'push' && github\.ref == 'refs\/heads\/main' && 'ci-main' \|\| format\('\{0\}-\{1\}', github\.workflow, github\.ref\) \}\}\n {2}cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \|\| \(github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'\) \}\}$/m,
+    'ci.yml',
+  );
+  for (const file of ['dependency-review.yml', 'actionlint.yml', 'zizmor.yml', 'distro-pkg-matrix.yml']) {
     const yml = read('.github', 'workflows', file);
     assert.match(yml, /^ {2}cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \}\}$/m, file);
   }
@@ -161,8 +176,8 @@ test('#1004: no workflow cancels push: main, merge_group, or schedule runs and d
   );
 
   const docs = read('docs', 'ci.md');
-  assert.doesNotMatch(docs, /A new push to `main` cancels the previous CI run/);
-  assert.match(docs, /Pushes to `main`, merge groups, and manual runs do not cancel in-progress runs\./);
+  assert.match(docs, /Pushes to `main` coalesce bursts under concurrency group `ci-main` \(`cancel-in-progress: true`\)/);
+  assert.match(docs, /Merge groups and manual runs never cancel in-progress runs\./);
 });
 
 test('#1004: winget-publish downloads a version-pinned WingetCreate binary and verifies SHA-256 before submit', () => {

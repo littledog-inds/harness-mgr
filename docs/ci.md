@@ -13,20 +13,20 @@ flowchart TD
   PR["Pull request"] --> CH["Classify changed files"]
   PR --> SA["Static analysis<br/>Oxlint + Typecheck + docs/man/trust"]
   CH --> SL["Security lint<br/>actionlint + zizmor + gitleaks"]
-  CH -->|code/config| U["ubuntu / Node 26<br/>coverage"]
+  CH -->|code/config| U["ubuntu / Node 26<br/>coverage + Cobertura"]
   CH -->|code/config| M["macOS / Node 26<br/>coverage"]
   MQ["Merge group"] --> CH
   MQ --> SA
-  CH -->|code/config| W["Windows / Node 26<br/>shards 1/2 and 2/2"]
+  CH -->|code/config| W["Windows / Node 26<br/>shards 1/4 to 4/4"]
   CH --> G{"CI Gate"}
   SA --> G
   SL --> G
-  CH -->|code/config| COV["Coverage report on the PR head<br/>upload to Code Quality, not gated"]
+  U -->|same-repo PR / main| COV["Upload code coverage<br/>to Code Quality, not gated"]
   U --> G
   M --> G
   W --> G
 
-  MAIN["Push to main"] --> FAST["Fast Node 26 matrix<br/>ubuntu, macOS, Windows shards<br/>+ static-analysis + security-lint<br/>+ Fuzz Monkey lifecycle + hostile-env<br/>+ prepublish-e2e (+ CodeQL)"]
+  MAIN["Push to main"] --> FAST["Fast Node 26 matrix<br/>ubuntu (with coverage upload), Windows (4 shards)<br/>+ static-analysis + security-lint<br/>+ Fuzz Monkey lifecycle + ux-invariants<br/>+ prepublish-e2e (+ CodeQL)"]
   FAST --> G2{"CI Gate<br/>Node 26"}
 
   NIGHT["Nightly QA / manual"] --> NC["Node compat<br/>Node 20, 22, 24 x 3 OSes"]
@@ -50,9 +50,9 @@ flowchart TD
   HB --> HBV["brew install verify<br/>macOS"]
 ```
 
-Pull requests, merge groups, and pushes to `main` run the fast Node 26 Active LTS matrix across ubuntu, macOS, and Windows (Windows splits into two shards without V8 coverage; ubuntu and macOS run `npm run test:coverage`), alongside `static-analysis`, `security-lint` (`actionlint`, `zizmor`, and trusted-base `gitleaks`), `fuzz-monkey-lifecycle`, `hostile-env`, `prepublish-e2e`, and CodeQL. Cross-OS compatibility legs for Node 20, 22, and 24 (`node-compat`) and the 3-OS `full-e2e` live suites run in `nightly-qa.yml` (daily and manual dispatch) and as pre-publish gates in `release.yml` (`node-compat` and 3-OS `live-e2e`).
+Pull requests, merge groups, and pushes to `main` run the fast Node 26 Active LTS matrix across ubuntu, macOS (Ready PRs and manual runs), and Windows (Windows splits into four shards without V8 coverage; ubuntu and macOS run `npm run test:coverage`, and ubuntu generates the Cobertura XML report in the same pass), alongside `static-analysis`, `security-lint` (`actionlint`, `zizmor`, and trusted-base `gitleaks`), `fuzz-monkey-lifecycle`, `ux-invariants`, `hostile-env`, `prepublish-e2e`, and CodeQL. Cross-OS compatibility legs for Node 20, 22, and 24 (`node-compat`) and the 3-OS `full-e2e` live suites run in `nightly-qa.yml` (daily and manual dispatch) and as pre-publish gates in `release.yml` (`node-compat` and 3-OS `live-e2e`).
 
-A pull request update cancels the previous CI run for that pull request. Pushes to `main`, merge groups, and manual runs do not cancel in-progress runs. Draft pull requests skip the macOS and heavy E2E legs (`test-macos`, `hostile-env`, and `prepublish-e2e`) so they do not starve GitHub's 5-runner `macos-latest` pool, and full CI runs automatically on `ready_for_review`. Merge groups skip `test-macos` and keep the Ubuntu Node 26 coverage check, both Windows Node 26 shards, `static-analysis`, and `security-lint`.
+A pull request update cancels the previous CI run for that pull request. Pushes to `main` coalesce bursts under concurrency group `ci-main` (`cancel-in-progress: true`) and skip redundant `test-macos` and 4-OS `hostile-env` re-runs because every `main` commit already passed Merge Queue (`HEADGREEN`) and Ready PRs plus `nightly-qa.yml` cover full cross-OS and hostile-env runs. Merge groups and manual runs never cancel in-progress runs. Draft pull requests skip `test-macos`, `test-windows`, `hostile-env`, and `prepublish-e2e` so draft iterations finish fast and do not starve GitHub's 5-runner `macos-latest` pool, and full CI runs automatically on `ready_for_review`. Merge groups skip `test-macos` and keep the Ubuntu Node 26 coverage check, all four Windows Node 26 shards, `static-analysis`, and `security-lint`.
 
 ## ARM64 Linux and WSL
 
@@ -76,7 +76,7 @@ The gate runs `hm install util-gh --yes --json`, checks the apt-get command and 
 | Workflow | Trigger | Purpose | Local equivalent |
 | --- | --- | --- | --- |
 | [`ci.yml`](../.github/workflows/ci.yml) | Pull request (`opened`, `synchronize`, `reopened`, `ready_for_review`), merge group, push to `main`, manual | Changed-files classification, Draft-PR macOS/E2E gating, release-PR Draft-CI yield, static analysis (Oxlint, Typecheck, API/man/trust/docs checks), always-reporting `security-lint` (`actionlint`, `zizmor`, trusted-base `gitleaks`), Node 26 Active LTS test matrix, `ux-invariants` PR budget ratchet, coverage upload to GitHub Code Quality (PRs and `main`), WinGet manifest validation, `CI Gate`, shadow-mode failure triage (see [CI failure triage](#ci-failure-triage-shadow-mode)) | `npm run lint`, `npm run typecheck`, `npm run man:check`, `npm run trust:check`, `npm run test:coverage`, `npm run ux:check` |
-| [`hostile-env.yml`](../.github/workflows/hostile-env.yml) | CI (when `hostile_env_relevant` is true) and nightly QA | Runs the hostile environment tests on Ubuntu alone for merge groups and on all four legs otherwise | `npm run test:hostile` |
+| [`hostile-env.yml`](../.github/workflows/hostile-env.yml) | CI (Ready PRs and merge groups when `hostile_env_relevant` is true, plus manual runs) and nightly QA | Runs the hostile environment tests on Ubuntu alone for merge groups, on ubuntu/macOS/Windows for Ready PRs (adding `windows long path` when `hostile_long_path_relevant` is true), and on all four legs for manual CI runs and nightly QA | `npm run test:hostile` |
 | [`secrets.yml`](../.github/workflows/secrets.yml) | `pull_request_target` (opened, synchronize, reopened, base change), push to `main` | Calls `littledog-inds/.github`'s SHA-pinned `secrets-reusable.yml` (`v1.2.0`) for Gitleaks commit, raw-blob, and UTF-16 blob scanning using the default branch's policy. Never runs PR code | `npm run lint` (runs Gitleaks when installed) |
 | [`verify-secrets.yml`](../.github/workflows/verify-secrets.yml) | Manual | Checks Homebrew and QA token access to their target repositories. Checks the WinGet token with `GET /user` when set. The `scope` input picks the `release` or `qa-ledger` environment | Run on GitHub with `gh workflow run verify-secrets.yml --ref main -f scope=qa-ledger` |
 | [`dependency-review.yml`](../.github/workflows/dependency-review.yml) | Pull request, merge group | Calls `littledog-inds/.github`'s SHA-pinned `dependency-review-reusable.yml` (`forbid_runtime_deps: true`) to fail on moderate or higher advisories (on PRs) and any runtime/peer/optional/bundled dependency, then reports the required `Dependency Review & Zero-Dep Guard` check | `npm run lint` checks `package.json`; the advisory review runs only on GitHub pull requests |
@@ -130,7 +130,7 @@ npm run test:e2e:lifecycle
 
 Nightly QA (`full-e2e` in `nightly-qa.yml`) and the release pipeline (`live-e2e` in `release.yml`, before publish) run `npm run test:e2e:mcp` across Ubuntu, macOS, and Windows: it drives the real `hm mcp-server` over stdio in a sandbox HOME, read-only and with `--allow-write`. It fails when a tool, `inputSchema` property, enum value, boolean branch, or integer bound from the live `tools/list` has no successful call, unless `COVERAGE_SKIPS` in `scripts/e2e-mcp-smoke.mjs` gives a reason. It also sends invalid arguments and unsafe paths to check the error codes.
 
-On pull requests, `test-windows` (Node 26) runs `npm run test:e2e:lifecycle` on shard 2. Shard 1 checks the WinGet manifests. Merge groups skip the lifecycle step. Nightly QA (`full-e2e`) and the release `live-e2e` gate run the suite on Ubuntu, macOS, and Windows.
+On Ready pull requests, `test-windows` (Node 26, 4 shards) runs `npm run test:e2e:lifecycle` on shard 2. Shard 1 checks the WinGet manifests. Merge groups skip the lifecycle step. Nightly QA (`full-e2e`) and the release `live-e2e` gate run the suite on Ubuntu, macOS, and Windows.
 
 The suite (`scripts/e2e-lifecycle-smoke.mjs`) runs `hm install`, then `hm uninstall`, for the catalog entries `mcp-context7`, `skill-find-skills`, and `util-ccusage` in a throwaway sandbox (`HM_SANDBOX_ROOT` with `HM_SANDBOX_PROBES=1`, its own `HOME`, hm config, backup, npm prefix, and npm cache). A loopback npm registry serves fixture packages under those names, so the run is offline. The suite checks:
 
@@ -141,23 +141,24 @@ The suite (`scripts/e2e-lifecycle-smoke.mjs`) runs `hm install`, then `hm uninst
 
 `npm run test:e2e:lifecycle -- --live-network --sandbox` installs the real upstream packages instead (npm registry and GitHub), still inside the sandbox. Without `--sandbox` or `--live-mutate`, `--live-network` exits `2`. Use it on a test host before a release.
 
-Pull requests and merge groups that change runtime, test, installer, launcher, hostile-env, workflow, or unrecognized files (`hostile_env_relevant=true`), plus all pushes to `main`, manual runs, and nightly QA, run `npm run test:hostile` on Ubuntu, macOS, and Windows, along with the Windows long-path leg (`npm run test:hostile -- --long-path`). Merge groups run only the Ubuntu leg when `hostile_env_relevant=true`, and skip `hostile-env` only when the verified merge-group diff proves `docs_only=true` or `hostile_env_relevant=false` (never blindly skipped for code changes, because merge groups batch up to 5 PRs). `CI Gate` requires every selected leg to pass. Each leg runs the full unit suite, the CLI matrix, and the MCP E2E with a `HOME` that has spaces, non-ASCII characters, and shell metacharacters, `LANG=tr_TR.UTF-8`, and `TZ=Pacific/Chatham`. The long-path leg turns on `LongPathsEnabled` and puts `APPDATA` and `LOCALAPPDATA` past the 260-character `MAX_PATH` limit. The home and `TEMP` stay short, as on a real Windows profile.
+Ready pull requests and merge groups that change runtime, test, installer, launcher, hostile-env, workflow, or unrecognized files (`hostile_env_relevant=true`), plus manual CI runs and nightly QA, run `npm run test:hostile` on Ubuntu, macOS, and Windows. The Windows long-path leg (`npm run test:hostile -- --long-path`) runs on Ready pull requests only when `hostile_long_path_relevant=true` (path, filesystem, backup, symlink, Windows-path, or hostile-env files, or fail-closed diffs), and always runs on manual CI runs and nightly QA. Pushes to `main` skip `hostile-env` because Ready PRs, Merge Queue, and nightly QA already cover it. Merge groups run only the Ubuntu leg when `hostile_env_relevant=true`, and skip `hostile-env` only when the verified merge-group diff proves `docs_only=true` or `hostile_env_relevant=false` (never blindly skipped for code changes, because merge groups batch up to 5 PRs). `CI Gate` requires every selected leg to pass. Each leg runs the full unit suite, the CLI matrix, and the MCP E2E with a `HOME` that has spaces, non-ASCII characters, and shell metacharacters, `LANG=tr_TR.UTF-8`, and `TZ=Pacific/Chatham`. The long-path leg turns on `LongPathsEnabled` and puts `APPDATA` and `LOCALAPPDATA` past the 260-character `MAX_PATH` limit. The home and `TEMP` stay short, as on a real Windows profile.
 
 ## Changed-files fast-path
 
-`ci.yml` never uses top-level `paths:` filters, so `CI Gate` always runs and reports on every `pull_request` and `merge_group`. Instead, the internal `changes` job runs `scripts/ci-changes.mjs` on `ubuntu-slim` with `fetch-depth: 0` and classifies the diff (`git diff --no-renames --name-only -z`) into four boolean outputs:
+`ci.yml` never uses top-level `paths:` filters, so `CI Gate` always runs and reports on every `pull_request` and `merge_group`. Instead, the internal `changes` job runs `scripts/ci-changes.mjs` on `ubuntu-slim` with `fetch-depth: 0` and classifies the diff (`git diff --no-renames --name-only -z`) into five boolean outputs:
 
 - `docs_only`: true only on `pull_request` or `merge_group` when the diff is non-empty and every changed file is root-level `*.md`, a Markdown/text/image file under `docs/**`, or a man page under `man/**` (for example `man/hm.1`).
 - `code_or_scripts`: true for any non-doc file or whenever the classifier fails closed.
 - `hostile_env_relevant`: true for runtime, test, catalog, packaging, installer, launcher, hostile-env, workflow, or unrecognized files (`package.json`, `bin/**`, `src/**`, `test/**`, `catalog/**`, `packaging/**`, `.github/workflows/**`, installer/launcher/hostile scripts under `scripts/**`, and any unlisted file). False only for `docs_only` diffs and explicitly allowlisted static configs, `.d.ts` type declarations, and non-runtime lint/doc-generation scripts.
+- `hostile_long_path_relevant`: true when `hostile_env_relevant=true` and the diff touches path, filesystem, backup, symlink, Windows-path, WinGet packaging, or hostile-env files (`src/fs-safe.js`, `src/backup*.js`, `src/*win*.js`, `src/*path*.js`, `scripts/hostile-env-run.mjs`, `scripts/lib/hostile-env.mjs`, `packaging/winget/**`, `.github/workflows/ci.yml`, `.github/workflows/hostile-env.yml`, and matching tests) or fails closed. Controls whether Ready PRs include the `Hostile env (windows long path)` leg (`include_long_path`).
 - `workflows`: true when any file under `.github/workflows/**` or `.github/actionlint.yaml` changed.
 
 Fail-closed guarantees:
 
-- `push` to `main` and `workflow_dispatch` never fast-path; every job runs.
-- On `merge_group`, if `base_sha` is missing, unavailable locally, or not an ancestor of `HEAD`, `changes` fails closed (`docs_only=false`, `code_or_scripts=true`, `hostile_env_relevant=true`).
-- Empty diffs, malformed paths, and any unrecognized file fail closed to full runtime and `hostile-env` checks.
-- On `docs_only=true` pull requests and merge groups, `static-analysis` still runs Oxlint, Typecheck, `npm run api:check`, `npm run trust:check`, `npm run man:check`, and the doc structure, command, and sync tests, and `security-lint` still runs its trusted-base Gitleaks scan (skipping only its internal `actionlint` and `zizmor` steps when `workflows=false` and `fail_closed=false`), while `test`, `test-macos`, `test-windows`, `fuzz-monkey-lifecycle`, `ux-invariants`, `hostile-env`, `coverage-report`, and `coverage-upload` are skipped.
+- `push` to `main` and `workflow_dispatch` never fast-path the `changes` classifier (`docs_only=false`, `hostile_env_relevant=true`, `hostile_long_path_relevant=true`); `push` to `main` only skips redundant `test-macos` and `hostile-env` re-runs, while `workflow_dispatch` runs every job including all four `hostile-env` legs.
+- On `merge_group`, if `base_sha` is missing, unavailable locally, or not an ancestor of `HEAD`, `changes` fails closed (`docs_only=false`, `code_or_scripts=true`, `hostile_env_relevant=true`, `hostile_long_path_relevant=true`).
+- Empty diffs, malformed paths, and any unrecognized file fail closed to full runtime and `hostile-env` (including long-path) checks.
+- On `docs_only=true` pull requests and merge groups, `static-analysis` still runs Oxlint, Typecheck, `npm run api:check`, `npm run trust:check`, `npm run man:check`, and the doc structure, command, and sync tests, and `security-lint` still runs its trusted-base Gitleaks scan (skipping only its internal `actionlint` and `zizmor` steps when `workflows=false` and `fail_closed=false`), while `test`, `test-macos`, `test-windows`, `fuzz-monkey-lifecycle`, `ux-invariants`, `hostile-env`, and `coverage-upload` are skipped.
 - `CI Gate` rejects invalid or inconsistent classifier outputs and rejects any fast-path skip outside `pull_request` and `merge_group`.
 
 CI runs `npm run test:prepublish` on Ubuntu, macOS, and Windows for non-draft PRs that change `scripts/**`, `packaging/**`, `bin/**`, `package.json`, or the CI, installer E2E, or release workflow. The same matrix runs on every push to `main`, manual CI runs, nightly, and during release checks. It packs the release candidate and checks each way users install it, in a hostile home: `npm install` of the tarball, `install.sh --git` (POSIX), `install.ps1 -Git` (Windows), the Homebrew formula (`brew install`, `test`, `audit`, when `brew` is present), and the Windows `hm.exe` launcher. The installers clone this checkout through a git `insteadOf` rewrite, so the check needs no network and no published tag. The npm wrapper, the `install.sh` wrapper, and `hm.exe` must forward metacharacter arguments such as `$(echo pwned)` and `&echo pwned` unchanged. The `install.ps1` check runs the installed `bin/hm.js`; it does not run the `hm.cmd` shim. Run one check with `npm run test:prepublish -- --check npm-pack`.
@@ -166,7 +167,7 @@ CI runs `npm run test:prepublish` on Ubuntu, macOS, and Windows for non-draft PR
 
 Public repositories share a 5-runner `macos-latest` concurrency pool. Two safeguards prevent concurrent Draft PRs from blocking releases or ready pull requests:
 
-- **Draft PR gating (`ci.yml`):** `ci.yml` triggers on `pull_request` types `[opened, synchronize, reopened, ready_for_review]`. While `github.event.pull_request.draft == true`, `test-macos`, `hostile-env`, and `prepublish-e2e` are skipped while `changes`, `static-analysis`, `security-lint`, `test` (Ubuntu Node 26), `test-windows`, and `fuzz-monkey-lifecycle` still provide fast feedback. Marking a PR Ready for Review triggers `ready_for_review` with `draft == false` and enforces every required leg in `CI Gate` before the PR can merge.
+- **Draft PR gating (`ci.yml`):** `ci.yml` triggers on `pull_request` types `[opened, synchronize, reopened, ready_for_review]`. While `github.event.pull_request.draft == true`, `test-macos`, `test-windows`, `hostile-env`, and `prepublish-e2e` are skipped while `changes`, `static-analysis`, `security-lint`, `test` (Ubuntu Node 26), `fuzz-monkey-lifecycle`, and `ux-invariants` still provide fast feedback. Marking a PR Ready for Review triggers `ready_for_review` with `draft == false` and enforces every required leg (including all four Windows shards and macOS) in `CI Gate` before the PR can merge.
 - **Release auto-yield (`release.yml` and `release/*` PRs):** Both `release.yml` (on every tag and dry-run dispatch) and `ci.yml` (on non-draft, same-repo `release/*` PRs) run an early `yield-draft-ci` job on `ubuntu-slim` with `actions: write` scoped strictly to that job (`contents: read`, `pull-requests: read`, `actions: write`). It runs [`scripts/ci-yield-draft-runs.mjs`](../scripts/ci-yield-draft-runs.mjs) (checked out from `refs/heads/main` in `ci.yml` so PR branch code never runs with `actions: write`) to cancel `queued`, `waiting`, or `pending` `pull_request` runs of `ci.yml` that explicitly belong to open non-release Draft PRs, re-verifying each run's status and associated PR's live draft state immediately before cancelling so a newly readied PR or started run is never cancelled. The job fails open on transient GitHub API errors and runs outside `CI Gate`, so it never blocks a release.
 
 ## CI failure triage (shadow mode)
@@ -328,13 +329,12 @@ The run fails when a list command exits non-zero, prints a config error (Claude 
 The run has a 20-minute budget (the job timeout is 25 minutes); a step that hangs fails its check. The host check compares only the MCP section of each host harness config, because a running harness rewrites its other keys. The job writes a Markdown table to the run summary and uploads the JSON report (`upstream-acceptance-<os>`). To run it locally, use `npm run test:e2e:upstream` (installs the harnesses, needs the network), `npm run test:e2e:upstream -- --harness-prefix <npm-prefix>` (harness packages already installed under that prefix), or `npm run test:e2e:upstream -- --from-path` (harness executables on `PATH`; configs still stay in the sandbox). `--only codex,gemini` limits the harnesses.
 
 ## Code coverage upload
-The `coverage-report` job (ubuntu, Node 26) runs `npm run test:coverage -- --cobertura coverage/cobertura.xml`. `scripts/check-coverage.mjs` converts Node's LCOV output to Cobertura XML with no dependencies. The `coverage-upload` job sends that file to GitHub Code Quality with [`actions/upload-code-coverage`](https://github.com/actions/upload-code-coverage), pinned to a commit SHA, with `language: JavaScript` and `label: code-coverage/node-test`.
+The single `test` job (`ubuntu-latest / Node 26`) runs `npm run test:coverage -- --cobertura coverage/cobertura.xml` on same-repo pull requests, pushes to `main`, and manual runs (eliminating a duplicate full Ubuntu test run). `scripts/check-coverage.mjs` converts Node's LCOV output to Cobertura XML with no dependencies and writes `coverage/cobertura.xml` before checking coverage thresholds. The `coverage-upload` job downloads the `cobertura-coverage` artifact and sends it to GitHub Code Quality with [`actions/upload-code-coverage`](https://github.com/actions/upload-code-coverage), pinned to a commit SHA, with `language: JavaScript` and `label: code-coverage/node-test`.
 
 - Only `coverage-upload` has `code-quality: write`, and it runs no repository code.
-- On a pull request, `coverage-report` checks out the PR head commit, not the merge commit, because the action reports coverage against the head SHA and line numbers must match it. The `test` matrix still tests the merge commit.
-- Fork pull requests skip both jobs because their token is read-only.
-- Publishing is best-effort: neither job is part of `CI Gate`, so it never blocks a merge. The `test` matrix enforces tests and coverage thresholds. A threshold failure still publishes the report.
-- A PR head that predates `--cobertura` publishes nothing.
+- `test` runs once on the default checkout (the PR merge commit on pull requests, or `github.sha` on `main`), enforcing both unit tests and coverage thresholds while producing the Cobertura report.
+- Fork pull requests, merge groups, and `test-macos` skip Cobertura generation and upload.
+- Publishing is best-effort: `coverage-upload` is not part of `CI Gate`, so it never blocks a merge. A threshold failure still saves and publishes the report.
 - `coverage/` is git-ignored.
 - Prerequisite: [GitHub Code Quality must be enabled](https://docs.github.com/en/code-security/how-tos/maintain-quality-code/enable-code-quality) in **Settings > Code quality** (under **Security**). It is a [paid product](https://docs.github.com/en/billing/concepts/product-billing/github-code-quality), billed per active committer, plus Actions minutes and AI credits. Until it is enabled, the upload gets HTTP 403 `Code quality is not enabled for this repository`.
 - A green `coverage-upload` job does not prove that the upload worked, because of `fail-on-error: false`. Check the job's annotations. `gh api repos/littledog-inds/harness-mgr/code-quality/setup --jq .state` prints `not-configured` while the feature is off.
@@ -445,12 +445,13 @@ Branch protection requires `CI Gate`. The gate checks job results on every CI ru
 | Jobs | When the gate accepts a skipped result |
 | --- | --- |
 | `changes`, `static-analysis`, `security-lint` | Never |
-| `test` (ubuntu / Node 26), `test-windows` (Windows / Node 26), `fuzz-monkey-lifecycle` | Pull requests and merge groups when `changes` reports `docs_only=true` |
-| `test-macos` (macOS / Node 26) | Merge groups, Draft pull requests, or pull requests when `changes` reports `docs_only=true` |
-| `hostile-env` | Draft pull requests, or pull requests and merge groups when `changes` reports `docs_only=true` or `hostile_env_relevant=false` |
+| `test` (ubuntu / Node 26), `fuzz-monkey-lifecycle`, `ux-invariants` | Pull requests and merge groups when `changes` reports `docs_only=true` |
+| `test-windows` (Windows / Node 26, 4 shards) | Draft pull requests, or pull requests and merge groups when `changes` reports `docs_only=true` |
+| `test-macos` (macOS / Node 26) | Merge groups, pushes to `main`, Draft pull requests, or pull requests when `changes` reports `docs_only=true` |
+| `hostile-env` | Pushes to `main`, Draft pull requests, or pull requests and merge groups when `changes` reports `docs_only=true` or `hostile_env_relevant=false` |
 | `prepublish-e2e` | Merge groups, Draft pull requests, and PRs with no installer path changes |
 
-A failure, cancellation, or missing result fails the gate. Add each new required job to the gate's `needs` list and result checks. The coverage publishing jobs `coverage-report` and `coverage-upload` and the `yield-draft-ci` job run outside the gate.
+A failure, cancellation, or missing result fails the gate. Add each new required job to the gate's `needs` list and result checks. The coverage publishing job `coverage-upload` and the `yield-draft-ci` job run outside the gate.
 
 `refresh-registry.yml` verifies that `main` enforces the `Protect main` ruleset guards (squash `merge_queue`, native `CodeQL` `code_scanning`, `CI Gate`, and `Dependency Review & Zero-Dep Guard` via `scripts/verify-main-ruleset.mjs`) before enabling server-side squash auto-merge.
 
@@ -473,7 +474,7 @@ Companion repositories in `littledog-inds` protect `main` with pull-request rule
 
 | Workflow | Trigger | OS matrix | Node.js versions | Suites |
 | --- | --- | --- | --- | --- |
-| `ci.yml` | Pull request, merge group, push to `main`, manual | ubuntu, macOS (PR & `main`), Windows (2 shards) | 26 (Active LTS) | `static-analysis`, `security-lint`, unit + coverage / Windows shards, `fuzz-monkey-lifecycle`, `hostile-env`, `prepublish-e2e` |
+| `ci.yml` | Pull request, merge group, push to `main`, manual | ubuntu, macOS (Ready PR & manual), Windows (4 shards; Ready PR, merge group, `main`, manual) | 26 (Active LTS) | `static-analysis`, `security-lint`, unit + coverage / Windows shards, `fuzz-monkey-lifecycle`, `ux-invariants`, `hostile-env`, `prepublish-e2e` |
 | `nightly-qa.yml` | Daily 05:17 UTC, manual | ubuntu, macOS, Windows | 20, 22, 24 (`node-compat`); 26 (`full-e2e`, `hostile-env`, `qa-scripts`, `windows-coverage`, `flake-detector`) | Cross-OS Node 20/22/24 coverage matrix, 3-OS `full-e2e`, hostile env, UX/fleet/soak QA, Windows module floors, 5x flake detector |
 | `release.yml` | Tag `v*.*.*`, manual dry run on `main` | ubuntu, macOS, Windows | 20, 22, 24 (`node-compat`); 26 (`live-e2e`, `prepublish-e2e`, `validate`, `build-windows-launchers`, `release`) | Cross-OS Node 20/22/24 coverage gate, 3-OS `live-e2e`, 3-OS `prepublish-e2e`, release checks, npm Trusted Publishing (npm >= 11.5.1) |
 
