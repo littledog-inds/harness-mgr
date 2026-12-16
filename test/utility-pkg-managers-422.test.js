@@ -20,6 +20,7 @@ import { createActionMenuController } from '../src/tui/action-menu.js';
 import { createInitialTuiState } from '../src/tui.js';
 import { formatLatestDisplay, getScopedUpdateTargets, resolveStatusBadgeKey } from '../src/tui/lists.js';
 import { statusBadge, stripAnsi } from '../src/ansi.js';
+import { checkSeededDownlevelActionability } from '../scripts/lib/fuzz-monkey-oracle.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ENOENT = { error: Object.assign(new Error('spawn ENOENT'), { code: 'ENOENT' }) };
@@ -609,4 +610,108 @@ test('#756 Windows custom prefix owns only shims for the expected npm package', 
   assert.equal(classify(shim, env), 'PATH');
   fs.writeFileSync(shim, '@echo hand-written wrapper\r\n');
   assert.equal(classify(shim, env), 'PATH');
+});
+
+test('#1152 Windows custom prefix owns pinned node.exe direct .cmd shims (util-ast-grep)', (t) => {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'hm-1152-')));
+  t.after(() => rmTemp(root));
+  const prefix = path.join(root, 'space dir', 'npm-global');
+  const pkg = '@ast-grep/cli';
+  const entry = path.join(prefix, 'node_modules', '@ast-grep', 'cli', 'bin', 'ast-grep.js');
+  fs.mkdirSync(path.dirname(entry), { recursive: true });
+  fs.writeFileSync(entry, '// fixture');
+  fs.writeFileSync(
+    path.join(prefix, 'node_modules', '@ast-grep', 'cli', 'package.json'),
+    JSON.stringify({ name: pkg, version: '8.9.11', bin: { 'ast-grep': 'bin/ast-grep.js' } })
+  );
+  const shim = path.join(prefix, 'ast-grep.cmd');
+  const onDrive = (dir) => (process.platform === 'win32' ? dir : `Z:${dir}`);
+  if (process.platform !== 'win32') {
+    const stat = fs.statSync;
+    t.mock.method(fs, 'statSync', (file, ...args) =>
+      stat(typeof file === 'string' && file.startsWith('Z:/') ? file.slice(2) : file, ...args)
+    );
+  }
+  const env = { npm_config_prefix: onDrive(prefix) };
+  const classify = (file, testEnv = env, npmPkg = pkg, platform = 'win32') =>
+    classifyUtilitySource(file, path.dirname(file), true, null, { env: testEnv, platform, npmPkg });
+
+  // Exact Fuzz Monkey installNpmPackage Windows shim layout
+  fs.writeFileSync(
+    shim,
+    '@ECHO off\r\nSETLOCAL\r\n"C:\\Program Files\\nodejs\\node.exe" "%~dp0\\node_modules\\@ast-grep\\cli\\bin\\ast-grep.js" %*\r\n'
+  );
+  assert.equal(resolveWindowsNpmNodeShim(shim, fs, { forOwnership: true }), entry);
+  assert.equal(resolveWindowsNpmNodeShim(shim), null, 'execution bypass stays restricted to relative/PATH node');
+  const source = classify(shim);
+  assert.equal(source, 'npm');
+
+  const catalogUtil = { id: 'util-ast-grep', checkCmd: 'ast-grep', npmPkg: pkg };
+  const updateAction = buildUtilityUpdateAction(catalogUtil, source, { platform: 'win32', activePath: shim, env });
+  assert.deepEqual(updateAction, {
+    cmd: 'npm',
+    args: ['install', '-g', '@ast-grep/cli@latest'],
+    label: 'npm install -g @ast-grep/cli@latest',
+  });
+  const violations = checkSeededDownlevelActionability({
+    seeded: [{ id: 'util-ast-grep', kind: 'utility', from: '8.9.11', target: '9.8.7' }],
+    statusJson: {
+      harnesses: [],
+      utilities: [
+        {
+          id: 'util-ast-grep',
+          installed: true,
+          version: '8.9.11',
+          latestVersion: '9.8.7',
+          outdated: true,
+          source,
+          updateAction,
+          updateGuidance: null,
+        },
+      ],
+    },
+    platform: 'win32',
+    isCommandAvailable: (cmd) => cmd === 'npm',
+  });
+  assert.deepEqual(violations, []);
+
+  // Accepted pinned-node.exe variants
+  for (const line of [
+    '"C:/nodejs/NODE.EXE" "%~dp0\\node_modules\\@ast-grep\\cli\\bin\\ast-grep.js" %*',
+    '"C:\\node.exe" "%~dp0\\node_modules\\@ast-grep\\cli\\bin\\ast-grep.js" %*',
+    'C:\\nodejs\\node.exe "%~dp0\\node_modules\\@ast-grep\\cli\\bin\\ast-grep.js" %*',
+    '@ECHO off\r\n"D:\\nvm\\v26\\node.exe" "%~dp0\\node_modules\\@ast-grep\\cli\\bin\\ast-grep.js" %*',
+  ]) {
+    fs.writeFileSync(shim, `${line}\r\n`);
+    assert.equal(resolveWindowsNpmNodeShim(shim, fs, { forOwnership: true }), entry, `accepted: ${line}`);
+    assert.equal(classify(shim), 'npm', `classified as npm: ${line}`);
+  }
+
+  // Rejected / unsafe variants (non-node.exe, UNC, traversal, empty segments, metacharacters, wrong prefix/pkg/platform)
+  for (const bad of [
+    '"C:\\Windows\\System32\\cmd.exe" "%~dp0\\node_modules\\@ast-grep\\cli\\bin\\ast-grep.js" %*',
+    '"C:\\tools\\python.exe" "%~dp0\\node_modules\\@ast-grep\\cli\\bin\\ast-grep.js" %*',
+    '"C:\\tools\\fake-node.exe" "%~dp0\\node_modules\\@ast-grep\\cli\\bin\\ast-grep.js" %*',
+    '"\\\\server\\share\\node.exe" "%~dp0\\node_modules\\@ast-grep\\cli\\bin\\ast-grep.js" %*',
+    '"C:\\nodejs\\..\\evil\\node.exe" "%~dp0\\node_modules\\@ast-grep\\cli\\bin\\ast-grep.js" %*',
+    '"C:\\nodejs\\.\\node.exe" "%~dp0\\node_modules\\@ast-grep\\cli\\bin\\ast-grep.js" %*',
+    '"C:\\\\nodejs\\\\node.exe" "%~dp0\\node_modules\\@ast-grep\\cli\\bin\\ast-grep.js" %*',
+    '"%COMSPEC%" "%~dp0\\node_modules\\@ast-grep\\cli\\bin\\ast-grep.js" %*',
+    '"C:\\nodejs\\node.exe" --inspect "%~dp0\\node_modules\\@ast-grep\\cli\\bin\\ast-grep.js" %*',
+    '"C:\\nodejs\\node.exe" "%~dp0\\node_modules\\@ast-grep\\cli\\bin\\ast-grep.js" %* & calc',
+    '"C:\\nodejs\\node.exe"\r\n"%~dp0\\node_modules\\@ast-grep\\cli\\bin\\ast-grep.js" %*',
+    'SET FOO=1\r\n"C:\\nodejs\\node.exe" "%~dp0\\node_modules\\@ast-grep\\cli\\bin\\ast-grep.js" %*',
+  ]) {
+    fs.writeFileSync(shim, `${bad}\r\n`);
+    assert.equal(resolveWindowsNpmNodeShim(shim, fs, { forOwnership: true }), null, `rejected: ${bad}`);
+    assert.equal(classify(shim), 'PATH', `classified as PATH: ${bad}`);
+  }
+
+  fs.writeFileSync(shim, '"C:\\nodejs\\node.exe" "%~dp0\\node_modules\\@ast-grep\\cli\\bin\\ast-grep.js" %*\r\n');
+  assert.equal(classify(shim, {}), 'PATH', 'missing npm_config_prefix');
+  assert.equal(classify(shim, { npm_config_prefix: onDrive(root) }), 'PATH', 'mismatched npm_config_prefix');
+  assert.equal(classify(shim, env, '@ast-grep/other'), 'PATH', 'wrong npmPkg');
+  for (const platform of ['darwin', 'linux']) {
+    assert.equal(classify(shim, env, pkg, platform), 'PATH', platform);
+  }
 });

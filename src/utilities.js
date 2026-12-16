@@ -169,7 +169,7 @@ function isExecutableInsideExcludedRoots(activePath, excludedRoots) {
   const excluded = (candidate) => isPathInsideExcludedCheckout(candidate, excludedRoots, fs, IS_WIN);
   if (excluded(activePath)) return true;
   if (IS_WIN && /\.(?:cmd|bat)$/i.test(activePath)) {
-    const shimTarget = resolveWindowsNpmNodeShim(activePath);
+    const shimTarget = resolveWindowsNpmNodeShim(activePath, fs, { forOwnership: true });
     return Boolean(shimTarget && excluded(shimTarget));
   }
   return false;
@@ -2640,7 +2640,7 @@ function readNpmShimPackageVersion(activePath, npmPkg = null) {
     // Only read package.json owned by a verified npm shim target or a symlink resolving inside node_modules/<npmPkg>/
     const candidates = [];
     if (IS_WIN && /\.(?:cmd|bat)$/i.test(activePath)) {
-      const shimScript = resolveWindowsNpmNodeShim(activePath);
+      const shimScript = resolveWindowsNpmNodeShim(activePath, fs, { forOwnership: true });
       if (shimScript) {
         let cur = path.dirname(shimScript);
         for (let depth = 0; depth < 4; depth++) {
