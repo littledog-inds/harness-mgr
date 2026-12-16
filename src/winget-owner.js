@@ -399,10 +399,14 @@ async function probeWingetUtilityPackageStatusAsync(wingetId, opts = {}) {
       : WINGET_ASYNC_SCAN_BUDGET_MS;
   const scanState = getOrCreateWingetScanState(scanCache, now, scanBudgetMs);
   if (scanState?.unresponsive) return 'unknown';
-  const scanRemainingMs =
-    scanState && (hasExplicitBudget || !hasExplicitTimeout)
-      ? Math.trunc(scanState.deadline - now())
-      : baseTimeoutMs;
+  const effectiveScanDeadline = scanState
+    ? hasExplicitBudget
+      ? Math.min(scanState.deadline, now() + Math.trunc(opts.budgetMs))
+      : scanState.deadline
+    : Infinity;
+  const scanRemainingMs = Number.isFinite(effectiveScanDeadline)
+    ? Math.trunc(effectiveScanDeadline - now())
+    : baseTimeoutMs;
   const totalTimeoutMs = Math.min(baseTimeoutMs, scanRemainingMs);
   if (totalTimeoutMs <= 0) return 'unknown';
 

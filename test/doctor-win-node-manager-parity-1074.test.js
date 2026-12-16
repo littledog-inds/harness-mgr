@@ -375,6 +375,7 @@ test('#1074: unresponsive WinGet circuit breaker and scan budget cap slow multi-
     localAppDataDir: 'C:\\Users\\dev\\AppData\\Local',
     realpathSync: null,
     offline: false,
+    budgetMs: 60000,
     wingetProbeCache: sharedCache,
     now: () => hungClock,
     runCapture: async (_cmd, args) => {
@@ -383,12 +384,15 @@ test('#1074: unresponsive WinGet circuit breaker and scan budget cap slow multi-
       return { ok: false, timedOut: true, stdout: '', stderr: '' };
     },
   });
-  // Only the initial concurrent wave (at most 2 groups) can spawn before unresponsive short-circuits the rest.
+  // Only the initial concurrent wave (at most 2 groups) can spawn before unresponsive short-circuits the rest
+  // even though ample budgetMs (60s) remains.
+  assert.ok(hungCalls.some((c) => c.hasSource), 'expected a --source winget retry before tripping circuit breaker');
   const probedIds = new Set(hungCalls.map((c) => c.id));
   assert.ok(probedIds.size <= 2, `expected circuit breaker to skip remaining utility groups, probed: ${[...probedIds]}`);
   // A subsequent Node probe sharing the same scan cache must also short-circuit with zero spawns.
   const callsBeforeNode = hungCalls.length;
   const nodeAfterHung = await probeWingetNodeOwnerAsync({
+    budgetMs: 60000,
     wingetProbeCache: sharedCache,
     now: () => hungClock,
     runCapture: async () => {
