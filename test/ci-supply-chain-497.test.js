@@ -253,3 +253,42 @@ test('#612: workflow tool installs use npm ci with exact, hashed lockfiles', () 
     }
   }
 });
+
+test('#1113: pr-ac-checkoff.yml grants checks: read + optional TYPESAFE_API_KEY and all 15 org callers share one SHA pin', () => {
+  const yml = workflow('pr-ac-checkoff.yml');
+  assert.match(yml, /\n {2}pull_request_target:[^\n]*\n {4}types: \[closed\]\n/);
+  assert.match(yml, /\npermissions: \{\}\n/);
+  assert.match(
+    yml,
+    /github\.event\.pull_request\.merged == true &&\n\s+github\.event\.pull_request\.head\.repo\.full_name == github\.repository/,
+  );
+  assert.equal(stepsUsing(yml, 'actions/checkout').length, 0, 'pr-ac-checkoff.yml must never check out PR code');
+  assert.doesNotMatch(yml, /^\s*secrets:\s*inherit\b/m);
+  for (const perm of ['actions: read', 'checks: read', 'issues: write', 'pull-requests: read']) {
+    assert.match(yml, new RegExp(`^ {6}${perm}$`, 'm'));
+  }
+  assert.doesNotMatch(yml, /^\s*(?:contents|models):/m, 'pr-ac-checkoff.yml must not grant contents or models permissions');
+  const pinMatch = yml.match(
+    /uses: littledog-inds\/\.github\/\.github\/workflows\/pr-ac-checkoff-reusable\.yml@([0-9a-f]{40}) # (v\d+\.\d+\.\d+)$/m,
+  );
+  assert.ok(pinMatch, 'pr-ac-checkoff.yml must pin pr-ac-checkoff-reusable.yml to a 40-char SHA with version comment');
+  assert.ok(yml.includes(`helper_ref: '${pinMatch[1]}'`), 'helper_ref must match uses SHA');
+  assert.match(yml, /^\s+typesafe_api_key:\s*\$\{\{\s*secrets\.TYPESAFE_API_KEY\s*\}\}$/m);
+
+  const orgPins = new Set();
+  let callerCount = 0;
+  for (const name of workflows) {
+    const matches = [
+      ...workflow(name).matchAll(
+        /uses: littledog-inds\/\.github\/\.github\/workflows\/[\w.-]+@([0-9a-f]{40}) # (v\d+\.\d+\.\d+)$/gm,
+      ),
+    ];
+    if (matches.length === 0) continue;
+    callerCount++;
+    for (const m of matches) {
+      orgPins.add(`${m[1]}@${m[2]}`);
+    }
+  }
+  assert.equal(callerCount, 15, 'expected 15 littledog-inds/.github caller workflows');
+  assert.equal(orgPins.size, 1, `expected all 15 org callers to share one SHA@tag pin, saw: ${[...orgPins].join(', ')}`);
+});
