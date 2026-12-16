@@ -253,6 +253,7 @@ export function createCliContext(
     cliDir: /** @type {any} */ (parsed).cliDir ?? null,
     cliEmitScript: /** @type {any} */ (parsed).cliEmitScript ?? null,
     cliReproBundle: /** @type {any} */ (parsed).cliReproBundle ?? null,
+    cliGroup: /** @type {any} */ (parsed).cliGroup ?? null,
     cliTargets: /** @type {any} */ (parsed).cliTargets ?? null,
     cliHarnesses: /** @type {any} */ (parsed).cliHarnesses ?? null,
     cliHarness: /** @type {any} */ (parsed).cliHarness ?? null,

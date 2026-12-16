@@ -184,6 +184,7 @@ const GENERIC_VALUE_FLAG_FIELD_MAP = new Map([
   ['--dir', 'cliDir'],
   ['--emit-script', 'cliEmitScript'],
   ['--repro-bundle', 'cliReproBundle'],
+  ['--group', 'cliGroup'],
 ]);
 
 function createInitialParseState() {
@@ -240,6 +241,7 @@ function createInitialParseState() {
     cliDir: null,
     cliEmitScript: null,
     cliReproBundle: null,
+    cliGroup: null,
     cliArgError: null,
   };
 }
