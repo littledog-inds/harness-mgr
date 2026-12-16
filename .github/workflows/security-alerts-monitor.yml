@@ -20,9 +20,9 @@ jobs:
       issues: write
       security-events: read
       vulnerability-alerts: read
-    uses: littledog-inds/.github/.github/workflows/security-alerts-monitor-reusable.yml@7457ef4cc8dfde10f633f3f5761c3cea3478e834 # v1.2.0
+    uses: littledog-inds/.github/.github/workflows/security-alerts-monitor-reusable.yml@34ec7c91781bedd09d08bd48ee45f77d615f393d # v1.2.1
     with:
-      helper_ref: '7457ef4cc8dfde10f633f3f5761c3cea3478e834'
+      helper_ref: '34ec7c91781bedd09d08bd48ee45f77d615f393d'
       environment: 'security-monitor'
       default_branch: 'main'
       issue_labels: 'type: chore,priority: P1,area: cli'

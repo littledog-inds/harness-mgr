@@ -17,9 +17,12 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository
     permissions:
       actions: read
+      checks: read
       issues: write
       pull-requests: read
-    uses: littledog-inds/.github/.github/workflows/pr-ac-checkoff-reusable.yml@7457ef4cc8dfde10f633f3f5761c3cea3478e834 # v1.2.0
+    uses: littledog-inds/.github/.github/workflows/pr-ac-checkoff-reusable.yml@34ec7c91781bedd09d08bd48ee45f77d615f393d # v1.2.1
     with:
       pr_number: ${{ format('{0}', github.event.pull_request.number) }}
-      helper_ref: '7457ef4cc8dfde10f633f3f5761c3cea3478e834'
+      helper_ref: '34ec7c91781bedd09d08bd48ee45f77d615f393d'
+    secrets:
+      typesafe_api_key: ${{ secrets.TYPESAFE_API_KEY }}
