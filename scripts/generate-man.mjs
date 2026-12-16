@@ -187,6 +187,10 @@ export const ENVIRONMENT_SPECS = Object.freeze([
     name: 'HM_REPRO_OVERLAY',
     description: 'Internal read-only JSON overlay path set by hm repro apply --sandbox --simulate-host to replay captured cross-OS inventory without touching the host.',
   },
+  {
+    name: 'HM_SETUP_PASSPHRASE',
+    description: 'Passphrase used to encrypt (hm setup export) or decrypt (hm clone) .hmbundle Gold Setup bundles when --passphrase-file is not passed.',
+  },
 ]);
 
 export const EXIT_STATUS_SPECS = Object.freeze([

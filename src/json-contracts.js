@@ -10,6 +10,7 @@ import { validateSkillSizeActionPayload } from './json-contracts-skills.js';
 import { validateBackupPayload as validateBackupPayloadImpl, validateUndoPayload as validateUndoPayloadImpl } from './backup-json-contracts.js';
 import { validateAgentStatusContract } from './mux/agent-status.js';
 import { validateTelemetryCliPayload as validateTelemetryCliPayloadImpl } from './telemetry-schema.js';
+import { validateClonePayload, validateSetupExportPayload } from './clone/json-contract.js';
 
 /** Current version of the `--json` contracts and API envelopes. */
 export const JSON_SCHEMA_VERSION = 1;
@@ -195,8 +196,17 @@ export const CLI_JSON_CONTRACTS = Object.freeze({
     schemaVersion: JSON_SCHEMA_VERSION,
     rootType: 'object',
     versionedField: true,
-    summary: 'Guided settings advisor status (`--json`), non-interactive apply (`--apply-recommended --json`), or decision reset (`--reset --json`).',
-    variants: Object.freeze(['pending', 'new', 'all', 'apply-recommended', 'reset']),
+    summary: 'Guided settings advisor (`--json`, `--apply-recommended`, `--reset`) or Gold Setup bundle export (`setup export --json`).',
+    variants: Object.freeze(['pending', 'new', 'all', 'apply-recommended', 'reset', 'export']),
+  }),
+  clone: Object.freeze({
+    command: 'clone',
+    aliases: Object.freeze([]),
+    schemaVersion: JSON_SCHEMA_VERSION,
+    rootType: 'object',
+    versionedField: true,
+    summary: 'Cross-OS Gold Setup clone preview (`--dry-run --json`) or staged apply result and post-clone checklist.',
+    variants: Object.freeze(['dry-run', 'apply']),
   }),
   telemetry: Object.freeze({
     command: 'telemetry',
@@ -887,6 +897,8 @@ function validateSetupPayload(payload, errors) {
     if (obj.deferredExternal !== undefined && !Array.isArray(obj.deferredExternal)) errors.push('setup(apply-recommended): "deferredExternal" must be an array');
   } else if (obj.mode === 'reset') {
     if (!Number.isInteger(obj.clearedCount) || obj.clearedCount < 0) errors.push('setup(reset): "clearedCount" must be a non-negative integer');
+  } else if (obj.mode === 'export') {
+    validateSetupExportPayload(obj, errors);
   } else {
     if (!isPlainObject(obj.summary)) errors.push('setup: "summary" must be an object');
     checkGuidanceArray(obj.recommendations, errors, 'setup: "recommendations"', 'setup.recommendations');
@@ -922,6 +934,7 @@ const VALIDATORS = {
   config: validateConfigPayload,
   setup: validateSetupPayload,
   telemetry: validateTelemetryCliPayload,
+  clone: validateClonePayload,
   error: validateErrorPayload,
 };
 

@@ -24,3 +24,4 @@ export const loadTui = () => import(/** @type {string} */ ('../tui.js'));
 export const loadShell = () => import(/** @type {string} */ ('./shell.js'));
 export const loadSbom = () => import(/** @type {string} */ ('./sbom.js'));
 export const loadRepro = () => import(/** @type {string} */ ('./repro.js'));
+export const loadClone = () => import(/** @type {string} */ ('./clone.js'));
