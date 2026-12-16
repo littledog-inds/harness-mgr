@@ -383,8 +383,8 @@ export function parseTomlMcpServersFull(text, configPath, meta = {}) {
     // Check section headers BEFORE advancing multiline state (headers never open multiline strings)
     if (line.startsWith('[')) {
       const subM =
-        line.match(/^\[mcp_servers\.([^\].\s"]+)\.(env|http_headers|env_http_headers|headers)\]$/i) ||
-        line.match(/^\[mcp_servers\."([^"]+)"\.(env|http_headers|env_http_headers|headers)\]$/i);
+        line.match(/^\[mcp_servers\.([^\].\s"]+)\.(env|http_headers|env_http_headers|headers)\](?:\s*#.*)?$/i) ||
+        line.match(/^\[mcp_servers\."([^"]+)"\.(env|http_headers|env_http_headers|headers)\](?:\s*#.*)?$/i);
       if (subM) {
         current = ensureServer(subM[1]);
         const subKey = subM[2].toLowerCase();
@@ -392,8 +392,8 @@ export function parseTomlMcpServersFull(text, configPath, meta = {}) {
         continue;
       }
       const secM =
-        line.match(/^\[mcp_servers\.([^\].\s"]+)\]$/i) ||
-        line.match(/^\[mcp_servers\."([^"]+)"\]$/i);
+        line.match(/^\[mcp_servers\.([^\].\s"]+)\](?:\s*#.*)?$/i) ||
+        line.match(/^\[mcp_servers\."([^"]+)"\](?:\s*#.*)?$/i);
       if (secM) {
         current = ensureServer(secM[1]);
         subSection = null;

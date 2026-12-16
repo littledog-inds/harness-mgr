@@ -847,7 +847,9 @@ export function readFileBoundedSingleFd(filePath, maxBytes = DEFAULT_MAX_DIFF_BY
   const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
   let fd = null;
   try {
-    fd = fs.openSync(filePath, flags);
+    // Read-only (no O_CREAT), so the mode never applies. Explicit 0o600 satisfies CodeQL
+    // js/insecure-temporary-file when callers pass paths under os.tmpdir().
+    fd = fs.openSync(filePath, flags, 0o600);
     const st = expectedIdentity ? fs.fstatSync(fd, { bigint: true }) : fs.fstatSync(fd);
     if (!st.isFile()) {
       return { ok: false, error: 'not a regular file', text: '', truncated: false, sizeBytes: 0 };

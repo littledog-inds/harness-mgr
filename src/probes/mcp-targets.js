@@ -79,6 +79,7 @@ function normalizeSuppliedMcpServers(servers, cwd, homeDir) {
         notApproved: Boolean(s.notApproved),
         unsupportedConfig: Boolean(s.unsupportedConfig),
         configUnreadableReason: null,
+        ...(s._envExpanded === true ? { _envExpanded: true } : {}),
       };
     });
 }
