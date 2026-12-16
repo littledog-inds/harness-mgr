@@ -81,27 +81,10 @@ import {
   selectUndoSnapshotInStore,
   verifyPreRestoreAgainstPreview,
 } from './backup-ops.js';
-import {
-  isRemoteOrWslUncPath,
-  resolveLocalPathSafe,
-} from './ecosystem/shared.js';
-import {
-  computeLineDiff,
-  renderUnifiedDiff,
-} from './diff.js';
+import { isRemoteOrWslUncPath, resolveLocalPathSafe } from './ecosystem/shared.js';
+import { computeLineDiff, renderUnifiedDiff } from './diff.js';
 import { isPathOrSubtreeWindowsMountInWsl, isProjectPathWindowsMountInWsl } from './checked-removal.js';
-import {
-  writeFileAtomic,
-  BACKUP_FSYNC_FALLBACK_CODES,
-  sleepSyncMs,
-  isPidAlive,
-  readRegularFileNoFollowSafe,
-  parseLockOwner,
-  createLockToken,
-  isMissingPathError,
-  tryCreateLockFile,
-  releaseFileLock,
-} from './fs-safe.js';
+import { writeFileAtomic, BACKUP_FSYNC_FALLBACK_CODES, sleepSyncMs, isPidAlive, readRegularFileNoFollowSafe, parseLockOwner, createLockToken, isMissingPathError, tryCreateLockFile, releaseFileLock } from './fs-safe.js';
 import {
   EXPORT_FORMAT_VERSION,
   exportBackupSnapshotUnlockedAsync,

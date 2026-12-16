@@ -42,30 +42,12 @@ export const VALUE_FLAGS = Object.freeze([
   Object.freeze({ flag: '--category', metavar: '<slug>', kind: 'enum', enumKind: 'category' }),
   Object.freeze({ flag: '--feed', metavar: '<id>', kind: 'string' }),
   Object.freeze({ flag: '--note', metavar: '<text>', kind: 'string' }),
-  Object.freeze({
-    flag: '--action',
-    metavar: '<type>',
-    kind: 'enum',
-    values: Object.freeze(['install', 'uninstall', 'update', 'self-update', 'repair', 'clean', 'dedupe', 'backup', 'restore', 'config', 'wsl', 'remote', 'skills-sync', 'dotfiles', 'notice']),
-  }),
+  Object.freeze({ flag: '--action', metavar: '<type>', kind: 'enum', values: Object.freeze(['install', 'uninstall', 'update', 'self-update', 'repair', 'clean', 'dedupe', 'backup', 'restore', 'config', 'wsl', 'remote', 'skills-sync', 'dotfiles', 'notice']) }),
   Object.freeze({ flag: '--harness', metavar: '<id>', kind: 'string' }),
   Object.freeze({ flag: '--path', metavar: '<path>', kind: 'path' }),
   Object.freeze({ flag: '--cwd', metavar: '<dir>', kind: 'dir' }),
-  Object.freeze({
-    flag: '--format', metavar: '<format>', kind: 'enum',
-    values: Object.freeze(['text', 'json', 'github', 'md', 'ps1', 'sh', 'dockerfile']),
-    valuesByCommand: Object.freeze({ doctor: Object.freeze(['text', 'json', 'github', 'md']), repro: Object.freeze(['ps1', 'sh', 'dockerfile']) }),
-  }),
-  Object.freeze({
-    flag: '--scope',
-    metavar: '<scope>',
-    kind: 'enum',
-    values: Object.freeze(['focused', 'full', 'hm', 'harnesses', 'all']),
-    valuesByCommand: Object.freeze({
-      'bug-report': Object.freeze(['focused', 'full']),
-      setup: Object.freeze(['hm', 'harnesses', 'all']),
-    }),
-  }),
+  Object.freeze({ flag: '--format', metavar: '<format>', kind: 'enum', values: Object.freeze(['text', 'json', 'github', 'md', 'ps1', 'sh', 'dockerfile']), valuesByCommand: Object.freeze({ doctor: Object.freeze(['text', 'json', 'github', 'md']), repro: Object.freeze(['ps1', 'sh', 'dockerfile']) }) }),
+  Object.freeze({ flag: '--scope', metavar: '<scope>', kind: 'enum', values: Object.freeze(['focused', 'full', 'hm', 'harnesses', 'all']), valuesByCommand: Object.freeze({ 'bug-report': Object.freeze(['focused', 'full']), setup: Object.freeze(['hm', 'harnesses', 'all']) }) }),
   Object.freeze({ flag: '--title', metavar: '<text>', kind: 'string' }),
   Object.freeze({ flag: '--description', metavar: '<text>', kind: 'string' }),
   Object.freeze({ flag: '--save', metavar: '<path>', kind: 'path', allowDash: true }),
@@ -82,12 +64,7 @@ export const VALUE_FLAGS = Object.freeze([
   Object.freeze({ flag: '--out', metavar: '<path>', kind: 'path', allowDash: true }),
   Object.freeze({ flag: '--actions', metavar: '<n>', kind: 'string', signedNumber: true }),
   Object.freeze({ flag: '--thresholds', metavar: '<path>', kind: 'path' }),
-  Object.freeze({
-    flag: '--scenario',
-    metavar: '<name>',
-    kind: 'enum',
-    values: Object.freeze(['bundled-utils', 'shadowed-path', 'offline', 'slow-net', 'http-429', 'corrupt-cache', 'dense-200']),
-  }),
+  Object.freeze({ flag: '--scenario', metavar: '<name>', kind: 'enum', values: Object.freeze(['bundled-utils', 'shadowed-path', 'offline', 'slow-net', 'http-429', 'corrupt-cache', 'dense-200']) }),
   Object.freeze({ flag: '--remote-listen', metavar: '<host:port>', kind: 'string' }),
   Object.freeze({ flag: '--remote-tls-cert', metavar: '<path>', kind: 'path' }),
   Object.freeze({ flag: '--remote-tls-key', metavar: '<path>', kind: 'path' }),
@@ -120,13 +97,7 @@ export const VALUE_FLAGS = Object.freeze([
   Object.freeze({ flag: '--grace-days', metavar: '<N>', kind: 'string', signedNumber: true }),
   Object.freeze({ flag: '--machine', metavar: '<id>', kind: 'string' }),
   Object.freeze({ flag: '--snapshot', metavar: '<ref>', kind: 'string', signedNumber: true }),
-  Object.freeze({
-    flag: '--wsl',
-    metavar: '[distro]',
-    kind: 'string',
-    optionalOnCommands: Object.freeze(['install', 'update', 'doctor', 'backup', 'clean', 'mcp', 'hooks', 'rules', 'skills']),
-    booleanOnCommands: Object.freeze(['dotfiles', 'refresh', 'remote']),
-  }),
+  Object.freeze({ flag: '--wsl', metavar: '[distro]', kind: 'string', optionalOnCommands: Object.freeze(['install', 'update', 'doctor', 'backup', 'clean', 'mcp', 'hooks', 'rules', 'skills']), booleanOnCommands: Object.freeze(['dotfiles', 'refresh', 'remote']) }),
 ]);
 
 /** @type {Map<string, ValueFlagSpec>} */

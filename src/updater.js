@@ -5,25 +5,13 @@ import os from 'node:os';
 import { spawn } from 'node:child_process';
 import { IS_WIN, normalizeFsPath } from './platform.js';
 import { isPathOrSubtreeWindowsMountInWsl, removeArtifactCheckedSync } from './checked-removal.js';
+import { buildWslHarnessUpdateInvocation } from './wsl-mount-guard.js';
 import { writeFileAtomic, isMissingPathError } from './fs-safe.js';
 import { sanitizeText, stripAnsi } from './text.js';
 import { registerForceExitHook } from './runtime-lifecycle.js';
 import { killSurvivingProcessGroup, terminateChildProcess } from './subprocess.js';
-import {
-  getEnvCaseInsensitive,
-  collectNormalizedWinDirSet,
-  isDirInExcludedSet,
-  resolveTrustedWindowsSystemExecutable,
-  resolveWindowsTaskkillExe,
-} from './win-system-exe.js';
-import {
-  readPrefixLockfileWithHidden,
-  checkHiddenLockfileAgreement,
-  formatUnpinnedApprovalError,
-  isUnpinnableSpecStatus,
-  formatLockfileWithheldReason,
-  formatSpecVerifyError,
-} from './npm-lockfile-verify.js';
+import { getEnvCaseInsensitive, collectNormalizedWinDirSet, isDirInExcludedSet, resolveTrustedWindowsSystemExecutable, resolveWindowsTaskkillExe } from './win-system-exe.js';
+import { readPrefixLockfileWithHidden, checkHiddenLockfileAgreement, formatUnpinnedApprovalError, isUnpinnableSpecStatus, formatLockfileWithheldReason, formatSpecVerifyError } from './npm-lockfile-verify.js';
 import { runUpdateActionWithTlsRetry, runActionWithTlsDiagnostics } from './tls-proxy-hints.js';
 import { checkDiscoverInstallTrust, checkOfflinePackageAction } from './package-action-guards.js';
 
@@ -2549,8 +2537,7 @@ export async function installDiscoverHarness(harness, onLine, opts = {}) {
     return { ok: false, skipped: true };
   }
   if (process.env.HM_WSL_BRIDGED === '1' || opts.enforceWslPackageGuard) {
-    const { enforceBridgedWslInstallGuard } = await import('./wsl-bridge.js');
-    const guardRes = await enforceBridgedWslInstallGuard(inst, onLine, opts);
+    const guardRes = await (await import('./wsl-bridge.js')).enforceBridgedWslInstallGuard(inst, onLine, opts);
     if (guardRes) return guardRes;
   }
   const runCmd = typeof opts.runCommand === 'function' ? opts.runCommand : runStreamingCommand;
@@ -2578,24 +2565,8 @@ export async function updateWslHarness(wslHarness, onLine, opts = {}) {
     return { ok: false, skipped: true };
   }
   const runCmd = typeof opts.runCommand === 'function' ? opts.runCommand : runStreamingCommand;
-  const wslExe = typeof opts?.wslExe === 'string' && opts.wslExe.trim() ? opts.wslExe.trim() : 'wsl.exe';
-  const prelude = typeof opts.wslPrelude === 'string' && opts.wslPrelude.trim()
-    ? `${opts.wslPrelude}\n`
-    : opts.isolateCwd
-      ? 'cd "$HOME" 2>/dev/null || cd /\n'
-      : '';
-  const script = `${prelude}${wrapBashPipefail(cmdStr)}`;
-  const wslArgs = Array.isArray(opts.envUnsetArgs) && opts.envUnsetArgs.length > 0
-    ? ['-d', wslHarness.distro, '--cd', '/', '--exec', 'env', ...opts.envUnsetArgs, 'bash', '--noprofile', '--norc', '-c', script]
-    : opts.isolateCwd
-      ? ['-d', wslHarness.distro, '--cd', '/', '--', 'bash', '-lc', script]
-      : ['-d', wslHarness.distro, '--', 'bash', '-lc', script];
-  return runActionWithTlsDiagnostics(
-    { cmd: wslExe, args: wslArgs },
-    onLine,
-    { signal: opts.signal, emitFailureHint: opts.emitFailureHint, ...(opts.env ? { env: opts.env } : {}) },
-    runCmd
-  );
+  const inv = buildWslHarnessUpdateInvocation(wslHarness.distro, wrapBashPipefail(cmdStr), opts);
+  return runActionWithTlsDiagnostics({ cmd: inv.cmd, args: inv.args }, onLine, inv.runOpts, runCmd);
 }
 
 /**
@@ -3079,8 +3050,7 @@ export async function addDirToUserPath(dir, onLine = () => {}, opts = {}) {
     const mountOpts = { isWsl: opts.isWsl, mountsText: opts.mountsText, checkSubtree: false };
     if (isPathOrSubtreeWindowsMountInWsl(profilePath, mountOpts) || isPathOrSubtreeWindowsMountInWsl(path.dirname(profilePath), mountOpts)) {
       const errMsg = `Refusing to modify shell profile on a Windows-backed WSL mount: ${profilePath}`;
-      onLine(errMsg, true);
-      return { ok: false, code: 1, error: errMsg };
+      onLine(errMsg, true); return { ok: false, code: 1, error: errMsg };
     }
     const exportLine =
       shellName === 'fish' ? `fish_add_path ${fishSingleQuote(safeDir)}` : `export PATH="$PATH":${posixSingleQuote(safeDir)}`;

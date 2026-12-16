@@ -200,7 +200,6 @@ export function analyzeStartup(parsed) {
     isTelemetryReadOnly;
   const shouldSkipConfigLoad =
     isReadOnlyInvocation ||
-    isWslTargetedInvocation ||
     isMetaHelpOrVersion ||
     isProjectDoctorFastPath ||
     isDoctorBundleReadOnly ||
@@ -210,7 +209,8 @@ export function analyzeStartup(parsed) {
     isIsolatedRemote ||
     isSetupReadOnly ||
     isTelemetryReadOnly ||
-    isBackupRedactedExport;
+    isBackupRedactedExport ||
+    isWslTargetedInvocation;
   const isPureVersionFastPath = isVersionRequest && !isHelpRequest && startupError === null;
 
   const willLaunchTui =

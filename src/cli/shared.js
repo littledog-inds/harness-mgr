@@ -29,7 +29,7 @@ import {
 } from '../ansi.js';
 import { terminateChildProcess } from '../subprocess.js';
 import { damerauLevenshtein } from '../edit-distance.js';
-import { resolveWslOptionAfterParse } from './wsl-args.js';
+import { recordWslFlagToken, resolveWslOptionAfterParse } from './wsl-args.js';
 import {
   KNOWN_SHORT_FLAGS, GLOBAL_FLAGS, GLOBAL_FLAG_SET, VALUE_FLAG_MAP, FLAG_DESCRIPTIONS, COMMAND_SPECS,
 } from './command-specs.js';
@@ -233,25 +233,12 @@ export function parseCliArgs(argv) {
   const nonFlags = [];
   const nonFlagRawIndices = [];
   const wslEntries = [];
-  let cliThemeOverride = null;
-  let cliLimitOverride = null;
-  let cliTimeoutOverride = null;
-  let cliDiffTarget = null;
-  let diffMissingValue = false;
-  let cliCategoryOverride = null;
-  let cliNote = null;
-  let cliAction = null;
-  let cliCwd = null;
-  let cliDays = null;
-  let cliFormat = null;
-  let cliScope = null;
-  let cliTitle = null;
-  let cliDescription = null;
-  let cliSavePath = null;
+  let cliThemeOverride = null, cliLimitOverride = null, cliTimeoutOverride = null, cliDiffTarget = null;
+  let diffMissingValue = false, cliCategoryOverride = null, cliNote = null, cliAction = null;
+  let cliCwd = null, cliDays = null, cliFormat = null, cliScope = null;
+  let cliTitle = null, cliDescription = null, cliSavePath = null;
   const extraVals = createExtraFlagValues();
-  let sessionEqualsForm = false;
-  let cliArgError = null;
-  let afterDoubleDash = false;
+  let sessionEqualsForm = false, cliArgError = null, afterDoubleDash = false;
 
   const isSignedNumeric = (tok) => typeof tok === 'string' && /^-\d/.test(tok);
   const isLaunchSubcommandAhead = (fromIdx) => {
@@ -601,17 +588,8 @@ export function parseCliArgs(argv) {
     } else if (/^-\d+$/.test(a) && ['backup', 'backups', 'undo'].includes(nonFlags[0]?.toLowerCase() || '')) {
       nonFlags.push(a);
       nonFlagRawIndices.push(i);
-    } else if (a === '--wsl') {
-      flags.add('--wsl');
-      const next = rawArgs[i + 1];
-      wslEntries.push({ rawIdx: i, equalsValue: null, nextNonFlagIdx: next !== undefined && !next.startsWith('-') && next !== '--' ? nonFlags.length : null });
-    } else if (a.startsWith('--wsl=')) {
-      flags.add('--wsl');
-      const val = a.slice('--wsl='.length).trim();
-      if ((!val || val.startsWith('-')) && !cliArgError) {
-        cliArgError = 'Option `--wsl` requires a non-empty WSL distro name when given with `=` (e.g. `--wsl=Ubuntu`).';
-      }
-      wslEntries.push({ rawIdx: i, equalsValue: val && !val.startsWith('-') ? val : '', nextNonFlagIdx: null });
+    } else if (a === '--wsl' || a.startsWith('--wsl=')) {
+      cliArgError = recordWslFlagToken(a, i, rawArgs, flags, nonFlags, wslEntries, cliArgError);
     } else if (a.startsWith('-') && a.length > 2 && !a.startsWith('--')) {
       const chars = a.slice(1).split('');
       if (chars.every((ch) => KNOWN_SHORT_FLAGS.has(ch))) {
