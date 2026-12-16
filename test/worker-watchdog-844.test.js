@@ -2961,11 +2961,45 @@ test('#844 round-4 review regressions: populated submodules, incomplete test sca
   assert.equal(au.cheatingScanIncomplete, true);
   assert.equal(au.worktreeScanComplete, false);
 
-  // 12. A .git entry that Git cannot open is an inspection error, not a clean non-Git directory.
+  // 12. A .git entry that Git cannot open is an inspection error, not a clean non-Git directory
+  // (covers both Git <=2.55 `not a git repository` and Git 2.56+ `gitfile does not point to a valid repository`).
   const brokenDir = makeTempDir('hm-watchdog-broken-git-');
   t.after(() => rmSafe(brokenDir));
   fs.writeFileSync(path.join(brokenDir, '.git'), `gitdir: ${path.join(brokenDir, 'missing-gitdir')}\n`);
   await assert.rejects(() => inspectWorktree(brokenDir), /Git cannot open the repository/);
+  const emptyGitDir = makeTempDir('hm-watchdog-empty-git-');
+  t.after(() => rmSafe(emptyGitDir));
+  fs.mkdirSync(path.join(emptyGitDir, '.git'));
+  await assert.rejects(() => inspectWorktree(emptyGitDir), /Git cannot open the repository/);
+  await assert.rejects(
+    () =>
+      inspectWorktree(brokenDir, {
+        gitRunner: async () => ({
+          code: 128,
+          stdout: '',
+          stderr: `fatal: gitfile does not point to a valid repository: ${path.join(brokenDir, '.git')}\n`,
+        }),
+      }),
+    /Git cannot open the repository/,
+  );
+
+  // 12b. Out-of-range or non-integer HTTP status codes fail open as invalid_response rather than interpolating raw status.
+  const stubStall = evaluateDeterministicStall({ nowMs: Date.now(), logMtimeMs: Date.now(), worktreeMtimeMs: Date.now() });
+  const stubReq = buildJevWatchdogRequest({ stall: stubStall, logTail: 'retrying', diffStat: '' });
+  for (const badStatus of [0, 99, 600, Number.NaN, 503.5]) {
+    const badRes = await askJevWatchdog(stubReq, {
+      apiKey: TEST_KEY,
+      fetchImpl: async () => /** @type {any} */ ({ ok: false, status: badStatus, body: null }),
+    });
+    assert.equal(badRes.status, 'error');
+    assert.equal(badRes.reason, 'invalid_response');
+  }
+  const rateLimited = await askJevWatchdog(stubReq, {
+    apiKey: TEST_KEY,
+    fetchImpl: async () => /** @type {any} */ ({ ok: false, status: 429, body: null }),
+  });
+  assert.equal(rateLimited.status, 'error');
+  assert.equal(rateLimited.reason, 'http_429');
 
   // 13. An incomplete scan with no usable timestamp never yields a stronger verdict than an old one.
   const nowNull = Date.now();

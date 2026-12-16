@@ -36,6 +36,14 @@ export const KILLABLE_VERDICTS = Object.freeze(['stalled', 'spinning']);
 export const VALID_KILL_SIGNALS = Object.freeze(['SIGTERM', 'SIGKILL', 'SIGINT']);
 
 const SAFE_MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
+// Static reason strings for valid HTTP status codes (100..599) so report serialization never
+// interpolates untrusted HTTP response fields into disk-written JSON (CodeQL js/http-to-file-access).
+const HTTP_STATUS_REASONS = new Map(
+  Array.from({ length: 500 }, (_, i) => {
+    const code = 100 + i;
+    return [code, `http_${code}`];
+  }),
+);
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
 const ANSI_RE = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]/g;
 const CTRL_RE = /[\x00-\x08\x0b-\x1f\x7f-\x9f]/g;
@@ -3141,14 +3149,22 @@ export async function askJevWatchdog(
       return { status: 'error', reason: isTimeout ? 'api_timeout' : 'network_error', latencyMs: elapsed() };
     }
 
-    if (!response || typeof response.status !== 'number') {
+    const statusCode =
+      response && typeof response.status === 'number' && Number.isInteger(response.status)
+        ? response.status
+        : null;
+    const statusReason = statusCode !== null ? HTTP_STATUS_REASONS.get(statusCode) : undefined;
+    if (!response || statusReason === undefined) {
+      response?.body?.cancel?.().catch(() => {
+        // Best-effort non-blocking cancel of invalid status response body.
+      });
       return { status: 'error', reason: 'invalid_response', latencyMs: elapsed() };
     }
-    if (!response.ok || response.status !== 200) {
+    if (!response.ok || statusCode !== 200) {
       response.body?.cancel?.().catch(() => {
         // Best-effort non-blocking cancel of non-200 body.
       });
-      return { status: 'error', reason: `http_${response.status}`, latencyMs: elapsed() };
+      return { status: 'error', reason: statusReason, latencyMs: elapsed() };
     }
 
     const bodyRead = await readBoundedResponseText(response, maxResponseBytes, controller, () => timedOut);
