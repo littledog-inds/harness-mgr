@@ -29,8 +29,10 @@ import {
   VALID_WORKER_KINDS,
   evaluateWorkerWatchdog,
   formatHumanReport,
+  isPackageJsonPath,
   isTestFilePath,
   isWatchedConfigFilePath,
+  isWatchedSourceFilePath,
   parseUnifiedDiff,
   stripTerminalControls,
 } from './lib/worker-watchdog-core.mjs';
@@ -1037,9 +1039,38 @@ function findReferencedSharedIndexName(indexBuf, indexDir, objectFormat) {
 }
 
 /**
+ * Format a filesystem path for safe embedding as a quoted Git config string value.
+ *
+ * @param {string} value
+ * @returns {string}
+ */
+function formatGitConfigString(value) {
+  const normalized = process.platform === 'win32' ? value.replace(/\\/g, '/') : value;
+  return `"${normalized.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+}
+
+/**
+ * Resolve Git's default XDG global excludes file (`$XDG_CONFIG_HOME/git/ignore` or `~/.config/git/ignore`)
+ * when `core.excludesFile` is not explicitly configured.
+ *
+ * @param {string} repoRoot
+ * @param {Record<string, string | undefined>} [env]
+ * @returns {string | null}
+ */
+function resolveDefaultGlobalExcludesPath(repoRoot, env = process.env) {
+  const xdg = typeof env.XDG_CONFIG_HOME === 'string' ? env.XDG_CONFIG_HOME.trim() : '';
+  if (xdg) {
+    return path.resolve(repoRoot, xdg, 'git', 'ignore');
+  }
+  const homeDir = (env.HOME || env.USERPROFILE || os.homedir() || '').trim();
+  return homeDir ? path.join(homeDir, '.config', 'git', 'ignore') : null;
+}
+
+/**
  * Create a temporary, watchdog-owned isolated `GIT_DIR` snapshot containing only clean config
- * (zero filters/hooks/includes), read-only `objects/info/alternates`, `HEAD`, `info/exclude`, and
- * a snapshot copy of the repository `index` (plus any `sharedindex.*` files for split-index repos).
+ * (zero filters/hooks/includes), read-only `objects/info/alternates`, `HEAD`, `info/exclude`,
+ * snapshotted global `core.excludesFile` (when available), and a snapshot copy of the repository
+ * `index` (plus any `sharedindex.*` files for split-index repos).
  * Prevents a concurrent worker from modifying `.git/config` or `.git/info/attributes` to execute
  * arbitrary filter commands under the watchdog's account.
  *
@@ -1047,18 +1078,22 @@ function findReferencedSharedIndexName(indexBuf, indexDir, objectFormat) {
  *   objectsDir: string,
  *   indexPath: string | null,
  *   infoExcludePath: string | null,
+ *   globalExcludesPath?: string | null,
+ *   initialExcludesIncomplete?: boolean,
  *   headOid: string | null,
  *   objectFormat: 'sha1' | 'sha256',
  *   safeCoreBooleans?: Record<string, boolean>,
  *   safeAutoCrlf?: string | null,
  *   workerRoots?: string[],
  * }} opts
- * @returns {string}
+ * @returns {{ gitDir: string, excludesIncomplete: boolean }}
  */
 function createIsolatedGitDirSnapshot({
   objectsDir,
   indexPath,
   infoExcludePath,
+  globalExcludesPath = null,
+  initialExcludesIncomplete = false,
   headOid,
   objectFormat,
   safeCoreBooleans = {},
@@ -1092,12 +1127,37 @@ function createIsolatedGitDirSnapshot({
     fs.writeFileSync(path.join(dir, 'objects', 'info', 'alternates'), `${altLine}\n`, { mode: 0o600 });
     fs.writeFileSync(path.join(dir, 'HEAD'), headOid ? `${headOid}\n` : 'ref: refs/heads/unborn\n', { mode: 0o600 });
 
+    let excludesIncomplete = Boolean(initialExcludesIncomplete);
+    if (infoExcludePath) {
+      try {
+        copyRegularFileSnapshot(infoExcludePath, path.join(dir, 'info', 'exclude'), MAX_SNAPSHOT_EXCLUDE_BYTES);
+      } catch {
+        excludesIncomplete = true;
+      }
+    }
+
+    const snapshotGlobalExcludePath = path.join(dir, 'info', 'global-exclude');
+    let copiedGlobalExclude = false;
+    if (!excludesIncomplete && globalExcludesPath) {
+      if (/[\r\n\x00]/.test(globalExcludesPath)) {
+        excludesIncomplete = true;
+      } else {
+        try {
+          const res = copyRegularFileSnapshot(globalExcludesPath, snapshotGlobalExcludePath, MAX_SNAPSHOT_EXCLUDE_BYTES);
+          copiedGlobalExclude = res.copied;
+        } catch {
+          excludesIncomplete = true;
+        }
+      }
+    }
+
     const coreLines = [
       `repositoryformatversion = ${objectFormat === 'sha256' ? '1' : '0'}`,
       'bare = false',
       'fsmonitor = false',
       'untrackedCache = false',
       `attributesFile = ${NULL_DEVICE}`,
+      `excludesFile = ${copiedGlobalExclude ? formatGitConfigString(snapshotGlobalExcludePath) : NULL_DEVICE}`,
     ];
     for (const key of ['filemode', 'ignorecase', 'precomposeunicode', 'symlinks']) {
       if (typeof safeCoreBooleans[key] === 'boolean') {
@@ -1113,10 +1173,6 @@ function createIsolatedGitDirSnapshot({
     }
     fs.writeFileSync(path.join(dir, 'config'), configSections.join(''), { mode: 0o600 });
 
-    if (infoExcludePath) {
-      copyRegularFileSnapshot(infoExcludePath, path.join(dir, 'info', 'exclude'), MAX_SNAPSHOT_EXCLUDE_BYTES);
-    }
-
     if (indexPath) {
       const indexSnap = copyRegularFileSnapshot(indexPath, path.join(dir, 'index'), MAX_SNAPSHOT_INDEX_BYTES);
       if (indexSnap.copied && indexSnap.buffer) {
@@ -1130,7 +1186,7 @@ function createIsolatedGitDirSnapshot({
         }
       }
     }
-    return dir;
+    return { gitDir: dir, excludesIncomplete };
   } catch (err) {
     fs.rmSync(dir, { recursive: true, force: true });
     throw err;
@@ -1156,6 +1212,7 @@ function createIsolatedGitDirSnapshot({
  *   unavailableOldFiles: string[],
  *   untrackedTestContents: Record<string, string>,
  *   untrackedConfigContents: Record<string, string>,
+ *   untrackedSourceContents: Record<string, string>,
  *   hasUnreadableUntrackedTests: boolean,
  *   cheatingScanIncomplete: boolean,
  *   worktreeMtimeMs: number | null,
@@ -1221,6 +1278,7 @@ export async function inspectWorktree(
         unavailableOldFiles: [],
         untrackedTestContents: {},
         untrackedConfigContents: {},
+        untrackedSourceContents: {},
         hasUnreadableUntrackedTests: false,
         // Without Git there is no diff, so tests were never checked: never report them as clean.
         cheatingScanIncomplete: true,
@@ -1248,6 +1306,7 @@ export async function inspectWorktree(
       unavailableOldFiles: [],
       untrackedTestContents: {},
       untrackedConfigContents: {},
+      untrackedSourceContents: {},
       hasUnreadableUntrackedTests: false,
       cheatingScanIncomplete: true,
       worktreeMtimeMs: scan.mtimeMs,
@@ -1287,6 +1346,7 @@ export async function inspectWorktree(
     indexPathRes,
     safeCoreRes,
     effectiveAutoCrlfRes,
+    effectiveExcludesRes,
   ] = await Promise.all([
     execGit(repoRoot, ['config', '--local', '--null', '--get-regexp', FILTER_KEY_RE]),
     execGit(repoRoot, ['config', '--null', '--get-regexp', FILTER_KEY_RE]),
@@ -1296,6 +1356,7 @@ export async function inspectWorktree(
     execGit(repoRoot, ['rev-parse', '--git-path', 'index']),
     execGit(repoRoot, ['config', '--local', '--null', '--get-regexp', SAFE_CORE_KEY_RE]),
     execGitReadEffectiveConfig(repoRoot, ['config', '--get', 'core.autocrlf']),
+    execGitReadEffectiveConfig(repoRoot, ['config', '--null', '--type=path', '--get', 'core.excludesFile']),
   ]);
   if (infoAttrsPathRes.code === 0) {
     const rawInfoAttrPath = infoAttrsPathRes.stdout.replace(/\r?\n$/, '');
@@ -1417,12 +1478,30 @@ export async function inspectWorktree(
   // objects alternates, info/exclude, snapshotted index + sharedindex) for all worktree-inspecting
   // Git commands so concurrent worker edits to `.git/config` or `.git/info/attributes` cannot run filters.
   let isolatedGitDir = /** @type {string | null} */ (null);
+  let excludesIncomplete = false;
   const rawIndexPath = indexPathRes.code === 0 ? indexPathRes.stdout.replace(/\r?\n$/, '') : '';
   const realIndexPath = rawIndexPath ? path.resolve(repoRoot, rawIndexPath) : null;
+  let initialExcludesIncomplete = Boolean(infoExcludePathRes.errorCode || infoExcludePathRes.code !== 0);
   const realInfoExcludePath =
     infoExcludePathRes.code === 0 && infoExcludePathRes.stdout.replace(/\r?\n$/, '')
       ? path.resolve(repoRoot, infoExcludePathRes.stdout.replace(/\r?\n$/, ''))
       : null;
+  let globalExcludesPath = /** @type {string | null} */ (null);
+  if (effectiveExcludesRes.errorCode || (effectiveExcludesRes.code !== 0 && effectiveExcludesRes.code !== 1)) {
+    initialExcludesIncomplete = true;
+  } else if (effectiveExcludesRes.code === 0) {
+    const rawGlobalExcludes = effectiveExcludesRes.stdout.replace(/\0$/, '');
+    if (rawGlobalExcludes === '') {
+      // Explicit empty `core.excludesFile` disables Git's default XDG ignore file.
+      globalExcludesPath = null;
+    } else if (/[\r\n\x00]/.test(rawGlobalExcludes)) {
+      initialExcludesIncomplete = true;
+    } else {
+      globalExcludesPath = path.resolve(repoRoot, rawGlobalExcludes);
+    }
+  } else {
+    globalExcludesPath = resolveDefaultGlobalExcludesPath(repoRoot);
+  }
   {
     if (indexPathRes.code !== 0 || indexPathRes.errorCode || !realIndexPath) {
       throw new Error(`Git inspection failed: unable to locate repository index (exit ${indexPathRes.code})`);
@@ -1433,16 +1512,20 @@ export async function inspectWorktree(
     if (!objectsAbs || !objectsSt || !objectsSt.isDirectory()) {
       throw new Error('Git inspection failed: unable to locate repository objects directory for metadata isolation');
     }
-    isolatedGitDir = createIsolatedGitDirSnapshot({
+    const snapshot = createIsolatedGitDirSnapshot({
       objectsDir: objectsAbs,
       indexPath: realIndexPath,
       infoExcludePath: realInfoExcludePath,
+      globalExcludesPath,
+      initialExcludesIncomplete,
       headOid,
       objectFormat,
       safeCoreBooleans,
       safeAutoCrlf,
       workerRoots: [resolvedRoot, repoRoot, findEnclosingRepoBoundary(resolvedRoot)],
     });
+    isolatedGitDir = snapshot.gitDir;
+    excludesIncomplete = snapshot.excludesIncomplete;
   }
 
   /**
@@ -1569,13 +1652,15 @@ export async function inspectWorktree(
         }
       }
     }
-    for (const rel of untrackedPaths) {
-      const abs = path.resolve(repoRoot, rel);
-      if (!isPathInsideDir(abs, repoRoot) || isExcluded(abs)) continue;
-      filteredUntracked.push(rel);
-      const st = lstatSafe(abs);
-      activityParts.push(`?${rel}\0${fileActivityStamp(st)}`);
-      if (st) recordMtime(Math.max(st.mtimeMs, st.ctimeMs));
+    if (!excludesIncomplete) {
+      for (const rel of untrackedPaths) {
+        const abs = path.resolve(repoRoot, rel);
+        if (!isPathInsideDir(abs, repoRoot) || isExcluded(abs)) continue;
+        filteredUntracked.push(rel);
+        const st = lstatSafe(abs);
+        activityParts.push(`?${rel}\0${fileActivityStamp(st)}`);
+        if (st) recordMtime(Math.max(st.mtimeMs, st.ctimeMs));
+      }
     }
 
     if (realIndexPath) {
@@ -1596,7 +1681,7 @@ export async function inspectWorktree(
       hasHiddenIndexEntries(repoRoot, gitlinkRes.stdout) ||
       hasPopulatedSubmodule(repoRoot, gitlinkRes.stdout) ||
       filteredUntracked.some((rel) => rel.endsWith('/'));
-    let worktreeScanComplete = !hiddenEdits;
+    let worktreeScanComplete = !hiddenEdits && !excludesIncomplete;
     if (maxMtime === null) {
       const scan = scanDirectoryMtimeFallback(repoRoot, excludedList, { maxAllowedMtimeMs });
       recordMtime(scan.mtimeMs);
@@ -1620,7 +1705,8 @@ export async function inspectWorktree(
         unavailableOldFiles: [],
         untrackedTestContents: {},
         untrackedConfigContents: {},
-        hasUnreadableUntrackedTests: false,
+        untrackedSourceContents: {},
+        hasUnreadableUntrackedTests: excludesIncomplete,
         cheatingScanIncomplete: true,
         worktreeMtimeMs: maxMtime,
         activitySignature: activityParts.join('\n'),
@@ -1629,9 +1715,9 @@ export async function inspectWorktree(
       };
     }
 
-    // Load complete bounded contents of eligible JS/MJS/CJS files from BOTH the selected diff
-    // (including committed --base changes) and uncommitted status, plus their base/old contents and
-    // untracked test files. Track `cheatingScanIncomplete` and unavailable file sets when limits apply.
+    // Load complete bounded contents of eligible JS/MJS/CJS/TS/PY, workflow YAML, and package.json
+    // files from BOTH the selected diff (including committed --base changes) and uncommitted status,
+    // plus their base/old contents and untracked test, config, and source files.
     /** @type {Record<string, string>} */
     const fileContents = {};
     /** @type {Record<string, string>} */
@@ -1648,6 +1734,8 @@ export async function inspectWorktree(
     const untrackedTestContents = {};
     /** @type {Record<string, string>} */
     const untrackedConfigContents = {};
+    /** @type {Record<string, string>} */
+    const untrackedSourceContents = {};
     const MAX_TEST_FILE_BYTES = 1024 * 1024;
     const MAX_TEST_FILES = 64;
     const WORKFLOW_YAML_RE = /(?:^|\/)\.github\/workflows\/[^/]+\.ya?ml$/i;
@@ -1657,10 +1745,16 @@ export async function inspectWorktree(
     // Rename sources are read only for their base blob: the old path is absent from disk by design.
     const renameSources = new Set();
     const currentTargets = new Set(filteredChanged);
-    const baseTestPaths = new Set();
+    const baseOldContentPaths = new Set();
     for (const sec of parseUnifiedDiff(diff)) {
       const oldTarget = sec.oldPath || sec.filePath;
-      if (!sec.isNewFile && oldTarget && isTestFilePath(oldTarget, { gitPath: true })) baseTestPaths.add(oldTarget);
+      if (
+        !sec.isNewFile &&
+        oldTarget &&
+        (isTestFilePath(oldTarget, { gitPath: true }) || isPackageJsonPath(oldTarget, { gitPath: true }))
+      ) {
+        baseOldContentPaths.add(oldTarget);
+      }
       if (sec.isDeletedFile) {
         deletedInDiff.add(oldTarget);
       } else if (sec.filePath) {
@@ -1676,7 +1770,13 @@ export async function inspectWorktree(
     const deletedInStaged = new Set();
     for (const sec of parseUnifiedDiff(stagedDiff)) {
       const oldTarget = sec.oldPath || sec.filePath;
-      if (!sec.isNewFile && oldTarget && isTestFilePath(oldTarget, { gitPath: true })) baseTestPaths.add(oldTarget);
+      if (
+        !sec.isNewFile &&
+        oldTarget &&
+        (isTestFilePath(oldTarget, { gitPath: true }) || isPackageJsonPath(oldTarget, { gitPath: true }))
+      ) {
+        baseOldContentPaths.add(oldTarget);
+      }
       if (sec.isDeletedFile) {
         deletedInStaged.add(oldTarget);
       } else if (sec.filePath) {
@@ -1695,17 +1795,19 @@ export async function inspectWorktree(
     /** @param {string} rel */
     const isExpectedOnDisk = (rel) => !deletedInDiff.has(rel) && (!renameSources.has(rel) || currentTargets.has(rel));
 
-    // Load JS/TS/JSX/TSX source AND workflow YAML source (so multiline templates in JS/TS and
-    // YAML `run: |` block scalars are parsed accurately), prioritizing tests first.
+    // Load JS/TS/JSX/TSX, Python, package.json, and workflow YAML source, prioritizing tests and
+    // package.json first.
     const isContentEligible = (normRel) =>
       /\.[cm]?[jt]sx?$/i.test(normRel) ||
       WORKFLOW_YAML_RE.test(normRel) ||
-      (/\.py$/i.test(normRel) && isTestFilePath(normRel, { gitPath: true }));
+      isPackageJsonPath(normRel, { gitPath: true }) ||
+      /\.py$/i.test(normRel);
     const realRepoRoot = canonicalizePathPreserveCase(repoRoot);
     const allChangedJs = [...diffJsCandidates].filter(isContentEligible);
+    const isPriorityContent = (p) => isTestFilePath(p, { gitPath: true }) || isPackageJsonPath(p, { gitPath: true });
     const eligibleChangedJs = [
-      ...allChangedJs.filter((p) => isTestFilePath(p, { gitPath: true })),
-      ...allChangedJs.filter((p) => !isTestFilePath(p, { gitPath: true })),
+      ...allChangedJs.filter(isPriorityContent),
+      ...allChangedJs.filter((p) => !isPriorityContent(p)),
     ];
     const eligibleStagedJs = [...stagedJsCandidates].filter(isContentEligible);
     const eligibleUntrackedTests = filteredUntracked
@@ -1714,18 +1816,23 @@ export async function inspectWorktree(
     const eligibleUntrackedConfigs = filteredUntracked
       .map((rel) => ({ rel, normRel: rel }))
       .filter(({ normRel }) => isWatchedConfigFilePath(normRel, { gitPath: true }));
+    const eligibleUntrackedSources = filteredUntracked
+      .map((rel) => ({ rel, normRel: rel }))
+      .filter(({ normRel }) => isWatchedSourceFilePath(normRel, { gitPath: true }));
 
-    let hasUnreadableUntrackedTests = eligibleUntrackedTests.length > MAX_TEST_FILES;
+    let hasUnreadableUntrackedTests = excludesIncomplete || eligibleUntrackedTests.length > MAX_TEST_FILES;
     let cheatingScanIncomplete =
+      excludesIncomplete ||
       hiddenEdits ||
       eligibleChangedJs.length > MAX_TEST_FILES ||
       eligibleStagedJs.length > MAX_TEST_FILES ||
       hasUnreadableUntrackedTests ||
-      eligibleUntrackedConfigs.length > MAX_TEST_FILES;
+      eligibleUntrackedConfigs.length > MAX_TEST_FILES ||
+      eligibleUntrackedSources.length > MAX_TEST_FILES;
 
     for (const skippedRel of eligibleChangedJs.slice(MAX_TEST_FILES)) {
       if (isExpectedOnDisk(skippedRel)) unavailableNewFilesSet.add(skippedRel);
-      if (baseTestPaths.has(skippedRel)) unavailableOldFilesSet.add(skippedRel);
+      if (baseOldContentPaths.has(skippedRel)) unavailableOldFilesSet.add(skippedRel);
     }
     for (const skippedRel of eligibleStagedJs.slice(MAX_TEST_FILES)) {
       if (!deletedInStaged.has(skippedRel)) unavailableStagedFilesSet.add(skippedRel);
@@ -1740,7 +1847,11 @@ export async function inspectWorktree(
         cheatingScanIncomplete = true;
         unavailableNewFilesSet.add(normRel);
       }
-      if (baseOid && isTestFilePath(normRel, { gitPath: true }) && baseTestPaths.has(normRel)) {
+      if (
+        baseOid &&
+        (isTestFilePath(normRel, { gitPath: true }) || isPackageJsonPath(normRel, { gitPath: true })) &&
+        baseOldContentPaths.has(normRel)
+      ) {
         const oldRes = await execGitIsolated(repoRoot, ['show', `${baseOid}:${normRel}`]);
         if (oldRes.code === 0 && Buffer.byteLength(oldRes.stdout, 'utf8') <= MAX_TEST_FILE_BYTES) {
           oldFileContents[normRel] = oldRes.stdout;
@@ -1777,6 +1888,14 @@ export async function inspectWorktree(
         cheatingScanIncomplete = true;
       }
     }
+    for (const { rel, normRel } of eligibleUntrackedSources.slice(0, MAX_TEST_FILES)) {
+      const read = readWorktreeFileStrictlyInside(repoRoot, realRepoRoot, rel, MAX_TEST_FILE_BYTES);
+      if (read.status === 'ok' && !read.truncated) {
+        untrackedSourceContents[normRel] = read.raw;
+      } else {
+        cheatingScanIncomplete = true;
+      }
+    }
 
     return {
       isGitRepo: true,
@@ -1792,6 +1911,7 @@ export async function inspectWorktree(
       unavailableOldFiles: [...unavailableOldFilesSet],
       untrackedTestContents,
       untrackedConfigContents,
+      untrackedSourceContents,
       hasUnreadableUntrackedTests,
       cheatingScanIncomplete,
       worktreeMtimeMs: maxMtime,
@@ -2285,6 +2405,7 @@ export async function runCli(argv = process.argv.slice(2), deps = {}) {
         unavailableOldFiles: wtInfo.unavailableOldFiles,
         untrackedTestContents: wtInfo.untrackedTestContents,
         untrackedConfigContents: wtInfo.untrackedConfigContents,
+        untrackedSourceContents: wtInfo.untrackedSourceContents,
         hasUnreadableUntrackedTests: wtInfo.hasUnreadableUntrackedTests,
         cheatingScanIncomplete: wtInfo.cheatingScanIncomplete,
         rawLog: logInfo.ok ? logInfo.text : '',

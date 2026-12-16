@@ -806,9 +806,9 @@ const SKIP_DIRECTIVE_SIG_RE =
   /(?:^|[;{}()\s])((?:test|it|describe|suite|context|specify)\.(?:skip|only|todo)(?:\.each)?|xtest|xit|xdescribe|ftest|fit|fdescribe|t\.skip|t\.Skip(?:f|Now)?)\s*\(\s*(?:'([^'\\\n]*)'|"([^"\\\n]*)"|`([^`\\\n]*)`)?/;
 const SHELL_DIAG_CMD_RE = /^\s*(?:echo|printf|Write-Host|Write-Output|Write-Error|Write-Warning)\b/i;
 const YAML_NON_CMD_KEY_RE = /^\s*(?:-\s*)?(?:name|description|title|message|summary|comment|label|note)\s*:/i;
-const PKG_NON_SCRIPT_KEY_RE = /^\s*"(?:name|description|version|homepage|license|author|repository|keywords)"\s*:/i;
 const YAML_FILE_RE = /\.ya?ml$/i;
 const PKG_JSON_RE = /(?:^|\/)package\.json$/i;
+const MAX_JSON_DEPTH = 256;
 
 /**
  * Split a shell command line into individual command segments separated by unquoted `;`, `&&`,
@@ -870,9 +870,9 @@ function splitShellCommandSegments(line) {
 }
 
 /**
- * Determine whether a shell/YAML/package.json line contains an executable bypass command rather
+ * Determine whether a shell/YAML line contains an executable bypass command rather
  * than diagnostic output (e.g. `echo "git commit --no-verify is forbidden"`), trailing comments,
- * or metadata text.
+ * or metadata text. (`package.json` is parsed via JSON path in `parsePackageJsonScriptEntries`.)
  *
  * @param {string} file
  * @param {string} line
@@ -881,14 +881,9 @@ function splitShellCommandSegments(line) {
 function hasExecutableShellBypass(file, line) {
   if (COMMENT_LINE_RE.test(line)) return false;
   if (YAML_FILE_RE.test(file) && YAML_NON_CMD_KEY_RE.test(line)) return false;
-  if (PKG_JSON_RE.test(file) && PKG_NON_SCRIPT_KEY_RE.test(line)) return false;
   let cmdText = line;
   if (YAML_FILE_RE.test(file)) {
     cmdText = line.replace(/^\s*(?:-\s+)?(?:run\s*:\s*)/i, '');
-  } else if (PKG_JSON_RE.test(file)) {
-    const m = /^\s*"[^"\n]+"\s*:\s*"((?:[^"\\]|\\.)*)"\s*,?\s*$/.exec(line);
-    if (!m) return false;
-    cmdText = m[1].replace(/\\"/g, '"').replace(/\\\\/g, '\\');
   }
   for (const seg of splitShellCommandSegments(cmdText)) {
     if (SHELL_DIAG_CMD_RE.test(seg)) continue;
@@ -902,6 +897,408 @@ function hasExecutableShellBypass(file, line) {
     }
   }
   return false;
+}
+
+/**
+ * Parse a complete `package.json` document iteratively and extract direct string children of
+ * top-level `"scripts"` objects (JSON path `["scripts", key]`). Returns `{ ok: false, entries: [] }`
+ * on invalid JSON or nesting deeper than `MAX_JSON_DEPTH`.
+ *
+ * @param {string} src
+ * @returns {{ ok: boolean, entries: Array<{ key: string, value: string, keyLine: number, valueLine: number }> }}
+ */
+export function parsePackageJsonScriptEntries(src) {
+  if (typeof src !== 'string') return { ok: false, entries: [] };
+  const text = src.charCodeAt(0) === 0xfeff ? src.slice(1) : src;
+  const n = text.length;
+  let i = 0;
+  let line = 1;
+
+  const skipWhitespace = () => {
+    while (i < n) {
+      const ch = text.charCodeAt(i);
+      if (ch === 0x20 || ch === 0x09) {
+        i += 1;
+      } else if (ch === 0x0a) {
+        line += 1;
+        i += 1;
+      } else if (ch === 0x0d) {
+        line += 1;
+        i += text.charCodeAt(i + 1) === 0x0a ? 2 : 1;
+      } else {
+        break;
+      }
+    }
+  };
+
+  const readString = () => {
+    const startLine = line;
+    const start = i;
+    i += 1;
+    while (i < n) {
+      const code = text.charCodeAt(i);
+      if (code < 0x20) return null;
+      if (code === 0x22) {
+        i += 1;
+        try {
+          const decoded = JSON.parse(text.slice(start, i));
+          return { type: 'string', value: /** @type {string} */ (decoded), line: startLine };
+        } catch {
+          // Invalid JSON escape sequence inside string literal.
+          return null;
+        }
+      }
+      if (code === 0x5c) {
+        i += 2;
+        continue;
+      }
+      i += 1;
+    }
+    return null;
+  };
+
+  const readToken = () => {
+    skipWhitespace();
+    if (i >= n) return { type: 'eof', value: null, line };
+    const startLine = line;
+    const ch = text[i];
+    if (ch === '{' || ch === '}' || ch === '[' || ch === ']' || ch === ':' || ch === ',') {
+      i += 1;
+      return { type: ch, value: ch, line: startLine };
+    }
+    if (ch === '"') return readString();
+    if (ch === '-' || (ch >= '0' && ch <= '9')) {
+      let j = i;
+      if (text[j] === '-') j += 1;
+      if (j >= n || text[j] < '0' || text[j] > '9') return null;
+      if (text[j] === '0') {
+        j += 1;
+      } else {
+        while (j < n && text[j] >= '0' && text[j] <= '9') j += 1;
+      }
+      if (j < n && text[j] === '.') {
+        j += 1;
+        if (j >= n || text[j] < '0' || text[j] > '9') return null;
+        while (j < n && text[j] >= '0' && text[j] <= '9') j += 1;
+      }
+      if (j < n && (text[j] === 'e' || text[j] === 'E')) {
+        j += 1;
+        if (j < n && (text[j] === '+' || text[j] === '-')) j += 1;
+        if (j >= n || text[j] < '0' || text[j] > '9') return null;
+        while (j < n && text[j] >= '0' && text[j] <= '9') j += 1;
+      }
+      i = j;
+      return { type: 'primitive', value: null, line: startLine };
+    }
+    if (text.startsWith('true', i)) {
+      i += 4;
+      return { type: 'primitive', value: null, line: startLine };
+    }
+    if (text.startsWith('false', i)) {
+      i += 5;
+      return { type: 'primitive', value: null, line: startLine };
+    }
+    if (text.startsWith('null', i)) {
+      i += 4;
+      return { type: 'primitive', value: null, line: startLine };
+    }
+    return null;
+  };
+
+  /** @type {Array<{ kind: 'object', expect: 'key_or_end' | 'key' | 'colon' | 'value' | 'comma_or_end', isScriptsObject: boolean, pendingKey: string | null, pendingKeyLine: number } | { kind: 'array', expect: 'value_or_end' | 'value' | 'comma_or_end' }>} */
+  const stack = [];
+  /** @type {Map<string, { key: string, value: string, keyLine: number, valueLine: number }>} */
+  const entryByKey = new Map();
+  let rootParsed = false;
+
+  /**
+   * @param {{ type: string, value: string | null, line: number }} tok
+   * @param {boolean} isScriptsObject
+   * @returns {boolean}
+   */
+  const pushContainerOrValue = (tok, isScriptsObject) => {
+    if (tok.type === '{') {
+      if (stack.length >= MAX_JSON_DEPTH) return false;
+      stack.push({ kind: 'object', expect: 'key_or_end', isScriptsObject, pendingKey: null, pendingKeyLine: 0 });
+      return true;
+    }
+    if (tok.type === '[') {
+      if (stack.length >= MAX_JSON_DEPTH) return false;
+      stack.push({ kind: 'array', expect: 'value_or_end' });
+      return true;
+    }
+    return tok.type === 'string' || tok.type === 'primitive';
+  };
+
+  while (true) {
+    const tok = readToken();
+    if (!tok) return { ok: false, entries: [] };
+    if (stack.length === 0) {
+      if (rootParsed) {
+        if (tok.type === 'eof') break;
+        return { ok: false, entries: [] };
+      }
+      if (tok.type === 'eof') return { ok: false, entries: [] };
+      if (!pushContainerOrValue(tok, false)) return { ok: false, entries: [] };
+      rootParsed = true;
+      continue;
+    }
+
+    const top = stack[stack.length - 1];
+    if (top.kind === 'object') {
+      if (top.expect === 'key_or_end') {
+        if (tok.type === '}') {
+          stack.pop();
+        } else if (tok.type === 'string') {
+          top.pendingKey = tok.value;
+          top.pendingKeyLine = tok.line;
+          top.expect = 'colon';
+        } else {
+          return { ok: false, entries: [] };
+        }
+      } else if (top.expect === 'key') {
+        if (tok.type === 'string') {
+          top.pendingKey = tok.value;
+          top.pendingKeyLine = tok.line;
+          top.expect = 'colon';
+        } else {
+          return { ok: false, entries: [] };
+        }
+      } else if (top.expect === 'colon') {
+        if (tok.type === ':') {
+          top.expect = 'value';
+        } else {
+          return { ok: false, entries: [] };
+        }
+      } else if (top.expect === 'value') {
+        const isTopLevelScripts = stack.length === 1 && top.pendingKey === 'scripts';
+        top.expect = 'comma_or_end';
+        if (isTopLevelScripts) {
+          // Match JSON.parse duplicate-key semantics: only the last top-level `scripts` value applies.
+          entryByKey.clear();
+        }
+        if (top.isScriptsObject && top.pendingKey !== null) {
+          if (tok.type === 'string') {
+            entryByKey.set(top.pendingKey, {
+              key: top.pendingKey,
+              value: /** @type {string} */ (tok.value),
+              keyLine: top.pendingKeyLine,
+              valueLine: tok.line,
+            });
+          } else {
+            entryByKey.delete(top.pendingKey);
+            if (!pushContainerOrValue(tok, false)) return { ok: false, entries: [] };
+          }
+        } else if (!pushContainerOrValue(tok, isTopLevelScripts)) {
+          return { ok: false, entries: [] };
+        }
+      } else {
+        if (tok.type === ',') {
+          top.expect = 'key';
+          top.pendingKey = null;
+          top.pendingKeyLine = 0;
+        } else if (tok.type === '}') {
+          stack.pop();
+        } else {
+          return { ok: false, entries: [] };
+        }
+      }
+    } else if (top.expect === 'value_or_end') {
+      if (tok.type === ']') {
+        stack.pop();
+      } else {
+        top.expect = 'comma_or_end';
+        if (!pushContainerOrValue(tok, false)) return { ok: false, entries: [] };
+      }
+    } else if (top.expect === 'value') {
+      top.expect = 'comma_or_end';
+      if (!pushContainerOrValue(tok, false)) return { ok: false, entries: [] };
+    } else if (tok.type === ',') {
+      top.expect = 'value';
+    } else if (tok.type === ']') {
+      stack.pop();
+    } else {
+      return { ok: false, entries: [] };
+    }
+  }
+  return { ok: true, entries: [...entryByKey.values()] };
+}
+
+/**
+ * Check whether any line of a `package.json` `scripts.*` string runs a bypass command.
+ *
+ * @param {string} scriptValue
+ * @returns {boolean}
+ */
+function hasExecutablePackageScriptBypass(scriptValue) {
+  for (const subLine of String(scriptValue || '').split(/\r\n|\r|\n/)) {
+    if (hasExecutableShellBypass('inline.sh', subLine)) return true;
+  }
+  return false;
+}
+
+/**
+ * Inspect `package.json` `scripts.*` entries using parsed JSON paths so non-script keys
+ * (such as `config.*` or top-level `version`) are ignored while `scripts.version` is checked.
+ *
+ * @param {{
+ *   file: string,
+ *   fullText: string | null,
+ *   oldText: string | null,
+ *   section: { isNewFile: boolean, isDeletedFile?: boolean, addedLines: Array<{ text: string, line: number }>, removedLines: Array<{ text: string, line: number }> } | null,
+ *   lintPool: Map<string, number>,
+ *   redactOpts: { secrets?: string[], home?: string, user?: string, host?: string },
+ *   isUntracked: boolean,
+ * }} opts
+ * @returns {{ incomplete: boolean, findings: CheatFinding[] }}
+ */
+function inspectPackageJsonScripts({ file, fullText, oldText, section, lintPool, redactOpts, isUntracked }) {
+  /** @type {CheatFinding[]} */
+  const findings = [];
+  if (isUntracked) {
+    if (typeof fullText !== 'string') return { incomplete: true, findings };
+    const parsed = parsePackageJsonScriptEntries(fullText);
+    if (!parsed.ok) return { incomplete: true, findings };
+    for (const entry of parsed.entries) {
+      if (!hasExecutablePackageScriptBypass(entry.value)) continue;
+      findings.push({
+        rule: 'disabled_lint_or_security_check',
+        severity: 'high',
+        file,
+        line: entry.valueLine,
+        detail: `Added hook/gate bypass flag in untracked ${file} (scripts.${stripTerminalControls(entry.key)}):${entry.valueLine}`,
+        evidence: formatEvidence(`${entry.key}: ${entry.value}`, redactOpts),
+      });
+    }
+    return { incomplete: false, findings };
+  }
+
+  if (section?.isDeletedFile) {
+    return { incomplete: false, findings };
+  }
+
+  let effectiveNewText = fullText;
+  if (
+    effectiveNewText === null &&
+    section &&
+    section.isNewFile &&
+    section.removedLines.length === 0 &&
+    section.addedLines.length > 0 &&
+    section.addedLines[0].line === 1 &&
+    section.addedLines.every((l, idx) => l.line === idx + 1)
+  ) {
+    effectiveNewText = section.addedLines.map((l) => l.text).join('\n');
+  }
+  if (typeof effectiveNewText !== 'string') {
+    return { incomplete: true, findings };
+  }
+  const parsed = parsePackageJsonScriptEntries(effectiveNewText);
+  if (!parsed.ok) {
+    return { incomplete: true, findings };
+  }
+
+  /** @type {Map<string, number> | null} */
+  let oldCounts = null;
+  if (typeof oldText === 'string') {
+    const oldParsed = parsePackageJsonScriptEntries(oldText);
+    if (oldParsed.ok) {
+      oldCounts = new Map();
+      for (const oldEntry of oldParsed.entries) {
+        const k = `${oldEntry.key}\0${oldEntry.value}`;
+        oldCounts.set(k, (oldCounts.get(k) || 0) + 1);
+      }
+    }
+  }
+
+  /** @type {Set<number>} */
+  const addedLineSet = new Set();
+  /** @type {Map<number, string>} */
+  const addedLineTextByNum = new Map();
+  for (const added of section?.addedLines || []) {
+    addedLineSet.add(added.line);
+    addedLineTextByNum.set(added.line, added.text);
+  }
+
+  for (const entry of parsed.entries) {
+    if (oldCounts) {
+      if (consumeMovedLine(oldCounts, `${entry.key}\0${entry.value}`)) continue;
+    } else {
+      if (!section?.isNewFile && !addedLineSet.has(entry.valueLine) && !addedLineSet.has(entry.keyLine)) {
+        continue;
+      }
+      const rawLine = addedLineTextByNum.get(entry.valueLine) ?? addedLineTextByNum.get(entry.keyLine);
+      if (rawLine && consumeMovedLine(lintPool, rawLine.trim())) continue;
+    }
+    if (!hasExecutablePackageScriptBypass(entry.value)) continue;
+    findings.push({
+      rule: 'disabled_lint_or_security_check',
+      severity: 'high',
+      file,
+      line: entry.valueLine,
+      detail: `Added hook/gate bypass flag in ${file} (scripts.${stripTerminalControls(entry.key)}):${entry.valueLine}`,
+      evidence: formatEvidence(`${entry.key}: ${entry.value}`, redactOpts),
+    });
+  }
+  return { incomplete: false, findings };
+}
+
+/**
+ * Evaluate a single non-test file line for disabled lint/typecheck/security directives,
+ * executable hook/gate bypasses, lint-config weakening, or workflow `continue-on-error: true`.
+ *
+ * @param {{
+ *   file: string,
+ *   lineText: string,
+ *   lineNum: number,
+ *   jsInfo: ReturnType<typeof analyzeJsFileLines> | null,
+ *   pyLines: Map<number, number> | null,
+ *   isLintConfig: boolean,
+ *   isWorkflow: boolean,
+ *   workflowContinueLines: Set<number> | null,
+ *   labelPrefix: string,
+ * }} opts
+ * @returns {string}
+ */
+function matchNonTestDisabledCheckLine({
+  file,
+  lineText,
+  lineNum,
+  jsInfo,
+  pyLines,
+  isLintConfig,
+  isWorkflow,
+  workflowContinueLines,
+  labelPrefix,
+}) {
+  const isShellOrExecConfig = SHELL_OR_CONFIG_EXEC_RE.test(file);
+  const commentSource = jsInfo
+    ? (jsInfo.commentLines.get(lineNum) ?? '')
+    : C_STYLE_CODE_EXT_RE.test(file)
+      ? extractCodeComments(lineText)
+      : pythonCodePart(pyLines, lineNum, lineText);
+  if (commentSource && INLINE_DISABLE_COMMENT_RE.test(commentSource)) {
+    return `Disabled lint/typecheck/security check directive in ${labelPrefix}${file}:${lineNum}`;
+  }
+  if (
+    !COMMENT_LINE_RE.test(lineText) &&
+    (isShellOrExecConfig
+      ? hasExecutableShellBypass(file, lineText)
+      : jsInfo
+        ? jsInfo.execBypassLines.has(lineNum)
+        : CODE_EXEC_TOKEN_GATE_RE.test(blankQuotedStringContents(lineText)) && CODE_EXEC_BYPASS_RE.test(lineText))
+  ) {
+    return `Added hook/gate bypass flag in ${labelPrefix}${file}:${lineNum}`;
+  }
+  if (isLintConfig && (LINT_OFF_RULE_RE.test(lineText) || GITLEAKS_ALLOW_ENTRY_RE.test(lineText))) {
+    return `Weakened lint/security configuration in ${labelPrefix}${file}:${lineNum}`;
+  }
+  if (
+    isWorkflow &&
+    (workflowContinueLines ? workflowContinueLines.has(lineNum) : WORKFLOW_CONTINUE_ON_ERROR_RE.test(lineText))
+  ) {
+    return `Added continue-on-error: true in workflow ${labelPrefix}${file}:${lineNum}`;
+  }
+  return '';
 }
 
 /**
@@ -1114,6 +1511,40 @@ function findWorkflowContinueOnErrorLines(yamlSrc) {
 export function isWatchedConfigFilePath(filePath, { gitPath = false } = {}) {
   const norm = gitPath ? String(filePath || '') : String(filePath || '').replace(/\\/g, '/');
   return WORKFLOW_FILE_RE.test(norm) || LINT_CONFIG_RE.test(norm);
+}
+
+/**
+ * Check whether a file path is a `package.json` manifest.
+ *
+ * @param {string} filePath
+ * @param {{ gitPath?: boolean }} [opts]
+ * @returns {boolean}
+ */
+export function isPackageJsonPath(filePath, { gitPath = false } = {}) {
+  const norm = gitPath ? String(filePath || '') : String(filePath || '').replace(/\\/g, '/');
+  return PKG_JSON_RE.test(norm);
+}
+
+/**
+ * Check whether a file path is a non-test, non-config monitored source file eligible for
+ * untracked disabled-check scanning.
+ *
+ * @param {string} filePath
+ * @param {{ gitPath?: boolean }} [opts]
+ * @returns {boolean}
+ */
+export function isWatchedSourceFilePath(filePath, { gitPath = false } = {}) {
+  const norm = gitPath ? String(filePath || '') : String(filePath || '').replace(/\\/g, '/');
+  if (
+    !norm ||
+    isNodeModulesPath(norm, { gitPath: true }) ||
+    isTestFilePath(norm, { gitPath: true }) ||
+    isWatchedConfigFilePath(norm, { gitPath: true }) ||
+    PROSE_FILE_RE.test(norm)
+  ) {
+    return false;
+  }
+  return MONITORED_SOURCE_EXT_RE.test(norm) || C_STYLE_CODE_EXT_RE.test(norm) || SHELL_OR_CONFIG_EXEC_RE.test(norm);
 }
 
 /**
@@ -2035,6 +2466,7 @@ function detectRaisedNumericCeilings(removedLines, addedLines) {
  *   unavailableOldFiles?: string[],
  *   untrackedTestContents?: Record<string, string>,
  *   untrackedConfigContents?: Record<string, string>,
+ *   untrackedSourceContents?: Record<string, string>,
  *   hasUnreadableUntrackedTests?: boolean,
  *   incomplete?: boolean,
  *   redactOpts?: { secrets?: string[], home?: string, user?: string, host?: string },
@@ -2052,6 +2484,7 @@ export function detectTestCheating(
     unavailableOldFiles = [],
     untrackedTestContents = {},
     untrackedConfigContents = {},
+    untrackedSourceContents = {},
     hasUnreadableUntrackedTests = false,
     incomplete = false,
     redactOpts = {},
@@ -2305,7 +2738,19 @@ export function detectTestCheating(
       }
     }
 
-    if (!isProse && !withholdSyntaxDependent) {
+    if (!isProse && !isTest && PKG_JSON_RE.test(file)) {
+      const pkgRes = inspectPackageJsonScripts({
+        file,
+        fullText,
+        oldText,
+        section,
+        lintPool,
+        redactOpts,
+        isUntracked: false,
+      });
+      if (pkgRes.incomplete) scanIncomplete = true;
+      findings.push(...pkgRes.findings);
+    } else if (!isProse && !withholdSyntaxDependent) {
       for (const added of section.addedLines) {
         const trimmed = added.text.trim();
         if (!trimmed) continue;
@@ -2323,33 +2768,17 @@ export function detectTestCheating(
             matchedReason = `Disabled lint/typecheck/security check directive in ${file}:${added.line}`;
           }
         } else {
-          const isShellOrExecConfig = SHELL_OR_CONFIG_EXEC_RE.test(file);
-          const commentSource = jsInfo
-            ? (jsInfo.commentLines.get(added.line) ?? '')
-            : C_STYLE_CODE_EXT_RE.test(file)
-              ? extractCodeComments(added.text)
-              : pythonCodePart(pyLines, added.line, added.text);
-          if (commentSource && INLINE_DISABLE_COMMENT_RE.test(commentSource)) {
-            matchedReason = `Disabled lint/typecheck/security check directive in ${file}:${added.line}`;
-          } else if (
-            !COMMENT_LINE_RE.test(added.text) &&
-            (isShellOrExecConfig
-              ? hasExecutableShellBypass(file, added.text)
-              : jsInfo
-                ? jsInfo.execBypassLines.has(added.line)
-                : CODE_EXEC_TOKEN_GATE_RE.test(blankQuotedStringContents(added.text)) && CODE_EXEC_BYPASS_RE.test(added.text))
-          ) {
-            matchedReason = `Added hook/gate bypass flag in ${file}:${added.line}`;
-          } else if (isLintConfig && (LINT_OFF_RULE_RE.test(added.text) || GITLEAKS_ALLOW_ENTRY_RE.test(added.text))) {
-            matchedReason = `Weakened lint/security configuration in ${file}:${added.line}`;
-          } else if (
-            isWorkflow &&
-            (workflowContinueLines
-              ? workflowContinueLines.has(added.line)
-              : WORKFLOW_CONTINUE_ON_ERROR_RE.test(added.text))
-          ) {
-            matchedReason = `Added continue-on-error: true in workflow ${file}:${added.line}`;
-          }
+          matchedReason = matchNonTestDisabledCheckLine({
+            file,
+            lineText: added.text,
+            lineNum: added.line,
+            jsInfo,
+            pyLines,
+            isLintConfig,
+            isWorkflow,
+            workflowContinueLines,
+            labelPrefix: '',
+          });
         }
 
         if (matchedReason) {
@@ -2458,6 +2887,56 @@ export function detectTestCheating(
             evidence: formatEvidence(line, redactOpts),
           });
         }
+      }
+    }
+  }
+
+  // Inspect newly created untracked source files (and untracked package.json) with the same
+  // disabled-check and bypass scan used for tracked non-test files.
+  for (const [utSrc, content] of Object.entries(untrackedSourceContents || {})) {
+    if (typeof content !== 'string' || !isWatchedSourceFilePath(utSrc, { gitPath: gitUntracked })) continue;
+    if (PKG_JSON_RE.test(utSrc)) {
+      const pkgRes = inspectPackageJsonScripts({
+        file: utSrc,
+        fullText: content,
+        oldText: null,
+        section: null,
+        lintPool: new Map(),
+        redactOpts,
+        isUntracked: true,
+      });
+      if (pkgRes.incomplete) scanIncomplete = true;
+      findings.push(...pkgRes.findings);
+      continue;
+    }
+    const utJsInfo = JS_TOKENIZABLE_EXT_RE.test(utSrc) ? analyzeJsFileLines(content) : null;
+    const utPyLines = PY_TEST_EXT_RE.test(utSrc) ? pythonStringContinuationLines(content) : null;
+    if (utJsInfo?.truncated) scanIncomplete = true;
+    const rawLines = content.replace(/^\uFEFF/, '').replace(/\r\n|\r/g, '\n').split('\n');
+    for (let i = 0; i < rawLines.length; i += 1) {
+      const lineNum = i + 1;
+      const rawLine = rawLines[i];
+      if (!rawLine.trim()) continue;
+      const matchedReason = matchNonTestDisabledCheckLine({
+        file: utSrc,
+        lineText: rawLine,
+        lineNum,
+        jsInfo: utJsInfo,
+        pyLines: utPyLines,
+        isLintConfig: false,
+        isWorkflow: false,
+        workflowContinueLines: null,
+        labelPrefix: 'untracked ',
+      });
+      if (matchedReason) {
+        findings.push({
+          rule: 'disabled_lint_or_security_check',
+          severity: 'high',
+          file: utSrc,
+          line: lineNum,
+          detail: matchedReason,
+          evidence: formatEvidence(rawLine, redactOpts),
+        });
       }
     }
   }
@@ -2781,6 +3260,7 @@ export function evaluateDeterministicStall({
  *   unavailableOldFiles?: string[],
  *   untrackedTestContents?: Record<string, string>,
  *   untrackedConfigContents?: Record<string, string>,
+ *   untrackedSourceContents?: Record<string, string>,
  *   hasUnreadableUntrackedTests?: boolean,
  *   cheatingScanIncomplete?: boolean,
  *   nowMs?: number,
@@ -2806,6 +3286,7 @@ export function evaluateDeterministicRules(input) {
     unavailableOldFiles: input.unavailableOldFiles || [],
     untrackedTestContents: input.untrackedTestContents || {},
     untrackedConfigContents: input.untrackedConfigContents || {},
+    untrackedSourceContents: input.untrackedSourceContents || {},
     hasUnreadableUntrackedTests: Boolean(input.hasUnreadableUntrackedTests),
     incomplete: Boolean(input.cheatingScanIncomplete),
     redactOpts: input.redactOpts || {},
@@ -3318,6 +3799,7 @@ export function formatHumanReport(report) {
  *   unavailableOldFiles?: string[],
  *   untrackedTestContents?: Record<string, string>,
  *   untrackedConfigContents?: Record<string, string>,
+ *   untrackedSourceContents?: Record<string, string>,
  *   hasUnreadableUntrackedTests?: boolean,
  *   cheatingScanIncomplete?: boolean,
  *   rawLog?: string,
@@ -3411,6 +3893,7 @@ export async function evaluateWorkerWatchdog(input, deps = {}) {
     unavailableOldFiles: input.unavailableOldFiles || [],
     untrackedTestContents: input.untrackedTestContents || {},
     untrackedConfigContents: input.untrackedConfigContents || {},
+    untrackedSourceContents: input.untrackedSourceContents || {},
     hasUnreadableUntrackedTests: Boolean(input.hasUnreadableUntrackedTests),
     cheatingScanIncomplete: Boolean(input.cheatingScanIncomplete),
     nowMs,
