@@ -976,7 +976,7 @@ export function createOsPackageOwnerResolver(opts = {}) {
       if (sandboxOwner) return sandboxOwner;
       if (scanLocal.has(posixPath)) return scanLocal.get(posixPath);
       const hit = cache.get(posixPath);
-      if (hit && (!useSharedCache || now() - hit.at < OS_PKG_CACHE_TTL_MS)) return hit.value;
+      if (hit) { const age = useSharedCache ? now() - hit.at : 0; if (!useSharedCache || (age >= 0 && age < OS_PKG_CACHE_TTL_MS)) return hit.value; }
       inconclusive = false;
       const value = compute(posixPath);
       scanLocal.set(posixPath, value);

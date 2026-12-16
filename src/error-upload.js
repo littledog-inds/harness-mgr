@@ -226,7 +226,11 @@ export async function refreshErrorStatuses(entries, opts = {}) {
   const out = { checked: 0, failed: 0, skipped: 0, offline: false, ghMissing: false, entries: list };
   const linked = list.filter((e) => e.issueNumber);
   const due = linked
-    .filter((e) => opts.force || !e.lastCheckedAt || now - Date.parse(e.lastCheckedAt) >= ttl)
+    .filter((e) => {
+      if (opts.force || !e.lastCheckedAt) return true;
+      const age = now - Date.parse(e.lastCheckedAt);
+      return !Number.isFinite(age) || age < 0 || age >= ttl;
+    })
     .sort((a, b) => (Date.parse(a.lastCheckedAt || '') || 0) - (Date.parse(b.lastCheckedAt || '') || 0))
     .slice(0, MAX_REFRESH_PER_RUN);
   out.skipped = linked.length - due.length;
