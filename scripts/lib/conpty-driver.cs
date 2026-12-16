@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Reflection;
@@ -13,7 +14,6 @@ internal static class HmConPtyDriver
 {
     private const uint EXTENDED_STARTUPINFO_PRESENT = 0x00080000;
     private const int STARTF_USESTDHANDLES = 0x00000100;
-    private const uint INFINITE = 0xFFFFFFFF;
     private const uint WAIT_OBJECT_0 = 0x00000000;
     private const int STD_INPUT_HANDLE = -10;
     private const int STD_OUTPUT_HANDLE = -11;
@@ -32,25 +32,6 @@ internal static class HmConPtyDriver
     {
         public short X;
         public short Y;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct SMALL_RECT
-    {
-        public short Left;
-        public short Top;
-        public short Right;
-        public short Bottom;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct CONSOLE_SCREEN_BUFFER_INFO
-    {
-        public COORD dwSize;
-        public COORD dwCursorPosition;
-        public ushort wAttributes;
-        public SMALL_RECT srWindow;
-        public COORD dwMaximumWindowSize;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -149,21 +130,6 @@ internal static class HmConPtyDriver
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern void DeleteProcThreadAttributeList(IntPtr lpAttributeList);
 
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool CreateProcessW(
-        string lpApplicationName,
-        StringBuilder lpCommandLine,
-        IntPtr lpProcessAttributes,
-        IntPtr lpThreadAttributes,
-        [MarshalAs(UnmanagedType.Bool)] bool bInheritHandles,
-        uint dwCreationFlags,
-        IntPtr lpEnvironment,
-        string lpCurrentDirectory,
-        ref STARTUPINFO lpStartupInfo,
-        out PROCESS_INFORMATION lpProcessInformation
-    );
-
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, EntryPoint = "CreateProcessW")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool CreateProcessExW(
@@ -221,12 +187,85 @@ internal static class HmConPtyDriver
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetConsoleMode(IntPtr hConsoleHandle, out uint lpMode);
 
-    [DllImport("kernel32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool GetConsoleScreenBufferInfo(
-        IntPtr hConsoleOutput,
-        out CONSOLE_SCREEN_BUFFER_INFO lpConsoleScreenBufferInfo
-    );
+    private static bool TryGetConsoleMode(IntPtr hConsoleHandle, out uint mode)
+    {
+        return GetConsoleMode(hConsoleHandle, out mode);
+    }
+
+    private static void SafeCloseHandle(ref IntPtr handle)
+    {
+        if (handle != IntPtr.Zero)
+        {
+            CloseHandle(handle);
+            handle = IntPtr.Zero;
+        }
+    }
+
+    private static void SafeClosePseudoConsole(ref IntPtr hPC)
+    {
+        if (hPC != IntPtr.Zero)
+        {
+            ClosePseudoConsole(hPC);
+            hPC = IntPtr.Zero;
+        }
+    }
+
+    private static bool TryResizePseudoConsole(IntPtr hPC, int cols, int rows)
+    {
+        COORD size = new COORD();
+        size.X = (short)cols;
+        size.Y = (short)rows;
+        return ResizePseudoConsole(hPC, size) == 0;
+    }
+
+    private static bool WaitForProcessExit(IntPtr hProcess, uint timeoutMs)
+    {
+        return WaitForSingleObject(hProcess, timeoutMs) == WAIT_OBJECT_0;
+    }
+
+    private static void SafeTerminateProcess(IntPtr hProcess, uint exitCode)
+    {
+        if (hProcess != IntPtr.Zero)
+        {
+            TerminateProcess(hProcess, exitCode);
+        }
+    }
+
+    private static bool TryGetWindowSize(out int width, out int height)
+    {
+        try
+        {
+            int w = Console.WindowWidth;
+            int h = Console.WindowHeight;
+            if (w > 0 && h > 0)
+            {
+                width = w;
+                height = h;
+                return true;
+            }
+            width = 0;
+            height = 0;
+            return false;
+        }
+        catch (IOException)
+        {
+            width = 0;
+            height = 0;
+            return false;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            width = 0;
+            height = 0;
+            return false;
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            width = 0;
+            height = 0;
+            return false;
+        }
+    }
 
     private static bool TryGetCursorVisible(out bool visible)
     {
@@ -597,50 +636,27 @@ internal static class HmConPtyDriver
 
         uint initialInMode = 0;
         uint initialOutMode = 0;
-        bool hasInitialIn = GetConsoleMode(hStdIn, out initialInMode);
-        bool hasInitialOut = GetConsoleMode(hStdOut, out initialOutMode);
+        bool hasInitialIn = TryGetConsoleMode(hStdIn, out initialInMode);
+        bool hasInitialOut = TryGetConsoleMode(hStdOut, out initialOutMode);
 
         bool initialCursorVisible;
         bool hasInitialCursor = TryGetCursorVisible(out initialCursorVisible);
 
-        CONSOLE_SCREEN_BUFFER_INFO initialSb = new CONSOLE_SCREEN_BUFFER_INFO();
-        bool hasInitialSb = GetConsoleScreenBufferInfo(hStdOut, out initialSb);
-        int initialWidth = hasInitialSb ? (initialSb.srWindow.Right - initialSb.srWindow.Left + 1) : 0;
-        int initialHeight = hasInitialSb ? (initialSb.srWindow.Bottom - initialSb.srWindow.Top + 1) : 0;
+        int initialWidth;
+        int initialHeight;
+        TryGetWindowSize(out initialWidth, out initialHeight);
 
-        StringBuilder cmdLine = new StringBuilder();
-        cmdLine.Append(QuoteWindowsArg(targetExe));
+        StringBuilder argsLine = new StringBuilder();
         for (int i = 0; i < targetArgs.Count; i++)
         {
-            cmdLine.Append(' ');
-            cmdLine.Append(QuoteWindowsArg(targetArgs[i]));
+            if (i > 0) argsLine.Append(' ');
+            argsLine.Append(QuoteWindowsArg(targetArgs[i]));
         }
 
-        STARTUPINFO si = new STARTUPINFO();
-        si.cb = Marshal.SizeOf(typeof(STARTUPINFO));
-        PROCESS_INFORMATION pi = new PROCESS_INFORMATION();
-
-        if (!CreateProcessW(
-            targetExe,
-            cmdLine,
-            IntPtr.Zero,
-            IntPtr.Zero,
-            true,
-            0,
-            IntPtr.Zero,
-            null,
-            ref si,
-            out pi
-        ))
-        {
-            int err = Marshal.GetLastWin32Error();
-            File.WriteAllText(
-                probeOutPath,
-                "{\"ok\":false,\"error\":" + JsonEscape("CreateProcessW failed: " + err) + "}",
-                new UTF8Encoding(false)
-            );
-            return 1;
-        }
+        ProcessStartInfo psi = new ProcessStartInfo();
+        psi.FileName = targetExe;
+        psi.Arguments = argsLine.ToString();
+        psi.UseShellExecute = false;
 
         bool sawRawMode = false;
         bool sawProcessedInputOff = false;
@@ -657,7 +673,38 @@ internal static class HmConPtyDriver
             observedSizes.Add(s0);
         }
 
-        uint exitCode = 1;
+        Process proc = null;
+        string launchError = null;
+        try
+        {
+            proc = Process.Start(psi);
+            if (proc == null) launchError = "Process.Start returned null";
+        }
+        catch (Win32Exception ex)
+        {
+            launchError = "Process.Start failed (" + ex.NativeErrorCode + "): " + ex.Message;
+        }
+        catch (InvalidOperationException ex)
+        {
+            launchError = "Process.Start failed: " + ex.Message;
+        }
+        catch (IOException ex)
+        {
+            launchError = "Process.Start failed: " + ex.Message;
+        }
+
+        if (proc == null)
+        {
+            File.WriteAllText(
+                probeOutPath,
+                "{\"ok\":false,\"error\":" + JsonEscape(launchError ?? "Process.Start failed") + "}",
+                new UTF8Encoding(false)
+            );
+            return 1;
+        }
+
+        int exitCode = 1;
+        using (proc)
         using (ManualResetEvent stopPoll = new ManualResetEvent(false))
         {
             Thread pollThread = new Thread(delegate()
@@ -665,7 +712,7 @@ internal static class HmConPtyDriver
                 while (!stopPoll.WaitOne(10))
                 {
                     uint curIn;
-                    if (GetConsoleMode(hStdIn, out curIn))
+                    if (TryGetConsoleMode(hStdIn, out curIn))
                     {
                         bool lineOff = (curIn & ENABLE_LINE_INPUT) == 0;
                         bool echoOff = (curIn & ENABLE_ECHO_INPUT) == 0;
@@ -679,23 +726,19 @@ internal static class HmConPtyDriver
                         if ((curIn & ENABLE_WINDOW_INPUT) != 0) sawWindowInputOn = true;
                     }
                     uint curOut;
-                    if (GetConsoleMode(hStdOut, out curOut) && (curOut & ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0)
+                    if (TryGetConsoleMode(hStdOut, out curOut) && (curOut & ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0)
                     {
                         sawVtOutputOn = true;
                     }
-                    CONSOLE_SCREEN_BUFFER_INFO sb;
-                    if (GetConsoleScreenBufferInfo(hStdOut, out sb))
+                    int w;
+                    int h;
+                    if (TryGetWindowSize(out w, out h))
                     {
-                        int w = sb.srWindow.Right - sb.srWindow.Left + 1;
-                        int h = sb.srWindow.Bottom - sb.srWindow.Top + 1;
-                        if (w > 0 && h > 0)
+                        string key = w + "x" + h;
+                        if (!seenSizes.ContainsKey(key))
                         {
-                            string key = w + "x" + h;
-                            if (!seenSizes.ContainsKey(key))
-                            {
-                                seenSizes[key] = true;
-                                observedSizes.Add(key);
-                            }
+                            seenSizes[key] = true;
+                            observedSizes.Add(key);
                         }
                     }
                 }
@@ -705,35 +748,32 @@ internal static class HmConPtyDriver
 
             try
             {
-                WaitForSingleObject(pi.hProcess, INFINITE);
-                GetExitCodeProcess(pi.hProcess, out exitCode);
+                proc.WaitForExit();
+                exitCode = proc.ExitCode;
             }
             finally
             {
                 stopPoll.Set();
                 pollThread.Join(1500);
-                if (pi.hThread != IntPtr.Zero) CloseHandle(pi.hThread);
-                if (pi.hProcess != IntPtr.Zero) CloseHandle(pi.hProcess);
             }
         }
 
         uint afterInMode = 0;
         uint afterOutMode = 0;
-        bool hasAfterIn = GetConsoleMode(hStdIn, out afterInMode);
-        bool hasAfterOut = GetConsoleMode(hStdOut, out afterOutMode);
+        bool hasAfterIn = TryGetConsoleMode(hStdIn, out afterInMode);
+        bool hasAfterOut = TryGetConsoleMode(hStdOut, out afterOutMode);
 
         bool afterCursorVisible;
         bool hasAfterCursor = TryGetCursorVisible(out afterCursorVisible);
 
-        CONSOLE_SCREEN_BUFFER_INFO afterSb = new CONSOLE_SCREEN_BUFFER_INFO();
-        bool hasAfterSb = GetConsoleScreenBufferInfo(hStdOut, out afterSb);
-        int afterWidth = hasAfterSb ? (afterSb.srWindow.Right - afterSb.srWindow.Left + 1) : 0;
-        int afterHeight = hasAfterSb ? (afterSb.srWindow.Bottom - afterSb.srWindow.Top + 1) : 0;
+        int afterWidth;
+        int afterHeight;
+        TryGetWindowSize(out afterWidth, out afterHeight);
 
         StringBuilder json = new StringBuilder();
         json.Append('{');
         json.Append("\"ok\":true,");
-        json.Append("\"targetExitCode\":").Append(unchecked((int)exitCode)).Append(',');
+        json.Append("\"targetExitCode\":").Append(exitCode).Append(',');
         json.Append("\"hasInitialInputMode\":").Append(hasInitialIn ? "true" : "false").Append(',');
         json.Append("\"hasInitialOutputMode\":").Append(hasInitialOut ? "true" : "false").Append(',');
         json.Append("\"hasAfterInputMode\":").Append(hasAfterIn ? "true" : "false").Append(',');
@@ -763,7 +803,7 @@ internal static class HmConPtyDriver
         json.Append("]}");
 
         File.WriteAllText(probeOutPath, json.ToString(), new UTF8Encoding(false));
-        return unchecked((int)exitCode);
+        return exitCode;
     }
 
     private static bool WritePipeAll(IntPtr hWrite, byte[] data)
@@ -800,7 +840,7 @@ internal static class HmConPtyDriver
         while (sw.ElapsedMilliseconds < timeoutMs)
         {
             if (predicate()) return true;
-            if (WaitForSingleObject(hProcess, 0) == WAIT_OBJECT_0)
+            if (WaitForProcessExit(hProcess, 0))
             {
                 return predicate();
             }
@@ -912,10 +952,8 @@ internal static class HmConPtyDriver
                 }
 
                 // Close ConPTY-side pipe ends in host so EOF propagates on ClosePseudoConsole.
-                CloseHandle(hInRead);
-                hInRead = IntPtr.Zero;
-                CloseHandle(hOutWrite);
-                hOutWrite = IntPtr.Zero;
+                SafeCloseHandle(ref hInRead);
+                SafeCloseHandle(ref hOutWrite);
 
                 IntPtr attrSize = IntPtr.Zero;
                 InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref attrSize);
@@ -1003,7 +1041,7 @@ internal static class HmConPtyDriver
                     string[] parts = steps[idx].Split('|');
                     string stype = parts[0];
 
-                    if (WaitForSingleObject(pi.hProcess, 0) == WAIT_OBJECT_0 && stype != "exit_wait")
+                    if (WaitForProcessExit(pi.hProcess, 0) && stype != "exit_wait")
                     {
                         stepResultsJson.Add("{\"index\":" + idx + ",\"type\":" + JsonEscape(stype) + ",\"ok\":false,\"error\":\"process exited early\"}");
                         break;
@@ -1028,15 +1066,12 @@ internal static class HmConPtyDriver
                         int cols = int.Parse(parts[1]);
                         int rows = int.Parse(parts[2]);
                         int minLen = parts.Length > 3 ? int.Parse(parts[3]) : Math.Max(40, cols - 10);
-                        COORD next = new COORD();
-                        next.X = (short)cols;
-                        next.Y = (short)rows;
-                        int rHr = ResizePseudoConsole(hPC, next);
+                        bool resized = TryResizePseudoConsole(hPC, cols, rows);
                         lock (sync)
                         {
                             screen.Resize(cols, rows);
                         }
-                        bool ok = (rHr == 0) && WaitUntil(stepTimeoutMs, delegate()
+                        bool ok = resized && WaitUntil(stepTimeoutMs, delegate()
                         {
                             lock (sync)
                             {
@@ -1068,10 +1103,7 @@ internal static class HmConPtyDriver
                             if (dims.Length != 2) continue;
                             int c = int.Parse(dims[0]);
                             int r = int.Parse(dims[1]);
-                            COORD sz = new COORD();
-                            sz.X = (short)c;
-                            sz.Y = (short)r;
-                            ResizePseudoConsole(hPC, sz);
+                            TryResizePseudoConsole(hPC, c, r);
                             lock (sync) { screen.Resize(c, r); }
                             applied++;
                             Thread.Sleep(Math.Max(10, delayMs));
@@ -1079,14 +1111,11 @@ internal static class HmConPtyDriver
                             {
                                 if (screen.HasText("Too small")) sawTooSmall = true;
                             }
-                            if (WaitForSingleObject(pi.hProcess, 0) == WAIT_OBJECT_0) break;
+                            if (WaitForProcessExit(pi.hProcess, 0)) break;
                         }
-                        COORD fin = new COORD();
-                        fin.X = (short)finalCols;
-                        fin.Y = (short)finalRows;
-                        int fHr = ResizePseudoConsole(hPC, fin);
+                        bool finalResized = TryResizePseudoConsole(hPC, finalCols, finalRows);
                         lock (sync) { screen.Resize(finalCols, finalRows); }
-                        bool ok = (fHr == 0) && WaitUntil(stepTimeoutMs, delegate()
+                        bool ok = finalResized && WaitUntil(stepTimeoutMs, delegate()
                         {
                             lock (sync)
                             {
@@ -1149,7 +1178,7 @@ internal static class HmConPtyDriver
                     {
                         int waitMs = parts.Length > 1 ? int.Parse(parts[1]) : 150;
                         Thread.Sleep(Math.Max(0, waitMs));
-                        bool ok = WaitForSingleObject(pi.hProcess, 0) != WAIT_OBJECT_0;
+                        bool ok = !WaitForProcessExit(pi.hProcess, 0);
                         stepResultsJson.Add("{\"index\":" + idx + ",\"type\":\"assert_alive\",\"ok\":" + (ok ? "true" : "false") + "}");
                     }
                     else if (stype == "exit_wait")
@@ -1162,20 +1191,15 @@ internal static class HmConPtyDriver
                     }
                 }
 
-                uint waitRes = WaitForSingleObject(pi.hProcess, (uint)stepTimeoutMs);
-                if (waitRes != WAIT_OBJECT_0)
+                if (!WaitForProcessExit(pi.hProcess, (uint)stepTimeoutMs))
                 {
                     timedOut = true;
-                    TerminateProcess(pi.hProcess, 1);
-                    WaitForSingleObject(pi.hProcess, 3000);
+                    SafeTerminateProcess(pi.hProcess, 1);
+                    WaitForProcessExit(pi.hProcess, 3000);
                 }
                 GetExitCodeProcess(pi.hProcess, out exitCode);
 
-                if (hPC != IntPtr.Zero)
-                {
-                    ClosePseudoConsole(hPC);
-                    hPC = IntPtr.Zero;
-                }
+                SafeClosePseudoConsole(ref hPC);
                 if (readerThread != null)
                 {
                     readerThread.Join(2500);
@@ -1185,14 +1209,14 @@ internal static class HmConPtyDriver
             {
                 if (pi.hProcess != IntPtr.Zero)
                 {
-                    if (WaitForSingleObject(pi.hProcess, 0) != WAIT_OBJECT_0)
+                    if (!WaitForProcessExit(pi.hProcess, 0))
                     {
-                        TerminateProcess(pi.hProcess, 1);
+                        SafeTerminateProcess(pi.hProcess, 1);
                     }
-                    CloseHandle(pi.hProcess);
+                    SafeCloseHandle(ref pi.hProcess);
                 }
-                if (pi.hThread != IntPtr.Zero) CloseHandle(pi.hThread);
-                if (hPC != IntPtr.Zero) ClosePseudoConsole(hPC);
+                SafeCloseHandle(ref pi.hThread);
+                SafeClosePseudoConsole(ref hPC);
                 if (readerThread != null && readerThread.IsAlive) readerThread.Join(1000);
                 lock (sync)
                 {
@@ -1200,10 +1224,10 @@ internal static class HmConPtyDriver
                 }
                 if (attrInitialized) DeleteProcThreadAttributeList(attrList);
                 if (attrList != IntPtr.Zero) Marshal.FreeHGlobal(attrList);
-                if (hInRead != IntPtr.Zero) CloseHandle(hInRead);
-                if (hInWrite != IntPtr.Zero) CloseHandle(hInWrite);
-                if (hOutRead != IntPtr.Zero) CloseHandle(hOutRead);
-                if (hOutWrite != IntPtr.Zero) CloseHandle(hOutWrite);
+                SafeCloseHandle(ref hInRead);
+                SafeCloseHandle(ref hInWrite);
+                SafeCloseHandle(ref hOutRead);
+                SafeCloseHandle(ref hOutWrite);
             }
 
             lock (sync)
