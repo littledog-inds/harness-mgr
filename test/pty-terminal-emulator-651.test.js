@@ -283,11 +283,23 @@ test('#651: POSIX PTY Python driver and Windows ConPTY C# driver satisfy static 
     'Console.WindowWidth',
     'Console.WindowHeight',
     'Process.Start',
+    'Process.GetProcessById',
+    'SafeFileHandle',
+    'SafeWaitHandle',
+    'FileStream',
     'ENABLE_VIRTUAL_TERMINAL_INPUT',
     'ENABLE_VIRTUAL_TERMINAL_PROCESSING',
     '--child-probe',
   ]) {
     assert.ok(csSource.includes(sym), `conpty-driver.cs must include ${sym}`);
+  }
+  // Replaced P/Invokes must stay eliminated in favor of managed SafeHandle/FileStream/WaitHandle/Process APIs
+  for (const removedPInvoke of ['CloseHandle', 'TerminateProcess', 'WaitForSingleObject', 'ReadFile', 'WriteFile']) {
+    assert.equal(
+      new RegExp(`\\b${removedPInvoke}\\b`).test(csSource),
+      false,
+      `conpty-driver.cs must not P/Invoke ${removedPInvoke}`
+    );
   }
   // Must compile with only mscorlib.dll + System.dll (no System.Core HashSet or System.Linq dependency,
   // and no .NET Core-only ProcessStartInfo.ArgumentList)

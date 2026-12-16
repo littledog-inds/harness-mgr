@@ -7,6 +7,7 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using Microsoft.Win32.SafeHandles;
 
 // Native Win32 ConPTY terminal-emulator test driver for harness-mgr (#651).
 // Compiles cleanly with only mscorlib.dll and System.dll (Roslyn csc.dll or .NET Framework 4.x csc.exe).
@@ -14,7 +15,6 @@ internal static class HmConPtyDriver
 {
     private const uint EXTENDED_STARTUPINFO_PRESENT = 0x00080000;
     private const int STARTF_USESTDHANDLES = 0x00000100;
-    private const uint WAIT_OBJECT_0 = 0x00000000;
     private const int STD_INPUT_HANDLE = -10;
     private const int STD_OUTPUT_HANDLE = -11;
 
@@ -147,38 +147,7 @@ internal static class HmConPtyDriver
 
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool ReadFile(
-        IntPtr hFile,
-        byte[] lpBuffer,
-        uint nNumberOfBytesToRead,
-        out uint lpNumberOfBytesRead,
-        IntPtr lpOverlapped
-    );
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool WriteFile(
-        IntPtr hFile,
-        byte[] lpBuffer,
-        uint nNumberOfBytesToWrite,
-        out uint lpNumberOfBytesWritten,
-        IntPtr lpOverlapped
-    );
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern uint WaitForSingleObject(IntPtr hHandle, uint dwMilliseconds);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetExitCodeProcess(IntPtr hProcess, out uint lpExitCode);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool TerminateProcess(IntPtr hProcess, uint uExitCode);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool CloseHandle(IntPtr hObject);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern IntPtr GetStdHandle(int nStdHandle);
@@ -186,6 +155,14 @@ internal static class HmConPtyDriver
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetConsoleMode(IntPtr hConsoleHandle, out uint lpMode);
+
+    private sealed class NativeWaitHandle : WaitHandle
+    {
+        public NativeWaitHandle(IntPtr handle)
+        {
+            SafeWaitHandle = new SafeWaitHandle(handle, false);
+        }
+    }
 
     private static bool TryGetConsoleMode(IntPtr hConsoleHandle, out uint mode)
     {
@@ -196,8 +173,10 @@ internal static class HmConPtyDriver
     {
         if (handle != IntPtr.Zero)
         {
-            CloseHandle(handle);
-            handle = IntPtr.Zero;
+            using (new SafeFileHandle(handle, true))
+            {
+                handle = IntPtr.Zero;
+            }
         }
     }
 
@@ -218,16 +197,40 @@ internal static class HmConPtyDriver
         return ResizePseudoConsole(hPC, size) == 0;
     }
 
-    private static bool WaitForProcessExit(IntPtr hProcess, uint timeoutMs)
+    private static bool WaitForProcessExit(IntPtr hProcess, int timeoutMs)
     {
-        return WaitForSingleObject(hProcess, timeoutMs) == WAIT_OBJECT_0;
+        if (hProcess == IntPtr.Zero || hProcess == new IntPtr(-1)) return true;
+        int clampedTimeout = timeoutMs < 0 ? 0 : timeoutMs;
+        using (NativeWaitHandle waitHandle = new NativeWaitHandle(hProcess))
+        {
+            return waitHandle.WaitOne(clampedTimeout);
+        }
     }
 
-    private static void SafeTerminateProcess(IntPtr hProcess, uint exitCode)
+    private static void SafeTerminateProcess(uint processId)
     {
-        if (hProcess != IntPtr.Zero)
+        if (processId == 0 || processId > (uint)int.MaxValue) return;
+        try
         {
-            TerminateProcess(hProcess, exitCode);
+            using (Process proc = Process.GetProcessById((int)processId))
+            {
+                if (!proc.HasExited)
+                {
+                    proc.Kill();
+                }
+            }
+        }
+        catch (ArgumentException)
+        {
+            // Process already exited.
+        }
+        catch (InvalidOperationException)
+        {
+            // Process already exited.
+        }
+        catch (Win32Exception)
+        {
+            // Process is already terminating or inaccessible.
         }
     }
 
@@ -809,27 +812,24 @@ internal static class HmConPtyDriver
     private static bool WritePipeAll(IntPtr hWrite, byte[] data)
     {
         if (data == null || data.Length == 0) return true;
-        int offset = 0;
-        while (offset < data.Length)
+        if (hWrite == IntPtr.Zero) return false;
+        try
         {
-            byte[] slice;
-            if (offset == 0)
+            using (SafeFileHandle sfh = new SafeFileHandle(hWrite, false))
             {
-                slice = data;
+                if (sfh.IsInvalid) return false;
+                using (FileStream fs = new FileStream(sfh, FileAccess.Write, 1))
+                {
+                    fs.Write(data, 0, data.Length);
+                    fs.Flush();
+                }
             }
-            else
-            {
-                slice = new byte[data.Length - offset];
-                Array.Copy(data, offset, slice, 0, slice.Length);
-            }
-            uint written = 0;
-            if (!WriteFile(hWrite, slice, (uint)slice.Length, out written, IntPtr.Zero) || written == 0)
-            {
-                return false;
-            }
-            offset += (int)written;
+            return true;
         }
-        return true;
+        catch (IOException)
+        {
+            return false;
+        }
     }
 
     private delegate bool BoolPredicate();
@@ -1016,21 +1016,35 @@ internal static class HmConPtyDriver
                 readerThread = new Thread(delegate()
                 {
                     byte[] chunk = new byte[4096];
-                    while (true)
+                    try
                     {
-                        uint readCount = 0;
-                        if (!ReadFile(readerHandle, chunk, (uint)chunk.Length, out readCount, IntPtr.Zero) || readCount == 0)
+                        using (SafeFileHandle sfh = new SafeFileHandle(readerHandle, false))
                         {
-                            break;
-                        }
-                        lock (sync)
-                        {
-                            if (!readerStop)
+                            if (sfh.IsInvalid) return;
+                            using (FileStream fs = new FileStream(sfh, FileAccess.Read, 1))
                             {
-                                rawOut.Write(chunk, 0, (int)readCount);
-                                screen.Feed(chunk, (int)readCount);
+                                while (true)
+                                {
+                                    int readCount = fs.Read(chunk, 0, chunk.Length);
+                                    if (readCount <= 0)
+                                    {
+                                        break;
+                                    }
+                                    lock (sync)
+                                    {
+                                        if (!readerStop)
+                                        {
+                                            rawOut.Write(chunk, 0, readCount);
+                                            screen.Feed(chunk, readCount);
+                                        }
+                                    }
+                                }
                             }
                         }
+                    }
+                    catch (IOException)
+                    {
+                        // ConPTY closed the output pipe (EOF / broken pipe).
                     }
                 });
                 readerThread.IsBackground = true;
@@ -1191,10 +1205,10 @@ internal static class HmConPtyDriver
                     }
                 }
 
-                if (!WaitForProcessExit(pi.hProcess, (uint)stepTimeoutMs))
+                if (!WaitForProcessExit(pi.hProcess, stepTimeoutMs))
                 {
                     timedOut = true;
-                    SafeTerminateProcess(pi.hProcess, 1);
+                    SafeTerminateProcess(pi.dwProcessId);
                     WaitForProcessExit(pi.hProcess, 3000);
                 }
                 GetExitCodeProcess(pi.hProcess, out exitCode);
@@ -1211,7 +1225,7 @@ internal static class HmConPtyDriver
                 {
                     if (!WaitForProcessExit(pi.hProcess, 0))
                     {
-                        SafeTerminateProcess(pi.hProcess, 1);
+                        SafeTerminateProcess(pi.dwProcessId);
                     }
                     SafeCloseHandle(ref pi.hProcess);
                 }
