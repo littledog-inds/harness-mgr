@@ -42,6 +42,7 @@ export const ALLOWED_TELEMETRY_COMMANDS = Object.freeze(
     'usage',
     'changelog',
     'setup',
+    'clone',
     'config',
     'backup',
     'undo',

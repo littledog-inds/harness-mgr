@@ -2,7 +2,7 @@
 // CLI handlers for `hm setup export` and `hm clone` (#664).
 
 import readline from 'node:readline';
-import { isAsciiMode } from '../ansi.js';
+import { cErr, isAsciiMode } from '../ansi.js';
 import { applyClonePlan } from '../clone/apply.js';
 import {
   decodeSetupBundle,
@@ -537,7 +537,7 @@ export async function cmdClone(ctx, opts = {}) {
 
   printClonePlanSummary(plan, c, false);
   if (result.code && result.error) {
-    console.error(c.red(cleanSingleLine(result.error)));
+    console.error(cErr.red(cleanSingleLine(result.error)));
   }
   printPostCloneChecklist(result, c);
   if (!result.ok) process.exitCode = 1;
