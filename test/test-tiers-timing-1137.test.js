@@ -172,8 +172,8 @@ test('#1137: hostile-env-run skips scripts-only tooling tests while keeping all 
   const scriptsTier = getTierFiles(REPO_ROOT, 'scripts');
   assert.equal(SUITES.unit.args[0], '--test');
   assert.deepEqual(SUITES.unit.args.slice(1), runtimeTier.files);
-  assert.deepEqual(buildSuiteArgs('unit', 'linux'), SUITES.unit.args);
-  assert.deepEqual(buildSuiteArgs('unit', 'win32'), SUITES.unit.args);
+  assert.deepEqual(buildSuiteArgs('unit', 'linux', {}), SUITES.unit.args);
+  assert.deepEqual(buildSuiteArgs('unit', 'win32', {}), SUITES.unit.args);
   assert.equal(runtimeTier.skipped.length, scriptsTier.files.length);
   assert.ok(runtimeTier.skipped.length >= 40);
 
@@ -212,7 +212,7 @@ test('#1137: hostile-env-run skips scripts-only tooling tests while keeping all 
 test('#1137: package.json declares tier/profile/budget scripts with zero runtime deps and ci-changes tracks tier files', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
   assert.deepEqual(pkg.dependencies, {});
-  assert.equal(pkg.scripts.test, 'node --test');
+  assert.equal(pkg.scripts.test, 'node ./scripts/run-tests.mjs');
   assert.equal(pkg.scripts['test:unit'], 'node ./scripts/run-test-tier.mjs unit');
   assert.equal(pkg.scripts['test:integration'], 'node ./scripts/run-test-tier.mjs integration');
   assert.equal(pkg.scripts['test:scripts'], 'node ./scripts/run-test-tier.mjs scripts');
