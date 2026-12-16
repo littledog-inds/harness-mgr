@@ -4,7 +4,6 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import * as shared from '../src/cli/shared.js';
@@ -14,11 +13,12 @@ import {
   generateZshCompletion,
 } from '../src/cli/completion.js';
 import { rmTemp } from './helpers/rm-temp.js';
+import { createSandbox as createSharedSandbox } from './helpers/sandbox.js';
+import { runHm as runSharedHm } from './helpers/run-hm.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
-const HM_BIN = path.join(REPO_ROOT, 'bin', 'hm.js');
 const LOOPBACK_REGISTRY_URL = 'https://127.0.0.1:1/catalog/registry.json';
 
 function buildMinimalPath() {
@@ -45,73 +45,29 @@ globalThis.fetch = async (input) => {
 }
 
 function createSandbox(prefix = 'hm-233-234-') {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-  const home = path.join(tmp, 'home');
-  const xdgConfig = path.join(tmp, 'xdg-config');
-  const xdgCache = path.join(tmp, 'xdg-cache');
-  const appdata = path.join(tmp, 'appdata');
-  const localappdata = path.join(tmp, 'localappdata');
-  const work = path.join(tmp, 'work');
-  for (const d of [home, xdgConfig, xdgCache, appdata, localappdata, work]) {
-    fs.mkdirSync(d, { recursive: true });
-  }
-  const configDir =
-    process.platform === 'win32'
-      ? path.join(localappdata, 'harness-mgr')
-      : path.join(xdgConfig, 'harness-mgr');
-  fs.mkdirSync(configDir, { recursive: true });
-  fs.writeFileSync(
-    path.join(configDir, 'config.json'),
-    JSON.stringify({ detectDesktopApps: false, registryUrl: LOOPBACK_REGISTRY_URL }, null, 2),
-    'utf8'
-  );
+  const sb = createSharedSandbox({
+    prefix,
+    baseEnv: { PATH: buildMinimalPath() },
+    extraEnv: { CI: '1' },
+    config: { detectDesktopApps: false, registryUrl: LOOPBACK_REGISTRY_URL },
+  });
+  const tmp = sb.root;
   const offlineStubUrl = writeOfflineFetchStub(tmp);
-
-  const env = {
-    PATH: buildMinimalPath(),
-    HOME: home,
-    USERPROFILE: home,
-    XDG_CONFIG_HOME: xdgConfig,
-    XDG_CACHE_HOME: xdgCache,
-    APPDATA: appdata,
-    LOCALAPPDATA: localappdata,
-    HM_CONFIG_DIR: configDir,
-    HM_NO_WELCOME: '1',
-    NO_COLOR: '1',
-    CI: '1',
-  };
-  if (process.platform === 'win32' && process.env.SystemRoot) {
-    env.SystemRoot = process.env.SystemRoot;
-  }
-
   return {
     tmp,
-    home,
-    xdgConfig,
-    localappdata,
-    work,
-    configDir,
+    home: sb.homeDir,
+    xdgConfig: sb.xdgConfigHome,
+    localappdata: sb.localAppData,
+    work: sb.work,
+    configDir: sb.configDir,
     offlineStubUrl,
-    env,
-    cleanup() {
-      rmTemp(tmp);
-    },
+    env: sb.env,
+    cleanup: sb.cleanup,
   };
 }
 
 function runHm(args, sandbox, extraEnv = {}) {
-  const mergedEnv = { ...sandbox.env, ...extraEnv };
-  for (const [k, v] of Object.entries(mergedEnv)) {
-    if (v === undefined) delete mergedEnv[k];
-  }
-  return spawnSync(process.execPath, ['--import', sandbox.offlineStubUrl, HM_BIN, ...args], {
-    cwd: sandbox.work,
-    env: mergedEnv,
-    encoding: 'utf8',
-    shell: false,
-    windowsHide: true,
-    timeout: 20_000,
-  });
+  return runSharedHm(args, sandbox, extraEnv, { nodeArgs: ['--import', sandbox.offlineStubUrl], timeout: 20_000 });
 }
 
 function createFakeChildProcess({ emitSpawn = true, closeCode = 0, closeSignal = null, emitError = null, emitEpipe = false, deferClose = false } = {}) {

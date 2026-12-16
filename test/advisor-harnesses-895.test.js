@@ -1,16 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { rmTemp } from './helpers/rm-temp.js';
+import { createSandbox as createSharedSandbox } from './helpers/sandbox.js';
+import { runHm as runSharedHm } from './helpers/run-hm.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const REPO_ROOT = path.resolve(__dirname, '..');
-const BIN_PATH = path.join(REPO_ROOT, 'bin', 'hm.js');
 
 const [
   { DEFAULT_CONFIG, loadConfigReadOnly, normalizeAdvisorSeenHarnesses, saveConfigSafe },
@@ -68,55 +65,23 @@ const AMBIENT_HARNESS_ENV_KEYS = [
 ];
 
 function createSandbox(prefix = 'hm-895-') {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-  const home = path.join(root, 'home');
-  const configDir = path.join(root, 'config');
-  const cacheDir = path.join(root, 'cache');
-  const xdgConfig = path.join(root, 'xdg-config');
-  const appData = path.join(home, 'AppData', 'Roaming');
-  const localAppData = path.join(home, 'AppData', 'Local');
-  for (const d of [home, configDir, cacheDir, xdgConfig, appData, localAppData]) fs.mkdirSync(d, { recursive: true });
-  const env = {
-    ...process.env,
-    HOME: home,
-    USERPROFILE: home,
-    XDG_CONFIG_HOME: xdgConfig,
-    XDG_CACHE_HOME: cacheDir,
-    APPDATA: appData,
-    LOCALAPPDATA: localAppData,
-    HM_CONFIG_DIR: configDir,
-    HM_CACHE_DIR: cacheDir,
-    HM_NO_PATH_CHECK: '1',
-    HM_NO_DEPRECATION: '1',
-    HM_DISABLE_HOST_DISCOVERY: '1',
-    NO_COLOR: '1',
-  };
-  for (const k of AMBIENT_HARNESS_ENV_KEYS) delete env[k];
-  return {
-    root,
-    home,
-    configDir,
-    cacheDir,
-    xdgConfig,
-    env,
-    writeFile(relFromHome, content) {
-      const target = path.isAbsolute(relFromHome) ? relFromHome : path.join(home, relFromHome);
-      fs.mkdirSync(path.dirname(target), { recursive: true });
-      fs.writeFileSync(target, content, 'utf8');
-      return target;
+  const sb = createSharedSandbox({
+    prefix,
+    extraEnv: {
+      HM_NO_PATH_CHECK: '1',
+      HM_NO_DEPRECATION: '1',
+      HM_DISABLE_HOST_DISCOVERY: '1',
     },
-    cleanup() {
-      rmTemp(root);
-    },
-  };
+    deleteEnv: AMBIENT_HARNESS_ENV_KEYS,
+  });
+  const xdgConfig = path.join(sb.root, 'xdg-config');
+  fs.mkdirSync(xdgConfig, { recursive: true });
+  sb.env.XDG_CONFIG_HOME = xdgConfig;
+  return { ...sb, xdgConfig };
 }
 
 function runHm(args, sb, extraEnv = {}) {
-  return spawnSync(process.execPath, [BIN_PATH, ...args], {
-    cwd: sb.root,
-    env: { ...sb.env, ...extraEnv },
-    encoding: 'utf8',
-  });
+  return runSharedHm(args, sb, extraEnv);
 }
 
 // ── 1. Curated Catalog & Strict Detected-Harness Filtering ───────────────────

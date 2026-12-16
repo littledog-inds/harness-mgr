@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { getEventListeners } from 'node:events';
 import * as nodeModule from 'node:module';
@@ -35,7 +34,8 @@ import {
 } from '../src/cli/completion.js';
 import { runGenerateManCli } from '../scripts/generate-man.mjs';
 import { planBackupCleanup, formatBytes } from '../src/updater.js';
-import { rmTemp } from './helpers/rm-temp.js';
+import { createSandbox as createSharedSandbox } from './helpers/sandbox.js';
+import { runHm as runSharedHm } from './helpers/run-hm.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -44,54 +44,11 @@ const BIN_PATH = path.join(REPO_ROOT, 'bin', 'hm.js');
 const IS_WIN = process.platform === 'win32';
 
 function createSandbox(prefix = 'hm-230-') {
-  const rawRoot = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-  const root =
-    typeof fs.realpathSync.native === 'function' ? fs.realpathSync.native(rawRoot) : fs.realpathSync(rawRoot);
-  const home = path.join(root, 'home');
-  const configDir = path.join(root, 'cfg', 'harness-mgr');
-  const backupDir = path.join(root, 'backups');
-  const xdgConfig = path.join(root, 'xdg-config');
-  const xdgCache = path.join(root, 'xdg-cache');
-  const localAppData = path.join(root, 'local-appdata');
-  const appData = path.join(root, 'appdata');
-  for (const d of [home, configDir, backupDir, xdgConfig, xdgCache, localAppData, appData]) {
-    fs.mkdirSync(d, { recursive: true });
-  }
-  const env = {
-    ...process.env,
-    HOME: home,
-    USERPROFILE: home,
-    HM_CONFIG_DIR: configDir,
-    HM_BACKUP_DIR: backupDir,
-    XDG_CONFIG_HOME: xdgConfig,
-    XDG_CACHE_HOME: xdgCache,
-    LOCALAPPDATA: localAppData,
-    APPDATA: appData,
-    NO_COLOR: '1',
-    CI: '',
-  };
-  delete env.CI;
-  return {
-    root,
-    home,
-    configDir,
-    backupDir,
-    env,
-    cleanup() {
-      rmTemp(root);
-    },
-  };
+  return createSharedSandbox({ prefix, deleteCi: true });
 }
 
 function runHm(args, env, extraOpts = {}) {
-  return spawnSync(process.execPath, [BIN_PATH, ...args], {
-    cwd: REPO_ROOT,
-    env,
-    encoding: 'utf8',
-    timeout: 20_000,
-    windowsHide: true,
-    ...extraOpts,
-  });
+  return runSharedHm(args, { env, cwd: REPO_ROOT }, {}, { timeout: 20_000, ...extraOpts });
 }
 
 async function captureConsole(fn) {

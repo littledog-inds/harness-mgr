@@ -1,16 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { rmTemp } from './helpers/rm-temp.js';
+import { createSandbox as createSharedSandbox } from './helpers/sandbox.js';
+import { runHm as runSharedHm } from './helpers/run-hm.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const REPO_ROOT = path.resolve(__dirname, '..');
-const BIN_PATH = path.join(REPO_ROOT, 'bin', 'hm.js');
 
 const [
   { DEFAULT_CONFIG, loadConfigReadOnly, normalizeConfig, normalizeAdvisorDecisions, normalizeAdvisorVersion, saveConfigSafe },
@@ -56,43 +53,18 @@ const [
 ]);
 
 function createSandbox(prefix = 'hm-894-') {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-  const home = path.join(root, 'home');
-  const configDir = path.join(root, 'config');
-  const cacheDir = path.join(root, 'cache');
-  for (const d of [home, configDir, cacheDir]) fs.mkdirSync(d, { recursive: true });
-  return {
-    root,
-    home,
-    configDir,
-    cacheDir,
-    env: {
-      ...process.env,
-      HOME: home,
-      USERPROFILE: home,
-      XDG_CONFIG_HOME: root,
-      XDG_CACHE_HOME: cacheDir,
-      APPDATA: root,
-      LOCALAPPDATA: root,
-      HM_CONFIG_DIR: configDir,
-      HM_CACHE_DIR: cacheDir,
+  return createSharedSandbox({
+    prefix,
+    extraEnv: {
       HM_NO_PATH_CHECK: '1',
       HM_NO_DEPRECATION: '1',
       HM_DISABLE_HOST_DISCOVERY: '1',
-      NO_COLOR: '1',
     },
-    cleanup() {
-      rmTemp(root);
-    },
-  };
+  });
 }
 
 function runHm(args, sb, extraEnv = {}) {
-  return spawnSync(process.execPath, [BIN_PATH, ...args], {
-    cwd: sb.root,
-    env: { ...sb.env, ...extraEnv },
-    encoding: 'utf8',
-  });
+  return runSharedHm(args, sb, extraEnv);
 }
 
 // ── 1. Catalog & Cross-Platform Predicates ───────────────────────────────────

@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -26,11 +25,11 @@ import {
   renderCliError,
 } from '../src/cli/shared.js';
 import { rmTemp } from './helpers/rm-temp.js';
+import { createSandbox as createSharedSandbox } from './helpers/sandbox.js';
+import { runHm as runSharedHm } from './helpers/run-hm.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const REPO_ROOT = path.resolve(__dirname, '..');
-const BIN_PATH = path.join(REPO_ROOT, 'bin', 'hm.js');
 
 const TTY = { isTTY: true };
 const PIPE = { isTTY: false };
@@ -52,19 +51,14 @@ function buildMinimalPath() {
 }
 
 function createSandbox(prefix = 'hm-229-235-') {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-  const home = path.join(tmp, 'home');
-  const work = path.join(tmp, 'work');
-  const configDir = path.join(tmp, 'config');
-  const cacheDir = path.join(tmp, 'cache');
-  for (const d of [home, work, configDir, cacheDir]) {
-    fs.mkdirSync(d, { recursive: true });
-  }
-  fs.writeFileSync(
-    path.join(configDir, 'config.json'),
-    JSON.stringify({ detectDesktopApps: false, registryUrl: LOOPBACK_REGISTRY_URL }, null, 2),
-    'utf8'
-  );
+  const sb = createSharedSandbox({
+    prefix,
+    baseEnv: { PATH: buildMinimalPath() },
+    deleteEnv: ['NO_COLOR'],
+    extraEnv: { TERM: 'xterm-256color' },
+    config: { detectDesktopApps: false, registryUrl: LOOPBACK_REGISTRY_URL },
+  });
+  const tmp = sb.root;
   const stubPath = path.join(tmp, 'offline-fetch-stub.mjs');
   fs.writeFileSync(
     stubPath,
@@ -73,49 +67,28 @@ function createSandbox(prefix = 'hm-229-235-') {
   );
   const offlineStubUrl = pathToFileURL(stubPath).href;
 
-  const baseEnv = {
-    PATH: buildMinimalPath(),
-    HOME: home,
-    USERPROFILE: home,
-    APPDATA: tmp,
-    LOCALAPPDATA: tmp,
-    XDG_CONFIG_HOME: tmp,
-    XDG_CACHE_HOME: cacheDir,
-    HM_CONFIG_DIR: configDir,
-    HM_CACHE_DIR: cacheDir,
-    HM_NO_WELCOME: '1',
-    TERM: 'xterm-256color',
-  };
-  if (process.platform === 'win32' && process.env.SystemRoot) {
-    baseEnv.SystemRoot = process.env.SystemRoot;
-  }
-
   return {
     tmp,
-    work,
+    work: sb.work,
     offlineStubUrl,
     env(extra = {}) {
-      const merged = { ...baseEnv, ...extra };
+      const merged = { ...sb.env, ...extra };
       for (const [k, v] of Object.entries(merged)) {
         if (v === undefined) delete merged[k];
       }
       return merged;
     },
-    cleanup() {
-      rmTemp(tmp);
-    },
+    cleanup: sb.cleanup,
   };
 }
 
 function runHm(args, sandbox, extraEnv = {}) {
-  return spawnSync(process.execPath, ['--import', sandbox.offlineStubUrl, BIN_PATH, ...args], {
-    cwd: sandbox.work,
-    env: sandbox.env(extraEnv),
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'pipe'],
-    timeout: 25_000,
-    windowsHide: true,
-  });
+  return runSharedHm(
+    args,
+    { env: sandbox.env(extraEnv), cwd: sandbox.work },
+    {},
+    { nodeArgs: ['--import', sandbox.offlineStubUrl], stdio: ['ignore', 'pipe', 'pipe'], timeout: 25_000 }
+  );
 }
 
 // ── #229: resolveStreamColorPolicy 5-tier precedence ────────────────────────
