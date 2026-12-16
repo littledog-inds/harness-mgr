@@ -42,8 +42,8 @@ export const CLI_JSON_CONTRACTS = Object.freeze({
     schemaVersion: JSON_SCHEMA_VERSION,
     rootType: 'object',
     versionedField: true,
-    summary: 'Host diagnostics, repo-only `--project` audit, `--fix` plan/outcome, or `--bug-report` bundle.',
-    variants: Object.freeze(['default', 'project', 'fix', 'bug-report']),
+    summary: 'Host diagnostics, repo-only `--project` audit, `--audit-fixes` verification, `--fix` plan/outcome, or `--bug-report` bundle.',
+    variants: Object.freeze(['default', 'project', 'audit-fixes', 'fix', 'bug-report']),
   }),
   discover: Object.freeze({
     command: 'discover',
@@ -78,8 +78,8 @@ export const CLI_JSON_CONTRACTS = Object.freeze({
     schemaVersion: JSON_SCHEMA_VERSION,
     rootType: 'object|array',
     versionedField: false,
-    summary: 'Array of installed skill records (`hm skills --json`), redacted multi-copy diff payload (`hm skills --diff <name> --json`), or large-skill action result (`remove`, `replace`, `keep`).',
-    variants: Object.freeze(['list', 'diff', 'remove', 'replace', 'keep']),
+    summary: 'Installed skills list (`--json`), redacted multi-copy diff (`--diff`), drift sync (`sync`), context budget (`--budget`), progressive-disclosure lint (`lint`), or large-skill action result (`remove`, `replace`, `keep`).',
+    variants: Object.freeze(['list', 'diff', 'sync', 'budget', 'lint', 'remove', 'replace', 'keep']),
   }),
   lsp: Object.freeze({
     command: 'lsp',
@@ -479,10 +479,7 @@ function validateEcosystemPayload(payload, errors) {
   }
 }
 
-/**
- * @param {unknown} payload
- * @param {string[]} errors
- */
+/** @param {unknown} payload @param {string[]} errors */
 function validateMcpPayload(payload, errors) {
   if (!Array.isArray(payload)) {
     errors.push('mcp: payload must be a JSON array');
@@ -503,10 +500,7 @@ function validateMcpPayload(payload, errors) {
   }
 }
 
-/**
- * @param {unknown} payload
- * @param {string[]} errors
- */
+/** @param {unknown} payload @param {string[]} errors */
 function validateSkillsPayload(payload, errors) {
   if (Array.isArray(payload)) {
     for (let i = 0; i < payload.length; i++) {
@@ -518,9 +512,31 @@ function validateSkillsPayload(payload, errors) {
     }
     return;
   }
-  // Variant: `hm skills remove|replace|keep ... --json` or `hm skills --diff <name> --json`
+  // Variant: `hm skills remove|replace|keep|lint|--budget|sync|--diff ... --json`
   if (isPlainObject(payload)) {
     if (validateSkillSizeActionPayload(payload, errors, checkSchemaVersionField)) return;
+    if (payload.mode === 'skills-lint') {
+      checkSchemaVersionField(payload, errors, 'skills(lint)', { required: true });
+      if (typeof payload.strict !== 'boolean') errors.push('skills(lint): "strict" must be a boolean');
+      if (typeof payload.cwd !== 'string') errors.push('skills(lint): "cwd" must be a string');
+      if (!isPlainObject(payload.limits) || !isPlainObject(payload.summary)) errors.push('skills(lint): "limits" and "summary" must be objects');
+      if (!Array.isArray(payload.items)) errors.push('skills(lint): "items" must be an array');
+      if (!Number.isInteger(payload.skillCount) || payload.skillCount < 0) errors.push('skills(lint): "skillCount" must be a non-negative integer');
+      return;
+    }
+    if (isPlainObject(payload.thresholds) && isPlainObject(payload.totals)) {
+      checkSchemaVersionField(payload, errors, 'skills(budget)', { required: true });
+      if (typeof payload.truncated !== 'boolean') errors.push('skills(budget): "truncated" must be a boolean');
+      if (!Array.isArray(payload.harnesses) || !Array.isArray(payload.skills)) errors.push('skills(budget): "harnesses" and "skills" must be arrays');
+      return;
+    }
+    if (typeof payload.strategy === 'string' && Array.isArray(payload.skills)) {
+      checkSchemaVersionField(payload, errors, 'skills(sync)', { required: true });
+      if (payload.strategy !== 'link' && payload.strategy !== 'copy') errors.push('skills(sync): "strategy" must be "link" or "copy"');
+      if (typeof payload.ok !== 'boolean' || typeof payload.dryRun !== 'boolean') errors.push('skills(sync): "ok" and "dryRun" must be booleans');
+      if (payload.backupId !== null && typeof payload.backupId !== 'string') errors.push('skills(sync): "backupId" must be a string or null');
+      return;
+    }
     checkSchemaVersionField(payload, errors, 'skills(diff)', { required: true });
     if (typeof payload.ok !== 'boolean') errors.push('skills(diff): "ok" must be a boolean');
     if (typeof payload.skill !== 'string') errors.push('skills(diff): "skill" must be a string');
@@ -539,10 +555,7 @@ function validateSkillsPayload(payload, errors) {
   errors.push('skills: payload must be a JSON array, diff object, or skill action object');
 }
 
-/**
- * @param {unknown} payload
- * @param {string[]} errors
- */
+/** @param {unknown} payload @param {string[]} errors */
 function validateLspPayload(payload, errors) {
   if (!Array.isArray(payload)) {
     errors.push('lsp: payload must be a JSON array');
@@ -565,10 +578,7 @@ function validateLspPayload(payload, errors) {
   }
 }
 
-/**
- * @param {unknown} payload
- * @param {string[]} errors
- */
+/** @param {unknown} payload @param {string[]} errors */
 function validateRulesPayload(payload, errors) {
   if (Array.isArray(payload)) {
     for (let i = 0; i < payload.length; i++) {
@@ -593,10 +603,7 @@ function validateRulesPayload(payload, errors) {
   errors.push('rules: payload must be a JSON array or budget object');
 }
 
-/**
- * @param {unknown} payload
- * @param {string[]} errors
- */
+/** @param {unknown} payload @param {string[]} errors */
 function validateHooksPayload(payload, errors) {
   if (!Array.isArray(payload)) {
     errors.push('hooks: payload must be a JSON array');

@@ -35,8 +35,10 @@
   "scripts": {
     "start": "node ./bin/hm.js",
     "status": "node ./bin/hm.js status",
-    "api:check": "node ./scripts/generate-api-types.mjs --check && node ./scripts/generate-api-docs.mjs --check",
+    "api:check": "node ./scripts/generate-api-types.mjs --check && node ./scripts/generate-api-docs.mjs --check && node ./scripts/check-contracts.mjs",
     "api:generate": "node ./scripts/generate-api-types.mjs && node ./scripts/generate-api-docs.mjs",
+    "contracts:check": "node ./scripts/check-contracts.mjs",
+    "contracts:freeze": "node ./scripts/check-contracts.mjs --freeze",
     "docs:check": "node ./scripts/docs-check.mjs",
     "docs:generate": "node ./scripts/docs-generate.mjs",
     "doctor": "node ./bin/hm.js doctor",

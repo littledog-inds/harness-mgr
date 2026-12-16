@@ -233,7 +233,7 @@ ApiCallOptions & {
   discoveryRoots?: Record<string, any>,
   disableHostDiscoveryRoots?: boolean,
   skipCacheWrite?: boolean,
-  config?: HmConfig,
+  config?: Partial<HmConfig>,
   fetchJson?: Function,
   fetchFn?: Function,
   registry?: Record<string, any>,
@@ -271,7 +271,7 @@ ApiCallOptions & {
   installedHarnesses?: HarnessItem[],
   registry?: Record<string, any>,
   configDir?: string,
-  config?: HmConfig,
+  config?: Partial<HmConfig>,
   probeLspVersions?: boolean,
   skipCacheWrite?: boolean,
   useWorker?: boolean,
@@ -312,7 +312,7 @@ ApiCallOptions & {
   discoveryRoots?: Record<string, any>,
   disableHostDiscoveryRoots?: boolean,
   pathDirs?: string[],
-  config?: HmConfig,
+  config?: Partial<HmConfig>,
 }
 ```
 
@@ -344,7 +344,7 @@ ApiCallOptions & {
   useBundledOnly?: boolean,
   configDir?: string,
   cacheDir?: string,
-  config?: HmConfig,
+  config?: Partial<HmConfig>,
   platform?: string,
   isWsl?: boolean,
   cwd?: string,
@@ -417,7 +417,7 @@ ApiCallOptions & {
   desktopApps?: DesktopApp[],
   rawProcesses?: Array<Record<string, any>>,
   configDir?: string,
-  config?: HmConfig,
+  config?: Partial<HmConfig>,
 }
 ```
 

@@ -30,7 +30,7 @@ export { JSON_SCHEMA_VERSION, CLI_JSON_CONTRACTS, CLI_JSON_COMMAND_NAMES, resolv
  *   discoveryRoots?: Record<string, any>,
  *   disableHostDiscoveryRoots?: boolean,
  *   skipCacheWrite?: boolean,
- *   config?: import('./types.js').HmConfig,
+ *   config?: Partial<import('./types.js').HmConfig>,
  *   fetchJson?: Function,
  *   fetchFn?: Function,
  *   registry?: Record<string, any>,
@@ -60,7 +60,7 @@ export declare function scanStatus(opts?: import('./types.js').ApiCallOptions & 
     discoveryRoots?: Record<string, any>;
     disableHostDiscoveryRoots?: boolean;
     skipCacheWrite?: boolean;
-    config?: import('./types.js').HmConfig;
+    config?: Partial<import('./types.js').HmConfig>;
     fetchJson?: Function;
     fetchFn?: Function;
     registry?: Record<string, any>;
@@ -98,7 +98,7 @@ export declare function scanStatus(opts?: import('./types.js').ApiCallOptions & 
  *   installedHarnesses?: import('./types.js').HarnessItem[],
  *   registry?: Record<string, any>,
  *   configDir?: string,
- *   config?: import('./types.js').HmConfig,
+ *   config?: Partial<import('./types.js').HmConfig>,
  *   probeLspVersions?: boolean,
  *   skipCacheWrite?: boolean,
  *   useWorker?: boolean,
@@ -115,7 +115,7 @@ export declare function scanEcosystem(opts?: import('./types.js').ApiCallOptions
     installedHarnesses?: import('./types.js').HarnessItem[];
     registry?: Record<string, any>;
     configDir?: string;
-    config?: import('./types.js').HmConfig;
+    config?: Partial<import('./types.js').HmConfig>;
     probeLspVersions?: boolean;
     skipCacheWrite?: boolean;
     useWorker?: boolean;
@@ -144,7 +144,7 @@ export declare function scanEcosystem(opts?: import('./types.js').ApiCallOptions
  *   discoveryRoots?: Record<string, any>,
  *   disableHostDiscoveryRoots?: boolean,
  *   pathDirs?: string[],
- *   config?: import('./types.js').HmConfig,
+ *   config?: Partial<import('./types.js').HmConfig>,
  * }} [opts]
  * @returns {Promise<import('./types.js').ApiResult<Record<string, any>>>}
  */
@@ -169,7 +169,7 @@ export declare function runDoctor(opts?: import('./types.js').ApiCallOptions & {
     discoveryRoots?: Record<string, any>;
     disableHostDiscoveryRoots?: boolean;
     pathDirs?: string[];
-    config?: import('./types.js').HmConfig;
+    config?: Partial<import('./types.js').HmConfig>;
 }): Promise<import('./types.js').ApiResult<Record<string, any>>>;
 /**
  * List entries from the Discover catalog with optional kind, skill-category, trending, and limit filters.
@@ -189,7 +189,7 @@ export declare function runDoctor(opts?: import('./types.js').ApiCallOptions & {
  *   useBundledOnly?: boolean,
  *   configDir?: string,
  *   cacheDir?: string,
- *   config?: import('./types.js').HmConfig,
+ *   config?: Partial<import('./types.js').HmConfig>,
  *   platform?: string,
  *   isWsl?: boolean,
  *   cwd?: string,
@@ -217,7 +217,7 @@ export declare function listDiscoverCatalog(opts?: import('./types.js').ApiCallO
     useBundledOnly?: boolean;
     configDir?: string;
     cacheDir?: string;
-    config?: import('./types.js').HmConfig;
+    config?: Partial<import('./types.js').HmConfig>;
     platform?: string;
     isWsl?: boolean;
     cwd?: string;
@@ -300,7 +300,7 @@ export declare function checkVersions(opts?: import('./types.js').ApiCallOptions
  *   desktopApps?: import('./types.js').DesktopApp[],
  *   rawProcesses?: Array<Record<string, any>>,
  *   configDir?: string,
- *   config?: import('./types.js').HmConfig,
+ *   config?: Partial<import('./types.js').HmConfig>,
  * }} [opts]
  * @returns {Promise<import('./types.js').ApiResult<{
  *   available: boolean,
@@ -315,7 +315,7 @@ export declare function listProcesses(opts?: import('./types.js').ApiCallOptions
     desktopApps?: import('./types.js').DesktopApp[];
     rawProcesses?: Array<Record<string, any>>;
     configDir?: string;
-    config?: import('./types.js').HmConfig;
+    config?: Partial<import('./types.js').HmConfig>;
 }): Promise<import('./types.js').ApiResult<{
     available: boolean;
     wslVm: {

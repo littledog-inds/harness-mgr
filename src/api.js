@@ -823,7 +823,7 @@ function projectDoctorDiagnostics(diagnostics, getItemFixTier, resolveGuidance =
  *   discoveryRoots?: Record<string, any>,
  *   disableHostDiscoveryRoots?: boolean,
  *   skipCacheWrite?: boolean,
- *   config?: import('./types.js').HmConfig,
+ *   config?: Partial<import('./types.js').HmConfig>,
  *   fetchJson?: Function,
  *   fetchFn?: Function,
  *   registry?: Record<string, any>,
@@ -1014,7 +1014,7 @@ export async function scanStatus(opts = {}) {
  *   installedHarnesses?: import('./types.js').HarnessItem[],
  *   registry?: Record<string, any>,
  *   configDir?: string,
- *   config?: import('./types.js').HmConfig,
+ *   config?: Partial<import('./types.js').HmConfig>,
  *   probeLspVersions?: boolean,
  *   skipCacheWrite?: boolean,
  *   useWorker?: boolean,
@@ -1106,7 +1106,7 @@ export async function scanEcosystem(opts = {}) {
  *   discoveryRoots?: Record<string, any>,
  *   disableHostDiscoveryRoots?: boolean,
  *   pathDirs?: string[],
- *   config?: import('./types.js').HmConfig,
+ *   config?: Partial<import('./types.js').HmConfig>,
  * }} [opts]
  * @returns {Promise<import('./types.js').ApiResult<Record<string, any>>>}
  */
@@ -1302,7 +1302,7 @@ export async function runDoctor(opts = {}) {
  *   useBundledOnly?: boolean,
  *   configDir?: string,
  *   cacheDir?: string,
- *   config?: import('./types.js').HmConfig,
+ *   config?: Partial<import('./types.js').HmConfig>,
  *   platform?: string,
  *   isWsl?: boolean,
  *   cwd?: string,
@@ -1603,7 +1603,7 @@ export async function checkVersions(opts = {}) {
  *   desktopApps?: import('./types.js').DesktopApp[],
  *   rawProcesses?: Array<Record<string, any>>,
  *   configDir?: string,
- *   config?: import('./types.js').HmConfig,
+ *   config?: Partial<import('./types.js').HmConfig>,
  * }} [opts]
  * @returns {Promise<import('./types.js').ApiResult<{
  *   available: boolean,
