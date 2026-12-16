@@ -1,0 +1,23 @@
+{
+  "kind": "hm-fuzz-monkey-lifecycle-tape",
+  "schema": 1,
+  "seed": 401,
+  "originalSteps": 9,
+  "violation": {
+    "step": 3,
+    "action": "doctor",
+    "id": "fault-false-alarm",
+    "detail": "hm doctor reported config-syntax for tolerated crlf"
+  },
+  "plan": {
+    "schema": 1,
+    "seed": 401,
+    "steps": 2,
+    "hmVersion": "2.15.0",
+    "env": { "offline": "online" },
+    "walk": [
+      { "i": 0, "action": "fault", "fault": "crlf" },
+      { "i": 1, "action": "doctor" }
+    ]
+  }
+}

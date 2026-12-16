@@ -1,0 +1,23 @@
+{
+  "kind": "hm-fuzz-monkey-lifecycle-tape",
+  "schema": 1,
+  "seed": 101,
+  "originalSteps": 12,
+  "violation": {
+    "step": 8,
+    "action": "install",
+    "id": "install-failed",
+    "detail": "hm install lsp-svelte exited 1: Package installed, but a harness LSP config was not updated"
+  },
+  "plan": {
+    "schema": 1,
+    "seed": 101,
+    "steps": 2,
+    "hmVersion": "2.15.0",
+    "env": { "term": "dumb", "offline": "online", "targets": "codex" },
+    "walk": [
+      { "i": 0, "action": "fault", "fault": "bom" },
+      { "i": 1, "action": "install", "item": "lsp-svelte", "kind": "lsp" }
+    ]
+  }
+}

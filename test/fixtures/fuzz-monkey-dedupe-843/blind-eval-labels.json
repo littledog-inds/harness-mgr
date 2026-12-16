@@ -1,0 +1,42 @@
+{
+  "schema": 1,
+  "description": "Blind-labeled Fuzz Monkey replay-tape pairs for local deduplication evaluation (#843).",
+  "pairs": [
+    {
+      "id": "exact-lsp-svelte-cross-os",
+      "tape_a": "exact-match-macos/seed-101/tape.json",
+      "tape_b": "exact-match-linux/seed-202/tape.json",
+      "same_defect": true
+    },
+    {
+      "id": "residual-protected-auth-path-truncation",
+      "tape_a": "jev-match-linux/seed-301/tape.json",
+      "tape_b": "jev-match-windows/seed-302/tape.json",
+      "same_defect": true
+    },
+    {
+      "id": "residual-lsp-bom-cross-item",
+      "tape_a": "exact-match-macos/seed-101/tape.json",
+      "tape_b": "jev-match-lsp-windows/seed-304/tape.json",
+      "same_defect": true
+    },
+    {
+      "id": "distinct-crlf-vs-discover",
+      "tape_a": "jev-split-macos/seed-401/tape.json",
+      "tape_b": "jev-split-linux/seed-402/tape.json",
+      "same_defect": false
+    },
+    {
+      "id": "distinct-downlevel-vs-offpath",
+      "tape_a": "downlevel-win32/seed-501/tape.json",
+      "tape_b": "legacy-chaos-linux/seed-502/tape.json",
+      "same_defect": false
+    },
+    {
+      "id": "distinct-uninstall-vs-lsp",
+      "tape_a": "jev-match-linux/seed-301/tape.json",
+      "tape_b": "jev-match-lsp-windows/seed-304/tape.json",
+      "same_defect": false
+    }
+  ]
+}

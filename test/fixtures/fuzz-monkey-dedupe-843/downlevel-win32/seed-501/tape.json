@@ -1,0 +1,27 @@
+{
+  "kind": "hm-downlevel-tape",
+  "schema": 1,
+  "seed": 501,
+  "platform": "win32",
+  "originalSteps": 14,
+  "violation": {
+    "step": 3,
+    "action": "reinstall",
+    "id": "reinstall-stale-version",
+    "kind": "utility",
+    "item": "util-gitingest",
+    "command": "hm install <id> --force",
+    "detail": "gitingest on PATH reports 9.8.6, expected 9.8.7"
+  },
+  "plan": {
+    "kind": "hm-downlevel-plan",
+    "schema": 1,
+    "seed": 501,
+    "platform": "win32",
+    "hmVersion": "2.15.0",
+    "env": { "profile": "winget-only", "sandboxPath": "spaces" },
+    "walk": [
+      { "i": 0, "action": "reinstall", "item": "util-gitingest" }
+    ]
+  }
+}

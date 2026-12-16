@@ -292,6 +292,23 @@ npm run qa:history -- --dir ../hm-qa --heatmap --errors
 npm run qa:history -- --dir ../hm-qa --os linux --failed --since 7d --expand
 ```
 
+### Fuzz Monkey replay-tape deduplication (standalone advisory POC)
+
+[`scripts/fuzz-monkey-dedupe.mjs`](../scripts/fuzz-monkey-dedupe.mjs) (with pure helpers in [`scripts/lib/fuzz-monkey-dedupe-core.mjs`](../scripts/lib/fuzz-monkey-dedupe-core.mjs)) is a standalone, zero-dependency advisory tool for cross-OS Fuzz Monkey and legacy chaos failure tapes (`#843`). It is **not** wired into CI workflows yet.
+
+1. **Exact grouping first (`--baseline`).** Reads replay tapes without following symlinks and groups them by exact `(violationId, failingAction, normalizedError)`. Reports baseline opportunity counts (total tapes, exact groups, collapsed tapes, residual cross-group pairs) before calling any model.
+2. **Jev `Noul` on residual pairs only.** For remaining exact-group pairs (capped by `--max-pairs`), sends redacted OS, violation details, and shrunk action sequences via plain Node `fetch` to pinned `jev-1.14.0` (`POST https://api.typesafe.ai/v1/systemone`, 5s timeout, strict finite `[0, 1]` check) with a single `Noul` question (`investigate_together`: whether one worker should investigate both failures together). Complete-linkage clustering prevents transitive merges of unrelated defects.
+3. **Fail-open, non-destructive.** Missing `TYPESAFE_API_KEY`, timeouts, network errors, non-200 responses, or invalid payloads leave tapes separate, never drop any replay tape, and exit `0` (only CLI usage errors exit `2`). Reports write atomically with mode `0600`.
+4. **Local blind evaluation & adoption gate (`--eval`).** Before any CI wiring, evaluate locally against blind-labeled tape pairs. Adopt Jev suggestions only if duplicate suggestions hit `>=95%` precision with `0` distinct defects wrongly merged (hard stop) and cut post-exact triage work by `>=25%` over exact grouping alone.
+
+Baseline snapshot across retained scheduled artifacts (captured 2026-12-15 across `fuzz-monkey-nightly.yml` run `49458639825` on `darwin`/`linux`/`win32` plus `downlevel-chaos-win32` run `49117680094`): 75 failing tapes collapse to 22 exact groups (53 collapsed, 70.67% exact reduction; 7 cross-OS exact groups; 231 residual group pairs, including 13 per-item `lsp-*` `install-failed` groups and 3 cross-OS path-truncated `uninstall-failed` groups). Stage-0 status remains deferred pending 30 days of scheduled runs and blind-holdout verification against the adoption gate.
+
+```sh
+node scripts/fuzz-monkey-dedupe.mjs --baseline --input ./downloaded-artifacts --out dedupe-baseline.json
+TYPESAFE_API_KEY=... node scripts/fuzz-monkey-dedupe.mjs --input ./downloaded-artifacts --out dedupe-advisory.json
+node scripts/fuzz-monkey-dedupe.mjs --eval test/fixtures/fuzz-monkey-dedupe-843/blind-eval-labels.json --json
+```
+
 `npm run lint` and `npm run typecheck` skip Oxlint or `tsc` checks when those tools are not installed. CI requires them; set `HM_REQUIRE_OXLINT=1` and `HM_REQUIRE_TSC=1` to do the same locally.
 
 `npm run lint` also runs `actionlint` and `zizmor --offline` on `.github/workflows/` when both are on `PATH` outside the repository, so workflow findings show up before you push. It prints `SKIP` for a missing tool. Set `HM_REQUIRE_WORKFLOW_LINT=1` (or pass `--require-workflow-lint`) to fail instead, or `SKIP_WORKFLOW_LINT=1` (`--skip-workflow-lint`) to turn the step off. In CI, `security-lint` inside `CI Gate` always enforces `actionlint`, `zizmor`, and trusted-base `gitleaks` on every pull request and merge group.
