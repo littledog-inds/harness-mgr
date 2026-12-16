@@ -323,8 +323,11 @@ test('#431 force-killed fixture children in the audited tests do not inherit NOD
   const allowlist = matrix.slice(matrix.indexOf('const SANDBOX_ENV_ALLOWLIST = new Set(['), matrix.indexOf(']);', matrix.indexOf('const SANDBOX_ENV_ALLOWLIST = new Set([')));
   assert.ok(allowlist.length > 0);
   assert.doesNotMatch(allowlist, /NODE_V8_COVERAGE/);
-  const probes = fs.readFileSync(path.join(REPO_ROOT, 'src', 'live-probes.js'), 'utf8');
-  const baseline = probes.slice(probes.indexOf('const SAFE_BASELINE_ENV_KEYS = new Set(['), probes.indexOf(']);', probes.indexOf('const SAFE_BASELINE_ENV_KEYS = new Set([')));
+  const probesEnv = fs.readFileSync(path.join(REPO_ROOT, 'src', 'probes', 'env.js'), 'utf8');
+  const baseline = probesEnv.slice(
+    probesEnv.indexOf('const SAFE_BASELINE_ENV_KEYS = new Set(['),
+    probesEnv.indexOf(']);', probesEnv.indexOf('const SAFE_BASELINE_ENV_KEYS = new Set(['))
+  );
   assert.ok(baseline.length > 0);
   assert.doesNotMatch(baseline, /NODE_V8_COVERAGE/);
 });

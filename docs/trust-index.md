@@ -41,12 +41,6 @@ Outbound HTTP(S) requests, proxy/NO_PROXY routing, remote registry fetches, and 
 | `refreshErrorStatuses` | Queries GitHub issue status for linked error-journal records through gh (shell: false) and caches the result in errors.jsonl; makes no request in offline mode. |
 | `uploadErrorBatch` | Creates GitHub issues for redacted error-journal records via gh issue create (shell: false, body over stdin), searches open issues by fingerprint first, and records each issue number in errors.jsonl immediately. |
 
-### [`src/live-probes.js`](../src/live-probes.js)
-
-| Symbol | Boundary |
-| --- | --- |
-| `probeHttpMcpServer` | Performs opt-in HTTP/SSE JSON-RPC MCP initialize and tools/list probes with timeout enforcement and redacted error reporting. |
-
 ### [`src/net.js`](../src/net.js)
 
 | Symbol | Boundary |
@@ -66,6 +60,12 @@ Outbound HTTP(S) requests, proxy/NO_PROXY routing, remote registry fetches, and 
 | Symbol | Boundary |
 | --- | --- |
 | `updateNodeTarball` | Downloads the exact official Node.js release archive and SHA-256 manifest over HTTPS without redirects. Extracts only after checksum verification.; Stages under the user's .local/share, preserves the old install, and replaces owned .local/bin symlinks by rename with rollback. |
+
+### [`src/probes/mcp-http.js`](../src/probes/mcp-http.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `probeHttpMcpServer` | Performs opt-in HTTP/SSE JSON-RPC MCP initialize and tools/list probes with timeout enforcement and redacted error reporting. |
 
 ### [`src/registry.js`](../src/registry.js)
 
@@ -268,13 +268,6 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | --- | --- |
 | `buildNativeLinuxPackageInstallAction` | Builds the elevated (`sudo -n`) native package-manager install argv from fixed system paths and validated package names only. |
 
-### [`src/live-probes.js`](../src/live-probes.js)
-
-| Symbol | Boundary |
-| --- | --- |
-| `probeStdioMcpServer` | Spawns opt-in local stdio MCP servers with sanitized child environment, shell: false, bounded JSON-RPC framing, and workspace trust checks. |
-| `probeTier1AuthHealth` | Probes Tier-1 harness CLI auth health via read-only subprocesses and inspects JWT expiry metadata without exposing token values. |
-
 ### [`src/mux/detect.js`](../src/mux/detect.js)
 
 | Symbol | Boundary |
@@ -301,6 +294,18 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | `copyToClipboard` | Pipes text to a platform clipboard command with shell: false. |
 | `copyToClipboardAsync` | Asynchronously pipes text to a platform clipboard command with a per-candidate timeout. |
 | `openExternalTarget` | Spawns the platform file manager or browser to open a URL, file, or folder. |
+
+### [`src/probes/auth.js`](../src/probes/auth.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `probeTier1AuthHealth` | Probes Tier-1 harness CLI auth health via read-only subprocesses and inspects JWT expiry metadata without exposing token values. |
+
+### [`src/probes/mcp-stdio.js`](../src/probes/mcp-stdio.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `probeStdioMcpServer` | Spawns opt-in local stdio MCP servers with sanitized child environment, shell: false, bounded JSON-RPC framing, and workspace trust checks. |
 
 ### [`src/processes.js`](../src/processes.js)
 

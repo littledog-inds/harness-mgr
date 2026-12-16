@@ -148,6 +148,10 @@ test('#922 CI completeness tripwire: 100% of DOCTOR_KIND_META, sub-rules, emitte
     path.join(REPO_ROOT, 'src', 'project-manifest.js'),
     path.join(REPO_ROOT, 'src', 'doctor-worker.js'),
     path.join(REPO_ROOT, 'src', 'live-probes.js'),
+    ...fs
+      .readdirSync(path.join(REPO_ROOT, 'src', 'probes'))
+      .filter((f) => f.endsWith('.js'))
+      .map((f) => path.join(REPO_ROOT, 'src', 'probes', f)),
     path.join(REPO_ROOT, 'src', 'desktop-cli-companions.js'),
     path.join(REPO_ROOT, 'src', 'statusline', 'doctor.js'),
     path.join(REPO_ROOT, 'src', 'ecosystem', 'skill-budget.js'),
