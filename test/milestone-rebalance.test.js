@@ -53,7 +53,7 @@ describe('milestone-rebalance workflow security & trigger invariants (#983)', ()
     assert.doesNotMatch(yml, /actions\/checkout|secrets:\s*inherit/);
 
     // Trusted maintainer guard (login + account ID 42082417) + /apply-milestones + non-PR check
-    assert.match(yml, /ookla-ariel-ride/);
+    assert.match(yml, /ariel-ookla-ride/);
     assert.match(yml, /42082417/);
     assert.match(yml, /\/apply-milestones/);
     assert.match(yml, /github\.event\.issue\.pull_request\s*==\s*null/);

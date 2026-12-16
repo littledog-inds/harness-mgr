@@ -36,7 +36,7 @@ jobs:
         github.event.issue.pull_request == null &&
         (github.event.comment.author_association == 'OWNER' ||
          github.event.comment.author_association == 'MEMBER' ||
-         (github.event.comment.user.login == 'ookla-ariel-ride' &&
+         (github.event.comment.user.login == 'ariel-ookla-ride' &&
           github.event.comment.user.id == 42082417)) &&
         (github.event.comment.body == '/apply-milestones' ||
          startsWith(github.event.comment.body, '/apply-milestones '))))
@@ -45,9 +45,9 @@ jobs:
       issues: write
       pull-requests: read
       models: read
-    uses: littledog-inds/.github/.github/workflows/milestone-rebalance-reusable.yml@34ec7c91781bedd09d08bd48ee45f77d615f393d # v1.2.1
+    uses: littledog-inds/.github/.github/workflows/milestone-rebalance-reusable.yml@236fc311fa15b9266bb4808128b590b7fdc03923 # v1.2.2
     with:
-      helper_ref: '34ec7c91781bedd09d08bd48ee45f77d615f393d'
+      helper_ref: '236fc311fa15b9266bb4808128b590b7fdc03923'
       mode: ${{ github.event_name == 'issue_comment' && 'apply-comment' || (github.event_name == 'workflow_dispatch' && inputs.mode || '') }}
       dry_run: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
       issue_number: ${{ github.event_name == 'issue_comment' && format('{0}', github.event.issue.number) || '' }}

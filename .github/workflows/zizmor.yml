@@ -20,6 +20,6 @@ jobs:
     permissions:
       contents: read
       security-events: write
-    uses: littledog-inds/.github/.github/workflows/zizmor-reusable.yml@34ec7c91781bedd09d08bd48ee45f77d615f393d # v1.2.1
+    uses: littledog-inds/.github/.github/workflows/zizmor-reusable.yml@236fc311fa15b9266bb4808128b590b7fdc03923 # v1.2.2
     with:
       upload_sarif: true

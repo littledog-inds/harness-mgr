@@ -3,7 +3,7 @@
  * The canonical repository is littledog-inds/harness-mgr (#427).
  *
  * The bare legacy on-disk name `harness-manager` (state dirs, marker owners,
- * package names) and the `@ookla-ariel-ride` user handle are legitimate and
+ * package names) and the `@ariel-ookla-ride` user handle are legitimate and
  * must not match. The old WinGet publisher prefix must not return (#607).
  */
 import { test } from 'node:test';
