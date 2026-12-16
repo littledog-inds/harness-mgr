@@ -185,6 +185,14 @@ const GENERIC_VALUE_FLAG_FIELD_MAP = new Map([
   ['--emit-script', 'cliEmitScript'],
   ['--repro-bundle', 'cliReproBundle'],
   ['--group', 'cliGroup'],
+  ['--from-snapshot', 'cliFromSnapshot'],
+  ['--passphrase-file', 'cliPassphraseFile'],
+  ['--key-file', 'cliKeyFile'],
+  ['--recovery-key-file', 'cliRecoveryKeyFile'],
+  ['--rclone-path', 'cliRclonePath'],
+  ['--grace-days', 'cliGraceDays'],
+  ['--machine', 'cliMachine'],
+  ['--snapshot', 'cliSnapshot'],
 ]);
 
 function createInitialParseState() {
@@ -242,6 +250,14 @@ function createInitialParseState() {
     cliEmitScript: null,
     cliReproBundle: null,
     cliGroup: null,
+    cliFromSnapshot: null,
+    cliPassphraseFile: null,
+    cliKeyFile: null,
+    cliRecoveryKeyFile: null,
+    cliRclonePath: null,
+    cliGraceDays: null,
+    cliMachine: null,
+    cliSnapshot: null,
     cliArgError: null,
   };
 }
