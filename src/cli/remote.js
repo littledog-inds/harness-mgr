@@ -18,6 +18,7 @@ import { runHeadlessRemoteTui, spawnHeadlessRemoteProcess } from '../remote/head
 import { deleteRemoteEnv, getRemoteDisableReason, parseRemoteTtl } from '../remote/policy.js';
 import { formatDiagnosticBundleMarkdown } from '../diagnostics.js';
 import { runBugReportCli, resolveSafeSavePath } from './bug-report.js';
+import { cmdRemoteCompare } from './remote-compare.js';
 import { CliError, cleanSingleLine, writePagedOutput } from './shared.js';
 import { isTraceNetEnabled, parseTimeoutDurationMs } from '../net.js';
 
@@ -39,6 +40,7 @@ const REMOTE_SUBCOMMANDS = Object.freeze([
   'animate',
   'soak',
   'state',
+  'compare',
   'diagnostics',
   'bug-report',
   'key',
@@ -533,6 +535,14 @@ export async function cmdRemote(ctx, deps = {}) {
   if (sub === 'animate' || sub === 'soak') {
     try {
       return await (sub === 'animate' ? cmdRemoteAnimate(rest, ctx) : cmdRemoteSoak(rest, ctx));
+    } catch (err) {
+      throw wrapRemoteError(err);
+    }
+  }
+
+  if (sub === 'compare') {
+    try {
+      return await cmdRemoteCompare(rest, ctx, { remoteEnv, deps, reqTimeoutMs: resolveRequestTimeoutMs(ctx, 15_000) });
     } catch (err) {
       throw wrapRemoteError(err);
     }

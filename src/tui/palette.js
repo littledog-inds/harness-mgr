@@ -492,6 +492,14 @@ export function buildCommandPaletteItems(state = {}, actions = {}) {
       run: () => act.openBackups?.(),
     },
     {
+      id: 'view:compare',
+      category: 'Views',
+      label: 'Compare with Remote / WSL',
+      hint: 'compare',
+      keywords: ['compare', 'remote', 'diff', 'drift', 'wsl', 'cross-machine', 'gold', 'setup', 'clone', 'modal'],
+      run: () => act.openCompare?.(),
+    },
+    {
       id: 'view:help',
       category: 'Views',
       label: 'Open Keyboard Help',

@@ -8,11 +8,7 @@ import net from 'node:net';
 import http from 'node:http';
 import https from 'node:https';
 import { stripAnsi } from '../text.js';
-import {
-  redactSensitiveOutput,
-  redactClippedHomePaths,
-  realignRedactedRows,
-} from '../redaction.js';
+import { redactSensitiveOutput, redactClippedHomePaths, realignRedactedRows } from '../redaction.js';
 
 export { realignRedactedRows };
 import { redactSecretsText } from '../diff.js';
@@ -60,13 +56,8 @@ import {
 } from './policy.js';
 import { analyzeScreenGeometry } from './geometry.js';
 import { recordError } from '../error-journal.js';
-import {
-  TAPE_SCHEMA_VERSION,
-  createFlightRecorder,
-  redactRecordedPayload,
-  computeStateHash,
-  sha256Short,
-} from './recorder.js';
+import { TAPE_SCHEMA_VERSION, createFlightRecorder, redactRecordedPayload, computeStateHash, sha256Short } from './recorder.js';
+import { REMOTE_DATA_HTTP_ROUTES, REMOTE_DATA_RPC_METHODS, handleRemoteDataRpc } from './data-rpc.js';
 
 /**
  * Record a server-side remote RPC failure in the local error journal (#675). Only an explicit 5xx counts:
@@ -137,7 +128,7 @@ export function scrubPlainScreenFrame(rawFrame) {
 }
 
 const RECORDED_METHODS = new Set(['key', 'keys', 'type', 'paste', 'mouse', 'action', 'resize']);
-const NAVIGATION_ONLY_MODALS = new Set(['help', 'about', 'theme', 'notices', 'processes', 'confirm', 'actionMenu', 'pathShadow']);
+const NAVIGATION_ONLY_MODALS = new Set(['help', 'about', 'theme', 'notices', 'processes', 'confirm', 'actionMenu', 'pathShadow', 'compare']);
 
 /** Is a printable key about to land in a free-text field? Unknown modals count as yes. */
 function isTakingText(state) {
@@ -369,6 +360,7 @@ export function acceptHttpConnection(sock, { insecureLan = false, perIp, activeS
  * @property {(reason?: string) => void} [onShutdown]
  * @property {string} [sessionDir]
  * @property {string} [cacheDir]
+ * @property {Record<string, any>} [dataRpcDeps]
  */
 
 /**
@@ -886,7 +878,7 @@ export async function startRemoteControlServer(bridge, opts = {}) {
         const ok = bridge.openModal(modalName);
         if (!ok) {
           throw new Error(
-            `Unknown modal "${modalName}". Valid: help, settings, theme, palette, notices, ps, backup, bug-report, remote-info`
+            `Unknown modal "${modalName}". Valid: help, settings, theme, palette, notices, ps, backup, compare, bug-report, remote-info`
           );
         }
         return { activeModal: getTopActiveModal(state) };
@@ -1022,6 +1014,12 @@ export async function startRemoteControlServer(bridge, opts = {}) {
   }
 
   async function runRpc(method, params, textEntry, conn) {
+    if (REMOTE_DATA_RPC_METHODS.has(method)) {
+      const ac = new AbortController();
+      const onClose = () => ac.abort();
+      conn.owner?.once?.('close', onClose);
+      try { return await handleRemoteDataRpc(method, params, { bridge, signal: ac.signal, deps: opts.dataRpcDeps }); } finally { conn.owner?.removeListener?.('close', onClose); }
+    }
     switch (method) {
       case 'record':
         return buildTape(params);
@@ -1323,23 +1321,17 @@ export async function startRemoteControlServer(bridge, opts = {}) {
 
       const pathname = urlObj.pathname;
       try {
-        if (req.method === 'GET' && pathname === '/api/v1/info') {
-          sendJson(res, 200, { ok: true, result: buildInfoPayload({ viaHttp: true }) });
-          return;
-        }
+        if (req.method === 'GET' && pathname === '/api/v1/info') return sendJson(res, 200, { ok: true, result: buildInfoPayload({ viaHttp: true }) });
         if (req.method === 'GET' && pathname === '/api/v1/screen') {
           const ansi = urlObj.searchParams.get('ansi') === '1' || urlObj.searchParams.get('ansi') === 'true';
           const hitmap = urlObj.searchParams.get('hitmap') === '1' || urlObj.searchParams.get('hitmap') === 'true';
-          sendJson(res, 200, { ok: true, result: buildScreenPayload({ ansi, includeHitMap: hitmap }) });
-          return;
+          return sendJson(res, 200, { ok: true, result: buildScreenPayload({ ansi, includeHitMap: hitmap }) });
         }
-        if (req.method === 'GET' && pathname === '/api/v1/state') {
-          sendJson(res, 200, { ok: true, result: buildStatePayload() });
-          return;
-        }
-        if (req.method === 'GET' && pathname === '/api/v1/diagnostics') {
-          sendJson(res, 200, { ok: true, result: bridge.collectLiveDiagnostics() });
-          return;
+        if (req.method === 'GET' && pathname === '/api/v1/state') return sendJson(res, 200, { ok: true, result: buildStatePayload() });
+        if (req.method === 'GET' && pathname === '/api/v1/diagnostics') return sendJson(res, 200, { ok: true, result: bridge.collectLiveDiagnostics() });
+        if (req.method === 'GET' && Object.hasOwn(REMOTE_DATA_HTTP_ROUTES, pathname)) {
+          const result = await dispatchRpc(REMOTE_DATA_HTTP_ROUTES[pathname], Object.fromEntries(urlObj.searchParams.entries()), { viaHttp: true, owner: req.socket });
+          return sendJson(res, 200, { ok: true, result });
         }
         if (req.method === 'GET' && pathname === '/api/v1/events') {
           if (eventClients.size >= REMOTE_SERVER_LIMITS.maxEventSubscribers) {

@@ -19,6 +19,7 @@ import { createPathShadowActions } from './actions/path-shadow.js';
 import { createSkillDriftActions } from './actions/skill-drift.js';
 import { createShellProfileActions } from './actions/shell.js';
 import { createReproActions } from './actions/repro.js';
+import { createCompareActions } from './actions/compare.js';
 
 export { formatSafeAgentName } from './actions/pickers.js';
 export { doesDoctorPlanDeleteFiles } from './actions/doctor-fixes.js';
@@ -47,6 +48,7 @@ export function createTuiActions({ state, runtime, services, core }) {
     createSkillDriftActions(ctx),
     createShellProfileActions(ctx),
     createReproActions(ctx),
+    createCompareActions(ctx),
   );
 
   return {
@@ -109,6 +111,11 @@ export function createTuiActions({ state, runtime, services, core }) {
     openCommandPalette: actions.openCommandPalette,
     openNoticesModal: actions.openNoticesModal,
     openBackupsModal: actions.openBackupsModal,
+    openCompareModal: actions.openCompareModal,
+    loadCompareTarget: actions.loadCompareTarget,
+    refreshCompareModal: actions.refreshCompareModal,
+    exportCompareModalManifest: actions.exportCompareModalManifest,
+    confirmApplyCompareSelection: actions.confirmApplyCompareSelection,
     createManualBackupAction: actions.createManualBackupAction,
     toggleBackupPinAction: actions.toggleBackupPinAction,
     openBackupSnapshotFiles: actions.openBackupSnapshotFiles,

@@ -148,6 +148,19 @@
       "redactionLeaks": 0,
       "violationCount": 0
     },
+    "compare-modal": {
+      "kind": "modal",
+      "fixture": "default",
+      "footerItems": 6,
+      "primaryActionRows": 0,
+      "keypressesToFix": null,
+      "deadEnds": 0,
+      "unreachableDigits": 0,
+      "duplicateChrome": 0,
+      "clipping": 0,
+      "redactionLeaks": 0,
+      "violationCount": 0
+    },
     "confirm": {
       "kind": "modal",
       "fixture": "default",

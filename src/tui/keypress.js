@@ -31,6 +31,7 @@ import { handleBugReportModalKeypress } from './keypress/bug-report-modal.js';
 import { handlePathShadowModalKeypress } from './keypress/path-shadow-modal.js';
 import { handleSkillDriftModalKeypress } from './keypress/skill-drift-modal.js';
 import { handleBackupModalKeypress } from './keypress/backup-modal.js';
+import { handleCompareModalKeypress } from './keypress/compare-modal.js';
 import { handleDetailPopupKeypress, handleRunModalKeypress } from './keypress/run-modal.js';
 import { handleInstalledTabKeypress } from './keypress/installed-tab.js';
 import { handleDiscoverTabKeypress } from './keypress/discover-tab.js';
@@ -57,6 +58,7 @@ const MODAL_KEY_HANDLERS = new Map([
   ['picker', handlePickerModalKeypress],
   ['confirm', handleConfirmModalKeypress],
   ['backup', handleBackupModalKeypress],
+  ['compare', handleCompareModalKeypress],
   ['modal', handleRunModalKeypress],
   ['skillDrift', handleSkillDriftModalKeypress],
   ['pathShadow', handlePathShadowModalKeypress],

@@ -45,6 +45,8 @@ export const GUARDED_SERVICES = Object.freeze({
   pruneBackupStore: ['prune backups', refuseAsync],
   exportBackupSnapshot: ['export a backup', refuseAsync],
   restoreBackupSnapshot: ['restore a backup', refuseAsync],
+  applyCompareSelection: ['apply compared remote files', refuseAsync],
+  exportGoldSetupManifest: ['export a Gold Setup manifest', refuseAsync],
   snapshotSettingsSession: ['create a backup', () => null],
   startInteractiveHandoff: ['launch an agent', (d) => ({ promise: Promise.resolve({ error: new Error(d.error), status: null, signal: null }) })],
   openSplitHandoff: ['launch an agent', refuseAsync],

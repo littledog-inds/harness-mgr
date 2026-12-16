@@ -565,7 +565,7 @@ export { MCP_WRITE_TOOL_DEFINITIONS, MCP_WRITE_TOOL_NAMES };
  * @param {any} diagnostics
  * @returns {Record<string, any>}
  */
-function projectDoctorDiagnostics(diagnostics) {
+export function projectDoctorDiagnostics(diagnostics) {
   const items = (diagnostics?.items || []).map((item) => {
     // A hook finding embeds the hook's raw command line in its text; `hm_ecosystem` hides it.
     const hookCommand = typeof item?.hook?.command === 'string' ? item.hook.command.trim() : '';
