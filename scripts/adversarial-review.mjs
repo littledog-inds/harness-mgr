@@ -3934,7 +3934,6 @@ export function recordBlockedReviewRound(
     fs.writeFileSync(tmpPath, payload, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
     createdTmp = true;
     fs.renameSync(tmpPath, path.join(roundDir, recordName));
-    createdTmp = false;
     return true;
   } catch {
     if (createdTmp && tmpPath) {
@@ -3984,7 +3983,6 @@ function writeFloorRecord(roundDir, { headOid, effortFloor }) {
     fs.writeFileSync(tmpPath, payload, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
     createdTmp = true;
     fs.renameSync(tmpPath, floorPath);
-    createdTmp = false;
     return true;
   } catch {
     if (createdTmp && tmpPath) {
