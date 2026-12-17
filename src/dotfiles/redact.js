@@ -247,7 +247,7 @@ function readTomlCollection(state, ctx, depth, isArray) {
     }
     first = false;
     /** @type {{ secret: boolean, inEnv: boolean, countKey?: boolean, flag?: string }} */
-    let childCtx = { secret: false, inEnv: false };
+    let childCtx;
     if (isArray) {
       childCtx = { secret: false, inEnv: false, flag: nextIsFlagValue };
     } else {
