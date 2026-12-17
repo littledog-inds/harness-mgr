@@ -141,10 +141,10 @@ test('#523: VALUE_FLAGS drives COMPLETION_VALUE_FLAGS and all 4 shell completion
   assert.match(zsh, /'-o\[[^\]]+\]:file:_files'/);
   assert.match(zsh, /'--repo\[[^\]]+\]:directory:_directories'/);
   assert.match(zsh, /'--url\[[^\]]+\]:url: '/);
-  // --session stays valueless on launch and file-taking on remote
+  // --new-session is on launch; --session is file-taking on remote (renamed on launch in v3.0.0 #525)
   const launchZshBlock = zsh.split('      launch)')[1]?.split(';;')[0] || '';
-  assert.match(launchZshBlock, /'--session\[[^\]]+\]'/);
-  assert.doesNotMatch(launchZshBlock, /'--session\[[^\]]+\]:file:_files'/);
+  assert.match(launchZshBlock, /'--new-session\[[^\]]+\]'/);
+  assert.doesNotMatch(launchZshBlock, /'--session\[[^\]]+\]'/);
   const remoteZshBlock = zsh.split('      remote|ctl)')[1]?.split(';;')[0] || '';
   assert.match(remoteZshBlock, /'--session\[[^\]]+\]:file:_files'/);
 });
@@ -158,24 +158,18 @@ test('#812 dotfiles protect loads config only for a real run', () => {
   }
 });
 
-test('#523: --session works before launch, and --new-session / --session-file aliases work cleanly', () => {
-  const beforeLaunch = parseCliArgs(['--session', 'launch', 'claude', '--dry-run']);
-  assert.equal(beforeLaunch.cliArgError, null);
-  assert.equal(beforeLaunch.cmd, 'launch');
-  assert.deepEqual(beforeLaunch.positional, ['claude']);
-  assert.equal(beforeLaunch.flags.has('--session'), true);
-  assert.equal(beforeLaunch.cliSessionFile, null);
-
-  const beforeLaunchWithFlag = parseCliArgs(['--session', '--dry-run', 'launch', 'claude']);
-  assert.equal(beforeLaunchWithFlag.cliArgError, null);
-  assert.equal(beforeLaunchWithFlag.cmd, 'launch');
-  assert.deepEqual(beforeLaunchWithFlag.positional, ['claude']);
-  assert.equal(beforeLaunchWithFlag.flags.has('--session'), true);
-
+test('#523/#525: --new-session on launch and --session-file / --session on remote work cleanly', () => {
   const newSess = parseCliArgs(['launch', 'claude', '--new-session', '--dry-run']);
   assert.equal(newSess.cliArgError, null);
   assert.equal(newSess.flags.has('--new-session'), true);
   assert.equal(validateFlagsForSpec(findCommandSpec('launch'), newSess.flags, newSess.positional), true);
+
+  // Legacy --session on launch is rejected with a clear v3.0.0 migration hint (#525)
+  const legacyLaunchSess = parseCliArgs(['launch', 'claude', '--session', '--dry-run']);
+  assert.throws(
+    () => validateFlagsForSpec(findCommandSpec('launch'), legacyLaunchSess.flags, legacyLaunchSess.positional),
+    (err) => err instanceof CliError && err.exitCode === 2 && /--new-session/.test(err.message)
+  );
 
   const sessFile = parseCliArgs(['remote', '--session-file', '/tmp/hm-session.json', 'info']);
   assert.equal(sessFile.cliArgError, null);

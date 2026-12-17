@@ -2538,9 +2538,8 @@ const REMOTE_TOKEN_FILE_NAME = 'remote-token.txt';
 const SEED_BACKUP_PLACEHOLDER = '<seed-backup-id>';
 // Subaction to put before a value flag so the command line is otherwise well formed.
 const VALUE_FLAG_HOST_SUBACTION = { backup: ['create'], remote: ['info'], mcp: ['sync'], rules: ['sync'] };
-// Commands that accept the flag as a boolean, so they cannot host its missing-value case:
-// `hm launch --session` is a mode switch, only `hm remote --session <file>` takes a value.
-const VALUE_FLAG_BOOLEAN_HOSTS = { '--session': ['launch'] };
+// Commands that accept the flag as a boolean, so they cannot host its missing-value case.
+const VALUE_FLAG_BOOLEAN_HOSTS = {};
 
 function resolveValueFlagHost(meta, flag) {
   if (meta.globalFlags.includes(flag)) return { command: 'status', prefix: ['status'] };
@@ -2823,7 +2822,6 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
   add({ id: 'help:root:--help', category: 'help', command: 'root', option: '--help', args: ['--help'], expectExit: [0], expectNonEmptyStdout: true, expectNoAnsi: true, captureRootHelp: true });
   add({ id: 'help:root:-h', category: 'help', command: 'root', option: '-h', args: ['-h'], expectExit: [0], expectNonEmptyStdout: true, expectNoAnsi: true });
   add({ id: 'meta:root:--version', category: 'meta', command: 'root', option: '--version', args: ['--version'], expectExit: [0], expectNonEmptyStdout: true, expectNoAnsi: true });
-  add({ id: 'meta:root:-v', category: 'meta', command: 'root', option: '-v', args: ['-v'], expectExit: [0], expectNonEmptyStdout: true, expectNoAnsi: true });
   add({ id: 'meta:root:-V', category: 'meta', command: 'root', option: '-V', args: ['-V'], expectExit: [0], expectNonEmptyStdout: true, expectNoAnsi: true });
   add({ id: 'meta:version', category: 'meta', command: 'version', option: '', args: ['version'], expectExit: [0], expectNonEmptyStdout: true, expectNoAnsi: true });
   add({ id: 'help:help', category: 'help', command: 'help', option: '', args: ['help'], expectExit: [0], expectNonEmptyStdout: true, expectNoAnsi: true });
@@ -3205,13 +3203,19 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'dotfiles', option: 'protect --source --hook --dry-run --json', args: ['dotfiles', 'protect', '--source', sandbox.work, '--hook', '--dry-run', '--json'], expectExit: [0, 1] },
     // The sandbox installs no harness, so `hm launch` parses its mode flags and then stops at the
     // missing-binary check (exit 1) before it plans any multiplexer command.
+    { command: 'status', option: '-v (verbose)', args: ['status', '--no-desktop', '-v'], expectExit: [0], expectStderrContains: '[hm:debug' },
+    { command: 'status', option: '--verbose', args: ['status', '--no-desktop', '--verbose'], expectExit: [0], expectStderrContains: '[hm:debug' },
+    { command: 'status', option: '--format json', args: ['status', '--no-desktop', '--format', 'json'], expectExit: [0], expectJson: true },
+    { command: 'status', option: '--format plain', args: ['status', '--no-desktop', '--format', 'plain'], expectExit: [0] },
+    { command: 'status', option: '--format text', args: ['status', '--no-desktop', '--format', 'text'], expectExit: [0] },
     { command: 'launch', option: '--dry-run --split', args: ['launch', 'claude', '--dry-run', '--split', '--cwd', sandbox.work], expectExit: [1], expectStderrContains: 'is not installed' },
     { command: 'launch', option: '--dry-run --window', args: ['launch', 'claude', '--dry-run', '--window', '--cwd', sandbox.work], expectExit: [1], expectStderrContains: 'is not installed' },
-    { command: 'launch', option: '--dry-run --session', args: ['launch', 'claude', '--dry-run', '--session', '--cwd', sandbox.work], expectExit: [1], expectStderrContains: 'is not installed' },
     { command: 'launch', option: '--dry-run --new-session', args: ['launch', 'claude', '--dry-run', '--new-session', '--cwd', sandbox.work], expectExit: [1], expectStderrContains: 'is not installed' },
     { command: 'check', option: '--fresh', args: ['check', '--fresh', '--no-desktop'], expectExit: [0] },
     { command: 'doctor', option: '--project --ci --format github', args: ['doctor', '--project', '--ci', '--format', 'github', '--cwd', sandbox.work], expectExit: [0, 1] },
     { command: 'doctor', option: '--project --ci --strict', args: ['doctor', '--project', '--ci', '--strict', '--cwd', sandbox.work], expectExit: [0, 1] },
+    { command: 'doctor', option: 'fix -n', args: ['doctor', 'fix', '-n'], expectExit: [0] },
+    { command: 'doctor', option: 'fix --safe-only --dry-run', args: ['doctor', 'fix', '--safe-only', '--dry-run'], expectExit: [0] },
     { command: 'doctor', option: '--fix -n', args: ['doctor', '--fix', '-n'], expectExit: [0] },
     { command: 'doctor', option: '--fix --safe-only --dry-run', args: ['doctor', '--fix', '--safe-only', '--dry-run'], expectExit: [0] },
     { command: 'doctor', option: '--bug-report --save', args: ['doctor', '--bug-report', '--title', 'Doc test', '--description', 'Desc', '--save', saveDoctorBugReportFile], expectExit: [0] },
@@ -3262,6 +3266,7 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'setup', option: '--apply-recommended --dry-run --json', args: ['setup', '--apply-recommended', '--dry-run', '--json'], expectExit: [0], expectJson: true },
     { command: 'setup', option: '--reset --dry-run --json', args: ['setup', '--reset', '--dry-run', '--json'], expectExit: [0], expectJson: true },
     { command: 'log', option: '--action --limit', args: ['log', '--action', 'update', '--limit', '5'], expectExit: [0] },
+    { command: 'log', option: 'clear --yes', args: ['log', 'clear', '--yes'], expectExit: [0] },
     { command: 'log', option: '--clear --yes', args: ['log', '--clear', '--yes'], expectExit: [0] },
     // Earlier cases can populate the shared journal. Keep uploads in dry-run mode.
     { command: 'errors', option: '--json', args: ['errors', '--json'], expectExit: [0], expectJson: true },
@@ -3309,6 +3314,8 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'remote', option: 'screenshot --out --pid', args: ['remote', 'screenshot', '--out', path.join(sandbox.outDir, 'matrix.svg'), '--pid', '999999'], expectExit: [1] },
     { command: 'remote', option: 'record --out --pid', args: ['remote', 'record', '--out', path.join(sandbox.outDir, 'matrix-tape.json'), '--pid', '999999'], expectExit: [1] },
     { command: 'wsl', option: '--scan --json', args: ['wsl', '--scan', '--json'], expectExit: [0], expectJson: true },
+    { command: 'wsl', option: 'stop Ubuntu --dry-run --json', args: ['wsl', 'stop', 'Ubuntu', '--dry-run', '--json'], expectExit: [0, 1], expectJson: true },
+    { command: 'wsl', option: 'shutdown -n', args: ['wsl', 'shutdown', '-n'], expectExit: wslDryRunExit },
     { command: 'wsl', option: '--stop --dry-run --json', args: ['wsl', '--stop', '--dry-run', '--json'], expectExit: wslDryRunExit, expectJson: true },
   ];
   if (seedBackupId) {
@@ -3386,6 +3393,25 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'root', option: '--mouse --no-mouse (conflict)', args: ['--mouse', '--no-mouse'] },
     { command: 'root', option: '--ascii --nerd (conflict)', args: ['--ascii', '--nerd'] },
     { command: 'root', option: '--ascii --unicode (conflict)', args: ['--ascii', '--unicode'] },
+    { command: 'root', option: '--color --no-color (conflict)', args: ['status', '--color', '--no-color'] },
+    { command: 'status', option: '--desktop --no-desktop (conflict)', args: ['status', '--desktop', '--no-desktop'] },
+    { command: 'bug-report', option: '--diagnostics --no-diagnostics (conflict)', args: ['bug-report', '--diagnostics', '--no-diagnostics'] },
+    { command: 'status', option: '-v -q (conflict)', args: ['status', '-v', '-q'] },
+    { command: 'status', option: '--verbose --quiet (conflict)', args: ['status', '--verbose', '--quiet'] },
+    { command: 'status', option: '--format json --plain (conflict)', args: ['status', '--format', 'json', '--plain'], expectJsonError: false },
+    { command: 'status', option: '--format plain --json (conflict)', args: ['status', '--format', 'plain', '--json'], expectJsonError: false },
+    { command: 'remote', option: '--url --pid (conflict)', args: ['remote', '--url', 'http://127.0.0.1:1', '--pid', '99999', 'info'] },
+    { command: 'remote', option: '--session --session-file (conflict)', args: ['remote', '--session', missingSessionFile, '--session-file', missingSessionFile, 'info'] },
+    { command: 'remote', option: 'compare --wsl --url (conflict)', args: ['remote', 'compare', '--wsl', '--url', 'http://127.0.0.1:1'] },
+    { command: 'root', option: 'fix (retired alias)', args: ['fix'] },
+    { command: 'root', option: 'sync (retired alias)', args: ['sync'] },
+    { command: 'root', option: 'upgrade (retired alias)', args: ['upgrade'] },
+    { command: 'root', option: 'diagnostics (retired alias)', args: ['diagnostics'] },
+    { command: 'discover', option: '--limit 0 (retired)', args: ['discover', '--limit', '0'] },
+    { command: 'log', option: '--limit 0 (retired)', args: ['log', '--limit', '0'] },
+    { command: 'repair', option: 'bare repair (missing target)', args: ['repair'] },
+    { command: 'repair', option: 'bare repair --dry-run (missing target)', args: ['repair', '--dry-run'] },
+    { command: 'launch', option: '--session (renamed)', args: ['launch', 'claude', '--session'] },
     { command: 'doctor', option: '--json --format github (conflict)', args: ['doctor', '--json', '--format', 'github'] },
     { command: 'refresh', option: '--local --versions (conflict)', args: ['refresh', '--local', '--versions'] },
     { command: 'refresh', option: '--wsl without --all (conflict)', args: ['refresh', '--wsl'] },
@@ -3486,7 +3512,7 @@ export function isSerialMatrixCase(tc) {
   if (tc.sharedCoordDir) return true;
   const args = Array.isArray(tc.args) ? tc.args : [];
   if (tc.command === 'backup') return true;
-  if (tc.command === 'log' && args.includes('--clear')) return true;
+  if (tc.command === 'log' && (args.includes('--clear') || args.includes('clear'))) return true;
   if (tc.command === 'errors' && args.includes('clear')) return true;
   return false;
 }

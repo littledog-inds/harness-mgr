@@ -27,6 +27,7 @@ import {
 } from './shared.js';
 import { createCliProgress } from './progress.js';
 import { isQuietMode } from './plain.js';
+import { warnDeprecated } from './safety.js';
 import { runDedupeRemovalPlan } from '../updater.js';
 import { isRemoteOrWslUncPath, resolveLocalPathSafe } from '../ecosystem/shared.js';
 import { formatNodeRuntimeSummary } from '../node-runtime.js';
@@ -95,24 +96,25 @@ function resolveValidatedDirFlag(rawCwd) {
   return localRes.path;
 }
 
-/** `--fix-path` is shorthand for `--fix hm-shadowed` (#519). */
+/** Normalize `hm doctor fix [kind]` and `--fix-path` shorthand (#519, #525); deprecate legacy `--fix`. */
 function expandFixPathAlias(ctx) {
   const { flags, positional } = ctx;
-  if (!flags.has('--fix-path')) return ctx;
+  if (String(positional[0] || '').toLowerCase() === 'fix') {
+    if (flags.has('--fix') || flags.has('--fix-path')) {
+      throw new CliError('`hm doctor fix` cannot be combined with `--fix` or `--fix-path`.', { exitCode: 2, code: 'CONFLICTING_OPTIONS', hint: "Use 'hm doctor fix [kind]' on its own." });
+    }
+    return { ...ctx, flags: new Set([...flags, '--fix']), positional: positional.slice(1) };
+  }
+  if (!flags.has('--fix-path')) {
+    if (flags.has('--fix')) warnDeprecated(flags, `${cErr.yellow('Warning:')} \`hm doctor --fix\` is deprecated; use \`hm doctor fix\` instead.`, ctx.cliFormat);
+    return ctx;
+  }
   const conflicts = ['--all', '--fix', '--batch', '--group', '--audit-fixes', '--safe-only', '--project', '--report', '--bug-report', '--live', '--ci', '--strict'].filter((f) => flags.has(f));
   if (conflicts.length > 0 || positional.length > 0) {
-    throw new CliError(`\`--fix-path\` cannot be combined with ${conflicts.length > 0 ? `\`${conflicts[0]}\`` : 'a positional argument'}.`, {
-      exitCode: 2,
-      code: 'CONFLICTING_OPTIONS',
-      hint: "Run 'hm doctor --fix-path [--dry-run] [--yes]'.",
-    });
+    throw new CliError(`\`--fix-path\` cannot be combined with ${conflicts.length > 0 ? `\`${conflicts[0]}\`` : 'a positional argument'}.`, { exitCode: 2, code: 'CONFLICTING_OPTIONS', hint: "Run 'hm doctor --fix-path [--dry-run] [--yes]'." });
   }
   if (String(ctx.cliFormat || '').trim().toLowerCase() === 'github') {
-    throw new CliError('`--fix-path` does not support `--format github`.', {
-      exitCode: 2,
-      code: 'CONFLICTING_OPTIONS',
-      hint: 'Use `--fix-path` with `--json` or omit `--format`.',
-    });
+    throw new CliError('`--fix-path` does not support `--format github`.', { exitCode: 2, code: 'CONFLICTING_OPTIONS', hint: 'Use `--fix-path` with `--json` or omit `--format`.' });
   }
   return { ...ctx, flags: new Set([...flags, '--fix']), positional: ['hm-shadowed'] };
 }

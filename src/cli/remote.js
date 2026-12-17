@@ -19,7 +19,8 @@ import { deleteRemoteEnv, getRemoteDisableReason, parseRemoteTtl } from '../remo
 import { formatDiagnosticBundleMarkdown } from '../diagnostics.js';
 import { runBugReportCli, resolveSafeSavePath } from './bug-report.js';
 import { cmdRemoteCompare } from './remote-compare.js';
-import { CliError, cleanSingleLine, writePagedOutput } from './shared.js';
+import { CliError, cleanSingleLine, createAbortError, writePagedOutput } from './shared.js';
+import { quoteShellArg } from '../sessions.js';
 import { isTraceNetEnabled, parseTimeoutDurationMs } from '../net.js';
 
 /** Escape DEL and C1 controls (U+007F-U+009F) in serialized JSON written to terminal stdout. */
@@ -105,8 +106,8 @@ function resolveTargetOrThrow(ctx, env, deps = {}) {
     });
   } catch (err) {
     throw new CliError(err?.message || 'Unable to resolve remote hm target.', {
-      exitCode: 1,
-      code: 'REMOTE_TARGET_ERROR',
+      exitCode: err?.code === 'CONFLICTING_OPTIONS' ? 2 : 1,
+      code: err?.code === 'CONFLICTING_OPTIONS' ? 'CONFLICTING_OPTIONS' : 'REMOTE_TARGET_ERROR',
       hint: extractErrorHint(err) || GENERIC_TARGET_HINT,
     });
   }
@@ -172,8 +173,19 @@ function usageError(message, code = 'INVALID_ARG') {
   return new CliError(message, { exitCode: 2, code, hint: "Run 'hm remote --help' for details." });
 }
 
-/** Check and read through one descriptor, so the file cannot be swapped between the two. */
+/** Check and read through one descriptor (or bounded stdin when `rawPath === '-'`), so files cannot be swapped between check and read. */
 export function readBoundedFile(rawPath, maxBytes) {
+  if (rawPath === '-') {
+    const buf = Buffer.alloc(maxBytes + 1);
+    let length = 0;
+    let read;
+    do {
+      read = fs.readSync(0, buf, length, buf.length - length, null);
+      length += read;
+    } while (read > 0 && length < buf.length);
+    if (length > maxBytes) throw new Error('stdin input exceeds the size limit');
+    return buf.toString('utf8', 0, length);
+  }
   let fd = null;
   try {
     // Check and read through one descriptor so the file cannot be swapped in between.
@@ -196,10 +208,49 @@ export function readBoundedFile(rawPath, maxBytes) {
   }
 }
 
-function readTapeFile(rawPath) {
+/** Read bounded UTF-8 stdin asynchronously while honoring `AbortSignal` cancellation. */
+function readBoundedStdinAsync(maxBytes, signal) {
+  if (signal?.aborted) return Promise.reject(createAbortError());
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    const cleanup = () => {
+      process.stdin.removeListener('data', onData);
+      process.stdin.removeListener('end', onEnd);
+      process.stdin.removeListener('error', onErr);
+      signal?.removeEventListener('abort', onAbort);
+      process.stdin.pause();
+    };
+    const onAbort = () => { cleanup(); reject(createAbortError()); };
+    const onErr = (err) => { cleanup(); reject(err); };
+    const onEnd = () => { cleanup(); resolve(Buffer.concat(chunks, total).toString('utf8')); };
+    const onData = (chunk) => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      total += buf.length;
+      if (total > maxBytes) {
+        cleanup();
+        reject(new Error('stdin input exceeds the size limit'));
+        return;
+      }
+      chunks.push(buf);
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    process.stdin.on('data', onData);
+    process.stdin.once('end', onEnd);
+    process.stdin.once('error', onErr);
+    process.stdin.resume();
+  });
+}
+
+async function readBoundedFileAsync(rawPath, maxBytes, signal) {
+  return rawPath === '-' ? readBoundedStdinAsync(maxBytes, signal) : readBoundedFile(rawPath, maxBytes);
+}
+
+async function readTapeFileAsync(rawPath, signal) {
   try {
-    return parseTape(readBoundedFile(rawPath, MAX_TAPE_BYTES));
+    return parseTape(await readBoundedFileAsync(rawPath, MAX_TAPE_BYTES, signal));
   } catch (err) {
+    if (err?.name === 'AbortError') throw err;
     throw usageError(`Cannot read tape "${cleanSingleLine(rawPath)}": ${cleanSingleLine(err?.message || 'unreadable')}`, 'INVALID_TAPE');
   }
 }
@@ -215,7 +266,7 @@ function assertCapturableSize(screen) {
 }
 
 /** Validate arguments for the visual-QA subcommands before any session is contacted. */
-function prepareVisualArgs(sub, rest, ctx) {
+async function prepareVisualArgs(sub, rest, ctx) {
   const maxArgs = { resize: 2, screenshot: 0, record: 0, replay: 1 }[sub];
   if (maxArgs === undefined) return {};
   if (rest.length > maxArgs) {
@@ -231,7 +282,7 @@ function prepareVisualArgs(sub, rest, ctx) {
     if (!ctx.flags.has('--yes') && !ctx.flags.has('-y')) {
       throw usageError('`hm remote replay` sends the input in a tape file to a session. Review the tape, then pass --yes.', 'CONFIRMATION_REQUIRED');
     }
-    return { tape: readTapeFile(rest[0]) };
+    return { tape: await readTapeFileAsync(rest[0], ctx.signal) };
   }
   if (!ctx.cliOutPath) throw usageError(`\`hm remote ${sub}\` requires \`--out <file>\` (or \`-o <file>\`).`, 'MISSING_ARG');
   if (ctx.cliOutPath === '-') {
@@ -248,7 +299,7 @@ function prepareVisualArgs(sub, rest, ctx) {
 
 const MAX_SOAK_ACTIONS = 10_000;
 
-function cmdRemoteAnimate(rest, ctx) {
+async function cmdRemoteAnimate(rest, ctx) {
   if (rest.length > 1) throw usageError(`Unexpected argument "${cleanSingleLine(rest[1])}" for \`hm remote animate\`.`);
   if (!rest[0]) throw usageError('`hm remote animate` requires a tape file (e.g. `hm remote animate tape.json --out replay.svg`).', 'MISSING_ARG');
   if (!ctx.cliOutPath) throw usageError('`hm remote animate` requires `--out <file.svg>` (or `-o <file.svg>`).', 'MISSING_ARG');
@@ -258,9 +309,10 @@ function cmdRemoteAnimate(rest, ctx) {
   const outPath = resolveSafeSavePath(ctx.cliOutPath, '--out');
   if (path.extname(outPath).toLowerCase() !== '.svg') throw usageError('`hm remote animate --out` must end in `.svg`.', 'INVALID_OPTION');
   const expectedHash = readFileHash(outPath);
+  const tape = await readTapeFileAsync(rest[0], ctx.signal);
   let replay;
   try {
-    replay = renderTapeToAnimatedSvg(readTapeFile(rest[0]));
+    replay = renderTapeToAnimatedSvg(tape);
   } catch (err) {
     if (err?.code !== 'NO_FRAMES') throw err;
     throw usageError(err.message, 'INVALID_TAPE');
@@ -271,10 +323,11 @@ function cmdRemoteAnimate(rest, ctx) {
   else console.log(c.green(`Saved ${replay.frames}-frame animated replay to ${asciiVerbatim(outPath)}`));
 }
 
-function readSoakThresholds(rawPath) {
+async function readSoakThresholdsAsync(rawPath, signal) {
   try {
-    return parseSoakThresholds(readBoundedFile(rawPath, 64 * 1024));
+    return parseSoakThresholds(await readBoundedFileAsync(rawPath, 64 * 1024, signal));
   } catch (err) {
+    if (err?.name === 'AbortError') throw err;
     throw usageError(`Cannot read thresholds "${cleanSingleLine(rawPath)}": ${cleanSingleLine(err?.message || 'unreadable')}`, 'INVALID_OPTION');
   }
 }
@@ -290,7 +343,7 @@ async function cmdRemoteSoak(rest, ctx) {
   const actions = intOption(ctx.cliSoakActions, '--actions', DEFAULT_SOAK_ACTIONS, 5, MAX_SOAK_ACTIONS);
   const cols = intOption(ctx.cliCols, '--cols', 120, 60, 300);
   const rows = intOption(ctx.cliRows, '--rows', 34, 18, 120);
-  const thresholds = ctx.cliThresholdsPath ? readSoakThresholds(ctx.cliThresholdsPath) : DEFAULT_SOAK_THRESHOLDS;
+  const thresholds = ctx.cliThresholdsPath ? await readSoakThresholdsAsync(ctx.cliThresholdsPath, ctx.signal) : DEFAULT_SOAK_THRESHOLDS;
   const outStdout = ctx.cliOutPath === '-';
   const outPath = ctx.cliOutPath && !outStdout ? resolveSafeSavePath(ctx.cliOutPath, '--out') : null;
   const ext = outPath ? path.extname(outPath).toLowerCase() : null;
@@ -319,9 +372,193 @@ function formatGeometrySummary(g) {
   return lines.join('\n');
 }
 
+async function cmdRemoteSpawn(ctx, remoteEnv, deps, { sandbox, scenario }) {
+  const { flags, jsonMode, signal } = ctx;
+  const cols = ctx.cliCols ? Number.parseInt(ctx.cliCols, 10) : 120;
+  const rows = ctx.cliRows ? Number.parseInt(ctx.cliRows, 10) : 34;
+  if (!Number.isInteger(cols) || cols < 60 || cols > 500) {
+    throw new CliError(`Invalid --cols value "${cleanSingleLine(ctx.cliCols || '')}". Expected 60..500.`, {
+      exitCode: 2,
+      code: 'INVALID_OPTION',
+    });
+  }
+  if (!Number.isInteger(rows) || rows < 18 || rows > 200) {
+    throw new CliError(`Invalid --rows value "${cleanSingleLine(ctx.cliRows || '')}". Expected 18..200.`, {
+      exitCode: 2,
+      code: 'INVALID_OPTION',
+    });
+  }
+  const listenRaw = ctx.cliRemoteListen || null;
+  const lan = flags.has('--remote-lan') || flags.has('--lan');
+  const httpFlag = flags.has('--remote-http') || flags.has('--http') || lan || Boolean(listenRaw);
+  if (listenRaw) {
+    const check = parseListenSpec(listenRaw, { lan });
+    if (!check.ok) throw new CliError(check.error, { exitCode: 2, code: 'INVALID_OPTION' });
+  }
+  const readonly = flags.has('--remote-readonly') || flags.has('--readonly');
+  const allowMutations = flags.has('--remote-allow-mutations');
+  const allowInsecureLan = flags.has('--remote-allow-insecure-lan') || flags.has('--allow-insecure-lan');
+  const tlsCert = ctx.cliRemoteTlsCert || null;
+  const tlsKey = ctx.cliRemoteTlsKey || null;
+  const skipInitialRefresh = flags.has('--skip-refresh');
+  const traceRequested = Boolean(ctx.traceNet) || flags.has('--trace-net') || isTraceNetEnabled();
+  if (scenario !== null && !sandbox) throw usageError('`--scenario` requires `--sandbox`.', 'INVALID_OPTION');
+  if (scenario !== null && !SANDBOX_SCENARIOS.includes(scenario)) {
+    throw usageError(
+      `Unknown sandbox scenario "${cleanSingleLine(scenario)}". Expected one of: ${SANDBOX_SCENARIOS.join(', ')}.`,
+      'INVALID_OPTION'
+    );
+  }
+  if (traceRequested && !flags.has('--foreground')) {
+    throw new CliError('`--trace-net` / `HM_DEBUG_NET=1` cannot stream live stderr traces from a detached `hm remote spawn` child.', {
+      exitCode: 2,
+      code: 'INVALID_OPTION',
+      hint: 'Pass `--foreground` (e.g. `hm remote spawn --foreground --trace-net`) so network traces stream directly to stderr.',
+    });
+  }
+  let tokenFilePath = null;
+  let tokenFileExpectedHash = null;
+  if (ctx.cliTokenFile) {
+    if (ctx.cliTokenFile === '-') {
+      throw new CliError('Option `--token-file -` (stdout) is disallowed on `hm remote spawn` to avoid leaking the bearer token.', {
+        exitCode: 2,
+        code: 'INVALID_OPTION',
+        hint: 'Pass a local file path (e.g. `hm remote spawn --token-file ./hm-remote.token`) to write a 0600 token file.',
+      });
+    }
+    if (flags.has('--foreground')) {
+      throw new CliError('Option `--token-file` on `hm remote spawn` cannot be combined with `--foreground`.', {
+        exitCode: 2,
+        code: 'CONFLICTING_OPTIONS',
+        hint: 'Omit `--foreground` to write the spawned bearer token to a 0600 `--token-file`.',
+      });
+    }
+    tokenFilePath = resolveSafeSavePath(ctx.cliTokenFile, '--token-file');
+    tokenFileExpectedHash = readFileHash(tokenFilePath);
+  }
+  const ttlMs = ctx.cliRemoteTtl ? parseRemoteTtl(ctx.cliRemoteTtl) : null;
+  if (ctx.cliRemoteTtl && !ttlMs) {
+    throw usageError(`Invalid --remote-ttl value "${cleanSingleLine(ctx.cliRemoteTtl)}". Use e.g. 30m or 8h (max 7d).`, 'INVALID_OPTION');
+  }
+
+  const spawnOpts = {
+    cols,
+    rows,
+    http: httpFlag,
+    lan,
+    allowInsecureLan,
+    listen: listenRaw,
+    readonly,
+    allowMutations,
+    tlsCert,
+    tlsKey,
+    ttlMs,
+    skipInitialRefresh,
+    offline: Boolean(ctx.offlineMode || flags.has('--offline')),
+    suppressTelemetry: Boolean(jsonMode || ctx.noInput || flags.has('--ci') || flags.has('--no-input') || flags.has('--json')),
+    iconOverride: ctx.cliIconOverride,
+    themeOverride: ctx.cliThemeOverride,
+    viewModeOverride: ctx.cliViewModeOverride,
+  };
+
+  let desc;
+  try {
+    if (flags.has('--foreground')) {
+      // `remoteEnv` holds the `HM_REMOTE_*` values that were scrubbed from `process.env`.
+      const foregroundOpts = {
+        ...spawnOpts,
+        env: { ...remoteEnv, ...(spawnOpts.suppressTelemetry ? { HM_NO_TELEMETRY: '1' } : {}) },
+      };
+      if (sandbox) return await runSandboxForeground({ ...foregroundOpts, token: remoteEnv.HM_REMOTE_TOKEN, scenario, signal });
+      const ctl = await (deps.runHeadlessRemoteTui || runHeadlessRemoteTui)(foregroundOpts);
+      watchSoakParent(ctl);
+      if (ctl?.waitForExit) await ctl.waitForExit();
+      return;
+    }
+    desc = await (sandbox ? spawnSandboxProcess : spawnHeadlessRemoteProcess)({
+      ...spawnOpts,
+      token: remoteEnv.HM_REMOTE_TOKEN,
+      scenario,
+      timeoutMs: resolveRequestTimeoutMs(ctx, process.platform === 'win32' ? resolveHeadlessReadyTimeoutMs(undefined) : 12_000),
+      signal,
+    });
+  } catch (err) {
+    throw wrapRemoteError(err);
+  }
+
+  if (tokenFilePath) {
+    if (typeof desc?.token !== 'string' || !desc.token.trim()) {
+      if (desc?.pid) {
+        try {
+          process.kill(desc.pid, 'SIGTERM');
+        } catch {
+          // Best-effort cleanup if spawned child already exited.
+        }
+      }
+      throw new CliError('Spawned remote session did not return a bearer token to write to `--token-file`.', {
+        exitCode: 1,
+        code: 'REMOTE_ERROR',
+      });
+    }
+    try {
+      writeFileAtomic(tokenFilePath, `${desc.token}\n`, {
+        mode: 0o600,
+        mkdir: true,
+        expectedHash: tokenFileExpectedHash,
+        tmpPrefix: '.hm-remote-tok',
+      });
+    } catch (err) {
+      if (desc?.pid) {
+        try {
+          process.kill(desc.pid, 'SIGTERM');
+        } catch {
+          // Best-effort cleanup if spawned child already exited.
+        }
+      }
+      throw wrapRemoteError(err);
+    }
+  }
+
+  const showToken = flags.has('--show-token');
+  if (jsonMode) {
+    const { token: _token, ...safeDesc } = desc;
+    console.log(
+      JSON.stringify(
+        { ok: true, session: showToken ? desc : safeDesc, ...(tokenFilePath ? { tokenFile: tokenFilePath } : {}) },
+        null,
+        2
+      )
+    );
+    return;
+  }
+  console.log(c.green(`Spawned headless hm remote session (PID ${desc.pid})`));
+  if (desc.sandbox) console.log(`  Sandbox:          ${c.cyan(desc.sandbox.scenario || 'default')}`);
+  if (desc.environmentId) console.log(`  Environment GUID: ${c.cyan(desc.environmentId)}`);
+  console.log(`  Mode:             ${c.cyan(desc.mode)}${desc.readonly ? c.yellow(' (readonly)') : ''}`);
+  if (desc.ipcEndpoint) console.log(`  Local IPC:        ${c.gray(desc.ipcEndpoint)}`);
+  if (desc.httpUrl) console.log(`  Loopback URL:     ${c.cyan(desc.httpUrl)}`);
+  if (Array.isArray(desc.lanUrls) && desc.lanUrls.length > 0) {
+    console.log(`  LAN URL(s):       ${c.yellow(desc.lanUrls.join(', '))}`);
+    const insecure = desc.lanUrls[0].startsWith('http:') ? ' --allow-insecure-http' : '';
+    const tokArg = tokenFilePath ? asciiVerbatim(quoteShellArg(tokenFilePath)) : '<path>';
+    console.log(c.gray(`  Remote connect:   hm remote --url ${desc.lanUrls[0]}${insecure} --token-file ${tokArg} screen`));
+  }
+  if (tokenFilePath) console.log(`  Token file:       ${c.gray(asciiVerbatim(tokenFilePath))} (0600)`);
+  if (showToken) console.log(`  Auth Token:       ${c.gray(desc.token)}`);
+  if (desc.sessionFile) {
+    console.log(`  Session file:     ${c.gray(asciiVerbatim(desc.sessionFile))} (0600, holds the token)`);
+  }
+  if (desc.readonly) {
+    const stopCmd = process.platform === 'win32' ? `Stop-Process -Id ${desc.pid}` : `kill ${desc.pid}`;
+    console.log(c.gray(`  Stop session:     ${stopCmd} (readonly mode blocks remote quit)`));
+  } else {
+    console.log(c.gray(`  Stop session:     hm remote --pid ${desc.pid} quit`));
+  }
+}
+
 /**
  * @feature remote-control
- * @boundary Dispatches hm remote client subcommands (refused under the kill-switch), sanitizes all server-returned text, withholds spawn tokens unless --show-token, and replays only confirmed navigation steps against headless sessions.
+ * @boundary Dispatches hm remote client subcommands (refused under the kill-switch), sanitizes all server-returned text, withholds spawn tokens unless --show-token (or writes a 0600 --token-file), and replays only confirmed navigation steps against headless sessions.
  */
 export async function cmdRemote(ctx, deps = {}) {
   const { flags, positional, jsonMode, signal } = ctx;
@@ -356,6 +593,13 @@ export async function cmdRemote(ctx, deps = {}) {
       ],
       hint: "Run 'hm remote --help' for full usage.",
     });
+  }
+
+  if (sub && sub !== 'compare' && (flags.has('--dry-run') || flags.has('-n'))) {
+    throw usageError(
+      `Option \`--dry-run\` / \`-n\` is only supported on \`hm remote compare\`, not \`hm remote ${cleanSingleLine(sub)}\`.`,
+      'INVALID_OPTION'
+    );
   }
 
   const sandbox = flags.has('--sandbox');
@@ -405,130 +649,7 @@ export async function cmdRemote(ctx, deps = {}) {
   }
 
   if (sub === 'spawn') {
-    const cols = ctx.cliCols ? Number.parseInt(ctx.cliCols, 10) : 120;
-    const rows = ctx.cliRows ? Number.parseInt(ctx.cliRows, 10) : 34;
-    if (!Number.isInteger(cols) || cols < 60 || cols > 500) {
-      throw new CliError(`Invalid --cols value "${cleanSingleLine(ctx.cliCols || '')}". Expected 60..500.`, {
-        exitCode: 2,
-        code: 'INVALID_OPTION',
-      });
-    }
-    if (!Number.isInteger(rows) || rows < 18 || rows > 200) {
-      throw new CliError(`Invalid --rows value "${cleanSingleLine(ctx.cliRows || '')}". Expected 18..200.`, {
-        exitCode: 2,
-        code: 'INVALID_OPTION',
-      });
-    }
-    const listenRaw = ctx.cliRemoteListen || null;
-    const lan = flags.has('--remote-lan') || flags.has('--lan');
-    const httpFlag = flags.has('--remote-http') || flags.has('--http') || lan || Boolean(listenRaw);
-    if (listenRaw) {
-      const check = parseListenSpec(listenRaw, { lan });
-      if (!check.ok) {
-        throw new CliError(check.error, { exitCode: 2, code: 'INVALID_OPTION' });
-      }
-    }
-    const readonly = flags.has('--remote-readonly') || flags.has('--readonly');
-    const allowMutations = flags.has('--remote-allow-mutations');
-    const allowInsecureLan = flags.has('--remote-allow-insecure-lan') || flags.has('--allow-insecure-lan');
-    const tlsCert = ctx.cliRemoteTlsCert || null;
-    const tlsKey = ctx.cliRemoteTlsKey || null;
-    const skipInitialRefresh = flags.has('--skip-refresh');
-    const traceRequested = Boolean(ctx.traceNet) || flags.has('--trace-net') || isTraceNetEnabled();
-    if (scenario !== null && !sandbox) throw usageError('`--scenario` requires `--sandbox`.', 'INVALID_OPTION');
-    if (scenario !== null && !SANDBOX_SCENARIOS.includes(scenario)) {
-      throw usageError(
-        `Unknown sandbox scenario "${cleanSingleLine(scenario)}". Expected one of: ${SANDBOX_SCENARIOS.join(', ')}.`,
-        'INVALID_OPTION'
-      );
-    }
-
-    if (traceRequested && !flags.has('--foreground')) {
-      throw new CliError('`--trace-net` / `HM_DEBUG_NET=1` cannot stream live stderr traces from a detached `hm remote spawn` child.', {
-        exitCode: 2,
-        code: 'INVALID_OPTION',
-        hint: 'Pass `--foreground` (e.g. `hm remote spawn --foreground --trace-net`) so network traces stream directly to stderr.',
-      });
-    }
-    const ttlMs = ctx.cliRemoteTtl ? parseRemoteTtl(ctx.cliRemoteTtl) : null;
-    if (ctx.cliRemoteTtl && !ttlMs) {
-      throw usageError(`Invalid --remote-ttl value "${cleanSingleLine(ctx.cliRemoteTtl)}". Use e.g. 30m or 8h (max 7d).`, 'INVALID_OPTION');
-    }
-
-    const spawnOpts = {
-      cols,
-      rows,
-      http: httpFlag,
-      lan,
-      allowInsecureLan,
-      listen: listenRaw,
-      readonly,
-      allowMutations,
-      tlsCert,
-      tlsKey,
-      ttlMs,
-      skipInitialRefresh,
-      offline: Boolean(ctx.offlineMode || flags.has('--offline')),
-      suppressTelemetry: Boolean(jsonMode || ctx.noInput || flags.has('--ci') || flags.has('--no-input') || flags.has('--json')),
-      iconOverride: ctx.cliIconOverride,
-      themeOverride: ctx.cliThemeOverride,
-      viewModeOverride: ctx.cliViewModeOverride,
-    };
-
-    let desc;
-    try {
-      if (flags.has('--foreground')) {
-        // `remoteEnv` holds the `HM_REMOTE_*` values that were scrubbed from `process.env`.
-        const foregroundOpts = {
-          ...spawnOpts,
-          env: { ...remoteEnv, ...(spawnOpts.suppressTelemetry ? { HM_NO_TELEMETRY: '1' } : {}) },
-        };
-        if (sandbox) return await runSandboxForeground({ ...foregroundOpts, token: remoteEnv.HM_REMOTE_TOKEN, scenario, signal });
-        const ctl = await (deps.runHeadlessRemoteTui || runHeadlessRemoteTui)(foregroundOpts);
-        watchSoakParent(ctl);
-        if (ctl?.waitForExit) await ctl.waitForExit();
-        return;
-      }
-      desc = await (sandbox ? spawnSandboxProcess : spawnHeadlessRemoteProcess)({
-        ...spawnOpts,
-        token: remoteEnv.HM_REMOTE_TOKEN,
-        scenario,
-        timeoutMs: resolveRequestTimeoutMs(ctx, process.platform === 'win32' ? resolveHeadlessReadyTimeoutMs(undefined) : 12_000),
-        signal,
-      });
-    } catch (err) {
-      throw wrapRemoteError(err);
-    }
-
-    const showToken = flags.has('--show-token');
-    if (jsonMode) {
-      const { token: _token, ...safeDesc } = desc;
-      console.log(JSON.stringify({ ok: true, session: showToken ? desc : safeDesc }, null, 2));
-      return;
-    }
-    console.log(c.green(`Spawned headless hm remote session (PID ${desc.pid})`));
-    if (desc.sandbox) console.log(`  Sandbox:          ${c.cyan(desc.sandbox.scenario || 'default')}`);
-    if (desc.environmentId) console.log(`  Environment GUID: ${c.cyan(desc.environmentId)}`);
-    console.log(`  Mode:             ${c.cyan(desc.mode)}${desc.readonly ? c.yellow(' (readonly)') : ''}`);
-    if (desc.ipcEndpoint) console.log(`  Local IPC:        ${c.gray(desc.ipcEndpoint)}`);
-    if (desc.httpUrl) console.log(`  Loopback URL:     ${c.cyan(desc.httpUrl)}`);
-    if (Array.isArray(desc.lanUrls) && desc.lanUrls.length > 0) {
-      console.log(`  LAN URL(s):       ${c.yellow(desc.lanUrls.join(', '))}`);
-      const insecure = desc.lanUrls[0].startsWith('http:') ? ' --allow-insecure-http' : '';
-      console.log(
-        c.gray(`  Remote connect:   hm remote --url ${desc.lanUrls[0]}${insecure} --token-file <path> screen`)
-      );
-    }
-    if (showToken) console.log(`  Auth Token:       ${c.gray(desc.token)}`);
-    if (desc.sessionFile) {
-      console.log(`  Session file:     ${c.gray(asciiVerbatim(desc.sessionFile))} (0600, holds the token)`);
-    }
-    if (desc.readonly) {
-      const stopCmd = process.platform === 'win32' ? `Stop-Process -Id ${desc.pid}` : `kill ${desc.pid}`;
-      console.log(c.gray(`  Stop session:     ${stopCmd} (readonly mode blocks remote quit)`));
-    } else {
-      console.log(c.gray(`  Stop session:     hm remote --pid ${desc.pid} quit`));
-    }
+    await cmdRemoteSpawn(ctx, remoteEnv, deps, { sandbox, scenario });
     return;
   }
 
@@ -558,7 +679,7 @@ export async function cmdRemote(ctx, deps = {}) {
   }
 
   validateRemoteTargetSelectors(ctx);
-  const visual = prepareVisualArgs(sub, rest, ctx);
+  const visual = await prepareVisualArgs(sub, rest, ctx);
   const target = resolveTargetOrThrow(ctx, remoteEnv, deps);
   const reqTimeoutMs = resolveRequestTimeoutMs(ctx, 10_000);
 

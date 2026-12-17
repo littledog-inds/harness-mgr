@@ -891,6 +891,7 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @property {boolean} jsonMode
  * @property {boolean} [plainMode]
  * @property {boolean} [quietMode]
+ * @property {boolean} [verboseMode]
  * @property {boolean} debugMode
  * @property {boolean} noPager
  * @property {boolean} noColor

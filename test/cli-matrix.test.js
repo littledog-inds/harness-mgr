@@ -354,10 +354,9 @@ test('cli-matrix: --version, --help, and <cmd> --help across core subcommands', 
 
     const tasks = [
       { args: ['--version'], label: 'hm --version' },
-      { args: ['-v'], label: 'hm -v' },
+      { args: ['-V'], label: 'hm -V' },
       { args: ['--help'], label: 'hm --help' },
       { args: ['help', 'refresh'], label: 'hm help refresh' },
-      { args: ['sync', '--help'], label: 'hm sync --help' },
       ...coreHelpCmds.map((cmd) => ({ args: [cmd, '--help'], label: `hm ${cmd} --help`, cmd })),
     ];
 
@@ -366,16 +365,15 @@ test('cli-matrix: --version, --help, and <cmd> --help across core subcommands', 
     for (const { task, res } of results) {
       assertCleanRun(res, task.label, 0);
       assert.equal(res.stderr.trim(), '', `${task.label}: expected empty stderr`);
-      if (task.label === 'hm --version' || task.label === 'hm -v') {
+      if (task.label === 'hm --version' || task.label === 'hm -V') {
         assert.equal(res.stdout.trim(), `hm v${PKG.version}`);
       } else if (task.label === 'hm --help') {
         for (const cmd of coreHelpCmds) {
           assert.ok(res.stdout.includes(cmd), `hm --help should list "${cmd}"`);
         }
-      } else if (task.label === 'hm help refresh' || task.label === 'hm sync --help') {
+      } else if (task.label === 'hm help refresh') {
         assert.ok(res.stdout.includes('hm refresh'), `${task.label} should show hm refresh header`);
         assert.ok(res.stdout.includes('--json'), `${task.label} should document --json`);
-        assert.ok(res.stdout.includes('sync'), `${task.label} should mention alias sync`);
       } else if (task.cmd) {
         assert.ok(res.stdout.includes(`hm ${task.cmd}`), `${task.label} should reference hm ${task.cmd}`);
         assert.ok(res.stdout.includes('Usage:'), `${task.label} should print Usage section`);

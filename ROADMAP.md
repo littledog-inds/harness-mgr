@@ -6,7 +6,7 @@ Tracking shipped releases and planned work for `harness-mgr`, a zero-dependency 
 
 ### v1.0: Core Inventory, Updater, Doctor & Ecosystem Foundation
 - **Inventory & Version Tracking:** Auto-detect installed harnesses on Windows `PATH`, local/global `npm`, and managed launchers; check latest versions from npm, PyPI, and GitHub Releases with local caching; PE/ELF/MSIX architecture mismatch detection.
-- **One-Key Updater & Repair:** Update individual harnesses (`u`) or all outdated harnesses (`U`) with live streaming output and cancellation; repair broken environments (`hm repair`) and run native doctors (`claude doctor`, `codex doctor`, `hermes doctor`).
+- **One-Key Updater & Repair:** Update individual harnesses (`u`) or all outdated harnesses (`U`) with live streaming output and cancellation; repair broken environments (`hm repair <id|--all>`) and run native doctors (`claude doctor`, `codex doctor`, `hermes doctor`).
 - **Doctor, Dedupe & Smart Cleanup:** Interactive duplicate removal (`hm dedupe`), off-`PATH` detection with User `PATH` repair, and smart `.old` backup retention (`keepLatestOldBackup`).
 - **RAM-Safe WSL Support:** Inspect WSL distros without waking stopped VMs (`w` / `hm wsl --scan` on demand, `S` / `hm wsl --stop` to free `vmmemWSL` RAM).
 - **Ecosystem, Changelogs & Sessions:** MCP server inspector (`hm mcp`), agent skills inventory (`hm skills`), release notes preview (`hm changelog`), disk/cache pruning, local session browser & resume (`hm sessions`), and extensible user `config.json`.

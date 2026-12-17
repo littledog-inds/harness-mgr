@@ -808,7 +808,7 @@ test('#294 CLI launch: supports --cwd, --split/--window/--session, --dry-run --j
 
     const rexSessChunks = [];
     await cmdLaunch(
-      createCliContext(parseCliArgs(['launch', 'codex', '--cwd', workDir, '--session', '--dry-run', '--json'])),
+      createCliContext(parseCliArgs(['launch', 'codex', '--cwd', workDir, '--new-session', '--dry-run', '--json'])),
       {
         env: { REX_SESSION: 'work' },
         binaries: { codex: '/usr/local/bin/codex', rex: '/usr/local/bin/rex', tmux: null, herdr: null, wt: null },

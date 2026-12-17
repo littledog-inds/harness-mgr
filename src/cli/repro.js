@@ -114,6 +114,13 @@ async function runReproCapture(ctx) {
     ctx.cliOutPath ||
     ctx.cliSavePath ||
     (singleFile ? `hm-repro-${timestampSlug()}.hm-repro.json` : `hm-repro-${timestampSlug()}`);
+  if (outPath === '-' && !singleFile) {
+    throw new CliError('Option `-o -` / `--output -` (stdout) on `hm repro capture` requires `--single-file`.', {
+      exitCode: 2,
+      code: 'INVALID_OPTION',
+      hint: 'Run `hm repro capture --single-file -o -` to emit the redacted bundle JSON to stdout.',
+    });
+  }
 
   const offline = !online;
   const [{ scanHostHarnesses }, { scanInstalledUtilitiesAsync }, { scanDesktopApps }, { scanEcosystemAsync }, { getActiveRegistry }] =
@@ -212,6 +219,12 @@ async function runReproCapture(ctx) {
       exitCode: err?.code === 'EINVAL' ? 2 : 1,
       code: err?.code || 'REPRO_CAPTURE_FAILED',
     });
+  }
+
+  if (outPath === '-' && typeof res.stdoutText === 'string') {
+    // Write UTF-8 Buffer so `installAsciiOutputFilter` leaves JSON strings and integrity hashes intact.
+    process.stdout.write(Buffer.from(res.stdoutText, 'utf8'));
+    return;
   }
 
   if (isJson) {

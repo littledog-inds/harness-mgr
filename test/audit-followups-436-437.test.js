@@ -233,8 +233,8 @@ test('#436: `hm completion fish` prints Fish completions for every command, alia
   assert.ok(lines.some((l) => l.startsWith('complete -c hm -l theme -x -a ') && l.includes('copper-slate')));
   assert.ok(lines.some((l) => /__hm_using_command doctor' -l cwd -r -F /.test(l)), 'Path flags complete files');
   assert.ok(lines.some((l) => l.startsWith("complete -c hm -n '__hm_config_value_for theme' -a '")), 'Config values are offered');
-  // `--session` is a boolean on `hm launch` and takes a file path on `hm remote`.
-  assert.ok(lines.some((l) => /__hm_using_command launch' -l session -d /.test(l)));
+  // `#525`: `--new-session` is a boolean on `hm launch` and `--session` takes a file path on `hm remote`.
+  assert.ok(lines.some((l) => /__hm_using_command launch' -l new-session -d /.test(l)));
   assert.ok(lines.some((l) => /__hm_using_command remote[^']*' -l session -r -F -d /.test(l)));
 
   // Structure: every opener has an `end`, and every single-quoted string is closed.
