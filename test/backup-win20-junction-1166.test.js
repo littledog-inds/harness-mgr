@@ -464,8 +464,19 @@ test('#1166 skill-size & remote-dir: simulated Windows Node 20 junction dirents 
   assert.ok(fs.existsSync(extSkillFile), 'external checkout target must stay intact');
   const snap = getBackupSnapshot(remRes.backupId, { homeDir: sb.homeDir, backupDir: sb.backupDir });
   assert.equal(snap.ok, true, snap.error);
+  const normalizeLinkTarget = (raw) => {
+    const resolved = path.resolve(path.dirname(extLink), String(raw).replace(/^\\\\\?\\/, ''));
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  };
   assert.ok(
-    snap.snapshot.entries.some((e) => e.kind === 'symlink' && e.path === extLink && e.symlinkTarget === extSkill),
+    snap.snapshot.entries.some(
+      (e) =>
+        e.kind === 'symlink' &&
+        e.path === extLink &&
+        typeof e.symlinkTarget === 'string' &&
+        e.symlinkTarget.length > 0 &&
+        normalizeLinkTarget(e.symlinkTarget) === normalizeLinkTarget(extSkill)
+    ),
     'snapshot must record removed junction as kind=symlink'
   );
 

@@ -88,6 +88,14 @@ function flush(ms = 20) {
   return new Promise((r) => setTimeout(r, ms));
 }
 
+async function waitFor(predicate, timeoutMs = 1500, stepMs = 15) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await flush(stepMs);
+  }
+}
+
 async function sendKey(stdin, data, waitMs = 20) {
   stdin.write(data);
   await flush(waitMs);
@@ -510,8 +518,10 @@ test('#262 interactive keybinding & mouse parity: PgUp/PgDn, strict lowercase c 
     };
     ctl.render();
     await sendKey(tty.stdin, '\x1b[6~'); // PgDn
+    await waitFor(() => ctl.state.actionMenu.selected === 6);
     assert.equal(ctl.state.actionMenu.selected, 6);
     await sendKey(tty.stdin, '\x1b[5~'); // PgUp
+    await waitFor(() => ctl.state.actionMenu.selected === 0);
     assert.equal(ctl.state.actionMenu.selected, 0);
     ctl.state.actionMenu = null;
 
@@ -527,8 +537,10 @@ test('#262 interactive keybinding & mouse parity: PgUp/PgDn, strict lowercase c 
     ctl.state.backupModal = createBackupModalState({ snapshots: snaps });
     ctl.render();
     await sendKey(tty.stdin, '\x1b[6~'); // PgDn in snapshots
+    await waitFor(() => ctl.state.backupModal.selectedSnap === 6);
     assert.equal(ctl.state.backupModal.selectedSnap, 6);
     await sendKey(tty.stdin, '\x1b[5~'); // PgUp in snapshots
+    await waitFor(() => ctl.state.backupModal.selectedSnap === 0);
     assert.equal(ctl.state.backupModal.selectedSnap, 0);
 
     // Switch to files view, test PgDn/PgUp + Left arrow back
@@ -536,8 +548,10 @@ test('#262 interactive keybinding & mouse parity: PgUp/PgDn, strict lowercase c 
     ctl.state.backupModal.activeSnapshot = { ...snaps[0], entries };
     ctl.render();
     await sendKey(tty.stdin, '\x1b[6~'); // PgDn in files
+    await waitFor(() => ctl.state.backupModal.selectedFile === 6);
     assert.equal(ctl.state.backupModal.selectedFile, 6);
     await sendKey(tty.stdin, '\x1b[5~'); // PgUp in files
+    await waitFor(() => ctl.state.backupModal.selectedFile === 0);
     assert.equal(ctl.state.backupModal.selectedFile, 0);
 
     // Switch to diff view, test strict lowercase c copy (redacts secrets, uppercase C ignored), then \x7f -> files, then \x1b[D (left arrow) -> snapshots
