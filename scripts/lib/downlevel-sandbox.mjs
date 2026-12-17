@@ -190,14 +190,15 @@ export async function seedEnvironment(sb, plan, discovered) {
       seededPmShims.add(bin);
     }
   }
+  const seededIds = new Set(seeded.map((s) => s.id));
   if (runtimeProfile === 'core-runtimes') {
     const bareLinux = Boolean(nativeManager) && !IS_WIN;
     for (const rt of CORE_DOWNLEVEL_RUNTIMES) {
+      if (seededIds.has(rt.id)) continue;
       if (rt.id === 'util-node') {
-        foreignSeeded.push(...seedForeignRuntimeProfile(sb, 'node-tarball'));
+        foreignSeeded.push(...seedForeignRuntimeProfile(sb, 'node-tarball', { skipIds: seededIds }));
         continue;
       }
-      if (seeded.some((s) => s.id === rt.id)) continue;
       if (rt.id === 'util-go') {
         if (bareLinux || !keep.has('go')) continue;
         let manager = null;
@@ -287,7 +288,7 @@ export async function seedEnvironment(sb, plan, discovered) {
       }
     }
   } else if (runtimeProfile !== 'none') {
-    foreignSeeded.push(...seedForeignRuntimeProfile(sb, runtimeProfile));
+    foreignSeeded.push(...seedForeignRuntimeProfile(sb, runtimeProfile, { skipIds: seededIds }));
   }
   if (Object.keys(pmVersions).length > 0) {
     const config = JSON.parse(fs.readFileSync(sb.shimConfig, 'utf8'));

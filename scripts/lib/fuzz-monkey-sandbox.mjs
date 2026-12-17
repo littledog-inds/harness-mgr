@@ -34,6 +34,14 @@ export const CANARY = ['ghp', 'FuzzMonkey630Canary'.repeat(3)].join('_');
 export const SHIMMED_PMS = Object.freeze(['npm', 'npx', 'uv', 'pipx', 'cargo', 'go', 'bash', 'sudo', ...NATIVE_LINUX_PM_BINS]);
 const ALL_SHIMS = ['npm', 'npx', 'uv', 'pipx', 'cargo', 'go', 'brew', 'winget', 'rustup', 'curl', 'bash', ...NATIVE_LINUX_PM_BINS];
 export const RUNTIME_PROFILES = Object.freeze(['default', 'node-tarball', 'nvm', 'asdf', 'pipx', 'distro-apt', 'bare-linux']);
+export const FOREIGN_RUNTIME_PROFILE_ITEMS = Object.freeze({
+  'node-tarball': Object.freeze(['util-node']),
+  nvm: Object.freeze(['util-node']),
+  asdf: Object.freeze(['util-node']),
+  pipx: Object.freeze(['util-gitingest']),
+  'distro-apt': Object.freeze(['util-node']),
+  'bare-linux': Object.freeze(['util-node']),
+});
 export const CORE_DOWNLEVEL_RUNTIMES = Object.freeze([
   { id: 'util-node', bin: 'node', version: NODE_DOWNLEVEL_VERSION, target: NODE_LTS_TARGET },
   { id: 'util-go', bin: 'go', version: '1.21.0', target: null },
@@ -280,9 +288,12 @@ export function sandboxCommandAvailable(sandbox) {
  *
  * @param {any} sandbox
  * @param {string} profile
- * @param {{ nodeVersion?: string, nodeLtsTarget?: string }} [opts]
+ * @param {{ nodeVersion?: string, nodeLtsTarget?: string, skipIds?: Set<string> | string[] | null }} [opts]
  */
-export function seedForeignRuntimeProfile(sandbox, profile, { nodeVersion = NODE_DOWNLEVEL_VERSION, nodeLtsTarget = NODE_LTS_TARGET } = {}) {
+export function seedForeignRuntimeProfile(sandbox, profile, { nodeVersion = NODE_DOWNLEVEL_VERSION, nodeLtsTarget = NODE_LTS_TARGET, skipIds = null } = {}) {
+  const skipSet = skipIds instanceof Set ? skipIds : Array.isArray(skipIds) ? new Set(skipIds) : null;
+  const profileItems = Object.hasOwn(FOREIGN_RUNTIME_PROFILE_ITEMS, profile) ? FOREIGN_RUNTIME_PROFILE_ITEMS[profile] : [];
+  if (skipSet && profileItems.some((id) => skipSet.has(id))) return [];
   const seeded = [];
   const launcherOpts = (version) => ({ node: process.execPath, runtime: SHIM_RUNTIME, kind: 'utility', version });
   const seedNodeCache = () => {
