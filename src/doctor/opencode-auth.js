@@ -10,7 +10,7 @@ import { readJsonNoFollowSafe } from './helpers.js';
  * @returns {string | null}
  */
 export function uninspectedOpenCodeAuth(paths, cwd) {
-  if (paths.database && resolveLocalPathSafe(paths.database).isFile) {
+  if (paths.database && resolveLocalPathSafe(paths.database, { rejectProtectedAuth: false }).isFile) {
     return 'opencode.db present. SQLite credentials not inspected';
   }
   const configs = [...paths.configs];

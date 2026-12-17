@@ -242,3 +242,34 @@ test('#1207 live auth never opens a hard link to the active SQLite database', as
   assert.equal((await liveRow(opts)).tokenStatus, 'unreadable');
   assert.ok(!reads.includes('auth.json') && !reads.includes('opencode.db'));
 });
+
+test('#1207 protected database link targets allow metadata checks but never live reads', async t => {
+  const opts = sandbox(t);
+  const target = write(opts, data + '/tokens.db', marker);
+  try {
+    fs.symlinkSync(target, path.join(opts.homeDir, data, 'opencode.db'), 'file');
+  } catch (error) {
+    if (process.platform === 'win32' && error.code === 'EPERM') return t.skip('File symlinks need Windows Developer Mode');
+    throw error;
+  }
+  const reads = watchReads(t);
+  assert.equal(checkAuthPresence(harnesses, null, opts).harnesses[0].status, 'unknown');
+  fs.linkSync(target, path.join(opts.homeDir, data, 'auth.json'));
+  assert.equal((await liveRow(opts)).tokenStatus, 'unreadable');
+  assert.deepEqual(reads.filter(name => ['tokens.db', 'opencode.db', 'auth.json'].includes(name)), []);
+});
+
+test('#1207 distinct files with unavailable inode numbers still allow live auth metadata', async t => {
+  const opts = sandbox(t);
+  write(opts, data + '/opencode.db', marker);
+  write(opts, data + '/auth.json', '{"openai":{"type":"oauth"}}');
+  for (const method of ['lstatSync', 'fstatSync']) {
+    const original = fs[method];
+    t.mock.method(fs, method, function (...args) {
+      const stat = original.apply(this, args);
+      if (stat?.isFile() && typeof stat.ino === 'bigint') stat.ino = 0n;
+      return stat;
+    });
+  }
+  assert.equal((await liveRow(opts)).tokenStatus, 'valid');
+});

@@ -47,8 +47,9 @@ export function readTextBoundedSafe(filePath, maxBytes, database = null) {
     return { ok: false, reason: 'not-file', text: null, resolvedPath: localRes.path || null };
   }
   // Compare the identity bound to the read, so even hard links and short names cannot alias the store.
-  const db = database ? resolveLocalPathSafe(database).identity : null;
-  const sameFile = db && localRes.identity && db.dev === localRes.identity.dev && db.ino === localRes.identity.ino;
+  const db = database ? resolveLocalPathSafe(database, { rejectProtectedAuth: false }).identity : null;
+  // Some filesystems have no usable inode. Zero alone does not establish a match.
+  const sameFile = db && db.ino !== 0n && localRes.identity && db.dev === localRes.identity.dev && db.ino === localRes.identity.ino;
   if (sameFile || path.basename(localRes.path).toLowerCase() === 'opencode.db') {
     return { ok: false, reason: 'protected-database', text: null, resolvedPath: null };
   }
