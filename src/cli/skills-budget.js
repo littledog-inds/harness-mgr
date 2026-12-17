@@ -234,6 +234,7 @@ export async function runSkillsLint({ cwd, strict = false }) {
     ...it,
     title: redactSecretsText(String(it.title || '')),
     detail: redactSecretsText(String(it.detail || '')),
+    ...(typeof it.brokenLink === 'string' ? { brokenLink: redactSecretsText(it.brokenLink) } : {}),
     path: it.path ? show(it.path) : null,
   }));
   const summary = budgetMod.summarizeSkillLint(safeItems, { strict });

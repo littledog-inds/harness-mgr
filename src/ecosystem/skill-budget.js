@@ -4,6 +4,7 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { normalizeFsPath } from '../platform.js';
+import { redactSecretsText } from '../redaction.js';
 import { isReadOnlyPluginCachePath, isReadOnlyPluginCacheSkill } from '../skill-roots.js';
 import { DEFAULT_STARTUP_TOKEN_ERROR, DEFAULT_STARTUP_TOKEN_WARN } from './rules.js';
 import { countChars } from './skill-tiers.js';
@@ -395,6 +396,8 @@ export function lintSkillDisclosure({
         harness: null,
         path: copy.path,
         line: ref.line,
+        brokenLink: redactSecretsText(ref.link),
+        brokenReason: ref.reason,
       });
     }
   }
