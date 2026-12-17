@@ -41,7 +41,7 @@ import {
   recordBinaryVersionCache,
 } from './versions.js';
 import { getLocalCacheWipeGeneration, isOfflineMode } from './net.js';
-import { applyBrewUtilityLatestResults, applyCachedBrewUtilityLatestVersions, collectUtilityCommandNames, extractToolSpecificVersion, fetchBrewOutdatedForUtilities, isSafeCmdName, resolveUtilityCommandHit, resolveUtilityDisplayMeta } from './utility-version-helpers.js';
+import { applyBrewUtilityLatestResults, applyCachedBrewUtilityLatestVersions, buildStandaloneRustupUpdateAction, collectUtilityCommandNames, extractToolSpecificVersion, fetchBrewOutdatedForUtilities, isSafeCmdName, resolveUtilityCommandHit, resolveUtilityDisplayMeta } from './utility-version-helpers.js';
 import { REX_SERVER_UTILITY_ID, applyRexUtilityMetadata, finishRexServerUtilityScanAsync, resolveRexUtilitySyncHit } from './utility-rex.js';
 
 const SAFE_NPM_PKG_RE = /^(?:@[a-z0-9][a-z0-9._-]{0,63}\/)?[a-z0-9][a-z0-9._-]{0,127}$/;
@@ -2155,7 +2155,7 @@ export function buildUtilityUpdateAction(u, source = null, opts = {}) {
     if (typeof source === 'string' && source.startsWith('bundled (')) return null;
     if (source === 'npm') return makeValidatedNpm() || pickValidatedActionByCmd(u, 'npm');
     // Select cargo action directly even on Windows where installWin (WinGet) is preferred for fresh installs.
-    if (source === 'cargo') return pickValidatedActionByCmd(u, 'cargo');
+    if (source === 'cargo') { const cargoAct = pickValidatedActionByCmd(u, 'cargo'); if (cargoAct) return cargoAct; }
     if (source === 'go') return pickValidatedActionByCmd(u, 'go');
     if (source === 'winget') return isWin ? pickValidatedWingetUpgrade(u) : null;
     if (source === 'uv') return pickValidatedUvUpgrade(u);
@@ -2178,15 +2178,11 @@ export function buildUtilityUpdateAction(u, source = null, opts = {}) {
     }
     if (isStandaloneUvExecutable(u, source, opts)) {
       const cmd = typeof opts.activePath === 'string' && opts.activePath.trim() ? opts.activePath.trim() : 'uv';
-      return {
-        cmd,
-        args: ['self', 'update'],
-        label: 'uv self update',
-      };
+      return { cmd, args: ['self', 'update'], label: 'uv self update' };
     }
-    // OS package managers (apt/dnf/yum/zypper/pacman/apk/snap/nix/port/system), choco, generic PATH or
-    // user-bin (e.g. pipx/manual ~/.local/bin), bun, or unknown ownership: no automatic update
-    return null;
+    // OS package managers (apt/dnf/yum/zypper/pacman/apk/snap/nix/port/system), choco, bun, or
+    // unknown ownership: no automatic update; standalone `util-rustup` self-updates via `rustup self update`.
+    return buildStandaloneRustupUpdateAction(u, source, opts, { detectBundled: detectBundledUtilityHarness, classifyExternal: classifyExternalManagedPath, hasPyvenvCfg: hasPyvenvCfgForExecutable, normalizePath: normalizeCrossPlatformPath });
   }
 
   // Uninstalled catalog metadata fallback

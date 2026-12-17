@@ -1,4 +1,5 @@
 // @ts-check
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { hasCacheWipeOccurred, readCacheWipeMarker, withCacheWipeLock } from './fs-safe.js';
@@ -546,4 +547,105 @@ export function applyBrewUtilityLatestResults(brewState, opts, deps) {
       // Cache persistence is best-effort; never fail utility checks on a read-only cache dir.
     }
   }
+}
+
+/** @param {string} rawPath @param {boolean} isWin */
+function isRustupExecutableBasename(rawPath, isWin) {
+  if (typeof rawPath !== 'string' || !rawPath.trim()) return false;
+  if (isWin) {
+    const base = path.win32.basename(rawPath).toLowerCase();
+    return base === 'rustup' || base === 'rustup.exe';
+  }
+  return path.posix.basename(rawPath) === 'rustup';
+}
+
+/** @param {string} rawPath @param {boolean} isWin */
+function isAbsoluteCleanPath(rawPath, isWin) {
+  if (typeof rawPath !== 'string' || !rawPath || CTRL_CHAR_RE.test(rawPath)) return false;
+  if (/^(?:\\\\|\/\/)/.test(rawPath)) return false;
+  return isWin ? /^[a-zA-Z]:[\\/]/.test(rawPath) : rawPath.startsWith('/');
+}
+
+/** @param {string} rawPath @param {boolean} isWin */
+function isMacPortsPath(rawPath, isWin) {
+  if (isWin || typeof rawPath !== 'string') return false;
+  return /^\/opt\/local\/s?bin\//i.test(rawPath.replace(/\\/g, '/'));
+}
+
+/** @param {string} normLower */
+function hasExcludedToolDir(normLower) {
+  return (
+    normLower.includes('/scoop/apps/') ||
+    normLower.includes('/go/bin/') ||
+    normLower.includes('/.bun/bin/') ||
+    normLower.includes('/node_modules/') ||
+    normLower.includes('/.local/share/uv/tools/') ||
+    normLower.includes('/.local/pipx/venvs/')
+  );
+}
+
+/**
+ * Build a `rustup self update` action for a standalone `util-rustup` install (`cargo`, `user-bin`, or `PATH`).
+ * Withholds automatic updates for non-rustup binaries (cargo fallback, wrappers), managed paths, symlinks to managed targets, or tampered catalog entries.
+ *
+ * @param {{ id?: string, checkCmd?: unknown, altCmds?: unknown } | null | undefined} u
+ * @param {string | null | undefined} source
+ * @param {{ platform?: string, activePath?: unknown, existsSync?: ((p: string) => boolean) | null, realpathSync?: ((p: string) => string) | null }} [opts]
+ * @param {{
+ *   detectBundled: (p: string, opts: Record<string, any>) => any,
+ *   classifyExternal: (p: string, isWin: boolean) => any,
+ *   hasPyvenvCfg: (p: string, opts: { isWin: boolean, existsSyncFn: ((p: string) => boolean) | null }) => boolean,
+ *   normalizePath: (p: string, isWin: boolean) => string,
+ * }} [deps]
+ * @returns {{ cmd: string, args: string[], label: string } | null}
+ */
+export function buildStandaloneRustupUpdateAction(u, source, opts = {}, deps) {
+  if (u?.id !== 'util-rustup' || !deps) return null;
+  const cmds = [u.checkCmd, ...(Array.isArray(u.altCmds) ? u.altCmds : [])];
+  if (!cmds.some((c) => typeof c === 'string' && c.trim().toLowerCase() === 'rustup')) return null;
+  if (source !== 'cargo' && source !== 'user-bin' && source !== 'PATH') return null;
+
+  const isWin = typeof opts.platform === 'string' ? opts.platform === 'win32' : process.platform === 'win32';
+  const rawActivePath = typeof opts.activePath === 'string' ? opts.activePath : '';
+  if (CTRL_CHAR_RE.test(rawActivePath)) return null;
+  const activePath = rawActivePath.trim();
+  if (!isAbsoluteCleanPath(activePath, isWin) || !isRustupExecutableBasename(activePath, isWin)) return null;
+
+  const existsSyncFn =
+    typeof opts.existsSync === 'function'
+      ? opts.existsSync
+      : typeof opts.platform !== 'string' || opts.platform === process.platform
+        ? fs.existsSync
+        : null;
+
+  const isDisallowedTarget = (targetPath) =>
+    Boolean(deps.detectBundled(targetPath, opts)) ||
+    Boolean(deps.classifyExternal(targetPath, isWin)) ||
+    isMacPortsPath(targetPath, isWin) ||
+    deps.hasPyvenvCfg(targetPath, { isWin, existsSyncFn }) ||
+    hasExcludedToolDir(deps.normalizePath(targetPath, isWin).toLowerCase());
+
+  if (isDisallowedTarget(activePath)) return null;
+
+  const realpathFn =
+    typeof opts.realpathSync === 'function'
+      ? opts.realpathSync
+      : typeof opts.platform !== 'string' || opts.platform === process.platform
+        ? fs.realpathSync
+        : null;
+  if (realpathFn) {
+    let resolved = null;
+    try {
+      const cand = realpathFn(activePath);
+      if (typeof cand === 'string' && cand) resolved = cand;
+    } catch {
+      /* realpath unavailable for virtual or dangling path; fall back to lexical activePath checks */
+    }
+    if (resolved) {
+      if (!isAbsoluteCleanPath(resolved, isWin) || !isRustupExecutableBasename(resolved, isWin)) return null;
+      if (resolved !== activePath && isDisallowedTarget(resolved)) return null;
+    }
+  }
+
+  return { cmd: activePath, args: ['self', 'update'], label: 'rustup self update' };
 }

@@ -201,6 +201,7 @@ export function classifyCommand(pm, args, npmPrefix = process.env.npm_config_pre
     }
     case 'rustup':
       if (['--version', '-v', '-V', 'version'].includes(sub)) return { op: 'query', keys: [], query: 'version' };
+      if (sub === 'self' && rest[0] === 'update') return { op: 'self-update', keys: [] };
       if (sub === 'component' && rest[0] === 'add') return { op: 'install', keys: positional(rest.slice(1)).map((p) => `rustup:${p}`) };
       if (sub === 'component' && rest[0] === 'remove') return { op: 'uninstall', keys: positional(rest.slice(1)).map((p) => `rustup:${p}`) };
       return null;
