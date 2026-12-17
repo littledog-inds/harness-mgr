@@ -345,7 +345,7 @@ test('#300 Frontmatter: CRLF/LF, UTF-8 BOM, --- and ... closing, MDC, Claude pat
   assert.equal(parseMdcFrontmatter('---').unclosed, true);
 
   // Nested multiline array row like ["ctrl+]"] inside [tui] must not masquerade as a table header
-  const nestedArrToml = '[tui]\nbindings = [\n  ["ctrl+]"]\n]\nstatus_line = ["model"]\n';
+  const nestedArrToml = '[tui]\n"a=b" = "["\nbindings = [\n  ["ctrl+]"]\n]\nstatus_line = ["model"]\n';
   const slUpdate = statuslineNative.setCodexTomlStatusline(nestedArrToml, ['git-branch']);
   assert.equal(slUpdate.ok, true);
   assert.equal((slUpdate.content.match(/\bstatus_line\s*=/g) || []).length, 1);
