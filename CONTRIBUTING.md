@@ -9,7 +9,7 @@ Thanks for helping improve Harness Manager. This repository follows a small set 
 ## Prerequisites
 
 - Node.js `>= 20` (ESM only, zero runtime `npm` dependencies)
-- Git, Gitleaks, and OpenAI Codex CLI (`codex` on `PATH`) for the live `.githooks/pre-commit` workflow (`npm run setup:hooks`)
+- Git, Gitleaks, and a reviewer CLI on `PATH` for `.githooks/pre-commit` (`npm run setup:hooks`). Sign in to Codex (`codex`), Claude Code (`claude`), or Google Antigravity (`agy`).
 - Optional external static-analysis tools on `PATH`: `oxlint` (`npm i -g oxlint`), `actionlint` and `zizmor` (`brew install actionlint zizmor`) for `npm run lint`, and TypeScript `tsc` (`npm i -g typescript`) for `npm run typecheck`
 
 ## Local setup
@@ -17,7 +17,7 @@ Thanks for helping improve Harness Manager. This repository follows a small set 
 ```bash
 git clone https://github.com/littledog-inds/harness-mgr.git
 cd harness-mgr
-npm run setup:hooks      # enables .githooks/pre-commit (Gitleaks + Codex review)
+npm run setup:hooks      # enables .githooks/pre-commit (Gitleaks + adversarial review)
 npm run lint             # syntax, ESM imports, empty catch blocks, Oxlint, package.json, registry, Gitleaks, CodeQL patterns, actionlint, zizmor
 npm run typecheck        # optional checkJs static type verification via external tsc (jsconfig.typecheck.json)
 npm test                 # runs all unit, integration, and CLI/PTY smoke suites
@@ -28,9 +28,23 @@ npm run trust:check      # docs/trust-index.md matches the boundary annotations
 npm run release:check    # pre-release version, changelog, link, pack, screenshot freshness, and narrative-doc count audit
 ```
 
+### Choose a reviewer
+
+The hook uses the review driver from `HEAD`. Set `HM_REVIEWER` for the hook or pass `--reviewer` to `npm run review`. The default (`auto`) starts with Codex and tries Claude Code once if Codex is missing or hits a quota or rate limit.
+
+- Set `HM_REVIEWER=agy` to send the scoped diff to Antigravity. The default fallback is Claude Code (`claude-opus-5-5`), including when Antigravity needs a new sign-in.
+- Set `HM_REVIEW_FALLBACK=agy` to use Antigravity if Codex or Claude Code is missing or hits a limit. Explicit `codex` only allows this fallback.
+- Set `HM_REVIEW_FALLBACK=none` to keep the diff with one provider. The driver never retries the same provider as a fallback.
+
+Try `npm run review -- --reviewer agy --effort high`. Antigravity uses `gemini-4-neon-high` unless you set `HM_REVIEW_AGY_MODEL`. The `--model` flag overrides the primary model only. Antigravity reads the prompt and diff from stdin in sandboxed plan mode with a 10-minute timeout. Manual runs default to `medium` effort. The hook uses the same effort for both attempts and refuses partial diffs over 262,144 characters for Claude Code and Antigravity.
+
+Antigravity must exit successfully with a final `VERDICT: PASS` to pass the hook. A missing verdict, `VERDICT: FAIL`, `VERDICT: BLOCK`, or a P0, P1, or P2 finding blocks the commit. The hook does not resume Antigravity sessions or apply `CODEX_REVIEW_FAIL_OPEN=1` to Antigravity reviews.
+
+### Pre-commit review rounds
+
 The pre-commit review runs once at a time per worktree and HEAD, including across Windows and WSL on a shared checkout. A second `git commit` is blocked while it runs. A claim left by a killed hook clears itself on the next commit (after up to 15 seconds if its process cannot be checked). On Windows, force-killing the hook can leave subprocesses of the reviewer running; end them by hand. The round counter is still kept per user cache, so Windows and WSL count rounds separately.
 
-If the reviewer leaves out the final `VERDICT:` line, a structured `Severity: CRITICAL` or `Severity: HIGH` marker in its report blocks the commit. Otherwise the hook resumes the same Codex or Claude session and asks only for the verdict line, as long as the staged snapshot has not changed. An unclear answer still blocks. Pre-commit Claude reviews keep their session on disk for this follow-up. Every reviewer call prints a `[codex-review] usage {...}` JSON line with input, cache write, cache read, and output tokens so you can measure review cost from the hook log.
+If Codex or Claude leaves out the final `VERDICT:` line, a structured `Severity: CRITICAL` or `Severity: HIGH` marker in its report blocks the commit. Otherwise the hook resumes the same Codex or Claude session and asks only for the verdict line, as long as the staged snapshot has not changed. An unclear answer still blocks. Pre-commit Claude reviews keep their session on disk for this follow-up. Every reviewer call prints a `[codex-review] usage {...}` JSON line with token counts when available. Antigravity reports `available: false`.
 
 From round 2 on, pre-commit re-reviews include concise prior-round context (redacted prior blocking findings and files changed since the previous round) so follow-up passes focus on verifying fixes and regressions in touched hunks. Reasoning effort starts at `low` for small diffs and scales automatically to `medium` or `high` for larger or security-sensitive diffs (and never drops back to `low` after `HM_REVIEW_RESET_ROUNDS=1`, unless overridden via `--effort` or `HM_REVIEW_EFFORT`). When `TYPESAFE_API_KEY` is set, Jev (`jev-1.14.0`) also compares a blocked round's HIGH findings with earlier rounds' findings. If Jev scores a finding as the same defect as an earlier one (Noul 0.8 or higher), the hook stops the loop and refuses the next commit until a maintainer resets it with `HM_REVIEW_RESET_ROUNDS=1`. The check only adds a stop: it never passes or softens a review, and a missing key, a 10-second timeout, or an API error leaves the normal round loop unchanged. The round state keeps redacted one-line summaries of each round's HIGH findings (secrets, home paths, and the host name removed) and sends them to `api.typesafe.ai`; those summaries still name repository files and describe the code. Set `HM_REVIEW_REPEAT_CHECK=0` to turn the check off.
 

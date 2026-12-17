@@ -18,19 +18,22 @@ const EXE_SHIM_RE =
 const MAX_SHIM_BYTES = 16 * 1024;
 const MAX_CAPTURE_CHARS = 2 * 1024 * 1024;
 const MAX_STDERR_HEAD_CHARS = 16 * 1024;
+// Both inline reviewers use the same cap and payload helper. Keep their original public names.
 export const MAX_CLAUDE_DIFF_CHARS = 256 * 1024;
 
-export const VALID_REVIEWERS = new Set(['auto', 'codex', 'claude']);
-export const VALID_FALLBACKS = new Set(['claude', 'none']);
+export const VALID_REVIEWERS = new Set(['auto', 'codex', 'claude', 'agy']);
+export const VALID_FALLBACKS = new Set(['claude', 'agy', 'none']);
 export const VALID_EFFORTS = new Set(['low', 'medium', 'high']);
 export const DEFAULT_MAX_ROUNDS = 3;
 export const MAX_ALLOWED_ROUNDS = 10;
 export const DEFAULT_CLAUDE_MODEL = 'claude-opus-5-5';
+export const DEFAULT_AGY_MODEL = 'gemini-4-neon-high';
+const REVIEWER_LABELS = { codex: 'Codex', claude: 'Claude Code', agy: 'Antigravity' };
 
 const DISALLOWED_SHELL_NAMES_WIN = new Set(['cmd.exe', 'command.com']);
 const DISALLOWED_SHELL_NAMES_POSIX = new Set(['sh', 'bash', 'dash', 'zsh']);
 
-const CODEX_QUOTA_PATTERNS = [
+const QUOTA_PATTERNS = [
   { re: /(?<![/\\.\w])usage\s+limit(?![/\\.\w])/i, label: 'usage limit' },
   {
     re: /(?<![/\\.\w])(?:rate\s+limit(?:ed|ing|s)?|rate_limit(?:_exceeded|_error)?|rate-limit(?:ed|ing)?\s+(?:exceeded|reached|hit|error)|(?:hit|exceeded|reached)\s+(?:your\s+|the\s+)?rate-?limit)(?![/\\.\w])/i,
@@ -471,6 +474,7 @@ export function parseCliArgs(argv, env = process.env) {
     commitSha: null,
     model: null,
     fallbackModel: null,
+    agyModel: env?.HM_REVIEW_AGY_MODEL ?? DEFAULT_AGY_MODEL,
     extraFocus: null,
     reviewer: null,
     fallback: 'claude',
@@ -559,6 +563,10 @@ export function parseCliArgs(argv, env = process.env) {
     parsed.fallbackModel = DEFAULT_CLAUDE_MODEL;
   }
 
+  if (!isValidModelName(parsed.agyModel)) {
+    throw new Error('Error: Invalid HM_REVIEW_AGY_MODEL value. Expected a safe model name (1–128 characters).');
+  }
+
   if (parsed.extraFocus !== null) {
     if (parsed.extraFocus.includes('\0')) {
       throw new Error('Error: Invalid --focus value (contains NUL byte).');
@@ -571,13 +579,13 @@ export function parseCliArgs(argv, env = process.env) {
   if (parsed.reviewer !== null) {
     if (!VALID_REVIEWERS.has(parsed.reviewer)) {
       throw new Error(
-        `Error: Invalid --reviewer value ${JSON.stringify(parsed.reviewer)}. Allowed values: auto, codex, claude.`
+        `Error: Invalid --reviewer value ${JSON.stringify(parsed.reviewer)}. Allowed values: auto, codex, claude, agy.`
       );
     }
   } else if (env?.HM_REVIEWER !== undefined && env.HM_REVIEWER !== '') {
     if (!VALID_REVIEWERS.has(env.HM_REVIEWER)) {
       throw new Error(
-        `Error: Invalid HM_REVIEWER value ${JSON.stringify(env.HM_REVIEWER)}. Allowed values: auto, codex, claude.`
+        `Error: Invalid HM_REVIEWER value ${JSON.stringify(env.HM_REVIEWER)}. Allowed values: auto, codex, claude, agy.`
       );
     }
     parsed.reviewer = env.HM_REVIEWER;
@@ -588,7 +596,7 @@ export function parseCliArgs(argv, env = process.env) {
   if (env?.HM_REVIEW_FALLBACK !== undefined && env.HM_REVIEW_FALLBACK !== '') {
     if (!VALID_FALLBACKS.has(env.HM_REVIEW_FALLBACK)) {
       throw new Error(
-        `Error: Invalid HM_REVIEW_FALLBACK value ${JSON.stringify(env.HM_REVIEW_FALLBACK)}. Allowed values: claude, none.`
+        `Error: Invalid HM_REVIEW_FALLBACK value ${JSON.stringify(env.HM_REVIEW_FALLBACK)}. Allowed values: claude, agy, none.`
       );
     }
     parsed.fallback = env.HM_REVIEW_FALLBACK;
@@ -632,39 +640,45 @@ export function parseCliArgs(argv, env = process.env) {
 
 function getHelpText() {
   return `
-Adversarial Code Review (Codex CLI with automatic Claude Code fallback)
+Adversarial Code Review (Codex, Claude Code, or Google Antigravity)
 
 Usage:
   npm run review                         Review uncommitted changes (falls back to HEAD commit)
   npm run review -- --pre-commit         Run as a Git pre-commit gate (blocks on CRITICAL/HIGH findings)
   npm run review -- --base main          Review branch diff against main
   npm run review -- --commit <sha>       Review a specific commit
-  npm run review -- --reviewer <mode>    Reviewer engine: auto (default), codex, or claude
+  npm run review -- --reviewer <mode>    Reviewer engine: auto (default), codex, claude, or agy
   npm run review -- --model <name>       Override reviewer model
   npm run review -- --effort <level>     Override reasoning effort: low, medium, or high
   npm run review -- --fallback-model <m> Override Claude fallback model (default: ${DEFAULT_CLAUDE_MODEL})
   npm run review -- --focus "<notes>"    Add extra review focus instructions
 
 Environment variables:
-  HM_REVIEWER=<auto|codex|claude>        Default reviewer engine when --reviewer is not passed
+  HM_REVIEWER=<auto|codex|claude|agy>    Default reviewer engine when --reviewer is not passed
   HM_REVIEW_EFFORT=<low|medium|high>     Override reasoning effort (default pre-commit staging scales by diff size/risk & round, never regressing below prior effort)
   HM_REVIEW_MAX_ROUNDS=<1..10>           Max blocked pre-commit rounds per HEAD before escalating (default: ${DEFAULT_MAX_ROUNDS})
   HM_REVIEW_RESET_ROUNDS=1               Reset pre-commit round counter for the current HEAD after maintainer sign-off (preserves non-regressing effort floor)
-  HM_REVIEW_FALLBACK=<claude|none>       Fallback reviewer when Codex hits limits/is unavailable (default: claude)
+  HM_REVIEW_FALLBACK=<claude|agy|none>   One fallback on quota or unavailable CLI (default: claude)
   HM_REVIEW_CLAUDE_MODEL=<name>          Claude Code model override (default: ${DEFAULT_CLAUDE_MODEL})
+  HM_REVIEW_AGY_MODEL=<name>             Antigravity model override (default: ${DEFAULT_AGY_MODEL})
   TYPESAFE_API_KEY=<key>                 From round 2, ask Jev if a HIGH finding repeats a prior round's; a repeat stops the loop for a human
   HM_REVIEW_REPEAT_CHECK=0               Turn off the repeated-HIGH check (it never passes or softens a review)
   SKIP_CODEX_REVIEW=1                    Skip pre-commit review for one commit (or use \`git commit --no-verify\`)
   CODEX_REVIEW_FAIL_OPEN=1               Allow commit with a warning if reviewer CLI is offline/unavailable
 
+Auto starts with Codex. Explicit codex only falls back if you select agy. Claude can fall back
+to agy. Antigravity can fall back to Claude, including on authentication errors. Use none to disable.
+Antigravity uses sandboxed plan mode and a 10-minute print timeout. Its pre-commit review needs
+a terminal PASS and blocks on FAIL, BLOCK, or P0–P2 findings. It cannot resume for a missing verdict.
+
 Only one pre-commit review runs per worktree and HEAD; a second one is blocked until the first exits.
 Its claim file lives in <git-dir>/hm-review-admission/ and a claim left by a crashed run is reclaimed.
 
 If a pre-commit review omits its terminal VERDICT line, a structured \`Severity: CRITICAL\` or \`HIGH\`
-marker blocks the commit. Otherwise the driver resumes the same reviewer session, while the staged
+marker blocks the commit. Otherwise the driver resumes the same Codex or Claude session, while the staged
 snapshot is unchanged, and asks only for the verdict line. Anything unclear still blocks.
 Pre-commit Claude reviews therefore keep their session on disk. Each reviewer call logs one
-\`[codex-review] usage {...}\` JSON line with input, cache write/read, and output tokens.
+\`[codex-review] usage {...}\` JSON line with token counts when available.
 `;
 }
 
@@ -874,10 +888,10 @@ export function resolveSafeGitBin(env = process.env, cwd = process.cwd()) {
 const UNWRAP_BACKTICKS_RE = /^(`+)([^`]+)\1$/;
 const UNWRAP_BOLD_RE = /^\*\*(\S(?:(?:(?!\*\*).)*\S)?)\*\*$/;
 const UNWRAP_ITALIC_RE = /^([*_])(\S(?:(?:(?!\1).)*\S)?)\1$/;
-const LEADING_BLOCK_RE = /^[`*_ \t]*VERDICT:\s*BLOCK\b/i;
+const LEADING_BLOCK_RE = /^[`*_ \t]*VERDICT:\s*(?:BLOCK|FAIL)\b/i;
 const EXEC_STATUS_LINE_RE = /^\s*(?:succeeded|failed|exited\b.*)\s+in\s+\d+(?:\.\d+)?m?s:?$/i;
 const TRAILING_BLOCK_RE =
-  /[.!?]\s+(?:\*\*VERDICT:\s*BLOCK\.?\*\*|\*VERDICT:\s*BLOCK\.?\*|VERDICT:\s*BLOCK\.?)\s*$/i;
+  /[.!?]\s+(?:\*\*VERDICT:\s*(?:BLOCK|FAIL)\.?\*\*|\*VERDICT:\s*(?:BLOCK|FAIL)\.?\*|VERDICT:\s*(?:BLOCK|FAIL)\.?)\s*$/i;
 const TRAILING_PASS_RE =
   /[.!?]\s+(?:\*\*VERDICT:\s*PASS\.?\*\*|\*VERDICT:\s*PASS\.?\*|VERDICT:\s*PASS\.?)\s*$/i;
 const TOP_FENCE_PREFIX_RE = /^ {0,3}(`{3,}|~{3,})/;
@@ -910,6 +924,12 @@ const SEVERITY_TAG_RE =
 const SEVERITY_HEADING_RE = /^#{1,6}[ \t]{1,8}[*_`]{0,3}(critical|high|medium|low)[*_`]{0,3}[ \t]{0,8}[:—–-]/i;
 // Codex native review bullets: `- [P0] ...` / `- [P1] ...` block like CRITICAL/HIGH.
 const NATIVE_BLOCK_RE = /^ {0,8}(?:[-*+][ \t]{1,8})?\[P[01]\]/;
+// Antigravity has no verdict-less advisory pass. P2 also blocks for this reviewer.
+const AGY_BLOCK_RE = /^(?:(?:[-+*]|\d{1,3}[.)]|#{1,6})[ \t]{1,8})?(?:severity[ \t]{0,8}[:=][ \t]{0,8})?(?:\[P[012]\]|P[012]\b)/i;
+
+function isAgyPriorityFinding(line) {
+  return AGY_BLOCK_RE.test(line.trimStart().replace(/[*_`]/g, '').trimStart());
+}
 const FENCE_RE = /^ {0,3}(?:`{3,}|~{3,})/;
 const TITLE_LINE_RE = /^ {0,3}(?:#{1,6}[ \t]|\d{1,3}[.)][ \t]|[-*+][ \t]{1,8}\*\*)/;
 // Other users' home directories (`/home/<name>`, `/Users/<name>`, `C:\\Users\\<name>`), bounded.
@@ -1123,12 +1143,12 @@ function redactFindingSecrets(text, homeDir) {
 }
 
 /**
- * Redact secrets, home paths, and the host name from one finding, flatten it to one line, and cap it.
+ * Redact secrets, home paths, and the host name without losing the review's line breaks.
  * @param {unknown} text
  * @param {{ homeDir?: string, hostname?: string }} [opts]
  * @returns {string}
  */
-export function sanitizeFindingSummary(text, opts = {}) {
+function redactReviewText(text, opts = {}) {
   if (typeof text !== 'string' || !text) return '';
   const homeDir = typeof opts.homeDir === 'string' ? opts.homeDir : os.homedir();
   const hostname = typeof opts.hostname === 'string' ? opts.hostname : os.hostname();
@@ -1138,9 +1158,16 @@ export function sanitizeFindingSummary(text, opts = {}) {
     const escaped = hostname.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     out = out.replace(new RegExp(`(?<![A-Za-z0-9_./\\\\-])${escaped}(?![A-Za-z0-9_-]|\\.[A-Za-z0-9])`, 'gi'), '[host]');
   }
-  out = out
-    .replace(WIN_USER_HOME_RE, '~')
-    .replace(POSIX_USER_HOME_RE, '~')
+  return out.replace(WIN_USER_HOME_RE, '~').replace(POSIX_USER_HOME_RE, '~');
+}
+
+/**
+ * Flatten and cap one redacted finding for round history.
+ * @param {unknown} text
+ * @param {{ homeDir?: string, hostname?: string }} [opts]
+ */
+export function sanitizeFindingSummary(text, opts = {}) {
+  const out = redactReviewText(text, opts)
     // Strip `*` and backticks only: underscores belong to identifiers such as MAX_FINDING_CHARS.
     .replace(/[*`]+/g, '')
     .replace(/\s+/g, ' ')
@@ -1167,11 +1194,11 @@ export function normalizeFindingList(list, opts = {}) {
 }
 
 /**
- * Extract redacted one-line summaries of the CRITICAL/HIGH (and Codex `[P0]`/`[P1]`) findings in a
+ * Extract redacted summaries of CRITICAL/HIGH and blocking priority findings (including agy P2) in a
  * review. Fenced code is skipped so quoted diffs cannot add findings. A title line directly above a
  * `Severity: HIGH` field is kept as part of that finding.
  * @param {unknown} text
- * @param {{ homeDir?: string, hostname?: string }} [opts]
+ * @param {{ homeDir?: string, hostname?: string, reviewer?: string }} [opts]
  * @returns {string[]}
  */
 export function extractHighFindingSummaries(text, opts = {}) {
@@ -1196,7 +1223,8 @@ export function extractHighFindingSummaries(text, opts = {}) {
     }
     if (inFence) continue;
     const severity = matchSeverityMarker(line);
-    const blocking = severity === 'critical' || severity === 'high' || NATIVE_BLOCK_RE.test(line.replace(/[*_`]/g, ''));
+    const blocking = severity === 'critical' || severity === 'high' ||
+      (opts.reviewer === 'agy' ? isAgyPriorityFinding(line) : NATIVE_BLOCK_RE.test(line.replace(/[*_`]/g, '')));
     if (blocking) {
       flush();
       cur = lastTitle ? [lastTitle, line] : [line];
@@ -1489,16 +1517,16 @@ function parseLineVerdict(rawLine) {
   }
 
   const unwrapped = stripVerdictWrapper(trimmed);
-  if (/^VERDICT:\s*BLOCK\b/i.test(unwrapped) || LEADING_BLOCK_RE.test(trimmed)) {
+  if (/^VERDICT:\s*(?:BLOCK|FAIL)\b/i.test(unwrapped) || LEADING_BLOCK_RE.test(trimmed)) {
     const cleaned = trimmed.replace(/"[^"]*"|`[^`]*`/g, ' ');
     if (/\bVERDICT:\s*PASS\b/i.test(unwrapped) || /\bVERDICT:\s*PASS\b/i.test(cleaned)) {
       return { verdict: null, line: null, ambiguous: true };
     }
-    const line = /^VERDICT:\s*BLOCK\b/i.test(unwrapped) ? unwrapped.replace(/\.$/, '') : 'VERDICT: BLOCK';
+    const line = /^VERDICT:\s*(?:BLOCK|FAIL)\b/i.test(unwrapped) ? unwrapped.replace(/\.$/, '') : 'VERDICT: BLOCK';
     return { verdict: 'BLOCK', line, ambiguous: false };
   }
   if (/^VERDICT:\s*PASS\b/i.test(unwrapped)) {
-    if (/\bVERDICT:\s*BLOCK\b/i.test(unwrapped)) {
+    if (/\bVERDICT:\s*(?:BLOCK|FAIL)\b/i.test(unwrapped)) {
       return { verdict: null, line: null, ambiguous: true };
     }
     // Require PASS on its own column-0 standalone line (no prose prefix, no lone CR) so
@@ -1522,7 +1550,7 @@ function parseLineVerdict(rawLine) {
   const trailingPass = rawLine.match(TRAILING_PASS_RE);
   if (trailingPass) {
     const prefix = rawLine.slice(0, trailingPass.index).replace(/"[^"]*"|`[^`]*`/g, ' ');
-    if (/\bVERDICT:\s*BLOCK\b/i.test(prefix)) {
+    if (/\bVERDICT:\s*(?:BLOCK|FAIL)\b/i.test(prefix)) {
       return { verdict: null, line: null, ambiguous: true };
     }
   }
@@ -1699,7 +1727,8 @@ function scanAssessmentLines(rawLines, { reviewer, allowPass }) {
 
     // Never let an abbreviated diff hunk swallow a native Codex P0/P1 bullet
     // (supports `- [P1] ...`, `- [P1]: ...`, and `- [P1](file#L1) ...`; ignores `+[P1]` diff lines).
-    if (reviewer === 'codex' && /^-\s*\[P[01]\]/.test(rawLine)) {
+    if ((reviewer === 'codex' && /^-\s*\[P[01]\]/.test(rawLine)) ||
+        (reviewer === 'agy' && isAgyPriorityFinding(rawLine))) {
       hasNativeBlock = true;
     }
 
@@ -2091,15 +2120,22 @@ export function extractPreCommitAssessment(stdout, reviewer = 'codex') {
   };
 }
 
-function matchCodexQuotaPattern(text) {
+function matchReviewerDiagnostic(text, reviewer) {
   if (!text) return null;
-  for (const { re, label } of CODEX_QUOTA_PATTERNS) {
+  for (const { re, label } of QUOTA_PATTERNS) {
     if (re.test(text)) return label;
+  }
+  if (/\b(?:RESOURCE_EXHAUSTED|quota (?:exhausted|reached)|you['’]ve hit your (?:session |weekly )?limit)\b/i.test(text)) {
+    return 'quota exhausted';
+  }
+  if (reviewer === 'agy' &&
+      /\b(?:unauthenticated|unauthorized|not authenticated|not (?:logged|signed) in|(?:auth(?:entication)?|login) (?:is )?(?:failed|required|error)|(?:please |agy )log[ -]?in|please (?:sign in|authenticate)|HTTP(?:\/\d(?:\.\d)?)? 401)\b/i.test(text)) {
+    return 'authentication required';
   }
   return null;
 }
 
-function extractCodexDiagnosticText(text) {
+function extractReviewerDiagnosticText(text) {
   if (!text) return '';
   const finalText = isolateCodexFinalSection(text);
   const lines = finalText.split(/\r?\n/);
@@ -2183,16 +2219,16 @@ function extractCodexDiagnosticText(text) {
   return out.join('\n');
 }
 
-/**
- * Determine whether a Codex execution result warrants automatic fallback to Claude Code.
- * Returns a short reason string if fallback should trigger, or `null` otherwise.
- * Never returns a fallback reason when Codex completed a valid review with VERDICT: BLOCK.
- */
 export function detectCodexFallbackReason(result, { isPreCommit = false } = {}) {
+  return detectReviewerFallbackReason(result, 'codex', { isPreCommit });
+}
+
+/** Return a fixed diagnostic label, never raw provider output or a blocking review. */
+export function detectReviewerFallbackReason(result, reviewer, { isPreCommit = false } = {}) {
   if (!result || typeof result !== 'object') return null;
 
   if (result.notFound || result.spawnError?.code === 'ENOENT') {
-    return 'codex CLI not found on PATH';
+    return `${reviewer} CLI not found on PATH`;
   }
 
   if (result.spawnError) {
@@ -2203,43 +2239,27 @@ export function detectCodexFallbackReason(result, { isPreCommit = false } = {}) 
     return null;
   }
 
-  if (isPreCommit && result.stdoutTruncated) {
+  if (result.preflightError || result.stdoutTruncated || result.stderrTruncated) {
     return null;
   }
 
   const stdout = typeof result.stdout === 'string' ? result.stdout : '';
   const stderr = typeof result.stderr === 'string' ? result.stderr : '';
-  const assessment = extractPreCommitAssessment(stdout, 'codex');
+  const assessment = extractPreCommitAssessment(stdout, reviewer);
 
-  // Never fall back if Codex produced a blocking review verdict.
-  if (assessment.isBlock) {
+  if (assessment.isBlock || assessment.isPass) {
     return null;
   }
 
-  const diagnosticStderr = extractCodexDiagnosticText(stderr);
-  const diagnosticStdout = extractCodexDiagnosticText(assessment.finalSection);
+  const diagnosticStderr = extractReviewerDiagnosticText(stderr);
+  const diagnosticStdout = extractReviewerDiagnosticText(assessment.finalSection);
 
-  if (result.code === 0) {
-    // Completed review with PASS verdict or full native comments section -> never fall back.
-    if (assessment.isPass || assessment.hasNativeComments) {
-      return null;
-    }
-
-    if (isPreCommit) {
-      // Check quota/rate-limit diagnostics BEFORE accepting a partial verdict-less advisory review.
-      return matchCodexQuotaPattern(diagnosticStderr) || matchCodexQuotaPattern(diagnosticStdout);
-    }
-
-    // Non-pre-commit exit 0: only treat as quota error if stdout is empty and stderr shows a limit error
-    // so reviewing code that mentions rate limits/429/billing never triggers a false fallback.
-    if (stdout.trim().length === 0) {
-      return matchCodexQuotaPattern(diagnosticStderr);
-    }
-    return null;
+  if (result.code === 0 && assessment.hasNativeComments) return null;
+  if (result.code === 0 && !isPreCommit) {
+    // A successful manual review may legitimately discuss provider limits.
+    return stdout.trim() ? null : matchReviewerDiagnostic(diagnosticStderr, reviewer);
   }
-
-  // Non-zero exit code (and not VERDICT: BLOCK): check filtered diagnostics on stderr first, then stdout.
-  return matchCodexQuotaPattern(diagnosticStderr) || matchCodexQuotaPattern(diagnosticStdout);
+  return matchReviewerDiagnostic(diagnosticStderr, reviewer) || matchReviewerDiagnostic(diagnosticStdout, reviewer);
 }
 
 export function isCodexQuotaOrUnavailable(result, options = {}) {
@@ -2258,6 +2278,14 @@ export function buildCodexArgs({ model = null, effort = null } = {}) {
   }
   args.push('-');
   return args;
+}
+
+export function buildAgyArgs({ model = DEFAULT_AGY_MODEL, effort = 'medium' } = {}) {
+  if (!isValidModelName(model) || !VALID_EFFORTS.has(effort)) throw new Error('Invalid agy model or effort.');
+  return [
+    '--print', '--model', model, '--effort', effort, '--disable-slash-commands',
+    '--mode', 'plan', '--sandbox', '--print-timeout', '10m',
+  ];
 }
 
 const SESSION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -2589,7 +2617,7 @@ function signalReviewerGroup(signal) {
   }
 }
 
-function runReviewerProcess(bin, args, prompt, { env = process.env, echoStdout = true } = {}) {
+function runReviewerProcess(bin, args, prompt, { env = process.env, echoStdout = true, echoStderr = true } = {}) {
   return new Promise((resolve) => {
     let settled = false;
     let capturedStdout = '';
@@ -2651,7 +2679,7 @@ function runReviewerProcess(bin, args, prompt, { env = process.env, echoStdout =
         stderrTruncated = true;
       }
       capturedStderr = appendBoundedTail(capturedStderr, text, MAX_CAPTURE_CHARS);
-      process.stderr.write(text);
+      if (echoStderr) process.stderr.write(text);
     });
 
     child.stdin?.on('error', () => {
@@ -2688,6 +2716,21 @@ function runReviewerProcess(bin, args, prompt, { env = process.env, echoStdout =
 
     child.stdin?.end(prompt, 'utf8');
   });
+}
+
+async function runAgyReview(bin, prompt, { model, effort, isPreCommit }) {
+  const args = buildAgyArgs({ model, effort: effort ?? 'medium' });
+  // Inspect the original response, but never stream raw authentication diagnostics to the hook log.
+  const result = await runReviewerProcess(bin, args, prompt, { echoStdout: false, echoStderr: false });
+  const diagnostic = detectReviewerFallbackReason(result, 'agy', { isPreCommit });
+  if (diagnostic) {
+    console.error(`[codex-review] Antigravity: ${diagnostic}.`);
+  } else if (result.stdout) {
+    const report = redactReviewText(result.stdout);
+    await new Promise((resolve) => process.stdout.write(report.endsWith('\n') ? report : report + '\n', () => resolve(undefined)));
+  }
+  console.error(formatUsageLogLine({ reviewer: 'agy', phase: 'review', model }));
+  return result;
 }
 
 function runGitCaptureBounded(gitBin, args, label, maxChars) {
@@ -2755,7 +2798,7 @@ export function prepareClaudeDiffPayload(
   }
   if (isPreCommit) {
     const err = new Error(
-      `Scoped diff (${actualTotal} chars) exceeds Claude inline review limit (${maxChars} chars); refusing partial pre-commit review. Split the commit, run Codex directly, or bypass once with \`SKIP_CODEX_REVIEW=1\` / \`git commit --no-verify\`.`
+      `Scoped diff (${actualTotal} chars) exceeds inline review limit (${maxChars} chars); refusing partial pre-commit review. Split the commit, run Codex directly, or bypass once with \`SKIP_CODEX_REVIEW=1\` / \`git commit --no-verify\`.`
     );
     err.code = 'DIFF_TOO_LARGE';
     throw err;
@@ -2769,7 +2812,7 @@ export function prepareClaudeDiffPayload(
   };
 }
 
-async function collectScopedDiffForClaude(gitBin, scopeMeta, { isPreCommit = false, maxChars = MAX_CLAUDE_DIFF_CHARS } = {}) {
+async function collectScopedDiff(gitBin, scopeMeta, { isPreCommit = false, maxChars = MAX_CLAUDE_DIFF_CHARS } = {}) {
   const readLimit = maxChars + 1;
   if (scopeMeta.kind === 'pre-commit') {
     const res = await runGitCaptureBounded(
@@ -2883,13 +2926,15 @@ function getBlockingAssessment(result, reviewer = 'codex') {
   return null;
 }
 
-function logBlockedAssessment(assessment) {
+function logBlockedAssessment(assessment, reviewer) {
   if (assessment.isAmbiguous) {
     console.error('\n[codex-review] BLOCKED: Reviewer emitted conflicting or ambiguous verdicts.');
   } else if (assessment.isSeverityBlock) {
     console.error(
       '\n[codex-review] BLOCKED: Reviewer omitted the terminal VERDICT line, but its structured severity markers report CRITICAL or HIGH findings above.'
     );
+  } else if (reviewer === 'agy') {
+    console.error('\n[codex-review] BLOCKED: Antigravity reported a blocking finding or verdict.');
   } else {
     console.error('\n[codex-review] BLOCKED: CRITICAL or HIGH severity findings detected above.');
   }
@@ -2898,10 +2943,10 @@ function logBlockedAssessment(assessment) {
 
 export function finalizeReviewResult(
   result,
-  { reviewer, isPreCommit, isFallback = false, fallbackReason = null, env = process.env }
+  { reviewer, isPreCommit, isFallback = false, primary = 'codex', fallbackReason = null, env = process.env }
 ) {
-  const label = reviewer === 'claude' ? 'Claude Code' : 'Codex';
-  const failOpen = isPreCommit && env.CODEX_REVIEW_FAIL_OPEN === '1';
+  const label = REVIEWER_LABELS[reviewer];
+  const failOpen = isPreCommit && reviewer !== 'agy' && primary !== 'agy' && env.CODEX_REVIEW_FAIL_OPEN === '1';
 
   if (result.notFound) {
     console.error(
@@ -2918,8 +2963,7 @@ export function finalizeReviewResult(
   if (result.preflightError) {
     console.error(`[codex-review] ${result.preflightError.message}`);
     const isOversizedDiff = result.preflightError.code === 'DIFF_TOO_LARGE';
-    // Explicit `--reviewer claude` stays fail-closed on oversized diffs even under CODEX_REVIEW_FAIL_OPEN=1;
-    // when Claude is standing in as a fallback for an unavailable/rate-limited Codex, honor CODEX_REVIEW_FAIL_OPEN=1.
+    // Preserve the historical Codex -> Claude fallback exception for oversized diffs.
     if (failOpen && (!isOversizedDiff || isFallback)) {
       if (isOversizedDiff && isFallback) {
         const reasonSuffix = fallbackReason ? ` (${fallbackReason})` : '';
@@ -2934,8 +2978,9 @@ export function finalizeReviewResult(
     if (isOversizedDiff && isFallback) {
       const reasonSuffix = fallbackReason ? ` (${fallbackReason})` : '';
       console.error(
-        `[codex-review] Commit blocked: Codex was unavailable${reasonSuffix} and Claude fallback refused the oversized diff. Split the commit, retry when Codex is available, or bypass with \`SKIP_CODEX_REVIEW=1\` / \`CODEX_REVIEW_FAIL_OPEN=1\` / \`git commit --no-verify\`.`
+        `[codex-review] Commit blocked: ${REVIEWER_LABELS[primary]} was unavailable${reasonSuffix} and ${reviewer === 'claude' ? 'Claude' : label} fallback refused the oversized diff. Split the commit or retry later.`
       );
+      if (primary === 'codex' && reviewer === 'claude') console.error('[codex-review] CODEX_REVIEW_FAIL_OPEN=1 allows this fallback error.');
     } else if (!result.preflightError.message.includes('SKIP_CODEX_REVIEW=1')) {
       console.error('[codex-review] Commit blocked. Bypass once with `SKIP_CODEX_REVIEW=1` or `git commit --no-verify`.');
     }
@@ -2955,7 +3000,7 @@ export function finalizeReviewResult(
   if (result.signal) {
     const blocked = getBlockingAssessment(result, reviewer);
     if (isPreCommit && blocked) {
-      logBlockedAssessment(blocked);
+      logBlockedAssessment(blocked, reviewer);
       return 1;
     }
     if (isPreCommit && (result.stdoutTruncated || result.stderrTruncated)) {
@@ -2980,7 +3025,7 @@ export function finalizeReviewResult(
   if (result.code !== 0) {
     const assessment = extractPreCommitAssessment(result.stdout, reviewer);
     if (isPreCommit && assessment.isBlock) {
-      logBlockedAssessment(assessment);
+      logBlockedAssessment(assessment, reviewer);
       return 1;
     }
     if (isPreCommit && result.stdoutTruncated) {
@@ -3004,7 +3049,7 @@ export function finalizeReviewResult(
   if (isPreCommit) {
     const assessment = extractPreCommitAssessment(result.stdout, reviewer);
     if (assessment.isBlock) {
-      logBlockedAssessment(assessment);
+      logBlockedAssessment(assessment, reviewer);
       return 1;
     }
 
@@ -4273,13 +4318,13 @@ function releaseAdmissionOnExit({ release, isHeld }) {
 /**
  * #858: redacted HIGH finding summaries of a blocked review, from its final section first.
  * @param {any} result
- * @param {'codex'|'claude'} reviewer
+ * @param {'codex'|'claude'|'agy'} reviewer
  * @returns {string[]}
  */
 export function collectHighFindings(result, reviewer = 'codex') {
   const assessment = getBlockingAssessment(result, reviewer);
-  const fromFinal = extractHighFindingSummaries(assessment?.finalSection);
-  return fromFinal.length ? fromFinal : extractHighFindingSummaries(result?.stdout);
+  const fromFinal = extractHighFindingSummaries(assessment?.finalSection, { reviewer });
+  return fromFinal.length ? fromFinal : extractHighFindingSummaries(result?.stdout, { reviewer });
 }
 
 export function shouldCountBlockedRound(result, reviewer = 'codex') {
@@ -4289,7 +4334,7 @@ export function shouldCountBlockedRound(result, reviewer = 'codex') {
   // Explicit blocking findings count even if the reviewer exited non-zero or terminated by signal.
   if (getBlockingAssessment(result, reviewer)) return true;
   if (result.signal || result.code !== 0) return false;
-  if (reviewer === 'codex' && detectCodexFallbackReason(result, { isPreCommit: true }) !== null) {
+  if (detectReviewerFallbackReason(result, reviewer, { isPreCommit: true }) !== null) {
     return false;
   }
   const assessment = extractPreCommitAssessment(result.stdout, reviewer);
@@ -4349,6 +4394,7 @@ async function main() {
     commitSha,
     model: safeModel,
     fallbackModel,
+    agyModel,
     extraFocus,
     showHelp,
     reviewer,
@@ -4619,9 +4665,9 @@ async function main() {
     process.exit(exitCode);
   };
 
-  const runClaude = async ({ isFallback }) => {
-    const claudeBin = resolveSafeCliBin('claude', { excludedDirs });
-    if (!claudeBin) {
+  const runInlineReview = async (engine, isFallback) => {
+    const bin = resolveSafeCliBin(engine, { excludedDirs });
+    if (!bin) {
       return {
         notFound: true,
         spawnError: null,
@@ -4634,7 +4680,7 @@ async function main() {
 
     let diffPayload;
     try {
-      diffPayload = await collectScopedDiffForClaude(gitBin, scopeMeta, { isPreCommit });
+      diffPayload = await collectScopedDiff(gitBin, scopeMeta, { isPreCommit });
     } catch (err) {
       return {
         notFound: false,
@@ -4649,17 +4695,25 @@ async function main() {
 
     if (diffPayload.truncated) {
       console.warn(
-        `[codex-review] Warning: Scoped diff (${diffPayload.totalChars} chars) exceeded Claude inline limit (${MAX_CLAUDE_DIFF_CHARS} chars); review coverage is incomplete.`
+        `[codex-review] Warning: Scoped diff (${diffPayload.totalChars} chars) exceeded inline limit (${MAX_CLAUDE_DIFF_CHARS} chars); review coverage is incomplete.`
       );
     }
 
-    const claudePrompt = buildReviewPrompt({
+    const inlinePrompt = buildReviewPrompt({
       scopeInstruction,
       extraFocus,
       isPreCommit,
       inlineDiff: diffPayload.diff,
       priorRoundContext,
     });
+
+    if (engine === 'agy') {
+      return runAgyReview(bin, inlinePrompt, {
+        model: isFallback ? agyModel : safeModel || agyModel,
+        effort: effectiveEffort,
+        isPreCommit,
+      });
+    }
 
     const sessionId = isPreCommit ? crypto.randomUUID() : null;
     const claudeArgs = buildClaudeArgs({
@@ -4672,8 +4726,8 @@ async function main() {
     if (!isPreCommit) {
       console.log(`Running: claude ${claudeArgs.join(' ')}\n`);
     }
-    const result = await runClaudeJson(claudeBin, claudeArgs, claudePrompt, sessionId, 'review');
-    return { ...result, claudeBin, isFallback };
+    const result = await runClaudeJson(bin, claudeArgs, inlinePrompt, sessionId, 'review');
+    return { ...result, claudeBin: bin, isFallback };
   };
 
   const runClaudeJson = async (claudeBin, args, input, sessionId, phase) => {
@@ -4708,9 +4762,27 @@ async function main() {
       },
     });
 
-  if (reviewer === 'claude') {
-    const claudeResult = await recoverClaudeVerdict(await runClaude({ isFallback: false }));
-    await finalizeAndExit(claudeResult, { reviewer: 'claude', isPreCommit, isFallback: false });
+  // A fallback is final: never chain back to the primary or retry a blocking verdict.
+  const primary = reviewer === 'auto' ? 'codex' : reviewer;
+  const tryFallback = async (result) => {
+    if (fallback === 'none' || fallback === primary) return;
+    // Preserve explicit Codex pinning unless the caller opts into Antigravity.
+    if (reviewer === 'codex' && fallback !== 'agy') return;
+    const fallbackReason = detectReviewerFallbackReason(result, primary, { isPreCommit });
+    if (!fallbackReason) return;
+    console.warn(
+      `[codex-review] ${REVIEWER_LABELS[primary]} CLI unavailable or hit usage/rate limit (${fallbackReason}); falling back to ${REVIEWER_LABELS[fallback]} CLI...`
+    );
+    const alternate = await runInlineReview(fallback, true);
+    await finalizeAndExit(fallback === 'claude' ? await recoverClaudeVerdict(alternate) : alternate, {
+      reviewer: fallback, primary, isPreCommit, isFallback: true, fallbackReason,
+    });
+  };
+
+  if (primary !== 'codex') {
+    const result = await runInlineReview(primary, false);
+    await tryFallback(result);
+    await finalizeAndExit(primary === 'claude' ? await recoverClaudeVerdict(result) : result, { reviewer: primary, isPreCommit });
   }
 
   const codexBin = resolveSafeCliBin('codex', { excludedDirs });
@@ -4740,22 +4812,7 @@ async function main() {
     console.error(formatUsageLogLine({ reviewer: 'codex', phase: 'review', model: meta.model || safeModel, usage: reviewUsage }));
   }
 
-  const canFallback = reviewer === 'auto' && fallback === 'claude';
-  if (canFallback) {
-    const fallbackReason = detectCodexFallbackReason(codexResult, { isPreCommit });
-    if (fallbackReason !== null) {
-      console.warn(
-        `[codex-review] Codex CLI unavailable or hit usage/rate limit (${fallbackReason}); falling back to Claude Code CLI...`
-      );
-      const claudeResult = await recoverClaudeVerdict(await runClaude({ isFallback: true }));
-      await finalizeAndExit(claudeResult, {
-        reviewer: 'claude',
-        isPreCommit,
-        isFallback: true,
-        fallbackReason,
-      });
-    }
-  }
+  await tryFallback(codexResult);
 
   if (isPreCommit && codexBin) {
     codexResult = await recoverMissingVerdict(codexResult, {
