@@ -689,6 +689,24 @@ test('#742 hm doctor (host) adds progressive-disclosure findings', (t) => {
 
 // ── CLI ───────────────────────────────────────────────────────────────────
 
+test('#1204 hm doctor --ci explains a failing skill check in normal text', (t) => {
+  const sb = sandbox();
+  t.after(() => rmTemp(sb.root));
+  seedRepo(sb);
+  writeSkill(path.join(sb.cwd, '.claude', 'skills'), 'mono', { body: 'line\n'.repeat(301) });
+  const result = runHm(['doctor', '--ci'], sb);
+  assert.equal(result.status, 1, result.stderr);
+  const text = result.stdout.replace(/\s+/g, ' ');
+  assert.match(text, /\[error\] \[manual\] skill-broken-reference/);
+  assert.match(text, /references\/absent\.md/);
+  assert.match(text, /linky[\\/]SKILL\.md:5/);
+  assert.match(text, /\[warn\] \[diff\] skill-budget/);
+  assert.match(text, /mono[\\/]SKILL\.md:1/);
+  assert.match(text, /\[warn\] \[diff\] skill-eager-load/);
+  assert.match(text, /always\.mdc:1/);
+  assert.match(text, /Summary: .*error/);
+});
+
 test('#742 CLI: hm skills lint exit codes with --ci and --strict', (t) => {
   const sb = sandbox();
   t.after(() => rmTemp(sb.root));
