@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { hasDistinctWorkspaceDir } from '../wsl-workspace.js';
+import { isNonWorkspaceCwd, resolveEnclosingWorkspaceRoot } from '../probes/shared.js';
 import { isRemoteOrWslUncPath, resolveLocalPathSafe } from '../ecosystem/shared.js';
 import { readJsonNoFollowSafe } from './helpers.js';
 
@@ -11,12 +11,17 @@ import { readJsonNoFollowSafe } from './helpers.js';
  */
 export function uninspectedOpenCodeAuth(paths, cwd) {
   if (paths.database && resolveLocalPathSafe(paths.database).isFile) {
-    return 'SQLite credentials in opencode.db not inspected';
+    return 'opencode.db present. SQLite credentials not inspected';
   }
   const configs = [...paths.configs];
-  if (paths.home && cwd && path.isAbsolute(cwd) && !isRemoteOrWslUncPath(cwd) && hasDistinctWorkspaceDir(cwd, paths.home)) {
-    for (const dir of [cwd, path.join(cwd, '.opencode')]) {
-      configs.push(path.join(dir, 'opencode.jsonc'), path.join(dir, 'opencode.json'));
+  if (paths.home && cwd && path.isAbsolute(cwd) && !isRemoteOrWslUncPath(cwd) && !isNonWorkspaceCwd(cwd, paths.home)) {
+    // The bounded workspace resolver returns cwd itself outside a checkout.
+    const root = resolveEnclosingWorkspaceRoot(cwd, paths.home);
+    for (let current = path.resolve(cwd); ; current = path.dirname(current)) {
+      for (const dir of [current, path.join(current, '.opencode')]) {
+        configs.push(path.join(dir, 'opencode.jsonc'), path.join(dir, 'opencode.json'));
+      }
+      if (current === root || current === path.dirname(current)) break;
     }
   }
   for (const file of configs) {

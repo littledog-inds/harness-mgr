@@ -278,6 +278,7 @@ function getTier1AuthSpecs(homeDir, openCode, env) {
     {
       id: 'opencode',
       name: 'OpenCode',
+      database: openCode.database,
       authFiles: openCode.authFiles.map(path => ({ path, oauthOnly: false, scopedKeys: null })),
       conflictEnvVars: ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'GEMINI_API_KEY'],
       providerEnvMap: { anthropic: 'ANTHROPIC_API_KEY', openai: 'OPENAI_API_KEY', gemini: 'GEMINI_API_KEY' },
@@ -359,7 +360,7 @@ function inspectHarnessAuthFiles(spec, nowMs, expiringSoonMs) {
     const localCheck = resolveLocalPathSafe(candidate.path, { rejectProtectedAuth: false });
     if (!localCheck.ok || !localCheck.isFile) continue;
 
-    const parsed = readJsonObjectBoundedSafe(candidate.path, true, candidate.maxBytes || MAX_AUTH_FILE_BYTES);
+    const parsed = readJsonObjectBoundedSafe(candidate.path, true, candidate.maxBytes || MAX_AUTH_FILE_BYTES, spec.database);
     if (!parsed.ok || !parsed.value) {
       if (!candidate.oauthOnly && !unreadableFile) unreadableFile = candidate.path;
       continue;
@@ -731,7 +732,7 @@ export async function probeTier1AuthHealth(opts = {}) {
     const harness = harnessById.get(spec.id) || null;
     const installed = Boolean(harness?.installed);
     const fileInfo = inspectHarnessAuthFiles(spec, nowMs, expiringSoonMs);
-    if (spec.id === 'opencode' && fileInfo.tokenStatus === 'missing') {
+    if (spec.id === 'opencode' && (!harness || installed) && fileInfo.tokenStatus === 'missing') {
       const reason = uninspectedOpenCodeAuth(openCode, isDefaultHomeDir ? cwd : opts.cwd);
       if (reason) {
         fileInfo.tokenStatus = 'unknown';

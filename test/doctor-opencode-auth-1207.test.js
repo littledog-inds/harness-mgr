@@ -211,3 +211,34 @@ test('#1207 config and auth links cannot make Doctor open opencode.db', async t 
   assert.equal((await liveRow(opts)).tokenStatus, 'missing');
   assert.deepEqual(reads.filter(name => ['opencode.jsonc', 'opencode.db', 'auth.json'].includes(name)), []);
 });
+
+test('#1207 live probes ignore leftover database state for an explicitly uninstalled harness', async t => {
+  const opts = sandbox(t);
+  write(opts, data + '/opencode.db', marker);
+  opts.harnesses = [{ id: 'opencode', installed: false }];
+  assert.equal((await liveRow(opts)).tokenStatus, 'missing');
+  assert.equal((await liveRow({ ...opts, harnesses })).tokenStatus, 'unknown');
+});
+
+test('#1207 nested workspace checks stop at the nearest Git root', async t => {
+  const opts = sandbox(t);
+  opts.cwd = path.join(opts.homeDir, 'outer', 'repo', 'src', 'sub');
+  fs.mkdirSync(opts.cwd, { recursive: true });
+  fs.mkdirSync(path.join(opts.homeDir, 'outer', 'repo', '.git'));
+  const body = '{"provider":{"local":{}}}';
+  write(opts, 'outer/opencode.json', body);
+  assert.equal(checkAuthPresence(harnesses, null, opts).harnesses[0].status, 'missing');
+  assert.equal((await liveRow(opts)).tokenStatus, 'missing');
+  write(opts, 'outer/repo/opencode.jsonc', body);
+  assert.equal(checkAuthPresence(harnesses, null, opts).harnesses[0].status, 'unknown');
+  assert.equal((await liveRow(opts)).tokenStatus, 'unknown');
+});
+
+test('#1207 live auth never opens a hard link to the active SQLite database', async t => {
+  const opts = sandbox(t);
+  const db = write(opts, data + '/opencode.db', marker);
+  fs.linkSync(db, path.join(opts.homeDir, data, 'auth.json'));
+  const reads = watchReads(t);
+  assert.equal((await liveRow(opts)).tokenStatus, 'unreadable');
+  assert.ok(!reads.includes('auth.json') && !reads.includes('opencode.db'));
+});
