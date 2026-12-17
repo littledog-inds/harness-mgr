@@ -1844,7 +1844,7 @@
         "any"
       ],
       "tier": "essential",
-      "description": "Distributed version control system used by hm self-update, skill installs, and every coding harness.",
+      "description": "Distributed version control system used by hm update, skill installs, and every coding harness.",
       "installWin": {
         "label": "winget install --id Git.Git -e",
         "cmd": "winget",

@@ -864,7 +864,7 @@ test('#150: pre-aborted ctx.signal cancels cmdDiscover, cmdRegistry, cmdSelfUpda
   for (const [args, fn, name] of [
     [['discover'], cmdDiscover, 'cmdDiscover'],
     [['registry', 'update'], cmdRegistry, 'cmdRegistry'],
-    [['self-update', '--check'], cmdSelfUpdate, 'cmdSelfUpdate'],
+    [['update', '--check'], cmdSelfUpdate, 'cmdSelfUpdate'],
     [['install', 'gemini'], cmdInstall, 'cmdInstall'],
     [['desktop'], cmdDesktop, 'cmdDesktop'],
     [['ps'], cmdPs, 'cmdPs'],
@@ -1190,7 +1190,7 @@ test('#150 review #4: versions/registry/self-update link AbortSignal to fetches,
   }
 });
 
-test('#150 review #5: `hm self-update --apply --json` emits completed JSON result when deferredCancel finishes atomic swap', (t) => {
+test('#150 review #5: `hm update --apply --json` emits completed JSON result when deferredCancel finishes atomic swap', (t) => {
   if (!HAS_MODULE_REGISTER) {
     t.skip('node:module register() requires Node.js >= 20.6');
     return;
@@ -1239,7 +1239,7 @@ test('#150 review #5: `hm self-update --apply --json` emits completed JSON resul
 
     const res = spawnSync(
       process.execPath,
-      ['--import', registerUrl, BIN_PATH, 'self-update', '--apply', '--json'],
+      ['--import', registerUrl, BIN_PATH, 'update', '--apply', '--json'],
       {
         cwd: sandbox.work,
         env: { ...sandbox.env, NO_COLOR: '1' },

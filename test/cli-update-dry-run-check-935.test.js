@@ -223,7 +223,6 @@ test('#935 hm update --dry-run --json previews self-update command and versions 
     ['update', 'self', '--dry-run', '--json'],
     ['update', 'hm', '--dry-run', '--json'],
     ['--update', '--dry-run', '--json'],
-    ['self-update', '--dry-run', '--json'],
   ]) {
     const res = hm(dir, args);
     assert.equal(res.status, 0, `${args.join(' ')}: stderr=${res.stderr}`);
@@ -419,8 +418,6 @@ test('#935 conflicting and unsupported update option combinations fail with exit
     ['update', '--dry-run', '--apply'],
     ['update', '-n', '--apply'],
     ['update', '--check', '--apply'],
-    ['self-update', '--dry-run', '--apply'],
-    ['self-update', '--check', '--apply'],
     ['update', 'claude', '--all', '--dry-run'],
     ['update', 'claude', '--all', '--check'],
   ]) {

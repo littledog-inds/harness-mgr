@@ -197,9 +197,9 @@ test('#523: -d/--debug, scoped -f/--force, -o/--output (and - stdout), signed nu
   assert.equal(dbg.status, 0, dbg.stderr);
   assert.match(dbg.stderr, /\[hm:debug /);
 
-  // -f is scoped to config and self-update (rejected on status)
+  // -f is scoped to config and update (rejected on status)
   assert.equal(validateFlagsForSpec(findCommandSpec('config'), new Set(['-f'])), true);
-  assert.equal(validateFlagsForSpec(findCommandSpec('self-update'), new Set(['-f'])), true);
+  assert.equal(validateFlagsForSpec(findCommandSpec('update'), new Set(['-f'])), true);
   assert.throws(() => validateFlagsForSpec(findCommandSpec('status'), new Set(['-f'])), /Unknown or unsupported option "-f"/);
 
   // -o / --output parses into both cliOutPath and cliSavePath, including literal `-`

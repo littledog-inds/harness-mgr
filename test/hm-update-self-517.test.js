@@ -15,7 +15,6 @@ import { rmTemp } from './helpers/rm-temp.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const bin = path.join(root, 'bin', 'hm.js');
-const NOTICE = 'hm self-update is deprecated and will be removed in v3.0.0; use "hm update" instead';
 
 const STUBS = {
   'self-update.js': `
@@ -108,18 +107,20 @@ test('#517 bare update, update self/hm, and upgrade apply the self-update', (t) 
     const res = hm(dir, args);
     assert.equal(res.status, 0, `${args}: ${res.stderr}`);
     assert.match(res.stdout, /STUB-SELF-UPDATE-APPLIED/, String(args));
-    assert.ok(!res.stderr.includes(NOTICE), String(args));
+    assert.doesNotMatch(res.stderr, /hm self-update/i, String(args));
   }
 });
 
-test('#517 update --check [--json] matches self-update', (t) => {
+test('#517 update --check [--json] matches across bare update, update self, and update hm', (t) => {
   const dir = sandbox(t);
   for (const extra of [['--check'], ['--check', '--json'], ['--json']]) {
-    const direct = hm(dir, ['self-update', ...extra]);
-    for (const head of [['update'], ['update', 'self'], ['update', 'hm']]) {
+    const bare = hm(dir, ['update', ...extra]);
+    assert.equal(bare.status, 0, bare.stderr);
+    assert.doesNotMatch(bare.stdout, /STUB-SELF-UPDATE-APPLIED/);
+    for (const head of [['update', 'self'], ['update', 'hm']]) {
       const res = hm(dir, [...head, ...extra]);
-      assert.equal(res.status, direct.status, res.stderr);
-      assert.equal(res.stdout, direct.stdout, `${head} ${extra}`);
+      assert.equal(res.status, bare.status, res.stderr);
+      assert.equal(res.stdout, bare.stdout, `${head} ${extra}`);
       assert.doesNotMatch(res.stdout, /STUB-SELF-UPDATE-APPLIED/);
     }
   }
@@ -154,38 +155,37 @@ test('#517 self-update flags stay invalid on a harness update', (t) => {
   assert.match(stray.stderr, /Unexpected argument "extra"/);
 });
 
-test('#517 self-update still works and warns once on stderr', (t) => {
+test('#518 removed self-update and selfupdate exit 2 with a hint pointing to hm update', (t) => {
   const dir = sandbox(t);
-  for (const name of ['self-update', 'selfupdate']) {
-    const res = hm(dir, [name]);
-    assert.equal(res.status, 0, res.stderr);
-    assert.match(res.stdout, /STUB-SELF-UPDATE-APPLIED/);
-    assert.equal(res.stderr.split(NOTICE).length, 2, res.stderr);
-    assert.ok(!res.stdout.includes(NOTICE));
+  for (const args of [
+    ['self-update'],
+    ['selfupdate'],
+    ['self-update', '--check'],
+    ['self-update', '--apply'],
+    ['self-update', '--help'],
+    ['help', 'self-update'],
+  ]) {
+    const res = hm(dir, args);
+    assert.equal(res.status, 2, `${args}: ${res.stderr}`);
+    assert.equal(res.stdout, '', String(args));
+    assert.match(res.stderr, /Code: UNKNOWN_COMMAND/);
+    assert.match(res.stderr, /hm update/);
+    assert.doesNotMatch(res.stdout + res.stderr, /STUB-SELF-UPDATE/);
   }
+  const jsonRes = hm(dir, ['self-update', '--check', '--json']);
+  assert.equal(jsonRes.status, 2, jsonRes.stderr);
+  const parsed = JSON.parse(jsonRes.stdout);
+  assert.equal(parsed.error?.code || parsed.code, 'UNKNOWN_COMMAND');
+  assert.match(String(parsed.error?.hint || parsed.hint || ''), /hm update/);
 });
 
-test('#517 the deprecation notice is suppressed for quiet and machine output', (t) => {
-  const dir = sandbox(t);
-  for (const flag of ['--json', '-q', '--quiet']) {
-    const res = hm(dir, ['self-update', '--check', flag]);
-    assert.equal(res.status, 0, res.stderr);
-    assert.ok(!res.stderr.includes(NOTICE), flag);
-  }
-  // self-update has no --plain output: it stays a usage error, with no notice added to it.
-  const plain = hm(dir, ['self-update', '--check', '--plain']);
-  assert.equal(plain.status, 2);
-  assert.ok(!plain.stderr.includes(NOTICE));
-  assert.ok(!hm(dir, ['self-update', '--check'], { HM_NO_DEPRECATION: '1' }).stderr.includes(NOTICE));
-});
-
-test('#517 root --update and -U self-update without a notice', (t) => {
+test('#517 root --update and -U self-update cleanly', (t) => {
   const dir = sandbox(t);
   for (const flag of ['--update', '-U']) {
     const res = hm(dir, [flag]);
     assert.equal(res.status, 0, res.stderr);
     assert.match(res.stdout, /STUB-SELF-UPDATE-APPLIED/);
-    assert.ok(!res.stderr.includes(NOTICE), flag);
+    assert.doesNotMatch(res.stderr, /hm self-update/i, flag);
   }
   const bad = hm(dir, ['status', '-U']);
   assert.equal(bad.status, 2);
@@ -206,6 +206,7 @@ test('#517 help and completion document hm update as the self-update command', (
     assert.match(res.stdout, /hm update — /);
     assert.doesNotMatch(res.stdout, /STUB-/);
   }
-  assert.match(findCommandSpec('self-update').summary, /^Deprecated/);
+  assert.equal(findCommandSpec('self-update'), null);
+  assert.equal(findCommandSpec('selfupdate'), null);
   assert.match(generateBashCompletion(), /self hm/);
 });

@@ -767,16 +767,6 @@ export const COMMAND_SPECS = [
     examples: ['hm registry status', 'hm registry status --json', 'hm registry update', 'hm registry update --json'],
   },
   {
-    name: 'self-update',
-    aliases: ['selfupdate'],
-    group: 'Maintenance',
-    summary: 'Deprecated alias for hm update: self-update via git, release installer, or global npm',
-    usage: 'hm self-update [--check|--dry-run|-n|--apply] [--force|-f] [--yes|-y] [--json]',
-    allowedFlags: ['--check', '--dry-run', '-n', '--apply', '--force', '-f', '--yes', '-y', '--json'],
-    maxPositionals: 0,
-    examples: ['hm self-update --check', 'hm self-update --dry-run', 'hm self-update --apply', 'hm self-update --apply --json'],
-  },
-  {
     name: 'wsl',
     aliases: [],
     group: 'Ecosystem',
@@ -947,3 +937,17 @@ export const COMMAND_SPECS = [
     examples: ['hm version', 'hm --version'],
   },
 ];
+
+/** @type {Readonly<Record<string, { replacement: string, removedIn: string, hint: string }>>} */
+export const REMOVED_COMMANDS = Object.freeze({
+  'self-update': Object.freeze({
+    replacement: 'hm update',
+    removedIn: 'v3.0.0',
+    hint: "Use 'hm update' to update hm itself (or 'hm update --check' / 'hm update --dry-run').",
+  }),
+  selfupdate: Object.freeze({
+    replacement: 'hm update',
+    removedIn: 'v3.0.0',
+    hint: "Use 'hm update' to update hm itself (or 'hm update --check' / 'hm update --dry-run').",
+  }),
+});

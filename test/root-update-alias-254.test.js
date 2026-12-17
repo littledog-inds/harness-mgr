@@ -83,7 +83,7 @@ test('#254 the alias leaves subcommands and plain root invocations alone', () =>
 });
 
 test('#254 --update with an unrelated subcommand is a usage error with a hint', () => {
-  for (const name of ['status', 'self-update', 'registry', 'help']) {
+  for (const name of ['status', 'update', 'registry', 'help']) {
     assert.throws(
       () => validateFlagsForSpec(findCommandSpec(name), new Set(['--update'])),
       (err) => {
@@ -100,10 +100,10 @@ test('#254 --update with an unrelated subcommand is a usage error with a hint', 
   }
 });
 
-test('#254 CLI: hm --update --check --json matches hm self-update --check --json', (t) => {
+test('#254 CLI: hm --update --check --json matches hm update --check --json', (t) => {
   const dir = sandbox(t);
   const alias = spawnHm(dir, ['--update', '--check', '--json', '--timeout', '2s']);
-  const direct = spawnHm(dir, ['self-update', '--check', '--json', '--timeout', '2s']);
+  const direct = spawnHm(dir, ['update', '--check', '--json', '--timeout', '2s']);
   assert.equal(alias.status, direct.status);
   assert.deepEqual(Object.keys(JSON.parse(alias.stdout)).sort(), Object.keys(JSON.parse(direct.stdout)).sort());
   assert.ok(!/Unknown option/.test(alias.stderr), alias.stderr);

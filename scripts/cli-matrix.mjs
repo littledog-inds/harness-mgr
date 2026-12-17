@@ -2955,7 +2955,6 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'backup', option: 'verify --repair', args: ['backup', 'verify', '--repair', '--json'], expectExit: [0] },
     { command: 'registry', option: 'status --json', args: ['registry', 'status', '--json'], expectExit: [0] },
     { command: 'registry', option: 'update --json', args: ['registry', 'update', '--json'], expectExit: [0] },
-    { command: 'self-update', option: '--check --json', args: ['self-update', '--check', '--json'], expectExit: [0, 1] },
     { command: 'update', option: '--check --json', args: ['update', '--check', '--json'], expectExit: [0, 1] },
     { command: 'wsl', option: '--json', args: ['wsl', '--json'], expectExit: [0] },
     { command: 'wsl', option: '--shutdown --dry-run --json', args: ['wsl', '--shutdown', '--dry-run', '--json'], expectExit: wslDryRunExit },
@@ -3082,7 +3081,7 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'config', option: '--ascii', args: ['config', '--ascii'] },
     { command: 'backup', option: 'list --ascii', args: ['backup', 'list', '--ascii'] },
     { command: 'registry', option: 'status --ascii', args: ['registry', 'status', '--ascii'] },
-    { command: 'self-update', option: '--check --ascii', args: ['self-update', '--check', '--ascii'], expectExit: [0, 1] },
+    { command: 'update', option: '--check --ascii', args: ['update', '--check', '--ascii'], expectExit: [0, 1] },
     { command: 'wsl', option: '--ascii', args: ['wsl', '--ascii'] },
     { command: 'bug-report', option: '--no-diagnostics --ascii', args: ['bug-report', '--no-diagnostics', '--ascii'] },
     { command: 'remote', option: 'sessions --ascii', args: ['remote', 'sessions', '--ascii'] },
@@ -3268,8 +3267,6 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'errors', option: 'import (missing bundle) --upload --merge --dry-run', args: ['errors', 'import', '--upload', '--merge', '--dry-run'], expectExit: [2] },
     { command: 'errors', option: 'dismiss (missing id)', args: ['errors', 'dismiss'], expectExit: [2] },
     { command: 'errors', option: 'clear --yes', args: ['errors', 'clear', '--yes'], expectExit: [0] },
-    { command: 'self-update', option: '--check --force', args: ['self-update', '--check', '--force'], expectExit: [0, 1] },
-    { command: 'self-update', option: '--check -f', args: ['self-update', '--check', '-f'], expectExit: [0, 1] },
     // #517: bare `hm update` is the self-update command; `--check` / `--dry-run` keep these read-only.
     { command: 'update', option: '--check --force', args: ['update', '--check', '--force'], expectExit: [0, 1] },
     { command: 'update', option: '--check -f', args: ['update', '--check', '-f'], expectExit: [0, 1] },
@@ -3280,7 +3277,6 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'update', option: '--all --check --json', args: ['update', '--all', '--check', '--json'], expectExit: [0], expectJson: true },
     { command: 'update', option: 'target --check (not installed)', args: ['update', 'claude', '--check'], expectExit: [1] },
     { command: 'update', option: 'target -n (not installed)', args: ['update', 'claude', '-n'], expectExit: [1] },
-    { command: 'self-update', option: '--dry-run --json', args: ['self-update', '--dry-run', '--json'], expectExit: [0, 1], expectJson: true },
     // #1060: read-only `hm update-node` preview modes (--dry-run/-n, --check, --relaunch, --json).
     { command: 'update-node', option: '--dry-run --relaunch --json', args: ['update-node', '--dry-run', '--relaunch', '--json'], expectExit: [0, 1], expectJson: true },
     { command: 'update-node', option: '--check --json', args: ['update-node', '--check', '--json'], expectExit: [0, 1], expectJson: true },

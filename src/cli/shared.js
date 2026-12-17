@@ -30,10 +30,10 @@ import {
 import { terminateChildProcess } from '../subprocess.js';
 import { damerauLevenshtein } from '../edit-distance.js';
 import {
-  KNOWN_SHORT_FLAGS, GLOBAL_FLAGS, GLOBAL_FLAG_SET, VALUE_FLAG_MAP, FLAG_DESCRIPTIONS, COMMAND_SPECS,
+  KNOWN_SHORT_FLAGS, GLOBAL_FLAGS, GLOBAL_FLAG_SET, VALUE_FLAG_MAP, FLAG_DESCRIPTIONS, COMMAND_SPECS, REMOVED_COMMANDS,
 } from './command-specs.js';
 export {
-  KNOWN_SHORT_FLAGS, GLOBAL_FLAGS, GLOBAL_FLAG_SET, VALUE_FLAGS, VALUE_FLAG_MAP, FLAG_DESCRIPTIONS, COMMAND_SPECS,
+  KNOWN_SHORT_FLAGS, GLOBAL_FLAGS, GLOBAL_FLAG_SET, VALUE_FLAGS, VALUE_FLAG_MAP, FLAG_DESCRIPTIONS, COMMAND_SPECS, REMOVED_COMMANDS,
 } from './command-specs.js';
 import {
   setConfigNetworkTimeoutMs,
@@ -2792,15 +2792,18 @@ export function suggestFlag(rawFlag, spec = null) {
  */
 export function createUnknownCommandError(rawCmd) {
   const safeCmd = cleanSingleLine(rawCmd);
-  const suggestion = suggestCommand(safeCmd);
-  const message = suggestion
-    ? `Unknown command: ${safeCmd}. Did you mean \`hm ${suggestion}\`?`
-    : `Unknown command: ${safeCmd}.`;
+  const lowerCmd = safeCmd.toLowerCase();
+  const removed = Object.hasOwn(REMOVED_COMMANDS, lowerCmd) ? REMOVED_COMMANDS[lowerCmd] : null;
+  const suggestion = removed ? null : suggestCommand(safeCmd);
+  const message = removed
+    ? `Unknown command: ${safeCmd}. \`hm ${lowerCmd}\` was removed in ${removed.removedIn}; use \`${removed.replacement}\` instead.`
+    : suggestion ? `Unknown command: ${safeCmd}. Did you mean \`hm ${suggestion}\`?` : `Unknown command: ${safeCmd}.`;
   return new CliError(message, {
     exitCode: 2,
     code: 'UNKNOWN_COMMAND',
-    hint: "Run 'hm --help' to see available commands.",
-    ...(suggestion ? { details: { suggestion: `hm ${suggestion}` } } : {}),
+    hint: removed ? removed.hint : "Run 'hm --help' to see available commands.",
+    ...(removed ? { details: { suggestion: removed.replacement, removedIn: removed.removedIn } }
+      : suggestion ? { details: { suggestion: `hm ${suggestion}` } } : {}),
   });
 }
 
@@ -2907,7 +2910,6 @@ const HELP_COMMAND_SIGNATURES = {
   clean: 'hm clean [--all|--purge] [-n] [-y] [--json]',
   backup: 'hm backup <create|list|show|diff|restore|rollback|pin|unpin|delete|prune|export|import>',
   undo: 'hm undo [--harness <id>] [--action <type>] [--path <path>] [-n] [-y]',
-  'self-update': 'hm self-update [--check|-n|--apply] [-f]',
   ecosystem: 'hm ecosystem [--plain|--json]',
   mcp: 'hm mcp [sync] [--grouped] [--plain|--json]',
   'mcp-server': 'hm mcp-server [--allow-write] [--session <dir>] | hm mcp-server install|uninstall|verify [--harnesses <list>|--all-harnesses] [--json] [--dry-run] [--force] [--allow-write]',
