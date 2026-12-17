@@ -388,6 +388,33 @@ test('#712: hackernews and lobsters collectors score velocity and fall back safe
       created_at_i: Math.floor((NOW_MS - 2 * 3600000) / 1000),
       _tags: ['story', 'show_hn'],
     },
+    {
+      objectID: '42004',
+      title: 'Show HN: Sourdough starter tracker',
+      url: 'https://github.com.evil.example/starter',
+      points: 200,
+      num_comments: 20,
+      created_at_i: Math.floor((NOW_MS - 2 * 3600000) / 1000),
+      _tags: ['story', 'show_hn'],
+    },
+    {
+      objectID: '42005',
+      title: 'Show HN: Garden watering schedule',
+      url: 'https://evil.example/github.com/garden',
+      points: 180,
+      num_comments: 15,
+      created_at_i: Math.floor((NOW_MS - 2 * 3600000) / 1000),
+      _tags: ['story', 'show_hn'],
+    },
+    {
+      objectID: '42006',
+      title: 'Show HN: Tiny SVG sparkline renderer',
+      url: 'https://github.com/acme/tiny-sparkline',
+      points: 120,
+      num_comments: 12,
+      created_at_i: Math.floor((NOW_MS - 3 * 3600000) / 1000),
+      _tags: ['story', 'show_hn'],
+    },
   ];
   const hnParsed = parseAndScoreHackerNewsHits(
     [
@@ -404,11 +431,13 @@ test('#712: hackernews and lobsters collectors score velocity and fall back safe
     ],
     { nowMs: NOW_MS },
   );
-  assert.equal(hnParsed.length, 3);
+  assert.equal(hnParsed.length, 4);
   assert.equal(hnParsed[0].id, 'hn-42001');
   assert.equal(hnParsed[0].sourceBadge, 'HN 240pts');
-  assert.equal(hnParsed[1].url, 'https://news.ycombinator.com/item?id=42002');
-  assert.equal(hnParsed[2].name.isWellFormed(), true);
+  assert.ok(hnParsed.some((item) => item.id === 'hn-42006' && item.url === 'https://github.com/acme/tiny-sparkline'));
+  assert.equal(hnParsed.some((item) => item.id === 'hn-42004' || item.id === 'hn-42005'), false);
+  assert.equal(hnParsed.find((item) => item.id === 'hn-42002')?.url, 'https://news.ycombinator.com/item?id=42002');
+  assert.equal(hnParsed.find((item) => item.id === 'hn-42099')?.name.isWellFormed(), true);
 
   const hnCol = await collectHackerNewsFeed({
     nowMs: NOW_MS,
@@ -416,7 +445,7 @@ test('#712: hackernews and lobsters collectors score velocity and fall back safe
       url.includes('show_hn') ? { ok: true, data: { hits: hnHits } } : { ok: false, error: 'HTTP 503' },
   });
   assert.equal(hnCol.ok, true);
-  assert.equal(hnCol.items.length, 2);
+  assert.equal(hnCol.items.length, 3);
 
   // Lobste.rs: /t/ai.json fails, /t/cli.json succeeds -> partial failure isolation
   const lobStories = [

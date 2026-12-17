@@ -128,6 +128,16 @@ export function inferFeedCategory(text, fallback = 'utilities') {
   return fallback;
 }
 
+function isGitHubUrl(rawUrl) {
+  const safe = sanitizeFeedUrl(rawUrl);
+  if (!safe) return false;
+  try {
+    return new URL(safe).hostname.toLowerCase() === 'github.com';
+  } catch {
+    return false;
+  }
+}
+
 function parseGitHubRepoUrl(rawUrl) {
   if (typeof rawUrl !== 'string' || !rawUrl.trim()) return null;
   const safe = sanitizeFeedUrl(rawUrl);
@@ -634,7 +644,7 @@ export function parseAndScoreHackerNewsHits(hits, opts = {}) {
 
     const isShowHn = /^show hn:/i.test(title) || (Array.isArray(hit._tags) && hit._tags.includes('show_hn'));
     const combinedText = `${title} ${hit.url || ''}`;
-    if (!DEVTOOL_RELEVANCE_RE.test(combinedText) && !(isShowHn && /github\.com/i.test(String(hit.url || '')))) {
+    if (!DEVTOOL_RELEVANCE_RE.test(combinedText) && !(isShowHn && isGitHubUrl(hit.url))) {
       continue;
     }
 
