@@ -1,6 +1,7 @@
 // "Multiple hm installs on PATH" modal (#519): pure renderer and option list.
 
 import { c, theme, BOX, getIconMode, getUiGlyphs, renderBox, sanitizeText, truncateVisible, wrapText } from '../ansi.js';
+import { buildModalFooter } from './primitives.js';
 
 export const PATH_SHADOW_OPTIONS = Object.freeze([
   Object.freeze({ id: 'cleanup', key: 'f', label: 'Clean up (choose which to keep, then confirm)' }),
@@ -55,7 +56,7 @@ export function buildPathShadowModal(pm, totalW, totalH, meta = null) {
     const label = i === pm.selected ? c.bold(theme.text(opt.label)) : theme.subtle(opt.label);
     content.push(truncateVisible(` ${marker} ${theme.keyCap(opt.key)} ${label}`, innerW));
   });
-  content.push(truncateVisible(` ${theme.keyCap(g.arrowsUD)} ${theme.subtle('select')} ${theme.keyCap('Enter')} ${theme.subtle('run')}`, innerW));
+  content.push(buildModalFooter([` ${theme.keyCap(g.arrowsUD)} ${theme.subtle('select')}  ${theme.keyCap('Enter')} ${theme.subtle('run')}`], innerW));
 
   const lines = renderBox({
     title: c.bold(theme.warn('Multiple hm installs on PATH')),

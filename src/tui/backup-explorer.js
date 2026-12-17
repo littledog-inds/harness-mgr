@@ -1,7 +1,7 @@
 // Pure 3-pane Time Machine TUI renderer & state helpers (Issue #646).
 // Zero filesystem or network I/O; responsive down to 80x24; respects NO_COLOR, --ascii, and all TUI themes.
 
-import { computeScrollWindow } from './primitives.js';
+import { buildModalFooter, computeScrollWindow } from './primitives.js';
 import {
   c,
   theme,
@@ -9,7 +9,6 @@ import {
   icons,
   padRight,
   truncateVisible,
-  visibleLength,
   paintSelectedRow,
   sanitizeText,
   stripAnsi,
@@ -422,20 +421,20 @@ export function buildTimeMachineFooter(bm, innerW, _arrowKey) {
   let candidates;
   if (view === 'diff') {
     candidates = [
-      ` ${theme.keyCap('[/]')} ${theme.subtle('step')}  ${theme.keyCap('m')}/${theme.keyCap('c')} ${theme.accent('mode/copy')}  ${theme.keyCap('r')} ${c.bold(theme.ok('Restore File'))}  ${theme.keyCap('Bksp')} ${theme.subtle('back')}  ${theme.keyCap('Esc')}`,
-      ` ${theme.keyCap('m')}/${theme.keyCap('c')} ${theme.accent('mode/copy')}  ${theme.keyCap('r')} ${c.bold(theme.ok('Restore File'))}  ${theme.keyCap('Bksp')} ${theme.subtle('back')}  ${theme.keyCap('Esc')}`,
-      ` ${theme.keyCap('r')} ${theme.ok('Restore File')}  ${theme.keyCap('Bksp')} ${theme.subtle('back')}  ${theme.keyCap('Esc')}`,
+      ` ${theme.keyCap('[/]')} ${theme.subtle('step')}  ${theme.keyCap('m')}/${theme.keyCap('c')} ${theme.accent('mode/copy')}  ${theme.keyCap('r')} ${c.bold(theme.ok('Restore File'))}  ${theme.keyCap('Bksp')} ${theme.subtle('Back')}  ${theme.keyCap('Esc')}`,
+      ` ${theme.keyCap('m')}/${theme.keyCap('c')} ${theme.accent('mode/copy')}  ${theme.keyCap('r')} ${c.bold(theme.ok('Restore File'))}  ${theme.keyCap('Bksp')} ${theme.subtle('Back')}  ${theme.keyCap('Esc')}`,
+      ` ${theme.keyCap('r')} ${theme.ok('Restore File')}  ${theme.keyCap('Bksp')} ${theme.subtle('Back')}  ${theme.keyCap('Esc')}`,
     ];
   } else if (view === 'history') {
     candidates = [
-      ` ${theme.keyCap('Enter')} ${theme.accent('jump')}  ${theme.keyCap('m')} ${theme.subtle('mode')}  ${theme.keyCap('r')} ${theme.ok('Restore File')}  ${theme.keyCap('H')}/${theme.keyCap('Bksp')} ${theme.subtle('back')}  ${theme.keyCap('Esc')}`,
-      ` ${theme.keyCap('Enter')} ${theme.accent('jump')}  ${theme.keyCap('r')} ${theme.ok('Restore File')}  ${theme.keyCap('Bksp')} ${theme.subtle('back')}  ${theme.keyCap('Esc')}`,
+      ` ${theme.keyCap('Enter')} ${theme.accent('jump')}  ${theme.keyCap('m')} ${theme.subtle('mode')}  ${theme.keyCap('r')} ${theme.ok('Restore File')}  ${theme.keyCap('H')}/${theme.keyCap('Bksp')} ${theme.subtle('Back')}  ${theme.keyCap('Esc')}`,
+      ` ${theme.keyCap('Enter')} ${theme.accent('jump')}  ${theme.keyCap('r')} ${theme.ok('Restore File')}  ${theme.keyCap('Bksp')} ${theme.subtle('Back')}  ${theme.keyCap('Esc')}`,
     ];
   } else if (view === 'files') {
     candidates = [
       ` ${theme.keyCap('r')} ${theme.ok('Restore File')}  ${theme.keyCap('R')} ${theme.warn('Restore All')}  ${theme.keyCap('c')}/${theme.keyCap('H')}/${theme.keyCap('m')} ${theme.accent('chg/hist/mode')}  ${theme.keyCap('[/]')}/${theme.keyCap('u')} ${theme.subtle('step/undo')}  ${theme.keyCap('Esc')}`,
-      ` ${theme.keyCap('r')} ${theme.ok('Restore File')}  ${theme.keyCap('R')} ${theme.warn('Restore All')}  ${theme.keyCap('H')} ${theme.accent('hist')}  ${theme.keyCap('Bksp')} ${theme.subtle('back')}  ${theme.keyCap('Esc')}`,
-      ` ${theme.keyCap('r')} ${theme.ok('file')}  ${theme.keyCap('R')} ${theme.warn('all')}  ${theme.keyCap('Bksp')} ${theme.subtle('back')}  ${theme.keyCap('Esc')}`,
+      ` ${theme.keyCap('r')} ${theme.ok('Restore File')}  ${theme.keyCap('R')} ${theme.warn('Restore All')}  ${theme.keyCap('H')} ${theme.accent('hist')}  ${theme.keyCap('Bksp')} ${theme.subtle('Back')}  ${theme.keyCap('Esc')}`,
+      ` ${theme.keyCap('r')} ${theme.ok('file')}  ${theme.keyCap('R')} ${theme.warn('all')}  ${theme.keyCap('Bksp')} ${theme.subtle('Back')}  ${theme.keyCap('Esc')}`,
     ];
   } else {
     // Timeline view: preserves `New Checkpoint` (#261), `p pin` (#259, #1022), and <= 4 footer items (#755).
@@ -445,6 +444,5 @@ export function buildTimeMachineFooter(bm, innerW, _arrowKey) {
       ` ${theme.keyCap('Enter')} ${theme.ok('files')}  ${theme.keyCap('n')} ${theme.accent('new')}  ${theme.keyCap('p')} ${theme.subtle('pin')}  ${theme.keyCap('Esc')}`,
     ];
   }
-  const picked = candidates.find((cand) => visibleLength(cand) <= innerW) || candidates[candidates.length - 1];
-  return truncateVisible(picked, innerW);
+  return buildModalFooter(candidates, innerW);
 }

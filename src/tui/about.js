@@ -17,13 +17,13 @@ import {
   renderBox,
   sanitizeText,
   segmentGraphemes,
-  truncateVisible,
   visibleLength,
 } from '../ansi.js';
 import { getAppVersion, getRepoRoot } from '../app-version.js';
 import { IS_WIN, IS_WSL, WSL_DISTRO, getCacheDir, getConfigDir, getPlatformLabel } from '../platform.js';
 import { redactDoctorHomePath } from '../doctor-tier3.js';
 import { ABOUT_LOGO_WIDTH, renderAboutLogo } from './about-logo.js';
+import { buildModalFooter } from './primitives.js';
 
 let cachedPkg = null;
 
@@ -358,18 +358,18 @@ export function buildAboutModal(am, selfUpdate, totalW, totalH, meta = null, opt
   while (content.length < listH) content.push('');
   content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
   const key = (k, label) => `${theme.keyCap(k)} ${theme.subtle(label)}`;
-  const scrollKey = maxScroll > 0 ? [theme.keyCap(g.arrowsUD)] : [];
   // `[Enter] open` only while the focused link is on screen, matching what Enter does.
   const onScreen = (r) => r >= scroll && r < scroll + listH;
   const focusShown = spans.some((s) => s.id === am.focusedLink && onScreen(s.row + rowShift));
   const linkKey = focusShown ? key('Enter', 'open') : key('Tab', 'links');
   const footers = [
-    [key('c', 'copy'), key('u', 'update'), key('o', 'homepage'), key('w', "what's new"), linkKey, key('Esc', 'close'), ...scrollKey],
-    [key('c', 'copy'), key('u', 'update'), key('o', 'web'), key('w', 'news'), linkKey, key('Esc', 'close'), ...scrollKey],
-    [key('c', 'copy'), key('u', 'upd'), key('o', 'web'), key('w', 'new'), linkKey, theme.keyCap('Esc')],
-    [key('c', 'copy'), key('u', 'upd'), key('o', 'web'), key('w', 'new'), theme.keyCap('Esc')],
-  ].map((parts) => ` ${parts.join(' ')}`);
-  content.push(truncateVisible(footers.find((f) => visibleLength(f) <= innerW) || footers.at(-1), innerW));
+    [key('c', 'copy'), key('u', 'update'), key('o', 'homepage'), key('w', "what's new"), linkKey, key('Esc', 'Close')].join('  '),
+    [key('c', 'copy'), key('u', 'update'), key('o', 'web'), key('w', 'news'), linkKey, key('Esc', 'Close')].join('  '),
+    [key('c', 'copy'), key('u', 'upd'), key('o', 'web'), key('w', 'new'), linkKey, theme.keyCap('Esc')].join('  '),
+    [key('c', 'copy'), key('u', 'upd'), key('o', 'web'), key('w', 'new'), linkKey, theme.keyCap('Esc')].join(' '),
+    [key('c', 'copy'), key('u', 'upd'), key('o', 'web'), key('w', 'new'), theme.keyCap('Esc')].join('  '),
+  ].map((line) => ` ${line}`);
+  content.push(buildModalFooter(footers, innerW));
 
   return renderBox({
     title: c.bold(theme.accent('About harness-mgr')),

@@ -37,6 +37,8 @@ import { buildCommandPaletteItems, buildCommandPaletteModal } from './palette.js
 import { buildTopChipSpecs, TOP_CHIP_DROP_ORDER } from './render-chips.js';
 import { renderBackupModal } from './backup.js';
 import { renderCompareOverlay } from './compare-modal.js';
+import { isToastSuppressedByNotice } from './hints.js';
+import { buildModalFooter } from './primitives.js';
 import { redactSensitiveOutput } from './troubleshoot.js';
 import { redactSecretsText } from '../diff.js';
 import {
@@ -51,6 +53,7 @@ import {
   stripAnsi,
   renderBox,
   joinHorizontal,
+  wrapText,
   sanitizeText,
   icons,
   getIconMode,
@@ -112,11 +115,12 @@ export function buildHelpOverlay(totalW, state = null, totalH = 25, meta = null)
         { keys: `${theme.keyCap('Space')} / ${theme.keyCap('I')}`, desc: 'Inspect selected item details popup' },
         { keys: `${theme.keyCap('P')} / ${theme.keyCap(',')}`, desc: "Open Preferences (view, tabs, Welcome & What's New)" },
         { keys: `${theme.keyCap(':')} / ${theme.keyCap('Ctrl+P')}`, desc: 'Command Palette (includes hidden tabs & Welcome)' },
-        { keys: `${theme.keyCap(g.arrowsUD)} ${theme.keyCap('PgUp/Dn')} ${theme.keyCap('j k')}`, desc: `Move selection (${theme.keyCap('Home')} / ${theme.keyCap('End')})` },
+        { keys: `${theme.keyCap(g.arrowsUD)} ${theme.keyCap('PgUp/Dn')} ${theme.keyCap('j k')}`, desc: 'Move selection (Home / End)' },
         { keys: `${theme.keyCap('g')} ${theme.keyCap('s')} ${theme.keyCap('/')}`, desc: 'Category filter / Sort / Live search' },
         { keys: `${theme.keyCap('Enter')} ${theme.keyCap('[ ]')} ${theme.keyCap('v')}`, desc: 'Actions menu / Scroll Inspector / Preview notes' },
         { keys: `${theme.keyCap('t')} ${theme.keyCap('N')} ${theme.keyCap('M')} ${theme.keyCap('n')} ${theme.keyCap('m')}`, desc: 'Theme / Notices / RAM / Icons / Mouse' },
-        { keys: `${theme.keyCap('Ctrl+U')} ${theme.keyCap('!')} ${theme.keyCap('Ctrl+B')} ${theme.keyCap('?')} ${theme.keyCap('q')}`, desc: 'Update / Bug+Diag / Help / Quit' },
+        { keys: `${theme.keyCap('Ctrl+U')} ${theme.keyCap('Ctrl+B')} ${theme.keyCap('!')}`, desc: 'Self-update / Backups / Bug+Diag' },
+        { keys: `${theme.keyCap('?')} ${theme.keyCap('q')}`, desc: 'Help / Quit' },
         { keys: `${theme.keyCap('r')} / ${theme.keyCap('R')}`, desc: 'Refresh selected item / Refresh everything (bypass caches)' },
       ],
     },
@@ -135,62 +139,55 @@ export function buildHelpOverlay(totalW, state = null, totalH = 25, meta = null)
 
   const indent = '   ';
   const gutter = '  ';
-  const maxKeyLen = Math.max(
-    0,
-    ...sections.flatMap((sec) => sec.entries.map((entry) => visibleLength(entry.keys)))
-  );
+  const maxKeyLen = Math.max(0, ...sections.flatMap((sec) => sec.entries.map((entry) => visibleLength(entry.keys))));
   const maxKeyColW = Math.max(12, innerW - indent.length - gutter.length - 30);
   const keyColW = Math.min(maxKeyLen, maxKeyColW);
   const descCol = indent.length + keyColW + gutter.length;
   const descPad = ' '.repeat(descCol);
+  const descMaxW = Math.max(16, innerW - descCol);
 
   const rawRows = [
-    '',
     ` ${c.bold(theme.accent(`Harness Manager ${verStr}`))}${upHint ? theme.warn(upHint) : theme.muted(` ${g.sep} github.com/littledog-inds/harness-mgr`)}`,
     '',
   ];
-  for (const sec of sections) {
+  sections.forEach((sec, secIdx) => {
+    if (secIdx > 0) rawRows.push('');
     rawRows.push(` ${c.bold(theme.accent(sec.heading))}`);
     for (const entry of sec.entries) {
       const keyW = visibleLength(entry.keys);
+      const descLines = visibleLength(entry.desc) > descMaxW ? wrapText(entry.desc, descMaxW) : [entry.desc];
       if (keyW <= keyColW) {
-        rawRows.push(`${indent}${entry.keys}${' '.repeat(keyColW - keyW)}${gutter}${entry.desc}`);
+        rawRows.push(`${indent}${entry.keys}${' '.repeat(keyColW - keyW)}${gutter}${descLines[0]}`);
       } else {
-        rawRows.push(`${indent}${entry.keys}`, `${descPad}${entry.desc}`);
+        rawRows.push(`${indent}${entry.keys}`, `${descPad}${descLines[0]}`);
       }
+      for (let i = 1; i < descLines.length; i++) rawRows.push(`${descPad}${descLines[i]}`);
     }
-    rawRows.push('');
-  }
+  });
   const rows = rawRows.map((row) => (row ? truncateVisible(row, innerW) : ''));
 
-  const cappedH = Math.min(safeH, Math.min(28, Math.max(12, safeH)));
+  const cappedH = Math.min(safeH, safeH >= 20 ? Math.min(27, safeH - 2) : safeH);
   const boxH = Math.min(cappedH, rows.length + 4);
   const innerH = Math.max(4, boxH - 2);
   const listH = Math.max(2, innerH - 2);
   const maxScroll = Math.max(0, rows.length - listH);
   const scrollOff = Math.max(0, Math.min(Math.floor(Number(state?.helpScroll) || 0), maxScroll));
-  if (meta && typeof meta === 'object') {
-    meta.maxScroll = maxScroll;
-  }
+  if (meta && typeof meta === 'object') meta.maxScroll = maxScroll;
   const visibleRows = rows.slice(scrollOff, scrollOff + listH);
   while (visibleRows.length < listH) visibleRows.push('');
   visibleRows.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
   const scrollPart = maxScroll > 0 ? `${theme.keyCap(g.arrowsUD)} ${theme.subtle('scroll')}  ` : '';
   const scrollPartShort = maxScroll > 0 ? `${theme.keyCap(g.arrowsUD)} ` : '';
   const helpFooterCandidates = [
-    ` ${scrollPart}${theme.keyCap('a')} ${theme.accent2('About')}  ${theme.keyCap('B')} ${theme.accent2('bug report')}  ${theme.keyCap('Esc')}/${theme.keyCap('?')} ${theme.subtle('close')}`,
-    ` ${scrollPart}${theme.keyCap('a')} ${theme.accent2('About')}  ${theme.keyCap('B')} ${theme.accent2('bug')}  ${theme.keyCap('Esc')} ${theme.subtle('close')}`,
-    ` ${scrollPartShort}${theme.keyCap('a')} ${theme.accent2('About')} ${theme.keyCap('B')} ${theme.accent2('bug')} ${theme.keyCap('Esc')} ${theme.subtle('close')}`,
+    ` ${scrollPart}${theme.keyCap('a')} ${theme.accent2('About')}  ${theme.keyCap('B')} ${theme.accent2('bug report')}  ${theme.keyCap('Esc')}/${theme.keyCap('?')} ${theme.subtle('Close')}`,
+    ` ${scrollPart}${theme.keyCap('a')} ${theme.accent2('About')}  ${theme.keyCap('B')} ${theme.accent2('bug')}  ${theme.keyCap('Esc')} ${theme.subtle('Close')}`,
+    ` ${scrollPartShort}${theme.keyCap('a')} ${theme.accent2('About')} ${theme.keyCap('B')} ${theme.accent2('bug')} ${theme.keyCap('Esc')} ${theme.subtle('Close')}`,
   ];
-  const helpFooter =
-    helpFooterCandidates.find((cand) => visibleLength(cand) <= innerW) ||
-    helpFooterCandidates[helpFooterCandidates.length - 1];
-  visibleRows.push(truncateVisible(helpFooter, innerW));
+  visibleRows.push(buildModalFooter(helpFooterCandidates, innerW));
 
-  const rightTitle =
-    maxScroll > 0
-      ? theme.muted(`${scrollOff + 1}-${Math.min(rows.length, scrollOff + listH)}/${rows.length}`)
-      : theme.muted(verStr);
+  const rightTitle = maxScroll > 0
+    ? theme.muted(`${scrollOff + 1}-${Math.min(rows.length, scrollOff + listH)}/${rows.length}`)
+    : theme.muted(verStr);
 
   return renderBox({
     title: c.bold(theme.accent('Keyboard Shortcuts')),
@@ -1426,7 +1423,7 @@ function buildFrame(state, cols, rows, hitMap) {
   } else {
     // ── 4. Responsive Main Layout ──
     let bodyLines = buildMainBodyLines(renderState, safeTab, W, bodyH, effectiveUi, isAscii, hitMap);
-    if (renderState.toast?.text) {
+    if (renderState.toast?.text && !isToastSuppressedByNotice(renderState.toast, renderState.notice)) {
       bodyLines = compositeToastPill(bodyLines, renderState.toast, W, bodyH);
     }
     lines.push(...bodyLines);

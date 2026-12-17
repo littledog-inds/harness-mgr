@@ -165,7 +165,10 @@ for (const [method, send] of Object.entries(REMOTE_CONFIRMS)) {
       await tick();
       assert.deepEqual(writes, []);
       assert.deepEqual(sources, ['remote']);
-      assert.match(ctl.state.notice?.text || '', /MUTATION_FORBIDDEN/);
+      assert.match(ctl.state.notice?.text || '', /Read-only remote session: cannot write config\.json/);
+      assert.equal((ctl.state.notice?.text || '').includes('MUTATION_FORBIDDEN'), false);
+      assert.equal(ctl.state.toast, null);
+      assert.match(ctl.state.noticeHistory?.[0]?.text || '', /MUTATION_FORBIDDEN/);
     });
   });
 

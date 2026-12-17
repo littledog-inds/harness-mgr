@@ -64,7 +64,7 @@ export const GUARDED_SERVICES = Object.freeze({
 /**
  * The single execution-time check for host-mutating actions.
  *
- * @param {{ allowMutations?: boolean, onDenied?: (denial: { code: string, operation: string, error: string }) => void, onAllowed?: (operation: string) => void }} [opts]
+ * @param {{ allowMutations?: boolean, onDenied?: (denial: { code: string, operation: string, error: string, userMessage?: string }) => void, onAllowed?: (operation: string) => void }} [opts]
  * @feature remote-control
  * @boundary Refuses every host-mutating TUI action that originates from remote input (config writes, installs, updates, uninstalls, Doctor fixers, backup changes, agent and shell launches, external opens, GitHub issue creation) with MUTATION_FORBIDDEN unless the session was started with --remote-allow-mutations, which audit-logs each one.
  */
@@ -83,6 +83,7 @@ export function createMutationGate({ allowMutations = false, onDenied, onAllowed
       code: 'MUTATION_FORBIDDEN',
       operation,
       error: `MUTATION_FORBIDDEN: remote input cannot ${operation}. Do it at the local keyboard (reopen any dialog first), or start with --remote-allow-mutations.`,
+      userMessage: `Read-only remote session: cannot ${operation}. Use local keyboard or --remote-allow-mutations.`,
     };
     onDenied?.(lastDenial);
     return lastDenial;

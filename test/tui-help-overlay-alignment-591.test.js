@@ -29,7 +29,8 @@ const DESC_PREFIXES = [
   'Category filter',
   'Actions menu',
   'Theme / Notices',
-  'Update / Bug+Diag',
+  'Self-update / Backups /',
+  'Help / Quit',
   'Refresh selected item',
   'Update / Update ALL',
   'Launch / Toggle apps',
@@ -54,7 +55,7 @@ for (const color of [true, false]) {
 
         const seenCols = new Set();
         const found = new Set();
-        for (let scroll = 0; scroll <= 24; scroll += 4) {
+        for (let scroll = 0; scroll <= 36; scroll += 3) {
           const state = createInitialTuiState({});
           state.viewMode = 'full';
           state.showHelp = true;
@@ -107,19 +108,19 @@ test('#591: long key groups wrap consistently at 60x18 with descriptions on the 
   assert.equal(descCols.size, 1, `expected 1 description column inside 60x18 box, got [${[...descCols].join(', ')}]`);
   const [sharedCol] = [...descCols];
 
-  const ctrlUIdx = bodyLines.findIndex((l) => l.includes('[Ctrl+U]') && l.includes('[q]'));
+  const ctrlUIdx = bodyLines.findIndex((l) => l.includes('[Ctrl+U]') && l.includes('[Ctrl+B]') && l.includes('[!]'));
   assert.notEqual(ctrlUIdx, -1, 'long key group row must be present');
-  assert.equal(bodyLines[ctrlUIdx].includes('Update / Bug+Diag'), false, 'long key group must wrap onto its own line at 60x18');
+  assert.ok(bodyLines[ctrlUIdx].includes('Self-update / Backups /'), 'key group must show Ctrl+B Backups description');
   const wrappedDescLine = bodyLines[ctrlUIdx + 1];
-  assert.ok(wrappedDescLine.includes('Update / Bug+Diag'), 'wrapped description must immediately follow long key group');
+  assert.ok(wrappedDescLine.includes('Bug+Diag'), 'long description must wrap onto aligned continuation line at 60x18');
   assert.equal(
-    visibleLength(wrappedDescLine.slice(0, wrappedDescLine.indexOf('Update / Bug+Diag'))),
+    visibleLength(wrappedDescLine.slice(0, wrappedDescLine.indexOf('Bug+Diag'))),
     sharedCol,
     'wrapped description must align with the shared description column'
   );
 });
 
-test('#591: wide viewports (110x32 and 140x40) fit all 17 shortcuts on single lines without truncating descriptions', () => {
+test('#591: wide viewports (110x32 and 140x40) fit all shortcuts on single lines without truncating descriptions', () => {
   setColorEnabled(true);
   setIconMode('unicode');
 

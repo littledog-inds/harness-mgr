@@ -12,7 +12,7 @@ import {
   theme,
   truncateVisible,
 } from '../ansi.js';
-import { computeScrollWindow } from './primitives.js';
+import { buildModalFooter, computeScrollWindow } from './primitives.js';
 import { renderCenteredOverlay } from './modals.js';
 
 export const COMPARE_STATUS_FILTERS = Object.freeze([
@@ -224,21 +224,21 @@ export function renderCompareModal(cm, totalW, totalH, meta = {}) {
   const title = truncateVisible(rawTitle, Math.max(12, modalW - 6));
 
   let contentLines = [];
-  let footerText = '';
+  let footerCandidates = [];
   meta.view = cm?.view || 'list';
   meta.maxScroll = 0;
 
   if (cm?.view === 'picker') {
     contentLines = renderPickerBody(cm, innerW, bodyRows);
-    footerText = '[Enter] Compare  [r] Refresh targets  [Esc/q] Close';
+    footerCandidates = ['[Enter] Compare  [r] Refresh targets  [Esc/q] Close'];
   } else if (cm?.loading) {
     contentLines = [padRight(c.cyan('Fetching redacted remote inventory and computing diffs...'), innerW)];
     while (contentLines.length < bodyRows) contentLines.push(' '.repeat(innerW));
-    footerText = '[Esc/q] Close';
+    footerCandidates = ['[Esc/q] Close'];
   } else if (cm?.error) {
     contentLines = [padRight(truncateVisible(c.red(sanitizeText(cm.error)), innerW), innerW)];
     while (contentLines.length < bodyRows) contentLines.push(' '.repeat(innerW));
-    footerText = cm.targets?.length ? '[r] Retry  [Backspace] Targets  [Esc/q] Close' : '[r] Retry  [Esc/q] Close';
+    footerCandidates = [cm.targets?.length ? '[r] Retry  [Backspace] Targets  [Esc/q] Close' : '[r] Retry  [Esc/q] Close'];
   } else {
     const visible = getVisibleCompareItems(cm);
     const selIdx = visible.length > 0 ? Math.max(0, Math.min(cm.selectedIdx || 0, visible.length - 1)) : -1;
@@ -252,7 +252,7 @@ export function renderCompareModal(cm, totalW, totalH, meta = {}) {
       const slice = detailLines.slice(scroll, scroll + bodyRows).map((l) => padRight(truncateVisible(l, innerW), innerW));
       while (slice.length < bodyRows) slice.push(' '.repeat(innerW));
       contentLines = slice;
-      footerText = `[${g.upDown}/PgUp/PgDn] Scroll diff  [e] Export Gold Setup  [a] Apply  [Esc] Back`;
+      footerCandidates = [`[${g.upDown}/PgUp/PgDn] Scroll diff  [e] Export Gold Setup  [a] Apply  [Esc] Back`];
     } else {
       const filterLine = renderFilterBar(cm, innerW);
       const listH = Math.max(2, bodyRows - 2);
@@ -295,16 +295,16 @@ export function renderCompareModal(cm, totalW, totalH, meta = {}) {
       const statusLine = padRight(truncateVisible(statusText, innerW), innerW);
 
       contentLines = [filterLine, ...bodyLines, statusLine];
-      footerText =
-        innerW < 58
-          ? '[d] Diff [f] Filter [e] Export [Esc] Close'
-          : innerW < 82
-            ? '[d] Diff  [Tab] Filter  [e] Export  [a] Apply  [Esc] Close'
-            : '[Enter/d] Diff  [Tab/c] Filter  [Space] Select  [e] Export  [a] Apply  [Esc] Close';
+      footerCandidates = [
+        '[Enter/d] Diff  [Tab/c] Filter  [Space] Select  [e] Export  [a] Apply  [Esc] Close',
+        '[d] Diff  [Tab] Filter  [e] Export  [a] Apply  [Esc] Close',
+        '[d] Diff  [f] Filter  [e] Export  [Esc] Close',
+      ];
     }
   }
 
-  const paddedContent = [...contentLines, padRight(truncateVisible(c.gray(footerText), innerW), innerW)].map(
+  const footerText = buildModalFooter(footerCandidates, innerW);
+  const paddedContent = [...contentLines, padRight(c.gray(footerText), innerW)].map(
     (line) => ` ${padRight(truncateVisible(line, innerW), innerW)} `
   );
   const lines = renderBox({

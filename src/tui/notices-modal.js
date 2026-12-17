@@ -17,6 +17,7 @@ import {
 } from '../ansi.js';
 import { redactActivityText } from '../activity-log.js';
 import { noticeLevelToOutcome } from './actions/activity.js';
+import { buildModalFooter } from './primitives.js';
 
 const DEDUPE_TIME_TOLERANCE_MS = 5000;
 
@@ -334,28 +335,27 @@ function buildNoticesFooter(innerW, isAscii) {
       `${theme.keyCap('c')} ${theme.subtle('copy')}  ` +
       `${theme.keyCap('C')} ${theme.subtle('all')}  ` +
       `${theme.keyCap('X')} ${theme.subtle('clear log')}  ` +
-      `${theme.keyCap('Esc')}/${theme.keyCap('N')} ${theme.text('close')}`,
+      `${theme.keyCap('Esc')}/${theme.keyCap('N')} ${theme.text('Close')}`,
     ` ${theme.keyCap(g.arrowsUD)} ${theme.subtle('select')}  ` +
       `${theme.keyCap('!')} ${theme.accent2('bug')}  ` +
       `${theme.keyCap('c')} ${theme.subtle('copy')}  ` +
       `${theme.keyCap('C')} ${theme.subtle('all')}  ` +
       `${theme.keyCap('X')} ${theme.subtle('clear log')}  ` +
-      `${theme.keyCap('Esc')} ${theme.text('close')}`,
+      `${theme.keyCap('Esc')} ${theme.text('Close')}`,
     ` ${theme.keyCap('!')} ${theme.accent2('bug')}  ` +
       `${theme.keyCap('c')} ${theme.subtle('copy')}  ` +
       `${theme.keyCap('C')} ${theme.subtle('all')}  ` +
       `${theme.keyCap('X')} ${theme.subtle('clear log')}  ` +
-      `${theme.keyCap('Esc')} ${theme.text('close')}`,
+      `${theme.keyCap('Esc')} ${theme.text('Close')}`,
     ` ${theme.keyCap('!')} ${theme.accent2('bug')}  ` +
       `${theme.keyCap('c')} ${theme.subtle('copy')}  ` +
       `${theme.keyCap('X')} ${theme.subtle('clear log')}  ` +
-      `${theme.keyCap('Esc')} ${theme.text('close')}`,
+      `${theme.keyCap('Esc')} ${theme.text('Close')}`,
     ` ${theme.keyCap('c')} ${theme.subtle('copy')}  ` +
       `${theme.keyCap('X')} ${theme.subtle('clear log')}  ` +
-      `${theme.keyCap('Esc')} ${theme.text('close')}`,
+      `${theme.keyCap('Esc')} ${theme.text('Close')}`,
   ];
-  const picked = candidates.find((cand) => visibleLength(cand) <= innerW) || candidates[candidates.length - 1];
-  return truncateVisible(picked, innerW);
+  return buildModalFooter(candidates, innerW);
 }
 
 /**
