@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.16.1] - 2026-12-16
+First published `v2.16.x` release, delivering all `v2.16.0` features plus a Windows Node 20 directory-junction detection fix (`v2.16.0` was tagged but halted before publishing when the Windows Node 20 pre-publish gate caught that bug).
+
+> [!NOTE]
+> `v2.16.0` was never published to npm, GitHub Releases, Homebrew, or WinGet. Upgrade directly to `v2.16.1` for the full `v2.16` feature set listed under `[2.16.0]` below.
+
+### Highlights
+- **Windows Node 20 directory-junction detection:** Added `lstat`-backed dirent classification in backup, skill-size, drift, and repro walkers so Windows directory junctions are skipped safely on Node 20, where `dirent.isSymbolicLink()` returns `false` (#1166).
+
+### Fixed
+- Detected Windows directory junctions via `lstat` on Node 20 across backup, skill-size, drift-store, and repro walkers so junctions are never traversed or backed up as regular directories (#1166).
+
+### Internal
+- Isolated mocked Doctor diagnostics in `test/tui-interactive.test.js`, emitted standard Windows npm `.cmd` shims in Fuzz Monkey downlevel fixtures, and stabilized Windows `cli-matrix` shims and V8 coverage stripping (#1162, #1163).
+
 ## [2.16.0] - 2026-12-16
 This release delivers the Backup Time Machine with `hm undo` and encrypted offsite remotes, a guided settings advisor (`hm setup`), sandboxed troubleshooting agents and live post-fix Doctor verification, CycloneDX 1.6 SBOMs and reproducible environment bundles (`hm sbom`, `hm repro`), cross-machine comparison (`hm remote compare`), and broad Windows, WSL, skills, and CI hardening.
 
@@ -694,7 +709,8 @@ This release completes the rename to `harness-mgr`, adds zero-dependency local C
 ### Security
 - Enforced `shell: false` execution, safe `cmd.exe` batch shim quoting, symlink-safe cache pruning, URL credential redaction, protected auth file previews, and Codex CLI adversarial pre-commit review (`scripts/adversarial-review.mjs`).
 
-[Unreleased]: https://github.com/littledog-inds/harness-mgr/compare/v2.16.0...HEAD
+[Unreleased]: https://github.com/littledog-inds/harness-mgr/compare/v2.16.1...HEAD
+[2.16.1]: https://github.com/littledog-inds/harness-mgr/compare/v2.16.0...v2.16.1
 [2.16.0]: https://github.com/littledog-inds/harness-mgr/compare/v2.15.0...v2.16.0
 [2.15.0]: https://github.com/littledog-inds/harness-mgr/compare/v2.14.1...v2.15.0
 [2.14.1]: https://github.com/littledog-inds/harness-mgr/compare/v2.14.0...v2.14.1
