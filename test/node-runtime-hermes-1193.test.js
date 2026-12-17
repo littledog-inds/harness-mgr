@@ -12,7 +12,7 @@ import {
 import { collectNodeRuntimeItems } from '../src/doctor/node-runtime.js';
 import { validateNodeUpgradeSteps } from '../src/doctor-fix-node.js';
 import { isItemAutoFixable, planDoctorFix } from '../src/doctor-fixers.js';
-import { classifyNodeUtilitySource, nodeManagerToUtilitySource } from '../src/node-utility.js';
+import { attachCachedNodeUtility, classifyNodeUtilitySource, nodeManagerToUtilitySource } from '../src/node-utility.js';
 
 const NOW = Date.parse('2026-12-17T12:00:00Z');
 const LTS = {
@@ -193,7 +193,9 @@ test('#1193: respects symlink targets and rejects collisions, traversal, unsafe 
 
   // Cross-platform isolation
   assert.equal(posix('linux', 'C:\\Users\\alice\\AppData\\Local\\hermes\\node\\node.exe').id, 'unknown');
+  assert.equal(posix('linux', 'C:/Users/alice/.hermes/node/node.exe').id, 'unknown');
   assert.equal(win('/home/alice/.local/share/hermes/node/bin/node').id, 'unknown');
+  assert.equal(win('/home/alice/.hermes/node/bin/node').id, 'unknown');
 });
 
 test('#1193: buildNodeUpgradePlan provides clear per-platform Hermes guidance without unknown wording', () => {
@@ -324,4 +326,32 @@ test('#1193: Doctor node-eol and node-outdated items, fixer, summary, WinGet ski
     }),
     'bundled (Hermes)'
   );
+
+  // Runtime-derived `bundled (Hermes)` source resets when HERMES_HOME is removed at an unchanged path
+  const customRow = {
+    activePath: '/opt/tools/node/bin/node',
+    version: '22.23.2',
+    source: 'PATH',
+    inPath: true,
+  };
+  attachCachedNodeUtility(customRow, {
+    platform: 'linux',
+    env: { HERMES_HOME: '/opt/tools' },
+    homeDir: '/home/alice',
+    realpathSync: null,
+    existsSync: () => false,
+    cwd: null,
+  });
+  assert.equal(customRow.source, 'bundled (Hermes)');
+  assert.equal(customRow.nodeRuntime.managerId, 'hermes');
+  attachCachedNodeUtility(customRow, {
+    platform: 'linux',
+    env: {},
+    homeDir: '/home/alice',
+    realpathSync: null,
+    existsSync: () => false,
+    cwd: null,
+  });
+  assert.equal(customRow.nodeRuntime.managerId, 'unknown');
+  assert.equal(customRow.source, 'PATH');
 });

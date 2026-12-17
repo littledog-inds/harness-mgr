@@ -264,6 +264,7 @@ function isHermesBundledNode({ target, isWin, envGet, inHome, xdgData, winLocal,
   if (!cleanTarget) return false;
   const isSafeAbsRoot = (/** @type {string} */ root) =>
     Boolean(root) && (isWin ? /^[a-z]:\/.+/.test(root) : root.startsWith('/') && root.length > 1);
+  if (!isSafeAbsRoot(cleanTarget)) return false;
   const targetUnder = (/** @type {string} */ root, /** @type {string} */ suffix) => {
     const r = clean(root);
     return isSafeAbsRoot(r) && cleanTarget.startsWith(`${r}/${suffix}/`);
