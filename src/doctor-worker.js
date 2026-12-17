@@ -401,7 +401,8 @@ export function computeInMemoryDoctorDiagnostics({
 
     items.push(...collectStatuslineDoctorItems(ecosystem.statuslines));
 
-    items.push(...collectInMemorySkillItems(ecosystem.skills));
+    const installedHarnessIds = (harnesses || []).filter((h) => h?.installed).map((h) => h.id);
+    items.push(...collectInMemorySkillItems(ecosystem.skills, installedHarnessIds));
   }
 
   // Intentional skill overrides the user pinned (#583) stay quiet until the canonical major bumps.
@@ -423,7 +424,7 @@ export function computeInMemoryDoctorDiagnostics({
   };
 }
 
-function collectInMemorySkillItems(skills) {
+function collectInMemorySkillItems(skills, installedHarnessIds = []) {
   const out = [];
   const pluginCacheDuplicates = [];
   for (const sk of skills || []) {
@@ -486,7 +487,7 @@ function collectInMemorySkillItems(skills) {
       );
     }
   }
-  out.push(...buildReadOnlyPluginCacheDuplicateItems(pluginCacheDuplicates));
+  out.push(...buildReadOnlyPluginCacheDuplicateItems(pluginCacheDuplicates, { installedHarnessIds }));
   return out;
 }
 

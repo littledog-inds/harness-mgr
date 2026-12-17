@@ -2331,6 +2331,7 @@ export async function runDoctorFixCli(
               console.log(`    ${c.gray(planTextVerbatim(pl, plan))}`);
             }
           }
+          for (const w of Array.isArray(plan.warnings) ? plan.warnings.slice(0, 6) : []) console.log(`    ${c.yellow(`Warning: ${cleanSingleLine(redactDoctorText(w))}`)}`);
           confirmed = await askConfirm(`Apply Tier 2 fix (${plan.kind})? [y/N] `);
           throwIfAborted(signal);
         } else {

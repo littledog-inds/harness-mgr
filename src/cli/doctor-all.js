@@ -313,6 +313,7 @@ async function confirmBatchFixExecution(ctx, { group, groupMeta, planned, assume
       } else if (Array.isArray(p.previewLines)) {
         for (const pl of p.previewLines) console.log(`    ${c.gray(cleanSingleLine(redactDoctorText(pl)))}`);
       }
+      for (const w of Array.isArray(p.warnings) ? p.warnings.slice(0, 6) : []) console.log(`    ${c.yellow(`Warning: ${cleanSingleLine(redactDoctorText(w))}`)}`);
     }
   }
   console.log('');

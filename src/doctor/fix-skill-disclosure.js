@@ -5,10 +5,12 @@
 
 import os from 'node:os';
 import path from 'node:path';
-import { isPathInsideDir } from '../fs-safe.js';
-import { isReadOnlyPluginCachePath } from '../skill-roots.js';
+import { readFileBoundedSingleFd } from '../diff.js';
+import { isPathInsideDir, realpathSafe } from '../fs-safe.js';
+import { installedPluginSkillRoots, isReadOnlyPluginCachePath } from '../skill-roots.js';
 import { redactDoctorText } from '../doctor-tier3.js';
 import { parseMdcFrontmatter } from '../ecosystem/rules.js';
+import { MAX_ECO_READ_BYTES, hashTextNormalized, resolveLocalPathSafe } from '../ecosystem/shared.js';
 import { applySkillSplit, planSkillSplit } from '../ecosystem/skill-split.js';
 import {
   parseGlobListInput,
@@ -19,6 +21,61 @@ import {
 } from '../ecosystem/lazy-load-toggles.js';
 
 const TIER2 = 'confirm-with-diff';
+
+const PLUGIN_CACHE_MIRROR_SPLIT_WARNING =
+  'An identical copy of this skill also exists in the read-only Claude plugin cache. Splitting locally will diverge from the plugin cache and create a skill-override notice unless you disable the duplicate Claude plugin.';
+
+/**
+ * Detect whether a local monolithic skill copy mirrors an identical file in the read-only
+ * Claude plugin cache, using precomputed lint metadata or a bounded disk fallback probe (#1196).
+ *
+ * @param {any} item
+ * @param {any} plan
+ * @param {any} opts
+ * @returns {{ mirrored: boolean, pluginPath: string | null }}
+ */
+function detectMirroredPluginCacheCopy(item, plan, opts) {
+  if (item?.mirroredInPluginCache === true) {
+    return {
+      mirrored: true,
+      pluginPath: typeof item.mirroredPluginCachePath === 'string' && item.mirroredPluginCachePath
+        ? item.mirroredPluginCachePath
+        : null,
+    };
+  }
+  if (item?.mirroredInPluginCache === false) {
+    return { mirrored: false, pluginPath: null };
+  }
+  if (!plan?.skillPath || !plan?.beforeNormalizedHash) {
+    return { mirrored: false, pluginPath: null };
+  }
+
+  const rawHome = path.resolve(opts?.homeDir || os.homedir());
+  const realHome = realpathSafe(rawHome) || rawHome;
+  if (!isPathInsideDir(plan.skillPath, rawHome) && !isPathInsideDir(plan.skillPath, realHome)) {
+    return { mirrored: false, pluginPath: null };
+  }
+
+  const skillDirName = path.basename(plan.skillDir || path.dirname(plan.skillPath));
+  if (!skillDirName) return { mirrored: false, pluginPath: null };
+
+  for (const pluginSkillsRoot of installedPluginSkillRoots(realHome)) {
+    const candidate = path.join(pluginSkillsRoot, skillDirName, 'SKILL.md');
+    if (!isPathInsideDir(candidate, pluginSkillsRoot)) continue;
+    const resolved = resolveLocalPathSafe(candidate, { rejectProtectedAuth: true });
+    if (!resolved.ok || !resolved.isFile || !resolved.path || !isReadOnlyPluginCachePath(resolved.path)) continue;
+    const read = readFileBoundedSingleFd(
+      resolved.path,
+      MAX_ECO_READ_BYTES,
+      resolved.identity ? { expectedIdentity: resolved.identity } : null
+    );
+    if (!read.ok || read.truncated) continue;
+    if (hashTextNormalized(read.text) === plan.beforeNormalizedHash) {
+      return { mirrored: true, pluginPath: resolved.path };
+    }
+  }
+  return { mirrored: false, pluginPath: null };
+}
 
 /** @param {any} item */
 function isClaudeSkillItem(item) {
@@ -126,10 +183,28 @@ export function planSkillDisclosureFinding(item, opts, io) {
         error: redactDoctorText(plan.error || 'Unable to plan skill split', opts),
       };
     }
+    const mirror = detectMirroredPluginCacheCopy(item, plan, opts);
+    const previewLines = (plan.previewLines || []).map((l) => redactDoctorText(l, opts));
+    const existingWarnings = Array.isArray(plan.warnings)
+      ? plan.warnings.map((w) => redactDoctorText(w, opts))
+      : [];
+    const warnings = mirror.mirrored
+      ? [...existingWarnings, PLUGIN_CACHE_MIRROR_SPLIT_WARNING]
+      : existingWarnings;
+    if (mirror.mirrored) {
+      previewLines.push(`Warning: ${PLUGIN_CACHE_MIRROR_SPLIT_WARNING}`);
+    }
     return {
       ...plan,
       diffText: redactDoctorText(plan.diffText || '', opts),
-      previewLines: (plan.previewLines || []).map((l) => redactDoctorText(l, opts)),
+      previewLines,
+      ...(warnings.length > 0 ? { warnings } : {}),
+      ...(mirror.mirrored
+        ? {
+            mirroredInPluginCache: true,
+            ...(mirror.pluginPath ? { mirroredPluginCachePath: redactDoctorText(mirror.pluginPath, opts) } : {}),
+          }
+        : {}),
     };
   }
 
