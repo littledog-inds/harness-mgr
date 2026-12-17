@@ -181,7 +181,7 @@ export function getItemFixTier(item, opts) {
   if (item.kind === 'lsp-unwired' && isLspUnwiredManualOnly(item)) {
     return FIX_TIERS.MANUAL_GUIDED;
   }
-  if (item.kind === 'path' && item.autoAddPath === false) {
+  if ((item.kind === 'path' || item.kind === 'path-not-persisted') && item.autoAddPath === false) {
     return FIX_TIERS.MANUAL_GUIDED;
   }
   if (item.kind === 'cache-bloat') {

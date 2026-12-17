@@ -4,6 +4,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { IS_WIN, normalizeFsPath } from '../platform.js';
 import { isWslInteropDir } from '../inventory-cache.js';
+import { lstatSafe } from '../fs-safe.js';
 import { getEnvCaseInsensitive } from '../win-system-exe.js';
 import { resolveWorkspaceCwd } from '../wsl-workspace.js';
 import { auditRulesBudget } from '../ecosystem/rules.js';
@@ -11,7 +12,7 @@ import { hostSkillBudgetFindings } from './skill-budget.js';
 import { checkGitignoreLeaksSync, collectRepoMcpServersInChain } from '../project-audit.js';
 import { discoverProjectManifest, evaluateProjectManifest } from '../project-manifest.js';
 import { redactSensitiveOutput } from '../redaction.js';
-import { formatBytes, resolveWindowsPowerShellExe } from '../updater.js';
+import { formatBytes, resolveUserPathProfile, resolveWindowsPowerShellExe } from '../updater.js';
 import {
   getItemFixTier,
   summarizeFixTiers,
@@ -95,8 +96,11 @@ function loadSavedPathSnapshot({ platform, env, homeDir, expandedHome, readUserP
     }
   }
   const saved = readShellPathSettings(homeDir, env.SHELL, expandedHome, env);
+  const profile = saved.complete && resolveUserPathProfile({ isWin: false, homeDir, env });
+  const stat = profile && lstatSafe(profile.profilePath);
   return {
     win: false,
+    linkedProfile: Boolean(stat && (stat.isSymbolicLink() || stat.nlink > 1)),
     userDirs: saved.managed,
     otherDirs: saved.other,
     toolchainDirs: saved.toolchainDirs,
@@ -233,8 +237,22 @@ function markPersistedPathFixes(items, { platform, env, homeDir, expandedHome, r
   if (extraItems.length) items.push(...extraItems);
 }
 
+/** Project and package-runner bins must not become permanent, even with --yes. */
+function inheritedPathAdvice(dir, snapshot, env, key) {
+  const normalized = key(dir);
+  const parts = normalized.split(snapshot.win ? '\\' : '/');
+  const temporary = parts.includes('_npx') || parts.includes('.npx') ||
+    (parts.at(-2) === 'node_modules' && parts.at(-1) === '.bin') ||
+    (['.venv', 'venv'].includes(parts.at(-2)) && ['bin', 'scripts'].includes(parts.at(-1))) ||
+    [env.VIRTUAL_ENV, env.CONDA_PREFIX].some((prefix) => prefix &&
+      (normalized === key(prefix) || normalized.startsWith(key(prefix) + (snapshot.win ? '\\' : '/'))));
+  if (temporary) return 'This directory belongs to a temporary or project environment. Start that environment again instead of saving its PATH.';
+  if (snapshot.linkedProfile) return 'Your shell profile is linked. Add this directory through the tool that manages the profile.';
+  return null;
+}
+
 /** Only a complete snapshot can establish absence. A User-only read can still show a pending restart. */
-function collectInheritedPathItems(items, active, harnesses, getSavedPath, isWsl) {
+function collectInheritedPathItems(items, active, harnesses, getSavedPath, isWsl, env) {
   const installed = (harnesses || []).filter((h) => h?.installed && h.inPath);
   if (!active && !installed.length) return;
   const snapshot = getSavedPath();
@@ -248,18 +266,21 @@ function collectInheritedPathItems(items, active, harnesses, getSavedPath, isWsl
     if (typeof dir !== 'string' || !paths.isAbsolute(dir) || saved.has(key(dir))) return;
     if (!snapshot.win && isWslInteropDir(paths.normalize(dir), { isWsl })) return;
     const command = harness?.activeCommand || harness?.name || harness?.id || active?.commands?.[0] || 'hm';
+    const advice = inheritedPathAdvice(dir, snapshot, env, key);
     items.push({
       key: `path-not-persisted:${harness?.id || 'hm'}`,
       kind: 'path-not-persisted',
       severity: 'warn',
       title: `${command} is missing from the saved PATH`,
       subtitle: 'current shell only',
-      detail: 'This command works in the current shell. A new terminal will not find this copy. Run hm doctor --fix to review adding its directory to PATH.',
+      detail: 'This command works in the current shell. A new terminal will not find this copy. ' +
+        (advice || 'Run hm doctor --fix to review adding its directory to PATH.'),
       harness,
       path: binary || dir,
       addPathDir: dir,
       sizeBytes: 0,
-      actions: ['add-path'],
+      ...(advice ? { autoAddPath: false, manualOnly: true } : {}),
+      actions: advice ? [] : ['add-path'],
     });
   };
   if (active && !active.stale) add(active.binDir, active.execPath, null);
@@ -771,7 +792,7 @@ export function runDoctorDiagnostics({
     allowRepoRootFallback: pathEnv === undefined && env === undefined,
   });
   items.push(...hmInstall.items);
-  collectInheritedPathItems(items, hmInstall.active, harnesses, getSavedPath, isWsl);
+  collectInheritedPathItems(items, hmInstall.active, harnesses, getSavedPath, isWsl, env || process.env);
 
   // 5c. Node.js EOL / behind Active LTS with a manager-aware upgrade (#595). The caller resolves the
   // runtime report (cached LTS metadata, optional fetch), so this stays network-free.

@@ -653,6 +653,9 @@ function validateSafeUserPathDirTrust(dir, platform = process.platform, opts = {
 }
 
 export async function planAddToPathFix(item, opts = {}) {
+  if (item?.kind === 'path-not-persisted' && item.autoAddPath === false) {
+    return { kind: item.kind, key: item.key, ok: true, status: 'skipped', fixTier: FIX_TIERS.MANUAL_GUIDED, reason: item.detail };
+  }
   const dir = item?.addPathDir || item?.harness?.addToPathAction?.dir || item?.harness?.activeDir || '';
   const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
   const base = {
@@ -681,7 +684,11 @@ export async function planAddToPathFix(item, opts = {}) {
     addPathDir: trust.dir,
     targetPath: trust.dir,
     summary: `Add ${trust.dir} to User PATH`,
-    previewLines: [`Directory: ${trust.dir}`, platform === 'win32' ? 'Target:    Windows User PATH (HKCU)' : 'Target:    User shell profile'],
+    previewLines: [
+      `Directory: ${trust.dir}`,
+      platform === 'win32' ? 'Target:    Windows User PATH (HKCU)' : 'Target:    User shell profile',
+      ...(platform === 'win32' && item?.kind === 'path-not-persisted' ? ['Registry edits have no automatic backup or undo.'] : []),
+    ],
   };
 }
 
@@ -715,7 +722,7 @@ export async function applyAddToPathFix(plan, opts = {}) {
     // A fix-all run appends every PATH line to the same profile: one snapshot covers them all.
     {
       signal: opts.signal,
-      requireBackup: opts.requireBackup === true || plan.kind === 'path-not-persisted',
+      requireBackup: opts.requireBackup === true || (plan.kind === 'path-not-persisted' && platform !== 'win32'),
       ...(plan.kind === 'path-not-persisted' && platform !== 'win32' ? { persistMissingPath: true } : {}),
       ...(opts.batches?.path ? { mutationBatch: opts.batches.path } : {}),
       ...(keepSnapshotIds.length > 0 ? { keepSnapshotIds } : {}),

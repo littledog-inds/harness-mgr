@@ -396,7 +396,15 @@ export function readShellPathSettings(home, shell, expandedHome = home, env = nu
       if (!trimmed || trimmed.startsWith('#')) continue;
       recordToolchainProfileLine(trimmed, homeForExpansion, env, saved.toolchainDirs);
       const assign = PATH_ASSIGN_RE.exec(trimmed);
-      if (!assign) continue;
+      if (!assign) {
+        // Sourced scripts, shell initializers and zsh's tied path array can change a literal PATH.
+        // Keep the known entries for positive matches, but stop inferring absence.
+        if (/(?:^|[\s;&|])(?:source|\.|eval)(?:\s|$)/.test(trimmed) ||
+            /\b(?:path|PATH)\+?=/.test(trimmed) || /^typeset\b.*\b(?:path|PATH)\b/.test(trimmed)) {
+          saved.complete = false;
+        }
+        continue;
+      }
       const marked = HM_MARKER_RE.test(lines[i - 1]?.trim() || '');
       const parsed = parsePosixPathAssignment(assign[2], homeForExpansion, { exported: Boolean(assign[1]) });
       if (!parsed) {

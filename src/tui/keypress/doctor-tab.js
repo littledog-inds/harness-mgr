@@ -121,7 +121,7 @@ export async function handleDoctorTabKeypress(ctx, str, _key) {
     return true;
   }
   if (str === 'f' && openSkillActions(item, ctx)) return true;
-  if ((str === 'f' && item?.kind === 'hm-shadowed') || (str === 'p' && item?.kind === 'path-not-persisted')) {
+  if (str === 'f' && item?.kind === 'hm-shadowed') {
     await confirmApplyDoctorItemFix(item);
     return true;
   }
@@ -199,18 +199,18 @@ export async function handleDoctorTabKeypress(ctx, str, _key) {
     return true;
   }
   if (str === 'p' && doctorItemAllowsAddPath(item)) {
-    if (item.kind === 'lsp-off-path' && item.addPathDir) {
+    if (item.kind === 'path-not-persisted') {
+      await confirmApplyDoctorItemFix(item);
+    } else if (item.kind === 'lsp-off-path' && item.addPathDir) {
       confirmAddDirToPath(item.addPathDir, item.lsp?.name || item.title);
-      return true;
-    }
-    if (item.harness && !item.harness.inPath) {
+    } else if (item.harness && !item.harness.inPath) {
       confirmAddToPath(item.harness);
-      return true;
-    }
-    if (item.addPathDir) {
+    } else if (item.addPathDir) {
       confirmAddDirToPath(item.addPathDir, item.title);
-      return true;
+    } else {
+      return false;
     }
+    return true;
   }
   if (str === 'd' && item?.kind === 'duplicate' && item.duplicate?.removeAction) {
     const dup = item.duplicate;
