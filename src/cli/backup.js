@@ -1,8 +1,11 @@
 import fs from 'node:fs';
+import { PATH_HYGIENE_TRIGGER, refusePathFileRestore } from '../backup-path-hygiene.js';
+import { runPathHygieneRestore } from './backup-path-hygiene.js';
 import { asciiVerbatim, c, cErr, padRight, visibleLength } from '../ansi.js';
 import { formatBytes } from '../updater.js';
 import {
   createBackupSnapshot,
+  getBackupSnapshot,
   listBackupSnapshots,
   restoreBackupSnapshot,
   deleteBackupSnapshot,
@@ -406,10 +409,7 @@ async function runBackupCommand(ctx) {
   }
 
   if (sub === 'restore') {
-    if (positional.length > 3) {
-      failUsage(ctx, 'Too many arguments for `hm backup restore <id> [path]`. Quote paths containing spaces.');
-      return;
-    }
+    if (positional.length > 3) return failUsage(ctx, 'Too many arguments for `hm backup restore <id> [path]`. Quote paths containing spaces.');
     const rawRef = positional[1];
     const hasTargetArg = positional.length >= 3;
     const rawTarget = hasTargetArg ? String(positional[2] ?? '') : null;
@@ -427,14 +427,16 @@ async function runBackupCommand(ctx) {
       if (exactMode) failUsage(ctx, '`--rebase` cannot be combined with `--exact`.');
       return runBackupRebaseRestoreCommand(ctx, { reportError, projectCwd: resolveValidatedBackupCwd(flags, ctx.cliCwd), rawRef, backupDir: legacyStore });
     }
-    if (hasTargetArg && !rawTarget.trim()) {
-      failUsage(ctx, 'Target [path] for `hm backup restore <id> [path]` cannot be empty or whitespace.');
-      return;
-    }
+    if (hasTargetArg && !rawTarget.trim()) return failUsage(ctx, 'Target [path] for `hm backup restore <id> [path]` cannot be empty or whitespace.');
     const storeOpts = legacyStore ? { backupDir: legacyStore } : {};
     const resolvedRef = resolveCliSnapshotId(rawRef, legacyStore ? listBackupSnapshots(storeOpts) : null, storeOpts);
     const targetPath = hasTargetArg ? rawTarget : null;
     let resolvedId = resolvedRef.ok ? resolvedRef.id : rawRef;
+    const snapshot = getBackupSnapshot(resolvedId, storeOpts).snapshot;
+    if (snapshot?.trigger === PATH_HYGIENE_TRIGGER) {
+      if (hasTargetArg || exactMode || flags.has('--cwd')) return reportError(ctx, refusePathFileRestore());
+      return runPathHygieneRestore(ctx, snapshot, legacyStore);
+    }
     if (!dryRun && !autoYes) {
       if (jsonMode || !canPromptInteractively(ctx)) {
         const scopeHint = targetPath ? ` (target scope: "${asciiVerbatim(cleanSingleLine(targetPath))}")` : '';

@@ -576,6 +576,9 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @property {string} [fixAction] - Deterministic Doctor fix action slug (#923).
  * @property {string} [targetPath] - Redacted target file/directory path modified by a Doctor fix (#923).
  * @property {string} [backupId] - Snapshot ID created before or by this operation, when present (#645, #923).
+ * @property {boolean} [manualRollbackOnly] - Exclude this fix from automatic batch rollback.
+ * @property {'receipt-only'} [restoreScope] - The backup stores a receipt for a non-file change.
+ * @property {'String' | 'ExpandString'} [valueKind] - Windows User PATH Registry value kind.
  * @property {string} [beforeSha256] - SHA-256 hex digest of the target file before the fix (#923).
  * @property {string} [afterSha256] - SHA-256 hex digest of the target file after the fix (#923).
  * @property {string} [hmVersion] - Harness Manager version that applied the fix (#923).

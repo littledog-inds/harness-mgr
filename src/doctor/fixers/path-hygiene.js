@@ -40,25 +40,28 @@ const WIN_READ_USER_PATH_PS = [
   `try {`,
   `  $val = if ($k) { $k.GetValue('Path', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) }`,
   `  $kind = if ($null -eq $val) { 'ExpandString' } else { $k.GetValueKind('Path').ToString() }`,
-  `  @{ value = [string]$val; kind = $kind; machine = [string]$machine } | ConvertTo-Json -Compress`,
+  `  @{ value = [string]$val; missing = ($null -eq $val); kind = $kind; machine = [string]$machine } | ConvertTo-Json -Compress`,
   `} finally { if ($k) { $k.Close() } }`,
 ].join('\n');
 
 export const WIN_WRITE_USER_PATH_PS = [
   `$ErrorActionPreference = 'Stop'`,
   `[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)`,
-  `$newVal = $env:HM_NEW_USER_PATH`,
-  `if ($null -eq $newVal) { Write-Error 'Missing HM_NEW_USER_PATH'; exit 1 }`,
-  `if ($newVal -match '[\\x00-\\x1f\\x7f]') { Write-Error 'Invalid control character in HM_NEW_USER_PATH'; exit 1 }`,
-  `$kindName = if ($env:HM_NEW_USER_PATH_KIND -eq 'String') { 'String' } else { 'ExpandString' }`,
+  // Both raw values travel over stdin only. Base64 avoids the Windows console code page.
+  `$payload = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd())) | ConvertFrom-Json`,
+  `$newVal = $payload.newValue; $expected = $payload.expectedValue; $kindName = $payload.kind`,
+  `if ($newVal -isnot [string] -or $expected -isnot [string] -or $newVal -match '[\\x00-\\x1f\\x7f]') { throw 'Invalid User PATH' }`,
+  `if ($kindName -cnotin @('String', 'ExpandString')) { throw 'Invalid User PATH kind' }`,
   `$kind = [Microsoft.Win32.RegistryValueKind]::$kindName`,
   `$k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)`,
   `if (-not $k) { Write-Error 'Unable to open HKCU\\Environment'; exit 1 }`,
   `try {`,
+  `  $live = $k.GetValue('Path', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)`,
+  `  if ($null -eq $live -or !$expected.Equals($live) -or $k.GetValueKind('Path') -ne $kind) { exit 3 }`,
   `  $k.SetValue('Path', $newVal, $kind)`,
   `  $verifyVal = [string]$k.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)`,
   `  $verifyKind = $k.GetValueKind('Path').ToString()`,
-  `  if ($verifyVal -ne $newVal -or $verifyKind -ne $kindName) { throw 'Registry write verification mismatch' }`,
+  `  if (!$newVal.Equals($verifyVal) -or $verifyKind -ne $kindName) { throw 'Registry write verification mismatch' }`,
   `} catch {`,
   `  Write-Error $_.Exception.Message`,
   `  exit 1`,
@@ -264,7 +267,7 @@ export function computeCleanedUserPath(rawUserPath, opts = {}) {
   };
 }
 
-function isWinUserPathProbeDisabled(opts = {}) {
+export function isWinUserPathProbeDisabled(opts = {}) {
   if (opts.winUserPathAdapter) return false;
   const effectiveEnv = opts.env || process.env;
   if (String(getEnvCaseInsensitive(effectiveEnv, 'HM_SANDBOX_ROOT')).trim()) return true;
@@ -279,12 +282,13 @@ export function readWindowsUserPath(psExe) {
   const raw = execFileSync(psExe, ['-NoProfile', '-NonInteractive', '-Command', WIN_READ_USER_PATH_PS], {
     encoding: 'utf8',
     timeout: 10000,
+    stdio: 'pipe',
     windowsHide: true,
     shell: false,
   });
   const parsed = JSON.parse(raw);
-  if (typeof parsed.value !== 'string') throw new Error('Unable to read Windows User PATH');
-  return { value: parsed.value, machine: parsed.machine, kind: parsed.kind === 'String' ? 'String' : 'ExpandString' };
+  if (typeof parsed.value !== 'string' || !['String', 'ExpandString'].includes(parsed.kind)) throw new Error('Unable to read Windows User PATH');
+  return { value: parsed.value, machine: parsed.machine, kind: parsed.kind, missing: parsed.missing === true };
 }
 
 export function windowsUserPathEntries(record, env) {
@@ -297,27 +301,24 @@ export function windowsUserPathEntries(record, env) {
  * @feature subprocess
  * @boundary Runs PowerShell with shell: false to read or write the Windows user PATH.
  */
-function createDefaultWinUserPathAdapter() {
+export function createDefaultWinUserPathAdapter() {
   return {
     async readUserPath() {
       const { resolveWindowsPowerShellExe } = await loadLazyMod('updater', UPDATER_MOD_URL);
       return readWindowsUserPath(resolveWindowsPowerShellExe());
     },
-    async writeUserPath(newValue, kind = 'ExpandString') {
+    async writeUserPath(newValue, kind, expectedValue) {
       const { resolveWindowsPowerShellExe } = await loadLazyMod('updater', UPDATER_MOD_URL);
       const psExe = resolveWindowsPowerShellExe();
-      execFileSync(psExe, ['-NoProfile', '-NonInteractive', '-Command', WIN_WRITE_USER_PATH_PS], {
+      const output = execFileSync(psExe, ['-NoProfile', '-NonInteractive', '-Command', WIN_WRITE_USER_PATH_PS], {
         encoding: 'utf8',
+        input: Buffer.from(JSON.stringify({ newValue, expectedValue, kind })).toString('base64'),
         timeout: 15000,
+        stdio: 'pipe',
         windowsHide: true,
         shell: false,
-        env: {
-          ...process.env,
-          HM_NEW_USER_PATH: String(newValue),
-          HM_NEW_USER_PATH_KIND: kind === 'String' ? 'String' : 'ExpandString',
-        },
       });
-      return { ok: true };
+      return { ok: output.trim() === 'OK' };
     },
   };
 }
@@ -515,11 +516,11 @@ export async function applyPathHygieneFix(plan, opts = {}) {
     const now = await adapter.readUserPath();
     if (opts.signal?.aborted) return { ...plan, ok: false, status: 'cancelled', cancelled: true, error: 'Cancelled before the User PATH was written' };
     if (now.value !== cur.value || now.kind !== cur.kind) return { ...plan, ok: false, status: 'failed', error: 'Aborted: the User PATH changed during the backup; run the fix again' };
-    const writeRes = await adapter.writeUserPath(cleaned.cleanedPath, cur.kind);
+    const writeRes = await adapter.writeUserPath(cleaned.cleanedPath, cur.kind, cur.value);
     if (writeRes && writeRes.ok === false) return { ...plan, ok: false, status: 'failed', error: writeRes.error || 'Failed to write User PATH' };
     return {
-      ...plan, ok: true, status: 'applied', backupId: backup.backupId, manualRollbackOnly: true, valueKind: cur.kind, removedDead: cleaned.removedDead, removedDuplicates: cleaned.removedDuplicates,
-      message: `Cleaned User PATH: removed ${cleaned.removedDead.length} dead, ${cleaned.removedDuplicates.length} duplicate entry(ies) (preserved ${cur.kind}; backup: ${backup.backupId})`,
+      ...plan, ok: true, status: 'applied', backupId: backup.backupId, manualRollbackOnly: true, restoreScope: 'receipt-only', valueKind: cur.kind, removedDead: cleaned.removedDead, removedDuplicates: cleaned.removedDuplicates,
+      message: `Cleaned User PATH: removed ${cleaned.removedDead.length} dead, ${cleaned.removedDuplicates.length} duplicate entry(ies) (preserved ${cur.kind}; backup: ${backup.backupId}). The backup holds a receipt only. Run hm backup restore ${backup.backupId} on Windows if the Registry PATH still matches the fix.`,
     };
   } catch (err) {
     return { ...plan, ok: false, status: 'failed', error: err?.message || String(err) };

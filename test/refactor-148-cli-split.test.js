@@ -113,6 +113,7 @@ test('#148: src/cli/* has zero circular imports and shared.js stays free of heav
     'backup-auto.js',
     'backup-config.js',
     'backup-explorer.js',
+    'backup-path-hygiene.js',
     'backup-remote.js',
     'backup-undo.js',
     'backup.js',

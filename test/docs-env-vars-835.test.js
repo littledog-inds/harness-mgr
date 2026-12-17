@@ -37,8 +37,6 @@ export const INTERNAL_ENV_ALLOWLIST = Object.freeze({
   HM_JOB_SPEC: 'Internal handoff launcher IPC parameter carrying base64 job spec (src/tui/handoff.js)',
   HM_JOB_STATUS_FILE: 'Internal handoff launcher IPC parameter carrying status file path (src/tui/handoff.js)',
   HM_NEW: 'Internal PowerShell helper parameter for atomic replace source path (src/doctor/replace-existing.js)',
-  HM_NEW_USER_PATH: 'Internal PowerShell helper parameter for Windows User PATH value (src/doctor-fixers.js)',
-  HM_NEW_USER_PATH_KIND: 'Internal PowerShell helper parameter for Windows User PATH registry value kind (src/doctor-fixers.js)',
   HM_OLD: 'Internal PowerShell helper parameter for atomic replace backup path (src/doctor/replace-existing.js)',
   HM_OWNER_CHECK_PATHS: 'Internal PowerShell helper parameter for Windows ACL owner-chain verification (src/remote/win-security.js)',
   HM_PIPE_NAME: 'Internal PowerShell helper parameter for Windows named-pipe PID/owner verification (src/remote/win-security.js)',

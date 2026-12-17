@@ -414,7 +414,7 @@ export function formatPostFixVerificationWarning(verification) {
   const detail = (verification?.issues || []).slice(0, 3).join('; ') || 'Post-fix verification failed';
   const restoreHint = verification?.restoreCommand
     ? verification?.restoreScope === 'receipt-only'
-      ? ` Manual recovery (restores backup receipt only, not system PATH/registry): ${verification.restoreCommand}`
+      ? ` Manual recovery (receipt only, check the Registry PATH on Windows): ${verification.restoreCommand}`
       : verification?.restoreScope === 'settings-only'
         ? ` Manual settings recovery (restores settings only, not installed binary): ${verification.restoreCommand}`
         : verification?.restoreScope === 'full-snapshot'
