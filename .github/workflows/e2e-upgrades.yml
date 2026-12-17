@@ -11,8 +11,8 @@ name: E2E Real Upgrades
 #
 # Non-live coverage:
 #   - agy:     removed from upgrade smoke tests (auto-updates / app-managed).
-#   - hermes:  full git + Python/uv bootstrap; covered hermetically in test/e2e-upgrades.test.js.
-#   - util-uv: standalone ~/.local/bin uv installs have updateAction: null by design; covered hermetically in test/e2e-upgrades.test.js.
+#   - hermes:  full git + Python/uv bootstrap; covered hermetically in test/integration/e2e-upgrades.test.js.
+#   - util-uv: standalone ~/.local/bin uv installs have updateAction: null by design; covered hermetically in test/integration/e2e-upgrades.test.js.
 
 on:
   workflow_dispatch:
