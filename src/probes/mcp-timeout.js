@@ -27,7 +27,10 @@ export function mcpTimeoutSteps(item) {
     : runner
       ? `On the first run, ${runner} may need extra time to resolve and download packages.`
       : 'Check the MCP server logs for a slow startup or a stalled handshake.';
-  const retry = item.latencyMs >= 30_000 ? 'hm doctor --live --timeout 60s' : 'hm doctor --live --timeout 30s';
+  // The CLI accepts at most five minutes. Never suggest the same or a shorter wait.
+  const seconds = [30, 60, 120, 300].find(s => s * 1000 > (item.latencyMs ?? 0));
+  if (!seconds) return [reason, 'The probe reached the maximum timeout. Check the server logs before you retry.'];
+  const retry = `hm doctor --live --timeout ${seconds}s`;
   return [reason, item.workspaceScoped
     ? `If you trust this workspace, retry with \`${retry} --allow-workspace-mcp\`.`
     : `Retry with \`${retry}\`.`];
@@ -63,7 +66,11 @@ export function createMcpStderrTail() {
       const raw = bytes.subarray(0, used).toString('utf8');
       let safe = redactSensitiveOutput(raw, { homeDir, truncatedHead: truncated });
       for (const value of Object.values(childEnv)) {
-        if (value && safe.includes(value)) safe = safe.replaceAll(value, ' ');
+        if (!value || !safe.includes(value)) continue;
+        // Match literal values at word boundaries so LANG=C does not erase ECONNREFUSED.
+        safe = safe.replaceAll(value, (match, offset, text) =>
+          /\w/.test(text.charAt(offset - 1)) || /\w/.test(text.charAt(offset + match.length)) ? match : ' '
+        );
       }
       const lines = safe.split('\n').filter(line => line.trim()).slice(-4);
       return lines.map(line => line.match(DIAGNOSTIC)?.slice(-3).join(' ') || '[REDACTED]').join(' / ');

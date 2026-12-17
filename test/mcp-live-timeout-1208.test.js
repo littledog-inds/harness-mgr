@@ -83,8 +83,18 @@ test('#1208: retry guidance preserves workspace opt-in and allows more time afte
     allowWorkspaceMcp: true, env: {}, timeoutMs: 100, spawnFn: fakeSpawn(),
   });
   assert.match(items[0].detail, /trust this workspace.*--timeout 30s --allow-workspace-mcp/);
-  const steps = buildTier3RemediationSteps({ ...items[0], latencyMs: 30_000 });
-  assert.match(steps.join(' '), /hm doctor --live --timeout 60s --allow-workspace-mcp/);
+  const steps = latencyMs => buildTier3RemediationSteps({ ...items[0], latencyMs }).join(' ');
+  assert.match(steps(30_000), /hm doctor --live --timeout 60s --allow-workspace-mcp/);
+  assert.match(steps(60_000), /--timeout 120s/);
+  assert.match(steps(120_000), /--timeout 300s/);
+  assert.match(steps(300_000), /maximum timeout/);
+  assert.doesNotMatch(steps(300_000), /--timeout/);
+});
+
+test('#1208: short env values do not erase network and authentication error codes', () => {
+  const tail = createMcpStderrTail();
+  tail.push('ECONNREFUSED E401 EACCES\nE403');
+  assert.equal(tail.format(null, { LANG: 'C', DEBUG: '1', CUSTOM: 'E403' }), 'ECONNREFUSED E401 EACCES');
 });
 
 test('#1208: stderr preserves diagnostics across chunks without exposing credentials or child env', async () => {
