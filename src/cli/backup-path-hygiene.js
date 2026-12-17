@@ -38,7 +38,7 @@ export async function runPathHygieneRestore(ctx, snapshot, backupDir) {
   const json = flags.has('--json');
   const quiet = isQuietMode(ctx);
   throwIfAborted(signal);
-  const platform = winUserPathAdapter ? ctx.platform : process.platform;
+  const platform = ctx.platform ?? process.platform;
   if (platform !== 'win32') refuse(id, 'ENOTSUP', 'This receipt can restore the User PATH only on Windows.');
   const { createDefaultWinUserPathAdapter, isWinUserPathProbeDisabled } = await import('../doctor/fixers/path-hygiene.js');
   if (isWinUserPathProbeDisabled({ winUserPathAdapter })) {
@@ -46,7 +46,14 @@ export async function runPathHygieneRestore(ctx, snapshot, backupDir) {
   }
 
   throwIfAborted(signal);
-  const receipt = readPathReceipt(snapshot, (snapId, file) => readBackupEntryBytes(snapId, file, { backupDir }));
+  const receipt = readPathReceipt(snapshot, (snapId, file) => {
+    const blob = readBackupEntryBytes(snapId, file, { backupDir });
+    if (!blob.ok) {
+      const message = blob.code === 'ELOCKED' ? 'Backup store is busy. Retry shortly.' : 'Cannot read the Windows User PATH receipt.';
+      throw new CliError(message, { code: blob.code || 'EIO', journal: false });
+    }
+    return blob;
+  });
   if (!receipt) refuse(id, 'ECORRUPT', 'Cannot verify the Windows User PATH receipt.');
   const adapter = winUserPathAdapter || createDefaultWinUserPathAdapter();
   const { valueKind, previousValue, nextValue } = receipt;
@@ -80,7 +87,7 @@ export async function runPathHygieneRestore(ctx, snapshot, backupDir) {
       if (err?.status === 3) refuse(id, 'ECONFLICT', 'Windows User PATH drift detected before the Registry write.');
       refuse(id, 'EIO', 'Could not write or verify the Windows User PATH. Check the Registry before retrying.');
     }
-    if (result?.ok === false) refuse(id, 'EIO', 'Could not restore the Windows User PATH.');
+    if (result?.ok === false) refuse(id, 'EIO', 'Could not verify the Windows User PATH. Check the Registry before retrying.');
     ctx.activity?.set?.({ targets: [id], backupId: id, summary: 'Restored Windows User PATH' });
   }
   if (json) {

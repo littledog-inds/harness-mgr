@@ -516,8 +516,16 @@ export async function applyPathHygieneFix(plan, opts = {}) {
     const now = await adapter.readUserPath();
     if (opts.signal?.aborted) return { ...plan, ok: false, status: 'cancelled', cancelled: true, error: 'Cancelled before the User PATH was written' };
     if (now.value !== cur.value || now.kind !== cur.kind) return { ...plan, ok: false, status: 'failed', error: 'Aborted: the User PATH changed during the backup; run the fix again' };
-    const writeRes = await adapter.writeUserPath(cleaned.cleanedPath, cur.kind, cur.value);
-    if (writeRes && writeRes.ok === false) return { ...plan, ok: false, status: 'failed', error: writeRes.error || 'Failed to write User PATH' };
+    let writeRes;
+    try {
+      writeRes = await adapter.writeUserPath(cleaned.cleanedPath, cur.kind, cur.value);
+    } catch (err) {
+      const error = err?.status === 3
+        ? 'Aborted: the User PATH changed before the write; run the fix again'
+        : 'Could not write or verify the Windows User PATH. Check the Registry before retrying.';
+      return { ...plan, ok: false, status: 'failed', error };
+    }
+    if (writeRes && writeRes.ok === false) return { ...plan, ok: false, status: 'failed', error: writeRes.error || 'Could not verify the Windows User PATH. Check the Registry before retrying.' };
     return {
       ...plan, ok: true, status: 'applied', backupId: backup.backupId, manualRollbackOnly: true, restoreScope: 'receipt-only', valueKind: cur.kind, removedDead: cleaned.removedDead, removedDuplicates: cleaned.removedDuplicates,
       message: `Cleaned User PATH: removed ${cleaned.removedDead.length} dead, ${cleaned.removedDuplicates.length} duplicate entry(ies) (preserved ${cur.kind}; backup: ${backup.backupId}). The backup holds a receipt only. Run hm backup restore ${backup.backupId} on Windows if the Registry PATH still matches the fix.`,

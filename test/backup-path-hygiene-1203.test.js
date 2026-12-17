@@ -5,7 +5,7 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import test from 'node:test';
 import { readActivityLog, sanitizeActivityEntry } from '../src/activity-log.js';
-import { getBackupSnapshot, restoreBackupSnapshot, restoreBackupSnapshotAsync } from '../src/backup.js';
+import { getBackupSnapshot, restoreBackupSnapshot, restoreBackupSnapshotAsync, tryWithBackupStoreLock } from '../src/backup.js';
 import { PATH_HYGIENE_TRIGGER, USER_PATH_KEY, readPathReceipt } from '../src/backup-path-hygiene.js';
 import { restoreRebasedSnapshot, restoreRebasedSnapshotAsync } from '../src/backup-rebase.js';
 import { cmdBackup, cmdUndo } from '../src/cli/backup.js';
@@ -118,6 +118,7 @@ test('#1203 macOS, Linux, WSL and sandboxed Windows never access the host or rec
   for (const platform of ['darwin', 'linux', 'win32']) {
     const opts = { ...ctx(['--yes']), platform, ...(platform === 'win32' ? { winUserPathAdapter: undefined } : {}) };
     await assert.rejects(cmdBackup(opts), (err) => {
+      assert.equal(err.code, platform === 'win32' ? 'EACCES' : 'ENOTSUP');
       assert.match(err.message, /Windows/);
       assert.match(err.hint, /Registry Editor/);
       return true;
@@ -169,15 +170,33 @@ test('#1203 corrupt CAS, cancellation, read and write failures never report succ
   adapter.writeUserPath = fail;
   await assert.rejects(command(), (err) => err.code === 'EIO' && !err.message.includes('%TOOLS%'));
   adapter.writeUserPath = () => ({ ok: false, error: previousValue });
-  await assert.rejects(command(), { code: 'EIO' });
+  await assert.rejects(command(), { code: 'EIO', message: /Check the Registry before retrying/ });
   adapter.writeUserPath = () => { throw Object.assign(new Error(), { status: 3 }); };
   await assert.rejects(command(), { code: 'ECONFLICT' });
   await assert.rejects(cmdBackup({ ...ctx(['--yes']), signal: AbortSignal.abort() }), { name: 'AbortError' });
+  const locked = await tryWithBackupStoreLock({ backupDir }, async () => {
+    await assert.rejects(command(), { code: 'ELOCKED', message: /busy/ });
+    return { ok: true };
+  });
+  assert.equal(locked.ok, true);
   fs.unlinkSync(path.join(backupDir, 'blobs', snapshot.entries[0].sha256 + '.gz'));
-  await assert.rejects(command(), { code: 'ECORRUPT' });
+  await assert.rejects(command(), { code: 'EIO', message: /Cannot read/ });
   assert.equal(fs.existsSync(file), false);
   assert.deepEqual(writes, []);
   assert.deepEqual(output, []);
+});
+
+test('#1203 Doctor reports drift on the write handle without disclosing PowerShell errors', async (t) => {
+  const { adapter, configDir, live, plan } = await fixture(t);
+  live.value = previousValue;
+  adapter.writeUserPath = () => { throw Object.assign(new Error(previousValue), { status: 3 }); };
+  const result = await applyDoctorFix(plan, {
+    platform: 'win32', winUserPathAdapter: adapter, configDir,
+    statFn: () => ({ isDirectory: () => true }), env: {},
+  });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /User PATH changed before the write/);
+  assert.doesNotMatch(result.error, /%TOOLS%/);
 });
 
 test('#1203 reject malformed and ambiguous receipts and drop untrusted ledger fields', () => {
