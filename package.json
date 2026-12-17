@@ -48,6 +48,7 @@
     "ux:check": "node ./scripts/ux-check.mjs",
     "trust:check": "node ./scripts/generate-trust-index.mjs --check",
     "qa:upstream-drift": "node ./scripts/qa-upstream-drift.mjs",
+    "qa:discover-live": "node ./scripts/discover-live-install-qa.mjs",
     "qa:fleet": "node ./scripts/fleet-contact-sheet.mjs",
     "qa:ux:review": "node ./scripts/qa-ux-review.mjs",
     "qa:history": "node ./scripts/qa-history.mjs",
