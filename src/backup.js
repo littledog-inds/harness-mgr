@@ -1474,6 +1474,13 @@ const ASYNC_DISCOVERY_IO = {
   walkSkillChildren: walkSkillChildrenAsync,
 };
 
+/** @typedef {typeof SYNC_DISCOVERY_IO | typeof ASYNC_DISCOVERY_IO} DiscoveryIo */
+
+/**
+ * @param {string} rootDir
+ * @param {{ maxDepth?: number, maxEntries?: number, signal?: AbortSignal | null, onDir?: ((dir: string) => void) | null }} [opts]
+ * @param {DiscoveryIo} [io]
+ */
 function* walkDirectoryBoundedGen(
   rootDir,
   { maxDepth = MAX_DIR_WALK_DEPTH, maxEntries = MAX_DIR_WALK_ENTRIES, signal = null, onDir = null } = {},
@@ -1664,6 +1671,10 @@ function resolveLinkedShellProfileTarget(f, isReachable, allowedRoots, storeDir,
   return null;
 }
 
+/**
+ * @param {Record<string, any>} [opts]
+ * @param {DiscoveryIo} [io]
+ */
 function* discoverBackupTargetsGen(opts = {}, io = SYNC_DISCOVERY_IO) {
   const signal = opts?.signal || null;
   if (signal?.aborted) return { targets: [], skipped: [] };
