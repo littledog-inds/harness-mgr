@@ -105,8 +105,12 @@ export async function planDoctorFix(item, opts = {}) {
     case 'not-in-path':
     case 'lsp-off-path':
       return planAddToPathFix(item, opts);
-    case 'cache-bloat':
-      return planCacheBloatFix(item, opts);
+    case 'cache-bloat': {
+      const plan = planCacheBloatFix(item, opts);
+      return plan.status === 'skipped' && plan.fixTier === FIX_TIERS.MANUAL_GUIDED
+        ? { ...plan, remediationSteps: buildTier3RemediationSteps(item, opts) }
+        : plan;
+    }
     case 'repair':
       return planRepairFix(item);
     case 'mcp-windows':

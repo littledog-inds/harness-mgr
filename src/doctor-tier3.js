@@ -20,6 +20,7 @@ import { buildArtifactRemediationSteps } from './doctor/artifacts.js';
 import { buildToolchainGuidance } from './doctor-fix-toolchain.js';
 import { buildOptionalToolchainGuidance, isOptionalUnrequiredToolchainItem } from './doctor/toolchains.js';
 import { buildReadOnlyPluginCacheTier3Steps } from './doctor/plugin-cache-skills.js';
+import { buildCacheBloatRemediationSteps, buildSkillBrokenReferenceRemediationSteps } from './doctor/tier3-guidance.js';
 
 /**
  * The 10 canonical Tier 3 (manual-guided) Doctor diagnostic kinds standardized in #280.
@@ -533,10 +534,7 @@ export function buildTier3RemediationSteps(item, opts = {}) {
       break;
     }
 
-    case 'instruction-hygiene': {
-      steps = formatInstructionHygieneSteps(item, rawPath, pathLabel, opts);
-      break;
-    }
+    case 'instruction-hygiene': steps = formatInstructionHygieneSteps(item, rawPath, pathLabel, opts); break;
 
     case 'gitignore-leak': {
       // `item.path` is the exposed file (for example `.claude/settings.local.json`), not the file to edit.
@@ -587,10 +585,7 @@ export function buildTier3RemediationSteps(item, opts = {}) {
     }
 
     case 'arch':
-    case 'arch-mismatch': {
-      steps = buildArchRemediationSteps(item, harnessName, safePath);
-      break;
-    }
+    case 'arch-mismatch': steps = buildArchRemediationSteps(item, harnessName, safePath); break;
 
     case 'hm-shadowed': {
       steps = [
@@ -621,6 +616,8 @@ export function buildTier3RemediationSteps(item, opts = {}) {
     case 'node-eol':
     case 'node-outdated': steps = buildNodeUpgradeGuidance(item); break;
     case 'artifact': steps = buildArtifactRemediationSteps(item, safePath); break;
+    case 'cache-bloat': steps = buildCacheBloatRemediationSteps(item, { harnessName, safePath, redactPath: (p) => redactDoctorHomePath(p, opts) }); break;
+    case 'skill-broken-reference': steps = buildSkillBrokenReferenceRemediationSteps(item, { safePath, locPhrase, redactText: (t) => formatCleanSingleLine(t, opts) }); break;
     case 'toolchain': steps = isOptionalUnrequiredToolchainItem(item) ? buildOptionalToolchainGuidance(item) : buildToolchainGuidance(item); break;
     case 'shim': {
       steps = [
