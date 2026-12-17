@@ -236,7 +236,9 @@ test('#1205 project, npx and virtual environment commands warn without offering 
     'C:\\cache\\_NPX\\hash\\bin', 'C:\\cache\\.npx\\tools',
     'C:\\work\\node_modules\\.bin', 'C:\\work\\.venv\\Scripts', 'C:\\custom\\Scripts',
   ];
-  opts.env.VIRTUAL_ENV = 'c:/custom';
+  opts.env.Virtual_Env = 'c:/custom';
+  opts.env.Conda_Prefix = 'C:/envs/active/';
+  dirs.push('C:/envs/active/Scripts/', 'C:/work/node_modules/.bin/');
   opts.harnesses = dirs.map((dir, i) => harness(dir, 'tool-' + i));
   opts.pathEnv = dirs.join(';');
   opts.readUserPath = () => ({ value: '', machine: '' });
@@ -265,7 +267,7 @@ test('#1205 dynamic shell setup after a literal PATH makes the snapshot incomple
     fs.writeFileSync(profile, managed + 'export PATH=/bin\n' + line + '\n', { mode: 0o600 });
     assert.deepEqual(warnings(opts), [], line);
   }
-  fs.writeFileSync(profile, managed + 'export PATH=/bin\n# source optional.sh\nexport EDITOR=vi\n');
+  fs.writeFileSync(profile, managed + 'export PATH=/bin\n# source optional.sh\nexport EDITOR=vi\nexport PATH\n');
   assert.equal(warnings(opts).length, 1);
 });
 

@@ -239,12 +239,13 @@ function markPersistedPathFixes(items, { platform, env, homeDir, expandedHome, r
 
 /** Project and package-runner bins must not become permanent, even with --yes. */
 function inheritedPathAdvice(dir, snapshot, env, key) {
+  const getEnv = (name) => snapshot.win ? getEnvCaseInsensitive(env, name) : env[name];
   const normalized = key(dir);
   const parts = normalized.split(snapshot.win ? '\\' : '/');
   const temporary = parts.includes('_npx') || parts.includes('.npx') ||
     (parts.at(-2) === 'node_modules' && parts.at(-1) === '.bin') ||
     (['.venv', 'venv'].includes(parts.at(-2)) && ['bin', 'scripts'].includes(parts.at(-1))) ||
-    [env.VIRTUAL_ENV, env.CONDA_PREFIX].some((prefix) => prefix &&
+    [getEnv('VIRTUAL_ENV'), getEnv('CONDA_PREFIX')].some((prefix) => typeof prefix === 'string' && prefix &&
       (normalized === key(prefix) || normalized.startsWith(key(prefix) + (snapshot.win ? '\\' : '/'))));
   if (temporary) return 'This directory belongs to a temporary or project environment. Start that environment again instead of saving its PATH.';
   if (snapshot.linkedProfile) return 'Your shell profile is linked. Add this directory through the tool that manages the profile.';
