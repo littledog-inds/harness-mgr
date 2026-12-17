@@ -193,10 +193,39 @@ test('#1192 FIX_TIER_BY_KIND parity with planDoctorFix() and Tier 3 classificati
       alternatives: [{ kind: 'installed', id: 'alt$(whoami)', name: 'alt', lines: 10, bytes: 100 }],
     },
   };
-  assert.equal(extractInstalledOverlapReplacement(unsafeOverlap).selector, null);
-  assert.equal(extractInstalledOverlapReplacement(unsafeOverlap).replacementId, null);
+  assert.equal(extractInstalledOverlapReplacement(unsafeOverlap), null);
   const unsafeSteps = buildLargeSkillRemediationSteps(unsafeOverlap, '~/bad/SKILL.md');
   assert.equal(unsafeSteps.some((s) => s.includes('bad;name') || s.includes('whoami')), false);
+
+  // Override copy with @hex selector must not recommend invalid `hm skills split <id>@<hex>`.
+  const overrideBudgetSteps = buildLargeSkillRemediationSteps(
+    {
+      kind: 'skill-budget',
+      key: 'skill-budget:monolithic-body:override',
+      overlapReplacement: {
+        selector: 'refactor@0123456789abcdef',
+        replacementId: 'safe-refactor',
+        replacementName: 'safe-refactor',
+        replacementLines: 16,
+        skillId: 'refactor',
+      },
+    },
+    '~/.claude/skills/refactor/SKILL.md'
+  );
+  assert.equal(overrideBudgetSteps.some((s) => s.includes('hm skills split refactor@0123456789abcdef')), false);
+  assert.ok(overrideBudgetSteps.some((s) => s.includes('hm doctor --fix skill-budget')));
+
+  // Read-only plugin cache skill-size must not advise editing references/*.md locally.
+  const pluginSizeSteps = buildLargeSkillRemediationSteps(
+    {
+      kind: 'skill-size',
+      path: path.join(tmp, '.claude', 'plugins', 'cache', 'market', 'plug', 'skills', 'big', 'SKILL.md'),
+      skill: { id: 'big', alternatives: [] },
+    },
+    '~/.claude/plugins/cache/market/plug/skills/big/SKILL.md'
+  );
+  assert.equal(pluginSizeSteps.some((s) => s.includes('references/*.md')), false);
+  assert.ok(pluginSizeSteps.some((s) => s.includes('read-only plugin cache')));
 });
 
 test('#1192 overlap + skill-budget monolithic-body reconciliation prioritizes replacement over splitting', async (t) => {

@@ -4,6 +4,7 @@
 import path from 'node:path';
 import { realpathSafe } from '../fs-safe.js';
 import { normalizeFsPath } from '../platform.js';
+import { isReadOnlyPluginCachePath } from '../skill-roots.js';
 import { isSafeSkillName } from '../skill-uninstall.js';
 
 const SKILL_SELECTOR_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}(?:@[0-9a-f]{16})?$/;
@@ -49,6 +50,8 @@ export function extractInstalledOverlapReplacement(item) {
   const safeSelector =
     isSafeSkillName(dirName) && isSafeSkillSelector(rawSelector) ? String(rawSelector) : null;
   const safeAltId = isSafeSkillSelector(installedAlt.id) ? String(installedAlt.id) : null;
+  // Only defer Tier 2 splitting when `hm skills replace`/`keep` can actually select this skill and alternative.
+  if (!safeSelector || !safeAltId) return null;
   const replacementName = String(installedAlt.name || safeAltId || 'leaner skill').replace(/[\r\n\t]+/g, ' ').trim();
   const replacementLines = Number.isFinite(Number(installedAlt.lines)) ? Number(installedAlt.lines) : null;
   const skillId = typeof item.skill?.id === 'string' && item.skill.id.trim() ? item.skill.id.trim() : null;
@@ -209,15 +212,23 @@ export function buildLargeSkillRemediationSteps(item, pathLabel) {
   }
 
   if (kind === 'skill-size') {
+    const isPluginCache = item?.readOnlyPluginCache === true || isReadOnlyPluginCachePath(item?.path);
+    const safeSplitArg = isSafeSkillName(dirName) ? String(dirName) : null;
     if (safeSelector) {
       return [
         `Preview removal with backup (\`hm skills remove ${safeSelector} --dry-run\`), or keep this skill and suppress the size warning (\`hm skills keep ${safeSelector}\`).`,
-        `Or inspect ${pathLabel} and move deep reference material into \`references/*.md\` (or run \`hm skills split\`) to stay within the 500-line body guideline.`,
+        isPluginCache
+          ? `This file is inside the read-only plugin cache (${pathLabel}) and should not be edited locally; report oversized skill bodies upstream to the plugin author or disable the plugin.`
+          : safeSplitArg
+            ? `Or inspect ${pathLabel} and move deep reference material into \`references/*.md\` (or run \`hm skills split ${safeSplitArg}\`) to stay within the 500-line body guideline.`
+            : `Or inspect ${pathLabel} and move deep reference material into \`references/*.md\` to stay within the 500-line body guideline.`,
         'Re-run `hm doctor` (or press [f] on this finding in `hm` TUI Doctor to choose keep/remove interactively).',
       ];
     }
     return [
-      `Inspect ${pathLabel} and move deep reference material into \`references/*.md\` to stay within the 500-line body guideline.`,
+      isPluginCache
+        ? `This file is inside the read-only plugin cache (${pathLabel}) and should not be edited locally; report oversized skill bodies upstream or press [f] in \`hm\` TUI Doctor to keep/remove.`
+        : `Inspect ${pathLabel} and move deep reference material into \`references/*.md\` to stay within the 500-line body guideline.`,
       'Press [f] on this finding in `hm` TUI Doctor to keep or remove this skill with a backup (the skill name contains unsafe shell characters, so no CLI command is interpolated).',
       'Re-run `hm doctor` to confirm the finding is resolved.',
     ];
@@ -228,9 +239,13 @@ export function buildLargeSkillRemediationSteps(item, pathLabel) {
   if (overlap) {
     if (overlap.selector && overlap.replacementId) {
       const linesHint = overlap.replacementLines ? ` (${overlap.replacementLines} lines)` : '';
+      const splitCmd =
+        !overlap.selector.includes('@') && isSafeSkillName(overlap.skillId)
+          ? `\`hm skills split ${overlap.skillId}\` (or \`hm doctor --fix skill-budget\`)`
+          : '`hm doctor --fix skill-budget`';
       return [
         `Prioritize replacing with installed leaner skill \`${overlap.replacementId}\`${linesHint}: run \`hm skills replace ${overlap.selector} ${overlap.replacementId} --dry-run\`, then \`hm skills replace ${overlap.selector} ${overlap.replacementId}\` instead of splitting this SKILL.md.`,
-        `Or if you want to keep this skill instead, run \`hm skills keep ${overlap.selector}\` first and then split with \`hm skills split ${overlap.selector}\` (or \`hm doctor --fix skill-budget\`).`,
+        `Or if you want to keep this skill instead, run \`hm skills keep ${overlap.selector}\` first and then split with ${splitCmd}.`,
         'Re-run `hm doctor` to confirm the finding is resolved.',
       ];
     }
@@ -241,9 +256,23 @@ export function buildLargeSkillRemediationSteps(item, pathLabel) {
     ];
   }
 
+  const budgetKey = String(item?.key || '');
+  if (budgetKey === 'skill-budget:scan-incomplete') {
+    return [
+      'The repository skill scan hit its safety cap; inspect workspace `.agents/skills` and `.claude/skills` directories to archive or remove unused skills.',
+      'Re-run `hm doctor` after trimming the workspace skill count so progressive-disclosure checks complete cleanly.',
+    ];
+  }
+  if (budgetKey.startsWith('skill-budget:description-chars:') || budgetKey.startsWith('skill-budget:discovery-tokens:')) {
+    return [
+      `Inspect ${pathLabel} and run \`hm skills --budget\` to review always-loaded skill description token usage.`,
+      'Shorten verbose frontmatter `description:` fields or scope/mark manual-only skills (`hm skills lazy-load` or `hm doctor --fix skill-budget`).',
+      'Re-run `hm doctor` to confirm skill budget compliance.',
+    ];
+  }
   return [
-    `Inspect ${pathLabel} and run \`hm skills --budget\` to review progressive-disclosure limits.`,
-    'Move deep material into `references/*.md` (`hm skills split`) or scope/mark manual skills (`hm skills lazy-load`).',
+    `Inspect ${pathLabel} and run \`hm skills --budget\` to review progressive-disclosure body limits.`,
+    'Move deep material into `references/*.md` (`hm doctor --fix skill-budget`) to keep the SKILL.md body concise.',
     'Re-run `hm doctor` to confirm skill budget compliance.',
   ];
 }
