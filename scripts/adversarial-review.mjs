@@ -1737,7 +1737,7 @@ function scanAssessmentLines(rawLines, { reviewer, allowPass }) {
     // An unfenced, abbreviated hunk can consume a real agy bullet as a deletion.
     // Keep context lines, additions and fenced examples out of this guard.
     if (reviewer === 'agy' && !fence && !nestedFence && hunkState.old > 0 &&
-        rawLine.startsWith('-') && isAgyPriorityFinding(rawLine.slice(1))) {
+        /^-(?:[ \t]{0,8}[*_`]{0,3}\[P[012]\]|[ \t]{1,8}[*_`]{0,3}P[012]\b)/i.test(rawLine)) {
       hasNativeBlock = true;
     }
 
@@ -2261,13 +2261,12 @@ export function detectReviewerFallbackReason(result, reviewer, { isPreCommit = f
     return null;
   }
 
-  // Truncation can remove the exec marker before a file dump. Only trust diagnostic lines
-  // in the retained Codex tail, not quota strings in the middle of source code.
+  // Truncation can remove an exec marker. Limit the search to the final diagnostic lines,
+  // excluding quoted examples and declarations without narrowing the provider vocabulary.
   const stderrText = extractReviewerDiagnosticText(stderr);
   const diagnosticStderr = result.stderrTruncated
-    ? stderrText.split('\n').filter(line =>
-        /^(?:error|fatal|warning|reconnecting|you['’]ve hit|usage limit|rate limit|quota exceeded|HTTP(?:\/\d(?:\.\d)?)? 429|429|too many requests|resource_exhausted)\b/i.test(line.trimStart())
-      ).join('\n')
+    ? stderrText.split('\n').slice(-8)
+        .filter(line => !/^(?:["'`]|(?:const|let|var)\s)/.test(line.trimStart())).join('\n')
     : stderrText;
   const diagnosticStdout = extractReviewerDiagnosticText(assessment.finalSection);
 

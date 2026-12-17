@@ -341,6 +341,8 @@ test('isCodexQuotaOrUnavailable detects missing binary and explicit quota/rate-l
   ];
 
   for (const msg of quotaMessages) {
+    const stderr = 'long transcript tail\n' + msg;
+    assert.equal(isCodexQuotaOrUnavailable({ code: 1, stderr, stderrTruncated: true }, { isPreCommit: true }), true, msg);
     assert.equal(
       isCodexQuotaOrUnavailable({ code: 1, stdout: '', stderr: msg }),
       true,
@@ -1966,11 +1968,13 @@ for (const error of ['RESOURCE_EXHAUSTED', 'HTTP 429', 'Unauthenticated: run agy
 }
 
 test('#1243: agy blocks conflicting findings, even when a limit is mentioned', () => {
-  for (const bullet of ['- [P0] defect', '- [P1] defect', '- **[P2]** defect']) {
+  for (const bullet of ['- [P0] defect', '- [P1] defect', '- **[P2]** defect', '- P2 defect']) {
     const stdout = '@@ -1,3 +1,3 @@\n' + bullet + '\nVERDICT: PASS\n';
     assert.equal(didReviewPass({ code: 0, stdout }, 'agy'), false, bullet);
     assert.equal(didReviewPass({ code: 0, stdout: '```diff\n@@ -1,3 +1,3 @@\n' + bullet + '\n```\nVERDICT: PASS\n' }, 'agy'), true);
   }
+  const deletions = '@@ -1,3 +1,0 @@\n-P1 notes\n-## P2 backlog\n-  - [P2] old item\nVERDICT: PASS\n';
+  assert.equal(didReviewPass({ code: 0, stdout: deletions }, 'agy'), true);
   for (const excerpt of ['```text\n- [P1] example\n```', '    [P2] example', '> [P0] example', '@@ -1 +1 @@\n - [P1] example']) {
     assert.equal(didReviewPass({ code: 0, stdout: excerpt + '\n\nVERDICT: PASS\n' }, 'agy'), true, excerpt);
   }
