@@ -34,7 +34,7 @@ Run `hm help <command>` or `man hm` for offline help.
 
 ## How it works
 
-`hm` builds one inventory of your machine. It looks in known install paths, on `PATH`, and in npm and other package managers, then reads each CLI's config, MCP servers, skills, hooks, rules, and LSPs. Doctor checks that inventory, and `--fix` repairs what it can, taking a local backup before each change. The TUI, the `--json` and `--plain` output, the [MCP server](./docs/mcp-server.md), and the [Node.js API](./docs/api.md) all read the same inventory. Everything runs locally with no telemetry: `--offline` blocks every network call, and `--trace-net` logs each one (see [Privacy](./PRIVACY.md)). Remote control is off by default; [SECURITY.md](./SECURITY.md) covers its threat model.
+`hm` builds one inventory of your machine. It looks in known install paths, on `PATH`, and in npm and other package managers, then reads each CLI's config, MCP servers, skills, hooks, rules, and LSPs. Doctor checks that inventory, and `--fix` repairs what it can, taking a local backup before each change. The TUI, the `--json` and `--plain` output, the [MCP server](./docs/mcp-server.md), and the [Node.js API](./docs/api.md) all read the same inventory. Everything runs locally with no network telemetry: `--offline` blocks every network call, and `--trace-net` logs each one (see [Privacy](./PRIVACY.md)). Remote control is off by default; [SECURITY.md](./SECURITY.md) covers its threat model.
 
 ## What it does
 
@@ -42,6 +42,7 @@ Run `hm help <command>` or `man hm` for offline help.
 - `hm doctor` checks JSON, TOML, and YAML configs, Windows MCP quoting, shadowed instruction files (`CLAUDE.md` vs `AGENTS.md`), Node.js LTS/EOL status, plaintext secrets (values never printed), and cache bloat. `hm doctor --live` probes MCP servers and auth; `hm doctor --project --ci` gates pull requests.
 - `hm update` routes each CLI, utility, language server, and desktop app through the package manager that installed it (in WSL too). Pass `--dry-run` to preview updates; harness updates back up configs first.
 - `hm rules sync` shares one `AGENTS.md` (with `--prune`), `hm mcp sync` copies MCP servers between CLIs without copying secrets, `hm skills sync` fixes skill drift, `hm skills --budget` checks per-harness skill context budgets, `hm statusline sync` aligns harness statuslines, and `hm shell` inspects redacted shell profiles. An [`hm.json`](./docs/configuration.md#project-manifest-hmjson) manifest declares what a repository expects.
+- Eligible files modified by fixes are backed up first (see [Configuration](./docs/configuration.md#local-backups-and-security-model) for exclusions): roll back with `hm undo`, browse snapshots in the TUI Time Machine, or sync encrypted offsite backups. Run `hm setup` for guided settings advice, `hm sbom` for CycloneDX inventories, and `hm repro capture` for redacted repro bundles.
 - `hm launch claude` health-checks a CLI and opens it in a `rex`, `tmux`, or `herdr` pane; `hm workspace up` opens a whole layout.
 
 Claude Code, Codex, Cursor, OpenCode, and Gemini CLI get deep (Tier 1) checks; the others get detection and updates. See [Support tiers](./docs/cli-reference.md#support-tiers).
@@ -69,4 +70,4 @@ Claude Code, Codex, Cursor, OpenCode, and Gemini CLI get deep (Tier 1) checks; t
 See [CONTRIBUTING.md](./CONTRIBUTING.md) for setup, tests, and the pull request process.
 Released under the [MIT License](./LICENSE).
 
-*Last reviewed: 2026-12-14*
+*Last reviewed: 2026-12-16*
