@@ -1,163 +1,22 @@
 // Comment-preserving TOML scalar inspection, document-wide conflict checks, and in-place patching (#895).
 
+import { validateTomlSyntax } from './doctor/toml.js';
 import {
+  advanceTomlMultilineState,
+  formatTomlScalar,
+  parseSimpleTomlScalar,
+  parseTomlKeySegments,
   splitTomlAssignment,
   stripTomlLineComment,
-  validateTomlSyntax,
-} from './doctor/toml.js';
-import { advanceTomlMultilineState } from './toml-scan.js';
+  stripTomlLineCommentSafe,
+} from './parsers/toml.js';
 
-function formatTomlScalar(val) {
-  if (typeof val === 'boolean') return val ? 'true' : 'false';
-  if (typeof val === 'number' && Number.isFinite(val)) return String(val);
-  if (typeof val === 'string') return JSON.stringify(val);
-  return null;
-}
-
-function decodeTomlBasicStringLiteral(lit) {
-  if (typeof lit !== 'string' || lit.length < 2 || !lit.startsWith('"') || !lit.endsWith('"')) return null;
-  let out = '';
-  for (let i = 1; i < lit.length - 1; i++) {
-    const ch = lit[i];
-    if (ch !== '\\') {
-      out += ch;
-      continue;
-    }
-    if (i + 1 >= lit.length - 1) return null;
-    const esc = lit[++i];
-    if (esc === 'b') out += '\b';
-    else if (esc === 't') out += '\t';
-    else if (esc === 'n') out += '\n';
-    else if (esc === 'f') out += '\f';
-    else if (esc === 'r') out += '\r';
-    else if (esc === '"') out += '"';
-    else if (esc === '\\') out += '\\';
-    else if (esc === 'u' || esc === 'U') {
-      const width = esc === 'u' ? 4 : 8;
-      const hex = lit.slice(i + 1, i + 1 + width);
-      if (hex.length !== width || !/^[0-9A-Fa-f]+$/.test(hex)) return null;
-      const cp = parseInt(hex, 16);
-      if (cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) return null;
-      out += String.fromCodePoint(cp);
-      i += width;
-    } else {
-      return null;
-    }
-  }
-  return out;
-}
-
-function decodeTomlKeySegments(rawKey) {
-  if (typeof rawKey !== 'string') return null;
-  const s = rawKey.trim();
-  if (!s) return null;
-  const segs = [];
-  let i = 0;
-  while (i < s.length) {
-    while (i < s.length && (s[i] === ' ' || s[i] === '\t')) i++;
-    if (i >= s.length) return null;
-    if (s[i] === '"') {
-      const start = i++;
-      let closed = false;
-      while (i < s.length) {
-        if (s[i] === '\\' && i + 1 < s.length) {
-          i += 2;
-          continue;
-        }
-        if (s[i] === '"') {
-          closed = true;
-          i++;
-          break;
-        }
-        i++;
-      }
-      if (!closed) return null;
-      const decoded = decodeTomlBasicStringLiteral(s.slice(start, i));
-      if (decoded === null) return null;
-      segs.push(decoded);
-    } else if (s[i] === "'") {
-      i++;
-      const start = i;
-      while (i < s.length && s[i] !== "'") i++;
-      if (i >= s.length) return null;
-      segs.push(s.slice(start, i));
-      i++;
-    } else {
-      const start = i;
-      while (i < s.length && /[A-Za-z0-9_-]/.test(s[i])) i++;
-      if (i === start) return null;
-      segs.push(s.slice(start, i));
-    }
-    while (i < s.length && (s[i] === ' ' || s[i] === '\t')) i++;
-    if (i < s.length) {
-      if (s[i] !== '.') return null;
-      i++;
-      if (i >= s.length) return null;
-    }
-  }
-  return segs;
-}
-
-function parseSimpleTomlScalar(valPart) {
-  const s = String(valPart ?? '').trim();
-  if (!s) return { ok: false, value: undefined };
-  if (s === 'true') return { ok: true, value: true };
-  if (s === 'false') return { ok: true, value: false };
-  if (/^[+-]?\d+$/.test(s)) return { ok: true, value: Number(s) };
-  if (s.startsWith('"') && s.endsWith('"') && s.length >= 2 && !s.startsWith('"""')) {
-    const decoded = decodeTomlBasicStringLiteral(s);
-    if (decoded !== null) return { ok: true, value: decoded };
-    return { ok: false, value: undefined };
-  }
-  if (s.startsWith("'") && s.endsWith("'") && s.length >= 2 && !s.startsWith("'''")) {
-    const inner = s.slice(1, -1);
-    if (!inner.includes("'")) return { ok: true, value: inner };
-  }
-  return { ok: false, value: undefined };
-}
+const decodeTomlKeySegments = (rawKey) => parseTomlKeySegments(rawKey, { strictEscapes: true });
 
 function extractInlineCommentSuffix(rawLine) {
   const res = stripTomlLineComment(rawLine);
   if (!res?.ok || typeof res.text !== 'string' || res.text.length >= rawLine.length) return '';
   return rawLine.slice(res.text.length);
-}
-
-function stripTomlLineCommentSafe(line) {
-  let delim = null;
-  let single = null;
-  for (let i = 0; i < line.length; i++) {
-    if (delim) {
-      if (delim === '"""' && line[i] === '\\') {
-        i++;
-        continue;
-      }
-      if (line.startsWith(delim, i)) {
-        let run = 3;
-        while (run < 5 && line[i + run] === delim[0]) run++;
-        delim = null;
-        i += run - 1;
-        continue;
-      }
-      continue;
-    }
-    if (single) {
-      if (single === '"' && line[i] === '\\') {
-        i++;
-        continue;
-      }
-      if (line[i] === single) single = null;
-      continue;
-    }
-    const ch = line[i];
-    if (ch === '#') return { text: line.slice(0, i), inMultiline: false };
-    if (line.startsWith('"""', i) || line.startsWith("'''", i)) {
-      delim = line[i] === '"' ? '"""' : "'''";
-      i += 2;
-      continue;
-    }
-    if (ch === '"' || ch === "'") single = ch;
-  }
-  return { text: line, inMultiline: delim !== null };
 }
 
 function advanceTomlBracketDepth(text, currentDepth, initialDelim = null) {

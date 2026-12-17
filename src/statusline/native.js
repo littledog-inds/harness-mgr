@@ -2,30 +2,19 @@
 // Every writer edits the smallest region it can, refuses layouts it cannot edit safely
 // (JSONC comments, inline TOML tables, YAML flow mappings), and validates its output.
 
-import { parseJsoncSafe, parseTomlKeySegments, stripYamlScalar, advanceTomlMultilineState } from '../ecosystem/shared.js';
+import { jsoncHasComments, parseJsoncSafe } from '../parsers/jsonc.js';
+import {
+  advanceTomlMultilineState,
+  formatTomlString,
+  parseTomlHeaderLine,
+  parseTomlKeySegments,
+  stripTomlTrailingComment,
+} from '../parsers/toml.js';
+import { findYamlBlockEnd, parseYamlFlowArray, stripYamlScalar } from '../parsers/yaml.js';
 import { validateTomlSyntax } from '../doctor/toml.js';
 import { validateYamlSyntax } from '../doctor/yaml.js';
 
-/**
- * True when a JSON document contains `//` or `/* *\/` comments outside strings.
- *
- * @param {string} text
- */
-export function jsonHasComments(text) {
-  let inStr = false;
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    if (inStr) {
-      if (ch === '\\') i++;
-      else if (ch === '"') inStr = false;
-    } else if (ch === '"') {
-      inStr = true;
-    } else if (ch === '/' && (text[i + 1] === '/' || text[i + 1] === '*')) {
-      return true;
-    }
-  }
-  return false;
-}
+export { jsoncHasComments as jsonHasComments };
 
 /**
  * Parse a JSON (or JSONC, read-only) settings document. Empty text is an empty object.
@@ -36,7 +25,7 @@ export function jsonHasComments(text) {
 export function parseJsonSettings(text) {
   const src = String(text ?? '').replace(/^﻿/, '');
   if (!src.trim()) return { ok: true, obj: {}, hasComments: false };
-  const hasComments = jsonHasComments(src);
+  const hasComments = jsoncHasComments(src);
   let obj = null;
   if (hasComments) {
     obj = parseJsoncSafe(src);
@@ -103,19 +92,6 @@ export function setJsonPath(text, keyPath, value) {
 
 // ── TOML (Codex `[tui] status_line`) ─────────────────────────────────────────
 
-function stripTomlComment(line) {
-  let q = null;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    if (q) {
-      if (q === '"' && ch === '\\') i++;
-      else if (ch === q) q = null;
-    } else if (ch === '"' || ch === "'") q = ch;
-    else if (ch === '#') return line.slice(0, i);
-  }
-  return line;
-}
-
 /**
  * Find the end of a TOML array value that opens at `lines[idx][col] === '['`.
  * @returns {{ items: string[], endIdx: number, endCol: number } | null}
@@ -156,10 +132,8 @@ function scanTomlArray(lines, idx, col) {
 }
 
 function parseTomlHeader(line) {
-  const m = /^\s*(\[\[?)\s*([^\]]+?)\s*(\]\]?)\s*(?:#.*)?$/.exec(line);
-  if (!m) return null;
-  const segs = parseTomlKeySegments(m[2]);
-  return segs ? { segs, isArray: m[1] === '[[' } : null;
+  const parsed = parseTomlHeaderLine(line);
+  return parsed ? { segs: parsed.segments, isArray: parsed.isArrayTable } : null;
 }
 
 /**
@@ -187,7 +161,7 @@ export function inspectCodexTomlStatusline(text) {
       multi = advanceTomlMultilineState(line, multi);
       continue;
     }
-    const clean = stripTomlComment(line).trim();
+    const clean = stripTomlTrailingComment(line).trim();
     if (!clean) continue;
     if (clean.startsWith('[')) {
       const h = parseTomlHeader(line);
@@ -243,7 +217,7 @@ export function inspectCodexTomlStatusline(text) {
   return out;
 }
 
-const tomlString = (s) => JSON.stringify(String(s));
+const tomlString = (s) => formatTomlString(s);
 
 /**
  * Set `[tui] status_line` in a Codex config.toml, editing only that key.
@@ -296,17 +270,7 @@ const isBlankOrComment = (line) => {
   return !t || t.startsWith('#');
 };
 
-/** End index (exclusive) of the block owned by the key at `idx`. */
-function blockEnd(lines, idx) {
-  const keyIndent = indentOf(lines[idx]);
-  let end = idx + 1;
-  for (let i = idx + 1; i < lines.length; i++) {
-    if (isBlankOrComment(lines[i])) continue;
-    if (indentOf(lines[i]) <= keyIndent) break;
-    end = i + 1;
-  }
-  return end;
-}
+const blockEnd = findYamlBlockEnd;
 
 /** Find `key:` as a direct child of the block [from, to) at exactly `indent`. */
 function findYamlKey(lines, from, to, indent, key) {
@@ -331,9 +295,7 @@ function yamlInlineValue(line) {
 
 function parseYamlFlowList(value) {
   if (!value.startsWith('[') || !value.endsWith(']')) return null;
-  const inner = value.slice(1, -1).trim();
-  if (!inner) return [];
-  return inner.split(',').map((s) => stripYamlScalar(s.trim())).filter((s) => typeof s === 'string' && s.length > 0);
+  return parseYamlFlowArray(value);
 }
 
 /**

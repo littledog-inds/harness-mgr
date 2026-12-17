@@ -1,7 +1,7 @@
 // Doctor fixers: I/O bundles for the duplicate-paragraph and finding fixers (logic in doctor-fix-dup-paragraph.js and ../fix-*.js).
 // Split from src/doctor-fixers.js (#485). Zero runtime dependencies; shell: false everywhere.
 
-import { parseJsoncWithSpans } from '../../jsonc.js';
+import { parseJsoncWithSpans } from '../../parsers/jsonc.js';
 import { planText } from '../fix-text.js';
 import {
   MAX_FIX_TEXT_BYTES,

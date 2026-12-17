@@ -3,166 +3,28 @@
 import path from 'node:path';
 import { normalizeFsPath } from '../platform.js';
 import { realpathSafe } from '../fs-safe.js';
-import { advanceTomlMultilineState } from '../toml-scan.js';
-import { normalizeTransport } from '../ecosystem/mcp.js';
 import {
-  expandHomePath,
+  advanceTomlMultilineState,
+  parseTomlInlineStringTable as parseTomlInlineStringTableBase,
   parseTomlStringArray,
   parseTomlStringValue,
-  stripYamlScalar,
-} from '../ecosystem/shared.js';
+} from '../parsers/toml.js';
+import { parseYamlFlowStringArray, stripYamlScalar } from '../parsers/yaml.js';
+import { normalizeTransport } from '../ecosystem/mcp.js';
+import { expandHomePath } from '../ecosystem/shared.js';
 import { FORBIDDEN_ENV_KEYS, SAFE_ENV_KEY_RE } from './constants.js';
 
-/**
- * Parse a simple YAML inline flow sequence (`["a", 'b', c]`) safely.
- *
- * @param {string} rawValue
- * @returns {{ ok: boolean, items: string[] }}
- */
-export function parseYamlFlowStringArray(rawValue) {
-  const trimmed = String(rawValue || '').trim();
-  if (!trimmed.startsWith('[')) return { ok: false, items: [] };
-  let quote = null;
-  let closeIdx = -1;
-  for (let i = 1; i < trimmed.length; i++) {
-    const ch = trimmed[i];
-    if (quote) {
-      if (quote === '"' && ch === '\\' && i + 1 < trimmed.length) {
-        i++;
-        continue;
-      }
-      if (ch === quote) quote = null;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      continue;
-    }
-    if (ch === ']') {
-      closeIdx = i;
-      break;
-    }
-  }
-  if (closeIdx === -1) return { ok: false, items: [] };
-  const afterClose = trimmed.slice(closeIdx + 1).trim();
-  if (afterClose && !afterClose.startsWith('#')) return { ok: false, items: [] };
-  const inner = trimmed.slice(1, closeIdx).trim();
-  if (!inner) return { ok: true, items: [] };
-
-  /** @type {string[]} */
-  const items = [];
-  let cur = '';
-  let inQ = null;
-  for (let i = 0; i < inner.length; i++) {
-    const ch = inner[i];
-    if (inQ) {
-      if (inQ === '"' && ch === '\\' && i + 1 < inner.length) {
-        cur += ch + inner[++i];
-        continue;
-      }
-      if (ch === inQ) inQ = null;
-      cur += ch;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      inQ = ch;
-      cur += ch;
-      continue;
-    }
-    if (ch === ',') {
-      const scalar = stripYamlScalar(cur);
-      if (scalar === null) return { ok: false, items: [] };
-      items.push(scalar);
-      cur = '';
-      continue;
-    }
-    cur += ch;
-  }
-  if (inQ) return { ok: false, items: [] };
-  if (cur.trim()) {
-    const scalar = stripYamlScalar(cur);
-    if (scalar === null) return { ok: false, items: [] };
-    items.push(scalar);
-  }
-  return { ok: true, items };
-}
+export { parseYamlFlowStringArray };
 
 /**
- * Parse a single-line TOML inline table `{ key = "val", "X-Key" = 'val2' }` into a string record.
+ * Parse a single-line TOML inline table `{ key = "val", "X-Key" = 'val2' }` into a string record,
+ * filtering out forbidden prototype keys (`FORBIDDEN_ENV_KEYS`).
  *
  * @param {string} rhs
  * @returns {{ ok: boolean, map: Record<string, string> }}
  */
 export function parseTomlInlineStringTable(rhs) {
-  const trimmed = String(rhs || '').trim();
-  if (!trimmed.startsWith('{')) return { ok: false, map: {} };
-  let quote = null;
-  let closeIdx = -1;
-  for (let i = 1; i < trimmed.length; i++) {
-    const ch = trimmed[i];
-    if (quote) {
-      if (quote === '"' && ch === '\\' && i + 1 < trimmed.length) {
-        i++;
-        continue;
-      }
-      if (ch === quote) quote = null;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      continue;
-    }
-    if (ch === '}') {
-      closeIdx = i;
-      break;
-    }
-  }
-  if (closeIdx === -1) return { ok: false, map: {} };
-  const after = trimmed.slice(closeIdx + 1).trim();
-  if (after && !after.startsWith('#')) return { ok: false, map: {} };
-  const inner = trimmed.slice(1, closeIdx).trim();
-  /** @type {Record<string, string>} */
-  const map = {};
-  if (!inner) return { ok: true, map };
-
-  // Split top-level commas outside quotes
-  const pairs = [];
-  let start = 0;
-  let inQ = null;
-  for (let i = 0; i < inner.length; i++) {
-    const ch = inner[i];
-    if (inQ) {
-      if (inQ === '"' && ch === '\\' && i + 1 < inner.length) {
-        i++;
-        continue;
-      }
-      if (ch === inQ) inQ = null;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      inQ = ch;
-      continue;
-    }
-    if (ch === ',') {
-      pairs.push(inner.slice(start, i));
-      start = i + 1;
-    }
-  }
-  if (inQ) return { ok: false, map: {} };
-  pairs.push(inner.slice(start));
-
-  for (const rawPair of pairs) {
-    const pair = rawPair.trim();
-    if (!pair) continue;
-    const eqM = pair.match(/^(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_.-]+))\s*=\s*(.+)$/);
-    if (!eqM) return { ok: false, map: {} };
-    const key = eqM[1] ?? eqM[2] ?? eqM[3];
-    if (!key || FORBIDDEN_ENV_KEYS.has(key)) continue;
-    const val = parseTomlStringValue(eqM[4]);
-    if (val === null) return { ok: false, map: {} };
-    map[key] = val;
-  }
-  return { ok: true, map };
+  return parseTomlInlineStringTableBase(rhs, { forbiddenKeys: FORBIDDEN_ENV_KEYS });
 }
 
 /**

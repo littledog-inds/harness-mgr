@@ -4,7 +4,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { getCodexHome, normalizeFsPath } from '../platform.js';
 import { resolveWorkspaceCwd } from '../wsl-workspace.js';
-import { stripJsoncComments } from '../ecosystem.js';
+import { stripJsoncComments } from '../parsers/jsonc.js';
 import { resolveEnvOverrideDir, openAndReadNoFollowSingleFd, formatLimitBytes } from './helpers.js';
 import { MAX_CONFIG_VALIDATION_BYTES } from './constants.js';
 import { validateTomlSyntax } from './toml.js';

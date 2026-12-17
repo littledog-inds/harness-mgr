@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { IS_WIN, IS_WSL } from './platform.js';
-import { parseJsoncSafe } from './jsonc.js';
+import { parseJsoncSafe } from './parsers/jsonc.js';
 
 const HOME = os.homedir();
 const LOCAL_APPDATA = process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local');

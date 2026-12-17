@@ -10,7 +10,9 @@ import { classifyDirentSync } from '../dirent-kind.js';
 import { readFileBoundedSingleFd } from '../diff.js';
 import { isPathInsideDir, lstatSafe } from '../fs-safe.js';
 import { normalizeFsPath } from '../platform.js';
-import { MAX_ECO_READ_BYTES, hashTextNormalized, resolveLocalPathSafe, stripYamlScalar } from './shared.js';
+import { MAX_ECO_READ_BYTES, hashTextNormalized, resolveLocalPathSafe } from './shared.js';
+import { splitFrontmatter } from '../parsers/frontmatter.js';
+import { stripYamlScalar } from '../parsers/yaml.js';
 import { parseSkillFrontmatter } from './skill-frontmatter.js';
 import {
   codeSpanAt,
@@ -142,21 +144,14 @@ export function parseSkillDisclosure(text, fallbackName = 'unknown') {
     body: src,
     bodyStartLine: 1,
   };
-  const lines = src.split(/\r?\n/);
-  if (lines.length < 2 || lines[0].trim() !== '---') return out;
-  let endIdx = -1;
-  for (let i = 1; i < lines.length; i++) {
-    if (lines[i].trim() === '---') {
-      endIdx = i;
-      break;
-    }
-  }
-  if (endIdx === -1) return out;
+  const parts = splitFrontmatter(src, { allowEllipsisClose: false, allowLeadingIndent: true });
+  if (!parts.hasFrontmatter || parts.unclosed) return out;
   out.hasFrontmatter = true;
-  out.body = lines.slice(endIdx + 1).join('\n');
-  out.bodyStartLine = endIdx + 2;
-  for (let i = 1; i < endIdx; i++) {
-    const raw = lines[i];
+  out.body = parts.bodyLines.join('\n');
+  out.bodyStartLine = parts.bodyStartLine;
+  const fmLines = parts.fmLines;
+  for (let i = 0; i < fmLines.length; i++) {
+    const raw = fmLines[i];
     if (raw.length === 0 || raw[0] === ' ' || raw[0] === '\t' || raw[0] === '#') continue;
     const colon = raw.indexOf(':');
     if (colon <= 0) continue;
@@ -169,8 +164,8 @@ export function parseSkillDisclosure(text, fallbackName = 'unknown') {
     } else if (key === 'paths') {
       /** @type {string[]} */
       const blockItems = [];
-      for (let j = i + 1; j < endIdx; j++) {
-        const t = lines[j].trim();
+      for (let j = i + 1; j < fmLines.length; j++) {
+        const t = fmLines[j].trim();
         if (!t) continue;
         if (!t.startsWith('- ')) break;
         blockItems.push(t.slice(2));

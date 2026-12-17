@@ -14,23 +14,26 @@ import { readFileBoundedSingleFd } from './diff.js';
 import { redactSecretsText } from './redaction.js';
 import { captureSubprocess, captureSubprocessSync } from './subprocess.js';
 import {
-  advanceTomlMultilineState,
   isProtectedAuthFile,
   isRemoteOrWslUncPath,
   parsePathEnvDirs,
+  resolveLocalPathSafe,
+} from './ecosystem/shared.js';
+import { stripJsoncComments } from './parsers/jsonc.js';
+import {
+  advanceTomlMultilineState,
+  parseTomlHeaderLine,
   parseTomlKeySegments,
   parseTomlStringArray,
   parseTomlStringValue,
-  resolveLocalPathSafe,
-  stripJsoncComments,
-} from './ecosystem/shared.js';
+} from './parsers/toml.js';
+import { parseMdcFrontmatter } from './parsers/frontmatter.js';
 import {
   MAX_BUDGET_IMPORT_HOPS,
   auditRulesBudget,
   collectBoundedRuleDirFiles,
   countRuleLines,
   extractMarkdownAtImports,
-  parseMdcFrontmatter,
 } from './ecosystem/rules.js';
 import { dividerLine, wrapIndentedText } from './cli/layout.js';
 import {
@@ -1361,54 +1364,6 @@ function validateProjectJson(raw, isJsonc) {
     const { errorLine, errorMessage } = sanitizeJsonParseError(err, toParse);
     return { valid: false, parsed: null, errorLine, errorMessage };
   }
-}
-
-/**
- * Strip a trailing `# comment` outside quotes from a TOML line.
- *
- * @param {string} line
- * @returns {string}
- */
-function stripTomlTrailingComment(line) {
-  let inStr = '';
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    if (inStr) {
-      if (inStr === '"' && ch === '\\' && i + 1 < line.length) {
-        i++;
-        continue;
-      }
-      if (ch === inStr) inStr = '';
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      inStr = ch;
-      continue;
-    }
-    if (ch === '#') return line.slice(0, i);
-  }
-  return line;
-}
-
-/**
- * Parse a TOML `[table]` or `[[array_table]]` header line into its key segments.
- *
- * @param {string} trimmedLine
- * @returns {{ isArrayTable: boolean, segments: string[] } | null}
- */
-function parseTomlHeaderLine(trimmedLine) {
-  const noComment = stripTomlTrailingComment(trimmedLine).trim();
-  if (noComment.startsWith('[[')) {
-    if (!noComment.endsWith(']]') || noComment.length < 5) return null;
-    const segments = parseTomlKeySegments(noComment.slice(2, -2));
-    return segments ? { isArrayTable: true, segments } : null;
-  }
-  if (noComment.startsWith('[')) {
-    if (!noComment.endsWith(']') || noComment.length < 3) return null;
-    const segments = parseTomlKeySegments(noComment.slice(1, -1));
-    return segments ? { isArrayTable: false, segments } : null;
-  }
-  return null;
 }
 
 /**
