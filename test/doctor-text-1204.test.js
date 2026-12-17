@@ -106,3 +106,32 @@ test('#1204 only the exact records shown by specialized sections leave the fallb
   assert.doesNotMatch(text, /Covered/);
   assert.doesNotMatch(render({ items: [] }), /\[OTHER\]|\[SKILLS\]/);
 });
+
+test('#1204 --live prints each probe once and keeps unmatched findings in the fallback', () => {
+  const mcpServers = ['error', 'timeout', 'skipped'].map((status) => ({
+    status, name: `probe-${status}`, harnessId: 'demo', configPath: 'demo.json',
+    skippedReason: status === 'skipped' ? 'workspace-opt-in-required' : null,
+  }));
+  const auth = [{
+    harnessId: 'demo', installed: true, tokenStatus: 'expired', cliStatus: 'timeout',
+    conflicts: [{ envVar: 'EXAMPLE', message: 'Source conflict' }],
+  }];
+  const items = [
+    ...mcpServers.map(({ status, name }) => ({
+      kind: `mcp-live-${status}`, key: `mcp-live-${status}:demo:${name}:demo.json:project`, title: name,
+    })),
+    { kind: 'live-auth-expired', harness: 'demo', title: 'Already shown' },
+    { kind: 'live-auth-status', harness: 'demo', title: 'Already shown' },
+    { kind: 'live-auth-conflict', harness: 'demo', envVar: 'EXAMPLE', title: 'Already shown' },
+    { kind: 'live-auth-expired', harness: 'other', title: 'Missing auth row' },
+    { kind: 'mcp-live-error', key: 'mcp-live-error:demo:other:demo.json:', title: 'Missing MCP row' },
+    { kind: 'mcp-context-cost', harness: 'demo', title: 'Exceeded threshold' },
+  ];
+  const text = render({ items, liveProbes: { enabled: true, mcpServers, auth } });
+  for (const { name } of mcpServers) assert.equal(text.split(name).length - 1, 1);
+  assert.match(text, /expired.*cli:timeout/);
+  assert.match(text, /Source conflict/);
+  assert.doesNotMatch(text, /Already shown/);
+  const fallback = text.split('[OTHER]')[1];
+  for (const title of ['Missing auth row', 'Missing MCP row', 'Exceeded threshold']) assert.ok(fallback.includes(title));
+});

@@ -1001,13 +1001,8 @@ function printEcosystemFindings(diagnostics, output) {
   }
 
   // Expanded diagnostics: broken, CRLF, hygiene & duplicate hooks
-  const hookDiagItems = (diagnostics.items || []).filter(
-    (it) =>
-      it.kind === 'hook-broken' ||
-      it.kind === 'statusline-broken' ||
-      it.kind === 'hook-crlf' ||
-      it.kind === 'hook-hygiene' ||
-      it.kind === 'hook-duplicate'
+  const hookDiagItems = (diagnostics.items || []).filter((it) =>
+    ['hook-broken', 'statusline-broken', 'hook-crlf', 'hook-hygiene', 'hook-duplicate'].includes(it.kind)
   );
   if (hookDiagItems.length > 0) {
     const activeHookCnt = hookDiagItems.filter((it) => it.severity !== 'info').length;
@@ -1402,6 +1397,7 @@ function printLiveProbes(diagnostics, output) {
       logWrapped(`${statusStyled}${metrics}${detailTail}`, {
         prefix: `${c.bold(cleanSingleLine(s.name || 'mcp'))} (${cleanSingleLine(s.harnessId || s.source || 'mcp')}${scopeTag}): `,
       });
+      output.markLiveMcp(s);
       if (s.configPath) {
         logPath('Config:', s.configPath);
       }
@@ -1452,6 +1448,7 @@ function printLiveProbes(diagnostics, output) {
       logWrapped(parts.join(' · '), {
         prefix: `${c.bold(cleanSingleLine(a.name || a.harnessId || 'harness'))}: `,
       });
+      output.markLiveAuth(a);
       if (a.authPath) {
         logPath('Auth:  ', a.authPath);
       }

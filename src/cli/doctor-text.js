@@ -49,6 +49,31 @@ export function createDoctorText(items) {
   }
   const markSource = (kind, source) => remaining.delete(bySource.get(source)?.get(kind));
 
+  // Live rows carry public probe data rather than a reference to the diagnostic.
+  // Match only the status actually printed. A tool count alone does not explain
+  // an mcp-context-cost threshold violation, so keep that finding for [OTHER].
+  const markLiveMcp = (server) => {
+    if (!['error', 'timeout', 'skipped'].includes(server.status)) return;
+    if (server.status === 'skipped' && server.skippedReason !== 'workspace-opt-in-required') return;
+    const kind = `mcp-live-${server.status}`;
+    // The final component of the probe key is the private project path.
+    const prefix = `${kind}:${server.harnessId}:${server.name}:${server.configPath || ''}:`;
+    for (const it of remaining) {
+      if (it.kind === kind && it.key?.startsWith(prefix)) {
+        remaining.delete(it);
+        break;
+      }
+    }
+  };
+  const markLiveAuth = (auth) => {
+    for (const it of remaining) {
+      if (it.harness !== auth.harnessId) continue;
+      if (it.kind === 'live-auth-expired' && ['expired', 'expiring-soon', 'unreadable'].includes(auth.tokenStatus)) remaining.delete(it);
+      if (it.kind === 'live-auth-status' && ['unauthenticated', 'timeout', 'error'].includes(auth.cliStatus)) remaining.delete(it);
+      if (it.kind === 'live-auth-conflict' && auth.conflicts?.some((cf) => cf.envVar === it.envVar)) remaining.delete(it);
+    }
+  };
+
   /** @param {string} label @param {any[]} findings */
   const logFindings = (label, findings) => {
     if (!findings.length) return 0;
@@ -76,7 +101,7 @@ export function createDoctorText(items) {
     return actionable;
   };
 
-  return { cols, detailIndent, subIndent, logWrapped, logPath, logGuidance, finishFinding, markSource, remaining, logFindings };
+  return { cols, detailIndent, subIndent, logWrapped, logPath, logGuidance, finishFinding, markSource, markLiveMcp, markLiveAuth, remaining, logFindings };
 }
 
 function safeText(value) {
