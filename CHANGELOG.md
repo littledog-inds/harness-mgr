@@ -7,11 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [2.16.1] - 2026-12-16
-First published `v2.16.x` release, delivering all `v2.16.0` features plus a Windows Node 20 directory-junction detection fix (`v2.16.0` was tagged but halted before publishing when the Windows Node 20 pre-publish gate caught that bug).
+## [2.16.2] - 2026-12-17
+First published `v2.16.x` release, superseding unpublished tags `v2.16.0` and `v2.16.1` (both halted cleanly before publishing at the Node 20/22 pre-publish compatibility gate) and shipping the full `v2.16` feature set plus the Windows Node 20 directory-junction fix and Node 20/22 release-gate test fixes.
 
 > [!NOTE]
-> `v2.16.0` was never published to npm, GitHub Releases, Homebrew, or WinGet. Upgrade directly to `v2.16.1` for the full `v2.16` feature set listed under `[2.16.0]` below.
+> `v2.16.0` and `v2.16.1` were never published to npm, GitHub Releases, Homebrew, or WinGet. Upgrade directly to `v2.16.2` for the full feature set in the [`[2.16.0]` release highlights](https://github.com/littledog-inds/harness-mgr/blob/main/CHANGELOG.md#2160---2026-12-16) and the Windows Node 20 junction fix in `[2.16.1]` below.
+
+### Highlights
+- **Full `v2.16` release on Node 20 and 22:** Ships every feature from [`[2.16.0]`](https://github.com/littledog-inds/harness-mgr/blob/main/CHANGELOG.md#2160---2026-12-16) (Backup Time Machine with `hm undo` and encrypted offsite remotes, `hm setup`, live post-fix Doctor verification, CycloneDX 1.6 `hm sbom`, `hm repro`, and `hm remote compare`) plus the Windows Node 20 directory-junction fix (#1166) and Node 20/22 release-gate test fixes (#1174).
+
+### Fixed
+- Detected Windows directory junctions via `lstat` on Node 20 across backup, skill-size, drift-store, and repro walkers (carried from unpublished `v2.16.1`, #1166).
+
+### Internal
+- Normalized Windows Node 20 junction `readlink` assertions, switched upstream harness acceptance sandbox cleanup to async retrying removal on Node 22 (`ENOTEMPTY`/`EBUSY`/`EPERM`), and replaced fixed key-timing sleeps with settled-state polling in TUI modal parity tests (#1174).
+
+## [2.16.1] - 2026-12-16
+Unpublished `v2.16.x` tag (superseded by `v2.16.2`), which added the Windows Node 20 directory-junction detection fix on top of `v2.16.0` before halting cleanly at the Node 20/22 pre-publish compatibility gate.
+
+> [!NOTE]
+> `v2.16.0` and `v2.16.1` were never published to npm, GitHub Releases, Homebrew, or WinGet. Upgrade directly to `v2.16.2`.
 
 ### Highlights
 - **Windows Node 20 directory-junction detection:** Added `lstat`-backed dirent classification in backup, skill-size, drift, and repro walkers so Windows directory junctions are skipped safely on Node 20, where `dirent.isSymbolicLink()` returns `false` (#1166).
@@ -709,7 +724,8 @@ This release completes the rename to `harness-mgr`, adds zero-dependency local C
 ### Security
 - Enforced `shell: false` execution, safe `cmd.exe` batch shim quoting, symlink-safe cache pruning, URL credential redaction, protected auth file previews, and Codex CLI adversarial pre-commit review (`scripts/adversarial-review.mjs`).
 
-[Unreleased]: https://github.com/littledog-inds/harness-mgr/compare/v2.16.1...HEAD
+[Unreleased]: https://github.com/littledog-inds/harness-mgr/compare/v2.16.2...HEAD
+[2.16.2]: https://github.com/littledog-inds/harness-mgr/compare/v2.16.1...v2.16.2
 [2.16.1]: https://github.com/littledog-inds/harness-mgr/compare/v2.16.0...v2.16.1
 [2.16.0]: https://github.com/littledog-inds/harness-mgr/compare/v2.15.0...v2.16.0
 [2.15.0]: https://github.com/littledog-inds/harness-mgr/compare/v2.14.1...v2.15.0
