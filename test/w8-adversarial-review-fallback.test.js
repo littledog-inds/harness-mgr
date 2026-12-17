@@ -1966,6 +1966,11 @@ for (const error of ['RESOURCE_EXHAUSTED', 'HTTP 429', 'Unauthenticated: run agy
 }
 
 test('#1243: agy blocks conflicting findings, even when a limit is mentioned', () => {
+  for (const bullet of ['- [P0] defect', '- [P1] defect', '- **[P2]** defect']) {
+    const stdout = '@@ -1,3 +1,3 @@\n' + bullet + '\nVERDICT: PASS\n';
+    assert.equal(didReviewPass({ code: 0, stdout }, 'agy'), false, bullet);
+    assert.equal(didReviewPass({ code: 0, stdout: '```diff\n@@ -1,3 +1,3 @@\n' + bullet + '\n```\nVERDICT: PASS\n' }, 'agy'), true);
+  }
   for (const excerpt of ['```text\n- [P1] example\n```', '    [P2] example', '> [P0] example', '@@ -1 +1 @@\n - [P1] example']) {
     assert.equal(didReviewPass({ code: 0, stdout: excerpt + '\n\nVERDICT: PASS\n' }, 'agy'), true, excerpt);
   }
@@ -1983,6 +1988,9 @@ test('#1243: agy blocks conflicting findings, even when a limit is mentioned', (
     assert.equal(detectReviewerFallbackReason({ code: 1, stderr: 'HTTP 429', [flag]: true }, 'agy'), null);
   }
   assert.equal(detectCodexFallbackReason({ code: 1, stderr: 'HTTP 429', stderrTruncated: true }, { isPreCommit: true }), 'HTTP 429');
+  const tail = { code: 1, stderr: "const sample = 'HTTP 429';\nprocess died", stderrTruncated: true };
+  assert.equal(detectCodexFallbackReason(tail, { isPreCommit: true }), null);
+  assert.equal(detectCodexFallbackReason({ ...tail, stderr: tail.stderr + '\nERROR: quota exceeded' }, { isPreCommit: true }), 'quota exceeded');
 });
 
 test('#1243: verdict-less prose about auth or quotas is not a provider diagnostic', (t) => {
