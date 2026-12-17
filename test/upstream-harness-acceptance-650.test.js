@@ -20,7 +20,7 @@ import {
   vettedPostinstall,
 } from '../scripts/lib/upstream-acceptance-core.mjs';
 import { rmTemp } from './helpers/rm-temp.js';
-import { mcpSectionDigest } from '../scripts/upstream-harness-acceptance.mjs';
+import { mcpSectionDigest, removeSandboxDir } from '../scripts/upstream-harness-acceptance.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (...parts) => fs.readFileSync(path.join(REPO_ROOT, ...parts), 'utf8');
@@ -478,4 +478,83 @@ test('#650: hermetic run passes when every harness lists what hm wrote, and fail
   assert.equal(only.code, 0, only.stdout + only.stderr);
   assert.deepEqual(JSON.parse(fs.readFileSync(report, 'utf8')).harnesses.map((h) => h.id), ['gemini']);
   assert.ok(!only.stdout.includes('codex'));
+});
+
+test('#1174: removeSandboxDir retries async rm with backoff on ENOTEMPTY/EBUSY/EPERM/EMFILE/ENFILE and rethrows terminal errors', async (t) => {
+  // 1. Retries transient ENOTEMPTY, EBUSY, EPERM, EMFILE, ENFILE with capped exponential backoff
+  const calls = [];
+  const sleeps = [];
+  const codes = ['ENOTEMPTY', 'EBUSY', 'EPERM', 'EMFILE', 'ENFILE'];
+  await removeSandboxDir('/tmp/fake-sb', {
+    maxAttempts: 7,
+    baseDelayMs: 20,
+    maxDelayMs: 50,
+    sleep: async (ms) => {
+      sleeps.push(ms);
+    },
+    rm: async (dir, opts) => {
+      calls.push({ dir, opts });
+      const idx = calls.length - 1;
+      if (idx < codes.length) {
+        const err = new Error(codes[idx]);
+        err.code = codes[idx];
+        throw err;
+      }
+    },
+  });
+  assert.equal(calls.length, 6);
+  assert.deepEqual(calls[0].opts, { recursive: true, force: true });
+  assert.deepEqual(sleeps, [20, 40, 50, 50, 50]);
+
+  // 2. Non-retryable error fails immediately without sleeping
+  const nonRetrySleeps = [];
+  await assert.rejects(
+    () =>
+      removeSandboxDir('/tmp/fake-sb', {
+        sleep: async (ms) => {
+          nonRetrySleeps.push(ms);
+        },
+        rm: async () => {
+          const err = new Error('EACCES');
+          err.code = 'EACCES';
+          throw err;
+        },
+      }),
+    (err) => err?.code === 'EACCES'
+  );
+  assert.deepEqual(nonRetrySleeps, []);
+
+  // 3. Exhausting maxAttempts rethrows the final ENOTEMPTY error
+  let exhaustedCalls = 0;
+  const exhaustedSleeps = [];
+  await assert.rejects(
+    () =>
+      removeSandboxDir('/tmp/fake-sb', {
+        maxAttempts: 3,
+        baseDelayMs: 10,
+        maxDelayMs: 100,
+        sleep: async (ms) => {
+          exhaustedSleeps.push(ms);
+        },
+        rm: async () => {
+          exhaustedCalls += 1;
+          const err = new Error('ENOTEMPTY');
+          err.code = 'ENOTEMPTY';
+          throw err;
+        },
+      }),
+    (err) => err?.code === 'ENOTEMPTY'
+  );
+  assert.equal(exhaustedCalls, 3);
+  assert.deepEqual(exhaustedSleeps, [10, 20]);
+
+  // 4. Real filesystem removal of nested temp directory and idempotency on missing path
+  const dir = tmp('hm-1174-rm-');
+  t.after(() => rmTemp(dir));
+  const nested = path.join(dir, 'a', 'b');
+  fs.mkdirSync(nested, { recursive: true });
+  fs.writeFileSync(path.join(nested, 'file.txt'), 'ok', 'utf8');
+  await removeSandboxDir(dir);
+  assert.equal(fs.existsSync(dir), false);
+  await removeSandboxDir(dir);
 });

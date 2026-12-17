@@ -88,14 +88,33 @@ function flush(ms = 20) {
   return new Promise((r) => setTimeout(r, ms));
 }
 
+async function waitFor(predicate, timeoutMs = 1500, stepMs = 10) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return true;
+    await flush(stepMs);
+  }
+  return Boolean(predicate());
+}
+
 async function sendKey(stdin, data, waitMs = 20) {
   stdin.write(data);
   await flush(waitMs);
 }
 
+async function sendKeyAndWait(stdin, data, predicate, timeoutMs = 1500) {
+  stdin.write(data);
+  await waitFor(predicate, timeoutMs);
+}
+
 async function sendSgrMouse(stdin, btn, col, row, waitMs = 20) {
   stdin.write(`\x1b[<${btn};${col};${row}M`);
   await flush(waitMs);
+}
+
+async function sendSgrMouseAndWait(stdin, btn, col, row, predicate, timeoutMs = 1500) {
+  stdin.write(`\x1b[<${btn};${col};${row}M`);
+  await waitFor(predicate, timeoutMs);
 }
 
 function makeRichState(overrides = {}) {
@@ -500,6 +519,7 @@ test('#262 interactive keybinding & mouse parity: PgUp/PgDn, strict lowercase c 
   });
 
   try {
+    await ctl.waitForBackgroundHydration?.();
     await flush(40);
 
     // 1. actionMenu PgUp / PgDn
@@ -509,9 +529,9 @@ test('#262 interactive keybinding & mouse parity: PgUp/PgDn, strict lowercase c 
       selected: 0,
     };
     ctl.render();
-    await sendKey(tty.stdin, '\x1b[6~'); // PgDn
+    await sendKeyAndWait(tty.stdin, '\x1b[6~', () => ctl.state.actionMenu?.selected === 6); // PgDn
     assert.equal(ctl.state.actionMenu.selected, 6);
-    await sendKey(tty.stdin, '\x1b[5~'); // PgUp
+    await sendKeyAndWait(tty.stdin, '\x1b[5~', () => ctl.state.actionMenu?.selected === 0); // PgUp
     assert.equal(ctl.state.actionMenu.selected, 0);
     ctl.state.actionMenu = null;
 
@@ -526,18 +546,18 @@ test('#262 interactive keybinding & mouse parity: PgUp/PgDn, strict lowercase c 
     const entries = Array.from({ length: 12 }, (_, i) => ({ path: `/tmp/f${i + 1}.json`, sizeBytes: 100 }));
     ctl.state.backupModal = createBackupModalState({ snapshots: snaps });
     ctl.render();
-    await sendKey(tty.stdin, '\x1b[6~'); // PgDn in snapshots
+    await sendKeyAndWait(tty.stdin, '\x1b[6~', () => ctl.state.backupModal?.selectedSnap === 6); // PgDn in snapshots
     assert.equal(ctl.state.backupModal.selectedSnap, 6);
-    await sendKey(tty.stdin, '\x1b[5~'); // PgUp in snapshots
+    await sendKeyAndWait(tty.stdin, '\x1b[5~', () => ctl.state.backupModal?.selectedSnap === 0); // PgUp in snapshots
     assert.equal(ctl.state.backupModal.selectedSnap, 0);
 
     // Switch to files view, test PgDn/PgUp + Left arrow back
     ctl.state.backupModal.view = 'files';
     ctl.state.backupModal.activeSnapshot = { ...snaps[0], entries };
     ctl.render();
-    await sendKey(tty.stdin, '\x1b[6~'); // PgDn in files
+    await sendKeyAndWait(tty.stdin, '\x1b[6~', () => ctl.state.backupModal?.selectedFile === 6); // PgDn in files
     assert.equal(ctl.state.backupModal.selectedFile, 6);
-    await sendKey(tty.stdin, '\x1b[5~'); // PgUp in files
+    await sendKeyAndWait(tty.stdin, '\x1b[5~', () => ctl.state.backupModal?.selectedFile === 0); // PgUp in files
     assert.equal(ctl.state.backupModal.selectedFile, 0);
 
     // Switch to diff view, test strict lowercase c copy (redacts secrets, uppercase C ignored), then \x7f -> files, then \x1b[D (left arrow) -> snapshots
@@ -547,17 +567,17 @@ test('#262 interactive keybinding & mouse parity: PgUp/PgDn, strict lowercase c 
     ctl.state.backupModal.diffLines = [`-token=${fakeSecret}`, '+token=clean'];
     ctl.render();
     copied.length = 0;
-    await sendKey(tty.stdin, 'C');
+    await sendKey(tty.stdin, 'C', 40);
     assert.equal(copied.length, 0, 'Uppercase C in backupModal diff must not trigger lowercase [c] copy');
-    await sendKey(tty.stdin, 'c');
+    await sendKeyAndWait(tty.stdin, 'c', () => copied.length === 1);
     assert.equal(copied.length, 1, 'Lowercase c in backupModal diff must copy diff');
     assert.ok(!copied[0].includes(fakeSecret), 'Copied backup diff must redact secrets');
-    await sendKey(tty.stdin, '\x7f'); // DEL -> back to files
+    await sendKeyAndWait(tty.stdin, '\x7f', () => ctl.state.backupModal?.view === 'files'); // DEL -> back to files
     assert.equal(ctl.state.backupModal.view, 'files');
     ctl.state.backupModal.view = 'diff';
-    await sendKey(tty.stdin, '\b'); // BS -> back to files
+    await sendKeyAndWait(tty.stdin, '\b', () => ctl.state.backupModal?.view === 'files'); // BS -> back to files
     assert.equal(ctl.state.backupModal.view, 'files');
-    await sendKey(tty.stdin, '\x1b[D'); // Left arrow -> back to snapshots
+    await sendKeyAndWait(tty.stdin, '\x1b[D', () => ctl.state.backupModal?.view === 'snapshots'); // Left arrow -> back to snapshots
     assert.equal(ctl.state.backupModal.view, 'snapshots');
     ctl.state.backupModal = null;
 
@@ -565,36 +585,36 @@ test('#262 interactive keybinding & mouse parity: PgUp/PgDn, strict lowercase c 
     ctl.state.textModal = { title: 'Notes', lines: ['Hello text modal'], scrollOffset: 0 };
     ctl.render();
     copied.length = 0;
-    await sendKey(tty.stdin, 'C');
+    await sendKey(tty.stdin, 'C', 40);
     assert.equal(copied.length, 0, 'Uppercase C must not copy in textModal');
-    await sendKey(tty.stdin, 'c');
+    await sendKeyAndWait(tty.stdin, 'c', () => copied.length === 1);
     assert.equal(copied.length, 1, 'Lowercase c must copy in textModal');
     ctl.state.textModal = null;
 
     ctl.state.diffModal = { title: 'Diff', leftLabel: 'L', rightLabel: 'R', diffResult: { ok: true, ...computeLineDiff('a\n', 'b\n') }, scrollOffset: 0 };
     ctl.render();
     copied.length = 0;
-    await sendKey(tty.stdin, 'C');
+    await sendKey(tty.stdin, 'C', 40);
     assert.equal(copied.length, 0, 'Uppercase C must not copy in diffModal');
-    await sendKey(tty.stdin, 'c');
+    await sendKeyAndWait(tty.stdin, 'c', () => copied.length === 1);
     assert.equal(copied.length, 1, 'Lowercase c must copy in diffModal');
     ctl.state.diffModal = null;
 
     ctl.state.modal = { title: 'Log', running: false, done: true, ok: true, lines: ['log output line'] };
     ctl.render();
     copied.length = 0;
-    await sendKey(tty.stdin, 'C');
+    await sendKey(tty.stdin, 'C', 40);
     assert.equal(copied.length, 0, 'Uppercase C must not copy in logModal');
-    await sendKey(tty.stdin, 'c');
+    await sendKeyAndWait(tty.stdin, 'c', () => copied.length === 1);
     assert.equal(copied.length, 1, 'Lowercase c must copy in logModal');
     ctl.state.modal = null;
 
     ctl.state.detailPopup = { scroll: 0 };
     ctl.render();
     copied.length = 0;
-    await sendKey(tty.stdin, 'C');
+    await sendKey(tty.stdin, 'C', 40);
     assert.equal(copied.length, 0, 'Uppercase C must not copy in detailPopup');
-    await sendKey(tty.stdin, 'c');
+    await sendKeyAndWait(tty.stdin, 'c', () => copied.length === 1);
     assert.equal(copied.length, 1, 'Lowercase c must copy in detailPopup');
     ctl.state.detailPopup = null;
 
@@ -603,18 +623,18 @@ test('#262 interactive keybinding & mouse parity: PgUp/PgDn, strict lowercase c 
     ctl.render();
     const hb = ctl.getLastHitMap().helpBounds;
     assert.ok(hb, 'helpBounds must be populated when showHelp is active');
-    await sendSgrMouse(tty.stdin, 0, Math.floor((hb.startCol + hb.endCol) / 2), Math.floor((hb.startRow + hb.endRow) / 2));
+    await sendSgrMouse(tty.stdin, 0, Math.floor((hb.startCol + hb.endCol) / 2), Math.floor((hb.startRow + hb.endRow) / 2), 40);
     assert.equal(ctl.state.showHelp, true, 'Clicking INSIDE help overlay must NOT close it');
-    await sendSgrMouse(tty.stdin, 0, 1, 1);
+    await sendSgrMouseAndWait(tty.stdin, 0, 1, 1, () => ctl.state.showHelp === false);
     assert.equal(ctl.state.showHelp, false, 'Clicking OUTSIDE help overlay must close it');
 
     ctl.state.psModal = true;
     ctl.render();
     const pb = ctl.getLastHitMap().psBounds;
     assert.ok(pb, 'psBounds must be populated when psModal is active');
-    await sendSgrMouse(tty.stdin, 0, Math.floor((pb.startCol + pb.endCol) / 2), Math.floor((pb.startRow + pb.endRow) / 2));
+    await sendSgrMouse(tty.stdin, 0, Math.floor((pb.startCol + pb.endCol) / 2), Math.floor((pb.startRow + pb.endRow) / 2), 40);
     assert.equal(ctl.state.psModal, true, 'Clicking INSIDE psModal must NOT close it');
-    await sendSgrMouse(tty.stdin, 0, 1, 1);
+    await sendSgrMouseAndWait(tty.stdin, 0, 1, 1, () => ctl.state.psModal === false);
     assert.equal(ctl.state.psModal, false, 'Clicking OUTSIDE psModal must close it');
 
     // 5. settingsModal: left-pane wheel scrolling in two-pane mode, confirm-reset button clicks, and narrow category pill clicks
@@ -624,9 +644,9 @@ test('#262 interactive keybinding & mouse parity: PgUp/PgDn, strict lowercase c 
     ctl.render();
     const lp = ctl.getLastHitMap().settingsLeftPaneBounds;
     assert.ok(lp, 'settingsLeftPaneBounds must be populated in two-pane mode');
-    await sendSgrMouse(tty.stdin, 65, lp.startCol + 1, lp.startRow + 1); // wheel down over left category pane
+    await sendSgrMouseAndWait(tty.stdin, 65, lp.startCol + 1, lp.startRow + 1, () => ctl.state.settingsModal?.categoryIdx === 1); // wheel down over left category pane
     assert.equal(ctl.state.settingsModal.categoryIdx, 1, 'Wheel down over left pane must advance category even when items pane is focused');
-    await sendSgrMouse(tty.stdin, 64, lp.startCol + 1, lp.startRow + 1); // wheel up over left category pane
+    await sendSgrMouseAndWait(tty.stdin, 64, lp.startCol + 1, lp.startRow + 1, () => ctl.state.settingsModal?.categoryIdx === 0); // wheel up over left category pane
     assert.equal(ctl.state.settingsModal.categoryIdx, 0, 'Wheel up over left pane must move category back');
 
     // confirm-reset clicks: Cancel button first, then Yes button
@@ -634,14 +654,20 @@ test('#262 interactive keybinding & mouse parity: PgUp/PgDn, strict lowercase c 
     ctl.render();
     const cb1 = ctl.getLastHitMap().settingsConfirmBtns;
     assert.ok(cb1, 'settingsConfirmBtns must be populated in confirm-reset mode');
-    await sendSgrMouse(tty.stdin, 0, cb1.noStart + 1, cb1.row);
+    await sendSgrMouseAndWait(tty.stdin, 0, cb1.noStart + 1, cb1.row, () => ctl.state.settingsModal?.mode === 'main');
     assert.equal(ctl.state.settingsModal.mode, 'main', 'Clicking Cancel in confirm-reset must return to main');
     assert.equal(resetAllCalled, 0);
 
     ctl.state.settingsModal.mode = 'confirm-reset';
     ctl.render();
     const cb2 = ctl.getLastHitMap().settingsConfirmBtns;
-    await sendSgrMouse(tty.stdin, 0, cb2.yesStart + 1, cb2.row);
+    await sendSgrMouseAndWait(
+      tty.stdin,
+      0,
+      cb2.yesStart + 1,
+      cb2.row,
+      () => ctl.state.settingsModal?.mode === 'main' && resetAllCalled === 1
+    );
     assert.equal(ctl.state.settingsModal.mode, 'main', 'Clicking Reset in confirm-reset must return to main');
     assert.equal(resetAllCalled, 1, 'Clicking Reset button must invoke replaceConfigSafe');
 
@@ -649,13 +675,18 @@ test('#262 interactive keybinding & mouse parity: PgUp/PgDn, strict lowercase c 
     tty.stdout.columns = 64;
     tty.stdout.rows = 22;
     tty.stdout.emit('resize');
-    await flush(30);
+    const narrowReady = await waitFor(() => {
+      ctl.render();
+      const hm = ctl.getLastHitMap();
+      return !hm.settingsLeftPaneBounds && (hm.settingsCategories || []).length === SETTINGS_CATEGORIES.length;
+    });
+    assert.equal(narrowReady, true, 'Narrow viewport resize must switch Preferences to pill layout');
     ctl.state.settingsModal.categoryIdx = 0;
     ctl.render();
     const narrowCats = ctl.getLastHitMap().settingsCategories;
     assert.equal(narrowCats.length, SETTINGS_CATEGORIES.length, 'Narrow Preferences must populate hitMap.settingsCategories for all pills');
     const lookPill = narrowCats[2];
-    await sendSgrMouse(tty.stdin, 0, lookPill.startCol + 1, lookPill.rowStart);
+    await sendSgrMouseAndWait(tty.stdin, 0, lookPill.startCol + 1, lookPill.rowStart, () => ctl.state.settingsModal?.categoryIdx === 2);
     assert.equal(ctl.state.settingsModal.categoryIdx, 2, 'Clicking narrow category pill must switch active category');
   } finally {
     await sendKey(tty.stdin, '\x03', 10);

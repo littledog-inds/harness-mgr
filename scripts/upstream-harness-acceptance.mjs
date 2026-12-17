@@ -157,6 +157,7 @@ function createSandbox({ rootParent, ids }) {
 
 const transcript = [];
 const liveChildren = new Set();
+let shuttingDown = false;
 
 function killTree(child) {
   if (!child?.pid) return;
@@ -194,6 +195,10 @@ function run(command, args, { env, cwd, timeoutMs, record = false }) {
       } catch {}
       resolve({ code, stdout, stderr, timedOut, json: parsed });
     };
+    if (shuttingDown) {
+      done(-1, 'aborted during shutdown');
+      return;
+    }
     try {
       child = spawn(command, args, { cwd, env, shell: false, windowsHide: true, detached: !IS_WIN });
     } catch (err) {
@@ -361,8 +366,54 @@ function hostFingerprint() {
   );
 }
 
+const CLEANUP_RETRY_CODES = new Set(['ENOTEMPTY', 'EBUSY', 'EPERM', 'EMFILE', 'ENFILE']);
+const CLEANUP_MAX_ATTEMPTS = 8;
+const CLEANUP_BASE_DELAY_MS = 50;
+const CLEANUP_MAX_DELAY_MS = 1000;
+
+/**
+ * Remove a sandbox directory asynchronously, yielding the event loop with exponential backoff
+ * on transient `ENOTEMPTY`/`EBUSY`/`EPERM` contention after child process teardown.
+ *
+ * @param {string} dirPath
+ * @param {{
+ *   rm?: typeof fs.promises.rm,
+ *   sleep?: (ms: number) => Promise<void>,
+ *   maxAttempts?: number,
+ *   baseDelayMs?: number,
+ *   maxDelayMs?: number,
+ * }} [options]
+ */
+export async function removeSandboxDir(
+  dirPath,
+  {
+    rm = fs.promises.rm,
+    sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    maxAttempts = CLEANUP_MAX_ATTEMPTS,
+    baseDelayMs = CLEANUP_BASE_DELAY_MS,
+    maxDelayMs = CLEANUP_MAX_DELAY_MS,
+  } = {}
+) {
+  const attempts = Math.max(1, Math.trunc(Number(maxAttempts) || CLEANUP_MAX_ATTEMPTS));
+  let attempt = 0;
+  while (true) {
+    try {
+      await rm(dirPath, { recursive: true, force: true });
+      return;
+    } catch (err) {
+      attempt += 1;
+      if (!CLEANUP_RETRY_CODES.has(err?.code) || attempt >= attempts) {
+        throw err;
+      }
+      const delayMs = Math.min(maxDelayMs, baseDelayMs * 2 ** (attempt - 1));
+      await sleep(delayMs);
+    }
+  }
+}
+
 export async function runAcceptanceSuite(opts) {
   transcript.length = 0;
+  shuttingDown = false;
   deadline = Date.now() + SUITE_BUDGET_MS;
   const results = [];
   const check = (name, ok, detail = '') => {
@@ -376,11 +427,19 @@ export async function runAcceptanceSuite(opts) {
   const reportOf = (id) => harnessReports.find((r) => r.id === id);
   let sb = null;
   let registry = null;
-  const cleanup = async () => {
-    for (const child of liveChildren) killTree(child);
-    await registry?.close();
-    registry = null;
-    if (sb && !opts.keep) fs.rmSync(sb.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  let cleanupPromise = null;
+  const cleanup = () => {
+    shuttingDown = true;
+    if (cleanupPromise) return cleanupPromise;
+    cleanupPromise = (async () => {
+      const hadChildren = liveChildren.size > 0;
+      for (const child of liveChildren) killTree(child);
+      await registry?.close();
+      registry = null;
+      if (hadChildren) await new Promise((resolve) => setTimeout(resolve, 25));
+      if (sb && !opts.keep) await removeSandboxDir(sb.root);
+    })();
+    return cleanupPromise;
   };
   const onSignal = () => {
     cleanup().finally(() => process.exit(130));

@@ -464,7 +464,13 @@ test('external checkout link, workspace lockfiles outside HOME, custom HERMES_HO
   assert.ok(fs.existsSync(extSkill));
   const snap = getBackupSnapshot(remRes.backupId, { homeDir: sb.homeDir, backupDir });
   assert.equal(snap.ok, true);
-  assert.ok(snap.snapshot.entries.some((e) => e.kind === 'symlink' && e.path === extLink && e.symlinkTarget === extSkill));
+  const extEntry = snap.snapshot.entries.find((e) => e.path === extLink);
+  assert.ok(extEntry, 'snapshot must record removed external junction entry');
+  assert.equal(extEntry.kind, 'symlink');
+  assert.equal(extEntry.path, extLink);
+  assert.equal(typeof extEntry.symlinkTarget, 'string');
+  assert.ok(extEntry.symlinkTarget.length > 0);
+  assert.equal(path.resolve(extEntry.symlinkTarget), path.resolve(extSkill));
   const extRestore = restoreBackupSnapshot(remRes.backupId, { homeDir: sb.homeDir, backupDir });
   assert.equal(extRestore.ok, true);
   assert.deepEqual(JSON.parse(fs.readFileSync(agentsLock, 'utf8')), { skills: { 'ext-big': { version: '1' } } });

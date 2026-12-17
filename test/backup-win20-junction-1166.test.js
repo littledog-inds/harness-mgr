@@ -464,9 +464,16 @@ test('#1166 skill-size & remote-dir: simulated Windows Node 20 junction dirents 
   assert.ok(fs.existsSync(extSkillFile), 'external checkout target must stay intact');
   const snap = getBackupSnapshot(remRes.backupId, { homeDir: sb.homeDir, backupDir: sb.backupDir });
   assert.equal(snap.ok, true, snap.error);
-  assert.ok(
-    snap.snapshot.entries.some((e) => e.kind === 'symlink' && e.path === extLink && e.symlinkTarget === extSkill),
-    'snapshot must record removed junction as kind=symlink'
+  const extEntry = snap.snapshot.entries.find((e) => e.path === extLink);
+  assert.ok(extEntry, 'snapshot must record removed junction entry');
+  assert.equal(extEntry.kind, 'symlink', 'snapshot must record removed junction as kind=symlink');
+  assert.equal(extEntry.path, extLink);
+  assert.equal(typeof extEntry.symlinkTarget, 'string', 'snapshot junction symlinkTarget must be a string');
+  assert.ok(extEntry.symlinkTarget.length > 0, 'snapshot junction symlinkTarget must be non-empty');
+  assert.equal(
+    path.resolve(extEntry.symlinkTarget),
+    path.resolve(extSkill),
+    'snapshot junction symlinkTarget must resolve to external checkout target'
   );
 
   // 2. backup-remote-dir adapter must refuse the junction inside remoteRoot with EINCOMPLETE
@@ -478,4 +485,17 @@ test('#1166 skill-size & remote-dir: simulated Windows Node 20 junction dirents 
     () => adapter.list(),
     (err) => err?.code === 'EINCOMPLETE' && /Refused symbolic link/.test(err.message)
   );
+});
+
+test('#1174 unit: path.resolve normalizes Windows Node 20 junction trailing separator while rejecting empty symlinkTarget', () => {
+  const winExpected = 'C:\\sandbox\\checkout\\ext-big';
+  const winNode20Readlink = `${winExpected}\\`;
+  assert.equal(path.win32.resolve(winNode20Readlink), path.win32.resolve(winExpected));
+
+  const platformTarget = path.join(os.tmpdir(), 'hm-1174-junction-target');
+  assert.equal(path.resolve(`${platformTarget}${path.sep}`), path.resolve(platformTarget));
+
+  // Guard: an empty symlinkTarget must fail the non-empty check before path.resolve() turns '' into cwd.
+  const emptyEntry = { kind: 'symlink', path: '/tmp/link', symlinkTarget: '' };
+  assert.equal(typeof emptyEntry.symlinkTarget === 'string' && emptyEntry.symlinkTarget.length > 0, false);
 });
