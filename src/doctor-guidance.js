@@ -156,6 +156,10 @@ export const DOCTOR_RULE_GUIDANCE = Object.freeze({
     basis: 'hm-heuristic',
     source: 'hm PATH discoverability check for installed harness binaries',
   }),
+  'path-not-persisted': g({
+    basis: 'hm-heuristic',
+    source: 'hm active command directory compared with the saved PATH',
+  }),
   'path-pending-restart': g({
     basis: 'hm-heuristic',
     source: 'hm shell profile PATH reload check',

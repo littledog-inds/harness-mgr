@@ -634,10 +634,13 @@ export async function cmdDoctor(rawCtx) {
 
 /** @param {DoctorText} output */
 function printHarnessFindings(diagnostics, harnesses, formatBytes, pendingPath, output) {
-  const { detailIndent, subIndent, logWrapped, logGuidance, finishFinding, markSource } = output;
-  let issueCount = 0;
-  for (const item of pendingPath) {
-    logWrapped(cleanSingleLine(item.detail), { prefix: `${c.cyan('[info] [PATH]')} ${cleanSingleLine(item.title)}: ` });
+  const { detailIndent, subIndent, logWrapped, logPath, logGuidance, finishFinding, markSource } = output;
+  const inherited = (diagnostics.items || []).filter((it) => it.kind === 'path-not-persisted');
+  let issueCount = inherited.length;
+  for (const item of [...inherited, ...pendingPath]) {
+    const badge = item.severity === 'warn' ? c.yellow('[warn] [PATH]') : c.cyan('[info] [PATH]');
+    logWrapped(cleanSingleLine(item.detail), { prefix: `${badge} ${cleanSingleLine(item.title)}: ` });
+    if (item.kind === 'path-not-persisted') logPath('Dir:', item.addPathDir);
     finishFinding(item);
   }
 

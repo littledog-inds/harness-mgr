@@ -659,7 +659,8 @@ export async function planAddToPathFix(item, opts = {}) {
     kind: item?.kind || 'path',
     key: item?.key || `path:${dir}`,
     title: item?.title || 'Add directory to User PATH',
-    fixTier: FIX_TIERS.SAFE_AUTO,
+    // An inherited directory may belong to a temporary environment. Preview it before saving it.
+    fixTier: item?.kind === 'path-not-persisted' ? FIX_TIERS.CONFIRM_WITH_DIFF : FIX_TIERS.SAFE_AUTO,
     targetPath: dir,
     addPathDir: dir,
     item,
@@ -714,7 +715,8 @@ export async function applyAddToPathFix(plan, opts = {}) {
     // A fix-all run appends every PATH line to the same profile: one snapshot covers them all.
     {
       signal: opts.signal,
-      requireBackup: opts.requireBackup === true,
+      requireBackup: opts.requireBackup === true || plan.kind === 'path-not-persisted',
+      ...(plan.kind === 'path-not-persisted' && platform !== 'win32' ? { persistMissingPath: true } : {}),
       ...(opts.batches?.path ? { mutationBatch: opts.batches.path } : {}),
       ...(keepSnapshotIds.length > 0 ? { keepSnapshotIds } : {}),
     }

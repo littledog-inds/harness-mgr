@@ -38,6 +38,7 @@ export const FIX_TIER_BY_KIND = Object.freeze({
   repair: 'safe-auto',
 
   // Tier 2: config / skill / state / install mutations requiring preview + confirmation
+  'path-not-persisted': 'confirm-with-diff',
   'mcp-windows': 'confirm-with-diff',
   'skill-duplicate': 'confirm-with-diff',
   'skill-override': 'confirm-with-diff',
@@ -281,6 +282,7 @@ export function isItemAutoFixable(item, opts) {
       return Boolean(item.artifact || item.path);
     case 'path':
     case 'not-in-path':
+    case 'path-not-persisted':
       return Boolean(item.addPathDir || item.harness?.addToPathAction?.dir || item.harness?.activeDir);
     case 'lsp-off-path':
       return Boolean(item.addPathDir);

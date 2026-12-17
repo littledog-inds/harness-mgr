@@ -550,7 +550,7 @@ export async function runDoctorBatchFixCli(ctx, deps) {
     matchedItems = matchedItems.filter(
       (it) =>
         it.kind === kindFilter ||
-        (kindFilter === 'path' && it.kind === 'not-in-path') ||
+        (kindFilter === 'path' && ['not-in-path', 'path-not-persisted'].includes(it.kind)) ||
         (['arch', 'arch-mismatch'].includes(kindFilter) && ['arch', 'arch-mismatch'].includes(it.kind))
     );
   }

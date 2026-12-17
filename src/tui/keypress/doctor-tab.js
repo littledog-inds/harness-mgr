@@ -121,7 +121,7 @@ export async function handleDoctorTabKeypress(ctx, str, _key) {
     return true;
   }
   if (str === 'f' && openSkillActions(item, ctx)) return true;
-  if (str === 'f' && item?.kind === 'hm-shadowed') {
+  if ((str === 'f' && item?.kind === 'hm-shadowed') || (str === 'p' && item?.kind === 'path-not-persisted')) {
     await confirmApplyDoctorItemFix(item);
     return true;
   }

@@ -405,7 +405,8 @@ export function readShellPathSettings(home, shell, expandedHome = home, env = nu
       }
       if (parsed.ignored) continue;
       if (parsed.referencesPath) {
-        saved.complete = false;
+        // hm's literal append preserves a known PATH. Keep other inherited-only warnings after one fix.
+        if (!marked || parsed.hasUnknownExpansion || !trimmed.startsWith('export PATH="$PATH":')) saved.complete = false;
         (marked ? saved.managed : saved.other).push(...parsed.entries);
         continue;
       }

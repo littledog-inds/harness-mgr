@@ -42,6 +42,7 @@ export const DOCTOR_KIND_META = Object.freeze({
   'stale-lock': Object.freeze({ rank: 14, category: 'path-cache' }),
   'lsp-off-path': Object.freeze({ rank: 15, category: 'ecosystem' }),
   path: Object.freeze({ rank: 16, category: 'path-cache' }),
+  'path-not-persisted': Object.freeze({ rank: 16, category: 'path-cache' }),
   'path-pending-restart': Object.freeze({ rank: 16, category: 'path-cache' }),
   'not-in-path': Object.freeze({ rank: 16, category: 'path-cache' }),
   'npm-allow-scripts': Object.freeze({ rank: 17, category: 'installs' }),

@@ -107,6 +107,7 @@ export async function planDoctorFix(item, opts = {}) {
       return planArtifactFix(item, opts);
     case 'path':
     case 'not-in-path':
+    case 'path-not-persisted':
     case 'lsp-off-path':
       return planAddToPathFix(item, opts);
     case 'cache-bloat': {
@@ -163,13 +164,13 @@ export async function planDoctorFix(item, opts = {}) {
 
 // Fixes that run an installer or edit the user PATH (the registry on Windows).
 const HOST_REACHING_FIX_KINDS = new Set([
-  'path', 'not-in-path', 'lsp-off-path', 'path-hygiene', 'toolchain', 'lsp-broken', 'repair', 'duplicate',
+  'path', 'not-in-path', 'path-not-persisted', 'lsp-off-path', 'path-hygiene', 'toolchain', 'lsp-broken', 'repair', 'duplicate',
   'hm-shadowed', 'npm-allow-scripts', 'arch', 'arch-mismatch', 'project-harness-missing', 'node-eol', 'node-outdated',
 ]);
 
 // With confined real probes (#627) these may run: on POSIX a PATH fix only appends to the shell
 // profile in HOME, so it stays inside the sandbox when every path it touches does.
-const SANDBOX_CONFINED_FIX_KINDS = new Set(['path', 'not-in-path', 'lsp-off-path']);
+const SANDBOX_CONFINED_FIX_KINDS = new Set(['path', 'not-in-path', 'path-not-persisted', 'lsp-off-path']);
 
 /**
  * Why a host-reaching fix may not run in this sandbox session, or `null` when it may.
@@ -231,6 +232,7 @@ async function dispatchDoctorFixApply(plan, opts) {
       return applyArtifactFix(plan, opts);
     case 'path':
     case 'not-in-path':
+    case 'path-not-persisted':
     case 'lsp-off-path':
       return applyAddToPathFix(plan, opts);
     case 'cache-bloat':
@@ -364,6 +366,7 @@ export async function planDoctorFixes(diagnostics, opts = {}) {
   const skipped = [];
   const failed = [];
   let plannedPathHygieneOnce = false;
+  const inheritedDirs = new Set();
   const seenHookCrlfPaths = new Set();
   let plannedShadowImport = false;
   /** @type {Map<string, any>} */
@@ -389,7 +392,7 @@ export async function planDoctorFixes(diagnostics, opts = {}) {
       const matchesKind =
         effectiveKind === kindFilter ||
         effectiveItem.kind === kindFilter ||
-        (kindFilter === 'path' && effectiveItem.kind === 'not-in-path') ||
+        (kindFilter === 'path' && ['not-in-path', 'path-not-persisted'].includes(effectiveItem.kind)) ||
         (['arch', 'arch-mismatch'].includes(kindFilter) && ['arch', 'arch-mismatch'].includes(effectiveItem.kind));
       if (!matchesKind) continue;
     }
@@ -484,6 +487,12 @@ export async function planDoctorFixes(diagnostics, opts = {}) {
           continue;
         }
         plannedInstallByCmdKey.set(installCmdKey, plan);
+      }
+      // hm and several harnesses can share one npm bin directory.
+      if (plan.kind === 'path-not-persisted') {
+        const dir = (opts.platform || process.platform) === 'win32' ? plan.addPathDir.toLowerCase() : plan.addPathDir;
+        if (inheritedDirs.has(dir)) continue;
+        inheritedDirs.add(dir);
       }
       if (plan.fixTier === FIX_TIERS.SAFE_AUTO) tier1.push(plan);
       else tier2.push(plan);

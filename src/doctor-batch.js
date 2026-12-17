@@ -59,7 +59,7 @@ const GROUP_KIND_SETS = Object.freeze({
     'skill-eager-load',
     'skill-broken-reference',
   ]),
-  path: new Set(['path', 'not-in-path', 'lsp-off-path', 'path-hygiene', 'path-pending-restart', 'hm-shadowed']),
+  path: new Set(['path', 'not-in-path', 'path-not-persisted', 'lsp-off-path', 'path-hygiene', 'path-pending-restart', 'hm-shadowed']),
   hooks: new Set(['hook-broken', 'hook-crlf', 'hook-hygiene', 'hook-duplicate', 'statusline-broken']),
   lsp: new Set(['lsp-broken', 'lsp-unwired', 'lsp-off-path']),
 });
