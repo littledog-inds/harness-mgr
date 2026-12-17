@@ -932,7 +932,8 @@ const NATIVE_BLOCK_RE = /^ {0,8}(?:[-*+][ \t]{1,8})?\[P[01]\]/;
 const AGY_BLOCK_RE = /^(?:(?:[-+*]|\d{1,3}[.)]|#{1,6})[ \t]{1,8})?(?:severity[ \t]{0,8}[:=][ \t]{0,8})?(?:\[P[012]\]|P[012]\b)/i;
 
 function isAgyPriorityFinding(line) {
-  return AGY_BLOCK_RE.test(line.trimStart().replace(/[*_`]/g, '').trimStart());
+  const plain = line.replace(/[*_`]/g, '').trimStart();
+  return /^-\[P[012]\]/i.test(plain) || AGY_BLOCK_RE.test(plain);
 }
 const FENCE_RE = /^ {0,3}(?:`{3,}|~{3,})/;
 const TITLE_LINE_RE = /^ {0,3}(?:#{1,6}[ \t]|\d{1,3}[.)][ \t]|[-*+][ \t]{1,8}\*\*)/;
@@ -1737,7 +1738,7 @@ function scanAssessmentLines(rawLines, { reviewer, allowPass }) {
     // An unfenced, abbreviated hunk can consume a real agy bullet as a deletion.
     // Keep context lines, additions and fenced examples out of this guard.
     if (reviewer === 'agy' && !fence && !nestedFence && hunkState.old > 0 &&
-        (/^-\[P[012]\]/i.test(rawLine) || (rawLine.startsWith('-') && isAgyPriorityFinding(rawLine)))) {
+        rawLine.startsWith('-') && isAgyPriorityFinding(rawLine)) {
       hasNativeBlock = true;
     }
 
@@ -2236,8 +2237,8 @@ export function detectCodexFallbackReason(result, { isPreCommit = false } = {}) 
 // When a delimiter is lost to truncation, prose and examples can survive in the tail.
 // Require a provider prefix as well as the normal quota match.
 function isCodexErrorLine(raw) {
-  const line = raw.trim().replace(/^\d{4}-\d\d-\d\dT[\d:.+-]{5,32}Z?\s+/i, '');
-  return /^(?:(?:api |rpc )?error(?:_code)?|fatal|warning|reconnecting)\s*[:=]/i.test(line) ||
+  const line = raw.trim().replace(/^\[?\d{4}-\d\d-\d\dT[\d:.+-]{5,32}Z?\]?\s+/i, '');
+  return /^(?:(?:api |rpc |stream )?error(?:_code)?|fatal|warning|reconnecting)\s*[:=]/i.test(line) ||
     /^(?:ERROR|FATAL|WARNING)\s/.test(line) ||
     /^(?:you['’]ve hit|request rejected:|please purchase more credits|limit reached|account billing|api returned 429)/i.test(line) ||
     /^(?:HTTP(?:\/\d(?:\.\d)?)? )?429(?:$|[:.]| (?:too many requests|rate limit|quota exceeded))/i.test(line) ||
@@ -2274,7 +2275,7 @@ export function detectReviewerFallbackReason(result, reviewer, { isPreCommit = f
   }
 
   // Truncation can remove an exec marker. Only trust diagnostics near the end of the transcript.
-  const stderrText = extractReviewerDiagnosticText(stderr);
+  const stderrText = extractReviewerDiagnosticText(result.stderrTruncated ? stderr.replace(/\x1b\[[0-9;]{0,64}m/g, '') : stderr);
   const diagnosticStderr = result.stderrTruncated
     ? stderrText.split('\n').slice(-8).filter(isCodexErrorLine).join('\n')
     : stderrText;

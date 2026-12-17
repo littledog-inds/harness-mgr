@@ -1970,7 +1970,7 @@ for (const error of ['RESOURCE_EXHAUSTED', 'HTTP 429', 'Unauthenticated: run agy
 test('#1243: agy blocks conflicting findings, even when a limit is mentioned', () => {
   for (const bullet of [
     '- [P0] defect', '- [P1] defect', '- **[P2]** defect', '- P2 defect',
-    '- Severity: P1 defect', '- **Severity:** P0 defect', '-[P2] defect',
+    '- Severity: P1 defect', '- **Severity:** P0 defect', '-[P2] defect', '-**[P2]** defect', '-`[P1]` defect',
   ]) {
     const stdout = '@@ -1,3 +1,3 @@\n' + bullet + '\nVERDICT: PASS\n';
     assert.equal(didReviewPass({ code: 0, stdout }, 'agy'), false, bullet);
@@ -2000,7 +2000,12 @@ test('#1243: agy blocks conflicting findings, even when a limit is mentioned', (
   for (const stderr of ['HTTP 429 path is untested', 'the rate limit handler', '// handle quota exceeded', "if (x.includes('rate limit'))"]) {
     assert.equal(detectCodexFallbackReason({ ...tail, stderr }, { isPreCommit: true }), null, stderr);
   }
-  assert.ok(detectCodexFallbackReason({ ...tail, stderr: '2026-12-17T10:00:00Z ERROR API returned 429' }, { isPreCommit: true }));
+  for (const stderr of [
+    '2026-12-17T10:00:00Z ERROR API returned 429', '[2026-12-17T10:00:00Z] ERROR API returned 429',
+    '\x1b[31mERROR\x1b[0m: quota exceeded', 'stream error: last status: 429 Too Many Requests',
+  ]) {
+    assert.ok(detectCodexFallbackReason({ ...tail, stderr }, { isPreCommit: true }), stderr);
+  }
   assert.equal(detectCodexFallbackReason({ ...tail, stderr: tail.stderr + '\nERROR: quota exceeded' }, { isPreCommit: true }), 'quota exceeded');
 });
 
