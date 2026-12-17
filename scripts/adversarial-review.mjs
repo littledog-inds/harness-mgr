@@ -1737,7 +1737,7 @@ function scanAssessmentLines(rawLines, { reviewer, allowPass }) {
     // An unfenced, abbreviated hunk can consume a real agy bullet as a deletion.
     // Keep context lines, additions and fenced examples out of this guard.
     if (reviewer === 'agy' && !fence && !nestedFence && hunkState.old > 0 &&
-        /^-(?:[ \t]{0,8}[*_`]{0,3}\[P[012]\]|[ \t]{1,8}[*_`]{0,3}P[012]\b)/i.test(rawLine)) {
+        (/^-\[P[012]\]/i.test(rawLine) || (rawLine.startsWith('-') && isAgyPriorityFinding(rawLine)))) {
       hasNativeBlock = true;
     }
 
@@ -2233,6 +2233,18 @@ export function detectCodexFallbackReason(result, { isPreCommit = false } = {}) 
   return detectReviewerFallbackReason(result, 'codex', { isPreCommit });
 }
 
+// When a delimiter is lost to truncation, prose and examples can survive in the tail.
+// Require a provider prefix as well as the normal quota match.
+function isCodexErrorLine(raw) {
+  const line = raw.trim().replace(/^\d{4}-\d\d-\d\dT[\d:.+-]{5,32}Z?\s+/i, '');
+  return /^(?:(?:api |rpc )?error(?:_code)?|fatal|warning|reconnecting)\s*[:=]/i.test(line) ||
+    /^(?:ERROR|FATAL|WARNING)\s/.test(line) ||
+    /^(?:you['’]ve hit|request rejected:|please purchase more credits|limit reached|account billing|api returned 429)/i.test(line) ||
+    /^(?:HTTP(?:\/\d(?:\.\d)?)? )?429(?:$|[:.]| (?:too many requests|rate limit|quota exceeded))/i.test(line) ||
+    /^(?:rate[ _-]limit|usage limit|quota)(?:$|[:.]| (?:exceeded|reached|exhausted|hit|has been exceeded)\b)/i.test(line) ||
+    /^(?:resource_exhausted|insufficient_quota|too many requests)\b/i.test(line);
+}
+
 /** Return a fixed diagnostic label, never raw provider output or a blocking review. */
 export function detectReviewerFallbackReason(result, reviewer, { isPreCommit = false } = {}) {
   if (!result || typeof result !== 'object') return null;
@@ -2261,12 +2273,10 @@ export function detectReviewerFallbackReason(result, reviewer, { isPreCommit = f
     return null;
   }
 
-  // Truncation can remove an exec marker. Limit the search to the final diagnostic lines,
-  // excluding quoted examples and declarations without narrowing the provider vocabulary.
+  // Truncation can remove an exec marker. Only trust diagnostics near the end of the transcript.
   const stderrText = extractReviewerDiagnosticText(stderr);
   const diagnosticStderr = result.stderrTruncated
-    ? stderrText.split('\n').slice(-8)
-        .filter(line => !/^(?:["'`]|(?:const|let|var)\s)/.test(line.trimStart())).join('\n')
+    ? stderrText.split('\n').slice(-8).filter(isCodexErrorLine).join('\n')
     : stderrText;
   const diagnosticStdout = extractReviewerDiagnosticText(assessment.finalSection);
 
