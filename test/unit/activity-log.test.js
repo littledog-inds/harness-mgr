@@ -737,7 +737,8 @@ test('#255 hm log --clear: requires confirmation, deletes the file, and is idemp
 test('#255 hm log: registered in the command table, parser, help, and man page', async () => {
   const spec = findCommandSpec('log');
   assert.equal(spec.name, 'log');
-  assert.deepEqual(spec.allowedFlags, ['--limit', '--action', '--json', '--clear', '--yes', '-y', '--force', '-f']);
+  assert.deepEqual(spec.allowedFlags, ['--limit', '--action', '--json', '--format', '--clear', '--yes', '-y', '--force', '-f']);
+  assert.deepEqual(spec.subactions, ['clear']);
   assert.equal(findCommandSpec('activity'), spec);
   const parsed = parseCliArgs(['log', '--action', 'update', '--limit', '5', '--clear']);
   assert.equal(parsed.cliAction, 'update');
@@ -747,8 +748,8 @@ test('#255 hm log: registered in the command table, parser, help, and man page',
   const dir = makeConfigDir();
   const help = await runHm(['log', '--help'], dir);
   assert.equal(help.status, 0);
-  assert.match(help.stdout, /hm log \[--limit <N\|all>\] \[--action <type>\] \[--json\] \[--clear\] \[--yes\|-y\]/);
-  assert.match((await runHm(['--help'], dir)).stdout, /hm log \[--limit <N\|all>\] \[--clear\] /);
+  assert.match(help.stdout, /hm log \[clear\] \[--limit <N\|all>\] \[--action <type>\] \[--json\|--format <text\|json>\] \[--clear\] \[--yes\|-y\]/);
+  assert.match((await runHm(['--help'], dir)).stdout, /hm log \[clear\] \[--limit <N\|all>\] /);
   const man = fs.readFileSync(path.join(path.dirname(BIN_PATH), '..', 'man', 'hm.1'), 'utf8');
   assert.match(man, /hm log/);
   assert.match(man, /\\-\\-clear|--clear/);

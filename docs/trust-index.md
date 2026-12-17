@@ -1078,7 +1078,7 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 
 | Symbol | Boundary |
 | --- | --- |
-| `cmdLog` | Implements hm log: prints the re-sanitized activity log (text or JSON) and deletes activity.jsonl only for --clear after an interactive confirmation or an explicit --yes, and after a pre-mutation backup (or --force). |
+| `cmdLog` | Implements hm log: prints the re-sanitized activity log (text or JSON) and deletes activity.jsonl only for `clear` / legacy `--clear` after an interactive confirmation or an explicit --yes, and after a pre-mutation backup (or --force). |
 
 ### [`src/cli/node-deprecation.js`](../src/cli/node-deprecation.js)
 
@@ -1708,7 +1708,7 @@ Opt-in local IPC and HTTP(S) TUI debug server, constant-time bearer auth, headle
 
 | Symbol | Boundary |
 | --- | --- |
-| `cmdRemote` | Dispatches hm remote client subcommands (refused under the kill-switch), sanitizes all server-returned text, withholds spawn tokens unless --show-token, and replays only confirmed navigation steps against headless sessions. |
+| `cmdRemote` | Dispatches hm remote client subcommands (refused under the kill-switch), sanitizes all server-returned text, withholds spawn tokens unless --show-token (or writes a 0600 --token-file), and replays only confirmed navigation steps against headless sessions. |
 
 ### [`src/remote/ansi-render.js`](../src/remote/ansi-render.js)
 

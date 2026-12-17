@@ -17,7 +17,7 @@ import {
   diffSnapshots,
   resolveSnapshotRef,
 } from '../backup-catalog.js';
-import { cleanSingleLine, CliError } from './shared.js';
+import { cleanSingleLine, validateLimitValue } from './shared.js';
 import { JSON_SCHEMA_VERSION } from '../json-contracts.js';
 import { redactBackupPath } from '../backup-restore-path.js';
 
@@ -94,17 +94,9 @@ function formatSizeDelta(delta) {
 
 function parseLogLimit(rawLimit) {
   if (rawLimit === null || rawLimit === undefined) return undefined;
-  const s = String(rawLimit).trim().toLowerCase();
-  if (s === 'all' || s === '0') return undefined;
-  const n = Number.parseInt(s, 10);
-  if (!Number.isInteger(n) || n <= 0) {
-    throw new CliError(`Invalid \`--limit\` value "${cleanSingleLine(rawLimit)}". Use a positive integer or \`all\`.`, {
-      exitCode: 2,
-      code: 'INVALID_OPTION',
-      hint: 'Example: `hm backup log --limit 10` or `hm backup log --limit all`.',
-    });
-  }
-  return n;
+  const res = validateLimitValue(rawLimit, 'hm backup log');
+  if (!res.ok) throw res.error;
+  return res.all ? undefined : res.limit;
 }
 
 /**

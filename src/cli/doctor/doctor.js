@@ -14,6 +14,7 @@ import {
   withCliActivity,
 } from '../shared.js';
 import { createCliProgress } from '../progress.js';
+import { warnDeprecated } from '../safety.js';
 import { isQuietMode } from '../plain.js';
 import { isRemoteOrWslUncPath, resolveLocalPathSafe } from '../../ecosystem/shared.js';
 import { validateDoctorFixReportFlags } from '../../doctor/cli-fix-report.js';
@@ -51,10 +52,19 @@ function resolveValidatedDirFlag(rawCwd) {
   return localRes.path;
 }
 
-/** `--fix-path` is shorthand for `--fix hm-shadowed` (#519). */
+/** Normalize `hm doctor fix [kind]` and `--fix-path` shorthand (#519, #525); deprecate legacy `--fix`. */
 function expandFixPathAlias(ctx) {
   const { flags, positional } = ctx;
-  if (!flags.has('--fix-path')) return ctx;
+  if (String(positional[0] || '').toLowerCase() === 'fix') {
+    if (flags.has('--fix') || flags.has('--fix-path')) {
+      throw new CliError('`hm doctor fix` cannot be combined with `--fix` or `--fix-path`.', { exitCode: 2, code: 'CONFLICTING_OPTIONS', hint: "Use 'hm doctor fix [kind]' on its own." });
+    }
+    return { ...ctx, flags: new Set([...flags, '--fix']), positional: positional.slice(1) };
+  }
+  if (!flags.has('--fix-path')) {
+    if (flags.has('--fix')) warnDeprecated(flags, `${cErr.yellow('Warning:')} \`hm doctor --fix\` is deprecated; use \`hm doctor fix\` instead.`, ctx.cliFormat);
+    return ctx;
+  }
   const conflicts = [
     '--all',
     '--fix',

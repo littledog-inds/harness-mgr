@@ -2,16 +2,8 @@ import { resolveStatusBadgeKey } from '../status-vocab.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { setMaxListeners } from 'node:events';
-import {
-  c,
-  cErr,
-  statusBadge,
-  icons,
-  getIconMode,
-  SYM,
-  asciiVerbatim,
-  visibleLength,
-} from '../ansi.js';
+import { c, cErr, statusBadge, icons, getIconMode, SYM, asciiVerbatim, visibleLength } from '../ansi.js';
+import { warnDeprecated } from './safety.js';
 import {
   resolveCliColumns,
   dividerLine,
@@ -1154,18 +1146,22 @@ export async function cmdChangelog(ctx) {
 }
 
 export async function cmdWsl(ctx, deps = null) {
-  const isShutdown = ctx.flags.has('--shutdown');
-  if (!isShutdown && !ctx.flags.has('--stop')) return runWslCommand(ctx, deps);
-  const distro = isShutdown ? null : String(ctx.positional?.[0] ?? '').trim() || null;
-  return withCliActivity(
-    ctx,
-    {
-      action: 'wsl',
-      targets: distro ? [distro] : [],
-      summary: isShutdown ? 'hm wsl --shutdown' : 'hm wsl --stop',
-    },
-    () => runWslCommand(ctx, deps)
-  );
+  const sub = String(ctx.positional?.[0] ?? '').toLowerCase();
+  const isStopSub = sub === 'stop' && !ctx.flags.has('--stop');
+  const isShutdownSub = sub === 'shutdown' && !ctx.flags.has('--stop');
+  const nextCtx = isStopSub
+    ? { ...ctx, flags: new Set([...ctx.flags, '--stop']), positional: ctx.positional.slice(1) }
+    : isShutdownSub
+      ? { ...ctx, flags: new Set([...ctx.flags, '--shutdown']), positional: [] }
+      : ctx;
+  if (!isStopSub && ctx.flags.has('--stop')) {
+    warnDeprecated(ctx.flags, `${cErr.yellow('Warning:')} \`hm wsl --stop\` is deprecated; use \`hm wsl stop <distro>\` instead.`, ctx.cliFormat);
+  }
+  const isShutdown = nextCtx.flags.has('--shutdown');
+  if (!isShutdown && !nextCtx.flags.has('--stop')) return runWslCommand(nextCtx, deps);
+  const distro = isShutdown ? null : String(nextCtx.positional?.[0] ?? '').trim() || null;
+  const summary = isShutdownSub ? 'hm wsl shutdown' : isStopSub ? 'hm wsl stop' : isShutdown ? 'hm wsl --shutdown' : 'hm wsl --stop';
+  return withCliActivity(nextCtx, { action: 'wsl', targets: distro ? [distro] : [], summary }, () => runWslCommand(nextCtx, deps));
 }
 
 async function runWslCommand(ctx, deps = null) {
@@ -1181,10 +1177,10 @@ async function runWslCommand(ctx, deps = null) {
   const isStopMode = flags.has('--stop');
 
   if (dryRun && !isShutdownMode && !isStopMode) {
-    throw new CliError('Option `--dry-run`/`-n` on `hm wsl` is only supported with `--shutdown` or `--stop`.', {
+    throw new CliError('Option `--dry-run`/`-n` on `hm wsl` is only supported with `stop`, `shutdown`, `--stop`, or `--shutdown`.', {
       exitCode: 2,
       code: 'INVALID_OPTION',
-      hint: 'Example: `hm wsl --shutdown --dry-run` or `hm wsl --stop Ubuntu -n`.',
+      hint: 'Example: `hm wsl shutdown --dry-run` or `hm wsl stop Ubuntu -n`.',
     });
   }
   const hasStopTarget = isStopMode && positional.length > 0;

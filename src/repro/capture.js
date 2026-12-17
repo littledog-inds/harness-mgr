@@ -391,8 +391,11 @@ function writeSingleFileBundle(absOut, artifacts, integrity, scanTargets, ctx) {
     /** @type {any} */ (err).code = 'EFBIG';
     throw err;
   }
-  assertNoSurvivingSecrets([...scanTargets, { label: path.basename(absOut), text: singleFileText }], { ctx });
+  assertNoSurvivingSecrets([...scanTargets, { label: absOut === '-' ? 'stdout' : path.basename(absOut), text: singleFileText }], { ctx });
 
+  if (absOut === '-') {
+    return { sha256: sha256Hex(Buffer.from(singleFileText, 'utf8')), text: singleFileText };
+  }
   try {
     const st = fs.lstatSync(absOut);
     if (st.isSymbolicLink() || st.isDirectory()) {
@@ -405,7 +408,7 @@ function writeSingleFileBundle(absOut, artifacts, integrity, scanTargets, ctx) {
   }
   fs.mkdirSync(path.dirname(absOut), { recursive: true, mode: 0o700 });
   writeFileAtomic(absOut, singleFileText, { mode: 0o600, tmpPrefix: '.hm-repro' });
-  return sha256Hex(Buffer.from(singleFileText, 'utf8'));
+  return { sha256: sha256Hex(Buffer.from(singleFileText, 'utf8')), text: null };
 }
 
 /**
@@ -474,6 +477,7 @@ function assertBundleBudget(artifacts, integrityText, singleFile) {
  *   ok: true,
  *   format: 'directory' | 'single-file',
  *   path: string,
+ *   stdoutText?: string,
  *   componentCount: number,
  *   configCount: number,
  *   skippedSensitiveCount: number,
@@ -634,19 +638,20 @@ export async function captureReproBundle(opts) {
 
   assertBundleBudget(artifacts, integrityText, singleFile);
 
-  const absOut = path.resolve(opts.outPath);
+  const absOut = opts.outPath === '-' ? '-' : path.resolve(opts.outPath);
 
   if (singleFile) {
-    const sha256 = writeSingleFileBundle(absOut, artifacts, integrity, scanTargets, ctx);
+    const singleRes = writeSingleFileBundle(absOut, artifacts, integrity, scanTargets, ctx);
     return {
       ok: true,
       format: 'single-file',
       path: absOut,
+      ...(singleRes.text !== null ? { stdoutText: singleRes.text } : {}),
       componentCount: Array.isArray(bom.components) ? bom.components.length : 0,
       configCount: artifacts.configBuffers.size,
       skippedSensitiveCount: configResult.skippedSensitiveCount,
       containsEnvironmentId: configResult.containsEnvironmentId,
-      sha256,
+      sha256: singleRes.sha256,
       integrity,
     };
   }

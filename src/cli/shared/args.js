@@ -5,7 +5,7 @@ import {
   ROOT_ALLOWED_FLAGS,
   VALUE_FLAG_MAP,
 } from './constants.js';
-import { REMOVED_COMMANDS } from '../command-specs.js';
+import { REMOVED_COMMANDS, RETIRED_COMMAND_ALIASES } from '../command-specs.js';
 import { findCommandSpec, COMMAND_SPECS } from './commands.js';
 import { cleanSingleLine } from './format.js';
 import { CliError } from './errors.js';
@@ -124,8 +124,8 @@ const CUSTOM_VALUE_FLAG_RULES = new Map([
     '--format',
     {
       field: 'cliFormat',
-      spaceErr: 'Option `--format` requires a format name (`text`, `json`, or `github`).',
-      eqErr: 'Option `--format` requires a format name (`text`, `json`, or `github`).',
+      spaceErr: 'Option `--format` requires a format name (`text`, `json`, `plain`, or `github`).',
+      eqErr: 'Option `--format` requires a format name (`text`, `json`, `plain`, or `github`).',
       eqRejectDash: true,
     },
   ],
@@ -480,11 +480,11 @@ export function parseCliArgs(argv) {
 
   const cmd = nonFlags[0] ? nonFlags[0].toLowerCase() : null;
   const positional = nonFlags.slice(1);
-  // `--session` is a boolean mode flag for `hm launch`; only `hm remote` takes `--session=<file>`
+  // `--session` on `hm launch` was renamed to `--new-session` in v3.0.0.
   if (cmd === 'launch' && state.sessionEqualsForm) {
     state.cliSessionFile = null;
     if (!state.cliArgError) {
-      state.cliArgError = 'Option `--session` does not take a value for `hm launch` (use `--session` alone).';
+      state.cliArgError = 'Option `--session` on `hm launch` was renamed to `--new-session` in v3.0.0.';
     }
   }
   if (state.diffMissingValue && !['shell', 'sbom', 'remote'].includes(findCommandSpec(cmd)?.name || '') && !state.cliArgError) {
@@ -514,51 +514,83 @@ export function parseCliArgs(argv) {
   });
 }
 
+const REMOTE_SELECTOR_FLAGS = ['--url', '--pid', '--session', '--session-file'];
+
 /**
- * Detect mutually exclusive global CLI flag combinations (e.g. `--simple` + `--full`,
- * `--mouse` + `--no-mouse`, or conflicting icon mode flags `--ascii` / `--nerd` / `--unicode` / `--no-nerd`).
+ * Detect mutually exclusive CLI flag combinations (`--foo` + `--no-foo`, `--plain` + `--json`,
+ * `--simple` + `--full`, `-v`/`--verbose` + `-q`/`--quiet`, `--online` + `--offline`,
+ * conflicting icon mode flags, readonly + allow-mutations, and conflicting remote selectors).
  *
  * @param {Set<string>} flags
  * @returns {{ pair: [string, string], message: string, hint: string } | null}
  */
 export function findConflictingFlags(flags) {
   if (!(flags instanceof Set)) return null;
-  if (flags.has('--plain') && flags.has('--json')) {
-    return {
-      pair: ['--plain', '--json'],
-      message: 'Conflicting options `--plain` and `--json` cannot be used together.',
-      hint: 'Pass either `--plain` (tab-separated records) or `--json` (JSON), not both.',
-    };
+  const pairErr = (a, b, hint) => ({ pair: /** @type {[string, string]} */ ([a, b]), message: `Conflicting options \`${a}\` and \`${b}\` cannot be used together.`, hint });
+  if (flags.has('--plain') && flags.has('--json')) return pairErr('--plain', '--json', 'Pass either `--plain` (tab-separated records) or `--json` (JSON), not both.');
+  if (flags.has('--simple') && flags.has('--full')) return pairErr('--simple', '--full', 'Pass either `--simple` or `--full`, not both.');
+  for (const f of flags) {
+    if (f.startsWith('--no-') && f.length > 5 && flags.has(`--${f.slice(5)}`)) {
+      const pos = `--${f.slice(5)}`;
+      return pairErr(pos, f, `Pass either \`${pos}\` or \`${f}\`, not both.`);
+    }
   }
-  if (flags.has('--simple') && flags.has('--full')) {
+  const iconModes = [
+    ...(flags.has('--ascii') ? ['--ascii'] : []),
+    ...(flags.has('--nerd') ? ['--nerd'] : []),
+    ...(flags.has('--unicode') ? ['--unicode'] : flags.has('--no-nerd') ? ['--no-nerd'] : []),
+  ];
+  if (iconModes.length >= 2) return pairErr(iconModes[0], iconModes[1], 'Pass only one icon mode option (`--ascii`, `--nerd`, `--unicode`, or `--no-nerd`).');
+  if (flags.has('--online') && flags.has('--offline')) return pairErr('--online', '--offline', 'Pass either `--online` or `--offline`, not both.');
+  const vFlag = flags.has('--verbose') ? '--verbose' : flags.has('-v') ? '-v' : null;
+  const qFlag = flags.has('--quiet') ? '--quiet' : flags.has('-q') ? '-q' : null;
+  if (vFlag && qFlag) return pairErr(vFlag, qFlag, 'Pass either `--verbose` (`-v`) or `--quiet` (`-q`), not both.');
+  const roFlag = flags.has('--remote-readonly') ? '--remote-readonly' : flags.has('--readonly') ? '--readonly' : null;
+  if (roFlag && flags.has('--remote-allow-mutations')) return pairErr(roFlag, '--remote-allow-mutations', 'Pass either read-only mode or `--remote-allow-mutations`, not both.');
+  const remoteSel = REMOTE_SELECTOR_FLAGS.filter((f) => flags.has(f));
+  if (remoteSel.length > 1) {
     return {
-      pair: ['--simple', '--full'],
-      message: 'Conflicting options `--simple` and `--full` cannot be used together.',
-      hint: 'Pass either `--simple` or `--full`, not both.',
-    };
-  }
-  if (flags.has('--mouse') && flags.has('--no-mouse')) {
-    return {
-      pair: ['--mouse', '--no-mouse'],
-      message: 'Conflicting options `--mouse` and `--no-mouse` cannot be used together.',
-      hint: 'Pass either `--mouse` or `--no-mouse`, not both.',
-    };
-  }
-  const iconFlagModes = [];
-  if (flags.has('--ascii')) iconFlagModes.push({ flag: '--ascii', mode: 'ascii' });
-  if (flags.has('--nerd')) iconFlagModes.push({ flag: '--nerd', mode: 'nerd' });
-  if (flags.has('--unicode')) iconFlagModes.push({ flag: '--unicode', mode: 'unicode' });
-  else if (flags.has('--no-nerd')) iconFlagModes.push({ flag: '--no-nerd', mode: 'unicode' });
-  if (iconFlagModes.length >= 2) {
-    const first = iconFlagModes[0].flag;
-    const second = iconFlagModes[1].flag;
-    return {
-      pair: [first, second],
-      message: `Conflicting options \`${first}\` and \`${second}\` cannot be used together.`,
-      hint: 'Pass only one icon mode option (`--ascii`, `--nerd`, `--unicode`, or `--no-nerd`).',
+      pair: /** @type {[string, string]} */ ([remoteSel[0], remoteSel[1]]),
+      message: `Conflicting remote target options \`${remoteSel[0]}\` and \`${remoteSel[1]}\` cannot be used together.`,
+      hint: 'Pass at most one remote target selector (`--url`, `--pid`, `--session`, or `--session-file`).',
     };
   }
   return null;
+}
+
+/**
+ * Validate a `--limit <N|all>` value, rejecting retired `--limit 0` with a v3.0.0 migration hint.
+ *
+ * @param {string} rawLimit
+ * @param {string} [exampleCmd]
+ * @returns {{ ok: boolean, all?: boolean, limit?: number, error?: CliError }}
+ */
+export function validateLimitValue(rawLimit, exampleCmd = 'hm discover') {
+  const trimmed = String(rawLimit ?? '').trim();
+  const lower = trimmed.toLowerCase();
+  if (lower === 'all') return { ok: true, all: true, limit: 0 };
+  if (/^[+-]?0+$/.test(lower)) {
+    return {
+      ok: false,
+      error: new CliError('Option `--limit 0` was removed in v3.0.0; use `--limit all` instead.', {
+        exitCode: 2,
+        code: 'INVALID_OPTION',
+        hint: `Replace \`--limit 0\` with \`--limit all\` (e.g. \`${exampleCmd} --limit all\`).`,
+      }),
+    };
+  }
+  const n = Number(trimmed);
+  if (!/^\d+$/.test(trimmed) || !Number.isInteger(n) || n < 1) {
+    return {
+      ok: false,
+      error: new CliError(`Invalid \`--limit\` value "${cleanSingleLine(rawLimit)}". Use a positive integer or \`all\`.`, {
+        exitCode: 2,
+        code: 'INVALID_OPTION',
+        hint: `Example: \`${exampleCmd} --limit 10\` or \`${exampleCmd} --limit all\`.`,
+      }),
+    };
+  }
+  return { ok: true, all: false, limit: n };
 }
 
 /**
@@ -585,18 +617,8 @@ export function validateStartupOptions(parsed) {
     });
   }
   if (parsed.cliLimitOverride !== null) {
-    const lowerLim = parsed.cliLimitOverride.toLowerCase();
-    if (lowerLim !== 'all' && lowerLim !== '0') {
-      const parsedLim = Number(parsed.cliLimitOverride);
-      if (!Number.isInteger(parsedLim) || parsedLim < 1) {
-        const safeLim = cleanSingleLine(parsed.cliLimitOverride);
-        return new CliError(`Invalid \`--limit\` value "${safeLim}". Use a positive integer or \`all\`.`, {
-          exitCode: 2,
-          code: 'INVALID_OPTION',
-          hint: 'Example: `hm discover --limit 10` or `hm discover --limit all`.',
-        });
-      }
-    }
+    const limRes = validateLimitValue(parsed.cliLimitOverride);
+    if (!limRes.ok) return limRes.error;
   }
   const rawOnDrift = /** @type {any} */ (parsed).cliOnDrift;
   if (rawOnDrift !== null && rawOnDrift !== undefined) {
@@ -760,6 +782,15 @@ export function createUnknownCommandError(rawCmd) {
       },
     );
   }
+  if (Object.hasOwn(RETIRED_COMMAND_ALIASES, lowerCmd)) {
+    const retired = RETIRED_COMMAND_ALIASES[lowerCmd];
+    return new CliError(`Command alias \`hm ${safeCmd}\` was removed in v3.0.0.`, {
+      exitCode: 2,
+      code: 'UNKNOWN_COMMAND',
+      hint: retired.hint,
+      details: { removedAlias: lowerCmd, replacement: retired.replacement },
+    });
+  }
   const suggestion = suggestCommand(safeCmd);
   const message = suggestion
     ? `Unknown command: ${safeCmd}. Did you mean \`hm ${suggestion}\`?`
@@ -776,6 +807,14 @@ export function validateFlagsForSpec(spec, flags, positional = null) {
   const allowed = spec ? new Set([...GLOBAL_FLAGS, ...spec.allowedFlags]) : ROOT_ALLOWED_FLAGS;
   for (const f of flags) {
     if (!allowed.has(f)) {
+      if (spec?.name === 'launch' && f === '--session') {
+        throw new CliError('Option `--session` on `hm launch` was renamed to `--new-session` in v3.0.0.', {
+          exitCode: 2,
+          code: 'UNKNOWN_OPTION',
+          hint: "Use 'hm launch <agent> --new-session' instead.",
+          details: { suggestion: '--new-session' },
+        });
+      }
       const safeFlag = cleanSingleLine(f);
       if (spec && (f === '--update' || f === '-U')) {
         throw new CliError(`Option "${f}" cannot be combined with \`hm ${spec.name}\`.`, {

@@ -11,8 +11,9 @@ import {
   selectActivityEntries,
 } from '../activity-log.js';
 import { pad2 } from '../backup-time.js';
-import { canPromptInteractively, promptConfirm, cleanSingleLine, findCommandSpec, CliError, writePagedOutput } from './shared.js';
+import { canPromptInteractively, promptConfirm, cleanSingleLine, findCommandSpec, CliError, validateLimitValue, writePagedOutput } from './shared.js';
 import { isQuietMode } from './plain.js';
+import { warnDeprecated } from './safety.js';
 import { guardPreMutation, preBackupBlockedError } from './pre-mutation.js';
 
 const DEFAULT_LOG_LIMIT = 20;
@@ -58,24 +59,36 @@ async function backupActivityLog(ctx, fingerprint) {
 
 /**
  * @feature config-writes
- * @boundary Implements hm log: prints the re-sanitized activity log (text or JSON) and deletes activity.jsonl only for --clear after an interactive confirmation or an explicit --yes, and after a pre-mutation backup (or --force).
+ * @boundary Implements hm log: prints the re-sanitized activity log (text or JSON) and deletes activity.jsonl only for `clear` / legacy `--clear` after an interactive confirmation or an explicit --yes, and after a pre-mutation backup (or --force).
  */
 export async function cmdLog(ctx) {
   const { flags, positional } = ctx;
   const spec = findCommandSpec('log');
   const isJson = flags.has('--json');
   const usageOpts = { exitCode: 2, usage: spec.usage, examples: spec.examples.slice(0, 2), hint: "Run 'hm log --help' for details." };
+  const isClearSub = positional.length > 0 && String(positional[0] || '').toLowerCase() === 'clear';
 
-  if (positional.length > 0) {
+  if (positional.length > 0 && !isClearSub) {
     throw new CliError(`Unexpected argument "${cleanSingleLine(positional[0])}" for \`hm log\`.`, {
       ...usageOpts,
       code: 'INVALID_ARG',
+      hint: "Use 'hm log' to view entries or 'hm log clear' to delete the activity log.",
+    });
+  }
+  if (isClearSub && flags.has('--clear')) {
+    throw new CliError('Conflicting options: `hm log clear` cannot be combined with `--clear`.', {
+      ...usageOpts,
+      code: 'CONFLICTING_OPTIONS',
+      hint: "Use 'hm log clear' without also passing '--clear'.",
     });
   }
 
-  if (flags.has('--clear')) {
+  if (isClearSub || flags.has('--clear')) {
+    if (flags.has('--clear')) {
+      warnDeprecated(flags, `${cErr.yellow('Warning:')} \`hm log --clear\` is deprecated; use \`hm log clear\` instead.`, ctx.cliFormat);
+    }
     if (flags.has('--limit') || flags.has('--action')) {
-      throw new CliError('Option `--clear` cannot be combined with `--limit` or `--action`.', {
+      throw new CliError('Clearing the activity log cannot be combined with `--limit` or `--action`.', {
         ...usageOpts,
         code: 'CONFLICTING_OPTIONS',
       });
@@ -84,10 +97,10 @@ export async function cmdLog(ctx) {
     if (!autoYes) {
       const noInput = Boolean(ctx.noInput || flags.has('--no-input'));
       if (isJson || noInput || !canPromptInteractively(ctx)) {
-        throw new CliError('Refusing to run `hm log --clear` non-interactively without confirmation.', {
+        throw new CliError('Refusing to run `hm log clear` non-interactively without confirmation.', {
           exitCode: 2,
           code: noInput ? 'INTERACTION_DISABLED' : 'CONFIRMATION_REQUIRED',
-          hint: "Pass --yes (-y) to confirm non-interactively (e.g. 'hm log --clear --yes').",
+          hint: "Pass --yes (-y) to confirm non-interactively (e.g. 'hm log clear --yes').",
         });
       }
       const confirmed = await promptConfirm('Permanently delete the activity log? [y/N]: ', {
@@ -147,16 +160,9 @@ export async function cmdLog(ctx) {
 
   let limit = DEFAULT_LOG_LIMIT;
   if (ctx.cliLimitOverride !== null && ctx.cliLimitOverride !== undefined) {
-    const rawLimit = String(ctx.cliLimitOverride).toLowerCase();
-    const isAll = rawLimit === 'all' || rawLimit === '0';
-    limit = isAll ? 0 : Number(rawLimit);
-    if (!isAll && (!/^\d+$/.test(rawLimit) || limit < 1)) {
-      throw new CliError(`Invalid \`--limit\` value "${cleanSingleLine(ctx.cliLimitOverride)}". Use a positive integer or \`all\`.`, {
-        exitCode: 2,
-        code: 'INVALID_OPTION',
-        hint: 'Example: `hm log --limit 50` or `hm log --limit all`.',
-      });
-    }
+    const limRes = validateLimitValue(ctx.cliLimitOverride, 'hm log');
+    if (!limRes.ok) throw limRes.error;
+    limit = limRes.limit;
   }
 
   const read = readActivityLog();

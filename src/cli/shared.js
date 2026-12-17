@@ -19,6 +19,7 @@ export {
   VALUE_FLAG_MAP,
   FLAG_DESCRIPTIONS,
   COMMAND_SPECS,
+  RETIRED_COMMAND_ALIASES,
 } from './command-specs.js';
 
 export {
@@ -78,6 +79,7 @@ export {
 export {
   parseCliArgs,
   findConflictingFlags,
+  validateLimitValue,
   validateStartupOptions,
   damerauLevenshtein,
   suggestCommand,

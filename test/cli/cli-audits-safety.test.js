@@ -629,10 +629,10 @@ test('#523: VALUE_FLAGS drives COMPLETION_VALUE_FLAGS and all 4 shell completion
   assert.match(zsh, /'-o\[[^\]]+\]:file:_files'/);
   assert.match(zsh, /'--repo\[[^\]]+\]:directory:_directories'/);
   assert.match(zsh, /'--url\[[^\]]+\]:url: '/);
-  // --session stays valueless on launch and file-taking on remote
+  // --new-session is on launch; --session is file-taking on remote (renamed on launch in v3.0.0 #525)
   const launchZshBlock = zsh.split('      launch)')[1]?.split(';;')[0] || '';
-  assert.match(launchZshBlock, /'--session\[[^\]]+\]'/);
-  assert.doesNotMatch(launchZshBlock, /'--session\[[^\]]+\]:file:_files'/);
+  assert.match(launchZshBlock, /'--new-session\[[^\]]+\]'/);
+  assert.doesNotMatch(launchZshBlock, /'--session\[[^\]]+\]'/);
   const remoteZshBlock = zsh.split('      remote|ctl)')[1]?.split(';;')[0] || '';
   assert.match(remoteZshBlock, /'--session\[[^\]]+\]:file:_files'/);
 });
@@ -646,24 +646,18 @@ test('#812 dotfiles protect loads config only for a real run', () => {
   }
 });
 
-test('#523: --session works before launch, and --new-session / --session-file aliases work cleanly', () => {
-  const beforeLaunch = parseCliArgs(['--session', 'launch', 'claude', '--dry-run']);
-  assert.equal(beforeLaunch.cliArgError, null);
-  assert.equal(beforeLaunch.cmd, 'launch');
-  assert.deepEqual(beforeLaunch.positional, ['claude']);
-  assert.equal(beforeLaunch.flags.has('--session'), true);
-  assert.equal(beforeLaunch.cliSessionFile, null);
-
-  const beforeLaunchWithFlag = parseCliArgs(['--session', '--dry-run', 'launch', 'claude']);
-  assert.equal(beforeLaunchWithFlag.cliArgError, null);
-  assert.equal(beforeLaunchWithFlag.cmd, 'launch');
-  assert.deepEqual(beforeLaunchWithFlag.positional, ['claude']);
-  assert.equal(beforeLaunchWithFlag.flags.has('--session'), true);
-
+test('#523/#525: --new-session on launch and --session-file / --session on remote work cleanly', () => {
   const newSess = parseCliArgs(['launch', 'claude', '--new-session', '--dry-run']);
   assert.equal(newSess.cliArgError, null);
   assert.equal(newSess.flags.has('--new-session'), true);
   assert.equal(validateFlagsForSpec(findCommandSpec('launch'), newSess.flags, newSess.positional), true);
+
+  // Legacy --session on launch is rejected with a clear v3.0.0 migration hint (#525)
+  const legacyLaunchSess = parseCliArgs(['launch', 'claude', '--session', '--dry-run']);
+  assert.throws(
+    () => validateFlagsForSpec(findCommandSpec('launch'), legacyLaunchSess.flags, legacyLaunchSess.positional),
+    (err) => err instanceof CliError && err.exitCode === 2 && /--new-session/.test(err.message)
+  );
 
   const sessFile = parseCliArgs(['remote', '--session-file', '/tmp/hm-session.json', 'info']);
   assert.equal(sessFile.cliArgError, null);
@@ -955,18 +949,18 @@ async function assertUsage(args, code) {
 // ── 1. version flags are root-only ──────────────────────────────────────────
 test('#522 version flags on a subcommand exit 2 with ROOT_ONLY_OPTION', async () => {
   for (const args of [
-    ['install', 'nonexistent', '-v'],
-    ['update', '--all', '-v'],
+    ['install', 'nonexistent', '-V'],
+    ['update', '--all', '-V'],
     ['status', '-V'],
     ['clean', '--version'],
-    ['help', '-v'],
+    ['help', '-V'],
     ['--update', '--version'],
   ]) {
     await assertUsage(args, 'ROOT_ONLY_OPTION');
   }
 });
 
-const versionSpellings = ['version', '--version', '-v', '-V'];
+const versionSpellings = ['version', '--version', '-V'];
 
 test('#1348 all version spellings reject --json in either order with the same usage error', async () => {
   let expected;
@@ -987,7 +981,7 @@ test('#1348 all version spellings reject --json in either order with the same us
 });
 
 test('#522 #1348 text version queries keep the fast path and reject unknown flags', async () => {
-  for (const args of [...versionSpellings.map((s) => [s]), ['version', '-v'], ['--version', '--plain']]) {
+  for (const args of [...versionSpellings.map((s) => [s]), ['version', '-V'], ['--version', '--plain']]) {
     const startup = analyzeStartup(parseCliArgs(args));
     assert.equal(startup.isPureVersionFastPath, true, args.join(' '));
     assert.equal(startup.shouldSkipConfigLoad, true, args.join(' '));
@@ -1007,29 +1001,17 @@ test('#522 help describes the version flags as root-only and omits them from sub
   assert.doesNotMatch(subHelp.stdout, /^\s+(?:-v|-V|--version)\b/m);
 });
 
-// ── 2. bare repair is guarded ───────────────────────────────────────────────
-test('#522 bare repair/fix off-TTY, --no-input, and --ci fail with MISSING_ARG', async () => {
-  for (const args of [['repair'], ['fix'], ['repair', '--no-input'], ['repair', '--ci'], ['repair', '-y']]) {
+// ── 2. bare repair requires explicit <id|--all> and fix alias is retired ─────
+test('#522/#525 bare repair fails with MISSING_ARG and retired fix alias fails with UNKNOWN_COMMAND', async () => {
+  for (const args of [['repair'], ['repair', '--no-input'], ['repair', '--ci'], ['repair', '-y'], ['repair', '-n']]) {
     await assertUsage(args, 'MISSING_ARG');
   }
+  await assertUsage(['fix'], 'UNKNOWN_COMMAND');
+  await assertUsage(['fix', '--all'], 'UNKNOWN_COMMAND');
 });
 
-test('#522 fix alias warns on stderr; repair does not', async () => {
-  const fix = await hm(['fix', '--all']);
-  assert.equal(fix.status, 0, fix.stderr);
-  assert.match(fix.stderr, /`hm fix` is deprecated.*`hm repair`/);
-  assert.doesNotMatch(fix.stdout, /deprecated/);
-  assert.doesNotMatch((await hm(['repair', '--all'])).stderr, /deprecated/);
-  for (const flag of ['-q', '--json']) {
-    assert.doesNotMatch((await hm(['fix', '--all', flag])).stderr, /deprecated/, flag);
-  }
-  const sb = sandbox();
-  sb.env.HM_NO_DEPRECATION = '1';
-  assert.doesNotMatch((await hm(['fix', '--all'], sb)).stderr, /deprecated/);
-});
-
-test('#522 repair -n/--dry-run is accepted off-TTY', async () => {
-  for (const args of [['repair', '-n'], ['repair', '--all', '--dry-run'], ['fix', '-n']]) {
+test('#522/#525 repair --all -n/--dry-run is accepted off-TTY', async () => {
+  for (const args of [['repair', '--all', '-n'], ['repair', '--all', '--dry-run']]) {
     const res = await hm(args);
     assert.equal(res.status, 0, res.stderr);
   }
@@ -1068,23 +1050,21 @@ async function repair(argv, { answer = false, interactive = true } = {}) {
   return { ran, asked, out: out.join('\n') };
 }
 
-test('#522 bare repair on a TTY prompts and does nothing when declined', async () => {
-  const res = await repair(['repair'], { answer: false });
-  assert.equal(res.asked.length, 1);
-  assert.match(res.asked[0], /2 /);
-  assert.deepEqual(res.ran, []);
+test('#522/#525 bare repair throws MISSING_ARG even on a TTY', async () => {
+  await assert.rejects(
+    () => repair(['repair'], { answer: true, interactive: true }),
+    (err) => err?.exitCode === 2 && err?.code === 'MISSING_ARG'
+  );
+  await assert.rejects(
+    () => repair(['repair', '-y'], { answer: true, interactive: true }),
+    (err) => err?.exitCode === 2 && err?.code === 'MISSING_ARG'
+  );
 });
 
-test('#522 bare repair on a TTY repairs after confirmation', async () => {
-  const res = await repair(['repair'], { answer: true });
-  assert.deepEqual(res.ran, ['alpha', 'beta']);
-});
-
-test('#522 -y skips the prompt; explicit <id> and --all never prompt', async () => {
+test('#522/#525 explicit <id> and --all repair without prompting', async () => {
   for (const [argv, expected] of [
-    [['repair', '-y'], ['alpha', 'beta']],
-    [['repair', '--yes'], ['alpha', 'beta']],
     [['repair', '--all'], ['alpha', 'beta']],
+    [['repair', '--all', '-y'], ['alpha', 'beta']],
     [['repair', 'beta'], ['beta']],
   ]) {
     const res = await repair(argv);
@@ -1093,9 +1073,9 @@ test('#522 -y skips the prompt; explicit <id> and --all never prompt', async () 
   }
 });
 
-test('#522 repair --dry-run lists commands, runs nothing, and logs no activity', async () => {
+test('#522/#525 repair --all --dry-run lists commands, runs nothing, and logs no activity', async () => {
   const before = readActivityLog().entries.length;
-  const res = await repair(['repair', '-n']);
+  const res = await repair(['repair', '--all', '-n']);
   assert.deepEqual([res.ran, res.asked], [[], []]);
   assert.match(res.out, /alpha repair/);
   assert.match(res.out, /beta repair/);
@@ -1107,9 +1087,9 @@ test('#522 repair --dry-run lists commands, runs nothing, and logs no activity',
 });
 
 // ── 3. conflicting operands ─────────────────────────────────────────────────
-test('#522 conflicting operands exit 2 before scanning', async () => {
+test('#522/#525 conflicting operands exit 2 before scanning', async () => {
   await assertUsage(['update', 'claude', '--all'], 'CONFLICTING_OPTIONS');
-  await assertUsage(['upgrade', 'claude', '--all'], 'CONFLICTING_OPTIONS');
+  await assertUsage(['upgrade', 'claude', '--all'], 'UNKNOWN_COMMAND');
   await assertUsage(['update', 'claude', 'other'], 'UNEXPECTED_ARG');
   await assertUsage(['repair', 'claude', '--all'], 'CONFLICTING_OPTIONS');
   await assertUsage(['repair', 'claude', 'other'], 'UNEXPECTED_ARG');
@@ -1166,7 +1146,7 @@ test('#522 dry-run previews and usage errors never migrate or write activity', a
     ['repair'],
     ['status', '--bogus'],
     ['no-such-command'],
-    ['clean', '-v'],
+    ['clean', '-V'],
   ]) {
     const sb = sandbox({ legacy: true });
     await hm(args, sb);
@@ -1350,7 +1330,7 @@ test('#522 backup restore -n previews a snapshot still in the legacy store witho
   assert.equal(fs.existsSync(sb.currentDir), false);
 });
 
-test('#522 on a TTY, bare repair that cannot prompt is still a read-only usage error', async () => {
+test('#522/#525 on a TTY, bare repair is always a read-only usage error', async () => {
   const { isUsageErrorInvocation } = await import('../../src/cli/safety.js');
   const streams = [process.stdin, process.stdout, process.stderr];
   const saved = streams.map((s) => Object.getOwnPropertyDescriptor(s, 'isTTY'));
@@ -1359,11 +1339,11 @@ test('#522 on a TTY, bare repair that cannot prompt is still a read-only usage e
   try {
     for (const s of streams) Object.defineProperty(s, 'isTTY', { value: true, configurable: true });
     const probe = (...argv) => isUsageErrorInvocation(parseCliArgs(argv));
-    for (const flag of ['--no-input', '--ci', '--json']) {
-      assert.equal(probe('repair', flag), true, flag);
+    for (const args of [['repair'], ['repair', '--no-input'], ['repair', '--ci'], ['repair', '--json'], ['repair', '--json', '-y'], ['repair', '-n']]) {
+      assert.equal(probe(...args), true, args.join(' '));
     }
-    assert.equal(probe('repair'), false);
-    assert.equal(probe('repair', '--json', '-y'), false);
+    assert.equal(probe('repair', '--all'), false);
+    assert.equal(probe('repair', 'hermes'), false);
   } finally {
     streams.forEach((s, i) => {
       if (saved[i]) Object.defineProperty(s, 'isTTY', saved[i]);
@@ -1941,7 +1921,7 @@ test('#935 help, man/hm.1, docs/cli-reference.md, and all 4 shell completions do
   for (const flag of ['--dry-run', '-n', '--check', '--all', '--json']) {
     assert.ok(spec.allowedFlags.includes(flag), `update spec missing ${flag}`);
   }
-  assert.match(spec.usage, /hm update \[self\|hm\].*--dry-run.*\| hm update <id>\|<kind>:<id>\|--all \[--dry-run\|-n\|--check\] \[--json\]/);
+  assert.match(spec.usage, /hm update \[self\|hm\].*--dry-run.*\| hm update <id>\|<kind>:<id>\|--all \[--dry-run\|-n\|--check\] \[--json\|--format <text\|json>\]/);
 
   const helpRes = await runCliInProcess(['update', '--help'], { cwd: dir, env: buildTestEnv(dir) });
   assert.equal(helpRes.status, 0, helpRes.stderr);
@@ -1955,17 +1935,17 @@ test('#935 help, man/hm.1, docs/cli-reference.md, and all 4 shell completions do
   assert.ok(man.includes('hm update \\-\\-all \\-\\-check \\-\\-json'));
 
   const cliRef = fs.readFileSync(path.join(ROOT, 'docs', 'cli-reference.md'), 'utf8');
-  assert.match(cliRef, /hm update <id\\\|--all> \[--dry-run\\\|-n\\\|--check\] \[--json\]/);
+  assert.match(cliRef, /hm update <id\\\|--all> \[--dry-run\\\|-n\\\|--check\] \[--json/);
 
   const pwsh = generatePwshCompletion();
   const bash = generateBashCompletion();
   const zsh = generateZshCompletion();
   const fish = generateFishCompletion();
   assert.match(pwsh, /'update'\s*=\s*@\([^)]*'--dry-run'[^)]*'-n'[^)]*'--check'/);
-  assert.match(bash, /update\|upgrade\) opts="[^"]*--dry-run[^"]*-n[^"]*--check/);
-  assert.match(zsh, /update\|upgrade\)[\s\S]*?'--dry-run\[[\s\S]*?'-n\[[\s\S]*?'--check\[/);
-  assert.match(fish, /complete -c hm -n '__hm_using_command update upgrade' -l dry-run/);
-  assert.match(fish, /complete -c hm -n '__hm_using_command update upgrade' -s n\b/);
-  assert.match(fish, /complete -c hm -n '__hm_using_command update upgrade' -l check/);
+  assert.match(bash, /update\) opts="[^"]*--dry-run[^"]*-n[^"]*--check/);
+  assert.match(zsh, /update\)[\s\S]*?'--dry-run\[[\s\S]*?'-n\[[\s\S]*?'--check\[/);
+  assert.match(fish, /complete -c hm -n '__hm_using_command update' -l dry-run/);
+  assert.match(fish, /complete -c hm -n '__hm_using_command update' -s n\b/);
+  assert.match(fish, /complete -c hm -n '__hm_using_command update' -l check/);
 });
 });
