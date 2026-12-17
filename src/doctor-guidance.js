@@ -207,6 +207,10 @@ export const DOCTOR_RULE_GUIDANCE = Object.freeze({
     basis: 'hm-heuristic',
     source: 'hm harness state directory size heuristic',
   }),
+  'data-footprint': g({
+    basis: 'hm-heuristic',
+    source: 'hm bounded harness data directory scan',
+  }),
   'cache-bloat': g({
     basis: 'hm-heuristic',
     source: 'hm reclaimable harness cache threshold (250 MB / 24h guard)',

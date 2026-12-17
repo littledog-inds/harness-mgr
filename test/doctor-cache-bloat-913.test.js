@@ -77,10 +77,10 @@ test('#913 AC1/AC2: large data dirs with 0 B / <1 MB / <10 MB reclaimable cache 
   assert.equal(DEFAULT_MIN_RECLAIMABLE_CACHE_BYTES, 10 * 1024 * 1024);
 
   const res = checkCacheAndLocks(harnesses);
-  const cacheItems = res.items.filter((it) => it.kind === 'cache-bloat');
-  assert.equal(cacheItems.length, 4);
+  const dataItems = res.items.filter((it) => it.kind === 'data-footprint');
+  assert.equal(dataItems.length, 4);
 
-  for (const item of cacheItems) {
+  for (const item of dataItems) {
     assert.equal(item.severity, 'info', `${item.key} with negligible reclaimable cache must emit info, not warn`);
     assert.equal(item.pruneTarget?.canPrune, false, `${item.key} must not mark auto-prunable`);
     assert.equal(getItemFixTier(item), 'manual-guided', `${item.key} must classify as manual-guided`);
@@ -188,7 +188,7 @@ test('#913 AC2/AC5: capped & unscanned footprints emit info (never warn) unless 
   ]);
 
   for (const id of ['hermes', 'claude', 'cursor']) {
-    const item = res.items.find((it) => it.key === `cache-bloat:${id}`);
+    const item = res.items.find((it) => it.key === `data-footprint:${id}`);
     assert.ok(item, `expected info notice for ${id}`);
     assert.equal(item.severity, 'info', `${id} capped/unscanned without proven cache bloat must emit info`);
     assert.equal(item.pruneTarget?.canPrune, false, `${id} must not be marked canPrune`);
@@ -392,7 +392,7 @@ test('#913 TUI rendering: info data-footprint and warn cache-bloat render cleanl
     },
   ]);
 
-  const infoItem = res.items.find((it) => it.key === 'cache-bloat:grok');
+  const infoItem = res.items.find((it) => it.key === 'data-footprint:grok');
   const warnItem = res.items.find((it) => it.key === 'cache-bloat:opencode');
   const state = createInitialTuiState({
     tab: 2,

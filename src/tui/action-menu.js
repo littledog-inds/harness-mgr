@@ -1372,7 +1372,7 @@ export function createActionMenuController({ state, services, core, actions }) {
           hint: '[f] / [K]',
           run: () => confirmApplyDoctorItemFix(item),
         });
-      } else if (item.kind === 'cache-bloat' && item.path) {
+      } else if ((item.kind === 'cache-bloat' || item.kind === 'data-footprint') && item.path) {
         actions.push({
           label: IS_WIN ? 'Open data folder in Explorer' : 'Open data folder',
           hint: '[o]',

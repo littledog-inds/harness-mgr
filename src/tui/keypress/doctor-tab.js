@@ -147,7 +147,7 @@ export async function handleDoctorTabKeypress(ctx, str, _key) {
       Boolean(item?.path) &&
       (TIER3_FILE_BACKED_PREVIEW_KINDS.has(item?.kind) ||
         item?.kind === 'lsp-broken' ||
-        item?.kind === 'cache-bloat' ||
+        item?.kind === 'cache-bloat' || item?.kind === 'data-footprint' ||
         item?.kind === 'npm-allow-scripts' ||
         item?.kind === 'mcp-windows' ||
         item?.kind === 'hook-crlf' ||

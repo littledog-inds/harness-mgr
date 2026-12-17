@@ -1206,11 +1206,11 @@ export async function cmdDoctor(rawCtx) {
   }
 
   // Expanded diagnostics: cache bloat & disk footprint notices
-  const cacheBloatItems = (diagnostics.items || []).filter((it) => it.kind === 'cache-bloat');
+  const cacheBloatItems = (diagnostics.items || []).filter((it) => it.kind === 'cache-bloat' || it.kind === 'data-footprint');
   if (cacheBloatItems.length > 0) {
     const actionableCacheCnt = cacheBloatItems.filter((it) => it.severity === 'warn' || it.severity === 'error').length;
     issueCount += actionableCacheCnt;
-    const cacheBadge = actionableCacheCnt > 0 ? c.yellow('[CACHE]') : c.cyan('[CACHE]');
+    const cacheBadge = actionableCacheCnt > 0 ? c.yellow('[CACHE]') : c.cyan('[DATA]');
     const cacheHeader = actionableCacheCnt > 0
       ? `${cacheBloatItems.length} harness cache/footprint finding(s) (${actionableCacheCnt} actionable):`
       : `${cacheBloatItems.length} harness disk footprint notice(s):`;

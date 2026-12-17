@@ -53,6 +53,7 @@ export const DOCTOR_KIND_META = Object.freeze({
   'desktop-cli': Object.freeze({ rank: 20, category: 'installs' }),
   'arch-mismatch': Object.freeze({ rank: 20, category: 'installs' }),
   'state-bloat': Object.freeze({ rank: 21, category: 'path-cache' }),
+  'data-footprint': Object.freeze({ rank: 22, category: 'path-cache' }),
   'cache-bloat': Object.freeze({ rank: 22, category: 'path-cache' }),
   'hm-shadowed': Object.freeze({ rank: 23, category: 'installs' }),
   'hm-cloud-git': Object.freeze({ rank: 24, category: 'installs' }),

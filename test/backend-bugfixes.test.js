@@ -150,9 +150,9 @@ test('#68: checkCacheAndLocks flags harnesses exceeding threshold via h.dataByte
       activeDir: '/fake/bin',
     },
   ]);
-  assert.equal(resData.cacheBloat.length, 1, 'Harness with large dataBytes must be flagged');
-  assert.equal(resData.cacheBloat[0].sizeBytes, overLimit);
-  assert.equal(resData.items.filter((it) => it.kind === 'cache-bloat').length, 1);
+  assert.equal(resData.dataFootprints.length, 1, 'Harness with large dataBytes must be flagged');
+  assert.equal(resData.dataFootprints[0].sizeBytes, overLimit);
+  assert.equal(resData.items.filter((it) => it.kind === 'data-footprint').length, 1);
 
   const resLegacy = checkCacheAndLocks([
     {
@@ -163,8 +163,8 @@ test('#68: checkCacheAndLocks flags harnesses exceeding threshold via h.dataByte
       cacheDirs: [],
     },
   ]);
-  assert.equal(resLegacy.cacheBloat.length, 1, 'Legacy diskBytes fixture must still be flagged');
-  assert.equal(resLegacy.cacheBloat[0].sizeBytes, overLimit + 1024);
+  assert.equal(resLegacy.dataFootprints.length, 1, 'Legacy diskBytes fixture must still be flagged');
+  assert.equal(resLegacy.dataFootprints[0].sizeBytes, overLimit + 1024);
 
   const resUnder = checkCacheAndLocks([
     {
@@ -175,7 +175,7 @@ test('#68: checkCacheAndLocks flags harnesses exceeding threshold via h.dataByte
       cacheDirs: [],
     },
   ]);
-  assert.equal(resUnder.cacheBloat.length, 0);
+  assert.equal(resUnder.dataFootprints.length, 0);
 });
 
 // ── 4. #68: cmdDoctor wires desktopInfo & detectDesktopApps into diagnostics ─

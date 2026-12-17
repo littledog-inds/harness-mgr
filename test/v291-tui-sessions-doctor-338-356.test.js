@@ -665,25 +665,25 @@ test('#351: capped and unscanned footprints stay marked in TUI/CLI, keep cache a
       thresholdBytes: 250 * 1024 * 1024,
     });
     assert.equal(res.items.length, 2, 'Capped & unscanned harnesses must emit info notices; clean below-threshold must not');
-    const item1 = res.items.find((it) => it.key === 'cache-bloat:h1');
-    const item2 = res.items.find((it) => it.key === 'cache-bloat:h2');
-    assert.ok(item1, 'Capped harness h1 must emit cache-bloat info notice');
+    const item1 = res.items.find((it) => it.key === 'data-footprint:h1');
+    const item2 = res.items.find((it) => it.key === 'data-footprint:h2');
+    assert.ok(item1, 'Capped harness h1 must emit data-footprint info notice');
     assert.equal(item1.severity, 'info', 'Capped harness without proven cache bloat must emit info (never warn)');
     assert.equal(item1.footprintCapped, true);
-    assert.match(item1.subtitle, /≥/, 'Capped cache-bloat subtitle must include ≥');
+    assert.match(item1.subtitle, /≥/, 'Capped data-footprint subtitle must include ≥');
     assert.equal(item1.pruneTarget?.canPrune, false, 'Capped footprint without proven cache bloat must not claim auto-prunable');
     assert.doesNotMatch(item1.detail, /can be safely pruned/i, 'Capped footprint notice must not claim safe pruning');
 
-    assert.ok(item2, 'Unscanned harness h2 must emit cache-bloat info notice');
+    assert.ok(item2, 'Unscanned harness h2 must emit data-footprint info notice');
     assert.equal(item2.severity, 'info', 'Unscanned harness without proven cache bloat must emit info (never warn)');
     assert.equal(item2.footprintUnscanned, true);
-    assert.match(item2.subtitle, /unscanned/i, 'Unscanned cache-bloat subtitle must indicate unscanned');
+    assert.match(item2.subtitle, /unscanned/i, 'Unscanned data-footprint subtitle must indicate unscanned');
     assert.equal(item2.pruneTarget?.canPrune, false, 'Unscanned footprint must not claim auto-prunable');
     assert.doesNotMatch(item2.detail, /can be safely pruned/i, 'Unscanned footprint notice must not claim safe pruning');
 
     // Doctor inspector & CLI report show ≥ / unscanned markers
     const docInsp = stripAnsi(buildDoctorInspectorPanel(createInitialTuiState(), item1, 60, 22).join('\n'));
-    assert.match(docInsp, /Footprint\s+≥/, 'Doctor inspector must mark capped cache-bloat footprint with ≥');
+    assert.match(docInsp, /Footprint\s+≥/, 'Doctor inspector must mark capped data-footprint footprint with ≥');
     const mdReport = buildDoctorReport({
       appVersion: '2.9.1',
       harnesses: syncHarnesses,
