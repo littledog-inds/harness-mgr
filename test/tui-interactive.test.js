@@ -43,12 +43,14 @@ const [
   { getTheme, stripAnsi },
   { groupMcpServers },
   { getDoctorDisplayItems },
+  { computeInMemoryDoctorDiagnostics },
 ] = await Promise.all([
   import('../src/tui.js'),
   import('../src/config.js'),
   import('../src/ansi.js'),
   import('../src/ecosystem.js'),
   import('../src/tui/doctor.js'),
+  import('../src/doctor-worker.js'),
 ]);
 
 function createMockTty({ cols = 120, rows = 34 } = {}) {
@@ -101,6 +103,16 @@ async function waitFor(predicate, timeoutMs = 1500, stepMs = 12) {
 async function assertWaitFor(predicate, label, timeoutMs = 2000) {
   const ok = await waitFor(predicate, timeoutMs);
   assert.equal(ok, true, `Timed out waiting for: ${label}`);
+}
+
+async function dismissModalAndWaitForRefresh(stdin, ctl, label, timeoutMs = 5000) {
+  if (ctl.state.modal?.running) {
+    await assertWaitFor(() => !ctl.state.modal?.running, `${label} finish running`, timeoutMs);
+  }
+  await sendKey(stdin, '\r', 40);
+  await assertWaitFor(() => ctl.state.modal === null && !ctl.state.busy, label, timeoutMs);
+  await ctl.waitForBackgroundHydration?.();
+  await assertWaitFor(() => !ctl.state.busy, `${label} idle`, timeoutMs);
 }
 
 async function sendKey(stdin, seq, waitMs = 30) {
@@ -423,6 +435,7 @@ function createMockServices(fixtures, overrides = {}) {
     fixHarnessArch: [],
     addDirToUserPath: [],
     terminateWslDistro: [],
+    runDoctorDiagnostics: [],
   };
 
   const services = {
@@ -472,6 +485,19 @@ function createMockServices(fixtures, overrides = {}) {
     scanRunningProcesses: async () => fixtures.processInfo,
     scanInstalledUtilitiesAsync: async () => fixtures.utilities,
     scanEcosystem: () => fixtures.ecosystem,
+    runDoctorDiagnostics: async (opts = {}) => {
+      calls.runDoctorDiagnostics.push(opts);
+      const inMem = computeInMemoryDoctorDiagnostics({
+        harnesses: opts.harnesses ?? fixtures.harnesses,
+        artifacts: opts.artifacts ?? fixtures.artifacts,
+        ecosystem: opts.ecosystem ?? fixtures.ecosystem,
+        desktopInfo: opts.desktopInfo ?? fixtures.desktopInfo,
+        detectDesktopApps: opts.detectDesktopApps ?? true,
+        utilities: opts.utilities ?? fixtures.utilities,
+        keepLatestOldBackup: opts.keepLatestOldBackup !== false,
+      });
+      return { ...inMem, pendingFsScan: false };
+    },
     checkLatestVersions: async () => {},
     checkUtilityLatestVersions: async () => {},
     checkSelfUpdate: async () => ({
@@ -778,7 +804,7 @@ test('runTui: batch selection (b/B), scoped update confirm + log modal, Discover
       await sendKey(tty.stdin, 'c');
       await sendKey(tty.stdin, 'a'); // troubleshoot agent picker (or notice if none)
       if (ctl.state.actionMenu) await sendEsc(tty.stdin);
-      await sendKey(tty.stdin, '\r', 80); // dismiss completed log modal -> triggers refreshAll
+      await dismissModalAndWaitForRefresh(tty.stdin, ctl, 'Batch update modal close');
     }
     assert.equal(ctl.state.modal, null);
 
@@ -1269,8 +1295,7 @@ test('runTui: Welcome modal lifecycle, Action Menu execution across tabs, Dedupe
       await sendKey(tty.stdin, 'D', 80); // batch native doctor
       if (ctl.state.confirm) await sendKey(tty.stdin, 'y', 80);
       if (ctl.state.modal) {
-        await sendKey(tty.stdin, '\r', 60);
-        await waitFor(() => ctl.state.modal === null && !ctl.state.busy, 2000);
+        await dismissModalAndWaitForRefresh(tty.stdin, ctl, 'Doctor batch native modal close');
       }
 
       // Switch to Ecosystem tab: test all section filters (mcp, skill, lsp, config, hook), preview & diff
@@ -1588,7 +1613,7 @@ test('runTui: Doctor all-issue actions, Discover WSL install, Dedupe Picker keyb
             await sendEsc(tty.stdin, () => ctl.state.textModal === null);
           }
           if (ctl.state.diffModal) await sendEsc(tty.stdin, () => ctl.state.diffModal === null);
-          if (ctl.state.modal) await sendKey(tty.stdin, '\r', 60);
+          if (ctl.state.modal) await dismissModalAndWaitForRefresh(tty.stdin, ctl, 'Doctor action modal close');
         } else {
           await sendEsc(tty.stdin, () => ctl.state.actionMenu === null);
         }
@@ -1604,13 +1629,12 @@ test('runTui: Doctor all-issue actions, Discover WSL install, Dedupe Picker keyb
     }
     // Cleanup runs in a progress modal that swallows keys (#544): close it before the next shortcut.
     if (ctl.state.modal) {
-      await waitFor(() => !ctl.state.modal?.running);
-      await sendKey(tty.stdin, '\r', 60);
+      await dismissModalAndWaitForRefresh(tty.stdin, ctl, 'Cleanup modal close');
     }
     await sendKey(tty.stdin, 'o'); // open path
     await sendKey(tty.stdin, 'f', 60); // repair broken harness
     if (ctl.state.confirm) await sendKey(tty.stdin, 'n');
-    if (ctl.state.modal) await sendKey(tty.stdin, '\r', 60);
+    if (ctl.state.modal) await dismissModalAndWaitForRefresh(tty.stdin, ctl, 'Repair modal close');
 
     // 6. Ecosystem tab: toolbar button clicks (Group, Hide, Pivot) + skill `d` remove copy confirm
     await sendKey(tty.stdin, '4');
@@ -1783,8 +1807,7 @@ test('runTui: deep modal coverage (Release Notes, Dedupe Picker + confirm, Docto
       await waitFor(() => Boolean(ctl.state.actionMenu || ctl.state.textModal), 1000);
       if (ctl.state.actionMenu) await sendEsc(tty.stdin, () => ctl.state.actionMenu === null);
       if (ctl.state.textModal) await sendEsc(tty.stdin, () => ctl.state.textModal === null);
-      await sendKey(tty.stdin, '\r', 40);
-      await waitFor(() => ctl.state.modal === null && !ctl.state.busy, 2000);
+      await dismissModalAndWaitForRefresh(tty.stdin, ctl, 'Dedupe modal close');
     }
 
     // 2. Release Notes modal (`Enter` -> Release notes) + full TextModal keyboard (`j`/`k`/`PgUp`/`PgDn`/`Home`/`End`/`o`/`c`/`a`/`Esc`) & mouse wheel
@@ -1844,12 +1867,14 @@ test('runTui: deep modal coverage (Release Notes, Dedupe Picker + confirm, Docto
 
     // 5. Doctor tab: restore rich 13-kind doctor diagnostics (refreshAll recomputed host diagnostics),
     //    exercise EVERY doctor item kind's Action Menu + all Doctor shortcuts (B, R, K, f, F, o, i, x, p, d, D)
+    await ctl.waitForBackgroundHydration?.();
+    await assertWaitFor(() => !ctl.state.busy, 'Idle before injecting Doctor fixture', 5000);
     ctl.state.doctorDiagnostics = {
       items: doctorItems,
       summary: { errors: 5, warnings: 6, info: 2, total: doctorItems.length },
     };
     await sendKey(tty.stdin, '3');
-    await waitFor(() => ctl.state.tab === 2);
+    await assertWaitFor(() => ctl.state.tab === 2, 'Switch to Doctor tab');
     const displayedDoctor = getDoctorDisplayItems(ctl.state);
     assert.equal(displayedDoctor.length, doctorItems.length, 'Doctor display list must expose all 13 diagnostic kinds');
     const seenDoctorKinds = new Set();
@@ -1872,8 +1897,7 @@ test('runTui: deep modal coverage (Release Notes, Dedupe Picker + confirm, Docto
         if (ctl.state.textModal) await sendEsc(tty.stdin, () => ctl.state.textModal === null);
         if (ctl.state.diffModal) await sendEsc(tty.stdin, () => ctl.state.diffModal === null);
         if (ctl.state.modal) {
-          await sendKey(tty.stdin, '\r', 40);
-          await assertWaitFor(() => ctl.state.modal === null && !ctl.state.busy, 'Doctor modal close', 2500);
+          await dismissModalAndWaitForRefresh(tty.stdin, ctl, `Doctor modal close (${displayedDoctor[i].kind})`);
           ctl.state.doctorDiagnostics = {
             items: doctorItems,
             summary: { errors: 5, warnings: 6, info: 2, total: doctorItems.length },
@@ -1958,8 +1982,7 @@ test('runTui: deep modal coverage (Release Notes, Dedupe Picker + confirm, Docto
     await sendKey(tty.stdin, 'B', 60);
     await waitFor(() => Boolean(ctl.state.modal), 1000);
     if (ctl.state.modal) {
-      await sendKey(tty.stdin, '\r', 40);
-      await waitFor(() => ctl.state.modal === null && !ctl.state.busy, 2000);
+      await dismissModalAndWaitForRefresh(tty.stdin, ctl, 'Doctor batch native doctors modal close');
     }
 
     // 6. Preferences modal: exercise reset defaults + close cleanly
@@ -2106,8 +2129,7 @@ test('runTui: global nav/scroll shortcuts, Discover & WSL action menus, Doctor m
     ctl.render();
     await sendKey(tty.stdin, 'u', 50);
     if (ctl.state.modal) {
-      await sendKey(tty.stdin, '\r', 40);
-      await waitFor(() => ctl.state.modal === null && !ctl.state.busy, 2000);
+      await dismissModalAndWaitForRefresh(tty.stdin, ctl, 'WSL update modal close');
     }
     ctl.state.tabFilter.installed = 'all';
 
@@ -2126,8 +2148,7 @@ test('runTui: global nav/scroll shortcuts, Discover & WSL action menus, Doctor m
           await copyAct.run();
           if (ctl.state.confirm) await sendKey(tty.stdin, 'n');
           if (ctl.state.modal) {
-            await sendKey(tty.stdin, '\r', 40);
-            await waitFor(() => ctl.state.modal === null && !ctl.state.busy, 2000);
+            await dismissModalAndWaitForRefresh(tty.stdin, ctl, `Discover ${cat} modal close`);
           }
         } else {
           await sendEsc(tty.stdin, () => ctl.state.actionMenu === null);
@@ -2140,6 +2161,8 @@ test('runTui: global nav/scroll shortcuts, Discover & WSL action menus, Doctor m
     // 5. Doctor tab: `v` metadata preview modal (`previewDoctorMetadataModal`) + TextModal outside click
     await sendKey(tty.stdin, '3', 25);
     await waitFor(() => ctl.state.tab === 2, 1000);
+    await ctl.waitForBackgroundHydration?.();
+    await assertWaitFor(() => !ctl.state.busy, 'Idle before Doctor metadata preview fixture', 5000);
     ctl.state.doctorDiagnostics = {
       items: [
         {
@@ -2187,8 +2210,7 @@ test('runTui: global nav/scroll shortcuts, Discover & WSL action menus, Doctor m
     await sendKey(tty.stdin, 'u', 50);
     await waitFor(() => Boolean(ctl.state.modal), 1000);
     if (ctl.state.modal) {
-      await sendKey(tty.stdin, '\r', 40);
-      await waitFor(() => ctl.state.modal === null && !ctl.state.busy, 2000);
+      await dismissModalAndWaitForRefresh(tty.stdin, ctl, 'CLI update modal close');
     }
 
     // Running modal abort via `x` and `Ctrl+C` (in both normal and small-terminal mode)
@@ -2216,6 +2238,138 @@ test('runTui: global nav/scroll shortcuts, Discover & WSL action menus, Doctor m
     assert.equal(ctl.state.effectiveUi.viewMode, viewAfterExit, 'Keypresses after exit must be ignored');
   } finally {
     ctl?.exitAltScreen?.();
+    rmTemp(tmpDir);
+  }
+});
+
+test('#1162: createMockServices isolates Doctor from host OS and post-modal refresh waits for slow Doctor scan before tab switch', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-tui-int-1162-'));
+  const fixtures = makeRichFixtures(tmpDir);
+  const tty = createMockTty({ cols: 120, rows: 34 });
+
+  // 1. Default mock services must run deterministic in-memory Doctor diagnostics without host OS FS/PATH probes.
+  const { services: defaultServices, calls: defaultCalls } = createMockServices(fixtures);
+  let ctlHermetic;
+  try {
+    ctlHermetic = await runTui({
+      stdin: tty.stdin,
+      stdout: tty.stdout,
+      signalTarget: tty.signalTarget,
+      exitFn: tty.exitFn,
+      env: { HM_NO_WELCOME: '1' },
+      escapeCodeTimeout: 10,
+      services: defaultServices,
+    });
+    await ctlHermetic.waitForBackgroundHydration?.();
+    assert.ok(defaultCalls.runDoctorDiagnostics.length >= 1, 'Startup refresh must invoke mocked runDoctorDiagnostics');
+    const hostOnlyKinds = new Set(['toolchain', 'path-hygiene', 'state-bloat', 'instruction-size', 'hook-hygiene']);
+    const leaked = (ctlHermetic.state.doctorDiagnostics?.items || []).filter((it) => hostOnlyKinds.has(it.kind));
+    assert.deepEqual(leaked, [], 'Mocked TUI test services must never leak live host OS Doctor findings');
+    assert.equal(ctlHermetic.state.doctorDiagnostics?.pendingFsScan, false);
+  } finally {
+    ctlHermetic?.exitAltScreen?.();
+  }
+
+  // 2. Regression for Windows CI slow post-modal Doctor refresh: even when runDoctorDiagnostics is delayed,
+  //    dismissModalAndWaitForRefresh must drain the refresh so late Doctor output cannot clobber synthetic items.
+  const ttySlow = createMockTty({ cols: 120, rows: 34 });
+  let resolveSlowDoctor = null;
+  let doctorStarted = false;
+  const { services: slowServices } = createMockServices(fixtures, {
+    services: {
+      runDoctorDiagnostics: () => {
+        doctorStarted = true;
+        return new Promise((resolve) => {
+          resolveSlowDoctor = resolve;
+        });
+      },
+    },
+  });
+
+  const syntheticItems = Array.from({ length: 13 }, (_, idx) => ({
+    id: `s-${idx + 1}`,
+    kind: idx === 0 ? 'config-syntax' : 'repair',
+    severity: 'warn',
+    title: `Synthetic finding ${idx + 1}`,
+    detail: 'Fixture detail',
+  }));
+
+  let ctlSlow;
+  let dismissPromise = null;
+  let doctorReleased = false;
+  try {
+    ctlSlow = await runTui({
+      stdin: ttySlow.stdin,
+      stdout: ttySlow.stdout,
+      signalTarget: ttySlow.signalTarget,
+      exitFn: ttySlow.exitFn,
+      env: { HM_NO_WELCOME: '1' },
+      escapeCodeTimeout: 10,
+      skipInitialRefresh: true,
+      initialState: {
+        harnesses: fixtures.harnesses,
+        utilities: fixtures.utilities,
+        desktopInfo: fixtures.desktopInfo,
+        ecosystem: fixtures.ecosystem,
+        artifacts: fixtures.artifacts,
+        wslInfo: fixtures.wslInfo,
+        processInfo: fixtures.processInfo,
+        doctorDiagnostics: { items: syntheticItems, summary: { errors: 0, warnings: 13, info: 0, total: 13 } },
+      },
+      services: slowServices,
+    });
+
+    // Open Dedupe Picker -> Confirm -> Run modal -> Dismiss modal with delayed Doctor response
+    await sendKey(ttySlow.stdin, 'x');
+    await assertWaitFor(() => Boolean(ctlSlow.state.picker), 'Dedupe picker open');
+    await sendKey(ttySlow.stdin, '\r');
+    await assertWaitFor(() => Boolean(ctlSlow.state.confirm), 'Dedupe confirm open');
+    await sendKey(ttySlow.stdin, 'y', 60);
+    await assertWaitFor(() => Boolean(ctlSlow.state.modal) && !ctlSlow.state.modal.running, 'Dedupe modal done');
+
+    // Start dismissing modal while Doctor refresh is blocked (simulating loaded Windows CI worker)
+    let dismissSettled = false;
+    dismissPromise = dismissModalAndWaitForRefresh(ttySlow.stdin, ctlSlow, 'Slow dedupe modal close', 5000).finally(() => {
+      dismissSettled = true;
+    });
+    await assertWaitFor(() => doctorStarted && typeof resolveSlowDoctor === 'function', 'Slow Doctor scan started');
+    // Keep Doctor blocked past sendKey's 40ms flush to prove the helper actively waits for the refresh.
+    await flush(80);
+    assert.equal(ctlSlow.state.busy, true, 'TUI must stay busy until slow post-modal Doctor scan settles');
+    assert.equal(dismissSettled, false, 'dismissModalAndWaitForRefresh must stay pending until slow Doctor scan finishes');
+
+    // Release slow Doctor scan with 11 items (reproducing the exact Windows CI count mismatch)
+    const slowItems = Array.from({ length: 11 }, (_, idx) => ({
+      id: `slow-${idx + 1}`,
+      kind: 'duplicate',
+      severity: 'warn',
+      title: `Slow refresh finding ${idx + 1}`,
+    }));
+    doctorReleased = true;
+    resolveSlowDoctor({ items: slowItems, summary: { errors: 0, warnings: 11, info: 0, total: 11 } });
+    await dismissPromise;
+
+    assert.equal(ctlSlow.state.doctorDiagnostics?.items?.length, 11, 'Slow post-modal Doctor refresh must finish before continuing');
+
+    // Now inject the 13-item fixture and switch to Doctor tab: no late refresh can overwrite it
+    ctlSlow.state.doctorDiagnostics = {
+      items: syntheticItems,
+      summary: { errors: 0, warnings: 13, info: 0, total: 13 },
+    };
+    await sendKey(ttySlow.stdin, '3');
+    await assertWaitFor(() => ctlSlow.state.tab === 2, 'Switch to Doctor tab after slow refresh');
+    assert.equal(
+      getDoctorDisplayItems(ctlSlow.state).length,
+      13,
+      'Doctor display list must retain all 13 synthetic items after post-modal refresh drains'
+    );
+  } finally {
+    if (!doctorReleased && typeof resolveSlowDoctor === 'function') {
+      doctorReleased = true;
+      resolveSlowDoctor({ items: [], summary: { errors: 0, warnings: 0, info: 0, total: 0 } });
+    }
+    ctlSlow?.exitAltScreen?.();
+    await dismissPromise?.catch(() => {});
     rmTemp(tmpDir);
   }
 });
