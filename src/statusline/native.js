@@ -250,7 +250,7 @@ export function inspectCodexTomlStatusline(text) {
       }
       out.provider = p;
     }
-    const next = advanceTomlBracketDepth(line.slice(rhsStart), bracketDepth, multi);
+    const next = advanceTomlBracketDepth(line, bracketDepth, multi);
     bracketDepth = next.depth;
     multi = next.delim;
   }
