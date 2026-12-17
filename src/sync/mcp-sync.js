@@ -3,6 +3,9 @@
 // hash-guarded drift protection, and verified pre-mutation backups (Issue #289).
 
 import path from 'node:path';
+import { OPENCODE_CONFIG_NAMES } from '../opencode-config.js';
+import { MCP_SYNC_TARGETS, VALID_MCP_TARGET_IDS, projectMcpTarget, resolveMcpSyncTargets } from './mcp-targets.js';
+export { MCP_SYNC_TARGETS, VALID_MCP_TARGET_IDS, resolveMcpSyncTargets };
 import { editOpenCodeJsonc, isOpenCodeV2, mcpMap, openCodeServers, setMcpMap } from '../opencode-mcp.js';
 import { checkOpenCodeSyncLayer, guardOpenCodeSource, readOpenCodeLayer, recoverOpenCodeBaseline } from './opencode-layer.js';
 import { resolveOpenCodeMcpConfig } from '../ecosystem/mcp-paths.js';
@@ -40,57 +43,6 @@ import { lstatSafe } from '../fs-safe.js';
 import { advanceTomlMultilineState } from '../toml-scan.js';
 
 export const DEFAULT_MCP_SOURCES = Object.freeze(['hm.mcp.json', '.mcp.json']);
-
-/**
- * Supported cross-format MCP sync targets relative to project root.
- */
-export const MCP_SYNC_TARGETS = Object.freeze([
-  Object.freeze({
-    id: 'claude',
-    label: 'Claude Code',
-    relPath: '.mcp.json',
-    format: 'claude-json',
-    aliases: Object.freeze(['claude-code']),
-  }),
-  Object.freeze({
-    id: 'gemini',
-    label: 'Gemini CLI',
-    relPath: '.gemini/settings.json',
-    format: 'gemini-json',
-    aliases: Object.freeze(['gemini-cli']),
-  }),
-  Object.freeze({
-    id: 'opencode',
-    label: 'OpenCode',
-    relPath: 'opencode.json',
-    format: 'opencode-json',
-    aliases: Object.freeze([]),
-  }),
-  Object.freeze({
-    id: 'cursor',
-    label: 'Cursor',
-    relPath: '.cursor/mcp.json',
-    format: 'cursor-json',
-    aliases: Object.freeze(['cursor-ide']),
-  }),
-  Object.freeze({
-    id: 'codex',
-    label: 'Codex CLI',
-    relPath: '.codex/config.toml',
-    format: 'codex-toml',
-    aliases: Object.freeze(['codex-cli']),
-  }),
-]);
-
-const MCP_TARGET_ALIAS_MAP = new Map();
-for (const t of MCP_SYNC_TARGETS) {
-  MCP_TARGET_ALIAS_MAP.set(t.id, t);
-  for (const alias of t.aliases) {
-    MCP_TARGET_ALIAS_MAP.set(alias, t);
-  }
-}
-
-export const VALID_MCP_TARGET_IDS = Object.freeze(MCP_SYNC_TARGETS.map((t) => t.id));
 
 // --- Env-Var Placeholder Translation & Secret Refusal Heuristics ---
 
@@ -554,63 +506,6 @@ const managedNamesOf = (baselineEntry) =>
   Array.isArray(baselineEntry?.managedServers) ? baselineEntry.managedServers
     : Array.isArray(baselineEntry?.servers) ? baselineEntry.servers : [];
 
-function projectMcpTarget(target, dir, warnings = []) {
-  if (target.id !== 'opencode') return target;
-  const { file, warning } = resolveOpenCodeMcpConfig(dir);
-  if (warning) warnings.push(warning);
-  return { ...target, relPath: path.basename(file) };
-}
-
-/**
- * Parse and validate `--targets` for MCP sync.
- * Explicitly provided empty lists (e.g. `--targets ,` or `--targets ""`) are rejected.
- *
- * @param {string | string[] | null | undefined} rawTargets
- * @returns {{ ok: boolean, targets: Array<typeof MCP_SYNC_TARGETS[number]>, invalid: string[] }}
- */
-export function resolveMcpSyncTargets(rawTargets) {
-  if (rawTargets === null || rawTargets === undefined) {
-    return { ok: true, targets: [...MCP_SYNC_TARGETS], invalid: [] };
-  }
-  const tokens = (Array.isArray(rawTargets) ? rawTargets : String(rawTargets).split(','))
-    .map((s) => String(s ?? '').trim().toLowerCase())
-    .filter(Boolean);
-  if (tokens.length === 0) {
-    return { ok: false, targets: [], invalid: ['<empty>'] };
-  }
-  /** @type {Array<typeof MCP_SYNC_TARGETS[number]>} */
-  const out = [];
-  const seen = new Set();
-  const invalid = [];
-  let wantsAll = false;
-  for (const tok of tokens) {
-    if (tok === 'all') {
-      wantsAll = true;
-      continue;
-    }
-    const found = MCP_TARGET_ALIAS_MAP.get(tok);
-    if (!found) {
-      invalid.push(tok);
-      continue;
-    }
-    if (!seen.has(found.id)) {
-      seen.add(found.id);
-      out.push(found);
-    }
-  }
-  // Validate EVERY token before expanding `all` so `--targets typo,all` is still a usage error.
-  if (invalid.length > 0) {
-    return { ok: false, targets: [], invalid };
-  }
-  if (wantsAll) {
-    return { ok: true, targets: [...MCP_SYNC_TARGETS], invalid: [] };
-  }
-  if (out.length === 0) {
-    return { ok: false, targets: [], invalid: ['<empty>'] };
-  }
-  return { ok: true, targets: out, invalid: [] };
-}
-
 // --- Canonical MCP Normalization (dialect-aware) ---
 
 /**
@@ -635,7 +530,7 @@ function detectJsonMcpSourceSchema(obj, absPath) {
   const normPath = absPath.replace(/\\/g, '/').toLowerCase();
   /** @type {'claude-json' | 'gemini-json' | 'opencode-json' | 'cursor-json'} */
   let dialect = 'claude-json';
-  if (rootKey === 'mcp' || normPath.endsWith('/opencode.json') || normPath.endsWith('/opencode.jsonc')) {
+  if (rootKey === 'mcp' || OPENCODE_CONFIG_NAMES.some((name) => normPath.endsWith('/' + name))) {
     dialect = 'opencode-json';
   } else if (normPath.includes('/.gemini/') && normPath.endsWith('/settings.json')) {
     dialect = 'gemini-json';

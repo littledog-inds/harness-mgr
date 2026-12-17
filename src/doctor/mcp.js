@@ -1,7 +1,7 @@
 // Doctor submodule: mcp.js
 
 import { effectiveMcpRecords, openCodeServers } from '../opencode-mcp.js';
-import { antigravityMcpPaths, isShadowedOpenCodeConfig, resolveHarnessMcpPaths } from '../ecosystem/mcp-paths.js';
+import { antigravityMcpPaths, isShadowedOpenCodeConfig, openCodeDoctorPaths } from '../ecosystem/mcp-paths.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -464,11 +464,15 @@ export function collectWindowsMcpIssues(ecosystem, opts = {}) {
     return `${h}\0${cfg}\0${proj}\0${n}`;
   };
 
+  const oc = openCodeDoctorPaths(homeDir, cwd, {
+    ...opts, env: opts.env ?? (opts._isDefaultHomeDir ? process.env : undefined),
+  });
   // 1. Seed from ecosystem.mcpServers
   const configFilesToInspect = new Map();
   const tomlFilesToInspect = new Map();
   for (const s of ecosystem?.mcpServers || []) {
     if (!s || typeof s !== 'object') continue;
+    if (typeof s.configPath === 'string' && oc.managed.has(normalizeFsPath(s.configPath))) continue;
     const disabled = s.enabled === false || s.disabled === true || s.status === 'disabled';
     const { command, args } = normalizeMcpCommandAndArgs(s.command, s.args);
     const rec = {
@@ -515,7 +519,7 @@ export function collectWindowsMcpIssues(ecosystem, opts = {}) {
     addCfgTarget(path.join(homeDir, '.cursor', 'mcp.json'), 'Cursor', 'cursor');
     addCfgTarget(path.join(homeDir, '.gemini', 'settings.json'), 'Gemini CLI', 'gemini');
     for (const file of antigravityMcpPaths(homeDir)) addCfgTarget(file, 'Antigravity', 'agy');
-    for (const file of resolveHarnessMcpPaths({ ...opts, homeDir }).opencodeFiles) addCfgTarget(file, 'OpenCode', 'opencode', true);
+    for (const file of oc.userFiles) addCfgTarget(file, 'OpenCode', 'opencode', true);
     if (appDataDir) {
       addCfgTarget(path.join(appDataDir, 'Claude', 'claude_desktop_config.json'), 'Claude Desktop', 'claude-desktop');
     }
@@ -527,8 +531,7 @@ export function collectWindowsMcpIssues(ecosystem, opts = {}) {
   }
   if (cwd) {
     addCfgTarget(path.join(cwd, '.mcp.json'), 'Workspace (.mcp.json)', 'claude');
-    addCfgTarget(path.join(cwd, 'opencode.json'), 'OpenCode', 'opencode', true);
-    addCfgTarget(path.join(cwd, 'opencode.jsonc'), 'OpenCode', 'opencode', true);
+    for (const file of oc.projectFiles) addCfgTarget(file, 'OpenCode', 'opencode', true);
   }
 
   const mergeRecords = (extracted) => {

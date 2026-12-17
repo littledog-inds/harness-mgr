@@ -14,6 +14,7 @@ import {
   renderMcpTargetContent,
   roundTripServerThroughTarget,
 } from './sync/mcp-sync.js';
+import { DEFAULT_OPENCODE_CONFIG } from './opencode-config.js';
 import { LAYER_ERROR, readOpenCodeLayer } from './sync/opencode-layer.js';
 import { assertSafeProjectPath, readFileUtf8Safe, writeManagedFileAtomic } from './sync/drift-store.js';
 import { redactSecretsText } from './redaction.js';
@@ -30,7 +31,7 @@ export const MCP_INSTALL_TARGETS = Object.freeze([
   Object.freeze({ id: 'gemini', label: 'Gemini CLI', format: 'gemini-json', rel: ['.gemini', 'settings.json'], detect: null }),
   Object.freeze({ id: 'agy', label: 'Antigravity', format: 'gemini-json', rel: ['.gemini', 'config', 'mcp_config.json'], detect: ['.gemini', 'antigravity-cli'] }),
   Object.freeze({ id: 'cursor', label: 'Cursor', format: 'cursor-json', rel: ['.cursor', 'mcp.json'], detect: ['.cursor'] }),
-  Object.freeze({ id: 'opencode', label: 'OpenCode', format: 'opencode-json', rel: ['.config', 'opencode', 'opencode.json'], detect: ['.config', 'opencode'] }),
+  Object.freeze({ id: 'opencode', label: 'OpenCode', format: 'opencode-json', rel: ['.config', 'opencode', DEFAULT_OPENCODE_CONFIG], detect: ['.config', 'opencode'] }),
 ]);
 
 export const MCP_INSTALL_HARNESS_IDS = Object.freeze(MCP_INSTALL_TARGETS.map((t) => t.id));

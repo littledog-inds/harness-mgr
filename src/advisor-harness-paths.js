@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DEFAULT_OPENCODE_CONFIG, findOpenCodeConfig, resolveOpenCodeXdgHome } from './opencode-config.js';
 import { getCodexHome, normalizeFsPath } from './platform.js';
 import { isProtectedBackupAuthPath } from './backup-path-rules.js';
 import { isRemoteOrWslUncPath } from './ecosystem/shared.js';
@@ -66,13 +67,7 @@ export function resolveAdvisorHomeDir(opts = {}, env = process.env) {
 }
 
 export function resolveAdvisorXdgConfigHome(homeDir, env = process.env, _explicitPlatform = null) {
-  const xdg = typeof env?.XDG_CONFIG_HOME === 'string' ? env.XDG_CONFIG_HOME.trim() : '';
-  // XDG Base Directory Specification requires absolute paths; ignore relative values.
-  // OpenCode honors XDG_CONFIG_HOME across all platforms (matching src/ecosystem/mcp-paths.js and src/backup.js).
-  if (xdg && (isRemoteOrWslUncPath(xdg) || path.isAbsolute(xdg))) {
-    return isRemoteOrWslUncPath(xdg) ? xdg : path.resolve(xdg);
-  }
-  return path.join(homeDir, '.config');
+  return resolveOpenCodeXdgHome(homeDir, env, { reportRemote: true });
 }
 
 function escapeDisplayControlChars(text) {
@@ -222,32 +217,19 @@ export function resolveHermesConfigPath({ homeDir, env, platform }) {
 export function resolveOpenCodeConfigPath({ homeDir, env, platform }) {
   const fromDir = typeof env?.OPENCODE_CONFIG_DIR === 'string' ? env.OPENCODE_CONFIG_DIR.trim() : '';
   if (fromDir) {
-    if (isRemoteOrWslUncPath(fromDir)) return joinRemoteOrLocalPath(fromDir, 'opencode.json');
+    if (isRemoteOrWslUncPath(fromDir)) return joinRemoteOrLocalPath(fromDir, DEFAULT_OPENCODE_CONFIG);
     const dirPath = expandTildePath(fromDir, homeDir);
-    for (const candidate of [
-      path.join(dirPath, 'opencode.jsonc'),
-      path.join(dirPath, 'opencode.json'),
-      path.join(dirPath, 'config.json'),
-    ]) {
-      if (pathExistsNoFollow(candidate)) return candidate;
-    }
+    const candidate = findOpenCodeConfig(dirPath, ['config.json'], pathExistsNoFollow);
+    if (candidate) return candidate;
   }
   const fromEnv = typeof env?.OPENCODE_CONFIG === 'string' ? env.OPENCODE_CONFIG.trim() : '';
   if (fromEnv) {
     return isRemoteOrWslUncPath(fromEnv) ? fromEnv : expandTildePath(fromEnv, homeDir);
   }
   const activeDir = joinRemoteOrLocalPath(resolveAdvisorXdgConfigHome(homeDir, env, platform), 'opencode');
-  if (isRemoteOrWslUncPath(activeDir)) {
-    return joinRemoteOrLocalPath(activeDir, 'opencode.json');
+  if (!isRemoteOrWslUncPath(activeDir)) {
+    const candidate = findOpenCodeConfig(activeDir, ['config.json'], pathExistsNoFollow);
+    if (candidate) return candidate;
   }
-  // OpenCode merges config.json -> opencode.json -> opencode.jsonc (highest precedence last).
-  const candidates = [
-    path.join(activeDir, 'opencode.jsonc'),
-    path.join(activeDir, 'opencode.json'),
-    path.join(activeDir, 'config.json'),
-  ];
-  for (const candidate of candidates) {
-    if (pathExistsNoFollow(candidate)) return candidate;
-  }
-  return path.join(activeDir, 'opencode.json');
+  return joinRemoteOrLocalPath(activeDir, DEFAULT_OPENCODE_CONFIG);
 }
