@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { readRegularFileNoFollowSafe, writeFileAtomic } from './fs-safe.js';
+import { readRegularFileNoFollowSafe, sleepSyncMs, writeFileAtomic } from './fs-safe.js';
 import { isRemoteOrWslUncPath } from './ecosystem/shared.js';
 import { IS_WIN, getCacheDir } from './platform.js';
 import { classifyBackupEntryCategory, inferEntryHarness } from './backup-catalog-helpers.js';
@@ -40,6 +40,24 @@ const HARNESS_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const CTRL_CHAR_RE = /[\x00-\x1f\x7f]/;
 const WIN_DRIVE_PREFIX_RE = /^[A-Za-z]:(?:[\\/]|$)/;
 const MACHINE_ID_FILENAME = 'machine-id';
+const MACHINE_ID_READ_RETRY_DELAYS_MS = Object.freeze([10, 25, 50, 100, 200]);
+
+/**
+ * Read `machine-id` without following symlinks, retrying transient `status: 'error'`
+ * contention (e.g. concurrent Windows hard-link publication or antivirus scans) while
+ * failing closed immediately on symlinks/directories (`invalid`) or corrupt content.
+ *
+ * @param {string} idPath
+ */
+function readMachineIdFile(idPath) {
+  let read = readRegularFileNoFollowSafe(idPath, { maxBytes: 256 });
+  for (const delayMs of MACHINE_ID_READ_RETRY_DELAYS_MS) {
+    if (read.status !== 'error') break;
+    sleepSyncMs(delayMs);
+    read = readRegularFileNoFollowSafe(idPath, { maxBytes: 256 });
+  }
+  return read;
+}
 
 /**
  * True when a snapshot manifest schema version is supported for reading (`1` or `2`).
@@ -102,7 +120,7 @@ export function getOrCreateBackupMachineId(storeDir, opts = {}) {
   const hasStoreDir = typeof storeDir === 'string' && Boolean(storeDir.trim());
   const idPath = hasStoreDir ? path.join(path.resolve(storeDir), MACHINE_ID_FILENAME) : '';
   if (idPath) {
-    const read = readRegularFileNoFollowSafe(idPath, { maxBytes: 256 });
+    const read = readMachineIdFile(idPath);
     if (read.status === 'ok') {
       const candidate = !read.truncated ? read.raw.trim() : '';
       if (isValidMachineId(candidate)) return candidate;
@@ -132,12 +150,13 @@ export function getOrCreateBackupMachineId(storeDir, opts = {}) {
       });
     } catch (err) {
       if (err?.code === 'EEXIST' || err?.code === 'ECONFLICT') {
-        const winner = readRegularFileNoFollowSafe(idPath, { maxBytes: 256 });
-        if (winner.status === 'ok' && !winner.truncated) {
-          const candidate = winner.raw.trim();
+        const winner = readMachineIdFile(idPath);
+        if (winner.status === 'ok') {
+          const candidate = !winner.truncated ? winner.raw.trim() : '';
           if (isValidMachineId(candidate)) return candidate;
+          throw Object.assign(new Error(`Corrupt or invalid machine-id file at "${idPath}"`), { code: 'ECORRUPT' });
         }
-        throw Object.assign(new Error(`Corrupt or invalid machine-id file at "${idPath}"`), { code: 'ECORRUPT' });
+        throw Object.assign(new Error(`Unreadable or invalid machine-id file at "${idPath}"`), { code: 'EACCES' });
       }
       throw err;
     }

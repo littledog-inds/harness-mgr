@@ -475,17 +475,30 @@ export function readRegularFileNoFollowSafe(filePath, { maxBytes = 8192, noFollo
       if (fs.lstatSync(filePath).isSymbolicLink()) return fail('invalid');
       const expected = path.join(fs.realpathSync.native(path.dirname(filePath)), path.basename(filePath)).toLowerCase();
       const resolvesElsewhere = () => fs.realpathSync.native(filePath).toLowerCase() !== expected;
-      if (resolvesElsewhere()) {
-        // A file unlinked while open can resolve to `\$Extend\$Deleted\…` (#556). The mismatch
-        // proves a bad entry only while the path still names the file opened here. A vanished
-        // entry throws ENOENT (`missing`); a replaced one is inconclusive, so the caller retries.
+      const resolvedPath = fs.realpathSync.native(filePath);
+      if (resolvedPath.toLowerCase() !== expected) {
         const opened = fs.fstatSync(fd, { bigint: true });
-        // Closing our handle lets Windows finish a pending unlink before we inspect the name.
-        close();
-        const entry = fs.lstatSync(filePath, { bigint: true });
-        if (entry.isSymbolicLink() || !entry.isFile()) return fail('invalid');
-        if (entry.dev !== opened.dev || entry.ino !== opened.ino) return fail('error');
-        return fail(resolvesElsewhere() ? 'invalid' : 'error');
+        // NTFS GetFinalPathNameByHandleW for a hard-linked file (e.g. writeFileAtomic's linkSync+unlinkSync
+        // window) can return a sibling hard link; accept only when both paths are regular files on the same inode.
+        const isSameFile = (e) => Boolean(e && !e.isSymbolicLink() && e.isFile() && e.dev === opened.dev && e.ino === opened.ino);
+        let sameHardLink = false;
+        if (opened.nlink > 1n && isSameFile(fs.lstatSync(filePath, { bigint: true, throwIfNoEntry: false }))) {
+          try {
+            sameHardLink = isSameFile(fs.lstatSync(resolvedPath, { bigint: true, throwIfNoEntry: false }));
+          } catch (err) {
+            if (['EPERM', 'EACCES', 'EBUSY'].includes(err?.code || '')) return fail('error');
+            throw err;
+          }
+        }
+        if (!sameHardLink) {
+          // A file unlinked while open can resolve to `\$Extend\$Deleted\…` (#556). Closing our handle
+          // lets Windows finish a pending unlink; vanished -> ENOENT ('missing'), replaced -> 'error'.
+          close();
+          const entry = fs.lstatSync(filePath, { bigint: true });
+          if (entry.isSymbolicLink() || !entry.isFile()) return fail('invalid');
+          if (entry.dev !== opened.dev || entry.ino !== opened.ino) return fail('error');
+          return fail(resolvesElsewhere() ? 'invalid' : 'error');
+        }
       }
     }
     if (skipTruncated && st.size > maxBytes) return { status: 'ok', st, raw: '', bytes: Buffer.alloc(0), truncated: true };

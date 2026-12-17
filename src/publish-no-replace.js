@@ -98,7 +98,9 @@ function nativeMoveCommand(tmpPath, destPath, { allowChildDir = false } = {}) {
   }
 
   return { command, args, dest, options: {
-    cwd, env, encoding: /** @type {const} */ ('utf8'), shell: false, windowsHide: true, timeout: 15_000, maxBuffer: 4096,
+    cwd, env, encoding: /** @type {const} */ ('utf8'), shell: false, windowsHide: true,
+    // Windows PowerShell + CLR cold-start can exceed 15s under concurrent CI / Defender load.
+    timeout: process.platform === 'win32' ? 45_000 : 15_000, maxBuffer: 4096,
   } };
 }
 
