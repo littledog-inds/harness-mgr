@@ -105,6 +105,7 @@ function getBundledLspMetaMap() {
       }
     }
   } catch { /* Fall back to empty map if bundled registry is unreadable. */ }
+  cachedBundledLspMeta = map;
   return map;
 }
 

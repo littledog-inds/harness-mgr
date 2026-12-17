@@ -121,7 +121,9 @@ test('#1098: zero static ESM circular dependencies across bin/ and src/', () => 
         scc.push(w);
         if (w === v) break;
       }
-      if (scc.length > 1) cycles.push(scc.sort());
+      if (scc.length > 1 || (scc.length === 1 && graph.get(scc[0])?.has(scc[0]))) {
+        cycles.push(scc.sort());
+      }
     }
   }
 
