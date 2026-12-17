@@ -2,6 +2,7 @@
 // Move that name aside first. Only unlink the entry inside the private directory.
 import fs from 'node:fs';
 import path from 'node:path';
+import { isHardLinkUnavailable, publishNoReplace } from './publish-no-replace.js';
 import { runWindowsFileOperation } from './windows-file-operation.js';
 
 function unlinkMovedEntry(held) {
@@ -17,6 +18,63 @@ function unlinkMovedEntry(held) {
     }
     throw err;
   }
+}
+
+function assertPrivateStageDir(dir) {
+  // POSIX mounts still report effective uid/mode even on exFAT, so reject
+  // group/world-writable or foreign-owned stages. Windows FAT/exFAT volumes
+  // have no per-user ACLs; the sibling stage shares the target parent's volume
+  // access boundary and isolates the captured entry from writers to the source path.
+  if (process.platform === 'win32') return;
+  const st = fs.lstatSync(dir);
+  const uid = typeof process.geteuid === 'function' ? process.geteuid() : null;
+  if (!st.isDirectory() || (uid !== null && st.uid !== uid) || (st.mode & 0o022) !== 0) {
+    throw Object.assign(
+      new Error('Refusing removal because the staging directory is not private to the current user.'),
+      { code: 'EUNSAFE' },
+    );
+  }
+}
+
+function sameFileIdentity(a, b) {
+  return Boolean(a && b) && a.isFile() && b.isFile() &&
+    a.ino !== 0n && a.dev === b.dev && a.ino === b.ino &&
+    a.size === b.size && a.mtimeNs === b.mtimeNs;
+}
+
+function hasStagedEntry(held) {
+  try {
+    return Boolean(fs.lstatSync(held, { throwIfNoEntry: false }));
+  } catch {
+    return false;
+  }
+}
+
+function putBackFile(held, source) {
+  try {
+    fs.linkSync(held, source);
+  } catch (err) {
+    if (!isHardLinkUnavailable(err?.code)) throw err;
+    const before = fs.lstatSync(held, { bigint: true });
+    try {
+      publishNoReplace(held, source, { allowChildDir: true });
+    } catch (moveErr) {
+      // Only treat an ambiguous helper failure as restored when held is gone
+      // and source now holds the exact same file identity.
+      let heldNow;
+      let sourceNow;
+      try {
+        heldNow = fs.lstatSync(held, { bigint: true, throwIfNoEntry: false });
+        sourceNow = fs.lstatSync(source, { bigint: true, throwIfNoEntry: false });
+      } catch {
+        throw moveErr;
+      }
+      if (!heldNow && sameFileIdentity(before, sourceNow)) return;
+      throw moveErr;
+    }
+    return;
+  }
+  unlinkMovedEntry(held);
 }
 
 /**
@@ -35,20 +93,16 @@ export function removeVerifiedEntry(file, verifyMoved, recoverLink) {
     const parent = fs.realpathSync(path.dirname(file));
     const source = path.join(parent, path.basename(file));
     dir = fs.mkdtempSync(path.join(parent, '.hm-restore-'));
+    assertPrivateStageDir(dir);
     held = path.join(dir, 'original');
     // POSIX refuses to rename a directory over this file. Windows can move
     // the directory, so recovery must also handle that case without clobbering.
     const fd = fs.openSync(held, 'wx', 0o600);
     try {
-      sentinel = fs.fstatSync(fd);
+      sentinel = fs.fstatSync(fd, { bigint: true });
     } finally {
       fs.closeSync(fd);
     }
-    // Both publication and recovery use hard links. Probe on the same volume
-    // while the original is still in place (exFAT does not support them).
-    const probe = path.join(dir, 'link-probe');
-    fs.linkSync(held, probe);
-    fs.unlinkSync(probe);
     fs.renameSync(source, held);
     captured = true;
     sentinel = undefined;
@@ -57,10 +111,10 @@ export function removeVerifiedEntry(file, verifyMoved, recoverLink) {
     captured = false;
     return { ok: true };
   } catch (err) {
-    let error = 'Could not remove the verified entry.';
+    let error = err?.code === 'EUNSAFE' ? err.message : 'Could not remove the verified entry.';
     if (captured) {
       try {
-        // linkSync fails if another entry already occupies the original path.
+        // linkSync / publishNoReplace fail if another entry already occupies the original path.
         // Use the captured parent, even if a caller's directory alias moved.
         const source = path.join(path.dirname(dir), path.basename(file));
         const type = fs.lstatSync(held);
@@ -69,24 +123,26 @@ export function removeVerifiedEntry(file, verifyMoved, recoverLink) {
           const restored = runWindowsFileOperation('[IO.Directory]::Move($env:HM_HELD, $env:HM_SOURCE)',
             { HM_HELD: held, HM_SOURCE: source });
           if (restored.status !== 0) throw new Error('Keep the directory in the private directory.');
-        } else {
-          if (type.isFile()) fs.linkSync(held, source);
-          else if (!type.isSymbolicLink() || !recoverLink?.(held, source)) {
-            throw new Error('Keep the entry in the private directory.');
-          }
+        } else if (type.isFile()) {
+          putBackFile(held, source);
+        } else if (type.isSymbolicLink() && recoverLink?.(held, source)) {
           unlinkMovedEntry(held);
+        } else {
+          throw new Error('Keep the entry in the private directory.');
         }
         captured = false;
         error = 'Removal stopped. The original path retains the captured entry.';
       } catch {
-        error = `Removal stopped. The captured entry is in ${path.basename(dir)}/original beside the original path.`;
+        error = hasStagedEntry(held)
+          ? `Removal stopped. The captured entry is in ${path.basename(dir)}/original beside the original path.`
+          : 'Removal stopped. Could not verify the location of the captured entry.';
       }
     }
-    return { ok: false, code: err.code || 'EIO', error };
+    return { ok: false, code: err?.code || 'EIO', error };
   } finally {
     if (sentinel) {
       try {
-        const st = fs.lstatSync(held);
+        const st = fs.lstatSync(held, { bigint: true });
         if (st.isFile() && st.dev === sentinel.dev && st.ino === sentinel.ino) fs.unlinkSync(held);
       } catch { /* Keep a changed slot untouched. */ }
     }
