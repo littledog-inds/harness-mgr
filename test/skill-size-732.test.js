@@ -464,7 +464,20 @@ test('external checkout link, workspace lockfiles outside HOME, custom HERMES_HO
   assert.ok(fs.existsSync(extSkill));
   const snap = getBackupSnapshot(remRes.backupId, { homeDir: sb.homeDir, backupDir });
   assert.equal(snap.ok, true);
-  assert.ok(snap.snapshot.entries.some((e) => e.kind === 'symlink' && e.path === extLink && e.symlinkTarget === extSkill));
+  const normalizeLinkTarget = (raw) => {
+    const resolved = path.resolve(path.dirname(extLink), String(raw).replace(/^\\\\\?\\/, ''));
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  };
+  assert.ok(
+    snap.snapshot.entries.some(
+      (e) =>
+        e.kind === 'symlink' &&
+        e.path === extLink &&
+        typeof e.symlinkTarget === 'string' &&
+        e.symlinkTarget.length > 0 &&
+        normalizeLinkTarget(e.symlinkTarget) === normalizeLinkTarget(extSkill)
+    )
+  );
   const extRestore = restoreBackupSnapshot(remRes.backupId, { homeDir: sb.homeDir, backupDir });
   assert.equal(extRestore.ok, true);
   assert.deepEqual(JSON.parse(fs.readFileSync(agentsLock, 'utf8')), { skills: { 'ext-big': { version: '1' } } });

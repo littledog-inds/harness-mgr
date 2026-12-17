@@ -380,7 +380,22 @@ export async function runAcceptanceSuite(opts) {
     for (const child of liveChildren) killTree(child);
     await registry?.close();
     registry = null;
-    if (sb && !opts.keep) fs.rmSync(sb.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    if (sb && !opts.keep) {
+      const retryable = new Set(['ENOTEMPTY', 'EBUSY', 'EPERM']);
+      let lastErr = null;
+      for (let attempt = 0; attempt < 8; attempt++) {
+        try {
+          await fs.promises.rm(sb.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+          lastErr = null;
+          break;
+        } catch (err) {
+          lastErr = err;
+          if (!retryable.has(err?.code) || attempt === 7) break;
+          await new Promise((r) => setTimeout(r, 150 * (attempt + 1)));
+        }
+      }
+      if (lastErr) throw lastErr;
+    }
   };
   const onSignal = () => {
     cleanup().finally(() => process.exit(130));
