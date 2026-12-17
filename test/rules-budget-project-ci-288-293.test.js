@@ -287,6 +287,42 @@ test('#288: scanRulesFiles, hm rules, hm rules --json, and TUI Ecosystem detect 
 // 2. Startup Context-Budget Audit (`hm rules --budget` & Doctor warnings)
 // ═════════════════════════════════════════════════════════════════════════════
 
+test('#1211: rules --budget labels empty reports and only annotates global duplicates that Doctor skips', (t) => {
+  const sb = makeTempSandbox('hm-1211-');
+  t.after(() => rmTemp(sb.root));
+  fs.mkdirSync(path.join(sb.cwd, '.git'));
+  const env = { CODEX_HOME: '', COLUMNS: '100' };
+  const label = 'rules-only (run hm skills --budget for combined rules + skills)';
+  const empty = runHm(['rules', '--budget'], sb, env);
+  assert.equal(empty.status, 0, empty.stderr);
+  assert.ok(empty.stdout.includes(label));
+  assert.match(empty.stdout, /No global or workspace/);
+
+  const shared = 'Shared guidance for separate harnesses that each load one global copy of these instructions.';
+  const doubled = 'Duplicated guidance that the same harness loads in both its main file and an imported file.';
+  const repeated = 'Repeated guidance that appears twice within a single global instruction file.';
+  writeEnsure(path.join(sb.homeDir, '.claude', 'CLAUDE.md'), `@guide.md\n\n${doubled}\n\n${repeated}\n\n${repeated}\n`);
+  writeEnsure(path.join(sb.homeDir, '.claude', 'guide.md'), `${shared}\n\n${doubled}\n`);
+  writeEnsure(path.join(sb.homeDir, '.codex', 'AGENTS.md'), `${shared}\r\n`);
+  const report = runHm(['rules', '--budget', '--ascii'], sb, { ...env, COLUMNS: '60' });
+  assert.equal(report.status, 0, report.stderr);
+  for (const line of report.stdout.split(/\r?\n/)) assert.ok(visibleLength(line) <= 60, line);
+  const text = stripAnsi(report.stdout).replace(/\s+/g, ' ');
+  assert.ok(text.indexOf(label) >= 0 && text.indexOf(label) < text.indexOf('STATUS'));
+  const rows = text.split(/~\d+ tok \(/).filter((row) => row.startsWith('global-only)'));
+  assert.equal(rows.length, 3);
+  const marked = rows.filter((row) => row.includes('maintenance-only'));
+  assert.equal(marked.length, 1);
+  assert.match(marked[0], /global-only/);
+  assert.match(marked[0], /Doctor skips.*no auto-fix/);
+  assert.match(marked[0], /Shared guidance/);
+
+  const plain = runHm(['rules', '--budget', '--plain'], sb, env);
+  assert.equal(plain.status, 0, plain.stderr);
+  assert.doesNotMatch(plain.stdout, /rules-only|maintenance-only/);
+  assert.ok(plain.stdout.trim().split(/\r?\n/).every((line) => line.split('\t').length === 6));
+});
+
 test('#288: auditRulesBudget walks global + project + @imports + alwaysApply .mdc, detects duplicates and high budgets', (t) => {
   const sb = makeTempSandbox('hm-288-budget-');
   t.after(() => rmTemp(sb.root));
@@ -350,6 +386,7 @@ test('#288: auditRulesBudget walks global + project + @imports + alwaysApply .md
   assert.match(bText.stdout, /Startup Context Budget/);
   assert.match(bText.stdout, /DEPRECATED/i);
   assert.match(bText.stdout, /DUPLICATES/i);
+  assert.doesNotMatch(bText.stdout, /maintenance-only/);
   for (const line of bText.stdout.split(/\r?\n/)) {
     assert.ok(visibleLength(line) <= 60, `hm rules --budget overflowed 60 cols: "${line}"`);
   }

@@ -6,6 +6,7 @@ import {
   skillCopiesFromScan,
 } from '../ecosystem/skill-budget.js';
 import { normalizeFsPath } from '../platform.js';
+import { STARTUP_BUDGET_HINT } from './instruction-size.js';
 
 /**
  * @param {ReturnType<typeof import('../ecosystem/rules.js').auditRulesBudget>} rulesBudget
@@ -21,16 +22,14 @@ export function* startupBudgetFindings(rulesBudget, skillBudget, formatHostBytes
     const skillNote = skillDescriptionTokens > 0 ? `, plus ${skillCount} auto-invocable skill description(s) (~${skillDescriptionTokens} tokens)` : '';
     const size = formatHostBytes ? formatHostBytes(rules.totalBytes) : `${rules.totalBytes} bytes`;
     const threshold = h.status === 'error' ? skillBudget.thresholds.errorTokens : skillBudget.thresholds.warnTokens;
-    const detailEnd = formatHostBytes
-      ? '. Run `hm rules --budget` or `hm skills --budget` to inspect.'
-      : `, exceeding the ${threshold} token budget threshold.`;
+    const thresholdNote = formatHostBytes ? '' : `, exceeding the ${threshold} token budget threshold`;
     yield {
       key: `instruction-size:startup-budget:${h.harnessId}`,
       kind: 'instruction-size',
       severity: h.status,
       title: `Startup instruction budget high for ${h.harness} (~${totalTokens} tokens)`,
       subtitle: `${rules.totalFiles} file(s)${skillDescriptionTokens > 0 ? ` + ${skillCount} skill(s)` : ''} · ~${totalTokens} tok`,
-      detail: `${h.harness} loads ${rules.totalFiles} startup instruction file(s) totaling ${rules.totalLines} lines (${size}, ~${rulesTokens} tokens)${skillNote}${detailEnd}`,
+      detail: `${h.harness} loads ${rules.totalFiles} startup instruction file(s) totaling ${rules.totalLines} lines (${size}, ~${rulesTokens} tokens)${skillNote}${thresholdNote}. ${STARTUP_BUDGET_HINT}`,
       harness: h.harnessId,
       path: rules.files[0]?.path || null,
       sizeBytes: rules.totalBytes,

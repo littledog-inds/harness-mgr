@@ -12,6 +12,7 @@ import {
 } from './ecosystem/shared.js';
 import { buildNodeUpgradeGuidance } from './doctor-fix-node.js';
 import { buildArchRemediationSteps } from './doctor/arch.js';
+import { instructionSizeSteps } from './doctor/instruction-size.js';
 import {
   buildDanglingSymlinkPreviewBody, buildDanglingSymlinkRemediationSteps, isDanglingLoopFinding,
   isDanglingSymlinkFinding, resolveDanglingSymlinkTargetDisplay, resolveSkillScopeFallbackLabel,
@@ -454,11 +455,7 @@ export function buildTier3RemediationSteps(item, opts = {}) {
 
     case 'instruction-size': {
       const sizeHint = item?.subtitle ? formatCleanSingleLine(item.subtitle, opts) : '';
-      steps = [
-        `Preview or open ${pathLabel}${sizeHint ? ` (${sizeHint})` : ''} to locate bulky reference docs, logs, or duplicated sections loaded at startup.`,
-        'Split detailed reference material into on-demand files, scoped `.claude/rules/*.md` files, or modular `@`-imported docs so core instructions stay within harness caps (<=200 lines for CLAUDE.md, <40,000 chars for sub-rules, or within `project_doc_max_bytes` for Codex).',
-        'Run `hm rules --budget` to verify startup token usage, then re-run `hm doctor`.',
-      ];
+      steps = instructionSizeSteps(String(item?.key || ''), pathLabel, sizeHint);
       break;
     }
 

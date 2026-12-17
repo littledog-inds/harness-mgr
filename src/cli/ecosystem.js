@@ -1,5 +1,6 @@
 import { getSkillsMode, validateSkillsSyncArgs } from './skills-args.js';
 import { plainSkillRecord, printLargeSkillDetails } from './skill-output.js';
+import { shouldEmitDoctorDuplicateParagraph } from '../doctor/duplicate-paragraph.js';
 import { asciiVerbatim, c, cErr, stripAnsi, visibleLength } from '../ansi.js';
 import {
   canPromptInteractively,
@@ -980,15 +981,12 @@ export async function cmdRules(ctx, deps = {}) {
       return;
     }
     const cols = resolveCliColumns();
-    console.log(`\n${c.bold(c.cyan('Agent Rules Startup Context Budget'))}\n`);
+    const printNote = (text) => console.log(wrapIndentedText(text, cols, { indent: 2, style: c.gray }).join('\n'));
+    console.log(`\n${c.bold(c.cyan('Agent Rules Startup Context Budget'))}`);
+    printNote('rules-only (run hm skills --budget for combined rules + skills)');
+    console.log('');
     if (budget.harnesses.length === 0) {
-      for (const line of wrapIndentedText(
-        'No global or workspace startup rules/instruction files detected.',
-        cols,
-        { indent: 2, continuationIndent: 2, style: c.gray }
-      )) {
-        console.log(line);
-      }
+      printNote('No global or workspace startup rules/instruction files detected.');
       console.log('');
       return;
     }
@@ -1016,12 +1014,7 @@ export async function cmdRules(ctx, deps = {}) {
     );
     console.log(c.gray(dividerLine(cols)));
     for (const h of budget.harnesses) {
-      const statusCell =
-        h.status === 'error'
-          ? c.red('high')
-          : h.status === 'warn'
-            ? c.yellow('warn')
-            : c.green('ok');
+      const statusCell = h.status === 'error' ? c.red('high') : h.status === 'warn' ? c.yellow('warn') : c.green('ok');
       console.log(
         formatTableRow(
           [
@@ -1079,9 +1072,14 @@ export async function cmdRules(ctx, deps = {}) {
         console.log(l);
       }
       for (const dup of budget.duplicateParagraphs.slice(0, 6)) {
-        const scopeTag = dup.crossScope ? 'global/project' : 'multi-file';
+        const scopeTag = dup.globalOnly ? 'global-only' : dup.crossScope ? 'global/project'
+          : dup.files.length === 1 ? 'same file' : 'multi-file';
+        const note = dup.globalOnly && !shouldEmitDoctorDuplicateParagraph(dup)
+          ? ' [maintenance-only] Doctor skips this because each harness loads one copy (no auto-fix).'
+          : '';
+        const span = dup.files.length === 1 ? 'within 1 file' : `in ${dup.files.length} files`;
         for (const l of wrapIndentedText(
-          `~${dup.estimatedTokens} tok (${scopeTag}) in ${dup.files.length} files — "${cleanSingleLine(dup.preview)}"`,
+          `~${dup.estimatedTokens} tok (${scopeTag}) ${span} — "${cleanSingleLine(dup.preview)}"${note}`,
           cols,
           { indent: 4, continuationIndent: 6, style: c.gray }
         )) {
