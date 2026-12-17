@@ -13,6 +13,7 @@ import {
 import {
   FIX_TIERS,
   applyDoctorFix,
+  buildTier3RemediationSteps,
   finalizeDoctorFixBatch,
   getFixTierBadge,
   getItemFixTier,
@@ -20,6 +21,7 @@ import {
   redactDoctorText,
 } from '../doctor-fixers.js';
 import { finalizeCliDoctorFixOutput, validateDoctorFixReportFlags } from '../doctor/cli-fix-report.js';
+import { printPostApplySkippedFindings } from '../doctor/cli-fix-skipped.js';
 import {
   maybePromptCliBatchRollback,
   printCliAppliedFixOutcome,
@@ -31,7 +33,7 @@ import { buildDoctorReport } from '../doctor/report.js';
 import { JSON_SCHEMA_VERSION } from '../json-contracts.js';
 import { formatBytes as defaultFormatBytes } from '../updater.js';
 import { buildDoctorJsonPayload } from './doctor-json.js';
-import { dividerLine, resolveCliColumns } from './layout.js';
+import { dividerLine, resolveCliColumns, wrapIndentedText } from './layout.js';
 import { isQuietMode } from './plain.js';
 import {
   CliError,
@@ -285,6 +287,21 @@ function emitBatchDryRun({ group, groupMeta, matchedItems, planned, skipped, fai
         console.log(`  ${c.cyan(getFixTierBadge(p.fixTier))} ${cleanSingleLine(p.kind)} — ${cleanSingleLine(redactDoctorText(p.summary || p.title || ''))}`);
       }
       console.log(`\n  ${c.gray(`Dry run: ${planned.length} fix(es) would run under 1 confirmation and 1 pre-mutation backup.`)}\n`);
+    }
+    if (skipped.length > 0) {
+      const cols = resolveCliColumns();
+      const dash = getIconMode() === 'ascii' ? '--' : '—';
+      printPostApplySkippedFindings(skipped, {
+        dash,
+        printWrapped: (text, opts = {}) => {
+          for (const line of wrapIndentedText(text, cols, opts)) console.log(line);
+        },
+        cleanRedacted: (v) => cleanSingleLine(redactDoctorText(v)),
+        c,
+        getFixTierBadge,
+        buildTier3RemediationSteps,
+      });
+      console.log('');
     }
   }
   process.exitCode = payload.ok ? 0 : 1;

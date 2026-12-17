@@ -3,9 +3,10 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { c, cErr } from '../ansi.js';
+import { c, cErr, getIconMode } from '../ansi.js';
 import { loadConfigReadOnly } from '../config.js';
 import { collectDiagnosticBundle, resolveDiagnosticScope } from '../diagnostics.js';
+import { buildTier3RemediationSteps, getFixTierBadge, redactDoctorText } from '../doctor-fixers.js';
 import { lstatSafe, readFileHash, realpathSafe, writeFileAtomic } from '../fs-safe.js';
 import { isOfflineMode } from '../net.js';
 import {
@@ -23,6 +24,7 @@ import {
   collectDoctorFixFailurePackets,
   groupDoctorFixFailuresByRule,
 } from './fix-failure-packets.js';
+import { printPostApplySkippedFindings } from './cli-fix-skipped.js';
 
 /**
  * Validate `--report-failures` option combinations BEFORE any Doctor fix mutates disk.
@@ -765,6 +767,22 @@ export async function finalizeCliDoctorFixOutput(ctx, state) {
     return;
   }
 
+  const printSummaryWrapped = (text, opts = {}) => {
+    for (const line of wrapIndentedText(text, summaryCols, opts)) console.log(line);
+  };
+  const cleanSummaryRedacted = (v) => cleanSingleLine(redactDoctorText(v, { homeDir: ctx?.homeDir }));
+  const dash = getIconMode() === 'ascii' ? '--' : '—';
+  const printSkippedSummary = () =>
+    printPostApplySkippedFindings(skipped, {
+      dash,
+      printWrapped: printSummaryWrapped,
+      cleanRedacted: cleanSummaryRedacted,
+      c,
+      getFixTierBadge,
+      buildTier3RemediationSteps: (it) => buildTier3RemediationSteps(it, { homeDir: ctx?.homeDir }),
+      excludeConfirmationRequired: true,
+    });
+
   console.log('');
   if (applied.length === 0 && failed.length === 0) {
     const tier2Skipped = skipped.filter((s) => s.fixTier === FIX_TIERS.CONFIRM_WITH_DIFF && /Confirmation required/i.test(String(s.reason || '')));
@@ -779,6 +797,7 @@ export async function finalizeCliDoctorFixOutput(ctx, state) {
     } else {
       console.log(c.green('No fixable issues needed changes.'));
     }
+    printSkippedSummary();
     if (reportFailures) {
       await runCliDoctorFixFailureReport(failurePackets, ctx, {
         applied, verificationBatch, diagnostics, harnesses, ecosystem, targetCwd, offline, configOffline,
@@ -817,6 +836,7 @@ export async function finalizeCliDoctorFixOutput(ctx, state) {
     )) {
       console.log(line);
     }
+    printSkippedSummary();
     printCliBatchVerificationBanner(verificationBatch, summaryCols);
     const rollback = await maybePromptCliBatchRollback(verificationBatch, {
       isInteractive, isJson, quiet, assumeYes, askLine, askConfirm, restoreBackupSnapshot, signal,

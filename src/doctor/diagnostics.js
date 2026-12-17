@@ -27,6 +27,7 @@ import { checkNpmAllowScriptsHygiene } from './npm-scripts.js';
 import { validateConfigSyntax } from './syntax.js';
 import { checkConfigSecurity } from './security.js';
 import { checkEcosystemHealth } from './ecosystem-health.js';
+import { reconcileSkillOverlapAndBudgetItems } from './skill-size-guidance.js';
 import { applySkillOverridePins, loadSkillOverridePins } from '../skill-drift.js';
 import { checkInstructionAndRulesHygiene } from './instructions.js';
 import { checkCacheAndLocks } from './locks-cache.js';
@@ -650,6 +651,9 @@ export function runDoctorDiagnostics({
   // 6. Zero-leak auth presence, override conflicts & provider env overrides
   const authPresence = checkAuthPresence(harnesses, ecosystem, { env, homeDir: effectiveHomeDir, _isDefaultHomeDir: isDefaultHomeDir, appDataDir, xdgConfigHome, platform });
   items.push(...authPresence.items);
+
+  // Prioritize installed skill-overlap replacements over contradictory skill-budget splits (#1192).
+  reconcileSkillOverlapAndBudgetItems(items);
 
   // Sort deterministically by severity, kind rank, then title
   // Intentional skill overrides the user pinned (#583) stay quiet until the canonical major bumps.
