@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { classifyDirentSync, classifyDirentAsync } from './dirent-kind.js';
 import { removeVerifiedEntry } from './remove-verified-entry.js';
 import { IS_WIN } from './platform.js';
 import { isDotfilesLinkCreationReceipt, checkCreatedFile, validCreationPath } from './backup-created-file.js';
@@ -844,12 +845,11 @@ export function walkSkillChildrenSync(walkRoot, absDir, category, ctx) {
     let ent;
     while ((ent = d.readSync()) !== null) {
       const childPath = path.join(walkRoot, ent.name);
-      const childDirExcl = classifyWalkedDirExclusion(ent.name, {
-        parentDir: walkRoot,
-        aliasParentDir: absDir !== walkRoot ? absDir : '',
-      });
+      const childDirExcl = classifyWalkedDirExclusion(ent.name, { parentDir: walkRoot, aliasParentDir: absDir !== walkRoot ? absDir : '' });
       if (childDirExcl) { skipped.push({ path: childPath, reason: childDirExcl }); continue; }
-      if (ent.isSymbolicLink()) {
+      const kind = classifyDirentSync(ent, childPath);
+      if (kind.error || kind.missing) { skipped.push({ path: childPath, reason: 'read-error' }); incompleteRoots.add(absDir); continue; }
+      if (kind.isSymbolicLink) {
         const linked = resolveSafeLinkedSkillDir(childPath, allowedRoots, storeDir);
         if (Array.isArray(linked.watchLinks)) {
           for (const wl of linked.watchLinks) walkOpts.onDir?.(wl);
@@ -871,7 +871,7 @@ export function walkSkillChildrenSync(walkRoot, absDir, category, ctx) {
         }
         continue;
       }
-      if (ent.isDirectory()) {
+      if (kind.isDirectory) {
         const rKey = exactFsKey(realpathIfExists(childPath) || childPath);
         if (viaSymlinkRoot) {
           if (directWalkedRealDirs.has(rKey) || symlinkWalkedRealDirs.has(rKey)) continue;
@@ -884,7 +884,7 @@ export function walkSkillChildrenSync(walkRoot, absDir, category, ctx) {
         if (!viaSymlinkRoot && walked.skipped.length === 0) walkedDirs.push(childPath);
         appendWalkSkipped(skipped, walked.skipped, childPath, incompleteRoots);
         for (const f of walked.files) addFileIfExists(f, category, childPath, viaSymlinkRoot);
-      } else if (ent.isFile()) {
+      } else if (kind.isFile) {
         addFileIfExists(childPath, category, walkRoot, viaSymlinkRoot);
       }
     }
@@ -934,12 +934,12 @@ export async function walkSkillChildrenAsync(walkRoot, absDir, category, ctx) {
     while ((ent = await d.read()) !== null) {
       if (signal?.aborted) break;
       const childPath = path.join(walkRoot, ent.name);
-      const childDirExcl = classifyWalkedDirExclusion(ent.name, {
-        parentDir: walkRoot,
-        aliasParentDir: absDir !== walkRoot ? absDir : '',
-      });
+      const childDirExcl = classifyWalkedDirExclusion(ent.name, { parentDir: walkRoot, aliasParentDir: absDir !== walkRoot ? absDir : '' });
       if (childDirExcl) { skipped.push({ path: childPath, reason: childDirExcl }); continue; }
-      if (ent.isSymbolicLink()) {
+      const kind = await classifyDirentAsync(ent, childPath);
+      if (signal?.aborted) break;
+      if (kind.error || kind.missing) { skipped.push({ path: childPath, reason: 'read-error' }); incompleteRoots.add(absDir); continue; }
+      if (kind.isSymbolicLink) {
         const linked = resolveSafeLinkedSkillDir(childPath, allowedRoots, storeDir);
         if (Array.isArray(linked.watchLinks)) {
           for (const wl of linked.watchLinks) walkOpts.onDir?.(wl);
@@ -964,7 +964,7 @@ export async function walkSkillChildrenAsync(walkRoot, absDir, category, ctx) {
         }
         continue;
       }
-      if (ent.isDirectory()) {
+      if (kind.isDirectory) {
         const rKey = exactFsKey(realpathIfExists(childPath) || childPath);
         if (viaSymlinkRoot) {
           if (directWalkedRealDirs.has(rKey) || symlinkWalkedRealDirs.has(rKey)) continue;
@@ -981,7 +981,7 @@ export async function walkSkillChildrenAsync(walkRoot, absDir, category, ctx) {
           await addFileIfExistsAsync(f, category, childPath, viaSymlinkRoot);
           if (signal?.aborted) break;
         }
-      } else if (ent.isFile()) {
+      } else if (kind.isFile) {
         await addFileIfExistsAsync(childPath, category, walkRoot, viaSymlinkRoot);
       }
     }

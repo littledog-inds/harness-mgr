@@ -4,6 +4,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { classifyDirentSync } from './dirent-kind.js';
 import { validateAncestorsNoSymlinkEscape } from './backup-export-helpers.js';
 import { withRemoteFileLock } from './backup-manifest-v2.js';
 import { isRemoteOrWslUncPath } from './ecosystem/shared.js';
@@ -203,16 +204,16 @@ async function walkDirSubtreePages(rootDir, prefix, onPage, opts = {}) {
       }
       const full = path.join(top.curDir, ent.name);
       const rel = top.relPrefix ? `${top.relPrefix}/${ent.name}` : ent.name;
-      let isSymlink = ent.isSymbolicLink();
-      let isDir = ent.isDirectory();
-      let isFile = ent.isFile();
-      if (!isSymlink && !isDir && !isFile) {
-        const lst = fs.lstatSync(full, { throwIfNoEntry: false });
-        if (!lst) continue;
-        isSymlink = lst.isSymbolicLink();
-        isDir = lst.isDirectory();
-        isFile = lst.isFile();
+      const kind = classifyDirentSync(ent, full);
+      if (kind.missing) continue;
+      if (kind.error) {
+        throw Object.assign(new Error(`Remote directory listing failed for "${rel}": ${kind.error?.message || kind.error}`), {
+          code: 'EINCOMPLETE',
+        });
       }
+      const isSymlink = kind.isSymbolicLink;
+      const isDir = kind.isDirectory;
+      const isFile = kind.isFile;
       if (isSymlink) {
         throw Object.assign(new Error(`Refused symbolic link "${rel}" inside remote directory`), { code: 'EINCOMPLETE' });
       }
