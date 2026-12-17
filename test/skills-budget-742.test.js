@@ -31,6 +31,8 @@ import { parseSkillFrontmatter, scanSkills } from '../src/ecosystem/skills.js';
 import { validateProjectManifest } from '../src/project-manifest.js';
 import { formatProjectAuditJson, runProjectDoctorAudit } from '../src/project-audit.js';
 import { runDoctorDiagnostics } from '../src/doctor.js';
+import { buildTier3RemediationSteps } from '../src/doctor-tier3.js';
+import { startupBudgetFindings } from '../src/doctor/skill-budget.js';
 import { DOCTOR_KIND_META } from '../src/doctor-kinds.js';
 import { rmTemp } from './helpers/rm-temp.js';
 
@@ -663,7 +665,34 @@ test('#742 hm doctor --project reports skill-budget, skill-eager-load, and skill
   assert.equal(relaxed.items.filter((i) => i.kind === 'skill-eager-load').length, 0);
 });
 
-test('#742 hm doctor --project startup budget counts skill descriptions', async (t) => {
+function assertCombinedHint(text) {
+  assert.match(text, /Run `hm skills --budget` for combined rules \+ skills\./);
+  assert.match(text, /Use `hm rules --budget` for a rules-file breakdown\./);
+  assert.ok(text.indexOf('hm skills --budget') < text.indexOf('hm rules --budget'));
+}
+
+test('#1211 startup guidance covers skills alone and leaves unrelated file limits alone', () => {
+  const rules = { harnesses: [] };
+  const budget = {
+    thresholds: { warnTokens: 4000, errorTokens: 8000 },
+    harnesses: [{
+      harnessId: 'codex', harness: 'Codex', status: 'error',
+      alwaysLoaded: { totalTokens: 8100, rulesTokens: 0, skillDescriptionTokens: 8100, skillCount: 40 },
+    }],
+  };
+  const [item] = startupBudgetFindings(rules, budget);
+  assert.equal(item.path, null);
+  assert.match(item.detail, /8000 token budget threshold/);
+  assertCombinedHint(item.detail);
+  const steps = buildTier3RemediationSteps(item);
+  assertCombinedHint(steps[0]);
+  assert.match(steps.join(' '), /skill descriptions/);
+  assert.doesNotMatch(steps.join(' '), /affected config file/);
+  const fileSteps = buildTier3RemediationSteps({ kind: 'instruction-size', key: 'instruction-size:claude-lines:example' });
+  assert.doesNotMatch(fileSteps.join(' '), /hm skills --budget/);
+});
+
+test('#742 #1211 host and project Doctor count skill descriptions when rules alone are under budget', async (t) => {
   const sb = sandbox();
   t.after(() => rmTemp(sb.root));
   fs.mkdirSync(path.join(sb.cwd, '.git'), { recursive: true });
@@ -673,6 +702,18 @@ test('#742 hm doctor --project startup budget counts skill descriptions', async 
   const item = audit.items.find((i) => i.key === 'instruction-size:startup-budget:claude');
   assert.ok(item, 'rules alone (3600 tok) are under 4000; rules + descriptions are over');
   assert.match(item.detail, /plus 4 auto-invocable skill description\(s\)/);
+  assertCombinedHint(item.detail);
+  const diag = runDoctorDiagnostics({ harnesses: [], homeDir: sb.homeDir, cwd: sb.cwd, pathEnv: '', env: {} });
+  const host = diag.items.find((i) => i.key === item.key);
+  assert.equal(host?.severity, 'warn');
+  assertCombinedHint(host.detail);
+  assertCombinedHint(buildTier3RemediationSteps(host)[0]);
+  const rules = runHm(['rules', '--budget', '--json'], sb);
+  assert.equal(rules.status, 0, rules.stderr);
+  assert.equal(JSON.parse(rules.stdout).harnesses.find((h) => h.harnessId === 'claude').status, 'ok');
+  const combined = runHm(['skills', '--budget', '--json'], sb);
+  assert.equal(combined.status, 0, combined.stderr);
+  assert.equal(JSON.parse(combined.stdout).harnesses.find((h) => h.harnessId === 'claude').status, 'warn');
 });
 
 test('#742 hm doctor (host) adds progressive-disclosure findings', (t) => {
