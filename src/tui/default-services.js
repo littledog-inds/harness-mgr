@@ -8,6 +8,7 @@ import { scanInstalledUtilitiesAsync, checkUtilityLatestVersions } from '../util
 import { scanEcosystemAsync } from '../ecosystem.js';
 import { checkLatestVersions, fetchReleaseNotes } from '../versions.js';
 import { refreshRemoteRegistry } from '../registry.js';
+import { loadCachedSubscribedFeedSnapshots, refreshSubscribedFeeds } from '../discover-subscriptions.js';
 import { copyToClipboardAsync, openExternalTarget } from '../platform.js';
 import { shouldEmitTerminalOsc, shouldEmitOscProgress } from '../ansi.js';
 import { recordTelemetryDeltasAsync, recordTelemetryEvent } from '../telemetry.js';
@@ -198,6 +199,8 @@ const DEFAULT_TUI_SERVICES = Object.freeze({
   silenceHmPathCheck: (fingerprint, opts) =>
     import('../doctor/path-check.js').then((m) => m.silencePathCheck(fingerprint, opts)),
   refreshRemoteRegistry,
+  loadCachedSubscribedFeedSnapshots,
+  refreshSubscribedFeeds,
   fetchReleaseNotes,
   copyToClipboardAsync,
   openExternalTarget,

@@ -4,6 +4,7 @@ import { c, theme, sanitizeText, icons } from '../../ansi.js';
 import { isOfflineMode } from '../../net.js';
 import { enforceBashPipefail } from '../../updater.js';
 import { detectMissingInstallPrerequisite } from '../../discover.js';
+import { isUnvettedDiscoverItem } from '../../discover-subscriptions.js';
 import {
   buildInstallPlan,
   formatInstallPlan,
@@ -53,13 +54,15 @@ export function createInstallActions(ctx) {
 
   function confirmInstallDiscoverItem(item) {
     if (!item) return;
+    if (isUnvettedDiscoverItem(item)) {
+      setNotice('warn', `${sanitizeText(item.name || item.id)} is an unvetted feed item — inspect or open its repo instead of auto-installing.`);
+      render();
+      return;
+    }
     if (!item.defaultInstall?.cmd) {
       if (item.homepage) {
         if (isOfflineMode({ env })) {
-          setNotice(
-            'warn',
-            `Offline mode is active — download ${item.name} manually at ${item.homepage}`
-          );
+          setNotice('warn', `Offline mode is active — download ${item.name} manually at ${item.homepage}`);
         } else {
           openExternalTarget(item.homepage);
           setNotice('info', `Opened download page for ${item.name} (${item.homepage})`);
@@ -95,26 +98,17 @@ export function createInstallActions(ctx) {
               : theme.warn('No MCP-capable harness detected: installs the package only.'),
         ]
       : [];
-    const confirmExtras = harnessToggles?.length
-      ? { toggles: harnessToggles, togglesTitle: 'Harnesses (1-9 toggle, a = all):' }
-      : {};
+    const confirmExtras = harnessToggles?.length ? { toggles: harnessToggles, togglesTitle: 'Harnesses (1-9 toggle, a = all):' } : {};
     /** Run `install`, then register the MCP server (or link the skills) in the checked harnesses when it succeeded. */
     const withHarnessSetup = (install, toggles) => async (onLine, signal) => {
       const res = await install(onLine, signal);
       const ids = (toggles || []).filter((t) => t.checked).map((t) => t.id);
       if (!res?.ok || res?.cancelled || signal?.aborted || ids.length === 0) return res;
       if (isSkillItem) {
-        const linked = await (services.runSkillHarnessLink || runSkillHarnessLink)(item, ids, {
-          onLine,
-          ...(services.homeDir ? { homeDir: services.homeDir } : {}),
-        });
+        const linked = await (services.runSkillHarnessLink || runSkillHarnessLink)(item, ids, { onLine, ...(services.homeDir ? { homeDir: services.homeDir } : {}) });
         return linked.ok ? res : { ...res, ok: false, code: res.code || 1, error: 'Skills installed, but a harness skill link was not created' };
       }
-      const cfg = await (services.runMcpConfigure || runMcpConfigure)(item, ids, {
-        onLine,
-        signal,
-        ...(services.homeDir ? { homeDir: services.homeDir } : {}),
-      });
+      const cfg = await (services.runMcpConfigure || runMcpConfigure)(item, ids, { onLine, signal, ...(services.homeDir ? { homeDir: services.homeDir } : {}) });
       return cfg.ok ? res : { ...res, ok: false, code: res.code || 1, error: 'Package installed, but a harness MCP config was not updated' };
     };
 
@@ -122,9 +116,7 @@ export function createInstallActions(ctx) {
     const plan = buildInstallPlan(item, {
       registry: state.registry || undefined,
       env,
-      ...(typeof services.isCommandAvailable === 'function'
-        ? { isCommandAvailable: services.isCommandAvailable }
-        : {}),
+      ...(typeof services.isCommandAvailable === 'function' ? { isCommandAvailable: services.isCommandAvailable } : {}),
       ...(typeof services.platform === 'string' ? { platform: services.platform } : {}),
       ...(services.hasBrew !== undefined ? { hasBrew: services.hasBrew } : {}),
       ...(typeof services.isWin === 'boolean' ? { isWin: services.isWin } : {}),
@@ -256,6 +248,11 @@ export function createInstallActions(ctx) {
   }
 
   function confirmInstallDiscoverInWsl(item, distroName) {
+    if (isUnvettedDiscoverItem(item)) {
+      setNotice('warn', `${sanitizeText(item?.name || item?.id || 'Item')} is an unvetted feed item and cannot be installed automatically.`);
+      render();
+      return;
+    }
     if (isOfflineMode({ env })) {
       setNotice('warn', 'Offline mode is active (--offline / HM_OFFLINE=1 / offlineMode); WSL package installs are disabled.');
       render();
@@ -411,6 +408,12 @@ export function createInstallActions(ctx) {
   }
 
   function confirmBatchInstallDiscover(targets) {
+    const blockedUnvetted = (Array.isArray(targets) ? targets : []).filter((it) => isUnvettedDiscoverItem(it));
+    if (blockedUnvetted.length > 0) {
+      setNotice('warn', 'Unvetted feed items cannot be batch-installed. Deselect unvetted items first.');
+      render();
+      return;
+    }
     const items = targets.slice();
     const hasMcp = items.some((it) => it.discoverKind === 'mcp' && it.mcpConfig);
     const hasSkill = items.some((it) => it.discoverKind === 'skill');

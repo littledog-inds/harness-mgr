@@ -3,6 +3,7 @@ import { ASK_AGENT_IDS, DEFAULT_CONFIG, getConfigPath, normalizeConfig, resolveE
 import { getPendingRecommendations } from '../advisor.js';
 import { DEFAULT_REGISTRY_URL } from '../registry.js';
 import { formatBackupCapBytes, normalizeBackupConfig } from '../config-values.js';
+import { formatDiscoverFeedsSummary, normalizeDiscoverConfig } from '../discover-feeds-config.js';
 import { getGlyphs, clipText, padCell } from './settings-glyphs.js';
 import {
   c,
@@ -963,6 +964,13 @@ export function getSettingsRows(sm, currentThemeName) {
       modified: JSON.stringify(normalizeBackupConfig(cfg.backup)) !== JSON.stringify(DEFAULT_CONFIG.backup),
       keywords: ['backup', 'retention', 'cap', 'store', 'preop', 'daily', 'weekly', 'manual', 'shell', 'profile'],
       hint: 'Configure via `hm config backup-retention`, `hm config backup-cap`, `hm config backup-shell-profiles`, or edit config.json.',
+    },
+    {
+      key: 'discover', categoryId: 'advanced', section: 'Catalog & Advanced', kind: 'config-file', label: 'Discovery Feeds',
+      value: normalizeDiscoverConfig(cfg.discover), defaultValue: DEFAULT_CONFIG.discover, resetPatch: { discover: DEFAULT_CONFIG.discover },
+      displayValue: formatDiscoverFeedsSummary(cfg.discover),
+      modified: JSON.stringify(normalizeDiscoverConfig(cfg.discover)) !== JSON.stringify(DEFAULT_CONFIG.discover),
+      keywords: ['discover', 'feeds', 'subscriptions', 'hackernews', 'github', 'npm', 'custom'], hint: 'Manage via `hm discover feeds` or press `F` on the Discover tab.',
     },
     {
       key: 'remoteControlEnabled',

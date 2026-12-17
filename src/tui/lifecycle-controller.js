@@ -284,6 +284,11 @@ export class LifecycleController {
     refresh.refreshTracker.invalidate();
     refresh.cancelRefreshAbort();
     refresh.cancelBackgroundHydration();
+    state.discoverFeedGen = (state.discoverFeedGen || 0) + 1;
+    if (state._discoverFeedRefreshAc) {
+      state._discoverFeedRefreshAc.abort();
+      state._discoverFeedRefreshAc = null;
+    }
     inventory.doctorRunner?.dispose().catch(() => {});
     refresh.releaseNotesTracker.invalidate();
     refresh.wslScanTracker.invalidate();

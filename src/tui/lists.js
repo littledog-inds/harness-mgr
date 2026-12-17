@@ -25,6 +25,7 @@ import {
   getSubCategoriesForKind,
   isEntrySupportedInEnvironment,
 } from '../discover.js';
+import { filterDiscoverByFeed } from '../discover-subscriptions.js';
 import { compareSemver } from '../versions.js';
 import { isNonActionableUtility } from '../utilities.js';
 import {
@@ -441,6 +442,7 @@ function buildInstalledUnifiedList(state) {
 
 export function getDiscoverList(state) {
   let items = Array.isArray(state?.discoverCatalog) ? state.discoverCatalog : [];
+  items = filterDiscoverByFeed(items, state?.discoverFeedFilter || 'all');
   if (state?.discoverHideInstalled) {
     items = items.filter((it) => !it.alreadyInstalled);
   }
@@ -725,7 +727,8 @@ function rankDiscoverMatches(sorted, query) {
     else {
       const fields = [...ids, name, description, item.discoverKind, item.vendor, item.category,
         item.hmCore ? 'hm core' : '', item.tier, item.whyBadge, ...(item.whyShown || []), ...(item.pairsWith || []), ...(item.repoSignals || []),
-        item.subCategory, item.subCategoryLabel, item.skillCategory, item.skillCategoryLabel, item.defaultInstall?.label];
+        item.subCategory, item.subCategoryLabel, item.skillCategory, item.skillCategoryLabel, item.defaultInstall?.label,
+        item.sourceFeedId, ...(Array.isArray(item.signalBadges) ? item.signalBadges : [])];
       if (fields.some(v => v && String(v).toLowerCase().includes(q))) tiers[3].push(item);
     }
   }
@@ -876,7 +879,7 @@ export function getListForTab(state, tabIdx) {
   return memoDerived(
     'listForTab',
     state,
-    [tid, state?.filter || '', state?.tabFilter?.[tid] || '', state?.tabSort?.[tid] || ''],
+    [tid, state?.filter || '', state?.tabFilter?.[tid] || '', state?.tabSort?.[tid] || '', tid === 'discover' ? state?.discoverFeedFilter || 'all' : ''],
     () => buildListForTab(state, tid)
   );
 }

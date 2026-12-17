@@ -15,6 +15,7 @@ import {
 } from '../ansi.js';
 import { printConfigThemeList } from './config-theme-list.js';
 import { formatBackupConfigSummary, parseBackupConfigCommand } from './backup-config.js';
+import { formatDiscoverFeedsSummary, parseDiscoverConfigCommand } from '../discover-feeds-config.js';
 import { getThemesDir } from '../themes.js';
 import {
   ASK_AGENT_IDS,
@@ -270,6 +271,7 @@ export async function cmdConfig(ctx) {
     console.log(
       `  discoverCategoryBreakdown: ${(cfg.discoverCategoryBreakdown ?? true) ? c.green('on') : c.yellow('off')} ${c.gray('(Sub-category accordion/pills & group dividers)')}`
     );
+    console.log(`  discover:          ${c.cyan(formatDiscoverFeedsSummary(cfg.discover))}`);
     console.log(`  registryUrl:       ${c.gray(linkUrl(safeRegUrl))}`);
     console.log(`  askAgent:          ${cfg.askAgent ? c.cyan(cfg.askAgent) : c.gray('prompt')} ${c.gray('(Doctor Ask Agent handoff target)')}`);
     console.log(`  troubleshootAllowWrite: ${(cfg.troubleshootAllowWrite ?? true) ? c.green('on') : c.yellow('off')} ${c.gray('(Enable --allow-write on one-shot troubleshooting MCP server)')}`);
@@ -818,6 +820,15 @@ export async function cmdConfig(ctx) {
       else logWrite(`${res.message} (${c.gray(configPathText())}).`);
     }
     return;
+  }
+
+  const isDiscoverDotKey = key.startsWith('discover.');
+  if (key === 'discover' || key === 'discover-feeds' || isDiscoverDotKey) {
+    const curDiscover = loadConfig().discover; const res = parseDiscoverConfigCommand(key, positional.slice(1), curDiscover);
+    if (!res.ok) return res.isMissingArg ? throwMissingConfigArg(res.usage, res.examples, res.error) : reportConfigError(ctx, res.error, 2, { usage: res.usage, examples: res.examples, hint: "Run 'hm discover feeds --help' for details." });
+    if (res.mode === 'show') return void console.log(flags.has('--json') ? JSON.stringify({ ok: true, key: 'discover', value: res.value, path: getConfigPath() }, null, 2) : res.message);
+    const saved = persistConfigOrFail(ctx, { discover: res.nextDiscover }, 'save discover feeds setting', { discover: curDiscover });
+    if (saved) { if (flags.has('--json')) console.log(JSON.stringify({ ok: true, key: 'discover', value: saved.config?.discover ?? res.nextDiscover, path: saved.path || getConfigPath() }, null, 2)); else logWrite(`${res.message} (${c.gray(configPathText())}).`); } return;
   }
 
   if (key === 'remote-control' || key === 'remotecontrol' || key === 'remotecontrolenabled') {

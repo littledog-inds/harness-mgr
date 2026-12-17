@@ -77,6 +77,7 @@ Inspect active values with `hm config` and update them via `hm config <key> <val
 | `keepLatestOldBackup` | `true` | Keep 1 newest `.old` binary during `hm clean` |
 | `discoverLimitPerCategory` | `10` | Items shown per category in Discover (`number`; `0` means unlimited in `config.json`, set via `hm config discover-limit all`) |
 | `discoverCategoryBreakdown` | `true` | Show normalized sub-category accordion/pills and group dividers across Discover types (`hm config discover-categories <on\|off>`) |
+| `discover` | `{ feeds: { ... } }` | Discovery feed subscriptions (`essential`, `for-you`, `github-breakouts` enabled by default; opt-in `hackernews`, `npm-brew-movers`, `mcp-skills-registries`, `lobsters`, `trusted-orgs`; plus `custom` HTTPS JSON feeds; manage via `hm discover feeds` or `hm config discover`) |
 | `registryUrl` | `null` | Optional HTTPS override for the remote Discover registry |
 | `pinnedVersions` | `{}` | Map of `<id>: "<version>"` skipped during `hm update --all` |
 | `ignoredHarnesses` | `[]` | Array of harness IDs excluded from update prompts |

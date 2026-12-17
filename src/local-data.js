@@ -5,11 +5,17 @@ import { clearActivityLog } from './activity-log.js';
 import { invalidateInventoryCache } from './inventory-cache.js';
 import { getCacheWipeLockIdentity, withCacheWipeLock, writeCacheWipeMarker } from './fs-safe.js';
 import { clearInMemoryRegistryCache } from './registry.js';
+import { clearInMemoryFeedCache } from './discover-subscriptions.js';
 import { bumpLocalCacheWipeGeneration } from './net.js';
 import { getCacheDir, getConfigDir, getLegacyCacheDir, getLegacyConfigDir, IS_WIN } from './platform.js';
 
 const CACHE_FILES_TO_WIPE = ['version-cache.json', 'self-update-cache.json', 'wsl-cache.json', 'registry-cache.json', 'node-lts.json', 'usage-stats.json'];
-const CACHE_DIRS_TO_WIPE = ['registry-cache'];
+const CACHE_DIRS_TO_WIPE = ['registry-cache', 'discover-feeds'];
+
+function clearInMemoryCaches(cacheDir) {
+  clearInMemoryRegistryCache(cacheDir);
+  clearInMemoryFeedCache(cacheDir);
+}
 
 function resolveConfigRoot(explicitDir) {
   if (typeof explicitDir === 'string' && explicitDir.trim()) {
@@ -435,7 +441,7 @@ export function clearLocalCachesAndActivityLog(opts = {}) {
     // Always publish a cross-process wipe epoch marker so an in-flight refresh in another
     // hm process observes the wipe and skips committing.
     publishMarker(cacheDir);
-    clearInMemoryRegistryCache(cacheDir);
+    clearInMemoryCaches(cacheDir);
   };
 
   const onLockUnavailable = (dirPath, reason) => {

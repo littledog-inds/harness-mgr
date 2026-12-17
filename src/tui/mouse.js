@@ -22,6 +22,7 @@ import {
 } from './palette.js';
 import { getTheme } from '../ansi.js';
 import { getSubCategoryMeta } from '../discover.js';
+import { handleDiscoverFeedMouseClick } from './discover-feeds.js';
 import {
   TAB_FILTERS,
   TAB_SORTS,
@@ -690,6 +691,9 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
       state.inspectorScroll = 0;
       setNavigationStatus(state, nextPivot === 'all' ? 'Harness filter: All tools' : `Harness filter: ${nextPivot}`);
       render();
+      return;
+    }
+    if (handleDiscoverFeedMouseClick(runtime.lastHitMap, row, col, { state, runtime, services, core, actions, actionMenu })) {
       return;
     }
     if (

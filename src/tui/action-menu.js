@@ -34,6 +34,8 @@ import { maybeOpenWindowsNodeHandoff } from './node-handoff-modal.js';
 import { assembleActionMenu } from './action-menu-model.js';
 import { canOfferUninstall } from './actions/uninstall.js';
 import { formatSafeAgentName } from './actions/pickers.js';
+import { isUnvettedDiscoverItem } from '../discover-subscriptions.js';
+import { buildUnvettedDiscoverActionMenu } from './discover-feeds.js';
 import {
   hasSkillDoctorDiagnostic,
   getDiscoverWslInstallCmd,
@@ -985,6 +987,21 @@ export function createActionMenuController({ state, services, core, actions }) {
         });
       }
     } else if (tabId === 'discover') {
+      if (isUnvettedDiscoverItem(item)) {
+        const unvettedMenu = buildUnvettedDiscoverActionMenu(item, {
+          openDetailPopup: () => {
+            state.detailPopup = { item };
+            render();
+          },
+          openExternalTarget,
+          copyTextToClipboard,
+          setNotice,
+          render,
+          env: core.env || process.env,
+        });
+        showItemActionMenu(tabId, item, unvettedMenu);
+        return;
+      }
       title = item.name;
       subtitle = `${item.vendor} · ${item.category}`;
       if (item.defaultInstall?.cmd) {

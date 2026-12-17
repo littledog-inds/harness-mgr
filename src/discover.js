@@ -10,6 +10,7 @@ import { HARNESS_CATALOG, SUB_CATEGORIES_BY_KIND, ALL_SUB_CATEGORIES } from './c
 import { registryAppDesktopId } from './desktop-registry.js';
 import { isDiscoverDesktopAppInstalled } from './registry-app-meta.js';
 import { REX_SERVER_UTILITY_ID, isDiscoverRexServerUtilityInstalled } from './utility-rex.js';
+import { attachDiscoverFeeds } from './discover-subscriptions.js';
 import {
   REGISTRY_SUB_CATEGORIES, SKILL_CATEGORIES, VALID_PLATFORMS, VALID_SKILL_CATEGORIES, VALID_SUB_CATEGORIES,
   VALID_DISCOVER_TIERS, formatStarVelocity, getActiveRegistry, isRecentlyAdded, isStaleEntry, isTrendingEntry,
@@ -1248,6 +1249,35 @@ export function isEntrySupportedInEnvironment(entry, kind, envOpts = {}) {
   return eligiblePlatforms.has(activeEnv);
 }
 
+function collectExcludedFeedEntries({ state, registry, runtimeEnv, hasCommand, installedAppsById, opts }) {
+  /** @type {Array<{ id?: string, homepage?: string, skillRepo?: string }>} */
+  const out = [];
+  const includeHarnesses = Boolean(opts.includeInstalledHarnesses);
+  const includeApps = Boolean(opts.includeInstalledApps);
+  const includeArchived = Boolean(opts.includeArchived);
+  for (const h of state?.harnesses || []) {
+    if ((!includeHarnesses && h?.installed) || (!includeArchived && h?.archived === true)) {
+      out.push(h);
+    }
+  }
+  for (const rh of registry?.harnesses || []) {
+    const installedRemote = !includeHarnesses && Array.isArray(rh?.commands) && rh.commands.some((cmd) => hasCommand(cmd));
+    if (installedRemote || (!includeArchived && rh?.archived === true)) out.push(rh);
+  }
+  for (const a of registry?.apps || []) {
+    const installedApp = !includeApps && isDiscoverDesktopAppInstalled(a, installedAppsById, registryAppDesktopId(a), runtimeEnv);
+    if (installedApp || (!includeArchived && a?.archived === true)) out.push(a);
+  }
+  if (!includeArchived) {
+    for (const list of [registry?.utilities, registry?.mcps, registry?.skills, registry?.lsps]) {
+      for (const entry of list || []) {
+        if (entry?.archived === true) out.push(entry);
+      }
+    }
+  }
+  return out;
+}
+
 export function buildDiscoverCatalog(state, opts = {}) {
   const includeInstalledApps = Boolean(opts.includeInstalledApps);
   const includeInstalledHarnesses = Boolean(opts.includeInstalledHarnesses);
@@ -1554,8 +1584,9 @@ export function buildDiscoverCatalog(state, opts = {}) {
     });
     if (requires.length > 0) item.requires = requires;
   }
+  const withFeeds = opts.includeFeeds === true ? attachDiscoverFeeds(all, { config: opts.config, feedSnapshots: opts.feedSnapshots, cacheDir: opts.cacheDir, ascii: opts.ascii, excludedItems: collectExcludedFeedEntries({ state, registry, runtimeEnv, hasCommand, installedAppsById, opts }) }) : all;
   if (opts.limitPerCategory !== undefined) {
-    return applyDiscoverCategoryLimit(all, opts.limitPerCategory);
+    return applyDiscoverCategoryLimit(withFeeds, opts.limitPerCategory);
   }
-  return all;
+  return withFeeds;
 }

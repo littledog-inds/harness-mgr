@@ -24,6 +24,7 @@ import {
   formatSpecVerifyError,
 } from './npm-lockfile-verify.js';
 import { runUpdateActionWithTlsRetry, runActionWithTlsDiagnostics } from './tls-proxy-hints.js';
+import { isUnvettedDiscoverItem } from './discover-subscriptions.js';
 
 export { resolveWindowsTaskkillExe };
 
@@ -2547,6 +2548,11 @@ export async function updateHostHarness(harness, onLine, opts = {}) {
  * @boundary Executes an allowlisted Discover catalog install command via runStreamingCommand (refused when offline mode is active).
  */
 export async function installDiscoverHarness(harness, onLine, opts = {}) {
+  if (isUnvettedDiscoverItem(harness)) {
+    const msg = `[${harness?.name || 'feed-item'}] Unvetted feed item cannot trigger automatic install execution.`;
+    if (typeof onLine === 'function') onLine(msg, true);
+    return { ok: false, skipped: true, unvettedBlocked: true, error: msg };
+  }
   const offlineRes = await checkOfflinePackageAction(harness?.name, onLine, opts);
   if (offlineRes) return offlineRes;
   const inst = harness.defaultInstall;

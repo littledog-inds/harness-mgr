@@ -207,8 +207,12 @@ export async function runRegistryUpdate(ctx, { json = false } = {}) {
 }
 
 export async function cmdDiscover(ctx) {
-  const { flags, positional, cliCategoryOverride, cliLimitOverride, cliCwd, signal } = ctx;
+  const { flags, positional, cliCategoryOverride, cliLimitOverride, cliCwd, cliFeed, signal } = ctx;
   throwIfAborted(signal);
+  if (positional[0]?.toLowerCase() === 'feeds') {
+    await (await import('./discover-feeds.js')).cmdDiscoverFeeds(ctx);
+    return;
+  }
   if (flags.has('--update')) {
     await runRegistryUpdate(ctx, { json: flags.has('--json') });
     return;
@@ -227,13 +231,13 @@ export async function cmdDiscover(ctx) {
     { getActiveRegistry, refreshRemoteRegistry },
     { checkLatestVersions, formatStars },
     { scanEcosystemAsync },
+    feedCli,
+    feedMod,
+    feedCfgMod,
   ] = await Promise.all([
-    import('../discover.js'),
-    import('../scanner.js'),
-    import('../desktop.js'),
-    import('../registry.js'),
-    import('../versions.js'),
-    import('../ecosystem.js'),
+    import('../discover.js'), import('../scanner.js'), import('../desktop.js'),
+    import('../registry.js'), import('../versions.js'), import('../ecosystem.js'),
+    import('./discover-feeds.js'), import('../discover-subscriptions.js'), import('../discover-feeds-config.js'),
   ]);
 
   const cfg = loadConfig();
@@ -263,9 +267,15 @@ export async function cmdDiscover(ctx) {
       inferredKindFromCategory = resolveSubCategoryKind(normalizedCat);
     }
   }
+  const feedFilter = flags.has('--feed') ? String(cliFeed || '').trim().toLowerCase() : null;
+  if (feedFilter && feedFilter !== 'all' && !feedCfgMod.findConfiguredFeed(cfg, feedFilter)) {
+    throw new CliError(`Invalid --feed "${cleanSingleLine(cliFeed || '')}".`, { exitCode: 2, code: 'INVALID_ARG', hint: "Run 'hm discover feeds list' for feed IDs." });
+  }
   const effectiveFilter = inferredKindFromCategory || normFilter;
   const effectiveIsFeedLens = effectiveFilter === 'essential' || effectiveFilter === 'for-you';
   const needsHarnesses = effectiveFilter === 'all' || effectiveFilter === 'cli' || effectiveFilter === 'new' || effectiveIsFeedLens;
+  const forYouActive = feedFilter === 'for-you' || (!feedFilter && feedCfgMod.getSubscribedFeeds(cfg).some((f) => f.id === 'for-you'));
+  const needsHarnessesForCompat = needsHarnesses || forYouActive;
   const needsDesktop =
     (effectiveFilter === 'all' || effectiveFilter === 'app' || effectiveFilter === 'new' || effectiveFilter === 'for-you') &&
     (flags.has('--desktop') || (!flags.has('--no-desktop') && cfg.detectDesktopApps));
@@ -307,7 +317,7 @@ export async function cmdDiscover(ctx) {
   try {
     [hostRes, desktopInfo, regRes] = await raceWithAbort(
       Promise.all([
-        needsHarnesses ? scanHostHarnesses({ signal }) : Promise.resolve({ harnesses: [] }),
+        needsHarnessesForCompat ? scanHostHarnesses({ signal }) : Promise.resolve({ harnesses: [] }),
         needsDesktop
           ? scanDesktopApps({ signal })
           : Promise.resolve({ apps: [], installed: [], appxAvailable: false }),
@@ -331,28 +341,26 @@ export async function cmdDiscover(ctx) {
       throwIfAborted(signal);
     }
     progress.update('Scanning local ecosystem...');
-    ecosystem = await scanEcosystemAsync({
-      signal,
-      ...(regRes?.registry ? { registry: regRes.registry } : {}),
-    });
+    ecosystem = await scanEcosystemAsync({ signal, ...(regRes?.registry ? { registry: regRes.registry } : {}) });
     throwIfAborted(signal);
   } catch (err) {
-    if (!(err instanceof CliError) && !isAbortError(err) && !signal?.aborted) {
-      progress.fail(err?.message || 'Discover scan failed');
-    }
+    if (!(err instanceof CliError) && !isAbortError(err) && !signal?.aborted) progress.fail(err?.message || 'Discover scan failed');
     throw err;
   } finally {
     progress.stop();
   }
+  const feedSnapshots = isFresh
+    ? (await feedMod.refreshSubscribedFeeds(cfg, { force: true, signal }).catch(() => null))?.snapshots || feedMod.loadCachedSubscribedFeedSnapshots(cfg)
+    : feedMod.loadCachedSubscribedFeedSnapshots(cfg);
   // Filter & sort the full catalog FIRST, then cap per category so `new`, `essential`, and `for-you` aren't dropped early
   const onlyNewOrHot = flags.has('--new');
   const sortTrending = flags.has('--trending');
   const repoSnapshot = effectiveIsFeedLens ? detectWorkspaceRepoSignals(cliCwd || process.cwd()) : null;
   const fullItems = buildDiscoverCatalog(
     { harnesses, desktopInfo, ecosystem },
-    { registry: regRes?.registry, harnessesScanned: needsHarnesses }
+    { registry: regRes?.registry, harnessesScanned: needsHarnessesForCompat, includeFeeds: true, config: cfg, feedSnapshots, ascii: ctx.asciiMode }
   );
-  const items = selectDiscoverCliItems(fullItems, effectiveFilter, {
+  const items = selectDiscoverCliItems(feedMod.filterDiscoverByFeed(fullItems, feedFilter || 'all'), effectiveFilter, {
     subCategoryFilter,
     onlyNewOrHot,
     sortTrending,
@@ -363,7 +371,10 @@ export async function cmdDiscover(ctx) {
   });
 
   if (flags.has('--json')) {
-    console.log(JSON.stringify(items.map((it) => formatDiscoverJsonItem(it, resolveDiscoverWorksWith)), null, 2));
+    console.log(JSON.stringify(items.map((it) => ({
+      ...formatDiscoverJsonItem(it, resolveDiscoverWorksWith),
+      ...feedCli.serializeDiscoverJsonItemFeedFields(it),
+    })), null, 2));
     return;
   }
 
@@ -408,6 +419,7 @@ export async function cmdDiscover(ctx) {
   const maxWorksLen = Math.max(12, Math.min(36, Math.floor((cols - subIndent) * 0.45)));
 
   const modeNotes = [effectiveFilter];
+  if (feedFilter && feedFilter !== 'all') modeNotes.push(`feed:${feedFilter}`);
   if (subCategoryFilter && subCategoryFilter !== 'all') modeNotes.push(`category:${subCategoryFilter}`);
   if (onlyNewOrHot) modeNotes.push('new & trending');
   if (sortTrending) modeNotes.push('trending');
@@ -455,9 +467,10 @@ export async function cmdDiscover(ctx) {
     const subCatShort = h.subCategoryShortLabel || (h.discoverKind === 'skill' ? h.skillCategoryShortLabel : '');
     const subCatTag = subCatShort ? ` ${c.cyan(`[${subCatShort}]`)}` : '';
     const stateTag = h.alreadyInstalled ? ` ${c.green('[installed]')}` : '';
+    const feedBadges = feedCli.formatDiscoverItemCliBadges(h, c);
     const nameDisplay = h.homepage ? linkUrl(h.homepage, h.name) : h.name;
     const descRaw = cleanSingleLine(h.description || '');
-    const tagsSuffix = `${whyTag}${hmCoreTag}${subCatTag}${newTag}${hotTag}${archivedTag}${stateTag}`;
+    const tagsSuffix = `${whyTag}${hmCoreTag}${subCatTag}${newTag}${hotTag}${archivedTag}${stateTag}${feedBadges}`;
     const descColWidth = discoverCols[4] || 0;
     const tagsW = visibleLength(tagsSuffix);
     const descDisplay =
@@ -480,10 +493,11 @@ export async function cmdDiscover(ctx) {
         2
       )
     );
-    const rawInstallLabel = cleanSingleLine(h.defaultInstall?.label || 'Manual');
-    const rawInstallLine = `Install: ${rawInstallLabel}`;
+    const isUnvetted = feedMod.isUnvettedDiscoverItem(h);
+    const rawInstallLabel = isUnvetted ? 'Unvetted feed item (inspect/open repo only)' : cleanSingleLine(h.defaultInstall?.label || 'Manual');
+    const rawInstallLine = isUnvetted ? rawInstallLabel : `Install: ${rawInstallLabel}`;
     const safeId = cleanSingleLine(h.id || '');
-    const canUseHmInstall = Boolean(h.defaultInstall?.cmd) && /^[A-Za-z0-9._-]+$/.test(safeId);
+    const canUseHmInstall = !isUnvetted && Boolean(h.defaultInstall?.cmd) && /^[A-Za-z0-9._-]+$/.test(safeId);
     const shortCmd = canUseHmInstall ? `hm install ${safeId}` : rawInstallLabel;
     const installLine =
       subIndent + visibleLength(rawInstallLine) <= cols
@@ -1535,17 +1549,9 @@ async function runInstallCommand(ctx, deps = null) {
   }
   requireOnlinePackageCommand('install');
   const [
-    { scanHostHarnesses },
-    { scanDesktopApps },
-    { scanEcosystemAsync },
-    {
-      buildDiscoverCatalog,
-      isEntrySupportedInEnvironment,
-      detectMissingInstallPrerequisite,
-      resolveInstalledPrerequisiteTarget,
-    },
-    { getActiveRegistry, refreshRemoteRegistry },
-    { installDiscoverHarness },
+    { scanHostHarnesses }, { scanDesktopApps }, { scanEcosystemAsync },
+    { buildDiscoverCatalog, isEntrySupportedInEnvironment, detectMissingInstallPrerequisite, resolveInstalledPrerequisiteTarget },
+    { getActiveRegistry, refreshRemoteRegistry }, { installDiscoverHarness }, { assertInstallableVettedTarget },
   ] = await Promise.all([
     deps?.scanner ? Promise.resolve(deps.scanner) : import('../scanner.js'),
     deps?.desktop ? Promise.resolve(deps.desktop) : import('../desktop.js'),
@@ -1553,19 +1559,15 @@ async function runInstallCommand(ctx, deps = null) {
     deps?.discover ? Promise.resolve(deps.discover) : import('../discover.js'),
     deps?.registry ? Promise.resolve(deps.registry) : import('../registry.js'),
     deps?.updater ? Promise.resolve(deps.updater) : import('../updater.js'),
+    import('./discover-feeds.js'),
   ]);
   throwIfAborted(signal);
   const cfg = loadConfig();
   const detectDesktop = flags.has('--desktop') || (!flags.has('--no-desktop') && cfg.detectDesktopApps);
-  const [{ harnesses }, desktopInfo] = await raceWithAbort(
-    Promise.all([
-      scanHostHarnesses({ signal }),
-      detectDesktop
-        ? scanDesktopApps({ signal })
-        : Promise.resolve({ apps: [], installed: [], appxAvailable: false }),
-    ]),
-    signal
-  );
+  const [{ harnesses }, desktopInfo] = await raceWithAbort(Promise.all([
+    scanHostHarnesses({ signal }),
+    detectDesktop ? scanDesktopApps({ signal }) : Promise.resolve({ apps: [], installed: [], appxAvailable: false }),
+  ]), signal);
   throwIfAborted(signal);
   const ecosystem = await scanEcosystemAsync({ signal });
   throwIfAborted(signal);
@@ -1599,6 +1601,7 @@ async function runInstallCommand(ctx, deps = null) {
       resolved = resolveCandidates(regRes.registry);
     }
   }
+  assertInstallableVettedTarget(targetId, resolved, cfg);
   if (resolved.unsupported) {
     throw new CliError(
       `Item "${cleanSingleLine(resolved.unsupported.id)}" (${cleanSingleLine(resolved.unsupported.name || resolved.unsupported.id)}) is not supported on ${getPlatformLabel()}.`,

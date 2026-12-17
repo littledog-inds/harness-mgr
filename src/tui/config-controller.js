@@ -5,6 +5,9 @@ import { getInputSource } from '../remote/capability.js';
 import { buildDiscoverCatalog, detectWorkspaceRepoSignals } from '../discover.js';
 import { getTabId, getVisibleTabs } from './state.js';
 import { resolveEffectiveUi } from '../config.js';
+import { getCacheDir } from '../platform.js';
+import { readCacheWipeMarker } from '../fs-safe.js';
+import { getSubscribedFeeds } from '../discover-feeds-config.js';
 
 export class ConfigController {
   /** @param {import('./session.js').TuiSession} session */
@@ -28,6 +31,7 @@ export class ConfigController {
       'discoverLimitPerCategory',
       'ui',
     ]);
+    this.appliedDiscoverJson = JSON.stringify(session.state.config?.discover || null);
     // A session that ever served remote input cannot switch the kill-switch back on: the keystrokes may be remote.
     this.isReenableBlocked = () => session.remoteRequested && readRemoteControlConfig().remoteControlEnabled === false;
     // View switching is navigation: from remote input it applies to this session and is never saved.
@@ -132,12 +136,29 @@ export class ConfigController {
   };
 
   rebuildDiscoverCatalog = () => {
-    const { state, rawServices } = this.session;
+    const { state, rawServices, services } = this.session;
     if (state.repoSignals === undefined && rawServices.discoverOptions?.hostProbes !== false) {
       state.repoSignals = detectWorkspaceRepoSignals(state.cwd || process.cwd(), rawServices.discoverOptions);
     }
+    const wipeMarker = readCacheWipeMarker(getCacheDir());
+    if (state.discoverFeedWipeMarker !== wipeMarker) {
+      if (state.discoverFeedWipeMarker !== undefined) {
+        state.discoverFeedSnapshots = {};
+      }
+      state.discoverFeedWipeMarker = wipeMarker;
+    }
+    const hasSnaps = state.discoverFeedSnapshots && Object.keys(state.discoverFeedSnapshots).length > 0;
+    const feedSnapshots = hasSnaps
+      ? state.discoverFeedSnapshots
+      : (typeof services?.loadCachedSubscribedFeedSnapshots === 'function' ? services.loadCachedSubscribedFeedSnapshots(state.config) : {});
+    if (!hasSnaps && feedSnapshots && Object.keys(feedSnapshots).length > 0) {
+      state.discoverFeedSnapshots = feedSnapshots;
+    }
     state.discoverCatalog = buildDiscoverCatalog(state, {
       registry: state.latestRemoteRegistry || undefined,
+      config: state.config,
+      feedSnapshots,
+      includeFeeds: true,
       ...rawServices.discoverOptions,
     });
   };
@@ -186,8 +207,25 @@ export class ConfigController {
     if (overridesChanged) {
       state.sessionUiOverrides = nextOverrides;
     }
+    const nextDiscoverJson = JSON.stringify(nextConfig?.discover || null);
     state.config = nextConfig;
     state.effectiveUi = resolveEffectiveUi(state.config, state.sessionUiOverrides);
+    if (nextDiscoverJson !== this.appliedDiscoverJson) {
+      this.appliedDiscoverJson = nextDiscoverJson;
+      state.discoverFeedGen = (state.discoverFeedGen || 0) + 1;
+      if (state._discoverFeedRefreshAc) {
+        state._discoverFeedRefreshAc.abort();
+        state._discoverFeedRefreshAc = null;
+      }
+      const subs = getSubscribedFeeds(nextConfig);
+      if (state.discoverFeedFilter && state.discoverFeedFilter !== 'all' && !subs.some((f) => f.id === state.discoverFeedFilter)) {
+        state.discoverFeedFilter = 'all';
+        state.discoverFeedScroll = null;
+      }
+      const loadCached = this.session.services?.loadCachedSubscribedFeedSnapshots;
+      state.discoverFeedSnapshots = typeof loadCached === 'function' ? loadCached(nextConfig) : {};
+      this.rebuildDiscoverCatalog();
+    }
 
     if (state.tempRevealedTab && state.effectiveUi.visibleTabIds.includes(state.tempRevealedTab)) {
       state.tempRevealedTab = null;

@@ -10,6 +10,7 @@ import { c, theme, getSpinnerFrame, sanitizeText, setIconMode, getIconMode, setT
 import { getAppVersion } from '../app-version.js';
 import { DEFAULT_CONFIG, resolveEffectiveUi } from '../config.js';
 import { getSubCategoriesForKind, normalizeSubCategory } from '../discover.js';
+import { isUnvettedDiscoverItem } from '../discover-subscriptions.js';
 import { resolveIconMode } from '../fonts.js';
 import { computeUpdateStatus } from '../versions.js';
 import { diffInventoryByStableId } from '../inventory-cache.js';
@@ -338,6 +339,12 @@ export function createInitialTuiState(overrides = {}) {
         : typeof overrides.discoverSubCategory === 'string' && overrides.tabFilter?.discover === 'skill'
           ? overrides.discoverSubCategory
           : 'all',
+    discoverFeedFilter: typeof overrides.discoverFeedFilter === 'string' ? overrides.discoverFeedFilter : 'all',
+    discoverFeedSnapshots: overrides.discoverFeedSnapshots && typeof overrides.discoverFeedSnapshots === 'object' ? overrides.discoverFeedSnapshots : {},
+    discoverFeedScroll: null,
+    discoverFeedGen: 0,
+    discoverFeedWipeMarker: /** @type {any} */ (undefined),
+    _discoverFeedRefreshAc: /** @type {AbortController | null} */ (null),
     subCategoryScroll: null,
     skillCategoryScroll: null,
     tabFilter: { installed: 'all', discover: 'all', doctor: 'all', ecosystem: 'all' },
@@ -446,7 +453,7 @@ export function isBatchSelectableItem(tabId, item) {
     );
   }
   if (tabId === 'discover') {
-    return Boolean(item.defaultInstall?.cmd);
+    return !isUnvettedDiscoverItem(item) && Boolean(item.defaultInstall?.cmd);
   }
   return false;
 }

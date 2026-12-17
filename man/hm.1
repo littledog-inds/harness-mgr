@@ -256,6 +256,9 @@ Let `dotfiles status` exit 1 when the source tree holds plaintext secrets
 .B \-\-failed\-only
 Include only failing, degraded, shadowed, or mismatched entries in `hm repro capture`
 .TP
+.B \-\-feed
+Filter `hm discover` items by subscribed discovery feed id (e.g. essential, for\-you, github\-breakouts, hackernews)
+.TP
 .B \-\-fix
 Run automated Doctor fixes (Tier 1 safe\-auto + confirmed Tier 2; optional <kind>, \-\-safe\-only, \-\-batch, \-\-group, \-\-dry\-run, \-\-yes)
 .TP
@@ -824,10 +827,10 @@ Detect companion AI desktop apps and linked CLIs
 .br
 \ \ hm desktop \-\-json
 .TP
-.B hm discover [all|essential|for\-you|new|cli|apps|utils|mcp|skills|lsp] [\-\-category <slug>] [\-\-new] [\-\-trending] [\-\-cwd <dir>] [\-\-limit <N|all>] [\-\-fresh] [\-\-update] [\-\-desktop|\-\-no\-desktop] [\-\-plain|\-\-json]
-Browse available AI harnesses, apps, utilities, MCPs, skills, and LSPs
+.B hm discover [all|essential|for\-you|new|cli|apps|utils|mcp|skills|lsp] [\-\-category <slug>] [\-\-feed <id>] [\-\-new] [\-\-trending] [\-\-cwd <dir>] [\-\-limit <N|all>] [\-\-fresh] [\-\-update] [\-\-desktop|\-\-no\-desktop] [\-\-plain|\-\-json] | hm discover feeds <list|enable|disable|add|remove|refresh> [args...] [\-\-title <text>] [\-\-fresh] [\-\-plain|\-\-json]
+Browse available AI harnesses, apps, utilities, MCPs, skills, and LSPs, or manage discovery feeds
 .br
-\fBOptions:\fR \-\-category, \-\-new, \-\-trending, \-\-cwd, \-\-limit, \-\-fresh, \-\-update, \-\-desktop, \-\-no\-desktop, \-\-plain, \-\-json
+\fBOptions:\fR \-\-category, \-\-feed, \-\-title, \-\-new, \-\-trending, \-\-cwd, \-\-limit, \-\-fresh, \-\-update, \-\-desktop, \-\-no\-desktop, \-\-plain, \-\-json
 .br
 \fBExamples:\fR
 .br
@@ -838,6 +841,14 @@ Browse available AI harnesses, apps, utilities, MCPs, skills, and LSPs
 \ \ hm discover for\-you
 .br
 \ \ hm discover for\-you \-\-cwd ./my\-repo
+.br
+\ \ hm discover \-\-feed github\-breakouts
+.br
+\ \ hm discover feeds list
+.br
+\ \ hm discover feeds enable hackernews
+.br
+\ \ hm discover feeds refresh
 .br
 \ \ hm discover \-\-new \-\-trending
 .br

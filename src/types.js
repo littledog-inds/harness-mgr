@@ -39,6 +39,9 @@ export const CORE_TYPE_NAMES = Object.freeze([
   'DoctorSummary',
   'DoctorDiagnosticsResult',
   'HmUiConfig',
+  'HmCustomDiscoverFeed',
+  'HmDiscoverFeedsConfig',
+  'HmDiscoverConfig',
   'HmConfig',
   'EffectiveUi',
   'TuiTabDef',
@@ -642,6 +645,36 @@ export const CORE_TYPE_NAMES = Object.freeze([
  */
 
 /**
+ * Custom discovery feed entry configured under `config.discover.feeds.custom`.
+ * @typedef {Object} HmCustomDiscoverFeed
+ * @property {string} id
+ * @property {string} url
+ * @property {boolean} enabled
+ * @property {string} [label]
+ * @property {string} [addedAt]
+ */
+
+/**
+ * Discovery feed subscriptions persisted under `config.discover.feeds`.
+ * @typedef {Object} HmDiscoverFeedsConfig
+ * @property {boolean} essential
+ * @property {boolean} for-you
+ * @property {boolean} github-breakouts
+ * @property {boolean} hackernews
+ * @property {boolean} npm-brew-movers
+ * @property {boolean} mcp-skills-registries
+ * @property {boolean} lobsters
+ * @property {boolean} trusted-orgs
+ * @property {HmCustomDiscoverFeed[]} custom
+ */
+
+/**
+ * Discover configuration block in `config.json`.
+ * @typedef {Object} HmDiscoverConfig
+ * @property {HmDiscoverFeedsConfig} feeds
+ */
+
+/**
  * Normalized Harness Manager configuration object (`config.json`).
  * @typedef {Object} HmConfig
  * @property {boolean} detectDesktopApps
@@ -687,6 +720,7 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @property {string | null} advisorNoticeDismissedVersion
  * @property {string[]} advisorNoticeDismissedHarnesses
  * @property {string[]} advisorSeenHarnesses
+ * @property {HmDiscoverConfig} discover
  * @property {HmUiConfig} ui
  */
 
@@ -767,6 +801,12 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @property {boolean} discoverHideInstalled
  * @property {string} discoverSubCategory
  * @property {string} discoverSkillCategory
+ * @property {string} [discoverFeedFilter]
+ * @property {Record<string, any>} [discoverFeedSnapshots]
+ * @property {any} [discoverFeedScroll]
+ * @property {number} [discoverFeedGen]
+ * @property {any} [discoverFeedWipeMarker]
+ * @property {AbortController | null} [_discoverFeedRefreshAc]
  * @property {{ installed: string, discover: string, doctor: string, ecosystem: string }} tabFilter
  * @property {{ installed: string, discover: string, doctor: string, ecosystem: string }} tabSort
  * @property {number} inspectorScroll

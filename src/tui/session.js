@@ -94,6 +94,11 @@ export function createSession(opts) {
         { config: session.state.config }
       ),
   });
+  const mockFeedIsolation =
+    injectsConfigIo(rawServices) ||
+    typeof rawServices.refreshRemoteRegistry === 'function' ||
+    typeof rawServices.scanHostHarnesses === 'function' ||
+    typeof rawServices.scanHostHarnessesFast === 'function';
   const services = guardMutationServices(
     {
       ...DEFAULT_TUI_SERVICES,
@@ -105,6 +110,12 @@ export function createSession(opts) {
         : {}),
       ...(injectsConfigIo(rawServices) && typeof rawServices.recordTelemetryDeltasAsync !== 'function'
         ? { recordTelemetryDeltasAsync: async () => ({ recorded: false, reason: 'mocked-services', path: null }) }
+        : {}),
+      ...(mockFeedIsolation && typeof rawServices.loadCachedSubscribedFeedSnapshots !== 'function'
+        ? { loadCachedSubscribedFeedSnapshots: () => ({}) }
+        : {}),
+      ...(mockFeedIsolation && typeof rawServices.refreshSubscribedFeeds !== 'function'
+        ? { refreshSubscribedFeeds: async () => ({ ok: true, offline: true, results: [], snapshots: {} }) }
         : {}),
       ...rawServices,
     },

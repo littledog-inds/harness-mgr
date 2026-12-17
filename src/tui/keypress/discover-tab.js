@@ -3,6 +3,8 @@
 import { setNavigationStatus } from '../navigation-status.js';
 import { c, theme } from '../../ansi.js';
 import { getSubCategoriesForKind, getSubCategoryMeta } from '../../discover.js';
+import { isUnvettedDiscoverItem } from '../../discover-subscriptions.js';
+import { cycleDiscoverFeedFilter, openDiscoverFeedsModal } from '../discover-feeds.js';
 import {
   TAB_FILTERS,
   batchKeyForItem,
@@ -78,6 +80,15 @@ export async function handleDiscoverTabKeypress(ctx, str, _key) {
       return true;
     }
   }
+  if (str === 'f') {
+    cycleDiscoverFeedFilter(state, resetTabSelection);
+    render();
+    return true;
+  }
+  if (str === 'F') {
+    openDiscoverFeedsModal(ctx);
+    return true;
+  }
   if (str === 'H') {
     state.discoverHideInstalled = !state.discoverHideInstalled;
     resetTabSelection('discover');
@@ -121,6 +132,11 @@ export async function handleDiscoverTabKeypress(ctx, str, _key) {
       return true;
     }
     if (!item) return true;
+    if (isUnvettedDiscoverItem(item)) {
+      setNotice('warn', `${item.name} is an unvetted feed item — use [Space] to inspect or [o] to open repo.`);
+      render();
+      return true;
+    }
     if (typeof confirmInstallDiscoverItem === 'function') {
       confirmInstallDiscoverItem(item);
       return true;
