@@ -303,7 +303,9 @@ test('#300 YAML: scalars, comments, quotes, mapping split, flow collections, blo
   assert.deepEqual(splitYamlFlowKeyValue('mode: "ask"'), { key: 'mode', value: ' "ask"' });
 
   assert.deepEqual(parseYamlFlowArray('["*.ts", \'a,b\', plain]'), ['*.ts', 'a,b', 'plain']);
+  assert.deepEqual(parseYamlFlowArray("[user's model, cost]"), ["user's model", 'cost']);
   assert.deepEqual(parseYamlFlowStringArray('["a", \'b\', c] # ok'), { ok: true, items: ['a', 'b', 'c'] });
+  assert.deepEqual(parseYamlFlowStringArray("[user's arg, --flag]"), { ok: true, items: ["user's arg", '--flag'] });
   assert.equal(parseYamlFlowStringArray('["unclosed').ok, false);
 
   const lines = ['cmd: >', '  first line', '  second line', '', '  next para', 'other: 1'];
@@ -336,6 +338,18 @@ test('#300 Frontmatter: CRLF/LF, UTF-8 BOM, --- and ... closing, MDC, Claude pat
   const ellipsis = '---\napplyTo: "**/*.ts"\n...\nBody';
   assert.equal(parseCopilotApplyTo(ellipsis), '**/*.ts');
   assert.equal(splitFrontmatter('---\nunclosed: true\nbody').unclosed, true);
+  assert.deepEqual(
+    { hasFrontmatter: splitFrontmatter('---').hasFrontmatter, unclosed: splitFrontmatter('---').unclosed },
+    { hasFrontmatter: true, unclosed: true }
+  );
+  assert.equal(parseMdcFrontmatter('---').unclosed, true);
+
+  // Nested multiline array row like ["ctrl+]"] inside [tui] must not masquerade as a table header
+  const nestedArrToml = '[tui]\nbindings = [\n  ["ctrl+]"]\n]\nstatus_line = ["model"]\n';
+  const slUpdate = statuslineNative.setCodexTomlStatusline(nestedArrToml, ['git-branch']);
+  assert.equal(slUpdate.ok, true);
+  assert.equal((slUpdate.content.match(/\bstatus_line\s*=/g) || []).length, 1);
+  assert.match(slUpdate.content, /status_line = \["git-branch"\]/);
 
   const mdc = parseMdcFrontmatter('---\ndescription: >\n  Line one\n  Line two\nglobs: ["*.ts", "*.ts", "*.tsx"]\nalwaysApply: true\n---\n# Rule');
   assert.equal(mdc.hasFrontmatter, true);

@@ -4,7 +4,6 @@
 
 import { jsoncHasComments, parseJsoncSafe } from '../parsers/jsonc.js';
 import {
-  advanceTomlMultilineState,
   formatTomlString,
   parseTomlHeaderLine,
   parseTomlKeySegments,
@@ -136,6 +135,40 @@ function parseTomlHeader(line) {
   return parsed ? { segs: parsed.segments, isArray: parsed.isArrayTable } : null;
 }
 
+function advanceTomlBracketDepth(line, depth, currentDelim) {
+  let d = depth;
+  let delim = currentDelim === '"""' || currentDelim === "'''" ? currentDelim : null;
+  let inSingle = null;
+  for (let i = 0; i < line.length; i++) {
+    if (delim) {
+      if (delim === '"""' && line[i] === '\\') { i++; continue; }
+      if (line.startsWith(delim, i)) {
+        let run = 3;
+        while (run < 5 && line[i + run] === delim[0]) run++;
+        delim = null;
+        i += run - 1;
+      }
+      continue;
+    }
+    if (inSingle) {
+      if (inSingle === '"' && line[i] === '\\') { i++; continue; }
+      if (line[i] === inSingle) inSingle = null;
+      continue;
+    }
+    const ch = line[i];
+    if (ch === '#') break;
+    if (line.startsWith('"""', i) || line.startsWith("'''", i)) {
+      delim = line[i] === '"' ? '"""' : "'''";
+      i += 2;
+      continue;
+    }
+    if (ch === '"' || ch === "'") { inSingle = ch; continue; }
+    if (ch === '[') d++;
+    else if (ch === ']' && d > 0) d--;
+  }
+  return { depth: d, delim };
+}
+
 /**
  * Locate `tui.status_line` (and `tui.status_line_provider`) in a Codex config.toml.
  *
@@ -146,6 +179,7 @@ export function inspectCodexTomlStatusline(text) {
   /** @type {string[]} */
   let table = [];
   let multi = null;
+  let bracketDepth = 0;
   /** @type {any} */
   const out = {
     statusLine: null,
@@ -157,8 +191,10 @@ export function inspectCodexTomlStatusline(text) {
   };
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    if (multi) {
-      multi = advanceTomlMultilineState(line, multi);
+    if (multi || bracketDepth > 0) {
+      const next = advanceTomlBracketDepth(line, bracketDepth, multi);
+      bracketDepth = next.depth;
+      multi = next.delim;
       continue;
     }
     const clean = stripTomlTrailingComment(line).trim();
@@ -177,7 +213,9 @@ export function inspectCodexTomlStatusline(text) {
     }
     const eq = clean.indexOf('=');
     if (eq <= 0) {
-      multi = advanceTomlMultilineState(line, multi);
+      const next = advanceTomlBracketDepth(line, bracketDepth, multi);
+      bracketDepth = next.depth;
+      multi = next.delim;
       continue;
     }
     const keySegs = parseTomlKeySegments(clean.slice(0, eq));
@@ -212,7 +250,9 @@ export function inspectCodexTomlStatusline(text) {
       }
       out.provider = p;
     }
-    multi = advanceTomlMultilineState(line, multi);
+    const next = advanceTomlBracketDepth(line.slice(rhsStart), bracketDepth, multi);
+    bracketDepth = next.depth;
+    multi = next.delim;
   }
   return out;
 }

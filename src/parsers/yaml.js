@@ -371,7 +371,7 @@ export function parseYamlFlowArray(raw) {
       cur += ch;
       continue;
     }
-    if (ch === '"' || ch === "'") {
+    if ((ch === '"' || ch === "'") && cur.trim().length === 0) {
       quote = ch;
       cur += ch;
       continue;
@@ -400,6 +400,7 @@ export function parseYamlFlowStringArray(rawValue) {
   const trimmed = String(rawValue || '').trim();
   if (!trimmed.startsWith('[')) return { ok: false, items: [] };
   let quote = null;
+  let atItemStart = true;
   let closeIdx = -1;
   for (let i = 1; i < trimmed.length; i++) {
     const ch = trimmed[i];
@@ -415,13 +416,19 @@ export function parseYamlFlowStringArray(rawValue) {
       if (ch === quote) quote = null;
       continue;
     }
-    if (ch === '"' || ch === "'") {
+    if ((ch === '"' || ch === "'") && atItemStart) {
       quote = ch;
+      atItemStart = false;
       continue;
     }
     if (ch === ']') {
       closeIdx = i;
       break;
+    }
+    if (ch === ',') {
+      atItemStart = true;
+    } else if (!/\s/.test(ch)) {
+      atItemStart = false;
     }
   }
   if (closeIdx === -1) return { ok: false, items: [] };
@@ -450,7 +457,7 @@ export function parseYamlFlowStringArray(rawValue) {
       cur += ch;
       continue;
     }
-    if (ch === '"' || ch === "'") {
+    if ((ch === '"' || ch === "'") && cur.trim().length === 0) {
       inQ = ch;
       cur += ch;
       continue;
