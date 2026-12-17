@@ -103,6 +103,30 @@ function loadSavedPathSnapshot({ platform, env, homeDir, expandedHome, readUserP
   };
 }
 
+/**
+ * Format title/subtitle/detail strings for a `path-hygiene` finding (`dead` or `duplicates`),
+ * matching `checkPathAndToolchains()`.
+ *
+ * @param {'dead' | 'duplicates' | string} hygieneKind
+ * @param {string[]} dirs
+ * @returns {{ title: string, subtitle: string, detail: string }}
+ */
+function formatPathHygieneCopy(hygieneKind, dirs) {
+  const n = dirs.length;
+  if (hygieneKind === 'duplicates') {
+    return {
+      title: `PATH has ${n} duplicate entr${n === 1 ? 'y' : 'ies'}`,
+      subtitle: `${n} dupes`,
+      detail: `${n} duplicate director${n === 1 ? 'y appears' : 'ies appear'} multiple times in PATH (e.g. ${dirs[0]}).`,
+    };
+  }
+  return {
+    title: `PATH has ${n} dead director${n === 1 ? 'y' : 'ies'}`,
+    subtitle: `${n} dead`,
+    detail: `${n} PATH entr${n === 1 ? 'y does' : 'ies do'} not exist on disk (e.g. ${dirs[0]}).`,
+  };
+}
+
 function markPersistedPathFixes(items, { platform, env, homeDir, expandedHome, readUserPath, getSavedPath }) {
   const findings = items.filter((it) => it.kind === 'path' || it.kind === 'lsp-off-path' ||
     (it.kind === 'path-hygiene' && ['dead', 'duplicates'].includes(it.hygieneKind)));
@@ -114,28 +138,82 @@ function markPersistedPathFixes(items, { platform, env, homeDir, expandedHome, r
   const { win, userDirs, otherDirs, toolchainDirs, complete } = snapshot;
   if (!win && !userDirs.length && !otherDirs.length && !toolchainDirs.length && !complete) return;
 
-  const key = (dir) => win
+  const key = (dir) => (win
     ? path.win32.normalize(dir).replace(/\\$/, '').toLowerCase()
-    : path.posix.normalize(dir).replace(/\/$/, '');
+    : path.posix.normalize(dir).replace(/\/$/, ''));
 
+  /** @type {Map<string, number>} */
   const counts = new Map();
   for (const dir of [...userDirs, ...otherDirs]) {
     const k = key(dir);
     counts.set(k, (counts.get(k) || 0) + 1);
   }
+  /** @type {Map<string, number>} */
+  const remainingSavedDupes = new Map();
+  for (const [k, c] of counts) {
+    if (c > 1) remainingSavedDupes.set(k, c - 1);
+  }
   // Any saved PATH entry (Windows User/Machine PATH or active POSIX profile export) puts a binary on PATH.
   const allKeys = new Set(counts.keys());
   const toolchainKeys = win ? allKeys : new Set([...allKeys, ...toolchainDirs.map(key)]);
+  /** @type {any[]} */
+  const extraItems = [];
   for (const item of findings) {
     if (item.kind === 'path-hygiene') {
-      const fixed = item.dirs.every((dir) => {
-        const count = counts.get(key(dir)) || 0;
-        // A POSIX managed export prepends to inherited PATH (/etc/profile and other
-        // startup files), so a partial parse cannot show that a finding is gone.
-        if (!complete) return false;
-        return item.hygieneKind === 'duplicates' ? count <= 1 : count === 0;
-      });
-      if (!fixed) continue;
+      // A POSIX managed export prepends to inherited PATH (/etc/profile and other
+      // startup files), so a partial parse cannot show that a finding is gone.
+      if (!complete) continue;
+      /** @type {string[]} */
+      const dirs = Array.isArray(item.dirs) ? item.dirs : [];
+      if (!dirs.length) continue;
+      /** @type {string[]} */
+      const savedDirs = [];
+      /** @type {string[]} */
+      const processOnlyDirs = [];
+      if (item.hygieneKind === 'duplicates') {
+        for (const dir of dirs) {
+          const k = key(dir);
+          const rem = remainingSavedDupes.get(k) || 0;
+          if (rem > 0) {
+            remainingSavedDupes.set(k, rem - 1);
+            savedDirs.push(dir);
+          } else {
+            processOnlyDirs.push(dir);
+          }
+        }
+      } else {
+        for (const dir of dirs) {
+          if ((counts.get(key(dir)) || 0) > 0) savedDirs.push(dir);
+          else processOnlyDirs.push(dir);
+        }
+      }
+      if (!processOnlyDirs.length) continue;
+      if (savedDirs.length > 0) {
+        const savedCopy = formatPathHygieneCopy(item.hygieneKind, savedDirs);
+        item.dirs = savedDirs;
+        item.path = savedDirs[0];
+        item.title = savedCopy.title;
+        item.subtitle = savedCopy.subtitle;
+        item.detail = savedCopy.detail;
+        const pendingCopy = formatPathHygieneCopy(item.hygieneKind, processOnlyDirs);
+        const partialDupe = item.hygieneKind === 'duplicates' && processOnlyDirs.some((d) => (counts.get(key(d)) || 0) > 1);
+        const pendingSuffix = partialDupe
+          ? `Excess process-only duplicate${processOnlyDirs.length === 1 ? '' : 's'}; open a new terminal to load the saved PATH.`
+          : `Saved PATH is already clean for ${processOnlyDirs.length === 1 ? 'this entry' : 'these entries'}; open a new terminal to load the saved PATH.`;
+        extraItems.push({
+          ...item,
+          key: `${item.key}:pending-restart`,
+          kind: 'path-pending-restart',
+          severity: 'info',
+          title: `${pendingCopy.title} (pending shell restart)`,
+          subtitle: 'pending shell restart',
+          detail: `${pendingCopy.detail} ${pendingSuffix}`,
+          path: processOnlyDirs[0],
+          dirs: processOnlyDirs,
+          actions: [],
+        });
+        continue;
+      }
     } else {
       const validSet = item.toolchain && item.kind === 'path' ? toolchainKeys : allKeys;
       if (!item.addPathDir || !validSet.has(key(item.addPathDir))) continue;
@@ -150,6 +228,7 @@ function markPersistedPathFixes(items, { platform, env, homeDir, expandedHome, r
       : ' Open a new terminal to load the saved PATH.';
     item.actions = [];
   }
+  if (extraItems.length) items.push(...extraItems);
 }
 
 function isHostDiscoveryDisabled(env = process.env) {
