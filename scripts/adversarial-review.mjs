@@ -563,10 +563,6 @@ export function parseCliArgs(argv, env = process.env) {
     parsed.fallbackModel = DEFAULT_CLAUDE_MODEL;
   }
 
-  if (!isValidModelName(parsed.agyModel)) {
-    throw new Error('Error: Invalid HM_REVIEW_AGY_MODEL value. Expected a safe model name (1–128 characters).');
-  }
-
   if (parsed.extraFocus !== null) {
     if (parsed.extraFocus.includes('\0')) {
       throw new Error('Error: Invalid --focus value (contains NUL byte).');
@@ -600,6 +596,14 @@ export function parseCliArgs(argv, env = process.env) {
       );
     }
     parsed.fallback = env.HM_REVIEW_FALLBACK;
+  }
+
+  // A blank, unused provider setting must not disable Codex/Claude-only workflows.
+  if (parsed.agyModel === '' && parsed.reviewer !== 'agy' && parsed.fallback !== 'agy') {
+    parsed.agyModel = DEFAULT_AGY_MODEL;
+  }
+  if (!isValidModelName(parsed.agyModel)) {
+    throw new Error('Error: Invalid HM_REVIEW_AGY_MODEL value. Expected a safe model name (1–128 characters).');
   }
 
   if (parsed.effort !== null) {
@@ -1727,8 +1731,7 @@ function scanAssessmentLines(rawLines, { reviewer, allowPass }) {
 
     // Never let an abbreviated diff hunk swallow a native Codex P0/P1 bullet
     // (supports `- [P1] ...`, `- [P1]: ...`, and `- [P1](file#L1) ...`; ignores `+[P1]` diff lines).
-    if ((reviewer === 'codex' && /^-\s*\[P[01]\]/.test(rawLine)) ||
-        (reviewer === 'agy' && isAgyPriorityFinding(rawLine))) {
+    if (reviewer === 'codex' && /^-\s*\[P[01]\]/.test(rawLine)) {
       hasNativeBlock = true;
     }
 
@@ -2014,6 +2017,7 @@ function scanAssessmentLines(rawLines, { reviewer, allowPass }) {
     }
 
     if (!skipSeverity) {
+      if (reviewer === 'agy' && isAgyPriorityFinding(severitySlice)) hasNativeBlock = true;
       const severity = matchSeverityMarker(severitySlice, allowSeverityHeading);
       if (severity === 'critical' || severity === 'high') severityBlocking++;
       else if (severity) severityAdvisory++;
@@ -2239,15 +2243,15 @@ export function detectReviewerFallbackReason(result, reviewer, { isPreCommit = f
     return null;
   }
 
-  if (result.preflightError || result.stdoutTruncated || result.stderrTruncated) {
-    return null;
-  }
+  if (result.preflightError || (isPreCommit && result.stdoutTruncated)) return null;
+  // Codex streams its transcript on stderr. The bounded tail still carries the provider error.
+  if (reviewer !== 'codex' && (result.stdoutTruncated || result.stderrTruncated)) return null;
 
   const stdout = typeof result.stdout === 'string' ? result.stdout : '';
   const stderr = typeof result.stderr === 'string' ? result.stderr : '';
   const assessment = extractPreCommitAssessment(stdout, reviewer);
 
-  if (assessment.isBlock || assessment.isPass) {
+  if (assessment.isBlock || (assessment.isPass && (result.code === 0 || reviewer !== 'codex'))) {
     return null;
   }
 
@@ -2259,7 +2263,19 @@ export function detectReviewerFallbackReason(result, reviewer, { isPreCommit = f
     // A successful manual review may legitimately discuss provider limits.
     return stdout.trim() ? null : matchReviewerDiagnostic(diagnosticStderr, reviewer);
   }
-  return matchReviewerDiagnostic(diagnosticStderr, reviewer) || matchReviewerDiagnostic(diagnosticStdout, reviewer);
+  const stderrReason = matchReviewerDiagnostic(diagnosticStderr, reviewer);
+  if (stderrReason) return stderrReason;
+  // A verdict-less review can discuss authentication or quota handling. Only accept a short
+  // provider diagnostic on clean inline exits, never a report that mentions those words.
+  if (result.code === 0 && reviewer !== 'codex') {
+    const line = stdout.trim();
+    if (line.length > 512 || /[\r\n]/.test(line)) return null;
+    const providerError = /^(?:(?:api |rpc )?error[: ]|HTTP[ /]|429\b|resource_exhausted\b|you['’]ve hit\b)/i;
+    const quota = /^(?:quota|usage limit|rate[ _-]limit)(?: (?:has been )?(?:exceeded|reached|exhausted))?(?:$|[.:!])/i;
+    const auth = /^(?:unauthenticated|unauthorized|not (?:authenticated|logged in|signed in)|(?:auth(?:entication)?|login) (?:failed|required|error)|please (?:log in|sign in|authenticate))(?:$|[.:!])/i;
+    if (!providerError.test(line) && !quota.test(line) && !auth.test(line) && !/^too many requests\b/i.test(line)) return null;
+  }
+  return matchReviewerDiagnostic(diagnosticStdout, reviewer);
 }
 
 export function isCodexQuotaOrUnavailable(result, options = {}) {
@@ -2725,9 +2741,14 @@ async function runAgyReview(bin, prompt, { model, effort, isPreCommit }) {
   const diagnostic = detectReviewerFallbackReason(result, 'agy', { isPreCommit });
   if (diagnostic) {
     console.error(`[codex-review] Antigravity: ${diagnostic}.`);
-  } else if (result.stdout) {
-    const report = redactReviewText(result.stdout);
-    await new Promise((resolve) => process.stdout.write(report.endsWith('\n') ? report : report + '\n', () => resolve(undefined)));
+  } else {
+    if (result.code !== 0 && result.stderr && !result.stderrTruncated) {
+      console.error(redactReviewText(result.stderr).slice(-1024));
+    }
+    if (result.stdout) {
+      const report = redactReviewText(result.stdout);
+      await new Promise((resolve) => process.stdout.write(report.endsWith('\n') ? report : report + '\n', () => resolve(undefined)));
+    }
   }
   console.error(formatUsageLogLine({ reviewer: 'agy', phase: 'review', model }));
   return result;

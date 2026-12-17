@@ -1858,7 +1858,7 @@ function agyFixture(t) {
   t.after(() => rmTemp(root));
   const cwd = createTempGitRepo(root);
   const bin = path.join(root, 'mock reviewers');
-  const pathDirs = [bin, createIsolatedGitPathDir(root)];
+  const pathDirs = [cwd, bin, createIsolatedGitPathDir(root)];
   const record = (name) => path.join(root, name + '.json');
   return {
     cwd,
@@ -1880,8 +1880,11 @@ test('#1243: agy validates overrides before launch and does not echo rejected va
   assert.equal(DEFAULT_AGY_MODEL, 'gemini-4-neon-high');
   assert.equal(parseCliArgs([], {}).agyModel, DEFAULT_AGY_MODEL);
   assert.equal(parseCliArgs(['--reviewer=agy'], { HM_REVIEWER: 'codex' }).reviewer, 'agy');
+  assert.equal(parseCliArgs([], { HM_REVIEW_AGY_MODEL: '' }).agyModel, DEFAULT_AGY_MODEL);
   for (const value of ['', '--help', 'bad value', 'bad;cmd', 'bad\nmodel', 'a'.repeat(129)]) {
-    assert.throws(() => parseCliArgs([], { HM_REVIEW_AGY_MODEL: value }), /Invalid HM_REVIEW_AGY_MODEL/);
+    for (const selection of [{ HM_REVIEWER: 'agy' }, { HM_REVIEW_FALLBACK: 'agy' }]) {
+      assert.throws(() => parseCliArgs([], { ...selection, HM_REVIEW_AGY_MODEL: value }), /Invalid HM_REVIEW_AGY_MODEL/);
+    }
     assert.throws(() => buildAgyArgs({ model: value }));
   }
   assert.throws(() => buildAgyArgs({ effort: 'max' }));
@@ -1963,6 +1966,9 @@ for (const error of ['RESOURCE_EXHAUSTED', 'HTTP 429', 'Unauthenticated: run agy
 }
 
 test('#1243: agy blocks conflicting findings, even when a limit is mentioned', () => {
+  for (const excerpt of ['```text\n- [P1] example\n```', '    [P2] example', '> [P0] example', '@@ -1 +1 @@\n - [P1] example']) {
+    assert.equal(didReviewPass({ code: 0, stdout: excerpt + '\n\nVERDICT: PASS\n' }, 'agy'), true, excerpt);
+  }
   for (const line of ['- [P0] defect', '1. **[P1]** defect', '### P2: defect', 'Severity: P2', 'VERDICT: FAIL', 'VERDICT: BLOCK']) {
     const result = { code: 0, stdout: line + '\nVERDICT: PASS\n', stderr: 'quota exceeded' };
     assert.equal(didReviewPass(result, 'agy'), false, line);
@@ -1976,6 +1982,27 @@ test('#1243: agy blocks conflicting findings, even when a limit is mentioned', (
   for (const flag of ['stdoutTruncated', 'stderrTruncated', 'signal']) {
     assert.equal(detectReviewerFallbackReason({ code: 1, stderr: 'HTTP 429', [flag]: true }, 'agy'), null);
   }
+  assert.equal(detectCodexFallbackReason({ code: 1, stderr: 'HTTP 429', stderrTruncated: true }, { isPreCommit: true }), 'HTTP 429');
+});
+
+test('#1243: verdict-less prose about auth or quotas is not a provider diagnostic', (t) => {
+  for (const reviewer of ['agy', 'claude']) {
+    for (const stdout of ['The endpoint allows unauthorized requests', 'Review:\nHTTP 401', '- Rate limit exceeded on retry', 'Unauthorized requests succeed', 'Rate limit handling is broken']) {
+      assert.equal(detectReviewerFallbackReason({ code: 0, stdout }, reviewer, { isPreCommit: true }), null);
+    }
+  }
+  const f = agyFixture(t);
+  f.mock('agy', { stdout: 'The endpoint allows unauthorized requests.\n' });
+  f.mock('claude');
+  const review = f.run();
+  assert.equal(review.status, 1);
+  assert.match(review.stdout, /endpoint allows unauthorized/);
+  assert.equal(f.call('claude'), null);
+  f.mock('agy', { exitCode: 2, stderr: 'unknown flag\nBearer sample-placeholder' });
+  const failure = f.run();
+  assert.equal(failure.status, 2);
+  assert.match(failure.stderr, /unknown flag/);
+  assert.doesNotMatch(failure.stderr, /sample-placeholder/);
 });
 
 test('#1243: agy errors, missing verdicts and FAIL never turn into a pass', (t) => {
