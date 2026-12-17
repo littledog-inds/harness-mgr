@@ -93,8 +93,19 @@ test('#913 AC1/AC2: large data dirs with 0 B / <1 MB / <10 MB reclaimable cache 
   }
 });
 
-test('#913 AC1/AC2: proven reclaimable cache > threshold emits warn; log dirs demote out of safe-auto wording', () => {
-  const over = DEFAULT_CACHE_BLOAT_BYTES + 20 * 1024 * 1024;
+function staleCacheFixture(t) {
+  const homeDir = makeTempDir();
+  t.after(() => rmTemp(homeDir));
+  const over = 2048;
+  const cache = path.join(homeDir, '.cache', 'opencode');
+  writeAgedFile(path.join(cache, 'old'), 'x'.repeat(over), 2 * DEFAULT_CACHE_PRUNE_MIN_AGE_MS, Date.now());
+  return { homeDir, over, cache };
+}
+
+test('#913 AC1/AC2: proven reclaimable cache > threshold emits warn; log dirs demote out of safe-auto wording', (t) => {
+  const { homeDir, over, cache } = staleCacheFixture(t);
+  const log = path.join(homeDir, '.codex', 'log');
+  writeAgedFile(path.join(log, 'old'), 'x'.repeat(over), 2 * DEFAULT_CACHE_PRUNE_MIN_AGE_MS, Date.now());
   const res = checkCacheAndLocks([
     {
       id: 'opencode',
@@ -102,7 +113,7 @@ test('#913 AC1/AC2: proven reclaimable cache > threshold emits warn; log dirs de
       dataBytes: over + 50 * 1024 * 1024,
       cacheBytes: over,
       dataDirs: ['/fake/.local/share/opencode'],
-      cacheDirs: ['/fake/.cache/opencode'],
+      cacheDirs: [cache],
     },
     {
       id: 'codex',
@@ -110,7 +121,7 @@ test('#913 AC1/AC2: proven reclaimable cache > threshold emits warn; log dirs de
       dataBytes: over + 50 * 1024 * 1024,
       cacheBytes: over,
       dataDirs: ['/fake/.codex'],
-      cacheDirs: ['/fake/.codex/log'],
+      cacheDirs: [log],
     },
     {
       id: 'claude',
@@ -118,9 +129,9 @@ test('#913 AC1/AC2: proven reclaimable cache > threshold emits warn; log dirs de
       dataBytes: over,
       cacheBytes: over,
       dataDirs: ['/fake/.claude'],
-      cacheDirs: ['/fake/.claude/debug'],
+      cacheDirs: [path.join(homeDir, '.claude', 'debug')],
     },
-  ]);
+  ], { homeDir, thresholdBytes: 1024 });
 
   const ocItem = res.items.find((it) => it.key === 'cache-bloat:opencode');
   assert.equal(ocItem?.severity, 'warn');
@@ -141,9 +152,10 @@ test('#913 AC1/AC2: proven reclaimable cache > threshold emits warn; log dirs de
   assert.doesNotMatch(claudeItem?.detail || '', /can be safely pruned/i);
 });
 
-test('#913 AC2/AC5: capped & unscanned footprints emit info (never warn) unless reclaimable cache itself exceeds threshold', () => {
+test('#913 AC2/AC5: capped & unscanned footprints emit info (never warn) unless reclaimable cache itself exceeds threshold', (t) => {
   const gb = 1024 * 1024 * 1024;
   const mb = 1024 * 1024;
+  const { homeDir, over, cache } = staleCacheFixture(t);
   const res = checkCacheAndLocks([
     {
       id: 'hermes',
@@ -158,7 +170,7 @@ test('#913 AC2/AC5: capped & unscanned footprints emit info (never warn) unless 
     {
       id: 'claude',
       name: 'Claude Code',
-      dataBytes: Math.round(32.8 * mb),
+      dataBytes: 512,
       cacheBytes: 0,
       diskFootprintCapped: true,
       diskFootprintUnscanned: false,
@@ -179,13 +191,13 @@ test('#913 AC2/AC5: capped & unscanned footprints emit info (never warn) unless 
       id: 'proven-capped',
       name: 'Proven Capped Cache',
       dataBytes: 400 * mb,
-      cacheBytes: 300 * mb,
+      cacheBytes: over,
       diskFootprintCapped: true,
       diskFootprintUnscanned: false,
       dataDirs: ['/fake/.proven'],
-      cacheDirs: ['/fake/.proven/cache'],
+      cacheDirs: [cache],
     },
-  ]);
+  ], { homeDir, thresholdBytes: 1024 });
 
   for (const id of ['hermes', 'claude', 'cursor']) {
     const item = res.items.find((it) => it.key === `data-footprint:${id}`);
@@ -372,7 +384,8 @@ test('#913 AC3/AC4: log dirs demote to confirm-with-diff and recency guard prese
   }
 });
 
-test('#913 TUI rendering: info data-footprint and warn cache-bloat render cleanly without crash', () => {
+test('#913 TUI rendering: info data-footprint and warn cache-bloat render cleanly without crash', (t) => {
+  const { homeDir, over, cache } = staleCacheFixture(t);
   const res = checkCacheAndLocks([
     {
       id: 'grok',
@@ -386,11 +399,11 @@ test('#913 TUI rendering: info data-footprint and warn cache-bloat render cleanl
       id: 'opencode',
       name: 'OpenCode',
       dataBytes: 400 * 1024 * 1024,
-      cacheBytes: 300 * 1024 * 1024,
+      cacheBytes: over,
       dataDirs: ['/fake/.local/share/opencode'],
-      cacheDirs: ['/fake/.cache/opencode'],
+      cacheDirs: [cache],
     },
-  ]);
+  ], { homeDir, thresholdBytes: 1024 });
 
   const infoItem = res.items.find((it) => it.key === 'data-footprint:grok');
   const warnItem = res.items.find((it) => it.key === 'cache-bloat:opencode');
