@@ -57,9 +57,9 @@ import { guardHarnessMutation, guardPreMutation } from './pre-mutation.js';
 import { isX64OnlyUpstreamArch, resolveDesktopArchItemDisplay } from '../doctor/arch.js';
 import {
   buildDoctorJsonPayload,
-  formatDoctorGuidanceCliLine,
   projectNpmAllowScriptsForJson,
 } from './doctor-json.js';
+import { createDoctorText, printConfigSyntax } from './doctor-text.js';
 export { projectNpmAllowScriptsForJson };
 
 export { cmdRepair } from './repair.js';
@@ -624,40 +624,19 @@ export async function cmdDoctor(rawCtx) {
     return;
   }
 
-  const cols = resolveCliColumns();
-  const detailIndent = cols < 72 ? 4 : 11;
-  const subIndent = detailIndent + 2;
-  const logWrapped = (text, opts = {}) => {
-    for (const line of wrapIndentedText(text, cols, {
-      indent: detailIndent,
-      continuationIndent: subIndent,
-      ...opts,
-    })) {
-      console.log(line);
-    }
-  };
-  const logPath = (label, filePath, style = c.gray) => {
-    if (!filePath) return;
-    logWrapped(asciiVerbatim(cleanSingleLine(filePath)), {
-      indent: subIndent,
-      continuationIndent: subIndent + 2,
-      prefix: label ? `${label} ` : '',
-      style,
-      preserveWhitespace: true,
-    });
-  };
-  const logGuidance = (itemOrKind) => {
-    const line = formatDoctorGuidanceCliLine(itemOrKind);
-    if (line) logWrapped(line, { indent: subIndent, continuationIndent: subIndent + 2 });
-  };
+  printDoctorText({ diagnostics, harnesses, artifacts, formatBytes, getBatchNativeDoctorTargets });
+  setCiExitCodeIfNeeded();
+}
 
-  console.log(`\n${c.bold(c.cyan('Harness Doctor'))}`);
-  console.log(`${c.gray(dividerLine(cols))}\n`);
+/** @typedef {ReturnType<typeof createDoctorText>} DoctorText */
+
+/** @param {DoctorText} output */
+function printHarnessFindings(diagnostics, harnesses, formatBytes, pendingPath, output) {
+  const { detailIndent, subIndent, logWrapped, logGuidance, finishFinding, markSource } = output;
   let issueCount = 0;
-  const pendingPath = (diagnostics.items || []).filter((it) => it.kind === 'path-pending-restart');
   for (const item of pendingPath) {
     logWrapped(cleanSingleLine(item.detail), { prefix: `${c.cyan('[info] [PATH]')} ${cleanSingleLine(item.title)}: ` });
-    logGuidance(item);
+    finishFinding(item);
   }
 
   for (const h of harnesses) {
@@ -680,6 +659,7 @@ export async function cmdDoctor(rawCtx) {
         `Run hm repair ${cleanSingleLine(h.id)} (or hm doctor --fix, or press [f] in Doctor tab)`,
         { prefix: 'Fix:      ' }
       );
+      markSource('repair', h);
       logGuidance('repair');
       console.log('');
     }
@@ -695,6 +675,7 @@ export async function cmdDoctor(rawCtx) {
         `Press [p] in hm to add ${asciiVerbatim(cleanSingleLine(h.addToPathAction.dir || ''))} to User PATH`,
         { prefix: 'Fix:    ' }
       );
+      markSource('path', h);
       logGuidance('path');
       console.log('');
     }
@@ -716,6 +697,7 @@ export async function cmdDoctor(rawCtx) {
           `${asciiVerbatim(cleanSingleLine(d.path || ''))} (${cleanSingleLine(d.source || '—')}${d.version ? `, v${cleanSingleLine(d.version)}` : ''}${dSz}) — ${cleanSingleLine(d.reason || 'duplicate')}`,
           { prefix: 'Duplicate: ', preserveWhitespace: true }
         );
+        markSource('duplicate', d);
         if (d.removeAction) {
           logWrapped(asciiVerbatim(cleanSingleLine(d.removeAction.label || '')), {
             indent: subIndent,
@@ -752,6 +734,7 @@ export async function cmdDoctor(rawCtx) {
           style: c.cyan,
         });
       }
+      markSource('arch', h);
       logGuidance({ kind: 'arch', severity: archLevel });
       console.log('');
     }
@@ -762,11 +745,18 @@ export async function cmdDoctor(rawCtx) {
         continuationIndent: detailIndent,
         prefix: `${c.gray('[SHIM]')}   ${safeName}: `,
       });
+      markSource('shim', h);
       logGuidance('shim');
       console.log('');
     }
   }
+  return issueCount;
+}
 
+/** @param {DoctorText} output */
+function printInstallFindings(diagnostics, artifacts, formatBytes, output) {
+  const { cols, detailIndent, subIndent, logWrapped, logPath, logGuidance, finishFinding, markSource } = output;
+  let issueCount = 0;
   const npmAllowScriptsItems = (diagnostics.items || []).filter((it) => it.kind === 'npm-allow-scripts');
   if (npmAllowScriptsItems.length > 0) {
     issueCount += npmAllowScriptsItems.length;
@@ -823,7 +813,7 @@ export async function cmdDoctor(rawCtx) {
           }
         );
       }
-      logGuidance(it);
+      finishFinding(it);
     }
     console.log('');
   }
@@ -842,7 +832,7 @@ export async function cmdDoctor(rawCtx) {
     });
     if (it.path) logWrapped(asciiVerbatim(cleanSingleLine(it.path)), { prefix: pathLabel, preserveWhitespace: true });
     if (it.detail) logWrapped(detailVerbatim(it), { prefix: 'Note:   ', style: c.gray });
-    logGuidance(it);
+    finishFinding(it);
     console.log('');
   }
 
@@ -854,7 +844,7 @@ export async function cmdDoctor(rawCtx) {
     if (it.cliCompanion?.bundledPath) logWrapped(asciiVerbatim(cleanSingleLine(it.cliCompanion.bundledPath)), { prefix: 'Found:  ', preserveWhitespace: true });
     if (it.cliCompanion?.hint) logWrapped(asciiVerbatim(cleanSingleLine(it.cliCompanion.hint)), { prefix: 'Fix:    ', style: c.cyan, preserveWhitespace: true });
     else if (it.detail) logWrapped(detailVerbatim(it), { prefix: 'Note:   ', style: c.gray });
-    logGuidance(it);
+    finishFinding(it);
     console.log('');
   }
 
@@ -877,6 +867,7 @@ export async function cmdDoctor(rawCtx) {
       1
     );
     for (const a of artifacts) {
+      markSource('artifact', a);
       console.log(
         formatTableRow(
           [cleanSingleLine(a.type || ''), formatBytes(a.sizeBytes), asciiVerbatim(cleanSingleLine(a.path || ''))],
@@ -891,88 +882,13 @@ export async function cmdDoctor(rawCtx) {
     logGuidance('artifact');
     console.log('');
   }
+  return issueCount;
+}
 
-  // Expanded diagnostics: config syntax errors, warnings & unreadable/skipped notices
-  const configResults = diagnostics.configSyntax || [];
-  const invalidConfigs = configResults.filter((cfg) => cfg.valid === false);
-  const warningConfigs = configResults.filter(
-    (cfg) => cfg.valid === true && Array.isArray(cfg.warnings) && cfg.warnings.length > 0
-  );
-  const unreadableConfigs = configResults.filter((cfg) => cfg.valid === null && cfg.status === 'unreadable');
-  const skippedConfigs = configResults.filter((cfg) => cfg.valid === null && cfg.status !== 'unreadable');
-  if (invalidConfigs.length > 0) {
-    issueCount += invalidConfigs.length;
-    console.log(`  ${c.bold(c.red('[CONFIG]'))} ${invalidConfigs.length} config syntax error(s):`);
-    for (const cfg of invalidConfigs) {
-      const lineInfo = cfg.errorLine ? ` (line ${cfg.errorLine})` : '';
-      const fmt = cleanSingleLine(String(cfg.format || 'config').toUpperCase());
-      const scopeTag = cfg.scope === 'project' ? ' · project' : '';
-      const harnessLbl = cleanSingleLine(cfg.harness || 'unknown');
-      const errMsg = cleanSingleLine(cfg.errorMessage || 'Syntax error');
-      const tierBadge = getFixTierBadge(
-        getItemFixTier({ kind: 'config-syntax', configResult: cfg, detail: errMsg })
-      );
-      logWrapped(`[${harnessLbl}${scopeTag}] ${errMsg}${lineInfo}`, {
-        prefix: `${c.gray(tierBadge)} ${c.red(fmt)} `,
-      });
-      logPath('', cfg.filePath);
-      logGuidance({ kind: 'config-syntax', configResult: cfg, path: cfg.filePath, winTomlBackslash: cfg.format === 'toml' && /unescaped windows backslash/i.test(errMsg) });
-    }
-    console.log('');
-  }
-  if (warningConfigs.length > 0) {
-    issueCount += warningConfigs.length;
-    console.log(`  ${c.bold(c.yellow('[CONFIG]'))} ${warningConfigs.length} config syntax warning(s):`);
-    for (const cfg of warningConfigs) {
-      const firstWarn = cfg.warnings[0];
-      const lineInfo = firstWarn?.line ? ` (line ${firstWarn.line})` : '';
-      const fmt = cleanSingleLine(String(cfg.format || 'config').toUpperCase());
-      const scopeTag = cfg.scope === 'project' ? ' · project' : '';
-      const harnessLbl = cleanSingleLine(cfg.harness || 'unknown');
-      const warnMsg = cleanSingleLine(firstWarn?.message || 'Config warning');
-      const tierBadge = getFixTierBadge(
-        getItemFixTier({ kind: 'config-syntax', configResult: cfg, detail: warnMsg })
-      );
-      logWrapped(`[${harnessLbl}${scopeTag}] ${warnMsg}${lineInfo}`, {
-        prefix: `${c.gray(tierBadge)} ${c.yellow(fmt)} `,
-      });
-      logPath('', cfg.filePath);
-      logGuidance({ kind: 'config-syntax', configResult: cfg, path: cfg.filePath, winTomlBackslash: cfg.format === 'toml' && /unescaped windows backslash/i.test(warnMsg) });
-    }
-    console.log('');
-  }
-  if (unreadableConfigs.length > 0) {
-    issueCount += unreadableConfigs.length;
-    console.log(`  ${c.bold(c.yellow('[CONFIG]'))} ${unreadableConfigs.length} unreadable config file(s):`);
-    for (const cfg of unreadableConfigs) {
-      const fmt = cleanSingleLine(String(cfg.format || 'config').toUpperCase());
-      const scopeTag = cfg.scope === 'project' ? ' · project' : '';
-      const harnessLbl = cleanSingleLine(cfg.harness || 'unknown');
-      const errMsg = cleanSingleLine(cfg.errorMessage || 'Unable to read config file');
-      logWrapped(`[${harnessLbl}${scopeTag}] ${errMsg}`, {
-        prefix: `${c.gray(getFixTierBadge(FIX_TIERS.MANUAL_GUIDED))} ${c.yellow(fmt)} `,
-      });
-      logPath('', cfg.filePath);
-      logGuidance({ kind: 'config-syntax', configResult: cfg, path: cfg.filePath });
-    }
-    console.log('');
-  }
-  if (skippedConfigs.length > 0) {
-    console.log(`  ${c.bold(c.cyan('[CONFIG]'))} ${skippedConfigs.length} skipped config file(s):`);
-    for (const cfg of skippedConfigs) {
-      const fmt = cleanSingleLine(String(cfg.format || 'config').toUpperCase());
-      const scopeTag = cfg.scope === 'project' ? ' · project' : '';
-      const harnessLbl = cleanSingleLine(cfg.harness || 'unknown');
-      const errMsg = cleanSingleLine(cfg.errorMessage || 'Skipped validation');
-      logWrapped(`[${harnessLbl}${scopeTag}] ${errMsg}`, {
-        prefix: `${c.gray(getFixTierBadge(FIX_TIERS.MANUAL_GUIDED))} ${c.gray(fmt)} `,
-      });
-      logPath('', cfg.filePath);
-      logGuidance({ kind: 'config-syntax', configResult: cfg, path: cfg.filePath });
-    }
-    console.log('');
-  }
-
+/** @param {DoctorText} output */
+function printEcosystemFindings(diagnostics, output) {
+  const { detailIndent, logWrapped, logPath, finishFinding, logFindings } = output;
+  let issueCount = 0;
   // Expanded diagnostics: plaintext secrets in config files (#158, zero-leak)
   const configSecretItems = (diagnostics.items || []).filter((it) => it.kind === 'config-secret');
   if (configSecretItems.length > 0) {
@@ -987,7 +903,7 @@ export async function cmdDoctor(rawCtx) {
         prefix: `${c.gray(getFixTierBadge(getItemFixTier(it)))} ${c.bold(cleanSingleLine(it.title || 'Secret'))} — `,
       });
       logPath('File:', it.path);
-      logGuidance(it);
+      finishFinding(it);
     }
     console.log('');
   }
@@ -1006,7 +922,7 @@ export async function cmdDoctor(rawCtx) {
         prefix: `${c.gray(getFixTierBadge(getItemFixTier(it)))} ${c.bold(cleanSingleLine(it.title || 'Approval'))} — `,
       });
       logPath('File:', it.path);
-      logGuidance(it);
+      finishFinding(it);
     }
     console.log('');
   }
@@ -1021,7 +937,7 @@ export async function cmdDoctor(rawCtx) {
         prefix: `${c.bold(cleanSingleLine(it.title || 'MCP'))} — `,
       });
       logPath('Config:', it.path);
-      logGuidance(it);
+      finishFinding(it);
     }
     console.log('');
   }
@@ -1034,7 +950,7 @@ export async function cmdDoctor(rawCtx) {
         prefix: `${c.bold(cleanSingleLine(it.title || 'MCP'))} — `,
       });
       logPath('Config:', it.path);
-      logGuidance(it);
+      finishFinding(it);
     }
     console.log('');
   }
@@ -1049,7 +965,7 @@ export async function cmdDoctor(rawCtx) {
         prefix: `${c.bold(cleanSingleLine(it.title || 'LSP'))} — `,
       });
       logPath('Config:', it.path);
-      logGuidance(it);
+      finishFinding(it);
     }
     console.log('');
   }
@@ -1065,7 +981,7 @@ export async function cmdDoctor(rawCtx) {
       if (it.addPathDir) {
         logPath('Dir:', it.addPathDir, c.cyan);
       }
-      logGuidance(it);
+      finishFinding(it);
     }
     console.log('');
   }
@@ -1079,19 +995,14 @@ export async function cmdDoctor(rawCtx) {
       logWrapped(detailVerbatim(it), {
         prefix: `${c.gray(getFixTierBadge(getItemFixTier(it)))} ${c.bold(cleanSingleLine(it.title || 'LSP'))} — `,
       });
-      logGuidance(it);
+      finishFinding(it);
     }
     console.log('');
   }
 
   // Expanded diagnostics: broken, CRLF, hygiene & duplicate hooks
-  const hookDiagItems = (diagnostics.items || []).filter(
-    (it) =>
-      it.kind === 'hook-broken' ||
-      it.kind === 'statusline-broken' ||
-      it.kind === 'hook-crlf' ||
-      it.kind === 'hook-hygiene' ||
-      it.kind === 'hook-duplicate'
+  const hookDiagItems = (diagnostics.items || []).filter((it) =>
+    ['hook-broken', 'statusline-broken', 'hook-crlf', 'hook-hygiene', 'hook-duplicate'].includes(it.kind)
   );
   if (hookDiagItems.length > 0) {
     const activeHookCnt = hookDiagItems.filter((it) => it.severity !== 'info').length;
@@ -1105,32 +1016,18 @@ export async function cmdDoctor(rawCtx) {
         prefix: `${c.gray(tierBadge)} ${c.bold(cleanSingleLine(it.title || 'Hook'))} — `,
       });
       logPath('Config:', it.path);
-      logGuidance(it);
+      finishFinding(it);
     }
     console.log('');
   }
 
-  // Expanded diagnostics: duplicate & overridden skills
-  const skillDiagItems = (diagnostics.items || []).filter((it) => it.kind === 'skill-duplicate' || it.kind === 'skill-override');
-  if (skillDiagItems.length > 0) {
-    const dupSkillCnt = skillDiagItems.filter((it) => it.kind === 'skill-duplicate' && it.severity !== 'info').length;
-    if (dupSkillCnt > 0) issueCount += dupSkillCnt;
-    console.log(
-      `  ${c.bold(dupSkillCnt > 0 ? c.yellow('[SKILLS]') : c.cyan('[SKILLS]'))} ${skillDiagItems.length} multi-location skill(s):`
-    );
-    for (const it of skillDiagItems) {
-      const tierBadge = getFixTierBadge(getItemFixTier(it));
-      logWrapped(detailVerbatim(it), {
-        prefix: `${c.gray(tierBadge)} ${c.bold(cleanSingleLine(it.title || 'Skill'))} — `,
-      });
-      logPath('File:  ', it.path);
-      logGuidance(it);
-    }
-    console.log('');
-  }
+  const skills = (diagnostics.items || []).filter((it) =>
+    ['skill-budget', 'skill-broken-reference', 'skill-eager-load', 'skill-duplicate', 'skill-override'].includes(it.kind)
+  );
+  issueCount += logFindings('[SKILLS]', skills);
 
   // Expanded diagnostics: instruction precedence, length/truncation caps, @imports & file integrity (#152)
-  const ruleDiagItems = (diagnostics.items || []).filter(
+  const ruleDiagItems = [...output.remaining].filter(
     (it) => it.largeSkill || ['instruction-shadowing', 'instruction-size', 'instruction-hygiene'].includes(it.kind)
   );
   if (ruleDiagItems.length > 0) {
@@ -1150,11 +1047,17 @@ export async function cmdDoctor(rawCtx) {
         prefix: `${c.gray(tierBadge)} ${c.bold(cleanSingleLine(it.title || 'Rules'))}${sub} — `,
       });
       logPath('File:  ', it.path);
-      logGuidance(it);
+      finishFinding(it);
     }
     console.log('');
   }
+  return issueCount;
+}
 
+/** @param {DoctorText} output */
+function printProjectAndStateFindings(diagnostics, formatBytes, output) {
+  const { detailIndent, logWrapped, logPath, finishFinding } = output;
+  let issueCount = 0;
   // Expanded diagnostics: Git .gitignore hygiene leaks (#288)
   const gitignoreItems = (diagnostics.items || []).filter((it) => it.kind === 'gitignore-leak');
   if (gitignoreItems.length > 0) {
@@ -1171,7 +1074,7 @@ export async function cmdDoctor(rawCtx) {
         prefix: `${c.bold(cleanSingleLine(it.title || '.gitignore'))} — `,
       });
       logPath('File:  ', it.path);
-      logGuidance(it);
+      finishFinding(it);
     }
     console.log('');
   }
@@ -1200,7 +1103,7 @@ export async function cmdDoctor(rawCtx) {
         prefix: `${c.bold(cleanSingleLine(it.title || 'Project'))} — `,
       });
       logPath('File:  ', it.path);
-      logGuidance(it);
+      finishFinding(it);
     }
     console.log('');
   }
@@ -1219,7 +1122,7 @@ export async function cmdDoctor(rawCtx) {
       const metric = it.subtitle ? cleanSingleLine(it.subtitle) : formatBytes(it.sizeBytes || 0);
       logWrapped(detailVerbatim(it), { prefix: `${c.bold(cleanSingleLine(it.title || 'Cache'))} (${metric}): ` });
       logPath('Path:', it.path);
-      logGuidance(it);
+      finishFinding(it);
     }
     console.log('');
   }
@@ -1242,7 +1145,7 @@ export async function cmdDoctor(rawCtx) {
         prefix: `${c.bold(cleanSingleLine(it.title || 'State'))} (${metric}): `,
       });
       logPath('Path:', it.path);
-      logGuidance(it);
+      finishFinding(it);
     }
     console.log('');
   }
@@ -1257,7 +1160,7 @@ export async function cmdDoctor(rawCtx) {
         prefix: `${c.bold(cleanSingleLine(it.title || 'Lockfile'))} (${formatBytes(it.sizeBytes || 0)}): `,
       });
       logPath('Path:', it.path);
-      logGuidance(it);
+      finishFinding(it);
     }
     console.log('');
   }
@@ -1278,7 +1181,7 @@ export async function cmdDoctor(rawCtx) {
       logWrapped(detailVerbatim(it), {
         prefix: `${c.gray(getFixTierBadge(getItemFixTier(it)))} ${c.bold(cleanSingleLine(it.title || 'Auth'))} — `,
       });
-      logGuidance(it);
+      finishFinding(it);
     }
     console.log('');
   }
@@ -1297,11 +1200,17 @@ export async function cmdDoctor(rawCtx) {
         prefix: `${c.bold(cleanSingleLine(it.title || 'Permissions'))} — `,
       });
       logPath('File:', it.path);
-      logGuidance(it);
+      finishFinding(it);
     }
     console.log('');
   }
+  return issueCount;
+}
 
+/** @param {DoctorText} output */
+function printRuntimeFindings(diagnostics, output) {
+  const { cols, detailIndent, subIndent, logWrapped, logPath, finishFinding } = output;
+  let issueCount = 0;
   // Expanded diagnostics: shadowed hm installs on PATH & cloud-synced git checkouts (#256)
   const hmShadowedItems = (diagnostics.items || []).filter((it) => it.kind === 'hm-shadowed');
   if (hmShadowedItems.length > 0) {
@@ -1375,7 +1284,7 @@ export async function cmdDoctor(rawCtx) {
       logWrapped('Run hm doctor --fix hm-shadowed (or press [f] in Doctor tab)', {
         prefix: 'Resolve:  ',
       });
-      logGuidance(it);
+      finishFinding(it);
       console.log('');
     }
   }
@@ -1390,7 +1299,7 @@ export async function cmdDoctor(rawCtx) {
     });
     logWrapped(detailVerbatim(it), { prefix: 'Detail: ' });
     logPath('Path:', it.path);
-    logGuidance(it);
+    finishFinding(it);
     console.log('');
   }
 
@@ -1407,7 +1316,7 @@ export async function cmdDoctor(rawCtx) {
         prefix: 'Detail: ',
       });
       logPath('Checkout:', it.path);
-      logGuidance(it);
+      finishFinding(it);
       console.log('');
     }
   }
@@ -1430,10 +1339,16 @@ export async function cmdDoctor(rawCtx) {
       ? `Run hm doctor --fix ${it.kind} (or press [f] in Doctor tab)`
       : rt.upgrade?.commands?.length ? 'Run the upgrade commands above in your shell' : 'Follow the upgrade guidance above';
     logWrapped(resolveHint, { prefix: 'Resolve: ' });
-    logGuidance(it);
+    finishFinding(it);
     console.log('');
   }
+  return issueCount;
+}
 
+/** @param {DoctorText} output */
+function printLiveProbes(diagnostics, output) {
+  const { detailIndent, subIndent, logWrapped, logPath } = output;
+  let issueCount = 0;
   // Opt-in live probes: [LIVE MCP] & [LIVE AUTH] (only rendered when --live was passed)
   if (diagnostics.liveProbes?.enabled) {
     const liveMcps = Array.isArray(diagnostics.liveProbes.mcpServers) ? diagnostics.liveProbes.mcpServers : [];
@@ -1482,6 +1397,7 @@ export async function cmdDoctor(rawCtx) {
       logWrapped(`${statusStyled}${metrics}${detailTail}`, {
         prefix: `${c.bold(cleanSingleLine(s.name || 'mcp'))} (${cleanSingleLine(s.harnessId || s.source || 'mcp')}${scopeTag}): `,
       });
+      output.markLiveMcp(s);
       if (s.configPath) {
         logPath('Config:', s.configPath);
       }
@@ -1532,6 +1448,7 @@ export async function cmdDoctor(rawCtx) {
       logWrapped(parts.join(' · '), {
         prefix: `${c.bold(cleanSingleLine(a.name || a.harnessId || 'harness'))}: `,
       });
+      output.markLiveAuth(a);
       if (a.authPath) {
         logPath('Auth:  ', a.authPath);
       }
@@ -1554,6 +1471,35 @@ export async function cmdDoctor(rawCtx) {
     }
     console.log('');
   }
+  return issueCount;
+}
+
+/**
+ * Print the normal human-readable view of the same scan used by doctor --json.
+ * @param {{ diagnostics: any, harnesses: any[], artifacts: any[], formatBytes: typeof import('../updater.js').formatBytes,
+ *   getBatchNativeDoctorTargets: typeof import('../doctor.js').getBatchNativeDoctorTargets }} scan
+ */
+export function printDoctorText({ diagnostics, harnesses, artifacts, formatBytes, getBatchNativeDoctorTargets }) {
+  const items = diagnostics.items || [];
+  const output = createDoctorText(items);
+  const { cols, detailIndent, logWrapped, logFindings, remaining } = output;
+  console.log(`\n${c.bold(c.cyan('Harness Doctor'))}`);
+  console.log(`${c.gray(dividerLine(cols))}\n`);
+
+  const pendingPath = items.filter((it) => it.kind === 'path-pending-restart');
+  let issueCount = printHarnessFindings(diagnostics, harnesses, formatBytes, pendingPath, output);
+  issueCount += printInstallFindings(diagnostics, artifacts, formatBytes, output);
+  const configResults = diagnostics.configSyntax || [];
+  const configs = printConfigSyntax(configResults, output);
+  const { invalidConfigs, warningConfigs, unreadableConfigs, skippedConfigs } = configs;
+  issueCount += configs.issueCount;
+  issueCount += printEcosystemFindings(diagnostics, output);
+  issueCount += printProjectAndStateFindings(diagnostics, formatBytes, output);
+  issueCount += printRuntimeFindings(diagnostics, output);
+  issueCount += printLiveProbes(diagnostics, output);
+
+  // Include every remaining finding, even when readiness only shows aggregate counts.
+  issueCount += logFindings('[OTHER]', [...remaining]);
 
   // Environment & Readiness summary (Config Syntax, PATH Hygiene, Core Toolchains, Boolean Auth Presence)
   const cfgTotal = configResults.length;
@@ -1726,7 +1672,6 @@ export async function cmdDoctor(rawCtx) {
     console.log(line);
   }
   console.log('');
-  setCiExitCodeIfNeeded();
 }
 
 /**
