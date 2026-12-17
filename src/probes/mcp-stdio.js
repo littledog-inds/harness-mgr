@@ -38,6 +38,7 @@ import {
 } from './shared.js';
 import { buildSafeMcpChildEnv, expandMcpServerPlaceholders } from './env.js';
 import { createJsonRpcStreamParser } from './jsonrpc.js';
+import { createMcpStderrTail, mcpPackageRunner } from './mcp-timeout.js';
 
 /**
  * Resolve a stdio MCP server command into an executable path + prefix args suitable for `shell: false`.
@@ -456,6 +457,7 @@ function runStdioHandshake(ctx) {
     };
     let child = null;
     let timer = null;
+    const stderr = createMcpStderrTail();
 
     const killChildOnce = () => {
       if (state.terminated || !child) return;
@@ -527,7 +529,12 @@ function runStdioHandshake(ctx) {
     }
 
     timer = setTimeout(() => {
-      finish({ status: 'timeout', severity: 'warn', error: `MCP handshake timed out after ${ctx.timeoutMs}ms` });
+      const tail = stderr.format(ctx.homeDir, ctx.childEnv);
+      finish({
+        status: 'timeout', severity: 'warn',
+        packageRunner: state.phase === 'init' ? mcpPackageRunner(ctx.effectiveServer) : null,
+        error: `MCP handshake timed out after ${ctx.timeoutMs}ms${tail ? `. stderr: ${tail}` : ''}`,
+      });
     }, ctx.timeoutMs);
 
     const writeJsonRpc = (payload) => {
@@ -572,7 +579,9 @@ function runStdioHandshake(ctx) {
       child.stdin?.on?.('error', () => {});
       child.stdout?.on?.('error', () => {});
       child.stderr?.on?.('error', () => {});
-      child.stderr?.resume?.();
+      child.stderr?.on?.('data', (chunk) => {
+        if (!state.settled) stderr.push(chunk);
+      });
 
       child.stdout?.on?.('data', (chunk) => {
         if (!state.settled) parser.push(chunk);

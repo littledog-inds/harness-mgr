@@ -10,6 +10,7 @@ import {
 } from './constants.js';
 import { collectLiveMcpTargets } from './mcp-targets.js';
 import { probeStdioMcpServer } from './mcp-stdio.js';
+import { mcpTimeoutSteps } from './mcp-timeout.js';
 import { probeHttpMcpServer } from './mcp-http.js';
 import { probeTier1AuthHealth } from './auth.js';
 
@@ -220,13 +221,20 @@ function summarizeMcpProbeResults(results, totalTargets, { warnTokens, errorToke
       reachable++;
     } else if (r.status === 'timeout') {
       timedOut++;
+      // Text, JSON and reports read the server error directly, independently of the finding.
+      const error = r.error || 'MCP server did not respond within the live probe timeout';
+      r.error = `${error}. ${mcpTimeoutSteps(r).join(' ')}`;
       items.push({
         key: `mcp-live-timeout:${serverKeyId}`,
         kind: 'mcp-live-timeout',
         severity: 'warn',
         title: `MCP handshake timed out: ${r.name} (${r.source})`,
         subtitle: `${r.latencyMs}ms timeout`,
-        detail: r.error || `MCP server "${r.name}" did not respond within the live probe timeout.`,
+        detail: r.error,
+        transport: r.transport,
+        packageRunner: r.packageRunner,
+        latencyMs: r.latencyMs,
+        workspaceScoped: r.workspaceScoped,
         harness: r.harnessId,
         path: r.rawConfigPath || null,
         sizeBytes: 0,

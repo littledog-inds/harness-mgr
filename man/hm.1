@@ -81,7 +81,7 @@ Log timestamped diagnostic details to stderr (alias for \-\-debug)
 Log timestamped diagnostic details to stderr (or set DEBUG=hm / HM_DEBUG=1)
 .TP
 .B \-\-timeout
-Override network timeout duration (e.g. 10s, 5000ms, 2m; overrides HM_TIMEOUT and config.networkTimeout)
+Set the timeout for network requests and hm doctor \-\-live probes (e.g. 30s, 5000ms, 2m; overrides HM_TIMEOUT and config.networkTimeout)
 .TP
 .B \-\-offline
 Disable all outbound HTTP(S) network requests for this run (or set HM_OFFLINE=1)
@@ -1631,7 +1631,7 @@ Override the default TUI color theme identifier for this run (overridden by \-\-
 Override the icon mode (auto, nerd, unicode, or ascii) for this run (overridden by \-\-ascii/\-\-nerd/\-\-no\-nerd/\-\-unicode).
 .TP
 .B HM_TIMEOUT
-Override the default network timeout (e.g. 10s, 5000ms, 2m; overrides config.networkTimeout, overridden by \-\-timeout).
+Set the default timeout for network requests and hm doctor \-\-live probes (e.g. 10s, 5000ms, 2m; overrides config.networkTimeout, overridden by \-\-timeout).
 .TP
 .B HM_OFFLINE
 Disable all outbound HTTP(S) network requests when set to 1/true (0/false forces online over config.offlineMode; overridden by \-\-offline).
