@@ -3,7 +3,13 @@
 
 import { sanitizeText } from './text.js';
 
-function pad2(n) {
+/**
+ * Zero-pad a non-negative integer to at least 2 digits.
+ *
+ * @param {number} n
+ * @returns {string}
+ */
+export function pad2(n) {
   return String(n).padStart(2, '0');
 }
 

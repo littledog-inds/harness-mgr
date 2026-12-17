@@ -27,7 +27,9 @@ export function createPathShadowActions(ctx) {
         .filter((cmd) => cmd.command && cmd.commandKind !== 'posix-path-prepend' && removed.has(cmd.path))
         .map((cmd) => cmd.command);
       if (commands.length > 0) text = [...new Set(commands)].join('\n');
-    } catch {}
+    } catch {
+      // Fall back to static FIX_PATH_COMMAND when planning fails.
+    }
     if (runtime.exited) return;
     copyTextToClipboard(text, {
       onResult: (ok) => setNotice(ok ? 'ok' : 'warn', ok ? 'Copied cleanup command' : `Clipboard unavailable. Run: ${FIX_PATH_COMMAND}`),

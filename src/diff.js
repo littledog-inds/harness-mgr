@@ -891,7 +891,7 @@ export function readFileBoundedSingleFd(filePath, maxBytes = DEFAULT_MAX_DIFF_BY
     if (fd !== null) {
       try {
         fs.closeSync(fd);
-      } catch {}
+      } catch { /* Best-effort fd close */ }
     }
   }
 }

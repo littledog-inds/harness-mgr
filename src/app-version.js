@@ -36,7 +36,9 @@ export function getAppVersion() {
       cachedAppVersion = raw;
       return cachedAppVersion;
     }
-  } catch {}
+  } catch {
+    // Fall back to default version when package.json is unreadable or malformed.
+  }
   cachedAppVersion = '0.0.0';
   return cachedAppVersion;
 }

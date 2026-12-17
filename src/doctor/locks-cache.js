@@ -242,7 +242,9 @@ function measureDirBytesBoundedSafe(
     } finally {
       try {
         dirHandle.closeSync();
-      } catch {}
+      } catch {
+        // Best-effort dir handle close
+      }
     }
   }
 

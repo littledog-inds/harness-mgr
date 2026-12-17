@@ -294,7 +294,9 @@ export function saveWslDistroCache(distroName, scanResult, cacheFileOrOpts) {
       tmpPrefix: '.wsl-cache',
       expectedHash: read.status === 'ok' ? crypto.createHash('sha256').update(read.bytes).digest('hex') : null,
     });
-  } catch {}
+  } catch {
+    // Cache write is best-effort; callers still receive the scan result.
+  }
 }
 
 export function formatRelativeAge(ts) {

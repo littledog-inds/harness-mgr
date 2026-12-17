@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { isPathInsideDir } from './fs-safe.js';
+import { getEnvCaseInsensitive } from './win-system-exe.js';
 import { resolveAuthoritativeWindowsSystemRoot } from './win-system-root.js';
 
 export const WINGET_REX_SERVER_DIR_RE = /^Superlogical\.RexServer(?:\.(?:Preview|Snapshot))?_[A-Za-z0-9._-]{1,96}$/i;
@@ -21,15 +22,7 @@ export function isUncPathEntry(dir) {
   return typeof dir === 'string' && UNC_PATH_RE.test(dir.trim());
 }
 
-function getEnvCaseInsensitive(env, key) {
-  if (!env || typeof env !== 'object') return undefined;
-  if (env[key] !== undefined) return env[key];
-  const upper = key.toUpperCase();
-  for (const [k, v] of Object.entries(env)) {
-    if (k.toUpperCase() === upper && v !== undefined) return v;
-  }
-  return undefined;
-}
+// getEnvCaseInsensitive imported from ./win-system-exe.js (#1098).
 
 /**
  * Resolve active `HM_SANDBOX_ROOT` for a Rex scan/probe call.

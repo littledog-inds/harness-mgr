@@ -64,6 +64,8 @@ export function runForceExitHooks() {
   for (const fn of Array.from(forceExitHooks)) {
     try {
       fn();
-    } catch {}
+    } catch {
+      // Best-effort exit hook; never block teardown.
+    }
   }
 }

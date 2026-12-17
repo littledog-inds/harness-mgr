@@ -296,7 +296,7 @@ export function readInstructionFileNoFollowSafe(
     if (fd !== null) {
       try {
         fs.closeSync(fd);
-      } catch {}
+      } catch { /* Best-effort fd close */ }
     }
   }
 }
@@ -652,7 +652,7 @@ export function collectBoundedMarkdownAndDanglingSymlinks(
     } finally {
       try {
         dh.closeSync();
-      } catch {}
+      } catch { /* Best-effort dir handle close */ }
     }
   }
 
@@ -711,7 +711,7 @@ export function collectSubdirClaudeFiles(cwd) {
     } finally {
       try {
         dh.closeSync();
-      } catch {}
+      } catch { /* Best-effort dir handle close */ }
     }
   }
 

@@ -178,7 +178,9 @@ export function openAndReadNoFollowSingleFd(filePath, maxBytes = MAX_CONFIG_VALI
     if (fd !== null) {
       try {
         fs.closeSync(fd);
-      } catch {}
+      } catch {
+        // Best-effort fd close
+      }
     }
   }
 }

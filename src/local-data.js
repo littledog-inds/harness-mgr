@@ -63,7 +63,7 @@ function tryStatIdentity(dirPath) {
     if (st && st.isDirectory()) {
       return { dev: st.dev, ino: st.ino };
     }
-  } catch {}
+  } catch { /* Missing or inaccessible path has no identity. */ }
   return null;
 }
 
@@ -73,7 +73,7 @@ function tryFileIdentity(filePath) {
     if (st && st.isFile()) {
       return { dev: st.dev, ino: st.ino };
     }
-  } catch {}
+  } catch { /* Missing or inaccessible path has no identity. */ }
   return null;
 }
 
@@ -299,7 +299,7 @@ export function clearLocalCachesAndActivityLog(opts = {}) {
       configChainDirs.push(path.dirname(finalReal));
     }
     configFileId = tryFileIdentity(cfgFilePath);
-  } catch {}
+  } catch { /* Ignore broken or inaccessible symlink hop while collecting protected paths. */ }
 
   const matchesProtectedConfigFile = (candidateFile) => {
     if (configChainPaths.length === 0 && !configFileId) return false;
@@ -476,7 +476,7 @@ export function clearLocalCachesAndActivityLog(opts = {}) {
       try {
         fs.lstatSync(p);
         if (!legacyRemaining.includes(p)) legacyRemaining.push(p);
-      } catch {}
+      } catch { /* Missing or inaccessible legacy path does not need purge warning. */ }
     };
     if (!isSameDirectoryPath(legacyCfg, configDir)) {
       checkLegacy(path.join(legacyCfg, 'activity.jsonl'));

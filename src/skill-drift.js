@@ -925,7 +925,9 @@ export function placeSkillLink(canonicalDir, targetDir, opts, io) {
     if (!linked || normalizeFsPath(linked) !== normalizeFsPath(canon.realDir)) {
       try {
         fs.unlinkSync(target);
-      } catch {}
+      } catch {
+        // Best-effort cleanup of mismatched link before returning LINK_MISMATCH.
+      }
       return fail('LINK_MISMATCH', `The new link at ${target} does not resolve to the canonical skill directory`);
     }
     return { ok: true, linkType: isWin ? 'junction' : 'symlink' };

@@ -143,7 +143,9 @@ function searchDirs(startDir) {
   // Walk the physical tree: the parents of a symlink are not the parents of its target
   try {
     dir = fs.realpathSync(dir);
-  } catch {}
+  } catch {
+    // Fall back to resolved path when realpath fails.
+  }
   for (;;) {
     dirs.push(dir);
     if (fs.existsSync(path.join(dir, '.git'))) return dirs;

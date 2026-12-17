@@ -178,25 +178,55 @@ test('#586 stalled identity probe rejects callRemote at about timeoutMs instead 
 });
 
 test('#586 connect phase receives only the remaining budget after a slow probe succeeds', async () => {
+  const timeoutMs = 1500;
+  const probeDelayMs = 450;
   const recorder = makeConnectRecorder();
-  const t0 = Date.now();
-  await assert.rejects(
-    callRemote(TARGET, 'ping', {}, {
-      isWin: true,
-      timeoutMs: 600,
-      connect: recorder.connect,
-      verifyPipeServer: async () => {
-        await sleep(350);
-      },
-    }),
-    /Remote IPC request "ping" timed out after 600ms/
-  );
-  const elapsed = Date.now() - t0;
-  // A fresh 600ms connect timer after a 350ms probe would take >= 950ms; remaining-budget enforcement finishes near 600ms.
-  assert.ok(elapsed >= 550 && elapsed < 900, `total duration should stay near 600ms budget, got ${elapsed}ms`);
-  assert.equal(recorder.attempts.length, 1, 'probe succeeded so connect phase ran');
-  assert.equal(recorder.destroyed, 1, 'socket must be destroyed when remaining budget expires');
-  assert.ok(recorder.written[0].includes(SECRET_TOKEN), 'sanity check: connect seam observes the token when probe passes');
+  const connectDelays = [];
+  let inConnect = false;
+  const origSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = ((fn, delay, ...args) => {
+    if (inConnect) connectDelays.push(Number(delay));
+    return origSetTimeout(fn, delay, ...args);
+  });
+  try {
+    const t0 = Date.now();
+    let tAfterProbe = 0;
+    await assert.rejects(
+      callRemote(TARGET, 'ping', {}, {
+        isWin: true,
+        timeoutMs,
+        connect: (endpoint) => {
+          inConnect = true;
+          queueMicrotask(() => {
+            inConnect = false;
+          });
+          return recorder.connect(endpoint);
+        },
+        verifyPipeServer: async () => {
+          await sleep(probeDelayMs);
+          tAfterProbe = Date.now();
+        },
+      }),
+      new RegExp(`Remote IPC request "ping" timed out after ${timeoutMs}ms`)
+    );
+    const elapsed = Date.now() - t0;
+    const probeElapsed = tAfterProbe - t0;
+    assert.equal(recorder.attempts.length, 1, 'probe succeeded so connect phase ran');
+    assert.equal(connectDelays.length, 1, 'connect phase should arm one remaining-budget timer');
+    // A fresh timeoutMs connect timer after a slow probe would pass timeoutMs; remaining-budget enforcement deducts probeElapsed.
+    assert.ok(
+      connectDelays[0] > 0 && connectDelays[0] <= timeoutMs - probeElapsed + 25,
+      `connect timer should receive only remaining budget (~${timeoutMs - probeElapsed}ms), got ${connectDelays[0]}ms`
+    );
+    assert.ok(
+      elapsed >= timeoutMs - 50 && elapsed < 5000,
+      `total duration should honor ${timeoutMs}ms budget without hanging, got ${elapsed}ms`
+    );
+    assert.equal(recorder.destroyed, 1, 'socket must be destroyed when remaining budget expires');
+    assert.ok(recorder.written[0].includes(SECRET_TOKEN), 'sanity check: connect seam observes the token when probe passes');
+  } finally {
+    globalThis.setTimeout = origSetTimeout;
+  }
 });
 
 test('#586 abort during the identity probe rejects callRemote immediately with the cancel error', async () => {
