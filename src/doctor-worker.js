@@ -401,8 +401,7 @@ export function computeInMemoryDoctorDiagnostics({
 
     items.push(...collectStatuslineDoctorItems(ecosystem.statuslines));
 
-    const installedHarnessIds = (harnesses || []).filter((h) => h?.installed).map((h) => h.id);
-    items.push(...collectInMemorySkillItems(ecosystem.skills, installedHarnessIds));
+    items.push(...collectInMemorySkillItems(ecosystem.skills, (harnesses || []).filter((h) => h?.installed).map((h) => h.id)));
   }
 
   // Intentional skill overrides the user pinned (#583) stay quiet until the canonical major bumps.

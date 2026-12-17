@@ -1,6 +1,7 @@
 // CLI presentation & 1-step rollback helpers for batched Doctor post-fix verification (#1027).
 
 import { c, cErr, getIconMode } from '../ansi.js';
+import { asciiVerbatim } from '../text.js';
 import { wrapIndentedText } from '../cli/layout.js';
 import { cleanSingleLine } from '../cli/shared.js';
 import {
@@ -207,4 +208,45 @@ export async function maybePromptCliBatchRollback(batch, opts) {
     }
   }
   return rollback;
+}
+
+/**
+ * Render a Tier 2 fix plan's diff/preview lines and warnings for CLI confirmation prompts (#1196).
+ *
+ * @param {Record<string, any>} plan
+ * @param {{
+ *   includeHeader?: boolean,
+ *   maxDiffLines?: number,
+ *   maxPreviewLines?: number,
+ *   maxWarnings?: number,
+ *   formatText: (text: unknown) => string,
+ *   formatWarning: (text: unknown) => string,
+ * }} opts
+ */
+export function printCliTier2PlanPreview(plan, opts) {
+  const { includeHeader = false, maxDiffLines, maxPreviewLines, maxWarnings = 6, formatText, formatWarning } = opts;
+  if (includeHeader) {
+    console.log('');
+    console.log(`  ${c.cyan('[diff]')} ${c.bold(cleanSingleLine(plan.title || plan.kind))}`);
+    if (plan.summary) console.log(`  ${formatText(plan.summary)}`);
+  }
+  if (plan.diffText) {
+    const rawDiffLines = String(plan.diffText).split('\n');
+    const diffLines = typeof maxDiffLines === 'number' ? rawDiffLines.slice(0, maxDiffLines) : rawDiffLines;
+    for (const dl of diffLines) {
+      const vdl = asciiVerbatim(dl);
+      const styled = dl.startsWith('+') ? c.green(vdl) : dl.startsWith('-') ? c.red(vdl) : c.gray(vdl);
+      console.log(`    ${styled}`);
+    }
+  } else if (Array.isArray(plan.previewLines)) {
+    const previewLines = typeof maxPreviewLines === 'number' ? plan.previewLines.slice(0, maxPreviewLines) : plan.previewLines;
+    for (const pl of previewLines) {
+      console.log(`    ${c.gray(formatText(pl))}`);
+    }
+  }
+  if (Array.isArray(plan.warnings)) {
+    for (const w of plan.warnings.slice(0, maxWarnings)) {
+      console.log(`    ${c.yellow(`Warning: ${formatWarning(w)}`)}`);
+    }
+  }
 }
