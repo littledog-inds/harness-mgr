@@ -154,8 +154,8 @@ test('#250: buildReleaseNotes formats curated notes, upgrade block, provenance c
   assert.ok(notes.includes('Short summary for 2.7.0.'));
   assert.ok(notes.includes('\n---\n'));
   assert.ok(notes.includes('### Install or Upgrade'));
-  assert.ok(notes.includes('hm update'));
-  assert.ok(!notes.includes('hm self-update'));
+  assert.ok(notes.includes('```bash\nhm update\n```'));
+  assert.ok(notes.includes('v2.7.0') && notes.includes('v2.11.x'));
   assert.ok(notes.includes('https://github.com/littledog-inds/harness-mgr#quick-install'));
   assert.ok(notes.includes('<summary>Verify release provenance & checksums</summary>'));
   assert.ok(notes.includes('gh attestation verify "harness-mgr-2.7.0.tgz" --repo "littledog-inds/harness-mgr"'));

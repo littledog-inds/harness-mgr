@@ -418,7 +418,7 @@ export function buildReleaseNotes(options) {
         'hm update',
         '```',
         '',
-        `Upgrading a release-archive or global \`npm\` install from \`< v2.7.0\`? Rerun the platform installer or reinstall via \`npm\`. Fresh install instructions for Windows, macOS, Linux, WSL, and \`npm\`: [Quick install](https://github.com/${repo}#quick-install)`,
+        `Upgrading from \`v2.7.0\`–\`v2.11.x\`? Run \`hm self-update\`. Upgrading a release-archive or global \`npm\` install from \`< v2.7.0\`? Rerun the platform installer or reinstall via \`npm\`. Fresh install instructions for Windows, macOS, Linux, WSL, and \`npm\`: [Quick install](https://github.com/${repo}#quick-install)`,
       ].join('\n');
 
   const blocks = [
