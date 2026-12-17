@@ -7,6 +7,7 @@ import {
   normalizeDiscoverConfig,
 } from '../discover-feeds-config.js';
 import {
+  extractCanonicalGithubRepo,
   findUnvettedFeedItemById,
   isUnvettedDiscoverItem,
   readCachedFeed,
@@ -413,14 +414,25 @@ export function serializeDiscoverJsonItemFeedFields(item) {
  */
 export function assertInstallableVettedTarget(targetId, resolved, cfg, opts = {}) {
   const wantId = String(targetId || '').trim().toLowerCase();
-  const resolvedId = String(resolved?.target?.id || '').trim().toLowerCase();
-  const isExactVettedTarget =
-    Boolean(resolved?.target && !isUnvettedDiscoverItem(resolved.target)) &&
-    (resolved?.exact === true || (Boolean(wantId) && resolvedId === wantId));
-  const hit =
-    resolved?.unvetted ||
-    (resolved?.target && isUnvettedDiscoverItem(resolved.target) ? resolved.target : null) ||
-    (!isExactVettedTarget ? findUnvettedFeedItemById(targetId, cfg, opts) : null);
+  const resolvedTarget = resolved?.target || null;
+  const resolvedId = String(resolvedTarget?.id || '').trim().toLowerCase();
+  const isVettedResolved = Boolean(resolvedTarget && !isUnvettedDiscoverItem(resolvedTarget));
+  const isExactVettedTarget = isVettedResolved && (resolved?.exact === true || (Boolean(wantId) && resolvedId === wantId));
+  let hit = resolved?.unvetted || (resolvedTarget && isUnvettedDiscoverItem(resolvedTarget) ? resolvedTarget : null);
+  if (!hit && !isExactVettedTarget) {
+    const candidate = findUnvettedFeedItemById(targetId, cfg, opts);
+    if (candidate) {
+      const candVettedId = typeof candidate.vettedCatalogId === 'string' ? candidate.vettedCatalogId.trim().toLowerCase() : '';
+      const candRepo = extractCanonicalGithubRepo(candidate.repoUrl || candidate.url);
+      const targetRepo = resolvedTarget
+        ? extractCanonicalGithubRepo(resolvedTarget.homepage) ||
+          (typeof resolvedTarget.skillRepo === 'string' ? resolvedTarget.skillRepo.split('@')[0].toLowerCase() : null)
+        : null;
+      const matchesVettedTarget =
+        isVettedResolved && ((candVettedId && candVettedId === resolvedId) || (candRepo && targetRepo && candRepo === targetRepo));
+      if (!matchesVettedTarget) hit = candidate;
+    }
+  }
   if (!hit) return;
   const feedLabel = cleanSingleLine(hit.sourceFeedId || 'custom');
   throw new CliError(

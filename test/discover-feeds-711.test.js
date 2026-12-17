@@ -723,7 +723,8 @@ test('#711 review regressions: CLI --feed filtering, bundled isolation, installe
     assert.ok(Array.isArray(bundledApi.data?.items));
     assert.equal(bundledApi.data.items.some((it) => it.id === 'hn-agent-tool'), false, 'bundled catalog must stay isolated from ambient host feeds');
 
-    // 2b. Alias collision (`hm install jq` matching `util-jq` with exact=false) is still blocked by unvetted item `jq`
+    // 2b. Alias collision (`hm install jq` matching `util-jq` with exact=false) is still blocked by unmatched unvetted `jq`,
+    //     while a feed item explicitly matched to `util-jq` via vettedCatalogId/repo preserves alias install.
     const jqCollisionFeed = {
       schemaVersion: 1,
       feedId: 'hackernews',
@@ -732,8 +733,18 @@ test('#711 review regressions: CLI --feed filtering, bundled isolation, installe
     };
     persistCachedFeed('hackernews', hnUrl, jqCollisionFeed, Date.now(), cacheDir);
     assert.throws(
-      () => assertInstallableVettedTarget('jq', { target: { id: 'util-jq', name: 'jq' }, exact: false }, cfgWithHn, { cacheDir }),
+      () => assertInstallableVettedTarget('jq', { target: { id: 'util-jq', name: 'jq', homepage: 'https://github.com/jqlang/jq' }, exact: false }, cfgWithHn, { cacheDir }),
       (err) => err?.code === 'UNVETTED_FEED_ITEM' && err?.exitCode === 1
+    );
+    const jqVettedFeed = {
+      schemaVersion: 1,
+      feedId: 'hackernews',
+      updatedAt: '2026-12-16T00:00:00Z',
+      items: [{ id: 'jq', name: 'jq', category: 'utility', url: 'https://github.com/jqlang/jq', repoUrl: 'https://github.com/jqlang/jq', summary: 'Official jq', signals: {}, vettedCatalogId: 'util-jq' }],
+    };
+    persistCachedFeed('hackernews', hnUrl, jqVettedFeed, Date.now(), cacheDir);
+    assert.doesNotThrow(() =>
+      assertInstallableVettedTarget('jq', { target: { id: 'util-jq', name: 'jq', homepage: 'https://github.com/jqlang/jq' }, exact: false }, cfgWithHn, { cacheDir })
     );
     // Exact vetted match (`claude`) is never blocked by an unvetted alias guard
     assert.doesNotThrow(() =>

@@ -49,6 +49,7 @@ import {
 export {
   FEED_SCHEMA_VERSION,
   MAX_FEED_ITEMS,
+  extractCanonicalGithubRepo,
   sanitizeFeedText,
   safeFeedHttpsUrl,
   validateFeedPayload,
