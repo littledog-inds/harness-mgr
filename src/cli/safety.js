@@ -4,6 +4,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { cErr } from '../ansi.js';
 import { IS_WIN, getConfigDir, getLegacyConfigDir, readPlatformEnvVar } from '../platform.js';
 import {
   CliError,
@@ -27,6 +28,36 @@ export function warnDeprecated(flags, notice, cliFormat = null) {
   const fmt = typeof cliFormat === 'string' ? cliFormat.trim().toLowerCase() : '';
   if (fmt === 'json' || fmt === 'plain' || fmt === 'github') return;
   process.stderr.write(`${notice}\n`);
+}
+
+/**
+ * Normalize `hm doctor fix [kind]` and `--fix-path` shorthand (#519, #525); deprecate legacy `--fix`.
+ *
+ * @param {any} ctx
+ */
+export function expandFixPathAlias(ctx) {
+  const { flags, positional } = ctx;
+  if (String(positional[0] || '').toLowerCase() === 'fix') {
+    if (flags.has('--fix') || flags.has('--fix-path')) {
+      throw conflict('`hm doctor fix` cannot be combined with `--fix` or `--fix-path`.', "Use 'hm doctor fix [kind]' on its own.");
+    }
+    return { ...ctx, flags: new Set([...flags, '--fix']), positional: positional.slice(1) };
+  }
+  if (!flags.has('--fix-path')) {
+    if (flags.has('--fix')) warnDeprecated(flags, `${cErr.yellow('Warning:')} \`hm doctor --fix\` is deprecated; use \`hm doctor fix\` instead.`, ctx.cliFormat);
+    return ctx;
+  }
+  const conflicts = ['--all', '--fix', '--batch', '--group', '--audit-fixes', '--safe-only', '--project', '--report', '--bug-report', '--live', '--ci', '--strict'].filter((f) => flags.has(f));
+  if (conflicts.length > 0 || positional.length > 0) {
+    throw conflict(
+      `\`--fix-path\` cannot be combined with ${conflicts.length > 0 ? `\`${conflicts[0]}\`` : 'a positional argument'}.`,
+      "Run 'hm doctor --fix-path [--dry-run] [--yes]'."
+    );
+  }
+  if (String(ctx.cliFormat || '').trim().toLowerCase() === 'github') {
+    throw conflict('`--fix-path` does not support `--format github`.', 'Use `--fix-path` with `--json` or omit `--format`.');
+  }
+  return { ...ctx, flags: new Set([...flags, '--fix']), positional: ['hm-shadowed'] };
 }
 
 export function hasHelpFlag(flags) {
