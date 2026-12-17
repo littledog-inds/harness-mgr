@@ -3,15 +3,19 @@ name: PR Lifecycle & AC Gate
 on:
   pull_request:
     types: [opened, edited, reopened, synchronize, labeled, unlabeled]
+  workflow_run: # zizmor: ignore[dangerous-triggers] refreshes AC gate comment after CI completes; reads PR number and head SHA only, never consumes artifacts or head code
+    workflows: [CI]
+    types: [completed]
 
 permissions: {}
 
 concurrency:
-  group: pr-ac-gate-${{ github.repository }}-${{ github.event.pull_request.number }}
+  group: pr-ac-gate-${{ github.event_name }}-${{ github.repository }}-${{ github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.head_sha || github.run_id }}
   cancel-in-progress: true
 
 jobs:
   pr-ac-gate:
+    if: github.event_name == 'pull_request'
     permissions:
       checks: read
       contents: read
@@ -22,6 +26,129 @@ jobs:
     uses: littledog-inds/.github/.github/workflows/pr-ac-gate-reusable.yml@236fc311fa15b9266bb4808128b590b7fdc03923 # v1.2.2
     with:
       pr_number: ${{ format('{0}', github.event.pull_request.number) }}
+      helper_ref: '236fc311fa15b9266bb4808128b590b7fdc03923'
+      enforce_lifecycle: true
+      enforce_ac: false
+    secrets:
+      typesafe_api_key: ${{ secrets.TYPESAFE_API_KEY }}
+
+  reconcile-pending-ci:
+    name: Reconcile Pending CI AC Verdicts
+    needs: [pr-ac-gate]
+    if: >-
+      !cancelled() &&
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (needs.pr-ac-gate.result == 'success' || needs.pr-ac-gate.result == 'failure')
+    concurrency:
+      group: pr-ac-gate-comment-${{ github.repository }}-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
+    runs-on: ubuntu-slim
+    timeout-minutes: 2
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+      issues: read
+      pull-requests: write
+      statuses: read
+    steps:
+      - name: Checkout pending-CI helper from main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+          sparse-checkout: scripts/pr-ac-gate-pending.mjs
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Node.js 26
+        if: hashFiles('scripts/pr-ac-gate-pending.mjs') != ''
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+          package-manager-cache: false
+
+      - name: Mark in-flight CI criteria PENDING
+        if: hashFiles('scripts/pr-ac-gate-pending.mjs') != ''
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GITHUB_API_URL: ${{ github.api_url }}
+        run: node scripts/pr-ac-gate-pending.mjs
+
+  wait-for-active-pr-gate:
+    name: Wait for Active PR Gate
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.pull_requests[0].number != null
+    runs-on: ubuntu-slim
+    timeout-minutes: 6
+    outputs:
+      should_refresh: ${{ steps.wait.outputs.should_refresh }}
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Checkout pending-CI helper from main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+          sparse-checkout: scripts/pr-ac-gate-pending.mjs
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Node.js 26
+        if: hashFiles('scripts/pr-ac-gate-pending.mjs') != ''
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+          package-manager-cache: false
+
+      - name: Wait for in-flight pull_request gate runs
+        id: wait
+        shell: bash
+        env:
+          MODE: wait-pr-gate
+          GITHUB_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.workflow_run.pull_requests[0].number }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          GITHUB_API_URL: ${{ github.api_url }}
+        run: |
+          if [ -f scripts/pr-ac-gate-pending.mjs ]; then
+            node scripts/pr-ac-gate-pending.mjs
+          else
+            printf 'should_refresh=true\n' >> "$GITHUB_OUTPUT"
+          fi
+
+  pr-ac-gate-refresh:
+    needs: [wait-for-active-pr-gate]
+    if: >-
+      !cancelled() &&
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.pull_requests[0].number != null &&
+      needs.wait-for-active-pr-gate.outputs.should_refresh != 'false'
+    concurrency:
+      group: pr-ac-gate-comment-${{ github.repository }}-${{ github.event.workflow_run.pull_requests[0].number }}
+      cancel-in-progress: false
+    permissions:
+      checks: read
+      contents: read
+      issues: read
+      pull-requests: write
+      statuses: read
+      models: read
+    uses: littledog-inds/.github/.github/workflows/pr-ac-gate-reusable.yml@236fc311fa15b9266bb4808128b590b7fdc03923 # v1.2.2
+    with:
+      pr_number: ${{ format('{0}', github.event.workflow_run.pull_requests[0].number) }}
       helper_ref: '236fc311fa15b9266bb4808128b590b7fdc03923'
       enforce_lifecycle: true
       enforce_ac: false
