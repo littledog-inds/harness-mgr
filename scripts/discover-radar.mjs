@@ -5,6 +5,79 @@ import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { validateRegistryPayload, parseSafeSkillRepo, MAX_REGISTRY_BYTES } from '../src/registry.js';
+import {
+  BUILTIN_FEED_IDS,
+  MAX_FEED_BYTES,
+  scanTextForSecretsOrInjection,
+  validateFeedPayload,
+} from '../src/feed-schema.js';
+import {
+  ALLOWED_COLLECTOR_HOSTS,
+  TRUSTED_ORGS,
+  aggregateAllFeeds,
+  buildVettedCatalogIndex,
+  collectGithubBreakoutsFeed,
+  collectHackerNewsFeed,
+  collectLobstersFeed,
+  collectMcpSkillsRegistriesFeed,
+  collectNpmBrewMoversFeed,
+  collectTrustedOrgsFeed,
+  computeBreakoutScore,
+  formatFeedsSummaryMarkdown,
+  isReadmeOnlyOrStaleRepo,
+  matchVettedCatalogId,
+  mergeAndRankRegistryItems,
+  parseAndScoreGithubBreakouts,
+  parseAndScoreHackerNewsHits,
+  parseAndScoreLobstersStories,
+  parseAndScoreTrustedOrgActivity,
+  parseClaudePluginMarketplace,
+  parseCratesMovers,
+  parseGlamaRegistry,
+  parseHomebrewAnalyticsList,
+  parseHomebrewMover,
+  parseNpmDownloadMover,
+  parseOfficialMcpRegistry,
+  parsePulseMcpRegistry,
+  parsePypiMover,
+  parseSkillsShRegistry,
+  parseSmitheryRegistry,
+  rankNpmBrewMovers,
+} from './lib/discover-feeds.mjs';
+
+export {
+  ALLOWED_COLLECTOR_HOSTS,
+  TRUSTED_ORGS,
+  aggregateAllFeeds,
+  buildVettedCatalogIndex,
+  collectGithubBreakoutsFeed,
+  collectHackerNewsFeed,
+  collectLobstersFeed,
+  collectMcpSkillsRegistriesFeed,
+  collectNpmBrewMoversFeed,
+  collectTrustedOrgsFeed,
+  computeBreakoutScore,
+  formatFeedsSummaryMarkdown,
+  isReadmeOnlyOrStaleRepo,
+  matchVettedCatalogId,
+  mergeAndRankRegistryItems,
+  parseAndScoreGithubBreakouts,
+  parseAndScoreHackerNewsHits,
+  parseAndScoreLobstersStories,
+  parseAndScoreTrustedOrgActivity,
+  parseClaudePluginMarketplace,
+  parseCratesMovers,
+  parseGlamaRegistry,
+  parseHomebrewAnalyticsList,
+  parseHomebrewMover,
+  parseNpmDownloadMover,
+  parseOfficialMcpRegistry,
+  parsePulseMcpRegistry,
+  parsePypiMover,
+  parseSkillsShRegistry,
+  parseSmitheryRegistry,
+  rankNpmBrewMovers,
+};
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -14,7 +87,7 @@ const REGISTRY_PATH = path.join(REPO_ROOT, 'catalog', 'registry.json');
 const HISTORY_PATH = path.join(REPO_ROOT, 'catalog', 'history.json');
 
 const REGISTRY_CATEGORIES = ['apps', 'utilities', 'mcps', 'skills', 'lsps', 'harnesses'];
-const ALLOWED_API_HOSTS = new Set(['api.github.com', 'registry.modelcontextprotocol.io']);
+const ALLOWED_API_HOSTS = new Set(['api.github.com', 'registry.modelcontextprotocol.io', ...ALLOWED_COLLECTOR_HOSTS]);
 const FETCH_TIMEOUT_MS = 15000;
 const MAX_REDIRECTS = 3;
 const MAX_RESPONSE_BYTES = MAX_REGISTRY_BYTES; // 512 KiB
@@ -135,6 +208,7 @@ function safeHttpsUrl(val) {
   try {
     const u = new URL(trimmed);
     if (u.protocol !== 'https:') return null;
+    if (u.username || u.password) return null;
     if (!u.hostname) return null;
     const href = u.toString();
     if (!href || href.length > MAX_URL_LENGTH || CTRL_CHAR_RE.test(href)) return null;
@@ -621,17 +695,17 @@ function reconstructSafeUtf8Document(content, maxBytes = MAX_FILE_BYTES) {
   return parts.join('');
 }
 
-function writeFileAtomicSync(destPath, content) {
+function writeFileAtomicSync(destPath, content, { maxBytes = MAX_FILE_BYTES, mode = 0o644 } = {}) {
   const dir = path.dirname(destPath);
   const base = path.basename(destPath);
   const rand = randomBytes(6).toString('hex');
   const tmpPath = path.join(dir, `.${base}.${process.pid}.${rand}.tmp`);
-  const safeText = reconstructSafeUtf8Document(content, MAX_FILE_BYTES);
+  const safeText = reconstructSafeUtf8Document(content, maxBytes);
   const buf = Buffer.from(safeText, 'utf8');
   let fd = null;
   let createdTmp = false;
   try {
-    fd = fs.openSync(tmpPath, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY, 0o644);
+    fd = fs.openSync(tmpPath, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY, mode);
     createdTmp = true;
     let offset = 0;
     while (offset < buf.length) {
@@ -681,7 +755,7 @@ function getAllowedOutputRoots() {
   return roots;
 }
 
-function resolveSafeSummaryPath(rawPath) {
+export function resolveSafeSummaryPath(rawPath, extraProtectedPaths = []) {
   if (typeof rawPath !== 'string' || !rawPath.trim() || CTRL_CHAR_RE.test(rawPath)) {
     throw new Error('Invalid --pr-summary path');
   }
@@ -726,7 +800,9 @@ function resolveSafeSummaryPath(rawPath) {
   } catch (err) {
     if (err?.code !== 'ENOENT') throw err;
   }
-  for (const protectedInput of [REGISTRY_PATH, HISTORY_PATH]) {
+  const defaultProtectedFeeds = BUILTIN_FEED_IDS.map((id) => path.join(REPO_ROOT, 'feeds', `${id}.json`));
+  const protectedTargets = [REGISTRY_PATH, HISTORY_PATH, ...defaultProtectedFeeds, ...extraProtectedPaths];
+  for (const protectedInput of protectedTargets) {
     let realProtected = path.resolve(protectedInput);
     try {
       realProtected = fs.realpathSync.native(realProtected);
@@ -820,7 +896,10 @@ function validateAllowedApiUrl(rawUrl) {
   }
 }
 
-async function fetchJsonBounded(rawUrl, { token = '', timeoutMs = FETCH_TIMEOUT_MS, maxBytes = MAX_RESPONSE_BYTES } = {}) {
+export async function fetchJsonBounded(
+  rawUrl,
+  { token = '', timeoutMs = FETCH_TIMEOUT_MS, maxBytes = MAX_RESPONSE_BYTES, fetchImpl = fetch } = {},
+) {
   let curUrl = validateAllowedApiUrl(rawUrl);
   if (!curUrl) {
     return { ok: false, status: 0, rateLimited: false, error: 'URL rejected by HTTPS allowlist' };
@@ -839,7 +918,7 @@ async function fetchJsonBounded(rawUrl, { token = '', timeoutMs = FETCH_TIMEOUT_
         if (token) headers.Authorization = `Bearer ${token}`;
       }
 
-      res = await fetch(curUrl, {
+      res = await fetchImpl(curUrl, {
         redirect: 'manual',
         headers,
         signal: AbortSignal.timeout(timeoutMs),
@@ -1064,10 +1143,130 @@ async function discoverFromGitHubSearch(token, snapshotDate) {
 // CLI argument parsing & main flow
 // ---------------------------------------------------------------------------
 
+function parseCsvFeedIds(rawCsv) {
+  const tokens = String(rawCsv || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (tokens.length === 0) {
+    throw new Error('Missing feed ID(s) for --feeds');
+  }
+  const unique = [];
+  for (const id of tokens) {
+    if (!BUILTIN_FEED_IDS.includes(id)) {
+      throw new Error(`Unknown feed ID "${id}". Valid IDs: ${BUILTIN_FEED_IDS.join(', ')}`);
+    }
+    if (!unique.includes(id)) unique.push(id);
+  }
+  return unique;
+}
+
+export function resolveSafeFeedsDir(rawDir = null, { create = false, allowMissing = false } = {}) {
+  const raw = rawDir === null || rawDir === undefined ? path.join(REPO_ROOT, 'feeds') : String(rawDir);
+  if (!raw.trim() || CTRL_CHAR_RE.test(raw)) {
+    throw new Error('Invalid --feeds-dir path');
+  }
+  const trimmed = raw.trim();
+  if (trimmed.split(/[\\/]/).includes('..')) {
+    throw new Error(`Path traversal ("..") is not allowed in --feeds-dir: ${raw}`);
+  }
+  const absTarget = path.resolve(trimmed);
+  let cur = absTarget;
+  const tailSegments = [];
+  while (true) {
+    try {
+      fs.lstatSync(cur);
+      break;
+    } catch (err) {
+      if (err?.code !== 'ENOENT') throw err;
+      const parent = path.dirname(cur);
+      if (parent === cur) throw err;
+      tailSegments.unshift(path.basename(cur));
+      cur = parent;
+    }
+  }
+  if (tailSegments.length === 0) {
+    const rawStat = fs.lstatSync(absTarget);
+    if (rawStat.isSymbolicLink() || !rawStat.isDirectory()) {
+      throw new Error(`--feeds-dir is not a regular directory: ${raw}`);
+    }
+  }
+  const realAncestor = fs.realpathSync.native(cur);
+  const candidateReal = tailSegments.length > 0 ? path.join(realAncestor, ...tailSegments) : realAncestor;
+  const allowedRoots = getAllowedOutputRoots();
+  if (!allowedRoots.some((root) => isInsideDir(candidateReal, root))) {
+    throw new Error(`--feeds-dir must resolve inside the repository or temp directory: ${raw}`);
+  }
+  if (allowMissing && tailSegments.length > 0 && !create) {
+    return candidateReal;
+  }
+  if (create && tailSegments.length > 0) {
+    fs.mkdirSync(candidateReal, { recursive: true });
+  }
+  const stat = fs.lstatSync(candidateReal);
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    throw new Error(`--feeds-dir is not a regular directory: ${raw}`);
+  }
+  return fs.realpathSync.native(candidateReal);
+}
+
+export function validateFeedFile(filePath, { requireBuiltinFeedId = true, expectedFeedId = null } = {}) {
+  const rawText = readFileBoundedSync(filePath, MAX_FEED_BYTES);
+  const scanHits = scanTextForSecretsOrInjection(rawText);
+  if (scanHits.length > 0) {
+    return {
+      ok: false,
+      value: null,
+      errors: [`${path.basename(filePath)} failed secret/injection scan (${scanHits.join(', ')})`],
+    };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch (err) {
+    return { ok: false, value: null, errors: [`${path.basename(filePath)} is invalid JSON: ${err.message}`] };
+  }
+  const res = validateFeedPayload(parsed, { requireBuiltinFeedId, maxBytes: MAX_FEED_BYTES });
+  if (!res.ok || !res.value) {
+    return res;
+  }
+  if (expectedFeedId && res.value.feedId !== expectedFeedId) {
+    return {
+      ok: false,
+      value: null,
+      errors: [`${path.basename(filePath)} feedId "${res.value.feedId}" does not match expected "${expectedFeedId}"`],
+    };
+  }
+  return res;
+}
+
+function validateFeedsDirectory(feedsDir, feedIds = BUILTIN_FEED_IDS) {
+  const errors = [];
+  let validCount = 0;
+  for (const feedId of feedIds) {
+    const filePath = path.join(feedsDir, `${feedId}.json`);
+    try {
+      const res = validateFeedFile(filePath, { requireBuiltinFeedId: true, expectedFeedId: feedId });
+      if (!res.ok) {
+        for (const err of res.errors) errors.push(`${feedId}.json: ${err}`);
+      } else {
+        validCount++;
+      }
+    } catch (err) {
+      errors.push(`${feedId}.json: ${err?.message || err}`);
+    }
+  }
+  return { ok: errors.length === 0, validCount, errors };
+}
+
 function parseCliArgs(argv) {
   const parsed = {
     refreshStars: false,
     discoverCandidates: false,
+    refreshFeeds: false,
+    validateFeeds: false,
+    feedIds: null,
+    feedsDir: null,
     prSummaryPath: null,
     dryRun: false,
     showHelp: false,
@@ -1087,8 +1286,38 @@ function parseCliArgs(argv) {
       parsed.discoverCandidates = true;
       continue;
     }
+    if (tok === '--refresh-feeds') {
+      parsed.refreshFeeds = true;
+      continue;
+    }
+    if (tok === '--validate-feeds') {
+      parsed.validateFeeds = true;
+      continue;
+    }
     if (tok === '--dry-run') {
       parsed.dryRun = true;
+      continue;
+    }
+    if (tok === '--feeds') {
+      const next = argv[i + 1];
+      if (!next || next.startsWith('-')) throw new Error('Missing feed list for --feeds');
+      parsed.feedIds = parseCsvFeedIds(argv[++i]);
+      continue;
+    }
+    if (tok.startsWith('--feeds=')) {
+      parsed.feedIds = parseCsvFeedIds(tok.slice('--feeds='.length));
+      continue;
+    }
+    if (tok === '--feeds-dir') {
+      const next = argv[i + 1];
+      if (!next || next.startsWith('-')) throw new Error('Missing directory path for --feeds-dir');
+      parsed.feedsDir = argv[++i];
+      continue;
+    }
+    if (tok.startsWith('--feeds-dir=')) {
+      const val = tok.slice('--feeds-dir='.length);
+      if (!val) throw new Error('Missing directory path for --feeds-dir=');
+      parsed.feedsDir = val;
       continue;
     }
     if (tok === '--pr-summary') {
@@ -1133,7 +1362,7 @@ function validateRegistryStrict(registry) {
 
 async function runCli(argv = process.argv.slice(2)) {
   const opts = parseCliArgs(argv);
-  if (opts.showHelp || (!opts.refreshStars && !opts.discoverCandidates)) {
+  if (opts.showHelp || (!opts.refreshStars && !opts.discoverCandidates && !opts.refreshFeeds && !opts.validateFeeds)) {
     console.log(`Discover Catalog Radar
 
 Usage:
@@ -1142,6 +1371,10 @@ Usage:
 Options:
   --refresh-stars         Refresh GitHub stars, lastPushedAt, archived, history, and 7d/30d deltas
   --discover-candidates   Discover rising candidates from Official MCP Registry & GitHub Search
+  --refresh-feeds         Aggregate and publish sanitized per-feed JSON snapshots under feeds/
+  --validate-feeds        Strictly validate feed JSON snapshots against schema and secret/injection rules
+  --feeds <ids>           Comma-separated built-in feed IDs (${BUILTIN_FEED_IDS.join(', ')})
+  --feeds-dir <path>      Override feeds output/validation directory (must stay in repo or temp dir)
   --pr-summary <path>     Write sanitized Markdown review summary to <path>
   --dry-run               Preview changes without writing files
   -h, --help              Show this help message
@@ -1152,7 +1385,24 @@ Options:
     return;
   }
 
-  const safeSummaryPath = opts.prSummaryPath ? resolveSafeSummaryPath(opts.prSummaryPath) : null;
+  if (opts.validateFeeds && !opts.refreshStars && !opts.discoverCandidates && !opts.refreshFeeds) {
+    const targetFeedIds = opts.feedIds || [...BUILTIN_FEED_IDS];
+    const feedsDir = resolveSafeFeedsDir(opts.feedsDir, { create: false });
+    const valRes = validateFeedsDirectory(feedsDir, targetFeedIds);
+    if (!valRes.ok) {
+      throw new Error(`Feed validation failed:\n  - ${valRes.errors.join('\n  - ')}`);
+    }
+    console.log(`[radar] Validated ${valRes.validCount} feed snapshot(s) in ${feedsDir}.`);
+    return;
+  }
+
+  const resolvedFeedsDir = (opts.refreshFeeds || opts.validateFeeds)
+    ? resolveSafeFeedsDir(opts.feedsDir, { create: Boolean(opts.refreshFeeds && !opts.dryRun), allowMissing: Boolean(opts.refreshFeeds && opts.dryRun) })
+    : null;
+  const protectedFeedPaths = resolvedFeedsDir
+    ? BUILTIN_FEED_IDS.map((id) => path.join(resolvedFeedsDir, `${id}.json`))
+    : [];
+  const safeSummaryPath = opts.prSummaryPath ? resolveSafeSummaryPath(opts.prSummaryPath, protectedFeedPaths) : null;
   const token = typeof process.env.GITHUB_TOKEN === 'string' ? process.env.GITHUB_TOKEN.trim() : '';
   const snapshotDate = new Date().toISOString().slice(0, 10);
   const snapshotMs = parseIsoDateUtcMs(snapshotDate);
@@ -1321,12 +1571,86 @@ Options:
     );
   }
 
-  if (safeSummaryPath || (opts.dryRun && opts.discoverCandidates)) {
-    const markdown = formatCandidatesMarkdown(candidates, archivedEntries);
+  let feedResults = [];
+  if (opts.refreshFeeds) {
+    const targetFeedIds = opts.feedIds || [...BUILTIN_FEED_IDS];
+    const feedsDir = /** @type {string} */ (resolvedFeedsDir);
+    const agg = await aggregateAllFeeds({
+      feedIds: targetFeedIds,
+      registry,
+      history: existingHistory,
+      catalogIndex: buildVettedCatalogIndex(registry),
+      token,
+      fetchJson: (url, reqOpts = {}) => fetchJsonBounded(url, { token: reqOpts.token || '' }),
+    });
+    feedResults = agg.results;
+    for (const w of agg.warnings) {
+      console.warn(`[radar] Feed warning: ${w}`);
+    }
+    if (agg.succeededCount === 0) {
+      throw new Error(`[radar] All ${targetFeedIds.length} discovery feed(s) failed; aborting.`);
+    }
+
+    let writtenFeeds = 0;
+    let unchangedFeeds = 0;
+    for (const res of agg.results) {
+      if (!res.ok || !res.json || !res.doc) continue;
+      const destPath = path.join(feedsDir, `${res.feedId}.json`);
+      const existingRaw = readFileBoundedSync(destPath, MAX_FEED_BYTES, { optional: true });
+      let itemsUnchanged = false;
+      if (existingRaw) {
+        try {
+          const existingDoc = JSON.parse(existingRaw);
+          if (
+            validateFeedPayload(existingDoc, { requireBuiltinFeedId: true }).ok &&
+            existingDoc.feedId === res.feedId &&
+            JSON.stringify(existingDoc.items) === JSON.stringify(res.doc.items)
+          ) {
+            itemsUnchanged = true;
+          }
+        } catch {
+          itemsUnchanged = false;
+        }
+      }
+      if (itemsUnchanged) {
+        unchangedFeeds++;
+        continue;
+      }
+      if (!opts.dryRun) {
+        writeFileAtomicSync(destPath, res.json, { maxBytes: MAX_FEED_BYTES, mode: 0o644 });
+      }
+      writtenFeeds++;
+    }
+    console.log(
+      `[radar] ${opts.dryRun ? 'Dry-run feeds' : 'Feeds'}: succeeded=${agg.succeededCount}/${targetFeedIds.length}, ` +
+        `updated=${writtenFeeds}, unchanged=${unchangedFeeds}, failed=${agg.failedCount}.`,
+    );
+  }
+
+  if (opts.validateFeeds) {
+    const targetFeedIds = opts.feedIds || [...BUILTIN_FEED_IDS];
+    const feedsDir = resolveSafeFeedsDir(opts.feedsDir, { create: false });
+    const valRes = validateFeedsDirectory(feedsDir, targetFeedIds);
+    if (!valRes.ok) {
+      throw new Error(`Feed validation failed:\n  - ${valRes.errors.join('\n  - ')}`);
+    }
+    console.log(`[radar] Validated ${valRes.validCount} feed snapshot(s) in ${feedsDir}.`);
+  }
+
+  if (safeSummaryPath || (opts.dryRun && (opts.discoverCandidates || opts.refreshFeeds))) {
+    const parts = [];
+    if (opts.discoverCandidates || archivedEntries.length > 0) {
+      parts.push(formatCandidatesMarkdown(candidates, archivedEntries).trimEnd());
+    }
+    if (opts.refreshFeeds && feedResults.length > 0) {
+      parts.push(formatFeedsSummaryMarkdown(feedResults).trimEnd());
+    }
+    const markdown = parts.length > 0 ? `${parts.join('\n\n')}\n` : formatCandidatesMarkdown(candidates, archivedEntries);
     if (opts.dryRun) {
       console.log('\n--- PR Summary Preview ---\n' + markdown);
     } else if (safeSummaryPath) {
-      writeFileAtomicSync(safeSummaryPath, markdown);
+      const summaryMode = isInsideDir(safeSummaryPath, REPO_ROOT) ? 0o644 : 0o600;
+      writeFileAtomicSync(safeSummaryPath, markdown, { mode: summaryMode });
       console.log(`[radar] Wrote PR summary to ${safeSummaryPath}.`);
     }
   }

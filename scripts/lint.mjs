@@ -12,6 +12,13 @@ import {
 } from '../src/registry.js';
 import { validateMcpCatalogConfig } from '../src/mcp-catalog-config.js';
 import {
+  BUILTIN_FEED_IDS,
+  MAX_FEED_BYTES,
+  scanTextForSecretsOrInjection,
+  validateFeedPayload,
+} from '../src/feed-schema.js';
+import { readRegularFileNoFollowSafe } from '../src/fs-safe.js';
+import {
   buildExternalEnv,
   extractWindowsNpmNodeShimScript,
   isInsideDir,
@@ -32,7 +39,7 @@ const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 
 const SOURCE_DIRS = ['bin', 'src', 'scripts', 'test'];
-const GITLEAKS_DIRS = ['bin', 'src', 'scripts', 'test', 'catalog', '.github', '.githooks'];
+const GITLEAKS_DIRS = ['bin', 'src', 'scripts', 'test', 'catalog', 'feeds', '.github', '.githooks'];
 const EXPECTED_PKG_FILES = ['bin', 'src', 'catalog', 'README.md', 'LICENSE', 'CHANGELOG.md'];
 const REGISTRY_CATEGORIES = ['apps', 'utilities', 'mcps', 'skills', 'lsps', 'harnesses'];
 const WORKS_WITH_REQUIRED_CATEGORIES = new Set(['utilities', 'mcps', 'skills', 'lsps']);
@@ -696,6 +703,65 @@ function checkRegistryCatalog() {
   return { ok: errors.length === 0, count: totalEntries, errors };
 }
 
+function checkDiscoveryFeeds() {
+  const errors = [];
+  const feedsDir = path.join(REPO_ROOT, 'feeds');
+  let validCount = 0;
+
+  let entries;
+  try {
+    entries = fs.readdirSync(feedsDir, { withFileTypes: true });
+  } catch (err) {
+    return { ok: false, count: 0, errors: [`feeds/: cannot read directory (${err.message})`] };
+  }
+
+  const expectedFiles = new Set(BUILTIN_FEED_IDS.map((id) => `${id}.json`));
+  for (const entry of entries) {
+    if (!entry.name.endsWith('.json')) continue;
+    if (!expectedFiles.has(entry.name)) {
+      errors.push(`feeds/${entry.name}: unexpected feed snapshot file (not in BUILTIN_FEED_IDS)`);
+    }
+  }
+
+  for (const feedId of BUILTIN_FEED_IDS) {
+    const relPath = `feeds/${feedId}.json`;
+    const absPath = path.join(feedsDir, `${feedId}.json`);
+    const read = readRegularFileNoFollowSafe(absPath, { maxBytes: MAX_FEED_BYTES });
+    if (read.status !== 'ok' || typeof read.raw !== 'string') {
+      errors.push(`${relPath}: failed bounded no-follow read (${read.status})`);
+      continue;
+    }
+    if (read.truncated) {
+      errors.push(`${relPath}: exceeds ${MAX_FEED_BYTES} byte limit`);
+      continue;
+    }
+    const scanHits = scanTextForSecretsOrInjection(read.raw);
+    if (scanHits.length > 0) {
+      errors.push(`${relPath}: failed secret/injection scan (${scanHits.join(', ')})`);
+      continue;
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(read.raw);
+    } catch (err) {
+      errors.push(`${relPath}: invalid JSON (${err.message})`);
+      continue;
+    }
+    const check = validateFeedPayload(parsed, { requireBuiltinFeedId: true, maxBytes: MAX_FEED_BYTES });
+    if (!check.ok || !check.value) {
+      for (const e of check.errors) errors.push(`${relPath}: ${e}`);
+      continue;
+    }
+    if (check.value.feedId !== feedId) {
+      errors.push(`${relPath}: feedId "${check.value.feedId}" does not match filename "${feedId}"`);
+      continue;
+    }
+    validCount++;
+  }
+
+  return { ok: errors.length === 0, count: validCount, errors };
+}
+
 function checkGitleaks() {
   const gitleaksTool = resolveExternalTool('gitleaks', REPO_ROOT);
   if (!gitleaksTool.found) {
@@ -1081,6 +1147,7 @@ function main() {
   });
   const pkgRes = checkPackageJson();
   const regRes = checkRegistryCatalog();
+  const feedsRes = checkDiscoveryFeeds();
   const gitleaksRes = checkGitleaks();
   const codeqlRes = checkCodeqlPatterns(files, REPO_ROOT);
   const workflowRes = checkWorkflowLint({
@@ -1097,6 +1164,7 @@ function main() {
     ...oxlintRes.errors,
     ...pkgRes.errors,
     ...regRes.errors,
+    ...feedsRes.errors,
     ...gitleaksRes.errors,
     ...codeqlRes.errors,
     ...workflowRes.errors,
@@ -1122,6 +1190,7 @@ function main() {
   }
   console.log(`[lint] package:  ${pkgRes.ok ? 'OK' : 'FAIL'} (package.json)`);
   console.log(`[lint] registry: ${regRes.ok ? 'OK' : 'FAIL'} (${regRes.count} validated catalog entries)`);
+  console.log(`[lint] feeds:    ${feedsRes.ok ? 'OK' : 'FAIL'} (${feedsRes.count} validated discovery feed snapshots)`);
   console.log(`[lint] size:     ${sizeRes.ok ? 'OK' : 'FAIL'} (${sizeRes.count} files in bin/ + src/; ${sizeRes.tracked ?? 0} baselined)`);
   for (const w of sizeRes.warnings) console.warn(`[lint] warning: ${w}`);
   if (gitleaksRes.skipped) {
