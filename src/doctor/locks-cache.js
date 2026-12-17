@@ -361,7 +361,7 @@ function probeOpenCodeDatabases({
     stateBloat.push(record);
     const placeholder = name === 'opencode.db' ? '<path-to-opencode.db>' : '<path-to-database>';
     const detail = isOrphanSidecar
-      ? `OpenCode SQLite sidecar files (${label}-wal / -shm) use ${sizeStr}${walNote}, exceeding the ${formatLimitBytes(warnLimit)} threshold, while ${label} is ${dbProbe.dbIsSymlink ? 'a symlink' : 'missing'}. Inspect the directory and remove orphaned sidecars only after confirming OpenCode is closed and no active database depends on them.`
+      ? `OpenCode SQLite sidecar files (${label}-wal / -shm) use ${sizeStr}${walNote}, exceeding the ${formatLimitBytes(warnLimit)} threshold, while ${label} is ${dbProbe.dbIsSymlink ? 'a symlink' : 'missing or not a regular file'}. Inspect the directory and remove orphaned sidecars only after confirming OpenCode is closed and no active database depends on them.`
       : `OpenCode SQLite database (${label}) uses ${sizeStr}${walNote}, exceeding the ${formatLimitBytes(warnLimit)} threshold. Close OpenCode, create a WAL-safe backup with \`sqlite3 ${placeholder} ".backup <backup-path>"\` (or run \`PRAGMA wal_checkpoint(TRUNCATE);\` before copying so uncheckpointed -wal transactions are included), and compact it with \`sqlite3 ${placeholder} "PRAGMA wal_checkpoint(TRUNCATE); VACUUM;"\` to reclaim space without deleting transcripts.`;
     items.push({
       key: name === 'opencode.db' ? 'state-bloat:opencode:db' :

@@ -213,3 +213,30 @@ test('#1209 an external XDG directory works through the system temporary path', 
   assert.equal((await scan('opencode', buildDataDirMap(opts))).dataBytes, 80);
   assert.equal(checkCacheAndLocks([], opts).items[0].sizeBytes, 80);
 });
+
+test('#1209 Windows preserves redirected LOCALAPPDATA only for the host home', (t) => {
+  const isolated = sandbox(t);
+  const redirected = path.join(isolated, 'redirected');
+  const previous = process.env.LOCALAPPDATA;
+  try {
+    process.env.LOCALAPPDATA = redirected;
+    const host = buildDataDirMap({ platform: 'win32', homeDir: os.homedir() });
+    assert.equal(host.hermes.dataDirs[0], path.join(redirected, 'hermes'));
+    const other = buildDataDirMap({ platform: 'win32', homeDir: isolated });
+    assert.equal(other.hermes.dataDirs[0], path.join(isolated, 'AppData', 'Local', 'hermes'));
+  } finally {
+    if (previous === undefined) delete process.env.LOCALAPPDATA;
+    else process.env.LOCALAPPDATA = previous;
+  }
+});
+
+test('#1209 a directory at a database path does not get SQLite maintenance advice', (t) => {
+  const homeDir = sandbox(t);
+  const root = path.join(homeDir, '.local', 'share', 'opencode');
+  write(root, 'opencode-dev.db/child', 100);
+  write(root, 'opencode-dev.db-wal', 30);
+  const [item] = checkCacheAndLocks([], { homeDir, stateBloatThresholdBytes: 30 }).items;
+  assert.equal(item.sizeBytes, 30);
+  assert.match(item.detail, /not a regular file/);
+  assert.doesNotMatch(item.detail, /sqlite3|VACUUM/);
+});

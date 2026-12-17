@@ -652,11 +652,11 @@ async function walkFootprintRootAsync(
  */
 export function buildDataDirMap(opts = {}) {
   const HOME = typeof opts?.homeDir === 'string' && opts.homeDir ? opts.homeDir : os.homedir();
-  const env = opts?.env ?? (opts?.homeDir ? {} : process.env);
-  const LOCAL_APPDATA =
-    typeof opts?.localAppDataDir === 'string' && opts.localAppDataDir
-      ? opts.localAppDataDir
-      : env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local');
+  // Preserve redirected LOCALAPPDATA for the real home. Like Doctor, isolate XDG for explicit homes.
+  const env = opts?.env ?? (HOME === os.homedir() ? process.env : {});
+  const xdg = opts?.xdgDataHome || (opts?.homeDir ? opts.env?.XDG_DATA_HOME : env.XDG_DATA_HOME);
+  const local = typeof opts?.localAppDataDir === 'string' ? opts.localAppDataDir : '';
+  const LOCAL_APPDATA = local || env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local');
   const isWin = (opts?.platform || process.platform) === 'win32';
   const HERMES_HOME = isWin ? path.join(LOCAL_APPDATA, 'hermes') : path.join(HOME, '.hermes');
   return {
@@ -673,7 +673,7 @@ export function buildDataDirMap(opts = {}) {
     checkParentsFrom: HOME,
     dataDirs: [
       path.join(HOME, '.config', 'opencode'),
-      openCodeDataDir(HOME, opts?.xdgDataHome || env.XDG_DATA_HOME),
+      openCodeDataDir(HOME, xdg),
     ],
     cacheDirs: [path.join(HOME, '.cache', 'opencode')],
   },
