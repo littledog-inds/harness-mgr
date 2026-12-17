@@ -94,7 +94,8 @@ test('#1210 large data and capped notices distinguish total cache from eligible 
     assert.match(item.detail, /reclaimable cache: 10 B/);
     assert.equal(item.pruneTarget.canPrune, false);
   }
-  diagnose({ ...h, diskFootprintUnscanned: true }, opts, null, null, 'data-footprint');
+  const unscanned = diagnose({ ...h, diskFootprintUnscanned: true }, opts, null, null, 'data-footprint');
+  assert.equal(unscanned.pruneTarget.canPrune, false);
 });
 
 test('#1210 respects custom age, disabled guard and retention-managed directories', async (t) => {
@@ -164,7 +165,7 @@ test('#1210 a cap before the cache still permits a bounded cache measurement', (
   const item = diagnose(h, opts, 168, 128);
   assert.equal(item.pruneTarget.canPrune, true);
   assert.match(item.subtitle, /≥ 168 B/);
-  diagnose({ ...h, diskFootprintUnscanned: true }, opts, null, null);
+  assert.equal(diagnose({ ...h, diskFootprintUnscanned: true }, opts, null, null).pruneTarget.canPrune, false);
 });
 
 test('#1210 a protected cache nested inside a prune root blocks both directory orders', async (t) => {
@@ -187,4 +188,18 @@ test('#1210 a protected cache nested inside a prune root blocks both directory o
 test('#1210 null options use the default thresholds without marking a missing cache as safe', () => {
   const h = { id: 'opencode', cacheBytes: 300 * 1024 * 1024, cacheDirs: ['/fake/.cache/opencode'] };
   assert.equal(diagnose(h, null, h.cacheBytes, 0).pruneTarget.canPrune, false);
+});
+
+test('#1210 exact duplicate paths count once and macOS case variants cannot hide protected roots', async (t) => {
+  const opts = { ...sandbox(t), platform: 'darwin' };
+  const root = path.join(opts.homeDir, '.claude');
+  file(root, 'old', 150);
+  const h = { id: 'claude', cacheBytes: 150, cacheDirs: [root, root + path.sep] };
+  const item = diagnose(h, opts, 150, 150);
+  const plan = await planDoctorFix(item, opts);
+  assert.deepEqual(plan.cacheDirs, [root]);
+  assert.equal(plan.estimatedBytes, 150);
+  const protectedDir = path.join(opts.homeDir, '.CLAUDE', 'debug');
+  const overlap = diagnose({ ...h, cacheDirs: [root, protectedDir] }, opts, 150, 0);
+  assert.equal(overlap.pruneTarget.canPrune, false);
 });
