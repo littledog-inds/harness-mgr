@@ -674,7 +674,7 @@ function buildFootprintFinding(h, { limit, minReclaimableBytes, opts }) {
   const rawCacheDirs = Array.isArray(h.cacheDirs)
     ? h.cacheDirs.filter((d) => typeof d === 'string' && d.trim())
     : [];
-  const scan = !footprintUnscanned && footprintCacheBytes > 0 && rawCacheDirs.length > 0
+  const scan = !footprintUnscanned && (footprintCacheBytes > 0 || footprintCapped) && rawCacheDirs.length > 0
     ? measureCachePrune(rawCacheDirs, footprintCacheBytes, limit, verifyNoSymlinkedAncestors, opts)
     : null;
   const measured = scan && !('error' in scan) ? scan : null;
@@ -793,7 +793,8 @@ function buildFootprintFinding(h, { limit, minReclaimableBytes, opts }) {
  * Stale lockfiles are verified via `isTrustedStaleLockPath` to be owned by a built-in harness and non-symlink regular files.
  */
 export function checkCacheAndLocks(harnesses, opts = {}) {
-  const { thresholdBytes } = opts || {};
+  opts ??= {};
+  const { thresholdBytes } = opts;
   const items = [];
   const cacheBloat = [];
   const dataFootprints = [];

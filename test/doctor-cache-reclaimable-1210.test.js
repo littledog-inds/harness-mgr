@@ -154,3 +154,37 @@ test('#1210 a capped scan cannot double count overlapping roots or promise a blo
   assert.equal(diagnose({ ...h, cacheDirs: [dir, path.join(dir, 'nested')] }, opts, 120, 0).pruneTarget.canPrune, false);
   assert.equal(diagnose({ ...h, cacheDirs: [dir, debug] }, opts, 360, 0).pruneTarget.canPrune, false);
 });
+
+test('#1210 a cap before the cache still permits a bounded cache measurement', (t) => {
+  const opts = sandbox(t);
+  const [dir] = opts.dataDirMap.opencode.cacheDirs;
+  file(dir, 'old', 128);
+  file(dir, 'recent', 40, 0);
+  const h = { id: 'opencode', cacheDirs: [dir], cacheBytes: 0, diskFootprintCapped: true };
+  const item = diagnose(h, opts, 168, 128);
+  assert.equal(item.pruneTarget.canPrune, true);
+  assert.match(item.subtitle, /≥ 168 B/);
+  diagnose({ ...h, diskFootprintUnscanned: true }, opts, null, null);
+});
+
+test('#1210 a protected cache nested inside a prune root blocks both directory orders', async (t) => {
+  const opts = sandbox(t);
+  const root = path.join(opts.homeDir, '.claude');
+  const debug = path.join(root, 'debug');
+  file(debug, 'managed', 150);
+  for (const cacheDirs of [[root, debug], [debug, root]]) {
+    const harness = { id: 'claude', cacheDirs, cacheBytes: 150 };
+    const item = diagnose(harness, opts, 150, 0);
+    assert.equal(item.pruneTarget.canPrune, false);
+    const plan = await planDoctorFix({
+      kind: 'cache-bloat', harness, cacheDirs, thresholdBytes: 100, pruneTarget: { canPrune: true },
+    }, opts);
+    assert.equal(plan.status, 'failed');
+    assert.match(plan.error, /overlapping/);
+  }
+});
+
+test('#1210 null options use the default thresholds without marking a missing cache as safe', () => {
+  const h = { id: 'opencode', cacheBytes: 300 * 1024 * 1024, cacheDirs: ['/fake/.cache/opencode'] };
+  assert.equal(diagnose(h, null, h.cacheBytes, 0).pruneTarget.canPrune, false);
+});

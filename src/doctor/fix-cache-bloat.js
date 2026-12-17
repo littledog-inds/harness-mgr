@@ -320,17 +320,23 @@ export function measureCachePrune(cacheDirs, diagnosedTotalBytes, thresholdBytes
   const safeCacheDirs = [];
   const cacheDirChecks = [];
   const excludedRetentionDirs = [];
+  const roots = [];
+  const fsPlatform = process.platform === 'win32' ? 'win32' : platform;
 
   for (const dir of cacheDirs) {
     if (isRemoteOrWslUncPathLocal(dir)) return { error: 'Refusing remote cache directory' };
     const resolved = path.resolve(dir);
+    // Reject overlapping roots before separating protected state from prunable caches.
+    if (roots.some((root) => isPathInsideDir(root, resolved, fsPlatform) || isPathInsideDir(resolved, root, fsPlatform))) {
+      return { error: 'Refusing overlapping cache directories' };
+    }
+    roots.push(resolved);
     // Exclude retention-managed state dirs (~/.claude/debug, ~/.claude/file-history, ~/.gemini/tmp)
     // so cache pruning never wipes recent logs/history that Tier 2 state-bloat retention promises to keep
     if (isRetentionManagedStateDir(resolved, homeDir, platform)) {
       excludedRetentionDirs.push(resolved);
       continue;
     }
-    const fsPlatform = process.platform === 'win32' ? 'win32' : platform;
     const anchor = localAppData && isPathInsideDir(resolved, localAppData, fsPlatform) ? localAppData : homeDir;
     if (normalizeFsPath(resolved) === normalizeFsPath(anchor)) return { error: 'Refusing cache at trusted root' };
     const check = verifyNoSymlinkedAncestors(anchor, resolved, 'cache directory', fsPlatform);
