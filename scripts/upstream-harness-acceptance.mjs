@@ -143,9 +143,6 @@ function createSandbox({ rootParent, ids }) {
     npm_config_audit: 'false',
     npm_config_fund: 'false',
     npm_config_update_notifier: 'false',
-    npm_config_fetch_retries: '1',
-    npm_config_fetch_retry_mintimeout: '100',
-    npm_config_fetch_retry_maxtimeout: '1000',
     HM_ACC_TOKEN: SECRET,
     CONTEXT7_API_KEY: SECRET,
   };
@@ -440,7 +437,15 @@ export async function runAcceptanceSuite(opts) {
 
     // hm install: a catalog MCP server into every selected harness's user config (offline registry).
     registry = await startFixtureRegistry();
-    Object.assign(sb.env.hm, { npm_config_registry: registry.url, npm_config_proxy: 'http://127.0.0.1:9', npm_config_https_proxy: 'http://127.0.0.1:9', npm_config_noproxy: '127.0.0.1,localhost' });
+    Object.assign(sb.env.hm, {
+      npm_config_registry: registry.url,
+      npm_config_proxy: 'http://127.0.0.1:9',
+      npm_config_https_proxy: 'http://127.0.0.1:9',
+      npm_config_noproxy: '127.0.0.1,localhost',
+      npm_config_fetch_retries: '1',
+      npm_config_fetch_retry_mintimeout: '100',
+      npm_config_fetch_retry_maxtimeout: '1000',
+    });
     const install = await runHm(sb, ['install', MCP.id, '--yes', '--json', '--harnesses', opts.only.join(',')]);
     const statuses = Object.fromEntries((install.json?.mcp?.harnesses || []).map((h) => [h.id, h.status]));
     // Native Windows harnesses cannot start the npm `.cmd` shim, so hm reports `unsupported` there.

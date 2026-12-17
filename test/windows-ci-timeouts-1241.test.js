@@ -46,8 +46,8 @@ test('#1241 runTrustedPowerShell uses >=45s default timeout, honors explicit tim
   });
   assert.equal(recorded[1].options.timeout, 52_500);
 
-  // Invalid timeoutMs falls back safely to TRUSTED_POWERSHELL_TIMEOUT_MS
-  for (const bad of [0, -100, Number.NaN, Number.POSITIVE_INFINITY]) {
+  // Invalid or sub-millisecond timeoutMs falls back safely to TRUSTED_POWERSHELL_TIMEOUT_MS (never 0)
+  for (const bad of [0, 0.5, 0.99, -100, Number.NaN, Number.POSITIVE_INFINITY]) {
     const before = recorded.length;
     runTrustedPowerShell('Write-Output ok=1', {
       spawnSync: fakeSpawn,
@@ -111,10 +111,20 @@ test('#1241 Windows CI shards cap worker concurrency to avoid CPU/Defender timeo
   assert.ok(concurrency >= 1 && concurrency <= 2, `Expected Windows shard concurrency in 1..2, got ${concurrency}`);
 });
 
-test('#1241 upstream-harness-acceptance isolates npm logs and bounds offline npm fetch retries', () => {
+test('#1241 upstream-harness-acceptance isolates npm logs and bounds offline-only npm fetch retries', () => {
   const src = fs.readFileSync(path.join(REPO_ROOT, 'scripts', 'upstream-harness-acceptance.mjs'), 'utf8');
   assert.match(src, /npm_config_logs_dir:\s*path\.join\(d\.npmCache,\s*'_logs'\)/);
-  assert.match(src, /npm_config_fetch_retries:\s*'1'/);
-  assert.match(src, /npm_config_fetch_retry_mintimeout:\s*'100'/);
-  assert.match(src, /npm_config_fetch_retry_maxtimeout:\s*'1000'/);
+  const baseBlock = src.slice(src.indexOf('const base = {'), src.indexOf('const hm = {'));
+  assert.doesNotMatch(baseBlock, /npm_config_fetch_retries/, 'live registry installs on sb.env.base must keep default retries');
+  const hmRegistryAssign = src.slice(src.indexOf('Object.assign(sb.env.hm,'));
+  assert.match(hmRegistryAssign, /npm_config_fetch_retries:\s*'1'/);
+  assert.match(hmRegistryAssign, /npm_config_fetch_retry_mintimeout:\s*'100'/);
+  assert.match(hmRegistryAssign, /npm_config_fetch_retry_maxtimeout:\s*'1000'/);
+});
+
+test('#1241 soak initial ping and CLI remote spawn honor the Windows readiness timeout', () => {
+  const soakSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'remote', 'soak-session.js'), 'utf8');
+  assert.match(soakSrc, /callRemote\(target,\s*'ping',\s*\{\},\s*\{\s*timeoutMs:\s*FIRST_FRAME_TIMEOUT_MS,\s*signal\s*\}\)/);
+  const cliRemoteSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'cli', 'remote.js'), 'utf8');
+  assert.match(cliRemoteSrc, /process\.platform === 'win32' \? resolveHeadlessReadyTimeoutMs\(undefined\) : 12_000/);
 });

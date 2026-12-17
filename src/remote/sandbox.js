@@ -367,6 +367,7 @@ export async function spawnSandboxProcess(opts) {
   try {
     const desc = await spawnHeadlessRemoteProcess({
       ...resolveCallerPaths(opts),
+      ...(opts.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}),
       sandbox: true,
       sessionDir: sandbox.env.HM_SANDBOX_SESSION_DIR,
       baseEnv: sandbox.env,

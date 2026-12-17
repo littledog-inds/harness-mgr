@@ -14,7 +14,7 @@ import { renderTapeToAnimatedSvg } from '../remote/animate.js';
 import { DEFAULT_SOAK_ACTIONS, DEFAULT_SOAK_THRESHOLDS, formatSoakMarkdown, parseSoakThresholds, runSoak } from '../remote/soak.js';
 import { startIsolatedSession, watchSoakParent } from '../remote/soak-session.js';
 import { SANDBOX_SCENARIOS, runSandboxForeground, spawnSandboxProcess } from '../remote/sandbox.js';
-import { runHeadlessRemoteTui, spawnHeadlessRemoteProcess } from '../remote/headless.js';
+import { resolveHeadlessReadyTimeoutMs, runHeadlessRemoteTui, spawnHeadlessRemoteProcess } from '../remote/headless.js';
 import { deleteRemoteEnv, getRemoteDisableReason, parseRemoteTtl } from '../remote/policy.js';
 import { formatDiagnosticBundleMarkdown } from '../diagnostics.js';
 import { runBugReportCli, resolveSafeSavePath } from './bug-report.js';
@@ -493,7 +493,7 @@ export async function cmdRemote(ctx, deps = {}) {
         ...spawnOpts,
         token: remoteEnv.HM_REMOTE_TOKEN,
         scenario,
-        timeoutMs: resolveRequestTimeoutMs(ctx, 12_000),
+        timeoutMs: resolveRequestTimeoutMs(ctx, process.platform === 'win32' ? resolveHeadlessReadyTimeoutMs(undefined) : 12_000),
         signal,
       });
     } catch (err) {

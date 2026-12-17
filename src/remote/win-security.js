@@ -97,8 +97,9 @@ export function runTrustedPowerShell(
 ) {
   const root = resolveSystemRoot();
   if (!root) throw winSecurityError('Cannot establish the Windows system root.');
+  const flooredTimeoutMs = Math.floor(Number(timeoutMs));
   const effectiveTimeoutMs =
-    Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.floor(timeoutMs) : PROBE_TIMEOUT_MS;
+    Number.isFinite(flooredTimeoutMs) && flooredTimeoutMs >= 1 ? flooredTimeoutMs : PROBE_TIMEOUT_MS;
   const res = spawnSync(powerShellExe(root), powerShellArgs(script), {
     encoding: 'utf8',
     shell: false,

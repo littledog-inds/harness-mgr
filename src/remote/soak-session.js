@@ -155,7 +155,8 @@ export async function startIsolatedSession({ cols, rows, signal, prepare, env = 
     const target = resolveRemoteTarget({ pid: String(desc.pid), sessionDir: dir('cache/remote') });
     const call = (method, params = {}) => callRemote(target, method, params, { timeoutMs: RPC_TIMEOUT_MS, signal });
     // Measured inside the child: process start to first painted frame, without server startup.
-    const { firstPaintMs } = await call('ping');
+    // On Windows, the first RPC also cold-starts the PowerShell pipe-identity helper (#1241).
+    const { firstPaintMs } = await callRemote(target, 'ping', {}, { timeoutMs: FIRST_FRAME_TIMEOUT_MS, signal });
     if (typeof firstPaintMs !== 'number') throw new Error('The headless session never painted a frame.');
     return {
       ttffMs: firstPaintMs,
