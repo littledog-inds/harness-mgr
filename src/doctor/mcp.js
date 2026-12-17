@@ -464,9 +464,7 @@ export function collectWindowsMcpIssues(ecosystem, opts = {}) {
     return `${h}\0${cfg}\0${proj}\0${n}`;
   };
 
-  const oc = openCodeDoctorPaths(homeDir, cwd, {
-    ...opts, env: opts.env ?? (opts._isDefaultHomeDir ? process.env : undefined),
-  });
+  const oc = openCodeDoctorPaths(homeDir, cwd, opts);
   // 1. Seed from ecosystem.mcpServers
   const configFilesToInspect = new Map();
   const tomlFilesToInspect = new Map();

@@ -16,6 +16,7 @@ import {
   applyMcpInstallPlan, applyMcpUninstallPlan, detectMcpInstallHarnesses,
   mcpHarnessesStillRegistered, planMcpInstall, planMcpUninstall, verifyMcpInstall,
 } from '../src/mcp-install.js';
+import { getBaselineEntry, loadSyncBaselines, saveSyncBaselines } from '../src/sync/drift-store.js';
 import { resolveMcpSyncTargets, syncMcpConfigs } from '../src/sync/mcp-sync.js';
 import { rmTemp } from './helpers/rm-temp.js';
 
@@ -261,8 +262,11 @@ test('#1206 inherited registrations prevent duplicate installs and unsafe packag
   fs.writeFileSync(json, '{"mcp":{"demo":{"type":"local","command":["other"]}}}');
   fs.writeFileSync(jsonc, '{}');
   assert.equal(planMcpInstall(entry, opts).targets[0].status, 'conflict');
-  fs.writeFileSync(json, '{');
-  assert.equal(planMcpUninstall(entry, opts).targets[0].status, 'error');
+  for (const unsafe of ['{', '{"mcpServers":{}, "mcp":{"demo":{"command":["demo-server"]}}}']) {
+    fs.writeFileSync(json, unsafe);
+    assert.equal(planMcpUninstall(entry, opts).targets[0].status, 'error');
+    assert.equal(planMcpInstall(entry, opts).targets[0].status, 'error');
+  }
 });
 
 test('#1206 sync refuses to abandon managed JSON registrations after a switch to JSONC', async (t) => {
@@ -276,6 +280,14 @@ test('#1206 sync refuses to abandon managed JSON registrations after a switch to
   fs.writeFileSync(jsonc, '{}');
   fs.writeFileSync(source, '{"servers":{}}');
   for (const dryRun of [true, false]) {
+    if (!dryRun) {
+      const store = loadSyncBaselines(sync);
+      const baseline = getBaselineEntry(store, json);
+      assert.deepEqual(baseline.servers, ['demo']);
+      assert.deepEqual(baseline.managedServers, ['demo']);
+      delete baseline.managedServers; // Older baselines record only the full list.
+      assert.equal(saveSyncBaselines(store).ok, true);
+    }
     const result = await syncMcpConfigs({ ...sync, dryRun });
     assert.equal(result.code, 'AMBIGUOUS_OPENCODE');
     assert.match(result.error, /registration also exists in opencode\.json/);

@@ -39,7 +39,8 @@ export function antigravityMcpPaths(home) {
 
 // Re-read standard configs instead of letting stale inventory hints determine order or scope.
 export function openCodeDoctorPaths(homeDir, cwd, opts) {
-  const user = homeDir ? resolveHarnessMcpPaths({ ...opts, homeDir }) : null;
+  const env = opts.env ?? (opts._isDefaultHomeDir ? process.env : undefined);
+  const user = homeDir ? resolveHarnessMcpPaths({ ...opts, homeDir, env }) : null;
   const managed = new Set();
   for (const dir of [homeDir && path.join(homeDir, '.config', 'opencode'), user?.opencodeDir, cwd]) {
     if (!dir) continue;
