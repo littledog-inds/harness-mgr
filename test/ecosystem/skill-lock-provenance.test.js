@@ -1,11 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { rmTemp } from '../helpers/rm-temp.js';
+import { makeTempDir, rmTemp } from '../helpers/tmp.js';
 import { scanSkills } from '../../src/ecosystem/skills.js';
 import { buildEcosystemInspectorPanel } from '../../src/tui/ecosystem.js';
 import { stripAnsi } from '../../src/ansi.js';
@@ -28,7 +27,7 @@ function skillMd(name, version) {
 }
 
 function sandbox(t) {
-  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hm-514-')));
+  const home = fs.realpathSync(makeTempDir('hm-514-'));
   t.after(() => rmTemp(home));
   return home;
 }
@@ -246,7 +245,7 @@ test('#514 CLI: hm skills prints the revision; skills and status JSON carry prov
     const res = spawnSync(process.execPath, [HM_BIN, ...args], {
       cwd: home,
       encoding: 'utf8',
-      env: { ...process.env, HOME: home, USERPROFILE: home, HM_CONFIG_DIR: configDir, HM_BACKUP_DIR: path.join(home, 'backups'), NO_COLOR: '1', COLUMNS: '120' },
+      env: { ...process.env, HOME: home, USERPROFILE: home, HM_CONFIG_DIR: configDir, HM_BACKUP_DIR: path.join(home, 'backups'), HM_NO_AUTO_BACKUP: '1', NO_COLOR: '1', COLUMNS: '120' },
     });
     assert.equal(res.status, 0, res.stderr);
     return res.stdout;
