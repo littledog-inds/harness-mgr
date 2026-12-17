@@ -3913,3 +3913,46 @@ test('#648 Codex Round-1 regressions: Git clean filter bypass, >10k dir manifest
     (err) => err?.code === 'ABORT_ERR' || err?.name === 'AbortError' || err?.code === 'EABORTED'
   );
 });
+
+test('#1180 getOrCreateBackupMachineId retries transient read contention and still fails closed on persistent errors', (t) => {
+  const sb = makeSandbox(t, 'hm-1180-machine-id-retry-');
+  const storeDir = path.join(sb.root, 'retry-store');
+  fs.mkdirSync(storeDir, { recursive: true, mode: 0o700 });
+  const idPath = path.join(storeDir, 'machine-id');
+  fs.writeFileSync(idPath, 'm-stable-retry-id\n', { mode: 0o600 });
+
+  const realOpenSync = fs.openSync;
+  let transientFailures = 0;
+  const openMock = t.mock.method(fs, 'openSync', function (file, ...rest) {
+    if (file === idPath && transientFailures < 2) {
+      transientFailures += 1;
+      throw Object.assign(new Error('transient sharing violation'), { code: 'EPERM' });
+    }
+    return realOpenSync.call(fs, file, ...rest);
+  });
+  try {
+    assert.equal(getOrCreateBackupMachineId(storeDir), 'm-stable-retry-id');
+    assert.equal(transientFailures, 2);
+  } finally {
+    openMock.mock.restore();
+  }
+
+  // Persistent unreadable error still fails closed with EACCES after bounded retries.
+  const persistentMock = t.mock.method(fs, 'openSync', function (file, ...rest) {
+    if (file === idPath) throw Object.assign(new Error('persistent access denied'), { code: 'EACCES' });
+    return realOpenSync.call(fs, file, ...rest);
+  });
+  try {
+    assert.throws(() => getOrCreateBackupMachineId(storeDir), (err) => err?.code === 'EACCES');
+  } finally {
+    persistentMock.mock.restore();
+  }
+
+  // Symlink at machine-id fails closed immediately as EACCES.
+  if (process.platform !== 'win32') {
+    const symStore = path.join(sb.root, 'sym-store');
+    fs.mkdirSync(symStore, { recursive: true, mode: 0o700 });
+    fs.symlinkSync(idPath, path.join(symStore, 'machine-id'));
+    assert.throws(() => getOrCreateBackupMachineId(symStore), (err) => err?.code === 'EACCES');
+  }
+});

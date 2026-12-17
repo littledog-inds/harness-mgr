@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { createBackupSnapshot, createBackupSnapshotAsync } from '../src/backup.js';
 import { GLOBAL_FLAGS, ROOT_ALLOWED_FLAGS } from '../src/cli/shared.js';
 import { readRegularFileNoFollowSafe } from '../src/fs-safe.js';
+import { isHardLinkUnavailable } from '../src/publish-no-replace.js';
 import { withoutV8Coverage } from '../scripts/lib/v8-coverage-env.mjs';
 import { rmTemp } from './helpers/rm-temp.js';
 
@@ -295,4 +296,71 @@ test('#379 a directory or symlink at the lock path still fails as invalid', asyn
   assert.equal(link.code, 'EACCES', link.error);
   assert.match(link.error, /Refused symlinked or invalid backup store lockfile/);
   assert.ok(fs.lstatSync(lock).isSymbolicLink());
+});
+
+test('#1180 readRegularFileNoFollowSafe accepts a hard-linked regular file when realpathSync.native returns the sibling link', (t) => {
+  const { lock } = store(t);
+  const sibling = `${lock}.stage.tmp`;
+  fs.writeFileSync(sibling, 'machine-id-123\n', { mode: 0o600 });
+  try {
+    fs.linkSync(sibling, lock);
+  } catch (err) {
+    if (isHardLinkUnavailable(err?.code)) {
+      t.skip(`hard links unsupported on temp volume (${err.code})`);
+      return;
+    }
+    throw err;
+  }
+
+  const native = fs.realpathSync.native;
+  const mock = t.mock.method(fs.realpathSync, 'native', function (file, ...rest) {
+    if (file === lock) return native(sibling, ...rest);
+    return native(file, ...rest);
+  });
+  try {
+    const res = readRegularFileNoFollowSafe(lock, { noFollow: 0, maxBytes: 256 });
+    assert.equal(res.status, 'ok');
+    assert.equal(res.raw, 'machine-id-123\n');
+    assert.equal(res.truncated, false);
+  } finally {
+    mock.mock.restore();
+  }
+
+  // Transient EPERM/EACCES/EBUSY inspecting the sibling hard link returns retryable 'error', not 'invalid'.
+  const realLstatSync = fs.lstatSync;
+  const siblingReal = native(sibling);
+  const rpMock = t.mock.method(fs.realpathSync, 'native', function (file, ...rest) {
+    if (file === lock) return siblingReal;
+    return native(file, ...rest);
+  });
+  const lstatMock = t.mock.method(fs, 'lstatSync', function (file, ...rest) {
+    if (file === siblingReal) throw Object.assign(new Error('delete pending'), { code: 'EPERM' });
+    return realLstatSync.call(fs, file, ...rest);
+  });
+  try {
+    assert.equal(readRegularFileNoFollowSafe(lock, { noFollow: 0, maxBytes: 256 }).status, 'error');
+  } finally {
+    lstatMock.mock.restore();
+    rpMock.mock.restore();
+  }
+
+  // A hard-linked file whose canonical path resolves to a DIFFERENT inode must still be rejected.
+  const other = `${lock}.other`;
+  fs.writeFileSync(other, 'different-file\n', { mode: 0o600 });
+  const badMock = t.mock.method(fs.realpathSync, 'native', function (file, ...rest) {
+    if (file === lock) return native(other, ...rest);
+    return native(file, ...rest);
+  });
+  try {
+    assert.equal(readRegularFileNoFollowSafe(lock, { noFollow: 0, maxBytes: 256 }).status, 'invalid');
+  } finally {
+    badMock.mock.restore();
+  }
+
+  // A symlink pointing to a hard-linked regular file must still be rejected as invalid.
+  if (process.platform !== 'win32') {
+    const sym = `${lock}.symlink`;
+    fs.symlinkSync(lock, sym);
+    assert.equal(readRegularFileNoFollowSafe(sym, { noFollow: 0, maxBytes: 256 }).status, 'invalid');
+  }
 });

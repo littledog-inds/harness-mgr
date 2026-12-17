@@ -384,7 +384,7 @@ test('#643 dotfiles status flags secret content written through a link, and --fa
   try {
     const src = writeFile(path.join(sb.sourceDir, '.claude', 'settings.json'), '{\n  "model": "opus"\n}\n');
     const link = linkDotfiles(sb.sourceDir, { ...sb.opts, preferCopy: false });
-    assert.equal(link.ok, true, link.error);
+    assert.equal(link.ok, true, `${link.error || ''}: ${JSON.stringify(link.errors || [])}`);
     // A harness writes a token through the linked path (or straight into the source copy).
     writeFile(src, JSON.stringify({ model: 'opus', env: { GITHUB_TOKEN: GH_TOKEN } }, null, 2) + '\n');
 

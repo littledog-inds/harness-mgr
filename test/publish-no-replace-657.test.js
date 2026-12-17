@@ -18,7 +18,7 @@ const run = promisify(execFile);
 // Check the native operation on the same volume as the test fixtures, independently of production.
 function probeNativeMove(dir) {
   const probe = (cmd, args, opts = {}) => childProcess.spawnSync(cmd, args, {
-    cwd: dir, env: {}, shell: false, stdio: 'ignore', timeout: 15_000, ...opts,
+    cwd: dir, env: {}, shell: false, stdio: 'ignore', timeout: process.platform === 'win32' ? 45_000 : 15_000, ...opts,
   }).status === 0;
   if (process.platform === 'linux') {
     return probe('/usr/bin/python3', ['-I', '-S', '-c',
@@ -111,7 +111,7 @@ test('#657: two native publishers have one winner', { skip: needsNativeMove }, a
     try { publishNoReplace(process.argv[1], process.argv[2]); console.log('OK'); }
     catch (e) { console.log(e.code); }`;
   const results = await Promise.all([tmp, other].map((file) =>
-    run(process.execPath, ['--input-type=module', '-e', script, file, dest], { timeout: 30_000 })
+    run(process.execPath, ['--input-type=module', '-e', script, file, dest], { timeout: process.platform === 'win32' ? 60_000 : 30_000 })
   ));
   const statuses = results.map((res) => res.stdout.trim());
   assert.deepEqual([...statuses].sort(), ['EEXIST', 'OK']);
@@ -145,6 +145,7 @@ test('#657: unsupported filesystems and missing helpers leave the temp and desti
       assert.equal(path.isAbsolute(_exe), true);
       assert.equal(options.env.PYTHONPATH, undefined);
       assert.equal(options.env.RUBYOPT, undefined);
+      assert.equal(options.timeout, process.platform === 'win32' ? 45_000 : 15_000);
       return result;
     });
     try {
