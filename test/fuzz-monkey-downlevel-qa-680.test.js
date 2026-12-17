@@ -809,6 +809,7 @@ test('#680 sandbox: an npm fixture uses real Node even when PATH has a downlevel
     else process.env.npm_config_prefix = previous;
   }
   if (!IS_WIN) fs.writeFileSync(path.join(dir, 'node'), '#!/bin/sh\necho 0.1.2\n', { mode: 0o700 });
+  else fs.writeFileSync(path.join(dir, 'node.cmd'), '@echo off\r\necho 0.1.2\r\n');
   assert.deepEqual(await probeBin(sb, 'cc'), { count: 1, version: '1.2.3' });
   if (IS_WIN) {
     fs.writeFileSync(path.join(dir, 'cc.cmd'), '@echo off\r\n"Z:\\missing\\node.exe" --version\r\n');
@@ -1043,4 +1044,145 @@ test('#680 e2e: items the round did not install are only ever dry-run uninstalle
   const args = res.steps.flatMap((s) => s.commands.map((c) => c.args.join(' ')));
   assert.ok(args.includes('uninstall util-ccusage --dry-run --json'), args.join('\n'));
   assert.ok(args.includes('install util-ccusage --dry-run --json'), args.join('\n'));
+});
+
+test('#1163 Windows custom npm prefix shims resolve npm ownership and downlevel actionability', async (t) => {
+  const { formatWindowsNpmCmdShim } = await import('../scripts/lib/fuzz-monkey-shim-runtime.mjs');
+  const { resolveWindowsNpmNodeShim } = await import('../src/updater.js');
+  const { buildUtilityUpdateAction, classifyUtilitySource } = await import('../src/utilities.js');
+  const { checkSeededDownlevelActionability } = await import('../scripts/lib/fuzz-monkey-oracle.mjs');
+
+  const root = fs.realpathSync.native(tmp(t));
+  const prefix = path.join(root, 'sändbox-沙箱', 'custom npm prefix');
+  const appDataNpmDir = path.join(root, 'AppData', 'Roaming', 'npm');
+  fs.mkdirSync(prefix, { recursive: true });
+  fs.mkdirSync(appDataNpmDir, { recursive: true });
+
+  const onDrive = (dir) => (IS_WIN ? dir : `Z:${dir}`);
+  if (!IS_WIN) {
+    const stat = fs.statSync;
+    t.mock.method(fs, 'statSync', (file, ...args) =>
+      stat(typeof file === 'string' && file.startsWith('Z:/') ? file.slice(2) : file, ...args)
+    );
+  }
+
+  const cases = [
+    { id: 'util-skills-cli', npmPkg: 'skills', bin: 'skills', version: '8.17.5' },
+    { id: 'util-tokenade', npmPkg: '@tokenade/cli', bin: 'tokenade', version: '1.2.3' },
+  ];
+
+  for (const c of cases) {
+    const pkgDir = path.join(prefix, 'node_modules', ...c.npmPkg.split('/'));
+    const scriptPath = path.join(pkgDir, 'bin', `${c.bin}.js`);
+    fs.mkdirSync(path.dirname(scriptPath), { recursive: true });
+    fs.writeFileSync(scriptPath, '');
+    fs.writeFileSync(
+      path.join(pkgDir, 'package.json'),
+      JSON.stringify({ name: c.npmPkg, version: c.version, bin: { [c.bin]: `bin/${c.bin}.js` } })
+    );
+
+    const shimPath = path.join(prefix, `${c.bin}.cmd`);
+    const shimBody = formatWindowsNpmCmdShim(path.relative(prefix, scriptPath));
+    assert.ok(shimBody.includes('SET "dp0=%~dp0"'), `${c.id}: quotes dp0 assignment`);
+    fs.writeFileSync(shimPath, shimBody);
+
+    assert.equal(resolveWindowsNpmNodeShim(shimPath), scriptPath, `${c.id}: exec shim resolves`);
+    assert.equal(resolveWindowsNpmNodeShim(shimPath, fs, { forOwnership: true }), scriptPath, `${c.id}: owner shim resolves`);
+
+    const source = classifyUtilitySource(shimPath, prefix, true, appDataNpmDir, {
+      platform: 'win32',
+      npmPkg: c.npmPkg,
+      env: { npm_config_prefix: onDrive(prefix) },
+    });
+    assert.equal(source, 'npm', `${c.id}: custom npm prefix classifies as npm`);
+
+    const catalogUtil = registry.utilities.find((u) => u.id === c.id);
+    assert.ok(catalogUtil, `${c.id} exists in catalog`);
+    const updateAction = buildUtilityUpdateAction(catalogUtil, source, { platform: 'win32', activePath: shimPath });
+    assert.deepEqual(updateAction, {
+      cmd: 'npm',
+      args: ['install', '-g', `${c.npmPkg}@latest`],
+      label: `npm install -g ${c.npmPkg}@latest`,
+    });
+
+    const violations = checkSeededDownlevelActionability({
+      seeded: [{ id: c.id, kind: 'utility', from: c.version }],
+      statusJson: {
+        harnesses: [],
+        utilities: [
+          {
+            id: c.id,
+            installed: true,
+            version: c.version,
+            latestVersion: TARGET_VERSION,
+            outdated: true,
+            updateAction,
+            updateGuidance: null,
+          },
+        ],
+      },
+      target: TARGET_VERSION,
+      platform: 'win32',
+      isCommandAvailable: (cmd) => ['npm', 'winget'].includes(String(cmd).toLowerCase()),
+    });
+    assert.deepEqual(violations, [], `${c.id}: zero downlevel-not-actionable violations`);
+  }
+
+  // Negative security check: non-standard hardcoded Node wrappers remain rejected.
+  const customShimPath = path.join(prefix, 'skills-custom.cmd');
+  const skillsScript = path.join(prefix, 'node_modules', 'skills', 'bin', 'skills.js');
+  fs.writeFileSync(
+    customShimPath,
+    `@ECHO off\r\nSETLOCAL\r\n"C:\\node\\node.exe" "%~dp0\\node_modules\\skills\\bin\\skills.js" %*\r\n`
+  );
+  assert.equal(resolveWindowsNpmNodeShim(customShimPath), null);
+  assert.equal(
+    classifyUtilitySource(customShimPath, prefix, true, appDataNpmDir, {
+      platform: 'win32',
+      npmPkg: 'skills',
+      env: { npm_config_prefix: onDrive(prefix) },
+    }),
+    'PATH'
+  );
+  assert.ok(fs.existsSync(skillsScript));
+});
+
+test('#1163 shim runtime fake downlevel node dispatches confined npm bin scripts in-process', async (t) => {
+  const shimRuntime = path.join(ROOT, 'scripts', 'lib', 'fuzz-monkey-shim-runtime.mjs');
+  const root = fs.realpathSync.native(tmp(t));
+  const sandbox = path.join(root, 'sandbox');
+  const outside = path.join(root, 'outside');
+  const pkgDir = path.join(sandbox, 'custom npm prefix', 'node_modules', 'skills');
+  const scriptPath = path.join(pkgDir, 'bin', 'skills.js');
+  const outsidePkgDir = path.join(outside, 'node_modules', 'skills');
+  const outsideScript = path.join(outsidePkgDir, 'bin', 'skills.js');
+
+  fs.mkdirSync(path.dirname(scriptPath), { recursive: true });
+  fs.mkdirSync(path.dirname(outsideScript), { recursive: true });
+  fs.writeFileSync(scriptPath, '');
+  fs.writeFileSync(outsideScript, '');
+  fs.writeFileSync(path.join(pkgDir, 'package.json'), JSON.stringify({ name: 'skills', kind: 'utility', version: '8.17.5' }));
+  fs.writeFileSync(path.join(outsidePkgDir, 'package.json'), JSON.stringify({ name: 'skills', kind: 'utility', version: '1.2.3' }));
+
+  const env = { ...process.env, HM_SANDBOX_ROOT: sandbox };
+  const nodeSelf = await execFileP(process.execPath, [shimRuntime, 'bin', 'utility', 'node', '22.1.0', '--version'], { env });
+  assert.equal(nodeSelf.stdout.trim(), '22.1.0');
+
+  const confined = await execFileP(process.execPath, [shimRuntime, 'bin', 'utility', 'node', '22.1.0', scriptPath, '--version'], { env });
+  assert.equal(confined.stdout.trim(), '8.17.5');
+
+  const escaped = await execFileP(process.execPath, [shimRuntime, 'bin', 'utility', 'node', '22.1.0', outsideScript, '--version'], { env });
+  assert.equal(escaped.stdout.trim(), '22.1.0');
+
+  const missingScript = path.join(pkgDir, 'bin', 'missing.js');
+  const missingRes = await execFileP(process.execPath, [shimRuntime, 'bin', 'utility', 'node', '22.1.0', missingScript, '--version'], { env }).catch((e) => e);
+  assert.equal(missingRes.code, 1);
+
+  // Manifest directly under sandbox parent or symlinked outside must never dispatch.
+  const directBinScript = path.join(sandbox, 'bin', 'skills.js');
+  fs.mkdirSync(path.dirname(directBinScript), { recursive: true });
+  fs.writeFileSync(directBinScript, '');
+  fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: 'skills', kind: 'utility', version: '6.6.6' }));
+  const parentManifest = await execFileP(process.execPath, [shimRuntime, 'bin', 'utility', 'node', '22.1.0', directBinScript, '--version'], { env });
+  assert.equal(parentManifest.stdout.trim(), '22.1.0');
 });
