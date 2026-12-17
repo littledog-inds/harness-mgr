@@ -1,11 +1,11 @@
 {
   "version": "2.16.2",
-  "ansiSha256": "cb4d455bcf134a9e60a2f6a594de8f50dec7fbdee03959ec2315f2974b8f7d45",
+  "ansiSha256": "ba436600de8d697bcbe4a23955b71d6e24130019f037e0f6191a43620883a544",
   "screenshots": {
     "screenshot-discover.png": {
       "version": "2.16.2",
-      "ansiSha256": "b39c012606bb59d9d818c9dcbd4794054ed1d13572f86dd250fc26cf0dcef403",
-      "pngSha256": "99ad3d53461cadd56f64afb110c3bf58fd06b664263f25c3a63bef05f9fbae5c"
+      "ansiSha256": "bf694cbdcbb441dd850ed8d8513b1c6613c658064390d8fb9e98d28f8f103374",
+      "pngSha256": "ee3762d83b5233b91521c110b1ead29fabadf45361ad0167871357eeb4f9a2c0"
     },
     "screenshot-doctor.png": {
       "version": "2.16.2",
