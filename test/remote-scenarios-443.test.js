@@ -25,6 +25,7 @@ import { sandboxUtilities } from '../src/remote/sandbox-fixtures.js';
 import { applyDoctorFix } from '../src/doctor-fixers.js';
 import { parseStartupArgs, analyzeStartup } from '../src/cli/dispatch.js';
 import { rmTemp } from './helpers/rm-temp.js';
+import { withoutV8Coverage } from '../scripts/lib/v8-coverage-env.mjs';
 
 const BIN = fileURLToPath(new URL('../bin/hm.js', import.meta.url));
 const HOST_ENV = {
@@ -425,7 +426,7 @@ test('#443: an already-aborted foreground run starts nothing', async () => {
 test('#443 E2E: killing the foreground wrapper stops the session', { timeout: 60_000 }, async (t) => {
   const cacheDir = tempDir(t);
   const tmp = tempDir(t);
-  const env = { ...process.env, HM_CACHE_DIR: cacheDir, HM_CONFIG_DIR: tempDir(t), TMPDIR: tmp, TEMP: tmp, TMP: tmp };
+  const env = { ...withoutV8Coverage(), HM_CACHE_DIR: cacheDir, HM_CONFIG_DIR: tempDir(t), TMPDIR: tmp, TEMP: tmp, TMP: tmp };
   const wrapper = spawn(process.execPath, [BIN, 'remote', 'spawn', '--sandbox', '--foreground'], { env, stdio: 'ignore' });
   // Killing the wrapper closes the IPC channel, which also ends the session if an assertion fails.
   t.after(() => wrapper.kill('SIGKILL'));

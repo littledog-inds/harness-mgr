@@ -16,6 +16,7 @@ import { loadBundledRegistry } from '../../src/registry.js';
 import { extractSemver, resolveStandaloneInstallerCommand } from '../../src/utilities.js';
 import { extractToolSpecificVersion } from '../../src/utility-version-helpers.js';
 import { writeVersionCache } from '../../src/versions.js';
+import { resolveWindowsNpmNodeShim } from '../../src/updater.js';
 import {
   CORE_DOWNLEVEL_RUNTIMES,
   NODE_LTS_TARGET,
@@ -429,9 +430,22 @@ export async function probeBin(sb, bin) {
   const verArg = bin.toLowerCase() === 'go' ? 'version' : '--version';
   let r;
   if (IS_WIN) {
-    if (!/^[a-z0-9][a-z0-9._-]*$/i.test(bin)) return { count, version: null };
-    const cmd = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe');
-    r = await runIn({ ...sb, work: path.dirname(hits[0]) }, cmd, ['/d', '/v:off', '/c', `.\\${bin}.cmd`, verArg], { timeoutMs: 20_000 });
+    const shimScript = resolveWindowsNpmNodeShim(hits[0]);
+    let safeShimScript = null;
+    if (shimScript) {
+      try {
+        if (fs.realpathSync(shimScript).startsWith(sb.top + path.sep)) safeShimScript = shimScript;
+      } catch {
+        // Broken or unreadable shim script falls through to cmd.exe probe.
+      }
+    }
+    if (safeShimScript) {
+      r = await runIn({ ...sb, work: path.dirname(hits[0]) }, process.execPath, [safeShimScript, verArg], { timeoutMs: 20_000 });
+    } else {
+      if (!/^[a-z0-9][a-z0-9._-]*$/i.test(bin)) return { count, version: null };
+      const cmd = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe');
+      r = await runIn({ ...sb, work: path.dirname(hits[0]) }, cmd, ['/d', '/v:off', '/c', `.\\${bin}.cmd`, verArg], { timeoutMs: 20_000 });
+    }
   } else {
     r = await runIn(sb, hits[0], [verArg], { timeoutMs: 20_000 });
   }

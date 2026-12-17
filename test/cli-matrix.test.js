@@ -12,6 +12,7 @@ import {
   writeCachedRemoteRegistry,
 } from '../src/registry.js';
 import { writeVersionCache } from '../src/versions.js';
+import { formatWindowsNpmCmdShim } from '../scripts/lib/fuzz-monkey-shim-runtime.mjs';
 import { rmTemp } from './helpers/rm-temp.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -781,6 +782,27 @@ test('cli-matrix (#77): hm discover includes worksWith in --json and compact [wo
   }
 });
 
+function writeVersionedHarnessFixture(binDir, name, npmPkg, version) {
+  if (process.platform === 'win32') {
+    const pkgDir = path.join(binDir, 'node_modules', ...npmPkg.split('/'));
+    const scriptPath = path.join(pkgDir, 'bin', `${name}.js`);
+    fs.mkdirSync(path.dirname(scriptPath), { recursive: true });
+    fs.writeFileSync(
+      path.join(pkgDir, 'package.json'),
+      JSON.stringify({ name: npmPkg, version, bin: { [name]: `bin/${name}.js` } }),
+      'utf8'
+    );
+    fs.writeFileSync(scriptPath, `console.log(${JSON.stringify(version)});\n`, 'utf8');
+    fs.writeFileSync(
+      path.join(binDir, `${name}.cmd`),
+      formatWindowsNpmCmdShim(path.relative(binDir, scriptPath)),
+      { encoding: 'utf8', mode: 0o755 }
+    );
+    return;
+  }
+  fs.writeFileSync(path.join(binDir, name), `#!/bin/sh\necho ${version}\n`, { encoding: 'utf8', mode: 0o755 });
+}
+
 test('cli-matrix (#78): hm refresh --json respects ignoredHarnesses and pinnedVersions in update counts', async () => {
   const tmpBin = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-cli-matrix-bin-'));
   const baselineSandbox = createIsolatedSandbox({
@@ -796,10 +818,16 @@ test('cli-matrix (#78): hm refresh --json respects ignoredHarnesses and pinnedVe
     },
   });
   try {
-    const ext = process.platform === 'win32' ? '.cmd' : '';
-    const body = process.platform === 'win32' ? '@echo 0.0.1\r\n' : '#!/bin/sh\necho 0.0.1\n';
-    fs.writeFileSync(path.join(tmpBin, `claude${ext}`), body, { encoding: 'utf8', mode: 0o755 });
-    fs.writeFileSync(path.join(tmpBin, `codex${ext}`), body, { encoding: 'utf8', mode: 0o755 });
+    writeVersionedHarnessFixture(tmpBin, 'claude', '@anthropic-ai/claude-code', '0.0.1');
+    writeVersionedHarnessFixture(tmpBin, 'codex', '@openai/codex', '0.0.1');
+    if (process.platform === 'win32') {
+      for (const sb of [baselineSandbox, patchedSandbox]) {
+        for (const k of Object.keys(sb.env)) {
+          if (k.toLowerCase() === 'npm_config_prefix') delete sb.env[k];
+        }
+        sb.env.npm_config_prefix = tmpBin;
+      }
+    }
     const stubUrl = writeFetchStubModule(tmpBin, { failRegistry: false, version: '9.9.9', hmTag: `v${PKG.version}` });
 
     const baseRes = await runHmAsync(['refresh', '--json'], baselineSandbox, { nodeArgs: ['--import', stubUrl] });
@@ -822,7 +850,7 @@ test('cli-matrix (#78): hm refresh --json respects ignoredHarnesses and pinnedVe
     assert.equal(
       payload.harnesses.skippedUpdates - basePayload.harnesses.skippedUpdates,
       2,
-      'ignored claude and pinned codex (v0.0.1 < latest) must add +2 skippedUpdates over baseline'
+      `ignored claude and pinned codex (v0.0.1 < latest) must add +2 skippedUpdates over baseline (base=${JSON.stringify(basePayload.harnesses)}, patched=${JSON.stringify(payload.harnesses)})`
     );
     assert.ok(
       payload.harnesses.actionableUpdates <= basePayload.harnesses.actionableUpdates,

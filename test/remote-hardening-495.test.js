@@ -11,6 +11,7 @@ import { PassThrough } from 'node:stream';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { rmTemp } from './helpers/rm-temp.js';
+import { disableV8CoverageForChildren } from '../scripts/lib/v8-coverage-env.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BIN_PATH = path.join(REPO_ROOT, 'bin', 'hm.js');
@@ -627,7 +628,8 @@ test('#495 idle TTL shuts the server down', async () => {
   });
 });
 
-test('#495 spawn requires the launch nonce and escalates SIGTERM to SIGKILL', { skip: process.platform === 'win32' }, async () => {
+test('#495 spawn requires the launch nonce and escalates SIGTERM to SIGKILL', { skip: process.platform === 'win32' }, async (t) => {
+  t.after(disableV8CoverageForChildren());
   const sessionDir = newSessionDir();
   const stub = path.join(ROOT, 'stub.mjs');
   const pidFile = path.join(ROOT, 'stub.pid');

@@ -643,6 +643,29 @@ import('../fuzz-monkey-runtime.mjs').then(({ main }) => main(['bin', kind, name,
   .then((code) => { if (typeof code === 'number') process.exitCode = code; });
 `;
 
+/** Format a standard Windows npm `cmd-shim` pointing to a relative JS entrypoint. */
+export function formatWindowsNpmCmdShim(relPath) {
+  const winRel = String(relPath || '').replace(/\//g, '\\').replace(/^\\+/, '');
+  return [
+    '@ECHO off',
+    'GOTO start',
+    ':find_dp0',
+    'SET "dp0=%~dp0"',
+    'EXIT /b',
+    ':start',
+    'SETLOCAL',
+    'CALL :find_dp0',
+    'IF EXIST "%dp0%\\node.exe" (',
+    '  SET "_prog=%dp0%\\node.exe"',
+    ') ELSE (',
+    '  SET "_prog=node"',
+    '  SET PATHEXT=%PATHEXT:;.JS;=;%',
+    ')',
+    `endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%" "%dp0%\\${winRel}" %*`,
+    '',
+  ].join('\r\n');
+}
+
 /**
  * Lay a package out the way npm does: the program is a JS file inside
  * `<prefix>/lib/node_modules/<pkg>/bin/`, and the bin directory holds a symlink to it (POSIX) or an
@@ -651,7 +674,7 @@ import('../fuzz-monkey-runtime.mjs').then(({ main }) => main(['bin', kind, name,
  *
  * @returns {string[]} paths to remove on uninstall
  */
-export function installNpmPackage(pkg, spec, { node, kind, version, binDir, partial = false }) {
+export function installNpmPackage(pkg, spec, { kind, version, binDir, partial = false }) {
   const pkgDir = path.join(npmRoot(process.env.npm_config_prefix || ''), ...pkg.split('/'));
   const bin = Object.fromEntries((spec.bins || []).map((n) => [n, `bin/${n}.js`]));
   const manifest = { name: pkg, type: 'commonjs', kind, version, bin };
@@ -672,7 +695,7 @@ export function installNpmPackage(pkg, spec, { node, kind, version, binDir, part
     if (IS_WIN) {
       const rel = path.relative(binDir, program);
       const cmd = path.join(binDir, `${name}.cmd`);
-      writePrivate(cmd, `@ECHO off\r\nSETLOCAL\r\n"${node}" "%~dp0\\${rel}" %*\r\n`, 0o700);
+      writePrivate(cmd, formatWindowsNpmCmdShim(rel), 0o700);
       files.push(cmd);
     } else {
       const link = path.join(binDir, name);
@@ -884,6 +907,35 @@ function selfUpdate(name, version) {
 }
 
 function runBin(kind, name, version, args) {
+  if (name === 'node' && args.length > 0 && !args[0].startsWith('-')) {
+    const scriptPath = path.resolve(args[0]);
+    if (/\.(?:[cm]?js)$/i.test(scriptPath) && (!process.env.HM_SANDBOX_ROOT || insideSandboxRoot(scriptPath))) {
+      let isScriptFile = false;
+      try {
+        isScriptFile = fs.statSync(scriptPath).isFile();
+      } catch {
+        isScriptFile = false;
+      }
+      if (!isScriptFile) {
+        process.stderr.write(`node: cannot find module '${args[0]}'\n`);
+        return 1;
+      }
+      const manifestPath = path.resolve(path.dirname(scriptPath), '..', 'package.json');
+      if (!process.env.HM_SANDBOX_ROOT || insideSandboxRoot(manifestPath)) {
+        let isManifestFile = false;
+        try {
+          isManifestFile = !fs.lstatSync(manifestPath).isSymbolicLink() && fs.statSync(manifestPath).isFile();
+        } catch {
+          isManifestFile = false;
+        }
+        const pkg = isManifestFile ? readJson(manifestPath, null) : null;
+        const binName = path.basename(scriptPath, path.extname(scriptPath));
+        if (pkg && typeof pkg.kind === 'string' && typeof pkg.version === 'string' && binName && binName !== 'node') {
+          return runBin(pkg.kind, binName, pkg.version, args.slice(1));
+        }
+      }
+    }
+  }
   if (args.some((a) => ['--version', '-v', '-V', 'version'].includes(a))) {
     process.stdout.write(`${version}\n`);
     return 0;
