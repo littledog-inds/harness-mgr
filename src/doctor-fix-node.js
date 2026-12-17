@@ -110,7 +110,10 @@ export function planNodeUpgradeFix(item) {
       ok: true,
       status: 'skipped',
       fixTier: 'manual-guided',
-      reason: `Manual-guided: upgrade Node.js with ${rt.manager?.label || 'the tool that installed it'}.`,
+      reason:
+        rt.manager?.id === 'hermes'
+          ? 'Manual-guided: Node.js is bundled by Hermes Agent; install a standalone Active LTS Node.js or update Hermes.'
+          : `Manual-guided: upgrade Node.js with ${rt.manager?.label || 'the tool that installed it'}.`,
       remediationSteps: buildNodeUpgradeGuidance(item),
     };
   }

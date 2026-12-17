@@ -13,7 +13,7 @@ const SAFE_POSIX_TOKEN_RE = /^\/[A-Za-z0-9._/@+-]+$/;
 /**
  * Node.js managers hm recognizes. `perVersionPrefix` managers give each Node.js version its own
  * global npm prefix, so a major switch needs global packages reinstalled.
- * @type {Readonly<Record<string, Readonly<{ label: string, kind: 'version-manager' | 'package-manager' | 'distro' | 'installer' | 'unknown', perVersionPrefix: boolean }>>>}
+ * @type {Readonly<Record<string, Readonly<{ label: string, kind: 'version-manager' | 'package-manager' | 'distro' | 'installer' | 'bundled' | 'unknown', perVersionPrefix: boolean }>>>}
  */
 export const NODE_MANAGERS = Object.freeze({
   volta: Object.freeze({ label: 'Volta', kind: 'version-manager', perVersionPrefix: false }),
@@ -39,6 +39,7 @@ export const NODE_MANAGERS = Object.freeze({
   system: Object.freeze({ label: 'distro package', kind: 'distro', perVersionPrefix: false }),
   tarball: Object.freeze({ label: 'standalone Node.js tarball', kind: 'installer', perVersionPrefix: true }),
   official: Object.freeze({ label: 'official installer', kind: 'installer', perVersionPrefix: false }),
+  hermes: Object.freeze({ label: 'Hermes bundled', kind: 'bundled', perVersionPrefix: false }),
   unknown: Object.freeze({ label: 'unknown', kind: 'unknown', perVersionPrefix: false }),
 });
 
@@ -109,6 +110,22 @@ function buildMiseUpgradePlan(manager, auto, guided) {
   return guided(['mise use node@lts'], [
     ...mismatchNote,
     `A project pin in ${pin} overrides the global mise default, so \`mise use -g node@lts\` alone will not change Node.js here. Run \`mise use node@lts\` to update ${pin} (and \`mise use -g node@lts\` if you also want to update the global default).`,
+    NEW_SHELL,
+  ]);
+}
+
+function buildHermesUpgradePlan(lts, platform, guided) {
+  const targetLts = lts ? `Node.js ${lts} (Active LTS)` : 'Active LTS Node.js';
+  const standaloneHint =
+    platform === 'win32'
+      ? 'WinGet (`winget install --id OpenJS.NodeJS.LTS -e`) or Scoop (`scoop install nodejs-lts`)'
+      : platform === 'darwin'
+        ? lts
+          ? `Homebrew (\`brew install node@${lts}\`) or a version manager such as fnm or nvm`
+          : 'Homebrew or a version manager such as fnm or nvm'
+        : 'your platform package manager (or a version manager such as fnm, Volta, or nvm)';
+  return guided([], [
+    `This Node.js is bundled by Hermes Agent. Install a standalone ${targetLts} via ${standaloneHint} and put it ahead of Hermes on PATH, or update Hermes Agent (\`hermes update\`).`,
     NEW_SHELL,
   ]);
 }
@@ -299,6 +316,8 @@ export function buildNodeUpgradePlan(manager, opts = {}) {
         ]);
       }
       return guided([], [download, NEW_SHELL]);
+    case 'hermes':
+      return buildHermesUpgradePlan(lts, platform, guided);
     default:
       return guided([], [
         'hm could not tell which tool installed this Node.js. Upgrade it with the same tool you used to install it.',

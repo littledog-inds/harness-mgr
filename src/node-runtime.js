@@ -248,6 +248,42 @@ function classifyPosixSystemNode(real, raw, rawNorm, norm, platform, env, opts) 
 }
 
 /**
+ * True when the resolved Node.js binary belongs to Hermes Agent's bundled runtime on Windows
+ * (`%LOCALAPPDATA%\hermes\node\node.exe`, `%USERPROFILE%\.hermes\node\...`, `%HERMES_HOME%\node\...`)
+ * or POSIX (`~/.local/share/hermes/node/bin/node`, `$XDG_DATA_HOME/hermes/node/bin/node`,
+ * `~/.hermes/node/bin/node`, `$HERMES_HOME/node/bin/node`).
+ */
+function isHermesBundledNode({ target, isWin, envGet, inHome, xdgData, winLocal, norm }) {
+  const clean = (/** @type {string} */ rawPath) => {
+    if (!rawPath) return '';
+    const n = norm(rawPath);
+    if (!n) return '';
+    return path.posix.normalize(n).replace(/\/+$/, '');
+  };
+  const cleanTarget = clean(target);
+  if (!cleanTarget) return false;
+  const isSafeAbsRoot = (/** @type {string} */ root) =>
+    Boolean(root) && (isWin ? /^[a-z]:\/.+/.test(root) : root.startsWith('/') && root.length > 1);
+  const targetUnder = (/** @type {string} */ root, /** @type {string} */ suffix) => {
+    const r = clean(root);
+    return isSafeAbsRoot(r) && cleanTarget.startsWith(`${r}/${suffix}/`);
+  };
+  if (targetUnder(envGet('HERMES_HOME'), 'node')) return true;
+  if (isWin) {
+    if (targetUnder(winLocal, 'hermes/node') || targetUnder(inHome('.hermes'), 'node')) return true;
+    return /\/appdata\/local\/hermes\/node\//.test(cleanTarget) || /\/\.hermes\/node\//.test(cleanTarget);
+  }
+  if (
+    targetUnder(xdgData, 'hermes/node') ||
+    targetUnder(inHome('.local/share/hermes'), 'node') ||
+    targetUnder(inHome('.hermes'), 'node')
+  ) {
+    return true;
+  }
+  return /\/\.local\/share\/hermes\/node\//.test(cleanTarget) || /\/\.hermes\/node\//.test(cleanTarget);
+}
+
+/**
  * Classify the manager that owns a `node` executable from its path (and its resolved target).
  * Pure apart from an optional realpath/existence check; inject them for cross-platform tests.
  *
@@ -407,6 +443,9 @@ export function classifyNodeManager(execPath, opts = {}) {
   if (isWin) {
     const directWinget = classifyDirectWingetNode(rawNorm, realNorm, winLocal, env, norm, { realpathSync: realpathFn });
     if (directWinget) return makeManager('winget', directWinget);
+  }
+  if (isHermesBundledNode({ target: realNorm || rawNorm, isWin, envGet, inHome, xdgData, winLocal, norm })) {
+    return makeManager('hermes');
   }
 
   if (!isWin) {
