@@ -2296,7 +2296,6 @@ test('#1162: createMockServices isolates Doctor from host OS and post-modal refr
 
   let ctlSlow;
   let dismissPromise = null;
-  let doctorReleased = false;
   try {
     ctlSlow = await runTui({
       stdin: ttySlow.stdin,
@@ -2345,7 +2344,6 @@ test('#1162: createMockServices isolates Doctor from host OS and post-modal refr
       severity: 'warn',
       title: `Slow refresh finding ${idx + 1}`,
     }));
-    doctorReleased = true;
     resolveSlowDoctor({ items: slowItems, summary: { errors: 0, warnings: 11, info: 0, total: 11 } });
     await dismissPromise;
 
@@ -2364,8 +2362,7 @@ test('#1162: createMockServices isolates Doctor from host OS and post-modal refr
       'Doctor display list must retain all 13 synthetic items after post-modal refresh drains'
     );
   } finally {
-    if (!doctorReleased && typeof resolveSlowDoctor === 'function') {
-      doctorReleased = true;
+    if (typeof resolveSlowDoctor === 'function') {
       resolveSlowDoctor({ items: [], summary: { errors: 0, warnings: 0, info: 0, total: 0 } });
     }
     ctlSlow?.exitAltScreen?.();
