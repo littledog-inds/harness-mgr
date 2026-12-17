@@ -28,7 +28,8 @@ export function mcpTimeoutSteps(item) {
       ? `On the first run, ${runner} may need extra time to resolve and download packages.`
       : 'Check the MCP server logs for a slow startup or a stalled handshake.';
   // The CLI accepts at most five minutes. Never suggest the same or a shorter wait.
-  const seconds = [30, 60, 120, 300].find(s => s * 1000 > (item.latencyMs ?? 0));
+  const elapsed = Number.isFinite(item.latencyMs) ? item.latencyMs : 0;
+  const seconds = [30, 60, 120, 300].find(s => s * 1000 > elapsed);
   if (!seconds) return [reason, 'The probe reached the maximum timeout. Check the server logs before you retry.'];
   const retry = `hm doctor --live --timeout ${seconds}s`;
   return [reason, item.workspaceScoped
@@ -68,9 +69,11 @@ export function createMcpStderrTail() {
       for (const value of Object.values(childEnv)) {
         if (!value || !safe.includes(value)) continue;
         // Match literal values at word boundaries so LANG=C does not erase ECONNREFUSED.
-        safe = safe.replaceAll(value, (match, offset, text) =>
-          /\w/.test(text.charAt(offset - 1)) || /\w/.test(text.charAt(offset + match.length)) ? match : ' '
-        );
+        safe = safe.replaceAll(value, (match, offset, text) => {
+          const insideWord = /^\w/.test(match) && /\w/.test(text.charAt(offset - 1));
+          const continuesWord = /\w$/.test(match) && /\w/.test(text.charAt(offset + match.length));
+          return insideWord || continuesWord ? match : ' ';
+        });
       }
       const lines = safe.split('\n').filter(line => line.trim()).slice(-4);
       return lines.map(line => line.match(DIAGNOSTIC)?.slice(-3).join(' ') || '[REDACTED]').join(' / ');
