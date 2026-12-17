@@ -2356,6 +2356,7 @@ test('#1027 R5: LSP script arg trust, per-transport MCP sandbox, unreadable MCP 
   });
   assert.equal(broadSnap.ok, true, broadSnap.error);
   assert.ok(fs.existsSync(path.join(storeDir, 'snapshots', `${broadSnap.snapshot.id}.json`)));
+  assert.equal(broadSnap.storeDir, storeDir);
   putFile(changedFile, '{"after":true}\n');
   putFile(unrelatedFile, '# user edit after snapshot\n');
 
