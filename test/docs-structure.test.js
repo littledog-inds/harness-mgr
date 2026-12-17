@@ -12,7 +12,14 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
 const README_MAX_LINES = 130;
 // CHANGELOG.md is release history: its links describe the past and are not rewritten.
 const LINK_CHECK_EXCLUDED = new Set(['CHANGELOG.md']);
-const ASCII_PROSE_DOCS = ['README.md', 'CONTRIBUTING.md', 'docs/ci.md', 'SECURITY.md'];
+const ASCII_PROSE_ROOT_DOCS = ['README.md', 'CONTRIBUTING.md', 'SECURITY.md'];
+// Cover root guides plus every active tracked docs/*.md guide (excluding historical CHANGELOG.md).
+const ASCII_PROSE_DOCS = [
+  ...new Set([
+    ...ASCII_PROSE_ROOT_DOCS,
+    ...trackedMarkdown().filter((f) => /^docs\/.+\.md$/.test(f) && !LINK_CHECK_EXCLUDED.has(f)),
+  ]),
+].sort();
 // Stray prose typography outside fenced/inline code: en/em dashes, curly quotes/apostrophes, and Unicode arrows.
 const STRAY_PROSE_TYPOGRAPHY_RE =
   /[\u2013\u2014\u2018\u2019\u201c\u201d\u2190-\u21ff\u2794\u2798-\u27af\u27b1-\u27be\u27f0-\u27ff\u2900-\u297f\u2b00-\u2b11]/gu;
@@ -244,7 +251,10 @@ test('#626 anchor and link helpers follow GitHub rules', () => {
   assert.deepEqual(links.map((l) => l.target), ['./x.md#y', './img.png']);
 });
 
-test('#1065: README.md, CONTRIBUTING.md, docs/ci.md, and SECURITY.md have no stray prose em/en dashes, arrows, or curly quotes', () => {
+test('#1065/#1188: README.md, CONTRIBUTING.md, SECURITY.md, and all active tracked docs/*.md have no stray prose em/en dashes, arrows, or curly quotes', () => {
+  const docsInScope = ASCII_PROSE_DOCS.filter((f) => f.startsWith('docs/'));
+  assert.ok(docsInScope.length >= 5, `expected all tracked docs/*.md guides in ASCII_PROSE_DOCS, found ${docsInScope.length}`);
+  assert.ok(!ASCII_PROSE_DOCS.includes('CHANGELOG.md'), 'historical CHANGELOG.md stays excluded');
   const violations = [];
   for (const file of ASCII_PROSE_DOCS) {
     for (const hit of findStrayProseTypography(read(file))) {

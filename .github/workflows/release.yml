@@ -340,6 +340,11 @@ jobs:
           HM_REQUIRE_TSC: '1'
         run: npm run typecheck
 
+      - name: Verify documentation freshness and parity (docs:check)
+        env:
+          HM_REQUIRE_TSC: '1'
+        run: npm run docs:check
+
       - name: Run pre-release validation gate
         env:
           GH_TOKEN: ${{ github.token }}

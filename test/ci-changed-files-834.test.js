@@ -408,13 +408,28 @@ test('#834: ci.yml has no top-level paths filter, defines internal changes job, 
   assert.doesNotMatch(staticAnalysis, /\n {4}if:/, 'static-analysis must always run');
   assert.ok(staticAnalysis.includes('run: npm run lint'));
   assert.ok(staticAnalysis.includes('run: npm run typecheck'));
-  assert.ok(staticAnalysis.includes('run: npm run api:check'));
-  assert.ok(staticAnalysis.includes('run: npm run trust:check'));
-  assert.ok(staticAnalysis.includes('run: npm run man:check'));
-  assert.ok(staticAnalysis.includes('test/docs-structure.test.js'));
-  assert.ok(staticAnalysis.includes('test/docs-commands-validation.test.js'));
-  assert.ok(staticAnalysis.includes('test/ci-docs-sync-467.test.js'));
-  assert.ok(staticAnalysis.includes('test/mcp-docs-sync.test.js'));
+  assert.ok(staticAnalysis.includes('run: npm run docs:check'));
+
+  const docsCheckSrc = fs.readFileSync(path.join(REPO_ROOT, 'scripts', 'docs-check.mjs'), 'utf8');
+  for (const required of [
+    'scripts/generate-api-types.mjs',
+    'scripts/generate-api-docs.mjs',
+    'scripts/generate-trust-index.mjs',
+    'scripts/generate-man.mjs',
+    'scripts/capture-screenshot.mjs',
+    'checkConfigSurfaceParity',
+    'checkNarrativeDocFreshness',
+    'test/docs-structure.test.js',
+    'test/docs-commands-validation.test.js',
+    'test/ci-docs-sync-467.test.js',
+    'test/mcp-docs-sync.test.js',
+    'test/docs-env-vars-835.test.js',
+    'test/docs-freshness-835.test.js',
+    'test/docs-tui-keybindings-835.test.js',
+    'test/docs-parity-1188.test.js',
+  ]) {
+    assert.ok(docsCheckSrc.includes(required), `scripts/docs-check.mjs must include ${required}`);
+  }
 });
 
 test('#834: CI Gate enforces fast-path, hostile-env, fail-closed, and output-validation policies in bash', (t) => {

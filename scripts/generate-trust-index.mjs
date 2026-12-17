@@ -885,7 +885,7 @@ export function renderTrustIndexMarkdown(entries, opts = {}) {
   const outputPath = path.resolve(opts.outputPath || path.join(repoRoot, 'docs', 'trust-index.md'));
 
   const lines = [
-    '<!-- Generated deterministically by scripts/generate-trust-index.mjs — do not edit manually. -->',
+    '<!-- Generated deterministically by scripts/generate-trust-index.mjs - do not edit manually. -->',
     '<!-- Regenerate: npm run trust:generate | Verify: npm run trust:check -->',
     '',
     '# Trust & Security-Boundary Code Index',
@@ -900,7 +900,7 @@ export function renderTrustIndexMarkdown(entries, opts = {}) {
   ];
 
   for (const domain of TRUST_DOMAINS) {
-    lines.push('', `<a id="${domain.id}"></a>`, `## \`${domain.id}\` — ${domain.title}`, '', domain.description);
+    lines.push('', `<a id="${domain.id}"></a>`, `## \`${domain.id}\` - ${domain.title}`, '', domain.description);
     const domainEntries = entries.filter((entry) => entry.domain === domain.id).sort(
       (a, b) => compareCodePoint(a.file, b.file) || compareCodePoint(a.symbol, b.symbol) || compareCodePoint(a.boundary, b.boundary)
     );

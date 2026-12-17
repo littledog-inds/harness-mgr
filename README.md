@@ -68,7 +68,7 @@ Claude Code, Codex, Cursor, OpenCode, and Gemini CLI get deep (Tier 1) checks; t
 
 ## Contributing and license
 
-See [CONTRIBUTING.md](./CONTRIBUTING.md) for setup, tests, and the pull request process.
+See [CONTRIBUTING.md](./CONTRIBUTING.md) for setup, tests, docs checks (`npm run docs:check` / `npm run docs:generate`), and the pull request process.
 Released under the [MIT License](./LICENSE).
 
 *Last reviewed: 2026-12-16*

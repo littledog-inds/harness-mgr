@@ -30,7 +30,7 @@ export const DERIVED_JOBS = Object.freeze(['CI Gate']);
  * @type {ReadonlyArray<{ id: string, category: string, re: RegExp }>}
  */
 export const STEP_RULES = Object.freeze([
-  { id: 'step-static-analysis', category: 'lint_typecheck_ratchet', re: /\b(?:lint|oxlint|typecheck|tsc|size[- ]ratchet|trust index|api declarations|man page|actionlint|zizmor)\b/i },
+  { id: 'step-static-analysis', category: 'lint_typecheck_ratchet', re: /\b(?:lint|oxlint|typecheck|tsc|size[- ]ratchet|trust index|api declarations|man page|docs:check|documentation freshness|actionlint|zizmor)\b/i },
   { id: 'step-runner-setup', category: 'infra_runner', re: /^(?:set up job|checkout repository|setup node\.js\b|set up node\.js\b|enable windows long paths)/i },
 ]);
 

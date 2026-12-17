@@ -20,15 +20,19 @@ const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 export const DEFAULT_MAN_PATH = path.join(REPO_ROOT, 'man', 'hm.1');
 
-const ENVIRONMENT_SPECS = Object.freeze([
+export const ENVIRONMENT_SPECS = Object.freeze([
   {
     name: 'NO_COLOR',
     description: 'Disable ANSI colors and OSC-8 terminal hyperlinks when set to any non-empty value.',
   },
   {
+    name: 'HM_NO_COLOR',
+    description: 'Disable ANSI colors and OSC-8 terminal hyperlinks when set to any non-empty value (alias for NO_COLOR).',
+  },
+  {
     name: 'FORCE_COLOR',
     description:
-      'Force ANSI color output when set to a non-zero value (overridden by --no-color, NO_COLOR, or TERM=dumb).',
+      'Force ANSI color output when set to a non-zero value (overridden by --no-color, NO_COLOR, HM_NO_COLOR, or TERM=dumb).',
   },
   {
     name: 'DEBUG',
@@ -53,6 +57,22 @@ const ENVIRONMENT_SPECS = Object.freeze([
     name: 'TERM',
     description:
       'When set to dumb, disables ANSI colors and falls back from the interactive TUI to plain hm status output.',
+  },
+  {
+    name: 'HTTP_PROXY',
+    description: 'HTTP proxy URL for outbound requests (honored alongside HTTPS_PROXY, ALL_PROXY, and NO_PROXY).',
+  },
+  {
+    name: 'HTTPS_PROXY',
+    description: 'HTTPS proxy URL for outbound requests (including HTTPS CONNECT tunnels).',
+  },
+  {
+    name: 'ALL_PROXY',
+    description: 'Fallback proxy URL for outbound HTTP(S) requests when HTTP_PROXY and HTTPS_PROXY are unset.',
+  },
+  {
+    name: 'NO_PROXY',
+    description: 'Comma-separated exact IP addresses or hostname suffixes that bypass configured HTTP(S) proxies.',
   },
   {
     name: 'HM_THEME',
@@ -91,6 +111,10 @@ const ENVIRONMENT_SPECS = Object.freeze([
     description: 'Override OSC 9;4 terminal taskbar/tab progress emission (0/false/off disables, 1/true/on enables; overrides saved oscProgress config).',
   },
   {
+    name: 'HM_NO_WELCOME',
+    description: 'Set to 1 to suppress the first-run / upgrade Welcome card.',
+  },
+  {
     name: 'HM_NO_PATH_CHECK',
     description: 'Set to 1 to skip the check for other hm installs shadowing each other on PATH (TUI startup prompt, stderr warning, and the prompt after hm updates itself).',
   },
@@ -111,9 +135,61 @@ const ENVIRONMENT_SPECS = Object.freeze([
     name: 'HM_BACKUP_DIR',
     description: 'Override the directory used to store hm backup snapshots (defaults to <HM_CONFIG_DIR>/backups).',
   },
+  {
+    name: 'HM_BACKUP_PASSPHRASE',
+    description: 'Passphrase used to derive the encryption key for scrypt-encrypted offsite backup remotes (overridden by --passphrase-file).',
+  },
+  {
+    name: 'HM_NO_AUTO_BACKUP',
+    description: 'Set to 1 to skip the non-blocking CLI periodic auto-backup cooldown check for one run.',
+  },
+  {
+    name: 'HM_DOTFILES_DIR',
+    description: 'Default source directory for hm dotfiles when <dir> is omitted.',
+  },
+  {
+    name: 'HM_NO_REMOTE',
+    description: 'Set to 1 as a hard kill-switch disabling all hm remote subcommands and --remote-* flags (overrides config.remoteControlEnabled and HM_REMOTE_CONTROL).',
+  },
+  {
+    name: 'HM_REMOTE_CONTROL',
+    description: 'Set to 1 to enable local IPC remote control when launching the TUI (same as --remote-control; blocked by HM_NO_REMOTE=1 or config.remoteControlEnabled=false).',
+  },
+  {
+    name: 'HM_REMOTE_TOKEN',
+    description: 'Bearer token for hm remote HTTP/LAN clients and headless servers (overridden by --token-file; ignored in --sandbox; scrubbed from child processes).',
+  },
+  {
+    name: 'HM_REMOTE_URL',
+    description: 'Default HTTP(S) target URL for hm remote client commands (overridden by --url, --pid, or --session).',
+  },
+  {
+    name: 'HM_BROWSER_PATH',
+    description: 'Override local Edge, Chrome, or Chromium discovery for PNG screenshots (hm remote screenshot and npm run ux:gallery).',
+  },
+  {
+    name: 'HM_DISABLE_HOST_DISCOVERY',
+    description: 'Set to 1 to skip all host harness discovery and installed-utility scans for sandboxed test runs.',
+  },
+  {
+    name: 'HM_SANDBOX_ROOT',
+    description: 'Confine sandboxed sessions and tests to a temporary root directory; skips host registry, LSP, Node runtime, and PATH probes outside that root.',
+  },
+  {
+    name: 'HM_SANDBOX_PROBES',
+    description: 'With HM_SANDBOX_ROOT set, run real command, global npm, LSP probes, and POSIX PATH fixes strictly inside that root when set to 1.',
+  },
+  {
+    name: 'HM_NO_CACHE',
+    description: 'Set to 1 to disable automatic local cache and auto-SBOM persistence (sbom.cdx.json) for the current run.',
+  },
+  {
+    name: 'HM_REPRO_OVERLAY',
+    description: 'Internal read-only JSON overlay path set by hm repro apply --sandbox --simulate-host to replay captured cross-OS inventory without touching the host.',
+  },
 ]);
 
-const EXIT_STATUS_SPECS = Object.freeze([
+export const EXIT_STATUS_SPECS = Object.freeze([
   { code: '0', description: 'Command completed successfully.' },
   {
     code: '1',
@@ -122,6 +198,10 @@ const EXIT_STATUS_SPECS = Object.freeze([
   {
     code: '2',
     description: 'Invalid CLI usage (unknown option, missing required argument, or invalid argument value).',
+  },
+  {
+    code: '129',
+    description: 'Hung up by SIGHUP (terminal closed or kill -HUP; macOS, Linux, and WSL).',
   },
   { code: '130', description: 'Interrupted by SIGINT (Ctrl+C).' },
   { code: '143', description: 'Terminated by SIGTERM.' },
