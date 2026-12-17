@@ -8,6 +8,7 @@ import {
   TROUBLESHOOT_MCP_SERVER_NAME,
 } from '../troubleshoot-session.js';
 import { buildOriginWorkspaceMaskers } from '../troubleshoot-context.js';
+import { formatTomlString } from '../parsers/toml.js';
 import {
   buildSafeCmdBatchArgs,
   resolveWindowsCmdExe,
@@ -56,9 +57,7 @@ const HM_BIN_PATH = fileURLToPath(new URL('../../bin/hm.js', import.meta.url));
  * @param {string} val
  * @returns {string}
  */
-function tomlQuoteString(val) {
-  return `"${String(val).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
-}
+const tomlQuoteString = (val) => formatTomlString(val);
 
 /**
  * Resolve effective `--allow-write` for one-shot troubleshooting MCP servers.

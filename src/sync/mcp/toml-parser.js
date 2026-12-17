@@ -1,143 +1,22 @@
 // Multiline-string and array-of-tables-aware Codex TOML scanner, value decoder, and MCP parser.
 
-import { parseTomlStringValue } from '../../ecosystem/shared.js';
-import { advanceTomlMultilineState } from '../../toml-scan.js';
+import {
+  advanceTomlMultilineState,
+  decodeTomlMultilineString,
+  decodeTomlMultilineStringAt,
+  formatTomlKey,
+  formatTomlString,
+  parseTomlHeaderLine as parseTomlHeaderLineBase,
+  parseTomlStringValue,
+  readTomlQuotedKey,
+} from '../../parsers/toml.js';
 import { findMcpServerNameProblems, normalizeMcpServerDef } from './normalize.js';
 
 const CODEX_INLINE_SUB_KEYS = new Set(['env', 'http_headers', 'env_http_headers', 'headers']);
 
-/**
- * Read a quoted TOML key segment that starts at `s[i]` (`"` basic or `'` literal) and decode the
- * basic-string escapes (`\u0061`, `\"`, `\\`...), so `["d\u0065mo"]` and `[demo]` name the same server.
- *
- * @param {string} s
- * @param {number} i
- * @returns {{ value: string, next: number, closed: boolean }}
- */
-function readTomlQuotedKey(s, i) {
-  const q = s[i];
-  i++;
-  let value = '';
-  while (i < s.length && s[i] !== q) {
-    if (q === '"' && s[i] === '\\' && i + 1 < s.length) {
-      const next = s[i + 1];
-      const simple = { b: '\b', t: '\t', n: '\n', f: '\f', r: '\r', e: '\x1b', '"': '"', '\\': '\\' }[next];
-      if (simple !== undefined) {
-        value += simple;
-        i += 2;
-        continue;
-      }
-      const hexLen = next === 'u' ? 4 : next === 'U' ? 8 : next === 'x' ? 2 : 0;
-      const hex = s.slice(i + 2, i + 2 + hexLen);
-      const cp = hexLen && hex.length === hexLen && /^[0-9A-Fa-f]+$/.test(hex) ? parseInt(hex, 16) : -1;
-      if (cp >= 0 && cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff)) {
-        value += String.fromCodePoint(cp);
-        i += 2 + hexLen;
-        continue;
-      }
-      value += next;
-      i += 2;
-      continue;
-    }
-    value += s[i++];
-  }
-  const closed = i < s.length && s[i] === q;
-  return { value, next: closed ? i + 1 : i, closed };
-}
+export { formatTomlKey, formatTomlString };
 
-export function formatTomlKey(key) {
-  const s = String(key ?? '');
-  if (/^[A-Za-z0-9_-]+$/.test(s)) return s;
-  return formatTomlString(s);
-}
-
-export function formatTomlString(val) {
-  const s = String(val ?? '');
-  let out = '"';
-  for (let i = 0; i < s.length; i++) {
-    const ch = s[i];
-    const code = s.charCodeAt(i);
-    if (ch === '\\') out += '\\\\';
-    else if (ch === '"') out += '\\"';
-    else if (ch === '\n') out += '\\n';
-    else if (ch === '\r') out += '\\r';
-    else if (ch === '\t') out += '\\t';
-    else if (ch === '\b') out += '\\b';
-    else if (ch === '\f') out += '\\f';
-    else if (code < 0x20 || code === 0x7f) out += `\\u${code.toString(16).padStart(4, '0')}`;
-    else out += ch;
-  }
-  return `${out}"`;
-}
-
-function parseTomlHeaderSegments(headerBody) {
-  const segs = [];
-  let i = 0;
-  const s = headerBody.trim();
-  while (i < s.length) {
-    while (i < s.length && (s[i] === ' ' || s[i] === '\t')) i++;
-    if (i >= s.length) break;
-    if (s[i] === '"' || s[i] === "'") {
-      const read = readTomlQuotedKey(s, i);
-      i = read.next;
-      segs.push(read.value);
-    } else {
-      let tok = '';
-      while (i < s.length && s[i] !== '.' && s[i] !== ' ' && s[i] !== '\t') {
-        tok += s[i++];
-      }
-      if (tok) segs.push(tok);
-    }
-    while (i < s.length && (s[i] === ' ' || s[i] === '\t')) i++;
-    if (s[i] === '.') i++;
-  }
-  return segs;
-}
-
-/**
- * Parse a TOML `[table]` or `[[array.of.tables]]` header line (must only be called outside multiline strings).
- *
- * @param {string} line
- * @returns {{ isArrayTable: boolean, segments: string[] } | null}
- */
-function parseTomlHeaderLine(line) {
-  const trimmed = line.trim();
-  if (!trimmed.startsWith('[')) return null;
-  const isArrayTable = trimmed.startsWith('[[');
-  const openLen = isArrayTable ? 2 : 1;
-  let inQuote = '';
-  let closeIdx = -1;
-
-  for (let i = openLen; i < trimmed.length; i++) {
-    const ch = trimmed[i];
-    if (inQuote) {
-      if (inQuote === '"' && ch === '\\') {
-        i++;
-        continue;
-      }
-      if (ch === inQuote) inQuote = '';
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      inQuote = ch;
-      continue;
-    }
-    if (isArrayTable) {
-      if (ch === ']' && trimmed[i + 1] === ']') {
-        closeIdx = i;
-        break;
-      }
-    } else if (ch === ']') {
-      closeIdx = i;
-      break;
-    }
-  }
-  if (closeIdx === -1) return null;
-  const trailing = trimmed.slice(closeIdx + openLen).trim();
-  if (trailing && !trailing.startsWith('#')) return null;
-  const segments = parseTomlHeaderSegments(trimmed.slice(openLen, closeIdx));
-  return segments.length > 0 ? { isArrayTable, segments } : null;
-}
+const parseTomlHeaderLine = (line) => parseTomlHeaderLineBase(line, { tolerantHeader: true });
 
 /**
  * Structurally scan a TOML document into ordered sections, tracking multiline strings (`"""`/`'''`)
@@ -433,78 +312,6 @@ function parseTomlInlineStringTable(text) {
     else out[kv.key] = val;
   }
   return { table: out, bad };
-}
-
-/**
- * Decode a complete TOML multiline string (`"""..."""` basic or `'''...'''` literal). `text` starts at
- * the opening delimiter and holds the whole value. Returns `null` for an unterminated string, an
- * unknown escape, or trailing non-comment text.
- *
- * @param {string} text
- * @returns {string | null}
- */
-function decodeTomlMultilineString(text) {
-  const read = decodeTomlMultilineStringAt(text, 0);
-  if (!read) return null;
-  const rest = text.slice(read.end).trim();
-  return rest && !rest.startsWith('#') ? null : read.value;
-}
-
-/**
- * Decode the TOML multiline string whose opening delimiter is at `text[start]`. `end` is the index
- * after the closing delimiter. Returns `null` for an unterminated string or an unknown escape.
- *
- * @param {string} text
- * @param {number} start
- * @returns {{ value: string, end: number } | null}
- */
-function decodeTomlMultilineStringAt(text, start) {
-  const delim = text.slice(start, start + 3);
-  if (delim !== '"""' && delim !== "'''") return null;
-  const q = delim[0];
-  const lineEndRe = /[ \t]*\n/y;
-  let i = start + 3;
-  if (text[i] === '\n') i++;
-  let out = '';
-  while (i < text.length) {
-    const ch = text[i];
-    if (q === '"' && ch === '\\') {
-      const next = text[i + 1];
-      if (next === undefined) return null;
-      // A backslash at the end of a line trims the newline and all following whitespace.
-      lineEndRe.lastIndex = i + 1;
-      const lineEnd = lineEndRe.exec(text);
-      if (lineEnd) {
-        i += 1 + lineEnd[0].length;
-        while (i < text.length && (text[i] === ' ' || text[i] === '\t' || text[i] === '\n')) i++;
-        continue;
-      }
-      const simple = { b: '\b', t: '\t', n: '\n', f: '\f', r: '\r', e: '\x1b', '"': '"', '\\': '\\' }[next];
-      if (simple !== undefined) {
-        out += simple;
-        i += 2;
-        continue;
-      }
-      const hexLen = next === 'u' ? 4 : next === 'U' ? 8 : next === 'x' ? 2 : 0;
-      const hex = text.slice(i + 2, i + 2 + hexLen);
-      if (!hexLen || hex.length !== hexLen || !/^[0-9A-Fa-f]+$/.test(hex)) return null;
-      const cp = parseInt(hex, 16);
-      if (cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) return null;
-      out += String.fromCodePoint(cp);
-      i += 2 + hexLen;
-      continue;
-    }
-    if (text.startsWith(delim, i)) {
-      // Up to two quotes directly before the closing delimiter belong to the string content.
-      let extra = 0;
-      while (extra < 2 && text[i + 3 + extra] === q) extra++;
-      out += q.repeat(extra);
-      return { value: out, end: i + 3 + extra };
-    }
-    out += ch;
-    i++;
-  }
-  return null;
 }
 
 /**

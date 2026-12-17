@@ -1,7 +1,9 @@
 // SKILL.md YAML frontmatter parser shared by the skill inventory (`skills.js`) and the
 // progressive-disclosure measurement (`skill-tiers.js`).
 
-import { sanitizeDisplayUrl, stripYamlScalar } from './shared.js';
+import { sanitizeDisplayUrl } from './shared.js';
+import { splitFrontmatter } from '../parsers/frontmatter.js';
+import { stripYamlScalar } from '../parsers/yaml.js';
 import { redactSensitiveOutput } from '../redaction.js';
 
 // Strip complete ANSI/C1/C0/bidi/Tag controls while preserving credential boundaries and redacting
@@ -48,17 +50,9 @@ export function parseSkillFrontmatter(text, fallbackName = 'unknown', { sanitize
     source: null,
   };
   if (typeof text !== 'string' || !text) return result;
-  const lines = text.split(/\r?\n/);
-  if (lines.length < 3 || lines[0].trim() !== '---') return result;
-
-  let endIdx = -1;
-  for (let i = 1; i < lines.length; i++) {
-    if (lines[i].trim() === '---') {
-      endIdx = i;
-      break;
-    }
-  }
-  if (endIdx === -1) return result;
+  const parts = splitFrontmatter(text, { allowEllipsisClose: false, allowLeadingIndent: true });
+  if (!parts.hasFrontmatter || parts.unclosed || parts.closeIdx + 1 + parts.bodyLines.length < 3) return result;
+  const lines = parts.fmLines;
 
   let inMetadata = false;
   let metadataIndent = 0;
@@ -66,7 +60,7 @@ export function parseSkillFrontmatter(text, fallbackName = 'unknown', { sanitize
   let descBlockIndent = 0;
   const descLines = [];
 
-  for (let i = 1; i < endIdx; i++) {
+  for (let i = 0; i < lines.length; i++) {
     const raw = lines[i];
     const trimmed = raw.trim();
     const indent = raw.length - raw.trimStart().length;

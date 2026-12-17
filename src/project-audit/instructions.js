@@ -8,8 +8,8 @@ import {
   collectBoundedRuleDirFiles,
   countRuleLines,
   extractMarkdownAtImports,
-  parseMdcFrontmatter,
 } from '../ecosystem/rules.js';
+import { parseMdcFrontmatter } from '../parsers/frontmatter.js';
 import { buildDeprecatedCursorrulesItems, buildDuplicateParagraphItems } from '../doctor/duplicate-paragraph.js';
 import { startupBudgetFindings } from '../doctor/skill-budget.js';
 import { collectWorkspaceSkills } from '../ecosystem/skill-tiers.js';

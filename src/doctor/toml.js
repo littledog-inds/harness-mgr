@@ -1,5 +1,14 @@
 // Doctor submodule: toml.js
 
+import {
+  findUnquotedChar,
+  parseTomlKeySegments,
+  splitTomlAssignment,
+  stripTomlLineComment,
+} from '../parsers/toml.js';
+
+export { findUnquotedChar, parseTomlKeySegments, splitTomlAssignment, stripTomlLineComment };
+
 const TOML_WIN_PATH_HINT =
   "Use forward slashes (C:/...) or a TOML literal single-quoted string ('C:\\...').";
 const TOML_WIN_DRIVE_PREFIX_RE = /[A-Za-z]:\\/;
@@ -317,54 +326,6 @@ export function validateTomlSyntax(text) {
     : { valid: true, errorLine: null, errorMessage: null };
 }
 
-export function findUnquotedChar(str, target) {
-  let quote = null;
-  for (let i = 0; i < str.length; i++) {
-    const ch = str[i];
-    if (quote) {
-      if (quote === '"' && ch === '\\' && i + 1 < str.length) {
-        i++;
-        continue;
-      }
-      if (ch === quote) quote = null;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      continue;
-    }
-    if (ch === '#') return -1;
-    if (ch === target) return i;
-  }
-  return quote ? -2 : -1;
-}
-
-export function stripTomlLineComment(line) {
-  let quote = null;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    if (quote) {
-      if (quote === '"' && ch === '\\' && i + 1 < line.length) {
-        i++;
-        continue;
-      }
-      if (ch === quote) quote = null;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      continue;
-    }
-    if (ch === '#') {
-      return { ok: true, text: line.slice(0, i) };
-    }
-  }
-  if (quote) {
-    return { ok: false, errorMessage: 'Unterminated string literal' };
-  }
-  return { ok: true, text: line };
-}
-
 const TOML_BARE_SCALAR_PATTERNS = [
   /^(?:true|false)$/,
   /^[+-]?(?:0|[1-9](?:_?[0-9])*)$/,
@@ -638,81 +599,4 @@ function scanTomlValueFragment(str, lineNum, bracketStack, opts = {}) {
     if (top && (top.ch === '{' || top.ch === '[')) top.expect = 'comma';
   }
   return { ok: true, openedMultiline: null };
-}
-
-export function parseTomlKeySegments(rawKey) {
-  if (typeof rawKey !== 'string') return null;
-  const s = rawKey.trim();
-  if (!s) return null;
-  const segs = [];
-  let i = 0;
-  while (i < s.length) {
-    while (i < s.length && (s[i] === ' ' || s[i] === '\t')) i++;
-    if (i >= s.length) return null;
-    if (s[i] === '"') {
-      i++;
-      let val = '';
-      let closed = false;
-      while (i < s.length) {
-        if (s[i] === '\\' && i + 1 < s.length) {
-          val += s[i + 1];
-          i += 2;
-          continue;
-        }
-        if (s[i] === '"') {
-          closed = true;
-          i++;
-          break;
-        }
-        val += s[i++];
-      }
-      if (!closed) return null;
-      segs.push(val);
-    } else if (s[i] === "'") {
-      i++;
-      const start = i;
-      while (i < s.length && s[i] !== "'") i++;
-      if (i >= s.length) return null;
-      segs.push(s.slice(start, i));
-      i++;
-    } else {
-      const start = i;
-      while (i < s.length && /[A-Za-z0-9_-]/.test(s[i])) i++;
-      if (i === start) return null;
-      segs.push(s.slice(start, i));
-    }
-    while (i < s.length && (s[i] === ' ' || s[i] === '\t')) i++;
-    if (i < s.length) {
-      if (s[i] !== '.') return null;
-      i++;
-      if (i >= s.length) return null;
-    }
-  }
-  return segs.length > 0 ? segs : null;
-}
-
-export function splitTomlAssignment(cleanLine) {
-  let inQuote = null;
-  for (let i = 0; i < cleanLine.length; i++) {
-    const ch = cleanLine[i];
-    if (inQuote) {
-      if (inQuote === '"' && ch === '\\' && i + 1 < cleanLine.length) {
-        i++;
-        continue;
-      }
-      if (ch === inQuote) inQuote = null;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      inQuote = ch;
-      continue;
-    }
-    if (ch === '=') {
-      return {
-        keyPart: cleanLine.slice(0, i).trim(),
-        valPart: cleanLine.slice(i + 1).trim(),
-      };
-    }
-  }
-  return null;
 }

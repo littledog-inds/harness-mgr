@@ -12,62 +12,12 @@ import {
   readEcosystemFileBoundedSafe,
   redactHookDisplayText,
   statSafe,
-  stripYamlScalar,
 } from './shared.js';
+import { readYamlBlockScalar, stripYamlScalar } from '../parsers/yaml.js';
 
 const YAML_KEY_RE = /^([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(.*)$/;
 // Literal (`|`) or folded (`>`) block scalar header, with optional chomping/indent indicators.
 const BLOCK_SCALAR_RE = /^([|>])[-+0-9]*\s*(?:#.*)?$/;
-
-function indentOf(line) {
-  return line.length - line.trimStart().length;
-}
-
-/**
- * Read the indented body of a block scalar whose header is on line `start`.
- *
- * @returns {{ text: string, last: number }} `last` is the index of the final consumed line
- */
-function readBlockScalar(lines, start, keyIndent, style) {
-  const parts = [];
-  let bodyIndent = null;
-  let j = start + 1;
-  for (; j < lines.length; j++) {
-    const line = lines[j];
-    if (!line.trim()) {
-      parts.push('');
-      continue;
-    }
-    const ind = indentOf(line);
-    if (ind <= keyIndent) break;
-    if (bodyIndent === null) bodyIndent = ind;
-    parts.push(line.slice(Math.min(bodyIndent, ind)));
-  }
-  while (parts.length && parts[parts.length - 1] === '') parts.pop();
-  return { text: style === '|' ? parts.join('\n') : foldYamlLines(parts), last: j - 1 };
-}
-
-/**
- * YAML folding between two non-empty lines: one line break becomes a space and each blank
- * line is one newline. Next to a more-indented line, every line break is kept.
- */
-function foldYamlLines(parts) {
-  let out = '';
-  let prev = null;
-  let blanks = 0;
-  for (const line of parts) {
-    if (line === '') {
-      blanks++;
-      continue;
-    }
-    if (prev === null) out = line;
-    else if (/^\s/.test(line) || /^\s/.test(prev)) out += '\n'.repeat(blanks + 1) + line;
-    else out += blanks ? '\n'.repeat(blanks) + line : ` ${line}`;
-    prev = line;
-    blanks = 0;
-  }
-  return out.trim();
-}
 
 /**
  * Apply one `key: value` line (or a block scalar that starts there) to `hook`.
@@ -79,7 +29,7 @@ function applyHermesHookLine(hook, text, lines, i, keyIndent) {
   if (!m) return i;
   const block = m[2].trim().match(BLOCK_SCALAR_RE);
   if (block) {
-    const { text: body, last } = readBlockScalar(lines, i, keyIndent, block[1]);
+    const { text: body, last } = readYamlBlockScalar(lines, i, keyIndent, block[1]);
     setHermesHookProp(hook, m[1], body);
     return last;
   }

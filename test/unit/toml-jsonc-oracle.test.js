@@ -301,10 +301,10 @@ test('#649 TOML/JSONC scanners have one definition and every call site shares it
   };
   walk(SRC_DIR);
   assert.deepEqual(found.sort(), [
-    'jsonc.js:parseJsoncSafe',
-    'jsonc.js:parseJsoncWithSpans',
-    'jsonc.js:stripJsoncComments',
-    'toml-scan.js:advanceTomlMultilineState',
+    'parsers/jsonc.js:parseJsoncSafe',
+    'parsers/jsonc.js:parseJsoncWithSpans',
+    'parsers/jsonc.js:stripJsoncComments',
+    'parsers/toml.js:advanceTomlMultilineState',
   ]);
 });
 

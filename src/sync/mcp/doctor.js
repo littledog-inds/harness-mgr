@@ -4,13 +4,12 @@ import { isOpenCodeV2, mcpMap } from '../../opencode-mcp.js';
 import { readOpenCodeLayer } from '../opencode-layer.js';
 import path from 'node:path';
 import { jsonDeepEqual } from '../../json-equal.js';
-import { parseUniqueJsoncWithSpans } from '../../jsonc.js';
+import { parseJsoncSafe, parseUniqueJsoncWithSpans } from '../../parsers/jsonc.js';
 import {
   assertSafeProjectPath,
   isSameFilePath,
   readFileUtf8Safe,
 } from '../drift-store.js';
-import { parseJsoncSafe } from '../../ecosystem/shared.js';
 import { lstatSafe } from '../../fs-safe.js';
 import { MCP_SYNC_TARGETS, projectMcpTarget, resolveCanonicalMcpSourcePath } from './targets.js';
 import { inspectMcpServerForSecrets } from './secrets.js';

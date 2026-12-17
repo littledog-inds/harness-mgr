@@ -1,23 +1,6 @@
 // Doctor submodule: yaml.js
 
-function scanYamlQuotedUntilClose(str, quote, startIdx = 0) {
-  let i = startIdx;
-  while (i < str.length) {
-    if (quote === '"' && str[i] === '\\') {
-      i += i + 1 < str.length ? 2 : 1;
-      continue;
-    }
-    if (quote === "'" && str[i] === "'" && str[i + 1] === "'") {
-      i += 2;
-      continue;
-    }
-    if (str[i] === quote) {
-      return { closed: true, endIdx: i + 1 };
-    }
-    i++;
-  }
-  return { closed: false, endIdx: str.length };
-}
+import { findYamlMappingColon, scanYamlQuotedUntilClose } from '../parsers/yaml.js';
 
 function checkYamlQuotedScalar(fragment, lineNum) {
   const s = fragment.trim();
@@ -82,34 +65,6 @@ function scanYamlFlow(fragment, lineNum, flowStack) {
     return { ok: false, errorLine: lineNum, errorMessage: 'Unterminated quoted string' };
   }
   return { ok: true, openedQuote: null };
-}
-
-function findYamlMappingColon(str) {
-  let quote = null;
-  for (let i = 0; i < str.length; i++) {
-    const ch = str[i];
-    if (quote) {
-      if (quote === '"' && ch === '\\' && i + 1 < str.length) {
-        i++;
-        continue;
-      }
-      if (quote === "'" && ch === "'" && str[i + 1] === "'") {
-        i += 2;
-        continue;
-      }
-      if (ch === quote) quote = null;
-      continue;
-    }
-    if ((ch === '"' || ch === "'") && i === 0) {
-      quote = ch;
-      continue;
-    }
-    if (ch === '#' && (i === 0 || /\s/.test(str[i - 1]))) return -1;
-    if (ch === ':' && (i + 1 === str.length || /\s/.test(str[i + 1]))) {
-      return i;
-    }
-  }
-  return quote ? -2 : -1;
 }
 
 const YAML_BLOCK_SCALAR_RE = /^[|>](?:[+-]\d?|\d[+-]?)?(?:\s+#.*)?$/;
