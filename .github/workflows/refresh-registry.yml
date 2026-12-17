@@ -3,7 +3,18 @@ name: Refresh Registry
 on:
   schedule:
     - cron: '19 6 * * 1'
+    - cron: '27 */6 * * *'
   workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Refresh mode (all, feeds, catalog)'
+        required: false
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - feeds
+          - catalog
 
 permissions:
   contents: read
@@ -39,13 +50,41 @@ jobs:
         with:
           node-version: '26'
 
-      - name: Refresh catalog star counts and discover candidates
+      - name: Refresh catalog star counts, discover candidates, and discovery feeds
+        id: refresh
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_SCHEDULE: ${{ github.event.schedule }}
+          DISPATCH_MODE: ${{ inputs.mode || 'all' }}
         run: |
           set -euo pipefail
           CANDIDATES_MD="${RUNNER_TEMP}/discover-candidates.md"
-          node scripts/discover-radar.mjs --refresh-stars --discover-candidates --pr-summary "$CANDIDATES_MD"
+          if { [ "$EVENT_NAME" = "schedule" ] && [ "$EVENT_SCHEDULE" = "27 */6 * * *" ]; } || { [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$DISPATCH_MODE" = "feeds" ]; }; then
+            {
+              echo "mode=feeds"
+              echo "branch=chore/refresh-feeds"
+              echo "pr_title=chore(discover): refresh discovery feed snapshots"
+            } >> "$GITHUB_OUTPUT"
+            node scripts/discover-radar.mjs --refresh-feeds --pr-summary "$CANDIDATES_MD"
+          elif { [ "$EVENT_NAME" = "schedule" ] && [ "$EVENT_SCHEDULE" = "19 6 * * 1" ]; } || { [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$DISPATCH_MODE" = "catalog" ]; }; then
+            {
+              echo "mode=catalog"
+              echo "branch=chore/refresh-registry"
+              echo "pr_title=chore(catalog): weekly registry refresh & radar"
+            } >> "$GITHUB_OUTPUT"
+            node scripts/discover-radar.mjs --refresh-stars --discover-candidates --pr-summary "$CANDIDATES_MD"
+          else
+            {
+              echo "mode=all"
+              echo "branch=chore/refresh-registry"
+              echo "pr_title=chore(catalog): weekly registry refresh & radar"
+            } >> "$GITHUB_OUTPUT"
+            node scripts/discover-radar.mjs --refresh-stars --discover-candidates --refresh-feeds --pr-summary "$CANDIDATES_MD"
+          fi
+
+      - name: Validate discovery feed snapshots
+        run: node scripts/discover-radar.mjs --validate-feeds
 
       - name: Run lint checks
         run: npm run lint
@@ -72,18 +111,26 @@ jobs:
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           CODEX_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          REFRESH_MODE: ${{ steps.refresh.outputs.mode || 'all' }}
         run: |
           set -euo pipefail
+          TARGET_PATHS=()
+          if [ "$REFRESH_MODE" != "feeds" ]; then
+            TARGET_PATHS+=(catalog/registry.json catalog/history.json)
+          fi
+          if [ "$REFRESH_MODE" != "catalog" ]; then
+            TARGET_PATHS+=(feeds)
+          fi
 
-          if [ -z "$(git status --porcelain -- catalog/registry.json catalog/history.json)" ]; then
-            echo "[codex-review] No catalog changes detected; skipping review."
-            echo "status=skipped (no catalog changes)" >> "$GITHUB_OUTPUT"
+          if [ -z "$(git status --porcelain -- "${TARGET_PATHS[@]}")" ]; then
+            echo "[codex-review] No catalog or feed changes detected; skipping review."
+            echo "status=skipped (no catalog or feed changes)" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
           CODEX_HOME="$(mktemp -d)"
           export CODEX_HOME
-          trap 'git reset --quiet HEAD -- catalog/registry.json catalog/history.json 2>/dev/null || true; rm -rf "$CODEX_HOME"' EXIT
+          trap 'git reset --quiet HEAD -- catalog/registry.json catalog/history.json feeds 2>/dev/null || true; rm -rf "$CODEX_HOME"' EXIT
 
           # Install Codex CLI outside the workspace so scripts/adversarial-review.mjs resolves a trusted binary outside CWD.
           CODEX_DIR="${RUNNER_TEMP}/hm-codex"
@@ -93,15 +140,15 @@ jobs:
           export PATH="${CODEX_DIR}/node_modules/.bin:${PATH}"
           printenv OPENAI_API_KEY | codex login --with-api-key >/dev/null
 
-          # Stage changed catalog files so `--pre-commit` enforces VERDICT: PASS / VERDICT: BLOCK
+          # Stage changed catalog/feed files so `--pre-commit` enforces VERDICT: PASS / VERDICT: BLOCK
           # (failing the job on CRITICAL/HIGH findings), then unstage cleanly for the PR step.
-          for catalog_file in catalog/registry.json catalog/history.json; do
-            if [ -e "$catalog_file" ]; then
-              git add -- "$catalog_file"
+          for target_path in "${TARGET_PATHS[@]}"; do
+            if [ -e "$target_path" ]; then
+              git add -- "$target_path"
             fi
           done
-          node scripts/adversarial-review.mjs --pre-commit --focus "Automated Discover Radar refresh: verify only star counts, deltas, metadata, updatedAt in catalog/registry.json and snapshots in catalog/history.json changed cleanly."
-          git reset --quiet HEAD -- catalog/registry.json catalog/history.json
+          node scripts/adversarial-review.mjs --pre-commit --focus "Automated Discover Radar refresh: verify only star counts, deltas, metadata, updatedAt in catalog/registry.json, snapshots in catalog/history.json, and sanitized feed snapshots in feeds/*.json changed cleanly."
+          git reset --quiet HEAD -- "${TARGET_PATHS[@]}"
           echo "status=passed (Codex CLI adversarial review)" >> "$GITHUB_OUTPUT"
 
       - name: Open or update pull request
@@ -109,12 +156,22 @@ jobs:
           GH_TOKEN: ${{ secrets.REFRESH_PR_TOKEN || secrets.GITHUB_TOKEN }}
           HAS_REFRESH_PR_TOKEN: ${{ secrets.REFRESH_PR_TOKEN != '' }}
           CODEX_REVIEW_STATUS: ${{ steps.codex_review.outputs.status || 'skipped (OPENAI_API_KEY not configured)' }}
+          REFRESH_MODE: ${{ steps.refresh.outputs.mode || 'all' }}
+          REFRESH_BRANCH: ${{ steps.refresh.outputs.branch || 'chore/refresh-registry' }}
+          REFRESH_PR_TITLE: "${{ steps.refresh.outputs.pr_title || 'chore(catalog): weekly registry refresh & radar' }}"
         run: |
           set -euo pipefail
           CANDIDATES_MD="${RUNNER_TEMP}/discover-candidates.md"
+          TARGET_PATHS=()
+          if [ "$REFRESH_MODE" != "feeds" ]; then
+            TARGET_PATHS+=(catalog/registry.json catalog/history.json)
+          fi
+          if [ "$REFRESH_MODE" != "catalog" ]; then
+            TARGET_PATHS+=(feeds)
+          fi
 
-          if [ -z "$(git status --porcelain -- catalog/registry.json catalog/history.json)" ]; then
-            echo "No catalog changes detected; skipping PR."
+          if [ -z "$(git status --porcelain -- "${TARGET_PATHS[@]}")" ]; then
+            echo "No catalog or feed changes detected; skipping PR."
             exit 0
           fi
 
@@ -132,7 +189,7 @@ jobs:
           # via gh's credential helper so credentials are never written to .git/config or argv.
           gh auth setup-git --hostname github.com --force
 
-          BRANCH="chore/refresh-registry"
+          BRANCH="${REFRESH_BRANCH}"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
@@ -172,12 +229,12 @@ jobs:
           fi
 
           git checkout -B "$BRANCH"
-          for catalog_file in catalog/registry.json catalog/history.json; do
-            if [ -e "$catalog_file" ]; then
-              git add -- "$catalog_file"
+          for target_path in "${TARGET_PATHS[@]}"; do
+            if [ -e "$target_path" ]; then
+              git add -- "$target_path"
             fi
           done
-          SKIP_CODEX_REVIEW=1 git commit -m "chore(catalog): refresh registry star counts and radar history"
+          SKIP_CODEX_REVIEW=1 git commit -m "${REFRESH_PR_TITLE}"
           COMMIT_SHA="$(git rev-parse HEAD)"
           git push --force origin "HEAD:refs/heads/$BRANCH"
 
@@ -190,11 +247,11 @@ jobs:
 
           # shellcheck disable=SC2016 # single quotes are intentional: the text must not expand
           PR_BODY="$(printf '%s\n' \
-            'Automated weekly Discover Radar refresh for `catalog/registry.json` and `catalog/history.json`.' \
+            'Automated Discover Radar refresh for `catalog/registry.json`, `catalog/history.json`, and `feeds/*.json`.' \
             '' \
-            '- Refreshed live GitHub `stargazers_count`, `lastPushedAt`, `archived`, and 7d/30d star deltas' \
-            '- Updated rolling catalog star snapshots in `catalog/history.json`' \
-            '- Validated via `validateRegistryPayload()`, `npm run lint`, `npm test`, and Gitleaks (`gitleaks dir` + `.githooks/pre-commit`)' \
+            '- Refreshed live GitHub `stargazers_count`, `lastPushedAt`, `archived`, and 7d/30d star deltas (weekly/full mode)' \
+            '- Updated rolling catalog star snapshots in `catalog/history.json` and multi-source discovery feed snapshots in `feeds/*.json` (6h cadence)' \
+            '- Validated via `validateRegistryPayload()`, `validateFeedPayload()`, `npm run lint`, `npm test`, and Gitleaks (`gitleaks dir` + `.githooks/pre-commit`)' \
             "- Optional Codex adversarial review: ${CODEX_REVIEW_STATUS}" \
             "${MERGE_NOTE}")"
 
@@ -212,9 +269,9 @@ jobs:
             PR_URL="$(gh pr create \
               --base main \
               --head "$BRANCH" \
-              --title "chore(catalog): weekly registry refresh & radar" \
+              --title "${REFRESH_PR_TITLE}" \
               --body "$PR_BODY")"
-            echo "Created registry refresh PR: $PR_URL"
+            echo "Created refresh PR: $PR_URL"
           fi
 
           if [ "${AUTO_MERGE_ALLOWED}" = "true" ]; then

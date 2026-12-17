@@ -47,6 +47,12 @@ Outbound HTTP(S) requests, proxy/NO_PROXY routing, remote registry fetches, and 
 | `refreshErrorStatuses` | Queries GitHub issue status for linked error-journal records through gh (shell: false) and caches the result in errors.jsonl; makes no request in offline mode. |
 | `uploadErrorBatch` | Creates GitHub issues for redacted error-journal records via gh issue create (shell: false, body over stdin), searches open issues by fingerprint first, and records each issue number in errors.jsonl immediately. |
 
+### [`src/feed-schema.js`](../src/feed-schema.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `validateFeedPayload` | Validates untrusted discovery feed JSON payloads against the versioned Feed JSON schema, HTTPS host allowlist, 256 KiB byte cap, ANSI/control-char restrictions, and secret/injection guards. |
+
 ### [`src/net.js`](../src/net.js)
 
 | Symbol | Boundary |
