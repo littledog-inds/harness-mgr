@@ -81,6 +81,39 @@ export function truncatePathMiddle(value, width) {
   return prefix + tail;
 }
 
+const MUTATION_FORBIDDEN_RE = /^MUTATION_FORBIDDEN:\s*remote input cannot\s+(.+?)(?:\.\s+Do it at the local keyboard.*)?\.?$/i;
+const MUTATION_FORBIDDEN_GENERIC_RE = /^MUTATION_FORBIDDEN:\s*(.+)$/i;
+
+/**
+ * Rewrite internal `MUTATION_FORBIDDEN:` codes into plain user-facing copy for the footer bar.
+ * @param {string} rawText
+ * @returns {string}
+ */
+export function formatFooterNoticeText(rawText) {
+  const text = String(rawText ?? '').trim();
+  if (!text) return '';
+  const m = MUTATION_FORBIDDEN_RE.exec(text);
+  if (m) {
+    return `Read-only remote session: cannot ${m[1].trim()}. Use local keyboard or --remote-allow-mutations.`;
+  }
+  const g = MUTATION_FORBIDDEN_GENERIC_RE.exec(text);
+  if (g) {
+    return `Read-only remote session: ${g[1].trim()}`;
+  }
+  return text;
+}
+
+/**
+ * Return true when `toast` should be suppressed because `notice` already owns the footer exclusively.
+ * @param {{ level?: string, text?: string } | null | undefined} toast
+ * @param {{ level?: string, text?: string } | null | undefined} notice
+ * @returns {boolean}
+ */
+export function isToastSuppressedByNotice(toast, notice) {
+  if (!notice?.text || !toast?.text) return false;
+  return toast.level === 'warn' || toast.level === 'error' || toast.text === notice.text;
+}
+
 /**
  * Render the single-row footer notice bar (`NOTE:` / `ERROR:` / success / info).
  * Shows a concise `!` report shortcut (`! N error(s)` or `! report`) alongside
@@ -130,6 +163,7 @@ export function renderFooterNotice(n, width, { dismissible = true, unfiledErrors
   }
 
   const maxMsgW = Math.max(12, safeW - badgeW - dismissW - visibleLength(reportHint) - 3);
-  const line = ' ' + badge + ' ' + truncateVisible(msgCol(sanitizeText(n?.text ?? '')), maxMsgW) + reportHint + logHint + dismiss;
+  const displayText = formatFooterNoticeText(n?.text ?? '');
+  const line = ' ' + badge + ' ' + truncateVisible(msgCol(sanitizeText(displayText)), maxMsgW) + reportHint + logHint + dismiss;
   return truncateVisible(line, safeW);
 }

@@ -5,6 +5,7 @@ import { asciiVerbatim, c, theme, BOX, getIconMode, getUiGlyphs, renderBox, sani
 import { normalizeFsPath } from '../platform.js';
 import { redactDoctorHomePath } from '../doctor-tier3.js';
 import { rankSkillCopyRecords, skillScopeId } from '../skill-drift.js';
+import { buildModalFooter } from './primitives.js';
 
 export const SKILL_DRIFT_OPTIONS = Object.freeze([
   Object.freeze({ id: 'link', key: 'l', label: 'Link to canonical' }),
@@ -122,7 +123,7 @@ export function buildSkillDriftModal(sm, totalW, totalH, meta = null) {
     const label = i === sm?.selected ? c.bold(theme.text(opt.label)) : theme.subtle(opt.label);
     content.push(truncateVisible(` ${marker} ${theme.keyCap(opt.key)} ${label}`, innerW));
   });
-  content.push(truncateVisible(` ${theme.keyCap(g.arrowsUD)} ${theme.subtle('select')} ${theme.keyCap('Enter')} ${theme.subtle('run')}`, innerW));
+  content.push(buildModalFooter([` ${theme.keyCap(g.arrowsUD)} ${theme.subtle('select')}  ${theme.keyCap('Enter')} ${theme.subtle('run')}`], innerW));
 
   const lines = renderBox({
     // Room for ` PgUp/PgDn ` plus the border dashes and corner, so neither clips at 60x18 (#690).

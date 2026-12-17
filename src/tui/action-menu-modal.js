@@ -11,6 +11,7 @@ import {
   icons,
 } from '../ansi.js';
 import { normalizeAsciiChrome } from './ascii-chrome.js';
+import { buildModalFooter } from './primitives.js';
 import { getActionMenuEntries, getActionMenuRows, hasMoreOptions, MORE_OPTIONS_LABEL } from './action-menu-model.js';
 
 /** Digit shortcuts stop at 9: rows past it get no `[10]` label they could never reach. */
@@ -46,12 +47,12 @@ function buildFooterCandidates(assembled, inMore, withMore, numRange, g) {
     ? `${theme.keyCap('Esc')}/${theme.keyCap(g.arrowL)} ${theme.subtle('Back')}`
     : `${theme.keyCap('Esc')} ${theme.subtle('Cancel')}`;
   const exitShort = inMore ? `${theme.keyCap('Esc')} ${theme.subtle('Back')}` : `${theme.keyCap('Esc')} ${theme.subtle('Cancel')}`;
-  const more = assembled && withMore && !inMore ? ` ${theme.keyCap('m')} ${theme.subtle('More')}` : '';
+  const more = assembled && withMore && !inMore ? `  ${theme.keyCap('m')} ${theme.subtle('More')}` : '';
   return [
-    ` ${arrows} / ${nums} ${theme.subtle('select')} ${run}${more} ${exit}`,
-    ` ${arrows}/${nums} ${theme.subtle('pick')} ${run}${more} ${exit}`,
-    ` ${arrows} ${run}${more} ${exitShort}`,
-    ` ${arrows} ${run} ${exitShort}`,
+    ` ${arrows} / ${nums} ${theme.subtle('select')}  ${run}${more}  ${exit}`,
+    ` ${arrows}/${nums} ${theme.subtle('pick')}  ${run}${more}  ${exit}`,
+    ` ${arrows} ${run}${more}  ${exitShort}`,
+    ` ${arrows} ${run}  ${exitShort}`,
   ];
 }
 
@@ -135,9 +136,7 @@ export function buildActionMenuModal(menu, totalW, totalH = null, meta = null) {
   const maxNumKey = Math.min(MAX_DIGIT_KEYS, Math.max(1, entries.length));
   const numRange = maxNumKey > 1 ? `1-${maxNumKey}` : '1';
   const footerCandidates = buildFooterCandidates(assembled, inMore, hasMoreOptions(menu), numRange, g);
-  const footerLine =
-    footerCandidates.find((cand) => visibleLength(cand) <= innerW) || footerCandidates[footerCandidates.length - 1];
-  content.push(truncateVisible(footerLine, innerW));
+  content.push(buildModalFooter(footerCandidates, innerW));
   content.push('');
 
   if (meta && typeof meta === 'object') {

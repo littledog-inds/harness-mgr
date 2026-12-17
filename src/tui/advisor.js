@@ -23,6 +23,7 @@ import {
 } from '../advisor.js';
 import { buildAdvisorGuidanceTuiLines } from '../advisor-guidance.js';
 import { isDownKey, isEnterKey, isLeftKey, isRightKey, isUpKey } from './input.js';
+import { buildModalFooter } from './primitives.js';
 
 function clipLine(str, maxWidth, isAscii) {
   if (maxWidth <= 0) return '';
@@ -32,10 +33,7 @@ function clipLine(str, maxWidth, isAscii) {
 }
 
 function fitVariant(variants, maxWidth, isAscii) {
-  for (const variant of variants) {
-    if (visibleLength(variant) <= maxWidth) return variant;
-  }
-  return clipLine(variants[variants.length - 1], maxWidth, isAscii);
+  return buildModalFooter(variants, maxWidth, (line, width) => clipLine(line, width, isAscii));
 }
 
 function safeProse(text, isAscii) {

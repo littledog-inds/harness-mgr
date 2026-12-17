@@ -494,7 +494,6 @@ export function buildEcosystemInspectorPanel(state, selectedItem, width, height,
   const innerH = Math.max(1, h - 2);
   const boxTitle = isPopup ? c.bold(theme.accent('Item Details')) : theme.subtle('Inspector');
   const sep = ' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2)));
-  const popupFooterLine = buildDetailPopupFooter(innerW);
 
   const content = [];
   if (!selectedItem) {
@@ -504,7 +503,7 @@ export function buildEcosystemInspectorPanel(state, selectedItem, width, height,
       const bodyH = Math.max(1, innerH - 2);
       const sliced = content.slice(0, bodyH);
       while (sliced.length < bodyH) sliced.push('');
-      sliced.push(sep, popupFooterLine);
+      sliced.push(sep, buildDetailPopupFooter(innerW, { scrollable: false }));
       return renderBox({ title: boxTitle, width: w, height: h, content: sliced.slice(0, innerH), focused: true, dimInactive: false });
     }
     return renderBox({ title: boxTitle, width: w, height: h, content: content.slice(0, innerH), focused: false, dimInactive: true });
@@ -527,7 +526,7 @@ export function buildEcosystemInspectorPanel(state, selectedItem, width, height,
   const sliced = content.slice(scrollOff, scrollOff + bodyCap);
   if (isPopup) {
     while (sliced.length < bodyCap) sliced.push('');
-    sliced.push(sep, popupFooterLine);
+    sliced.push(sep, buildDetailPopupFooter(innerW, { scrollable: maxScroll > 0 }));
   }
   const rightTitle = maxScroll > 0
     ? theme.muted(`${scrollOff + 1}-${Math.min(content.length, scrollOff + bodyCap)}/${content.length}${isPopup ? '' : ' [ ]'}`)

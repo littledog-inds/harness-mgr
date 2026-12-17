@@ -576,8 +576,8 @@ test('#1017: interactive runTui pressing U shows overall batch summary in log mo
           ? 'Update all 3 outdated harnesses succeeded (3/3 ok'
           : 'Update all 3 outdated harnesses failed (2/3 ok, 1 failed';
       assert.ok(
-        ctl.state.toast?.text?.includes(expectedToast),
-        `${scenario}: dismiss toast missing batch counts: ${JSON.stringify(ctl.state.toast)}`
+        ctl.state.toast?.text?.includes(expectedToast) || ctl.state.notice?.text?.includes(expectedToast),
+        `${scenario}: dismiss notice/toast missing batch counts: ${JSON.stringify({ notice: ctl.state.notice, toast: ctl.state.toast })}`
       );
       assert.ok(
         ctl.state.noticeHistory.some((n) => n.text.includes(expectedToast)),

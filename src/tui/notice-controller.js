@@ -1,3 +1,5 @@
+import { sanitizeText } from '../ansi.js';
+import { formatFooterNoticeText } from './hints.js';
 import { createLatestSerialRunner, recordNoticeEntry } from './state.js';
 import { isRecentTuiFailureToast, recordTuiNotice } from './actions/activity.js';
 import { runWithInputSource } from '../remote/capability.js';
@@ -68,7 +70,12 @@ export class NoticeController {
     recordTuiNotice(entry, { config: state.config });
   };
 
-  setNotice = (level, text) => {
+  /**
+   * @param {string} level
+   * @param {unknown} text
+   * @param {{ displayText?: string, code?: string }} [opts]
+   */
+  setNotice = (level, text, opts = {}) => {
     const { state, lifecycle, screen } = this.session;
     this.clearToastTimer();
     if (!text) {
@@ -83,25 +90,40 @@ export class NoticeController {
       return;
     }
     const isSevere = entry.level === 'warn' || entry.level === 'error';
-    state.notice = isSevere ? { level: entry.level, text: entry.text } : null;
+    const displayText = opts?.displayText
+      ? sanitizeText(String(opts.displayText)).replace(/\r?\n/g, ' ').trim()
+      : formatFooterNoticeText(entry.text);
+    if (isSevere) {
+      // Severe notices own the footer exclusively so they never duplicate in both border toast and footer.
+      state.notice = {
+        level: entry.level,
+        text: displayText || entry.text,
+        ...(opts?.code ? { code: opts.code } : {}),
+      };
+      state.toast = null;
+    } else {
+      state.notice = null;
+    }
     // Skip refused remote input (a policy, not a defect) and a toast that restates a failure the activity log just recorded.
     if (
       entry.level === 'error' &&
+      opts?.code !== 'MUTATION_FORBIDDEN' &&
       !/^MUTATION_FORBIDDEN\b/.test(String(entry.text)) &&
       !isRecentTuiFailureToast(entry.text)
     ) {
       this.recordTuiError({ message: entry.text }, 'tui-toast');
     }
     recordTuiNotice(entry, { config: state.config });
-    const durationMs = isSevere ? 6000 : 4000;
-    runWithInputSource('local', () => {
-      this.toastTimer = setTimeout(() => {
-        this.toastTimer = null;
-        state.toast = null;
-        if (!lifecycle.exited) screen.render();
-      }, durationMs);
-    });
-    this.toastTimer.unref?.();
+    if (!isSevere) {
+      runWithInputSource('local', () => {
+        this.toastTimer = setTimeout(() => {
+          this.toastTimer = null;
+          state.toast = null;
+          if (!lifecycle.exited) screen.render();
+        }, 4000);
+      });
+      this.toastTimer.unref?.();
+    }
   };
 
   // Record one TUI error in the local error journal (#675). Never throws into the event loop.

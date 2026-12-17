@@ -1,4 +1,4 @@
-import { isEscapeKey, isSpaceKey, ruleLine } from './primitives.js';
+import { buildModalFooter, isEscapeKey, isSpaceKey, ruleLine } from './primitives.js';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_CONFIG } from '../config.js';
@@ -305,10 +305,7 @@ function clipLine(str, maxWidth, isAscii) {
  * Return the first variant that fits `maxWidth` unclipped, or the last (shortest) variant clipped (#437).
  */
 function fitVariant(variants, maxWidth, isAscii) {
-  for (const variant of variants) {
-    if (visibleLength(variant) <= maxWidth) return variant;
-  }
-  return clipLine(variants[variants.length - 1], maxWidth, isAscii);
+  return buildModalFooter(variants, maxWidth, (line, width) => clipLine(line, width, isAscii));
 }
 
 function categoryColor(category) {

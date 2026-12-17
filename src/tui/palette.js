@@ -1,4 +1,4 @@
-import { computeScrollWindow } from './primitives.js';
+import { buildModalFooter, computeScrollWindow } from './primitives.js';
 // Global searchable Command Palette (Issue #6, plus #5 self-update & #14 Discover refresh entries)
 // Zero runtime dependencies, 100% pure rendering, NO_COLOR-safe, strict tui-design text-field input rules.
 
@@ -817,16 +817,13 @@ export function buildCommandPaletteModal(pm, items, totalW, totalH) {
     ` ${theme.keyCap(g.arrowsUD)} ${theme.subtle('move')}  ` +
       `${theme.keyCap('Enter')} ${c.bold(theme.ok('Run'))}  ` +
       `${theme.keyCap('Ctrl+U')} ${theme.subtle('clear')}  ` +
-      `${theme.keyCap('Esc')} ${theme.subtle('close')}${scrollHint}`,
+      `${theme.keyCap('Esc')} ${theme.subtle('Close')}${scrollHint}`,
     ` ${theme.keyCap(g.arrowsUD)} ${theme.subtle('move')}  ` +
       `${theme.keyCap('Enter')} ${c.bold(theme.ok('Run'))}  ` +
-      `${theme.keyCap('Esc')} ${theme.subtle('close')}${scrollHint}`,
-    ` ${theme.keyCap(g.arrowsUD)} ${theme.keyCap('Enter')} ${c.bold(theme.ok('Run'))} ${theme.keyCap('Esc')} ${theme.subtle('close')}`,
+      `${theme.keyCap('Esc')} ${theme.subtle('Close')}${scrollHint}`,
+    ` ${theme.keyCap(g.arrowsUD)} ${theme.keyCap('Enter')} ${c.bold(theme.ok('Run'))} ${theme.keyCap('Esc')} ${theme.subtle('Close')}`,
   ];
-  const footerLine =
-    footerCandidates.find((cand) => visibleLength(cand) <= innerW) ||
-    footerCandidates[footerCandidates.length - 1];
-  content.push(truncateVisible(footerLine, innerW));
+  content.push(buildModalFooter(footerCandidates, innerW));
 
   const countText = `${filtered.length} / ${allItems.length}`;
   const rightTitle = filtered.length === 0 ? theme.warn(countText) : theme.muted(countText);

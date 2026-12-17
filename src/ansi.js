@@ -1557,26 +1557,24 @@ export function renderBox({
   const innerH = h - 2;
   const borderCol = focused ? theme.borderFocus : dimInactive ? theme.muted : theme.border;
 
-  // Top border: ╭─ Title ──────── Right ─╮
-  const leftLabel = title ? ` ${title} ` : '';
-  const rightLabel = rightTitle ? ` ${rightTitle} ` : '';
-  const usedLabelW = visibleLength(leftLabel) + visibleLength(rightLabel);
-  const dashCount = Math.max(0, innerW - usedLabelW - (leftLabel ? 1 : 0) - (rightLabel ? 1 : 0));
-
-  let topInner = '';
-  if (leftLabel && rightLabel) {
-    topInner = borderCol(BOX.h) + leftLabel + borderCol(BOX.h.repeat(dashCount)) + rightLabel + borderCol(BOX.h);
-  } else if (leftLabel) {
-    topInner = borderCol(BOX.h) + leftLabel + borderCol(BOX.h.repeat(Math.max(0, innerW - 1 - visibleLength(leftLabel))));
-  } else {
-    topInner = borderCol(BOX.h.repeat(innerW));
-  }
-
+  // Top border: ╭─ Title ──────── Right ─╮ (always keep leading/trailing BOX.h)
+  const capW = Math.max(0, innerW - 2);
+  const fitLbl = (lbl, max) => (visibleLength(lbl) <= max ? lbl : max >= 3 ? ` ${truncateVisible(lbl.slice(1, -1), max - 2)} ` : truncateVisible(lbl, max));
+  let leftLabel = title ? ` ${title} ` : '';
+  let rightLabel = rightTitle ? ` ${rightTitle} ` : '';
+  if (leftLabel && rightLabel && visibleLength(leftLabel) + visibleLength(rightLabel) + 1 > capW) {
+    const avail = Math.max(0, capW - 1);
+    leftLabel = fitLbl(leftLabel, Math.min(visibleLength(leftLabel), Math.max(Math.floor(avail * 0.6), avail - visibleLength(rightLabel))));
+    rightLabel = fitLbl(rightLabel, Math.max(0, avail - visibleLength(leftLabel)));
+  } else if (leftLabel && !rightLabel) leftLabel = fitLbl(leftLabel, capW);
+  const dashCount = Math.max(0, capW - visibleLength(leftLabel) - visibleLength(rightLabel));
+  const topInner = leftLabel && rightLabel
+    ? borderCol(BOX.h) + leftLabel + borderCol(BOX.h.repeat(dashCount)) + rightLabel + borderCol(BOX.h)
+    : leftLabel
+      ? borderCol(BOX.h) + leftLabel + borderCol(BOX.h.repeat(Math.max(0, innerW - 1 - visibleLength(leftLabel))))
+      : borderCol(BOX.h.repeat(innerW));
   let topRendered = truncateVisible(topInner, innerW);
-  const topRenderedW = visibleLength(topRendered);
-  if (topRenderedW < innerW) {
-    topRendered += borderCol(BOX.h.repeat(innerW - topRenderedW));
-  }
+  if (visibleLength(topRendered) < innerW) topRendered += borderCol(BOX.h.repeat(innerW - visibleLength(topRendered)));
 
   // Optional embedded 1-cell proportional scrollbar along right border
   let thumbStart = -1;

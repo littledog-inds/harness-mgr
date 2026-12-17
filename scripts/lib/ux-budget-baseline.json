@@ -8,132 +8,402 @@
     "about": {
       "kind": "modal",
       "fixture": "default",
-      "footerItems": 1,
+      "footerItems": 6,
       "primaryActionRows": 0,
       "keypressesToFix": null,
       "deadEnds": 0,
       "unreachableDigits": 0,
       "duplicateChrome": 0,
+      "duplicateNotices": 0,
       "clipping": 0,
       "redactionLeaks": 0,
-      "violationCount": 0
+      "violationCount": 0,
+      "byViewport": {
+        "110x32": {
+          "footerItems": 6,
+          "primaryActionRows": 0,
+          "keypressesToFix": null,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        },
+        "60x18": {
+          "footerItems": 6,
+          "primaryActionRows": 0,
+          "keypressesToFix": null,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        }
+      }
     },
     "action-menu-discover": {
       "kind": "action-menu",
       "fixture": "default",
-      "footerItems": 1,
+      "footerItems": 4,
       "primaryActionRows": 2,
       "keypressesToFix": 2,
       "deadEnds": 0,
       "unreachableDigits": 0,
       "duplicateChrome": 0,
+      "duplicateNotices": 0,
       "clipping": 0,
       "redactionLeaks": 0,
-      "violationCount": 0
+      "violationCount": 0,
+      "byViewport": {
+        "110x32": {
+          "footerItems": 4,
+          "primaryActionRows": 2,
+          "keypressesToFix": 2,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        },
+        "60x18": {
+          "footerItems": 4,
+          "primaryActionRows": 2,
+          "keypressesToFix": 2,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        }
+      }
     },
     "action-menu-doctor": {
       "kind": "action-menu",
       "fixture": "outdated-runtime",
-      "footerItems": 1,
+      "footerItems": 4,
       "primaryActionRows": 2,
       "keypressesToFix": 2,
       "deadEnds": 0,
       "unreachableDigits": 0,
       "duplicateChrome": 0,
+      "duplicateNotices": 0,
       "clipping": 0,
       "redactionLeaks": 0,
-      "violationCount": 0
+      "violationCount": 0,
+      "byViewport": {
+        "110x32": {
+          "footerItems": 4,
+          "primaryActionRows": 2,
+          "keypressesToFix": 2,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        },
+        "60x18": {
+          "footerItems": 4,
+          "primaryActionRows": 2,
+          "keypressesToFix": 2,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        }
+      }
     },
     "action-menu-ecosystem": {
       "kind": "action-menu",
       "fixture": "default",
-      "footerItems": 1,
+      "footerItems": 4,
       "primaryActionRows": 3,
       "keypressesToFix": 2,
       "deadEnds": 0,
       "unreachableDigits": 0,
       "duplicateChrome": 0,
+      "duplicateNotices": 0,
       "clipping": 0,
       "redactionLeaks": 0,
-      "violationCount": 0
+      "violationCount": 0,
+      "byViewport": {
+        "110x32": {
+          "footerItems": 4,
+          "primaryActionRows": 3,
+          "keypressesToFix": 2,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        },
+        "60x18": {
+          "footerItems": 4,
+          "primaryActionRows": 3,
+          "keypressesToFix": 2,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        }
+      }
     },
     "action-menu-installed": {
       "kind": "action-menu",
       "fixture": "default",
-      "footerItems": 1,
+      "footerItems": 4,
       "primaryActionRows": 4,
       "keypressesToFix": 2,
       "deadEnds": 0,
       "unreachableDigits": 0,
       "duplicateChrome": 0,
+      "duplicateNotices": 0,
       "clipping": 0,
       "redactionLeaks": 0,
-      "violationCount": 0
+      "violationCount": 0,
+      "byViewport": {
+        "110x32": {
+          "footerItems": 4,
+          "primaryActionRows": 4,
+          "keypressesToFix": 2,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        },
+        "60x18": {
+          "footerItems": 4,
+          "primaryActionRows": 4,
+          "keypressesToFix": 2,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        }
+      }
     },
     "action-menu-more-doctor": {
       "kind": "submenu",
       "fixture": "outdated-runtime",
-      "footerItems": 1,
+      "footerItems": 3,
       "primaryActionRows": 0,
       "keypressesToFix": 3,
       "deadEnds": 0,
       "unreachableDigits": 0,
       "duplicateChrome": 0,
+      "duplicateNotices": 0,
       "clipping": 0,
       "redactionLeaks": 0,
-      "violationCount": 0
+      "violationCount": 0,
+      "byViewport": {
+        "110x32": {
+          "footerItems": 3,
+          "primaryActionRows": 0,
+          "keypressesToFix": 3,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        },
+        "60x18": {
+          "footerItems": 3,
+          "primaryActionRows": 0,
+          "keypressesToFix": 3,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        }
+      }
     },
     "action-menu-more-installed": {
       "kind": "submenu",
       "fixture": "default",
-      "footerItems": 1,
+      "footerItems": 3,
       "primaryActionRows": 0,
       "keypressesToFix": 3,
       "deadEnds": 0,
       "unreachableDigits": 0,
       "duplicateChrome": 0,
+      "duplicateNotices": 0,
       "clipping": 0,
       "redactionLeaks": 0,
-      "violationCount": 0
+      "violationCount": 0,
+      "byViewport": {
+        "110x32": {
+          "footerItems": 3,
+          "primaryActionRows": 0,
+          "keypressesToFix": 3,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        },
+        "60x18": {
+          "footerItems": 3,
+          "primaryActionRows": 0,
+          "keypressesToFix": 3,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        }
+      }
     },
     "advisor": {
       "kind": "modal",
       "fixture": "default",
-      "footerItems": 0,
+      "footerItems": 5,
       "primaryActionRows": 0,
       "keypressesToFix": null,
       "deadEnds": 0,
       "unreachableDigits": 0,
       "duplicateChrome": 0,
+      "duplicateNotices": 0,
       "clipping": 0,
       "redactionLeaks": 0,
-      "violationCount": 0
+      "violationCount": 0,
+      "byViewport": {
+        "110x32": {
+          "footerItems": 5,
+          "primaryActionRows": 0,
+          "keypressesToFix": null,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        },
+        "60x18": {
+          "footerItems": 5,
+          "primaryActionRows": 0,
+          "keypressesToFix": null,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        }
+      }
     },
     "ask-agent-picker": {
       "kind": "picker",
       "fixture": "outdated-runtime",
-      "footerItems": 0,
+      "footerItems": 3,
       "primaryActionRows": 0,
       "keypressesToFix": 2,
       "deadEnds": 0,
       "unreachableDigits": 0,
       "duplicateChrome": 0,
+      "duplicateNotices": 0,
       "clipping": 0,
       "redactionLeaks": 0,
-      "violationCount": 0
+      "violationCount": 0,
+      "byViewport": {
+        "110x32": {
+          "footerItems": 3,
+          "primaryActionRows": 0,
+          "keypressesToFix": 2,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        },
+        "60x18": {
+          "footerItems": 3,
+          "primaryActionRows": 0,
+          "keypressesToFix": 2,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        }
+      }
     },
     "backup": {
       "kind": "modal",
       "fixture": "default",
-      "footerItems": 4,
+      "footerItems": 5,
       "primaryActionRows": 0,
       "keypressesToFix": null,
       "deadEnds": 0,
       "unreachableDigits": 0,
       "duplicateChrome": 0,
+      "duplicateNotices": 0,
       "clipping": 0,
       "redactionLeaks": 0,
-      "violationCount": 0
+      "violationCount": 0,
+      "byViewport": {
+        "110x32": {
+          "footerItems": 5,
+          "primaryActionRows": 0,
+          "keypressesToFix": null,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        },
+        "60x18": {
+          "footerItems": 4,
+          "primaryActionRows": 0,
+          "keypressesToFix": null,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        }
+      }
     },
     "bug-report": {
       "kind": "modal",
@@ -144,9 +414,36 @@
       "deadEnds": 0,
       "unreachableDigits": 0,
       "duplicateChrome": 0,
+      "duplicateNotices": 0,
       "clipping": 0,
       "redactionLeaks": 0,
-      "violationCount": 0
+      "violationCount": 0,
+      "byViewport": {
+        "110x32": {
+          "footerItems": 6,
+          "primaryActionRows": 0,
+          "keypressesToFix": null,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        },
+        "60x18": {
+          "footerItems": 5,
+          "primaryActionRows": 0,
+          "keypressesToFix": null,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        }
+      }
     },
     "compare-modal": {
       "kind": "modal",
@@ -157,22 +454,76 @@
       "deadEnds": 0,
       "unreachableDigits": 0,
       "duplicateChrome": 0,
+      "duplicateNotices": 0,
       "clipping": 0,
       "redactionLeaks": 0,
-      "violationCount": 0
+      "violationCount": 0,
+      "byViewport": {
+        "110x32": {
+          "footerItems": 6,
+          "primaryActionRows": 0,
+          "keypressesToFix": null,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        },
+        "60x18": {
+          "footerItems": 4,
+          "primaryActionRows": 0,
+          "keypressesToFix": null,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        }
+      }
     },
     "confirm": {
       "kind": "modal",
       "fixture": "default",
-      "footerItems": 1,
+      "footerItems": 3,
       "primaryActionRows": 0,
       "keypressesToFix": 1,
       "deadEnds": 0,
       "unreachableDigits": 0,
       "duplicateChrome": 0,
+      "duplicateNotices": 0,
       "clipping": 0,
       "redactionLeaks": 0,
-      "violationCount": 0
+      "violationCount": 0,
+      "byViewport": {
+        "110x32": {
+          "footerItems": 3,
+          "primaryActionRows": 0,
+          "keypressesToFix": 1,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        },
+        "60x18": {
+          "footerItems": 3,
+          "primaryActionRows": 0,
+          "keypressesToFix": 1,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        }
+      }
     },
     "dedupe-picker": {
       "kind": "picker",
@@ -183,9 +534,36 @@
       "deadEnds": 0,
       "unreachableDigits": 0,
       "duplicateChrome": 0,
+      "duplicateNotices": 0,
       "clipping": 0,
       "redactionLeaks": 0,
-      "violationCount": 0
+      "violationCount": 0,
+      "byViewport": {
+        "110x32": {
+          "footerItems": 3,
+          "primaryActionRows": 0,
+          "keypressesToFix": 2,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        },
+        "60x18": {
+          "footerItems": 3,
+          "primaryActionRows": 0,
+          "keypressesToFix": 2,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        }
+      }
     },
     "detail-popup": {
       "kind": "modal",
@@ -196,22 +574,76 @@
       "deadEnds": 0,
       "unreachableDigits": 0,
       "duplicateChrome": 0,
+      "duplicateNotices": 0,
       "clipping": 0,
       "redactionLeaks": 0,
-      "violationCount": 0
+      "violationCount": 0,
+      "byViewport": {
+        "110x32": {
+          "footerItems": 4,
+          "primaryActionRows": 0,
+          "keypressesToFix": null,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        },
+        "60x18": {
+          "footerItems": 4,
+          "primaryActionRows": 0,
+          "keypressesToFix": null,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        }
+      }
     },
     "diff-modal": {
       "kind": "modal",
       "fixture": "bloated-skill",
-      "footerItems": 7,
+      "footerItems": 6,
       "primaryActionRows": 0,
       "keypressesToFix": null,
       "deadEnds": 0,
       "unreachableDigits": 0,
       "duplicateChrome": 0,
-      "clipping": 1,
+      "duplicateNotices": 0,
+      "clipping": 0,
       "redactionLeaks": 0,
-      "violationCount": 2
+      "violationCount": 0,
+      "byViewport": {
+        "110x32": {
+          "footerItems": 6,
+          "primaryActionRows": 0,
+          "keypressesToFix": null,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        },
+        "60x18": {
+          "footerItems": 4,
+          "primaryActionRows": 0,
+          "keypressesToFix": null,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        }
+      }
     },
     "discover": {
       "kind": "tab",
@@ -222,9 +654,36 @@
       "deadEnds": 0,
       "unreachableDigits": 0,
       "duplicateChrome": 0,
+      "duplicateNotices": 0,
       "clipping": 0,
       "redactionLeaks": 0,
-      "violationCount": 0
+      "violationCount": 0,
+      "byViewport": {
+        "110x32": {
+          "footerItems": 5,
+          "primaryActionRows": 0,
+          "keypressesToFix": 1,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        },
+        "60x18": {
+          "footerItems": 5,
+          "primaryActionRows": 0,
+          "keypressesToFix": 1,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        }
+      }
     },
     "doctor": {
       "kind": "tab",
@@ -235,9 +694,36 @@
       "deadEnds": 0,
       "unreachableDigits": 0,
       "duplicateChrome": 0,
+      "duplicateNotices": 0,
       "clipping": 0,
       "redactionLeaks": 0,
-      "violationCount": 0
+      "violationCount": 0,
+      "byViewport": {
+        "110x32": {
+          "footerItems": 5,
+          "primaryActionRows": 0,
+          "keypressesToFix": 1,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        },
+        "60x18": {
+          "footerItems": 5,
+          "primaryActionRows": 0,
+          "keypressesToFix": 1,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        }
+      }
     },
     "doctor-empty": {
       "kind": "empty-state",
@@ -248,9 +734,36 @@
       "deadEnds": 0,
       "unreachableDigits": 0,
       "duplicateChrome": 0,
+      "duplicateNotices": 0,
       "clipping": 0,
       "redactionLeaks": 0,
-      "violationCount": 0
+      "violationCount": 0,
+      "byViewport": {
+        "110x32": {
+          "footerItems": 4,
+          "primaryActionRows": 0,
+          "keypressesToFix": null,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        },
+        "60x18": {
+          "footerItems": 4,
+          "primaryActionRows": 0,
+          "keypressesToFix": null,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        }
+      }
     },
     "doctor-error": {
       "kind": "error-state",
@@ -261,9 +774,36 @@
       "deadEnds": 0,
       "unreachableDigits": 0,
       "duplicateChrome": 0,
+      "duplicateNotices": 0,
       "clipping": 0,
       "redactionLeaks": 0,
-      "violationCount": 0
+      "violationCount": 0,
+      "byViewport": {
+        "110x32": {
+          "footerItems": 0,
+          "primaryActionRows": 0,
+          "keypressesToFix": 1,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        },
+        "60x18": {
+          "footerItems": 0,
+          "primaryActionRows": 0,
+          "keypressesToFix": 1,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        }
+      }
     },
     "doctor-outdated-runtime": {
       "kind": "warning-state",
@@ -274,9 +814,36 @@
       "deadEnds": 0,
       "unreachableDigits": 0,
       "duplicateChrome": 0,
+      "duplicateNotices": 0,
       "clipping": 0,
       "redactionLeaks": 0,
-      "violationCount": 0
+      "violationCount": 0,
+      "byViewport": {
+        "110x32": {
+          "footerItems": 5,
+          "primaryActionRows": 0,
+          "keypressesToFix": 1,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        },
+        "60x18": {
+          "footerItems": 5,
+          "primaryActionRows": 0,
+          "keypressesToFix": 1,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        }
+      }
     },
     "ecosystem": {
       "kind": "tab",
@@ -287,9 +854,36 @@
       "deadEnds": 0,
       "unreachableDigits": 0,
       "duplicateChrome": 0,
+      "duplicateNotices": 0,
       "clipping": 0,
       "redactionLeaks": 0,
-      "violationCount": 0
+      "violationCount": 0,
+      "byViewport": {
+        "110x32": {
+          "footerItems": 5,
+          "primaryActionRows": 0,
+          "keypressesToFix": 1,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        },
+        "60x18": {
+          "footerItems": 5,
+          "primaryActionRows": 0,
+          "keypressesToFix": 1,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        }
+      }
     },
     "ecosystem-bloated-skill": {
       "kind": "warning-state",
@@ -300,9 +894,36 @@
       "deadEnds": 0,
       "unreachableDigits": 0,
       "duplicateChrome": 0,
+      "duplicateNotices": 0,
       "clipping": 0,
       "redactionLeaks": 0,
-      "violationCount": 0
+      "violationCount": 0,
+      "byViewport": {
+        "110x32": {
+          "footerItems": 5,
+          "primaryActionRows": 0,
+          "keypressesToFix": 1,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        },
+        "60x18": {
+          "footerItems": 5,
+          "primaryActionRows": 0,
+          "keypressesToFix": 1,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        }
+      }
     },
     "ecosystem-empty": {
       "kind": "empty-state",
@@ -313,22 +934,76 @@
       "deadEnds": 0,
       "unreachableDigits": 0,
       "duplicateChrome": 0,
+      "duplicateNotices": 0,
       "clipping": 0,
       "redactionLeaks": 0,
-      "violationCount": 0
+      "violationCount": 0,
+      "byViewport": {
+        "110x32": {
+          "footerItems": 4,
+          "primaryActionRows": 0,
+          "keypressesToFix": null,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        },
+        "60x18": {
+          "footerItems": 4,
+          "primaryActionRows": 0,
+          "keypressesToFix": null,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        }
+      }
     },
     "error-inbox": {
       "kind": "error-state",
       "fixture": "error",
-      "footerItems": 5,
+      "footerItems": 6,
       "primaryActionRows": 0,
       "keypressesToFix": null,
       "deadEnds": 0,
       "unreachableDigits": 0,
       "duplicateChrome": 0,
+      "duplicateNotices": 0,
       "clipping": 0,
       "redactionLeaks": 0,
-      "violationCount": 0
+      "violationCount": 0,
+      "byViewport": {
+        "110x32": {
+          "footerItems": 6,
+          "primaryActionRows": 0,
+          "keypressesToFix": null,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        },
+        "60x18": {
+          "footerItems": 4,
+          "primaryActionRows": 0,
+          "keypressesToFix": null,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        }
+      }
     },
     "help": {
       "kind": "modal",
@@ -339,9 +1014,36 @@
       "deadEnds": 0,
       "unreachableDigits": 0,
       "duplicateChrome": 0,
-      "clipping": 1,
+      "duplicateNotices": 0,
+      "clipping": 0,
       "redactionLeaks": 0,
-      "violationCount": 1
+      "violationCount": 0,
+      "byViewport": {
+        "110x32": {
+          "footerItems": 3,
+          "primaryActionRows": 0,
+          "keypressesToFix": null,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        },
+        "60x18": {
+          "footerItems": 4,
+          "primaryActionRows": 0,
+          "keypressesToFix": null,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        }
+      }
     },
     "installed": {
       "kind": "tab",
@@ -352,9 +1054,36 @@
       "deadEnds": 0,
       "unreachableDigits": 0,
       "duplicateChrome": 0,
+      "duplicateNotices": 0,
       "clipping": 0,
       "redactionLeaks": 0,
-      "violationCount": 0
+      "violationCount": 0,
+      "byViewport": {
+        "110x32": {
+          "footerItems": 5,
+          "primaryActionRows": 0,
+          "keypressesToFix": 1,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        },
+        "60x18": {
+          "footerItems": 5,
+          "primaryActionRows": 0,
+          "keypressesToFix": 1,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        }
+      }
     },
     "installed-50-items": {
       "kind": "stress-state",
@@ -365,9 +1094,36 @@
       "deadEnds": 0,
       "unreachableDigits": 0,
       "duplicateChrome": 0,
+      "duplicateNotices": 0,
       "clipping": 0,
       "redactionLeaks": 0,
-      "violationCount": 0
+      "violationCount": 0,
+      "byViewport": {
+        "110x32": {
+          "footerItems": 5,
+          "primaryActionRows": 0,
+          "keypressesToFix": null,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        },
+        "60x18": {
+          "footerItems": 5,
+          "primaryActionRows": 0,
+          "keypressesToFix": null,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        }
+      }
     },
     "installed-empty": {
       "kind": "empty-state",
@@ -378,9 +1134,36 @@
       "deadEnds": 0,
       "unreachableDigits": 0,
       "duplicateChrome": 0,
+      "duplicateNotices": 0,
       "clipping": 0,
       "redactionLeaks": 0,
-      "violationCount": 0
+      "violationCount": 0,
+      "byViewport": {
+        "110x32": {
+          "footerItems": 4,
+          "primaryActionRows": 0,
+          "keypressesToFix": null,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        },
+        "60x18": {
+          "footerItems": 4,
+          "primaryActionRows": 0,
+          "keypressesToFix": null,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        }
+      }
     },
     "installed-error": {
       "kind": "error-state",
@@ -391,48 +1174,156 @@
       "deadEnds": 0,
       "unreachableDigits": 0,
       "duplicateChrome": 0,
+      "duplicateNotices": 0,
       "clipping": 0,
       "redactionLeaks": 0,
-      "violationCount": 0
+      "violationCount": 0,
+      "byViewport": {
+        "110x32": {
+          "footerItems": 0,
+          "primaryActionRows": 0,
+          "keypressesToFix": null,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        },
+        "60x18": {
+          "footerItems": 0,
+          "primaryActionRows": 0,
+          "keypressesToFix": null,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        }
+      }
     },
     "notices": {
       "kind": "modal",
       "fixture": "default",
-      "footerItems": 3,
+      "footerItems": 6,
       "primaryActionRows": 0,
       "keypressesToFix": null,
       "deadEnds": 0,
       "unreachableDigits": 0,
       "duplicateChrome": 0,
+      "duplicateNotices": 0,
       "clipping": 0,
       "redactionLeaks": 0,
-      "violationCount": 0
+      "violationCount": 0,
+      "byViewport": {
+        "110x32": {
+          "footerItems": 6,
+          "primaryActionRows": 0,
+          "keypressesToFix": null,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        },
+        "60x18": {
+          "footerItems": 4,
+          "primaryActionRows": 0,
+          "keypressesToFix": null,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        }
+      }
     },
     "palette": {
       "kind": "modal",
       "fixture": "default",
-      "footerItems": 2,
+      "footerItems": 4,
       "primaryActionRows": 0,
       "keypressesToFix": null,
       "deadEnds": 0,
       "unreachableDigits": 0,
       "duplicateChrome": 0,
+      "duplicateNotices": 0,
       "clipping": 0,
       "redactionLeaks": 0,
-      "violationCount": 0
+      "violationCount": 0,
+      "byViewport": {
+        "110x32": {
+          "footerItems": 4,
+          "primaryActionRows": 0,
+          "keypressesToFix": null,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        },
+        "60x18": {
+          "footerItems": 3,
+          "primaryActionRows": 0,
+          "keypressesToFix": null,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        }
+      }
     },
     "path-shadow": {
       "kind": "warning-state",
       "fixture": "outdated-runtime",
-      "footerItems": 0,
+      "footerItems": 2,
       "primaryActionRows": 0,
       "keypressesToFix": 1,
       "deadEnds": 0,
       "unreachableDigits": 0,
       "duplicateChrome": 0,
+      "duplicateNotices": 0,
       "clipping": 0,
       "redactionLeaks": 0,
-      "violationCount": 0
+      "violationCount": 0,
+      "byViewport": {
+        "110x32": {
+          "footerItems": 2,
+          "primaryActionRows": 0,
+          "keypressesToFix": 1,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        },
+        "60x18": {
+          "footerItems": 2,
+          "primaryActionRows": 0,
+          "keypressesToFix": 1,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        }
+      }
     },
     "processes": {
       "kind": "modal",
@@ -443,9 +1334,36 @@
       "deadEnds": 0,
       "unreachableDigits": 0,
       "duplicateChrome": 0,
+      "duplicateNotices": 0,
       "clipping": 0,
       "redactionLeaks": 0,
-      "violationCount": 0
+      "violationCount": 0,
+      "byViewport": {
+        "110x32": {
+          "footerItems": 3,
+          "primaryActionRows": 0,
+          "keypressesToFix": null,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        },
+        "60x18": {
+          "footerItems": 3,
+          "primaryActionRows": 0,
+          "keypressesToFix": null,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        }
+      }
     },
     "run-log": {
       "kind": "modal",
@@ -456,35 +1374,116 @@
       "deadEnds": 0,
       "unreachableDigits": 0,
       "duplicateChrome": 0,
+      "duplicateNotices": 0,
       "clipping": 0,
       "redactionLeaks": 0,
-      "violationCount": 0
+      "violationCount": 0,
+      "byViewport": {
+        "110x32": {
+          "footerItems": 6,
+          "primaryActionRows": 0,
+          "keypressesToFix": null,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        },
+        "60x18": {
+          "footerItems": 4,
+          "primaryActionRows": 0,
+          "keypressesToFix": null,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        }
+      }
     },
     "settings": {
       "kind": "modal",
       "fixture": "default",
-      "footerItems": 0,
+      "footerItems": 6,
       "primaryActionRows": 0,
       "keypressesToFix": null,
       "deadEnds": 0,
       "unreachableDigits": 0,
       "duplicateChrome": 0,
+      "duplicateNotices": 0,
       "clipping": 0,
       "redactionLeaks": 0,
-      "violationCount": 0
+      "violationCount": 0,
+      "byViewport": {
+        "110x32": {
+          "footerItems": 6,
+          "primaryActionRows": 0,
+          "keypressesToFix": null,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        },
+        "60x18": {
+          "footerItems": 4,
+          "primaryActionRows": 0,
+          "keypressesToFix": null,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        }
+      }
     },
     "skill-drift": {
       "kind": "modal",
       "fixture": "bloated-skill",
-      "footerItems": 0,
+      "footerItems": 2,
       "primaryActionRows": 0,
       "keypressesToFix": 1,
       "deadEnds": 0,
       "unreachableDigits": 0,
       "duplicateChrome": 0,
+      "duplicateNotices": 0,
       "clipping": 0,
       "redactionLeaks": 0,
-      "violationCount": 0
+      "violationCount": 0,
+      "byViewport": {
+        "110x32": {
+          "footerItems": 2,
+          "primaryActionRows": 0,
+          "keypressesToFix": 1,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        },
+        "60x18": {
+          "footerItems": 2,
+          "primaryActionRows": 0,
+          "keypressesToFix": 1,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        }
+      }
     },
     "text-preview": {
       "kind": "modal",
@@ -495,9 +1494,36 @@
       "deadEnds": 0,
       "unreachableDigits": 0,
       "duplicateChrome": 0,
+      "duplicateNotices": 0,
       "clipping": 0,
       "redactionLeaks": 0,
-      "violationCount": 0
+      "violationCount": 0,
+      "byViewport": {
+        "110x32": {
+          "footerItems": 5,
+          "primaryActionRows": 0,
+          "keypressesToFix": null,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        },
+        "60x18": {
+          "footerItems": 5,
+          "primaryActionRows": 0,
+          "keypressesToFix": null,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        }
+      }
     },
     "theme": {
       "kind": "modal",
@@ -508,22 +1534,76 @@
       "deadEnds": 0,
       "unreachableDigits": 0,
       "duplicateChrome": 0,
+      "duplicateNotices": 0,
       "clipping": 0,
       "redactionLeaks": 0,
-      "violationCount": 0
+      "violationCount": 0,
+      "byViewport": {
+        "110x32": {
+          "footerItems": 3,
+          "primaryActionRows": 0,
+          "keypressesToFix": null,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        },
+        "60x18": {
+          "footerItems": 3,
+          "primaryActionRows": 0,
+          "keypressesToFix": null,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        }
+      }
     },
     "welcome": {
       "kind": "modal",
       "fixture": "empty",
-      "footerItems": 4,
+      "footerItems": 5,
       "primaryActionRows": 0,
       "keypressesToFix": null,
       "deadEnds": 0,
       "unreachableDigits": 0,
       "duplicateChrome": 0,
+      "duplicateNotices": 0,
       "clipping": 0,
       "redactionLeaks": 0,
-      "violationCount": 0
+      "violationCount": 0,
+      "byViewport": {
+        "110x32": {
+          "footerItems": 5,
+          "primaryActionRows": 0,
+          "keypressesToFix": null,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        },
+        "60x18": {
+          "footerItems": 4,
+          "primaryActionRows": 0,
+          "keypressesToFix": null,
+          "deadEnds": 0,
+          "unreachableDigits": 0,
+          "duplicateChrome": 0,
+          "duplicateNotices": 0,
+          "clipping": 0,
+          "redactionLeaks": 0,
+          "violationCount": 0
+        }
+      }
     }
   }
 }

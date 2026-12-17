@@ -40,16 +40,21 @@ export { buildActionMenuModal } from './action-menu-modal.js';
  * Shared internal footer for all Detail Popup variants (Installed/Discover, Doctor, Ecosystem).
  * Guarantees consistent key ordering, ASCII fallback, and compact narrow-terminal fit.
  */
-export function buildDetailPopupFooter(innerW) {
+export function buildDetailPopupFooter(innerW, { scrollable = true } = {}) {
   const g = getUiGlyphs();
+  const sc = scrollable ? `${theme.keyCap(g.arrowsUD)} ${theme.subtle('Scroll')}  ` : '';
+  const act = `${theme.keyCap('Enter')} ${c.bold(theme.ok('Actions'))}`;
+  const copy = `${theme.keyCap('c')} ${theme.subtle('Copy')}`;
+  const bug = `${theme.keyCap('B')} ${theme.subtle('Bug')}`;
+  const cls = `${theme.keyCap('Esc')} ${theme.subtle('Close')}`;
   const candidates = [
-    ` ${theme.keyCap(g.arrowsUD)} ${theme.subtle('Scroll')}  ${theme.keyCap('Enter')} ${c.bold(theme.ok('Actions'))}  ${theme.keyCap('c')} ${theme.subtle('Copy')}  ${theme.keyCap('B')} ${theme.subtle('Bug')}  ${theme.keyCap('Esc')}/${theme.keyCap('Space')} ${theme.subtle('Close')}`,
-    ` ${theme.keyCap(g.arrowsUD)} ${theme.subtle('Scroll')}  ${theme.keyCap('Enter')} ${c.bold(theme.ok('Actions'))}  ${theme.keyCap('c')} ${theme.subtle('Copy')}  ${theme.keyCap('B')} ${theme.subtle('Bug')}  ${theme.keyCap('Esc')} ${theme.subtle('Close')}`,
-    ` ${theme.keyCap(g.arrowsUD)} ${theme.subtle('Scroll')}  ${theme.keyCap('Enter')} ${c.bold(theme.ok('Actions'))}  ${theme.keyCap('c')} ${theme.subtle('Copy')}  ${theme.keyCap('Esc')} ${theme.subtle('Close')}`,
+    ` ${sc}${act}  ${copy}  ${bug}  ${theme.keyCap('Esc')}/${theme.keyCap('Space')} ${theme.subtle('Close')}`,
+    ` ${sc}${act}  ${copy}  ${bug}  ${cls}`,
+    ` ${sc}${act}  ${copy}  ${cls}`,
     // Narrow popups keep the scroll hint first (#370): drop Copy, then Close, before Scroll.
-    ` ${theme.keyCap(g.arrowsUD)} ${theme.subtle('Scroll')}  ${theme.keyCap('Enter')} ${c.bold(theme.ok('Actions'))}  ${theme.keyCap('Esc')} ${theme.subtle('Close')}`,
-    ` ${theme.keyCap(g.arrowsUD)} ${theme.subtle('Scroll')}  ${theme.keyCap('Enter')} ${c.bold(theme.ok('Actions'))}`,
-    ` ${theme.keyCap(g.arrowsUD)} ${theme.subtle('Scroll')}  ${theme.keyCap('Esc')} ${theme.subtle('Close')}`,
+    ` ${sc}${act}  ${cls}`,
+    ` ${sc}${act}`,
+    ...(scrollable ? [` ${sc}${cls}`] : []),
   ];
   return buildModalFooter(candidates, innerW);
 }
@@ -151,10 +156,7 @@ export function buildDedupePickerModal(pk, totalW, totalH = null, meta = null) {
       `${theme.keyCap('Enter')} ${c.bold(theme.ok('Keep'))}  ${theme.keyCap('Esc')} ${theme.subtle('Cancel')}`,
     ` ${theme.keyCap(g.arrowsUD)} ${theme.keyCap('Enter')} ${c.bold(theme.ok('Keep'))} ${theme.keyCap('Esc')} ${theme.subtle('Cancel')}`,
   ];
-  const footerLine =
-    footerCandidates.find((cand) => visibleLength(cand) <= innerW) ||
-    footerCandidates[footerCandidates.length - 1];
-  content.push(truncateVisible(footerLine, innerW));
+  content.push(buildModalFooter(footerCandidates, innerW));
   if (!tight) content.push('');
 
   if (meta && typeof meta === 'object') {
@@ -469,10 +471,7 @@ export function buildThemeModal(tm, totalW, totalH) {
     ` ${theme.keyCap(g.arrowsUD)} ${theme.subtle('preview')}  ${theme.keyCap('Enter')} ${c.bold(theme.ok('Save Theme'))}  ${theme.keyCap('Esc')} ${theme.subtle('Cancel')}`,
     ` ${theme.keyCap('Enter')} ${c.bold(theme.ok('Save Theme'))}  ${theme.keyCap('Esc')} ${theme.subtle('Cancel')}`,
   ];
-  const themeFooter =
-    themeFooterCandidates.find((cand) => visibleLength(cand) <= innerW) ||
-    themeFooterCandidates[themeFooterCandidates.length - 1];
-  content.push(truncateVisible(themeFooter, innerW));
+  content.push(buildModalFooter(themeFooterCandidates, innerW));
 
   const active = themes[sel];
   const activeName = sanitizeText(active?.name || '');
@@ -605,15 +604,12 @@ export function buildProcessesModal(state, totalW, totalH, meta = null) {
     ? `${blockedHintShort}${theme.keyCap('f')} ${theme.accent2('jump')} ${theme.keyCap('p')} ${theme.accent2('peek')} `
     : '';
   const footerCandidates = [
-    ` ${scrollPart}${paneActionsFull}${theme.keyCap('r')} ${theme.text('refresh')}   ${theme.keyCap('s')} ${theme.subtle('sort Installed by RAM')}${hasWslStop ? `   ${theme.keyCap('S')} ${theme.warn('stop WSL2')}` : ''}   ${theme.keyCap('Esc')} ${theme.subtle('close')}`,
-    ` ${scrollPart}${paneActionsShort}${theme.keyCap('r')} ${theme.text('refresh')}  ${theme.keyCap('s')} ${theme.subtle('sort RAM')}${hasWslStop ? `  ${theme.keyCap('S')} ${theme.warn('stop WSL')}` : ''}  ${theme.keyCap('Esc')} ${theme.subtle('close')}`,
-    ` ${maxScroll > 0 ? `${theme.keyCap(scrollArrows)} ` : ''}${paneActionsShort}${theme.keyCap('r')} ${theme.text('ref')}  ${theme.keyCap('s')} ${theme.subtle('RAM')}${hasWslStop ? `  ${theme.keyCap('S')} ${theme.warn('WSL')}` : ''}  ${theme.keyCap('Esc')} ${theme.subtle('close')}`,
-    ` ${paneActionsShort}${theme.keyCap('r')} ${theme.text('refresh')}  ${theme.keyCap('s')} ${theme.subtle('RAM')}  ${theme.keyCap('Esc')} ${theme.subtle('close')}`,
+    ` ${scrollPart}${paneActionsFull}${theme.keyCap('r')} ${theme.text('refresh')}   ${theme.keyCap('s')} ${theme.subtle('sort Installed by RAM')}${hasWslStop ? `   ${theme.keyCap('S')} ${theme.warn('stop WSL2')}` : ''}   ${theme.keyCap('Esc')} ${theme.subtle('Close')}`,
+    ` ${scrollPart}${paneActionsShort}${theme.keyCap('r')} ${theme.text('refresh')}  ${theme.keyCap('s')} ${theme.subtle('sort RAM')}${hasWslStop ? `  ${theme.keyCap('S')} ${theme.warn('stop WSL')}` : ''}  ${theme.keyCap('Esc')} ${theme.subtle('Close')}`,
+    ` ${maxScroll > 0 ? `${theme.keyCap(scrollArrows)} ` : ''}${paneActionsShort}${theme.keyCap('r')} ${theme.text('ref')}  ${theme.keyCap('s')} ${theme.subtle('RAM')}${hasWslStop ? `  ${theme.keyCap('S')} ${theme.warn('WSL')}` : ''}  ${theme.keyCap('Esc')} ${theme.subtle('Close')}`,
+    ` ${paneActionsShort}${theme.keyCap('r')} ${theme.text('refresh')}  ${theme.keyCap('s')} ${theme.subtle('RAM')}  ${theme.keyCap('Esc')} ${theme.subtle('Close')}`,
   ];
-  const footerLine =
-    footerCandidates.find((cand) => visibleLength(cand) <= innerW) ||
-    footerCandidates[footerCandidates.length - 1];
-  content.push(truncateVisible(footerLine, innerW));
+  content.push(buildModalFooter(footerCandidates, innerW));
   if (!tight) content.push('');
 
   const boxH = Math.min(safeH, content.length + 2);
@@ -739,17 +735,16 @@ export function renderTextModal(tm, totalW, totalH, opts = null) {
   const docHint = showDoctorAction ? `  ${theme.keyCap('d')} ${theme.warn('doctor')}` : '';
   const openHintFull = tm.url ? `  ${theme.keyCap('o')} ${theme.accent2('open in browser')}` : '';
   const openHintShort = tm.url ? `  ${theme.keyCap('o')} ${theme.accent2('open')}` : '';
+  const textScroll = !(showDoctorAction && tm.url) ? `${theme.keyCap(g.arrowsUD)} / ${theme.keyCap('PgUp/Dn')} ${theme.subtle('scroll')}  ` : '';
+  const textScrollShort = !(showDoctorAction && tm.url) ? `${theme.keyCap(g.arrowsUD)} ${theme.subtle('scroll')}  ` : '';
   const textFooterCandidates = [
-    ` ${theme.keyCap(g.arrowsUD)} / ${theme.keyCap('PgUp/Dn')} ${theme.subtle('scroll')}${docHint}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}  ${theme.keyCap('B')} ${theme.subtle('bug')}${openHintFull}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
-    ` ${theme.keyCap(g.arrowsUD)} ${theme.subtle('scroll')}${docHint}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('agent')}  ${theme.keyCap('B')} ${theme.subtle('bug')}${openHintFull}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
-    ` ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('agent')}${openHintFull}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
-    ` ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('agent')}  ${theme.keyCap('B')} ${theme.subtle('bug')}${openHintShort}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
-    ` ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
+    ` ${textScroll}${docHint ? `${docHint.trimStart()}  ` : ''}${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}  ${theme.keyCap('B')} ${theme.subtle('bug')}${openHintFull}  ${theme.keyCap('Esc')} ${theme.text('Close')}`,
+    ` ${textScrollShort}${docHint ? `${docHint.trimStart()}  ` : ''}${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('agent')}  ${theme.keyCap('B')} ${theme.subtle('bug')}${openHintFull}  ${theme.keyCap('Esc')} ${theme.text('Close')}`,
+    ` ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('agent')}${openHintFull}  ${theme.keyCap('Esc')} ${theme.text('Close')}`,
+    ` ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('agent')}  ${theme.keyCap('B')} ${theme.subtle('bug')}${openHintShort}  ${theme.keyCap('Esc')} ${theme.text('Close')}`,
+    ` ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('Close')}`,
   ];
-  const textFooter =
-    textFooterCandidates.find((cand) => visibleLength(cand) <= innerW) ||
-    textFooterCandidates[textFooterCandidates.length - 1];
-  content.push(truncateVisible(textFooter, innerW));
+  content.push(buildModalFooter(textFooterCandidates, innerW));
 
   const scrollPos = `${off + 1}/${Math.max(1, wrapped.length)}`;
   const safeSub = tm.subtitle ? normalizeAsciiChrome(tm.subtitle, g.isAscii) : '';
@@ -911,27 +906,30 @@ export function renderDiffModal(dm, totalW, totalH, opts = null) {
   content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
 
   const showDoctorAction = Boolean(dm?.showDoctorAction);
+  const hasPairs = pairs.length > 1;
   const scrollKeys = ascii ? '^v' : '↑↓';
-  const pairHint = pairs.length > 1 ? `  ${theme.keyCap('[/]')} ${theme.subtle('pair')}` : '';
+  const scrollHint = !hasPairs && !showDoctorAction ? `${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ` : '';
   const modeHint = canSideBySide
-    ? `  ${theme.keyCap('s')} ${theme.subtle(effectiveMode === 'side-by-side' ? 'unified' : 'side-by-side')}`
-    : '';
+    ? `${theme.keyCap('f')}/${theme.keyCap('s')} ${theme.subtle(changesOnly ? 'full' : 'diff')}/${theme.subtle(effectiveMode === 'side-by-side' ? 'uni' : 'sbs')}`
+    : `${theme.keyCap('f')} ${theme.subtle(changesOnly ? 'full' : 'changes')}`;
+  const pairHint = hasPairs ? `  ${theme.keyCap('[/]')} ${theme.subtle('pair')}` : '';
   const docHint = showDoctorAction ? `  ${theme.keyCap('d')} ${theme.warn('doctor')}` : '';
+  const copyBugWide = hasPairs && showDoctorAction
+    ? `${theme.keyCap('c')}/${theme.keyCap('B')} ${theme.subtle('copy/bug')}`
+    : `${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('B')} ${theme.subtle('bug')}`;
   const footerCandidates = [
-    ` ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('n/N')} ${theme.subtle('hunk')}  ${theme.keyCap('f')} ${theme.subtle(changesOnly ? 'full' : 'changes')}${modeHint}${pairHint}${docHint}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('B')} ${theme.subtle('bug')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
-    ` ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('n/N')} ${theme.subtle('hunk')}  ${theme.keyCap('f')} ${theme.subtle('full/diff')}${pairHint}${docHint}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('B')} ${theme.subtle('bug')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
-    ` ${theme.keyCap('n/N')} ${theme.subtle('hunk')}  ${theme.keyCap('f')} ${theme.subtle('mode')}${docHint}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('B')} ${theme.subtle('bug')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
+    ` ${scrollHint}${theme.keyCap('n/N')} ${theme.subtle('hunk')}  ${modeHint}${pairHint}${docHint}  ${copyBugWide}  ${theme.keyCap('Esc')} ${theme.text('Close')}`,
+    ` ${theme.keyCap('n/N')} ${theme.subtle('hunk')}  ${theme.keyCap('f')} ${theme.subtle('mode')}${pairHint}${docHint}  ${theme.keyCap('c')}/${theme.keyCap('B')} ${theme.subtle('copy/bug')}  ${theme.keyCap('Esc')} ${theme.text('Close')}`,
     ...(showDoctorAction
-      ? [` ${theme.keyCap('d')} ${theme.warn('doctor')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`]
-      : [` ${theme.keyCap('n/N')} ${theme.subtle('hunk')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`]),
+      ? [` ${theme.keyCap('d')} ${theme.warn('doctor')}  ${theme.keyCap('f')} ${theme.subtle('mode')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('Close')}`]
+      : [` ${theme.keyCap('n/N')} ${theme.subtle('hunk')}  ${theme.keyCap('f')} ${theme.subtle('mode')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('B')} ${theme.subtle('bug')}  ${theme.keyCap('Esc')} ${theme.text('Close')}`]),
+    ` ${showDoctorAction ? `${theme.keyCap('d')} ${theme.warn('doctor')}` : `${theme.keyCap('n/N')} ${theme.subtle('hunk')}`}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('Close')}`,
   ];
-  const footerLine =
-    footerCandidates.find((cand) => visibleLength(cand) <= innerW) ||
-    footerCandidates[footerCandidates.length - 1];
-  content.push(truncateVisible(footerLine, innerW));
+  content.push(buildModalFooter(footerCandidates, innerW));
 
   const scrollPos = `${off + 1}/${Math.max(1, allBodyLines.length)}`;
-  const safeSub = dm?.subtitle ? normalizeAsciiChrome(dm.subtitle, ascii) : '';
+  const subBudget = Math.max(8, innerW - visibleLength(dm?.title || 'Diff Viewer') - visibleLength(scrollPos) - 10);
+  const safeSub = dm?.subtitle ? truncateVisible(normalizeAsciiChrome(dm.subtitle, ascii), subBudget) : '';
   const rightTitleText = safeSub ? `${safeSub} ${g.sep} ${scrollPos}` : scrollPos;
 
   return renderBox({
@@ -1707,75 +1705,54 @@ export function renderBugReportModal(bm, totalW, totalH, opts = null) {
     content.push(truncateVisible(` ${prefix} ${msgStyle(rawStatusMsg)}`, innerW));
   }
 
-  const diagSeg = `${theme.keyCap('d')} ${diagOn ? theme.ok(`diag:${diagScope}`) : theme.subtle('diag')}`;
-  const guidSeg = `${theme.keyCap('u')} ${guidOn ? theme.ok('guid:on') : theme.subtle('guid:off')}`;
-  const reproSeg = `${theme.keyCap('r')} ${bm?.capturingRepro ? theme.accent('repro...') : bm?.reproBundle ? theme.ok('repro:on') : theme.subtle('repro')}`;
+  const durKeys = `${theme.keyCap('d')}/${theme.keyCap('u')}/${theme.keyCap('r')}`;
+  const durLbl = `${diagOn ? theme.ok(`diag:${diagScope}`) : theme.subtle('diag')}/${guidOn ? theme.ok('guid:on') : theme.subtle('guid:off')}/${bm?.capturingRepro ? theme.accent('repro...') : bm?.reproBundle ? theme.ok('repro:on') : theme.subtle('repro')}`;
+  const durSeg = `${durKeys} ${durLbl}`;
   const editSeg = `${theme.keyCap('e')} ${theme.accent2('edit')}`;
-  const makeCand = (prefix, suffix) => ({
-    prefix,
-    editSeg,
-    line: `${prefix}${editSeg}${suffix}`,
-  });
+  const makeCand = (prefix, suffix) => ({ prefix, editSeg, line: `${prefix}${editSeg}${suffix}` });
 
   let footerCandidates;
   if (isEditing) {
     footerCandidates = [
-      {
-        prefix: null,
-        editSeg: null,
-        line: ` ${theme.keyCap('Enter')} ${c.bold(theme.ok('Save'))}  ${theme.keyCap('Ctrl+U')} ${theme.subtle('clear')}  ${theme.keyCap('Esc')} ${theme.text('Cancel')}`,
-      },
-      {
-        prefix: null,
-        editSeg: null,
-        line: ` ${theme.keyCap('Enter')} ${c.bold(theme.ok('Save'))}  ${theme.keyCap('Esc')} ${theme.text('Cancel')}`,
-      },
+      { prefix: null, editSeg: null, line: ` ${theme.keyCap('Enter')} ${c.bold(theme.ok('Save'))}  ${theme.keyCap('Ctrl+U')} ${theme.subtle('clear')}  ${theme.keyCap('Esc')} ${theme.text('Cancel')}` },
+      { prefix: null, editSeg: null, line: ` ${theme.keyCap('Enter')} ${c.bold(theme.ok('Save'))}  ${theme.keyCap('Esc')} ${theme.text('Cancel')}` },
     ];
   } else if (bm?.submitting) {
-    const busyText =
-      bm?.submittingAction === 'browser' ? 'Opening browser...' : 'Submitting via gh CLI...';
-    footerCandidates = [
-      {
-        prefix: null,
-        editSeg: null,
-        line: ` ${theme.warn(busyText)}  ${theme.keyCap('Esc')} ${theme.subtle('cancel')}`,
-      },
-    ];
+    const busyText = bm?.submittingAction === 'browser' ? 'Opening browser...' : 'Submitting via gh CLI...';
+    footerCandidates = [{ prefix: null, editSeg: null, line: ` ${theme.warn(busyText)}  ${theme.keyCap('Esc')} ${theme.subtle('Cancel')}` }];
   } else if (!enabled || isOffline) {
     footerCandidates = [
-      makeCand(' ', `  ${diagSeg}  ${guidSeg}  ${reproSeg}  ${theme.keyCap('c')} ${c.bold(theme.ok('Copy'))}  ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('Esc')} ${theme.text('close')}`),
-      makeCand(' ', `  ${diagSeg}  ${guidSeg}  ${reproSeg}  ${theme.keyCap('c')} ${c.bold(theme.ok('Copy'))}  ${theme.keyCap('Esc')} ${theme.text('close')}`),
-      makeCand(' ', `  ${theme.keyCap('c')} ${c.bold(theme.ok('Copy'))}  ${theme.keyCap('Esc')} ${theme.text('close')}`),
+      makeCand(' ', `  ${durSeg}  ${theme.keyCap('c')} ${c.bold(theme.ok('Copy'))}  ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('Esc')} ${theme.text('Close')}`),
+      makeCand(' ', `  ${durSeg}  ${theme.keyCap('c')} ${c.bold(theme.ok('Copy'))}  ${theme.keyCap('Esc')} ${theme.text('Close')}`),
+      makeCand(' ', `  ${theme.keyCap('c')} ${c.bold(theme.ok('Copy'))}  ${theme.keyCap('Esc')} ${theme.text('Close')}`),
     ];
   } else if (ghReady) {
     footerCandidates = [
-      makeCand(` ${theme.keyCap('o')}/${theme.keyCap('Enter')} ${c.bold(theme.ok('Browser'))}  ${theme.keyCap('g')} ${theme.accent2('gh issue')}  `, `  ${diagSeg}  ${guidSeg}  ${reproSeg}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('Esc')} ${theme.text('close')}`),
-      makeCand(` ${theme.keyCap('o')} ${c.bold(theme.ok('Browser'))} ${theme.keyCap('g')} ${theme.accent2('gh')} `, ` ${diagSeg} ${guidSeg} ${reproSeg} ${theme.keyCap('c')} ${theme.subtle('copy')} ${theme.keyCap('Esc')} ${theme.text('close')}`),
-      makeCand(` ${theme.keyCap('o')} ${theme.ok('Web')}  ${theme.keyCap('g')} ${theme.accent2('gh')}  `, `  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`),
+      makeCand(` ${theme.keyCap('o')}/${theme.keyCap('Enter')} ${c.bold(theme.ok('Browser'))}  ${theme.keyCap('g')} ${theme.accent2('gh issue')}  `, `  ${durSeg}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('Close')}`),
+      makeCand(` ${theme.keyCap('o')} ${c.bold(theme.ok('Browser'))}  ${theme.keyCap('g')} ${theme.accent2('gh')}  `, `  ${durSeg}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('Close')}`),
+      makeCand(` ${theme.keyCap('o')} ${theme.ok('Web')}  ${theme.keyCap('g')} ${theme.accent2('gh')}  `, `  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('Close')}`),
     ];
   } else if (ghTimedOut) {
     footerCandidates = [
-      makeCand(` ${theme.keyCap('o')}/${theme.keyCap('Enter')} ${c.bold(theme.ok('Browser'))}  ${theme.keyCap('g')} ${theme.warn('retry gh')}  `, `  ${diagSeg}  ${guidSeg}  ${reproSeg}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('Esc')} ${theme.text('close')}`),
-      makeCand(` ${theme.keyCap('o')} ${c.bold(theme.ok('Browser'))} ${theme.keyCap('g')} ${theme.warn('retry')} `, ` ${guidSeg} ${reproSeg} ${theme.keyCap('c')} ${theme.subtle('copy')} ${theme.keyCap('Esc')} ${theme.text('close')}`),
+      makeCand(` ${theme.keyCap('o')}/${theme.keyCap('Enter')} ${c.bold(theme.ok('Browser'))}  ${theme.keyCap('g')} ${theme.warn('retry gh')}  `, `  ${durSeg}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('Close')}`),
+      makeCand(` ${theme.keyCap('o')} ${c.bold(theme.ok('Browser'))}  ${theme.keyCap('g')} ${theme.warn('retry')}  `, `  ${durSeg}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('Close')}`),
     ];
   } else if (ghUnavailable && hasGhInstaller) {
     footerCandidates = [
-      makeCand(` ${theme.keyCap('o')}/${theme.keyCap('Enter')} ${c.bold(theme.ok('Browser'))}  ${theme.keyCap('i')} ${theme.accent2('Install gh')}  `, `  ${diagSeg}  ${guidSeg}  ${reproSeg}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('Esc')} ${theme.text('close')}`),
-      makeCand(` ${theme.keyCap('o')} ${c.bold(theme.ok('Browser'))} ${theme.keyCap('i')} ${theme.accent2('Install gh')} `, ` ${diagSeg} ${guidSeg} ${reproSeg} ${theme.keyCap('c')} ${theme.subtle('copy')} ${theme.keyCap('Esc')} ${theme.text('close')}`),
-      makeCand(` ${theme.keyCap('o')} ${theme.ok('Web')}  ${theme.keyCap('i')} ${theme.accent2('Install gh')}  `, `  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`),
+      makeCand(` ${theme.keyCap('o')}/${theme.keyCap('Enter')} ${c.bold(theme.ok('Browser'))}  ${theme.keyCap('i')} ${theme.accent2('Install gh')}  `, `  ${durSeg}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('Close')}`),
+      makeCand(` ${theme.keyCap('o')} ${c.bold(theme.ok('Browser'))}  ${theme.keyCap('i')} ${theme.accent2('Install gh')}  `, `  ${durSeg}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('Close')}`),
+      makeCand(` ${theme.keyCap('o')} ${theme.ok('Web')}  ${theme.keyCap('i')} ${theme.accent2('Install gh')}  `, `  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('Close')}`),
     ];
   } else {
     footerCandidates = [
-      makeCand(` ${theme.keyCap('o')}/${theme.keyCap('Enter')} ${c.bold(theme.ok('Open in Browser'))}  `, `  ${diagSeg}  ${guidSeg}  ${reproSeg}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('Esc')} ${theme.text('close')}`),
-      makeCand(` ${theme.keyCap('o')} ${c.bold(theme.ok('Browser'))} `, ` ${diagSeg} ${guidSeg} ${reproSeg} ${theme.keyCap('c')} ${theme.subtle('copy')} ${theme.keyCap('Esc')} ${theme.text('close')}`),
-      makeCand(` ${theme.keyCap('o')} ${theme.ok('Web')}  `, `  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`),
+      makeCand(` ${theme.keyCap('o')}/${theme.keyCap('Enter')} ${c.bold(theme.ok('Open in Browser'))}  `, `  ${durSeg}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('Close')}`),
+      makeCand(` ${theme.keyCap('o')} ${c.bold(theme.ok('Browser'))}  `, `  ${durSeg}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('Close')}`),
+      makeCand(` ${theme.keyCap('o')} ${theme.ok('Web')}  `, `  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('Close')}`),
     ];
   }
-  const picked =
-    footerCandidates.find((cand) => visibleLength(cand.line) <= innerW) ||
-    footerCandidates[footerCandidates.length - 1];
+  const picked = footerCandidates.find((cand) => visibleLength(cand.line) <= innerW) || footerCandidates[footerCandidates.length - 1];
   const footerRowOffset = 1 + content.length; // 0-based row inside rendered box (row 0 = top border)
-  content.push(truncateVisible(isAscii ? picked.line.replaceAll('…', '...') : picked.line, innerW));
+  content.push(buildModalFooter(footerCandidates.map((cand) => cand.line), innerW, (l, w) => truncateVisible(isAscii ? l.replaceAll('…', '...') : l, w)));
 
   if (opts?.meta && typeof opts.meta === 'object') {
     opts.meta.maxScroll = maxOff;

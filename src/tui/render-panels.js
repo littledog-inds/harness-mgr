@@ -1,4 +1,4 @@
-import { kvRow } from './primitives.js';
+import { formatInspectorVersion, kvRow } from './primitives.js';
 import { IS_WIN } from '../platform.js';
 import { appendDesktopCompanionRows, appendUtilityArchAndDocsRows, formatDesktopRowArchTag } from './app-detail.js';
 import { formatSkillVersionTag, pushSkillProvenanceFields, resolveSkillDuplicateStatus } from './ecosystem.js';
@@ -1181,7 +1181,7 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
     content.push(
       kvRow(
         'Version',
-        `${theme.text(sanitizeText(item.harness.installedVersion || '—'))} ${theme.muted('→')} ${theme.accent2(formatLatestDisplay(hostMatch))}`,
+        formatInspectorVersion(item.harness.installedVersion, formatLatestDisplay(hostMatch)),
         innerW
       )
     );
@@ -1288,13 +1288,7 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
         : `${warnGlyph} mismatch`;
       content.push(kvRow('Versions', theme.warn(c.bold(mismatchLabel)), innerW));
     } else if (item.installedVersion || item.latestVersion) {
-      content.push(
-        kvRow(
-          'Version',
-          `${theme.text(sanitizeText(item.installedVersion || '—'))}${item.latestVersion ? ` ${theme.muted('→')} ${theme.accent2(sanitizeText(item.latestVersion))}` : ''}`,
-          innerW
-        )
-      );
+      content.push(kvRow('Version', formatInspectorVersion(item.installedVersion, item.latestVersion), innerW));
     }
     if (item.worksWithLabel) {
       content.push(kvRow('Works with', theme.accent2(sanitizeText(item.worksWithLabel)), innerW));
@@ -1408,7 +1402,7 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
       content.push(kvRow('Arch', archVal, innerW));
       appendArchNoteLines(content, item, innerW);
     }
-    content.push(kvRow('Version', `${theme.text(sanitizeText(item.installedVersion || '—'))} ${theme.muted('→')} ${theme.accent2(formatLatestDisplay(item))}`, innerW));
+    content.push(kvRow('Version', formatInspectorVersion(item.installedVersion, formatLatestDisplay(item)), innerW));
     content.push(kvRow('Source', theme.subtle(sanitizeText(item.source || '—')), innerW));
     if (state?.detectDesktopApps && item.desktopApp) {
       const extra = item.desktopApps?.length > 1 ? ` +${item.desktopApps.length - 1}` : '';
@@ -1644,7 +1638,7 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
   if (isPopup) {
     while (sliced.length < innerH) sliced.push('');
     sliced.push(sep);
-    sliced.push(buildDetailPopupFooter(innerW));
+    sliced.push(buildDetailPopupFooter(innerW, { scrollable: maxScroll > 0 }));
   } else {
     sliced.push(...actionFooter);
   }

@@ -1,9 +1,22 @@
-import { BOX, padRight, theme, truncateVisible, visibleLength } from '../ansi.js';
+import { BOX, padRight, sanitizeText, theme, truncateVisible, visibleLength } from '../ansi.js';
 
 /** Inspectors can reserve a fixed column or scale it to the available width. */
 export function kvRow(label, value, innerW, labelWidth = Math.max(10, visibleLength(label) + 1)) {
-  const prefix = padRight(theme.muted(label), labelWidth);
-  return ' ' + prefix + truncateVisible(value, Math.max(4, innerW - labelWidth - 2));
+  const labelLen = visibleLength(label);
+  const effWidth = labelLen === labelWidth ? labelWidth + 1 : labelWidth;
+  const prefix = padRight(theme.muted(label), Math.max(1, effWidth - 1)) + ' ';
+  return ' ' + prefix + truncateVisible(value, Math.max(4, innerW - effWidth - 2));
+}
+
+/** Format installed/latest version pair, omitting the arrow when both versions match. */
+export function formatInspectorVersion(installed, latest) {
+  const instRaw = sanitizeText(String(installed ?? '')).trim();
+  const latRaw = sanitizeText(String(latest ?? '')).trim();
+  const inst = instRaw || '—';
+  if (!latRaw || latRaw === '—') return theme.text(inst);
+  const norm = (v) => v.replace(/^v(?=\d)/i, '');
+  if (instRaw && norm(instRaw) === norm(latRaw)) return theme.text(inst);
+  return `${theme.text(inst)} ${theme.muted('→')} ${theme.accent2(latRaw)}`;
 }
 
 export function ecosystemLabelWidth(innerW) {

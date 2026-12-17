@@ -51,7 +51,7 @@ function pushWrapped(content, text, innerW, colorFn = theme.subtle) {
   }
 }
 
-function renderEmptyDoctorInspector(state, width, height, innerW, innerH, sep, popupFooterLine, boxTitle, hitMap, isPopup) {
+function renderEmptyDoctorInspector(state, width, height, innerW, innerH, sep, boxTitle, hitMap, isPopup) {
   const content = [];
   const rawAll = getRawDoctorItems(state);
   const summary = computeSummaryFromState(state, rawAll);
@@ -80,7 +80,7 @@ function renderEmptyDoctorInspector(state, width, height, innerW, innerH, sep, p
     const scrollOff = Math.max(0, Math.min(Math.floor(Number(state?.inspectorScroll) || 0), maxScroll));
     const sliced = content.slice(scrollOff, scrollOff + bodyCap);
     while (sliced.length < bodyCap) sliced.push('');
-    sliced.push(sep, popupFooterLine);
+    sliced.push(sep, buildDetailPopupFooter(innerW, { scrollable: maxScroll > 0 }));
     const rightTitle = maxScroll > 0 ? theme.muted(`${scrollOff + 1}-${Math.min(content.length, scrollOff + bodyCap)}/${content.length}`) : '';
     if (hitMap) hitMap.inspectorMaxScroll = maxScroll;
     const scrollbar = maxScroll > 0 ? { offset: scrollOff, visible: bodyCap, total: content.length } : null;
@@ -567,11 +567,10 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
   const innerW = Math.max(16, width - 2);
   const innerH = Math.max(4, height - 2);
   const sep = ' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2)));
-  const popupFooterLine = buildDetailPopupFooter(innerW);
   const boxTitle = isPopup ? c.bold(theme.accent('Item Details')) : theme.subtle('Inspector');
 
   if (!selectedItem) {
-    return renderEmptyDoctorInspector(state, width, height, innerW, innerH, sep, popupFooterLine, boxTitle, hitMap, isPopup);
+    return renderEmptyDoctorInspector(state, width, height, innerW, innerH, sep, boxTitle, hitMap, isPopup);
   }
 
   const content = [];
@@ -614,14 +613,15 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
 
   const askHint = actionRows.some((r) => r.includes('ask agent')) ? '' : `${theme.keyCap('a')} ${theme.accent2('ask agent')}  `;
   const globalRow = `${askHint}${theme.keyCap('B')} ${theme.subtle('batch doctors')}  ${theme.keyCap('c')} ${theme.subtle('copy report')}`;
-  const footerLines = isPopup
-    ? [sep, popupFooterLine]
-    : [sep, ...actionRows.map((r) => ' ' + truncateVisible(r, innerW - 1)), ' ' + truncateVisible(globalRow, innerW - 1)];
-  const bodyCap = Math.max(1, innerH - footerLines.length);
+  const footerLineCount = isPopup ? 2 : 2 + actionRows.length;
+  const bodyCap = Math.max(1, innerH - footerLineCount);
   const maxScroll = Math.max(0, content.length - bodyCap);
   const scrollOff = Math.max(0, Math.min(Math.floor(Number(state?.inspectorScroll) || 0), maxScroll));
   const visibleBody = content.slice(scrollOff, scrollOff + bodyCap);
   if (isPopup) while (visibleBody.length < bodyCap) visibleBody.push('');
+  const footerLines = isPopup
+    ? [sep, buildDetailPopupFooter(innerW, { scrollable: maxScroll > 0 })]
+    : [sep, ...actionRows.map((r) => ' ' + truncateVisible(r, innerW - 1)), ' ' + truncateVisible(globalRow, innerW - 1)];
   const rightTitle = maxScroll > 0 ? theme.muted(`${scrollOff + 1}-${Math.min(content.length, scrollOff + bodyCap)}/${content.length}${isPopup ? '' : ' [ ]'}`) : '';
   if (hitMap) hitMap.inspectorMaxScroll = maxScroll;
   const finalContent = [...visibleBody, ...footerLines].slice(0, innerH);

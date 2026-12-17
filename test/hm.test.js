@@ -5506,7 +5506,11 @@ test('v25 task5 tui: Simple View chrome, visibleTabs hiding & tempRevealedTab, S
   const ecoPopupPlain = stripAnsi(renderFrame(ecoPopupState, 100, 22, ecoPopupHit));
   assert.ok(Number.isInteger(ecoPopupHit.detailPopupMaxScroll) && ecoPopupHit.detailPopupMaxScroll >= 0);
   assert.ok(!ecoPopupPlain.includes('files & actions'), 'Ecosystem detail popup must replace split-view shortcuts with popup controls');
-  assert.ok(ecoPopupPlain.includes('Scroll') && ecoPopupPlain.includes('Copy') && ecoPopupPlain.includes('Actions'));
+  assert.ok(
+    (ecoPopupHit.detailPopupMaxScroll > 0 ? ecoPopupPlain.includes('Scroll') : !ecoPopupPlain.includes('Scroll')) &&
+      ecoPopupPlain.includes('Copy') &&
+      ecoPopupPlain.includes('Actions')
+  );
 
   // Review Focus #5: tempRevealedTab shows hidden Doctor tab with · marker, and reducedMotion disables spinner without touching log output
   const revealedState = {

@@ -168,7 +168,7 @@ test('#262 single modal footers: suppresses outer footer across modals, unifies 
     const helpLines = buildHelpOverlay(80, makeRichState(), 20);
     const helpPlainLines = helpLines.map((l) => stripAnsi(l));
     assert.ok(helpPlainLines[helpPlainLines.length - 3].includes('─'), 'buildHelpOverlay must have a bottom divider above footer');
-    assert.ok(helpPlainLines[helpPlainLines.length - 2].includes('close'), 'buildHelpOverlay must render an internal footer');
+    assert.ok(helpPlainLines[helpPlainLines.length - 2].includes('Close'), 'buildHelpOverlay must render an internal footer');
 
     const diffRes = computeLineDiff('a\nb\n', 'a\nc\n');
     const modalStates = [
@@ -208,14 +208,15 @@ test('#262 single modal footers: suppresses outer footer across modals, unifies 
     }
 
     // Unified detailPopup footer across Installed, Doctor, and Ecosystem
-    const expectedPopupFooter = stripAnsi(buildDetailPopupFooter(78));
     for (const tabPatch of [
       { tab: 0, config: { ...DEFAULT_CONFIG, viewMode: 'full' } },
       { tab: 2, config: { ...DEFAULT_CONFIG, viewMode: 'full' } },
       { tab: 3, config: { ...DEFAULT_CONFIG, viewMode: 'full' } },
     ]) {
       const st = makeRichState({ ...tabPatch, detailPopup: { scroll: 0 } });
-      const plain = stripAnsi(renderFrame(st, 100, 26, {}));
+      const hitMap = {};
+      const plain = stripAnsi(renderFrame(st, 100, 26, hitMap));
+      const expectedPopupFooter = stripAnsi(buildDetailPopupFooter(78, { scrollable: (hitMap.detailPopupMaxScroll || 0) > 0 }));
       assert.ok(plain.includes(expectedPopupFooter.trim()), `detailPopup tab=${tabPatch.tab} must use unified footer`);
     }
 

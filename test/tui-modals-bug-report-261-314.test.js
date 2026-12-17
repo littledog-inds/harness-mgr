@@ -211,7 +211,7 @@ test('#261 canonical z-order: getTopActiveModal, dismissActiveModal, and buildFo
   });
   const helpFrame = stripAnsi(renderFrame(helpAboveBug, 80, 24));
   const frameLines = helpFrame.split('\n');
-  assert.ok(helpFrame.includes('Keyboard Shortcuts') && helpFrame.includes('close'));
+  assert.ok(helpFrame.includes('Keyboard Shortcuts') && helpFrame.includes('Close'));
   assert.equal(frameLines[frameLines.length - 1].trim(), '');
 });
 

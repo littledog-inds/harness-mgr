@@ -5,6 +5,7 @@
 // Zero runtime dependencies (Node >= 20, ESM).
 
 import { analyzeScreenGeometry } from '../../src/remote/geometry.js';
+import { visibleLength } from '../../src/text.js';
 import { redactSmokeText } from './smoke-remote-core.mjs';
 
 export const UX_BUDGETS = Object.freeze({
@@ -13,6 +14,7 @@ export const UX_BUDGETS = Object.freeze({
   maxPrimaryMenuRows: 4, // <= 3 primary actions + 1 `More options` entry
   maxUnreachableDigits: 0,
   maxDuplicateChrome: 0,
+  maxDuplicateNotices: 0,
   maxDeadEnds: 0,
   maxClipping: 0,
   maxRedactionLeaks: 0,
@@ -34,8 +36,17 @@ const UNREACHABLE_RANGE_RE = /(?:^|[\s[│|])1-([1-9]\d+)(?!\s*\/)(?=\s|\]|$)/g;
 const ACTIONABLE_AFFORDANCE_RE =
   /\b(?:Esc|Enter|Back|Cancel|Close|Dismiss|Quit|Install|Discover|Fix|Ask|Retry|Refresh|Update|Preview|Open|Delete|Remove|Restore|Apply|Continue|Skip|Run|Select|Confirm|Help|Settings|Filter|Commands|More options)\b|\[(?:Esc|Enter|q|\?|:|\/|1-\d)\]/i;
 
-const KNOWN_KEYCAP_RE =
-  /^(?:\[[^\]\s]{1,12}\]|Enter|Esc|Tab|Space|PgUp|PgDn|Up|Down|↑↓|↑\/↓|\^\/v|←|→|←→|1-\d|Ctrl\+[A-Za-z]|[A-Za-z?!:/,])$/;
+const NAMED_KEYS = new Set([
+  'enter', 'esc', 'tab', 'space', 'backspace', 'bksp', 'pgup', 'pgdn', 'pgup/dn', 'pgup/pgdn',
+  'up', 'down', 'left', 'right', 'home', 'end', 'del', 'shift',
+]);
+const GLYPH_KEYS = new Set(['↑', '↓', '←', '→', '↑↓', '←→', '↑/↓', '←/→', '^v', '<>', '^/v', '<->', '<-', '->']);
+const PUNCT_KEYS = new Set(['[/]', '[ ]', '?', '!', ':', ',', '[/]', '[', ']']);
+const MODIFIER_KEY_RE = /^(?:ctrl|alt|cmd|shift)\+[a-z0-9?!/,-]+$/i;
+const DIGIT_RANGE_RE = /^[1-9](?:-[1-9])?$/;
+const VISIBLE_KEYCAP_HINT_RE =
+  /\[(?:Enter|Esc|Tab|Space|PgUp|PgDn|Backspace|Bksp|Ctrl\+[A-Za-z]|1-\d|\^v|<>|\[\/\]|[A-Za-z?!:/,])\]|\b(?:Enter|Esc|Backspace|Bksp|Ctrl\+[A-Za-z])\b|↑↓|←→/;
+const segmenter = new Intl.Segmenter();
 
 /** Strip ANSI escape codes and normalize line endings. */
 export function stripPlain(text) {
@@ -50,9 +61,74 @@ function splitLines(plainText) {
   return lines;
 }
 
+function stripBrackets(tok) {
+  if (/^\[\[[^\]]+\]\]$/.test(tok)) return tok.slice(1, -1);
+  if (/^\[[^\]]+\]$/.test(tok)) return tok.slice(1, -1);
+  return tok;
+}
+
+function isSingleKeyPart(part, allowSingle, strongBound) {
+  if (!part) return false;
+  const low = part.toLowerCase();
+  if (NAMED_KEYS.has(low) || GLYPH_KEYS.has(part) || PUNCT_KEYS.has(part) || MODIFIER_KEY_RE.test(part)) return true;
+  if (DIGIT_RANGE_RE.test(part)) {
+    return part.includes('-') || allowSingle || strongBound;
+  }
+  if (/^[A-Za-z?!:,<>]$/.test(part)) {
+    return allowSingle || strongBound;
+  }
+  return false;
+}
+
+function isStandaloneKeyToken(tok, idx, tokens) {
+  const txt = tok.text;
+  if (!txt || txt === '/') return false;
+  const isBracketed = /^\[[^\]]+\]$/.test(txt) || /^\[\[[^\]]+\]\]$/.test(txt);
+  const strongBound = isBracketed || tok.spaceBefore >= 2 || idx === 0 || tok.spaceAfter >= 2;
+  const hasAdjacentSlash =
+    (idx > 0 && tokens[idx - 1].text === '/') || (idx + 1 < tokens.length && tokens[idx + 1].text === '/');
+  if (isBracketed) {
+    const inner = stripBrackets(txt);
+    if (inner === '/' || inner === '[/]') return true;
+    if (!inner.includes('/')) return isSingleKeyPart(inner, true, true);
+  }
+  const core = isBracketed ? stripBrackets(txt) : txt;
+  if (core.includes('/') && core !== '[/]') {
+    if (/^\[[^\]]+\](?:\/\[[^\]]+\])+$/.test(txt)) {
+      return txt.split('/').every((p) => isSingleKeyPart(stripBrackets(p), true, true));
+    }
+    const parts = core.split('/');
+    if (parts.length >= 2 && parts.length <= 4) {
+      const low = core.toLowerCase();
+      if (NAMED_KEYS.has(low) || GLYPH_KEYS.has(core)) return true;
+      return parts.every((p) => isSingleKeyPart(stripBrackets(p), strongBound || hasAdjacentSlash, strongBound));
+    }
+  }
+  return isSingleKeyPart(core, hasAdjacentSlash && strongBound, strongBound);
+}
+
+function normalizeParsedKey(rawKey, preserveSingleCase = false) {
+  return rawKey
+    .split(/\s*\/\s*/)
+    .map((p) => {
+      const stripped = stripBrackets(p.trim());
+      return preserveSingleCase && /^[A-Za-z]$/.test(stripped) ? stripped : stripped.toLowerCase();
+    })
+    .join(' / ');
+}
+
+/**
+ * Return true if `text` displays recognizable keycap hints (used to catch 0-item parser blindness).
+ * @param {string} text
+ */
+export function hasVisibleKeycaps(text) {
+  const clean = stripPlain(text);
+  return VISIBLE_KEYCAP_HINT_RE.test(clean);
+}
+
 /**
  * Extract normalized `(key, label)` hint pairs from a single footer or header line.
- * Handles both Unicode (`Enter actions  U update all  / filter`) and ASCII (`[Enter] actions`).
+ * Handles both Unicode color-mode keycaps (` Enter  actions`) and ASCII (`[Enter] actions`).
  * @param {string} rawLine
  */
 export function extractHintPairs(rawLine) {
@@ -61,31 +137,120 @@ export function extractHintPairs(rawLine) {
   // Strip outer box borders if parsing a modal footer row.
   const inner = line.replace(/^[│┃║|]\s*/, '').replace(/\s*[│┃║|]$/, '').trim();
   if (!inner) return [];
-  // Drop trailing status text after `  · ` or `  | ` in main screen footers.
-  const beforeStatus = inner.split(/\s{2,}[·|]\s+/)[0].trim();
+  // Drop leading status badges (`[FOLLOW]`, `[PAUSED]`), trailing status (`  · ...`), and scroll counters (`1-9/47`).
+  const cleanInner = inner.replace(/^\[(?:FOLLOW|PAUSED)\]\s*/i, '');
+  const beforeStatus = cleanInner
+    .split(/\s{2,}[·|]\s+/)[0]
+    .replace(/\s+\d+-\d+\/\d+\s*$/, '')
+    .trim();
   if (!beforeStatus) return [];
-  const chunks = beforeStatus.split(/\s{2,}/).map((c) => c.trim()).filter(Boolean);
-  const pairs = [];
-  for (const chunk of chunks) {
-    // Handle slash-grouped key hints like `↑↓ / 1-4 select` or `Esc/← Back`
-    const m = /^(\S+(?:\s*\/\s*\S+)?)\s+(.+)$/.exec(chunk);
-    if (!m) continue;
-    const rawKey = m[1].replace(/^\[|\]$/g, '').trim();
-    const label = m[2].trim();
-    if (!rawKey || !label) continue;
-    if (KNOWN_KEYCAP_RE.test(m[1]) || KNOWN_KEYCAP_RE.test(rawKey) || rawKey.includes('/')) {
-      pairs.push({ key: rawKey.toLowerCase(), label: label.toLowerCase(), raw: chunk });
+
+  const tokens = [];
+  for (const m of beforeStatus.matchAll(/\S+/g)) {
+    const start = m.index ?? 0;
+    const end = start + m[0].length;
+    let sb = 0;
+    while (start - 1 - sb >= 0 && beforeStatus[start - 1 - sb] === ' ') sb++;
+    let sa = 0;
+    while (end + sa < beforeStatus.length && beforeStatus[end + sa] === ' ') sa++;
+    tokens.push({
+      text: m[0],
+      spaceBefore: start === 0 ? Infinity : sb,
+      spaceAfter: end === beforeStatus.length ? Infinity : sa,
+    });
+  }
+
+  const keyFlags = tokens.map((tok, i) => isStandaloneKeyToken(tok, i, tokens));
+  for (let i = 2; i < tokens.length; i++) {
+    if (!keyFlags[i] && tokens[i - 1].text === '/' && keyFlags[i - 2] && isSingleKeyPart(tokens[i].text, true, true)) {
+      keyFlags[i] = true;
     }
   }
+  for (let i = 0; i < tokens.length; i++) {
+    if (tokens[i].text !== '/') continue;
+    const prevKey = i > 0 && keyFlags[i - 1];
+    const nextKey = i + 1 < tokens.length && keyFlags[i + 1];
+    if (!prevKey && !nextKey && (tokens[i].spaceBefore >= 2 || i === 0)) {
+      keyFlags[i] = true;
+    }
+  }
+
+  const pairs = [];
+  let i = 0;
+  while (i < tokens.length) {
+    if (/^[❯▸>*•]$/.test(tokens[i].text) && i + 1 < tokens.length && keyFlags[i + 1]) {
+      i++;
+      continue;
+    }
+    if (!keyFlags[i]) {
+      i++;
+      continue;
+    }
+    const keyParts = [tokens[i].text];
+    i++;
+    while (i + 1 < tokens.length && tokens[i].text === '/' && keyFlags[i + 1]) {
+      keyParts.push('/', tokens[i + 1].text);
+      i += 2;
+    }
+    const labelParts = [];
+    while (i < tokens.length && !keyFlags[i]) {
+      if (tokens[i].text === '/' && i + 1 < tokens.length && keyFlags[i + 1] && labelParts.length === 0) break;
+      labelParts.push(tokens[i].text);
+      i++;
+    }
+    const rawKey = keyParts.join(' ');
+    const label = labelParts.join(' ').trim();
+    pairs.push({
+      key: normalizeParsedKey(rawKey),
+      caseKey: normalizeParsedKey(rawKey, true),
+      label: label.toLowerCase(),
+      raw: label ? `${rawKey} ${label}` : rawKey,
+    });
+  }
   return pairs;
+}
+
+function sliceLineCols(line, startCol0, endCol0) {
+  let col = 0;
+  let out = '';
+  for (const { segment } of segmenter.segment(line)) {
+    const w = visibleLength(segment);
+    if (w === 0) continue;
+    if (col >= endCol0) break;
+    if (col >= startCol0) out += segment;
+    col += w;
+  }
+  return out;
+}
+
+function pickForegroundModalBox(geom) {
+  const candidates = (geom?.boxes || []).filter((b) => b.h >= 4 && b.w >= 16);
+  const closed = candidates.filter((b) => b.closed);
+  const pool = closed.length > 0 ? closed : candidates;
+  if (pool.length === 0) return null;
+  if (pool.length === 1) return pool[0];
+  // Prefer a box strictly enclosed inside another box (a centered modal inside an outer frame).
+  const enclosed = pool.filter((b) =>
+    pool.some((outer) => outer !== b && b.x > outer.x && b.y > outer.y && b.x + b.w <= outer.x + outer.w && b.y + b.h <= outer.y + outer.h)
+  );
+  if (enclosed.length > 0) {
+    return enclosed.sort((a, b) => a.w * a.h - b.w * b.h)[0];
+  }
+  // Next prefer a box below the main top-of-body panes (y > 3), then horizontally inset (x > 1).
+  const belowTop = pool.filter((b) => b.y > 3);
+  if (belowTop.length > 0) return belowTop.sort((a, b) => a.w * a.h - b.w * b.h)[0];
+  const inset = pool.filter((b) => b.x > 1);
+  if (inset.length > 0) return inset.sort((a, b) => a.w * a.h - b.w * b.h)[0];
+  return pool[0];
 }
 
 /**
  * Locate the effective footer line for either a main tab screen or a modal overlay.
  * @param {string[]} lines
  * @param {boolean} isModal
+ * @param {string} [plainText]
  */
-function findFooterLine(lines, isModal) {
+function findFooterLine(lines, isModal, plainText = '') {
   if (!lines.length) return '';
   if (!isModal) {
     for (let i = lines.length - 1; i >= 0; i--) {
@@ -93,7 +258,20 @@ function findFooterLine(lines, isModal) {
     }
     return '';
   }
-  // Inside a modal overlay: prefer the first non-empty non-border line after the last horizontal rule.
+  const modalBox = pickForegroundModalBox(analyzeScreenGeometry(plainText || lines.join('\n')));
+  if (modalBox) {
+    const startCol0 = modalBox.x; // 1-based modalBox.x -> interior starts right after left border
+    const endCol0 = modalBox.x - 1 + modalBox.w - 1;
+    const innerRows = [];
+    for (let row = modalBox.y; row < modalBox.y - 1 + modalBox.h - 1 && row < lines.length; row++) {
+      innerRows.push(sliceLineCols(lines[row], startCol0, endCol0));
+    }
+    for (let i = innerRows.length - 1; i >= 0; i--) {
+      const stripped = innerRows[i].trim();
+      if (stripped && !BOX_BORDER_RE.test(stripped)) return innerRows[i];
+    }
+  }
+  // Fallback for box-less modal test snippets: prefer the first non-empty non-border line after the last horizontal rule.
   let lastRuleIdx = -1;
   for (let i = lines.length - 1; i >= 0; i--) {
     if (BOX_RULE_RE.test(lines[i])) {
@@ -107,7 +285,6 @@ function findFooterLine(lines, isModal) {
       if (stripped && !BOX_BORDER_RE.test(lines[i])) return lines[i];
     }
   }
-  // Fallback: last non-border content row inside the modal.
   for (let i = lines.length - 1; i >= 0; i--) {
     if (lines[i].trim() && !BOX_BORDER_RE.test(lines[i])) return lines[i];
   }
@@ -127,14 +304,17 @@ export function checkFooterBudget(plainText, opts = {}) {
       : isModal
         ? UX_BUDGETS.maxModalFooterItems
         : UX_BUDGETS.maxMainFooterItems;
-  const lines = splitLines(plainText);
-  const footerLine = findFooterLine(lines, isModal);
+  const clean = stripPlain(plainText);
+  const lines = splitLines(clean);
+  const footerLine = findFooterLine(lines, isModal, clean);
   const pairs = extractHintPairs(footerLine);
   const count = pairs.length;
+  const zeroParserFailure = isModal && count === 0 && (hasVisibleKeycaps(footerLine) || hasVisibleKeycaps(clean));
   return {
-    ok: count <= budget,
+    ok: count <= budget && !zeroParserFailure,
     footerItems: count,
     budget,
+    zeroParserFailure,
     footerLine: footerLine.trim(),
     pairs,
   };
@@ -192,25 +372,28 @@ export function findUnreachableDigitLabels(plainText) {
  * @param {{ isModal?: boolean }} [opts]
  */
 export function findDuplicateChromeHints(plainText, opts = {}) {
-  const lines = splitLines(plainText);
+  const clean = stripPlain(plainText);
+  const lines = splitLines(clean);
   const duplicates = [];
-  const footerLine = findFooterLine(lines, Boolean(opts.isModal));
+  const footerLine = findFooterLine(lines, Boolean(opts.isModal), clean);
   const footerPairs = extractHintPairs(footerLine);
 
   const seenFooterKeys = new Set();
   for (const p of footerPairs) {
-    if (seenFooterKeys.has(p.key)) {
-      duplicates.push({ scope: 'footer', key: p.key, label: p.label });
+    const k = p.caseKey || p.key;
+    if (seenFooterKeys.has(k)) {
+      duplicates.push({ scope: 'footer', key: k, label: p.label });
     }
-    seenFooterKeys.add(p.key);
+    seenFooterKeys.add(k);
   }
 
   if (!opts.isModal && lines.length >= 2) {
     const headerLines = lines.slice(0, 2);
     const headerPairs = headerLines.flatMap((l) => extractHintPairs(l));
     for (const hp of headerPairs) {
-      if (footerPairs.some((fp) => fp.key === hp.key && fp.label === hp.label)) {
-        duplicates.push({ scope: 'header-footer', key: hp.key, label: hp.label });
+      const hk = hp.caseKey || hp.key;
+      if (footerPairs.some((fp) => (fp.caseKey || fp.key) === hk && fp.label === hp.label)) {
+        duplicates.push({ scope: 'header-footer', key: hk, label: hp.label });
       }
     }
   }
@@ -390,6 +573,60 @@ export function checkRedactionAndLeaks(plainText, opts = {}) {
 }
 
 /**
+ * Detect when a severe notice is duplicated in both the bottom border toast pill and the footer row.
+ * @param {string} plainText
+ */
+export function findDuplicateToastFooterNotices(plainText) {
+  const lines = splitLines(plainText);
+  if (lines.length < 2) return [];
+  const footerLine = lines[lines.length - 1].trim();
+  const borderLine = lines[lines.length - 2].trim();
+  if (!footerLine || !borderLine) return [];
+  const isNoticeFooter = NOTICE_BAR_RE.test(footerLine) || /\s+(?:\[Esc\]|Esc)\s+dismiss\s*$/.test(footerLine);
+  if (!isNoticeFooter) return [];
+
+  const footerMsg = footerLine
+    .replace(/^(?:[^\s]{1,3}\s+)?(?:ERROR|NOTE):\s*/i, '')
+    .replace(/^(?:[✓*·x!▲✗]|\[OK\])\s+/i, '')
+    .replace(/\s+(?:\[!\]|!)\s+(?:\d+\s+errors?|report)\b.*$/i, '')
+    .replace(/\s+(?:\[N\]|N)\s+log\b.*$/i, '')
+    .replace(/\s+(?:\[Esc\]|Esc)\s+dismiss\b.*$/i, '')
+    .replace(/[….]+$/, '')
+    .trim()
+    .toLowerCase();
+  if (footerMsg.length < 6) return [];
+
+  const borderSegs = borderLine
+    .split(/[─━═\-╭╮╰╯┌┐└┘+│|]{2,}/)
+    .map((s) =>
+      s
+        .replace(/^(?:[✗▲✓!*x·]|\[(?:OK|ERR)\])\s+/i, '')
+        .replace(/\s+\[N\]\s*$/i, '')
+        .replace(/[….]+$/, '')
+        .trim()
+        .toLowerCase()
+    )
+    .filter((s) => s.length >= 6);
+
+  const findings = [];
+  for (const toastMsg of borderSegs) {
+    let overlap = footerMsg.startsWith(toastMsg) || toastMsg.startsWith(footerMsg);
+    if (!overlap && toastMsg.length >= 12 && footerMsg.length >= 12) {
+      for (let i = 0; i <= toastMsg.length - 12; i += 4) {
+        if (footerMsg.includes(toastMsg.slice(i, i + 12))) {
+          overlap = true;
+          break;
+        }
+      }
+    }
+    if (overlap) {
+      findings.push({ row: lines.length - 1, footerRow: lines.length, toastText: toastMsg, footerText: footerMsg });
+    }
+  }
+  return findings;
+}
+
+/**
  * Run every deterministic UX invariant on a single captured frame.
  * @param {string} plainText
  * @param {{
@@ -415,8 +652,10 @@ export function evaluateFrameInvariants(plainText, ctx = {}) {
   if (!footer.ok) {
     violations.push({
       ruleId: 'footer-item-budget',
-      severity: 'medium',
-      message: `Footer has ${footer.footerItems} items (budget <= ${footer.budget})`,
+      severity: footer.zeroParserFailure ? 'high' : 'medium',
+      message: footer.zeroParserFailure
+        ? 'Modal footer contains visible keycaps but parser reported 0 items'
+        : `Footer has ${footer.footerItems} items (budget <= ${footer.budget})`,
     });
   }
 
@@ -448,6 +687,15 @@ export function evaluateFrameInvariants(plainText, ctx = {}) {
       ruleId: 'duplicate-chrome',
       severity: 'medium',
       message: `Duplicate header/footer chrome hint(s): ${dupes.map((d) => `${d.scope}:${d.key}`).join(', ')}`,
+    });
+  }
+
+  const dupNotices = findDuplicateToastFooterNotices(plainText);
+  if (dupNotices.length > budgets.maxDuplicateNotices) {
+    violations.push({
+      ruleId: 'duplicate-toast-footer',
+      severity: 'high',
+      message: 'Severe notice duplicated in both panel border toast and footer bar',
     });
   }
 
@@ -483,6 +731,7 @@ export function evaluateFrameInvariants(plainText, ctx = {}) {
     deadEnds: deadEnd.deadEnds,
     unreachableDigits: unreachable.length,
     duplicateChrome: dupes.length,
+    duplicateNotices: dupNotices.length,
     clipping: clip.clippingCount,
     redactionLeaks: redact.leakCount,
     violationCount: violations.length,
@@ -494,6 +743,40 @@ export function evaluateFrameInvariants(plainText, ctx = {}) {
     violations,
     geometry: clip.geometry,
   };
+}
+
+function initMetricBucket() {
+  return {
+    frames: 0,
+    rows: 0,
+    footerItems: 0,
+    primaryActionRows: 0,
+    keypressesToFix: null,
+    deadEnds: 0,
+    unreachableDigits: 0,
+    duplicateChrome: 0,
+    duplicateNotices: 0,
+    clipping: 0,
+    redactionLeaks: 0,
+    violationCount: 0,
+  };
+}
+
+function accumulateMetricBucket(acc, m) {
+  acc.frames += 1;
+  acc.rows = Math.max(acc.rows, Number(m.rows) || 0);
+  acc.footerItems = Math.max(acc.footerItems, Number(m.footerItems) || 0);
+  acc.primaryActionRows = Math.max(acc.primaryActionRows, Number(m.primaryActionRows) || 0);
+  if (typeof m.keypressesToFix === 'number') {
+    acc.keypressesToFix = acc.keypressesToFix === null ? m.keypressesToFix : Math.max(acc.keypressesToFix, m.keypressesToFix);
+  }
+  acc.deadEnds = Math.max(acc.deadEnds, Number(m.deadEnds) || 0);
+  acc.unreachableDigits = Math.max(acc.unreachableDigits, Number(m.unreachableDigits) || 0);
+  acc.duplicateChrome = Math.max(acc.duplicateChrome, Number(m.duplicateChrome) || 0);
+  acc.duplicateNotices = Math.max(acc.duplicateNotices, Number(m.duplicateNotices) || 0);
+  acc.clipping = Math.max(acc.clipping, Number(m.clipping) || 0);
+  acc.redactionLeaks = Math.max(acc.redactionLeaks, Number(m.redactionLeaks) || 0);
+  acc.violationCount += Number(m.violationCount) || 0;
 }
 
 /**
@@ -512,34 +795,23 @@ export function aggregateSurfaceMetrics(frameResults) {
         id,
         kind: item.kind || 'unknown',
         fixture: item.fixture || 'default',
-        frames: 0,
-        rows: 0,
-        footerItems: 0,
-        primaryActionRows: 0,
+        ...initMetricBucket(),
         keypressesToFix: m.keypressesToFix ?? null,
-        deadEnds: 0,
-        unreachableDigits: 0,
-        duplicateChrome: 0,
-        clipping: 0,
-        redactionLeaks: 0,
-        violationCount: 0,
+        byViewport: {},
         violations: [],
       };
     }
     const acc = surfaces[id];
-    acc.frames += 1;
-    acc.rows = Math.max(acc.rows, Number(m.rows) || 0);
-    acc.footerItems = Math.max(acc.footerItems, Number(m.footerItems) || 0);
-    acc.primaryActionRows = Math.max(acc.primaryActionRows, Number(m.primaryActionRows) || 0);
-    if (typeof m.keypressesToFix === 'number') {
-      acc.keypressesToFix = acc.keypressesToFix === null ? m.keypressesToFix : Math.max(acc.keypressesToFix, m.keypressesToFix);
+    accumulateMetricBucket(acc, m);
+    if (typeof item.viewport === 'string' && item.viewport) {
+      if (!acc.byViewport[item.viewport]) {
+        acc.byViewport[item.viewport] = {
+          ...initMetricBucket(),
+          keypressesToFix: m.keypressesToFix ?? null,
+        };
+      }
+      accumulateMetricBucket(acc.byViewport[item.viewport], m);
     }
-    acc.deadEnds = Math.max(acc.deadEnds, Number(m.deadEnds) || 0);
-    acc.unreachableDigits = Math.max(acc.unreachableDigits, Number(m.unreachableDigits) || 0);
-    acc.duplicateChrome = Math.max(acc.duplicateChrome, Number(m.duplicateChrome) || 0);
-    acc.clipping = Math.max(acc.clipping, Number(m.clipping) || 0);
-    acc.redactionLeaks = Math.max(acc.redactionLeaks, Number(m.redactionLeaks) || 0);
-    acc.violationCount += Number(m.violationCount) || 0;
     for (const v of item.violations || []) {
       const key = `${v.ruleId}:${v.message}`;
       if (!acc.violations.some((e) => `${e.ruleId}:${e.message}` === key)) {
@@ -555,6 +827,20 @@ export function aggregateSurfaceMetrics(frameResults) {
   }
 
   const list = Object.values(surfaces);
+  /** @type {Record<string, any>} */
+  const summaryByViewport = {};
+  for (const s of list) {
+    for (const [vp, vm] of Object.entries(s.byViewport || {})) {
+      if (!summaryByViewport[vp]) {
+        summaryByViewport[vp] = { surfaces: 0, totalViolations: 0, maxFooterItems: 0, totalClipping: 0, totalDuplicateNotices: 0 };
+      }
+      summaryByViewport[vp].surfaces += 1;
+      summaryByViewport[vp].totalViolations += vm.violationCount;
+      summaryByViewport[vp].maxFooterItems = Math.max(summaryByViewport[vp].maxFooterItems, vm.footerItems);
+      summaryByViewport[vp].totalClipping += vm.clipping;
+      summaryByViewport[vp].totalDuplicateNotices += vm.duplicateNotices;
+    }
+  }
   const summary = {
     surfaces: list.length,
     frames: frameResults.length,
@@ -565,8 +851,10 @@ export function aggregateSurfaceMetrics(frameResults) {
     totalDeadEnds: list.reduce((s, x) => s + x.deadEnds, 0),
     totalUnreachableDigits: list.reduce((s, x) => s + x.unreachableDigits, 0),
     totalDuplicateChrome: list.reduce((s, x) => s + x.duplicateChrome, 0),
+    totalDuplicateNotices: list.reduce((s, x) => s + x.duplicateNotices, 0),
     totalClipping: list.reduce((s, x) => s + x.clipping, 0),
     totalRedactionLeaks: list.reduce((s, x) => s + x.redactionLeaks, 0),
+    byViewport: summaryByViewport,
   };
   return { summary, surfaces };
 }
@@ -578,10 +866,40 @@ const RATCHET_METRICS = Object.freeze([
   'deadEnds',
   'unreachableDigits',
   'duplicateChrome',
+  'duplicateNotices',
   'clipping',
   'redactionLeaks',
   'violationCount',
 ]);
+
+function compareMetricBucket(id, base, cur, regressions, improvements, viewport = null) {
+  const label = viewport ? `${id}@${viewport}` : id;
+  for (const metric of RATCHET_METRICS) {
+    const bVal = base[metric];
+    const cVal = cur[metric];
+    if (typeof bVal !== 'number' || typeof cVal !== 'number') continue;
+    if (cVal > bVal) {
+      regressions.push({
+        surfaceId: id,
+        ...(viewport ? { viewport } : {}),
+        metric,
+        baseline: bVal,
+        current: cVal,
+        delta: cVal - bVal,
+        message: `${label}: ${metric} regressed ${bVal} -> ${cVal}`,
+      });
+    } else if (cVal < bVal) {
+      improvements.push({
+        surfaceId: id,
+        ...(viewport ? { viewport } : {}),
+        metric,
+        baseline: bVal,
+        current: cVal,
+        delta: cVal - bVal,
+      });
+    }
+  }
+}
 
 /**
  * Downward-only PR regression comparison: fails only when any surface metric worsens compared to
@@ -610,27 +928,24 @@ export function compareUxMetrics(baseline, current) {
       }
       continue;
     }
-    for (const metric of RATCHET_METRICS) {
-      const bVal = base[metric];
-      const cVal = cur[metric];
-      if (typeof bVal !== 'number' || typeof cVal !== 'number') continue;
-      if (cVal > bVal) {
-        regressions.push({
-          surfaceId: id,
-          metric,
-          baseline: bVal,
-          current: cVal,
-          delta: cVal - bVal,
-          message: `${id}: ${metric} regressed ${bVal} -> ${cVal}`,
-        });
-      } else if (cVal < bVal) {
-        improvements.push({
-          surfaceId: id,
-          metric,
-          baseline: bVal,
-          current: cVal,
-          delta: cVal - bVal,
-        });
+    compareMetricBucket(id, base, cur, regressions, improvements);
+    if (cur.byViewport && typeof cur.byViewport === 'object') {
+      for (const [vp, curVp] of Object.entries(cur.byViewport).sort(([a], [b]) => a.localeCompare(b))) {
+        const baseVp = base.byViewport?.[vp] || null;
+        if (!baseVp) {
+          if ((curVp.violationCount || 0) > 0) {
+            regressions.push({
+              surfaceId: id,
+              viewport: vp,
+              metric: 'violationCount',
+              baseline: 0,
+              current: curVp.violationCount,
+              message: `New viewport "${id}@${vp}" has ${curVp.violationCount} UX invariant violation(s)`,
+            });
+          }
+          continue;
+        }
+        compareMetricBucket(id, baseVp, curVp, regressions, improvements, vp);
       }
     }
   }

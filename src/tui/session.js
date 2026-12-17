@@ -77,11 +77,14 @@ export function createSession(opts) {
   const mutationGate = createMutationGate({
     allowMutations: passedRemoteOpts?.allowMutations === true,
     onDenied: (denial) => {
-      session.notices.setNotice('error', denial.error);
+      const displayText = denial.userMessage || denial.error;
+      session.notices.setNotice('error', denial.error, { displayText, code: denial.code });
       // Callers often announce success unconditionally, so the refusal is restated after they return.
       queueMicrotask(() => {
         if (session.lifecycle.exited) return;
-        if (session.state.notice?.text !== denial.error) session.notices.setNotice('error', denial.error);
+        if (session.state.notice?.text !== displayText) {
+          session.notices.setNotice('error', denial.error, { displayText, code: denial.code });
+        }
         session.screen.render();
       });
     },

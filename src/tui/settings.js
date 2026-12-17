@@ -1,4 +1,4 @@
-import { computeScrollWindow, isEscapeKey, isSpaceKey, ruleLine } from './primitives.js';
+import { buildModalFooter, computeScrollWindow, isEscapeKey, isSpaceKey, ruleLine } from './primitives.js';
 import { ASK_AGENT_IDS, DEFAULT_CONFIG, getConfigPath, normalizeConfig, resolveEffectiveUi, generateEnvironmentId } from '../config.js';
 import { getPendingRecommendations } from '../advisor.js';
 import { DEFAULT_REGISTRY_URL } from '../registry.js';
@@ -1535,41 +1535,20 @@ function formatControlRow(row, isSel, isItemsFocused, paneW, showCatTag, g, sear
 
 function buildFooterLine(innerW, sm, g) {
   if (sm.searchMode) {
-    return clipText(
-      ` ${theme.keyCap(g.arrowsUD)} ${theme.subtle('Move')} ${theme.muted(g.sep)} ` +
-        `${theme.keyCap('Enter')} ${theme.ok('Select')} ${theme.muted(g.sep)} ` +
-        `${theme.keyCap('Ctrl+U')} ${theme.subtle('Clear')} ${theme.muted(g.sep)} ` +
-        `${theme.keyCap('Esc')} ${theme.subtle('Exit search')}`,
-      innerW
+    return buildModalFooter(
+      [` ${theme.keyCap(g.arrowsUD)} ${theme.subtle('Move')}  ${theme.keyCap('Enter')} ${theme.ok('Select')}  ${theme.keyCap('Ctrl+U')} ${theme.subtle('Clear')}  ${theme.keyCap('Esc')} ${theme.subtle('Exit search')}`],
+      innerW,
+      clipText
     );
   }
-  if (innerW >= 82) {
-    return clipText(
-      ` ${theme.keyCap(g.arrowsUD)} ${theme.subtle('Move')} ${theme.muted(g.sep)} ` +
-        `${theme.keyCap(`${g.arrowsLR}/Enter`)} ${theme.ok('Change')} ${theme.muted(g.sep)} ` +
-        `${theme.keyCap('/')} ${theme.subtle('Search')} ${theme.muted(g.sep)} ` +
-        `${theme.keyCap('Backspace')} ${theme.warn('Reset')} ${theme.muted(g.sep)} ` +
-        `${theme.keyCap('Tab')} ${theme.subtle('Pane')} ${theme.muted(g.sep)} ` +
-        `${theme.keyCap('Esc')} ${theme.subtle('Close')}`,
-      innerW
-    );
-  }
-  if (innerW >= 62) {
-    return clipText(
-      ` ${theme.keyCap(g.arrowsLR)}/${theme.keyCap('Enter')} ${theme.ok('Edit')} ${theme.muted(g.sep)} ` +
-        `${theme.keyCap('/')} ${theme.subtle('Search')} ${theme.muted(g.sep)} ` +
-        `${theme.keyCap('Bksp')} ${theme.warn('Reset')} ${theme.muted(g.sep)} ` +
-        `${theme.keyCap('[/]')} ${theme.subtle('Cat')} ${theme.muted(g.sep)} ` +
-        `${theme.keyCap('Esc')} ${theme.subtle('Close')}`,
-      innerW
-    );
-  }
-  return clipText(
-    ` ${theme.keyCap('Enter')} ${theme.ok('Edit')} ${theme.muted(g.sep)} ` +
-      `${theme.keyCap('/')} ${theme.subtle('Find')} ${theme.muted(g.sep)} ` +
-      `${theme.keyCap('[/]')} ${theme.subtle('Cat')} ${theme.muted(g.sep)} ` +
-      `${theme.keyCap('Esc')} ${theme.subtle('Close')}`,
-    innerW
+  return buildModalFooter(
+    [
+      ` ${theme.keyCap(g.arrowsUD)} ${theme.subtle('Move')}  ${theme.keyCap(`${g.arrowsLR}/Enter`)} ${theme.ok('Change')}  ${theme.keyCap('/')} ${theme.subtle('Search')}  ${theme.keyCap('Backspace')} ${theme.warn('Reset')}  ${theme.keyCap('Tab')} ${theme.subtle('Pane')}  ${theme.keyCap('Esc')} ${theme.subtle('Close')}`,
+      ` ${theme.keyCap(g.arrowsLR)}/${theme.keyCap('Enter')} ${theme.ok('Edit')}  ${theme.keyCap('/')} ${theme.subtle('Search')}  ${theme.keyCap('Bksp')} ${theme.warn('Reset')}  ${theme.keyCap('[/]')} ${theme.subtle('Cat')}  ${theme.keyCap('Esc')} ${theme.subtle('Close')}`,
+      ` ${theme.keyCap('Enter')} ${theme.ok('Edit')}  ${theme.keyCap('/')} ${theme.subtle('Find')}  ${theme.keyCap('[/]')} ${theme.subtle('Cat')}  ${theme.keyCap('Esc')} ${theme.subtle('Close')}`,
+    ],
+    innerW,
+    clipText
   );
 }
 
@@ -1896,9 +1875,10 @@ function buildEditUrlView(sm, dims) {
 
   content.push(ruleLine(innerW));
   content.push(
-    clipText(
-      ` ${theme.keyCap('Enter')} ${c.bold(theme.ok('Save / Keep'))}   ${theme.keyCap('Ctrl+U')} ${theme.subtle('Clear')}   ${theme.keyCap('Esc')} ${theme.subtle('Cancel')}`,
-      innerW
+    buildModalFooter(
+      [` ${theme.keyCap('Enter')} ${c.bold(theme.ok('Save / Keep'))}  ${theme.keyCap('Ctrl+U')} ${theme.subtle('Clear')}  ${theme.keyCap('Esc')} ${theme.subtle('Cancel')}`],
+      innerW,
+      clipText
     )
   );
 
@@ -1976,9 +1956,10 @@ function buildPinPickerView(sm, dims) {
 
   content.push(ruleLine(innerW));
   content.push(
-    clipText(
-      ` ${theme.keyCap(g.arrowsUD)} ${theme.subtle('select')}   ${theme.keyCap('Enter')}/${theme.keyCap('Space')} ${c.bold(theme.ok('pin / unpin'))}   ${theme.keyCap('Esc')} ${theme.subtle('back')}`,
-      innerW
+    buildModalFooter(
+      [` ${theme.keyCap(g.arrowsUD)} ${theme.subtle('select')}  ${theme.keyCap('Enter')}/${theme.keyCap('Space')} ${c.bold(theme.ok('pin / unpin'))}  ${theme.keyCap('Esc')} ${theme.subtle('Back')}`],
+      innerW,
+      clipText
     )
   );
 
@@ -2047,9 +2028,10 @@ function buildIgnorePickerView(sm, dims) {
 
   content.push(ruleLine(innerW));
   content.push(
-    clipText(
-      ` ${theme.keyCap(g.arrowsUD)} ${theme.subtle('select')}   ${theme.keyCap('Enter')}/${theme.keyCap('Space')} ${c.bold(theme.ok('ignore / unignore'))}   ${theme.keyCap('Esc')} ${theme.subtle('back')}`,
-      innerW
+    buildModalFooter(
+      [` ${theme.keyCap(g.arrowsUD)} ${theme.subtle('select')}  ${theme.keyCap('Enter')}/${theme.keyCap('Space')} ${c.bold(theme.ok('ignore / unignore'))}  ${theme.keyCap('Esc')} ${theme.subtle('Back')}`],
+      innerW,
+      clipText
     )
   );
 
@@ -2130,9 +2112,10 @@ function buildConfirmResetView(sm, dims) {
   const btnContentIdx = content.length;
   content.push(clipText(`${lead}${yesBtn}${gap}${noBtn}`, innerW));
   content.push(
-    clipText(
-      ` ${theme.keyCap(g.arrowsLR)} ${theme.subtle('choose')}   ${theme.keyCap('Enter')} ${theme.ok('confirm')}   ${theme.keyCap('Esc')} ${theme.subtle('back')}`,
-      innerW
+    buildModalFooter(
+      [` ${theme.keyCap(g.arrowsLR)} ${theme.subtle('choose')}  ${theme.keyCap('Enter')} ${theme.ok('confirm')}  ${theme.keyCap('Esc')} ${theme.subtle('Back')}`],
+      innerW,
+      clipText
     )
   );
 
@@ -2213,9 +2196,10 @@ function buildConfirmClearDataView(sm, dims) {
   const btnContentIdx = content.length;
   content.push(clipText(`${lead}${yesBtn}${gap}${noBtn}`, innerW));
   content.push(
-    clipText(
-      ` ${theme.keyCap(g.arrowsLR)} ${theme.subtle('choose')}   ${theme.keyCap('Enter')} ${theme.ok('confirm')}   ${theme.keyCap('Esc')} ${theme.subtle('back')}`,
-      innerW
+    buildModalFooter(
+      [` ${theme.keyCap(g.arrowsLR)} ${theme.subtle('choose')}  ${theme.keyCap('Enter')} ${theme.ok('confirm')}  ${theme.keyCap('Esc')} ${theme.subtle('Back')}`],
+      innerW,
+      clipText
     )
   );
 

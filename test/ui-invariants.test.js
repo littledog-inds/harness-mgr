@@ -751,7 +751,7 @@ test('ui-invariants (#73/#75): modal bounds at 60x18..120x28, Action Menu scroll
     for (const l of lines) assert.ok(visibleLength(l) <= W, `Processes modal ${W}x${H} overflow`);
     const bodyPlain = stripAnsi(lines.slice(2, H - 1).join('\n'));
     assert.ok(/[╭┌]/.test(bodyPlain) && /[╰└]/.test(bodyPlain), `Processes modal ${W}x${H} borders intact`);
-    assert.ok(bodyPlain.includes('Esc') && bodyPlain.includes('close'), `Processes modal ${W}x${H} must keep Esc close visible`);
+    assert.ok(bodyPlain.includes('Esc') && /close/i.test(bodyPlain), `Processes modal ${W}x${H} must keep Esc Close visible`);
   }
   const directProcs = buildProcessesModal(
     { processInfo: { totalAiRamBytes: 100_000_000, wslVm: { running: false, ramBytes: 0 }, activeProcesses: manyProcs } },

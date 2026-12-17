@@ -39,14 +39,24 @@ function toColumns(line) {
 function isTopLeft(grid, x, y, spec) {
   if (grid[y][x] !== spec.tl) return false;
   if (spec.style !== 'ascii') return true;
-  // In ASCII every corner is `+`: a top-left has a rule to its right and a side below it.
+  // In ASCII every corner is `+`: a top-left has a rule to its right, none to its left, and a side below it.
   const below = grid[y + 1]?.[x];
-  return grid[y][x + 1] === '-' && (below === '|' || below === '#');
+  return grid[y][x - 1] !== '-' && grid[y][x + 1] === '-' && (below === '|' || below === '#');
 }
 
-function findTopRight(row, x, spec) {
+/**
+ * @param {string[][]} grid
+ * @param {number} x
+ * @param {number} y
+ * @param {typeof BOX_STYLES[number]} spec
+ * @param {(x: number, y: number) => boolean} [hidden]
+ */
+function findTopRight(grid, x, y, spec, hidden = () => false) {
+  const row = grid[y];
   for (let i = x + 1; i < row.length; i++) {
+    if (hidden(i, y)) return -1;
     if (spec.style === 'ascii') {
+      if (isTopLeft(grid, i, y, spec)) return -1;
       if (row[i] === '+' && row[i - 1] === '-' && row[i + 1] !== '-') return i;
     } else if (row[i] === spec.tr) return i;
     else if (row[i] === spec.tl) return -1;
@@ -60,11 +70,11 @@ function findTopRight(row, x, spec) {
  */
 function traceBox(grid, x, y, spec, covered, hidden = covered) {
   const sides = spec.style === 'ascii' ? ASCII_SIDES : UNICODE_SIDES;
-  const x2 = findTopRight(grid[y], x, spec);
+  const x2 = findTopRight(grid, x, y, spec, hidden);
   if (x2 < 0) {
     let end = x + 1;
     while (end < grid[y].length && !covered(end, y)) end++;
-    if (end < grid[y].length) return null;
+    if (end < grid[y].length && !(grid[y][end - 1] === ' ' && grid[y][end - 2] === ' ' && !hidden(end, y))) return null;
     return { x, y, w: grid[y].length - x, h: 1, tornEdges: ['top'] };
   }
   const torn = new Set();
@@ -118,7 +128,10 @@ function findBoxes(grid) {
     .filter(({ box }) => box && box.tornEdges.length === 0);
   const boxes = [];
   for (const c of corners) {
-    const others = intact.filter((o) => o.c !== c).map((o) => o.box);
+    // Only boxes that do not enclose `c`'s top-left corner can occlude `c`.
+    const others = intact
+      .filter((o) => o.c !== c && !(c.x >= o.box.x && c.x < o.box.x + o.box.w && c.y >= o.box.y && c.y < o.box.y + o.box.h))
+      .map((o) => o.box);
     const hasBlankHaloRow = (b, row) => {
       const line = grid[row];
       if (!line) return false;

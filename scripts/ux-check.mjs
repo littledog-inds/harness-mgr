@@ -144,6 +144,22 @@ export function buildBaselinePayload(metricsReport) {
   const surfaces = {};
   for (const id of Object.keys(metricsReport.surfaces || {}).sort()) {
     const s = metricsReport.surfaces[id];
+    const byViewport = {};
+    for (const vp of Object.keys(s.byViewport || {}).sort()) {
+      const v = s.byViewport[vp];
+      byViewport[vp] = {
+        footerItems: v.footerItems,
+        primaryActionRows: v.primaryActionRows,
+        keypressesToFix: v.keypressesToFix,
+        deadEnds: v.deadEnds,
+        unreachableDigits: v.unreachableDigits,
+        duplicateChrome: v.duplicateChrome,
+        duplicateNotices: v.duplicateNotices ?? 0,
+        clipping: v.clipping,
+        redactionLeaks: v.redactionLeaks,
+        violationCount: v.violationCount,
+      };
+    }
     surfaces[id] = {
       kind: s.kind,
       fixture: s.fixture,
@@ -153,9 +169,11 @@ export function buildBaselinePayload(metricsReport) {
       deadEnds: s.deadEnds,
       unreachableDigits: s.unreachableDigits,
       duplicateChrome: s.duplicateChrome,
+      duplicateNotices: s.duplicateNotices ?? 0,
       clipping: s.clipping,
       redactionLeaks: s.redactionLeaks,
       violationCount: s.violationCount,
+      byViewport,
     };
   }
   return {
