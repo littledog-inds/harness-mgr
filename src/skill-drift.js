@@ -15,7 +15,7 @@ import { isPathInsideDir, lstatSafe, realpathSafe, writeFileAtomic } from './fs-
 import { compareSemver } from './versions.js';
 import { loadConfigReadOnly } from './config.js';
 import { isShellSafeSkillName, redactDoctorHomePath, redactDoctorText } from './doctor-tier3.js';
-import { buildGitProtectedSkipPlan, formatGitApplyAbortError, formatGitProtectedNote, hasGitMetadata } from './skill-drift-git.js';
+import { buildGitProtectedSkipPlan, findNewerSkillCopy, formatGitApplyAbortError, formatGitProtectedNote, hasGitMetadata } from './skill-drift-git.js';
 
 export const SKILL_SYNC_STRATEGIES = Object.freeze(['link', 'copy']);
 
@@ -230,6 +230,7 @@ export function readSkillTree(dirPath, io, opts = {}) {
   const entries = [];
   let bytes = 0;
   let files = 0;
+  let hasGit = false;
   const stack = [dirPath];
   while (stack.length > 0) {
     const cur = stack.pop();
@@ -238,27 +239,31 @@ export function readSkillTree(dirPath, io, opts = {}) {
       dirents = fs.readdirSync(cur, { withFileTypes: true });
     } catch (err) {
       const relDir = path.relative(dirPath, cur).replace(/\\/g, '/') || '.';
-      return { ok: false, error: `Unable to read skill directory ${relDir}: ${err?.code || 'read error'}` };
+      return { ok: false, error: `Unable to read skill directory ${relDir}: ${err?.code || 'read error'}`, hasGit };
     }
     for (const ent of dirents) {
       const full = path.join(cur, ent.name);
       const rel = path.relative(dirPath, full).replace(/\\/g, '/');
       const lst = lstatSafe(full);
-      if (!lst) return { ok: false, error: `Unable to stat ${rel}` };
-      if (lst.isSymbolicLink()) return { ok: false, error: `Skill directory contains an internal symlink (${rel})` };
+      if (!lst) return { ok: false, error: `Unable to stat ${rel}`, hasGit };
+      if (lst.isSymbolicLink()) return { ok: false, error: `Skill directory contains an internal symlink (${rel})`, hasGit };
+      if (ent.name.toLowerCase() === '.git' && (lst.isDirectory() || lst.isFile())) {
+        hasGit = true;
+        continue;
+      }
       if (lst.isDirectory()) {
         entries.push({ rel, type: 'dir' });
         stack.push(full);
         continue;
       }
-      if (!lst.isFile()) return { ok: false, error: `Unsupported file type in skill directory (${rel})` };
+      if (!lst.isFile()) return { ok: false, error: `Unsupported file type in skill directory (${rel})`, hasGit };
       files++;
       bytes += lst.size;
       if (files > io.maxTreeFiles || bytes > io.maxTreeBytes) {
-        return { ok: false, error: 'Skill directory exceeds the safety cap for tree comparison' };
+        return { ok: false, error: 'Skill directory exceeds the safety cap for tree comparison', hasGit };
       }
       const read = io.readFileSingleFd(full, io.maxFileBytes);
-      if (!read.ok) return { ok: false, error: `Cannot read skill file ${rel}: ${read.error}` };
+      if (!read.ok) return { ok: false, error: `Cannot read skill file ${rel}: ${read.error}`, hasGit };
       const exec = platform !== 'win32' && (read.mode & 0o111) !== 0;
       entries.push({ rel, type: 'file', sha256: read.sha256, size: read.buf.length, exec, ...(opts.withContent ? { buf: read.buf } : {}) });
     }
@@ -268,7 +273,7 @@ export function readSkillTree(dirPath, io, opts = {}) {
     .map((e) => (e.type === 'dir' ? `D:${e.rel}` : `F:${e.rel}:${e.exec ? '1' : '0'}:${e.sha256}`))
     .sort();
   const treeHash = crypto.createHash('sha256').update(lines.join('\n')).digest('hex');
-  return { ok: true, treeHash, entries, bytes, files };
+  return { ok: true, treeHash, entries, bytes, files, hasGit };
 }
 
 function compareTrees(fromTree, toTree) {
@@ -310,6 +315,43 @@ function matchesSource(copy, source) {
 
 function shellHint(name) {
   return isShellSafeSkillName(name) ? `hm skills sync ${name} --source <scope>` : 'hm skills sync <name> --source <scope>';
+}
+
+function failExplicitSource({ base, explicitSource, name, trusted, copies, notes, summarizeCopies, scrub }) {
+  const anyMatch = copies.find((c) => matchesSource(c, explicitSource));
+  const extra = notes.length ? { warnings: notes } : {};
+  if (anyMatch?.inTrustedRoot) {
+    return {
+      ...base,
+      ok: false,
+      status: 'failed',
+      code: 'SOURCE_READ_ERROR',
+      error: scrub(`--source ${explicitSource} cannot be read (${anyMatch.reason})`),
+      copies: summarizeCopies(),
+      ...extra,
+    };
+  }
+  if (anyMatch) {
+    return {
+      ...base,
+      ok: false,
+      status: 'failed',
+      code: 'SOURCE_NOT_FOUND',
+      error: scrub(`--source ${explicitSource} names a copy outside the trusted skill roots (${anyMatch.reason})`),
+      copies: summarizeCopies(),
+      ...extra,
+    };
+  }
+  const scopeList = (trusted.length > 0 ? trusted : copies).map((c) => c.scopeId).join(', ') || 'none';
+  return {
+    ...base,
+    ok: false,
+    status: 'failed',
+    code: 'SOURCE_NOT_FOUND',
+    error: scrub(`--source ${explicitSource} matches no copy of ${name} (scopes: ${scopeList})`),
+    copies: summarizeCopies(),
+    ...extra,
+  };
 }
 
 /**
@@ -366,7 +408,7 @@ export function planSkillDrift(item, opts, io) {
     const normReal = normalizeFsPath(real);
     if (seen.has(normReal)) continue;
     seen.add(normReal);
-    const copy = { ...info, normReal, homeDir, trusted: false, readOnlyPluginCache: false, hasGit: false, mtimeMs: 0, tree: null, reason: null };
+    const copy = { ...info, normReal, homeDir, trusted: false, inTrustedRoot: false, readOnlyPluginCache: false, hasGit: false, mtimeMs: 0, tree: null, reason: null };
     const check = io.validateSkillDirInsideAllowedRoots(info.dir, rootSpecs, platform);
     if (!check.ok) {
       copy.readOnlyPluginCache = isReadOnlyPluginCacheSkill(info.scope, info.dir);
@@ -374,8 +416,9 @@ export function planSkillDrift(item, opts, io) {
         ? 'read-only Claude plugin cache (managed by plugin updates)'
         : scrub(check.error);
     } else {
+      copy.inTrustedRoot = true;
       const tree = readSkillTree(check.dir, io, { platform });
-      copy.hasGit = hasGitMetadata(check.dir, tree.ok ? tree : null);
+      copy.hasGit = hasGitMetadata(check.dir, tree);
       if (!tree.ok) {
         copy.reason = scrub(tree.error);
       } else {
@@ -398,41 +441,33 @@ export function planSkillDrift(item, opts, io) {
       ...(c.hasGit ? { hasGit: true } : {}), ...(c.reason ? { reason: c.reason } : {}),
     }));
 
+  const explicitSource = typeof opts.source === 'string' && opts.source.trim() ? opts.source.trim() : null;
+  let explicitMatch = null;
+  if (explicitSource) {
+    explicitMatch = trusted.find((c) => matchesSource(c, explicitSource)) || null;
+    if (!explicitMatch) {
+      return failExplicitSource({ base, explicitSource, name, trusted, copies, notes, summarizeCopies, scrub });
+    }
+  }
+
   if (trusted.length < 2) {
     const hasPluginCache = untrusted.some((c) => c.readOnlyPluginCache);
+    const readFailed = untrusted.filter((c) => c.inTrustedRoot);
     const reason = copies.length < 2
       ? 'Fewer than 2 physical copies; nothing to resolve'
       : hasPluginCache
         ? 'The conflicting copy lives in the read-only Claude plugin cache and cannot be synced; keep one copy, remove the local copy, or disable the duplicate plugin'
-        : 'Fewer than 2 copies sit in a trusted global skill root; resolve the others by hand';
+        : readFailed.length > 0
+          ? `Could not read ${readFailed.length === 1 ? 'a copy' : `${readFailed.length} copies`} in a trusted global skill root (${readFailed.map((c) => `${c.scopeId}: ${c.reason}`).join('; ')}); resolve by hand`
+          : 'Fewer than 2 copies sit in a trusted global skill root; resolve the others by hand';
     return { ...base, ok: true, status: copies.length < 2 ? 'noop' : 'skipped', reason, copies: summarizeCopies(), ...(notes.length ? { warnings: notes } : {}) };
   }
 
   // Same content as the winner: keep the copy in the most central scope (the universal store
   // first), so a link never points the shared store into one harness's directory.
-  let canonical = trusted
+  const canonical = explicitMatch || trusted
     .filter((c) => c.tree.treeHash === trusted[0].tree.treeHash)
     .sort((a, b) => compareSkillCopyRank({ scopeId: a.scopeId, dir: a.dir }, { scopeId: b.scopeId, dir: b.dir }))[0];
-  const explicitSource = typeof opts.source === 'string' && opts.source.trim() ? opts.source.trim() : null;
-  if (explicitSource) {
-    const match = trusted.find((c) => matchesSource(c, explicitSource));
-    if (!match) {
-      const anyMatch = copies.find((c) => matchesSource(c, explicitSource));
-      return {
-        ...base,
-        ok: false,
-        status: 'failed',
-        code: 'SOURCE_NOT_FOUND',
-        error: scrub(
-          anyMatch
-            ? `--source ${explicitSource} names a copy outside the trusted skill roots (${anyMatch.reason})`
-            : `--source ${explicitSource} matches no copy of ${name} (scopes: ${trusted.map((c) => c.scopeId).join(', ')})`
-        ),
-        copies: summarizeCopies(),
-      };
-    }
-    canonical = match;
-  }
 
   const targets = [];
   const gitProtected = [];
@@ -445,7 +480,7 @@ export function planSkillDrift(item, opts, io) {
     }
     if (c.hasGit) {
       gitProtected.push(c);
-      notes.push(formatGitProtectedNote(c, name, display));
+      notes.push(formatGitProtectedNote(c, name, display, findNewerSkillCopy(c, trusted, canonical)));
       continue;
     }
     const identical = c.tree.treeHash === canonical.tree.treeHash;
@@ -458,7 +493,7 @@ export function planSkillDrift(item, opts, io) {
 
   if (targets.length === 0) {
     if (gitProtected.length > 0) {
-      return buildGitProtectedSkipPlan({ base, canonical, gitProtected, copies: summarizeCopies(), notes, display, name });
+      return buildGitProtectedSkipPlan({ base, canonical, gitProtected, copies: summarizeCopies(), trustedCopies: trusted, notes, display, name });
     }
     return { ...base, ok: true, status: 'noop', reason: 'Every trusted copy already matches the canonical copy', canonicalDir: canonical.dir, copies: summarizeCopies(), ...(notes.length ? { warnings: notes } : {}) };
   }
@@ -516,7 +551,12 @@ export function planSkillDrift(item, opts, io) {
     previewLines,
     diffLines,
     diffText: diffLines.join('\n'),
-    ...(gitProtected.length ? { protectedGitCopies: gitProtected.map((c) => ({ scope: c.scope, scopeId: c.scopeId, path: display(c.dir), version: c.version })) } : {}),
+    ...(gitProtected.length ? {
+      protectedGitCopies: gitProtected.map((c) => {
+        const newer = findNewerSkillCopy(c, trusted, canonical);
+        return { scope: c.scope, scopeId: c.scopeId, path: display(c.dir), version: c.version, ...(newer ? { olderThan: { scopeId: newer.scopeId, version: newer.semver } } : {}) };
+      }),
+    } : {}),
     ...(notes.length ? { warnings: notes } : {}),
   };
   if (needsConfirmation && !explicitSource && opts.confirmAmbiguous !== true) {
@@ -652,11 +692,15 @@ function swapTarget(plan, target, canonReal, canonTree, opts, io) {
   // Act, then check: the copy now sits at a private name, so nothing can change it between this
   // check and the delete below. Anything written since the backup puts it back untouched.
   const moved = readSkillTree(old, io, { platform });
-  if (!moved.ok || moved.treeHash !== target.treeHash) {
+  const movedHasGit = hasGitMetadata(old, moved);
+  if (!moved.ok || moved.treeHash !== target.treeHash || movedHasGit) {
     if (mirror) removeTreeQuiet(mirror);
+    const errMsg = moved.ok && movedHasGit
+      ? formatGitApplyAbortError(target.path)
+      : `Aborted: ${target.path} changed while the backup ran`;
     return restoreFromStaging(old, dir)
-      ? { ok: false, error: `Aborted: ${target.path} changed while the backup ran (left as it was)` }
-      : { ok: false, error: `Aborted: ${target.path} changed while the backup ran; it is kept at ${old}` };
+      ? { ok: false, error: moved.ok && movedHasGit ? errMsg : `${errMsg} (left as it was)` }
+      : { ok: false, error: `${errMsg}; it is kept at ${old}` };
   }
   let placed = false;
   try {
@@ -843,8 +887,9 @@ export async function applySkillDriftPlans(plans, opts, io) {
       }
       const check = io.validateSkillDirInsideAllowedRoots(t.dir, rootSpecs, platform);
       const tree = check.ok ? readSkillTree(t.dir, io, { platform }) : null;
-      if (!check.ok || !tree?.ok || tree.treeHash !== t.treeHash) {
-        error = `Aborted after backup: ${t.path} changed while the backup ran`;
+      const postGit = check.ok && hasGitMetadata(t.dir, tree);
+      if (!check.ok || !tree?.ok || tree.treeHash !== t.treeHash || postGit) {
+        error = postGit ? formatGitApplyAbortError(t.path) : `Aborted after backup: ${t.path} changed while the backup ran`;
         break;
       }
       const swapped = swapTarget(plan, t, canonReal, canonTree, opts, io);
