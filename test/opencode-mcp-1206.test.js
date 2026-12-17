@@ -14,7 +14,7 @@ import { effectiveMcpRecords } from '../src/opencode-mcp.js';
 import { collectLiveMcpTargets, runDoctorLiveProbes } from '../src/live-probes.js';
 import {
   applyMcpInstallPlan, applyMcpUninstallPlan, detectMcpInstallHarnesses,
-  planMcpInstall, planMcpUninstall, verifyMcpInstall,
+  mcpHarnessesStillRegistered, planMcpInstall, planMcpUninstall, verifyMcpInstall,
 } from '../src/mcp-install.js';
 import { resolveMcpSyncTargets, syncMcpConfigs } from '../src/sync/mcp-sync.js';
 import { rmTemp } from './helpers/rm-temp.js';
@@ -239,4 +239,50 @@ test('#1206 sync stops if JSONC appears while the user decides how to handle dri
   assert.equal(result.code, 'CONCURRENT_MODIFICATION');
   assert.equal(fs.readFileSync(json, 'utf8'), '{"theme":"dark"}');
   assert.equal(fs.readFileSync(jsonc, 'utf8'), active);
+});
+
+test('#1206 inherited registrations prevent duplicate installs and unsafe package removal', async (t) => {
+  const { opts, json, jsonc } = sandbox(t);
+  const original = '{"mcp":{"demo":{"type":"local","command":["demo-server"]}}}';
+  fs.writeFileSync(json, original);
+  fs.writeFileSync(jsonc, active);
+  assert.equal(planMcpInstall(entry, opts).targets[0].status, 'unchanged');
+  for (const upper of [active, original]) {
+    fs.writeFileSync(jsonc, upper);
+    const plan = planMcpUninstall(entry, opts);
+    assert.equal(plan.targets[0].status, 'error');
+    assert.match(plan.targets[0].reason, /opencode\.json by hand/);
+    assert.deepEqual(mcpHarnessesStillRegistered(plan.names, opts), ['opencode']);
+    const result = await applyMcpUninstallPlan(plan, { snapshot: async () => assert.fail('must not write') });
+    assert.equal(result.ok, false);
+    assert.equal(fs.readFileSync(jsonc, 'utf8'), upper);
+    assert.equal(fs.readFileSync(json, 'utf8'), original);
+  }
+  fs.writeFileSync(json, '{"mcp":{"demo":{"type":"local","command":["other"]}}}');
+  fs.writeFileSync(jsonc, '{}');
+  assert.equal(planMcpInstall(entry, opts).targets[0].status, 'conflict');
+  fs.writeFileSync(json, '{');
+  assert.equal(planMcpUninstall(entry, opts).targets[0].status, 'error');
+});
+
+test('#1206 sync refuses to abandon managed JSON registrations after a switch to JSONC', async (t) => {
+  const { projectRoot, sync } = sandbox(t);
+  const source = path.join(projectRoot, 'hm.mcp.json');
+  const json = path.join(projectRoot, 'opencode.json');
+  const jsonc = path.join(projectRoot, 'opencode.jsonc');
+  fs.writeFileSync(source, '{"servers":{"demo":{"command":"demo-server"}}}');
+  assert.equal((await syncMcpConfigs(sync)).ok, true);
+  const initial = fs.readFileSync(json, 'utf8');
+  fs.writeFileSync(jsonc, '{}');
+  fs.writeFileSync(source, '{"servers":{}}');
+  for (const dryRun of [true, false]) {
+    const result = await syncMcpConfigs({ ...sync, dryRun });
+    assert.equal(result.code, 'AMBIGUOUS_OPENCODE');
+    assert.match(result.error, /registration also exists in opencode\.json/);
+    assert.equal(fs.readFileSync(json, 'utf8'), initial);
+    assert.equal(fs.readFileSync(jsonc, 'utf8'), '{}');
+  }
+  fs.writeFileSync(json, stale);
+  assert.equal((await syncMcpConfigs(sync)).ok, true);
+  assert.equal(fs.readFileSync(json, 'utf8'), stale);
 });

@@ -481,7 +481,7 @@ function planRemoval(t, names, loc) {
   const layer = readOpenCodeLayer(rootDir, abs);
   if (!layer) return { ...base, status: 'error', reason: LAYER_ERROR };
   if (Object.keys(layer.servers).some((name) => names.has(name.trim().toLowerCase()))) {
-    return { ...base, status: 'error', reason: 'Server also registered in opencode.json. Remove that registration first.' };
+    return { ...base, status: 'error', reason: 'Remove the server from opencode.json by hand first. It can stay active after removal from opencode.jsonc.' };
   }
   if (!read.exists || !read.content.trim()) return { ...base, status: 'absent', reason: 'no config file', servers: [] };
   const parsed = parseServersFromTarget(def, read.content);
