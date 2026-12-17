@@ -21,6 +21,7 @@ Files inside these directories:
 - `backups/`: local content-addressable backup store (`blobs/<sha256>.gz`, `snapshots/<id>.json`, and `quarantine/` for manifests that `hm backup verify --repair` moved aside)
 - `themes/*.json`: user-defined custom color themes
 - `version-cache.json`: installed binary version cache (keyed by path, size, and mtime), online version cache (10-minute TTL), and GitHub star cache (6-hour TTL)
+- `node-deprecation.stamp` is an empty file. Its modification time limits the Node.js warning to once per 24 hours across routine commands and TUI sessions. `hm doctor` and read-only commands bypass the limit. If the cache fails, `hm` still prints the warning.
 - `wsl-cache.json`: last-known WSL harness and LSP inventory per distro for offline viewing
 - `usage-stats.json`: optional local-only command and TUI tab counters written only when `telemetry` is explicitly opted in (`0600` permissions; never sent over the network)
 
@@ -161,11 +162,11 @@ Each entry records which scopes to keep separate and the canonical copy's versio
 | `HM_OSC_PROGRESS=0\|1` | Disable or enable OSC 9;4 taskbar progress sequences |
 | `HM_NO_WELCOME=1` | Suppress the first-run / upgrade Welcome card |
 | `HM_NO_PATH_CHECK=1` | Skip the `PATH` shadow check: the TUI prompt, the `stderr` warning, and the post-`hm update` prompt. The TUI prompt and warning are also skipped in CI and non-TTY runs, and can be silenced per install set from the prompt (stored in `<configDir>/path-check.json`) |
-| `HM_NO_DEPRECATION=1` | Suppress the Node.js < 24 deprecation notice on `stderr` (also suppressed by `--json`, `--plain`, `-q`/`--quiet`, `--format json\|github`, `mcp-server`, and `completion`) |
+| `HM_NO_DEPRECATION=1` | Suppress the Node.js < 24 warning on `stderr`, including on `hm doctor`. Version queries (`--version`, `-v`, `-V`, `version`), `completion`, `mcp-server`, `--json`, `--plain`, `-q`/`--quiet` and `--format json\|github` also suppress it. |
 | `HM_DISABLE_HOST_DISCOVERY=1` | Skip all host harness discovery (PATH, known install dirs, global npm roots) and the installed-utility scan; for sandboxed test runs. With `HM_SANDBOX_ROOT` also set, the utility scan still searches the directories inside that root and runs nothing |
 | `HM_SANDBOX_ROOT=<path>` | Confine sandboxed sessions and tests to a temporary root directory; skips host registry, LSP, Node runtime, and PATH probes outside that root |
 | `HM_SANDBOX_PROBES=1` | With `HM_SANDBOX_ROOT` set, run the real command, global npm package, and language-server probes, and the POSIX PATH fixes in `hm doctor`, but only on paths whose real location (after links) is inside that root. Without it, a sandbox session takes installed state from its fixtures and refuses fixes that reach the host. The Windows PATH fix edits the registry, so it stays refused |
-| `HM_NO_CACHE=1` | Disable automatic local cache/auto-SBOM persistence (`sbom.cdx.json`) for the current run |
+| `HM_NO_CACHE=1` | Disable automatic local cache/auto-SBOM persistence (`sbom.cdx.json`) and bypass the 24-hour Node.js warning limit for this run |
 | `HM_REPRO_OVERLAY=<path>` | Internal read-only JSON overlay path set by `hm repro apply --sandbox --simulate-host` to replay captured cross-OS harness, utility, and desktop app inventory without touching the host (also skips auto-SBOM writes) |
 
 Color precedence (evaluated independently for `stdout` and `stderr`):

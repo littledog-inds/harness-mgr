@@ -958,6 +958,12 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | --- | --- |
 | `cmdLog` | Implements hm log: prints the re-sanitized activity log (text or JSON) and deletes activity.jsonl only for --clear after an interactive confirmation or an explicit --yes, and after a pre-mutation backup (or --force). |
 
+### [`src/cli/node-deprecation.js`](../src/cli/node-deprecation.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `alreadyWarned` | Atomically writes an empty node-deprecation.stamp with mode 0600 under the cache lock to limit Node.js warnings to once per 24 hours. |
+
 ### [`src/cli/sbom.js`](../src/cli/sbom.js)
 
 | Symbol | Boundary |

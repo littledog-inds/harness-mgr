@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { NODE_DEPRECATION_NOTICE, getNodeDeprecationNotice } from '../src/cli/node-deprecation.js';
+import { getNodeDeprecationNotice } from '../src/cli/node-deprecation.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const HM = path.join(REPO_ROOT, 'bin', 'hm.js');
@@ -15,16 +15,18 @@ const notice = (overrides = {}) =>
 
 test('#502: Node < 24 gets the notice; Node >= 24 and unknown versions do not', () => {
   for (const nodeVersion of ['20.0.0', '22.12.0', '23.11.1']) {
-    assert.equal(notice({ nodeVersion }), NODE_DEPRECATION_NOTICE, nodeVersion);
+    assert.ok(notice({ nodeVersion }).startsWith(`Deprecated: Node.js v${nodeVersion} `), nodeVersion);
   }
-  for (const nodeVersion of ['24.0.0', '26.3.0', '', undefined]) {
+  for (const nodeVersion of ['24.0.0', '26.3.0', '22.1.0\nextra', '', undefined]) {
     assert.equal(getNodeDeprecationNotice({ nodeVersion, flags: new Set(), env: {} }), null, String(nodeVersion));
   }
 });
 
-test('#502: the notice is one line and names the v3.0.0 baseline', () => {
-  assert.doesNotMatch(NODE_DEPRECATION_NOTICE, /\n/);
-  assert.match(NODE_DEPRECATION_NOTICE, /^Deprecated: .*2027-04-30.*v3\.0\.0 will require Node\.js >= 24\.0\.0\.$/);
+test('#1212: one line names the detected version, EOL, v3.0.0 baseline and opt-out', () => {
+  const line = notice({ nodeVersion: '22.23.2' });
+  assert.doesNotMatch(line, /[\r\n]/);
+  assert.match(line, /^Deprecated: Node\.js v22\.23\.2 .*2027-04-30.*v3\.0\.0 will require Node\.js >= 24\.0\.0/);
+  assert.ok(line.endsWith('(silence with HM_NO_DEPRECATION=1)'));
 });
 
 test('#502: machine-readable and quiet invocations suppress the notice', () => {
@@ -35,7 +37,7 @@ test('#502: machine-readable and quiet invocations suppress the notice', () => {
   assert.equal(notice({ resolvedCmdName: 'mcp-server' }), null, 'mcp-server');
   assert.equal(notice({ resolvedCmdName: 'completion' }), null, 'completion runs at every shell startup');
   assert.equal(notice({ env: { HM_NO_DEPRECATION: '1' } }), null, 'HM_NO_DEPRECATION=1');
-  assert.equal(notice({ env: { HM_NO_DEPRECATION: '0' } }), NODE_DEPRECATION_NOTICE, 'only "1" opts out');
+  assert.equal(notice({ env: { HM_NO_DEPRECATION: '0' } }), notice(), 'only "1" opts out');
 });
 
 /** A preload that makes the child report another Node.js version. */
@@ -62,7 +64,7 @@ function sandboxEnv(t, extra = {}) {
   };
   // Windows env names are case-insensitive, so match inherited keys that way.
   for (const key of Object.keys(env)) {
-    if (['HM_NO_DEPRECATION', 'HM_DEBUG', 'DEBUG', 'NODE_OPTIONS'].includes(key.toUpperCase()) && !Object.hasOwn(extra, key)) delete env[key];
+    if (['HM_NO_DEPRECATION', 'HM_NO_CACHE', 'HM_DEBUG', 'DEBUG', 'NODE_OPTIONS'].includes(key.toUpperCase()) && !Object.hasOwn(extra, key)) delete env[key];
   }
   return env;
 }
@@ -79,14 +81,15 @@ function runHm(t, args, { node = '22.12.0', env } = {}) {
   return res;
 }
 
-const count = (text) => text.split(NODE_DEPRECATION_NOTICE).length - 1;
+const count = (text) => text.split('Deprecated: Node.js').length - 1;
 
 test('#502: hm on Node 20/22 prints the notice once, to stderr only', (t) => {
   for (const node of ['20.19.0', '22.12.0']) {
-    for (const args of [['--version'], ['help'], ['config', 'theme', 'list']]) {
+    for (const args of [['help'], ['config', 'theme', 'list']]) {
       const res = runHm(t, args, { node });
       assert.equal(res.status, 0, res.stderr);
       assert.equal(count(res.stderr), 1, `${node} ${args.join(' ')}`);
+      assert.ok(res.stderr.includes(notice({ nodeVersion: node })));
       assert.doesNotMatch(res.stdout, /Deprecated: Node\.js/);
     }
   }
@@ -94,7 +97,7 @@ test('#502: hm on Node 20/22 prints the notice once, to stderr only', (t) => {
 
 test('#502: hm on Node >= 24 prints no notice', (t) => {
   for (const node of ['24.0.0', '26.3.0']) {
-    const res = runHm(t, ['--version'], { node });
+    const res = runHm(t, ['help'], { node });
     assert.equal(res.status, 0, res.stderr);
     assert.equal(res.stderr, '', node);
   }
@@ -102,11 +105,14 @@ test('#502: hm on Node >= 24 prints no notice', (t) => {
 
 test('#502: suppressed invocations print no notice on either stream', (t) => {
   const cases = [
-    { args: ['--version', '--json'] },
-    { args: ['--version', '--plain'] },
-    { args: ['--version', '-q'] },
-    { args: ['--version', '--quiet'] },
-    { args: ['--version'], env: { HM_NO_DEPRECATION: '1' } },
+    { args: ['--version'] },
+    { args: ['-v'] },
+    { args: ['-V'] },
+    { args: ['version'] },
+    { args: ['status', '--plain'] },
+    { args: ['help', '-q'] },
+    { args: ['help', '--quiet'] },
+    { args: ['help'], env: { HM_NO_DEPRECATION: '1' } },
     { args: ['config', 'theme', 'list', '--json'] },
     { args: ['mcp-server'] },
     { args: ['completion', 'bash'] },
@@ -116,6 +122,91 @@ test('#502: suppressed invocations print no notice on either stream', (t) => {
     assert.equal(res.status, 0, `${args.join(' ')}: ${res.stderr}`);
     assert.doesNotMatch(res.stdout + res.stderr, /Deprecated: Node\.js/, args.join(' '));
   }
+});
+
+test('#1212: routine processes share a warning window, doctor and HM_NO_CACHE bypass it', (t) => {
+  const cacheDir = sandboxEnv(t).HM_CACHE_DIR;
+  const marker = path.join(cacheDir, 'node-deprecation.stamp');
+  const routine = ['config', 'theme', 'list'];
+  function check(args, expected, extra = {}) {
+    const res = runHm(t, args, { env: { HM_CACHE_DIR: cacheDir, ...extra } });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(count(res.stderr), expected, args.join(' '));
+    assert.equal(count(res.stdout), 0);
+  }
+  check(['help'], 1);
+  check(['--version'], 0);
+  check([...routine, '--json'], 0);
+  check(routine, 0, { HM_NO_DEPRECATION: '1' });
+  check(routine, 1, { HM_NO_CACHE: '1' });
+  assert.equal(fs.existsSync(marker), false);
+  check(routine, 1);
+  const stamp = fs.statSync(marker);
+  if (process.platform !== 'win32') assert.equal(stamp.mode & 0o777, 0o600);
+  check(routine, 0);
+  check(['doctor'], 1);
+  check(['doctor'], 0, { HM_NO_DEPRECATION: '1' });
+  check(routine, 1, { HM_NO_CACHE: '1' });
+  assert.equal(fs.statSync(marker).mtimeMs, stamp.mtimeMs, 'bypasses must not extend the window');
+});
+
+test('#1212: the limit expires at exactly 24 hours and recovers from clock rollback', (t) => {
+  const cacheDir = sandboxEnv(t).HM_CACHE_DIR;
+  const marker = path.join(cacheDir, 'node-deprecation.stamp');
+  assert.equal(notice({ cacheDir }), notice());
+  const day = 86_400_000;
+  const start = Date.UTC(2024, 0, 1);
+  fs.utimesSync(marker, new Date(start), new Date(start));
+  t.mock.method(Date, 'now', () => start + day - 1, { times: 1 });
+  assert.equal(notice({ cacheDir }), null);
+  t.mock.method(Date, 'now', () => start + day, { times: 1 });
+  assert.equal(notice({ cacheDir }), notice());
+  assert.equal(notice({ cacheDir }), null);
+  const future = new Date(Date.now() + day);
+  fs.utimesSync(marker, future, future);
+  assert.equal(notice({ cacheDir }), notice());
+  assert.equal(notice({ cacheDir }), null);
+});
+
+test('#1212: denied cache writes leave the warning visible on every invocation', (t) => {
+  const cacheDir = sandboxEnv(t).HM_CACHE_DIR;
+  fs.mkdirSync(cacheDir);
+  const open = fs.openSync;
+  let denied = 0;
+  t.mock.method(fs, 'openSync', (file, ...args) => {
+    if (path.dirname(file) === cacheDir) {
+      denied++;
+      throw Object.assign(new Error('denied'), { code: 'EACCES' });
+    }
+    return open(file, ...args);
+  });
+  assert.equal(notice({ cacheDir }), notice());
+  assert.equal(notice({ cacheDir }), notice());
+  assert.equal(denied, 2);
+  assert.deepEqual(fs.readdirSync(cacheDir), []);
+});
+
+test('#1212: unusable cache and unexpected marker contents fail open without overwriting data', (t) => {
+  const cacheDir = sandboxEnv(t).HM_CACHE_DIR;
+  fs.mkdirSync(cacheDir);
+  const marker = path.join(cacheDir, 'node-deprecation.stamp');
+  fs.writeFileSync(marker, 'keep', { mode: 0o600 });
+  for (const dir of [cacheDir, marker]) {
+    assert.equal(notice({ cacheDir: dir }), notice());
+    assert.equal(notice({ cacheDir: dir }), notice());
+  }
+  assert.equal(fs.readFileSync(marker, 'utf8'), 'keep');
+});
+
+test('#1212: a cache symlink or Windows junction cannot redirect a warning stamp', (t) => {
+  const { HOME: home, HM_CACHE_DIR: cacheDir } = sandboxEnv(t);
+  const target = path.join(home, 'target');
+  fs.mkdirSync(target);
+  fs.symlinkSync(target, cacheDir, process.platform === 'win32' ? 'junction' : 'dir');
+  for (const dir of [cacheDir, path.join(cacheDir, 'nested')]) {
+    assert.equal(notice({ cacheDir: dir }), notice());
+  }
+  assert.deepEqual(fs.readdirSync(target), []);
 });
 
 test('#502: a usage error still reports the notice once and keeps exit code 2', (t) => {
@@ -128,7 +219,7 @@ test('#502: a usage error still reports the notice once and keeps exit code 2', 
 test('#502: a closed stderr pipe does not fail the command', async (t) => {
   // The child holds at startup until the parent has closed its end of stderr.
   const hold = "data:text/javascript,await new Promise((r)=>process.once('message',r));process.disconnect()";
-  const child = spawn(process.execPath, ['--import', hold, '--import', fakeNode('22.12.0'), HM, '--version'], {
+  const child = spawn(process.execPath, ['--import', hold, '--import', fakeNode('22.12.0'), HM, 'help'], {
     env: sandboxEnv(t),
     stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
     shell: false,
@@ -139,7 +230,7 @@ test('#502: a closed stderr pipe does not fail the command', async (t) => {
   child.stdout.on('data', (chunk) => (stdout += chunk));
   const status = await new Promise((resolve) => child.on('close', resolve));
   assert.equal(status, 0);
-  assert.match(stdout, /^hm v/);
+  assert.match(stdout, /--version/);
 });
 
 // Runs the TUI in a real pseudo-terminal, quits with `q`, and returns everything the terminal received.
@@ -185,7 +276,8 @@ test('#502: the TUI prints the notice before the alternate screen and still star
   const altScreen = res.stdout.indexOf('\x1b[?1049h');
   assert.notEqual(altScreen, -1, 'TUI must enter the alternate screen');
   assert.equal(count(res.stdout), 1);
-  assert.ok(res.stdout.indexOf(NODE_DEPRECATION_NOTICE) < altScreen, 'notice must precede the alternate screen');
+  const warning = res.stdout.indexOf(notice());
+  assert.ok(warning >= 0 && warning < altScreen, 'notice must precede the alternate screen');
 });
 
 test('#502: docs list HM_NO_DEPRECATION', () => {
