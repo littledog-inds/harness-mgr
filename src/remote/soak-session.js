@@ -8,7 +8,19 @@ import { registerForceExitHook } from '../runtime-lifecycle.js';
 import { callRemote, resolveRemoteTarget } from './client.js';
 import { spawnHeadlessRemoteProcess } from './headless.js';
 
-const FIRST_FRAME_TIMEOUT_MS = 20_000;
+/**
+ * First-frame readiness timeout for an isolated headless session.
+ * On Windows, the child runs an authoritative PowerShell owner-chain check before writing its
+ * session descriptor, so the parent must wait longer than `TRUSTED_POWERSHELL_TIMEOUT_MS` (#1241).
+ *
+ * @param {string} [platform]
+ * @returns {number}
+ */
+export function resolveFirstFrameTimeoutMs(platform = process.platform) {
+  return platform === 'win32' ? 60_000 : 20_000;
+}
+
+const FIRST_FRAME_TIMEOUT_MS = resolveFirstFrameTimeoutMs();
 const RPC_TIMEOUT_MS = 20_000;
 const EXIT_GRACE_MS = 3000;
 const ROOT_PREFIX = 'hm-soak-';

@@ -139,9 +139,13 @@ function createSandbox({ rootParent, ids }) {
     npm_config_cache: d.npmCache,
     npm_config_userconfig: path.join(home, '.npmrc'),
     npm_config_globalconfig: path.join(d.npmPrefix, 'etc', 'npmrc'),
+    npm_config_logs_dir: path.join(d.npmCache, '_logs'),
     npm_config_audit: 'false',
     npm_config_fund: 'false',
     npm_config_update_notifier: 'false',
+    npm_config_fetch_retries: '1',
+    npm_config_fetch_retry_mintimeout: '100',
+    npm_config_fetch_retry_maxtimeout: '1000',
     HM_ACC_TOKEN: SECRET,
     CONTEXT7_API_KEY: SECRET,
   };

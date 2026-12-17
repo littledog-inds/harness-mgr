@@ -159,6 +159,22 @@ export function buildSpawnArgs(opts = {}) {
 }
 
 /**
+ * Resolve the readiness timeout for a headless remote child process.
+ * On Windows, startup includes an authoritative PowerShell owner-chain check, so the default
+ * budget and ceiling must exceed `TRUSTED_POWERSHELL_TIMEOUT_MS` (#1241).
+ *
+ * @param {number | undefined} requestedTimeoutMs
+ * @param {string} [platform]
+ * @returns {number}
+ */
+export function resolveHeadlessReadyTimeoutMs(requestedTimeoutMs, platform = process.platform) {
+  const defaultMs = platform === 'win32' ? 60_000 : 10_000;
+  const parsed = Number(requestedTimeoutMs);
+  const raw = Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : defaultMs;
+  return Math.max(1000, Math.min(90_000, raw));
+}
+
+/**
  * Spawn a detached background headless `hm` TUI process with remote control enabled,
  * wait until its `session-<pid>.json` descriptor is ready (and, with HTTP, until the listener accepts a
  * loopback connect), and return the live session info.
@@ -172,7 +188,7 @@ export async function spawnHeadlessRemoteProcess(opts = {}) {
   assertRemoteControlEnabled({ env: opts.env });
   const cols = Math.max(60, Math.min(500, Math.floor(Number(opts.cols) || 120)));
   const rows = Math.max(18, Math.min(200, Math.floor(Number(opts.rows) || 34)));
-  const timeoutMs = Math.max(1000, Math.min(30_000, Math.floor(Number(opts.timeoutMs) || 10_000)));
+  const timeoutMs = resolveHeadlessReadyTimeoutMs(opts.timeoutMs);
   const sessionDir = getRemoteSessionDir(opts);
   const probeListener = typeof opts.probeListener === 'function' ? opts.probeListener : probeHttpListener;
 

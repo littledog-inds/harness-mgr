@@ -57,7 +57,7 @@ test('#424, #777, #1087: Windows Node 26 runs in 4 shards with WinGet validation
   assert.ok(block.includes("if: needs.changes.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)"));
   assert.ok(block.includes("node-version: ['26']"));
   assert.ok(block.includes('shard: [1, 2, 3, 4]'));
-  assert.ok(block.includes('run: node --test --test-shard=${{ matrix.shard }}/4'));
+  assert.ok(block.includes('run: node --test --test-shard=${{ matrix.shard }}/4 --test-concurrency=2'));
   assert.ok(flat(block).includes('- name: Validate WinGet manifests (Windows) if: matrix.shard == 1 '));
 });
 
