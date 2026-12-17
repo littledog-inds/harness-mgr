@@ -45,7 +45,7 @@ export function splitFrontmatter(rawText, { allowEllipsisClose = true, allowLead
   };
 
   const hasBomBeforeFrontmatter = Boolean(bom && lines.length > 0 && isOpen(lines[0] || ''));
-  if (lines.length < 2 || !isOpen(lines[0] || '')) {
+  if (lines.length === 0 || !isOpen(lines[0] || '')) {
     return {
       bom,
       eol,
