@@ -10,6 +10,7 @@ import { publishNoReplace } from '../src/publish-no-replace.js';
 import { acquireWriterLock, OWNER_SCOPE } from '../src/file-lock.js';
 import { writeManagedFileAtomic } from '../src/sync/drift-store.js';
 import { resolveAuthoritativeWindowsSystemRoot } from '../src/win-system-root.js';
+import { withoutV8Coverage } from '../scripts/lib/v8-coverage-env.mjs';
 
 const nativePlatform = ['darwin', 'linux', 'win32'].includes(process.platform);
 const run = promisify(execFile);
@@ -207,7 +208,7 @@ test('#657: native lock publication leaves a complete owner recoverable after SI
       return result;
     };
     acquireWriterLock(process.argv[1], { waitMs: 0, requireDeadOwner: true });
-  `, lock], { encoding: 'utf8', timeout: 30_000 });
+  `, lock], { env: withoutV8Coverage(), encoding: 'utf8', timeout: 30_000 });
   assert.ifError(child.error);
   if (process.platform !== 'win32' || child.signal) assert.equal(child.signal, 'SIGKILL', child.stderr);
   else assert.ok(Number.isInteger(child.status) && child.status !== 0, child.stderr);

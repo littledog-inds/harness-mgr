@@ -304,6 +304,10 @@ test('#431 force-killed fixture children in the audited tests do not inherit NOD
     ['w4-tui-columns-handoff.test.js', [/t\.after\(disableV8CoverageForChildren\(\)\);/]],
     ['w7-desktop-processes-abortsignal.test.js', [/\['-e', childScript\], \{\s*env: withoutV8Coverage\(\)/]],
     ['winget-packaging-253.test.js', [/const hostileEnv = \{\s*\.\.\.withoutV8Coverage\(\),/]],
+    ['durability-crash-657.test.js', [/const env = boundary \? withoutV8Coverage\(baseEnv\) : baseEnv;/]],
+    ['publish-no-replace-657.test.js', [/\{ env: withoutV8Coverage\(\), encoding: 'utf8', timeout: 30_000 \}/]],
+    ['remote-hardening-495.test.js', [/t\.after\(disableV8CoverageForChildren\(\)\);/]],
+    ['remote-scenarios-443.test.js', [/const env = \{ \.\.\.withoutV8Coverage\(\), HM_CACHE_DIR: cacheDir/]],
   ];
   for (const [file, patterns] of expectations) {
     const src = fs.readFileSync(path.join(REPO_ROOT, 'test', file), 'utf8');

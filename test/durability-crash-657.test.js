@@ -9,6 +9,7 @@ import { execFile, execFileSync, fork } from 'node:child_process';
 import { rmTemp } from './helpers/rm-temp.js';
 import { stagePrefix, reapAbandonedStages, reapAbandonedStagesAsync } from '../src/atomic-stage.js';
 import { resolveAuthoritativeWindowsSystemRoot } from '../src/win-system-root.js';
+import { withoutV8Coverage } from '../scripts/lib/v8-coverage-env.mjs';
 
 const childModule = new URL('./helpers/durability-child.js', import.meta.url);
 const read = file => fs.readFileSync(file, 'utf8');
@@ -67,8 +68,10 @@ function pinWindowsWriter(t, pid) {
 }
 
 async function childRun(sb, operation, boundary = '', snapshotId = '') {
+  const baseEnv = operation === 'doctor' ? { ...sb.env, PATH: sb.at('tmp') } : sb.env;
+  const env = boundary ? withoutV8Coverage(baseEnv) : baseEnv;
   const child = fork(childModule, ['--durability-child', operation, boundary, snapshotId], {
-    cwd: sb.cwd, env: operation === 'doctor' ? { ...sb.env, PATH: sb.at('tmp') } : sb.env,
+    cwd: sb.cwd, env,
     execArgv: [], silent: true,
   });
   let receipt;
