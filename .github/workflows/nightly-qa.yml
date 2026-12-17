@@ -99,14 +99,14 @@ jobs:
       - name: Check published release to HEAD and back
         env:
           HM_UPGRADE_MATRIX_PREV_BIN: ${{ runner.temp }}/hm-matrix-prev/node_modules/harness-mgr/bin/hm.js
-        run: node --test test/upgrade-rollback-matrix-655.test.js
+        run: node --test test/integration/upgrade-rollback-matrix.test.js
 
       - name: Check WSL detection on Linux
         if: runner.os == 'Linux'
         env:
           HM_UPGRADE_MATRIX_PREV_BIN: ${{ runner.temp }}/hm-matrix-prev/node_modules/harness-mgr/bin/hm.js
           WSL_DISTRO_NAME: matrix-test
-        run: node --test test/upgrade-rollback-matrix-655.test.js
+        run: node --test test/integration/upgrade-rollback-matrix.test.js
 
   windows-coverage:
     name: Windows coverage and module floors

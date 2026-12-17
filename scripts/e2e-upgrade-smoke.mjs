@@ -78,7 +78,7 @@ export const SMOKE_HARNESS_SPECS = Object.freeze([
 /**
  * Representative utilities for pre-release real upgrade E2E validation
  * across multiple package ecosystems (npm + Go).
- * Standalone/bootstrap targets (`hermes`, `util-uv`) are covered hermetically in `test/e2e-upgrades.test.js`.
+ * Standalone/bootstrap targets (`hermes`, `util-uv`) are covered hermetically in `test/integration/e2e-upgrades.test.js`.
  */
 export const SMOKE_UTILITY_SPECS = Object.freeze([
   Object.freeze({
