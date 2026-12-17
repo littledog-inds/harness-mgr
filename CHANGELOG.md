@@ -7,6 +7,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.16.0] - 2026-12-16
+This release adds Time Machine backups with `hm undo` and encrypted offsite remotes, the `hm setup` settings advisor, batch Doctor fixes with live post-fix verification and sandboxed `[a]` agent handoffs, CycloneDX `hm sbom` and `hm repro` bundles, `hm remote compare`, and cross-OS accuracy fixes across 84 commits since `v2.15.0`.
+
+### Highlights
+- **Backup Time Machine, `hm undo`, and encrypted offsite remotes:** Unified pre-mutation guards and manifest verification, added `hm undo` with snapshot refs and symlink rollback, built the Time Machine Backup Explorer, unified exclusion rules and retention caps with CLI auto-backup and shell profile backups, and added Manifest v2 with encrypted offsite backup remotes (#644, #645, #646, #647, #648).
+- **Guided settings advisor (`hm setup` / `W`):** Added versioned per-release `hm` and detected AI harness recommendations with secret-redacted diff previews, pre-mutation backups, and advise-only fallbacks (#894, #895).
+- **Batch Doctor, live post-fix verification, and sandboxed `[a]` troubleshooting:** Added multi-select batch Doctor fixes under one backup, work-safe offline diagnostic export (`hm doctor export -o <path>`), live post-fix harness/LSP/MCP verification with rollback, `hm doctor --audit-fixes` with guidance provenance, fix-all failure capture, and sandboxed `[a]` troubleshooting agents over a two-way `hm` MCP bridge (#687, #922, #923, #1026, #1027, #1028).
+- **CycloneDX SBOM, redacted repro bundles, and cross-machine compare:** Added `hm sbom` (CycloneDX 1.6) with auto-SBOM, `hm repro` capture/inspect/sandbox replay and `--provision` with fidelity diffs, and `hm remote compare` with F1 read-only RPCs and a TUI compare modal (#1070, #1071, #669).
+- **Skills splitting, multiplexer agent state, opt-in local metrics, and cross-OS accuracy:** Added backup-guarded `hm skills split` and oversized-skill replacement, Rex and Herdr live agent state in `hm ps` and TUI `M` plus `util-rex-server`, strictly opt-in local-only usage metrics (`hm telemetry`, `DO_NOT_TRACK`), detached PowerShell handoff for Windows Node.js upgrades, and broad Windows ARM64, WSL, and Doctor fixes (#743, #786, #1018, #1078, #302, #1060).
+
+### Added
+- Guided settings advisor (`hm setup` and TUI `W`) for `hm` and detected AI harnesses with diff previews and auto-backups (#894, #895).
+- `hm undo`, Time Machine Backup Explorer, Manifest v2, encrypted offsite backup remotes, snapshot refs, local-time labels, symlink rollback, unified exclusion policy, configurable retention/caps, shell profile backups, and CLI auto-backup (#645, #646, #647, #648).
+- Batch Doctor checks/fixes and offline diagnostic bundle export (`hm doctor export -o <path>` / TUI `E`) (#687).
+- Live post-fix harness/LSP/MCP verification with optional rollback after failed verification, past-fix audit (`hm doctor --audit-fixes`), Doctor rule-quality provenance checks, and fix-all failure capture with reviewed bug filing (#922, #923, #1027, #1028).
+- Sandboxed `[a]` troubleshooting agent handoff with a two-way `hm` MCP bridge (#1026).
+- CycloneDX 1.6 `hm sbom` (with auto-SBOM) and `hm repro` capture, inspect, sandbox replay, and `--provision` with fidelity diff and TUI/bug-report integration (#1070, #1071).
+- Cross-machine `hm remote compare` with F1 read-only data RPCs and TUI compare modal (#669).
+- Backup-guarded `hm skills split`, harness lazy-load toggles, and oversized-skill review/replacement (#743, #786).
+- Live agent state for Rex and Herdr panes in `hm ps` and TUI `M`, plus Superlogical Rex client/server detection (`util-rex-server`) (#1018, #1078).
+- Strictly opt-in local-only feature usage metrics (`hm telemetry`) honoring `DO_NOT_TRACK` (#302).
+- Detached PowerShell handoff for Windows Node.js upgrades (#1060).
+
+### Changed
+- Upgraded the TUI About modal littledog industries logo to a 56x26 quadrant HD portrait and polished narrow Recorded Errors, Shell columns, Statuslines, Installed hints, and Command Palette (#1015, #813).
+- Moved `Ask another agent...` into `More options` and documented `ask-agent`; hid `u update` when a tool is already up to date; enforced strict case-sensitive shortcuts matching displayed keycaps; and showed overall success/failure summaries for multi-item updates (#988, #942, #1022, #1017).
+- Unified pre-mutation backup guards, failure policies, manifest verify/repair, and sync/async parity (#644).
+- Downgraded optional unrequired toolchains and retained `.old` / `.broken-*` artifacts to `manual-guided` (#909, #952).
+- Updated moved upstream repositories in `catalog/registry.json` (#1080).
+
+### Fixed
+- Fixed Windows ARM64 Node.js and `gh` WinGet source detection, unified WinGet Node.js owner probing, Node.js upgrade plan edge cases, and Windows PATH broadcasts (#714, #737, #1019, #1021, #1074).
+- Fixed off-PATH toolchain detection in standard locations and saved PATH, WSL toolchain installer binary presence and `uv`/`uvx` deduplication, and `uv self update` OS system-cert retry on `UnknownIssuer` (#738, #955, #1020).
+- Stopped `lsp-unwired` false positives on Claude plugins, OpenCode configs, and Windows shims, and honored `CODEX_HOME` and `XDG_CONFIG_HOME` for MCP config paths (#911, #622).
+- Aligned duplicate-skill CRLF/LF and companion-file comparisons, deduplicated `SKILL.md` warnings by realpath, handled read-only Claude plugin cache skills, and skipped external-repo and illustrative skill script references (#919, #920, #1023, #1073).
+- Hardened missing-dir backup pinning and PATH record verification, ignored absent `~/.dotnet/tools` PATH entries, and fixed Rex 1.0.2 live pane listing via `block.method process` (#837, #737, #1085).
+
+### Security
+- Scoped CI/release secrets, tightened job timeouts, concurrency cancellation, and WingetCreate pinning, required the `security-lint` merge gate, pinned `littledog-inds/.github` reusable workflows to `v1.2.2`, replaced unpinned `npm install` in `nightly-qa` with a SHA-512 verified tarball fetcher, and queried generic secret-scanning alerts in `release:check` (#1007, #777, #1003, #1056, #1006, #1144).
+- Hardened `.gitignore` against local agentic and secret files (#1009).
+
+### Internal
+- Modularized `src/doctor-fixers.js` into `src/doctor/fixers/`, `src/live-probes.js` into `src/probes/`, and `runTui` into session controllers (#485, #868, #822).
+- Automated TUI UX surface registry and invariants, added the Fuzz Monkey dirty-network/clock-skew suite, history ledger + `qa:history` dashboard, replay-tape dedupe POC, downlevel actionability invariants, nightly published npm upgrade/rollback matrix, bare ARM64 Ubuntu release gate, and live upstream drift + `skill-context7` checks (#755, #654, #727, #843, #723, #816, #819, #724, #1001).
+- Cut CI runner minutes ~50%, gated heavy macOS/E2E CI on Draft PRs, honored `HM_TEST_CONCURRENCY`, wired org-wide PR lifecycle, AC gate, checkoff, and milestone-budget workflows, scaled pre-commit review effort with R2+ context, hardened `ac-preflight-jev.mjs`, added Copilot PR review instructions, and audited core docs (#1087, #1013, #1142, #985, #983, #984, #1125, #1091, #981, #1064, #1014, #982, #1065, #1062, #990, #979, #1005, #1044).
+
 ## [2.15.0] - 2026-12-14
 This release adds skill context-budget auditing (`hm skills --budget`), `hm update --dry-run`, a quieter TUI with 3-action Enter menus and persisted activity logs, broad Doctor and cross-OS update accuracy fixes, and dedicated attested Homebrew and WinGet release assets.
 
@@ -637,7 +683,8 @@ This release completes the rename to `harness-mgr`, adds zero-dependency local C
 ### Security
 - Enforced `shell: false` execution, safe `cmd.exe` batch shim quoting, symlink-safe cache pruning, URL credential redaction, protected auth file previews, and Codex CLI adversarial pre-commit review (`scripts/adversarial-review.mjs`).
 
-[Unreleased]: https://github.com/littledog-inds/harness-mgr/compare/v2.15.0...HEAD
+[Unreleased]: https://github.com/littledog-inds/harness-mgr/compare/v2.16.0...HEAD
+[2.16.0]: https://github.com/littledog-inds/harness-mgr/compare/v2.15.0...v2.16.0
 [2.15.0]: https://github.com/littledog-inds/harness-mgr/compare/v2.14.1...v2.15.0
 [2.14.1]: https://github.com/littledog-inds/harness-mgr/compare/v2.14.0...v2.14.1
 [2.14.0]: https://github.com/littledog-inds/harness-mgr/compare/v2.13.0...v2.14.0

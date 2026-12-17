@@ -39,10 +39,10 @@ Run `hm help <command>` or `man hm` for offline help.
 ## What it does
 
 - Detects 18 coding CLIs and 24 companion desktop apps, flags duplicates, off-`PATH` binaries, and `x64` binaries on `arm64` hosts, and removes extra copies with `hm dedupe`.
-- `hm doctor` checks JSON, TOML, and YAML configs, Windows MCP quoting, shadowed instruction files (`CLAUDE.md` vs `AGENTS.md`), Node.js LTS/EOL status, plaintext secrets (values never printed), and cache bloat. `hm doctor --live` probes MCP servers and auth; `hm doctor --project --ci` gates pull requests.
-- `hm update` routes each CLI, utility, language server, and desktop app through the package manager that installed it (in WSL too). Pass `--dry-run` to preview updates; harness updates back up configs first.
-- `hm rules sync` shares one `AGENTS.md` (with `--prune`), `hm mcp sync` copies MCP servers between CLIs without copying secrets, `hm skills sync` fixes skill drift, `hm skills --budget` checks per-harness skill context budgets, `hm statusline sync` aligns harness statuslines, and `hm shell` inspects redacted shell profiles. An [`hm.json`](./docs/configuration.md#project-manifest-hmjson) manifest declares what a repository expects.
-- `hm launch claude` health-checks a CLI and opens it in a `rex`, `tmux`, or `herdr` pane; `hm workspace up` opens a whole layout.
+- `hm doctor` checks JSON, TOML, and YAML configs, Windows MCP quoting, shadowed instruction files (`CLAUDE.md` vs `AGENTS.md`), Node.js LTS/EOL status, plaintext secrets (values never printed), and cache bloat. `hm doctor --live` probes MCP servers and auth; `hm doctor --fix` verifies post-fix health with optional rollback; `hm doctor --audit-fixes` audits past fixes; `hm doctor export -o <path>` writes a redacted offline bundle; `hm doctor --project --ci` gates pull requests; and `hm setup` guides versioned harness and `hm` settings.
+- `hm update` routes each CLI, utility, language server, and desktop app through the package manager that installed it (in WSL too). Pass `--dry-run` to preview updates; harness updates and mutating config commands back up configuration files you can inspect, undo (`hm undo`), browse in the Time Machine explorer, or sync to encrypted offsite remotes.
+- `hm rules sync` shares one `AGENTS.md` (with `--prune`), `hm mcp sync` copies MCP servers between CLIs without copying secrets, `hm skills sync` fixes skill drift, `hm skills split` and `--budget` manage context overhead, `hm statusline sync` aligns harness statuslines, and `hm shell` inspects redacted shell profiles. An [`hm.json`](./docs/configuration.md#project-manifest-hmjson) manifest declares what a repository expects.
+- `hm launch claude` health-checks a CLI and opens it in a `rex`, `tmux`, or `herdr` pane (with live agent state for `rex` and `herdr` in `hm ps`); `hm workspace up` opens a whole layout; `hm sbom` and `hm repro` export CycloneDX 1.6 SBOMs and redacted repro bundles; and `hm remote compare` diffs setups across machines.
 
 Claude Code, Codex, Cursor, OpenCode, and Gemini CLI get deep (Tier 1) checks; the others get detection and updates. See [Support tiers](./docs/cli-reference.md#support-tiers).
 
@@ -69,4 +69,4 @@ Claude Code, Codex, Cursor, OpenCode, and Gemini CLI get deep (Tier 1) checks; t
 See [CONTRIBUTING.md](./CONTRIBUTING.md) for setup, tests, and the pull request process.
 Released under the [MIT License](./LICENSE).
 
-*Last reviewed: 2026-12-14*
+*Last reviewed: 2026-12-16*
