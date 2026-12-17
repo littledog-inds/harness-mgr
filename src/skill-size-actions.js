@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { classifyDirentSync } from './dirent-kind.js';
 import { hermesAnchorFor, installedPluginSkillRoots, resolveSkillHermesHome } from './skill-roots.js';
 import { resolveLocalPathSafe } from './ecosystem/shared.js';
 import { redactSecretsText } from './redaction.js';
@@ -90,10 +91,11 @@ function removalFor(sk, opts) {
     if (!same(expected, resolved.path)) continue;
     visited.add(normalizeFsPath(resolved.path));
     for (const entry of fs.readdirSync(root.dir, { withFileTypes: true })) {
-      if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
       const p = path.join(root.dir, entry.name);
+      const kind = classifyDirentSync(entry, p);
+      if (!kind.isDirectory && !kind.isSymbolicLink) continue;
       if (!same(resolveLocalPathSafe(p, { rejectProtectedAuth: true }).path, physical)) {
-        if (entry.isDirectory()) {
+        if (kind.isDirectory) {
           const sf = path.join(p, 'SKILL.md');
           if (stat(sf)?.isSymbolicLink() && same(resolveLocalPathSafe(sf, { rejectProtectedAuth: true }).path, realFile)) {
             throw new Error('A SKILL.md file symlink cannot be removed safely.');
@@ -118,7 +120,7 @@ function removalFor(sk, opts) {
           lockDirs.get(dir).names.push(entry.name);
         }
       }
-      if (entry.isSymbolicLink()) {
+      if (kind.isSymbolicLink) {
         let rawTarget = null;
         try {
           rawTarget = fs.readlinkSync(p);

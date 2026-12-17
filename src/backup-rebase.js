@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import { classifyDirentSync } from './dirent-kind.js';
 import {
   MAX_FILE_BYTES,
   classifyPathExclusion,
@@ -124,11 +125,24 @@ function listPulledRemoteNamespaces(pulledBase, remoteFilter, opts) {
   if (!regRes.ok) {
     return { ok: false, code: regRes.code || 'EACCES', error: regRes.error || 'Failed to read offsite remotes registry' };
   }
-  let entries = [];
+  const entries = [];
+  let rawEntries = [];
   try {
-    entries = fs.readdirSync(pulledBase, { withFileTypes: true }).filter((d) => d.isDirectory());
+    rawEntries = fs.readdirSync(pulledBase, { withFileTypes: true });
   } catch {
     return { ok: true, roots: [] };
+  }
+  for (const d of rawEntries) {
+    if (d.name === 'machines' || d.name === 'blobs') continue;
+    const kind = classifyDirentSync(d, path.join(pulledBase, d.name));
+    if (kind.error) {
+      return {
+        ok: false,
+        code: kind.error?.code || 'EACCES',
+        error: kind.error?.message || `Failed to inspect pulled remote cache "${d.name}"`,
+      };
+    }
+    if (kind.isDirectory) entries.push(d);
   }
   const regRemotes = regRes.registry.remotes || {};
   const roots = [];
@@ -224,11 +238,24 @@ export function resolveBackupOrRemoteSnapshot(rawRef, opts = {}) {
   const matches = [];
   for (const ns of nsRes.roots) {
     const machinesDir = path.join(ns.rootDir, 'machines');
-    let machineEntries = [];
+    let rawMachineEntries = [];
     try {
-      machineEntries = fs.readdirSync(machinesDir, { withFileTypes: true }).filter((d) => d.isDirectory() && isValidMachineId(d.name));
+      rawMachineEntries = fs.readdirSync(machinesDir, { withFileTypes: true });
     } catch {
       continue;
+    }
+    const machineEntries = [];
+    for (const d of rawMachineEntries) {
+      if (!isValidMachineId(d.name)) continue;
+      const kind = classifyDirentSync(d, path.join(machinesDir, d.name));
+      if (kind.error) {
+        return {
+          ok: false,
+          code: kind.error?.code || 'EACCES',
+          error: kind.error?.message || `Failed to inspect machine directory "${d.name}"`,
+        };
+      }
+      if (kind.isDirectory) machineEntries.push(d);
     }
     for (const ent of machineEntries) {
       const cand = resolveSnapshotInDir(path.join(machinesDir, ent.name, 'snapshots'), parsed.ref, opts);

@@ -6,6 +6,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { classifyDirentSync } from '../dirent-kind.js';
 import { readFileBoundedSingleFd } from '../diff.js';
 import { isPathInsideDir, lstatSafe } from '../fs-safe.js';
 import { normalizeFsPath } from '../platform.js';
@@ -615,12 +616,14 @@ export function measureTier3(skillRealDir) {
           break;
         }
         const full = path.join(cur.dir, ent.name);
-        if (ent.isSymbolicLink()) {
+        const kind = classifyDirentSync(ent, full);
+        if (kind.missing || kind.error) continue;
+        if (kind.isSymbolicLink) {
           totals.symlinksSkipped++;
-        } else if (ent.isDirectory()) {
+        } else if (kind.isDirectory) {
           if (cur.depth + 1 < MAX_TIER3_DEPTH) stack.push({ dir: full, depth: cur.depth + 1 });
           else totals.capped = true;
-        } else if (ent.isFile()) {
+        } else if (kind.isFile) {
           const st = lstatSafe(full);
           if (!st) continue;
           totals.files++;

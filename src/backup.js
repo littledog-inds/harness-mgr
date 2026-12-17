@@ -7,6 +7,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { promisify } from 'node:util';
+import { classifyDirentSync, classifyDirentAsync } from './dirent-kind.js';
 import { isWriteLockPath } from './atomic-stage.js';
 import { runWindowsFileOperation } from './windows-file-operation.js';
 import { AUTH_DIR_SEGMENTS, classifyWalkedDirExclusion, excludedBackupPathReason, isProtectedBackupAuthPath } from './backup-path-rules.js';
@@ -1472,7 +1473,9 @@ function walkDirectoryBounded(rootDir, { maxDepth = MAX_DIR_WALK_DEPTH, maxEntri
         }
         visited += 1;
         const full = path.join(dir, ent.name);
-        const dirExcl = ent.isDirectory() ? classifyWalkedDirExclusion(ent.name, { parentDir: dir }) : null;
+        const kind = classifyDirentSync(ent, full);
+        if (kind.error || kind.missing) { skipped.push({ path: full, reason: 'read-error' }); continue; }
+        const dirExcl = kind.isDirectory ? classifyWalkedDirExclusion(ent.name, { parentDir: dir }) : null;
         if (dirExcl) {
           skipped.push({ path: full, reason: dirExcl });
           continue;
@@ -1482,28 +1485,22 @@ function walkDirectoryBounded(rootDir, { maxDepth = MAX_DIR_WALK_DEPTH, maxEntri
           skipped.push({ path: full, reason: 'protected-auth' });
           continue;
         }
-        if (ent.isSymbolicLink()) {
+        if (kind.isSymbolicLink) {
           files.push(full);
-        } else if (ent.isDirectory()) {
+        } else if (kind.isDirectory) {
           if (depth < maxDepth) {
             stack.push({ dir: full, depth: depth + 1 });
           } else {
             skipped.push({ path: full, reason: 'max-depth' });
           }
-        } else if (ent.isFile()) {
+        } else if (kind.isFile) {
           files.push(full);
         }
       }
     } catch {
       skipped.push({ path: dir, reason: 'read-error' });
     } finally {
-      if (d) {
-        try {
-          d.closeSync();
-        } catch {
-          // best-effort close of a directory handle; the scan result is already decided
-        }
-      }
+      if (d) { try { d.closeSync(); } catch { /* best-effort close of a directory handle */ } }
     }
   }
   files.sort((a, b) => a.localeCompare(b));
@@ -1776,7 +1773,10 @@ async function walkDirectoryBoundedAsync(
           if (signal?.aborted) break;
         }
         const full = path.join(dir, ent.name);
-        const dirExcl = ent.isDirectory() ? classifyWalkedDirExclusion(ent.name, { parentDir: dir }) : null;
+        const kind = await classifyDirentAsync(ent, full);
+        if (signal?.aborted) break;
+        if (kind.error || kind.missing) { skipped.push({ path: full, reason: 'read-error' }); continue; }
+        const dirExcl = kind.isDirectory ? classifyWalkedDirExclusion(ent.name, { parentDir: dir }) : null;
         if (dirExcl) {
           skipped.push({ path: full, reason: dirExcl });
           continue;
@@ -1786,28 +1786,22 @@ async function walkDirectoryBoundedAsync(
           skipped.push({ path: full, reason: 'protected-auth' });
           continue;
         }
-        if (ent.isSymbolicLink()) {
+        if (kind.isSymbolicLink) {
           files.push(full);
-        } else if (ent.isDirectory()) {
+        } else if (kind.isDirectory) {
           if (depth < maxDepth) {
             stack.push({ dir: full, depth: depth + 1 });
           } else {
             skipped.push({ path: full, reason: 'max-depth' });
           }
-        } else if (ent.isFile()) {
+        } else if (kind.isFile) {
           files.push(full);
         }
       }
     } catch {
       skipped.push({ path: dir, reason: 'read-error' });
     } finally {
-      if (d) {
-        try {
-          await d.close();
-        } catch {
-          // best-effort close of a directory handle; the scan result is already decided
-        }
-      }
+      if (d) { try { await d.close(); } catch { /* best-effort close of a directory handle */ } }
     }
   }
   files.sort((a, b) => a.localeCompare(b));

@@ -5,6 +5,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { classifyDirentSync } from '../dirent-kind.js';
 import { isPathInsideDir, writeFileAtomic } from '../fs-safe.js';
 import { validateAncestorsNoSymlinkEscape } from '../backup-export-helpers.js';
 import { getLocalSbomPaths, readLocalSbomFile } from './auto-sbom.js';
@@ -187,8 +188,10 @@ export function mergeBackupSbomSizes(storeDir, sidecarSizes) {
     return;
   }
   for (const ent of entries) {
-    if (!ent.isDirectory() || ent.isSymbolicLink() || !SNAPSHOT_ID_SAFE_RE.test(ent.name)) continue;
-    const bomPath = path.join(safeRoot.sbomsRoot, ent.name, BACKUP_SBOM_FILENAME);
+    if (!SNAPSHOT_ID_SAFE_RE.test(ent.name)) continue;
+    const entDir = path.join(safeRoot.sbomsRoot, ent.name);
+    if (!classifyDirentSync(ent, entDir).isDirectory) continue;
+    const bomPath = path.join(entDir, BACKUP_SBOM_FILENAME);
     try {
       const st = fs.lstatSync(bomPath);
       if (st.isFile() && !st.isSymbolicLink()) {
@@ -243,9 +246,15 @@ export function gcOrphanedBackupSboms(storeDir, survivingRecords, noteGcError) {
     if (typeof id === 'string' && id) keep.add(id);
   }
   for (const ent of entries) {
-    if (!ent.isDirectory() || ent.isSymbolicLink() || !SNAPSHOT_ID_SAFE_RE.test(ent.name)) continue;
+    if (!SNAPSHOT_ID_SAFE_RE.test(ent.name)) continue;
     const target = path.join(realSbomsRoot, ent.name);
     if (!isPathInsideDir(target, realSbomsRoot)) continue;
+    const kind = classifyDirentSync(ent, target);
+    if (kind.error) {
+      recordErr(target, kind.error);
+      continue;
+    }
+    if (!kind.isDirectory) continue;
     let dirBytes = 0;
     let realTarget;
     let bomPath;

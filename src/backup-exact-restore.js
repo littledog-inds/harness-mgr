@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { classifyDirentSync, classifyDirentAsync } from './dirent-kind.js';
 import { isWriteLockPath } from './atomic-stage.js';
 import { AUTH_DIR_SEGMENTS, EXCLUDED_DIR_SEGMENTS } from './backup-path-rules.js';
 import { isRemoteOrWslUncPath } from './ecosystem/shared.js';
@@ -134,15 +135,19 @@ function walkRegularFilesNoFollow(rootDir) {
         visited += 1;
         const lower = ent.name.toLowerCase();
         if (EXCLUDED_DIR_SEGMENTS.has(lower) || AUTH_DIR_SEGMENTS.has(lower)) continue;
-        if (ent.isSymbolicLink()) continue;
         const full = path.join(dir, ent.name);
-        if (ent.isDirectory()) {
+        const kind = classifyDirentSync(ent, full);
+        if (kind.error || kind.missing) {
+          return { ok: false, files, incompleteReason: 'read-error', incompletePath: full };
+        }
+        if (kind.isSymbolicLink) continue;
+        if (kind.isDirectory) {
           if (depth < MAX_EXACT_WALK_DEPTH) {
             stack.push({ dir: full, depth: depth + 1 });
           } else {
             return { ok: false, files, incompleteReason: 'max-depth', incompletePath: full };
           }
-        } else if (ent.isFile()) {
+        } else if (kind.isFile) {
           files.push(full);
         }
       }
@@ -196,15 +201,20 @@ async function walkRegularFilesNoFollowAsync(rootDir, signal = null) {
         }
         const lower = ent.name.toLowerCase();
         if (EXCLUDED_DIR_SEGMENTS.has(lower) || AUTH_DIR_SEGMENTS.has(lower)) continue;
-        if (ent.isSymbolicLink()) continue;
         const full = path.join(dir, ent.name);
-        if (ent.isDirectory()) {
+        const kind = await classifyDirentAsync(ent, full);
+        if (signal?.aborted) return { ok: false, files, aborted: true };
+        if (kind.error || kind.missing) {
+          return { ok: false, files, incompleteReason: 'read-error', incompletePath: full };
+        }
+        if (kind.isSymbolicLink) continue;
+        if (kind.isDirectory) {
           if (depth < MAX_EXACT_WALK_DEPTH) {
             stack.push({ dir: full, depth: depth + 1 });
           } else {
             return { ok: false, files, incompleteReason: 'max-depth', incompletePath: full };
           }
-        } else if (ent.isFile()) {
+        } else if (kind.isFile) {
           files.push(full);
         }
       }
