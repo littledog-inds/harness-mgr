@@ -45,6 +45,10 @@ export function readTextBoundedSafe(filePath, maxBytes) {
   if (!localRes.isFile || !localRes.path) {
     return { ok: false, reason: 'not-file', text: null, resolvedPath: localRes.path || null };
   }
+  // A local auth/config symlink must never turn a presence check into a SQLite read.
+  if (path.basename(localRes.path).toLowerCase() === 'opencode.db') {
+    return { ok: false, reason: 'protected-database', text: null, resolvedPath: null };
+  }
   const readRes = readFileBoundedSingleFd(localRes.path, maxBytes, {
     expectedIdentity: localRes.identity || null,
   });

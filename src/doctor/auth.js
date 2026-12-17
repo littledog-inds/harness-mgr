@@ -2,6 +2,8 @@
 
 import path from 'node:path';
 import { agyKeyringPresence, hasAgyTokenFile } from './agy-auth.js';
+import { getOpenCodeAuthPaths } from '../ecosystem/opencode-auth.js';
+import { uninspectedOpenCodeAuth } from './opencode-auth.js';
 import { getCursorStateDbPaths } from '../ecosystem/cursor-auth.js';
 import { resolveLocalPathSafe } from '../ecosystem/shared.js';
 import { readJsonFileBoundedSafe } from './helpers.js';
@@ -188,7 +190,10 @@ export function checkAuthPresence(harnesses = [], ecosystem = null, opts = {}) {
     const expectsAuth = declaresAuthFile || expectedEnvNames.length > 0;
     const hasEcosystemAuth = Boolean(cfg?.hasAuth || h.authPresent);
     const hasDiskOAuth = homeDir ? hasHarnessOAuthStateOnDisk(h.id, homeDir, opts) : false;
-    const hasAuthFile = hasEcosystemAuth || hasDiskOAuth;
+    const openCode = h.id === 'opencode' && homeDir
+      ? getOpenCodeAuthPaths(homeDir, { ...opts, isDefaultHomeDir: opts._isDefaultHomeDir })
+      : null;
+    const hasAuthFile = hasEcosystemAuth || hasDiskOAuth || Boolean(openCode?.authFiles.some(hasLocalRegularFileSafe));
     const presentEnvNames = expectedEnvNames.filter((name) => hasNonEmptyEnvVar(env, name));
     const hasEnvKey = presentEnvNames.length > 0;
     const keyringPresent = h.id === 'agy' && !hasAuthFile && !hasEnvKey ? probeAgyKeyring(homeDir) : false;
@@ -199,7 +204,8 @@ export function checkAuthPresence(harnesses = [], ecosystem = null, opts = {}) {
     if (keyringPresent) sources.push('OS keyring');
     for (const name of presentEnvNames) sources.push(name);
 
-    const status = present ? 'present' : keyringPresent === null ? 'unknown' : expectsAuth ? 'missing' : 'n/a';
+    const uninspected = !present && openCode ? uninspectedOpenCodeAuth(openCode, opts.cwd) : null;
+    const status = present ? 'present' : keyringPresent === null || uninspected ? 'unknown' : expectsAuth ? 'missing' : 'n/a';
 
     const record = {
       id: h.id,
@@ -211,6 +217,7 @@ export function checkAuthPresence(harnesses = [], ecosystem = null, opts = {}) {
       expectedEnvVars: expectedEnvNames,
       sources,
     };
+    if (uninspected) record.statusDetail = uninspected;
     authHarnesses.push(record);
 
     if (status === 'missing') {

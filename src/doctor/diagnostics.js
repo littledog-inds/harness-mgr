@@ -648,7 +648,7 @@ export function runDoctorDiagnostics({
   items.push(...collectNodeRuntimeItems(nodeRuntime, { harnesses, hmInstallType: hmInstall.active?.installType ?? null }));
 
   // 6. Zero-leak auth presence, override conflicts & provider env overrides
-  const authPresence = checkAuthPresence(harnesses, ecosystem, { env, homeDir: effectiveHomeDir, _isDefaultHomeDir: isDefaultHomeDir, appDataDir, xdgConfigHome, platform });
+  const authPresence = checkAuthPresence(harnesses, ecosystem, { env, cwd: workspaceCwd, homeDir: effectiveHomeDir, _isDefaultHomeDir: isDefaultHomeDir, appDataDir, xdgDataHome, xdgConfigHome, platform });
   items.push(...authPresence.items);
 
   // Sort deterministically by severity, kind rank, then title

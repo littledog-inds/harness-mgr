@@ -2,6 +2,8 @@
 
 import os from 'node:os';
 import path from 'node:path';
+import { getOpenCodeAuthPaths } from '../ecosystem/opencode-auth.js';
+import { uninspectedOpenCodeAuth } from '../doctor/opencode-auth.js';
 import { IS_WIN } from '../platform.js';
 import { captureSubprocess } from '../subprocess.js';
 import { redactSensitiveOutput } from '../redaction.js';
@@ -239,11 +241,10 @@ function readGeminiSelectedAuthTypeSafe(homeDir) {
  * Tier-1 harness metadata definitions for live read-only auth health probes.
  *
  * @param {string} homeDir
- * @param {string | null} xdgDataHome
+ * @param {ReturnType<typeof getOpenCodeAuthPaths>} openCode
  * @param {Record<string, string | undefined>} env
  */
-function getTier1AuthSpecs(homeDir, xdgDataHome, env) {
-  const opencodeDataDir = xdgDataHome || path.join(homeDir, '.local', 'share');
+function getTier1AuthSpecs(homeDir, openCode, env) {
   const { codexHome } = resolveCodexHomeDir(homeDir, env);
   return [
     {
@@ -277,10 +278,7 @@ function getTier1AuthSpecs(homeDir, xdgDataHome, env) {
     {
       id: 'opencode',
       name: 'OpenCode',
-      authFiles: [
-        { path: path.join(opencodeDataDir, 'opencode', 'auth.json'), oauthOnly: false, scopedKeys: null },
-        { path: path.join(homeDir, '.config', 'opencode', 'auth.json'), oauthOnly: false, scopedKeys: null },
-      ],
+      authFiles: openCode.authFiles.map(path => ({ path, oauthOnly: false, scopedKeys: null })),
       conflictEnvVars: ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'GEMINI_API_KEY'],
       providerEnvMap: { anthropic: 'ANTHROPIC_API_KEY', openai: 'OPENAI_API_KEY', gemini: 'GEMINI_API_KEY' },
       cliProbeArgs: null,
@@ -666,6 +664,7 @@ function appendAuthDoctorItems(items, spec, info) {
  *   homeDir?: string | null,
  *   cwd?: string | null,
  *   xdgDataHome?: string | null,
+ *   xdgConfigHome?: string | null,
  *   env?: Record<string, string | undefined>,
  *   offline?: boolean,
  *   configOffline?: boolean | { value: boolean, gen: number },
@@ -692,12 +691,8 @@ export async function probeTier1AuthHealth(opts = {}) {
         ? null
         : process.cwd();
   const env = opts.env || process.env;
-  const xdgDataHome =
-    typeof opts.xdgDataHome === 'string' && opts.xdgDataHome.trim()
-      ? opts.xdgDataHome.trim()
-      : typeof env.XDG_DATA_HOME === 'string' && env.XDG_DATA_HOME.trim()
-        ? env.XDG_DATA_HOME.trim()
-        : null;
+  const isDefaultHomeDir = typeof opts.homeDir !== 'string' || !opts.homeDir.trim();
+  const openCode = getOpenCodeAuthPaths(homeDir, { ...opts, isDefaultHomeDir });
   const nowMs = Number.isFinite(opts.nowMs) ? Number(opts.nowMs) : Date.now();
   const expiringSoonMs = Number.isFinite(opts.expiringSoonMs)
     ? Number(opts.expiringSoonMs)
@@ -726,7 +721,7 @@ export async function probeTier1AuthHealth(opts = {}) {
     }
   }
 
-  const specs = getTier1AuthSpecs(homeDir, xdgDataHome, env);
+  const specs = getTier1AuthSpecs(homeDir, openCode, env);
   /** @type {Array<Record<string, any>>} */
   const authResults = [];
   /** @type {Array<Record<string, any>>} */
@@ -736,6 +731,13 @@ export async function probeTier1AuthHealth(opts = {}) {
     const harness = harnessById.get(spec.id) || null;
     const installed = Boolean(harness?.installed);
     const fileInfo = inspectHarnessAuthFiles(spec, nowMs, expiringSoonMs);
+    if (spec.id === 'opencode' && fileInfo.tokenStatus === 'missing') {
+      const reason = uninspectedOpenCodeAuth(openCode, isDefaultHomeDir ? cwd : opts.cwd);
+      if (reason) {
+        fileInfo.tokenStatus = 'unknown';
+        fileInfo.expiryAge = reason;
+      }
+    }
     const redactedAuthPath = fileInfo.matchedAuthPath ? redactSensitiveOutput(fileInfo.matchedAuthPath, homeDir) : null;
     const conflicts = detectHarnessAuthConflicts(spec, fileInfo.hasOAuthCreds, fileInfo.providersWithOAuth, homeDir, env);
     const { cliStatus, cliDetail } = await runNativeCliAuthProbe(spec, harness, {
