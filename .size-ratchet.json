@@ -5,7 +5,6 @@
     "src/api.js": 1910,
     "src/arch.js": 1358,
     "src/auto-backup.js": 1172,
-    "src/backup.js": 5529,
     "src/bug-report.js": 1775,
     "src/cli/config.js": 2052,
     "src/cli/ecosystem.js": 2514,
@@ -46,10 +45,6 @@
   "functions": {
     "src/ansi.js::sliceVisible": 204,
     "src/api.js::withApiOperation": 217,
-    "src/backup.js::createBackupSnapshotUnlocked": 330,
-    "src/backup.js::createBackupSnapshotUnlockedAsync": 371,
-    "src/backup.js::restoreBackupSnapshotUnlocked": 218,
-    "src/backup.js::restoreBackupSnapshotUnlockedAsync": 232,
     "src/bug-report.js::buildBugReportDraft": 418,
     "src/cli/backup.js::runBackupCommand": 480,
     "src/cli/bug-report.js::runBugReportCli": 511,
