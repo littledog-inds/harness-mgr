@@ -863,8 +863,7 @@ export function loadRemoteControlConfig(opts = {}) {
 /** @returns {{ remoteControlEnabled: boolean, unreadable?: boolean }} */
 function readRemotePolicy(opts) {
   const files = [getConfigPath(opts)];
-  const dirOpts = opts?.env ? { env: opts.env } : undefined;
-  if (!hasExplicitConfigDir(opts)) files.push(path.join(getLegacyConfigDir(dirOpts), 'config.json'));
+  if (!hasExplicitConfigDir(opts)) files.push(path.join(getLegacyConfigDir(opts?.env ? { env: opts.env } : undefined), 'config.json'));
   for (const file of files) {
     const { text, err } = readRegularFileNonBlocking(file);
     if (text === null && err?.code === 'ENOENT') {
