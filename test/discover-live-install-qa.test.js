@@ -48,6 +48,7 @@ import {
   runSubprocess,
   terminateAllLiveChildren,
 } from '../scripts/discover-live-install-qa.mjs';
+import { withoutV8Coverage } from '../scripts/lib/v8-coverage-env.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SYNTHETIC_GH_TOKEN = ['ghp', 'SyntheticTestToken0000000000000001'].join('_');
@@ -1118,7 +1119,7 @@ test('runSubprocess terminates detached POSIX descendants and replacement worker
       setInterval(() => {}, 1000);
     `;
     const res = await runSubprocess(process.execPath, ['-e', script], {
-      env: process.env,
+      env: withoutV8Coverage(),
       cwd: tmpDir,
       timeoutMs: 350,
       termGraceMs: 250,
@@ -1159,7 +1160,7 @@ test('runSubprocess terminates detached POSIX descendants and replacement worker
       setInterval(() => {}, 1000);
     `;
     const res2 = await runSubprocess(process.execPath, ['-e', pgidScript], {
-      env: process.env,
+      env: withoutV8Coverage(),
       cwd: tmpDir,
       timeoutMs: 350,
       termGraceMs: 350,
@@ -1190,7 +1191,7 @@ test('runSubprocess terminates detached POSIX descendants and replacement worker
       setInterval(() => {}, 1000);
     `;
     const pending = runSubprocess(process.execPath, ['-e', intScript], {
-      env: process.env,
+      env: withoutV8Coverage(),
       cwd: tmpDir,
       timeoutMs: 250,
       termGraceMs: 5000,
