@@ -271,7 +271,9 @@ export function compactDisplayPath(rawPath, maxWidth) {
         display = `~${rest}`;
       }
     }
-  } catch {}
+  } catch {
+    // Keep raw path when os.homedir() is unavailable.
+  }
   const cap = Math.max(6, Math.floor(Number(maxWidth) || 24));
   const totalW = visibleLength(display);
   if (totalW <= cap) return display;

@@ -151,7 +151,7 @@ function runEcosystemScanFallback(opts, signal, deadlineMs = 0) {
       if (signal) {
         try {
           signal.removeEventListener?.('abort', onAbort);
-        } catch {}
+        } catch { /* Best-effort abort listener cleanup */ }
       }
     };
 
@@ -412,7 +412,7 @@ export async function scanEcosystemAsync(opts = {}) {
     if (signal && onAbort) {
       try {
         signal.removeEventListener?.('abort', onAbort);
-      } catch {}
+      } catch { /* Best-effort abort listener cleanup */ }
       onAbort = null;
     }
     await terminateWorkerSafely();

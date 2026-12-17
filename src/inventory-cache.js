@@ -334,7 +334,9 @@ function readCacheDocument(file) {
     if (fd !== null) {
       try {
         fs.closeSync(fd);
-      } catch {}
+      } catch {
+        // Best-effort fd close
+      }
     }
   }
 }

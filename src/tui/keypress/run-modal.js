@@ -267,7 +267,9 @@ export async function handleRunModalKeypress(ctx, str, key) {
     if (m._probeController) {
       try {
         m._probeController.abort();
-      } catch {}
+      } catch {
+        // Ignore abort errors during modal dismissal.
+      }
     }
     if (m.done && !m._noticeEmitted) {
       const outcomeNotice = formatLogModalOutcomeNotice(m);

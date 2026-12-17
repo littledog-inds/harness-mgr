@@ -34,7 +34,9 @@ export function createSkillDriftActions(ctx) {
     let current = state.config?.pinnedSkillOverrides;
     try {
       current = services.loadConfig?.()?.pinnedSkillOverrides ?? current;
-    } catch {}
+    } catch {
+      // Fall back to in-memory state.config when loadConfig fails.
+    }
     const pins = { ...(current && typeof current === 'object' ? current : {}), [built.name]: built.pin };
     const patch = { pinnedSkillOverrides: pins };
     const expectedFields = { pinnedSkillOverrides: current || {} };

@@ -14,6 +14,9 @@ import {
 } from '../discover.js';
 import { resolveCatalogSkillNames } from '../skill-install.js';
 import { REX_SERVER_UTILITY_ID, verifyRexServerTarget } from '../utility-rex.js';
+import { formatPathRemediation } from '../path-remediation.js';
+
+export { formatPathRemediation };
 
 const VERIFIABLE_KINDS = new Set(['cli', 'tui', 'harness', 'utility', 'lsp']);
 const POST_INSTALL_VERIFIABLE_KINDS = new Set([...VERIFIABLE_KINDS, 'mcp', 'skill']);
@@ -252,18 +255,7 @@ export async function probeInstalledVersion(target, binaryPath, opts = {}) {
   }
 }
 
-/**
- * Shell-ready text that adds `binDir` to PATH.
- * @param {string} binDir
- * @param {boolean} [isWin]
- */
-export function formatPathRemediation(binDir, isWin = IS_WIN) {
-  if (isWin) {
-    return `Add ${binDir} to your user PATH (System Settings > Environment Variables), then open a new terminal.`;
-  }
-  const quoted = `'${String(binDir).replace(/'/g, `'\\''`)}'`;
-  return `Add it to your shell profile: export PATH=${quoted}:"$PATH"`;
-}
+// formatPathRemediation moved to src/path-remediation.js (#1098) and re-exported above.
 
 /**
  * Verify that every expected skill folder (with `SKILL.md`) exists under `~/.agents/skills`.

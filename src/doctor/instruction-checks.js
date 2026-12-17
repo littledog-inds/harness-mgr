@@ -736,7 +736,9 @@ export function checkClaudeAutoMemory(c) {
         if (dh) {
           try {
             dh.closeSync();
-          } catch {}
+          } catch {
+            // Best-effort dir handle close
+          }
         }
       }
     }

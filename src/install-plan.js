@@ -16,7 +16,7 @@ import {
 } from './discover.js';
 
 export { listInstallRequirements, formatRequirementStatus } from './discover.js';
-import { formatPathRemediation } from './cli/install-verify.js';
+import { formatPathRemediation } from './path-remediation.js';
 
 /**
  * @typedef {{ role: 'prereq'|'target', id: string, name: string, tool: string|null, installAction: any, item: any, prereq: any|null }} InstallPlanStep

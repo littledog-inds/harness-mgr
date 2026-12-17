@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import crypto from 'node:crypto';
+import { sha256Hex } from '../hash.js';
 import { decodeBackupTextBuffer } from '../backup-catalog-helpers.js';
 import { parseShellProfile } from './mask.js';
 
@@ -111,9 +111,7 @@ export function readShellProfileBytes(filePath, { maxBytes = MAX_PROFILE_BYTES }
   }
 }
 
-export function sha256Hex(buf) {
-  return crypto.createHash('sha256').update(buf).digest('hex');
-}
+export { sha256Hex };
 
 /**
  * Discover profiles and summarise each one (existence, size, mtime, PATH additions, AI env names).

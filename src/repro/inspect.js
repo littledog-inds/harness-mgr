@@ -4,9 +4,9 @@
 // integrity.json SHA-256 hashes (single-read, no TOCTOU), schema versions, total memory bounds,
 // symlink/UNC/.. path traversal, and secret hygiene.
 
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { sha256Hex } from '../hash.js';
 import { isPathInsideDir, readRegularFileNoFollowSafe } from '../fs-safe.js';
 import { redactSensitiveOutput } from '../redaction.js';
 import { isUncPath } from './overlay.js';
@@ -138,13 +138,7 @@ export function classifyReproConfigRelPath(relPath) {
   return { ok: false, reason: 'disallowed-config-root' };
 }
 
-/**
- * @param {Buffer | string} data
- * @returns {string}
- */
-function sha256Hex(data) {
-  return crypto.createHash('sha256').update(data).digest('hex');
-}
+// sha256Hex imported from ../hash.js (#1098).
 
 /**
  * Walk a bundle directory strictly without following symlinks, collecting regular files up to `MAX_BUNDLE_FILES`.

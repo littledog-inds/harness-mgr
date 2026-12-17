@@ -294,7 +294,9 @@ function openActivityFd(filePath, { write = false } = {}) {
   } catch (err) {
     try {
       fs.closeSync(fd);
-    } catch {}
+    } catch {
+      // Best-effort fd close
+    }
     throw err;
   }
 }
@@ -317,7 +319,9 @@ function parseActivityText(text) {
     try {
       const entry = sanitizeActivityEntry(JSON.parse(trimmed));
       if (entry) entries.push(entry);
-    } catch {}
+    } catch {
+      // Skip malformed JSONL activity entry.
+    }
   }
   return entries;
 }
@@ -405,7 +409,9 @@ export function appendActivity(rawEntry, opts = {}) {
     if (fd !== null) {
       try {
         fs.closeSync(fd);
-      } catch {}
+      } catch {
+        // Best-effort fd close
+      }
     }
     if (releaseWrite) releaseWrite();
     if (releaseLock) releaseLock();
@@ -445,7 +451,9 @@ export function readActivityLog(opts = {}) {
     if (fd !== null) {
       try {
         fs.closeSync(fd);
-      } catch {}
+      } catch {
+        // Best-effort fd close
+      }
     }
   }
 }

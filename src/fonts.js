@@ -28,7 +28,9 @@ function findWindowsTerminalSettings() {
           }
         }
       }
-    } catch {}
+    } catch {
+      // Ignore unreadable or missing Windows Terminal settings directory.
+    }
     const unpackaged = path.join(LOCAL_APPDATA, 'Microsoft', 'Windows Terminal', 'settings.json');
     if (fs.existsSync(unpackaged)) candidates.push(unpackaged);
   } else if (IS_WSL) {
@@ -48,7 +50,9 @@ function findWindowsTerminalSettings() {
           }
         }
       }
-    } catch {}
+    } catch {
+      // Ignore unreadable or missing Windows Terminal settings directory.
+    }
   }
 
   return candidates;
@@ -77,7 +81,9 @@ function inspectWindowsTerminalFont() {
         terminalHasNerdFont: Boolean(activeFace && NERD_FONT_NAME_RE.test(activeFace)),
         anyProfileNerdFace,
       };
-    } catch {}
+    } catch {
+      // Skip unreadable or malformed Windows Terminal settings file.
+    }
   }
   return {
     settingsPath: null,
@@ -177,7 +183,9 @@ function walkFontDir(dir, families, depth = 3, fsImpl = fs, pathImpl = path) {
         families.add(family || entry.name);
       }
     }
-  } catch {}
+  } catch {
+    // Ignore unreadable or missing font directory.
+  }
 }
 
 function scanInstalledNerdFonts(opts = {}) {

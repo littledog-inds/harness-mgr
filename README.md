@@ -57,6 +57,7 @@ Claude Code, Codex, Cursor, OpenCode, and Gemini CLI get deep (Tier 1) checks; t
 | [Configuration](./docs/configuration.md) | `config.json`, `hm.json`, environment variables, themes, and backups |
 | [MCP server](./docs/mcp-server.md) | Client setup and the `hm mcp-server` tool reference |
 | [API and JSON contracts](./docs/api.md) | ESM imports and versioned `--json` schemas |
+| [Architecture](./docs/architecture.md) | Post-v2.16.0 module map, layer boundaries, and v2.17.0 refactor plan |
 | [CI and releases](./docs/ci.md) | CI matrix, required checks, Fuzz Monkey QA (inspired by Netflix's [Chaos Monkey](https://netflix.github.io/chaosmonkey/)), and the release pipeline |
 | [Visual UX review](./docs/ux-review.md) | Capturing TUI screens as images for review |
 | [Trust index](./docs/trust-index.md) | Generated map of security-boundary code |

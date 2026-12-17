@@ -186,7 +186,7 @@ export function previewEcosystemItem(item) {
           }
         }
       }
-    } catch {}
+    } catch { /* Best-effort LSP config metadata summary */ }
     return {
       ok: true,
       protected: false,
@@ -270,7 +270,7 @@ export function previewEcosystemItem(item) {
           topKeys = Object.keys(parsed).slice(0, 30);
         }
       }
-    } catch {}
+    } catch { /* Best-effort JSON key preview for protected files */ }
     return {
       ok: true,
       protected: true,

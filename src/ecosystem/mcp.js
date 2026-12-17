@@ -939,7 +939,7 @@ export function scanHarnessConfigsAndMcps(params = {}) {
         );
       }
     }
-  } catch {}
+  } catch { /* Ignore missing or unreadable optional MCP config. */ }
 
   // Hermes YAML MCP servers
   const hermesYaml = path.join(hermesHome, 'config.yaml');
@@ -965,7 +965,7 @@ export function scanHarnessConfigsAndMcps(params = {}) {
         );
       }
     }
-  } catch {}
+  } catch { /* Ignore missing or unreadable optional MCP config. */ }
 
   // Flag MCP server names configured across multiple harnesses
   const mcpCountByName = new Map();

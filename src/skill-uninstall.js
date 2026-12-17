@@ -127,7 +127,9 @@ function readLockFiles(opts, directories = null) {
       let doc = null;
       try {
         doc = JSON.parse(read.content);
-      } catch {}
+      } catch {
+        // Treated as non-object below so malformed lockfiles report cleanly.
+      }
       if (!doc || typeof doc !== 'object' || Array.isArray(doc)) {
         out.push({ absPath: abs, error: 'not a JSON object', doc: null, entries: [] });
         continue;

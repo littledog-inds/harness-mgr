@@ -104,8 +104,7 @@ function getBundledLspMetaMap() {
         });
       }
     }
-  } catch {}
-  cachedBundledLspMeta = map;
+  } catch { /* Fall back to empty map if bundled registry is unreadable. */ }
   return map;
 }
 
@@ -224,9 +223,9 @@ function readLspNpmPackageVersion(activePath, npmPkg = null) {
           const ver = extractLspSemver(parsed.version);
           if (ver) return ver;
         }
-      } catch {}
+      } catch { /* Ignore malformed or unreadable package.json candidate. */ }
     }
-  } catch {}
+  } catch { /* Best-effort package.json version lookup. */ }
   return null;
 }
 
@@ -421,7 +420,7 @@ function findLspCheckoutRoot(startDir) {
   for (let i = 0; i < 32; i++) {
     try {
       if (fs.existsSync(path.join(cur, '.git'))) return cur;
-    } catch {}
+    } catch { /* Ignore unreadable directory while walking for .git. */ }
     const parent = path.dirname(cur);
     if (parent === cur) break;
     cur = parent;
@@ -441,7 +440,7 @@ function computeLspExcludedCheckoutRoots({ cwd = process.cwd(), homeDir = HOME, 
     try {
       const realCwd = fs.realpathSync(absCwd);
       if (normalizeFsPath(realCwd) !== normalizeFsPath(absCwd)) excludedRoots.push(realCwd);
-    } catch {}
+    } catch { /* Realpath optional when computing excluded checkout roots. */ }
   }
   const gitRoot = findLspCheckoutRoot(absCwd);
   if (gitRoot && path.dirname(gitRoot) !== gitRoot && (!normHome || normalizeFsPath(gitRoot) !== normHome)) {
@@ -449,7 +448,7 @@ function computeLspExcludedCheckoutRoots({ cwd = process.cwd(), homeDir = HOME, 
     try {
       const realRoot = fs.realpathSync(gitRoot);
       if (normalizeFsPath(realRoot) !== normalizeFsPath(gitRoot)) excludedRoots.push(realRoot);
-    } catch {}
+    } catch { /* Realpath optional when computing excluded checkout roots. */ }
   }
   return excludedRoots;
 }
@@ -460,7 +459,7 @@ function isLspExecutableInsideExcludedRoots(activePath, excludedRoots) {
   try {
     const real = fs.realpathSync(activePath);
     if (real) targets.push(real);
-  } catch {}
+  } catch { /* Realpath optional; keep resolved path. */ }
   if (IS_WIN && /\.(?:cmd|bat)$/i.test(activePath)) {
     const shimTarget = resolveWindowsNpmNodeShim(activePath);
     if (shimTarget) {
@@ -468,7 +467,7 @@ function isLspExecutableInsideExcludedRoots(activePath, excludedRoots) {
       try {
         const realShim = fs.realpathSync(shimTarget);
         if (realShim) targets.push(realShim);
-      } catch {}
+      } catch { /* Realpath optional; keep resolved shim target. */ }
     }
   }
   return targets.some((t) => excludedRoots.some((root) => isLspInsideOrEqualDir(t, root)));
@@ -482,7 +481,7 @@ function isLspDirSafeForProbe(dir, excludedRoots) {
   let realDir = absDir;
   try {
     realDir = fs.realpathSync(absDir);
-  } catch {}
+  } catch { /* Realpath optional; keep resolved directory path. */ }
   return !excludedRoots.some((root) => isLspInsideOrEqualDir(absDir, root) || isLspInsideOrEqualDir(realDir, root));
 }
 

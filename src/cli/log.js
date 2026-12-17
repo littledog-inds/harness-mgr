@@ -10,15 +10,12 @@ import {
   readActivityLog,
   selectActivityEntries,
 } from '../activity-log.js';
+import { pad2 } from '../backup-time.js';
 import { canPromptInteractively, promptConfirm, cleanSingleLine, findCommandSpec, CliError, writePagedOutput } from './shared.js';
 import { isQuietMode } from './plain.js';
 import { guardPreMutation, preBackupBlockedError } from './pre-mutation.js';
 
 const DEFAULT_LOG_LIMIT = 20;
-
-function pad2(n) {
-  return String(n).padStart(2, '0');
-}
 
 function formatLocalTimestamp(iso) {
   const d = new Date(iso);

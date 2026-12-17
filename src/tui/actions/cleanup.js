@@ -185,7 +185,7 @@ export function createCleanupActions(ctx) {
             if (normalizeFsPath(fs.realpathSync(path.dirname(copyPath))) === targetRealDirNorm) {
               copiesSharingTargetRealDir += 1;
             }
-          } catch {}
+          } catch { /* Missing or broken copy cannot share target real dir. */ }
         }
       }
 
@@ -429,7 +429,7 @@ export function createCleanupActions(ctx) {
               if (fd !== undefined) {
                 try {
                   fs.closeSync(fd);
-                } catch {}
+                } catch { /* Best-effort fd close */ }
               }
             }
           };
