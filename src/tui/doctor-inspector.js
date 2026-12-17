@@ -39,7 +39,12 @@ import {
   resolveItemFixTier,
 } from './doctor-shared.js';
 
-/** @type {(...args: any[]) => void} */
+/**
+ * @param {string[]} content
+ * @param {any} text
+ * @param {number} innerW
+ * @param {(s: string) => string} [colorFn]
+ */
 function pushWrapped(content, text, innerW, colorFn = theme.subtle) {
   for (const l of wrapText(sanitizeText(text), Math.max(8, innerW - 2))) {
     content.push(' ' + colorFn(l));
@@ -308,7 +313,7 @@ function renderInstallDoctorInspector(kind, item, content, actionRows, innerW, i
     if (info.scriptsSummary) content.push(kvRow('Scripts', theme.warn(sanitizeText(info.scriptsSummary)), innerW));
     if (info.prefixDir) content.push(kvRow('Prefix', theme.muted(sanitizeText(info.prefixDir)), innerW));
     content.push('');
-    pushWrapped(content, item.detail || 'npm 11.20+ allowScripts skipped lifecycle install scripts for this package.', innerW, theme.subtle, 4);
+    pushWrapped(content, item.detail || 'npm 11.20+ allowScripts skipped lifecycle install scripts for this package.', innerW, theme.subtle);
     const scriptActs = info.canAutoFix === false ? [] : [`${theme.keyCap('f')} ${theme.accent2('approve policy')}`];
     if (item.path) scriptActs.push(`${theme.keyCap('o')} ${theme.text('open package.json')}`);
     actionRows.push(scriptActs.join('  '));
@@ -600,7 +605,7 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
       content.push('');
       content.push(' ' + theme.muted('Next Steps:'));
       for (let i = 0; i < Math.min(3, nextSteps.length); i++) {
-        pushWrapped(content, `${i + 1}. ${nextSteps[i]}`, innerW, theme.subtle, 2);
+        pushWrapped(content, `${i + 1}. ${nextSteps[i]}`, innerW, theme.subtle);
       }
     }
   }
