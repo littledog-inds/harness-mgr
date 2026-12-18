@@ -5,9 +5,9 @@
 import os from 'node:os';
 import path from 'node:path';
 import { readFileBoundedSingleFd } from '../diff.js';
-import { lstatSafe } from '../fs-safe.js';
+import { DEFAULT_OPENCODE_CONFIG, OPENCODE_CONFIG_NAMES, localEntryPresent, readEnvString, resolveOpenCodeConfigFile, resolveOpenCodeXdgHome } from '../opencode-config.js';
 import { parseJsoncSafe } from '../jsonc.js';
-import { IS_WIN, getCodexHome } from '../platform.js';
+import { IS_WIN, getCodexHome, normalizeFsPath } from '../platform.js';
 import { isRemoteOrWslUncPath, resolveLocalPathSafe } from './shared.js';
 
 export function readLocalMcpConfig(file) {
@@ -19,15 +19,12 @@ export function readLocalMcpConfig(file) {
 
 /** Prefer OpenCode's higher-precedence JSONC file, including a link that a writer must reject. */
 export function resolveOpenCodeMcpConfig(dir) {
-  const json = path.join(dir, 'opencode.json');
-  const jsonc = path.join(dir, 'opencode.jsonc');
-  // Check ancestors before lstat: a junction can lead to a remote share.
   const local = resolveLocalPathSafe(dir, { rejectProtectedAuth: false });
-  const hasJsonc = local.isDirectory && Boolean(lstatSafe(jsonc));
-  const both = hasJsonc && Boolean(lstatSafe(json));
-  const file = hasJsonc ? jsonc : json;
+  const json = path.join(dir, DEFAULT_OPENCODE_CONFIG);
+  const file = local.isDirectory ? resolveOpenCodeConfigFile(dir) : json;
+  const both = file !== json && localEntryPresent(json);
   const warning = both ? 'Both opencode.json and opencode.jsonc exist. MCP edits target opencode.jsonc only.' : null;
-  const files = local.reason === 'remote-unc' ? [] : both ? [jsonc, json] : [file];
+  const files = local.reason === 'remote-unc' ? [] : both ? [file, json] : [file];
   return { file, files, warning };
 }
 
@@ -40,39 +37,16 @@ export function antigravityMcpPaths(home) {
   return ['config', 'antigravity'].map((dir) => path.join(home, '.gemini', dir, 'mcp_config.json'));
 }
 
-/**
- * Read a trimmed env var, with case-insensitive lookup for plain objects on Windows.
- *
- * @param {Record<string, string | undefined> | null | undefined} env
- * @param {string} key
- * @returns {string}
- */
-function readEnvString(env, key) {
-  if (!env || typeof env !== 'object') return '';
-  if (typeof env[key] === 'string') return env[key].trim();
-  if (IS_WIN) {
-    const target = key.toLowerCase();
-    for (const [k, v] of Object.entries(env)) {
-      if (k.toLowerCase() === target && typeof v === 'string') return v.trim();
-    }
+// Re-read standard configs instead of letting stale inventory hints determine order or scope.
+export function openCodeDoctorPaths(homeDir, cwd, opts) {
+  const env = opts.env ?? (opts._isDefaultHomeDir ? process.env : undefined);
+  const user = homeDir ? resolveHarnessMcpPaths({ ...opts, homeDir, env }) : null;
+  const managed = new Set();
+  for (const dir of [homeDir && path.join(homeDir, '.config', 'opencode'), user?.opencodeDir, cwd]) {
+    if (!dir) continue;
+    for (const name of OPENCODE_CONFIG_NAMES) managed.add(normalizeFsPath(path.join(dir, name)));
   }
-  return '';
-}
-
-/**
- * Expand a non-empty local directory override (`~` and `~/...` expand against `home`).
- * Returns `null` for empty values or remote/UNC/WSL paths.
- *
- * @param {string | null | undefined} raw
- * @param {string} home
- * @returns {string | null}
- */
-function resolveLocalEnvDir(raw, home) {
-  const trimmed = typeof raw === 'string' ? raw.trim() : '';
-  if (!trimmed || isRemoteOrWslUncPath(trimmed)) return null;
-  if (trimmed === '~') return path.resolve(home);
-  if (/^~[\\/]/.test(trimmed)) return path.resolve(path.join(home, trimmed.slice(2)));
-  return path.resolve(trimmed);
+  return { managed, userFiles: user?.opencodeFiles ?? [], projectFiles: cwd ? resolveOpenCodeMcpConfig(cwd).files : [] };
 }
 
 /** @param {string} a @param {string} b */
@@ -117,12 +91,8 @@ export function resolveHarnessMcpPaths(opts = {}) {
     : codexDefault;
   const codexOverride = hasLocalCodex && !sameResolvedPath(codexHome, codexDefault);
 
-  const rawXdg =
-    (typeof opts?.xdgConfigHome === 'string' && opts.xdgConfigHome.trim()) || readEnvString(env, 'XDG_CONFIG_HOME');
-  const xdgDefault = path.join(home, '.config');
-  const xdgResolved = resolveLocalEnvDir(rawXdg, home);
-  const xdgConfigHome = xdgResolved || xdgDefault;
-  const opencodeOverride = Boolean(xdgResolved) && !sameResolvedPath(xdgConfigHome, xdgDefault);
+  const xdgConfigHome = resolveOpenCodeXdgHome(home, env, opts);
+  const opencodeOverride = !sameResolvedPath(xdgConfigHome, path.join(home, '.config'));
   const opencodeDir = path.join(xdgConfigHome, 'opencode');
 
   const resolved = resolveOpenCodeMcpConfig(opencodeDir);

@@ -254,7 +254,12 @@ export async function installHarnesses(sb, npm, pkgs, { execute = run, wait = de
     await wait(pause);
   }
   // The tail normally contains only npm's generic install advice and debug log path.
-  const diagnostic = (result.stderr || result.stdout).trim().split(/\r?\n/).slice(0, 3).join(' | ');
+  let diagnostic = (result.stderr || result.stdout).trim().split(/\r?\n/).slice(0, 3).join(' | ');
+  if (/^npm (?:error|ERR!) (?:code E404|404)\b/im.test(result.stderr)) {
+    // Only report the public package path, never registry credentials or query strings.
+    const resource = result.stderr.match(/ GET https:\/\/registry\.npmjs\.org\/([a-z0-9@%._+/-]+)/i)?.[1];
+    diagnostic = resource ? 'npm E404: ' + resource : 'npm E404: package not found';
+  }
   return { ok: false, detail: scrubber(sb)(`exit ${result.code}${result.timedOut ? ' (timeout)' : ''}; ${diagnostic}`).slice(0, 400) };
 }
 

@@ -2,7 +2,7 @@
 import path from 'node:path';
 import { jsoncAstToPlain, parseUniqueJsoncWithSpans } from '../jsonc.js';
 import { resolveOpenCodeMcpConfig } from '../ecosystem/mcp-paths.js';
-import { openCodeServers } from '../opencode-mcp.js';
+import { mcpMap } from '../opencode-mcp.js';
 import { assertSafeProjectPath, getBaselineEntry, normalizeBaselineKey, readFileUtf8Safe } from './drift-store.js';
 
 export const LAYER_ERROR = 'Cannot safely read opencode.json alongside opencode.jsonc. Check both files before editing.';
@@ -19,7 +19,9 @@ export function readOpenCodeLayer(root, target) {
   try {
     const doc = jsoncAstToPlain(parseUniqueJsoncWithSpans(read.content));
     if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return null;
-    const servers = Object.hasOwn(doc, 'mcp') ? openCodeServers(doc.mcp) : {};
+    const roots = ['mcp', 'mcpServers', 'mcp_servers'].filter((key) => Object.hasOwn(doc, key));
+    if (roots.length > 1) return null;
+    const servers = roots.length ? mcpMap(doc, roots[0]) : {};
     if (!servers || typeof servers !== 'object' || Array.isArray(servers)) return null;
     for (const [name, server] of Object.entries(servers)) {
       if (!name.trim() || !server || typeof server !== 'object' || Array.isArray(server)) return null;
@@ -37,8 +39,11 @@ export function checkOpenCodeSyncLayer(root, targets, store, servers) {
   const layer = readOpenCodeLayer(root, file);
   if (!layer) return { error: LAYER_ERROR };
   const names = new Set(Object.keys(layer.servers).map((name) => name.trim()));
-  const managed = ['opencode.json', 'opencode.jsonc'].flatMap((rel) =>
-    getBaselineEntry(store, path.join(root, rel))?.managedServers || []);
+  const managed = ['opencode.json', 'opencode.jsonc'].flatMap((rel) => {
+    const baseline = getBaselineEntry(store, path.join(root, rel));
+    // Older baselines record only the full list. An explicit empty managed list still wins.
+    return baseline?.managedServers ?? baseline?.servers ?? [];
+  });
   const overlaps = (entries) => entries.some((entry) => names.has(entry.name));
   const error = 'OpenCode MCP registration also exists in opencode.json. Resolve the overlap before syncing opencode.jsonc.';
   return {

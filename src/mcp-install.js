@@ -14,6 +14,7 @@ import {
   renderMcpTargetContent,
   roundTripServerThroughTarget,
 } from './sync/mcp-sync.js';
+import { DEFAULT_OPENCODE_CONFIG } from './opencode-config.js';
 import { LAYER_ERROR, readOpenCodeLayer } from './sync/opencode-layer.js';
 import { assertSafeProjectPath, readFileUtf8Safe, writeManagedFileAtomic } from './sync/drift-store.js';
 import { redactSecretsText } from './redaction.js';
@@ -30,7 +31,7 @@ export const MCP_INSTALL_TARGETS = Object.freeze([
   Object.freeze({ id: 'gemini', label: 'Gemini CLI', format: 'gemini-json', rel: ['.gemini', 'settings.json'], detect: null }),
   Object.freeze({ id: 'agy', label: 'Antigravity', format: 'gemini-json', rel: ['.gemini', 'config', 'mcp_config.json'], detect: ['.gemini', 'antigravity-cli'] }),
   Object.freeze({ id: 'cursor', label: 'Cursor', format: 'cursor-json', rel: ['.cursor', 'mcp.json'], detect: ['.cursor'] }),
-  Object.freeze({ id: 'opencode', label: 'OpenCode', format: 'opencode-json', rel: ['.config', 'opencode', 'opencode.json'], detect: ['.config', 'opencode'] }),
+  Object.freeze({ id: 'opencode', label: 'OpenCode', format: 'opencode-json', rel: ['.config', 'opencode', DEFAULT_OPENCODE_CONFIG], detect: ['.config', 'opencode'] }),
 ]);
 
 export const MCP_INSTALL_HARNESS_IDS = Object.freeze(MCP_INSTALL_TARGETS.map((t) => t.id));
@@ -480,7 +481,7 @@ function planRemoval(t, names, loc) {
   const layer = readOpenCodeLayer(rootDir, abs);
   if (!layer) return { ...base, status: 'error', reason: LAYER_ERROR };
   if (Object.keys(layer.servers).some((name) => names.has(name.trim().toLowerCase()))) {
-    return { ...base, status: 'error', reason: 'Server also registered in opencode.json. Remove that registration first.' };
+    return { ...base, status: 'error', reason: 'Remove the server from opencode.json by hand first. It can stay active after removal from opencode.jsonc.' };
   }
   if (!read.exists || !read.content.trim()) return { ...base, status: 'absent', reason: 'no config file', servers: [] };
   const parsed = parseServersFromTarget(def, read.content);

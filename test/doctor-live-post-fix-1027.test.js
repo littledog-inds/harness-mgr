@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { disableV8CoverageForChildren } from '../scripts/lib/v8-coverage-env.mjs';
 import { rmTemp } from './helpers/rm-temp.js';
+import { isolateDoctorStore } from './helpers/doctor-store.js';
 
 import {
   createLspFrameParser,
@@ -46,17 +47,7 @@ import { stripAnsi } from '../src/ansi.js';
 const IS_WIN = process.platform === 'win32';
 
 // A missed backup override must never fall through to the developer's store.
-test.beforeEach((t) => {
-  const root = makeTempDir(t, 'hm-1027-defaults-');
-  for (const key of ['HM_CONFIG_DIR', 'HM_BACKUP_DIR']) {
-    const previous = process.env[key];
-    process.env[key] = path.join(root, key);
-    t.after(() => {
-      if (previous === undefined) delete process.env[key];
-      else process.env[key] = previous;
-    });
-  }
-});
+test.beforeEach(isolateDoctorStore);
 
 function makeTempDir(t, prefix = 'hm-live-verify-1027-') {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
@@ -5734,7 +5725,9 @@ test('#1027 R21: stop overlapping rollback after conflict, child-cwd relative MC
       {
         homeDir: home,
         cwd: home,
-        timeoutMs: 300,
+        // Allow the supervisor and fake CLI to start and record the PID on busy
+        // runners. The worker holds stdout for 30s unless the supervisor stops it.
+        timeoutMs: 2000,
         env: { HOME: home, PATH: `${path.dirname(fakeClaude)}:/usr/bin:/bin` },
         harnesses: [{ id: 'claude', installed: true, activePath: fakeClaude }],
       }

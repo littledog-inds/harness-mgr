@@ -1,6 +1,6 @@
 // Discovery and policy normalization of live MCP server targets across global and workspace configs.
 
-import { antigravityMcpPaths, resolveHarnessMcpPaths } from '../ecosystem/mcp-paths.js';
+import { antigravityMcpPaths, openCodeDoctorPaths } from '../ecosystem/mcp-paths.js';
 import { jsoncAstToPlain, parseUniqueJsoncWithSpans } from '../jsonc.js';
 import { openCodeServers } from '../opencode-mcp.js';
 import os from 'node:os';
@@ -115,8 +115,8 @@ function normalizeSuppliedMcpServers(servers, cwd, homeDir) {
  */
 function collectConfigTargetMaps(opts, ctx) {
   const { homeDir, cwd, appDataDir, localAppDataDir, codexHome, hasCustomCodexHome, defaultCodexTomlNorm } = ctx;
-  const openCode = homeDir ? resolveHarnessMcpPaths({ ...opts, homeDir }) : null;
-  const defaultOpenCode = homeDir && openCode?.opencodeOverride ? normalizeFsPath(path.join(homeDir, '.config', 'opencode')) : null;
+  const hasWorkspaceCwd = Boolean(cwd && !isNonWorkspaceCwd(cwd, homeDir));
+  const oc = openCodeDoctorPaths(homeDir, hasWorkspaceCwd ? cwd : null, opts);
   const jsonTargets = new Map();
   const tomlTargets = new Map();
   const yamlTargets = new Map();
@@ -151,10 +151,10 @@ function collectConfigTargetMaps(opts, ctx) {
     // Inventory hints may omit the harness. Classify the path before deduplication
     // so hints cannot displace strict OpenCode parsing or the XDG override.
     const harnessId = /^opencode\.jsonc?$/i.test(path.basename(s.configPath)) ? 'opencode' : s.harnessId;
-    if (defaultOpenCode && harnessId === 'opencode' && normalizeFsPath(path.dirname(s.configPath)) === defaultOpenCode) continue;
     if (!ecosystemHintsByConfig.has(normCfg)) ecosystemHintsByConfig.set(normCfg, []);
     ecosystemHintsByConfig.get(normCfg).push({ ...s, harnessId });
 
+    if (oc.managed.has(normCfg)) continue;
     const lower = s.configPath.toLowerCase();
     const workspaceScoped = isWorkspaceScopedMcp(s, cwd, homeDir);
     if (lower.endsWith('.json') || lower.endsWith('.jsonc')) {
@@ -176,7 +176,7 @@ function collectConfigTargetMaps(opts, ctx) {
     addJsonTarget(path.join(homeDir, '.cursor', 'mcp.json'), 'Cursor', 'cursor', 'global');
     addJsonTarget(globalGeminiSettingsPath, 'Gemini CLI', 'gemini', 'global');
     for (const file of antigravityMcpPaths(homeDir)) addJsonTarget(file, 'Antigravity', 'agy', 'global');
-    for (const file of openCode.opencodeFiles) addJsonTarget(file, 'OpenCode', 'opencode', 'global');
+    for (const file of oc.userFiles) addJsonTarget(file, 'OpenCode', 'opencode', 'global');
     if (IS_WIN && appDataDir) {
       addJsonTarget(path.join(appDataDir, 'Claude', 'claude_desktop_config.json'), 'Claude Desktop', 'claude-desktop', 'global');
     } else if (process.platform === 'darwin') {
@@ -192,15 +192,13 @@ function collectConfigTargetMaps(opts, ctx) {
 
   // Workspace / repository-scoped MCP configs (strictly guarded unless --allow-workspace-mcp).
   // Never treat a filesystem root, home directory, or ancestor of home as a workspace root.
-  const hasWorkspaceCwd = Boolean(cwd && !isNonWorkspaceCwd(cwd, homeDir));
   const wsGeminiSettingsPath = hasWorkspaceCwd && cwd ? path.join(cwd, '.gemini', 'settings.json') : null;
   if (hasWorkspaceCwd && cwd) {
     addJsonTarget(path.join(cwd, '.mcp.json'), 'Workspace (.mcp.json)', 'claude', 'workspace', cwd);
     addJsonTarget(path.join(cwd, '.cursor', 'mcp.json'), 'Workspace (.cursor/mcp.json)', 'cursor', 'workspace', cwd);
     addTomlTarget(path.join(cwd, '.codex', 'config.toml'), 'Workspace (.codex/config.toml)', 'codex', 'workspace', cwd);
     addJsonTarget(wsGeminiSettingsPath, 'Workspace (.gemini/settings.json)', 'gemini', 'workspace', cwd);
-    addJsonTarget(path.join(cwd, 'opencode.json'), 'Workspace (opencode.json)', 'opencode', 'workspace', cwd);
-    addJsonTarget(path.join(cwd, 'opencode.jsonc'), 'Workspace (opencode.jsonc)', 'opencode', 'workspace', cwd);
+    for (const file of oc.projectFiles) addJsonTarget(file, `Workspace (${path.basename(file)})`, 'opencode', 'workspace', cwd);
   }
 
   // Extra inventory paths may be outside the home and workspace scans.
