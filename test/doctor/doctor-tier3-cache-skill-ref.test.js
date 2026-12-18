@@ -9,11 +9,11 @@ import {
   buildRedactedDoctorHandoffPrompt,
   buildTier3RemediationSteps,
   getTier3RemediationContract,
-} from '../src/doctor-tier3.js';
-import { planDoctorFix, planDoctorFixes } from '../src/doctor/fixers/index.js';
-import { lintSkillDisclosure } from '../src/ecosystem/skill-budget.js';
-import { runSkillsLint } from '../src/cli/skills-budget.js';
-import { measureSkillDisclosure } from '../src/ecosystem/skill-tiers.js';
+} from '../../src/doctor-tier3.js';
+import { planDoctorFix, planDoctorFixes } from '../../src/doctor/fixers/index.js';
+import { lintSkillDisclosure } from '../../src/ecosystem/skill-budget.js';
+import { runSkillsLint } from '../../src/cli/skills-budget.js';
+import { measureSkillDisclosure } from '../../src/ecosystem/skill-tiers.js';
 
 const GENERIC_BOILERPLATE = 'Apply the recommended manual configuration change';
 

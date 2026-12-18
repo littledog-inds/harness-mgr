@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { stripVTControlCharacters } from 'node:util';
-import { printDoctorText } from '../src/cli/doctor.js';
-import { buildDoctorJsonPayload } from '../src/cli/doctor-json.js';
-import { KIND_RANK } from '../src/doctor-kinds.js';
-import { getBatchNativeDoctorTargets } from '../src/doctor.js';
-import { formatBytes } from '../src/updater.js';
+import { printDoctorText } from '../../src/cli/doctor.js';
+import { buildDoctorJsonPayload } from '../../src/cli/doctor-json.js';
+import { KIND_RANK } from '../../src/doctor-kinds.js';
+import { getBatchNativeDoctorTargets } from '../../src/doctor.js';
+import { formatBytes } from '../../src/updater.js';
 
 function render(diagnostics, sources = {}, columns = 120) {
   const lines = [];

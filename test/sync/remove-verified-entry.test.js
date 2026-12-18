@@ -4,9 +4,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { removeVerifiedEntry } from '../src/remove-verified-entry.js';
-import { resolveAuthoritativeWindowsSystemRoot } from '../src/win-system-root.js';
-import { rmTemp } from './helpers/rm-temp.js';
+import { removeVerifiedEntry } from '../../src/remove-verified-entry.js';
+import { resolveAuthoritativeWindowsSystemRoot } from '../../src/win-system-root.js';
+import { rmTemp } from '../helpers/rm-temp.js';
 
 const directoryLink = process.platform === 'win32' ? 'junction' : 'dir';
 

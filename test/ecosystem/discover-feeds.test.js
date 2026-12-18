@@ -22,7 +22,7 @@ import {
   serializeValidatedFeed,
   validateFeedPayload,
   validateIsoUtcTimestamp,
-} from '../src/feed-schema.js';
+} from '../../src/feed-schema.js';
 import {
   ALLOWED_COLLECTOR_HOSTS,
   TRUSTED_ORGS,
@@ -58,9 +58,9 @@ import {
   resolveSafeFeedsDir,
   resolveSafeSummaryPath,
   validateFeedFile,
-} from '../scripts/discover-radar.mjs';
+} from '../../scripts/discover-radar.mjs';
 
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const NOW_MS = Date.parse('2026-12-16T12:00:00Z');
 
 function makeTempDir(prefix = 'hm-feeds-712-') {

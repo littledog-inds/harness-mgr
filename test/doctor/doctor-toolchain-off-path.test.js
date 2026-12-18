@@ -2,10 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { rmTemp } from '../helpers/rm-temp.js';
+import { makeTempDir as createTempDir, rmTemp } from '../helpers/tmp.js';
 import { checkPathAndToolchains, getStandardToolchainBinDirs } from '../../src/doctor/toolchains.js';
 import { runDoctorDiagnostics } from '../../src/doctor/diagnostics.js';
 import { buildDoctorReport } from '../../src/doctor/report.js';
@@ -17,7 +16,7 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
 const BIN = path.join(REPO_ROOT, 'bin', 'hm.js');
 
 function makeTempDir(t, prefix = 'hm-738-') {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const dir = createTempDir(prefix);
   t.after(() => rmTemp(dir));
   return dir;
 }
@@ -438,7 +437,7 @@ test('#738 CLI integration: hm doctor --json and --fix --dry-run never plan rust
   const cacheDir = path.join(home, 'hm-cache');
   fs.mkdirSync(cfgDir, { recursive: true });
   fs.mkdirSync(cacheDir, { recursive: true });
-  fs.writeFileSync(path.join(cfgDir, 'config.json'), JSON.stringify({ detectDesktopApps: false }), 'utf8');
+  fs.writeFileSync(path.join(cfgDir, 'config.json'), JSON.stringify({ detectDesktopApps: false, activityLogEnabled: false }), 'utf8');
 
   const cargoDir = path.join(home, '.cargo', 'bin');
   writeFakeBin(cargoDir, cargoName);
