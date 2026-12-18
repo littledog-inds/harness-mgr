@@ -147,7 +147,7 @@ export const FLAG_DESCRIPTIONS = {
   '--no-input': 'Disable interactive prompts and TUI; fail fast if confirmation is required',
   '-d': 'Log timestamped diagnostic details to stderr (alias for --debug)',
   '--debug': 'Log timestamped diagnostic details to stderr (or set DEBUG=hm / HM_DEBUG=1)',
-  '--timeout': 'Override network timeout duration (e.g. 10s, 5000ms, 2m; overrides HM_TIMEOUT and config.networkTimeout)',
+  '--timeout': 'Set the timeout for network requests and hm doctor --live probes (e.g. 30s, 5000ms, 2m; overrides HM_TIMEOUT and config.networkTimeout)',
   '--offline': 'Disable all outbound HTTP(S) network requests for this run (or set HM_OFFLINE=1)',
   '--trace-net': 'Print every redacted outbound HTTP(S) request URL and purpose to stderr (or set HM_DEBUG_NET=1)',
   '--json': 'Output machine-readable JSON to stdout',

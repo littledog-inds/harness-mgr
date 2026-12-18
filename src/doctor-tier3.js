@@ -22,6 +22,7 @@ import { buildToolchainGuidance } from './doctor-fix-toolchain.js';
 import { buildOptionalToolchainGuidance, isOptionalUnrequiredToolchainItem } from './doctor/toolchains.js';
 import { buildReadOnlyPluginCacheTier3Steps } from './doctor/plugin-cache-skills.js';
 import { buildCacheBloatRemediationSteps, buildSkillBrokenReferenceRemediationSteps } from './doctor/tier3-guidance.js';
+import { mcpTimeoutSteps } from './probes/mcp-timeout.js';
 
 /**
  * The 10 canonical Tier 3 (manual-guided) Doctor diagnostic kinds standardized in #280.
@@ -552,9 +553,9 @@ export function buildTier3RemediationSteps(item, opts = {}) {
       break;
     }
 
+    case 'mcp-live-timeout': steps = mcpTimeoutSteps(item); break;
     case 'mcp-broken':
     case 'mcp-live-error':
-    case 'mcp-live-timeout':
     case 'mcp-context-cost':
     case 'mcp-live-skipped': {
       const mcpName = formatCleanSingleLine(item?.mcp?.name || item?.title || 'MCP server', opts);
@@ -635,9 +636,7 @@ export function buildTier3RemediationSteps(item, opts = {}) {
     }
   }
 
-  return steps
-    .map((s) => formatCleanSingleLine(s, opts))
-    .filter(Boolean);
+  return steps.map((s) => formatCleanSingleLine(s, opts)).filter(Boolean);
 }
 
 /**

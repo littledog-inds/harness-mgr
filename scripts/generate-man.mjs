@@ -64,7 +64,7 @@ const ENVIRONMENT_SPECS = Object.freeze([
   },
   {
     name: 'HM_TIMEOUT',
-    description: 'Override the default network timeout (e.g. 10s, 5000ms, 2m; overrides config.networkTimeout, overridden by --timeout).',
+    description: 'Set the default timeout for network requests and hm doctor --live probes (e.g. 10s, 5000ms, 2m; overrides config.networkTimeout, overridden by --timeout).',
   },
   {
     name: 'HM_OFFLINE',
