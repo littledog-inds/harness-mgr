@@ -96,7 +96,7 @@ Inspect active values with `hm config` and update them via `hm config <key> <val
 
 ### Mouse hover
 
-Run `hm config hover auto` or select **Preferences → Appearance → Mouse hover**.
+Run `hm config hover auto` or select **Preferences > Appearance > Mouse hover**.
 Move the pointer over a status, clipped cell, header chip, filter, sort control, or Doctor fix tier.
 The footer shows one line of detail. Notices take priority. The highlight clears after five seconds of inactivity.
 
