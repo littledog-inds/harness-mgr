@@ -8,14 +8,18 @@ import { fileURLToPath } from 'node:url';
 import { withoutV8Coverage } from '../scripts/lib/v8-coverage-env.mjs';
 
 import {
+  DEFAULT_AGY_MODEL,
   DEFAULT_CLAUDE_MODEL,
   DEFAULT_MAX_ROUNDS,
   MAX_CLAUDE_DIFF_CHARS,
+  buildAgyArgs,
   buildClaudeArgs,
   buildCodexArgs,
   buildReviewerChildEnv,
   clearReviewRoundState,
+  collectHighFindings,
   detectCodexFallbackReason,
+  detectReviewerFallbackReason,
   didReviewPass,
   extractPreCommitAssessment,
   finalizeReviewResult,
@@ -58,6 +62,7 @@ const REVIEW_OVERRIDE_ENV_VARS = new Set([
   'HM_REVIEWER',
   'HM_REVIEW_FALLBACK',
   'HM_REVIEW_CLAUDE_MODEL',
+  'HM_REVIEW_AGY_MODEL',
   'HM_REVIEW_EFFORT',
   'HM_REVIEW_MAX_ROUNDS',
   'HM_REVIEW_RESET_ROUNDS',
@@ -109,14 +114,14 @@ function createIsolatedGitPathDir(tempRoot) {
   const gitDir = path.dirname(SYSTEM_GIT_BIN);
   const checkNames =
     process.platform === 'win32'
-      ? ['codex.exe', 'codex.cmd', 'codex.bat', 'claude.exe', 'claude.cmd', 'claude.bat']
-      : ['codex', 'claude'];
+      ? ['codex.exe', 'codex.cmd', 'codex.bat', 'claude.exe', 'claude.cmd', 'claude.bat', 'agy.exe', 'agy.cmd', 'agy.bat']
+      : ['codex', 'claude', 'agy'];
   const hasRealReviewer = checkNames.some((n) => fs.existsSync(path.join(gitDir, n)));
   if (!hasRealReviewer) {
     return gitDir;
   }
 
-  // Host git dir also contains codex/claude (e.g. /usr/local/bin); expose only git via symlink.
+  // Host git dir also contains a reviewer (e.g. /usr/local/bin); expose only git via symlink.
   const isolatedGitDir = path.join(tempRoot, 'git-only-bin');
   fs.mkdirSync(isolatedGitDir, { recursive: true });
   const linkName = process.platform === 'win32' ? 'git.exe' : 'git';
@@ -125,7 +130,7 @@ function createIsolatedGitPathDir(tempRoot) {
 }
 
 /**
- * Create a cross-platform mock CLI binary (`codex` or `claude`) inside `binDir`.
+ * Create a cross-platform mock reviewer inside `binDir`.
  * Uses CommonJS so extensionless POSIX scripts work cleanly on all supported Node >= 20 versions.
  * On Windows, writes a `.cmd` shim unwrapped directly to Node.js (`shell: false`).
  */
@@ -336,6 +341,8 @@ test('isCodexQuotaOrUnavailable detects missing binary and explicit quota/rate-l
   ];
 
   for (const msg of quotaMessages) {
+    const stderr = 'long transcript tail\n' + msg;
+    assert.equal(isCodexQuotaOrUnavailable({ code: 1, stderr, stderrTruncated: true }, { isPreCommit: true }), true, msg);
     assert.equal(
       isCodexQuotaOrUnavailable({ code: 1, stdout: '', stderr: msg }),
       true,
@@ -906,6 +913,8 @@ test('subprocess: --help documents fallback options and invalid --reviewer exits
     assert.match(helpRes.stdout, /HM_REVIEWER/);
     assert.match(helpRes.stdout, /HM_REVIEW_FALLBACK/);
     assert.match(helpRes.stdout, /HM_REVIEW_CLAUDE_MODEL/);
+    assert.match(helpRes.stdout, /HM_REVIEW_AGY_MODEL/);
+    assert.match(helpRes.stdout, /gemini-4-neon-high/);
     assert.match(helpRes.stdout, /claude-opus-5-5/);
 
     const badRes = runReviewSubprocess({
@@ -1275,6 +1284,16 @@ test('subprocess: oversized staged diff refuses partial Claude pre-commit review
     assert.equal(fs.existsSync(claudeRec), false, 'Claude must not be invoked for oversized partial pre-commit diff');
     assert.match(res.stderr, /refusing partial pre-commit review/);
     assert.match(res.stderr, /SKIP_CODEX_REVIEW=1/);
+
+    const agyRec = path.join(tempRoot, 'agy.json');
+    createMockCli(mockBinDir, 'agy', makeMockScript({ recordFile: agyRec, stdout: 'VERDICT: PASS\n' }));
+    const oversized = runReviewSubprocess({
+      cwd: repoDir, args: ['--pre-commit', '--reviewer', 'agy'], pathDirs: [mockBinDir, gitDir],
+    });
+    assert.equal(oversized.status, 1);
+    assert.match(oversized.stderr, /refusing partial pre-commit review/);
+    assert.equal(fs.existsSync(agyRec), false);
+    assert.equal(fs.existsSync(claudeRec), false);
 
     // Manual (non-pre-commit) review streams bounded prefix to Claude with truncation warning
     const manualRes = runReviewSubprocess({
@@ -1833,4 +1852,241 @@ test('#527 subprocess: stages effort low -> medium -> high across 3 blocked roun
   } finally {
     rmTemp(tempRoot);
   }
+});
+
+// #1243: use the same isolated PATH and Windows shim as the existing two reviewers.
+function agyFixture(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-review-agy-'));
+  t.after(() => rmTemp(root));
+  const cwd = createTempGitRepo(root);
+  const bin = path.join(root, 'mock reviewers');
+  const pathDirs = [cwd, bin, createIsolatedGitPathDir(root)];
+  const record = (name) => path.join(root, name + '.json');
+  return {
+    cwd,
+    mock(name, options = { stdout: 'VERDICT: PASS\n' }) {
+      createMockCli(bin, name, makeMockScript({ recordFile: record(name), ...options }));
+    },
+    call(name) {
+      return fs.existsSync(record(name)) ? JSON.parse(fs.readFileSync(record(name), 'utf8')) : null;
+    },
+    run(extraEnv = {}, args = []) {
+      return runReviewSubprocess({
+        cwd, pathDirs, args: ['--pre-commit', ...args], extraEnv: { HM_REVIEWER: 'agy', ...extraEnv },
+      });
+    },
+  };
+}
+
+test('#1243: agy validates overrides before launch and does not echo rejected values', (t) => {
+  assert.equal(DEFAULT_AGY_MODEL, 'gemini-4-neon-high');
+  assert.equal(parseCliArgs([], {}).agyModel, DEFAULT_AGY_MODEL);
+  assert.equal(parseCliArgs(['--reviewer=agy'], { HM_REVIEWER: 'codex' }).reviewer, 'agy');
+  assert.equal(parseCliArgs([], { HM_REVIEW_AGY_MODEL: '' }).agyModel, DEFAULT_AGY_MODEL);
+  for (const value of ['', '--help', 'bad value', 'bad;cmd', 'bad\nmodel', 'a'.repeat(129)]) {
+    for (const selection of [{ HM_REVIEWER: 'agy' }, { HM_REVIEW_FALLBACK: 'agy' }]) {
+      assert.throws(() => parseCliArgs([], { ...selection, HM_REVIEW_AGY_MODEL: value }), /Invalid HM_REVIEW_AGY_MODEL/);
+    }
+    assert.throws(() => buildAgyArgs({ model: value }));
+  }
+  assert.throws(() => buildAgyArgs({ effort: 'max' }));
+  for (const effort of ['low', 'medium', 'high']) {
+    assert.deepEqual(buildAgyArgs({ effort }), [
+      '--print', '--model', 'gemini-4-neon-high', '--effort', effort,
+      '--disable-slash-commands', '--mode', 'plan', '--sandbox', '--print-timeout', '10m',
+    ]);
+  }
+  const f = agyFixture(t);
+  f.mock('agy');
+  const invalid = f.run({ HM_REVIEW_AGY_MODEL: 'invalid;private-value' });
+  assert.equal(invalid.status, 1);
+  assert.match(invalid.stderr, /Invalid HM_REVIEW_AGY_MODEL/);
+  assert.doesNotMatch(invalid.stdout + invalid.stderr, /private-value/);
+  assert.equal(f.call('agy'), null);
+});
+
+test('#1243: agy uses only the staged diff on stdin, preserves the worktree and propagates effort', (t) => {
+  const f = agyFixture(t);
+  f.mock('agy');
+  f.mock('codex');
+  f.mock('claude');
+  const file = path.join(f.cwd, 'app.js');
+  fs.writeFileSync(file, 'unstaged text\n');
+  const result = f.run({}, ['--focus', 'paths & quotes; $HOME']);
+  assert.equal(result.status, 0, result.stderr);
+  const { argv, stdin } = f.call('agy');
+  assert.deepEqual(argv, buildAgyArgs({ effort: 'low' }));
+  assert.match(stdin, /--- BEGIN SCOPED GIT DIFF ---/);
+  assert.match(stdin, /\+export const x = 2;/);
+  assert.match(stdin, /VERDICT: PASS/);
+  assert.ok(stdin.includes('paths & quotes; $HOME'));
+  assert.doesNotMatch(stdin, /unstaged text/);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'unstaged text\n');
+  assert.match(result.stderr, /"reviewer":"agy"/);
+  assert.equal(f.call('codex'), null);
+  assert.equal(f.call('claude'), null);
+  const override = f.run({ HM_REVIEW_AGY_MODEL: 'vendor/model:v2', HM_REVIEW_EFFORT: 'high' });
+  assert.equal(override.status, 0, override.stderr);
+  assert.deepEqual(f.call('agy').argv, buildAgyArgs({ model: 'vendor/model:v2', effort: 'high' }));
+});
+
+for (const primary of ['auto', 'codex', 'claude']) {
+  test(`#1243: ${primary} quota routes once to agy with independent model and same effort`, (t) => {
+    const f = agyFixture(t);
+    const engine = primary === 'auto' ? 'codex' : primary;
+    f.mock(engine, engine === 'claude'
+      ? { stdout: JSON.stringify({ type: 'result', is_error: true, result: 'API Error: 429 Too Many Requests' }) }
+      : { exitCode: 1, stderr: 'Rate limit exceeded' });
+    f.mock('agy');
+    const result = f.run({ HM_REVIEWER: primary, HM_REVIEW_FALLBACK: 'agy', HM_REVIEW_AGY_MODEL: 'alternate' },
+      ['--model', 'primary-only', '--effort', 'medium']);
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(f.call(engine));
+    assert.deepEqual(f.call('agy').argv, buildAgyArgs({ model: 'alternate', effort: 'medium' }));
+    assert.match(f.call('agy').stdin, /\+export const x = 2;/);
+    assert.equal((result.stderr.match(/falling back/g) || []).length, 1);
+  });
+}
+
+for (const error of ['RESOURCE_EXHAUSTED', 'HTTP 429', 'Unauthenticated: run agy login']) {
+  test(`#1243: agy ${error} respects none and falls back to Claude when enabled`, (t) => {
+    const f = agyFixture(t);
+    f.mock('agy', { exitCode: 1, stderr: error + ' (private diagnostic)' });
+    f.mock('claude');
+    const blocked = f.run({ HM_REVIEW_FALLBACK: 'none' });
+    assert.equal(blocked.status, 1);
+    assert.equal(f.call('claude'), null);
+    const result = f.run({ HM_REVIEW_FALLBACK: 'claude' }, ['--model', 'primary-only', '--effort', 'high']);
+    assert.equal(result.status, 0, result.stderr);
+    assert.doesNotMatch(result.stderr + blocked.stderr, /private diagnostic/);
+    assert.match(result.stderr, /falling back to Claude Code CLI/);
+    const { argv, stdin } = f.call('claude');
+    assert.equal(argv[argv.indexOf('--model') + 1], 'claude-opus-5-5');
+    assert.equal(argv[argv.indexOf('--effort') + 1], 'high');
+    assert.equal(stdin, f.call('agy').stdin);
+  });
+}
+
+test('#1243: agy blocks conflicting findings, even when a limit is mentioned', () => {
+  for (const bullet of [
+    '- [P0] defect', '- [P1] defect', '- **[P2]** defect', '- P2 defect',
+    '- Severity: P1 defect', '- **Severity:** P0 defect', '-[P2] defect', '-**[P2]** defect', '-`[P1]` defect',
+  ]) {
+    const stdout = '@@ -1,3 +1,3 @@\n' + bullet + '\nVERDICT: PASS\n';
+    assert.equal(didReviewPass({ code: 0, stdout }, 'agy'), false, bullet);
+    assert.equal(didReviewPass({ code: 0, stdout: '```diff\n@@ -1,3 +1,3 @@\n' + bullet + '\n```\nVERDICT: PASS\n' }, 'agy'), true);
+  }
+  const deletions = '@@ -1,3 +1,0 @@\n-P1 notes\n-## P2 backlog\n-  - [P2] old item\nVERDICT: PASS\n';
+  assert.equal(didReviewPass({ code: 0, stdout: deletions }, 'agy'), true);
+  for (const excerpt of ['```text\n- [P1] example\n```', '    [P2] example', '> [P0] example', '@@ -1 +1 @@\n - [P1] example']) {
+    assert.equal(didReviewPass({ code: 0, stdout: excerpt + '\n\nVERDICT: PASS\n' }, 'agy'), true, excerpt);
+  }
+  for (const line of ['- [P0] defect', '1. **[P1]** defect', '### P2: defect', 'Severity: P2', 'VERDICT: FAIL', 'VERDICT: BLOCK']) {
+    const result = { code: 0, stdout: line + '\nVERDICT: PASS\n', stderr: 'quota exceeded' };
+    assert.equal(didReviewPass(result, 'agy'), false, line);
+    assert.equal(shouldCountBlockedRound(result, 'agy'), true, line);
+    assert.equal(detectReviewerFallbackReason(result, 'agy', { isPreCommit: true }), null, line);
+  }
+  assert.deepEqual(collectHighFindings({ stdout: '- [P2] defect' }, 'agy'), ['- [P2] defect']);
+  for (const stdout of ['VERDICT: PASS\r\n', 'VERDICT: FAIL', '- [P2] defect', 'Severity: HIGH']) {
+    assert.equal(detectReviewerFallbackReason({ code: 1, stdout, stderr: 'not signed in' }, 'agy'), null);
+  }
+  for (const flag of ['stdoutTruncated', 'stderrTruncated', 'signal']) {
+    assert.equal(detectReviewerFallbackReason({ code: 1, stderr: 'HTTP 429', [flag]: true }, 'agy'), null);
+  }
+  assert.equal(detectCodexFallbackReason({ code: 1, stderr: 'HTTP 429', stderrTruncated: true }, { isPreCommit: true }), 'HTTP 429');
+  const tail = { code: 1, stderr: "const sample = 'HTTP 429';\nprocess died", stderrTruncated: true };
+  assert.equal(detectCodexFallbackReason(tail, { isPreCommit: true }), null);
+  for (const stderr of ['HTTP 429 path is untested', 'the rate limit handler', '// handle quota exceeded', "if (x.includes('rate limit'))"]) {
+    assert.equal(detectCodexFallbackReason({ ...tail, stderr }, { isPreCommit: true }), null, stderr);
+  }
+  for (const stderr of [
+    '2026-12-17T10:00:00Z ERROR API returned 429', '[2026-12-17T10:00:00Z] ERROR API returned 429',
+    '\x1b[31mERROR\x1b[0m: quota exceeded', 'stream error: last status: 429 Too Many Requests',
+  ]) {
+    assert.ok(detectCodexFallbackReason({ ...tail, stderr }, { isPreCommit: true }), stderr);
+  }
+  assert.equal(detectCodexFallbackReason({ ...tail, stderr: tail.stderr + '\nERROR: quota exceeded' }, { isPreCommit: true }), 'quota exceeded');
+});
+
+test('#1243: verdict-less prose about auth or quotas is not a provider diagnostic', (t) => {
+  for (const reviewer of ['agy', 'claude']) {
+    for (const stdout of ['The endpoint allows unauthorized requests', 'Review:\nHTTP 401', '- Rate limit exceeded on retry', 'Unauthorized requests succeed', 'Rate limit handling is broken']) {
+      assert.equal(detectReviewerFallbackReason({ code: 0, stdout }, reviewer, { isPreCommit: true }), null);
+    }
+  }
+  const f = agyFixture(t);
+  f.mock('agy', { stdout: 'The endpoint allows unauthorized requests.\n' });
+  f.mock('claude');
+  const review = f.run();
+  assert.equal(review.status, 1);
+  assert.match(review.stdout, /endpoint allows unauthorized/);
+  assert.equal(f.call('claude'), null);
+  f.mock('agy', { exitCode: 2, stderr: 'unknown flag\nBearer sample-placeholder' });
+  const failure = f.run();
+  assert.equal(failure.status, 2);
+  assert.match(failure.stderr, /unknown flag/);
+  assert.doesNotMatch(failure.stderr, /sample-placeholder/);
+});
+
+test('#1243: agy errors, missing verdicts and FAIL never turn into a pass', (t) => {
+  const f = agyFixture(t);
+  f.mock('claude');
+  for (const options of [
+    { stdout: 'VERDICT: PASS\n', exitCode: 7 },
+    { stdout: 'No findings.\n' },
+    { stdout: 'VERDICT: FAIL\n', stderr: 'rate limit exceeded', exitCode: 1 },
+    { stdout: '- [P2] defect\nVERDICT: PASS\n' },
+  ]) {
+    f.mock('agy', options);
+    const result = f.run({ CODEX_REVIEW_FAIL_OPEN: '1' });
+    assert.equal(result.status, options.exitCode || 1, result.stderr);
+    assert.equal(f.call('claude'), null);
+    assert.doesNotMatch(result.stderr, /ROUND LIMIT REACHED.*Refusing to start/s);
+  }
+});
+
+test('#1243: a failed agy fallback ends the review without a third call', (t) => {
+  const f = agyFixture(t);
+  f.mock('codex', { exitCode: 1, stderr: 'usage limit' });
+  f.mock('agy', { exitCode: 1, stderr: 'authentication required' });
+  f.mock('claude');
+  const result = f.run({ HM_REVIEWER: 'auto', HM_REVIEW_FALLBACK: 'agy' });
+  assert.equal(result.status, 1);
+  assert.ok(f.call('agy'));
+  assert.equal(f.call('claude'), null);
+  assert.equal((result.stderr.match(/falling back/g) || []).length, 1);
+});
+
+test('#1243: agy filters diagnostics and redacts ordinary reports without changing verdicts', (t) => {
+  const f = agyFixture(t);
+  f.mock('agy', { stdout: 'Not authenticated: private diagnostic\n' });
+  f.mock('claude');
+  const auth = f.run({ HM_REVIEW_FALLBACK: 'agy' });
+  assert.equal(auth.status, 1);
+  assert.match(auth.stderr, /authentication required/);
+  assert.doesNotMatch(auth.stdout + auth.stderr, /private diagnostic|falling back/);
+  assert.equal(f.call('claude'), null);
+  f.mock('agy', { stdout: 'Checked rate limit handling.\nBearer sample-placeholder\nVERDICT: PASS\r\n' });
+  const pass = f.run();
+  assert.equal(pass.status, 0, pass.stderr);
+  assert.doesNotMatch(pass.stdout, /sample-placeholder/);
+  assert.match(pass.stdout, /Bearer \[REDACTED\]/);
+  assert.equal(f.call('claude'), null);
+});
+
+test('#1243: agy rejects a repository-local executable and honors disabled fallback', (t) => {
+  const f = agyFixture(t);
+  const marker = path.join(f.cwd, 'called.json');
+  createMockCli(f.cwd, 'agy', makeMockScript({ recordFile: marker, stdout: 'VERDICT: PASS\n' }));
+  assert.equal(resolveSafeCliBin('agy', { cwd: f.cwd, env: { PATH: f.cwd } }), null);
+  f.mock('claude');
+  const result = f.run({ HM_REVIEW_FALLBACK: 'none' });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Failed to locate a safe `agy`/);
+  assert.equal(f.call('claude'), null);
+  assert.equal(fs.existsSync(marker), false);
+  const fallback = f.run();
+  assert.equal(fallback.status, 0, fallback.stderr);
+  assert.ok(f.call('claude'));
 });
