@@ -118,7 +118,11 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
     // command when its tab changes, or when a prompt opens or closes.
     const spec = keySpec(str, key);
     const scope = prompt ?? topModal ?? (state.filtering ? 'filter' : getTabId(state.tab, state));
-    if (spec && spec === previousKey && scope !== previousScope &&
+    const typing = !topModal ? state.filtering : topModal === 'palette' ||
+      (topModal === 'bugReport' && state.bugReportModal.editingDescription) ||
+      (topModal === 'settings' && (state.settingsModal.searchMode || state.settingsModal.mode === 'shortcut'));
+    const cancelling = topModal === 'modal' && state.modal.running && str === 'x';
+    if (!typing && !cancelling && spec && spec === previousKey && scope !== previousScope &&
         Object.values(state.config?.keybindings ?? {}).includes(spec)) return;
     previousKey = spec;
     previousScope = scope;
