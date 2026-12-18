@@ -165,7 +165,8 @@ test('#1210 a cap before the cache still permits a bounded cache measurement', (
   const item = diagnose(h, opts, 168, 128);
   assert.equal(item.pruneTarget.canPrune, true);
   assert.match(item.subtitle, /≥ 168 B/);
-  assert.equal(diagnose({ ...h, diskFootprintUnscanned: true }, opts, null, null).pruneTarget.canPrune, false);
+  const unscanned = diagnose({ ...h, diskFootprintUnscanned: true }, opts, null, null, 'data-footprint');
+  assert.equal(unscanned.pruneTarget.canPrune, false);
 });
 
 test('#1210 a protected cache nested inside a prune root blocks both directory orders', async (t) => {
