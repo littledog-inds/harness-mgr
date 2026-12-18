@@ -33,6 +33,7 @@ function buildFiftyHarnesses() {
       inPath: true,
       installedVersion,
       latestVersion,
+      managedByApp: managed ? 'Desktop app' : null,
       updateStatus: managed ? 'managed' : outdated ? 'outdated' : 'up-to-date',
       source: 'native (~/.local/bin)',
       activePath: `~/.local/bin/agent-${num}`,

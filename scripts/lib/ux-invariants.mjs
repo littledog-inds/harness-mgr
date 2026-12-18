@@ -8,6 +8,14 @@ import { analyzeScreenGeometry } from '../../src/remote/geometry.js';
 import { visibleLength } from '../../src/text.js';
 import { redactSmokeText } from './smoke-remote-core.mjs';
 
+// One cell, distinct from literal periods in versions, paths and sentences.
+export const ASCII_CUT = '\u2024';
+export const ASCII_PATH_CUT = '\u02d9';
+
+export function restoreAsciiCuts(text, replacement = '.') {
+  return text.replaceAll(ASCII_CUT, replacement).replaceAll(ASCII_PATH_CUT, replacement);
+}
+
 export const UX_BUDGETS = Object.freeze({
   maxMainFooterItems: 5,
   maxModalFooterItems: 6,
@@ -309,7 +317,7 @@ export function checkFooterBudget(plainText, opts = {}) {
   const footerLine = findFooterLine(lines, isModal, clean);
   const pairs = extractHintPairs(footerLine);
   const count = pairs.length;
-  const zeroParserFailure = isModal && count === 0 && (hasVisibleKeycaps(footerLine) || hasVisibleKeycaps(clean));
+  const zeroParserFailure = isModal && count === 0;
   return {
     ok: count <= budget && !zeroParserFailure,
     footerItems: count,
@@ -388,7 +396,7 @@ export function findDuplicateChromeHints(plainText, opts = {}) {
   }
 
   if (!opts.isModal && lines.length >= 2) {
-    const headerLines = lines.slice(0, 2);
+    const headerLines = lines.slice(0, Math.min(2, lines.length - 1));
     const headerPairs = headerLines.flatMap((l) => extractHintPairs(l));
     for (const hp of headerPairs) {
       const hk = hp.caseKey || hp.key;
@@ -594,23 +602,24 @@ export function findDuplicateToastFooterNotices(plainText) {
     .replace(/[….]+$/, '')
     .trim()
     .toLowerCase();
-  if (footerMsg.length < 6) return [];
+  if (!footerMsg) return [];
 
   const borderSegs = borderLine
     .split(/[─━═\-╭╮╰╯┌┐└┘+│|]{2,}/)
     .map((s) =>
-      s
+      s.trim()
         .replace(/^(?:[✗▲✓!*x·]|\[(?:OK|ERR)\])\s+/i, '')
         .replace(/\s+\[N\]\s*$/i, '')
         .replace(/[….]+$/, '')
         .trim()
         .toLowerCase()
     )
-    .filter((s) => s.length >= 6);
+    .filter(Boolean);
 
   const findings = [];
   for (const toastMsg of borderSegs) {
-    let overlap = footerMsg.startsWith(toastMsg) || toastMsg.startsWith(footerMsg);
+    let overlap = footerMsg === toastMsg || (Math.min(footerMsg.length, toastMsg.length) >= 6 &&
+      (footerMsg.startsWith(toastMsg) || toastMsg.startsWith(footerMsg)));
     if (!overlap && toastMsg.length >= 12 && footerMsg.length >= 12) {
       for (let i = 0; i <= toastMsg.length - 12; i += 4) {
         if (footerMsg.includes(toastMsg.slice(i, i + 12))) {
@@ -626,12 +635,70 @@ export function findDuplicateToastFooterNotices(plainText) {
   return findings;
 }
 
+const GUIDE = 'docs/tui-style-guide.md';
+const SECTIONS = {
+  'footer-item-budget': '§7 Footers & Keycaps', 'footer-parity': '§7 Footers & Keycaps',
+  'primary-menu-row-budget': '§8 Modals & Overlays', 'unreachable-digit-label': '§8 Modals & Overlays',
+  'duplicate-chrome': '§6 Header & Status Chips', 'duplicate-toast-footer': '§9 Notices & Error Copy',
+  'cryptic-label': '§4 Canonical Status & Label Vocabulary', 'raw-error-code': '§9 Notices & Error Copy',
+  'unchanged-version': '§5 Tables, Columns & Truncation', 'clipping-and-geometry': '§5 Tables, Columns & Truncation',
+  'dead-end-actionability': '§1 Design Principles', 'no-color-leak': '§11 Accessibility',
+  'redaction-leak': '§10 Mouse, Hover & Input Safety',
+};
+
+function cite(ruleId, message) {
+  return `${GUIDE} ${SECTIONS[ruleId]}: ${message}`;
+}
+
+// Keep arbitrary captured text (paths, diagnostics and identifiers) out of failure messages.
+function checkPrimaryCopy(lines, surface) {
+  const violations = [];
+  const add = (ruleId, row, reason) => violations.push({ ruleId, severity: 'high', message: `Row ${row}: ${reason}` });
+  lines.forEach((line, i) => {
+    // A recorded error's diagnostic payload is evidence, not primary copy.
+    if (surface.id === 'error-inbox' && /\bE-\d+\s+\d+x\s/.test(line)) return;
+    if (/\b(?:unk|inst|Skl|SKL|Upd|Iss)\b/.test(line)) add('cryptic-label', i + 1, 'Spell out the label');
+    if (/\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+:/.test(line)) add('raw-error-code', i + 1, 'Replace the error code with an action');
+    const cells = line.split(/[\s│┃|]+/);
+    for (let j = 1; j < cells.length - 1; j++) {
+      if (cells[j] !== '->' && cells[j] !== '→') continue;
+      const normalize = (v) => v.replace(/^v(?=\d)/i, '');
+      const left = normalize(cells[j - 1]);
+      if (left && left === normalize(cells[j + 1])) {
+        add('unchanged-version', i + 1, 'Show an unchanged version once');
+        break;
+      }
+    }
+  });
+  return violations;
+}
+
+/** Compare the two actual captures before worst-case aggregation hides differences. */
+export function checkFooterParity(frames) {
+  const counts = new Map();
+  const violations = [];
+  for (const frame of frames) {
+    const key = `${frame.screen}@${frame.viewport}`;
+    const mode = frame.noColor && frame.icons === 'ascii' ? 'ascii' : !frame.noColor ? 'color' : null;
+    if (!mode) continue;
+    const pair = counts.get(key) ?? {};
+    pair[mode] = frame.metrics.footerItems;
+    counts.set(key, pair);
+  }
+  for (const [key, { color, ascii }] of counts) {
+    if (color === undefined || ascii === undefined || color === ascii) continue;
+    violations.push({ ruleId: 'footer-parity', message: cite('footer-parity', `${key}: color has ${color} hints, ASCII has ${ascii}`) });
+  }
+  return violations;
+}
+
 /**
  * Run every deterministic UX invariant on a single captured frame.
  * @param {string} plainText
  * @param {{
  *   surface?: { id?: string, kind?: string, modalId?: string | null, expectedKeypressesToFix?: number | null },
  *   viewport?: { cols?: number, rows?: number },
+ *   ascii?: boolean,
  *   noColor?: boolean,
  *   colorLeak?: boolean,
  *   identityTokens?: string[],
@@ -639,12 +706,16 @@ export function findDuplicateToastFooterNotices(plainText) {
  * }} [ctx]
  */
 export function evaluateFrameInvariants(plainText, ctx = {}) {
+  // Only geometry sees the fixture marker. All copy checks see the actual displayed periods.
+  const geometryText = ctx.ascii ? restoreAsciiCuts(plainText, '…') : plainText;
+  const pathCuts = ctx.ascii ? plainText.split(ASCII_PATH_CUT).length - 1 : 0;
+  if (ctx.ascii) plainText = restoreAsciiCuts(plainText);
   const surface = ctx.surface || {};
   const budgets = { ...UX_BUDGETS, ...ctx.budgets };
   const isModal = Boolean(surface.modalId) || ['modal', 'action-menu', 'submenu', 'picker'].includes(surface.kind);
   const lines = splitLines(plainText);
 
-  const violations = [];
+  const violations = checkPrimaryCopy(lines, surface);
   const footer = checkFooterBudget(plainText, {
     isModal,
     maxFooterItems: isModal ? budgets.maxModalFooterItems : budgets.maxMainFooterItems,
@@ -654,7 +725,7 @@ export function evaluateFrameInvariants(plainText, ctx = {}) {
       ruleId: 'footer-item-budget',
       severity: footer.zeroParserFailure ? 'high' : 'medium',
       message: footer.zeroParserFailure
-        ? 'Modal footer contains visible keycaps but parser reported 0 items'
+        ? 'Modal footer needs at least one readable key hint'
         : `Footer has ${footer.footerItems} items (budget <= ${footer.budget})`,
     });
   }
@@ -708,7 +779,7 @@ export function evaluateFrameInvariants(plainText, ctx = {}) {
     });
   }
 
-  const clip = checkClippingAndGeometry(plainText, ctx.viewport || {});
+  const clip = checkClippingAndGeometry(geometryText, ctx.viewport || {});
   for (const v of clip.violations) {
     violations.push({ ...v, severity: 'high' });
   }
@@ -732,6 +803,9 @@ export function evaluateFrameInvariants(plainText, ctx = {}) {
     unreachableDigits: unreachable.length,
     duplicateChrome: dupes.length,
     duplicateNotices: dupNotices.length,
+    truncations: clip.geometry.truncations.length,
+    ascii: Boolean(ctx.ascii),
+    asciiPathTruncations: pathCuts,
     clipping: clip.clippingCount,
     redactionLeaks: redact.leakCount,
     violationCount: violations.length,
@@ -740,7 +814,7 @@ export function evaluateFrameInvariants(plainText, ctx = {}) {
   return {
     ok: violations.length === 0,
     metrics,
-    violations,
+    violations: violations.map((v) => ({ ...v, message: cite(v.ruleId, v.message) })),
     geometry: clip.geometry,
   };
 }
@@ -756,6 +830,9 @@ function initMetricBucket() {
     unreachableDigits: 0,
     duplicateChrome: 0,
     duplicateNotices: 0,
+    truncations: 0,
+    asciiTruncations: 0,
+    asciiPathTruncations: 0,
     clipping: 0,
     redactionLeaks: 0,
     violationCount: 0,
@@ -774,6 +851,10 @@ function accumulateMetricBucket(acc, m) {
   acc.unreachableDigits = Math.max(acc.unreachableDigits, Number(m.unreachableDigits) || 0);
   acc.duplicateChrome = Math.max(acc.duplicateChrome, Number(m.duplicateChrome) || 0);
   acc.duplicateNotices = Math.max(acc.duplicateNotices, Number(m.duplicateNotices) || 0);
+  const cuts = m.ascii ? 'asciiTruncations' : 'truncations';
+  const pathCuts = m.asciiPathTruncations ?? 0;
+  acc.asciiPathTruncations = Math.max(acc.asciiPathTruncations, pathCuts);
+  acc[cuts] = Math.max(acc[cuts], (m.truncations ?? 0) - pathCuts);
   acc.clipping = Math.max(acc.clipping, Number(m.clipping) || 0);
   acc.redactionLeaks = Math.max(acc.redactionLeaks, Number(m.redactionLeaks) || 0);
   acc.violationCount += Number(m.violationCount) || 0;
@@ -859,18 +940,13 @@ export function aggregateSurfaceMetrics(frameResults) {
   return { summary, surfaces };
 }
 
-const RATCHET_METRICS = Object.freeze([
-  'footerItems',
-  'primaryActionRows',
-  'keypressesToFix',
-  'deadEnds',
-  'unreachableDigits',
-  'duplicateChrome',
-  'duplicateNotices',
-  'clipping',
-  'redactionLeaks',
-  'violationCount',
-]);
+const METRIC_SECTIONS = {
+  footerItems: '§7', primaryActionRows: '§8', keypressesToFix: '§1', deadEnds: '§1', unreachableDigits: '§8',
+  duplicateChrome: '§6', duplicateNotices: '§9', truncations: '§5 Tables, Columns & Truncation',
+  asciiPathTruncations: '§5 Tables, Columns & Truncation',
+  asciiTruncations: '§5 Tables, Columns & Truncation', clipping: '§5', redactionLeaks: '§10', violationCount: '§12',
+};
+const RATCHET_METRICS = Object.keys(METRIC_SECTIONS);
 
 function compareMetricBucket(id, base, cur, regressions, improvements, viewport = null) {
   const label = viewport ? `${id}@${viewport}` : id;
@@ -886,7 +962,7 @@ function compareMetricBucket(id, base, cur, regressions, improvements, viewport 
         baseline: bVal,
         current: cVal,
         delta: cVal - bVal,
-        message: `${label}: ${metric} regressed ${bVal} -> ${cVal}`,
+        message: `${GUIDE} ${METRIC_SECTIONS[metric]}: ${label}: ${metric} regressed ${bVal} -> ${cVal}`,
       });
     } else if (cVal < bVal) {
       improvements.push({
@@ -923,7 +999,7 @@ export function compareUxMetrics(baseline, current) {
           metric: 'violationCount',
           baseline: 0,
           current: cur.violationCount,
-          message: `New surface "${id}" has ${cur.violationCount} UX invariant violation(s)`,
+          message: `${GUIDE} §12: New surface "${id}" has ${cur.violationCount} UX invariant violation(s)`,
         });
       }
       continue;
@@ -940,7 +1016,7 @@ export function compareUxMetrics(baseline, current) {
               metric: 'violationCount',
               baseline: 0,
               current: curVp.violationCount,
-              message: `New viewport "${id}@${vp}" has ${curVp.violationCount} UX invariant violation(s)`,
+              message: `${GUIDE} §12: New viewport "${id}@${vp}" has ${curVp.violationCount} UX invariant violation(s)`,
             });
           }
           continue;
@@ -969,7 +1045,7 @@ export function formatUxDeltaMarkdown(prevMetrics, nextMetrics) {
   const allIds = [...new Set([...Object.keys(prevSurfaces), ...Object.keys(nextSurfaces)])].sort();
   const prevLabel = prevMetrics?.version || 'previous';
   const nextLabel = nextMetrics?.version || 'current';
-  const tracked = ['footerItems', 'primaryActionRows', 'keypressesToFix', 'deadEnds', 'unreachableDigits', 'duplicateChrome', 'clipping', 'redactionLeaks'];
+  const tracked = ['footerItems', 'primaryActionRows', 'keypressesToFix', 'deadEnds', 'unreachableDigits', 'duplicateChrome', 'truncations', 'asciiTruncations', 'asciiPathTruncations', 'clipping', 'redactionLeaks'];
 
   const rows = [];
   let improvedCount = 0;

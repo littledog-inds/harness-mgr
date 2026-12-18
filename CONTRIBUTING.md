@@ -77,6 +77,8 @@ HM_MAC_TOKEN=<token> npm run qa:fleet -- --local \
 
 `--local` and `--docker` use throwaway home directories. `--wsl` (Windows only) uses the distro's own home. `--url` attaches to a headless session you started with `hm remote spawn --http --full`, restores its size afterward, and never quits it (it refuses a session with an open modal or filter, and stops if anyone else sends it input or types in it). Use a freshly spawned session running this version or later. The first target that captures a screen is the cross-target reference. Pass an earlier `--out` directory as `--baseline` to compare releases at the same `--viewport`; `--out` itself must be new or empty (on Windows, inside your user profile). The runner accepts a plain `http://` URL only for loopback unless you pass `--allow-insecure-http`. It redacts captures, but read them before sharing. See `--help` for every option.
 
+For TUI changes, follow the [TUI style guide](./docs/tui-style-guide.md) and run `npm run ux:check`.
+
 ## Non-negotiable rules
 
 1. **Zero runtime dependencies:** `package.json` `dependencies`, `optionalDependencies`, `peerDependencies`, and `bundledDependencies` must stay empty.

@@ -7,7 +7,7 @@ import { IS_WIN } from '../platform.js';
 import {
   c,
   theme,
-  BOX,
+  BOX, SGR_RESET, BORDER_OPENERS,
   SPINNER_FRAMES,
   padRight,
   truncateVisible,
@@ -972,7 +972,7 @@ export function compositeToastPill(bodyLines, toast, width, height) {
 
   // Stay inside the rightmost pane's bottom border so its left corner survives.
   const border = stripAnsi(bodyLines[H - 1] ?? '').trimEnd();
-  const opener = { '╯': '╰', '┛': '┗', '+': '+' }[border.at(-1)];
+  const opener = BORDER_OPENERS[border.at(-1)];
   const paneCol = opener ? border.lastIndexOf(opener, border.length - 2) : -1;
   const budget = Math.max(4, Math.min(W - 10, paneCol >= 0 ? W - 8 - paneCol : W));
   // Include the [N] hint when it fits without clipping the message.
@@ -982,7 +982,7 @@ export function compositeToastPill(bodyLines, toast, width, height) {
   const bannerW = visibleLength(banner);
   const bannerCol = Math.max(0, W - bannerW - 2);
   const bannerEnd = bannerCol + bannerW;
-  const rst = colorOn ? '\x1b[0m' : '';
+  const rst = colorOn ? SGR_RESET : '';
   const outRows = [];
   for (let r = 0; r < H; r++) {
     const row = bodyLines[r] ?? '';

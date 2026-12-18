@@ -54,6 +54,7 @@ Claude Code, Codex, Cursor, OpenCode, and Gemini CLI get deep (Tier 1) checks; t
 | [Install](./docs/install.md) | Every install method, migrating to npm, updating, and uninstalling |
 | [CLI reference](./docs/cli-reference.md) | Commands, global flags, exit codes, sync, launch, and workspaces |
 | [TUI guide](./docs/tui-guide.md) | Views, tabs, modals, shortcuts, and screenshots |
+| [TUI style guide](./docs/tui-style-guide.md) | Layout, status labels, accessibility, and checks for new screens |
 | [Configuration](./docs/configuration.md) | `config.json`, `hm.json`, environment variables, themes, and backups |
 | [MCP server](./docs/mcp-server.md) | Client setup and the `hm mcp-server` tool reference |
 | [API and JSON contracts](./docs/api.md) | ESM imports and versioned `--json` schemas |

@@ -445,6 +445,8 @@ const BOX_UNICODE = {
   br: '╯',
   h: '─',
   v: '│',
+  teeDown: '┬',
+  branch: '└─',
   teeL: '├',
   teeR: '┤',
   cross: '┼',
@@ -457,11 +459,15 @@ const BOX_ASCII = {
   br: '+',
   h: '-',
   v: '|',
+  teeDown: '+',
+  branch: '`-',
   teeL: '+',
   teeR: '+',
   cross: '+',
 };
 
+export const SGR_RESET = '\x1b[0m';
+export const BORDER_OPENERS = Object.freeze({ '╯': '╰', '┛': '┗', '+': '+' });
 export const BOX = { ...BOX_UNICODE };
 
 export const SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
@@ -1448,6 +1454,11 @@ export function findSubstringMatchPositions(text, query) {
   return Array.from(positions).sort((a, b) => a - b);
 }
 
+// Keep the focus cue visible even when NO_COLOR disables color helpers.
+export function underlineText(text) {
+  return `\x1b[4m${text}\x1b[24m`;
+}
+
 /**
  * Highlight matched characters in `text` using grapheme-safe spans while preserving exact `visibleLength`.
  * Accepts either a query string or an array/Set of 0-based UTF-16 character indices into `plain`.
@@ -1476,7 +1487,7 @@ export function highlightMatchedText(text, queryOrPositions, opts = {}) {
       ? opts.matchStyle
       : isColorEnabled()
         ? (s) => c.bold(c.underline(theme.accent(s)))
-        : (s) => `\x1b[4m${s}\x1b[24m`;
+        : underlineText;
 
   let out = '';
   let run = '';

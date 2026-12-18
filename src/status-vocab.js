@@ -13,18 +13,20 @@ export const STATUS_VOCAB = Object.freeze({
   installed: entry('installed', 'installed', 'already installed', 'ok', 'ok'),
   'not-installed': entry('available', 'available', 'available to install', 'avail', 'muted'),
   unvetted: entry('unvetted', 'unvetted', 'unvetted feed item, inspect only', 'warn', 'warn'),
-  partial: entry('partial', 'partial', 'part of this pack is installed', 'warn', 'warn'),
+  partial: entry('partial pack installed', 'partial', 'part of this pack is installed', 'warn', 'warn'),
   ahead: entry('ahead', 'ahead', 'newer than the published version', 'ahead', 'accent2'),
   'needs-repair': entry('repair', 'repair', 'needs repair', 'error', 'err'),
   'not-in-path': entry('off PATH', 'off PATH', 'not on PATH', 'pathOff', 'warn'),
   pinned: entry('pinned', 'pinned', 'version pinned', 'ahead', 'accent2'),
   'shim-only': entry('shim only', 'shim', 'only a launcher was found', 'shim', 'muted'),
+  workspace: entry('workspace-relative', 'workspace', 'the executable depends on the active workspace', 'auto', 'info'),
   running: entry('running', 'running', 'app is running', 'run', 'ok'),
-  configured: entry('configured', 'configured', 'configuration found', 'ok', 'ok'),
+  configured: entry('configured', 'set up', 'configuration found', 'ok', 'ok'),
   unconfigured: entry('not configured', 'no config', 'no configuration found', 'avail', 'muted'),
   missing: entry('missing config', 'missing', 'configuration is missing', 'warn', 'warn'),
-  override: entry('override', 'override', 'copies differ', 'auto', 'accent2'),
-  unverified: entry('unverified', 'unchecked', 'copies were too large to compare', 'warn', 'warn'),
+  override: entry('override (modified)', 'override', 'copies differ', 'auto', 'accent2'),
+  unverified: entry('unverified (large file)', 'unchecked', 'copies were too large to compare', 'warn', 'warn'),
+  identical: entry('duplicate (identical)', 'duplicate', 'the skill copies match', 'dup', 'warn'),
   unknown: entry('unknown', 'unknown', 'version status unknown', null, 'muted'),
 });
 
@@ -40,9 +42,12 @@ export function discoverStatusKey(item) {
 
 export function resolveStatusBadgeKey(item) {
   const status = item?.updateStatus;
+  if (status === 'managed' && item?.itemKind === 'lsp' &&
+      (item.lsp?.workspaceRelative || item.lsp?.status === 'workspace-relative')) return 'workspace';
   if (item?.itemKind === 'skill' && ['override', 'unverified'].includes(item.duplicateStatus)) return item.duplicateStatus;
   if (item?.itemKind === 'app') return item.runtime?.running ? 'running' : 'installed';
   if (item?.itemKind === 'cli' && !item.updateAction?.cmd && (item.packageManager === 'app-bundle' ||
+      (status === 'managed' && (item.managedByApp || item.packageManager === 'ide-extension')) ||
       /^(?:app bundle|desktop app)/.test(item.source || '')) && ['managed', 'outdated'].includes(status)) return 'app-managed';
   if (status === 'outdated' && !item.updateAction?.cmd) return 'outdated-manual';
   return status === 'managed' ? 'installed' : status;

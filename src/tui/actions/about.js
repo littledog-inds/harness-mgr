@@ -27,6 +27,7 @@ export function createAboutActions(ctx) {
     state.paletteModal = null;
     state.detailPopup = null;
     const info = buildAboutInfo({
+      ...services.getAboutPaths?.(),
       appVersion: state.appVersion,
       installMode: state.selfUpdate?.installMode,
       iconMode: state.iconInfo?.mode,

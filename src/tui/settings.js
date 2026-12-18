@@ -1615,7 +1615,7 @@ function buildMainView(sm, dims, currentThemeName) {
     const catW = settingsCategoryWidth(innerW);
     const rightW = Math.max(20, innerW - catW - 1);
     const isCatFocused = !isItemsFocused;
-    const teeDown = g.isAscii ? '+' : '┬';
+    const teeDown = BOX.teeDown;
     const divider = isCatFocused ? theme.accent(BOX.v) : theme.border(BOX.v);
     const leftHeader = formatPaneHeaderRule('Categories', catW, isCatFocused);
     const rightHeaderLabel = isSearching ? 'Search Results' : activeCat.label;

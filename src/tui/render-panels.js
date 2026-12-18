@@ -424,10 +424,10 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
       app: 'App',
       utility: 'Util',
       mcp: 'MCP',
-      skill: 'Skl',
+      skill: 'Skill',
       lsp: 'LSP',
-      updates: 'Upd',
-      issues: 'Iss',
+      updates: 'Updates',
+      issues: 'Issues',
       wsl: 'WSL',
     };
     const wslAvailable = Boolean((state?.renderWin ?? IS_WIN) && state?.wslInfo?.available);
@@ -655,7 +655,7 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
             theme.subtle(note);
         } else if (row.kind === 'wsl-lsp') {
           const l = row.lsp || {};
-          const treeBranch = isAscii ? '  `- ' : '  └─ ';
+          const treeBranch = `  ${BOX.branch} `;
           const lspSt = l.opencodeDisabled
             ? theme.muted(`${icons.stop} off`)
             : l.workspaceRelative
@@ -679,7 +679,7 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
           const wslSt = getWslHarnessStatus(h, hostMatch);
           cellsFor(row, i)('status', 2 + nameW + stW, verW - 1, statusDescription(wslSt));
           const hBase = isSel ? (s) => c.bold(theme.text(s)) : (s) => theme.text(s);
-          const treeBranch = isAscii ? '  `- ' : '  └─ ';
+          const treeBranch = `  ${BOX.branch} `;
           line =
             prefix +
             padCol(theme.subtle(treeBranch) + formatMatchedName(h.name, Math.max(4, nameW - 6), hBase), nameW) +
@@ -756,7 +756,7 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
               : h.itemKind === 'mcp'
                 ? theme.accent2('MCP')
                 : h.itemKind === 'skill'
-                  ? theme.ok('SKL')
+                  ? theme.ok('SKILL')
                   : theme.info('LSP'),
             typeW
           );
@@ -858,7 +858,7 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
                 : h.discoverKind === 'mcp'
                   ? theme.accent2('MCP')
                   : h.discoverKind === 'skill'
-                    ? theme.ok('SKL')
+                    ? theme.ok('SKILL')
                     : h.discoverKind === 'lsp'
                       ? theme.info('LSP')
                       : theme.accent2('CLI');
@@ -995,7 +995,7 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
     content.push(
       kvRow(
         'Version',
-        formatInspectorVersion(item.harness.installedVersion, formatLatestDisplay(hostMatch)),
+        formatInspectorVersion(item.harness.installedVersion, hostMatch?.latestVersion),
         innerW
       )
     );
@@ -1075,7 +1075,7 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
     const kindLabels = {
       utility: theme.warn('Utility (UTIL)'),
       mcp: theme.accent2('MCP Server (MCP)'),
-      skill: theme.ok('Agent Skill (SKL)'),
+      skill: theme.ok('Agent Skill'),
       lsp: theme.info('Language Server (LSP)'),
     };
     const isSkill = item.itemKind === 'skill';
@@ -1086,15 +1086,8 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
     content.push(` ${c.bold(theme.text(sanitizeText(item.name)))} ${theme.muted(`· ${sanitizeText(item.vendor || item.category || item.itemKind)}`)}`);
     content.push(sep);
     content.push(kvRow('Kind', kindLabels[item.itemKind], innerW));
-    if (isSkill && skDupStatus === 'override') {
-      content.push(kvRow('Status', theme.accent2(`${icons.auto} override (modified)`), innerW));
-    } else if (isSkill && skDupStatus === 'identical') {
-      content.push(kvRow('Status', theme.warn(`${icons.dup} duplicate (identical)`), innerW));
-    } else if (isSkill && skDupStatus === 'unverified') {
-      content.push(kvRow('Status', theme.warn(`${icons.warn} unverified (large file)`), innerW));
-    } else {
-      content.push(kvRow('Status', statusBadge(resolveStatusBadgeKey(item)), innerW));
-    }
+    const status = isSkill && ['override', 'identical', 'unverified'].includes(skDupStatus) ? skDupStatus : resolveStatusBadgeKey(item);
+    content.push(kvRow('Status', statusBadge(status), innerW));
     if (isSkill && skVerInfo?.versionMismatch) {
       const warnGlyph = getIconMode() === 'ascii' ? '!' : '⚠';
       const mismatchLabel = skVerInfo.versionsSummary

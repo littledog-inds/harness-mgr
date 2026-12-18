@@ -592,13 +592,13 @@ export async function cmdStatus(ctx, force = false, opts = {}) {
   const statusCols = allocateColumnWidths(
     cols,
     [
-      { key: 'id', min: 7, max: 11, weight: 0.5 },
-      { key: 'harness', min: 10, max: 18, weight: 1 },
+      { key: 'id', min: 6, max: 11, weight: 0.5 },
+      { key: 'harness', min: 9, max: 18, weight: 1 },
       { key: 'installed', min: 8, max: 12, weight: 0.6 },
       { key: 'latest', min: 8, max: 12, weight: 0.6 },
       { key: 'status', min: 9, max: 15, weight: 0.4 },
-      { key: 'source', min: 8, max: 24, weight: 1.5 },
-      { key: 'notes', min: 6, flex: true, weight: 2 },
+      { key: 'source', min: 7, max: 24, weight: 1.5 },
+      { key: 'notes', min: 5, flex: true, weight: 2 },
     ],
     2,
     1
