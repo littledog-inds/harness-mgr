@@ -22,6 +22,8 @@ import { rmTemp } from './helpers/rm-temp.js';
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ciYml = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'ci.yml'), 'utf8').replace(/\r\n/g, '\n');
 const ciDocs = fs.readFileSync(path.join(REPO_ROOT, 'docs', 'ci.md'), 'utf8').replace(/\r\n/g, '\n');
+const windows = process.platform === 'win32';
+const bash = windows ? path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Git', 'bin', 'bash.exe') : '/bin/bash';
 
 function jobBlock(id, yml = ciYml) {
   const start = yml.indexOf(`\n  ${id}:\n`);
@@ -432,9 +434,33 @@ test('#834: ci.yml has no top-level paths filter, defines internal changes job, 
   }
 });
 
+test('#1289: changes reuses Node >=20 and keeps a cold-install fallback before classification', (t) => {
+  const changes = jobBlock('changes');
+  assert.match(changes, /^    timeout-minutes: 15$/m);
+  const probe = changes.match(/id: runner-node\n        shell: bash\n        run: \|\n((?:          .*\n)+)/);
+  assert.ok(probe);
+  const setup = changes.slice(probe.index + probe[0].length, changes.indexOf('id: classify'));
+  assert.match(setup, /if: steps\.runner-node\.outputs\.usable != 'true'\n        uses: actions\/setup-node@/);
+  assert.match(setup, /node-version: '26'/);
+
+  if (!fs.existsSync(bash)) return t.skip('Bash is unavailable');
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-ci-node-'));
+  t.after(() => rmTemp(cwd));
+  const output = path.join(cwd, 'output');
+  for (const [version, expected] of [['v20.0.0', 'usable=true'], ['v19.9.0', ''], ['', '']]) {
+    fs.writeFileSync(output, '');
+    const run = spawnSync(bash, ['--noprofile', '--norc', '-eo', 'pipefail'], {
+      cwd,
+      input: `node() { [[ "$1" == --version && -n "$VERSION" ]] || return 127; echo "$VERSION"; }\n${probe[1]}`,
+      env: { ...process.env, VERSION: version, GITHUB_OUTPUT: 'output' },
+      encoding: 'utf8', timeout: windows ? 30_000 : 5_000,
+    });
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(fs.readFileSync(output, 'utf8').trim(), expected, version || 'missing node');
+  }
+});
+
 test('#834: CI Gate enforces fast-path, hostile-env, fail-closed, and output-validation policies in bash', (t) => {
-  const windows = process.platform === 'win32';
-  const bash = windows ? path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Git', 'bin', 'bash.exe') : '/bin/bash';
   if (!fs.existsSync(bash)) return t.skip('Bash is unavailable');
 
   const block = jobBlock('ci-gate');
