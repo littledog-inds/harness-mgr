@@ -213,6 +213,9 @@ export function createRequestTracker() {
 export function createStdioInput(input, onData, unparsed, overflow) {
   const reserve = createRequestTracker();
   const limit = 2 * 1024 * 1024;
+  // Pausing process.stdin can stop OS reads even when a readable listener
+  // is attached. Keep the pipe flowing into the same bounded queue instead.
+  const pipe = input === process.stdin;
   let paused = false;
   let stopped = false;
   let pushed = 0;
@@ -223,23 +226,30 @@ export function createStdioInput(input, onData, unparsed, overflow) {
   /** @type {Map<number, Array<() => void>>} */
   const deferred = new Map();
 
+  /** @param {Buffer | string} chunk */
+  function buffer(chunk) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    if (unparsed() + queued + buf.length > limit || chunks.length >= 8192) {
+      overflow();
+      return;
+    }
+    chunks.push(buf);
+    queued += buf.length;
+  }
+
   function readAhead() {
-    if (!paused || stopped || typeof input.read !== 'function') return;
+    if (pipe || !paused || stopped || typeof input.read !== 'function') return;
     for (;;) {
       const chunk = input.read();
       if (chunk === null || stopped) return;
-      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-      if (unparsed() + queued + buf.length > limit || chunks.length >= 8192) {
-        overflow();
-        return;
-      }
-      chunks.push(buf);
-      queued += buf.length;
+      buffer(chunk);
+      if (stopped) return;
     }
   }
 
   /** @param {Buffer | string} chunk */
   function receive(chunk) {
+    if (paused) return buffer(chunk);
     pushed += Buffer.byteLength(chunk);
     onData(chunk);
   }
@@ -253,13 +263,12 @@ export function createStdioInput(input, onData, unparsed, overflow) {
     // burst a bounded quiet interval to drain before sending its first reply.
     // Continuous writers must not starve output.
     async beforeReply() {
-      if (input !== process.stdin || pushed + queued === lastDrain) return;
+      if (!pipe || pushed + queued === lastDrain) return;
       for (let i = 0; i < 8; i++) {
         if (stopped || input.readableEnded) return;
         const before = pushed + queued;
         await new Promise(resolve => setTimeout(resolve, 10));
-        readAhead();
-        if (pushed + queued === before) break;
+        if (!paused && pushed + queued === before) break;
       }
       lastDrain = pushed + queued;
     },
@@ -268,16 +277,17 @@ export function createStdioInput(input, onData, unparsed, overflow) {
       input.pause?.();
       input.off?.('data', receive);
       input.off?.('readable', readAhead);
-      if (input === process.stdin) input.unref?.();
+      if (pipe) input.unref?.();
       chunks = [];
     },
     /** @param {boolean} blocked */
     pause(blocked) {
       if (stopped || blocked === paused) return;
       paused = blocked;
+      // The chunk that paused dispatch may already contain the entire backlog.
+      if (paused && unparsed() + queued > limit) return overflow();
+      if (pipe) return;
       if (paused) {
-        // The chunk that paused dispatch may already contain the entire backlog.
-        if (unparsed() + queued > limit) return overflow();
         input.pause?.();
         input.off?.('data', receive);
         input.on('readable', readAhead);

@@ -594,6 +594,9 @@ function runStdioHandshake(ctx) {
       ? { retryLegacy: true } : {};
 
     const initialize = () => {
+      // The close handler can flush a final discovery rejection after a signal.
+      // Let it report the signal without writing to stdin or starting a new child.
+      if (child?.signalCode) return;
       state.phase = 'init';
       state.initId++;
       state.expectedToolsReqId = state.initId + 1;

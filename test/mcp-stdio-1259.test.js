@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { probeStdioMcpServer } from '../src/probes/mcp-stdio.js';
 
@@ -159,4 +161,30 @@ test('#1259: a v2 tool timeout supersedes an earlier speculative initialize erro
   assert.equal(result.protocolVersion, '2026-07-28');
   assert.equal(result.status, 'timeout');
   assert.equal(result.severity, 'warn');
+});
+
+test('#1259: flushing a final discovery rejection after SIGTERM never restarts the child', async () => {
+  let starts = 0;
+  const result = await probeStdioMcpServer({ name: 'fixture', command: process.execPath }, {
+    offline: false, configOffline: false,
+    spawnFn() {
+      starts++;
+      const child = new EventEmitter();
+      child.stdin = new PassThrough();
+      child.stdout = new PassThrough();
+      child.stdin.once('data', chunk => {
+        const { id } = JSON.parse(chunk.toString());
+        queueMicrotask(() => {
+          child.stdout.end(JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32002, message: 'Initialize first' } }));
+          child.stdin.destroy();
+          child.signalCode = 'SIGTERM';
+          child.emit('close', null, child.signalCode);
+        });
+      });
+      return child;
+    },
+  });
+  assert.equal(result.status, 'error');
+  assert.equal(starts, 1);
+  assert.match(result.error, /terminated by signal SIGTERM/);
 });
