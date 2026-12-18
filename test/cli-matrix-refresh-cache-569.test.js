@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { CACHE_COORD_DIR_NAME } from '../src/coord-parents.js';
 import {
   buildExecutionMatrix,
   createIsolatedSandbox,
@@ -173,20 +174,38 @@ test('cli-matrix #1092: five refreshes run one at a time on Windows and concurre
   }
 });
 
-test('cli-matrix #569 #1283: 5 `refresh --all --json` cases at concurrency 5 all persist and exit 0', async (t) => {
+// Windows takes the lock parent from os.userInfo(), not USERPROFILE or HM_CACHE_DIR.
+// Give each child a private profile before any probe starts. Keep the real ACL checks.
+function refreshProfile(t) {
+  const profile = fs.mkdtempSync(path.join(os.userInfo().homedir, 'hm-569-'));
+  t.after(() => rmTemp(profile));
+  const hmBin = path.join(profile, 'refresh.mjs');
+  fs.writeFileSync(hmBin, `
+    import os from 'node:os';
+    const userInfo = os.userInfo;
+    os.userInfo = (options) => ({ ...userInfo(options), homedir: ${JSON.stringify(profile)} });
+    await import(${JSON.stringify(new URL('../bin/hm.js', import.meta.url).href)});
+  `);
+  return hmBin;
+}
+
+async function checkRefreshBatch(t, bins) {
   t.after(disableV8CoverageForChildren());
   const sandbox = createIsolatedSandbox();
   t.after(() => sandbox.cleanup());
   const cases = refreshCases(sandbox);
 
   // HM_CACHE_DIR outranks HM_CONFIG_DIR for `version-cache.json`, so no run may rewrite a shared copy.
-  const shared = [sandbox.cacheDir, sandbox.configDir].map((dir) => path.join(dir, 'version-cache.json'));
+  const shared = [sandbox.cacheDir, sandbox.configDir].flatMap((dir) =>
+    ['version-cache.json', 'self-update-cache.json'].map((name) => path.join(dir, name)));
   const readShared = () => shared.map((file) => fs.readFileSync(file, 'utf8'));
   const seeded = readShared();
 
   assert.equal(isSerialMatrixCase(cases[0]), process.platform === 'win32');
-  const results = await runScheduledMatrixCases(cases, 5, (item) =>
-    runMatrixCase(item, sandbox, { timeoutMs: 60_000 }));
+  const results = bins
+    ? await Promise.all(bins.map((hmBin) => runMatrixCase(cases[0], sandbox, { hmBin, timeoutMs: 60_000 })))
+    : await runScheduledMatrixCases(cases, 5, (item) =>
+      runMatrixCase(item, sandbox, { timeoutMs: 60_000 }));
   assert.equal(results.length, 5);
   assert.equal(fs.readdirSync(sandbox.tmp).filter((name) => name.startsWith('case-cache-')).length, 5);
   assert.deepEqual(readShared(), seeded);
@@ -198,6 +217,20 @@ test('cli-matrix #569 #1283: 5 `refresh --all --json` cases at concurrency 5 all
     assert.equal(payload.harnesses.cachePersisted, true);
     assert.equal(payload.registry.persisted, true);
     assert.equal(payload.selfUpdate.persisted, true);
+  }
+}
+
+test('cli-matrix #569 #1283: 5 `refresh --all --json` cases at concurrency 5 all persist and exit 0', async (t) => {
+  await checkRefreshBatch(t);
+});
+
+test('cli-matrix #569: five Windows refreshes run concurrently with separate lock directories', {
+  skip: process.platform !== 'win32',
+}, async (t) => {
+  const bins = Array.from({ length: 5 }, () => refreshProfile(t));
+  await checkRefreshBatch(t, bins);
+  for (const hmBin of bins) {
+    assert.ok(fs.statSync(path.join(path.dirname(hmBin), CACHE_COORD_DIR_NAME)).isDirectory());
   }
 });
 
