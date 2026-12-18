@@ -68,6 +68,14 @@ function skipIdentParts(src, i, len) {
 const SIMPLE_ESCAPES = { n: '\n', t: '\t', r: '\r', b: '\b', f: '\f', v: '\v' };
 
 /**
+ * @param {string | undefined} ch
+ * @returns {boolean}
+ */
+function isLineBreak(ch) {
+  return ch === '\n' || ch === '\u2028' || ch === '\u2029';
+}
+
+/**
  * Decode the string-literal escape that starts at the backslash `src[i]`. Handles `\xHH`,
  * `\uHHHH`, `\u{...}`, the single-character escapes, `\0`, and line continuations. A malformed
  * or legacy-octal escape falls back to the escaped character itself.
@@ -78,12 +86,11 @@ const SIMPLE_ESCAPES = { n: '\n', t: '\t', r: '\r', b: '\b', f: '\f', v: '\v' };
  */
 function decodeEscape(src, i) {
   const c = src[i + 1];
-  if (c === '\n') return { value: '', next: i + 2, lines: 1 };
+  if (isLineBreak(c)) return { value: '', next: i + 2, lines: 1 };
   if (c === '\r') {
     const crlf = src[i + 2] === '\n';
     return { value: '', next: i + (crlf ? 3 : 2), lines: 1 };
   }
-  if (c === '\u2028' || c === '\u2029') return { value: '', next: i + 2, lines: 0 };
   if (Object.hasOwn(SIMPLE_ESCAPES, c)) return { value: SIMPLE_ESCAPES[c], next: i + 2, lines: 0 };
   if (c === '0' && !/[0-9]/.test(src[i + 2] ?? '')) return { value: '\0', next: i + 2, lines: 0 };
   if (c === 'x') {
@@ -93,8 +100,11 @@ function decodeEscape(src, i) {
     if (src[i + 2] === '{') {
       const close = src.indexOf('}', i + 3);
       const hex = close < 0 ? '' : src.slice(i + 3, close);
-      if (/^[0-9a-fA-F]{1,8}$/.test(hex) && parseInt(hex, 16) <= 0x10ffff) {
-        return { value: String.fromCodePoint(parseInt(hex, 16)), next: close + 1, lines: 0 };
+      if (/^[0-9a-fA-F]+$/.test(hex)) {
+        const cp = parseInt(hex, 16);
+        if (cp <= 0x10ffff) {
+          return { value: String.fromCodePoint(cp), next: close + 1, lines: 0 };
+        }
       }
     } else {
       const hex = src.slice(i + 2, i + 6);
@@ -146,7 +156,7 @@ export function tokenizeJs(src, { keepComments = false } = {}) {
 
   // Skip leading shebang
   if (src.startsWith('#!')) {
-    while (i < len && src[i] !== '\n') i++;
+    while (i < len && !isLineBreak(src[i])) i++;
   }
 
   function scanTemplateChunk(startLine) {
@@ -154,7 +164,12 @@ export function tokenizeJs(src, { keepComments = false } = {}) {
     while (i < len) {
       const ch = src[i];
       if (ch === '\\') {
-        if (src[i + 1] === '\n') chunkLine++;
+        if (src[i + 1] === '\r' && src[i + 2] === '\n') {
+          chunkLine++;
+          i += 3;
+          continue;
+        }
+        if (isLineBreak(src[i + 1]) || src[i + 1] === '\r') chunkLine++;
         i += 2;
         continue;
       }
@@ -169,7 +184,7 @@ export function tokenizeJs(src, { keepComments = false } = {}) {
         templateBraceDepths.push(0);
         return chunkLine;
       }
-      if (ch === '\n') chunkLine++;
+      if (isLineBreak(ch)) chunkLine++;
       i++;
     }
     return chunkLine;
@@ -183,7 +198,7 @@ export function tokenizeJs(src, { keepComments = false } = {}) {
       i++;
       continue;
     }
-    if (ch === '\n') {
+    if (isLineBreak(ch)) {
       line++;
       i++;
       continue;
@@ -193,7 +208,7 @@ export function tokenizeJs(src, { keepComments = false } = {}) {
     if (ch === '/' && src[i + 1] === '/') {
       const start = i;
       i += 2;
-      while (i < len && src[i] !== '\n') i++;
+      while (i < len && !isLineBreak(src[i])) i++;
       if (keepComments) push({ type: 'comment', value: src.slice(start, i), line });
       continue;
     }
@@ -202,7 +217,7 @@ export function tokenizeJs(src, { keepComments = false } = {}) {
       const startLine = line;
       i += 2;
       while (i < len && !(src[i] === '*' && src[i + 1] === '/')) {
-        if (src[i] === '\n') line++;
+        if (isLineBreak(src[i])) line++;
         i++;
       }
       i += 2;
@@ -226,7 +241,7 @@ export function tokenizeJs(src, { keepComments = false } = {}) {
             continue;
           }
         }
-        if (src[i] === '\n') line++;
+        if (isLineBreak(src[i])) line++;
         value += src[i];
         i++;
       }
@@ -292,7 +307,7 @@ export function tokenizeJs(src, { keepComments = false } = {}) {
             i = skipIdentParts(src, i, len);
             break;
           }
-          if (rc === '\n') {
+          if (isLineBreak(rc)) {
             line++;
             i++;
             break;

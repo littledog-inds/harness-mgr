@@ -177,6 +177,99 @@ function exprKey(arg) {
 // ---------------------------------------------------------------------------
 
 const EXIT_KEYWORDS = new Set(['return', 'continue', 'break', 'throw']);
+const CONTROL_HEAD_KEYWORDS = new Set(['if', 'while', 'for', 'with']);
+const BLOCK_HEAD_KEYWORDS = new Set(['else', 'try', 'catch', 'finally', 'do']);
+// Keywords that can take a following expression or statement across a newline without ASI.
+const NON_ASI_PREV_KEYWORDS = new Set([
+  'else', 'do',
+  'await', 'typeof', 'void', 'delete', 'new', 'in', 'instanceof', 'of',
+  'var', 'let', 'const',
+  'case', 'default', 'export', 'import', 'throw',
+]);
+// Punctuators at the start of a new line that continue the previous expression instead of ASI.
+const CONTINUATION_PUNCT = new Set([
+  '.', '?', ':', '+', '-', '*', '/', '%', '&', '|', '^', '<', '>', '=', ',', '(', '[', '=>', '${',
+]);
+const MAX_BRANCH_DEPTH = 32;
+
+/**
+ * True when `tokens[close]` is the `)` closing an `if`/`while`/`for`/`for await`/`with` header.
+ *
+ * @param {JsToken[]} tokens
+ * @param {number} close
+ * @returns {boolean}
+ */
+function isControlCloseParen(tokens, close) {
+  if (!isPunct(tokens[close], ')')) return false;
+  const open = matchOpen(tokens, close);
+  if (open < 1) return false;
+  const kw = tokens[open - 1];
+  if (kw?.type !== 'ident') return false;
+  if (kw.value === 'await') {
+    const beforeAwait = tokens[open - 2];
+    return beforeAwait?.type === 'ident' && beforeAwait.value === 'for' && !isPunct(tokens[open - 3], '.');
+  }
+  if (kw.value === 'while' && !isPunct(tokens[open - 2], '.')) {
+    // A `while (...)` closing a `do { ... } while (...)` statement does not take a following body.
+    if (isPunct(tokens[open - 2], '}')) {
+      const bodyOpen = matchOpen(tokens, open - 2);
+      if (bodyOpen > 0 && tokens[bodyOpen - 1]?.type === 'ident' && tokens[bodyOpen - 1].value === 'do' &&
+          !isPunct(tokens[bodyOpen - 2], '.')) {
+        return false;
+      }
+    }
+    return true;
+  }
+  return CONTROL_HEAD_KEYWORDS.has(kw.value) && !isPunct(tokens[open - 2], '.');
+}
+
+/**
+ * True when `tokens[idx]` can terminate a statement before a line break via ASI.
+ *
+ * @param {JsToken[]} tokens
+ * @param {number} idx
+ * @returns {boolean}
+ */
+function canEndStatementByAsi(tokens, idx) {
+  const tok = tokens[idx];
+  if (!tok) return true;
+  if (tok.type === 'number' || tok.type === 'string' || tok.type === 'template' || tok.type === 'regex') return true;
+  if (tok.type === 'ident') return isPunct(tokens[idx - 1], '.') || !NON_ASI_PREV_KEYWORDS.has(tok.value);
+  if (tok.type === 'punct') {
+    if (tok.value === ']' || tok.value === '}' || tok.value === '++' || tok.value === '--') return true;
+    if (tok.value === ')') return !isControlCloseParen(tokens, idx);
+  }
+  return false;
+}
+
+/**
+ * True when `tok` starting a new line continues the previous expression rather than starting a
+ * new statement.
+ *
+ * @param {JsToken} tok
+ * @returns {boolean}
+ */
+function continuesExpression(tok) {
+  if (tok.type === 'punct') return CONTINUATION_PUNCT.has(tok.value);
+  if (tok.type === 'ident') return tok.value === 'in' || tok.value === 'instanceof';
+  return tok.type === 'template';
+}
+
+/**
+ * True when `tokens[j]` starts a statement (after `;`, `{`, `}`, or an ASI line break), so it is
+ * not the body of a braceless `if`/`else`/loop or part of a `&&`/`||`/`?:` operand.
+ *
+ * @param {JsToken[]} tokens
+ * @param {number} j
+ * @returns {boolean}
+ */
+function isStatementStart(tokens, j) {
+  if (j <= 0) return true;
+  const prev = tokens[j - 1];
+  if (isPunct(prev, ';') || isPunct(prev, '{') || isPunct(prev, '}')) return true;
+  if (tokens[j].line <= prev.line) return false;
+  return canEndStatementByAsi(tokens, j - 1);
+}
 
 /**
  * True when the block `{ ... }` from `open` to `close` always leaves the enclosing flow: it holds a
@@ -194,7 +287,7 @@ function blockExits(tokens, open, close) {
     if (t.type === 'punct' && ['(', '[', '{', '${'].includes(t.value)) depth++;
     else if (t.type === 'punct' && [')', ']', '}'].includes(t.value)) depth--;
     else if (depth === 0 && t.type === 'ident' && EXIT_KEYWORDS.has(t.value)) {
-      if (k === open + 1 || isPunct(tokens[k - 1], ';') || isPunct(tokens[k - 1], '}')) return true;
+      if (isStatementStart(tokens, k)) return true;
     }
   }
   return false;
@@ -246,14 +339,257 @@ function tryStatementEndIfCatchExits(tokens, close) {
 }
 
 /**
- * True when `prev` (the token before an assignment target) ends a statement, so the assignment is
- * not the body of a braceless `if`/`else`/loop or part of a `&&`/`||`/`?:` operand.
+ * True when `tokens[j]` is a simple assignment `ident = ...` (not `==`, `===`, `obj.ident =`).
  *
- * @param {JsToken | undefined} prev
+ * @param {JsToken[]} tokens
+ * @param {number} j
+ * @param {string} ident
  * @returns {boolean}
  */
-function isStatementStart(prev) {
-  return !prev || isPunct(prev, ';') || isPunct(prev, '}');
+function isPlainAssignmentTarget(tokens, j, ident) {
+  const t = tokens[j];
+  return Boolean(
+    t && t.type === 'ident' && t.value === ident &&
+    isPunct(tokens[j + 1], '=') && !isPunct(tokens[j + 2], '=') &&
+    !isPunct(tokens[j - 1], '.')
+  );
+}
+
+/**
+ * Inclusive index of the last token of an expression or jump statement starting at `from`
+ * (including a trailing `;` when present, or stopping at ASI / closing bracket). When
+ * `stopAtComma` is true, a top-level `,` also ends the assignment expression.
+ *
+ * @param {JsToken[]} tokens
+ * @param {number} from
+ * @param {number} limit  exclusive upper bound
+ * @param {boolean} [stopAtComma]
+ * @returns {number}
+ */
+function expressionStatementEnd(tokens, from, limit, stopAtComma = false) {
+  let depth = 0;
+  for (let k = from; k < limit; k++) {
+    const t = tokens[k];
+    if (depth === 0 && k > from) {
+      if (isPunct(t, ';') || (stopAtComma && isPunct(t, ','))) return k;
+      if (t.type === 'punct' && (t.value === '}' || t.value === ')' || t.value === ']')) return k - 1;
+      if (t.line > tokens[k - 1].line && canEndStatementByAsi(tokens, k - 1) && !continuesExpression(t)) {
+        return k - 1;
+      }
+    }
+    if (t.type !== 'punct') continue;
+    if (t.value === '(' || t.value === '[' || t.value === '{' || t.value === '${') depth++;
+    else if (t.value === ')' || t.value === ']' || t.value === '}') {
+      if (depth === 0) return k - 1;
+      depth--;
+    }
+  }
+  return Math.max(from, limit - 1);
+}
+
+/**
+ * True when the `{` at `j` (already known not to be a function body and at `parenDepth === 0`)
+ * opens a statement block rather than an object literal, destructuring pattern, template
+ * interpolation, or class body.
+ *
+ * @param {JsToken[]} tokens
+ * @param {number} j
+ * @param {boolean} parentIsBlock
+ * @returns {boolean}
+ */
+function isStatementBlockOpen(tokens, j, parentIsBlock) {
+  if (tokens[j].value !== '{') return false;
+  const prev = tokens[j - 1];
+  if (!prev) return true;
+  if (isPunct(prev, ';') || isPunct(prev, '{') || isPunct(prev, '}') || isPunct(prev, ':')) return parentIsBlock;
+  if (isPunct(prev, ')')) return true;
+  return prev.type === 'ident' && BLOCK_HEAD_KEYWORDS.has(prev.value) && !isPunct(tokens[j - 2], '.');
+}
+
+/**
+ * True when the `{` at `j` opens a `switch (...) {` body.
+ *
+ * @param {JsToken[]} tokens
+ * @param {number} j
+ * @returns {boolean}
+ */
+function isSwitchBlockOpen(tokens, j) {
+  if (!isPunct(tokens[j - 1], ')')) return false;
+  const open = matchOpen(tokens, j - 1);
+  return open > 0 && tokens[open - 1]?.type === 'ident' && tokens[open - 1].value === 'switch' && !isPunct(tokens[open - 2], '.');
+}
+
+/**
+ * Number of unclosed `(` / `[` surrounding `tokens[idx]` inside its innermost `{ ... }` block.
+ *
+ * @param {JsToken[]} tokens
+ * @param {number} idx
+ * @returns {number}
+ */
+function enclosingParenDepth(tokens, idx) {
+  let closeParens = 0;
+  let braceDepth = 0;
+  let openParens = 0;
+  for (let k = idx - 1; k >= 0; k--) {
+    const t = tokens[k];
+    if (t.type !== 'punct') continue;
+    if (t.value === '}') braceDepth++;
+    else if (t.value === '{' || t.value === '${') {
+      if (braceDepth === 0) break;
+      braceDepth--;
+    } else if (braceDepth === 0) {
+      if (t.value === ')' || t.value === ']') closeParens++;
+      else if (t.value === '(' || t.value === '[') {
+        if (closeParens > 0) closeParens--;
+        else openParens++;
+      }
+    }
+  }
+  return openParens;
+}
+
+/**
+ * True when the block `{ ... }` from `open` to `close` declares a block-local binding named
+ * `ident` (`let`/`const`/`class`/`function`), which shadows any outer variable of that name.
+ *
+ * @param {JsToken[]} tokens
+ * @param {number} open
+ * @param {number} close
+ * @param {string} ident
+ * @returns {boolean}
+ */
+function blockDeclaresLocalBinding(tokens, open, close, ident) {
+  for (let k = open + 1; k < close; k++) {
+    const t = tokens[k];
+    if (t.type === 'punct' && (t.value === '(' || t.value === '[' || t.value === '{' || t.value === '${')) {
+      const end = matchClose(tokens, k);
+      if (end < 0 || end >= close) return false;
+      k = end;
+      continue;
+    }
+    if (!isStatementStart(tokens, k) || t.type !== 'ident') continue;
+    if (t.value === 'function' || t.value === 'class') {
+      if (tokens[k + 1]?.type === 'ident' && tokens[k + 1].value === ident) return true;
+      continue;
+    }
+    if (t.value === 'let' || t.value === 'const') {
+      const declEnd = expressionStatementEnd(tokens, k, close);
+      // Scan declarator binding names outside `=` initializers.
+      let depth = 0;
+      let initDepth = -1;
+      for (let m = k + 1; m <= declEnd; m++) {
+        const dt = tokens[m];
+        if (dt.type === 'punct') {
+          if (dt.value === '(' || dt.value === '[' || dt.value === '{' || dt.value === '${') depth++;
+          else if (dt.value === ')' || dt.value === ']' || dt.value === '}') {
+            depth--;
+            if (initDepth >= 0 && depth < initDepth) initDepth = -1;
+          } else if (initDepth < 0 && dt.value === '=') initDepth = depth;
+          else if (initDepth === depth && dt.value === ',') initDepth = -1;
+          continue;
+        }
+        if (initDepth < 0 && dt.type === 'ident' && dt.value === ident && !isPunct(tokens[m + 1], ':')) {
+          return true;
+        }
+      }
+      k = declEnd;
+    }
+  }
+  return false;
+}
+
+/**
+ * True when the block `{ ... }` from `open` to `close` unconditionally reassigns `ident` or leaves
+ * the enclosing flow on every path through the block.
+ *
+ * @param {JsToken[]} tokens
+ * @param {number} open
+ * @param {number} close
+ * @param {string} ident
+ * @param {number} depth
+ * @returns {boolean}
+ */
+function blockHandlesIdent(tokens, open, close, ident, depth) {
+  const shadowed = blockDeclaresLocalBinding(tokens, open, close, ident);
+  for (let k = open + 1; k < close; k++) {
+    const t = tokens[k];
+    if (t.type === 'punct' && (t.value === '(' || t.value === '[' || t.value === '{' || t.value === '${')) {
+      const end = matchClose(tokens, k);
+      if (end < 0 || end >= close) return false;
+      k = end;
+      continue;
+    }
+    if (!isStatementStart(tokens, k)) continue;
+    if (!shadowed && isPlainAssignmentTarget(tokens, k, ident)) return true;
+    if (t.type === 'ident' && EXIT_KEYWORDS.has(t.value)) return true;
+    if (!shadowed && t.type === 'ident' && t.value === 'if' && isPunct(tokens[k + 1], '(')) {
+      if (ifElseReassignsEnd(tokens, k, ident, close, depth + 1) >= 0) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Analyze a single `if`/`else` branch statement starting at `start`. Returns its inclusive end
+ * token index when it unconditionally reassigns `ident` or exits, or null otherwise.
+ *
+ * @param {JsToken[]} tokens
+ * @param {number} start
+ * @param {string} ident
+ * @param {number} limit
+ * @param {number} depth
+ * @returns {number | null}
+ */
+function branchHandledEnd(tokens, start, ident, limit, depth) {
+  if (start >= limit || depth > MAX_BRANCH_DEPTH) return null;
+  const first = tokens[start];
+  if (isPunct(first, '{')) {
+    const close = matchClose(tokens, start);
+    if (close < 0 || close >= limit) return null;
+    return blockHandlesIdent(tokens, start, close, ident, depth) ? close : null;
+  }
+  if (first.type === 'ident' && first.value === 'if' && isPunct(tokens[start + 1], '(')) {
+    const end = ifElseReassignsEnd(tokens, start, ident, limit, depth + 1);
+    return end >= 0 ? end : null;
+  }
+  if (isPlainAssignmentTarget(tokens, start, ident)) return expressionStatementEnd(tokens, start, limit);
+  if (first.type === 'ident' && EXIT_KEYWORDS.has(first.value)) return expressionStatementEnd(tokens, start, limit);
+  return null;
+}
+
+/**
+ * When the `if (...) ... else ...` statement at `ifIdx` has an `else` branch and every branch
+ * unconditionally reassigns `ident` (or exits), returns the inclusive end token index of the
+ * complete `if/else` statement; otherwise returns -1.
+ *
+ * @param {JsToken[]} tokens
+ * @param {number} ifIdx
+ * @param {string} ident
+ * @param {number} limit
+ * @param {number} depth
+ * @returns {number}
+ */
+function ifElseReassignsEnd(tokens, ifIdx, ident, limit, depth) {
+  if (depth > MAX_BRANCH_DEPTH) return -1;
+  let cur = ifIdx;
+  while (cur < limit) {
+    if (tokens[cur]?.type !== 'ident' || tokens[cur].value !== 'if' || !isPunct(tokens[cur + 1], '(')) return -1;
+    const condClose = matchClose(tokens, cur + 1);
+    if (condClose < 0 || condClose >= limit - 1) return -1;
+    const thenEnd = branchHandledEnd(tokens, condClose + 1, ident, limit, depth + 1);
+    if (thenEnd === null) return -1;
+    const afterThen = thenEnd + 1;
+    if (afterThen >= limit || tokens[afterThen]?.type !== 'ident' || tokens[afterThen].value !== 'else') return -1;
+    const elseBody = afterThen + 1;
+    if (elseBody >= limit) return -1;
+    if (tokens[elseBody]?.type === 'ident' && tokens[elseBody].value === 'if' && isPunct(tokens[elseBody + 1], '(')) {
+      cur = elseBody;
+      continue;
+    }
+    const elseEnd = branchHandledEnd(tokens, elseBody, ident, limit, depth + 1);
+    return elseEnd === null ? -1 : elseEnd;
+  }
+  return -1;
 }
 
 /**
@@ -265,8 +601,8 @@ function isStatementStart(prev) {
  *     unlink/rm of the same path expression.
  * The use must come later in code the check dominates (approximated per block: braceless
  * bodies, conditional evaluation, try/catch, and nested function bodies are handled); the scan
- * stops at the end of the enclosing block or at a reassignment of the path variable that
- * dominates the use (same block level, not in a braceless or conditional branch).
+ * stops at the end of the enclosing block or ignores uses dominated by a reassignment of the
+ * path variable (including ASI, in-branch reassignments, and full `if`/`else` chains).
  *
  * @param {JsToken[]} tokens
  * @param {CallSite[]} calls
@@ -290,9 +626,25 @@ function findFileSystemRaces(tokens, calls) {
 
     const { end: regionEnd, guardEnd } = checkContext(tokens, check.index, check.close);
     const limit = regionEnd < 0 ? tokens.length : regionEnd;
-    let depth = 0;
+    /** @type {{ isBlock: boolean, isSwitch: boolean, reassigned: boolean, reassignAt: number, inCaseHeader: boolean, caseTernaryDepth: number, caseLabelColon: number }[]} */
+    const stack = [{ isBlock: true, isSwitch: false, reassigned: false, reassignAt: -1, inCaseHeader: false, caseTernaryDepth: 0, caseLabelColon: -1 }];
+    let parenDepth = enclosingParenDepth(tokens, check.index);
     for (let j = check.close + 1; j < limit; j++) {
+      const top = stack[stack.length - 1];
+      if (top.reassignAt >= 0 && j > top.reassignAt) {
+        top.reassigned = true;
+        top.reassignAt = -1;
+        if (stack.length === 1) break;
+      }
       const t = tokens[j];
+      if (t.type === 'punct' && (t.value === '(' || t.value === '[')) {
+        parenDepth++;
+        continue;
+      }
+      if (t.type === 'punct' && (t.value === ')' || t.value === ']')) {
+        if (parenDepth > 0) parenDepth--;
+        continue;
+      }
       if (t.type === 'punct' && (t.value === '{' || t.value === '${')) {
         if (isPunct(tokens[j - 1], '=>') || isFunctionBodyBrace(tokens, j)) {
           const end = matchClose(tokens, j);
@@ -300,12 +652,14 @@ function findFileSystemRaces(tokens, calls) {
           j = end;
           continue;
         }
-        depth++;
+        const isBlock = parenDepth === 0 && isStatementBlockOpen(tokens, j, top.isBlock);
+        const isSwitch = isBlock && isSwitchBlockOpen(tokens, j);
+        stack.push({ isBlock, isSwitch, reassigned: false, reassignAt: -1, inCaseHeader: false, caseTernaryDepth: 0, caseLabelColon: -1 });
         continue;
       }
       if (t.type === 'punct' && t.value === '}') {
-        if (depth > 0) {
-          depth--;
+        if (stack.length > 1) {
+          stack.pop();
           continue;
         }
         const tryEnd = regionEnd < 0 ? tryStatementEndIfCatchExits(tokens, j) : -1;
@@ -313,11 +667,42 @@ function findFileSystemRaces(tokens, calls) {
         j = tryEnd;
         continue;
       }
-      if (singleIdent && t.type === 'ident' && t.value === singleIdent && isPunct(tokens[j + 1], '=') &&
-          !isPunct(tokens[j + 2], '=') && !isPunct(tokens[j - 1], '.') &&
-          depth === 0 && isStatementStart(tokens[j - 1])) {
-        break;
+      if (top.isSwitch && parenDepth === 0) {
+        if (t.type === 'ident' && (t.value === 'case' || t.value === 'default') && !isPunct(tokens[j - 1], '.')) {
+          top.reassigned = false;
+          top.reassignAt = -1;
+          top.inCaseHeader = true;
+          top.caseTernaryDepth = 0;
+          top.caseLabelColon = -1;
+          continue;
+        }
+        if (top.inCaseHeader) {
+          if (isPunct(t, '?') && !isPunct(tokens[j + 1], '.') && !isPunct(tokens[j + 1], '?') && !isPunct(tokens[j - 1], '?')) {
+            top.caseTernaryDepth++;
+            continue;
+          }
+          if (isPunct(t, ':')) {
+            if (top.caseTernaryDepth > 0) top.caseTernaryDepth--;
+            else {
+              top.inCaseHeader = false;
+              top.caseLabelColon = j;
+            }
+            continue;
+          }
+        }
       }
+      const alreadyReassigned = stack.some((b) => b.reassigned);
+      const stmtStart = isStatementStart(tokens, j) || (top.caseLabelColon >= 0 && j - 1 === top.caseLabelColon);
+      if (singleIdent && !alreadyReassigned && parenDepth === 0 && top.isBlock && !top.inCaseHeader && stmtStart) {
+        if (isPlainAssignmentTarget(tokens, j, singleIdent)) {
+          const end = expressionStatementEnd(tokens, j, limit, true);
+          if (top.reassignAt < 0 || end < top.reassignAt) top.reassignAt = end;
+        } else if (t.type === 'ident' && t.value === 'if' && isPunct(tokens[j + 1], '(')) {
+          const end = ifElseReassignsEnd(tokens, j, singleIdent, limit, 0);
+          if (end >= 0 && (top.reassignAt < 0 || end < top.reassignAt)) top.reassignAt = end;
+        }
+      }
+      if (alreadyReassigned) continue;
       const use = byIndex.get(j);
       if (!use || exprKey(use.args[0]) !== key) continue;
       const codeqlHit = plainValue && CODEQL_USES.has(use.name) && !(isExists && READS.has(use.name));
@@ -616,7 +1001,7 @@ function collectRegexSources(tokens) {
 function collectSuppressions(src) {
   /** @type {Map<number, Set<string>>} */
   const out = new Map();
-  const lines = src.split('\n');
+  const lines = src.split(/\n|\u2028|\u2029/);
   for (let n = 0; n < lines.length; n++) {
     if (!lines[n].includes('hm-lint-ignore[')) continue;
     // A trailing comment covers its own line; a comment-only line also covers the next line.
