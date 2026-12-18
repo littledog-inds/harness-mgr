@@ -2,6 +2,10 @@
 
 Audit and consolidation of `test/` for issue `#1139` (`chore/v2170-audit-test-usefulness-and-consolidate-1139`).
 
+The metrics and checks below compare `93c9f175` with `7116c90b` before the rebase.
+The rebase onto `bbf335dc` also updates the weekly mutation runner to select the original suites by name.
+The only change in `src/` updates a test filename in a comment.
+
 ## Before / After Metrics
 
 | Metric | Before | After | Delta |

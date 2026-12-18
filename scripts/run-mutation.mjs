@@ -105,7 +105,7 @@ function createSandbox(repoRoot, testFiles) {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'hm-mut-656-')));
   try {
     fs.copyFileSync(path.join(repoRoot, 'package.json'), path.join(dir, 'package.json'));
-    for (const sub of ['src', 'bin', 'catalog']) {
+    for (const sub of ['src', 'bin', 'catalog', 'scripts']) {
       const from = path.join(repoRoot, sub);
       if (fs.existsSync(from)) copyTree(from, path.join(dir, sub));
     }
@@ -154,7 +154,14 @@ const TAP_TOP_RESULT_RE = /^(?:ok|not ok) \d+/;
 const TAP_FILE_FAIL_RE = /^not ok \d+ - .*\.(?:m?js|cjs)\s*$/i;
 const TAP_JS_ERROR_RE = /\b(?:AssertionError|SyntaxError|TypeError|ReferenceError|RangeError|ERR_ASSERTION)\b/;
 
-function runTestsInSandbox(sandboxDir, testFiles, timeoutMs) {
+// Match the original suites inside consolidated files, including their nested tests.
+export function mutationTestArgs({ tests, suites }) {
+  const args = ['--test', '--test-reporter=tap'];
+  if (suites) args.push(`--test-name-pattern=^(?:${suites.join('|')})(?: |$)`);
+  return [...args, ...tests];
+}
+
+function runTestsInSandbox(sandboxDir, target, timeoutMs) {
   return new Promise((resolve) => {
     if (interruptedSignal) {
       resolve({ status: null, signal: interruptedSignal, timedOut: false, runnerError: true });
@@ -175,7 +182,7 @@ function runTestsInSandbox(sandboxDir, testFiles, timeoutMs) {
     delete childEnv.NODE_TEST_CONTEXT;
     // Strip inherited NODE_OPTIONS so ambient `--test-name-pattern` filters cannot silence tests.
     delete childEnv.NODE_OPTIONS;
-    const child = spawn(process.execPath, ['--test', '--test-reporter=tap', ...testFiles], {
+    const child = spawn(process.execPath, mutationTestArgs(target), {
       cwd: sandboxDir,
       env: childEnv,
       detached: process.platform !== 'win32',
@@ -319,7 +326,7 @@ async function evaluateTarget(target, opts) {
     // Baseline check uses the same timeout as mutants so a slow suite never awards false timeout kills.
     const baseSandbox = createSandbox(REPO_ROOT, target.tests);
     sandboxes.push(baseSandbox);
-    const baseline = await runTestsInSandbox(baseSandbox, target.tests, opts.timeoutMs);
+    const baseline = await runTestsInSandbox(baseSandbox, target, opts.timeoutMs);
     if (baseline.runnerError || baseline.timedOut || baseline.status !== 0 || (baseline.passedTests || 0) < 1) {
       return {
         id: target.id,
@@ -372,7 +379,7 @@ async function evaluateTarget(target, opts) {
           // Validate and replace via fresh-inode rename so neither symlinks nor hard links can
           // redirect writes outside the sandbox; outer cleanup deletes the sandbox on exit.
           writeMutantReplacingTarget(sandboxDir, target.file, applyMutant(originalSource, mutant));
-          const res = await runTestsInSandbox(sandboxDir, target.tests, opts.timeoutMs);
+          const res = await runTestsInSandbox(sandboxDir, target, opts.timeoutMs);
           recordOutcome(mutant, res, workerCount > 1);
         }
       } catch (err) {
@@ -391,7 +398,7 @@ async function evaluateTarget(target, opts) {
       for (const mutant of contendedTimeouts) {
         if (interruptedSignal) break;
         writeMutantReplacingTarget(sandboxes[0], target.file, applyMutant(originalSource, mutant));
-        const res = await runTestsInSandbox(sandboxes[0], target.tests, opts.timeoutMs);
+        const res = await runTestsInSandbox(sandboxes[0], target, opts.timeoutMs);
         recordOutcome(mutant, res, false);
       }
     }
