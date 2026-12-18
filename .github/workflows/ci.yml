@@ -699,7 +699,7 @@ jobs:
         run: npm run lint
 
       - name: Run test suite shard ${{ matrix.shard }}/4
-        run: node --test --test-shard=${{ matrix.shard }}/4
+        run: node --test --test-shard=${{ matrix.shard }}/4 --test-concurrency=2
 
       - name: Run install/uninstall lifecycle E2E (sandbox)
         if: github.event_name == 'pull_request' && matrix.shard == 2

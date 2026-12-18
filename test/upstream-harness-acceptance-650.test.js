@@ -20,13 +20,64 @@ import {
   vettedPostinstall,
 } from '../scripts/lib/upstream-acceptance-core.mjs';
 import { rmTemp } from './helpers/rm-temp.js';
-import { mcpSectionDigest } from '../scripts/upstream-harness-acceptance.mjs';
+import { installHarnesses, mcpSectionDigest } from '../scripts/upstream-harness-acceptance.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (...parts) => fs.readFileSync(path.join(REPO_ROOT, ...parts), 'utf8');
 const SCRIPT = path.join(REPO_ROOT, 'scripts', 'upstream-harness-acceptance.mjs');
 const IS_WIN = process.platform === 'win32';
 const tmp = (prefix) => fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+
+const missing = { code: 1, stderr: 'npm error code E404\r\nnpm error 404 Not Found - GET https://registry.npmjs.org/example\r\nnpm error 404\r\nnpm error 404 Note that you can also install from a' };
+
+async function simulateInstall(results, runtime = 1000) {
+  const sb = { root: '/sandbox', harnessPrefix: '/sandbox/prefix', work: '/sandbox/work', env: { base: {} } };
+  const calls = [];
+  const pauses = [];
+  let clock = 0;
+  const result = await installHarnesses(sb, { command: 'node', prefixArgs: ['npm-cli.js'] }, ['example@latest'], {
+    now: () => clock,
+    wait(ms) { pauses.push(ms); clock += ms; },
+    execute(command, args, opts) {
+      assert.equal(command, 'node');
+      assert.equal(opts.env, sb.env.base);
+      assert.equal(opts.cwd, sb.work);
+      assert.deepEqual(args.slice(0, 6), ['npm-cli.js', 'install', '-g', '--prefix', sb.harnessPrefix, '--ignore-scripts']);
+      assert.equal(args.at(-1), 'example@latest');
+      assert.equal(args.includes('--prefer-online'), calls.length > 0);
+      calls.push(opts.timeoutMs);
+      clock += runtime;
+      return results[calls.length - 1];
+    },
+  });
+  return { result, calls, pauses };
+}
+
+test('#1241: live npm install refreshes metadata after a missing tarball or version within one timeout budget', async () => {
+  for (const failure of [missing, { code: 1, stderr: 'npm error code ETARGET\nnpm error notarget No matching version found' }]) {
+    const { result, calls, pauses } = await simulateInstall([failure, { code: 0 }]);
+    assert.equal(result.ok, true);
+    assert.deepEqual(calls, [600_000, 589_000]);
+    assert.deepEqual(pauses, [10_000]);
+  }
+});
+
+test('#1241: a persistent registry 404 fails with the package diagnostic after two retries', async () => {
+  const { result, calls, pauses } = await simulateInstall([missing, missing, missing]);
+  assert.equal(result.ok, false);
+  assert.equal(result.detail, 'exit 1; npm error code E404 | npm error 404 Not Found - GET https://registry.npmjs.org/example | npm error 404');
+  assert.deepEqual(calls, [600_000, 589_000, 558_000]);
+  assert.deepEqual(pauses, [10_000, 30_000]);
+});
+
+test('#1241: npm install stops on other errors, timeout, or insufficient budget', async () => {
+  for (const [failure, runtime] of [[{ code: 1, stderr: 'npm error code EACCES' }, 1], [{ ...missing, timedOut: true }, 1], [missing, 590_000]]) {
+    const { result, calls, pauses } = await simulateInstall([failure], runtime);
+    assert.equal(result.ok, false);
+    assert.deepEqual(calls, [600_000]);
+    assert.deepEqual(pauses, []);
+  }
+});
 
 // Output captured from the real CLIs in a sandbox (paths replaced).
 const CLAUDE_OK = `Checking MCP server health…

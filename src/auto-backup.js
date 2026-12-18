@@ -1047,7 +1047,7 @@ function npmPolicyTargets(params) {
 }
 
 /** Pre-mutation snapshots around the updater functions the TUI calls. */
-export function createGuardedMutators(updater, selfUpdate) {
+export function createGuardedMutators(updater, selfUpdate, pathStore = {}) {
   const warnToLog = (message, _target, onLine) => onLine?.(message, true);
   const harnessTargets = (h) => harnessBackupTargetsAsync([h?.id]);
   return {
@@ -1073,8 +1073,8 @@ export function createGuardedMutators(updater, selfUpdate) {
     }),
     // Only the POSIX profile append is a file; the Windows user PATH lives in the registry.
     addDirToUserPath: withPreMutationSnapshot('path', () => pathProfileTargets(updater), updater.addDirToUserPath, {
+      ...pathStore,
       onWarn: warnToLog,
-      // A directory the profile already names is a no-op append.
       when: (dir) => typeof updater.resolveUserPathProfile === 'function' && !profileMentions(updater, dir),
     }),
     // Approval rewrites the prefix's `package.json` policy (and may touch its lockfile).

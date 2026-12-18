@@ -8,7 +8,19 @@ import { registerForceExitHook } from '../runtime-lifecycle.js';
 import { callRemote, resolveRemoteTarget } from './client.js';
 import { spawnHeadlessRemoteProcess } from './headless.js';
 
-const FIRST_FRAME_TIMEOUT_MS = 20_000;
+/**
+ * First-frame readiness timeout for an isolated headless session.
+ * On Windows, the child runs an authoritative PowerShell owner-chain check before writing its
+ * session descriptor, so the parent must wait longer than `TRUSTED_POWERSHELL_TIMEOUT_MS` (#1241).
+ *
+ * @param {string} [platform]
+ * @returns {number}
+ */
+export function resolveFirstFrameTimeoutMs(platform = process.platform) {
+  return platform === 'win32' ? 60_000 : 20_000;
+}
+
+const FIRST_FRAME_TIMEOUT_MS = resolveFirstFrameTimeoutMs();
 const RPC_TIMEOUT_MS = 20_000;
 const EXIT_GRACE_MS = 3000;
 const ROOT_PREFIX = 'hm-soak-';
@@ -143,7 +155,8 @@ export async function startIsolatedSession({ cols, rows, signal, prepare, env = 
     const target = resolveRemoteTarget({ pid: String(desc.pid), sessionDir: dir('cache/remote') });
     const call = (method, params = {}) => callRemote(target, method, params, { timeoutMs: RPC_TIMEOUT_MS, signal });
     // Measured inside the child: process start to first painted frame, without server startup.
-    const { firstPaintMs } = await call('ping');
+    // On Windows, the first RPC also cold-starts the PowerShell pipe-identity helper (#1241).
+    const { firstPaintMs } = await callRemote(target, 'ping', {}, { timeoutMs: FIRST_FRAME_TIMEOUT_MS, signal });
     if (typeof firstPaintMs !== 'number') throw new Error('The headless session never painted a frame.');
     return {
       ttffMs: firstPaintMs,

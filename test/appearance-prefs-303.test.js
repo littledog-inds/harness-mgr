@@ -182,7 +182,7 @@ function runHm(args, sandbox, extraEnv = {}, { simulateTty = false } = {}) {
     env: sandbox.env(extraEnv),
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
-    timeout: 25_000,
+    timeout: process.platform === 'win32' ? 60_000 : 25_000,
     windowsHide: true,
   });
 }

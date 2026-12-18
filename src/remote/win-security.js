@@ -18,10 +18,11 @@ export const TRUSTED_WINDOWS_OWNER_SIDS = Object.freeze([
 
 const PIPE_ENDPOINT_RE = /^\\\\\.\\pipe\\(hm-remote-([1-9]\d{0,9})-[A-Za-z0-9]{1,16})$/;
 const SID_RE = /^S-1-\d+(?:-\d+)+$/;
-// Cold PowerShell 5.1 startup on a loaded Windows runner can exceed 15s; match the helper budget.
-const PROBE_TIMEOUT_MS = 30_000;
+// Cold PowerShell 5.1 startup on a loaded Windows runner can exceed 30s; keep enough headroom (#1241).
+export const TRUSTED_POWERSHELL_TIMEOUT_MS = 45_000;
+const PROBE_TIMEOUT_MS = TRUSTED_POWERSHELL_TIMEOUT_MS;
 // The first probe of a helper includes the PowerShell start, which can be slow on a loaded machine.
-const HELPER_TIMEOUT_MS = 30_000;
+const HELPER_TIMEOUT_MS = TRUSTED_POWERSHELL_TIMEOUT_MS;
 
 /** Recovery hint shown when Windows local-remote ownership or identity checks fail closed (#587). */
 export const WINDOWS_REMOTE_RECOVERY_HINT =
@@ -80,21 +81,30 @@ function firstPlainLine(text) {
  * The script travels as `-EncodedCommand`; data travels in environment variables, never in script text.
  *
  * @param {string} script
- * @param {{ env?: Record<string, string>, input?: string | Buffer, spawnSync?: SpawnSyncLike, resolveSystemRoot?: () => string | null }} [opts]
+ * @param {{ env?: Record<string, string>, input?: string | Buffer, timeoutMs?: number, spawnSync?: SpawnSyncLike, resolveSystemRoot?: () => string | null }} [opts]
  * @feature remote-control
  * @boundary Spawns `<kernel SystemRoot>\System32\WindowsPowerShell\v1.0\powershell.exe` (shell: false, -NoProfile, timeout) to read Windows owner SIDs and named-pipe server identity.
  */
 export function runTrustedPowerShell(
   script,
-  { env = {}, input = undefined, spawnSync = nodeSpawnSync, resolveSystemRoot = resolveAuthoritativeWindowsSystemRoot } = {}
+  {
+    env = {},
+    input = undefined,
+    timeoutMs = PROBE_TIMEOUT_MS,
+    spawnSync = nodeSpawnSync,
+    resolveSystemRoot = resolveAuthoritativeWindowsSystemRoot,
+  } = {}
 ) {
   const root = resolveSystemRoot();
   if (!root) throw winSecurityError('Cannot establish the Windows system root.');
+  const flooredTimeoutMs = Math.floor(Number(timeoutMs));
+  const effectiveTimeoutMs =
+    Number.isFinite(flooredTimeoutMs) && flooredTimeoutMs >= 1 ? flooredTimeoutMs : PROBE_TIMEOUT_MS;
   const res = spawnSync(powerShellExe(root), powerShellArgs(script), {
     encoding: 'utf8',
     shell: false,
     windowsHide: true,
-    timeout: PROBE_TIMEOUT_MS,
+    timeout: effectiveTimeoutMs,
     env: { ...powerShellEnv(root), ...env },
     ...(input !== undefined ? { input } : {}),
   });

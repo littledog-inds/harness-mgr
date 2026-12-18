@@ -25,6 +25,17 @@ test('#983: pr-operational-labels.yml uses lean storm-free triggers without Code
   assert.match(onSection, /^ {2}workflow_dispatch:$/m);
 });
 
+test('#1241: label sync queues PR events and workflow completions together before calling the reusable job', () => {
+  const concurrency = workflow.split('\n  sync:\n')[1].split('\n    concurrency:\n')[1].split('\n    permissions:')[0];
+  assert.equal(concurrency.trim().replace(/\s+/g, ' '), [
+    "group: >- label-sync-${{ format('{0}:{1}:{2}',",
+    "github.event.pull_request.head.repo.id || github.event.workflow_run.head_repository.id || format('run-{0}', github.run_id),",
+    'github.event.pull_request.head.ref || github.event.workflow_run.head_branch,',
+    "github.event.pull_request.base.ref || github.event.workflow_run.pull_requests[0].base.ref || 'main') }}",
+    'cancel-in-progress: false',
+  ].join(' '));
+});
+
 test('#983: pr-operational-labels.yml delegates via SHA-pinned org reusable with minimal permissions and fork-safe guards', () => {
   assert.match(workflow, /^permissions: \{\}$/m);
   for (const perm of ['contents: read', 'checks: read', 'statuses: read', 'security-events: read', 'pull-requests: write']) {

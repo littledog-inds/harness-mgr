@@ -92,7 +92,7 @@ function runHm(args, sb, extraEnv = {}, spawnOpts = {}) {
   return spawnSync(process.execPath, [HM_BIN, ...args], {
     shell: false,
     encoding: 'utf8',
-    timeout: 25_000,
+    timeout: process.platform === 'win32' ? 60_000 : 25_000,
     ...spawnOpts,
     env: { ...sb.env, ...extraEnv },
   });

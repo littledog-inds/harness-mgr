@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { rmTemp } from './helpers/rm-temp.js';
 import { scanSkills } from '../src/ecosystem/skills.js';
 import { buildEcosystemInspectorPanel } from '../src/tui/ecosystem.js';
 import { stripAnsi } from '../src/ansi.js';
@@ -28,7 +29,7 @@ function skillMd(name, version) {
 
 function sandbox(t) {
   const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hm-514-')));
-  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  t.after(() => rmTemp(home));
   return home;
 }
 
@@ -238,11 +239,14 @@ test('#514 CLI: hm skills prints the revision; skills and status JSON carry prov
   const home = sandbox(t);
   addSkill(home, 'brainstorming');
   writeLock(home, { brainstorming: lockEntry() });
+  // Keep the detached auto-backup worker from racing teardown after the CLI exits.
+  const configDir = path.join(home, 'hm-config');
+  write(path.join(configDir, 'config.json'), JSON.stringify({ autoBackupEnabled: false }));
   const run = (...args) => {
     const res = spawnSync(process.execPath, [HM_BIN, ...args], {
       cwd: home,
       encoding: 'utf8',
-      env: { ...process.env, HOME: home, USERPROFILE: home, NO_COLOR: '1', COLUMNS: '120' },
+      env: { ...process.env, HOME: home, USERPROFILE: home, HM_CONFIG_DIR: configDir, HM_BACKUP_DIR: path.join(home, 'backups'), NO_COLOR: '1', COLUMNS: '120' },
     });
     assert.equal(res.status, 0, res.stderr);
     return res.stdout;
@@ -258,6 +262,7 @@ test('#514 CLI: hm skills prints the revision; skills and status JSON carry prov
 
   const status = JSON.parse(run('status', '--json'));
   assert.equal(status.ecosystemSummary.skills, 1);
+  assert.equal(fs.existsSync(path.join(home, 'backups')), false);
   assert.deepEqual(status.skills, [
     {
       name: 'brainstorming',

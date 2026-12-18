@@ -724,6 +724,22 @@ test('PATH edits in one batch share one profile snapshot; a directory already na
   assert.equal(count(s), 1);
 });
 
+test('#1241 Doctor PATH snapshots and checks the profile in the selected store', async (t) => {
+  if (process.platform === 'win32') return t.skip('the Windows user PATH lives in the registry');
+  const s = sandbox(t);
+  if (!sandboxEnv(t, s, { SHELL: '/bin/zsh', PATH: process.env.PATH || '' })) return t.skip('os.homedir() ignores HOME on this platform');
+  const profile = s.write('.zshrc', '# original\n');
+  const backupDir = path.join(s.root, 'selected');
+  const res = await applyDoctorFix(
+    { kind: 'path', status: 'planned', ok: true, addPathDir: '/usr/bin', item: { kind: 'path' } },
+    { ...s.opts, backupDir, skipPostVerify: true, skipActivityLog: true, requireBackup: true }
+  );
+  assert.equal(res.ok, true, res.error);
+  assert.equal(getBackupSnapshot(res.backupId, { backupDir }).ok, true);
+  assert.match(res.afterSha256ByPath?.[profile] || '', /^[0-9a-f]{64}$/);
+  assert.equal(count(s), 0);
+});
+
 test('Doctor repair and PATH fixes hand their fix-all batch to the mutator', async (t) => {
   const s = sandbox(t);
   sandboxEnv(t, s);

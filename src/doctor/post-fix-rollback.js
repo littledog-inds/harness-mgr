@@ -489,7 +489,7 @@ export async function rollbackDoctorFixBatch(batch, opts) {
     try {
       const res = await restoreFn(step.backupId, {
         ...(step.targetPath ? { targetPath: step.targetPath } : {}),
-        ...(opts.storeDir ? { storeDir: opts.storeDir } : {}),
+        ...(opts.storeDir ? { backupDir: opts.storeDir } : {}),
         ...(opts.homeDir ? { homeDir: opts.homeDir } : {}),
         ...(step.extraAllowedRoots.length > 0 ? { extraAllowedRoots: step.extraAllowedRoots } : {}),
         ...(Object.keys(step.expectedCurrentHashes).length > 0 ? { expectedCurrentHashes: step.expectedCurrentHashes } : {}),
