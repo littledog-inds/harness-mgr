@@ -70,8 +70,9 @@ The tables show the defaults. Changes in **Preferences > Shortcuts** take effect
 5. To restore every default, select **Reset all shortcuts** and press `Enter`. Press `y` to confirm or `Esc` to cancel.
 
 Use a printable ASCII character or `Ctrl` plus a letter. Case matters. Tab numbers 1 to 9, navigation keys, `F6`, `Ctrl+C` and `Ctrl+Z` stay fixed.
-Lowercase `y` stays reserved for confirmation. You can move a default `Space` shortcut to another key.
-You cannot assign `Space` to another action or use a key that also saves or submits in the dialog it opens.
+Lowercase `y` confirms actions, `Space` can approve a prompt, and `x` cancels a running command.
+You can move a default `Space` or `x` shortcut to another key. You cannot assign these keys to other actions.
+The editor also blocks keys that save or submit changes in the dialog they open.
 Terminals treat `Ctrl+H`, `Ctrl+I`, `Ctrl+J` and `Ctrl+M` as Backspace, Tab or Enter. These keys also stay fixed.
 A global shortcut must be free on every tab where it applies. Separate tabs can share a key. Modal controls stay fixed.
 

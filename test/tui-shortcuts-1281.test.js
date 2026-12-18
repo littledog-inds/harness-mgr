@@ -656,8 +656,13 @@ test('#1281: repeated cancellation cannot run a rebound update after the prompt 
   assert.deepEqual(calls, ['Updating Example']);
 });
 
-test('#1281: a fresh x can cancel an update started with the same key', async () => {
-  const config = normalizeConfig({ keybindings: { 'installed.dedupe': 'Z', 'installed.update': 'x' } });
+test('#1281: x remains available to cancel and cannot start an update even after moving dedupe', async (t) => {
+  const keybindings = { 'installed.dedupe': 'Z', 'installed.update': 'x' };
+  assert.match(changeShortcut({ 'installed.dedupe': 'Z' }, 'installed.update', 'x').error, /Reserved/);
+  assert.equal(saveConfigSafe({ keybindings }, sandbox(t)).code, 'EINVAL');
+  const config = normalizeConfig({ keybindings });
+  assert.deepEqual(config.keybindings, { 'installed.dedupe': 'Z' });
+  assert.deepEqual(changeShortcut(config.keybindings, 'installed.dedupe', 'default'), { bindings: {}, error: '' });
   const state = createInitialTuiState({ config });
   const controller = new AbortController();
   const dispatch = createKeypressHandler({
@@ -668,7 +673,10 @@ test('#1281: a fresh x can cancel an update started with the same key', async ()
       runInModal: () => { state.modal = { running: true, lines: [], controller }; },
     },
   });
-  await Promise.all([dispatch(...decode('x')), dispatch(...decode('x'))]);
+  await dispatch(...decode('x'));
+  await dispatch(...decode('x'));
+  assert.equal(state.modal, null);
+  await Promise.all([dispatch(...decode('u')), dispatch(...decode('x'))]);
   assert.equal(state.modal.running, true);
   assert.equal(controller.signal.aborted, false);
   await dispatch(...decode('x'));
