@@ -1686,6 +1686,7 @@ export function formatJsonRpcFrame(message, framing = 'newline') {
  *   onError: (err: { code: number, message: string, framing: 'newline' | 'content-length', fatal: boolean }) => void,
  *   maxMessageBytes?: number,
  *   isPaused?: () => boolean,
+ *   onFrameStart?: () => void,
  * }} options `isPaused` is checked before each frame is parsed; while it returns true the remaining
  *   bytes stay buffered (unparsed) until `resume()` is called.
  */
@@ -1787,6 +1788,7 @@ export function createJsonRpcMessageParser(options) {
         if (buf.length === 0) break;
       }
 
+      options.onFrameStart?.();
       const headProbe = buf.subarray(0, Math.min(buf.length, 32)).toString('ascii');
       const startsLikeHeader = HEADER_PREFIX_RE.test(headProbe);
 
@@ -2653,7 +2655,6 @@ export function runStdioMcpServer(options = {}) {
       const isNotification = !item.frameError && isValidNotification(item.msg);
       if (!isNotification && inbox.length >= maxQueuedResponses) held = item;
       else inbox.push(item);
-      incoming.drain();
     };
 
     // Dispatch parsed messages in order while the outstanding response count (running handlers +
@@ -2723,6 +2724,8 @@ export function runStdioMcpServer(options = {}) {
     const parser = createJsonRpcMessageParser({
       maxMessageBytes: options.maxMessageBytes,
       isPaused: () => closed || parseBlocked(),
+      // Release IDs through skipped separators, but never through the frame about to be admitted.
+      onFrameStart: () => incoming.drain(),
       onMessage(msg, incomingFraming) {
         if (closed) return;
         admit({ msg, framing: incomingFraming });

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { probeStdioMcpServer } from '../src/probes/mcp-stdio.js';
 
@@ -133,6 +134,24 @@ test('#1259: missing advertised tools/list is an error for v2', async () => {
   const result = await probe(['--input-type=commonjs', '-e', fixture, 'missing']);
   assert.equal(result.status, 'error');
   assert.match(result.error, /tools\/list failed .*?-32601/);
+});
+
+test('#1259: retry once when stdin closes before the buffered discovery rejection arrives', async () => {
+  let starts = 0;
+  const result = await probeStdioMcpServer({
+    name: 'fixture', command: process.execPath, args: ['--input-type=commonjs', '-e', fixture, 'strict-reject'],
+  }, {
+    offline: false, configOffline: false,
+    spawnFn(command, args, options) {
+      const child = spawn(command, args, { ...options, shell: false });
+      if (++starts === 1) child.stdout.once('data', () => child.stdin.destroy());
+      return child;
+    },
+  });
+  assert.equal(result.status, 'ok', result.error);
+  assert.equal(result.protocolVersion, '2025-11-25');
+  assert.equal(result.toolCount, 2);
+  assert.equal(starts, 2);
 });
 
 test('#1259: a v2 tool timeout supersedes an earlier speculative initialize error', async () => {

@@ -276,6 +276,8 @@ export function createStdioInput(input, onData, unparsed, overflow) {
       if (stopped || blocked === paused) return;
       paused = blocked;
       if (paused) {
+        // The chunk that paused dispatch may already contain the entire backlog.
+        if (unparsed() + queued > limit) return overflow();
         input.pause?.();
         input.off?.('data', receive);
         input.on('readable', readAhead);

@@ -334,6 +334,48 @@ test('#1259: unread transform bytes are counted once for reuse during unrelated 
   assert.equal(frames[4].result.isError, false);
 });
 
+test('#1259: blank lines at the end of a paused backlog allow later ID reuse', async () => {
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const frames = [];
+  output.on('data', chunk => frames.push(JSON.parse(chunk.toString())));
+  let started, release;
+  const running = new Promise(resolve => { started = resolve; });
+  const pending = new Promise(resolve => { release = resolve; });
+  const done = runStdioMcpServer({
+    input, output, maxQueuedResponses: 1, guardConsole: false,
+    toolHandlers: { hm_ps: () => { started(); return pending; } },
+  });
+  const line = msg => JSON.stringify(msg) + '\n';
+  const ping = id => line(rpc('ping', {}, id));
+  input.write(ping(1) + line(rpc('tools/call', { name: 'hm_ps' }, 2)) + ping(3) + ping(4) + '\r\n  \n');
+  await running;
+  assert.deepEqual(frames.map(frame => frame.id), [1]);
+  input.end(ping(1));
+  release({});
+  await done;
+  assert.deepEqual(frames.map(frame => frame.id), [1, 2, 3, 4, 1]);
+  assert.deepEqual(frames.at(-1).result, {});
+});
+
+test('#1259: enforce the paused input limit within the first chunk', async () => {
+  const input = new PassThrough();
+  let calls = 0;
+  let overflow = false;
+  const done = runStdioMcpServer({
+    input, output: new PassThrough().resume(), allowWrite: true, maxQueuedResponses: 1, guardConsole: false,
+    debugLog: event => { if (event === 'mcp:input-overflow') overflow = true; },
+    toolHandlers: { hm_backup_create: async () => { calls++; return {}; } },
+  });
+  const write = id => v2('tools/call', { name: 'hm_backup_create' }, id);
+  const padded = [4, 5, 6].map(id => rpc('ping', { pad: 'x'.repeat(750000) }, id));
+  input.end([write(1), rpc('ping', {}, 2), rpc('ping', {}, 3), ...padded, write(7)]
+    .map(frame => JSON.stringify(frame) + '\n').join(''));
+  await done;
+  assert.equal(overflow, true);
+  assert.equal(calls, 1);
+});
+
 test('#1259: stop on excess buffered input before dispatching any queued writes', async () => {
   const input = new PassThrough();
   let calls = 0;

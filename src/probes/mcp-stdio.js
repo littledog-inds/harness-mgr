@@ -589,6 +589,10 @@ function runStdioHandshake(ctx) {
       }
     };
 
+    // A strict legacy child can close stdin before its discovery error reaches stdout.
+    const legacyRetry = () => !ctx.legacyOnly && state.phase !== 'tools' && !state.initError && state.initId <= 1
+      ? { retryLegacy: true } : {};
+
     const initialize = () => {
       state.phase = 'init';
       state.initId++;
@@ -600,7 +604,7 @@ function runStdioHandshake(ctx) {
           clientInfo: { name: 'harness-mgr', version: ctx.appVersion },
         },
       })) {
-        finish({ status: 'error', severity: 'error', error: 'Failed to write initialize request to stdin' });
+        finish({ status: 'error', severity: 'error', error: 'Failed to write initialize request to stdin', ...legacyRetry() });
       }
     };
 
@@ -656,8 +660,7 @@ function runStdioHandshake(ctx) {
             ? `exited with code ${code}`
             : 'exited unexpectedly';
         // The grace timer can send initialize before a slow child reads its first line.
-        const retryLegacy = !ctx.legacyOnly && !exitSignal && state.phase !== 'tools' && !state.initError && state.initId <= 1;
-        finish({ status: 'error', severity: 'error', error: `MCP server ${exitDesc} before completing handshake`, ...(retryLegacy ? { retryLegacy } : {}) });
+        finish({ status: 'error', severity: 'error', error: `MCP server ${exitDesc} before completing handshake`, ...(exitSignal ? {} : legacyRetry()) });
       });
 
       if (state.settled || ctx.abortSignal?.aborted) {
