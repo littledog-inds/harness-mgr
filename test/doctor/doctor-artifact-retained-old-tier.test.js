@@ -386,10 +386,10 @@ test('#914: CLI hm doctor --json fixTier and hm doctor --fix --dry-run --json pl
 });
 
 test('#1190: artifact Tier 3 remediation emits valid hm commands (no hm config set)', async () => {
-  const { ARTIFACT_RETENTION, buildArtifactRemediationSteps } = await import('../src/doctor/artifacts.js');
-  const { buildTier3RemediationSteps } = await import('../src/doctor-fixers.js');
-  const { parseCliArgs } = await import('../src/cli/shared.js');
-  const { validateHmCommand } = await import('./helpers/doc-commands.js');
+  const { ARTIFACT_RETENTION, buildArtifactRemediationSteps } = await import('../../src/doctor/artifacts.js');
+  const { buildTier3RemediationSteps } = await import('../../src/doctor-fixers.js');
+  const { parseCliArgs } = await import('../../src/cli/shared.js');
+  const { validateHmCommand } = await import('../helpers/doc-commands.js');
 
   const collectHmCommands = (steps) => {
     const cmds = [];

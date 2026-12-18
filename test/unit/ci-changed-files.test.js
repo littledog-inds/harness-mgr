@@ -426,7 +426,7 @@ test('#834: ci.yml has no top-level paths filter, defines internal changes job, 
     'test/unit/docs-env-vars.test.js',
     'test/unit/docs-freshness.test.js',
     'test/tui/docs-tui-keybindings.test.js',
-    'test/docs-parity-1188.test.js',
+    'test/unit/docs-parity.test.js',
   ]) {
     assert.ok(docsCheckSrc.includes(required), `scripts/docs-check.mjs must include ${required}`);
   }

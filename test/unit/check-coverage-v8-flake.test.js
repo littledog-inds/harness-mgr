@@ -441,7 +441,7 @@ test('#431 force-killed fixture children in the audited tests do not inherit NOD
     ['cli/cli-matrix-sandbox.test.js', [/async \(t\) => \{\n  t\.after\(disableV8CoverageForChildren\(\)\);/]],
     ['cli/cli-matrix-bugs.test.js', [/env: withoutV8Coverage\(\)/]],
     ['cli/cli-term-dumb-sigint.test.js', [/runStreamingCommand\(process\.execPath, \['-e', trapScript\], \{\s*env: withoutV8Coverage\(\)/, /execCapture\(process\.execPath, \['-e', 'setTimeout\(\(\) => \{\}, 15000\);'\], \{\s*env: withoutV8Coverage\(\)/]],
-    ['discover-live-install-qa.test.js', [/env: withoutV8Coverage\(\)/]],
+    ['integration/discover-live-install-qa.test.js', [/env: withoutV8Coverage\(\)/]],
     ['doctor/doctor-live-post-fix.test.js', ['AC1: probeLspServerLive reports redacted errors', 'R3:', 'R6:', 'R21:'].map(
       (title) => new RegExp(`test\\('#1027 ${title}.*\\n  t\\.after\\(disableV8CoverageForChildren\\(\\)\\);`)
     )],
@@ -471,7 +471,7 @@ test('#431 force-killed fixture children in the audited tests do not inherit NOD
   const m373 = fs.readFileSync(path.join(REPO_ROOT, 'test', 'cli/cli-matrix-sandbox.test.js'), 'utf8');
   assert.equal(m373.split('t.after(disableV8CoverageForChildren());').length - 1, 4, 'four cli-matrix-373 tests with force-killed fixture trees');
 
-  const discoverQa = fs.readFileSync(path.join(REPO_ROOT, 'test', 'discover-live-install-qa.test.js'), 'utf8');
+  const discoverQa = fs.readFileSync(path.join(REPO_ROOT, 'test', 'integration/discover-live-install-qa.test.js'), 'utf8');
   assert.equal(discoverQa.split('env: withoutV8Coverage(),').length - 1, 3, 'three discover-live-install-qa force-killed subprocess trees');
 
   // The two sandbox runners build child env from an allowlist that leaves the variable out. Under
