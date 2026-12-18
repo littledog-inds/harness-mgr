@@ -58,6 +58,8 @@ export const DEFAULT_MODULE_FLOORS = Object.freeze({
   'src/backup-restore-worker.js': 75,
   'src/jsonc.js': 85,
   'src/toml-scan.js': 85,
+  'src/parsers/jsonc.js': 85,
+  'src/parsers/toml.js': 85,
   'src/net.js': 80,
   'src/mcp-server.js': 85,
   'src/mcp-server-tools.js': 85,

@@ -47,12 +47,14 @@ export const MUTATION_TARGETS = Object.freeze([
   }),
   Object.freeze({
     id: 'jsonc-parser',
-    file: 'src/jsonc.js',
+    file: 'src/parsers/jsonc.js',
     tests: Object.freeze(['test/toml-jsonc-oracle-649.test.js']),
   }),
   Object.freeze({
     id: 'toml-scan',
-    file: 'src/toml-scan.js',
+    file: 'src/parsers/toml.js',
+    startAnchor: 'export function advanceTomlMultilineState(',
+    endAnchor: 'export function advanceTomlMultilineState(',
     tests: Object.freeze(['test/toml-jsonc-oracle-649.test.js']),
   }),
   Object.freeze({

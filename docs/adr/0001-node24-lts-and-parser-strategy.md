@@ -40,7 +40,7 @@ All fragmented TOML, YAML, JSONC, and frontmatter primitives across 28 `src/` fi
 | --- | --- | --- |
 | **Runtime `dependencies`** | `{}` (zero install-time npm dependencies) | `{}` (zero install-time npm dependencies; parsers bundled into `src/` at build time) |
 | **Build-time `devDependencies`** | None (`0` packages, no `node_modules` required to test or pack) | Requires pinned bundler (`esbuild` / `rollup`) + `smol-toml` + `yaml` (+ optional `jsonc-parser`), lockfile, and Renovate/supply-chain tracking |
-| **Code Size & Tarball Delta** | **62.1 KiB raw / 15.7 KiB gzipped** (~0 KiB net delta after removing 2,201 duplicated lines across 28 files; 0.5% of the 2.91 MiB tarball) | **~160–180 KiB minified / ~47–52 KiB gzipped** (~350–450 KiB readable unminified), **plus** existing surgical TOML line/comment rewriters must remain (~30 KiB) because `smol-toml` is parser/serializer-only without a comment-preserving CST (+35–45 KiB gzipped net delta) |
+| **Code Size & Tarball Delta** | **62.1 KiB raw / 15.7 KiB gzipped** (~0 KiB net delta after removing 2,201 duplicated lines across 28 files; 0.5% of the 2.91 MiB tarball) | **~160-180 KiB minified / ~47-52 KiB gzipped** (~350-450 KiB readable unminified), **plus** existing surgical TOML line/comment rewriters must remain (~30 KiB) because `smol-toml` is parser/serializer-only without a comment-preserving CST (+35-45 KiB gzipped net delta) |
 | **Auditability** | 100% readable, JSDoc-typed ESM checked directly by `npm run lint` (`oxlint`, `codeql-patterns`, `gitleaks`, `size-ratchet`) and `npm run typecheck` (`tsc --checkJs`). Every PR diff is line-reviewable with zero generated-bundle noise. | Vendored/bundled third-party code degrades PR diff auditability, requires `.size-ratchet.json` and `jsconfig.typecheck.json` exemptions, and requires a deterministic CI bundle-freshness check to prevent stale or tampered checked-in bundles. |
 | **Correctness (Read)** | Covers all AI harness config idioms (Codex `config.toml`, Hermes `config.yaml`, OpenCode `.jsonc`, Cursor `.mdc`, Claude/Copilot/SKILL.md frontmatter). Differential-tested against Python `tomllib` (`test/toml-jsonc-oracle-649.test.js`). Fails closed on unsupported layouts (e.g., YAML anchors/merge keys, inline TOML tables on write) rather than corrupting files. | Full TOML 1.0 (`smol-toml`) and YAML 1.2 (`yaml`) spec compliance out of the box, including exotic YAML constructs (anchors, aliases, multi-document streams, complex flow mappings). |
 | **Correctness (Comment-Preserving Write)** | Purpose-built span/line editors (`parseJsoncWithSpans`, `advisor-toml.js`, `mcp-windows-toml.js`, `statusline/native.js`, `lazy-load-toggles.js`) preserve comments, EOLs, BOMs, and untouched sections with fail-closed validation. | `yaml` (`parseDocument`) provides a full comment-preserving CST for YAML edits; **`smol-toml` does not**, so surgical TOML rewriters still require custom line/multiline scanning. |
@@ -48,7 +48,7 @@ All fragmented TOML, YAML, JSONC, and frontmatter primitives across 28 `src/` fi
 
 ### Choice and Re-evaluation Triggers
 
-**Chosen:** **Option A — retain the unified zero-dependency internal `src/parsers/*` layer for `v3.0.0`**, backed by:
+**Chosen:** **Option A - retain the unified zero-dependency internal `src/parsers/*` layer for `v3.0.0`**, backed by:
 - Single-source enforcement in unit tests (`test/toml-jsonc-oracle-649.test.js` and `test/parsers-unified-300.test.js`).
 - Differential oracle testing against Python stdlib `tomllib` on randomized valid/edge-case documents.
 - Strict fail-closed behavior whenever a mutating operation encounters syntax outside the supported subset (e.g., `UNSUPPORTED_LAYOUT` / advise-only fallback).
@@ -82,9 +82,9 @@ Execute these items on the `v3.0.0` cutover PR (do **not** flip `engines.node` o
 
 #### 3. Retire Node 20 / Node 22 Workarounds
 - [ ] **`scripts/check-coverage.mjs` & `scripts/lib/v8-coverage-env.mjs` (`#431`):**
-  - Remove the Node 20 spec-reporter fallback and Node 20.0–20.12 flat coverage table parser (Node 24+ ships built-in `lcov` reporter and tree-indented output).
+  - Remove the Node 20 spec-reporter fallback and Node 20.0-20.12 flat coverage table parser (Node 24+ ships built-in `lcov` reporter and tree-indented output).
   - Remove the Node 20/22 Windows `SyntaxError: Unexpected end of JSON input` V8 coverage retry branch while keeping the Node 24 empty-coverage-file guard (`#809`) and `NODE_V8_COVERAGE: ''` stripping in force-killed fixture subprocesses until verified unnecessary on Windows Node 24/26.
-- [ ] **`scripts/lib/test-concurrency.mjs`:** Remove the Node 20.0–20.9 `--test-concurrency` version gate (unconditionally supported on Node `>=24.0.0`).
+- [ ] **`scripts/lib/test-concurrency.mjs`:** Remove the Node 20.0-20.9 `--test-concurrency` version gate (unconditionally supported on Node `>=24.0.0`).
 - [ ] **`src/dirent-kind.js` (`#1166`):** Verify Windows directory-junction `Dirent.isSymbolicLink()` / `isDirectory()` behavior on Node 24/26; keep `lstat` fallback only if Windows junction edge cases still reproduce on Node 24.
 - [ ] **`src/net.js` (`combineAbortSignals`):** Replace manual Node 20.0 composite-signal wiring with native `AbortSignal.any()`.
 
