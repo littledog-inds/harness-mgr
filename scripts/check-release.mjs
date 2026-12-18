@@ -59,6 +59,7 @@ export const REQUIRED_PACK_FILES = Object.freeze([
   'package.json',
   'bin/hm.js',
   'catalog/registry.json',
+  'skills/hm/SKILL.md',
   'man/hm.1',
   'README.md',
   'LICENSE',
@@ -186,7 +187,7 @@ export function parseTopChangelogRelease(changelogText) {
 }
 
 const COMMONMARK_PUNCT_ESCAPE_RE = /\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])/g;
-const ALLOWED_PACK_ROOT_FILES = new Set(['package.json', 'README.md', 'PRIVACY.md', 'LICENSE', 'CHANGELOG.md']);
+const ALLOWED_PACK_FILES = new Set([...REQUIRED_PACK_FILES, 'PRIVACY.md']);
 const ALLOWED_PACK_RUNTIME_RE = /^(?:bin\/[^/]+\.(?:m?js)|src\/(?:[^/]+\/)*[^/]+\.(?:m?js))$/;
 const ALLOWED_PACK_CATALOG_RE = /^catalog\/[^/]+\.json$/;
 const ALLOWED_PACK_MAN_RE = /^man\/[a-z0-9._-]+\.[1-9]$/;
@@ -907,7 +908,7 @@ export function checkNpmPackAllowlist(filePaths, options = {}) {
 
     // Strict allowlist: reject any unexpected/unlisted file (e.g. extensionless keys or packaging templates)
     const isAllowed =
-      ALLOWED_PACK_ROOT_FILES.has(file) ||
+      ALLOWED_PACK_FILES.has(file) ||
       ALLOWED_PACK_RUNTIME_RE.test(file) ||
       ALLOWED_PACK_CATALOG_RE.test(file) ||
       ALLOWED_PACK_MAN_RE.test(file) ||

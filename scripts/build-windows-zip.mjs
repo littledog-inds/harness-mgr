@@ -484,17 +484,15 @@ export function collectPortableRepoFiles(repoRoot = REPO_ROOT) {
   const collected = new Set(runtimeInventory.files);
 
   const collectShallowFiles = (dirName, matcher) => {
-    const absDir = path.join(absRoot, dirName);
-    let dirLstat;
-    try {
-      dirLstat = fs.lstatSync(absDir);
-    } catch {
-      return;
+    let absDir = absRoot;
+    for (const part of dirName.split('/')) {
+      absDir = path.join(absDir, part);
+      const stat = fs.lstatSync(absDir, { throwIfNoEntry: false });
+      if (stat?.isSymbolicLink()) {
+        throw new Error(`Portable zip refuses symlinked directory "${path.relative(absRoot, absDir)}".`);
+      }
+      if (!stat?.isDirectory()) return;
     }
-    if (dirLstat.isSymbolicLink()) {
-      throw new Error(`Portable zip refuses symlinked directory "${dirName}".`);
-    }
-    if (!dirLstat.isDirectory()) return;
     for (const entry of fs.readdirSync(absDir, { withFileTypes: true })) {
       const rel = `${dirName}/${entry.name}`;
       if (entry.isSymbolicLink()) {
@@ -507,6 +505,7 @@ export function collectPortableRepoFiles(repoRoot = REPO_ROOT) {
   };
 
   collectShallowFiles('catalog', /^[^/]+\.json$/);
+  collectShallowFiles('skills/hm', /^SKILL\.md$/);
   collectShallowFiles('man', /^[a-z0-9._-]+\.[1-9]$/);
 
   for (const rootFile of PORTABLE_ROOT_FILES) {

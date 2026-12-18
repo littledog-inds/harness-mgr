@@ -467,6 +467,7 @@ test('#250: checkNpmPackAllowlist requires core files and blocks leaked dev/secr
     'bin/hm.js',
     'src/platform.js',
     'catalog/registry.json',
+    'skills/hm/SKILL.md',
     'man/hm.1',
     'README.md',
     'LICENSE',
@@ -478,6 +479,9 @@ test('#250: checkNpmPackAllowlist requires core files and blocks leaked dev/secr
   const missingBin = checkNpmPackAllowlist(validFiles.filter((f) => f !== 'bin/hm.js'));
   assert.equal(missingBin.ok, false);
   assert.ok(missingBin.errors.some((e) => e.includes('bin/hm.js')));
+
+  const missingSkill = checkNpmPackAllowlist(validFiles.filter((f) => f !== 'skills/hm/SKILL.md'));
+  assert.deepEqual(missingSkill.errors, ['npm pack: missing required file "skills/hm/SKILL.md"']);
 
   // Missing lazily loaded runtime module under src/ is caught when expectedRuntimeFiles is supplied
   const runtimeMods = collectRuntimeModulePaths(REPO_ROOT);
@@ -524,6 +528,8 @@ test('#250: checkNpmPackAllowlist requires core files and blocks leaked dev/secr
     'src/SOUL.md',
     'src/.claude/settings.json',
     'src/.agents/skills/private/SKILL.md',
+    'skills/private/SKILL.md',
+    'skills/hm/notes.md',
     'src/id_ed25519',
     'packaging/winget/README.md',
   ]) {

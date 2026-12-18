@@ -23,7 +23,7 @@
     "bin",
     "src",
     "catalog",
-    "skills",
+    "skills/hm/SKILL.md",
     "man",
     "types",
     "README.md",
