@@ -1,5 +1,5 @@
 // TUI action controller: doctor-batch (#687)
-// Handles Doctor multi-select (`Space`, `a`, `g`), grouped single-backup batch execution (`f`),
+// Handles Doctor multi-select (`Space`, `S`/`Ctrl+A`, `g`), grouped single-backup batch execution (`f`),
 // and work-safe offline diagnostic bundle export (`E`).
 
 import { setNavigationStatus } from '../navigation-status.js';
@@ -295,7 +295,7 @@ function buildDoctorBatchConfirmLines(planned) {
  * @param {{ state: any, runtime: any, services: any, core: any, actions: Record<string, any> }} ctx
  */
 export function createDoctorBatchActions(ctx) {
-  const { state, core, actions } = ctx;
+  const { state, core } = ctx;
   const { setNotice, getActiveItem, render, resetTabSelection } = core;
 
   function toggleDoctorBatchSelectCurrent() {
@@ -322,21 +322,8 @@ export function createDoctorBatchActions(ctx) {
   }
 
   function toggleDoctorBatchSelectAllFixable() {
-    const cur = getActiveItem('doctor');
-    const inBatch = countDoctorBatchSelected(state) > 0;
-    // Preserve `[a] ask agent` on a manual-guided item when not already in batch-selection mode,
-    // matching the footer verb (`a ask agent`) and #280 Tier-3 handoff UX.
-    if (!inBatch && cur && cur.fixTier === FIX_TIERS.MANUAL_GUIDED && typeof actions.askAgentForDoctorItem === 'function') {
-      actions.askAgentForDoctorItem(cur);
-      return true;
-    }
-    const visible = getDoctorDisplayItems(state);
-    const res = toggleDoctorSelectAllFixable(state, visible);
+    const res = toggleDoctorSelectAllFixable(state, getDoctorDisplayItems(state));
     if (res.fixableCount === 0) {
-      if (cur && typeof actions.askAgentForDoctorItem === 'function') {
-        actions.askAgentForDoctorItem(cur);
-        return true;
-      }
       setNotice('info', 'No fixable Doctor items available to select');
       render();
       return false;

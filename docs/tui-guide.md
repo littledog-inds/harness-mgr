@@ -22,7 +22,7 @@ Run `hm` with no arguments to open the interactive terminal UI. Startup renders 
 
 ## Simple View vs Full View
 
-`hm` starts in Simple View by default: two tabs (`Installed` and `Discover`), a quiet header, a `U update all (N)` footer hint on `Installed` when updates are available, and a centered Detail Popup (`Space` or `I`). The header shows only alerts you can act on: `N updates`, a clickable Doctor finding badge (press `3` or click it to open `Doctor`), and `REMOTE` while remote control is on. When nothing needs attention it shows one subtle `✓ healthy` mark.
+`hm` starts in Simple View by default: two tabs (`Installed` and `Discover`), a quiet header, a `U update all (N)` footer hint on `Installed` when updates are available, and a centered Detail Popup (`I`, or `Space` outside Doctor). The header shows only alerts you can act on: `N updates`, a clickable Doctor finding badge (press `3` or click it to open `Doctor`), and `REMOTE` while remote control is on. When nothing needs attention it shows one subtle `✓ healthy` mark.
 
 The footer shows at most five hints on every tab: `Enter actions`, one verb for the selected row (such as `u update`, `U update all (N)`, `i install`, `f fix`, or the active batch verb), `/ filter`, `: commands`, and `q quit`. Every other key still works. `?` Help and the `:` Command Palette list them, and each palette entry shows its key.
 
@@ -48,7 +48,7 @@ On a narrow terminal (down to 60x18) the tab strip drops icons, then counts, the
 - Command Palette (`:` or `Ctrl+P`) searches and invokes any tab, action, or hidden view from the keyboard, including **Capture Redacted Repro Bundle** (prompts with redaction/safety guarantees and writes a single-file `.hm-repro.json` bundle asynchronously with `0600` permissions without blocking rendering).
 - Preferences (`P` or `,`) groups settings into `View & Chrome`, `Tabs`, `Appearance` (`Color Theme`, `No-Color Mode`, `Icon Set`, `Reduced Motion`, `Mouse Support`, `Taskbar Progress`), `Updates & Harnesses`, and `Catalog & Advanced` (including `Network Timeout`), shows active CLI/env session-override badges, and applies changes live.
 - Settings Advisor (`W`) walks through versioned recommended settings for `hm` and detected AI harnesses (`hm setup`), showing secret-redacted diff previews and creating a restorable backup before applying external harness config edits (or showing `advise-only` instructions when a format cannot be safely patched).
-- Detail Popup (`Space` or `I`) shows full details for the selected row (`c` copies redacted details), and Action Palette (`Enter` or double-click) shows up to three item actions plus `More options ▸`. Press `m` or `→` to open the submenu (or select the `More options ▸` row and press `Enter`); it groups secondary item actions under `Item` (destructive ones such as `Uninstall` last) and tab-wide actions (Backups, Report issue, Doctor report) under `Tab`. `Esc` or `←` returns to the main list.
+- Detail Popup (`I`, or `Space` outside Doctor) shows full details for the selected row (`c` copies redacted details), and Action Palette (`Enter` or double-click) shows up to three item actions plus `More options ▸`. Press `m` or `→` to open the submenu (or select the `More options ▸` row and press `Enter`); it groups secondary item actions under `Item` (destructive ones such as `Uninstall` last) and tab-wide actions (Backups, Report issue, Doctor report) under `Tab`. `Esc` or `←` returns to the main list.
 - Streaming Output Modal displays live output for updates, installs, and repairs without clearing lines on spinner resets, finishes with an outcome banner (including version deltas), shows an outcome toast, and records the outcome in Activity & Notices (`N`) (`x` or `Ctrl+C` cancels the process tree; `G` toggles `[FOLLOW]`/`[PAUSED]`; `c` copies up to 600 redacted lines; `a` launches an installed coding agent in an isolated troubleshooting scratch workspace with up to 400 redacted output lines and a live `hm` MCP return bridge, in a side-by-side split when `hm` runs inside `rex`, `tmux`, or `herdr`).
 - Theme Selector (`t`) previews 17 built-in dark, light, and ANSI-16 themes plus custom JSON themes tagged `[custom]`.
 - Live Processes & Memory (`M`) lists running AI CLIs, companion desktop apps, macOS `.app` Helper RAM, and WSL2 memory usage. When `rex`, `tmux`, or `herdr` is active it also lists the live agent panes ordered by urgency (`blocked`, `error`, `done`, `working`, `idle`, then panes with no status) with a `N waiting` count when any pane is blocked: `Tab` or `[` / `]` selects a pane, `b` jumps to the first blocked pane, `f` jumps to the selected pane, and `p` peeks at its redacted output.
@@ -68,9 +68,9 @@ On a narrow terminal (down to 60x18) the tab strip drops icons, then counts, the
 | `←` / `→`, `1`..`4`, `Tab` | Switch tabs (`Installed`, `Discover`, `Doctor`, `Ecosystem`) |
 | `↑` / `↓`, `j` / `k`, `PgUp` / `PgDn`, `Home` / `End` | Move row selection or scroll active modal |
 | `[` / `]` | Scroll the split Inspector pane up or down |
-| `g` / `s` / `/` | Cycle category filter pills / cycle sort order / live text search |
+| `g` / `s` / `/` | Cycle category filter pills (on Doctor, `g` opens the fix group menu) / cycle sort order / live text search |
 | `Enter` | Open contextual Action Palette |
-| `Space` / `I` | Open centered Detail Popup (`c` copies redacted details) |
+| `Space` / `I` | Open centered Detail Popup (use `I` on Doctor, `c` copies redacted details) |
 | `:` / `Ctrl+P` / `Ctrl+K` | Open global Command Palette |
 | `P` / `,` | Open Preferences modal |
 | `W` | Open Settings Advisor (`hm setup`; opens newly introduced recommendations when an upgrade notice is active) |
@@ -102,14 +102,16 @@ On a narrow terminal (down to 60x18) the tab strip drops icons, then counts, the
 | `Installed` (`WSL` pill) | `w` / `S` | Wake and scan WSL distro / stop running distro or shut down WSL2 |
 | `Discover` | `i` / `o` / `f` / `F` / `c` / `C` / `H` / `L` | Install selected or batched vetted items / open homepage / cycle feed filter (`f`) / toggle feed subscriptions (`F`) / cycle sub-category (`c` forward, `C` backward) / hide installed / cycle category cap (`10` -> `20` -> `All`). An item with missing toolchain prerequisites opens one numbered install plan; `Enter` installs every step in order. The Inspector `Requires:` row shows each prerequisite as installed or missing |
 | `Doctor` | `f` / `F` / `o` | Fix selected issue (or batch-selected fixes under 1 backup) / run all Tier 1 safe-auto fixes / open file or native doctor |
-| `Doctor` | `Space` / `a` / `g` | Toggle batch selection on item / select all fixable (or Ask Agent when none fixable) / pick fix group (`Tier 1 Safe`, `MCP`, `Skills`, `PATH`, `Hooks`, `LSP`) |
+| `Doctor` | `a` | Ask Agent about the selected finding at any tier, even with a batch selected |
+| `Doctor` | `S` (Shift+S) or `Ctrl+A` | Select all visible fixable findings, or clear them if all are selected |
+| `Doctor` | `Space` / `g` | Toggle selection on one fixable finding / pick fix group (`Tier 1 Safe`, `MCP`, `Skills`, `PATH`, `Hooks`, `LSP`) |
 | `Doctor` | `v` | Preview the redacted file and remediation steps for a `[manual]` finding |
 | `Doctor` | `d` / `D` / `O` / `C` | Remove selected duplicate / all duplicates / clean `.old` backups / purge all including `.broken-*` |
 | `Doctor` | `i` / `x` / `p` | Jump to Discover install (missing MCP, LSP, or toolchain) / open Dedupe Picker or shadowed `hm` fix / add off-`PATH` dir to `PATH` |
 | `Doctor` | `B` / `c` / `E` / `K` / `A` | Run batch native doctors / copy redacted Markdown report / export work-safe offline bundle / prune bloated cache / audit past Doctor fixes |
 | `Ecosystem` | `G` / `H` / `b` | Toggle grouped MCP sync matrix / hide unconfigured entries / cycle harness pivot |
-| `Ecosystem` (Shell Profiles) | `d` / `H` / `r` | Diff the selected profile against its latest backup / open its Time Machine history / restore it from the latest backup (`r` refreshes when no backup exists) |
-| `Ecosystem` | `o` / `p` / `i` / `d` / `f` | Open config or skill directory / add off-`PATH` LSP dir to `PATH` / jump to Discover install / remove duplicate skill / resolve skill drift |
+| `Ecosystem` (Shell Profiles) | `d` / `h` / `u` | Diff the selected profile against its latest backup / open its Time Machine history / request a restore if a backup exists. `r` always refreshes |
+| `Ecosystem` | `o` / `p` / `i` / `f` | Open config or skill directory / add off-`PATH` LSP dir to `PATH` / jump to Discover install / resolve skill drift. To remove an eligible skill copy, press `Enter`, select the removal action under More options and check the confirmation prompt |
 | Resolve Skill Drift | `l` / `c` / `d` / `k` / `Esc` | Link the stale copy to the canonical skill (POSIX symlink or Windows directory junction) / copy the canonical files over it / view the diff / keep the copies separate (pins the override in `pinnedSkillOverrides`) / cancel. Opens with `f` on a `skill-override` finding in Doctor or a customized skill in Ecosystem |
 | Output modal | `x` / `Ctrl+C` / `G` / `c` / `a` | Cancel command / toggle log follow / copy redacted output / hand off to AI agent |
 | Processes modal (`M`) | `Tab` / `[` / `]` / `b` / `f` / `p` | Select next or previous live agent pane / jump to first blocked pane / jump to selected pane / peek at its redacted output |

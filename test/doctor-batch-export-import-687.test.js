@@ -747,9 +747,9 @@ test('#687 CLI: hm doctor --all --json, --fix --batch --group, export -> doctor 
   }
 });
 
-// 7. TUI tests: Space toggle, a select-all fixable, g group picker, f single-backup batch, E export
+// 7. TUI tests: Space toggle, S select-all fixable, g group picker, f single-backup batch, E export
 
-test('#687 TUI: Doctor tab Space/a/g multi-select, f single-confirmation single-backup batch fix, and E work-safe offline export', async () => {
+test('#687 TUI: Doctor tab Space/S/g multi-select, f single-confirmation single-backup batch fix, and E work-safe offline export', async () => {
   const tmp = makeTempDir('hm-687-tui-');
   try {
     const hookA = path.join(tmp, 'tui-hook-a.sh');
@@ -809,8 +809,8 @@ test('#687 TUI: Doctor tab Space/a/g multi-select, f single-confirmation single-
     assert.match(panelPlain, /\[1 sel\]/);
     assert.deepEqual(getFooterPrimaryVerb(state, 'doctor', 1), ['f', 'fix selected (1)']);
 
-    // `a` selects all fixable items (skips manual-guided config-secret)
-    assert.equal(await handleDoctorTabKeypress(ctx, 'a', { name: 'a' }), true);
+    // `S` selects all fixable items (skips manual-guided config-secret)
+    assert.equal(await handleDoctorTabKeypress(ctx, 'S', { name: 's', shift: true }), true);
     assert.equal(countDoctorBatchSelected(state), 2);
     assert.deepEqual(getSelectedDoctorBatchItems(state).map((i) => i.key).sort(), ['hook-crlf:a', 'hook-crlf:b']);
 

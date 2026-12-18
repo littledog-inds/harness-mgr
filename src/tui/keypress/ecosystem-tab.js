@@ -15,7 +15,7 @@ import { resolveResolvablePathDir } from '../state.js';
 export async function handleEcosystemTabKeypress(ctx, str, _key) {
   const { state, core, actions, actionMenu } = ctx;
   const { resetTabSelection, getActiveItem, render } = core;
-  const { confirmAddDirToPath, jumpToDiscoverForInstall, confirmRemoveSkillCopy } = actions;
+  const { confirmAddDirToPath, jumpToDiscoverForInstall } = actions;
   const { openEcosystemItemTarget } = actionMenu;
   const item = getActiveItem('ecosystem');
   if (item?.kind === 'shell') {
@@ -23,7 +23,11 @@ export async function handleEcosystemTabKeypress(ctx, str, _key) {
       await actions.shellProfileDiff(item);
       return true;
     }
-    if (str === 'H') {
+    if (str === 'u' && item.shell?.drift?.snapshotId) {
+      actions.shellProfileRestore(item);
+      return true;
+    }
+    if (str === 'h') {
       actions.shellProfileHistory(item);
       return true;
     }
@@ -100,15 +104,6 @@ export async function handleEcosystemTabKeypress(ctx, str, _key) {
   }
   if (str === 'f' && item?.kind === 'skill' && item.skill && resolveSkillDuplicateStatus(item) === 'override') {
     actions.openSkillDriftModal(item);
-    return true;
-  }
-  if (str === 'd' && item?.kind === 'skill') {
-    const sk = item.skill || {};
-    const allPaths = Array.isArray(sk.paths) && sk.paths.length ? sk.paths : item.path ? [item.path] : [];
-    const targetPath = allPaths.length > 1 ? allPaths[1] : allPaths[0];
-    if (targetPath) {
-      confirmRemoveSkillCopy(targetPath, item);
-    }
     return true;
   }
   return false;

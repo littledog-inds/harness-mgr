@@ -1,0 +1,143 @@
+// Check the actual key predicates, including branches hidden by earlier returns (#1279).
+// A Set of final keys alone would lose the second binding.
+import fs from 'node:fs';
+import { PATH_SHADOW_OPTIONS } from '../../src/tui/path-shadow.js';
+import { SKILL_DRIFT_OPTIONS } from '../../src/tui/skill-drift.js';
+
+const tui = new URL('../../src/tui/', import.meta.url);
+const read = (file) => fs.readFileSync(new URL(file, tui), 'utf8').replaceAll('\r\n', '\n');
+
+// Controllers that delegate to helpers, and mutually exclusive input modes.
+const delegates = {
+  doctor: ['handleDoctorBatchKeys'],
+  bugReport: ['handleDoctorFixReportNav'],
+  settings: ['handleSettingsModalKey', 'handleMainKey', 'handleActionRowKey'],
+  advisor: ['handleAdvisorModalKey'],
+  welcome: ['handleWelcomeModalKey'],
+  palette: ['handleCommandPaletteKey'],
+};
+const modes = {
+  filter: 'handleFilterInputKeypress',
+  'bugReport/errors': 'handleErrorInboxKeypress',
+  'backup/prompt': 'handleBackupPromptKeypress',
+  'backup/history': 'handleHistoryPaneKey',
+  'backup/files': 'handleFilesPaneKey',
+  'backup/diff': 'handleDiffPaneKey',
+  'settings/search': 'handleSearchModeKey',
+  'settings/edit': 'handleEditUrlKey',
+  'settings/pins': 'handlePinPickerKey',
+  'settings/ignore': 'handleIgnorePickerKey',
+  'settings/reset': 'handleConfirmResetKey',
+  'settings/clear': 'handleConfirmClearDataKey',
+};
+
+// Multiple sites for ONE command (e.g. fix selected, with different implementations
+// per finding). Match the exact number of predicates. A new branch must fail even
+// on these keys. Counts are local to the handler, never shared with global keys.
+const variants = {
+  handleGlobalShortcutKeypress: { escape: 4 }, // dismiss the top pending UI state
+  handleInstalledTabKeypress: { u: 2 }, // update WSL or local
+  handleDoctorTabKeypress: { f: 6, x: 2 }, // fix, deduplicate
+  handleAboutModalKeypress: { enter: 2 }, // focused link or default
+  handleActionMenuModalKeypress: { escape: 2, left: 2, right: 2 }, // More submenu
+  handleConfirmModalKeypress: { up: 2, down: 2, j: 2, k: 2, enter: 2, space: 2 }, // scrollable vs short, selected button
+  handleBugReportModalKeypress: { escape: 2, enter: 2 }, // edit vs preview
+  handleRunModalKeypress: { escape: 2 }, // running vs done
+  handleCompareModalKeypress: { j: 3, k: 3, up: 3, down: 3, enter: 2, r: 3, backspace: 2, e: 2, a: 2, home: 2, pageup: 2, pagedown: 2 },
+  handleConfirmResetKey: { enter: 2, space: 2 },
+  handleConfirmClearDataKey: { enter: 2, space: 2 },
+  handleMainKey: { up: 2, down: 2, j: 2, k: 2, home: 2, end: 2, enter: 13, space: 13, right: 9, left: 5 },
+  handleAdvisorModalKey: { enter: 3, a: 2, b: 2, backspace: 2, left: 2, y: 2 },
+  handleWelcomeModalKey: { up: 2, down: 2, j: 2, k: 2, left: 2, right: 2, h: 2, l: 2, '[': 2, ']': 2 },
+};
+
+function predicates(body) {
+  const found = new Map();
+  const add = (key) => found.set(key, (found.get(key) || 0) + 1);
+  // Join continued comparisons (notably Ctrl chords) before extracting the keys.
+  const lines = body.replace(/(?:&&|\|\|)[ \t]*\n[ \t]*/g, (op) => op.trim() + ' ').split('\n');
+  for (const [index, line] of lines.entries()) {
+    const code = line.trim();
+    if (code.startsWith('//') || code.startsWith('*')) continue;
+    // Re-reading the triggering key to choose a direction, label or option inside a branch.
+    if (/^const (nextIdx|delta|includeDirs|targets?) = /.test(code) || (lines[index - 1]?.trim() === 'const okMsg =' && code.startsWith('str '))) continue;
+    for (const [, key] of code.matchAll(/(?:\bstr\s*===?\s*|\bcase\s+)['"`]([^'"\\])['"`]/g)) {
+      if (key === ' ' && code.includes("'space'")) continue;
+      add(key === ' ' ? 'space' : key);
+    }
+    for (const [, key] of code.matchAll(/(?:\b(?:_?key|k)\??\.|(?<![.\w]))name\s*===?\s*['"](\w+)['"]/g)) {
+      if (key.length === 1 && /\b(?:_?key|k)\??\.ctrl/.test(code)) add('Ctrl+' + key.toUpperCase());
+      else add(key === 'return' ? 'enter' : key);
+    }
+    for (const [, key] of code.matchAll(/\bis(Up|Down|Left|Right|Enter|Backspace|Escape|Space)Key\(/g)) add(key.toLowerCase());
+    if (code.includes('/^[1-9]$/.test(str)')) for (const digit of '123456789') add(digit);
+    if (code.includes("str >= '1' && str <= '5'")) for (const digit of '12345') add(digit);
+    if (code.includes("['1', '2', '3'].indexOf(str")) for (const digit of '123') add(digit);
+  }
+  return found;
+}
+
+export function checkShortcutUniqueness(readSource = read) {
+  const handlers = new Map();
+  const violations = [];
+  const report = (message) => violations.push({ rule: 'shortcut-uniqueness', message: 'docs/tui-style-guide.md §7: ' + message });
+  const files = fs.readdirSync(new URL('keypress/', tui), { withFileTypes: true })
+    .filter((entry) => entry.isFile() && entry.name.endsWith('.js')).map((entry) => 'keypress/' + entry.name);
+  for (const file of [...files, 'settings.js', 'advisor.js', 'welcome.js', 'palette.js']) {
+    const source = readSource(file);
+    for (const [, name, body] of source.matchAll(/^(?:export )?(?:async )?function (handle\w+)\([^\n]*\{\n([\s\S]*?)^}/gm)) {
+      handlers.set(name, body);
+    }
+  }
+  const scopes = new Map();
+  const covered = new Set(['handleLifecycleKeypress']);
+  for (const [, id, handler] of readSource('keypress.js').matchAll(/\[['"](\w+)['"],\s*(handle\w+Keypress)\]/g)) {
+    if (scopes.has(id)) report(`duplicate shortcut scope ${id}`);
+    scopes.set(id, [handler, ...(delegates[id] || [])]);
+  }
+  for (const [id, handler] of Object.entries(modes)) scopes.set(id, [handler]);
+
+  for (const [id, names] of scopes) {
+    const owners = new Map();
+    const bind = (key, command) => {
+      const prior = owners.get(key);
+      if (prior && prior !== command) report(`${id}: duplicate shortcut [${key}] in ${prior} and ${command}`);
+      owners.set(key, command);
+    };
+    if (names[0].endsWith('TabKeypress')) {
+      names.unshift('handleGlobalShortcutKeypress', 'handleNavigationKeypress', 'handleViewKeypress');
+      for (const key of ['Ctrl+C', 'Ctrl+Z', 'f6']) bind(key, 'input');
+    }
+    if (id.startsWith('backup') && id !== 'backup/prompt') {
+      names.push('handleSharedTimeMachineKey');
+      if (id !== 'backup') for (const key of ['escape', 'q']) bind(key, 'close backup');
+    }
+    const options = id === 'pathShadow' ? PATH_SHADOW_OPTIONS : id === 'skillDrift' ? SKILL_DRIFT_OPTIONS : [];
+    for (const { key, id: action } of options) if (key !== 'Esc') bind(key, action);
+    for (const name of names) {
+      covered.add(name);
+      const body = handlers.get(name);
+      if (!body) { report(`${id}: missing shortcut handler ${name}`); continue; }
+      const keys = predicates(body);
+      for (const [key, expected] of Object.entries(variants[name] || {})) {
+        if ((keys.get(key) || 0) < expected) report(`${id}: stale [${key}] shortcut variants in ${name}`);
+      }
+      for (const [key, count] of keys) {
+        if (count > 1 && variants[name]?.[key] !== count) report(`${id}: duplicate shortcut [${key}] (${count} sites in ${name})`);
+        if (name === 'handleGlobalShortcutKeypress' && key === 'space' && id === 'doctor' && body.includes("getTabId(state.tab, state) !== 'doctor'")) continue;
+        if (name === 'handleViewKeypress') {
+          if (key === 'g' && id === 'doctor' && body.includes("str === 'g' && getTabId(state.tab, state) !== 'doctor'")) continue;
+          if (key === 'e' && id !== 'ecosystem' && body.includes("str === 'e' && getTabId(state.tab, state) === 'ecosystem'")) continue;
+        }
+        // Both selected and batch fixes use f. Settings row types share activate/reset.
+        if (name === 'handleDoctorBatchKeys' && key === 'f') bind(key, 'handleDoctorTabKeypress');
+        else if (name === 'handleActionRowKey' && ['r', 'enter', 'space', 'right'].includes(key)) bind(key, 'handleMainKey');
+        else bind(key, name);
+      }
+    }
+  }
+  for (const [name, body] of handlers) {
+    if (!covered.has(name) && predicates(body).size) report(`missing shortcut scope for ${name}`);
+  }
+  return violations;
+}

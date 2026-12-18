@@ -18,6 +18,7 @@ import { writeFileAtomic } from '../src/fs-safe.js';
 import { startIsolatedSession } from '../src/remote/soak-session.js';
 import { redactSmokeText } from './lib/smoke-remote-core.mjs';
 import { checkFooterParity, checkFocusScrollRestoration, compareUxMetrics } from './lib/ux-invariants.mjs';
+import { checkShortcutUniqueness } from './lib/ux-shortcuts.mjs';
 import { UX_SURFACES, scanTuiModalCoverage } from './lib/ux-surfaces.mjs';
 import { runGallery, sandboxEnv } from './ux-gallery.mjs';
 
@@ -261,6 +262,7 @@ export async function runUxCheck(opts = {}) {
     };
 
     const styleViolations = [
+      ...checkShortcutUniqueness(),
       ...checkFooterParity(manifest.frames),
       ...manifest.frames.flatMap((f) => f.violations.map((v) => ({ ...v, message: `${f.id}: ${v.message}` }))),
     ];

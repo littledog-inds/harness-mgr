@@ -3,7 +3,7 @@ import { buildModalFooter, computeScrollWindow } from './primitives.js';
 // Zero runtime dependencies, 100% pure rendering, NO_COLOR-safe, strict tui-design text-field input rules.
 
 import { IS_WIN } from '../platform.js';
-import { buildShortcutPaletteItems } from './palette-shortcuts.js';
+import { buildShortcutPaletteItems, resolvePaletteTabId } from './palette-shortcuts.js';
 import { DEFAULT_CONFIG, resolveEffectiveUi } from '../config.js';
 import {
   c,
@@ -451,7 +451,7 @@ export function buildCommandPaletteItems(state = {}, actions = {}) {
     },
     { id: 'view:settings', category: 'Views', label: 'Open Preferences', hint: 'P', keywords: ['preferences', 'settings', 'config', 'options', 'modal', 'comma', 'prefs', 'p'], run: () => act.openSettings?.() },
     { id: 'view:advisor', category: 'Views', label: 'Open Settings Advisor (Guided Setup)', hint: 'W', keywords: ['advisor', 'setup', 'recommended', 'guided', 'walkthrough', 'wizard', 'w'], run: () => act.openAdvisor?.() },
-    { id: 'view:inspect-details', category: 'Views', label: 'Inspect Selected Item Details', hint: 'Space', keywords: ['detail', 'details', 'inspect', 'inspector', 'popup', 'info', 'space', 'i'], run: () => act.openDetailPopup?.() },
+    { id: 'view:inspect-details', category: 'Views', label: 'Inspect Selected Item Details', hint: resolvePaletteTabId(s, visibleTabIds) === 'doctor' ? 'I' : 'Space', keywords: ['detail', 'details', 'inspect', 'inspector', 'popup', 'info', 'space', 'i'], run: () => act.openDetailPopup?.() },
     { id: 'view:welcome', category: 'Views', label: "Show Welcome & What's New", hint: 'welcome', keywords: ['welcome', 'whats new', "what's new", 'changelog', 'onboarding', 'setup', 'release', 'notes'], run: () => act.openWelcome?.() },
     { id: 'view:about', category: 'Views', label: 'About harness-mgr', hint: 'about', keywords: ['about', 'version', 'license', 'info', 'paths', 'system', 'runtime', 'homepage'], run: () => act.openAbout?.() },
     {

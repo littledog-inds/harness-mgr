@@ -191,7 +191,7 @@ function appendSkillActions(actions, item, cb) {
     for (const rec of removableDupCopies) {
       const dupPath = rec.path;
       const scopeHint = rec.scope ? compactScopeName(rec.scope) : path.basename(path.dirname(path.dirname(dupPath)));
-      actions.push({ id: `remove-dup:${dupPath}`, destructive: true, label: `${rmVerb} (${sanitizeText(scopeHint)})`, hint: '[d] confirm', run: () => cb.onRemoveSkillCopy?.(dupPath, item) });
+      actions.push({ id: `remove-dup:${dupPath}`, destructive: true, label: `${rmVerb} (${sanitizeText(scopeHint)})`, hint: 'confirm', run: () => cb.onRemoveSkillCopy?.(dupPath, item) });
     }
   } else if (
     locInfo.physicalCopyCount <= 1 &&
@@ -200,7 +200,7 @@ function appendSkillActions(actions, item, cb) {
     !physicalRecords[0].referencedBySymlink &&
     isRemovableGlobalCopy(physicalRecords[0])
   ) {
-    actions.push({ id: `remove-skill:${physicalRecords[0].path}`, destructive: true, label: 'Remove unused skill copy', hint: '[d] confirm', run: () => cb.onRemoveSkillCopy?.(physicalRecords[0].path, item) });
+    actions.push({ id: `remove-skill:${physicalRecords[0].path}`, destructive: true, label: 'Remove unused skill copy', hint: 'confirm', run: () => cb.onRemoveSkillCopy?.(physicalRecords[0].path, item) });
   }
 
   const copyPathTarget = primaryOpenPath || allPaths[0] || null;

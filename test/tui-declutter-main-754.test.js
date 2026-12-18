@@ -301,7 +301,7 @@ test('#754: help lists every direct hotkey the footer no longer shows', () => {
 
 test('#754: Command Palette lists the hotkeys with their key, per active tab', () => {
   const hintsFor = (state) => new Set(buildCommandPaletteItems(state, {}).map((i) => i.hint));
-  const common = ['/', 'g', 's', 'B', 'c', 'V', 'P', 't', 'Space', 'r', '?'];
+  const common = ['/', 'g', 's', 'Doctor B', 'Doctor c', 'V', 'P', 't', 'Space', 'r', '?'];
   const installed = hintsFor(makeState());
   for (const k of [...common, 'u', 'U', 'X']) assert.ok(installed.has(k), `Installed palette hint ${k}`);
   assert.ok(!installed.has('i') && !installed.has('f'));
@@ -312,7 +312,7 @@ test('#754: Command Palette lists the hotkeys with their key, per active tab', (
     'Discover palette lists c (sub-category)'
   );
   const doctor = hintsFor(makeState({ viewMode: 'full', tab: 2 }));
-  assert.ok(doctor.has('f') && !doctor.has('u'));
+  assert.ok(doctor.has('f') && doctor.has('B') && doctor.has('c') && !doctor.has('u'));
 
   const ids = buildCommandPaletteItems(makeState(), {}).map((i) => i.id);
   assert.equal(new Set(ids).size, ids.length, 'palette ids stay unique');

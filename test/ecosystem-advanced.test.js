@@ -378,12 +378,13 @@ test('#81 ecosystem: content-hash duplicate detection distinguishes identical co
     assert.ok(masterAll.includes('dup (identical)'), `Master panel should show dup (identical) badge:\n${masterAll}`);
     assert.ok(masterAll.includes('override (modified)'), `Master panel should show override (modified) badge:\n${masterAll}`);
 
-    const sameInspector = stripAnsi(buildEcosystemInspectorPanel(state, sameRow, 64, 22).join('\n'));
+    const sameInspector = stripAnsi(buildEcosystemInspectorPanel(state, sameRow, 64, 40).join('\n'));
     assert.ok(
       sameInspector.includes('Matching SKILL.md across 2 locations'),
       `Inspector for identical skill should show dedupe summary:\n${sameInspector}`
     );
-    assert.ok(sameInspector.includes('[d]'), `Inspector for identical skill should mention [d]:\n${sameInspector}`);
+    assert.match(sameInspector, /\[Enter\] actions/);
+    assert.doesNotMatch(sameInspector, /\[d\]/, 'd is only a shell profile diff');
 
     const overrideInspector = stripAnsi(buildEcosystemInspectorPanel(state, overrideRow, 64, 22).join('\n'));
     assert.ok(

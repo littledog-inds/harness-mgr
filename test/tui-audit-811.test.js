@@ -422,7 +422,7 @@ test('#811.4: Recorded Errors mouse wheel moves errorInbox.selected without muta
 
 // ── 5. Shell Profiles `r restore` consistency ─────────────────────────────────
 
-test('#811.5: Shell Profiles only advertises r restore when snapshotId exists and r stays consistent', async () => {
+test('#811.5: Shell Profiles only advertises u restore when snapshotId exists and r stays consistent', async () => {
   const baseProfile = {
     id: 'zshrc',
     name: '.zshrc',
@@ -439,15 +439,16 @@ test('#811.5: Shell Profiles only advertises r restore when snapshotId exists an
   const noBackup = buildShellProfileRows([{ ...baseProfile, drift: { status: 'not-backed-up' } }])[0];
   const helpers = { sep: '---', kvRow: (k, v) => `${k}: ${v}` };
 
+  const uKey = stripAnsi(theme.keyCap('u'));
   const rKey = stripAnsi(theme.keyCap('r'));
   const backedHints = stripAnsi(renderShellInspector(withBackup, 90, helpers).at(-1));
-  assert.ok(backedHints.includes(`${rKey} restore`), backedHints);
+  assert.ok(backedHints.includes(`${uKey} restore`), backedHints);
 
   const unbackedHints = stripAnsi(renderShellInspector(noBackup, 90, helpers).at(-1));
-  assert.ok(!unbackedHints.includes(`${rKey} restore`), unbackedHints);
+  assert.ok(!unbackedHints.includes(`${uKey} restore`), unbackedHints);
   assert.ok(unbackedHints.includes(`${rKey} refresh`), unbackedHints);
 
-  // Global `r` routes to shellProfileRestore only when snapshotId exists; otherwise refreshes.
+  // Global `r` always refreshes, even with a restorable snapshot.
   const calls = [];
   const state = createInitialTuiState({ loading: false });
   state.tab = 2; // ecosystem
@@ -474,6 +475,6 @@ test('#811.5: Shell Profiles only advertises r restore when snapshotId exists an
 
   await runGlobalR(withBackup);
   await runGlobalR(noBackup);
-  assert.deepEqual(calls, [['restore', 'shell:zshrc'], 'refreshSelected']);
+  assert.deepEqual(calls, ['refreshSelected', 'refreshSelected']);
 });
 
