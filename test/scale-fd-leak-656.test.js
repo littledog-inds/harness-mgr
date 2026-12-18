@@ -10,6 +10,8 @@ import { PassThrough } from 'node:stream';
 import { scanEcosystemAsync } from '../src/ecosystem.js';
 import { createBackupSnapshot, listBackupSnapshotsAsync } from '../src/backup.js';
 import { runStdioMcpServer } from '../src/mcp-server.js';
+import { boundList } from '../src/mcp-server-tools.js';
+import { DIAGNOSTIC_BYTES } from '../src/mcp-diagnostics.js';
 import { runProjectDoctorAudit } from '../src/project-audit.js';
 import { rmTemp } from './helpers/rm-temp.js';
 
@@ -226,7 +228,9 @@ async function runStdioMcpCycle({ homeDir, workspace, storeDir }) {
         pathEnv: '',
         signal: ctx.signal,
       });
-      return { totalCount: eco.skills.length, items: eco.skills.slice(0, args.limit || 100) };
+      // Match the collection names the server trims to fit the diagnostic byte limit.
+      const { items: skills, ...counts } = boundList(eco.skills, args.limit);
+      return { query: null, ...counts, matchedCount: counts.totalCount, skills };
     },
     hm_mcp_list: async (args, ctx) => {
       const eco = await scanEcosystemAsync({
@@ -237,7 +241,8 @@ async function runStdioMcpCycle({ homeDir, workspace, storeDir }) {
         pathEnv: '',
         signal: ctx.signal,
       });
-      return { totalCount: eco.mcpServers.length, items: eco.mcpServers.slice(0, args.limit || 100) };
+      const { items: mcpServers, ...counts } = boundList(eco.mcpServers, args.limit);
+      return { grouped: false, ...counts, matchedCount: counts.totalCount, mcpServers };
     },
     hm_backups_list: async () => {
       const listed = await listBackupSnapshotsAsync({ backupDir: storeDir });
@@ -259,11 +264,18 @@ async function runStdioMcpCycle({ homeDir, workspace, storeDir }) {
   assert.equal(lines.length, 4);
   for (const msg of lines) {
     assert.equal(msg.error, undefined, `unexpected JSON-RPC error: ${JSON.stringify(msg)}`);
+    if (msg.result.isError) assert.fail(msg.result.content[0].text);
   }
   const byId = new Map(lines.map((msg) => [msg.id, msg]));
   const skillsBody = JSON.parse(byId.get(2).result.content[0].text);
   const mcpsBody = JSON.parse(byId.get(3).result.content[0].text);
   const backupsBody = JSON.parse(byId.get(4).result.content[0].text);
+  for (const [id, body, rows] of [[2, skillsBody, skillsBody.skills], [3, mcpsBody, mcpsBody.mcpServers]]) {
+    assert.ok(Buffer.byteLength(JSON.stringify(byId.get(id))) <= DIAGNOSTIC_BYTES);
+    assert.ok(rows.length > 0);
+    assert.equal(body.returnedCount, rows.length);
+    assert.equal(body.truncated, rows.length < body.totalCount);
+  }
   assert.ok(skillsBody.totalCount >= 100, `expected >=100 skills, got ${skillsBody.totalCount}`);
   assert.ok(mcpsBody.totalCount >= 50, `expected >=50 MCPs, got ${mcpsBody.totalCount}`);
   assert.ok(backupsBody.totalCount >= 30, `expected >=30 backups, got ${backupsBody.totalCount}`);
