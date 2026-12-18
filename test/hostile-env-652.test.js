@@ -166,7 +166,8 @@ test('#1194: hostile unit shards preserve concurrency and run the CLI matrix and
   }
   assert.match(parseHostileArgs(['--unit-shard=2/4', '--suite=mcp'], '26.0.0').error, /requires the unit suite/);
   assert.match(parseHostileArgs(['--unit-shard=1/4', '--unit-shard=2/4']).error, /Invalid unit shard/);
-  for (const invalid of ['', '0/4', '5/4', '1/0', '1/4x']) {
+  assert.deepEqual(buildSuiteArgs('unit', 'win32', {}, parseHostileArgs([]).unitShard), ['--test']);
+  for (const invalid of ['', '1', '0/4', '5/4', '1/0', '1/4x', '1/2 --help']) {
     assert.match(parseHostileArgs([`--unit-shard=${invalid}`]).error, /Invalid unit shard/);
   }
 });
@@ -233,10 +234,13 @@ test('#748, #1087: CI and nightly QA use the same hostile suite, scoping long-pa
   assert.deepEqual(JSON.parse(matrix[2]), [ubuntu, macos, ...windows, ...windowsLongPath]);
   assert.deepEqual(JSON.parse(matrix[3]), [ubuntu, macos, ...windows]);
   for (const jobs of [windows, windowsLongPath]) {
-    const suites = jobs.flatMap(row => {
-      const args = row.profile_shard ? [`--shard=${row.profile_shard}`] : [row.args, `--unit-shard=${row.shard}`];
-      const opts = parseHostileArgs(args, '26.0.0');
-      assert.ifError(opts.error);
+    const suites = jobs.flatMap(({ args, profile_shard: profile, shard }) => {
+      const flag = profile ? `--shard=${profile}` : `--unit-shard=${shard}`;
+      const opts = parseHostileArgs([args, flag].filter(Boolean), '26.0.0');
+      assert.equal(opts.error, undefined);
+      const extras = profile ? [profile === '1/2' ? 'matrix' : 'mcp'] : shard === '1/4' ? ['matrix', 'mcp'] : [];
+      assert.deepEqual(opts.suites, ['unit', ...extras]);
+      assert.deepEqual(buildSuiteArgs('unit', 'win32', {}, opts.shard || opts.unitShard), ['--test', `--test-shard=${profile || shard}`]);
       return opts.suites;
     });
     assert.deepEqual(suites, jobs === windows ? ['unit', 'matrix', 'unit', 'mcp'] : ['unit', 'matrix', 'mcp', 'unit', 'unit', 'unit']);
