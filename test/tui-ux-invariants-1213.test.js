@@ -356,5 +356,6 @@ test('#1213 AC4: Help Bug Report and Backups + height cap, kvRow 10-char gutter,
   assert.match(psPlain, /select  .*Enter/);
 
   const sdPlain = stripAnsi(buildSkillDriftModal({ item: { title: 's', skill: { name: 's', copyHashes: [] } }, selected: 0 }, 70, 18).lines.join('\n'));
-  assert.match(sdPlain, /select  .*Enter/);
+  assert.match(sdPlain, /Tab.*select.*─/);
+  assert.match(checkFooterBudget(sdPlain, { isModal: true }).footerLine, /Enter.*run  .*Esc.*Close/);
 });

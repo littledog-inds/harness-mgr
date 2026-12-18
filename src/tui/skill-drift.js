@@ -14,6 +14,7 @@ import {
   renderBox,
   sanitizeText,
   truncateVisible,
+  visibleLength,
 } from '../ansi.js';
 import { normalizeFsPath } from '../platform.js';
 import { redactDoctorHomePath } from '../doctor-tier3.js';
@@ -129,7 +130,9 @@ export function buildSkillDriftModal(sm, totalW, totalH, meta = null) {
   if (meta) meta.maxScroll = maxScroll;
 
   const content = rows.slice(scroll, scroll + listH);
-  content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
+  // Keep navigation beside the options and scrolling in the title. The footer has two actions.
+  const selectHint = ` ${theme.keyCap(g.arrowsUD)}/${theme.keyCap('Tab')} ${theme.subtle('select')} `;
+  content.push(selectHint + theme.border(BOX.h.repeat(innerW - visibleLength(selectHint) - 1)));
   const firstOptionOffset = 1 + content.length;
   const selIdx = Math.max(0, Math.min(SKILL_DRIFT_OPTIONS.length - 1, Math.floor(Number(sm?.selected) || 0)));
   SKILL_DRIFT_OPTIONS.forEach((opt, i) => {
@@ -139,14 +142,9 @@ export function buildSkillDriftModal(sm, totalW, totalH, meta = null) {
     const row = truncateVisible(` ${marker} ${theme.keyCap(opt.key)} ${label}`, innerW);
     content.push(isSel ? paintSelectedRow(row, innerW) : row);
   });
-  const scrollHint = maxScroll > 0 ? `${theme.keyCap('PgUp/Dn')} ${theme.subtle('scroll')}  ` : '';
-  const footerCandidates = [
-    ` ${theme.keyCap(g.arrowsUD)}/${theme.keyCap('Tab')} ${theme.subtle('select')}  ${scrollHint}${theme.keyCap('Enter')}/${theme.keyCap('Space')} ${theme.subtle('run')}  ${theme.keyCap('Esc')}/${theme.keyCap('q')} ${theme.subtle('Close')}`,
-    ` ${theme.keyCap(g.arrowsUD)} ${theme.subtle('select')}  ${scrollHint}${theme.keyCap('Enter')} ${theme.subtle('run')}  ${theme.keyCap('Esc')}/${theme.keyCap('q')} ${theme.subtle('Close')}`,
-    ` ${theme.keyCap(g.arrowsUD)} ${theme.subtle('select')}  ${theme.keyCap('Enter')} ${theme.subtle('run')}  ${theme.keyCap('Esc')}/${theme.keyCap('q')} ${theme.subtle('Close')}`,
-    ` ${theme.keyCap(g.arrowsUD)} ${theme.subtle('select')}  ${theme.keyCap('Enter')} ${theme.subtle('run')}  ${theme.keyCap('Esc')} ${theme.subtle('Close')}`,
-  ];
-  content.push(buildModalFooter(footerCandidates, innerW));
+  content.push(buildModalFooter([
+    ` ${theme.keyCap('Enter')}/${theme.keyCap('Space')} ${theme.subtle('run')}  ${theme.keyCap('Esc')}/${theme.keyCap('q')} ${theme.subtle('Close')}`,
+  ], innerW));
 
   const lines = renderBox({
     // Room for ` PgUp/PgDn ` plus the border dashes and corner, so neither clips at 60x18 (#690).

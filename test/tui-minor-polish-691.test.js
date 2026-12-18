@@ -27,6 +27,7 @@ const {
   stripAnsi,
   visibleLength,
 } = await import('../src/ansi.js');
+const { checkFooterBudget } = await import('../scripts/lib/ux-invariants.mjs');
 const { reloadThemes } = await import('../src/themes.js');
 const { buildConfirmModal } = await import('../src/tui/modals.js');
 const { buildSkillDriftModal, SKILL_DRIFT_OPTIONS } = await import('../src/tui/skill-drift.js');
@@ -255,7 +256,27 @@ test('#691(3): Resolve Skill Drift uses paintSelectedRow (reverse-video under NO
 
 // ── 4. Resolve Skill Drift keys, footer hints, outside-click dismiss, hitMap reset ───────────────
 
-test('#691(4): Resolve Skill Drift handles Space, Tab, Shift+Tab, Home, End, strict-case q, footer hints, outside-click, and hitMap reset', async () => {
+test('#691(4): Skill Drift keeps two footer actions with and without scrolling', () => {
+  for (const icons of ['unicode', 'ascii']) {
+    withUi({ color: icons === 'unicode', icons }, () => {
+      for (const [w, h] of [[60, 18], [110, 32]]) {
+        for (const copies of [1, 20]) {
+          const state = createInitialTuiState({ loading: false });
+          const item = makeDriftItem(Array.from({ length: copies }, () => ({})));
+          state.skillDriftModal = { item, selected: 0, scroll: 0 };
+          const frame = stripAnsi(renderFrame(state, w, h, {}));
+          const { footerItems, footerLine } = checkFooterBudget(frame, { isModal: true });
+          assert.equal(footerItems, 2, `${icons} ${w}x${h}: ${footerLine}`);
+          assert.match(footerLine, /Enter.*Space.*run.*Esc.*q.*Close/);
+          assert.match(frame, /Tab.*select/);
+          assert.equal(frame.includes('PgUp/PgDn'), copies > 1);
+        }
+      }
+    });
+  }
+});
+
+test('#691(4): Resolve Skill Drift handles Space, Tab, Shift+Tab, Home, End, strict-case q, outside-click, and hitMap reset', async () => {
   const item = makeDriftItem(
     Array.from({ length: 10 }, (_, i) => ({
       path: `/opt/skills/s${i}/demo/SKILL.md`,
@@ -301,19 +322,6 @@ test('#691(4): Resolve Skill Drift handles Space, Tab, Shift+Tab, Home, End, str
   assert.deepEqual(ran, ['link']);
   await handleSkillDriftModalKeypress(ctx, 'q', { name: 'q', shift: false });
   assert.deepEqual(ran, ['link', 'cancel']);
-
-  // Footer hints include Esc/q close at both 60x18 and 110x32
-  withUi({ color: false, icons: 'unicode' }, () => {
-    for (const [w, h] of [
-      [60, 14],
-      [78, 24],
-    ]) {
-      const { lines } = buildSkillDriftModal({ item, selected: 0, scroll: 0 }, w, h);
-      const footerLine = stripAnsi(lines[lines.length - 2]);
-      assert.ok(footerLine.includes('[Esc]') && footerLine.includes('Close'), `footer missing close hint at ${w}x${h}: ${footerLine}`);
-      assert.ok(footerLine.includes('[Enter]') && footerLine.includes('run'), `footer missing run hint at ${w}x${h}: ${footerLine}`);
-    }
-  });
 
   // Outside-click dismisses, inside non-option click keeps open, and frame-start resets hitMap
   const mState = createInitialTuiState({ loading: false });
