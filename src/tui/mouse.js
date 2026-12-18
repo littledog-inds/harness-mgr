@@ -61,6 +61,31 @@ function handleBugReportMouse(bm, runtime, ev, render) {
   }
 }
 
+async function handleConfirmClick(state, hitMap, { row, col }, render) {
+  const cf = state.confirm;
+  const hit = (hitMap.modalItems || []).find(
+    (it) => row >= it.rowStart && row <= it.rowEnd && col >= it.startCol && col <= it.endCol
+  );
+  const toggle = hit && Array.isArray(cf.toggles) && cf.toggles[hit.idx];
+  if (toggle) {
+    toggle.checked = !toggle.checked;
+    render();
+    return;
+  }
+  const cb = hitMap.confirmBtns;
+  if (!cb || row !== cb.row) return;
+  if (col >= cb.yesStart && col <= cb.yesEnd) {
+    const fn = cf.onConfirm;
+    const toggles = Array.isArray(cf.toggles) ? cf.toggles.map((t) => ({ ...t })) : null;
+    if (!cf.deferClose) state.confirm = null;
+    await fn({ source: getInputSource(), ...(toggles ? { toggles } : {}) });
+  } else if (col >= cb.noStart && col <= cb.noEnd) {
+    state.confirm = null;
+    state.statusMessage = 'Cancelled';
+    render();
+  }
+}
+
 function syncBackupMouseSelection(bm, actions) {
   if (bm.view === 'snapshots') actions.loadSnapshotPreview?.(bm);
   else if (bm.view === 'files') actions.refreshActiveDiffPreview?.(bm);
@@ -473,29 +498,7 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
         render();
         return;
       }
-      if (isLeftClick) {
-        const toggleHit = (runtime.lastHitMap.modalItems || []).find(
-          (it) => row >= it.rowStart && row <= it.rowEnd && col >= it.startCol && col <= it.endCol
-        );
-        if (toggleHit && Array.isArray(cf.toggles) && cf.toggles[toggleHit.idx]) {
-          cf.toggles[toggleHit.idx].checked = !cf.toggles[toggleHit.idx].checked;
-          render();
-          return;
-        }
-        const cb = runtime.lastHitMap.confirmBtns;
-        if (cb && row === cb.row) {
-          if (col >= cb.yesStart && col <= cb.yesEnd) {
-            const fn = state.confirm.onConfirm;
-            const toggles = Array.isArray(state.confirm.toggles) ? state.confirm.toggles.map((t) => ({ ...t })) : null;
-            if (!state.confirm.deferClose) state.confirm = null;
-            await fn({ source: getInputSource(), ...(toggles ? { toggles } : {}) });
-          } else if (col >= cb.noStart && col <= cb.noEnd) {
-            state.confirm = null;
-            state.statusMessage = 'Cancelled';
-            render();
-          }
-        }
-      }
+      if (isLeftClick) await handleConfirmClick(state, runtime.lastHitMap, ev, render);
       return;
     }
     if (topModal === 'backup') {

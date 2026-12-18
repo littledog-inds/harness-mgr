@@ -1218,8 +1218,7 @@ export function dimBackdropLine(line, width) {
   const targetW = Math.max(0, Math.floor(Number(width) || 0));
   if (targetW === 0) return '';
   const clean = stripAnsi(line).replace(/\t/g, '  ');
-  const plain = sliceVisible(clean, 0, targetW, { plain: true, pad: true });
-  return styleDimBackdrop(plain);
+  return styleDimBackdrop(sliceVisible(clean, 0, targetW, { plain: true, pad: true }));
 }
 
 /**
