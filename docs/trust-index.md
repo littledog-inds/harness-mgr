@@ -53,6 +53,12 @@ Outbound HTTP(S) requests, proxy/NO_PROXY routing, remote registry fetches, and 
 | --- | --- |
 | `validateFeedPayload` | Validates untrusted discovery feed JSON payloads against the versioned Feed JSON schema, HTTPS host allowlist, 256 KiB byte cap, ANSI/control-char restrictions, and secret/injection guards. |
 
+### [`src/leak-audit.js`](../src/leak-audit.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `sendLeakAuditBatch` | Sends already-redacted candidate lines to https://api.typesafe.ai/v1/systemone through fetchWithNetPolicy strictly when opted in via TYPESAFE_API_KEY and not in offline mode, with redirect: 'error', proxy routing, bounded response size, and linked timeout. |
+
 ### [`src/net.js`](../src/net.js)
 
 | Symbol | Boundary |
@@ -546,6 +552,13 @@ Single-pass scrubbing of credentials, PEM private keys, JWTs, URLs, auth headers
 | --- | --- |
 | `sanitizeInventoryForCache` | Projects inventory rows onto a fixed allowlist of primitive display fields, dropping command specs, env vars, nested config objects, and secret-looking strings before anything is persisted. |
 
+### [`src/leak-audit.js`](../src/leak-audit.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `auditRedactedItems` | Runs an opt-in advisory Jev second-pass PII and secret-leak audit strictly after deterministic redaction; skips cleanly with zero network calls when TYPESAFE_API_KEY is absent or offline mode is active. |
+| `extractAuditCandidateLines` | Extracts bounded, terminal-sanitized candidate lines from already-redacted outputs while detecting and masking the caller's API key after escape stripping and before truncation. |
+
 ### [`src/net.js`](../src/net.js)
 
 | Symbol | Boundary |
@@ -680,11 +693,23 @@ Content-addressable config snapshots, auth-file exclusions, atomic restores, del
 | `commitExactRestoreRemovals` | Atomically claims and unlinks post-snapshot files inside recorded captured directory groups only during opt-in `--exact` restore after verifying pre-restore SHA-256 parity. |
 | `commitExactRestoreRemovalsAsync` | Yields and checks AbortSignal between atomic claim-and-unlink removals during async `--exact` restore. |
 
+### [`src/backup-export-audit.js`](../src/backup-export-audit.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `collectRedactedBackupAuditItems` | Reads snapshot blobs strictly read-only (lockless, without migrating legacy stores), runs deterministic export redaction, and retains only bounded candidate lines with opaque file IDs in memory without modifying the store or destination directory. |
+
 ### [`src/backup-export-helpers.js`](../src/backup-export-helpers.js)
 
 | Symbol | Boundary |
 | --- | --- |
 | `exportBackupSnapshotUnlockedAsync` | Exports snapshot blobs asynchronously into a validated local directory, checking symlink escapes and optional redaction before atomic 0600 writes. |
+
+### [`src/backup-export-stage.js`](../src/backup-export-stage.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `prepareAuditedExportStaging` | Validates an audited export destination and parent owner/ACL trust chain under an external sibling lock and creates an isolated 0700/ACL-restricted sibling staging directory on the same filesystem. |
 
 ### [`src/backup-manifest-v2.js`](../src/backup-manifest-v2.js)
 

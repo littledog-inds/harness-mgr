@@ -71,6 +71,7 @@ function createSandbox() {
     CI: '1',
   };
   delete env.HM_DOTFILES_DIR;
+  delete env.TYPESAFE_API_KEY;
   return { root, homeDir, configDir, backupDir, sourceDir, opts, env, cleanup: () => rmTemp(root) };
 }
 

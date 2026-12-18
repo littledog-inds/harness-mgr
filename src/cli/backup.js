@@ -45,6 +45,16 @@ import { isRemoteOrWslUncPath, resolveLocalPathSafe } from '../ecosystem/shared.
 import { verifyBackupStore } from '../backup-verify.js';
 import { runBackupAutoCommand } from './backup-auto.js';
 import { runBackupPullCommand, runBackupPushCommand, runBackupRebaseRestoreCommand, runBackupRemoteCommand } from './backup-remote.js';
+import { loadConfigStrict } from '../config.js';
+import { collectRedactedBackupAuditItems, validateBackupExportDest } from '../backup-export-audit.js';
+import {
+  auditRedactedItems,
+  formatLeakAuditWarning,
+  isLeakAuditOptedIn,
+  maskAuditKeyInLabel,
+  resolveLeakAuditApiKey,
+  sanitizeLeakAuditForMachineOutput,
+} from '../leak-audit.js';
 
 function resolveValidatedBackupCwd(flags, cliCwd) {
   if (!flags.has('--cwd')) return null;
@@ -134,10 +144,12 @@ export async function cmdUndo(ctx) {
 }
 
 /**
+ * @param {any} ctx
+ * @param {{ env?: Record<string, string | undefined>, apiKey?: string, offline?: boolean, configOffline?: boolean, fetchImpl?: typeof fetch, prompt?: Function, auditLeak?: Function, backupOpts?: Record<string, any> }} [deps]
  * @feature backup-store
  * @boundary Dispatches CLI backup create, list, show, diff, restore, rollback, pin, unpin, delete, prune, verify, export, and import operations with confirmation and dry-run guards.
  */
-export async function cmdBackup(ctx) {
+export async function cmdBackup(ctx, deps = {}) {
   const sub = ctx.positional[0]?.toLowerCase() || '';
   if (ctx.flags.has('--repair') && sub !== 'verify') {
     failUsage(ctx, `Option \`--repair\` is only supported for \`hm backup verify\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);
@@ -152,12 +164,12 @@ export async function cmdBackup(ctx) {
       : sub === 'create' || sub === 'auto' || sub === 'delete' || sub === 'rm' || sub === 'prune' || sub === 'import' || sub === 'pin' || sub === 'unpin' || sub === 'push'
         ? 'backup'
         : null;
-  if (!action) return runBackupCommand(ctx);
+  if (!action) return runBackupCommand(ctx, deps);
   const snapshotId = sub === 'create' || sub === 'auto' || sub === 'prune' || sub === 'import' ? null : ctx.positional[1];
   return withCliActivity(
     ctx,
     { action, targets: snapshotId ? [snapshotId] : [], summary: `hm backup ${sub}` },
-    () => runBackupCommand(ctx)
+    () => runBackupCommand(ctx, deps)
   );
 }
 
@@ -210,7 +222,233 @@ async function runBackupVerify(ctx) {
   if (res.corruptBlobs.some((b) => b.transient) || res.corruptManifests.some((m) => m.transient && !m.unsupported && !m.oversized)) console.error('Unreadable files may be intact: fix their permissions in the backup store, then run `hm backup verify` again.');
 }
 
-async function runBackupCommand(ctx) {
+function resolveBackupAuditOfflinePolicy(deps, backupOpts, env) {
+  if (deps.configOffline !== undefined) return { skip: false, configOffline: deps.configOffline };
+  const strictCfg = loadConfigStrict(backupOpts.configDir ? { configDir: backupOpts.configDir } : undefined);
+  if (strictCfg !== null) return { skip: false, configOffline: strictCfg.offlineMode };
+  if (isLeakAuditOptedIn({ env, apiKey: deps.apiKey, offline: deps.offline, configOffline: false })) {
+    console.error(
+      cErr.yellow(
+        'Warning: opt-in Jev leak audit skipped because config.json could not be read to verify offline policy; relying on deterministic redaction.'
+      )
+    );
+  }
+  return { skip: true, configOffline: true };
+}
+
+function executeBackupExport(id, destDir, opts, reportExportError) {
+  try {
+    const res = exportBackupSnapshot(id, destDir, opts);
+    if (!res.ok) {
+      reportExportError(res);
+      return null;
+    }
+    return res;
+  } catch (err) {
+    reportExportError({
+      ok: false,
+      code: /** @type {any} */ (err)?.code || 'EIO',
+      error: /** @type {any} */ (err)?.message || String(err),
+      ...(/** @type {any} */ (err)?.path ? { path: String(/** @type {any} */ (err).path) } : {}),
+    });
+    return null;
+  }
+}
+
+async function runBackupExport(ctx, deps = {}) {
+  const { flags, positional } = ctx;
+  const jsonMode = flags.has('--json');
+  const quiet = isQuietMode(ctx);
+  const autoYes = flags.has('--yes') || flags.has('-y');
+  const noInputFlag = Boolean(ctx.noInput || flags.has('--no-input'));
+  if (positional.length > 3) {
+    failUsage(ctx, 'Too many arguments for `hm backup export <id> <dir>`. Quote paths containing spaces.');
+    return;
+  }
+  const id = positional[1];
+  const destDir = positional[2];
+  if (!id || !destDir) {
+    throwMissingBackupArg(
+      'hm backup export <id> <dir> [--redact] [--yes|-y] [--json]',
+      ['hm backup export <id> ./backup-export', 'hm backup list'],
+      !id
+        ? 'Missing required snapshot <id> and destination <dir> for `hm backup export <id> <dir>`.'
+        : 'Missing required destination <dir> for `hm backup export <id> <dir>`.'
+    );
+  }
+  const redact = flags.has('--redact');
+  const backupOpts = deps.backupOpts && typeof deps.backupOpts === 'object' ? deps.backupOpts : {};
+  let leakAudit = null;
+  const env = deps.env || process.env;
+  const auditApiKey = resolveLeakAuditApiKey({ apiKey: deps.apiKey, env });
+  let auditedRedactedExport = false;
+  let expectedManifestDigest = '';
+  let expectedDestPin = null;
+  const interactiveReview = !jsonMode && !noInputFlag && canPromptInteractively(ctx);
+  const maskKeyInStr = (v) => {
+    if (typeof v !== 'string' || auditApiKey.length < 4) return v;
+    const checked = maskAuditKeyInLabel(v, auditApiKey);
+    return checked.hasKey ? checked.masked : v;
+  };
+  const reportExportError = (errRes) => {
+    const safeErrRes =
+      auditApiKey.length >= 4
+        ? {
+            ...errRes,
+            ...(errRes.error ? { error: maskKeyInStr(errRes.error) } : {}),
+            ...(errRes.failedPath ? { failedPath: maskKeyInStr(errRes.failedPath) } : {}),
+            ...(errRes.corruptedPath ? { corruptedPath: maskKeyInStr(errRes.corruptedPath) } : {}),
+            ...(errRes.path ? { path: maskKeyInStr(errRes.path) } : {}),
+          }
+        : errRes;
+    reportError(ctx, safeErrRes, 1);
+  };
+  if (redact) {
+    const policy = resolveBackupAuditOfflinePolicy(deps, backupOpts, env);
+    if (!policy.skip && isLeakAuditOptedIn({ env, apiKey: deps.apiKey, offline: deps.offline, configOffline: policy.configOffline })) {
+      const { configOffline } = policy;
+      auditedRedactedExport = true;
+      const destCheck = validateBackupExportDest(destDir, backupOpts);
+      if (destCheck.ok === false) {
+        reportExportError(destCheck);
+        return;
+      }
+      expectedDestPin = destCheck.pinnedDest;
+      const prepared = collectRedactedBackupAuditItems(id, { ...backupOpts, destDir, apiKey: auditApiKey });
+      if (prepared.ok === false) {
+        reportExportError(prepared);
+        return;
+      }
+      expectedManifestDigest = prepared.manifestDigest;
+      if (prepared.items.length > 0 || prepared.localFindings.length > 0) {
+        const auditFn = typeof deps.auditLeak === 'function' ? deps.auditLeak : auditRedactedItems;
+        const rawAudit = await auditFn(prepared.items, {
+          context: 'backup_export',
+          env,
+          apiKey: deps.apiKey,
+          offline: deps.offline,
+          configOffline,
+          preTruncated: prepared.truncated,
+          preLocalFindings: prepared.localFindings,
+          uninspectedScope: 'filenames and manifest paths were kept local and outside the content audit',
+          fetchImpl: deps.fetchImpl,
+          signal: ctx.signal || null,
+        });
+        if (ctx.signal?.aborted || rawAudit?.reason === 'aborted') {
+          throw new CliError('Backup export cancelled.', { exitCode: 130, code: 'CANCELLED' });
+        }
+        // Remap opaque outbound file IDs back to masked local paths ONLY for interactive human review;
+        // retain opaque IDs in machine-readable/non-interactive findings and stderr warnings.
+        const machineAudit = rawAudit ? sanitizeLeakAuditForMachineOutput(rawAudit) : null;
+        const remappedFindings = Array.isArray(rawAudit?.findings)
+          ? rawAudit.findings.map((f) => ({
+              ...f,
+              source: prepared.sourceLabels?.[f.source] || f.source,
+            }))
+          : [];
+        const interactiveAudit = rawAudit ? { ...rawAudit, findings: remappedFindings } : null;
+        leakAudit = interactiveReview ? interactiveAudit : machineAudit;
+        const warningText = formatLeakAuditWarning(leakAudit, { includeSnippet: interactiveReview });
+        if (leakAudit && warningText) leakAudit.warning = warningText;
+        if (warningText) console.error(cErr.yellow(warningText));
+        if (leakAudit && leakAudit.status === 'ok' && leakAudit.findings.length > 0 && !autoYes) {
+          if (!interactiveReview) {
+            throw new CliError(
+              `Opt-in leak audit flagged ${leakAudit.findings.length} potential leak line${leakAudit.findings.length === 1 ? '' : 's'} in the redacted export; confirmation is required before writing files.`,
+              {
+                exitCode: 2,
+                code: noInputFlag ? 'INTERACTION_DISABLED' : 'CONFIRMATION_REQUIRED',
+                hint: 'Review the flagged lines above and re-run with --yes (-y) to confirm export.',
+                details: { leakAudit: machineAudit },
+              }
+            );
+          }
+          const prompt = typeof deps.prompt === 'function' ? deps.prompt : promptConfirm;
+          const ok = await prompt('Potential leaks were flagged above. Export redacted bundle anyway? [y/N]: ', {
+            input: ctx?.stdin || process.stdin,
+            output: ctx?.stderr || process.stderr,
+            signal: ctx?.signal || null,
+          });
+          if (!ok) {
+            if (!quiet) console.log(c.gray('Cancelled.'));
+            return;
+          }
+        }
+      } else if (Object.keys(prepared.sourceLabels || {}).length > 0) {
+        console.error(
+          cErr.yellow(
+            'Warning: opt-in Jev leak audit had no non-trivial file lines to check (filenames and manifest paths were kept local and outside the content audit); inspect exported paths before sharing.'
+          )
+        );
+      }
+    }
+  }
+  if (ctx.signal?.aborted) {
+    throw new CliError('Backup export cancelled.', { exitCode: 130, code: 'CANCELLED' });
+  }
+  const res = executeBackupExport(
+    id,
+    destDir,
+    {
+      ...backupOpts,
+      redact,
+      requireEmptyDest: auditedRedactedExport,
+      ...(expectedManifestDigest ? { expectedManifestDigest } : {}),
+      ...(expectedDestPin ? { expectedDestPin } : {}),
+    },
+    reportExportError
+  );
+  if (!res) return;
+  // The plaintext warning goes to stderr in every mode, so `--json` and `--quiet` runs still see it.
+  if (res.warning) console.error(cErr.yellow(`Warning: ${cleanSingleLine(res.warning)}`));
+  if (jsonMode) {
+    const safeRes =
+      auditApiKey.length >= 4
+        ? {
+            ...res,
+            destDir: maskKeyInStr(res.destDir),
+            manifestPath: maskKeyInStr(res.manifestPath),
+            exported: Array.isArray(res.exported)
+              ? res.exported.map((item) => ({
+                  ...item,
+                  originalPath: maskKeyInStr(item.originalPath),
+                  exportedPath: maskKeyInStr(item.exportedPath),
+                }))
+              : res.exported,
+            skipped: Array.isArray(res.skipped)
+              ? res.skipped.map((item) => ({ ...item, path: maskKeyInStr(item.path) }))
+              : res.skipped,
+          }
+        : res;
+    console.log(
+      JSON.stringify(
+        {
+          schemaVersion: JSON_SCHEMA_VERSION,
+          ...safeRes,
+          ...(leakAudit && leakAudit.status !== 'skipped'
+            ? { leakAudit: sanitizeLeakAuditForMachineOutput(leakAudit) }
+            : {}),
+        },
+        null,
+        2
+      )
+    );
+    return;
+  }
+  if (!quiet) {
+    const kind = res.redacted ? 'redacted' : 'unredacted';
+    console.log(
+      c.green(
+        `Exported ${res.exported.length} ${kind} file(s) from snapshot ${res.snapshotId} to ${asciiVerbatim(cleanSingleLine(maskKeyInStr(res.destDir)))}.`
+      )
+    );
+    if (res.skipped.length > 0) {
+      console.log(c.gray(`  Skipped ${res.skipped.length} item(s) (symlinks, or files that cannot be redacted safely).`));
+    }
+  }
+}
+
+async function runBackupCommand(ctx, deps = {}) {
   const { flags, positional } = ctx;
   const sub = positional[0]?.toLowerCase() || '';
   const jsonMode = flags.has('--json');
@@ -233,7 +471,12 @@ async function runBackupCommand(ctx) {
   if (flags.has('--note') && sub !== 'create') return failUsage(ctx, `Option \`--note\` is only supported for \`hm backup create\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);
   if (flags.has('--cwd') && sub !== 'diff' && sub !== 'restore' && sub !== 'rollback') return failUsage(ctx, `Option \`--cwd\` is only supported for \`hm backup diff\`, \`hm backup restore\`, and \`hm backup rollback\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);
   if (flags.has('--redact') && sub !== 'export') return failUsage(ctx, `Option \`--redact\` is only supported for \`hm backup export\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);
-  if (autoYes && sub !== 'restore' && sub !== 'rollback' && sub !== 'delete' && sub !== 'rm' && sub !== 'remote') return failUsage(ctx, `Option \`--yes\`/\`-y\` is only supported for \`hm backup restore\`, \`hm backup rollback\`, \`hm backup delete\`, and \`hm backup remote\`.`);
+  if (autoYes && sub !== 'restore' && sub !== 'rollback' && sub !== 'delete' && sub !== 'rm' && sub !== 'remote' && !(sub === 'export' && flags.has('--redact'))) {
+    return failUsage(
+      ctx,
+      `Option \`--yes\`/\`-y\` is only supported for \`hm backup restore\`, \`hm backup rollback\`, \`hm backup delete\`, \`hm backup remote\`, and \`hm backup export --redact\`.`
+    );
+  }
   const rollbackFlag = ['--action', '--path'].find((f) => flags.has(f));
   if (rollbackFlag && sub !== 'rollback') return failUsage(ctx, `Option \`${rollbackFlag}\` is only supported for \`hm backup rollback\` / \`hm undo\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);
   if (flags.has('--harness') && sub !== 'rollback' && sub !== 'log') return failUsage(ctx, `Option \`--harness\` is only supported for \`hm backup rollback\` and \`hm backup log\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);
@@ -613,43 +856,7 @@ async function runBackupCommand(ctx) {
   }
 
   if (sub === 'export') {
-    if (positional.length > 3) {
-      failUsage(ctx, 'Too many arguments for `hm backup export <id> <dir>`. Quote paths containing spaces.');
-      return;
-    }
-    const id = positional[1];
-    const destDir = positional[2];
-    if (!id || !destDir) {
-      throwMissingBackupArg(
-        'hm backup export <id> <dir> [--json]',
-        ['hm backup export <id> ./backup-export', 'hm backup list'],
-        !id
-          ? 'Missing required snapshot <id> and destination <dir> for `hm backup export <id> <dir>`.'
-          : 'Missing required destination <dir> for `hm backup export <id> <dir>`.'
-      );
-    }
-    const res = exportBackupSnapshot(id, destDir, { redact: flags.has('--redact') });
-    if (!res.ok) {
-      reportError(ctx, res, 1);
-      return;
-    }
-    // The plaintext warning goes to stderr in every mode, so `--json` and `--quiet` runs still see it.
-    if (res.warning) console.error(cErr.yellow(`Warning: ${cleanSingleLine(res.warning)}`));
-    if (jsonMode) {
-      console.log(JSON.stringify({ schemaVersion: JSON_SCHEMA_VERSION, ...res }, null, 2));
-      return;
-    }
-    if (!quiet) {
-      const kind = res.redacted ? 'redacted' : 'unredacted';
-      console.log(
-        c.green(
-          `Exported ${res.exported.length} ${kind} file(s) from snapshot ${res.snapshotId} to ${asciiVerbatim(cleanSingleLine(res.destDir))}.`
-        )
-      );
-      if (res.skipped.length > 0) {
-        console.log(c.gray(`  Skipped ${res.skipped.length} item(s) (symlinks, or files that cannot be redacted safely).`));
-      }
-    }
+    await runBackupExport(ctx, deps);
     return;
   }
 

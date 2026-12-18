@@ -1,6 +1,7 @@
 // `hm errors` (#675): list recorded errors with live GitHub issue status, file new ones in one batch, dismiss, clear.
+import crypto from 'node:crypto';
 import { c, cErr, padRight } from '../ansi.js';
-import { loadConfigReadOnly } from '../config.js';
+import { loadConfigReadOnly, loadConfigStrict } from '../config.js';
 import { isOfflineMode } from '../net.js';
 import { checkGhCliAvailabilityAsync, GITHUB_REPO } from '../bug-report.js';
 import {
@@ -13,6 +14,15 @@ import {
   readErrorJournal,
 } from '../error-journal.js';
 import { buildErrorIssueDraft, isOfflineError, refreshErrorStatuses, uploadErrorBatch } from '../error-upload.js';
+import {
+  auditRedactedItems,
+  formatLeakAuditWarning,
+  isLeakAuditOptedIn,
+  isTrivialAuditLine,
+  maskAuditKeyInLabel,
+  resolveLeakAuditApiKey,
+  sanitizeLeakAuditForMachineOutput,
+} from '../leak-audit.js';
 import { canPromptInteractively, promptConfirm, cleanSingleLine, findCommandSpec, CliError, writePagedOutput } from './shared.js';
 import { JSON_SCHEMA_VERSION } from '../json-contracts.js';
 import { isQuietMode } from './plain.js';
@@ -60,7 +70,7 @@ function readOrThrow(deps) {
   );
 }
 
-async function confirmOrThrow(ctx, question, commandText) {
+async function confirmOrThrow(ctx, question, commandText, deps = {}) {
   const { flags } = ctx;
   if (flags.has('--yes') || flags.has('-y')) return true;
   const noInput = Boolean(ctx.noInput || flags.has('--no-input'));
@@ -71,7 +81,8 @@ async function confirmOrThrow(ctx, question, commandText) {
       hint: `Pass --yes (-y) to confirm non-interactively (e.g. '${commandText} --yes').`,
     });
   }
-  return promptConfirm(question, { input: ctx?.stdin || process.stdin, output: ctx?.stderr || process.stderr, signal: ctx?.signal || null });
+  const prompt = typeof deps?.prompt === 'function' ? deps.prompt : promptConfirm;
+  return prompt(question, { input: ctx?.stdin || process.stdin, output: ctx?.stderr || process.stderr, signal: ctx?.signal || null });
 }
 
 function toJsonEntry(e) {
@@ -172,10 +183,22 @@ async function runList(ctx, deps) {
   await writePagedOutput(`${lines.join('\n')}\n`, ctx);
 }
 
-function printUploadPreview(candidates) {
+function printUploadPreview(
+  candidates,
+  { flaggedSources = null, cleanTitleSources = null, hasLeakFindings = false, partialAudit = false, interactiveReview = true } = {}
+) {
   console.log('');
   console.log(c.bold(`Redacted preview (${candidates.length} new ${candidates.length === 1 ? 'issue' : 'issues'} for ${GITHUB_REPO}):`));
-  for (const e of candidates) console.log(`  ${c.bold(e.id)}  ${padRight(`${e.count}x`, 5)} ${cleanSingleLine(buildErrorIssueDraft(e).title)}`);
+  for (const e of candidates) {
+    const src = `error:${e.id}`;
+    const rawTitle = cleanSingleLine(buildErrorIssueDraft(e).title);
+    const titleSafe =
+      interactiveReview ||
+      (!hasLeakFindings && !partialAudit) ||
+      (!flaggedSources?.has(src) && (isTrivialAuditLine(rawTitle) || cleanTitleSources?.has(src)));
+    const title = titleSafe ? rawTitle : '[title omitted: flagged or unaudited by leak audit]';
+    console.log(`  ${c.bold(e.id)}  ${padRight(`${e.count}x`, 5)} ${title}`);
+  }
   console.log('');
 }
 
@@ -187,6 +210,249 @@ function commitDismissedOffline(dismissed, deps, log) {
     throw new CliError('Failed to update the error journal.', { exitCode: 1, code: 'ERROR_JOURNAL_WRITE_FAILED', details: { reason: res?.reason || null } });
   }
   for (const e of dismissed) log(c.gray(`  ${e.id}: network/offline error dismissed.`));
+}
+
+const WORD_CHAR_END_RE = /[\p{L}\p{N}_]$/u;
+
+function maskClippedKeyEnding(text, key, replacement) {
+  if (!key || key.length < 4 || !text.endsWith('…')) return null;
+  const head = text.slice(0, -1);
+  const maxLen = Math.min(key.length - 1, head.length);
+  for (let len = maxLen; len >= 4; len -= 1) {
+    if (!head.endsWith(key.slice(0, len))) continue;
+    const prefixStart = head.length - len;
+    if (len < 6 && prefixStart > 0 && WORD_CHAR_END_RE.test(head.slice(Math.max(0, prefixStart - 2), prefixStart))) {
+      continue;
+    }
+    return `${head.slice(0, prefixStart)}${replacement}…`;
+  }
+  return null;
+}
+
+function maskAuditKeyInLine(line, apiKey, state, replacement = '[REDACTED]') {
+  const checked = maskAuditKeyInLabel(line, apiKey, replacement);
+  let out = checked.hasKey ? checked.masked : line;
+  if (checked.hasKey) state.found = true;
+  if (apiKey.length >= 4 && out.endsWith('…')) {
+    const cleanedKey = maskAuditKeyInLabel(apiKey, '').masked;
+    const clippedDirect = maskClippedKeyEnding(out, apiKey, replacement);
+    if (clippedDirect !== null) {
+      state.found = true;
+      return clippedDirect;
+    }
+    const stripped = checked.hasKey ? out : checked.masked;
+    const clippedStripped =
+      maskClippedKeyEnding(stripped, apiKey, replacement) ??
+      (cleanedKey && cleanedKey !== apiKey ? maskClippedKeyEnding(stripped, cleanedKey, replacement) : null);
+    if (clippedStripped !== null) {
+      state.found = true;
+      return clippedStripped;
+    }
+  }
+  return out;
+}
+
+function maskAuditKeyInString(value, apiKey, state, replacement = '[REDACTED]') {
+  if (/[\r\n]/.test(value) && !/[\r\n]/.test(apiKey)) {
+    const parts = value.split(/(\r\n|\n|\r)/);
+    let changed = false;
+    for (let i = 0; i < parts.length; i += 2) {
+      const before = state.found;
+      const lineState = { found: false };
+      const next = maskAuditKeyInLine(parts[i], apiKey, lineState, replacement);
+      if (lineState.found) {
+        state.found = true;
+        parts[i] = next;
+        changed = true;
+      } else {
+        state.found = before;
+      }
+    }
+    return changed ? parts.join('') : value;
+  }
+  return maskAuditKeyInLine(value, apiKey, state, replacement);
+}
+
+function maskAuditKeyDeep(value, apiKey, state, replacement = '[REDACTED]') {
+  if (typeof value === 'string') return maskAuditKeyInString(value, apiKey, state, replacement);
+  if (Array.isArray(value)) return value.map((item) => maskAuditKeyDeep(item, apiKey, state, replacement));
+  if (value && typeof value === 'object') {
+    /** @type {Record<string, unknown>} */
+    const out = {};
+    for (const [k, v] of Object.entries(value)) out[k] = maskAuditKeyDeep(v, apiKey, state, replacement);
+    return out;
+  }
+  return value;
+}
+
+function maskErrorEntryForDraft(entry, apiKey, state, replacement = '[REDACTED]') {
+  const masked = maskAuditKeyDeep(entry, apiKey, state, replacement);
+  return { ...masked, id: entry.id, fingerprint: entry.fingerprint };
+}
+
+function pickProbeMarker(text) {
+  const candidates = ['(HM_MASK1)', '(HM_MASK2)', '!HM_MASK3!', '~HM_MASK4~'];
+  for (const m of candidates) if (!text.includes(m)) return m;
+  return `(${crypto.randomBytes(4).toString('hex')})`;
+}
+
+function prepareMaskedCandidates(candidates, auditApiKey) {
+  if (!auditApiKey || !Array.isArray(candidates) || candidates.length === 0) {
+    return (Array.isArray(candidates) ? candidates : []).map((e) => ({ original: e, safeEntry: e, found: false }));
+  }
+  return candidates.map((e) => {
+    const state = { found: false };
+    const safeEntry = maskErrorEntryForDraft(e, auditApiKey, state);
+    return { original: e, safeEntry: state.found ? safeEntry : e, found: state.found };
+  });
+}
+
+async function runErrorDraftLeakAudit(prepared, ctx, deps, configOffline, { skipAudit = false, auditApiKey = '' } = {}) {
+  const safeCandidates = prepared.map((p) => p.safeEntry);
+  if (skipAudit || prepared.length === 0) return { result: null, candidates: safeCandidates };
+  const env = deps.env || process.env;
+  const auditFn = typeof deps.auditLeak === 'function' ? deps.auditLeak : auditRedactedItems;
+  if (auditFn === auditRedactedItems && !isLeakAuditOptedIn({ env, apiKey: deps.apiKey, configOffline })) {
+    return { result: null, candidates: safeCandidates };
+  }
+  /** @type {import('../leak-audit.js').LeakFinding[]} */
+  const preLocalFindings = [];
+  const items = prepared.map(({ original, safeEntry, found }) => {
+    const source = `error:${safeEntry.id}`;
+    const draft = buildErrorIssueDraft(safeEntry);
+    const draftText = `${draft.title}\n${draft.body}`;
+    if (auditApiKey && found) {
+      // Diff the masked draft against a same-length probe marker to pinpoint the exact draft line(s).
+      const probeMarker = pickProbeMarker(draftText);
+      const probeDraft = buildErrorIssueDraft(maskErrorEntryForDraft(original, auditApiKey, { found: false }, probeMarker));
+      const draftLines = draftText.split(/\r\n|\n|\r/);
+      const probeLines = `${probeDraft.title}\n${probeDraft.body}`.split(/\r\n|\n|\r/);
+      let matchedAny = false;
+      for (let i = 0; i < draftLines.length; i += 1) {
+        if (draftLines[i] !== probeLines[i]) {
+          matchedAny = true;
+          preLocalFindings.push({
+            source,
+            lineNumber: i + 1,
+            snippet: cleanSingleLine(draftLines[i]).slice(0, 120),
+            categories: [{ id: 'residual_credential', label: 'residual credential', noul: 1 }],
+            maxNoul: 1,
+          });
+        }
+      }
+      if (!matchedAny) {
+        preLocalFindings.push({
+          source,
+          lineNumber: 1,
+          snippet: cleanSingleLine(draft.title).slice(0, 120),
+          categories: [{ id: 'residual_credential', label: 'residual credential', noul: 1 }],
+          maxNoul: 1,
+        });
+      }
+    }
+    return { source, text: draftText };
+  });
+  const result = await auditFn(items, {
+    context: 'errors_upload',
+    env,
+    apiKey: deps.apiKey,
+    fetchImpl: deps.fetchImpl,
+    preLocalFindings,
+    signal: ctx.signal || null,
+    configOffline,
+  });
+  const interactiveReview = !ctx.flags.has('--json') && !ctx.noInput && !ctx.flags.has('--no-input') && canPromptInteractively(ctx);
+  const warningText = formatLeakAuditWarning(result, { includeSnippet: interactiveReview });
+  if (warningText) console.error(cErr.yellow(warningText));
+  return { result, candidates: safeCandidates };
+}
+
+async function confirmAndAuditUpload(candidates, dismissed, ctx, deps, config, { isJson, quiet, select, noInput, log, skipAudit = false }) {
+  const interactiveReview = !isJson && !noInput && canPromptInteractively(ctx);
+  const env = deps.env || process.env;
+  const auditApiKey = resolveLeakAuditApiKey({ apiKey: deps.apiKey, env });
+  // Always mask the caller's API key locally BEFORE previews, prompts, or any skipAudit/offline return.
+  const prepared = prepareMaskedCandidates(candidates, auditApiKey);
+  const safeAll = prepared.map((p) => p.safeEntry);
+  if (select) {
+    if (!isJson && !quiet && safeAll.length > 0) {
+      printUploadPreview(safeAll, { interactiveReview });
+    }
+    const prompt = typeof deps.prompt === 'function' ? deps.prompt : promptConfirm;
+    const promptOpts = { input: ctx?.stdin || process.stdin, output: ctx?.stderr || process.stderr, signal: ctx?.signal || null };
+    if (prepared.length > 0) {
+      const pickedPrepared = [];
+      for (const entry of prepared) {
+        if (await prompt(`File ${entry.safeEntry.id} (${cleanSingleLine(entry.safeEntry.code)}) as a GitHub issue? [y/N]: `, promptOpts)) {
+          pickedPrepared.push(entry);
+        }
+      }
+      if (pickedPrepared.length === 0) {
+        log(c.gray('Nothing selected.'));
+        return { cancelled: true, candidates: [], leakAudit: null };
+      }
+      // Audit ONLY the drafts the user actually selected so rejected drafts never consume budget or leave the machine.
+      const { result: leakAudit, candidates: auditedPicked } = await runErrorDraftLeakAudit(
+        pickedPrepared,
+        ctx,
+        deps,
+        config.offlineMode,
+        { skipAudit, auditApiKey }
+      );
+      if (ctx.signal?.aborted || leakAudit?.reason === 'aborted') {
+        throw new CliError('Error upload cancelled.', { exitCode: 130, code: 'CANCELLED' });
+      }
+      if (leakAudit?.status === 'ok' && leakAudit.findings.length > 0) {
+        const proceed = await prompt(
+          `Potential leaks were flagged above in your selected ${auditedPicked.length === 1 ? 'error' : 'errors'}. File anyway? [y/N]: `,
+          promptOpts
+        );
+        if (!proceed) {
+          log(c.gray('Cancelled.'));
+          return { cancelled: true, candidates: auditedPicked, leakAudit };
+        }
+      }
+      return { cancelled: false, candidates: auditedPicked, leakAudit };
+    }
+    if (!(await prompt(`Dismiss ${dismissed.length} offline ${dismissed.length === 1 ? 'error' : 'errors'}? [y/N]: `, promptOpts))) {
+      log(c.gray('Cancelled.'));
+      return { cancelled: true, candidates: safeAll, leakAudit: null };
+    }
+    return { cancelled: false, candidates: safeAll, leakAudit: null };
+  }
+
+  const { result: leakAudit, candidates: auditedCandidates } = await runErrorDraftLeakAudit(
+    prepared,
+    ctx,
+    deps,
+    config.offlineMode,
+    { skipAudit, auditApiKey }
+  );
+  if (ctx.signal?.aborted || leakAudit?.reason === 'aborted') {
+    throw new CliError('Error upload cancelled.', { exitCode: 130, code: 'CANCELLED' });
+  }
+  const flaggedSources = new Set((leakAudit?.status === 'ok' ? leakAudit.findings : []).map((f) => f.source));
+  const hasLeakFindings = flaggedSources.size > 0;
+  const cleanTitleSources = new Set(
+    (leakAudit?.status === 'ok' ? leakAudit.cleanAuditedLines || [] : [])
+      .filter((l) => l.lineNumber === 1)
+      .map((l) => l.source)
+  );
+  const partialAudit = Boolean(leakAudit?.status === 'ok' && (leakAudit.truncated || leakAudit.partialError));
+  if (!isJson && !quiet && auditedCandidates.length > 0) {
+    printUploadPreview(auditedCandidates, { flaggedSources, cleanTitleSources, hasLeakFindings, partialAudit, interactiveReview });
+  }
+  const question = auditedCandidates.length > 0
+    ? hasLeakFindings
+      ? `Potential leaks were flagged above. File ${auditedCandidates.length} GitHub ${auditedCandidates.length === 1 ? 'issue' : 'issues'} on ${GITHUB_REPO} anyway? [y/N]: `
+      : `File ${auditedCandidates.length} GitHub ${auditedCandidates.length === 1 ? 'issue' : 'issues'} on ${GITHUB_REPO}? [y/N]: `
+    : `Dismiss ${dismissed.length} offline ${dismissed.length === 1 ? 'error' : 'errors'}? [y/N]: `;
+  const ok = await confirmOrThrow(ctx, question, 'hm errors upload', deps);
+  if (!ok) {
+    log(c.gray('Cancelled.'));
+    return { cancelled: true, candidates: auditedCandidates, leakAudit };
+  }
+  return { cancelled: false, candidates: auditedCandidates, leakAudit };
 }
 
 async function runUpload(ctx, deps, ids) {
@@ -236,8 +502,10 @@ async function runUpload(ctx, deps, ids) {
       }
       return;
     }
-    if (!isJson && !quiet) printUploadPreview(candidates);
-    const res = await uploadErrorBatch(candidates, { dryRun: true });
+    const dryRunKey = resolveLeakAuditApiKey({ apiKey: deps.apiKey, env: deps.env || process.env });
+    const dryRunCandidates = dryRunKey ? prepareMaskedCandidates(candidates, dryRunKey).map((p) => p.safeEntry) : candidates;
+    if (!isJson && !quiet) printUploadPreview(dryRunCandidates);
+    const res = await uploadErrorBatch(dryRunCandidates, { dryRun: true });
     if (isJson) {
       console.log(JSON.stringify({ ok: true, dryRun: true, results: res.results, dismissed: dismissed.map((e) => e.id), skipped: alreadyFiled.map((e) => e.id) }, null, 2));
     } else {
@@ -246,7 +514,11 @@ async function runUpload(ctx, deps, ids) {
     return;
   }
 
-  const config = deps.config || loadConfigReadOnly();
+  const strictCfg = deps.config
+    ? deps.config
+    : loadConfigStrict(deps.configDir ? { configDir: deps.configDir } : undefined);
+  const config = strictCfg || loadConfigReadOnly();
+  const skipAudit = strictCfg === null;
   if (config.bugReportEnabled === false) {
     throw new CliError('Outbound bug reporting is disabled in configuration (`bugReportEnabled: false`).', {
       exitCode: 1,
@@ -271,44 +543,42 @@ async function runUpload(ctx, deps, ids) {
     });
   }
 
-  if (!isJson && !quiet && candidates.length > 0) printUploadPreview(candidates);
-
+  // Validate confirmation feasibility BEFORE sending drafts to TypeSafe so impossible prompts never make network calls.
+  const noInput = Boolean(ctx.noInput || flags.has('--no-input'));
   if (select) {
-    if (!canPromptInteractively(ctx) || ctx.noInput || flags.has('--no-input')) {
+    if (!canPromptInteractively(ctx) || noInput) {
       throw new CliError('Option `--select` needs an interactive terminal.', {
         exitCode: 2,
         code: 'INTERACTION_DISABLED',
         hint: "Pass error ids instead: 'hm errors upload <id> <id> --yes'.",
       });
     }
-    const prompt = typeof deps.prompt === 'function' ? deps.prompt : promptConfirm;
-    const promptOpts = { input: ctx?.stdin || process.stdin, output: ctx?.stderr || process.stderr, signal: ctx?.signal || null };
-    if (candidates.length > 0) {
-      const picked = [];
-      for (const e of candidates) {
-        if (await prompt(`File ${e.id} (${cleanSingleLine(e.code)}) as a GitHub issue? [y/N]: `, promptOpts)) {
-          picked.push(e);
-        }
-      }
-      candidates = picked;
-      if (candidates.length === 0) {
-        log(c.gray('Nothing selected.'));
-        return;
-      }
-    } else if (!(await prompt(`Dismiss ${dismissed.length} offline ${dismissed.length === 1 ? 'error' : 'errors'}? [y/N]: `, promptOpts))) {
-      log(c.gray('Cancelled.'));
-      return;
-    }
-  } else {
-    const question = candidates.length > 0
-      ? `File ${candidates.length} GitHub ${candidates.length === 1 ? 'issue' : 'issues'} on ${GITHUB_REPO}? [y/N]: `
-      : `Dismiss ${dismissed.length} offline ${dismissed.length === 1 ? 'error' : 'errors'}? [y/N]: `;
-    const ok = await confirmOrThrow(ctx, question, 'hm errors upload');
-    if (!ok) {
-      log(c.gray('Cancelled.'));
-      return;
-    }
+  } else if (!flags.has('--yes') && !flags.has('-y') && (isJson || noInput || !canPromptInteractively(ctx))) {
+    throw new CliError('Refusing to run `hm errors upload` non-interactively without confirmation.', {
+      exitCode: 2,
+      code: noInput ? 'INTERACTION_DISABLED' : 'CONFIRMATION_REQUIRED',
+      hint: "Pass --yes (-y) to confirm non-interactively (e.g. 'hm errors upload --yes').",
+    });
   }
+
+  if (skipAudit && candidates.length > 0 && isLeakAuditOptedIn({ env: deps.env || process.env, apiKey: deps.apiKey, configOffline: false })) {
+    console.error(
+      cErr.yellow(
+        'Warning: opt-in Jev leak audit skipped because config.json could not be read to verify offline policy; relying on deterministic redaction.'
+      )
+    );
+  }
+  const confirmed = await confirmAndAuditUpload(candidates, dismissed, ctx, deps, config, {
+    isJson,
+    quiet,
+    select,
+    noInput,
+    log,
+    skipAudit,
+  });
+  if (confirmed.cancelled) return;
+  candidates = confirmed.candidates;
+  const leakAudit = confirmed.leakAudit;
 
   commitDismissedOffline(dismissed, deps, log);
   if (candidates.length === 0) {
@@ -330,7 +600,22 @@ async function runUpload(ctx, deps, ids) {
   });
   const failed = res.results.filter((r) => r.action === 'failed' || r.action === 'created-unsaved' || r.error);
   if (isJson) {
-    console.log(JSON.stringify({ ok: failed.length === 0, dryRun: false, results: res.results, dismissed: dismissed.map((e) => e.id), skipped: alreadyFiled.map((e) => e.id) }, null, 2));
+    console.log(
+      JSON.stringify(
+        {
+          ok: failed.length === 0,
+          dryRun: false,
+          results: res.results,
+          dismissed: dismissed.map((e) => e.id),
+          skipped: alreadyFiled.map((e) => e.id),
+          ...(leakAudit && leakAudit.status !== 'skipped'
+            ? { leakAudit: sanitizeLeakAuditForMachineOutput(leakAudit) }
+            : {}),
+        },
+        null,
+        2
+      )
+    );
   } else {
     for (const r of res.results) {
       if (r.action === 'created') console.log(`  ${c.green('filed')}   ${c.bold(r.id)} -> ${r.issueNumber ? `#${r.issueNumber} ` : ''}${r.issueUrl || ''}`);
@@ -387,7 +672,7 @@ async function runClear(ctx, deps) {
 
 /**
  * @param {any} ctx
- * @param {{ configDir?: string, runGh?: Function, submit?: Function, checkGh?: Function, prompt?: Function, patchErrorEntries?: Function, config?: Record<string, any>, env?: Record<string, string | undefined>, now?: number }} [deps]
+ * @param {{ configDir?: string, runGh?: Function, submit?: Function, checkGh?: Function, prompt?: Function, patchErrorEntries?: Function, config?: Record<string, any>, env?: Record<string, string | undefined>, now?: number, apiKey?: string, fetchImpl?: typeof fetch, auditLeak?: Function }} [deps]
  * @feature network
  * @boundary Implements hm errors: reads the redacted error journal, refreshes linked GitHub issue status through gh, files new errors as issues only after confirmation or --yes, and dismisses or clears records on request.
  */

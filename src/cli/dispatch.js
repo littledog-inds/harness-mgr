@@ -177,6 +177,12 @@ export function analyzeStartup(parsed) {
     resolvedCmdName === 'telemetry' &&
     !isMetaHelpOrVersion &&
     String(positional[0] || 'status').toLowerCase() !== 'off';
+  // `hm backup export --redact` may pause for an opt-in leak audit & confirmation: defer legacy migration until export confirms.
+  const isBackupRedactedExport =
+    resolvedCmdName === 'backup' &&
+    !isMetaHelpOrVersion &&
+    String(positional[0] || '').toLowerCase() === 'export' &&
+    flags.has('--redact');
   // Previews, update checks, and usage errors must never migrate legacy directories, even from deep inside a handler.
   const isUpdateCheck = (resolvedCmdName === 'update' || resolvedCmdName === 'update-node' || resolvedCmdName === 'self-update') && flags.has('--check');
   const isReproReadOnly = resolvedCmdName === 'repro' && !isMetaHelpOrVersion;
@@ -198,7 +204,8 @@ export function analyzeStartup(parsed) {
     isDotfilesReadOnly ||
     isIsolatedRemote ||
     isSetupReadOnly ||
-    isTelemetryReadOnly;
+    isTelemetryReadOnly ||
+    isBackupRedactedExport;
   const isPureVersionFastPath = isVersionRequest && !isHelpRequest && startupError === null;
 
   const willLaunchTui =

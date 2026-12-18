@@ -115,6 +115,32 @@ function readStaleLock(lockPath, { requireDeadOwner = false } = {}, record = rea
   }
 }
 
+/**
+ * Read-only lock inspection: returns `'absent'` if the lock path does not exist, `'stale'` if an
+ * existing lock can be reclaimed under the given policy, `'live'` if another writer (or non-reclaimable
+ * foreign file) holds it, or `'invalid'` if the entry is a symlink or non-regular file. Never modifies disk.
+ *
+ * @param {string} lockPath
+ * @param {{ requireDeadOwner?: boolean }} [opts]
+ * @returns {'absent' | 'stale' | 'live' | 'invalid'}
+ */
+export function inspectWriterLock(lockPath, { requireDeadOwner = false } = {}) {
+  try {
+    const lst = fs.lstatSync(lockPath);
+    if (lst.isSymbolicLink() || !lst.isFile()) return 'invalid';
+  } catch (err) {
+    if (/** @type {any} */ (err)?.code === 'ENOENT') return 'absent';
+    return 'live';
+  }
+  try {
+    return readStaleLock(lockPath, { requireDeadOwner }) ? 'stale' : 'live';
+  } catch (err) {
+    if (/** @type {any} */ (err)?.code === 'ENOENT') return 'absent';
+    if (/** @type {any} */ (err)?.code === 'ELOOP') return 'invalid';
+    return 'live';
+  }
+}
+
 // Move a stale lock aside and delete it. If another taker replaced it first, the file moved aside is that
 // taker's LIVE lock: link it back and report failure so the caller keeps waiting. Takeover after a crash is
 // best effort: in the few syscalls between the move and the link-back a third writer can still slip in.

@@ -41,6 +41,7 @@ while ($null -ne $dir) {
   }
   $dir = $dir.Parent
 }
+[Console]::WriteLine("self=$($trusted[0])")
 [Console]::WriteLine('trusted=yes')`;
 
 /** @type {Array<{ profile: string, parent: string }>} */
@@ -65,6 +66,34 @@ export function runWithActiveWindowsCoordParent(profile, parent, fn) {
   } finally {
     activeWindowsCoordParents.pop();
   }
+}
+
+/**
+ * Validate ownership and discretionary ACLs for `dirPath` and every ancestor above it on Windows,
+ * rejecting any directory that allows untrusted replacement or competing sibling creation.
+ * Returns the validated current-user SID.
+ *
+ * @param {string} dirPath
+ * @param {Record<string, any>} [winOps]
+ * @returns {string}
+ */
+export function assertWindowsTrustedParentDir(dirPath, winOps) {
+  const resolved = path.resolve(dirPath);
+  if (/[\r\n]/.test(resolved)) {
+    throw Object.assign(new Error('Refusing a staging parent path containing a line break.'), { code: 'EACCES' });
+  }
+  const result = runTrustedPowerShell(checkProfile, {
+    ...winOps,
+    env: { HM_COORD_DEEPEST: resolved, HM_COORD_PRIVATE_DIRS: '1' },
+  });
+  const selfSid = result.get('self') || '';
+  if (result.get('trusted') !== 'yes' || !/^S-\d-\d+(?:-\d+)+$/.test(selfSid)) {
+    throw Object.assign(
+      new Error(`Export destination parent directory failed Windows ACL trust verification: ${resolved}`),
+      { code: 'EACCES' }
+    );
+  }
+  return selfSid;
 }
 
 /**
