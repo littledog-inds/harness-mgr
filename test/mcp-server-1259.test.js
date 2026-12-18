@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { PassThrough } from 'node:stream';
+import { PassThrough, Transform } from 'node:stream';
 import { createMcpServer, runStdioMcpServer } from '../src/mcp-server.js';
 
 const modern = '2026-07-28';
@@ -219,6 +219,31 @@ test('#1259: an in-process client can reuse an ID from the response callback', a
   input.write(ping);
   await done;
   assert.deepEqual(frames.map(frame => frame.result), [{}, {}]);
+});
+
+test('#1259: split UTF-8 responses release the ID only on the final chunk', async () => {
+  const input = new PassThrough();
+  const output = new Transform({
+    transform(chunk, _encoding, callback) {
+      const split = chunk.indexOf('例') + 1;
+      this.push(chunk.subarray(0, split));
+      callback(null, chunk.subarray(split));
+    },
+  });
+  const ping = JSON.stringify(rpc('ping', {}, '例')) + '\n';
+  const chunks = [];
+  output.on('data', chunk => {
+    chunks.push(chunk);
+    if (chunks.length === 1) input.write(ping);
+    if (chunks.length === 2) input.end(ping);
+  });
+  const done = runStdioMcpServer({ input, output, guardConsole: false });
+  input.write(ping);
+  await done;
+  const frames = Buffer.concat(chunks).toString().trim().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(frames.map(frame => frame.id), ['例', null, '例']);
+  assert.equal(frames[1].error.code, -32600);
+  assert.deepEqual(frames[2].result, {});
 });
 
 test('#1259: the paused input drain does not consume the output deadline', async t => {

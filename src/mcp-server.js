@@ -2356,14 +2356,27 @@ const isValidNotification = (msg) =>
  */
 function trackDelivery(output, frame, release) {
   if (!release || !output.readableFlowing || !output.listenerCount?.('data')) return release;
+  const bytes = Buffer.from(frame);
+  let offset = 0;
   const done = () => {
     output.off('data', delivered);
-    release?.();
+    const complete = release;
     release = undefined;
+    complete?.();
   };
   /** @param {Buffer | string} chunk */
-  const delivered = chunk => { if (chunk.toString() === frame) done(); };
-  output.prependOnceListener('data', delivered);
+  const delivered = chunk => {
+    // A transform may split even a single UTF-8 character between chunks.
+    const part = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    const view = new Uint8Array(part.buffer, part.byteOffset, part.byteLength);
+    if (!bytes.subarray(offset, offset + part.length).equals(view)) {
+      output.off('data', delivered);
+      return;
+    }
+    offset += part.length;
+    if (offset === bytes.length) done();
+  };
+  output.prependListener('data', delivered);
   return done;
 }
 
