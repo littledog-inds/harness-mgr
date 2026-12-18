@@ -96,7 +96,12 @@ export function describeUninstallPlan(p) {
   if (p.package && p.package.status !== 'not-found') {
     lines.push(`Package: ${theme.accent2(sanitizeText(p.package.command || p.package.reason || p.package.status))}`);
   }
-  lines.push('', theme.subtle('A backup is taken first (restore from the Backups view).'));
+  const willBackup = Boolean(
+    p.skills ||
+    p.mcp?.harnesses?.some((h) => h.status === 'remove') ||
+    (p.backup && p.package?.status === 'uninstall')
+  );
+  if (willBackup) lines.push('', theme.subtle('A backup is taken first (restore from the Backups view).'));
   return lines;
 }
 

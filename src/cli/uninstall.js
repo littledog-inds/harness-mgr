@@ -156,7 +156,12 @@ async function runUninstallCommand(ctx, deps) {
     const interactive = typeof deps.canPromptInteractively === 'function' ? deps.canPromptInteractively() : canPromptInteractively(ctx);
     const noInput = Boolean(ctx.noInput || flags.has('--no-input') || flags.has('--ci'));
     if (json || noInput || !interactive) {
-      throw new CliError(`${noInput ? 'Interactive input disabled (`--no-input`).' : 'Non-interactive terminal detected.'} Refusing to run \`hm uninstall\` without confirmation.`, {
+      const reason = noInput
+        ? 'Interactive input disabled (`--no-input`).'
+        : json
+          ? 'Cannot prompt in --json mode.'
+          : 'Non-interactive terminal detected.';
+      throw new CliError(`${reason} Refusing to run \`hm uninstall\` without confirmation.`, {
         exitCode: 2,
         code: noInput ? 'INTERACTION_DISABLED' : 'CONFIRMATION_REQUIRED',
         hint: 'Pass --yes (-y) to confirm non-interactively, or --dry-run (-n) to preview.',
@@ -164,7 +169,15 @@ async function runUninstallCommand(ctx, deps) {
     }
     printPlan(preview, false);
     const ask = deps.promptConfirm || ((q) => promptConfirm(q, { input: ctx.stdin || process.stdin, output: ctx.stderr || process.stderr, signal }));
-    if (!(await ask(`Uninstall ${plan.name}? A backup is taken first. [y/N] `))) {
+    const willBackup = Boolean(
+      plan.skills ||
+      plan.mcp?.targets?.some((t) => t.status === 'remove') ||
+      (Array.isArray(plan.backupHarnessIds) && plan.package?.status === 'uninstall')
+    );
+    const promptText = willBackup
+      ? `Uninstall ${plan.name}? A backup is taken first. [y/N] `
+      : `Uninstall ${plan.name}? [y/N] `;
+    if (!(await ask(promptText))) {
       ctx.activity?.set?.({ outcome: 'cancelled' });
       if (!quiet) console.log(c.gray('Cancelled.'));
       return;

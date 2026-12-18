@@ -1,5 +1,5 @@
 import { getSkillsMode, validateSkillsSyncArgs } from './skills-args.js';
-import { plainSkillRecord, printLargeSkillDetails } from './skill-output.js';
+import { formatDiffLineForTerminal, plainSkillRecord, printLargeSkillDetails, writeSkillPlanPreview } from './skill-output.js';
 import { shouldEmitDoctorDuplicateParagraph } from '../doctor/duplicate-paragraph.js';
 import { asciiVerbatim, c, cErr, stripAnsi, visibleLength } from '../ansi.js';
 import {
@@ -530,15 +530,6 @@ function assertNoSyncOnlyFlagsWithoutSync(flags, cmdName) {
       });
     }
   }
-}
-
-function formatDiffLineForTerminal(line) {
-  const safe = cleanSingleLine(line);
-  if (line.startsWith('+++') || line.startsWith('---')) return c.bold(safe);
-  if (line.startsWith('@@')) return c.cyan(safe);
-  if (line.startsWith('+')) return c.green(safe);
-  if (line.startsWith('-')) return c.red(safe);
-  return c.gray(safe);
 }
 
 export function createInteractiveSyncDriftResolver(ctx, parseInteractiveDriftAnswer) {
@@ -1662,19 +1653,6 @@ const SKILL_SYNC_BADGES = {
   failed: (t) => c.red(t),
 };
 
-/**
- * Print a plan's preview and diff lines (stdout, or stderr for prompts).
- *
- * @param {any} plan
- * @param {(line: string) => void} write
- */
-function writeSkillPlanPreview(plan, write) {
-  for (const line of plan?.previewLines || []) write(`      ${c.gray(cleanSingleLine(line))}`);
-  const diffLines = Array.isArray(plan?.diffLines) ? plan.diffLines : [];
-  for (const line of diffLines.slice(0, 80)) write(`      ${formatDiffLineForTerminal(line)}`);
-  if (diffLines.length > 80) write(`      ${c.gray(`... (${diffLines.length - 80} more diff line(s))`)}`);
-}
-
 function renderSkillSyncText(payload, cols) {
   console.log(`\n${c.bold(c.cyan(payload.dryRun ? 'Skill Sync (dry-run)' : 'Skill Sync'))}`);
   console.log(c.gray(dividerLine(cols)));
@@ -1723,7 +1701,7 @@ async function cmdSkillsSync(ctx) {
   const jsonMode = Boolean(ctx.jsonMode || flags.has('--json'));
   const autoYes = flags.has('--yes') || flags.has('-y');
   const noInput = Boolean(ctx.noInput || flags.has('--no-input') || flags.has('--ci'));
-  const interactive = !jsonMode && !noInput && canPromptInteractively(ctx);
+  const interactive = !jsonMode && !noInput && !autoYes && canPromptInteractively(ctx);
 
   return withCliActivity(ctx, { action: 'skills-sync', targets: name ? [name] : [] }, async (tracker) => {
     const [{ scanSkills, resolveSkillByQuery }, { planSkillDriftResolution, applySkillDriftResolutions }, { loadSkillOverridePins, evaluateSkillOverridePin }] =
@@ -1785,7 +1763,11 @@ async function cmdSkillsSync(ctx) {
       // Normal plans need --yes or one interactive confirmation for the whole batch.
       if (planned.length > 0 && !autoYes) {
         if (!interactive) {
-          const reason = noInput ? 'Interactive input disabled (`--no-input`)' : 'Non-interactive terminal detected';
+          const reason = noInput
+            ? 'Interactive input disabled (`--no-input`)'
+            : jsonMode
+              ? 'Cannot prompt in --json mode'
+              : 'Non-interactive terminal detected';
           throw new CliError(
             `${reason}; re-run with \`--yes\` (-y) to confirm or \`--dry-run\` (-n) to preview.`,
             {
@@ -1795,11 +1777,11 @@ async function cmdSkillsSync(ctx) {
             }
           );
         }
-        const err = (line) => process.stderr.write(`${line}\n`);
+        const err = (line) => (ctx?.stderr || process.stderr).write(`${line}\n`);
         err('');
         for (const { plan: p } of planned) {
-          err(`  ${c.bold(cleanSingleLine(p.skillName))}`);
-          writeSkillPlanPreview(p, err);
+          err(`  ${cErr.bold(cleanSingleLine(p.skillName))}`);
+          writeSkillPlanPreview(p, err, cErr);
         }
         const ok = await promptConfirm(`Sync ${planned.length} skill${planned.length === 1 ? '' : 's'} (${strategy})? [y/N] `, {
           input: ctx?.stdin || process.stdin,
@@ -1814,14 +1796,14 @@ async function cmdSkillsSync(ctx) {
         }
       }
 
-      // Equal or unknown versions: never resolved by --yes alone. Interactive users see the diff
-      // and confirm each skill; everyone else gets `needs-source`.
+      // Equal or unknown versions: never resolved by --yes alone. Interactive users (without --yes)
+      // see the diff and confirm each skill; everyone else fails closed to `needs-source`.
       if (interactive) {
         for (const amb of ambiguous) {
-          const err = (line) => process.stderr.write(`${line}\n`);
+          const err = (line) => (ctx?.stderr || process.stderr).write(`${line}\n`);
           err('');
-          err(`  ${c.yellow('Equal or unknown versions:')} ${c.bold(cleanSingleLine(amb.sk.name))}`);
-          writeSkillPlanPreview(amb.plan, err);
+          err(`  ${cErr.yellow('Equal or unknown versions:')} ${cErr.bold(cleanSingleLine(amb.sk.name))}`);
+          writeSkillPlanPreview(amb.plan, err, cErr);
           const ok = await promptConfirm(
             `Make ${cleanSingleLine(amb.plan.canonical?.path || 'the first copy')} the canonical copy of ${cleanSingleLine(amb.sk.name)}? [y/N] `,
             { input: ctx?.stdin || process.stdin, output: ctx?.stderr || process.stderr, signal: ctx?.signal || null }

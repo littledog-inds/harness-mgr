@@ -2,7 +2,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { c } from '../ansi.js';
+import { c, cErr } from '../ansi.js';
 import { JSON_SCHEMA_VERSION } from '../json-contracts.js';
 import { isRemoteOrWslUncPath, resolveLocalPathSafe } from '../ecosystem/shared.js';
 import { collectWorkspaceSkills } from '../ecosystem/skill-tiers.js';
@@ -20,25 +20,25 @@ import { isQuietMode } from './plain.js';
 import { dividerLine, resolveCliColumns } from './layout.js';
 import { makeDisplayPath } from './skills-budget.js';
 
-/** @param {string} line */
-function colorDiffLine(line) {
+/** @param {string} line @param {typeof c} [paint] */
+function colorDiffLine(line, paint = c) {
   const safe = cleanSingleLine(line);
-  if (line.startsWith('+++') || line.startsWith('---')) return c.bold(safe);
-  if (line.startsWith('@@')) return c.cyan(safe);
-  if (line.startsWith('+')) return c.green(safe);
-  if (line.startsWith('-')) return c.red(safe);
-  return c.gray(safe);
+  if (line.startsWith('+++') || line.startsWith('---')) return paint.bold(safe);
+  if (line.startsWith('@@')) return paint.cyan(safe);
+  if (line.startsWith('+')) return paint.green(safe);
+  if (line.startsWith('-')) return paint.red(safe);
+  return paint.gray(safe);
 }
 
-/** @param {string} diffText @param {(line: string) => void} write @param {number} [limit] */
-function renderDiffBlock(diffText, write, limit = 80) {
+/** @param {string} diffText @param {(line: string) => void} write @param {number} [limit] @param {typeof c} [paint] */
+function renderDiffBlock(diffText, write, limit = 80, paint = c) {
   if (!diffText) return;
   const lines = diffText.split('\n');
   for (const line of lines.slice(0, limit)) {
-    write(`    ${colorDiffLine(line)}`);
+    write(`    ${colorDiffLine(line, paint)}`);
   }
   if (lines.length > limit) {
-    write(`    ${c.gray(`... (${lines.length - limit} more diff line(s) omitted)`)}`);
+    write(`    ${paint.gray(`... (${lines.length - limit} more diff line(s) omitted)`)}`);
   }
 }
 
@@ -209,11 +209,11 @@ export async function cmdSkillsSplit(ctx, targetCwd) {
       `Split ${plan.refFiles.length} section(s) from ${cleanSingleLine(plan.skillName)}/SKILL.md into references/? [y/N] `,
       () => {
         const err = (l) => process.stderr.write(`${l}\n`);
-        err(`\n  ${c.bold(cleanSingleLine(plan.summary || ''))}`);
+        err(`\n  ${cErr.bold(cleanSingleLine(plan.summary || ''))}`);
         for (const rf of plan.refFiles) {
-          err(`    ${c.green('+')} ${cleanSingleLine(rf.relPath)} ${c.gray(`(${rf.lineCount} lines) — ${rf.readWhen}`)}`);
+          err(`    ${cErr.green('+')} ${cleanSingleLine(rf.relPath)} ${cErr.gray(`(${rf.lineCount} lines) — ${rf.readWhen}`)}`);
         }
-        renderDiffBlock(plan.diffText || '', err, 60);
+        renderDiffBlock(plan.diffText || '', err, 60, cErr);
         err('');
       }
     );
@@ -352,8 +352,8 @@ export async function cmdSkillsLazyLoad(ctx, targetCwd) {
       `Apply lazy-load toggle to ${cleanSingleLine(target.name)}/SKILL.md? [y/N] `,
       () => {
         const err = (l) => process.stderr.write(`${l}\n`);
-        err(`\n  ${c.bold(cleanSingleLine(plan.summary || ''))}`);
-        renderDiffBlock(plan.diffText || '', err, 60);
+        err(`\n  ${cErr.bold(cleanSingleLine(plan.summary || ''))}`);
+        renderDiffBlock(plan.diffText || '', err, 60, cErr);
         err('');
       }
     );
@@ -519,8 +519,8 @@ export async function cmdRulesLazyLoad(ctx, targetCwd) {
         const err = (l) => process.stderr.write(`${l}\n`);
         err('');
         for (const p of actionable) {
-          err(`  ${c.bold(cleanSingleLine(p.summary || show(p.targetPath)))}`);
-          renderDiffBlock(p.diffText || '', err, 40);
+          err(`  ${cErr.bold(cleanSingleLine(p.summary || show(p.targetPath)))}`);
+          renderDiffBlock(p.diffText || '', err, 40, cErr);
         }
         err('');
       }

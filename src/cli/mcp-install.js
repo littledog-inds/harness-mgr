@@ -31,8 +31,12 @@ export function checkMcpInstallFlags(ctx, target) {
   if (used.length > 1) {
     throw usageError(`${used.join(' and ')} cannot be combined.`, 'Pick one of --harnesses <list>, --all-harnesses or --no-configure.');
   }
+  const kind = target?.discoverKind || target?._kind;
+  if (used.length === 1 && used[0] === '--no-link' && kind !== 'skill') {
+    throw usageError('--no-link applies only to skill items.', "Run 'hm discover skills' to list skill IDs.");
+  }
   // #617/#631: skill and language server items take the same harness selection (./skill-install.js, ./lsp-install.js).
-  if (used.length === 1 && !isMcpInstallTarget(target) && !['skill', 'lsp'].includes(target?.discoverKind || target?._kind)) {
+  if (used.length === 1 && !isMcpInstallTarget(target) && !['skill', 'lsp'].includes(kind)) {
     throw usageError(`${used[0]} applies only to MCP server, skill, and language server (LSP) items.`, "Run 'hm discover mcp', 'hm discover skills', or 'hm discover lsp' to list their IDs.");
   }
 }
@@ -184,9 +188,9 @@ export async function configureMcpAfterInstall(ctx, target, selection, deps = {}
       deps.promptConfirm || ((q) => promptConfirm(q, { input: ctx.stdin || process.stdin, output: ctx.stderr || process.stderr, signal: ctx.signal }));
     const forceIds = [];
     for (const t of conflicts) {
-      console.log(`${c.bold(t.label)} (${t.path}) already has "${plan.serverName}":`);
-      console.log(`  ${c.red('-')} ${cleanSingleLine(t.existing)}`);
-      console.log(`  ${c.green('+')} ${cleanSingleLine(t.proposed)}`);
+      console.error(`${cErr.bold(t.label)} (${t.path}) already has "${plan.serverName}":`);
+      console.error(`  ${cErr.red('-')} ${cleanSingleLine(t.existing)}`);
+      console.error(`  ${cErr.green('+')} ${cleanSingleLine(t.proposed)}`);
       if (await confirm(`Replace it? [y/N] `)) forceIds.push(t.id);
     }
     if (forceIds.length > 0) plan = planMcpInstall(target, { harnessIds: selection.ids, forceIds, ...planOpts });

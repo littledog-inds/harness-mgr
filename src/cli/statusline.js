@@ -178,7 +178,8 @@ async function syncCmd(ctx) {
     if (error) throw usageError(cleanSingleLine(error), 'Run `hm statusline sync --help` for valid options.');
     const interactive = !jsonMode && !noInput && canPromptInteractively(ctx);
     if (!interactive) {
-      throw new CliError(`${noInput ? 'Interactive input disabled (`--no-input`)' : 'Non-interactive terminal detected'}; re-run with \`--yes\` (-y) to confirm or \`--dry-run\` (-n) to preview.`, {
+      const reason = noInput ? 'Interactive input disabled (`--no-input`)' : jsonMode ? 'Cannot prompt in --json mode' : 'Non-interactive terminal detected';
+      throw new CliError(`${reason}; re-run with \`--yes\` (-y) to confirm or \`--dry-run\` (-n) to preview.`, {
         exitCode: 2,
         code: noInput ? 'INTERACTION_DISABLED' : 'CONFIRMATION_REQUIRED',
         hint: 'Pass --yes (-y) to confirm non-interactively, or --dry-run (-n) to preview.',
