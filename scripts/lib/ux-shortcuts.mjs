@@ -55,15 +55,26 @@ const variants = {
 // alternative containing the key at every enclosing level, so a Ctrl guard can
 // precede or follow a group without affecting its siblings.
 function namedKeys(code) {
-  const stack = [{ ctrl: false }];
+  const group = (negated = false) => ({ negated, alternatives: [{ ctrl: false, plain: false }] });
+  const stack = [group()];
+  const branch = (g) => g.alternatives.at(-1);
   const keys = [];
-  const syntax = /[()]|\|\||(?:![ \t]*)?\b(?:_?key|k)\??\.ctrl\b(?:\s*===?\s*false)?|(?:\b(?:_?key|k)\??\.|(?<![.\w]))name\s*===?\s*['"](\w+)['"]|['"][^'"]*['"]/g;
-  for (const [op, key] of code.matchAll(syntax)) {
-    if (key) keys.push({ key, guards: [...stack] });
-    else if (op === '(') stack.push({ ctrl: false });
-    else if (op === ')' && stack.length > 1) stack.pop();
-    else if (op === '||') stack[stack.length - 1] = { ctrl: false };
-    else if (op.endsWith('.ctrl') && !op.startsWith('!')) stack.at(-1).ctrl = true;
+  const syntax = /(?:![ \t]*)?\(|\)|\|\||(?:![ \t]*)?\b(?:_?key|k)\??\.ctrl\b(?:\s*([!=]==?)\s*(true|false))?|(?:\b(?:_?key|k)\??\.|(?<![.\w]))name\s*===?\s*['"](\w+)['"]|['"][^'"]*['"]/g;
+  for (const [op, compare, value, key] of code.matchAll(syntax)) {
+    const current = stack.at(-1);
+    if (key) keys.push({ key, guards: stack.map(branch) });
+    else if (op.endsWith('(')) stack.push(group(op.startsWith('!')));
+    else if (op === ')' && stack.length > 1) {
+      stack.pop();
+      // Only a condition required by every alternative applies to the sibling keys.
+      const parent = branch(stack.at(-1));
+      if (current.alternatives.every((b) => b.ctrl)) parent[current.negated ? 'plain' : 'ctrl'] = true;
+      if (current.alternatives.every((b) => b.plain)) parent[current.negated ? 'ctrl' : 'plain'] = true;
+    } else if (op === '||') current.alternatives.push({ ctrl: false, plain: false });
+    else if (op.endsWith('.ctrl') || compare) {
+      const positive = compare ? (value === 'true') === compare.startsWith('=') : true;
+      branch(current)[positive !== op.startsWith('!') ? 'ctrl' : 'plain'] = true;
+    }
   }
   return keys.map(({ key, guards }) => {
     if (key.length === 1 && guards.some((g) => g.ctrl)) return 'Ctrl+' + key.toUpperCase();
@@ -79,7 +90,10 @@ function predicates(body) {
     for (const [, key] of table.matchAll(/(?:^|,)\s*['"]?([A-Za-z0-9])['"]?\s*:/g)) add(key);
   }
   // Join continued comparisons (notably Ctrl chords) before extracting the keys.
-  const lines = body.replace(/(?:&&|\|\|)[ \t]*\n[ \t]*/g, (op) => op.trim() + ' ').split('\n');
+  const lines = body
+    .replace(/(?:&&|\|\||\()[ \t]*\n[ \t]*/g, (op) => op.trim() + ' ')
+    .replace(/\n[ \t]*(?=&&|\|\||\))/g, ' ')
+    .split('\n');
   for (const [index, line] of lines.entries()) {
     const code = line.trim();
     if (code.startsWith('//') || code.startsWith('*')) continue;
