@@ -3,10 +3,10 @@
 // performing live trusted ACL / reparse-point / ancestor verification on every directory change.
 
 import { Worker } from 'node:worker_threads';
+import { TRUSTED_POWERSHELL_TIMEOUT_MS } from './remote/win-security.js';
 
 const DEFAULT_WORKER_URL = new URL('./windows-coord-helper-worker.js', import.meta.url);
 const SYNC_BUFFER_BYTES = 64 * 1024;
-const DEFAULT_TIMEOUT_MS = 30_000;
 
 function makeAbortError() {
   const err = Object.assign(new Error('Operation cancelled'), { code: 'ABORT_ERR', exitCode: 130 });
@@ -72,7 +72,7 @@ function stopWorkerGracefully(old, immediate) {
  *
  * @param {{ workerUrl?: URL | string, timeoutMs?: number }} [opts]
  */
-export function createWindowsCoordVerifier({ workerUrl = DEFAULT_WORKER_URL, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+export function createWindowsCoordVerifier({ workerUrl = DEFAULT_WORKER_URL, timeoutMs = TRUSTED_POWERSHELL_TIMEOUT_MS } = {}) {
   /** @type {Worker | null} */
   let worker = null;
   let nextId = 1;

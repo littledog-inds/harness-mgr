@@ -59,8 +59,6 @@ while ($null -ne $dir) {
 /**
  * @typedef {{
  *   dir: string,
- *   isEntry: boolean,
- *   isProfile: boolean,
  *   dev: bigint | number,
  *   ino: bigint | number,
  *   mode: bigint | number,
@@ -85,7 +83,7 @@ while ($null -ne $dir) {
  * }} ValidatedCoordParentEntry
  */
 
-/** @type {Array<{ profile: string, parent: string, coordIdentity: DirFingerprint | null, profileIdentity: DirFingerprint | null }>} */
+/** @type {Array<{ profile: string, parent: string, chain: DirFingerprint[], epoch: number }>} */
 const activeWindowsCoordParents = [];
 
 /** @type {Map<string, ValidatedCoordParentEntry>} */
@@ -152,17 +150,17 @@ export function clearWindowsCoordParentCache() {
  * @param {string} profile Raw OS profile path from `os.userInfo().homedir`.
  * @param {string} parent Canonical realpath of `profile`.
  * @param {() => T} fn
- * @param {string | null} [coordDir] Optional coordination directory path whose identity is bound to this scope.
+ * @param {string} coordDir Canonical coordination directory bound to this lock.
  * @returns {T}
  */
-export function runWithActiveWindowsCoordParent(profile, parent, fn, coordDir = null) {
-  if (!profile || !parent) return fn();
-  activeWindowsCoordParents.push({
-    profile,
-    parent,
-    coordIdentity: coordDir ? captureDirFingerprint(coordDir, true, false) : null,
-    profileIdentity: captureDirFingerprint(profile, false, true),
-  });
+export function runWithActiveWindowsCoordParent(profile, parent, fn, coordDir) {
+  if (!profile || !parent || !coordDir) return fn();
+  // Use the OS spelling for ancestry (including 8.3 names), but bind it to the locked directory.
+  const entryPath = path.join(profile, path.basename(coordDir));
+  const chain = captureAncestryChain(entryPath);
+  const locked = captureDirFingerprint(coordDir);
+  if (!chain || !locked || !isSameDirInode(locked, chain[0])) return fn();
+  activeWindowsCoordParents.push({ profile, parent, chain, epoch: cacheEpoch });
   try {
     return fn();
   } finally {
@@ -225,11 +223,9 @@ function toBigIntNs(nsVal, msVal) {
  * is missing, a symlink/junction, or not a directory.
  *
  * @param {string} dirPath
- * @param {boolean} isEntry
- * @param {boolean} isProfile
  * @returns {DirFingerprint | null}
  */
-function captureDirFingerprint(dirPath, isEntry, isProfile) {
+function captureDirFingerprint(dirPath) {
   let st;
   try {
     st = fs.lstatSync(dirPath, { bigint: true, throwIfNoEntry: false });
@@ -239,8 +235,6 @@ function captureDirFingerprint(dirPath, isEntry, isProfile) {
   if (!st || st.isSymbolicLink() || !st.isDirectory()) return null;
   return {
     dir: dirPath,
-    isEntry,
-    isProfile,
     dev: st.dev,
     ino: st.ino,
     mode: st.mode,
@@ -258,16 +252,14 @@ function captureDirFingerprint(dirPath, isEntry, isProfile) {
  * not a directory, or deeper than `MAX_ANCESTRY_DEPTH`.
  *
  * @param {string} deepestPath
- * @param {string} entryPath
- * @param {string} profilePath
  * @returns {DirFingerprint[] | null}
  */
-function captureAncestryChain(deepestPath, entryPath, profilePath) {
+function captureAncestryChain(deepestPath) {
   /** @type {DirFingerprint[]} */
   const chain = [];
   let cur = deepestPath;
   for (let i = 0; i < MAX_ANCESTRY_DEPTH; i++) {
-    const fp = captureDirFingerprint(cur, cur === entryPath, cur === profilePath);
+    const fp = captureDirFingerprint(cur);
     if (!fp) return null;
     chain.push(fp);
     const parent = path.dirname(cur);
@@ -383,7 +375,7 @@ function inspectProfileAndAncestry(coordName, create) {
   if (entrySt ? entrySt.isSymbolicLink() || !entrySt.isDirectory() : !create) return null;
   const entryExisted = Boolean(entrySt);
   const deepest = entryExisted ? entryPath : profile;
-  const chain = captureAncestryChain(deepest, entryPath, profile);
+  const chain = captureAncestryChain(deepest);
   if (!chain) return null;
   return {
     profile,
@@ -417,6 +409,7 @@ function inspectProfileAndAncestry(coordName, create) {
  * @returns {{ status: 'ok', parent: string } | { status: 'retry' } | { status: 'unsafe' }}
  */
 function finalizeTrustedVerification(snapshot, coordName, startEpoch, nowMs, ttlMs, shouldCache) {
+  if (cacheEpoch !== startEpoch) return { status: 'unsafe' };
   const postEntrySt = fs.lstatSync(snapshot.entryPath, { bigint: true, throwIfNoEntry: false });
   if (postEntrySt && (postEntrySt.isSymbolicLink() || !postEntrySt.isDirectory())) {
     return { status: 'unsafe' };
@@ -428,7 +421,7 @@ function finalizeTrustedVerification(snapshot, coordName, startEpoch, nowMs, ttl
   }
   if (postEntryExists !== snapshot.entryExisted) return { status: 'unsafe' };
 
-  const postChain = captureAncestryChain(snapshot.deepest, snapshot.entryPath, snapshot.profile);
+  const postChain = captureAncestryChain(snapshot.deepest);
   if (!postChain || postChain.length !== snapshot.chain.length) return { status: 'unsafe' };
 
   let exact = true;
@@ -441,7 +434,7 @@ function finalizeTrustedVerification(snapshot, coordName, startEpoch, nowMs, ttl
   const canonicalParent = fs.realpathSync.native(snapshot.profile);
   const entryRealpath = snapshot.entryExisted ? fs.realpathSync.native(snapshot.entryPath) : null;
 
-  if (shouldCache && cacheEpoch === startEpoch && Number.isFinite(ttlMs) && ttlMs > 0) {
+  if (shouldCache && Number.isFinite(ttlMs) && ttlMs > 0) {
     storeValidatedEntry(snapshot.cacheKey, {
       profile: snapshot.profile,
       coordName,
@@ -577,7 +570,10 @@ export async function warmWindowsCoordParentAsync(coordName, create, opts = {}) 
   const bypassCache = Boolean(opts.bypassCache);
   const unref = Boolean(opts.unref);
 
-  if (!bypassCache) {
+  if (bypassCache) {
+    // A forced check supersedes active and in-flight trust as well as stored entries.
+    clearWindowsCoordParentCache();
+  } else {
     const cached = validatedCoordParentCache.get(initialSnapshot.cacheKey);
     if (cached && matchesValidatedCache(cached, initialSnapshot.chain, initialSnapshot.entryExisted, nowFn(), ttlMs)) {
       return cached.parent;
@@ -611,7 +607,7 @@ export async function warmWindowsCoordParentAsync(coordName, create, opts = {}) 
               signal: opts.signal ?? null,
               unref,
             });
-        if (result?.get?.('trusted') !== 'yes') return null;
+        if (opts.signal?.aborted || result?.get?.('trusted') !== 'yes') return null;
         const fin = finalizeTrustedVerification(snapshot, coordName, startEpoch, nowFn(), ttlMs, !bypassCache);
         if (fin.status === 'ok') return fin.parent;
         if (fin.status === 'unsafe') return null;
@@ -666,18 +662,20 @@ export function windowsCoordParent(coordName, create, opts = {}) {
   if (!snapshot) return null;
 
   const active = activeWindowsCoordParents[activeWindowsCoordParents.length - 1];
-  if (active && active.profile === snapshot.profile && snapshot.entryExisted) {
-    const curProfile = snapshot.chain.find((fp) => fp.isProfile) || null;
-    const profileMatches = !active.profileIdentity || Boolean(curProfile && isSameDirInode(active.profileIdentity, curProfile));
-    const entryMatches = !active.coordIdentity || isSameDirInode(active.coordIdentity, snapshot.chain[0]);
-    if (profileMatches && entryMatches) return active.parent;
-  }
+  if (
+    !opts.bypassCache && active && active.epoch === cacheEpoch && active.profile === snapshot.profile &&
+    snapshot.entryExisted && active.chain.length === snapshot.chain.length &&
+    active.chain.every((fp, i) => isExactDirFingerprintMatch(fp, snapshot.chain[i]))
+  ) return active.parent;
 
   const nowFn = typeof opts.now === 'function' ? opts.now : Date.now;
   const ttlMs = typeof opts.ttlMs === 'number' ? opts.ttlMs : WINDOWS_COORD_PARENT_CACHE_TTL_MS;
   const bypassCache = Boolean(opts.bypassCache);
 
-  if (!bypassCache) {
+  if (bypassCache) {
+    // A forced check supersedes active and in-flight trust as well as stored entries.
+    clearWindowsCoordParentCache();
+  } else {
     const cached = validatedCoordParentCache.get(snapshot.cacheKey);
     if (cached && matchesValidatedCache(cached, snapshot.chain, snapshot.entryExisted, nowFn(), ttlMs)) {
       return cached.parent;
@@ -695,6 +693,7 @@ export function windowsCoordParent(coordName, create, opts = {}) {
     ) {
       warmWindowsCoordParentAsync(coordName, create, {
         unref: true,
+        bypassCache,
         ...(opts.runPowerShellAsync ? { runPowerShellAsync: opts.runPowerShellAsync } : {}),
         ...(opts.now ? { now: opts.now } : {}),
         ...(opts.ttlMs !== undefined ? { ttlMs: opts.ttlMs } : {}),

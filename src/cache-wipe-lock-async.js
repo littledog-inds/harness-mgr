@@ -384,8 +384,8 @@ export async function runCacheWipeLockAsync(deps, dir, fn, opts = {}) {
     const postCheck = validateTargetDirForLock(resolvedDir, requireExistingDir);
     if (!postCheck.ok) return handleLockUnavailable(opts, postCheck.reason || 'Unsafe target directory', 'UNSAFE_TARGET');
 
-    // Hold both exclusion AND the validated active coordination parent (via AsyncLocalStorage)
-    // across the full lifetime of `fn()`. Avoid an extra microtask yield when `fn()` is synchronous.
+    // The lock and no-sync policy last until settlement. Only the synchronous part of fn
+    // can reuse the active parent without another verification.
     const res = runWithoutSyncWindowsCoordParent(() => withLockedCoordParent(coordDir, () => fn()));
     return res && typeof /** @type {any} */ (res).then === 'function' ? await res : res;
   } finally {

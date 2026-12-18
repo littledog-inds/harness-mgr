@@ -25,7 +25,7 @@ import {
   parseCoordProbeResponse,
 } from '../src/windows-coord-helper-worker.js';
 import { getCacheWipeLockPath, withCacheWipeLock, withCacheWipeLockAsync } from '../src/fs-safe.js';
-import { runTrustedPowerShellAsync } from '../src/remote/win-security.js';
+import { runTrustedPowerShellAsync, TRUSTED_POWERSHELL_TIMEOUT_MS } from '../src/remote/win-security.js';
 import { DEFAULT_CONFIG } from '../src/config.js';
 import { createSession } from '../src/tui/session.js';
 import { rmTemp } from './helpers/rm-temp.js';
@@ -425,6 +425,44 @@ test('windowsCoordParent expires on TTL, clock rollback, and explicit cache inva
   assert.equal(psCalls, 4);
 });
 
+test('active trust expires on cache clear or directory metadata changes, even inside a lock', t => {
+  const s = setupDirs(t);
+  fs.mkdirSync(s.entry, { mode: 0o700 });
+  t.mock.method(os, 'userInfo', () => ({ homedir: s.profile }));
+  let checks = 0;
+  const reject = () => {
+    checks++;
+    return new Map([['trusted', 'no']]);
+  };
+  const read = () => windowsCoordParent(coordName, false, { runPowerShell: reject });
+  for (const dir of [null, s.entry, s.profile, s.parent]) {
+    runWithActiveWindowsCoordParent(s.profile, s.profile, () => {
+      assert.equal(read(), s.profile);
+      if (dir) fs.utimesSync(dir, 1_000_000, 1_000_000);
+      else clearWindowsCoordParentCache();
+      assert.equal(read(), null);
+    }, s.entry);
+  }
+  assert.equal(checks, 4);
+});
+
+test('a rejected live check evicts prior trust for sync and async callers', async t => {
+  const s = setupDirs(t);
+  fs.mkdirSync(s.entry, { mode: 0o700 });
+  t.mock.method(os, 'userInfo', () => ({ homedir: s.profile }));
+  const prime = () => windowsCoordParent(coordName, true, { runPowerShell: () => new Map([['trusted', 'yes']]) });
+  const deny = () => new Map([['trusted', 'no']]);
+  assert.equal(prime(), s.profile);
+  runWithActiveWindowsCoordParent(s.profile, s.profile, () => {
+    assert.equal(windowsCoordParent(coordName, true, { bypassCache: true, runPowerShell: deny }), null);
+    assert.equal(windowsCoordParent(coordName, true, { runPowerShell: deny }), null);
+  }, s.entry);
+  assert.equal(hasFreshWindowsCoordParentCache(coordName, true), false);
+  assert.equal(prime(), s.profile);
+  assert.equal(await warmWindowsCoordParentAsync(coordName, true, { bypassCache: true, runPowerShellAsync: deny }), null);
+  assert.equal(hasFreshWindowsCoordParentCache(coordName, true), false);
+});
+
 test('windowsCoordParent detects TOCTOU swap during verification, never caches untrusted results, and rejects unsafe coordName', t => {
   const s = setupDirs(t);
   fs.mkdirSync(s.entry, { mode: 0o700 });
@@ -522,7 +560,7 @@ test('runWithoutSyncWindowsCoordParent never spawns sync PowerShell and warmWind
   await Promise.resolve();
   clearWindowsCoordParentCache();
   resolveStale();
-  assert.equal(await inflight, s.profile);
+  assert.equal(await inflight, null);
   assert.equal(hasFreshWindowsCoordParentCache(coordName, true), false);
 
   // Synchronous throw from runPowerShellAsync must fail closed to null and clean up in-flight map
@@ -810,6 +848,10 @@ test('persistent Windows coord verifier reuses one child across sync & async pro
       if (msg.type === 'close') process.exit(0);
       if (msg.type !== 'probe') return;
       probes += 1;
+      if (msg.deepest === 'timeout') {
+        parentPort.postMessage({ id: msg.id, ok: true, value: 'timeout=' + msg.timeoutMs });
+        return;
+      }
       const ok = !String(msg.deepest).includes('deny');
       const val = ok ? 'trusted=yes\\nprobes=' + probes : 'Untrusted owner: ' + msg.deepest;
       if (msg.sab instanceof SharedArrayBuffer) {
@@ -823,6 +865,10 @@ test('persistent Windows coord verifier reuses one child across sync & async pro
   );
   const verifier = createWindowsCoordVerifier({ workerUrl: pathToFileURL(workerFile), timeoutMs: 5000 });
   t.after(() => verifier.close());
+
+  const defaults = createWindowsCoordVerifier({ workerUrl: pathToFileURL(workerFile) });
+  t.after(() => defaults.close());
+  assert.equal((await defaults.verifyAsync('timeout', '2')).get('timeout'), String(TRUSTED_POWERSHELL_TIMEOUT_MS));
 
   const rSync1 = verifier.verifySync('C:\\Users\\alice', '2');
   const rSync2 = verifier.verifySync('C:\\Users\\alice', '2');

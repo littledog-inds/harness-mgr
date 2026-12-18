@@ -4,11 +4,10 @@
 
 import { spawn as nodeSpawn } from 'node:child_process';
 import { parentPort, isMainThread, workerData } from 'node:worker_threads';
-import { getTrustedPowerShellLaunch, TRUSTED_WINDOWS_OWNER_SIDS } from './remote/win-security.js';
+import { getTrustedPowerShellLaunch, TRUSTED_POWERSHELL_TIMEOUT_MS, TRUSTED_WINDOWS_OWNER_SIDS } from './remote/win-security.js';
 
 const MAX_STDERR_CHARS = 4000;
 const MAX_LINE_BYTES = 16 * 1024;
-const PROBE_TIMEOUT_MS = 30_000;
 
 export const CHECK_PROFILE_LOOP_SCRIPT = `$ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -123,7 +122,7 @@ export function writeSyncProbeResult(sab, ok, message) {
 export function createPersistentPowerShellClient({
   spawn = nodeSpawn,
   getLaunch = () => getTrustedPowerShellLaunch(CHECK_PROFILE_LOOP_SCRIPT),
-  timeoutMs = PROBE_TIMEOUT_MS,
+  timeoutMs = TRUSTED_POWERSHELL_TIMEOUT_MS,
 } = {}) {
   /** @type {any} */
   let child = null;
@@ -263,7 +262,7 @@ if (!isMainThread && parentPort && workerData?.coordWorker === true) {
       process.exit(0);
     }
     if (msg.type !== 'probe') return;
-    const timeoutMs = Number.isFinite(msg.timeoutMs) && msg.timeoutMs > 0 ? msg.timeoutMs : PROBE_TIMEOUT_MS;
+    const timeoutMs = Number.isFinite(msg.timeoutMs) && msg.timeoutMs > 0 ? msg.timeoutMs : TRUSTED_POWERSHELL_TIMEOUT_MS;
     client.probe(msg.deepest, msg.privateDirs, timeoutMs).then((res) => {
       if (msg.sab instanceof SharedArrayBuffer) {
         writeSyncProbeResult(msg.sab, res.ok, res.ok ? res.value || '' : res.error || 'Windows identity check failed');

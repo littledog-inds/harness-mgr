@@ -305,19 +305,19 @@ test('runWithActiveWindowsCoordParent reuses validated parent without spawning P
   t.mock.method(os, 'userInfo', () => ({ homedir: profile }));
 
   // Returns active parent without calling runTrustedPowerShell (which would throw on non-Windows).
-  const reused = runWithActiveWindowsCoordParent(s.home, s.home, () => windowsCoordParent(coordName, false));
+  const reused = runWithActiveWindowsCoordParent(s.home, s.home, () => windowsCoordParent(coordName, false), entry);
   assert.equal(reused, s.home);
 
   // Removing or symlinking the coord dir invalidates reuse.
   rmTemp(entry);
-  assert.equal(runWithActiveWindowsCoordParent(s.home, s.home, () => windowsCoordParent(coordName, false)), null);
+  assert.equal(runWithActiveWindowsCoordParent(s.home, s.home, () => windowsCoordParent(coordName, false), entry), null);
   fs.symlinkSync(s.parent, entry, windows ? 'junction' : 'dir');
-  assert.equal(runWithActiveWindowsCoordParent(s.home, s.home, () => windowsCoordParent(coordName, false)), null);
+  assert.equal(runWithActiveWindowsCoordParent(s.home, s.home, () => windowsCoordParent(coordName, false), entry), null);
   rmTemp(entry);
   fs.mkdirSync(entry, { mode: 0o700 });
 
   // Always pops the active scope when fn throws.
-  assert.throws(() => runWithActiveWindowsCoordParent(s.home, s.home, () => { throw new Error('boom'); }), /boom/);
+  assert.throws(() => runWithActiveWindowsCoordParent(s.home, s.home, () => { throw new Error('boom'); }, entry), /boom/);
   profile = path.join(s.home, 'missing');
   assert.equal(windowsCoordParent(coordName, false), null);
 });
