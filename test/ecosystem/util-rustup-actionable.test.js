@@ -7,10 +7,10 @@ import {
   buildUtilityUpdateAction,
   scanInstalledUtilities,
   scanInstalledUtilitiesAsync,
-} from '../src/utilities.js';
-import { checkSeededDownlevelActionability } from '../scripts/lib/fuzz-monkey-oracle.mjs';
-import { classifyCommand } from '../scripts/lib/fuzz-monkey-shim-runtime.mjs';
-import { rmTemp } from './helpers/rm-temp.js';
+} from '../../src/utilities.js';
+import { checkSeededDownlevelActionability } from '../../scripts/lib/fuzz-monkey-oracle.mjs';
+import { classifyCommand } from '../../scripts/lib/fuzz-monkey-shim-runtime.mjs';
+import { rmTemp } from '../helpers/rm-temp.js';
 
 const IS_WIN = process.platform === 'win32';
 

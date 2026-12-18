@@ -16,25 +16,25 @@ import {
   setIconMode,
   stripAnsi,
   visibleLength,
-} from '../src/ansi.js';
-import { DEFAULT_CONFIG } from '../src/config.js';
-import { createMutationGate, runWithInputSource } from '../src/remote/capability.js';
-import { analyzeScreenGeometry } from '../src/remote/geometry.js';
-import { runTui } from '../src/tui.js';
-import { NoticeController } from '../src/tui/notice-controller.js';
-import { buildActionMenuModal } from '../src/tui/action-menu-modal.js';
-import { buildAdvisorModal, createAdvisorModalState } from '../src/tui/advisor.js';
-import { buildDetailPopupFooter, renderBugReportModal, renderDiffModal } from '../src/tui/modals.js';
-import { buildPathShadowModal } from '../src/tui/path-shadow.js';
-import { doctorRow, ecosystemRow, formatInspectorVersion, kvRow } from '../src/tui/primitives.js';
-import { buildHelpOverlay, renderFrame } from '../src/tui/render.js';
-import { buildDoctorInspectorPanel } from '../src/tui/doctor-inspector.js';
-import { buildEcosystemInspectorPanel } from '../src/tui/ecosystem/inspector.js';
-import { buildInspectorPanel } from '../src/tui/render-panels.js';
-import { buildSettingsModal, createSettingsModalState } from '../src/tui/settings.js';
-import { buildSkillDriftModal } from '../src/tui/skill-drift.js';
-import { createInitialTuiState } from '../src/tui/state.js';
-import { formatFooterNoticeText } from '../src/tui/hints.js';
+} from '../../src/ansi.js';
+import { DEFAULT_CONFIG } from '../../src/config.js';
+import { createMutationGate, runWithInputSource } from '../../src/remote/capability.js';
+import { analyzeScreenGeometry } from '../../src/remote/geometry.js';
+import { runTui } from '../../src/tui.js';
+import { NoticeController } from '../../src/tui/notice-controller.js';
+import { buildActionMenuModal } from '../../src/tui/action-menu-modal.js';
+import { buildAdvisorModal, createAdvisorModalState } from '../../src/tui/advisor.js';
+import { buildDetailPopupFooter, renderBugReportModal, renderDiffModal } from '../../src/tui/modals.js';
+import { buildPathShadowModal } from '../../src/tui/path-shadow.js';
+import { doctorRow, ecosystemRow, formatInspectorVersion, kvRow } from '../../src/tui/primitives.js';
+import { buildHelpOverlay, renderFrame } from '../../src/tui/render.js';
+import { buildDoctorInspectorPanel } from '../../src/tui/doctor-inspector.js';
+import { buildEcosystemInspectorPanel } from '../../src/tui/ecosystem/inspector.js';
+import { buildInspectorPanel } from '../../src/tui/render-panels.js';
+import { buildSettingsModal, createSettingsModalState } from '../../src/tui/settings.js';
+import { buildSkillDriftModal } from '../../src/tui/skill-drift.js';
+import { createInitialTuiState } from '../../src/tui/state.js';
+import { formatFooterNoticeText } from '../../src/tui/hints.js';
 import {
   aggregateSurfaceMetrics,
   checkFooterBudget,
@@ -43,7 +43,7 @@ import {
   extractHintPairs,
   findDuplicateChromeHints,
   findDuplicateToastFooterNotices,
-} from '../scripts/lib/ux-invariants.mjs';
+} from '../../scripts/lib/ux-invariants.mjs';
 
 const prevIcon = getIconMode();
 const prevColor = isColorEnabled();

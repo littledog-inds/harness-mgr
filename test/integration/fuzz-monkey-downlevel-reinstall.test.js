@@ -8,21 +8,21 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { checkCommandOnPath } from '../scripts/lib/downlevel-oracle.mjs';
+import { checkCommandOnPath } from '../../scripts/lib/downlevel-oracle.mjs';
 import {
   FOREIGN_RUNTIME_PROFILES,
   TARGET_VERSION,
   buildDownlevelPlan,
   poolsFromSources,
-} from '../scripts/lib/downlevel-plan.mjs';
+} from '../../scripts/lib/downlevel-plan.mjs';
 import {
   createDownlevelSandbox,
   destroySandbox,
   ownsInstall,
   probeBin,
   seedEnvironment,
-} from '../scripts/lib/downlevel-sandbox.mjs';
-import { runDownlevelPlan } from '../scripts/lib/downlevel-walk.mjs';
+} from '../../scripts/lib/downlevel-sandbox.mjs';
+import { runDownlevelPlan } from '../../scripts/lib/downlevel-walk.mjs';
 import {
   FOREIGN_RUNTIME_PROFILE_ITEMS,
   NODE_DOWNLEVEL_VERSION,
@@ -31,10 +31,10 @@ import {
   createFuzzMonkeySandbox,
   runIn,
   seedForeignRuntimeProfile,
-} from '../scripts/lib/fuzz-monkey-sandbox.mjs';
-import { HARNESS_CATALOG } from '../src/catalog.js';
+} from '../../scripts/lib/fuzz-monkey-sandbox.mjs';
+import { HARNESS_CATALOG } from '../../src/catalog.js';
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const IS_WIN = process.platform === 'win32';
 const registry = JSON.parse(fs.readFileSync(path.join(ROOT, 'catalog', 'registry.json'), 'utf8'));
 const pools = poolsFromSources(HARNESS_CATALOG, registry);
