@@ -116,6 +116,8 @@ const DIRECT_NODE_SHIM_RE = new RegExp(
     '"\\s+%\\*$',
   'i'
 );
+// Ownership-only: minimal direct Node shim pinned to an explicit local node.exe
+const ABSOLUTE_NODE_SHIM_RE = new RegExp('^(?:@?ECHO[ \\t]+off\\n)?(?:@?SETLOCAL\\n)?(?:"([A-Za-z]:[\\\\/][^"\\r\\n%<>|&^]+)"|([A-Za-z]:[\\\\/][^"\\s%<>|&^]+))[ \\t]+"%~dp0' + SHIM_REL_SCRIPT_PATTERN + '"[ \\t]+%\\*$', 'i');
 const CMD_BATCH_UNSAFE_CONTROL_RE = /[\0\r\n]/;
 
 function extractStandardNodeShimRelativeScript(content, forOwnership) {
@@ -130,9 +132,8 @@ function extractStandardNodeShimRelativeScript(content, forOwnership) {
 
   const modernMatch = normalized.match(MODERN_CMD_SHIM_RE);
   if (modernMatch) {
-    const dp0Token = modernMatch[1].toLowerCase();
     // Require `SET dp0=%~dp0` whenever `%dp0%` is referenced in the final invocation
-    if (dp0Token === 'dp0%' && !/^SET\s+"?dp0=%~dp0"?$/im.test(normalized)) {
+    if (modernMatch[1].toLowerCase() === 'dp0%' && !/^SET\s+"?dp0=%~dp0"?$/im.test(normalized)) {
       return null;
     }
     return modernMatch[2];
@@ -146,11 +147,10 @@ function extractStandardNodeShimRelativeScript(content, forOwnership) {
   }
 
   const directMatch = normalized.match(DIRECT_NODE_SHIM_RE);
-  if (directMatch) {
-    return directMatch[1];
-  }
-
-  return null;
+  if (directMatch) return directMatch[1];
+  const absMatch = forOwnership ? normalized.match(ABSOLUTE_NODE_SHIM_RE) : null;
+  const segs = absMatch ? (absMatch[1] || absMatch[2]).slice(2).split(/[\\/]/) : null;
+  return segs && segs.length >= 2 && segs[segs.length - 1].toLowerCase() === 'node.exe' && !segs.slice(1).some((s) => !s || s === '.' || s === '..') ? absMatch[3] : null;
 }
 
 /**
