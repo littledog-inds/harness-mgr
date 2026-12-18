@@ -258,7 +258,7 @@ function createScanServices(opts, rawServices, services) {
     'scanEcosystemAsync',
   ].some((name) => typeof rawServices[name] === 'function');
   const inventoryService = (name, real) =>
-    typeof rawServices[name] === 'function' ? rawServices[name] : inventoryScansInjected ? () => null : real;
+    typeof rawServices[name] === 'function' ? rawServices[name] : inventoryScansInjected ? null : real;
   const loadInventoryCacheSvc = inventoryService('loadInventoryCache', loadInventoryCache);
   const saveInventoryCacheSvc = inventoryService('saveInventoryCache', saveInventoryCache);
   const invalidateInventoryCacheSvc = inventoryService('invalidateInventoryCache', invalidateInventoryCache);

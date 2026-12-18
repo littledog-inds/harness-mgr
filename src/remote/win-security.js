@@ -68,6 +68,27 @@ const powerShellEnv = (root) => ({
   PSModulePath: path.win32.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'Modules'),
 });
 
+/**
+ * Build the trusted `<kernel SystemRoot>\System32\WindowsPowerShell\v1.0\powershell.exe` launch
+ * tuple (`exe`, `args`, `env`) for long-lived or worker-hosted PowerShell helpers.
+ *
+ * @param {string} script
+ * @param {{ env?: Record<string, string>, resolveSystemRoot?: () => string | null }} [opts]
+ * @returns {{ exe: string, args: string[], env: Record<string, string | undefined> }}
+ */
+export function getTrustedPowerShellLaunch(
+  script,
+  { env = {}, resolveSystemRoot = resolveAuthoritativeWindowsSystemRoot } = {}
+) {
+  const root = resolveSystemRoot();
+  if (!root) throw winSecurityError('Cannot establish the Windows system root.');
+  return {
+    exe: powerShellExe(root),
+    args: powerShellArgs(script),
+    env: { ...powerShellEnv(root), ...env },
+  };
+}
+
 /** PowerShell 5.1 may wrap stderr in CLIXML; the scripts write a plain line, which this finds. */
 function firstPlainLine(text) {
   return String(text || '')
@@ -113,6 +134,165 @@ export function runTrustedPowerShell(
     throw winSecurityError(`Windows identity check failed: ${detail}`);
   }
   return parseKeyValueLines(res.stdout);
+}
+
+const MAX_ASYNC_PS_STDOUT_BYTES = 64 * 1024;
+const MAX_ASYNC_PS_STDERR_CHARS = 4000;
+
+/**
+ * Asynchronous counterpart to `runTrustedPowerShell`: spawns PowerShell from the kernel-reported
+ * system root without blocking the Node.js event loop (used to warm/verify Windows coordination
+ * directories off the interactive TUI input thread).
+ *
+ * @param {string} script
+ * @param {{
+ *   env?: Record<string, string>,
+ *   input?: string | Buffer,
+ *   spawn?: Function,
+ *   resolveSystemRoot?: () => string | null,
+ *   timeoutMs?: number,
+ *   signal?: AbortSignal | null,
+ *   unref?: boolean,
+ * }} [opts]
+ * @returns {Promise<Map<string, string>>}
+ * @feature remote-control
+ * @boundary Asynchronously spawns `<kernel SystemRoot>\System32\WindowsPowerShell\v1.0\powershell.exe` (shell: false, -NoProfile, timeout, optional unref) without blocking the event loop.
+ */
+export function runTrustedPowerShellAsync(
+  script,
+  {
+    env = {},
+    input = undefined,
+    spawn = nodeSpawn,
+    resolveSystemRoot = resolveAuthoritativeWindowsSystemRoot,
+    timeoutMs = PROBE_TIMEOUT_MS,
+    signal = null,
+    unref = false,
+  } = {}
+) {
+  if (signal?.aborted) return Promise.reject(makeAbortError());
+  const root = resolveSystemRoot();
+  if (!root) return Promise.reject(winSecurityError('Cannot establish the Windows system root.'));
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let stdout = '';
+    let stderr = '';
+    let stdoutTruncated = false;
+    /** @type {any} */
+    let child = null;
+    /** @type {any} */
+    let timer = null;
+
+    const cleanup = () => {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (signal) {
+        try {
+          signal.removeEventListener?.('abort', onAbort);
+        } catch {
+          /* Signal listener cleanup is best-effort after settlement. */
+        }
+      }
+    };
+
+    const killChild = () => {
+      try {
+        child?.kill?.();
+      } catch {
+        /* Child may have already exited before kill. */
+      }
+    };
+
+    const finishError = (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+
+    const finishOk = (map) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(map);
+    };
+
+    const onAbort = () => {
+      killChild();
+      finishError(makeAbortError());
+    };
+
+    try {
+      child = spawn(powerShellExe(root), powerShellArgs(script), {
+        shell: false,
+        windowsHide: true,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        env: { ...powerShellEnv(root), ...env },
+      });
+    } catch (err) {
+      finishError(winSecurityError(`Windows identity check failed: ${err?.message || String(err)}`));
+      return;
+    }
+
+    timer = setTimeout(() => {
+      killChild();
+      finishError(winSecurityError('Windows identity check failed: timed out'));
+    }, timeoutMs);
+
+    if (unref) {
+      for (const h of [child, child?.stdin, child?.stdout, child?.stderr, timer]) {
+        try {
+          h?.unref?.();
+        } catch {
+          /* Unref is optional on mocked streams and timers. */
+        }
+      }
+    }
+
+    if (signal) {
+      signal.addEventListener?.('abort', onAbort, { once: true });
+    }
+
+    child.stdout?.setEncoding?.('utf8');
+    child.stderr?.setEncoding?.('utf8');
+    child.stdout?.on?.('data', (chunk) => {
+      const text = String(chunk ?? '');
+      if (stdout.length + text.length > MAX_ASYNC_PS_STDOUT_BYTES) {
+        stdoutTruncated = true;
+        killChild();
+        finishError(winSecurityError('Windows identity check failed: output exceeded limit'));
+        return;
+      }
+      stdout += text;
+    });
+    child.stderr?.on?.('data', (chunk) => {
+      stderr = (stderr + String(chunk ?? '')).slice(-MAX_ASYNC_PS_STDERR_CHARS);
+    });
+    child.stdin?.on?.('error', () => {
+      /* Ignore EPIPE if PowerShell exits before consuming stdin. */
+    });
+    child.on?.('error', (err) => {
+      finishError(winSecurityError(`Windows identity check failed: ${err?.message || String(err)}`));
+    });
+    child.on?.('close', (code, closeSignal) => {
+      if (stdoutTruncated) return;
+      if (code !== 0) {
+        const detail = firstPlainLine(stderr) || (closeSignal ? `signal ${closeSignal}` : `exit ${code}`);
+        finishError(winSecurityError(`Windows identity check failed: ${detail}`));
+        return;
+      }
+      finishOk(parseKeyValueLines(stdout));
+    });
+
+    try {
+      if (input !== undefined) child.stdin?.write?.(input);
+      child.stdin?.end?.();
+    } catch {
+      /* Ignore synchronous stdin close errors; close/error events report process status. */
+    }
+  });
 }
 
 // The scripts call no cmdlets, only .NET: a cmdlet such as New-Object makes PowerShell 5.1 load its module,

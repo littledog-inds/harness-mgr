@@ -6,8 +6,14 @@ import path from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { getCacheWipeLockPath, readCacheWipeMarker, withCacheWipeLock, writeCacheWipeMarker } from '../src/fs-safe.js';
-import { runWithActiveWindowsCoordParent, windowsCoordParent } from '../src/windows-coord-parent.js';
+import {
+  clearWindowsCoordParentCache,
+  hasFreshWindowsCoordParentCache,
+  runWithActiveWindowsCoordParent,
+  windowsCoordParent,
+} from '../src/windows-coord-parent.js';
 import { resolveTrustedSystem32Exe } from '../src/remote/win-security.js';
+import { pinSharedAncestorTimes } from './helpers/coord-ancestors.js';
 import { rmTemp } from './helpers/rm-temp.js';
 
 // Mode bits and getuid()-based ownership checks only apply on POSIX, and root ignores 0o500.
@@ -50,7 +56,7 @@ function setup(t) {
     fs.mkdirSync(dirs[d], { mode: 0o700 });
   }
   if (!windows) fs.chmodSync(dirs.tmp, 0o1777); // shared, like /tmp
-  return { ...dirs, target: path.join(dirs.parent, 'cache') };
+  return { root, ...dirs, target: path.join(dirs.parent, 'cache') };
 }
 
 test('no trusted parent is writable: lock path and marker writer return null, tmpdir stays untouched', { skip }, t => {
@@ -294,27 +300,29 @@ test('windowsCoordParent rejects a missing, non-directory, or symlinked profile 
 
 test('runWithActiveWindowsCoordParent reuses validated parent without spawning PowerShell and fails closed on drift', t => {
   const s = setup(t);
+  pinSharedAncestorTimes(t, s.root);
   const entry = path.join(s.home, coordName);
   fs.mkdirSync(entry, { mode: 0o700 });
-  let profile = s.home;
-  t.mock.method(os, 'userInfo', () => ({ homedir: profile }));
+  t.mock.method(os, 'userInfo', () => ({ homedir: s.home }));
+  const runPowerShell = t.mock.fn(() => new Map());
+  const readParent = () => windowsCoordParent(coordName, false, { runPowerShell });
 
-  // Returns active parent without calling runTrustedPowerShell (which would throw on non-Windows).
-  const reused = runWithActiveWindowsCoordParent(s.home, s.home, () => windowsCoordParent(coordName, false));
-  assert.equal(reused, s.home);
+  assert.equal(runWithActiveWindowsCoordParent(s.home, s.home, readParent, entry), s.home);
+  assert.equal(runPowerShell.mock.callCount(), 0);
 
   // Removing or symlinking the coord dir invalidates reuse.
   rmTemp(entry);
-  assert.equal(runWithActiveWindowsCoordParent(s.home, s.home, () => windowsCoordParent(coordName, false)), null);
+  assert.equal(runWithActiveWindowsCoordParent(s.home, s.home, readParent, entry), null);
   fs.symlinkSync(s.parent, entry, windows ? 'junction' : 'dir');
-  assert.equal(runWithActiveWindowsCoordParent(s.home, s.home, () => windowsCoordParent(coordName, false)), null);
+  assert.equal(runWithActiveWindowsCoordParent(s.home, s.home, readParent, entry), null);
+  assert.equal(runPowerShell.mock.callCount(), 0);
   rmTemp(entry);
   fs.mkdirSync(entry, { mode: 0o700 });
 
   // Always pops the active scope when fn throws.
-  assert.throws(() => runWithActiveWindowsCoordParent(s.home, s.home, () => { throw new Error('boom'); }), /boom/);
-  profile = path.join(s.home, 'missing');
-  assert.equal(windowsCoordParent(coordName, false), null);
+  assert.throws(() => runWithActiveWindowsCoordParent(s.home, s.home, () => { throw new Error('boom'); }, entry), /boom/);
+  assert.equal(readParent(), null);
+  assert.equal(runPowerShell.mock.callCount(), 1);
 });
 
 test('concurrent processes serialize cleanly through withCacheWipeLock with nested marker reads and writes', async t => {
@@ -352,4 +360,48 @@ test('concurrent processes serialize cleanly through withCacheWipeLock with nest
     assert.equal(r.code, 0, `worker exited ${r.code}: ${r.err}`);
     assert.deepEqual(JSON.parse(r.out), { ok: true }, `unexpected worker result: ${r.out}`);
   }
+});
+
+test('Windows repeated withCacheWipeLock reuses persistent verifier and fails closed on ACL weakening', { skip: !windows }, t => {
+  const s = setup(t);
+  pinSharedAncestorTimes(t, s.root);
+  clearWindowsCoordParentCache();
+  t.after(() => clearWindowsCoordParentCache());
+  fs.mkdirSync(s.target, { recursive: true });
+  t.mock.method(os, 'userInfo', () => ({ homedir: s.home }));
+  const entry = path.join(s.home, coordName);
+  fs.mkdirSync(entry, { mode: 0o700 });
+
+  // Unchanged directory populates and reuses the strict stat cache cleanly.
+  assert.equal(windowsCoordParent(coordName, true), s.home);
+  assert.equal(hasFreshWindowsCoordParentCache(coordName, true), true);
+  assert.equal(windowsCoordParent(coordName, true), s.home);
+
+  // Repeated withCacheWipeLock calls succeed through the persistent verifier helper without
+  // per-call PowerShell process startup, even as lockfile creation/unlink updates entry timestamps.
+  assert.equal(withCacheWipeLock(s.target, () => 'first'), 'first');
+  for (let i = 0; i < 3; i++) {
+    assert.equal(withCacheWipeLock(s.target, () => `hit-${i}`), `hit-${i}`);
+  }
+
+  // Re-establish a fresh cache entry immediately before weakening the ACL on entry so this
+  // explicitly verifies an ACL-only change invalidates a fresh cache entry on NTFS.
+  assert.equal(windowsCoordParent(coordName, true), s.home);
+  assert.equal(hasFreshWindowsCoordParentCache(coordName, true), true);
+
+  // Weakening ACL on entry must invalidate the fresh cache and fail closed immediately.
+  execFileSync(resolveTrustedSystem32Exe('icacls.exe'), [entry, '/grant', '*S-1-1-0:(WD)'], {
+    shell: false,
+    windowsHide: true,
+    timeout: 5000,
+  });
+  let ranAfterAcl = false;
+  const code = withCacheWipeLock(
+    s.target,
+    () => { ranAfterAcl = true; },
+    { onError: (_r, c) => c }
+  );
+  assert.equal(ranAfterAcl, false);
+  assert.equal(code, 'STORAGE_UNAVAILABLE');
+  assert.equal(hasFreshWindowsCoordParentCache(coordName, true), false);
 });

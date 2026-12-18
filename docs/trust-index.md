@@ -940,6 +940,12 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | --- | --- |
 | `pruneHarnessCacheSafe` | Deletes entries only inside verified non-symlink harness cache subdirectories under HOME or LOCALAPPDATA, preserving recent files when `minAgeMs` is set. |
 
+### [`src/cache-wipe-lock-async.js`](../src/cache-wipe-lock-async.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `runCacheWipeLockAsync` | Acquires and releases an exclusive 0600 per-directory lockfile under the validated private coordination directory using non-blocking timer retries, holding exclusion until the callback settles. |
+
 ### [`src/cli/backup-path-hygiene.js`](../src/cli/backup-path-hygiene.js)
 
 | Symbol | Boundary |
@@ -1409,6 +1415,12 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | `assertNotWindowsReservedPath` | Refuses filesystem targets containing Windows reserved device name segments (CON, PRN, AUX, NUL, COM1-9, LPT1-9). |
 | `isWindowsReservedDeviceName` | Detects Windows reserved DOS device names across case, extensions, trailing dots/spaces, and NTFS streams. |
 
+### [`src/windows-coord-helper-worker.js`](../src/windows-coord-helper-worker.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `createPersistentPowerShellClient` | Spawns one persistent `<kernel SystemRoot>\\System32\\WindowsPowerShell\\v1.0\\powershell.exe` helper (shell: false, -NoProfile) to verify Windows coordination directory ACLs, owners, and reparse points without per-call startup overhead. |
+
 ### [`src/wsl.js`](../src/wsl.js)
 
 | Symbol | Boundary |
@@ -1582,6 +1594,7 @@ Opt-in local IPC and HTTP(S) TUI debug server, constant-time bearer auth, headle
 | --- | --- |
 | `assertWindowsPipeServerIdentity` | Verifies a Windows named-pipe server's process ID and owning user SID against the session before the client sends its bearer token. |
 | `runTrustedPowerShell` | Spawns `<kernel SystemRoot>\\System32\\WindowsPowerShell\\v1.0\\powershell.exe` (shell: false, -NoProfile, timeout) to read Windows owner SIDs and named-pipe server identity. |
+| `runTrustedPowerShellAsync` | Asynchronously spawns `<kernel SystemRoot>\\System32\\WindowsPowerShell\\v1.0\\powershell.exe` (shell: false, -NoProfile, timeout, optional unref) without blocking the event loop. |
 | `verifyWindowsPipeServerIdentity` | Verifies, through a long-lived trusted-root PowerShell helper, that a Windows named pipe's server is the session process and runs as the current user before the client sends its bearer token. |
 
 <a id="telemetry"></a>

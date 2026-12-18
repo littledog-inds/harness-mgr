@@ -2812,6 +2812,9 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
       (c.command === 'install' && !args.includes('--dry-run') && !args.includes('-n'));
     if ((c.command === 'refresh' || writesRegistryCache) && c.category !== 'help' && c.category !== 'invalid') {
       c.isolatedCache = true;
+      // Windows uses one OS profile for lockfiles even with separate HM_CACHE_DIR values.
+      // A sibling's lock creation/removal invalidates the directory fingerprint mid-probe.
+      if (platform === 'win32') c.sharedCoordDir = true;
     }
     cases.push(c);
   };
@@ -3475,16 +3478,36 @@ export function validateMatrixFilters(meta, filters = {}) {
  * run serially after parallel cases finish so concurrent `withCliActivity` writers cannot race
  * with `log --clear`'s pre-mutation backup fingerprint check (#644).
  *
- * @param {{ command?: string, category?: string, args?: string[] }} tc
+ * @param {{ command?: string, category?: string, args?: string[], sharedCoordDir?: boolean }} tc
  * @returns {boolean}
  */
 export function isSerialMatrixCase(tc) {
   if (!tc || tc.category === 'help' || tc.category === 'invalid') return false;
+  if (tc.sharedCoordDir) return true;
   const args = Array.isArray(tc.args) ? tc.args : [];
   if (tc.command === 'backup') return true;
   if (tc.command === 'log' && args.includes('--clear')) return true;
   if (tc.command === 'errors' && args.includes('clear')) return true;
   return false;
+}
+
+// The text report prints only the first line of an excerpt. Keep the refresh checks visible
+// without copying paths, URLs or error text from the child's pretty-printed JSON.
+function refreshCheckExcerpt(stdout) {
+  let result;
+  try {
+    result = JSON.parse(stdout);
+  } catch {
+    return '';
+  }
+  const fields = [
+    ['harnesses', 'cachePersisted'], ['registry', 'ok'], ['registry', 'persisted'],
+    ['selfUpdate', 'verified'], ['selfUpdate', 'persisted'],
+  ];
+  return fields
+    .filter(([group, key]) => typeof result?.[group]?.[key] === 'boolean')
+    .map(([group, key]) => `${group}.${key}=${result[group][key]}`)
+    .join(' ');
 }
 
 /**
@@ -3589,6 +3612,8 @@ export async function runExecutionMatrix(options = {}) {
         failures.push({
           rule: 'exit-code',
           detail: `Expected exit code in [${tc.expectExit.join(', ')}], got ${res.status}`,
+          excerptOverride: tc.command === 'refresh' && tc.expectJson && !res.stderr
+            ? refreshCheckExcerpt(res.stdout) : '',
         });
       }
 

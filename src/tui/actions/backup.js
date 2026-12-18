@@ -385,23 +385,22 @@ export function createBackupActions(ctx) {
           render();
           return;
         }
-        // A restore rewrites config files: the cached ecosystem summary is stale from this point (#260).
-        invalidateInventory({ buckets: ['ecosystem'] });
         if (typeof beginBusy === 'function') beginBusy('Restoring backup…');
         render();
         let res;
         const restoreCtrl = new AbortController();
         const restoreStartedAt = Date.now();
         try {
-          await new Promise((r) => setImmediate(r));
-          const restoreOpts = isSingle
-            ? { targetPath: singleFilePath, signal: restoreCtrl.signal }
-            : { signal: restoreCtrl.signal };
-          const restorePromise = Promise.resolve(restoreBackupSnapshot(snap.id, restoreOpts));
-          const tracked =
-            typeof trackActiveBackupRestore === 'function'
-              ? trackActiveBackupRestore(restorePromise, restoreCtrl)
-              : restorePromise;
+          const { signal } = restoreCtrl;
+          const restoreOpts = isSingle ? { targetPath: singleFilePath, signal } : { signal };
+          // Register the restore BEFORE any await so concurrent confirms are blocked and exit cleanup cancels warmup.
+          const restorePromise = (async () => {
+            await invalidateInventory({ buckets: ['ecosystem'] }, { signal });
+            if (!signal.aborted) await new Promise((r) => setImmediate(r));
+            if (signal.aborted) return { ok: false, cancelled: true, error: 'Restore cancelled' };
+            return restoreBackupSnapshot(snap.id, restoreOpts);
+          })();
+          const tracked = typeof trackActiveBackupRestore === 'function' ? trackActiveBackupRestore(restorePromise, restoreCtrl) : restorePromise;
           res = await tracked;
         } catch (err) {
           res = { ok: false, error: err?.message || String(err) };

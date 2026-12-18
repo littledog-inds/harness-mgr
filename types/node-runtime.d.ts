@@ -246,6 +246,10 @@ declare module 'node:url' {
   export function pathToFileURL(path: string): URL;
 }
 
+declare module 'node:timers/promises' {
+  export function setTimeout(delay?: number, value?: undefined, options?: { signal?: AbortSignal; ref?: boolean }): Promise<void>;
+}
+
 declare module 'node:util' {
   export function isDeepStrictEqual(a: unknown, b: unknown): boolean;
   export function parseArgs(config?: any): any;

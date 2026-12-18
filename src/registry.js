@@ -3,13 +3,20 @@ import path from 'node:path';
 import os from 'node:os';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { getCacheDir, IS_WIN, IS_WSL } from './platform.js';
+import { IS_WIN, IS_WSL } from './platform.js';
+import {
+  extractCacheDir, getCacheDirKey, getMemoryCacheKey, getRegistryCacheDir, isReadOnlyCacheLookup, resolveCacheBaseDir,
+} from './registry-cache-paths.js';
+import { hasFreshCoordParentCache, prepareCoordParentAsync } from './coord-parents.js';
+import { isWindowsCoordParentSyncBlocked } from './windows-coord-parent.js';
 import {
   CACHE_WIPE_MARKER_FILE,
   hasCacheWipeOccurred,
   readCacheWipeMarker,
+  readCacheWipeMarkerState,
   readRegularFileNoFollowSafe,
   withCacheWipeLock,
+  withCacheWipeLockAsync,
   writeFileAtomic,
 } from './fs-safe.js';
 import { loadConfig, loadConfigReadOnly } from './config.js';
@@ -44,7 +51,6 @@ export {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BUNDLED_REGISTRY_PATH = path.resolve(__dirname, '..', 'catalog', 'registry.json');
-const REGISTRY_CACHE_SUBDIR = 'registry-cache';
 export { CACHE_WIPE_MARKER_FILE };
 const LEGACY_CACHE_FILENAME = 'registry-cache.json';
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
@@ -793,39 +799,30 @@ export function loadBundledRegistry() {
   }
 }
 
-/** `{ readOnly: true }` (or `skipCacheWrite: true`) forbids the legacy-URL re-key write. */
-function isReadOnlyCacheLookup(cacheDirOrOpts) {
-  return Boolean(
-    cacheDirOrOpts &&
-      typeof cacheDirOrOpts === 'object' &&
-      (cacheDirOrOpts.readOnly || cacheDirOrOpts.skipCacheWrite)
-  );
-}
-
-function extractCacheDir(cacheDirOrOpts) {
-  if (typeof cacheDirOrOpts === 'string' && cacheDirOrOpts.trim()) return cacheDirOrOpts;
-  if (
-    cacheDirOrOpts &&
-    typeof cacheDirOrOpts === 'object' &&
-    typeof cacheDirOrOpts.cacheDir === 'string' &&
-    cacheDirOrOpts.cacheDir.trim()
-  ) {
-    return cacheDirOrOpts.cacheDir;
-  }
-  return null;
-}
-
-function resolveCacheBaseDir(cacheDir) {
-  const custom = extractCacheDir(cacheDir);
-  return custom || getCacheDir();
-}
-
 function readCrossProcessWipeMarker(cacheDir) {
   return readCacheWipeMarker(resolveCacheBaseDir(cacheDir));
 }
 
-function getRegistryCacheDir(cacheDir) {
-  return path.join(resolveCacheBaseDir(cacheDir), REGISTRY_CACHE_SUBDIR);
+function captureStartRegistryMarkerState(cacheDir) {
+  return readCacheWipeMarkerState(resolveCacheBaseDir(cacheDir));
+}
+
+async function warmAndRecheckWindowsRegistryRefresh({ targetUrl, cacheDir, dirKey, startGlobalWipeGen, startDirWipeGen, beforeRegistry, force, signal }) {
+  if (!IS_WIN || !isWindowsCoordParentSyncBlocked() || hasFreshCoordParentCache(false)) return null;
+  await prepareCoordParentAsync(false, { signal: signal ?? null }).catch(() => null);
+  if (signal?.aborted) return { ok: false, aborted: true, error: 'Aborted', registry: getActiveRegistry({ registryUrl: targetUrl, cacheDir }) };
+  if (globalWipeGen !== startGlobalWipeGen || (wipeGenByCacheDir.get(dirKey) || 0) !== startDirWipeGen) {
+    const currentReg = getActiveRegistry({ registryUrl: targetUrl, cacheDir });
+    return { ok: true, cached: false, stale: true, persisted: false, registry: currentReg, diff: diffRegistries(beforeRegistry, currentReg), status: getRegistryStatus({ registryUrl: targetUrl, cacheDir }) };
+  }
+  if (!force) {
+    const warmedCache = getScopedRemoteCache(targetUrl, cacheDir);
+    if (warmedCache && warmedCache.url === targetUrl && Date.now() - warmedCache.fetchedAt < CACHE_TTL_MS) {
+      const activeReg = getActiveRegistry({ registryUrl: targetUrl, cacheDir });
+      return { ok: true, cached: true, registry: activeReg, diff: diffRegistries(beforeRegistry, activeReg), status: getRegistryStatus({ registryUrl: targetUrl, cacheDir }) };
+    }
+  }
+  return null;
 }
 
 function hashRegistryUrl(canonicalUrl) {
@@ -848,15 +845,6 @@ export function getRegistryCacheFilePath(url, cacheDir) {
   const hash = hashRegistryUrl(canonical);
   if (!SHA256_HEX_RE.test(hash)) return null;
   return path.join(getRegistryCacheDir(cacheDir), `${hash}.json`);
-}
-
-function getCacheDirKey(cacheDir) {
-  const resolvedDir = path.resolve(getRegistryCacheDir(cacheDir));
-  return IS_WIN ? resolvedDir.toLowerCase() : resolvedDir;
-}
-
-function getMemoryCacheKey(canonicalUrl, cacheDir) {
-  return `${getCacheDirKey(cacheDir)}\0${canonicalUrl}`;
 }
 
 /**
@@ -1298,9 +1286,14 @@ function getScopedRemoteCache(effectiveUrl, cacheDir, { readOnly = false } = {})
   if (!effectiveUrl) return null;
   const memKey = getMemoryCacheKey(effectiveUrl, cacheDir);
   let mem = inMemoryRemote.get(memKey) || null;
-  if (mem && hasCacheWipeOccurred(resolveCacheBaseDir(cacheDir), mem.wipeMarker)) {
-    inMemoryRemote.delete(memKey);
-    mem = null;
+  if (mem) {
+    const markerState = readCacheWipeMarkerState(resolveCacheBaseDir(cacheDir));
+    if (markerState.status === 'unavailable') {
+      mem = null; // Withhold unverified entry without evicting until marker check succeeds.
+    } else if (markerState.marker !== mem.wipeMarker) {
+      inMemoryRemote.delete(memKey);
+      mem = null;
+    }
   }
   const scopedDisk = readCachedRemoteRegistry(
     effectiveUrl,
@@ -1549,12 +1542,14 @@ export async function refreshRemoteRegistry({
   const dirKey = getCacheDirKey(cacheDir);
   const startGlobalWipeGen = globalWipeGen;
   const startDirWipeGen = wipeGenByCacheDir.get(dirKey) || 0;
-  const startWipeMarker = readCrossProcessWipeMarker(cacheDir);
   const memKey = getMemoryCacheKey(targetUrl, cacheDir);
   const reqGen = (refreshGenByUrl.get(memKey) || 0) + 1;
   refreshGenByUrl.set(memKey, reqGen);
   const committedAtStart = committedRefreshByUrl.get(memKey)?.generation || 0;
+  const earlyWarmRes = IS_WIN && isWindowsCoordParentSyncBlocked() && !hasFreshCoordParentCache(false) ? await warmAndRecheckWindowsRegistryRefresh({ targetUrl, cacheDir, dirKey, startGlobalWipeGen, startDirWipeGen, beforeRegistry, force, signal }) : null;
+  if (earlyWarmRes) return earlyWarmRes;
   const refreshHash = registryCacheHash(readRegistryCacheFile(getRegistryCacheFilePath(targetUrl, cacheDir)));
+  const startMarkerState = captureStartRegistryMarkerState(cacheDir);
 
   const effectiveTimeoutMs = resolveNetworkTimeoutMs({ timeoutMs, defaultMs: 4500, env });
   const linked = createLinkedTimeoutController(effectiveTimeoutMs, signal);
@@ -1653,14 +1648,10 @@ export async function refreshRemoteRegistry({
       };
     }
     const fetchedAt = Date.now();
-    // Serialize the final wipe-epoch check + commit under the per-cache-dir lock so neither
-    // an in-process wipe nor a concurrent wipe in another hm process can race this commit.
-    const commitRes = withCacheWipeLock(resolveCacheBaseDir(cacheDir), () => {
-      if (
-        globalWipeGen !== startGlobalWipeGen ||
-        (wipeGenByCacheDir.get(dirKey) || 0) !== startDirWipeGen ||
-        hasCacheWipeOccurred(resolveCacheBaseDir(cacheDir), startWipeMarker)
-      ) {
+    const commitRes = startMarkerState.status === 'unavailable'
+      ? (globalWipeGen !== startGlobalWipeGen || (wipeGenByCacheDir.get(dirKey) || 0) !== startDirWipeGen ? { wiped: true } : committedRefreshByUrl.get(memKey) && reqGen < committedRefreshByUrl.get(memKey).generation ? { superseded: true } : { storageUnavailable: true })
+      : await withCacheWipeLockAsync(resolveCacheBaseDir(cacheDir), () => {
+      if (globalWipeGen !== startGlobalWipeGen || (wipeGenByCacheDir.get(dirKey) || 0) !== startDirWipeGen || hasCacheWipeOccurred(resolveCacheBaseDir(cacheDir), startMarkerState.marker)) {
         return { wiped: true };
       }
       const previous = committedRefreshByUrl.get(memKey);
@@ -1688,22 +1679,15 @@ export async function refreshRemoteRegistry({
       });
       return { written, cacheBusy: writtenHash === CACHE_WRITE_BUSY };
     }, {
+      signal,
       busyValue: { locked: true },
       onBusy: (reason) => ({ locked: true, error: reason }),
-      onError: (reason, code) =>
-        code === 'STORAGE_UNAVAILABLE'
-          ? { storageUnavailable: true, error: reason }
-          : { locked: true, error: reason },
+      onError: (reason, code) => (code === 'ABORT_ERR' ? { aborted: true, error: reason } : code === 'STORAGE_UNAVAILABLE' ? { storageUnavailable: true, error: reason } : { locked: true, error: reason }),
     });
+    if (commitRes.aborted) return { ok: false, aborted: true, error: 'Aborted', registry: getActiveRegistry({ registryUrl: targetUrl, cacheDir }) };
     if (commitRes.storageUnavailable) {
-      return {
-        ok: true,
-        cached: false,
-        persisted: false,
-        registry: parsed,
-        diff: diffRegistries(beforeRegistry, parsed),
-        status: getRegistryStatus({ registryUrl: targetUrl, cacheDir }),
-      };
+      const merged = mergeWithBundled(loadBundledRegistry(), parsed, fetchedAt, 'remote-cached');
+      return { ok: true, cached: false, persisted: false, registry: merged, diff: diffRegistries(beforeRegistry, merged), status: getRegistryStatus({ registryUrl: targetUrl, cacheDir }) };
     }
     if (commitRes.locked) {
       const currentReg = getActiveRegistry({ registryUrl: targetUrl, cacheDir });

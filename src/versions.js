@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { getCacheDir, IS_WIN } from './platform.js';
-import { hasCacheWipeOccurred, readCacheWipeMarker, withCacheWipeLock, writeFileAtomic } from './fs-safe.js';
+import { hasCacheWipeOccurred, readCacheWipeMarkerState, withCacheWipeLockAsync, writeFileAtomic } from './fs-safe.js';
+import { prepareCoordParentAsync } from './coord-parents.js';
 import { getMinimalUserAgent } from './app-version.js';
 import {
   createLinkedTimeoutController,
@@ -1387,10 +1388,8 @@ export async function checkLatestVersions(harnesses, opts = {}) {
     ? opts.expectedWipeGen
     : getLocalCacheWipeGeneration();
   const cacheDirPath = path.dirname(getVersionCachePath(opts));
-  const startWipeMarker =
-    opts.expectedWipeMarker !== undefined
-      ? opts.expectedWipeMarker
-      : readCacheWipeMarker(cacheDirPath);
+  let startMarkerState = opts.expectedWipeMarker !== undefined ? { status: 'ok', marker: opts.expectedWipeMarker } : readCacheWipeMarkerState(cacheDirPath);
+  if (opts.expectedWipeMarker === undefined && startMarkerState.status === 'unavailable') { await prepareCoordParentAsync(false, { signal }).catch(() => null); startMarkerState = readCacheWipeMarkerState(cacheDirPath); }
   const force = Boolean(opts.force);
   const includeStars = opts.includeStars ?? true;
   const hasCustomFetchJson = typeof opts.fetchJson === 'function';
@@ -1479,10 +1478,10 @@ export async function checkLatestVersions(harnesses, opts = {}) {
   if (!signal?.aborted && (updatedSources.size > 0 || updatedStars.size > 0 || updatedLatestById.size > 0)) {
     let versionCachePersisted = true;
     if (!opts.skipCacheWrite) {
-      versionCachePersisted = withCacheWipeLock(cacheDirPath, () => {
+      versionCachePersisted = startMarkerState.status !== 'ok' ? false : await withCacheWipeLockAsync(cacheDirPath, () => {
         if (
           getLocalCacheWipeGeneration() !== startWipeGen ||
-          hasCacheWipeOccurred(cacheDirPath, startWipeMarker)
+          hasCacheWipeOccurred(cacheDirPath, startMarkerState.marker)
         ) {
           return false;
         }
@@ -1525,7 +1524,7 @@ export async function checkLatestVersions(harnesses, opts = {}) {
         }
         if (!dirty) return true;
         return writeVersionCache(merged, opts);
-      }, { busyValue: false });
+      }, { busyValue: false, signal });
     }
     Object.defineProperty(harnesses, 'versionCachePersisted', {
       value: versionCachePersisted,
@@ -1702,10 +1701,10 @@ function formatNotesForAscii(notes, ascii) {
 export async function fetchReleaseNotes(harness, opts = {}) {
   const startWipeGen = getLocalCacheWipeGeneration();
   const notesCacheDir = path.dirname(getVersionCachePath(opts));
-  const startWipeMarker = readCacheWipeMarker(notesCacheDir);
   const signal = opts.signal || null;
-  const force = Boolean(opts.force);
-  const ascii = Boolean(opts.ascii);
+  let startMarkerState = readCacheWipeMarkerState(notesCacheDir);
+  if (startMarkerState.status === 'unavailable') { await prepareCoordParentAsync(false, { signal }).catch(() => null); startMarkerState = readCacheWipeMarkerState(notesCacheDir); }
+  const force = Boolean(opts.force), ascii = Boolean(opts.ascii);
   const hasCustomFetchJson = typeof opts.fetchJson === 'function';
   const fetchJsonFn = hasCustomFetchJson ? opts.fetchJson : fetchJson;
   const callFetchJson = (url, defaultMs, purpose, tracePath = false) => {
@@ -1912,18 +1911,18 @@ export async function fetchReleaseNotes(harness, opts = {}) {
   }
 
   const cachedData = sanitizeNotesData(data);
-  if (!signal?.aborted && key && cachedData && !isTransientFailure && !isTransientNotesFallback(cachedData)) {
-    withCacheWipeLock(notesCacheDir, () => {
+  if (!signal?.aborted && key && cachedData && !isTransientFailure && !isTransientNotesFallback(cachedData) && startMarkerState.status === 'ok') {
+    await withCacheWipeLockAsync(notesCacheDir, () => {
       if (
         getLocalCacheWipeGeneration() !== startWipeGen ||
-        hasCacheWipeOccurred(notesCacheDir, startWipeMarker)
+        hasCacheWipeOccurred(notesCacheDir, startMarkerState.marker)
       ) {
         return;
       }
       const merged = readVersionCache(opts);
       setCleanProp(merged, key, { data: cachedData, ts: Math.trunc(Date.now()) });
       writeVersionCache(merged, opts);
-    });
+    }, { signal });
   }
   return formatNotesForAscii(cachedData || data, ascii);
 }

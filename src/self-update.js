@@ -26,10 +26,11 @@ import {
   isMissingPathError,
   isPathInsideDir,
   hasCacheWipeOccurred,
-  readCacheWipeMarker,
-  withCacheWipeLock,
+  readCacheWipeMarkerState,
+  withCacheWipeLockAsync,
   writeFileAtomic,
 } from './fs-safe.js';
+import { prepareCoordParentAsync } from './coord-parents.js';
 import { captureSubprocess as execCapture, normalizeExitOutcome } from './subprocess.js';
 import {
   runStreamingCommand,
@@ -352,23 +353,30 @@ function readCache(cacheFile = CACHE_FILE) {
   }
 }
 
-function writeCache(data, cacheFile = CACHE_FILE, expectedWipeGen = null, expectedWipeMarker = undefined) {
+async function readSelfUpdateMarkerState(cacheDir, signal) {
+  let state = readCacheWipeMarkerState(cacheDir);
+  if (state.status === 'unavailable') {
+    await prepareCoordParentAsync(false, { signal: signal ?? null }).catch(() => null);
+    state = readCacheWipeMarkerState(cacheDir);
+  }
+  return state;
+}
+
+async function writeCache(data, cacheFile = CACHE_FILE, expectedWipeGen = null, expectedMarkerState = undefined, signal = null) {
+  if (expectedMarkerState && expectedMarkerState.status !== 'ok') return false;
   const cacheDir = path.dirname(cacheFile);
-  return withCacheWipeLock(cacheDir, () => {
+  return withCacheWipeLockAsync(cacheDir, () => {
     if (expectedWipeGen !== null && getLocalCacheWipeGeneration() !== expectedWipeGen) return false;
-    if (expectedWipeMarker !== undefined && hasCacheWipeOccurred(cacheDir, expectedWipeMarker)) return false;
+    if (expectedMarkerState !== undefined && hasCacheWipeOccurred(cacheDir, expectedMarkerState.marker)) return false;
     const cleanRecord = sanitizeCacheRecord(data);
     if (!cleanRecord) return false;
     try {
-      writeFileAtomic(cacheFile, JSON.stringify(cleanRecord, null, 2), {
-        mode: 0o600,
-        tmpPrefix: '.self-update-cache',
-      });
+      writeFileAtomic(cacheFile, JSON.stringify(cleanRecord, null, 2), { mode: 0o600, tmpPrefix: '.self-update-cache' });
       return true;
     } catch {
       return false;
     }
-  }, { busyValue: false });
+  }, { busyValue: false, signal });
 }
 
 function resolveNpmRegistryLatestUrl(npmRegistryBaseUrl = null, env = process.env) {
@@ -485,7 +493,8 @@ export async function checkSelfUpdate({
   fetchFn = null,
 } = {}) {
   const startWipeGen = getLocalCacheWipeGeneration();
-  const startWipeMarker = readCacheWipeMarker(path.dirname(cacheFile));
+  let startMarkerState = readCacheWipeMarkerState(path.dirname(cacheFile));
+  if (startMarkerState.status === 'unavailable') startMarkerState = await readSelfUpdateMarkerState(path.dirname(cacheFile), signal);
   const isDefaultRoot = sameResolvedPath(installDir, REPO_ROOT);
   const currentVersion = sanitizeSemver(isDefaultRoot ? getAppVersion() : readAppVersionFresh(installDir), '0.0.0');
   const installInfo = detectInstallMode(installDir);
@@ -571,12 +580,7 @@ export async function checkSelfUpdate({
       }
       const latestVersion = npmRes.version;
       const now = Math.trunc(Date.now());
-      const persisted = writeCache(
-        { latestVersion, releaseUrl: HM_NPM_URL, publishedAt: null, checkedAt: now, source: 'npm' },
-        cacheFile,
-        startWipeGen,
-        startWipeMarker
-      );
+      const persisted = await writeCache({ latestVersion, releaseUrl: HM_NPM_URL, publishedAt: null, checkedAt: now, source: 'npm' }, cacheFile, startWipeGen, startMarkerState, signal);
       const cmp = latestVersion ? compareSemver(currentVersion, latestVersion) : null;
       return {
         currentVersion,
@@ -635,12 +639,7 @@ export async function checkSelfUpdate({
           const latestVersion = sanitizeSemver(redirectRes.version, null);
           const releaseUrl = sanitizeReleaseUrl(redirectRes.releaseUrl) || HM_RELEASES_URL;
           const now = Math.trunc(Date.now());
-          const persisted = writeCache(
-            { latestVersion, releaseUrl, publishedAt: null, checkedAt: now, source: 'github' },
-            cacheFile,
-            startWipeGen,
-            startWipeMarker
-          );
+          const persisted = await writeCache({ latestVersion, releaseUrl, publishedAt: null, checkedAt: now, source: 'github' }, cacheFile, startWipeGen, startMarkerState, signal);
           const cmp = latestVersion ? compareSemver(currentVersion, latestVersion) : null;
           return {
             currentVersion,
@@ -687,12 +686,7 @@ export async function checkSelfUpdate({
     const rawPublished = typeof data?.published_at === 'string' ? data.published_at.trim().slice(0, 10) : '';
     const publishedAt = sanitizePublishedAt(rawPublished);
     const now = Math.trunc(Date.now());
-    const persisted = writeCache(
-      { latestVersion, releaseUrl, publishedAt, checkedAt: now, source: 'github' },
-      cacheFile,
-      startWipeGen,
-      startWipeMarker
-    );
+    const persisted = await writeCache({ latestVersion, releaseUrl, publishedAt, checkedAt: now, source: 'github' }, cacheFile, startWipeGen, startMarkerState, signal);
 
     const cmp = latestVersion ? compareSemver(currentVersion, latestVersion) : null;
     return {
