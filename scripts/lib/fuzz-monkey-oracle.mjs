@@ -449,6 +449,7 @@ const hasActionableUpdateGuidance = (entry, kind) => {
  *   target?: string | null,
  *   nodeLtsTarget?: string | null,
  *   isCommandAvailable?: ((cmd: string) => boolean) | null,
+ *   platform?: string,
  *   command?: string,
  * }} opts
  * @returns {{ id: string, kind: string, item: string, command: string, detail: string }[]}

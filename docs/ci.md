@@ -227,6 +227,22 @@ The published release writes state in a temporary home. HEAD reads it, runs `sta
 
 To reproduce, set `HM_UPGRADE_MATRIX_PREV_BIN` to the absolute path of the installed release's `bin/hm.js`. Run `node --test test/upgrade-rollback-matrix-655.test.js`. Without the variable, the suite runs the local fixture tests and skips the live test.
 
+## Discovery upgrade QA
+
+Preview a shard offline with `npm run qa:discover-live-upgrade -- --dry-run --category harnesses --only codex,aider --shard 1/2`.
+
+Use a disposable host for live runs. Third-party installers execute code. Each item gets a separate home, package prefix, cache, and working directory.
+
+```sh
+npm run qa:discover-live-upgrade -- --only codex,aider --max-age-releases 2 --out ./upgrade-results
+```
+
+The runner selects the oldest of up to two prior stable releases in this example. The default is one.
+It checks the installed version, Discovery visibility, and the update plan before and after `hm update <id>`.
+It also checks each launcher in the sandbox for stale versions.
+The JSON report goes to stdout and, with `--out`, to `report.json` in that directory.
+An `unpinnable` result names the reason for the skip. A registry or lifecycle failure returns exit code 1.
+
 ## Fuzz Monkey lifecycle QA
 
 Inspired by Netflix's [Chaos Monkey](https://netflix.github.io/chaosmonkey/), `npm run test:fuzz-monkey:lifecycle` (`scripts/fuzz-monkey-lifecycle-qa.mjs`) runs a seeded random walk of `hm install`, `hm mcp sync`, verify, fault injection, `hm doctor`, `hm doctor --fix`, `hm update`, `hm skills sync`, `hm uninstall`, `hm backup create`, and `hm backup restore` in a throwaway sandbox. It never changes the host and never uses the network.
