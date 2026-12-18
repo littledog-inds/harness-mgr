@@ -271,11 +271,11 @@ Host Doctor findings with their fix tier, or a repo-only project audit.
 | Parameter | Type | Default | Allowed values and notes |
 | --- | --- | --- | --- |
 | `project` | boolean | `false` | Audit only the repository; skips home directories and WSL |
-| `cwd` | string (1–1024 chars) | server's workspace | Existing local directory |
+| `cwd` | string (1-1024 chars) | server's workspace | Existing local directory |
 | `includeDesktop` | boolean | `false` | Add desktop app checks to host diagnostics |
 | `harness` | string | all | Match a harness ID |
 | `summaryOnly` | boolean | `false` | Omit detail records |
-| `limit` | integer 1–500 | byte budget | Maximum detail records across the selected result |
+| `limit` | integer 1-500 | byte budget | Maximum detail records across the selected result |
 | `minSeverity` | string | all | Minimum level, in order of `info`, `warn`, `error` |
 | `kind` | string | all | Exact diagnostic kind |
 | `fixTier` | string | all | `safe-auto`, `confirm-with-diff`, `manual-guided` |
@@ -330,10 +330,10 @@ MCP servers and groups, skills, LSPs, configs, rules, and hooks in one call.
 | Parameter | Type | Default | Allowed values and notes |
 | --- | --- | --- | --- |
 | `section` | string | `"all"` | `all`, `mcp`, `skills`, `lsp`, `configs`, `rules`, `hooks` |
-| `cwd` | string (1–1024 chars) | server's workspace | Existing local directory |
+| `cwd` | string (1-1024 chars) | server's workspace | Existing local directory |
 | `harness` | string | all | Match a harness ID |
 | `summaryOnly` | boolean | `false` | Omit detail records |
-| `limit` | integer 1–500 | byte budget | Maximum detail records across the selected result |
+| `limit` | integer 1-500 | byte budget | Maximum detail records across the selected result |
 
 The summary counts all sections for the selected harness before the limit. Groups count as records.
 
@@ -358,7 +358,7 @@ The bundled or cached Discover catalog.
 | `category` | string | none | `all`, `workflow`, `writing`, `frontend`, `backend`, `cloud`, `security`, `testing`, `ai`. Skill categories; needs `kind` `all` or `skills` |
 | `onlyNew` | boolean | `false` | Only recently added or trending entries that are not archived |
 | `trending` | boolean | `false` | Sort by star momentum |
-| `limit` | integer 0–500 | `20` | Maximum items per category; `0` means no limit. Core utilities do not count toward it, so a result can exceed it |
+| `limit` | integer 0-500 | `20` | Maximum items per category; `0` means no limit. Core utilities do not count toward it, so a result can exceed it |
 | `query` | string | none | Case-insensitive substring of ID, name, vendor or description |
 | `notInstalledOnly` | boolean | `false` | Exclude installed entries |
 | `fields` | string array | all | Select allowed scalar fields such as `id`, `name` and `discoverKind` before return |
@@ -397,7 +397,7 @@ Backup snapshots and store size.
 
 | Parameter | Type | Default | Allowed values and notes |
 | --- | --- | --- | --- |
-| `limit` | integer 1–500 | all snapshots | |
+| `limit` | integer 1-500 | all snapshots | |
 
 Prompt: *"List my five most recent config backups."*
 
@@ -415,9 +415,9 @@ Installed skills with scopes, versions, and duplicate or override state.
 
 | Parameter | Type | Default | Allowed values and notes |
 | --- | --- | --- | --- |
-| `query` | string (1–200 chars) | none | Case-insensitive substring of the skill id or name |
-| `limit` | integer 1–500 | `100` | |
-| `cwd` | string (1–1024 chars) | server's workspace | Existing local directory |
+| `query` | string (1-200 chars) | none | Case-insensitive substring of the skill id or name |
+| `limit` | integer 1-500 | `100` | |
+| `cwd` | string (1-1024 chars) | server's workspace | Existing local directory |
 | `duplicatesOnly` | boolean | `false` | Keep identical duplicates |
 | `overridesOnly` | boolean | `false` | Keep divergent copies |
 | `scope` | string | all | Match an exact skill scope |
@@ -438,8 +438,8 @@ MCP servers per harness, or cross-harness sync groups.
 | Parameter | Type | Default | Allowed values and notes |
 | --- | --- | --- | --- |
 | `grouped` | boolean | `false` | Return sync groups (`mcpGroups`) instead of per-harness entries |
-| `limit` | integer 1–500 | `100` | |
-| `cwd` | string (1–1024 chars) | server's workspace | Existing local directory |
+| `limit` | integer 1-500 | `100` | |
+| `cwd` | string (1-1024 chars) | server's workspace | Existing local directory |
 | `name` | string | all | Case-insensitive substring of the server or group name |
 | `harness` | string | all | Match a harness ID |
 | `brokenOnly` | boolean | `false` | Keep broken registrations or groups with broken entries |
@@ -460,8 +460,8 @@ Detected language servers with their PATH and config state.
 
 | Parameter | Type | Default | Allowed values and notes |
 | --- | --- | --- | --- |
-| `limit` | integer 1–500 | `100` | |
-| `cwd` | string (1–1024 chars) | server's workspace | Existing local directory |
+| `limit` | integer 1-500 | `100` | |
+| `cwd` | string (1-1024 chars) | server's workspace | Existing local directory |
 
 Prompt: *"Is a C++ language server available?"*
 
@@ -478,8 +478,8 @@ Hooks and plugins. A command keeps only its executable name; a URL keeps only it
 
 | Parameter | Type | Default | Allowed values and notes |
 | --- | --- | --- | --- |
-| `limit` | integer 1–500 | `100` | |
-| `cwd` | string (1–1024 chars) | server's workspace | Existing local directory |
+| `limit` | integer 1-500 | `100` | |
+| `cwd` | string (1-1024 chars) | server's workspace | Existing local directory |
 
 Prompt: *"What runs before my agent executes a shell command?"*
 
@@ -496,10 +496,10 @@ A redacted unified diff between one snapshot and either live files (`against: "l
 
 | Parameter | Type | Default | Allowed values and notes |
 | --- | --- | --- | --- |
-| `id` | string (1–128 chars) | **required** | Snapshot id from `hm_backups_list` |
-| `against` | string (1–128 chars) | `"live"` | `"live"`, `"prev"` (previous snapshot), or another snapshot id/ref |
-| `path` | string (1–1024 chars) | all files | File path, unique path suffix, or `$PROFILE` inside the snapshot |
-| `maxLines` | integer 1–2000 | `400` | Diff lines across all files |
+| `id` | string (1-128 chars) | **required** | Snapshot id from `hm_backups_list` |
+| `against` | string (1-128 chars) | `"live"` | `"live"`, `"prev"` (previous snapshot), or another snapshot id/ref |
+| `path` | string (1-1024 chars) | all files | File path, unique path suffix, or `$PROFILE` inside the snapshot |
+| `maxLines` | integer 1-2000 | `400` | Diff lines across all files |
 
 At most 100 changed files are returned. Identical files are counted, not listed.
 
@@ -522,10 +522,10 @@ A `git log --stat`-style backup timeline with per-snapshot change counts, or dis
 
 | Parameter | Type | Default | Allowed values and notes |
 | --- | --- | --- | --- |
-| `path` | string (1–1024 chars) | all snapshots | File path, unique suffix, or `$PROFILE` for per-file revision history |
-| `harness` | string (1–64 chars) | all | Harness filter (`claude`, `codex`, `gemini`, `opencode`, `cursor`, `hermes`, `shell`) |
-| `trigger` | string (1–64 chars) | all | Trigger filter (`manual`, `auto`, `pre-op`, `pre-restore`, or exact trigger) |
-| `limit` | integer 1–500 | `50` | Maximum entries or revisions to return |
+| `path` | string (1-1024 chars) | all snapshots | File path, unique suffix, or `$PROFILE` for per-file revision history |
+| `harness` | string (1-64 chars) | all | Harness filter (`claude`, `codex`, `gemini`, `opencode`, `cursor`, `hermes`, `shell`) |
+| `trigger` | string (1-64 chars) | all | Trigger filter (`manual`, `auto`, `pre-op`, `pre-restore`, or exact trigger) |
+| `limit` | integer 1-500 | `50` | Maximum entries or revisions to return |
 
 Prompt: *"Show the revision history of my `.zshrc` across backups."*
 
@@ -562,7 +562,7 @@ Creates a backup snapshot, like `hm backup create`. The tool sets `destructiveHi
 
 | Parameter | Type | Default | Allowed values and notes |
 | --- | --- | --- | --- |
-| `note` | string (1–200 chars) | `Created by hm mcp-server` | One-line note stored with the snapshot |
+| `note` | string (1-200 chars) | `Created by hm mcp-server` | One-line note stored with the snapshot |
 
 Prompt: *"Back up my agent configs before we edit them."*
 
@@ -578,7 +578,7 @@ Applies Tier 1 `safe-auto` Doctor fixes. Each fix that changes a file backs up e
 | --- | --- | --- | --- |
 | `dryRun` | boolean | `false` | Return the plan; change nothing and take no backup |
 | `kind` | string | all eligible Tier 1 kinds | `auth-perms`, `hook-crlf`, `path-hygiene`, `stale-lock`, `artifact`, `path`, `not-in-path`, `lsp-off-path`, `cache-bloat`, `skill-override` (runs only when named) |
-| `cwd` | string (1–1024 chars) | server's workspace | Existing local directory |
+| `cwd` | string (1-1024 chars) | server's workspace | Existing local directory |
 
 Prompt: *"Show me which Doctor issues you can fix safely, then wait for my OK."*
 
@@ -649,8 +649,8 @@ Queue a redacted bug draft for review in the TUI preview.
 
 | Parameter | Type | Default or purpose |
 | --- | --- | --- |
-| `title` | string | Required, 3–160 characters |
-| `summary` | string | Required, 3–4000 characters |
+| `title` | string | Required, 3-160 characters |
+| `summary` | string | Required, 3-4000 characters |
 | `reproSteps` | string array | Up to 20 steps of 400 characters each |
 | `rootCause` | string | Suspected cause |
 | `expectedBehavior` | string | Expected result |
@@ -664,7 +664,7 @@ Queue a fix report and an optional rule suggestion for review. The check can rep
 
 | Parameter | Type | Default or purpose |
 | --- | --- | --- |
-| `summary` | string | Required, 3–2000 characters |
+| `summary` | string | Required, 3-2000 characters |
 | `rootCause` | string | Cause of the finding |
 | `stepsTaken` | string array | Up to 20 steps of 400 characters each |
 | `ruleImprovement` | string | Suggested change to the Doctor rule |

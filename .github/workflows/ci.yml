@@ -152,19 +152,10 @@ jobs:
           HM_REQUIRE_TSC: '1'
         run: npm run typecheck
 
-      - name: Verify API declarations and docs/api.md
+      - name: Verify documentation freshness and parity (docs:check)
         env:
           HM_REQUIRE_TSC: '1'
-        run: npm run api:check
-
-      - name: Verify JSDoc trust index
-        run: npm run trust:check
-
-      - name: Verify man page (man/hm.1)
-        run: npm run man:check
-
-      - name: Verify docs structure, commands, and sync
-        run: node --test test/docs-structure.test.js test/docs-commands-validation.test.js test/ci-docs-sync-467.test.js test/mcp-docs-sync.test.js
+        run: npm run docs:check
 
   # Always-reporting workflow security and secret-scan gate (#777). Path filters live inside
   # the actionlint/zizmor steps so the job never skips on unrelated PRs or merge groups, while

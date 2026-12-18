@@ -403,7 +403,9 @@ test('#306: real repository docs/trust-index.md matches codebase, covers all req
   assert.ok(readmeMd.includes('./docs/trust-index.md'), 'README.md must link docs/trust-index.md');
 
   const ciYml = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'ci.yml'), 'utf8');
-  assert.ok(ciYml.includes('npm run trust:check'), '.github/workflows/ci.yml must run npm run trust:check');
+  assert.ok(ciYml.includes('npm run docs:check'), '.github/workflows/ci.yml must run npm run docs:check');
+  const docsCheckSrc = fs.readFileSync(path.join(REPO_ROOT, 'scripts', 'docs-check.mjs'), 'utf8');
+  assert.ok(docsCheckSrc.includes('scripts/generate-trust-index.mjs'), 'scripts/docs-check.mjs must run trust:check');
 
   const checkReleaseSrc = fs.readFileSync(path.join(REPO_ROOT, 'scripts', 'check-release.mjs'), 'utf8');
   assert.ok(checkReleaseSrc.includes('checkTrustIndex'), 'scripts/check-release.mjs must run checkTrustIndex');

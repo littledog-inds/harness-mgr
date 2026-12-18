@@ -1,4 +1,4 @@
-<!-- Generated deterministically by scripts/generate-trust-index.mjs — do not edit manually. -->
+<!-- Generated deterministically by scripts/generate-trust-index.mjs - do not edit manually. -->
 <!-- Regenerate: npm run trust:generate | Verify: npm run trust:check -->
 
 # Trust & Security-Boundary Code Index
@@ -12,7 +12,7 @@ Run `npm run trust:generate` to update this index. CI checks it with `npm run tr
 [`network`](#network) · [`subprocess`](#subprocess) · [`secret-redaction`](#secret-redaction) · [`backup-store`](#backup-store) · [`config-writes`](#config-writes) · [`wsl-probe`](#wsl-probe) · [`self-update`](#self-update) · [`remote-control`](#remote-control) · [`telemetry`](#telemetry)
 
 <a id="network"></a>
-## `network` — Network
+## `network` - Network
 
 Outbound HTTP(S) requests, proxy/NO_PROXY routing, remote registry fetches, and API metadata probes.
 
@@ -136,7 +136,7 @@ Outbound HTTP(S) requests, proxy/NO_PROXY routing, remote registry fetches, and 
 | `resolveGithubLatestReleaseRedirect` | Sends unauthenticated manual-redirect HEAD/GET probes to GitHub releases/latest and parses validated semver tags from the Location header. |
 
 <a id="subprocess"></a>
-## `subprocess` — Subprocess Execution
+## `subprocess` - Subprocess Execution
 
 Shell-free child process spawning, process-tree teardown, live streaming commands, and browser/CLI launchers.
 
@@ -505,7 +505,7 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | `terminateWslDistro` | Terminates a single running WSL distribution via wsl.exe --terminate. |
 
 <a id="secret-redaction"></a>
-## `secret-redaction` — Secret Redaction
+## `secret-redaction` - Secret Redaction
 
 Single-pass scrubbing of credentials, PEM private keys, JWTs, URLs, auth headers, and config diff secrets.
 
@@ -664,7 +664,7 @@ Single-pass scrubbing of credentials, PEM private keys, JWTs, URLs, auth headers
 | `getGithubApiAuthHeaders` | Attaches optional GITHUB_TOKEN/GH_TOKEN bearer auth strictly to https://api.github.com requests unless opted out via HM_NO_GITHUB_AUTH=1 or useGithubToken=false, and refuses all other hosts or credentialed URLs. |
 
 <a id="backup-store"></a>
-## `backup-store` — Backup Store
+## `backup-store` - Backup Store
 
 Content-addressable config snapshots, auth-file exclusions, atomic restores, deletion, and local exports.
 
@@ -875,7 +875,7 @@ Content-addressable config snapshots, auth-file exclusions, atomic restores, del
 | `inspectReproBundle` | Strictly read-only repro bundle validator verifying integrity.json SHA-256 hashes on single-read buffers, schema versions, memory bounds, and symlink/UNC/path-traversal safety. |
 
 <a id="config-writes"></a>
-## `config-writes` — Config & File Writes
+## `config-writes` - Config & File Writes
 
 Atomic file persistence, config.json mutations, symlink-safe remediation writes, and controlled cleanup.
 
@@ -1402,7 +1402,7 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | `saveWslDistroCache` | Atomically writes the WSL distro inventory cache file. |
 
 <a id="wsl-probe"></a>
-## `wsl-probe` — WSL Probing
+## `wsl-probe` - WSL Probing
 
 Read-only WSL distro enumeration, batched Linux inventory probes, and explicit distro termination/shutdown.
 
@@ -1444,7 +1444,7 @@ Read-only WSL distro enumeration, batched Linux inventory probes, and explicit d
 | `terminateWslDistro` | Terminates a single running WSL distribution via wsl.exe --terminate. |
 
 <a id="self-update"></a>
-## `self-update` — Self-Update
+## `self-update` - Self-Update
 
 Install-mode classification, release version checks, and verified in-place upgrades for git, release, and npm installs.
 
@@ -1463,7 +1463,7 @@ Install-mode classification, release version checks, and verified in-place upgra
 | `runSelfUpdate` | Updates hm in place for verified git checkouts, release-installer archives, or global npm installs while refusing dirty trees, downgrades, and unmanaged directories. |
 
 <a id="remote-control"></a>
-## `remote-control` — Remote Control
+## `remote-control` - Remote Control
 
 Opt-in local IPC and HTTP(S) TUI debug server, constant-time bearer auth, headless spawning, and client RPC.
 
@@ -1571,7 +1571,7 @@ Opt-in local IPC and HTTP(S) TUI debug server, constant-time bearer auth, headle
 | `verifyWindowsPipeServerIdentity` | Verifies, through a long-lived trusted-root PowerShell helper, that a Windows named pipe's server is the session process and runs as the current user before the client sends its bearer token. |
 
 <a id="telemetry"></a>
-## `telemetry` — Telemetry
+## `telemetry` - Telemetry
 
 Opt-in telemetry boundaries.
 

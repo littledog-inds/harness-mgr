@@ -30,10 +30,11 @@ export const SUITES = Object.freeze({
 });
 
 const HELP = [
-  'Usage: node scripts/hostile-env-run.mjs [--suite unit|matrix|mcp|all] [--unit-shard=I/N] [--long-path]',
+  'Usage: node scripts/hostile-env-run.mjs [[--suite unit|matrix|mcp|all] [--unit-shard=I/N] | --shard=1/2|2/2] [--long-path]',
   '',
   '  --suite <name>  Suite to run (default: all)',
   '  --unit-shard=I/N  Run unit shard I of N. With all suites, only shard 1 runs matrix and mcp.',
+  '  --shard=1/2|2/2  Split unit tests and run the CLI matrix (1/2) or MCP E2E (2/2). Needs Node 20.5+',
   '  --long-path     Put APPDATA and LOCALAPPDATA past the Windows MAX_PATH limit (Windows only)',
   '  -h, --help      Show this help',
 ].join('\n');
@@ -63,10 +64,12 @@ export function buildSuiteArgs(name, platform = process.platform, env = process.
 
 /**
  * @param {string[]} argv
- * @returns {{ suites: string[], longPath: boolean, unitShard: string, help: boolean, error?: string }}
+ * @param {string} [nodeVersion]
+ * @returns {{ suites: string[], longPath: boolean, unitShard: string, shard: string, help: boolean, error?: string }}
  */
-export function parseArgs(argv) {
-  const opts = { suites: Object.keys(SUITES), longPath: false, unitShard: '', help: false };
+export function parseArgs(argv, nodeVersion = process.versions.node) {
+  const opts = { suites: Object.keys(SUITES), longPath: false, unitShard: '', shard: '', help: false };
+  let suiteSelected = false;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '-h' || arg === '--help') opts.help = true;
@@ -78,7 +81,15 @@ export function parseArgs(argv) {
         return { ...opts, error: `Invalid unit shard "${value}". Expected I/N with 1 <= I <= N <= 9999.` };
       }
       opts.unitShard = value;
+    } else if (arg.startsWith('--shard=')) {
+      if (opts.shard || suiteSelected) return { ...opts, error: 'Use --shard once and without --suite.' };
+      opts.shard = arg.slice('--shard='.length);
+      if (opts.shard === '1/2') opts.suites = ['unit', 'matrix'];
+      else if (opts.shard === '2/2') opts.suites = ['unit', 'mcp'];
+      else return { ...opts, error: 'Expected --shard=1/2 or --shard=2/2.' };
     } else if (arg === '--suite' || arg.startsWith('--suite=')) {
+      if (opts.shard) return { ...opts, error: 'Use --shard without --suite.' };
+      suiteSelected = true;
       const value = arg === '--suite' ? argv[++i] : arg.slice('--suite='.length);
       if (value === 'all') opts.suites = Object.keys(SUITES);
       else if (value && Object.hasOwn(SUITES, value)) opts.suites = [value];
@@ -86,8 +97,15 @@ export function parseArgs(argv) {
     } else return { ...opts, error: `Unknown argument "${arg}".` };
   }
   if (opts.unitShard) {
+    if (opts.shard) return { ...opts, error: 'Use --shard without --unit-shard.' };
     if (!opts.suites.includes('unit')) return { ...opts, error: '--unit-shard requires the unit suite.' };
     if (!opts.unitShard.startsWith('1/')) opts.suites = ['unit'];
+  }
+  if (opts.shard) {
+    const [major, minor] = nodeVersion.split('.').map(Number);
+    if (major < 20 || (major === 20 && minor < 5)) {
+      return { ...opts, error: '--shard needs Node 20.5 or later. Omit --shard to run all suites.' };
+    }
   }
   return opts;
 }
@@ -135,7 +153,8 @@ async function main() {
         break;
       }
       process.stdout.write(`\n== hostile suite: ${name} (home ${home.length} characters, base ${base.length}, LANG=${env.LANG}, TZ=${env.TZ}) ==\n`);
-      const proc = spawn(process.execPath, buildSuiteArgs(name, process.platform, process.env, opts.unitShard), { cwd: REPO_ROOT, env: hostileChildEnv(process.env, env), stdio: 'inherit', shell: false });
+      const args = buildSuiteArgs(name, process.platform, process.env, opts.shard || opts.unitShard);
+      const proc = spawn(process.execPath, args, { cwd: REPO_ROOT, env: hostileChildEnv(process.env, env), stdio: 'inherit', shell: false });
       child = proc;
       const timer = setTimeout(() => proc.kill('SIGKILL'), suite.timeoutMs ?? SUITE_TIMEOUT_MS);
       const res = await new Promise((resolve) => {

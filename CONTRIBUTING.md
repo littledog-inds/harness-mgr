@@ -22,6 +22,8 @@ npm run lint             # syntax, ESM imports, empty catch blocks, Oxlint, pack
 npm run typecheck        # optional checkJs static type verification via external tsc (jsconfig.typecheck.json)
 npm test                 # runs all unit, integration, and CLI/PTY smoke suites
 npm run test:coverage    # runs all suites with built-in Node coverage table and threshold check
+npm run docs:generate    # regenerate types/api.d.ts, docs/api.md, docs/trust-index.md, and man/hm.1
+npm run docs:check       # unified freshness & parity gate: api:check, trust:check, man:check, screenshots, config/narrative/CLI/man/doctor-fixer parity, and all doc contract tests
 npm run man:check        # man/hm.1 matches the CLI metadata
 npm run api:check        # types, docs/api.md, JSDoc {@link}/@see references, and docs/api.md links match the public API
 npm run trust:check      # docs/trust-index.md matches the boundary annotations
@@ -102,7 +104,7 @@ Link every pull request to a same-repo issue with `Closes #<number>` (`Fixes` an
 ## Pull request process
 
 1. Create a focused branch off `main` and add isolated tests (`test/hm.test.js`, `test/unit-coverage.test.js`, `test/integration.test.js`, or `test/smoke.test.js`) with zero host `HOME`, `PATH`, network, or WSL side effects.
-2. Run `npm run lint`, `npm run typecheck`, `npm run api:check`, `npm run man:check`, `npm run trust:check`, `npm run release:check`, and `npm run test:coverage` locally until all pass with zero failures. When TUI visuals or `package.json` version change, refresh screenshots and `docs/images/.screenshots-meta.json` with `node scripts/capture-screenshot.mjs`. Keep `docs/configuration.md` (`HM_*` env vars) and `docs/tui-guide.md` (TUI keybindings) in sync with code; `npm test` enforces both contracts.
+2. Run `npm run lint`, `npm run typecheck`, `npm run docs:check`, `npm run release:check`, and `npm run test:coverage` locally until all pass with zero failures. Run `npm run docs:generate` to deterministically regenerate `types/api.d.ts`, `docs/api.md`, `docs/trust-index.md`, and `man/hm.1` after API, boundary, or CLI metadata changes. When TUI visuals or `package.json` version change, refresh screenshots and `docs/images/.screenshots-meta.json` with `node scripts/capture-screenshot.mjs`. Keep `docs/configuration.md` (`HM_*` env vars), `docs/cli-reference.md` (CLI flags, exit codes, and Doctor `--fix` tiers), and `docs/tui-guide.md` (TUI keybindings) in sync with code; `npm run docs:check` enforces every contract.
 3. Commit through the repository pre-commit hook (do not bypass with `--no-verify`).
 4. Open a PR using the repository PR template and link each resolved issue with `Closes #<number>` so milestone and category labels sync automatically (see [Labels and release notes](#labels-and-release-notes)).
 

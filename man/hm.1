@@ -1639,8 +1639,11 @@ Inspect WSL distros, native Linux harnesses, and WSL LSPs
 .B NO_COLOR
 Disable ANSI colors and OSC\-8 terminal hyperlinks when set to any non\-empty value.
 .TP
+.B HM_NO_COLOR
+Disable ANSI colors and OSC\-8 terminal hyperlinks when set to any non\-empty value (alias for NO_COLOR).
+.TP
 .B FORCE_COLOR
-Force ANSI color output when set to a non\-zero value (overridden by \-\-no\-color, NO_COLOR, or TERM=dumb).
+Force ANSI color output when set to a non\-zero value (overridden by \-\-no\-color, NO_COLOR, HM_NO_COLOR, or TERM=dumb).
 .TP
 .B DEBUG
 Enable timestamped diagnostic logging to stderr using comma/space\-separated tokens (1, *, hm, hm:*, harness\-mgr, with \-hm negation).
@@ -1656,6 +1659,18 @@ Override terminal width in columns for non\-TUI CLI tables, dividers, and wrappe
 .TP
 .B TERM
 When set to dumb, disables ANSI colors and falls back from the interactive TUI to plain hm status output.
+.TP
+.B HTTP_PROXY
+HTTP proxy URL for outbound requests (honored alongside HTTPS_PROXY, ALL_PROXY, and NO_PROXY).
+.TP
+.B HTTPS_PROXY
+HTTPS proxy URL for outbound requests (including HTTPS CONNECT tunnels).
+.TP
+.B ALL_PROXY
+Fallback proxy URL for outbound HTTP(S) requests when HTTP_PROXY and HTTPS_PROXY are unset.
+.TP
+.B NO_PROXY
+Comma\-separated exact IP addresses or hostname suffixes that bypass configured HTTP(S) proxies.
 .TP
 .B HM_THEME
 Override the default TUI color theme identifier for this run (overridden by \-\-theme; unknown values fall back to saved config.theme).
@@ -1684,6 +1699,9 @@ Disable opt\-in local feature usage metrics when set to 1/true (or any non\-off 
 .B HM_OSC_PROGRESS
 Override OSC 9;4 terminal taskbar/tab progress emission (0/false/off disables, 1/true/on enables; overrides saved oscProgress config).
 .TP
+.B HM_NO_WELCOME
+Set to 1 to suppress the first\-run / upgrade Welcome card.
+.TP
 .B HM_NO_PATH_CHECK
 Set to 1 to skip the check for other hm installs shadowing each other on PATH (TUI startup prompt, stderr warning, and the prompt after hm updates itself).
 .TP
@@ -1698,6 +1716,45 @@ Override the directory used for hm caches and remote session files (defaults to 
 .TP
 .B HM_BACKUP_DIR
 Override the directory used to store hm backup snapshots (defaults to <HM_CONFIG_DIR>/backups).
+.TP
+.B HM_BACKUP_PASSPHRASE
+Passphrase used to derive the encryption key for scrypt\-encrypted offsite backup remotes (overridden by \-\-passphrase\-file).
+.TP
+.B HM_NO_AUTO_BACKUP
+Set to 1 to skip the non\-blocking CLI periodic auto\-backup cooldown check for one run.
+.TP
+.B HM_DOTFILES_DIR
+Default source directory for hm dotfiles when <dir> is omitted.
+.TP
+.B HM_NO_REMOTE
+Set to 1 as a hard kill\-switch disabling all hm remote subcommands and \-\-remote\-* flags (overrides config.remoteControlEnabled and HM_REMOTE_CONTROL).
+.TP
+.B HM_REMOTE_CONTROL
+Set to 1 to enable local IPC remote control when launching the TUI (same as \-\-remote\-control; blocked by HM_NO_REMOTE=1 or config.remoteControlEnabled=false).
+.TP
+.B HM_REMOTE_TOKEN
+Bearer token for hm remote HTTP/LAN clients and headless servers (overridden by \-\-token\-file; ignored in \-\-sandbox; scrubbed from child processes).
+.TP
+.B HM_REMOTE_URL
+Default HTTP(S) target URL for hm remote client commands (overridden by \-\-url, \-\-pid, or \-\-session).
+.TP
+.B HM_BROWSER_PATH
+Override local Edge, Chrome, or Chromium discovery for PNG screenshots (hm remote screenshot and npm run ux:gallery).
+.TP
+.B HM_DISABLE_HOST_DISCOVERY
+Set to 1 to skip all host harness discovery and installed\-utility scans for sandboxed test runs.
+.TP
+.B HM_SANDBOX_ROOT
+Confine sandboxed sessions and tests to a temporary root directory; skips host registry, LSP, Node runtime, and PATH probes outside that root.
+.TP
+.B HM_SANDBOX_PROBES
+With HM_SANDBOX_ROOT set, run real command, global npm, LSP probes, and POSIX PATH fixes strictly inside that root when set to 1.
+.TP
+.B HM_NO_CACHE
+Set to 1 to disable automatic local cache and auto\-SBOM persistence (sbom.cdx.json) for the current run.
+.TP
+.B HM_REPRO_OVERLAY
+Internal read\-only JSON overlay path set by hm repro apply \-\-sandbox \-\-simulate\-host to replay captured cross\-OS inventory without touching the host.
 .SH EXIT STATUS
 .TP
 .B 0
@@ -1708,6 +1765,9 @@ General operational failure (missing item, failed network check, repair/update e
 .TP
 .B 2
 Invalid CLI usage (unknown option, missing required argument, or invalid argument value).
+.TP
+.B 129
+Hung up by SIGHUP (terminal closed or kill \-HUP; macOS, Linux, and WSL).
 .TP
 .B 130
 Interrupted by SIGINT (Ctrl+C).

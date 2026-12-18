@@ -116,6 +116,9 @@ test('#284: --check passes on a synced copy and fails on stale docs', () => {
 });
 
 test('#284: CI runs the drift check and README links the API docs', () => {
-  assert.match(read('.github', 'workflows', 'ci.yml'), /npm run api:check/);
+  assert.match(read('.github', 'workflows', 'ci.yml'), /npm run docs:check/);
+  const docsCheck = read('scripts', 'docs-check.mjs');
+  assert.match(docsCheck, /scripts\/generate-api-types\.mjs/);
+  assert.match(docsCheck, /scripts\/generate-api-docs\.mjs/);
   assert.match(read('README.md'), /\]\(\.\/docs\/api\.md\)/);
 });

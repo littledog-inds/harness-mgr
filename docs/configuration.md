@@ -68,7 +68,7 @@ Inspect active values with `hm config` and update them via `hm config <key> <val
 | `autoBackupIntervalHours` | `24` | Minimum hours between automatic snapshots, 1 to 8760 (`hm config auto-backup <hours>` or TUI Preferences) |
 | `backup` | `{ retention: { preOp: 20, daily: 14, weekly: 8, manual: 30 }, maxStoreBytes: 52428800, includeShellProfiles: true }` | Unified backup policy: per-scope retention tiers (`hm config backup-retention <preOp\|daily\|weekly\|manual> <count>`), store size cap from 1 MiB to 10 GiB (`hm config backup-cap <size\|default>`), and shell startup profile backup opt-out (`hm config backup-shell-profiles <on\|off>`) |
 | `remoteControlEnabled` | `true` | Hard switch for remote control (`hm config remote-control <on\|off>`). `false` makes every `hm remote` subcommand and `--remote-*` flag exit 2 and closes a running remote server. `HM_NO_REMOTE=1` does the same and overrides this key. |
-| `errorJournalEnabled` | `true` | Record secret-redacted errors (fingerprint, count, linked GitHub issue) to `<configDir>/errors.jsonl` for `hm errors` and the TUI `!` → `Tab` Recorded Errors tab (`hm config error-journal <on\|off>`; nothing leaves the machine until you run `hm errors upload`) |
+| `errorJournalEnabled` | `true` | Record secret-redacted errors (fingerprint, count, linked GitHub issue) to `<configDir>/errors.jsonl` for `hm errors` and the TUI `!` > `Tab` Recorded Errors tab (`hm config error-journal <on\|off>`; nothing leaves the machine until you run `hm errors upload`) |
 | `telemetry` | `false` | Strictly opt-in local anonymous feature usage counters (`hm config telemetry <on\|off>`, `hm telemetry status\|preview\|off`; zero network transmission; automatically disabled when `DO_NOT_TRACK=1`, `HM_NO_TELEMETRY=1`, `CI`, `--no-input`, or `--json` is active) |
 | `activityLogEnabled` | `true` | Persist the secret-redacted activity log to `<configDir>/activity.jsonl` for `hm log` and the TUI Activity & Notices popup (`hm config activity-log <on\|off>`; `false` disables all disk writes) |
 | `autoSyncSkills` | `false` | After hm installs or refreshes a skill, relink harness copies that hold a strictly older, unlinked version through the `hm skills sync` resolver, behind a pre-mutation backup (`hm config auto-sync-skills <on\|off>`). Equal-version, unversioned and newer copies are never overwritten; hm prints a `hm skills sync <skill>` hint instead. Skills in `pinnedSkillOverrides` are skipped |
@@ -96,7 +96,7 @@ Inspect active values with `hm config` and update them via `hm config <key> <val
 
 ### Mouse hover
 
-Run `hm config hover auto` or select **Preferences → Appearance → Mouse hover**.
+Run `hm config hover auto` or select **Preferences > Appearance > Mouse hover**.
 Move the pointer over a status, clipped cell, header chip, filter, sort control, or Doctor fix tier.
 The footer shows one line of detail. Notices take priority. The highlight clears after five seconds of inactivity.
 
@@ -264,7 +264,7 @@ Several instruction files can apply to one CLI, and some replace others. `hm rul
 
 A config write or Preferences change backs up synchronously. When another backup holds the store lock, it waits up to 1.5 seconds instead of skipping the backup. A Preferences window whose backup failed tries again on the next change.
 
-While the TUI runs—and via `hm backup auto` or the non-blocking CLI cooldown check—`hm` takes a snapshot when watched files changed and the last automatic one is older than `autoBackupIntervalHours` (honoring `autoBackupEnabled`). Restore is never automatic.
+While the TUI runs, and via `hm backup auto` or the non-blocking CLI cooldown check, `hm` takes a snapshot when watched files changed and the last automatic one is older than `autoBackupIntervalHours` (honoring `autoBackupEnabled`). Restore is never automatic.
 
 `hm` also takes a snapshot before `hm update` (including the self-update), `hm repair`, `hm clean` and `hm dedupe`, and before the matching TUI actions. A batch (`hm update --all`, `hm repair --all`, TUI Update All or Update Selected, or a bulk dedupe) takes one snapshot for the whole batch, and `hm doctor --fix` takes one for all its repairs and one for all its duplicate removals, so a batch does not push older snapshots out of retention. A self-update (`hm update`) and an update with no command to run take no snapshot when nothing would change. Updates of utilities, language servers, and desktop apps change no harness config, so they take no snapshot.
 
@@ -282,7 +282,7 @@ If a backup fails before `hm config reset`, `hm config purge`, `hm dedupe`, `hm 
 
 Cancelling `hm clean` or `hm doctor --fix` (Ctrl+C) still reports what was removed, what failed and the space freed, then exits with code 130. In the TUI, artifact cleanup runs in a progress window that blocks other keys; press Esc (or `x`) to cancel it.
 
-Retention keeps the newest 20 pre-change snapshots per profile scope, plus 14 daily and 8 weekly automatic ones and up to 30 manual ones, within a 50 MiB store cap by default—all configurable via `hm config backup-retention` and `hm config backup-cap`. Manual and pinned snapshots are never pruned automatically; `hm backup prune --include-manual` also trims old manual ones. Snapshots from the MCP `hm_backup_create` tool (trigger `auto:mcp-backup`) count as pre-change snapshots. Pin or unpin a snapshot with `hm backup pin <ref>` / `hm backup unpin <ref>` or `p` in the TUI Backups window. Roll back the latest pre-op snapshot with `hm undo` (alias for `hm backup rollback`), including safe replacement of `hm`-managed symlinks from `hm dotfiles link` and `hm skills sync`.
+Retention keeps the newest 20 pre-change snapshots per profile scope, plus 14 daily and 8 weekly automatic ones and up to 30 manual ones, within a 50 MiB store cap by default, all configurable via `hm config backup-retention` and `hm config backup-cap`. Manual and pinned snapshots are never pruned automatically; `hm backup prune --include-manual` also trims old manual ones. Snapshots from the MCP `hm_backup_create` tool (trigger `auto:mcp-backup`) count as pre-change snapshots. Pin or unpin a snapshot with `hm backup pin <ref>` / `hm backup unpin <ref>` or `p` in the TUI Backups window. Roll back the latest pre-op snapshot with `hm undo` (alias for `hm backup rollback`), including safe replacement of `hm`-managed symlinks from `hm dotfiles link` and `hm skills sync`.
 
 One unreadable snapshot manifest stops `hm backup prune` and blob cleanup, because they cannot tell which blobs it still needs. `hm backup verify` reads every manifest, checks the SHA-256 of every blob that a manifest names, and exits with code 1 when it finds a problem. `hm backup verify --repair` moves each malformed manifest into `backups/quarantine/` so prune and cleanup run again. A manifest that fails only with a read error (for example, wrong permissions) stays in place, because moving it would let cleanup delete the blobs it needs. It never deletes a blob: it lists each snapshot that needs a missing or corrupt blob, so you can remove it with `hm backup delete <id>`.
 
