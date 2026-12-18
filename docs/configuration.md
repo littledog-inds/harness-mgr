@@ -53,6 +53,7 @@ Inspect active values with `hm config` and update them via `hm config <key> <val
 | `theme` | `"copper-slate"` | Active built-in or custom theme ID |
 | `noColor` | `false` | Persist no-color mode (`hm config no-color <on\|off>` or `hm config color <auto\|off>`; overridden by `--color`/`FORCE_COLOR`) |
 | `icons` | `"auto"` | Icon pack (`"auto"`, `"nerd"`, `"unicode"`, or `"ascii"`) |
+| `hover` | `"off"` | Show cell details in the footer (`hm config hover <off\|auto\|on>`) |
 | `mouse` | `true` | Enable TUI mouse clicks and scroll wheel |
 | `reducedMotion` | `false` | Disable animated spinners |
 | `oscProgress` | `true` | Emit OSC 9;4 taskbar progress sequences (`hm config osc-progress <on\|off>`; overridden by `HM_OSC_PROGRESS`) |
@@ -91,6 +92,19 @@ Inspect active values with `hm config` and update them via `hm config <key> <val
 | `advisorNoticeDismissedHarnesses` | `[]` | Sorted list of detected AI harness IDs whose TUI Settings Advisor notice was dismissed without marking those harnesses reviewed (their pending items remain available in `hm setup --new`) |
 | `advisorSeenHarnesses` | `[]` | Sorted list of detected AI harness IDs already seen during a Settings Advisor review (newly installed harnesses surface fresh recommendations in `hm setup --new` and the TUI notice) |
 | `ui` | `{ ... }` | Granular header chip, inspector mode, and tab visibility overrides (`hm config ui.inspectorMode <auto\|split\|popup>`, `hm config ui.<chip> <auto\|on\|off>`, `hm config ui.tabs.<tab> <auto\|on\|off>`) |
+
+### Mouse hover
+
+Run `hm config hover auto` or select **Preferences → Appearance → Mouse hover**.
+Move the pointer over a status, clipped cell, header chip, filter, sort control, or Doctor fix tier.
+The footer shows one line of detail. Notices take priority. The highlight clears after five seconds of inactivity.
+
+- `off` keeps clicks and scrolling unchanged.
+- `auto` skips SSH sessions (`SSH_TTY` or `SSH_CONNECTION`) and reduced motion.
+- `on` also allows hover over SSH and with reduced motion.
+
+All modes disable pointer details when mouse support is off, either stream lacks a TTY, `TERM=dumb`, or remote control is active.
+Press `F6` to cycle through the same details locally, even with the mouse off. Press another key to leave cell focus.
 
 ### Pinned skill overrides
 

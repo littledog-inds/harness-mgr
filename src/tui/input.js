@@ -4,6 +4,9 @@ import { StringDecoder } from 'node:string_decoder';
 import { OSC_PROGRESS_CLEAR, OSC_TITLE_RESTORE } from '../ansi.js';
 import { sleepSyncMs } from '../fs-safe.js';
 
+export const MOUSE_OFF = '\x1b[?1003l\x1b[?1000l\x1b[?1006l';
+export const MOUSE_CLICK = '\x1b[?1000h\x1b[?1006h';
+export const MOUSE_HOVER = '\x1b[?1003h\x1b[?1006h';
 export const BRACKETED_PASTE_ON = '\x1b[?2004h';
 export const BRACKETED_PASTE_OFF = '\x1b[?2004l';
 export const TERMINAL_OSC_CLEANUP = OSC_PROGRESS_CLEAR + OSC_TITLE_RESTORE;

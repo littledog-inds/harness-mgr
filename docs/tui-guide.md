@@ -84,6 +84,7 @@ On a narrow terminal (down to 60x18) the tab strip drops icons, then counts, the
 | `N` | Open Activity & Notices log |
 | `Ctrl+U` / `R` | Run `hm` self-update / restart `hm` after an update completes |
 | `!` / `Ctrl+B` | Open secret-redacted Bug Report & Full Diagnostics preview for the active tab/item (`Tab` switches to the Recorded Errors tab) |
+| `F6` | Cycle through [cell details](configuration.md#mouse-hover) without changing the selected row |
 | `n` / `m` | Cycle icon mode (`auto`/`nerd`/`unicode`/`ascii`) / toggle mouse support |
 | `Esc` | Clear multi-select, clear active filter/search, or close top modal |
 | `?` / `q` | Toggle shortcut help / quit |

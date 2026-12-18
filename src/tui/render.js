@@ -2,7 +2,8 @@ import { BREAKPOINTS, MIN_WIDTH } from './layout.js';
 import { addActionMenuHitRegions } from './action-menu-modal.js';
 import { renderErrorInboxView } from './error-inbox.js';
 import { redactBackdropRow } from '../redaction.js';
-import { BRACKETED_PASTE_OFF } from './input.js';
+import { finishHover } from './hover.js';
+import { BRACKETED_PASTE_OFF, MOUSE_OFF } from './input.js';
 import {
   renderCenteredOverlay,
   buildActionMenuModal,
@@ -123,6 +124,7 @@ export function buildHelpOverlay(totalW, state = null, totalH = 25, meta = null)
         { keys: `${theme.keyCap('t')} ${theme.keyCap('N')} ${theme.keyCap('M')} ${theme.keyCap('n')} ${theme.keyCap('m')}`, desc: 'Theme / Notices / RAM / Icons / Mouse' },
         { keys: `${theme.keyCap('Ctrl+U')} ${theme.keyCap('!')}/${theme.keyCap('Ctrl+B')} ${theme.keyCap('?')} ${theme.keyCap('q')}`, desc: 'Self-update / Bug+Diag / Help / Quit' },
         { keys: `${theme.keyCap('r')} / ${theme.keyCap('R')}`, desc: 'Refresh selected item / Refresh everything (bypass caches)' },
+        { keys: `${theme.keyCap('F6')}`, desc: 'Cycle cell details' },
       ],
     },
     {
@@ -243,7 +245,7 @@ const VERIFIED_CURRENT_STATUSES = new Set(['up-to-date', 'ahead']);
 export function buildTerminalRestoreSequence({ oscTitleEnabled = false, oscProgressEnabled = false } = {}) {
   const oscSuffix =
     (oscProgressEnabled ? OSC_PROGRESS_CLEAR : '') + (oscTitleEnabled ? OSC_TITLE_RESTORE : '');
-  return `${BRACKETED_PASTE_OFF}\x1b[?1000l\x1b[?1006l\x1b[?25h\x1b[?1049l${oscSuffix}`;
+  return `${BRACKETED_PASTE_OFF}${MOUSE_OFF}\x1b[?25h\x1b[?1049l${oscSuffix}`;
 }
 
 /**
@@ -848,6 +850,8 @@ function resetBodyHitMap(hitMap) {
 }
 
 function buildFrame(state, cols, rows, hitMap) {
+  const topModal = getTopActiveModal(state);
+  if (hitMap) Object.assign(hitMap, { topModal, hoverTargets: hitMap.remote || state.remoteControl?.enabled ? null : [] });
   const hasCols = typeof cols === 'number' && Number.isFinite(cols) && cols > 0;
   const hasRows = typeof rows === 'number' && Number.isFinite(rows) && rows > 0;
   if ((hasCols && cols < BREAKPOINTS.minimum) || (hasRows && rows < 18)) {
@@ -990,7 +994,6 @@ function buildFrame(state, cols, rows, hitMap) {
   // Redact home paths while backdrop rows are whole: a modal can leave only part of one visible (#588).
   const getBgLines = () =>
     buildMainBodyLines(renderState, safeTab, W, bodyH, effectiveUi, isAscii, null).map(redactBackdropRow);
-  const topModal = getTopActiveModal(renderState);
   const footerKeys = new Set();
   const footer = topModal ? '' : buildFooter(renderState, W, footerKeys);
 
@@ -1422,7 +1425,8 @@ function buildFrame(state, cols, rows, hitMap) {
     // Pad the idle footer: a trailing empty string reads as a missing row in screen captures.
     lines.push(notice ? renderFooterNotice(notice, W, { dismissible: topModal !== 'about', reportable: false }) : ' '.repeat(W));
   } else {
-    lines.push(padRight(footer, W));
+    const detail = finishHover(hitMap, lines, W, renderState);
+    lines.push(padRight(detail ? buildFooter(renderState, W, new Set(), detail) : footer, W));
   }
 
   return lines.slice(0, H).join('\n');

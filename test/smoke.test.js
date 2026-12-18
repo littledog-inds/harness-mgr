@@ -402,6 +402,7 @@ test('smoke: CLI shell completions & isolated config mutations', () => {
       ['config', 'density', 'compact'],
       ['config', 'icons', 'ascii'],
       ['config', 'reduced-motion', 'on'],
+      ['config', 'hover', 'auto'],
     ];
 
     for (const args of mutations) {
@@ -409,6 +410,9 @@ test('smoke: CLI shell completions & isolated config mutations', () => {
       assertCleanExecution(res, `hm ${args.join(' ')}`);
     }
 
+    assert.equal(runHm(['config', 'hover', 'invalid'], sandbox).status, 2);
+    assert.equal(runHm(['config', 'hover'], sandbox).status, 2);
+    assert.match(runHm(['config', 'show'], sandbox).stdout, /hover:\s+auto/);
     const afterMutateRes = runHm(['config', '--json'], sandbox);
     assertCleanExecution(afterMutateRes, 'hm config --json (after mutations)');
     const mutated = JSON.parse(afterMutateRes.stdout);
@@ -417,6 +421,7 @@ test('smoke: CLI shell completions & isolated config mutations', () => {
     assert.equal(mutated.config.density, 'compact');
     assert.equal(mutated.config.icons, 'ascii');
     assert.equal(mutated.config.reducedMotion, true);
+    assert.equal(mutated.config.hover, 'auto');
 
     const persistedRaw = JSON.parse(fs.readFileSync(mutated.path, 'utf8'));
     assert.equal(persistedRaw.viewMode, 'simple');
@@ -434,6 +439,7 @@ test('smoke: CLI shell completions & isolated config mutations', () => {
     assert.equal(restored.config.viewMode, 'simple');
     assert.equal(restored.config.density, 'comfortable');
     assert.equal(restored.config.icons, 'auto');
+    assert.equal(restored.config.hover, 'off');
     assert.equal(restored.config.reducedMotion, false);
   } finally {
     rmTemp(sandbox.tmp);
@@ -680,6 +686,8 @@ function assertPtyCleanRestore(payload, ptyOutput, label) {
   assert.equal(payload.sawAltEnter, true, `${label}: PTY output must include alt-screen enter (\\x1b[?1049h)`);
   assert.equal(payload.sawAltExit, true, `${label}: PTY output must include alt-screen exit (\\x1b[?1049l)`);
   assert.equal(payload.sawCursorRestore, true, `${label}: PTY output must include cursor restore (\\x1b[?25h)`);
+  const hoverStart = ptyOutput.indexOf('\x1b[?1003h');
+  assert.ok(hoverStart >= 0 && ptyOutput.lastIndexOf('\x1b[?1003l') > hoverStart, `${label}: restore hover after entry`);
   assert.equal(payload.sawMouseOff, true, `${label}: PTY output must disable mouse tracking (\\x1b[?1000l\\x1b[?1006l)`);
   assert.equal(payload.sawBracketedPasteOff, true, `${label}: PTY output must disable bracketed paste (\\x1b[?2004l)`);
   assert.equal(payload.sawOscProgressClear, true, `${label}: PTY output must emit OSC 9;4 progress clear (\\x1b]9;4;0)`);
@@ -707,6 +715,7 @@ test('smoke: POSIX PTY interactive TUI startup, SIGWINCH resize, modals, termios
 
   const sandbox = createIsolatedSandbox({ interactive: true, seedCaches: true });
   try {
+    assertCleanExecution(runHm(['config', 'hover', 'on'], sandbox), 'hm config hover on');
     // 1. Interactive session: startup -> SIGWINCH resize (100x30 -> 120x34) -> Preferences -> Notices -> q exit
     const interactive = runPosixPtySession(pyBin, sandbox, 'interactive');
     assert.equal(interactive.payload.timedOut, false, 'TUI did not exit in time after sending q');

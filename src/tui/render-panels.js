@@ -3,6 +3,7 @@ import { discoverStatusKey } from '../status-vocab.js';
 import { resolveItemFixTier } from './doctor-shared.js';
 import { selectedRow, selectionContext } from './selection-context.js';
 import { BREAKPOINTS, installedColumns, MIN_WIDTH } from './layout.js';
+import { hoverCells, statusDescription, addWslCells } from './hover.js';
 import { formatInspectorVersion, kvRow } from './primitives.js';
 import { formatDiscoverRowBadges as formatLensRowBadges, appendDiscoverFeedInspectorRows as appendLensInspectorRows } from './discover-badges.js';
 import { IS_WIN } from '../platform.js';
@@ -594,29 +595,13 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
 
   if (hitMap) {
     hitMap.sortPill = { tabId, row: 4, startCol: colOffset + Math.max(2, width - sortPillW - 1), endCol: colOffset + width - 1 };
-    if (visible.length > 0) {
-      // Row 1: chrome, Row 2: tabs, Row 3: top border, Row 4: filter/sort bar, [Row 5: sub-pills], col header, [rule], data rows
-      for (let i = 0; i < visible.length; i++) {
-        if (discoverDisplayRows) {
-          const entry = visible[i];
-          if (entry.kind !== 'item') continue;
-          hitMap.rows.push({
-            idx: entry.itemIdx,
-            row: firstDataRow + i,
-            startCol: colOffset + 2,
-            endCol: colOffset + width - 1,
-          });
-        } else {
-          hitMap.rows.push({
-            idx: scrollStart + i,
-            row: firstDataRow + i,
-            startCol: colOffset + 2,
-            endCol: colOffset + width - 1,
-          });
-        }
-      }
+    for (const [i, entry] of visible.entries()) {
+      if (discoverDisplayRows && entry.kind !== 'item') continue;
+      const idx = discoverDisplayRows ? entry.itemIdx : scrollStart + i;
+      hitMap.rows.push({ idx, row: firstDataRow + i, startCol: colOffset + 2, endCol: colOffset + width - 1 });
     }
   }
+  const cellsFor = (item, i) => hoverCells(hitMap, tabId, item, firstDataRow + i, colOffset + 2, colOffset + width - 1);
 
   if (tabId === 'installed' && activeFilter === 'wsl') {
     const nameW = Math.min(26, Math.max(18, Math.floor(innerW * 0.34)));
@@ -645,6 +630,7 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
         const isSel = idx === sel;
         const prefix = isSel ? theme.accent(`${icons.pointer} `) : '  ';
         let line = '';
+        addWslCells(cellsFor(row, i), row, nameW, stW, verW, innerW);
         if (row.kind === 'distro') {
           const st = row.distro.state === 'Running' ? theme.ok(`${icons.run} run`) : theme.muted(`${icons.stop} stop`);
           let note;
@@ -691,6 +677,7 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
           const h = row.harness;
           const hostMatch = (state?.harnesses || []).find((x) => x.id === h.id);
           const wslSt = getWslHarnessStatus(h, hostMatch);
+          cellsFor(row, i)('status', 2 + nameW + stW, verW - 1, statusDescription(wslSt));
           const hBase = isSel ? (s) => c.bold(theme.text(s)) : (s) => theme.text(s);
           const treeBranch = isAscii ? '  `- ' : '  └─ ';
           line =
@@ -706,7 +693,6 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
   } else if (tabId === 'installed') {
     const cbW = showBatchCheckboxes ? 4 : 0;
     const { typeW, verW, latW, stW, nameW, showSource, srcW } = installedColumns(innerW, cbW);
-    const installedBadge = (h) => padCol(statusBadge(resolveStatusBadgeKey(h), stW - 1), stW);
 
     content.push(
       '   ' +
@@ -744,14 +730,21 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
         const prefix = (isSel ? theme.accent(` ${icons.pointer} `) : '   ') + formatCheckbox(h);
         const nameBase = isSel ? (s) => c.bold(theme.text(s)) : (s) => theme.text(s);
 
+        const cell = cellsFor(h, i);
+        const nameAt = 3 + cbW + typeW;
+        const statusAt = nameAt + nameW + verW + latW;
+        const status = resolveStatusBadgeKey(h);
+        const stCol = padCol(statusBadge(status, stW - 1), stW);
+        cell('status', statusAt, stW - 1, statusDescription(status, h.itemKind));
+        if (showSource) cell('source', statusAt + stW, srcW, h.source, true);
         if (h.itemKind === 'app') {
           const typeCol = padCol(theme.ok(`${icons.desktop} APP`), typeW);
           const archTag = formatDesktopRowArchTag(h);
           const archTagW = visibleLength(archTag);
+          cell('name', nameAt, nameW - 1 - archTagW, h.name, true);
           const nameCol = padCol(formatMatchedName(h.name, Math.max(2, nameW - 1 - archTagW), nameBase) + archTag, nameW);
           const verCol = padCol(theme.subtle(sanitizeText(h.version || '—')), verW);
           const latCol = padCol(theme.muted(formatLatestDisplay(h)), latW);
-          const stCol = installedBadge(h);
           const linkedNote = h.harnessId ? ` · ${h.harnessId}` : '';
           const srcCol = showSource ? padRight(theme.muted(sanitizeText((h.source || '—') + linkedNote)), srcW) : '';
           const line = prefix + typeCol + nameCol + verCol + latCol + stCol + srcCol;
@@ -769,11 +762,11 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
           );
           const archTag = h.itemKind === 'utility' ? formatDesktopRowArchTag(h) : '';
           const archTagW = visibleLength(archTag);
+          cell('name', nameAt, nameW - 1 - archTagW, h.name, true);
           const nameCol = padCol(formatMatchedName(h.name, Math.max(2, nameW - 1 - archTagW), nameBase) + archTag, nameW);
           const verCol = padCol(theme.subtle(sanitizeText(h.installedVersion || '—')), verW);
           const latText = h.itemKind === 'utility' ? formatLatestDisplay(h) : '—';
           const latCol = padCol(h.updateStatus === 'outdated' ? theme.warn(latText) : theme.muted(latText), latW);
-          const stCol = installedBadge(h);
           const srcCol = showSource ? padRight(theme.muted(sanitizeText(h.source || '—')), srcW) : '';
           const line = prefix + typeCol + nameCol + verCol + latCol + stCol + srcCol;
           content.push(isSel ? paintSelectedRow(line, innerW) : truncateVisible(line, innerW));
@@ -790,6 +783,7 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
             : '';
           const tags = dupTag + archTag;
           const tagsW = visibleLength(tags);
+          cell('name', nameAt, nameW - 1 - tagsW, h.name, true);
           const nameCol = padCol(formatMatchedName(h.name, Math.max(2, nameW - 1 - tagsW), nameBase) + tags, nameW);
           const verCol = padCol(theme.subtle(sanitizeText(h.installedVersion || '—')), verW);
           const latText = formatLatestDisplay(h);
@@ -797,7 +791,6 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
             h.updateStatus === 'outdated' ? theme.warn(latText) : theme.muted(latText),
             latW
           );
-          const stCol = installedBadge(h);
           const srcCol = showSource ? padRight(theme.muted(sanitizeText(h.source || '—')), srcW) : '';
           const line = prefix + typeCol + nameCol + verCol + latCol + stCol + srcCol;
           content.push(isSel ? paintSelectedRow(line, innerW) : truncateVisible(line, innerW));
@@ -873,6 +866,10 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
         const feedBadge = formatDiscoverRowBadges(h, { maxBudget: Math.max(0, nameW - 1 - 8 - badgeLen), isAscii });
         if (feedBadge.styled) { badgeStyled += feedBadge.styled; badgeLen += feedBadge.len; }
         const nameMax = Math.max(8, nameW - 1 - badgeLen);
+        const cell = cellsFor(h, i);
+        cell('name', 3 + cbW + typeW, nameMax, h.name, true);
+        const status = discoverStatusKey(h);
+        cell('status', innerW - stW, stW, statusDescription(status));
         const nameBase = isSel
           ? (s) => c.bold(theme.text(s))
           : h.archived === true
@@ -885,7 +882,7 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
         const viaCol = viaW
           ? padRight(truncateVisible(theme.subtle(sanitizeText(isUnvetted ? 'feed' : h.via || 'web')), viaW - 1), viaW)
           : '';
-        const stCol = statusBadge(discoverStatusKey(h), stW);
+        const stCol = statusBadge(status, stW);
         const line =
           prefix +
           (showType ? padRight(kindBadge, typeW) : '') +
@@ -1515,7 +1512,7 @@ export function compactFooterLabel(lbl) {
     .replace(/^(\d+) new errors?$/, '$1 err');
 }
 
-export function buildFooter(state, width, visibleKeys = new Set()) {
+export function buildFooter(state, width, visibleKeys = new Set(), detail = '') {
   const isAscii = getIconMode() === 'ascii';
   const topModal = getTopActiveModal(state);
 
@@ -1573,6 +1570,10 @@ export function buildFooter(state, width, visibleKeys = new Set()) {
   }
   for (const part of parts) visibleKeys.add(part.key);
   const hintBar = join();
+  if (detail && !state.busy && !state.loading && !unfiledErrors) {
+    const hints = visibleLength(hintBar) + 3 + visibleLength(detail) <= safeW ? hintBar + '   ' : ' ';
+    return truncateVisible(hints + theme.subtle(detail), safeW);
+  }
   const remaining = safeW - visibleLength(hintBar) - 4;
   const context = contextual && !message ? selectionContext(state, tabId, row, remaining) : '';
   const statusText = message || context || (!row ? formatFreshnessLine(state?.freshness, { ascii: isAscii }) : '');

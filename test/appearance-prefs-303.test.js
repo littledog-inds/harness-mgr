@@ -570,7 +570,7 @@ test('#303 OSC 9;4 progress: HM_OSC_PROGRESS > config.oscProgress > terminal det
 
 // ── 4. TUI Preferences: Appearance category items, search, toggle, and reset ─
 
-test('#303 Preferences modal: Appearance category includes all 6 items, fuzzy search, toggle, and single-item reset', () => {
+test('#303 Preferences modal: Appearance category includes all 7 items, fuzzy search, toggle, and single-item reset', () => {
   const appearanceCat = SETTINGS_CATEGORIES.find((cat) => cat.id === 'appearance');
   assert.ok(appearanceCat, 'Appearance category must exist');
   assert.match(appearanceCat.hint, /No-Color Mode/i);
@@ -581,8 +581,8 @@ test('#303 Preferences modal: Appearance category includes all 6 items, fuzzy se
   const appearanceRows = allRows.filter((r) => r.categoryId === 'appearance');
   assert.deepEqual(
     appearanceRows.map((r) => r.key),
-    ['theme', 'noColor', 'icons', 'reducedMotion', 'mouse', 'oscProgress'],
-    'Appearance category must contain all 6 appearance settings in order'
+    ['theme', 'noColor', 'icons', 'reducedMotion', 'mouse', 'oscProgress', 'hover'],
+    'Appearance category must contain all 7 appearance settings in order'
   );
 
   const noColorRow = appearanceRows.find((r) => r.key === 'noColor');

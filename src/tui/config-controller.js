@@ -1,3 +1,4 @@
+import { canHover } from './hover-controller.js';
 import { recordTuiActivity } from './actions.js';
 import { readRemoteControlConfig } from '../remote/policy.js';
 import { createSkillUpdateWatcher } from './skill-update-drift.js';
@@ -24,6 +25,7 @@ export class ConfigController {
       'theme',
       'icons',
       'mouse',
+      'hover',
       'noColor',
       'oscProgress',
       'reducedMotion',
@@ -226,6 +228,7 @@ export class ConfigController {
       state.discoverFeedSnapshots = typeof loadCached === 'function' ? loadCached(nextConfig) : {};
       this.rebuildDiscoverCatalog();
     }
+    if (this.session.lifecycle.hoverEnabled !== canHover(this.session)) this.session.lifecycle.applyMouseMode(state.mouseEnabled);
 
     if (state.tempRevealedTab && state.effectiveUi.visibleTabIds.includes(state.tempRevealedTab)) {
       state.tempRevealedTab = null;

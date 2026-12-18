@@ -1,3 +1,4 @@
+export const HOVER_MODES = Object.freeze(['off', 'auto', 'on']);
 export const MIN_CONFIG_NETWORK_TIMEOUT_MS = 1000;
 export const MAX_CONFIG_NETWORK_TIMEOUT_MS = 120_000;
 
