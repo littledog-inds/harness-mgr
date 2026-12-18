@@ -101,7 +101,7 @@ export function writeMutantReplacingTarget(sandboxDir, relFile, content) {
   }
 }
 
-function createSandbox(repoRoot, testFiles) {
+export function createSandbox(repoRoot, testFiles) {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'hm-mut-656-')));
   try {
     fs.copyFileSync(path.join(repoRoot, 'package.json'), path.join(dir, 'package.json'));
@@ -113,9 +113,10 @@ function createSandbox(repoRoot, testFiles) {
     if (fs.existsSync(helpersDir)) {
       copyTree(helpersDir, path.join(dir, 'test', 'helpers'));
     }
-    for (const relTest of testFiles) {
-      const absFrom = path.join(repoRoot, relTest);
-      const absTo = path.join(dir, relTest);
+    // publish-no-replace imports the coverage helper from outside test/helpers.
+    for (const relFile of ['scripts/lib/v8-coverage-env.mjs', ...testFiles]) {
+      const absFrom = path.join(repoRoot, relFile);
+      const absTo = path.join(dir, relFile);
       fs.mkdirSync(path.dirname(absTo), { recursive: true });
       fs.copyFileSync(absFrom, absTo);
     }
