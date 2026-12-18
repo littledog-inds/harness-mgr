@@ -856,7 +856,7 @@ export function parseTestSummaryCounts(output) {
         suites: 0,
         pass: null,
         fail: null,
-        cancelled: 0,
+        cancelled: null,
         skipped: 0,
         todo: 0,
         durationMs: null,
@@ -989,18 +989,15 @@ function printUsage() {
   );
 }
 
-/**
- * Node 20/22 report a JSON parse error. Node 24 reports an empty coverage file (#431, #809).
- */
-const V8_COVERAGE_JSON_FLAKE_RE =
-  /Warning:\s*Could not report code coverage\.\s*(?:SyntaxError:\s*Unexpected end of JSON input|Error \[ERR_OPERATION_FAILED\]: Operation failed: coverage file is empty:)/;
+// Node 24+ names empty files explicitly. Older Windows runs report a JSON parse error (#431, #809).
+const V8_EMPTY_FILE_RE =
+  /Warning:\s*Could not report code coverage\.\s*Error \[ERR_OPERATION_FAILED\]: Operation failed: coverage file is empty:/;
+const V8_TRUNCATED_JSON_RE =
+  /Warning:\s*Could not report code coverage\.\s*SyntaxError:\s*Unexpected end of JSON input/;
 
 /**
- * Detect the transient Windows V8 coverage JSON truncation flake (#431): every test passed, but a
- * force-killed child left a truncated coverage file, so Node could not build the coverage report
- * and the run exited non-zero. Strict on purpose: `true` ONLY on `win32`, for a plain non-zero exit
- * (no launch error, no signal), with the exact Node warning, and with a parsed test summary that
- * proves `tests > 0`, `fail === 0`, and `cancelled === 0`. A real test failure never matches.
+ * A fixture stopped during a coverage write can leave an empty file on Windows or Linux.
+ * Retry only a normal non-zero exit with the known warning and a passing test summary.
  *
  * @param {{ status?: number | null, signal?: string | null, error?: Error | null, stdout?: string | null, stderr?: string | null } | null | undefined} res
  * @param {string} reporter `lcov` (test summary on stderr) or `spec` (test summary on stdout)
@@ -1008,13 +1005,14 @@ const V8_COVERAGE_JSON_FLAKE_RE =
  * @returns {boolean}
  */
 export function isTransientV8CoverageJsonFlake(res, reporter, { platform = process.platform } = {}) {
-  if (platform !== 'win32') return false;
+  if (platform !== 'win32' && platform !== 'linux') return false;
   if (!res || res.error || res.signal) return false;
   if (typeof res.status !== 'number' || res.status === 0) return false;
 
   const stdout = typeof res.stdout === 'string' ? res.stdout : '';
   const stderr = typeof res.stderr === 'string' ? res.stderr : '';
-  if (!V8_COVERAGE_JSON_FLAKE_RE.test(stripAnsiCodes(`${stderr}\n${stdout}`))) return false;
+  const output = stripAnsiCodes(`${stderr}\n${stdout}`);
+  if (!V8_EMPTY_FILE_RE.test(output) && !(platform === 'win32' && V8_TRUNCATED_JSON_RE.test(output))) return false;
 
   const counts = parseTestSummaryCounts(reporter === 'lcov' ? stderr : stdout);
   if (!counts) return false;
@@ -1094,7 +1092,7 @@ function main() {
     console.warn(
       `[coverage] Node ${process.version} could not report code coverage: a V8 coverage JSON file was empty or truncated. ` +
         'The test summary shows 0 failed and 0 cancelled tests. ' +
-        'This is the known transient Windows flake (#431). Retrying the coverage run once.'
+        'Retrying the coverage run once (#431).'
     );
     res = runCoverageSubprocess(reporter);
 

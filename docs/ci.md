@@ -566,9 +566,9 @@ npm publishing is skipped unless the `NPM_TRUSTED_PUBLISHER` variable is `true` 
 
 ## Troubleshooting
 
-### Windows coverage fails with "Unexpected end of JSON input"
+### Node reports an empty or truncated V8 coverage file
 
-Node can truncate a V8 coverage JSON file on Windows. `scripts/check-coverage.mjs` retries once, only on Windows, and only when the test summary shows no failed or cancelled tests ([#431](https://github.com/littledog-inds/harness-mgr/issues/431)). If the retry also fails, rerun the job.
+A child process can stop before it finishes its coverage file. On Linux and Windows, `scripts/check-coverage.mjs` retries once if Node reports an empty file. On Windows, it also retries for `Unexpected end of JSON input` ([#431](https://github.com/littledog-inds/harness-mgr/issues/431)). Both cases need a test summary with zero failed and zero cancelled tests. The retry must pass all tests and coverage checks.
 
 ### The PTY SIGWINCH smoke test fails
 

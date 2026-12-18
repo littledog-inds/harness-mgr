@@ -45,14 +45,26 @@ function lcovRes(overrides = {}, summaryOpts = {}, warning = FLAKE_WARNING) {
 
 const WIN = { platform: 'win32' };
 
-test('#809 Node 24 empty coverage file permits a retry only on Windows after a passing run', () => {
+test('#809 empty coverage files permit one retry on Windows and Linux after a passing run', () => {
   const res = lcovRes({}, {}, EMPTY_FILE_WARNING);
-  assert.equal(isTransientV8CoverageJsonFlake(res, 'lcov', WIN), true);
-  for (const platform of ['darwin', 'linux']) { // WSL also reports linux.
-    assert.equal(isTransientV8CoverageJsonFlake(res, 'lcov', { platform }), false, platform);
+  for (const platform of ['win32', 'linux']) {
+    assert.equal(isTransientV8CoverageJsonFlake(res, 'lcov', { platform }), true, platform);
+    for (const counts of [{ fail: 1 }, { cancelled: 1 }, { tests: 0 }]) {
+      const failed = lcovRes({}, counts, EMPTY_FILE_WARNING);
+      assert.equal(isTransientV8CoverageJsonFlake(failed, 'lcov', { platform }), false, platform);
+    }
   }
-  const failed = lcovRes({}, { tests: 2, pass: 1, fail: 1 }, EMPTY_FILE_WARNING);
-  assert.equal(isTransientV8CoverageJsonFlake(failed, 'lcov', WIN), false);
+  assert.equal(isTransientV8CoverageJsonFlake(res, 'lcov', { platform: 'darwin' }), false);
+});
+
+test('Linux Node 26 reports the empty file before the summary on stderr', () => {
+  const warning = `ℹ Warning: Could not report code coverage. ${EMPTY_FILE_ERROR} /tmp/node-coverage-zgsCPw/coverage-39006-1797549044350-0.json`;
+  const stderr = `${warning}\n${summary({ tests: 5560, pass: 5515, skipped: 45 })}\n`;
+  const linux = { platform: 'linux' };
+  assert.equal(isTransientV8CoverageJsonFlake(lcovRes({ stderr }), 'lcov', linux), true);
+  for (const overrides of [{ stderr: warning }, { signal: 'SIGTERM' }, { status: 0 }, { error: new Error('spawn') }]) {
+    assert.equal(isTransientV8CoverageJsonFlake(lcovRes({ stderr, ...overrides }), 'lcov', linux), false);
+  }
 });
 
 test('#809 the retry guard recognizes the spec reporter output for a zero-byte coverage file', (t) => {
@@ -93,7 +105,7 @@ test('#431 predicate: win32 + non-zero exit + exact warning + fail 0 is the tran
   assert.equal(isTransientV8CoverageJsonFlake(lcovRes({ status: 7 }, { skipped: 31 }), 'lcov', WIN), true);
 });
 
-test('#431 predicate: never matches off Windows', () => {
+test('#431 predicate: JSON syntax errors never match off Windows', () => {
   for (const platform of ['linux', 'darwin', 'freebsd', 'WIN32', '']) {
     assert.equal(isTransientV8CoverageJsonFlake(lcovRes(), 'lcov', { platform }), false, platform);
   }
@@ -116,6 +128,10 @@ test('#431 predicate: never matches without a provable test summary', () => {
   // Incomplete summary (no `fail` line): `fail === 0` is not proven
   const noFail = lcovRes({ stderr: `ℹ tests 10\nℹ pass 10\n${FLAKE_WARNING}\n` });
   assert.equal(isTransientV8CoverageJsonFlake(noFail, 'lcov', WIN), false);
+  const noCancelled = lcovRes({ stderr: `${EMPTY_FILE_WARNING}\nℹ tests 10\nℹ pass 10\nℹ fail 0\n` });
+  for (const platform of ['win32', 'linux']) {
+    assert.equal(isTransientV8CoverageJsonFlake(noCancelled, 'lcov', { platform }), false);
+  }
   // Summary on the wrong stream for the reporter is not read
   const wrongStream = { status: 1, signal: null, error: null, stdout: `${summary()}\n`, stderr: `${FLAKE_WARNING}\n` };
   assert.equal(isTransientV8CoverageJsonFlake(wrongStream, 'lcov', WIN), false);
@@ -294,6 +310,9 @@ test('#431 force-killed fixture children in the audited tests do not inherit NOD
     ['cli-matrix-373.test.js', [/async \(t\) => \{\n  t\.after\(disableV8CoverageForChildren\(\)\);/]],
     ['cli-matrix-bugs-376-379.test.js', [/env: withoutV8Coverage\(\)/]],
     ['cli-term-dumb-sigint-150.test.js', [/runStreamingCommand\(process\.execPath, \['-e', trapScript\], \{\s*env: withoutV8Coverage\(\)/, /execCapture\(process\.execPath, \['-e', 'setTimeout\(\(\) => \{\}, 15000\);'\], \{\s*env: withoutV8Coverage\(\)/]],
+    ['doctor-live-post-fix-1027.test.js', ['AC1: probeLspServerLive reports redacted errors', 'R3:', 'R6:', 'R21:'].map(
+      (title) => new RegExp(`test\\('#1027 ${title}.*\\n  t\\.after\\(disableV8CoverageForChildren\\(\\)\\);`)
+    )],
     ['doctor-live-probes-292.test.js', [/env: withoutV8Coverage\(\{ HM_TEST_PID_FILE: pidFile \}\)/]],
     ['live-mutate-374.test.js', [/'setInterval\(\(\) => \{\}, 1000\)'\], \{\s*env: withoutV8Coverage\(\)/, /\{ env: withoutV8Coverage\(\), timeoutMs: 1500, signal: ac\.signal \}/]],
     ['mcp-server-285.test.js', [/'setTimeout\(\(\) => \{\}, 60000\)'\], \{ env: withoutV8Coverage\(\)/]],

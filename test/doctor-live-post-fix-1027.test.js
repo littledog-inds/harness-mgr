@@ -8,6 +8,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { disableV8CoverageForChildren } from '../scripts/lib/v8-coverage-env.mjs';
 import { rmTemp } from './helpers/rm-temp.js';
 
 import {
@@ -205,6 +206,7 @@ test('#1027 AC1: probeLspServerLive passes full initialize -> shutdown -> exit h
 });
 
 test('#1027 AC1: probeLspServerLive reports redacted errors on crashing, RPC-error, malformed, and hanging LSP servers', async (t) => {
+  t.after(disableV8CoverageForChildren());
   const tmp = makeTempDir(t);
   const home = path.join(tmp, 'home');
   fs.mkdirSync(home, { recursive: true });
@@ -1467,6 +1469,7 @@ test('#1027 R1: overlapping file edits refuse selective rollback, reachable-only
 });
 
 test('#1027 R3: sandbox confinement, invoking-checkout & env-config trust, private cwd, changed-only MCP, separate LSP/MCP consent, rollback coverage/roots, multicall/PATH, and LSP/OpenCode strictness', async (t) => {
+  t.after(disableV8CoverageForChildren());
   const tmp = makeTempDir(t, 'hm-1027-r3-');
   const home = path.join(tmp, 'home');
   const sbRoot = path.join(tmp, 'sandbox');
@@ -2495,6 +2498,7 @@ test('#1027 R5: LSP script arg trust, per-transport MCP sandbox, unreadable MCP 
 });
 
 test('#1027 R6: MCP interpreter script arg trust, POSIX lingering LSP worker teardown, TOML comment headers, and CLI banner batch errors', async (t) => {
+  t.after(disableV8CoverageForChildren());
   const tmp = makeTempDir(t, 'hm-1027-r6-');
   const home = path.join(tmp, 'home');
   const wsDir = path.join(tmp, 'ws-repo');
@@ -5572,6 +5576,7 @@ test('#1027 R20: exact untrimmed probe path args, sandboxed MCP final XDG env, i
 });
 
 test('#1027 R21: stop overlapping rollback after conflict, child-cwd relative MCP args, package-runner env overrides, artifact keepSnapshotIds, POSIX harness worker reaping, and changedItemKeys MCP selection', async (t) => {
+  t.after(disableV8CoverageForChildren());
   const tmp = makeTempDir(t);
   const home = path.join(tmp, 'home');
   const sbRoot = path.join(tmp, 'sandbox');
