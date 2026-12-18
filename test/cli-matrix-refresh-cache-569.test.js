@@ -8,6 +8,7 @@ import {
   buildExecutionMatrix,
   createIsolatedSandbox,
   extractCliMetadataFromSource,
+  isSerialMatrixCase,
   runExecutionMatrix,
   runMatrixCase,
   DEFAULT_REPO_ROOT,
@@ -51,6 +52,43 @@ test('cli-matrix #569: every executed cache-writing case asks for its own cache 
   }
   for (const c of isolated) assert.equal(c.isolatedCache, true, c.id);
   for (const c of cases.filter((tc) => !isolated.includes(tc))) assert.ok(!c.isolatedCache, c.id);
+});
+
+test('cli-matrix #1092: only Windows serializes isolated cache writers that share the profile lock directory', () => {
+  const sandbox = { work: '/w', outDir: '/o' };
+  const cases = buildExecutionMatrix(meta, sandbox, { platform: 'win32' });
+  const refresh = cases.find((tc) => tc.id === REFRESH_ALL_ID);
+  assert.deepEqual(refresh.expectExit, [0]);
+  assert.ok(!refresh.skipReason);
+  assert.equal(isSerialMatrixCase(refresh), true);
+  for (const tc of cases.filter((tc) => tc.isolatedCache)) {
+    assert.equal(isSerialMatrixCase(tc), true, tc.id);
+  }
+  for (const tc of cases.filter((tc) => tc.command === 'refresh' && !isExecuted(tc))) {
+    assert.equal(isSerialMatrixCase(tc), false, tc.id);
+  }
+  for (const tc of matrixCases(sandbox).filter((tc) => tc.isolatedCache)) {
+    assert.equal(isSerialMatrixCase(tc), false, tc.id);
+  }
+});
+
+test('cli-matrix #1092: a refresh exit failure reports the failed checks without child error text', async (t) => {
+  t.after(disableV8CoverageForChildren());
+  const repoRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-matrix-1092-'));
+  t.after(() => rmTemp(repoRoot));
+  fs.mkdirSync(path.join(repoRoot, 'bin'));
+  fs.writeFileSync(path.join(repoRoot, 'bin', 'hm.js'), `
+    console.log(JSON.stringify({
+      ok: false, harnesses: { cachePersisted: true },
+      registry: { ok: false, persisted: false, error: 'private child error' },
+      selfUpdate: { verified: true, persisted: true }
+    }, null, 2));
+    process.exitCode = 1;
+  `);
+  const { checks } = await runExecutionMatrix({ repoRoot, meta, caseId: REFRESH_ALL_ID, platform: 'win32' });
+  assert.equal(checks[0].rule, 'exit-code');
+  assert.match(checks[0].excerpt, /registry.persisted=false/);
+  assert.doesNotMatch(checks[0].excerpt, /private child error/);
 });
 
 test('cli-matrix #569: concurrent isolated cases never see each other\'s cache; shared cases do', async (t) => {
