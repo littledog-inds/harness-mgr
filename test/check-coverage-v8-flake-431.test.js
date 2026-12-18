@@ -66,6 +66,22 @@ test('#1192 Node 26 truncated V8 JSON permits one retry only after a passing sui
   }
 });
 
+test('#651 Ubuntu Node 26 can truncate the V8 file just after an opening brace', () => {
+  const warning = 'ℹ Warning: Could not report code coverage. Error [ERR_OPERATION_FAILED]: Operation failed: ' +
+    'failed to parse coverage file /tmp/node-coverage-0zxZD2/coverage-62768-1797563642133-0.json: ' +
+    "Expected property name or '}' in JSON at position 114688 (line 1 column 114689)";
+  const retry = (stderr) => isTransientV8CoverageJsonFlake(lcovRes({ stderr }), 'lcov', { platform: 'linux' });
+  const output = warning + '\n' + summary({ tests: 5575, pass: 5525, skipped: 50 });
+  assert.equal(retry(output), true);
+  assert.equal(retry(output.replace('fail 0', 'fail 1')), false);
+  assert.equal(retry(output.replace('cancelled 0', 'cancelled 1')), false);
+  assert.equal(retry(output.replace('coverage-62768-1797563642133-0.json', 'config.json')), false);
+  assert.equal(retry(output.replace("Expected property name or '}'", 'Unexpected token')), false);
+  assert.equal(retry(output.replace(' (line 1 column 114689)', '')), false);
+  assert.equal(retry(output.replace(warning, warning + ' extra text')), false);
+  assert.equal(retry(warning), false);
+});
+
 test('#809 empty coverage files permit one retry on Windows and Linux after a passing run', () => {
   const res = lcovRes({}, {}, EMPTY_FILE_WARNING);
   for (const platform of ['win32', 'linux']) {
@@ -187,6 +203,19 @@ test('#1270 Node 26 reports a partial string through the CI lcov/spec reporters'
   assert.ifError(res.error);
   assert.equal(res.status, 1);
   assert.match(res.stderr, /Unterminated string in JSON at position \d+/);
+  assert.equal(isTransientV8CoverageJsonFlake(res, 'lcov', { platform: 'linux' }), true);
+});
+
+test('#651 Node 26 reports a partial object through the CI lcov/spec reporters', {
+  skip: Number(process.versions.node.split('.')[0]) < 26,
+}, (t) => {
+  const res = runBrokenCoverage(t, '{"result":[{', [
+    '--test-reporter=lcov', '--test-reporter-destination=stdout',
+    '--test-reporter=spec', '--test-reporter-destination=stderr',
+  ]);
+  assert.ifError(res.error);
+  assert.equal(res.status, 1);
+  assert.match(res.stderr, /Expected property name or '\}' in JSON at position \d+/);
   assert.equal(isTransientV8CoverageJsonFlake(res, 'lcov', { platform: 'linux' }), true);
 });
 
