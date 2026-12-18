@@ -39,7 +39,7 @@ const statuses = new Map(Object.entries({
   'up-to-date': 'The installed version is current. No update needed.',
   ahead: 'The installed version is newer than the registry version.',
   'needs-repair': 'This install needs repair. Open Doctor to review it.',
-  managed: 'The desktop app manages updates. Update the app.',
+  'app-managed': 'The desktop app manages updates. Update the app.',
   'outdated-manual': 'A newer version is available. Update it outside hm.',
   installed: 'Installed. Select the row and press Enter for actions.',
   pinned: 'Updates skip this version. Review version pins in Preferences.',
@@ -60,7 +60,7 @@ const statuses = new Map(Object.entries({
 }));
 
 export function statusDescription(key, kind = '') {
-  if (key === 'managed' && ['mcp', 'skill', 'lsp'].includes(kind)) return 'Manage this item in Ecosystem or Discover.';
+  if (key === 'installed' && ['mcp', 'skill', 'lsp'].includes(kind)) return 'Manage this item in Ecosystem or Discover.';
   if (key === 'not-in-path') return statuses.get('offpath');
   return statuses.get(key) ?? 'Version status unknown. Press R to refresh all items.';
 }

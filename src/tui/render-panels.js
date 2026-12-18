@@ -693,7 +693,6 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
   } else if (tabId === 'installed') {
     const cbW = showBatchCheckboxes ? 4 : 0;
     const { typeW, verW, latW, stW, nameW, showSource, srcW } = installedColumns(innerW, cbW);
-    const installedBadge = (h) => padCol(statusBadge(resolveStatusBadgeKey(h), stW - 1), stW);
 
     content.push(
       '   ' +
@@ -734,8 +733,8 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
         const cell = cellsFor(h, i);
         const nameAt = 3 + cbW + typeW;
         const statusAt = nameAt + nameW + verW + latW;
-        const status = h.itemKind === 'app' ? (h.runtime?.running ? 'running' : 'installed')
-          : h.itemKind === 'skill' && ['override', 'unverified'].includes(h.duplicateStatus) ? h.duplicateStatus : resolveStatusBadgeKey(h);
+        const status = resolveStatusBadgeKey(h);
+        const stCol = padCol(statusBadge(status, stW - 1), stW);
         cell('status', statusAt, stW - 1, statusDescription(status, h.itemKind));
         if (showSource) cell('source', statusAt + stW, srcW, h.source, true);
         if (h.itemKind === 'app') {
@@ -746,7 +745,6 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
           const nameCol = padCol(formatMatchedName(h.name, Math.max(2, nameW - 1 - archTagW), nameBase) + archTag, nameW);
           const verCol = padCol(theme.subtle(sanitizeText(h.version || '—')), verW);
           const latCol = padCol(theme.muted(formatLatestDisplay(h)), latW);
-          const stCol = installedBadge(h);
           const linkedNote = h.harnessId ? ` · ${h.harnessId}` : '';
           const srcCol = showSource ? padRight(theme.muted(sanitizeText((h.source || '—') + linkedNote)), srcW) : '';
           const line = prefix + typeCol + nameCol + verCol + latCol + stCol + srcCol;
@@ -769,7 +767,6 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
           const verCol = padCol(theme.subtle(sanitizeText(h.installedVersion || '—')), verW);
           const latText = h.itemKind === 'utility' ? formatLatestDisplay(h) : '—';
           const latCol = padCol(h.updateStatus === 'outdated' ? theme.warn(latText) : theme.muted(latText), latW);
-          const stCol = installedBadge(h);
           const srcCol = showSource ? padRight(theme.muted(sanitizeText(h.source || '—')), srcW) : '';
           const line = prefix + typeCol + nameCol + verCol + latCol + stCol + srcCol;
           content.push(isSel ? paintSelectedRow(line, innerW) : truncateVisible(line, innerW));
@@ -794,7 +791,6 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
             h.updateStatus === 'outdated' ? theme.warn(latText) : theme.muted(latText),
             latW
           );
-          const stCol = installedBadge(h);
           const srcCol = showSource ? padRight(theme.muted(sanitizeText(h.source || '—')), srcW) : '';
           const line = prefix + typeCol + nameCol + verCol + latCol + stCol + srcCol;
           content.push(isSel ? paintSelectedRow(line, innerW) : truncateVisible(line, innerW));
@@ -872,7 +868,8 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
         const nameMax = Math.max(8, nameW - 1 - badgeLen);
         const cell = cellsFor(h, i);
         cell('name', 3 + cbW + typeW, nameMax, h.name, true);
-        cell('status', innerW - stW, stW, statusDescription(h.alreadyInstalled ? 'installed' : h.partialMatch ? 'partial' : 'not-installed'));
+        const status = discoverStatusKey(h);
+        cell('status', innerW - stW, stW, statusDescription(status));
         const nameBase = isSel
           ? (s) => c.bold(theme.text(s))
           : h.archived === true
@@ -885,7 +882,7 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
         const viaCol = viaW
           ? padRight(truncateVisible(theme.subtle(sanitizeText(isUnvetted ? 'feed' : h.via || 'web')), viaW - 1), viaW)
           : '';
-        const stCol = statusBadge(discoverStatusKey(h), stW);
+        const stCol = statusBadge(status, stW);
         const line =
           prefix +
           (showType ? padRight(kindBadge, typeW) : '') +

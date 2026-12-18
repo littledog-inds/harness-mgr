@@ -443,7 +443,8 @@ test('#834: CI Gate enforces fast-path, hostile-env, fail-closed, and output-val
       input: script,
       encoding: 'utf8',
       shell: false,
-      timeout: 5000,
+      // A cold Git Bash start can exceed five seconds on a loaded Windows shard.
+      timeout: windows ? 30_000 : 5_000,
       env: {
         ...baseEnv,
         INSTALLER_CHANGED: 'true',

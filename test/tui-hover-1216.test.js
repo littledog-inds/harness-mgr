@@ -23,7 +23,7 @@ function mainState(overrides = {}) {
     config: normalizeConfig({ viewMode: 'full', hover: 'on', ui: { inspectorMode: 'popup' } }),
     harnesses: [
       { id: 'first', installed: true, name: 'First', updateStatus: 'up-to-date' },
-      { id: 'second', installed: true, name: 'Second tool with a long 界 name', updateStatus: 'outdated' },
+      { id: 'second', installed: true, name: 'Second tool with a long 界 name that needs space', updateStatus: 'outdated' },
     ],
     ...overrides,
   });
@@ -123,7 +123,8 @@ test('cell bounds, stable IDs, clipped Unicode names and footer priority at 60x1
     const name = targets.find(t => t.id.endsWith(':name'));
     assert.match(cellText(lines, name), /Second/);
     const status = targets.find(t => t.id.endsWith(':status') && t.row === name.row);
-    assert.match(cellText(lines, status), /update/);
+    assert.match(cellText(lines, status), /(?:by hand|manual update)$/);
+    assert.match(describeHoverTarget(status, state), /Update it outside hm/);
     const painted = draw(state, width, name.id);
     assert.match(painted.lines[name.row - 1], /\x1b\[4m/);
     assert.ok(painted.footer.endsWith(state.harnesses[1].name));
@@ -350,7 +351,8 @@ test('Discover cell bounds follow compact rows and the category rail across layo
     });
     const { map, lines } = draw(state, width);
     const status = map.hoverTargets.find(t => t.id.endsWith(':status'));
-    assert.equal(cellText(lines, status), 'avail');
+    assert.match(cellText(lines, status), /\bavailable$/);
+    assert.match(describeHoverTarget(status, state), /^Available to install/);
     assert.equal(status.row, map.rows[0].row);
     const title = map.hoverTargets.find(t => t.id.endsWith(':name'));
     if (width === 60 || width === 110) {
@@ -369,6 +371,19 @@ test('descriptions distinguish pointer focus from the selected action row and fu
   assert.match(draw(state, 110, stopped[1].id).footer, /Select the distribution and press w/);
   assert.match(draw(state, 110, 'chip:updates').footer, /Press R to refresh all/);
   assert.equal(state.selected[0], 0);
+});
+
+test('desktop-managed and actionable updates describe the same action as the badge', () => {
+  for (const [info, badge, description] of [
+    [{ packageManager: 'app-bundle' }, /app-managed$/, /Update the app/],
+    [{ updateAction: { cmd: 'brew' } }, /update$/, /press Enter/],
+  ]) {
+    const state = mainState({ harnesses: [{ id: 'tool', installed: true, name: 'Tool', updateStatus: 'outdated', ...info }] });
+    const { map, lines } = draw(state);
+    const status = map.hoverTargets.find(t => t.id.endsWith(':status'));
+    assert.match(cellText(lines, status), badge);
+    assert.match(describeHoverTarget(status, state), description);
+  }
 });
 
 test('managed MCP servers, skills and language servers point to Ecosystem or Discover', () => {
