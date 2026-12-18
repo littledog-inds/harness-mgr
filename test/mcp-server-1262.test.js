@@ -6,6 +6,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { validateInvocation } from '../src/cli/safety.js';
+import { findCommandSpec } from '../src/cli/shared.js';
 import { createMcpServer, runStdioMcpServer } from '../src/mcp-server.js';
 import { VERSION_KEY, CAPABILITIES_KEY, MODERN_VERSION, LEGACY_VERSIONS } from '../src/mcp-server-protocol.js';
 import { checkLatestVersions, readVersionCache, getVersionCachePath } from '../src/versions.js';
@@ -243,6 +245,15 @@ test('#1262: stdio progress frames precede the result and use the supplied token
   const frames = wire.trim().split('\n').map(line => JSON.parse(line));
   assert.deepEqual(frames[0], { jsonrpc: '2.0', method: 'notifications/progress', params: { progressToken: 'job-1', progress: 1, total: 2 } });
   assert.equal(frames[1].result.isError, false);
+});
+
+test('#1262: --allow-network applies only to stdio startup', () => {
+  const spec = findCommandSpec('mcp-server');
+  const flags = new Set(['--allow-network']);
+  assert.doesNotThrow(() => validateInvocation(spec, flags, []));
+  for (const action of ['install', 'uninstall', 'verify']) {
+    assert.throws(() => validateInvocation(spec, flags, [action]), { code: 'UNKNOWN_OPTION' }, action);
+  }
 });
 
 test('#1262: real CLI flags register both tools but --offline refuses calls', t => {
