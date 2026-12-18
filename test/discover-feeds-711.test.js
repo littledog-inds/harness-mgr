@@ -891,6 +891,8 @@ test('#711 review regressions: CLI --feed filtering, bundled isolation, installe
 
   // 7. ConfigController.persistConfig -> applyConfigState resets inactive filter & rebuilds catalog
   const fakeSession = {
+    stdin: { isTTY: false },
+    stdout: { isTTY: false },
     state: createInitialTuiState({
       tab: 1,
       config: cfgWithHn,
@@ -911,7 +913,7 @@ test('#711 review regressions: CLI --feed filtering, bundled isolation, installe
     screen: { recordTabVisit: () => {}, updateSpinnerLifecycle: () => {}, render: () => {} },
     notices: { setNotice: () => {} },
     refresh: { refreshAfterMutation: () => {} },
-    lifecycle: { exited: false },
+    lifecycle: { exited: false, hoverEnabled: false },
     remoteRequested: false,
     remote: { stopRemoteControl: () => {} },
   };
