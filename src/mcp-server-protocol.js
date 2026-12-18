@@ -1,4 +1,5 @@
 // Stdio wire contracts. Only initialize changes the legacy connection version.
+import { createConfirmations, InputRequired } from './mcp-confirmation.js';
 import { redactSensitiveOutput } from './redaction.js';
 
 export const MODERN_VERSION = '2026-07-28';
@@ -79,8 +80,9 @@ function usesMetadata(message) {
   return message?.method === 'server/discover' || meta?.[VERSION_KEY] !== undefined || meta?.[CAPABILITIES_KEY] !== undefined;
 }
 
-/** @param {{ appVersion: string, homeDir: string, allowWrite: boolean, session: boolean }} options */
-export function createProtocol({ appVersion, homeDir, allowWrite, session }) {
+/** @param {{ appVersion: string, homeDir: string, allowWrite: boolean, session: boolean, now?: () => number }} options */
+export function createProtocol({ appVersion, homeDir, allowWrite, session, now }) {
+  const confirmations = allowWrite ? createConfirmations(now) : null;
   // Preserve the pre-handshake behavior of existing local clients.
   let legacyVersion = '2024-11-05';
   const serverInfo = { name: 'harness-mgr', version: appVersion };
@@ -122,7 +124,7 @@ export function createProtocol({ appVersion, homeDir, allowWrite, session }) {
       /** @param {Record<string, any>} payload */
       const result = (payload) => ({
         jsonrpc: '2.0', id,
-        result: modern ? { ...payload, resultType: 'complete', _meta: { [SERVER_INFO_KEY]: serverInfo } } : payload,
+        result: modern ? { ...payload, resultType: payload instanceof InputRequired ? 'input_required' : 'complete', _meta: { [SERVER_INFO_KEY]: serverInfo } } : payload,
       });
 
       /** @returns {Record<string, any> | null} */
@@ -160,6 +162,21 @@ export function createProtocol({ appVersion, homeDir, allowWrite, session }) {
 
       return {
         modern, result, handshake,
+        context(args, signal, notify) {
+          const meta = params._meta;
+          const elicitation = meta?.[CAPABILITIES_KEY]?.elicitation;
+          const form = modern && isPlainObject(elicitation) &&
+            (isPlainObject(elicitation.form) || Object.keys(elicitation).length === 0);
+          const confirmation = confirmations?.(params, args, form);
+          const progressToken = meta?.progressToken;
+          const progress = (step, message) => {
+            if (!signal.aborted && (typeof progressToken === 'string' || Number.isFinite(progressToken))) {
+              notify?.({ jsonrpc: '2.0', method: 'notifications/progress',
+                params: { progressToken, progress: step, total: 2, message } });
+            }
+          };
+          return { signal, confirmation, progress };
+        },
         /** @param {ReadonlyArray<{ name: string }>} definitions */
         list(definitions) {
           const tools = definitions.map((tool) => {
@@ -333,3 +350,5 @@ export function createStdioInput(input, onData, unparsed, overflow) {
     },
   };
 }
+
+/** @typedef {{ signal?: AbortSignal | null, progress?: (step: number, message: string) => void, confirmation?: ReturnType<ReturnType<typeof createConfirmations>> }} ToolContext */

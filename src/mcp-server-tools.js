@@ -6,6 +6,8 @@ import { contains, counts, filterServers, flag, textFilter } from './mcp-diagnos
 import { explainDoctorRule } from './mcp-doctor-explain.js';
 import fs from 'node:fs';
 import path from 'node:path';
+import { CONFIRM_KINDS } from './mcp-confirmation.js';
+import { handleConfirmedFix } from './mcp-confirmed-fix.js';
 import { handleMcpBackupDiff, handleMcpBackupLog } from './mcp-backup-tools.js';
 
 export const DEFAULT_LIST_LIMIT = 100;
@@ -56,14 +58,15 @@ const MCP_TIER1_FIX_KINDS = Object.freeze([
 ]);
 const MCP_TIER1_FIX_KIND_SET = new Set(MCP_TIER1_FIX_KINDS);
 /**
- * The one Tier 2 kind `hm_doctor_fix` resolves (#584), and only when the caller names it with
+ * The skill drift fix (#584) runs separately, and only when the caller names it with
  * `kind`: `skill-override` relinks drifted skill copies that are identical to, or strictly older
  * than, the canonical copy. Copies that may hold local edits stay untouched.
  */
 const SKILL_OVERRIDE_KIND = 'skill-override';
 const CONFIRM_WITH_DIFF_TIER = 'confirm-with-diff';
-export const MCP_DOCTOR_FIX_KINDS = Object.freeze([...MCP_TIER1_FIX_KINDS, SKILL_OVERRIDE_KIND]);
-const MCP_DOCTOR_FIX_KIND_SET = new Set(MCP_DOCTOR_FIX_KINDS);
+const MCP_DOCTOR_PLAN_KINDS = Object.freeze([...MCP_TIER1_FIX_KINDS, SKILL_OVERRIDE_KIND]);
+export const MCP_DOCTOR_FIX_KINDS = Object.freeze([...MCP_DOCTOR_PLAN_KINDS, ...CONFIRM_KINDS]);
+const MCP_DOCTOR_PLAN_KIND_SET = new Set(MCP_DOCTOR_PLAN_KINDS);
 const MAX_FIX_DIFF_CHARS = 4000;
 const SAFE_AUTO_TIER = 'safe-auto';
 /** `hm_backup_create` snapshots are prunable (#644); `manual` ones are kept until a user prunes them. */
@@ -223,7 +226,7 @@ export const MCP_EXTRA_READ_TOOL_DEFINITIONS = Object.freeze([
     name: 'hm_doctor_plan', title: 'Preview Doctor fixes',
     description: 'Preview eligible fixes and redacted diffs without applying changes or taking backups.',
     inputSchema: { type: 'object', additionalProperties: false, properties: {
-      kind: { type: 'string', enum: [...MCP_DOCTOR_FIX_KINDS] }, cwd: CWD_PROPERTY,
+      kind: { type: 'string', enum: [...MCP_DOCTOR_PLAN_KINDS] }, cwd: CWD_PROPERTY,
     } },
     annotations: READ_ONLY_ANNOTATIONS,
   }),
@@ -270,9 +273,9 @@ export const MCP_WRITE_TOOL_DEFINITIONS = Object.freeze([
   }),
   Object.freeze({
     name: 'hm_doctor_fix',
-    title: 'Harness Manager Doctor Fix (Tier 1, skill drift)',
+    title: 'Harness Manager Doctor Fix (Tier 1, skill drift, confirmed config edits)',
     description:
-      'Apply Tier 1 `safe-auto` Doctor fixes. Each fix that changes file content backs up those files first and does not run if that backup fails (write tool; needs `hm mcp-server --allow-write`). With `kind: "skill-override"` it instead resolves skill version drift: it relinks only copies that are identical to, or strictly older than, the canonical copy, and returns a redacted diff in dry-run mode. Other Tier 2 and all Tier 3 findings are never changed.',
+      'Apply Tier 1 `safe-auto` Doctor fixes. Each fix that changes file content backs up those files first and does not run if that backup fails (write tool; needs `hm mcp-server --allow-write`). With `kind: "skill-override"` it instead resolves skill version drift: it relinks only copies that are identical to, or strictly older than, the canonical copy, and returns a redacted diff in dry-run mode. Named Tier 2 config edits require MCP v2 form confirmation after a redacted diff. Tier 3 findings are never changed.',
     inputSchema: Object.freeze({
       type: 'object',
       properties: {
@@ -284,7 +287,7 @@ export const MCP_WRITE_TOOL_DEFINITIONS = Object.freeze([
           type: 'string',
           enum: [...MCP_DOCTOR_FIX_KINDS],
           description:
-            'Restrict the run to one diagnostic kind. `skill-override` (Tier 2) runs only when named here.',
+            'Restrict the run to one diagnostic kind. Tier 2 fixes run only when named here.',
         },
         cwd: CWD_PROPERTY,
       },
@@ -555,7 +558,7 @@ function fixPreviewExtra(rec) {
 /**
  * @param {AbortSignal | null | undefined} signal
  */
-function throwIfCancelled(signal) {
+export function throwIfCancelled(signal) {
   if (signal?.aborted) {
     throw signal.reason instanceof Error ? signal.reason : new Error('Cancelled by client');
   }
@@ -565,8 +568,8 @@ function throwIfCancelled(signal) {
 async function prepareFixes(ctx, args, signal, dryRun) {
   throwIfCancelled(signal);
   const kindFilter = typeof args.kind === 'string' ? args.kind : null;
-  if (kindFilter && !MCP_DOCTOR_FIX_KIND_SET.has(kindFilter)) {
-    throw new Error(`Option "kind" must be one of: ${MCP_DOCTOR_FIX_KINDS.join(', ')}.`);
+  if (kindFilter && !MCP_DOCTOR_PLAN_KIND_SET.has(kindFilter)) {
+    throw new Error(`Option "kind" must be one of: ${MCP_DOCTOR_PLAN_KINDS.join(', ')}.`);
   }
   const { diagnostics, targetCwd } = await ctx.runHostDiagnostics({ cwd: args.cwd }, signal);
   const [fixersMod, doctorMod] = await Promise.all([
@@ -621,7 +624,7 @@ async function prepareFixes(ctx, args, signal, dryRun) {
     }
   }
   for (const plan of Array.isArray(bundle?.tier2) ? bundle.tier2 : []) {
-    skipped.push(projectFixRecord(plan, { status: 'skipped', reason: 'Tier 2 fixes are never applied over MCP.' }));
+    skipped.push(projectFixRecord(plan, { status: 'skipped', reason: 'Tier 2 fixes require an explicitly named eligible kind.' }));
   }
 
   const finish = (/** @type {Record<string, any>} */ body) => ({
@@ -662,10 +665,11 @@ async function prepareFixes(ctx, args, signal, dryRun) {
  *   runHostDiagnostics: (args: Record<string, any>, signal: AbortSignal | null | undefined) => Promise<{ diagnostics: any, targetCwd: string }>,
  *   projectHookRecord: (hook: any) => any,
  *   stripMcpEndpointPaths: (value: any) => any,
+ *   homeDir?: string,
  *   isWin?: boolean,
  *   resolveWslExe?: () => string | null,
  * }} ctx
- * @returns {Record<string, (args: Record<string, any>, ctx: { signal?: AbortSignal | null }) => Promise<any>>}
+ * @returns {Record<string, (args: Record<string, any>, ctx: import('./mcp-server-protocol.js').ToolContext) => Promise<any>>}
  */
 export function createExtendedToolHandlers(ctx) {
   const isWin = typeof ctx.isWin === 'boolean' ? ctx.isWin : process.platform === 'win32';
@@ -761,35 +765,22 @@ export function createExtendedToolHandlers(ctx) {
       return handleMcpBackupLog(ctx, args, callCtx);
     },
 
-    async hm_wsl_status(_args, { signal }) {
-      if (!isWin) {
-        return {
-          available: false,
-          platform: process.platform,
-          reason: 'WSL exists only on Windows hosts.',
-          distros: [],
-        };
-      }
+    async hm_wsl_status(_args, { signal, progress }) {
+      progress?.(0, 'Checking WSL availability');
+      const unavailable = (reason, platform = 'win32') => {
+        progress?.(2, 'WSL unavailable');
+        return { available: false, platform, reason, distros: [] };
+      };
+      if (!isWin) return unavailable('WSL exists only on Windows hosts.', process.platform);
       const wslExe = resolveWslExe();
-      if (!wslExe) {
-        return {
-          available: false,
-          platform: 'win32',
-          reason: 'wsl.exe was not found in the Windows system directory.',
-          distros: [],
-        };
-      }
+      if (!wslExe) return unavailable('wsl.exe was not found in the Windows system directory.');
+      progress?.(1, 'Listing WSL distributions');
       const wslMod = await ctx.loadSiblingModule('wsl');
       // `wsl.exe --list --verbose` reports state without starting a stopped distro.
       const info = await wslMod.listWslDistros({ signal, wslExe });
       throwIfCancelled(signal);
       if (!info?.available) {
-        return {
-          available: false,
-          platform: 'win32',
-          reason: typeof info?.error === 'string' && info.error ? capText(info.error) : 'WSL is unavailable.',
-          distros: [],
-        };
+        return unavailable(typeof info?.error === 'string' && info.error ? capText(info.error) : 'WSL is unavailable.');
       }
       const cache = wslMod.loadWslCache() || {};
       const distros = (Array.isArray(info.distros) ? info.distros : []).slice(0, MAX_LIST_LIMIT).map((d) => {
@@ -814,6 +805,7 @@ export function createExtendedToolHandlers(ctx) {
             : null,
         };
       });
+      progress?.(2, 'WSL scan complete');
       return { available: true, platform: 'win32', reason: null, distros };
     },
 
@@ -845,8 +837,12 @@ export function createExtendedToolHandlers(ctx) {
       });
     },
 
-    hm_doctor_fix(args, { signal }) {
+    hm_doctor_fix(args, { signal, confirmation }) {
       return runExclusiveWrite(async () => {
+        if (CONFIRM_KINDS.includes(args.kind)) {
+          throwIfCancelled(signal);
+          return handleConfirmedFix(ctx, args, signal, confirmation);
+        }
         const dryRun = args.dryRun === true;
         const { eligible, skipped, failed, fixersMod, targetCwd, isTrustedStaleLockPath, preview, finish } =
           await prepareFixes(ctx, args, signal, dryRun);
