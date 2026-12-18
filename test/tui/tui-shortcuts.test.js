@@ -8,7 +8,7 @@ import { createKeypressHandler } from '../../src/tui/keypress.js';
 import { createDoctorBatchActions } from '../../src/tui/actions/doctor-batch.js';
 import { createInitialTuiState } from '../../src/tui/state.js';
 import { buildCommandPaletteItems } from '../../src/tui/palette.js';
-import { buildEcosystemActionMenu } from '../../src/tui/ecosystem.js';
+import { buildEcosystemActionMenu, getEcosystemItems } from '../../src/tui/ecosystem.js';
 import { buildHelpOverlay } from '../../src/tui/render.js';
 import { stripAnsi } from '../../src/ansi.js';
 
@@ -88,6 +88,7 @@ const findings = [
 
 function harness(tab, items = findings) {
   const state = createInitialTuiState({ tab: 2, tempRevealedTab: tab, loading: false, doctorDiagnostics: { items } });
+  if (items[0]?.kind === 'skill') state.ecosystem.skills = [{ name: 'demo', ...items[0].skill }];
   if (items[0]?.kind === 'shell') state.shellProfiles = [{ id: 'profile', exists: true, ...items[0].shell }];
   const calls = [];
   const ctx = {
@@ -206,6 +207,7 @@ test('#1279: help and palette expose the same keys, including temporarily reveal
   assert.equal(calls[0], 'hook');
   assert.equal(state.batchSelected.size, 2);
   const skill = harness('ecosystem', [{ kind: 'skill' }]);
+  assert.equal(getEcosystemItems(skill.state)[skill.state.selected[3]]?.kind, 'skill');
   assert.ok(!skill.palette.some((i) => ['d', 'h', 'u'].includes(i.hint)));
   const noBackup = harness('ecosystem', [{ kind: 'shell', shell: {} }]);
   assert.ok(noBackup.palette.some((i) => i.hint === 'h'));
