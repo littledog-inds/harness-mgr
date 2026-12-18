@@ -59,7 +59,7 @@ function namedKeys(code) {
   const stack = [group()];
   const branch = (g) => g.alternatives.at(-1);
   const keys = [];
-  const syntax = /(?:![ \t]*)?\(|\)|\|\||(?:![ \t]*)?\b(?:_?key|k)\??\.ctrl\b(?:\s*([!=]==?)\s*(true|false))?|(?:\b(?:_?key|k)\??\.|(?<![.\w]))name\s*===?\s*['"](\w+)['"]|['"][^'"]*['"]/g;
+  const syntax = /(?:![ \t]*)?\(|\)|\|\||\b(?:_?key|k)\??\.ctrl\b(?:\s*([!=]==?)\s*(true|false))?|(?:\b(?:_?key|k)\??\.|(?<![.\w]))name\s*===?\s*['"](\w+)['"]|['"][^'"]*['"]/g;
   // Only invert a single boolean predicate. A compound negation can also
   // succeed because of a different condition, e.g. !(!key.ctrl && key.shift).
   const simpleNegation = /!\s*\(\s*(!\s*)?((?:_?key|k)\??\.ctrl\b(?:\s*[!=]==?\s*(?:true|false))?)\s*\)/g;
@@ -82,8 +82,12 @@ function namedKeys(code) {
       if (current.alternatives.every((b) => b.plain)) parent.plain = true;
     } else if (op === '||') current.alternatives.push({ ctrl: false, plain: false });
     else if (op.endsWith('.ctrl') || compare) {
-      const positive = compare ? (value === 'true') === compare.startsWith('=') : true;
-      branch(current)[positive !== op.startsWith('!') ? 'ctrl' : 'plain'] = true;
+      let positive = compare ? (value === 'true') === compare.startsWith('=') : true;
+      // Count unary operators on the guard only, excluding a possible !== comparison.
+      for (let i = match.index - 1; i >= 0 && /[! \t]/.test(normalized[i]); i--) {
+        if (normalized[i] === '!') positive = !positive;
+      }
+      branch(current)[positive ? 'ctrl' : 'plain'] = true;
     }
   }
   return keys.flatMap(({ key, guards }) => {
