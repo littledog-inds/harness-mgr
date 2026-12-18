@@ -18,6 +18,15 @@ test('#1279: no duplicate shortcut within global + tab or a focused modal', () =
 
 test('#1279: ux check rejects shadowed global, tab, helper and modal bindings in actual controllers', () => {
   const read = (file) => readFileSync(new URL('../src/tui/' + file, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+  // Plain c is available inside Help even though the lifecycle controller owns Ctrl+C.
+  for (const guard of ['!(key.ctrl)', '!(key?.ctrl === true)', 'key.ctrl === false', '!key.ctrl']) {
+    const violations = checkShortcutUniqueness((file) => {
+      const src = read(file);
+      if (file !== 'keypress/simple-modals.js') return src;
+      return src.replace("if (str === 'a')", `if (${guard} && key.name === 'c') return true;\n  if (str === 'a')`);
+    });
+    assert.deepEqual(violations, [], guard);
+  }
   for (const [file, handler, condition, scope, key] of [
     ['doctor-tab', 'handleDoctorTabKeypress', "str === 'q'", 'doctor', 'q'],
     ['doctor-tab', 'handleDoctorTabKeypress', "_key?.ctrl && _key.name === 'k'", 'doctor', 'Ctrl+K'],

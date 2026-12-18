@@ -60,13 +60,17 @@ function namedKeys(code) {
   const branch = (g) => g.alternatives.at(-1);
   const keys = [];
   const syntax = /(?:![ \t]*)?\(|\)|\|\||(?:![ \t]*)?\b(?:_?key|k)\??\.ctrl\b(?:\s*([!=]==?)\s*(true|false))?|(?:\b(?:_?key|k)\??\.|(?<![.\w]))name\s*===?\s*['"](\w+)['"]|['"][^'"]*['"]/g;
-  for (const match of code.matchAll(syntax)) {
+  // Only invert a single boolean predicate. A compound negation can also
+  // succeed because of a different condition, e.g. !(!key.ctrl && key.shift).
+  const simpleNegation = /!\s*\(\s*(!\s*)?((?:_?key|k)\??\.ctrl\b(?:\s*[!=]==?\s*(?:true|false))?)\s*\)/g;
+  const normalized = code.replace(simpleNegation, (_, negated, guard) => negated ? guard : '!' + guard);
+  for (const match of normalized.matchAll(syntax)) {
     const [op, compare, value, key] = match;
     const current = stack.at(-1);
     if (key) keys.push({ key, guards: stack.filter((g) => !g.opaque).map(branch) });
     else if (op.endsWith('(')) {
       // Calls and negated expressions do not imply that their arguments are true.
-      const prefix = code.slice(0, match.index).trimEnd();
+      const prefix = normalized.slice(0, match.index).trimEnd();
       const grouping = !prefix || /(?:\bif|&&|\|\||\()$/.test(prefix);
       stack.push(group(current.opaque || op.startsWith('!') || !grouping));
     } else if (op === ')' && stack.length > 1) {
