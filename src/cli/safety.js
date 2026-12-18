@@ -42,7 +42,7 @@ function conflict(message, hint) {
 }
 
 const SELF_UPDATE_TARGETS = new Set(['self', 'hm']);
-const HARNESS_UPDATE_FLAGS = ['--all', '--dry-run', '-n', '--check', '--json'];
+const HARNESS_UPDATE_FLAGS = ['--all', '--wsl', '--dry-run', '-n', '--check', '--json'];
 
 /**
  * Decide whether `hm update` targets hm itself or installed harnesses (#517).
@@ -54,7 +54,7 @@ const HARNESS_UPDATE_FLAGS = ['--all', '--dry-run', '-n', '--check', '--json'];
 export function resolveUpdateRoute(flags, positional) {
   const target = positional[0]?.toLowerCase();
   if (target !== undefined && SELF_UPDATE_TARGETS.has(target)) return { self: true, positional: positional.slice(1) };
-  const self = target === undefined && !flags.has('--all');
+  const self = target === undefined && !flags.has('--all') && !flags.has('--wsl');
   return { self, positional };
 }
 
@@ -209,6 +209,7 @@ export function isUsageErrorInvocation({ cmd, flags, positional, cliScope = null
   }
   if (positional.length > 0 || flags.has('--all') || (spec.name === 'install' && flags.has('--from-snapshot'))) return false;
   if (spec.name === 'install' || spec.name === 'uninstall') return true;
+  if (spec.name === 'update' && flags.has('--wsl')) return true;
   if (spec.name !== 'repair' || isDryRun(flags)) return false;
   return !canConfirmBareRepair({ flags, noInput: flags.has('--no-input') || flags.has('--ci') });
 }

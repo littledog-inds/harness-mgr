@@ -14,6 +14,7 @@ import {
   writeFileAtomic,
 } from '../../fs-safe.js';
 import { normalizeFsPath } from '../../platform.js';
+import { hasDescendantOrSelfLinuxMount, isPathOrSubtreeWindowsMountInWsl } from '../../checked-removal.js';
 import { resolveValidatedBackupStoreDir } from './path-hygiene.js';
 import {
   BACKUP_MOD_URL,
@@ -213,6 +214,11 @@ function classifyStateBloatPruneCandidate(f, backupMod, classifyFn, opts) {
   };
 }
 
+function checkStateDirMountBlocked(dirPath, opts) {
+  const mountOpts = { isWsl: opts.isWsl, mountsText: opts.mountsText };
+  return isPathOrSubtreeWindowsMountInWsl(dirPath, mountOpts) || hasDescendantOrSelfLinuxMount(dirPath, mountOpts);
+}
+
 export async function planStateBloatFix(item, opts = {}) {
   const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
   const sb = item?.stateBloat || {};
@@ -250,6 +256,9 @@ export async function planStateBloatFix(item, opts = {}) {
   const check = verifyNoSymlinkedAncestors(spec.anchor, spec.expectedDir, 'harness state directory', platform);
   if (!check.ok) {
     return { ...base, ok: false, status: 'failed', error: check.error };
+  }
+  if (checkStateDirMountBlocked(check.realDir, opts)) {
+    return { ...base, ok: false, status: 'failed', error: `Refusing to prune state directory residing on or containing a mounted filesystem (${check.realDir})` };
   }
 
   const retentionDays =
@@ -670,7 +679,7 @@ async function pruneCodexTurnDiffRefs(plan, verifiedEntries, opts, platform) {
  * @param {string[]} warnings  receives skip notices and parent-dir cleanup warnings
  * @returns {{ prunedCount: number, freedBytes: number, errors: string[], deletedFiles: string[] }}
  */
-function unlinkVerifiedStateFiles(verifiedEntries, realDir, platform, warnings) {
+function unlinkVerifiedStateFiles(verifiedEntries, realDir, platform, warnings, opts = {}) {
   let prunedCount = 0;
   let freedBytes = 0;
   const errors = [];
@@ -679,6 +688,10 @@ function unlinkVerifiedStateFiles(verifiedEntries, realDir, platform, warnings) 
     const anc = verifyNoSymlinkedAncestors(realDir, entry.abs, 'state file', platform);
     if (!anc.ok) {
       warnings.push(`Skipped ${entry.relPath}: ${anc.error}`);
+      continue;
+    }
+    if (isPathOrSubtreeWindowsMountInWsl(entry.abs, { isWsl: opts.isWsl, mountsText: opts.mountsText, checkSubtree: false })) {
+      warnings.push(`Skipped ${entry.relPath}: file resides on a Windows-backed WSL mount`);
       continue;
     }
     const lst = lstatSafe(entry.abs);
@@ -718,6 +731,9 @@ export async function applyStateBloatFix(plan, opts = {}) {
   if (!check.ok) {
     return { ...plan, ok: false, status: 'failed', error: check.error };
   }
+  if (checkStateDirMountBlocked(check.realDir, opts)) {
+    return { ...plan, ok: false, status: 'failed', error: `Refusing to prune state directory residing on or containing a mounted filesystem (${check.realDir})` };
+  }
 
   // Revalidate EVERY candidate file's ancestor chain, identity, and retention eligibility before backup & deletion!
   const { verifiedEntries, skippedChanged } = revalidateStatePruneEntries(plan, check.realDir, platform);
@@ -756,6 +772,8 @@ export async function applyStateBloatFix(plan, opts = {}) {
         configDir: opts.configDir,
         backupDir: opts.backupDir,
         checkContent: true,
+        isWsl: opts.isWsl,
+        mountsText: opts.mountsText,
       });
       if (!cls.eligible && cls.reason === 'protected-auth') {
         warnings.push(`Skipped ${f.relPath}: protected auth file`);
@@ -855,7 +873,7 @@ export async function applyStateBloatFix(plan, opts = {}) {
     freedBytes = gitRes.freedBytes;
     errors.push(...gitRes.errors);
   } else {
-    const unlinkRes = unlinkVerifiedStateFiles(verifiedEntries, check.realDir, platform, warnings);
+    const unlinkRes = unlinkVerifiedStateFiles(verifiedEntries, check.realDir, platform, warnings, opts);
     prunedCount = unlinkRes.prunedCount;
     freedBytes = unlinkRes.freedBytes;
     errors.push(...unlinkRes.errors);

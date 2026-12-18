@@ -81,26 +81,10 @@ import {
   selectUndoSnapshotInStore,
   verifyPreRestoreAgainstPreview,
 } from './backup-ops.js';
-import {
-  isRemoteOrWslUncPath,
-  resolveLocalPathSafe,
-} from './ecosystem/shared.js';
-import {
-  computeLineDiff,
-  renderUnifiedDiff,
-} from './diff.js';
-import {
-  writeFileAtomic,
-  BACKUP_FSYNC_FALLBACK_CODES,
-  sleepSyncMs,
-  isPidAlive,
-  readRegularFileNoFollowSafe,
-  parseLockOwner,
-  createLockToken,
-  isMissingPathError,
-  tryCreateLockFile,
-  releaseFileLock,
-} from './fs-safe.js';
+import { isRemoteOrWslUncPath, resolveLocalPathSafe } from './ecosystem/shared.js';
+import { computeLineDiff, renderUnifiedDiff } from './diff.js';
+import { isPathOrSubtreeWindowsMountInWsl, isProjectPathWindowsMountInWsl } from './checked-removal.js';
+import { writeFileAtomic, BACKUP_FSYNC_FALLBACK_CODES, sleepSyncMs, isPidAlive, readRegularFileNoFollowSafe, parseLockOwner, createLockToken, isMissingPathError, tryCreateLockFile, releaseFileLock } from './fs-safe.js';
 import {
   EXPORT_FORMAT_VERSION,
   exportBackupSnapshotUnlockedAsync,
@@ -476,6 +460,7 @@ function classifyPathVariants(candidates, storeCtx) {
 function classifyPathExclusion(filePath, { allowedRoots, storeDir, configDir = '' }) {
   if (typeof filePath !== 'string' || !filePath.trim()) return 'invalid-path';
   if (isRemoteOrWslUncPath(filePath)) return 'outside-root';
+  if (isPathOrSubtreeWindowsMountInWsl(filePath, { checkSubtree: false })) return 'outside-root';
   const abs = path.resolve(filePath);
   const realStoreDir = storeDir ? resolveClosestPhysicalPath(storeDir) : null;
 
@@ -555,16 +540,14 @@ export function isBinaryBuffer(buf) {
  * using a single-FD bounded header probe (never chains lstat -> readFileSync).
  *
  * @param {string} filePath
- * @param {{ maxFileBytes?: number, storeDir?: string, configDir?: string | null, backupDir?: string, checkContent?: boolean, allowedRoots?: readonly string[] }} [opts]
+ * @param {{ maxFileBytes?: number, storeDir?: string, configDir?: string | null, backupDir?: string, checkContent?: boolean, allowedRoots?: readonly string[], isWsl?: boolean, mountsText?: string | null }} [opts]
  * @returns {{ eligible: boolean, reason: string | null, sizeBytes?: number }}
  */
 export function classifyBackupTargetEligibility(filePath, opts = {}) {
   if (typeof filePath !== 'string' || !filePath.trim()) {
     return { eligible: false, reason: 'invalid-path' };
   }
-  if (isRemoteOrWslUncPath(filePath)) {
-    return { eligible: false, reason: 'outside-root' };
-  }
+  if (isRemoteOrWslUncPath(filePath) || isPathOrSubtreeWindowsMountInWsl(filePath, { isWsl: opts.isWsl, mountsText: opts.mountsText, checkSubtree: false })) return { eligible: false, reason: 'outside-root' };
   const abs = path.resolve(filePath);
   const storeDir = opts.storeDir ? path.resolve(opts.storeDir) : getBackupStoreDir(opts);
   const realStoreDir = storeDir ? resolveClosestPhysicalPath(storeDir) : null;
@@ -635,12 +618,16 @@ export function classifyBackupTargetEligibility(filePath, opts = {}) {
 /**
  * Validate backup store directories (`backups/`, `backups/blobs/`, `backups/snapshots/`) without following
  * symlinks, handling concurrent `EEXIST` cleanly (Findings #4, #13).
+ * @param {string} storeDir
+ * @param {{ create?: boolean, isWsl?: boolean, mountsText?: string | null }} [opts]
  */
-function validateBackupStoreDirs(storeDir, { create = false } = {}) {
+function validateBackupStoreDirs(storeDir, { create = false, isWsl, mountsText } = {}) {
   const absStore = path.resolve(storeDir);
   const parentDir = path.dirname(absStore);
   const blobsDir = path.join(absStore, 'blobs');
   const snapshotsDir = path.join(absStore, 'snapshots');
+  const mountOpts = { isWsl, mountsText };
+  if (isPathOrSubtreeWindowsMountInWsl(parentDir, { ...mountOpts, checkSubtree: false }) || isPathOrSubtreeWindowsMountInWsl(absStore, mountOpts)) return { ok: false, code: 'EACCES', error: `Refused Windows-backed WSL mount for backup store: ${absStore}` };
 
   try {
     const pStat = fs.lstatSync(parentDir);
@@ -671,6 +658,7 @@ function validateBackupStoreDirs(storeDir, { create = false } = {}) {
   }
 
   const checkOrCreateDir = (dirPath, label) => {
+    if (isPathOrSubtreeWindowsMountInWsl(dirPath, mountOpts)) return { ok: false, code: 'EACCES', error: `Refused Windows-backed WSL mount for ${label}: ${dirPath}` };
     let exists = false;
     try {
       const lst = fs.lstatSync(dirPath);
@@ -701,6 +689,7 @@ function validateBackupStoreDirs(storeDir, { create = false } = {}) {
       if (post.isSymbolicLink() || !post.isDirectory()) {
         return { ok: false, code: 'EACCES', error: `Refused symlinked or non-directory ${label}: ${dirPath}` };
       }
+      if (isPathOrSubtreeWindowsMountInWsl(dirPath, mountOpts)) return { ok: false, code: 'EACCES', error: `Refused Windows-backed WSL mount for ${label}: ${dirPath}` };
       if (!IS_WIN) {
         try {
           fs.chmodSync(dirPath, 0o700);
@@ -1136,6 +1125,7 @@ async function writeFileAtomicSecureAsync(destPath, data, mode = 0o600) {
  * Single-FD TOCTOU-safe bounded file reader (`O_RDONLY | O_NOFOLLOW | O_NONBLOCK` where available).
  */
 function readFileSingleFdForBackup(filePath, maxBytes = MAX_FILE_BYTES, expectId = null) {
+  if (isPathOrSubtreeWindowsMountInWsl(filePath, { checkSubtree: false })) return { status: 'skip', reason: 'read-error' };
   if (!fs.constants.O_NOFOLLOW) {
     let lst;
     try {
@@ -1229,6 +1219,7 @@ function readBlobGzBytes(storeDir, expectedSha256, maxBytes = MAX_FILE_BYTES) {
     return { ok: false, code: 'ECORRUPT', error: 'Invalid blob SHA-256 format' };
   }
   const blobPath = path.join(storeDir, 'blobs', `${expectedSha256}.gz`);
+  if (isPathOrSubtreeWindowsMountInWsl(blobPath, { checkSubtree: false })) return { ok: false, code: 'EACCES', reason: 'read-error', error: `Refused Windows-backed WSL mount for blob ${expectedSha256}` };
   const readCap = maxBytes + 128 * 1024;
   const openFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
   let fd = null;
@@ -1292,6 +1283,7 @@ async function readBlobGzBytesAsync(storeDir, expectedSha256, maxBytes = MAX_FIL
     return { ok: false, code: 'ECORRUPT', error: 'Invalid blob SHA-256 format' };
   }
   const blobPath = path.join(storeDir, 'blobs', `${expectedSha256}.gz`);
+  if (isPathOrSubtreeWindowsMountInWsl(blobPath, { checkSubtree: false })) return { ok: false, code: 'EACCES', reason: 'read-error', error: `Refused Windows-backed WSL mount for blob ${expectedSha256}` };
   const readCap = maxBytes + 128 * 1024;
   const openFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
   let fh = null;
@@ -2145,6 +2137,7 @@ function loadAllSnapshotsDetailed(snapshotsDir) {
 }
 
 async function readFileSingleFdForBackupAsync(filePath, maxBytes = MAX_FILE_BYTES, expectId = null) {
+  if (isPathOrSubtreeWindowsMountInWsl(filePath, { checkSubtree: false })) return { status: 'skip', reason: 'read-error' };
   if (!fs.constants.O_NOFOLLOW) {
     let lst;
     try {
@@ -3704,7 +3697,7 @@ export async function listBackupSnapshotsAsync(opts = {}) {
     return { ok: false, code: 'EABORTED', error: 'Backup list cancelled' };
   }
   const storeDir = getBackupStoreDir(opts);
-  const dirs = validateBackupStoreDirs(storeDir, { create: false });
+  const dirs = validateBackupStoreDirs(storeDir, { create: false, isWsl: opts?.isWsl, mountsText: opts?.mountsText });
   if (!dirs.ok) return dirs;
   if (!dirs.exists) {
     return {
@@ -3764,7 +3757,7 @@ export async function getBackupSnapshotAsync(id, opts = {}) {
     return { ok: false, code: 'EABORTED', error: 'Backup read cancelled' };
   }
   const storeDir = getBackupStoreDir(opts);
-  const dirs = validateBackupStoreDirs(storeDir, { create: false });
+  const dirs = validateBackupStoreDirs(storeDir, { create: false, isWsl: opts?.isWsl, mountsText: opts?.mountsText });
   if (!dirs.ok) return dirs;
   const resolved = await resolveRefInStoreAsync(dirs, id, loadAllSnapshotsDetailedAsync, opts);
   if (!resolved.ok) return resolved;
@@ -3857,7 +3850,7 @@ export function createPreMutationBackup(actionName, targetPaths, opts = {}) {
 
 export function listBackupSnapshots(opts = {}) {
   const storeDir = getBackupStoreDir(opts);
-  const dirs = validateBackupStoreDirs(storeDir, { create: false });
+  const dirs = validateBackupStoreDirs(storeDir, { create: false, isWsl: opts?.isWsl, mountsText: opts?.mountsText });
   if (!dirs.ok) return dirs;
   if (!dirs.exists) {
     return {
@@ -3916,7 +3909,7 @@ export function findUndoBackupSnapshot(opts = {}) {
 
 export function getBackupSnapshot(id, opts = {}) {
   const storeDir = getBackupStoreDir(opts);
-  const dirs = validateBackupStoreDirs(storeDir, { create: false });
+  const dirs = validateBackupStoreDirs(storeDir, { create: false, isWsl: opts?.isWsl, mountsText: opts?.mountsText });
   if (!dirs.ok) return dirs;
   const resolved = resolveRefInStore(dirs, id, loadAllSnapshotsDetailed, opts);
   if (!resolved.ok) return resolved;
@@ -5209,6 +5202,8 @@ export function exportBackupSnapshot(id, destDir, opts = {}) {
   }
 
   const absDest = path.resolve(destDir.trim());
+  const mountOpts = { isWsl: opts.isWsl, mountsText: opts.mountsText };
+  if (isPathOrSubtreeWindowsMountInWsl(absDest, { ...mountOpts, checkSubtree: false })) return { ok: false, code: 'EACCES', error: 'Refused to export to Windows-backed WSL mount' };
   if (isWriteLockPath(absDest)) return { ok: false, code: 'EINVAL', error: 'Export destination is reserved for the atomic write lock.' };
   const rootParsed = path.parse(absDest).root;
   const homeDir = path.resolve(opts.homeDir || os.homedir());
@@ -5258,6 +5253,7 @@ export function exportBackupSnapshot(id, destDir, opts = {}) {
         if (!isPathInsideOrEqual(outPath, absDest) || exactFsKey(outPath) === exactFsKey(absDest)) {
           return { ok: false, code: 'EACCES', error: `Export path traversal blocked for "${entry.path}"` };
         }
+        if (isProjectPathWindowsMountInWsl(absDest, outPath, mountOpts)) return { ok: false, code: 'EACCES', error: `Refused to export onto Windows-backed WSL mount: ${outPath}` };
         const exportKey = exactFsKey(outPath);
         if (seenExportPaths.has(exportKey)) {
           return {
@@ -5277,6 +5273,7 @@ export function exportBackupSnapshot(id, destDir, opts = {}) {
         });
       }
 
+      if (isProjectPathWindowsMountInWsl(absDest, path.join(absDest, 'manifest.json'), mountOpts)) return { ok: false, code: 'EACCES', error: 'Refused to export onto Windows-backed WSL mount' };
       const prep = prepareExportDestination(absDest, { requireEmptyDest: Boolean(opts.requireEmptyDest), redact, initialDestSnapshot: initialDest.snapshot, expectedDestPin: opts.expectedDestPin || null, plan });
       if (!prep.ok) return prep;
       const { writeRoot, stage, releaseDestLock } = prep;
@@ -5287,6 +5284,7 @@ export function exportBackupSnapshot(id, destDir, opts = {}) {
       const exportFiles = [];
       for (const item of plan) {
         const outPath = path.resolve(writeRoot, item.relPath);
+        if (isProjectPathWindowsMountInWsl(writeRoot, outPath, mountOpts)) return { ok: false, code: 'EACCES', error: `Refused to export onto Windows-backed WSL mount: ${outPath}` };
         const outParent = path.dirname(outPath);
         const ancCheck = validateAncestorsNoSymlinkEscape(outParent, writeRoot);
         if (!ancCheck.ok) {
@@ -5337,6 +5335,7 @@ export function exportBackupSnapshot(id, destDir, opts = {}) {
       }
 
       const manifestOut = path.join(writeRoot, 'manifest.json');
+      if (isProjectPathWindowsMountInWsl(writeRoot, manifestOut, mountOpts)) return { ok: false, code: 'EACCES', error: `Refused to export onto Windows-backed WSL mount: ${manifestOut}` };
       try {
         const lst = fs.lstatSync(manifestOut);
         if (lst.isSymbolicLink() || lst.isDirectory()) {
@@ -5433,13 +5432,11 @@ export async function exportBackupSnapshotAsync(id, destDir, opts = {}) {
  * @boundary Reads a local export directory without following symlinks, verifies every file hash, and writes blobs and one manifest into the backup store under its lock.
  */
 export function importBackupSnapshot(srcDir, opts = {}) {
-  if (typeof srcDir !== 'string' || !srcDir.trim()) {
-    return { ok: false, code: 'EINVAL', error: 'Import source directory is required' };
-  }
-  if (isRemoteOrWslUncPath(srcDir)) {
-    return { ok: false, code: 'EACCES', error: 'Refused to import from remote/UNC path' };
-  }
+  if (typeof srcDir !== 'string' || !srcDir.trim()) return { ok: false, code: 'EINVAL', error: 'Import source directory is required' };
+  if (isRemoteOrWslUncPath(srcDir)) return { ok: false, code: 'EACCES', error: 'Refused to import from remote/UNC path' };
   const absSrc = path.resolve(srcDir.trim());
+  const mountOpts = { isWsl: opts.isWsl, mountsText: opts.mountsText };
+  if (isPathOrSubtreeWindowsMountInWsl(absSrc, { ...mountOpts, checkSubtree: false })) return { ok: false, code: 'EACCES', error: 'Refused to import from Windows-backed WSL mount' };
   let realSrc;
   try {
     const lst = fs.lstatSync(absSrc);
@@ -5452,7 +5449,9 @@ export function importBackupSnapshot(srcDir, opts = {}) {
     return { ok: false, code: err?.code || 'EIO', error: err?.message || String(err) };
   }
 
-  const read = readFileSingleFdForBackup(path.join(realSrc, 'manifest.json'), MAX_MANIFEST_BYTES);
+  const manifestPath = path.join(realSrc, 'manifest.json');
+  if (isProjectPathWindowsMountInWsl(realSrc, manifestPath, mountOpts)) return { ok: false, code: 'EACCES', error: 'Refused to import manifest from Windows-backed WSL mount' };
+  const read = readFileSingleFdForBackup(manifestPath, MAX_MANIFEST_BYTES);
   if (read.status !== 'file') {
     return {
       ok: false,
@@ -5525,6 +5524,7 @@ export function importBackupSnapshot(srcDir, opts = {}) {
     }
     const anc = validateAncestorsNoSymlinkEscape(path.dirname(filePath), realSrc);
     if (!anc.ok) return { ok: false, code: 'EACCES', error: anc.error };
+    if (isProjectPathWindowsMountInWsl(realSrc, filePath, mountOpts)) return { ok: false, code: 'EACCES', error: `Refused to import from Windows-backed WSL mount: ${filePath}` };
     plan.push({ entry, filePath });
   }
   if (plan.length === 0) {

@@ -174,6 +174,11 @@ test('#148: src/cli/* has zero circular imports and shared.js stays free of heav
     'update-node.js',
     'update-plan.js',
     'workspace.js',
+    'wsl-args.js',
+    'wsl-bridge.js',
+    'wsl-packages.js',
+    'wsl-policy.js',
+    'wsl-target.js',
   ]);
 
   const edges = new Map();
@@ -186,9 +191,10 @@ test('#148: src/cli/* has zero circular imports and shared.js stays free of heav
     edges.set(file, deps);
   }
 
-  // Only the declarative specs belong in the shared CLI startup path.
-  assert.deepEqual(new Set(edges.get('shared.js')), new Set(['command-specs.js']));
+  // Only declarative specs and pure arg helpers belong in the shared CLI startup path.
+  assert.deepEqual(new Set(edges.get('shared.js')), new Set(['command-specs.js', 'wsl-args.js']));
   assert.deepEqual(edges.get('command-specs.js'), []);
+  assert.deepEqual(edges.get('wsl-args.js'), []);
 
   // Verify acyclic graph via DFS
   const visiting = new Set();

@@ -4,25 +4,14 @@ import path from 'node:path';
 import os from 'node:os';
 import { spawn } from 'node:child_process';
 import { IS_WIN, normalizeFsPath } from './platform.js';
+import { isPathOrSubtreeWindowsMountInWsl, removeArtifactCheckedSync } from './checked-removal.js';
+import { buildWslHarnessUpdateInvocation } from './wsl-mount-guard.js';
 import { writeFileAtomic, isMissingPathError } from './fs-safe.js';
 import { sanitizeText, stripAnsi } from './text.js';
 import { registerForceExitHook } from './runtime-lifecycle.js';
 import { killSurvivingProcessGroup, terminateChildProcess } from './subprocess.js';
-import {
-  getEnvCaseInsensitive,
-  collectNormalizedWinDirSet,
-  isDirInExcludedSet,
-  resolveTrustedWindowsSystemExecutable,
-  resolveWindowsTaskkillExe,
-} from './win-system-exe.js';
-import {
-  readPrefixLockfileWithHidden,
-  checkHiddenLockfileAgreement,
-  formatUnpinnedApprovalError,
-  isUnpinnableSpecStatus,
-  formatLockfileWithheldReason,
-  formatSpecVerifyError,
-} from './npm-lockfile-verify.js';
+import { getEnvCaseInsensitive, collectNormalizedWinDirSet, isDirInExcludedSet, resolveTrustedWindowsSystemExecutable, resolveWindowsTaskkillExe } from './win-system-exe.js';
+import { readPrefixLockfileWithHidden, checkHiddenLockfileAgreement, formatUnpinnedApprovalError, isUnpinnableSpecStatus, formatLockfileWithheldReason, formatSpecVerifyError } from './npm-lockfile-verify.js';
 import { runUpdateActionWithTlsRetry, runActionWithTlsDiagnostics } from './tls-proxy-hints.js';
 import { checkDiscoverInstallTrust, checkOfflinePackageAction } from './package-action-guards.js';
 
@@ -2547,6 +2536,10 @@ export async function installDiscoverHarness(harness, onLine, opts = {}) {
     onLine(`[${harness.name}] ${inst?.label || 'No automated install command available.'}`, false);
     return { ok: false, skipped: true };
   }
+  if (process.env.HM_WSL_BRIDGED === '1' || opts.enforceWslPackageGuard) {
+    const guardRes = await (await import('./cli/wsl-bridge.js')).enforceBridgedWslInstallGuard(inst, onLine, opts);
+    if (guardRes) return guardRes;
+  }
   const runCmd = typeof opts.runCommand === 'function' ? opts.runCommand : runStreamingCommand;
   const res = await runActionWithTlsDiagnostics(inst, onLine, opts, runCmd);
   return attachHarnessAllowScriptsFallback(res, inst, harness);
@@ -2572,12 +2565,8 @@ export async function updateWslHarness(wslHarness, onLine, opts = {}) {
     return { ok: false, skipped: true };
   }
   const runCmd = typeof opts.runCommand === 'function' ? opts.runCommand : runStreamingCommand;
-  return runActionWithTlsDiagnostics(
-    { cmd: 'wsl.exe', args: ['-d', wslHarness.distro, '--', 'bash', '-lc', wrapBashPipefail(cmdStr)] },
-    onLine,
-    { signal: opts.signal, emitFailureHint: opts.emitFailureHint },
-    runCmd
-  );
+  const inv = buildWslHarnessUpdateInvocation(wslHarness.distro, wrapBashPipefail(cmdStr), opts);
+  return runActionWithTlsDiagnostics({ cmd: inv.cmd, args: inv.args }, onLine, inv.runOpts, runCmd);
 }
 
 /**
@@ -3058,6 +3047,11 @@ export async function addDirToUserPath(dir, onLine = () => {}, opts = {}) {
     const { profilePath, legacyFishPath, shellName } = /** @type {NonNullable<ReturnType<typeof resolveUserPathProfile>>} */ (
       resolveUserPathProfile({ isWin: false, ...(opts.env ? { env: opts.env } : {}), ...(opts.homeDir ? { homeDir: opts.homeDir } : {}) })
     );
+    const mountOpts = { isWsl: opts.isWsl, mountsText: opts.mountsText, checkSubtree: false };
+    if (isPathOrSubtreeWindowsMountInWsl(profilePath, mountOpts) || isPathOrSubtreeWindowsMountInWsl(path.dirname(profilePath), mountOpts)) {
+      const errMsg = `Refusing to modify shell profile on a Windows-backed WSL mount: ${profilePath}`;
+      onLine(errMsg, true); return { ok: false, code: 1, error: errMsg };
+    }
     const exportLine =
       shellName === 'fish' ? `fish_add_path ${fishSingleQuote(safeDir)}` : `export PATH="$PATH":${posixSingleQuote(safeDir)}`;
     if (legacyFishPath) {
@@ -3249,9 +3243,10 @@ export function cleanLeftoverArtifacts(artifacts, opts = {}) {
   const errors = [];
   const removedPaths = [];
 
+  const wslMode = typeof opts?.isWsl === 'boolean' ? opts.isWsl : process.env.HM_WSL_BRIDGED === '1';
   for (const item of plan.toRemove) {
     try {
-      fs.rmSync(item.path, { recursive: item.isDirectory, force: true });
+      removeArtifactCheckedSync(item.path, { isDirectory: Boolean(item.isDirectory), isWsl: wslMode, mountsText: opts?.mountsText });
       removedCount++;
       freedBytes += item.sizeBytes || 0;
       removedPaths.push(item.path);

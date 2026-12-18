@@ -3870,19 +3870,19 @@ test('#648 Codex Round-1 regressions: Git clean filter bypass, >10k dir manifest
   for (let i = 0; i < 40; i += 1) {
     const name = `f-${String(i).padStart(2, '0')}.json`;
     abFiles.push(writeFileEnsure(path.join(sbAbort.homeDir, '.claude', name), `{"idx":${i}}\n`));
-    abTargets.add(writeFileEnsure(path.join(sbAbortTarget.homeDir, '.claude', name), `{"old":${i}}\n`));
+    abTargets.add(fs.realpathSync(writeFileEnsure(path.join(sbAbortTarget.homeDir, '.claude', name), `{"old":${i}}\n`)));
   }
   const abSnap = createBackupSnapshot({ ...sbAbort.opts, targets: abFiles });
   assert.equal(abSnap.ok, true);
 
   const acMid = new AbortController();
-  // fs.watch can batch notifications until after the entire restore on macOS.
-  // Abort on the next event-loop turn after the first real target replacement.
+  // fs.watch can report setup events or batch notifications until the restore ends.
+  // Abort on the next turn after the first real target replacement.
   const realRename = fs.renameSync;
   const published = [];
   const renameMock = t.mock.method(fs, 'renameSync', (from, to) => {
     realRename(from, to);
-    if (abTargets.has(to)) {
+    if (abTargets.has(fs.realpathSync(to))) {
       published.push(to);
       if (published.length === 1) setImmediate(() => acMid.abort());
     }

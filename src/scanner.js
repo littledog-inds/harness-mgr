@@ -6,14 +6,10 @@ import { loadConfig } from './config.js';
 import { getHostArch, detectHarnessArch, evaluateArchMatch, inspectShebangRuntime } from './arch.js';
 import { IS_WIN, IS_WSL, getPlatformLabel, isHomebrewCellarPath, normalizeFsPath } from './platform.js';
 import { isWslInteropDir, partitionWslPathDirs } from './inventory-cache.js';
+import { isPathOrSubtreeWindowsMountInWsl } from './checked-removal.js';
 import { hasCacheWipeOccurred, isExecutableFile, readCacheWipeMarker, withCacheWipeLock } from './fs-safe.js';
 import { captureSubprocess } from './subprocess.js';
-import {
-  buildSafeCmdBatchArgs,
-  resolveWindowsCmdExe,
-  resolveWindowsCommand,
-  resolveWindowsNpmNodeShim,
-} from './updater.js';
+import { buildSafeCmdBatchArgs, resolveWindowsCmdExe, resolveWindowsCommand, resolveWindowsNpmNodeShim } from './updater.js';
 import {
   getVersionCachePath,
   readVersionCache,
@@ -2642,8 +2638,10 @@ export function scanLeftoverArtifacts(opts = {}) {
     return knownPrefixes.has(base);
   };
 
+  const wslMode = typeof opts?.isWsl === 'boolean' ? opts.isWsl : process.env.HM_WSL_BRIDGED === '1';
   for (const dir of checkDirs) {
     try {
+      if (wslMode && isPathOrSubtreeWindowsMountInWsl(dir, { isWsl: true, mountsText: opts?.mountsText, checkSubtree: false })) continue;
       if (!fs.existsSync(dir)) continue;
       for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
         const name = entry.name;
@@ -2651,6 +2649,7 @@ export function scanLeftoverArtifacts(opts = {}) {
         const isBrokenDir = /\.broken-[0-9-]+$/i.test(name);
         if ((isOldBinary || isBrokenDir) && isHarnessOwnedArtifact(name, dir)) {
           const fullPath = path.join(dir, name);
+          if (wslMode && isPathOrSubtreeWindowsMountInWsl(fullPath, { isWsl: true, mountsText: opts?.mountsText })) continue;
           let mtimeMs = 0;
           try { mtimeMs = fs.lstatSync(fullPath).mtimeMs || 0; } catch { /* unreadable mtime falls back to planBackupCleanup */ }
           artifacts.push({

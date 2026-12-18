@@ -10,8 +10,7 @@ import {
   getGithubAuthOverrideReason,
   getLocalCacheWipeGeneration,
   isGithubAuthEnabled,
-  isOfflineError,
-  isOfflineMode,
+  isOfflineError, isOfflineMode,
   resolveNetworkTimeoutMs,
   setConfigUseGithubToken,
 } from './net.js';
@@ -422,6 +421,7 @@ export function readVersionCache(opts = {}) {
  * @boundary Sanitizes and atomically writes version-cache.json with mode 0600.
  */
 export function writeVersionCache(cache, opts = {}) {
+  if (opts?.skipCacheWrite) return false;
   const cleanCache = sanitizeVersionCache(cache);
   let payload = JSON.stringify(cleanCache, null, 2);
 

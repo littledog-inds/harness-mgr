@@ -172,7 +172,8 @@ function validateDoctorModeFlags(flags, { isFixMode, isBugReportMode, isProjectM
   }
 }
 
-export async function cmdDoctor(rawCtx) {
+export async function cmdDoctor(rawCtx, deps = null) {
+  if (rawCtx?.flags?.has('--wsl')) return (await import('./wsl-bridge.js')).runWslBridgeCommand('doctor', rawCtx, deps);
   const ctx = expandFixPathAlias(rawCtx);
   const { flags, positional, signal, cliCwd, cliFormat } = ctx;
   const subCmd = positional[0]?.toLowerCase();
@@ -200,7 +201,6 @@ export async function cmdDoctor(rawCtx) {
   const isStrictMode = flags.has('--strict');
   const quiet = isQuietMode(ctx);
   const rawFormat = typeof cliFormat === 'string' ? cliFormat.trim().toLowerCase() : null;
-
   if (flags.has('--format')) {
     if (!rawFormat || !VALID_DOCTOR_FORMATS.has(rawFormat)) {
       throw new CliError(
@@ -2900,6 +2900,7 @@ async function runDedupeCommand(ctx, deps = null) {
 }
 
 export async function cmdClean(ctx, deps = null) {
+  if (ctx?.flags?.has('--wsl')) return (await import('./wsl-bridge.js')).runWslBridgeCommand('clean', ctx, deps);
   return withCliActivity(ctx, { action: 'clean' }, () => runCleanCommand(ctx, deps));
 }
 
