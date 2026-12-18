@@ -33,6 +33,27 @@ function blockUnvettedInstall(item, { setNotice, render }) {
 }
 
 /**
+ * Deduplicate MCP and Skill harness toggles for a batch install confirm modal.
+ * When both MCP and Skill items are queued, tag each row with `[MCP + Skills]`, `[MCP]`, or `[Skills]`.
+ *
+ * @param {Array<{ id: string, label: string, note?: string, checked: boolean }>} mcpToggleList
+ * @param {Array<{ id: string, label: string, note?: string, checked: boolean }>} skillToggleList
+ * @param {boolean} isMixed
+ * @returns {{ toggles: Array<{ id: string, label: string, note?: string, checked: boolean }>, mcpIdSet: Set<string>, skillIdSet: Set<string> }}
+ */
+export function mergeBatchHarnessToggles(mcpToggleList, skillToggleList, isMixed) {
+  const mcpIdSet = new Set(mcpToggleList.map((t) => /** @type {string} */ (t.id)));
+  const skillIdSet = new Set(skillToggleList.map((t) => /** @type {string} */ (t.id)));
+  const combined = [...mcpToggleList, ...skillToggleList.filter((t) => !mcpIdSet.has(t.id))];
+  if (!isMixed) return { toggles: combined, mcpIdSet, skillIdSet };
+  const toggles = combined.map((t) => {
+    const cap = mcpIdSet.has(t.id) && skillIdSet.has(t.id) ? 'MCP + Skills' : mcpIdSet.has(t.id) ? 'MCP' : 'Skills';
+    return { ...t, note: t.note ? `[${cap}] ${t.note}` : `[${cap}]` };
+  });
+  return { toggles, mcpIdSet, skillIdSet };
+}
+
+/**
  * Discover installs, batch selection, and batch update/install confirms.
  * @param {{ state: any, runtime: any, services: any, core: any, actions: Record<string, any> }} ctx Shared TUI context; `actions` is the late-bound aggregate of every action controller.
  */
@@ -418,9 +439,7 @@ export function createInstallActions(ctx) {
     // One toggle per harness id; MCP items use the checked MCP ids, skill items the checked skill ids.
     const mcpToggleList = hasMcp ? detectedMcpToggles() : [];
     const skillToggleList = hasSkill ? detectedSkillToggles() : [];
-    const mcpIdSet = new Set(mcpToggleList.map((t) => /** @type {string} */ (t.id)));
-    const skillIdSet = new Set(skillToggleList.map((t) => /** @type {string} */ (t.id)));
-    const batchToggles = [...mcpToggleList, ...skillToggleList.filter((t) => !mcpIdSet.has(t.id))];
+    const { toggles: batchToggles, mcpIdSet, skillIdSet } = mergeBatchHarnessToggles(mcpToggleList, skillToggleList, hasMcp && hasSkill);
     state.confirm = {
       title: `Install Selected (${items.length})`,
       scrollOffset: 0,

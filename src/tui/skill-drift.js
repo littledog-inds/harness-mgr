@@ -1,7 +1,21 @@
 // "Resolve Skill Drift" modal (#583): pure renderer, option list and item helpers.
 
 import path from 'node:path';
-import { asciiVerbatim, c, theme, BOX, getIconMode, getUiGlyphs, renderBox, sanitizeText, truncateVisible, visibleLength } from '../ansi.js';
+import {
+  asciiVerbatim,
+  c,
+  theme,
+  BOX,
+  icons,
+  getIconMode,
+  getUiGlyphs,
+  padRight,
+  paintSelectedRow,
+  renderBox,
+  sanitizeText,
+  truncateVisible,
+  visibleLength,
+} from '../ansi.js';
 import { normalizeFsPath } from '../platform.js';
 import { redactDoctorHomePath } from '../doctor-tier3.js';
 import { rankSkillCopyRecords, skillScopeId } from '../skill-drift.js';
@@ -85,7 +99,7 @@ export function buildSkillDriftModal(sm, totalW, totalH, meta = null) {
   // User names, versions and paths print verbatim, also under `--ascii`: a folded path names a
   // directory that does not exist (#690). `asciiVerbatim` is a no-op outside the ASCII frame.
   const clean = (v) => asciiVerbatim(sanitizeText(String(v ?? '')));
-  const padCells = (/** @type {string} */ s, /** @type {number} */ n) => s + ' '.repeat(Math.max(0, n - visibleLength(s)));
+  const col = (/** @type {string} */ s, /** @type {number} */ n) => padRight(truncateVisible(s, n), n);
   const item = sm?.item || {};
   const sk = item.skill || {};
   const name = clean(sk.name || item.title || 'skill');
@@ -101,7 +115,7 @@ export function buildSkillDriftModal(sm, totalW, totalH, meta = null) {
   for (const cp of copies) {
     const version = cp.version ? clean(cp.version) : 'no version';
     const marker = cp.canonical ? theme.ok(isAscii ? '*' : '★') : ' ';
-    const head = `${padCells(clean(cp.scopeId), 12)} ${padCells(version, 12)} ${(cp.lock ? 'lock' : g.dash).padEnd(5)}${cp.linkType}`;
+    const head = `${col(clean(cp.scopeId), 12)} ${col(version, 12)} ${col(cp.lock ? 'lock' : g.dash, 5)}${cp.linkType}`;
     const tag = cp.canonical ? theme.ok(' canonical') : '';
     const color = cp.canonical ? theme.text : cp.linkType === 'dangling' ? theme.err : theme.subtle;
     rows.push(truncateVisible(` ${marker} ${color(head)}${tag}`, innerW));
@@ -116,14 +130,21 @@ export function buildSkillDriftModal(sm, totalW, totalH, meta = null) {
   if (meta) meta.maxScroll = maxScroll;
 
   const content = rows.slice(scroll, scroll + listH);
-  content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
+  // Keep navigation beside the options and scrolling in the title. The footer has two actions.
+  const selectHint = ` ${theme.keyCap(g.arrowsUD)}/${theme.keyCap('Tab')} ${theme.subtle('select')} `;
+  content.push(selectHint + theme.border(BOX.h.repeat(innerW - visibleLength(selectHint) - 1)));
   const firstOptionOffset = 1 + content.length;
+  const selIdx = Math.max(0, Math.min(SKILL_DRIFT_OPTIONS.length - 1, Math.floor(Number(sm?.selected) || 0)));
   SKILL_DRIFT_OPTIONS.forEach((opt, i) => {
-    const marker = i === sm?.selected ? theme.accent('>') : ' ';
-    const label = i === sm?.selected ? c.bold(theme.text(opt.label)) : theme.subtle(opt.label);
-    content.push(truncateVisible(` ${marker} ${theme.keyCap(opt.key)} ${label}`, innerW));
+    const isSel = i === selIdx;
+    const marker = isSel ? theme.accent(icons.pointer) : ' ';
+    const label = isSel ? c.bold(theme.text(opt.label)) : theme.subtle(opt.label);
+    const row = truncateVisible(` ${marker} ${theme.keyCap(opt.key)} ${label}`, innerW);
+    content.push(isSel ? paintSelectedRow(row, innerW) : row);
   });
-  content.push(buildModalFooter([` ${theme.keyCap(g.arrowsUD)} ${theme.subtle('select')}  ${theme.keyCap('Enter')} ${theme.subtle('run')}`], innerW));
+  content.push(buildModalFooter([
+    ` ${theme.keyCap('Enter')}/${theme.keyCap('Space')} ${theme.subtle('run')}  ${theme.keyCap('Esc')}/${theme.keyCap('q')} ${theme.subtle('Close')}`,
+  ], innerW));
 
   const lines = renderBox({
     // Room for ` PgUp/PgDn ` plus the border dashes and corner, so neither clips at 60x18 (#690).

@@ -62,6 +62,31 @@ function handleBugReportMouse(bm, runtime, ev, render) {
   }
 }
 
+async function handleConfirmClick(state, hitMap, { row, col }, render) {
+  const cf = state.confirm;
+  const hit = (hitMap.modalItems || []).find(
+    (it) => row >= it.rowStart && row <= it.rowEnd && col >= it.startCol && col <= it.endCol
+  );
+  const toggle = hit && Array.isArray(cf.toggles) && cf.toggles[hit.idx];
+  if (toggle) {
+    toggle.checked = !toggle.checked;
+    render();
+    return;
+  }
+  const cb = hitMap.confirmBtns;
+  if (!cb || row !== cb.row) return;
+  if (col >= cb.yesStart && col <= cb.yesEnd) {
+    const fn = cf.onConfirm;
+    const toggles = Array.isArray(cf.toggles) ? cf.toggles.map((t) => ({ ...t })) : null;
+    if (!cf.deferClose) state.confirm = null;
+    await fn({ source: getInputSource(), ...(toggles ? { toggles } : {}) });
+  } else if (col >= cb.noStart && col <= cb.noEnd) {
+    state.confirm = null;
+    state.statusMessage = 'Cancelled';
+    render();
+  }
+}
+
 function syncBackupMouseSelection(bm, actions) {
   if (bm.view === 'snapshots') actions.loadSnapshotPreview?.(bm);
   else if (bm.view === 'files') actions.refreshActiveDiffPreview?.(bm);
@@ -156,7 +181,7 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
       const sm = state.skillDriftModal;
       if (isWheelUp || isWheelDown) {
         const maxScroll = Math.max(0, Math.floor(Number(runtime.lastHitMap.skillDriftMaxScroll) || 0));
-        const next = Math.min(maxScroll, sm.scroll) + (isWheelUp ? -2 : 2);
+        const next = Math.min(maxScroll, sm.scroll || 0) + (isWheelUp ? -2 : 2);
         sm.scroll = Math.max(0, Math.min(maxScroll, next));
         render();
       } else if (isLeftClick) {
@@ -166,6 +191,10 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
         if (hit) {
           sm.selected = hit.idx;
           await actions.runSkillDriftOption(SKILL_DRIFT_OPTIONS[hit.idx].id);
+        } else {
+          const sb = runtime.lastHitMap.skillDriftBounds;
+          const inside = sb && col >= sb.startCol && col <= sb.endCol && row >= sb.startRow && row <= sb.endRow;
+          if (!inside) await actions.runSkillDriftOption('cancel');
         }
       }
       return;
@@ -470,19 +499,7 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
         render();
         return;
       }
-      const cb = runtime.lastHitMap.confirmBtns;
-      if (isLeftClick && cb && row === cb.row) {
-        if (col >= cb.yesStart && col <= cb.yesEnd) {
-          const fn = state.confirm.onConfirm;
-          const toggles = Array.isArray(state.confirm.toggles) ? state.confirm.toggles.map((t) => ({ ...t })) : null;
-          state.confirm = null;
-          await fn({ source: getInputSource(), ...(toggles ? { toggles } : {}) });
-        } else if (col >= cb.noStart && col <= cb.noEnd) {
-          state.confirm = null;
-          state.statusMessage = 'Cancelled';
-          render();
-        }
-      }
+      if (isLeftClick) await handleConfirmClick(state, runtime.lastHitMap, ev, render);
       return;
     }
     if (topModal === 'backup') {

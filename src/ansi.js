@@ -1172,10 +1172,12 @@ function useTruecolorOverlay() {
 }
 
 function styleDimBackdrop(plainSegment) {
-  if (!plainSegment) return '';
-  if (!isColorEnabled()) return plainSegment;
-  const fg = useTruecolorOverlay() ? '\x1b[38;2;92;98;112m' : '\x1b[90m';
-  return `\x1b[0m\x1b[2m${fg}${plainSegment}\x1b[0m`;
+  if (!plainSegment || !isColorEnabled()) return plainSegment || '';
+  const p = currentThemeSpec?.palette;
+  const [r, g, b] = currentThemeSpec?.mode === 'light'
+    ? (Array.isArray(p?.muted) && rgbLuma(p.muted) >= 120 ? p.muted : Array.isArray(p?.border) && rgbLuma(p.border) >= 120 ? p.border : LIGHT_SHADOW_FG)
+    : [92, 98, 112];
+  return `\x1b[0m\x1b[2m${useTruecolorOverlay() ? `\x1b[38;2;${r};${g};${b}m` : '\x1b[90m'}${plainSegment}\x1b[0m`;
 }
 
 const DARK_SHADOW_BG = [14, 16, 22];
@@ -1188,9 +1190,7 @@ function rgbLuma([r, g, b]) {
 }
 
 function resolveShadowColors() {
-  if (currentThemeSpec?.mode !== 'light') {
-    return { bg: DARK_SHADOW_BG, fg: DARK_SHADOW_FG };
-  }
+  if (currentThemeSpec?.mode !== 'light') return { bg: DARK_SHADOW_BG, fg: DARK_SHADOW_FG };
   const p = currentThemeSpec.palette;
   const bg = Array.isArray(p?.selBg) && rgbLuma(p.selBg) >= 160 ? p.selBg : LIGHT_SHADOW_BG;
   const fg = Array.isArray(p?.muted) && rgbLuma(p.muted) < rgbLuma(bg) ? p.muted : LIGHT_SHADOW_FG;
@@ -1218,8 +1218,7 @@ export function dimBackdropLine(line, width) {
   const targetW = Math.max(0, Math.floor(Number(width) || 0));
   if (targetW === 0) return '';
   const clean = stripAnsi(line).replace(/\t/g, '  ');
-  const plain = sliceVisible(clean, 0, targetW, { plain: true, pad: true });
-  return styleDimBackdrop(plain);
+  return styleDimBackdrop(sliceVisible(clean, 0, targetW, { plain: true, pad: true }));
 }
 
 /**
@@ -1245,6 +1244,7 @@ export function compositeCenteredOverlay(bgLines, modalLines, width, height, opt
   const colorOn = isColorEnabled();
   const useShadow =
     opts?.shadow !== false &&
+    !tightMargins &&
     colorOn &&
     getIconMode() !== 'ascii' &&
     modalH > 0 &&

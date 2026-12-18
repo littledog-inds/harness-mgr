@@ -285,17 +285,18 @@ test('#1213 AC3: severe notices own the footer exclusively, MUTATION_FORBIDDEN u
   }
 });
 
-test('#1213 AC4: Help Ctrl+B Backups + height cap, kvRow 10-char gutter, equal version arrow omission, Detail Popup Scroll hiding, and modal footers', () => {
+test('#1213 AC4: Help Bug Report and Backups + height cap, kvRow 10-char gutter, equal version arrow omission, Detail Popup Scroll hiding, and modal footers', () => {
   setIconMode('unicode');
   setColorEnabled(false);
 
-  // 1. Help modal: Ctrl+B Backups label, height cap <= 27 in 29-row body, 0 scroll at 110x32
+  // 1. Help modal: Bug Report and Backups label, height cap <= 27 in 29-row body, 0 scroll at 110x32
   const helpMeta = { maxScroll: -1 };
   const helpBox = buildHelpOverlay(110, { viewMode: 'full' }, 29, helpMeta);
   const helpPlain = stripAnsi(helpBox.join('\n'));
   assert.ok(helpBox.length <= 27, `Help height ${helpBox.length} should leave breathing room in 29-row body`);
   assert.equal(helpMeta.maxScroll, 0);
-  assert.match(helpPlain, /Ctrl\+B.*Backups/s);
+  assert.match(helpPlain, /\[!\]\/\[Ctrl\+B\].*Bug\+Diag/);
+  assert.match(helpPlain, /\[Ctrl\+P\].*Command Palette.*Backups/);
 
   // 2. kvRow / doctorRow / ecosystemRow 1-space gutter for 10-char labels
   assert.equal(stripAnsi(kvRow('Works with', 'Any CLI / Editor', 60)), ' Works with Any CLI / Editor');
@@ -355,5 +356,6 @@ test('#1213 AC4: Help Ctrl+B Backups + height cap, kvRow 10-char gutter, equal v
   assert.match(psPlain, /select  .*Enter/);
 
   const sdPlain = stripAnsi(buildSkillDriftModal({ item: { title: 's', skill: { name: 's', copyHashes: [] } }, selected: 0 }, 70, 18).lines.join('\n'));
-  assert.match(sdPlain, /select  .*Enter/);
+  assert.match(sdPlain, /Tab.*select.*─/);
+  assert.match(checkFooterBudget(sdPlain, { isModal: true }).footerLine, /Enter.*run  .*Esc.*Close/);
 });

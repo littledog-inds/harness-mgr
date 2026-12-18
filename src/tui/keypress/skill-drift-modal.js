@@ -28,15 +28,21 @@ export async function handleSkillDriftModalKeypress(ctx, str, key) {
     await actions.runSkillDriftOption(hotkey.id);
     return true;
   }
-  if (isEnterKey(key, str)) {
-    await actions.runSkillDriftOption(SKILL_DRIFT_OPTIONS[sm.selected].id);
+  const len = SKILL_DRIFT_OPTIONS.length;
+  const curSel = Math.max(0, Math.min(len - 1, Math.floor(Number(sm.selected) || 0)));
+  if (isEnterKey(key, str) || key?.name === 'space' || str === ' ') {
+    await actions.runSkillDriftOption(SKILL_DRIFT_OPTIONS[curSel].id);
     return true;
   }
   const maxScroll = Math.max(0, Math.floor(Number(runtime.lastHitMap?.skillDriftMaxScroll) || 0));
-  if (isUpKey(key)) sm.selected = Math.max(0, sm.selected - 1);
-  else if (isDownKey(key)) sm.selected = Math.min(SKILL_DRIFT_OPTIONS.length - 1, sm.selected + 1);
-  else if (key?.name === 'pageup') sm.scroll = Math.max(0, Math.min(maxScroll, sm.scroll) - 3);
-  else if (key?.name === 'pagedown') sm.scroll = Math.min(maxScroll, sm.scroll + 3);
+  const curScroll = Math.floor(Number(sm.scroll) || 0);
+  if (isUpKey(key)) sm.selected = Math.max(0, curSel - 1);
+  else if (isDownKey(key)) sm.selected = Math.min(len - 1, curSel + 1);
+  else if (key?.name === 'tab') sm.selected = (curSel + (key.shift ? len - 1 : 1)) % len;
+  else if (key?.name === 'home') sm.selected = 0;
+  else if (key?.name === 'end') sm.selected = len - 1;
+  else if (key?.name === 'pageup') sm.scroll = Math.max(0, Math.min(maxScroll, curScroll) - 3);
+  else if (key?.name === 'pagedown') sm.scroll = Math.min(maxScroll, curScroll + 3);
   else return true;
   render();
   return true;
