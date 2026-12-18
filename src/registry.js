@@ -32,10 +32,8 @@ import { extractDiscoverFeedMeta, mergeDiscoverFeedMeta } from './discover-feeds
 
 export { VALID_DISCOVER_TIERS, validateDiscoverTier, validatePairsWith, validateRepoSignals } from './discover-feeds.js';
 export {
-  SKILL_CATEGORIES,
-  VALID_SKILL_CATEGORIES,
-  REGISTRY_SUB_CATEGORIES,
-  VALID_SUB_CATEGORIES,
+  SKILL_CATEGORIES, VALID_SKILL_CATEGORIES,
+  REGISTRY_SUB_CATEGORIES, VALID_SUB_CATEGORIES,
   NATIVE_LINUX_PACKAGE_MANAGERS,
   NATIVE_LINUX_PACKAGE_MANAGER_IDS,
   buildNativeLinuxPackageInstallAction,
