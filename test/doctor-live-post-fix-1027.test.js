@@ -59,7 +59,15 @@ test.beforeEach((t) => {
 
 function makeTempDir(t, prefix = 'hm-live-verify-1027-') {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
-  t.after(() => rmTemp(dir));
+  // Doctor passes storeDir, but the backup API reads backupDir or HM_BACKUP_DIR.
+  // Keep both snapshot creation and rollback off the shared default store.
+  const previous = process.env.HM_BACKUP_DIR;
+  process.env.HM_BACKUP_DIR = path.join(dir, 'backups');
+  t.after(() => {
+    if (previous === undefined) delete process.env.HM_BACKUP_DIR;
+    else process.env.HM_BACKUP_DIR = previous;
+    rmTemp(dir);
+  });
   return dir;
 }
 
@@ -2351,7 +2359,8 @@ test('#1027 R5: LSP script arg trust, per-transport MCP sandbox, unreadable MCP 
     homeDir: home,
     targets: [changedFile, unrelatedFile],
   });
-  assert.equal(broadSnap.ok, true);
+  assert.equal(broadSnap.ok, true, broadSnap.error);
+  assert.ok(fs.existsSync(path.join(storeDir, 'snapshots', `${broadSnap.snapshot.id}.json`)));
   putFile(changedFile, '{"after":true}\n');
   putFile(unrelatedFile, '# user edit after snapshot\n');
 
@@ -2956,7 +2965,7 @@ test('#1027 R10: stdio-with-url MCP guard, Windows cmd.exe LSP block, scoped/ful
   const tmp = makeTempDir(t);
   const home = path.join(tmp, 'home');
   const wsDir = path.join(tmp, 'ws');
-  const storeDir = path.join(tmp, 'store');
+  const storeDir = path.join(tmp, 'backups');
   fs.mkdirSync(path.join(wsDir, '.git'), { recursive: true });
   fs.mkdirSync(home, { recursive: true });
 
