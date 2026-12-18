@@ -33,7 +33,7 @@ const HELP = [
   'Usage: node scripts/hostile-env-run.mjs [[--suite unit|matrix|mcp|all] [--unit-shard=I/N] | --shard=1/2|2/2] [--long-path]',
   '',
   '  --suite <name>  Suite to run (default: all)',
-  '  --unit-shard=I/N  Run unit shard I of N. With all suites, only shard 1 runs matrix and mcp.',
+  '  --unit-shard=I/N  Run unit shard I of N (Node.js 20.5.0+). With all suites, only shard 1 runs matrix and mcp.',
   '  --shard=1/2|2/2  Split unit tests and run the CLI matrix (1/2) or MCP E2E (2/2). Needs Node 20.5+',
   '  --long-path     Put APPDATA and LOCALAPPDATA past the Windows MAX_PATH limit (Windows only)',
   '  -h, --help      Show this help',
@@ -79,6 +79,10 @@ export function parseArgs(argv, nodeVersion = process.versions.node) {
       const match = /^([1-9][0-9]{0,3})\/([1-9][0-9]{0,3})$/.exec(value);
       if (opts.unitShard || !match || Number(match[1]) > Number(match[2])) {
         return { ...opts, error: `Invalid unit shard "${value}". Expected I/N with 1 <= I <= N <= 9999.` };
+      }
+      const [major, minor] = nodeVersion.split('.').map(Number);
+      if (major < 20 || (major === 20 && minor < 5)) {
+        return { ...opts, error: '--unit-shard needs Node.js 20.5.0 or later.' };
       }
       opts.unitShard = value;
     } else if (arg.startsWith('--shard=')) {
