@@ -2,6 +2,9 @@
 // Reuses the mcp-sync renderers (JSON + Codex TOML) and the hash-guarded atomic writer; the caller
 // supplies the #259 pre-mutation backup so the CLI and the TUI can apply their own failure policy.
 
+import { openCodeServers } from './opencode-mcp.js';
+import { jsoncAstToPlain, parseUniqueJsoncWithSpans } from './jsonc.js';
+import { hmLauncherMode, resolveHmLauncher } from './mcp-hm-launcher.js';
 import { resolveLocalPathSafe } from './ecosystem/shared.js';
 import os from 'node:os';
 import path from 'node:path';
@@ -32,6 +35,13 @@ export const MCP_INSTALL_TARGETS = Object.freeze([
   Object.freeze({ id: 'agy', label: 'Antigravity', format: 'gemini-json', rel: ['.gemini', 'config', 'mcp_config.json'], detect: ['.gemini', 'antigravity-cli'] }),
   Object.freeze({ id: 'cursor', label: 'Cursor', format: 'cursor-json', rel: ['.cursor', 'mcp.json'], detect: ['.cursor'] }),
   Object.freeze({ id: 'opencode', label: 'OpenCode', format: 'opencode-json', rel: ['.config', 'opencode', DEFAULT_OPENCODE_CONFIG], detect: ['.config', 'opencode'] }),
+]);
+
+// These clients use the same mcpServers shape, but are outside catalog installation.
+export const HM_MCP_TARGETS = Object.freeze([
+  ...MCP_INSTALL_TARGETS,
+  Object.freeze({ id: 'windsurf', label: 'Windsurf', format: 'claude-json', rel: ['.codeium', 'windsurf', 'mcp_config.json'], detect: ['.codeium', 'windsurf'] }),
+  Object.freeze({ id: 'cline', label: 'Cline', format: 'claude-json', rel: ['.cline', 'data', 'settings', 'cline_mcp_settings.json'], detect: ['.cline'] }),
 ]);
 
 export const MCP_INSTALL_HARNESS_IDS = Object.freeze(MCP_INSTALL_TARGETS.map((t) => t.id));
@@ -71,12 +81,16 @@ function isPresent(p) {
  * @param {string | null | undefined} raw
  * @returns {{ ids: string[], unknown: string[] }}
  */
-export function parseMcpHarnessList(raw) {
+export function parseMcpHarnessList(raw, local = false) {
   const ids = [];
   const unknown = [];
   for (const part of String(raw || '').split(',')) {
     const key = part.trim().toLowerCase();
     if (!key) continue;
+    if (local && (key === 'windsurf' || key === 'cline')) {
+      if (!ids.includes(key)) ids.push(key);
+      continue;
+    }
     const id = ALIASES.get(key);
     if (!id || !MCP_INSTALL_HARNESS_IDS.includes(id)) unknown.push(part.trim());
     else if (!ids.includes(id)) ids.push(id);
@@ -90,9 +104,9 @@ export function parseMcpHarnessList(raw) {
  *
  * @param {{ homeDir?: string, env?: Record<string, string | undefined>, codexHome?: string, xdgConfigHome?: string, installedHarnessIds?: Iterable<string> }} [opts]
  */
-export function detectMcpInstallHarnesses(opts = {}) {
+export function detectMcpInstallHarnesses(opts = {}, local = false) {
   const installed = new Set([...(opts.installedHarnessIds || [])].map((id) => String(id).toLowerCase()));
-  return MCP_INSTALL_TARGETS.map((t) => {
+  return (local ? HM_MCP_TARGETS : MCP_INSTALL_TARGETS).map((t) => {
     const loc = resolveMcpInstallTargetPath(t, opts);
     const detected =
       installed.has(t.id) || (t.id === 'agy' && isPresent(antigravityMcpPaths(loc.home)[1])) ||
@@ -175,6 +189,46 @@ function readTarget({ absPath, rootDir }) {
   return readFileUtf8Safe(absPath, { allowSymlink: false });
 }
 
+// Validate the client's actual command shape before the sync parser normalizes it.
+function invalidHmCommand(t, entry) {
+  if (entry === undefined) return false;
+  const strings = (args) => Array.isArray(args) && args.every((a) => typeof a === 'string');
+  if (t.id === 'opencode') {
+    return entry?.type !== 'local' || !strings(entry.command) || !entry.command.length || entry.args !== undefined;
+  }
+  return typeof entry?.command !== 'string' || entry.command.trim() !== entry.command ||
+    (entry.args !== undefined && !strings(entry.args));
+}
+
+function ambiguousJson(t, content) {
+  if (t.format === 'codex-toml' || !content?.trim()) return false;
+  try {
+    const doc = jsoncAstToPlain(parseUniqueJsoncWithSpans(content));
+    const map = t.id === 'opencode' ? openCodeServers(doc.mcp) : doc.mcpServers;
+    return invalidHmCommand(t, map?.hm);
+  } catch {
+    return true;
+  }
+}
+
+// Read only known user-level targets, with the same path and layer guards used for edits.
+export function readHmRegistration(t, opts = {}) {
+  const loc = resolveMcpInstallTargetPath(t, opts);
+  const read = readTarget(loc);
+  const base = { path: loc.absPath, hash: read.sha256, server: null, layered: false };
+  if (!read.ok || ambiguousJson(t, read.content)) return { ...base, status: 'invalid' };
+  const parsed = read.content?.trim() ? parseServersFromTarget(targetDefFor(t), read.content) : null;
+  const layer = readOpenCodeLayer(loc.rootDir, loc.absPath);
+  if (!layer || (parsed && (!parsed.ok || parsed.errors.length))) return { ...base, status: 'invalid' };
+  const lower = extractCanonicalServersFromJson({ servers: layer.servers }, { dialect: t.format });
+  const active = parsed?.servers.find((s) => s.name === 'hm');
+  const inherited = lower.find((s) => s.name === 'hm');
+  if (!active && inherited && invalidHmCommand(t, layer.servers.hm)) return { ...base, status: 'invalid' };
+  const server = active || inherited;
+  const owner = !active && inherited ? { path: path.join(path.dirname(loc.absPath), 'opencode.json'), hash: layer.hash } : {};
+  return { ...base, ...owner, layered: Boolean(inherited), server, status: !server ? 'absent' : server.disabled ? 'disabled' : 'present' };
+}
+
 function warnIfAmbiguous(result, warning) {
   if (warning) result.reason += ` Warning: ${warning}`;
   return result;
@@ -192,6 +246,9 @@ function planRegistration(t, resolved, opts, loc) {
   const layer = readOpenCodeLayer(rootDir, abs);
   if (!layer) return { ...base, status: 'error', reason: LAYER_ERROR };
   const lower = extractCanonicalServersFromJson({ servers: layer.servers }, { dialect: t.format });
+  if (resolved.local && (parsed.errors?.length || ambiguousJson(t, content) || lower.some((s) => s.name === 'hm'))) {
+    return { ...base, status: 'error', reason: 'Invalid or ambiguous hm registration. Check the config and any sibling OpenCode file.' };
+  }
   const effective = [...parsed.servers, ...lower];
   const { server } = resolved;
   const exact = effective.find((s) => s.name === server.name) || null;
@@ -200,7 +257,7 @@ function planRegistration(t, resolved, opts, loc) {
   const desired = roundTripServerThroughTarget(def, server);
   if (!desired) return { ...base, status: 'unsupported', reason: `${t.label} cannot represent this server` };
   if (exact && sameServer(exact, desired)) return { ...base, status: 'unchanged', reason: 'already configured' };
-  const winProblem = windowsLaunchProblem(server, opts);
+  const winProblem = resolved.local ? null : windowsLaunchProblem(server, opts);
   if (winProblem) return { ...base, status: 'unsupported', reason: winProblem };
   if (exact && !opts.force) {
     return {
@@ -211,13 +268,20 @@ function planRegistration(t, resolved, opts, loc) {
       proposed: describeMcpServer(desired, home),
     };
   }
-  const rendered = renderMcpTargetContent(def, content, [server]);
+  const initial = resolved.local && t.id === 'opencode' && !content?.trim() ? '{"mcp":{"servers":{}}}' : content;
+  const rendered = renderMcpTargetContent(def, initial, [server], { preserveJsonc: resolved.local });
   if (rendered.code === 'JSONC_COMMENTS_PRESENT') {
     // The sync renderer's hint names `hm mcp sync` flags; give the install-specific way out instead.
     return { ...base, status: 'error', reason: `${def.relPath} has comments that a rewrite would drop; remove them or add "${server.name}" by hand` };
   }
   if (!rendered.ok || rendered.content === null || !rendered.written.includes(server.name)) {
     return { ...base, status: 'error', reason: tildify(rendered.error || rendered.warnings[0] || 'render failed', home) };
+  }
+  if (resolved.local) {
+    const check = parseServersFromTarget(def, rendered.content);
+    if (!check.ok || check.errors.length || !sameServer(check.servers.find((s) => s.name === 'hm'), desired)) {
+      return { ...base, status: 'error', reason: 'Could not preserve the requested hm launcher.' };
+    }
   }
   return {
     ...base,
@@ -238,13 +302,17 @@ function planRegistration(t, resolved, opts, loc) {
  *   `force` replaces a conflicting same-name entry in every target; `forceIds` only in the listed ones.
  */
 export function planMcpInstall(entry, opts) {
-  const resolved = resolveCatalogMcpServer(entry, opts);
+  return planResolvedInstall(resolveCatalogMcpServer(entry, opts), opts);
+}
+
+/** @param {any} resolved @param {Parameters<typeof planMcpInstall>[1]} opts */
+function planResolvedInstall(resolved, opts) {
   if (!resolved.ok) {
     return { ok: false, code: resolved.code, error: resolved.error, serverName: null, envVars: [], targets: [], _resolved: null, _opts: {} };
   }
   const forceIds = new Set(opts.forceIds || []);
   const targets = opts.harnessIds
-    .map((id) => MCP_INSTALL_TARGETS.find((t) => t.id === id))
+    .map((id) => (resolved.local ? HM_MCP_TARGETS : MCP_INSTALL_TARGETS).find((t) => t.id === id))
     .filter(Boolean)
     .map((t) => planTarget(t, resolved, { ...opts, force: Boolean(opts.force) || forceIds.has(t.id) }));
   return {
@@ -283,7 +351,7 @@ export async function applyMcpInstallPlan(plan, opts) {
     let cur = t;
     /** @type {{ ok: boolean, code?: string | null, error?: string | null }} */
     let res = writeTarget(cur, opts.signal);
-    if (!res.ok && res.code === 'CONCURRENT_MODIFICATION') {
+    if (!res.ok && res.code === 'CONCURRENT_MODIFICATION' && !plan._resolved.local) {
       // Another process changed the file after the plan: re-plan once with the same decision.
       const def = MCP_INSTALL_TARGETS.find((x) => x.id === t.id);
       cur = planTarget(def, plan._resolved, { ...replanPathOpts, force: t.status === 'replace' });
@@ -383,7 +451,7 @@ export async function verifyMcpInstall(names, harnessIds, opts = {}) {
  * config changes; unlike other commands, `--force` does not skip it (`--force` means "replace" here).
  *
  * @param {AbortSignal | null | undefined} signal
- * @param {{ homeDir?: string, extraAllowedRoots?: string[] }} [opts]
+ * @param {{ homeDir?: string, extraAllowedRoots?: string[], action?: 'install' | 'uninstall' }} [opts]
  * @returns {(paths: string[]) => Promise<string | null>}
  */
 export function requiredMcpSnapshot(signal, opts = {}) {
@@ -394,7 +462,7 @@ export function requiredMcpSnapshot(signal, opts = {}) {
       ...(opts.homeDir ? { homeDir: opts.homeDir } : {}),
       ...(opts.extraAllowedRoots?.length ? { extraAllowedRoots: opts.extraAllowedRoots } : {}),
     };
-    const res = await snapshotBeforeMutation('install', paths, snapOpts);
+    const res = await snapshotBeforeMutation(opts.action || 'install', paths, snapOpts);
     signal?.throwIfAborted();
     if (!res.ok) {
       throw Object.assign(new Error(`Pre-mutation backup failed (${res.error || 'unknown error'}); no harness config was changed.`), {
@@ -469,10 +537,10 @@ export function catalogMcpNames(entry) {
  */
 function planRemoveTarget(t, names, opts) {
   const loc = resolveMcpInstallTargetPath(t, opts);
-  return warnIfAmbiguous(planRemoval(t, names, loc), loc.warning);
+  return warnIfAmbiguous(planRemoval(t, names, loc, opts.local), loc.warning);
 }
 
-function planRemoval(t, names, loc) {
+function planRemoval(t, names, loc, local = false) {
   const { home, absPath: abs, rootDir, displayPath } = loc;
   const def = targetDefFor(t, displayPath);
   const base = { id: t.id, label: t.label, path: def.relPath, absPath: abs, rootDir };
@@ -486,9 +554,12 @@ function planRemoval(t, names, loc) {
   if (!read.exists || !read.content.trim()) return { ...base, status: 'absent', reason: 'no config file', servers: [] };
   const parsed = parseServersFromTarget(def, read.content);
   if (!parsed.ok) return { ...base, status: 'error', reason: tildify(parsed.error || 'unparseable config', home) };
+  if (local && (ambiguousJson(t, read.content) || parsed.errors.length || parsed.servers.some((s) => names.has(s.name.toLowerCase()) && !hmLauncherMode(s)))) {
+    return { ...base, status: 'error', reason: 'Cannot safely remove this hm registration.' };
+  }
   const servers = parsed.servers.map((s) => s.name).filter((n) => names.has(String(n).toLowerCase()));
   if (servers.length === 0) return { ...base, status: 'absent', reason: 'not registered', servers };
-  const rendered = renderMcpTargetContent(def, read.content, [], { removeNames: servers });
+  const rendered = renderMcpTargetContent(def, read.content, [], { removeNames: servers, preserveJsonc: local });
   if (rendered.code === 'JSONC_COMMENTS_PRESENT') {
     return { ...base, status: 'error', reason: `${def.relPath} has comments that a rewrite would drop; remove them or delete "${servers[0]}" by hand`, servers };
   }
@@ -510,12 +581,28 @@ function planRemoval(t, names, loc) {
  * @param {{ harnessIds?: string[], homeDir?: string, env?: Record<string, string | undefined>, codexHome?: string, xdgConfigHome?: string }} [opts]
  */
 export function planMcpUninstall(entry, opts = {}) {
-  const names = catalogMcpNames(entry);
-  const ids = Array.isArray(opts.harnessIds) ? opts.harnessIds : MCP_INSTALL_HARNESS_IDS;
+  return planNamedRemoval(catalogMcpNames(entry), opts, false);
+}
+
+function planNamedRemoval(names, opts, local) {
+  const targetsForCommand = local ? HM_MCP_TARGETS : MCP_INSTALL_TARGETS;
+  const ids = Array.isArray(opts.harnessIds) ? opts.harnessIds : targetsForCommand.map((t) => t.id);
   const targets = names.size === 0
     ? []
-    : ids.map((id) => MCP_INSTALL_TARGETS.find((t) => t.id === id)).filter(Boolean).map((t) => planRemoveTarget(t, names, opts));
-  return { names, targets, _opts: pathOptsOf(opts) };
+    : ids.map((id) => targetsForCommand.find((t) => t.id === id))
+      .filter(Boolean).map((t) => planRemoveTarget(t, names, { ...opts, local }));
+  return { names, targets, _opts: pathOptsOf(opts), local };
+}
+
+// No catalog id, URL or server definition can opt in to the built-in provider.
+export function planHmInstall(opts) {
+  const { server, warning, error } = resolveHmLauncher(opts.allowWrite === true);
+  const resolved = { ok: Boolean(server), code: 'UNSAFE_LAUNCHER', error, local: true, server, names: new Set(['hm']), envVars: [] };
+  return { ...planResolvedInstall(resolved, opts), warning };
+}
+
+export function planHmUninstall(opts) {
+  return planNamedRemoval(new Set(['hm']), opts, true);
 }
 
 /**
@@ -539,7 +626,7 @@ export async function applyMcpUninstallPlan(plan, opts) {
     let cur = t;
     /** @type {{ ok: boolean, code?: string | null, error?: string | null }} */
     let res = writeTarget(cur, opts.signal);
-    if (!res.ok && res.code === 'CONCURRENT_MODIFICATION') {
+    if (!res.ok && res.code === 'CONCURRENT_MODIFICATION' && !plan.local) {
       cur = planRemoveTarget(MCP_INSTALL_TARGETS.find((x) => x.id === t.id), plan.names, replanPathOpts);
       // The first backup holds the file before the other writer's change: back up the new content too.
       if (cur.status === 'remove') await opts.snapshot([cur.absPath]);

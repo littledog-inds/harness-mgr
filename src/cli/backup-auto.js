@@ -206,7 +206,6 @@ export const CLI_AUTO_BACKUP_SKIP_COMMANDS = new Set([
   'statusline',
   'shell',
   'workspace',
-  'mcp-server',
   'help',
   'version',
   'setup',

@@ -11,6 +11,7 @@ export const DOCTOR_KIND_META = Object.freeze({
   repair: Object.freeze({ rank: 0, category: 'installs' }),
   'config-syntax': Object.freeze({ rank: 1, category: 'config' }),
   'config-secret': Object.freeze({ rank: 2, category: 'config' }),
+  'mcp-hm-launcher-stale': Object.freeze({ rank: 3, category: 'ecosystem' }),
   'mcp-broken': Object.freeze({ rank: 3, category: 'ecosystem' }),
   'mcp-live-error': Object.freeze({ rank: 3, category: 'ecosystem' }),
   'mcp-live-timeout': Object.freeze({ rank: 4, category: 'ecosystem' }),

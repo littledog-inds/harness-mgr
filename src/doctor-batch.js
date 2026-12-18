@@ -41,6 +41,7 @@ const DOCTOR_GROUP_SET = new Set(DOCTOR_GROUP_IDS);
 
 const GROUP_KIND_SETS = Object.freeze({
   mcp: new Set([
+    'mcp-hm-launcher-stale',
     'mcp-broken',
     'mcp-live-error',
     'mcp-live-timeout',

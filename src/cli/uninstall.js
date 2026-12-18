@@ -12,18 +12,16 @@ import { applyUninstall, planUninstall, publicUninstallPlan, uninstallKindOf, un
 import { skillUninstallExtraRoots } from '../skill-uninstall.js';
 import { isQuietMode } from './plain.js';
 import {
-  canPromptInteractively,
   CliError,
   cleanSingleLine,
   findCommandSpec,
   isDryRun,
-  promptConfirm,
   streamLineVerbatim,
   throwIfAborted,
   throwMissingArgumentError,
   withCliActivity,
 } from './shared.js';
-import { guardPreMutation } from './pre-mutation.js';
+import { confirmUninstall, guardPreMutation } from './pre-mutation.js';
 
 const MCP_ONLY_FLAGS = ['--harnesses', '--keep-package'];
 
@@ -98,6 +96,7 @@ async function runUninstallCommand(ctx, deps) {
   throwIfAborted(signal);
   const targetId = ctx.positional[0]?.toLowerCase();
   if (!targetId) throwMissingArgumentError(findCommandSpec('uninstall'), 'Missing required item <id>.');
+  if (targetId === 'mcp-hm') return (await import('./mcp-hm.js')).cmdHmRegistration(ctx, 'uninstall');
   const json = Boolean(ctx.jsonMode || flags.has('--json'));
   const quiet = isQuietMode(ctx);
   const dryRun = isDryRun(ctx);
@@ -152,37 +151,12 @@ async function runUninstallCommand(ctx, deps) {
     return;
   }
 
-  if (!(flags.has('--yes') || flags.has('-y'))) {
-    const interactive = typeof deps.canPromptInteractively === 'function' ? deps.canPromptInteractively() : canPromptInteractively(ctx);
-    const noInput = Boolean(ctx.noInput || flags.has('--no-input') || flags.has('--ci'));
-    if (json || noInput || !interactive) {
-      const reason = noInput
-        ? 'Interactive input disabled (`--no-input`).'
-        : json
-          ? 'Cannot prompt in --json mode.'
-          : 'Non-interactive terminal detected.';
-      throw new CliError(`${reason} Refusing to run \`hm uninstall\` without confirmation.`, {
-        exitCode: 2,
-        code: noInput ? 'INTERACTION_DISABLED' : 'CONFIRMATION_REQUIRED',
-        hint: 'Pass --yes (-y) to confirm non-interactively, or --dry-run (-n) to preview.',
-      });
-    }
-    printPlan(preview, false);
-    const ask = deps.promptConfirm || ((q) => promptConfirm(q, { input: ctx.stdin || process.stdin, output: ctx.stderr || process.stderr, signal }));
-    const willBackup = Boolean(
-      plan.skills ||
-      plan.mcp?.targets?.some((t) => t.status === 'remove') ||
-      (Array.isArray(plan.backupHarnessIds) && plan.package?.status === 'uninstall')
-    );
-    const promptText = willBackup
-      ? `Uninstall ${plan.name}? A backup is taken first. [y/N] `
-      : `Uninstall ${plan.name}? [y/N] `;
-    if (!(await ask(promptText))) {
-      ctx.activity?.set?.({ outcome: 'cancelled' });
-      if (!quiet) console.log(c.gray('Cancelled.'));
-      return;
-    }
-  }
+  const willBackup = Boolean(
+    plan.skills ||
+    plan.mcp?.targets?.some((t) => t.status === 'remove') ||
+    (Array.isArray(plan.backupHarnessIds) && plan.package?.status === 'uninstall')
+  );
+  if (!(await confirmUninstall(ctx, plan.name, () => printPlan(preview, false), willBackup, deps))) return;
 
   const onLine = (line, isErr, meta) => {
     if (json) return;

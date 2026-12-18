@@ -141,6 +141,7 @@ test('#148: src/cli/* has zero circular imports and shared.js stays free of heav
     'layout.js',
     'log.js',
     'lsp-install.js',
+    'mcp-hm.js',
     'mcp-install.js',
     'node-deprecation.js',
     'packages.js',

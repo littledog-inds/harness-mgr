@@ -2115,7 +2115,7 @@ function mergeServerForJsonTarget(format, server, existingEntry = null, opts = {
  * @param {typeof MCP_SYNC_TARGETS[number] | { id: 'agy', format: 'gemini-json', relPath: string }} targetDef
  * @param {string | null} existingContent
  * @param {Array<NonNullable<ReturnType<typeof normalizeMcpServerDef>>>} servers
- * @param {{ removeNames?: Iterable<string>, managedNames?: Iterable<string>, deferJsoncRefusal?: boolean }} [opts] `removeNames`:
+ * @param {{ removeNames?: Iterable<string>, managedNames?: Iterable<string>, preserveJsonc?: boolean, deferJsoncRefusal?: boolean }} [opts] `removeNames`:
  *   previously managed server names to delete from the target. `managedNames`: names that an earlier
  *   sync wrote to this target; a managed server that is now disabled is REMOVED from a target that
  *   cannot represent the disabled state (Gemini, Cursor), so no active copy stays behind.
@@ -2208,7 +2208,7 @@ export function renderMcpTargetContent(targetDef, existingContent, servers, opts
   }
 
   setMcpMap(doc, rootKey, existingMap);
-  if (rootKey === 'mcp' && parsedExisting) {
+  if ((rootKey === 'mcp' || opts.preserveJsonc) && parsedExisting) {
     const content = editOpenCodeJsonc(existingContent, parsedExisting, doc);
     if (content === null) return { ok: false, content, warnings, error: `Cannot safely edit ${targetDef.relPath}. Check for duplicate keys.`, written: [] };
     return { ok: true, content, warnings, error: null, written };

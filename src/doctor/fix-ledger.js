@@ -33,6 +33,7 @@ export const DOCTOR_RULE_VERSIONS = Object.freeze({
   'lsp-off-path': '2',
   'cache-bloat': '2',
   repair: '2',
+  'mcp-hm-launcher-stale': '1',
   'mcp-windows': '2',
   'config-syntax:toml-win-backslash': '2',
   'config-syntax:json': '1',

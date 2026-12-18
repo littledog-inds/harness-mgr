@@ -2,6 +2,39 @@
 
 [README](../README.md) › MCP server
 
+## Install and verify
+
+Register the local server in all detected clients. Check each registration with a live handshake.
+
+```sh
+hm install mcp-hm --all-harnesses
+hm mcp-server verify --all-harnesses
+```
+
+The built-in `mcp-hm` provider works offline. It supports Claude Code, Codex, Antigravity, OpenCode, Cursor, Gemini CLI, Windsurf and Cline CLI.
+Use `--harnesses claude,codex,agy,opencode` to select clients. The other IDs are `cursor`, `gemini`, `windsurf` and `cline`.
+
+1. Preview changes with `hm mcp-server install --all-harnesses --dry-run --json`. This command uses the same installer as `hm install mcp-hm`.
+2. Install without `--dry-run`. The server defaults to read-only. Add `--allow-write` only to give the selected clients access to write tools.
+3. Restart the clients to load the new registration.
+
+The installer backs up existing files before it changes them. It keeps conflicting entries unless you pass `--force`.
+To remove the registration, run `hm uninstall mcp-hm --all-harnesses` or `hm mcp-server uninstall --all-harnesses`.
+Confirm removal at the prompt. For scripts or JSON output, pass `--yes` to confirm removal.
+Both commands support `--dry-run` and `--json`. They leave the hm package in place.
+
+`hm mcp-server verify` checks registered clients. Add `--all-harnesses` to include detected clients without a registration.
+The table shows config status, process launch, protocol version, tool count and mode. Use `--json` for scripts.
+The check starts only the registered Node and `hm.js` pair from this installation, with a timeout and no shell.
+It requests the tool list without calling tools or changing files. A different launcher appears as `untrusted`.
+Review that entry before you replace it.
+
+The installer uses absolute paths so GUI clients need no shell setup or Windows `.cmd` shim.
+It refuses temporary paths, including `fnm_multishells`. A Node upgrade can remove a version-specific nvm or Volta path.
+Preview repairs with `hm doctor --fix mcp-hm-launcher-stale --dry-run`. Remove `--dry-run` to back up and repair stale entries in read-only mode.
+
+## How it works
+
 `hm mcp-server` lets an MCP client (any client that can start a command) read what `hm` knows about your machine: installed harnesses, Doctor findings, MCP servers, skills, LSPs, hooks, running processes, backups, and WSL distros.
 
 **Audience:** Anyone connecting an MCP client (Claude Code, Codex, Cursor, and others) to `hm`.

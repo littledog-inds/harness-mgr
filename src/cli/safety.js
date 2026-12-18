@@ -105,6 +105,21 @@ function validateUpdateRoute(spec, flags, positional) {
 export function validateInvocation(spec, flags, positional, cliScope = undefined) {
   if (spec.name === 'update') return validateUpdateRoute(spec, flags, positional);
   validateFlagsForSpec(spec, flags, positional);
+  if (['install', 'uninstall', 'mcp-server'].includes(spec.name)) {
+    const server = spec.name === 'mcp-server';
+    const action = server ? positional[0] : positional[0]?.toLowerCase() === 'mcp-hm' ? spec.name : null;
+    if (server && !action) validateFlagsForSpec({ ...spec, allowedFlags: ['--session', '--allow-write'] }, flags, positional);
+    if (server && action && !spec.subactions.includes(action)) throw conflict('Unknown mcp-server action.', 'Use install, uninstall or verify.');
+    if (action) {
+      const allowedFlags = ['--harnesses', '--all-harnesses', '--json'];
+      if (action !== 'verify') allowedFlags.push('--dry-run', '-n', '--yes', '-y', '--force', '-f');
+      if (action === 'install') allowedFlags.push('--allow-write');
+      validateFlagsForSpec({ ...spec, allowedFlags }, flags, positional);
+      if (flags.has('--harnesses') && flags.has('--all-harnesses')) throw conflict('Conflicting harness selectors.', 'Use one harness selector.');
+    } else if (!server && (flags.has('--allow-write') || (spec.name === 'uninstall' && flags.has('--all-harnesses')))) {
+      throw conflict('This option only applies to mcp-hm.', 'Use hm mcp-server --help.');
+    }
+  }
   if (spec.name === 'self-update') assertNoPreviewWithApply(flags);
   if (spec.name === 'bug-report' && flags.has('--scope') && cliScope !== undefined && cliScope !== 'focused' && cliScope !== 'full') {
     throw new CliError('Option `--scope` requires `focused` or `full`.', {

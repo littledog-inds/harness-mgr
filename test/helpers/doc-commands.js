@@ -262,6 +262,8 @@ function checkOperand(spec, operand, flags = new Set()) {
     return;
   }
   if (spec.subactions?.includes(operand)) return;
+  // Local registration is reserved outside the catalog, only for this command.
+  if (spec.name === 'install' && operand === 'mcp-hm') return;
   if (ID_OPERAND_COMMANDS.has(spec.name)) {
     // `hm update <kind>:<id>` (#632): the kind prefix names a utility, language server, or app.
     const kindMatch = spec.name === 'update' ? operand.match(/^(harness|utility|util|lsp|app|desktop):(.+)$/) : null;

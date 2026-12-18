@@ -155,7 +155,7 @@ export function analyzeStartup(parsed) {
   const isReadOnlyCommand =
     (['bug-report', 'troubleshoot-report', 'workspace', 'shell', 'repro'].includes(resolvedCmdName) || isStatuslineReadOnly) &&
     !isMetaHelpOrVersion;
-  const isMcpServerReadOnly = resolvedCmdName === 'mcp-server' && !isMetaHelpOrVersion;
+  const isMcpServerReadOnly = resolvedCmdName === 'mcp-server' && !isMetaHelpOrVersion && !['install', 'uninstall'].includes(positional[0]);
   // `hm dotfiles status` and every `--dry-run` are read-only: no startup migration of legacy config directories.
   const isDotfilesReadOnly =
     resolvedCmdName === 'dotfiles' &&

@@ -25,6 +25,7 @@ import { FIX_TIERS, PRUNABLE_STATE_BLOAT_IDS, isBuiltinSafeAutoRepairAction } fr
 export const FIX_TIER_BY_KIND = Object.freeze({
   // Tier 1: deterministic safe auto-fixes
   'auth-perms': 'safe-auto',
+  'mcp-hm-launcher-stale': 'safe-auto',
   'hook-crlf': 'safe-auto',
   // Tier 1 on Windows (HKCU\Environment\Path); manual-guided on POSIX (getItemFixTier).
   'path-hygiene': 'safe-auto',
@@ -149,6 +150,7 @@ export function getItemFixTier(item, opts) {
   if (NODE_DOCTOR_KINDS.has(item.kind)) {
     return isNodeUpgradeAutoFixable(item) ? FIX_TIERS.CONFIRM_WITH_DIFF : FIX_TIERS.MANUAL_GUIDED;
   }
+  if (item.kind === 'mcp-hm-launcher-stale' && item.fixTier === 'manual-guided') return FIX_TIERS.MANUAL_GUIDED;
   if (item.kind === 'artifact' && isManualArtifactItem(item)) {
     return FIX_TIERS.MANUAL_GUIDED;
   }
@@ -268,6 +270,7 @@ export function isItemAutoFixable(item, opts) {
   switch (item.kind) {
     case 'auth-perms':
       return Boolean(item.path);
+    case 'mcp-hm-launcher-stale':
     case 'hook-crlf':
       return Boolean(item.path);
     case 'path-hygiene':

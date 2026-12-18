@@ -2314,6 +2314,7 @@ export async function cmdLsp(ctx) {
 
 export async function cmdMcpServer(ctx) {
   const { positional, signal, appVersion, debugLog, flags } = ctx;
+  if (['install', 'uninstall', 'verify'].includes(positional?.[0])) return (await import('./mcp-hm.js')).cmdHmServerAction(ctx, positional[0]);
   if (Array.isArray(positional) && positional.length > 0) {
     throw new CliError(`Unexpected positional argument "${cleanSingleLine(positional[0])}" for \`hm mcp-server\`.`, {
       exitCode: 2,

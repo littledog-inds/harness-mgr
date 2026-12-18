@@ -1547,6 +1547,7 @@ async function runInstallCommand(ctx, deps = null) {
   if (!targetId) {
     throwMissingArgumentError(findCommandSpec('install'), 'Missing required item <id>.');
   }
+  if (targetId === 'mcp-hm') return (await import('./mcp-hm.js')).cmdHmRegistration(ctx, 'install');
   const dryRun = isDryRun(ctx);
   if (!dryRun) requireOnlinePackageCommand('install');
   const [

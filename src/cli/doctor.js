@@ -930,7 +930,7 @@ function printEcosystemFindings(diagnostics, output) {
   }
 
   // Expanded diagnostics: broken & Windows-hygiene MCP servers
-  const brokenMcpItems = (diagnostics.items || []).filter((it) => it.kind === 'mcp-broken');
+  const brokenMcpItems = (diagnostics.items || []).filter((it) => it.kind === 'mcp-broken' || it.kind === 'mcp-hm-launcher-stale');
   if (brokenMcpItems.length > 0) {
     issueCount += brokenMcpItems.length;
     console.log(`  ${c.bold(c.red('[MCP]'))}    ${brokenMcpItems.length} broken MCP server(s):`);
