@@ -6,8 +6,7 @@ on:
   issue_comment: # zizmor: ignore[dangerous-triggers] SHA-pinned helper with issues: write only; no PR code runs
     types: [created, edited]
 
-permissions:
-  issues: write
+permissions: {}
 
 concurrency:
   group: issue-hygiene-${{ github.repository }}-${{ github.event.issue.number }}
@@ -16,8 +15,63 @@ concurrency:
 jobs:
   hygiene:
     if: github.event.issue.pull_request == null
+    permissions:
+      issues: write
     uses: littledog-inds/.github/.github/workflows/issue-hygiene-reusable.yml@236fc311fa15b9266bb4808128b590b7fdc03923 # v1.2.2
     with:
       issue_number: ${{ format('{0}', github.event.issue.number) }}
       comment_id: ${{ format('{0}', github.event.comment.id || '') }}
       helper_ref: '236fc311fa15b9266bb4808128b590b7fdc03923'
+
+  # Advisory duplicate-issue linking (#853): BM25 shortlist first, then Jev jev-1.14.0 re-ranking.
+  # Strictly advisory: links likely duplicates in a comment only; never closes issues.
+  duplicate-links:
+    name: Advisory duplicate issue links (Jev)
+    if: github.event_name == 'issues' && github.event.action == 'opened' && github.event.issue.pull_request == null
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      contents: read
+      issues: write
+
+    steps:
+      - name: Checkout trusted duplicate-link scripts from main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+          sparse-checkout: |
+            /package.json
+            scripts/issue-duplicate-link.mjs
+            scripts/lib/jev-entity-align.mjs
+            scripts/lib/bug-filer.mjs
+            /src/
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Node.js 26
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+
+      - name: Re-rank open issues and link likely duplicates (advisory only)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: >-
+          node scripts/issue-duplicate-link.mjs
+          --repo "${GITHUB_REPOSITORY}"
+          --issue "${ISSUE_NUMBER}"
+          --comment
+          --out "${RUNNER_TEMP}/duplicate-links.json"
+
+      - name: Upload duplicate-links.json
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: issue-duplicate-links
+          path: ${{ runner.temp }}/duplicate-links.json
+          if-no-files-found: ignore
+          retention-days: 30

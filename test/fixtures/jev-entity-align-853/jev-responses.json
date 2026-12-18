@@ -1,0 +1,244 @@
+{
+  "catalogTracked": {
+    "model": "jev-1.14.0",
+    "answers": {
+      "candidate_relevance": {
+        "type": "score",
+        "score": 1.92,
+        "confidence": 0.88,
+        "legend": {
+          "0": "Catalog noise",
+          "1": "Borderline fit",
+          "2": "Strong catalog tool"
+        },
+        "probabilities": { "0": 0.01, "1": 0.06, "2": 0.93 }
+      },
+      "is_catalog_noise": {
+        "type": "noul",
+        "noul": 0.04
+      },
+      "pair_1_alignment": {
+        "type": "score",
+        "score": 1.88,
+        "confidence": 0.82,
+        "legend": {
+          "0": "Different tools",
+          "1": "Related but distinct",
+          "2": "Same tracked entity"
+        },
+        "probabilities": { "0": 0.02, "1": 0.08, "2": 0.9 }
+      },
+      "pair_1_same_project": {
+        "type": "noul",
+        "noul": 0.91
+      },
+      "pair_1_same_identity": {
+        "type": "noul",
+        "noul": 0.86
+      },
+      "pair_2_alignment": {
+        "type": "score",
+        "score": 0.08,
+        "confidence": 0.91,
+        "legend": {
+          "0": "Different tools",
+          "1": "Related but distinct",
+          "2": "Same tracked entity"
+        },
+        "probabilities": { "0": 0.93, "1": 0.06, "2": 0.01 }
+      },
+      "pair_2_same_project": {
+        "type": "noul",
+        "noul": 0.02
+      },
+      "pair_2_same_identity": {
+        "type": "noul",
+        "noul": 0.01
+      }
+    },
+    "usage": { "input_tokens": 940, "output_tokens": 28 }
+  },
+  "catalogNoise": {
+    "model": "jev-1.14.0",
+    "answers": {
+      "candidate_relevance": {
+        "type": "score",
+        "score": 0.14,
+        "confidence": 0.85,
+        "legend": {
+          "0": "Catalog noise",
+          "1": "Borderline fit",
+          "2": "Strong catalog tool"
+        },
+        "probabilities": { "0": 0.88, "1": 0.1, "2": 0.02 }
+      },
+      "is_catalog_noise": {
+        "type": "noul",
+        "noul": 0.93
+      },
+      "pair_1_alignment": {
+        "type": "score",
+        "score": 0.1,
+        "confidence": 0.9,
+        "legend": {
+          "0": "Different tools",
+          "1": "Related but distinct",
+          "2": "Same tracked entity"
+        },
+        "probabilities": { "0": 0.92, "1": 0.06, "2": 0.02 }
+      },
+      "pair_1_same_project": {
+        "type": "noul",
+        "noul": 0.03
+      },
+      "pair_1_same_identity": {
+        "type": "noul",
+        "noul": 0.02
+      },
+      "pair_2_alignment": {
+        "type": "score",
+        "score": 0.09,
+        "confidence": 0.9,
+        "legend": {
+          "0": "Different tools",
+          "1": "Related but distinct",
+          "2": "Same tracked entity"
+        },
+        "probabilities": { "0": 0.92, "1": 0.07, "2": 0.01 }
+      },
+      "pair_2_same_project": {
+        "type": "noul",
+        "noul": 0.02
+      },
+      "pair_2_same_identity": {
+        "type": "noul",
+        "noul": 0.02
+      }
+    },
+    "usage": { "input_tokens": 520, "output_tokens": 12 }
+  },
+  "catalogNewDistinct": {
+    "model": "jev-1.14.0",
+    "answers": {
+      "candidate_relevance": {
+        "type": "score",
+        "score": 1.84,
+        "confidence": 0.78,
+        "legend": {
+          "0": "Catalog noise",
+          "1": "Borderline fit",
+          "2": "Strong catalog tool"
+        },
+        "probabilities": { "0": 0.02, "1": 0.12, "2": 0.86 }
+      },
+      "is_catalog_noise": {
+        "type": "noul",
+        "noul": 0.07
+      },
+      "pair_1_alignment": {
+        "type": "score",
+        "score": 0.92,
+        "confidence": 0.61,
+        "legend": {
+          "0": "Different tools",
+          "1": "Related but distinct",
+          "2": "Same tracked entity"
+        },
+        "probabilities": { "0": 0.16, "1": 0.76, "2": 0.08 }
+      },
+      "pair_1_same_project": {
+        "type": "noul",
+        "noul": 0.11
+      },
+      "pair_1_same_identity": {
+        "type": "noul",
+        "noul": 0.09
+      },
+      "pair_2_alignment": {
+        "type": "score",
+        "score": 0.06,
+        "confidence": 0.92,
+        "legend": {
+          "0": "Different tools",
+          "1": "Related but distinct",
+          "2": "Same tracked entity"
+        },
+        "probabilities": { "0": 0.95, "1": 0.04, "2": 0.01 }
+      },
+      "pair_2_same_project": {
+        "type": "noul",
+        "noul": 0.01
+      },
+      "pair_2_same_identity": {
+        "type": "noul",
+        "noul": 0.01
+      }
+    },
+    "usage": { "input_tokens": 890, "output_tokens": 28 }
+  },
+  "catalogBorderlineAmbiguous": {
+    "model": "jev-1.14.0",
+    "answers": {
+      "candidate_relevance": {
+        "type": "score",
+        "score": 1.02,
+        "confidence": 0.45,
+        "legend": {
+          "0": "Catalog noise",
+          "1": "Borderline fit",
+          "2": "Strong catalog tool"
+        },
+        "probabilities": { "0": 0.22, "1": 0.54, "2": 0.24 }
+      },
+      "is_catalog_noise": {
+        "type": "noul",
+        "noul": 0.48
+      }
+    },
+    "usage": { "input_tokens": 510, "output_tokens": 12 }
+  },
+  "issueRerankMixed": {
+    "model": "jev-1.14.0",
+    "answers": {
+      "issue_101_dup_score": {
+        "type": "score",
+        "score": 1.91,
+        "confidence": 0.87,
+        "legend": {
+          "0": "Unrelated issues",
+          "1": "Related topic",
+          "2": "Likely duplicate"
+        },
+        "probabilities": { "0": 0.01, "1": 0.07, "2": 0.92 }
+      },
+      "issue_101_same_root_cause": {
+        "type": "noul",
+        "noul": 0.94
+      },
+      "issue_101_same_component": {
+        "type": "noul",
+        "noul": 0.96
+      },
+      "issue_102_dup_score": {
+        "type": "score",
+        "score": 0.88,
+        "confidence": 0.64,
+        "legend": {
+          "0": "Unrelated issues",
+          "1": "Related topic",
+          "2": "Likely duplicate"
+        },
+        "probabilities": { "0": 0.18, "1": 0.76, "2": 0.06 }
+      },
+      "issue_102_same_root_cause": {
+        "type": "noul",
+        "noul": 0.12
+      },
+      "issue_102_same_component": {
+        "type": "noul",
+        "noul": 0.84
+      }
+    },
+    "usage": { "input_tokens": 1280, "output_tokens": 36 }
+  }
+}

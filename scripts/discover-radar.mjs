@@ -4,7 +4,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { writeFileAtomic } from '../src/fs-safe.js';
 import { validateRegistryPayload, parseSafeSkillRepo, MAX_REGISTRY_BYTES } from '../src/registry.js';
+import { alignCatalogCandidates, TYPESAFE_API_KEY_ENV } from './lib/jev-entity-align.mjs';
 import {
   BUILTIN_FEED_IDS,
   MAX_FEED_BYTES,
@@ -540,11 +542,45 @@ export function scoreAndFilterCandidates(rawCandidates, existingReposSet, opts =
 }
 
 /**
- * Format sanitized, escaped Markdown for a PR review summary.
+ * Run advisory deterministic + Jev entity alignment on discovered candidates against
+ * `catalog/registry.json`. Never mutates caller inputs and never drops candidates or catalog entries.
  */
-export function formatCandidatesMarkdown(candidates, archivedEntries = []) {
+export async function alignDiscoveredCandidates(candidates, registry, opts = {}) {
+  const safeCandidates = Array.isArray(candidates) ? candidates : [];
+  const report = await alignCatalogCandidates(safeCandidates, registry, opts);
+  const alignedCandidates = safeCandidates.map((cand, idx) => ({
+    ...cand,
+    alignment: report.results[idx] || null,
+  }));
+  return { alignedCandidates, report };
+}
+
+function formatAlignmentBadge(alignment) {
+  if (!isPlainObject(alignment)) return '—';
+  const cls = String(alignment.classification || 'borderline');
+  const src =
+    alignment.source === 'deterministic_fail_open'
+      ? `fail-open: ${alignment.jev?.reason || 'unavailable'}`
+      : String(alignment.source || 'deterministic');
+  const hasMatched = typeof alignment.matchedEntryId === 'string' && Boolean(alignment.matchedEntryId);
+  if (cls === 'already_tracked' && hasMatched) {
+    return escapeMarkdownText(`${cls} -> ${alignment.matchedEntryId} (${src})`, 96);
+  }
+  if (cls === 'borderline' && hasMatched) {
+    return escapeMarkdownText(`${cls} (near ${alignment.matchedEntryId}; ${src})`, 96);
+  }
+  return escapeMarkdownText(`${cls} (${src})`, 96);
+}
+
+/**
+ * Format sanitized, escaped Markdown for a PR review summary.
+ * Backwards-compatible when called without `alignmentReport` or candidate `alignment` annotations.
+ */
+export function formatCandidatesMarkdown(candidates, archivedEntries = [], alignmentReport = null) {
   const safeCandidates = Array.isArray(candidates) ? candidates : [];
   const safeArchived = Array.isArray(archivedEntries) ? archivedEntries : [];
+  const hasAlignment =
+    isPlainObject(alignmentReport) || safeCandidates.some((c) => isPlainObject(c) && isPlainObject(c.alignment));
   const lines = [];
 
   lines.push('### New Candidates to Review');
@@ -553,9 +589,15 @@ export function formatCandidatesMarkdown(candidates, archivedEntries = []) {
   if (safeCandidates.length === 0) {
     lines.push('_No new candidates met the discovery threshold this run._');
   } else {
-    lines.push('| Category | Repo | Stars | Updated | Description | Source |');
-    lines.push('| --- | --- | ---: | --- | --- | --- |');
-    for (const c of safeCandidates) {
+    if (hasAlignment) {
+      lines.push('| Category | Repo | Stars | Updated | Description | Source | Advisory Alignment |');
+      lines.push('| --- | --- | ---: | --- | --- | --- | --- |');
+    } else {
+      lines.push('| Category | Repo | Stars | Updated | Description | Source |');
+      lines.push('| --- | --- | ---: | --- | --- | --- |');
+    }
+    for (let i = 0; i < safeCandidates.length; i++) {
+      const c = safeCandidates[i];
       if (!isPlainObject(c)) continue;
       const category = escapeMarkdownText(String(c.category || 'utilities'), 32);
       const parsedRepo = parseSafeSkillRepo(c.githubRepo);
@@ -566,7 +608,28 @@ export function formatCandidatesMarkdown(candidates, archivedEntries = []) {
       const updated = normalizeIsoDate(c.pushedAt) || '—';
       const desc = escapeMarkdownText(String(c.description || ''), 140) || '—';
       const source = escapeMarkdownText(String(c.source || 'github-search'), 48) || 'github-search';
-      lines.push(`| ${category} | ${repoCell} | ${starsCell} | ${updated} | ${desc} | ${source} |`);
+      if (hasAlignment) {
+        const alignment = isPlainObject(c.alignment)
+          ? c.alignment
+          : Array.isArray(alignmentReport?.results)
+            ? alignmentReport.results[i]
+            : null;
+        lines.push(
+          `| ${category} | ${repoCell} | ${starsCell} | ${updated} | ${desc} | ${source} | ${formatAlignmentBadge(alignment)} |`
+        );
+      } else {
+        lines.push(`| ${category} | ${repoCell} | ${starsCell} | ${updated} | ${desc} | ${source} |`);
+      }
+    }
+    if (isPlainObject(alignmentReport?.totals)) {
+      const t = alignmentReport.totals;
+      lines.push('');
+      lines.push(
+        `_Advisory entity alignment (report only; never drops entries): ` +
+          `${t.deterministicResolved ?? 0} deterministic, ${t.borderlineSentToJev ?? 0} borderline sent to Jev ` +
+          `(${t.jevSucceeded ?? 0} ok, ${t.jevFailedOpen ?? 0} fail-open), ` +
+          `tracked=${t.alreadyTracked ?? 0}, new=${t.newCandidate ?? 0}, noise=${t.noise ?? 0}, borderline=${t.borderline ?? 0}._`
+      );
     }
   }
 
@@ -755,9 +818,9 @@ function getAllowedOutputRoots() {
   return roots;
 }
 
-export function resolveSafeSummaryPath(rawPath, extraProtectedPaths = []) {
+export function resolveSafeSummaryPath(rawPath, extraProtectedPaths = [], flagName = '--pr-summary') {
   if (typeof rawPath !== 'string' || !rawPath.trim() || CTRL_CHAR_RE.test(rawPath)) {
-    throw new Error('Invalid --pr-summary path');
+    throw new Error(`Invalid ${flagName} path`);
   }
   const absTarget = path.resolve(rawPath.trim());
   const parentDir = path.dirname(absTarget);
@@ -770,24 +833,24 @@ export function resolveSafeSummaryPath(rawPath, extraProtectedPaths = []) {
     fileName.includes('\\') ||
     fileName.includes('..')
   ) {
-    throw new Error(`Invalid --pr-summary filename: ${rawPath}`);
+    throw new Error(`Invalid ${flagName} filename: ${rawPath}`);
   }
 
   let realParent;
   try {
     const parentStat = fs.lstatSync(parentDir);
     if (!parentStat.isDirectory() && !parentStat.isSymbolicLink()) {
-      throw new Error(`--pr-summary parent is not a directory: ${parentDir}`);
+      throw new Error(`${flagName} parent is not a directory: ${parentDir}`);
     }
     realParent = fs.realpathSync.native(parentDir);
   } catch (err) {
-    throw new Error(`--pr-summary parent directory does not exist or is inaccessible: ${err.message}`);
+    throw new Error(`${flagName} parent directory does not exist or is inaccessible: ${err.message}`);
   }
 
   const allowedRoots = getAllowedOutputRoots();
   const safePath = path.join(realParent, fileName);
   if (!allowedRoots.some((root) => isInsideDir(safePath, root))) {
-    throw new Error(`--pr-summary path must resolve inside the repository or temp directory: ${rawPath}`);
+    throw new Error(`${flagName} path must resolve inside the repository or temp directory: ${rawPath}`);
   }
   const caseInsensitivePlatform = process.platform === 'win32' || process.platform === 'darwin';
   const normSafe = caseInsensitivePlatform ? safePath.toLowerCase() : safePath;
@@ -795,7 +858,7 @@ export function resolveSafeSummaryPath(rawPath, extraProtectedPaths = []) {
   try {
     existingSafeStat = fs.lstatSync(safePath);
     if (existingSafeStat.isSymbolicLink() || existingSafeStat.isDirectory()) {
-      throw new Error(`Refusing to overwrite symlink or directory at --pr-summary: ${rawPath}`);
+      throw new Error(`Refusing to overwrite symlink or directory at ${flagName}: ${rawPath}`);
     }
   } catch (err) {
     if (err?.code !== 'ENOENT') throw err;
@@ -811,13 +874,13 @@ export function resolveSafeSummaryPath(rawPath, extraProtectedPaths = []) {
     }
     const normProtected = caseInsensitivePlatform ? realProtected.toLowerCase() : realProtected;
     if (normSafe === normProtected) {
-      throw new Error(`Refusing to overwrite radar input file with --pr-summary: ${rawPath}`);
+      throw new Error(`Refusing to overwrite radar input file with ${flagName}: ${rawPath}`);
     }
     if (existingSafeStat) {
       try {
         const protStat = fs.lstatSync(realProtected);
         if (protStat.dev === existingSafeStat.dev && protStat.ino === existingSafeStat.ino && protStat.ino !== 0) {
-          throw new Error(`Refusing to overwrite radar input file with --pr-summary: ${rawPath}`);
+          throw new Error(`Refusing to overwrite radar input file with ${flagName}: ${rawPath}`);
         }
       } catch (err) {
         if (err?.code !== 'ENOENT') throw err;
@@ -1268,6 +1331,8 @@ function parseCliArgs(argv) {
     feedIds: null,
     feedsDir: null,
     prSummaryPath: null,
+    alignReportPath: null,
+    noJev: false,
     dryRun: false,
     showHelp: false,
   };
@@ -1292,6 +1357,10 @@ function parseCliArgs(argv) {
     }
     if (tok === '--validate-feeds') {
       parsed.validateFeeds = true;
+      continue;
+    }
+    if (tok === '--no-jev') {
+      parsed.noJev = true;
       continue;
     }
     if (tok === '--dry-run') {
@@ -1332,6 +1401,20 @@ function parseCliArgs(argv) {
       const val = tok.slice('--pr-summary='.length);
       if (!val) throw new Error('Missing file path for --pr-summary=');
       parsed.prSummaryPath = val;
+      continue;
+    }
+    if (tok === '--align-report') {
+      const next = argv[i + 1];
+      if (!next || next.startsWith('-')) {
+        throw new Error('Missing file path for --align-report');
+      }
+      parsed.alignReportPath = argv[++i];
+      continue;
+    }
+    if (tok.startsWith('--align-report=')) {
+      const val = tok.slice('--align-report='.length);
+      if (!val) throw new Error('Missing file path for --align-report=');
+      parsed.alignReportPath = val;
       continue;
     }
     throw new Error(`Unknown argument: ${JSON.stringify(tok)}`);
@@ -1376,6 +1459,8 @@ Options:
   --feeds <ids>           Comma-separated built-in feed IDs (${BUILTIN_FEED_IDS.join(', ')})
   --feeds-dir <path>      Override feeds output/validation directory (must stay in repo or temp dir)
   --pr-summary <path>     Write sanitized Markdown review summary to <path>
+  --align-report <path>   Write advisory entity-alignment JSON telemetry to <path> (atomic 0600)
+  --no-jev                Run deterministic URL/name/BM25 alignment only (skip Jev API calls)
   --dry-run               Preview changes without writing files
   -h, --help              Show this help message
 `);
@@ -1403,7 +1488,14 @@ Options:
     ? BUILTIN_FEED_IDS.map((id) => path.join(resolvedFeedsDir, `${id}.json`))
     : [];
   const safeSummaryPath = opts.prSummaryPath ? resolveSafeSummaryPath(opts.prSummaryPath, protectedFeedPaths) : null;
+  const safeAlignReportPath = opts.alignReportPath
+    ? resolveSafeSummaryPath(opts.alignReportPath, safeSummaryPath ? [...protectedFeedPaths, safeSummaryPath] : protectedFeedPaths, '--align-report')
+    : null;
   const token = typeof process.env.GITHUB_TOKEN === 'string' ? process.env.GITHUB_TOKEN.trim() : '';
+  const typesafeApiKey =
+    !opts.noJev && typeof process.env[TYPESAFE_API_KEY_ENV] === 'string'
+      ? process.env[TYPESAFE_API_KEY_ENV].trim()
+      : '';
   const snapshotDate = new Date().toISOString().slice(0, 10);
   const snapshotMs = parseIsoDateUtcMs(snapshotDate);
 
@@ -1550,6 +1642,7 @@ Options:
   }
 
   let candidates = [];
+  let alignmentReport = null;
   if (opts.discoverCandidates) {
     const existingReposSet = new Set();
     for (const cat of REGISTRY_CATEGORIES) {
@@ -1562,12 +1655,21 @@ Options:
 
     const mcpCandidates = await discoverFromMcpRegistry(repoFetcher, existingReposSet);
     const ghCandidates = await discoverFromGitHubSearch(token, snapshotDate);
-    candidates = scoreAndFilterCandidates([...mcpCandidates, ...ghCandidates], existingReposSet, {
+    const rawFiltered = scoreAndFilterCandidates([...mcpCandidates, ...ghCandidates], existingReposSet, {
       now: snapshotMs ?? Date.now(),
     });
+    const aligned = await alignDiscoveredCandidates(rawFiltered, registry, {
+      apiKey: typesafeApiKey,
+      redactOpts: { secrets: [token, typesafeApiKey].filter(Boolean) },
+    });
+    candidates = aligned.alignedCandidates;
+    alignmentReport = aligned.report;
+    const t = alignmentReport.totals;
     console.log(
       `[radar] Discovered ${candidates.length} candidate(s) ` +
-        `(mcp-registry raw=${mcpCandidates.length}, github-search raw=${ghCandidates.length}).`
+        `(mcp-registry raw=${mcpCandidates.length}, github-search raw=${ghCandidates.length}; ` +
+        `alignment: deterministic=${t.deterministicResolved}, borderline=${t.borderlineSentToJev}, ` +
+        `jev_ok=${t.jevSucceeded}, fail_open=${t.jevFailedOpen}).`
     );
   }
 
@@ -1637,15 +1739,20 @@ Options:
     console.log(`[radar] Validated ${valRes.validCount} feed snapshot(s) in ${feedsDir}.`);
   }
 
+  if (safeAlignReportPath && alignmentReport && !opts.dryRun) {
+    writeFileAtomic(safeAlignReportPath, `${JSON.stringify(alignmentReport, null, 2)}\n`, { mode: 0o600 });
+    console.log(`[radar] Wrote advisory alignment report to ${safeAlignReportPath}.`);
+  }
+
   if (safeSummaryPath || (opts.dryRun && (opts.discoverCandidates || opts.refreshFeeds))) {
     const parts = [];
     if (opts.discoverCandidates || archivedEntries.length > 0) {
-      parts.push(formatCandidatesMarkdown(candidates, archivedEntries).trimEnd());
+      parts.push(formatCandidatesMarkdown(candidates, archivedEntries, alignmentReport).trimEnd());
     }
     if (opts.refreshFeeds && feedResults.length > 0) {
       parts.push(formatFeedsSummaryMarkdown(feedResults).trimEnd());
     }
-    const markdown = parts.length > 0 ? `${parts.join('\n\n')}\n` : formatCandidatesMarkdown(candidates, archivedEntries);
+    const markdown = parts.length > 0 ? `${parts.join('\n\n')}\n` : formatCandidatesMarkdown(candidates, archivedEntries, alignmentReport);
     if (opts.dryRun) {
       console.log('\n--- PR Summary Preview ---\n' + markdown);
     } else if (safeSummaryPath) {
