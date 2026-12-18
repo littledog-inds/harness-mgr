@@ -174,12 +174,6 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | `runCommandAsync` | Spawns the resolved gh executable with shell: false, a scrubbed handoff environment (GitHub tokens dropped unless allowed), a timeout, and an abort signal. |
 | `submitBugReportViaGh` | Submits a secret-redacted bug report to GitHub via gh issue create with shell: false and body piped over stdin. |
 
-### [`src/cli/install-verify.js`](../src/cli/install-verify.js)
-
-| Symbol | Boundary |
-| --- | --- |
-| `probeInstalledVersion` | Runs the newly installed binary with a version flag through captureSubprocess with shell: false. |
-
 ### [`src/cli/launch.js`](../src/cli/launch.js)
 
 | Symbol | Boundary |
@@ -305,6 +299,12 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | --- | --- |
 | `probeLspBinaryAsync` | Asynchronously runs a detected language server binary with a version flag and a timeout. |
 | `probeLspBinarySync` | Runs a detected language server binary with a version flag and a timeout. |
+
+### [`src/install-verify.js`](../src/install-verify.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `probeInstalledVersion` | Runs the newly installed binary with a version flag through captureSubprocess with shell: false. |
 
 ### [`src/linux-packages.js`](../src/linux-packages.js)
 
