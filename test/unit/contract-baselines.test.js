@@ -8,12 +8,12 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { CLI_JSON_OUTPUT_SCHEMAS, validateValueAgainstJsonSchema } from '../src/cli-json-schemas.js';
-import { validateCliJsonPayload } from '../src/json-contracts.js';
-import { MCP_TOOL_OUTPUT_SCHEMAS } from '../src/mcp-server-tools.js';
-import { cmdWsl } from '../src/cli/status.js';
-import { classifyChangedFiles } from '../scripts/ci-changes.mjs';
-import { runDocsCheckCli } from '../scripts/docs-check.mjs';
+import { CLI_JSON_OUTPUT_SCHEMAS, validateValueAgainstJsonSchema } from '../../src/cli-json-schemas.js';
+import { validateCliJsonPayload } from '../../src/json-contracts.js';
+import { MCP_TOOL_OUTPUT_SCHEMAS } from '../../src/mcp-server-tools.js';
+import { cmdWsl } from '../../src/cli/status.js';
+import { classifyChangedFiles } from '../../scripts/ci-changes.mjs';
+import { runDocsCheckCli } from '../../scripts/docs-check.mjs';
 import {
   SNAPSHOT_SCHEMA_VERSION,
   buildContractSnapshot,
@@ -31,11 +31,10 @@ import {
   resolveExportTypesTarget,
   stripSchemaProse,
   stringifyCanonicalJson,
-} from '../scripts/lib/contract-baselines.mjs';
-import { rmTemp } from './helpers/rm-temp.js';
+} from '../../scripts/lib/contract-baselines.mjs';
+import { REPO_ROOT, HM_BIN } from '../helpers/cli-runner.js';
+import { rmTemp } from '../helpers/rm-temp.js';
 
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const HM_BIN = path.join(REPO_ROOT, 'bin', 'hm.js');
 const CHECK_SCRIPT = path.join(REPO_ROOT, 'scripts', 'check-contracts.mjs');
 const BASELINES_DIR = path.join(REPO_ROOT, 'scripts', 'contracts');
 const FROZEN_V2_15_0_PATH = path.join(BASELINES_DIR, 'v2.15.0.json');
