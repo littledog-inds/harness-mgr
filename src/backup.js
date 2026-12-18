@@ -2,6 +2,7 @@
 // Uses Node stdlib only (node:fs, node:crypto, node:zlib, node:path, node:os).
 
 import fs from 'node:fs';
+import { PATH_HYGIENE_TRIGGER, refusePathFileRestore } from './backup-path-hygiene.js';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -4637,13 +4638,13 @@ function restoreBackupSnapshotUnlocked(dirs, rawId, opts = {}) {
   if (!got.ok) return got;
 
   const { snapshot } = got;
+  if (snapshot.trigger === PATH_HYGIENE_TRIGGER) return refusePathFileRestore();
   const dryRun = Boolean(opts.dryRun);
-  const targetPath = opts.targetPath !== undefined && opts.targetPath !== null ? opts.targetPath : undefined;
+  const targetPath = opts.targetPath ?? undefined;
   const allowedRoots = getAllowedBackupRoots(opts);
   const restoreRoots = getRestoreRoots(allowedRoots);
   const linkEntries = new Map();
   const managedCopyAllowMap = buildManagedCopyReplacementMap(opts, exactFsKey);
-
   const allowLegacyRemap = snapshot.exactPaths !== true;
   const snapshotEntryKeys = new Set((snapshot.entries || []).map((e) => exactFsKey(e.path)));
   const rawMatchRes = matchSnapshotEntries(snapshot.entries || [], targetPath, id, opts, snapshotEntryKeys, allowLegacyRemap);
@@ -4871,9 +4872,7 @@ export function restoreBackupSnapshot(id, opts = {}) {
 
 async function restoreBackupSnapshotUnlockedAsync(dirs, rawId, opts = {}) {
   const signal = opts?.signal || null;
-  if (signal?.aborted) {
-    return { ok: false, code: 'EABORTED', error: 'Backup restore cancelled' };
-  }
+  if (signal?.aborted) return { ok: false, code: 'EABORTED', error: 'Backup restore cancelled' };
   const resolved = await resolveRefInStoreAsync(dirs, rawId, loadAllSnapshotsDetailedAsync, { ...opts, signal });
   if (!resolved.ok) return resolved;
   const id = resolved.id;
@@ -4884,13 +4883,13 @@ async function restoreBackupSnapshotUnlockedAsync(dirs, rawId, opts = {}) {
   if (!got.ok) return got;
 
   const { snapshot } = got;
+  if (snapshot.trigger === PATH_HYGIENE_TRIGGER) return refusePathFileRestore();
   const dryRun = Boolean(opts.dryRun);
-  const targetPath = opts.targetPath !== undefined && opts.targetPath !== null ? opts.targetPath : undefined;
+  const targetPath = opts.targetPath ?? undefined;
   const allowedRoots = getAllowedBackupRoots(opts);
   const restoreRoots = getRestoreRoots(allowedRoots);
   const linkEntries = new Map();
   const managedCopyAllowMap = buildManagedCopyReplacementMap(opts, exactFsKey);
-
   const allowLegacyRemap = snapshot.exactPaths !== true;
   const snapshotEntryKeys = new Set((snapshot.entries || []).map((e) => exactFsKey(e.path)));
   const rawMatchRes = matchSnapshotEntries(snapshot.entries || [], targetPath, id, opts, snapshotEntryKeys, allowLegacyRemap);

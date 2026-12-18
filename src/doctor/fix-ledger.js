@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import path from 'node:path';
-import { appendActivity } from '../activity-log.js';
+import { appendActivity, rollbackMetadata } from '../activity-log.js';
 import { getAppVersion } from '../app-version.js';
 import { resolveDoctorSubruleId } from '../doctor-guidance.js';
 import { isProtectedBackupAuthPath } from '../backup-path-rules.js';
@@ -360,6 +360,7 @@ export function buildDoctorFixLedgerEntry(plan, result, opts = {}) {
     fixAction,
     ...(targetPath ? { targetPath } : {}),
     ...(backupId ? { backupId } : {}),
+    ...rollbackMetadata(result),
     ...(beforeSha256 ? { beforeSha256 } : {}),
     ...(afterSha256 ? { afterSha256 } : {}),
     ...(hmVersion ? { hmVersion } : {}),
@@ -434,6 +435,7 @@ export function projectDoctorFixOutcomeRecord(r, getItemFixTier) {
     ...(r.targetPath ? { targetPath: r.targetPath } : {}),
     ...(r.message ? { message: r.message } : {}),
     ...(r.backupId ? { backupId: r.backupId } : {}),
+    ...rollbackMetadata(r),
     ...(r.ruleId ? { ruleId: r.ruleId, ruleVersion: r.ruleVersion ?? null, fixAction: r.fixAction ?? null } : {}),
     ...(r.beforeSha256 ? { beforeSha256: r.beforeSha256 } : {}),
     ...(r.afterSha256 ? { afterSha256: r.afterSha256 } : {}),

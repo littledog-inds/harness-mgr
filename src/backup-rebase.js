@@ -4,6 +4,7 @@
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { PATH_HYGIENE_TRIGGER, refusePathFileRestore } from './backup-path-hygiene.js';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
@@ -737,6 +738,7 @@ function writeSingleRebasedEntry(item, preState, snapshot, blobsDirs, envInfo, a
 /** @param {any} dirs @param {any} resolved @param {Record<string, any>} opts */
 function executeRebasedRestoreUnlocked(dirs, resolved, opts) {
   const { snapshot, blobsDirs, machineId } = resolved;
+  if (snapshot.trigger === PATH_HYGIENE_TRIGGER) return refusePathFileRestore();
   const allowRedacted = Boolean(opts.allowRedacted);
   const dryRun = Boolean(opts.dryRun);
   const envInfo = buildTargetRebaseEnv(opts);
@@ -802,6 +804,7 @@ function executeRebasedRestoreUnlocked(dirs, resolved, opts) {
 /** @param {any} dirs @param {any} resolved @param {Record<string, any>} opts */
 async function executeRebasedRestoreUnlockedAsync(dirs, resolved, opts) {
   const { snapshot, blobsDirs, machineId } = resolved;
+  if (snapshot.trigger === PATH_HYGIENE_TRIGGER) return refusePathFileRestore();
   const allowRedacted = Boolean(opts.allowRedacted);
   const dryRun = Boolean(opts.dryRun);
   const signal = opts.signal || null;

@@ -500,7 +500,7 @@ Single-pass scrubbing of credentials, PEM private keys, JWTs, URLs, auth headers
 | Symbol | Boundary |
 | --- | --- |
 | `redactActivityText` | Redacts secrets, bearer tokens, API keys, URL credentials, environment assignments, and credential-file paths from every activity-log field before it is persisted or displayed. |
-| `sanitizeActivityEntry` | Allow-lists the activity-log schema and redacts summary, targets, error, command, and Doctor fix ledger fields (ruleId, ruleVersion, fixAction, targetPath, backupId, beforeSha256, afterSha256, hmVersion, verificationStatus, verificationDetail) so no unvetted key or raw secret is written to or rendered from activity.jsonl. |
+| `sanitizeActivityEntry` | Allow-lists the activity-log schema and redacts summary, targets, error, command, and Doctor fix ledger fields (ruleId, ruleVersion, fixAction, targetPath, backupId, manualRollbackOnly, restoreScope, valueKind, beforeSha256, afterSha256, hmVersion, verificationStatus, verificationDetail) so no unvetted key or raw secret is written to or rendered from activity.jsonl. |
 
 ### [`src/backup-crypto.js`](../src/backup-crypto.js)
 
@@ -899,6 +899,12 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | Symbol | Boundary |
 | --- | --- |
 | `pruneHarnessCacheSafe` | Deletes entries only inside verified non-symlink harness cache subdirectories under HOME or LOCALAPPDATA, preserving recent files when `minAgeMs` is set. |
+
+### [`src/cli/backup-path-hygiene.js`](../src/cli/backup-path-hygiene.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `runPathHygieneRestore` | Restores only the current Windows User PATH from a hash-checked Doctor receipt after confirmation and raw value and kind checks. |
 
 ### [`src/cli/bug-report.js`](../src/cli/bug-report.js)
 

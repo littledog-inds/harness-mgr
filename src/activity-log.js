@@ -141,6 +141,15 @@ function sanitizeActivityTargetPath(raw, homeDir = undefined) {
   return redacted;
 }
 
+// Never project the raw before/after PATH or removed entries.
+export function rollbackMetadata(result) {
+  return {
+    ...(result?.manualRollbackOnly === true ? { manualRollbackOnly: true } : {}),
+    ...(result?.restoreScope === 'receipt-only' ? { restoreScope: 'receipt-only' } : {}),
+    ...(['String', 'ExpandString'].includes(result?.valueKind) ? { valueKind: result.valueKind } : {}),
+  };
+}
+
 /**
  * Normalize an arbitrary record into the strict activity-log schema (unknown keys are dropped).
  *
@@ -148,7 +157,7 @@ function sanitizeActivityTargetPath(raw, homeDir = undefined) {
  * @param {{ now?: number, homeDir?: string }} [opts]
  * @returns {import('./types.js').ActivityEntry | null}
  * @feature secret-redaction
- * @boundary Allow-lists the activity-log schema and redacts summary, targets, error, command, and Doctor fix ledger fields (ruleId, ruleVersion, fixAction, targetPath, backupId, beforeSha256, afterSha256, hmVersion, verificationStatus, verificationDetail) so no unvetted key or raw secret is written to or rendered from activity.jsonl.
+ * @boundary Allow-lists the activity-log schema and redacts summary, targets, error, command, and Doctor fix ledger fields (ruleId, ruleVersion, fixAction, targetPath, backupId, manualRollbackOnly, restoreScope, valueKind, beforeSha256, afterSha256, hmVersion, verificationStatus, verificationDetail) so no unvetted key or raw secret is written to or rendered from activity.jsonl.
  */
 export function sanitizeActivityEntry(raw, opts = {}) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
@@ -197,6 +206,7 @@ export function sanitizeActivityEntry(raw, opts = {}) {
     ...(fixAction ? { fixAction } : {}),
     ...(targetPath ? { targetPath } : {}),
     ...(backupId ? { backupId } : {}),
+    ...rollbackMetadata(src),
     ...(beforeSha256 ? { beforeSha256 } : {}),
     ...(afterSha256 ? { afterSha256 } : {}),
     ...(hmVersion ? { hmVersion } : {}),

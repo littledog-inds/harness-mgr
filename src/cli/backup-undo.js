@@ -1,6 +1,8 @@
 // CLI handlers for `hm undo` (alias for `hm backup rollback`), `hm backup pin`, and `hm backup unpin` (#645).
 
 import fs from 'node:fs';
+import { PATH_HYGIENE_TRIGGER, refusePathFileRestore } from '../backup-path-hygiene.js';
+import { runPathHygieneRestore } from './backup-path-hygiene.js';
 import path from 'node:path';
 import { IS_WIN } from '../platform.js';
 import { asciiVerbatim, c, cErr } from '../ansi.js';
@@ -553,6 +555,10 @@ export async function runBackupRollback(ctx, opts) {
   }
 
   const { snapshot: snap, matchedPaths } = found;
+  if (snap.trigger === PATH_HYGIENE_TRIGGER) {
+    if (targetPath || harness || projectCwd) return opts.reportError(ctx, refusePathFileRestore());
+    return runPathHygieneRestore(ctx, snap, legacyStore);
+  }
   const previewDotfilesState = readDotfilesUndoPreviewState(snap);
   const { allowedManagedCopyReplacements } = previewDotfilesState;
   const restoreScope = {
