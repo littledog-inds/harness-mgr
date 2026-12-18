@@ -22,6 +22,7 @@ const VOLATILE_STATE_KEYS = new Set([
   'spinIdx',
   'inspectorScroll',
   'statusMessage',
+  'navigationStatus',
   'modal',
   'toast',
   'detailPopup',

@@ -131,6 +131,19 @@ test('#1214 Discover NEW is useful at 25%, hidden above it, and follows the filt
   }
 });
 
+test('#1214 Discover keeps the tool name and feed reason visible at the three-pane boundary', () => {
+  const name = 'abcdefghijklmnopqr';
+  const discoverCatalog = [{ ...tool(0), name, discoverTier: 'essential', isNew: true }];
+  for (const [filter, reason] of [['essential', '[essential]'], ['for-you', '[gap: essential tool]']]) {
+    const state = fixture(1, { discoverCatalog, tabFilter: { discover: filter } });
+    const hits = {};
+    const lines = stripAnsi(renderFrame(state, 128, 32, hits)).split('\n');
+    const row = lines[hits.rows[0].row - 1].slice(0, hits.inspectorBounds.startCol - 1);
+    assert.ok(row.includes(name) && row.includes(reason), row);
+    assert.doesNotMatch(row, /\bNEW\b/);
+  }
+});
+
 test('#1214 selection follows sort, filters and clamping and yields to notices and progress', () => {
   const state = fixture(0, { utilities: [uv, { ...uv, name: 'fd', id: 'fd', updateStatus: 'up-to-date' }],
     tabSort: { installed: 'name' }, selected: [0, 0, 0, 0] });

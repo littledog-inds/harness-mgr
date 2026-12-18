@@ -800,8 +800,10 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
     const typeW = showType ? 6 : 0;
     const stW = 11;
     const remaining = innerW - 3 - cbW - typeW - stW;
-    const starW = remaining >= MIN_WIDTH.name + 10 ? 9 : 0;
-    const viaW = remaining - starW >= MIN_WIDTH.name + 9 ? 8 : 0;
+    // Keep a feed reason such as " [gap: secret scanner]" before optional columns.
+    const minNameW = MIN_WIDTH.name + (isFeedLens ? 22 : 0);
+    const starW = remaining >= minNameW + 10 ? 9 : 0;
+    const viaW = remaining - starW >= minNameW + 9 ? 8 : 0;
     const nameW = remaining - starW - viaW;
     const showNew = showDiscoverNew(list);
 
