@@ -1092,8 +1092,16 @@ test('#207 Round 1 (M17, M18, H1, H2, M9): registry cache re-keying, updater O_N
   assert.ok(shSrc.includes('"$dir" -ef "$INSTALL_DIR"'), 'install.sh must check physical inode identity (-ef) before deleting legacy dir');
   assert.ok(shSrc.includes('paths_overlap "$dir_real" "$inst_real"'), 'install.sh must check canonical physical overlap before deleting legacy dir');
 
-  const updaterSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'updater.js'), 'utf8');
-  assert.ok(updaterSrc.includes('O_NONBLOCK') && updaterSrc.includes('legacyFishPath'), 'src/updater.js must open legacy fish profile with O_NONBLOCK');
+  const updaterDir = path.join(REPO_ROOT, 'src', 'updater');
+  const updaterSrc = [
+    fs.readFileSync(path.join(REPO_ROOT, 'src', 'updater.js'), 'utf8'),
+    ...fs
+      .readdirSync(updaterDir)
+      .filter((name) => name.endsWith('.js'))
+      .sort()
+      .map((name) => fs.readFileSync(path.join(updaterDir, name), 'utf8')),
+  ].join('\n');
+  assert.ok(updaterSrc.includes('O_NONBLOCK') && updaterSrc.includes('legacyFishPath'), 'src/updater/ must open legacy fish profile with O_NONBLOCK');
 });
 
 test('#207 Round 2 (H1, H2, H3): mixed-generation snapshot preserves distinct targets, exclusive .store.lock reclaim, and ELOCKED guard prevents competing store', () => {
