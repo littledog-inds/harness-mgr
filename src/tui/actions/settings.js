@@ -462,6 +462,14 @@ export function createSettingsActions(ctx) {
   /** Preferences session whose reset was blocked by a failed backup; only it can override. */
   let resetBlockedFor = null;
 
+  function reloadSettingsSnapshot() {
+    const reloaded = loadConfig();
+    state.settingsModal.configSnapshot = reloaded;
+    state.settingsModal.sessionOverrides = { ...state.sessionUiOverrides };
+    state.config = { ...state.config, keybindings: reloaded.keybindings };
+    return reloaded;
+  }
+
   function getSettingsCallbacks() {
     let lastSaveFailed = false;
     /** @type {{ level: string, text: string } | null} */
@@ -496,9 +504,7 @@ export function createSettingsActions(ctx) {
         if (!res?.ok) {
           lastSaveFailed = true;
           if (state.settingsModal) {
-            const reloaded = loadConfig();
-            state.settingsModal.configSnapshot = reloaded;
-            state.settingsModal.sessionOverrides = { ...state.sessionUiOverrides };
+            const reloaded = reloadSettingsSnapshot();
             applyNoColorMode?.(reloaded.noColor === true);
             applyOscProgressMode?.(reloaded.oscProgress !== false);
             applyNetworkTimeoutConfig?.(reloaded.networkTimeout ?? null);
@@ -641,8 +647,7 @@ export function createSettingsActions(ctx) {
             resetBlockedFor = resetSession;
             lastSaveFailed = true;
             if (state.settingsModal) {
-              state.settingsModal.configSnapshot = loadConfig();
-              state.settingsModal.sessionOverrides = { ...state.sessionUiOverrides };
+              reloadSettingsSnapshot();
             }
             setNotice('warn', 'Backup failed; settings were not reset. Reset again to proceed without a backup.');
             render();
@@ -654,9 +659,7 @@ export function createSettingsActions(ctx) {
           if (!res?.ok) {
             lastSaveFailed = true;
             if (state.settingsModal) {
-              const reloaded = loadConfig();
-              state.settingsModal.configSnapshot = reloaded;
-              state.settingsModal.sessionOverrides = { ...state.sessionUiOverrides };
+              const reloaded = reloadSettingsSnapshot();
               applyNoColorMode?.(reloaded.noColor === true);
               applyOscProgressMode?.(reloaded.oscProgress !== false);
               applyNetworkTimeoutConfig?.(reloaded.networkTimeout ?? null);

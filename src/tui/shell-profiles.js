@@ -83,7 +83,7 @@ export function renderShellBadge(row) {
  *
  * @param {any} row
  * @param {number} innerW
- * @param {{ sep: string, kvRow: (label: string, value: string, w: number) => string, isPopup?: boolean }} helpers
+ * @param {{ sep: string, kvRow: (label: string, value: string, w: number) => string, isPopup?: boolean, fitHints?: typeof fitActionHints }} helpers
  */
 export function renderShellInspector(row, innerW, helpers) {
   const p = row.shell || {};
@@ -129,7 +129,7 @@ export function renderShellInspector(row, innerW, helpers) {
       drift.snapshotId ? { key: 'u', label: 'restore', style: theme.warn } : { key: 'r', label: 'refresh', style: theme.subtle },
       { key: 'Enter', label: 'actions' }
     );
-    out.push(fitActionHints(hints, innerW));
+    out.push((helpers.fitHints ?? fitActionHints)(hints, innerW));
   }
   return out;
 }

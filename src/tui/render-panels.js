@@ -1,3 +1,4 @@
+import { activeKey } from '../keybindings.js';
 import { buildWindowedPillBar } from './pill-bar.js';
 import { discoverStatusKey } from '../status-vocab.js';
 import { resolveItemFixTier } from './doctor-shared.js';
@@ -247,14 +248,14 @@ export function buildDiscoverCategoryRail(state, width, height, hitMap = null) {
 
   const hideRow = 4 + content.length;
   const hideLbl = state.discoverHideInstalled
-    ? ` ${theme.keyCap('H')} ${theme.ok('available')}`
-    : ` ${theme.keyCap('H')} ${theme.muted('hide installed')}`;
+    ? ` ${theme.keyCap(activeKey(state, 'discover', 'H'))} ${theme.ok('available')}`
+    : ` ${theme.keyCap(activeKey(state, 'discover', 'H'))} ${theme.muted('hide installed')}`;
   if (hitMap) hitMap.discoverHideBtn = { row: hideRow, startCol: 2, endCol: width - 1 };
   content.push(truncateVisible(hideLbl, innerW));
 
   const capVal = state.discoverLimit && state.discoverLimit > 0 ? `top ${state.discoverLimit}` : 'all';
   const limitRow = 4 + content.length;
-  const limitLbl = ` ${theme.keyCap('L')} ${theme.accent2(`cap: ${capVal}`)}`;
+  const limitLbl = ` ${theme.keyCap(activeKey(state, 'discover', 'L'))} ${theme.accent2(`cap: ${capVal}`)}`;
   if (hitMap) hitMap.discoverLimitBtn = { row: limitRow, startCol: 2, endCol: width - 1 };
   content.push(truncateVisible(limitLbl, innerW));
 
@@ -405,7 +406,7 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
   const activeSortId = state?.tabSort?.[tabId] || sortDefs[0].id;
   const activeSort = sortDefs.find((s) => s.id === activeSortId) || sortDefs[0];
 
-  const sortPillStr = theme.chip(`${getIconMode() === 'ascii' ? '^v' : '↕'} ${activeSort.label} [s]`, theme.accent2);
+  const sortPillStr = theme.chip(`${getIconMode() === 'ascii' ? '^v' : '↕'} ${activeSort.label} [${activeKey(state, tabId, 's')}]`, theme.accent2);
   const sortPillW = visibleLength(sortPillStr);
 
   if (skipFilterPills) {
@@ -518,7 +519,7 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
     const activeSubCat = activeDiscoverSubCat;
     const allTypeRaw = applyTabCategoryFilter('discover', rawAll, activeFilter);
     const subCats = [{ slug: 'all', shortLabel: 'All' }, ...activeSubCats];
-    const hintStr = theme.muted('[c]');
+    const hintStr = theme.muted(`[${activeKey(state, 'discover', 'c')}]`);
     const hintW = visibleLength(hintStr);
     const maxSubW = Math.max(8, innerW - hintW - 3);
     if (hitMap) {
@@ -640,12 +641,12 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
             const lCount = (row.scan.lsps || []).filter((l) => l && (l.installed || l.opencodeConfigured)).length;
             const lspSuffix = lCount > 0 ? `, ${lCount} LSP` : '';
             note = row.scan.cached
-              ? `${hCount} CLI${lspSuffix} cached${age ? ` · ${age}` : ''} · [w] rescan`
-              : `${hCount} CLI${lspSuffix}${row.distro.state === 'Running' ? ' · [S] stop' : ''}`;
+              ? `${hCount} CLI${lspSuffix} cached${age ? ` · ${age}` : ''} · [${activeKey(state, tabId, 'w')}] rescan`
+              : `${hCount} CLI${lspSuffix}${row.distro.state === 'Running' ? ` · [${activeKey(state, tabId, 'S')}] stop` : ''}`;
           } else {
             note = row.distro.state === 'Stopped'
-              ? 'idle (saves RAM) · [w] scan'
-              : '[w] scan · [S] stop';
+              ? `idle (saves RAM) · [${activeKey(state, tabId, 'w')}] scan`
+              : `[${activeKey(state, tabId, 'w')}] scan · [${activeKey(state, tabId, 'S')}] stop`;
           }
           line =
             prefix +
@@ -947,7 +948,7 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
     (item.vendor ? theme.muted(` · ${sanitizeText(item.vendor)}`) : '');
   const addActions = (hints) => {
     const extra = hints.filter((hint) => !opts.footerKeys?.has(hint.key));
-    if (extra.length) actionFooter.push(sep, fitActionHints(extra, innerW));
+    if (extra.length) actionFooter.push(sep, fitActionHints(extra, innerW, state, tabId));
   };
 
   if (tabId === 'installed' && item.kind === 'distro') {
@@ -974,16 +975,16 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
     }
     content.push('');
     if (item.distro.state === 'Stopped') {
-      for (const l of wrapText('Stopped distros are never auto-woken so WSL2 stays off and RAM stays free. Press [w] to scan live.', innerW - 2)) {
+      for (const l of wrapText(`Stopped distros are never auto-woken so WSL2 stays off and RAM stays free. Press [${activeKey(state, tabId, 'w')}] to scan live.`, innerW - 2)) {
         content.push(' ' + theme.subtle(l));
       }
     } else {
-      content.push(' ' + theme.subtle('Distro is running. Press [w] to rescan or [S] to stop & reclaim RAM.'));
+      content.push(' ' + theme.subtle(`Distro is running. Press [${activeKey(state, tabId, 'w')}] to rescan or [${activeKey(state, tabId, 'S')}] to stop & reclaim RAM.`));
     }
     if (!isPopup) {
       content.push('');
-      const wslActs = [`${theme.keyCap('w')} ${theme.text('scan')}`];
-      if (item.distro.state === 'Running') wslActs.push(`${theme.keyCap('S')} ${theme.warn('stop distro')}`);
+      const wslActs = [`${theme.keyCap(activeKey(state, tabId, 'w'))} ${theme.text('scan')}`];
+      if (item.distro.state === 'Running') wslActs.push(`${theme.keyCap(activeKey(state, tabId, 'S'))} ${theme.warn('stop distro')}`);
       content.push(' ' + wslActs.join('  '));
     }
   } else if (tabId === 'installed' && item.kind === 'wsl-harness') {
@@ -1006,7 +1007,7 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
     }
     if (!isPopup) {
       content.push('');
-      content.push(fitActionHints([...getWslUpdateHint(item, state), { key: 'Enter', label: 'actions', style: theme.subtle }], innerW));
+      content.push(fitActionHints([...getWslUpdateHint(item, state), { key: 'Enter', label: 'actions', style: theme.subtle }], innerW, state, tabId));
     }
   } else if (tabId === 'installed' && item.kind === 'wsl-lsp') {
     const l = item.lsp || {};
@@ -1031,7 +1032,7 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
     content.push(kvRow('Path', theme.muted(sanitizeText(l.path || (l.workspaceRelative ? 'workspace-relative' : '—'))), innerW));
     if (!isPopup) {
       content.push('');
-      content.push(fitActionHints([{ key: 'w', label: 'rescan distro', short: 'rescan' }, { key: 'Enter', label: 'actions', style: theme.subtle }], innerW));
+      content.push(fitActionHints([{ key: 'w', label: 'rescan distro', short: 'rescan' }, { key: 'Enter', label: 'actions', style: theme.subtle }], innerW, state, tabId));
     }
   } else if (tabId === 'installed' && item.itemKind === 'app') {
     const linked = item.harnessId ? (state?.harnesses || []).find((h) => h.id === item.harnessId) : null;
@@ -1513,7 +1514,7 @@ export function buildFooter(state, width, visibleKeys = new Set(), detail = '', 
 
   if (!topModal && !notice && state?.filtering) {
     return truncateVisible(
-      ` ${theme.accent2('Filter:')} ${c.bold(theme.text('/' + asciiVerbatim(sanitizeText(state.filter || '')) + (isAscii ? '_' : '▌')))}   ${theme.keyCap('Enter')} ${theme.ok('apply')}  ${theme.keyCap('Esc')} ${theme.subtle('clear')}`,
+      ` ${theme.accent2('Filter:')} ${c.bold(theme.text(activeKey(state, 'global', '/') + asciiVerbatim(sanitizeText(state.filter || '')) + (isAscii ? '_' : '▌')))}   ${theme.keyCap('Enter')} ${theme.ok('apply')}  ${theme.keyCap('Esc')} ${theme.subtle('clear')}`,
       width
     );
   }
@@ -1527,7 +1528,7 @@ export function buildFooter(state, width, visibleKeys = new Set(), detail = '', 
 
   // Prioritize persistent error / warning / success notices so they are NEVER truncated behind key hints
   if (notice) {
-    return renderFooterNotice(notice, width, { unfiledErrors: state?.errorInboxUnfiled, showLogHint: true, onReviewHit });
+    return renderFooterNotice(notice, width, { unfiledErrors: state?.errorInboxUnfiled, showLogHint: true, state, onReviewHit });
   }
 
   const tabId = getTabId(clampTabIndex(state?.tab, state), state);
@@ -1556,7 +1557,7 @@ export function buildFooter(state, width, visibleKeys = new Set(), detail = '', 
   const reserve = message ? Math.min(22, visibleLength(message) + 4) : contextual ? 22 : 0;
   const compact = safeW < BREAKPOINTS.standard;
   const parts = pairs.map(([key, label]) => ({
-    key, text: `${theme.keyCap(key)} ${theme.subtle(compact ? compactFooterLabel(label) : label)}`,
+    key, text: `${theme.keyCap(activeKey(state, tabId, key))} ${theme.subtle(compact ? compactFooterLabel(label) : label)}`,
   }));
   const join = () => ' ' + parts.map((part) => part.text).join('  ');
   for (const key of [':', '/']) {

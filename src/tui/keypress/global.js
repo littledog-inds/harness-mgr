@@ -1,3 +1,4 @@
+import { activeKey } from '../../keybindings.js';
 // TUI keypress controller: global
 
 import { setNavigationStatus } from '../navigation-status.js';
@@ -8,6 +9,7 @@ import {
   getVisibleTabs,
   clampTabIndex,
   getTabId,
+  getTopActiveModal,
   clearBatchSelection,
   resetDiscoverSubCategory,
 } from '../state.js';
@@ -21,12 +23,13 @@ const NAV_REUSE = Object.freeze({ reuseDerived: true });
  * @param {Record<string, any>} ctx Keypress context ({ state, runtime, services, core, actions, actionMenu }).
  * @param {string} str
  * @param {any} key
- * @returns {Promise<boolean>} true when the key was consumed.
+ * @returns {boolean} true when the key was consumed.
  */
-export async function handleLifecycleKeypress(ctx, str, key) {
+export function handleLifecycleKeypress(ctx, str, key) {
   const { state, runtime, core } = ctx;
   const { isSmallTerminal, triggerExit, render } = core;
   if (runtime.exited || runtime.tuiSuspended) return true;
+  if (state.settingsModal?.mode === 'shortcut' && getTopActiveModal(state) === 'settings' && !isSmallTerminal()) return false;
   if (key?.ctrl && key.name === 'c') {
     // If a command is currently running inside the modal, cancel just that command first
     if (state.modal?.running && state.modal.controller) {
@@ -65,9 +68,9 @@ export async function handleLifecycleKeypress(ctx, str, key) {
  * @param {Record<string, any>} ctx Keypress context ({ state, runtime, services, core, actions, actionMenu }).
  * @param {string} str
  * @param {any} key
- * @returns {Promise<boolean>} true when the key was consumed.
+ * @returns {boolean} true when the key was consumed.
  */
-export async function handleFilterInputKeypress(ctx, str, key) {
+export function handleFilterInputKeypress(ctx, str, key) {
   const { state, core } = ctx;
   const { render } = core;
   if (key?.name === 'escape') {
@@ -111,9 +114,9 @@ export async function handleFilterInputKeypress(ctx, str, key) {
  * @param {Record<string, any>} ctx Keypress context ({ state, runtime, services, core, actions, actionMenu }).
  * @param {string} str
  * @param {any} key
- * @returns {Promise<boolean>} true when the key was consumed.
+ * @returns {boolean} true when the key was consumed.
  */
-export async function handleGlobalShortcutKeypress(ctx, str, key) {
+export function handleGlobalShortcutKeypress(ctx, str, key) {
   const { state, runtime, core, actions, actionMenu } = ctx;
   const { releaseNotesTracker, clearToastTimer, triggerExit, setNotice, render } = core;
   const {
@@ -217,9 +220,9 @@ export async function handleGlobalShortcutKeypress(ctx, str, key) {
  * @param {Record<string, any>} ctx Keypress context ({ state, runtime, services, core, actions, actionMenu }).
  * @param {string} str
  * @param {any} key
- * @returns {Promise<boolean>} true when the key was consumed.
+ * @returns {boolean} true when the key was consumed.
  */
-export async function handleNavigationKeypress(ctx, str, key) {
+export function handleNavigationKeypress(ctx, str, key) {
   const { state, runtime, core, actions } = ctx;
   const { getActiveSelectionIdx, setSelection, selectVisibleTab, render } = core;
   const { switchToTab } = actions;
@@ -306,9 +309,9 @@ export async function handleNavigationKeypress(ctx, str, key) {
  * @param {Record<string, any>} ctx Keypress context ({ state, runtime, services, core, actions, actionMenu }).
  * @param {string} str
  * @param {any} _key
- * @returns {Promise<boolean>} true when the key was consumed.
+ * @returns {boolean | Promise<boolean>} true when the key was consumed.
  */
-export async function handleViewKeypress(ctx, str, _key) {
+export function handleViewKeypress(ctx, str, _key) {
   const { state, core, actions } = ctx;
   const { resetTabSelection, getActiveItem, render, refreshAll } = core;
   const {
@@ -326,20 +329,20 @@ export async function handleViewKeypress(ctx, str, _key) {
     const tid = getTabId(state.tab, state);
     const cur = getActiveItem(tid);
     if (tid === 'installed' && cur?.itemKind === 'app') {
-      state.statusMessage = `${cur.name} is a desktop app (no CLI release notes) — press [l] to launch`;
+      state.statusMessage = `${cur.name} is a desktop app (no CLI release notes) — press [${activeKey(state, tid, 'l')}] to launch`;
       render();
     } else if (tid === 'installed' && (cur?.kind === 'distro' || cur?.kind === 'wsl-lsp')) {
-      state.statusMessage = 'Press [w] to scan distro or [Enter] for WSL actions';
+      state.statusMessage = `Press [${activeKey(state, tid, 'w')}] to scan distro or [Enter] for WSL actions`;
       render();
     } else if (tid === 'installed' && cur?.kind === 'wsl-harness') {
-      await openReleaseNotesModal(cur.harness);
+      return Promise.resolve(openReleaseNotesModal(cur.harness)).then(() => true);
     } else if (tid === 'installed' && (cur?.itemKind === 'skill' || cur?.itemKind === 'mcp' || cur?.itemKind === 'lsp')) {
       previewEcosystemItem(buildInstalledEcoPreviewItem(cur));
     } else if (tid === 'discover' && cur && cur.discoverKind !== 'cli' && cur.discoverKind !== 'tui') {
-      state.statusMessage = `Press [o] to open ${cur.name} homepage or [i] to install`;
+      state.statusMessage = `Press [${activeKey(state, tid, 'o')}] to open ${cur.name} homepage or [${activeKey(state, tid, 'i')}] to install`;
       render();
     } else if ((tid === 'installed' || tid === 'discover') && cur) {
-      await openReleaseNotesModal(cur);
+      return Promise.resolve(openReleaseNotesModal(cur)).then(() => true);
     } else if (tid === 'doctor' && cur) {
       if (typeof previewDoctorItem === 'function') {
         previewDoctorItem(cur);
@@ -402,12 +405,10 @@ export async function handleViewKeypress(ctx, str, _key) {
   }
   // Tiered refresh (#266): `r` re-probes the selected item only, `R` is the full cache-bypassing refresh.
   if (str === 'r') {
-    await (core.refreshSelected ? core.refreshSelected() : refreshAll(true));
-    return true;
+    return Promise.resolve(core.refreshSelected ? core.refreshSelected() : refreshAll(true)).then(() => true);
   }
   if (str === 'R') {
-    await (core.refreshEverything ? core.refreshEverything() : refreshAll(true));
-    return true;
+    return Promise.resolve(core.refreshEverything ? core.refreshEverything() : refreshAll(true)).then(() => true);
   }
   if (str === 'n') {
     cycleIconModeAction();

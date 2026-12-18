@@ -23,10 +23,10 @@ function formatMissingLspHarnesses(missingHarnesses) {
  * @param {string[]} content
  * @param {string[]} actionRows
  * @param {number} innerW
- * @param {{ sep: string, kvRow: (label: string, value: string, w: number) => string, pushWrapped: (...args: any[]) => void }} helpers
+ * @param {{ cap?: (key: string) => string, sep: string, kvRow: (label: string, value: string, w: number) => string, pushWrapped: (...args: any[]) => void }} helpers
  * @returns {boolean} true if `kind` was handled.
  */
-export function appendDoctorLspInspector(kind, item, content, actionRows, innerW, { sep, kvRow, pushWrapped }) {
+export function appendDoctorLspInspector(kind, item, content, actionRows, innerW, { cap = theme.keyCap, sep, kvRow, pushWrapped }) {
   if (kind === 'lsp-broken') {
     const lsp = item.lsp || {};
     content.push(` ${c.bold(theme.err(sanitizeText(lsp.name || item.title)))} ${theme.muted('· missing LSP')}`);
@@ -38,7 +38,7 @@ export function appendDoctorLspInspector(kind, item, content, actionRows, innerW
     content.push('');
     pushWrapped(content, item.detail, innerW, theme.subtle);
     actionRows.push(
-      `${theme.keyCap('f')} ${theme.accent2('install')}  ${theme.keyCap('i')} ${theme.accent2('discover')}  ${theme.keyCap('o')} ${theme.text('open')}  ${theme.keyCap('v')} ${theme.text('preview')}`
+      `${cap('f')} ${theme.accent2('install')}  ${cap('i')} ${theme.accent2('discover')}  ${cap('o')} ${theme.text('open')}  ${cap('v')} ${theme.text('preview')}`
     );
     return true;
   }
@@ -51,7 +51,7 @@ export function appendDoctorLspInspector(kind, item, content, actionRows, innerW
     if (item.addPathDir) content.push(kvRow('Dir', theme.warn(sanitizeText(item.addPathDir)), innerW));
     content.push('');
     pushWrapped(content, 'Language server binary exists on disk, but its directory is not on your PATH.', innerW, theme.subtle);
-    actionRows.push(`${theme.keyCap('p')} ${theme.text('add to PATH')}  ${theme.keyCap('i')} ${theme.accent2('discover')}`);
+    actionRows.push(`${cap('p')} ${theme.text('add to PATH')}  ${cap('i')} ${theme.accent2('discover')}`);
     return true;
   }
   if (kind === 'lsp-unwired') {
@@ -73,8 +73,8 @@ export function appendDoctorLspInspector(kind, item, content, actionRows, innerW
     );
     actionRows.push(
       manualOnly
-        ? `${theme.keyCap('i')} ${theme.accent2('discover')}`
-        : `${theme.keyCap('f')} ${theme.accent2('wire')}  ${theme.keyCap('i')} ${theme.accent2('discover')}`
+        ? `${cap('i')} ${theme.accent2('discover')}`
+        : `${cap('f')} ${theme.accent2('wire')}  ${cap('i')} ${theme.accent2('discover')}`
     );
     return true;
   }

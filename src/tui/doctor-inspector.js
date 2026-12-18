@@ -1,3 +1,4 @@
+import { activeKey } from '../keybindings.js';
 // Pure TUI renderer for `[3] Doctor` inspector / detail popup (zero filesystem/network I/O).
 
 import { doctorRow as kvRow } from './primitives.js';
@@ -52,6 +53,7 @@ function pushWrapped(content, text, innerW, colorFn = theme.subtle) {
 }
 
 function renderEmptyDoctorInspector(state, width, height, innerW, innerH, sep, boxTitle, hitMap, isPopup) {
+  const cap = (key) => theme.keyCap(activeKey(state, 'doctor', key));
   const content = [];
   const rawAll = getRawDoctorItems(state);
   const summary = computeSummaryFromState(state, rawAll);
@@ -89,8 +91,8 @@ function renderEmptyDoctorInspector(state, width, height, innerW, innerH, sep, b
 
   content.push('');
   content.push(sep);
-  content.push(truncateVisible(` ${theme.keyCap('B')} ${theme.text('batch doctors')}`, innerW));
-  content.push(truncateVisible(` ${theme.keyCap('c')} ${theme.text('copy redacted report')}`, innerW));
+  content.push(truncateVisible(` ${cap('B')} ${theme.text('batch doctors')}`, innerW));
+  content.push(truncateVisible(` ${cap('c')} ${theme.text('copy redacted report')}`, innerW));
   const maxScroll = Math.max(0, content.length - innerH);
   const scrollOff = Math.max(0, Math.min(Math.floor(Number(state?.inspectorScroll) || 0), maxScroll));
   const sliced = content.slice(scrollOff, scrollOff + innerH);
@@ -100,7 +102,7 @@ function renderEmptyDoctorInspector(state, width, height, innerW, innerH, sep, b
   return renderBox({ title: boxTitle, rightTitle, width, height, content: sliced, focused: false, dimInactive: true, scrollbar });
 }
 
-function renderConfigDoctorInspector(kind, item, content, actionRows, innerW, sep) {
+function renderConfigDoctorInspector(cap, kind, item, content, actionRows, innerW, sep) {
   if (kind === 'config-syntax') {
     const cfg = item.configResult || {};
     const fmt = String(cfg.format || 'config').toUpperCase();
@@ -130,8 +132,8 @@ function renderConfigDoctorInspector(kind, item, content, actionRows, innerW, se
     pushWrapped(content, isWarning ? cfg.warnings[0]?.message || item.detail || fallbackMsg : cfg.errorMessage || item.detail || fallbackMsg, innerW, isSkipped ? theme.subtle : theme.warn);
     actionRows.push(
       isFixableWinTomlBackslashItem(item)
-        ? `${theme.keyCap('f')} ${theme.accent2('escape TOML (diff)')}  ${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.text('open')}`
-        : `${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.text('open')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}`
+        ? `${cap('f')} ${theme.accent2('escape TOML (diff)')}  ${cap('v')} ${theme.text('preview')}  ${cap('o')} ${theme.text('open')}`
+        : `${cap('v')} ${theme.text('preview')}  ${cap('o')} ${theme.text('open')}  ${cap('a')} ${theme.accent2('ask agent')}`
     );
     return true;
   }
@@ -149,7 +151,7 @@ function renderConfigDoctorInspector(kind, item, content, actionRows, innerW, se
     if (item.path) content.push(kvRow('File', theme.muted(sanitizeText(item.path)), innerW));
     content.push('');
     pushWrapped(content, item.detail || 'Move hardcoded secrets out of config files and use ${ENV_VAR} interpolation instead.', innerW, theme.subtle);
-    actionRows.push(item.path ? `${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.text('open')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}` : `${theme.keyCap('a')} ${theme.accent2('ask agent')}`);
+    actionRows.push(item.path ? `${cap('v')} ${theme.text('preview')}  ${cap('o')} ${theme.text('open')}  ${cap('a')} ${theme.accent2('ask agent')}` : `${cap('a')} ${theme.accent2('ask agent')}`);
     return true;
   }
 
@@ -161,7 +163,7 @@ function renderConfigDoctorInspector(kind, item, content, actionRows, innerW, se
     if (item.path) content.push(kvRow('File', theme.muted(sanitizeText(item.path)), innerW));
     content.push('');
     pushWrapped(content, item.detail || 'Overly permissive workspace approval setting detected in repository config.', innerW, theme.subtle);
-    actionRows.push(item.path ? `${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.text('open')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}` : `${theme.keyCap('a')} ${theme.accent2('ask agent')}`);
+    actionRows.push(item.path ? `${cap('v')} ${theme.text('preview')}  ${cap('o')} ${theme.text('open')}  ${cap('a')} ${theme.accent2('ask agent')}` : `${cap('a')} ${theme.accent2('ask agent')}`);
     return true;
   }
 
@@ -174,14 +176,14 @@ function renderConfigDoctorInspector(kind, item, content, actionRows, innerW, se
     if (item.path) content.push(kvRow('File', theme.muted(sanitizeText(item.path)), innerW));
     content.push('');
     pushWrapped(content, item.detail || 'Restrict credential file permissions with chmod 600.', innerW, theme.subtle);
-    actionRows.push(`${theme.keyCap('f')} ${theme.ok('chmod 600')}`);
+    actionRows.push(`${cap('f')} ${theme.ok('chmod 600')}`);
     return true;
   }
 
   return false;
 }
 
-function renderEcosystemDoctorInspector(kind, item, content, actionRows, innerW, sep) {
+function renderEcosystemDoctorInspector(cap, kind, item, content, actionRows, innerW, sep) {
   if (kind === 'mcp-broken' || kind === 'mcp-windows') {
     const mcp = item.mcp || {};
     const isWinWarn = kind === 'mcp-windows';
@@ -195,8 +197,8 @@ function renderEcosystemDoctorInspector(kind, item, content, actionRows, innerW,
     pushWrapped(content, item.detail, innerW, theme.subtle);
     actionRows.push(
       isWinWarn
-        ? `${theme.keyCap('f')} ${theme.accent2('auto-fix (diff)')}  ${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.text('open')}`
-        : `${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.text('open')}  ${theme.keyCap('i')} ${theme.accent2('discover')}`
+        ? `${cap('f')} ${theme.accent2('auto-fix (diff)')}  ${cap('v')} ${theme.text('preview')}  ${cap('o')} ${theme.text('open')}`
+        : `${cap('v')} ${theme.text('preview')}  ${cap('o')} ${theme.text('open')}  ${cap('i')} ${theme.accent2('discover')}`
     );
     return true;
   }
@@ -214,11 +216,11 @@ function renderEcosystemDoctorInspector(kind, item, content, actionRows, innerW,
     if (item.path) {
       actionRows.push(
         kind === 'hook-crlf'
-          ? `${theme.keyCap('f')} ${theme.ok('normalize LF')}  ${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.text('open')}`
-          : `${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.text('open')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}`
+          ? `${cap('f')} ${theme.ok('normalize LF')}  ${cap('v')} ${theme.text('preview')}  ${cap('o')} ${theme.text('open')}`
+          : `${cap('v')} ${theme.text('preview')}  ${cap('o')} ${theme.text('open')}  ${cap('a')} ${theme.accent2('ask agent')}`
       );
     } else {
-      actionRows.push(`${theme.keyCap('a')} ${theme.accent2('ask agent')}`);
+      actionRows.push(`${cap('a')} ${theme.accent2('ask agent')}`);
     }
     return true;
   }
@@ -255,13 +257,13 @@ function renderEcosystemDoctorInspector(kind, item, content, actionRows, innerW,
     content.push('');
     pushWrapped(content, item.detail || 'Instruction / rules hygiene issue detected.', innerW, theme.subtle);
     if (dup && isItemAutoFixable(item)) {
-      actionRows.push(`${theme.keyCap('f')} ${theme.accent2('dedupe (diff)')}  ${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.text('open')}`);
+      actionRows.push(`${cap('f')} ${theme.accent2('dedupe (diff)')}  ${cap('v')} ${theme.text('preview')}  ${cap('o')} ${theme.text('open')}`);
     } else if (item.path && isItemAutoFixable(item)) {
-      actionRows.push(`${theme.keyCap('f')} ${theme.ok(item.danglingInstructionLink ? 'remove link' : 'fix')}  ${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.text('open')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}`);
+      actionRows.push(`${cap('f')} ${theme.ok(item.danglingInstructionLink ? 'remove link' : 'fix')}  ${cap('v')} ${theme.text('preview')}  ${cap('o')} ${theme.text('open')}  ${cap('a')} ${theme.accent2('ask agent')}`);
     } else if (item.path) {
-      actionRows.push(`${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.text('open')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}`);
+      actionRows.push(`${cap('v')} ${theme.text('preview')}  ${cap('o')} ${theme.text('open')}  ${cap('a')} ${theme.accent2('ask agent')}`);
     } else {
-      actionRows.push(`${theme.keyCap('a')} ${theme.accent2('ask agent')}`);
+      actionRows.push(`${cap('a')} ${theme.accent2('ask agent')}`);
     }
     return true;
   }
@@ -270,6 +272,7 @@ function renderEcosystemDoctorInspector(kind, item, content, actionRows, innerW,
 }
 
 function renderInstallDoctorInspector(kind, item, content, actionRows, innerW, innerH, sep, state) {
+  const cap = (key) => theme.keyCap(activeKey(state, 'doctor', key));
   if (kind === 'repair') {
     const h = item.harness || {};
     content.push(` ${c.bold(theme.err(sanitizeText(h.name || item.title)))} ${theme.muted('· repair needed')}`);
@@ -283,9 +286,9 @@ function renderInstallDoctorInspector(kind, item, content, actionRows, innerW, i
     content.push('');
     content.push(kvRow('Repair', theme.accent2(sanitizeText(h.repairAction?.label || 'manual')), innerW));
     if (h.doctorAction) content.push(kvRow('Doctor', theme.accent2(sanitizeText(h.doctorAction.label)), innerW));
-    const repairActs = [`${theme.keyCap('f')} ${theme.text('repair + verify')}`];
-    if (h.doctorAction) repairActs.push(`${theme.keyCap('o')} ${theme.text('native doctor')}`);
-    else if (item.path) repairActs.push(`${theme.keyCap('o')} ${theme.text('open folder')}`);
+    const repairActs = [`${cap('f')} ${theme.text('repair + verify')}`];
+    if (h.doctorAction) repairActs.push(`${cap('o')} ${theme.text('native doctor')}`);
+    else if (item.path) repairActs.push(`${cap('o')} ${theme.text('open folder')}`);
     actionRows.push(repairActs.join('  '));
     return true;
   }
@@ -306,7 +309,7 @@ function renderInstallDoctorInspector(kind, item, content, actionRows, innerW, i
     if (dir) content.push(kvRow('Dir', theme.accent2(sanitizeText(dir)), innerW));
     content.push('');
     pushWrapped(content, 'Found on disk, but its directory is not in your User PATH.', innerW, theme.subtle);
-    actionRows.push(`${theme.keyCap('p')} ${theme.text('add to User PATH')}`);
+    actionRows.push(`${cap('p')} ${theme.text('add to User PATH')}`);
     return true;
   }
 
@@ -321,8 +324,8 @@ function renderInstallDoctorInspector(kind, item, content, actionRows, innerW, i
     if (info.prefixDir) content.push(kvRow('Prefix', theme.muted(sanitizeText(info.prefixDir)), innerW));
     content.push('');
     pushWrapped(content, item.detail || 'npm 11.20+ allowScripts skipped lifecycle install scripts for this package.', innerW, theme.subtle);
-    const scriptActs = info.canAutoFix === false ? [] : [`${theme.keyCap('f')} ${theme.accent2('approve policy')}`];
-    if (item.path) scriptActs.push(`${theme.keyCap('o')} ${theme.text('open package.json')}`);
+    const scriptActs = info.canAutoFix === false ? [] : [`${cap('f')} ${theme.accent2('approve policy')}`];
+    if (item.path) scriptActs.push(`${cap('o')} ${theme.text('open package.json')}`);
     actionRows.push(scriptActs.join('  '));
     return true;
   }
@@ -339,7 +342,7 @@ function renderInstallDoctorInspector(kind, item, content, actionRows, innerW, i
     content.push(kvRow('Reason', theme.muted(sanitizeText(dup.reason || '—')), innerW));
     content.push(kvRow('Path', theme.muted(sanitizeText(dup.path || item.path || '—')), innerW));
     content.push(kvRow('Action', theme.accent2(sanitizeText(dup.removeAction?.label || 'Manual')), innerW));
-    actionRows.push(`${theme.keyCap('x')} ${theme.warn('choose kept')}  ${theme.keyCap('d')} ${theme.text('remove')}  ${theme.keyCap('D')} ${theme.text('all')}`);
+    actionRows.push(`${cap('x')} ${theme.warn('choose kept')}  ${cap('d')} ${theme.text('remove')}  ${cap('D')} ${theme.text('all')}`);
     return true;
   }
 
@@ -360,7 +363,7 @@ function renderInstallDoctorInspector(kind, item, content, actionRows, innerW, i
     if (item.harness?.fixArchAction) {
       content.push(kvRow('Action', theme.accent2(sanitizeText(item.harness.fixArchAction.label)), innerW));
       if (isItemAutoFixable(item) || (item.harness.fixArchAction.isCheckOnly && item.harness.fixArchAction.cmd)) {
-        actionRows.push(`${theme.keyCap('f')} ${theme.text(item.harness.fixArchAction.available ? `reinstall ${target.hostArch}` : 'check update')}`);
+        actionRows.push(`${cap('f')} ${theme.text(item.harness.fixArchAction.available ? `reinstall ${target.hostArch}` : 'check update')}`);
       }
     }
     return true;
@@ -376,7 +379,7 @@ function renderInstallDoctorInspector(kind, item, content, actionRows, innerW, i
     const maxList = Math.max(2, innerH - 10);
     for (const d of dirs.slice(0, maxList)) content.push(' ' + truncateVisible(theme.muted(`• ${sanitizeText(d)}`), innerW - 2));
     if (dirs.length > maxList) content.push(' ' + theme.muted(`… and ${dirs.length - maxList} more`));
-    if (isItemAutoFixable(item)) actionRows.push(`${theme.keyCap('f')} ${theme.ok('clean User PATH')}`);
+    if (isItemAutoFixable(item)) actionRows.push(`${cap('f')} ${theme.ok('clean User PATH')}`);
     return true;
   }
 
@@ -397,7 +400,7 @@ function renderInstallDoctorInspector(kind, item, content, actionRows, innerW, i
     for (const cmd of rt.upgrade?.commands || []) content.push(kvRow('Upgrade', theme.accent2(sanitizeText(cmd)), innerW));
     content.push('');
     pushWrapped(content, item.detail, innerW, theme.subtle);
-    if (rt.upgrade?.auto) actionRows.push(`${theme.keyCap('f')} ${theme.accent2('upgrade')}`);
+    if (rt.upgrade?.auto) actionRows.push(`${cap('f')} ${theme.accent2('upgrade')}`);
     return true;
   }
 
@@ -411,7 +414,7 @@ function renderInstallDoctorInspector(kind, item, content, actionRows, innerW, i
     pushWrapped(content, item.detail || 'Executable not found on PATH.', innerW, theme.subtle);
     const allTools = state?.doctorDiagnostics?.toolchains || [];
     if (allTools.length > 0) content.push('', kvRow('Ready', theme.ok(sanitizeText(allTools.filter((t) => t.available).map((t) => t.name).join(', ') || 'none')), innerW));
-    actionRows.push(autoFix ? `${theme.keyCap('f')} ${theme.accent2('install')}  ${theme.keyCap('i')} ${theme.accent2('discover')}` : `${theme.keyCap('i')} ${theme.accent2('discover')}`);
+    actionRows.push(autoFix ? `${cap('f')} ${theme.accent2('install')}  ${cap('i')} ${theme.accent2('discover')}` : `${cap('i')} ${theme.accent2('discover')}`);
     return true;
   }
 
@@ -436,8 +439,8 @@ function renderInstallDoctorInspector(kind, item, content, actionRows, innerW, i
     pushWrapped(content, 'Choose which hm installation to keep and safely remove shadowed copies (config.json & backups are preserved).', innerW, theme.subtle);
     actionRows.push(
       isItemAutoFixable(item)
-        ? `${theme.keyCap('f')} ${theme.accent2('choose kept & fix')}${item.path ? `  ${theme.keyCap('o')} ${theme.text('open folder')}` : ''}`
-        : `${theme.keyCap('f')} ${theme.text('manual guidance')}${item.path ? `  ${theme.keyCap('o')} ${theme.text('open folder')}` : ''}`
+        ? `${cap('f')} ${theme.accent2('choose kept & fix')}${item.path ? `  ${cap('o')} ${theme.text('open folder')}` : ''}`
+        : `${cap('f')} ${theme.text('manual guidance')}${item.path ? `  ${cap('o')} ${theme.text('open folder')}` : ''}`
     );
     return true;
   }
@@ -445,7 +448,7 @@ function renderInstallDoctorInspector(kind, item, content, actionRows, innerW, i
   return false;
 }
 
-function renderStateAndMiscDoctorInspector(kind, item, itemTier, informational, content, actionRows, innerW, sep) {
+function renderStateAndMiscDoctorInspector(cap, kind, item, itemTier, informational, content, actionRows, innerW, sep) {
   if (kind === 'state-bloat') {
     const sb = item.stateBloat || {};
     const sev = normalizeSeverity(item.severity);
@@ -463,8 +466,8 @@ function renderStateAndMiscDoctorInspector(kind, item, itemTier, informational, 
     if (item.path) content.push(kvRow('Path', theme.muted(sanitizeText(item.path)), innerW));
     content.push('');
     pushWrapped(content, item.detail || 'Harness state directory exceeds bloat threshold.', innerW, theme.subtle);
-    if (isItemAutoFixable(item)) actionRows.push(`${theme.keyCap('f')} ${theme.accent2('prune old')}  ${theme.keyCap('o')} ${theme.text('open folder')}`);
-    else if (item.path) actionRows.push(`${theme.keyCap('o')} ${theme.text('open folder')}`);
+    if (isItemAutoFixable(item)) actionRows.push(`${cap('f')} ${theme.accent2('prune old')}  ${cap('o')} ${theme.text('open folder')}`);
+    else if (item.path) actionRows.push(`${cap('o')} ${theme.text('open folder')}`);
   } else if (kind === 'cache-bloat' || kind === 'data-footprint') {
     const h = item.harness || {};
     const cacheDirs = item.cacheDirs || item.pruneTarget?.cacheDirs || [];
@@ -485,8 +488,8 @@ function renderStateAndMiscDoctorInspector(kind, item, itemTier, informational, 
     }
     content.push('');
     pushWrapped(content, item.detail, innerW, theme.subtle);
-    if (canPrune) actionRows.push(`${theme.keyCap('K')} ${theme.text('prune harness cache')}`);
-    else if (item.path) actionRows.push(`${theme.keyCap('o')} ${theme.text('open folder')}`);
+    if (canPrune) actionRows.push(`${cap('K')} ${theme.text('prune harness cache')}`);
+    else if (item.path) actionRows.push(`${cap('o')} ${theme.text('open folder')}`);
   } else if (kind === 'stale-lock') {
     const h = item.harness || {};
     content.push(` ${c.bold(theme.warn(sanitizeText(h.name || item.title)))} ${theme.muted('· stale lock')}`);
@@ -495,7 +498,7 @@ function renderStateAndMiscDoctorInspector(kind, item, itemTier, informational, 
     if (item.path) content.push(kvRow('Lockfile', theme.muted(sanitizeText(item.path)), innerW));
     content.push('');
     pushWrapped(content, item.detail, innerW, theme.subtle);
-    actionRows.push(`${theme.keyCap('f')} ${theme.text('remove stale lockfile')}`);
+    actionRows.push(`${cap('f')} ${theme.text('remove stale lockfile')}`);
   } else if (kind === 'skill-duplicate') {
     const sk = item.skill || {};
     content.push(` ${c.bold((normalizeSeverity(item.severity) === 'info' ? theme.info : theme.warn)(sanitizeText(sk.name || item.title || 'Duplicate Skill')))} ${theme.muted('· duplicate skill')}`);
@@ -504,7 +507,7 @@ function renderStateAndMiscDoctorInspector(kind, item, itemTier, informational, 
     if (Array.isArray(sk.paths)) for (const sp of sk.paths.slice(0, 3)) content.push(kvRow('Copy', theme.muted(sanitizeText(sp)), innerW));
     content.push('');
     pushWrapped(content, item.detail || 'Identical skill copies detected across harnesses.', innerW, theme.subtle);
-    actionRows.push(isItemAutoFixable(item) ? `${theme.keyCap('f')} ${theme.accent2('symlink/dedupe')}  ${theme.keyCap('v')} ${theme.text('preview')}` : item.path ? `${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.text('open')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}` : `${theme.keyCap('a')} ${theme.accent2('ask agent')}`);
+    actionRows.push(isItemAutoFixable(item) ? `${cap('f')} ${theme.accent2('symlink/dedupe')}  ${cap('v')} ${theme.text('preview')}` : item.path ? `${cap('v')} ${theme.text('preview')}  ${cap('o')} ${theme.text('open')}  ${cap('a')} ${theme.accent2('ask agent')}` : `${cap('a')} ${theme.accent2('ask agent')}`);
   } else if (kind === 'skill-override') {
     const sk = item.skill || {};
     content.push(` ${c.bold(theme.accent2(sanitizeText(sk.name || item.title || 'Skill Override')))} ${theme.muted('· skill override')}`);
@@ -514,12 +517,12 @@ function renderStateAndMiscDoctorInspector(kind, item, itemTier, informational, 
     else if (item.path) content.push(kvRow('File', theme.muted(sanitizeText(item.path)), innerW));
     content.push('');
     pushWrapped(content, item.detail || 'Customized local skill override across harness locations.', innerW, theme.subtle);
-    const resolvePrefix = isItemAutoFixable(item) ? `${theme.keyCap('f')} ${theme.accent2('resolve')}  ` : '';
+    const resolvePrefix = isItemAutoFixable(item) ? `${cap('f')} ${theme.accent2('resolve')}  ` : '';
     if (item.path) {
-      actionRows.push(`${resolvePrefix}${theme.keyCap('v')} ${theme.text('preview/diff')}  ${theme.keyCap('o')} ${theme.text('open')}`);
-      actionRows.push(`${theme.keyCap('a')} ${theme.accent2('ask agent')}`);
+      actionRows.push(`${resolvePrefix}${cap('v')} ${theme.text('preview/diff')}  ${cap('o')} ${theme.text('open')}`);
+      actionRows.push(`${cap('a')} ${theme.accent2('ask agent')}`);
     } else {
-      actionRows.push(`${resolvePrefix}${theme.keyCap('a')} ${theme.accent2('ask agent')}`);
+      actionRows.push(`${resolvePrefix}${cap('a')} ${theme.accent2('ask agent')}`);
     }
   } else if (kind === 'auth-conflict' || kind === 'auth-override') {
     const isWarn = normalizeSeverity(item.severity) === 'warn';
@@ -529,7 +532,7 @@ function renderStateAndMiscDoctorInspector(kind, item, itemTier, informational, 
     if (item.overrideTarget) content.push(kvRow('Target', theme.subtle(sanitizeText(item.overrideTarget)), innerW));
     content.push('');
     pushWrapped(content, item.detail || 'Auth configuration notice.', innerW, theme.subtle);
-    actionRows.push(`${theme.keyCap('a')} ${theme.accent2('ask agent')}`);
+    actionRows.push(`${cap('a')} ${theme.accent2('ask agent')}`);
   } else if (kind === 'auth') {
     const auth = item.auth || {};
     content.push(` ${c.bold(theme.info(sanitizeText(auth.name || item.title)))} ${theme.muted('· auth presence')}`);
@@ -547,7 +550,7 @@ function renderStateAndMiscDoctorInspector(kind, item, itemTier, informational, 
     content.push(kvRow('Type', theme.subtle(sanitizeText(art.type || 'artifact')), innerW));
     content.push(kvRow('Size', theme.warn(formatBytes(art.sizeBytes ?? item.sizeBytes ?? 0)), innerW));
     content.push(kvRow('Path', theme.muted(sanitizeText(art.path || item.path || '—')), innerW));
-    actionRows.push(`${theme.keyCap('O')} ${theme.text('clean .old')}  ${theme.keyCap('C')} ${theme.text('clean all')}`);
+    actionRows.push(`${cap('O')} ${theme.text('clean .old')}  ${cap('C')} ${theme.text('clean all')}`);
   } else {
     content.push(` ${c.bold(theme.text(sanitizeText(item.title || 'Diagnostic')))}`);
     content.push(sep);
@@ -559,8 +562,8 @@ function renderStateAndMiscDoctorInspector(kind, item, itemTier, informational, 
     if (!informational && itemTier === FIX_TIERS.MANUAL_GUIDED) {
       actionRows.push(
         item.path && TIER3_FILE_BACKED_PREVIEW_KINDS.has(kind)
-          ? `${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.text('open')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}`
-          : `${theme.keyCap('a')} ${theme.accent2('ask agent')}`
+          ? `${cap('v')} ${theme.text('preview')}  ${cap('o')} ${theme.text('open')}  ${cap('a')} ${theme.accent2('ask agent')}`
+          : `${cap('a')} ${theme.accent2('ask agent')}`
       );
     }
   }
@@ -570,6 +573,7 @@ function renderStateAndMiscDoctorInspector(kind, item, itemTier, informational, 
  * Render the `[3] Doctor` inspector panel with rich contextual details and one-key action hints.
  */
 export function buildDoctorInspectorPanel(state, selectedItem, width, height, hitMap = null, opts = {}) {
+  const cap = (key) => theme.keyCap(activeKey(state, 'doctor', key));
   const isPopup = Boolean(opts?.isPopup);
   const innerW = Math.max(16, width - 2);
   const innerH = Math.max(4, height - 2);
@@ -589,16 +593,16 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
   const actionRows = [];
 
   if (
-    !renderConfigDoctorInspector(kind, item, content, actionRows, innerW, sep) &&
-    !renderEcosystemDoctorInspector(kind, item, content, actionRows, innerW, sep) &&
-    !appendDoctorLspInspector(kind, item, content, actionRows, innerW, { sep, kvRow, pushWrapped }) &&
+    !renderConfigDoctorInspector(cap, kind, item, content, actionRows, innerW, sep) &&
+    !renderEcosystemDoctorInspector(cap, kind, item, content, actionRows, innerW, sep) &&
+    !appendDoctorLspInspector(kind, item, content, actionRows, innerW, { cap, sep, kvRow, pushWrapped }) &&
     !renderInstallDoctorInspector(kind, item, content, actionRows, innerW, innerH, sep, state)
   ) {
-    renderStateAndMiscDoctorInspector(kind, item, itemTier, informational, content, actionRows, innerW, sep);
+    renderStateAndMiscDoctorInspector(cap, kind, item, itemTier, informational, content, actionRows, innerW, sep);
   }
 
-  if (promotedTier(item) && !actionRows.some((row) => row.includes(theme.keyCap('f')))) {
-    actionRows.unshift(`${theme.keyCap('f')} ${theme.accent2('preview fix')}`);
+  if (promotedTier(item) && !actionRows.some((row) => row.includes(cap('f')))) {
+    actionRows.unshift(`${cap('f')} ${theme.accent2('preview fix')}`);
   }
 
   const metaRows = [kvRow('Fix Tier', tierSummaryValue, innerW), ...buildGuidanceInspectorRows(resolveDoctorItemGuidance(item), innerW, kvRow, opts)];
@@ -616,13 +620,13 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
     }
   }
 
-  if (actionRows.length === 0) actionRows.push(`${theme.keyCap('a')} ${theme.accent2('ask agent')}`);
+  if (actionRows.length === 0) actionRows.push(`${cap('a')} ${theme.accent2('ask agent')}`);
 
-  const ask = `${theme.keyCap('a')} ${theme.accent2('ask agent')}`;
+  const ask = `${cap('a')} ${theme.accent2('ask agent')}`;
   const inFooter = opts.footerKeys?.has('a');
   const extraRows = inFooter ? actionRows.map((r) => r.replace(ask, '').trimEnd()).filter(Boolean) : actionRows;
   const askHint = inFooter || extraRows.some((r) => r.includes('ask agent')) ? '' : ask + '  ';
-  const globalRow = `${askHint}${theme.keyCap('B')} ${theme.subtle('batch doctors')}  ${theme.keyCap('c')} ${theme.subtle('copy report')}`;
+  const globalRow = `${askHint}${cap('B')} ${theme.subtle('batch doctors')}  ${cap('c')} ${theme.subtle('copy report')}`;
   const footerLineCount = isPopup ? 2 : 2 + extraRows.length;
   const bodyCap = Math.max(1, innerH - footerLineCount);
   const maxScroll = Math.max(0, content.length - bodyCap);

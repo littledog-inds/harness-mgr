@@ -1,3 +1,4 @@
+import { activeKey } from '../keybindings.js';
 import { doctorColumns } from './layout.js';
 // Pure TUI renderers for [3] Doctor master & inspector panes (zero filesystem/network I/O)
 
@@ -201,7 +202,7 @@ export function buildDoctorMasterPanel(state, width, height, hitMap = null, opts
   const activeFilter = state?.tabFilter?.doctor || 'all';
   const activeSortId = state?.tabSort?.doctor || DOCTOR_SORTS[0].id;
   const activeSort = DOCTOR_SORTS.find((s) => s.id === activeSortId) || DOCTOR_SORTS[0];
-  const sortPillStr = theme.chip(`${getIconMode() === 'ascii' ? '^v' : '↕'} ${activeSort.label} [s]`, theme.accent2);
+  const sortPillStr = theme.chip(`${getIconMode() === 'ascii' ? '^v' : '↕'} ${activeSort.label} [${activeKey(state, 'global', 's')}]`, theme.accent2);
   const sortPillW = visibleLength(sortPillStr);
 
   const maxPillsW = Math.max(8, innerW - sortPillW - 3);
@@ -258,7 +259,7 @@ export function buildDoctorMasterPanel(state, width, height, hitMap = null, opts
     const suffix = manager && manager !== 'unknown' ? ` · ${sanitizeText(manager)}` : '';
     issues.push(theme.warn(`node v${sanitizeText(rt.version)}${suffix}`));
   }
-  const rightActions = innerW >= 62 ? `${theme.keyCap('B')} ${theme.muted('doctors')} ${theme.keyCap('E')} ${theme.muted('export')} ${theme.keyCap('c')} ${theme.muted('report')}` : '';
+  const rightActions = innerW >= 62 ? `${theme.keyCap(activeKey(state, 'doctor', 'B'))} ${theme.muted('doctors')} ${theme.keyCap(activeKey(state, 'doctor', 'E'))} ${theme.muted('export')} ${theme.keyCap(activeKey(state, 'doctor', 'c'))} ${theme.muted('report')}` : '';
   const sumLeft = ` ${issues.join('  ')}${formatDoctorBatchSummaryBadge(state)}`;
   if (rightActions && visibleLength(sumLeft) + visibleLength(rightActions) + 2 <= innerW) {
     const gap = Math.max(1, innerW - visibleLength(sumLeft) - visibleLength(rightActions) - 1);
@@ -292,7 +293,7 @@ export function buildDoctorMasterPanel(state, width, height, hitMap = null, opts
     } else {
       content.push(`  ${theme.ok(`${icons.check} All clean — no install, config, MCP/LSP, PATH, or cache issues found.`)}`);
       content.push('');
-      content.push(`  ${theme.keyCap('B')} ${theme.subtle('batch native doctors')}   ${theme.keyCap('c')} ${theme.subtle('copy redacted report')}`);
+      content.push(`  ${theme.keyCap(activeKey(state, 'doctor', 'B'))} ${theme.subtle('batch native doctors')}   ${theme.keyCap(activeKey(state, 'doctor', 'c'))} ${theme.subtle('copy redacted report')}`);
     }
   } else {
     for (let i = 0; i < visible.length; i++) {
