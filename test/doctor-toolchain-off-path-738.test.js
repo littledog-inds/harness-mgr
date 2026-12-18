@@ -459,6 +459,8 @@ test('#738 CLI integration: hm doctor --json and --fix --dry-run never plan rust
     HM_CONFIG_DIR: cfgDir,
     HM_CACHE_DIR: cacheDir,
     HM_OFFLINE: '1',
+    // A detached backup can recreate hm-cfg while teardown removes the temporary home.
+    HM_NO_AUTO_BACKUP: '1',
     HM_DISABLE_HOST_DISCOVERY: '1',
     NO_COLOR: '1',
     PATH: filteredPath,

@@ -25,6 +25,7 @@ const MANAGER_ID_TO_SOURCE = Object.freeze({
   system: 'system',
   tarball: 'standalone tarball',
   official: 'official installer',
+  hermes: 'bundled (Hermes)',
   volta: 'volta',
   fnm: 'fnm',
   nvm: 'nvm',
@@ -254,7 +255,8 @@ function attachReport(row, rt, opts, { isRefresh = false } = {}) {
       ? rt.execPath
       : null;
   const existingSource = typeof row.source === 'string' ? row.source : '';
-  const preserveSource = !pathChanged && (existingSource.startsWith('bundled (') || existingSource === 'npm');
+  const preserveSource =
+    !pathChanged && ((existingSource.startsWith('bundled (') && prev?.runtimeSource !== existingSource) || existingSource === 'npm');
   const derivedSource = nodeManagerToUtilitySource(rt.manager);
   let assignedFromRuntime = null;
   if (!preserveSource) {
