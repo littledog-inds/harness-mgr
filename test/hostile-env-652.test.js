@@ -108,6 +108,21 @@ test('#652: hostile-env-run parses suites and rejects unknown input', () => {
   assert.ok(SUITES.unit.timeoutMs >= 30 * 60 * 1000 && SUITES.unit.timeoutMs <= 40 * 60 * 1000);
 });
 
+test('#1188: hostile shards split unit files and run the matrix and MCP exactly once per Windows profile', () => {
+  for (const [shard, extra] of [['1/2', 'matrix'], ['2/2', 'mcp']]) {
+    const opts = parseHostileArgs(['--long-path', `--shard=${shard}`]);
+    assert.equal(opts.longPath, true);
+    assert.equal(opts.shard, shard);
+    assert.deepEqual(opts.suites, ['unit', extra]);
+    assert.deepEqual(buildSuiteArgs('unit', 'win32', {}, opts.shard), ['--test', `--test-shard=${shard}`]);
+    assert.deepEqual(buildSuiteArgs(extra, 'win32', {}, opts.shard), buildSuiteArgs(extra, 'win32', {}));
+  }
+  for (const args of [['--shard=3/2'], ['--shard=1/3'], ['--shard=1/2', '--shard=2/2'],
+    ['--suite=unit', '--shard=1/2'], ['--shard=2/2', '--suite', 'mcp']]) {
+    assert.ok(parseHostileArgs(args).error, args.join(' '));
+  }
+});
+
 test('#1194: hostile unit shards preserve concurrency and run the CLI matrix and MCP once', () => {
   for (let i = 1; i <= 4; i++) {
     const shard = `${i}/4`;
@@ -119,6 +134,9 @@ test('#1194: hostile unit shards preserve concurrency and run the CLI matrix and
     for (const name of ['matrix', 'mcp']) {
       assert.deepEqual(buildSuiteArgs(name, 'win32', {}, opts.unitShard), buildSuiteArgs(name, 'win32', {}));
     }
+  }
+  for (const args of [['--shard=1/2', '--unit-shard=2/4'], ['--unit-shard=2/4', '--shard=1/2']]) {
+    assert.match(parseHostileArgs(args).error, /Use --shard without --unit-shard/);
   }
   assert.match(parseHostileArgs(['--unit-shard=2/4', '--suite=mcp']).error, /requires the unit suite/);
   assert.match(parseHostileArgs(['--unit-shard=1/4', '--unit-shard=2/4']).error, /Invalid unit shard/);
@@ -166,6 +184,9 @@ test('#748, #1087: CI and nightly QA use the same hostile suite, scoping long-pa
   assert.match(hostile, /\n  workflow_call:\n    inputs:\n      include_long_path:\n[\s\S]*?type: boolean\n        default: true\n/);
   assert.match(hostile, /runs-on: \$\{\{ matrix\.os \}\}/);
   assert.ok(hostile.includes('HOSTILE_ARGS: ${{ matrix.args }}'));
+  assert.ok(hostile.includes('HOSTILE_SHARD: ${{ matrix.profile_shard }}'));
+  assert.ok(hostile.includes('set -- "$@" "--shard=${HOSTILE_SHARD}"'));
+  assert.ok(hostile.includes('export HM_TEST_CONCURRENCY=2'));
   assert.ok(hostile.includes('UNIT_SHARD: ${{ matrix.shard }}'));
   assert.ok(hostile.includes('set -- "$@" "${HOSTILE_ARGS}"'));
   assert.ok(hostile.includes('set -- "$@" "--unit-shard=${UNIT_SHARD}"'));
@@ -176,13 +197,15 @@ test('#748, #1087: CI and nightly QA use the same hostile suite, scoping long-pa
   assert.ok(matrix, 'select the include list before Actions allocates runners');
   const ubuntu = { name: 'ubuntu', os: 'ubuntu-latest', args: '' };
   const macos = { name: 'macos', os: 'macos-latest', args: '' };
-  const windows = { name: 'windows', os: 'windows-latest', args: '' };
+  const windows = ['1/2', '2/2'].map((shard) => ({
+    name: `windows ${shard}`, os: 'windows-latest', args: '', profile_shard: shard,
+  }));
   const windowsLongPath = [1, 2, 3, 4].map((i) => ({
     name: `windows long path ${i}/4`, os: 'windows-latest', args: '--long-path', shard: `${i}/4`,
   }));
   assert.deepEqual(JSON.parse(matrix[1]), [ubuntu]);
-  assert.deepEqual(JSON.parse(matrix[2]), [ubuntu, macos, windows, ...windowsLongPath]);
-  assert.deepEqual(JSON.parse(matrix[3]), [ubuntu, macos, windows]);
+  assert.deepEqual(JSON.parse(matrix[2]), [ubuntu, macos, ...windows, ...windowsLongPath]);
+  assert.deepEqual(JSON.parse(matrix[3]), [ubuntu, macos, ...windows]);
 });
 
 test('#652: a hook under a home with $, quotes, and spaces still gets its CRLF shebang check', () => {

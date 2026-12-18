@@ -27,7 +27,8 @@ jobs:
               && '[
                 {"name":"ubuntu","os":"ubuntu-latest","args":""},
                 {"name":"macos","os":"macos-latest","args":""},
-                {"name":"windows","os":"windows-latest","args":""},
+                {"name":"windows 1/2","os":"windows-latest","args":"","profile_shard":"1/2"},
+                {"name":"windows 2/2","os":"windows-latest","args":"","profile_shard":"2/2"},
                 {"name":"windows long path 1/4","os":"windows-latest","args":"--long-path","shard":"1/4"},
                 {"name":"windows long path 2/4","os":"windows-latest","args":"--long-path","shard":"2/4"},
                 {"name":"windows long path 3/4","os":"windows-latest","args":"--long-path","shard":"3/4"},
@@ -36,7 +37,8 @@ jobs:
               || '[
                 {"name":"ubuntu","os":"ubuntu-latest","args":""},
                 {"name":"macos","os":"macos-latest","args":""},
-                {"name":"windows","os":"windows-latest","args":""}
+                {"name":"windows 1/2","os":"windows-latest","args":"","profile_shard":"1/2"},
+                {"name":"windows 2/2","os":"windows-latest","args":"","profile_shard":"2/2"}
               ]')) }}
 
     steps:
@@ -62,6 +64,7 @@ jobs:
         shell: bash
         env:
           HOSTILE_ARGS: ${{ matrix.args }}
+          HOSTILE_SHARD: ${{ matrix.profile_shard }}
           UNIT_SHARD: ${{ matrix.shard }}
         run: |
           set -euo pipefail
@@ -69,7 +72,14 @@ jobs:
           if [ -n "${HOSTILE_ARGS}" ]; then
             set -- "$@" "${HOSTILE_ARGS}"
           fi
+          if [ -n "${HOSTILE_SHARD}${UNIT_SHARD}" ]; then
+            # Match the normal Windows test jobs to limit concurrent subprocesses.
+            export HM_TEST_CONCURRENCY=2
+          fi
           if [ -n "${UNIT_SHARD}" ]; then
             set -- "$@" "--unit-shard=${UNIT_SHARD}"
+          fi
+          if [ -n "${HOSTILE_SHARD}" ]; then
+            set -- "$@" "--shard=${HOSTILE_SHARD}"
           fi
           npm run test:hostile -- "$@"
