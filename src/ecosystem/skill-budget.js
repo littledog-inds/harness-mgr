@@ -249,6 +249,86 @@ export function computeSkillContextBudget({
   };
 }
 
+/** @param {SkillCopy} copy */
+function isPluginCacheCopy(copy) {
+  return isReadOnlyPluginCacheSkill(copy.scope, copy.path) || isReadOnlyPluginCachePath(copy.disclosure?.realPath);
+}
+
+/** @param {SkillCopy} copy */
+function budgetContentKey(copy) {
+  const nameKey = String(copy.name || '').trim().toLowerCase();
+  const hash =
+    typeof copy.contentHash === 'string' && copy.contentHash
+      ? copy.contentHash
+      : typeof copy.disclosure?.contentHash === 'string' && copy.disclosure.contentHash
+        ? copy.disclosure.contentHash
+        : null;
+  // Truncated reads can have identical metadata even when the unread tails differ.
+  return hash ? `hash:${nameKey}:${hash}` : null;
+}
+
+/**
+ * Map content keys of read-only Claude plugin cache skills to their path so editable copies
+ * can warn before splitting diverges from the plugin cache (#1196).
+ *
+ * @param {SkillCopy[]} skills
+ * @returns {Map<string, string>}
+ */
+function buildPluginCacheContentMap(skills) {
+  /** @type {Map<string, string>} */
+  const map = new Map();
+  for (const copy of skills) {
+    if (!copy || !isPluginCacheCopy(copy) || typeof copy.path !== 'string' || !copy.path) continue;
+    const key = budgetContentKey(copy);
+    if (key && !map.has(key)) map.set(key, copy.path);
+  }
+  return map;
+}
+
+/**
+ * Build a `skill-budget:monolithic-body:*` finding, annotating editable copies that mirror
+ * an identical file in the read-only Claude plugin cache (#1196).
+ *
+ * @param {{
+ *   copy: SkillCopy,
+ *   d: any,
+ *   shown: string,
+ *   h: string,
+ *   isPluginCache: boolean,
+ *   maxBodyLines: number | false,
+ *   mirroredPluginCachePath: string | null,
+ * }} opts
+ */
+function buildMonolithicBodyFinding({ copy, d, shown, h, isPluginCache, maxBodyLines, mirroredPluginCachePath }) {
+  const bodyLines = d.tier2.lines;
+  const mirrored = !isPluginCache && Boolean(mirroredPluginCachePath);
+  const mirrorNote = mirrored
+    ? ' Note: an identical copy also exists in the read-only Claude plugin cache; splitting locally will diverge from the plugin cache and create a skill-override notice unless you disable the duplicate Claude plugin.'
+    : '';
+  return {
+    key: `skill-budget:monolithic-body:${h}`,
+    kind: 'skill-budget',
+    severity: isPluginCache ? 'info' : 'warn',
+    ...(isPluginCache ? { fixTier: 'manual-guided', readOnlyPluginCache: true } : {}),
+    ...(mirrored ? { mirroredInPluginCache: true, mirroredPluginCachePath } : {}),
+    title: isPluginCache
+      ? `Monolithic plugin SKILL.md body: ${bodyLines} lines and no references/ (${copy.name})`
+      : `Monolithic SKILL.md body: ${bodyLines} lines and no references/ (${copy.name})`,
+    subtitle: isPluginCache
+      ? `${bodyLines} body lines · ~${d.tier2.estimatedTokens} tok · plugin cache (read-only)`
+      : mirrored
+        ? `${bodyLines} body lines · ~${d.tier2.estimatedTokens} tok · mirrored in plugin cache`
+        : `${bodyLines} body lines · ~${d.tier2.estimatedTokens} tok`,
+    detail: isPluginCache
+      ? `${shown} has a ${bodyLines}-line body (limit ${maxBodyLines}) and no files under references/. This file is inside the read-only Claude plugin cache (overwritten by plugin updates) — do not edit it locally; report upstream to the plugin author or disable the plugin if unused.`
+      : `${shown} has a ${bodyLines}-line body (limit ${maxBodyLines}) and no files under references/. The whole body loads every time the skill runs. Move deep material into references/*.md and link to it from the body.${mirrorNote}`,
+    harness: null,
+    harnessIds: Array.isArray(copy.harnessIds) ? [...copy.harnessIds] : [],
+    path: copy.path,
+    line: 1,
+  };
+}
+
 /**
  * Progressive-disclosure lint. Returns Doctor-shaped items (`key`, `kind`, `severity`, `title`,
  * `subtitle`, `detail`, `harness`, `path`, `line`).
@@ -287,24 +367,8 @@ export function lintSkillDisclosure({
       line: null,
     });
   }
-  /** @param {SkillCopy} copy */
-  const isPluginCacheCopy = (copy) =>
-    isReadOnlyPluginCacheSkill(copy.scope, copy.path) || isReadOnlyPluginCachePath(copy.disclosure?.realPath);
 
-  /** @param {SkillCopy} copy */
-  const budgetContentKey = (copy) => {
-    const nameKey = String(copy.name || '').trim().toLowerCase();
-    const hash =
-      typeof copy.contentHash === 'string' && copy.contentHash
-        ? copy.contentHash
-        : typeof copy.disclosure?.contentHash === 'string' && copy.disclosure.contentHash
-          ? copy.disclosure.contentHash
-          : null;
-    if (hash) return `hash:${nameKey}:${hash}`;
-    const d = copy.disclosure;
-    if (!d) return null;
-    return `meta:${nameKey}:${d.description}:${d.tier2?.lines ?? 0}:${d.tier2?.bytes ?? 0}:${Boolean(d.disableModelInvocation)}`;
-  };
+  const pluginCachePathByContentKey = buildPluginCacheContentMap(skills);
 
   // Process user-editable copies before read-only plugin cache copies so identical SKILL.md
   // content across user roots and plugin caches reports once against the editable user copy.
@@ -361,25 +425,19 @@ export function lintSkillDisclosure({
       !(contentKey && seenMonoContent.has(contentKey))
     ) {
       if (contentKey) seenMonoContent.add(contentKey);
-      items.push({
-        key: `skill-budget:monolithic-body:${h}`,
-        kind: 'skill-budget',
-        severity: isPluginCache ? 'info' : 'warn',
-        ...(isPluginCache ? { fixTier: 'manual-guided', readOnlyPluginCache: true } : {}),
-        title: isPluginCache
-          ? `Monolithic plugin SKILL.md body: ${bodyLines} lines and no references/ (${copy.name})`
-          : `Monolithic SKILL.md body: ${bodyLines} lines and no references/ (${copy.name})`,
-        subtitle: isPluginCache
-          ? `${bodyLines} body lines · ~${d.tier2.estimatedTokens} tok · plugin cache (read-only)`
-          : `${bodyLines} body lines · ~${d.tier2.estimatedTokens} tok`,
-        detail: isPluginCache
-          ? `${shown} has a ${bodyLines}-line body (limit ${lim.maxBodyLines}) and no files under references/. This file is inside the read-only Claude plugin cache (overwritten by plugin updates) — do not edit it locally; report upstream to the plugin author or disable the plugin if unused.`
-          : `${shown} has a ${bodyLines}-line body (limit ${lim.maxBodyLines}) and no files under references/. The whole body loads every time the skill runs. Move deep material into references/*.md and link to it from the body.`,
-        harness: null,
-        harnessIds: Array.isArray(copy.harnessIds) ? [...copy.harnessIds] : [],
-        path: copy.path,
-        line: 1,
-      });
+      const mirroredPluginCachePath =
+        !isPluginCache && contentKey ? (pluginCachePathByContentKey.get(contentKey) || null) : null;
+      items.push(
+        buildMonolithicBodyFinding({
+          copy,
+          d,
+          shown,
+          h,
+          isPluginCache,
+          maxBodyLines: lim.maxBodyLines,
+          mirroredPluginCachePath,
+        })
+      );
     }
 
     for (const ref of d.danglingReferences) {

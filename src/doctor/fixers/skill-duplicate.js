@@ -51,7 +51,7 @@ export function planSkillDuplicateFix(item, opts = {}) {
       ...base,
       ok: true,
       status: 'skipped',
-      reason: 'Read-only Claude plugin cache copies cannot be symlinked or removed; keep one copy, remove the local copy, or disable the duplicate plugin',
+      reason: 'Read-only Claude plugin cache copies cannot be symlinked or removed; disable the duplicate Claude plugin if you manage skills universally in ~/.agents/skills/ (non-Claude harnesses do not read ~/.claude/plugins/cache/), or remove the local copy only if Claude is the sole consumer',
     };
   }
   if (rawPaths.length < 2) {

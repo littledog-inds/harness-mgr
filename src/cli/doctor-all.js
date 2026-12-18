@@ -24,6 +24,7 @@ import {
   maybePromptCliBatchRollback,
   printCliAppliedFixOutcome,
   printCliBatchVerificationBanner,
+  printCliTier2PlanPreview,
 } from '../doctor/cli-fix-verify.js';
 import { projectDoctorFixOutcomeRecord } from '../doctor/fix-ledger.js';
 import { buildDoctorReport } from '../doctor/report.js';
@@ -304,15 +305,8 @@ async function confirmBatchFixExecution(ctx, { group, groupMeta, planned, assume
   for (const p of planned) {
     console.log(`  ${c.cyan(getFixTierBadge(p.fixTier))} ${cleanSingleLine(p.kind)} — ${cleanSingleLine(redactDoctorText(p.summary || p.title || ''))}`);
     if (p.fixTier === FIX_TIERS.CONFIRM_WITH_DIFF) {
-      if (p.diffText) {
-        for (const dl of String(p.diffText).split('\n')) {
-          const safeDl = asciiVerbatim(dl);
-          const styled = dl.startsWith('+') ? c.green(safeDl) : dl.startsWith('-') ? c.red(safeDl) : c.gray(safeDl);
-          console.log(`    ${styled}`);
-        }
-      } else if (Array.isArray(p.previewLines)) {
-        for (const pl of p.previewLines) console.log(`    ${c.gray(cleanSingleLine(redactDoctorText(pl)))}`);
-      }
+      const formatBatchText = (text) => cleanSingleLine(redactDoctorText(text));
+      printCliTier2PlanPreview(p, { formatText: formatBatchText, formatWarning: formatBatchText });
     }
   }
   console.log('');

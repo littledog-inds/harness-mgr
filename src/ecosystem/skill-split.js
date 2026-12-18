@@ -10,7 +10,7 @@ import { isMissingPathError, isPathInsideDir, lstatSafe, writeFileAtomic } from 
 import { normalizeFsPath } from '../platform.js';
 import { redactSecretsText } from '../redaction.js';
 import { stripAnsi } from '../text.js';
-import { MAX_ECO_READ_BYTES, isRemoteOrWslUncPath, resolveLocalPathSafe } from './shared.js';
+import { MAX_ECO_READ_BYTES, hashTextNormalized, isRemoteOrWslUncPath, resolveLocalPathSafe } from './shared.js';
 import { DEFAULT_SKILL_LIMITS, lintSkillDisclosure } from './skill-budget.js';
 import { extractTier3Links, measureSkillDisclosure, measureSkillFile, parseSkillDisclosure } from './skill-tiers.js';
 
@@ -566,6 +566,7 @@ export function planSkillSplit(skillFilePath, opts = {}) {
     diffText,
     previewLines,
     beforeHash: sha256(preview.beforeText),
+    beforeNormalizedHash: hashTextNormalized(preview.beforeText),
     beforeStat: { dev: st.dev, ino: st.ino },
     afterText: preview.afterText,
     refFiles: preview.refFiles.map((rf) => ({

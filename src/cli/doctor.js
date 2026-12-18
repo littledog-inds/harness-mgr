@@ -35,6 +35,7 @@ import {
   maybePromptCliBatchRollback,
   printCliAppliedFixOutcome,
   printCliBatchVerificationBanner,
+  printCliTier2PlanPreview,
 } from '../doctor/cli-fix-verify.js';
 import { finalizeCliDoctorFixOutput, validateDoctorFixReportFlags } from '../doctor/cli-fix-report.js';
 import {
@@ -2317,20 +2318,13 @@ export async function runDoctorFixCli(
       let confirmed = Boolean(assumeYes);
       if (!confirmed) {
         if (!isJson && isInteractive) {
-          console.log('');
-          console.log(`  ${c.cyan('[diff]')} ${c.bold(cleanSingleLine(plan.title || plan.kind))}`);
-          if (plan.summary) console.log(`  ${planTextVerbatim(plan.summary, plan)}`);
-          if (plan.diffText) {
-            for (const dl of String(plan.diffText).split('\n').slice(0, 30)) {
-              const vdl = asciiVerbatim(dl);
-              const styled = dl.startsWith('+') ? c.green(vdl) : dl.startsWith('-') ? c.red(vdl) : c.gray(vdl);
-              console.log(`    ${styled}`);
-            }
-          } else if (Array.isArray(plan.previewLines)) {
-            for (const pl of plan.previewLines.slice(0, 12)) {
-              console.log(`    ${c.gray(planTextVerbatim(pl, plan))}`);
-            }
-          }
+          printCliTier2PlanPreview(plan, {
+            includeHeader: true,
+            maxDiffLines: 30,
+            maxPreviewLines: 12,
+            formatText: (text) => planTextVerbatim(text, plan),
+            formatWarning: (text) => cleanSingleLine(redactDoctorText(text)),
+          });
           confirmed = await askConfirm(`Apply Tier 2 fix (${plan.kind})? [y/N] `);
           throwIfAborted(signal);
         } else {

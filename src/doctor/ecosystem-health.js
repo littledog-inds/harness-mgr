@@ -310,7 +310,7 @@ export function checkEcosystemHealth(ecosystem, opts = {}) {
       );
     }
   }
-  items.push(...buildReadOnlyPluginCacheDuplicateItems(pluginCacheDuplicates));
+  items.push(...buildReadOnlyPluginCacheDuplicateItems(pluginCacheDuplicates, { installedHarnessIds: opts.installedHarnessIds }));
 
   const winMcp = collectWindowsMcpIssues(ecosystem, opts);
   windowsMcpIssues.push(...winMcp.issues);

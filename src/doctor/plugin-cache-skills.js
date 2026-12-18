@@ -50,30 +50,58 @@ export function buildReadOnlyPluginCacheOverrideItem(sk, locationSummary, primar
   };
 }
 
+/** @param {unknown} installedHarnessIds */
+function getNonClaudeHarnessIds(installedHarnessIds) {
+  const seen = new Set();
+  const out = [];
+  for (const id of Array.isArray(installedHarnessIds) ? installedHarnessIds : []) {
+    const norm = String(id || '').trim().toLowerCase();
+    if (!norm || norm === 'claude' || seen.has(norm)) continue;
+    seen.add(norm);
+    out.push(norm);
+  }
+  return out;
+}
+
+/** @param {string[]} nonClaudeHarnesses @param {boolean} plural */
+function buildDuplicateSkillCacheActionNote(nonClaudeHarnesses, plural) {
+  const copyNoun = plural ? 'local copies' : 'a local copy';
+  if (nonClaudeHarnesses.length > 0) {
+    return `To keep one copy without breaking installed non-Claude harnesses (${nonClaudeHarnesses.join(', ')}) — which do not read ~/.claude/plugins/cache/ — keep ~/.agents/skills/ and disable the duplicate plugin instead of deleting ${copyNoun}.`;
+  }
+  return `To keep one copy if managing skills universally in ~/.agents/skills/, disable the duplicate plugin instead of deleting ${copyNoun} — non-Claude harnesses do not read ~/.claude/plugins/cache/.`;
+}
+
 /**
  * Build clean `[INFO] skill-duplicate` item(s) for identical copies shared only with the
  * read-only Claude plugin cache. One skill emits a single info item; multiple skills are
  * grouped into one concise summary item so plugin installs do not flood Doctor with warnings.
  *
  * @param {Array<{ sk: any, locationSummary: string, primaryPath: string | null, symlinkNote?: string, unverifiedCompanion?: boolean }>} entries
+ * @param {{ installedHarnessIds?: string[] }} [opts]
  * @returns {Array<any>}
  */
-export function buildReadOnlyPluginCacheDuplicateItems(entries) {
+export function buildReadOnlyPluginCacheDuplicateItems(entries, opts = {}) {
   if (!Array.isArray(entries) || entries.length === 0) return [];
+  const nonClaudeHarnesses = getNonClaudeHarnessIds(opts?.installedHarnessIds);
+  const harnessField = nonClaudeHarnesses.length > 0 ? { nonClaudeHarnesses } : {};
+
   if (entries.length === 1) {
     const { sk, locationSummary, primaryPath, symlinkNote = '', unverifiedCompanion = false } = entries[0];
     const name = typeof sk?.name === 'string' && sk.name ? sk.name : 'skill';
+    const actionNote = buildDuplicateSkillCacheActionNote(nonClaudeHarnesses, false);
     return [{
       key: `skill-dup:${name}`,
       kind: 'skill-duplicate',
       severity: 'info',
       fixTier: 'manual-guided',
       readOnlyPluginCache: true,
+      ...harnessField,
       title: `Skill ${name} (also in read-only Claude plugin cache)`,
       subtitle: unverifiedCompanion ? 'plugin cache (read-only · unverified companions)' : 'plugin cache (read-only)',
       detail: unverifiedCompanion
-        ? `Matching SKILL.md across ${locationSummary}, but companion files inside the read-only Claude plugin cache could not be verified. Compare both directories before removing the local copy or disabling the duplicate plugin${symlinkNote}.`
-        : `Matching SKILL.md across ${locationSummary} — the Claude plugin cache copy is read-only and managed by plugin updates. Keep one copy, remove the local copy, or disable the duplicate plugin${symlinkNote}.`,
+        ? `Matching SKILL.md across ${locationSummary}, but companion files inside the read-only Claude plugin cache could not be verified${symlinkNote}. Compare both directories first; ${actionNote.charAt(0).toLowerCase()}${actionNote.slice(1)}`
+        : `Matching SKILL.md across ${locationSummary} — the Claude plugin cache copy is read-only and managed by plugin updates${symlinkNote}. ${actionNote}`,
       harness: null,
       path: primaryPath || null,
       sizeBytes: 0,
@@ -95,18 +123,20 @@ export function buildReadOnlyPluginCacheDuplicateItems(entries) {
     )
   )];
   const scopeNote = userScopes.length > 0 ? userScopes.join(', ') : 'local skill roots';
+  const actionNote = buildDuplicateSkillCacheActionNote(nonClaudeHarnesses, true);
   return [{
     key: 'skill-dup-group:claude-plugin-cache',
     kind: 'skill-duplicate',
     severity: 'info',
     fixTier: 'manual-guided',
     readOnlyPluginCache: true,
+    ...harnessField,
     skillNames: names,
     title: `${sorted.length} skills also in read-only Claude plugin cache`,
     subtitle: `${sorted.length} plugin cache duplicates (read-only)`,
     detail: hasUnverified
-      ? `${sorted.length} skills with matching SKILL.md (${shownNames}) exist in both ${scopeNote} and the read-only Claude (plugin) cache (some plugin companion files could not be verified). Plugin cache files are overwritten by Claude plugin updates and cannot be symlink-deduplicated; compare companion files before removing local copies or disabling the duplicate plugin.`
-      : `${sorted.length} identical skills (${shownNames}) exist in both ${scopeNote} and the read-only Claude (plugin) cache. Plugin cache files are overwritten by Claude plugin updates and cannot be symlink-deduplicated; keep one copy, remove the redundant local copies, or disable the duplicate plugin.`,
+      ? `${sorted.length} skills with matching SKILL.md (${shownNames}) exist in both ${scopeNote} and the read-only Claude (plugin) cache (some plugin companion files could not be verified). Plugin cache files are overwritten by Claude plugin updates and cannot be symlink-deduplicated; compare companion files first. ${actionNote}`
+      : `${sorted.length} identical skills (${shownNames}) exist in both ${scopeNote} and the read-only Claude (plugin) cache. Plugin cache files are overwritten by Claude plugin updates and cannot be symlink-deduplicated. ${actionNote}`,
     harness: null,
     path: null,
     sizeBytes: 0,
@@ -136,9 +166,12 @@ export function buildReadOnlyPluginCacheTier3Steps(item, pathLabel) {
     ];
   }
   if (kind === 'skill-duplicate') {
+    const nonClaude = getNonClaudeHarnessIds(item?.nonClaudeHarnesses);
     return [
       'Copies under `~/.claude/plugins/cache/` are read-only upstream plugin assets managed by Claude plugin updates and cannot be symlink-deduplicated.',
-      'Keep one copy: remove the redundant local/universal skill copy, or disable the duplicate Claude plugin if you manage these skills in `~/.agents/skills/`.',
+      nonClaude.length > 0
+        ? `Keep \`~/.agents/skills/\` and disable the duplicate Claude plugin instead: installed non-Claude harnesses (${nonClaude.join(', ')}) do not read \`~/.claude/plugins/cache/\`, so deleting \`~/.agents/skills/\` would remove these skills for them.`
+        : 'Disable the duplicate Claude plugin if you manage these skills universally in `~/.agents/skills/`. Only remove a local `~/.agents/skills/` copy if no non-Claude harnesses (such as Antigravity, Codex, Gemini, or OpenCode) rely on it — those harnesses do not read `~/.claude/plugins/cache/`.',
       'Re-run `hm doctor` to verify the notice clears.',
     ];
   }
