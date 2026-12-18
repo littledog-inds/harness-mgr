@@ -173,3 +173,146 @@ export function createProtocol({ appVersion, homeDir, allowWrite, session }) {
     },
   };
 }
+
+// Reserve a message's IDs atomically. The handler holds them through batch completion.
+// Stdio holds a separate reservation from admission through the response write.
+export function createRequestTracker() {
+  /** @type {Set<string | number>} */
+  const reserved = new Set();
+  /** @param {unknown} message */
+  return function reserve(message) {
+    /** @type {Map<string | number, string | null>} */
+    const entries = new Map();
+    for (const entry of Array.isArray(message) ? message : [message]) {
+      if (!isPlainObject(entry)) continue;
+      const id = entry.id;
+      if (typeof id === 'string' || typeof id === 'number') {
+        if (reserved.has(id) || (entries.has(id) && entries.get(id) !== null)) return null;
+        entries.set(id, typeof entry.method === 'string' ? entry.method : '');
+      } else if (!Object.hasOwn(entry, 'id') && entry.jsonrpc === '2.0' && entry.method === 'notifications/cancelled') {
+        // Only an earlier, cancellable entry in this batch can free its ID for reuse here.
+        const target = entry.params?.requestId;
+        if (entries.has(target) && entries.get(target) !== 'initialize') entries.set(target, null);
+      }
+    }
+    for (const id of entries.keys()) reserved.add(id);
+    return () => { for (const id of entries.keys()) reserved.delete(id); };
+  };
+}
+
+/**
+ * Pause dispatch under backpressure, but keep draining the pipe into a bounded
+ * byte queue. The OS pipe, a Transform and a decoded Readable have different
+ * notions of buffered length. Count only chunks actually read from the stream.
+ *
+ * @param {any} input
+ * @param {(chunk: Buffer | string) => void} onData
+ * @param {() => number} unparsed
+ * @param {() => void} overflow
+ */
+export function createStdioInput(input, onData, unparsed, overflow) {
+  const reserve = createRequestTracker();
+  const limit = 2 * 1024 * 1024;
+  let paused = false;
+  let stopped = false;
+  let pushed = 0;
+  let lastDrain = 0;
+  let queued = 0;
+  /** @type {Buffer[]} */
+  let chunks = [];
+  /** @type {Map<number, Array<() => void>>} */
+  const deferred = new Map();
+
+  function readAhead() {
+    if (!paused || stopped || typeof input.read !== 'function') return;
+    for (;;) {
+      const chunk = input.read();
+      if (chunk === null || stopped) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      if (unparsed() + queued + buf.length > limit || chunks.length >= 8192) {
+        overflow();
+        return;
+      }
+      chunks.push(buf);
+      queued += buf.length;
+    }
+  }
+
+  /** @param {Buffer | string} chunk */
+  function receive(chunk) {
+    pushed += Buffer.byteLength(chunk);
+    onData(chunk);
+  }
+
+  return {
+    start() {
+      input.on('data', receive);
+      input.resume?.();
+    },
+    // A single client write can arrive in several OS reads. Give each new
+    // burst a bounded quiet interval to drain before sending its first reply.
+    // Continuous writers must not starve output.
+    async beforeReply() {
+      if (input !== process.stdin || pushed + queued === lastDrain) return;
+      for (let i = 0; i < 8; i++) {
+        if (stopped || input.readableEnded) return;
+        const before = pushed + queued;
+        await new Promise(resolve => setTimeout(resolve, 10));
+        readAhead();
+        if (pushed + queued === before) break;
+      }
+      lastDrain = pushed + queued;
+    },
+    stop() {
+      stopped = true;
+      input.pause?.();
+      input.off?.('data', receive);
+      input.off?.('readable', readAhead);
+      if (input === process.stdin) input.unref?.();
+      chunks = [];
+    },
+    /** @param {boolean} blocked */
+    pause(blocked) {
+      if (stopped || blocked === paused) return;
+      paused = blocked;
+      if (paused) {
+        input.pause?.();
+        input.off?.('data', receive);
+        input.on('readable', readAhead);
+      } else {
+        input.off?.('readable', readAhead);
+        input.on('data', receive);
+        input.resume?.();
+      }
+    },
+    /** @param {unknown} message */
+    reserve(message) {
+      const release = reserve(message);
+      if (!release) return null;
+      return () => {
+        readAhead();
+        if (!queued && !unparsed()) return release();
+        const end = pushed + queued;
+        const group = deferred.get(end);
+        if (group) group.push(release);
+        else deferred.set(end, [release]);
+      };
+    },
+    take() {
+      if (!queued) return null;
+      const data = Buffer.concat(chunks, queued);
+      pushed += queued;
+      queued = 0;
+      chunks = [];
+      return data;
+    },
+    drain() {
+      const consumed = pushed - unparsed();
+      for (const [end, group] of deferred) {
+        if (end > consumed) break;
+        deferred.delete(end);
+        for (const release of group) release();
+      }
+    },
+  };
+}

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
 import { PassThrough } from 'node:stream';
 import { createMcpServer, runStdioMcpServer } from '../src/mcp-server.js';
 
@@ -207,4 +208,178 @@ test('#1259: overlapping batches cannot claim an active or queued request ID', a
   await handle({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 1 } });
   assert.equal((await batch)[1].result.isError, false);
   assert.equal(calls, 1);
+});
+
+test('#1259: completed entries keep their IDs until the entire batch returns', async () => {
+  let calls = 0;
+  let signalStarted;
+  const started = new Promise(resolve => { signalStarted = resolve; });
+  const { handleMessage: handle } = createMcpServer({ toolHandlers: {
+    hm_status: async () => { calls++; return {}; },
+    hm_ps: (_, { signal }) => new Promise(resolve => {
+      signal.addEventListener('abort', () => resolve({}));
+      signalStarted();
+    }),
+  } });
+  const call = rpc('tools/call', { name: 'hm_status' });
+  const batch = handle([call, rpc('tools/call', { name: 'hm_ps' }, 2)]);
+  await started;
+  assert.equal((await handle(call)).error.code, -32600);
+  assert.equal(calls, 1);
+  await handle({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 2 } });
+  await batch;
+  assert.equal((await handle(call)).result.isError, false);
+  assert.equal(calls, 2);
+});
+
+test('#1259: stdio backpressure cannot defer duplicate ID checks until after a write', async () => {
+  const input = new PassThrough();
+  const output = new PassThrough();
+  let text = '';
+  let calls = 0;
+  output.on('data', chunk => { text += chunk; });
+  const done = runStdioMcpServer({
+    input, output, allowWrite: true, maxQueuedResponses: 1, guardConsole: false,
+    toolHandlers: { hm_backup_create: async () => { calls++; return {}; } },
+  });
+  const line = JSON.stringify(v2('tools/call', { name: 'hm_backup_create' })) + '\n';
+  input.end(line.repeat(8));
+  await done;
+  assert.equal(calls, 1);
+  const frames = text.trim().split('\n').map(line => JSON.parse(line));
+  assert.equal(frames[0].result.isError, false);
+  assert.equal(frames.length, 8);
+  for (const frame of frames.slice(1)) assert.equal(frame.error.code, -32600);
+});
+
+for (const mode of ['bytes', 'backpressured transform', 'utf8', 'objects']) {
+  test(`#1259: reserve IDs through paused stdin and allow later reuse (${mode})`, async () => {
+    const input = mode === 'backpressured transform'
+      ? new PassThrough({ readableHighWaterMark: 128, writableHighWaterMark: 65536 })
+      : new PassThrough({ objectMode: mode === 'objects' });
+    if (mode === 'utf8') input.setEncoding('utf8');
+    const output = new PassThrough();
+    const responses = [];
+    let calls = 0;
+    let drained;
+    const received = new Promise(resolve => { drained = resolve; });
+    output.on('data', chunk => {
+      responses.push(JSON.parse(chunk.toString()));
+      if (responses.length === 6) drained();
+    });
+    const done = runStdioMcpServer({
+      input, output, allowWrite: true, maxQueuedResponses: 1, guardConsole: false,
+      toolHandlers: { hm_backup_create: async () => { calls++; return {}; } },
+    });
+    const write = JSON.stringify(v2('tools/call', { name: 'hm_backup_create' })) + '\n';
+    const ping = id => JSON.stringify(rpc('ping', {}, id)) + '\n';
+    input.write(write + ping(2) + ping(3));
+    assert.equal(input.isPaused(), true);
+    assert.equal(input.write(ping('例'.repeat(300))), true);
+    assert.equal(input.write(write), true);
+    assert.equal(input.write(write), true);
+    if (mode === 'backpressured transform') assert.ok(input.writableLength > 0);
+    await received;
+    assert.equal(calls, 1);
+    assert.deepEqual(responses.slice(4).map(frame => frame.error.code), [-32600, -32600]);
+    input.end(write);
+    await done;
+    assert.equal(calls, 2);
+    assert.equal(responses[6].result.isError, false);
+  });
+}
+
+test('#1259: an immediate handler rejects duplicates beyond the first OS pipe read', () => {
+  const moduleUrl = JSON.stringify(new URL('../src/mcp-server.js', import.meta.url).href);
+  const script = `
+    import { runStdioMcpServer } from ${moduleUrl};
+    let calls = 0;
+    await runStdioMcpServer({ allowWrite: true, maxQueuedResponses: 1, toolHandlers: {
+      hm_backup_create: async () => { calls++; return { calls }; },
+    } });
+    process.exitCode = calls === 1 ? 0 : 1;
+  `;
+  const write = v2('tools/call', { name: 'hm_backup_create' });
+  const input = [write, rpc('ping', {}, 2), rpc('ping', {}, 3), rpc('ping', { pad: 'a'.repeat(150000) }, 4), write]
+    .map(frame => JSON.stringify(frame) + '\n').join('');
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+    input, timeout: 10000, encoding: 'utf8', shell: false, windowsHide: true,
+  });
+  assert.equal(child.status, 0, String(child.error?.message ?? child.stderr + child.stdout));
+  const frames = child.stdout.trim().split('\n').map(line => JSON.parse(line));
+  assert.equal(frames.length, 5);
+  assert.equal(frames[4].error.code, -32600);
+});
+
+test('#1259: unread transform bytes are counted once for reuse during unrelated traffic', async () => {
+  const input = new PassThrough({ readableHighWaterMark: 128, writableHighWaterMark: 65536 });
+  const output = new PassThrough();
+  const line = msg => JSON.stringify(msg) + '\n';
+  const write = line(v2('tools/call', { name: 'hm_backup_create' }));
+  let calls = 0;
+  const frames = [];
+  output.on('data', chunk => {
+    frames.push(JSON.parse(chunk.toString()));
+    if (frames.length === 2) input.end(write);
+  });
+  const done = runStdioMcpServer({
+    input, output, allowWrite: true, maxQueuedResponses: 1, guardConsole: false,
+    toolHandlers: { hm_backup_create: async () => { calls++; return {}; } },
+  });
+  input.write(write + line(rpc('ping', {}, 2)) + line(rpc('ping', {}, 3)));
+  input.write(line(rpc('ping', { pad: 'a'.repeat(500) }, 4)));
+  await done;
+  assert.equal(frames.length, 5);
+  assert.equal(calls, 2);
+  assert.equal(frames[4].result.isError, false);
+});
+
+test('#1259: stop on excess buffered input before dispatching any queued writes', async () => {
+  const input = new PassThrough();
+  let calls = 0;
+  let overflow = false;
+  const done = runStdioMcpServer({
+    input, output: new PassThrough().resume(), allowWrite: true, maxQueuedResponses: 1, guardConsole: false,
+    debugLog: event => { if (event === 'mcp:input-overflow') overflow = true; },
+    toolHandlers: { hm_backup_create: async () => { calls++; return {}; } },
+  });
+  const write = JSON.stringify(v2('tools/call', { name: 'hm_backup_create' })) + '\n';
+  input.write(write.repeat(4));
+  input.end(Buffer.alloc(2 * 1024 * 1024 + 1, 32));
+  await done;
+  assert.equal(overflow, true);
+  assert.equal(calls, 1);
+});
+
+test('#1259: a paused process stdin does not keep the server alive after overflow or abort', { timeout: 20000 }, async t => {
+  const moduleUrl = JSON.stringify(new URL('../src/mcp-server.js', import.meta.url).href);
+  for (const mode of ['overflow', 'abort']) {
+    const script = `
+      import { runStdioMcpServer } from ${moduleUrl};
+      const ctrl = new AbortController();
+      let overflow = false;
+      await runStdioMcpServer({
+        maxQueuedResponses: 1, signal: ctrl.signal,
+        debugLog: event => { if (event === 'mcp:input-overflow') overflow = true; },
+        toolHandlers: { hm_ps: async () => {
+          if (process.argv[1] === 'abort') setImmediate(() => ctrl.abort());
+          return new Promise(resolve => ctrl.signal.addEventListener('abort', resolve));
+        } },
+      });
+      process.exitCode = overflow || ctrl.signal.aborted ? 0 : 1;
+    `;
+    const child = spawn(process.execPath, ['--input-type=module', '-e', script, mode], {
+      shell: false, windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'], timeout: 8000,
+    });
+    t.after(() => { if (child.exitCode === null && !child.killed) child.kill(); });
+    const closed = new Promise((resolve, reject) => {
+      child.once('error', reject);
+      child.once('close', resolve);
+    });
+    child.stdin.on('error', () => {}); // The child can close before the last write drains.
+    const requests = [rpc('tools/call', { name: 'hm_ps' }), rpc('ping', {}, 2), rpc('ping', {}, 3), rpc('ping', {}, 4)];
+    child.stdin.write(requests.map(frame => JSON.stringify(frame) + '\n').join(''));
+    if (mode === 'overflow') child.stdin.write(Buffer.alloc(3 * 1024 * 1024, 32));
+    assert.equal(await closed, 0, mode);
+  }
 });

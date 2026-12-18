@@ -15,7 +15,7 @@ import { MCP_SESSION_TOOL_DEFINITIONS, createSessionToolHandlers, resolveMcpSess
 import { TROUBLESHOOT_CONTEXT_MAX_BYTES } from './troubleshoot-context.js';
 import { runProjectDoctorAudit } from './project-audit.js';
 import { redactSensitiveOutput } from './redaction.js';
-import { createProtocol, isPlainObject, JSON_RPC_ERRORS, LEGACY_VERSIONS } from './mcp-server-protocol.js';
+import { createProtocol, createRequestTracker, createStdioInput, isPlainObject, JSON_RPC_ERRORS, LEGACY_VERSIONS } from './mcp-server-protocol.js';
 
 export { JSON_RPC_ERRORS };
 export const MCP_PROTOCOL_VERSION = LEGACY_VERSIONS[0];
@@ -1971,9 +1971,8 @@ export function createJsonRpcMessageParser(options) {
       parseAndEmit(tail, 'newline');
     },
 
-    isAborted() {
-      return aborted;
-    },
+    isAborted() { return aborted; },
+    get bufferedBytes() { return buf.length; },
   };
 }
 
@@ -2036,8 +2035,7 @@ export function createMcpServer(options = {}) {
 
   const protocol = createProtocol({ appVersion, homeDir, allowWrite, session: toolsByName.has('hm_session_context') });
   const { makeError } = protocol;
-  /** @type {Set<string | number>} */
-  const outstanding = new Set();
+  const reserve = createRequestTracker();
 
   /**
    * Handle a parsed JSON-RPC 2.0 message or a JSON-RPC batch array (MCP `2025-03-26`).
@@ -2049,34 +2047,26 @@ export function createMcpServer(options = {}) {
    * @returns {Promise<Record<string, any> | Record<string, any>[] | null>}
    */
   async function handleMessage(message, callOpts = {}) {
-    if (!Array.isArray(message)) return handleSingleMessage(message, callOpts);
-    if (message.length === 0) {
+    if (Array.isArray(message) && message.length === 0) {
       return makeError(null, JSON_RPC_ERRORS.INVALID_REQUEST, 'Invalid Request: batch array must not be empty');
     }
-    if (message.length > MAX_BATCH_ENTRIES) {
+    if (Array.isArray(message) && message.length > MAX_BATCH_ENTRIES) {
       return makeError(
         null,
         JSON_RPC_ERRORS.INVALID_REQUEST,
         `Invalid Request: batch exceeds ${MAX_BATCH_ENTRIES} entries`
       );
     }
-    if (!protocol.acceptsBatch(message)) {
+    if (Array.isArray(message) && !protocol.acceptsBatch(message)) {
       return makeError(null, JSON_RPC_ERRORS.INVALID_REQUEST, 'Batching is not supported by this protocol version');
     }
-    // Reject conflicts before any side effect. An in-batch cancellation frees a prior
-    // entry for reuse, but cannot free an id owned by another outstanding message.
-    const admitted = new Map();
-    for (const entry of message) {
-      if (!isPlainObject(entry)) continue;
-      const id = entry.id;
-      if (typeof id === 'string' || typeof id === 'number') {
-        if (outstanding.has(id) || pendingBatchById.has(id) || admitted.has(id)) {
-          return makeError(null, JSON_RPC_ERRORS.INVALID_REQUEST, 'Duplicate outstanding request id');
-        }
-        admitted.set(id, entry.method);
-      } else if (!Object.hasOwn(entry, 'id') && entry.jsonrpc === '2.0' && entry.method === 'notifications/cancelled') {
-        const target = entry.params?.requestId;
-        if (admitted.get(target) !== 'initialize') admitted.delete(target);
+    const releaseIds = reserve(message);
+    if (!releaseIds) return makeError(null, JSON_RPC_ERRORS.INVALID_REQUEST, 'Duplicate outstanding request id');
+    if (!Array.isArray(message)) {
+      try {
+        return await handleSingleMessage(message, callOpts);
+      } finally {
+        releaseIds();
       }
     }
     // Register every request id at admission so a cancellation that arrives while an earlier
@@ -2142,6 +2132,7 @@ export function createMcpServer(options = {}) {
       }
     } finally {
       for (let i = 0; i < waiting.length; i++) release(i);
+      releaseIds();
     }
     return responses.length > 0 ? responses : null;
   }
@@ -2204,24 +2195,6 @@ export function createMcpServer(options = {}) {
       return null;
     }
 
-    if (outstanding.has(id) || pendingBatchById.has(id)) {
-      return makeError(null, JSON_RPC_ERRORS.INVALID_REQUEST, 'Duplicate outstanding request id');
-    }
-    outstanding.add(id);
-    try {
-      return await handleRequest(message, callOpts.signal);
-    } finally {
-      outstanding.delete(id);
-    }
-  }
-
-  /**
-   * @param {Record<string, any>} message
-   * @param {AbortSignal | null | undefined} signal
-   * @returns {Promise<Record<string, any> | null>}
-   */
-  async function handleRequest(message, signal) {
-    const { method, params, id } = message;
     const request = protocol.request(message);
     const response = request.handshake();
     if (response) {
@@ -2281,7 +2254,7 @@ export function createMcpServer(options = {}) {
       activeToolCalls++;
 
       const reqController = new AbortController();
-      const parentSignal = signal || null;
+      const parentSignal = callOpts.signal || null;
       const onParentAbort = () => reqController.abort(parentSignal?.reason || new Error('Server shutting down'));
       if (parentSignal) {
         if (parentSignal.aborted) {
@@ -2354,6 +2327,20 @@ export function createMcpServer(options = {}) {
     },
   };
 }
+
+/**
+ * A VALID notification never produces a response. An ID-less message that is not valid
+ * JSON-RPC 2.0 gets an error response, so it counts against the queue cap like a request.
+ *
+ * @param {any} msg
+ * @returns {boolean}
+ */
+const isValidNotification = (msg) =>
+  isPlainObject(msg) &&
+  msg.jsonrpc === '2.0' &&
+  typeof msg.method === 'string' &&
+  msg.method.trim() !== '' &&
+  !Object.prototype.hasOwnProperty.call(msg, 'id');
 
 /**
  * Run the local stdio JSON-RPC 2.0 / MCP server on the provided streams.
@@ -2429,7 +2416,7 @@ export function runStdioMcpServer(options = {}) {
     let outputBroken = false;
     /** @type {Set<Promise<void>>} */
     const pending = new Set();
-    /** @type {Array<{ msg?: any, frameError?: { code: number, message: string, fatal: boolean }, framing: 'newline' | 'content-length' }>} */
+    /** @type {Array<{ msg?: any, release?: () => void, frameError?: { code: number, message: string, fatal: boolean }, framing: 'newline' | 'content-length' }>} */
     const inbox = [];
     // One parsed response-producing message that found the inbox full. While it waits, the parser
     // is paused, so the rest of the stdin chunk stays as unparsed bytes.
@@ -2495,15 +2482,18 @@ export function runStdioMcpServer(options = {}) {
     /**
      * @param {Record<string, any> | Record<string, any>[]} payload
      * @param {'newline' | 'content-length'} incomingFraming
+     * @param {() => void} [release]
      */
-    const enqueueWrite = (payload, incomingFraming) => {
+    const enqueueWrite = (payload, incomingFraming, release) => {
       if (outputBroken || closed) return;
       const outFraming = framingMode === 'auto' ? incomingFraming : framingMode;
       const frame = formatJsonRpcFrame(/** @type {any} */ (payload), outFraming);
       queuedWrites++;
       writeChain = writeChain
+        .then(() => incoming.beforeReply())
         .then(() => (outputBroken || closed ? undefined : writeFrame(frame)))
         .then(() => {
+          release?.();
           queuedWrites--;
           pump();
         });
@@ -2519,8 +2509,7 @@ export function runStdioMcpServer(options = {}) {
       server.abortAll();
       try {
         // Pause stdin so an open pipe cannot keep the process alive after SIGTERM/abort
-        input.pause?.();
-        input.off?.('data', onData);
+        incoming.stop();
         input.off?.('end', onEnd);
         input.off?.('close', onClose);
         input.off?.('error', onInputError);
@@ -2591,8 +2580,9 @@ export function runStdioMcpServer(options = {}) {
     /**
      * @param {any} msg
      * @param {'newline' | 'content-length'} incomingFraming
+     * @param {() => void} [release]
      */
-    const dispatch = (msg, incomingFraming) => {
+    const dispatch = (msg, incomingFraming, release) => {
       // Called synchronously: a tool call is registered as in-flight before `dispatch` returns, so a
       // cancellation parsed from the same stdin chunk finds it.
       /** @type {Promise<any>} */
@@ -2605,8 +2595,8 @@ export function runStdioMcpServer(options = {}) {
       const task = handled
         .then((response) => {
           if (response !== null) {
-            enqueueWrite(response, incomingFraming);
-          }
+            enqueueWrite(response, incomingFraming, release);
+          } else release?.();
         })
         .catch((err) => {
           const id = isPlainObject(msg) && Object.prototype.hasOwnProperty.call(msg, 'id') ? msg.id : null;
@@ -2619,7 +2609,7 @@ export function runStdioMcpServer(options = {}) {
                 message: redactSensitiveOutput(err?.message || 'Internal error', { homeDir: options.homeDir }),
               },
             },
-            incomingFraming
+            incomingFraming, release
           );
         })
         .finally(() => {
@@ -2629,48 +2619,20 @@ export function runStdioMcpServer(options = {}) {
       pending.add(task);
     };
 
-    /**
-     * A VALID notification never produces a response. An ID-less message that is not valid
-     * JSON-RPC 2.0 gets an error response, so it counts against the queue cap like a request.
-     *
-     * @param {any} msg
-     * @returns {boolean}
-     */
-    const isValidNotification = (msg) =>
-      isPlainObject(msg) &&
-      msg.jsonrpc === '2.0' &&
-      typeof msg.method === 'string' &&
-      msg.method.trim() !== '' &&
-      !Object.prototype.hasOwnProperty.call(msg, 'id');
-
-    /**
-     * @param {any} msg
-     * @param {Set<string | number>} ids
-     */
-    const collectRequestIds = (msg, ids) => {
-      for (const entry of Array.isArray(msg) ? msg : [msg]) {
-        if (isPlainObject(entry) && (typeof entry.id === 'string' || typeof entry.id === 'number')) ids.add(entry.id);
-      }
-    };
-
-    // While the head of the inbox waits for response capacity, still deliver any queued
-    // `notifications/cancelled` that targets a RUNNING request. A cancellation is left in order
-    // when an earlier queued request reuses the same id (it may be meant for that one).
+    // Admission rejects ID conflicts, so a queued cancellation for a running
+    // request can always bypass the queue, even under output backpressure.
     const dispatchQueuedCancellations = () => {
-      /** @type {Set<string | number>} */
-      const queuedIds = new Set();
       for (let i = 0; i < inbox.length; ) {
         const item = inbox[i];
         const reqId =
           !item.frameError && isValidNotification(item.msg) && item.msg.method === 'notifications/cancelled'
             ? item.msg.params?.requestId
             : undefined;
-        if (reqId !== undefined && server.isInflight(reqId) && !queuedIds.has(reqId)) {
+        if (reqId !== undefined && server.isInflight(reqId)) {
           inbox.splice(i, 1);
-          dispatch(item.msg, item.framing);
+          dispatch(item.msg, item.framing, item.release);
           continue;
         }
-        if (!item.frameError) collectRequestIds(item.msg, queuedIds);
         i++;
       }
     };
@@ -2683,9 +2645,15 @@ export function runStdioMcpServer(options = {}) {
 
     /** @param {typeof inbox[number]} item */
     const admit = (item) => {
+      if (!item.frameError && !(Array.isArray(item.msg) && item.msg.length > MAX_BATCH_ENTRIES)) {
+        const release = incoming.reserve(item.msg);
+        if (release) item.release = release;
+        else item.frameError = { code: JSON_RPC_ERRORS.INVALID_REQUEST, message: 'Duplicate outstanding request id', fatal: false };
+      }
       const isNotification = !item.frameError && isValidNotification(item.msg);
       if (!isNotification && inbox.length >= maxQueuedResponses) held = item;
       else inbox.push(item);
+      incoming.drain();
     };
 
     // Dispatch parsed messages in order while the outstanding response count (running handlers +
@@ -2705,7 +2673,7 @@ export function runStdioMcpServer(options = {}) {
           if (item.frameError.fatal) inputEnded = true;
           continue;
         }
-        dispatch(item.msg, item.framing);
+        dispatch(item.msg, item.framing, item.release);
       }
       if (inbox.length > 0) dispatchQueuedCancellations();
     };
@@ -2724,7 +2692,9 @@ export function runStdioMcpServer(options = {}) {
           held = null;
         }
         if (!inputEnded && !parseBlocked()) {
-          parser.resume();
+          const buffered = incoming.take();
+          if (buffered) parser.push(buffered);
+          else parser.resume();
           if (inputEof && !parseBlocked()) {
             if (flushAtEof) parser.flush();
             inputEnded = true;
@@ -2732,13 +2702,13 @@ export function runStdioMcpServer(options = {}) {
         }
         if (inbox.length === queuedBefore && held === heldBefore) break;
       }
+      incoming.drain();
       if (!inputEnded && !inputEof) {
         const shouldPause = parseBlocked();
         if (shouldPause !== inputPaused) {
           inputPaused = shouldPause;
           try {
-            if (shouldPause) input.pause?.();
-            else input.resume?.();
+            incoming.pause(shouldPause);
           } catch {}
         }
       }
@@ -2769,6 +2739,11 @@ export function runStdioMcpServer(options = {}) {
       parser.push(chunk);
       pump();
     };
+
+    const incoming = createStdioInput(input, onData, () => parser.bufferedBytes, () => {
+      debugLog('mcp:input-overflow', {});
+      finish();
+    });
 
     const onEnd = () => {
       if (closed) return;
@@ -2815,10 +2790,9 @@ export function runStdioMcpServer(options = {}) {
     }
     output.on?.('error', onOutputError);
     output.on?.('close', onOutputClose);
-    input.on('data', onData);
     input.on('end', onEnd);
     input.on('close', onClose);
     input.on('error', onInputError);
-    input.resume?.();
+    incoming.start();
   });
 }

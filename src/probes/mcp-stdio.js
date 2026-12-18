@@ -337,6 +337,7 @@ const modernParams = { _meta: { [VERSION_KEY]: MODERN_VERSION, [CAPABILITIES_KEY
  * @param {boolean} [hasTools]
  */
 function startToolList(state, io, info, version, hasTools = true) {
+  state.initError = null;
   state.protocolVersion = version;
   if (isPlainObject(info)) {
     state.serverInfo = {
@@ -409,7 +410,7 @@ function handleStdioRpcMessage(msg, state, io) {
 
   if (state.phase === 'tools' && msg.id === state.expectedToolsReqId) {
     if (msg.error) {
-      if (msg.error.code === -32601 && state.pagesFetched === 0) {
+      if (state.protocolVersion !== MODERN_VERSION && msg.error.code === -32601 && state.pagesFetched === 0) {
         io.finalizeToolsSuccess(false, 'Server does not implement tools/list');
         return;
       }
@@ -483,6 +484,7 @@ function handleStdioRpcMessage(msg, state, io) {
  *   abortSignal: AbortSignal | null,
  *   spawnFn: typeof spawn,
  *   isRealSpawn: boolean,
+ *   legacyOnly?: boolean,
  * }} ctx
  * @returns {Promise<Record<string, any>>}
  */
@@ -492,7 +494,7 @@ function runStdioHandshake(ctx) {
       settled: false,
       terminated: false,
       phase: 'discover',
-      discoveryAnswered: false,
+      discoveryAnswered: Boolean(ctx.legacyOnly),
       initId: 0,
       initError: null,
       expectedToolsReqId: 2,
@@ -559,16 +561,9 @@ function runStdioHandshake(ctx) {
     };
 
     const finalizeToolsSuccess = (toolsTruncated = false, note = null) => {
-      finish(
-        buildStdioToolsSuccessPatch(
-          state.allTools,
-          ctx.effectiveServer,
-          ctx.warnTokens,
-          ctx.errorTokens,
-          toolsTruncated,
-          note
-        )
-      );
+      finish(buildStdioToolsSuccessPatch(
+        state.allTools, ctx.effectiveServer, ctx.warnTokens, ctx.errorTokens, toolsTruncated, note
+      ));
     };
 
     const onAbort = () => finish({ status: 'aborted', severity: 'info', error: 'Probe aborted' });
@@ -660,7 +655,9 @@ function runStdioHandshake(ctx) {
           : typeof code === 'number'
             ? `exited with code ${code}`
             : 'exited unexpectedly';
-        finish({ status: 'error', severity: 'error', error: `MCP server ${exitDesc} before completing handshake` });
+        // The grace timer can send initialize before a slow child reads its first line.
+        const retryLegacy = !ctx.legacyOnly && !exitSignal && state.phase !== 'tools' && !state.initError && state.initId <= 1;
+        finish({ status: 'error', severity: 'error', error: `MCP server ${exitDesc} before completing handshake`, ...(retryLegacy ? { retryLegacy } : {}) });
       });
 
       if (state.settled || ctx.abortSignal?.aborted) {
@@ -668,6 +665,7 @@ function runStdioHandshake(ctx) {
         return;
       }
 
+      if (ctx.legacyOnly) return initialize();
       // Some legacy servers silently ignore unknown requests. Keep the original deadline and child.
       discoveryTimer = setTimeout(() => {
         if (!state.settled && state.phase === 'discover') initialize();
@@ -831,7 +829,7 @@ export async function probeStdioMcpServer(server, opts = {}) {
     skipEnvExpansion: true,
   });
 
-  return await runStdioHandshake({
+  const context = {
     command: resolvedExe.command,
     spawnArgs,
     childCwd,
@@ -847,5 +845,11 @@ export async function probeStdioMcpServer(server, opts = {}) {
     abortSignal,
     spawnFn,
     isRealSpawn,
-  });
+  };
+  const { retryLegacy, ...result } = await runStdioHandshake(context);
+  // Strict legacy servers may close immediately on any pre-initialize message.
+  // Retry once after teardown, with the same trusted command, environment and deadline.
+  const remaining = timeoutMs - (Date.now() - startedAt);
+  if (!retryLegacy || remaining <= 0 || abortSignal?.aborted) return result;
+  return runStdioHandshake({ ...context, legacyOnly: true, timeoutMs: remaining });
 }

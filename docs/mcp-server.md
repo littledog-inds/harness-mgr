@@ -578,6 +578,7 @@ Where the matrix shows schema support, `tools/list` describes the redacted `stru
 These are `hm_status`, `hm_doctor`, `hm_mcp_list`, `hm_skills` and `hm_backups_list`.
 
 For stdio servers, `hm doctor --live` tries `server/discover` first. If a legacy server rejects or ignores discovery, the probe uses `initialize`.
+If the server closes before it answers initialization, the probe can retry once on a fresh pipe within the original timeout.
 The probe checks each page of `tools/list` within the original timeout.
 
 | Code | Meaning |
@@ -598,6 +599,7 @@ A tool that starts and then fails (for example, a `cwd` that does not exist) ret
 | Limit | Value |
 | --- | --- |
 | Incoming message (frame) size | 1 MiB. Responses have no byte cap |
+| Buffered input while dispatch pauses | The server stops if the backlog exceeds 2 MiB or 8192 queued chunks |
 | Concurrent tool calls | 4 |
 | JSON-RPC batch | 100 entries |
 | List `limit` | 500 maximum. Defaults differ per tool; `hm_backups_list` returns all snapshots, and `hm_ecosystem` has no `limit` |

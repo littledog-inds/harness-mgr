@@ -13,12 +13,26 @@ const modern = '2026-07-28';
 const meta = { 'io.modelcontextprotocol/protocolVersion': modern, 'io.modelcontextprotocol/clientCapabilities': {} };
 const info = { name: 'fixture', version: '1.0' };
 const seen = new Set();
-let phase = 'server/discover';
+const strict = mode.startsWith('strict');
+let awaitingClose = false;
+let phase = strict ? 'initialize' : 'server/discover';
 let attempt = 0;
 let page = 0;
 let reply;
 require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
   const { id, method, params } = JSON.parse(line);
+  if (awaitingClose) process.exit(1);
+  if (strict && method === 'server/discover') {
+    if (mode === 'strict') process.exit(1);
+    if (mode === 'strict-reject') {
+      const error = { code: -32002, message: 'Initialize first' };
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, error }) + '\n', () => process.exit(1));
+      awaitingClose = true;
+      return;
+    }
+    awaitingClose = true; // Close only after the speculative initialize arrives.
+    return;
+  }
   assert.equal(method, phase);
   if (method === 'notifications/initialized') {
     assert.equal(id, undefined);
@@ -37,14 +51,19 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     }
     reply = () => send({ result: { supportedVersions: [modern], capabilities: mode === 'empty' ? {} : { tools: {} }, resultType: 'complete',
       cacheScope: 'private', ttlMs: 0, _meta: { 'io.modelcontextprotocol/serverInfo': info } } });
-    phase = mode === 'slow' ? 'initialize' : 'tools/list';
-    if (mode !== 'slow') reply();
-  } else if (mode === 'slow' && method === 'initialize') {
+    phase = mode.startsWith('slow') ? 'initialize' : 'tools/list';
+    if (!mode.startsWith('slow')) reply();
+  } else if (mode.startsWith('slow') && method === 'initialize') {
     send({ error: { code: -32601, message: 'Unknown method' } });
     phase = 'tools/list';
     reply();
   } else if (method === 'initialize') {
     assert.equal(params.protocolVersion, legacy[attempt++]);
+    if (strict) {
+      phase = 'notifications/initialized';
+      send({ result: { protocolVersion: legacy[0], capabilities: { tools: {} }, serverInfo: info } });
+      return;
+    }
     if (params.protocolVersion !== mode) {
       send({ error: { code: -32022, message: 'Unsupported version', data: { supported: [mode], requested: params.protocolVersion } } });
       return;
@@ -52,7 +71,9 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     phase = 'notifications/initialized';
     send({ result: { protocolVersion: mode, capabilities: { tools: {} }, serverInfo: info } });
   } else {
-    const v2 = !legacy.includes(mode);
+    if (mode === 'slow-timeout') return;
+    if (mode === 'missing') return send({ error: { code: -32601, message: 'Unknown method' } });
+    const v2 = !strict && !legacy.includes(mode);
     assert.deepEqual(params._meta, v2 ? meta : undefined);
     assert.equal(params.cursor, page === 0 ? undefined : 'next');
     send({ result: { resultType: v2 && mode !== 'malformed' ? 'complete' : undefined,
@@ -61,9 +82,9 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
 });
 `;
 
-function probe(args) {
+function probe(args, timeoutMs = 5000) {
   return probeStdioMcpServer({ name: 'fixture', command: process.execPath, args },
-    { offline: false, configOffline: false, timeoutMs: 5000 });
+    { offline: false, configOffline: false, timeoutMs });
 }
 
 for (const version of ['2026-07-28', '2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05']) {
@@ -97,4 +118,26 @@ test('#1259: hm live probe discovers the local hm MCP server without initialize'
   assert.equal(result.serverInfo.name, 'harness-mgr');
   assert.equal(result.protocolVersion, '2026-07-28');
   assert.ok(result.toolCount > 0);
+});
+
+test('#1259: a strict legacy server can close on discovery and accept initialize on a fresh pipe', async () => {
+  for (const mode of ['strict', 'strict-delayed', 'strict-reject']) {
+    const result = await probe(['--input-type=commonjs', '-e', fixture, mode]);
+    assert.equal(result.status, 'ok', result.error);
+    assert.equal(result.protocolVersion, '2025-11-25');
+    assert.equal(result.toolCount, 2);
+  }
+});
+
+test('#1259: missing advertised tools/list is an error for v2', async () => {
+  const result = await probe(['--input-type=commonjs', '-e', fixture, 'missing']);
+  assert.equal(result.status, 'error');
+  assert.match(result.error, /tools\/list failed .*?-32601/);
+});
+
+test('#1259: a v2 tool timeout supersedes an earlier speculative initialize error', async () => {
+  const result = await probe(['--input-type=commonjs', '-e', fixture, 'slow-timeout'], 2000);
+  assert.equal(result.protocolVersion, '2026-07-28');
+  assert.equal(result.status, 'timeout');
+  assert.equal(result.severity, 'warn');
 });
