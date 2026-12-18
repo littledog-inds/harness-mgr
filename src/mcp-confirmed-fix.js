@@ -44,8 +44,9 @@ function windowsPreview(item, text) {
   }
   const name = item.mcp.name;
   const doc = jsoncAstToPlain(parseUniqueJsoncWithSpans(text));
-  const project = item.mcp.projectPath;
-  const scope = project ? doc.projects[project] : doc;
+  const project = item.mcp.projectPath?.trim();
+  const scope = project ? Object.entries(doc.projects).find(([key]) =>
+    key === project || normalizeFsPath(key) === normalizeFsPath(project))?.[1] : doc;
   const servers = scope.mcpServers ?? scope.mcp_servers ?? openCodeServers(scope.mcp);
   const { command, args } = servers[name];
   const argv = Array.isArray(command) ? command : [command, ...(args || [])];
@@ -54,7 +55,7 @@ function windowsPreview(item, text) {
     if (argv[0] === 'cmd' && ((i === 1 && arg === '/c') || (i === 2 && /^(?:npx|uvx)$/i.test(arg)))) return arg;
     return '[REDACTED]';
   });
-  return JSON.stringify({ project, [name]: { command: shown } });
+  return JSON.stringify({ project, name, command: shown });
 }
 
 // Only a pure addition to an inline map is eligible. Claude also supports
@@ -75,28 +76,40 @@ function lspAddition(file, key, name) {
 }
 
 async function lspEdit(item, opts) {
-  const { planLspInstall, resolveLspBinary, verifyLspInstall } = await import('./lsp-install.js');
+  const { planLspInstall, verifyLspInstall } = await import('./lsp-install.js');
   const wiring = getCatalogLspWiring(item.lsp?.id);
   if (!wiring) return null;
   const harnessIds = item.missingHarnesses?.filter((id) => id === 'opencode' || id === 'claude') || [];
   const install = planLspInstall(item.lsp, { ...opts, harnessIds });
-  const target = install.targets.find((t) => t.status === 'add' && t.files?.length === 1 && t.files[0].expectedHash);
-  if (!target) return null;
-  const file = target.files[0];
-  const key = target.id === 'opencode' ? 'lsp' : 'lspServers';
-  if (!file.beforeContent.trim()) return null;
-  const addition = lspAddition(file, key, wiring.serverName);
-  if (!addition) return null;
-  const validate = () => {
-    const current = resolveLspBinary(wiring, opts);
-    return current.ok && current.path === install._ctx.resolved.path && !isShadowedOpenCodeConfig(file.absPath);
-  };
-  const plan = replacement(item, opts, opts.homeDir, file.absPath, file.expectedHash, addition.content, addition.previewText, validate);
-  const verifyLsp = async (items) => validate() &&
-    !items.some((it) => it.kind === 'lsp-broken' && (it.lsp?.id === item.lsp.id ||
-      normalizeFsPath(it.lsp?.configPath || it.path) === normalizeFsPath(file.absPath))) &&
-    (await verifyLspInstall(wiring.command, [target.id], opts)).includes(target.id);
-  return plan && { plan, harness: target.id, executable: install._ctx.resolved.path, verifyLsp };
+  for (const target of install.targets) {
+    if (target.status !== 'add' || target.files?.length !== 1) continue;
+    const file = target.files[0];
+    if (!file.expectedHash || !file.beforeContent.trim()) continue;
+    const key = target.id === 'opencode' ? 'lsp' : 'lspServers';
+    const addition = lspAddition(file, key, wiring.serverName);
+    if (!addition) continue;
+    const executable = install._ctx.resolved.path;
+    // Recheck the whole target, including Claude plugin enablement and marketplace.
+    const currentTarget = () => {
+      const fresh = planLspInstall(item.lsp, { ...opts, harnessIds: [target.id] });
+      if (fresh._ctx?.resolved.path !== executable || isShadowedOpenCodeConfig(file.absPath)) return null;
+      return fresh.targets[0];
+    };
+    const validate = () => {
+      const current = currentTarget();
+      if (current?.status !== 'add' || current.files?.length !== 1) return false;
+      const next = current.files[0];
+      return next.absPath === file.absPath && next.expectedHash === file.expectedHash && next.content === file.content;
+    };
+    const plan = replacement(item, opts, opts.homeDir, file.absPath, file.expectedHash, addition.content, addition.previewText, validate);
+    if (!plan) continue;
+    const verifyLsp = async (items) => currentTarget()?.status === 'unchanged' &&
+      !items.some((it) => it.kind === 'lsp-broken' && (it.lsp?.id === item.lsp.id ||
+        (it.lsp?.configKey === wiring.serverName && normalizeFsPath(it.lsp.configPath || it.path) === normalizeFsPath(file.absPath)))) &&
+      (await verifyLspInstall(wiring.command, [target.id], opts)).includes(target.id);
+    return { plan, harness: target.id, executable, verifyLsp };
+  }
+  return null;
 }
 
 // Treat the server name as data, never a field name (e.g. "env").
@@ -165,7 +178,7 @@ async function planEdit(item, kind, opts) {
     ? (text) => windowsPreview(item, text)
     : (text) => {
         const wrapped = text === rewrite.afterText;
-        return JSON.stringify({ [item.mcp.name]: { command: wrapped ? ['cmd', '/c', item.runner] : [item.runner] } });
+        return JSON.stringify({ name: item.mcp.name, command: wrapped ? ['cmd', '/c', item.runner] : [item.runner] });
       };
   const plan = replacement({ ...item, kind }, opts, root, rewrite.targetPath, rewrite.beforeSha256, rewrite.afterText,
     project, () => !isShadowedOpenCodeConfig(rewrite.targetPath));
