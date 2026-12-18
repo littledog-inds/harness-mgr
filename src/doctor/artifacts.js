@@ -149,7 +149,7 @@ export function buildArtifactRemediationSteps(item, safePath = '') {
   }
   return [
     `Kept ${safePath || 'the newest .old rollback binary'} because \`keepLatestOldBackup\` is enabled for quick rollback.`,
-    'Run `hm clean --purge` (or `hm clean --purge --dry-run` first) to remove retained rollback binaries, or disable retention with `hm config set keep-backup off`.',
+    'Run `hm clean --purge` (or `hm clean --purge --dry-run` first) to remove retained rollback binaries, or disable retention with `hm config keep-backup off`.',
     'Re-run `hm doctor` after purging to confirm no leftover backup binaries remain.',
   ];
 }

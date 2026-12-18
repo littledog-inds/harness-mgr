@@ -384,3 +384,127 @@ test('#914: CLI hm doctor --json fixTier and hm doctor --fix --dry-run --json pl
     rmTemp(tmp);
   }
 });
+
+test('#1190: artifact Tier 3 remediation emits valid hm commands (no hm config set)', async () => {
+  const { ARTIFACT_RETENTION, buildArtifactRemediationSteps } = await import('../src/doctor/artifacts.js');
+  const { buildTier3RemediationSteps } = await import('../src/doctor-fixers.js');
+  const { parseCliArgs } = await import('../src/cli/shared.js');
+  const { validateHmCommand } = await import('./helpers/doc-commands.js');
+
+  const collectHmCommands = (steps) => {
+    const cmds = [];
+    for (const step of steps) {
+      for (const m of step.matchAll(/`(hm [^`]+)`/g)) {
+        cmds.push(m[1]);
+      }
+    }
+    return cmds;
+  };
+
+  const cases = [
+    {
+      label: 'retained POSIX .old',
+      item: {
+        kind: 'artifact',
+        key: 'art:/home/demo/.local/bin/grok.old',
+        artifactRetention: ARTIFACT_RETENTION.RETAINED_LATEST_OLD,
+        artifact: { name: 'grok.old', path: '/home/demo/.local/bin/grok.old', type: 'old-binary', isDirectory: false },
+      },
+      safePath: '~/.local/bin/grok.old',
+      homeDir: '/home/demo',
+      expectedCmds: ['hm clean --purge', 'hm clean --purge --dry-run', 'hm config keep-backup off', 'hm doctor'],
+      expectConfigKeepBackupOff: true,
+    },
+    {
+      label: 'retained Windows .old',
+      item: {
+        kind: 'artifact',
+        key: 'art:C:\\Users\\demo\\.local\\bin\\grok.exe.old',
+        artifactRetention: ARTIFACT_RETENTION.RETAINED_LATEST_OLD,
+        artifact: { name: 'grok.exe.old', path: 'C:\\Users\\demo\\.local\\bin\\grok.exe.old', type: 'old-binary', isDirectory: false },
+      },
+      safePath: '~\\.local\\bin\\grok.exe.old',
+      homeDir: 'C:\\Users\\demo',
+      expectedCmds: ['hm clean --purge', 'hm clean --purge --dry-run', 'hm config keep-backup off', 'hm doctor'],
+      expectConfigKeepBackupOff: true,
+    },
+    {
+      label: 'broken-dir',
+      item: {
+        kind: 'artifact',
+        key: 'art:/home/demo/.local/bin/codex.broken-42',
+        artifactRetention: ARTIFACT_RETENTION.BROKEN_DIR,
+        artifact: { name: 'codex.broken-42', path: '/home/demo/.local/bin/codex.broken-42', type: 'broken-dir', isDirectory: true },
+      },
+      safePath: '~/.local/bin/codex.broken-42',
+      homeDir: '/home/demo',
+      expectedCmds: ['hm clean --all', 'hm clean --all --dry-run', 'hm doctor'],
+      expectConfigKeepBackupOff: false,
+    },
+  ];
+
+  for (const tc of cases) {
+    const directSteps = buildArtifactRemediationSteps(tc.item, tc.safePath);
+    const tier3Steps = buildTier3RemediationSteps(tc.item, { homeDir: tc.homeDir });
+    for (const [source, steps] of [['buildArtifactRemediationSteps', directSteps], ['buildTier3RemediationSteps', tier3Steps]]) {
+      assert.ok(Array.isArray(steps) && steps.length > 0, `${tc.label} (${source}) must emit steps`);
+      for (const step of steps) {
+        assert.doesNotMatch(step, /\bhm\s+config\s+set\b/i, `${tc.label} (${source}) must not emit hm config set`);
+      }
+      const cmds = collectHmCommands(steps);
+      for (const expected of tc.expectedCmds) {
+        assert.ok(cmds.includes(expected), `${tc.label} (${source}) missing command "${expected}" in: ${cmds.join(', ')}`);
+      }
+      if (tc.expectConfigKeepBackupOff) {
+        assert.ok(steps.some((s) => s.includes('`hm config keep-backup off`')), `${tc.label} (${source}) missing \`hm config keep-backup off\``);
+      }
+      for (const cmd of cmds) {
+        const validated = validateHmCommand(cmd);
+        assert.equal(validated.template, false, `${tc.label} (${source}): "${cmd}" must be a concrete command`);
+        const parsed = parseCliArgs(cmd.split(/\s+/).slice(1));
+        assert.equal(parsed.cliArgError, null, `${tc.label} (${source}): parseCliArgs("${cmd}") failed: ${parsed.cliArgError}`);
+        if (cmd === 'hm config keep-backup off') {
+          assert.equal(parsed.cmd, 'config');
+          assert.deepEqual(parsed.positional, ['keep-backup', 'off']);
+        }
+      }
+    }
+  }
+
+  assert.throws(
+    () => validateHmCommand('hm config set keep-backup off'),
+    (err) => err?.code === 'UNKNOWN_SUBCOMMAND',
+    'validateHmCommand must reject invalid hm config set syntax'
+  );
+
+  // Execute the emitted `hm config keep-backup off` command end-to-end against the real CLI
+  const tmp = makeTempDir('hm-cli-1190-');
+  try {
+    const iso = createIsolatedEnv(tmp);
+    const okRes = runCli(['config', 'keep-backup', 'off', '--json'], iso.env, tmp);
+    assert.equal(okRes.status, 0, `hm config keep-backup off failed: ${okRes.stderr}\n${okRes.stdout}`);
+    const okJson = JSON.parse(okRes.stdout);
+    assert.equal(okJson.ok, true);
+    assert.equal(okJson.key, 'keepLatestOldBackup');
+    assert.equal(okJson.value, false);
+
+    const badRes = runCli(['config', 'set', 'keep-backup', 'off', '--json'], iso.env, tmp);
+    assert.equal(badRes.status, 2, 'hm config set keep-backup off must fail with exit code 2');
+  } finally {
+    rmTemp(tmp);
+  }
+
+  // Audit src/ for any other `hm config set` occurrences
+  const walkJs = (dir) => {
+    const out = [];
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) out.push(...walkJs(full));
+      else if (entry.name.endsWith('.js')) out.push(full);
+    }
+    return out;
+  };
+  const srcFiles = walkJs(path.join(REPO_ROOT, 'src'));
+  const offenders = srcFiles.filter((f) => /\bhm\s+config\s+set\b/i.test(fs.readFileSync(f, 'utf8')));
+  assert.deepEqual(offenders, [], `Found invalid "hm config set" references in src/: ${offenders.join(', ')}`);
+});
