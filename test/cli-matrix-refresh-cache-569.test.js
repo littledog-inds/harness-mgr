@@ -151,19 +151,41 @@ fs.writeFileSync(path.join(process.env.HM_CACHE_DIR, 'claimed'), '', { flag: 'wx
   assert.deepEqual(await run({ args: [] }), [0, 1, 1, 1, 1]);
 });
 
+function refreshCases(sandbox, platform = process.platform) {
+  const [refresh] = buildExecutionMatrix(meta, sandbox, { caseId: REFRESH_ALL_ID, platform });
+  assert.equal(refresh.id, REFRESH_ALL_ID);
+  return Array(5).fill(refresh);
+}
+
+test('cli-matrix #1092: five refreshes run one at a time on Windows and concurrently on Linux and macOS', async () => {
+  for (const [platform, expected] of [['win32', 1], ['linux', 5], ['darwin', 5]]) {
+    const cases = refreshCases({ work: '/w', outDir: '/o' }, platform);
+    let active = 0;
+    let peak = 0;
+    const results = await runScheduledMatrixCases(cases, 5, async () => {
+      peak = Math.max(peak, ++active);
+      await Promise.resolve();
+      active--;
+      return true;
+    });
+    assert.equal(results.length, 5, platform);
+    assert.equal(peak, expected, platform);
+  }
+});
+
 test('cli-matrix #569 #1283: 5 `refresh --all --json` cases at concurrency 5 all persist and exit 0', async (t) => {
   t.after(disableV8CoverageForChildren());
   const sandbox = createIsolatedSandbox();
   t.after(() => sandbox.cleanup());
-  const tc = matrixCases(sandbox).find((c) => c.id === REFRESH_ALL_ID);
+  const cases = refreshCases(sandbox);
 
   // HM_CACHE_DIR outranks HM_CONFIG_DIR for `version-cache.json`, so no run may rewrite a shared copy.
   const shared = [sandbox.cacheDir, sandbox.configDir].map((dir) => path.join(dir, 'version-cache.json'));
   const readShared = () => shared.map((file) => fs.readFileSync(file, 'utf8'));
   const seeded = readShared();
 
-  assert.equal(isSerialMatrixCase(tc), process.platform === 'win32');
-  const results = await runScheduledMatrixCases(Array(5).fill(tc), 5, (item) =>
+  assert.equal(isSerialMatrixCase(cases[0]), process.platform === 'win32');
+  const results = await runScheduledMatrixCases(cases, 5, (item) =>
     runMatrixCase(item, sandbox, { timeoutMs: 60_000 }));
   assert.equal(results.length, 5);
   assert.equal(fs.readdirSync(sandbox.tmp).filter((name) => name.startsWith('case-cache-')).length, 5);
