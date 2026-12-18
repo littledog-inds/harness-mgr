@@ -87,6 +87,16 @@ test('#656: MUTATION_TARGETS covers fs-safe, file-lock, TOML/JSONC parsers, and 
   assert.deepEqual(pkg.dependencies ?? {}, {});
 });
 
+test('#264: the file-lock sandbox includes the coverage helper used by publish-no-replace', (t) => {
+  const target = MUTATION_TARGETS.find(({ id }) => id === 'file-lock');
+  const dir = createSandbox(REPO_ROOT, target.tests);
+  t.after(() => rmTemp(dir));
+  const suite = path.join(dir, 'test/sync/publish-no-replace.test.js');
+  const helper = path.resolve(path.dirname(suite), '../../scripts/lib/v8-coverage-env.mjs');
+  assert.ok(fs.existsSync(suite));
+  assert.deepEqual(fs.readFileSync(helper), fs.readFileSync(path.join(REPO_ROOT, 'scripts/lib/v8-coverage-env.mjs')));
+});
+
 test('#656: generateMutants skips comments, strings, templates, and regexes while mutating code operators accurately', () => {
   const sample = [
     '// a === b && true',
