@@ -192,7 +192,7 @@ test('#405: the six new read-only tools are advertised with read-only annotation
   const names = MCP_TOOL_DEFINITIONS.map((t) => t.name);
   for (const name of READ_TOOL_NAMES_405) assert.ok(names.includes(name), `${name} is in the read-only catalog`);
   assert.equal(new Set(names).size, names.length, 'tool names are unique');
-  assert.equal(names.length, 13);
+  assert.equal(names.length, 16);
   for (const def of MCP_TOOL_DEFINITIONS) {
     assert.equal(def.annotations.readOnlyHint, true, `${def.name} is read-only`);
     assert.equal(def.annotations.destructiveHint, false);
@@ -840,7 +840,7 @@ test('#405 docs: docs/mcp-server.md covers the four clients, every tool, and the
 
 // ───────────────────────────── end to end ─────────────────────────────
 
-test('#405 e2e: the default server lists 12 tools, refuses write tools, and leaves the backup store untouched', async () => {
+test('#405 e2e: the default server lists 16 tools, refuses write tools, and leaves the backup store untouched', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-mcp-405-ro-'));
   try {
     const iso = makeIsolatedEnv(tmpDir);

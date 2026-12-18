@@ -3,6 +3,10 @@
 // `allowWrite` (`hm mcp-server --allow-write`). Protocol frames ONLY on stdout.
 // Zero runtime dependencies; Node.js >= 20 ESM.
 
+import {
+  contains, counts, diagnosticResponse, doctorOptions, doctorResult, ecosystemResult,
+  fieldList, flag, selectFields, summaryOptions, textFilter,
+} from './mcp-diagnostics.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -106,6 +110,7 @@ function isSecretArgFlag(flag) {
 // Lazy module URLs keep `hm mcp-server` startup fast and avoid pulling untyped legacy
 // modules into `jsconfig.typecheck.json` checkJs compilation.
 const MODULE_URLS = Object.freeze({
+  registrationHealth: new URL('./mcp-registration-health.js', import.meta.url),
   scanner: new URL('./scanner.js', import.meta.url),
   desktop: new URL('./desktop.js', import.meta.url),
   utilities: new URL('./utilities.js', import.meta.url),
@@ -222,6 +227,9 @@ export function validateSchemaValue(value, schema, fieldPath = 'arguments') {
   } else if (expectedType === 'array') {
     if (!Array.isArray(value)) {
       return { ok: false, error: `${fieldPath} must be an array` };
+    }
+    if (typeof schema.minItems === 'number' && value.length < schema.minItems) {
+      return { ok: false, error: `${fieldPath} must have at least ${schema.minItems} items` };
     }
     if (typeof schema.maxItems === 'number' && value.length > schema.maxItems) {
       return { ok: false, error: `${fieldPath} must have at most ${schema.maxItems} items` };
@@ -353,6 +361,124 @@ export function redactPayloadDeep(value, opts = {}) {
   return walk(value, 0);
 }
 
+const HARNESS_SCALAR_KEYS = [
+  'id',
+  'tier',
+  'name',
+  'vendor',
+  'category',
+  'description',
+  'homepage',
+  'githubRepo',
+  'brewCask',
+  'brewFormula',
+  'wingetId',
+  'scoopPackage',
+  'pypiPackage',
+  'popularRank',
+  'installed',
+  'ignored',
+  'pinnedVersion',
+  'inPath',
+  'shimOnly',
+  'activePath',
+  'activeDir',
+  'activeCommand',
+  'installedVersion',
+  'latestVersion',
+  'status',
+  'updateStatus',
+  'fromVersionCache',
+  'needsLiveProbe',
+  'cachedCheckedAt',
+  'source',
+  'packageManager',
+  'packageName',
+  'brewKind',
+  'brewPrefix',
+  'scoopScope',
+  'localPackageManager',
+  'managedByApp',
+  'npmPackage',
+  'npmPrefix',
+  'packageDir',
+  'arch',
+  'hostArch',
+  'archStatus',
+  'archMismatch',
+  'archLabel',
+  'archNote',
+  'arm64NativeStatus',
+  'arm64Note',
+  'sizeBytes',
+  'health',
+  'healthNote',
+  'healthDetail',
+  'stars',
+];
+const HARNESS_STRING_ARRAY_KEYS = ['commands', 'npmPackages', 'platforms', 'arm64NotePlatforms'];
+const HARNESS_ACTION_KEYS = [
+  'doctorAction',
+  'defaultInstall',
+  'updateAction',
+  'repairAction',
+  'removeAction',
+  'addToPathAction',
+  'fixArchAction',
+];
+const DISCOVER_SCALAR_KEYS = [
+  'id',
+  'key',
+  'tier',
+  'name',
+  'vendor',
+  'category',
+  'discoverKind',
+  'via',
+  'description',
+  'homepage',
+  'githubRepo',
+  'installed',
+  'alreadyInstalled',
+  'inPath',
+  'installedVersion',
+  'latestVersion',
+  'status',
+  'source',
+  'packageManager',
+  'health',
+  'stars',
+  'starDelta7d',
+  'starDelta30d',
+  'lastPushedAt',
+  'addedAt',
+  'archived',
+  'isNew',
+  'isTrending',
+  'isStale',
+  'velocityLabel',
+  'worksWithLabel',
+  'popularRank',
+  'brewCask',
+  'brewFormula',
+  'wingetId',
+  'scoopPackage',
+  'pypiPackage',
+  'npmPackage',
+  'npmPkg',
+  'checkCmd',
+  'desktopId',
+  'skillRepo',
+  'skillSelector',
+  'skillCategory',
+  'skillCategoryLabel',
+  'skillCategoryShortLabel',
+  'partialMatch',
+  'language',
+  'arm64NativeStatus',
+  'arm64Note',
+];
+
 /**
  * Strictly read-only MCP tool catalog with JSON Schema input validation and MCP ToolAnnotations.
  */
@@ -365,17 +491,18 @@ export const MCP_TOOL_DEFINITIONS = Object.freeze([
     inputSchema: Object.freeze({
       type: 'object',
       properties: {
+        outdatedOnly: flag, installedOnly: flag, harness: textFilter, fields: fieldList(HARNESS_SCALAR_KEYS),
         includeDesktop: {
           type: 'boolean',
           description: 'Include companion AI desktop app detection (default: false).',
         },
         includeUtilities: {
           type: 'boolean',
-          description: 'Include installed AI CLI utilities (default: true).',
+          description: 'Include installed utilities (default: false with a harness filter or fields, otherwise true).',
         },
         includeEcosystemSummary: {
           type: 'boolean',
-          description: 'Include MCP, skill, LSP, and hook counts (default: true).',
+          description: 'Include ecosystem counts (default: false with a harness filter or fields, otherwise true).',
         },
       },
       additionalProperties: false,
@@ -395,6 +522,7 @@ export const MCP_TOOL_DEFINITIONS = Object.freeze([
     inputSchema: Object.freeze({
       type: 'object',
       properties: {
+        ...doctorOptions,
         project: {
           type: 'boolean',
           description: 'Run a fast, repo-only project audit without scanning home directories or WSL (default: false).',
@@ -427,6 +555,7 @@ export const MCP_TOOL_DEFINITIONS = Object.freeze([
     inputSchema: Object.freeze({
       type: 'object',
       properties: {
+        ...summaryOptions,
         section: {
           type: 'string',
           enum: ['all', 'mcp', 'skills', 'lsp', 'configs', 'rules', 'hooks'],
@@ -456,6 +585,7 @@ export const MCP_TOOL_DEFINITIONS = Object.freeze([
     inputSchema: Object.freeze({
       type: 'object',
       properties: {
+        query: textFilter, notInstalledOnly: flag, fields: fieldList(DISCOVER_SCALAR_KEYS),
         kind: {
           type: 'string',
           enum: ['all', 'new', 'cli', 'apps', 'utils', 'mcp', 'skills', 'lsp'],
@@ -563,6 +693,7 @@ export function projectDoctorDiagnostics(diagnostics) {
       detail: withoutHookCommand(item?.detail),
       harnessId: harnessObj?.id || item?.harnessId || harnessStr || null,
       harnessName: harnessObj?.name || null,
+      ...(Array.isArray(item?.harnessIds) ? { harnessIds: pickStringArray(item.harnessIds) } : {}),
       path: item?.path || null,
       // The cached-only harness scan never measures duplicate installs (it reports 0).
       sizeBytes: item?.kind === 'duplicate' && !item?.sizeBytes ? null : (item?.sizeBytes ?? null),
@@ -721,123 +852,6 @@ const DESKTOP_APP_SCALAR_KEYS = [
   'archMismatch',
   'archLabel',
   'archNote',
-  'arm64Note',
-];
-const HARNESS_SCALAR_KEYS = [
-  'id',
-  'tier',
-  'name',
-  'vendor',
-  'category',
-  'description',
-  'homepage',
-  'githubRepo',
-  'brewCask',
-  'brewFormula',
-  'wingetId',
-  'scoopPackage',
-  'pypiPackage',
-  'popularRank',
-  'installed',
-  'ignored',
-  'pinnedVersion',
-  'inPath',
-  'shimOnly',
-  'activePath',
-  'activeDir',
-  'activeCommand',
-  'installedVersion',
-  'latestVersion',
-  'status',
-  'updateStatus',
-  'fromVersionCache',
-  'needsLiveProbe',
-  'cachedCheckedAt',
-  'source',
-  'packageManager',
-  'packageName',
-  'brewKind',
-  'brewPrefix',
-  'scoopScope',
-  'localPackageManager',
-  'managedByApp',
-  'npmPackage',
-  'npmPrefix',
-  'packageDir',
-  'arch',
-  'hostArch',
-  'archStatus',
-  'archMismatch',
-  'archLabel',
-  'archNote',
-  'arm64NativeStatus',
-  'arm64Note',
-  'sizeBytes',
-  'health',
-  'healthNote',
-  'healthDetail',
-  'stars',
-];
-const HARNESS_STRING_ARRAY_KEYS = ['commands', 'npmPackages', 'platforms', 'arm64NotePlatforms'];
-const HARNESS_ACTION_KEYS = [
-  'doctorAction',
-  'defaultInstall',
-  'updateAction',
-  'repairAction',
-  'removeAction',
-  'addToPathAction',
-  'fixArchAction',
-];
-const DISCOVER_SCALAR_KEYS = [
-  'id',
-  'key',
-  'tier',
-  'name',
-  'vendor',
-  'category',
-  'discoverKind',
-  'via',
-  'description',
-  'homepage',
-  'githubRepo',
-  'installed',
-  'alreadyInstalled',
-  'inPath',
-  'installedVersion',
-  'latestVersion',
-  'status',
-  'source',
-  'packageManager',
-  'health',
-  'stars',
-  'starDelta7d',
-  'starDelta30d',
-  'lastPushedAt',
-  'addedAt',
-  'archived',
-  'isNew',
-  'isTrending',
-  'isStale',
-  'velocityLabel',
-  'worksWithLabel',
-  'popularRank',
-  'brewCask',
-  'brewFormula',
-  'wingetId',
-  'scoopPackage',
-  'pypiPackage',
-  'npmPackage',
-  'npmPkg',
-  'checkCmd',
-  'desktopId',
-  'skillRepo',
-  'skillSelector',
-  'skillCategory',
-  'skillCategoryLabel',
-  'skillCategoryShortLabel',
-  'partialMatch',
-  'language',
-  'arm64NativeStatus',
   'arm64Note',
 ];
 const DISCOVER_STRING_ARRAY_KEYS = ['commands', 'npmPackages', 'platforms', 'worksWith', 'mcpNames', 'skillIds'];
@@ -1375,21 +1389,24 @@ export function createDefaultToolHandlers(deps = {}) {
     async hm_status(args, { signal }) {
       const cfg = loadConfigReadOnly();
       const includeDesktop = args.includeDesktop === true;
-      const includeUtilities = args.includeUtilities !== false;
-      const includeEcosystemSummary = args.includeEcosystemSummary !== false;
+      const compact = Boolean(args.fields || args.harness || args.outdatedOnly || args.installedOnly);
+      const includeUtilities = args.includeUtilities ?? !compact;
+      const needVersions = !args.fields || args.outdatedOnly || args.fields.some(k =>
+        ['installedVersion', 'latestVersion', 'updateStatus', 'cachedCheckedAt', 'fromVersionCache', 'stars', 'health', 'healthNote'].includes(k));
+      const includeEcosystemSummary = args.includeEcosystemSummary ?? !compact;
 
       const [scannerMod, desktopMod, utilitiesMod, ecosystemMod, versionsMod] = await Promise.all([
         loadSiblingModule('scanner'),
         includeDesktop ? loadSiblingModule('desktop') : Promise.resolve(null),
         includeUtilities ? loadSiblingModule('utilities') : Promise.resolve(null),
         includeEcosystemSummary ? loadSiblingModule('ecosystem') : Promise.resolve(null),
-        loadSiblingModule('versions'),
+        needVersions ? loadSiblingModule('versions') : null,
       ]);
       const registry = includeUtilities || includeEcosystemSummary ? await loadReadOnlyRegistry(cfg) : null;
       const workspaceCwd = includeUtilities || includeEcosystemSummary ? await resolveImplicitWorkspaceCwd() : null;
 
       const [hostRes, desktopInfo, utilities, ecosystem] = await Promise.all([
-        scannerMod.scanHostHarnesses({ config: cfg, useCachedInstalledOnly: true, skipCacheWrite: true, signal }),
+        scannerMod.scanHostHarnesses({ config: cfg, ...(args.harness ? { onlyIds: [args.harness] } : {}), useCachedInstalledOnly: true, skipCacheWrite: true, signal }),
         includeDesktop && desktopMod ? desktopMod.scanDesktopApps({ signal, noExec: true }) : Promise.resolve(null),
         includeUtilities && utilitiesMod
           ? utilitiesMod
@@ -1409,15 +1426,20 @@ export function createDefaultToolHandlers(deps = {}) {
 
       const harnesses = Array.isArray(hostRes?.harnesses) ? hostRes.harnesses : [];
       // The cached-only harness scan always returns `artifacts: []`; scan leftovers separately (fs reads only).
-      const artifacts = scanArtifactsReadOnly(scannerMod, cfg);
-      versionsMod.hydrateHarnessesFromVersionCache(harnesses);
+      const artifacts = compact ? [] : scanArtifactsReadOnly(scannerMod, cfg);
+      versionsMod?.hydrateHarnessesFromVersionCache(harnesses);
       if (desktopInfo && desktopMod) {
         desktopMod.attachDesktopApps(harnesses, desktopInfo);
       }
 
+      const matches = harnesses.filter(h => (!args.harness || h.id?.toLowerCase() === args.harness.toLowerCase()) &&
+        (!args.installedOnly || h.installed) && (!args.outdatedOnly || h.updateStatus === 'outdated'));
+      const times = matches.map(h => h.cachedCheckedAt).filter(Number.isFinite);
       return {
-        // `useCachedInstalledOnly` never measures install sizes.
-        harnesses: harnesses.map((h) => markSizesUnmeasured(projectHarnessRecord(h))),
+        ...counts(harnesses.length, matches.length, matches.length),
+        cache: { cacheOnly: true, oldestCheckedAt: times.length ? Math.min(...times) : null,
+          unknownCount: matches.length - times.length },
+        harnesses: matches.map(h => selectFields(markSizesUnmeasured(projectHarnessRecord(h)), args.fields)),
         artifacts,
         desktopApps: (Array.isArray(desktopInfo?.installed) ? desktopInfo.installed : []).map(projectDesktopAppRecord),
         utilities: Array.isArray(utilities) ? utilities : [],
@@ -1451,69 +1473,27 @@ export function createDefaultToolHandlers(deps = {}) {
           signal,
         });
         throwIfProjectCancelled();
-        return {
+        return doctorResult({
           mode: 'project',
           ok: audit.exitCode === 0,
           cwd: audit.cwd,
           gitRoot: audit.gitRoot ?? null,
           summary: audit.summary,
           items: audit.items || [],
-        };
+        }, args);
       }
 
-      return projectDoctorDiagnostics(await collectHostDiagnostics(targetCwd, args.includeDesktop === true, signal));
+      const host = await collectHostDiagnostics(targetCwd, args.includeDesktop === true, signal);
+      return doctorResult(projectDoctorDiagnostics(host), args);
     },
 
     async hm_ecosystem(args, { signal }) {
       const targetCwd = await resolveToolCwd(args.cwd);
-      const section = typeof args.section === 'string' ? args.section : 'all';
       const ecosystemMod = await loadSiblingModule('ecosystem');
       const registry = await loadReadOnlyRegistry(loadConfigReadOnly());
       const eco = await ecosystemMod.scanEcosystemAsync({ cwd: targetCwd, registry, skipCacheWrite: true, signal });
 
-      const mcpServers = stripMcpEndpointPaths(eco?.mcpServers || []);
-      const mcpGroups = stripMcpEndpointPaths(eco?.mcpGroups || []);
-      const hooks = (Array.isArray(eco?.hooks) ? eco.hooks : []).map(projectHookRecord);
-      const summary = {
-        mcpServers: eco?.mcpServers?.length || 0,
-        mcpGroups: eco?.mcpGroups?.length || 0,
-        skills: eco?.skills?.length || 0,
-        lsps: eco?.lsps?.length || 0,
-        configs: eco?.configs?.length || 0,
-        rules: eco?.rules?.length || 0,
-        hooks: eco?.hooks?.length || 0,
-      };
-
-      if (section === 'mcp') {
-        return { section, summary, mcpServers, mcpGroups };
-      }
-      if (section === 'skills') {
-        return { section, summary, skills: eco?.skills || [] };
-      }
-      if (section === 'lsp') {
-        return { section, summary, lsps: eco?.lsps || [] };
-      }
-      if (section === 'configs') {
-        return { section, summary, configs: eco?.configs || [] };
-      }
-      if (section === 'rules') {
-        return { section, summary, rules: eco?.rules || [] };
-      }
-      if (section === 'hooks') {
-        return { section, summary, hooks };
-      }
-
-      return {
-        section: 'all',
-        summary,
-        mcpServers,
-        mcpGroups,
-        skills: eco?.skills || [],
-        lsps: eco?.lsps || [],
-        configs: eco?.configs || [],
-        rules: eco?.rules || [],
-        hooks,
-      };
+      return ecosystemResult(eco, args, stripMcpEndpointPaths, projectHookRecord);
     },
 
     async hm_discover(args, { signal }) {
@@ -1604,12 +1584,14 @@ export function createDefaultToolHandlers(deps = {}) {
         );
       }
 
-      const items = discoverMod.applyDiscoverCategoryLimit(filtered, limit).map(projectDiscoverRecord);
+      const matches = filtered.filter(it => (!args.notInstalledOnly || !(it.installed || it.alreadyInstalled)) &&
+        contains(args.query, it.id, it.name, it.vendor, it.description));
+      const items = discoverMod.applyDiscoverCategoryLimit(matches, limit)
+        .map(it => selectFields(projectDiscoverRecord(it), args.fields));
       return {
         filter: effectiveFilter,
         category: rawCategory || null,
-        totalCount: filtered.length,
-        returnedCount: items.length,
+        ...counts(filtered.length, matches.length, items.length),
         items,
       };
     },
@@ -2168,6 +2150,9 @@ export function createMcpServer(options = {}) {
         'Invalid Request: "id" must be a string or finite number'
       );
     }
+    if (typeof rawId === 'string' && Buffer.byteLength(JSON.stringify(rawId)) > 65536) {
+      return makeError(null, JSON_RPC_ERRORS.INVALID_REQUEST, 'Invalid Request: encoded id exceeds 64 KiB');
+    }
     const id = hasId ? rawId : null;
 
     if (message.jsonrpc !== '2.0') {
@@ -2285,14 +2270,13 @@ export function createMcpServer(options = {}) {
           homeDir,
           ...(toolName === 'hm_session_context' ? { maxInputChars: TROUBLESHOOT_CONTEXT_MAX_BYTES } : {}),
         });
-        // Compact: the result is sent twice (text and `structuredContent`) into an LLM context.
-        const serialized = JSON.stringify(redactedPayload);
-        debugLog('mcp:tool:done', { tool: toolName, ok: true, bytes: Buffer.byteLength(serialized, 'utf8') });
-        return request.result({
-          content: [{ type: 'text', text: serialized }],
-          ...(isPlainObject(redactedPayload) ? { structuredContent: redactedPayload } : {}),
+        const response = diagnosticResponse(toolName, redactedPayload, payload => request.result({
+          content: [{ type: 'text', text: JSON.stringify(payload) }],
+          ...(isPlainObject(payload) ? { structuredContent: payload } : {}),
           isError: false,
-        });
+        }));
+        debugLog('mcp:tool:done', { tool: toolName, ok: true, bytes: Buffer.byteLength(response.result.content[0].text) });
+        return response;
       } catch (err) {
         if (request.modern && reqController.signal.aborted) return null;
         const safeErrText = redactSensitiveOutput(err?.message || String(err || 'Tool execution failed'), { homeDir });

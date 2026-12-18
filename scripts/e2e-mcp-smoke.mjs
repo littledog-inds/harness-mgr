@@ -32,9 +32,12 @@ const READ_TOOLS = [
   'hm_backups_list',
   'hm_discover',
   'hm_doctor',
+  'hm_doctor_explain',
+  'hm_doctor_plan',
   'hm_ecosystem',
   'hm_hooks',
   'hm_lsp_list',
+  'hm_mcp_health',
   'hm_mcp_list',
   'hm_ps',
   'hm_skills',
@@ -420,6 +423,7 @@ function startServer(sandbox, calls, extraArgs) {
  */
 function probeBase(name, snapshotId) {
   if (name === 'hm_backup_diff') return { id: snapshotId };
+  if (name === 'hm_doctor_explain') return { kind: 'config-syntax' };
   if (name === 'hm_doctor_fix') return { dryRun: true, kind: 'hook-crlf' };
   return {};
 }
@@ -521,7 +525,7 @@ async function runDiscoverMatrix(server) {
   const bytes = server.lastTextBytes();
   assert.ok(bytes < DISCOVER_MAX_BYTES, `hm_discover is ${bytes} B (budget ${DISCOVER_MAX_BYTES})`);
 
-  const everything = await server.call('hm_discover', { onlyNew: false, limit: 0 });
+  const everything = await server.call('hm_discover', { onlyNew: false, limit: 0, fields: ['id', 'isNew'] });
   // Each `kind` returns only its own items; the six item kinds split `all` exactly.
   let split = 0;
   for (const kind of DISCOVER_KINDS) {
@@ -703,7 +707,7 @@ async function runReadOnlySession(server, writeTools, snapshotId, sandbox) {
     const res = await server.call('hm_ecosystem', { section });
     assert.equal(res.section, section);
     const keys = SECTION_KEYS[section];
-    assert.deepEqual(Object.keys(res).sort(), ['section', 'summary', ...keys].sort(), section);
+    assert.deepEqual(Object.keys(res).sort(), ['section', 'summary', 'totalCount', 'matchedCount', 'returnedCount', 'truncated', ...keys].sort(), section);
     for (const key of keys) assert.equal(res[key].length, res.summary[key], `${section}.${key}`);
     for (const key of keys.filter((k) => k !== 'rules')) assert.ok(res[key].length > 0, `${section}.${key} has the fixtures`);
   }
@@ -711,6 +715,23 @@ async function runReadOnlySession(server, writeTools, snapshotId, sandbox) {
   const there = await server.call('hm_ecosystem', { cwd: sandbox.project });
   assert.ok(there.summary.skills > here.summary.skills, 'cwd adds the project skill');
 
+  await server.call('hm_mcp_health');
+  await server.call('hm_doctor_explain', { kind: 'config-syntax', subrule: 'jsonc' });
+  for (const kind of FIX_KINDS) {
+    const preview = await server.call('hm_doctor_plan', { kind, cwd: sandbox.project });
+    assert.equal(preview.mode, 'dry-run');
+  }
+  for (const flag of [true, false]) {
+    const options = { harness: 'claude', limit: flag ? 1 : 500, summaryOnly: flag };
+    await server.call('hm_ecosystem', options);
+    await server.call('hm_doctor', { ...options, kind: 'auth-perms', minSeverity: flag ? 'error' : 'warn',
+      fixTier: flag ? 'safe-auto' : 'manual-guided' });
+    await server.call('hm_status', { harness: 'claude', installedOnly: flag, outdatedOnly: flag, fields: ['id'] });
+    await server.call('hm_mcp_list', { name: 'alpha', harness: 'claude', brokenOnly: flag, missingOnly: flag });
+    await server.call('hm_skills', { scope: 'claude', duplicatesOnly: flag, overridesOnly: flag });
+    await server.call('hm_discover', { query: 'test', notInstalledOnly: flag, fields: ['id'] });
+  }
+  await server.call('hm_doctor', { minSeverity: 'info', fixTier: 'confirm-with-diff' });
   await runDiscoverMatrix(server);
   await runListMatrix(server, sandbox);
   await runBackupReadMatrix(server, snapshotId, sandbox);

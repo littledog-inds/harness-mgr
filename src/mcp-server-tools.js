@@ -2,6 +2,8 @@
 // diff and WSL status tools, and the opt-in `--allow-write` tools.
 // Zero runtime dependencies; Node.js >= 20 ESM.
 
+import { contains, counts, filterServers, flag, textFilter } from './mcp-diagnostics.js';
+import { explainDoctorRule } from './mcp-doctor-explain.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { handleMcpBackupDiff, handleMcpBackupLog } from './mcp-backup-tools.js';
@@ -77,6 +79,7 @@ export const MCP_EXTRA_READ_TOOL_DEFINITIONS = Object.freeze([
     inputSchema: Object.freeze({
       type: 'object',
       properties: {
+        duplicatesOnly: flag, overridesOnly: flag, scope: textFilter,
         query: {
           type: 'string',
           minLength: 1,
@@ -98,6 +101,7 @@ export const MCP_EXTRA_READ_TOOL_DEFINITIONS = Object.freeze([
     inputSchema: Object.freeze({
       type: 'object',
       properties: {
+        name: textFilter, harness: textFilter, brokenOnly: flag, missingOnly: flag,
         grouped: {
           type: 'boolean',
           description: 'Return cross-harness sync groups instead of per-harness server entries (default: false).',
@@ -213,6 +217,27 @@ export const MCP_EXTRA_READ_TOOL_DEFINITIONS = Object.freeze([
       properties: {},
       additionalProperties: false,
     }),
+    annotations: READ_ONLY_ANNOTATIONS,
+  }),
+  Object.freeze({
+    name: 'hm_doctor_plan', title: 'Preview Doctor fixes',
+    description: 'Preview eligible fixes and redacted diffs without applying changes or taking backups.',
+    inputSchema: { type: 'object', additionalProperties: false, properties: {
+      kind: { type: 'string', enum: [...MCP_DOCTOR_FIX_KINDS] }, cwd: CWD_PROPERTY,
+    } },
+    annotations: READ_ONLY_ANNOTATIONS,
+  }),
+  Object.freeze({
+    name: 'hm_doctor_explain', title: 'Explain a Doctor rule',
+    description: 'Look up rule guidance, severity, fix tier, remediation and verification without a host scan.',
+    inputSchema: { type: 'object', additionalProperties: false, required: ['kind'],
+      properties: { kind: textFilter, subrule: textFilter } },
+    annotations: READ_ONLY_ANNOTATIONS,
+  }),
+  Object.freeze({
+    name: 'hm_mcp_health', title: 'Audit MCP registrations',
+    description: 'Check local registrations, missing commands and stale paths without starting any servers.',
+    inputSchema: { type: 'object', additionalProperties: false, properties: {} },
     annotations: READ_ONLY_ANNOTATIONS,
   }),
 ]);
@@ -501,8 +526,17 @@ function isSafeSkillOverridePlan(plan) {
  * @param {any} rec
  * @returns {Record<string, any>}
  */
-function skillFixExtra(rec) {
-  if (rec?.kind !== SKILL_OVERRIDE_KIND) return {};
+function fixPreviewExtra(rec) {
+  if (rec?.kind !== SKILL_OVERRIDE_KIND) {
+    // Show semantic changes only. Never include raw file content, scripts or PATH values.
+    if (rec?.kind === 'hook-crlf' && Number.isInteger(rec.crlfCount)) {
+      return { diffText: `- CRLF × ${rec.crlfCount}\n+ LF × ${rec.crlfCount}` };
+    }
+    if (rec?.kind === 'auth-perms' && /^[0-7]{3,4}$/.test(rec.fromMode)) {
+      return { diffText: `- mode ${rec.fromMode}\n+ mode 600` };
+    }
+    return {};
+  }
   const scalar = (/** @type {any} */ v) => (typeof v === 'string' ? capText(v) : null);
   const diff = typeof rec.diffText === 'string' ? rec.diffText : '';
   return {
@@ -525,6 +559,94 @@ function throwIfCancelled(signal) {
   if (signal?.aborted) {
     throw signal.reason instanceof Error ? signal.reason : new Error('Cancelled by client');
   }
+}
+
+/** @param {Parameters<typeof createExtendedToolHandlers>[0]} ctx @param {Record<string, any>} args @param {AbortSignal | null | undefined} signal @param {boolean} dryRun */
+async function prepareFixes(ctx, args, signal, dryRun) {
+  throwIfCancelled(signal);
+  const kindFilter = typeof args.kind === 'string' ? args.kind : null;
+  if (kindFilter && !MCP_DOCTOR_FIX_KIND_SET.has(kindFilter)) {
+    throw new Error(`Option "kind" must be one of: ${MCP_DOCTOR_FIX_KINDS.join(', ')}.`);
+  }
+  const { diagnostics, targetCwd } = await ctx.runHostDiagnostics({ cwd: args.cwd }, signal);
+  const [fixersMod, doctorMod] = await Promise.all([
+    ctx.loadSiblingModule('doctorFixers'),
+    ctx.loadSiblingModule('doctor'),
+  ]);
+  const isTrustedStaleLockPath =
+    typeof doctorMod?.isTrustedStaleLockPath === 'function' ? doctorMod.isTrustedStaleLockPath : undefined;
+  const skillMode = kindFilter === SKILL_OVERRIDE_KIND;
+  const bundle = skillMode
+    ? await planSkillOverrideFixes(fixersMod, diagnostics, targetCwd)
+    : await fixersMod.planDoctorFixes(diagnostics, {
+        safeOnly: true,
+        ...(kindFilter ? { kindFilter } : {}),
+        cwd: targetCwd,
+        dryRun,
+        isTrustedStaleLockPath,
+      });
+  throwIfCancelled(signal);
+
+  /** @type {any[]} */
+  const eligible = [];
+  /** @type {Record<string, any>[]} */
+  const skipped = (Array.isArray(bundle?.skipped) ? bundle.skipped : []).map((p) =>
+    p?.kind === SKILL_OVERRIDE_KIND && !skillMode
+      ? projectFixRecord(p, { reason: 'Pass kind "skill-override" to resolve skill drift over MCP.' })
+      : projectFixRecord(p, fixPreviewExtra(p))
+  );
+  /** @type {Record<string, any>[]} */
+  const failed = (Array.isArray(bundle?.failed) ? bundle.failed : []).map((p) => projectFixRecord(p, fixPreviewExtra(p)));
+  // Never trust the bucket alone: every plan is re-checked against the tier and the kind allowlist.
+  for (const plan of Array.isArray(bundle?.skill) ? bundle.skill : []) {
+    if (isSafeSkillOverridePlan(plan)) {
+      eligible.push(plan);
+    } else {
+      skipped.push(projectFixRecord(plan, { ...fixPreviewExtra(plan), status: 'skipped', reason: SKILL_REVIEW_REASON }));
+    }
+  }
+  for (const plan of Array.isArray(bundle?.tier1) ? bundle.tier1 : []) {
+    if (plan?.status === 'planned' && plan.fixTier === SAFE_AUTO_TIER && MCP_TIER1_FIX_KIND_SET.has(plan.kind)) {
+      eligible.push(plan);
+    } else {
+      skipped.push(
+        projectFixRecord(plan, {
+          status: 'skipped',
+          reason:
+            plan?.kind === 'repair'
+              ? 'A repair reinstalls through a package manager; run `hm doctor --fix` in a terminal.'
+              : 'Not an MCP-eligible Tier 1 safe-auto fix.',
+        })
+      );
+    }
+  }
+  for (const plan of Array.isArray(bundle?.tier2) ? bundle.tier2 : []) {
+    skipped.push(projectFixRecord(plan, { status: 'skipped', reason: 'Tier 2 fixes are never applied over MCP.' }));
+  }
+
+  const finish = (/** @type {Record<string, any>} */ body) => ({
+    mode: dryRun ? 'dry-run' : 'apply',
+    cwd: targetCwd,
+    ...body,
+    skipped: skipped.slice(0, MAX_FIX_RECORDS),
+    failed: failed.slice(0, MAX_FIX_RECORDS),
+    summary: {
+      planned: eligible.length,
+      applied: Array.isArray(body.applied) ? body.applied.length : 0,
+      skipped: skipped.length,
+      failed: failed.length,
+    },
+  });
+
+  const preview = () => {
+    const planned = eligible.slice(0, MAX_FIX_RECORDS).map(p => projectFixRecord(p, fixPreviewExtra(p)));
+    return { ...finish({
+      ok: failed.length === 0,
+      backupId: null,
+      applied: [],
+    }), planned };
+  };
+  return { eligible, skipped, failed, fixersMod, targetCwd, isTrustedStaleLockPath, preview, finish };
 }
 
 /**
@@ -576,23 +698,43 @@ export function createExtendedToolHandlers(ctx) {
   };
 
   return {
+    async hm_doctor_plan(args, { signal }) {
+      const { preview } = await prepareFixes(ctx, args, signal, true);
+      const result = preview();
+      const total = result.summary.planned + result.summary.skipped + result.summary.failed;
+      return { ...result, ...counts(total, total, result.planned.length + result.skipped.length + result.failed.length) };
+    },
+
+    async hm_doctor_explain(args) {
+      return explainDoctorRule(args.kind, args.subrule);
+    },
+
+    async hm_mcp_health(_, { signal }) {
+      const { auditMcpRegistrations } = await ctx.loadSiblingModule('registrationHealth');
+      throwIfCancelled(signal);
+      return auditMcpRegistrations();
+    },
+
     async hm_skills(args, { signal }) {
       const eco = await scanEcosystemReadOnly(args, signal);
       const query = typeof args.query === 'string' ? args.query.trim().toLowerCase() : '';
-      const all = (Array.isArray(eco?.skills) ? eco.skills : []).filter(
-        (s) => !query || [s?.id, s?.name].some((v) => typeof v === 'string' && v.toLowerCase().includes(query))
-      );
-      const { items, ...counts } = boundList(all, args.limit);
-      return { query: query || null, ...counts, skills: items.map(projectSkillRecord) };
+      const skills = Array.isArray(eco?.skills) ? eco.skills : [];
+      const queried = skills.filter(s => contains(query, s.id, s.name));
+      const all = queried.filter(s =>
+        (!args.scope || args.scope === s.scope || s.scopes?.includes(args.scope)) &&
+        (!args.duplicatesOnly || s.duplicate || s.isIdenticalDuplicate || s.duplicateStatus === 'identical') &&
+        (!args.overridesOnly || s.isOverride || s.duplicateStatus === 'override'));
+      const { items } = boundList(all, args.limit);
+      return { query: query || null, ...counts(queried.length, all.length, items.length), skills: items.map(projectSkillRecord) };
     },
 
     async hm_mcp_list(args, { signal }) {
       const eco = await scanEcosystemReadOnly(args, signal);
       const grouped = args.grouped === true;
-      const all = grouped ? eco?.mcpGroups : eco?.mcpServers;
-      const { items, ...counts } = boundList(all, args.limit);
-      const safe = ctx.stripMcpEndpointPaths(items);
-      return grouped ? { grouped, ...counts, mcpGroups: safe } : { grouped, ...counts, mcpServers: safe };
+      const { total, matches } = filterServers(eco, args);
+      const { items } = boundList(matches, args.limit);
+      return { grouped, ...counts(total, matches.length, items.length),
+        [grouped ? 'mcpGroups' : 'mcpServers']: ctx.stripMcpEndpointPaths(items) };
     },
 
     async hm_lsp_list(args, { signal }) {
@@ -705,90 +847,10 @@ export function createExtendedToolHandlers(ctx) {
 
     hm_doctor_fix(args, { signal }) {
       return runExclusiveWrite(async () => {
-        throwIfCancelled(signal);
         const dryRun = args.dryRun === true;
-        const kindFilter = typeof args.kind === 'string' ? args.kind : null;
-        if (kindFilter && !MCP_DOCTOR_FIX_KIND_SET.has(kindFilter)) {
-          throw new Error(`Option "kind" must be one of: ${MCP_DOCTOR_FIX_KINDS.join(', ')}.`);
-        }
-        const { diagnostics, targetCwd } = await ctx.runHostDiagnostics({ cwd: args.cwd }, signal);
-        const [fixersMod, doctorMod] = await Promise.all([
-          ctx.loadSiblingModule('doctorFixers'),
-          ctx.loadSiblingModule('doctor'),
-        ]);
-        const isTrustedStaleLockPath =
-          typeof doctorMod?.isTrustedStaleLockPath === 'function' ? doctorMod.isTrustedStaleLockPath : undefined;
-        const skillMode = kindFilter === SKILL_OVERRIDE_KIND;
-        const bundle = skillMode
-          ? await planSkillOverrideFixes(fixersMod, diagnostics, targetCwd)
-          : await fixersMod.planDoctorFixes(diagnostics, {
-              safeOnly: true,
-              ...(kindFilter ? { kindFilter } : {}),
-              cwd: targetCwd,
-              dryRun,
-              isTrustedStaleLockPath,
-            });
-        throwIfCancelled(signal);
-
-        /** @type {any[]} */
-        const eligible = [];
-        /** @type {Record<string, any>[]} */
-        const skipped = (Array.isArray(bundle?.skipped) ? bundle.skipped : []).map((p) =>
-          p?.kind === SKILL_OVERRIDE_KIND && !skillMode
-            ? projectFixRecord(p, { reason: 'Pass kind "skill-override" to resolve skill drift over MCP.' })
-            : projectFixRecord(p, skillFixExtra(p))
-        );
-        /** @type {Record<string, any>[]} */
-        const failed = (Array.isArray(bundle?.failed) ? bundle.failed : []).map((p) => projectFixRecord(p, skillFixExtra(p)));
-        // Never trust the bucket alone: every plan is re-checked against the tier and the kind allowlist.
-        for (const plan of Array.isArray(bundle?.skill) ? bundle.skill : []) {
-          if (isSafeSkillOverridePlan(plan)) {
-            eligible.push(plan);
-          } else {
-            skipped.push(projectFixRecord(plan, { ...skillFixExtra(plan), status: 'skipped', reason: SKILL_REVIEW_REASON }));
-          }
-        }
-        for (const plan of Array.isArray(bundle?.tier1) ? bundle.tier1 : []) {
-          if (plan?.status === 'planned' && plan.fixTier === SAFE_AUTO_TIER && MCP_TIER1_FIX_KIND_SET.has(plan.kind)) {
-            eligible.push(plan);
-          } else {
-            skipped.push(
-              projectFixRecord(plan, {
-                status: 'skipped',
-                reason:
-                  plan?.kind === 'repair'
-                    ? 'A repair reinstalls through a package manager; run `hm doctor --fix` in a terminal.'
-                    : 'Not an MCP-eligible Tier 1 safe-auto fix.',
-              })
-            );
-          }
-        }
-        for (const plan of Array.isArray(bundle?.tier2) ? bundle.tier2 : []) {
-          skipped.push(projectFixRecord(plan, { status: 'skipped', reason: 'Tier 2 fixes are never applied over MCP.' }));
-        }
-
-        const finish = (/** @type {Record<string, any>} */ body) => ({
-          mode: dryRun ? 'dry-run' : 'apply',
-          cwd: targetCwd,
-          ...body,
-          skipped: skipped.slice(0, MAX_FIX_RECORDS),
-          failed: failed.slice(0, MAX_FIX_RECORDS),
-          summary: {
-            planned: eligible.length,
-            applied: Array.isArray(body.applied) ? body.applied.length : 0,
-            skipped: skipped.length,
-            failed: failed.length,
-          },
-        });
-
-        if (dryRun || eligible.length === 0) {
-          return finish({
-            ok: failed.length === 0,
-            backupId: null,
-            planned: eligible.slice(0, MAX_FIX_RECORDS).map((p) => projectFixRecord(p, skillFixExtra(p))),
-            applied: [],
-          });
-        }
+        const { eligible, skipped, failed, fixersMod, targetCwd, isTrustedStaleLockPath, preview, finish } =
+          await prepareFixes(ctx, args, signal, dryRun);
+        if (dryRun || eligible.length === 0) return preview();
 
         // One backup per fix (#644): every eligible fixer that changes file content snapshots exactly
         // those files and changes nothing when that backup fails (`requireBackup` makes the PATH fix
@@ -808,7 +870,7 @@ export function createExtendedToolHandlers(ctx) {
           } catch (err) {
             res = { ...plan, ok: false, status: 'failed', error: err?.message || String(err) };
           }
-          const rec = projectFixRecord({ ...plan, ...res }, skillFixExtra({ ...plan, ...res }));
+          const rec = projectFixRecord({ ...plan, ...res }, fixPreviewExtra({ ...plan, ...res }));
           if (res?.status === 'applied') applied.push(rec);
           else if (res?.status === 'skipped' || res?.status === 'noop') skipped.push(rec);
           else failed.push({ ...rec, status: 'failed' });

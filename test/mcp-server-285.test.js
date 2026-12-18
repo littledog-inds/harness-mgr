@@ -62,6 +62,9 @@ const EXPECTED_TOOL_NAMES = [
   'hm_backup_diff',
   'hm_backup_log',
   'hm_wsl_status',
+  'hm_doctor_plan',
+  'hm_doctor_explain',
+  'hm_mcp_health',
 ];
 
 function buildSyntheticSecrets() {

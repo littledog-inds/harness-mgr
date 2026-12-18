@@ -427,7 +427,7 @@ hm doctor --project --ci --format github
 
 ### MCP server
 
-`hm mcp-server` speaks JSON-RPC 2.0 over stdio (MCP protocol versions `2025-03-26` and `2024-11-05`) and has no runtime dependencies. Its 13 default tools are read-only and redact secrets from their results: `hm_status`, `hm_doctor`, `hm_ecosystem`, `hm_discover`, `hm_ps`, `hm_backups_list`, `hm_skills`, `hm_mcp_list`, `hm_lsp_list`, `hm_hooks`, `hm_backup_diff`, `hm_backup_log`, and `hm_wsl_status`. Messages are capped at 1 MiB.
+`hm mcp-server` speaks JSON-RPC 2.0 over stdio (MCP protocol versions `2025-03-26` and `2024-11-05`) and has no runtime dependencies. Its 16 default tools are read-only and redact secrets from their results: `hm_status`, `hm_doctor`, `hm_ecosystem`, `hm_discover`, `hm_ps`, `hm_backups_list`, `hm_skills`, `hm_mcp_list`, `hm_lsp_list`, `hm_hooks`, `hm_backup_diff`, `hm_backup_log`, `hm_wsl_status`, `hm_doctor_plan`, `hm_doctor_explain`, and `hm_mcp_health`. Messages are capped at 1 MiB.
 
 `hm mcp-server --allow-write` adds two write tools: `hm_backup_create`, and `hm_doctor_fix`, which applies Tier 1 `safe-auto` Doctor fixes, or relinks strictly-older skill copies with `kind: "skill-override"`. Each fix backs up the files it changes first and does not run when that backup fails. Without the flag, a call to either tool returns JSON-RPC error `-32010`.
 

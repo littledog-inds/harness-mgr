@@ -65,7 +65,7 @@ test('#554: a justified skip covers a property and its branches; stale or empty 
 
 test('#554: every generated probe is rejected by the real validator for every shipped tool', () => {
   for (const def of [...MCP_TOOL_DEFINITIONS, ...MCP_WRITE_TOOL_DEFINITIONS]) {
-    const base = def.inputSchema.required?.includes('id') ? { id: 'x' } : {};
+    const base = def.name === 'hm_doctor_explain' ? { kind: 'config-syntax' } : def.inputSchema.required?.includes('id') ? { id: 'x' } : {};
     assert.equal(validateSchemaValue(base, def.inputSchema).ok, true, `${def.name} base arguments are valid`);
     const probes = invalidProbes(def, base);
     assert.ok(probes.some((p) => p.label === 'unknown property'), def.name);
