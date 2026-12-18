@@ -360,6 +360,7 @@ test('RefreshController.refreshAll reads config once per refresh and reconciles 
       inventoryLive: {},
       doctorFsReady: false,
       invalidateInventory() {},
+      needsWindowsCoordWarmup: () => false,
       readInventoryWipeMarker: () => null,
       syncSettingsHarnessesSafe() {},
       recomputeDoctorDiagnostics() {},
