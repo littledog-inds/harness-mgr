@@ -147,9 +147,8 @@ function ensurePrivateDir(dirPath) {
 /** @param {{ env?: Record<string, string | undefined>, allowedRoots?: string[] }} [opts] */
 function getTrustedSessionRoots({ env = process.env, allowedRoots } = {}) {
   const uidSuffix = !IS_WIN && typeof process.getuid === 'function' ? `-${process.getuid()}` : '';
-  const cacheOverride = typeof env?.HM_CACHE_DIR === 'string' && env.HM_CACHE_DIR.trim() ? path.resolve(env.HM_CACHE_DIR.trim()) : null;
   const candidates = [
-    path.join(cacheOverride || getCacheDir(), 'troubleshoot-sessions'),
+    path.join(getCacheDir({ env }), 'troubleshoot-sessions'),
     path.join(os.tmpdir(), `hm-troubleshoot${uidSuffix}`),
     ...(Array.isArray(allowedRoots) ? allowedRoots.filter((r) => typeof r === 'string' && r.trim()) : []),
   ];
@@ -164,14 +163,14 @@ function getTrustedSessionRoots({ env = process.env, allowedRoots } = {}) {
 /**
  * Resolve the sessions root directory (`<cacheDir>/troubleshoot-sessions`, falling back to `<tmpdir>/hm-troubleshoot`).
  *
- * @param {{ baseDir?: string, cacheDir?: string, tmpDir?: string }} [opts]
+ * @param {{ baseDir?: string, cacheDir?: string, tmpDir?: string, env?: Record<string, string | undefined> }} [opts]
  * @returns {string}
  */
 export function resolveTroubleshootSessionsRoot(opts = {}) {
   if (typeof opts.baseDir === 'string' && opts.baseDir.trim()) {
     return ensurePrivateDir(path.resolve(opts.baseDir.trim()));
   }
-  const primary = path.join(opts.cacheDir ? path.resolve(opts.cacheDir) : getCacheDir(), 'troubleshoot-sessions');
+  const primary = path.join(opts.cacheDir ? path.resolve(opts.cacheDir) : getCacheDir(opts.env ? { env: opts.env } : undefined), 'troubleshoot-sessions');
   try {
     return ensurePrivateDir(primary);
   } catch {
@@ -185,7 +184,7 @@ export function resolveTroubleshootSessionsRoot(opts = {}) {
 /**
  * Remove expired troubleshooting session directories (older than TTL). Never follows symlinks.
  *
- * @param {{ baseDir?: string, cacheDir?: string, tmpDir?: string, now?: number, ttlMs?: number }} [opts]
+ * @param {{ baseDir?: string, cacheDir?: string, tmpDir?: string, env?: Record<string, string | undefined>, now?: number, ttlMs?: number }} [opts]
  * @returns {{ pruned: number, skipped: number }}
  * @feature config-writes
  * @boundary Prunes expired 24-hex troubleshooting sandbox directories inside the sessions root without following symlinks.
@@ -195,7 +194,7 @@ export function pruneExpiredTroubleshootSessions(opts = {}) {
   const ttlMs = Number.isFinite(opts.ttlMs) && Number(opts.ttlMs) > 0 ? Number(opts.ttlMs) : TROUBLESHOOT_SESSION_TTL_MS;
   const rootDir = typeof opts.baseDir === 'string' && opts.baseDir.trim()
     ? path.resolve(opts.baseDir.trim())
-    : path.join(opts.cacheDir ? path.resolve(opts.cacheDir) : getCacheDir(), 'troubleshoot-sessions');
+    : path.join(opts.cacheDir ? path.resolve(opts.cacheDir) : getCacheDir(opts.env ? { env: opts.env } : undefined), 'troubleshoot-sessions');
   const verifiedRoot = verifyOwnedNonSymlinkDir(rootDir);
   if (!verifiedRoot.ok) return { pruned: 0, skipped: 0 };
 

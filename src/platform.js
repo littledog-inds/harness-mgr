@@ -6,8 +6,9 @@ import { spawn, spawnSync } from 'node:child_process';
 import { isPidAlive, readCacheWipeMarker, withCacheWipeLock } from './fs-safe.js';
 
 import { resolveAuthoritativeWindowsSystemRoot } from './win-system-root.js';
+import { APP_DIR_NAME, LEGACY_APP_DIR_NAME, getCacheDir, getConfigDir, getDefaultCacheDir, getLegacyCacheDir, getLegacyConfigDir, readPlatformEnvVar, resolveEnvHomeDir, resolveExplicitEnvHomeDir, tracePathResolutionSteps } from './platform-dirs.js';
 
-export { resolveAuthoritativeWindowsSystemRoot };
+export { APP_DIR_NAME, LEGACY_APP_DIR_NAME, getCacheDir, getConfigDir, getDefaultCacheDir, getLegacyCacheDir, getLegacyConfigDir, readPlatformEnvVar, resolveEnvHomeDir, resolveExplicitEnvHomeDir, resolveAuthoritativeWindowsSystemRoot, tracePathResolutionSteps };
 export const IS_WIN = process.platform === 'win32';
 const IS_LINUX = process.platform === 'linux';
 export const IS_MAC = process.platform === 'darwin';
@@ -27,9 +28,6 @@ function detectWslEnv() {
 export const IS_WSL = detectWslEnv();
 export const WSL_DISTRO = IS_WSL ? (process.env.WSL_DISTRO_NAME || 'WSL') : null;
 
-export const APP_DIR_NAME = 'harness-mgr';
-export const LEGACY_APP_DIR_NAME = 'harness-manager';
-
 const OWNED_CONFIG_FILES = Object.freeze(['config.json']);
 const OWNED_CONFIG_DIRS = Object.freeze(['themes', 'backups']);
 const OWNED_CACHE_FILES = Object.freeze([
@@ -39,54 +37,6 @@ const OWNED_CACHE_FILES = Object.freeze([
   'registry-cache.json',
 ]);
 const OWNED_CACHE_DIRS = Object.freeze(['registry-cache']);
-
-function resolveAppConfigBase() {
-  if (IS_WIN) {
-    return process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
-  }
-  return process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
-}
-
-function resolveAppCacheBase() {
-  if (IS_WIN) {
-    return process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
-  }
-  return process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache');
-}
-
-/**
- * Config directory: %LOCALAPPDATA%\harness-mgr on Windows, XDG_CONFIG_HOME/harness-mgr on Linux/macOS.
- */
-export function getConfigDir() {
-  return path.join(resolveAppConfigBase(), APP_DIR_NAME);
-}
-
-/**
- * Default cache directory: %LOCALAPPDATA%\harness-mgr on Windows, XDG_CACHE_HOME/harness-mgr on Linux/macOS.
- */
-export function getDefaultCacheDir() {
-  return path.join(resolveAppCacheBase(), APP_DIR_NAME);
-}
-
-/** Effective cache directory: `HM_CACHE_DIR` when set, else the default. */
-export function getCacheDir() {
-  const override = process.env.HM_CACHE_DIR?.trim();
-  return override ? path.resolve(override) : getDefaultCacheDir();
-}
-
-/**
- * Legacy pre-rename config directory (%LOCALAPPDATA%\harness-manager or XDG_CONFIG_HOME/harness-manager).
- */
-export function getLegacyConfigDir() {
-  return path.join(resolveAppConfigBase(), LEGACY_APP_DIR_NAME);
-}
-
-/**
- * Legacy pre-rename cache directory (%LOCALAPPDATA%\harness-manager or XDG_CACHE_HOME/harness-manager).
- */
-export function getLegacyCacheDir() {
-  return path.join(resolveAppCacheBase(), LEGACY_APP_DIR_NAME);
-}
 
 const migratedLegacyPairs = new Set();
 let legacyMigrationSuspended = false;
@@ -585,6 +535,37 @@ function copyDirNoFollowSafe(
   return { ok: true, hadSkipped };
 }
 
+function pathOverlapsTarget(fsOps, rawDir, targetDir) {
+  if (!rawDir) return false;
+  const resolvedDir = path.resolve(rawDir);
+  const resolvedTarget = path.resolve(targetDir);
+  if (isSameOrInsidePath(resolvedDir, resolvedTarget) || isSameOrInsidePath(resolvedTarget, resolvedDir)) {
+    return true;
+  }
+  const physDir = resolveClosestPhysicalPathLocal(fsOps, resolvedDir);
+  const physTarget = resolveClosestPhysicalPathLocal(fsOps, resolvedTarget);
+  return isSameOrInsidePath(physDir, physTarget) || isSameOrInsidePath(physTarget, physDir);
+}
+
+function findOverlappingMigrationOverride(fsOps, srcPath, dstPath, env, isDirMove = false) {
+  const hits = (ov) => pathOverlapsTarget(fsOps, ov, srcPath) || pathOverlapsTarget(fsOps, ov, dstPath);
+  const backupOverrides = [readPlatformEnvVar(env, 'HM_BACKUP_DIR', IS_WIN), readPlatformEnvVar(process.env, 'HM_BACKUP_DIR', IS_WIN)].filter(Boolean);
+  if (backupOverrides.some(hits)) return 'hm-backup-dir-override';
+  const dirOverrides = ['HM_CONFIG_DIR', 'HM_CACHE_DIR'].flatMap((k) => [readPlatformEnvVar(env, k, IS_WIN), readPlatformEnvVar(process.env, k, IS_WIN)]).filter(Boolean);
+  if (dirOverrides.some(hits)) return 'hm-dir-override';
+  if (!isDirMove) return null;
+  const moveTargets = [srcPath, dstPath, resolveClosestPhysicalPathLocal(fsOps, srcPath), resolveClosestPhysicalPathLocal(fsOps, dstPath)];
+  const insideMovedDir = (step) => moveTargets.some((t) => isSameOrInsidePath(step, t));
+  for (const cfgDir of [readPlatformEnvVar(process.env, 'HM_CONFIG_DIR', IS_WIN) || getConfigDir(), readPlatformEnvVar(env, 'HM_CONFIG_DIR', IS_WIN) || getConfigDir({ env })]) {
+    const cfgFile = path.join(path.resolve(cfgDir), 'config.json');
+    const { traversedPaths } = tracePathResolutionSteps(fsOps, cfgFile);
+    if (traversedPaths.some(insideMovedDir)) return 'hm-dir-override';
+    const real = realpathSafeNative(fsOps, cfgFile);
+    if (real && insideMovedDir(real)) return 'hm-dir-override';
+  }
+  return null;
+}
+
 /**
  * @feature config-writes
  * @boundary Moves a legacy hm directory to its new location and removes the emptied source.
@@ -592,7 +573,7 @@ function copyDirNoFollowSafe(
 function migrateLegacyDirPair(
   legacyDir,
   targetDir,
-  { files, dirs, fsOps, force = false, respectEnv = true, scope = 'full' }
+  { files, dirs, fsOps, force = false, respectEnv = true, scope = 'full', env = process.env }
 ) {
   const result = {
     migrated: false,
@@ -679,6 +660,12 @@ function migrateLegacyDirPair(
   for (const fileName of files) {
     const srcPath = path.join(resolvedLegacy, fileName);
     const dstPath = path.join(resolvedTarget, fileName);
+    const fileOverrideReason = respectEnv ? findOverlappingMigrationOverride(fsOps, srcPath, dstPath, env) : null;
+    if (fileOverrideReason) {
+      result.skipped.push({ path: srcPath, reason: fileOverrideReason });
+      hasDeferred = true;
+      continue;
+    }
 
     const maxBytes = MIGRATE_FILE_MAX_BYTES[fileName] || DEFAULT_MIGRATE_FILE_MAX_BYTES;
     const copyRes = copyFileSingleFdNoFollow(fsOps, srcPath, dstPath, realLegacyDir, fileName, ensureTargetOnce, maxBytes);
@@ -700,11 +687,6 @@ function migrateLegacyDirPair(
   }
 
   // 2. Migrate owned subdirectories individually (never touching app/ or unknown user files)
-  const envBackupDir =
-    respectEnv && process.env.HM_BACKUP_DIR && process.env.HM_BACKUP_DIR.trim()
-      ? path.resolve(process.env.HM_BACKUP_DIR.trim())
-      : null;
-
   for (const dirName of dirs) {
     const srcPath = path.join(resolvedLegacy, dirName);
     const dstPath = path.join(resolvedTarget, dirName);
@@ -726,22 +708,15 @@ function migrateLegacyDirPair(
       continue;
     }
 
+    const dirOverrideReason = respectEnv ? findOverlappingMigrationOverride(fsOps, srcPath, dstPath, env, true) : null;
+    if (dirOverrideReason) {
+      result.skipped.push({ path: srcPath, reason: dirOverrideReason });
+      hasDeferred = true;
+      continue;
+    }
+
     let backupLock = null;
     if (dirName === 'backups') {
-      // Honor explicit HM_BACKUP_DIR pointing at or inside the legacy backups directory (lexical AND physical paths).
-      if (envBackupDir) {
-        const physEnvBackup = resolveClosestPhysicalPathLocal(fsOps, envBackupDir);
-        const physSrc = resolveClosestPhysicalPathLocal(fsOps, srcPath);
-        const overlapsBackupEnv =
-          isSameOrInsidePath(envBackupDir, srcPath) ||
-          isSameOrInsidePath(srcPath, envBackupDir) ||
-          isSameOrInsidePath(physEnvBackup, physSrc) ||
-          isSameOrInsidePath(physSrc, physEnvBackup);
-        if (overlapsBackupEnv) {
-          result.skipped.push({ path: srcPath, reason: 'hm-backup-dir-override' });
-          continue;
-        }
-      }
       // Atomically acquire exclusive .store.lock before moving backups/ (reclaiming stale dead-PID locks only).
       backupLock = acquireExclusiveBackupMigrationLock(fsOps, srcPath);
       if (!backupLock.ok) {
@@ -847,20 +822,23 @@ function migrateLegacyDirPair(
     }
   }
 
-  // 3. Remove legacy directory ONLY if it is completely empty (non-recursive rmdirSync)
-  try {
-    const remaining = fsOps.readdirSync(resolvedLegacy);
-    if (Array.isArray(remaining) && remaining.length === 0) {
-      fsOps.rmdirSync(resolvedLegacy);
-      result.removedLegacyDir = true;
+  // 3. Remove legacy directory ONLY if it is completely empty and not protected by an active override (non-recursive rmdirSync)
+  if (respectEnv && findOverlappingMigrationOverride(fsOps, resolvedLegacy, resolvedLegacy, env)) {
+    hasDeferred = true;
+  } else {
+    try {
+      const remaining = fsOps.readdirSync(resolvedLegacy);
+      if (Array.isArray(remaining) && remaining.length === 0) {
+        fsOps.rmdirSync(resolvedLegacy);
+        result.removedLegacyDir = true;
+      }
+    } catch {
+      // Non-empty or permission denied — leave legacy directory safely in place.
     }
-  } catch {
-    // Non-empty or permission denied — leave legacy directory safely in place.
   }
 
-  if (!hasDeferred) {
-    migratedLegacyPairs.add(pairKey);
-  }
+  if (hasDeferred) migratedLegacyPairs.delete(pairKey);
+  else migratedLegacyPairs.add(pairKey);
   return result;
 }
 
@@ -888,15 +866,15 @@ export function migrateLegacyAppDirs(opts = {}) {
     const fsOps = opts.fs || fs;
     const force = Boolean(opts.force);
     const respectEnv = opts.respectEnv !== false;
-    const hasExplicitConfigDir = Boolean(
-      respectEnv && process.env.HM_CONFIG_DIR && process.env.HM_CONFIG_DIR.trim()
-    );
+    const env = opts.env && typeof opts.env === 'object' ? opts.env : process.env;
+    const dirOpts = opts.env && typeof opts.env === 'object' ? { env } : undefined;
+    const hasExplicitConfigDir = Boolean(respectEnv && readPlatformEnvVar(env, 'HM_CONFIG_DIR', IS_WIN));
 
-    const legacyCfg = getLegacyConfigDir();
-    const targetCfg = getConfigDir();
-    const legacyCache = getLegacyCacheDir();
-    const targetCache = getDefaultCacheDir();
-    const hasExplicitCacheDir = Boolean(respectEnv && process.env.HM_CACHE_DIR?.trim());
+    const legacyCfg = getLegacyConfigDir(dirOpts);
+    const targetCfg = getConfigDir(dirOpts);
+    const legacyCache = getLegacyCacheDir(dirOpts);
+    const targetCache = getDefaultCacheDir(dirOpts);
+    const hasExplicitCacheDir = Boolean(respectEnv && readPlatformEnvVar(env, 'HM_CACHE_DIR', IS_WIN));
 
     const pairMap = new Map();
     const addPair = (legacyDir, targetDir, files, dirs, scopeTag) => {
@@ -944,6 +922,7 @@ export function migrateLegacyAppDirs(opts = {}) {
         force,
         respectEnv,
         scope,
+        env,
       });
       recordPairResult(plan.legacyDir, res);
     }
@@ -966,6 +945,7 @@ export function migrateLegacyAppDirs(opts = {}) {
           force,
           respectEnv,
           scope: sameConfigAndCache ? 'cache+config' : 'cache',
+          env,
         });
       };
       const cacheRes =

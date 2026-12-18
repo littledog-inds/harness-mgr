@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { getAppVersion } from '../app-version.js';
-import { IS_WSL, getConfigDir } from '../platform.js';
+import { IS_WIN, IS_WSL, getConfigDir, readPlatformEnvVar, resolveExplicitEnvHomeDir } from '../platform.js';
 import { isPathInsideDir, readRegularFileNoFollowSafe, writeFileAtomic } from '../fs-safe.js';
 import { isWslInteropDir } from '../inventory-cache.js';
 import { discoverBackupTargetsDetailedAsync, isBinaryBuffer } from '../backup.js';
@@ -489,8 +489,14 @@ export async function captureReproBundle(opts) {
   const platform = opts.platform || process.platform;
   const arch = opts.arch || process.arch;
   const isWsl = typeof opts.isWsl === 'boolean' ? opts.isWsl : IS_WSL;
-  const homeDir = opts.homeDir || env.HOME || env.USERPROFILE || os.homedir();
-  const configDir = opts.configDir || (env.HM_CONFIG_DIR ? path.resolve(env.HM_CONFIG_DIR) : getConfigDir());
+  const homeDir =
+    opts.homeDir ||
+    readPlatformEnvVar(env, 'HOME', IS_WIN, { trim: IS_WIN }) ||
+    resolveExplicitEnvHomeDir(env, IS_WIN) ||
+    readPlatformEnvVar(env, 'USERPROFILE', IS_WIN) ||
+    os.homedir();
+  const envConfigDir = readPlatformEnvVar(env, 'HM_CONFIG_DIR', IS_WIN);
+  const configDir = path.resolve(opts.configDir || envConfigDir || getConfigDir({ env }));
   const offline = !opts.online;
   const singleFile = Boolean(opts.singleFile);
   const includeConfigs = opts.includeConfigs !== false;

@@ -119,6 +119,7 @@ export const LONG_PATH_EXACT_FILES = new Set([
   'src/file-lock.js',
   'src/fs-safe.js',
   'src/physical-dir.js',
+  'src/platform-dirs.js',
   'src/platform.js',
   'src/publish-no-replace.js',
   'src/remove-verified-entry.js',

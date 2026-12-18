@@ -4,7 +4,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { getConfigDir } from '../platform.js';
+import { IS_WIN, getConfigDir, readPlatformEnvVar } from '../platform.js';
 import { acquireWriterLock } from '../file-lock.js';
 import { readRegularFileNoFollowSafe, writeFileAtomic } from '../fs-safe.js';
 import { buildCycloneDxSbom, computeSbomNormalizedHash } from './cyclonedx.js';
@@ -23,12 +23,11 @@ const TRUTHY_RE = /^(?:1|true|yes)$/i;
  */
 export function getLocalSbomPaths(opts = {}) {
   const env = opts.env || process.env;
+  const envConfigDir = readPlatformEnvVar(env, 'HM_CONFIG_DIR', IS_WIN);
   const rawDir =
     typeof opts.configDir === 'string' && opts.configDir.trim()
       ? opts.configDir.trim()
-      : typeof env?.HM_CONFIG_DIR === 'string' && env.HM_CONFIG_DIR.trim()
-        ? env.HM_CONFIG_DIR.trim()
-        : getConfigDir();
+      : envConfigDir || getConfigDir(opts.env ? { env } : undefined);
   const configDir = path.resolve(rawDir);
   return {
     configDir,

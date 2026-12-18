@@ -4,7 +4,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { getConfigDir, getLegacyConfigDir } from '../platform.js';
+import { IS_WIN, getConfigDir, getLegacyConfigDir, readPlatformEnvVar } from '../platform.js';
 import {
   CliError,
   canPromptInteractively,
@@ -213,8 +213,10 @@ function isRealDir(p) {
  * @returns {string | null}
  */
 export function findPendingLegacyBackupDir(env = process.env) {
-  if (env.HM_BACKUP_DIR?.trim() || env.HM_CONFIG_DIR?.trim()) return null;
-  if (isRealDir(path.join(getConfigDir(), 'backups'))) return null;
-  const legacy = path.join(getLegacyConfigDir(), 'backups');
-  return isRealDir(getLegacyConfigDir()) && isRealDir(legacy) ? legacy : null;
+  if (readPlatformEnvVar(env, 'HM_BACKUP_DIR', IS_WIN) || readPlatformEnvVar(env, 'HM_CONFIG_DIR', IS_WIN)) return null;
+  const dirOpts = { env };
+  if (isRealDir(path.join(getConfigDir(dirOpts), 'backups'))) return null;
+  const legacyDir = getLegacyConfigDir(dirOpts);
+  const legacy = path.join(legacyDir, 'backups');
+  return isRealDir(legacyDir) && isRealDir(legacy) ? legacy : null;
 }

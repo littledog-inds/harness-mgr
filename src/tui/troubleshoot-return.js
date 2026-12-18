@@ -60,15 +60,19 @@ export function prepareTroubleshootSessionLaunch({
     allowMutations,
   });
   const ctxInput = troubleshootContext && typeof troubleshootContext === 'object' ? troubleshootContext : {};
+  const ctxCacheDir = typeof ctxInput.cacheDir === 'string' && ctxInput.cacheDir.trim()
+    ? path.resolve(ctxInput.cacheDir.trim())
+    : null;
+  const hasExplicitEnv = env !== process.env;
   const hasEnvCacheDir = typeof env?.HM_CACHE_DIR === 'string' && env.HM_CACHE_DIR.trim().length > 0;
-  const effectiveCacheDir = hasEnvCacheDir ? path.resolve(env.HM_CACHE_DIR.trim()) : getCacheDir();
+  const effectiveCacheDir = ctxCacheDir || path.resolve(getCacheDir({ env }));
   let session = null;
   let sessionError = null;
   try {
     session = createSession({
       ...ctxInput,
       originCwd: ctxInput.originCwd ?? process.cwd(),
-      ...(hasEnvCacheDir && !ctxInput.cacheDir && !ctxInput.baseDir ? { cacheDir: effectiveCacheDir } : {}),
+      ...((ctxCacheDir || hasEnvCacheDir || hasExplicitEnv) && !ctxInput.baseDir ? { cacheDir: effectiveCacheDir } : {}),
       bundle,
       allowWrite,
       appVersion: ctxInput.appVersion || state?.appVersion,
