@@ -65,8 +65,11 @@ jobs:
           UNIT_SHARD: ${{ matrix.shard }}
         run: |
           set -euo pipefail
-          if [ -n "${UNIT_SHARD}" ]; then
-            npm run test:hostile -- "${HOSTILE_ARGS}" "--unit-shard=${UNIT_SHARD}"
-          else
-            npm run test:hostile
+          set --
+          if [ -n "${HOSTILE_ARGS}" ]; then
+            set -- "$@" "${HOSTILE_ARGS}"
           fi
+          if [ -n "${UNIT_SHARD}" ]; then
+            set -- "$@" "--unit-shard=${UNIT_SHARD}"
+          fi
+          npm run test:hostile -- "$@"

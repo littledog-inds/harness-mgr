@@ -102,6 +102,10 @@ async function main() {
     process.stdout.write(`${HELP}\n`);
     return 0;
   }
+  if (opts.unitShard && !process.allowedNodeEnvironmentFlags.has('--test-shard')) {
+    process.stderr.write('--unit-shard requires a Node.js runtime with --test-shard support.\n');
+    return 2;
+  }
   if (opts.longPath && process.platform !== 'win32') {
     process.stderr.write('--long-path applies to Windows only.\n');
     return 2;

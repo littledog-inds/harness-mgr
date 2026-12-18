@@ -167,8 +167,9 @@ test('#748, #1087: CI and nightly QA use the same hostile suite, scoping long-pa
   assert.match(hostile, /runs-on: \$\{\{ matrix\.os \}\}/);
   assert.ok(hostile.includes('HOSTILE_ARGS: ${{ matrix.args }}'));
   assert.ok(hostile.includes('UNIT_SHARD: ${{ matrix.shard }}'));
-  assert.ok(hostile.includes('npm run test:hostile -- "${HOSTILE_ARGS}" "--unit-shard=${UNIT_SHARD}"'));
-  assert.match(hostile, /npm run test:hostile\n/);
+  assert.ok(hostile.includes('set -- "$@" "${HOSTILE_ARGS}"'));
+  assert.ok(hostile.includes('set -- "$@" "--unit-shard=${UNIT_SHARD}"'));
+  assert.ok(hostile.includes('npm run test:hostile -- "$@"'));
   const matrix = hostile.match(
     /include: >-\s+\$\{\{ fromJSON\(github\.event_name == 'merge_group'\s+&& '([^']+)'\s+\|\| \(inputs\.include_long_path\s+&& '([^']+)'\s+\|\| '([^']+)'\)\) \}\}/
   );
