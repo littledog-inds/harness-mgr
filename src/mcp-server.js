@@ -275,9 +275,7 @@ export function redactPayloadDeep(value, opts = {}) {
    */
   const walk = (node, depth) => {
     if (node === null || node === undefined) return node ?? null;
-    if (typeof node === 'string') {
-      return redactSensitiveOutput(node, redactOpts);
-    }
+    if (typeof node === 'string') return redactSensitiveOutput(node, redactOpts);
     if (typeof node === 'boolean') return node;
     if (typeof node === 'number') return Number.isFinite(node) ? node : null;
     if (typeof node === 'bigint') return String(node);

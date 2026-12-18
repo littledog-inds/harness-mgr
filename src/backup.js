@@ -4092,9 +4092,7 @@ function matchSnapshotEntries(entries, targetPath, snapshotId, opts = {}, snapsh
 }
 
 /**
- * Diff text for one backup entry: structural `env`/`headers`/secret-key masking (JSON/JSONC, TOML, YAML) and
- * then the regex secret scrub, so opaque MCP credentials never reach CLI, TUI or MCP diff output.
- *
+ * Mask env, headers and secret keys in JSON/JSONC, TOML and YAML before the regex scrub for CLI, TUI and MCP diffs.
  * @param {string} text
  * @param {string} entryPath
  * @returns {string}
@@ -4258,7 +4256,6 @@ export function diffBackupSnapshot(id, targetPath = undefined, opts = {}) {
           ? remapLegacyConfigEntryPath(entry.path, opts, snapshotEntryKeys)
           : entry.path;
         const safeEntryPath = sanitizeDiffPath(effectivePath);
-        // Reject ANY non-null exclusion reason before reading live disk (Finding #7)
         const refused = refusedDiffEntry(effectivePath, entry.kind, dctx);
         if (refused) files.push(refused);
         else if (entry.kind === 'absent') files.push(creationDiff(entry, readFileSingleFdForBackup, MAX_FILE_BYTES, resolveClosestPhysicalPath));
