@@ -150,7 +150,11 @@ The long-path leg turns on `LongPathsEnabled` and puts `APPDATA` and `LOCALAPPDA
 
 ## Changed-files fast-path
 
-`ci.yml` never uses top-level `paths:` filters, so `CI Gate` always runs and reports on every `pull_request` and `merge_group`. Instead, the internal `changes` job runs `scripts/ci-changes.mjs` on `ubuntu-slim` with `fetch-depth: 0` and classifies the diff (`git diff --no-renames --name-only -z`) into five boolean outputs:
+On pushes to `main`, `changes` and `static-analysis` use `ubuntu-latest` and fetch only the pushed commit. Neither job needs a parent commit on a push. Both jobs must pass for `CI Gate` to pass.
+
+On other events, both jobs use `ubuntu-slim`. The `changes` job fetches the full history (`fetch-depth: 0`). The `static-analysis` job uses `fetch-depth: 2` so the PR installer check can compare `HEAD^1` with `HEAD`.
+
+`ci.yml` never uses top-level `paths:` filters, so `CI Gate` always runs and reports on every `pull_request` and `merge_group`. The `changes` job runs `scripts/ci-changes.mjs` to classify the diff (`git diff --no-renames --name-only -z`) into five boolean outputs:
 
 - `docs_only`: true only on `pull_request` or `merge_group` when the diff is non-empty and every changed file is root-level `*.md`, a Markdown/text/image file under `docs/**`, or a man page under `man/**` (for example `man/hm.1`).
 - `code_or_scripts`: true for any non-doc file or whenever the classifier fails closed.
