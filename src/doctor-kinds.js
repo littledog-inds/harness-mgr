@@ -110,6 +110,8 @@ export const TIER3_FILE_BACKED_PREVIEW_KINDS = Object.freeze(
     'instruction-shadowing',
     'instruction-size',
     'skill-budget',
+    'skill-overlap',
+    'skill-size',
     'skill-eager-load',
     'skill-broken-reference',
     'skill-override',

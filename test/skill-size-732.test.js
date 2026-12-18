@@ -66,7 +66,7 @@ test('offline size and overlap use exact bytes, body threshold, name stems, desc
   assert.equal(rows.find((r) => r.id === 'short-review').footprint.provenance, 'user-authored');
   assert.deepEqual(sk.alternatives.map((a) => a.id).sort(), ['safe-refactor', 'short-review', 'skill-mattpocock']);
   assert.equal(largeSkillFinding(sk).kind, 'skill-overlap');
-  assert.equal(getItemFixTier(largeSkillFinding(sk)), 'confirm-with-diff');
+  assert.equal(getItemFixTier(largeSkillFinding(sk)), 'manual-guided');
 });
 
 test('marketplace and git copies retain their origin with or without frontmatter versions', (t) => {

@@ -61,6 +61,7 @@ import {
 import { BACKUP_MOD_URL, FIX_TIERS, UPDATER_MOD_URL, loadLazyMod } from './shared.js';
 import { applySkillDriftResolutions, planSkillDriftResolution } from './skill-drift.js';
 import { applySkillDuplicateFix, planSkillDuplicateFix } from './skill-duplicate.js';
+import { collectOverlapReplacementMap, findOverlapReplacementForBudgetItem } from '../skill-size-guidance.js';
 import { applyStateBloatFix, planStateBloatFix } from './state-bloat.js';
 import { getItemFixTier, isFixableWinTomlBackslashItem } from './tiers.js';
 
@@ -138,7 +139,9 @@ export async function planDoctorFix(item, opts = {}) {
       const plan = planNodeUpgradeFix(item);
       return plan.status === 'skipped' ? { ...plan, remediationSteps: buildTier3RemediationSteps(item, opts) } : plan;
     }
-    default:
+    default: {
+      const overlap = item.overlapReplacement;
+      const repLabel = overlap ? overlap.replacementId || overlap.replacementName || 'an installed leaner skill' : '';
       return {
         ok: true,
         status: 'skipped',
@@ -146,9 +149,12 @@ export async function planDoctorFix(item, opts = {}) {
         key: item.key,
         title: item.title,
         fixTier: getItemFixTier(item, opts),
-        reason: 'Manual-guided diagnostic (no automated fixer)',
+        reason: overlap
+          ? `Deferred splitting in favor of replacing with installed leaner skill (${repLabel})`
+          : 'Manual-guided diagnostic (no automated fixer)',
         remediationSteps: buildTier3RemediationSteps(item, opts),
       };
+    }
   }
 }
 
@@ -361,42 +367,51 @@ export async function planDoctorFixes(diagnostics, opts = {}) {
   /** @type {Map<string, any[]>} */
   const mcpByFile = new Map();
   const dupParagraphItems = [];
+  const overlapReplacementMap = collectOverlapReplacementMap(items);
 
   for (const item of items) {
     if (!item || typeof item !== 'object') continue;
-    const isWinToml = isFixableWinTomlBackslashItem(item);
-    const effectiveKind = isWinToml ? 'mcp-windows' : item.kind;
-    const effectiveTier = getItemFixTier(item, opts);
+    const overlap = item.overlapReplacement || findOverlapReplacementForBudgetItem(item, overlapReplacementMap);
+    const effectiveItem =
+      overlap && !item.overlapReplacement
+        ? { ...item, overlapReplacement: overlap, fixTier: FIX_TIERS.MANUAL_GUIDED }
+        : item;
+    const isWinToml = isFixableWinTomlBackslashItem(effectiveItem);
+    const effectiveKind = isWinToml ? 'mcp-windows' : effectiveItem.kind;
+    const effectiveTier = getItemFixTier(effectiveItem, opts);
 
     if (kindFilter) {
       const matchesKind =
         effectiveKind === kindFilter ||
-        item.kind === kindFilter ||
-        (kindFilter === 'path' && item.kind === 'not-in-path') ||
-        (['arch', 'arch-mismatch'].includes(kindFilter) && ['arch', 'arch-mismatch'].includes(item.kind));
+        effectiveItem.kind === kindFilter ||
+        (kindFilter === 'path' && effectiveItem.kind === 'not-in-path') ||
+        (['arch', 'arch-mismatch'].includes(kindFilter) && ['arch', 'arch-mismatch'].includes(effectiveItem.kind));
       if (!matchesKind) continue;
     }
 
-    if (item.kind === 'artifact') {
-      artifactItems.push(item);
+    if (effectiveItem.kind === 'artifact') {
+      artifactItems.push(effectiveItem);
       continue;
     }
 
     if (effectiveTier === FIX_TIERS.MANUAL_GUIDED) {
-      const manualReason = item.kind === 'path-pending-restart' || item.manualOnly
-        ? item.detail
-        : isOptionalUnrequiredToolchainItem(item)
-          ? `Optional toolchain (${item.toolchain?.name || 'toolchain'}) is not required by any installed harness, MCP server, or LSP`
-          : 'Manual-guided diagnostic';
+      const overlapLabel = overlap ? overlap.replacementId || overlap.replacementName || 'an installed leaner skill' : '';
+      const manualReason = effectiveItem.kind === 'path-pending-restart' || effectiveItem.manualOnly
+        ? effectiveItem.detail
+        : overlap
+          ? `Deferred splitting in favor of replacing with installed leaner skill (${overlapLabel})`
+          : isOptionalUnrequiredToolchainItem(effectiveItem)
+            ? `Optional toolchain (${effectiveItem.toolchain?.name || 'toolchain'}) is not required by any installed harness, MCP server, or LSP`
+            : 'Manual-guided diagnostic';
       skipped.push({
         ok: true,
         status: 'skipped',
-        kind: item.kind,
-        key: item.key,
-        title: item.title,
+        kind: effectiveItem.kind,
+        key: effectiveItem.key,
+        title: effectiveItem.title,
         fixTier: effectiveTier,
         reason: manualReason,
-        ...(item.kind === 'path-pending-restart' ? {} : { remediationSteps: item.remediationSteps?.length ? item.remediationSteps : buildTier3RemediationSteps(item, opts) }),
+        ...(effectiveItem.kind === 'path-pending-restart' ? {} : { remediationSteps: effectiveItem.remediationSteps?.length ? effectiveItem.remediationSteps : buildTier3RemediationSteps(effectiveItem, opts) }),
       });
       continue;
     }
@@ -406,42 +421,42 @@ export async function planDoctorFixes(diagnostics, opts = {}) {
         ok: true,
         status: 'skipped',
         kind: effectiveKind,
-        key: item.key,
-        title: item.title,
+        key: effectiveItem.key,
+        title: effectiveItem.title,
         fixTier: effectiveTier,
         reason: 'Skipped Tier 2 fix because --safe-only is active',
       });
       continue;
     }
 
-    if (isDuplicateParagraphItem(item)) {
-      dupParagraphItems.push(item);
+    if (isDuplicateParagraphItem(effectiveItem)) {
+      dupParagraphItems.push(effectiveItem);
       continue;
     }
 
-    if (effectiveKind === 'mcp-windows' && typeof item.path === 'string' && item.path.trim()) {
-      const normFile = normalizeFsPath(path.resolve(item.path.trim()));
+    if (effectiveKind === 'mcp-windows' && typeof effectiveItem.path === 'string' && effectiveItem.path.trim()) {
+      const normFile = normalizeFsPath(path.resolve(effectiveItem.path.trim()));
       const bucket = mcpByFile.get(normFile) || [];
-      bucket.push(item);
+      bucket.push(effectiveItem);
       mcpByFile.set(normFile, bucket);
       continue;
     }
 
-    if (item.kind === 'hook-crlf' && typeof item.path === 'string' && item.path.trim()) {
-      const normHookPath = normalizeFsPath(path.resolve(item.path.trim()));
+    if (effectiveItem.kind === 'hook-crlf' && typeof effectiveItem.path === 'string' && effectiveItem.path.trim()) {
+      const normHookPath = normalizeFsPath(path.resolve(effectiveItem.path.trim()));
       if (seenHookCrlfPaths.has(normHookPath)) continue;
       seenHookCrlfPaths.add(normHookPath);
     }
 
-    if (item.kind === 'path-hygiene' && (item.hygieneKind === 'dead' || item.hygieneKind === 'duplicates')) {
+    if (effectiveItem.kind === 'path-hygiene' && (effectiveItem.hygieneKind === 'dead' || effectiveItem.hygieneKind === 'duplicates')) {
       if (plannedPathHygieneOnce) continue;
       plannedPathHygieneOnce = true;
     }
 
     /** @type {any} */
-    if (plannedShadowImport && item.missingAgentsImport) continue;
-    const plan = await planDoctorFix(item, opts);
-    if (plan.status === 'planned' && item.missingAgentsImport) plannedShadowImport = true;
+    if (plannedShadowImport && effectiveItem.missingAgentsImport) continue;
+    const plan = await planDoctorFix(effectiveItem, opts);
+    if (plan.status === 'planned' && effectiveItem.missingAgentsImport) plannedShadowImport = true;
     if (plan.status === 'planned') {
       if (
         (plan.kind === 'toolchain' || plan.kind === 'lsp-broken') &&
@@ -453,7 +468,7 @@ export async function planDoctorFixes(diagnostics, opts = {}) {
         ]);
         const existingInstall = plannedInstallByCmdKey.get(installCmdKey);
         if (existingInstall) {
-          const extraTitle = item.title || plan.discoverQuery || '';
+          const extraTitle = effectiveItem.title || plan.discoverQuery || '';
           if (extraTitle && !existingInstall.title.includes(extraTitle)) {
             existingInstall.title = `${existingInstall.title}, ${extraTitle}`;
             existingInstall.previewLines = [

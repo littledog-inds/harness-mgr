@@ -8,7 +8,8 @@ import path from 'node:path';
 import { readFileBoundedSingleFd } from '../diff.js';
 import { isPathInsideDir, realpathSafe } from '../fs-safe.js';
 import { installedPluginSkillRoots, isReadOnlyPluginCachePath } from '../skill-roots.js';
-import { redactDoctorText } from '../doctor-tier3.js';
+import { redactDoctorHomePath, redactDoctorText } from '../doctor-tier3.js';
+import { buildLargeSkillRemediationSteps } from './skill-size-guidance.js';
 import { parseMdcFrontmatter } from '../ecosystem/rules.js';
 import { MAX_ECO_READ_BYTES, hashTextNormalized, resolveLocalPathSafe } from '../ecosystem/shared.js';
 import { applySkillSplit, planSkillSplit } from '../ecosystem/skill-split.js';
@@ -93,6 +94,7 @@ function isClaudeSkillItem(item) {
  */
 export function skillDisclosureFixTier(item) {
   if (!item || typeof item !== 'object') return null;
+  if (item.overlapReplacement) return null;
   if (item.readOnlyPluginCache === true || isReadOnlyPluginCachePath(item.path)) return null;
   const key = String(item.key || '');
   if (item.kind === 'skill-budget') {
@@ -162,6 +164,22 @@ function skipped(item, reason) {
  * @param {any} io
  */
 export function planSkillDisclosureFinding(item, opts, io) {
+  if (item?.overlapReplacement) {
+    const safePath = item.path ? redactDoctorHomePath(item.path, opts) : '';
+    const rep = item.overlapReplacement;
+    const repLabel = rep.replacementId || rep.replacementName || 'an installed leaner skill';
+    return {
+      ok: true,
+      status: 'skipped',
+      kind: item.kind,
+      key: item.key,
+      title: item.title,
+      fixTier: 'manual-guided',
+      targetPath: item.path || null,
+      reason: `Deferred splitting in favor of replacing with installed leaner skill (${repLabel})`,
+      remediationSteps: buildLargeSkillRemediationSteps(item, safePath || 'SKILL.md'),
+    };
+  }
   if (item?.readOnlyPluginCache === true || isReadOnlyPluginCachePath(item?.path || item?.candidateSkillPath)) {
     return skipped(
       item,

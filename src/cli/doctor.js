@@ -38,6 +38,7 @@ import {
   printCliTier2PlanPreview,
 } from '../doctor/cli-fix-verify.js';
 import { finalizeCliDoctorFixOutput, validateDoctorFixReportFlags } from '../doctor/cli-fix-report.js';
+import { printDryRunOtherSkipped } from '../doctor/cli-fix-skipped.js';
 import {
   FIXABLE_DOCTOR_KINDS,
   FIX_TIERS,
@@ -1874,22 +1875,15 @@ export async function runDoctorFixCli(
     // Manual findings carry user-controlled names (e.g. a broken MCP server name holding a credential):
     // always run the strict Doctor redactor before the single-line cleaner.
     const cleanRedacted = (v) => cleanSingleLine(redactDoctorText(v));
-    const printOtherSkipped = () => {
-      if (otherSkipped.length === 0) return;
-      const safeOnlySkipped = safeOnly ? otherSkipped.filter((s) => s.fixTier === FIX_TIERS.CONFIRM_WITH_DIFF) : [];
-      const safeSet = new Set(safeOnlySkipped);
-      const detailed = otherSkipped.filter((s) => !safeSet.has(s) && (s.gitProtected || (s.kind === 'skill-override' && s.reason)));
-      const rest = otherSkipped.length - safeOnlySkipped.length - detailed.length;
-      if (safeOnlySkipped.length > 0) {
-        printWrapped(`${safeOnlySkipped.length} Tier 2 fix(es) skipped by --safe-only. Re-run without --safe-only to include them.`, { indent: 2, continuationIndent: 2, style: c.gray });
-      }
-      for (const s of detailed) {
-        printWrapped(`${cleanSingleLine(s.kind)} ${dash} ${cleanRedacted(s.reason)}`, { indent: 2, continuationIndent: 4, prefix: `${c.yellow('[skip]')} ` });
-      }
-      if (rest > 0) {
-        printWrapped(`${rest} item(s) skipped (no automated fix available).`, { indent: 2, continuationIndent: 2, style: c.gray });
-      }
-    };
+    const printOtherSkipped = () =>
+      printDryRunOtherSkipped(otherSkipped, {
+        safeOnly,
+        dash,
+        printWrapped,
+        cleanRedacted,
+        c,
+        buildTier3RemediationSteps,
+      });
     const printManualGroup = () => {
       if (manualSkipped.length === 0) return;
       printWrapped(`Tier 3 ${dash} Manual Guided (${manualSkipped.length}):`, {

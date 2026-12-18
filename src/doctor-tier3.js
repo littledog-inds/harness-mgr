@@ -21,6 +21,7 @@ import { buildArtifactRemediationSteps } from './doctor/artifacts.js';
 import { buildToolchainGuidance } from './doctor-fix-toolchain.js';
 import { buildOptionalToolchainGuidance, isOptionalUnrequiredToolchainItem } from './doctor/toolchains.js';
 import { buildReadOnlyPluginCacheTier3Steps } from './doctor/plugin-cache-skills.js';
+import { buildLargeSkillRemediationSteps } from './doctor/skill-size-guidance.js';
 import { buildCacheBloatRemediationSteps, buildSkillBrokenReferenceRemediationSteps } from './doctor/tier3-guidance.js';
 import { mcpTimeoutSteps } from './probes/mcp-timeout.js';
 
@@ -534,6 +535,9 @@ export function buildTier3RemediationSteps(item, opts = {}) {
 
     case 'instruction-hygiene': steps = formatInstructionHygieneSteps(item, rawPath, pathLabel, opts); break;
 
+    case 'skill-overlap':
+    case 'skill-size':
+    case 'skill-budget': steps = buildLargeSkillRemediationSteps(item, pathLabel); break;
     case 'gitignore-leak': {
       // `item.path` is the exposed file (for example `.claude/settings.local.json`), not the file to edit.
       const pattern =

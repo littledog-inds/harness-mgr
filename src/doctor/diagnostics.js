@@ -27,6 +27,7 @@ import { checkNpmAllowScriptsHygiene } from './npm-scripts.js';
 import { validateConfigSyntax } from './syntax.js';
 import { checkConfigSecurity } from './security.js';
 import { checkEcosystemHealth } from './ecosystem-health.js';
+import { reconcileSkillOverlapAndBudgetItems } from './skill-size-guidance.js';
 import { applySkillOverridePins, loadSkillOverridePins } from '../skill-drift.js';
 import { checkInstructionAndRulesHygiene } from './instructions.js';
 import { checkCacheAndLocks } from './locks-cache.js';
@@ -40,6 +41,18 @@ import { buildHarnessArchDoctorItem, buildDesktopArchDoctorItem, collectDesktopC
 import { collectArtifactDoctorItems } from './artifacts.js';
 
 const SEVERITY_RANK = { error: 0, warn: 1, info: 2 };
+
+/**
+ * @param {{ severity: string, kind: string, title?: string }} a
+ * @param {{ severity: string, kind: string, title?: string }} b
+ */
+function compareDoctorItems(a, b) {
+  const sDiff = (SEVERITY_RANK[a.severity] ?? 9) - (SEVERITY_RANK[b.severity] ?? 9);
+  if (sDiff !== 0) return sDiff;
+  const kDiff = (KIND_RANK[a.kind] ?? 99) - (KIND_RANK[b.kind] ?? 99);
+  if (kDiff !== 0) return kDiff;
+  return String(a.title || '').localeCompare(String(b.title || ''));
+}
 
 /**
  * Return installed harnesses that declare a native `doctorAction` command (e.g. `claude doctor`, `goose info -v`).
@@ -651,17 +664,13 @@ export function runDoctorDiagnostics({
   const authPresence = checkAuthPresence(harnesses, ecosystem, { env, homeDir: effectiveHomeDir, _isDefaultHomeDir: isDefaultHomeDir, appDataDir, xdgConfigHome, platform });
   items.push(...authPresence.items);
 
-  // Sort deterministically by severity, kind rank, then title
+  // Prioritize installed skill-overlap replacements over contradictory skill-budget splits (#1192).
+  reconcileSkillOverlapAndBudgetItems(items);
+
   // Intentional skill overrides the user pinned (#583) stay quiet until the canonical major bumps.
   const unpinned = applySkillOverridePins(items, pinnedSkillOverrides ?? loadSkillOverridePins());
   if (unpinned !== items) items.splice(0, items.length, ...unpinned);
-  items.sort((a, b) => {
-    const sDiff = (SEVERITY_RANK[a.severity] ?? 9) - (SEVERITY_RANK[b.severity] ?? 9);
-    if (sDiff !== 0) return sDiff;
-    const kDiff = (KIND_RANK[a.kind] ?? 99) - (KIND_RANK[b.kind] ?? 99);
-    if (kDiff !== 0) return kDiff;
-    return String(a.title || '').localeCompare(String(b.title || ''));
-  });
+  items.sort(compareDoctorItems);
 
   const byKind = {};
   let errors = 0;
@@ -756,13 +765,7 @@ export function attachLiveProbeResults(diagnostics, liveProbes) {
     existingItems.push(item);
   }
 
-  existingItems.sort((a, b) => {
-    const sDiff = (SEVERITY_RANK[a.severity] ?? 9) - (SEVERITY_RANK[b.severity] ?? 9);
-    if (sDiff !== 0) return sDiff;
-    const kDiff = (KIND_RANK[a.kind] ?? 99) - (KIND_RANK[b.kind] ?? 99);
-    if (kDiff !== 0) return kDiff;
-    return String(a.title || '').localeCompare(String(b.title || ''));
-  });
+  existingItems.sort(compareDoctorItems);
 
   const byKind = {};
   let errors = 0;
