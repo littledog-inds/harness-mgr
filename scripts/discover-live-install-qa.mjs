@@ -416,10 +416,10 @@ function killProcessTree(child, { graceful = false, tracked = null } = {}) {
  *
  * @param {string} command
  * @param {string[]} args
- * @param {{ env: Record<string, string | undefined>, cwd: string, timeoutMs: number, termGraceMs?: number }} opts
+ * @param {{ env: Record<string, string | undefined>, cwd: string, timeoutMs: number, termGraceMs?: number, windowsVerbatimArguments?: boolean }} opts
  * @returns {Promise<{ code: number, stdout: string, stderr: string, timedOut: boolean, json: any }>}
  */
-export function runSubprocess(command, args, { env, cwd, timeoutMs, termGraceMs = TERM_GRACE_MS }) {
+export function runSubprocess(command, args, { env, cwd, timeoutMs, termGraceMs = TERM_GRACE_MS, windowsVerbatimArguments = false }) {
   return new Promise((resolve) => {
     let stdout = '';
     let stderr = '';
@@ -493,6 +493,7 @@ export function runSubprocess(command, args, { env, cwd, timeoutMs, termGraceMs 
         env,
         shell: false,
         windowsHide: true,
+        windowsVerbatimArguments,
         detached: !IS_WIN,
       });
     } catch (err) {
