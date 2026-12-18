@@ -563,10 +563,12 @@ test('#711 trust boundary & TUI: vetted matches keep install, unvetted blocked e
   installActs.confirmInstallDiscoverItem(hnItem);
   assert.equal(fakeState.confirm, null);
   assert.match(notices.at(-1).text, /unvetted/i);
+  assert.match(notices.at(-1).text, /\[Space\] to inspect/);
   installActs.confirmBatchInstallDiscover([claude, hnItem]);
   assert.equal(fakeState.confirm, null);
   installActs.confirmInstallDiscoverInWsl(hnItem, 'Ubuntu');
   assert.equal(fakeState.confirm, null);
+  assert.match(notices.at(-1).text, /\[o\] to open repo/);
 
   // 5. TUI Action Menu for unvetted item exposes ONLY Inspect / Open Repo / Copy / Propose
   const menu = buildUnvettedDiscoverActionMenu(hnItem, {

@@ -1015,6 +1015,15 @@ test('#260 TUI: when the live scan fails, cached rows are labelled as cached and
     assert.ok(ctl.state.harnesses.every((h) => !h.fromInventoryCache));
     assert.equal(ctl.state.inventoryStale, false, 'no cached row is left, so the cached label is gone');
 
+    // A second failure must not replace the first error just because harnesses appear first in the task list.
+    t.hooks.utilities = async () => { throw new Error('first failure'); };
+    t.hooks.harnesses = async () => {
+      await new Promise((resolve) => setImmediate(resolve));
+      throw new Error('later failure');
+    };
+    await ctl.refreshAll(false);
+    assert.match(ctl.state.notice?.text || '', /Refresh failed: first failure/);
+
     // A malformed scan result is a failed scan too: it must not wipe the list or the cache.
     t.hooks.utilities = null;
     t.hooks.harnesses = async () => ({ artifacts: [] });

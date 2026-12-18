@@ -179,10 +179,14 @@ export class RefreshController {
       settings.rebuildDiscoverCatalog();
       screen.render();
     });
-    // A failed bucket must not end the refresh while its siblings can still replace rows.
-    const results = await Promise.allSettled([harnessTask, wslListTask, utilityTask]);
-    const failure = results.find((result) => result.status === 'rejected');
-    if (failure) throw failure.reason;
+    const scans = [harnessTask, wslListTask, utilityTask];
+    try {
+      await Promise.all(scans);
+    } catch (firstError) {
+      // Keep the first failure, but don't finish while another scan can still replace rows.
+      await Promise.allSettled(scans);
+      throw firstError;
+    }
     return harnesses;
   };
 

@@ -27,7 +27,7 @@ import { detectSkillInstallHarnesses, runSkillHarnessLink } from '../../skill-in
 
 function blockUnvettedInstall(item, { setNotice, render }) {
   if (!isUnvettedDiscoverItem(item)) return false;
-  setNotice('warn', `${sanitizeText(item?.name || item?.id || 'Item')} is an unvetted feed item and cannot be installed automatically.`);
+  setNotice('warn', `${sanitizeText(item?.name || item?.id || 'Item')} is an unvetted feed item — use [Space] to inspect or [o] to open repo.`);
   render();
   return true;
 }
