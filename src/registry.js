@@ -16,14 +16,8 @@ import { loadConfig, loadConfigReadOnly } from './config.js';
 import { validateMcpCatalogConfig } from './mcp-catalog-config.js';
 import { resolveAppManualInstallLabel, resolveUtilityManualInstallAction, validateServerInstall } from './registry-app-meta.js';
 import { createLinkedTimeoutController, fetchWithNetPolicy, getOfflineOverrideReason, isOfflineError, resolveNetworkTimeoutMs } from './net.js';
-import { getMinimalUserAgent } from './app-version.js';
-import { HM_GITHUB_REPO } from './app-version.js';
-import {
-  SKILL_CATEGORIES,
-  VALID_SKILL_CATEGORIES,
-  REGISTRY_SUB_CATEGORIES,
-  VALID_SUB_CATEGORIES,
-} from './catalog.js';
+import { getMinimalUserAgent, HM_GITHUB_REPO } from './app-version.js';
+import { SKILL_CATEGORIES, VALID_SKILL_CATEGORIES, REGISTRY_SUB_CATEGORIES, VALID_SUB_CATEGORIES } from './catalog.js';
 import {
   NATIVE_LINUX_PACKAGE_MANAGERS,
   NATIVE_LINUX_PACKAGE_MANAGER_IDS,
@@ -32,7 +26,9 @@ import {
   resolveNativeLinuxPackageManager,
   validateLinuxPackages,
 } from './linux-packages.js';
+import { extractDiscoverFeedMeta, mergeDiscoverFeedMeta } from './discover-feeds.js';
 
+export { VALID_DISCOVER_TIERS, validateDiscoverTier, validatePairsWith, validateRepoSignals } from './discover-feeds.js';
 export {
   SKILL_CATEGORIES,
   VALID_SKILL_CATEGORIES,
@@ -579,6 +575,7 @@ function validateEntry(raw, kind) {
     description: safeStr(raw.description, 220),
   };
   if (docsUrl) entry.docsUrl = docsUrl;
+  Object.assign(entry, extractDiscoverFeedMeta(raw, kind));
 
   if (kind === 'app' || kind === 'utility') {
     const serverInstall = validateServerInstall(raw.serverInstall, { safeStr, safeHttpsUrl });
@@ -762,6 +759,7 @@ function mergeById(baseList, remoteList, regType) {
       if (Array.isArray(prev.altCmds) && prev.altCmds.length > 0 && (!Array.isArray(merged.altCmds) || merged.altCmds.length === 0)) {
         merged = { ...merged, altCmds: prev.altCmds };
       }
+      merged = mergeDiscoverFeedMeta(prev, merged, regType);
       byId.set(it.id, merged);
     } else {
       byId.set(it.id, it);
@@ -1129,6 +1127,7 @@ function buildCleanEntryRecord(entry, kind) {
   };
   const cleanDocsUrl = safeHttpsUrl(entry.docsUrl);
   if (cleanDocsUrl) clean.docsUrl = cleanDocsUrl;
+  Object.assign(clean, extractDiscoverFeedMeta(entry, kind));
 
   if (kind === 'app' || kind === 'utility') {
     const serverInstall = validateServerInstall(entry.serverInstall, { safeStr, safeHttpsUrl });

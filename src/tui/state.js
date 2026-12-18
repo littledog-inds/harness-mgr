@@ -6,15 +6,7 @@ import { DOCTOR_FILTERS, DOCTOR_SORTS } from './doctor.js';
 import { ECOSYSTEM_SECTIONS, ECOSYSTEM_SORTS } from './ecosystem.js';
 import { redactRegistryUrl } from './settings.js';
 import { redactSensitiveOutput } from './troubleshoot.js';
-import {
-  c,
-  theme,
-  getSpinnerFrame,
-  sanitizeText,
-  setIconMode,
-  getIconMode,
-  setTheme,
-} from '../ansi.js';
+import { c, theme, getSpinnerFrame, sanitizeText, setIconMode, getIconMode, setTheme } from '../ansi.js';
 import { getAppVersion } from '../app-version.js';
 import { DEFAULT_CONFIG, resolveEffectiveUi } from '../config.js';
 import { getSubCategoriesForKind, normalizeSubCategory } from '../discover.js';
@@ -45,6 +37,8 @@ export const TAB_FILTERS = {
   ],
   discover: [
     { id: 'all', label: 'All' },
+    { id: 'essential', label: 'Essential' },
+    { id: 'for-you', label: 'For You' },
     { id: 'hot', label: 'New & Hot' },
     { id: 'new', label: 'New' },
     { id: 'cli', label: 'CLIs' },
@@ -325,6 +319,8 @@ export function createInitialTuiState(overrides = {}) {
     ecosystemHarnessPivot: 'all',
     doctorDiagnostics: null,
     discoverCatalog: [],
+    repoSignals: /** @type {any} */ (undefined),
+    cwd: /** @type {string | undefined} */ (undefined),
     latestRemoteRegistry: null,
     catalogGen: 0,
     discoverLimit: typeof initialConfig.discoverLimitPerCategory === 'number' ? initialConfig.discoverLimitPerCategory : 10,

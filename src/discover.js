@@ -10,16 +10,23 @@ import { HARNESS_CATALOG, SUB_CATEGORIES_BY_KIND, ALL_SUB_CATEGORIES } from './c
 import { registryAppDesktopId } from './desktop-registry.js';
 import { isDiscoverDesktopAppInstalled } from './registry-app-meta.js';
 import { REX_SERVER_UTILITY_ID, isDiscoverRexServerUtilityInstalled } from './utility-rex.js';
-import { REGISTRY_SUB_CATEGORIES, SKILL_CATEGORIES, VALID_PLATFORMS, VALID_SKILL_CATEGORIES, VALID_SUB_CATEGORIES, formatStarVelocity, getActiveRegistry, isRecentlyAdded, isStaleEntry, isTrendingEntry, resolveHomebrewExecutable, resolveRegistryInstallAction, validatePlatforms, validateSubCategory } from './registry.js';
+import {
+  REGISTRY_SUB_CATEGORIES, SKILL_CATEGORIES, VALID_PLATFORMS, VALID_SKILL_CATEGORIES, VALID_SUB_CATEGORIES,
+  VALID_DISCOVER_TIERS, formatStarVelocity, getActiveRegistry, isRecentlyAdded, isStaleEntry, isTrendingEntry,
+  resolveHomebrewExecutable, resolveRegistryInstallAction, validateDiscoverTier, validatePairsWith,
+  validatePlatforms, validateRepoSignals, validateSubCategory,
+} from './registry.js';
+import {
+  applyDiscoverLens, buildEssentialFeed, buildForYouFeed, detectWorkspaceRepoSignals,
+  evaluateDiscoverFeedItem, extractDiscoverFeedMeta, getEntryDiscoverTier, matchEntryRepoSignals,
+} from './discover-feeds.js';
 
 export {
-  REGISTRY_SUB_CATEGORIES,
-  SKILL_CATEGORIES,
-  SUB_CATEGORIES_BY_KIND,
-  ALL_SUB_CATEGORIES,
-  VALID_PLATFORMS,
-  VALID_SKILL_CATEGORIES,
-  VALID_SUB_CATEGORIES,
+  REGISTRY_SUB_CATEGORIES, SKILL_CATEGORIES, SUB_CATEGORIES_BY_KIND, ALL_SUB_CATEGORIES,
+  VALID_PLATFORMS, VALID_SKILL_CATEGORIES, VALID_SUB_CATEGORIES, VALID_DISCOVER_TIERS,
+  validateDiscoverTier, validatePairsWith, validateRepoSignals, getEntryDiscoverTier,
+  detectWorkspaceRepoSignals, matchEntryRepoSignals, evaluateDiscoverFeedItem,
+  buildEssentialFeed, buildForYouFeed, applyDiscoverLens,
 };
 
 /** @type {Map<string, Map<string, { slug: string, label: string, shortLabel: string }>>} */
@@ -159,7 +166,7 @@ export function normalizeSubCategory(raw, kind = null) {
   const cleaned = raw.trim().toLowerCase().replace(/\s+/g, ' ');
   if (!cleaned) return null;
   if (cleaned === 'all') return 'all';
-  if (kind && kind !== 'all' && kind !== 'hot' && kind !== 'new') {
+  if (kind && kind !== 'all' && kind !== 'hot' && kind !== 'new' && kind !== 'essential' && kind !== 'for-you') {
     const canon = canonicalDiscoverKind(kind);
     if (!canon) return null;
     return SUB_CATEGORY_ALIAS_BY_KIND.get(canon)?.get(cleaned) || null;
@@ -179,7 +186,7 @@ export function filterDiscoverBySubCategory(items, categorySlug, kind = null) {
   const normalized = normalizeSubCategory(categorySlug, kind);
   if (normalized === 'all') return [...items];
   if (!normalized) return [];
-  const canonKind = kind && kind !== 'all' && kind !== 'hot' && kind !== 'new' ? canonicalDiscoverKind(kind) : null;
+  const canonKind = kind && kind !== 'all' && kind !== 'hot' && kind !== 'new' && kind !== 'essential' && kind !== 'for-you' ? canonicalDiscoverKind(kind) : null;
   return items.filter((it) => {
     if (!it) return false;
     if (canonKind) {
@@ -1336,6 +1343,7 @@ export function buildDiscoverCatalog(state, opts = {}) {
         ...(isUserCustom ? buildSubCategoryFields('cli', h, regMeta) : buildSubCategoryFields('cli', regMeta, h)),
         ...buildMomentumFields(h, regMeta, opts.nowMs),
         ...buildWorksWithFields(h, regMeta, installedHarnesses),
+        ...extractDiscoverFeedMeta(regMeta || h, 'harness'),
         discoverKind,
         via: detectViaBadge(defaultInstall),
         addedAt,
@@ -1538,20 +1546,11 @@ export function buildDiscoverCatalog(state, opts = {}) {
   };
   for (const item of hostProbes ? all : []) {
     if (!getPrerequisiteCatalogId(item?.defaultInstall?.cmd)) continue;
-    let brewOpts;
-    if (hasExplicitEnv) brewOpts = { platform: runtimeEnv.platform };
-    else {
-      if (!cachedBrewResolved) {
-        cachedBrewResolved = true;
-        cachedBrewCmd = IS_WIN ? null : resolveHomebrewExecutable();
-      }
-      brewOpts = { brewCmd: cachedBrewCmd };
-    }
+    const resolveOpts = hasExplicitEnv
+      ? { platform: runtimeEnv.platform }
+      : { brewCmd: cachedBrewResolved ? cachedBrewCmd : ((cachedBrewResolved = true), (cachedBrewCmd = IS_WIN ? null : resolveHomebrewExecutable())) };
     const requires = listInstallRequirements(item.defaultInstall, {
-      registry,
-      ...brewOpts,
-      isCommandAvailable: isToolOnPath,
-      targetId: item.id,
+      registry, ...resolveOpts, isCommandAvailable: isToolOnPath, targetId: item.id,
     });
     if (requires.length > 0) item.requires = requires;
   }

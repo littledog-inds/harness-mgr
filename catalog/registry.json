@@ -20,6 +20,10 @@
       "worksWith": [
         "claude"
       ],
+      "tier": "recommended",
+      "pairsWith": [
+        "claude"
+      ],
       "description": "Official Anthropic desktop app with native MCP server support, Cowork, and Artifacts.",
       "installWin": {
         "label": "winget install Anthropic.Claude",
@@ -58,6 +62,10 @@
         "linux"
       ],
       "worksWith": [
+        "cursor"
+      ],
+      "tier": "recommended",
+      "pairsWith": [
         "cursor"
       ],
       "description": "AI-first code editor with Tab completion, Composer agents, and background agents.",
@@ -99,6 +107,12 @@
         "win32",
         "darwin",
         "linux"
+      ],
+      "tier": "recommended",
+      "pairsWith": [
+        "copilot",
+        "cline",
+        "kilocode"
       ],
       "description": "Extensible code editor with Copilot agent mode, LSP support, and native MCP integrations.",
       "installWin": {
@@ -282,6 +296,9 @@
       "worksWith": [
         "opencode"
       ],
+      "pairsWith": [
+        "opencode"
+      ],
       "description": "Companion desktop GUI for the open-source multi-model OpenCode coding agent.",
       "manualPlatforms": [
         "win32",
@@ -308,6 +325,9 @@
       "worksWith": [
         "goose"
       ],
+      "pairsWith": [
+        "goose"
+      ],
       "description": "Desktop GUI for Block's open-source local-first Goose developer agent.",
       "manualPlatforms": [
         "win32",
@@ -332,6 +352,9 @@
         "linux"
       ],
       "worksWith": [
+        "agy"
+      ],
+      "pairsWith": [
         "agy"
       ],
       "description": "Google agent-first IDE paired with the Antigravity CLI (`agy`) and multi-agent workflows.",
@@ -678,6 +701,9 @@
       "worksWith": [
         "codex"
       ],
+      "pairsWith": [
+        "codex"
+      ],
       "description": "Official OpenAI ChatGPT desktop app with voice, screenshots, and Codex companion workflows.",
       "installWin": {
         "label": "winget install --id OpenAI.ChatGPT -e",
@@ -788,6 +814,15 @@
         "agy",
         "cursor"
       ],
+      "tier": "recommended",
+      "pairsWith": [
+        "claude",
+        "codex",
+        "opencode",
+        "gemini",
+        "agy",
+        "cursor"
+      ],
       "description": "Local Rust token-optimization proxy that compacts noisy CLI/MCP output & file re-reads to cut token bills.",
       "install": {
         "label": "npm install -g @tokenade/cli",
@@ -819,6 +854,12 @@
         "wsl"
       ],
       "worksWith": [
+        "claude",
+        "codex",
+        "opencode"
+      ],
+      "tier": "recommended",
+      "pairsWith": [
         "claude",
         "codex",
         "opencode"
@@ -856,6 +897,10 @@
       "worksWith": [
         "claude"
       ],
+      "tier": "recommended",
+      "pairsWith": [
+        "claude"
+      ],
       "description": "Customizable Powerline statusline with token usage, cost, model, and git branch widgets.",
       "install": {
         "label": "npm install -g ccstatusline",
@@ -887,6 +932,13 @@
       ],
       "worksWith": [
         "any"
+      ],
+      "tier": "recommended",
+      "pairsWith": [
+        "claude",
+        "codex",
+        "opencode",
+        "gemini"
       ],
       "description": "Fast Rust CLI wrapper that trims noisy git, cargo, pytest, and docker output before agents read it.",
       "install": {
@@ -920,6 +972,14 @@
       ],
       "worksWith": [
         "skills-agents"
+      ],
+      "tier": "recommended",
+      "pairsWith": [
+        "claude",
+        "codex",
+        "opencode",
+        "cursor",
+        "agy"
       ],
       "description": "Cross-harness package manager for discovering and installing reusable SKILL.md agent skills.",
       "install": {
@@ -986,6 +1046,14 @@
       "worksWith": [
         "mcp-clients"
       ],
+      "tier": "recommended",
+      "pairsWith": [
+        "claude",
+        "codex",
+        "opencode",
+        "cursor",
+        "vscode"
+      ],
       "description": "Official visual debugger & test harness for inspecting local and remote MCP servers.",
       "install": {
         "label": "npm install -g @modelcontextprotocol/inspector",
@@ -1051,6 +1119,13 @@
       "worksWith": [
         "any"
       ],
+      "tier": "recommended",
+      "repoSignals": [
+        "tsconfig.json",
+        "Cargo.toml",
+        "pyproject.toml",
+        "go.mod"
+      ],
       "description": "Fast structural AST search and rewrite CLI that helps coding agents refactor accurately.",
       "install": {
         "label": "npm install -g @ast-grep/cli",
@@ -1081,6 +1156,10 @@
       ],
       "worksWith": [
         "any"
+      ],
+      "tier": "recommended",
+      "pairsWith": [
+        "util-git"
       ],
       "description": "Interactive terminal UI for staging hunks, reviewing agent diffs, and managing git worktrees.",
       "installWin": {
@@ -1131,6 +1210,7 @@
       "worksWith": [
         "any"
       ],
+      "tier": "essential",
       "description": "Blazingly fast recursive regex search CLI respecting .gitignore, used by almost every coding agent.",
       "installWin": {
         "label": "winget install BurntSushi.ripgrep.MSVC",
@@ -1188,6 +1268,7 @@
       "worksWith": [
         "any"
       ],
+      "tier": "essential",
       "description": "Fast, user-friendly alternative to find with smart defaults and .gitignore awareness for repo traversal.",
       "installWin": {
         "label": "winget install sharkdp.fd",
@@ -1244,6 +1325,7 @@
       "worksWith": [
         "any"
       ],
+      "tier": "recommended",
       "description": "General-purpose command-line fuzzy finder for interactively filtering files, history, branches, and logs.",
       "installWin": {
         "label": "winget install junegunn.fzf",
@@ -1302,6 +1384,7 @@
       "worksWith": [
         "any"
       ],
+      "tier": "essential",
       "description": "Lightweight command-line JSON processor for slicing, filtering, and transforming API payloads and configs.",
       "installWin": {
         "label": "winget install jqlang.jq",
@@ -1350,6 +1433,12 @@
       ],
       "worksWith": [
         "any"
+      ],
+      "tier": "recommended",
+      "repoSignals": [
+        "docker-compose.yml",
+        "docker-compose.yaml",
+        ".github/workflows/"
       ],
       "description": "Portable YAML, JSON, TOML, and XML processor for querying and patching CI workflows and manifests.",
       "installWin": {
@@ -1400,6 +1489,7 @@
       "worksWith": [
         "any"
       ],
+      "tier": "recommended",
       "description": "Syntax-highlighted cat clone with Git diff gutters and automatic paging for reviewing code in terminals.",
       "installWin": {
         "label": "winget install sharkdp.bat",
@@ -1449,6 +1539,10 @@
       ],
       "worksWith": [
         "any"
+      ],
+      "tier": "recommended",
+      "pairsWith": [
+        "util-git"
       ],
       "description": "Syntax-highlighting pager for git diff, grep, and blame output that makes reviewing agent patches effortless.",
       "installWin": {
@@ -1507,6 +1601,11 @@
       ],
       "worksWith": [
         "any"
+      ],
+      "tier": "essential",
+      "repoSignals": [
+        ".github/",
+        ".github/workflows/"
       ],
       "description": "Official GitHub command-line tool for managing pull requests, issues, releases, and Actions from terminals.",
       "installWin": {
@@ -1574,6 +1673,12 @@
       "worksWith": [
         "any"
       ],
+      "tier": "recommended",
+      "repoSignals": [
+        "pyproject.toml",
+        "uv.lock",
+        "requirements.txt"
+      ],
       "description": "Extremely fast Rust Python package, virtualenv, and CLI tool manager (uvx / uv tool) for Python MCPs.",
       "installWin": {
         "label": "winget install --id astral-sh.uv -e",
@@ -1639,6 +1744,7 @@
       "worksWith": [
         "any"
       ],
+      "tier": "essential",
       "description": "Fast secret scanner for detecting hardcoded API keys, tokens, and credentials in git repos and diffs.",
       "installWin": {
         "label": "winget install Gitleaks.Gitleaks",
@@ -1737,6 +1843,7 @@
       "worksWith": [
         "any"
       ],
+      "tier": "essential",
       "description": "Distributed version control system used by hm self-update, skill installs, and every coding harness.",
       "installWin": {
         "label": "winget install --id Git.Git -e",
@@ -1793,6 +1900,10 @@
       ],
       "worksWith": [
         "any"
+      ],
+      "tier": "recommended",
+      "repoSignals": [
+        "go.mod"
       ],
       "description": "Go language toolchain required to install Go-based utilities, LSPs (gopls), and CLI tools via go install.",
       "installWin": {
@@ -1854,6 +1965,10 @@
       "worksWith": [
         "any"
       ],
+      "tier": "recommended",
+      "repoSignals": [
+        "Cargo.toml"
+      ],
       "description": "Rust toolchain installer providing rustup, cargo, and rustc for Rust utilities, harnesses, and rust-analyzer.",
       "installWin": {
         "label": "winget install --id Rustlang.Rustup -e",
@@ -1902,6 +2017,10 @@
       ],
       "worksWith": [
         "any"
+      ],
+      "tier": "essential",
+      "repoSignals": [
+        "package.json"
       ],
       "description": "Node.js LTS runtime providing node, npm, and npx required to run hm and install npm-based harnesses and MCPs.",
       "installWin": {
@@ -2021,6 +2140,16 @@
       "worksWith": [
         "mcp-clients"
       ],
+      "tier": "essential",
+      "pairsWith": [
+        "claude",
+        "codex",
+        "opencode",
+        "cursor",
+        "vscode",
+        "agy",
+        "gemini"
+      ],
       "description": "Pulls live, version-specific library & framework documentation straight into agent context.",
       "install": {
         "label": "npm install -g @upstash/context7-mcp",
@@ -2070,6 +2199,11 @@
       "worksWith": [
         "mcp-clients"
       ],
+      "tier": "recommended",
+      "repoSignals": [
+        "playwright.config.*",
+        "tests/e2e/"
+      ],
       "description": "Official browser automation MCP server using fast structured accessibility trees.",
       "install": {
         "label": "npm install -g @playwright/mcp",
@@ -2111,6 +2245,17 @@
       ],
       "worksWith": [
         "mcp-clients"
+      ],
+      "tier": "recommended",
+      "pairsWith": [
+        "util-gh",
+        "claude",
+        "codex",
+        "cursor"
+      ],
+      "repoSignals": [
+        ".github/",
+        ".github/workflows/"
       ],
       "description": "Interact with GitHub repositories, pull requests, issues, and code search via MCP.",
       "install": {
@@ -2160,6 +2305,12 @@
       ],
       "worksWith": [
         "mcp-clients"
+      ],
+      "tier": "recommended",
+      "pairsWith": [
+        "claude",
+        "codex",
+        "opencode"
       ],
       "description": "Dynamic structured reasoning & reflection scratchpad server for multi-step problems.",
       "install": {
@@ -2328,6 +2479,11 @@
       "worksWith": [
         "mcp-clients"
       ],
+      "repoSignals": [
+        "vite.config.*",
+        "next.config.*",
+        "playwright.config.*"
+      ],
       "description": "Official Chrome DevTools MCP server for live DOM inspection, network traces, and performance profiling.",
       "install": {
         "label": "npm install -g chrome-devtools-mcp",
@@ -2369,6 +2525,12 @@
       ],
       "worksWith": [
         "mcp-clients"
+      ],
+      "repoSignals": [
+        "prisma/",
+        "drizzle.config.*",
+        "docker-compose.yml",
+        "docker-compose.yaml"
       ],
       "description": "Read-only schema inspection and SQL query MCP server for PostgreSQL databases.",
       "install": {
@@ -2464,6 +2626,10 @@
       "worksWith": [
         "mcp-clients"
       ],
+      "repoSignals": [
+        "supabase/",
+        "supabase/config.toml"
+      ],
       "description": "Official Supabase MCP server for inspecting Postgres schemas, running SQL, applying migrations, and managing projects.",
       "install": {
         "label": "npm install -g @supabase/mcp-server-supabase",
@@ -2515,6 +2681,11 @@
       ],
       "worksWith": [
         "mcp-clients"
+      ],
+      "repoSignals": [
+        "wrangler.toml",
+        "wrangler.json",
+        "wrangler.jsonc"
       ],
       "description": "Manage Cloudflare Workers, KV, R2, D1 databases, and deployment logs directly from coding agents.",
       "install": {
@@ -2572,6 +2743,11 @@
       ],
       "worksWith": [
         "mcp-clients"
+      ],
+      "repoSignals": [
+        "sentry.client.config.*",
+        "sentry.server.config.*",
+        ".sentryclirc"
       ],
       "description": "Official Sentry MCP server for querying production errors, stack traces, issues, and release health.",
       "install": {
@@ -2773,6 +2949,9 @@
       "worksWith": [
         "mcp-clients"
       ],
+      "pairsWith": [
+        "util-git"
+      ],
       "description": "Official MCP reference server for inspecting git status, diffs, commits, branches, and repository history.",
       "install": {
         "label": "uv tool install mcp-server-git",
@@ -2815,6 +2994,11 @@
       ],
       "worksWith": [
         "mcp-clients"
+      ],
+      "repoSignals": [
+        "*.sqlite",
+        "*.sqlite3",
+        "*.db"
       ],
       "description": "Official MCP server for SQLite schema inspection, SQL querying, and local database analysis.",
       "install": {
@@ -2969,6 +3153,13 @@
       "worksWith": [
         "skills-agents"
       ],
+      "tier": "recommended",
+      "pairsWith": [
+        "claude",
+        "codex",
+        "opencode",
+        "cursor"
+      ],
       "description": "Complete agentic engineering workflow: brainstorming, TDD, systematic debugging, code review, subagents.",
       "lastPushedAt": "2026-11-28"
     },
@@ -2996,6 +3187,10 @@
       ],
       "worksWith": [
         "skills-agents"
+      ],
+      "tier": "recommended",
+      "pairsWith": [
+        "claude"
       ],
       "description": "Official Anthropic agent skills: frontend-design, mcp-builder, PDF/DOCX/XLSX document tools.",
       "lastPushedAt": "2026-12-04"
@@ -3025,6 +3220,9 @@
       "worksWith": [
         "skills-agents"
       ],
+      "pairsWith": [
+        "mcp-context7"
+      ],
       "description": "Agent skill for querying up-to-date framework & SDK documentation via Context7.",
       "lastPushedAt": "2026-12-07"
     },
@@ -3052,6 +3250,10 @@
       ],
       "worksWith": [
         "skills-agents"
+      ],
+      "repoSignals": [
+        "next.config.*",
+        "vercel.json"
       ],
       "description": "React, Next.js performance best practices, and web UI design guidelines for coding agents.",
       "lastPushedAt": "2026-11-20"
@@ -3164,6 +3366,10 @@
       "worksWith": [
         "skills-agents"
       ],
+      "repoSignals": [
+        "supabase/",
+        "supabase/config.toml"
+      ],
       "description": "Postgres indexing, RLS policies, schema design, and query performance best practices.",
       "lastPushedAt": "2026-12-02"
     },
@@ -3191,6 +3397,11 @@
       ],
       "worksWith": [
         "skills-agents"
+      ],
+      "repoSignals": [
+        "wrangler.toml",
+        "wrangler.json",
+        "wrangler.jsonc"
       ],
       "description": "Official Cloudflare Workers, Durable Objects, D1, R2, and Wrangler deployment skills.",
       "lastPushedAt": "2026-12-02"
@@ -3248,6 +3459,10 @@
       "worksWith": [
         "skills-agents"
       ],
+      "tier": "recommended",
+      "pairsWith": [
+        "codex"
+      ],
       "description": "Official OpenAI agent skill catalog with reusable engineering workflows and skill-authoring templates.",
       "lastPushedAt": "2026-10-28"
     },
@@ -3276,6 +3491,11 @@
       ],
       "worksWith": [
         "skills-agents"
+      ],
+      "repoSignals": [
+        "app.json",
+        "expo.json",
+        "eas.json"
       ],
       "description": "Official Expo & React Native agent skills for native UI, EAS builds, SDK upgrades, and app store releases.",
       "lastPushedAt": "2026-12-04"
@@ -3414,6 +3634,10 @@
         "copilot",
         "vscode"
       ],
+      "pairsWith": [
+        "copilot",
+        "vscode"
+      ],
       "description": "Official GitHub collection of community-curated custom instructions, prompts, agent modes, and skills.",
       "lastPushedAt": "2026-12-07"
     },
@@ -3526,6 +3750,9 @@
       "worksWith": [
         "skills-agents"
       ],
+      "repoSignals": [
+        "playwright.config.*"
+      ],
       "description": "Official Microsoft Playwright CLI skills for browser automation, selector inspection, screenshots, and E2E tests.",
       "lastPushedAt": "2026-12-07"
     },
@@ -3554,6 +3781,9 @@
       "worksWith": [
         "skills-agents"
       ],
+      "repoSignals": [
+        "vitest.config.*"
+      ],
       "description": "A guide to writing Vitest tests, mocking modules, checking snapshots, and measuring coverage.",
       "lastPushedAt": "2026-12-09"
     },
@@ -3581,6 +3811,9 @@
       "worksWith": [
         "skills-agents"
       ],
+      "repoSignals": [
+        "playwright.config.*"
+      ],
       "description": "General-purpose Playwright QA skill that detects dev servers, tests user flows, checks layouts, and validates UX.",
       "lastPushedAt": "2026-12-01"
     },
@@ -3607,6 +3840,11 @@
       ],
       "worksWith": [
         "skills-agents"
+      ],
+      "repoSignals": [
+        ".semgrep.yml",
+        ".semgrep.yaml",
+        ".semgrepignore"
       ],
       "description": "Official Semgrep SAST and secure code-review skills generated from open-source vulnerability detection rules.",
       "lastPushedAt": "2026-11-11"
@@ -3665,6 +3903,10 @@
       "worksWith": [
         "skills-agents"
       ],
+      "repoSignals": [
+        "prisma/",
+        "prisma/schema.prisma"
+      ],
       "description": "Official Prisma skills for schema modeling, migrations, Prisma ORM queries, and Prisma Postgres deployments.",
       "lastPushedAt": "2026-12-03"
     },
@@ -3691,6 +3933,10 @@
       ],
       "worksWith": [
         "skills-agents"
+      ],
+      "repoSignals": [
+        "prisma/",
+        "drizzle.config.*"
       ],
       "description": "Official Neon serverless Postgres skills for database branching, migrations, connection pooling, and SQL APIs.",
       "lastPushedAt": "2026-12-07"
@@ -3720,6 +3966,11 @@
       "worksWith": [
         "skills-agents"
       ],
+      "repoSignals": [
+        "*.tf",
+        "terraform.tfvars",
+        ".terraform/"
+      ],
       "description": "Official HashiCorp agent skills for Terraform modules, HCL style conventions, provider schemas, and Packer.",
       "lastPushedAt": "2026-11-04"
     },
@@ -3748,6 +3999,14 @@
       "worksWith": [
         "skills-agents"
       ],
+      "repoSignals": [
+        "Dockerfile",
+        "Dockerfile.*",
+        "docker-compose.yml",
+        "docker-compose.yaml",
+        "compose.yml",
+        "compose.yaml"
+      ],
       "description": "Official Docker agent skills covering container foundations, multi-stage builds, Compose patterns, and sandboxes.",
       "lastPushedAt": "2026-12-07"
     },
@@ -3775,6 +4034,9 @@
       ],
       "worksWith": [
         "skills-agents"
+      ],
+      "repoSignals": [
+        "next.config.*"
       ],
       "description": "Official Vercel Next.js App Router skills for Server Components, caching, routing, and accessible UI patterns.",
       "lastPushedAt": "2026-09-16"
@@ -3860,6 +4122,12 @@
       "worksWith": [
         "lsp-editors"
       ],
+      "tier": "recommended",
+      "repoSignals": [
+        "tsconfig.json",
+        "jsconfig.json",
+        "package.json"
+      ],
       "description": "TypeScript & JavaScript language server powering go-to-definition, hover types, and diagnostics.",
       "install": {
         "label": "npm install -g typescript typescript-language-server",
@@ -3895,6 +4163,12 @@
       "worksWith": [
         "lsp-editors"
       ],
+      "tier": "recommended",
+      "repoSignals": [
+        "pyproject.toml",
+        "requirements.txt",
+        "pyrightconfig.json"
+      ],
       "description": "Fast, strict community fork of Pyright with inlay hints and improved Python diagnostics.",
       "install": {
         "label": "uv tool install basedpyright",
@@ -3929,6 +4203,11 @@
       "worksWith": [
         "lsp-editors"
       ],
+      "repoSignals": [
+        "pyproject.toml",
+        "requirements.txt",
+        "pyrightconfig.json"
+      ],
       "description": "Microsoft static type checker and language server for Python projects.",
       "install": {
         "label": "npm install -g pyright",
@@ -3962,6 +4241,12 @@
       "worksWith": [
         "lsp-editors"
       ],
+      "tier": "recommended",
+      "repoSignals": [
+        "pyproject.toml",
+        "ruff.toml",
+        ".ruff.toml"
+      ],
       "description": "Blazing-fast Rust Python linter & formatter with built-in native language server (`ruff server`).",
       "install": {
         "label": "uv tool install ruff",
@@ -3993,6 +4278,10 @@
       ],
       "worksWith": [
         "lsp-editors"
+      ],
+      "tier": "recommended",
+      "repoSignals": [
+        "Cargo.toml"
       ],
       "description": "Official Rust language server for type inference, macro expansion, and borrow-checker hints.",
       "install": {
@@ -4029,6 +4318,10 @@
       "worksWith": [
         "lsp-editors"
       ],
+      "tier": "recommended",
+      "repoSignals": [
+        "go.mod"
+      ],
       "description": "Official Go language server providing fast workspace diagnostics, references, and refactoring.",
       "install": {
         "label": "go install golang.org/x/tools/gopls@latest",
@@ -4060,6 +4353,10 @@
       ],
       "worksWith": [
         "lsp-editors"
+      ],
+      "repoSignals": [
+        "package.json",
+        "index.html"
       ],
       "description": "Standalone JSON, HTML, CSS, and ESLint language servers extracted from VS Code.",
       "install": {
@@ -4095,6 +4392,11 @@
       "worksWith": [
         "lsp-editors"
       ],
+      "repoSignals": [
+        ".github/workflows/",
+        "docker-compose.yml",
+        "docker-compose.yaml"
+      ],
       "description": "YAML validation and JSON Schema auto-completion for CI workflows, Kubernetes, and configs.",
       "install": {
         "label": "npm install -g yaml-language-server",
@@ -4129,6 +4431,9 @@
       "worksWith": [
         "lsp-editors"
       ],
+      "repoSignals": [
+        "*.sh"
+      ],
       "description": "Shell script diagnostics (with ShellCheck integration), hover docs, and symbol navigation.",
       "install": {
         "label": "npm install -g bash-language-server",
@@ -4162,6 +4467,11 @@
       "worksWith": [
         "lsp-editors"
       ],
+      "repoSignals": [
+        "CMakeLists.txt",
+        "compile_commands.json",
+        "Makefile"
+      ],
       "description": "Official LLVM C/C++/Objective-C language server with compile_commands.json support.",
       "installWin": {
         "label": "winget install LLVM.LLVM",
@@ -4194,6 +4504,11 @@
       ],
       "worksWith": [
         "lsp-editors"
+      ],
+      "repoSignals": [
+        "Cargo.toml",
+        "pyproject.toml",
+        "*.toml"
       ],
       "description": "TOML toolkit, formatter, and language server for Cargo.toml, pyproject.toml, and Codex configs.",
       "installMac": {
@@ -4236,6 +4551,9 @@
       "worksWith": [
         "lsp-editors"
       ],
+      "repoSignals": [
+        "tailwind.config.*"
+      ],
       "description": "Tailwind CSS class validation, hover previews, and linting language server.",
       "install": {
         "label": "npm install -g @tailwindcss/language-server",
@@ -4270,6 +4588,10 @@
       ],
       "worksWith": [
         "lsp-editors"
+      ],
+      "repoSignals": [
+        "Dockerfile",
+        "Dockerfile.*"
       ],
       "description": "Dockerfile language server with instruction hover docs, syntax diagnostics, and multi-stage build validation.",
       "install": {
@@ -4307,6 +4629,10 @@
       ],
       "worksWith": [
         "lsp-editors"
+      ],
+      "repoSignals": [
+        "*.tf",
+        ".terraform/"
       ],
       "description": "Official HashiCorp Terraform language server providing provider schema completion, validation, and references.",
       "installWin": {
@@ -4359,6 +4685,10 @@
       "worksWith": [
         "lsp-editors"
       ],
+      "repoSignals": [
+        ".luarc.json",
+        "*.lua"
+      ],
       "description": "Feature-rich Lua language server with LuaCATS type annotations, diagnostics, and Neovim plugin intelligence.",
       "installWin": {
         "label": "winget install LuaLS.lua-language-server",
@@ -4401,6 +4731,10 @@
       ],
       "worksWith": [
         "lsp-editors"
+      ],
+      "repoSignals": [
+        "build.zig",
+        "build.zig.zon"
       ],
       "description": "Official Zig language server delivering comptime-aware completions, inlay hints, and formatting.",
       "installWin": {
@@ -4446,6 +4780,9 @@
       "worksWith": [
         "lsp-editors"
       ],
+      "repoSignals": [
+        "svelte.config.*"
+      ],
       "description": "Official Svelte language server for Svelte 5 runes, TypeScript diagnostics, and component auto-imports.",
       "install": {
         "label": "npm install -g svelte-language-server",
@@ -4480,6 +4817,10 @@
       ],
       "worksWith": [
         "lsp-editors"
+      ],
+      "repoSignals": [
+        "nuxt.config.*",
+        "vite.config.*"
       ],
       "description": "Official Vue 3 / Volar language server powering template type checking, props inference, and diagnostics.",
       "install": {

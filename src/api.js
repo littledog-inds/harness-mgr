@@ -1305,6 +1305,9 @@ export async function runDoctor(opts = {}) {
  *   config?: import('./types.js').HmConfig,
  *   platform?: string,
  *   isWsl?: boolean,
+ *   cwd?: string,
+ *   repoFiles?: readonly string[],
+ *   hostProbes?: boolean,
  * }} [opts]
  * @returns {Promise<import('./types.js').ApiResult<{
  *   items: Array<Record<string, any>>,
@@ -1316,10 +1319,8 @@ export async function listDiscoverCatalog(opts = {}) {
   return withApiOperation(opts, async ({ signal, opts: o }) => {
     const [
       {
-        buildDiscoverCatalog,
-        applyDiscoverCategoryLimit,
-        normalizeSkillCategory,
-        filterDiscoverBySkillCategory,
+        buildDiscoverCatalog, applyDiscoverCategoryLimit, applyDiscoverLens,
+        detectWorkspaceRepoSignals, normalizeSkillCategory, filterDiscoverBySkillCategory,
       },
       { getActiveRegistry, loadBundledRegistry, DEFAULT_REGISTRY_URL },
       { loadConfigReadOnly },
@@ -1333,24 +1334,10 @@ export async function listDiscoverCatalog(opts = {}) {
     assertNotAborted(signal);
 
     const aliasMap = {
-      all: 'all',
-      new: 'new',
-      newest: 'new',
-      cli: 'cli',
-      tui: 'cli',
-      app: 'app',
-      apps: 'app',
-      desktop: 'app',
-      util: 'utility',
-      utils: 'utility',
-      utility: 'utility',
-      utilities: 'utility',
-      mcp: 'mcp',
-      mcps: 'mcp',
-      skill: 'skill',
-      skills: 'skill',
-      lsp: 'lsp',
-      lsps: 'lsp',
+      all: 'all', essential: 'essential', essentials: 'essential', 'for-you': 'for-you', foryou: 'for-you', recommended: 'for-you',
+      new: 'new', newest: 'new', cli: 'cli', tui: 'cli', app: 'app', apps: 'app', desktop: 'app',
+      util: 'utility', utils: 'utility', utility: 'utility', utilities: 'utility',
+      mcp: 'mcp', mcps: 'mcp', skill: 'skill', skills: 'skill', lsp: 'lsp', lsps: 'lsp',
     };
 
     const rawKind = typeof o.kind === 'string' && o.kind.trim() ? o.kind.trim().toLowerCase() : 'all';
@@ -1408,20 +1395,31 @@ export async function listDiscoverCatalog(opts = {}) {
         includeUnsupportedPlatforms: Boolean(o.includeUnsupportedPlatforms),
         ...(typeof o.platform === 'string' ? { platform: o.platform } : {}),
         ...(typeof o.isWsl === 'boolean' ? { isWsl: o.isWsl } : {}),
+        ...(typeof o.hostProbes === 'boolean' ? { hostProbes: o.hostProbes } : {}),
       }
     );
 
     // `includeInstalled` applies to every kind (MCPs, skills, utilities, LSPs too), before any limit.
-    const fullItems = o.includeInstalled === true ? builtItems : builtItems.filter((it) => !it.alreadyInstalled);
+    const isFeedLens = effectiveKind === 'essential' || effectiveKind === 'for-you';
+    const fullItems = o.includeInstalled === true || effectiveKind === 'essential' ? builtItems : builtItems.filter((it) => !it.alreadyInstalled);
 
-    let filtered =
-      effectiveKind === 'all'
-        ? fullItems
-        : effectiveKind === 'new'
-          ? fullItems.filter((it) => it.isNew).sort((a, b) => (b.addedAt || '').localeCompare(a.addedAt || ''))
-          : effectiveKind === 'cli'
-            ? fullItems.filter((it) => it.discoverKind === 'cli' || it.discoverKind === 'tui')
-            : fullItems.filter((it) => it.discoverKind === effectiveKind);
+    let filtered;
+    if (isFeedLens) {
+      const repoSnapshot = detectWorkspaceRepoSignals(typeof o.cwd === 'string' ? o.cwd : null, {
+        ...(Array.isArray(o.repoFiles) ? { repoFiles: o.repoFiles } : {}),
+        hostProbes: typeof o.hostProbes === 'boolean' ? o.hostProbes : typeof o.cwd === 'string' || Array.isArray(o.repoFiles),
+      });
+      filtered = applyDiscoverLens(fullItems, effectiveKind, { harnesses, desktopInfo, allItems: builtItems, repoSnapshot });
+    } else {
+      filtered =
+        effectiveKind === 'all'
+          ? fullItems
+          : effectiveKind === 'new'
+            ? fullItems.filter((it) => it.isNew).sort((a, b) => (b.addedAt || '').localeCompare(a.addedAt || ''))
+            : effectiveKind === 'cli'
+              ? fullItems.filter((it) => it.discoverKind === 'cli' || it.discoverKind === 'tui')
+              : fullItems.filter((it) => it.discoverKind === effectiveKind);
+    }
 
     if (skillCategory && skillCategory !== 'all') {
       filtered = filterDiscoverBySkillCategory(filtered, skillCategory);

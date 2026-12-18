@@ -18,6 +18,7 @@ import {
 import { HARNESS_CATALOG } from '../catalog.js';
 import {
   applyDiscoverCategoryLimit,
+  applyDiscoverLens,
   filterDiscoverBySubCategory,
   getSubCategoriesForKind,
   isEntrySupportedInEnvironment,
@@ -733,14 +734,15 @@ function rankDiscoverMatches(sorted, query) {
     else if (matchesWordStart(name, q) || matchesWordStart(description, q)) tiers[2].push(item);
     else {
       const fields = [...ids, name, description, item.discoverKind, item.vendor, item.category,
-        item.hmCore ? 'hm core' : '', item.subCategory, item.subCategoryLabel, item.skillCategory, item.skillCategoryLabel, item.defaultInstall?.label];
+        item.hmCore ? 'hm core' : '', item.tier, item.whyBadge, ...(item.whyShown || []), ...(item.pairsWith || []), ...(item.repoSignals || []),
+        item.subCategory, item.subCategoryLabel, item.skillCategory, item.skillCategoryLabel, item.defaultInstall?.label];
       if (fields.some(v => v && String(v).toLowerCase().includes(q))) tiers[3].push(item);
     }
   }
   return tiers.flat();
 }
 
-export function applyTabCategoryFilter(tabId, items, filterId) {
+export function applyTabCategoryFilter(tabId, items, filterId, state = null) {
   if (!filterId || filterId === 'all') return items;
   if (tabId === 'installed') {
     if (filterId === 'cli') return items.filter((it) => it.itemKind === 'cli' || it.itemKind === 'tui');
@@ -762,6 +764,14 @@ export function applyTabCategoryFilter(tabId, items, filterId) {
       );
     }
   } else if (tabId === 'discover') {
+    if (filterId === 'essential' || filterId === 'for-you') {
+      return applyDiscoverLens(items, filterId, {
+        harnesses: state?.harnesses,
+        desktopInfo: state?.desktopInfo,
+        allItems: Array.isArray(state?.discoverCatalog) ? state.discoverCatalog : items,
+        repoSnapshot: state?.repoSignals || null,
+      });
+    }
     if (filterId === 'hot') return items.filter((it) => (it.isNew || it.isTrending) && !it.archived);
     if (filterId === 'new') return items.filter((it) => it.isNew);
     if (filterId === 'cli') return items.filter((it) => it.discoverKind === 'cli' || it.discoverKind === 'tui');
@@ -906,7 +916,7 @@ function buildListForTab(state, tid) {
   }
 
   let items = getUnfilteredRawForTab(state, tid);
-  items = applyTabCategoryFilter(tid, items, catFilter);
+  items = applyTabCategoryFilter(tid, items, catFilter, state);
   if (tid === 'discover') {
     const activeSubCat = getActiveDiscoverSubCategory(state, catFilter);
     if (activeSubCat && activeSubCat !== 'all') {
@@ -916,7 +926,8 @@ function buildListForTab(state, tid) {
   if (q && tid !== 'discover') {
     items = items.filter((item) => matchesQuery(tid, item, q));
   }
-  const sorted = applyTabSort(tid, items, sortId);
+  const keepFeedOrder = tid === 'discover' && (catFilter === 'essential' || catFilter === 'for-you') && sortId === 'popular';
+  const sorted = keepFeedOrder ? items : applyTabSort(tid, items, sortId);
   // Apply Discover per-category cap AFTER filtering, search, and sorting so searches & `New` filter never miss items
   if (tid === 'discover') {
     const limit = state?.discoverLimit !== undefined ? state.discoverLimit : 10;
