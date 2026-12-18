@@ -5,11 +5,14 @@ import path from 'node:path';
 import test from 'node:test';
 import { getIconMode, isColorEnabled, setColorEnabled, setIconMode, statusBadge, stripAnsi, visibleLength } from '../src/ansi.js';
 import { STATUS_VOCAB } from '../src/status-vocab.js';
-import { resolveStatusBadgeKey } from '../src/tui/lists.js';
+import { setTruncateStyle, truncateVisible } from '../src/text.js';
+import { computeUpdateStatus } from '../src/versions.js';
+import { formatTableRow } from '../src/cli/layout.js';
+import { formatLatestDisplay, resolveStatusBadgeKey } from '../src/tui/lists.js';
 import { TUI_BREAKPOINTS } from '../src/tui/primitives.js';
 import { checkTuiStyle } from '../scripts/lib/tui-style.mjs';
 import {
-  aggregateSurfaceMetrics, checkFooterParity, compareUxMetrics, evaluateFrameInvariants,
+  ASCII_CUT, aggregateSurfaceMetrics, checkFooterParity, compareUxMetrics, evaluateFrameInvariants,
 } from '../scripts/lib/ux-invariants.mjs';
 import { buildBaselinePayload, DEFAULT_BASELINE_PATH, PR_VIEWPORTS, runUxCheck } from '../scripts/ux-check.mjs';
 import { UX_SURFACES } from '../scripts/lib/ux-surfaces.mjs';
@@ -48,8 +51,10 @@ test('#1215 §4: every inventory badge follows STATUS_VOCAB, including fallback 
   for (const itemKind of ['skill', 'utility', 'mcp', 'lsp']) {
     assert.equal(resolveStatusBadgeKey({ itemKind, updateStatus: 'managed' }), 'installed', section(4) + itemKind);
   }
+  assert.deepEqual(checkTuiStyle(panel, 'statusBadge(`installed`); statusBadge(`${key}`);'), []);
   assert.deepEqual(checkTuiStyle(panel, fs.readFileSync(new URL('../' + panel, import.meta.url), 'utf8')), []);
   for (const source of [
+    'statusBadge(`made-up`)', 'statusBadge(`bad\\x2dkey`)',
     "const stCol = theme.ok('looks fine');", "const stCol = padCol('custom', width);",
     "kvRow('Status', theme.muted('maybe'), width)", "statusBadge('whatever')",
   ]) {
@@ -137,6 +142,7 @@ test('#1215 §5: ratchet geometry.truncations per surface and viewport, includin
   for (const { id } of UX_SURFACES) {
     const entry = checked.surfaces[id];
     for (const bucket of [entry, ...PR_VIEWPORTS.map((v) => entry.byViewport[v])]) {
+      assert.ok(Number.isInteger(bucket.asciiTruncations) && bucket.asciiTruncations >= 0, section(5) + id);
       assert.ok(Number.isInteger(bucket.truncations) && bucket.truncations >= 0, section(5) + id);
     }
   }
@@ -181,4 +187,49 @@ test('#1215: ux:check rejects asymmetric captures and protects the baseline from
   asciiFooter = '[q] quit  |  BAD_CONFIG: retry';
   await assert.rejects(runUxCheck({ ...opts, initBaseline: true }), /§9 Notices/);
   assert.equal(fs.readFileSync(baselinePath, 'utf8'), before);
+});
+
+test('#1215 §4: absent feeds and unprobed workspace LSPs do not imply app ownership or a verified install', () => {
+  const cli = { installed: true, itemKind: 'cli', latestSource: { type: 'none' }, updateAction: { label: 'Manual update required' } };
+  const manual = { ...cli, updateStatus: computeUpdateStatus(cli) };
+  assert.equal(manual.updateStatus, 'managed');
+  assert.equal(resolveStatusBadgeKey(manual), 'installed');
+  assert.equal(formatLatestDisplay(manual), '—');
+  for (const source of [{ managedByApp: 'Editor' }, { packageManager: 'app-bundle' }, { packageManager: 'ide-extension' }]) {
+    const bundled = { ...manual, ...source };
+    assert.equal(resolveStatusBadgeKey(bundled), 'managed');
+    assert.equal(formatLatestDisplay(bundled), 'via app');
+  }
+  for (const lsp of [{ workspaceRelative: true }, { status: 'workspace-relative' }]) {
+    const item = { itemKind: 'lsp', lsp: { ...lsp, path: null }, updateStatus: 'managed' };
+    assert.equal(resolveStatusBadgeKey(item), 'workspace');
+    assert.equal(resolveStatusBadgeKey({ ...item, updateStatus: 'needs-repair' }), 'needs-repair');
+  }
+});
+
+test('#1215 §5: narrow CLI cells drop the icon before cutting the status', () => {
+  for (const key of ['up-to-date', 'managed', 'unknown']) {
+    const cell = statusBadge(key, true, 8);
+    assert.equal(stripAnsi(formatTableRow([cell], [8], 0)).trim(), STATUS_VOCAB[key].compact);
+  }
+});
+
+test('#1215 §5: ASCII-only truncation regressions fail even below the Unicode ceiling', (t) => {
+  t.after(() => setTruncateStyle({ isAsciiIcons: () => getIconMode() === 'ascii', isColorEnabled }));
+  setTruncateStyle({ isAsciiIcons: () => true, isColorEnabled: () => false, asciiEllipsis: ASCII_CUT });
+  const render = (width) => {
+    const text = '1.2.3  file.js  ' + truncateVisible('long name', width) + '\n[q] quit';
+    const inv = evaluateFrameInvariants(text, { ascii: true });
+    return aggregateSurfaceMetrics([
+      { surfaceId: 'demo', viewport: '60x18', metrics: inv.metrics },
+      { surfaceId: 'demo', viewport: '60x18', metrics: { truncations: 4 } },
+    ]);
+  };
+  const before = buildBaselinePayload(render(12));
+  assert.equal(before.surfaces.demo.asciiTruncations, 0);
+  const after = render(5);
+  assert.equal(after.surfaces.demo.asciiTruncations, 1);
+  const result = compareUxMetrics(before, after);
+  assert.equal(result.ok, false);
+  assert.ok(result.regressions.some((r) => r.metric === 'asciiTruncations' && r.viewport === '60x18' && r.message.includes(section(5))));
 });

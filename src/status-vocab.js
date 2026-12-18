@@ -19,6 +19,7 @@ export const STATUS_VOCAB = Object.freeze({
   'not-in-path': entry('off PATH', 'off PATH', 'not on PATH', 'pathOff', 'warn'),
   pinned: entry('pinned', 'pinned', 'version pinned', 'ahead', 'accent2'),
   'shim-only': entry('shim only', 'shim', 'only a launcher was found', 'shim', 'muted'),
+  workspace: entry('workspace-relative', 'workspace', 'the executable depends on the active workspace', 'auto', 'info'),
   running: entry('running', 'running', 'app is running', 'run', 'ok'),
   configured: entry('configured', 'set up', 'configuration found', 'ok', 'ok'),
   unconfigured: entry('not configured', 'no config', 'no configuration found', 'avail', 'muted'),
@@ -41,9 +42,12 @@ export function discoverStatusKey(item) {
 
 export function resolveStatusBadgeKey(item) {
   const status = item?.updateStatus;
+  if (status === 'managed' && item?.itemKind === 'lsp' &&
+      (item.lsp?.workspaceRelative || item.lsp?.status === 'workspace-relative')) return 'workspace';
   if (item?.itemKind === 'skill' && ['override', 'unverified'].includes(item.duplicateStatus)) return item.duplicateStatus;
   if (item?.itemKind === 'app') return item.runtime?.running ? 'running' : 'installed';
   if (item?.itemKind === 'cli' && !item.updateAction?.cmd && (item.packageManager === 'app-bundle' ||
+      (status === 'managed' && (item.managedByApp || item.packageManager === 'ide-extension')) ||
       /^(?:app bundle|desktop app)/.test(item.source || '')) && ['managed', 'outdated'].includes(status)) return 'app-managed';
   if (status === 'outdated' && !item.updateAction?.cmd) return 'outdated-manual';
   return status === 'managed' ? 'installed' : status;

@@ -18,10 +18,10 @@ export function setAsciiTextMode(enabled) {
 
 // `ansi.js` supplies the icon and color preferences that decide how a truncated string ends.
 // Without it there is no color preference, so a reset follows only text that carries a style.
-/** @type {{ isAsciiIcons: () => boolean, isColorEnabled: (() => boolean) | null }} */
+/** @type {{ isAsciiIcons: () => boolean, asciiEllipsis?: string, isColorEnabled: (() => boolean) | null }} */
 let truncateStyle = { isAsciiIcons: () => false, isColorEnabled: null };
 
-/** @param {{ isAsciiIcons: () => boolean, isColorEnabled: () => boolean }} style */
+/** @param {{ isAsciiIcons: () => boolean, asciiEllipsis?: string, isColorEnabled: () => boolean }} style */
 export function setTruncateStyle(style) {
   truncateStyle = style;
 }
@@ -644,7 +644,7 @@ export function truncateVisible(str, maxWidth) {
   const ansiRe = /\x1b(?:\[[0-9;]*m|\]8;[^\x07\x1b]*(?:\x07|\x1b\\))/g;
   const plain = stripAnsi(raw);
   // `--ascii` folds to a 3-cell `...` (#331); the ASCII icon preference keeps a 1-cell `.` so TUI layouts hold (#262)
-  const ellipsis = asciiTextMode && !asciiFrame ? (maxWidth >= 4 ? '...' : '.') : truncateStyle.isAsciiIcons() ? '.' : '…';
+  const ellipsis = asciiTextMode && !asciiFrame ? (maxWidth >= 4 ? '...' : '.') : truncateStyle.isAsciiIcons() ? (truncateStyle.asciiEllipsis ?? '.') : '…';
   const limit = Math.max(0, maxWidth - ellipsis.length);
   // Standalone (no color preference): reset only when the kept text carries a style code.
   const suffix = (kept) =>

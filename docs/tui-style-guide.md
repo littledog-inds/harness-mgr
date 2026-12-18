@@ -49,6 +49,7 @@ Add new states to [`STATUS_VOCAB`](../src/status-vocab.js) with a plain explanat
 | `shim-only` | shim only | shim |
 | `not-installed` | available | available |
 | `partial` | partial pack installed | partial |
+| `workspace` | workspace-relative | workspace |
 | `running` | running | running |
 | `not-in-path` | off PATH | off PATH |
 | `configured` | configured | set up |
@@ -59,7 +60,7 @@ Add new states to [`STATUS_VOCAB`](../src/status-vocab.js) with a plain explanat
 | `unverified` | unverified (large file) | unchecked |
 | `unknown` | unknown | unknown |
 
-Reserve `via app` for app-managed items. Use `Skill`, `Updates` and `Issues` on filters.
+Reserve `via app` for app-managed items. A missing version feed alone does not prove app ownership. Use `Skill`, `Updates` and `Issues` on filters.
 Keep familiar type labels such as `CLI`, `MCP` and `LSP`. Do not use `unk`, `inst`, `Skl`, `Upd` or `Iss` as labels.
 
 ## 5. Tables, Columns & Truncation
@@ -112,4 +113,4 @@ Use a static frame with `reducedMotion`. Keep plain output usable with `TERM=dum
 2. Test hit regions, keyboard actions and focus restoration after resize.
 3. Run `npm run lint` and `npm run ux:check` for the 60x18 and 110x32 captures in both modes.
 4. Check 140x40 with `npm run ux:gallery -- --out ../hm-gallery --viewports 140x40 --no-png`. Review the [capture instructions](./ux-review.md).
-5. Run `npm run ux:check -- --update-baseline` after improvements. Review the diff in `scripts/lib/ux-budget-baseline.json`. Never raise a ceiling. The check tracks the maximum `geometry.truncations` count per surface and viewport.
+5. Run `npm run ux:check -- --update-baseline` after improvements. Review the diff in `scripts/lib/ux-budget-baseline.json`. Never raise a ceiling. The check tracks maximum `geometry.truncations` counts per surface and viewport. It stores ASCII counts separately in `asciiTruncations`.

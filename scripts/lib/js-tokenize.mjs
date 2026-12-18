@@ -159,7 +159,7 @@ export function tokenizeJs(src, { keepComments = false, onTemplateText } = {}) {
     while (i < len && !isLineBreak(src[i])) i++;
   }
 
-  function scanTemplateChunk(startLine) {
+  function scanTemplateChunk(startLine, first = false) {
     let chunkLine = startLine;
     let text = '';
     while (i < len) {
@@ -185,7 +185,7 @@ export function tokenizeJs(src, { keepComments = false, onTemplateText } = {}) {
       else if (onTemplateText) text += ch;
       if (ch === '`') {
         i++;
-        push({ type: 'template', value: '`', line: chunkLine });
+        push({ type: 'template', value: '`', line: chunkLine, ...(first && onTemplateText ? { body: text } : {}) });
         return chunkLine;
       }
       if (ch === '$' && src[i + 1] === '{') {
@@ -264,7 +264,7 @@ export function tokenizeJs(src, { keepComments = false, onTemplateText } = {}) {
     if (ch === '`') {
       const startLine = line;
       i++;
-      line = scanTemplateChunk(startLine);
+      line = scanTemplateChunk(startLine, true);
       continue;
     }
 

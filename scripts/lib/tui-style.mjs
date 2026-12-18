@@ -23,8 +23,8 @@ export function checkTuiStyle(relativePath, source) {
     if (token.type !== 'ident') continue;
     const at = (offset) => tokens[i + offset]?.value;
     const badgeKey = tokens[i + 2];
-    const unknownKey = token.value === 'statusBadge' && at(1) === '(' && badgeKey?.type === 'string' &&
-      !Object.hasOwn(STATUS_VOCAB, badgeKey.value);
+    const literal = badgeKey?.type === 'string' ? badgeKey.value : badgeKey?.type === 'template' ? badgeKey.body : undefined;
+    const unknownKey = token.value === 'statusBadge' && at(1) === '(' && literal !== undefined && !Object.hasOwn(STATUS_VOCAB, literal);
     // Inventory columns and inspector status rows must use the same formatter.
     // WSL's pathStatus reports PATH diagnostics, not an inventory state.
     const column = token.value === 'stCol' && at(1) === '=';

@@ -8,6 +8,9 @@ import { analyzeScreenGeometry } from '../../src/remote/geometry.js';
 import { visibleLength } from '../../src/text.js';
 import { redactSmokeText } from './smoke-remote-core.mjs';
 
+// One cell, distinct from literal periods in versions, paths and sentences.
+export const ASCII_CUT = '\u2024';
+
 export const UX_BUDGETS = Object.freeze({
   maxMainFooterItems: 5,
   maxModalFooterItems: 6,
@@ -488,7 +491,7 @@ export function checkFocusScrollRestoration(before, after, opts = {}) {
  * @param {{ cols?: number, rows?: number }} [dims]
  */
 export function checkClippingAndGeometry(plainText, dims = {}) {
-  const geometry = analyzeScreenGeometry(stripPlain(plainText), dims);
+  const geometry = analyzeScreenGeometry(stripPlain(plainText).replaceAll(ASCII_CUT, '…'), dims);
   const violations = [];
   if (geometry.incomplete) {
     violations.push({ ruleId: 'clipping-and-geometry', message: 'Geometry audit incomplete (oversized or truncated frame)' });
@@ -690,6 +693,7 @@ export function checkFooterParity(frames) {
  * @param {{
  *   surface?: { id?: string, kind?: string, modalId?: string | null, expectedKeypressesToFix?: number | null },
  *   viewport?: { cols?: number, rows?: number },
+ *   ascii?: boolean,
  *   noColor?: boolean,
  *   colorLeak?: boolean,
  *   identityTokens?: string[],
@@ -791,6 +795,7 @@ export function evaluateFrameInvariants(plainText, ctx = {}) {
     duplicateChrome: dupes.length,
     duplicateNotices: dupNotices.length,
     truncations: clip.geometry.truncations.length,
+    ascii: Boolean(ctx.ascii),
     clipping: clip.clippingCount,
     redactionLeaks: redact.leakCount,
     violationCount: violations.length,
@@ -816,6 +821,7 @@ function initMetricBucket() {
     duplicateChrome: 0,
     duplicateNotices: 0,
     truncations: 0,
+    asciiTruncations: 0,
     clipping: 0,
     redactionLeaks: 0,
     violationCount: 0,
@@ -834,7 +840,8 @@ function accumulateMetricBucket(acc, m) {
   acc.unreachableDigits = Math.max(acc.unreachableDigits, Number(m.unreachableDigits) || 0);
   acc.duplicateChrome = Math.max(acc.duplicateChrome, Number(m.duplicateChrome) || 0);
   acc.duplicateNotices = Math.max(acc.duplicateNotices, Number(m.duplicateNotices) || 0);
-  acc.truncations = Math.max(acc.truncations, Number(m.truncations) || 0);
+  const cuts = m.ascii ? 'asciiTruncations' : 'truncations';
+  acc[cuts] = Math.max(acc[cuts], Number(m.truncations) || 0);
   acc.clipping = Math.max(acc.clipping, Number(m.clipping) || 0);
   acc.redactionLeaks = Math.max(acc.redactionLeaks, Number(m.redactionLeaks) || 0);
   acc.violationCount += Number(m.violationCount) || 0;
@@ -923,7 +930,7 @@ export function aggregateSurfaceMetrics(frameResults) {
 const METRIC_SECTIONS = {
   footerItems: '§7', primaryActionRows: '§8', keypressesToFix: '§1', deadEnds: '§1', unreachableDigits: '§8',
   duplicateChrome: '§6', duplicateNotices: '§9', truncations: '§5 Tables, Columns & Truncation',
-  clipping: '§5', redactionLeaks: '§10', violationCount: '§12',
+  asciiTruncations: '§5 Tables, Columns & Truncation', clipping: '§5', redactionLeaks: '§10', violationCount: '§12',
 };
 const RATCHET_METRICS = Object.keys(METRIC_SECTIONS);
 
@@ -1024,7 +1031,7 @@ export function formatUxDeltaMarkdown(prevMetrics, nextMetrics) {
   const allIds = [...new Set([...Object.keys(prevSurfaces), ...Object.keys(nextSurfaces)])].sort();
   const prevLabel = prevMetrics?.version || 'previous';
   const nextLabel = nextMetrics?.version || 'current';
-  const tracked = ['footerItems', 'primaryActionRows', 'keypressesToFix', 'deadEnds', 'unreachableDigits', 'duplicateChrome', 'truncations', 'clipping', 'redactionLeaks'];
+  const tracked = ['footerItems', 'primaryActionRows', 'keypressesToFix', 'deadEnds', 'unreachableDigits', 'duplicateChrome', 'truncations', 'asciiTruncations', 'clipping', 'redactionLeaks'];
 
   const rows = [];
   let improvedCount = 0;
