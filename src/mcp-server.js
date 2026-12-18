@@ -2071,6 +2071,7 @@ export function createMcpServer(options = {}) {
         releaseIds();
       }
     }
+    const batch = protocol.startBatch();
     // Register every request id at admission so a cancellation that arrives while an earlier
     // entry runs still finds the entries that wait behind it.
     /** @type {Array<{ id: string | number, state: { cancelled: boolean } } | null>} */
@@ -2129,7 +2130,7 @@ export function createMcpServer(options = {}) {
           responses.push(makeError(slot.id, JSON_RPC_ERRORS.REQUEST_CANCELLED, 'Request cancelled by client before it started'));
           continue;
         }
-        const res = await handleSingleMessage(message[i], callOpts);
+        const res = await handleSingleMessage(message[i], callOpts, batch);
         if (res !== null) responses.push(res);
       }
     } finally {
@@ -2146,8 +2147,9 @@ export function createMcpServer(options = {}) {
    * @param {unknown} message
    * @param {{ signal?: AbortSignal | null }} [callOpts]
    * @returns {Promise<Record<string, any> | null>}
+   * @param {{ version: string }} [batch]
    */
-  async function handleSingleMessage(message, callOpts = {}) {
+  async function handleSingleMessage(message, callOpts = {}, batch) {
     if (!isPlainObject(message)) {
       return makeError(null, JSON_RPC_ERRORS.INVALID_REQUEST, 'Invalid Request: JSON-RPC message must be an object');
     }
@@ -2197,7 +2199,7 @@ export function createMcpServer(options = {}) {
       return null;
     }
 
-    const request = protocol.request(message);
+    const request = protocol.request(message, batch);
     const response = request.handshake();
     if (response) {
       if (method === 'initialize' && response.result) debugLog('mcp:initialize', { protocolVersion: response.result.protocolVersion });
@@ -2345,6 +2347,27 @@ const isValidNotification = (msg) =>
   !Object.prototype.hasOwnProperty.call(msg, 'id');
 
 /**
+ * A flowing duplex can deliver the complete frame synchronously, before
+ * write() returns. Release the ID before an in-process client's data listener
+ * sends the next request. Other streams use normal write completion.
+ * @param {any} output
+ * @param {string} frame
+ * @param {() => void} [release]
+ */
+function trackDelivery(output, frame, release) {
+  if (!release || !output.readableFlowing || !output.listenerCount?.('data')) return release;
+  const done = () => {
+    output.off('data', delivered);
+    release?.();
+    release = undefined;
+  };
+  /** @param {Buffer | string} chunk */
+  const delivered = chunk => { if (chunk.toString() === frame) done(); };
+  output.prependOnceListener('data', delivered);
+  return done;
+}
+
+/**
  * Run the local stdio JSON-RPC 2.0 / MCP server on the provided streams.
  * Guarantees protocol JSON-RPC frames ONLY on `output`; diagnostics go to `stderr`.
  *
@@ -2463,6 +2486,7 @@ export function runStdioMcpServer(options = {}) {
           end(true);
         };
         settleActiveWrite = forceEnd;
+        maybeFinish();
         output.on?.('close', onGone);
         output.on?.('error', onGone);
         try {
@@ -2493,7 +2517,11 @@ export function runStdioMcpServer(options = {}) {
       queuedWrites++;
       writeChain = writeChain
         .then(() => incoming.beforeReply())
-        .then(() => (outputBroken || closed ? undefined : writeFrame(frame)))
+        .then(() => {
+          if (outputBroken || closed) return;
+          release = trackDelivery(output, frame, release);
+          return writeFrame(frame);
+        })
         .then(() => {
           release?.();
           queuedWrites--;
@@ -2570,7 +2598,7 @@ export function runStdioMcpServer(options = {}) {
       const drained = inbox.length === 0 && held === null;
       if (inputEnded && drained && queuedWrites === 0) {
         finish();
-      } else if (queuedWrites > 0 && (inputEnded || inputEof || inputPaused)) {
+      } else if (settleActiveWrite && (inputEnded || inputEof || inputPaused)) {
         // No handler runs and no input can advance: only a write can make progress (queued
         // requests may wait behind it). Every completed write re-arms this timer. A paused stdin
         // hides EOF, so a write stalled behind backpressure is bounded too, with a longer period.

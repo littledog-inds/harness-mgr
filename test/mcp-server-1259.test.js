@@ -193,6 +193,58 @@ test('#1259: real handler projections conform to every outputSchema after redact
   }
 });
 
+test('#1259: concurrent initialization cannot change an admitted batch', async () => {
+  const { handleMessage: handle } = createMcpServer();
+  const init = (protocolVersion, id) => rpc('initialize', { protocolVersion }, id);
+  await handle(init('2025-03-26', 0));
+  const batch = handle([rpc('ping'), rpc('tools/list', {}, 2),
+    rpc('tools/call', { name: 'hm_status', arguments: [] }, 3)]);
+  await handle(init('2025-11-25', 4));
+  const [, list, bad] = await batch;
+  assert.equal(list.result.tools.some(tool => tool.outputSchema), false);
+  assert.equal(bad.error.code, -32602);
+  assert.ok((await handle(rpc('tools/list'))).result.tools.some(tool => tool.outputSchema));
+});
+
+test('#1259: an in-process client can reuse an ID from the response callback', async () => {
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const ping = JSON.stringify(rpc('ping')) + '\n';
+  const frames = [];
+  output.on('data', chunk => {
+    frames.push(JSON.parse(chunk.toString()));
+    if (frames.length === 1) input.end(ping);
+  });
+  const done = runStdioMcpServer({ input, output, guardConsole: false });
+  input.write(ping);
+  await done;
+  assert.deepEqual(frames.map(frame => frame.result), [{}, {}]);
+});
+
+test('#1259: the paused input drain does not consume the output deadline', async t => {
+  const moduleUrl = JSON.stringify(new URL('../src/mcp-server.js', import.meta.url).href);
+  const script = `
+    import { runStdioMcpServer } from ${moduleUrl};
+    await runStdioMcpServer({ maxQueuedResponses: 1, shutdownWriteGraceMs: 5 });
+  `;
+  const child = spawn(process.execPath, ['--input-type=module', '-e', script], {
+    shell: false, windowsHide: true, timeout: 8000,
+  });
+  t.after(() => { if (child.exitCode === null && !child.killed) child.kill(); });
+  let text = '';
+  child.stdout.setEncoding('utf8').on('data', chunk => {
+    text += chunk;
+    if (text.split('\n').length === 5) child.stdin.end();
+  });
+  const closed = new Promise((resolve, reject) => {
+    child.once('error', reject);
+    child.once('close', resolve);
+  });
+  child.stdin.write([1, 2, 3, 4].map(id => JSON.stringify(rpc('ping', {}, id)) + '\n').join(''));
+  assert.equal(await closed, 0);
+  assert.deepEqual(text.trim().split('\n').map(line => JSON.parse(line).id), [1, 2, 3, 4]);
+});
+
 test('#1259: overlapping batches cannot claim an active or queued request ID', async () => {
   let calls = 0;
   const { handleMessage: handle } = createMcpServer({ toolHandlers: {

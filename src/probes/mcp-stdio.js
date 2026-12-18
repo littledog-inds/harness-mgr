@@ -381,6 +381,7 @@ function handleStdioRpcMessage(msg, state, io) {
       return;
     }
     if (res.resultType !== 'complete' || !isPlainObject(res.capabilities) ||
+        (Object.hasOwn(res.capabilities, 'tools') && !isPlainObject(res.capabilities.tools)) ||
         !Number.isFinite(res.ttlMs) || res.ttlMs < 0 || !['private', 'public'].includes(res.cacheScope)) {
       io.finish({ status: 'error', severity: 'error', error: 'Invalid server/discover response' });
       return;

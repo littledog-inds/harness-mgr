@@ -52,7 +52,8 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
       if (mode !== legacy[0]) send({ error: { code: -32601, message: 'Unknown method' } });
       return;
     }
-    reply = () => send({ result: { supportedVersions: [modern], capabilities: mode === 'empty' ? {} : { tools: {} }, resultType: 'complete',
+   const tools = mode.startsWith('bad-tools:') ? JSON.parse(mode.slice(10)) : {};
+   reply = () => send({ result: { supportedVersions: [modern], capabilities: mode === 'empty' ? {} : { tools }, resultType: 'complete',
       cacheScope: 'private', ttlMs: 0, _meta: { 'io.modelcontextprotocol/serverInfo': info } } });
     phase = mode.startsWith('slow') ? 'initialize' : 'tools/list';
     if (!mode.startsWith('slow')) reply();
@@ -106,6 +107,14 @@ test('#1259: slow discovery can finish after initialize fails and a server witho
     assert.equal(result.status, 'ok', result.error);
     assert.equal(result.protocolVersion, '2026-07-28');
     assert.equal(result.toolCount, mode === 'empty' ? 0 : 2);
+  }
+});
+
+test('#1259: reject malformed advertised tools capabilities during discovery', async () => {
+  for (const value of ['null', 'false', '[]']) {
+    const result = await probe(['--input-type=commonjs', '-e', fixture, 'bad-tools:' + value]);
+    assert.equal(result.status, 'error', value);
+    assert.match(result.error, /Invalid server\/discover response/);
   }
 });
 

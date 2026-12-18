@@ -111,10 +111,14 @@ export function createProtocol({ appVersion, homeDir, allowWrite, session }) {
         !usesMetadata(entry) && (entry?.method !== 'initialize' || negotiate(entry.params) <= '2025-03-26')
       );
     },
-    /** @param {Record<string, any>} message */
-    request({ method, params, id }) {
+    startBatch: () => ({ version: legacyVersion }),
+    /**
+     * @param {Record<string, any>} message
+     * @param {{ version: string }} [batch]
+     */
+    request({ method, params, id }, batch) {
       const modern = usesMetadata({ method, params });
-      const version = modern ? MODERN_VERSION : legacyVersion;
+      const version = modern ? MODERN_VERSION : batch?.version ?? legacyVersion;
       /** @param {Record<string, any>} payload */
       const result = (payload) => ({
         jsonrpc: '2.0', id,
@@ -132,6 +136,7 @@ export function createProtocol({ appVersion, homeDir, allowWrite, session }) {
         if (!modern) {
           if (method !== 'initialize') return null;
           legacyVersion = negotiate(params);
+          if (batch) batch.version = legacyVersion;
           return result({ protocolVersion: legacyVersion, capabilities: { tools: { listChanged: false } }, serverInfo, instructions });
         }
         const meta = params?._meta;
