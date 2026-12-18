@@ -148,7 +148,7 @@ export async function runInstallerStep(act, opts = {}) {
   const enforceWslGuard = process.env.HM_WSL_BRIDGED === '1' || Boolean(opts.enforceWslPackageGuard);
   if (typeof opts.runCommand === 'function') {
     if (enforceWslGuard) {
-      const { enforceBridgedWslInstallGuard } = await import('../../wsl-bridge.js');
+      const { enforceBridgedWslInstallGuard } = await import('../../cli/wsl-bridge.js');
       const guardRes = await enforceBridgedWslInstallGuard(
         { cmd: act.cmd, args, label: act.label, cwd: act.cwd },
         opts.onLine || (() => {}),
@@ -172,7 +172,7 @@ export async function runInstallerStep(act, opts = {}) {
     return { ok: false, error: resolvedCmd.error || `Installer "${act.cmd}" not found on PATH` };
   }
   if (enforceWslGuard) {
-    const { enforceBridgedWslInstallGuard } = await import('../../wsl-bridge.js');
+    const { enforceBridgedWslInstallGuard } = await import('../../cli/wsl-bridge.js');
     const guardRes = await enforceBridgedWslInstallGuard(
       { cmd: resolvedCmd.path, args, label: act.label, cwd: resolvedCmd.cwd || act.cwd },
       opts.onLine || (() => {}),

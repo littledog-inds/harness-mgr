@@ -492,7 +492,7 @@ export async function dispatchCommand(ctx, cmd, { dumbTerminal, willLaunchTui, s
 
   // WSL-bridged commands run natively inside the target WSL distro without touching host state (#638).
   if (flags.has('--wsl') && WSL_BRIDGED_COMMANDS.has(spec.name)) {
-    const { runWslBridgeCommand } = await import('../wsl-bridge.js');
+    const { runWslBridgeCommand } = await import('./wsl-bridge.js');
     await runWslBridgeCommand(spec.name, ctx);
     return;
   }

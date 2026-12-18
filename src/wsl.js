@@ -6,7 +6,7 @@ import { getActiveRegistry } from './registry.js';
 import { compareSemver } from './versions.js';
 import { parseWslCache } from './wsl-cache.js';
 import { buildWslUpdate, classifyWslInstall } from './wsl-update.js';
-import { WSL_MOUNT_GUARD_FUNCS, WSL_PROBE_EXEC_GUARD_FUNCS } from './wsl-mount-guard.js';
+import { WSL_INVENTORY_PATH_SETUP, WSL_MOUNT_GUARD_FUNCS, WSL_PROBE_EXEC_GUARD_FUNCS } from './wsl-mount-guard.js';
 import { getLocalCacheWipeGeneration, isOfflineMode } from './net.js';
 import { IS_WIN, getCacheDir } from './platform.js';
 import { resolveWslExePath as resolveTrustedWslExe } from './probe-security.js';
@@ -397,25 +397,7 @@ export function buildWslProbeScript(opts = {}) {
     '  nvm_latest=$(ls -1d "$HOME/.nvm/versions/node"/*/bin 2>/dev/null | sort -V | tail -n 1 || true)',
     '  if [ -n "$nvm_latest" ]; then extra_paths="$nvm_latest:$extra_paths"; fi',
     'fi',
-    'filter_native_dirs() {',
-    '  local d out=""; local -a arr; IFS=: read -ra arr <<< "$1"',
-    '  for d in "${arr[@]}"; do',
-    '    case "$d" in /*) ;; *) continue ;; esac',
-    '    is_windows_backed_path "$d" && continue',
-    '    case ":$out:" in *":$d:"*) continue ;; esac',
-    '    out="${out:+${out}:}${d}"',
-    '  done; printf "%s" "$out"',
-    '}',
-    'orig_path=$(filter_native_dirs "$orig_path")',
-    'extra_paths=$(filter_native_dirs "$extra_paths")',
-    'find_native_bin() {',
-    '  local name="$1" dirs="$2" d cand; local -a arr; IFS=: read -ra arr <<< "$dirs"',
-    '  for d in "${arr[@]}"; do',
-    '    [ -n "$d" ] || continue',
-    '    cand="${d%/}/$name"',
-    '    if [ -f "$cand" ] && [ -x "$cand" ] && ! is_windows_backed_path "$cand"; then printf "%s" "$cand"; return 0; fi',
-    '  done; return 1',
-    '}',
+    WSL_INVENTORY_PATH_SETUP,
     'has_prefix_npm() {',
     '  case "$1" in */lib/node_modules/*) ;; *) return 1 ;; esac',
     '  local bin="${1%%/lib/node_modules/*}/bin" exe target',

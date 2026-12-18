@@ -1272,7 +1272,10 @@ test('#148: src/cli/* has zero circular imports and shared.js stays free of heav
     'update-plan.js',
     'workspace.js',
     'wsl-args.js',
+    'wsl-bridge.js',
     'wsl-packages.js',
+    'wsl-policy.js',
+    'wsl-target.js',
   ]);
 
   const edges = new Map();

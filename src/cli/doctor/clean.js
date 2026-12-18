@@ -297,6 +297,6 @@ async function runCleanCommand(ctx, deps = null) {
 }
 
 export async function cmdClean(ctx, deps = null) {
-  if (ctx?.flags?.has('--wsl')) return (await import('../../wsl-bridge.js')).runWslBridgeCommand('clean', ctx, deps);
+  if (ctx?.flags?.has('--wsl')) return (await import('../wsl-bridge.js')).runWslBridgeCommand('clean', ctx, deps);
   return withCliActivity(ctx, { action: 'clean' }, () => runCleanCommand(ctx, deps));
 }

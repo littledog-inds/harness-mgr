@@ -106,7 +106,7 @@ export async function installDiscoverHarness(harness, onLine, opts = {}) {
     return { ok: false, skipped: true };
   }
   if (process.env.HM_WSL_BRIDGED === '1' || opts.enforceWslPackageGuard) {
-    const { enforceBridgedWslInstallGuard } = await import('../wsl-bridge.js');
+    const { enforceBridgedWslInstallGuard } = await import('../cli/wsl-bridge.js');
     const guardRes = await enforceBridgedWslInstallGuard(inst, onLine, opts);
     if (guardRes) return guardRes;
   }

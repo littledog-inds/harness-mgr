@@ -2,10 +2,7 @@ import { HM_WINGET_UPGRADE_HINT } from '../app-version.js';
 import { brokenWarnings } from '../knowledge-consumers.js';
 import { asciiVerbatim, asciiVerbatimData, c, cErr, padRight, visibleLength } from '../ansi.js';
 import {
-  resolveCliColumns,
-  dividerLine,
-  allocateColumnWidths,
-  formatTableRow,
+  resolveCliColumns, dividerLine, allocateColumnWidths, formatTableRow,
   truncateCell,
   wrapSegments,
   wrapIndentedText,

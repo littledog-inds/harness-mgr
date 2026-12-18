@@ -5,9 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { parseCliArgs, createCliContext, findCommandSpec, CliError } from '../src/cli/shared.js';
-import { analyzeStartup, dispatchCommand } from '../src/cli/dispatch.js';
-import { resolveUpdateRoute, validateInvocation, isUsageErrorInvocation } from '../src/cli/safety.js';
+import { parseCliArgs, createCliContext, findCommandSpec, CliError } from '../../src/cli/shared.js';
+import { analyzeStartup, dispatchCommand } from '../../src/cli/dispatch.js';
+import { resolveUpdateRoute, validateInvocation, isUsageErrorInvocation } from '../../src/cli/safety.js';
 import {
   WSL_ISOLATION_ENV_VARS,
   WSL_ISOLATION_UNSET_ARGS,
@@ -37,23 +37,23 @@ import {
   recordWslGuestActivity,
   runWslBridgeCommand,
   runWslPreMutationBackup,
-} from '../src/wsl-bridge.js';
+} from '../../src/cli/wsl-bridge.js';
 import {
   inferWslInstallOwner,
   resolveWslCatalogTarget,
   resolveWslForceReinstallCommand,
   runWslInstallCommand,
   runWslUpdateCommand,
-} from '../src/cli/wsl-packages.js';
-import { cmdInstall, cmdUpdate } from '../src/cli/packages.js';
-import { cmdDoctor, cmdClean } from '../src/cli/doctor.js';
-import { cmdBackup } from '../src/cli/backup.js';
-import { cmdMcp, cmdHooks, cmdRules, cmdSkills } from '../src/cli/ecosystem.js';
-import { scanWslDistro, parseWslProbeOutput, buildWslProbeScript } from '../src/wsl.js';
-import { writeVersionCache } from '../src/versions.js';
+} from '../../src/cli/wsl-packages.js';
+import { cmdInstall, cmdUpdate } from '../../src/cli/packages.js';
+import { cmdDoctor, cmdClean } from '../../src/cli/doctor.js';
+import { cmdBackup } from '../../src/cli/backup.js';
+import { cmdMcp, cmdHooks, cmdRules, cmdSkills } from '../../src/cli/ecosystem.js';
+import { scanWslDistro, parseWslProbeOutput, buildWslProbeScript } from '../../src/wsl.js';
+import { writeVersionCache } from '../../src/versions.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const REPO_ROOT = path.resolve(__dirname, '..');
+const REPO_ROOT = path.resolve(__dirname, '../..');
 const BIN_PATH = path.join(REPO_ROOT, 'bin', 'hm.js');
 
 /**
@@ -955,7 +955,7 @@ test('#638 dispatchCommand routes --wsl bridged commands without touching host h
 // ---------------------------------------------------------------------------
 
 test('#638 R1 P1#1: WSL_NATIVE_PATH_PRELUDE strips /mnt/<drive> interop PATH dirs so Windows npm cannot run inside WSL', async () => {
-  const { updateWslHarness } = await import('../src/updater.js');
+  const { updateWslHarness } = await import('../../src/updater.js');
   let capturedCmd = null;
   let capturedArgs = null;
   const res = await updateWslHarness(
@@ -1102,6 +1102,25 @@ test('#638 R1 P2#4: WSL bridge launcher puts discovered off-PATH native node dir
   });
   assert.equal(res.status, 0, res.stderr || String(res.error || ''));
   assert.match(res.stdout, /NODE_OK:.*hm hooks --json/);
+
+  // A guest fallback must carry the installer guard in its current or pre-move location.
+  assert.ok(buildWslBridgeSpawnArgs('Ubuntu', ['hooks']).includes(BIN_PATH));
+  const args = buildWslBridgeSpawnArgs('Ubuntu', ['hooks', '--json'], {
+    offline: true, piped: true, hostBinPath: path.join(sb.root, 'missing-host.js'),
+  });
+  const runGuest = () => runBridgeLauncher(args, {
+    bashExe,
+    env: { HOME: sb.root, PATH: sysBin, HM_WSL_BRIDGE_PIPED: '1' },
+    encoding: 'utf8',
+  });
+  assert.equal(runGuest().status, 127);
+  const guestSrc = path.resolve(nvmBin, '..', 'src');
+  fs.mkdirSync(path.join(guestSrc, 'cli'), { recursive: true });
+  const guard = path.join(guestSrc, 'cli', 'wsl-bridge.js');
+  fs.writeFileSync(guard, 'enforceBridgedWslInstallGuard');
+  assert.match(runGuest().stdout, /NODE_OK:.*hm hooks --json/);
+  fs.renameSync(guard, path.join(guestSrc, 'wsl-bridge.js'));
+  assert.match(runGuest().stdout, /NODE_OK:.*hm hooks --json/);
 });
 
 // ---------------------------------------------------------------------------
@@ -2305,7 +2324,7 @@ test('#638 R8 P1#1-#4 & P2#5-#9 & P3#10: blank distro, physical --cwd, bridged i
   }
 
   if (process.platform === 'win32') return;
-  const { captureSubprocess } = await import('../src/subprocess.js');
+  const { captureSubprocess } = await import('../../src/subprocess.js');
   const { spawn } = await import('node:child_process');
   const sb = makeSandbox(t);
 
@@ -2610,8 +2629,8 @@ test('#638 R10 P1#1-#2 & P2#3-#6: cleanup root guard, env whitespace trimming, t
   assert.equal(writtenChunks.join(''), '{"ok":true}\n');
 
   // P1#1 (Node defense-in-depth): scanLeftoverArtifacts & cleanLeftoverArtifacts refuse Windows-backed WSL mounts
-  const { scanLeftoverArtifacts } = await import('../src/scanner.js');
-  const { cleanLeftoverArtifacts } = await import('../src/updater.js');
+  const { scanLeftoverArtifacts } = await import('../../src/scanner.js');
+  const { cleanLeftoverArtifacts } = await import('../../src/updater.js');
   const skippedWinScan = scanLeftoverArtifacts({ checkDirs: ['/mnt/c/Users/dev/.local/bin'], isWsl: true });
   assert.deepEqual(skippedWinScan, []);
   const refusedWinClean = cleanLeftoverArtifacts(
@@ -2753,8 +2772,8 @@ test('#638 R11 P1#1-#5 & P2#6-#9: mounted subtrees, finalized-PATH npm guard, ze
 
   // P1#1 & P2#6 (POSIX/WSL mount table & bash launcher tests; skipped on native win32 backslash paths)
   if (process.platform === 'win32') return;
-  const { isPathOrSubtreeWindowsMountInWsl, removeListedTree } = await import('../src/checked-removal.js');
-  const { scanLeftoverArtifacts } = await import('../src/scanner.js');
+  const { isPathOrSubtreeWindowsMountInWsl, removeListedTree } = await import('../../src/checked-removal.js');
+  const { scanLeftoverArtifacts } = await import('../../src/scanner.js');
   const sb = makeSandbox(t);
   const brokenDir = path.join(sb.root, 'claude.broken-1');
   const bindSub = path.join(brokenDir, 'win-bind');
@@ -2898,7 +2917,7 @@ test('#638 R12: sibling Windows mounts, case-insensitive runtime env isolation, 
   // 1. Sibling Windows mount under parent dir does NOT falsely block removing an unrelated Linux .broken-* dir,
   //    while a Windows mount INSIDE the target dir itself is still blocked (POSIX/WSL mount table paths).
   if (process.platform !== 'win32') {
-    const { isPathOrSubtreeWindowsMountInWsl, treeIdentity, removeListedTree } = await import('../src/checked-removal.js');
+    const { isPathOrSubtreeWindowsMountInWsl, treeIdentity, removeListedTree } = await import('../../src/checked-removal.js');
     const homeDir = path.join(sb.root, 'home');
     const siblingWinMount = path.join(homeDir, 'win-share');
     const safeBroken = path.join(homeDir, 'claude.broken-123');
@@ -3006,7 +3025,7 @@ test('#638 R13: sync mount guard, cleanup mount boundary, HM_OFFLINE isolation, 
 
   // P1#1 & P1#2: POSIX/WSL mount table checks for assertSafeProjectPath and cleanLeftoverArtifacts
   if (process.platform !== 'win32') {
-    const { assertSafeProjectPath } = await import('../src/sync/drift-store.js');
+    const { assertSafeProjectPath } = await import('../../src/sync/drift-store.js');
     const projRoot = path.join(sb.root, 'proj');
     const ghDir = path.join(projRoot, '.github');
     const cursorDir = path.join(projRoot, '.cursor');
@@ -3027,7 +3046,7 @@ test('#638 R13: sync mount guard, cleanup mount boundary, HM_OFFLINE isolation, 
     });
     assert.equal(allowedSiblingSync.ok, true);
 
-    const { cleanLeftoverArtifacts } = await import('../src/updater.js');
+    const { cleanLeftoverArtifacts } = await import('../../src/updater.js');
     const brokenDir = path.join(sb.root, 'codex.broken-999');
     const mountedSub = path.join(brokenDir, 'win-sub');
     const canary = path.join(mountedSub, 'keep.txt');
@@ -3057,7 +3076,7 @@ test('#638 R13: sync mount guard, cleanup mount boundary, HM_OFFLINE isolation, 
   if (process.platform === 'win32') return;
 
   // P1#3 live check: readWslDistroConfig strips Windows host HM_OFFLINE=0 BEFORE starting WSL so distro offlineMode: true holds
-  const { captureSubprocess } = await import('../src/subprocess.js');
+  const { captureSubprocess } = await import('../../src/subprocess.js');
   const offHome = path.join(sb.root, 'offline-home');
   fs.mkdirSync(path.join(offHome, '.config', 'harness-mgr'), { recursive: true });
   fs.writeFileSync(path.join(offHome, '.config', 'harness-mgr', 'config.json'), JSON.stringify({ offlineMode: true }));
@@ -3104,7 +3123,7 @@ test('#638 R13: sync mount guard, cleanup mount boundary, HM_OFFLINE isolation, 
   assert.match(pinnedLogsRes.stderr, new RegExp(WSL_HOST_PATH_BLOCKED_SENTINEL));
 
   // P2#1: per-manager bridged install guard checks ONLY npm (a broken pnpm on PATH does not block an npm install)
-  const { enforceBridgedWslInstallGuard } = await import('../src/wsl-bridge.js');
+  const { enforceBridgedWslInstallGuard } = await import('../../src/cli/wsl-bridge.js');
   const isolatedPkgBin = path.join(sb.root, 'isolated-pkg-bin');
   fs.mkdirSync(isolatedPkgBin, { recursive: true });
   fs.writeFileSync(
@@ -3170,7 +3189,7 @@ test('#638 R14: rule/skill mount guard, backup subdirs, current CLI precedence, 
   }
 
   // P1#6: unreadable /proc/mounts fails closed in WSL mode (refuses deletion)
-  const { isPathOrSubtreeWindowsMountInWsl, removeArtifactCheckedSync } = await import('../src/checked-removal.js');
+  const { isPathOrSubtreeWindowsMountInWsl, removeArtifactCheckedSync } = await import('../../src/checked-removal.js');
   const missingMountsPath = path.join(sb.root, 'no-such-proc-mounts');
   const canaryFile = path.join(sb.root, 'safe-looking.old');
   fs.writeFileSync(canaryFile, 'keep');
@@ -3210,8 +3229,8 @@ test('#638 R14: rule/skill mount guard, backup subdirs, current CLI precedence, 
   if (process.platform === 'win32') return;
 
   // P1#1: applyFrontmatterToggle and applySkillSplit reject Windows-backed bind mounts BEFORE backup or write
-  const { planCursorRuleLazyLoad, applyFrontmatterToggle } = await import('../src/ecosystem/lazy-load-toggles.js');
-  const { planSkillSplit, applySkillSplit } = await import('../src/ecosystem/skill-split.js');
+  const { planCursorRuleLazyLoad, applyFrontmatterToggle } = await import('../../src/ecosystem/lazy-load-toggles.js');
+  const { planSkillSplit, applySkillSplit } = await import('../../src/ecosystem/skill-split.js');
   const cursorRulesDir = path.join(sb.root, 'proj-rules', '.cursor', 'rules');
   fs.mkdirSync(cursorRulesDir, { recursive: true });
   const mdcPath = path.join(cursorRulesDir, 'ts-style.mdc');
@@ -3347,7 +3366,7 @@ test('#638 R15: Cargo install root/config guard, pipx active home & environment 
   assert.equal(cargoCfgRes.status, 2);
   assert.match(cargoCfgRes.stderr, new RegExp(WSL_HOST_PATH_BLOCKED_SENTINEL));
 
-  const { enforceBridgedWslInstallGuard } = await import('../src/wsl-bridge.js');
+  const { enforceBridgedWslInstallGuard } = await import('../../src/cli/wsl-bridge.js');
   const bridgedCargo = await enforceBridgedWslInstallGuard(
     { cmd: 'cargo', args: ['install', 'ripgrep'] },
     () => {},
@@ -3383,7 +3402,7 @@ test('#638 R15: Cargo install root/config guard, pipx active home & environment 
   assert.match(pipxEnvRes.stderr, new RegExp(WSL_HOST_PATH_BLOCKED_SENTINEL));
 
   // P2#1: missing backup parentDir under a symlinked/mounted Windows ancestor is refused BEFORE mkdirSync
-  const { isPathOrSubtreeWindowsMountInWsl } = await import('../src/checked-removal.js');
+  const { isPathOrSubtreeWindowsMountInWsl } = await import('../../src/checked-removal.js');
   const winMountBase = path.join(sb.root, 'win-mounted-parent');
   fs.mkdirSync(winMountBase, { recursive: true });
   const missingCfgParent = path.join(winMountBase, 'new-config-dir');
@@ -3414,7 +3433,7 @@ test('#638 R16: restore target mount guard, Cargo dotted/relative/inline TOML ke
   if (process.platform === 'win32') return;
 
   // P1#1: inspectRestorePath refuses restoring onto a Windows-backed bind mount subdir (e.g. ~/.hermes/memories)
-  const { inspectRestorePath } = await import('../src/backup-restore-path.js');
+  const { inspectRestorePath } = await import('../../src/backup-restore-path.js');
   const hermesRoot = path.join(sb.root, 'hermes');
   const memDir = path.join(hermesRoot, 'memories');
   fs.mkdirSync(memDir, { recursive: true });
@@ -3480,7 +3499,7 @@ test('#638 R16: restore target mount guard, Cargo dotted/relative/inline TOML ke
   assert.match(goFallbackTmpRes.stderr, new RegExp(WSL_HOST_PATH_BLOCKED_SENTINEL));
 
   // P1#4: same-device native Linux ext4 bind mount inside a .broken-* dir is rejected BEFORE deleting any entry
-  const { hasDescendantOrSelfLinuxMount, removeArtifactCheckedSync } = await import('../src/checked-removal.js');
+  const { hasDescendantOrSelfLinuxMount, removeArtifactCheckedSync } = await import('../../src/checked-removal.js');
   const brokenNative = path.join(sb.root, 'claude.broken-42');
   const bindMountDir = path.join(brokenNative, 'native-bind');
   const bindCanary = path.join(bindMountDir, 'precious.txt');
@@ -3500,7 +3519,7 @@ test('#638 R17: export descendant mount guard, auth-perms WSL mount guard, --cd 
 
   // P1#1: exportBackupSnapshot rejects Windows-backed descendant bind mount (dest/home) BEFORE writing any file
   if (process.platform !== 'win32') {
-    const { createBackupSnapshot, exportBackupSnapshot } = await import('../src/backup.js');
+    const { createBackupSnapshot, exportBackupSnapshot } = await import('../../src/backup.js');
     const bakHome = path.join(sb.root, 'bak-home');
     const bakStore = path.join(sb.root, 'bak-store');
     const codexDir = path.join(bakHome, '.codex');
@@ -3531,7 +3550,7 @@ test('#638 R17: export descendant mount guard, auth-perms WSL mount guard, --cd 
     assert.equal(fs.existsSync(path.join(expHomeMount, '.codex', 'config.toml')), false, 'must not write snapshot files into Windows-backed dest/home');
 
     // P1#2: auth-perms fixer refuses to chmod a Windows-backed credential file mount at BOTH plan and apply time
-    const { planDoctorFix, applyDoctorFix } = await import('../src/doctor-fixers.js');
+    const { planDoctorFix, applyDoctorFix } = await import('../../src/doctor-fixers.js');
     const authHome = path.join(sb.root, 'auth-home');
     const authCodexDir = path.join(authHome, '.codex');
     fs.mkdirSync(authCodexDir, { recursive: true });
@@ -3581,7 +3600,7 @@ test('#638 R17: export descendant mount guard, auth-perms WSL mount guard, --cd 
   });
   assert.deepEqual(scanCapturedArgs.slice(0, 6), ['-d', 'Ubuntu', '--cd', '/', '--exec', 'env']);
   assert.ok(scanCapturedArgs.includes('NODE_V8_COVERAGE'), 'scanWslDistro must unset NODE_V8_COVERAGE');
-  const { updateWslHarness } = await import('../src/updater.js');
+  const { updateWslHarness } = await import('../../src/updater.js');
   let updateCapturedArgs = null;
   await updateWslHarness(
     { id: 'codex', name: 'Codex', distro: 'Ubuntu', updateLabel: 'npm install -g @openai/codex@latest' },
@@ -3692,7 +3711,7 @@ test('#638 R18: skill-duplicate mount guard, npm _cacache/_logs guard, pip cache
 
   // P1#1 & P2#1 POSIX mount-table fixtures (simulated Linux /proc/mounts paths)
   if (process.platform !== 'win32') {
-    const { planDoctorFix, applyDoctorFix } = await import('../src/doctor-fixers.js');
+    const { planDoctorFix, applyDoctorFix } = await import('../../src/doctor-fixers.js');
     const skRootA = path.join(sb.root, 'skills-a');
     const skRootB = path.join(sb.root, 'skills-b');
     const canonSkill = path.join(skRootA, 'my-skill');
@@ -3719,7 +3738,7 @@ test('#638 R18: skill-duplicate mount guard, npm _cacache/_logs guard, pip cache
     assert.match(skApply.error || '', /mounted filesystem/);
     assert.equal(fs.existsSync(path.join(dupSkill, 'assets', 'bin.dat')), true, 'companion file inside Windows mount must not be deleted');
 
-    const { createBackupSnapshot, exportBackupSnapshot, importBackupSnapshot } = await import('../src/backup.js');
+    const { createBackupSnapshot, exportBackupSnapshot, importBackupSnapshot } = await import('../../src/backup.js');
     const impHome = path.join(sb.root, 'imp-home');
     const impStore = path.join(sb.root, 'imp-store');
     const impStore2 = path.join(sb.root, 'imp-store-2');
@@ -3852,7 +3871,7 @@ test('#638 R19: cache-prune mount guard, shell profile mount guard, Doctor runIn
 
   // P1#1: pruneHarnessCacheSafe refuses a Windows-backed bind-mounted cache root or mounted subdir and deletes zero files
   if (process.platform !== 'win32') {
-    const { pruneHarnessCacheSafe } = await import('../src/cache-prune.js');
+    const { pruneHarnessCacheSafe } = await import('../../src/cache-prune.js');
     const cacheHome = path.join(sb.root, 'cache-home');
     const ocCache = path.join(cacheHome, '.cache', 'opencode');
     const cacheCanary = path.join(ocCache, 'old.cache');
@@ -3869,7 +3888,7 @@ test('#638 R19: cache-prune mount guard, shell profile mount guard, Doctor runIn
   }
 
   // P1#2: addDirToUserPath refuses to open/append a shell profile on a Windows-backed WSL mount
-  const { addDirToUserPath } = await import('../src/updater.js');
+  const { addDirToUserPath } = await import('../../src/updater.js');
   if (process.platform !== 'win32') {
     const profHome = path.join(sb.root, 'prof-home');
     fs.mkdirSync(profHome, { recursive: true });
@@ -3888,7 +3907,7 @@ test('#638 R19: cache-prune mount guard, shell profile mount guard, Doctor runIn
   }
 
   // P1#3: Doctor runInstallerStep enforces WSL package destination guard when bridged
-  const { runInstallerStep } = await import('../src/doctor-fixers.js');
+  const { runInstallerStep } = await import('../../src/doctor-fixers.js');
   let doctorInstallerRan = false;
   const docGuardRes = await runInstallerStep(
     { cmd: 'npm', args: ['install', '-g', 'typescript-language-server'], label: 'npm install -g typescript-language-server' },
@@ -3935,7 +3954,7 @@ test('#638 R19: cache-prune mount guard, shell profile mount guard, Doctor runIn
     assert.match(scopeRes.stderr, new RegExp(WSL_HOST_PATH_BLOCKED_SENTINEL));
 
     // P1#5: multi-hop symlink chain (`link1 -> link2 -> /mnt/c/.../missing`) and symlink cycles fail closed
-    const { isPathOrSubtreeWindowsMountInWsl } = await import('../src/checked-removal.js');
+    const { isPathOrSubtreeWindowsMountInWsl } = await import('../../src/checked-removal.js');
     const link2 = path.join(sb.root, 'chain-link-2');
     const link1 = path.join(sb.root, 'chain-link-1');
     fs.symlinkSync('/mnt/c/Users/dev/missing-store', link2);
@@ -3970,8 +3989,8 @@ test('#638 R20: pipx venv descendant mount guard, activity/error log mount guard
 
   // P1#2: appendActivity and updateErrorJournal refuse a Windows-backed file bind mount at activity.jsonl / errors.jsonl
   if (process.platform !== 'win32') {
-    const { appendActivity } = await import('../src/activity-log.js');
-    const { updateErrorJournal } = await import('../src/error-journal.js');
+    const { appendActivity } = await import('../../src/activity-log.js');
+    const { updateErrorJournal } = await import('../../src/error-journal.js');
     const logCfgDir = path.join(sb.root, 'log-cfg');
     fs.mkdirSync(logCfgDir, { recursive: true });
     const actFile = path.join(logCfgDir, 'activity.jsonl');
@@ -4031,7 +4050,7 @@ test('#638 R20: pipx venv descendant mount guard, activity/error log mount guard
   assert.match(pipxPrelude, /_hm_check_no_descendant_mounts "pipx venvs"/);
   assert.match(pipxPrelude, /\/proc\/mounts/);
   if (process.platform !== 'win32') {
-    const { enforceBridgedWslInstallGuard } = await import('../src/wsl-bridge.js');
+    const { enforceBridgedWslInstallGuard } = await import('../../src/cli/wsl-bridge.js');
     const guardNpmRes = await enforceBridgedWslInstallGuard(
       { cmd: 'npm', args: ['install', '-g', '--prefix', '/mnt/c/Users/dev/win-pfx', 'typescript-language-server'] },
       () => {},
@@ -4052,8 +4071,8 @@ test('#638 R21: state-bloat mount guard, trusted Linux tools before PATH filter,
 
   // P1#1: classifyBackupTargetEligibility and state-bloat Doctor fixer refuse Windows-backed ~/.claude/debug bind mount
   if (process.platform !== 'win32') {
-    const { classifyBackupTargetEligibility } = await import('../src/backup.js');
-    const { planDoctorFix, applyDoctorFix } = await import('../src/doctor-fixers.js');
+    const { classifyBackupTargetEligibility } = await import('../../src/backup.js');
+    const { planDoctorFix, applyDoctorFix } = await import('../../src/doctor-fixers.js');
     const stHome = path.join(sb.root, 'state-home');
     const debugDir = path.join(stHome, '.claude', 'debug');
     fs.mkdirSync(debugDir, { recursive: true });
@@ -4202,7 +4221,7 @@ test('#638 R23: skill-drift mount guard, registry-cache mount guard, and fail-cl
   const sb = makeSandbox(t);
   if (process.platform !== 'win32') {
     // P1#1: applySkillDriftPlans rejects a stale skill copy containing a native Linux bind mount BEFORE swap/deletion
-    const { planSkillDriftResolution, applySkillDriftResolutions } = await import('../src/doctor-fixers.js');
+    const { planSkillDriftResolution, applySkillDriftResolutions } = await import('../../src/doctor-fixers.js');
     const sdRootA = path.join(sb.root, 'sd-a');
     const sdRootB = path.join(sb.root, 'sd-b');
     const winCopy = path.join(sdRootA, 'alpha');
@@ -4270,7 +4289,7 @@ test('#638 R24: normalized WSL policy config path, Go GOMODCACHE/cache/download 
   assert.ok(instScript.length - docScript.length > 5000, 'non-package bridge script must omit unused package-manager guards');
 
   // P1#3: enforceBridgedWslInstallGuard rejects a Windows-backed installer cwd
-  const { enforceBridgedWslInstallGuard, WSL_READ_CONFIG_SCRIPT } = await import('../src/wsl-bridge.js');
+  const { enforceBridgedWslInstallGuard, WSL_READ_CONFIG_SCRIPT } = await import('../../src/cli/wsl-bridge.js');
   const winCwdRes = await enforceBridgedWslInstallGuard(
     { cmd: 'npm', args: ['install', 'foo'], cwd: '/mnt/c/Users/dev/project' },
     () => {}
@@ -4350,7 +4369,7 @@ test('#638 R25: placeSkillLink mount guard, Go native /tmp with WSLg child mount
 
   if (process.platform !== 'win32') {
     // P1#1: placeSkillLink refuses to copy/link a skill into a Windows-backed mount (e.g. ~/.gemini/antigravity/skills)
-    const { createSkillHarnessLink } = await import('../src/doctor-fixers.js');
+    const { createSkillHarnessLink } = await import('../../src/doctor-fixers.js');
     const skHome = path.join(sb.root, 'place-home');
     const srcRoot = path.join(skHome, '.agents', 'skills');
     const srcSkill = path.join(srcRoot, 'demo');
@@ -4446,7 +4465,7 @@ test('#638 R26: node interpreter guard before npm probes, nested _cacache symlin
     assert.match(nestRes.stderr, new RegExp(WSL_HOST_PATH_BLOCKED_SENTINEL));
 
     // P1#3: writeLspConfigFile refuses to mkdir or write when ~/.claude/hm-lsp is a Windows-backed mount
-    const { writeLspConfigFile } = await import('../src/lsp-install.js');
+    const { writeLspConfigFile } = await import('../../src/lsp-install.js');
     const lspRoot = path.join(sb.root, 'claude-root');
     const hmLspDir = path.join(lspRoot, 'hm-lsp');
     fs.mkdirSync(hmLspDir, { recursive: true });
@@ -4468,7 +4487,7 @@ test('#638 R27: duplicate skill dev/ino guard, no login profiles before WSL guar
   const sb = makeSandbox(t);
 
   // 1. [P1] applySkillDuplicateFix compares directory dev+ino before backup and again before removal
-  const { planDoctorFix, applyDoctorFix } = await import('../src/doctor-fixers.js');
+  const { planDoctorFix, applyDoctorFix } = await import('../../src/doctor-fixers.js');
   const rootA = path.join(sb.root, 'skills-a');
   const rootB = path.join(sb.root, 'skills-b');
   const skillA = path.join(rootA, 'shared-skill');
@@ -4625,7 +4644,7 @@ test('#638 R27: duplicate skill dev/ino guard, no login profiles before WSL guar
     assert.equal(foundClaude?.installedVersion, '2.0.0', 'native sh launcher must still probe its version');
 
     // 6. [P2] Native snapshots directory with an individual Windows-backed file bind mount is rejected by listBackupSnapshots
-    const { listBackupSnapshots } = await import('../src/backup.js');
+    const { listBackupSnapshots } = await import('../../src/backup.js');
     const bakRoot = path.join(sb.root, 'bak-file-mount');
     const snapsDir = path.join(bakRoot, 'snapshots');
     const blobsDir = path.join(bakRoot, 'blobs');
@@ -4716,7 +4735,7 @@ test('#638 R28: guest policy preservation, Cargo TOML quote parsing, PE/MZ binar
   assert.equal(recordedEntries[1].entry.backupId, 'snap-wsl-1');
 
   if (process.platform !== 'win32') {
-    const { captureSubprocess } = await import('../src/subprocess.js');
+    const { captureSubprocess } = await import('../../src/subprocess.js');
 
     // 3. [P1] readWslDistroConfig preserves guest nondefault HM_CONFIG_DIR / XDG_CONFIG_HOME using the ACTUAL launcher args
     const guestHome = path.join(sb.root, 'guest-policy-home');
@@ -4918,7 +4937,7 @@ test('#638 R29: sandbox WSL refusal, unsafe self-update rejection, bridged npx n
   assert.equal(capturedUpdateOpts.envUnsetArgs.includes('HM_CONFIG_DIR'), false, 'guest HM_CONFIG_DIR must be preserved during WSL update');
 
   if (process.platform !== 'win32') {
-    const { enforceBridgedWslInstallGuard } = await import('../src/wsl-bridge.js');
+    const { enforceBridgedWslInstallGuard } = await import('../../src/cli/wsl-bridge.js');
 
     // 4. [P1] Execution-time prelude ALSO rejects an unsafe PE/forwarding `claude` binary before `claude update` runs
     const unsafeHome = path.join(sb.root, 'unsafe-claude-home');
@@ -5000,7 +5019,7 @@ test('#638 R29: sandbox WSL refusal, unsafe self-update rejection, bridged npx n
   }
 
   // 8. Native unbridged WSL projects under /mnt/c remain allowed when HM_WSL_BRIDGED is not set
-  const { isPathOrSubtreeWindowsMountInWsl, isProjectPathWindowsMountInWsl } = await import('../src/checked-removal.js');
+  const { isPathOrSubtreeWindowsMountInWsl, isProjectPathWindowsMountInWsl } = await import('../../src/checked-removal.js');
   const prevBridged = process.env.HM_WSL_BRIDGED;
   delete process.env.HM_WSL_BRIDGED;
   try {

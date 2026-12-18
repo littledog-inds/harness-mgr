@@ -1,7 +1,7 @@
 // @ts-check
 /**
  * Per-package-manager WSL destination guards (`npm`, `npx`, `pnpm`, `uv`, `bun`, `go`, `cargo`,
- * `pipx`, `volta`, native Linux system managers, and leading executables) split from `src/wsl-policy.js` (#638).
+ * `pipx`, `volta`, native Linux system managers, and leading executables) split from `src/cli/wsl-policy.js` (#638).
  */
 
 import { spawn } from 'node:child_process';

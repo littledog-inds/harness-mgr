@@ -2,22 +2,22 @@
 /**
  * WSL isolation environment policy, package-manager mount guards, and distro config reader (#638).
  *
- * Keeps `src/wsl-bridge.js` focused on process bridging while enforcing strict Windows/WSL
+ * Keeps `src/cli/wsl-bridge.js` focused on process bridging while enforcing strict Windows/WSL
  * isolation across env vars, npm/uv prefixes & caches, and read-only distro policy loading.
  */
 
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { execCapture } from './scanner.js';
-import { CliError, cleanSingleLine, createAbortError, throwIfAborted } from './cli/shared.js';
-import { WSL_MOUNT_GUARD_FUNCS, WSL_PROBE_EXEC_GUARD_FUNCS } from './wsl-mount-guard.js';
-import { WSL_BRIDGE_INSTALL_MANAGERS_GUARD, buildWslPackageInstallPreludeWithBase } from './wsl-pkg-guards.js';
+import { execCapture } from '../scanner.js';
+import { CliError, cleanSingleLine, createAbortError, throwIfAborted } from './shared.js';
+import { WSL_MOUNT_GUARD_FUNCS, WSL_PROBE_EXEC_GUARD_FUNCS } from '../wsl-mount-guard.js';
+import { WSL_BRIDGE_INSTALL_MANAGERS_GUARD, buildWslPackageInstallPreludeWithBase } from '../wsl-pkg-guards.js';
 
 export { WSL_BRIDGE_INSTALL_MANAGERS_GUARD };
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
-const DEFAULT_HOST_HM_BIN_PATH = path.resolve(MODULE_DIR, '..', 'bin', 'hm.js');
+const DEFAULT_HOST_HM_BIN_PATH = path.resolve(MODULE_DIR, '..', '..', 'bin', 'hm.js');
 
 export const SAFE_WSL_DISTRO_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 export const WSL_BRIDGE_UNAVAILABLE_SENTINEL = '__HM_WSL_BRIDGE_UNAVAILABLE__';
