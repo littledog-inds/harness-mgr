@@ -34,17 +34,16 @@ async function simulateInstall(results, runtime = 1000) {
   const sb = { root: '/sandbox', harnessPrefix: '/sandbox/prefix', work: '/sandbox/work', env: { base: {} } };
   const calls = [];
   const pauses = [];
+  const pkgs = ACCEPTANCE_HARNESSES.map((h) => h.pkg + '@latest');
   let clock = 0;
-  const result = await installHarnesses(sb, { command: 'node', prefixArgs: ['npm-cli.js'] }, ['example@latest'], {
+  const result = await installHarnesses(sb, { command: 'node', prefixArgs: ['npm-cli.js'] }, pkgs, {
     now: () => clock,
     wait(ms) { pauses.push(ms); clock += ms; },
     execute(command, args, opts) {
       assert.equal(command, 'node');
       assert.equal(opts.env, sb.env.base);
       assert.equal(opts.cwd, sb.work);
-      assert.deepEqual(args.slice(0, 6), ['npm-cli.js', 'install', '-g', '--prefix', sb.harnessPrefix, '--ignore-scripts']);
-      assert.equal(args.at(-1), 'example@latest');
-      assert.equal(args.includes('--prefer-online'), calls.length > 0);
+      assert.deepEqual(args, ['npm-cli.js', 'install', '-g', '--prefix', sb.harnessPrefix, '--ignore-scripts', '--no-audit', '--no-fund', '--loglevel=error', ...(calls.length ? ['--prefer-online'] : []), ...pkgs]);
       calls.push(opts.timeoutMs);
       clock += runtime;
       return results[calls.length - 1];
@@ -65,13 +64,25 @@ test('#1241: live npm install refreshes metadata after a missing tarball or vers
 test('#1241: a persistent registry 404 fails with the package diagnostic after two retries', async () => {
   const { result, calls, pauses } = await simulateInstall([missing, missing, missing]);
   assert.equal(result.ok, false);
-  assert.equal(result.detail, 'exit 1; npm error code E404 | npm error 404 Not Found - GET https://registry.npmjs.org/example | npm error 404');
+  assert.equal(result.detail, 'exit 1; npm E404: example');
   assert.deepEqual(calls, [600_000, 589_000, 558_000]);
   assert.deepEqual(pauses, [10_000, 30_000]);
 });
 
+test('#1206: persistent npm E404 only reports public package paths', async () => {
+  for (const [url, expected] of [
+    ['https://registry.npmjs.org/@scope%2fcli/-/cli.tgz?private=value', '@scope%2fcli/-/cli.tgz'],
+    ['https://example.org/private', 'package not found'],
+  ]) {
+    const failure = { ...missing, stderr: missing.stderr.replace('https://registry.npmjs.org/example', url) };
+    const { result } = await simulateInstall([missing, missing, failure]);
+    assert.equal(result.detail, 'exit 1; npm E404: ' + expected);
+  }
+  assert.deepEqual((await simulateInstall([{ code: 0 }])).calls, [600_000]);
+});
+
 test('#1241: npm install stops on other errors, timeout, or insufficient budget', async () => {
-  for (const [failure, runtime] of [[{ code: 1, stderr: 'npm error code EACCES' }, 1], [{ ...missing, timedOut: true }, 1], [missing, 590_000]]) {
+  for (const [failure, runtime] of [[{ code: 1, stderr: 'npm error code EACCES' }, 1], [{ code: 1, stderr: 'npm error code E401' }, 1], [{ ...missing, timedOut: true }, 1], [missing, 590_000]]) {
     const { result, calls, pauses } = await simulateInstall([failure], runtime);
     assert.equal(result.ok, false);
     assert.deepEqual(calls, [600_000]);

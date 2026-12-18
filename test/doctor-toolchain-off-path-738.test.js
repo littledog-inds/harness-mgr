@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { rmTemp } from './helpers/rm-temp.js';
 import { checkPathAndToolchains, getStandardToolchainBinDirs } from '../src/doctor/toolchains.js';
 import { runDoctorDiagnostics } from '../src/doctor/diagnostics.js';
 import { buildDoctorReport } from '../src/doctor/report.js';
@@ -17,7 +18,7 @@ const BIN = path.join(REPO_ROOT, 'bin', 'hm.js');
 
 function makeTempDir(t, prefix = 'hm-738-') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => rmTemp(dir));
   return dir;
 }
 
@@ -458,6 +459,7 @@ test('#738 CLI integration: hm doctor --json and --fix --dry-run never plan rust
     SHELL: '/bin/zsh',
     HM_CONFIG_DIR: cfgDir,
     HM_CACHE_DIR: cacheDir,
+    HM_NO_AUTO_BACKUP: '1',
     HM_OFFLINE: '1',
     // A detached backup can recreate hm-cfg while teardown removes the temporary home.
     HM_NO_AUTO_BACKUP: '1',

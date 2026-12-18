@@ -6,12 +6,15 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { rmTemp } from './helpers/rm-temp.js';
+import { isolateDoctorStore } from './helpers/doctor-store.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 const BIN_HM = path.join(REPO_ROOT, 'bin', 'hm.js');
 const IS_WIN = process.platform === 'win32';
+
+test.beforeEach(isolateDoctorStore);
 
 function makeTempDir(prefix = 'hm-docfix-278-279-') {
   const raw = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -41,6 +44,7 @@ function createIsolatedEnv(rootDir, extra = {}) {
       XDG_DATA_HOME: path.join(isoHome, '.local', 'share'),
       XDG_CACHE_HOME: path.join(isoHome, '.cache'),
       HM_CONFIG_DIR: isoConfig,
+      HM_NO_AUTO_BACKUP: '1',
       NO_COLOR: '1',
       ...extra,
     },

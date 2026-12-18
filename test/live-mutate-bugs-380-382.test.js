@@ -11,6 +11,7 @@ import { planDoctorFixes, applyDoctorFix, windowsUserPathEntries } from '../src/
 import { getHarnessById } from '../src/catalog.js';
 import { doctorItemAllowsAddPath } from '../src/tui/keypress.js';
 import { rmTemp } from './helpers/rm-temp.js';
+import { isolateDoctorStore } from './helpers/doctor-store.js';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 
@@ -246,6 +247,7 @@ test('#381 a managed literal PATH replacement clears stale POSIX hygiene finding
 
 test('#382 locked Windows backups do not stop later deletions or remove the rollback copy', async (t) => {
   const dir = tempDir(t);
+  isolateDoctorStore(t);
   const artifacts = ['1', '2', '3', '4'].map((suffix) => {
     const name = 'agent.exe.old.' + suffix;
     const file = path.join(dir, name);
