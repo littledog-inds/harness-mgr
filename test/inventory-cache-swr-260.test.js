@@ -29,6 +29,7 @@ after(() => {
   rmTemp(ISOLATED_ROOT);
 });
 
+const { clearWindowsCoordParentCache } = await import('../src/windows-coord-parent.js');
 const [cacheMod, { runTui }, { DEFAULT_CONFIG }, { stripAnsi }, stateMod, { getEffectiveCatalog }] = await Promise.all([
   import('../src/inventory-cache.js'),
   import('../src/tui.js'),
@@ -822,8 +823,15 @@ test('#260 TUI: first-ever run (no cache) streams each bucket instead of blockin
     assert.equal(t.stream.utilities, undefined);
     assert.equal(t.events.includes('scan:utilities:done'), false);
 
+    // Force a cold Windows parent after the scan starts. Background scans remain gated, so
+    // only the foreground refresh can write this snapshot before runTui returns.
+    clearWindowsCoordParentCache();
     t.gates.utilities.resolve();
     ctl = await startPromise;
+    const firstSave = loadInventoryCache({ configDir });
+    assert.deepEqual(firstSave?.buckets.harnesses.items.map((h) => h.id), ['claude', 'codex']);
+    assert.equal(firstSave.buckets.utilities.items.length, 1);
+    assert.equal(firstSave.buckets.ecosystem, undefined);
     assert.equal(t.stream.utilities.added, 1);
     assert.equal(ctl.state.utilities.length, 1);
     assert.equal(ctl.state.inventoryCacheInfo, null);
@@ -920,7 +928,6 @@ test('#260 TUI: a mutating action invalidates the affected cache entries before 
     await waitFor(() => Boolean(ctl.state.confirm));
     assert.ok(ctl.state.confirm, 'update confirmation opens');
     // The injected service wraps the real lock. Force a cold parent before each guarded write.
-    const { clearWindowsCoordParentCache } = await import('../src/windows-coord-parent.js');
     clearWindowsCoordParentCache();
     t.tty.stdin.write('y');
     await waitFor(() => t.events.some((e) => e.startsWith('update:')));
