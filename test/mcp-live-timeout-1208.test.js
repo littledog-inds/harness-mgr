@@ -21,7 +21,7 @@ function fakeSpawn(onInit = () => {}) {
       stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
       kill() { this.signalCode = 'SIGKILL'; },
     });
-    child.stdin.once('data', () => onInit(child, options, command));
+    child.stdin.once('data', chunk => onInit(child, options, command, JSON.parse(chunk.toString())));
     return child;
   };
 }
@@ -58,15 +58,29 @@ test('#1208: plain, initialized and remote servers get timeout advice without pa
     servers: [
       { name: 'npx', command: 'not-uvx', args: ['npx'] },
       { name: 'ready', command: 'uvx' },
+      { name: 'discovered', command: 'bunx' },
       { name: 'remote', transport: 'http', url: 'https://example.invalid/mcp', command: 'npx' },
     ],
     env: {}, timeoutMs: 150,
-    spawnFn: fakeSpawn((child, _options, cmd) => {
-      if (cmd === 'uvx') child.stdout.write('{"jsonrpc":"2.0","id":1,"result":{}}\n');
+    spawnFn: fakeSpawn((child, _options, cmd, discovery) => {
+      // Both servers stall on tools/list, after startup has completed.
+      const reply = payload => child.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: discovery.id, ...payload }) + '\n');
+      if (cmd === 'uvx') {
+        child.stdin.once('data', chunk => {
+          const { id, params } = JSON.parse(chunk.toString());
+          reply({ id, result: { protocolVersion: params.protocolVersion, capabilities: { tools: {} } } });
+        });
+        reply({ error: { code: -32601, message: 'Unknown method' } });
+      } else if (cmd === 'bunx') {
+        reply({ result: {
+          resultType: 'complete', supportedVersions: ['2026-07-28'], capabilities: { tools: {} },
+          cacheScope: 'private', ttlMs: 0,
+        } });
+      }
     }),
     fetchFn: async () => { throw new Error('timed out'); },
   });
-  assert.equal(result.summary.timedOut, 3);
+  assert.equal(result.summary.timedOut, 4);
   for (const item of result.items) {
     for (const text of [item.detail, buildTier3RemediationSteps(item).join(' ')]) {
       assert.match(text, retry);

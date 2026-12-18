@@ -65,6 +65,20 @@ test('#1026: hm mcp-server registers session tools ONLY when a verified troubles
   assert.ok(!cwdTools.includes('hm_doctor_fix'));
   assert.ok(!cwdTools.includes('hm_backup_create'));
 
+  // #1259: a client must not cache discovery or tool lists across session boundaries.
+  const params = { _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientCapabilities': {} } };
+  for (const method of ['server/discover', 'tools/list']) {
+    const { result } = await cwdSessionServer.handleMessage({ jsonrpc: '2.0', id: 4, method, params });
+    assert.equal(result.ttlMs, 0);
+    assert.equal(result.cacheScope, 'private');
+    if (method === 'tools/list') {
+      const recheck = result.tools.find(tool => tool.name === 'hm_doctor_recheck');
+      assert.equal(recheck.annotations.readOnlyHint, false);
+      assert.equal(recheck.annotations.idempotentHint, false);
+      assert.equal(recheck.annotations.destructiveHint, false);
+    }
+  }
+
   // Calling write tool without --allow-write returns WRITE_DISABLED (-32010) even when session.meta.json says allowWrite: true
   const writeAttempt = await cwdSessionServer.handleMessage({
     jsonrpc: '2.0',

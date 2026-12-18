@@ -5,6 +5,8 @@ export const DEFAULT_LIVE_PROBE_TIMEOUT_MS = 5000;
 export const DEFAULT_MCP_CONTEXT_WARN_TOKENS = 4000;
 export const DEFAULT_MCP_CONTEXT_ERROR_TOKENS = 15000;
 export const DEFAULT_AUTH_EXPIRY_SOON_MS = 24 * 60 * 60 * 1000; // 24 hours
+// HTTP and legacy SSE retain their existing handshake. Stdio discovers v2 first.
+export const STDIO_DISCOVERY_GRACE_MS = 1000;
 export const MCP_PROTOCOL_VERSION = '2024-11-05';
 export const MAX_STDIO_RESPONSE_BYTES = 2 * 1024 * 1024; // 2 MiB safety cap
 export const MAX_AUTH_FILE_BYTES = 256 * 1024; // 256 KiB safety cap

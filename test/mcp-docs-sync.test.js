@@ -5,12 +5,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { MCP_SESSION_TOOL_DEFINITIONS } from '../src/mcp-server-session.js';
 import { createMcpServer } from '../src/mcp-server.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DOC = fs.readFileSync(path.join(REPO_ROOT, 'docs', 'mcp-server.md'), 'utf8').replace(/\r\n/g, '\n');
 // `allowWrite: true` registers the read-only and the write tools.
-const TOOLS = createMcpServer({ allowWrite: true }).getTools();
+const TOOLS = createMcpServer({ allowWrite: true, session: null }).getTools();
 
 /** Body of the "#### `name`" section, up to the next heading. */
 function toolSection(doc, name) {
@@ -48,6 +49,14 @@ function findDocDrift(doc, tools) {
 test('#476: docs/mcp-server.md documents every registered tool, parameter, and enum value', () => {
   assert.equal(TOOLS.length, 15);
   assert.deepEqual(findDocDrift(DOC, TOOLS), []);
+});
+
+test('#1259: document the troubleshooting tools and every protocol revision', () => {
+  assert.equal(MCP_SESSION_TOOL_DEFINITIONS.length, 4);
+  assert.deepEqual(findDocDrift(DOC, MCP_SESSION_TOOL_DEFINITIONS), []);
+  for (const version of ['2024-11-05', '2025-03-26', '2025-06-18', '2025-11-25', '2026-07-28']) {
+    assert.ok(DOC.includes('| `' + version + '`'), version);
+  }
 });
 
 test('#476: the drift check reports a missing tool, parameter, and enum value', () => {
