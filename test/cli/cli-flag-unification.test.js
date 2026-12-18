@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { rmTemp } from './helpers/rm-temp.js';
+import { rmTemp } from '../helpers/rm-temp.js';
 import {
   GLOBAL_FLAGS,
   ROOT_ALLOWED_FLAGS,
