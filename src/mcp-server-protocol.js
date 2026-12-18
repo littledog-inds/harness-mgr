@@ -17,6 +17,7 @@ export const JSON_RPC_ERRORS = Object.freeze({
   SERVER_BUSY: -32000,
   // A write tool was called on a server started without `--allow-write`.
   WRITE_DISABLED: -32010,
+  RESOURCE_NOT_FOUND: -32002,
   MISSING_CAPABILITIES: -32021,
   UNSUPPORTED_VERSION: -32022,
   REQUEST_CANCELLED: -32800,
@@ -79,8 +80,8 @@ function usesMetadata(message) {
   return message?.method === 'server/discover' || meta?.[VERSION_KEY] !== undefined || meta?.[CAPABILITIES_KEY] !== undefined;
 }
 
-/** @param {{ appVersion: string, homeDir: string, allowWrite: boolean, session: boolean }} options */
-export function createProtocol({ appVersion, homeDir, allowWrite, session }) {
+/** @param {{ appVersion: string, homeDir: string, allowWrite: boolean, allowNetwork?: boolean, session: boolean }} options */
+export function createProtocol({ appVersion, homeDir, allowWrite, allowNetwork, session }) {
   // Preserve the pre-handshake behavior of existing local clients.
   let legacyVersion = '2024-11-05';
   const serverInfo = { name: 'harness-mgr', version: appVersion };
@@ -88,6 +89,7 @@ export function createProtocol({ appVersion, homeDir, allowWrite, session }) {
   const instructions = (allowWrite
     ? 'Write mode is on. hm_backup_create and hm_doctor_fix change local files.'
     : session ? 'Backup creation and Doctor fixes are disabled.' : 'Strictly read-only, secret-redacted local diagnostics.')
+    + (allowNetwork ? ' Network tools are enabled subject to offline policy.' : '')
     + (session ? ' Troubleshooting tools can queue local review and refresh events.' : '');
 
   /**
@@ -137,7 +139,7 @@ export function createProtocol({ appVersion, homeDir, allowWrite, session }) {
           if (method !== 'initialize') return null;
           legacyVersion = negotiate(params);
           if (batch) batch.version = legacyVersion;
-          return result({ protocolVersion: legacyVersion, capabilities: { tools: { listChanged: false } }, serverInfo, instructions });
+          return result({ protocolVersion: legacyVersion, capabilities: { tools: { listChanged: false }, prompts: { listChanged: false }, resources: { subscribe: false, listChanged: false } }, serverInfo, instructions });
         }
         const meta = params?._meta;
         const requested = meta?.[VERSION_KEY];
@@ -153,13 +155,15 @@ export function createProtocol({ appVersion, homeDir, allowWrite, session }) {
           return makeError(id, JSON_RPC_ERRORS.MISSING_CAPABILITIES, 'Missing required client capabilities');
         }
         if (method === 'server/discover') {
-          return result({ supportedVersions: SUPPORTED, capabilities: { tools: {} }, instructions, ...cache });
+          return result({ supportedVersions: SUPPORTED, capabilities: { tools: {}, prompts: {}, resources: {} }, instructions, ...cache });
         }
         return null;
       }
 
       return {
         modern, result, handshake,
+        cached: payload => result({ ...payload, ...(modern ? cache : {}) }),
+        invalidParams: message => makeError(id, JSON_RPC_ERRORS.INVALID_PARAMS, message),
         /** @param {ReadonlyArray<{ name: string }>} definitions */
         list(definitions) {
           const tools = definitions.map((tool) => {
@@ -332,4 +336,52 @@ export function createStdioInput(input, onData, unparsed, overflow) {
       }
     },
   };
+}
+
+/**
+ * A VALID notification never produces a response. An ID-less message that is not valid
+ * JSON-RPC 2.0 gets an error response, so it counts against the queue cap like a request.
+ *
+ * @param {any} msg
+ * @returns {boolean}
+ */
+export const isValidNotification = (msg) =>
+  isPlainObject(msg) &&
+  msg.jsonrpc === '2.0' &&
+  typeof msg.method === 'string' &&
+  msg.method.trim() !== '' &&
+  !Object.prototype.hasOwnProperty.call(msg, 'id');
+
+/**
+ * A flowing duplex can deliver the complete frame synchronously, before
+ * write() returns. Release the ID before an in-process client's data listener
+ * sends the next request. Other streams use normal write completion.
+ * @param {any} output
+ * @param {string} frame
+ * @param {() => void} [release]
+ */
+export function trackDelivery(output, frame, release) {
+  if (!release || !output.readableFlowing || !output.listenerCount?.('data')) return release;
+  const bytes = Buffer.from(frame);
+  let offset = 0;
+  const done = () => {
+    output.off('data', delivered);
+    const complete = release;
+    release = undefined;
+    complete?.();
+  };
+  /** @param {Buffer | string} chunk */
+  const delivered = chunk => {
+    // A transform may split even a single UTF-8 character between chunks.
+    const part = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    const view = new Uint8Array(part.buffer, part.byteOffset, part.byteLength);
+    if (!bytes.subarray(offset, offset + part.length).equals(view)) {
+      output.off('data', delivered);
+      return;
+    }
+    offset += part.length;
+    if (offset === bytes.length) done();
+  };
+  output.prependListener('data', delivered);
+  return done;
 }

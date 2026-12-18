@@ -160,6 +160,9 @@ Allow sending the bearer token to a non\-loopback http:// remote URL
 .B \-\-allow\-insecure\-lan
 Explicitly allow unencrypted HTTP on LAN binds for `hm remote spawn`
 .TP
+.B \-\-allow\-network
+Enable live MCP and auth checks. Version refresh also needs \-\-allow\-write. Offline mode blocks both.
+.TP
 .B \-\-allow\-redacted
 Explicit consent to `\-\-rebase` restore a `[REDACTED]` plaintext Git snapshot
 .TP
@@ -1101,10 +1104,10 @@ List MCP servers, show cross\-harness sync matrix, or sync non\-secret MCP defin
 .br
 \ \ hm mcp \-\-json
 .TP
-.B hm mcp\-server [\-\-allow\-write] [\-\-session <dir>] | hm mcp\-server install|uninstall|verify [\-\-harnesses <list>|\-\-all\-harnesses] [\-\-json] [\-\-dry\-run] [\-\-force] [\-\-allow\-write]
+.B hm mcp\-server [\-\-allow\-write] [\-\-allow\-network] [\-\-session <dir>] | hm mcp\-server install|uninstall|verify [\-\-harnesses <list>|\-\-all\-harnesses] [\-\-json] [\-\-dry\-run] [\-\-force] [\-\-allow\-write]
 Start, register, remove or verify the local stdio MCP server (read\-only unless \-\-allow\-write is passed)
 .br
-\fBOptions:\fR \-\-allow\-write, \-\-session, \-\-harnesses, \-\-all\-harnesses, \-\-dry\-run, \-n, \-\-force, \-f, \-\-yes, \-y, \-\-json
+\fBOptions:\fR \-\-allow\-write, \-\-allow\-network, \-\-session, \-\-harnesses, \-\-all\-harnesses, \-\-dry\-run, \-n, \-\-force, \-f, \-\-yes, \-y, \-\-json
 .br
 \fBExamples:\fR
 .br

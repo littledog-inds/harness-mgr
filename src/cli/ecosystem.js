@@ -2319,7 +2319,7 @@ export async function cmdMcpServer(ctx) {
     throw new CliError(`Unexpected positional argument "${cleanSingleLine(positional[0])}" for \`hm mcp-server\`.`, {
       exitCode: 2,
       code: 'INVALID_ARG',
-      usage: 'hm mcp-server [--allow-write] [--session <dir>]',
+      usage: 'hm mcp-server [--allow-write] [--allow-network] [--session <dir>]',
       examples: ['hm mcp-server', 'hm mcp-server --allow-write', 'hm mcp-server --session /path/to/session'],
       hint: "Run 'hm mcp-server --help' for usage.",
     });
@@ -2331,7 +2331,7 @@ export async function cmdMcpServer(ctx) {
       throw new CliError(`Invalid or expired troubleshooting session for \`--session\`: ${verified.reason || verified.code || 'verification failed'}`, {
         exitCode: 2,
         code: verified.code || 'INVALID_SESSION',
-        usage: 'hm mcp-server [--allow-write] [--session <dir>]',
+        usage: 'hm mcp-server [--allow-write] [--allow-network] [--session <dir>]',
       });
     }
   }
@@ -2347,6 +2347,8 @@ export async function cmdMcpServer(ctx) {
     sessionDir: ctx.cliSessionFile ?? null,
     // Write tools exist only when the flag is passed explicitly; no config key or env var enables them.
     allowWrite: Boolean(flags?.has?.('--allow-write')),
+    allowNetwork: Boolean(flags?.has?.('--allow-network')),
+    offline: Boolean(flags?.has?.('--offline')),
   });
   // The client stopped reading stdout: the blocked pipe write would keep this process alive.
   // Deferred one turn so the caller sets the signal exit code first.

@@ -3216,6 +3216,7 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'doctor', option: '--fix --safe-only --dry-run', args: ['doctor', '--fix', '--safe-only', '--dry-run'], expectExit: [0] },
     { command: 'doctor', option: '--bug-report --save', args: ['doctor', '--bug-report', '--title', 'Doc test', '--description', 'Desc', '--save', saveDoctorBugReportFile], expectExit: [0] },
     { command: 'mcp-server', option: '--allow-write', args: ['mcp-server', '--allow-write'], expectExit: [0] },
+    { command: 'mcp-server', option: '--allow-network --offline', args: ['mcp-server', '--allow-network', '--offline'], expectExit: [0] },
     { command: 'doctor', option: '--live --allow-workspace-mcp --json', args: ['doctor', '--live', '--allow-workspace-mcp', '--json'], expectExit: [0], expectJson: true },
     { command: 'dedupe', option: '-n', args: ['dedupe', '-n'], expectExit: [0] },
     { command: 'clean', option: '-n', args: ['clean', '-n'], expectExit: [0] },
