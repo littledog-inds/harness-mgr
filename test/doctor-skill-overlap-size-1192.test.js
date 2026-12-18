@@ -271,16 +271,10 @@ test('#1192 overlap + skill-budget monolithic-body reconciliation prioritizes re
 
   // planDoctorFixes() must NOT propose a Tier 2 split for `refactor`, while `solo-mono` remains planned in tier2.
   const bundle = await planDoctorFixes(diag, { cwd: sb.cwd, homeDir: sb.homeDir });
-  assert.equal(
-    bundle.tier2.some((p) => p.targetPath === path.join(bigDir, 'SKILL.md')),
-    false,
-    'refactor must not receive a contradictory Tier 2 split plan'
-  );
-  assert.equal(
-    bundle.tier2.some((p) => p.targetPath === path.join(soloDir, 'SKILL.md')),
-    true,
-    'solo-mono should still receive a Tier 2 split plan'
-  );
+  // Windows may expand an 8.3 temp path when the split planner resolves the file.
+  const splits = bundle.tier2.filter((plan) => plan.operation === 'skill-split');
+  assert.deepEqual(splits.map((plan) => plan.key), [soloBudgetItem.key]);
+  assert.equal(splits[0].targetPath, fs.realpathSync.native(soloBudgetItem.path));
   const deferredBudget = bundle.skipped.find(
     (s) => s.kind === 'skill-budget' && s.key === refactorBudgetItem.key
   );

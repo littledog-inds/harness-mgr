@@ -995,9 +995,13 @@ const V8_EMPTY_FILE_RE =
 const V8_TRUNCATED_JSON_RE =
   /Warning:\s*Could not report code coverage\.\s*SyntaxError:\s*Unexpected end of JSON input/;
 
+// Node 26 can also report a partial write on Linux. Require the V8 filename and the truncation error.
+const TRUNCATED_V8_FILE_RE =
+  /Warning:\s*Could not report code coverage\.\s*Error \[ERR_OPERATION_FAILED\]: Operation failed: failed to parse coverage file [^\r\n]*[\\/]coverage-\d+-\d+-\d+\.json: Unterminated string in JSON at position \d+/;
+
 /**
- * A fixture stopped during a coverage write can leave an empty file on Windows or Linux.
- * Retry only a normal non-zero exit with the known warning and a passing test summary.
+ * Retry only a normal non-zero exit with a known warning and a passing test summary.
+ * Only the Node 26 warning with a V8 filename and a truncation error applies on every platform.
  *
  * @param {{ status?: number | null, signal?: string | null, error?: Error | null, stdout?: string | null, stderr?: string | null } | null | undefined} res
  * @param {string} reporter `lcov` (test summary on stderr) or `spec` (test summary on stdout)
@@ -1005,14 +1009,15 @@ const V8_TRUNCATED_JSON_RE =
  * @returns {boolean}
  */
 export function isTransientV8CoverageJsonFlake(res, reporter, { platform = process.platform } = {}) {
-  if (platform !== 'win32' && platform !== 'linux') return false;
   if (!res || res.error || res.signal) return false;
   if (typeof res.status !== 'number' || res.status === 0) return false;
 
   const stdout = typeof res.stdout === 'string' ? res.stdout : '';
   const stderr = typeof res.stderr === 'string' ? res.stderr : '';
   const output = stripAnsiCodes(`${stderr}\n${stdout}`);
-  if (!V8_EMPTY_FILE_RE.test(output) && !(platform === 'win32' && V8_TRUNCATED_JSON_RE.test(output))) return false;
+  const emptyFile = (platform === 'win32' || platform === 'linux') && V8_EMPTY_FILE_RE.test(output);
+  const legacyWarning = platform === 'win32' && V8_TRUNCATED_JSON_RE.test(output);
+  if (!emptyFile && !legacyWarning && !TRUNCATED_V8_FILE_RE.test(output)) return false;
 
   const counts = parseTestSummaryCounts(reporter === 'lcov' ? stderr : stdout);
   if (!counts) return false;
@@ -1092,7 +1097,7 @@ function main() {
     console.warn(
       `[coverage] Node ${process.version} could not report code coverage: a V8 coverage JSON file was empty or truncated. ` +
         'The test summary shows 0 failed and 0 cancelled tests. ' +
-        'Retrying the coverage run once (#431).'
+        'Retrying the coverage run once (#431, #1192).'
     );
     res = runCoverageSubprocess(reporter);
 

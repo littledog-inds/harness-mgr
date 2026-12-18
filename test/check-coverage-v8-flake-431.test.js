@@ -45,6 +45,27 @@ function lcovRes(overrides = {}, summaryOpts = {}, warning = FLAKE_WARNING) {
 
 const WIN = { platform: 'win32' };
 
+test('#1192 Node 26 truncated V8 JSON permits one retry only after a passing suite', () => {
+  const warning = 'ℹ Warning: Could not report code coverage. Error [ERR_OPERATION_FAILED]: Operation failed: ' +
+    'failed to parse coverage file /tmp/node-coverage-dqGrkt/coverage-38258-1797548463803-0.json: ' +
+    'Unterminated string in JSON at position 65536 (line 1 column 65537)';
+  const linux = { platform: 'linux' };
+  const res = lcovRes({}, { tests: 5559, pass: 5514, skipped: 45 }, warning);
+  assert.equal(isTransientV8CoverageJsonFlake(res, 'lcov', linux), true);
+  assert.equal(isTransientV8CoverageJsonFlake(res, 'lcov', { platform: 'darwin' }), true);
+  assert.equal(isTransientV8CoverageJsonFlake({ ...res, stdout: res.stderr, stderr: '' }, 'spec', WIN), true);
+  for (const counts of [{ fail: 1 }, { cancelled: 1 }, { tests: 0 }]) {
+    assert.equal(isTransientV8CoverageJsonFlake(lcovRes({}, counts, warning), 'lcov', linux), false);
+  }
+  for (const other of [
+    warning.replace('Unterminated string', 'Unexpected token'),
+    warning.replace('coverage-38258-1797548463803-0.json', 'config.json'),
+    warning.replace('failed to parse coverage file', 'permission denied'),
+  ]) {
+    assert.equal(isTransientV8CoverageJsonFlake(lcovRes({}, {}, other), 'lcov', linux), false);
+  }
+});
+
 test('#809 empty coverage files permit one retry on Windows and Linux after a passing run', () => {
   const res = lcovRes({}, {}, EMPTY_FILE_WARNING);
   for (const platform of ['win32', 'linux']) {
@@ -105,7 +126,7 @@ test('#431 predicate: win32 + non-zero exit + exact warning + fail 0 is the tran
   assert.equal(isTransientV8CoverageJsonFlake(lcovRes({ status: 7 }, { skipped: 31 }), 'lcov', WIN), true);
 });
 
-test('#431 predicate: JSON syntax errors never match off Windows', () => {
+test('#431 predicate: the legacy JSON warning never matches off Windows', () => {
   for (const platform of ['linux', 'darwin', 'freebsd', 'WIN32', '']) {
     assert.equal(isTransientV8CoverageJsonFlake(lcovRes(), 'lcov', { platform }), false, platform);
   }

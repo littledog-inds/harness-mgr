@@ -567,8 +567,13 @@ npm publishing is skipped unless the `NPM_TRUSTED_PUBLISHER` variable is `true` 
 ## Troubleshooting
 
 ### Node reports an empty or truncated V8 coverage file
+A child process can stop before it finishes its coverage file. `scripts/check-coverage.mjs` retries once for these warnings:
 
-A child process can stop before it finishes its coverage file. On Linux and Windows, `scripts/check-coverage.mjs` retries once if Node reports an empty file. On Windows, it also retries for `Unexpected end of JSON input` ([#431](https://github.com/littledog-inds/harness-mgr/issues/431)). Both cases need a test summary with zero failed and zero cancelled tests. The retry must pass all tests and coverage checks.
+- On any platform, Node 26 reports an unterminated JSON string in a named V8 coverage file.
+- On Linux and Windows, Node reports an empty coverage file.
+- On Windows, Node reports `Unexpected end of JSON input` ([#431](https://github.com/littledog-inds/harness-mgr/issues/431)).
+
+The test summary must show at least one test, zero failures, and zero cancellations. The retry must pass all tests and coverage checks.
 
 ### The PTY SIGWINCH smoke test fails
 
