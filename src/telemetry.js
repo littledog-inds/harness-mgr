@@ -199,25 +199,31 @@ export function normalizeNodeMajor(raw = process.versions.node) {
   return Number.isSafeInteger(parsed) && parsed >= 0 && parsed <= 999 ? parsed : 0;
 }
 
+const LEGACY_TELEMETRY_COMMANDS = Object.freeze({ 'self-update': 'update' });
+
 /**
  * Sanitize a bucket counter map against a strict allowlist, dropping unknown/unsafe keys and non-integer counts.
  *
  * @param {unknown} raw
  * @param {ReadonlySet<string>} allowlist
+ * @param {Readonly<Record<string, string>> | null} [aliases]
  * @returns {Record<string, number>}
  */
-export function sanitizeCounterMap(raw, allowlist) {
+export function sanitizeCounterMap(raw, allowlist, aliases = null) {
   const out = {};
   if (!isPlainObject(raw)) return out;
-  const cleanEntries = [];
+  /** @type {Map<string, number>} */
+  const totals = new Map();
   for (const [k, v] of Object.entries(raw)) {
     if (k === '__proto__' || typeof k !== 'string') continue;
-    const key = k.trim().toLowerCase();
+    let key = k.trim().toLowerCase();
+    if (aliases && Object.hasOwn(aliases, key)) key = aliases[key];
     if (!key || FORBIDDEN_VALUE_RE.test(key) || !allowlist.has(key)) continue;
     if (typeof v !== 'number' || !Number.isSafeInteger(v) || v < 1) continue;
-    cleanEntries.push([key, Math.min(MAX_COUNTER_VALUE, v)]);
+    const prev = totals.get(key) || 0;
+    totals.set(key, Math.min(MAX_COUNTER_VALUE, prev + Math.min(MAX_COUNTER_VALUE, v)));
   }
-  cleanEntries.sort((a, b) => compareCodePoint(a[0], b[0]));
+  const cleanEntries = [...totals.entries()].sort((a, b) => compareCodePoint(a[0], b[0]));
   for (const [key, count] of cleanEntries) {
     Object.defineProperty(out, key, {
       value: count,
@@ -509,7 +515,7 @@ export function readUsageStats(opts = {}) {
     arch: empty.arch,
     hmVersion: empty.hmVersion,
     nodeMajor: empty.nodeMajor,
-    command: sanitizeCounterMap(parsed.command, ALLOWED_TELEMETRY_COMMANDS),
+    command: sanitizeCounterMap(parsed.command, ALLOWED_TELEMETRY_COMMANDS, LEGACY_TELEMETRY_COMMANDS),
     tuiTab: sanitizeCounterMap(parsed.tuiTab, ALLOWED_TUI_TABS),
   };
   return { exists: true, valid: true, corrupt: false, status: 'ok', path: filePath, stats };

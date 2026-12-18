@@ -42,6 +42,7 @@ function conflict(message, hint) {
 }
 
 const SELF_UPDATE_TARGETS = new Set(['self', 'hm']);
+const SELF_UPDATE_FLAGS = ['--check', '--dry-run', '-n', '--apply', '--force', '-f', '--yes', '-y', '--json'];
 const HARNESS_UPDATE_FLAGS = ['--all', '--dry-run', '-n', '--check', '--json'];
 
 /**
@@ -86,8 +87,7 @@ function assertNoPreviewWithApply(flags) {
 function validateUpdateRoute(spec, flags, positional) {
   const route = resolveUpdateRoute(flags, positional);
   if (route.self) {
-    const { allowedFlags } = findCommandSpec('self-update');
-    validateFlagsForSpec({ ...spec, allowedFlags, maxPositionals: 0 }, flags, route.positional);
+    validateFlagsForSpec({ ...spec, allowedFlags: SELF_UPDATE_FLAGS, maxPositionals: 0 }, flags, route.positional);
     assertNoPreviewWithApply(flags);
   } else {
     validateFlagsForSpec({ ...spec, allowedFlags: HARNESS_UPDATE_FLAGS, maxPositionals: 1 }, flags, positional);
@@ -120,7 +120,6 @@ export function validateInvocation(spec, flags, positional, cliScope = undefined
       throw conflict('This option only applies to mcp-hm.', 'Use hm mcp-server --help.');
     }
   }
-  if (spec.name === 'self-update') assertNoPreviewWithApply(flags);
   if (spec.name === 'bug-report' && flags.has('--scope') && cliScope !== undefined && cliScope !== 'focused' && cliScope !== 'full') {
     throw new CliError('Option `--scope` requires `focused` or `full`.', {
       exitCode: 2,

@@ -299,7 +299,8 @@ test('#231: root --help groups commands by workflow, puts examples prominently, 
     }
 
     assert.equal(out.includes('fast-forward git pull'), false, 'stale "(fast-forward git pull)" must be removed');
-    assert.match(out, /self-update.*git.*release installer.*global npm/i);
+    assert.match(out, /hm update\b.*Update hm itself/i);
+    assert.equal(out.includes('hm self-update'), false, 'removed hm self-update must not appear in root --help');
   } finally {
     rmTemp(sandbox.tmp);
   }
@@ -308,7 +309,7 @@ test('#231: root --help groups commands by workflow, puts examples prominently, 
 test('#231: subcommand --help includes Docs & Issues URLs, -q/--quiet, --plain where supported, and accurate self-update text', async () => {
   const sandbox = createSandbox({ seedCaches: false });
   try {
-    const subcommands = ['status', 'doctor', 'discover', 'self-update', 'mcp', 'skills', 'clean', 'backup'];
+    const subcommands = ['status', 'doctor', 'discover', 'update', 'mcp', 'skills', 'clean', 'backup'];
     const results = await Promise.all(subcommands.map((c) => runHm([c, '--help'], sandbox).then((res) => ({ c, res }))));
 
     for (const { c, res } of results) {
@@ -323,8 +324,8 @@ test('#231: subcommand --help includes Docs & Issues URLs, -q/--quiet, --plain w
       if (['status', 'discover', 'mcp', 'skills'].includes(c)) {
         assert.ok(res.stdout.includes('--plain'), `hm ${c} --help must document --plain`);
       }
-      if (c === 'self-update') {
-        assert.equal(res.stdout.includes('fast-forward'), false, 'hm self-update --help must not claim fast-forward only');
+      if (c === 'update') {
+        assert.equal(res.stdout.includes('fast-forward'), false, 'hm update --help must not claim fast-forward only');
         assert.match(res.stdout, /git.*release installer.*global npm/i);
       }
     }
@@ -341,7 +342,7 @@ test('#231: edit-distance unit helpers suggest close commands & flags and reject
   assert.equal(shared.suggestCommand('doctr'), 'doctor');
   assert.equal(shared.suggestCommand('stauts'), 'status');
   assert.equal(shared.suggestCommand('discovr'), 'discover');
-  assert.equal(shared.suggestCommand('self-updat'), 'self-update');
+  assert.equal(shared.suggestCommand('updaet'), 'update');
   assert.equal(shared.suggestCommand('zzzzzzzzzz'), null);
 
   const doctorSpec = shared.findCommandSpec('doctor');
@@ -658,15 +659,15 @@ test('#232: -q/--quiet suppresses informational stdout across mutating/refresh/d
     assert.equal(installErr.stdout, '');
     assert.ok(installErr.stderr.includes('Unknown item'), 'hm install -q must preserve errors on stderr');
 
-    // 7. hm self-update --check -q (up-to-date -> empty stdout, exit 0; error -> stderr, exit 1)
-    const selfCheckOk = await runHm(['self-update', '--check', '-q'], sandbox, { nodeArgs: ['--import', okStubUrl] });
-    assert.equal(selfCheckOk.status, 0, `hm self-update --check -q stderr=${selfCheckOk.stderr}`);
+    // 7. hm update --check -q (up-to-date -> empty stdout, exit 0; error -> stderr, exit 1)
+    const selfCheckOk = await runHm(['update', '--check', '-q'], sandbox, { nodeArgs: ['--import', okStubUrl] });
+    assert.equal(selfCheckOk.status, 0, `hm update --check -q stderr=${selfCheckOk.stderr}`);
     assert.equal(selfCheckOk.stdout, '');
 
-    const selfCheckFail = await runHm(['self-update', '--check', '-q'], sandbox, { nodeArgs: ['--import', failStubUrl] });
+    const selfCheckFail = await runHm(['update', '--check', '-q'], sandbox, { nodeArgs: ['--import', failStubUrl] });
     assert.equal(selfCheckFail.status, 1);
     assert.equal(selfCheckFail.stdout, '');
-    assert.ok(selfCheckFail.stderr.trim().length > 0, 'hm self-update --check -q must preserve stderr error');
+    assert.ok(selfCheckFail.stderr.trim().length > 0, 'hm update --check -q must preserve stderr error');
 
     // 8. hm doctor -q, hm doctor --fix --dry-run -q, and hm doctor --project --ci -q
     const [docQuiet, docFixDryQuiet, docProjectQuiet] = await Promise.all([
@@ -998,11 +999,11 @@ test('#232 P1/P2 regressions: isolated cmdUpdate/cmdInstall quiet & manual-only 
     assert.equal(nativeDocFail.stdout, '', 'native doctor -q failure must keep stdout empty');
     assert.match(nativeDocFail.stderr, /Claude Code: doctor failed \(exit 7\)/);
 
-    // Round-2 P2 #5: hm self-update --check -q prints available latest version when updateAvailable is true
+    // Round-2 P2 #5: hm update --check -q prints available latest version when updateAvailable is true
     const availStubUrl = writeFetchStub(sandbox.tmp, { failAll: false, hmTag: 'v9.9.9', filename: 'fetch-stub-avail.mjs' });
-    const selfCheckAvail = await runHm(['self-update', '--check', '-q'], sandbox, { nodeArgs: ['--import', availStubUrl] });
-    assert.equal(selfCheckAvail.status, 0, `self-update --check -q stderr=${selfCheckAvail.stderr}`);
-    assert.equal(selfCheckAvail.stdout.trim(), '9.9.9', 'self-update --check -q must print latestVersion when update is available');
+    const selfCheckAvail = await runHm(['update', '--check', '-q'], sandbox, { nodeArgs: ['--import', availStubUrl] });
+    assert.equal(selfCheckAvail.status, 0, `update --check -q stderr=${selfCheckAvail.stderr}`);
+    assert.equal(selfCheckAvail.stdout.trim(), '9.9.9', 'update --check -q must print latestVersion when update is available');
     assert.equal(selfCheckAvail.stderr, '');
 
     // P2 #7: hm backup create -q warns on stderr with snapshot ID when unreadable/oversized file is skipped

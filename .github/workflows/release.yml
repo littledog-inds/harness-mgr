@@ -907,7 +907,7 @@ jobs:
           fi
           HOME="$FRESH_HOME" XDG_CONFIG_HOME="$FRESH_CONFIG" XDG_CACHE_HOME="$FRESH_CACHE" "$FRESH_BIN" status --json \
             | node -e 'const fs = require("node:fs"); JSON.parse(fs.readFileSync(0, "utf8"));'
-          HOME="$FRESH_HOME" XDG_CONFIG_HOME="$FRESH_CONFIG" XDG_CACHE_HOME="$FRESH_CACHE" "$FRESH_BIN" self-update --check
+          HOME="$FRESH_HOME" XDG_CONFIG_HOME="$FRESH_CONFIG" XDG_CACHE_HOME="$FRESH_CACHE" "$FRESH_BIN" update --check
           echo "POSIX fresh install verified: ${fresh_ver}"
 
           # 2. Real upgrade test seeded with the previous tag's own installer
@@ -1000,8 +1000,8 @@ jobs:
             }
             $freshParsed = $freshStatus | ConvertFrom-Json
             if ($null -eq $freshParsed) { throw "Fresh hm status --json parsed to null" }
-            & $freshCmd self-update --check
-            if ($LASTEXITCODE -ne 0) { throw "Fresh hm self-update --check failed with exit $LASTEXITCODE" }
+            & $freshCmd update --check
+            if ($LASTEXITCODE -ne 0) { throw "Fresh hm update --check failed with exit $LASTEXITCODE" }
             Write-Host "Windows fresh install verified: $freshVer"
 
             # 2. Real upgrade test seeded with the previous tag's own installer

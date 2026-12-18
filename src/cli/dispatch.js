@@ -120,7 +120,7 @@ function resolveStartupError(parsed, isMetaHelpOrVersion) {
 
 const SIGNAL_AWARE_COMMANDS = new Set([
   'status', 'check', 'refresh', 'update', 'update-node', 'discover', 'registry', 'backup',
-  'self-update', 'install', 'uninstall', 'desktop', 'ps', 'launch', 'workspace', 'changelog', 'wsl', 'bug-report', 'troubleshoot-report', 'remote', 'mcp-server', 'dotfiles', 'errors', 'sbom', 'repro',
+  'install', 'uninstall', 'desktop', 'ps', 'launch', 'workspace', 'changelog', 'wsl', 'bug-report', 'troubleshoot-report', 'remote', 'mcp-server', 'dotfiles', 'errors', 'sbom', 'repro',
 ]);
 
 /**
@@ -184,7 +184,7 @@ export function analyzeStartup(parsed) {
     String(positional[0] || '').toLowerCase() === 'export' &&
     flags.has('--redact');
   // Previews, update checks, and usage errors must never migrate legacy directories, even from deep inside a handler.
-  const isUpdateCheck = (resolvedCmdName === 'update' || resolvedCmdName === 'update-node' || resolvedCmdName === 'self-update') && flags.has('--check');
+  const isUpdateCheck = (resolvedCmdName === 'update' || resolvedCmdName === 'update-node') && flags.has('--check');
   const isReproReadOnly = resolvedCmdName === 'repro' && !isMetaHelpOrVersion;
   const isReadOnlyInvocation =
     flags.has('--dry-run') ||
@@ -252,9 +252,6 @@ export function analyzeStartup(parsed) {
     shouldInterceptSignals,
   };
 }
-
-const SELF_UPDATE_DEPRECATION_NOTICE =
-  'hm self-update is deprecated and will be removed in v3.0.0; use "hm update" instead';
 
 function warnDeprecated(flags, notice) {
   if (process.env.HM_NO_DEPRECATION === '1') return;
@@ -518,10 +515,6 @@ export async function dispatchCommand(ctx, cmd, { dumbTerminal, willLaunchTui, s
     case 'bug-report': await (await loadBugReport()).cmdBugReport(ctx); break;
     case 'troubleshoot-report': await (await loadTroubleshootReport()).cmdTroubleshootReport(ctx); break;
     case 'remote': await (await loadRemote()).cmdRemote(ctx); break;
-    case 'self-update':
-      warnDeprecated(flags, SELF_UPDATE_DEPRECATION_NOTICE);
-      await (await loadPackages()).cmdSelfUpdate(ctx);
-      break;
     case 'wsl': await (await loadStatus()).cmdWsl(ctx); break;
     case 'sbom': await (await loadSbom()).cmdSbom(ctx); break;
     case 'repro': await (await loadRepro()).cmdRepro(ctx); break;
