@@ -228,23 +228,25 @@ npx skills add littledog-inds/harness-mgr --skill hm -g -y
 
 To wire `hm mcp-server` into every installed harness safely (including Windows hosts where `.cmd` shims fail under direct spawn):
 
-1. **Take a safety backup first** so any config edit is reversible with `hm undo` or `hm backup restore`:
+1. **Take a safety backup first** and record the returned snapshot ID so you can inspect or restore it explicitly with `hm backup restore <id>` (note that `hm undo` targets automatic pre-op snapshots, not manual checkpoints):
 
 ```sh
 hm backup create --note "pre-register-hm-mcp"
 ```
 
+Run `hm backup show <id>` to confirm each target config file is included; copy any uncovered file (such as `~/.gemini/config/mcp_config.json`) before editing it by hand.
+
 2. **Resolve the command for your platform:**
    - **macOS / Linux / WSL:** use `hm` (`["mcp-server"]`), or the absolute path from `command -v hm` if a GUI client does not inherit your shell `PATH`.
    - **Windows:** find `node.exe` (`where.exe node.exe`) and `hm.js` (`<npm root -g>\harness-mgr\bin\hm.js`) and invoke `node.exe` directly with `["<path-to-hm.js>", "mcp-server"]`. Avoid `cmd /c` in untrusted project directories.
 3. **Register in each client:**
-   - **Claude Code (all projects):** `claude mcp add --scope user hm -- <command> <args...>`
-   - **Codex (global):** `codex mcp add hm -- <command> <args...>`
-   - **Antigravity (`agy`):** add `mcpServers.hm` to `~/.gemini/config/mcp_config.json`.
-   - **OpenCode:** add `mcp.hm` (`"type": "local"`, `"command": [...]`, `"enabled": true`) to `~/.config/opencode/opencode.json` or `~/.config/opencode/opencode.jsonc` (whichever file OpenCode already uses on your machine).
+   - **Claude Code (all projects):** `claude mcp add --scope user hm -- <command> <args...>` (or `claude mcp add-json --scope user hm '<json>'`).
+   - **Codex (global):** `codex mcp add hm -- <command> <args...>` (writes `[mcp_servers.hm]` to `~/.codex/config.toml`; use single-quoted literal TOML strings on Windows).
+   - **Antigravity (`agy`):** `agy mcp add hm -- <command> <args...>` (or add `mcpServers.hm` to `~/.gemini/config/mcp_config.json`).
+   - **OpenCode v2:** `opencode mcp add --global hm -- <command> <args...>` (writes `mcp.servers.hm` with `"type": "local"` and `"command": [...]` to `~/.config/opencode/opencode.jsonc` or `opencode.json`; legacy OpenCode v1 used `mcp.hm` with `"enabled": true`).
 4. **Verify the server and registrations:**
-   - Check client status with `claude mcp get hm`, `codex mcp list`, or `/mcp` in Antigravity.
-   - Verify stdio JSON-RPC framing directly (must exit `0` with empty stderr and return `initialize` + `tools/list`):
+   - Check client status with `claude mcp get hm`, `codex mcp list`, `agy mcp list` (or `/mcp` in Antigravity), and `opencode mcp list`.
+   - Verify stdio JSON-RPC framing directly (must exit `0` with empty stderr and return `initialize` + `tools/list` with 13 read-only tools):
 
 ```sh
 printf '%s\n' \
