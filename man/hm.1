@@ -998,12 +998,14 @@ List detected harness hooks, plugins, custom commands, and agent configs
 .br
 \ \ hm hooks \-\-json
 .TP
-.B hm install [<id>|\-\-from\-snapshot <ref>] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-json] [\-\-desktop|\-\-no\-desktop] [\-\-harnesses <list>|\-\-all\-harnesses|\-\-no\-configure|\-\-no\-link] [\-\-strategy <link|copy>] [\-\-force|\-f]
+.B hm install [<id>|\-\-from\-snapshot <ref>] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-json] [\-\-desktop|\-\-no\-desktop] [\-\-harnesses <list>|\-\-all\-harnesses|\-\-no\-configure|\-\-no\-link] [\-\-strategy <link|copy>] [\-\-force|\-f] [\-\-allow\-write]
 Install a harness, desktop app, utility, MCP server, skill pack, or LSP
 .br
-\fBOptions:\fR \-\-from\-snapshot, \-\-dry\-run, \-n, \-\-yes, \-y, \-\-json, \-\-desktop, \-\-no\-desktop, \-\-harnesses, \-\-all\-harnesses, \-\-no\-configure, \-\-no\-link, \-\-strategy, \-\-force, \-f
+\fBOptions:\fR \-\-from\-snapshot, \-\-dry\-run, \-n, \-\-yes, \-y, \-\-json, \-\-desktop, \-\-no\-desktop, \-\-harnesses, \-\-all\-harnesses, \-\-no\-configure, \-\-no\-link, \-\-strategy, \-\-force, \-f, \-\-allow\-write
 .br
 \fBExamples:\fR
+.br
+\ \ hm install mcp\-hm \-\-all\-harnesses
 .br
 \ \ hm install gemini
 .br
@@ -1095,10 +1097,10 @@ List MCP servers, show cross\-harness sync matrix, or sync non\-secret MCP defin
 .br
 \ \ hm mcp \-\-json
 .TP
-.B hm mcp\-server [\-\-allow\-write] [\-\-session <dir>]
-Start a secret\-redacted local stdio MCP server (JSON\-RPC 2.0); read\-only unless \-\-allow\-write is passed
+.B hm mcp\-server [\-\-allow\-write] [\-\-session <dir>] | hm mcp\-server install|uninstall|verify [\-\-harnesses <list>|\-\-all\-harnesses] [\-\-json] [\-\-dry\-run] [\-\-force] [\-\-allow\-write]
+Start, register, remove or verify the local stdio MCP server (read\-only unless \-\-allow\-write is passed)
 .br
-\fBOptions:\fR \-\-allow\-write, \-\-session
+\fBOptions:\fR \-\-allow\-write, \-\-session, \-\-harnesses, \-\-all\-harnesses, \-\-dry\-run, \-n, \-\-force, \-f, \-\-yes, \-y, \-\-json
 .br
 \fBExamples:\fR
 .br
@@ -1107,6 +1109,12 @@ Start a secret\-redacted local stdio MCP server (JSON\-RPC 2.0); read\-only unle
 \ \ hm mcp\-server \-\-allow\-write
 .br
 \ \ hm mcp\-server \-\-session /path/to/session
+.br
+\ \ hm mcp\-server install \-\-all\-harnesses
+.br
+\ \ hm mcp\-server verify \-\-json
+.br
+\ \ hm mcp\-server uninstall \-\-harnesses codex
 .TP
 .B hm ps [\-\-plain|\-\-json]
 Show live running AI harnesses, desktop apps, urgency\-ordered mux agent panes (with Rex/Herdr agent state), and WSL2 RAM usage
@@ -1486,14 +1494,16 @@ Roll back the latest pre\-op backup snapshot (alias for `hm backup rollback`), i
 .br
 \ \ hm undo \-\-path ~/.claude/settings.json \-\-dry\-run
 .TP
-.B hm uninstall <id> [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-json] [\-\-harnesses <list>] [\-\-keep\-package] [\-\-force|\-f]
+.B hm uninstall <id> [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-json] [\-\-harnesses <list>|\-\-all\-harnesses] [\-\-keep\-package] [\-\-force|\-f]
 Uninstall a catalog MCP server, skill pack or skill, utility, LSP, desktop app, or harness (backup first)
 .br
 \fBAliases:\fR remove
 .br
-\fBOptions:\fR \-\-dry\-run, \-n, \-\-yes, \-y, \-\-json, \-\-harnesses, \-\-keep\-package, \-\-force, \-f
+\fBOptions:\fR \-\-dry\-run, \-n, \-\-yes, \-y, \-\-json, \-\-harnesses, \-\-all\-harnesses, \-\-keep\-package, \-\-force, \-f
 .br
 \fBExamples:\fR
+.br
+\ \ hm uninstall mcp\-hm
 .br
 \ \ hm uninstall mcp\-context7 \-\-dry\-run
 .br

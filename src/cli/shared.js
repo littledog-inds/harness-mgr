@@ -2910,7 +2910,7 @@ const HELP_COMMAND_SIGNATURES = {
   'self-update': 'hm self-update [--check|-n|--apply] [-f]',
   ecosystem: 'hm ecosystem [--plain|--json]',
   mcp: 'hm mcp [sync] [--grouped] [--plain|--json]',
-  'mcp-server': 'hm mcp-server [--allow-write] [--session <dir>]',
+  'mcp-server': 'hm mcp-server [--allow-write] [--session <dir>] | hm mcp-server install|uninstall|verify [--harnesses <list>|--all-harnesses] [--json] [--dry-run] [--force] [--allow-write]',
   skills: 'hm skills [sync] [--diff <name>] [--json]',
   lsp: 'hm lsp [--plain|--json]',
   rules: 'hm rules [sync] [--budget] [--cwd <dir>] [--plain|--json]',

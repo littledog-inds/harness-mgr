@@ -1090,6 +1090,12 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | `applyStateBloatFix` | Deletes planned stale state files and atomically writes the related records. |
 | `removeEmptiedParentDirs` | Removes only parent directories that a prune left empty. |
 
+### [`src/doctor/mcp-hm.js`](../src/doctor/mcp-hm.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `applyHmLauncherFix` | Replans a stale global hm launcher, takes a strict backup, and replaces only the hash-matched config. |
+
 ### [`src/doctor/path-check.js`](../src/doctor/path-check.js)
 
 | Symbol | Boundary |

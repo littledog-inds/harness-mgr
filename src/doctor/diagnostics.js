@@ -479,7 +479,8 @@ export function runDoctorDiagnostics({
     localAppDataDir,
     cwd: workspaceCwd,
     ...(typeof isWsl === 'boolean' ? { isWsl } : {}),
-    appDataDir, env, pathEnv, pathExt, xdgConfigHome, _isDefaultHomeDir: isDefaultHomeDir,
+    appDataDir, env: env ?? (isDefaultHomeDir ? process.env : {}), pathEnv, pathExt,
+    xdgConfigHome, _isDefaultHomeDir: isDefaultHomeDir,
   });
   items.push(...ecosystemHealth.items);
 

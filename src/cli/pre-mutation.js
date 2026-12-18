@@ -1,7 +1,42 @@
 // CLI side of pre-mutation backups (#259): warn on failure, block destructive commands without --force.
 
-import { cErr } from '../ansi.js';
-import { CliError, cleanSingleLine } from './shared.js';
+import { c, cErr } from '../ansi.js';
+import { canPromptInteractively, CliError, cleanSingleLine, promptConfirm } from './shared.js';
+
+// Shared by catalog uninstalls and both local hm registration routes. Previews return before this guard.
+export async function confirmUninstall(ctx, name, showPreview, willBackup = true, deps = {}) {
+  const { flags, signal } = ctx;
+  const json = Boolean(ctx.jsonMode || flags.has('--json'));
+  const quiet = flags.has('--quiet') || flags.has('-q');
+  if (!(flags.has('--yes') || flags.has('-y'))) {
+    const interactive = typeof deps.canPromptInteractively === 'function' ? deps.canPromptInteractively() : canPromptInteractively(ctx);
+    const noInput = Boolean(ctx.noInput || flags.has('--no-input') || flags.has('--ci'));
+    if (json || noInput || !interactive) {
+      const reason = noInput
+        ? 'Interactive input disabled (`--no-input`).'
+        : json
+          ? 'Cannot prompt in --json mode.'
+          : 'Non-interactive terminal detected.';
+      throw new CliError(`${reason} Refusing to run \`hm uninstall\` without confirmation.`, {
+        exitCode: 2,
+        code: noInput ? 'INTERACTION_DISABLED' : 'CONFIRMATION_REQUIRED',
+        hint: 'Pass --yes (-y) to confirm non-interactively, or --dry-run (-n) to preview.',
+      });
+    }
+    showPreview();
+    const ask = deps.promptConfirm || ((q) => promptConfirm(q, { input: ctx.stdin || process.stdin, output: ctx.stderr || process.stderr, signal }));
+    const promptText = willBackup
+      ? `Uninstall ${name}? A backup is taken first. [y/N] `
+      : `Uninstall ${name}? [y/N] `;
+    if (!(await ask(promptText))) {
+      ctx.activity?.set?.({ outcome: 'cancelled' });
+      if (!quiet) console.log(c.gray('Cancelled.'));
+      return false;
+    }
+  }
+
+  return true;
+}
 
 /** @returns {CliError} */
 export function preBackupBlockedError(action, error, code = 'PRE_BACKUP_FAILED') {

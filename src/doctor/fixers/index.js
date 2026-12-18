@@ -47,6 +47,7 @@ import { DUP_PARAGRAPH_IO, FINDING_IO } from './dup-paragraph.js';
 import { applyDuplicateHarnessFix, planDuplicateHarnessFix } from './duplicate-harness.js';
 import { executeHmShadowedFix } from './hm-shadowed-execute.js';
 import { planHmShadowedFix } from './hm-shadowed.js';
+import { applyHmLauncherFix, planHmLauncherFix } from '../mcp-hm.js';
 import { applyHookCrlfFix, planHookCrlfFix } from './hook-crlf.js';
 import { applyInstallFix, applyNodeUpgradeDoctorFix, planInstallFix } from './install.js';
 import { applyLspBrokenFix, applyLspUnwiredFix, planLspBrokenFix, planLspUnwiredFix } from './lsp.js';
@@ -96,6 +97,8 @@ export async function planDoctorFix(item, opts = {}) {
       return planAuthPermsFix(item, opts);
     case 'hook-crlf':
       return planHookCrlfFix(item, opts);
+    case 'mcp-hm-launcher-stale':
+      return planHmLauncherFix(item, opts);
     case 'path-hygiene':
       return planPathHygieneFix(item, opts);
     case 'stale-lock':
@@ -218,6 +221,8 @@ async function dispatchDoctorFixApply(plan, opts) {
       return applyAuthPermsFix(plan, opts);
     case 'hook-crlf':
       return applyHookCrlfFix(plan, opts);
+    case 'mcp-hm-launcher-stale':
+      return applyHmLauncherFix(plan, opts);
     case 'path-hygiene':
       return applyPathHygieneFix(plan, opts);
     case 'stale-lock':

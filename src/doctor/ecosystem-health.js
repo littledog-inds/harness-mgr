@@ -1,5 +1,6 @@
 // Doctor submodule: ecosystem-health.js
 
+import { collectHmLauncherIssues } from './mcp-hm.js';
 import { effectiveMcpRecords } from '../opencode-mcp.js';
 import { fixableInstructionLink } from './dangling-links.js';
 import { inferSkillHarnessFromScopeOrPath } from './dangling-preview.js';
@@ -115,7 +116,7 @@ function buildIdenticalSkillDoctorItem(sk, locationSummary, primaryPath, breakdo
  * broken/off-PATH LSP binaries, broken/duplicate/hygiene hooks, and duplicate skills.
  */
 export function checkEcosystemHealth(ecosystem, opts = {}) {
-  const items = [];
+  const items = collectHmLauncherIssues(opts);
   const brokenMcps = [];
   const brokenLsps = [];
   const offPathLsps = [];
@@ -132,7 +133,7 @@ export function checkEcosystemHealth(ecosystem, opts = {}) {
     if (!s || typeof s !== 'object') continue;
     if (s.enabled === false || s.disabled === true || s.status === 'disabled') continue;
     const isBroken = Boolean(s.broken || s.commandMissing || s.urlMissing || s.status === 'broken');
-    if (!isBroken) continue;
+    if (!isBroken || (s.name === 'hm' && !s.projectPath && items.some((it) => it.kind === 'mcp-hm-launcher-stale' && it.path === s.configPath))) continue;
     brokenMcps.push(s);
 
     const sourceLabel = s.source || s.harnessId || 'unknown';

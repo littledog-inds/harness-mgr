@@ -499,6 +499,7 @@ function writeStdioRequest(child, payload) {
  *   homeDir: string | null | undefined,
  *   abortSignal: AbortSignal | null,
  *   spawnFn: typeof spawn,
+ *   onSpawn?: () => void,
  *   isRealSpawn: boolean,
  *   legacyOnly?: boolean,
  * }} ctx
@@ -650,6 +651,7 @@ function runStdioHandshake(ctx) {
         return;
       }
 
+      if (ctx.onSpawn) child.once('spawn', ctx.onSpawn);
       child.on?.('error', (err) => {
         const code = typeof err?.code === 'string' && err.code ? ` (${err.code})` : '';
         finish({ status: 'error', severity: 'error', error: `Failed to spawn MCP server${code}` });
@@ -719,6 +721,7 @@ function runStdioHandshake(ctx) {
  *   configOffline?: boolean | { value: boolean, gen: number },
  *   allowWorkspaceMcp?: boolean,
  *   spawnFn?: typeof spawn,
+ *   onSpawn?: () => void,
  *   warnTokens?: number,
  *   errorTokens?: number,
  * }} [opts]
@@ -867,6 +870,7 @@ export async function probeStdioMcpServer(server, opts = {}) {
     homeDir,
     abortSignal,
     spawnFn,
+    onSpawn: opts.onSpawn,
     isRealSpawn,
   };
   const { retryLegacy, ...result } = await runStdioHandshake(context);

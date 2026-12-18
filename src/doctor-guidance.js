@@ -25,6 +25,7 @@ export const DOCTOR_RULE_GUIDANCE = Object.freeze({
     source: 'OWASP Secrets Management Cheat Sheet',
     url: 'https://cheatsheetseries.owasp.org/cheatsheets/Secrets_Management_Cheat_Sheet.html',
   }),
+  'mcp-hm-launcher-stale': g({ basis: 'hm-heuristic', source: 'hm local MCP launcher and Node runtime requirements' }),
   'mcp-broken': g({
     basis: 'spec',
     source: 'Model Context Protocol (MCP) Transports Specification',

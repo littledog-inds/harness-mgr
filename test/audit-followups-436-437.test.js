@@ -330,9 +330,21 @@ test('#436: an unsupported or missing shell exits 2 and names the four supported
 // ---------------------------------------------------------------------------------------------
 
 const NO_POSITIONAL_COMMANDS = [
-  'status', 'check', 'clean', 'desktop', 'ps', 'ecosystem', 'mcp-server', 'lsp', 'hooks',
+  'status', 'check', 'clean', 'desktop', 'ps', 'ecosystem', 'lsp', 'hooks',
   'setup', 'self-update', 'update-node', 'bug-report', 'sbom', 'version',
 ];
+
+test('#1258: mcp-server accepts one known action and rejects stray arguments before startup', () => {
+  const spec = shared.findCommandSpec('mcp-server');
+  assert.equal(spec.maxPositionals, 1);
+  assert.deepEqual(spec.subactions, ['install', 'uninstall', 'verify']);
+  for (const args of [['bogus-positional'], ['install', 'extra'], ['uninstall', 'extra'], ['verify', 'extra']]) {
+    const res = runHm(['mcp-server', ...args]);
+    assert.equal(res.status, 2);
+    assert.equal(res.stdout, '');
+    assert.match(res.stderr, /Unknown mcp-server action|at most 1 positional argument/);
+  }
+});
 
 test('#436: exactly the commands that take no positionals declare maxPositionals: 0', () => {
   const declared = shared.COMMAND_SPECS.filter((s) => s.maxPositionals === 0).map((s) => s.name).sort();
