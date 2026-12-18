@@ -6,6 +6,7 @@ import os from 'node:os';
 import { normalizeFsPath } from '../platform.js';
 import { lstatSafe, isPathInsideDir } from '../fs-safe.js';
 import { formatBytes } from '../updater.js';
+import { isRemoteOrWslUncPathLocal } from './helpers.js';
 import {
   DEFAULT_CACHE_BLOAT_BYTES,
   DEFAULT_STATE_BLOAT_WARN_BYTES,
@@ -77,9 +78,13 @@ function measureDirBytesBounded(rootDir, { minAgeMs = 0, nowMs = Date.now() } = 
   let eligibleCount = 0;
   let recentCount = 0;
   let visited = 0;
-  const stack = [{ dir: rootDir, depth: 0 }];
+  const stack = [{ dir: rootDir, depth: 0, expected: lstRoot }];
   while (stack.length > 0 && visited < MAX_CACHE_MEASURE_ENTRIES) {
-    const { dir, depth } = stack.pop();
+    const { dir, depth, expected } = stack.pop();
+    // A queued subdirectory can be replaced before the walk reaches it.
+    const current = lstatSafe(dir);
+    if (!current?.isDirectory() || current.isSymbolicLink() ||
+        (expected.ino !== 0 && (current.ino !== expected.ino || current.dev !== expected.dev))) continue;
     let dirHandle;
     try {
       dirHandle = fs.opendirSync(dir);
@@ -95,7 +100,7 @@ function measureDirBytesBounded(rootDir, { minAgeMs = 0, nowMs = Date.now() } = 
         const lst = lstatSafe(full);
         if (!lst || lst.isSymbolicLink()) continue;
         if (lst.isDirectory()) {
-          if (depth < MAX_CACHE_MEASURE_DEPTH) stack.push({ dir: full, depth: depth + 1 });
+          if (depth < MAX_CACHE_MEASURE_DEPTH) stack.push({ dir: full, depth: depth + 1, expected: lst });
         } else if (lst.isFile()) {
           bytes += lst.size;
           if (useRecency && lst.mtimeMs > cutoffMs) {
@@ -294,8 +299,105 @@ export function getCacheBloatFixTier(item, FIX_TIERS, opts = {}) {
   return FIX_TIERS.SAFE_AUTO;
 }
 
-export function planCacheBloatFix(item, { FIX_TIERS, verifyNoSymlinkedAncestors }, opts = {}) {
+/**
+ * Scan the same verified roots with the same retention cutoff for diagnosis and planning.
+ * Always remeasure at plan time: files may have changed since the diagnostic scan.
+ * @param {string[]} cacheDirs
+ * @param {number} diagnosedTotalBytes
+ * @param {number} thresholdBytes
+ * @param {typeof import('./fixers/shared.js').verifyNoSymlinkedAncestors} verifyNoSymlinkedAncestors
+ * @param {{platform?: string, homeDir?: string, localAppDataDir?: string, nowMs?: number, minAgeMs?: number}} opts
+ */
+export function measureCachePrune(cacheDirs, diagnosedTotalBytes, thresholdBytes, verifyNoSymlinkedAncestors, opts) {
   const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
+  const homeDir = path.resolve(opts.homeDir || os.homedir());
+  const localAppData =
+    typeof opts.localAppDataDir === 'string' && opts.localAppDataDir.trim()
+      ? path.resolve(opts.localAppDataDir.trim())
+      : process.env.LOCALAPPDATA
+        ? path.resolve(process.env.LOCALAPPDATA)
+        : null;
+  const safeCacheDirs = [];
+  const cacheDirChecks = [];
+  const excludedRetentionDirs = [];
+  const roots = new Set();
+  const fsPlatform = process.platform === 'win32' ? 'win32' : platform;
+
+  for (const dir of cacheDirs) {
+    if (isRemoteOrWslUncPathLocal(dir)) return { error: 'Refusing remote cache directory' };
+    const resolved = path.resolve(dir);
+    // Reject overlapping roots before separating protected state from prunable caches.
+    if (roots.has(resolved)) continue;
+    // Conservatively reject case-only overlaps on case-insensitive macOS volumes.
+    const key = fsPlatform === 'darwin' ? resolved.toLowerCase() : resolved;
+    for (const root of roots) {
+      const other = fsPlatform === 'darwin' ? root.toLowerCase() : root;
+      if (isPathInsideDir(other, key, fsPlatform) || isPathInsideDir(key, other, fsPlatform)) {
+        return { error: 'Refusing overlapping cache directories' };
+      }
+    }
+    roots.add(resolved);
+    // Exclude retention-managed state dirs (~/.claude/debug, ~/.claude/file-history, ~/.gemini/tmp)
+    // so cache pruning never wipes recent logs/history that Tier 2 state-bloat retention promises to keep
+    if (isRetentionManagedStateDir(resolved, homeDir, platform)) {
+      excludedRetentionDirs.push(resolved);
+      continue;
+    }
+    const anchor = localAppData && isPathInsideDir(resolved, localAppData, fsPlatform) ? localAppData : homeDir;
+    if (normalizeFsPath(resolved) === normalizeFsPath(anchor)) return { error: 'Refusing cache at trusted root' };
+    const check = verifyNoSymlinkedAncestors(anchor, resolved, 'cache directory', fsPlatform);
+    if (!check.ok) {
+      return { error: check.error };
+    }
+    const lst = lstatSafe(resolved);
+    if (!lst || lst.isSymbolicLink() || !lst.isDirectory()) {
+      return { error: `Cache directory is not a regular directory (${resolved})` };
+    }
+    if (cacheDirChecks.some((rec) => isPathInsideDir(check.realDir, rec.realDir) || isPathInsideDir(rec.realDir, check.realDir))) {
+      return { error: 'Refusing overlapping cache directories' };
+    }
+    safeCacheDirs.push(resolved);
+    cacheDirChecks.push({ dir: resolved, anchor, realDir: check.realDir, dev: lst.dev, ino: lst.ino });
+  }
+
+  const hasLogDirs = safeCacheDirs.some((d) => isLogCacheDir(d));
+  const minAgeMs =
+    opts.minAgeMs !== undefined && opts.minAgeMs !== null
+      ? Math.max(0, Number(opts.minAgeMs) || 0)
+      : DEFAULT_CACHE_PRUNE_MIN_AGE_MS;
+  const nowMs = Number.isFinite(Number(opts.nowMs)) ? Number(opts.nowMs) : Date.now();
+
+  let eligibleBytes = 0;
+  let eligibleCount = 0;
+  let recentBytes = 0;
+  let recentCount = 0;
+  for (const d of safeCacheDirs) {
+    const m = measureDirBytesBounded(d, { minAgeMs, nowMs });
+    eligibleBytes += m.eligibleBytes;
+    eligibleCount += m.eligibleCount;
+    recentBytes += m.recentBytes;
+    recentCount += m.recentCount;
+  }
+
+  let excludedBytes = 0;
+  for (const dir of excludedRetentionDirs) {
+    if (verifyNoSymlinkedAncestors(homeDir, dir, 'retention directory', platform).ok) {
+      excludedBytes += measureDirBytesBounded(dir).bytes;
+    }
+  }
+  const remainingBytes =
+    excludedRetentionDirs.length > 0
+      ? Math.max(excludedBytes + recentBytes, diagnosedTotalBytes - eligibleBytes)
+      : recentBytes;
+
+  return {
+    safeCacheDirs, cacheDirChecks, excludedRetentionDirs, hasLogDirs, minAgeMs, nowMs,
+    eligibleBytes, eligibleCount, recentBytes, recentCount, excludedBytes, remainingBytes,
+    blockedByRetention: excludedRetentionDirs.length > 0 && (eligibleBytes === 0 || remainingBytes > thresholdBytes),
+  };
+}
+
+export function planCacheBloatFix(item, { FIX_TIERS, verifyNoSymlinkedAncestors }, opts = {}) {
   const target = item?.harness || item?.pruneTarget?.harness || null;
   const cacheDirs = item?.cacheDirs || item?.pruneTarget?.cacheDirs || target?.cacheDirs || [];
   const canPrune = Boolean(item?.severity !== 'info' && item?.pruneTarget?.canPrune && cacheDirs.length > 0);
@@ -316,77 +418,22 @@ export function planCacheBloatFix(item, { FIX_TIERS, verifyNoSymlinkedAncestors 
       ok: true,
       status: 'skipped',
       estimatedBytes: 0,
-      reason: 'Large data footprint is not auto-prunable; inspect manually before removing session/config data',
+      reason: item?.reclaimableCacheBytes === 0 && item?.cacheBytes > 0
+        ? 'No cache bytes eligible for automatic pruning under the retention policy'
+        : 'Large data footprint is not auto-prunable; inspect manually before removing session/config data',
     };
   }
 
   const isBelowThreshold = isUnmeasuredOrBelowThreshold(item, opts);
-  const homeDir = path.resolve(opts.homeDir || os.homedir());
-  const localAppData =
-    typeof opts.localAppDataDir === 'string' && opts.localAppDataDir.trim()
-      ? path.resolve(opts.localAppDataDir.trim())
-      : process.env.LOCALAPPDATA
-        ? path.resolve(process.env.LOCALAPPDATA)
-        : null;
-  const safeCacheDirs = [];
-  const cacheDirChecks = [];
-  const excludedRetentionDirs = [];
-
-  for (const dir of cacheDirs) {
-    const resolved = path.resolve(dir);
-    // Exclude retention-managed state dirs (~/.claude/debug, ~/.claude/file-history, ~/.gemini/tmp)
-    // so cache pruning never wipes recent logs/history that Tier 2 state-bloat retention promises to keep
-    if (isRetentionManagedStateDir(resolved, homeDir, platform)) {
-      excludedRetentionDirs.push(resolved);
-      continue;
-    }
-    const fsPlatform = process.platform === 'win32' ? 'win32' : platform;
-    const anchor = localAppData && isPathInsideDir(resolved, localAppData, fsPlatform) ? localAppData : homeDir;
-    const check = verifyNoSymlinkedAncestors(anchor, resolved, 'cache directory', fsPlatform);
-    if (!check.ok) {
-      return { ...base, ok: false, status: 'failed', error: check.error };
-    }
-    const lst = lstatSafe(resolved);
-    if (!lst || lst.isSymbolicLink() || !lst.isDirectory()) {
-      return { ...base, ok: false, status: 'failed', error: `Cache directory is not a regular directory (${resolved})` };
-    }
-    safeCacheDirs.push(resolved);
-    cacheDirChecks.push({ dir: resolved, anchor, realDir: check.realDir, dev: lst.dev, ino: lst.ino });
-  }
-
-  const hasLogDirs = safeCacheDirs.some((d) => isLogCacheDir(d));
+  const thresholdBytes = resolveThresholdBytes(item, opts);
+  const totalBytes = Number(item?.sizeBytes || target.cacheBytes || 0);
+  const scan = measureCachePrune(cacheDirs, totalBytes, thresholdBytes, verifyNoSymlinkedAncestors, opts);
+  if ('error' in scan) return { ...base, ok: false, status: 'failed', error: scan.error };
+  const {
+    safeCacheDirs, cacheDirChecks, excludedRetentionDirs, hasLogDirs, minAgeMs, nowMs,
+    eligibleBytes, eligibleCount, recentBytes, recentCount, excludedBytes, remainingBytes,
+  } = scan;
   const fixTier = hasLogDirs ? FIX_TIERS.CONFIRM_WITH_DIFF : FIX_TIERS.SAFE_AUTO;
-  const minAgeMs =
-    opts.minAgeMs !== undefined && opts.minAgeMs !== null
-      ? Math.max(0, Number(opts.minAgeMs) || 0)
-      : DEFAULT_CACHE_PRUNE_MIN_AGE_MS;
-  const nowMs = Number.isFinite(Number(opts.nowMs)) ? Number(opts.nowMs) : Date.now();
-
-  const analysis = analyzeCacheBloatItem(item, {
-    ...opts,
-    platform,
-    homeDir,
-    measureOnDisk: true,
-  });
-
-  let eligibleBytes = 0;
-  let eligibleCount = 0;
-  let recentBytes = 0;
-  let recentCount = 0;
-  for (const d of safeCacheDirs) {
-    const m = measureDirBytesBounded(d, { minAgeMs, nowMs });
-    eligibleBytes += m.eligibleBytes;
-    eligibleCount += m.eligibleCount;
-    recentBytes += m.recentBytes;
-    recentCount += m.recentCount;
-  }
-
-  const diagnosedTotalBytes = Number(item?.sizeBytes || target.cacheBytes || 0);
-  const excludedBytes = excludedRetentionDirs.reduce((sum, d) => sum + measureDirBytesBounded(d).bytes, 0);
-  const remainingBytes =
-    excludedRetentionDirs.length > 0
-      ? Math.max(excludedBytes, Math.max(0, diagnosedTotalBytes - eligibleBytes))
-      : recentBytes;
 
   if (safeCacheDirs.length === 0) {
     return {
@@ -399,7 +446,7 @@ export function planCacheBloatFix(item, { FIX_TIERS, verifyNoSymlinkedAncestors 
       excludedBytes: remainingBytes,
       reason:
         excludedRetentionDirs.length > 0
-          ? buildRetentionManagedCacheSkipReason(0, 0, remainingBytes, analysis.thresholdBytes)
+          ? buildRetentionManagedCacheSkipReason(0, 0, remainingBytes, thresholdBytes)
           : 'No eligible cache directories to prune',
     };
   }
@@ -417,7 +464,7 @@ export function planCacheBloatFix(item, { FIX_TIERS, verifyNoSymlinkedAncestors 
     };
   }
 
-  if (excludedRetentionDirs.length > 0 && (eligibleBytes === 0 || remainingBytes > analysis.thresholdBytes)) {
+  if (scan.blockedByRetention) {
     return {
       ...base,
       fixTier: FIX_TIERS.MANUAL_GUIDED,
@@ -430,7 +477,7 @@ export function planCacheBloatFix(item, { FIX_TIERS, verifyNoSymlinkedAncestors 
         safeCacheDirs.length,
         eligibleBytes,
         remainingBytes,
-        analysis.thresholdBytes
+        thresholdBytes
       ),
     };
   }
@@ -438,7 +485,7 @@ export function planCacheBloatFix(item, { FIX_TIERS, verifyNoSymlinkedAncestors 
   if (minAgeMs > 0 && (eligibleCount === 0 || eligibleBytes === 0)) {
     return {
       ...base,
-      fixTier,
+      fixTier: FIX_TIERS.MANUAL_GUIDED,
       ok: true,
       status: 'skipped',
       cacheDirs: safeCacheDirs,

@@ -94,7 +94,8 @@ test('#1209 Doctor distinguishes data and cache and ranks measured child trees a
   assert.equal(doctor.summary.byKind['data-footprint'], 1);
   assert.equal(doctor.summary.byKind['cache-bloat'], undefined);
   assert.equal(doctor.items.find((i) => i.key === item.key).detail, item.detail);
-  const [cache] = checkCacheAndLocks([h], { thresholdBytes: 9 }).items;
+  fs.utimesSync(path.join(map.opencode.cacheDirs[0], 'independent/cache'), 1, 1);
+  const [cache] = checkCacheAndLocks([h], { homeDir, thresholdBytes: 9 }).items;
   assert.equal(cache.kind, 'cache-bloat');
   assert.deepEqual(cache.actions, ['prune-cache']);
   assert.doesNotMatch(cache.detail, /downloads/);
