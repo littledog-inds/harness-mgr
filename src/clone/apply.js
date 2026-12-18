@@ -9,9 +9,9 @@ import { snapshotBeforeMutation } from '../auto-backup.js';
 import { validateAncestorsNoSymlinkEscape } from '../backup-export-helpers.js';
 import { isProtectedBackupAuthPath } from '../backup-path-rules.js';
 import { saveConfigSafe } from '../config.js';
-import { verifyInstalledTarget } from '../cli/install-verify.js';
 import { runDoctorDiagnostics } from '../doctor/diagnostics.js';
 import { writeFileAtomic } from '../fs-safe.js';
+import { verifyInstalledTarget } from '../install-verify.js';
 import { installDiscoverHarness } from '../updater.js';
 import {
   HARNESS_STATUSLINE_TARGETS,
