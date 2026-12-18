@@ -7,7 +7,7 @@ const SAFE_ID_RE = /^[a-z0-9][a-z0-9._-]{0,48}$/i;
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const ANSI_OSC_RE_G = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
 const ANSI_CSI_RE_G = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
-const CTRL_CHAR_RE = /[\x00-\x1f\x7f]/;
+const FEED_TIMESTAMP_RE = /^((?:\d{4}|[+-]\d{6})-\d{2}-(\d{2}))T(?:[01]\d|2[0-3]):\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/i;
 const CTRL_CHAR_RE_G = /[\x00-\x1f\x7f\x80-\x9f]/g;
 const SAFE_SLUG_RE = /^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/i;
 
@@ -183,9 +183,10 @@ export function validateFeedPayload(raw) {
     return { ok: false, error: 'Feed payload has missing or invalid feedId.' };
   }
   const rawTimestamp = typeof rec.updatedAt === 'string' ? rec.updatedAt.trim() : '';
-  const parsedMs = rawTimestamp && rawTimestamp.length <= 40 && !CTRL_CHAR_RE.test(rawTimestamp)
-    ? Date.parse(rawTimestamp) : NaN;
-  if (!Number.isFinite(parsedMs)) {
+  const parts = rawTimestamp.length <= 40 ? FEED_TIMESTAMP_RE.exec(rawTimestamp) : null;
+  const parsedMs = parts ? Date.parse(rawTimestamp) : NaN;
+  // Check the calendar day before applying the offset. Date.parse can roll February 31 into March.
+  if (!parts || !Number.isFinite(parsedMs) || new Date(parts[1]).getUTCDate() !== Number(parts[2])) {
     return { ok: false, error: 'Feed payload has missing or invalid updatedAt timestamp.' };
   }
   const updatedAt = new Date(parsedMs).toISOString();
