@@ -598,6 +598,7 @@ export async function withRemoteFileLock(lockPath, fn, label = 'remote', lockOpt
   let fd = null;
   /** @type {number | null} */
   let fdIno = null;
+  let sharingRetries = 0;
   while (fd === null) {
     if (signal?.aborted) {
       throw Object.assign(new Error(`${label} aborted while waiting for lock`), { code: 'EABORTED' });
@@ -619,8 +620,14 @@ export async function withRemoteFileLock(lockPath, fn, label = 'remote', lockOpt
         }
         throw err;
       }
-      if (err?.code !== 'EEXIST') throw err;
-      if (tryReclaimStaleRemoteLock(lockPath, isPidAlive)) continue;
+      if (err?.code === 'EEXIST') {
+        if (tryReclaimStaleRemoteLock(lockPath, isPidAlive)) continue;
+      } else {
+        // Windows can deny exclusive creation while a previous lock is pending deletion.
+        // Retry the open for up to 12 waits (300 ms). Never reclaim on a sharing error.
+        if (process.platform !== 'win32' || !['EPERM', 'EBUSY', 'EACCES'].includes(err?.code) || sharingRetries >= 12) throw err;
+        sharingRetries++;
+      }
       if (Date.now() - startMs > 10_000) {
         throw Object.assign(new Error(`Timed out waiting for ${label} lock "${lockPath}"`), { code: 'ELOCKED' });
       }
