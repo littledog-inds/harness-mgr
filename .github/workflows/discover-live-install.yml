@@ -1,0 +1,193 @@
+name: Discovery Live Install QA
+
+# Exercises every Discovery catalog item applicable to each OS (ubuntu-latest, macos-latest,
+# windows-latest) inside isolated per-item sandboxes (#1185). Verifies real `hm install` +
+# post-install detection across harnesses, utilities, MCPs, skills, LSPs, and explicitly classified
+# non-headless validation for GUI/manual/system-PM items. Uploads structured JSON + Markdown
+# reports and tracks failures as deduplicated GitHub bug or improvement issues.
+
+on:
+  schedule:
+    - cron: '19 6 * * 0'
+  workflow_dispatch:
+    inputs:
+      category:
+        description: 'Discovery category to test'
+        required: false
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - harnesses
+          - utilities
+          - mcps
+          - skills
+          - lsps
+          - apps
+      only:
+        description: 'Optional comma-separated catalog item IDs (e.g. mcp-context7,skill-superpowers)'
+        required: false
+        default: ''
+        type: string
+      dry_run:
+        description: 'Run dry-run plan validation without live mutating installs or issue creation'
+        required: false
+        default: false
+        type: boolean
+      file_issues:
+        description: 'File or update deduplicated GitHub issues for failures'
+        required: false
+        default: true
+        type: boolean
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  live-install:
+    name: ${{ matrix.os }} / ${{ matrix.bucket.slug }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        bucket:
+          - category: harnesses
+            shard: '1/1'
+            slug: harnesses
+          - category: utilities
+            shard: '1/2'
+            slug: utilities-1
+          - category: utilities
+            shard: '2/2'
+            slug: utilities-2
+          - category: mcps
+            shard: '1/1'
+            slug: mcps
+          - category: skills
+            shard: '1/2'
+            slug: skills-1
+          - category: skills
+            shard: '2/2'
+            slug: skills-2
+          - category: lsps
+            shard: '1/1'
+            slug: lsps
+          - category: apps
+            shard: '1/1'
+            slug: apps
+
+    steps:
+      - name: Checkout repository
+        if: ${{ inputs.category == '' || inputs.category == 'all' || inputs.category == matrix.bucket.category }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 26
+        if: ${{ inputs.category == '' || inputs.category == 'all' || inputs.category == matrix.bucket.category }}
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+          package-manager-cache: false
+
+      - name: Run Discovery live install QA shard
+        if: ${{ inputs.category == '' || inputs.category == 'all' || inputs.category == matrix.bucket.category }}
+        shell: bash
+        env:
+          BUCKET_CATEGORY: ${{ matrix.bucket.category }}
+          BUCKET_SHARD: ${{ matrix.bucket.shard }}
+          BUCKET_SLUG: ${{ matrix.bucket.slug }}
+          PLATFORM_LABEL: ${{ matrix.os }}
+          INPUT_ONLY: ${{ inputs.only }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          out_dir="${RUNNER_TEMP}/discover-live-qa-${PLATFORM_LABEL}-${BUCKET_SLUG}"
+          args=(
+            --category "${BUCKET_CATEGORY}"
+            --shard "${BUCKET_SHARD}"
+            --platform-label "${PLATFORM_LABEL}"
+            --root "${RUNNER_TEMP}"
+            --out "${out_dir}"
+            --summary "${GITHUB_STEP_SUMMARY}"
+          )
+          if [ -n "${INPUT_ONLY:-}" ]; then
+            args+=(--only "${INPUT_ONLY}")
+          fi
+          if [ "${INPUT_DRY_RUN:-false}" = "true" ]; then
+            args+=(--dry-run)
+          fi
+          node scripts/discover-live-install-qa.mjs "${args[@]}"
+
+      - name: Upload JSON and Markdown QA reports
+        if: ${{ always() && (inputs.category == '' || inputs.category == 'all' || inputs.category == matrix.bucket.category) }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: discover-live-qa-${{ matrix.os }}-${{ matrix.bucket.slug }}
+          path: |
+            ${{ runner.temp }}/discover-live-qa-${{ matrix.os }}-${{ matrix.bucket.slug }}/report.json
+            ${{ runner.temp }}/discover-live-qa-${{ matrix.os }}-${{ matrix.bucket.slug }}/summary.md
+          if-no-files-found: ignore
+          retention-days: 30
+
+  file-issues:
+    name: Track deduplicated bug & improvement issues
+    needs: [live-install]
+    if: ${{ always() && (github.event_name == 'schedule' || inputs.file_issues) && !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 26
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+          package-manager-cache: false
+
+      - name: Download shard QA reports
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: discover-live-qa-*
+          path: ${{ runner.temp }}/discover-live-reports
+
+      - name: File or update deduplicated GitHub issues
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPORTS_DIR: ${{ runner.temp }}/discover-live-reports
+          ISSUES_OUT: ${{ runner.temp }}/discover-live-issues
+        run: |
+          set -euo pipefail
+          if [ ! -d "${REPORTS_DIR}" ]; then
+            echo "No Discovery live QA reports found."
+            exit 0
+          fi
+          node scripts/discover-live-install-qa.mjs \
+            --file-issues-from "${REPORTS_DIR}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --max-issues 5 \
+            --out "${ISSUES_OUT}" \
+            --summary "${GITHUB_STEP_SUMMARY}"
+
+      - name: Upload issue-tracking ledger
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: discover-live-qa-filed-issues
+          path: ${{ runner.temp }}/discover-live-issues/filed-issues.json
+          if-no-files-found: ignore
+          retention-days: 14
