@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Weekly targeted mutation testing runner (#656).
 // Runs token-aware mutations against isolated temp copies (never mutating the working tree)
-// on fs-safe.js, file-lock.js, TOML/JSONC parsers, and backup.js restore.
+// on fs-safe.js, file-lock.js, TOML/JSONC parsers, and backup restore.
 // Zero runtime dependencies; Node.js >= 20 ESM; shell: false.
 
 import fs from 'node:fs';

@@ -816,15 +816,54 @@ Content-addressable config snapshots, auth-file exclusions, atomic restores, del
 | --- | --- |
 | `verifyBackupStore` | Reads the backup store under its lock. Repair only renames unreadable snapshot manifests into a 0700 quarantine directory inside the store; it never follows links and never deletes data. |
 
-### [`src/backup.js`](../src/backup.js)
+### [`src/backup/blobs.js`](../src/backup/blobs.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `writeFileAtomicSecure` | Writes backup blobs and manifests atomically using exclusive temp files and owner-only permissions. |
+
+### [`src/backup/export.js`](../src/backup/export.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `exportBackupSnapshot` | Exports snapshot contents to a validated local directory while rejecting UNC/root/home/symlink-escape destinations. |
+| `importBackupSnapshot` | Reads a local export directory without following symlinks, verifies every file hash, and writes blobs and one manifest into the backup store under its lock. |
+
+### [`src/backup/queries.js`](../src/backup/queries.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `deleteBackupSnapshot` | Validates snapshot IDs, rejects symlink targets, deletes snapshot metadata under store lock, and garbage-collects unreferenced blobs. |
+
+### [`src/backup/restore.js`](../src/backup/restore.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `restoreBackupSnapshot` | Restores files atomically after a safety snapshot. Replaces destination links and junctions before writing and excludes protected auth paths. |
+
+### [`src/backup/retention.js`](../src/backup/retention.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `pruneBackupStore` | Deletes expired snapshot manifests and unreferenced content-addressed blobs under the backup store lock. |
+
+### [`src/backup/snapshot-helpers.js`](../src/backup/snapshot-helpers.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `cleanupStagedBlobs` | Removes newly staged non-symlink blob files when a snapshot capture is aborted before manifest publish. |
+
+### [`src/backup/snapshot.js`](../src/backup/snapshot.js)
 
 | Symbol | Boundary |
 | --- | --- |
 | `createBackupSnapshot` | Captures an atomic content-addressable snapshot of eligible local configs under a store lock while excluding protected auth/credential files. |
-| `deleteBackupSnapshot` | Validates snapshot IDs, rejects symlink targets, deletes snapshot metadata under store lock, and garbage-collects unreferenced blobs. |
-| `exportBackupSnapshot` | Exports snapshot contents to a validated local directory while rejecting UNC/root/home/symlink-escape destinations. |
-| `importBackupSnapshot` | Reads a local export directory without following symlinks, verifies every file hash, and writes blobs and one manifest into the backup store under its lock. |
-| `restoreBackupSnapshot` | Restores files atomically after a safety snapshot. Replaces destination links and junctions before writing and excludes protected auth paths. |
+
+### [`src/backup/store.js`](../src/backup/store.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `withBackupStoreLock` | Validates backup store directories without following symlinks and coordinates exclusive interprocess `.store.lock` files. |
 
 ### [`src/checked-removal.js`](../src/checked-removal.js)
 
@@ -928,7 +967,7 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | --- | --- |
 | `applyRestore` | Writes relative to a pinned parent directory. Rechecks link identity before replacement and live file contents before atomic publication. |
 
-### [`src/backup.js`](../src/backup.js)
+### [`src/backup/restore.js`](../src/backup/restore.js)
 
 | Symbol | Boundary |
 | --- | --- |
