@@ -115,16 +115,15 @@ export function buildHelpOverlay(totalW, state = null, totalH = 25, meta = null)
       entries: [
         { keys: `${theme.keyCap(g.arrowsLR)} ${theme.keyCap('1-4')} ${theme.keyCap('Tab')}`, desc: `Switch visible tabs (${viewLabel} View)` },
         { keys: `${theme.keyCap('V')}`, desc: 'Toggle Simple / Full View (tabs, chips & inspector)' },
-        { keys: `${theme.keyCap('Space')} / ${theme.keyCap('I')}`, desc: 'Inspect selected item details popup' },
+        { keys: `${theme.keyCap('Space')} / ${theme.keyCap('I')} ${theme.keyCap('F6')}`, desc: 'Inspect selected item (I on Doctor) / Cycle cell details' },
         { keys: `${theme.keyCap('P')} / ${theme.keyCap(',')}`, desc: "Open Preferences (view, tabs, Welcome & What's New)" },
         { keys: `${theme.keyCap(':')} / ${theme.keyCap('Ctrl+P')}`, desc: 'Command Palette (Backups, hidden tabs & Welcome)' },
         { keys: `${theme.keyCap(g.arrowsUD)} ${theme.keyCap('PgUp/Dn')} ${theme.keyCap('j k')}`, desc: 'Move selection (Home / End)' },
-        { keys: `${theme.keyCap('g')} ${theme.keyCap('s')} ${theme.keyCap('/')}`, desc: 'Category filter / Sort / Live search' },
-        { keys: `${theme.keyCap('Enter')} ${theme.keyCap('[ ]')} ${theme.keyCap('v')}`, desc: 'Actions menu / Scroll Inspector / Preview notes' },
+        { keys: `${theme.keyCap('g')} ${theme.keyCap('s')} ${theme.keyCap('/')}`, desc: 'Category filter (fix groups on Doctor) / Sort / Search' },
+        { keys: `${theme.keyCap('Enter')} ${theme.keyCap('[ ]')} ${theme.keyCap('v')}`, desc: 'Actions menu (incl. skill removal) / Scroll pane / Preview' },
         { keys: `${theme.keyCap('t')} ${theme.keyCap('N')} ${theme.keyCap('M')} ${theme.keyCap('n')} ${theme.keyCap('m')}`, desc: 'Theme / Notices / RAM / Icons / Mouse' },
         { keys: `${theme.keyCap('Ctrl+U')} ${theme.keyCap('!')}/${theme.keyCap('Ctrl+B')} ${theme.keyCap('?')} ${theme.keyCap('q')}`, desc: 'Self-update / Bug+Diag / Help / Quit' },
         { keys: `${theme.keyCap('r')} / ${theme.keyCap('R')}`, desc: 'Refresh selected item / Refresh everything (bypass caches)' },
-        { keys: `${theme.keyCap('F6')}`, desc: 'Cycle cell details' },
       ],
     },
     {
@@ -134,8 +133,11 @@ export function buildHelpOverlay(totalW, state = null, totalH = 25, meta = null)
         { keys: `${theme.keyCap('l')} ${theme.keyCap('a')} ${theme.keyCap('x')} ${theme.keyCap('p')} ${theme.keyCap('d')}`, desc: 'Launch / Toggle apps / Dupes / PATH / Doctor' },
         { keys: `${theme.keyCap('w')} ${theme.keyCap('S')}`, desc: `WSL scan / Stop VM (Installed ${g.arrowR} WSL)` },
         { keys: `${theme.keyCap('i')}${theme.keyCap('o')} ${theme.keyCap('f/F')} ${theme.keyCap('b/B')} ${theme.keyCap('c/C')} ${theme.keyCap('H/L')}`, desc: 'Install / Web / Batch / Feeds / Sub / Hide / Limit (Discover)' },
-        { keys: `${theme.keyCap('f')} ${theme.keyCap('F')} ${theme.keyCap('K')} ${theme.keyCap('O')} ${theme.keyCap('B')} ${theme.keyCap('c')}`, desc: 'Fix / All / Cache prune / Clean .old / Doctors / Copy report' },
         { keys: `${theme.keyCap('G')} ${theme.keyCap('H')} ${theme.keyCap('b')} ${theme.keyCap('f')}`, desc: 'Group MCP / Hide uncfg / Tool pivot / Skill drift (Ecosystem)' },
+        { keys: `${theme.keyCap('a')} ${theme.keyCap('Space')} ${theme.keyCap('g')}`, desc: 'Doctor - Ask Agent (any tier) / Select one / Pick group' },
+        { keys: `${theme.keyCap('S')} / ${theme.keyCap('Ctrl+A')}`, desc: 'Doctor - Select or clear all visible fixable findings' },
+        { keys: `${theme.keyCap('d')} ${theme.keyCap('h')} ${theme.keyCap('u')}`, desc: 'Shell profiles - Diff / History / Restore from backup' },
+        { keys: `${theme.keyCap('f')} ${theme.keyCap('F')} ${theme.keyCap('K')} ${theme.keyCap('O')} ${theme.keyCap('B')} ${theme.keyCap('c')}`, desc: 'Fix / All / Cache prune / Clean .old / Doctors / Copy report' },
       ],
     },
   ];
@@ -151,10 +153,8 @@ export function buildHelpOverlay(totalW, state = null, totalH = 25, meta = null)
 
   const rawRows = [
     ` ${c.bold(theme.accent(`Harness Manager ${verStr}`))}${upHint ? theme.warn(upHint) : theme.muted(` ${g.sep} github.com/littledog-inds/harness-mgr`)}`,
-    '',
   ];
-  sections.forEach((sec, secIdx) => {
-    if (secIdx > 0) rawRows.push('');
+  sections.forEach((sec) => {
     rawRows.push(` ${c.bold(theme.accent(sec.heading))}`);
     for (const entry of sec.entries) {
       const keyW = visibleLength(entry.keys);

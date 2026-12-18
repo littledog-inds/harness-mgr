@@ -713,7 +713,7 @@ function tuiHarness(sb) {
   return { state, notices, press, actions, sb };
 }
 
-test('#668 TUI keys: `d` shows a redacted diff, `H` opens backups, `r` asks before restoring', POSIX_ONLY, async () => {
+test('#668 TUI keys: `d` shows a redacted diff, `h` opens backups, `u` asks before restoring', POSIX_ONLY, async () => {
   const sb = makeSandbox();
   const zshrc = path.join(sb.home, '.zshrc');
   fs.writeFileSync(zshrc, `export EDITOR=vim\nexport GH_TOKEN=${FAKE_PLAIN}\n`);
@@ -737,13 +737,13 @@ test('#668 TUI keys: `d` shows a redacted diff, `H` opens backups, `r` asks befo
   assert.match(h.state.textModal.subtitle, /changed since backup/);
   h.state.textModal = null;
 
-  await h.press('H', { name: 'h', shift: true });
-  assert.ok(h.state.backupModal, 'H jumps to the backup history');
+  await h.press('h', { name: 'h' });
+  assert.ok(h.state.backupModal, 'h jumps to the backup history');
   const ids = (h.state.backupModal.snapshots || []).map((s) => s.id);
   if (ids.length > 0) assert.equal(h.state.backupModal.snapshots[h.state.backupModal.selectedSnap].id, item.shell.drift.snapshotId);
   h.state.backupModal = null;
 
-  await h.press('r', { name: 'r' });
+  await h.press('u', { name: 'u' });
   assert.ok(h.state.confirm, 'restore asks for confirmation');
   assert.equal(h.state.confirm.destructive, true);
   assert.equal(h.state.confirm.selected, 1, 'Cancel is the default');
@@ -758,7 +758,7 @@ test('#668 TUI keys: `d` without a backup explains instead of failing', POSIX_ON
   await h.press('d', { name: 'd' });
   assert.equal(h.state.textModal, null);
   assert.ok(h.notices.some((n) => /No backup snapshot contains/.test(n.text)), JSON.stringify(h.notices));
-  await h.press('r', { name: 'r' });
+  await h.press('u', { name: 'u' });
   assert.equal(h.state.confirm, null);
 });
 

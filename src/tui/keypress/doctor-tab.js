@@ -31,9 +31,12 @@ async function handleDoctorBatchKeys(ctx, str, key, item) {
   if (str === 'g') { openDoctorBatchGroupPicker?.(); return true; }
   if (str === 'E') { openDoctorExportBundleMenu?.(); return true; }
   if (str === 'A') { await openDoctorFixAuditModal?.(); return true; }
-  if (str === 'a') {
-    if (typeof toggleDoctorBatchSelectAllFixable === 'function') toggleDoctorBatchSelectAllFixable();
-    else if (item) askAgentForDoctorItem?.(item);
+  if (!key?.meta && ((key?.ctrl && key.name === 'a') || (!key?.ctrl && str === 'S'))) {
+    toggleDoctorBatchSelectAllFixable?.();
+    return true;
+  }
+  if (str === 'a' && !key?.ctrl && !key?.meta) {
+    if (item) askAgentForDoctorItem?.(item);
     return true;
   }
   if (str === 'f' && countDoctorBatchSelected(state) > 0 && typeof confirmApplySelectedDoctorBatch === 'function') {

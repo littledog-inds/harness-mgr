@@ -429,7 +429,7 @@ test('#835: registered TUI keypress handlers and SKILL_DRIFT_OPTIONS stay in syn
     .sort();
   assert.deepEqual(staleDoctorDocs, [], `stale Doctor tab keys in docs/tui-guide.md: ${staleDoctorDocs.join(', ')}`);
 
-  // 5. Ecosystem tab: code <-> docs (`r` is handled in global.js for Shell Profile restore and also listed in Ecosystem row)
+  // 5. Ecosystem tab: code <-> docs
   const missingEcosystemDocs = [...ecosystemKeys].filter((k) => !guide.scopes.ecosystem.has(k)).sort();
   assert.deepEqual(
     missingEcosystemDocs,
@@ -437,7 +437,7 @@ test('#835: registered TUI keypress handlers and SKILL_DRIFT_OPTIONS stay in syn
     `Ecosystem tab keys missing from docs/tui-guide.md: ${missingEcosystemDocs.join(', ')}`
   );
   const staleEcosystemDocs = [...guide.scopes.ecosystem]
-    .filter((k) => !ecosystemKeys.has(k) && !(k === 'r' && globalKeys.has('r')))
+    .filter((k) => !ecosystemKeys.has(k))
     .sort();
   assert.deepEqual(staleEcosystemDocs, [], `stale Ecosystem tab keys in docs/tui-guide.md: ${staleEcosystemDocs.join(', ')}`);
 

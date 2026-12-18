@@ -1649,7 +1649,7 @@ test('runTui: Doctor all-issue actions, Discover WSL install, Dedupe Picker keyb
     if (ctl.state.confirm) await sendKey(tty.stdin, 'n');
     if (ctl.state.modal) await dismissModalAndWaitForRefresh(tty.stdin, ctl, 'Repair modal close');
 
-    // 6. Ecosystem tab: toolbar button clicks (Group, Hide, Pivot) + skill `d` remove copy confirm
+    // 6. Ecosystem tab: toolbar button clicks (Group, Hide, Pivot) + skill `d` must not remove a copy
     await sendKey(tty.stdin, '4');
     await waitFor(() => ctl.state.tab === 3);
     const hmEco = ctl.getLastHitMap();
@@ -1661,8 +1661,8 @@ test('runTui: Doctor all-issue actions, Discover WSL install, Dedupe Picker keyb
     ctl.state.tabFilter.ecosystem = 'skill';
     ctl.state.selected[3] = 0;
     ctl.render();
-    await sendKey(tty.stdin, 'd'); // confirmRemoveSkillCopy (validates safe root & either notices or opens confirm)
-    if (ctl.state.confirm) await sendKey(tty.stdin, 'n');
+    await sendKey(tty.stdin, 'd');
+    assert.equal(ctl.state.confirm, null, 'd is reserved for shell profile diff');
 
     // 7. Command Palette: execute multiple commands (density, reduced motion, icons, mouse, theme, help, welcome, refresh)
     for (const q of ['density', 'reduced', 'icon', 'welcome', 'help', 'refresh']) {

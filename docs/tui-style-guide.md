@@ -83,6 +83,12 @@ Show at most 5 main hints or 6 modal hints. Use `theme.keyCap()`, lowercase acti
 Put `Esc` last. Use `buildModalFooter()` for every modal. Supply candidates from longest to shortest, with at least one usable hint.
 Keep hint counts equal in color and ASCII at each viewport.
 
+Use one command per shortcut across global keys and the active tab. Check each modal separately.
+Keep the command the same across row kinds. Case matters. Use `npm run ux:check` to check for collisions.
+On Doctor, `a` always means Ask Agent. `S` or `Ctrl+A` selects or clears all visible fixable findings.
+On Ecosystem, `H` hides or shows unconfigured entries. Shell profiles use `h` for history, `d` for diff and `u` for restore.
+Keep `r` for refresh. Put skill copy removal in the `Enter` menu with confirmation.
+
 ## 8. Modals & Overlays
 
 Use `Action · target` for titles and `Action | target` in ASCII. Reserve the right edge for position or count.

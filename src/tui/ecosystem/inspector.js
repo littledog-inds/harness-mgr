@@ -314,8 +314,8 @@ function renderSkillInspector(content, selectedItem, innerW, sep, isPopup, fitHi
       removableDupCopies.length === 0 && locInfo.symlinkCount > 0
         ? `Matching SKILL.md across ${copyCount} locations (physical copies); all physical copies are referenced by active symlinks`
         : locInfo.symlinkCount > 0
-          ? `Matching SKILL.md across ${copyCount} locations (physical copies); +${locInfo.symlinkCount} symlink${locInfo.symlinkCount === 1 ? '' : 's'} preserved — check companion files before [d]`
-          : `Matching SKILL.md across ${copyCount} locations — check companion files before [d]`;
+          ? `Matching SKILL.md across ${copyCount} locations (physical copies); +${locInfo.symlinkCount} symlink${locInfo.symlinkCount === 1 ? '' : 's'} preserved — check companion files before removal`
+          : `Matching SKILL.md across ${copyCount} locations — check companion files before removal`;
     for (const l of wrapText(dupMsg, Math.max(10, innerW - 2))) content.push(' ' + theme.warn(l));
     if (locInfo.symlinkCount > 0 && breakdown.text) {
       for (const l of wrapText(breakdown.text, Math.max(10, innerW - 2))) content.push(' ' + theme.subtle(l));
@@ -374,7 +374,7 @@ function renderSkillInspector(content, selectedItem, innerW, sep, isPopup, fitHi
   if (!isPopup) {
     content.push('');
     if (dupStatus === 'identical' && removableDupCopies.length > 0) {
-      content.push(fitHints([{ key: 'v', label: 'preview', short: 'view' }, { key: 'o', label: 'open', style: theme.subtle }, { key: 'd', label: 'rm dup', style: theme.warn }], innerW));
+      content.push(fitHints([{ key: 'v', label: 'preview', short: 'view' }, { key: 'o', label: 'open', style: theme.subtle }, { key: 'Enter', label: 'actions' }], innerW));
     } else if (dupStatus === 'override') {
       content.push(fitHints([{ key: 'f', label: 'resolve', style: theme.accent2 }, { key: 'v', label: 'view diff', short: 'diff', style: theme.accent2 }, { key: 'o', label: 'open', style: theme.subtle }, { key: 'Enter', label: 'actions' }], innerW));
     } else {

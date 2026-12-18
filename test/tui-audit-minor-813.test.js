@@ -246,15 +246,15 @@ test('#813.2: buildShellTable passes values through sanitizeText and never shows
   });
 });
 
-test('#813.2: Shell inspector uses fitActionHints keycaps for v/d/H/r and stays within narrow widths', () => {
+test('#813.2: Shell inspector uses fitActionHints keycaps for v/d/h/u and stays within narrow widths', () => {
   const helpers = { sep: '---', kvRow: (k, v) => `${k}: ${v}` };
   const backed = buildShellProfileRows([{ ...PROFILE, drift: { status: 'changed', snapshotId: 'snap-1' } }])[0];
   const unbacked = buildShellProfileRows([PROFILE])[0];
   const deleted = buildShellProfileRows([{ ...PROFILE, exists: false, drift: { status: 'missing', snapshotId: 'snap-1' } }])[0];
   withModes({ color: false }, () => {
     const wide = stripAnsi(renderShellInspector(backed, 90, helpers).at(-1));
-    for (const key of ['v', 'd', 'H', 'r', 'Enter']) assert.ok(wide.includes(`${key}]`) || wide.includes(` ${key} `), `${key} keycap: ${wide}`);
-    assert.match(wide, /r\]? restore/);
+    for (const key of ['v', 'd', 'h', 'u', 'Enter']) assert.ok(wide.includes(`${key}]`) || wide.includes(` ${key} `), `${key} keycap: ${wide}`);
+    assert.match(wide, /u\]? restore/);
     assert.match(stripAnsi(renderShellInspector(unbacked, 90, helpers).at(-1)), /r\]? refresh/);
     assert.ok(!/v\]? preview/.test(stripAnsi(renderShellInspector(deleted, 90, helpers).at(-1))), 'no preview for a deleted profile');
     for (const W of [24, 32, 40]) {
@@ -266,9 +266,9 @@ test('#813.2: Shell inspector uses fitActionHints keycaps for v/d/H/r and stays 
   });
 });
 
-test('#813.2: docs/tui-guide.md documents the Shell Profiles d/H/r keys', () => {
+test('#813.2: docs/tui-guide.md documents the Shell Profiles d/h/u keys', () => {
   const guide = fs.readFileSync(path.join(ROOT, 'docs', 'tui-guide.md'), 'utf8');
-  assert.match(guide, /\| `Ecosystem` \(Shell Profiles\) \| `d` \/ `H` \/ `r` \|/);
+  assert.match(guide, /\| `Ecosystem` \(Shell Profiles\) \| `d` \/ `h` \/ `u` \|/);
   assert.match(guide, /`PROFILE`, `SHELL`, `PATH \/ AI ENV`, and `BACKUP`/);
 });
 

@@ -3,6 +3,8 @@
 // palette and the hotkey always do the same thing.
 // It must not import state.js: state.js -> settings.js -> palette.js would form an import cycle.
 
+import { getEcosystemItems } from './ecosystem/rows.js';
+
 /**
  * @typedef {{ id: string, category: string, label: string, hint: string, keywords: string[], run: () => any }} ShortcutPaletteItem
  */
@@ -21,8 +23,18 @@ const TAB_SHORTCUTS = Object.freeze({
     ['c', 'Cycle Sub-Category', ['category', 'subcategory', 'sub-category', 'skills', 'mcp', 'cycle']],
     ['X', 'Uninstall Selected Item', ['uninstall', 'remove', 'delete', 'selected']],
   ],
-  doctor: [['f', 'Fix Selected Finding', ['fix', 'repair', 'resolve', 'finding', 'doctor']]],
-  ecosystem: [['X', 'Uninstall Selected Item', ['uninstall', 'remove', 'delete', 'selected']]],
+  doctor: [
+    ['f', 'Fix Selected Finding', ['fix', 'repair', 'resolve', 'finding', 'doctor']],
+    ['a', 'Ask Agent About Selected Finding', ['doctor', 'troubleshoot', 'handoff']],
+    ['S', 'Select or Clear All Visible Fixable Findings', ['doctor', 'select all', 'batch', 'Ctrl+A']],
+  ],
+  ecosystem: [
+    ['X', 'Uninstall Selected Item', ['uninstall', 'remove', 'delete', 'selected']],
+    ['H', 'Toggle Hide Unconfigured', ['ecosystem', 'configs', 'show']],
+    ['h', 'Open Shell Profile History', ['shell', 'profile', 'backup', 'time machine']],
+    ['d', 'Diff Shell Profile Against Backup', ['shell', 'profile', 'diff', 'backup']],
+    ['u', 'Restore Shell Profile From Backup', ['shell', 'profile', 'restore', 'backup']],
+  ],
 });
 
 /**
@@ -33,6 +45,9 @@ const TAB_SHORTCUTS = Object.freeze({
  * @returns {ShortcutPaletteItem[]}
  */
 export function buildShortcutPaletteItems(s, act, visibleTabIds) {
+  const tabId = resolvePaletteTabId(s, visibleTabIds);
+  // Selection uses the canonical slot even when Ecosystem is temporarily revealed.
+  const profile = tabId === 'ecosystem' ? getEcosystemItems(s)[s.selected?.[3] ?? 0]?.shell : null;
   /** @param {string} key */
   const press = (key) => () => act.pressKey?.(key);
   /** @type {ShortcutPaletteItem[]} */
@@ -48,7 +63,7 @@ export function buildShortcutPaletteItems(s, act, visibleTabIds) {
     {
       id: 'key:category',
       category: 'Actions',
-      label: 'Cycle Category Filter',
+      label: tabId === 'doctor' ? 'Pick Doctor Fix Group' : 'Cycle Category Filter',
       hint: 'g',
       keywords: ['category', 'filter', 'group', 'section', 'cycle'],
       run: press('g'),
@@ -65,7 +80,7 @@ export function buildShortcutPaletteItems(s, act, visibleTabIds) {
       id: 'action:run-all-doctors',
       category: 'Actions',
       label: 'Run All Native Doctors',
-      hint: 'B',
+      hint: tabId === 'doctor' ? 'B' : 'Doctor B',
       keywords: ['doctor', 'doctors', 'native', 'run', 'all', 'diagnostics', 'health', 'check', 'audit'],
       run: () => act.runAllDoctors?.(),
     },
@@ -73,7 +88,7 @@ export function buildShortcutPaletteItems(s, act, visibleTabIds) {
       id: 'action:copy-doctor-report',
       category: 'Actions',
       label: 'Copy Redacted Doctor Report',
-      hint: 'c',
+      hint: tabId === 'doctor' ? 'c' : 'Doctor c',
       keywords: ['copy', 'clipboard', 'redacted', 'doctor', 'report', 'diagnostics', 'share', 'bug', 'issue'],
       run: () => act.copyDoctorReport?.(),
     },
@@ -81,14 +96,16 @@ export function buildShortcutPaletteItems(s, act, visibleTabIds) {
       id: 'action:audit-doctor-fixes',
       category: 'Actions',
       label: 'Audit Past Doctor Fixes',
-      hint: 'A',
+      hint: tabId === 'doctor' ? 'A' : 'Doctor A',
       keywords: ['audit', 'past', 'fixes', 'superseded', 'drifted', 'rollback', 'doctor', 'activity'],
       run: () => act.auditDoctorFixes?.(),
     },
   ];
-  const tabId = resolvePaletteTabId(s, visibleTabIds);
   for (const [key, label, keywords] of TAB_SHORTCUTS[tabId] || []) {
-    items.push({ id: `key:${tabId}:${key}`, category: 'Actions', label, hint: key, keywords, run: press(key) });
+    if (tabId === 'ecosystem' && (key === 'd' || key === 'h') && !profile) continue;
+    if (tabId === 'ecosystem' && key === 'u' && !profile?.drift?.snapshotId) continue;
+    const hint = tabId === 'doctor' && key === 'S' ? 'S / Ctrl+A' : key;
+    items.push({ id: `key:${tabId}:${key}`, category: 'Actions', label, hint, keywords, run: press(key) });
   }
   return items;
 }

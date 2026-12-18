@@ -37,6 +37,9 @@ const DESC_PREFIXES = [
   'Install / Web / Batch',
   'Fix / All / Cache prune',
   'Group MCP / Hide uncfg',
+  'Doctor - Ask Agent',
+  'Doctor - Select or clear',
+  'Shell profiles',
 ];
 
 const VIEWPORTS = [
@@ -55,7 +58,9 @@ for (const color of [true, false]) {
 
         const seenCols = new Set();
         const found = new Set();
-        for (let scroll = 0; scroll <= 36; scroll += 3) {
+        const meta = {};
+        buildHelpOverlay(cols, {}, rows - 3, meta);
+        for (let scroll = 0; scroll <= meta.maxScroll + 2; scroll += 3) {
           const state = createInitialTuiState({});
           state.viewMode = 'full';
           state.showHelp = true;

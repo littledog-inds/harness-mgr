@@ -120,13 +120,13 @@ export function renderShellInspector(row, innerW, helpers) {
 
   if (!helpers.isPopup) {
     out.push('');
-    // Keycap hints (#813); `r` restores only when a backup exists, otherwise it is the global refresh.
+    // Only offer restore when the profile has a backup.
     const hints = [];
     if (p.exists) hints.push({ key: 'v', label: 'preview', short: 'view', style: theme.subtle });
     hints.push(
       { key: 'd', label: 'diff vs backup', short: 'diff', style: theme.subtle },
-      { key: 'H', label: 'history', short: 'hist', style: theme.subtle },
-      drift.snapshotId ? { key: 'r', label: 'restore', style: theme.warn } : { key: 'r', label: 'refresh', style: theme.subtle },
+      { key: 'h', label: 'history', short: 'hist', style: theme.subtle },
+      drift.snapshotId ? { key: 'u', label: 'restore', style: theme.warn } : { key: 'r', label: 'refresh', style: theme.subtle },
       { key: 'Enter', label: 'actions' }
     );
     out.push(fitActionHints(hints, innerW));
@@ -154,9 +154,9 @@ export function buildShellActionMenuEntries(item, cb = {}) {
     hint: hasBackup ? '[d]' : 'no backup yet',
     run: () => cb.onShellDiff?.(item),
   });
-  actions.push({ id: 'history', label: 'Open Time Machine history', hint: '[H]', run: () => cb.onShellHistory?.(item) });
+  actions.push({ id: 'history', label: 'Open Time Machine history', hint: '[h]', run: () => cb.onShellHistory?.(item) });
   if (hasBackup) {
-    actions.push({ id: 'restore', label: 'Restore from latest backup', hint: '[r]', run: () => cb.onShellRestore?.(item) });
+    actions.push({ id: 'restore', label: 'Restore from latest backup', hint: '[u]', run: () => cb.onShellRestore?.(item) });
   }
   if (p.exists && cb.onOpen) {
     actions.push({ id: 'open', label: `Open ${name}`, hint: '[o]', run: () => cb.onOpen(p.path, { item }) });
