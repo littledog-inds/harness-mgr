@@ -17,7 +17,8 @@ import { checkTuiStyle } from '../scripts/lib/tui-style.mjs';
 import {
   ASCII_CUT, ASCII_PATH_CUT, aggregateSurfaceMetrics, checkFooterParity, compareUxMetrics, evaluateFrameInvariants,
 } from '../scripts/lib/ux-invariants.mjs';
-import { buildBaselinePayload, DEFAULT_BASELINE_PATH, PR_VIEWPORTS, runUxCheck } from '../scripts/ux-check.mjs';
+import { buildBaselinePayload, DEFAULT_BASELINE_PATH, PR_VARIANTS, PR_VIEWPORTS, runUxCheck } from '../scripts/ux-check.mjs';
+import { runGallery } from '../scripts/ux-gallery.mjs';
 import { UX_SURFACES } from '../scripts/lib/ux-surfaces.mjs';
 
 const guide = fs.readFileSync(new URL('../docs/tui-style-guide.md', import.meta.url), 'utf8');
@@ -149,6 +150,24 @@ test('#1215 §5: ratchet geometry.truncations per surface and viewport, includin
       assert.ok(Number.isInteger(bucket.asciiTruncations) && bucket.asciiTruncations >= 0, section(5) + id);
       assert.ok(Number.isInteger(bucket.truncations) && bucket.truncations >= 0, section(5) + id);
     }
+  }
+});
+
+test('#1215 §5: About uses fixed paths so host directory lengths cannot expose clipped rows', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-ux-about-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  const { frames, failures } = await runGallery({
+    outDir: root, png: false, variants: PR_VARIANTS, viewports: ['140x40'],
+    screens: UX_SURFACES.filter((s) => s.id === 'about'),
+  });
+  assert.deepEqual(failures, []);
+  assert.equal(frames.length, PR_VARIANTS.length);
+  for (const frame of frames) {
+    const text = fs.readFileSync(path.join(root, frame.files.text), 'utf8');
+    assert.match(text, /Install +~\/src\/harness-mgr/);
+    assert.match(text, /Config +~\/Library\/Application Support\/harness-mgr/);
+    assert.doesNotMatch(text, /hm-soak-/);
+    assert.equal(frame.metrics.truncations, 0, frame.id);
   }
 });
 

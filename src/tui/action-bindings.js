@@ -192,6 +192,7 @@ export class ActionBindings {
       checkLatestVersions: session.services.checkLatestVersions,
       checkUtilityLatestVersions: session.services.checkUtilityLatestVersions,
       checkSelfUpdate: session.services.checkSelfUpdate,
+      getAboutPaths: session.services.getAboutPaths,
       silenceHmPathCheck: session.services.silenceHmPathCheck,
       refreshRemoteRegistry: session.services.refreshRemoteRegistry,
       loadCachedSubscribedFeedSnapshots: session.services.loadCachedSubscribedFeedSnapshots,

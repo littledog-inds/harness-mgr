@@ -48,6 +48,7 @@ Add new states to [`STATUS_VOCAB`](../src/status-vocab.js) with a plain explanat
 | `pinned` | pinned | pinned |
 | `shim-only` | shim only | shim |
 | `not-installed` | available | available |
+| `unvetted` | unvetted | unvetted |
 | `partial` | partial pack installed | partial |
 | `workspace` | workspace-relative | workspace |
 | `running` | running | running |

@@ -26,6 +26,8 @@ const sample = buildUxFixtureState(fixture, { viewMode: 'full', themeId, seedMod
 
 const nothing = async () => null;
 const none = async () => [];
+// Path wrapping changes the About modal height and which background rows remain visible.
+const profile = '~/Library/Application Support/harness-mgr/profiles/default';
 
 const ctl = await runHeadlessRemoteTui({
   cols: Number(values.cols),
@@ -36,6 +38,12 @@ const ctl = await runHeadlessRemoteTui({
   viewModeOverride: 'full',
   initialState: sample,
   services: {
+    getAboutPaths: () => ({
+      installDir: '~/src/harness-mgr',
+      configDir: `${profile}/config`,
+      cacheDir: `${profile}/cache`,
+      backupDir: `${profile}/backups`,
+    }),
     // Modals reload the config; without this they would swap in the empty sandbox's defaults.
     loadConfig: () => structuredClone(sample.config),
     discoverOptions: SAMPLE_DISCOVER_OPTIONS,
