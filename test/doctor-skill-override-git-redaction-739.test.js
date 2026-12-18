@@ -371,6 +371,15 @@ test('#739 redaction: preserves harmless Markdown/doc URL anchors and code line 
   assert.ok(redFile.includes('patterns.md#structure-mode)'), `anchor must survive: ${redFile}`);
 });
 
+test('#1289 capability paths need a slash and a nonempty suffix to redact', () => {
+  const prefix = 'https://discord.com/api/v10/webhooks';
+  assert.equal(redactUrlMatch(prefix), prefix);
+  assert.equal(redactUrlMatch(prefix + '/'), prefix + '/');
+  assert.equal(redactUrlMatch(prefix + '-docs/example'), prefix + '-docs/example');
+  assert.equal(redactUrlMatch(prefix + '/a'), prefix + '/[REDACTED]');
+  assert.equal(redactUrlMatch(prefix + '/a/b'), prefix + '/[REDACTED]');
+});
+
 test('#739 redaction: still redacts sensitive, capability, OAuth, high-entropy, and non-doc URL fragments fail-closed', () => {
   const fakeOAuthFrag = ['access', '_token=', 'demoFragVal99'].join('');
   const mustRedact = [

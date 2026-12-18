@@ -51,7 +51,7 @@ const QUERY_SECRET_ASSIGN_RE =
 const CAPABILITY_URL_HOST_RE =
   /(?:^|\.)(?:hooks\.slack\.com|discord(?:app)?\.com|webhook\.office\.com|logic\.azure\.com|api\.telegram\.org)$/i;
 const CAPABILITY_URL_PATH_RE =
-  /^(\/(?:services|workflows|triggers|api(?:\/v\d+)?\/webhooks|webhooks?|hooks?|webhookb2|bot\d+)(?:\/|$)).+$/i;
+  /^(\/(?:services|workflows|triggers|api(?:\/v\d+)?\/webhooks|webhooks?|hooks?|webhookb2|bot\d+)\/).+$/i;
 const DOC_URL_PATH_RE = /\.(?:md|markdown|mdx|mkd|rst|adoc|asciidoc|html?|xhtml)$/i;
 const SAFE_DOC_ANCHOR_RE = /^(?:[a-z]{2,}|[a-z0-9][a-z0-9._-]*[a-z0-9])$/;
 const SAFE_LINE_ANCHOR_RE = /^L\d{1,7}(?:-L?\d{1,7})?$/;

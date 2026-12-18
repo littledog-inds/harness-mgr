@@ -195,6 +195,37 @@ test('#711 schema & sanitization: strips ANSI/control chars and executable field
   assert.equal(formatUnvettedBadge('hackernews', { ascii: true }), '[feed:hackernews | unvetted]');
 });
 
+test('#1289 feed timestamps normalize to UTC and preserve the instant', () => {
+  const feed = makeSampleFeed();
+  for (const [updatedAt, expected] of [
+    [' 2024-03-01T01:15:00.42+02:00 ', '2024-02-29T23:15:00.420Z'],
+    ['2024-02-29T23:15:00.123456-0200', '2024-03-01T01:15:00.123Z'],
+    ['1970-01-01T00:00:00Z', '1970-01-01T00:00:00.000Z'],
+    ['1969-12-31T23:59:59.999Z', '1969-12-31T23:59:59.999Z'],
+    ['-271821-04-19T23:00:00-01:00', '-271821-04-20T00:00:00.000Z'],
+    ['+275760-09-13T01:00:00+01:00', '+275760-09-13T00:00:00.000Z'],
+  ]) {
+    const result = validateFeedPayload({ ...feed, updatedAt });
+    assert.equal(result.ok, true, updatedAt);
+    assert.equal(result.feed.updatedAt, expected);
+  }
+});
+
+test('#1289 feed timestamps reject missing, malformed, out-of-range and unsafe values', () => {
+  const feed = makeSampleFeed();
+  for (const updatedAt of [
+    undefined, null, 0, '   ', 'not-a-date', '2024-13-01T00:00:00Z',
+    '2024-03-01T12:00:00', '2024-02-31T12:00:00Z', '2023-02-29T01:00:00+02:00',
+    '2024-04-31T12:00:00-05:00', '2024-01-01T12:00:00+25:00', '2024-01-01T24:00:00Z',
+    '-271821-04-19T22:59:59.999-01:00', '+275760-09-13T00:00:00.001Z',
+    '2024-01-01\x00extra', '2024-01-01T00:00:00.' + '0'.repeat(20) + 'Z',
+  ]) {
+    assert.deepEqual(validateFeedPayload({ ...feed, updatedAt }), {
+      ok: false, error: 'Feed payload has missing or invalid updatedAt timestamp.',
+    }, String(updatedAt));
+  }
+});
+
 test('#711 fetch & cache: subscribed-only fetch, HM_OFFLINE cache fallback, timeout, 256 KiB cap, 0600 perms, symlink refusal, and cache wipe', async (t) => {
   const { root, configDir, cacheDir } = makeTempEnv();
   t.after(() => rmTemp(root));
@@ -235,6 +266,7 @@ test('#711 fetch & cache: subscribed-only fetch, HM_OFFLINE cache fallback, time
   // Verify 0600 permissions on cached file on POSIX
   const cached = readCachedFeed('lobsters', getSubscribedRemoteFeeds(cfg).find((f) => f.id === 'lobsters').url, { cacheDir });
   assert.ok(cached);
+  assert.equal(JSON.parse(fs.readFileSync(cached.cacheFile, 'utf8')).data.updatedAt, '2026-12-16T12:00:00.000Z');
   if (process.platform !== 'win32') {
     const mode = fs.statSync(cached.cacheFile).mode & 0o777;
     assert.equal(mode, 0o600, 'feed cache file must be 0600');

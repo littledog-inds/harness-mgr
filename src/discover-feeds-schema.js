@@ -7,7 +7,7 @@ const SAFE_ID_RE = /^[a-z0-9][a-z0-9._-]{0,48}$/i;
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const ANSI_OSC_RE_G = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
 const ANSI_CSI_RE_G = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
-const CTRL_CHAR_RE = /[\x00-\x1f\x7f]/;
+const FEED_TIMESTAMP_RE = /^((?:\d{4}|[+-]\d{6})-\d{2}-(\d{2}))T(?:[01]\d|2[0-3]):\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/i;
 const CTRL_CHAR_RE_G = /[\x00-\x1f\x7f\x80-\x9f]/g;
 const SAFE_SLUG_RE = /^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/i;
 
@@ -182,10 +182,16 @@ export function validateFeedPayload(raw) {
   if (!feedId || !SAFE_ID_RE.test(feedId) || FORBIDDEN_KEYS.has(feedId)) {
     return { ok: false, error: 'Feed payload has missing or invalid feedId.' };
   }
-  const updatedAt = typeof rec.updatedAt === 'string' ? rec.updatedAt.trim() : '';
-  if (!updatedAt || updatedAt.length > 40 || CTRL_CHAR_RE.test(updatedAt) || !Number.isFinite(Date.parse(updatedAt))) {
+  const rawTimestamp = typeof rec.updatedAt === 'string' ? rec.updatedAt.trim() : '';
+  const parts = rawTimestamp.length <= 40 ? FEED_TIMESTAMP_RE.exec(rawTimestamp) : null;
+  const parsedMs = parts ? Date.parse(rawTimestamp) : NaN;
+  // Only days 29–31 can roll into the next month. At the Date minimum, the local
+  // date's midnight can be out of range even when the offset timestamp is valid.
+  const day = parts ? Number(parts[2]) : NaN;
+  if (!parts || !Number.isFinite(parsedMs) || (day > 28 && new Date(parts[1]).getUTCDate() !== day)) {
     return { ok: false, error: 'Feed payload has missing or invalid updatedAt timestamp.' };
   }
+  const updatedAt = new Date(parsedMs).toISOString();
   if (!Array.isArray(rec.items)) {
     return { ok: false, error: 'Feed payload items must be an array.' };
   }

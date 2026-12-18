@@ -67,7 +67,7 @@ jobs:
             else
               export PATH="$PWD/.qa-uv/bin:$PATH"
             fi
-            python -m pip install uv
+            python -m pip install --require-hashes --only-binary=:all: -r .github/tools/requirements-uv.txt
           fi
           node scripts/discover-live-upgrade-qa.mjs "${args[@]}"
       - name: Upload coverage matrix even on failure

@@ -216,6 +216,8 @@ test('createJsonRpcStreamParser handles both newline-delimited and Content-Lengt
 });
 
 test('buildSafeMcpChildEnv strips ambient secrets and merges explicit server env safely', () => {
+  const serverEnv = JSON.parse('{"CUSTOM_MCP_FLAG":"1","__proto__":"ignored","constructor":"ignored","prototype":"ignored"}');
+  assert.ok(Object.hasOwn(serverEnv, '__proto__'));
   const env = buildSafeMcpChildEnv(
     {
       PATH: '/usr/bin',
@@ -224,17 +226,25 @@ test('buildSafeMcpChildEnv strips ambient secrets and merges explicit server env
       OPENAI_API_KEY: ['sk', 'proj', 'SHOULDNOTLEAK123456'].join('-'),
       NODE_OPTIONS: '--require /tmp/evil.js',
     },
-    {
-      CUSTOM_MCP_FLAG: '1',
-      __proto__: 'ignored',
-    }
+    serverEnv
   );
+  assert.equal(Object.hasOwn(env, '__proto__'), false);
+  assert.equal(Object.hasOwn(env, 'constructor'), false);
+  assert.equal(Object.hasOwn(env, 'prototype'), false);
   assert.equal(env.PATH, '/usr/bin');
   assert.equal(env.HOME, '/home/tester');
   assert.equal(env.CUSTOM_MCP_FLAG, '1');
   assert.equal(env.ANTHROPIC_API_KEY, undefined);
   assert.equal(env.OPENAI_API_KEY, undefined);
   assert.equal(env.NODE_OPTIONS, undefined);
+});
+
+test('#1289 buildSafeMcpChildEnv skips __proto__ before assignment even when the setter throws', () => {
+  const result = spawnSync(process.execPath, ['--disable-proto=throw', '--input-type=module', '-e', `
+    import { buildSafeMcpChildEnv } from './src/live-probes.js';
+    buildSafeMcpChildEnv({}, JSON.parse('{"__proto__":"ignored"}'));
+  `], { cwd: REPO_ROOT, shell: false, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
 });
 
 test('probeStdioMcpServer: healthy NDJSON, Content-Length framed, and method-not-found servers', async () => {
