@@ -34,6 +34,7 @@ import {
   resolveConPtyCompiler,
   resolvePython3,
   runPosixPtyScenario,
+  runPreferencesScenario,
   runWindowsConPtyScenario,
   serializeConPtyPlan,
   splitUtf8ByteChunks,
@@ -252,22 +253,24 @@ test('#651: serializeConPtyPlan, splitUtf8ByteChunks, and pty-suite CLI parser w
       { type: 'wait_initial' },
       { type: 'resize_storm', sizes: [[52, 15], [84, 24]], delayMs: 25, finalCols: 120, finalRows: 34, minLineLen: 112 },
       ...conPtyPreferencesSteps(),
-      { type: 'write', text: '\x03' },
     ],
   });
   assert.match(plan, /^TARGET_EXE=C:\\hm\\hm\.exe$/m);
   assert.match(plan, /^USE_PROBE=1$/m);
   assert.match(plan, /^STEP=resize_storm\|52x15,84x24\|25\|120\|34\|112$/m);
-  assert.match(plan, /^STEP=write_b64\|Aw==\|80$/m);
-  assert.deepEqual(plan.split(/\r?\n/).filter((line) => line.startsWith('STEP=')).slice(2, -1), [
+  assert.deepEqual(plan.split(/\r?\n/).filter((line) => line.startsWith('STEP=')).slice(2), [
     'STEP=write_b64|UA==|80',
     'STEP=wait_screen|Preferences',
-    'STEP=wait_screen_absent|Activity',
     'STEP=write_b64|cQ==|80',
-    'STEP=write_b64|Tg==|80',
-    'STEP=wait_screen|Activity',
-    'STEP=write_b64|Tg==|80',
+    'STEP=write_b64|Vg==|80',
+    'STEP=write_b64|cQ==|80',
   ]);
+
+  const ctrlC = serializeConPtyPlan({
+    targetExe: process.execPath, cwd: process.cwd(), useProbe: false,
+    steps: [{ type: 'write', text: '\x03' }],
+  });
+  assert.match(ctrlC, /^STEP=write_b64\|Aw==\|80$/m);
 
   assert.equal(parseCliArgs(['--help']).help, true);
   assert.equal(parseCliArgs(['--json']).json, true);
@@ -328,6 +331,14 @@ test('#651: POSIX PTY Python driver and Windows ConPTY C# driver satisfy static 
     assert.match(args, /CallingConvention = CallingConvention\.Winapi/);
   }
   assert.doesNotMatch(csSource, /SuppressUnmanagedCodeSecurity/);
+  assert.match(csSource, /out SafePseudoConsoleHandle phPC/);
+  assert.match(csSource, /ResizePseudoConsole\(SafePseudoConsoleHandle hPC, COORD size\)/);
+  assert.match(csSource, /ReleaseHandle\(\)\s*\{\s*ClosePseudoConsole\(handle\)/);
+  assert.match(csSource, /if \(attrInitialized\) DeleteProcThreadAttributeList\(attrList\);\s*Marshal.FreeHGlobal\(attrList\)/);
+  assert.match(csSource, /GetConsoleMode\(SafeFileHandle hConsoleHandle/);
+  for (const name of ['STD_INPUT_HANDLE', 'STD_OUTPUT_HANDLE']) {
+    assert.ok(csSource.includes(`new SafeFileHandle(GetStdHandle(${name}), false)`));
+  }
   // Stay compatible with the inbox .NET Framework compiler.
   assert.equal(csSource.includes('HashSet<'), false, 'conpty-driver.cs must not depend on System.Core HashSet');
   assert.equal(csSource.includes('using System.Linq'), false, 'conpty-driver.cs must not depend on System.Core System.Linq');
@@ -410,7 +421,43 @@ describe('#651: Real OS POSIX PTY terminal-emulator suite (Linux/macOS)', () => 
     }
   });
 
-  test('ConPTY keys open Activity only after q closes Preferences on a resized PTY', (t) => {
+  test('only the main view saves V after q closes Preferences on a resized PTY', (t) => {
+    if (process.platform === 'win32' || !py.ok) {
+      t.skip(py.reason || 'Windows runs these steps in ConPTY');
+      return;
+    }
+    const isolated = createPtySandbox();
+    t.after(() => rmTemp(isolated.tmp));
+    const options = {
+      pyBin: py.bin,
+      sandbox: isolated,
+      steps: [
+        { type: 'wait_initial' },
+        { type: 'resize', cols: 120, rows: 34, minLineLen: 112 },
+      ],
+    };
+    // Move V before the close key. The session still exits cleanly but must fail the focus check.
+    const ignored = runPreferencesScenario((plan) => {
+      const steps = plan.steps;
+      const close = steps.length - 3;
+      [steps[close], steps[close + 1]] = [steps[close + 1], steps[close]];
+      return runPosixPtyScenario(plan);
+    }, options);
+    assert.equal(ignored.payload.exitCode, 0);
+    assert.deepEqual(ignored.payload.stepResults.filter((s) => !s.ok).map((s) => s.type), ['view_mode_after_preferences']);
+
+    // The Windows suite reuses the sandbox for hm and hm.exe. Check both directions.
+    for (const mode of ['full', 'simple']) {
+      const { payload, cleanRestore } = runPreferencesScenario(runPosixPtyScenario, options);
+      assert.deepEqual(payload.stepResults.filter((s) => !s.ok), []);
+      assert.equal(payload.stepResults.at(-1).actual, mode);
+      assert.equal(payload.timedOut, false);
+      assert.equal(payload.exitCode, 0);
+      assert.deepEqual(cleanRestore.failures, []);
+    }
+  });
+
+  test('Preferences consumes the Activity and Help shortcuts until closed', (t) => {
     if (process.platform === 'win32' || !py.ok) {
       t.skip(py.reason || 'Windows runs these steps in ConPTY');
       return;
@@ -429,7 +476,9 @@ describe('#651: Real OS POSIX PTY terminal-emulator suite (Linux/macOS)', () => 
         { type: 'assert_alive', forbidTexts: ['Activity', 'Keyboard Shortcuts'] },
         { type: 'write', text: ',' },
         { type: 'wait_main_restored', modalTitle: 'Preferences' },
-        ...conPtyPreferencesSteps(),
+        { type: 'write', text: 'N' },
+        { type: 'wait_screen', contains: 'Activity & Notices' },
+        { type: 'write', text: 'N' },
         { type: 'wait_main_restored', modalTitle: 'Activity & Notices' },
         // Keep Help coverage on the real PTY, independent of the Windows quit check.
         { type: 'write', text: '?' },
@@ -589,7 +638,7 @@ describe('#651: Real Windows ConPTY harness for hm and hm.exe PE launcher', () =
       return;
     }
 
-    const { payload, consoleRestore } = runWindowsConPtyScenario({
+    const { payload, consoleRestore } = runPreferencesScenario(runWindowsConPtyScenario, {
       driverExe,
       sandbox,
       targetExe: process.execPath,
@@ -606,8 +655,6 @@ describe('#651: Real Windows ConPTY harness for hm and hm.exe PE launcher', () =
           finalRows: 34,
           minLineLen: 112,
         },
-        ...conPtyPreferencesSteps(),
-        { type: 'write', text: 'q' },
       ],
     });
 
@@ -619,6 +666,7 @@ describe('#651: Real Windows ConPTY harness for hm and hm.exe PE launcher', () =
       [],
       'all hm ConPTY interactive/resize steps must succeed'
     );
+    assert.equal(payload.stepResults.find((s) => s.type === 'resize_storm').appliedCount, DEFAULT_CONPTY_RESIZE_STORM_SIZES.length);
     assert.equal(payload.probe?.afterWidth, 120);
     assert.equal(payload.probe?.afterHeight, 34);
     assert.ok(
@@ -657,7 +705,7 @@ describe('#651: Real Windows ConPTY harness for hm and hm.exe PE launcher', () =
       return;
     }
 
-    const { payload, consoleRestore } = runWindowsConPtyScenario({
+    const { payload, consoleRestore } = runPreferencesScenario(runWindowsConPtyScenario, {
       driverExe,
       sandbox,
       targetExe: stagedLauncher.exePath,
@@ -674,8 +722,6 @@ describe('#651: Real Windows ConPTY harness for hm and hm.exe PE launcher', () =
           finalRows: 34,
           minLineLen: 112,
         },
-        ...conPtyPreferencesSteps(),
-        { type: 'write', text: 'q' },
       ],
     });
 
@@ -687,6 +733,7 @@ describe('#651: Real Windows ConPTY harness for hm and hm.exe PE launcher', () =
       [],
       'all hm.exe ConPTY interactive/resize steps must succeed'
     );
+    assert.equal(payload.stepResults.find((s) => s.type === 'resize_storm').appliedCount, DEFAULT_CONPTY_RESIZE_STORM_SIZES.length);
     assert.equal(payload.probe?.afterWidth, 120);
     assert.equal(payload.probe?.afterHeight, 34);
     assert.deepEqual(consoleRestore.failures, [], 'hm.exe ConPTY raw-mode and VT-mode cleanup must be clean');

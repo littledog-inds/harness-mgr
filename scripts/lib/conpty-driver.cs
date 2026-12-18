@@ -82,11 +82,11 @@ internal static class HmConPtyDriver
         SafePipeHandle hInput,
         SafePipeHandle hOutput,
         uint dwFlags,
-        out IntPtr phPC
+        out SafePseudoConsoleHandle phPC
     );
 
     [DllImport("kernel32.dll", ExactSpelling = true, CallingConvention = CallingConvention.Winapi)]
-    private static extern int ResizePseudoConsole(IntPtr hPC, COORD size);
+    private static extern int ResizePseudoConsole(SafePseudoConsoleHandle hPC, COORD size);
 
     [DllImport("kernel32.dll", ExactSpelling = true, CallingConvention = CallingConvention.Winapi)]
     private static extern void ClosePseudoConsole(IntPtr hPC);
@@ -106,7 +106,7 @@ internal static class HmConPtyDriver
         IntPtr lpAttributeList,
         uint dwFlags,
         IntPtr Attribute,
-        IntPtr lpValue,
+        SafePseudoConsoleHandle lpValue,
         IntPtr cbSize,
         IntPtr lpPreviousValue,
         IntPtr lpReturnSize
@@ -139,7 +139,7 @@ internal static class HmConPtyDriver
 
     [DllImport("kernel32.dll", ExactSpelling = true, CallingConvention = CallingConvention.Winapi, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool GetConsoleMode(IntPtr hConsoleHandle, out uint lpMode);
+    private static extern bool GetConsoleMode(SafeFileHandle hConsoleHandle, out uint lpMode);
 
     private sealed class NativeWaitHandle : WaitHandle
     {
@@ -149,9 +149,17 @@ internal static class HmConPtyDriver
         }
     }
 
-    private static bool TryGetConsoleMode(IntPtr hConsoleHandle, out uint mode)
+    // Only ClosePseudoConsole can release an HPCON. The marshaller
+    // keeps this owner alive across resize and process-attribute updates.
+    private sealed class SafePseudoConsoleHandle : SafeHandleZeroOrMinusOneIsInvalid
     {
-        return GetConsoleMode(hConsoleHandle, out mode);
+        public SafePseudoConsoleHandle() : base(true) { }
+
+        protected override bool ReleaseHandle()
+        {
+            ClosePseudoConsole(handle);
+            return true;
+        }
     }
 
     private static void SafeCloseHandle(ref IntPtr handle)
@@ -165,21 +173,20 @@ internal static class HmConPtyDriver
         }
     }
 
-    private static void SafeClosePseudoConsole(ref IntPtr hPC)
+    private static void ResizeConsole(SafePseudoConsoleHandle hPC, int cols, int rows)
     {
-        if (hPC != IntPtr.Zero)
+        if (cols < 1 || rows < 1 || cols > short.MaxValue || rows > short.MaxValue)
         {
-            ClosePseudoConsole(hPC);
-            hPC = IntPtr.Zero;
+            throw new FormatException("Invalid ConPTY size: " + cols + "x" + rows);
         }
-    }
-
-    private static bool TryResizePseudoConsole(IntPtr hPC, int cols, int rows)
-    {
         COORD size = new COORD();
         size.X = (short)cols;
         size.Y = (short)rows;
-        return ResizePseudoConsole(hPC, size) == 0;
+        int hr = ResizePseudoConsole(hPC, size);
+        if (hr != 0)
+        {
+            throw new InvalidOperationException("ResizePseudoConsole failed for " + cols + "x" + rows + ": 0x" + hr.ToString("X8"));
+        }
     }
 
     private static bool WaitForProcessExit(IntPtr hProcess, int timeoutMs)
@@ -619,13 +626,28 @@ internal static class HmConPtyDriver
             e.Cancel = true;
         };
 
-        IntPtr hStdIn = GetStdHandle(STD_INPUT_HANDLE);
-        IntPtr hStdOut = GetStdHandle(STD_OUTPUT_HANDLE);
+        // Console.OpenStandard* returns Stream, with no public SafeFileHandle.
+        // Borrow both handles for the probe; the console owns them. Console's
+        // managed properties do not expose the raw input and VT mode flags.
+        using (SafeFileHandle input = new SafeFileHandle(GetStdHandle(STD_INPUT_HANDLE), false))
+        using (SafeFileHandle output = new SafeFileHandle(GetStdHandle(STD_OUTPUT_HANDLE), false))
+        {
+            if (input.IsInvalid || output.IsInvalid)
+            {
+                Console.Error.WriteLine("conpty-driver: missing console handles");
+                return 1;
+            }
+            return ProbeConsole(probeOutPath, targetExe, targetArgs, input, output);
+        }
+    }
 
+    private static int ProbeConsole(string probeOutPath, string targetExe, List<string> targetArgs,
+        SafeFileHandle hStdIn, SafeFileHandle hStdOut)
+    {
         uint initialInMode = 0;
         uint initialOutMode = 0;
-        bool hasInitialIn = TryGetConsoleMode(hStdIn, out initialInMode);
-        bool hasInitialOut = TryGetConsoleMode(hStdOut, out initialOutMode);
+        bool hasInitialIn = GetConsoleMode(hStdIn, out initialInMode);
+        bool hasInitialOut = GetConsoleMode(hStdOut, out initialOutMode);
 
         bool initialCursorVisible;
         bool hasInitialCursor = TryGetCursorVisible(out initialCursorVisible);
@@ -700,7 +722,7 @@ internal static class HmConPtyDriver
                 while (!stopPoll.WaitOne(10))
                 {
                     uint curIn;
-                    if (TryGetConsoleMode(hStdIn, out curIn))
+                    if (GetConsoleMode(hStdIn, out curIn))
                     {
                         bool lineOff = (curIn & ENABLE_LINE_INPUT) == 0;
                         bool echoOff = (curIn & ENABLE_ECHO_INPUT) == 0;
@@ -714,7 +736,7 @@ internal static class HmConPtyDriver
                         if ((curIn & ENABLE_WINDOW_INPUT) != 0) sawWindowInputOn = true;
                     }
                     uint curOut;
-                    if (TryGetConsoleMode(hStdOut, out curOut) && (curOut & ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0)
+                    if (GetConsoleMode(hStdOut, out curOut) && (curOut & ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0)
                     {
                         sawVtOutputOn = true;
                     }
@@ -748,8 +770,8 @@ internal static class HmConPtyDriver
 
         uint afterInMode = 0;
         uint afterOutMode = 0;
-        bool hasAfterIn = TryGetConsoleMode(hStdIn, out afterInMode);
-        bool hasAfterOut = TryGetConsoleMode(hStdOut, out afterOutMode);
+        bool hasAfterIn = GetConsoleMode(hStdIn, out afterInMode);
+        bool hasAfterOut = GetConsoleMode(hStdOut, out afterOutMode);
 
         bool afterCursorVisible;
         bool hasAfterCursor = TryGetCursorVisible(out afterCursorVisible);
@@ -825,6 +847,82 @@ internal static class HmConPtyDriver
         return predicate();
     }
 
+    // STARTUPINFOEX needs a native attribute list only until CreateProcessW
+    // returns. Delete the initialized list before freeing its backing storage.
+    private static void StartAttachedProcess(SafePseudoConsoleHandle hPC, string launchExe,
+        List<string> launchArgs, string cwd, out PROCESS_INFORMATION pi)
+    {
+        IntPtr attrSize = IntPtr.Zero;
+        InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref attrSize);
+        if (attrSize.ToInt64() <= 0)
+        {
+            throw new InvalidOperationException("Cannot size process attribute list: " + Marshal.GetLastWin32Error());
+        }
+        IntPtr attrList = Marshal.AllocHGlobal(attrSize);
+        bool attrInitialized = false;
+        try
+        {
+            if (!InitializeProcThreadAttributeList(attrList, 1, 0, ref attrSize))
+            {
+                throw new InvalidOperationException("InitializeProcThreadAttributeList failed: " + Marshal.GetLastWin32Error());
+            }
+            attrInitialized = true;
+
+            if (!UpdateProcThreadAttribute(
+                attrList,
+                0,
+                PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
+                hPC,
+                new IntPtr(IntPtr.Size),
+                IntPtr.Zero,
+                IntPtr.Zero
+            ))
+            {
+                throw new InvalidOperationException("UpdateProcThreadAttribute failed: " + Marshal.GetLastWin32Error());
+            }
+
+            STARTUPINFOEX siEx = new STARTUPINFOEX();
+            siEx.StartupInfo.cb = Marshal.SizeOf(typeof(STARTUPINFOEX));
+            // Set STARTF_USESTDHANDLES with null std handles so Win32 does not duplicate
+            // this host driver's redirected stdio pipes into the ConPTY child process
+            // (microsoft/terminal#15814); the child binds cleanly to hPC instead.
+            siEx.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+            siEx.StartupInfo.hStdInput = IntPtr.Zero;
+            siEx.StartupInfo.hStdOutput = IntPtr.Zero;
+            siEx.StartupInfo.hStdError = IntPtr.Zero;
+            siEx.lpAttributeList = attrList;
+
+            StringBuilder cmdLine = new StringBuilder();
+            cmdLine.Append(QuoteWindowsArg(launchExe));
+            for (int i = 0; i < launchArgs.Count; i++)
+            {
+                cmdLine.Append(' ');
+                cmdLine.Append(QuoteWindowsArg(launchArgs[i]));
+            }
+
+            if (!CreateProcessExW(
+                launchExe,
+                cmdLine,
+                IntPtr.Zero,
+                IntPtr.Zero,
+                false,
+                EXTENDED_STARTUPINFO_PRESENT,
+                IntPtr.Zero,
+                cwd,
+                ref siEx,
+                out pi
+            ))
+            {
+                throw new InvalidOperationException("CreateProcessExW failed: " + Marshal.GetLastWin32Error());
+            }
+        }
+        finally
+        {
+            if (attrInitialized) DeleteProcThreadAttributeList(attrList);
+            Marshal.FreeHGlobal(attrList);
+        }
+    }
+
     private static int RunHostPlan(string planPath)
     {
         Console.OutputEncoding = new UTF8Encoding(false);
@@ -882,9 +980,7 @@ internal static class HmConPtyDriver
             launchArgs.AddRange(targetArgs);
         }
 
-        IntPtr hPC = IntPtr.Zero;
-        IntPtr attrList = IntPtr.Zero;
-        bool attrInitialized = false;
+        SafePseudoConsoleHandle hPC = null;
         PROCESS_INFORMATION pi = new PROCESS_INFORMATION();
 
         object sync = new object();
@@ -917,67 +1013,12 @@ internal static class HmConPtyDriver
                 {
                     hr = CreatePseudoConsole(initSize, readEnd, writeEnd, 0, out hPC);
                 }
-                if (hr != 0)
+                if (hr != 0 || hPC == null || hPC.IsInvalid)
                 {
                     throw new InvalidOperationException("CreatePseudoConsole failed with HRESULT 0x" + hr.ToString("X8"));
                 }
 
-                IntPtr attrSize = IntPtr.Zero;
-                InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref attrSize);
-                attrList = Marshal.AllocHGlobal(attrSize);
-                if (!InitializeProcThreadAttributeList(attrList, 1, 0, ref attrSize))
-                {
-                    throw new InvalidOperationException("InitializeProcThreadAttributeList failed: " + Marshal.GetLastWin32Error());
-                }
-                attrInitialized = true;
-
-                if (!UpdateProcThreadAttribute(
-                    attrList,
-                    0,
-                    PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
-                    hPC,
-                    new IntPtr(IntPtr.Size),
-                    IntPtr.Zero,
-                    IntPtr.Zero
-                ))
-                {
-                    throw new InvalidOperationException("UpdateProcThreadAttribute failed: " + Marshal.GetLastWin32Error());
-                }
-
-                STARTUPINFOEX siEx = new STARTUPINFOEX();
-                siEx.StartupInfo.cb = Marshal.SizeOf(typeof(STARTUPINFOEX));
-                // Set STARTF_USESTDHANDLES with null std handles so Win32 does not duplicate
-                // this host driver's redirected stdio pipes into the ConPTY child process
-                // (microsoft/terminal#15814); the child binds cleanly to hPC instead.
-                siEx.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-                siEx.StartupInfo.hStdInput = IntPtr.Zero;
-                siEx.StartupInfo.hStdOutput = IntPtr.Zero;
-                siEx.StartupInfo.hStdError = IntPtr.Zero;
-                siEx.lpAttributeList = attrList;
-
-                StringBuilder cmdLine = new StringBuilder();
-                cmdLine.Append(QuoteWindowsArg(launchExe));
-                for (int i = 0; i < launchArgs.Count; i++)
-                {
-                    cmdLine.Append(' ');
-                    cmdLine.Append(QuoteWindowsArg(launchArgs[i]));
-                }
-
-                if (!CreateProcessExW(
-                    launchExe,
-                    cmdLine,
-                    IntPtr.Zero,
-                    IntPtr.Zero,
-                    false,
-                    EXTENDED_STARTUPINFO_PRESENT,
-                    IntPtr.Zero,
-                    cwd,
-                    ref siEx,
-                    out pi
-                ))
-                {
-                    throw new InvalidOperationException("CreateProcessExW failed: " + Marshal.GetLastWin32Error());
-                }
+                StartAttachedProcess(hPC, launchExe, launchArgs, cwd, out pi);
 
                 readerThread = new Thread(delegate()
                 {
@@ -1038,12 +1079,12 @@ internal static class HmConPtyDriver
                         int cols = int.Parse(parts[1]);
                         int rows = int.Parse(parts[2]);
                         int minLen = parts.Length > 3 ? int.Parse(parts[3]) : Math.Max(40, cols - 10);
-                        bool resized = TryResizePseudoConsole(hPC, cols, rows);
+                        ResizeConsole(hPC, cols, rows);
                         lock (sync)
                         {
                             screen.Resize(cols, rows);
                         }
-                        bool ok = resized && WaitUntil(stepTimeoutMs, delegate()
+                        bool ok = WaitUntil(stepTimeoutMs, delegate()
                         {
                             lock (sync)
                             {
@@ -1072,10 +1113,10 @@ internal static class HmConPtyDriver
                         for (int p = 0; p < pairs.Length; p++)
                         {
                             string[] dims = pairs[p].Split('x');
-                            if (dims.Length != 2) continue;
+                            if (dims.Length != 2) throw new FormatException("Invalid resize pair: " + pairs[p]);
                             int c = int.Parse(dims[0]);
                             int r = int.Parse(dims[1]);
-                            TryResizePseudoConsole(hPC, c, r);
+                            ResizeConsole(hPC, c, r);
                             lock (sync) { screen.Resize(c, r); }
                             applied++;
                             Thread.Sleep(Math.Max(10, delayMs));
@@ -1085,9 +1126,9 @@ internal static class HmConPtyDriver
                             }
                             if (WaitForProcessExit(pi.hProcess, 0)) break;
                         }
-                        bool finalResized = TryResizePseudoConsole(hPC, finalCols, finalRows);
+                        ResizeConsole(hPC, finalCols, finalRows);
                         lock (sync) { screen.Resize(finalCols, finalRows); }
-                        bool ok = finalResized && WaitUntil(stepTimeoutMs, delegate()
+                        bool ok = applied == pairs.Length && WaitUntil(stepTimeoutMs, delegate()
                         {
                             lock (sync)
                             {
@@ -1175,7 +1216,7 @@ internal static class HmConPtyDriver
                     throw new InvalidOperationException("GetExitCodeProcess failed: " + Marshal.GetLastWin32Error());
                 }
 
-                SafeClosePseudoConsole(ref hPC);
+                hPC.Dispose();
                 if (readerThread != null)
                 {
                     readerThread.Join(2500);
@@ -1192,14 +1233,12 @@ internal static class HmConPtyDriver
                     SafeCloseHandle(ref pi.hProcess);
                 }
                 SafeCloseHandle(ref pi.hThread);
-                SafeClosePseudoConsole(ref hPC);
+                if (hPC != null) hPC.Dispose();
                 if (readerThread != null && readerThread.IsAlive) readerThread.Join(1000);
                 lock (sync)
                 {
                     readerStop = true;
                 }
-                if (attrInitialized) DeleteProcThreadAttributeList(attrList);
-                if (attrList != IntPtr.Zero) Marshal.FreeHGlobal(attrList);
             }
 
             lock (sync)

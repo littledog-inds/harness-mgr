@@ -9,6 +9,8 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { getEffectiveCatalog } from '../../src/catalog.js';
+import { getConfigPath, loadConfigStrict } from '../../src/config.js';
+import { readRegularFileNoFollowSafe } from '../../src/fs-safe.js';
 import {
   DEFAULT_REGISTRY_URL,
   loadBundledRegistry,
@@ -74,19 +76,31 @@ export const DEFAULT_CONPTY_RESIZE_STORM_SIZES = Object.freeze([
   Object.freeze([80, 24]),
 ]);
 
-// Preferences consumes N. Prove q returned focus to the main view by opening
-// Activity & Notices, even when a stale Preferences title survives a ConPTY redraw.
-// Use letter keys and a single title word so the probe needs no punctuation or spacing.
+// A second modal title is unreliable on ConPTY's incremental screen. Only the
+// main view handles V, so require a persisted change in the isolated sandbox.
 export function conPtyPreferencesSteps() {
   return [
     { type: 'write', text: 'P' },
     { type: 'wait_screen', contains: 'Preferences' },
-    { type: 'wait_screen', contains: 'Activity', absent: true },
     { type: 'write', text: 'q' },
-    { type: 'write', text: 'N' },
-    { type: 'wait_screen', contains: 'Activity' },
-    { type: 'write', text: 'N' },
+    { type: 'write', text: 'V' },
+    { type: 'write', text: 'q' },
   ];
+}
+
+export function runPreferencesScenario(run, options) {
+  const { configDir } = options.sandbox;
+  const before = loadConfigStrict({ configDir })?.viewMode;
+  if (!before) throw new Error('Cannot read the initial sandbox view mode');
+  const result = run({ ...options, steps: [...options.steps, ...conPtyPreferencesSteps()] });
+  const expected = before === 'full' ? 'simple' : 'full';
+  // Read the saved field directly. A missing field must not pass via a default.
+  const saved = readRegularFileNoFollowSafe(getConfigPath({ configDir }), { maxBytes: 1024 * 1024 });
+  const actual = saved.raw && !saved.truncated ? JSON.parse(saved.raw)?.viewMode : null;
+  result.payload.stepResults.push({
+    type: 'view_mode_after_preferences', ok: actual === expected, expected, actual,
+  });
+  return result;
 }
 
 export const DEFAULT_MULTIPLEXER_ENVS = Object.freeze({

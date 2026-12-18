@@ -16,8 +16,8 @@ import { writeVersionCache } from '../src/versions.js';
 import {
   buildStagedWindowsLauncher,
   compileConPtyDriver,
-  conPtyPreferencesSteps,
   resolveConPtyCompiler,
+  runPreferencesScenario,
   runWindowsConPtyScenario,
 } from '../scripts/lib/pty-harness.mjs';
 import { rmTemp } from './helpers/rm-temp.js';
@@ -783,7 +783,7 @@ test('smoke: Windows ConPTY interactive TUI startup, resize, Ctrl+C & hm.exe PE 
     const launcher = buildStagedWindowsLauncher(path.join(buildTmp, 'launcher'));
 
     // 1. hm.exe PE launcher interactive resize + q exit
-    const interactive = runWindowsConPtyScenario({
+    const interactive = runPreferencesScenario(runWindowsConPtyScenario, {
       driverExe,
       sandbox,
       targetExe: launcher.exePath,
@@ -793,8 +793,6 @@ test('smoke: Windows ConPTY interactive TUI startup, resize, Ctrl+C & hm.exe PE 
       steps: [
         { type: 'wait_initial' },
         { type: 'resize', cols: 120, rows: 34, minLineLen: 112 },
-        ...conPtyPreferencesSteps(),
-        { type: 'write', text: 'q' },
       ],
     });
     assert.equal(interactive.payload.timedOut, false, 'Windows ConPTY hm.exe session timed out');

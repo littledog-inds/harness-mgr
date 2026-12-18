@@ -14,11 +14,11 @@ import {
   DEFAULT_SIGWINCH_STORM_SIZES,
   buildStagedWindowsLauncher,
   compileConPtyDriver,
-  conPtyPreferencesSteps,
   createPtySandbox,
   resolveConPtyCompiler,
   resolvePython3,
   runPosixPtyScenario,
+  runPreferencesScenario,
   runWindowsConPtyScenario,
   splitUtf8ByteChunks,
 } from './lib/pty-harness.mjs';
@@ -208,7 +208,7 @@ export function runWindowsConPtySuite() {
 
     for (const target of targets) {
       // Interactive + resize storm + raw-mode/VT-mode lifecycle
-      const interactive = runWindowsConPtyScenario({
+      const interactive = runPreferencesScenario(runWindowsConPtyScenario, {
         driverExe,
         sandbox,
         targetExe: target.targetExe,
@@ -223,8 +223,6 @@ export function runWindowsConPtySuite() {
             finalRows: 34,
             minLineLen: 112,
           },
-          ...conPtyPreferencesSteps(),
-          { type: 'write', text: 'q' },
         ],
       });
       const okInteractive =
