@@ -3409,7 +3409,8 @@ test('#844 round-4 review regressions: populated submodules, incomplete test sca
     assert.equal(typeof call.gitDir, 'string');
     // The watchdog-owned snapshot (removed after inspection), never the worker's `.git`.
     assert.match(path.basename(/** @type {string} */ (call.gitDir)), /^hm-wd-git-/);
-    assert.equal(fs.realpathSync(/** @type {string} */ (call.workTree)), fs.realpathSync(wrapRepo.dir));
+    // Git expands Windows 8.3 temp paths (RUNNER~1), but JS realpathSync keeps the short name.
+    assert.equal(fs.realpathSync.native(/** @type {string} */ (call.workTree)), fs.realpathSync.native(wrapRepo.dir));
   }
 
   // 40. A same-size, mtime-preserving replacement still changes the activity signature (inode/ctime).
