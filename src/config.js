@@ -7,7 +7,7 @@ import { acquireWriterLock } from './file-lock.js';
 import { jsonDeepEqual } from './json-equal.js';
 import { matchesPinnedAncestor, physicalPath } from './physical-dir.js';
 
-import { ASK_AGENT_IDS, normalizeAskAgent, normalizeNetworkTimeout, normalizeAdvisorDecisions, normalizeAdvisorSeenHarnesses, normalizeAdvisorVersion, BACKUP_CONFIG_KEY_ENTRIES, DEFAULT_BACKUP_CONFIG, mergeBackupConfig, normalizeBackupConfig } from './config-values.js';
+import { HOVER_MODES, ASK_AGENT_IDS, normalizeAskAgent, normalizeNetworkTimeout, normalizeAdvisorDecisions, normalizeAdvisorSeenHarnesses, normalizeAdvisorVersion, BACKUP_CONFIG_KEY_ENTRIES, DEFAULT_BACKUP_CONFIG, mergeBackupConfig, normalizeBackupConfig } from './config-values.js';
 import { DEFAULT_DISCOVER_CONFIG, normalizeDiscoverConfig, mergeDiscoverConfig } from './discover-feeds-config.js';
 export { ASK_AGENT_IDS, resolveAskAgentArg, MIN_CONFIG_NETWORK_TIMEOUT_MS, MAX_CONFIG_NETWORK_TIMEOUT_MS, ADVISOR_DECISION_VALUES, MAX_ADVISOR_DECISIONS, MAX_ADVISOR_SEEN_HARNESSES, normalizeAdvisorDecisions, normalizeAdvisorSeenHarnesses, normalizeAdvisorVersion } from './config-values.js';
 
@@ -30,6 +30,7 @@ export const DEFAULT_CONFIG = {
   discoverLimitPerCategory: 10, // max items shown per category in Discover (0 = unlimited)
   discoverCategoryBreakdown: true, // show normalized sub-category accordion/pills and group dividers in Discover
   mouse: true,
+  hover: /** @type {'off' | 'auto' | 'on'} */ ('off'),
   keepLatestOldBackup: true,
   autoBackupEnabled: true, // change-detected periodic snapshots in TUI & CLI (restore stays manual)
   autoBackupIntervalHours: 24, // minimum hours between automatic snapshots (1..8760)
@@ -195,6 +196,7 @@ export const CONFIG_KEY_REGISTRY = Object.freeze([
   Object.freeze({ name: 'osc-progress', aliases: Object.freeze(['oscprogress']), configPath: 'oscProgress', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'desktop', aliases: Object.freeze(['detectdesktopapps']), configPath: 'detectDesktopApps', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'icons', aliases: Object.freeze(['nerd', 'nerdfont']), configPath: 'icons', kind: 'enum', values: Object.freeze(['auto', 'nerd', 'unicode', 'ascii']) }),
+  Object.freeze({ name: 'hover', aliases: Object.freeze([]), configPath: 'hover', kind: 'enum', values: HOVER_MODES }),
   Object.freeze({ name: 'mouse', aliases: Object.freeze([]), configPath: 'mouse', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'reduced-motion', aliases: Object.freeze(['reducedmotion']), configPath: 'reducedMotion', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'whats-new', aliases: Object.freeze(['showwhatsnew']), configPath: 'showWhatsNew', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
@@ -462,9 +464,7 @@ function normalizeInspectorMode(val) {
  * @returns {'full' | 'simple'}
  */
 function normalizeViewMode(val) {
-  return val === 'full' || val === 'simple'
-    ? val
-    : /** @type {'full' | 'simple'} */ (DEFAULT_CONFIG.viewMode);
+  return val === 'full' || val === 'simple' ? val : /** @type {'full' | 'simple'} */ (DEFAULT_CONFIG.viewMode);
 }
 
 /**
@@ -472,9 +472,7 @@ function normalizeViewMode(val) {
  * @returns {'compact' | 'comfortable'}
  */
 function normalizeDensity(val) {
-  return val === 'compact' || val === 'comfortable'
-    ? val
-    : /** @type {'compact' | 'comfortable'} */ (DEFAULT_CONFIG.density);
+  return val === 'compact' || val === 'comfortable' ? val : /** @type {'compact' | 'comfortable'} */ (DEFAULT_CONFIG.density);
 }
 
 /**
@@ -579,6 +577,7 @@ export function normalizeConfig(raw) {
     askAgent: normalizeAskAgent(cleaned.askAgent),
     discoverLimitPerCategory: normalizeDiscoverLimit(cleaned.discoverLimitPerCategory),
     discoverCategoryBreakdown: typeof cleaned.discoverCategoryBreakdown === 'boolean' ? cleaned.discoverCategoryBreakdown : defaults.discoverCategoryBreakdown,
+    hover: HOVER_MODES.includes(cleaned.hover) ? cleaned.hover : defaults.hover,
     mouse: typeof cleaned.mouse === 'boolean' ? cleaned.mouse : defaults.mouse,
     keepLatestOldBackup: typeof cleaned.keepLatestOldBackup === 'boolean' ? cleaned.keepLatestOldBackup : defaults.keepLatestOldBackup,
     autoBackupEnabled: typeof cleaned.autoBackupEnabled === 'boolean' ? cleaned.autoBackupEnabled : defaults.autoBackupEnabled,

@@ -691,6 +691,7 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @property {number} discoverLimitPerCategory
  * @property {boolean} discoverCategoryBreakdown
  * @property {boolean} mouse
+ * @property {'off' | 'auto' | 'on'} hover
  * @property {boolean} keepLatestOldBackup
  * @property {Record<string, string>} pinnedVersions
  * @property {string[]} ignoredHarnesses

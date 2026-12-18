@@ -5,7 +5,7 @@ import { MIN_WIDTH } from './layout.js';
 import { shellPathEnvText } from './shell-profiles.js';
 
 /**
- * @typedef {{ headerLine: string, renderDataRow: (it: any, isSel: boolean) => string }} SectionTable
+ * @typedef {{ columns: {index: number, width: number}[], headerLine: string, renderDataRow: (it: any, isSel: boolean) => string }} SectionTable
  * @typedef {{ statusBadge: (row: any) => string, harnessLabel: (id: string) => string }} SectionTableDeps
  */
 
@@ -23,6 +23,7 @@ export function buildStatuslineTable(avail, deps) {
   const valW = Math.max(6, avail - 3 - srcW - keyW - statusW);
   const formatRow = createTableRowFormatter(avail, [srcW, keyW, valW, statusW]);
   return {
+    columns: formatRow.columns,
     headerLine: '  ' + theme.muted(formatRow('HARNESS / SCOPE', 'SETTING', 'VALUE', 'STATUS')),
     renderDataRow: (it, isSel) => {
       const sl = it.statusline || {};
@@ -51,6 +52,7 @@ export function buildShellTable(avail, deps) {
   const profileW = Math.max(6, avail - 3 - shellW - backupW - envW);
   const formatRow = createTableRowFormatter(avail, [profileW, shellW, envW, backupW]);
   return {
+    columns: formatRow.columns,
     headerLine: '  ' + theme.muted(formatRow('PROFILE', 'SHELL', 'PATH / AI ENV', 'BACKUP')),
     renderDataRow: (it, isSel) => {
       const p = it.shell || {};

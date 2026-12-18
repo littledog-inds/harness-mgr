@@ -410,7 +410,7 @@ def suspend_job(stop_sig, save_tty=True):
         # before yielding the TTY in case the agent stopped with default SIGTSTP.
         if tty_fd >= 0:
             try:
-                os.write(tty_fd, b'\x1b[?2004l\x1b[?1000l\x1b[?1006l\x1b[?25h')
+                os.write(tty_fd, b'\x1b[?2004l\x1b[?1003l\x1b[?1000l\x1b[?1006l\x1b[?25h')
             except OSError:
                 pass
         set_fg_pgrp(orig_pgrp)

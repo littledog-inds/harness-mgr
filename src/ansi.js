@@ -952,7 +952,8 @@ export function createTableRowFormatter(available, preferredWidths) {
     excess--;
   }
   const columns = widths.map((width, index) => ({ width, index })).filter(col => col.width > 0);
-  return (...cells) => columns.map(col => padRight(cells[col.index], col.width)).join(' ');
+  const format = (...cells) => columns.map(col => padRight(cells[col.index], col.width)).join(' ');
+  return Object.assign(format, { columns });
 }
 
 /**

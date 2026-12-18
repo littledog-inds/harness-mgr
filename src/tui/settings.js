@@ -2,7 +2,7 @@ import { buildModalFooter, computeScrollWindow, isEscapeKey, isSpaceKey, ruleLin
 import { ASK_AGENT_IDS, DEFAULT_CONFIG, getConfigPath, normalizeConfig, resolveEffectiveUi, generateEnvironmentId } from '../config.js';
 import { getPendingRecommendations } from '../advisor.js';
 import { DEFAULT_REGISTRY_URL } from '../registry.js';
-import { formatBackupCapBytes, normalizeBackupConfig } from '../config-values.js';
+import { HOVER_MODES, formatBackupCapBytes, normalizeBackupConfig } from '../config-values.js';
 import { formatDiscoverFeedsSummary, normalizeDiscoverConfig } from '../discover-feeds-config.js';
 import { getGlyphs, clipText, padCell } from './settings-glyphs.js';
 import {
@@ -50,7 +50,7 @@ export const SETTINGS_CATEGORIES = [
     id: 'appearance',
     label: 'Appearance',
     shortLabel: 'Look',
-    hint: 'Color theme, No-Color Mode, icon set, reduced motion, mouse support, and taskbar progress (OSC 9;4).',
+    hint: 'Color theme, No-Color Mode, icon set, reduced motion, mouse support, hover, and taskbar progress (OSC 9;4).',
   },
   {
     id: 'updates',
@@ -320,10 +320,8 @@ function getClampedCategoryIdx(sm) {
  */
 export function getSettingsRows(sm, currentThemeName) {
   const cfg = sm?.configSnapshot ? cloneConfigSnapshot(sm.configSnapshot) : cloneConfigSnapshot(DEFAULT_CONFIG);
-  const ov =
-    sm?.sessionOverrides && typeof sm.sessionOverrides === 'object' && !Array.isArray(sm.sessionOverrides)
-      ? sm.sessionOverrides
-      : {};
+  const overrides = sm?.sessionOverrides;
+  const ov = overrides && typeof overrides === 'object' && !Array.isArray(overrides) ? overrides : {};
   const effective = resolveEffectiveUi(cfg, ov);
   const isFullPreset = effective.viewMode === 'full';
   const ui = cfg.ui;
@@ -333,10 +331,8 @@ export function getSettingsRows(sm, currentThemeName) {
   const customList = Array.isArray(cfg.customHarnesses) ? cfg.customHarnesses : [];
   const overrideEntries = Object.entries(cfg.updateOverrides || {});
   const skillPinCount = Object.keys(cfg.pinnedSkillOverrides || {}).length;
-  const discoverLimit =
-    typeof cfg.discoverLimitPerCategory === 'number' && Number.isFinite(cfg.discoverLimitPerCategory)
-      ? cfg.discoverLimitPerCategory
-      : DEFAULT_CONFIG.discoverLimitPerCategory;
+  const limit = cfg.discoverLimitPerCategory;
+  const discoverLimit = Number.isFinite(limit) ? limit : DEFAULT_CONFIG.discoverLimitPerCategory;
   const discoverCategoryBreakdown = cfg.discoverCategoryBreakdown !== false;
   const iconVal = formatIconMode(cfg.icons);
 
@@ -375,11 +371,7 @@ export function getSettingsRows(sm, currentThemeName) {
   const mouseSource = overrideSource(ov.mouseSource, 'CLI flag');
   const savedMouse = Boolean(cfg.mouse);
   const effectiveMouse = hasMouseOverride ? ov.mouse : savedMouse;
-  const mouseDisplay = hasMouseOverride
-    ? `${effectiveMouse ? 'ON' : 'OFF'} (${mouseSource})`
-    : savedMouse
-      ? 'ON'
-      : 'OFF';
+  const mouseDisplay = (effectiveMouse ? 'ON' : 'OFF') + (hasMouseOverride ? ` (${mouseSource})` : '');
 
   const hasOscOverride = typeof ov.oscProgress === 'boolean';
   const oscSource = overrideSource(ov.oscProgressSource, 'session override');
@@ -721,6 +713,14 @@ export function getSettingsRows(sm, currentThemeName) {
       hint: hasOscOverride
         ? `Overridden for this session by ${oscSource} (saved default: ${savedOsc ? 'ON' : 'OFF'}). Toggling updates saved config.`
         : 'Emit OSC 9;4 terminal taskbar/tab progress during scans & updates (overridden by HM_OSC_PROGRESS=0|1).',
+    },
+    {
+      key: 'hover', categoryId: 'appearance', section: 'Appearance',
+      kind: 'enum', options: HOVER_MODES, label: 'Mouse hover',
+      value: cfg.hover, displayValue: cfg.hover, defaultValue: DEFAULT_CONFIG.hover,
+      resetPatch: { hover: DEFAULT_CONFIG.hover }, modified: cfg.hover !== DEFAULT_CONFIG.hover,
+      keywords: ['hover', 'pointer', 'footer', 'description'],
+      hint: 'Show cell details in the footer. Auto skips SSH and reduced motion. F6 works without a mouse.',
     },
 
     // ── Updates & Harnesses ──

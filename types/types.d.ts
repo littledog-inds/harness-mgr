@@ -753,6 +753,7 @@ export type HmConfig = {
     discoverLimitPerCategory: number;
     discoverCategoryBreakdown: boolean;
     mouse: boolean;
+    hover: 'off' | 'auto' | 'on';
     keepLatestOldBackup: boolean;
     pinnedVersions: Record<string, string>;
     ignoredHarnesses: string[];
@@ -1640,6 +1641,7 @@ export type CliJsonValidationResult = {
  * @property {number} discoverLimitPerCategory
  * @property {boolean} discoverCategoryBreakdown
  * @property {boolean} mouse
+ * @property {'off' | 'auto' | 'on'} hover
  * @property {boolean} keepLatestOldBackup
  * @property {Record<string, string>} pinnedVersions
  * @property {string[]} ignoredHarnesses

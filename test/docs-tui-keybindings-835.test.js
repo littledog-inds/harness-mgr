@@ -52,6 +52,7 @@ export function normalizeKeyTokens(raw) {
   ]);
   const exact = mapped.get(s.toLowerCase());
   if (exact) return exact;
+  if (/^f[0-9]+$/i.test(s)) return [s.toUpperCase()];
   if (/^ctrl\+[a-z]$/i.test(s)) return [`Ctrl+${s.slice(5).toUpperCase()}`];
   if (/^[a-zA-Z]\/[a-zA-Z]$/.test(s)) return [s[0], s[2]];
   if (s === '[ ]') return ['[', ']'];
@@ -130,7 +131,7 @@ export function extractHandlerKeys(source) {
       keys.add(`Ctrl+${nm[1].toUpperCase()}`);
     }
   }
-  for (const m of cleaned.matchAll(/\bkey\??\.name\s*===\s*['"]([a-z]+)['"]/g)) {
+  for (const m of cleaned.matchAll(/\bkey\??\.name\s*===\s*['"]([a-z]+|f[0-9]+)['"]/g)) {
     const name = m[1];
     // Single-letter key.name checks are paired with key.ctrl above; ignore bare letters here.
     if (name.length > 1) {
@@ -353,6 +354,7 @@ test('#835: registered TUI keypress handlers and SKILL_DRIFT_OPTIONS stay in syn
 
   const globalKeys = extractHandlerKeys(
     [
+      read('src', 'tui', 'input-controller.js'),
       extractExportedFunction(globalSrc, 'handleGlobalShortcutKeypress'),
       extractExportedFunction(globalSrc, 'handleNavigationKeypress'),
       extractExportedFunction(globalSrc, 'handleViewKeypress'),
@@ -471,9 +473,9 @@ test('#835: TUI keybinding extractors parse synthetic handlers, help overlays, a
   const keys = extractHandlerKeys(`
     // if (str === 'Z') return true;
     if (str === 'x' || (key?.ctrl && key.name === 'p')) return true;
-    if (key?.name === 'pageup' || isEnterKey(key, str)) return true;
+    if (key?.name === 'f6' || key?.name === 'pageup' || isEnterKey(key, str)) return true;
   `);
-  assert.deepEqual([...keys].sort(), ['Ctrl+P', 'Enter', 'PgUp', 'x']);
+  assert.deepEqual([...keys].sort(), ['Ctrl+P', 'Enter', 'F6', 'PgUp', 'x']);
 
   const overlay = extractHelpOverlayKeys([
     '| Navigation & Views |',

@@ -17,6 +17,7 @@ import {
   truncateVisible,
   visibleLength,
 } from '../ansi.js';
+import { hoverCells, tableCells } from './hover.js';
 import { countDoctorBatchSelected, formatDoctorBatchRowPrefix, formatDoctorBatchSummaryBadge } from './doctor-batch.js';
 import {
   DOCTOR_FILTERS,
@@ -27,6 +28,7 @@ import {
   getDoctorDisplayItems,
   getRawDoctorItems,
   normalizeSeverity,
+  resolveItemFixTier,
 } from './doctor-shared.js';
 import { buildDoctorInspectorPanel } from './doctor-inspector.js';
 
@@ -300,6 +302,18 @@ export function buildDoctorMasterPanel(state, width, height, hitMap = null, opts
       const prefix = formatDoctorBatchRowPrefix(state, it, isSel, batchSelCount);
       const cleanTitle = sanitizeText(it.title || it.kind || '');
       const cleanSub = sanitizeText(it.subtitle || '');
+      if (hitMap?.hoverTargets) {
+        const cell = hoverCells(hitMap, 'doctor', it, baseRow + 4 + i, colOffset + 2 + prefixW, colOffset + width - 1);
+        const tier = it.kind === 'path-pending-restart' ? 'info' : resolveItemFixTier(it);
+        const fix = tier === 'safe-auto' ? 'Automatic fix available. Press f to review it.'
+          : tier === 'confirm-with-diff' ? 'Press f to review the diff before you approve changes.'
+          : tier === 'info' ? 'Restart the terminal to apply PATH changes.'
+          : 'Manual steps needed. Open the details for instructions.';
+        tableCells(cell, formatRow.columns, [
+          ['status', normalizeSeverity(it.severity) + ' finding. Open the details to review it.'],
+          ['issue', it.title, true], ['tier', fix], ['info', it.subtitle, true],
+        ]);
+      }
       const titleStyled = isSel ? c.bold(theme.text(cleanTitle)) : theme.text(cleanTitle);
       const line = prefix + formatRow(badge, titleStyled, doctorFixTierBadge(it), theme.muted(cleanSub));
       content.push(isSel ? paintSelectedRow(line, innerW) : truncateVisible(line, innerW));

@@ -1,4 +1,5 @@
-import { BRACKETED_PASTE_ON, installTerminalSafetyHooks, createJobControlSuspender } from './input.js';
+import { canHover } from './hover-controller.js';
+import { MOUSE_OFF, MOUSE_CLICK, MOUSE_HOVER, BRACKETED_PASTE_ON, installTerminalSafetyHooks, createJobControlSuspender } from './input.js';
 import { OSC_TITLE_SAVE } from '../ansi.js';
 import { buildTerminalRestoreSequence } from './render.js';
 import {
@@ -16,6 +17,7 @@ export class LifecycleController {
   constructor(session) {
     this.session = session;
     this.exited = false;
+    this.hoverEnabled = false;
     this.lastSkipTtyMutation = false;
     this.exitCalled = false;
     this.exitResolved = false;
@@ -130,8 +132,10 @@ export class LifecycleController {
   };
 
   applyMouseMode = (enabled) => {
-    const { stdout } = this.session;
-    stdout.write(enabled ? '\x1b[?1000h\x1b[?1006h' : '\x1b[?1000l\x1b[?1006l');
+    const { stdout, screen } = this.session;
+    screen.hover.clear();
+    this.hoverEnabled = enabled && canHover(this.session);
+    stdout.write(MOUSE_OFF + (enabled ? (this.hoverEnabled ? MOUSE_HOVER : MOUSE_CLICK) : ''));
   };
 
   enterAltScreen = () => {

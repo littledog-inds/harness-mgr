@@ -13,6 +13,7 @@ import {
   setColorPolicy,
   setOscProgressEnabled,
 } from '../ansi.js';
+import { HOVER_MODES } from '../config-values.js';
 import { printConfigThemeList } from './config-theme-list.js';
 import { formatBackupConfigSummary, parseBackupConfigCommand } from './backup-config.js';
 import { formatDiscoverFeedsSummary, parseDiscoverConfigCommand } from '../discover-feeds-config.js';
@@ -90,6 +91,18 @@ export function reportConfigError(_ctx, msg, exitCode = 2, opts = {}) {
     code: exitCode === 2 ? 'INVALID_ARG' : 'CONFIG_ERROR',
     ...opts,
   });
+}
+
+function parseToggle(ctx, name, val) {
+  const usage = `hm config ${name} <on|off>`;
+  const examples = [`hm config ${name} on`, `hm config ${name} off`];
+  if (!val) throwMissingConfigArg(usage, examples, `Missing required value <on|off> for \`hm config ${name}\`.`);
+  if (!['on', 'off', 'true', 'false'].includes(val)) {
+    reportConfigError(ctx, `Invalid ${name} setting "${cleanSingleLine(val)}". Expected \`on\` or \`off\`.`, 2, {
+      usage, examples, hint: "Run 'hm config --help' for details.",
+    });
+  }
+  return val === 'on' || val === 'true';
 }
 
 function throwMissingConfigArg(usage, examples, message) {
@@ -275,6 +288,7 @@ export async function cmdConfig(ctx) {
     );
     console.log(`  offlineMode:       ${cfg.offlineMode ? c.green('on') : c.yellow('off')} ${c.gray('(Block all outbound HTTP(S) network requests)')}`);
     console.log(`  useGithubToken:    ${(cfg.useGithubToken ?? true) ? c.green('on') : c.yellow('off')} ${c.gray('(Attach GITHUB_TOKEN/GH_TOKEN to api.github.com)')}`);
+    console.log(`  hover:             ${cfg.hover}`);
     console.log(`  mouse:             ${(cfg.mouse ?? true) ? c.green('on') : c.yellow('off')}`);
     console.log(`  keepLatestOld:     ${(cfg.keepLatestOldBackup ?? true) ? c.green('on') : c.yellow('off')}`);
     const lim = typeof cfg.discoverLimitPerCategory === 'number' ? cfg.discoverLimitPerCategory : 10;
@@ -664,21 +678,7 @@ export async function cmdConfig(ctx) {
   }
 
   if (key === 'osc-progress' || key === 'oscprogress') {
-    if (!val) {
-      throwMissingConfigArg(
-        'hm config osc-progress <on|off>',
-        ['hm config osc-progress on', 'hm config osc-progress off'],
-        'Missing required value <on|off> for `hm config osc-progress`.'
-      );
-    }
-    if (val !== 'on' && val !== 'off' && val !== 'true' && val !== 'false') {
-      reportConfigError(ctx, `Invalid osc-progress setting "${cleanSingleLine(val)}". Expected \`on\` or \`off\`.`, 2, {
-        usage: 'hm config osc-progress <on|off>',
-        examples: ['hm config osc-progress on', 'hm config osc-progress off'],
-        hint: "Run 'hm config --help' for details.",
-      });
-    }
-    const enabled = val === 'on' || val === 'true';
+    const enabled = parseToggle(ctx, 'osc-progress', val);
     const saved = persistConfigOrFail(ctx, { oscProgress: enabled }, 'save osc-progress setting');
     if (!saved) return;
     setOscProgressEnabled(enabled);
@@ -691,17 +691,7 @@ export async function cmdConfig(ctx) {
   }
 
   if (key === 'reduced-motion' || key === 'reducedmotion') {
-    if (!val) {
-      throwMissingConfigArg('hm config reduced-motion <on|off>', ['hm config reduced-motion on', 'hm config reduced-motion off'], 'Missing required value <on|off> for `hm config reduced-motion`.');
-    }
-    if (val !== 'on' && val !== 'off' && val !== 'true' && val !== 'false') {
-      reportConfigError(ctx, `Invalid reduced-motion setting "${cleanSingleLine(val)}". Expected \`on\` or \`off\`.`, 2, {
-        usage: 'hm config reduced-motion <on|off>',
-        examples: ['hm config reduced-motion on', 'hm config reduced-motion off'],
-        hint: "Run 'hm config --help' for details.",
-      });
-    }
-    const enabled = val === 'on' || val === 'true';
+    const enabled = parseToggle(ctx, 'reduced-motion', val);
     const saved = persistConfigOrFail(ctx, { reducedMotion: enabled }, 'save reduced motion setting');
     if (!saved) return;
     if (flags.has('--json')) {
@@ -713,17 +703,7 @@ export async function cmdConfig(ctx) {
   }
 
   if (key === 'whats-new' || key === 'showwhatsnew') {
-    if (!val) {
-      throwMissingConfigArg('hm config whats-new <on|off>', ['hm config whats-new on', 'hm config whats-new off'], 'Missing required value <on|off> for `hm config whats-new`.');
-    }
-    if (val !== 'on' && val !== 'off' && val !== 'true' && val !== 'false') {
-      reportConfigError(ctx, `Invalid whats-new setting "${cleanSingleLine(val)}". Expected \`on\` or \`off\`.`, 2, {
-        usage: 'hm config whats-new <on|off>',
-        examples: ['hm config whats-new on', 'hm config whats-new off'],
-        hint: "Run 'hm config --help' for details.",
-      });
-    }
-    const enabled = val === 'on' || val === 'true';
+    const enabled = parseToggle(ctx, 'whats-new', val);
     const saved = persistConfigOrFail(ctx, { showWhatsNew: enabled }, 'save whats-new setting');
     if (!saved) return;
     if (flags.has('--json')) {
@@ -1091,18 +1071,21 @@ export async function cmdConfig(ctx) {
     return;
   }
 
+  if (key === 'hover') {
+    const usage = 'hm config hover <off|auto|on>';
+    const examples = ['hm config hover auto', 'hm config hover off'];
+    if (!val) throwMissingConfigArg(usage, examples, 'Missing required value <off|auto|on> for `hm config hover`.');
+    if (!HOVER_MODES.includes(val)) reportConfigError(ctx, 'Expected hover to be off, auto or on.', 2, { usage, examples });
+    const saved = persistConfigOrFail(ctx, { hover: val }, 'save hover setting');
+    if (!saved) return;
+    if (flags.has('--json')) {
+      console.log(JSON.stringify({ ok: true, key, value: val, path: saved.path || getConfigPath() }, null, 2));
+    } else logWrite(`Mouse hover set to ${c.cyan(val)} (${c.gray(configPathText())}).`);
+    return;
+  }
+
   if (key === 'mouse') {
-    if (!val) {
-      throwMissingConfigArg('hm config mouse <on|off>', ['hm config mouse on', 'hm config mouse off'], 'Missing required value <on|off> for `hm config mouse`.');
-    }
-    if (val !== 'on' && val !== 'off' && val !== 'true' && val !== 'false') {
-      reportConfigError(ctx, `Invalid mouse setting "${cleanSingleLine(val)}". Expected \`on\` or \`off\`.`, 2, {
-        usage: 'hm config mouse <on|off>',
-        examples: ['hm config mouse on', 'hm config mouse off'],
-        hint: "Run 'hm config --help' for details.",
-      });
-    }
-    const enabled = val === 'on' || val === 'true';
+    const enabled = parseToggle(ctx, 'mouse', val);
     const saved = persistConfigOrFail(ctx, { mouse: enabled }, 'save mouse setting');
     if (!saved) return;
     if (flags.has('--json')) {
@@ -2048,7 +2031,7 @@ export async function cmdConfig(ctx) {
 
   reportConfigError(
     ctx,
-    `Unknown config key: ${cleanSingleLine(key)}. Supported: view, density, theme, no-color, color, osc-progress, desktop, icons, mouse, reduced-motion, whats-new, bug-report, auto-backup, activity-log, error-journal, telemetry, auto-sync-skills, env-id, share-env-id, system-info, keep-backup, discover-limit, discover-categories, timeout, offline, github-token, registry, pin, ignore, ask-agent, pinned-skill-overrides, ui.<key>, ui.tabs.<tab>, reset, purge`,
+    `Unknown config key: ${cleanSingleLine(key)}. Supported: view, density, theme, no-color, color, osc-progress, desktop, icons, mouse, hover, reduced-motion, whats-new, bug-report, auto-backup, activity-log, error-journal, telemetry, auto-sync-skills, env-id, share-env-id, system-info, keep-backup, discover-limit, discover-categories, timeout, offline, github-token, registry, pin, ignore, ask-agent, pinned-skill-overrides, ui.<key>, ui.tabs.<tab>, reset, purge`,
     2
   );
 }

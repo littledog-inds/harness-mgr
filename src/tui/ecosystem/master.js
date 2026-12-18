@@ -3,6 +3,7 @@
 import { buildWindowedPillBar } from '../pill-bar.js';
 import path from 'node:path';
 import { MIN_WIDTH } from '../layout.js';
+import { addEcosystemCells } from '../hover.js';
 import {
   BOX,
   asciiVerbatim,
@@ -242,6 +243,7 @@ function buildMcpTableLayout(avail, groupedMcp) {
     const harnessesW = Math.max(6, cellsW - nameW - transW - statusW);
     const formatRow = createTableRowFormatter(avail, [nameW, transW, harnessesW, statusW]);
     return {
+      columns: formatRow.columns,
       headerLine: '  ' + theme.muted(formatRow('NAME', 'TRANSPORT', 'HARNESSES', 'STATUS')),
       renderDataRow: (it, isSel) => {
         const g = it.mcpGroup || {};
@@ -263,6 +265,7 @@ function buildMcpTableLayout(avail, groupedMcp) {
   const targetW = Math.max(6, avail - 3 - nameW - transW - harnessW);
   const formatRow = createTableRowFormatter(avail, [nameW, transW, harnessW, targetW]);
   return {
+    columns: formatRow.columns,
     headerLine: '  ' + theme.muted(formatRow('NAME', 'TRANSPORT', 'HARNESS', 'TARGET / STATUS')),
     renderDataRow: (it, isSel) => {
       const s = it.mcp || {};
@@ -293,6 +296,7 @@ function buildSkillLspTableLayout(avail, activeSection) {
     const descW = Math.max(0, avail - 2 - nameW - scopesW);
     const formatRow = createTableRowFormatter(avail, [nameW, scopesW, descW]);
     return {
+      columns: formatRow.columns,
       headerLine: '  ' + theme.muted(formatRow('SKILL', 'SCOPES', 'DESCRIPTION')),
       renderDataRow: (it, isSel) => {
         const sk = it.skill || {};
@@ -332,6 +336,7 @@ function buildSkillLspTableLayout(avail, activeSection) {
   const pathW = showPath ? Math.max(0, avail - 4 - nameW - verW - langW - statusW) : 0;
   const formatRow = createTableRowFormatter(avail, [nameW, verW, langW, pathW, statusW]);
   return {
+    columns: formatRow.columns,
     headerLine: '  ' + theme.muted(formatRow('SERVER', 'VERSION', 'LANGUAGE', 'PATH / CONFIG', 'STATUS')),
     renderDataRow: (it, isSel) => {
       const l = it.lsp || {};
@@ -365,6 +370,7 @@ function buildSectionTableLayout(avail, activeSection, groupedMcp) {
     const filesW = Math.max(6, avail - 3 - nameW - authW - cfgW);
     const formatRow = createTableRowFormatter(avail, [nameW, authW, cfgW, filesW]);
     return {
+      columns: formatRow.columns,
       headerLine: '  ' + theme.muted(formatRow('HARNESS', 'AUTH', 'CONFIG', 'FILES')),
       renderDataRow: (it, isSel) => {
         const cfg = it.config || {};
@@ -395,6 +401,7 @@ function buildSectionTableLayout(avail, activeSection, groupedMcp) {
     const scopeW = Math.max(6, avail - 3 - fileW - sizeW - modW);
     const formatRow = createTableRowFormatter(avail, [fileW, scopeW, sizeW, modW]);
     return {
+      columns: formatRow.columns,
       headerLine: '  ' + theme.muted(formatRow('FILE', 'HARNESS / SCOPE', 'SIZE', 'MODIFIED')),
       renderDataRow: (it, isSel) => {
         const r = it.rule || {};
@@ -417,6 +424,7 @@ function buildSectionTableLayout(avail, activeSection, groupedMcp) {
     const srcW = Math.max(6, avail - 3 - nameW - kindW - statusW);
     const formatRow = createTableRowFormatter(avail, [nameW, kindW, srcW, statusW]);
     return {
+      columns: formatRow.columns,
       headerLine: '  ' + theme.muted(formatRow('NAME', 'KIND / EVENT', 'HARNESS / SCOPE', 'STATUS')),
       renderDataRow: (it, isSel) => {
         const h = it.hook || {};
@@ -439,6 +447,7 @@ function buildSectionTableLayout(avail, activeSection, groupedMcp) {
   const srcW = Math.max(6, avail - 3 - typeW - nameW - statusW);
   const formatRow = createTableRowFormatter(avail, [typeW, nameW, srcW, statusW]);
   return {
+    columns: formatRow.columns,
     headerLine: '  ' + theme.muted(formatRow('TYPE', 'NAME', 'HARNESS / SOURCE', 'STATUS')),
     renderDataRow: (it, isSel) => {
       const nameStr = sanitizeText(it.name);
@@ -519,7 +528,7 @@ export function buildEcosystemMasterPanel(state, width, height, hitMap = null, o
     }
   }
 
-  const { headerLine, renderDataRow } = buildSectionTableLayout(innerW - 2, activeSection, groupedMcp);
+  const { columns, headerLine, renderDataRow } = buildSectionTableLayout(innerW - 2, activeSection, groupedMcp);
   content.push(truncateVisible(headerLine, innerW));
   content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
 
@@ -540,6 +549,7 @@ export function buildEcosystemMasterPanel(state, width, height, hitMap = null, o
       const it = visible[i];
       const isSel = idx === sel;
       const prefix = isSel ? theme.accent(`${icons.pointer} `) : '  ';
+      if (hitMap?.hoverTargets) addEcosystemCells(hitMap, it, activeSection, columns, 7 + i, colOffset + 4, colOffset + w - 1);
       const line = prefix + renderDataRow(it, isSel);
       content.push(isSel ? paintSelectedRow(line, innerW) : truncateVisible(line, innerW));
     }

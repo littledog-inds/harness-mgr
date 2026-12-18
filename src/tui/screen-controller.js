@@ -1,4 +1,5 @@
 import { clearNavigationStatus } from './navigation-status.js';
+import { createHoverController } from './hover-controller.js';
 import { createRenderCoalescer } from './coalesce.js';
 import {
   setOscProgressEnabled,
@@ -32,6 +33,7 @@ export class ScreenController {
   /** @param {import('./session.js').TuiSession} session */
   constructor(session) {
     this.session = session;
+    this.hover = createHoverController(session);
     this.spinTimer = null;
     // Streaming log lines mutate the modal at once; their repaints coalesce on this timer (#270).
     this.streamRepaint = createRenderCoalescer({ render: () => this.render({ reuseDerived: true }) });
@@ -301,6 +303,7 @@ export class ScreenController {
     const { notices, stdout } = this.session;
     this.clearTelemetryTimer();
     notices.clearToastTimer();
+    this.hover.clear();
     this.streamRepaint.cancel();
     this.aboutAnimator.stop();
     if (this.spinTimer) {
@@ -356,7 +359,7 @@ export class ScreenController {
     }
   };
 
-  /** @typedef {{ reuseDerived?: boolean, fullRedraw?: boolean }} RenderOptions */
+  /** @typedef {{ reuseDerived?: boolean, fullRedraw?: boolean, hoverOnly?: boolean }} RenderOptions */
 
   /** @param {RenderOptions} [renderOpts] */
   render = (renderOpts = {}) => {
@@ -387,8 +390,10 @@ export class ScreenController {
     this.lastCols = cols;
     this.lastRows = rows;
     this.trackRenderedModals();
-    const nextHitMap = {};
+    /** @type {Record<string, any>} */
+    const nextHitMap = { ...this.hover.beforeFrame(), remote: this.session.remoteRequested };
     const frame = renderFrame(state, cols, rows, nextHitMap);
+    this.hover.afterFrame(nextHitMap);
     this.lastRenderedFrame = frame;
     this.lastRenderedModal = getTopActiveModal(state);
     // QA tooling sees every paint, including ones the next paint replaces at once (#444).
@@ -405,7 +410,7 @@ export class ScreenController {
       for (const probe of this.paintProbes) probe();
     }
     this.syncTerminalOsc();
-    remote.remoteServer?.notifyRender?.();
+    if (!renderOpts?.hoverOnly) remote.remoteServer?.notifyRender?.();
   };
 
   // Only a dialog's first paint tells who opened it: background work that remote input started
@@ -445,6 +450,7 @@ export class ScreenController {
   };
 
   onResize = () => {
+    this.hover.clear();
     this.resetFrameBuffer();
     this.render({ fullRedraw: true });
   };

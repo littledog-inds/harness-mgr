@@ -25,6 +25,7 @@ export class InputController {
   handlePaste = (pastedText) => {
     const { lifecycle, handoff, screen, state, notices } = this.session;
     if (lifecycle.exited || handoff.tuiSuspended || screen.isSmallTerminal()) return;
+    screen.hover.clear(true);
     const topModal = getTopActiveModal(state);
     if (topModal) {
       if (topModal === 'settings') {
@@ -165,6 +166,12 @@ export class InputController {
       input,
       (ev) => {
         if (lifecycle.exited || handoff.tuiSuspended) return;
+        // Keep all SGR motion (including drags) out of the async action queue.
+        if ((ev.btn & 32) !== 0) {
+          if (source === 'local' && !ev.release) screen.hover.move(ev.col, ev.row);
+          return;
+        }
+        screen.hover.clear(true);
         const run = () => screen.dispatchInput(source, (from) => bindings.handleMouse({ ...ev, source: from }));
         (this.backupHelperLoading ? this.backupHelperLoading.then(run) : run()).catch((err) => {
           notices.setNotice('error', `Mouse error: ${err?.message || err}`);
@@ -178,6 +185,8 @@ export class InputController {
     readline.emitKeypressEvents(routed, { escapeCodeTimeout });
     routed.on('keypress', async (str, key) => {
       try {
+        if (source === 'local' && key?.name === 'f6' && screen.hover.focusNext(key.shift)) return;
+        screen.hover.clear(true);
         if (this.backupHelperLoading) await this.backupHelperLoading;
         await screen.dispatchInput(source, async (from) => {
           if (isSuspendKey(key, str) && lifecycle.requestJobSuspend()) return;
