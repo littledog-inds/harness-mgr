@@ -3,21 +3,21 @@ import { readFileSync } from 'node:fs';
 import { emitKeypressEvents } from 'node:readline';
 import { PassThrough } from 'node:stream';
 import test from 'node:test';
-import { checkShortcutUniqueness } from '../scripts/lib/ux-shortcuts.mjs';
-import { createKeypressHandler } from '../src/tui/keypress.js';
-import { createDoctorBatchActions } from '../src/tui/actions/doctor-batch.js';
-import { createInitialTuiState } from '../src/tui/state.js';
-import { buildCommandPaletteItems } from '../src/tui/palette.js';
-import { buildEcosystemActionMenu } from '../src/tui/ecosystem.js';
-import { buildHelpOverlay } from '../src/tui/render.js';
-import { stripAnsi } from '../src/ansi.js';
+import { checkShortcutUniqueness } from '../../scripts/lib/ux-shortcuts.mjs';
+import { createKeypressHandler } from '../../src/tui/keypress.js';
+import { createDoctorBatchActions } from '../../src/tui/actions/doctor-batch.js';
+import { createInitialTuiState } from '../../src/tui/state.js';
+import { buildCommandPaletteItems } from '../../src/tui/palette.js';
+import { buildEcosystemActionMenu } from '../../src/tui/ecosystem.js';
+import { buildHelpOverlay } from '../../src/tui/render.js';
+import { stripAnsi } from '../../src/ansi.js';
 
 test('#1279: no duplicate shortcut within global + tab or a focused modal', () => {
   assert.deepEqual(checkShortcutUniqueness(), []);
 });
 
 test('#1279: ux check rejects shadowed global, tab, helper and modal bindings in actual controllers', () => {
-  const read = (file) => readFileSync(new URL('../src/tui/' + file, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+  const read = (file) => readFileSync(new URL('../../src/tui/' + file, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
   // Plain c is available inside Help even though the lifecycle controller owns Ctrl+C.
   for (const guard of ['!(key.ctrl)', '!!!(key.ctrl)', '!!(!key.ctrl)', '!(key?.ctrl === true)', 'key.ctrl === false', '!key.ctrl']) {
     const violations = checkShortcutUniqueness((file) => {

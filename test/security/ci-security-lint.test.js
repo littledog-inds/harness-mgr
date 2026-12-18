@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -111,12 +112,12 @@ test('#777: security-lint gitleaks step preserves trusted-base policy across pul
   fs.mkdirSync(binDir, { recursive: true });
   fs.mkdirSync(noHooksDir, { recursive: true });
 
-  // Fake gitleaks binary that records invocation argv, cwd, resolved config content, ignore content, and stdin bytes.
+  // Fake gitleaks binary that records invocation argv, cwd, resolved config content, ignore content, and a digest of stdin.
   const fakeGitleaks = path.join(binDir, 'gitleaks');
   fs.writeFileSync(
     fakeGitleaks,
     `#!/usr/bin/env python3
-import json, os, sys
+import hashlib, json, os, sys
 args = sys.argv[1:]
 cfg_content = ""
 ign_content = ""
@@ -136,9 +137,12 @@ rec = {
     "cfg": cfg_content,
     "ign": ign_content,
     "stdin_len": len(stdin_data),
+    "stdin_sha256": hashlib.sha256(stdin_data).hexdigest(),
 }
 with open(os.environ["MOCK_GITLEAKS_LOG"], "a", encoding="utf-8") as f:
     f.write(json.dumps(rec) + "\\n")
+if os.environ.get("MOCK_REJECT") and os.environ["MOCK_REJECT"].encode() in stdin_data:
+    sys.exit(1)
 `,
     { mode: 0o755 }
   );
@@ -167,6 +171,8 @@ with open(os.environ["MOCK_GITLEAKS_LOG"], "a", encoding="utf-8") as f:
   fs.writeFileSync(path.join(repoDir, '.gitleaks.toml'), 'title = "WEAKENED-PR-POLICY"\n', 'utf8');
   fs.writeFileSync(path.join(repoDir, '.gitleaksignore'), 'weakened-pr-ignore\n', 'utf8');
   fs.writeFileSync(path.join(repoDir, 'feature.txt'), 'new content\n', 'utf8');
+  const utf16 = Buffer.from('\ufeffdecoded-marker', 'utf16le');
+  fs.writeFileSync(path.join(repoDir, 'utf16.bin'), utf16);
   gitIn(repoDir, ['add', '.'], gitEnv);
   gitIn(repoDir, ['commit', '-m', 'pr commit'], gitEnv);
   const prHeadSha = gitIn(repoDir, ['rev-parse', 'HEAD'], gitEnv);
@@ -214,7 +220,15 @@ with open(os.environ["MOCK_GITLEAKS_LOG"], "a", encoding="utf-8") as f:
     PR_HEAD: prHeadSha,
   });
   assert.equal(prRun.res.status, 0, prRun.res.stderr + prRun.res.stdout);
-  assert.equal(prRun.records.length, 2, 'must run both gitleaks git and raw/UTF-16 stdin scan');
+  // #387: a keyword in a different blob must never arm a rule on this one.
+  const streams = prRun.records.slice(1);
+  const prefix = Buffer.from('gitleaks-raw-scan\n' + '.'.repeat(4096) + '\n\n\n');
+  const expected = [
+    'title = "WEAKENED-PR-POLICY"\n', 'weakened-pr-ignore\n', 'new content\n',
+    utf16, 'decoded-marker', Buffer.from(utf16).swap16().toString('utf16le'),
+  ].map((body) => createHash('sha256').update(prefix).update(body).update('\n').digest('hex'));
+  assert.ok(streams.every((rec) => rec.args[0] === 'stdin'));
+  assert.deepEqual(streams.map((rec) => rec.stdin_sha256).sort(), expected.sort());
   for (const rec of prRun.records) {
     assert.ok(rec.cfg.includes('TRUSTED-BASE-POLICY'), `must read trusted base config, got: ${rec.cfg}`);
     assert.ok(!rec.cfg.includes('WEAKENED-PR-POLICY'), 'must never read PR head config');
@@ -223,6 +237,14 @@ with open(os.environ["MOCK_GITLEAKS_LOG"], "a", encoding="utf-8") as f:
   }
   assert.ok(prRun.records[0].args.includes(`--log-opts=--diff-merges=first-parent ${baseSha}..${prHeadSha}`));
   assert.ok(prRun.records[1].stdin_len > 4096, 'raw blob scanner must stream changed blobs');
+
+  for (const marker of ['new content', 'decoded-marker']) {
+    const rejected = runScan({
+      EVENT_NAME: 'pull_request', PR_BASE: baseSha, PR_HEAD: prHeadSha, MOCK_REJECT: marker,
+    });
+    assert.equal(rejected.res.status, 1, 'a failed raw or decoded scan must fail the job');
+    assert.match(rejected.res.stderr, /blob [0-9a-f]{40,64}/);
+  }
 
   // 2. pull_request with missing/invalid SHA MUST fail closed.
   for (const badEnv of [
@@ -237,7 +259,7 @@ with open(os.environ["MOCK_GITLEAKS_LOG"], "a", encoding="utf-8") as f:
   // 3. merge_group: uses MG_BASE trusted policy and fails closed if missing or non-ancestor.
   const mgRun = runScan({ EVENT_NAME: 'merge_group', MG_BASE: baseSha });
   assert.equal(mgRun.res.status, 0, mgRun.res.stderr + mgRun.res.stdout);
-  assert.equal(mgRun.records.length, 2);
+  assert.equal(mgRun.records.length, prRun.records.length);
   assert.ok(mgRun.records[0].cfg.includes('TRUSTED-BASE-POLICY'));
   assert.ok(mgRun.records[0].args.includes(`--log-opts=--diff-merges=first-parent ${baseSha}..${mergeSha}`));
   assert.ok(mgRun.records[1].stdin_len > 4096, 'merge_group raw blob scanner must stream changed blobs');
@@ -258,12 +280,12 @@ with open(os.environ["MOCK_GITLEAKS_LOG"], "a", encoding="utf-8") as f:
   // 4. push: uses PUSH_BEFORE trusted policy; all-zero PUSH_BEFORE falls back to bare default config.
   const pushRun = runScan({ EVENT_NAME: 'push', PUSH_BEFORE: baseSha, PUSH_AFTER: mergeSha });
   assert.equal(pushRun.res.status, 0, pushRun.res.stderr + pushRun.res.stdout);
-  assert.equal(pushRun.records.length, 2);
+  assert.equal(pushRun.records.length, prRun.records.length);
   assert.ok(pushRun.records[0].cfg.includes('TRUSTED-BASE-POLICY'));
 
   const pushInitRun = runScan({ EVENT_NAME: 'push', PUSH_BEFORE: '0'.repeat(40), PUSH_AFTER: mergeSha });
   assert.equal(pushInitRun.res.status, 0, pushInitRun.res.stderr + pushInitRun.res.stdout);
-  assert.equal(pushInitRun.records.length, 2);
+  assert.equal(pushInitRun.records.length, prRun.records.length + 4); // Also the three base blobs and diverged branch.
   assert.ok(pushInitRun.records[0].cfg.includes('useDefault = true'));
   assert.ok(!pushInitRun.records[0].cfg.includes('WEAKENED-PR-POLICY'));
   assert.equal(pushInitRun.records[0].ign, '');
@@ -271,7 +293,7 @@ with open(os.environ["MOCK_GITLEAKS_LOG"], "a", encoding="utf-8") as f:
   // 5. workflow_dispatch: scans HEAD^1..HEAD (resolved before worktree detach) against HEAD^1 trusted base.
   const dispatchRun = runScan({ EVENT_NAME: 'workflow_dispatch' });
   assert.equal(dispatchRun.res.status, 0, dispatchRun.res.stderr + dispatchRun.res.stdout);
-  assert.equal(dispatchRun.records.length, 2);
+  assert.equal(dispatchRun.records.length, prRun.records.length);
   assert.ok(dispatchRun.records[0].cfg.includes('TRUSTED-BASE-POLICY'));
   assert.ok(dispatchRun.records[0].args.includes(`--log-opts=--diff-merges=first-parent ${baseSha}..${mergeSha}`));
   assert.ok(dispatchRun.records[1].stdin_len > 4096, 'workflow_dispatch raw blob scanner must stream changed blobs');
