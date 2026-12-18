@@ -1,7 +1,8 @@
 // Shared zero-dependency JS tokenizer for scripts/lint.mjs and its static checks.
 
 /**
- * @typedef {{ type: 'string' | 'template' | 'punct' | 'regex' | 'ident' | 'number' | 'comment', value: string, line: number, body?: string, flags?: string }} JsToken
+ * @typedef {{ type: 'string' | 'template' | 'punct' | 'regex' | 'ident' | 'number' | 'comment', value: string, line: number, body?: string, flags?: string, control?: boolean }} JsToken
+ * @typedef {{ line: number, message: string }} JsTokenizeError
  */
 
 const REGEX_PREV_KEYWORDS = new Set([
@@ -24,6 +25,7 @@ const REGEX_PREV_PUNCT = new Set([
   '(',
   '[',
   '{',
+  '${',
   ',',
   ';',
   ':',
@@ -127,20 +129,27 @@ function canStartRegex(prevToken) {
 
 /**
  * Lightweight JS tokenizer that strips regexes and template literal text so static/dynamic
- * ESM import/export specifiers and catch bodies can be read accurately. Comments are dropped
- * unless `keepComments` is set; comment tokens never affect the regex-vs-division heuristic.
+ * ESM import/export specifiers and catch bodies can be read accurately, while reporting
+ * unterminated comments, string literals, and template literals.
  *
  * @param {string} src
  * @param {{ keepComments?: boolean, onTemplateText?: (text: string, line: number) => void }} [options]
  * Regex tokens retain their body and flags.
- * @returns {JsToken[]}
+ * @returns {{ tokens: JsToken[], errors: JsTokenizeError[] }}
  */
-export function tokenizeJs(src, { keepComments = false, onTemplateText } = {}) {
+export function tokenizeJsWithDiagnostics(src, { keepComments = false, onTemplateText } = {}) {
+  /** @type {JsToken[]} */
   const tokens = [];
+  /** @type {JsTokenizeError[]} */
+  const errors = [];
+  /** @type {JsToken | null} */
   let lastCode = null;
+  /** @type {JsToken | null} */
   let prevCode = null;
   // One entry per open `(`: true when it opens an if/while/for/with condition.
+  /** @type {boolean[]} */
   const parenStack = [];
+  /** @param {JsToken} tok */
   const push = (tok) => {
     tokens.push(tok);
     if (tok.type !== 'comment') {
@@ -152,6 +161,7 @@ export function tokenizeJs(src, { keepComments = false, onTemplateText } = {}) {
   let i = 0;
   let line = 1;
   // Stack of brace depths for active template literal `${ ... }` interpolations
+  /** @type {number[]} */
   const templateBraceDepths = [];
 
   // Skip leading shebang
@@ -159,12 +169,18 @@ export function tokenizeJs(src, { keepComments = false, onTemplateText } = {}) {
     while (i < len && !isLineBreak(src[i])) i++;
   }
 
+  /** @param {number} startLine */
   function scanTemplateChunk(startLine, first = false) {
     let chunkLine = startLine;
     let text = '';
     while (i < len) {
       const ch = src[i];
       if (ch === '\\') {
+        if (i + 1 >= len) {
+          errors.push({ line: startLine, message: 'Unterminated template literal' });
+          i++;
+          return chunkLine;
+        }
         if (onTemplateText) {
           const esc = decodeEscape(src, i);
           text += esc.value;
@@ -197,6 +213,7 @@ export function tokenizeJs(src, { keepComments = false, onTemplateText } = {}) {
       if (isLineBreak(ch)) chunkLine++;
       i++;
     }
+    errors.push({ line: startLine, message: 'Unterminated template literal' });
     return chunkLine;
   }
 
@@ -230,7 +247,11 @@ export function tokenizeJs(src, { keepComments = false, onTemplateText } = {}) {
         if (isLineBreak(src[i])) line++;
         i++;
       }
-      i += 2;
+      if (i >= len) {
+        errors.push({ line: startLine, message: 'Unterminated block comment' });
+      } else {
+        i += 2;
+      }
       if (keepComments) push({ type: 'comment', value: src.slice(start, Math.min(i, len)), line: startLine });
       continue;
     }
@@ -241,7 +262,16 @@ export function tokenizeJs(src, { keepComments = false, onTemplateText } = {}) {
       const startLine = line;
       i++;
       let value = '';
-      while (i < len && src[i] !== quote) {
+      let closed = false;
+      while (i < len) {
+        if (src[i] === quote) {
+          closed = true;
+          i++;
+          break;
+        }
+        if (src[i] === '\n' || src[i] === '\r') {
+          break;
+        }
         if (src[i] === '\\') {
           if (i + 1 < len) {
             const esc = decodeEscape(src, i);
@@ -250,12 +280,17 @@ export function tokenizeJs(src, { keepComments = false, onTemplateText } = {}) {
             i = esc.next;
             continue;
           }
+          value += src[i];
+          i++;
+          break;
         }
         if (isLineBreak(src[i])) line++;
         value += src[i];
         i++;
       }
-      if (i < len && src[i] === quote) i++;
+      if (!closed) {
+        errors.push({ line: startLine, message: 'Unterminated string literal' });
+      }
       push({ type: 'string', value, line: startLine });
       continue;
     }
@@ -376,11 +411,29 @@ export function tokenizeJs(src, { keepComments = false, onTemplateText } = {}) {
       const isMember = prevCode?.type === 'punct' && prevCode.value === '.';
       parenStack.push(!isMember && lastCode?.type === 'ident' && CONTROL_KEYWORDS.has(lastCode.value));
     }
+    /** @type {JsToken} */
     const tok = { type: 'punct', value: ch, line };
     if (ch === ')' && parenStack.pop()) tok.control = true;
     push(tok);
     i++;
   }
 
-  return tokens;
+  if (templateBraceDepths.length > 0) {
+    errors.push({ line, message: 'Unterminated template interpolation' });
+  }
+
+  return { tokens, errors };
+}
+
+/**
+ * Lightweight JS tokenizer that strips regexes and template literal text so static/dynamic
+ * ESM import/export specifiers and catch bodies can be read accurately. Comments are dropped
+ * unless `keepComments` is set; comment tokens never affect the regex-vs-division heuristic.
+ *
+ * @param {string} src
+ * @param {{ keepComments?: boolean, onTemplateText?: (text: string, line: number) => void }} [options]
+ * @returns {JsToken[]}
+ */
+export function tokenizeJs(src, options) {
+  return tokenizeJsWithDiagnostics(src, options).tokens;
 }

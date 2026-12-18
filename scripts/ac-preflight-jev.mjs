@@ -651,8 +651,31 @@ export function runCommit() {
   return runTool('git', ['commit'], { stdio: ['inherit', 2, 2], timeout: 0 }).status;
 }
 
-export async function preflight({ issue, base, diffRef, fallbackBase, commit, jsonOut, formatPrEvidence: printPrEvidence, evidenceOut }, {
+export function resolveAffectedTestArgs(
+  { base, commit = false, fallbackBase = null },
+  git = (...args) => capture('git', args, MAX_BODY),
+) {
+  if (base) return ['scripts/test-affected.mjs', '--base', base];
+  if (commit) return ['scripts/test-affected.mjs', '--base', 'HEAD'];
+  try {
+    const staged = git('-c', 'core.quotepath=false', 'diff', '--no-ext-diff', '--no-textconv', '--cached', '--name-only', '--');
+    if (staged.trim()) return ['scripts/test-affected.mjs', '--base', 'HEAD'];
+    if (fallbackBase) {
+      const resolved = resolveValidatedFallback(fallbackBase, git);
+      if (resolved.status === 'ok' && resolved.range) {
+        return ['scripts/test-affected.mjs', '--base', resolved.range];
+      }
+      return ['scripts/test-affected.mjs', '--all'];
+    }
+    return ['scripts/test-affected.mjs', '--base', 'HEAD'];
+  } catch {
+    return ['scripts/test-affected.mjs', '--all'];
+  }
+}
+
+export async function preflight({ issue, base, diffRef, fallbackBase, commit, affected = false, jsonOut, formatPrEvidence: printPrEvidence, evidenceOut }, {
   check = runCheck,
+  resolveAffectedArgs = resolveAffectedTestArgs,
   assessChange = assess, log = console.log, warn = console.error,
   writeOutput = writeSafeOutputFile,
   commitStaged = runCommit,
@@ -665,20 +688,25 @@ export async function preflight({ issue, base, diffRef, fallbackBase, commit, js
     (effectiveBase && fallbackBase) ||
     sameOutputTarget(jsonOut, evidenceOut)
   ) {
-    warn('Usage: node scripts/ac-preflight-jev.mjs --issue NUMBER [--base REF | --diff-ref REF | --fallback-base REF | --commit] [--json-out FILE] [--format-pr-evidence] [--evidence-out FILE]');
+    warn('Usage: node scripts/ac-preflight-jev.mjs --issue NUMBER [--base REF | --diff-ref REF | --fallback-base REF | --commit] [--affected] [--json-out FILE] [--format-pr-evidence] [--evidence-out FILE]');
     return 2;
-  }
-  const tests = [];
-  for (const [name, ...args] of CHECKS) {
-    if (check(args) !== 0) {
-      warn('Failed deterministic check: ' + name);
-      return 1;
-    }
-    tests.push(name + ' passed');
   }
   const effectiveFallbackBase = commit || effectiveBase
     ? null
     : (fallbackBase || DEFAULT_FALLBACK_BASE);
+  const tests = [];
+  for (const [name, ...args] of CHECKS) {
+    const isFullTestCheck = args.length === 1 && args[0] === '--test';
+    const checkName = affected && isFullTestCheck ? 'affected tests' : name;
+    const checkArgs = affected && isFullTestCheck
+      ? resolveAffectedArgs({ base: effectiveBase, commit: Boolean(commit), fallbackBase: effectiveFallbackBase })
+      : args;
+    if (check(checkArgs) !== 0) {
+      warn('Failed deterministic check: ' + checkName);
+      return 1;
+    }
+    tests.push(checkName + ' passed');
+  }
   const result = await assessChange(issue, effectiveBase, tests, {
     commit: Boolean(commit),
     fallbackBase: effectiveFallbackBase,
@@ -711,6 +739,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       'diff-ref': { type: 'string' },
       'fallback-base': { type: 'string' },
       commit: { type: 'boolean' },
+      affected: { type: 'boolean' },
       'json-out': { type: 'string' },
       'format-pr-evidence': { type: 'boolean' },
       'evidence-out': { type: 'string' },
@@ -721,12 +750,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       diffRef: values['diff-ref'],
       fallbackBase: values['fallback-base'],
       commit: values.commit,
+      affected: values.affected,
       jsonOut: values['json-out'],
       formatPrEvidence: values['format-pr-evidence'],
       evidenceOut: values['evidence-out'],
     });
   } catch {
-    console.error('Could not run AC preflight. Use --issue NUMBER [--base REF | --diff-ref REF | --fallback-base REF | --commit] [--json-out FILE] [--format-pr-evidence] [--evidence-out FILE].');
+    console.error('Could not run AC preflight. Use --issue NUMBER [--base REF | --diff-ref REF | --fallback-base REF | --commit] [--affected] [--json-out FILE] [--format-pr-evidence] [--evidence-out FILE].');
     process.exitCode = 2;
   }
 }
