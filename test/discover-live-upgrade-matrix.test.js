@@ -89,7 +89,7 @@ function writePackage(item, layout, version, fault, windows = win) {
 }
 
 test('Windows utility fixture resolves the same launcher to the updated npm manifest', (t) => {
-  const npmBin = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-npm-'));
+  const npmBin = fs.mkdtempSync(path.resolve(os.tmpdir(), 'hm-npm-'));
   t.after(() => rmTemp(npmBin));
   const layout = { npmBin, npmModules: path.join(npmBin, 'node_modules') };
   const item = catalog.find((i) => i.id === 'util-ccusage');
