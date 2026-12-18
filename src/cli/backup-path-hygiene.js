@@ -38,20 +38,22 @@ export async function runPathHygieneRestore(ctx, snapshot, backupDir) {
   const json = flags.has('--json');
   const quiet = isQuietMode(ctx);
   throwIfAborted(signal);
-  const platform = ctx.platform ?? process.platform;
-  if (platform !== 'win32') refuse(id, 'ENOTSUP', 'This receipt can restore the User PATH only on Windows.');
   const { createDefaultWinUserPathAdapter, isWinUserPathProbeDisabled } = await import('../doctor/fixers/path-hygiene.js');
-  if (isWinUserPathProbeDisabled({ winUserPathAdapter })) {
+  const disabled = isWinUserPathProbeDisabled({ winUserPathAdapter });
+  const platform = winUserPathAdapter || disabled ? ctx.platform ?? process.platform : process.platform;
+  if (platform !== 'win32') refuse(id, 'ENOTSUP', 'This receipt can restore the User PATH only on Windows.');
+  if (disabled) {
     refuse(id, 'EACCES', 'Windows User PATH access is disabled in a sandbox or when host discovery is disabled.');
   }
 
   throwIfAborted(signal);
   const receipt = readPathReceipt(snapshot, (snapId, file) => {
     const blob = readBackupEntryBytes(snapId, file, { backupDir });
-    if (!blob.ok) {
-      const message = blob.code === 'ELOCKED' ? 'Backup store is busy. Retry shortly.' : 'Cannot read the Windows User PATH receipt.';
-      throw new CliError(message, { code: blob.code || 'EIO', journal: false });
+    if (!blob.ok && blob.code === 'ELOCKED') {
+      throw new CliError('Backup store is busy. Retry shortly.', { code: 'ELOCKED', journal: false });
     }
+    // readBackupEntryBytes also maps gzip and hash failures to EIO. Treat an
+    // unverifiable receipt as unsafe and keep the manual recovery instructions.
     return blob;
   });
   if (!receipt) refuse(id, 'ECORRUPT', 'Cannot verify the Windows User PATH receipt.');

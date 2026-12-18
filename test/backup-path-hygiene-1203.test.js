@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
+import { gzipSync } from 'node:zlib';
 import test from 'node:test';
 import { readActivityLog, sanitizeActivityEntry } from '../src/activity-log.js';
 import { getBackupSnapshot, restoreBackupSnapshot, restoreBackupSnapshotAsync, tryWithBackupStoreLock } from '../src/backup.js';
@@ -179,8 +180,13 @@ test('#1203 corrupt CAS, cancellation, read and write failures never report succ
     return { ok: true };
   });
   assert.equal(locked.ok, true);
-  fs.unlinkSync(path.join(backupDir, 'blobs', snapshot.entries[0].sha256 + '.gz'));
-  await assert.rejects(command(), { code: 'EIO', message: /Cannot read/ });
+  const blob = path.join(backupDir, 'blobs', snapshot.entries[0].sha256 + '.gz');
+  const altered = blob + '.test';
+  fs.writeFileSync(altered, gzipSync('{}'), { flag: 'wx', mode: 0o600 });
+  fs.renameSync(altered, blob);
+  await assert.rejects(command(), { code: 'ECORRUPT', hint: /Registry Editor/ });
+  fs.unlinkSync(blob);
+  await assert.rejects(command(), { code: 'ECORRUPT', hint: /Registry Editor/ });
   assert.equal(fs.existsSync(file), false);
   assert.deepEqual(writes, []);
   assert.deepEqual(output, []);
@@ -190,13 +196,19 @@ test('#1203 Doctor reports drift on the write handle without disclosing PowerShe
   const { adapter, configDir, live, plan } = await fixture(t);
   live.value = previousValue;
   adapter.writeUserPath = () => { throw Object.assign(new Error(previousValue), { status: 3 }); };
-  const result = await applyDoctorFix(plan, {
+  const apply = () => applyDoctorFix(plan, {
     platform: 'win32', winUserPathAdapter: adapter, configDir,
     statFn: () => ({ isDirectory: () => true }), env: {},
   });
+  const result = await apply();
   assert.equal(result.ok, false);
   assert.match(result.error, /User PATH changed before the write/);
   assert.doesNotMatch(result.error, /%TOOLS%/);
+  adapter.writeUserPath = () => ({ ok: false, error: previousValue });
+  const failed = await apply();
+  assert.equal(failed.ok, false);
+  assert.match(failed.error, /Check the Registry/);
+  assert.doesNotMatch(failed.error, /%TOOLS%/);
 });
 
 test('#1203 reject malformed and ambiguous receipts and drop untrusted ledger fields', () => {

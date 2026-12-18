@@ -525,7 +525,7 @@ export async function applyPathHygieneFix(plan, opts = {}) {
         : 'Could not write or verify the Windows User PATH. Check the Registry before retrying.';
       return { ...plan, ok: false, status: 'failed', error };
     }
-    if (writeRes && writeRes.ok === false) return { ...plan, ok: false, status: 'failed', error: writeRes.error || 'Could not verify the Windows User PATH. Check the Registry before retrying.' };
+    if (writeRes && writeRes.ok === false) return { ...plan, ok: false, status: 'failed', error: 'Could not verify the Windows User PATH. Check the Registry before retrying.' };
     return {
       ...plan, ok: true, status: 'applied', backupId: backup.backupId, manualRollbackOnly: true, restoreScope: 'receipt-only', valueKind: cur.kind, removedDead: cleaned.removedDead, removedDuplicates: cleaned.removedDuplicates,
       message: `Cleaned User PATH: removed ${cleaned.removedDead.length} dead, ${cleaned.removedDuplicates.length} duplicate entry(ies) (preserved ${cur.kind}; backup: ${backup.backupId}). The backup holds a receipt only. Run hm backup restore ${backup.backupId} on Windows if the Registry PATH still matches the fix.`,
