@@ -19,6 +19,28 @@ import {
 } from '../backup-catalog.js';
 import { cleanSingleLine, CliError } from './shared.js';
 import { JSON_SCHEMA_VERSION } from '../json-contracts.js';
+import { redactBackupPath } from '../backup-restore-path.js';
+
+export const redactBackupDiffText = (val, preserveHomePaths = false) =>
+  redactBackupPath(val, { preserveHomePaths, singleLine: true }).path;
+export const redactBackupJsonPath = (val) => redactBackupPath(val, { preserveHomePaths: true, singleLine: false });
+export const cleanRedactedSingleLine = (val) => cleanSingleLine(redactBackupDiffText(val));
+
+function redactBackupDiffResultForJson(res) {
+  return {
+    ...res,
+    files: (res.files || []).map((f) => {
+      const checked = redactBackupJsonPath(f.path);
+      return {
+        ...f,
+        path: checked.path,
+        restoreSelector: checked.redacted ? null : checked.path,
+        ...(checked.redacted ? { pathRedacted: true } : {}),
+        ...(f.error ? { error: redactBackupDiffText(f.error) } : {}),
+      };
+    }),
+  };
+}
 
 const LOG_USAGE = 'hm backup log [path] [--harness <id>] [--trigger <type>] [--limit <N|all>] [--json]';
 const LOG_EXAMPLES = ['hm backup log', 'hm backup log --limit 10', 'hm backup log ~/.zshrc', 'hm backup log --harness claude --trigger manual'];
@@ -313,11 +335,11 @@ function renderDiffStatOutput(res, headerText) {
     const catTag = f.category === 'shell-profile' ? `${c.magenta('[shell]')} ` : '';
     const extra =
       f.status === 'error'
-        ? c.yellow(`(${cleanSingleLine(f.error || 'error')})`)
+        ? c.yellow(`(${cleanRedactedSingleLine(f.error || 'error')})`)
         : f.stats && (f.stats.added || f.stats.removed)
           ? c.gray(`(+${f.stats.added || 0}/-${f.stats.removed || 0})`)
           : c.gray(`(${f.status})`);
-    console.log(`  ${formatStatusGlyph(f.status)} ${padRight(c.gray(f.status), 16)} ${catTag}${asciiVerbatim(cleanSingleLine(f.path))} ${extra}`);
+    console.log(`  ${formatStatusGlyph(f.status)} ${padRight(c.gray(f.status), 16)} ${catTag}${asciiVerbatim(cleanRedactedSingleLine(f.path))} ${extra}`);
   }
   const s = res.summary || {
     added: changed.filter((f) => f.status === 'added').length,
@@ -444,10 +466,11 @@ export function runBackupDiff(ctx, { failUsage, throwMissingBackupArg, reportErr
   const hasErrors = res.files.some((f) => f.status === 'error');
   const hasDifferences = res.files.some((f) => f.status !== 'identical' && f.status !== 'error');
   if (jsonMode) {
-    const outFiles = statMode ? res.files.map(({ unifiedLines: _u, diff: _d, ...rest }) => rest) : res.files;
+    const redactedRes = redactBackupDiffResultForJson(res);
+    const outFiles = statMode ? redactedRes.files.map(({ unifiedLines: _u, diff: _d, ...rest }) => rest) : redactedRes.files;
     console.log(
       JSON.stringify(
-        { schemaVersion: JSON_SCHEMA_VERSION, ...res, files: outFiles, ...(statMode ? { stat: true } : {}), ok: !hasErrors, hasErrors, hasDifferences },
+        { schemaVersion: JSON_SCHEMA_VERSION, ...redactedRes, files: outFiles, ...(statMode ? { stat: true } : {}), ok: !hasErrors, hasErrors, hasDifferences },
         null,
         2
       )
@@ -469,7 +492,7 @@ export function runBackupDiff(ctx, { failUsage, throwMissingBackupArg, reportErr
     if (f.status === 'identical') continue;
     changedCount += 1;
     if (f.status === 'error') {
-      console.error(cErr.yellow(`! ${asciiVerbatim(cleanSingleLine(f.path))}: ${cleanSingleLine(f.error || 'diff unavailable')}`));
+      console.error(cErr.yellow(`! ${asciiVerbatim(cleanRedactedSingleLine(f.path))}: ${cleanRedactedSingleLine(f.error || 'diff unavailable')}`));
       continue;
     }
     f.unifiedLines.forEach((line, i) => {

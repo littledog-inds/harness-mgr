@@ -19,6 +19,12 @@ import {
 import { isQuietMode } from './plain.js';
 import { dividerLine, resolveCliColumns } from './layout.js';
 import { makeDisplayPath } from './skills-budget.js';
+import { redactSecretsText } from '../redaction.js';
+
+const cleanSkillDisplay = (val) => {
+  const first = cleanSingleLine(redactSecretsText(String(val ?? ''), { sanitizeUntrustedMetadata: true }));
+  return cleanSingleLine(redactSecretsText(first, { sanitizeUntrustedMetadata: true }));
+};
 
 /** @param {string} line @param {typeof c} [paint] */
 function colorDiffLine(line, paint = c) {
@@ -206,10 +212,10 @@ export async function cmdSkillsSplit(ctx, targetCwd) {
   if (plan.status === 'planned' && !dryRun) {
     const confirmed = await confirmMutation(
       ctx,
-      `Split ${plan.refFiles.length} section(s) from ${cleanSingleLine(plan.skillName)}/SKILL.md into references/? [y/N] `,
+      `Split ${plan.refFiles.length} section(s) from ${cleanSkillDisplay(plan.skillName)}/SKILL.md into references/? [y/N] `,
       () => {
         const err = (l) => process.stderr.write(`${l}\n`);
-        err(`\n  ${cErr.bold(cleanSingleLine(plan.summary || ''))}`);
+        err(`\n  ${cErr.bold(cleanSkillDisplay(plan.summary || ''))}`);
         for (const rf of plan.refFiles) {
           err(`    ${cErr.green('+')} ${cleanSingleLine(rf.relPath)} ${cErr.gray(`(${rf.lineCount} lines) — ${rf.readWhen}`)}`);
         }
@@ -269,11 +275,11 @@ export async function cmdSkillsSplit(ctx, targetCwd) {
     const cols = resolveCliColumns();
     console.log(`\n${c.bold(c.cyan(dryRun ? 'Skill Split (dry-run)' : 'Skill Split'))}`);
     console.log(c.gray(dividerLine(cols)));
-    console.log(`  ${c.bold('Skill:')} ${cleanSingleLine(payload.skill)} ${c.gray(`(${cleanSingleLine(payload.path)})`)}`);
+    console.log(`  ${c.bold('Skill:')} ${cleanSkillDisplay(payload.skill)} ${c.gray(`(${cleanSkillDisplay(payload.path)})`)}`);
     if (payload.status === 'noop' || payload.status === 'skipped') {
-      console.log(`  ${c.gray(cleanSingleLine(payload.reason || 'No changes needed.'))}\n`);
+      console.log(`  ${c.gray(cleanSkillDisplay(payload.reason || 'No changes needed.'))}\n`);
     } else {
-      console.log(`  ${c.bold('Plan:')}  ${cleanSingleLine(payload.summary || '')}`);
+      console.log(`  ${c.bold('Plan:')}  ${cleanSkillDisplay(payload.summary || '')}`);
       for (const rf of payload.refFiles) {
         console.log(`    ${c.green('+')} ${c.bold(cleanSingleLine(rf.relPath))} ${c.gray(`(${rf.lineCount} lines, ~${rf.estimatedTokens} tok) — ${rf.readWhen}`)}`);
       }
@@ -349,10 +355,10 @@ export async function cmdSkillsLazyLoad(ctx, targetCwd) {
   if (plan.status === 'planned' && !dryRun) {
     const confirmed = await confirmMutation(
       ctx,
-      `Apply lazy-load toggle to ${cleanSingleLine(target.name)}/SKILL.md? [y/N] `,
+      `Apply lazy-load toggle to ${cleanSkillDisplay(target.name)}/SKILL.md? [y/N] `,
       () => {
         const err = (l) => process.stderr.write(`${l}\n`);
-        err(`\n  ${cErr.bold(cleanSingleLine(plan.summary || ''))}`);
+        err(`\n  ${cErr.bold(cleanSkillDisplay(plan.summary || ''))}`);
         renderDiffBlock(plan.diffText || '', err, 60, cErr);
         err('');
       }
@@ -398,11 +404,11 @@ export async function cmdSkillsLazyLoad(ctx, targetCwd) {
     const cols = resolveCliColumns();
     console.log(`\n${c.bold(c.cyan(dryRun ? 'Skill Lazy-Load Toggle (dry-run)' : 'Skill Lazy-Load Toggle'))}`);
     console.log(c.gray(dividerLine(cols)));
-    console.log(`  ${c.bold('Skill:')} ${cleanSingleLine(payload.skill)} ${c.gray(`(${cleanSingleLine(payload.path)})`)}`);
+    console.log(`  ${c.bold('Skill:')} ${cleanSkillDisplay(payload.skill)} ${c.gray(`(${cleanSkillDisplay(payload.path)})`)}`);
     if (payload.status === 'noop' || payload.status === 'skipped') {
-      console.log(`  ${c.gray(cleanSingleLine(payload.reason || 'No changes needed.'))}\n`);
+      console.log(`  ${c.gray(cleanSkillDisplay(payload.reason || 'No changes needed.'))}\n`);
     } else {
-      console.log(`  ${c.bold('Edit:')}  ${cleanSingleLine(payload.summary || '')}`);
+      console.log(`  ${c.bold('Edit:')}  ${cleanSkillDisplay(payload.summary || '')}`);
       if (dryRun && payload.diff) {
         console.log('');
         renderDiffBlock(payload.diff, (l) => console.log(l), 60);

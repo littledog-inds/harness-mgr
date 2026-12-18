@@ -17,6 +17,7 @@ import { validateMcpCatalogConfig } from './mcp-catalog-config.js';
 import { resolveAppManualInstallLabel, resolveUtilityManualInstallAction, validateServerInstall } from './registry-app-meta.js';
 import { createLinkedTimeoutController, fetchWithNetPolicy, getOfflineOverrideReason, isOfflineError, resolveNetworkTimeoutMs } from './net.js';
 import { getMinimalUserAgent, HM_GITHUB_REPO } from './app-version.js';
+import { isWindowsReservedDeviceName } from './win-device-names.js';
 import { SKILL_CATEGORIES, VALID_SKILL_CATEGORIES, REGISTRY_SUB_CATEGORIES, VALID_SUB_CATEGORIES } from './catalog.js';
 import {
   NATIVE_LINUX_PACKAGE_MANAGERS,
@@ -210,7 +211,7 @@ export function parseSafeSkillSelector(raw) {
     trimmed.includes('..') ||
     trimmed.includes('/') ||
     trimmed.includes('\\') ||
-    !SAFE_SKILL_SELECTOR_RE.test(trimmed)
+    !SAFE_SKILL_SELECTOR_RE.test(trimmed) || isWindowsReservedDeviceName(trimmed)
   ) {
     return null;
   }

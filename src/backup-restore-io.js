@@ -9,6 +9,7 @@ import { runRestoreWorker } from './backup-restore-worker.js';
 import { BACKUP_FSYNC_FALLBACK_CODES, writeFileAtomic } from './fs-safe.js';
 import { isHardLinkUnavailable, publishNoReplace } from './publish-no-replace.js';
 import { realpathPhysical, resolveClosestPhysicalPath } from './physical-dir.js';
+import { isWindowsReservedDeviceName } from './win-device-names.js';
 
 function isRemoteTarget(p) {
   return typeof p === 'string' && (p.startsWith('\\\\') || p.startsWith('//'));
@@ -41,9 +42,11 @@ function assertSafeRecoverySymlinkTarget(rawTarget) {
   }
 }
 
-function checkedName(name) {
+function checkedName(name, checkReserved = true) {
+  const enforceReserved = process.platform === 'win32' || checkReserved;
   if (!name || name === '.' || name === '..' || name !== path.basename(name) ||
-      path.isAbsolute(name) || (process.platform === 'win32' && name.includes(':'))) throw restoreConflict();
+      path.isAbsolute(name) || (enforceReserved && isWindowsReservedDeviceName(name)) ||
+      (process.platform === 'win32' && name.includes(':'))) throw restoreConflict();
   return name;
 }
 
@@ -197,7 +200,14 @@ export function applyRestore(request, bytes) {
   const { anchor, parts, link, recovery, mode, expectedHash, expectedMode, sha256, limit, absentDirConstraint } = request;
   if (!parts.length || !sameIdentity(fs.statSync('.', { bigint: true }), anchor) ||
       path.relative(anchor.path, realpathPhysical('.'))) throw restoreConflict();
-  parts.forEach(checkedName);
+  // Match restore preflight: on POSIX, leading segments belonging to a missing host root
+  // (e.g. `aux` in `/home/aux/settings.json`) skip the DOS device check while every archive
+  // component (and always the leaf filename) is checked cross-platform.
+  const hostRootParts =
+    Number.isInteger(request.hostRootParts) && request.hostRootParts > 0
+      ? Math.min(request.hostRootParts, parts.length - 1)
+      : 0;
+  parts.forEach((part, idx) => checkedName(part, idx >= hostRootParts));
   const name = parts.at(-1);
   if (link && parts.length === 1) {
     if (recovery) {
@@ -217,7 +227,13 @@ export function applyRestore(request, bytes) {
       if (!st.isDirectory()) throw restoreConflict();
       const childAnchor = { path: path.join(anchor.path, dir), dev: String(st.dev), ino: String(st.ino) };
       try {
-        runRestoreWorker({ ...request, anchor: childAnchor, parts: parts.slice(1), link: null }, bytes);
+        runRestoreWorker({
+          ...request,
+          anchor: childAnchor,
+          parts: parts.slice(1),
+          hostRootParts: Math.max(0, hostRootParts - 1),
+          link: null,
+        }, bytes);
       } catch (err) {
         // Only an empty, unchanged directory can be removed for rollback.
         if (sameIdentity(fs.lstatSync(dir, { bigint: true }), st)) fs.rmdirSync(dir);

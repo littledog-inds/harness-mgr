@@ -11,6 +11,7 @@ import { lstatSafe, writeFileAtomic } from '../fs-safe.js';
 import { normalizeFsPath } from '../platform.js';
 import { MAX_ECO_READ_BYTES, isRemoteOrWslUncPath, resolveLocalPathSafe } from './shared.js';
 import { parseMdcFrontmatter } from './rules.js';
+import { parseSkillFrontmatter } from './skill-frontmatter.js';
 import { parseSkillDisclosure } from './skill-tiers.js';
 import { buildRedactedTextDiff } from './skill-split.js';
 
@@ -254,13 +255,16 @@ export function transformClaudeSkillLazyLoad(rawText, opts = {}) {
   const explicitPaths = parseGlobListInput(opts.paths);
   const mode = opts.mode || (explicitPaths.length > 0 ? 'paths' : 'disable-model-invocation');
   const parsed = parseSkillDisclosure(rawText, opts.fallbackName || 'skill');
+  const rawMeta = parseSkillFrontmatter(String(rawText ?? '').replace(/^\uFEFF/, ''), opts.fallbackName || 'skill', {
+    sanitizeDisplay: false,
+  });
   const parts = splitFrontmatterLines(rawText);
   if (parts.unclosed) {
     return { ok: false, status: 'failed', error: 'SKILL.md has unclosed YAML frontmatter.' };
   }
 
   const targetPaths = mode === 'paths'
-    ? (explicitPaths.length > 0 ? explicitPaths : suggestClaudeSkillPaths({ skillName: parsed.name, description: parsed.description, body: parsed.body, cwd: opts.cwd }))
+    ? (explicitPaths.length > 0 ? explicitPaths : suggestClaudeSkillPaths({ skillName: parsed.name, description: rawMeta.description, body: parsed.body, cwd: opts.cwd }))
     : [];
 
   if (mode === 'disable-model-invocation' && parsed.disableModelInvocation) {

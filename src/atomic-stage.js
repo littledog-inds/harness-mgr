@@ -5,6 +5,7 @@ import path from 'node:path';
 import childProcess, { spawnSync } from 'node:child_process';
 import { acquireWriterLock, OWNER_SCOPE } from './file-lock.js';
 import { resolveAuthoritativeWindowsSystemRoot } from './win-system-root.js';
+import { assertNotWindowsReservedPath, assertNotWindowsReservedSegment } from './win-device-names.js';
 
 const WRITE_LOCK = '.hm-write-directory.lock';
 // The strict owner protocol also uses these names beside its lock.
@@ -99,6 +100,14 @@ export function isWriteLockPath(destPath) {
 }
 
 export function assertAtomicDestination(destPath) {
+  if (process.platform === 'win32') {
+    assertNotWindowsReservedPath(destPath, { enforceCrossPlatform: false });
+  } else {
+    // On POSIX, check only the target filename as a single segment (without splitting literal
+    // backslashes) so host ancestor dirs (`/home/aux`) and filenames like `notes\NUL.txt` stay
+    // valid while reserved basenames (`CON.json`, `NUL`) remain blocked cross-platform.
+    assertNotWindowsReservedSegment(path.basename(String(destPath || '')));
+  }
   if (isWriteLockPath(destPath)) throw reservedLockError();
 }
 

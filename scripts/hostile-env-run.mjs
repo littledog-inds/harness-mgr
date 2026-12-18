@@ -14,7 +14,7 @@ import { appendTestConcurrencyArg } from './lib/test-concurrency.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SUITE_TIMEOUT_MS = 20 * 60 * 1000;
-// Full unsharded `node --test` on loaded Windows runners can exceed 20m; leave headroom inside the 45m job cap.
+// CI shards Windows units to leave headroom inside the 45m job cap.
 const UNIT_SUITE_TIMEOUT_MS = 35 * 60 * 1000;
 // Loaded Windows CI runners running hostile paths + Defender can occasionally spike past the 20s default
 // CLI matrix per-subprocess cap; give the matrix suite 45s per-case headroom on Windows (#1062).
@@ -33,7 +33,7 @@ const HELP = [
   'Usage: node scripts/hostile-env-run.mjs [[--suite unit|matrix|mcp|all] [--unit-shard=I/N] | --shard=1/2|2/2] [--long-path]',
   '',
   '  --suite <name>  Suite to run (default: all)',
-  '  --unit-shard=I/N  Run unit shard I of N. With all suites, only shard 1 runs matrix and mcp.',
+  '  --unit-shard=I/N  Run unit shard I of N (Node.js 20.5.0+). With all suites, only shard 1 runs matrix and mcp.',
   '  --shard=1/2|2/2  Split unit tests and run the CLI matrix (1/2) or MCP E2E (2/2). Needs Node 20.5+',
   '  --long-path     Put APPDATA and LOCALAPPDATA past the Windows MAX_PATH limit (Windows only)',
   '  -h, --help      Show this help',
@@ -96,9 +96,13 @@ export function parseArgs(argv, nodeVersion = process.versions.node) {
       else return { ...opts, error: `Unknown suite "${value ?? ''}". Expected unit, matrix, mcp, or all.` };
     } else return { ...opts, error: `Unknown argument "${arg}".` };
   }
-  if (opts.unitShard) {
+  if (opts.unitShard && !opts.help) {
     if (opts.shard) return { ...opts, error: 'Use --shard without --unit-shard.' };
     if (!opts.suites.includes('unit')) return { ...opts, error: '--unit-shard requires the unit suite.' };
+    const [major, minor] = nodeVersion.split('.').map(Number);
+    if (major < 20 || (major === 20 && minor < 5)) {
+      return { ...opts, error: '--unit-shard needs Node.js 20.5.0 or later.' };
+    }
     if (!opts.unitShard.startsWith('1/')) opts.suites = ['unit'];
   }
   if (opts.shard) {

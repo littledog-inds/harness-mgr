@@ -71,6 +71,7 @@ export const WORKSPACE_SKILL_ROOTS = Object.freeze([
  * @typedef {{
  *   name: string,
  *   description: string,
+ *   rawDescriptionChars?: number,
  *   hasFrontmatter: boolean,
  *   disableModelInvocation: boolean,
  *   paths: string[],
@@ -656,7 +657,9 @@ export function measureTier3(skillRealDir) {
  */
 export function measureSkillDisclosure({ text, skillRealDir, fallbackName = 'unknown', truncated = false }) {
   const parsed = parseSkillDisclosure(text, fallbackName);
-  const tier1Text = parsed.description ? `${parsed.name}: ${parsed.description}` : parsed.name;
+  const rawSrc = typeof text === 'string' ? text.replace(/^\uFEFF/, '') : '';
+  const rawMeta = parseSkillFrontmatter(rawSrc, fallbackName, { sanitizeDisplay: false });
+  const tier1Text = rawMeta.description ? `${rawMeta.name}: ${rawMeta.description}` : rawMeta.name;
   const tier3 = skillRealDir
     ? measureTier3(skillRealDir)
     : { files: 0, bytes: 0, lines: 0, estimatedTokens: 0, referencesFiles: 0, scriptsFiles: 0, symlinksSkipped: 0, capped: false };
@@ -664,6 +667,7 @@ export function measureSkillDisclosure({ text, skillRealDir, fallbackName = 'unk
   return {
     name: parsed.name,
     description: parsed.description,
+    rawDescriptionChars: countChars(rawMeta.description),
     hasFrontmatter: parsed.hasFrontmatter,
     disableModelInvocation: parsed.disableModelInvocation,
     paths: parsed.paths,

@@ -12,6 +12,7 @@ import { resolveSkillHermesHome } from './skill-roots.js';
 import { getAllowedSkillRootSpecs } from './doctor/skill-tree.js';
 import { verifyNoSymlinkedAncestors } from './doctor/fixers/shared.js';
 import { parseSafeSkillRepo, parseSafeSkillSelector } from './registry.js';
+import { isWindowsReservedDeviceName } from './win-device-names.js';
 
 /** Skill roots that `hm install` links into. Every root is also a #583 trusted skill root. */
 export const SKILL_INSTALL_TARGETS = Object.freeze([
@@ -37,7 +38,8 @@ const MAX_LOCK_BYTES = 4 * 1024 * 1024;
 
 const homeOf = (opts) => path.resolve(opts?.homeDir || os.homedir());
 const platformOf = (opts) => (typeof opts?.platform === 'string' ? opts.platform : process.platform);
-const isSafeSkillName = (name) => typeof name === 'string' && SAFE_SKILL_NAME_RE.test(name) && !name.includes('..');
+const isSafeSkillName = (name) =>
+  typeof name === 'string' && SAFE_SKILL_NAME_RE.test(name) && !name.includes('..') && !isWindowsReservedDeviceName(name);
 
 /** Absolute skill root of a harness. Hermes honors `HERMES_HOME` or `%LOCALAPPDATA%\hermes` on Windows. */
 function rootOf(t, opts) {

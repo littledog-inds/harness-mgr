@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { supportsTestConcurrencyFlag } from '../scripts/lib/test-concurrency.mjs';
 import { collectHookHygieneIssues } from '../src/doctor/hooks.js';
 import { redactSensitiveOutput } from '../src/redaction.js';
 import {
@@ -129,10 +130,29 @@ test('#1188: hostile shards split unit files and run the matrix and MCP exactly 
   }
 });
 
+test('#656: hostile sharding applies only to node --test and preserves the worker limit', () => {
+  const env = { HM_TEST_CONCURRENCY: '2' };
+  const argv = ['--unit-shard=1/2'];
+  assert.match(parseHostileArgs(argv, '20.4.0').error, /Node.js 20\.5\.0/);
+  assert.ifError(parseHostileArgs([], '20.4.0').error);
+  assert.match(parseHostileArgs([...argv, '--suite=matrix'], '20.4.0').error, /requires the unit suite/);
+  assert.match(parseHostileArgs(['--suite=mcp', ...argv], '20.4.0').error, /requires the unit suite/);
+  assert.ifError(parseHostileArgs([...argv, '--help'], '20.4.0').error);
+  const { unitShard } = parseHostileArgs(argv, '20.5.0');
+  const workers = supportsTestConcurrencyFlag() ? ['--test-concurrency=2'] : [];
+  assert.deepEqual(buildSuiteArgs('unit', 'win32', env, unitShard), ['--test', ...workers, '--test-shard=1/2']);
+  for (const suite of ['matrix', 'mcp']) {
+    assert.deepEqual(buildSuiteArgs(suite, 'win32', env, unitShard), buildSuiteArgs(suite, 'win32', env));
+  }
+  for (const shard of ['', '0/2', '3/2', '1/0', '1/2x', '1/2 --help']) {
+    assert.match(parseHostileArgs([`--unit-shard=${shard}`]).error, /Invalid unit shard/);
+  }
+});
+
 test('#1194: hostile unit shards preserve concurrency and run the CLI matrix and MCP once', () => {
   for (let i = 1; i <= 4; i++) {
     const shard = `${i}/4`;
-    const opts = parseHostileArgs(['--long-path', `--unit-shard=${shard}`]);
+    const opts = parseHostileArgs(['--long-path', `--unit-shard=${shard}`], '26.0.0');
     assert.equal(opts.longPath, true);
     assert.deepEqual(opts.suites, i === 1 ? ['unit', 'matrix', 'mcp'] : ['unit']);
     const args = buildSuiteArgs('unit', 'win32', { HM_TEST_CONCURRENCY: '4' }, opts.unitShard);
@@ -144,7 +164,7 @@ test('#1194: hostile unit shards preserve concurrency and run the CLI matrix and
   for (const args of [['--shard=1/2', '--unit-shard=2/4'], ['--unit-shard=2/4', '--shard=1/2']]) {
     assert.match(parseHostileArgs(args).error, /Use --shard without --unit-shard/);
   }
-  assert.match(parseHostileArgs(['--unit-shard=2/4', '--suite=mcp']).error, /requires the unit suite/);
+  assert.match(parseHostileArgs(['--unit-shard=2/4', '--suite=mcp'], '26.0.0').error, /requires the unit suite/);
   assert.match(parseHostileArgs(['--unit-shard=1/4', '--unit-shard=2/4']).error, /Invalid unit shard/);
   for (const invalid of ['', '0/4', '5/4', '1/0', '1/4x']) {
     assert.match(parseHostileArgs([`--unit-shard=${invalid}`]).error, /Invalid unit shard/);
@@ -212,6 +232,15 @@ test('#748, #1087: CI and nightly QA use the same hostile suite, scoping long-pa
   assert.deepEqual(JSON.parse(matrix[1]), [ubuntu]);
   assert.deepEqual(JSON.parse(matrix[2]), [ubuntu, macos, ...windows, ...windowsLongPath]);
   assert.deepEqual(JSON.parse(matrix[3]), [ubuntu, macos, ...windows]);
+  for (const jobs of [windows, windowsLongPath]) {
+    const suites = jobs.flatMap(row => {
+      const args = row.profile_shard ? [`--shard=${row.profile_shard}`] : [row.args, `--unit-shard=${row.shard}`];
+      const opts = parseHostileArgs(args, '26.0.0');
+      assert.ifError(opts.error);
+      return opts.suites;
+    });
+    assert.deepEqual(suites, jobs === windows ? ['unit', 'matrix', 'unit', 'mcp'] : ['unit', 'matrix', 'mcp', 'unit', 'unit', 'unit']);
+  }
 });
 
 test('#652: a hook under a home with $, quotes, and spaces still gets its CRLF shebang check', () => {
