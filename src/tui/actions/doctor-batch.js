@@ -2,6 +2,7 @@
 // Handles Doctor multi-select (`Space`, `a`, `g`), grouped single-backup batch execution (`f`),
 // and work-safe offline diagnostic bundle export (`E`).
 
+import { setNavigationStatus } from '../navigation-status.js';
 import path from 'node:path';
 import { getIconMode, icons, sanitizeText, theme } from '../../ansi.js';
 import { getAppVersion } from '../../app-version.js';
@@ -394,7 +395,7 @@ export function createDoctorBatchActions(ctx) {
         state.tabFilter.doctor = nextFilter.id;
         resetTabSelection?.('doctor');
         state.inspectorScroll = 0;
-        state.statusMessage = `Filter: ${nextFilter.label}`;
+        setNavigationStatus(state, `Filter: ${nextFilter.label}`);
         render();
       },
     });

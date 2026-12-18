@@ -149,12 +149,12 @@ test('#754: main footer keeps a strict <= 5-item budget on every tab, size, and 
         }
         assert.ok(/Enter\]?\s+(actions|menu)/.test(plain), `${where}: Enter actions leads the footer: ${plain}`);
       }
-      // At 80+ cols every standard item fits with full labels.
-      const wide = stripAnsi(buildFooter(state, 80));
+      // At 110 cols every standard item fits with full labels and room for context.
+      const wide = stripAnsi(buildFooter(state, 110));
       assert.ok(wide.includes('commands') && wide.includes('quit'), `${mode.label} ${name}: ${wide}`);
-      // At 60 cols the compact labels still keep `:` and `q` visible.
+      // At 60 cols commands can yield to context. Quit stays visible.
       const narrow = stripAnsi(buildFooter(state, 60));
-      assert.ok(/:\]?\s+(commands|cmds)/.test(narrow) && narrow.includes('quit'), `${mode.label} ${name} @60: ${narrow}`);
+      assert.ok(narrow.includes('quit') && /(?:cmds|commands|[·|])/.test(narrow), `${mode.label} ${name} @60: ${narrow}`);
     }
   });
 });
@@ -234,7 +234,7 @@ test('#754: actionable doctor and REMOTE chips stay; healthy hides while loading
   });
   const docHit = {};
   const docRow = stripAnsi(renderFrame(doctorState, 120, 36, docHit).split('\n')[0]);
-  assert.ok(docRow.includes('1 doctor') && !docRow.includes('healthy'), `doctor alert replaces healthy: ${docRow}`);
+  assert.ok(docRow.includes('1 to fix') && !docRow.includes('healthy'), `doctor alert replaces healthy: ${docRow}`);
   assert.deepEqual(docHit.topChips.map((c) => c.id), ['doctor']);
 
   const remoteHit = {};

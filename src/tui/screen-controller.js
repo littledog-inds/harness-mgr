@@ -1,3 +1,4 @@
+import { clearNavigationStatus } from './navigation-status.js';
 import { createRenderCoalescer } from './coalesce.js';
 import {
   setOscProgressEnabled,
@@ -171,6 +172,7 @@ export class ScreenController {
   resetTabSelection = (tabIdxOrId = this.session.state.tab) => {
     const { state } = this.session;
     const slot = getSelectedSlot(state, tabIdxOrId);
+    clearNavigationStatus(state);
     state.selected[slot] = 0;
     state.selectedKey[slot] = null;
   };
@@ -195,6 +197,7 @@ export class ScreenController {
       );
       return;
     }
+    clearNavigationStatus(state);
     const tid = getTabId(tab, state);
     const slot = getCanonicalTabIndex(tid);
     const list = getListForTab(state, tid);
@@ -290,6 +293,7 @@ export class ScreenController {
     }
     state.inspectorScroll = 0;
     state.filtering = false;
+    clearNavigationStatus(state);
     this.recordTabVisit(target.id, prevTabId);
   };
 

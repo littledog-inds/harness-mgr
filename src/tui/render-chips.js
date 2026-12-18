@@ -3,6 +3,7 @@
 // header chip turned on in Preferences, keeps the full telemetry strip.
 
 import os from 'node:os';
+import { BREAKPOINTS } from './layout.js';
 import { IS_WIN, getPlatformLabel } from '../platform.js';
 import { formatBytes } from '../updater.js';
 import { theme, icons, getTheme } from '../ansi.js';
@@ -89,11 +90,14 @@ export function buildTopChipSpecs(renderState, ctx) {
       const hasErrors = actionableDoc.errors > 0;
       const glyph = hasErrors ? icons.error : icons.warn;
       const canKeyJump = canQuickJumpSimpleDoctor(renderState, actionableDoc);
-      const keySuffix = canKeyJump ? ` [${visibleTabCount + 1}]` : '';
+      const key = visibleTabCount + 1;
+      const label = canKeyJump && W >= BREAKPOINTS.standard
+        ? `${actionableDoc.actionable} to fix ${isAscii ? '|' : '·'} ${key} Doctor`
+        : `${actionableDoc.actionable} to fix${canKeyJump ? ` [${key}]` : ' in Doctor'}`;
       chips.push({
         id: 'doctor',
         resetFilter: true,
-        str: theme.chip(`${glyph} ${actionableDoc.actionable} doctor${keySuffix}`, hasErrors ? theme.err : theme.warn),
+        str: theme.chip(`${glyph} ${label}`, hasErrors ? theme.err : theme.warn),
       });
     }
   }
@@ -121,7 +125,7 @@ export function buildTopChipSpecs(renderState, ctx) {
     chips.push({ id: 'ram', str: theme.chip(`AI ${aiRamCompact}/${totalHostGb}G`, theme.info) });
   }
   // The theme name pill moved here from Row 2 (#754); it stays opt-in (Full View default).
-  if (W >= 104 && effectiveUi.showThemeHint) {
+  if (W >= BREAKPOINTS.split && effectiveUi.showThemeHint) {
     chips.push({ id: 'theme', str: theme.chip((getTheme()?.name || 'theme').split(' ')[0], theme.muted) });
   }
   if (renderState?.remoteControl?.enabled) {

@@ -1,3 +1,4 @@
+import { resolveStatusBadgeKey } from '../status-vocab.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { setMaxListeners } from 'node:events';
@@ -417,13 +418,8 @@ export async function cmdStatus(ctx, force = false) {
     });
   }
   const cfg = loadConfig();
-  const detectDesktop = plain
-    ? false
-    : flags.has('--desktop')
-      ? true
-      : flags.has('--no-desktop')
-        ? false
-        : Boolean(cfg.detectDesktopApps);
+  const detectDesktop = !plain && (flags.has('--desktop') ||
+    (!flags.has('--no-desktop') && Boolean(cfg.detectDesktopApps)));
 
   const progress = createCliProgress({
     flags,
@@ -601,7 +597,7 @@ export async function cmdStatus(ctx, force = false) {
       { key: 'harness', min: 10, max: 18, weight: 1 },
       { key: 'installed', min: 8, max: 12, weight: 0.6 },
       { key: 'latest', min: 8, max: 12, weight: 0.6 },
-      { key: 'status', min: 8, max: 10, weight: 0.4 },
+      { key: 'status', min: 9, max: 15, weight: 0.4 },
       { key: 'source', min: 8, max: 24, weight: 1.5 },
       { key: 'notes', min: 6, flex: true, weight: 2 },
     ],
@@ -648,7 +644,8 @@ export async function cmdStatus(ctx, force = false) {
     }
     if (detectDesktop && h.desktopApp) notes.push(c.cyan(`app:${h.desktopApp.version || 'yes'}`));
     if (h.healthNote && h.health !== 'not-in-path') notes.push(c.red(cleanSingleLine(h.healthNote)));
-    const latestCol = h.latestVersion || (h.updateStatus === 'managed' ? c.gray('via app') : '—');
+    const status = resolveStatusBadgeKey({ ...h, itemKind: h.category === 'Agent TUI' ? 'tui' : 'cli' });
+    const latestCol = h.latestVersion || (status === 'app-managed' ? c.gray('via app') : '—');
     console.log(
       formatTableRow(
         [
@@ -656,7 +653,7 @@ export async function cmdStatus(ctx, force = false) {
           h.name,
           h.installedVersion || '—',
           latestCol,
-          statusBadge(h.updateStatus),
+          statusBadge(status, statusCols[4]),
           h.source || '—',
           notes.join(' · '),
         ],

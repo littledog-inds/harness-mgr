@@ -196,9 +196,10 @@ test('#371: buildTabStrip compacts progressively and always keeps the active tab
     // Roomy budget: full labels with counts.
     const full = buildTabStrip(tabs, counts, 3, 120, { showIcons: false, isAscii: false });
     const fullPlain = stripAnsi(full.text);
-    for (const want of ['1 Installed 19', '2 Discover 59', '3 Doctor 15', '4 Ecosystem 13']) {
+    for (const want of ['1 Installed 19', '2 Discover 59', '3 Doctor 15', '4 Ecosystem']) {
       assert.ok(fullPlain.includes(want), `full strip must contain "${want}": ${fullPlain}`);
     }
+    assert.doesNotMatch(fullPlain, /Ecosystem 13/);
     assert.equal(full.hits.length, 4);
 
     // Counts drop before labels are shortened; short labels are the last non-scrolling form.
@@ -444,7 +445,7 @@ test('#371: an active toast never covers list rows or Inspector lines on narrow 
 // #372 — Simple View Doctor chip
 // ─────────────────────────────────────────────────────────────────────────────
 
-test('#372: Simple View Doctor chip brackets the quick-jump key so it never reads as a repeated count', () => {
+test('#372: Simple View Doctor chip labels the quick-jump key so it never reads as a repeated count', () => {
   withRenderMode(() => {
     for (const mode of MODES) {
       setIconMode(mode.icon);
@@ -455,14 +456,15 @@ test('#372: Simple View Doctor chip brackets the quick-jump key so it never read
           const state = makeState({ viewMode: 'simple', doctorDiagnostics: makeDoctorDiagnostics(count, severity) });
           const { lines, hitMap } = renderChecked(state, cols, rows, label);
           const row1 = lines[0];
-          assert.ok(row1.includes(`${count} doctor [3]`), `${label}: expected "${count} doctor [3]": ${row1}`);
+          const expected = cols < 80 ? `${count} to fix [3]` : `${count} to fix ${mode.icon === 'ascii' ? '|' : '·'} 3 Doctor`;
+          assert.ok(row1.includes(expected), `${label}: expected "${expected}": ${row1}`);
           assert.doesNotMatch(row1, /doctor\s*[·|]\s*\d/, `${label}: bare key suffix must be gone: ${row1}`);
           if (mode.icon === 'ascii') assert.ok(!/[^\x20-\x7e]/.test(row1), `${label}: row 1 must be pure ASCII: ${row1}`);
 
           const chip = hitMap.topChips.find((ch) => ch.id === 'doctor');
           assert.ok(chip && chip.resetFilter === true, `${label}: doctor chip hitbox`);
           const cell = sliceVisible(row1, chip.startCol - 1, chip.endCol);
-          assert.ok(cell.includes(`${count} doctor [3]`), `${label}: hitbox "${cell}" must cover count and key`);
+          assert.ok(cell.includes(expected), `${label}: hitbox "${cell}" must cover count and key`);
         }
       }
     }
@@ -472,7 +474,7 @@ test('#372: Simple View Doctor chip brackets the quick-jump key so it never read
     // No key hint when the Doctor tab cannot be quick-jumped (tab opted out).
     const noJump = makeState({ viewMode: 'simple', ui: { tabs: { ...DEFAULT_CONFIG.ui.tabs, doctor: false } }, doctorDiagnostics: makeDoctorDiagnostics(3) });
     const noJumpRow = renderChecked(noJump, 110, 32, 'no quick-jump').lines[0];
-    assert.ok(noJumpRow.includes('3 doctor') && !/\[\d\]/.test(noJumpRow), noJumpRow);
+    assert.ok(noJumpRow.includes('3 to fix in Doctor') && !/\[\d\]/.test(noJumpRow), noJumpRow);
     // Clean Simple View shows no Doctor chip at all.
     const clean = makeState({ viewMode: 'simple', doctorDiagnostics: makeDoctorDiagnostics(0) });
     assert.ok(!renderChecked(clean, 110, 32, 'clean').lines[0].includes('doctor'));

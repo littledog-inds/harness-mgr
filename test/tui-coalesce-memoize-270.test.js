@@ -42,6 +42,7 @@ const [
   { createStreamLineParser, MAX_STREAM_LINE_CHARS },
   { createRenderCoalescer, STREAM_RENDER_INTERVAL_MS },
   { withDerivedFrame, memoDerived, deriveFilterVariant, invalidateDerived, getDerivedStats, resetDerivedStats },
+  { clearNavigationStatus, setNavigationStatus },
   { getListForTab, getInstalledUnifiedList },
   { getSettingsRows, getVisibleSettingsRows, createSettingsModalState },
   { runTui },
@@ -50,6 +51,7 @@ const [
   import('../src/updater.js'),
   import('../src/tui/coalesce.js'),
   import('../src/tui/derived.js'),
+  import('../src/tui/navigation-status.js'),
   import('../src/tui/lists.js'),
   import('../src/tui/settings.js'),
   import('../src/tui.js'),
@@ -213,6 +215,12 @@ test('#270: memoDerived caches only inside a frame; reuse frames keep the cache 
   state.spinIdx = 5;
   withDerivedFrame(state, { reuse: true }, () => assert.equal(get(), first));
   assert.equal(builds, 2);
+
+  // Footer feedback is not a list input, even when navigation first adds it (#1214).
+  setNavigationStatus(state, 'Filter cleared');
+  withDerivedFrame(state, { reuse: true }, () => assert.equal(get(), first));
+  clearNavigationStatus(state);
+  withDerivedFrame(state, { reuse: true }, () => assert.equal(get(), first));
 
   // Normal frame: always starts empty.
   withDerivedFrame(state, {}, () => assert.notEqual(get(), first));

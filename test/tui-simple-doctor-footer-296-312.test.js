@@ -277,7 +277,7 @@ test('#296: Simple View stays clean at 0 actionable findings and surfaces clicka
           }
           const plain = stripAnsi(raw);
           const row1 = plain.split('\n')[0];
-          const expectedLabel = `${expectedGlyph} ${expectedCount} doctor [3]`;
+          const expectedLabel = `${expectedGlyph} ${expectedCount} to fix ${mode.icon === 'ascii' ? '|' : '·'} 3 Doctor`;
           assert.ok(
             row1.includes(expectedLabel),
             `${mode.label} ${cols}x${rows}: Row 1 must contain "${expectedLabel}", got: ${row1}`
@@ -292,7 +292,7 @@ test('#296: Simple View stays clean at 0 actionable findings and surfaces clicka
           assert.ok(docChip && docChip.row === 1, `${mode.label} ${cols}x${rows}: doctor chip hitbox missing`);
           const slicedChip = sliceVisible(row1, docChip.startCol - 1, docChip.endCol);
           assert.ok(
-            slicedChip.includes(`${expectedCount} doctor`),
+            slicedChip.includes(`${expectedCount} to fix`),
             `${mode.label} ${cols}x${rows}: hitbox "${slicedChip}" must align with rendered doctor chip`
           );
         }
@@ -315,7 +315,7 @@ test('#296: Simple View stays clean at 0 actionable findings and surfaces clicka
     });
     assert.equal(canQuickJumpSimpleDoctor(optedOutTab), false);
     const optedOutTabRow1 = stripAnsi(renderFrame(optedOutTab, 80, 24, {}).split('\n')[0]);
-    assert.ok(optedOutTabRow1.includes('▲ 1 doctor') && !optedOutTabRow1.includes('· 3') && !optedOutTabRow1.includes('[3]'));
+    assert.ok(optedOutTabRow1.includes('▲ 1 to fix in Doctor') && !optedOutTabRow1.includes('· 3') && !optedOutTabRow1.includes('[3]'));
 
     // 4. Fallback summary works even when doctorDiagnostics is null (needs-repair harness)
     const fallbackState = makeSimpleState({
@@ -332,7 +332,7 @@ test('#296: Simple View stays clean at 0 actionable findings and surfaces clicka
       doctorDiagnostics: warnState.doctorDiagnostics,
     });
     assert.equal(cliSimpleOverride.effectiveUi.viewMode, 'simple');
-    assert.ok(stripAnsi(renderFrame(cliSimpleOverride, 80, 24, {}).split('\n')[0]).includes('▲ 1 doctor [3]'));
+    assert.ok(stripAnsi(renderFrame(cliSimpleOverride, 80, 24, {}).split('\n')[0]).includes('▲ 1 to fix · 3 Doctor'));
 
     const cliFullOverride = makeSimpleState({
       config: { viewMode: 'simple' },

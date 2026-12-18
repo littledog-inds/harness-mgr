@@ -1,3 +1,4 @@
+import { setNavigationStatus } from './navigation-status.js';
 import { scrollLogModal } from './modals.js';
 import { handleNoticesModalMouse } from './notices-modal.js';
 import { getInputSource } from '../remote/capability.js';
@@ -658,7 +659,7 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
       state.ecosystemGroupedMcp = !state.ecosystemGroupedMcp;
       resetTabSelection();
       state.inspectorScroll = 0;
-      state.statusMessage = state.ecosystemGroupedMcp ? 'MCP view: grouped sync matrix' : 'MCP view: flat list';
+      setNavigationStatus(state, state.ecosystemGroupedMcp ? 'MCP view: grouped sync matrix' : 'MCP view: flat list');
       render();
       return;
     }
@@ -671,7 +672,7 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
       state.ecosystemHideUnconfigured = !state.ecosystemHideUnconfigured;
       resetTabSelection();
       state.inspectorScroll = 0;
-      state.statusMessage = state.ecosystemHideUnconfigured ? 'Configs: hiding unconfigured' : 'Configs: showing all';
+      setNavigationStatus(state, state.ecosystemHideUnconfigured ? 'Configs: hiding unconfigured' : 'Configs: showing all');
       render();
       return;
     }
@@ -687,7 +688,7 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
       state.ecosystemHarnessPivot = nextPivot;
       resetTabSelection();
       state.inspectorScroll = 0;
-      state.statusMessage = nextPivot === 'all' ? 'Harness filter: All tools' : `Harness filter: ${nextPivot}`;
+      setNavigationStatus(state, nextPivot === 'all' ? 'Harness filter: All tools' : `Harness filter: ${nextPivot}`);
       render();
       return;
     }
@@ -700,7 +701,7 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
       state.discoverHideInstalled = !state.discoverHideInstalled;
       resetTabSelection();
       state.inspectorScroll = 0;
-      state.statusMessage = state.discoverHideInstalled ? 'Showing available items only' : 'Showing all Discover items';
+      setNavigationStatus(state, state.discoverHideInstalled ? 'Showing available items only' : 'Showing all Discover items');
       render();
       return;
     }
@@ -755,7 +756,7 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
         targetType === 'skill'
           ? 'Skill'
           : (TAB_FILTERS.discover.find((f) => f.id === targetType)?.label || targetType);
-      state.statusMessage = `${typeLbl} category: ${lbl}`;
+      setNavigationStatus(state, `${typeLbl} category: ${lbl}`);
       render();
       return;
     }
@@ -794,7 +795,7 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
       const nextSort = sortDefs[(curIdx + 1) % sortDefs.length];
       state.tabSort[sortHit.tabId] = nextSort.id;
       state.inspectorScroll = 0;
-      state.statusMessage = `Sorted by ${nextSort.label}`;
+      setNavigationStatus(state, `Sorted by ${nextSort.label}`);
       render();
       return;
     }

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import { getSubCategoriesForKind } from '../src/discover.js';
 import { IS_WIN } from '../src/platform.js';
 import {
   setColorEnabled,
@@ -459,6 +460,9 @@ test('#215: Discover skill sub-filter pill bar (Row 5) and narrow Discover tab (
       tab: 1,
       tabFilter: { installed: 'all', discover: 'skill', doctor: 'all', ecosystem: 'all' },
       discoverSkillCategory: 'all',
+      discoverCatalog: getSubCategoriesForKind('skill').map(({ slug }) => ({
+        id: slug, name: slug, discoverKind: 'skill', skillCategory: slug,
+      })),
     });
     const h = makeInteractiveHarness(skillState, 80, 24);
     const rightSkillArrow = (h.runtime.lastHitMap.skillCategoryArrows || []).find((a) => a.dir === 'right');
@@ -488,6 +492,9 @@ test('#215: Discover skill sub-filter pill bar (Row 5) and narrow Discover tab (
 
     // 2. Narrow Discover tab (80x24 Simple View, W < 108 collapses left rail to Row 4 pills)
     const narrowDisc = makeFixtureState({
+      discoverCatalog: ['app', 'cli', 'utility', 'lsp', 'mcp', 'skill'].map((discoverKind) => ({
+        id: discoverKind, name: discoverKind, discoverKind, isNew: true,
+      })),
       viewMode: 'simple',
       tab: 1,
       tabFilter: { installed: 'all', discover: 'lsp', doctor: 'all', ecosystem: 'all' },

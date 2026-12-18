@@ -70,7 +70,7 @@ export function formatHookDuplicateNote(h) {
   return parts.length ? parts.join('; ') : null;
 }
 
-function renderMcpGroupInspector(content, selectedItem, innerW, sep, isPopup) {
+function renderMcpGroupInspector(content, selectedItem, innerW, sep, isPopup, fitHints) {
   const g = selectedItem.mcpGroup || {};
   const entries = Array.isArray(g.entries) ? g.entries : [];
   const harnesses = Array.isArray(g.harnesses) ? g.harnesses : [];
@@ -131,11 +131,11 @@ function renderMcpGroupInspector(content, selectedItem, innerW, sep, isPopup) {
 
   if (!isPopup) {
     content.push('');
-    content.push(fitActionHints([{ key: 'v', label: 'preview', short: 'view' }, { key: 'o', label: 'open', style: theme.subtle }, { key: 'G', label: 'flat', style: theme.subtle }, { key: 'X', label: 'uninstall', style: theme.warn }, { key: 'Enter', label: 'actions' }], innerW));
+    content.push(fitHints([{ key: 'v', label: 'preview', short: 'view' }, { key: 'o', label: 'open', style: theme.subtle }, { key: 'G', label: 'flat', style: theme.subtle }, { key: 'X', label: 'uninstall', style: theme.warn }, { key: 'Enter', label: 'actions' }], innerW));
   }
 }
 
-function renderMcpInspector(content, selectedItem, innerW, sep, isPopup) {
+function renderMcpInspector(content, selectedItem, innerW, sep, isPopup, fitHints) {
   const s = selectedItem.mcp || {};
   const entryDisabled = Boolean(selectedItem.isDisabled || isMcpEntryDisabled(s));
   content.push(` ${c.bold(theme.accent2(sanitizeText(s.name || selectedItem.name)))} ${theme.muted('· MCP server')}`);
@@ -164,11 +164,11 @@ function renderMcpInspector(content, selectedItem, innerW, sep, isPopup) {
   if (s.configPath) pushWrappedField(content, 'Config', s.configPath, innerW, theme.muted);
   if (!isPopup) {
     content.push('');
-    content.push(fitActionHints([{ key: 'v', label: 'preview', short: 'view' }, { key: 'o', label: 'open', style: theme.subtle }, { key: 'G', label: 'matrix', style: theme.subtle }, { key: 'X', label: 'uninstall', style: theme.warn }, { key: 'Enter', label: 'actions' }], innerW));
+    content.push(fitHints([{ key: 'v', label: 'preview', short: 'view' }, { key: 'o', label: 'open', style: theme.subtle }, { key: 'G', label: 'matrix', style: theme.subtle }, { key: 'X', label: 'uninstall', style: theme.warn }, { key: 'Enter', label: 'actions' }], innerW));
   }
 }
 
-function renderConfigInspector(content, selectedItem, innerW, sep, isPopup) {
+function renderConfigInspector(content, selectedItem, innerW, sep, isPopup, fitHints) {
   const cfg = selectedItem.config || {};
   const cFiles = Array.isArray(cfg.configFiles) ? cfg.configFiles : [];
   const hasAuthSpec = cFiles.some((f) => f.isAuth);
@@ -225,11 +225,11 @@ function renderConfigInspector(content, selectedItem, innerW, sep, isPopup) {
 
   if (!isPopup) {
     content.push('');
-    content.push(fitActionHints([{ key: 'v', label: 'preview', short: 'view' }, { key: 'o', label: 'open', style: theme.subtle }, { key: 'Enter', label: 'files & actions', short: 'actions' }], innerW));
+    content.push(fitHints([{ key: 'v', label: 'preview', short: 'view' }, { key: 'o', label: 'open', style: theme.subtle }, { key: 'Enter', label: 'files & actions', short: 'actions' }], innerW));
   }
 }
 
-function renderLspInspector(content, selectedItem, innerW, sep, isPopup) {
+function renderLspInspector(content, selectedItem, innerW, sep, isPopup, fitHints) {
   const l = selectedItem.lsp || {};
   const isBroken = Boolean(l.broken || l.status === 'broken' || l.status === 'missing');
   const isWsRel = Boolean(l.workspaceRelative || l.status === 'workspace-relative');
@@ -259,16 +259,16 @@ function renderLspInspector(content, selectedItem, innerW, sep, isPopup) {
   if (!isPopup) {
     content.push('');
     if (isOffPath) {
-      content.push(fitActionHints([{ key: 'p', label: 'Add binary dir to User PATH', short: 'add PATH', style: theme.warn }, { key: 'Enter', label: 'actions' }], innerW));
+      content.push(fitHints([{ key: 'p', label: 'Add binary dir to User PATH', short: 'add PATH', style: theme.warn }, { key: 'Enter', label: 'actions' }], innerW));
     } else if (isBroken) {
-      content.push(fitActionHints([{ key: 'i', label: 'Install in Discover', short: 'install', style: theme.accent2 }, { key: 'Enter', label: 'actions' }], innerW));
+      content.push(fitHints([{ key: 'i', label: 'Install in Discover', short: 'install', style: theme.accent2 }, { key: 'Enter', label: 'actions' }], innerW));
     } else {
-      content.push(fitActionHints([{ key: 'v', label: 'preview', short: 'view' }, { key: 'o', label: 'open', style: theme.subtle }, { key: 'X', label: 'uninstall', style: theme.warn }, { key: 'Enter', label: 'actions' }], innerW));
+      content.push(fitHints([{ key: 'v', label: 'preview', short: 'view' }, { key: 'o', label: 'open', style: theme.subtle }, { key: 'X', label: 'uninstall', style: theme.warn }, { key: 'Enter', label: 'actions' }], innerW));
     }
   }
 }
 
-function renderSkillInspector(content, selectedItem, innerW, sep, isPopup) {
+function renderSkillInspector(content, selectedItem, innerW, sep, isPopup, fitHints) {
   const sk = selectedItem.skill || {};
   const scopes = Array.isArray(sk.scopes) ? sk.scopes : [];
   const allPaths = Array.isArray(sk.paths) && sk.paths.length ? sk.paths : sk.path ? [sk.path] : [];
@@ -374,16 +374,16 @@ function renderSkillInspector(content, selectedItem, innerW, sep, isPopup) {
   if (!isPopup) {
     content.push('');
     if (dupStatus === 'identical' && removableDupCopies.length > 0) {
-      content.push(fitActionHints([{ key: 'v', label: 'preview', short: 'view' }, { key: 'o', label: 'open', style: theme.subtle }, { key: 'd', label: 'rm dup', style: theme.warn }], innerW));
+      content.push(fitHints([{ key: 'v', label: 'preview', short: 'view' }, { key: 'o', label: 'open', style: theme.subtle }, { key: 'd', label: 'rm dup', style: theme.warn }], innerW));
     } else if (dupStatus === 'override') {
-      content.push(fitActionHints([{ key: 'f', label: 'resolve', style: theme.accent2 }, { key: 'v', label: 'view diff', short: 'diff', style: theme.accent2 }, { key: 'o', label: 'open', style: theme.subtle }, { key: 'Enter', label: 'actions' }], innerW));
+      content.push(fitHints([{ key: 'f', label: 'resolve', style: theme.accent2 }, { key: 'v', label: 'view diff', short: 'diff', style: theme.accent2 }, { key: 'o', label: 'open', style: theme.subtle }, { key: 'Enter', label: 'actions' }], innerW));
     } else {
-      content.push(fitActionHints([{ key: 'v', label: 'preview', short: 'view' }, { key: 'o', label: 'open', style: theme.subtle }, { key: 'X', label: 'uninstall', style: theme.warn }, { key: 'Enter', label: 'actions' }], innerW));
+      content.push(fitHints([{ key: 'v', label: 'preview', short: 'view' }, { key: 'o', label: 'open', style: theme.subtle }, { key: 'X', label: 'uninstall', style: theme.warn }, { key: 'Enter', label: 'actions' }], innerW));
     }
   }
 }
 
-function renderRuleInspector(content, selectedItem, innerW, sep, isPopup) {
+function renderRuleInspector(content, selectedItem, innerW, sep, isPopup, fitHints) {
   const r = selectedItem.rule || {};
   const copyHashes = Array.isArray(r.copyHashes) ? r.copyHashes : [];
   const dupStatus = resolveSkillDuplicateStatus(selectedItem, copyHashes.length > 1);
@@ -437,13 +437,13 @@ function renderRuleInspector(content, selectedItem, innerW, sep, isPopup) {
     content.push('');
     content.push(
       dupStatus === 'override'
-        ? fitActionHints([{ key: 'v', label: 'view diff', short: 'diff', style: theme.accent2 }, { key: 'o', label: 'open', style: theme.subtle }, { key: 'Enter', label: 'actions' }], innerW)
-        : fitActionHints([{ key: 'v', label: 'preview', short: 'view' }, { key: 'o', label: 'open', style: theme.subtle }, { key: 'Enter', label: 'actions' }], innerW)
+        ? fitHints([{ key: 'v', label: 'view diff', short: 'diff', style: theme.accent2 }, { key: 'o', label: 'open', style: theme.subtle }, { key: 'Enter', label: 'actions' }], innerW)
+        : fitHints([{ key: 'v', label: 'preview', short: 'view' }, { key: 'o', label: 'open', style: theme.subtle }, { key: 'Enter', label: 'actions' }], innerW)
     );
   }
 }
 
-function renderHookInspector(content, selectedItem, innerW, sep, isPopup) {
+function renderHookInspector(content, selectedItem, innerW, sep, isPopup, fitHints) {
   const h = selectedItem.hook || {};
   const kindLabel = sanitizeText(h.kind || 'hook');
   content.push(` ${c.bold(theme.accent2(sanitizeText(h.name || selectedItem.name)))} ${theme.muted(`· ${kindLabel}`)}`);
@@ -460,11 +460,11 @@ function renderHookInspector(content, selectedItem, innerW, sep, isPopup) {
   if (h.path) pushWrappedField(content, 'Path', h.path, innerW, theme.muted);
   if (!isPopup) {
     content.push('');
-    content.push(fitActionHints([{ key: 'v', label: 'preview', short: 'view' }, { key: 'o', label: 'open', style: theme.subtle }, { key: 'Enter', label: 'actions' }], innerW));
+    content.push(fitHints([{ key: 'v', label: 'preview', short: 'view' }, { key: 'o', label: 'open', style: theme.subtle }, { key: 'Enter', label: 'actions' }], innerW));
   }
 }
 
-function renderStatuslineInspector(content, selectedItem, innerW, sep, isPopup) {
+function renderStatuslineInspector(content, selectedItem, innerW, sep, isPopup, fitHints) {
   const sl = selectedItem.statusline || {};
   content.push(` ${c.bold(theme.accent(sanitizeText(sl.key || selectedItem.name)))} ${theme.muted('· statusline')}`);
   content.push(sep);
@@ -479,7 +479,7 @@ function renderStatuslineInspector(content, selectedItem, innerW, sep, isPopup) 
   if (!isPopup) {
     content.push('');
     pushWrappedField(content, 'Sync', 'hm statusline sync --dry-run', innerW, theme.muted);
-    content.push(fitActionHints([{ key: 'v', label: 'preview', short: 'view' }, { key: 'o', label: 'open', style: theme.subtle }, { key: 'Enter', label: 'actions' }], innerW));
+    content.push(fitHints([{ key: 'v', label: 'preview', short: 'view' }, { key: 'o', label: 'open', style: theme.subtle }, { key: 'Enter', label: 'actions' }], innerW));
   }
 }
 
@@ -509,15 +509,17 @@ export function buildEcosystemInspectorPanel(state, selectedItem, width, height,
     return renderBox({ title: boxTitle, width: w, height: h, content: content.slice(0, innerH), focused: false, dimInactive: true });
   }
 
-  if (selectedItem.kind === 'mcp-group') renderMcpGroupInspector(content, selectedItem, innerW, sep, isPopup);
-  else if (selectedItem.kind === 'mcp') renderMcpInspector(content, selectedItem, innerW, sep, isPopup);
-  else if (selectedItem.kind === 'config') renderConfigInspector(content, selectedItem, innerW, sep, isPopup);
-  else if (selectedItem.kind === 'lsp') renderLspInspector(content, selectedItem, innerW, sep, isPopup);
-  else if (selectedItem.kind === 'skill') renderSkillInspector(content, selectedItem, innerW, sep, isPopup);
-  else if (selectedItem.kind === 'rule') renderRuleInspector(content, selectedItem, innerW, sep, isPopup);
+  const fitHints = (hints, available) =>
+    fitActionHints(hints.filter((h) => !opts.footerKeys?.has(h.key)), available);
+  if (selectedItem.kind === 'mcp-group') renderMcpGroupInspector(content, selectedItem, innerW, sep, isPopup, fitHints);
+  else if (selectedItem.kind === 'mcp') renderMcpInspector(content, selectedItem, innerW, sep, isPopup, fitHints);
+  else if (selectedItem.kind === 'config') renderConfigInspector(content, selectedItem, innerW, sep, isPopup, fitHints);
+  else if (selectedItem.kind === 'lsp') renderLspInspector(content, selectedItem, innerW, sep, isPopup, fitHints);
+  else if (selectedItem.kind === 'skill') renderSkillInspector(content, selectedItem, innerW, sep, isPopup, fitHints);
+  else if (selectedItem.kind === 'rule') renderRuleInspector(content, selectedItem, innerW, sep, isPopup, fitHints);
   else if (selectedItem.kind === 'shell') content.push(...renderShellInspector(selectedItem, innerW, { sep, kvRow, isPopup }));
-  else if (selectedItem.kind === 'hook') renderHookInspector(content, selectedItem, innerW, sep, isPopup);
-  else if (selectedItem.kind === 'statusline') renderStatuslineInspector(content, selectedItem, innerW, sep, isPopup);
+  else if (selectedItem.kind === 'hook') renderHookInspector(content, selectedItem, innerW, sep, isPopup, fitHints);
+  else if (selectedItem.kind === 'statusline') renderStatuslineInspector(content, selectedItem, innerW, sep, isPopup, fitHints);
 
   const popupFooterRows = isPopup ? 2 : 0;
   const bodyCap = Math.max(1, innerH - popupFooterRows);

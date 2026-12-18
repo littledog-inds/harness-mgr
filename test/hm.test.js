@@ -903,6 +903,10 @@ test('tui: unified Installed tab, universal filter/sort bars, hitMaps, and exact
     tab: 0,
     config: fullViewCfg,
     effectiveUi: resolveEffectiveUi(fullViewCfg),
+    discoverCatalog: ['cli', 'app', 'utility', 'mcp', 'skill', 'lsp'].map(discoverKind => ({
+      discoverKind, name: discoverKind, id: discoverKind, isNew: true,
+      discoverTier: discoverKind === 'cli' ? 'essential' : 'recommended',
+    })),
     selected: Array(tabCount).fill(0),
     selectedKey: Array(tabCount).fill(null),
     loading: false,
@@ -1009,7 +1013,7 @@ test('tui: unified Installed tab, universal filter/sort bars, hitMaps, and exact
 
   for (const mode of ['nerd', 'unicode']) {
     setIconMode(mode);
-    for (const [cols, rows] of [[114, 24], [80, 24]]) {
+    for (const [cols, rows] of [[140, 32], [114, 24], [80, 24]]) {
       for (let tab = 0; tab < tabCount; tab++) {
         const hitMap = {};
         const frame = renderFrame({ ...baseState, tab }, cols, rows, hitMap);
@@ -1019,13 +1023,13 @@ test('tui: unified Installed tab, universal filter/sort bars, hitMaps, and exact
           assert.ok(visibleLength(l) <= cols, `Width overflow tab=${tab} ${cols}x${rows}: ${visibleLength(l)}`);
         }
         assert.equal(hitMap.tabs.length, 4, `Expected 4 tabs in hitMap on tab=${tab} ${cols}x${rows}`);
-        // Universal filter pills & sort pill populated on every tab (3-pane Discover populates all 9 categories in rail!)
+        // The fixture populates every Discover category, including both recommendation feeds.
         assert.ok(Array.isArray(hitMap.filterPills) && hitMap.filterPills.length > 0, `Missing filterPills on tab=${tab}`);
         assert.ok(hitMap.sortPill && hitMap.sortPill.row === 4, `Missing sortPill on tab=${tab}`);
         if (tab === 0) {
           assert.ok(hitMap.rows.length === 6 && hitMap.rows[0].row === 7, 'Unified Installed rows should start at Row 7');
         }
-        if (tab === 1 && cols >= 108) {
+        if (tab === 1 && cols >= 128) {
           assert.equal(hitMap.filterPills.length, TAB_FILTERS.discover.length, '3-pane Discover rail must expose all Discover categories');
           assert.ok(
             hitMap.filterPills.some((p) => p.filterId === 'essential') &&
@@ -3101,23 +3105,19 @@ test('wave4 #1/#2: 3-pane Ecosystem, collapsed Ecosystem, unified 4-tab WSL pill
     ecosystemHarnessPivot: 'all',
   });
 
-  // 3-pane Ecosystem at 120x34: section rail + ecoGroupBtn / ecoHideBtn / ecoPivotBtn
+  // 3-pane Ecosystem at 140x34: section rail + ecoGroupBtn / ecoHideBtn / ecoPivotBtn
   const wideHitMap = {};
-  const wideFrame = renderFrame(ecoState, 120, 34, wideHitMap);
+  const wideFrame = renderFrame(ecoState, 140, 34, wideHitMap);
   const wideLines = wideFrame.split('\n');
   assert.ok(wideLines.length <= 34, `3-pane Ecosystem height overflow: ${wideLines.length}`);
   for (const line of wideLines) {
-    assert.ok(visibleLength(line) <= 120, `3-pane Ecosystem width overflow: ${visibleLength(line)}`);
+    assert.ok(visibleLength(line) <= 140, `3-pane Ecosystem width overflow: ${visibleLength(line)}`);
   }
   assert.equal(wideHitMap.tabs.length, 4);
-  assert.equal(
-    wideHitMap.filterPills.length,
-    ECOSYSTEM_SECTIONS.length,
-    '3-pane Ecosystem rail must expose all 7 sections'
-  );
   assert.deepEqual(
     wideHitMap.filterPills.map((p) => p.filterId),
-    ECOSYSTEM_SECTIONS.map((s) => s.id)
+    ['all', 'issues', 'mcp', 'skill', 'lsp', 'config', 'rule'],
+    '3-pane Ecosystem rail exposes the populated sections'
   );
   assert.ok(wideHitMap.ecoGroupBtn && wideHitMap.ecoGroupBtn.row >= 4, 'Expected ecoGroupBtn hit region');
   assert.ok(wideHitMap.ecoHideBtn && wideHitMap.ecoHideBtn.row > wideHitMap.ecoGroupBtn.row, 'Expected ecoHideBtn hit region');
@@ -5375,7 +5375,7 @@ test('v25 task5 tui: Simple View chrome, visibleTabs hiding & tempRevealedTab, S
   const row1 = stripAnsi(simpleLines[0]);
   const row2 = stripAnsi(simpleLines[1]);
   assert.ok(!row1.includes('AI 2'), 'Simple View must hide RAM chip');
-  assert.ok(row1.includes('1 doctor'), 'Simple View must surface actionable Doctor findings indicator (#296)');
+  assert.ok(row1.includes('1 to fix'), 'Simple View must surface actionable Doctor findings indicator (#296)');
   assert.ok(hitMap.topChips.some((ch) => ch.id === 'doctor'), 'Simple View Doctor alert chip must be clickable');
   assert.ok(!row1.includes('WSL'), 'Simple View must hide WSL chip');
   assert.ok(!row1.includes('1 CLI'), 'Pure Simple View must hide installed count chip');
@@ -5626,13 +5626,14 @@ test('v25 task5 tui: Simple View chrome, visibleTabs hiding & tempRevealedTab, S
   assert.equal(hiddenDiscState.selected[2], 1, 'Doctor canonical selection slot must track Doctor selection');
   assert.equal(hiddenDiscState.selectedKey[2], 'doc-2');
 
-  // Simple View Discover (2-pane Rail | Wide List at W>=108, 1-pane at W<108) hides right split Inspector
+  // Simple View Discover (2-pane Rail | Wide List at W>=104, 1-pane at W<104) hides right split Inspector
   const discPopupHitWide = {};
-  const discWideLines = renderFrame({ ...baseState, tab: 1 }, 120, 30, discPopupHitWide).split('\n');
+  const discoverCatalog = [{ id: 'tool', name: 'Tool', discoverKind: 'cli', isTrending: true }];
+  const discWideLines = renderFrame({ ...baseState, tab: 1, discoverCatalog }, 120, 30, discPopupHitWide).split('\n');
   assert.equal(discWideLines.length, 30);
   for (const l of discWideLines) assert.ok(visibleLength(l) <= 120);
   assert.equal(discPopupHitWide.inspectorBounds, null);
-  assert.equal(discPopupHitWide.filterPills.length, TAB_FILTERS.discover.length, 'Discover 2-pane popup mode keeps left category rail at W>=108');
+  assert.equal(discPopupHitWide.filterPills.length, 3, 'Discover 2-pane popup mode keeps left category rail at W>=104');
   assert.ok(
     discPopupHitWide.filterPills.some((p) => p.filterId === 'hot'),
     'Discover 2-pane popup mode rail must include hot filter pill'
@@ -7165,11 +7166,11 @@ test('waveB #46: renderBox embedded right-border scrollbars (Unicode/ASCII/NO_CO
     assert.ok(stripAnsi(instFrame).includes('┃'), 'overflowing Installed master pane must embed ┃ scrollbar');
     for (const line of instFrame.split('\n')) assert.ok(visibleLength(line) <= 120);
 
-    // Discover 3-pane layout (120x22) -> rail dimmed, center focused with scrollbar, inspector dimmed
+    // Discover 3-pane layout (140x22) -> rail dimmed, center focused with scrollbar, inspector dimmed
     fullState.tab = 1;
-    const discFrame = renderFrame(fullState, 120, 22);
+    const discFrame = renderFrame(fullState, 140, 22);
     assert.ok(stripAnsi(discFrame).includes('┃'), 'overflowing Discover master pane must embed ┃ scrollbar');
-    for (const line of discFrame.split('\n')) assert.ok(visibleLength(line) <= 120);
+    for (const line of discFrame.split('\n')) assert.ok(visibleLength(line) <= 140);
 
     // Detail popup modal renders cleanly with exact bounds
     fullState.tab = 0;

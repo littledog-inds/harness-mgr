@@ -451,7 +451,7 @@ test('#422 Actions modal: every OS-managed source keeps guidance first and gates
   }
 });
 
-test('#422 Installed status: outdated with updateAction === null shows manual, not update', () => {
+test('#422 Installed status: outdated with updateAction === null distinguishes manual and runnable updates', () => {
   const manual = { ...APT_RIPGREP, itemKind: 'utility' };
   const auto = {
     ...APT_RIPGREP,
@@ -463,11 +463,10 @@ test('#422 Installed status: outdated with updateAction === null shows manual, n
   assert.equal(resolveStatusBadgeKey(manual), 'outdated-manual');
   assert.equal(resolveStatusBadgeKey(auto), 'outdated');
   const manualBadge = stripAnsi(statusBadge(resolveStatusBadgeKey(manual)));
-  assert.match(manualBadge, /manual/);
-  assert.doesNotMatch(manualBadge, /update/);
+  assert.match(manualBadge, /manual update$/);
   assert.match(stripAnsi(statusBadge(resolveStatusBadgeKey(auto))), /update/);
-  // Harness rows are untouched.
-  assert.equal(resolveStatusBadgeKey({ itemKind: 'cli', updateStatus: 'outdated', updateAction: null }), 'outdated');
+  // A CLI without an updater needs a manual update too.
+  assert.equal(resolveStatusBadgeKey({ itemKind: 'cli', updateStatus: 'outdated', updateAction: null }), 'outdated-manual');
   // `[U] update all (auto/total)`: only the runnable one is an update target.
   const targets = getScopedUpdateTargets({}, [manual, auto]);
   assert.deepEqual(targets.map((t) => t.source), ['cargo']);
@@ -490,11 +489,11 @@ test('#422 jq and other CLI utilities never show `via app` / auto', () => {
   const badge = stripAnsi(statusBadge(resolveStatusBadgeKey(jq)));
   assert.doesNotMatch(badge, /auto|app/);
   assert.equal(formatLatestDisplay({ ...jq, latestVersion: '1.8.1' }), '1.8.1');
-  // Desktop apps keep `via app` and the auto badge.
+  // Desktop apps keep `via app` but only bundled CLIs use the app-managed badge.
   const app = { itemKind: 'app', updateStatus: 'managed', latestVersion: null };
   assert.equal(formatLatestDisplay(app), 'via app');
-  assert.equal(resolveStatusBadgeKey(app), 'managed');
-  assert.match(stripAnsi(statusBadge('managed')), /auto/);
+  assert.equal(resolveStatusBadgeKey(app), 'installed');
+  assert.match(stripAnsi(statusBadge(resolveStatusBadgeKey(app))), /installed/);
 });
 
 test('#422 catalog: jq tracks upstream releases at jqlang/jq', () => {

@@ -1,6 +1,6 @@
 // Pure Ecosystem status/kind badge and MCP matrix cell formatters.
 
-import { c, theme, visibleLength, sanitizeText, icons } from '../../ansi.js';
+import { c, theme, statusBadge, visibleLength, sanitizeText, icons } from '../../ansi.js';
 import { hasLargeSkillIssue } from '../skill-size.js';
 import { renderShellStatus, renderShellBadge } from '../shell-profiles.js';
 import {
@@ -59,10 +59,17 @@ export function renderMcpMatrixInline(group, maxW) {
       return isHarnessDisabled(id) ? theme.muted(`${icons.avail}${lbl}`) : theme.subtle(lbl);
     })
     .join(theme.muted(','));
+  // When every peer is present, prefer complete names and disabled markers to a redundant N/N.
+  if (!missing.length && names && visibleLength(ratioStyled) + 1 + visibleLength(names) > maxW) return names;
   return names ? `${ratioStyled} ${names}` : ratioStyled;
 }
 
-export function renderRowStatusBadge(row) {
+export function configStatusKey(row) {
+  if (row.hasIssue) return 'missing';
+  return row.config?.configured || row.config?.hasConfig || row.config?.hasAuth ? 'configured' : 'unconfigured';
+}
+
+export function renderRowStatusBadge(row, width = Infinity) {
   if (row.kind === 'mcp-group') {
     const g = row.mcpGroup || {};
     if (g.status === 'disabled' || row.isDisabled) {
@@ -77,7 +84,7 @@ export function renderRowStatusBadge(row) {
     if ((g.missingHarnesses?.length || 0) === 0 && (g.harnesses?.length || 0) > 1) {
       return theme.ok(`${icons.ok} synced`);
     }
-    return theme.ok(`${icons.ok} ok`);
+    return statusBadge('configured', width);
   }
   if (row.kind === 'mcp') {
     if (row.isDisabled || isMcpEntryDisabled(row.mcp)) {
@@ -86,7 +93,7 @@ export function renderRowStatusBadge(row) {
     if (row.hasIssue) {
       return theme.err(c.bold(`${icons.error} ${row.issueReason || 'broken'}`));
     }
-    return theme.ok(`${icons.ok} ok`);
+    return statusBadge('configured', width);
   }
   if (row.kind === 'skill') {
     const hasDangling = Boolean(row.hasDanglingSymlink || row.skill?.hasDanglingSymlink || (row.skill?.danglingCount || 0) > 0);
@@ -105,9 +112,9 @@ export function renderRowStatusBadge(row) {
     }
     const symCnt = row.symlinkCount || row.skill?.symlinkCount || 0;
     if (symCnt > 0) {
-      return theme.ok(`${icons.ok} ok (+${symCnt} link${symCnt === 1 ? '' : 's'})`);
+      return theme.ok(`${icons.ok} installed (+${symCnt} link${symCnt === 1 ? '' : 's'})`);
     }
-    return theme.ok(`${icons.ok} ok`);
+    return statusBadge('installed', width);
   }
   if (row.kind === 'lsp') {
     const l = row.lsp || {};
@@ -115,7 +122,7 @@ export function renderRowStatusBadge(row) {
       return theme.err(c.bold(`${icons.error} missing`));
     }
     if (l.workspaceRelative || l.status === 'workspace-relative') {
-      return theme.info(`${icons.auto} ws-rel`);
+      return theme.info(`${icons.auto} workspace`);
     }
     if (l.inPath) {
       return theme.ok(`${icons.pathOk} on PATH`);
@@ -123,13 +130,10 @@ export function renderRowStatusBadge(row) {
     return theme.warn(`${icons.pathOff} off PATH`);
   }
   if (row.kind === 'config') {
-    const cfg = row.config || {};
-    if (row.hasIssue) {
-      return theme.warn(`${icons.warn} ${row.issueReason || 'missing cfg'}`);
+    if (row.hasIssue && row.issueReason && !['missing cfg', 'not configured'].includes(row.issueReason)) {
+      return theme.warn(`${icons.warn} ${sanitizeText(row.issueReason)}`);
     }
-    if (cfg.hasAuth && cfg.hasConfig) return theme.ok(`${icons.ok} ready`);
-    if (cfg.configured) return theme.ok(`${icons.ok} set`);
-    return theme.muted(`${icons.avail} unset`);
+    return statusBadge(configStatusKey(row), width);
   }
   if (row.kind === 'rule') {
     if (row.rule?.deprecated) {
@@ -161,7 +165,7 @@ export function renderRowStatusBadge(row) {
     if (h.enabled === false) {
       return theme.muted(`${icons.avail} disabled`);
     }
-    return theme.ok(`${icons.ok} ${sanitizeText(h.kind || 'ok')}`);
+    return theme.ok(`${icons.ok} ${sanitizeText(h.kind || 'enabled')}`);
   }
   if (row.kind === 'statusline') {
     const sl = row.statusline || {};
