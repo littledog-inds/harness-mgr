@@ -26,7 +26,7 @@ Prefer the `hm` MCP server (`hm_*` tools) over ad-hoc shell probing (`where`, `w
 
 ## Registering `hm mcp-server` in Any Harness
 
-1. Back up first: `hm backup create --note "pre-register-hm-mcp"`, record the snapshot ID, and verify target files with `hm backup show <id>` (copy any uncovered file such as `~/.gemini/config/mcp_config.json` before editing; roll back manual checkpoints with `hm backup restore <id>`).
+1. Run `hm backup create --note "pre-register-hm-mcp"` and record the snapshot ID. Check target files with `hm backup show <id>`. Copy any file the snapshot omits before you edit it. Restore a manual checkpoint with `hm backup restore <id>`.
 2. Resolve the command: `hm` with `["mcp-server"]` on macOS/Linux/WSL (use absolute path if GUI clients miss `PATH`); on Windows, prefer direct `node.exe` (`where.exe node.exe`) + `["<npm-root-g>/harness-mgr/bin/hm.js", "mcp-server"]` to avoid `.cmd` shim `ENOENT` and never use `cmd /c` in untrusted directories. Add `"--allow-write"` only if the user explicitly requests write tools.
 3. Register via the client's native CLI or config (preserving existing keys/comments):
    - **CLI registration:** `claude mcp add --scope user hm -- <cmd> <args...>` (or `claude mcp add-json --scope user hm '<json>'`) · `codex mcp add hm -- <cmd> <args...>` · `agy mcp add hm -- <cmd> <args...>` · `opencode mcp add --global hm -- <cmd> <args...>`

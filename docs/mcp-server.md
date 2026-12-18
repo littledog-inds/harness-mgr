@@ -234,7 +234,7 @@ To wire `hm mcp-server` into every installed harness safely (including Windows h
 hm backup create --note "pre-register-hm-mcp"
 ```
 
-Run `hm backup show <id>` to confirm each target config file is included; copy any uncovered file (such as `~/.gemini/config/mcp_config.json`) before editing it by hand.
+Run `hm backup show <id>` to check each target config file. If the snapshot omits a file, copy it before you edit it by hand.
 
 2. **Resolve the command for your platform:**
    - **macOS / Linux / WSL:** use `hm` (`["mcp-server"]`), or the absolute path from `command -v hm` if a GUI client does not inherit your shell `PATH`.
