@@ -586,10 +586,15 @@ function spawnHm(args, env, cwd = REPO_ROOT) {
     proc.stderr.setEncoding('utf8');
     proc.stdout.on('data', (c) => { stdout += c; });
     proc.stderr.on('data', (c) => { stderr += c; });
-    const timer = setTimeout(() => terminateChildProcess(proc, { graceMs: 200 }), 15_000);
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      if (proc.exitCode !== null || proc.signalCode !== null) return;
+      timedOut = true;
+      terminateChildProcess(proc, { graceMs: 200 });
+    }, 15_000);
     proc.once('close', (code, signal) => {
       clearTimeout(timer);
-      resolve({ code, signal, stdout, stderr });
+      resolve({ code, signal, stdout, stderr, timedOut });
     });
   });
 }
@@ -620,12 +625,15 @@ test('#656: CLI accessibility & terminal-policy matrix covers every CLI subcomma
   fs.mkdirSync(workspace, { recursive: true });
   fs.writeFileSync(
     path.join(configDir, 'config.json'),
-    JSON.stringify({ reducedMotion: true, icons: 'ascii' }, null, 2),
+    JSON.stringify({ reducedMotion: true, icons: 'ascii', detectDesktopApps: false }, null, 2),
     'utf8'
   );
 
+  // Offline mode still probes installed tools. Keep the live CLI on the bundled
+  // catalog so concurrent profiles don't scan the runner's PATH or desktop apps.
   const baseEnv = {
-    PATH: process.env.PATH || '',
+    PATH: path.dirname(process.execPath),
+    HM_DISABLE_HOST_DISCOVERY: '1',
     ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
     ...(process.env.WINDIR ? { WINDIR: process.env.WINDIR } : {}),
     ...(process.env.COMSPEC ? { COMSPEC: process.env.COMSPEC } : {}),
@@ -735,12 +743,16 @@ test('#656: CLI accessibility & terminal-policy matrix covers every CLI subcomma
   const results = await runPool(cases, 6, async (c) => ({ c, res: await spawnHm(c.args, c.env, workspace) }));
 
   for (const { c, res } of results) {
+    assert.equal(res.timedOut, false, `${c.label}: timed out after 15 seconds`);
     assert.equal(res.signal, null, `${c.label}: killed by signal ${res.signal}`);
     assert.equal(
       res.code,
       0,
       `${c.label}: expected exit 0, got ${res.code}\nstderr: ${res.stderr.slice(0, 400)}`
     );
+    if (c.args[0] === 'discover' && !c.args.includes('--help')) {
+      assert.match(res.stdout, /^\s*(?:CLI|TUI)\s+\S+/m, `${c.label}: missing catalog rows`);
+    }
     const combined = `${res.stdout}\n${res.stderr}`;
     assert.equal(OSC_PROGRESS_INDETERMINATE_RE.test(combined), false, `${c.label}: emitted OSC 9;4;3 under reducedMotion`);
     assert.equal(BRAILLE_SPINNER_RE.test(combined), false, `${c.label}: emitted braille spinner under reducedMotion`);
