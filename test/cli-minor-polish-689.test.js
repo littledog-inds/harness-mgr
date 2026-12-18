@@ -398,19 +398,33 @@ test('#689 item 5: MCP and LSP interactive conflict context writes to stderr usi
     mcpConfig: { serverName: 'demo', transport: 'stdio', command: 'new-cmd', args: ['--serve'] },
   };
   const selection = { ids: ['claude'], detected: [{ id: 'claude', label: 'Claude Code', detected: true }], skipped: null };
+  const binDir = path.join(sb.dir, 'bin');
+  // Exercise the Windows launch check on every OS. Without new-cmd.exe the planner
+  // returns "unsupported" before it checks for a conflict.
+  fs.mkdirSync(binDir);
+  fs.writeFileSync(path.join(binDir, 'new-cmd.exe'), '');
+  const runMcp = async () => {
+    const result = await captureConsole(() =>
+      configureMcpAfterInstall(makeCtx(['install', 'mcp-demo']), target, selection, {
+        homeDir: sb.home,
+        platform: 'win32',
+        env: { PATH: binDir },
+        canPromptInteractively: () => true,
+        promptConfirm: async () => false,
+        guardPreMutation: async () => null,
+      })
+    );
+    assert.ifError(result.thrown);
+    const harness = result.value.value.harnesses[0];
+    assert.equal(harness.status, 'conflict', harness.reason);
+    return result;
+  };
 
   t.after(() => setColorPolicy({ stdout: false, stderr: false }));
 
   // stdout color OFF, stderr color ON -> conflict context on stderr MUST be styled (cErr), stdout MUST NOT have conflict lines
   setColorPolicy({ stdout: false, stderr: true });
-  const colored = await captureConsole(() =>
-    configureMcpAfterInstall(makeCtx(['install', 'mcp-demo']), target, selection, {
-      homeDir: sb.home,
-      canPromptInteractively: () => true,
-      promptConfirm: async () => false,
-      guardPreMutation: async () => null,
-    })
-  );
+  const colored = await runMcp();
   const conflictErr = colored.stderr.filter((l) => /already has "demo"|old-cmd|new-cmd/.test(l));
   assert.equal(conflictErr.length, 3, `expected 3 conflict lines on stderr, got: ${JSON.stringify(colored.stderr)}`);
   assert.ok(conflictErr.some((l) => ANSI_RE.test(l)), 'stderr conflict lines must use cErr when stderr color is on');
@@ -422,20 +436,12 @@ test('#689 item 5: MCP and LSP interactive conflict context writes to stderr usi
 
   // stdout color ON, stderr color OFF -> stderr conflict lines MUST NOT contain ANSI escapes
   setColorPolicy({ stdout: true, stderr: false });
-  const uncolored = await captureConsole(() =>
-    configureMcpAfterInstall(makeCtx(['install', 'mcp-demo']), target, selection, {
-      homeDir: sb.home,
-      canPromptInteractively: () => true,
-      promptConfirm: async () => false,
-      guardPreMutation: async () => null,
-    })
-  );
+  const uncolored = await runMcp();
   const plainErr = uncolored.stderr.filter((l) => /already has "demo"|old-cmd|new-cmd/.test(l));
   assert.equal(plainErr.length, 3);
   assert.equal(plainErr.some((l) => ANSI_RE.test(l)), false, 'stderr conflict lines must not use stdout color policy');
 
   // LSP interactive conflict context also routes to stderr with cErr
-  const binDir = path.join(sb.dir, 'lsp-bin');
   // resolveLspBinary rejects .cmd/.bat/.ps1 script shims on Windows, so emit a .exe stub there.
   writeFakeExe(binDir, 'pyright-langserver', '.exe');
   const opencodeDir = path.join(sb.home, '.config', 'opencode');
@@ -460,6 +466,7 @@ test('#689 item 5: MCP and LSP interactive conflict context writes to stderr usi
       }
     )
   );
+  assert.ifError(lspRes.thrown);
   const lspConflictErr = lspRes.stderr.filter((l) => /old-pyright|OpenCode/.test(l));
   assert.ok(lspConflictErr.length >= 2, `expected LSP conflict lines on stderr, got: ${JSON.stringify(lspRes.stderr)}`);
   assert.equal(lspConflictErr.some((l) => ANSI_RE.test(l)), false);
