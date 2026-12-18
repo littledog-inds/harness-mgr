@@ -9,8 +9,10 @@ import {
   createIsolatedSandbox,
   extractCliMetadataFromSource,
   isSerialMatrixCase,
+  refreshCheckExcerpt,
   runExecutionMatrix,
   runMatrixCase,
+  runScheduledMatrixCases,
   DEFAULT_REPO_ROOT,
 } from '../scripts/cli-matrix.mjs';
 import { disableV8CoverageForChildren } from '../scripts/lib/v8-coverage-env.mjs';
@@ -20,8 +22,8 @@ const meta = extractCliMetadataFromSource(DEFAULT_REPO_ROOT);
 const REFRESH_ALL_ID = 'json:refresh:--all --json';
 const isExecuted = (c) => c.category !== 'help' && c.category !== 'invalid';
 
-function matrixCases(sandbox) {
-  return buildExecutionMatrix(meta, sandbox, { wslDryRunExit: [1], platform: 'linux' });
+function matrixCases(sandbox, platform = process.platform) {
+  return buildExecutionMatrix(meta, sandbox, { wslDryRunExit: [1], platform });
 }
 
 test('cli-matrix #569: every executed cache-writing case asks for its own cache dir, and no other case does', () => {
@@ -67,8 +69,39 @@ test('cli-matrix #1092: only Windows serializes isolated cache writers that shar
   for (const tc of cases.filter((tc) => tc.command === 'refresh' && !isExecuted(tc))) {
     assert.equal(isSerialMatrixCase(tc), false, tc.id);
   }
-  for (const tc of matrixCases(sandbox).filter((tc) => tc.isolatedCache)) {
+  for (const tc of matrixCases(sandbox, 'linux').filter((tc) => tc.isolatedCache)) {
     assert.equal(isSerialMatrixCase(tc), false, tc.id);
+  }
+});
+
+test('cli-matrix #1283: Windows refresh writers wait for parallel cases and each other', async () => {
+  for (const platform of ['win32', 'darwin', 'linux']) {
+    // Include the opt-in WSL writer without probing or starting a distro.
+    const cases = buildExecutionMatrix(meta, { work: '/w', outDir: '/o' }, {
+      platform, allowRealWsl: true, wslDryRunExit: [1],
+    });
+    const refresh = cases.find((tc) => tc.id === REFRESH_ALL_ID);
+    const wsl = cases.find((tc) => tc.id === 'json:refresh:--all --wsl --json');
+    const help = cases.find((tc) => tc.command === 'refresh' && tc.category === 'help');
+    assert.ok(refresh && help && wsl && !wsl.skipReason);
+    let active = 0;
+    let peak = 0;
+    let helpDone = false;
+    const batch = [refresh, help, wsl, refresh, refresh, refresh];
+    const results = await runScheduledMatrixCases(batch, 6, async (tc) => {
+      if (tc === help) {
+        await Promise.resolve();
+        helpDone = true;
+        return 'help';
+      }
+      if (platform === 'win32') assert.equal(helpDone, true);
+      peak = Math.max(peak, ++active);
+      await Promise.resolve();
+      active--;
+      return tc === wsl ? 1 : 0;
+    });
+    assert.equal(peak, platform === 'win32' ? 1 : 5, platform);
+    assert.deepEqual(results, platform === 'win32' ? ['help', 0, 1, 0, 0, 0] : [0, 'help', 1, 0, 0, 0]);
   }
 });
 
@@ -118,7 +151,7 @@ fs.writeFileSync(path.join(process.env.HM_CACHE_DIR, 'claimed'), '', { flag: 'wx
   assert.deepEqual(await run({ args: [] }), [0, 1, 1, 1, 1]);
 });
 
-test('cli-matrix #569: 5 concurrent `refresh --all --json` matrix runs all exit 0', async (t) => {
+test('cli-matrix #569 #1283: 5 `refresh --all --json` cases at concurrency 5 all persist and exit 0', async (t) => {
   t.after(disableV8CoverageForChildren());
   const sandbox = createIsolatedSandbox();
   t.after(() => sandbox.cleanup());
@@ -129,13 +162,20 @@ test('cli-matrix #569: 5 concurrent `refresh --all --json` matrix runs all exit 
   const readShared = () => shared.map((file) => fs.readFileSync(file, 'utf8'));
   const seeded = readShared();
 
-  const results = await Promise.all(Array.from({ length: 5 }, () => runMatrixCase(tc, sandbox, { timeoutMs: 60_000 })));
+  assert.equal(isSerialMatrixCase(tc), process.platform === 'win32');
+  const results = await runScheduledMatrixCases(Array(5).fill(tc), 5, (item) =>
+    runMatrixCase(item, sandbox, { timeoutMs: 60_000 }));
+  assert.equal(results.length, 5);
+  assert.equal(fs.readdirSync(sandbox.tmp).filter((name) => name.startsWith('case-cache-')).length, 5);
   assert.deepEqual(readShared(), seeded);
 
   for (const res of results) {
-    assert.equal(res.status, 0, `${res.stderr}\n${res.stdout.slice(0, 2000)}`);
+    assert.equal(res.status, 0, refreshCheckExcerpt(res.stdout));
     const payload = JSON.parse(res.stdout);
     assert.equal(payload.ok, true);
+    assert.equal(payload.harnesses.cachePersisted, true);
+    assert.equal(payload.registry.persisted, true);
+    assert.equal(payload.selfUpdate.persisted, true);
   }
 });
 
