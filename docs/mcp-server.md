@@ -210,6 +210,50 @@ Adapt `command` and `args` to the client's format (TOML for Codex, one `command`
 
 To expose the two write tools, add `--allow-write` to the arguments, for example `"args": ["mcp-server", "--allow-write"]` or `claude mcp add hm -- hm mcp-server --allow-write`. No config key or environment variable turns write mode on; only the flag does.
 
+### Companion skill
+
+Install the harness-agnostic `hm` companion skill (`skills/hm/SKILL.md`) so any agentskills.io-compatible client routes environment, Doctor, MCP, skill, and backup questions to `hm_*` tools (or `hm --json` CLI fallback) and avoids cache and schema pitfalls:
+
+```sh
+hm install skill-hm
+```
+
+Or install directly with the `skills` CLI:
+
+```sh
+npx skills add littledog-inds/harness-mgr --skill hm -g -y
+```
+
+### Multi-harness setup walkthrough
+
+To wire `hm mcp-server` into every installed harness safely (including Windows hosts where `.cmd` shims fail under direct spawn):
+
+1. **Take a safety backup first** so any config edit is reversible with `hm undo` or `hm backup restore`:
+
+```sh
+hm backup create --note "pre-register-hm-mcp"
+```
+
+2. **Resolve the command for your platform:**
+   - **macOS / Linux / WSL:** use `hm` (`["mcp-server"]`), or the absolute path from `command -v hm` if a GUI client does not inherit your shell `PATH`.
+   - **Windows:** find `node.exe` (`where.exe node.exe`) and `hm.js` (`<npm root -g>\harness-mgr\bin\hm.js`) and invoke `node.exe` directly with `["<path-to-hm.js>", "mcp-server"]`. Avoid `cmd /c` in untrusted project directories.
+3. **Register in each client:**
+   - **Claude Code (all projects):** `claude mcp add --scope user hm -- <command> <args...>`
+   - **Codex (global):** `codex mcp add hm -- <command> <args...>`
+   - **Antigravity (`agy`):** add `mcpServers.hm` to `~/.gemini/config/mcp_config.json`.
+   - **OpenCode:** add `mcp.hm` (`"type": "local"`, `"command": [...]`, `"enabled": true`) to `~/.config/opencode/opencode.json` or `~/.config/opencode/opencode.jsonc` (whichever file OpenCode already uses on your machine).
+4. **Verify the server and registrations:**
+   - Check client status with `claude mcp get hm`, `codex mcp list`, or `/mcp` in Antigravity.
+   - Verify stdio JSON-RPC framing directly (must exit `0` with empty stderr and return `initialize` + `tools/list`):
+
+```sh
+printf '%s\n' \
+  '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"verify","version":"1.0"}}}' \
+  '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+  '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' \
+  | hm mcp-server
+```
+
 ## Tool reference
 
 Check `isError` first. A successful result is JSON, in both `content[0].text` and `structuredContent`; a failed one is plain text in `content[0].text` only. String length limits count UTF-16 code units, so one emoji can count as 2. The samples below are trimmed: real results carry more fields.

@@ -60,12 +60,12 @@ test('catalog: SKILL_CATEGORIES and VALID_SKILL_CATEGORIES expose the 8 canonica
   assert.strictEqual(DISCOVER_VALID_SKILL_CATEGORIES, VALID_SKILL_CATEGORIES);
 });
 
-test('catalog: all 32 skills in catalog/registry.json have valid skillCategory, required fields, and >= 2 skills per category', () => {
+test('catalog: all 33 skills in catalog/registry.json have valid skillCategory, required fields, and >= 2 skills per category', () => {
   const raw = JSON.parse(fs.readFileSync(REGISTRY_JSON_PATH, 'utf8'));
   const bundled = loadBundledRegistry();
 
-  assert.equal(raw.skills.length, 32, `Expected 32 skills in catalog/registry.json, got ${raw.skills.length}`);
-  assert.equal(bundled.skills.length, 32, `Expected all 32 skills to pass validation, got ${bundled.skills.length}`);
+  assert.equal(raw.skills.length, 33, `Expected 33 skills in catalog/registry.json, got ${raw.skills.length}`);
+  assert.equal(bundled.skills.length, 33, `Expected all 33 skills to pass validation, got ${bundled.skills.length}`);
 
   const seenIds = new Set();
   const countsByCategory = new Map(EXPECTED_SLUGS.map((slug) => [slug, 0]));
@@ -297,7 +297,7 @@ test('discover: buildDiscoverCatalog attaches skillCategory and skillCategoryLab
   );
 
   const skills = catalog.filter((it) => it.discoverKind === 'skill');
-  assert.equal(skills.length, 32);
+  assert.equal(skills.length, 33);
 
   const labelBySlug = new Map(SKILL_CATEGORIES.map((c) => [c.slug, c.label]));
   for (const sk of skills) {
