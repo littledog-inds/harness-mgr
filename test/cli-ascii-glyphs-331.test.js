@@ -1472,12 +1472,21 @@ test('#331 streamLineVerbatim keeps streamed commands and child output verbatim,
 });
 
 test('#331 Doctor, repair, update, and dedupe print sites wrap commands and paths in asciiVerbatim', () => {
-  const doctorSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'cli', 'doctor.js'), 'utf8');
+  const doctorDir = path.join(REPO_ROOT, 'src', 'cli', 'doctor');
+  const doctorEntries = [
+    ['doctor.js', fs.readFileSync(path.join(REPO_ROOT, 'src', 'cli', 'doctor.js'), 'utf8')],
+    ...fs
+      .readdirSync(doctorDir)
+      .filter((f) => f.endsWith('.js'))
+      .sort()
+      .map((f) => [`doctor/${f}`, fs.readFileSync(path.join(doctorDir, f), 'utf8')]),
+  ];
+  const doctorSrc = doctorEntries.map(([, src]) => src).join('\n');
   const packagesSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'cli', 'packages.js'), 'utf8');
   const repairSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'cli', 'repair.js'), 'utf8');
   // The duplicate-install `Remove:` command (R7 HIGH).
   assert.match(doctorSrc, /logWrapped\(asciiVerbatim\(cleanSingleLine\(d\.removeAction\.label \|\| ''\)\), \{/);
-  for (const [name, src] of [['doctor.js', doctorSrc], ['repair.js', repairSrc], ['packages.js', packagesSrc]]) {
+  for (const [name, src] of [...doctorEntries, ['repair.js', repairSrc], ['packages.js', packagesSrc]]) {
     const bare = src
       .split('\n')
       .map((line, i) => `${name}:${i + 1}: ${line.trim()}`)
