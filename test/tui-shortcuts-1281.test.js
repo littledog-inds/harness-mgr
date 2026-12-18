@@ -220,8 +220,9 @@ test('#1281: live Preferences save updates dispatch, footer, Help and palette wi
   state.config.keybindings = { 'global.filter': 'z', 'global.palette': 'Z', 'global.help': 'Y' };
   assert.match(stripAnsi(buildFooter(state, 120)), /z.*filter.*Z.*commands/);
   await press('z');
+  await press('z');
   await press('Y');
-  assert.equal(state.filter, 'Y');
+  assert.equal(state.filter, 'zY');
   assert.equal(state.showHelp, false);
   await press('\r');
   await press('Y');
@@ -653,4 +654,23 @@ test('#1281: repeated cancellation cannot run a rebound update after the prompt 
   await dispatch(...decode('0'));
   await dispatch(...decode('n'));
   assert.deepEqual(calls, ['Updating Example']);
+});
+
+test('#1281: a fresh x can cancel an update started with the same key', async () => {
+  const config = normalizeConfig({ keybindings: { 'installed.dedupe': 'Z', 'installed.update': 'x' } });
+  const state = createInitialTuiState({ config });
+  const controller = new AbortController();
+  const dispatch = createKeypressHandler({
+    state, services: {}, runtime: { lastHitMap: {}, lastRows: 30 }, actionMenu: {}, actions: {},
+    core: {
+      isSmallTerminal: () => false, render() {},
+      getActiveItem: () => ({ name: 'Example', updateAction: { cmd: 'example' }, health: 'outdated' }),
+      runInModal: () => { state.modal = { running: true, lines: [], controller }; },
+    },
+  });
+  await Promise.all([dispatch(...decode('x')), dispatch(...decode('x'))]);
+  assert.equal(state.modal.running, true);
+  assert.equal(controller.signal.aborted, false);
+  await dispatch(...decode('x'));
+  assert.equal(controller.signal.aborted, true);
 });
