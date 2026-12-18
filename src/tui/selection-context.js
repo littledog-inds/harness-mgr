@@ -72,7 +72,10 @@ export function selectionContext(state, tabId, row, width) {
   if (visibleLength(detail) + Math.min(5, visibleLength(name)) + 2 > width) {
     if (tabId === 'installed' && row.itemKind && !row.kind) detail = statusEntry(resolveStatusBadgeKey(row)).compact;
     if (tabId === 'discover' && !row.archived) detail = statusEntry(discoverStatusKey(row)).compact;
-    if (tabId === 'doctor') detail = resolveItemFixTier(row) === 'manual-guided' ? 'manual fix' : 'review';
+    if (tabId === 'doctor') {
+      detail = row.kind === 'path-pending-restart' ? 'restart' :
+        resolveItemFixTier(row) === 'manual-guided' ? 'manual fix' : 'review';
+    }
   }
   if (!name) return truncateVisible(detail, width);
   const nameW = Math.max(5, width - visibleLength(detail) - 2);

@@ -1,5 +1,6 @@
 // TUI keypress controller: global
 
+import { setNavigationStatus } from '../navigation-status.js';
 import { isEnterKey, isUpKey, isDownKey, isLeftKey, isRightKey } from '../input.js';
 import {
   TAB_SORTS,
@@ -72,7 +73,7 @@ export async function handleFilterInputKeypress(ctx, str, key) {
   if (key?.name === 'escape') {
     state.filter = '';
     state.filtering = false;
-    state.statusMessage = 'Filter cleared';
+    setNavigationStatus(state, 'Filter cleared');
     render();
     return true;
   }
@@ -138,7 +139,7 @@ export async function handleGlobalShortcutKeypress(ctx, str, key) {
   }
   if (key?.name === 'escape' && state.filter) {
     state.filter = '';
-    state.statusMessage = 'Filter cleared';
+    setNavigationStatus(state, 'Filter cleared');
     render();
     return true;
   }
@@ -369,7 +370,7 @@ export async function handleViewKeypress(ctx, str, _key) {
       }
       resetTabSelection(tid);
       state.inspectorScroll = 0;
-      state.statusMessage = `Filter: ${nextFilter.label}`;
+      setNavigationStatus(state, `Filter: ${nextFilter.label}`);
       render();
     }
     return true;
@@ -382,7 +383,7 @@ export async function handleViewKeypress(ctx, str, _key) {
       const nextSort = sortDefs[(curIdx + 1) % sortDefs.length];
       state.tabSort[tid] = nextSort.id;
       state.inspectorScroll = 0;
-      state.statusMessage = `Sort: ${nextSort.label}`;
+      setNavigationStatus(state, `Sort: ${nextSort.label}`);
       render();
     }
     return true;

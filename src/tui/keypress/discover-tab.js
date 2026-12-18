@@ -1,5 +1,6 @@
 // TUI keypress controller: discover-tab
 
+import { setNavigationStatus } from '../navigation-status.js';
 import { c, theme } from '../../ansi.js';
 import { getSubCategoriesForKind, getSubCategoryMeta } from '../../discover.js';
 import {
@@ -72,7 +73,7 @@ export async function handleDiscoverTabKeypress(ctx, str, _key) {
         activeFilter === 'skill'
           ? 'Skill'
           : (TAB_FILTERS.discover.find((f) => f.id === activeFilter)?.label || activeFilter);
-      state.statusMessage = `${typeLbl} category: ${lbl}`;
+      setNavigationStatus(state, `${typeLbl} category: ${lbl}`);
       render();
       return true;
     }
@@ -81,7 +82,7 @@ export async function handleDiscoverTabKeypress(ctx, str, _key) {
     state.discoverHideInstalled = !state.discoverHideInstalled;
     resetTabSelection('discover');
     state.inspectorScroll = 0;
-    state.statusMessage = state.discoverHideInstalled ? 'Showing available items only' : 'Showing all Discover items';
+    setNavigationStatus(state, state.discoverHideInstalled ? 'Showing available items only' : 'Showing all Discover items');
     render();
     return true;
   }
@@ -94,8 +95,8 @@ export async function handleDiscoverTabKeypress(ctx, str, _key) {
       state.discoverLimit = nextLimit;
       resetTabSelection('discover');
       applyConfigState(res.config || loadConfig());
-      state.statusMessage =
-        state.discoverLimit > 0 ? `Discover cap: top ${state.discoverLimit} per category` : 'Discover cap: showing all items';
+      setNavigationStatus(state,
+        state.discoverLimit > 0 ? `Discover cap: top ${state.discoverLimit} per category` : 'Discover cap: showing all items');
     }
     render();
     return true;

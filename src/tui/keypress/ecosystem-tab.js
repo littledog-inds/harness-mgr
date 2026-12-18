@@ -1,5 +1,6 @@
 // TUI keypress controller: ecosystem-tab
 
+import { setNavigationStatus } from '../navigation-status.js';
 import { getEcosystemHarnesses, resolveSkillDuplicateStatus } from '../ecosystem.js';
 import { resolveResolvablePathDir } from '../state.js';
 
@@ -31,7 +32,7 @@ export async function handleEcosystemTabKeypress(ctx, str, _key) {
     state.ecosystemGroupedMcp = !state.ecosystemGroupedMcp;
     resetTabSelection('ecosystem');
     state.inspectorScroll = 0;
-    state.statusMessage = state.ecosystemGroupedMcp ? 'MCP view: grouped sync matrix' : 'MCP view: flat list';
+    setNavigationStatus(state, state.ecosystemGroupedMcp ? 'MCP view: grouped sync matrix' : 'MCP view: flat list');
     render();
     return true;
   }
@@ -39,7 +40,7 @@ export async function handleEcosystemTabKeypress(ctx, str, _key) {
     state.ecosystemHideUnconfigured = !state.ecosystemHideUnconfigured;
     resetTabSelection('ecosystem');
     state.inspectorScroll = 0;
-    state.statusMessage = state.ecosystemHideUnconfigured ? 'Configs: hiding unconfigured' : 'Configs: showing all';
+    setNavigationStatus(state, state.ecosystemHideUnconfigured ? 'Configs: hiding unconfigured' : 'Configs: showing all');
     render();
     return true;
   }
@@ -50,7 +51,7 @@ export async function handleEcosystemTabKeypress(ctx, str, _key) {
     state.ecosystemHarnessPivot = nextPivot;
     resetTabSelection('ecosystem');
     state.inspectorScroll = 0;
-    state.statusMessage = nextPivot === 'all' ? 'Harness filter: All tools' : `Harness filter: ${nextPivot}`;
+    setNavigationStatus(state, nextPivot === 'all' ? 'Harness filter: All tools' : `Harness filter: ${nextPivot}`);
     render();
     return true;
   }

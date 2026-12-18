@@ -8,6 +8,8 @@ import { STATUS_VOCAB, resolveStatusBadgeKey } from '../src/status-vocab.js';
 import { BREAKPOINTS, doctorColumns, installedColumns } from '../src/tui/layout.js';
 import { createInitialTuiState } from '../src/tui/state.js';
 import { buildFooter, buildMasterPanel } from '../src/tui/render-panels.js';
+import { ScreenController } from '../src/tui/screen-controller.js';
+import { handleViewKeypress } from '../src/tui/keypress/global.js';
 import { renderFrame } from '../src/tui/render.js';
 import { PR_VIEWPORTS, PR_VARIANTS } from '../scripts/ux-check.mjs';
 import { evaluateFrameInvariants } from '../scripts/lib/ux-invariants.mjs';
@@ -183,4 +185,71 @@ test('#1214 the footer shows the manual update source without paths, control cod
   assert.doesNotMatch(footer, /\n|private/);
   const warning = { level: 'warn', text: 'Scan interrupted' };
   assert.match(stripAnsi(buildFooter({ ...state, filtering: true, notice: warning }, 60)), /Scan interrupted/);
+});
+
+test('#1214 app bundles respect update overrides and exclude IDE extensions', () => {
+  const cli = { itemKind: 'cli', updateStatus: 'outdated', managedByApp: 'Editor extension' };
+  assert.equal(resolveStatusBadgeKey({ ...cli, packageManager: 'ide-extension' }), 'outdated-manual');
+  assert.equal(resolveStatusBadgeKey({ ...cli, packageManager: 'app-bundle', updateAction: { cmd: 'brew' } }), 'outdated');
+  assert.equal(resolveStatusBadgeKey({ ...cli, source: 'app bundle' }), 'app-managed');
+});
+
+test('#1214 the next selection clears sort and filter feedback but preserves progress', async () => {
+  const state = fixture(1, { discoverCatalog: [tool(1), tool(2)] });
+  const screen = new ScreenController({
+    state, stdout: {}, opts: { oscTitleEnabled: false, oscProgressEnabled: false }, cfg: {}, services: {},
+  });
+  const ctx = { state, core: { resetTabSelection: screen.resetTabSelection, render() {} }, actions: {} };
+  await handleViewKeypress(ctx, 's', {});
+  assert.match(stripAnsi(buildFooter(state, 120)), /Sort: /);
+  screen.setSelection(1, 1);
+  assert.match(stripAnsi(buildFooter(state, 120)), /Catalog tool [12]: available/);
+  await handleViewKeypress(ctx, 'g', {});
+  assert.match(state.statusMessage, /^Filter: /);
+  screen.setSelection(1, 0);
+  assert.equal(state.statusMessage, '');
+  await handleViewKeypress(ctx, 's', {});
+  state.statusMessage = 'Checking versions';
+  screen.setSelection(1, 1);
+  assert.match(stripAnsi(buildFooter(state, 120)), /Checking versions/);
+});
+
+test('#1214 compact Doctor footer preserves the PATH restart instruction', () => {
+  const item = { ...finding, kind: 'path-pending-restart', severity: 'info' };
+  const state = fixture(2, { doctorDiagnostics: { items: [item], summary: {} } });
+  const footer = stripAnsi(renderFrame(state, 60, 18)).split('\n').at(-1);
+  assert.match(footer, /restart/);
+  assert.doesNotMatch(footer, /manual fix/);
+});
+
+test('#1214 Discover subcategory counts apply the same cap as the list', () => {
+  const discoverCatalog = Array.from({ length: 14 }, (_, i) => ({
+    ...tool(i), discoverKind: 'skill', skillCategory: 'workflow', subCategory: 'workflow',
+  }));
+  const state = fixture(1, { discoverCatalog, discoverLimit: 5, discoverCategoryBreakdown: true,
+    tabFilter: { discover: 'skill' } });
+  const bar = stripAnsi(renderFrame(state, 120, 32)).split('\n')[4];
+  assert.match(bar, /All 5.*Workflow 5/);
+});
+
+test('#1214 Ecosystem scrolls to the active section and exposes clickable arrows', () => {
+  const ecosystem = {
+    skills: [{ name: 'skill' }], rules: [{ name: 'rule' }], hooks: [{ name: 'hook', broken: true }],
+    lsps: [{ name: 'lsp' }], configs: [{ name: 'config' }], statuslines: [{ key: 'line' }],
+    mcpServers: [{ name: 'server' }],
+  };
+  for (const cols of [60, 110, 127]) {
+    const state = fixture(3, { ecosystem, tabFilter: { ecosystem: 'rule' } });
+    const hits = {};
+    const line = stripAnsi(renderFrame(state, cols, 32, hits)).split('\n')[3];
+    const rule = hits.filterPills.find(p => p.filterId === 'rule');
+    assert.ok(rule, line);
+    assert.match(line.slice(rule.startCol - 1, rule.endCol), /Rules 1/);
+    const left = hits.filterPillArrows.find(a => a.dir === 'left');
+    assert.ok(left, line);
+    const scroll = { ecosystem: { anchorFilter: left.anchorFilter, offset: left.targetOffset } };
+    renderFrame({ ...state, tabFilterScroll: scroll }, cols, 32, hits);
+    assert.ok(hits.filterPillArrows.some(a => a.dir === 'right'));
+    assert.ok(hits.filterPills.every(p => p.endCol < hits.sortPill.startCol));
+  }
 });

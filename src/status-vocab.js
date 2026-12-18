@@ -38,7 +38,7 @@ export function resolveStatusBadgeKey(item) {
   const status = item?.updateStatus;
   if (item?.itemKind === 'skill' && ['override', 'unverified'].includes(item.duplicateStatus)) return item.duplicateStatus;
   if (item?.itemKind === 'app') return item.runtime?.running ? 'running' : 'installed';
-  if (item?.itemKind === 'cli' && (item.packageManager === 'app-bundle' || item.managedByApp ||
+  if (item?.itemKind === 'cli' && !item.updateAction?.cmd && (item.packageManager === 'app-bundle' ||
       /^(?:app bundle|desktop app)/.test(item.source || '')) && ['managed', 'outdated'].includes(status)) return 'app-managed';
   if (status === 'outdated' && !item.updateAction?.cmd) return 'outdated-manual';
   return status === 'managed' ? 'installed' : status;

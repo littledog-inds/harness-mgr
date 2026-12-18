@@ -1,5 +1,6 @@
 // Pure Ecosystem section rail and master table panel rendering.
 
+import { buildWindowedPillBar } from '../pill-bar.js';
 import path from 'node:path';
 import { MIN_WIDTH } from '../layout.js';
 import {
@@ -200,9 +201,7 @@ function buildToolbarLine(state, activeSection, innerW, colOffset, hitMap, sortP
     statusline: 'Status',
   };
   const maxPillsW = Math.max(8, innerW - sortPillW - 3);
-  const pillParts = [];
-  let pillCol = colOffset + 3;
-  if (hitMap) hitMap.filterPills = [];
+  const items = [];
   for (const sec of ECOSYSTEM_SECTIONS) {
     const cnt = filterBySection(baseRows, sec.id).length;
     if (!cnt && sec.id !== 'all' && sec.id !== activeSection) continue;
@@ -212,21 +211,23 @@ function buildToolbarLine(state, activeSection, innerW, colOffset, hitMap, sortP
       : sec.id === 'issues' && cnt > 0
         ? theme.chip(lbl, theme.warn)
         : theme.chip(lbl, theme.subtle);
-    const pw = visibleLength(rendered);
-    if (pillCol - (colOffset + 3) + pw > maxPillsW && pillParts.length > 0) break;
-    if (hitMap) {
-      hitMap.filterPills.push({
-        tabId: 'ecosystem',
-        filterId: sec.id,
-        row: 4,
-        startCol: pillCol,
-        endCol: pillCol + pw - 1,
-      });
-    }
-    pillParts.push(rendered);
-    pillCol += pw + 1;
+    items.push({ id: sec.id, rendered, width: visibleLength(rendered) });
   }
-  const leftPills = ' ' + pillParts.join(' ');
+  const scroll = state.tabFilterScroll?.ecosystem;
+  const bar = buildWindowedPillBar({
+    items, activeIndex: items.findIndex((item) => item.id === activeSection),
+    manualOffset: scroll?.anchorFilter === activeSection ? scroll.offset : null,
+    maxWidth: maxPillsW, startCol: colOffset + 3, isAscii: getIconMode() === 'ascii',
+  });
+  if (hitMap) {
+    hitMap.filterPills = bar.visibleItems.map(({ item, startCol, endCol }) => ({
+      tabId: 'ecosystem', filterId: item.id, row: 4, startCol, endCol,
+    }));
+    hitMap.filterPillArrows = bar.arrows.map((arrow) => ({
+      ...arrow, tabId: 'ecosystem', row: 4, anchorFilter: activeSection,
+    }));
+  }
+  const leftPills = ' ' + bar.text;
   const truncLeft = truncateVisible(leftPills, Math.max(4, innerW - sortPillW - 2));
   const toolGap = Math.max(1, innerW - visibleLength(truncLeft) - sortPillW - 1);
   return truncLeft + ' '.repeat(toolGap) + sortPillStr + ' ';
