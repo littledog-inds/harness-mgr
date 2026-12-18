@@ -452,7 +452,7 @@ test('#285: createMcpServer protocol handshake, read-only tool registry, error h
     method: 'initialize',
     params: { protocolVersion: '1999-01-01' },
   });
-  assert.equal(initFallback.result.protocolVersion, '2025-03-26', 'an unrecognized version gets the newest supported one');
+  assert.equal(initFallback.result.protocolVersion, '2025-11-25', 'an unrecognized version gets the newest supported one');
 
   // 2. notifications/initialized must return null (zero response)
   assert.equal(server.isInitialized(), false);
@@ -531,7 +531,7 @@ test('#285: createMcpServer protocol handshake, read-only tool registry, error h
     method: 'tools/call',
     params: { name: 'hm_status', arguments: { bogus: 123 } },
   });
-  assert.equal(badArgRes.error.code, JSON_RPC_ERRORS.INVALID_PARAMS);
+  assert.equal(badArgRes.result.isError, true);
 
   const badMethodRes = await server.handleMessage({ jsonrpc: '2.0', id: 8, method: 'resources/list' });
   assert.equal(badMethodRes.error.code, JSON_RPC_ERRORS.METHOD_NOT_FOUND);

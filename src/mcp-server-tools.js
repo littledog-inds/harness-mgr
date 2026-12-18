@@ -238,7 +238,7 @@ export const MCP_WRITE_TOOL_DEFINITIONS = Object.freeze([
     }),
     annotations: Object.freeze({
       readOnlyHint: false,
-      destructiveHint: false,
+      destructiveHint: true,
       idempotentHint: false,
       openWorldHint: false,
     }),
