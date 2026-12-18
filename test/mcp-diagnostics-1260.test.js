@@ -305,19 +305,28 @@ test('#1260: WSL normalization and explicit or project paths cannot probe a link
   const probes = [];
   const lstat = fs.lstatSync;
   const readlink = fs.readlinkSync;
-  const physical = path.join(fs.realpathSync(home), 'fixture-link');
+  // Windows resolves the project directory with realpathSync.native, which can
+  // change case or expand a short name before the relative command is joined.
+  const physical = path.join(fs.realpathSync.native(home), 'fixture-link');
+  const isLink = file => file === link || file === physical;
+  let linkReads = 0;
   t.mock.method(fs, 'lstatSync', (file, ...args) => {
-    if (file === physical || file === link) return { isSymbolicLink: () => true };
+    if (isLink(file)) return { isSymbolicLink: () => true };
     if (String(file).includes('example.invalid') || String(file).includes('wsl$')) probes.push(file);
     return lstat(file, ...args);
   });
-  t.mock.method(fs, 'readlinkSync', (file, ...args) =>
-    file === physical || file === link ? '//example.invalid/share' : readlink(file, ...args));
+  t.mock.method(fs, 'readlinkSync', (file, ...args) => {
+    if (!isLink(file)) return readlink(file, ...args);
+    linkReads++;
+    return '//example.invalid/share';
+  });
   t.mock.method(fs, 'statSync', file => { probes.push(file); throw new Error('Unexpected stat'); });
   const resolve = localResolver(remote, home, undefined, true);
   assert.equal(resolve('node', null), false);
   assert.equal(resolve(path.join(link, 'node'), null), null);
+  assert.equal(linkReads, 1);
   assert.equal(resolve('./fixture-link/node', home), null);
+  assert.equal(linkReads, 2);
   assert.deepEqual(probes, []);
 });
 
