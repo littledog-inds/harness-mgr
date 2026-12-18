@@ -67,7 +67,7 @@ test('Linux Node 26 reports the empty file before the summary on stderr', () => 
   }
 });
 
-test('#809 the retry guard recognizes the spec reporter output for a zero-byte coverage file', (t) => {
+function runEmptyCoverageFixture(t, reporterArgs) {
   const dir = fs.mkdtempSync(path.join(tmpdir(), 'hm-809-'));
   t.after(() => rmTemp(dir));
   const fixture = 'empty-coverage.cjs';
@@ -82,10 +82,25 @@ test('#809 the retry guard recognizes the spec reporter output for a zero-byte c
   `);
   const env = { ...withoutV8Coverage(), NODE_V8_COVERAGE: path.join(dir, 'coverage') };
   delete env.NODE_TEST_CONTEXT;
-  const res = spawnSync(process.execPath, ['--test', '--experimental-test-coverage', '--test-reporter=spec', fixture], {
+  return spawnSync(process.execPath, ['--test', '--experimental-test-coverage', ...reporterArgs, fixture], {
     cwd: dir, env, encoding: 'utf8', shell: false, windowsHide: true,
   });
+}
+
+test('#809 the retry guard recognizes the spec reporter output for a zero-byte coverage file', (t) => {
+  const res = runEmptyCoverageFixture(t, ['--test-reporter=spec']);
   assert.equal(isTransientV8CoverageJsonFlake(res, 'spec', WIN), true, res.error?.message || res.stdout + res.stderr);
+});
+
+test('Linux CI retries an empty file with LCOV on stdout and the passing spec summary on stderr', (t) => {
+  if (Number(process.versions.node.split('.')[0]) < 24) return t.skip('Node 24+ names the empty coverage file');
+  const res = runEmptyCoverageFixture(t, [
+    '--test-reporter=lcov', '--test-reporter-destination=stdout',
+    '--test-reporter=spec', '--test-reporter-destination=stderr',
+  ]);
+  const linux = { platform: 'linux' };
+  assert.equal(isTransientV8CoverageJsonFlake(res, 'lcov', linux), true, res.error?.message || res.stdout + res.stderr);
+  assert.equal(isTransientV8CoverageJsonFlake({ ...res, stderr: res.stderr.replace(/fail 0/, 'fail 1') }, 'lcov', linux), false);
 });
 
 test('#431 predicate: win32 + non-zero exit + exact warning + fail 0 is the transient flake', () => {
