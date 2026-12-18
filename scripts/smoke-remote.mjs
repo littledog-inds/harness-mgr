@@ -66,6 +66,10 @@ const SMOKE_GH_HOST = 'github.com';
 const VALID_SMOKE_MODES = new Set(['sandbox', 'live', 'url', 'wsl']);
 
 const SANDBOX_STRIP_ENV_KEYS = new Set([
+  'HM_DISABLE_HOST_DISCOVERY',
+  'HM_SANDBOX_ROOT',
+  'HM_SANDBOX_PROBES',
+  'HM_REPRO_OVERLAY',
   'HM_REMOTE_URL',
   'HM_REMOTE_TOKEN',
   'HM_THEME',
@@ -411,9 +415,9 @@ export function parseSmokeArgs(argv = process.argv.slice(2)) {
   };
 }
 
-export function buildSandboxEnv(fixture) {
+export function buildSandboxEnv(fixture, hostEnv = process.env) {
   const entries = [];
-  for (const [k, v] of Object.entries(process.env)) {
+  for (const [k, v] of Object.entries(hostEnv)) {
     if (v === undefined) continue;
     if (SANDBOX_STRIP_ENV_KEYS.has(k.toUpperCase()) || SANDBOX_STRIP_ENV_KEYS.has(k)) continue;
     entries.push([k, v]);
@@ -431,6 +435,9 @@ export function buildSandboxEnv(fixture) {
   }
 
   entries.push(
+    // HOME alone still lets parallel Doctor and Status checks probe host tools on PATH.
+    ['HM_DISABLE_HOST_DISCOVERY', '1'],
+    ['HM_SANDBOX_ROOT', fixture.rootDir],
     ['HOME', fixture.homeDir],
     ['USERPROFILE', fixture.homeDir],
     ['APPDATA', appData],
@@ -3148,8 +3155,10 @@ export async function runSmokeSuite(opts) {
 
     // 7. CLI Read-Only Matrix (sandbox, live, wsl; skipped in --url)
     if (mode !== 'url') {
-      const cliTimeoutMs = mode === 'sandbox' ? 30_000 : 60_000;
-      const cliConcurrency = mode === 'sandbox' ? 6 : 3;
+      // Use the live matrix limits on Windows, where concurrent process starts are costly under load.
+      const fastSandbox = mode === 'sandbox' && process.platform !== 'win32';
+      const cliTimeoutMs = fastSandbox ? DEFAULT_CMD_TIMEOUT_MS : 60_000;
+      const cliConcurrency = fastSandbox ? 6 : 3;
       const runCli = async (cliArgs) => {
         checkCancelled();
         if (mode === 'wsl') {
@@ -3208,7 +3217,9 @@ export async function runSmokeSuite(opts) {
 
       for (const { task, res } of cliOutputs) {
         const clean = recordCanaryCheck(task.label, `${res.stdout}\n${res.stderr}`);
-        if (task.kind === 'version') {
+        if (res.timedOut) {
+          recordCheck(cliChecks, task.label, false, `timed out after ${cliTimeoutMs}ms`);
+        } else if (task.kind === 'version') {
           recordCheck(
             cliChecks,
             task.label,

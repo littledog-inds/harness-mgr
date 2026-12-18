@@ -349,7 +349,7 @@ test('#710 tui: Discover Utils accordion rail, narrow sub-pills, Pairs with insp
       setColorEnabled(false);
       setIconMode(iconMode);
 
-      // Wide 120x34: left rail accordion expands all 14 utility sub-categories without overflow
+      // Wide 140x34: left rail accordion expands all 14 utility sub-categories without overflow
       const wideState = createInitialTuiState({
         tab: 1,
         config: { ...DEFAULT_CONFIG, viewMode: 'full', discoverCategoryBreakdown: true, discoverLimitPerCategory: 0 },
@@ -360,14 +360,16 @@ test('#710 tui: Discover Utils accordion rail, narrow sub-pills, Pairs with insp
         discoverSubCategory: 'orchestrators',
       });
       const wideHit = {};
-      const wideFrame = renderFrame(wideState, 120, 34, wideHit);
+      const wideFrame = renderFrame(wideState, 140, 34, wideHit);
       for (const line of wideFrame.split('\n')) {
-        assert.ok(visibleLength(line) <= 120, `120x34 overflow (${iconMode}): ${visibleLength(line)}`);
+        assert.ok(visibleLength(line) <= 140, `140x34 overflow (${iconMode}): ${visibleLength(line)}`);
       }
       const widePlain = stripAnsi(wideFrame);
       assert.ok(widePlain.includes('Pairs with'), 'Inspector must render Pairs with row for curated adjacent entry');
-      assert.ok(wideHit.subCategoryPills.some((p) => p.categoryId === 'orchestrators'));
-      assert.ok(wideHit.subCategoryPills.some((p) => p.categoryId === 'mux-shell'));
+      assert.deepEqual(
+        wideHit.subCategoryPills.map((p) => p.categoryId),
+        SUB_CATEGORIES_BY_KIND.utility.map((sc) => sc.slug)
+      );
 
       // Narrow 80x24: windowed Row 5 sub-pills with overflow arrows
       const narrowState = createInitialTuiState({
