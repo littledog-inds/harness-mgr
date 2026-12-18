@@ -38,14 +38,14 @@ export const DOCS_CHECK_SCRIPT_STEPS = Object.freeze([
  * @type {readonly string[]}
  */
 export const DOCS_CONTRACT_TEST_FILES = Object.freeze([
-  'test/docs-structure.test.js',
-  'test/docs-commands-validation.test.js',
-  'test/ci-docs-sync-467.test.js',
-  'test/mcp-docs-sync.test.js',
-  'test/docs-env-vars-835.test.js',
-  'test/docs-freshness-835.test.js',
-  'test/docs-tui-keybindings-835.test.js',
-  'test/docs-parity-1188.test.js',
+  'test/unit/docs-structure.test.js',
+  'test/unit/docs-commands-validation.test.js',
+  'test/unit/ci-docs-sync.test.js',
+  'test/ecosystem/mcp-docs-sync.test.js',
+  'test/unit/docs-env-vars.test.js',
+  'test/unit/docs-freshness.test.js',
+  'test/tui/docs-tui-keybindings.test.js',
+  'test/unit/docs-parity.test.js',
 ]);
 
 function formatHelp() {

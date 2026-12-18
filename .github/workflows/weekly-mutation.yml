@@ -68,4 +68,4 @@ jobs:
           node-version: '26'
 
       - name: Run adversarial security, scale/FD-leak, and a11y suites
-        run: node --test test/adversarial-security-656.test.js test/scale-fd-leak-656.test.js test/a11y-terminal-policy-matrix-656.test.js test/weekly-mutation-656.test.js
+        run: node --test test/security/adversarial-security.test.js test/integration/scale-fd-leak.test.js test/tui/a11y-terminal-policy-matrix.test.js test/unit/weekly-mutation.test.js
