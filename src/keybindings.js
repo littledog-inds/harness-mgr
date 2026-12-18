@@ -130,9 +130,9 @@ function validKey(key) {
 }
 
 // Key repeat spans terminal reads. Opening a modal must not also trigger a
-// write, submit, or approve action in it. Space retains its two safe defaults.
+// write, submit, or approve action in it. Space and x retain their original defaults.
 function reservedForModal(id, key) {
-  if (key === 'y' || key === 'Space') return true;
+  if (key === 'y' || key === 'Space' || key === 'x') return true;
   if (id === 'global.bugReport' || id === 'global.bugReportAlt') {
     return ['g', 'o', 'U', 'x', 'i', 'c', 'r'].includes(key);
   }

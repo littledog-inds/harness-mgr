@@ -121,8 +121,7 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
     const typing = !topModal ? state.filtering : topModal === 'palette' ||
       (topModal === 'bugReport' && state.bugReportModal.editingDescription) ||
       (topModal === 'settings' && (state.settingsModal.searchMode || state.settingsModal.mode === 'shortcut'));
-    const cancelling = topModal === 'modal' && state.modal.running && str === 'x';
-    if (!typing && !cancelling && spec && spec === previousKey && scope !== previousScope &&
+    if (!typing && spec && spec === previousKey && scope !== previousScope &&
         Object.values(state.config?.keybindings ?? {}).includes(spec)) return;
     previousKey = spec;
     previousScope = scope;
