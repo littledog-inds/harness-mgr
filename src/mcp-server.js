@@ -14,7 +14,7 @@ import { Worker } from 'node:worker_threads';
 import { getEffectiveCatalog } from './catalog.js';
 import { loadConfigReadOnly as loadConfigReadOnlyDefault } from './config.js';
 import { getItemFixTier } from './doctor-fixers.js';
-import { MCP_EXTRA_READ_TOOL_DEFINITIONS, MCP_WRITE_TOOL_DEFINITIONS, MCP_WRITE_TOOL_NAMES, createExtendedToolHandlers } from './mcp-server-tools.js';
+import { MCP_EXTRA_READ_TOOL_DEFINITIONS, MCP_WRITE_TOOL_DEFINITIONS, MCP_WRITE_TOOL_NAMES, createExtendedToolHandlers, throwIfCancelled } from './mcp-server-tools.js';
 import { MCP_SESSION_TOOL_DEFINITIONS, createSessionToolHandlers, resolveMcpSessionBinding, resolveSessionDoctorCwd } from './mcp-server-session.js';
 import { TROUBLESHOOT_CONTEXT_MAX_BYTES } from './troubleshoot-context.js';
 import { runProjectDoctorAudit } from './project-audit.js';
@@ -22,6 +22,7 @@ import { redactSensitiveOutput } from './redaction.js';
 import { contentResponse, resourceReader } from './mcp-content.js';
 import { LIVE, REFRESH, networkHandler } from './mcp-network.js';
 import { isValidNotification, trackDelivery, createProtocol, createRequestTracker, createStdioInput, isPlainObject, JSON_RPC_ERRORS, LEGACY_VERSIONS } from './mcp-server-protocol.js';
+import { InputRequired } from './mcp-confirmation.js';
 
 export { JSON_RPC_ERRORS };
 export const MCP_PROTOCOL_VERSION = LEGACY_VERSIONS[0];
@@ -1216,7 +1217,7 @@ export function runProjectAuditInWorker(auditOpts, signal) {
  * `version-cache.json` writes.
  *
  * @param {{ loadModule?: (key: keyof typeof MODULE_URLS) => Promise<any>, loadConfig?: () => Record<string, any>, getCwd?: () => string, runProjectDoctorAudit?: (opts: Record<string, any>) => Promise<any>, isWin?: boolean, resolveWslExe?: () => string | null, session?: any, allowWrite?: boolean, homeDir?: string, sessionToken?: string | null, now?: () => number }} [deps] Test seams & session options.
- * @returns {Record<string, (args: Record<string, any>, ctx: { signal?: AbortSignal | null, progress?: (value: number) => void }) => Promise<any>>}
+ * @returns {Record<string, (args: Record<string, any>, ctx: import('./mcp-server-protocol.js').ToolContext) => Promise<any>>}
  */
 export function createDefaultToolHandlers(deps = {}) {
   const loadSiblingModule = typeof deps.loadModule === 'function' ? deps.loadModule : loadSiblingModuleDefault;
@@ -1286,9 +1287,11 @@ export function createDefaultToolHandlers(deps = {}) {
    * @param {string} targetCwd A validated local directory.
    * @param {boolean} includeDesktop
    * @param {AbortSignal | null | undefined} signal
+   * @param {(step: number, message: string) => void} [progress]
    * @returns {Promise<any>} Raw `runDoctorDiagnostics` payload.
    */
-  const collectHostDiagnostics = async (targetCwd, includeDesktop, signal) => {
+  const collectHostDiagnostics = async (targetCwd, includeDesktop, signal, progress = undefined) => {
+    progress?.(0, 'Scanning host');
     const cfg = loadConfigReadOnly();
     const [scannerMod, desktopMod, ecosystemMod, doctorWorkerMod] = await Promise.all([
       loadSiblingModule('scanner'),
@@ -1304,12 +1307,8 @@ export function createDefaultToolHandlers(deps = {}) {
       ecosystemMod.scanEcosystemAsync({ cwd: targetCwd, registry, skipCacheWrite: true, signal }),
     ]);
 
-    const throwIfCancelled = () => {
-      if (signal?.aborted) {
-        throw signal.reason instanceof Error ? signal.reason : new Error('Cancelled by client');
-      }
-    };
-    throwIfCancelled();
+    throwIfCancelled(signal);
+    progress?.(1, 'Checking Doctor findings');
     // Worker-backed so a slow host audit never blocks the protocol event loop (cancellation,
     // ping, and other requests keep flowing); resolves `null` when aborted.
     const diagnostics = await doctorWorkerMod.runDoctorDiagnosticsAsync({
@@ -1321,11 +1320,12 @@ export function createDefaultToolHandlers(deps = {}) {
       cwd: targetCwd,
       signal,
     });
-    throwIfCancelled();
+    throwIfCancelled(signal);
     if (!diagnostics) {
       throw new Error('Host doctor diagnostics did not complete.');
     }
     if (includeDesktop && desktopInfo) diagnostics.detectDesktopApps = true;
+    progress?.(2, 'Host scan complete');
     return diagnostics;
   };
 
@@ -1375,7 +1375,7 @@ export function createDefaultToolHandlers(deps = {}) {
     resolveValidatedLocalCwd: resolveToolCwd,
     resolveReadOnlyBackupDir: async (backupMod) => findPendingLegacyBackupDir(backupMod.getBackupStoreDir()),
     runHostDiagnostics, projectHookRecord, stripMcpEndpointPaths,
-    isWin: deps.isWin, resolveWslExe: deps.resolveWslExe,
+    homeDir: deps.homeDir, isWin: deps.isWin, resolveWslExe: deps.resolveWslExe,
   });
   const sessionHandlers = deps.session?.active
     ? createSessionToolHandlers({
@@ -1457,16 +1457,11 @@ export function createDefaultToolHandlers(deps = {}) {
       };
     },
 
-    async hm_doctor(args, { signal }) {
+    async hm_doctor(args, { signal, progress }) {
       const targetCwd = await resolveToolCwd(args.cwd);
       if (args.project === true) {
         if (!targetCwd) throw new Error('Project audit requires an explicit local "cwd" inside a host-scoped troubleshooting session.');
-        const throwIfProjectCancelled = () => {
-          if (signal?.aborted) {
-            throw signal.reason instanceof Error ? signal.reason : new Error('Cancelled by client');
-          }
-        };
-        throwIfProjectCancelled();
+        throwIfCancelled(signal);
         const audit = await runProjectAudit({
           cwd: targetCwd,
           format: 'json',
@@ -1474,7 +1469,7 @@ export function createDefaultToolHandlers(deps = {}) {
           failOn: 'error',
           signal,
         });
-        throwIfProjectCancelled();
+        throwIfCancelled(signal);
         return doctorResult({
           mode: 'project',
           ok: audit.exitCode === 0,
@@ -1485,7 +1480,7 @@ export function createDefaultToolHandlers(deps = {}) {
         }, args);
       }
 
-      const host = await collectHostDiagnostics(targetCwd, args.includeDesktop === true, signal);
+      const host = await collectHostDiagnostics(targetCwd, args.includeDesktop === true, signal, progress);
       return doctorResult(projectDoctorDiagnostics(host), args);
     },
 
@@ -1977,7 +1972,7 @@ function buildMcpToolsMap(options, homeDir) {
     now: typeof effectiveNow === 'number' ? () => effectiveNow : effectiveNow,
   });
   const customHandlers = isPlainObject(options.toolHandlers) ? options.toolHandlers : {};
-  /** @type {Map<string, { def: { name: string, inputSchema: Record<string, any> }, handler: (args: Record<string, any>, ctx: { signal?: AbortSignal | null, progress?: (value: number) => void }) => Promise<any> }>} */
+  /** @type {Map<string, { def: { name: string, inputSchema: Record<string, any> }, handler: (args: Record<string, any>, ctx: import('./mcp-server-protocol.js').ToolContext) => Promise<any> }>} */
   const toolsByName = new Map();
   /** @type {ReadonlyArray<{ name: string, title: string, description: string, inputSchema: Record<string, any>, annotations: Record<string, boolean> }>} */
   const activeToolDefinitions = [
@@ -2002,7 +1997,7 @@ function buildMcpToolsMap(options, homeDir) {
  * Create a JSON-RPC 2.0 / MCP handler. Backup and fix tools need explicit write access.
  * A verified troubleshooting session also exposes local outbox tools.
  *
- * @param {{ appVersion?: string, allowWrite?: boolean, allowNetwork?: boolean, offline?: boolean, homeDir?: string, sessionDir?: string | null, cwd?: string | null, env?: Record<string, string | undefined>, session?: any, now?: number | (() => number), handlerDeps?: Record<string, any>, toolHandlers?: Partial<Record<string, (args: Record<string, any>, ctx: { signal?: AbortSignal | null, progress?: (value: number) => void }) => Promise<any>>>, debugLog?: (event: string, data?: Record<string, any>) => void, maxConcurrentToolCalls?: number, onRequestStart?: (id: string | number) => void }} [options]
+ * @param {{ appVersion?: string, allowWrite?: boolean, allowNetwork?: boolean, offline?: boolean, homeDir?: string, sessionDir?: string | null, cwd?: string | null, env?: Record<string, string | undefined>, session?: any, now?: number | (() => number), handlerDeps?: Record<string, any>, toolHandlers?: Partial<Record<string, (args: Record<string, any>, ctx: import('./mcp-server-protocol.js').ToolContext) => Promise<any>>>, debugLog?: (event: string, data?: Record<string, any>) => void, maxConcurrentToolCalls?: number, onRequestStart?: (id: string | number) => void }} [options]
  */
 export function createMcpServer(options = {}) {
   const appVersion =
@@ -2027,7 +2022,8 @@ export function createMcpServer(options = {}) {
   /** @type {Map<string | number, Set<{ cancelled: boolean }>>} */
   const pendingBatchById = new Map();
 
-  const protocol = createProtocol({ appVersion, homeDir, allowWrite, allowNetwork, session: toolsByName.has('hm_session_context') });
+  const clock = options.now ?? options.handlerDeps?.now;
+  const protocol = createProtocol({ appVersion, homeDir, allowWrite, allowNetwork, now: typeof clock === 'number' ? () => clock : clock, session: toolsByName.has('hm_session_context') });
   const { makeError } = protocol;
   const reserve = createRequestTracker();
 
@@ -2261,15 +2257,8 @@ export function createMcpServer(options = {}) {
       debugLog('mcp:tool:start', { tool: toolName });
       try {
         const requestSignal = reqController.signal;
-        const progressToken = params._meta?.progressToken;
-        const canNotify = toolName === LIVE.name && (Number.isSafeInteger(progressToken) ||
-          (typeof progressToken === 'string' && progressToken.length <= 256 && redactSensitiveOutput(progressToken, { homeDir }) === progressToken));
-        const progress = (value) => {
-          if (!canNotify || requestSignal.aborted) return;
-          callOpts.notify?.({ jsonrpc: '2.0', method: 'notifications/progress', params: { progressToken, progress: value, total: 2 } });
-        };
         const handler = reader ?? entry.handler;
-        const running = handler(rawArgs, { signal: requestSignal, progress });
+        const running = handler(rawArgs, request.context(rawArgs, requestSignal, callOpts.notify, toolName === LIVE.name));
         // After the handler started, so a cancellation delivered from this hook reaches its abort listeners.
         onRequestStart?.(id);
         const rawPayload = await running;
@@ -2277,6 +2266,7 @@ export function createMcpServer(options = {}) {
         if (requestSignal.aborted) {
           throw requestSignal.reason instanceof Error ? requestSignal.reason : new Error('Cancelled by client');
         }
+        if (rawPayload instanceof InputRequired) return request.result(rawPayload);
         const redactedPayload = redactPayloadDeep(rawPayload, {
           homeDir,
           ...(toolName === 'hm_session_context' ? { maxInputChars: TROUBLESHOOT_CONTEXT_MAX_BYTES } : {}),
@@ -2335,7 +2325,7 @@ export function createMcpServer(options = {}) {
  * Run the local stdio JSON-RPC 2.0 / MCP server on the provided streams.
  * Guarantees protocol JSON-RPC frames ONLY on `output`; diagnostics go to `stderr`.
  *
- * @param {{ input?: any, output?: any, stderr?: any, signal?: AbortSignal | null, framing?: 'auto' | 'newline' | 'content-length', maxMessageBytes?: number, appVersion?: string, allowWrite?: boolean, allowNetwork?: boolean, offline?: boolean, homeDir?: string, sessionDir?: string | null, cwd?: string | null, env?: Record<string, string | undefined>, toolHandlers?: Partial<Record<string, (args: Record<string, any>, ctx: { signal?: AbortSignal | null, progress?: (value: number) => void }) => Promise<any>>>, debugLog?: (event: string, data?: Record<string, any>) => void, guardConsole?: boolean, maxConcurrentToolCalls?: number, maxQueuedResponses?: number, shutdownWriteGraceMs?: number }} [options]
+ * @param {{ input?: any, output?: any, stderr?: any, signal?: AbortSignal | null, framing?: 'auto' | 'newline' | 'content-length', maxMessageBytes?: number, appVersion?: string, allowWrite?: boolean, allowNetwork?: boolean, offline?: boolean, homeDir?: string, sessionDir?: string | null, cwd?: string | null, env?: Record<string, string | undefined>, toolHandlers?: Partial<Record<string, (args: Record<string, any>, ctx: import('./mcp-server-protocol.js').ToolContext) => Promise<any>>>, debugLog?: (event: string, data?: Record<string, any>) => void, guardConsole?: boolean, maxConcurrentToolCalls?: number, maxQueuedResponses?: number, shutdownWriteGraceMs?: number }} [options]
  * @returns {Promise<{ forcedShutdown: boolean }>} `forcedShutdown`: the shutdown grace expired while a
  *   write to `output` was still blocked; the owner of a process-level stream must then exit explicitly.
  */
@@ -2583,7 +2573,9 @@ export function runStdioMcpServer(options = {}) {
       /** @type {Promise<any>} */
       let handled;
       try {
-        handled = server.handleMessage(msg, { signal: session.signal, notify: frame => enqueueWrite(frame, incomingFraming) });
+        handled = server.handleMessage(msg, { signal: session.signal, notify: (frame) => {
+          if (queuedWrites < maxQueuedResponses) enqueueWrite(frame, incomingFraming);
+        } });
       } catch (err) {
         handled = Promise.reject(err);
       }

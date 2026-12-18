@@ -172,7 +172,7 @@ export const FLAG_DESCRIPTIONS = {
   '--live': 'Run opt-in live MCP server handshakes, context-token estimates, and read-only Tier-1 auth health probes',
   '--allow-workspace-mcp': 'Allow --live doctor probes to execute repository/workspace-scoped MCP servers',
   '--allow-network': 'Enable live MCP and auth checks. Version refresh also needs --allow-write. Offline mode blocks both.',
-  '--allow-write': 'Expose the `hm mcp-server` write tools (hm_backup_create, hm_doctor_fix for Tier 1 fixes and skill drift, each backed up first)',
+  '--allow-write': 'Expose the `hm mcp-server` write tools (hm_backup_create, hm_doctor_fix for Tier 1 fixes, skill drift and confirmed Tier 2 config edits)',
   '--project': 'Run a fast, read-only, repo-only project audit without scanning home directories or WSL',
   '--ci': 'Run in non-interactive CI mode with deterministic output and stable exit codes (0=clean, 1=issues, 2=usage error)',
   '--cwd': 'Target repository/workspace directory (<dir>)',

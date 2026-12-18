@@ -1,5 +1,6 @@
 // Stdio wire contracts. Only initialize changes the legacy connection version.
 import { isPlainObject } from './json-equal.js';
+import { createConfirmations, InputRequired } from './mcp-confirmation.js';
 import { redactSensitiveOutput } from './redaction.js';
 
 export { isPlainObject };
@@ -71,8 +72,9 @@ function usesMetadata(message) {
   return message?.method === 'server/discover' || meta?.[VERSION_KEY] !== undefined || meta?.[CAPABILITIES_KEY] !== undefined;
 }
 
-/** @param {{ appVersion: string, homeDir: string, allowWrite: boolean, allowNetwork?: boolean, session: boolean }} options */
-export function createProtocol({ appVersion, homeDir, allowWrite, allowNetwork, session }) {
+/** @param {{ appVersion: string, homeDir: string, allowWrite: boolean, allowNetwork?: boolean, session: boolean, now?: () => number }} options */
+export function createProtocol({ appVersion, homeDir, allowWrite, allowNetwork, session, now }) {
+  const confirmations = allowWrite ? createConfirmations(now) : null;
   // Preserve the pre-handshake behavior of existing local clients.
   let legacyVersion = '2024-11-05';
   const serverInfo = { name: 'harness-mgr', version: appVersion };
@@ -115,7 +117,7 @@ export function createProtocol({ appVersion, homeDir, allowWrite, allowNetwork, 
       /** @param {Record<string, any>} payload */
       const result = (payload) => ({
         jsonrpc: '2.0', id,
-        result: modern ? { ...payload, resultType: 'complete', _meta: { [SERVER_INFO_KEY]: serverInfo } } : payload,
+        result: modern ? { ...payload, resultType: payload instanceof InputRequired ? 'input_required' : 'complete', _meta: { [SERVER_INFO_KEY]: serverInfo } } : payload,
       });
 
       /** @returns {Record<string, any> | null} */
@@ -155,6 +157,24 @@ export function createProtocol({ appVersion, homeDir, allowWrite, allowNetwork, 
         modern, result, handshake,
         cached: payload => result({ ...payload, ...(modern ? cache : {}) }),
         invalidParams: message => makeError(id, JSON_RPC_ERRORS.INVALID_PARAMS, message),
+        context(args, signal, notify, live) {
+          const meta = params._meta;
+          const elicitation = meta?.[CAPABILITIES_KEY]?.elicitation;
+          const form = modern && isPlainObject(elicitation) &&
+            (isPlainObject(elicitation.form) || Object.keys(elicitation).length === 0);
+          const confirmation = confirmations?.(params, args, form);
+          const progressToken = meta?.progressToken;
+          const canNotify = live
+            ? Number.isSafeInteger(progressToken) || (typeof progressToken === 'string' && progressToken.length <= 256 && redactSensitiveOutput(progressToken, { homeDir }) === progressToken)
+            : typeof progressToken === 'string' || Number.isFinite(progressToken);
+          const progress = (step, message) => {
+            if (!signal.aborted && canNotify) {
+              notify?.({ jsonrpc: '2.0', method: 'notifications/progress',
+                params: { progressToken, progress: step, total: 2, ...(live ? {} : { message }) } });
+            }
+          };
+          return { signal, confirmation, progress };
+        },
         /** @param {ReadonlyArray<{ name: string }>} definitions */
         list(definitions) {
           const tools = definitions.map((tool) => {
@@ -376,3 +396,5 @@ export function trackDelivery(output, frame, release) {
   output.prependListener('data', delivered);
   return done;
 }
+
+/** @typedef {{ signal?: AbortSignal | null, progress?: (step: number, message?: string) => void, confirmation?: ReturnType<ReturnType<typeof createConfirmations>> }} ToolContext */
