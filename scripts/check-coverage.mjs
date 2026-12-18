@@ -989,15 +989,14 @@ function printUsage() {
   );
 }
 
-// Node 24+ names empty files explicitly. Older Windows runs report a JSON parse error (#431, #809).
+// Node 24+ names empty files explicitly. Node 26 also names the file when a write
+// stops mid-string (#1270). Keep the older, pathless syntax error Windows-only (#431).
 const V8_EMPTY_FILE_RE =
   /Warning:\s*Could not report code coverage\.\s*Error \[ERR_OPERATION_FAILED\]: Operation failed: coverage file is empty:/;
-const V8_TRUNCATED_JSON_RE =
+const V8_PARTIAL_STRING_RE =
+  /^(?:ℹ )?Warning: Could not report code coverage\. Error \[ERR_OPERATION_FAILED\]: Operation failed: failed to parse coverage file [^\r\n]*[/\\]coverage-\d+-\d+-\d+\.json: Unterminated string in JSON at position \d+ \(line \d+ column \d+\)$/m;
+const V8_LEGACY_JSON_RE =
   /Warning:\s*Could not report code coverage\.\s*SyntaxError:\s*Unexpected end of JSON input/;
-
-// Node 26 can also report a partial write on Linux. Require the V8 filename and the truncation error.
-const TRUNCATED_V8_FILE_RE =
-  /Warning:\s*Could not report code coverage\.\s*Error \[ERR_OPERATION_FAILED\]: Operation failed: failed to parse coverage file [^\r\n]*[\\/]coverage-\d+-\d+-\d+\.json: Unterminated string in JSON at position \d+/;
 
 /**
  * Require a normal non-zero exit and a summary with at least one test, no failures and no cancellations.
@@ -1017,8 +1016,8 @@ export function isTransientV8CoverageJsonFlake(res, reporter, { platform = proce
   const stderr = typeof res.stderr === 'string' ? res.stderr : '';
   const output = stripAnsiCodes(`${stderr}\n${stdout}`);
   const emptyFile = (platform === 'win32' || platform === 'linux') && V8_EMPTY_FILE_RE.test(output);
-  const legacyWarning = platform === 'win32' && V8_TRUNCATED_JSON_RE.test(output);
-  if (!emptyFile && !legacyWarning && !TRUNCATED_V8_FILE_RE.test(output)) return false;
+  const legacyWarning = platform === 'win32' && V8_LEGACY_JSON_RE.test(output);
+  if (!emptyFile && !legacyWarning && !V8_PARTIAL_STRING_RE.test(output)) return false;
 
   const counts = parseTestSummaryCounts(reporter === 'lcov' ? stderr : stdout);
   if (!counts) return false;

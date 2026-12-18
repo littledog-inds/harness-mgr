@@ -101,40 +101,93 @@ test('#1248 Ubuntu Node 26 retries an empty coverage file only after a passing s
   assert.equal(retry(`${warning}\n${summary({ tests: 0 })}`), false);
 });
 
-function runEmptyCoverageFixture(t, reporterArgs) {
-  const dir = fs.mkdtempSync(path.join(tmpdir(), 'hm-809-'));
+const PARSE_WARNING = 'ℹ Warning: Could not report code coverage. Error [ERR_OPERATION_FAILED]: Operation failed: ' +
+  'failed to parse coverage file /tmp/node-coverage-fVIKSc/coverage-38944-1797573796688-0.json: ' +
+  'Unterminated string in JSON at position 65536 (line 1 column 65537)';
+
+test('#1270 Ubuntu Node 26 run 50236153264: retry truncated coverage only after a passing suite', () => {
+  const stderr = PARSE_WARNING + '\n' + summary({ tests: 5807, pass: 5761, skipped: 46 }) + '\n';
+  const res = lcovRes({ stderr });
+  const linux = { platform: 'linux' }; // Includes WSL.
+  assert.equal(isTransientV8CoverageJsonFlake(res, 'lcov', linux), true);
+  assert.equal(isTransientV8CoverageJsonFlake(res, 'lcov', { platform: 'darwin' }), true);
+  const windows = stderr.replace('/tmp/node-coverage-fVIKSc/', 'C:\\Temp Dir\\').replaceAll('\n', '\r\n');
+  assert.equal(isTransientV8CoverageJsonFlake({ ...res, stderr: windows }, 'lcov', WIN), true);
+  for (const overrides of [
+    { stderr: PARSE_WARNING }, { stdout: stderr, stderr: '' }, { status: 0 },
+    { signal: 'SIGTERM' }, { error: new Error('spawn') },
+  ]) {
+    assert.equal(isTransientV8CoverageJsonFlake({ ...res, ...overrides }, 'lcov', linux), false);
+  }
+  for (const counts of [{ fail: 1 }, { cancelled: 1 }, { tests: 0 }]) {
+    assert.equal(isTransientV8CoverageJsonFlake(lcovRes({}, counts, PARSE_WARNING), 'lcov', linux), false);
+  }
+});
+
+test('#1270 unrelated JSON errors and malformed coverage warnings do not trigger a retry', () => {
+  for (const warning of [
+    PARSE_WARNING.replace('Unterminated string', 'Unexpected token'),
+    PARSE_WARNING.replace('coverage-38944-1797573796688-0.json', 'config.json'),
+    PARSE_WARNING.replace('failed to parse coverage file', 'failed to read coverage file'),
+    PARSE_WARNING.replace(' (line 1 column 65537)', ''),
+    PARSE_WARNING + ' extra text',
+    PARSE_WARNING.replace('ERR_OPERATION_FAILED', 'ERR_INVALID_ARG_VALUE'),
+    PARSE_WARNING.replace('.json: ', '.json:\n'),
+    'SyntaxError: Unterminated string in JSON at position 65536 (line 1 column 65537)',
+  ]) {
+    for (const platform of ['linux', 'win32']) {
+      assert.equal(isTransientV8CoverageJsonFlake(lcovRes({}, {}, warning), 'lcov', { platform }), false, warning);
+    }
+  }
+});
+
+function runBrokenCoverage(t, contents, reporters) {
+  const dir = fs.mkdtempSync(path.join(tmpdir(), 'hm-coverage-'));
   t.after(() => rmTemp(dir));
-  const fixture = 'empty-coverage.cjs';
+  const fixture = 'broken-coverage.cjs';
   fs.writeFileSync(path.join(dir, fixture), `
     const { test } = require('node:test');
     const { join } = require('node:path');
     const { writeFileSync } = require('node:fs');
-    test('leave an empty coverage file', () => {
+    test('leave an incomplete coverage file', () => {
       const file = join(process.env.NODE_V8_COVERAGE, 'coverage-0-1000000000000-0.json');
-      writeFileSync(file, '', { flag: 'wx', mode: 0o600 });
+      writeFileSync(file, ${JSON.stringify(contents)}, { flag: 'wx', mode: 0o600 });
     });
-  `);
+  `, { flag: 'wx', mode: 0o600 });
   const env = { ...withoutV8Coverage(), NODE_V8_COVERAGE: path.join(dir, 'coverage') };
   delete env.NODE_TEST_CONTEXT;
-  return spawnSync(process.execPath, ['--test', '--experimental-test-coverage', ...reporterArgs, fixture], {
-    cwd: dir, env, encoding: 'utf8', shell: false, windowsHide: true,
+  return spawnSync(process.execPath, ['--test', '--experimental-test-coverage', ...reporters, fixture], {
+    cwd: dir, env, encoding: 'utf8', shell: false, windowsHide: true, timeout: 30_000,
   });
 }
 
 test('#809 the retry guard recognizes the spec reporter output for a zero-byte coverage file', (t) => {
-  const res = runEmptyCoverageFixture(t, ['--test-reporter=spec']);
+  const res = runBrokenCoverage(t, '', ['--test-reporter=spec']);
   assert.equal(isTransientV8CoverageJsonFlake(res, 'spec', WIN), true, res.error?.message || res.stdout + res.stderr);
 });
 
 test('Linux CI retries an empty file with LCOV on stdout and the passing spec summary on stderr', (t) => {
   if (Number(process.versions.node.split('.')[0]) < 24) return t.skip('Node 24+ names the empty coverage file');
-  const res = runEmptyCoverageFixture(t, [
+  const res = runBrokenCoverage(t, '', [
     '--test-reporter=lcov', '--test-reporter-destination=stdout',
     '--test-reporter=spec', '--test-reporter-destination=stderr',
   ]);
   const linux = { platform: 'linux' };
   assert.equal(isTransientV8CoverageJsonFlake(res, 'lcov', linux), true, res.error?.message || res.stdout + res.stderr);
   assert.equal(isTransientV8CoverageJsonFlake({ ...res, stderr: res.stderr.replace(/fail 0/, 'fail 1') }, 'lcov', linux), false);
+});
+
+test('#1270 Node 26 reports a partial string through the CI lcov/spec reporters', {
+  skip: Number(process.versions.node.split('.')[0]) < 26,
+}, (t) => {
+  const res = runBrokenCoverage(t, '{"result":[{"url":"file', [
+    '--test-reporter=lcov', '--test-reporter-destination=stdout',
+    '--test-reporter=spec', '--test-reporter-destination=stderr',
+  ]);
+  assert.ifError(res.error);
+  assert.equal(res.status, 1);
+  assert.match(res.stderr, /Unterminated string in JSON at position \d+/);
+  assert.equal(isTransientV8CoverageJsonFlake(res, 'lcov', { platform: 'linux' }), true);
 });
 
 test('#431 predicate: win32 + non-zero exit + exact warning + fail 0 is the transient flake', () => {
