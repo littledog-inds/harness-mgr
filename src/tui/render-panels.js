@@ -736,7 +736,7 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
         const statusAt = nameAt + nameW + verW + latW;
         const status = h.itemKind === 'app' ? (h.runtime?.running ? 'running' : 'installed')
           : h.itemKind === 'skill' && ['override', 'unverified'].includes(h.duplicateStatus) ? h.duplicateStatus : resolveStatusBadgeKey(h);
-        cell('status', statusAt, stW - 1, statusDescription(status));
+        cell('status', statusAt, stW - 1, statusDescription(status, h.itemKind));
         if (showSource) cell('source', statusAt + stW, srcW, h.source, true);
         if (h.itemKind === 'app') {
           const typeCol = padCol(theme.ok(`${icons.desktop} APP`), typeW);
@@ -1573,7 +1573,7 @@ export function buildFooter(state, width, visibleKeys = new Set(), detail = '') 
   }
   for (const part of parts) visibleKeys.add(part.key);
   const hintBar = join();
-  if (detail && !state.statusMessage && !unfiledErrors) {
+  if (detail && !state.busy && !state.loading && !unfiledErrors) {
     const hints = visibleLength(hintBar) + 3 + visibleLength(detail) <= safeW ? hintBar + '   ' : ' ';
     return truncateVisible(hints + theme.subtle(detail), safeW);
   }

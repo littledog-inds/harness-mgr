@@ -3,7 +3,7 @@
 import { buildWindowedPillBar } from '../pill-bar.js';
 import path from 'node:path';
 import { MIN_WIDTH } from '../layout.js';
-import { addEcosystemCells } from '../hover.js';
+import { addEcosystemCells, lspPathText } from '../hover.js';
 import {
   BOX,
   asciiVerbatim,
@@ -346,9 +346,7 @@ function buildSkillLspTableLayout(avail, activeSection) {
         (isSel ? c.bold(theme.text(nameStr)) : theme.text(nameStr)) +
         (verW === 0 && verTag ? ` ${theme.accent2(verTag)}` : '');
       const langStr = sanitizeText(l.language || 'LSP');
-      const pathText = l.configPath && l.path && l.path !== l.configPath
-        ? `${path.basename(l.configPath)} · ${l.path}`
-        : l.path || l.configPath || l.command || '—';
+      const pathText = lspPathText(l) || l.command || '—';
       return formatRow(
         nameStyled,
         verTag ? theme.accent2(verTag) : theme.muted('—'),

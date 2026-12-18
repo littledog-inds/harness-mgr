@@ -1,4 +1,6 @@
 // One-based inclusive terminal cells. Only display text and opaque item IDs cross into the hit map.
+import path from 'node:path';
+import { shellDriftText } from './shell-profiles.js';
 import { createHash } from 'node:crypto';
 import { sanitizeText, sliceVisible, visibleLength } from '../ansi.js';
 import { redactSensitiveOutput } from '../redaction.js';
@@ -20,7 +22,7 @@ function display(text) {
 /** @param {HoverTarget | null} target @param {Record<string, any>} state */
 export function describeHoverTarget(target, state) {
   if (!target) return '';
-  if (target.id === 'chip:updates' && state.inventoryStale) return 'Cached update status. Press r to refresh.';
+  if (target.id === 'chip:updates' && state.inventoryStale) return 'Cached update status. Press R to refresh all items.';
   return display(target.description);
 }
 
@@ -33,20 +35,20 @@ const chips = new Map(Object.entries({
 }));
 
 const statuses = new Map(Object.entries({
-  outdated: 'A newer version is available. Press Enter for update options.',
+  outdated: 'Update available. Select the row and press Enter.',
   'up-to-date': 'The installed version is current. No update needed.',
   ahead: 'The installed version is newer than the registry version.',
   'needs-repair': 'This install needs repair. Open Doctor to review it.',
   managed: 'The desktop app manages updates. Update the app.',
   'outdated-manual': 'A newer version is available. Update it outside hm.',
-  installed: 'Installed. Press Enter to review actions.',
+  installed: 'Installed. Select the row and press Enter for actions.',
   pinned: 'Updates skip this version. Review version pins in Preferences.',
   'shim-only': 'Only a launcher was found. Check the installation in Doctor.',
-  'not-installed': 'Available to install. Press Enter for options.',
+  'not-installed': 'Available to install. Select the row and press Enter.',
   partial: 'Some components are installed. Review details before installing.',
-  running: 'Running. Press Enter for actions.',
-  stopped: 'Stopped. Press w to scan this distribution.',
-  override: 'Local copies differ. Press v to compare them.',
+  running: 'Running. Select the row and press Enter for actions.',
+  stopped: 'Stopped. Select the distribution and press w to scan it.',
+  override: 'Local copies differ. Select the row and press v to compare.',
   unverified: 'Copies have not been compared. Review the files before changes.',
   disabled: 'Disabled. Review the configuration before enabling it.',
   missing: 'The executable is missing. Check its path in Doctor.',
@@ -54,11 +56,13 @@ const statuses = new Map(Object.entries({
   path: 'The executable is on PATH. No path change needed.',
   offpath: 'The executable is outside PATH. Review its location.',
   issue: 'An issue needs attention. Open the details to review it.',
-  ok: 'No issue detected. Press Enter for actions.',
+  ok: 'No issue detected. Select the row and press Enter.',
 }));
 
-export function statusDescription(key) {
-  return statuses.get(key) ?? 'Version status unknown. Press r to refresh.';
+export function statusDescription(key, kind = '') {
+  if (key === 'managed' && ['mcp', 'skill', 'lsp'].includes(kind)) return 'Manage this item in Ecosystem or Discover.';
+  if (key === 'not-in-path') return statuses.get('offpath');
+  return statuses.get(key) ?? 'Version status unknown. Press R to refresh all items.';
 }
 
 /** Use the actual widths chosen by the table, never string indices or a scroll position. */
@@ -135,15 +139,23 @@ export function tableCells(cell, columns, fields) {
   }
 }
 
+// The table can fall back to a command, but hover only reveals file paths.
+export function lspPathText(lsp) {
+  if (lsp?.configPath && lsp.path && lsp.configPath !== lsp.path) return `${path.basename(lsp.configPath)} · ${lsp.path}`;
+  return lsp?.path || lsp?.configPath || '';
+}
+
 export function addEcosystemCells(map, item, section, columns, row, start, end) {
   const cell = hoverCells(map, 'ecosystem', item, row, start, end);
   const name = ['name', item.name, true];
-  const status = ['status', statusDescription(item.isDisabled ? 'disabled' : item.hasIssue ? 'issue' : 'ok')];
+  const status = ['status', item.kind === 'shell'
+    ? 'Shell profile: ' + shellDriftText(item.shell?.drift?.status) + '. Review the backup details.'
+    : statusDescription(item.isDisabled ? 'disabled' : item.hasIssue ? 'issue' : 'ok')];
   // Never expose MCP commands, URLs, config values, statusline contents or environment variables.
   const fields = {
     mcp: [name, null, null, status],
     skill: [name, status, ['description', item.skill?.description, true]],
-    lsp: [name, null, null, ['path', item.lsp?.path || item.lsp?.configPath, true], status],
+    lsp: [name, null, null, ['path', lspPathText(item.lsp), true], status],
     rule: [['file', item.rule?.fileName || item.name, true]],
     config: [name, ['auth', 'Authentication file presence. Check the details for this harness.'], status],
     hook: [name, null, null, status],

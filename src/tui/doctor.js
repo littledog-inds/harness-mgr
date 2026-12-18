@@ -305,8 +305,8 @@ export function buildDoctorMasterPanel(state, width, height, hitMap = null, opts
       if (hitMap?.hoverTargets) {
         const cell = hoverCells(hitMap, 'doctor', it, baseRow + 4 + i, colOffset + 2 + prefixW, colOffset + width - 1);
         const tier = it.kind === 'path-pending-restart' ? 'info' : resolveItemFixTier(it);
-        const fix = tier === 'safe-auto' ? 'Automatic fix available. Press f to review it.'
-          : tier === 'confirm-with-diff' ? 'Press f to review the diff before you approve changes.'
+        const fix = tier === 'safe-auto' ? 'Automatic fix available. Select the row to review it.'
+          : tier === 'confirm-with-diff' ? 'Select the row to review the diff before approval.'
           : tier === 'info' ? 'Restart the terminal to apply PATH changes.'
           : 'Manual steps needed. Open the details for instructions.';
         tableCells(cell, formatRow.columns, [

@@ -127,7 +127,8 @@ test('cell bounds, stable IDs, clipped Unicode names and footer priority at 60x1
     assert.match(painted.lines[name.row - 1], /\x1b\[4m/);
     assert.ok(painted.footer.endsWith(state.harnesses[1].name));
     if (width >= 110) assert.match(painted.footer, /actions/);
-    assert.equal(draw({ ...state, statusMessage: 'Busy' }, width, name.id).footer.includes('Second'), false);
+    assert.ok(draw({ ...state, statusMessage: 'Sort: Name' }, width, name.id).footer.endsWith(state.harnesses[1].name));
+    assert.equal(draw({ ...state, busy: true, statusMessage: 'Busy' }, width, name.id).footer.includes('Second'), false);
     assert.match(draw({ ...state, notice: { level: 'error', text: 'Failed' } }, width, name.id).footer, /Failed/);
     state.harnesses.reverse();
     assert.equal(draw(state, width).map.hoverTargets.find(t => t.id.endsWith(':name')).id, name.id);
@@ -356,4 +357,40 @@ test('Discover cell bounds follow compact rows and the category rail across layo
       assert.equal(describeHoverTarget(title, state), name);
     }
   }
+});
+
+test('descriptions distinguish pointer focus from the selected action row and full refresh from restore', () => {
+  const state = mainState({ renderWin: true, tabFilter: { installed: 'wsl' }, inventoryStale: true,
+    wslInfo: { available: true, distros: ['One', 'Two'].map(name => ({ name, state: 'Stopped', version: 2 })) } });
+  const { map } = draw(state);
+  const stopped = map.hoverTargets.filter(t => t.id.endsWith(':status'));
+  assert.equal(stopped.length, 2);
+  assert.match(draw(state, 110, stopped[1].id).footer, /Select the distribution and press w/);
+  assert.match(draw(state, 110, 'chip:updates').footer, /Press R to refresh all/);
+  assert.equal(state.selected[0], 0);
+});
+
+test('managed MCP servers, skills and language servers point to Ecosystem or Discover', () => {
+  const state = mainState({ harnesses: [] });
+  Object.assign(state.ecosystem, {
+    mcpServers: [{ name: 'Server' }], skills: [{ name: 'Skill' }], lsps: [{ name: 'LSP', inPath: true }],
+  });
+  const managed = draw(state).map.hoverTargets.filter(t => t.id.endsWith(':status'));
+  assert.equal(managed.length, 3);
+  for (const target of managed) assert.match(describeHoverTarget(target, state), /Ecosystem or Discover/);
+});
+
+test('Ecosystem reports deleted shell profiles and the full clipped LSP config and path cell', () => {
+  const state = mainState({ tab: 3, tabFilter: { ecosystem: 'shell' },
+    shellProfiles: [{ id: 'test', name: 'profile', exists: false, drift: { status: 'missing' } }] });
+  const backup = draw(state, 80).map.hoverTargets.find(t => t.id.endsWith(':status'));
+  assert.match(draw(state, 80, backup.id).footer, /deleted since backup/);
+  state.tabFilter.ecosystem = 'lsp';
+  state.ecosystem.lsps = [
+    { name: 'Server', configPath: '/etc/configuration-for-the-language-server.json', path: '/bin/foo', inPath: true },
+    { name: 'Other', command: 'private-command-with-arguments', inPath: true },
+  ];
+  const paths = draw(state, 80).map.hoverTargets.filter(t => t.id.endsWith(':path'));
+  assert.equal(paths.length, 1);
+  assert.equal(paths[0].description, 'configuration-for-the-language-server.json · /bin/foo');
 });
