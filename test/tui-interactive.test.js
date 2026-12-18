@@ -38,7 +38,7 @@ after(() => {
 });
 
 const [
-  { runTui },
+  { runTui, TAB_FILTERS },
   { DEFAULT_CONFIG },
   { getTheme, stripAnsi },
   { groupMcpServers },
@@ -919,7 +919,10 @@ test('runTui: SGR mouse clicks & wheel scrolling, resize clamping (<60x18 lock),
   // Part A: SGR mouse clicks, wheel, and resize clamping
   {
     const tty = createMockTty({ cols: 120, rows: 34 });
-    const { services } = createMockServices(fixtures);
+    // Keep the Linux CI catalog even when the host already has the CLIs installed.
+    const { services } = createMockServices(fixtures, {
+      services: { discoverOptions: { platform: 'linux', hostProbes: false } },
+    });
     let ctl;
     try {
       ctl = await runTui({
@@ -952,11 +955,15 @@ test('runTui: SGR mouse clicks & wheel scrolling, resize clamping (<60x18 lock),
       assert.equal(ctl.state.tab, 1, 'Clicking Discover tab must switch active tab');
 
       // Click Skills filter pill on Discover, then click a Skill Category Sub-Filter pill
-      // At 120 columns the horizontal filter bar can window Skills off the right edge.
+      // At 120 columns Skills can be more than one page away.
       const findSkills = () => ctl.getLastHitMap().filterPills.find((p) => p.filterId === 'skill');
-      if (!findSkills()) {
+      let offset = 0;
+      while (!findSkills()) {
         const next = ctl.getLastHitMap().filterPillArrows.find((a) => a.dir === 'right');
         assert.ok(next, 'Offscreen Skills needs a clickable scroll arrow');
+        assert.ok(next.targetOffset > offset && next.targetOffset < TAB_FILTERS.discover.length,
+          'Discover scroll arrow must advance within the filter list');
+        offset = next.targetOffset;
         await sendSgrMouse(tty.stdin, 0, next.startCol, next.row);
       }
       const skillPill = findSkills();

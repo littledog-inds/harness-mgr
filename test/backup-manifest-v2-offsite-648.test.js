@@ -3874,22 +3874,33 @@ test('#648 Codex Round-1 regressions: Git clean filter bypass, >10k dir manifest
   assert.equal(abSnap.ok, true);
 
   const acMid = new AbortController();
-  let rebasedWrites = 0;
-  const watchTargetDir = path.join(sbAbortTarget.homeDir, '.claude');
-  const stopWatcher = fs.watch(watchTargetDir, () => {
-    rebasedWrites += 1;
-    if (rebasedWrites >= 1) acMid.abort();
+  // fs.watch can batch notifications until after the entire restore on macOS.
+  // Abort on the next event-loop turn after the first real target replacement.
+  const targetDir = path.join(sbAbortTarget.homeDir, '.claude');
+  const realRename = fs.renameSync;
+  const published = [];
+  const renameMock = t.mock.method(fs, 'renameSync', (from, to) => {
+    realRename(from, to);
+    if (path.dirname(to) === targetDir) {
+      published.push(to);
+      if (published.length === 1) setImmediate(() => acMid.abort());
+    }
   });
-  t.after(() => stopWatcher.close());
-  const midRes = await restoreRebasedSnapshotAsync(abSnap.snapshot.id, {
-    ...sbAbort.opts,
-    homeDir: sbAbortTarget.homeDir,
-    configDir: sbAbortTarget.configDir,
-    signal: acMid.signal,
-  });
-  stopWatcher.close();
+  let midRes;
+  try {
+    midRes = await restoreRebasedSnapshotAsync(abSnap.snapshot.id, {
+      ...sbAbort.opts,
+      homeDir: sbAbortTarget.homeDir,
+      configDir: sbAbortTarget.configDir,
+      signal: acMid.signal,
+    });
+  } finally {
+    renameMock.mock.restore();
+  }
   assert.equal(midRes.ok, false);
   assert.equal(midRes.code, 'EABORTED');
+  assert.equal(published.length, 1);
+  assert.deepEqual(midRes.restored.map((entry) => entry.path), published);
   assert.ok(midRes.preRestoreSnapshotId, 'Aborted mid-restore preserves preRestoreSnapshotId');
 
   // CLI wrapper reports partial progress + preRestoreSnapshotId when aborted.
