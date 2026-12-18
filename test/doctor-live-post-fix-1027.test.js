@@ -4515,7 +4515,7 @@ test('#1027 R14: fail-closed MCP exe resolution, cmd.exe runner allowlist, harne
     putFile(permHook, '#!/bin/sh\r\necho a\r\n');
     fs.chmodSync(permHook, 0o755);
     const permSnap = createBackupSnapshot({ trigger: 'auto:doctor-fix', backupDir: storeDir, homeDir: home, targets: [permHook], fileTargets: [permHook] });
-    assert.equal(permSnap.ok, true);
+    assert.equal(permSnap.ok, true, permSnap.error);
     const fixedBody = '#!/bin/sh\necho a\n';
     putFile(permHook, fixedBody);
     fs.chmodSync(permHook, 0o755);

@@ -267,7 +267,7 @@ test('#382 locked Windows backups do not stop later deletions or remove the roll
   });
   const res = await applyDoctorFix(tier1[0], { platform: 'win32' });
   assert.equal(res.status, 'failed');
-  assert.equal(res.removedCount, 1);
+  assert.equal(res.removedCount, 1, res.error);
   assert.equal(res.freedBytes, 4);
   for (const locked of artifacts.slice(0, 2)) {
     const code = ['EPERM', 'EBUSY'][artifacts.indexOf(locked)];

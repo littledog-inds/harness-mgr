@@ -113,14 +113,18 @@ function createSandbox(prefix = 'hm-backup-199-') {
 }
 
 function runHmCli(args, sb, extraEnv = {}) {
-  return spawnSync(process.execPath, [HM_BIN, ...args], {
+  const result = spawnSync(process.execPath, [HM_BIN, ...args], {
     cwd: sb.root,
     env: { ...sb.env, ...extraEnv },
     encoding: 'utf8',
     shell: false,
     windowsHide: true,
-    timeout: 20_000,
+    // Match the Windows CLI matrix budget for slow disk operations on loaded runners.
+    timeout: IS_WIN ? 45_000 : 20_000,
   });
+  assert.ifError(result.error);
+  assert.equal(result.signal, null, `hm ${args[0]} ${args[1] ?? ''} stopped by ${result.signal}`);
+  return result;
 }
 
 function writeFileEnsure(filePath, content, opts = undefined) {

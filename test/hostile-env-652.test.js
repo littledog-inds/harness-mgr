@@ -18,7 +18,7 @@ import {
   longPathSegments,
   WINDOWS_MAX_PATH,
 } from '../scripts/lib/hostile-env.mjs';
-import { parseArgs as parseHostileArgs, SUITES } from '../scripts/hostile-env-run.mjs';
+import { buildSuiteArgs, parseArgs as parseHostileArgs, SUITES } from '../scripts/hostile-env-run.mjs';
 import { CHECKS, METACHAR_ARGS, parseArgs as parsePrepublishArgs } from '../scripts/prepublish-e2e.mjs';
 import { rmTemp } from './helpers/rm-temp.js';
 
@@ -108,6 +108,25 @@ test('#652: hostile-env-run parses suites and rejects unknown input', () => {
   assert.ok(SUITES.unit.timeoutMs >= 30 * 60 * 1000 && SUITES.unit.timeoutMs <= 40 * 60 * 1000);
 });
 
+test('#1194: hostile unit shards preserve concurrency and run the CLI matrix and MCP once', () => {
+  for (let i = 1; i <= 4; i++) {
+    const shard = `${i}/4`;
+    const opts = parseHostileArgs(['--long-path', `--unit-shard=${shard}`]);
+    assert.equal(opts.longPath, true);
+    assert.deepEqual(opts.suites, i === 1 ? ['unit', 'matrix', 'mcp'] : ['unit']);
+    const args = buildSuiteArgs('unit', 'win32', { HM_TEST_CONCURRENCY: '4' }, opts.unitShard);
+    assert.deepEqual(args, [...buildSuiteArgs('unit', 'win32', { HM_TEST_CONCURRENCY: '4' }), `--test-shard=${shard}`]);
+    for (const name of ['matrix', 'mcp']) {
+      assert.deepEqual(buildSuiteArgs(name, 'win32', {}, opts.unitShard), buildSuiteArgs(name, 'win32', {}));
+    }
+  }
+  assert.match(parseHostileArgs(['--unit-shard=2/4', '--suite=mcp']).error, /requires the unit suite/);
+  assert.match(parseHostileArgs(['--unit-shard=1/4', '--unit-shard=2/4']).error, /Invalid unit shard/);
+  for (const invalid of ['', '0/4', '5/4', '1/0', '1/4x']) {
+    assert.match(parseHostileArgs([`--unit-shard=${invalid}`]).error, /Invalid unit shard/);
+  }
+});
+
 test('#652: prepublish-e2e covers every channel and rejects unknown checks', () => {
   assert.deepEqual([...CHECKS], ['npm-pack', 'homebrew', 'install-sh', 'install-ps1', 'hm-exe']);
   assert.deepEqual(parsePrepublishArgs(['--check', 'hm-exe', '--check=npm-pack']).checks, ['hm-exe', 'npm-pack']);
@@ -147,7 +166,8 @@ test('#748, #1087: CI and nightly QA use the same hostile suite, scoping long-pa
   assert.match(hostile, /\n  workflow_call:\n    inputs:\n      include_long_path:\n[\s\S]*?type: boolean\n        default: true\n/);
   assert.match(hostile, /runs-on: \$\{\{ matrix\.os \}\}/);
   assert.ok(hostile.includes('HOSTILE_ARGS: ${{ matrix.args }}'));
-  assert.ok(hostile.includes('npm run test:hostile -- "${HOSTILE_ARGS}"'));
+  assert.ok(hostile.includes('UNIT_SHARD: ${{ matrix.shard }}'));
+  assert.ok(hostile.includes('npm run test:hostile -- "${HOSTILE_ARGS}" "--unit-shard=${UNIT_SHARD}"'));
   assert.match(hostile, /npm run test:hostile\n/);
   const matrix = hostile.match(
     /include: >-\s+\$\{\{ fromJSON\(github\.event_name == 'merge_group'\s+&& '([^']+)'\s+\|\| \(inputs\.include_long_path\s+&& '([^']+)'\s+\|\| '([^']+)'\)\) \}\}/
@@ -156,9 +176,11 @@ test('#748, #1087: CI and nightly QA use the same hostile suite, scoping long-pa
   const ubuntu = { name: 'ubuntu', os: 'ubuntu-latest', args: '' };
   const macos = { name: 'macos', os: 'macos-latest', args: '' };
   const windows = { name: 'windows', os: 'windows-latest', args: '' };
-  const windowsLongPath = { name: 'windows long path', os: 'windows-latest', args: '--long-path' };
+  const windowsLongPath = [1, 2, 3, 4].map((i) => ({
+    name: `windows long path ${i}/4`, os: 'windows-latest', args: '--long-path', shard: `${i}/4`,
+  }));
   assert.deepEqual(JSON.parse(matrix[1]), [ubuntu]);
-  assert.deepEqual(JSON.parse(matrix[2]), [ubuntu, macos, windows, windowsLongPath]);
+  assert.deepEqual(JSON.parse(matrix[2]), [ubuntu, macos, windows, ...windowsLongPath]);
   assert.deepEqual(JSON.parse(matrix[3]), [ubuntu, macos, windows]);
 });
 
