@@ -1,4 +1,5 @@
 import { getEntryDiscoverTier } from '../discover-feeds.js';
+import { MIN_WIDTH } from './layout.js';
 
 function styleWhyBadge(badge, theme) {
   if (badge.startsWith('[essential')) return theme.accent(badge);
@@ -13,13 +14,14 @@ function styleWhyBadge(badge, theme) {
  * Prioritizes concrete `whyBadge` (`[essential]`, `[pairs: ...]`, `[repo: ...]`, `[gap: ...]`)
  * when viewing the `essential` or `for-you` lenses.
  * @param {any} h
- * @param {{ nameW: number, activeFilter: string, theme: any, sanitizeText: (s: string) => string, visibleLength: (s: string) => number }} opts
+ * @param {{ nameW: number, activeFilter: string, showNew: boolean, theme: any, sanitizeText: (s: string) => string, visibleLength: (s: string) => number }} opts
  */
-export function formatDiscoverRowBadges(h, { nameW, activeFilter, theme, sanitizeText, visibleLength }) {
+export function formatDiscoverRowBadges(h, { nameW, activeFilter, showNew, theme, sanitizeText, visibleLength }) {
   const safeVel = !h.archived && h.isTrending ? sanitizeText(h.velocityLabel || '').trim() : '';
   let badgeStyled = '';
   let badgeLen = 0;
-  const maxBadgeBudget = Math.max(0, nameW - 1 - 8);
+  const reservedName = Math.min(MIN_WIDTH.name, visibleLength(sanitizeText(h.name || '')));
+  const maxBadgeBudget = Math.max(0, nameW - 1 - reservedName);
 
   if (h.archived === true) {
     const archTxt = ' ARCHIVED';
@@ -32,7 +34,7 @@ export function formatDiscoverRowBadges(h, { nameW, activeFilter, theme, sanitiz
 
   const isFeedLens = activeFilter === 'essential' || activeFilter === 'for-you';
   if (isFeedLens && typeof h.whyBadge === 'string' && h.whyBadge.trim()) {
-    const feedBudget = Math.max(0, nameW - 1 - 6);
+    const feedBudget = maxBadgeBudget;
     const rawWhy = sanitizeText(h.whyBadge).trim();
     const whyTxt = ` ${rawWhy}`;
     const whyW = visibleLength(whyTxt);
@@ -60,7 +62,7 @@ export function formatDiscoverRowBadges(h, { nameW, activeFilter, theme, sanitiz
     badgeStyled += theme.info(coreTxt);
     badgeLen += visibleLength(coreTxt);
   }
-  const newTxt = h.isNew ? ' NEW' : '';
+  const newTxt = showNew && h.isNew ? ' NEW' : '';
   const newW = newTxt ? visibleLength(newTxt) : 0;
   let hotTxt = '';
   if (h.isTrending) {
@@ -68,7 +70,7 @@ export function formatDiscoverRowBadges(h, { nameW, activeFilter, theme, sanitiz
     const shortHot = safeVel ? ` ${safeVel}` : ' HOT';
     const fullW = visibleLength(fullHot);
     const shortW = visibleLength(shortHot);
-    if (badgeLen + newW + fullW <= Math.max(0, nameW - 1 - 10)) hotTxt = fullHot;
+    if (badgeLen + newW + fullW <= maxBadgeBudget) hotTxt = fullHot;
     else if (badgeLen + newW + shortW <= maxBadgeBudget) hotTxt = shortHot;
     else if (badgeLen + newW + 4 <= maxBadgeBudget) hotTxt = ' HOT';
   }

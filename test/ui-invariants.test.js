@@ -780,7 +780,7 @@ test('ui-invariants (#73/#75): modal bounds at 60x18..120x28, Action Menu scroll
     discoverLimit: 0, // unlimited -> 105 items in All / New & Hot / New / CLIs
     discoverCatalog: bigCatalog,
   });
-  const railOut = stripAnsi(renderFrame(railState, 120, 28, {}));
+  const railOut = stripAnsi(renderFrame(railState, 140, 28, {}));
   const railNewHotLine = railOut
     .split('\n')
     .map((line) => line.slice(0, 20))

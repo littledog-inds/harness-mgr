@@ -2,7 +2,7 @@
 // Fast PR TUI UX regression check (#755).
 // Verifies:
 // 1. 100% TUI modal/opener/renderer coverage against UX_SURFACES
-// 2. Deterministic headless capture across UX_SURFACES at 60x18 + 110x32 (color + NO_COLOR/ascii)
+// 2. Deterministic headless capture across UX_SURFACES at 60x18 + 110x32 + 140x40 (color + NO_COLOR/ascii)
 // 3. Deterministic UX invariants (footer budget, primary Enter menu <= 4, 0 [10]+ digits,
 //    0 duplicate chrome, 0 dead ends, 0 clipping/torn boxes, 0 redaction/NO_COLOR leaks)
 // 4. Live focus & scroll restoration round-trip checks (Enter -> More -> Esc -> Esc, Help -> Esc)
@@ -24,7 +24,7 @@ import { runGallery, sandboxEnv } from './ux-gallery.mjs';
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CHILD_ENTRY = fileURLToPath(new URL('./lib/ux-gallery-child.mjs', import.meta.url));
 export const DEFAULT_BASELINE_PATH = path.join(REPO_ROOT, 'scripts', 'lib', 'ux-budget-baseline.json');
-export const PR_VIEWPORTS = Object.freeze(['60x18', '110x32']);
+export const PR_VIEWPORTS = Object.freeze(['60x18', '110x32', '140x40']);
 export const PR_VARIANTS = Object.freeze([
   Object.freeze({ id: 'copper-slate.unicode', theme: 'copper-slate', icons: 'unicode', noColor: false }),
   Object.freeze({ id: 'no-color.ascii', theme: 'copper-slate', icons: 'ascii', noColor: true }),

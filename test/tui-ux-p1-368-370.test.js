@@ -23,7 +23,8 @@ test('#368 Doctor keeps the fix badge separate from a full title and the info co
     const panel = checkPanel(buildDoctorMasterPanel({ doctorDiagnostics: { items } }, width, 10), width, 10);
     const header = panel[3];
     for (const row of panel.slice(5, 7)) {
-      assert.match(row, width >= 60 ? /… +\[manual\] +manual/u : /… +manual/u);
+      assert.equal(header.includes('INFO / SIZE'), width >= 70);
+      assert.match(row, width >= 70 ? /… +\[manual\] +manual/u : width >= 59 ? /… +\[manual\] *│$/u : /…│$/u);
       if (width >= 60) assert.equal(visibleLength(row.split('[manual]')[0]), header.indexOf('FIX'));
     }
   }
@@ -43,7 +44,7 @@ test('#368 Ecosystem separates headers, exact-width names, and truncated source 
     for (const row of panel.slice(4, 6)) {
       assert.equal(sliceVisible(row, source - 1, source + 5), ' Codex');
       assert.equal(sliceVisible(row, status - 1, status), ' ');
-      assert.match(sliceVisible(row, status, width), /ready/u);
+      assert.match(sliceVisible(row, status, width), width >= 60 ? /configured/u : /conf/u);
     }
   }
 });

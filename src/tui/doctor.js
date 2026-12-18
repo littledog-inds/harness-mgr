@@ -1,3 +1,4 @@
+import { doctorColumns } from './layout.js';
 // Pure TUI renderers for [3] Doctor master & inspector panes (zero filesystem/network I/O)
 
 import {
@@ -211,6 +212,7 @@ export function buildDoctorMasterPanel(state, width, height, hitMap = null, opts
 
   for (const f of DOCTOR_FILTERS) {
     const cnt = filterDoctorItemsByCategory(rawAll, f.id).length;
+    if (!cnt && f.id !== 'all' && f.id !== activeFilter) continue;
     const labelText = `${f.label} ${cnt}`;
     const rendered = f.id === activeFilter ? theme.tabActive(` ${labelText} `) : theme.chip(labelText, theme.subtle);
     const pw = visibleLength(rendered);
@@ -241,18 +243,20 @@ export function buildDoctorMasterPanel(state, width, height, hitMap = null, opts
     };
   }
 
-  const errChip = summary.errors > 0 ? theme.err(c.bold(`${icons.error} ${summary.errors} err`)) : theme.ok(`${icons.check} 0 err`);
-  const warnChip = summary.warnings > 0 ? theme.warn(`${icons.warn} ${summary.warnings} warn`) : theme.muted('0 warn');
-  const toolPart =
-    summary.toolchainsTotal > 0
-      ? `  ${(summary.toolchainsReady === summary.toolchainsTotal ? theme.ok : theme.subtle)(`(${summary.toolchainsReady}/${summary.toolchainsTotal} tools)`)}`
-      : '';
-  const rightActions = innerW >= 62 ? `${theme.keyCap('B')} ${theme.muted('doctors')} ${theme.keyCap('E')} ${theme.muted('export')} ${theme.keyCap('c')} ${theme.muted('report')}` : '';
-  // #595: the Node.js runtime shows even when it is healthy (no finding).
+  const issues = [];
+  if (summary.errors) issues.push(theme.err(c.bold(`${icons.error} ${summary.errors} err`)));
+  if (summary.warnings) issues.push(theme.warn(`${icons.warn} ${summary.warnings} warn`));
+  if (summary.toolchainsReady < summary.toolchainsTotal) {
+    issues.push(theme.warn(`(${summary.toolchainsReady}/${summary.toolchainsTotal} tools)`));
+  }
   const rt = state?.doctorDiagnostics?.nodeRuntime;
-  const nodeTone = rt?.eol?.isEol || rt?.eol?.approaching ? theme.warn : rt?.status === 'outdated' ? theme.info : theme.subtle;
-  const nodePart = rt?.version ? `  ${nodeTone(`node v${sanitizeText(rt.version)} · ${sanitizeText(rt.manager?.label || 'unknown')}`)}` : '';
-  const sumLeft = ` ${errChip}  ${warnChip}${formatDoctorBatchSummaryBadge(state)}${toolPart}${nodePart}`;
+  if (rt?.version && (rt.eol?.isEol || rt.eol?.approaching || rt.status === 'outdated')) {
+    const manager = rt.manager?.label;
+    const suffix = manager && manager !== 'unknown' ? ` · ${sanitizeText(manager)}` : '';
+    issues.push(theme.warn(`node v${sanitizeText(rt.version)}${suffix}`));
+  }
+  const rightActions = innerW >= 62 ? `${theme.keyCap('B')} ${theme.muted('doctors')} ${theme.keyCap('E')} ${theme.muted('export')} ${theme.keyCap('c')} ${theme.muted('report')}` : '';
+  const sumLeft = ` ${issues.join('  ')}${formatDoctorBatchSummaryBadge(state)}`;
   if (rightActions && visibleLength(sumLeft) + visibleLength(rightActions) + 2 <= innerW) {
     const gap = Math.max(1, innerW - visibleLength(sumLeft) - visibleLength(rightActions) - 1);
     content.push(sumLeft + ' '.repeat(gap) + rightActions + ' ');
@@ -260,15 +264,10 @@ export function buildDoctorMasterPanel(state, width, height, hitMap = null, opts
     content.push(truncateVisible(sumLeft, innerW));
   }
 
-  const sevW = 10;
-  const showTierCol = innerW >= 58;
-  const tierW = showTierCol ? 9 : 0;
-  const subW = innerW >= 54 ? 13 : 10;
   const batchSelCount = countDoctorBatchSelected(state);
   const prefixW = batchSelCount > 0 ? (getIconMode() === 'ascii' ? 6 : 4) : 2;
-  const titleW = Math.max(12, innerW - 1 - prefixW - sevW - tierW - subW);
-
-  const formatRow = createTableRowFormatter(innerW - prefixW, [sevW, titleW, tierW, subW]);
+  const columns = doctorColumns(innerW, prefixW);
+  const formatRow = createTableRowFormatter(innerW - prefixW, columns);
   content.push(' '.repeat(prefixW) + theme.muted(formatRow('TYPE', 'ISSUE / CHECK', 'FIX', 'INFO / SIZE')));
   content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
 
@@ -302,7 +301,7 @@ export function buildDoctorMasterPanel(state, width, height, hitMap = null, opts
       const cleanTitle = sanitizeText(it.title || it.kind || '');
       const cleanSub = sanitizeText(it.subtitle || '');
       const titleStyled = isSel ? c.bold(theme.text(cleanTitle)) : theme.text(cleanTitle);
-      const line = prefix + formatRow(badge, titleStyled, showTierCol ? doctorFixTierBadge(it) : '', theme.muted(cleanSub));
+      const line = prefix + formatRow(badge, titleStyled, doctorFixTierBadge(it), theme.muted(cleanSub));
       content.push(isSel ? paintSelectedRow(line, innerW) : truncateVisible(line, innerW));
     }
   }

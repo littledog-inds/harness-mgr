@@ -952,8 +952,14 @@ test('runTui: SGR mouse clicks & wheel scrolling, resize clamping (<60x18 lock),
       assert.equal(ctl.state.tab, 1, 'Clicking Discover tab must switch active tab');
 
       // Click Skills filter pill on Discover, then click a Skill Category Sub-Filter pill
-      const hmDisc = ctl.getLastHitMap();
-      const skillPill = (hmDisc.filterPills || []).find((p) => p.filterId === 'skill');
+      // At 120 columns the horizontal filter bar can window Skills off the right edge.
+      const findSkills = () => ctl.getLastHitMap().filterPills.find((p) => p.filterId === 'skill');
+      if (!findSkills()) {
+        const next = ctl.getLastHitMap().filterPillArrows.find((a) => a.dir === 'right');
+        assert.ok(next, 'Offscreen Skills needs a clickable scroll arrow');
+        await sendSgrMouse(tty.stdin, 0, next.startCol, next.row);
+      }
+      const skillPill = findSkills();
       assert.ok(skillPill, 'Discover tab must register clickable Skills filter pill');
       await sendSgrMouse(tty.stdin, 0, skillPill.startCol, skillPill.row);
       assert.equal(ctl.state.tabFilter.discover, 'skill');

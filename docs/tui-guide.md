@@ -26,14 +26,20 @@ Run `hm` with no arguments to open the interactive terminal UI. Startup renders 
 
 The footer shows at most five hints on every tab: `Enter actions`, one verb for the selected row (such as `u update`, `U update all (N)`, `i install`, `f fix`, or the active batch verb), `/ filter`, `: commands`, and `q quit`. Every other key still works. `?` Help and the `:` Command Palette list them, and each palette entry shows its key.
 
+The idle footer explains the selected row. An error or notice takes priority. On narrow screens, the footer can omit the filter and command hints. Both keys still work.
+
+A `manual update` badge (`by hand` on narrow screens) means a newer version exists and `hm` has no update command. An `app-managed` CLI updates with its desktop app. The `installed` badge shows that an item is present. The `current` badge means its version matches the latest known version.
+
 Press `V` anytime to switch to Full View, which adds `Doctor`, `Ecosystem`, clickable top-bar telemetry chips (self-update, installed count, available updates, Doctor count, WSL status, AI RAM usage, theme name), and a right-hand split Inspector pane. To keep Simple View but see the telemetry chips, turn on a `Header:` chip in Preferences (`P`). Pass `--simple` or `--full` for a single session, or persist your default with `hm config view <simple|full>`.
+
+In Full View, `Discover` and `Ecosystem` show the category list, item list and Inspector side by side from 128 columns. At 110 columns, the filters move above the item list. `Discover` hides `NEW` badges when more than a quarter of the results are new.
 
 On a narrow terminal (down to 60x18) the tab strip drops icons, then counts, then shortens labels to `Inst`, `Disc`, `Doc`, and `Eco`. If the tabs still do not fit, the strip scrolls so the active tab stays on screen. At every size, a toast sits on the bottom border row and covers no content.
 
 ## Tabs
 
 1. `Installed` (`1`): Detected AI coding CLIs, companion desktop apps, and (on Windows) a `WSL` filter pill that reads stopped distros without waking `vmmemWSL`. Supports batch selection (`b` / `*` / `B`), in-app updates, deduplication, and native doctor runs.
-2. `Discover` (`2`): 3-pane browser for the offline-first 117-entry catalog across CLIs, Apps, Utilities, MCP servers, Skill packs, and LSPs, organized with sub-category accordions (`c`/`C`), filtered to your active platform/WSL environment with `NEW`, `Trending`, and `Works with` labels.
+2. `Discover` (`2`): Browser for the offline-first 117-entry catalog across CLIs, Apps, Utilities, MCP servers, Skill packs, and LSPs, organized with sub-category accordions (`c`/`C`), filtered to your active platform/WSL environment with `NEW`, `Trending`, and `Works with` labels.
 3. `Doctor` (`3`): Diagnostics across configs, MCP quoting, instruction files, `.gitignore` leaks, shadowed `hm` installs, auth overrides, duplicate installs, architecture mismatches, cache bloat, and plaintext secrets, tagged by fixability tier (`[auto]`, `[diff]`, `[manual]`) with one-key repairs (`f`/`F`) and redacted report copy (`c`). A `[manual]` finding has no automatic fix: `v` opens a redacted preview of the file with numbered remediation steps. Pressing `a` (Ask Agent) on any finding launches the chosen coding agent inside an isolated temporary scratch workspace (`AGENTS.md`/`CLAUDE.md`, full redacted `context.md`/`context.json` including sibling findings, and a two-way `hm_troubleshoot` MCP bridge or `hm troubleshoot-report` CLI fallback). Returned bug drafts and verified field-fix reports open in `hm`'s redacted Preview modal (`Bug Report Preview` or `Field Fix / Rule Improvement`) so you always review before anything is shared.
 4. `Ecosystem` (`4`): Inspects MCP servers (including grouped sync matrix `G`), installed agent skills (version drift and diff viewer `v`), hooks/plugins, statuslines (Claude Code, Codex, Gemini CLI, OpenCode, Hermes), LSPs, configs/auth, global/workspace rules, and Shell Profiles (`~/.zshrc`, `~/.bashrc`, PowerShell profiles, and similar startup files, shown as `PROFILE`, `SHELL`, `PATH / AI ENV`, and `BACKUP` columns; AI variable values are never shown).
 

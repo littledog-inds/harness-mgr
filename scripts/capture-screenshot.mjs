@@ -262,7 +262,8 @@ export function renderScreenshotFrames(opts = {}) {
   try {
     setColorEnabled(true);
     setTruecolorOverride(true);
-    setIconMode('nerd');
+    // Keep the same frame on capture hosts without a patched icon font.
+    setIconMode('unicode');
 
     const frames = [];
 
@@ -297,7 +298,7 @@ export function renderScreenshotFrames(opts = {}) {
       heightPx: 565,
     });
 
-    // 3. Discover 3-Pane App-Store Screenshot (Full View, sorted by Trending with NEW/HOT badges)
+    // 3. Discover 3-Pane App-Store Screenshot (Full View, sorted by Trending)
     setTheme('copper-slate');
     const state3 = {
       ...buildSampleState({ viewMode: 'full', themeId: 'copper-slate', appVersion: version }),
@@ -308,14 +309,14 @@ export function renderScreenshotFrames(opts = {}) {
       tabFilter: { installed: 'all', discover: 'all', doctor: 'all', ecosystem: 'all' },
       tabSort: { installed: 'default', discover: 'trending', doctor: 'severity', ecosystem: 'type' },
     };
-    const ansi3 = renderFrame(state3, 120, 28, {});
+    const ansi3 = renderFrame(state3, 140, 28, {});
     frames.push({
       file: 'screenshot-discover.png',
       ansi: ansi3,
       ansiSha256: sha256Hex(ansi3),
       title: 'Windows Terminal — hm (Discover · 3-Pane App Store)',
       bgHex: '#12151d',
-      widthPx: 1080,
+      widthPx: 1240,
       heightPx: 565,
     });
 

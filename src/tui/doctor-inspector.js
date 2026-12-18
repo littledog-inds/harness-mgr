@@ -611,9 +611,12 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
 
   if (actionRows.length === 0) actionRows.push(`${theme.keyCap('a')} ${theme.accent2('ask agent')}`);
 
-  const askHint = actionRows.some((r) => r.includes('ask agent')) ? '' : `${theme.keyCap('a')} ${theme.accent2('ask agent')}  `;
+  const ask = `${theme.keyCap('a')} ${theme.accent2('ask agent')}`;
+  const inFooter = opts.footerKeys?.has('a');
+  const extraRows = inFooter ? actionRows.map((r) => r.replace(ask, '').trimEnd()).filter(Boolean) : actionRows;
+  const askHint = inFooter || extraRows.some((r) => r.includes('ask agent')) ? '' : ask + '  ';
   const globalRow = `${askHint}${theme.keyCap('B')} ${theme.subtle('batch doctors')}  ${theme.keyCap('c')} ${theme.subtle('copy report')}`;
-  const footerLineCount = isPopup ? 2 : 2 + actionRows.length;
+  const footerLineCount = isPopup ? 2 : 2 + extraRows.length;
   const bodyCap = Math.max(1, innerH - footerLineCount);
   const maxScroll = Math.max(0, content.length - bodyCap);
   const scrollOff = Math.max(0, Math.min(Math.floor(Number(state?.inspectorScroll) || 0), maxScroll));
@@ -621,7 +624,7 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
   if (isPopup) while (visibleBody.length < bodyCap) visibleBody.push('');
   const footerLines = isPopup
     ? [sep, buildDetailPopupFooter(innerW, { scrollable: maxScroll > 0 })]
-    : [sep, ...actionRows.map((r) => ' ' + truncateVisible(r, innerW - 1)), ' ' + truncateVisible(globalRow, innerW - 1)];
+    : [sep, ...extraRows.map((r) => ' ' + truncateVisible(r, innerW - 1)), ' ' + truncateVisible(globalRow, innerW - 1)];
   const rightTitle = maxScroll > 0 ? theme.muted(`${scrollOff + 1}-${Math.min(content.length, scrollOff + bodyCap)}/${content.length}${isPopup ? '' : ' [ ]'}`) : '';
   if (hitMap) hitMap.inspectorMaxScroll = maxScroll;
   const finalContent = [...visibleBody, ...footerLines].slice(0, innerH);

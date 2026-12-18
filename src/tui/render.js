@@ -1,3 +1,4 @@
+import { BREAKPOINTS, MIN_WIDTH } from './layout.js';
 import { addActionMenuHitRegions } from './action-menu-modal.js';
 import { renderErrorInboxView } from './error-inbox.js';
 import { redactBackdropRow } from '../redaction.js';
@@ -48,6 +49,7 @@ import {
   getSpinnerFrame,
   asciiFold,
   buildAsciiFrame,
+  padRight,
   truncateVisible,
   visibleLength,
   stripAnsi,
@@ -541,7 +543,7 @@ export function buildTabStrip(visibleTabs, counts, activeIdx, maxW, opts = {}) {
     const ic = withIcon && icons[t.iconKey] ? `${icons[t.iconKey]} ` : '';
     const tempMark = t.temp ? (isAscii ? '*' : '·') : '';
     const name = short ? SHORT_TAB_LABELS[t.id] || String(t.label).slice(0, 4) : t.label;
-    const count = withCount ? ` ${counts?.[i] ?? 0}` : '';
+    const count = withCount && i !== activeIdx ? ` ${counts?.[i] ?? 0}` : '';
     if (i === activeIdx) return theme.tabActive(` ${t.num} ${ic}${name}${tempMark}${count} `);
     return ` ${theme.muted(t.num)} ${ic ? theme.accent2(ic) : ''}${theme.subtle(name)}${tempMark ? theme.accent(tempMark) : ''}${count ? theme.muted(count) : ''} `;
   };
@@ -617,7 +619,7 @@ export function resolveInspectorPopup(renderState, effectiveUi, W, bodyH) {
   if (effectiveUi?.inspectorMode === 'popup') return true;
   const explicit = renderState?.config?.ui?.inspectorMode;
   if (explicit === 'split' || explicit === 'popup') return false;
-  return W < 104 && bodyH < 19;
+  return W < BREAKPOINTS.split && bodyH < 19;
 }
 
 /** Stacked Inspector height; 7 rows is the least that still fits its title, a detail row, and the action hints. */
@@ -625,7 +627,7 @@ function stackedInspectorHeight(bodyH) {
   return Math.min(10, Math.max(7, Math.floor(bodyH * 0.36)));
 }
 
-function buildMainBodyLines(renderState, safeTab, W, bodyH, effectiveUi, isAscii, hitMap) {
+function buildMainBodyLines(renderState, safeTab, W, bodyH, effectiveUi, isAscii, hitMap, footerKeys = new Set()) {
   const bodyLines = [];
   const activeTabId = getTabId(safeTab, renderState);
   const activeSlot = getCanonicalTabIndex(activeTabId);
@@ -636,8 +638,9 @@ function buildMainBodyLines(renderState, safeTab, W, bodyH, effectiveUi, isAscii
       : '…'
     : getSpinnerFrame(renderState.spinIdx);
 
-  if (activeTabId === 'discover' && W >= 100) {
-    const railW = 19;
+  const showRail = W >= (isPopupInspector ? BREAKPOINTS.split : BREAKPOINTS.threePane);
+  if (activeTabId === 'discover' && showRail) {
+    const railW = 21;
     if (isPopupInspector) {
       const listW = W - railW - 1;
       const railBox = buildDiscoverCategoryRail(renderState, railW, bodyH, hitMap);
@@ -648,7 +651,7 @@ function buildMainBodyLines(renderState, safeTab, W, bodyH, effectiveUi, isAscii
       });
       bodyLines.push(...joinHorizontal(railBox, listBox, 1));
     } else {
-      const rightW = Math.min(40, Math.max(28, Math.floor(W * 0.32)));
+      const rightW = Math.min(40, Math.max(MIN_WIDTH.inspector, Math.floor(W * 0.32)));
       const midW = W - railW - rightW - 2;
       const railBox = buildDiscoverCategoryRail(renderState, railW, bodyH, hitMap);
       const midBox = buildMasterPanel(renderState, midW, bodyH, hitMap, {
@@ -657,14 +660,14 @@ function buildMainBodyLines(renderState, safeTab, W, bodyH, effectiveUi, isAscii
         skipSubCategoryBar: true,
       });
       const inspMeta = { maxScroll: 0 };
-      const rightBox = buildInspectorPanel(renderState, rightW, bodyH, { meta: inspMeta });
+      const rightBox = buildInspectorPanel(renderState, rightW, bodyH, { meta: inspMeta, footerKeys });
       if (hitMap) {
         hitMap.inspectorBounds = { startCol: railW + midW + 3, endCol: W, startRow: 3, endRow: 2 + bodyH };
         hitMap.inspectorMaxScroll = Math.max(0, Math.floor(Number(inspMeta.maxScroll) || 0));
       }
       bodyLines.push(...joinHorizontal(joinHorizontal(railBox, midBox, 1), rightBox, 1));
     }
-  } else if (activeTabId === 'ecosystem' && W >= 108) {
+  } else if (activeTabId === 'ecosystem' && showRail) {
     const railW = 21;
     const ecoItems = getEcosystemItems(renderState);
     const ecoSelIdx = Math.max(0, Math.min(renderState.selected?.[activeSlot] || 0, Math.max(0, ecoItems.length - 1)));
@@ -681,7 +684,7 @@ function buildMainBodyLines(renderState, safeTab, W, bodyH, effectiveUi, isAscii
       });
       bodyLines.push(...joinHorizontal(railBox, listBox, 1));
     } else {
-      const rightW = Math.min(42, Math.max(32, Math.floor(W * 0.33)));
+      const rightW = Math.min(42, Math.max(MIN_WIDTH.inspector, Math.floor(W * 0.33)));
       const midW = W - railW - rightW - 2;
       const railBox = buildEcosystemSectionRail(renderState, railW, bodyH, hitMap);
       const midBox = buildEcosystemMasterPanel(renderState, midW, bodyH, hitMap, {
@@ -691,7 +694,7 @@ function buildMainBodyLines(renderState, safeTab, W, bodyH, effectiveUi, isAscii
         selectedIndex: ecoSelIdx,
         spinGlyph: panelSpinGlyph,
       });
-      const rightBox = buildEcosystemInspectorPanel(renderState, ecoSelected, rightW, bodyH, hitMap);
+      const rightBox = buildEcosystemInspectorPanel(renderState, ecoSelected, rightW, bodyH, hitMap, { footerKeys });
       if (hitMap) {
         hitMap.inspectorBounds = { startCol: railW + midW + 3, endCol: W, startRow: 3, endRow: 2 + bodyH };
       }
@@ -709,8 +712,8 @@ function buildMainBodyLines(renderState, safeTab, W, bodyH, effectiveUi, isAscii
         spinGlyph: panelSpinGlyph,
       });
       bodyLines.push(...box);
-    } else if (W >= 104) {
-      const rightW = Math.min(48, Math.max(36, Math.floor(W * 0.37)));
+    } else if (W >= BREAKPOINTS.split) {
+      const rightW = Math.min(48, Math.max(MIN_WIDTH.inspector, Math.floor(W * 0.37)));
       const leftW = W - rightW - 1;
       const leftBox = buildEcosystemMasterPanel(renderState, leftW, bodyH, hitMap, {
         skipFilterPills: false,
@@ -718,7 +721,7 @@ function buildMainBodyLines(renderState, safeTab, W, bodyH, effectiveUi, isAscii
         selectedIndex: ecoSelIdx,
         spinGlyph: panelSpinGlyph,
       });
-      const rightBox = buildEcosystemInspectorPanel(renderState, ecoSelected, rightW, bodyH, hitMap);
+      const rightBox = buildEcosystemInspectorPanel(renderState, ecoSelected, rightW, bodyH, hitMap, { footerKeys });
       if (hitMap) {
         hitMap.inspectorBounds = { startCol: leftW + 2, endCol: W, startRow: 3, endRow: 2 + bodyH };
       }
@@ -733,7 +736,7 @@ function buildMainBodyLines(renderState, safeTab, W, bodyH, effectiveUi, isAscii
         spinGlyph: panelSpinGlyph,
       });
       bodyLines.push(...masterLines);
-      bodyLines.push(...buildEcosystemInspectorPanel(renderState, ecoSelected, W, inspH, hitMap));
+      bodyLines.push(...buildEcosystemInspectorPanel(renderState, ecoSelected, W, inspH, hitMap, { footerKeys }));
       if (hitMap) {
         hitMap.inspectorBounds = { startCol: 1, endCol: W, startRow: 3 + masterH, endRow: 2 + bodyH };
       }
@@ -745,11 +748,11 @@ function buildMainBodyLines(renderState, safeTab, W, bodyH, effectiveUi, isAscii
     const docRenderState = { ...renderState, selected: docSelIdx };
     if (isPopupInspector) {
       bodyLines.push(...buildDoctorMasterPanel(docRenderState, W, bodyH, hitMap, { spinGlyph: panelSpinGlyph }));
-    } else if (W >= 104) {
-      const rightW = Math.min(48, Math.max(36, Math.floor(W * 0.37)));
+    } else if (W >= BREAKPOINTS.split) {
+      const rightW = Math.min(48, Math.max(MIN_WIDTH.inspector, Math.floor(W * 0.37)));
       const leftW = W - rightW - 1;
       const leftBox = buildDoctorMasterPanel(docRenderState, leftW, bodyH, hitMap, { spinGlyph: panelSpinGlyph });
-      const rightBox = buildDoctorInspectorPanel(renderState, docSelected, rightW, bodyH, hitMap);
+      const rightBox = buildDoctorInspectorPanel(renderState, docSelected, rightW, bodyH, hitMap, { footerKeys });
       if (hitMap) {
         hitMap.inspectorBounds = { startCol: leftW + 2, endCol: W, startRow: 3, endRow: 2 + bodyH };
       }
@@ -758,19 +761,19 @@ function buildMainBodyLines(renderState, safeTab, W, bodyH, effectiveUi, isAscii
       const inspH = stackedInspectorHeight(bodyH);
       const masterH = Math.max(6, bodyH - inspH);
       bodyLines.push(...buildDoctorMasterPanel(docRenderState, W, masterH, hitMap, { spinGlyph: panelSpinGlyph }));
-      bodyLines.push(...buildDoctorInspectorPanel(renderState, docSelected, W, inspH, hitMap));
+      bodyLines.push(...buildDoctorInspectorPanel(renderState, docSelected, W, inspH, hitMap, { footerKeys }));
       if (hitMap) {
         hitMap.inspectorBounds = { startCol: 1, endCol: W, startRow: 3 + masterH, endRow: 2 + bodyH };
       }
     }
   } else if (isPopupInspector) {
     bodyLines.push(...buildMasterPanel(renderState, W, bodyH, hitMap));
-  } else if (W >= 104) {
-    const rightW = Math.min(48, Math.max(36, Math.floor(W * 0.37)));
+  } else if (W >= BREAKPOINTS.split) {
+    const rightW = Math.min(48, Math.max(MIN_WIDTH.inspector, Math.floor(W * 0.37)));
     const leftW = W - rightW - 1;
     const leftBox = buildMasterPanel(renderState, leftW, bodyH, hitMap);
     const inspMeta = { maxScroll: 0 };
-    const rightBox = buildInspectorPanel(renderState, rightW, bodyH, { meta: inspMeta });
+    const rightBox = buildInspectorPanel(renderState, rightW, bodyH, { meta: inspMeta, footerKeys });
     if (hitMap) {
       hitMap.inspectorBounds = { startCol: leftW + 2, endCol: W, startRow: 3, endRow: 2 + bodyH };
       hitMap.inspectorMaxScroll = Math.max(0, Math.floor(Number(inspMeta.maxScroll) || 0));
@@ -781,7 +784,7 @@ function buildMainBodyLines(renderState, safeTab, W, bodyH, effectiveUi, isAscii
     const masterH = Math.max(6, bodyH - inspH);
     const inspMeta = { maxScroll: 0 };
     bodyLines.push(...buildMasterPanel(renderState, W, masterH, hitMap));
-    bodyLines.push(...buildInspectorPanel(renderState, W, inspH, { meta: inspMeta }));
+    bodyLines.push(...buildInspectorPanel(renderState, W, inspH, { meta: inspMeta, footerKeys }));
     if (hitMap) {
       hitMap.inspectorBounds = { startCol: 1, endCol: W, startRow: 3 + masterH, endRow: 2 + bodyH };
       hitMap.inspectorMaxScroll = Math.max(0, Math.floor(Number(inspMeta.maxScroll) || 0));
@@ -802,7 +805,7 @@ export function renderFrame(state, cols, rows, hitMap = null) {
 function buildFrame(state, cols, rows, hitMap) {
   const hasCols = typeof cols === 'number' && Number.isFinite(cols) && cols > 0;
   const hasRows = typeof rows === 'number' && Number.isFinite(rows) && rows > 0;
-  if ((hasCols && cols < 60) || (hasRows && rows < 18)) {
+  if ((hasCols && cols < BREAKPOINTS.minimum) || (hasRows && rows < 18)) {
     const physW = Math.max(1, Math.floor(hasCols ? cols : 110));
     const physH = Math.max(1, Math.floor(hasRows ? rows : 30));
     if (hitMap) {
@@ -853,7 +856,7 @@ function buildFrame(state, cols, rows, hitMap) {
     return buildSmallTerminalFrame(physW, physH);
   }
 
-  const W = Math.max(60, Math.floor(hasCols ? cols : 110));
+  const W = Math.max(BREAKPOINTS.minimum, Math.floor(hasCols ? cols : 110));
   const H = Math.max(18, Math.floor(hasRows ? rows : 30));
   const effectiveUi = getEffectiveUi(state);
   const visibleTabs = getVisibleTabs(state);
@@ -869,10 +872,7 @@ function buildFrame(state, cols, rows, hitMap) {
   const doctor = getDoctorItems(renderState);
   const ecoRows = getEcosystemRows(renderState);
   const countMap = {
-    installed: installedAll.length,
-    discover: discover.length,
-    doctor: doctor.length,
-    ecosystem: ecoRows.length,
+    installed: installedAll.length, discover: discover.length, doctor: doctor.length, ecosystem: ecoRows.length,
   };
   const counts = visibleTabs.map((t) => countMap[t.id] ?? 0);
 
@@ -949,7 +949,7 @@ function buildFrame(state, cols, rows, hitMap) {
 
   // ── 2. Tab Strip ──
   const showTabIcons = W >= 96 && getIconMode() === 'nerd';
-  const prefsHint = W >= 78 ? `${theme.keyCap('P')} ${theme.muted('prefs')}  ` : '';
+  const prefsHint = W >= BREAKPOINTS.standard ? `${theme.keyCap('P')} ${theme.muted('prefs')}  ` : '';
   const helpHint = `${theme.keyCap('?')} ${theme.muted('help')} `;
   const rightHints = prefsHint + helpHint;
   const maxLeftW = W - visibleLength(rightHints) - 1;
@@ -1022,6 +1022,8 @@ function buildFrame(state, cols, rows, hitMap) {
   const getBgLines = () =>
     buildMainBodyLines(renderState, safeTab, W, bodyH, effectiveUi, isAscii, null).map(redactBackdropRow);
   const topModal = getTopActiveModal(renderState);
+  const footerKeys = new Set();
+  const footer = topModal ? '' : buildFooter(renderState, W, footerKeys);
 
   if (topModal === 'help') {
     const bgLines = getBgLines();
@@ -1422,7 +1424,7 @@ function buildFrame(state, cols, rows, hitMap) {
     }
   } else {
     // ── 4. Responsive Main Layout ──
-    let bodyLines = buildMainBodyLines(renderState, safeTab, W, bodyH, effectiveUi, isAscii, hitMap);
+    let bodyLines = buildMainBodyLines(renderState, safeTab, W, bodyH, effectiveUi, isAscii, hitMap, footerKeys);
     if (renderState.toast?.text && !isToastSuppressedByNotice(renderState.toast, renderState.notice)) {
       bodyLines = compositeToastPill(bodyLines, renderState.toast, W, bodyH);
     }
@@ -1436,7 +1438,7 @@ function buildFrame(state, cols, rows, hitMap) {
     // Pad the idle footer: a trailing empty string reads as a missing row in screen captures.
     lines.push(notice ? renderFooterNotice(notice, W, { dismissible: topModal !== 'about', reportable: false }) : ' '.repeat(W));
   } else {
-    lines.push((f => f + ' '.repeat(Math.max(0, W - visibleLength(f))))(buildFooter(renderState, W)));
+    lines.push(padRight(footer, W));
   }
 
   return lines.slice(0, H).join('\n');

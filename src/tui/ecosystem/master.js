@@ -1,6 +1,7 @@
 // Pure Ecosystem section rail and master table panel rendering.
 
 import path from 'node:path';
+import { MIN_WIDTH } from '../layout.js';
 import {
   BOX,
   asciiVerbatim,
@@ -37,7 +38,7 @@ import { buildBaseEcosystemRows, filterBySection, getEcosystemItems } from './ro
 import { renderKindBadge, renderMcpMatrixInline, renderRowStatusBadge } from './badges.js';
 
 /**
- * Left Section Rail for 3-pane Ecosystem layout (`W >= 108`).
+ * Left Section Rail for wide Ecosystem layout.
  */
 export function buildEcosystemSectionRail(state, width, height, hitMap = null) {
   const w = Math.max(6, width);
@@ -92,6 +93,7 @@ export function buildEcosystemSectionRail(state, width, height, hitMap = null) {
 
     const cnt = filterBySection(baseRows, sec.id).length;
     const isAct = sec.id === activeSection;
+    if (!cnt && !isAct && sec.id !== 'all') continue;
     const prefix = isAct ? theme.accent(`${icons.pointer} `) : '  ';
     const ic = sectionIcons[sec.id] ? `${sectionIcons[sec.id]} ` : '';
     const lblText = compactLabels[sec.id] || sec.label;
@@ -168,12 +170,12 @@ export function buildEcosystemSectionRail(state, width, height, hitMap = null) {
   });
 }
 
-function buildToolbarLine(state, listLength, activeSection, innerW, colOffset, hitMap, sortPillStr, sortPillW, skipFilterPills) {
+function buildToolbarLine(state, activeSection, innerW, colOffset, hitMap, sortPillStr, sortPillW, skipFilterPills) {
   if (skipFilterPills) {
     const groupedMcp = Boolean(state?.ecosystemGroupedMcp);
     const hideUnconfigured = Boolean(state?.ecosystemHideUnconfigured);
     const pivotId = state?.ecosystemHarnessPivot || 'all';
-    const modeParts = [`${listLength} item${listLength === 1 ? '' : 's'}`];
+    const modeParts = [];
     if (groupedMcp) modeParts.push('MCP: matrix');
     if (hideUnconfigured) modeParts.push('set only');
     if (pivotId !== 'all') modeParts.push(`tool: ${formatHarnessLabel(pivotId)}`);
@@ -203,6 +205,7 @@ function buildToolbarLine(state, listLength, activeSection, innerW, colOffset, h
   if (hitMap) hitMap.filterPills = [];
   for (const sec of ECOSYSTEM_SECTIONS) {
     const cnt = filterBySection(baseRows, sec.id).length;
+    if (!cnt && sec.id !== 'all' && sec.id !== activeSection) continue;
     const lbl = `${shortPillLabels[sec.id] || sec.label} ${cnt}`;
     const rendered = sec.id === activeSection
       ? theme.tabActive(` ${lbl} `)
@@ -234,7 +237,7 @@ function buildMcpTableLayout(avail, groupedMcp) {
     const cellsW = avail - 3;
     const statusW = Math.min(13, Math.max(9, Math.floor(cellsW * 0.20)));
     const transW = avail >= 52 ? 10 : 7;
-    const nameW = Math.min(22, Math.max(11, Math.floor(cellsW * 0.28)));
+    const nameW = Math.min(22, Math.max(MIN_WIDTH.name, Math.floor(cellsW * 0.28)));
     const harnessesW = Math.max(6, cellsW - nameW - transW - statusW);
     const formatRow = createTableRowFormatter(avail, [nameW, transW, harnessesW, statusW]);
     return {
@@ -248,15 +251,15 @@ function buildMcpTableLayout(avail, groupedMcp) {
           isSel ? c.bold(theme.text(nameStr)) : theme.text(nameStr),
           transStyled,
           renderMcpMatrixInline(g, harnessesW),
-          renderRowStatusBadge(it),
+          renderRowStatusBadge(it, statusW),
         );
       },
     };
   }
   const transW = avail >= 52 ? 10 : 7;
   const harnessW = Math.min(15, Math.max(9, Math.floor(avail * 0.22)));
-  const nameW = Math.min(22, Math.max(11, Math.floor(avail * 0.28)));
-  const targetW = Math.max(6, avail - nameW - transW - harnessW);
+  const nameW = Math.min(22, Math.max(MIN_WIDTH.name, Math.floor(avail * 0.28)));
+  const targetW = Math.max(6, avail - 3 - nameW - transW - harnessW);
   const formatRow = createTableRowFormatter(avail, [nameW, transW, harnessW, targetW]);
   return {
     headerLine: '  ' + theme.muted(formatRow('NAME', 'TRANSPORT', 'HARNESS', 'TARGET / STATUS')),
@@ -284,9 +287,9 @@ function buildMcpTableLayout(avail, groupedMcp) {
 
 function buildSkillLspTableLayout(avail, activeSection) {
   if (activeSection === 'skill') {
-    const nameW = Math.min(28, Math.max(14, Math.floor(avail * 0.34)));
+    const nameW = Math.min(28, Math.max(MIN_WIDTH.name, Math.floor(avail * 0.34)));
     const scopesW = Math.min(24, Math.max(12, Math.floor(avail * 0.28)));
-    const descW = Math.max(0, avail - nameW - scopesW);
+    const descW = Math.max(0, avail - 2 - nameW - scopesW);
     const formatRow = createTableRowFormatter(avail, [nameW, scopesW, descW]);
     return {
       headerLine: '  ' + theme.muted(formatRow('SKILL', 'SCOPES', 'DESCRIPTION')),
@@ -317,15 +320,15 @@ function buildSkillLspTableLayout(avail, activeSection) {
     };
   }
   const statusW = Math.min(13, Math.max(10, Math.floor(avail * 0.20)));
-  const showPath = avail >= 58;
+  const showPath = avail >= 66;
   const showVerCol = avail >= 38;
   const showLangCol = avail >= 38;
   const verW = showVerCol ? Math.min(12, Math.max(9, Math.floor(avail * 0.16))) : 0;
   const langW = showLangCol ? Math.min(14, Math.max(9, Math.floor(avail * 0.18))) : 0;
   const nameW = showPath
-    ? Math.min(22, Math.max(12, Math.floor(avail * 0.24)))
-    : Math.max(10, avail - verW - langW - statusW);
-  const pathW = showPath ? Math.max(0, avail - nameW - verW - langW - statusW) : 0;
+    ? Math.min(22, Math.max(MIN_WIDTH.name, Math.floor(avail * 0.24)))
+    : Math.max(10, avail - 3 - verW - langW - statusW);
+  const pathW = showPath ? Math.max(0, avail - 4 - nameW - verW - langW - statusW) : 0;
   const formatRow = createTableRowFormatter(avail, [nameW, verW, langW, pathW, statusW]);
   return {
     headerLine: '  ' + theme.muted(formatRow('SERVER', 'VERSION', 'LANGUAGE', 'PATH / CONFIG', 'STATUS')),
@@ -345,7 +348,7 @@ function buildSkillLspTableLayout(avail, activeSection) {
         verTag ? theme.accent2(verTag) : theme.muted('—'),
         theme.subtle(langStr),
         theme.muted(sanitizeText(pathText)),
-        renderRowStatusBadge(it),
+        renderRowStatusBadge(it, statusW),
       );
     },
   };
@@ -356,9 +359,9 @@ function buildSectionTableLayout(avail, activeSection, groupedMcp) {
   if (activeSection === 'skill' || activeSection === 'lsp') return buildSkillLspTableLayout(avail, activeSection);
   if (activeSection === 'config') {
     const authW = Math.min(11, Math.max(8, Math.floor(avail * 0.18)));
-    const cfgW = Math.min(11, Math.max(8, Math.floor(avail * 0.18)));
-    const nameW = Math.min(20, Math.max(11, Math.floor(avail * 0.28)));
-    const filesW = Math.max(6, avail - nameW - authW - cfgW);
+    const cfgW = 12;
+    const nameW = Math.min(20, Math.max(MIN_WIDTH.name, Math.floor(avail * 0.28)));
+    const filesW = Math.max(6, avail - 3 - nameW - authW - cfgW);
     const formatRow = createTableRowFormatter(avail, [nameW, authW, cfgW, filesW]);
     return {
       headerLine: '  ' + theme.muted(formatRow('HARNESS', 'AUTH', 'CONFIG', 'FILES')),
@@ -371,11 +374,7 @@ function buildSectionTableLayout(avail, activeSection, groupedMcp) {
           : hasAuthSpec
             ? theme.muted(`${icons.avail} none`)
             : theme.muted('· n/a');
-        const cfgBadge = cfg.hasConfig
-          ? theme.ok(`${icons.ok} set`)
-          : it.hasIssue
-            ? theme.warn(`${icons.warn} miss`)
-            : theme.muted(`${icons.avail} unset`);
+        const cfgBadge = renderRowStatusBadge(it, cfgW);
         const present = cFiles.filter((f) => f.exists);
         const presentNames = present.length
           ? present.map((f) => (f.isAuth ? `${path.basename(f.path)} [auth]` : path.basename(f.path))).join(', ')
@@ -391,8 +390,8 @@ function buildSectionTableLayout(avail, activeSection, groupedMcp) {
   if (activeSection === 'rule') {
     const sizeW = 9;
     const modW = avail >= 48 ? 11 : 10;
-    const fileW = Math.min(28, Math.max(12, Math.floor(avail * 0.34)));
-    const scopeW = Math.max(6, avail - fileW - sizeW - modW);
+    const fileW = Math.min(28, Math.max(MIN_WIDTH.name, Math.floor(avail * 0.34)));
+    const scopeW = Math.max(6, avail - 3 - fileW - sizeW - modW);
     const formatRow = createTableRowFormatter(avail, [fileW, scopeW, sizeW, modW]);
     return {
       headerLine: '  ' + theme.muted(formatRow('FILE', 'HARNESS / SCOPE', 'SIZE', 'MODIFIED')),
@@ -412,9 +411,9 @@ function buildSectionTableLayout(avail, activeSection, groupedMcp) {
   }
   if (activeSection === 'hook') {
     const statusW = Math.min(14, Math.max(10, Math.floor(avail * 0.18)));
-    const nameW = Math.min(24, Math.max(12, Math.floor(avail * 0.28)));
+    const nameW = Math.min(24, Math.max(MIN_WIDTH.name, Math.floor(avail * 0.28)));
     const kindW = Math.min(22, Math.max(10, Math.floor(avail * 0.26)));
-    const srcW = Math.max(6, avail - nameW - kindW - statusW);
+    const srcW = Math.max(6, avail - 3 - nameW - kindW - statusW);
     const formatRow = createTableRowFormatter(avail, [nameW, kindW, srcW, statusW]);
     return {
       headerLine: '  ' + theme.muted(formatRow('NAME', 'KIND / EVENT', 'HARNESS / SCOPE', 'STATUS')),
@@ -423,7 +422,7 @@ function buildSectionTableLayout(avail, activeSection, groupedMcp) {
         const nameStr = sanitizeText(it.name);
         const kindEvent = h.event && h.event !== h.kind ? `${h.kind || 'hook'} · ${h.event}` : h.kind || 'hook';
         const srcStr = sanitizeText(it.source || `${formatHarnessLabel(it.harnessId)} (${h.scope || 'Global'})`);
-        return formatRow(isSel ? c.bold(theme.text(nameStr)) : theme.text(nameStr), theme.subtle(sanitizeText(kindEvent)), theme.muted(srcStr), renderRowStatusBadge(it));
+        return formatRow(isSel ? c.bold(theme.text(nameStr)) : theme.text(nameStr), theme.subtle(sanitizeText(kindEvent)), theme.muted(srcStr), renderRowStatusBadge(it, statusW));
       },
     };
   }
@@ -433,17 +432,17 @@ function buildSectionTableLayout(avail, activeSection, groupedMcp) {
       harnessLabel: formatHarnessLabel,
     });
   }
-  const typeW = 10;
-  const statusW = Math.min(23, Math.max(12, Math.floor(avail * 0.27)));
-  const nameW = Math.min(22, Math.max(11, Math.floor(avail * 0.27)));
-  const srcW = Math.max(6, avail - typeW - nameW - statusW);
+  const typeW = avail < 60 ? 8 : 9;
+  const statusW = Math.min(23, Math.max(14, avail - 46));
+  const nameW = Math.min(28, Math.max(MIN_WIDTH.name, avail - 3 - typeW - statusW - 16));
+  const srcW = Math.max(6, avail - 3 - typeW - nameW - statusW);
   const formatRow = createTableRowFormatter(avail, [typeW, nameW, srcW, statusW]);
   return {
     headerLine: '  ' + theme.muted(formatRow('TYPE', 'NAME', 'HARNESS / SOURCE', 'STATUS')),
     renderDataRow: (it, isSel) => {
       const nameStr = sanitizeText(it.name);
       const srcStr = sanitizeText(it.source || '—');
-      return formatRow(renderKindBadge(it), isSel ? c.bold(theme.text(nameStr)) : theme.text(nameStr), theme.subtle(srcStr), renderRowStatusBadge(it));
+      return formatRow(renderKindBadge(it), isSel ? c.bold(theme.text(nameStr)) : theme.text(nameStr), theme.subtle(srcStr), renderRowStatusBadge(it, statusW));
     },
   };
 }
@@ -495,7 +494,7 @@ export function buildEcosystemMasterPanel(state, width, height, hitMap = null, o
   const activeSort = ECOSYSTEM_SORTS.find((s) => s.id === sortId) || ECOSYSTEM_SORTS[0];
   const sortPillStr = theme.chip(`${getIconMode() === 'ascii' ? '^v' : '↕'} ${activeSort.label} [s]`, theme.accent2);
   const sortPillW = visibleLength(sortPillStr);
-  content.push(buildToolbarLine(state, list.length, activeSection, innerW, colOffset, hitMap, sortPillStr, sortPillW, skipFilterPills));
+  content.push(buildToolbarLine(state, activeSection, innerW, colOffset, hitMap, sortPillStr, sortPillW, skipFilterPills));
 
   const rowCap = Math.max(1, innerH - 3);
   const scrollStart = Math.max(0, Math.min(sel - Math.floor(rowCap / 2), Math.max(0, list.length - rowCap)));

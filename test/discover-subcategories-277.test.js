@@ -216,7 +216,7 @@ test('#277 discover: normalizeSubCategory, resolveSubCategoryKind, filterDiscove
   assert.ok(multiCli.every((it) => (it.discoverKind === 'cli' || it.discoverKind === 'tui') && it.subCategory === 'multi-model'));
 });
 
-test('#277 tui: wide (>=100) accordion rail, narrow (<100) sub-pill bar, and group dividers across 60x18 / 80x24 / 120x34 with --ascii and NO_COLOR', () => {
+test('#277 tui: wide (>=128) accordion rail, narrow (<128) sub-pill bar, and group dividers across 60x18 / 80x24 / 140x34 with --ascii and NO_COLOR', () => {
   const catalog = buildFullDiscoverFixtureCatalog();
   const prevIcon = 'unicode';
   try {
@@ -225,7 +225,7 @@ test('#277 tui: wide (>=100) accordion rail, narrow (<100) sub-pill bar, and gro
         setColorEnabled(colorEnabled);
         setIconMode(iconMode);
 
-        // 1. Wide 120x34: Left Rail contextual accordion expands active type (`app`), collapses siblings, shows group dividers
+        // 1. Wide 140x34: Left Rail contextual accordion expands active type (`app`), collapses siblings, shows group dividers
         const wideState = createInitialTuiState({
           tab: 1,
           config: { ...DEFAULT_CONFIG, viewMode: 'full', discoverCategoryBreakdown: true, discoverLimitPerCategory: 0 },
@@ -235,11 +235,11 @@ test('#277 tui: wide (>=100) accordion rail, narrow (<100) sub-pill bar, and gro
           tabFilter: { installed: 'all', discover: 'app', doctor: 'all', ecosystem: 'all' },
         });
         const wideHit = {};
-        const wideFrame = renderFrame(wideState, 120, 34, wideHit);
+        const wideFrame = renderFrame(wideState, 140, 34, wideHit);
         const wideLines = wideFrame.split('\n');
         assert.equal(wideLines.length, 34);
         for (const l of wideLines) {
-          assert.ok(visibleLength(l) <= 120, `120x34 overflow (${iconMode}, color=${colorEnabled}): ${visibleLength(l)}`);
+          assert.ok(visibleLength(l) <= 140, `140x34 overflow (${iconMode}, color=${colorEnabled}): ${visibleLength(l)}`);
           if (!colorEnabled) {
             assert.equal(hasColorSgrCodes(l), false, 'NO_COLOR frame must not emit ANSI color SGR codes');
           }
@@ -274,7 +274,7 @@ test('#277 tui: wide (>=100) accordion rail, narrow (<100) sub-pill bar, and gro
         const filteredItems = getListForTab(wideFilteredState, 'discover');
         assert.equal(filteredItems.length, 4);
         assert.ok(filteredItems.every((it) => it.subCategory === 'local-llm'));
-        const wideFilteredPlain = stripAnsi(renderFrame(wideFilteredState, 120, 34, {}));
+        const wideFilteredPlain = stripAnsi(renderFrame(wideFilteredState, 140, 34, {}));
         assert.equal(wideFilteredPlain.includes('AI IDEs ('), false, 'Specific sub-category view must hide All-slice group dividers');
 
         // 2. Narrow 80x24 and 60x18: windowed horizontal sub-pill row on Row 5 with ‹/› (ASCII </>)

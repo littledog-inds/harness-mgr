@@ -1,6 +1,7 @@
 // Truecolor-aware TUI styling, semantic theme tokens, box-drawing primitives, and text layout helpers
 // Follows tui-design system: NO_COLOR precedence, transparent base, selectable truecolor/ANSI-16 themes, shape+label status.
 
+import { statusEntry } from './status-vocab.js';
 import { THEMES, DEFAULT_THEME_ID, getThemeById } from './themes.js';
 import {
   asciiVerbatim,
@@ -1625,33 +1626,12 @@ export function joinHorizontal(leftLines, rightLines, gap = 1) {
   return out;
 }
 
-export function statusBadge(status) {
-  switch (status) {
-    case 'outdated':
-      return theme.warn(c.bold(`${icons.update} update`));
-    case 'up-to-date':
-      return theme.ok(`${icons.ok} ok`);
-    case 'ahead':
-      return theme.accent2(`${icons.ahead} ahead`);
-    case 'needs-repair':
-      return theme.err(c.bold(`${icons.error} repair`));
-    case 'managed':
-      return theme.info(`${icons.auto} auto`);
-    case 'outdated-manual':
-      // Outdated, but hm has no runnable updater (OS-/externally-managed): never looks like `update`.
-      return theme.info(`${icons.update} manual`);
-    case 'installed':
-      // CLI utility with no upstream version source: present, nothing to compare against.
-      return theme.muted(`${icons.ok} inst`);
-    case 'pinned':
-      return theme.accent2(`${icons.ahead} pin`);
-    case 'shim-only':
-      return theme.muted(`${icons.shim} shim`);
-    case 'not-installed':
-      return theme.muted(`${icons.avail} avail`);
-    default:
-      return theme.muted(`${currentIconMode === 'ascii' ? '?' : '·'} unk`);
-  }
+export function statusBadge(status, width = Infinity) {
+  const { full, compact, icon, tone } = statusEntry(status);
+  const mark = icon ? icons[icon] : currentIconMode === 'ascii' ? '?' : '·';
+  const label = visibleLength(full) <= width ? full : compact;
+  const badge = visibleLength(mark) + 1 + visibleLength(label) <= width ? `${mark} ${label}` : label;
+  return theme[tone](tone === 'warn' || tone === 'err' ? c.bold(badge) : badge);
 }
 
 setTruncateStyle({ isAsciiIcons: () => currentIconMode === 'ascii', isColorEnabled });
