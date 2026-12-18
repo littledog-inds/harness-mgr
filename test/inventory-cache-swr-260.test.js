@@ -919,6 +919,9 @@ test('#260 TUI: a mutating action invalidates the affected cache entries before 
     t.tty.stdin.write('u');
     await waitFor(() => Boolean(ctl.state.confirm));
     assert.ok(ctl.state.confirm, 'update confirmation opens');
+    // The injected service wraps the real lock. Force a cold parent before each guarded write.
+    const { clearWindowsCoordParentCache } = await import('../src/windows-coord-parent.js');
+    clearWindowsCoordParentCache();
     t.tty.stdin.write('y');
     await waitFor(() => t.events.some((e) => e.startsWith('update:')));
 
@@ -935,6 +938,7 @@ test('#260 TUI: a mutating action invalidates the affected cache entries before 
     assert.deepEqual(Object.keys(during.buckets), ['ecosystem'], 'only the unaffected bucket is still cached');
 
     // Closing the modal runs the post-action refresh, which makes the cache valid again.
+    clearWindowsCoordParentCache();
     t.tty.stdin.write('\r');
     await waitFor(() => t.events.includes('cache:save'), 4000);
     assert.ok(t.events.includes('cache:save'));

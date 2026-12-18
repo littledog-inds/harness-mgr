@@ -1,9 +1,8 @@
 import path from 'node:path';
 import { getConfigDir, IS_WIN } from '../platform.js';
-import { readCacheWipeMarker, hasCacheWipeOccurred } from '../fs-safe.js';
+import { readCacheWipeMarkerState, hasCacheWipeOccurred } from '../fs-safe.js';
 import { hasFreshCoordParentCache, prepareCoordParentAsync } from '../coord-parents.js';
 import { runWithoutSyncWindowsCoordParent } from '../windows-coord-parent.js';
-import { invalidateInventoryCache, saveInventoryCache } from '../inventory-cache.js';
 import {
   loadDoctorWorkerModule,
   cachedSettingsModule,
@@ -56,11 +55,13 @@ export class InventoryController {
 
   needsWindowsCoordWarmup = () =>
     IS_WIN &&
-    this.session.saveInventoryCacheSvc === saveInventoryCache &&
+    Boolean(this.session.saveInventoryCacheSvc) &&
     !hasFreshCoordParentCache(true);
 
   readInventoryWipeMarker = () => {
-    return readCacheWipeMarker(this.resolveInventoryCacheDir());
+    if (!this.session.saveInventoryCacheSvc) return WIPE_MARKER_UNAVAILABLE;
+    const state = readCacheWipeMarkerState(this.resolveInventoryCacheDir());
+    return state.status === 'ok' ? state.marker : WIPE_MARKER_UNAVAILABLE;
   };
 
   readInventoryWipeMarkerAsync = async () => {
@@ -80,9 +81,10 @@ export class InventoryController {
     const { lifecycle, saveInventoryCacheSvc } = this.session;
     if (lifecycle.exited || generation !== this.inventoryGeneration) return;
     if (expectedWipeMarker === WIPE_MARKER_UNAVAILABLE) return;
-    const isRealWinCache = IS_WIN && saveInventoryCacheSvc === saveInventoryCache;
-    if (isRealWinCache && !afterWarmup && !hasFreshCoordParentCache(true)) {
-      prepareCoordParentAsync(true, { unref: true })
+    // Injected services can wrap the same on-disk cache. Only disabled services skip coordination.
+    if (!saveInventoryCacheSvc) return;
+    if (IS_WIN && !afterWarmup && !hasFreshCoordParentCache(true)) {
+      return prepareCoordParentAsync(true, { unref: true })
         .then((parent) => {
           if (parent && !lifecycle.exited && generation === this.inventoryGeneration) {
             runWithoutSyncWindowsCoordParent(() =>
@@ -93,7 +95,6 @@ export class InventoryController {
         .catch(() => {
           /* The live rows remain usable if background warmup or optional cache write fails. */
         });
-      return;
     }
     const write = () => {
       const expectedMarker = typeof expectedWipeMarker === 'symbol' ? undefined : expectedWipeMarker;
@@ -115,7 +116,7 @@ export class InventoryController {
           import('../repro/auto-sbom.js')
             .then(async (m) => {
               if (lifecycle.exited || generation !== this.inventoryGeneration) return;
-              if (isRealWinCache && expectedMarker !== undefined && !hasFreshCoordParentCache(false)) {
+              if (IS_WIN && expectedMarker !== undefined && !hasFreshCoordParentCache(false)) {
                 const parent = await prepareCoordParentAsync(false, { unref: true }).catch(() => null);
                 if (!parent || lifecycle.exited || generation !== this.inventoryGeneration) return;
               }
@@ -134,7 +135,7 @@ export class InventoryController {
         /* The live rows remain usable if the optional cache write fails. */
       }
     };
-    if (isRealWinCache) {
+    if (IS_WIN) {
       runWithoutSyncWindowsCoordParent(write);
       return;
     }
@@ -155,12 +156,11 @@ export class InventoryController {
       if (Object.hasOwn(this.inventoryLive, bucket)) this.inventoryLive[bucket] = null;
       delete this.inventoryCarry[bucket];
     }
-    if (!opts?.memoryOnly) {
+    if (!opts?.memoryOnly && invalidateInventoryCacheSvc) {
       const needsLockedRewrite = target !== undefined && target !== null && target !== 'all';
       if (
         IS_WIN &&
         needsLockedRewrite &&
-        invalidateInventoryCacheSvc === invalidateInventoryCache &&
         !hasFreshCoordParentCache(true)
       ) {
         const signal = opts?.signal ?? null;
@@ -437,7 +437,7 @@ export class InventoryController {
         .catch((err) => recordBgError('Doctor scan', err));
 
       await Promise.all([desktopTask, processTask, ecosystemTask, doctorTask]);
-      if (isStillValid()) this.persistInventoryCache(inventoryGen, startWipeMarker);
+      if (isStillValid()) await this.persistInventoryCache(inventoryGen, startWipeMarker);
       if (bgErrors.length > 0 && isStillValid()) {
         notices.setNotice('warn', `Background refresh partial error (${bgErrors.join('; ')})`);
         screen.render();
@@ -493,7 +493,7 @@ export class InventoryController {
       const hydrateStart = performance.now();
       let cachedInventory = null;
       try {
-        cachedInventory = loadInventoryCacheSvc();
+        cachedInventory = loadInventoryCacheSvc?.();
       } catch {
         /* A cache read failure falls back to a live scan. */
       }

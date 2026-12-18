@@ -3,6 +3,7 @@
 // PowerShell process startup while performing live security-descriptor verification on every probe.
 
 import { spawn as nodeSpawn } from 'node:child_process';
+import path from 'node:path';
 import { parentPort, isMainThread, workerData } from 'node:worker_threads';
 import { getTrustedPowerShellLaunch, TRUSTED_POWERSHELL_TIMEOUT_MS, TRUSTED_WINDOWS_OWNER_SIDS } from './remote/win-security.js';
 
@@ -164,6 +165,8 @@ export function createPersistentPowerShellClient({
     stderrBuf = '';
     stdoutBuf = '';
     const c = spawn(launch.exe, launch.args, {
+      // A long-lived child inheriting the sandbox cwd prevents Windows from removing it on exit.
+      cwd: path.win32.dirname(launch.exe),
       shell: false,
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe'],

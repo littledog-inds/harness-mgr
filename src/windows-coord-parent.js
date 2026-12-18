@@ -3,6 +3,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import {
   runTrustedPowerShell,
   runTrustedPowerShellAsync,
@@ -15,6 +16,9 @@ export const WINDOWS_COORD_PARENT_CACHE_TTL_MS = 30_000;
 const MAX_CACHE_ENTRIES = 16;
 const MAX_ANCESTRY_DEPTH = 128;
 const MAX_VERIFY_ATTEMPTS = 3;
+// Different cache keys still share one directory. Give concurrent writers time to finish
+// creating/removing their lockfiles without extending the synchronous retry loop.
+const ASYNC_RETRY_DELAYS_MS = [5, 10, 20, 40, 80, 80, 80, 80, 80];
 
 // Ancestors may allow users to add siblings (the drive root commonly does). They must not
 // allow replacement of an existing child, a reparse point, or a change of owner or DACL.
@@ -540,7 +544,7 @@ export function hasPotentialWindowsCoordEntry(coordName) {
 /**
  * Asynchronously verify and cache the Windows coordination parent without blocking the event loop.
  * Deduplicates concurrent verifications for the same `(profile, coordName, entryExisted, unref)`
- * tuple. Retries full verification up to `MAX_VERIFY_ATTEMPTS` on transient same-identity timestamp
+ * tuple. Retries full verification with bounded backoff on transient same-identity timestamp
  * churn (e.g. concurrent lockfile release), and fails closed (`null`) on any ACL/identity/TOCTOU error.
  *
  * @param {string} coordName
@@ -594,7 +598,7 @@ export async function warmWindowsCoordParentAsync(coordName, create, opts = {}) 
   const work = Promise.resolve()
     .then(async () => {
       let snapshot = initialSnapshot;
-      for (let attempt = 0; attempt < MAX_VERIFY_ATTEMPTS; attempt++) {
+      for (let attempt = 0; ; attempt++) {
         if (opts.signal?.aborted) return null;
         const privateDirs = snapshot.entryExisted ? '2' : '1';
         const result = injectedAsync
@@ -610,12 +614,17 @@ export async function warmWindowsCoordParentAsync(coordName, create, opts = {}) 
         if (opts.signal?.aborted || result?.get?.('trusted') !== 'yes') return null;
         const fin = finalizeTrustedVerification(snapshot, coordName, startEpoch, nowFn(), ttlMs, !bypassCache);
         if (fin.status === 'ok') return fin.parent;
-        if (fin.status === 'unsafe') return null;
+        if (fin.status === 'unsafe' || attempt >= ASYNC_RETRY_DELAYS_MS.length) return null;
+        await delay(ASYNC_RETRY_DELAYS_MS[attempt], undefined, { signal: opts.signal ?? undefined, ref: !unref });
+        if (startEpoch !== cacheEpoch || opts.signal?.aborted) return null;
         const nextSnap = inspectProfileAndAncestry(coordName, create);
         if (!nextSnap) return null;
+        // A previously absent entry can appear, but no existing directory may change identity
+        // while the timer yields. Compare the common chain from the root down.
+        const offset = nextSnap.chain.length - snapshot.chain.length;
+        if (offset < 0 || !snapshot.chain.every((fp, i) => isSameDirIdentity(fp, nextSnap.chain[i + offset]))) return null;
         snapshot = nextSnap;
       }
-      return null;
     })
     .catch(() => null);
 

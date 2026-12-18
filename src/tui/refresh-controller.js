@@ -336,17 +336,12 @@ export class RefreshController {
     const { scanHostHarnessesFast, loadConfig, attachDiskFootprints } = this.session.services;
     let runPromise;
     runPromise = (async () => {
-      const deferBackgroundScans = Boolean(
-        refreshOpts && typeof refreshOpts === 'object' && refreshOpts.deferBackgroundScans
-      );
-      const suppressRefreshNotice = Boolean(
-        refreshOpts && typeof refreshOpts === 'object' && refreshOpts.suppressRefreshNotice
-      );
+      const opts = refreshOpts && typeof refreshOpts === 'object' ? refreshOpts : {};
+      const deferBackgroundScans = Boolean(opts.deferBackgroundScans);
+      const suppressRefreshNotice = Boolean(opts.suppressRefreshNotice);
       // Tiered scopes (#266): `scope: 'local'` never opens a socket; `bypassCaches` drops every cache first.
-      const localOnly =
-        !forceOnline && Boolean(refreshOpts && typeof refreshOpts === 'object' && refreshOpts.scope === 'local');
-      const bypassCaches =
-        forceOnline && Boolean(refreshOpts && typeof refreshOpts === 'object' && refreshOpts.bypassCaches);
+      const localOnly = !forceOnline && opts.scope === 'local';
+      const bypassCaches = forceOnline && Boolean(opts.bypassCaches);
       const reqId = this.refreshTracker.next();
       const catalogGen = this.catalogTracker.next();
       if (bypassCaches) inventory.invalidateInventory();
@@ -448,7 +443,11 @@ export class RefreshController {
         });
         if (!upstream || !isRefreshCurrent()) return;
         const { regRes, regError } = upstream;
-        inventory.persistInventoryCache(inventoryGen, startWipeMarker);
+        const pendingSave = inventory.persistInventoryCache(inventoryGen, startWipeMarker);
+        if (pendingSave) {
+          await pendingSave;
+          if (!isRefreshCurrent()) return;
+        }
 
         // Auto-scan only WSL distros that are ALREADY running (never auto-wake stopped distros).
         // When forceOnline is true (e.g. manual [r] or after closing a WSL update modal), rescan running distros too.

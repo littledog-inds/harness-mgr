@@ -500,6 +500,64 @@ test('windowsCoordParent detects TOCTOU swap during verification, never caches u
   assert.equal(hasFreshWindowsCoordParentCache(coordName, true), false);
 });
 
+test('async verification survives competing lockfile churn but stops on ACL failure', async t => {
+  const s = setupDirs(t);
+  fs.mkdirSync(s.entry, { mode: 0o700 });
+  t.mock.method(os, 'userInfo', () => ({ homedir: s.profile }));
+  let probes = 0;
+  const start = Date.now();
+  const runPowerShellAsync = async () => {
+    if (++probes <= 5) {
+      const stamp = new Date(start + probes * 1000);
+      fs.utimesSync(s.entry, stamp, stamp);
+    }
+    assert.equal(hasFreshWindowsCoordParentCache(coordName, true), false);
+    return new Map([['trusted', 'yes']]);
+  };
+  assert.equal(await warmWindowsCoordParentAsync(coordName, true, { runPowerShellAsync }), s.profile);
+  assert.equal(probes, 6, 'each changed snapshot needs another full verification');
+  assert.equal(hasFreshWindowsCoordParentCache(coordName, true), true);
+
+  clearWindowsCoordParentCache();
+  probes = 0;
+  const denied = async () => {
+    if (probes === 0) return runPowerShellAsync();
+    probes++;
+    return new Map();
+  };
+  assert.equal(await warmWindowsCoordParentAsync(coordName, true, { runPowerShellAsync: denied }), null);
+  assert.equal(probes, 2);
+  assert.equal(hasFreshWindowsCoordParentCache(coordName, true), false);
+});
+
+test('async verification rejects directory replacement during the retry delay', async t => {
+  const s = setupDirs(t);
+  fs.mkdirSync(s.entry, { mode: 0o700 });
+  t.mock.method(os, 'userInfo', () => ({ homedir: s.profile }));
+  let probes = 0;
+  const runPowerShellAsync = async () => {
+    if (++probes === 1) {
+      const stamp = new Date(Date.now() + 5000);
+      fs.utimesSync(s.entry, stamp, stamp);
+    }
+    return new Map([['trusted', 'yes']]);
+  };
+  // The verifier reads the clock immediately before comparing the post-probe timestamps.
+  // Swap the directory on the next yield, after that comparison requests a retry.
+  const moved = path.join(s.alt, 'moved');
+  const now = () => {
+    if (probes === 1) queueMicrotask(() => {
+      fs.renameSync(s.entry, moved);
+      fs.mkdirSync(s.entry, { mode: 0o700 });
+    });
+    return Date.now();
+  };
+  assert.equal(await warmWindowsCoordParentAsync(coordName, true, { runPowerShellAsync, now }), null);
+  assert.ok(fs.existsSync(moved));
+  assert.equal(probes, 1);
+  assert.equal(hasFreshWindowsCoordParentCache(coordName, true), false);
+});
+
 test('runWithoutSyncWindowsCoordParent never spawns sync PowerShell and warmWindowsCoordParentAsync deduplicates', async t => {
   const s = setupDirs(t);
   fs.mkdirSync(s.entry, { mode: 0o700 });
@@ -787,7 +845,9 @@ test('persistent Windows coord verifier reuses one child across sync & async pro
 
   // Persistent client spawns ONE child for multiple sequential probes and resets cleanly after exit.
   let spawns = 0;
-  const mockSpawn = () => {
+  const workingDirs = [];
+  const mockSpawn = (_exe, _args, opts) => {
+    workingDirs.push(opts.cwd);
     spawns += 1;
     const child = new EventEmitter();
     const stdin = new EventEmitter();
@@ -820,7 +880,7 @@ test('persistent Windows coord verifier reuses one child across sync & async pro
   };
   const client = createPersistentPowerShellClient({
     spawn: mockSpawn,
-    getLaunch: () => ({ exe: 'mock-ps', args: [], env: {} }),
+    getLaunch: () => ({ exe: 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', args: [], env: {} }),
     timeoutMs: 1000,
   });
   t.after(() => client.close());
@@ -834,6 +894,9 @@ test('persistent Windows coord verifier reuses one child across sync & async pro
   assert.equal(crashed.ok, false);
   assert.deepEqual(await client.probe('C:\\Users\\recovered', '2'), { ok: true, value: 'trusted=yes' });
   assert.equal(spawns, 2, 'helper should respawn cleanly after an unexpected child exit');
+
+  const trustedDir = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0';
+  assert.deepEqual(workingDirs, [trustedDir, trustedDir], 'neither child may pin the sandbox working directory');
 
   // End-to-end real Worker + SharedArrayBuffer + Atomics.wait + async postMessage bridge test.
   const workerFile = path.join(s.root, 'mock-coord-worker.mjs');
