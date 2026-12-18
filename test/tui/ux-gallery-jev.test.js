@@ -30,21 +30,21 @@ import {
   scoreVisualOutlier,
   stripPngMetadataChunks,
   validatePngDimensions,
-} from '../scripts/lib/ux-gallery-jev-core.mjs';
+} from '../../scripts/lib/ux-gallery-jev-core.mjs';
 import {
   buildSeededVisualCorpus,
   runSeededEvaluation,
   summarizeBeforeAfterEval,
   wilsonLowerBound,
-} from '../scripts/lib/ux-gallery-jev-eval.mjs';
+} from '../../scripts/lib/ux-gallery-jev-eval.mjs';
 import {
   loadGalleryFrames,
   loadStandalonePngFrames,
   parseJevArgs,
   readRegularBufferNoFollowDetailed,
   runJevCli,
-} from '../scripts/ux-gallery-jev.mjs';
-import { SCREENS, buildVariants, parseGalleryArgs, runGallery } from '../scripts/ux-gallery.mjs';
+} from '../../scripts/ux-gallery-jev.mjs';
+import { SCREENS, buildVariants, parseGalleryArgs, runGallery } from '../../scripts/ux-gallery.mjs';
 
 const ROOT = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'hm-jev-845-')));
 after(() => fs.rmSync(ROOT, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }));
