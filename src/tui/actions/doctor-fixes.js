@@ -346,6 +346,7 @@ export function createDoctorFixActions(ctx) {
     const isDestructive = isTier2 || deletesFiles;
     const lines = [];
     if (plan.summary) lines.push(c.bold(theme.text(sanitizeText(plan.summary))));
+    for (const w of Array.isArray(plan.warnings) ? plan.warnings.slice(0, 6) : []) lines.push(theme.warn(`Warning: ${sanitizeText(w)}`));
     if (plan.diffText) {
       lines.push('');
       for (const dl of String(plan.diffText).split('\n').slice(0, 40)) {
@@ -365,7 +366,6 @@ export function createDoctorFixActions(ctx) {
         else lines.push(theme.subtle(clean));
       }
     }
-    for (const w of Array.isArray(plan.warnings) ? plan.warnings.slice(0, 6) : []) lines.push(theme.warn(`Warning: ${sanitizeText(w)}`));
     const isStreamingCmd =
       plan.installFinding ||
       plan.kind === 'lsp-broken' ||

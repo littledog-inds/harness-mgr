@@ -263,10 +263,8 @@ function budgetContentKey(copy) {
       : typeof copy.disclosure?.contentHash === 'string' && copy.disclosure.contentHash
         ? copy.disclosure.contentHash
         : null;
-  if (hash) return `hash:${nameKey}:${hash}`;
-  const d = copy.disclosure;
-  if (!d) return null;
-  return `meta:${nameKey}:${d.description}:${d.tier2?.lines ?? 0}:${d.tier2?.bytes ?? 0}:${Boolean(d.disableModelInvocation)}`;
+  // Truncated reads can have identical metadata even when the unread tails differ.
+  return hash ? `hash:${nameKey}:${hash}` : null;
 }
 
 /**

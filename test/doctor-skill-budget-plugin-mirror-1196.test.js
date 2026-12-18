@@ -21,6 +21,7 @@ import {
 import { buildTier3RemediationSteps } from '../src/doctor-tier3.js';
 import { computeInMemoryDoctorDiagnostics } from '../src/doctor-worker.js';
 import { createDoctorFixActions } from '../src/tui/actions/doctor-fixes.js';
+import { buildConfirmModal } from '../src/tui/modals.js';
 import { createInitialTuiState } from '../src/tui/state.js';
 import { rmTemp } from './helpers/rm-temp.js';
 
@@ -175,6 +176,8 @@ test('#1196: mirrored monolithic ~/.agents/skills copy emits divergence preview 
     await fixActions.confirmApplyDoctorItemFix(item);
     assert.ok(tuiState.confirm, 'TUI confirm modal should open');
     assert.match(tuiState.confirm.lines.join('\n'), /Warning:.*skill-override/i);
+    const firstPage = buildConfirmModal(tuiState.confirm, 80, 18).join('\n');
+    assert.match(firstPage, /skill-override/i, 'show the warning before the user scrolls through the diff');
   }
 
   // Input-order independence: plugin cache copy first in lintSkillDisclosure still reports editable copy with mirror metadata.
@@ -184,6 +187,14 @@ test('#1196: mirrored monolithic ~/.agents/skills copy emits divergence preview 
   assert.equal(brainRev.length, 1);
   assert.equal(brainRev[0].path, brainAgentsPath);
   assert.equal(brainRev[0].mirroredInPluginCache, true);
+
+  // A capped read can leave identical metadata for two files with different tails.
+  const unverified = copies.filter((c) => c.name === 'brainstorming').map((c) => ({
+    ...c, contentHash: null, disclosure: { ...c.disclosure, contentHash: null, truncated: true },
+  }));
+  const uncertain = lintSkillDisclosure({ skills: unverified }).filter((it) => it.key.startsWith('skill-budget:monolithic-body:'));
+  assert.equal(uncertain.length, 2, 'do not deduplicate files without content hashes');
+  assert.ok(uncertain.every((it) => !it.mirroredInPluginCache));
 
   // Negative cases: local-only & diverged editable skills have NO mirror warning; plugin-only stays info/skipped.
   const localOnlyItem = diag.items.find((it) => it.kind === 'skill-budget' && it.path === localOnlyPath);
