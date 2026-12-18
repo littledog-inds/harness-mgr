@@ -1,5 +1,7 @@
 import { HM_GITHUB_REPO } from './app-version.js';
+import { isPlainObject } from './json-equal.js';
 
+export { isPlainObject };
 export const FEED_SCHEMA_VERSION = 1;
 export const MAX_FEED_ITEMS = 200;
 
@@ -30,12 +32,6 @@ const KIND_ALIAS_MAP = new Map([
   ['lsp', 'lsp'],
   ['lsps', 'lsp'],
 ]);
-
-export function isPlainObject(val) {
-  if (!val || typeof val !== 'object' || Array.isArray(val)) return false;
-  const proto = Object.getPrototypeOf(val);
-  return proto === Object.prototype || proto === null;
-}
 
 /**
  * Strip ANSI escape sequences, control characters, and collapse whitespace.

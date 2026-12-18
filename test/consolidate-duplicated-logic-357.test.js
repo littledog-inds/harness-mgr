@@ -24,6 +24,7 @@ import { createDoctorFixActions } from '../src/tui/actions/doctor-fixes.js';
 import { generatePwshCompletion } from '../src/cli/completion.js';
 import { formatBytes } from '../src/text.js';
 import { isPlainObject } from '../src/json-equal.js';
+import { isPlainObject as discoverFeedIsPlainObject } from '../src/discover-feeds-schema.js';
 import { isPlainObject as manifestIsPlainObject } from '../src/project-manifest-validation.js';
 import { redactHttpUrlsInText, redactUrlOriginPath } from '../src/redaction.js';
 import { redactUrlForLog, redactUrlsInText } from '../src/cli/shared.js';
@@ -498,6 +499,7 @@ test('consolidated formatBytes, isPlainObject, URL redaction, and path normaliza
 
   // isPlainObject (canonical & re-export are identical reference)
   assert.equal(isPlainObject, manifestIsPlainObject);
+  assert.equal(isPlainObject, discoverFeedIsPlainObject);
   assert.equal(isPlainObject({}), true);
   assert.equal(isPlainObject(Object.create(null)), true);
   assert.equal(isPlainObject([]), false);
