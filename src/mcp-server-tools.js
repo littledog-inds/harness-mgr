@@ -7,6 +7,7 @@ import { explainDoctorRule } from './mcp-doctor-explain.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { handleMcpBackupDiff, handleMcpBackupLog } from './mcp-backup-tools.js';
+export { MCP_TOOL_OUTPUT_SCHEMAS } from './mcp-tool-schemas.js';
 
 export const DEFAULT_LIST_LIMIT = 100;
 export const MAX_LIST_LIMIT = 500;

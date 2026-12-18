@@ -28,6 +28,7 @@ const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
 export const NON_HOSTILE_SCRIPTS = new Set([
   'scripts/adversarial-review.mjs',
   'scripts/capture-screenshot.mjs',
+  'scripts/check-contracts.mjs',
   'scripts/check-coverage.mjs',
   'scripts/ci-changes.mjs',
   'scripts/ci-yield-draft-runs.mjs',
@@ -54,6 +55,7 @@ export const NON_HOSTILE_SCRIPTS = new Set([
   'scripts/lib/bug-filer.mjs',
   'scripts/lib/cobertura.mjs',
   'scripts/lib/codeql-patterns.mjs',
+  'scripts/lib/contract-baselines.mjs',
   'scripts/lib/docs-parity.mjs',
   'scripts/lib/empty-catch.mjs',
   'scripts/lib/flake-core.mjs',
@@ -248,6 +250,7 @@ export function isWorkflowLintConfigPath(relPath) {
 export function isNonHostileConfigOrScript(relPath) {
   if (NON_HOSTILE_SCRIPTS.has(relPath)) return true;
   if (NON_HOSTILE_REPO_FILES.has(relPath)) return true;
+  if (relPath.startsWith('scripts/contracts/') && relPath.endsWith('.json')) return true;
   if (relPath.startsWith('types/') && relPath.endsWith('.d.ts')) return true;
   if (relPath.startsWith('.github/ISSUE_TEMPLATE/')) return true;
   return false;

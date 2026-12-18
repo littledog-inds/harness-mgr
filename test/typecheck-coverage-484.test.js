@@ -71,6 +71,7 @@ test('#484: every include entry resolves to files, and scripts/ entries stay exp
   assert.deepEqual(
     config.include.filter((p) => p.startsWith('scripts/')),
     [
+      'scripts/check-contracts.mjs',
       'scripts/ci-changes.mjs',
       'scripts/ci-failure-triage.mjs',
       'scripts/classify-worker-failure-jev.mjs',
@@ -82,6 +83,7 @@ test('#484: every include entry resolves to files, and scripts/ entries stay exp
       'scripts/issue-duplicate-link.mjs',
       'scripts/lib/ci-triage-core.mjs',
       'scripts/lib/codeql-patterns.mjs',
+      'scripts/lib/contract-baselines.mjs',
       'scripts/lib/discover-downlevel-versions.mjs',
       'scripts/lib/discover-live-core.mjs',
       'scripts/lib/discover-live-issues.mjs',

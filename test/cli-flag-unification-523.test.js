@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { rmTemp } from './helpers/rm-temp.js';
 import {
   GLOBAL_FLAGS,
   ROOT_ALLOWED_FLAGS,
@@ -36,7 +37,7 @@ const BIN_PATH = path.join(REPO_ROOT, 'bin', 'hm.js');
 
 function makeSandbox(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-523-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => rmTemp(dir));
   const cfg = path.join(dir, 'config');
   const cache = path.join(dir, 'cache');
   fs.mkdirSync(cfg, { recursive: true });

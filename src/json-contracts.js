@@ -6,7 +6,7 @@
  */
 
 import { validateGuidance } from './guidance-schema.js';
-import { validateSkillSizeActionPayload } from './json-contracts-skills.js';
+import { validateSkillSizeActionPayload, validateSkillSubcommandPayload } from './json-contracts-skills.js';
 import { validateBackupPayload as validateBackupPayloadImpl, validateUndoPayload as validateUndoPayloadImpl } from './backup-json-contracts.js';
 import { validateAgentStatusContract } from './mux/agent-status.js';
 import { validateTelemetryCliPayload as validateTelemetryCliPayloadImpl } from './telemetry-schema.js';
@@ -42,8 +42,8 @@ export const CLI_JSON_CONTRACTS = Object.freeze({
     schemaVersion: JSON_SCHEMA_VERSION,
     rootType: 'object',
     versionedField: true,
-    summary: 'Host diagnostics, repo-only `--project` audit, `--fix` plan/outcome, or `--bug-report` bundle.',
-    variants: Object.freeze(['default', 'project', 'fix', 'bug-report']),
+    summary: 'Host diagnostics, repo-only `--project` audit, `--audit-fixes` verification, `--fix` plan/outcome, or `--bug-report` bundle.',
+    variants: Object.freeze(['default', 'project', 'audit-fixes', 'fix', 'bug-report']),
   }),
   discover: Object.freeze({
     command: 'discover',
@@ -78,8 +78,8 @@ export const CLI_JSON_CONTRACTS = Object.freeze({
     schemaVersion: JSON_SCHEMA_VERSION,
     rootType: 'object|array',
     versionedField: false,
-    summary: 'Array of installed skill records (`hm skills --json`), redacted multi-copy diff payload (`hm skills --diff <name> --json`), or large-skill action result (`remove`, `replace`, `keep`).',
-    variants: Object.freeze(['list', 'diff', 'remove', 'replace', 'keep']),
+    summary: 'Installed skills list (`--json`), redacted multi-copy diff (`--diff`), drift sync (`sync`), context budget (`--budget`), progressive-disclosure lint (`lint`), or large-skill action result (`remove`, `replace`, `keep`).',
+    variants: Object.freeze(['list', 'diff', 'sync', 'budget', 'lint', 'remove', 'replace', 'keep']),
   }),
   lsp: Object.freeze({
     command: 'lsp',
@@ -479,10 +479,7 @@ function validateEcosystemPayload(payload, errors) {
   }
 }
 
-/**
- * @param {unknown} payload
- * @param {string[]} errors
- */
+/** @param {unknown} payload @param {string[]} errors */
 function validateMcpPayload(payload, errors) {
   if (!Array.isArray(payload)) {
     errors.push('mcp: payload must be a JSON array');
@@ -503,10 +500,7 @@ function validateMcpPayload(payload, errors) {
   }
 }
 
-/**
- * @param {unknown} payload
- * @param {string[]} errors
- */
+/** @param {unknown} payload @param {string[]} errors */
 function validateSkillsPayload(payload, errors) {
   if (Array.isArray(payload)) {
     for (let i = 0; i < payload.length; i++) {
@@ -518,9 +512,10 @@ function validateSkillsPayload(payload, errors) {
     }
     return;
   }
-  // Variant: `hm skills remove|replace|keep ... --json` or `hm skills --diff <name> --json`
+  // Variant: `hm skills remove|replace|keep|lint|--budget|sync|--diff ... --json`
   if (isPlainObject(payload)) {
     if (validateSkillSizeActionPayload(payload, errors, checkSchemaVersionField)) return;
+    if (validateSkillSubcommandPayload(payload, errors, checkSchemaVersionField)) return;
     checkSchemaVersionField(payload, errors, 'skills(diff)', { required: true });
     if (typeof payload.ok !== 'boolean') errors.push('skills(diff): "ok" must be a boolean');
     if (typeof payload.skill !== 'string') errors.push('skills(diff): "skill" must be a string');
@@ -539,10 +534,7 @@ function validateSkillsPayload(payload, errors) {
   errors.push('skills: payload must be a JSON array, diff object, or skill action object');
 }
 
-/**
- * @param {unknown} payload
- * @param {string[]} errors
- */
+/** @param {unknown} payload @param {string[]} errors */
 function validateLspPayload(payload, errors) {
   if (!Array.isArray(payload)) {
     errors.push('lsp: payload must be a JSON array');
@@ -565,10 +557,7 @@ function validateLspPayload(payload, errors) {
   }
 }
 
-/**
- * @param {unknown} payload
- * @param {string[]} errors
- */
+/** @param {unknown} payload @param {string[]} errors */
 function validateRulesPayload(payload, errors) {
   if (Array.isArray(payload)) {
     for (let i = 0; i < payload.length; i++) {
@@ -593,10 +582,7 @@ function validateRulesPayload(payload, errors) {
   errors.push('rules: payload must be a JSON array or budget object');
 }
 
-/**
- * @param {unknown} payload
- * @param {string[]} errors
- */
+/** @param {unknown} payload @param {string[]} errors */
 function validateHooksPayload(payload, errors) {
   if (!Array.isArray(payload)) {
     errors.push('hooks: payload must be a JSON array');

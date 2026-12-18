@@ -1350,6 +1350,55 @@ test('#648 Round-2 regressions: sync projectRoot, default codexHome rebase, mani
   assert.equal(fs.existsSync(targetObj), true);
 });
 
+test('#653 remote lock retries Windows sharing errors only on exclusive open', async (t) => {
+  const { root } = makeSandbox(t);
+  const lockPath = path.join(root, 'transient.lock');
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+  t.after(() => Object.defineProperty(process, 'platform', platform));
+  Object.defineProperty(process, 'platform', { value: 'win32' });
+
+  const open = fs.openSync;
+  const failures = ['EPERM', 'EBUSY', 'EACCES'];
+  let attempts = 0;
+  t.mock.method(fs, 'openSync', (file, flags, ...rest) => {
+    if (file === lockPath && flags === 'wx') {
+      attempts++;
+      const code = failures.shift();
+      if (code) throw Object.assign(new Error(code), { code });
+    }
+    return open(file, flags, ...rest);
+  });
+
+  let entries = 0;
+  const enter = async (handle) => {
+    entries++;
+    assert.equal(handle.verifyOwnership(), true);
+  };
+  await withRemoteFileLock(lockPath, enter);
+  assert.equal(attempts, 4);
+  assert.equal(entries, 1);
+  failures.push('ENOSPC');
+  await assert.rejects(withRemoteFileLock(lockPath, enter), { code: 'ENOSPC' });
+  assert.equal(attempts, 5);
+
+  // A sharing error alone must not authorize reclaim, even for an old, empty lock.
+  fs.writeFileSync(lockPath, '', { flag: 'wx', mode: 0o600 });
+  const stale = new Date(Date.now() - 20_000);
+  fs.utimesSync(lockPath, stale, stale);
+  attempts = 0;
+  failures.push(...Array(13).fill('EACCES'));
+  await assert.rejects(withRemoteFileLock(lockPath, enter), { code: 'EACCES' });
+  assert.equal(attempts, 13);
+  assert.equal(fs.existsSync(lockPath), true);
+
+  Object.defineProperty(process, 'platform', { value: 'linux' });
+  attempts = 0;
+  failures.push('EPERM');
+  await assert.rejects(withRemoteFileLock(lockPath, enter), { code: 'EPERM' });
+  assert.equal(attempts, 1);
+  assert.equal(entries, 1);
+});
+
 test('#648 Round-3 regressions: Windows xdgConfig root, uninitialized replacement cache isolation, stale fingerprint guard, multi-process lock reclaim, and pre-entry ownership', async (t) => {
   const sb = makeSandbox(t, 'hm-648-r3-');
 

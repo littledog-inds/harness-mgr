@@ -25,6 +25,7 @@ const REPO_ROOT = path.resolve(__dirname, '..');
 export const DOCS_CHECK_SCRIPT_STEPS = Object.freeze([
   Object.freeze({ name: 'api:types', script: 'scripts/generate-api-types.mjs', args: Object.freeze(['--check']) }),
   Object.freeze({ name: 'api:docs', script: 'scripts/generate-api-docs.mjs', args: Object.freeze(['--check']) }),
+  Object.freeze({ name: 'contracts:check', script: 'scripts/check-contracts.mjs', args: Object.freeze([]) }),
   Object.freeze({ name: 'trust:check', script: 'scripts/generate-trust-index.mjs', args: Object.freeze(['--check']) }),
   Object.freeze({ name: 'man:check', script: 'scripts/generate-man.mjs', args: Object.freeze(['--check']) }),
   Object.freeze({ name: 'screenshots', script: 'scripts/capture-screenshot.mjs', args: Object.freeze(['--check']) }),
@@ -53,7 +54,7 @@ function formatHelp() {
     '  node scripts/docs-check.mjs [--help]',
     '',
     'Runs all documentation freshness, parity, and contract checks:',
-    '  - api:check (types + docs/api.md + JSDoc links)',
+    '  - api:check (types + docs/api.md + JSDoc links + frozen contract baselines)',
     '  - trust:check (docs/trust-index.md)',
     '  - man:check (man/hm.1)',
     '  - scripts/capture-screenshot.mjs --check',
