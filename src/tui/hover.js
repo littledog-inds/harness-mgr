@@ -2,7 +2,7 @@
 import path from 'node:path';
 import { shellDriftText } from './shell-profiles.js';
 import { createHash } from 'node:crypto';
-import { sanitizeText, sliceVisible, visibleLength } from '../ansi.js';
+import { sanitizeText, sliceVisible, underlineText, visibleLength } from '../ansi.js';
 import { redactSensitiveOutput } from '../redaction.js';
 
 /** @typedef {{ id: string, row: number, startCol: number, endCol: number, description: string, modal?: string }} HoverTarget */
@@ -106,7 +106,7 @@ export function finishHover(map, lines, width, state) {
   const { row, startCol, endCol } = target;
   const line = lines[row - 1];
   lines[row - 1] = sliceVisible(line, 0, startCol - 1) +
-    '\x1b[4m' + sliceVisible(line, startCol - 1, endCol) + '\x1b[24m' + sliceVisible(line, endCol, width);
+    underlineText(sliceVisible(line, startCol - 1, endCol)) + sliceVisible(line, endCol, width);
   return describeHoverTarget(target, state);
 }
 
