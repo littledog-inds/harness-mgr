@@ -51,22 +51,24 @@ const variants = {
   handleWelcomeModalKey: { up: 2, down: 2, j: 2, k: 2, left: 2, right: 2, h: 2, l: 2, '[': 2, ']': 2 },
 };
 
-// Check the conjunction containing this comparison, including Ctrl+(p or k).
-// A negated Ctrl guard belongs to a plain key, even on a line with other chords.
-function hasCtrlGuard(code, index) {
-  const before = code.slice(0, index);
-  const start = before.lastIndexOf('||');
-  const end = code.indexOf('||', index);
-  const clause = code.slice(start < 0 ? 0 : start + 2, end < 0 ? undefined : end);
-  const positive = /(![ \t]*)?\b(?:_?key|k)\??\.ctrl\b/;
-  const guard = positive.exec(clause);
-  if (guard) return !guard[1];
-  const group = before.lastIndexOf('(');
-  if (group < 0 || before.lastIndexOf(')') > group) return false;
-  const outer = before.slice(0, group);
-  const prefix = outer.split('||').at(-1);
-  const parent = positive.exec(prefix);
-  return parent && !parent[1] && prefix.trimEnd().endsWith('&&');
+// Each || starts a new alternative at the current nesting level. Record the
+// alternative containing the key at every enclosing level, so a Ctrl guard can
+// precede or follow a group without affecting its siblings.
+function namedKeys(code) {
+  const stack = [{ ctrl: false }];
+  const keys = [];
+  const syntax = /[()]|\|\||(?:![ \t]*)?\b(?:_?key|k)\??\.ctrl\b(?:\s*===?\s*false)?|(?:\b(?:_?key|k)\??\.|(?<![.\w]))name\s*===?\s*['"](\w+)['"]|['"][^'"]*['"]/g;
+  for (const [op, key] of code.matchAll(syntax)) {
+    if (key) keys.push({ key, guards: [...stack] });
+    else if (op === '(') stack.push({ ctrl: false });
+    else if (op === ')' && stack.length > 1) stack.pop();
+    else if (op === '||') stack[stack.length - 1] = { ctrl: false };
+    else if (op.endsWith('.ctrl') && !op.startsWith('!')) stack.at(-1).ctrl = true;
+  }
+  return keys.map(({ key, guards }) => {
+    if (key.length === 1 && guards.some((g) => g.ctrl)) return 'Ctrl+' + key.toUpperCase();
+    return key === 'return' ? 'enter' : key;
+  });
 }
 
 function predicates(body) {
@@ -87,11 +89,7 @@ function predicates(body) {
       if (key === ' ' && code.includes("'space'")) continue;
       add(key === ' ' ? 'space' : key);
     }
-    for (const match of code.matchAll(/(?:\b(?:_?key|k)\??\.|(?<![.\w]))name\s*===?\s*['"](\w+)['"]/g)) {
-      const key = match[1];
-      if (key.length === 1 && hasCtrlGuard(code, match.index)) add('Ctrl+' + key.toUpperCase());
-      else add(key === 'return' ? 'enter' : key);
-    }
+    if (code.includes('name')) for (const key of namedKeys(code)) add(key);
     for (const [, key] of code.matchAll(/\bis(Up|Down|Left|Right|Enter|Backspace|Escape|Space)Key\(/g)) add(key.toLowerCase());
     if (code.includes('/^[1-9]$/.test(str)')) for (const digit of '123456789') add(digit);
     if (code.includes("str >= '1' && str <= '5'")) for (const digit of '12345') add(digit);
