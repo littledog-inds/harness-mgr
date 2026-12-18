@@ -572,6 +572,8 @@ test('#853: workflow wiring and centralized Jev question definitions satisfy sec
 
   const issueHygiene = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'issue-hygiene.yml'), 'utf8');
   assert.match(issueHygiene, /^permissions: \{\}$/m);
+  const hygieneJob = issueHygiene.match(/^  hygiene:\r?\n(?: {4}.*\r?\n)+/m)?.[0] ?? '';
+  assert.match(hygieneJob, /^    permissions:\r?\n      issues: write$/m);
   assert.match(issueHygiene, /duplicate-links:/);
   assert.match(issueHygiene, /if: github\.event_name == 'issues' && github\.event\.action == 'opened' && github\.event\.issue\.pull_request == null/);
   assert.match(issueHygiene, /timeout-minutes: 5/);
