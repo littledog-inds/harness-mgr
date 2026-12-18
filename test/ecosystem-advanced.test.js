@@ -28,7 +28,7 @@ import {
   buildEcosystemInspectorPanel,
   buildEcosystemActionMenu,
 } from '../src/tui/ecosystem.js';
-import { stripAnsi, visibleLength, setColorEnabled, setIconMode } from '../src/ansi.js';
+import { stripAnsi, theme, visibleLength, setColorEnabled, setIconMode } from '../src/ansi.js';
 import { renderDiffModal } from '../src/tui/modals.js';
 import { renderFrame, createInitialTuiState } from '../src/tui.js';
 import { checkEcosystemHealth, runDoctorDiagnostics } from '../src/doctor.js';
@@ -383,15 +383,16 @@ test('#81 ecosystem: content-hash duplicate detection distinguishes identical co
       sameInspector.includes('Matching SKILL.md across 2 locations'),
       `Inspector for identical skill should show dedupe summary:\n${sameInspector}`
     );
-    assert.match(sameInspector, /\[Enter\] actions/);
-    assert.doesNotMatch(sameInspector, /\[d\]/, 'd is only a shell profile diff');
+    const cap = (key) => stripAnsi(theme.keyCap(key));
+    assert.ok(sameInspector.includes(`${cap('Enter')} actions`), sameInspector);
+    assert.ok(!sameInspector.includes(cap('d')), 'd is only a shell profile diff');
 
-    const overrideInspector = stripAnsi(buildEcosystemInspectorPanel(state, overrideRow, 64, 22).join('\n'));
+    const overrideInspector = stripAnsi(buildEcosystemInspectorPanel(state, overrideRow, 64, 40).join('\n'));
     assert.ok(
       overrideInspector.includes('Customized override'),
       `Inspector for override skill should show customized override summary:\n${overrideInspector}`
     );
-    assert.ok(overrideInspector.includes('[v]'), `Inspector for override skill should mention [v] to view diff:\n${overrideInspector}`);
+    assert.ok(overrideInspector.includes(cap('v')), `Inspector for override skill should mention [v] to view diff:\n${overrideInspector}`);
 
     // Rule Inspector also shows match/override summary
     const wsAgentsRow = rows.find((r) => r.kind === 'rule' && r.rule?.fileName === 'AGENTS.md' && r.rule?.scope === 'workspace');

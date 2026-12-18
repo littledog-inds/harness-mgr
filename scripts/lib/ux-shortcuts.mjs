@@ -51,9 +51,31 @@ const variants = {
   handleWelcomeModalKey: { up: 2, down: 2, j: 2, k: 2, left: 2, right: 2, h: 2, l: 2, '[': 2, ']': 2 },
 };
 
+// Check the conjunction containing this comparison, including Ctrl+(p or k).
+// A negated Ctrl guard belongs to a plain key, even on a line with other chords.
+function hasCtrlGuard(code, index) {
+  const before = code.slice(0, index);
+  const start = before.lastIndexOf('||');
+  const end = code.indexOf('||', index);
+  const clause = code.slice(start < 0 ? 0 : start + 2, end < 0 ? undefined : end);
+  const positive = /(![ \t]*)?\b(?:_?key|k)\??\.ctrl\b/;
+  const guard = positive.exec(clause);
+  if (guard) return !guard[1];
+  const group = before.lastIndexOf('(');
+  if (group < 0 || before.lastIndexOf(')') > group) return false;
+  const outer = before.slice(0, group);
+  const prefix = outer.split('||').at(-1);
+  const parent = positive.exec(prefix);
+  return parent && !parent[1] && prefix.trimEnd().endsWith('&&');
+}
+
 function predicates(body) {
   const found = new Map();
   const add = (key) => found.set(key, (found.get(key) || 0) + 1);
+  // Inline lookup tables, e.g. About's { c: 'copy', ... }[str].
+  for (const [, table] of body.matchAll(/\{([^{}]*)\}\s*\[\s*str\s*\]/g)) {
+    for (const [, key] of table.matchAll(/(?:^|,)\s*['"]?([A-Za-z0-9])['"]?\s*:/g)) add(key);
+  }
   // Join continued comparisons (notably Ctrl chords) before extracting the keys.
   const lines = body.replace(/(?:&&|\|\|)[ \t]*\n[ \t]*/g, (op) => op.trim() + ' ').split('\n');
   for (const [index, line] of lines.entries()) {
@@ -65,8 +87,9 @@ function predicates(body) {
       if (key === ' ' && code.includes("'space'")) continue;
       add(key === ' ' ? 'space' : key);
     }
-    for (const [, key] of code.matchAll(/(?:\b(?:_?key|k)\??\.|(?<![.\w]))name\s*===?\s*['"](\w+)['"]/g)) {
-      if (key.length === 1 && /\b(?:_?key|k)\??\.ctrl/.test(code)) add('Ctrl+' + key.toUpperCase());
+    for (const match of code.matchAll(/(?:\b(?:_?key|k)\??\.|(?<![.\w]))name\s*===?\s*['"](\w+)['"]/g)) {
+      const key = match[1];
+      if (key.length === 1 && hasCtrlGuard(code, match.index)) add('Ctrl+' + key.toUpperCase());
       else add(key === 'return' ? 'enter' : key);
     }
     for (const [, key] of code.matchAll(/\bis(Up|Down|Left|Right|Enter|Backspace|Escape|Space)Key\(/g)) add(key.toLowerCase());
@@ -104,9 +127,10 @@ export function checkShortcutUniqueness(readSource = read) {
       if (prior && prior !== command) report(`${id}: duplicate shortcut [${key}] in ${prior} and ${command}`);
       owners.set(key, command);
     };
+    // Lifecycle, suspend and hover run before filter, modal and tab dispatch.
+    for (const key of ['Ctrl+C', 'Ctrl+Z', 'f6']) bind(key, 'input');
     if (names[0].endsWith('TabKeypress')) {
       names.unshift('handleGlobalShortcutKeypress', 'handleNavigationKeypress', 'handleViewKeypress');
-      for (const key of ['Ctrl+C', 'Ctrl+Z', 'f6']) bind(key, 'input');
     }
     if (id.startsWith('backup') && id !== 'backup/prompt') {
       names.push('handleSharedTimeMachineKey');
@@ -129,6 +153,8 @@ export function checkShortcutUniqueness(readSource = read) {
           if (key === 'g' && id === 'doctor' && body.includes("str === 'g' && getTabId(state.tab, state) !== 'doctor'")) continue;
           if (key === 'e' && id !== 'ecosystem' && body.includes("str === 'e' && getTabId(state.tab, state) === 'ecosystem'")) continue;
         }
+        // Standalone Welcome and Advisor also route Ctrl+C to the same quit action.
+        if (key === 'Ctrl+C' && ['handleWelcomeModalKey', 'handleAdvisorModalKey'].includes(name)) continue;
         // Both selected and batch fixes use f. Settings row types share activate/reset.
         if (name === 'handleDoctorBatchKeys' && key === 'f') bind(key, 'handleDoctorTabKeypress');
         else if (name === 'handleActionRowKey' && ['r', 'enter', 'space', 'right'].includes(key)) bind(key, 'handleMainKey');

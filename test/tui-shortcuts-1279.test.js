@@ -20,10 +20,15 @@ test('#1279: ux check rejects shadowed global, tab, helper and modal bindings in
   const read = (file) => readFileSync(new URL('../src/tui/' + file, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
   for (const [file, handler, condition, scope, key] of [
     ['doctor-tab', 'handleDoctorTabKeypress', "str === 'q'", 'doctor', 'q'],
+    ['doctor-tab', 'handleDoctorTabKeypress', "_key?.ctrl && _key.name === 'k'", 'doctor', 'Ctrl+K'],
     ['doctor-tab', 'handleDoctorTabKeypress', "key?.ctrl && key.name === 'a'", 'doctor', 'Ctrl+A'],
     ['ecosystem-tab', 'handleEcosystemTabKeypress', "str === 'd' && item?.kind === 'skill'", 'ecosystem', 'd'],
     ['ecosystem-tab', 'handleEcosystemTabKeypress', "str === 'H'", 'ecosystem', 'H'],
+    ['ecosystem-tab', 'handleEcosystemTabKeypress', "!_key?.ctrl && _key?.name === 'h'", 'ecosystem', 'h'],
     ['simple-modals', 'handleHelpModalKeypress', "str === 'a'", 'help', 'a'],
+    ['simple-modals', 'handleHelpModalKeypress', "key?.ctrl && key.name === 'c'", 'help', 'Ctrl+C'],
+    ['global', 'handleFilterInputKeypress', "key.name === 'c' && key.ctrl", 'filter', 'Ctrl+C'],
+    ...['c', 'u', 'o', 'w'].map((key) => ['simple-modals', 'handleAboutModalKeypress', `str === '${key}'`, 'about', key]),
     ['list-modals', 'handleConfirmModalKeypress', "key?.name === 'tab'", 'confirm', 'tab'],
     ['skill-drift-modal', 'handleSkillDriftModalKeypress', "str === 'k'", 'skillDrift', 'k'],
     ['backup-modal', 'handleFilesPaneKey', "str === 'u'", 'backup/files', 'u'],
