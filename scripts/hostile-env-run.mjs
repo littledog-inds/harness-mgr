@@ -30,9 +30,10 @@ export const SUITES = Object.freeze({
 });
 
 const HELP = [
-  'Usage: node scripts/hostile-env-run.mjs [--suite unit|matrix|mcp|all] [--long-path]',
+  'Usage: node scripts/hostile-env-run.mjs [--suite unit|matrix|mcp|all] [--unit-shard=I/N] [--long-path]',
   '',
   '  --suite <name>  Suite to run (default: all)',
+  '  --unit-shard=I/N  Run unit shard I of N. With all suites, only shard 1 runs matrix and mcp.',
   '  --long-path     Put APPDATA and LOCALAPPDATA past the Windows MAX_PATH limit (Windows only)',
   '  -h, --help      Show this help',
 ].join('\n');
@@ -43,36 +44,50 @@ const HELP = [
  * @param {keyof typeof SUITES} name
  * @param {NodeJS.Platform} [platform]
  * @param {Record<string, string | undefined>} [env]
+ * @param {string} [unitShard]
  * @returns {string[]}
  */
-export function buildSuiteArgs(name, platform = process.platform, env = process.env) {
+export function buildSuiteArgs(name, platform = process.platform, env = process.env, unitShard = '') {
   const suite = SUITES[name];
   if (!suite) return [];
   if (name === 'matrix' && platform === 'win32') {
     return [...suite.args, '--timeout-ms', String(WINDOWS_MATRIX_TIMEOUT_MS)];
   }
   if (name === 'unit') {
-    return appendTestConcurrencyArg(suite.args, env);
+    const args = appendTestConcurrencyArg(suite.args, env);
+    if (unitShard) args.push(`--test-shard=${unitShard}`);
+    return args;
   }
   return [...suite.args];
 }
 
 /**
  * @param {string[]} argv
- * @returns {{ suites: string[], longPath: boolean, help: boolean, error?: string }}
+ * @returns {{ suites: string[], longPath: boolean, unitShard: string, help: boolean, error?: string }}
  */
 export function parseArgs(argv) {
-  const opts = { suites: Object.keys(SUITES), longPath: false, help: false };
+  const opts = { suites: Object.keys(SUITES), longPath: false, unitShard: '', help: false };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '-h' || arg === '--help') opts.help = true;
     else if (arg === '--long-path') opts.longPath = true;
-    else if (arg === '--suite' || arg.startsWith('--suite=')) {
+    else if (arg.startsWith('--unit-shard=')) {
+      const value = arg.slice('--unit-shard='.length);
+      const match = /^([1-9][0-9]{0,3})\/([1-9][0-9]{0,3})$/.exec(value);
+      if (opts.unitShard || !match || Number(match[1]) > Number(match[2])) {
+        return { ...opts, error: `Invalid unit shard "${value}". Expected I/N with 1 <= I <= N <= 9999.` };
+      }
+      opts.unitShard = value;
+    } else if (arg === '--suite' || arg.startsWith('--suite=')) {
       const value = arg === '--suite' ? argv[++i] : arg.slice('--suite='.length);
       if (value === 'all') opts.suites = Object.keys(SUITES);
       else if (value && Object.hasOwn(SUITES, value)) opts.suites = [value];
       else return { ...opts, error: `Unknown suite "${value ?? ''}". Expected unit, matrix, mcp, or all.` };
     } else return { ...opts, error: `Unknown argument "${arg}".` };
+  }
+  if (opts.unitShard) {
+    if (!opts.suites.includes('unit')) return { ...opts, error: '--unit-shard requires the unit suite.' };
+    if (!opts.unitShard.startsWith('1/')) opts.suites = ['unit'];
   }
   return opts;
 }
@@ -86,6 +101,10 @@ async function main() {
   if (opts.help) {
     process.stdout.write(`${HELP}\n`);
     return 0;
+  }
+  if (opts.unitShard && !process.allowedNodeEnvironmentFlags.has('--test-shard')) {
+    process.stderr.write('--unit-shard requires a Node.js runtime with --test-shard support.\n');
+    return 2;
   }
   if (opts.longPath && process.platform !== 'win32') {
     process.stderr.write('--long-path applies to Windows only.\n');
@@ -116,7 +135,7 @@ async function main() {
         break;
       }
       process.stdout.write(`\n== hostile suite: ${name} (home ${home.length} characters, base ${base.length}, LANG=${env.LANG}, TZ=${env.TZ}) ==\n`);
-      const proc = spawn(process.execPath, buildSuiteArgs(name), { cwd: REPO_ROOT, env: hostileChildEnv(process.env, env), stdio: 'inherit', shell: false });
+      const proc = spawn(process.execPath, buildSuiteArgs(name, process.platform, process.env, opts.unitShard), { cwd: REPO_ROOT, env: hostileChildEnv(process.env, env), stdio: 'inherit', shell: false });
       child = proc;
       const timer = setTimeout(() => proc.kill('SIGKILL'), suite.timeoutMs ?? SUITE_TIMEOUT_MS);
       const res = await new Promise((resolve) => {

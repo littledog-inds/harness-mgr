@@ -1508,7 +1508,7 @@ export function printDoctorText({ diagnostics, harnesses, artifacts, formatBytes
   const cfgValid = configResults.filter((cfg) => cfg.valid === true).length;
   const cfgWarn = warningConfigs.length + unreadableConfigs.length + skippedConfigs.length;
   const ph = diagnostics.pathHygiene || { totalEntries: 0, validDirs: [], deadDirs: [], duplicates: [] };
-  if (ph.deadDirs.length > 0 && !pendingPath.some((it) => it.hygieneKind === 'dead')) issueCount++;
+  if (ph.deadDirs.length > 0 && ((diagnostics.items || []).some((it) => it.kind === 'path-hygiene' && it.hygieneKind === 'dead') || !pendingPath.some((it) => it.hygieneKind === 'dead'))) issueCount++;
 
   const cfgSummaryParts = [c.green(`${cfgValid} valid`)];
   if (invalidConfigs.length > 0) cfgSummaryParts.push(c.red(`${invalidConfigs.length} invalid`));

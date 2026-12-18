@@ -271,7 +271,7 @@ export function isKnownHostileRelevantPath(relPath) {
 
 /**
  * Matches path, filesystem, backup, symlink, Windows-path, and hostile-env files
- * that warrant running the `Hostile env (windows long path)` leg on Ready PRs.
+ * that warrant running the four Windows long-path shards on Ready PRs.
  * @param {string} relPath
  * @returns {boolean}
  */

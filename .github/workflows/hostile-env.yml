@@ -28,7 +28,10 @@ jobs:
                 {"name":"ubuntu","os":"ubuntu-latest","args":""},
                 {"name":"macos","os":"macos-latest","args":""},
                 {"name":"windows","os":"windows-latest","args":""},
-                {"name":"windows long path","os":"windows-latest","args":"--long-path"}
+                {"name":"windows long path 1/4","os":"windows-latest","args":"--long-path","shard":"1/4"},
+                {"name":"windows long path 2/4","os":"windows-latest","args":"--long-path","shard":"2/4"},
+                {"name":"windows long path 3/4","os":"windows-latest","args":"--long-path","shard":"3/4"},
+                {"name":"windows long path 4/4","os":"windows-latest","args":"--long-path","shard":"4/4"}
               ]'
               || '[
                 {"name":"ubuntu","os":"ubuntu-latest","args":""},
@@ -59,10 +62,14 @@ jobs:
         shell: bash
         env:
           HOSTILE_ARGS: ${{ matrix.args }}
+          UNIT_SHARD: ${{ matrix.shard }}
         run: |
           set -euo pipefail
+          set --
           if [ -n "${HOSTILE_ARGS}" ]; then
-            npm run test:hostile -- "${HOSTILE_ARGS}"
-          else
-            npm run test:hostile
+            set -- "$@" "${HOSTILE_ARGS}"
           fi
+          if [ -n "${UNIT_SHARD}" ]; then
+            set -- "$@" "--unit-shard=${UNIT_SHARD}"
+          fi
+          npm run test:hostile -- "$@"
