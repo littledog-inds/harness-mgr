@@ -7,9 +7,19 @@ import { attachDesktopApps } from '../../desktop.js';
 import { attachProcessInfo } from '../../processes.js';
 import { recordTuiActivity } from './activity.js';
 
-function reportWslFailure(state, setNotice, message) {
-  state.statusMessage = '';
-  setNotice('error', message);
+// Only a successful retry of the same operation may dismiss its own failure.
+function createWslReporter(state, setNotice) {
+  let failure = null;
+  return (operation, target, error, success = '') => {
+    state.statusMessage = success;
+    if (error) {
+      setNotice('error', error);
+      failure = { operation, target, notice: state.notice };
+    } else if (failure?.operation === operation && failure.target === target) {
+      if (state.notice === failure.notice) state.notice = null;
+      failure = null;
+    }
+  };
 }
 
 /**
@@ -39,6 +49,7 @@ export function createSystemActions(ctx) {
     recomputeDoctorDiagnostics,
     runInModal,
   } = core;
+  const reportWsl = createWslReporter(state, setNotice);
 
   async function toggleDesktopDetection() {
     const nextVal = !state.detectDesktopApps;
@@ -97,13 +108,13 @@ export function createSystemActions(ctx) {
       if (!wslScanTracker.isCurrent(reqId)) return;
       state.wslInfo = nextInfo;
       const lspCount = (scanRes.lsps || []).filter((l) => l && (l.installed || l.opencodeConfigured)).length;
-      if (scanRes.error) reportWslFailure(state, setNotice, `WSL scan error: ${scanRes.error}`);
+      if (scanRes.error) reportWsl('scan', distroName, `WSL scan error: ${scanRes.error}`);
       else {
-        state.statusMessage = `Scanned ${distroName}: ${scanRes.harnesses.length} CLI(s)${lspCount > 0 ? `, ${lspCount} LSP(s)` : ''}`;
+        reportWsl('scan', distroName, null, `Scanned ${distroName}: ${scanRes.harnesses.length} CLI(s)${lspCount > 0 ? `, ${lspCount} LSP(s)` : ''}`);
       }
     } catch (err) {
       if (wslScanTracker.isCurrent(reqId)) {
-        reportWslFailure(state, setNotice, `WSL scan error (${distroName}): ${err?.message || err}`);
+        reportWsl('scan', distroName, `WSL scan error (${distroName}): ${err?.message || err}`);
       }
     } finally {
       endBusy(false);
@@ -162,11 +173,11 @@ export function createSystemActions(ctx) {
               state.wslScans.set(d.name, { ...state.wslScans.get(d.name), cached: true });
             }
           }
-          if (res.ok) state.statusMessage = targetName ? `Stopped ${targetName}` : 'WSL2 shut down — RAM freed';
-          else reportWslFailure(state, setNotice, `WSL stop failed: ${res.error}`);
+          if (res.ok) reportWsl('stop', targetName, null, targetName ? `Stopped ${targetName}` : 'WSL2 shut down — RAM freed');
+          else reportWsl('stop', targetName, `WSL stop failed: ${res.error}`);
         } catch (err) {
           logWslStop(false, err?.message || String(err));
-          reportWslFailure(state, setNotice, `WSL stop failed: ${err?.message || err}`);
+          reportWsl('stop', targetName, `WSL stop failed: ${err?.message || err}`);
         } finally {
           endBusy(false);
           render();
