@@ -696,12 +696,8 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
     if (handleDiscoverFeedMouseClick(runtime.lastHitMap, row, col, { state, runtime, services, core, actions, actionMenu })) {
       return;
     }
-    if (
-      runtime.lastHitMap.discoverHideBtn &&
-      row === runtime.lastHitMap.discoverHideBtn.row &&
-      col >= runtime.lastHitMap.discoverHideBtn.startCol &&
-      col <= runtime.lastHitMap.discoverHideBtn.endCol
-    ) {
+    const hitButton = (button) => button && row === button.row && col >= button.startCol && col <= button.endCol;
+    if (hitButton(runtime.lastHitMap.discoverHideBtn)) {
       state.discoverHideInstalled = !state.discoverHideInstalled;
       resetTabSelection();
       state.inspectorScroll = 0;
@@ -709,12 +705,7 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
       render();
       return;
     }
-    if (
-      runtime.lastHitMap.discoverLimitBtn &&
-      row === runtime.lastHitMap.discoverLimitBtn.row &&
-      col >= runtime.lastHitMap.discoverLimitBtn.startCol &&
-      col <= runtime.lastHitMap.discoverLimitBtn.endCol
-    ) {
+    if (hitButton(runtime.lastHitMap.discoverLimitBtn)) {
       const steps = [10, 20, 0];
       const curIdx = steps.indexOf(state.discoverLimit);
       const nextLimit = steps[(curIdx + 1) % steps.length];

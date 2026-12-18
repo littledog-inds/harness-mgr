@@ -1,3 +1,5 @@
+import { registryAppDesktopId } from './desktop-registry.js';
+import { isDiscoverDesktopAppInstalled } from './registry-app-meta.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -654,6 +656,42 @@ export async function refreshSubscribedFeeds(config, opts = {}) {
     results,
     snapshots,
   };
+}
+
+// Keep installed or archived entries out of the feed-only results.
+export function attachCatalogFeeds(items, { state, registry, runtimeEnv, hasCommand, installedAppsById, opts }) {
+  /** @type {Array<{ id?: string, homepage?: string, skillRepo?: string }>} */
+  const out = [];
+  const includeHarnesses = Boolean(opts.includeInstalledHarnesses);
+  const includeApps = Boolean(opts.includeInstalledApps);
+  const includeArchived = Boolean(opts.includeArchived);
+  for (const h of state?.harnesses || []) {
+    if ((!includeHarnesses && h?.installed) || (!includeArchived && h?.archived === true)) {
+      out.push(h);
+    }
+  }
+  for (const rh of registry?.harnesses || []) {
+    const installedRemote = !includeHarnesses && Array.isArray(rh?.commands) && rh.commands.some((cmd) => hasCommand(cmd));
+    if (installedRemote || (!includeArchived && rh?.archived === true)) out.push(rh);
+  }
+  for (const a of registry?.apps || []) {
+    const installedApp = !includeApps && isDiscoverDesktopAppInstalled(a, installedAppsById, registryAppDesktopId(a), runtimeEnv);
+    if (installedApp || (!includeArchived && a?.archived === true)) out.push(a);
+  }
+  if (!includeArchived) {
+    for (const list of [registry?.utilities, registry?.mcps, registry?.skills, registry?.lsps]) {
+      for (const entry of list || []) {
+        if (entry?.archived === true) out.push(entry);
+      }
+    }
+  }
+  return attachDiscoverFeeds(items, {
+    config: opts.config,
+    feedSnapshots: opts.feedSnapshots,
+    cacheDir: opts.cacheDir,
+    ascii: opts.ascii,
+    excludedItems: out,
+  });
 }
 
 /**

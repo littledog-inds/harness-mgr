@@ -338,6 +338,25 @@ test('#711 fetch & cache: subscribed-only fetch, HM_OFFLINE cache fallback, time
   assert.equal(Object.keys(loadCachedSubscribedFeedSnapshots(cfg, { cacheDir })).length, 0);
 });
 
+test('#711 CLI: hm config discover and hm discover feeds share persisted subscriptions', (t) => {
+  const { root, configDir, cacheDir } = makeTempEnv('hm-feeds-config-');
+  t.after(() => rmTemp(root));
+  const json = (...args) => {
+    const run = runHmCli([...args, '--json'], { configDir, cacheDir });
+    assert.equal(run.status, 0, run.stderr);
+    return JSON.parse(run.stdout);
+  };
+  const enabled = json('config', 'discover.feeds.hackernews', 'on');
+  assert.equal(enabled.value.feeds.hackernews, true);
+  assert.equal(json('discover', 'feeds', 'list').feeds.find((f) => f.id === 'hackernews').enabled, true);
+  json('discover', 'feeds', 'disable', 'hackernews');
+  assert.equal(json('config', 'discover', 'show').value.feeds.hackernews, false);
+  const invalid = runHmCli(['config', 'discover', 'enable', 'unknown-feed', '--json'], { configDir, cacheDir });
+  assert.equal(invalid.status, 2);
+  assert.equal(JSON.parse(invalid.stdout).code, 'INVALID_ARG');
+  assert.equal(loadConfig({ configDir }).discover.feeds.hackernews, false);
+});
+
 test('#711 CLI: hm discover feeds list|enable|disable|add|remove|refresh (--json + atomic 0600 + offline + errors)', async (t) => {
   const { root, configDir, cacheDir } = makeTempEnv('hm-feeds-cli-');
   t.after(() => rmTemp(root));

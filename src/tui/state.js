@@ -1,3 +1,4 @@
+import { initialDiscoverFilters } from './discover-feeds.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { IS_WIN, normalizeFsPath } from '../platform.js';
@@ -327,26 +328,7 @@ export function createInitialTuiState(overrides = {}) {
     discoverLimit: typeof initialConfig.discoverLimitPerCategory === 'number' ? initialConfig.discoverLimitPerCategory : 10,
     discoverCategoryBreakdown: initialConfig.discoverCategoryBreakdown !== false,
     discoverHideInstalled: false,
-    discoverSubCategory:
-      typeof overrides.discoverSubCategory === 'string'
-        ? overrides.discoverSubCategory
-        : typeof overrides.discoverSkillCategory === 'string' && overrides.tabFilter?.discover === 'skill'
-          ? overrides.discoverSkillCategory
-          : 'all',
-    discoverSkillCategory:
-      typeof overrides.discoverSkillCategory === 'string'
-        ? overrides.discoverSkillCategory
-        : typeof overrides.discoverSubCategory === 'string' && overrides.tabFilter?.discover === 'skill'
-          ? overrides.discoverSubCategory
-          : 'all',
-    discoverFeedFilter: typeof overrides.discoverFeedFilter === 'string' ? overrides.discoverFeedFilter : 'all',
-    discoverFeedSnapshots: overrides.discoverFeedSnapshots && typeof overrides.discoverFeedSnapshots === 'object' ? overrides.discoverFeedSnapshots : {},
-    discoverFeedScroll: null,
-    discoverFeedGen: 0,
-    discoverFeedWipeMarker: /** @type {any} */ (undefined),
-    _discoverFeedRefreshAc: /** @type {AbortController | null} */ (null),
-    subCategoryScroll: null,
-    skillCategoryScroll: null,
+    ...initialDiscoverFilters(overrides),
     tabFilter: { installed: 'all', discover: 'all', doctor: 'all', ecosystem: 'all' },
     tabFilterScroll: {},
     tabSort: { installed: 'default', discover: 'popular', doctor: 'severity', ecosystem: 'type' },

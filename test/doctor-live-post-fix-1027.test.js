@@ -3096,7 +3096,7 @@ test('#1027 R10: stdio-with-url MCP guard, Windows cmd.exe LSP block, scoped/ful
   const origContent = '#!/bin/sh\r\necho orig\r\n';
   putFile(editedFile, origContent);
   const preSnap = createBackupSnapshot({ trigger: 'auto:doctor-fix', backupDir: storeDir, homeDir: home, targets: [editedFile] });
-  assert.equal(preSnap.ok, true);
+  assert.equal(preSnap.ok, true, preSnap.error);
   // Fix runs and writes post-fix content (still CRLF so verification fails)
   const postFixBytes = '#!/bin/sh\r\necho fixed-but-crlf\r\n';
   putFile(editedFile, postFixBytes);

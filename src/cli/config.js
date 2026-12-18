@@ -96,6 +96,17 @@ function throwMissingConfigArg(usage, examples, message) {
   throwMissingArgumentError({ name: 'config', usage, examples }, message);
 }
 
+function parseConfigToggle(ctx, name, val) {
+  const usage = `hm config ${name} <on|off>`;
+  const examples = [`hm config ${name} on`, `hm config ${name} off`];
+  if (!val) throwMissingConfigArg(usage, examples, `Missing required value <on|off> for \`hm config ${name}\`.`);
+  if (val === 'on' || val === 'true') return true;
+  if (val === 'off' || val === 'false') return false;
+  reportConfigError(ctx, `Invalid ${name} setting "${cleanSingleLine(val)}". Expected \`on\` or \`off\`.`, 2, {
+    usage, examples, hint: "Run 'hm config --help' for details.",
+  });
+}
+
 /**
  * Record one `hm config` mutation in the activity log (#255) — key names only, never values.
  * @param {'ok' | 'failed' | 'cancelled'} outcome
@@ -386,17 +397,7 @@ export async function cmdConfig(ctx) {
   }
 
   if (key === 'desktop' || key === 'detectdesktopapps') {
-    if (!val) {
-      throwMissingConfigArg('hm config desktop <on|off>', ['hm config desktop on', 'hm config desktop off'], 'Missing required value <on|off> for `hm config desktop`.');
-    }
-    if (val !== 'on' && val !== 'off' && val !== 'true' && val !== 'false') {
-      reportConfigError(ctx, `Invalid desktop setting "${cleanSingleLine(val)}". Expected \`on\` or \`off\`.`, 2, {
-        usage: 'hm config desktop <on|off>',
-        examples: ['hm config desktop on', 'hm config desktop off'],
-        hint: "Run 'hm config --help' for details.",
-      });
-    }
-    const enabled = val === 'on' || val === 'true';
+    const enabled = parseConfigToggle(ctx, 'desktop', val);
     const saved = persistConfigOrFail(ctx, { detectDesktopApps: enabled }, 'save desktop detection setting');
     if (!saved) return;
     if (flags.has('--json')) {
@@ -521,21 +522,7 @@ export async function cmdConfig(ctx) {
   }
 
   if (key === 'no-color' || key === 'nocolor') {
-    if (!val) {
-      throwMissingConfigArg(
-        'hm config no-color <on|off>',
-        ['hm config no-color on', 'hm config no-color off'],
-        'Missing required value <on|off> for `hm config no-color`.'
-      );
-    }
-    if (val !== 'on' && val !== 'off' && val !== 'true' && val !== 'false') {
-      reportConfigError(ctx, `Invalid no-color setting "${cleanSingleLine(val)}". Expected \`on\` or \`off\`.`, 2, {
-        usage: 'hm config no-color <on|off>',
-        examples: ['hm config no-color on', 'hm config no-color off'],
-        hint: "Run 'hm config --help' for details.",
-      });
-    }
-    const enabled = val === 'on' || val === 'true';
+    const enabled = parseConfigToggle(ctx, 'no-color', val);
     const saved = persistConfigOrFail(ctx, { noColor: enabled }, 'save no-color setting');
     if (!saved) return;
     setColorPolicy(
@@ -595,21 +582,7 @@ export async function cmdConfig(ctx) {
   }
 
   if (key === 'offline' || key === 'offlinemode' || key === 'offline-mode') {
-    if (!val) {
-      throwMissingConfigArg(
-        'hm config offline <on|off>',
-        ['hm config offline on', 'hm config offline off'],
-        'Missing required value <on|off> for `hm config offline`.'
-      );
-    }
-    if (val !== 'on' && val !== 'off' && val !== 'true' && val !== 'false') {
-      reportConfigError(ctx, `Invalid offline setting "${cleanSingleLine(val)}". Expected \`on\` or \`off\`.`, 2, {
-        usage: 'hm config offline <on|off>',
-        examples: ['hm config offline on', 'hm config offline off'],
-        hint: "Run 'hm config --help' for details.",
-      });
-    }
-    const enabled = val === 'on' || val === 'true';
+    const enabled = parseConfigToggle(ctx, 'offline', val);
     const saved = persistConfigOrFail(ctx, { offlineMode: enabled }, 'save offline mode setting');
     if (!saved) return;
     setConfigOfflineMode(enabled);
@@ -824,11 +797,21 @@ export async function cmdConfig(ctx) {
 
   const isDiscoverDotKey = key.startsWith('discover.');
   if (key === 'discover' || key === 'discover-feeds' || isDiscoverDotKey) {
-    const curDiscover = loadConfig().discover; const res = parseDiscoverConfigCommand(key, positional.slice(1), curDiscover);
-    if (!res.ok) return res.isMissingArg ? throwMissingConfigArg(res.usage, res.examples, res.error) : reportConfigError(ctx, res.error, 2, { usage: res.usage, examples: res.examples, hint: "Run 'hm discover feeds --help' for details." });
-    if (res.mode === 'show') return void console.log(flags.has('--json') ? JSON.stringify({ ok: true, key: 'discover', value: res.value, path: getConfigPath() }, null, 2) : res.message);
+    const curDiscover = loadConfig().discover;
+    const res = parseDiscoverConfigCommand(key, positional.slice(1), curDiscover);
+    if (!res.ok) {
+      if (res.isMissingArg) return throwMissingConfigArg(res.usage, res.examples, res.error);
+      return reportConfigError(ctx, res.error, 2, {
+        usage: res.usage, examples: res.examples, hint: "Run 'hm discover feeds --help' for details.",
+      });
+    }
+    const showJson = (value, path) => console.log(JSON.stringify({ ok: true, key: 'discover', value, path }, null, 2));
+    if (res.mode === 'show') return flags.has('--json') ? showJson(res.value, getConfigPath()) : console.log(res.message);
     const saved = persistConfigOrFail(ctx, { discover: res.nextDiscover }, 'save discover feeds setting', { discover: curDiscover });
-    if (saved) { if (flags.has('--json')) console.log(JSON.stringify({ ok: true, key: 'discover', value: saved.config?.discover ?? res.nextDiscover, path: saved.path || getConfigPath() }, null, 2)); else logWrite(`${res.message} (${c.gray(configPathText())}).`); } return;
+    if (!saved) return;
+    if (flags.has('--json')) return showJson(saved.config?.discover ?? res.nextDiscover, saved.path || getConfigPath());
+    logWrite(`${res.message} (${c.gray(configPathText())}).`);
+    return;
   }
 
   if (key === 'remote-control' || key === 'remotecontrol' || key === 'remotecontrolenabled') {

@@ -3,6 +3,31 @@ import { getSubscribedFeeds, listConfiguredFeeds, normalizeDiscoverConfig } from
 import { buildProposeCatalogUrl, formatUnvettedBadge, isUnvettedDiscoverItem } from '../discover-subscriptions.js';
 import { isOfflineMode } from '../net.js';
 
+export function initialDiscoverFilters(overrides) {
+  return {
+    discoverSubCategory:
+      typeof overrides.discoverSubCategory === 'string'
+        ? overrides.discoverSubCategory
+        : typeof overrides.discoverSkillCategory === 'string' && overrides.tabFilter?.discover === 'skill'
+          ? overrides.discoverSkillCategory
+          : 'all',
+    discoverSkillCategory:
+      typeof overrides.discoverSkillCategory === 'string'
+        ? overrides.discoverSkillCategory
+        : typeof overrides.discoverSubCategory === 'string' && overrides.tabFilter?.discover === 'skill'
+          ? overrides.discoverSubCategory
+          : 'all',
+    discoverFeedFilter: typeof overrides.discoverFeedFilter === 'string' ? overrides.discoverFeedFilter : 'all',
+    discoverFeedSnapshots: overrides.discoverFeedSnapshots && typeof overrides.discoverFeedSnapshots === 'object' ? overrides.discoverFeedSnapshots : {},
+    discoverFeedScroll: null,
+    discoverFeedGen: 0,
+    discoverFeedWipeMarker: /** @type {any} */ (undefined),
+    _discoverFeedRefreshAc: /** @type {AbortController | null} */ (null),
+    subCategoryScroll: null,
+    skillCategoryScroll: null,
+  };
+}
+
 /**
  * Return ordered feed filter pill definitions for the active Discover config (`All` + subscribed feeds).
  *
@@ -422,4 +447,21 @@ export function openDiscoverFeedsModal(ctx) {
     })),
   };
   render();
+}
+
+export function discoverInspectorActions(item, isUnvetted, wslCmd) {
+  const dActs = [];
+  if (isUnvetted) {
+    dActs.push({ key: 'Space', label: 'inspect', style: theme.accent2 });
+    if (item.homepage) dActs.push({ key: 'o', label: 'open repo', short: 'repo', style: theme.subtle });
+    dActs.push({ key: 'Enter', label: 'actions' });
+  } else {
+    if (item.defaultInstall?.cmd) dActs.push({ key: 'i', label: item.alreadyInstalled ? 'reinstall' : 'install', style: theme.ok });
+    if (item.homepage) dActs.push({ key: 'o', label: 'web', style: theme.subtle });
+    if ((item.alreadyInstalled || item.partialMatch) && ['mcp', 'skill', 'utility', 'lsp'].includes(item.discoverKind)) {
+      dActs.push({ key: 'X', label: 'uninstall', style: theme.warn });
+    }
+    dActs.push({ key: 'Enter', label: wslCmd ? 'actions / WSL' : 'more', short: wslCmd ? 'actions' : 'more' });
+  }
+  return dActs;
 }

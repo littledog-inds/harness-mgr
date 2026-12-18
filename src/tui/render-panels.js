@@ -43,7 +43,7 @@ import {
 } from '../discover.js';
 import { formatStars } from '../versions.js';
 import { isUnvettedDiscoverItem } from '../discover-subscriptions.js';
-import { appendDiscoverFeedInspectorRows, buildDiscoverFeedPillRow, formatDiscoverRowBadges } from './discover-feeds.js';
+import { discoverInspectorActions, appendDiscoverFeedInspectorRows, buildDiscoverFeedPillRow, formatDiscoverRowBadges } from './discover-feeds.js';
 import { formatRelativeAge, getWslHarnessStatus } from '../wsl.js';
 import { canOfferPrimaryUpdate, getUtilityUpdateHint, getWslFooterVerb, getWslUpdateHint } from './update-gating.js';
 import { formatBytes } from '../updater.js';
@@ -1406,20 +1406,7 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
       if (item.shimOnly) content.push(' ' + theme.warn('○ VS Code shim detected — press [i] to install CLI.'));
     }
     if (!isPopup) {
-      const dActs = [];
-      if (isUnvetted) {
-        dActs.push({ key: 'Space', label: 'inspect', style: theme.accent2 });
-        if (item.homepage) dActs.push({ key: 'o', label: 'open repo', short: 'repo', style: theme.subtle });
-        dActs.push({ key: 'Enter', label: 'actions' });
-      } else {
-        if (item.defaultInstall?.cmd) dActs.push({ key: 'i', label: item.alreadyInstalled ? 'reinstall' : 'install', style: theme.ok });
-        if (item.homepage) dActs.push({ key: 'o', label: 'web', style: theme.subtle });
-        if ((item.alreadyInstalled || item.partialMatch) && ['mcp', 'skill', 'utility', 'lsp'].includes(item.discoverKind)) {
-          dActs.push({ key: 'X', label: 'uninstall', style: theme.warn });
-        }
-        dActs.push({ key: 'Enter', label: wslCmd ? 'actions / WSL' : 'more', short: wslCmd ? 'actions' : 'more' });
-      }
-      addActions(dActs);
+      addActions(discoverInspectorActions(item, isUnvetted, wslCmd));
     }
   }
 

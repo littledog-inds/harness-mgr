@@ -25,6 +25,13 @@ import { runBatchHarnessUpdates } from '../batch-update.js';
 import { detectMcpInstallHarnesses, runMcpConfigure } from '../../mcp-install.js';
 import { detectSkillInstallHarnesses, runSkillHarnessLink } from '../../skill-install.js';
 
+function blockUnvettedInstall(item, { setNotice, render }) {
+  if (!isUnvettedDiscoverItem(item)) return false;
+  setNotice('warn', `${sanitizeText(item?.name || item?.id || 'Item')} is an unvetted feed item and cannot be installed automatically.`);
+  render();
+  return true;
+}
+
 /**
  * Discover installs, batch selection, and batch update/install confirms.
  * @param {{ state: any, runtime: any, services: any, core: any, actions: Record<string, any> }} ctx Shared TUI context; `actions` is the late-bound aggregate of every action controller.
@@ -54,11 +61,7 @@ export function createInstallActions(ctx) {
 
   function confirmInstallDiscoverItem(item) {
     if (!item) return;
-    if (isUnvettedDiscoverItem(item)) {
-      setNotice('warn', `${sanitizeText(item.name || item.id)} is an unvetted feed item — inspect or open its repo instead of auto-installing.`);
-      render();
-      return;
-    }
+    if (blockUnvettedInstall(item, core)) return;
     if (!item.defaultInstall?.cmd) {
       if (item.homepage) {
         if (isOfflineMode({ env })) {
@@ -248,11 +251,7 @@ export function createInstallActions(ctx) {
   }
 
   function confirmInstallDiscoverInWsl(item, distroName) {
-    if (isUnvettedDiscoverItem(item)) {
-      setNotice('warn', `${sanitizeText(item?.name || item?.id || 'Item')} is an unvetted feed item and cannot be installed automatically.`);
-      render();
-      return;
-    }
+    if (blockUnvettedInstall(item, core)) return;
     if (isOfflineMode({ env })) {
       setNotice('warn', 'Offline mode is active (--offline / HM_OFFLINE=1 / offlineMode); WSL package installs are disabled.');
       render();
@@ -408,8 +407,7 @@ export function createInstallActions(ctx) {
   }
 
   function confirmBatchInstallDiscover(targets) {
-    const blockedUnvetted = (Array.isArray(targets) ? targets : []).filter((it) => isUnvettedDiscoverItem(it));
-    if (blockedUnvetted.length > 0) {
+    if (targets.some(isUnvettedDiscoverItem)) {
       setNotice('warn', 'Unvetted feed items cannot be batch-installed. Deselect unvetted items first.');
       render();
       return;
@@ -603,5 +601,45 @@ export function createInstallActions(ctx) {
     toggleBatchSelectCurrent,
     confirmBatchUpdateInstalled,
     confirmBatchInstallDiscover,
+  };
+}
+
+export function buildDiscoverInstallAction(item, { state, confirmInstallDiscoverItem, render, runInModal, installDiscoverHarness }) {
+  return {
+    label: 'Install harness',
+    hint: item.defaultInstall.label,
+    run: () => {
+      if (typeof confirmInstallDiscoverItem === 'function') {
+        confirmInstallDiscoverItem(item);
+        return;
+      }
+      state.confirm = {
+        title: `Install ${item.name}`,
+        lines: [
+          `Harness: ${c.bold(theme.text(item.name))} (${item.vendor})`,
+          `Command: ${theme.accent2(item.defaultInstall.label)}`,
+        ],
+        onConfirm: () => {
+          const discoverKind = item.discoverKind || item.itemKind || 'harness';
+          const versionTarget =
+            discoverKind === 'utility'
+              ? { kind: 'utility', id: item.id, name: item.name }
+              : discoverKind === 'harness' || discoverKind === 'cli' || discoverKind === 'tui'
+                ? { kind: 'harness', id: item.id, name: item.name }
+                : null;
+          return runInModal(
+            `Installing ${item.name}`,
+            (onLine, signal) => installDiscoverHarness(item, onLine, { signal }),
+            {
+              actionLabel: `Installing ${item.name}`,
+              commandLabel: item.defaultInstall?.label || null,
+              beforeVersion: versionTarget ? item.installedVersion || item.version || null : null,
+              versionTarget,
+            }
+          );
+        },
+      };
+      render();
+    },
   };
 }

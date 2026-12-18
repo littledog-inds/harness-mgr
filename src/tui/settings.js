@@ -81,6 +81,10 @@ function makeModalResult(payload) {
   return payload;
 }
 
+function overrideSource(source, fallback) {
+  return typeof source === 'string' && source.trim() ? source.trim() : fallback;
+}
+
 function formatBooleanOverride(saved, effective, source) {
   const savedLabel = saved ? 'ON' : 'OFF';
   if (!source) return savedLabel;
@@ -336,20 +340,18 @@ export function getSettingsRows(sm, currentThemeName) {
   const discoverCategoryBreakdown = cfg.discoverCategoryBreakdown !== false;
   const iconVal = formatIconMode(cfg.icons);
 
-  const viewSource = typeof ov.viewModeSource === 'string' && ov.viewModeSource.trim() ? ov.viewModeSource.trim() : 'CLI flag';
+  const viewSource = overrideSource(ov.viewModeSource, 'CLI flag');
   const viewDisplay = effective.isCliViewOverride
     ? `${formatViewMode(effective.viewMode)} (${viewSource})`
     : formatViewMode(cfg.viewMode);
 
   const hasThemeOverride = typeof ov.theme === 'string' && ov.theme.trim().length > 0;
-  const themeSource =
-    typeof ov.themeSource === 'string' && ov.themeSource.trim() ? ov.themeSource.trim() : 'session override';
+  const themeSource = overrideSource(ov.themeSource, 'session override');
   const effectiveThemeId = hasThemeOverride ? ov.theme.trim() : cfg.theme || DEFAULT_CONFIG.theme;
   const themeDisplay = hasThemeOverride ? `${themeLabel} (${themeSource})` : themeLabel;
 
   const hasNoColorOverride = typeof ov.noColor === 'boolean';
-  const noColorSource =
-    typeof ov.noColorSource === 'string' && ov.noColorSource.trim() ? ov.noColorSource.trim() : 'session override';
+  const noColorSource = overrideSource(ov.noColorSource, 'session override');
   const noColorLocked = hasNoColorOverride ? ov.noColorLocked !== false : false;
   const savedNoColor = Boolean(cfg.noColor);
   const effectiveNoColor = hasNoColorOverride ? ov.noColor : savedNoColor;
@@ -357,8 +359,7 @@ export function getSettingsRows(sm, currentThemeName) {
 
   const rawIconOverride = ov.icons || ov.iconOverride || null;
   const hasIconsOverride = typeof rawIconOverride === 'string' && ICON_MODES.includes(rawIconOverride);
-  const iconsSource =
-    typeof ov.iconsSource === 'string' && ov.iconsSource.trim() ? ov.iconsSource.trim() : 'CLI flag';
+  const iconsSource = overrideSource(ov.iconsSource, 'CLI flag');
   const effectiveIcons = hasIconsOverride ? rawIconOverride : iconVal;
   const resolvedActiveIcon =
     typeof sm?.activeIconMode === 'string' && ['nerd', 'unicode', 'ascii'].includes(sm.activeIconMode)
@@ -371,8 +372,7 @@ export function getSettingsRows(sm, currentThemeName) {
       : iconVal;
 
   const hasMouseOverride = typeof ov.mouse === 'boolean';
-  const mouseSource =
-    typeof ov.mouseSource === 'string' && ov.mouseSource.trim() ? ov.mouseSource.trim() : 'CLI flag';
+  const mouseSource = overrideSource(ov.mouseSource, 'CLI flag');
   const savedMouse = Boolean(cfg.mouse);
   const effectiveMouse = hasMouseOverride ? ov.mouse : savedMouse;
   const mouseDisplay = hasMouseOverride
@@ -382,10 +382,7 @@ export function getSettingsRows(sm, currentThemeName) {
       : 'OFF';
 
   const hasOscOverride = typeof ov.oscProgress === 'boolean';
-  const oscSource =
-    typeof ov.oscProgressSource === 'string' && ov.oscProgressSource.trim()
-      ? ov.oscProgressSource.trim()
-      : 'session override';
+  const oscSource = overrideSource(ov.oscProgressSource, 'session override');
   const oscLocked = hasOscOverride ? ov.oscProgressLocked !== false : false;
   const savedOsc = Boolean(cfg.oscProgress);
   const effectiveOsc = hasOscOverride ? ov.oscProgress : savedOsc;
@@ -393,10 +390,7 @@ export function getSettingsRows(sm, currentThemeName) {
 
   const savedTimeout = typeof cfg.networkTimeout === 'number' ? cfg.networkTimeout : null;
   const hasTimeoutOverride = typeof ov.networkTimeout === 'number' && Number.isFinite(ov.networkTimeout);
-  const timeoutSource =
-    typeof ov.networkTimeoutSource === 'string' && ov.networkTimeoutSource.trim()
-      ? ov.networkTimeoutSource.trim()
-      : 'session override';
+  const timeoutSource = overrideSource(ov.networkTimeoutSource, 'session override');
   const timeoutLocked = hasTimeoutOverride ? ov.networkTimeoutLocked !== false : false;
   const effectiveTimeout = hasTimeoutOverride ? ov.networkTimeout : savedTimeout;
   const timeoutDisplay = !hasTimeoutOverride
@@ -407,20 +401,14 @@ export function getSettingsRows(sm, currentThemeName) {
 
   const savedOffline = Boolean(cfg.offlineMode);
   const hasOfflineOverride = typeof ov.offlineMode === 'boolean';
-  const offlineSource =
-    typeof ov.offlineModeSource === 'string' && ov.offlineModeSource.trim()
-      ? ov.offlineModeSource.trim()
-      : 'session override';
+  const offlineSource = overrideSource(ov.offlineModeSource, 'session override');
   const offlineLocked = hasOfflineOverride ? ov.offlineModeLocked !== false : false;
   const effectiveOffline = hasOfflineOverride ? ov.offlineMode : savedOffline;
   const offlineDisplay = formatBooleanOverride(savedOffline, effectiveOffline, hasOfflineOverride ? offlineSource : null);
 
   const savedGithubToken = cfg.useGithubToken !== false;
   const hasGithubTokenOverride = typeof ov.useGithubToken === 'boolean';
-  const githubTokenSource =
-    typeof ov.useGithubTokenSource === 'string' && ov.useGithubTokenSource.trim()
-      ? ov.useGithubTokenSource.trim()
-      : 'session override';
+  const githubTokenSource = overrideSource(ov.useGithubTokenSource, 'session override');
   const githubTokenLocked = hasGithubTokenOverride ? ov.useGithubTokenLocked !== false : false;
   const effectiveGithubToken = hasGithubTokenOverride ? ov.useGithubToken : savedGithubToken;
   const githubTokenDisplay = formatBooleanOverride(savedGithubToken, effectiveGithubToken, hasGithubTokenOverride ? githubTokenSource : null);
