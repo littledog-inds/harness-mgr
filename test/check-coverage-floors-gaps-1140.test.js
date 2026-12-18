@@ -281,6 +281,20 @@ test('#1140 DEFAULT_MODULE_FLOORS and DEFAULT_THRESHOLDS cover critical subsyste
   assert.ok(DEFAULT_THRESHOLDS.minFuncs >= 89);
 });
 
+test('#1140 exact floors retain directory minimums and stricter file limits from #656', () => {
+  for (const [file, floor] of Object.entries(DEFAULT_MODULE_FLOORS)) {
+    for (const prefix of ['src/remote/', 'src/sync/']) {
+      if (file === prefix || !file.startsWith(prefix)) continue;
+      const minimum = DEFAULT_MODULE_FLOORS[prefix];
+      assert.ok(floor.lines >= minimum.lines, file);
+      assert.ok(floor.branches >= minimum.branches, file);
+    }
+  }
+  assert.deepEqual(DEFAULT_MODULE_FLOORS['src/remote/policy.js'], { lines: 85, branches: 60 });
+  assert.deepEqual(DEFAULT_MODULE_FLOORS['src/sync/drift-store.js'], { lines: 80, branches: 70 });
+  assert.deepEqual(DEFAULT_MODULE_FLOORS['src/mcp-server.js'], { lines: 85, branches: 80 });
+});
+
 test('#1140 parseLcovReport populates branchesUncovered for --gaps', () => {
   const lcovReport = parseLcovReport('SF:src/cli/backup-auto.js\nDA:1,1\nBRF:10\nBRH:4\nend_of_record\n', REPO_ROOT);
   const lcovEntry = lcovReport.files.find((f) => f.file === 'src/cli/backup-auto.js');
