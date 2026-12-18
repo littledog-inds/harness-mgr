@@ -398,6 +398,24 @@ test('#297: Tier-1 contract — config parsing, MCP discovery, instruction rules
 // Issue #313 — Package-Manager-First Classification & Upgrade Routing
 // ============================================================================
 
+test('#1290: Windows shim ownership needs both a nonempty wrapper and a matching target manifest', () => {
+  const hit = { command: 'codex', path: 'C:\\Tools\\codex.cmd', dir: 'C:\\Tools', ext: '.cmd' };
+  const wrapper = '"node" "D:\\Packages\\node_modules\\@openai\\codex\\bin\\codex.js" %*\r\n';
+  const classify = (text, name) => classifyInstall(hit, getHarnessById('codex'), new Map(), null, {
+    platform: 'win32',
+    homeDir: 'C:\\Home',
+    fs: makeMockFs({ files: {
+      [hit.path]: text,
+      'D:\\Packages\\node_modules\\@openai\\codex\\package.json': JSON.stringify({ name, version: '1.2.3' }),
+    } }),
+  });
+  assert.notEqual(classify('', '@openai/codex').packageManager, 'npm');
+  assert.notEqual(classify(wrapper, 'other').packageManager, 'npm');
+  const result = classify(wrapper, '@openai/codex');
+  assert.equal(result.npmPrefix, 'D:\\Packages');
+  assert.equal(result.localVersion, '1.2.3');
+});
+
 test('#313: classifyInstall detects Scoop shims, apps, $SCOOP, and $SCOOP_GLOBAL across harnesses', () => {
   const opencode = getHarnessById('opencode');
   const codex = getHarnessById('codex');

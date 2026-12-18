@@ -1095,7 +1095,7 @@ export function evaluateNpmAllowScriptsPolicy(allowScripts, pkgName, installedVe
 
 function hasPinnedAllowScriptsEntry(allowScripts, pkgName, installedVersion) {
   const prefix = `${pkgName}@`;
-  for (const [key, rawVal] of Object.entries(allowScripts || {})) {
+  for (const [key, rawVal] of Object.entries(allowScripts)) {
     if (rawVal !== true) continue;
     if (!key.startsWith(prefix)) continue;
     const expr = key.slice(prefix.length).trim();

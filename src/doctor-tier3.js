@@ -1237,7 +1237,7 @@ export function buildRedactedDoctorPreview(rawItem, opts = {}) {
   };
 
   let redactedLines = null;
-  let lineAligned = true;
+  let lineAligned;
   if (looksLikeJson) {
     const structural = bounded.truncated
       ? null

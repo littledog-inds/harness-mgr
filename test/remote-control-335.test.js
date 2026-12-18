@@ -158,6 +158,21 @@ function runHmCli(args, extraEnv = {}) {
   });
 }
 
+test('#1290 listen specs distinguish omitted ports from empty or out-of-range ports', () => {
+  for (const [spec, host, port] of [
+    ['localhost', 'localhost', 0],
+    ['[::1]', '::1', 0],
+    ['[::1]:65535', '::1', 65535],
+    [':0', '127.0.0.1', 0],
+    ['8080', '127.0.0.1', 8080],
+  ]) {
+    assert.deepEqual(parseListenSpec(spec), { ok: true, host, port, isLan: false }, spec);
+  }
+  for (const spec of [':', 'localhost:', '[::1]:', '[::1]x', '[::1]:65536']) {
+    assert.equal(parseListenSpec(spec).ok, false, spec);
+  }
+});
+
 test('#335 protocol helpers: tokens, listen specs, key/mouse/paste encoding', () => {
   const tok = createSessionToken();
   assert.ok(tok.length >= 32);

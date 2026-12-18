@@ -3951,7 +3951,7 @@ export function executeBugFiling(findings, opts = {}) {
     '{count: length, issues: [.[] | select(.pull_request == null) | {number, title, labels: [.labels[]?.name], fingerprints: [(.body // "") | scan("cli-matrix:[0-9a-f]{12}")]}]}';
   const openIssues = [];
   let ghLookupError = null;
-  for (let page = 1; !ghLookupError; page++) {
+  for (let page = 1; ; page++) {
     if (page > GH_MAX_ISSUE_PAGES) {
       ghLookupError = `Open-issue lookup stopped after ${GH_MAX_ISSUE_PAGES} pages; the duplicate check is incomplete`;
       break;

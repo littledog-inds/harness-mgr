@@ -1634,7 +1634,7 @@ function extractStaticTemplatesInOrder(src) {
   const out = [];
   if (!src.includes('`')) return out;
   const len = src.length;
-  /** @type {Array<{ braceDepth: number, hasExpr: boolean, content: string }>} */
+  /** @type {Array<{ braceDepth: number }>} */
   const tplStack = [];
   for (let i = 0; i < len; i += 1) {
     const ch = src[i];
@@ -1684,7 +1684,6 @@ function extractStaticTemplatesInOrder(src) {
             }
             if (tc === '$' && src[i + 1] === '{') {
               tplStack[tplStack.length - 1].braceDepth = 1;
-              tplStack[tplStack.length - 1].hasExpr = true;
               i += 1;
               break;
             }
@@ -1702,7 +1701,6 @@ function extractStaticTemplatesInOrder(src) {
     // Start of a template literal
     if (ch === '`') {
       let content = '';
-      let hasExpr = false;
       i += 1;
       while (i < len) {
         const tc = src[i];
@@ -1712,13 +1710,12 @@ function extractStaticTemplatesInOrder(src) {
           continue;
         }
         if (tc === '$' && src[i + 1] === '{') {
-          hasExpr = true;
-          tplStack.push({ braceDepth: 1, hasExpr: true, content: '' });
+          tplStack.push({ braceDepth: 1 });
           i += 1;
           break;
         }
         if (tc === '`') {
-          out.push(hasExpr ? '' : content);
+          out.push(content);
           break;
         }
         content += tc;
@@ -3174,9 +3171,9 @@ export function evaluateDeterministicStall({
   /** @type {string[]} */
   const ambiguityReasons = [];
   /** @type {StallAssessment['status']} */
-  let status = 'unknown';
+  let status;
   /** @type {'healthy' | 'inconclusive' | 'stalled'} */
-  let verdict = 'healthy';
+  let verdict;
 
   if (available.length === 0) {
     status = 'unknown';

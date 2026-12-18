@@ -249,7 +249,7 @@ export function redactJsonSecretValues(text, opts = {}) {
     }
     const ch = text[prefixEnd];
     let valEnd = prefixEnd;
-    let replacement = '"[REDACTED]"';
+    let replacement;
     if (ch === '"' || ch === "'") {
       // Scan quoted string through closing quote on same line; if unclosed at newline,
       // perform an amortized O(n) unbounded forward search for the closing quote so

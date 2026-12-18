@@ -586,7 +586,7 @@ export function normalizeMcpServerDef(name, raw, opts = {}) {
 
   const rawType = typeof raw.type === 'string' ? raw.type.trim().toLowerCase() : typeof raw.transport === 'string' ? raw.transport.trim().toLowerCase() : '';
   /** @type {'stdio' | 'http' | 'sse'} */
-  let transport = 'stdio';
+  let transport;
   if (rawType === 'sse') {
     transport = 'sse';
   } else if (rawType === 'http' || rawType === 'remote' || rawType === 'streamable-http' || rawType === 'streamablehttp') {

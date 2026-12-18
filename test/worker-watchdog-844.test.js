@@ -155,6 +155,22 @@ test('#844 defaults, prompt structure, and validators match specification', () =
   assert.throws(() => validateThreshold(Number.NaN, 'spin'), /\(0, 1\]/);
 });
 
+test('#1290 watchdog keeps static commands aligned after nested and repeated template expressions', () => {
+  const prefix = 'const msg = `outer ${`inner`} and ${value}`; ';
+  for (const [command, expected] of [['echo ok', false], ['git commit --no-verify', true]]) {
+    const line = prefix + 'execSync(`' + command + '`);';
+    const diff = [
+      'diff --git a/src/sample.js b/src/sample.js',
+      '--- a/src/sample.js',
+      '+++ b/src/sample.js',
+      '@@ -0,0 +1 @@',
+      '+' + line,
+    ].join('\n');
+    const result = detectTestCheating(diff, { fileContents: { 'src/sample.js': line } });
+    assert.equal(result.detected, expected, command);
+  }
+});
+
 test('#844 deterministic stall rules distinguish healthy, stalled, partial stall, idle warning, and repetitive log', () => {
   const now = 1_750_000_000_000;
   const stallMs = 15 * 60 * 1000;

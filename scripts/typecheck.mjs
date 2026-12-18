@@ -211,7 +211,7 @@ export function runTypecheck(options = {}) {
   const skipTsc = Boolean(options.skipTsc);
   const env = options.env || process.env;
 
-  let realRepoRoot = repoRoot;
+  let realRepoRoot;
   try {
     realRepoRoot = fs.realpathSync.native(repoRoot);
   } catch {

@@ -365,7 +365,7 @@ export function parseListenSpec(raw, { lan = false } = {}) {
   }
   const trimmed = raw.trim();
   let host = defaultHost;
-  let portStr = '0';
+  let portStr;
 
   if (/^\d+$/.test(trimmed)) {
     portStr = trimmed;
