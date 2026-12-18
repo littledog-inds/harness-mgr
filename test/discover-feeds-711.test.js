@@ -202,6 +202,8 @@ test('#1289 feed timestamps normalize to UTC and preserve the instant', () => {
     ['2024-02-29T23:15:00.123456-0200', '2024-03-01T01:15:00.123Z'],
     ['1970-01-01T00:00:00Z', '1970-01-01T00:00:00.000Z'],
     ['1969-12-31T23:59:59.999Z', '1969-12-31T23:59:59.999Z'],
+    ['-271821-04-19T23:00:00-01:00', '-271821-04-20T00:00:00.000Z'],
+    ['+275760-09-13T01:00:00+01:00', '+275760-09-13T00:00:00.000Z'],
   ]) {
     const result = validateFeedPayload({ ...feed, updatedAt });
     assert.equal(result.ok, true, updatedAt);
@@ -215,7 +217,8 @@ test('#1289 feed timestamps reject missing, malformed, out-of-range and unsafe v
     undefined, null, 0, '   ', 'not-a-date', '2024-13-01T00:00:00Z',
     '2024-03-01T12:00:00', '2024-02-31T12:00:00Z', '2023-02-29T01:00:00+02:00',
     '2024-04-31T12:00:00-05:00', '2024-01-01T12:00:00+25:00', '2024-01-01T24:00:00Z',
-    '+275760-09-13T00:00:00.001Z', '2024-01-01\x00extra', '2024-01-01T00:00:00.' + '0'.repeat(20) + 'Z',
+    '-271821-04-19T22:59:59.999-01:00', '+275760-09-13T00:00:00.001Z',
+    '2024-01-01\x00extra', '2024-01-01T00:00:00.' + '0'.repeat(20) + 'Z',
   ]) {
     assert.deepEqual(validateFeedPayload({ ...feed, updatedAt }), {
       ok: false, error: 'Feed payload has missing or invalid updatedAt timestamp.',

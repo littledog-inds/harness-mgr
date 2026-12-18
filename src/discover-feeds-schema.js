@@ -185,8 +185,10 @@ export function validateFeedPayload(raw) {
   const rawTimestamp = typeof rec.updatedAt === 'string' ? rec.updatedAt.trim() : '';
   const parts = rawTimestamp.length <= 40 ? FEED_TIMESTAMP_RE.exec(rawTimestamp) : null;
   const parsedMs = parts ? Date.parse(rawTimestamp) : NaN;
-  // Check the calendar day before applying the offset. Date.parse can roll February 31 into March.
-  if (!parts || !Number.isFinite(parsedMs) || new Date(parts[1]).getUTCDate() !== Number(parts[2])) {
+  // Only days 29–31 can roll into the next month. At the Date minimum, the local
+  // date's midnight can be out of range even when the offset timestamp is valid.
+  const day = parts ? Number(parts[2]) : NaN;
+  if (!parts || !Number.isFinite(parsedMs) || (day > 28 && new Date(parts[1]).getUTCDate() !== day)) {
     return { ok: false, error: 'Feed payload has missing or invalid updatedAt timestamp.' };
   }
   const updatedAt = new Date(parsedMs).toISOString();
