@@ -256,6 +256,66 @@ printf '%s\n' \
   | hm mcp-server
 ```
 
+## Prompts and resources
+
+All five protocol versions advertise prompts and resources. Neither needs write or network access.
+The server sends prompt text and resource data only on request.
+
+### Prompts
+
+Use `prompts/list` for names and descriptions. Call `prompts/get` with a name and no arguments.
+The result contains a user message. Fetching a prompt runs no tools.
+The prompts share safety instructions with [the hm skill](../skills/hm/SKILL.md).
+
+| Name | Workflow |
+| --- | --- |
+| `hm-triage` | Run Doctor, explain findings with rule guidance and propose a fix plan for approval. |
+| `hm-mcp-sync` | Compare registrations, find drift and plan a dry run before any sync. |
+| `hm-checkpoint` | Ask before backup, record the snapshot ID and compare that snapshot with live files after the change. |
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"prompts/get","params":{"name":"hm-triage"}}
+```
+
+### Resources
+
+Use `resources/list` for fixed URIs and `resources/templates/list` for the Doctor template.
+Call `resources/read` with the exact URI. Parse `contents[0].text` as JSON.
+
+| URI | Contents |
+| --- | --- |
+| `hm://status/summary` | Built-in harnesses with installed versions in the local cache. Unknown or nonnumeric versions appear as `null`. An empty cache gives an empty list. |
+| `hm://doctor/rules/{ruleId}` | Static guidance for an exact Doctor kind or subrule, such as `mcp-broken` or `config-syntax:json`. |
+| `hm://mcp/registrations` | Up to 50 groups with names, harness coverage, transport and status. Check `truncated`. The matrix omits commands, endpoints and config paths. |
+| `hm://backups/latest` | Latest snapshot ID, date, pin state, entry count and bytes. No notes or paths. An empty store gives `latest: null`. An incomplete scan returns a generic read error. |
+
+```json
+{"jsonrpc":"2.0","id":2,"method":"resources/read","params":{"uri":"hm://doctor/rules/mcp-broken"}}
+```
+
+### Network access
+
+Start `hm mcp-server --allow-network` only if you trust the configured endpoints.
+Add `--allow-write` for version refresh. Neither flag implies the other.
+The server checks offline mode on every call. `--offline` blocks both tools even when the server lists them.
+The same policy applies to `HM_OFFLINE` and the saved offline setting, in that order. Both tools refuse calls if the server cannot read or parse an existing config.
+
+#### `hm_doctor_live`
+
+Requires `--allow-network`. Takes no arguments.
+The tool checks local Tier 1 auth health and probes up to eight enabled global HTTP(S) MCP servers.
+Probes can send configured credentials to those servers. The tool skips workspace registrations and runs no stdio commands or auth CLIs.
+Each probe has a 3-second timeout. The call has a 15-second deadline.
+It returns summary counts and a `truncated` flag. Set `params._meta.progressToken` to a string or integer for `notifications/progress`.
+The server reports discovery, probe start and completion. It does not advertise the Tasks extension.
+
+#### `hm_refresh_versions`
+
+Requires both `--allow-network` and `--allow-write`. Takes no arguments.
+It checks upstream versions for the built-in catalog and updates `version-cache.json` through the atomic cache writer.
+The server runs refreshes one at a time. It returns `total`, `refreshed` and `failed` counts. A failed cache write returns a tool error.
+Both network tools set `openWorldHint: true`.
+
 ## Tool reference
 
 Check `isError` first. A successful result is JSON, in both `content[0].text` and `structuredContent`; a failed one is plain text in `content[0].text` only. String length limits count UTF-16 code units, so one emoji can count as 2. The samples below are trimmed: real results carry more fields.
@@ -742,7 +802,7 @@ For example, send this line to list supported versions and capabilities.
 ```
 
 V2 results include `resultType: "complete"` and server identity in `_meta["io.modelcontextprotocol/serverInfo"]`.
-Discovery and tool lists use `cacheScope: "private"` and `ttlMs: 60000`. Active troubleshooting sessions set `ttlMs: 0`.
+Discovery, tool lists, prompt lists, resource lists, resource templates and resource reads use `cacheScope: "private"` and `ttlMs: 60000`. Active troubleshooting sessions set `ttlMs: 0`.
 Use a unique string or number for each outstanding request. Send `notifications/cancelled` with `params.requestId` to cancel it.
 The server sends no response for a cancelled v2 tool call.
 
@@ -761,6 +821,7 @@ The probe checks each page of `tools/list` within the original timeout.
 | `-32602` | Invalid request parameters or unknown tool. For argument errors, see the protocol matrix |
 | `-32603` | Internal server error |
 | `-32000` | Server busy: 4 tool calls already run. Retry after one completes |
+| `-32002` | Unknown resource URI or Doctor rule |
 | `-32010` | Read-only refusal: a write tool was called without `--allow-write` |
 | `-32021` | Missing required client capabilities |
 | `-32022` | Unsupported per-request protocol version. Error data lists `requested` and `supported` |
@@ -772,7 +833,7 @@ A tool that starts and then fails (for example, a `cwd` that does not exist) ret
 | --- | --- |
 | Incoming message (frame) size | 1 MiB. Responses have no byte cap |
 | Buffered input while dispatch pauses | The server stops if the backlog exceeds 2 MiB or 8192 queued chunks |
-| Concurrent tool calls | 4 |
+| Concurrent tool calls and resource reads | 4 combined |
 | JSON-RPC batch | 100 entries |
 | Request ID | At most 64 KiB after JSON encoding for a string ID |
 | List `limit` | 500 maximum. Defaults differ per tool; `hm_backups_list` returns all snapshots, and `hm_ecosystem` defaults to the diagnostic byte limit |
@@ -782,6 +843,7 @@ A tool that starts and then fails (for example, a `cwd` that does not exist) ret
 
 - **Local stdio only.** The server reads requests from stdin and writes protocol frames to stdout. Diagnostics go to stderr. It listens on no socket.
 - **Read-only by default.** Scans use cached harness versions, a read-only config and registry, and write no cache files. No harness, LSP, utility, or desktop binary is executed to find its version. `hm_backup_diff` takes no store lock and does not migrate a legacy backup store.
+- **Offline by default.** Only `--allow-network` registers live checks. Version refresh also needs `--allow-write`.
 - **Write mode is explicit.** Only `--allow-write` on the command line registers `hm_backup_create` and `hm_doctor_fix`. Each write tool sets `readOnlyHint: false` so a client can ask for approval.
 - **Secrets are redacted.** Every result and error passes through the same redaction as `hm --json`: API keys, tokens, and credential fields become `[REDACTED]`, `env` and `headers` maps keep only their key names, remote MCP and hook URLs keep only their origin, and your home directory becomes `~`. Auth files are never backed up, so they never appear in a diff.
 - **Local paths only.** A `cwd` argument must be an existing local directory. Remote, UNC, and `\\wsl.localhost` paths are refused.
