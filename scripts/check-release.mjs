@@ -702,7 +702,7 @@ function checkExactCaseInsideRepo(absPath, repoRoot, dirCache) {
 export function checkReadmeRelativeLinks(readmeText, repoRoot = REPO_ROOT) {
   const errors = [];
   const absRepoRoot = path.resolve(repoRoot);
-  let realRepoRoot = absRepoRoot;
+  let realRepoRoot;
   try {
     realRepoRoot = fs.realpathSync.native(absRepoRoot);
   } catch {
@@ -977,7 +977,7 @@ export function resolveNpmCommand(repoRoot = REPO_ROOT, options = {}) {
   const execPath = options.execPath ?? process.execPath;
 
   const absRepoRoot = path.resolve(repoRoot);
-  let realRepoRoot = absRepoRoot;
+  let realRepoRoot;
   try {
     realRepoRoot = fs.realpathSync.native(absRepoRoot);
   } catch {

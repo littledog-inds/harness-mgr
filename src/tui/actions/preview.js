@@ -489,7 +489,7 @@ export function createPreviewActions(ctx) {
       render();
       return;
     }
-    let fileType = 'Not found / inaccessible';
+    let fileType;
     let sizeStr = Number.isFinite(item?.sizeBytes) ? formatBytes(item.sizeBytes) : '—';
     let modifiedStr = '—';
     try {

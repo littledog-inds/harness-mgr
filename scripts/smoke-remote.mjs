@@ -135,7 +135,7 @@ async function mapWithConcurrency(items, concurrency, worker) {
     while (nextIdx < items.length) {
       const idx = nextIdx;
       nextIdx += 1;
-      results[idx] = await worker(items[idx], idx);
+      results[idx] = await worker(items[idx]);
     }
   };
   const workers = [];

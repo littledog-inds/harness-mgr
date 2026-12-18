@@ -146,7 +146,7 @@ function calcPct(hit, found) {
 
 function getRepoRoots(repoRoot) {
   const absRepoRoot = path.resolve(repoRoot);
-  let realRepoRoot = absRepoRoot;
+  let realRepoRoot;
   try {
     realRepoRoot = fs.realpathSync.native(absRepoRoot);
   } catch {

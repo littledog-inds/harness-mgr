@@ -344,7 +344,6 @@ function extractMcpRecordsFromJsonObj(obj, { source, harnessId, configPath, home
 
 function extractCodexTomlMcpRecords(text, configPath) {
   const records = [];
-  if (typeof text !== 'string' || !text) return records;
   const lines = text.split(/\r?\n/);
   let current = null;
 

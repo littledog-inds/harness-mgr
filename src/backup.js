@@ -1101,8 +1101,7 @@ async function writeFileAtomicSecureAsync(destPath, data, mode = 0o600) {
     for (let attempt = 0; ; attempt++) {
       try {
         await fs.promises.rename(tmpPath, destPath);
-        createdTmp = false;
-        break;
+        return;
       } catch (renameErr) {
         const retryable =
           IS_WIN &&

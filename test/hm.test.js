@@ -2056,6 +2056,18 @@ test('wsl: buildWslProbeScript, parseWslProbeOutput, and parseWslLspProbeOutput 
   ]);
 });
 
+test('#1290: WSL only defers workspace-relative OpenCode commands to the workspace', () => {
+  const registry = loadBundledRegistry();
+  for (const cmd of ['./bin/tool', '..\\bin\\tool', '', 'bad command', '/bin/tool', '~/bin/tool', 'C:\\bin\\tool']) {
+    const probe = ['__HM_SECTION:OPENCODE_LSP__', ['custom', '0', cmd, '', '', '1'].join('\t')].join('\n');
+    const [row] = parseWslLspProbeOutput(probe, 'Ubuntu', { registry });
+    const relative = cmd === './bin/tool' || cmd === '..\\bin\\tool';
+    assert.equal(row.workspaceRelative === true, relative, cmd);
+    assert.equal(row.installed, relative ? null : false, cmd);
+    assert.equal(row.path, null, cmd);
+  }
+});
+
 test('wsl: parseWslOpenCodeLspConfig parses JSONC and never exposes env, environment, or inline command flags', () => {
   const jsonc = [
     '\uFEFF{',

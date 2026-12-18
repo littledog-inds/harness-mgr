@@ -610,7 +610,6 @@ function extractNpmPkgFromShimText(text, preferredPackages = null) {
 }
 
 function extractExplicitWinNpmPrefixFromShimText(text, pkgName) {
-  if (typeof text !== 'string' || !text || !pkgName) return null;
   const escaped = pkgName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\//g, '[\\\\/]');
   const re = new RegExp(`([A-Za-z]:[\\\\/][^"'\\r\\n\\t;]*?)[\\\\/]node_modules[\\\\/]${escaped}(?:[\\\\/"'\\s]|$)`, 'ig');
   let last = null;
@@ -622,7 +621,6 @@ function extractExplicitWinNpmPrefixFromShimText(text, pkgName) {
 }
 
 function extractScoopPkgFromText(text) {
-  if (typeof text !== 'string' || !text) return null;
   // Prefer explicit `path = ...` line in Scoop .shim files
   const pathLine = text.match(/^\s*path\s*=\s*(.+)$/im);
   if (pathLine) {

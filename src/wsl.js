@@ -183,7 +183,6 @@ function posixBasename(p) {
 }
 
 function isWorkspaceRelativeWslPath(cmd) {
-  if (typeof cmd !== 'string' || !cmd) return false;
   if (cmd.startsWith('/') || cmd.startsWith('~/') || /^[A-Za-z]:[\\/]/.test(cmd)) return false;
   return cmd.includes('/') || cmd.includes('\\');
 }
