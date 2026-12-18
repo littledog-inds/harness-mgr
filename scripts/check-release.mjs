@@ -20,7 +20,14 @@ import {
 import { DEFAULT_CONFIG } from '../src/config.js';
 import { checkScreenshotsFreshness } from './capture-screenshot.mjs';
 import { checkTrustIndex } from './generate-trust-index.mjs';
-import { checkNarrativeDocFreshness } from './lib/narrative-freshness.mjs';
+import {
+  TYPESAFE_API_KEY_ENV,
+  checkNarrativeDocFreshness,
+  formatJevProseShortlistJson,
+  formatJevProseShortlistText,
+  redactJevText,
+  runJevProsePrefilter,
+} from './lib/narrative-freshness.mjs';
 import {
   evaluateDoctorRuleFreshness,
   formatDoctorRuleFreshnessSummary,
@@ -31,7 +38,12 @@ import {
   dedupeSecretScanningAlerts,
 } from './lib/secret-scanning-types.mjs';
 
-export { checkScreenshotsFreshness, checkNarrativeDocFreshness, GENERIC_SECRET_SCANNING_TYPES };
+export {
+  checkScreenshotsFreshness,
+  checkNarrativeDocFreshness,
+  runJevProsePrefilter,
+  GENERIC_SECRET_SCANNING_TYPES,
+};
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -2757,6 +2769,75 @@ export function runReleaseChecks(options = {}) {
   };
 }
 
+/**
+ * Run all deterministic pre-release checks plus optional opt-in advisory Jev (`jev-1.14.0`)
+ * prose & freshness pre-filtering (`--jev-prose`).
+ *
+ * Deterministic checks always run unchanged and remain authoritative; Jev is strictly advisory
+ * and fails open with a warning on missing `TYPESAFE_API_KEY` or API/timeout errors.
+ *
+ * @param {Parameters<typeof runReleaseChecks>[0] & {
+ *   jevProse?: boolean,
+ *   jevProseNotes?: string | { file: string, text: string } | null,
+ *   jevProseOptions?: Parameters<typeof runJevProsePrefilter>[1],
+ * }} [options]
+ */
+export async function runReleaseChecksAsync(options = {}) {
+  const res = runReleaseChecks(options);
+  if (!options.jevProse) {
+    return { ...res, jevProse: null };
+  }
+
+  const repoRoot = path.resolve(options.repoRoot || REPO_ROOT);
+  const env = options.env ?? process.env;
+  let jevProse;
+  try {
+    jevProse = await runJevProsePrefilter(repoRoot, {
+      version: res.version || '',
+      env,
+      ...(options.jevProseNotes !== undefined ? { draftReleaseNotes: options.jevProseNotes } : {}),
+      ...options.jevProseOptions,
+    });
+  } catch (err) {
+    const rawKey =
+      options.jevProseOptions?.apiKey !== undefined ? options.jevProseOptions.apiKey : env?.[TYPESAFE_API_KEY_ENV];
+    const detail = redactJevText(err, typeof rawKey === 'string' ? rawKey : '');
+    jevProse = {
+      ok: true,
+      advisory: true,
+      model: 'jev-1.14.0',
+      endpoint: '',
+      threshold: 0.75,
+      checkedFiles: 0,
+      files: [],
+      skippedFiles: [],
+      totalChunks: 0,
+      evaluatedChunks: 0,
+      batchesAttempted: 0,
+      batchesSucceeded: 0,
+      apiCalled: false,
+      degraded: true,
+      degradedReason: 'api_error',
+      warning: `jev-prose: unexpected error (${detail}); failing open`,
+      usage: null,
+      flagged: [],
+    };
+  }
+
+  if (jevProse.warning) {
+    res.warnings.push(jevProse.warning);
+  }
+  if (jevProse.degraded) {
+    res.summary.push(`jev-prose: WARN (${jevProse.warning || jevProse.degradedReason || 'degraded'})`);
+  } else {
+    res.summary.push(
+      `jev-prose: OK (${jevProse.flagged.length} flagged / ${jevProse.evaluatedChunks} chunk(s) across ${jevProse.checkedFiles} file(s), threshold > ${jevProse.threshold.toFixed(2)})`
+    );
+  }
+
+  return { ...res, jevProse };
+}
+
 export function formatUsage() {
   return [
     'Usage:',
@@ -2767,6 +2848,9 @@ export function formatUsage() {
     '  --allow-advisories-for-version <X.Y.Z>   Acknowledge reviewed draft/triage advisories for this exact release version (or set HM_ACK_ADVISORIES_VERSION)',
     '  --check-alerts                           Query GitHub Code Scanning (main), Dependabot, and Secret Scanning open alerts via gh api',
     '  --allow-alerts-for-version <X.Y.Z>       Acknowledge reviewed medium+ Code Scanning/Dependabot alerts for this exact version (or set RELEASE_ACK_ALERTS_VERSION; never bypasses Secret Scanning)',
+    '  --jev-prose                              Run opt-in advisory Jev (jev-1.14.0) doc freshness & AI-writing-tell pre-filter over tracked .md files (requires TYPESAFE_API_KEY; fails open)',
+    '  --jev-prose-json                         Emit machine-readable JSON shortlist on stdout (requires --jev-prose)',
+    '  --jev-prose-notes <path>                 Include an additional draft release-notes Markdown file inside the repo (requires --jev-prose)',
     '  -h, --help                               Show this help message',
   ].join('\n');
 }
@@ -2776,6 +2860,9 @@ export function parseCliArgs(argv = process.argv.slice(2)) {
   let allowAdvisoriesForVersion = null;
   let checkAlerts = false;
   let allowAlertsForVersion = null;
+  let jevProse = false;
+  let jevProseJson = false;
+  let jevProseNotes = null;
   let help = false;
 
   const fail = (error) => ({
@@ -2783,6 +2870,9 @@ export function parseCliArgs(argv = process.argv.slice(2)) {
     allowAdvisoriesForVersion: null,
     checkAlerts: false,
     allowAlertsForVersion: null,
+    jevProse: false,
+    jevProseJson: false,
+    jevProseNotes: null,
     help: false,
     error,
   });
@@ -2829,6 +2919,32 @@ export function parseCliArgs(argv = process.argv.slice(2)) {
       allowAlertsForVersion = val;
       continue;
     }
+    if (arg === '--jev-prose') {
+      jevProse = true;
+      continue;
+    }
+    if (arg === '--jev-prose-json') {
+      jevProseJson = true;
+      continue;
+    }
+    if (arg === '--jev-prose-notes') {
+      const next = argv[++i];
+      if (!next || !next.trim() || next.startsWith('-')) {
+        return fail(
+          'Option "--jev-prose-notes" requires a file path (use "--jev-prose-notes=<path>" if the path starts with "-").'
+        );
+      }
+      jevProseNotes = next.trim();
+      continue;
+    }
+    if (arg.startsWith('--jev-prose-notes=')) {
+      const val = arg.slice('--jev-prose-notes='.length).trim();
+      if (!val) {
+        return fail('Option "--jev-prose-notes=" requires a non-empty file path.');
+      }
+      jevProseNotes = val;
+      continue;
+    }
     if (arg === '-h' || arg === '--help') {
       help = true;
       continue;
@@ -2842,36 +2958,78 @@ export function parseCliArgs(argv = process.argv.slice(2)) {
   if (!help && allowAlertsForVersion && !checkAlerts) {
     return fail('Option "--allow-alerts-for-version" requires "--check-alerts".');
   }
+  if (!help && jevProseJson && !jevProse) {
+    return fail('Option "--jev-prose-json" requires "--jev-prose".');
+  }
+  if (!help && jevProseNotes && !jevProse) {
+    return fail('Option "--jev-prose-notes" requires "--jev-prose".');
+  }
 
-  return { checkAdvisories, allowAdvisoriesForVersion, checkAlerts, allowAlertsForVersion, help, error: null };
+  return {
+    checkAdvisories,
+    allowAdvisoriesForVersion,
+    checkAlerts,
+    allowAlertsForVersion,
+    jevProse,
+    jevProseJson,
+    jevProseNotes,
+    help,
+    error: null,
+  };
 }
 
-function main() {
+async function main() {
   const cli = parseCliArgs(process.argv.slice(2));
   if (cli.error) {
     console.error(`[release:check] Error: ${cli.error}`);
-    process.exit(2);
+    process.exitCode = 2;
+    return;
   }
   if (cli.help) {
     console.log(formatUsage());
-    process.exit(0);
+    process.exitCode = 0;
+    return;
   }
 
-  const res = runReleaseChecks({
+  const checkOpts = {
     checkAdvisories: cli.checkAdvisories,
     allowAdvisoriesForVersion: cli.allowAdvisoriesForVersion,
     checkAlerts: cli.checkAlerts,
     allowAlertsForVersion: cli.allowAlertsForVersion,
-  });
+  };
+
+  const res = cli.jevProse
+    ? await runReleaseChecksAsync({
+        ...checkOpts,
+        jevProse: true,
+        ...(cli.jevProseNotes ? { jevProseNotes: cli.jevProseNotes } : {}),
+      })
+    : { ...runReleaseChecks(checkOpts), jevProse: null };
+
+  const logLine = cli.jevProseJson ? console.error : console.log;
   for (const line of res.summary) {
-    console.log(`[release:check] ${line}`);
+    logLine(`[release:check] ${line}`);
   }
   for (const warn of res.warnings) {
-    if (process.env.GITHUB_ACTIONS === 'true') {
+    if (process.env.GITHUB_ACTIONS === 'true' && !cli.jevProseJson) {
       console.log(`::warning::[release:check] ${warn}`);
     } else {
       console.warn(`[release:check] WARN: ${warn}`);
     }
+  }
+
+  if (cli.jevProseJson && res.jevProse) {
+    console.log(
+      JSON.stringify({
+        ok: res.ok,
+        version: res.version || null,
+        jevProse: formatJevProseShortlistJson(res.jevProse),
+        warnings: res.warnings,
+        errors: res.errors,
+      })
+    );
+  } else if (cli.jevProse && res.jevProse && (res.jevProse.flagged.length > 0 || !res.jevProse.degraded)) {
+    console.log(formatJevProseShortlistText(res.jevProse));
   }
 
   if (!res.ok) {
@@ -2879,10 +3037,11 @@ function main() {
     for (const err of res.errors) {
       console.error(`  - ${err}`);
     }
-    process.exit(1);
+    process.exitCode = 1;
+    return;
   }
 
-  console.log(`[release:check] PASS (v${res.version})`);
+  logLine(`[release:check] PASS (v${res.version})`);
 }
 
 export function isDirectRun(argv1 = process.argv[1], moduleFile = __filename) {
@@ -2895,5 +3054,8 @@ export function isDirectRun(argv1 = process.argv[1], moduleFile = __filename) {
 }
 
 if (isDirectRun()) {
-  main();
+  main().catch((err) => {
+    console.error(`[release:check] Fatal error: ${redactJevText(err)}`);
+    process.exitCode = 1;
+  });
 }
