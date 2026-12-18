@@ -1,0 +1,6 @@
+2026-12-15T10:18:22.400Z [worker] Running targeted verification step
+npm ERR! code ETIMEDOUT
+npm ERR! syscall connect
+npm ERR! errno ETIMEDOUT
+npm ERR! network request to https://registry.npmjs.org/example failed, reason: connect ETIMEDOUT 104.16.0.1:443
+[worker] Verification failed with FAILED_EXIT_1

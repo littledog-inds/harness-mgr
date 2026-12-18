@@ -1,0 +1,4 @@
+2026-12-15T10:12:01.102Z [worker] Running issue #1121 autonomous session
+2026-12-15T10:12:04.415Z [worker] Sending turn 14 to upstream model gateway...
+2026-12-15T10:12:05.002Z Error: upstream request failed with HTTP 429 Too Many Requests: usage limit reached; retry after 60s
+2026-12-15T10:12:05.120Z [worker] Exiting with status FAILED_EXIT_1
