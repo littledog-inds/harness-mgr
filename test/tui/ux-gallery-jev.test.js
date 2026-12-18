@@ -782,14 +782,17 @@ test('review hardening: linked gallery dirs rejected, AbortSignal stops uploads,
   assert.equal(malformedGeomReport.summary.evaluatedFrames, 2);
 
   // 7. HTTP error body echoing API key across the 240-char truncation boundary is redacted BEFORE slicing
-  const boundaryErrorBody = 'x'.repeat(235) + FAKE_API_KEY + ' tail';
+  const prefixLength = 5;
+  const padding = 'x'.repeat(240 - prefixLength);
+  const boundaryErrorBody = padding + FAKE_API_KEY + ' tail';
   const boundaryErrRes = await askJevVisual(buildVisualJevRequest(validPng, { assetRef: 'ref-boundary' }), {
     apiKey: FAKE_API_KEY,
     fetchImpl: async () => stubResponse(500, boundaryErrorBody),
   });
   assert.equal(boundaryErrRes.status, 'error');
   if (boundaryErrRes.status !== 'ok') {
-    assert.ok(!boundaryErrRes.warning.includes(FAKE_API_KEY.slice(0, 8)), 'must not leak API key prefix across 240-char slice');
+    assert.ok(boundaryErrRes.warning.includes(padding), 'warning must include the error body up to the key');
+    assert.ok(!boundaryErrRes.warning.includes(FAKE_API_KEY.slice(0, prefixLength)), 'must not leak API key prefix across 240-char slice');
   }
 
   // 8. Standalone unchecked PNG displays `not checked` in summary table
