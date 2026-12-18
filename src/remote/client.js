@@ -96,7 +96,9 @@ export function resolveRemoteTarget(opts = {}) {
     opts.pid !== undefined && opts.pid !== null && String(opts.pid).trim() !== '' ? String(opts.pid).trim() : '';
   const explicitCount = [explicitUrl, explicitSession, explicitPid].filter(Boolean).length;
   if (explicitCount > 1) {
-    throw new Error('Conflicting remote targets: specify only one of --url, --pid, or --session.');
+    const err = new Error('Conflicting remote targets: specify only one of --url, --pid, or --session.');
+    /** @type {any} */ (err).code = 'CONFLICTING_OPTIONS';
+    throw err;
   }
 
   const envUrl = typeof env.HM_REMOTE_URL === 'string' ? env.HM_REMOTE_URL.trim() : '';

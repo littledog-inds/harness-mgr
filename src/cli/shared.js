@@ -30,10 +30,10 @@ import {
 import { terminateChildProcess } from '../subprocess.js';
 import { damerauLevenshtein } from '../edit-distance.js';
 import {
-  KNOWN_SHORT_FLAGS, GLOBAL_FLAGS, GLOBAL_FLAG_SET, VALUE_FLAG_MAP, FLAG_DESCRIPTIONS, COMMAND_SPECS,
+  KNOWN_SHORT_FLAGS, GLOBAL_FLAGS, GLOBAL_FLAG_SET, VALUE_FLAG_MAP, FLAG_DESCRIPTIONS, COMMAND_SPECS, RETIRED_COMMAND_ALIASES,
 } from './command-specs.js';
 export {
-  KNOWN_SHORT_FLAGS, GLOBAL_FLAGS, GLOBAL_FLAG_SET, VALUE_FLAGS, VALUE_FLAG_MAP, FLAG_DESCRIPTIONS, COMMAND_SPECS,
+  KNOWN_SHORT_FLAGS, GLOBAL_FLAGS, GLOBAL_FLAG_SET, VALUE_FLAGS, VALUE_FLAG_MAP, FLAG_DESCRIPTIONS, COMMAND_SPECS, RETIRED_COMMAND_ALIASES,
 } from './command-specs.js';
 import {
   setConfigNetworkTimeoutMs,
@@ -168,12 +168,13 @@ export function resolveRootUpdateAlias(cmd, flags) {
 
 export const ROOT_ALLOWED_FLAGS = new Set([
   ...GLOBAL_FLAGS,
-  '-v', '-V', '--version', '--update', '-U',
+  '-V', '--version', '--update', '-U',
   '--fresh',
   '--desktop',
   '--no-desktop',
   '--plain',
   '--json',
+  '--format',
   '--remote-control',
   '--remote-http',
   '--remote-lan',
@@ -240,30 +241,19 @@ export function parseCliArgs(argv) {
   let cliAction = null;
   let cliCwd = null;
   let cliDays = null;
-  let cliFormat = null;
-  let cliScope = null;
-  let cliTitle = null;
-  let cliDescription = null;
-  let cliSavePath = null;
+  let cliFormat = null, cliScope = null, cliTitle = null, cliDescription = null, cliSavePath = null;
   const extraVals = createExtraFlagValues();
   let sessionEqualsForm = false;
   let cliArgError = null;
   let afterDoubleDash = false;
 
   const isSignedNumeric = (tok) => typeof tok === 'string' && /^-\d/.test(tok);
-  const isLaunchSubcommandAhead = (fromIdx) => {
+  const isLaunchAhead = (fromIdx) => {
     for (let j = fromIdx + 1; j < rawArgs.length; j++) {
       const tok = rawArgs[j];
       if (tok === '--') return false;
-      if (tok.startsWith('-')) {
-        const eq = tok.indexOf('=');
-        if (eq === -1) {
-          const meta = VALUE_FLAG_MAP.get(tok);
-          if (meta && tok !== '--session') j += 1;
-        }
-        continue;
-      }
-      return tok.toLowerCase() === 'launch';
+      if (!tok.startsWith('-')) return tok.toLowerCase() === 'launch';
+      if (!tok.includes('=') && tok !== '--session' && VALUE_FLAG_MAP.has(tok)) j++;
     }
     return false;
   };
@@ -460,9 +450,7 @@ export function parseCliArgs(argv) {
       flags.add('--format');
       const next = rawArgs[i + 1];
       if (!next || next.startsWith('-')) {
-        if (!cliArgError) {
-          cliArgError = 'Option `--format` requires a format name (`text`, `json`, or `github`).';
-        }
+        if (!cliArgError) cliArgError = 'Option `--format` requires a format name (`text`, `json`, `plain`, or `github`).';
         continue;
       }
       cliFormat = rawArgs[++i];
@@ -470,9 +458,7 @@ export function parseCliArgs(argv) {
       flags.add('--format');
       const val = a.slice('--format='.length).trim();
       if (!val || val.startsWith('-')) {
-        if (!cliArgError) {
-          cliArgError = 'Option `--format` requires a format name (`text`, `json`, or `github`).';
-        }
+        if (!cliArgError) cliArgError = 'Option `--format` requires a format name (`text`, `json`, `plain`, or `github`).';
         continue;
       }
       cliFormat = val;
@@ -555,10 +541,7 @@ export function parseCliArgs(argv) {
         cliSavePath = val;
         extraVals['--out'] = val;
       }
-    } else if (
-      a === '--session' &&
-      (nonFlags[0]?.toLowerCase() === 'launch' || (nonFlags.length === 0 && isLaunchSubcommandAhead(i)))
-    ) {
+    } else if (a === '--session' && (nonFlags[0]?.toLowerCase() === 'launch' || (nonFlags.length === 0 && isLaunchAhead(i)))) {
       flags.add('--session');
     } else if (Object.hasOwn(extraVals, a)) {
       flags.add(a);
@@ -612,12 +595,10 @@ export function parseCliArgs(argv) {
 
   const cmd = nonFlags[0] ? nonFlags[0].toLowerCase() : null;
   const positional = nonFlags.slice(1);
-  // `--session` is a boolean mode flag for `hm launch`; only `hm remote` takes `--session=<file>`
+  // `--session` on `hm launch` was renamed to `--new-session` in v3.0.0.
   if (cmd === 'launch' && sessionEqualsForm) {
     extraVals['--session-file'] = null;
-    if (!cliArgError) {
-      cliArgError = 'Option `--session` does not take a value for `hm launch` (use `--session` alone).';
-    }
+    if (!cliArgError) cliArgError = 'Option `--session` on `hm launch` was renamed to `--new-session` in v3.0.0.';
   }
   if (diffMissingValue && !['shell', 'sbom', 'remote'].includes(findCommandSpec(cmd)?.name || '') && !cliArgError) {
     cliArgError = 'Option `--diff` requires a skill name (e.g. `hm skills --diff <name>`).';
@@ -660,51 +641,83 @@ export function parseCliArgs(argv) {
   });
 }
 
+const REMOTE_SELECTOR_FLAGS = ['--url', '--pid', '--session', '--session-file'];
+
 /**
- * Detect mutually exclusive global CLI flag combinations (e.g. `--simple` + `--full`,
- * `--mouse` + `--no-mouse`, or conflicting icon mode flags `--ascii` / `--nerd` / `--unicode` / `--no-nerd`).
+ * Detect mutually exclusive CLI flag combinations (`--foo` + `--no-foo`, `--plain` + `--json`,
+ * `--simple` + `--full`, `-v`/`--verbose` + `-q`/`--quiet`, `--online` + `--offline`,
+ * conflicting icon mode flags, readonly + allow-mutations, and conflicting remote selectors).
  *
  * @param {Set<string>} flags
  * @returns {{ pair: [string, string], message: string, hint: string } | null}
  */
 export function findConflictingFlags(flags) {
   if (!(flags instanceof Set)) return null;
-  if (flags.has('--plain') && flags.has('--json')) {
-    return {
-      pair: ['--plain', '--json'],
-      message: 'Conflicting options `--plain` and `--json` cannot be used together.',
-      hint: 'Pass either `--plain` (tab-separated records) or `--json` (JSON), not both.',
-    };
+  const pairErr = (a, b, hint) => ({ pair: /** @type {[string, string]} */ ([a, b]), message: `Conflicting options \`${a}\` and \`${b}\` cannot be used together.`, hint });
+  if (flags.has('--plain') && flags.has('--json')) return pairErr('--plain', '--json', 'Pass either `--plain` (tab-separated records) or `--json` (JSON), not both.');
+  if (flags.has('--simple') && flags.has('--full')) return pairErr('--simple', '--full', 'Pass either `--simple` or `--full`, not both.');
+  for (const f of flags) {
+    if (f.startsWith('--no-') && f.length > 5 && flags.has(`--${f.slice(5)}`)) {
+      const pos = `--${f.slice(5)}`;
+      return pairErr(pos, f, `Pass either \`${pos}\` or \`${f}\`, not both.`);
+    }
   }
-  if (flags.has('--simple') && flags.has('--full')) {
+  const iconModes = [
+    ...(flags.has('--ascii') ? ['--ascii'] : []),
+    ...(flags.has('--nerd') ? ['--nerd'] : []),
+    ...(flags.has('--unicode') ? ['--unicode'] : flags.has('--no-nerd') ? ['--no-nerd'] : []),
+  ];
+  if (iconModes.length >= 2) return pairErr(iconModes[0], iconModes[1], 'Pass only one icon mode option (`--ascii`, `--nerd`, `--unicode`, or `--no-nerd`).');
+  if (flags.has('--online') && flags.has('--offline')) return pairErr('--online', '--offline', 'Pass either `--online` or `--offline`, not both.');
+  const vFlag = flags.has('--verbose') ? '--verbose' : flags.has('-v') ? '-v' : null;
+  const qFlag = flags.has('--quiet') ? '--quiet' : flags.has('-q') ? '-q' : null;
+  if (vFlag && qFlag) return pairErr(vFlag, qFlag, 'Pass either `--verbose` (`-v`) or `--quiet` (`-q`), not both.');
+  const roFlag = flags.has('--remote-readonly') ? '--remote-readonly' : flags.has('--readonly') ? '--readonly' : null;
+  if (roFlag && flags.has('--remote-allow-mutations')) return pairErr(roFlag, '--remote-allow-mutations', 'Pass either read-only mode or `--remote-allow-mutations`, not both.');
+  const remoteSel = REMOTE_SELECTOR_FLAGS.filter((f) => flags.has(f));
+  if (remoteSel.length > 1) {
     return {
-      pair: ['--simple', '--full'],
-      message: 'Conflicting options `--simple` and `--full` cannot be used together.',
-      hint: 'Pass either `--simple` or `--full`, not both.',
-    };
-  }
-  if (flags.has('--mouse') && flags.has('--no-mouse')) {
-    return {
-      pair: ['--mouse', '--no-mouse'],
-      message: 'Conflicting options `--mouse` and `--no-mouse` cannot be used together.',
-      hint: 'Pass either `--mouse` or `--no-mouse`, not both.',
-    };
-  }
-  const iconFlagModes = [];
-  if (flags.has('--ascii')) iconFlagModes.push({ flag: '--ascii', mode: 'ascii' });
-  if (flags.has('--nerd')) iconFlagModes.push({ flag: '--nerd', mode: 'nerd' });
-  if (flags.has('--unicode')) iconFlagModes.push({ flag: '--unicode', mode: 'unicode' });
-  else if (flags.has('--no-nerd')) iconFlagModes.push({ flag: '--no-nerd', mode: 'unicode' });
-  if (iconFlagModes.length >= 2) {
-    const first = iconFlagModes[0].flag;
-    const second = iconFlagModes[1].flag;
-    return {
-      pair: [first, second],
-      message: `Conflicting options \`${first}\` and \`${second}\` cannot be used together.`,
-      hint: 'Pass only one icon mode option (`--ascii`, `--nerd`, `--unicode`, or `--no-nerd`).',
+      pair: /** @type {[string, string]} */ ([remoteSel[0], remoteSel[1]]),
+      message: `Conflicting remote target options \`${remoteSel[0]}\` and \`${remoteSel[1]}\` cannot be used together.`,
+      hint: 'Pass at most one remote target selector (`--url`, `--pid`, `--session`, or `--session-file`).',
     };
   }
   return null;
+}
+
+/**
+ * Validate a `--limit <N|all>` value, rejecting retired `--limit 0` with a v3.0.0 migration hint.
+ *
+ * @param {string} rawLimit
+ * @param {string} [exampleCmd]
+ * @returns {{ ok: boolean, all?: boolean, limit?: number, error?: CliError }}
+ */
+export function validateLimitValue(rawLimit, exampleCmd = 'hm discover') {
+  const trimmed = String(rawLimit ?? '').trim();
+  const lower = trimmed.toLowerCase();
+  if (lower === 'all') return { ok: true, all: true, limit: 0 };
+  if (/^[+-]?0+$/.test(lower)) {
+    return {
+      ok: false,
+      error: new CliError('Option `--limit 0` was removed in v3.0.0; use `--limit all` instead.', {
+        exitCode: 2,
+        code: 'INVALID_OPTION',
+        hint: `Replace \`--limit 0\` with \`--limit all\` (e.g. \`${exampleCmd} --limit all\`).`,
+      }),
+    };
+  }
+  const n = Number(trimmed);
+  if (!/^\d+$/.test(trimmed) || !Number.isInteger(n) || n < 1) {
+    return {
+      ok: false,
+      error: new CliError(`Invalid \`--limit\` value "${cleanSingleLine(rawLimit)}". Use a positive integer or \`all\`.`, {
+        exitCode: 2,
+        code: 'INVALID_OPTION',
+        hint: `Example: \`${exampleCmd} --limit 10\` or \`${exampleCmd} --limit all\`.`,
+      }),
+    };
+  }
+  return { ok: true, all: false, limit: n };
 }
 
 /**
@@ -731,54 +744,21 @@ export function validateStartupOptions(parsed) {
     });
   }
   if (parsed.cliLimitOverride !== null) {
-    const lowerLim = parsed.cliLimitOverride.toLowerCase();
-    if (lowerLim !== 'all' && lowerLim !== '0') {
-      const parsedLim = Number(parsed.cliLimitOverride);
-      if (!Number.isInteger(parsedLim) || parsedLim < 1) {
-        const safeLim = cleanSingleLine(parsed.cliLimitOverride);
-        return new CliError(`Invalid \`--limit\` value "${safeLim}". Use a positive integer or \`all\`.`, {
-          exitCode: 2,
-          code: 'INVALID_OPTION',
-          hint: 'Example: `hm discover --limit 10` or `hm discover --limit all`.',
-        });
-      }
-    }
+    const limRes = validateLimitValue(parsed.cliLimitOverride);
+    if (!limRes.ok) return limRes.error;
   }
-  const rawOnDrift = /** @type {any} */ (parsed).cliOnDrift;
-  if (rawOnDrift !== null && rawOnDrift !== undefined) {
-    const normDrift = String(rawOnDrift).trim().toLowerCase();
-    if (normDrift !== 'keep-local' && normDrift !== 'pull' && normDrift !== 'overwrite') {
-      const safeDrift = cleanSingleLine(rawOnDrift);
-      return new CliError(
-        `Invalid \`--on-drift\` value "${safeDrift}". Expected \`keep-local\`, \`pull\`, or \`overwrite\`.`,
-        {
-          exitCode: 2,
-          code: 'INVALID_OPTION',
-          hint: 'Example: `hm rules sync --on-drift keep-local` or `hm mcp sync --on-drift overwrite`.',
-        }
-      );
-    }
-  }
-  const rawPreset = /** @type {any} */ (parsed).cliPreset;
-  if (rawPreset !== null && rawPreset !== undefined) {
-    const normPreset = String(rawPreset).trim().toLowerCase();
-    if (normPreset !== 'minimal' && normPreset !== 'standard' && normPreset !== 'full') {
-      return new CliError(`Invalid \`--preset\` value "${cleanSingleLine(rawPreset)}". Expected \`minimal\`, \`standard\`, or \`full\`.`, {
-        exitCode: 2,
-        code: 'INVALID_OPTION',
-        hint: 'Example: `hm statusline sync --preset standard --dry-run`.',
-      });
-    }
-  }
-  const rawStrategy = /** @type {any} */ (parsed).cliStrategy;
-  if (rawStrategy !== null && rawStrategy !== undefined) {
-    const normStrategy = String(rawStrategy).trim().toLowerCase();
-    if (normStrategy !== 'link' && normStrategy !== 'copy') {
-      return new CliError(`Invalid \`--strategy\` value "${cleanSingleLine(rawStrategy)}". Expected \`link\` or \`copy\`.`, {
-        exitCode: 2,
-        code: 'INVALID_OPTION',
-        hint: 'Example: `hm skills sync --all --strategy copy`.',
-      });
+  const enumChecks = [
+    ['--on-drift', /** @type {any} */ (parsed).cliOnDrift, ['keep-local', 'pull', 'overwrite'], 'Example: `hm rules sync --on-drift keep-local` or `hm mcp sync --on-drift overwrite`.'],
+    ['--preset', /** @type {any} */ (parsed).cliPreset, ['minimal', 'standard', 'full'], 'Example: `hm statusline sync --preset standard --dry-run`.'],
+    ['--strategy', /** @type {any} */ (parsed).cliStrategy, ['link', 'copy'], 'Example: `hm skills sync --all --strategy copy`.'],
+  ];
+  for (const [flagName, rawVal, validList, hint] of enumChecks) {
+    if (rawVal === null || rawVal === undefined) continue;
+    const norm = String(rawVal).trim().toLowerCase();
+    if (!/** @type {string[]} */ (validList).includes(norm)) {
+      const list = /** @type {string[]} */ (validList);
+      const expected = list.length === 2 ? `\`${list[0]}\` or \`${list[1]}\`` : `${list.slice(0, -1).map((v) => `\`${v}\``).join(', ')}, or \`${list[list.length - 1]}\``;
+      return new CliError(`Invalid \`${flagName}\` value "${cleanSingleLine(rawVal)}". Expected ${expected}.`, { exitCode: 2, code: 'INVALID_OPTION', hint: String(hint) });
     }
   }
   return null;
@@ -844,12 +824,13 @@ export function createCliContext(
   parsed,
   { debugEnabled = false, appVersion = getAppVersion(), signal = null } = {}
 ) {
-  const debugLog = createDebugLogger(debugEnabled);
+  const verboseMode = parsed.flags.has('-v') || parsed.flags.has('--verbose');
+  const debugLog = createDebugLogger(Boolean(debugEnabled || verboseMode));
   const ciMode = parsed.flags.has('--ci');
   const formatLower = typeof (/** @type {any} */ (parsed).cliFormat) === 'string'
     ? /** @type {any} */ (parsed).cliFormat.trim().toLowerCase()
     : null;
-  const plainMode = parsed.flags.has('--plain');
+  const plainMode = parsed.flags.has('--plain') || formatLower === 'plain';
   const quietMode = parsed.flags.has('-q') || parsed.flags.has('--quiet');
   const rawJsonMode = parsed.flags.has('--json') || formatLower === 'json';
   const hasPlainJsonConflict = plainMode && rawJsonMode;
@@ -861,6 +842,7 @@ export function createCliContext(
     jsonMode: !hasPlainJsonConflict && rawJsonMode,
     plainMode,
     quietMode,
+    verboseMode,
     debugMode: Boolean(debugEnabled),
     offlineMode: parsed.flags.has('--offline'),
     traceNet: parsed.flags.has('--trace-net'),
@@ -2792,6 +2774,15 @@ export function suggestFlag(rawFlag, spec = null) {
  */
 export function createUnknownCommandError(rawCmd) {
   const safeCmd = cleanSingleLine(rawCmd);
+  const retired = RETIRED_COMMAND_ALIASES[safeCmd.toLowerCase()];
+  if (retired) {
+    return new CliError(`Command alias \`hm ${safeCmd}\` was removed in v3.0.0.`, {
+      exitCode: 2,
+      code: 'UNKNOWN_COMMAND',
+      hint: retired.hint,
+      details: { removedAlias: safeCmd.toLowerCase(), replacement: retired.replacement },
+    });
+  }
   const suggestion = suggestCommand(safeCmd);
   const message = suggestion
     ? `Unknown command: ${safeCmd}. Did you mean \`hm ${suggestion}\`?`
@@ -2814,6 +2805,14 @@ export function validateFlagsForSpec(spec, flags, positional = null) {
           exitCode: 2,
           code: 'ROOT_UPDATE_WITH_COMMAND',
           hint: "Run 'hm --update' (shorthand for 'hm update') on its own to update hm, or 'hm discover --update' to refresh the Discover registry.",
+        });
+      }
+      if (spec?.name === 'launch' && f === '--session') {
+        throw new CliError('Option `--session` on `hm launch` was renamed to `--new-session` in v3.0.0.', {
+          exitCode: 2,
+          code: 'UNKNOWN_OPTION',
+          hint: "Use 'hm launch <agent> --new-session' instead.",
+          details: { suggestion: '--new-session' },
         });
       }
       const suggestion = suggestFlag(safeFlag, spec);
@@ -2901,8 +2900,8 @@ const HELP_COMMAND_SIGNATURES = {
   workspace: 'hm workspace <list|up [name]> [--dry-run|-n]',
   discover: 'hm discover [kind] [--plain|--json]',
   changelog: 'hm changelog <id> [--fresh]',
-  doctor: 'hm doctor [id|--fix|--live|--project|--report]',
-  repair: 'hm repair [id|--all] [-n] [-y] [-q]',
+  doctor: 'hm doctor [id|fix [kind]|--live|--project|--report]',
+  repair: 'hm repair <id|--all> [-n] [-y] [-q]',
   dedupe: 'hm dedupe [id] [-n] [-y] [--json]',
   clean: 'hm clean [--all|--purge] [-n] [-y] [--json]',
   backup: 'hm backup <create|list|show|diff|restore|rollback|pin|unpin|delete|prune|export|import>',
@@ -2910,7 +2909,7 @@ const HELP_COMMAND_SIGNATURES = {
   'self-update': 'hm self-update [--check|-n|--apply] [-f]',
   ecosystem: 'hm ecosystem [--plain|--json]',
   mcp: 'hm mcp [sync] [--grouped] [--plain|--json]',
-  'mcp-server': 'hm mcp-server [--allow-write] [--session <dir>] | hm mcp-server install|uninstall|verify [--harnesses <list>|--all-harnesses] [--json] [--dry-run] [--force] [--allow-write]',
+  'mcp-server': 'hm mcp-server [--allow-write] [--session <dir>] | hm mcp-server install|uninstall|verify [--harnesses <list>|--all-harnesses] [--json|--format <text|json>] [--dry-run] [--force] [--allow-write]',
   skills: 'hm skills [sync] [--diff <name>] [--json]',
   lsp: 'hm lsp [--plain|--json]',
   rules: 'hm rules [sync] [--budget] [--cwd <dir>] [--plain|--json]',
@@ -2922,10 +2921,10 @@ const HELP_COMMAND_SIGNATURES = {
   usage: 'hm usage [id] [--days <N>] [--plain|--json]',
   shell: 'hm shell [--show <name|path>] [--diff [name|path]]',
   dotfiles: 'hm dotfiles <status|link|unlink|export|protect>',
-  wsl: 'hm wsl [--scan|--stop [distro]|--shutdown]',
+  wsl: 'hm wsl [stop <distro>|shutdown|--scan]',
   config: 'hm config [key [value]]',
   registry: 'hm registry <status|update>',
-  log: 'hm log [--limit <N|all>] [--clear]',
+  log: 'hm log [clear] [--limit <N|all>]',
   errors: 'hm errors [list|upload|dismiss|clear]',
   'bug-report': 'hm bug-report [--open|--gh|-o <path>]',
   'troubleshoot-report': 'hm troubleshoot-report <bug|fix|recheck> [--json-stdin] [--session <dir>]',
@@ -2963,7 +2962,7 @@ ${c.bold('Examples:')}
   hm                                   # Open interactive Terminal TUI
   hm status --fresh                    # Live-check installed harnesses and latest versions
   hm status --plain                    # Tab-separated output (1 record/line) for awk/cut/grep
-  hm doctor --fix --dry-run            # Preview automated fixes without modifying files
+  hm doctor fix --dry-run              # Preview automated fixes without modifying files
   hm update                            # Update hm itself
   hm update --all -q                   # Quietly update all outdated harnesses
   hm discover --new --trending         # Browse new & trending AI harnesses, MCPs & skills

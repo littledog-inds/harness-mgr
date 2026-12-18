@@ -58,7 +58,6 @@ const SANDBOX_STATE_OUTCOMES = new Map([
   ['hm doctor hermes', 'NOT_INSTALLED'],
   ['hm install skill-humanizer --harnesses claude,codex --dry-run', 'HARNESS_NOT_DETECTED'],
   ['hm launch gemini --new-session --dry-run --json', 'HARNESS_NOT_INSTALLED'],
-  ['hm launch gemini --session --dry-run --json', 'HARNESS_NOT_INSTALLED'],
   ['hm skills --diff superpowers', 'NOT_FOUND'],
   ['hm skills split my-skill --dry-run', 'SKILL_NOT_FOUND'],
   ['hm skills lazy-load my-skill --disable-model-invocation --dry-run', 'SKILL_NOT_FOUND'],

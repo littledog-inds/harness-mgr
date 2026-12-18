@@ -744,17 +744,17 @@ export async function cmdLaunch(ctx, deps = null) {
   const fsOps = deps?.fs || fs;
   const writeStdout = typeof deps?.writeStdout === 'function' ? deps.writeStdout : (s) => console.log(s);
 
-  const hasSessionMode = flags.has('--session') || flags.has('--new-session');
+  const hasSessionMode = flags.has('--new-session');
   const modeFlags = [
     ...(flags.has('--split') ? ['--split'] : []),
     ...(flags.has('--window') ? ['--window'] : []),
-    ...(hasSessionMode ? [flags.has('--new-session') ? '--new-session' : '--session'] : []),
+    ...(hasSessionMode ? ['--new-session'] : []),
   ];
   if (modeFlags.length > 1) {
     throw new CliError(`Conflicting options \`${modeFlags[0]}\` and \`${modeFlags[1]}\` cannot be used together.`, {
       exitCode: 2,
       code: 'CONFLICTING_OPTIONS',
-      hint: 'Pass at most one of `--split`, `--window`, or `--new-session` (`--session`).',
+      hint: 'Pass at most one of `--split`, `--window`, or `--new-session`.',
     });
   }
 
@@ -1000,7 +1000,7 @@ export async function cmdLaunch(ctx, deps = null) {
     writeStdout(
       `  ${c.gray('Target:')}  ${payload.backend === payload.mode ? payload.backend : `${payload.backend} (${payload.mode})`}${
         payload.fallback
-          ? ` [no active mux — direct fallback${payload.requestedMode ? `; --${payload.requestedMode} not applied` : ''}]`
+          ? ` [no active mux — direct fallback${payload.requestedMode ? `; ${payload.requestedMode === 'session' ? '--new-session' : `--${payload.requestedMode}`} not applied` : ''}]`
           : ''
       }`
     );

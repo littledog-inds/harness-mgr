@@ -970,6 +970,7 @@ export type CliContext = {
     jsonMode: boolean;
     plainMode?: boolean;
     quietMode?: boolean;
+    verboseMode?: boolean;
     debugMode: boolean;
     noPager: boolean;
     noColor: boolean;
@@ -1835,6 +1836,7 @@ export type CliJsonValidationResult = {
  * @property {boolean} jsonMode
  * @property {boolean} [plainMode]
  * @property {boolean} [quietMode]
+ * @property {boolean} [verboseMode]
  * @property {boolean} debugMode
  * @property {boolean} noPager
  * @property {boolean} noColor

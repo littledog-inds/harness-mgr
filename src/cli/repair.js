@@ -2,7 +2,6 @@ import { asciiVerbatim, c, cErr } from '../ansi.js';
 import { getPlatformLabel } from '../platform.js';
 import {
   isDryRun,
-  promptConfirm,
   cleanSingleLine,
   CliError,
   streamLineVerbatim,
@@ -10,7 +9,6 @@ import {
   throwMissingArgumentError,
   findCommandSpec,
 } from './shared.js';
-import { canConfirmBareRepair } from './safety.js';
 import { isQuietMode } from './plain.js';
 import { guardHarnessMutation } from './pre-mutation.js';
 
@@ -21,11 +19,9 @@ export async function cmdRepair(ctx, preScanned = null, fixAll = false, deps = n
 async function runRepairCommand(ctx, preScanned, fixAll, deps) {
   const { flags, positional } = ctx;
   const dryRun = isDryRun(ctx);
-  const autoYes = flags.has('--yes') || flags.has('-y');
-  // Neither <id> nor --all: repairing everything needs an interactive confirmation (#522).
-  const isBare = !fixAll && !flags.has('--all') && !positional[0];
-  if (isBare && !dryRun && !canConfirmBareRepair(ctx, deps?.isInteractive)) {
-    throwMissingArgumentError(findCommandSpec('repair'), 'Missing required harness <id> (or pass --all).');
+  // Explicit `<id>` or `--all` is required in v3.0.0 (#525).
+  if (!fixAll && !flags.has('--all') && !positional[0]) {
+    throwMissingArgumentError(findCommandSpec('repair'), 'Missing required target: pass a harness <id> or `--all` (e.g. `hm repair <id>` or `hm repair --all`).');
   }
   const [{ scanHostHarnesses }, { repairHostHarness: defaultRepair }] = await Promise.all([
     import('../scanner.js'),
@@ -91,20 +87,6 @@ async function runRepairCommand(ctx, preScanned, fixAll, deps) {
       }
     }
     return;
-  }
-
-  if (isBare && !autoYes) {
-    const output = ctx.stderr || process.stderr;
-    for (const h of targets) {
-      output.write(`  ${cleanSingleLine(h.name)}: ${asciiVerbatim(cleanSingleLine(h.repairAction.label || h.repairAction.cmd))}\n`);
-    }
-    const confirmFn =
-      deps?.promptConfirm || ((q) => promptConfirm(q, { input: ctx.stdin || process.stdin, output, signal: ctx.signal }));
-    if (!(await confirmFn(`Repair ${targets.length} broken harness(es)? [y/N] `))) {
-      ctx.activity?.set({ outcome: 'cancelled' });
-      if (!quiet) console.log(c.gray('Cancelled.'));
-      return;
-    }
   }
 
   ctx.activity?.set({ targets: targets.map((h) => h.id) });

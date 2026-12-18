@@ -68,6 +68,7 @@ const initialConfig = shouldSkipConfigLoad
 // Configure per-stream ANSI color and OSC 9;4 policies BEFORE emitting any output or errors (§1.4, §4.2, #229, #303)
 const formatLower = typeof parsed.cliFormat === 'string' ? parsed.cliFormat.trim().toLowerCase() : null;
 const isMachineFormat = formatLower === 'json' || formatLower === 'github';
+const isPlainFormat = flags.has('--plain') || formatLower === 'plain';
 const colorPolicy = resolveStreamColorPolicy({
   flags,
   env: process.env,
@@ -75,7 +76,7 @@ const colorPolicy = resolveStreamColorPolicy({
   stderr: process.stderr,
   configNoColor: initialConfig.noColor === true,
 });
-if (isMachineFormat || isMcpServerReadOnly) {
+if (isMachineFormat || isPlainFormat || isMcpServerReadOnly) {
   colorPolicy.stdout = false;
 }
 if (flags.has('--ci') && !flags.has('--color')) {
@@ -148,7 +149,7 @@ async function ensureThemeAndIconsConfigured() {
     setIconMode(
       ctx.cliIconOverride ||
         validEnvIcon ||
-        (flags.has('--json') || flags.has('--plain') || isMachineFormat || flags.has('--ci') || dumbTerminal || !process.stdout.isTTY
+        (flags.has('--json') || isPlainFormat || isMachineFormat || flags.has('--ci') || dumbTerminal || !process.stdout.isTTY
           ? 'ascii'
           : 'unicode')
     );
@@ -161,7 +162,7 @@ async function ensureThemeAndIconsConfigured() {
     env: process.env,
     isTTY: Boolean(process.stdout.isTTY) && !flags.has('--ci'),
     json: flags.has('--json') || isMachineFormat,
-    plain: flags.has('--plain'),
+    plain: isPlainFormat,
   });
   setIconMode(resolvedIcons.mode);
   applyAsciiTextMode(resolvedIcons.setting === 'ascii');
@@ -176,7 +177,7 @@ async function ensureThemeAndIconsConfigured() {
     ctx.debugLog('theme:fallback', { envTheme: process.env.HM_THEME, fallback: themeSelection.theme.id });
     if (
       !flags.has('--json') &&
-      !flags.has('--plain') &&
+      !isPlainFormat &&
       !flags.has('-q') &&
       !flags.has('--quiet') &&
       !isMachineFormat &&

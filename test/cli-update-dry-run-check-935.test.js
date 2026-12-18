@@ -523,7 +523,7 @@ test('#935 help, man/hm.1, docs/cli-reference.md, and all 4 shell completions do
   for (const flag of ['--dry-run', '-n', '--check', '--all', '--json']) {
     assert.ok(spec.allowedFlags.includes(flag), `update spec missing ${flag}`);
   }
-  assert.match(spec.usage, /hm update \[self\|hm\].*--dry-run.*\| hm update <id>\|<kind>:<id>\|--all \[--dry-run\|-n\|--check\] \[--json\]/);
+  assert.match(spec.usage, /hm update \[self\|hm\].*--dry-run.*\| hm update <id>\|<kind>:<id>\|--all \[--dry-run\|-n\|--check\] \[--json\|--format <text\|json>\]/);
 
   const helpRes = hm(dir, ['update', '--help']);
   assert.equal(helpRes.status, 0, helpRes.stderr);
@@ -537,16 +537,16 @@ test('#935 help, man/hm.1, docs/cli-reference.md, and all 4 shell completions do
   assert.ok(man.includes('hm update \\-\\-all \\-\\-check \\-\\-json'));
 
   const cliRef = fs.readFileSync(path.join(ROOT, 'docs', 'cli-reference.md'), 'utf8');
-  assert.match(cliRef, /hm update <id\\\|--all> \[--dry-run\\\|-n\\\|--check\] \[--json\]/);
+  assert.match(cliRef, /hm update <id\\\|--all> \[--dry-run\\\|-n\\\|--check\] \[--json/);
 
   const pwsh = generatePwshCompletion();
   const bash = generateBashCompletion();
   const zsh = generateZshCompletion();
   const fish = generateFishCompletion();
   assert.match(pwsh, /'update'\s*=\s*@\([^)]*'--dry-run'[^)]*'-n'[^)]*'--check'/);
-  assert.match(bash, /update\|upgrade\) opts="[^"]*--dry-run[^"]*-n[^"]*--check/);
-  assert.match(zsh, /update\|upgrade\)[\s\S]*?'--dry-run\[[\s\S]*?'-n\[[\s\S]*?'--check\[/);
-  assert.match(fish, /complete -c hm -n '__hm_using_command update upgrade' -l dry-run/);
-  assert.match(fish, /complete -c hm -n '__hm_using_command update upgrade' -s n\b/);
-  assert.match(fish, /complete -c hm -n '__hm_using_command update upgrade' -l check/);
+  assert.match(bash, /update\) opts="[^"]*--dry-run[^"]*-n[^"]*--check/);
+  assert.match(zsh, /update\)[\s\S]*?'--dry-run\[[\s\S]*?'-n\[[\s\S]*?'--check\[/);
+  assert.match(fish, /complete -c hm -n '__hm_using_command update' -l dry-run/);
+  assert.match(fish, /complete -c hm -n '__hm_using_command update' -s n\b/);
+  assert.match(fish, /complete -c hm -n '__hm_using_command update' -l check/);
 });

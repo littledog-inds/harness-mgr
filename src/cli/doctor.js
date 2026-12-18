@@ -27,6 +27,7 @@ import {
 } from './shared.js';
 import { createCliProgress } from './progress.js';
 import { isQuietMode } from './plain.js';
+import { expandFixPathAlias } from './safety.js';
 import { runDedupeRemovalPlan } from '../updater.js';
 import { isRemoteOrWslUncPath, resolveLocalPathSafe } from '../ecosystem/shared.js';
 import { formatNodeRuntimeSummary } from '../node-runtime.js';
@@ -93,28 +94,6 @@ function resolveValidatedDirFlag(rawCwd) {
     });
   }
   return localRes.path;
-}
-
-/** `--fix-path` is shorthand for `--fix hm-shadowed` (#519). */
-function expandFixPathAlias(ctx) {
-  const { flags, positional } = ctx;
-  if (!flags.has('--fix-path')) return ctx;
-  const conflicts = ['--all', '--fix', '--batch', '--group', '--audit-fixes', '--safe-only', '--project', '--report', '--bug-report', '--live', '--ci', '--strict'].filter((f) => flags.has(f));
-  if (conflicts.length > 0 || positional.length > 0) {
-    throw new CliError(`\`--fix-path\` cannot be combined with ${conflicts.length > 0 ? `\`${conflicts[0]}\`` : 'a positional argument'}.`, {
-      exitCode: 2,
-      code: 'CONFLICTING_OPTIONS',
-      hint: "Run 'hm doctor --fix-path [--dry-run] [--yes]'.",
-    });
-  }
-  if (String(ctx.cliFormat || '').trim().toLowerCase() === 'github') {
-    throw new CliError('`--fix-path` does not support `--format github`.', {
-      exitCode: 2,
-      code: 'CONFLICTING_OPTIONS',
-      hint: 'Use `--fix-path` with `--json` or omit `--format`.',
-    });
-  }
-  return { ...ctx, flags: new Set([...flags, '--fix']), positional: ['hm-shadowed'] };
 }
 
 function validateDoctorModeFlags(flags, { isFixMode, isBugReportMode, isProjectMode, isSafeOnly, hasDryRunFlag, hasYesFlag }) {

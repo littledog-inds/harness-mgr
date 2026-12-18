@@ -55,22 +55,22 @@ function assertUsage(args, code) {
   assert.equal(JSON.parse(res.stdout).code, code, `hm ${args.join(' ')}`);
 }
 
-// ── 1. version flags are root-only ──────────────────────────────────────────
-test('#522 version flags on a subcommand exit 2 with ROOT_ONLY_OPTION', () => {
+// ── 1. version flags are root-only (-v is now --verbose in v3.0.0 #525) ──────
+test('#522/#525 version flags (-V/--version) on a subcommand exit 2 with ROOT_ONLY_OPTION', () => {
   for (const args of [
-    ['install', 'nonexistent', '-v'],
-    ['update', '--all', '-v'],
+    ['install', 'nonexistent', '-V'],
+    ['update', '--all', '-V'],
     ['status', '-V'],
     ['clean', '--version'],
-    ['help', '-v'],
+    ['help', '-V'],
     ['--update', '--version'],
   ]) {
     assertUsage(args, 'ROOT_ONLY_OPTION');
   }
 });
 
-test('#522 root --version still works and rejects unknown flags', () => {
-  for (const args of [['--version'], ['-v'], ['-V'], ['version'], ['version', '-v']]) {
+test('#522/#525 root --version/-V still works and rejects unknown flags', () => {
+  for (const args of [['--version'], ['-V'], ['version'], ['version', '-V']]) {
     const res = hm(args);
     assert.equal(res.status, 0, res.stderr);
     assert.match(res.stdout, /^hm v\d/);
@@ -84,32 +84,21 @@ test('#522 help describes the version flags as root-only and omits them from sub
   assert.match(rootHelp.stdout, /--version\s+Show installed hm version \(bare `hm` only\)/);
   const subHelp = hm(['status', '--help']);
   assert.equal(subHelp.status, 0, subHelp.stderr);
-  assert.doesNotMatch(subHelp.stdout, /^\s+(?:-v|-V|--version)\b/m);
+  assert.match(subHelp.stdout, /^\s+-v\s+Enable verbose/m);
+  assert.doesNotMatch(subHelp.stdout, /^\s+(?:-V|--version)\b/m);
 });
 
-// ── 2. bare repair is guarded ───────────────────────────────────────────────
-test('#522 bare repair/fix off-TTY, --no-input, and --ci fail with MISSING_ARG', () => {
-  for (const args of [['repair'], ['fix'], ['repair', '--no-input'], ['repair', '--ci'], ['repair', '-y']]) {
+// ── 2. bare repair requires explicit <id|--all> and fix alias is retired ─────
+test('#522/#525 bare repair fails with MISSING_ARG and retired fix alias fails with UNKNOWN_COMMAND', () => {
+  for (const args of [['repair'], ['repair', '--no-input'], ['repair', '--ci'], ['repair', '-y'], ['repair', '-n']]) {
     assertUsage(args, 'MISSING_ARG');
   }
+  assertUsage(['fix'], 'UNKNOWN_COMMAND');
+  assertUsage(['fix', '--all'], 'UNKNOWN_COMMAND');
 });
 
-test('#522 fix alias warns on stderr; repair does not', () => {
-  const fix = hm(['fix', '--all']);
-  assert.equal(fix.status, 0, fix.stderr);
-  assert.match(fix.stderr, /`hm fix` is deprecated.*`hm repair`/);
-  assert.doesNotMatch(fix.stdout, /deprecated/);
-  assert.doesNotMatch(hm(['repair', '--all']).stderr, /deprecated/);
-  for (const flag of ['-q', '--json']) {
-    assert.doesNotMatch(hm(['fix', '--all', flag]).stderr, /deprecated/, flag);
-  }
-  const sb = sandbox();
-  sb.env.HM_NO_DEPRECATION = '1';
-  assert.doesNotMatch(hm(['fix', '--all'], sb).stderr, /deprecated/);
-});
-
-test('#522 repair -n/--dry-run is accepted off-TTY', () => {
-  for (const args of [['repair', '-n'], ['repair', '--all', '--dry-run'], ['fix', '-n']]) {
+test('#522/#525 repair --all -n/--dry-run is accepted off-TTY', () => {
+  for (const args of [['repair', '--all', '-n'], ['repair', '--all', '--dry-run']]) {
     const res = hm(args);
     assert.equal(res.status, 0, res.stderr);
   }
@@ -148,23 +137,21 @@ async function repair(argv, { answer = false, interactive = true } = {}) {
   return { ran, asked, out: out.join('\n') };
 }
 
-test('#522 bare repair on a TTY prompts and does nothing when declined', async () => {
-  const res = await repair(['repair'], { answer: false });
-  assert.equal(res.asked.length, 1);
-  assert.match(res.asked[0], /2 /);
-  assert.deepEqual(res.ran, []);
+test('#522/#525 bare repair throws MISSING_ARG even on a TTY', async () => {
+  await assert.rejects(
+    () => repair(['repair'], { answer: true, interactive: true }),
+    (err) => err?.exitCode === 2 && err?.code === 'MISSING_ARG'
+  );
+  await assert.rejects(
+    () => repair(['repair', '-y'], { answer: true, interactive: true }),
+    (err) => err?.exitCode === 2 && err?.code === 'MISSING_ARG'
+  );
 });
 
-test('#522 bare repair on a TTY repairs after confirmation', async () => {
-  const res = await repair(['repair'], { answer: true });
-  assert.deepEqual(res.ran, ['alpha', 'beta']);
-});
-
-test('#522 -y skips the prompt; explicit <id> and --all never prompt', async () => {
+test('#522/#525 explicit <id> and --all repair without prompting', async () => {
   for (const [argv, expected] of [
-    [['repair', '-y'], ['alpha', 'beta']],
-    [['repair', '--yes'], ['alpha', 'beta']],
     [['repair', '--all'], ['alpha', 'beta']],
+    [['repair', '--all', '-y'], ['alpha', 'beta']],
     [['repair', 'beta'], ['beta']],
   ]) {
     const res = await repair(argv);
@@ -173,9 +160,9 @@ test('#522 -y skips the prompt; explicit <id> and --all never prompt', async () 
   }
 });
 
-test('#522 repair --dry-run lists commands, runs nothing, and logs no activity', async () => {
+test('#522/#525 repair --all --dry-run lists commands, runs nothing, and logs no activity', async () => {
   const before = readActivityLog().entries.length;
-  const res = await repair(['repair', '-n']);
+  const res = await repair(['repair', '--all', '-n']);
   assert.deepEqual([res.ran, res.asked], [[], []]);
   assert.match(res.out, /alpha repair/);
   assert.match(res.out, /beta repair/);
@@ -187,9 +174,9 @@ test('#522 repair --dry-run lists commands, runs nothing, and logs no activity',
 });
 
 // ── 3. conflicting operands ─────────────────────────────────────────────────
-test('#522 conflicting operands exit 2 before scanning', () => {
+test('#522/#525 conflicting operands exit 2 before scanning', () => {
   assertUsage(['update', 'claude', '--all'], 'CONFLICTING_OPTIONS');
-  assertUsage(['upgrade', 'claude', '--all'], 'CONFLICTING_OPTIONS');
+  assertUsage(['upgrade', 'claude', '--all'], 'UNKNOWN_COMMAND');
   assertUsage(['update', 'claude', 'other'], 'UNEXPECTED_ARG');
   assertUsage(['repair', 'claude', '--all'], 'CONFLICTING_OPTIONS');
   assertUsage(['repair', 'claude', 'other'], 'UNEXPECTED_ARG');
@@ -244,7 +231,7 @@ test('#522 dry-run previews and usage errors never migrate or write activity', (
     ['repair'],
     ['status', '--bogus'],
     ['no-such-command'],
-    ['clean', '-v'],
+    ['clean', '-V'],
   ]) {
     const sb = sandbox({ legacy: true });
     hm(args, sb);
@@ -345,7 +332,7 @@ test('#522 backup restore -n previews a snapshot still in the legacy store witho
   assert.equal(fs.existsSync(sb.currentDir), false);
 });
 
-test('#522 on a TTY, bare repair that cannot prompt is still a read-only usage error', async () => {
+test('#522/#525 on a TTY, bare repair is always a read-only usage error', async () => {
   const { isUsageErrorInvocation } = await import('../src/cli/safety.js');
   const streams = [process.stdin, process.stdout, process.stderr];
   const saved = streams.map((s) => Object.getOwnPropertyDescriptor(s, 'isTTY'));
@@ -354,11 +341,11 @@ test('#522 on a TTY, bare repair that cannot prompt is still a read-only usage e
   try {
     for (const s of streams) Object.defineProperty(s, 'isTTY', { value: true, configurable: true });
     const probe = (...argv) => isUsageErrorInvocation(parseCliArgs(argv));
-    for (const flag of ['--no-input', '--ci', '--json']) {
-      assert.equal(probe('repair', flag), true, flag);
+    for (const args of [['repair'], ['repair', '--no-input'], ['repair', '--ci'], ['repair', '--json'], ['repair', '--json', '-y'], ['repair', '-n']]) {
+      assert.equal(probe(...args), true, args.join(' '));
     }
-    assert.equal(probe('repair'), false);
-    assert.equal(probe('repair', '--json', '-y'), false);
+    assert.equal(probe('repair', '--all'), false);
+    assert.equal(probe('repair', 'hermes'), false);
   } finally {
     streams.forEach((s, i) => {
       if (saved[i]) Object.defineProperty(s, 'isTTY', saved[i]);
