@@ -1,6 +1,8 @@
 // Doctor submodule: locks-cache.js
 
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
+import { dataParents, footprintLabel, openCodeDataDir, safeDataParents } from '../disk-footprint.js';
 import path from 'node:path';
 import os from 'node:os';
 import { normalizeFsPath } from '../platform.js';
@@ -251,10 +253,39 @@ function measureDirBytesBoundedSafe(
   return { totalBytes, fileCount, entriesVisited, truncated, readErrors, incomplete: truncated || readErrors > 0 };
 }
 
-function measureSqliteDbBundleSafe(baseRoot, dirSegments, dbFileName) {
-  const dirInfo = resolveSafeDescendantPath(baseRoot, dirSegments);
-  if (!dirInfo || !dirInfo.stat.isDirectory()) return null;
+// Always check the main DB, even when discovery hits the entry cap.
+// A sidecar alone can identify an orphan bundle. Never recurse into storage.
+function openCodeDbNames(dir, maxEntries, opendirSync) {
+  const names = new Set(['opencode.db']);
+  let handle;
+  let truncated = false;
+  let readErrors = 0;
+  try {
+    handle = opendirSync(dir);
+    for (let i = 0; ; i++) {
+      const entry = handle.readSync();
+      if (!entry) break;
+      if (i >= maxEntries) {
+        truncated = true;
+        break;
+      }
+      if (!entry.isFile() || entry.isSymbolicLink()) continue;
+      const name = entry.name.replace(/-(?:wal|shm)$/, '');
+      if (/^opencode-[^/\\:\x00-\x1f]+\.db$/.test(name)) names.add(name);
+    }
+  } catch {
+    readErrors++;
+  } finally {
+    try {
+      handle?.closeSync();
+    } catch {
+      // Closing the handle does not affect the measured sizes.
+    }
+  }
+  return { names: [...names].sort(), truncated, readErrors };
+}
 
+function measureSqliteDbBundleSafe(dirInfo, dbFileName) {
   const dbPath = path.join(dirInfo.path, dbFileName);
   const walPath = path.join(dirInfo.path, `${dbFileName}-wal`);
   const shmPath = path.join(dirInfo.path, `${dbFileName}-shm`);
@@ -272,8 +303,6 @@ function measureSqliteDbBundleSafe(baseRoot, dirSegments, dbFileName) {
 
   if (totalBytes <= 0) return null;
   return {
-    path: dbPath,
-    dirPath: dirInfo.path,
     totalBytes,
     dbBytes,
     walBytes,
@@ -281,6 +310,74 @@ function measureSqliteDbBundleSafe(baseRoot, dirSegments, dbFileName) {
     hasRegularDb,
     dbIsSymlink,
   };
+}
+
+function probeOpenCodeDatabases({
+  homeDir, xdgDataHome, warnLimit, errorLimit, maxProbeEntries, probeOpendir, items, stateBloat,
+}) {
+  const displayDir = openCodeDataDir(homeDir, xdgDataHome);
+  if (isRemoteOrWslUncPathLocal(displayDir) || !safeDataParents(dataParents(displayDir, homeDir), fs)) return;
+  const dirInfo = resolveSafeDescendantPath(path.dirname(displayDir), ['opencode']);
+  if (!dirInfo?.stat.isDirectory()) return;
+  const { names, truncated, readErrors } = openCodeDbNames(dirInfo.path, maxProbeEntries, probeOpendir);
+  if (truncated || readErrors) {
+    const record = {
+      id: 'db-scan', harnessId: 'opencode', label: 'OpenCode SQLite databases', path: displayDir,
+      truncated, readErrors, incomplete: true, exceededThreshold: false, maxEntries: maxProbeEntries,
+    };
+    stateBloat.push(record);
+    items.push({
+      key: 'state-bloat:opencode:db-scan', kind: 'state-bloat', severity: 'info',
+      title: 'OpenCode database scan incomplete', harness: 'opencode', path: displayDir,
+      detail: truncated ? `Database discovery reached the ${maxProbeEntries} entry cap.` : 'Could not list all OpenCode databases.',
+      stateBloat: record, actions: ['open-path'],
+    });
+  }
+  for (const name of names) {
+    const dbProbe = measureSqliteDbBundleSafe(dirInfo, name);
+    if (!dbProbe || dbProbe.totalBytes < warnLimit) continue;
+    const severity = dbProbe.totalBytes >= errorLimit ? 'error' : 'warn';
+    const sizeStr = formatBytes(dbProbe.totalBytes);
+    const walNote = dbProbe.walBytes > 0 ? ` (includes ${formatBytes(dbProbe.walBytes)} WAL)` : '';
+    const isOrphanSidecar = !dbProbe.hasRegularDb;
+    const label = footprintLabel(name);
+    const targetDisplayPath = isOrphanSidecar || label !== name ? displayDir : path.join(displayDir, name);
+    const record = {
+      id: 'db',
+      harnessId: 'opencode',
+      label: isOrphanSidecar ? 'OpenCode SQLite sidecars' : 'OpenCode SQLite database',
+      path: targetDisplayPath,
+      sizeBytes: dbProbe.totalBytes,
+      dbBytes: dbProbe.dbBytes,
+      walBytes: dbProbe.walBytes,
+      shmBytes: dbProbe.shmBytes,
+      hasRegularDb: dbProbe.hasRegularDb,
+      dbIsSymlink: dbProbe.dbIsSymlink,
+      thresholdBytes: warnLimit,
+      errorThresholdBytes: errorLimit,
+      truncated: false,
+      exceededThreshold: true,
+    };
+    stateBloat.push(record);
+    const placeholder = name === 'opencode.db' ? '<path-to-opencode.db>' : '<path-to-database>';
+    const detail = isOrphanSidecar
+      ? `OpenCode SQLite sidecar files (${label}-wal / -shm) use ${sizeStr}${walNote}, exceeding the ${formatLimitBytes(warnLimit)} threshold, while ${label} is ${dbProbe.dbIsSymlink ? 'a symlink' : 'missing or not a regular file'}. Inspect the directory and remove orphaned sidecars only after confirming OpenCode is closed and no active database depends on them.`
+      : `OpenCode SQLite database (${label}) uses ${sizeStr}${walNote}, exceeding the ${formatLimitBytes(warnLimit)} threshold. Close OpenCode, create a WAL-safe backup with \`sqlite3 ${placeholder} ".backup <backup-path>"\` (or run \`PRAGMA wal_checkpoint(TRUNCATE);\` before copying so uncheckpointed -wal transactions are included), and compact it with \`sqlite3 ${placeholder} "PRAGMA wal_checkpoint(TRUNCATE); VACUUM;"\` to reclaim space without deleting transcripts.`;
+    items.push({
+      key: name === 'opencode.db' ? 'state-bloat:opencode:db' :
+        `state-bloat:opencode:db:${createHash('sha256').update(name).digest('hex').slice(0, 16)}`,
+      kind: 'state-bloat',
+      severity,
+      title: `${record.label} bloat (${sizeStr})`,
+      subtitle: sizeStr,
+      detail,
+      harness: 'opencode',
+      path: targetDisplayPath,
+      sizeBytes: dbProbe.totalBytes,
+      stateBloat: record,
+      actions: ['open-path'],
+    });
+  }
 }
 
 function probeHarnessStateBloat(opts = {}) {
@@ -351,6 +448,13 @@ function probeHarnessStateBloat(opts = {}) {
         segments: ['.codex', 'sessions'],
         remediation:
           'Archive or prune old session transcripts in ~/.codex/sessions that you no longer need. Never auto-delete transcripts without reviewing first.',
+      },
+      {
+        id: 'conversations',
+        harnessId: 'agy',
+        label: 'Antigravity conversations',
+        segments: ['.gemini', 'antigravity-cli', 'conversations'],
+        remediation: 'Review conversations in Antigravity. Back up transcripts before removing any history.',
       },
       {
         id: 'tmp',
@@ -425,63 +529,9 @@ function probeHarnessStateBloat(opts = {}) {
       });
     }
 
-    // OpenCode SQLite DB (+ -wal / -shm combined)
-    const opencodeCandidates = [];
-    const seenOc = new Set();
-    const pushOcCandidate = (base, segs, displayDir) => {
-      const norm = normalizeFsPath(displayDir);
-      if (!norm || seenOc.has(norm)) return;
-      seenOc.add(norm);
-      opencodeCandidates.push({ base, segs, displayDir, displayPath: path.join(displayDir, 'opencode.db') });
-    };
-    if (xdgDataHome) {
-      pushOcCandidate(xdgDataHome, ['opencode'], path.join(xdgDataHome, 'opencode'));
-    }
-    pushOcCandidate(homeDir, ['.local', 'share', 'opencode'], path.join(homeDir, '.local', 'share', 'opencode'));
-
-    for (const cand of opencodeCandidates) {
-      const dbProbe = measureSqliteDbBundleSafe(cand.base, cand.segs, 'opencode.db');
-      if (!dbProbe || dbProbe.totalBytes < warnLimit) continue;
-      const severity = dbProbe.totalBytes >= errorLimit ? 'error' : 'warn';
-      const sizeStr = formatBytes(dbProbe.totalBytes);
-      const walNote = dbProbe.walBytes > 0 ? ` (includes ${formatBytes(dbProbe.walBytes)} WAL)` : '';
-      const isOrphanSidecar = !dbProbe.hasRegularDb;
-      const targetDisplayPath = isOrphanSidecar ? cand.displayDir : cand.displayPath;
-      const record = {
-        id: 'db',
-        harnessId: 'opencode',
-        label: isOrphanSidecar ? 'OpenCode SQLite sidecars' : 'OpenCode SQLite database',
-        path: targetDisplayPath,
-        sizeBytes: dbProbe.totalBytes,
-        dbBytes: dbProbe.dbBytes,
-        walBytes: dbProbe.walBytes,
-        shmBytes: dbProbe.shmBytes,
-        hasRegularDb: dbProbe.hasRegularDb,
-        dbIsSymlink: dbProbe.dbIsSymlink,
-        thresholdBytes: warnLimit,
-        errorThresholdBytes: errorLimit,
-        truncated: false,
-        exceededThreshold: true,
-      };
-      stateBloat.push(record);
-      const detail = isOrphanSidecar
-        ? `OpenCode SQLite sidecar files (opencode.db-wal / -shm) in ${cand.displayDir} use ${sizeStr}${walNote}, exceeding the ${formatLimitBytes(warnLimit)} threshold, while opencode.db is ${dbProbe.dbIsSymlink ? 'a symlink' : 'missing'}. Inspect the directory and remove orphaned sidecars only after confirming OpenCode is closed and no active database depends on them.`
-        : `OpenCode SQLite database (${cand.displayPath}) uses ${sizeStr}${walNote}, exceeding the ${formatLimitBytes(warnLimit)} threshold. Close OpenCode, create a WAL-safe backup with \`sqlite3 <path-to-opencode.db> ".backup <backup-path>"\` (or run \`PRAGMA wal_checkpoint(TRUNCATE);\` before copying so uncheckpointed -wal transactions are included), and compact it with \`sqlite3 <path-to-opencode.db> "PRAGMA wal_checkpoint(TRUNCATE); VACUUM;"\` to reclaim space without deleting transcripts.`;
-      items.push({
-        key: 'state-bloat:opencode:db',
-        kind: 'state-bloat',
-        severity,
-        title: `${record.label} bloat (${sizeStr})`,
-        subtitle: sizeStr,
-        detail,
-        harness: 'opencode',
-        path: targetDisplayPath,
-        sizeBytes: dbProbe.totalBytes,
-        stateBloat: record,
-        actions: ['open-path'],
-      });
-      break;
-    }
+    probeOpenCodeDatabases({
+      homeDir, xdgDataHome, warnLimit, errorLimit, maxProbeEntries, probeOpendir, items, stateBloat,
+    });
   }
 
   // Optional safe workspace Codex turn-diffs ref count check (loose .git/refs/codex/turn-diffs + .git/packed-refs)
@@ -605,7 +655,7 @@ function probeHarnessStateBloat(opts = {}) {
   return { items, stateBloat };
 }
 
-function buildCacheBloatFinding(h, { limit, minReclaimableBytes, homeDir, platform }) {
+function buildFootprintFinding(h, { limit, minReclaimableBytes, homeDir, platform }) {
   const footprintCapped = Boolean(h.diskFootprintCapped);
   const footprintUnscanned = Boolean(
     h.diskFootprintUnscanned || (footprintCapped && h.dataBytes === null && h.cacheBytes === null)
@@ -678,6 +728,10 @@ function buildCacheBloatFinding(h, { limit, minReclaimableBytes, homeDir, platfo
     const cacheDesc = footprintCapped ? `≥ ${formatBytes(reclaimableCacheBytes)}` : formatBytes(reclaimableCacheBytes);
     const capSuffix = footprintCapped ? ', entry cap reached' : '';
     detail = `${isMultiDataDir ? 'Combined data directories' : 'Data directory'} (${sizeLabel}${capSuffix}) ${isMultiDataDir ? 'exceed' : 'exceeds'} ${formatBytes(limit)} threshold (reclaimable cache: ${cacheDesc}). Inspect before removing session/config files.`;
+    const top = Array.isArray(h.topDataSubdirs) ? h.topDataSubdirs.slice(0, 3) : [];
+    const labels = top.filter((d) => Number.isFinite(d?.sizeBytes) && d.sizeBytes > 0)
+      .map((d) => `${footprintLabel(d.name)}/ ${footprintCapped ? '≥ ' : ''}${formatBytes(d.sizeBytes)}`);
+    if (labels.length) detail += ` Largest measured folders: ${labels.join(', ')}.`;
   } else if (footprintUnscanned) {
     detail = `Disk footprint scan reached the entry cap before measuring ${harnessName}; actual size may exceed the ${formatBytes(limit)} threshold. Inspect data directories directly.`;
   } else {
@@ -698,9 +752,10 @@ function buildCacheBloatFinding(h, { limit, minReclaimableBytes, homeDir, platfo
     footprintCapped,
     footprintUnscanned,
   };
+  const kind = isReclaimableCacheBloat ? 'cache-bloat' : 'data-footprint';
   const item = {
-    key: `cache-bloat:${h.id}`,
-    kind: 'cache-bloat',
+    key: `${kind}:${h.id}`,
+    kind,
     severity,
     title,
     subtitle: sizeLabel,
@@ -740,6 +795,7 @@ export function checkCacheAndLocks(harnesses, opts = {}) {
   const { thresholdBytes } = opts || {};
   const items = [];
   const cacheBloat = [];
+  const dataFootprints = [];
   const staleLocks = [];
   const hasCustomThreshold = Number.isFinite(thresholdBytes) && thresholdBytes > 0;
   const limit = hasCustomThreshold ? thresholdBytes : DEFAULT_CACHE_BLOAT_BYTES;
@@ -754,9 +810,10 @@ export function checkCacheAndLocks(harnesses, opts = {}) {
 
   for (const h of harnesses || []) {
     if (!h || typeof h !== 'object') continue;
-    const finding = buildCacheBloatFinding(h, { limit, minReclaimableBytes, homeDir, platform });
+    const finding = buildFootprintFinding(h, { limit, minReclaimableBytes, homeDir, platform });
     if (finding) {
-      cacheBloat.push(finding.record);
+      if (finding.item.kind === 'cache-bloat') cacheBloat.push(finding.record);
+      else dataFootprints.push(finding.record);
       items.push(finding.item);
     }
 
@@ -798,5 +855,5 @@ export function checkCacheAndLocks(harnesses, opts = {}) {
   const stateProbe = probeHarnessStateBloat(opts);
   items.push(...stateProbe.items);
 
-  return { items, cacheBloat, staleLocks, stateBloat: stateProbe.stateBloat };
+  return { items, cacheBloat, dataFootprints, staleLocks, stateBloat: stateProbe.stateBloat };
 }

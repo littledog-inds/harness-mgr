@@ -458,10 +458,10 @@ function renderStateAndMiscDoctorInspector(kind, item, itemTier, informational, 
     pushWrapped(content, item.detail || 'Harness state directory exceeds bloat threshold.', innerW, theme.subtle);
     if (isItemAutoFixable(item)) actionRows.push(`${theme.keyCap('f')} ${theme.accent2('prune old')}  ${theme.keyCap('o')} ${theme.text('open folder')}`);
     else if (item.path) actionRows.push(`${theme.keyCap('o')} ${theme.text('open folder')}`);
-  } else if (kind === 'cache-bloat') {
+  } else if (kind === 'cache-bloat' || kind === 'data-footprint') {
     const h = item.harness || {};
     const cacheDirs = item.cacheDirs || item.pruneTarget?.cacheDirs || [];
-    const canPrune = Boolean(item.pruneTarget?.canPrune && cacheDirs.length > 0);
+    const canPrune = Boolean(kind === 'cache-bloat' && item.pruneTarget?.canPrune && cacheDirs.length > 0);
     const ascii = getIconMode() === 'ascii';
     const isCapped = Boolean(item.footprintCapped || h.diskFootprintCapped);
     const isUnscanned = Boolean(item.footprintUnscanned || h.diskFootprintUnscanned);

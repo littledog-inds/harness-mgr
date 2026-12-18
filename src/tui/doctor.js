@@ -114,6 +114,8 @@ function doctorKindBadge(item) {
       if (sev === 'error') return theme.err(c.bold(`${icons.error} state`));
       if (sev === 'info') return theme.info(`${icons.avail} state`);
       return theme.warn(`${icons.warn} state`);
+    case 'data-footprint':
+      return theme.info(`${icons.avail} data`);
     case 'cache-bloat':
       return sev === 'info' ? theme.info(`${icons.avail} cache`) : theme.warn(`${icons.warn} cache`);
     case 'stale-lock':

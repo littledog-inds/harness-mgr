@@ -397,8 +397,8 @@ test('#100: checkCacheAndLocks uses singular "exceeds" for single Data directory
     { id: 'codex', name: 'Codex CLI', dataBytes: over, cacheBytes: 0, dataDirs: ['/fake/a', '/fake/b'] },
   ]);
 
-  const singleDetail = singleRes.items.find((i) => i.kind === 'cache-bloat')?.detail || '';
-  const multiDetail = multiRes.items.find((i) => i.kind === 'cache-bloat')?.detail || '';
+  const singleDetail = singleRes.items.find((i) => i.kind === 'data-footprint')?.detail || '';
+  const multiDetail = multiRes.items.find((i) => i.kind === 'data-footprint')?.detail || '';
 
   assert.match(singleDetail, /^Data directory \(.+\) exceeds /);
   assert.match(multiDetail, /^Combined data directories \(.+\) exceed /);

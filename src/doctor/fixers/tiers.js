@@ -55,6 +55,7 @@ export const FIX_TIER_BY_KIND = Object.freeze({
   'node-outdated': 'confirm-with-diff',
 
   // Tier 3: manual-guided diagnostics (never blindly mutated)
+  'data-footprint': 'manual-guided',
   'config-syntax': 'manual-guided',
   'config-secret': 'manual-guided',
   'mcp-broken': 'manual-guided',
