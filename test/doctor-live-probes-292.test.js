@@ -216,6 +216,8 @@ test('createJsonRpcStreamParser handles both newline-delimited and Content-Lengt
 });
 
 test('buildSafeMcpChildEnv strips ambient secrets and merges explicit server env safely', () => {
+  const serverEnv = JSON.parse('{"CUSTOM_MCP_FLAG":"1","__proto__":"ignored"}');
+  assert.ok(Object.hasOwn(serverEnv, '__proto__'));
   const env = buildSafeMcpChildEnv(
     {
       PATH: '/usr/bin',
@@ -224,11 +226,9 @@ test('buildSafeMcpChildEnv strips ambient secrets and merges explicit server env
       OPENAI_API_KEY: ['sk', 'proj', 'SHOULDNOTLEAK123456'].join('-'),
       NODE_OPTIONS: '--require /tmp/evil.js',
     },
-    {
-      CUSTOM_MCP_FLAG: '1',
-      __proto__: 'ignored',
-    }
+    serverEnv
   );
+  assert.equal(Object.hasOwn(env, '__proto__'), false);
   assert.equal(env.PATH, '/usr/bin');
   assert.equal(env.HOME, '/home/tester');
   assert.equal(env.CUSTOM_MCP_FLAG, '1');

@@ -182,10 +182,13 @@ export function validateFeedPayload(raw) {
   if (!feedId || !SAFE_ID_RE.test(feedId) || FORBIDDEN_KEYS.has(feedId)) {
     return { ok: false, error: 'Feed payload has missing or invalid feedId.' };
   }
-  const updatedAt = typeof rec.updatedAt === 'string' ? rec.updatedAt.trim() : '';
-  if (!updatedAt || updatedAt.length > 40 || CTRL_CHAR_RE.test(updatedAt) || !Number.isFinite(Date.parse(updatedAt))) {
+  const rawTimestamp = typeof rec.updatedAt === 'string' ? rec.updatedAt.trim() : '';
+  const parsedMs = rawTimestamp && rawTimestamp.length <= 40 && !CTRL_CHAR_RE.test(rawTimestamp)
+    ? Date.parse(rawTimestamp) : NaN;
+  if (!Number.isFinite(parsedMs)) {
     return { ok: false, error: 'Feed payload has missing or invalid updatedAt timestamp.' };
   }
+  const updatedAt = new Date(parsedMs).toISOString();
   if (!Array.isArray(rec.items)) {
     return { ok: false, error: 'Feed payload items must be an array.' };
   }
