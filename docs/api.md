@@ -7,7 +7,7 @@
 **Audience:** Node.js developers, IDE extension authors, and CI scripts that consume `hm` data.
 
 > [!NOTE]
-> The [API reference](#api-reference) section is generated from JSDoc by `npm run api:generate`. Edit the JSDoc in `src/`, not that section; CI runs `npm run api:check`.
+> The [API reference](#api-reference) section is generated from JSDoc by `npm run api:generate`. Edit the JSDoc in `src/`. CI runs the API and contract checks through `npm run docs:check`.
 
 Importing `harness-mgr` or `harness-mgr/contracts` performs no CLI argument parsing, TUI initialization, configuration migration, stdout/stderr writes, or `process.exit()` calls.
 

@@ -13,6 +13,7 @@ import { validateCliJsonPayload } from '../src/json-contracts.js';
 import { MCP_TOOL_OUTPUT_SCHEMAS } from '../src/mcp-server-tools.js';
 import { cmdWsl } from '../src/cli/status.js';
 import { classifyChangedFiles } from '../scripts/ci-changes.mjs';
+import { runDocsCheckCli } from '../scripts/docs-check.mjs';
 import {
   SNAPSHOT_SCHEMA_VERSION,
   buildContractSnapshot,
@@ -169,7 +170,18 @@ test('#653: CLI and CI integration wiring (package.json, ci.yml, ci-changes.mjs)
   assert.ok(!pkg.files.includes('scripts'), 'scripts/ baselines must not be packed into npm tarball');
 
   const ciYml = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'ci.yml'), 'utf8');
-  assert.match(ciYml, /run:\s*npm run api:check/);
+  assert.match(ciYml, /run:\s*npm run docs:check/);
+  const result = runDocsCheckCli([], {
+    skipTests: true,
+    runner: (cmd, args) => {
+      if (args[0] !== CHECK_SCRIPT) return { status: 0 };
+      assert.equal(cmd, process.execPath);
+      assert.deepEqual(args, [CHECK_SCRIPT]);
+      return { status: 1, stderr: 'breaking contract change' };
+    },
+  });
+  assert.equal(result.exitCode, 1);
+  assert.match(result.stderr, /contracts:check FAILED:\s+- breaking contract change/);
 
   const classified = classifyChangedFiles([
     'scripts/check-contracts.mjs',
