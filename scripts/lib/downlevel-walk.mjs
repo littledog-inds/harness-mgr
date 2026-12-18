@@ -129,7 +129,7 @@ export async function runDownlevelPlan(plan, { keep = false, log = () => {}, par
       const seededHarnesses = seededEnv.seeded.filter((s) => s.kind === 'harness');
       const activeHarnesses = seededHarnesses.filter((s) => !isDroppedPm(s.pm));
       const droppedPmHarnesses = seededHarnesses.filter((s) => isDroppedPm(s.pm));
-      const seededUtilities = seededEnv.seeded.filter((s) => s.kind === 'utility');
+      const seededUtilities = seededEnv.statusUtilities;
       const activeUtilities = seededUtilities.filter((s) => !isDroppedPm(s.pm));
       const droppedPmUtilities = seededUtilities.filter((s) => isDroppedPm(s.pm));
       const activeSeeded = [
