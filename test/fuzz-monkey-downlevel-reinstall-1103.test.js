@@ -281,11 +281,20 @@ test('#1103: runDownlevelPlan reinstall util-gitingest under pipx runtimeProfile
 });
 
 test('#1103: seed 2729728966 apt-only plan triggers util-node + nvm collision and passes on Linux', async (t) => {
+  // The planner shuffles the whole utility pool. Keep the #1103 pool so catalog
+  // additions cannot change the selected runtime or subsequent random draws.
+  const originalUtilities = new Set([
+    'util-ast-grep', 'util-bat', 'util-ccstatusline', 'util-ccusage', 'util-delta',
+    'util-eza', 'util-fd', 'util-fzf', 'util-gh', 'util-git', 'util-gitingest',
+    'util-gitleaks', 'util-go', 'util-jq', 'util-lazygit', 'util-mcp-inspector',
+    'util-node', 'util-repomix', 'util-rex-server', 'util-ripgrep', 'util-rtk',
+    'util-rustup', 'util-skills-cli', 'util-tokenade', 'util-uv', 'util-yq',
+  ]);
   const plan = buildDownlevelPlan({
     seed: 2729728966,
     platform: 'linux',
     steps: 14,
-    pools,
+    pools: { ...pools, utility: pools.utility.filter((id) => originalUtilities.has(id)) },
     profile: 'apt-only',
   });
   assert.equal(plan.env.runtimeProfile, 'nvm');
