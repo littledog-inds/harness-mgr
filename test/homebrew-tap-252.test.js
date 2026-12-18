@@ -351,6 +351,7 @@ test('#252: packaging/homebrew/harness-mgr.rb matches v2.8.1 verified SHA-256 an
     'package.json',
     'bin/hm.js',
     'catalog/registry.json',
+    'skills/hm/SKILL.md',
     'man/hm.1',
     'README.md',
     'LICENSE',
@@ -358,6 +359,7 @@ test('#252: packaging/homebrew/harness-mgr.rb matches v2.8.1 verified SHA-256 an
     'packaging/homebrew/harness-mgr.rb',
   ]);
   assert.equal(packRes.ok, false);
+  assert.deepEqual(packRes.errors, ['npm pack: unexpected non-allowlisted file "packaging/homebrew/harness-mgr.rb"']);
 });
 
 /**

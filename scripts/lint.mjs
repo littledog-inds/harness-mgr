@@ -40,8 +40,8 @@ const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 
 const SOURCE_DIRS = ['bin', 'src', 'scripts', 'test'];
-const GITLEAKS_DIRS = ['bin', 'src', 'scripts', 'test', 'catalog', 'feeds', '.github', '.githooks'];
-const EXPECTED_PKG_FILES = ['bin', 'src', 'catalog', 'README.md', 'LICENSE', 'CHANGELOG.md'];
+const GITLEAKS_DIRS = ['bin', 'src', 'scripts', 'test', 'catalog', 'skills', 'feeds', '.github', '.githooks'];
+const EXPECTED_PKG_FILES = ['bin', 'src', 'catalog', 'skills/hm/SKILL.md', 'README.md', 'LICENSE', 'CHANGELOG.md'];
 const REGISTRY_CATEGORIES = ['apps', 'utilities', 'mcps', 'skills', 'lsps', 'harnesses'];
 const WORKS_WITH_REQUIRED_CATEGORIES = new Set(['utilities', 'mcps', 'skills', 'lsps']);
 const MAX_REGISTRY_BYTES = 512 * 1024;

@@ -5819,6 +5819,34 @@
       ],
       "description": "Planning, atomic git commits, PR shipping, refactoring, and code-review engineering workflow skills.",
       "lastPushedAt": "2026-12-07"
+    },
+    {
+      "id": "skill-hm",
+      "name": "Harness Manager (hm) MCP Skill",
+      "vendor": "LittleDog Inds",
+      "category": "Workflow Skill",
+      "subCategory": "workflow",
+      "skillCategory": "workflow",
+      "popularRank": 33,
+      "stars": 0,
+      "addedAt": "2026-12-17",
+      "skillIds": [
+        "hm"
+      ],
+      "skillRepo": "littledog-inds/harness-mgr",
+      "skillSelector": "hm",
+      "homepage": "https://github.com/littledog-inds/harness-mgr",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
+      "worksWith": [
+        "skills-agents"
+      ],
+      "description": "Harness-agnostic companion skill teaching AI coding agents when and how to use the hm MCP server and CLI.",
+      "lastPushedAt": "2026-12-17"
     }
   ],
   "lsps": [

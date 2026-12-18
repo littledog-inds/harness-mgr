@@ -100,6 +100,7 @@ function makeMinimalValidReleaseRepo(dir, { readmeExtra = '', version = '2.18.0'
   writeRel(dir, 'LICENSE', 'MIT\n');
   writeRel(dir, 'bin/hm.js', 'export const ok = true;\n');
   writeRel(dir, 'catalog/registry.json', JSON.stringify({ harnesses: [], apps: [], utilities: [], mcps: [], skills: [], lsps: [] }));
+  writeRel(dir, 'skills/hm/SKILL.md', '# Harness Manager\n');
   writeRel(dir, 'man/hm.1', '.TH HM 1\n');
   for (const manifest of [
     'packaging/winget/manifests/LittleDogInds.HarnessManager.yaml',
@@ -571,6 +572,7 @@ test('#1124: check-release preserves deterministic gates and fails open on Jev p
       'package.json',
       'bin/hm.js',
       'catalog/registry.json',
+      'skills/hm/SKILL.md',
       'man/hm.1',
       'README.md',
       'LICENSE',

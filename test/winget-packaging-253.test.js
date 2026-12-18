@@ -172,6 +172,19 @@ test('#253: createDeterministicZip produces readable, CRC-verified, order-indepe
   );
 });
 
+test('#1256: portable zip rejects links at either level of skills/hm', (t) => {
+  for (const dir of ['skills', 'skills/hm']) {
+    const root = makeTempDir();
+    t.after(() => safeRmDir(root));
+    const target = path.join(root, 'other');
+    const link = path.join(root, dir);
+    fs.mkdirSync(target);
+    fs.mkdirSync(path.dirname(link), { recursive: true });
+    fs.symlinkSync(target, link, process.platform === 'win32' ? 'junction' : 'dir');
+    assert.throws(() => collectPortableRepoFiles(root), /Portable zip refuses symlinked directory/);
+  }
+});
+
 test('#253: buildWindowsPortableZips enforces version match, PE arch validation, CWD-safe hm.ps1 (no hm.cmd), and deterministic archives', () => {
   const tmpDir1 = makeTempDir('hm-zip-run1-');
   const tmpDir2 = makeTempDir('hm-zip-run2-');
@@ -314,6 +327,9 @@ test('#253: buildWindowsPortableZips enforces version match, PE arch validation,
     assert.equal(readPeMachine(entries.get('hm.exe')), PE_MACHINE_BY_ARCH.x64);
     const arm64Entries = readZipEntries(fs.readFileSync(arm64Run1.outPath));
     assert.equal(readPeMachine(arm64Entries.get('hm.exe')), PE_MACHINE_BY_ARCH.arm64);
+    const skill = fs.readFileSync(path.join(REPO_ROOT, 'skills', 'hm', 'SKILL.md'));
+    assert.deepEqual(entries.get('skills/hm/SKILL.md'), skill);
+    assert.deepEqual(arm64Entries.get('skills/hm/SKILL.md'), skill);
 
     const x64Meta = JSON.parse(entries.get('PORTABLE-META.json').toString('utf8'));
     assert.deepEqual(x64Meta, {
