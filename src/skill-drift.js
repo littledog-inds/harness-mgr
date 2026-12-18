@@ -15,6 +15,7 @@ import { isPathInsideDir, lstatSafe, realpathSafe, writeFileAtomic } from './fs-
 import { compareSemver } from './versions.js';
 import { loadConfigReadOnly } from './config.js';
 import { isShellSafeSkillName, redactDoctorHomePath, redactDoctorText } from './doctor-tier3.js';
+import { insufficientCopiesReason, resolveExplicitSource } from './skill-drift-source.js';
 import { buildGitProtectedSkipPlan, findNewerSkillCopy, formatGitApplyAbortError, formatGitProtectedNote, hasGitMetadata } from './skill-drift-git.js';
 
 export const SKILL_SYNC_STRATEGIES = Object.freeze(['link', 'copy']);
@@ -296,62 +297,8 @@ function readSkillMdText(dir, io) {
   return read.ok ? read.buf.toString('utf8') : '';
 }
 
-function matchesSource(copy, source) {
-  const raw = String(source || '').trim();
-  if (!raw) return false;
-  const lower = raw.toLowerCase();
-  if (copy.scopeId === lower) return true;
-  if (copy.scope && copy.scope.toLowerCase() === lower) return true;
-  if (/[\\/]/.test(raw) || raw.startsWith('~') || raw.startsWith('.')) {
-    let abs = raw.startsWith('~') ? path.join(copy.homeDir, raw.slice(1)) : path.resolve(raw);
-    if (path.basename(abs).toLowerCase() === 'skill.md') abs = path.dirname(abs);
-    const norm = normalizeFsPath(abs);
-    if (norm === normalizeFsPath(copy.dir)) return true;
-    const real = realpathSafe(abs);
-    return Boolean(real && normalizeFsPath(real) === copy.normReal);
-  }
-  return false;
-}
-
 function shellHint(name) {
   return isShellSafeSkillName(name) ? `hm skills sync ${name} --source <scope>` : 'hm skills sync <name> --source <scope>';
-}
-
-function failExplicitSource({ base, explicitSource, name, trusted, copies, notes, summarizeCopies, scrub }) {
-  const anyMatch = copies.find((c) => matchesSource(c, explicitSource));
-  const extra = notes.length ? { warnings: notes } : {};
-  if (anyMatch?.inTrustedRoot) {
-    return {
-      ...base,
-      ok: false,
-      status: 'failed',
-      code: 'SOURCE_READ_ERROR',
-      error: scrub(`--source ${explicitSource} cannot be read (${anyMatch.reason})`),
-      copies: summarizeCopies(),
-      ...extra,
-    };
-  }
-  if (anyMatch) {
-    return {
-      ...base,
-      ok: false,
-      status: 'failed',
-      code: 'SOURCE_NOT_FOUND',
-      error: scrub(`--source ${explicitSource} names a copy outside the trusted skill roots (${anyMatch.reason})`),
-      copies: summarizeCopies(),
-      ...extra,
-    };
-  }
-  const scopeList = (trusted.length > 0 ? trusted : copies).map((c) => c.scopeId).join(', ') || 'none';
-  return {
-    ...base,
-    ok: false,
-    status: 'failed',
-    code: 'SOURCE_NOT_FOUND',
-    error: scrub(`--source ${explicitSource} matches no copy of ${name} (scopes: ${scopeList})`),
-    copies: summarizeCopies(),
-    ...extra,
-  };
 }
 
 /**
@@ -442,30 +389,22 @@ export function planSkillDrift(item, opts, io) {
     }));
 
   const explicitSource = typeof opts.source === 'string' && opts.source.trim() ? opts.source.trim() : null;
-  let explicitMatch = null;
-  if (explicitSource) {
-    explicitMatch = trusted.find((c) => matchesSource(c, explicitSource)) || null;
-    if (!explicitMatch) {
-      return failExplicitSource({ base, explicitSource, name, trusted, copies, notes, summarizeCopies, scrub });
-    }
+  const source = explicitSource ? resolveExplicitSource(explicitSource, name, trusted, copies) : null;
+  if (source?.error) {
+    return {
+      ...base, ok: false, status: 'failed', code: source.code, error: scrub(source.error),
+      copies: summarizeCopies(), ...(notes.length ? { warnings: notes } : {}),
+    };
   }
 
   if (trusted.length < 2) {
-    const hasPluginCache = untrusted.some((c) => c.readOnlyPluginCache);
-    const readFailed = untrusted.filter((c) => c.inTrustedRoot);
-    const reason = copies.length < 2
-      ? 'Fewer than 2 physical copies; nothing to resolve'
-      : hasPluginCache
-        ? 'The conflicting copy lives in the read-only Claude plugin cache and cannot be synced; keep one copy, remove the local copy, or disable the duplicate plugin'
-        : readFailed.length > 0
-          ? `Could not read ${readFailed.length === 1 ? 'a copy' : `${readFailed.length} copies`} in a trusted global skill root (${readFailed.map((c) => `${c.scopeId}: ${c.reason}`).join('; ')}); resolve by hand`
-          : 'Fewer than 2 copies sit in a trusted global skill root; resolve the others by hand';
+    const reason = insufficientCopiesReason(copies, untrusted);
     return { ...base, ok: true, status: copies.length < 2 ? 'noop' : 'skipped', reason, copies: summarizeCopies(), ...(notes.length ? { warnings: notes } : {}) };
   }
 
   // Same content as the winner: keep the copy in the most central scope (the universal store
   // first), so a link never points the shared store into one harness's directory.
-  const canonical = explicitMatch || trusted
+  const canonical = source?.match || trusted
     .filter((c) => c.tree.treeHash === trusted[0].tree.treeHash)
     .sort((a, b) => compareSkillCopyRank({ scopeId: a.scopeId, dir: a.dir }, { scopeId: b.scopeId, dir: b.dir }))[0];
 

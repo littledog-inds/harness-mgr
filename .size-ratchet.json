@@ -151,7 +151,6 @@
     "src/self-update.js::runSelfUpdate": 242,
     "src/sessions.js::openSessionInTerminal": 241,
     "src/sessions.js::walkFootprintRootAsync": 216,
-    "src/skill-drift.js::planSkillDrift": 206,
     "src/statusline/sync.js::syncStatuslines": 231,
     "src/sync/mcp-sync.js::syncAllMcpConfigs": 1496,
     "src/sync/rules-sync.js::syncRulesImpl": 1010,

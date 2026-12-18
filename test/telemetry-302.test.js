@@ -9,6 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { COMMAND_SPECS } from '../src/cli/command-specs.js';
 import { DEFAULT_CONFIG, normalizeConfig } from '../src/config.js';
+import { CACHE_COORD_DIR_NAME, withLockedCoordParent } from '../src/coord-parents.js';
 import { withCacheWipeLock } from '../src/fs-safe.js';
 import { validateCliJsonPayload } from '../src/json-contracts.js';
 import { clearLocalCachesAndActivityLog } from '../src/local-data.js';
@@ -585,9 +586,16 @@ test('#302: CLI commands respect default OFF, DO_NOT_TRACK/HM_NO_TELEMETRY/CI/--
   }
 });
 
-test('#302: corrupt or unrecognized usage-stats.json fails closed without modifying file or configDir', () => {
+test('#302: corrupt or unrecognized usage-stats.json fails closed without modifying file or configDir', (t) => {
   const sb = createSandbox('hm-302-corrupt-', { telemetry: true });
   try {
+    // Windows derives the lock parent from os.userInfo(), not HOME. Use a private
+    // fixture so the host profile ACL probe cannot mask the corrupt-data result.
+    const coordDir = path.join(sb.home, CACHE_COORD_DIR_NAME);
+    if (process.platform === 'win32') {
+      fs.mkdirSync(coordDir, { mode: 0o700 });
+      t.mock.method(os, 'userInfo', () => ({ homedir: sb.home }));
+    }
     for (const badContent of [
       '{not-valid-json',
       JSON.stringify({ schemaVersion: 2, command: { status: 1 }, tuiTab: {} }),
@@ -598,12 +606,12 @@ test('#302: corrupt or unrecognized usage-stats.json fails closed without modify
       assert.equal(readUsageStats({ cacheDir: sb.cacheDir }).valid, false);
       assert.equal(buildTelemetryPayload({ cacheDir: sb.cacheDir }).ok, false);
       assert.equal(buildTelemetryPayload({ cacheDir: sb.cacheDir }).status, 'corrupt');
-      const rec = recordTelemetryEvent('command', 'status', {
+      const rec = withLockedCoordParent(coordDir, () => recordTelemetryEvent('command', 'status', {
         config: { telemetry: true },
         configDir: sb.configDir,
         cacheDir: sb.cacheDir,
         env: sb.env(),
-      });
+      }));
       assert.equal(rec.recorded, false);
       assert.equal(rec.reason, 'corrupt-stats');
       assert.equal(fs.readFileSync(sb.statsPath, 'utf8'), badContent);
@@ -612,6 +620,7 @@ test('#302: corrupt or unrecognized usage-stats.json fails closed without modify
       const beforeCfgText = fs.readFileSync(path.join(sb.configDir, 'config.json'), 'utf8');
       assert.equal(runHm(['telemetry', 'status'], sb).status, 1);
       assert.equal(runHm(['telemetry', 'preview'], sb).status, 1);
+      assert.equal(fs.readFileSync(sb.statsPath, 'utf8'), badContent);
       assert.deepEqual(fs.readdirSync(sb.configDir).sort(), beforeCfgEntries);
       assert.equal(fs.readFileSync(path.join(sb.configDir, 'config.json'), 'utf8'), beforeCfgText);
     }
