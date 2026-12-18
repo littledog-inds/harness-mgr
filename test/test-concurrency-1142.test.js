@@ -11,7 +11,7 @@ import {
   supportsTestConcurrencyFlag,
 } from '../scripts/lib/test-concurrency.mjs';
 import { buildTestRunnerArgs } from '../scripts/run-tests.mjs';
-import { buildSuiteArgs } from '../scripts/hostile-env-run.mjs';
+import { SUITES, buildSuiteArgs } from '../scripts/hostile-env-run.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, '..');
@@ -83,11 +83,11 @@ test('#1142 buildTestRunnerArgs and hostile-env buildSuiteArgs wire HM_TEST_CONC
   );
   assert.deepEqual(
     buildSuiteArgs('unit', 'linux', { HM_TEST_CONCURRENCY: '4' }),
-    supported ? ['--test', '--test-concurrency=4'] : ['--test'],
+    supported ? ['--test', '--test-concurrency=4', ...SUITES.unit.args.slice(1)] : [...SUITES.unit.args],
   );
   assert.deepEqual(
     buildSuiteArgs('unit', 'linux', {}),
-    ['--test'],
+    [...SUITES.unit.args],
   );
   assert.deepEqual(
     buildSuiteArgs('matrix', 'linux', { HM_TEST_CONCURRENCY: '4' }),
