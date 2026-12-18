@@ -1,5 +1,5 @@
 import { getSkillsMode, validateSkillsSyncArgs } from './skills-args.js';
-import { plainSkillRecord, printLargeSkillDetails } from './skill-output.js';
+import { formatDiffLineForTerminal, plainSkillRecord, printLargeSkillDetails, writeSkillPlanPreview } from './skill-output.js';
 import { shouldEmitDoctorDuplicateParagraph } from '../doctor/duplicate-paragraph.js';
 import { asciiVerbatim, c, cErr, stripAnsi, visibleLength } from '../ansi.js';
 import {
@@ -530,15 +530,6 @@ function assertNoSyncOnlyFlagsWithoutSync(flags, cmdName) {
       });
     }
   }
-}
-
-function formatDiffLineForTerminal(line, paint = c) {
-  const safe = cleanSingleLine(line);
-  if (line.startsWith('+++') || line.startsWith('---')) return paint.bold(safe);
-  if (line.startsWith('@@')) return paint.cyan(safe);
-  if (line.startsWith('+')) return paint.green(safe);
-  if (line.startsWith('-')) return paint.red(safe);
-  return paint.gray(safe);
 }
 
 export function createInteractiveSyncDriftResolver(ctx, parseInteractiveDriftAnswer) {
@@ -1661,20 +1652,6 @@ const SKILL_SYNC_BADGES = {
   partial: (t) => c.red(t),
   failed: (t) => c.red(t),
 };
-
-/**
- * Print a plan's preview and diff lines (stdout, or stderr for prompts).
- *
- * @param {any} plan
- * @param {(line: string) => void} write
- * @param {typeof c} [paint]
- */
-function writeSkillPlanPreview(plan, write, paint = c) {
-  for (const line of plan?.previewLines || []) write(`      ${paint.gray(cleanSingleLine(line))}`);
-  const diffLines = Array.isArray(plan?.diffLines) ? plan.diffLines : [];
-  for (const line of diffLines.slice(0, 80)) write(`      ${formatDiffLineForTerminal(line, paint)}`);
-  if (diffLines.length > 80) write(`      ${paint.gray(`... (${diffLines.length - 80} more diff line(s))`)}`);
-}
 
 function renderSkillSyncText(payload, cols) {
   console.log(`\n${c.bold(c.cyan(payload.dryRun ? 'Skill Sync (dry-run)' : 'Skill Sync'))}`);
