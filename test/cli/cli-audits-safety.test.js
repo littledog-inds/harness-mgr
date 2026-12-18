@@ -998,7 +998,8 @@ test('#522 help describes the version flags as root-only and omits them from sub
   assert.match(rootHelp.stdout, /--version\s+Show installed hm version \(bare `hm` only\)/);
   const subHelp = await hm(['status', '--help']);
   assert.equal(subHelp.status, 0, subHelp.stderr);
-  assert.doesNotMatch(subHelp.stdout, /^\s+(?:-v|-V|--version)\b/m);
+  assert.match(subHelp.stdout, /^\s+-v\s+Enable verbose/m);
+  assert.doesNotMatch(subHelp.stdout, /^\s+(?:-V|--version)\b/m);
 });
 
 // ── 2. bare repair requires explicit <id|--all> and fix alias is retired ─────

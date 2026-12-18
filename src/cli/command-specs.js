@@ -945,7 +945,7 @@ export const COMMAND_SPECS = [
     group: 'Config & Tools',
     summary: 'Show installed hm version',
     usage: 'hm version',
-    allowedFlags: ['-v', '-V', '--version'],
+    allowedFlags: ['-V', '--version'],
     maxPositionals: 0,
     examples: ['hm version', 'hm --version'],
   },
