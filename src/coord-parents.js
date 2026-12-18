@@ -15,6 +15,42 @@ import { isTrustedPathChain } from './posix-path-trust.js';
 export const CACHE_COORD_DIR_NAME = `.hm-coord-${process.getuid?.() ?? 'user'}`;
 export { runWithoutSyncWindowsCoordParent };
 
+function validateCoordDirEntry(coordDir) {
+  let st;
+  try {
+    st = fs.lstatSync(coordDir);
+  } catch (err) {
+    return { status: err?.code === 'ENOENT' ? 'missing' : 'error' };
+  }
+  if (!st || st.isSymbolicLink() || !st.isDirectory()) {
+    return { status: 'unsafe' };
+  }
+  if (process.platform !== 'win32' && typeof process.getuid === 'function') {
+    if (st.uid !== process.getuid() || (st.mode & 0o077) !== 0) {
+      return { status: 'unsafe' };
+    }
+  }
+  return { status: 'ok', path: coordDir };
+}
+
+export function tryPrepareCoordDirInParent(parentDir, create) {
+  const coordDir = path.join(parentDir, CACHE_COORD_DIR_NAME);
+  if (!create) {
+    return validateCoordDirEntry(coordDir);
+  }
+  try {
+    fs.mkdirSync(coordDir, { mode: 0o700 });
+  } catch (err) {
+    if (err?.code === 'EACCES' || err?.code === 'EPERM' || err?.code === 'EROFS') {
+      return { status: 'unwritable' };
+    }
+    if (err?.code !== 'EEXIST') {
+      return { status: 'error' };
+    }
+  }
+  return validateCoordDirEntry(coordDir);
+}
+
 /**
  * @param {string} dir
  * @param {boolean} create

@@ -7,7 +7,7 @@ import crypto from 'node:crypto';
 import { assertAtomicDestination, checkAtomicAlias, stageHasPosixNames, lockWriteTarget, stagePrefix, reapAbandonedStages } from './atomic-stage.js';
 import { retryWinTransient, sleepSyncMs } from './file-lock.js';
 import { publishNoReplace, isHardLinkUnavailable } from './publish-no-replace.js';
-import { CACHE_COORD_DIR_NAME, coordParentCandidates, isWindowsCoordMarkerPotentiallyUnreadable, withLockedCoordParent } from './coord-parents.js';
+import { coordParentCandidates, isWindowsCoordMarkerPotentiallyUnreadable, tryPrepareCoordDirInParent, withLockedCoordParent } from './coord-parents.js';
 import { isAsyncCacheWipeLockHeld, runCacheWipeLockAsync } from './cache-wipe-lock-async.js';
 
 export { sleepSyncMs };
@@ -667,42 +667,6 @@ function computeCacheCoordKey(dir) {
   const full = tail.length > 0 ? path.join(canonicalBase, ...tail.reverse()) : canonicalBase;
   const normalized = IS_WIN ? full.toLowerCase() : full;
   return crypto.createHash('sha256').update(normalized).digest('hex').slice(0, 32);
-}
-
-function validateCoordDirEntry(coordDir) {
-  let st;
-  try {
-    st = fs.lstatSync(coordDir);
-  } catch (err) {
-    return { status: err?.code === 'ENOENT' ? 'missing' : 'error' };
-  }
-  if (!st || st.isSymbolicLink() || !st.isDirectory()) {
-    return { status: 'unsafe' };
-  }
-  if (!IS_WIN && typeof process.getuid === 'function') {
-    if (st.uid !== process.getuid() || (st.mode & 0o077) !== 0) {
-      return { status: 'unsafe' };
-    }
-  }
-  return { status: 'ok', path: coordDir };
-}
-
-function tryPrepareCoordDirInParent(parentDir, create) {
-  const coordDir = path.join(parentDir, CACHE_COORD_DIR_NAME);
-  if (!create) {
-    return validateCoordDirEntry(coordDir);
-  }
-  try {
-    fs.mkdirSync(coordDir, { mode: 0o700 });
-  } catch (err) {
-    if (err?.code === 'EACCES' || err?.code === 'EPERM' || err?.code === 'EROFS') {
-      return { status: 'unwritable' };
-    }
-    if (err?.code !== 'EEXIST') {
-      return { status: 'error' };
-    }
-  }
-  return validateCoordDirEntry(coordDir);
 }
 
 /**

@@ -177,13 +177,8 @@ export function createDoctorFixActions(ctx) {
   const { state, runtime, services, core, actions } = ctx;
   const { runNativeDoctor, fixHarnessArch, addDirToUserPath } = services;
   const {
-    setNotice,
-    copyTextToClipboard,
-    render,
-    refreshAll,
-    runInModal,
-    waitForDoctorDiagnostics,
-    invalidateInventory = () => {},
+    setNotice, copyTextToClipboard, render, refreshAll, runInModal,
+    waitForDoctorDiagnostics, invalidateInventory = () => {},
   } = core;
   // Post-mutation (#266): rescan the local host only; a Doctor fix never changes upstream versions.
   const refreshAfterMutation = core.refreshAfterMutation || (() => refreshAll(false));
@@ -412,9 +407,13 @@ export function createDoctorFixActions(ctx) {
           if (streamBatch?.summary?.verificationFailed > 0) openDoctorRollbackModal(streamBatch, ctx, { mode: 'failed' });
           return;
         }
-        const confirmRef = state.confirm, exitSig = core.advisorAbortSignal ?? null;
+        const confirmRef = state.confirm;
+        const exitSig = core.advisorAbortSignal ?? null;
         const pendingInv = invalidateInventory({ buckets: ['ecosystem'] }, { signal: exitSig });
-        if (pendingInv) { await pendingInv; if (exitSig?.aborted || state.modal || (state.confirm && state.confirm !== confirmRef)) return; }
+        if (pendingInv) {
+          await pendingInv;
+          if (exitSig?.aborted || state.modal || (state.confirm && state.confirm !== confirmRef)) return;
+        }
         const t0 = Date.now();
         const rawRes = await applyDoctorFix(plan, { cwd: process.cwd(), isTrustedStaleLockPath, deferPostVerify: true, source: 'tui', beforeErrorKeys: doctorErrorKeysOf(state.doctorDiagnostics), ...opts });
         const fin = rawRes.ok && rawRes.status === 'applied'

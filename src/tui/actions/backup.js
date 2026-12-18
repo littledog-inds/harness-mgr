@@ -391,15 +391,13 @@ export function createBackupActions(ctx) {
         const restoreCtrl = new AbortController();
         const restoreStartedAt = Date.now();
         try {
-          const restoreOpts = isSingle
-            ? { targetPath: singleFilePath, signal: restoreCtrl.signal }
-            : { signal: restoreCtrl.signal };
+          const { signal } = restoreCtrl;
+          const restoreOpts = isSingle ? { targetPath: singleFilePath, signal } : { signal };
           // Register the restore BEFORE any await so concurrent confirms are blocked and exit cleanup cancels warmup.
           const restorePromise = (async () => {
-            await invalidateInventory({ buckets: ['ecosystem'] }, { signal: restoreCtrl.signal });
-            if (restoreCtrl.signal.aborted) return { ok: false, cancelled: true, error: 'Restore cancelled' };
-            await new Promise((r) => setImmediate(r));
-            if (restoreCtrl.signal.aborted) return { ok: false, cancelled: true, error: 'Restore cancelled' };
+            await invalidateInventory({ buckets: ['ecosystem'] }, { signal });
+            if (!signal.aborted) await new Promise((r) => setImmediate(r));
+            if (signal.aborted) return { ok: false, cancelled: true, error: 'Restore cancelled' };
             return restoreBackupSnapshot(snap.id, restoreOpts);
           })();
           const tracked = typeof trackActiveBackupRestore === 'function' ? trackActiveBackupRestore(restorePromise, restoreCtrl) : restorePromise;

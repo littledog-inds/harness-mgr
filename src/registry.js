@@ -3,7 +3,10 @@ import path from 'node:path';
 import os from 'node:os';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { getCacheDir, IS_WIN, IS_WSL } from './platform.js';
+import { IS_WIN, IS_WSL } from './platform.js';
+import {
+  extractCacheDir, getCacheDirKey, getMemoryCacheKey, getRegistryCacheDir, isReadOnlyCacheLookup, resolveCacheBaseDir,
+} from './registry-cache-paths.js';
 import { hasFreshCoordParentCache, prepareCoordParentAsync } from './coord-parents.js';
 import { isWindowsCoordParentSyncBlocked } from './windows-coord-parent.js';
 import {
@@ -48,7 +51,6 @@ export {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BUNDLED_REGISTRY_PATH = path.resolve(__dirname, '..', 'catalog', 'registry.json');
-const REGISTRY_CACHE_SUBDIR = 'registry-cache';
 export { CACHE_WIPE_MARKER_FILE };
 const LEGACY_CACHE_FILENAME = 'registry-cache.json';
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
@@ -797,33 +799,6 @@ export function loadBundledRegistry() {
   }
 }
 
-/** `{ readOnly: true }` (or `skipCacheWrite: true`) forbids the legacy-URL re-key write. */
-function isReadOnlyCacheLookup(cacheDirOrOpts) {
-  return Boolean(
-    cacheDirOrOpts &&
-      typeof cacheDirOrOpts === 'object' &&
-      (cacheDirOrOpts.readOnly || cacheDirOrOpts.skipCacheWrite)
-  );
-}
-
-function extractCacheDir(cacheDirOrOpts) {
-  if (typeof cacheDirOrOpts === 'string' && cacheDirOrOpts.trim()) return cacheDirOrOpts;
-  if (
-    cacheDirOrOpts &&
-    typeof cacheDirOrOpts === 'object' &&
-    typeof cacheDirOrOpts.cacheDir === 'string' &&
-    cacheDirOrOpts.cacheDir.trim()
-  ) {
-    return cacheDirOrOpts.cacheDir;
-  }
-  return null;
-}
-
-function resolveCacheBaseDir(cacheDir) {
-  const custom = extractCacheDir(cacheDir);
-  return custom || getCacheDir();
-}
-
 function readCrossProcessWipeMarker(cacheDir) {
   return readCacheWipeMarker(resolveCacheBaseDir(cacheDir));
 }
@@ -850,10 +825,6 @@ async function warmAndRecheckWindowsRegistryRefresh({ targetUrl, cacheDir, dirKe
   return null;
 }
 
-function getRegistryCacheDir(cacheDir) {
-  return path.join(resolveCacheBaseDir(cacheDir), REGISTRY_CACHE_SUBDIR);
-}
-
 function hashRegistryUrl(canonicalUrl) {
   const rawDigest = createHash('sha256').update(canonicalUrl).digest('hex');
   if (!SHA256_HEX_RE.test(rawDigest)) {
@@ -874,15 +845,6 @@ export function getRegistryCacheFilePath(url, cacheDir) {
   const hash = hashRegistryUrl(canonical);
   if (!SHA256_HEX_RE.test(hash)) return null;
   return path.join(getRegistryCacheDir(cacheDir), `${hash}.json`);
-}
-
-function getCacheDirKey(cacheDir) {
-  const resolvedDir = path.resolve(getRegistryCacheDir(cacheDir));
-  return IS_WIN ? resolvedDir.toLowerCase() : resolvedDir;
-}
-
-function getMemoryCacheKey(canonicalUrl, cacheDir) {
-  return `${getCacheDirKey(cacheDir)}\0${canonicalUrl}`;
 }
 
 /**
