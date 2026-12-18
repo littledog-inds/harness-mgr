@@ -7,9 +7,11 @@ import { resolveHarnessMcpPaths } from './ecosystem/mcp-paths.js';
 import { resolveHermesHome } from './ecosystem/hooks-hermes.js';
 import {
   expandHomePath, isRemoteOrWslUncPath, parseTomlStringArray, stripYamlScalar,
-  parsePathEnvDirs, getWinPathExts, isExecutableFile,
+  getWinPathExts, isExecutableFile,
   readEcosystemFileBoundedSafe, resolveLocalPathSafe,
 } from './ecosystem/shared.js';
+import { nativePathEntry } from './inventory-cache.js';
+import { IS_WSL } from './platform.js';
 import { counts } from './mcp-diagnostics.js';
 
 /** @param {string} home @param {Record<string, any>} env */
@@ -136,8 +138,15 @@ function resolveCandidate(value, home, project) {
  * @param {string} raw @param {string} home @param {string} [pathExt] @param {boolean} [isWsl]
  */
 export function localResolver(raw, home, pathExt, isWsl) {
-  const local = raw.split(path.delimiter).filter(dir => !isRemoteOrWslUncPath(dir.trim().replace(/^"|"$/g, '')));
-  const dirs = parsePathEnvDirs(local.join(path.delimiter), { isWsl }).map(dir => expandCandidate(dir, home));
+  // Use normalized paths only for WSL exclusion. Distinct directory walks can
+  // lead to the same lexical path even when one fails or traverses a symlink.
+  const dirs = new Set();
+  for (const entry of raw.split(path.delimiter)) {
+    const dir = entry.trim().replace(/^"|"$/g, '');
+    if (!dir || isRemoteOrWslUncPath(dir)) continue;
+    const expanded = expandCandidate(dir, home);
+    if (nativePathEntry(expanded, isWsl ?? IS_WSL)) dirs.add(expanded);
+  }
   const extensions = process.platform === 'win32' ? getWinPathExts(pathExt).filter(ext => /^\.[a-z0-9]+$/i.test(ext)) : [];
   const cache = new Map();
   return (command, project) => {

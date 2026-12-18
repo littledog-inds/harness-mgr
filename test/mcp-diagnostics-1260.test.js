@@ -330,6 +330,9 @@ test('#1260: POSIX checks each directory before a parent component in command an
     const resolve = localResolver(bin + '/missing-hm-1260/..', home);
     assert.equal(resolve('./missing-hm-1260/../' + exe, bin), false);
     assert.equal(resolve(exe, null), false);
+    const search = [bin + '/missing-hm-1260/..', bin].join(path.delimiter);
+    assert.equal(localResolver(search, home)(exe, null), true);
+    assert.equal(localResolver(search, home, undefined, true)(exe, null), true);
     assert.equal(resolve('./' + exe, bin), true);
     fs.writeFileSync(path.join(home, 'hm.js'), '', { mode: 0o600, flag: 'wx' });
     const mcpServers = { hm: { command: process.execPath, args: ['./missing/../hm.js'] } };
