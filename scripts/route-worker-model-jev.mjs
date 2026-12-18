@@ -432,9 +432,9 @@ export function extractAcceptanceCriteria(body) {
   for (const line of body.split(/\r?\n/)) {
     const trimmed = line.trimStart();
     if (fence) {
-      if (trimmed.startsWith(fence) && trimmed.slice(fence.length).trim() === '') {
-        fence = '';
-      }
+      let end = 0;
+      while (trimmed[end] === fence[0]) end++;
+      if (end >= fence.length && !trimmed.slice(end).trim()) fence = '';
       continue;
     }
     if (trimmed.startsWith('```') || trimmed.startsWith('~~~')) {
@@ -615,8 +615,7 @@ export function normalizeIssueInput(rawInput) {
   const modelOverride = typeof rawOverride === 'string' ? normalizeModelTier(rawOverride) : null;
 
   const staticModel = normalizeModelTier(obj.staticModel ?? obj.static_model);
-  const rawEffort = obj.effort ?? obj.size ?? null;
-  const effort = typeof rawEffort === 'string' && rawEffort.trim() ? sanitizeSingleLine(rawEffort).toUpperCase() : null;
+  const effort = extractEffortTier(obj.effort, obj.size, labels);
   const rawType = typeof obj.type === 'string' ? obj.type : obj.type && typeof obj.type === 'object' ? obj.type.name : null;
   const type = typeof rawType === 'string' && rawType.trim() ? sanitizeSingleLine(rawType).toLowerCase() : null;
 
@@ -639,22 +638,24 @@ export function normalizeIssueInput(rawInput) {
 }
 
 /**
- * Extract normalized effort tier (`XS`, `S`, `M`, `L`, `XL`) from labels or explicit effort field.
+ * Use the largest declared effort so stale fields or labels cannot mask an L/XL floor.
  *
- * @param {NormalizedIssue} issue
+ * @param {unknown} effort
+ * @param {unknown} size
+ * @param {string[]} labels
  * @returns {string | null}
  */
-function extractEffortTier(issue) {
-  if (issue.effort && /^(?:XS|S|M|L|XL)$/.test(issue.effort)) {
-    return issue.effort;
+function extractEffortTier(effort, size, labels) {
+  const tiers = ['XS', 'S', 'M', 'L', 'XL'];
+  let largest = -1;
+  for (const value of [effort, size]) {
+    if (typeof value === 'string') largest = Math.max(largest, tiers.indexOf(sanitizeSingleLine(value).toUpperCase()));
   }
-  for (const label of issue.labels) {
+  for (const label of labels) {
     const match = /^(?:effort|size)\s*:\s*(xs|s|m|l|xl)$/i.exec(label.trim());
-    if (match) {
-      return match[1].toUpperCase();
-    }
+    if (match) largest = Math.max(largest, tiers.indexOf(match[1].toUpperCase()));
   }
-  return null;
+  return tiers[largest] ?? null;
 }
 
 /**
@@ -725,7 +726,7 @@ export function evaluateDeterministicFloor(issue) {
   }
 
   // 4. Effort L / XL
-  const effort = extractEffortTier(issue);
+  const { effort } = issue;
   if (effort === 'L' || effort === 'XL') {
     reasons.add(`effort:${effort}`);
   }
@@ -768,7 +769,7 @@ export function computeStaticModel(issue, floorResult = evaluateDeterministicFlo
   if (issue.staticModel) {
     return issue.staticModel;
   }
-  const effort = extractEffortTier(issue);
+  const { effort } = issue;
   if (effort === 'XS' || effort === 'S') {
     return MODEL_NEON_HIGH;
   }
@@ -1395,7 +1396,7 @@ export async function routeWorkerModel(rawIssue, options = {}) {
   if (options.signal) {
     if (options.signal.aborted) {
       clearTimeout(timer);
-      return failOpen('api_error', 'Request aborted before dispatch', false, 0);
+      return failOpen('api_aborted', 'Request aborted before dispatch', false, 0);
     }
     options.signal.addEventListener('abort', onExternalAbort, { once: true });
   }
@@ -1473,7 +1474,7 @@ export async function routeWorkerModel(rawIssue, options = {}) {
     }
     if (options.signal?.aborted || errName === 'AbortError') {
       return failOpen(
-        'api_timeout',
+        'api_aborted',
         `Jev request aborted (${redactText(err, apiKey, { maxChars: MAX_ERROR_SNIPPET_CHARS })})`,
         true,
         elapsedMs
@@ -2032,6 +2033,13 @@ export async function runCli(argv = process.argv.slice(2), io = {}) {
     return 1;
   }
 
+  // Preserve the decision even if the explicitly requested JSONL write fails.
+  if (args.format === 'text') {
+    stdout.write(`${formatTextDecision(decision)}\n`);
+  } else {
+    stdout.write(`${JSON.stringify(decision, null, 2)}\n`);
+  }
+
   if (args.telemetryOut) {
     try {
       appendTelemetryJsonl(args.telemetryOut, decision.telemetry);
@@ -2041,11 +2049,6 @@ export async function runCli(argv = process.argv.slice(2), io = {}) {
     }
   }
 
-  if (args.format === 'text') {
-    stdout.write(`${formatTextDecision(decision)}\n`);
-  } else {
-    stdout.write(`${JSON.stringify(decision, null, 2)}\n`);
-  }
   return 0;
 }
 

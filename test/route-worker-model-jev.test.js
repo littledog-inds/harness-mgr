@@ -148,6 +148,10 @@ test('#1120 extracts acceptance criteria and touched modules across LF/CRLF and 
     '```md',
     '- [ ] Fenced example should be ignored',
     '```',
+    '~~~~',
+    '~~~',
+    '- [ ] Still inside the longer fence',
+    '~~~~~',
     '- [x] Keep `src/fs-safe.js#L10-L20` untouched.',
     '## Notes',
     '- [ ] Outside section should be ignored',
@@ -197,6 +201,21 @@ test('#1120 deterministic policy floors always force pro-orchestrator without ca
       name: 'effort XL label',
       issue: { number: 106, title: 'Huge migration', labels: ['effort: XL', 'type: tooling'] },
       expectedReason: 'effort:XL',
+    },
+    {
+      name: 'small size cannot mask an XL label',
+      issue: { size: 'S', labels: [{ name: 'effort: XL' }] },
+      expectedReason: 'effort:XL',
+    },
+    {
+      name: 'conflicting labels use the largest effort',
+      issue: { labels: ['effort: S', 'size: l', 'effort: XL'] },
+      expectedReason: 'effort:XL',
+    },
+    {
+      name: 'large size takes precedence over small effort',
+      issue: { effort: 'XS', size: ' l ', labels: ['effort: S'] },
+      expectedReason: 'effort:L',
     },
     {
       name: 'security label',
@@ -310,6 +329,8 @@ test('#1120 static label policy maps XS/S and docs/chore to neon-high and M/unkn
   assert.equal(computeStaticModel(normalizeIssueInput({ title: 'Fix typo', labels: ['effort: XS'] })), MODEL_NEON_HIGH);
   assert.equal(computeStaticModel(normalizeIssueInput({ title: 'Small fix', labels: ['effort: S'] })), MODEL_NEON_HIGH);
   assert.equal(computeStaticModel(normalizeIssueInput({ title: 'Medium task', labels: ['effort: M'] })), MODEL_PRO_ORCHESTRATOR);
+  assert.equal(computeStaticModel(normalizeIssueInput({ effort: 'S', labels: ['size: M'] })), MODEL_PRO_ORCHESTRATOR);
+  assert.equal(computeStaticModel(normalizeIssueInput({ effort: 'M', labels: ['size: S'] })), MODEL_PRO_ORCHESTRATOR);
   assert.equal(computeStaticModel(normalizeIssueInput({ title: 'Update readme', labels: ['type: docs'] })), MODEL_NEON_HIGH);
   assert.equal(computeStaticModel(normalizeIssueInput({ title: 'Bump config', labels: ['type: chore'] })), MODEL_NEON_HIGH);
   assert.equal(computeStaticModel(normalizeIssueInput({ title: 'Unlabeled bug', labels: ['type: bug'] })), MODEL_PRO_ORCHESTRATOR);
@@ -621,6 +642,21 @@ test('#1120 fails open to static label routing on missing key, API errors, malfo
     assert.ok(!JSON.stringify(res).includes(TEST_STUB_CRED), `${tc.name} leaked API key`);
   }
 
+  const caller = new AbortController();
+  const cancelled = await routeWorkerModel(medIssue, {
+    apiKey: TEST_STUB_CRED,
+    signal: caller.signal,
+    fetchImpl: async () => {
+      caller.abort();
+      return new Promise(() => {});
+    },
+  });
+  assert.equal(cancelled.selectedModel, MODEL_PRO_ORCHESTRATOR);
+  assert.equal(cancelled.telemetry.degradedReason, 'api_aborted');
+  const preAborted = await routeWorkerModel(medIssue, { apiKey: TEST_STUB_CRED, signal: caller.signal });
+  assert.equal(preAborted.apiCalled, false);
+  assert.equal(preAborted.telemetry.degradedReason, 'api_aborted');
+
   // Timeout on stalled fetch
   const fetchTimeout = await routeWorkerModel(medIssue, {
     apiKey: TEST_STUB_CRED,
@@ -836,6 +872,15 @@ test('#1120 CLI parses args, reads stdin/files/inline JSON, writes 0600 JSONL te
   assert.equal(out3.overriddenByFloor, true);
   assert.equal(out3.selectedModel, MODEL_PRO_ORCHESTRATOR);
   assert.match(formatTextDecision(out3), /Floor: explicit_override/);
+
+  // A directory is not a valid JSONL destination. Keep the decision available to the caller.
+  const failedLog = createMemoryIo();
+  const logExit = await runCli(['--issue', '1122', '--force-pro', '--telemetry-out', tmpDir], {
+    ...failedLog.io, env: {},
+  });
+  assert.equal(logExit, 1);
+  assert.match(failedLog.getStderr(), /Error writing telemetry JSONL/);
+  assert.equal(JSON.parse(failedLog.getStdout()).selectedModel, MODEL_PRO_ORCHESTRATOR);
 
   // Windows locked telemetry fallback serializes appends and cleans up its lock file
   const lockedPath = path.join(tmpDir, 'locked-telemetry.jsonl');
