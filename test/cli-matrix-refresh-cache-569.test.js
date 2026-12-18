@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 import { CACHE_COORD_DIR_NAME } from '../src/coord-parents.js';
 import {
@@ -177,18 +178,34 @@ test('cli-matrix #1092: five refreshes run one at a time on Windows and concurre
 
 // Windows takes the lock parent from os.userInfo(), not USERPROFILE or HM_CACHE_DIR.
 // Give each child a private profile before any probe starts. Keep the real ACL checks.
-function refreshProfile(t) {
-  const profile = fs.mkdtempSync(path.join(os.userInfo().homedir, 'hm-569-'));
+function refreshProfile(t, parent = os.userInfo().homedir, entry = new URL('../bin/hm.js', import.meta.url)) {
+  const profile = fs.mkdtempSync(path.join(parent, 'hm-569-'));
   t.after(() => rmTemp(profile));
   const hmBin = path.join(profile, 'refresh.mjs');
   fs.writeFileSync(hmBin, `
     import os from 'node:os';
     const userInfo = os.userInfo;
     os.userInfo = (options) => ({ ...userInfo(options), homedir: ${JSON.stringify(profile)} });
-    await import(${JSON.stringify(new URL('../bin/hm.js', import.meta.url).href)});
+    await import(${JSON.stringify(entry.href)});
   `);
   return hmBin;
 }
+
+test('cli-matrix #569: the Windows profile fixture gives each child a distinct account home', async (t) => {
+  t.after(disableV8CoverageForChildren());
+  const sandbox = createIsolatedSandbox();
+  t.after(() => sandbox.cleanup());
+  const account = path.join(sandbox.tmp, 'account.mjs');
+  fs.writeFileSync(account, "import os from 'node:os'; console.log(JSON.stringify(os.userInfo().homedir));");
+  const bins = Array.from({ length: 5 }, () => refreshProfile(t, sandbox.tmp, pathToFileURL(account)));
+  const results = await Promise.all(bins.map((hmBin) => runMatrixCase({ args: [] }, sandbox, { hmBin })));
+  const homes = results.map((res) => {
+    assert.equal(res.status, 0, res.stderr);
+    return JSON.parse(res.stdout);
+  });
+  assert.deepEqual(homes, bins.map((hmBin) => path.dirname(hmBin)));
+  assert.equal(new Set(homes).size, 5);
+});
 
 async function checkRefreshBatch(t, bins) {
   t.after(disableV8CoverageForChildren());

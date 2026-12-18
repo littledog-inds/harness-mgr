@@ -606,13 +606,13 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
 
     if (!isLeftClick) return;
 
+    const hitButton = (button) => button && row === button.row && col >= button.startCol && col <= button.endCol;
+    if (!state.filtering && state.notice?.kind === 'advisor-upgrade' && hitButton(runtime.lastHitMap.advisorReviewBtn)) {
+      actions.openAdvisorModal?.({ onlyNew: true });
+      return;
+    }
     // 7. Top-bar clickable chips (Self-Update, Updates, Doctor, WSL, AI RAM), Tab strip, Theme & Help buttons
-    if (
-      runtime.lastHitMap.selfUpdateBtn &&
-      row === runtime.lastHitMap.selfUpdateBtn.row &&
-      col >= runtime.lastHitMap.selfUpdateBtn.startCol &&
-      col <= runtime.lastHitMap.selfUpdateBtn.endCol
-    ) {
+    if (hitButton(runtime.lastHitMap.selfUpdateBtn)) {
       state.filtering = false;
       confirmSelfUpdate();
       return;
@@ -649,11 +649,11 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
       render();
       return;
     }
-    if (runtime.lastHitMap.prefsBtn && row === runtime.lastHitMap.prefsBtn.row && col >= runtime.lastHitMap.prefsBtn.startCol && col <= runtime.lastHitMap.prefsBtn.endCol) {
+    if (hitButton(runtime.lastHitMap.prefsBtn)) {
       openSettingsModal();
       return;
     }
-    if (runtime.lastHitMap.helpBtn && row === runtime.lastHitMap.helpBtn.row && col >= runtime.lastHitMap.helpBtn.startCol && col <= runtime.lastHitMap.helpBtn.endCol) {
+    if (hitButton(runtime.lastHitMap.helpBtn)) {
       state.filtering = false;
       state.showHelp = true;
       state.helpScroll = 0;
@@ -713,7 +713,6 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
     if (handleDiscoverFeedMouseClick(runtime.lastHitMap, row, col, { state, runtime, services, core, actions, actionMenu })) {
       return;
     }
-    const hitButton = (button) => button && row === button.row && col >= button.startCol && col <= button.endCol;
     if (hitButton(runtime.lastHitMap.discoverHideBtn)) {
       state.discoverHideInstalled = !state.discoverHideInstalled;
       resetTabSelection();

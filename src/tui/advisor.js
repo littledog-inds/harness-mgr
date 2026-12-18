@@ -616,6 +616,7 @@ export function maybeAttachAdvisorUpgradeNotice(
     count: notice.count,
     detectedHarnesses: notice.detectedHarnesses || [],
     newlyDetectedHarnesses: notice.newlyDetectedHarnesses || [],
+    summary: notice.summary,
     text: notice.text,
   };
   return notice;

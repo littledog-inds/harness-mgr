@@ -72,7 +72,10 @@ if (coordProfile) {
     t.mock.method(os, 'userInfo', () => ({ ...user, homedir: coordProfile }));
     pinSharedAncestorTimes(t, coordProfile);
   });
-  after(() => rmTemp(coordProfile));
+  after(() => {
+    clearWindowsCoordParentCache();
+    rmTemp(coordProfile);
+  });
 }
 
 // Assembled at runtime so no secret-shaped literal sits in the source tree.
@@ -637,6 +640,7 @@ function liveCatalogHarnesses(ids, extra = {}) {
 
 function createTuiHarness({ configDir, harnessIds = ['claude', 'codex', 'gemini'], flags = new Set(), fixtures = {} } = {}) {
   const events = [];
+  const saves = [];
   // Services are captured once by runTui(), so tests swap scanner behaviour through these hooks.
   const hooks = { harnesses: null, utilities: null };
   const gates = { harnesses: deferred(), utilities: deferred(), ecosystem: deferred(), desktop: deferred() };
@@ -703,7 +707,9 @@ function createTuiHarness({ configDir, harnessIds = ['claude', 'codex', 'gemini'
     },
     saveInventoryCache: (snapshot, opts) => {
       events.push('cache:save');
-      return saveInventoryCache(snapshot, { ...opts, configDir, fsOps: null });
+      const result = saveInventoryCache(snapshot, { ...opts, configDir, fsOps: null });
+      saves.push(result);
+      return result;
     },
     invalidateInventoryCache: (target) => {
       events.push(`cache:invalidate:${JSON.stringify(target ?? 'all')}`);
@@ -724,7 +730,7 @@ function createTuiHarness({ configDir, harnessIds = ['claude', 'codex', 'gemini'
       initialState: { inventoryStream: stream, selectedKey, selected },
     });
   const openAllGates = () => Object.values(gates).forEach((g) => g.resolve());
-  return { tty, events, gates, hooks, live, services, stream, selectedKey, selected, start, openAllGates };
+  return { tty, events, saves, gates, hooks, live, services, stream, selectedKey, selected, start, openAllGates };
 }
 
 function seedCache(configDir, ids = ['claude', 'codex']) {
@@ -796,6 +802,9 @@ test('#260 TUI: Frame 1 renders cached inventory with a Refreshing indicator, th
     assert.equal(ctl.state.inventoryRefreshing, true);
     assert.equal(ctl.state.ecosystem.mcpServers.length, 0);
     assert.equal(ctl.state.inventoryCacheInfo.ecosystemCounts.mcpServers, 2);
+    assert.equal(t.saves.at(-1)?.ok, true, `foreground save: ${JSON.stringify(t.saves)}`);
+    assert.equal(loadInventoryCache({ configDir }).buckets.ecosystem.counts.mcpServers, 2);
+    t.saves.length = 0;
     const maxHydrateMs = process.env.CI ? 2500 : 500;
     assert.ok(Number.isFinite(ctl.state.inventoryCacheInfo.hydrateMs) && ctl.state.inventoryCacheInfo.hydrateMs >= 0 && ctl.state.inventoryCacheInfo.hydrateMs < maxHydrateMs, `hydration took ${ctl.state.inventoryCacheInfo.hydrateMs}ms (limit ${maxHydrateMs}ms)`);
     t.openAllGates();
@@ -807,7 +816,7 @@ test('#260 TUI: Frame 1 renders cached inventory with a Refreshing indicator, th
     assert.equal(ctl.state.selectedKey[0], selectedBefore);
 
     // The refreshed inventory is written back, still without secrets or actions.
-    assert.ok(t.events.includes('cache:save'));
+    assert.equal(t.saves.at(-1)?.ok, true, `background save: ${JSON.stringify(t.saves)}`);
     const raw = fs.readFileSync(path.join(configDir, INVENTORY_CACHE_FILE), 'utf8');
     const doc = JSON.parse(raw);
     assert.deepEqual(doc.buckets.harnesses.items.map((h) => h.id), ['opencode', 'claude', 'codex']);

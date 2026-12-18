@@ -449,23 +449,50 @@ test('#366 callRemote retries a transient ECONNREFUSED and delivers the request 
   }
 });
 
-test('#366 retry is bounded (~1s), respects timeoutMs, and keeps the ECONNREFUSED message', async () => {
-  const port = await reservePort();
-  const target = { transport: 'http', url: `http://127.0.0.1:${port}`, token: 'x'.repeat(32) };
+for (const { timeoutMs, lag, delays, attempts } of [
+  { timeoutMs: 10_000, lag: 0, delays: [100, 200, 300, 400], attempts: [0, 100, 300, 600, 1000] },
+  { timeoutMs: 300, lag: 0, delays: [100], attempts: [0, 100] },
+  { timeoutMs: 250, lag: 0, delays: [100], attempts: [0, 100] },
+  { timeoutMs: 250, lag: 150, delays: [100], attempts: [0] },
+  { timeoutMs: 250, lag: 229, delays: [100], attempts: [0] },
+]) {
+  test(`#366 ECONNREFUSED retry budget of ${timeoutMs}ms with ${lag}ms timer lag`, async (t) => {
+    // A loaded runner can resume a 100ms timer at 329ms. Check what the client schedules
+    // and when it sends each request, not how soon the OS lets the test finish.
+    const target = { transport: 'http', url: 'http://127.0.0.1:12345', token: 'x'.repeat(32) };
+    const timers = [];
+    const sent = [];
+    let now = 0;
+    let expire;
+    t.mock.method(Date, 'now', () => now);
+    t.mock.method(globalThis, 'setTimeout', (fn, ms) => {
+      timers.push(ms);
+      if (timers.length === 1) {
+        expire = fn;
+        return;
+      }
+      queueMicrotask(() => {
+        now += ms + lag;
+        if (now >= timeoutMs) expire();
+        fn();
+      });
+    });
+    t.mock.method(http, 'request', () => {
+      sent.push(now);
+      const req = new EventEmitter();
+      req.write = () => {};
+      req.end = () => req.emit('error', Object.assign(new Error('ECONNREFUSED'), { code: 'ECONNREFUSED' }));
+      return req;
+    });
 
-  let t0 = Date.now();
-  await assert.rejects(
-    callRemote(target, 'info', {}, { timeoutMs: 10_000 }),
-    (err) => /Could not reach remote hm endpoint \(127\.0\.0\.1:\d+\): .*ECONNREFUSED/.test(err.message)
-  );
-  let elapsed = Date.now() - t0;
-  assert.ok(elapsed >= 900 && elapsed < 4000, `bounded backoff of about 1s, got ${elapsed}ms`);
-
-  t0 = Date.now();
-  await assert.rejects(callRemote(target, 'info', {}, { timeoutMs: 250 }), /ECONNREFUSED/);
-  elapsed = Date.now() - t0;
-  assert.ok(elapsed < 250, `retries must not run past --timeout (250ms), got ${elapsed}ms`);
-});
+    await assert.rejects(
+      callRemote(target, 'info', {}, { timeoutMs }),
+      /Could not reach remote hm endpoint \(127\.0\.0\.1:12345\): ECONNREFUSED/
+    );
+    assert.deepEqual(timers, [timeoutMs, ...delays]);
+    assert.deepEqual(sent, attempts);
+  });
+}
 
 test('#366 AbortSignal cancels the backoff and an in-flight request', async () => {
   const port = await reservePort();
