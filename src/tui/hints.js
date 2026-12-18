@@ -120,12 +120,14 @@ export function isToastSuppressedByNotice(toast, notice) {
  * `Esc dismiss` when a `warn`/`error` notice is active or unfiled recorded errors
  * exist, without reducing the notice message below 12 columns.
  *
- * @param {{ level?: string, text?: string } | null | undefined} n
+ * @param {{ level?: string, text?: string, kind?: string, summary?: string, count?: number } | null | undefined} n
  * @param {number} width
- * @param {{ dismissible?: boolean, unfiledErrors?: number, reportable?: boolean, showLogHint?: boolean }} [opts]
+ * @param {{ dismissible?: boolean, unfiledErrors?: number, reportable?: boolean, showLogHint?: boolean,
+ *   onReviewHit?: (startCol: number, endCol: number) => void }} [opts]
  * @returns {string}
  */
-export function renderFooterNotice(n, width, { dismissible = true, unfiledErrors = 0, reportable = true, showLogHint = false } = {}) {
+export function renderFooterNotice(n, width, opts = {}) {
+  const { dismissible = true, unfiledErrors = 0, reportable = true, showLogHint = false, onReviewHit } = opts;
   const safeW = Math.max(1, Math.floor(Number(width) || 80));
   const isAscii = getIconMode() === 'ascii';
   const level = n?.level;
@@ -138,11 +140,17 @@ export function renderFooterNotice(n, width, { dismissible = true, unfiledErrors
           ? theme.ok(`${icons.check}`)
           : theme.info(isAscii ? '*' : '·');
   const msgCol = level === 'error' ? theme.err : level === 'warn' ? theme.warn : theme.text;
-  const logHint = dismissible && showLogHint && safeW >= 72 ? `  ${theme.keyCap('N')} ${theme.muted('log')}` : '';
+  const advisor = n?.kind === 'advisor-upgrade';
+  const shortMessage = advisor && n.count ? `${n.count} new setting${n.count === 1 ? '' : 's'}` : '';
+  const minMsgW = Math.max(12, visibleLength(shortMessage));
+  const review = advisor ? `${theme.keyCap('W')} ${theme.muted('review')}` : '';
+  const reviewHint = review ? '  ' + review : '';
+  const unfiled = Math.max(0, Math.floor(Number(unfiledErrors) || 0));
+  const showLog = dismissible && showLogHint && (safeW >= 72 || (advisor && !unfiled));
+  const logHint = showLog ? `  ${theme.keyCap('N')} ${theme.muted('log')}` : '';
   const dismiss = dismissible ? `  ${theme.keyCap('Esc')} ${theme.muted('dismiss')}` : '';
   const badgeW = visibleLength(badge);
-  const dismissW = visibleLength(logHint + dismiss);
-  const unfiled = Math.max(0, Math.floor(Number(unfiledErrors) || 0));
+  const hintsW = visibleLength(reviewHint + logHint + dismiss);
   const isSevere = level === 'error' || level === 'warn';
 
   let reportHint = '';
@@ -155,15 +163,20 @@ export function renderFooterNotice(n, width, { dismissible = true, unfiledErrors
           ]
         : [`  ${theme.keyCap('!')} ${theme.muted('report')}`];
     for (const cand of candidates) {
-      if (safeW - badgeW - dismissW - visibleLength(cand) - 3 >= 12) {
+      if (safeW - badgeW - hintsW - visibleLength(cand) - 3 >= minMsgW) {
         reportHint = cand;
         break;
       }
     }
   }
 
-  const maxMsgW = Math.max(12, safeW - badgeW - dismissW - visibleLength(reportHint) - 3);
-  const displayText = formatFooterNoticeText(n?.text ?? '');
-  const line = ' ' + badge + ' ' + truncateVisible(msgCol(sanitizeText(displayText)), maxMsgW) + reportHint + logHint + dismiss;
-  return truncateVisible(line, safeW);
+  const maxMsgW = Math.max(12, safeW - badgeW - hintsW - visibleLength(reportHint) - 3);
+  const text = sanitizeText(formatFooterNoticeText((advisor ? n.summary : null) ?? n?.text ?? ''));
+  const message = shortMessage && visibleLength(text) > maxMsgW ? shortMessage : text;
+  const prefix = ' ' + badge + ' ' + truncateVisible(msgCol(message), maxMsgW);
+  if (review && onReviewHit) {
+    const start = visibleLength(prefix + '  ') + 1;
+    onReviewHit(start, start + visibleLength(review) - 1);
+  }
+  return truncateVisible(prefix + reviewHint + reportHint + logHint + dismiss, safeW);
 }

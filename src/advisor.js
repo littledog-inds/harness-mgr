@@ -340,14 +340,14 @@ export function getAdvisorUpgradeNotice(config, env = process.env, options = {})
   const totalCount = hmItems.length + harnessItems.length;
   if (totalCount === 0) return null;
 
-  const newlyDetectedNames = [
-    ...new Set(harnessItems.filter((item) => item.newlyDetectedHarness).map((item) => item.harnessName)),
-  ];
+  const newlyDetectedHarnesses = [...new Set(harnessItems.filter((i) => i.newlyDetectedHarness).map((i) => i.harnessId))];
   const noun = totalCount === 1 ? 'setting' : 'settings';
-  const text =
-    hmItems.length === 0 && newlyDetectedNames.length > 0
-      ? `${totalCount} new recommended ${noun} for ${newlyDetectedNames.join(', ')} — press W or run hm setup --new`
-      : `${totalCount} new recommended ${noun} in v${currentVersion} — press W or run hm setup --new`;
+  let context = `in v${currentVersion}`;
+  if (!hmItems.length && newlyDetectedHarnesses.length) {
+    const harnessCount = new Set(harnessItems.map((item) => item.harnessId)).size;
+    context = harnessCount === 1 ? `for ${harnessItems[0].harnessName}` : `(${harnessCount} harnesses)`;
+  }
+  const summary = `${totalCount} new recommended ${noun} ${context}`;
 
   return {
     count: totalCount,
@@ -355,9 +355,10 @@ export function getAdvisorUpgradeNotice(config, env = process.env, options = {})
     baselineVersion,
     items: hmItems,
     harnessItems,
-    newlyDetectedHarnesses: [...new Set(harnessItems.filter((i) => i.newlyDetectedHarness).map((i) => i.harnessId))],
+    newlyDetectedHarnesses,
     detectedHarnesses: detectedIds,
-    text,
+    summary,
+    text: `${summary} — press W or run hm setup --new`,
   };
 }
 

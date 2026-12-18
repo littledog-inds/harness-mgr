@@ -94,7 +94,6 @@ import {
   buildMasterPanel,
   buildInspectorPanel,
   buildFooter,
-  renderFooterNotice,
 } from './render-panels.js';
 
 export function buildHelpOverlay(totalW, state = null, totalH = 25, meta = null) {
@@ -804,6 +803,7 @@ export function renderFrame(state, cols, rows, hitMap = null) {
 }
 
 function resetBodyHitMap(hitMap) {
+  hitMap.advisorReviewBtn = null;
   hitMap.rows = [];
   hitMap.modalItems = [];
   hitMap.confirmBtns = null;
@@ -995,7 +995,10 @@ function buildFrame(state, cols, rows, hitMap) {
   const getBgLines = () =>
     buildMainBodyLines(renderState, safeTab, W, bodyH, effectiveUi, isAscii, null).map(redactBackdropRow);
   const footerKeys = new Set();
-  const footer = topModal ? '' : buildFooter(renderState, W, footerKeys);
+  const onReviewHit = hitMap ? (startCol, endCol) => {
+    hitMap.advisorReviewBtn = { row: H, startCol, endCol };
+  } : undefined;
+  const footer = buildFooter(renderState, W, footerKeys, '', onReviewHit);
 
   if (topModal === 'help') {
     const bgLines = getBgLines();
@@ -1420,10 +1423,8 @@ function buildFrame(state, cols, rows, hitMap) {
 
   // ── 5. Keycap Footer Bar (active modals own their internal footer; preserve notices only) ──
   if (topModal) {
-    // About reports copy/update results as info toasts, so it shows them on the notice line too.
-    const notice = renderState?.notice || (topModal === 'about' ? renderState?.toast : null);
     // Pad the idle footer: a trailing empty string reads as a missing row in screen captures.
-    lines.push(notice ? renderFooterNotice(notice, W, { dismissible: topModal !== 'about', reportable: false }) : ' '.repeat(W));
+    lines.push(footer || ' '.repeat(W));
   } else {
     const detail = finishHover(hitMap, lines, W, renderState);
     lines.push(padRight(detail ? buildFooter(renderState, W, new Set(), detail) : footer, W));

@@ -1505,11 +1505,13 @@ export function compactFooterLabel(lbl) {
     .replace(/^(\d+) new errors?$/, '$1 err');
 }
 
-export function buildFooter(state, width, visibleKeys = new Set(), detail = '') {
+export function buildFooter(state, width, visibleKeys = new Set(), detail = '', onReviewHit = undefined) {
   const isAscii = getIconMode() === 'ascii';
   const topModal = getTopActiveModal(state);
+  // Modals and the live filter consume W. Restore the pending notice when focus returns.
+  const notice = (topModal || state?.filtering) && state?.notice?.kind === 'advisor-upgrade' ? null : state?.notice;
 
-  if (!topModal && !state?.notice && state?.filtering) {
+  if (!topModal && !notice && state?.filtering) {
     return truncateVisible(
       ` ${theme.accent2('Filter:')} ${c.bold(theme.text('/' + asciiVerbatim(sanitizeText(state.filter || '')) + (isAscii ? '_' : '▌')))}   ${theme.keyCap('Enter')} ${theme.ok('apply')}  ${theme.keyCap('Esc')} ${theme.subtle('clear')}`,
       width
@@ -1519,12 +1521,13 @@ export function buildFooter(state, width, visibleKeys = new Set(), detail = '') 
   // Active modals own their own internal footer as the single source of truth;
   // keep outer row silent unless a persistent notice needs attention.
   if (topModal) {
-    return state?.notice ? renderFooterNotice(state.notice, width, { reportable: false }) : '';
+    const active = notice || (topModal === 'about' ? state?.toast : null);
+    return active ? renderFooterNotice(active, width, { dismissible: topModal !== 'about', reportable: false }) : '';
   }
 
   // Prioritize persistent error / warning / success notices so they are NEVER truncated behind key hints
-  if (state?.notice) {
-    return renderFooterNotice(state.notice, width, { unfiledErrors: state?.errorInboxUnfiled, showLogHint: true });
+  if (notice) {
+    return renderFooterNotice(notice, width, { unfiledErrors: state?.errorInboxUnfiled, showLogHint: true, onReviewHit });
   }
 
   const tabId = getTabId(clampTabIndex(state?.tab, state), state);
