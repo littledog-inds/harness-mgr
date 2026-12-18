@@ -30,9 +30,6 @@ import {
 import { terminateChildProcess } from '../subprocess.js';
 import { damerauLevenshtein } from '../edit-distance.js';
 import {
-  KNOWN_SHORT_FLAGS, GLOBAL_FLAGS, GLOBAL_FLAG_SET, VALUE_FLAG_MAP, FLAG_DESCRIPTIONS, COMMAND_SPECS, REMOVED_COMMANDS,
-} from './command-specs.js';
-export {
   KNOWN_SHORT_FLAGS, GLOBAL_FLAGS, GLOBAL_FLAG_SET, VALUE_FLAGS, VALUE_FLAG_MAP, FLAG_DESCRIPTIONS, COMMAND_SPECS, REMOVED_COMMANDS,
 } from './command-specs.js';
 import {
@@ -60,6 +57,7 @@ import {
 } from '../runtime-lifecycle.js';
 
 export {
+  KNOWN_SHORT_FLAGS, GLOBAL_FLAGS, GLOBAL_FLAG_SET, VALUE_FLAGS, VALUE_FLAG_MAP, FLAG_DESCRIPTIONS, COMMAND_SPECS, REMOVED_COMMANDS,
   isCiEnv,
   HM_GITHUB_REPO,
   getAppVersion,
