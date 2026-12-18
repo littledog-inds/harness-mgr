@@ -1,9 +1,10 @@
+import { effectiveMcpRecords, openCodeServers } from '../opencode-mcp.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { IS_WIN } from '../platform.js';
 import { inferMcpPackageSpec } from '../repro/cyclonedx.js';
-import { resolveHarnessMcpPaths } from './mcp-paths.js';
+import { antigravityMcpPaths, readLocalMcpConfig, resolveHarnessMcpPaths } from './mcp-paths.js';
 import { resolveHermesHome } from './hooks-hermes.js';
 import { getCursorAuthEntries } from './cursor-auth.js';
 import {
@@ -515,7 +516,7 @@ export function extractJsonMcpServers(obj, sourceLabel, filePath, opts = {}) {
     return list;
   };
 
-  const globalRoot = obj.mcpServers || obj.mcp_servers || obj.mcp || null;
+  const globalRoot = obj.mcpServers || obj.mcp_servers || openCodeServers(obj.mcp) || null;
   const globalRecords = buildServerList(globalRoot, sourceLabel);
   const globalFingerprints = new Set(globalRecords.map((r) => r.fingerprint));
   for (const r of globalRecords) out.push(r.entry);
@@ -638,7 +639,7 @@ export function groupMcpServers(mcps = [], installedHarnesses = []) {
   const installedIds = normalizeInstalledMcpHarnesses(installedHarnesses);
   const byCanonical = new Map();
 
-  for (const entry of Array.isArray(mcps) ? mcps : []) {
+  for (const entry of effectiveMcpRecords(Array.isArray(mcps) ? mcps : [])) {
     if (!entry || typeof entry !== 'object') continue;
     const canonicalName = canonicalizeMcpName(entry.name);
     if (!byCanonical.has(canonicalName)) {
@@ -732,14 +733,14 @@ export function groupMcpServers(mcps = [], installedHarnesses = []) {
 
 /**
  * @param {{ home?: string, homeDir?: string, codexHome?: string, appData?: string, appDataDir?: string, localAppData?: string, localAppDataDir?: string, xdgConfigHome?: string, hermesHome?: string, env?: Record<string, string | undefined>, platform?: string, isDefaultHomeDir?: boolean, opts?: Record<string, any> }} [params]
- * @returns {{ configs: import('../types.js').HarnessConfigSummary[], mcpServers: import('../types.js').McpServerRecord[], mcpGroups: import('../types.js').McpGroup[] }}
+ * @returns {{ configs: import('../types.js').HarnessConfigSummary[], mcpServers: import('../types.js').McpServerRecord[], mcpGroups: import('../types.js').McpGroup[], opencodeWarning: string | null }}
  */
 export function scanHarnessConfigsAndMcps(params = {}) {
   const opts = params.opts || {};
   const explicitHome = params.home || params.homeDir || opts.homeDir;
   const isDefaultHomeDir = params.isDefaultHomeDir !== undefined ? Boolean(params.isDefaultHomeDir) : !explicitHome;
   const callerEnv = params.env || opts.env;
-  const { home, codexConfig, codexAuth, opencodeConfig } = resolveHarnessMcpPaths({
+  const { home, codexConfig, codexAuth, opencodeFiles, opencodeWarning } = resolveHarnessMcpPaths({
     home: explicitHome, env: callerEnv || (isDefaultHomeDir ? process.env : {}), codexHome: params.codexHome || opts.codexHome, xdgConfigHome: params.xdgConfigHome || opts.xdgConfigHome, fallbackHome: HOME,
   });
   const appData = params.appData || params.appDataDir || opts.appDataDir || (explicitHome ? path.join(home, 'AppData', 'Roaming') : APPDATA);
@@ -771,7 +772,7 @@ export function scanHarnessConfigsAndMcps(params = {}) {
       id: 'opencode',
       name: 'OpenCode',
       entries: [
-        { path: opencodeConfig, label: 'Config (opencode.json)', isAuth: false },
+        ...opencodeFiles.map((file) => ({ path: file, label: `Config (${path.basename(file)})`, isAuth: false })),
         { path: path.join(home, '.local', 'share', 'opencode', 'auth.json'), label: 'Auth (auth.json)', isAuth: true },
       ],
     },
@@ -781,7 +782,7 @@ export function scanHarnessConfigsAndMcps(params = {}) {
       entries: [
         { path: path.join(home, '.gemini', 'antigravity-cli'), label: 'Antigravity CLI Dir', isAuth: false },
         { path: path.join(home, '.gemini', 'antigravity'), label: 'Antigravity Dir', isAuth: false },
-        { path: path.join(home, '.gemini', 'antigravity', 'mcp_config.json'), label: 'MCP Config (mcp_config.json)', isAuth: false },
+        ...antigravityMcpPaths(home).map((file) => ({ path: file, label: 'MCP Config (mcp_config.json)', isAuth: false })),
         { path: path.join(home, '.gemini', 'oauth_creds.json'), label: 'OAuth Creds (oauth_creds.json)', isAuth: true, sharedAuth: true },
         { path: path.join(home, '.gemini', 'antigravity-cli', 'auth.json'), label: 'Auth (auth.json)', isAuth: true },
       ],
@@ -836,9 +837,10 @@ export function scanHarnessConfigsAndMcps(params = {}) {
 
   const configs = configSpecs.map((spec) => {
     const rawFiles = spec.entries.map((entry) => {
-      const localOk = !entry.isAuth || resolveLocalPathSafe(entry.path, { rejectProtectedAuth: false }).isFile;
-      const st = localOk ? statSafe(entry.path) : null;
-      const exists = entry.isAuth ? Boolean(localOk && st && st.isFile()) : Boolean(st);
+      const local = entry.isAuth || spec.id === 'agy' || spec.id === 'opencode'
+        ? resolveLocalPathSafe(entry.path, { rejectProtectedAuth: false }).path : entry.path;
+      const st = local ? statSafe(local) : null;
+      const exists = entry.isAuth ? Boolean(st?.isFile()) : Boolean(st);
       return {
         path: entry.path,
         label: entry.label,
@@ -890,19 +892,15 @@ export function scanHarnessConfigsAndMcps(params = {}) {
   const jsonMcpSources = [
     { label: 'Claude Code', harnessId: 'claude', file: path.join(home, '.claude.json') },
     { label: 'Claude Code', harnessId: 'claude', file: path.join(home, '.claude', 'settings.json') },
-    ...claudeDesktopFiles.map((file) => ({
-      label: 'Claude Desktop',
-      harnessId: 'claude-desktop',
-      file,
-    })),
-    { label: 'OpenCode', harnessId: 'opencode', file: opencodeConfig },
+    ...claudeDesktopFiles.map((file) => ({ label: 'Claude Desktop', harnessId: 'claude-desktop', file })),
+    ...opencodeFiles.map((file) => ({ label: 'OpenCode', harnessId: 'opencode', file })),
     { label: 'Gemini CLI', harnessId: 'gemini', file: path.join(home, '.gemini', 'settings.json') },
-    { label: 'Antigravity', harnessId: 'agy', file: path.join(home, '.gemini', 'antigravity', 'mcp_config.json') },
+    ...antigravityMcpPaths(home).map((file) => ({ label: 'Antigravity', harnessId: 'agy', file })),
     { label: 'Cursor', harnessId: 'cursor', file: path.join(home, '.cursor', 'mcp.json') },
   ];
 
   for (const src of jsonMcpSources) {
-    const obj = readJsonSafe(src.file);
+    const obj = src.harnessId === 'opencode' || src.harnessId === 'agy' ? readLocalMcpConfig(src.file) : readJsonSafe(src.file);
     if (obj) {
       mcpServers.push(
         ...extractJsonMcpServers(obj, src.label, src.file, {
@@ -984,7 +982,7 @@ export function scanHarnessConfigsAndMcps(params = {}) {
     }
   }
   for (const src of jsonMcpSources) {
-    if (MCP_CAPABLE_HARNESS_SET.has(src.harnessId) && statSafe(src.file)?.isFile()) {
+    if (MCP_CAPABLE_HARNESS_SET.has(src.harnessId) && resolveLocalPathSafe(src.file).isFile) {
       detectedMcpHarnessIds.add(src.harnessId);
     }
   }
@@ -1001,5 +999,5 @@ export function scanHarnessConfigsAndMcps(params = {}) {
       : [...detectedMcpHarnessIds];
   const mcpGroups = groupMcpServers(mcpServers, installedForMatrix);
 
-  return { configs, mcpServers, mcpGroups };
+  return { configs, mcpServers, mcpGroups, opencodeWarning };
 }

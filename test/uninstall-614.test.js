@@ -73,7 +73,7 @@ test('MCP uninstall removes the server and its alias from JSON and TOML configs,
   const home = tmpHome(t);
   seedMcpHome(home);
   const plan = planMcpUninstall(CTX7, { homeDir: home });
-  assert.deepEqual(statusOf(plan), { claude: 'remove', codex: 'remove', gemini: 'absent', cursor: 'remove', opencode: 'absent' });
+  assert.deepEqual(statusOf(plan), { claude: 'remove', codex: 'remove', gemini: 'absent', agy: 'absent', cursor: 'remove', opencode: 'absent' });
   const calls = [];
   const res = await applyMcpUninstallPlan(plan, { snapshot: recordSnapshot(calls), homeDir: home });
   assert.equal(res.ok, true);

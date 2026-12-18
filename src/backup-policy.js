@@ -487,6 +487,7 @@ export function buildCanonicalBackupTargets(env, opts, deps) {
     ...(homeDir
       ? [
           path.join(homeDir, '.gemini', 'settings.json'),
+          path.join(homeDir, '.gemini', 'config', 'mcp_config.json'),
           path.join(homeDir, '.gemini', 'antigravity', 'mcp_config.json'),
           path.join(homeDir, '.gemini', 'antigravity-cli', 'settings.json'),
           path.join(homeDir, '.gemini', 'antigravity-cli', 'config.json'),

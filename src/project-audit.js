@@ -1,6 +1,7 @@
 // Fast, read-only, strictly repo-only project audit engine & Git .gitignore leak detector (Issues #288, #293)
 // Zero global home-directory reads, zero WSL probes, zero network requests, zero secret leaks.
 
+import { openCodeServers } from './opencode-mcp.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -1707,15 +1708,8 @@ function parseCodexTomlMcpEntries(raw) {
  */
 function extractRepoJsonMcpServers(parsed, harness) {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return [];
-  const rawMap =
-    harness === 'opencode'
-      ? parsed.mcp && typeof parsed.mcp === 'object'
-        ? parsed.mcp
-        : null
-      : parsed.mcpServers && typeof parsed.mcpServers === 'object'
-        ? parsed.mcpServers
-        : null;
-  if (!rawMap || Array.isArray(rawMap)) return [];
+  const rawMap = harness === 'opencode' ? openCodeServers(parsed.mcp) : parsed.mcpServers;
+  if (!rawMap || typeof rawMap !== 'object' || Array.isArray(rawMap)) return [];
 
   /** @type {Array<{ name: string, command: string | null, args: string[], url: string | null, transport: string, enabled: boolean }>} */
   const out = [];
@@ -1880,10 +1874,10 @@ const REPO_MCP_CONFIG_TARGETS = Object.freeze([
   Object.freeze({ relPath: '.claude/settings.json', harness: 'claude', format: 'json', isMcp: false }),
   Object.freeze({ relPath: '.claude/settings.local.json', harness: 'claude', format: 'json', isMcp: false }),
   Object.freeze({ relPath: '.gemini/settings.json', harness: 'gemini', format: 'json', isMcp: true }),
-  Object.freeze({ relPath: 'opencode.json', harness: 'opencode', format: 'jsonc', isMcp: true }),
   Object.freeze({ relPath: 'opencode.jsonc', harness: 'opencode', format: 'jsonc', isMcp: true }),
-  Object.freeze({ relPath: '.opencode/opencode.json', harness: 'opencode', format: 'jsonc', isMcp: true }),
+  Object.freeze({ relPath: 'opencode.json', harness: 'opencode', format: 'jsonc', isMcp: true }),
   Object.freeze({ relPath: '.opencode/opencode.jsonc', harness: 'opencode', format: 'jsonc', isMcp: true }),
+  Object.freeze({ relPath: '.opencode/opencode.json', harness: 'opencode', format: 'jsonc', isMcp: true }),
 ]);
 
 const CLAUDE_PROJECT_SETTINGS_FILES = Object.freeze(['.claude/settings.json', '.claude/settings.local.json']);

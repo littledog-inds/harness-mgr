@@ -1,5 +1,6 @@
 // JSON MCP entry extraction and Claude/Gemini harness approval & trust policy resolvers.
 
+import { openCodeServers } from '../opencode-mcp.js';
 import path from 'node:path';
 import { normalizeFsPath } from '../platform.js';
 import { isPathInsideDir, realpathSafe } from '../fs-safe.js';
@@ -183,7 +184,7 @@ export function extractFullJsonMcpEntries(obj, meta) {
   const topServerMap =
     meta.harnessId === 'gemini'
       ? obj.mcpServers || obj.mcp_servers || null
-      : obj.mcpServers || obj.mcp_servers || obj.mcp || null;
+      : obj.mcpServers || obj.mcp_servers || openCodeServers(obj.mcp) || null;
   extractMap(topServerMap, meta, meta.disabledNames || null, meta.allowedNames || null);
 
   if (meta.allowProjectsMap === true && obj.projects && typeof obj.projects === 'object' && !Array.isArray(obj.projects)) {

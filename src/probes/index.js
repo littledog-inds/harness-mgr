@@ -327,7 +327,7 @@ export async function probeMcpServersLive(opts = {}) {
   const targets = collectLiveMcpTargets({
     servers: opts.servers,
     ecosystem: opts.ecosystem,
-    homeDir,
+    homeDir: opts.homeDir,
     cwd,
     appDataDir: opts.appDataDir,
     localAppDataDir: opts.localAppDataDir,

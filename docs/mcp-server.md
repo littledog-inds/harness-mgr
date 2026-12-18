@@ -47,16 +47,28 @@ args = ["mcp-server"]
 
 ### OpenCode
 
-Add the server to `opencode.json` in the project, or to `~/.config/opencode/opencode.json`:
+Register `hm` for all projects with OpenCode v2 (checked on 2.6.1).
+
+```sh
+opencode mcp add --global hm -- hm mcp-server
+```
+
+For a manual edit, add `mcp.servers.hm` to `~/.config/opencode/opencode.jsonc` or the project config.
 
 ```json
 {
-  "$schema": "https://opencode.ai/config.json",
   "mcp": {
-    "hm": { "type": "local", "command": ["hm", "mcp-server"], "enabled": true }
+    "servers": {
+      "hm": { "type": "local", "command": ["hm", "mcp-server"], "disabled": false }
+    }
   }
 }
 ```
+
+Legacy OpenCode v1 uses `mcp.hm` with `"enabled": true`. Keep the layout of your existing file.
+If both `opencode.json` and `opencode.jsonc` exist, hm warns and edits only `opencode.jsonc`.
+If a removal can expose a server from `opencode.json`, hm stops. Resolve the overlapping entries before you retry.
+With no existing file, hm creates `opencode.json` in the v1 layout.
 
 ### Cursor
 
@@ -122,7 +134,17 @@ In the Cline panel, select **MCP Servers > Configure > Configure MCP Servers**. 
 
 ### Antigravity (`agy`)
 
-Add the server to `~/.gemini/config/mcp_config.json`, or to `.agents/mcp_config.json` in the workspace. In a session, `/mcp` shows the server.
+Register the server with Antigravity and check the list.
+
+```sh
+agy mcp add hm hm mcp-server
+agy mcp list
+```
+
+For a manual edit, use `~/.gemini/config/mcp_config.json` or `.agents/mcp_config.json` in the workspace.
+In a session, `/mcp` shows the server.
+`hm install` with `--harnesses agy` writes the current global file. Gemini CLI uses `~/.gemini/settings.json` separately.
+hm also scans and backs up the legacy file at `~/.gemini/antigravity/mcp_config.json`.
 
 ```json
 {

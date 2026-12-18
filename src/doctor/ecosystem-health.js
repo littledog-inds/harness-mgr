@@ -1,5 +1,6 @@
 // Doctor submodule: ecosystem-health.js
 
+import { effectiveMcpRecords } from '../opencode-mcp.js';
 import { fixableInstructionLink } from './dangling-links.js';
 import { inferSkillHarnessFromScopeOrPath } from './dangling-preview.js';
 import { largeSkillFindings } from '../skill-overlap.js';
@@ -127,7 +128,7 @@ export function checkEcosystemHealth(ecosystem, opts = {}) {
     return { items, brokenMcps, brokenLsps, offPathLsps, brokenHooks, duplicateSkills, windowsMcpIssues, hookHygieneIssues };
   }
 
-  for (const s of ecosystem.mcpServers || []) {
+  for (const s of effectiveMcpRecords(ecosystem.mcpServers || [])) {
     if (!s || typeof s !== 'object') continue;
     if (s.enabled === false || s.disabled === true || s.status === 'disabled') continue;
     const isBroken = Boolean(s.broken || s.commandMissing || s.urlMissing || s.status === 'broken');

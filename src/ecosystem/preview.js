@@ -1,3 +1,4 @@
+import { openCodeServers } from '../opencode-mcp.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { normalizeFsPath } from '../platform.js';
@@ -103,7 +104,7 @@ function extractJsonAllowlistedSummary(text) {
     return { sections: [], mcps: [] };
   }
   const sections = Object.keys(parsed).slice(0, 30);
-  const root = parsed.mcpServers || parsed.mcp_servers || parsed.mcp || null;
+  const root = parsed.mcpServers || parsed.mcp_servers || openCodeServers(parsed.mcp) || null;
   const mcps = [];
   if (root && typeof root === 'object' && !Array.isArray(root)) {
     for (const [name, cfg] of Object.entries(root)) {

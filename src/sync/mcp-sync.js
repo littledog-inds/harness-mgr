@@ -3,8 +3,11 @@
 // hash-guarded drift protection, and verified pre-mutation backups (Issue #289).
 
 import path from 'node:path';
+import { editOpenCodeJsonc, isOpenCodeV2, mcpMap, openCodeServers, setMcpMap } from '../opencode-mcp.js';
+import { checkOpenCodeSyncLayer, guardOpenCodeSource, readOpenCodeLayer, recoverOpenCodeBaseline } from './opencode-layer.js';
+import { resolveOpenCodeMcpConfig } from '../ecosystem/mcp-paths.js';
 import { jsonDeepEqual } from '../json-equal.js';
-import { parseUniqueJsoncWithSpans } from '../jsonc.js';
+import { jsoncAstToPlain, parseUniqueJsoncWithSpans } from '../jsonc.js';
 import {
   assertSafeProjectPath,
   buildSyncDiffPreview,
@@ -537,6 +540,27 @@ export function inspectMcpServerForSecrets(serverName, server) {
 
 // --- Target resolution ---
 
+// Names that an earlier sync wrote to a target (`managedServers`) and that the canonical source no
+// longer has: they are removed from that target. Target-only servers were never managed, and a
+// server that is still in the source but refused (plaintext secret) is left alone.
+/** @param {any} baselineEntry @param {Set<string>} activeNames @param {Set<string>} protectedNames @returns {string[]} */
+const staleManagedNames = (baselineEntry, activeNames, protectedNames) =>
+  Array.isArray(baselineEntry?.managedServers)
+    ? baselineEntry.managedServers.filter((n) => !activeNames.has(n) && !protectedNames.has(n))
+    : [];
+// Baselines written before `managedServers` existed only have `servers` (every name in the target).
+/** @param {any} baselineEntry @returns {string[]} */
+const managedNamesOf = (baselineEntry) =>
+  Array.isArray(baselineEntry?.managedServers) ? baselineEntry.managedServers
+    : Array.isArray(baselineEntry?.servers) ? baselineEntry.servers : [];
+
+function projectMcpTarget(target, dir, warnings = []) {
+  if (target.id !== 'opencode') return target;
+  const { file, warning } = resolveOpenCodeMcpConfig(dir);
+  if (warning) warnings.push(warning);
+  return { ...target, relPath: path.basename(file) };
+}
+
 /**
  * Parse and validate `--targets` for MCP sync.
  * Explicitly provided empty lists (e.g. `--targets ,` or `--targets ""`) are rejected.
@@ -611,7 +635,7 @@ function detectJsonMcpSourceSchema(obj, absPath) {
   const normPath = absPath.replace(/\\/g, '/').toLowerCase();
   /** @type {'claude-json' | 'gemini-json' | 'opencode-json' | 'cursor-json'} */
   let dialect = 'claude-json';
-  if (rootKey === 'mcp' || normPath.endsWith('/opencode.json')) {
+  if (rootKey === 'mcp' || normPath.endsWith('/opencode.json') || normPath.endsWith('/opencode.jsonc')) {
     dialect = 'opencode-json';
   } else if (normPath.includes('/.gemini/') && normPath.endsWith('/settings.json')) {
     dialect = 'gemini-json';
@@ -764,8 +788,8 @@ export function validateMcpServerDef(server) {
 export function extractCanonicalServersFromJson(obj, opts = {}) {
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return [];
   const root = opts.rootKey
-    ? obj[opts.rootKey]
-    : obj.mcpServers || obj.mcp || obj.servers || obj.mcp_servers || null;
+    ? mcpMap(obj, opts.rootKey)
+    : obj.mcpServers || openCodeServers(obj.mcp) || obj.servers || obj.mcp_servers || null;
   if (!root || typeof root !== 'object' || Array.isArray(root)) return [];
   const servers = [];
   for (const [name, cfg] of Object.entries(root)) {
@@ -835,7 +859,7 @@ function findMalformedMcpServerMaps(obj, keys = MCP_JSON_ROOT_KEYS) {
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return problems;
   for (const key of keys) {
     if (!Object.hasOwn(obj, key)) continue;
-    const val = obj[key];
+    const val = mcpMap(obj, key);
     if (val && typeof val === 'object' && !Array.isArray(val)) continue;
     const found = val === null ? 'null' : Array.isArray(val) ? 'an array' : `a ${typeof val}`;
     problems.push(`"${key}" must be an object that maps server names to definitions (found ${found})`);
@@ -2084,7 +2108,7 @@ export function parseCodexTomlMcpServersDetailed(tomlText) {
  * @param {string} format
  * @param {NonNullable<ReturnType<typeof normalizeMcpServerDef>>} server
  * @param {Record<string, any> | null} existingEntry
- * @param {{ canonical?: boolean }} [opts] `canonical`: the entry goes into an hm-owned canonical SOURCE
+ * @param {{ canonical?: boolean, v2?: boolean }} [opts] `canonical`: the entry goes into an hm-owned canonical SOURCE
  *   file (`hm.mcp.json`), where `disabled: true` is the canonical way to record a disabled server. It is
  *   NOT set when the source is Claude's live `.mcp.json`: Claude ignores the field and would start the server
  * @returns {{ skip: boolean, reason: string | null, entry: Record<string, any> | null }}
@@ -2107,16 +2131,13 @@ function mergeServerForJsonTarget(format, server, existingEntry = null, opts = {
     };
   }
 
+  for (const key of ['command', 'args', 'url', 'httpUrl', 'env', 'headers', 'cwd', 'type']) delete base[key];
   if (format === 'opencode-json') {
-    delete base.command;
-    delete base.args;
-    delete base.url;
-    delete base.httpUrl;
-    delete base.env;
     delete base.environment;
-    delete base.headers;
     delete base.disabled;
-    delete base.cwd;
+    delete base.enabled;
+    if (opts.v2) base.disabled = server.disabled;
+    else base.enabled = !server.disabled;
     if (isRemote) {
       base.type = 'remote';
       if (server.url) base.url = translateToOpenCodeEnvRefs(server.url);
@@ -2125,10 +2146,10 @@ function mergeServerForJsonTarget(format, server, existingEntry = null, opts = {
           Object.entries(server.headers).map(([k, v]) => [k, translateToOpenCodeEnvRefs(v)])
         );
       }
-      base.enabled = !server.disabled;
       return { skip: false, reason: null, entry: base };
     }
     base.type = 'local';
+    if (opts.v2 && server.cwd) base.cwd = translateToOpenCodeEnvRefs(server.cwd);
     // Preserve empty string arguments unchanged in OpenCode command vector!
     base.command = [translateToOpenCodeEnvRefs(server.command || ''), ...(server.args || []).map((a) => translateToOpenCodeEnvRefs(a))];
     if (server.env) {
@@ -2136,19 +2157,10 @@ function mergeServerForJsonTarget(format, server, existingEntry = null, opts = {
         Object.entries(server.env).map(([k, v]) => [k, translateToOpenCodeEnvRefs(v)])
       );
     }
-    base.enabled = !server.disabled;
     return { skip: false, reason: null, entry: base };
   }
 
   if (format === 'gemini-json') {
-    delete base.command;
-    delete base.args;
-    delete base.url;
-    delete base.httpUrl;
-    delete base.env;
-    delete base.headers;
-    delete base.cwd;
-    delete base.type;
     if (isRemote) {
       if (server.transport === 'sse') {
         base.url = server.url;
@@ -2166,14 +2178,6 @@ function mergeServerForJsonTarget(format, server, existingEntry = null, opts = {
   }
 
   if (format === 'cursor-json') {
-    delete base.command;
-    delete base.args;
-    delete base.url;
-    delete base.httpUrl;
-    delete base.env;
-    delete base.headers;
-    delete base.cwd;
-    delete base.type;
     // Cursor interpolates `${env:NAME}`; a plain `${NAME}` is not expanded.
     /** @param {Record<string, string>} map */
     const toCursorMap = (map) =>
@@ -2191,14 +2195,6 @@ function mergeServerForJsonTarget(format, server, existingEntry = null, opts = {
   }
 
   // claude-json (.mcp.json)
-  delete base.command;
-  delete base.args;
-  delete base.url;
-  delete base.httpUrl;
-  delete base.env;
-  delete base.headers;
-  delete base.cwd;
-  delete base.type;
   // Both spellings of the state: a stale `enabled: false` would otherwise keep the server disabled.
   delete base.disabled;
   delete base.enabled;
@@ -2221,7 +2217,7 @@ function mergeServerForJsonTarget(format, server, existingEntry = null, opts = {
  * Render the updated target file content (JSON or Codex TOML) preserving unrelated settings/sections
  * and per-server security restrictions.
  *
- * @param {typeof MCP_SYNC_TARGETS[number]} targetDef
+ * @param {typeof MCP_SYNC_TARGETS[number] | { id: 'agy', format: 'gemini-json', relPath: string }} targetDef
  * @param {string | null} existingContent
  * @param {Array<NonNullable<ReturnType<typeof normalizeMcpServerDef>>>} servers
  * @param {{ removeNames?: Iterable<string>, managedNames?: Iterable<string>, deferJsoncRefusal?: boolean }} [opts] `removeNames`:
@@ -2270,10 +2266,12 @@ export function renderMcpTargetContent(targetDef, existingContent, servers, opts
   }
 
   const rootKey = targetDef.format === 'opencode-json' ? 'mcp' : 'mcpServers';
-  const existingMap =
-    doc[rootKey] && typeof doc[rootKey] === 'object' && !Array.isArray(doc[rootKey])
-      ? { ...doc[rootKey] }
-      : {};
+  if (rootKey === 'mcp' && findMalformedMcpServerMaps(doc, [rootKey]).length) {
+    return { ok: false, content: null, warnings: [], error: `Invalid MCP map in ${targetDef.relPath}.`, written: [] };
+  }
+  const map = mcpMap(doc, rootKey);
+  const existingMap = map && typeof map === 'object' && !Array.isArray(map) ? { ...map } : {};
+  const v2 = rootKey === 'mcp' && isOpenCodeV2(doc.mcp);
   const warnings = [];
   /** @type {string[]} */
   const written = [];
@@ -2284,7 +2282,7 @@ export function renderMcpTargetContent(targetDef, existingContent, servers, opts
   for (const server of servers) {
     // Own properties only: `constructor` or `__proto__` must never resolve through the prototype.
     const existingEntry = Object.hasOwn(existingMap, server.name) ? existingMap[server.name] : null;
-    const merged = mergeServerForJsonTarget(targetDef.format, server, existingEntry);
+    const merged = mergeServerForJsonTarget(targetDef.format, server, existingEntry, { v2 });
     if (merged.skip) {
       // A disabled server is never installed as active. An entry that an earlier sync wrote is
       // removed too: left in place, it stays ACTIVE in a target that has no disabled state. A local
@@ -2300,6 +2298,10 @@ export function renderMcpTargetContent(targetDef, existingContent, servers, opts
       continue;
     }
     if (merged.entry) {
+      if (targetDef.id === 'agy' && !server.disabled) {
+        delete merged.entry.enabled;
+        delete merged.entry.disabled;
+      }
       Object.defineProperty(existingMap, server.name, {
         value: merged.entry,
         writable: true,
@@ -2310,7 +2312,12 @@ export function renderMcpTargetContent(targetDef, existingContent, servers, opts
     }
   }
 
-  doc[rootKey] = existingMap;
+  setMcpMap(doc, rootKey, existingMap);
+  if (rootKey === 'mcp' && parsedExisting) {
+    const content = editOpenCodeJsonc(existingContent, parsedExisting, doc);
+    if (content === null) return { ok: false, content, warnings, error: `Cannot safely edit ${targetDef.relPath}. Check for duplicate keys.`, written: [] };
+    return { ok: true, content, warnings, error: null, written };
+  }
   // JSON.stringify drops JSONC comments. Keep the file as it is when nothing changes; otherwise refuse.
   if (parsedExisting && typeof existingContent === 'string' && jsoncHasComments(existingContent)) {
     if (jsonDeepEqual(parsedExisting, doc)) {
@@ -2414,7 +2421,7 @@ function sanitizeMcpContentForDiff(targetDef, rawContent) {
   const cloned = JSON.parse(JSON.stringify(parsed));
   let modified = false;
   for (const key of ['mcpServers', 'mcp', 'servers', 'mcp_servers']) {
-    const map = cloned[key];
+    const map = mcpMap(cloned, key);
     if (!map || typeof map !== 'object' || Array.isArray(map)) continue;
     for (const [name, rawCfg] of Object.entries(map)) {
       const norm = normalizeMcpServerDef(name, rawCfg, { dialect: targetDef.format });
@@ -2519,10 +2526,10 @@ export function parseServersFromTarget(targetDef, localContent) {
   // A non-object entry is an error, never an absent (deleted) server.
   /** @type {string[]} */
   const errors = [];
-  for (const [name, cfg] of Object.entries(parsed[rootKey] || {})) {
+  for (const [name, cfg] of Object.entries(mcpMap(parsed, rootKey) || {})) {
     if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) errors.push(`"${name}": definition is not an object`);
   }
-  errors.push(...findMcpServerNameProblems(Object.keys(parsed[rootKey] || {})));
+  errors.push(...findMcpServerNameProblems(Object.keys(mcpMap(parsed, rootKey) || {})));
   return {
     ok: true,
     servers: extractCanonicalServersFromJson(parsed, { dialect: targetDef.format, rootKey }),
@@ -2542,13 +2549,13 @@ const MCP_SERVER_FIELDS = Object.freeze(['transport', 'command', 'args', 'url', 
 
 /**
  * Render one canonical server for `targetDef` and parse it back, giving the server exactly as that
- * target can represent it (e.g. OpenCode has no `cwd`). Returns `null` when the target skips it.
+ * target can represent it (e.g. OpenCode v1 has no `cwd`). Returns `null` when the target skips it.
  *
  * @param {typeof MCP_SYNC_TARGETS[number]} targetDef
  * @param {NonNullable<ReturnType<typeof normalizeMcpServerDef>>} server
  */
-export function roundTripServerThroughTarget(targetDef, server) {
-  const rendered = renderMcpTargetContent(targetDef, null, [server]);
+export function roundTripServerThroughTarget(targetDef, server, v2 = false) {
+  const rendered = renderMcpTargetContent(targetDef, v2 ? '{"mcp":{"servers":{}}}' : null, [server]);
   if (!rendered.ok || rendered.content === null) return null;
   const parsed = parseServersFromTarget(targetDef, rendered.content);
   if (!parsed.ok) return null;
@@ -2641,9 +2648,9 @@ export function readProjectMcpSource(projectRoot) {
   }
   if (findMissingMcpServerMap(doc) || findMalformedMcpServerMaps(doc).length) return null;
   const schema = detectJsonMcpSourceSchema(doc, source.absPath);
-  if (findMcpServerNameProblems(Object.keys(doc[schema.rootKey])).length) return null;
+  if (findMcpServerNameProblems(Object.keys(mcpMap(doc, schema.rootKey))).length) return null;
   const unsupportedNames = new Set(
-    Object.entries(doc[schema.rootKey]).filter(([, raw]) => !isPortableDoctorMcpEntry(raw))
+    Object.entries(mcpMap(doc, schema.rootKey)).filter(([, raw]) => !isPortableDoctorMcpEntry(raw))
       .map(([key]) => key.trim().toLowerCase())
   );
   return { path: source.absPath, hash: read.sha256, servers: extractCanonicalServersFromJson(doc, schema), unsupportedNames };
@@ -2652,7 +2659,7 @@ export function readProjectMcpSource(projectRoot) {
 // Insert at the opening brace. This avoids moving or stripping even a
 // trailing comment, a duplicate-looking string literal, or a large integer.
 function insertMissingJsonServer(target, text, server, rendered) {
-  const rootKey = target.format === 'opencode-json' ? 'mcp' : 'mcpServers';
+  const rootKey = 'mcpServers';
   let root;
   try {
     root = parseUniqueJsoncWithSpans(text);
@@ -2687,17 +2694,21 @@ export function missingMcpSyncSpec(projectRoot, req, source, repoServers = []) {
   if (server.disabled || validateMcpServerDef(server) || !inspectMcpServerForSecrets(server.name, server).safe) return null;
   // A manifest accepts any one eligible harness. Leave disabled and uneditable
   // configs in place and try the next target without changing the canonical file.
-  for (const target of MCP_SYNC_TARGETS) {
+  for (const def of MCP_SYNC_TARGETS) {
+    const target = projectMcpTarget(def, projectRoot);
     if (req.harnesses.length && !req.harnesses.includes(target.id)) continue;
     if (repoServers.some((s) => typeof s?.name === 'string' && s.name.toLowerCase() === name &&
       (s.harnessId || s.harness) === target.id)) continue;
-    const projected = roundTripServerThroughTarget(target, server);
-    if (!projected || MCP_SERVER_FIELDS.some((field) => !jsonDeepEqual(server[field], projected[field]))) continue;
     const safe = assertSafeProjectPath(projectRoot, target.relPath);
     if (!safe.ok || !safe.absPath || isSameFilePath(source.path, safe.absPath)) continue;
     if (lstatSafe(path.dirname(safe.absPath))?.isSymbolicLink()) continue;
+    const layer = readOpenCodeLayer(projectRoot, safe.absPath);
+    if (!layer || Object.keys(layer.servers).some((key) => key.trim().toLowerCase() === name)) continue;
     const existing = readFileUtf8Safe(safe.absPath, { allowSymlink: false, maxBytes: 1024 * 1024 });
     if (!existing.ok || (target.format !== 'codex-toml' && existing.exists && !existing.content)) continue;
+    const v2 = target.id === 'opencode' && isOpenCodeV2(parseJsoncSafe(existing.content)?.mcp);
+    const projected = roundTripServerThroughTarget(target, server, v2);
+    if (!projected || MCP_SERVER_FIELDS.some((field) => !jsonDeepEqual(server[field], projected[field]))) continue;
     const spec = missingMcpTargetSpec(projectRoot, source, server, target, safe.absPath);
     if (!spec) continue;
     try {
@@ -2735,7 +2746,8 @@ function missingMcpTargetSpec(projectRoot, source, server, target, targetPath) {
       if (!text) return '';
       const entry = parseServersFromTarget(target, text).servers.find((s) => s.name.toLowerCase() === name);
       if (!entry) return '';
-      const single = renderMcpTargetContent(target, null, [entry]);
+      const v2 = target.id === 'opencode' && isOpenCodeV2(parseJsoncSafe(text)?.mcp);
+      const single = renderMcpTargetContent(target, v2 ? '{"mcp":{"servers":{}}}' : null, [entry]);
       return sanitizeMcpContentForDiff(target, single.content || '');
     },
     transform(text) {
@@ -2747,11 +2759,12 @@ function missingMcpTargetSpec(projectRoot, source, server, target, targetPath) {
         if (!current.ok || current.errors.length) throw new Error('MCP target config is invalid.');
         if (current.servers.some((s) => s.name.toLowerCase() === name)) return null;
       }
-      const rendered = renderMcpTargetContent(target, null, [server]);
+      const openCode = target.format === 'opencode-json';
+      const rendered = renderMcpTargetContent(target, openCode ? text : null, [server]);
       if (!rendered.ok || !rendered.content || !rendered.written.includes(server.name)) {
         throw new Error('Cannot add the MCP server without changing unrelated settings.');
       }
-      if (!text) return rendered.content;
+      if (!text || openCode) return rendered.content;
       if (target.format !== 'codex-toml') {
         return insertMissingJsonServer(target, text, server, JSON.parse(rendered.content));
       }
@@ -2847,40 +2860,14 @@ async function syncAllMcpConfigs(opts = {}) {
     return abortedResult();
   }
 
-  if (rawOnDrift && !explicitPolicy) {
-    return {
-      ok: false,
-      exitCode: 2,
-      code: 'INVALID_OPTION',
-      error: `Invalid \`--on-drift\` policy "${rawOnDrift}". Expected one of: keep-local, pull, overwrite.`,
-      projectRoot,
-      sourcePath: null,
-      dryRun,
-      syncedServers: [],
-      refusedServers: [],
-      warnings: [],
-      operations: [],
-      conflicts: [],
-      backup: null,
-    };
-  }
-
   const targetSel = resolveMcpSyncTargets(opts.targets);
-  if (!targetSel.ok) {
+  if ((rawOnDrift && !explicitPolicy) || !targetSel.ok) {
+    const error = rawOnDrift && !explicitPolicy
+      ? `Invalid \`--on-drift\` policy "${rawOnDrift}". Expected one of: keep-local, pull, overwrite.`
+      : `Unknown or empty MCP sync target(s): ${targetSel.invalid.join(', ')}. Valid targets: ${VALID_MCP_TARGET_IDS.join(', ')}.`;
     return {
-      ok: false,
-      exitCode: 2,
-      code: 'INVALID_OPTION',
-      error: `Unknown or empty MCP sync target(s): ${targetSel.invalid.join(', ')}. Valid targets: ${VALID_MCP_TARGET_IDS.join(', ')}.`,
-      projectRoot,
-      sourcePath: null,
-      dryRun,
-      syncedServers: [],
-      refusedServers: [],
-      warnings: [],
-      operations: [],
-      conflicts: [],
-      backup: null,
+      ok: false, exitCode: 2, code: 'INVALID_OPTION', error, projectRoot, sourcePath: null, dryRun,
+      syncedServers: [], refusedServers: [], warnings: [], operations: [], conflicts: [], backup: null,
     };
   }
 
@@ -2980,13 +2967,15 @@ async function syncAllMcpConfigs(opts = {}) {
     rawServers = detailed.servers;
     sourceDefErrors.push(...detailed.errors);
   } else {
-    parsedSourceJson = parseJsoncSafe(sourceRead.content);
+    try {
+      parsedSourceJson = jsoncAstToPlain(parseUniqueJsoncWithSpans(sourceRead.content));
+    } catch { /* Invalid or duplicate keys must never drive managed removals. */ }
     if (!parsedSourceJson || typeof parsedSourceJson !== 'object' || Array.isArray(parsedSourceJson)) {
       return {
         ok: false,
         exitCode: 1,
         code: 'INVALID_SOURCE',
-        error: `Canonical MCP source ${safeSource.relPath} is not a valid JSON object.`,
+        error: `Canonical MCP source ${safeSource.relPath} is not a valid JSON object with unique keys.`,
         projectRoot,
         sourcePath: safeSource.absPath,
         sourceRelPath: safeSource.relPath,
@@ -3006,7 +2995,7 @@ async function syncAllMcpConfigs(opts = {}) {
     if (missingMap) sourceDefErrors.push(missingMap);
     sourceSchema = detectJsonMcpSourceSchema(parsedSourceJson, safeSource.absPath);
     rawServers = extractCanonicalServersFromJson(parsedSourceJson, sourceSchema);
-    const rootMap = parsedSourceJson[sourceSchema.rootKey];
+    const rootMap = mcpMap(parsedSourceJson, sourceSchema.rootKey);
     if (rootMap && typeof rootMap === 'object' && !Array.isArray(rootMap)) {
       // Empty or colliding names (`demo` and ` demo`) are rejected before anything is rendered.
       sourceDefErrors.push(...findMcpServerNameProblems(Object.keys(rootMap)));
@@ -3076,27 +3065,21 @@ async function syncAllMcpConfigs(opts = {}) {
   const refusedSourceNames = refusedServers.map((r) => r.server);
   const refusedSourceSet = new Set(refusedSourceNames);
 
-  // Names that an earlier sync wrote to a target (`managedServers`) and that the canonical source no
-  // longer has: they are removed from that target. Target-only servers were never managed, and a
-  // server that is still in the source but refused (plaintext secret) is left alone.
-  /** @param {any} baselineEntry @param {Set<string>} activeNames @param {Set<string>} protectedNames @returns {string[]} */
-  const staleManagedNames = (baselineEntry, activeNames, protectedNames) =>
-    Array.isArray(baselineEntry?.managedServers)
-      ? baselineEntry.managedServers.filter((n) => !activeNames.has(n) && !protectedNames.has(n))
-      : [];
-  // Baselines written before `managedServers` existed only have `servers` (every name in the target).
-  /** @param {any} baselineEntry @returns {string[]} */
-  const managedNamesOf = (baselineEntry) =>
-    Array.isArray(baselineEntry?.managedServers)
-      ? baselineEntry.managedServers
-      : Array.isArray(baselineEntry?.servers)
-        ? baselineEntry.servers
-        : [];
-
+  const targets = targetSel.targets.map((target) => projectMcpTarget(target, projectRoot, warnings));
+  const sourceLayer = guardOpenCodeSource(projectRoot, safeSource.absPath);
+  const openCodeTargets = targets.filter((t) => {
+    if (t.id !== 'opencode') return false;
+    const safe = assertSafeProjectPath(projectRoot, t.relPath);
+    return safe.ok && safe.absPath && !isSameFilePath(safe.absPath, safeSource.absPath);
+  });
+  const renameError = recoverOpenCodeBaseline(projectRoot, openCodeTargets, store, safeSource.absPath);
+  if (renameError) return failResult('AMBIGUOUS_OPENCODE', renameError);
+  const layer = checkOpenCodeSyncLayer(projectRoot, openCodeTargets, store, safeServers);
+  if (layer?.error) return failResult('AMBIGUOUS_OPENCODE', layer.error);
   // With no server left to sync, continue only when a selected target still holds a stale managed server.
   const hasStaleManagedTarget =
     safeServers.length === 0 &&
-    targetSel.targets.some((t) => {
+    targets.some((t) => {
       const sp = assertSafeProjectPath(projectRoot, t.relPath, { allowLeafSymlinkInsideRoot: false });
       return (
         sp.ok && Boolean(sp.absPath) &&
@@ -3127,7 +3110,7 @@ async function syncAllMcpConfigs(opts = {}) {
   const buildPlan = (serversToSync) => {
     const items = [];
     const syncNameSet = new Set(serversToSync.map((s) => s.name));
-    for (const targetDef of targetSel.targets) {
+    for (const targetDef of targets) {
       const safeTarget = assertSafeProjectPath(projectRoot, targetDef.relPath, { allowLeafSymlinkInsideRoot: false });
       if (!safeTarget.ok || !safeTarget.absPath || !safeTarget.relPath) {
         items.push({
@@ -3487,6 +3470,7 @@ async function syncAllMcpConfigs(opts = {}) {
       };
     }
     const pullItem = pullItems[0];
+    const pullV2 = pullItem.targetId === 'opencode' && isOpenCodeV2(parseJsoncSafe(pullItem.currentContent)?.mcp);
     const parsedPulled = parseServersFromTarget(pullItem.targetDef, pullItem.currentContent || '');
     if (!parsedPulled.ok) {
       return {
@@ -3548,7 +3532,7 @@ async function syncAllMcpConfigs(opts = {}) {
     // Check which safe servers actually changed relative to canonical
     const canonByName = new Map(safeServers.map((s) => [s.name, s]));
     // Compare each pulled server against the canonical server AS RENDERED FOR THIS TARGET, and merge
-    // only the fields that differ. A lossy target (OpenCode drops `cwd`) then never erases fields it
+    // only the fields that differ. A lossy target (OpenCode v1 drops `cwd`) then never erases fields it
     // cannot represent, and servers the user did not touch are not rewritten at all.
     // The per-server hashes of the last sync tell WHICH side changed a server: only a server that
     // changed in the target is imported, a canonical edit to another server stays, and a server
@@ -3582,7 +3566,7 @@ async function syncAllMcpConfigs(opts = {}) {
         continue;
       }
       if (baseHash && mcpServerHash(srv) === baseHash) continue;
-      const asTarget = roundTripServerThroughTarget(pullItem.targetDef, prev);
+      const asTarget = roundTripServerThroughTarget(pullItem.targetDef, prev, pullV2);
       if (!asTarget) {
         if (baseHash) pullConflictNames.push(srv.name);
         else if (JSON.stringify(prev) !== JSON.stringify(srv)) changedSafePulled.push(srv);
@@ -3611,7 +3595,7 @@ async function syncAllMcpConfigs(opts = {}) {
     for (const name of removedPullNames) {
       const baseHash = baselineHashOf(name);
       if (!baseHash) continue;
-      const asTarget = roundTripServerThroughTarget(pullItem.targetDef, /** @type {any} */ (canonByName.get(name)));
+      const asTarget = roundTripServerThroughTarget(pullItem.targetDef, /** @type {any} */ (canonByName.get(name)), pullV2);
       if (!asTarget || mcpServerHash(asTarget) !== baseHash) pullConflictNames.push(name);
     }
     if (pullConflictNames.length > 0) {
@@ -3620,6 +3604,9 @@ async function syncAllMcpConfigs(opts = {}) {
         `Refused pull from ${pullItem.relPath}: MCP server(s) ${pullConflictNames.map((n) => `"${n}"`).join(', ')} changed in both ${pullItem.relPath} and ${safeSource.relPath} since the last sync. Make the two definitions agree (or use --on-drift overwrite or keep-local), then run sync again. No file was changed.`,
         { pulledFrom: pullItem.relPath, operations: summarizeMcpOperations(plan), conflicts: summarizeMcpOperations(conflicts) }
       );
+    }
+    if ((removedPullNames.length || changedSafePulled.length) && sourceLayer?.conflicts(removedPullNames, changedSafePulled)) {
+      return failResult('AMBIGUOUS_OPENCODE', 'Pull would change an overlapping OpenCode registration. Check opencode.json and opencode.jsonc.');
     }
     for (const name of removedPullNames) {
       const w = `Pulled removal of MCP server "${name}" from ${pullItem.relPath}: removed from ${safeSource.relPath} and from targets that sync previously wrote it to.`;
@@ -3686,10 +3673,8 @@ async function syncAllMcpConfigs(opts = {}) {
         // merging ONLY changed servers so untouched servers keep all source-only settings!
         const updatedDoc = parsedSourceJson ? { ...parsedSourceJson } : {};
         const rootKey = sourceSchema.rootKey;
-        const existingCanonMap =
-          updatedDoc[rootKey] && typeof updatedDoc[rootKey] === 'object' && !Array.isArray(updatedDoc[rootKey])
-            ? { ...updatedDoc[rootKey] }
-            : {};
+        const existingCanonMap = { ...mcpMap(updatedDoc, rootKey) };
+        const v2 = rootKey === 'mcp' && isOpenCodeV2(updatedDoc.mcp);
         for (const name of removedPullNames) {
           delete existingCanonMap[name];
         }
@@ -3699,7 +3684,7 @@ async function syncAllMcpConfigs(opts = {}) {
           const existingEntry = Object.hasOwn(existingCanonMap, srv.name) ? existingCanonMap[srv.name] : null;
           // Claude's live `.mcp.json` has no disabled state: `disabled: true` there is ignored and the
           // server would start. Only an hm-owned source records a disabled server.
-          const merged = mergeServerForJsonTarget(sourceSchema.dialect, srv, existingEntry, { canonical: !sourceIsLiveClaudeConfig });
+          const merged = mergeServerForJsonTarget(sourceSchema.dialect, srv, existingEntry, { canonical: !sourceIsLiveClaudeConfig, v2 });
           if (merged.skip || !merged.entry) {
             unrepresentable.push(
               srv.disabled && sourceIsLiveClaudeConfig
@@ -3709,7 +3694,7 @@ async function syncAllMcpConfigs(opts = {}) {
             continue;
           }
           // The pulled server must read back from the source format unchanged. A format that drops a
-          // field (OpenCode has no `cwd`) would otherwise lose the edit while sync reports `pulled`.
+          // field (OpenCode v1 has no `cwd`) would otherwise lose the edit while sync reports `pulled`.
           const readBack = normalizeMcpServerDef(srv.name, merged.entry, { dialect: sourceSchema.dialect });
           const lostFields = MCP_SERVER_FIELDS.filter(
             (field) => JSON.stringify(readBack ? readBack[field] : null) !== JSON.stringify(srv[field])
@@ -3733,8 +3718,11 @@ async function syncAllMcpConfigs(opts = {}) {
             { pulledFrom, operations: summarizeMcpOperations(plan), conflicts: summarizeMcpOperations(conflicts) }
           );
         }
-        updatedDoc[rootKey] = existingCanonMap;
-        if (jsoncHasComments(initialSourceContent)) {
+        setMcpMap(updatedDoc, rootKey, existingCanonMap);
+        if (rootKey === 'mcp') {
+          canonicalNewContent = editOpenCodeJsonc(initialSourceContent, parsedSourceJson, updatedDoc);
+          if (canonicalNewContent === null) return failResult('INVALID_SOURCE', 'Cannot safely edit OpenCode source. Check for duplicate keys.');
+        } else if (jsoncHasComments(initialSourceContent)) {
           if (!jsonDeepEqual(parsedSourceJson, updatedDoc)) {
             return failResult('JSONC_COMMENTS_PRESENT', jsoncCommentsError(safeSource.relPath), {
               pulledFrom,
@@ -3749,6 +3737,7 @@ async function syncAllMcpConfigs(opts = {}) {
     }
   }
 
+  if (layer?.conflicts(safeServers)) return failResult('AMBIGUOUS_OPENCODE', 'Pulled server also exists in opencode.json.');
   const keepLocalIds = new Set(
     resolvedConflicts.filter((rc) => rc.policy === 'keep-local').map((rc) => rc.item.targetId)
   );
@@ -3901,6 +3890,7 @@ async function syncAllMcpConfigs(opts = {}) {
       if (
         !skipBaseline &&
         (!itemBaseline ||
+          itemBaseline.recoveredFrom ||
           itemBaseline.sha256 !== desiredHash ||
           JSON.stringify(itemBaseline.servers || null) !== JSON.stringify(servers) ||
           JSON.stringify(itemBaseline.managedServers || null) !== JSON.stringify(managedServers) ||
@@ -4107,6 +4097,9 @@ async function syncAllMcpConfigs(opts = {}) {
   // The commit section runs under the sync commit lock: final hash recheck -> writes -> baseline update.
   // A competing sync process waits, then fails its own recheck instead of discarding these writes.
   const commitFailure = () => {
+    if (layer?.changed() || (canonicalWillChange && sourceLayer?.changed())) {
+      return failResult('CONCURRENT_MODIFICATION', 'OpenCode sibling changed. Run sync again.');
+    }
     // Pre-commit TOCTOU verification for canonical source AND all targets before writing anything!
     // The canonical source is rechecked even when only targets are written or only a baseline is
     // recorded: the targets and the baselines were derived from it.
@@ -4140,6 +4133,9 @@ async function syncAllMcpConfigs(opts = {}) {
       if (!preWriteChecks.includes(p)) preWriteChecks.push(p);
     }
     for (const checkItem of preWriteChecks) {
+      if (checkItem.targetId === 'opencode' && resolveOpenCodeMcpConfig(projectRoot).file !== checkItem.absPath) {
+        return failResult('CONCURRENT_MODIFICATION', 'Active OpenCode config changed. Run sync again.');
+      }
       const entry = { item: checkItem };
       const targetCheck = verifyExpectedFileState(entry.item.absPath, entry.item.expectedHash);
       if (!targetCheck.ok) {
@@ -4164,11 +4160,11 @@ async function syncAllMcpConfigs(opts = {}) {
       }
     }
 
-    // Write canonical source first if pulled (preserving POSIX permissions, default 0600, rechecking hash)
+    // Write the canonical source first. OpenCode configs may contain inline credentials.
     if (canonicalWillChange && canonicalNewContent !== null) {
       const srcWrite = writeManagedFileAtomic(projectRoot, safeSource.absPath, canonicalNewContent, {
         defaultMode: 0o600,
-        preserveMode: true,
+        preserveMode: sourceSchema.dialect !== 'opencode-json',
         expectedHash: initialSourceHash,
         tmpPrefix: '.hm-mcp-src',
         signal,
@@ -4198,11 +4194,11 @@ async function syncAllMcpConfigs(opts = {}) {
       deferred.item.appliedAction = deferred.action;
     }
 
-    // Write all queued target files atomically (preserving existing POSIX mode, defaulting new MCP configs to 0600!)
+    // New files and OpenCode configs use 0600. Other existing targets retain their mode.
     for (const entry of writeQueue) {
       const res = writeManagedFileAtomic(projectRoot, entry.item.absPath, entry.desired, {
         defaultMode: 0o600,
-        preserveMode: true,
+        preserveMode: entry.item.targetId !== 'opencode',
         expectedHash: entry.item.expectedHash,
         tmpPrefix: `.hm-mcp-${entry.item.targetId}`,
         signal,
@@ -4241,8 +4237,10 @@ async function syncAllMcpConfigs(opts = {}) {
       }
     }
 
-    // Merge ONLY changed/added baseline entries atomically under lockfile.
+    // Retire a renamed file only when its replacement baseline is committed.
+    const removePaths = baselineUpdates.map((u) => getBaselineEntry(store, u.path)?.recoveredFrom).filter(Boolean);
     const saveRes = updateSyncBaselines(baselineUpdates, {
+      removePaths,
       lockHeld: true,
       configDir: opts.configDir,
       baselinesPath: opts.baselinesPath,

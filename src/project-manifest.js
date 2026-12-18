@@ -1,6 +1,6 @@
 // Optional project manifest (hm.json) discovery, strict schema validation, and Doctor evaluation (Issue #298)
 // Strictly read-only, zero command execution, zero runtime dependencies, prototype-pollution safe.
-
+import { effectiveMcpRecords } from './opencode-mcp.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { ROOT_INSTRUCTIONS } from './doctor/dangling-links.js';
@@ -1181,7 +1181,7 @@ export function collectManifestMcpCandidates({ repoMcpServers = [], ecosystemMcp
       scope: 'project',
     });
   }
-  for (const srv of Array.isArray(ecosystemMcpServers) ? ecosystemMcpServers : []) {
+  for (const srv of effectiveMcpRecords(Array.isArray(ecosystemMcpServers) ? ecosystemMcpServers : [])) {
     if (!srv || typeof srv.name !== 'string' || !srv.name.trim()) continue;
     if (srv.disabled === true || srv.enabled === false) continue;
     const rawScope = String(srv.scope || '').trim().toLowerCase();

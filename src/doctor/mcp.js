@@ -1,5 +1,7 @@
 // Doctor submodule: mcp.js
 
+import { effectiveMcpRecords, openCodeServers } from '../opencode-mcp.js';
+import { antigravityMcpPaths, isShadowedOpenCodeConfig, resolveHarnessMcpPaths } from '../ecosystem/mcp-paths.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -164,6 +166,7 @@ export function createWinMcpNativeRunnerCheck(opts = {}, cfg = {}) {
 
 function buildBareWinRunnerFinding(rec, runner, resolved, safeMcpMeta, projSuffix) {
   const sourceLabel = rec.source || rec.harnessId || 'unknown';
+  const manual = isShadowedOpenCodeConfig(rec.configPath);
   const shimLabel = resolved.kind === 'batch' && resolved.ext ? `${runner}${resolved.ext}` : runner;
   const record = {
     name: rec.name,
@@ -183,7 +186,7 @@ function buildBareWinRunnerFinding(rec, runner, resolved, safeMcpMeta, projSuffi
         : `MCP server "${rec.name}" uses bare "uvx" on Windows. Prefer a direct installed executable path (or "cmd" + ["/c", "uvx", ...] where a harness requires shell wrapping, noting "cmd /c" signal/quoting caveats and Git Bash MSYS_NO_PATHCONV=1).`;
   const item = {
     key: `mcp-win-runner:${rec.harnessId || sourceLabel}:${projSuffix}${rec.name}`,
-    kind: 'mcp-windows',
+    kind: manual ? 'mcp-broken' : 'mcp-windows',
     severity: 'warn',
     title: `MCP ${rec.name} (${sourceLabel}) — bare ${runner} on Windows`,
     subtitle: `bare ${runner}`,
@@ -196,7 +199,7 @@ function buildBareWinRunnerFinding(rec, runner, resolved, safeMcpMeta, projSuffi
     runner,
     resolvedRunnerKind: resolved.kind,
     ...(resolved.ext ? { resolvedRunnerExt: resolved.ext } : {}),
-    actions: rec.configPath ? ['fix-mcp-windows', 'open-config', 'preview'] : [],
+    actions: manual ? ['open-config', 'preview'] : rec.configPath ? ['fix-mcp-windows', 'open-config', 'preview'] : [],
   };
   return { record, item };
 }
@@ -290,7 +293,7 @@ function extractMcpRecordsFromJsonObj(obj, { source, harnessId, configPath, home
     return out;
   };
 
-  const globalList = buildList(obj.mcpServers || obj.mcp_servers || obj.mcp || null, source);
+  const globalList = buildList(obj.mcpServers || obj.mcp_servers || openCodeServers(obj.mcp) || null, source);
   const globalFingerprints = new Set(globalList.map((r) => r.fingerprint));
   for (const r of globalList) records.push(r.record);
 
@@ -511,9 +514,8 @@ export function collectWindowsMcpIssues(ecosystem, opts = {}) {
     addCfgTarget(path.join(homeDir, '.claude.json'), 'Claude Code', 'claude');
     addCfgTarget(path.join(homeDir, '.cursor', 'mcp.json'), 'Cursor', 'cursor');
     addCfgTarget(path.join(homeDir, '.gemini', 'settings.json'), 'Gemini CLI', 'gemini');
-    addCfgTarget(path.join(homeDir, '.gemini', 'antigravity', 'mcp_config.json'), 'Antigravity', 'agy');
-    addCfgTarget(path.join(homeDir, '.config', 'opencode', 'opencode.json'), 'OpenCode', 'opencode', true);
-    addCfgTarget(path.join(homeDir, '.config', 'opencode', 'opencode.jsonc'), 'OpenCode', 'opencode', true);
+    for (const file of antigravityMcpPaths(homeDir)) addCfgTarget(file, 'Antigravity', 'agy');
+    for (const file of resolveHarnessMcpPaths({ ...opts, homeDir }).opencodeFiles) addCfgTarget(file, 'OpenCode', 'opencode', true);
     if (appDataDir) {
       addCfgTarget(path.join(appDataDir, 'Claude', 'claude_desktop_config.json'), 'Claude Desktop', 'claude-desktop');
     }
@@ -566,7 +568,7 @@ export function collectWindowsMcpIssues(ecosystem, opts = {}) {
   }
 
   const runnerCache = new Map();
-  for (const rec of byKey.values()) {
+  for (const rec of effectiveMcpRecords([...byKey.values()])) {
     if (!rec.enabled || rec.disabled) continue;
     if (isRemoteTransport(rec.transport)) {
       continue;
