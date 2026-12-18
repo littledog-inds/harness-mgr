@@ -5,15 +5,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { createGuardedMutators } from '../src/auto-backup.js';
-import { buildDoctorInspectorPanel } from '../src/tui/doctor.js';
-import { runDoctorDiagnostics } from '../src/doctor.js';
-import { buildDoctorJsonPayload } from '../src/cli/doctor-json.js';
-import { itemMatchesDoctorGroup } from '../src/doctor-batch.js';
-import { applyDoctorFix, planDoctorFix, planDoctorFixes } from '../src/doctor-fixers.js';
-import { collectRollbackTargetPaths } from '../src/doctor/post-fix-targets.js';
-import { addDirToUserPath } from '../src/updater.js';
-import { rmTemp } from './helpers/rm-temp.js';
+import { createGuardedMutators } from '../../src/auto-backup.js';
+import { buildDoctorInspectorPanel } from '../../src/tui/doctor.js';
+import { runDoctorDiagnostics } from '../../src/doctor.js';
+import { buildDoctorJsonPayload } from '../../src/cli/doctor-json.js';
+import { itemMatchesDoctorGroup } from '../../src/doctor-batch.js';
+import { applyDoctorFix, planDoctorFix, planDoctorFixes } from '../../src/doctor-fixers.js';
+import { collectRollbackTargetPaths } from '../../src/doctor/post-fix-targets.js';
+import { addDirToUserPath } from '../../src/updater.js';
+import { rmTemp } from '../helpers/rm-temp.js';
 
 const kind = 'path-not-persisted';
 const managed = '# Added by harness-mgr (hm)\n';
@@ -216,7 +216,7 @@ test('#1205 CLI shows an inherited-only hm even without an off-PATH harness', { 
   fs.mkdirSync(bin);
   fs.writeFileSync(path.join(bin, 'hm'), '#!/bin/sh\nexit 0\n', { mode: 0o700 });
   fs.writeFileSync(path.join(homeDir, '.bashrc'), managed + 'export PATH=/bin\n', { mode: 0o600 });
-  const cli = fileURLToPath(new URL('../bin/hm.js', import.meta.url));
+  const cli = fileURLToPath(new URL('../../bin/hm.js', import.meta.url));
   const run = spawnSync(process.execPath, [cli, 'doctor', '--offline'], {
     cwd: homeDir, encoding: 'utf8', shell: false, timeout: 30000,
     env: {

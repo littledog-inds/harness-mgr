@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { CACHE_COORD_DIR_NAME } from '../src/coord-parents.js';
+import { CACHE_COORD_DIR_NAME } from '../../src/coord-parents.js';
 import {
   buildExecutionMatrix,
   createIsolatedSandbox,
@@ -185,7 +185,7 @@ function refreshProfile(t) {
     import os from 'node:os';
     const userInfo = os.userInfo;
     os.userInfo = (options) => ({ ...userInfo(options), homedir: ${JSON.stringify(profile)} });
-    await import(${JSON.stringify(new URL('../bin/hm.js', import.meta.url).href)});
+    await import(${JSON.stringify(new URL('../../bin/hm.js', import.meta.url).href)});
   `);
   return hmBin;
 }
