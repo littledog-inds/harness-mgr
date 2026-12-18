@@ -168,7 +168,7 @@ export function resolveRootUpdateAlias(cmd, flags) {
 
 export const ROOT_ALLOWED_FLAGS = new Set([
   ...GLOBAL_FLAGS,
-  '-v', '-V', '--version', '--update', '-U',
+  '-V', '--version', '--update', '-U',
   '--fresh',
   '--desktop',
   '--no-desktop',

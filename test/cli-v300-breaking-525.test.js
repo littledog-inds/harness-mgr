@@ -24,6 +24,7 @@ import {
   generateZshCompletion,
   generateFishCompletion,
 } from '../src/cli/completion.js';
+import { isPidAlive } from '../src/fs-safe.js';
 import { readAndParseDoctorBundle } from '../src/doctor-bundle.js';
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -508,9 +509,10 @@ test('#525: contradictory boolean pairs and remote selector conflicts exit 2 wit
   }
 });
 
-test('#525: hm remote spawn omits bearer token by default and writes 0600 --token-file atomically', () => {
+test('#525: hm remote spawn omits bearer token by default and writes 0600 --token-file atomically', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-525-remote-tok-'));
   let spawnedPid = null;
+  let quitAccepted = false;
   try {
     const env = makeIsolatedEnv(tmp);
 
@@ -572,12 +574,12 @@ test('#525: hm remote spawn omits bearer token by default and writes 0600 --toke
     const spawnRes = runHm(['remote', 'spawn', '--http', '--skip-refresh', '--token-file', tokenPath, '--json'], { env });
     assert.equal(spawnRes.status, 0, spawnRes.stderr);
     const body = JSON.parse(spawnRes.stdout);
+    assert.ok(Number.isInteger(body.session.pid) && body.session.pid > 0);
+    spawnedPid = body.session.pid;
     assert.equal(body.ok, true);
     assert.equal(body.session.token, undefined, 'bearer token must be omitted from default JSON output');
     assert.equal(body.tokenFile, tokenPath);
-    assert.ok(body.session.pid > 0);
     assert.ok(body.session.httpUrl);
-    spawnedPid = body.session.pid;
 
     assert.equal(fs.existsSync(tokenPath), true);
     const tokenContent = fs.readFileSync(tokenPath, 'utf8').trim();
@@ -599,16 +601,21 @@ test('#525: hm remote spawn omits bearer token by default and writes 0600 --toke
     // Cleanly stop the spawned session
     const quitRes = runHm(['remote', '--pid', String(body.session.pid), 'quit', '--json'], { env });
     assert.equal(quitRes.status, 0, quitRes.stderr);
-    spawnedPid = null;
+    quitAccepted = true;
   } finally {
-    if (spawnedPid) {
+    if (spawnedPid && !quitAccepted) {
       try {
         process.kill(spawnedPid, 'SIGTERM');
       } catch {
         // Process already exited.
       }
     }
-    fs.rmSync(tmp, { recursive: true, force: true });
+    // The quit reply can precede the detached TUI's final activity log write.
+    const deadline = Date.now() + 5000;
+    while (isPidAlive(spawnedPid) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
   }
 });
 
