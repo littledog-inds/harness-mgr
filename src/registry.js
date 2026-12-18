@@ -16,14 +16,8 @@ import { loadConfig, loadConfigReadOnly } from './config.js';
 import { validateMcpCatalogConfig } from './mcp-catalog-config.js';
 import { resolveAppManualInstallLabel, resolveUtilityManualInstallAction, validateServerInstall } from './registry-app-meta.js';
 import { createLinkedTimeoutController, fetchWithNetPolicy, getOfflineOverrideReason, isOfflineError, resolveNetworkTimeoutMs } from './net.js';
-import { getMinimalUserAgent } from './app-version.js';
-import { HM_GITHUB_REPO } from './app-version.js';
-import {
-  SKILL_CATEGORIES,
-  VALID_SKILL_CATEGORIES,
-  REGISTRY_SUB_CATEGORIES,
-  VALID_SUB_CATEGORIES,
-} from './catalog.js';
+import { getMinimalUserAgent, HM_GITHUB_REPO } from './app-version.js';
+import { SKILL_CATEGORIES, VALID_SKILL_CATEGORIES, REGISTRY_SUB_CATEGORIES, VALID_SUB_CATEGORIES } from './catalog.js';
 import {
   NATIVE_LINUX_PACKAGE_MANAGERS,
   NATIVE_LINUX_PACKAGE_MANAGER_IDS,
@@ -32,11 +26,9 @@ import {
   resolveNativeLinuxPackageManager,
   validateLinuxPackages,
 } from './linux-packages.js';
-import {
-  VALID_DISCOVER_TIERS, validateDiscoverTier, validatePairsWith, validateRepoSignals,
-  extractDiscoverFeedMeta, mergeDiscoverFeedMeta,
-} from './discover-feeds.js';
+import { extractDiscoverFeedMeta, mergeDiscoverFeedMeta } from './discover-feeds.js';
 
+export { VALID_DISCOVER_TIERS, validateDiscoverTier, validatePairsWith, validateRepoSignals } from './discover-feeds.js';
 export {
   SKILL_CATEGORIES,
   VALID_SKILL_CATEGORIES,
@@ -47,10 +39,6 @@ export {
   buildNativeLinuxPackageInstallAction,
   resolveNativeLinuxPackageManager,
   validateLinuxPackages,
-  VALID_DISCOVER_TIERS,
-  validateDiscoverTier,
-  validatePairsWith,
-  validateRepoSignals,
 };
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));

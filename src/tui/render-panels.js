@@ -1445,17 +1445,12 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
         ? `${theme.accent2(kindText)} ${theme.info('[HM Core]')}`
         : theme.accent2(kindText);
     content.push(kvRow('Kind', kindVal, innerW));
-    content.push(
-      kvRow(
-        'Status',
-        item.alreadyInstalled
-          ? theme.ok(`${icons.check} Installed`)
-          : item.partialMatch
-            ? theme.warn('◐ Partial pack installed')
-            : theme.subtle(`${icons.avail} Available`),
-        innerW
-      )
-    );
+    const status = item.alreadyInstalled
+      ? theme.ok(`${icons.check} Installed`)
+      : item.partialMatch
+        ? theme.warn('◐ Partial pack installed')
+        : theme.subtle(`${icons.avail} Available`);
+    content.push(kvRow('Status', status, innerW));
     appendDiscoverFeedInspectorRows(content, item, { innerW, kvRow, theme, sanitizeText });
     // #681: every toolchain prerequisite with live status, one per line.
     if (Array.isArray(item.requires) && item.requires.length > 0) {

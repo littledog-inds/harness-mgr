@@ -6,15 +6,7 @@ import { DOCTOR_FILTERS, DOCTOR_SORTS } from './doctor.js';
 import { ECOSYSTEM_SECTIONS, ECOSYSTEM_SORTS } from './ecosystem.js';
 import { redactRegistryUrl } from './settings.js';
 import { redactSensitiveOutput } from './troubleshoot.js';
-import {
-  c,
-  theme,
-  getSpinnerFrame,
-  sanitizeText,
-  setIconMode,
-  getIconMode,
-  setTheme,
-} from '../ansi.js';
+import { c, theme, getSpinnerFrame, sanitizeText, setIconMode, getIconMode, setTheme } from '../ansi.js';
 import { getAppVersion } from '../app-version.js';
 import { DEFAULT_CONFIG, resolveEffectiveUi } from '../config.js';
 import { getSubCategoriesForKind, normalizeSubCategory } from '../discover.js';
