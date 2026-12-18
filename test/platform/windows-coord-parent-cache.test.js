@@ -17,19 +17,19 @@ import {
   warmWindowsCoordParentAsync,
   WINDOWS_COORD_PARENT_CACHE_TTL_MS,
   windowsCoordParent,
-} from '../src/windows-coord-parent.js';
-import { createWindowsCoordVerifier } from '../src/windows-coord-helper.js';
+} from '../../src/windows-coord-parent.js';
+import { createWindowsCoordVerifier } from '../../src/windows-coord-helper.js';
 import {
   createPersistentPowerShellClient,
   encodeCoordProbeLine,
   parseCoordProbeResponse,
-} from '../src/windows-coord-helper-worker.js';
-import { getCacheWipeLockPath, withCacheWipeLock, withCacheWipeLockAsync } from '../src/fs-safe.js';
-import { runTrustedPowerShellAsync, TRUSTED_POWERSHELL_TIMEOUT_MS } from '../src/remote/win-security.js';
-import { DEFAULT_CONFIG } from '../src/config.js';
-import { createSession } from '../src/tui/session.js';
-import { pinSharedAncestorTimes } from './helpers/coord-ancestors.js';
-import { rmTemp } from './helpers/rm-temp.js';
+} from '../../src/windows-coord-helper-worker.js';
+import { getCacheWipeLockPath, withCacheWipeLock, withCacheWipeLockAsync } from '../../src/fs-safe.js';
+import { runTrustedPowerShellAsync, TRUSTED_POWERSHELL_TIMEOUT_MS } from '../../src/remote/win-security.js';
+import { DEFAULT_CONFIG } from '../../src/config.js';
+import { createSession } from '../../src/tui/session.js';
+import { pinSharedAncestorTimes } from '../helpers/coord-ancestors.js';
+import { rmTemp } from '../helpers/rm-temp.js';
 
 const windows = process.platform === 'win32';
 const coordName = `.hm-coord-test-${process.pid}`;
