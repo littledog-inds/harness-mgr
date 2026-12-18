@@ -1,6 +1,7 @@
 import { resolveStatusBadgeKey } from '../status-vocab.js';
 export { resolveStatusBadgeKey };
 import os from 'node:os';
+import { asciiPathEllipsis } from '../text.js';
 import { memoDerived, deriveFilterVariant } from './derived.js';
 import { IS_WIN, normalizeFsPath } from '../platform.js';
 import { getDoctorDisplayItems } from './doctor.js';
@@ -281,7 +282,7 @@ export function compactDisplayPath(rawPath, maxWidth) {
   const cap = Math.max(6, Math.floor(Number(maxWidth) || 24));
   const totalW = visibleLength(display);
   if (totalW <= cap) return display;
-  const ellipsis = getIconMode() === 'ascii' ? '...' : '…';
+  const ellipsis = getIconMode() === 'ascii' ? asciiPathEllipsis() : '…';
   const ellW = visibleLength(ellipsis);
   const keepW = Math.max(2, cap - ellW);
   const tail = sliceVisible(display, Math.max(0, totalW - keepW), totalW);

@@ -18,7 +18,7 @@ import { HOME_PATH_RE, findLocalBrowser, redactHomePaths, renderAnsiToPng, rende
 import { startIsolatedSession } from '../src/remote/soak-session.js';
 import { BUILTIN_THEMES } from '../src/themes.js';
 import { redactSmokeText } from './lib/smoke-remote-core.mjs';
-import { ASCII_CUT, aggregateSurfaceMetrics, evaluateFrameInvariants } from './lib/ux-invariants.mjs';
+import { aggregateSurfaceMetrics, evaluateFrameInvariants, restoreAsciiCuts } from './lib/ux-invariants.mjs';
 import { UX_FIXTURES, UX_SURFACES } from './lib/ux-surfaces.mjs';
 
 export { UX_FIXTURES, UX_SURFACES };
@@ -374,8 +374,8 @@ export async function runGallery({
               const captured = redactFrame(shot.text || '', identityTokens);
               const { degraded } = captured;
               const ascii = variant.icons === 'ascii';
-              const ansi = ascii ? captured.ansi.replaceAll(ASCII_CUT, '.') : captured.ansi;
-              const text = ascii ? captured.text.replaceAll(ASCII_CUT, '.') : captured.text;
+              const ansi = ascii ? restoreAsciiCuts(captured.ansi) : captured.ansi;
+              const text = ascii ? restoreAsciiCuts(captured.text) : captured.text;
               const dims = { cols: shot.cols, rows: shot.rows };
               const render = { ...dims, ...backdropFor(variant.theme) };
               const colorLeak = variant.noColor && Boolean(shot.hasColor || COLOR_SGR_RE.test(shot.text || ''));

@@ -21,7 +21,7 @@ Use [`TUI_BREAKPOINTS`](../src/tui/primitives.js) for column thresholds. Measure
 | 128+ | Add a category rail only if all three panes fit. |
 
 Reserve at least 18 cells for Name, 28 for the Doctor title, 10 for Status and 36 for the Inspector.
-Drop a pane before shrinking a primary field below its minimum. Legacy Discover and Ecosystem layouts still use earlier rail thresholds.
+Drop a pane before shrinking a primary field below its minimum. Discover and Ecosystem use the 128-column threshold for three panes.
 
 ## 3. Semantic Color Tokens
 
@@ -111,6 +111,6 @@ Use a static frame with `reducedMotion`. Keep plain output usable with `TERM=dum
 
 1. Register the surface, fixture, opener and renderer in [`UX_SURFACES`](../scripts/lib/ux-surfaces.mjs).
 2. Test hit regions, keyboard actions and focus restoration after resize.
-3. Run `npm run lint` and `npm run ux:check` for the 60x18 and 110x32 captures in both modes.
+3. Run `npm run lint` and `npm run ux:check` for the 60x18, 110x32 and 140x40 captures in both modes.
 4. Check 140x40 with `npm run ux:gallery -- --out ../hm-gallery --viewports 140x40 --no-png`. Review the [capture instructions](./ux-review.md).
-5. Run `npm run ux:check -- --update-baseline` after improvements. Review the diff in `scripts/lib/ux-budget-baseline.json`. Never raise a ceiling. The check tracks maximum `geometry.truncations` counts per surface and viewport. It stores ASCII counts separately in `asciiTruncations`.
+5. Run `npm run ux:check -- --update-baseline` after improvements. Review the diff in `scripts/lib/ux-budget-baseline.json`. Never raise a ceiling. The check tracks maximum `geometry.truncations` counts per surface and viewport. It tracks ASCII end cuts and shortened paths separately in `asciiTruncations` and `asciiPathTruncations`.

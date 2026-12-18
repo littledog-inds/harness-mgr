@@ -10,6 +10,11 @@ import { redactSmokeText } from './smoke-remote-core.mjs';
 
 // One cell, distinct from literal periods in versions, paths and sentences.
 export const ASCII_CUT = '\u2024';
+export const ASCII_PATH_CUT = '\u02d9';
+
+export function restoreAsciiCuts(text, replacement = '.') {
+  return text.replaceAll(ASCII_CUT, replacement).replaceAll(ASCII_PATH_CUT, replacement);
+}
 
 export const UX_BUDGETS = Object.freeze({
   maxMainFooterItems: 5,
@@ -491,7 +496,7 @@ export function checkFocusScrollRestoration(before, after, opts = {}) {
  * @param {{ cols?: number, rows?: number }} [dims]
  */
 export function checkClippingAndGeometry(plainText, dims = {}) {
-  const geometry = analyzeScreenGeometry(stripPlain(plainText).replaceAll(ASCII_CUT, '…'), dims);
+  const geometry = analyzeScreenGeometry(stripPlain(plainText), dims);
   const violations = [];
   if (geometry.incomplete) {
     violations.push({ ruleId: 'clipping-and-geometry', message: 'Geometry audit incomplete (oversized or truncated frame)' });
@@ -701,6 +706,10 @@ export function checkFooterParity(frames) {
  * }} [ctx]
  */
 export function evaluateFrameInvariants(plainText, ctx = {}) {
+  // Only geometry sees the fixture marker. All copy checks see the actual displayed periods.
+  const geometryText = ctx.ascii ? restoreAsciiCuts(plainText, '…') : plainText;
+  const pathCuts = ctx.ascii ? plainText.split(ASCII_PATH_CUT).length - 1 : 0;
+  if (ctx.ascii) plainText = restoreAsciiCuts(plainText);
   const surface = ctx.surface || {};
   const budgets = { ...UX_BUDGETS, ...ctx.budgets };
   const isModal = Boolean(surface.modalId) || ['modal', 'action-menu', 'submenu', 'picker'].includes(surface.kind);
@@ -770,7 +779,7 @@ export function evaluateFrameInvariants(plainText, ctx = {}) {
     });
   }
 
-  const clip = checkClippingAndGeometry(plainText, ctx.viewport || {});
+  const clip = checkClippingAndGeometry(geometryText, ctx.viewport || {});
   for (const v of clip.violations) {
     violations.push({ ...v, severity: 'high' });
   }
@@ -796,6 +805,7 @@ export function evaluateFrameInvariants(plainText, ctx = {}) {
     duplicateNotices: dupNotices.length,
     truncations: clip.geometry.truncations.length,
     ascii: Boolean(ctx.ascii),
+    asciiPathTruncations: pathCuts,
     clipping: clip.clippingCount,
     redactionLeaks: redact.leakCount,
     violationCount: violations.length,
@@ -822,6 +832,7 @@ function initMetricBucket() {
     duplicateNotices: 0,
     truncations: 0,
     asciiTruncations: 0,
+    asciiPathTruncations: 0,
     clipping: 0,
     redactionLeaks: 0,
     violationCount: 0,
@@ -841,7 +852,9 @@ function accumulateMetricBucket(acc, m) {
   acc.duplicateChrome = Math.max(acc.duplicateChrome, Number(m.duplicateChrome) || 0);
   acc.duplicateNotices = Math.max(acc.duplicateNotices, Number(m.duplicateNotices) || 0);
   const cuts = m.ascii ? 'asciiTruncations' : 'truncations';
-  acc[cuts] = Math.max(acc[cuts], Number(m.truncations) || 0);
+  const pathCuts = m.asciiPathTruncations ?? 0;
+  acc.asciiPathTruncations = Math.max(acc.asciiPathTruncations, pathCuts);
+  acc[cuts] = Math.max(acc[cuts], (m.truncations ?? 0) - pathCuts);
   acc.clipping = Math.max(acc.clipping, Number(m.clipping) || 0);
   acc.redactionLeaks = Math.max(acc.redactionLeaks, Number(m.redactionLeaks) || 0);
   acc.violationCount += Number(m.violationCount) || 0;
@@ -930,6 +943,7 @@ export function aggregateSurfaceMetrics(frameResults) {
 const METRIC_SECTIONS = {
   footerItems: '§7', primaryActionRows: '§8', keypressesToFix: '§1', deadEnds: '§1', unreachableDigits: '§8',
   duplicateChrome: '§6', duplicateNotices: '§9', truncations: '§5 Tables, Columns & Truncation',
+  asciiPathTruncations: '§5 Tables, Columns & Truncation',
   asciiTruncations: '§5 Tables, Columns & Truncation', clipping: '§5', redactionLeaks: '§10', violationCount: '§12',
 };
 const RATCHET_METRICS = Object.keys(METRIC_SECTIONS);
@@ -1031,7 +1045,7 @@ export function formatUxDeltaMarkdown(prevMetrics, nextMetrics) {
   const allIds = [...new Set([...Object.keys(prevSurfaces), ...Object.keys(nextSurfaces)])].sort();
   const prevLabel = prevMetrics?.version || 'previous';
   const nextLabel = nextMetrics?.version || 'current';
-  const tracked = ['footerItems', 'primaryActionRows', 'keypressesToFix', 'deadEnds', 'unreachableDigits', 'duplicateChrome', 'truncations', 'asciiTruncations', 'clipping', 'redactionLeaks'];
+  const tracked = ['footerItems', 'primaryActionRows', 'keypressesToFix', 'deadEnds', 'unreachableDigits', 'duplicateChrome', 'truncations', 'asciiTruncations', 'asciiPathTruncations', 'clipping', 'redactionLeaks'];
 
   const rows = [];
   let improvedCount = 0;

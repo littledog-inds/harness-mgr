@@ -71,6 +71,9 @@ export function selectionContext(state, tabId, row, width) {
   let detail = clean(describe(state, tabId, row));
   if (visibleLength(detail) + Math.min(5, visibleLength(name)) + 2 > width) {
     if (tabId === 'installed' && row.itemKind && !row.kind) detail = statusEntry(resolveStatusBadgeKey(row)).compact;
+    if (tabId === 'ecosystem' && row.kind === 'skill' && detail === statusEntry('installed').explanation) {
+      detail = statusEntry('installed').compact;
+    }
     if (tabId === 'discover' && !row.archived) detail = statusEntry(discoverStatusKey(row)).compact;
     if (tabId === 'doctor') {
       detail = row.kind === 'path-pending-restart' ? 'restart' :

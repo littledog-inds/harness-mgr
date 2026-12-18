@@ -995,7 +995,7 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
     content.push(
       kvRow(
         'Version',
-        formatInspectorVersion(item.harness.installedVersion, formatLatestDisplay(hostMatch)),
+        formatInspectorVersion(item.harness.installedVersion, hostMatch?.latestVersion),
         innerW
       )
     );

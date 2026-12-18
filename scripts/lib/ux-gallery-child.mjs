@@ -5,7 +5,7 @@
 
 import { isColorEnabled } from '../../src/ansi.js';
 import { setTruncateStyle } from '../../src/text.js';
-import { ASCII_CUT } from './ux-invariants.mjs';
+import { ASCII_CUT, ASCII_PATH_CUT } from './ux-invariants.mjs';
 import { parseArgs } from 'node:util';
 import { runHeadlessRemoteTui } from '../../src/remote/headless.js';
 import { watchSoakParent } from '../../src/remote/soak-session.js';
@@ -18,7 +18,7 @@ const { values } = parseArgs({
 });
 const icons = values.ascii ? 'ascii' : values.nerd ? 'nerd' : 'unicode';
 // Tag visible cuts in the isolated fixture only. The gallery restores '.' before saving any frame.
-if (icons === 'ascii') setTruncateStyle({ isAsciiIcons: () => true, isColorEnabled, asciiEllipsis: ASCII_CUT });
+if (icons === 'ascii') setTruncateStyle({ isAsciiIcons: () => true, isColorEnabled, asciiEllipsis: ASCII_CUT, asciiPathMarker: ASCII_PATH_CUT });
 const themeId = String(values.theme || 'copper-slate');
 const fixture = process.env.HM_UX_FIXTURE || 'default';
 const seedModal = process.env.HM_UX_SEED_MODAL || null;

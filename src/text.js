@@ -18,12 +18,17 @@ export function setAsciiTextMode(enabled) {
 
 // `ansi.js` supplies the icon and color preferences that decide how a truncated string ends.
 // Without it there is no color preference, so a reset follows only text that carries a style.
-/** @type {{ isAsciiIcons: () => boolean, asciiEllipsis?: string, isColorEnabled: (() => boolean) | null }} */
+/** @type {{ isAsciiIcons: () => boolean, asciiEllipsis?: string, asciiPathMarker?: string, isColorEnabled: (() => boolean) | null }} */
 let truncateStyle = { isAsciiIcons: () => false, isColorEnabled: null };
 
-/** @param {{ isAsciiIcons: () => boolean, asciiEllipsis?: string, isColorEnabled: () => boolean }} style */
+/** @param {{ isAsciiIcons: () => boolean, asciiEllipsis?: string, asciiPathMarker?: string, isColorEnabled: () => boolean }} style */
 export function setTruncateStyle(style) {
   truncateStyle = style;
+}
+
+/** A three-cell path elision is one truncation, even in an instrumented ASCII frame. */
+export function asciiPathEllipsis() {
+  return '..' + (truncateStyle.asciiPathMarker ?? '.');
 }
 
 /**

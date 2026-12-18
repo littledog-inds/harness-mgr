@@ -2,7 +2,7 @@
  * Width-aware Inspector hint helpers (#508).
  */
 import { c, getIconMode, icons, sanitizeText, theme } from '../ansi.js';
-import { isAsciiMode, truncateVisible, visibleLength } from '../text.js';
+import { asciiPathEllipsis, isAsciiMode, truncateVisible, visibleLength } from '../text.js';
 
 /**
  * Fit an action footer into `width` without clipping the primary CTA (the last hint).
@@ -62,7 +62,7 @@ export function truncatePathMiddle(value, width) {
   const parts = value.split(sep);
   const base = parts.pop() || '';
   if (!parts.length || !base) return truncateVisible(value, width);
-  const dots = isAsciiMode() || getIconMode() === 'ascii' ? '...' : '…';
+  const dots = isAsciiMode() || getIconMode() === 'ascii' ? asciiPathEllipsis() : '…';
   let head = parts.shift();
   // UNC paths split into two leading empty segments; keep the `\\server` marker.
   if (!head && parts[0] === '') {
