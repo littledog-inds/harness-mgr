@@ -3,6 +3,9 @@
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import {
+  CAPABILITIES_KEY, LEGACY_VERSIONS, MODERN_VERSION, SERVER_INFO_KEY, VERSION_KEY, isPlainObject,
+} from '../mcp-server-protocol.js';
 import { IS_WIN } from '../platform.js';
 import { getWinPathExts, statSafe } from '../fs-safe.js';
 import { terminateChildProcess } from '../subprocess.js';
@@ -25,8 +28,7 @@ import {
   DEFAULT_MCP_CONTEXT_WARN_TOKENS,
   MAX_STDIO_RESPONSE_BYTES,
   MAX_TOOLS_LIST_PAGES,
-  MCP_PROTOCOL_VERSION,
-  SAFE_PROTOCOL_VERSION_RE,
+  STDIO_DISCOVERY_GRACE_MS,
   loadNetModule,
 } from './constants.js';
 import {
@@ -314,52 +316,94 @@ function buildStdioToolsSuccessPatch(allTools, effectiveServer, warnTokens, erro
   };
 }
 
+const discoveryId = 'discover';
+const modernParams = { _meta: { [VERSION_KEY]: MODERN_VERSION, [CAPABILITIES_KEY]: {} } };
+
+/**
+ * @typedef {{
+ *   homeDir: string | null | undefined,
+ *   writeJsonRpc: (payload: Record<string, any>) => boolean,
+ *   finish: (patch: Record<string, any>) => void,
+ *   finalizeToolsSuccess: (toolsTruncated?: boolean, note?: string | null) => void,
+ *   initialize: () => void,
+ * }} ProbeIO
+ */
+
+/**
+ * @param {Record<string, any>} state
+ * @param {ProbeIO} io
+ * @param {any} info
+ * @param {string} version
+ * @param {boolean} [hasTools]
+ */
+function startToolList(state, io, info, version, hasTools = true) {
+  state.protocolVersion = version;
+  if (isPlainObject(info)) {
+    state.serverInfo = {
+      name: typeof info.name === 'string' ? sanitizeIdentifier(info.name, io.homeDir, 80) : null,
+      version: typeof info.version === 'string' ? sanitizeIdentifier(info.version, io.homeDir, 40) : null,
+    };
+  }
+  state.phase = 'tools';
+  if (!hasTools) {
+    io.finalizeToolsSuccess(false, 'Server does not advertise tools');
+    return;
+  }
+  if (version !== MODERN_VERSION && !io.writeJsonRpc({ jsonrpc: '2.0', method: 'notifications/initialized' })) {
+    io.finish({ status: 'error', severity: 'error', error: 'Failed to send notifications/initialized (stdin closed)' });
+    return;
+  }
+  const params = version === MODERN_VERSION ? modernParams : {};
+  if (!io.writeJsonRpc({ jsonrpc: '2.0', id: state.expectedToolsReqId, method: 'tools/list', params })) {
+    io.finish({ status: 'error', severity: 'error', error: 'Failed to send tools/list request (stdin closed)' });
+  }
+}
+
 /**
  * Process a single JSON-RPC response message during a stdio MCP handshake.
  *
  * @param {any} msg
  * @param {Record<string, any>} state
- * @param {{
- *   homeDir: string | null | undefined,
- *   writeJsonRpc: (payload: Record<string, any>) => boolean,
- *   finish: (patch: Record<string, any>) => void,
- *   finalizeToolsSuccess: (toolsTruncated?: boolean, note?: string | null) => void,
- * }} io
+ * @param {ProbeIO} io
  */
 function handleStdioRpcMessage(msg, state, io) {
-  if (state.settled) return;
-  if (msg.id === undefined || msg.id === null) return;
+  if (state.settled || msg.id == null || msg.method !== undefined || msg.jsonrpc !== '2.0') return;
 
-  if (state.phase === 'init' && msg.id === 1) {
+  // If startup took longer than the grace period, accept discovery until initialize succeeds.
+  if (msg.id === discoveryId && state.phase !== 'tools' && !state.discoveryAnswered) {
+    state.discoveryAnswered = true;
+    const res = msg.result;
+    if (msg.error || !Array.isArray(res?.supportedVersions) || !res.supportedVersions.includes(MODERN_VERSION)) {
+      if (state.phase === 'discover') io.initialize();
+      else if (state.initError) io.finish(state.initError);
+      return;
+    }
+    if (res.resultType !== 'complete' || !isPlainObject(res.capabilities) ||
+        !Number.isFinite(res.ttlMs) || res.ttlMs < 0 || !['private', 'public'].includes(res.cacheScope)) {
+      io.finish({ status: 'error', severity: 'error', error: 'Invalid server/discover response' });
+      return;
+    }
+    startToolList(state, io, res._meta?.[SERVER_INFO_KEY], MODERN_VERSION, isPlainObject(res.capabilities.tools));
+    return;
+  }
+
+  if (state.phase === 'init' && msg.id === state.initId) {
     if (msg.error) {
-      const code = typeof msg.error?.code === 'number' ? msg.error.code : 'unknown';
-      io.finish({ status: 'error', severity: 'error', error: `initialize failed (JSON-RPC error ${code})` });
+      const code = typeof msg.error.code === 'number' ? msg.error.code : 'unknown';
+      if ((code === -32602 || code === -32022) && state.initId < LEGACY_VERSIONS.length) {
+        io.initialize();
+        return;
+      }
+      // A slow v2 server can reject our speculative initialize before it answers discovery.
+      state.initError = { status: 'error', severity: 'error', error: `initialize failed (JSON-RPC error ${code})` };
+      if (state.discoveryAnswered) io.finish(state.initError);
       return;
     }
-    if (!msg.result || typeof msg.result !== 'object' || Array.isArray(msg.result)) {
-      io.finish({ status: 'error', severity: 'error', error: 'Invalid initialize response (missing result object)' });
+    if (!LEGACY_VERSIONS.includes(msg.result?.protocolVersion)) {
+      io.finish({ status: 'error', severity: 'error', error: 'Invalid initialize response (unsupported protocol version)' });
       return;
     }
-    if (msg.result.serverInfo && typeof msg.result.serverInfo === 'object') {
-      state.serverInfo = {
-        name: typeof msg.result.serverInfo.name === 'string'
-          ? sanitizeIdentifier(msg.result.serverInfo.name, io.homeDir, 80)
-          : null,
-        version: typeof msg.result.serverInfo.version === 'string'
-          ? sanitizeIdentifier(msg.result.serverInfo.version, io.homeDir, 40)
-          : null,
-      };
-    }
-    if (typeof msg.result.protocolVersion === 'string' && SAFE_PROTOCOL_VERSION_RE.test(msg.result.protocolVersion.trim())) {
-      state.protocolVersion = msg.result.protocolVersion.trim();
-    }
-
-    state.phase = 'tools';
-    io.writeJsonRpc({ jsonrpc: '2.0', method: 'notifications/initialized' });
-    const sent = io.writeJsonRpc({ jsonrpc: '2.0', id: state.expectedToolsReqId, method: 'tools/list', params: {} });
-    if (!sent) {
-      io.finish({ status: 'error', severity: 'error', error: 'Failed to send tools/list request (stdin closed)' });
-    }
+    startToolList(state, io, msg.result.serverInfo, msg.result.protocolVersion);
     return;
   }
 
@@ -378,6 +422,10 @@ function handleStdioRpcMessage(msg, state, io) {
       return;
     }
 
+    if (state.protocolVersion === MODERN_VERSION && msg.result.resultType !== 'complete') {
+      io.finish({ status: 'error', severity: 'error', error: 'Invalid tools/list resultType' });
+      return;
+    }
     state.pagesFetched++;
     for (const t of msg.result.tools) {
       const bytes = Buffer.byteLength(JSON.stringify(t ?? null), 'utf8');
@@ -404,7 +452,7 @@ function handleStdioRpcMessage(msg, state, io) {
         jsonrpc: '2.0',
         id: state.expectedToolsReqId,
         method: 'tools/list',
-        params: { cursor: nextCursor },
+        params: { ...(state.protocolVersion === MODERN_VERSION ? modernParams : {}), cursor: nextCursor },
       });
       if (!sentNext) {
         io.finalizeToolsSuccess(true);
@@ -443,7 +491,10 @@ function runStdioHandshake(ctx) {
     const state = {
       settled: false,
       terminated: false,
-      phase: 'init',
+      phase: 'discover',
+      discoveryAnswered: false,
+      initId: 0,
+      initError: null,
       expectedToolsReqId: 2,
       pagesFetched: 0,
       totalSerializedToolBytes: 0,
@@ -456,6 +507,8 @@ function runStdioHandshake(ctx) {
     };
     let child = null;
     let timer = null;
+    /** @type {ReturnType<typeof setTimeout> | undefined} */
+    let discoveryTimer;
 
     const killChildOnce = () => {
       if (state.terminated || !child) return;
@@ -474,6 +527,7 @@ function runStdioHandshake(ctx) {
     };
 
     const cleanup = () => {
+      clearTimeout(discoveryTimer);
       if (timer !== null) {
         clearTimeout(timer);
         timer = null;
@@ -527,7 +581,7 @@ function runStdioHandshake(ctx) {
     }
 
     timer = setTimeout(() => {
-      finish({ status: 'timeout', severity: 'warn', error: `MCP handshake timed out after ${ctx.timeoutMs}ms` });
+      finish(state.initError ?? { status: 'timeout', severity: 'warn', error: `MCP handshake timed out after ${ctx.timeoutMs}ms` });
     }, ctx.timeoutMs);
 
     const writeJsonRpc = (payload) => {
@@ -540,8 +594,23 @@ function runStdioHandshake(ctx) {
       }
     };
 
+    const initialize = () => {
+      state.phase = 'init';
+      state.initId++;
+      state.expectedToolsReqId = state.initId + 1;
+      if (!writeJsonRpc({
+        jsonrpc: '2.0', id: state.initId, method: 'initialize',
+        params: {
+          protocolVersion: LEGACY_VERSIONS[state.initId - 1], capabilities: {},
+          clientInfo: { name: 'harness-mgr', version: ctx.appVersion },
+        },
+      })) {
+        finish({ status: 'error', severity: 'error', error: 'Failed to write initialize request to stdin' });
+      }
+    };
+
     const parser = createJsonRpcStreamParser(
-      (msg) => handleStdioRpcMessage(msg, state, { homeDir: ctx.homeDir, writeJsonRpc, finish, finalizeToolsSuccess }),
+      (msg) => handleStdioRpcMessage(msg, state, { homeDir: ctx.homeDir, writeJsonRpc, finish, finalizeToolsSuccess, initialize }),
       (reason, fatal = false) => {
         if (!state.malformedError) state.malformedError = reason;
         if (fatal) finish({ status: 'error', severity: 'error', error: reason });
@@ -599,18 +668,12 @@ function runStdioHandshake(ctx) {
         return;
       }
 
-      const initSent = writeJsonRpc({
-        jsonrpc: '2.0',
-        id: 1,
-        method: 'initialize',
-        params: {
-          protocolVersion: MCP_PROTOCOL_VERSION,
-          capabilities: {},
-          clientInfo: { name: 'harness-mgr', version: ctx.appVersion },
-        },
-      });
-      if (!initSent) {
-        finish({ status: 'error', severity: 'error', error: 'Failed to write initialize request to stdin' });
+      // Some legacy servers silently ignore unknown requests. Keep the original deadline and child.
+      discoveryTimer = setTimeout(() => {
+        if (!state.settled && state.phase === 'discover') initialize();
+      }, Math.min(STDIO_DISCOVERY_GRACE_MS, Math.floor(ctx.timeoutMs / 4)));
+      if (!writeJsonRpc({ jsonrpc: '2.0', id: discoveryId, method: 'server/discover', params: modernParams })) {
+        finish({ status: 'error', severity: 'error', error: 'Failed to write server/discover request to stdin' });
       }
     } catch (err) {
       const code = typeof err?.code === 'string' && err.code ? ` (${err.code})` : '';
@@ -620,7 +683,7 @@ function runStdioHandshake(ctx) {
 }
 
 /**
- * Perform a live stdio JSON-RPC `initialize` -> `notifications/initialized` -> `tools/list`
+ * Discover v2 over stdio or fall back to legacy initialization, then probe `tools/list`
  * (including cursor pagination) handshake against a single MCP server and guarantee child teardown.
  *
  * @param {Record<string, any>} server

@@ -219,6 +219,7 @@ test('#405: write tools are advertised only when allowWrite is exactly true', as
     assert.match(def.description, /--allow-write/);
   }
   assert.equal(MCP_WRITE_TOOL_DEFINITIONS.find((d) => d.name === 'hm_doctor_fix').annotations.destructiveHint, true);
+  assert.equal(MCP_WRITE_TOOL_DEFINITIONS.find((d) => d.name === 'hm_backup_create').annotations.destructiveHint, true);
 
   for (const loose of [undefined, false, 'true', 1, {}, 'yes']) {
     const server = createMcpServer({ allowWrite: loose });

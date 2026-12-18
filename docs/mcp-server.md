@@ -6,7 +6,7 @@
 
 **Audience:** Anyone connecting an MCP client (Claude Code, Codex, Cursor, and others) to `hm`.
 
-It speaks JSON-RPC 2.0 over stdio ([protocol details](#protocol-errors-and-limits)), has no runtime dependencies, and opens no network port. Every tool is read-only unless you start the server with `--allow-write`.
+It speaks JSON-RPC 2.0 over stdio ([protocol details](#protocol-errors-and-limits)), has no runtime dependencies, and opens no network port. Outside a troubleshooting session, every tool is read-only unless you start the server with `--allow-write`.
 
 > [!TIP]
 > To add a catalog MCP server (for example `mcp-context7`) to these clients, run `hm install <mcp-id>`. It writes the same user-level config files this page describes and never stores secret values; see [Installing MCP servers into harnesses](./cli-reference.md#installing-mcp-servers-into-harnesses).
@@ -432,7 +432,7 @@ Registered and listed only when the server runs with `--allow-write`. Without th
 
 #### `hm_backup_create`
 
-Creates a backup snapshot, like `hm backup create`. The snapshot has the trigger `auto:mcp-backup`, so normal retention prunes it like other automatic snapshots. A `manual` snapshot from `hm backup create` is kept until you prune it.
+Creates a backup snapshot, like `hm backup create`. The tool sets `destructiveHint: true` because retention can remove older snapshots. The snapshot has the trigger `auto:mcp-backup`, so normal retention prunes it like other automatic snapshots. A `manual` snapshot from `hm backup create` is kept until you prune it.
 
 | Parameter | Type | Default | Allowed values and notes |
 | --- | --- | --- | --- |
@@ -493,19 +493,104 @@ Each `skill-override` record adds `skillName`, `canonical` and `targets` (scope 
 
 Write tools run one at a time. Restore a snapshot with `hm backup restore <id>`; the server has no restore tool.
 
+### Troubleshooting session tools
+
+A verified, active troubleshooting session adds four tools. The server can find the session from the launch directory, the session environment or `--session <dir>`.
+An invalid explicit session stops startup. Session tools check the session again at call time.
+
+The session outbox holds local events for the hm TUI. These events need no `--allow-write` flag.
+They do not enable backups or fixes. Neither report tool submits to GitHub.
+
+#### `hm_session_context`
+
+Read the redacted context, trigger, scope, session ID, expiry and write mode. This tool takes no arguments.
+
+#### `hm_doctor_recheck`
+
+Check whether a Doctor finding remains. The tool reports an unverified result if the necessary detector did not run.
+By default, each check can queue a TUI refresh, so the tool is neither read-only nor idempotent.
+
+| Parameter | Type | Default or purpose |
+| --- | --- | --- |
+| `kind` | string | Primary Doctor rule or kind |
+| `harness` | string | Primary harness, if any |
+| `cwd` | string | Local workspace. Omit for host scope or the verified origin workspace |
+| `notifyTui` | boolean | `true`. Set to `false` to skip the refresh event |
+
+#### `hm_session_draft_bug`
+
+Queue a redacted bug draft for review in the TUI preview.
+
+| Parameter | Type | Default or purpose |
+| --- | --- | --- |
+| `title` | string | Required, 3–160 characters |
+| `summary` | string | Required, 3–4000 characters |
+| `reproSteps` | string array | Up to 20 steps of 400 characters each |
+| `rootCause` | string | Suspected cause |
+| `expectedBehavior` | string | Expected result |
+| `actualBehavior` | string | Observed result |
+| `ruleId` | string | Primary rule, if any |
+| `harness` | string | Primary harness, if any |
+
+#### `hm_session_report_fix`
+
+Queue a fix report and an optional rule suggestion for review. The check can report resolved, still detected or unverified.
+
+| Parameter | Type | Default or purpose |
+| --- | --- | --- |
+| `summary` | string | Required, 3–2000 characters |
+| `rootCause` | string | Cause of the finding |
+| `stepsTaken` | string array | Up to 20 steps of 400 characters each |
+| `ruleImprovement` | string | Suggested change to the Doctor rule |
+| `ruleId` | string | Primary rule, if any |
+| `harness` | string | Primary harness, if any |
+| `recheck` | boolean | `true`. Set to `false` to skip the check |
+| `cwd` | string | Local workspace for the check |
+
 ## Protocol, errors, and limits
 
-The server supports MCP protocol versions `2025-03-26` and `2024-11-05`. `initialize` echoes the version the client asks for if it is one of these, and otherwise answers `2025-03-26`. Methods: `initialize`, `ping`, `tools/list`, `tools/call`, and the `notifications/initialized` and `notifications/cancelled` notifications.
+All versions support `tools/list` and `tools/call` over local stdio.
+
+| Protocol | Start | Batch | `outputSchema` | Invalid tool arguments |
+| --- | --- | --- | --- | --- |
+| `2024-11-05` | `initialize` | Yes | No | `-32602` |
+| `2025-03-26` | `initialize` | Yes | No | `-32602` |
+| `2025-06-18` | `initialize` | No | Yes | `-32602` |
+| `2025-11-25` | `initialize` | No | Yes | `isError: true` |
+| `2026-07-28` (v2) | Per request | No | Yes | `isError: true` |
+
+Legacy clients send `initialize`, then `notifications/initialized`. The server echoes a supported legacy version and otherwise offers `2025-11-25`, even if the client asks for v2.
+Only legacy clients can use `ping`.
+
+V2 clients can call tools directly. Include the protocol version and client capabilities in `params._meta` on each request.
+For example, send this line to list supported versions and capabilities.
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}
+```
+
+V2 results include `resultType: "complete"` and server identity in `_meta["io.modelcontextprotocol/serverInfo"]`.
+Discovery and tool lists use `cacheScope: "private"` and `ttlMs: 60000`. Active troubleshooting sessions set `ttlMs: 0`.
+Use a unique string or number for each outstanding request. Send `notifications/cancelled` with `params.requestId` to cancel it.
+The server sends no response for a cancelled v2 tool call.
+
+Where the matrix shows schema support, `tools/list` describes the redacted `structuredContent` for five tools.
+These are `hm_status`, `hm_doctor`, `hm_mcp_list`, `hm_skills` and `hm_backups_list`.
+
+For stdio servers, `hm doctor --live` tries `server/discover` first. If a legacy server rejects or ignores discovery, the probe uses `initialize`.
+The probe checks each page of `tools/list` within the original timeout.
 
 | Code | Meaning |
 | --- | --- |
 | `-32700` | Parse error: the message is not valid JSON |
-| `-32600` | Invalid request, including an empty batch or a batch over 100 entries |
+| `-32600` | Invalid request, null or duplicate outstanding ID, or unsupported, empty or oversized batch |
 | `-32601` | Unknown method |
-| `-32602` | Invalid params: unknown tool, unknown argument, missing `id` for `hm_backup_diff`, or a wrong type, range, or enum value |
+| `-32602` | Invalid request parameters or unknown tool. For argument errors, see the protocol matrix |
 | `-32603` | Internal server error |
 | `-32000` | Server busy: 4 tool calls already run. Retry after one completes |
 | `-32010` | Read-only refusal: a write tool was called without `--allow-write` |
+| `-32021` | Missing required client capabilities |
+| `-32022` | Unsupported per-request protocol version. Error data lists `requested` and `supported` |
 | `-32800` | A batch entry was cancelled before it started |
 
 A tool that starts and then fails (for example, a `cwd` that does not exist) returns a normal result with `isError: true` and the message in `content[0].text`.
@@ -526,7 +611,7 @@ A tool that starts and then fails (for example, a `cwd` that does not exist) ret
 - **Secrets are redacted.** Every result and error passes through the same redaction as `hm --json`: API keys, tokens, and credential fields become `[REDACTED]`, `env` and `headers` maps keep only their key names, remote MCP and hook URLs keep only their origin, and your home directory becomes `~`. Auth files are never backed up, so they never appear in a diff.
 - **Local paths only.** A `cwd` argument must be an existing local directory. Remote, UNC, and `\\wsl.localhost` paths are refused.
 - **Bounded.** Incoming frame size, concurrency, batch size, and some results (records or diff lines) are [capped](#protocol-errors-and-limits).
-- **Strict input.** Each tool validates its arguments against a closed JSON Schema; an unknown argument is rejected with `-32602`.
+- **Strict input.** Each tool validates its arguments against a closed JSON Schema; the protocol matrix shows how each version reports invalid arguments.
 
 A client that can call a write tool can change files in your home directory. Leave `--allow-write` off unless you want an agent to create backups, apply Tier 1 fixes, and relink drifted skill copies.
 

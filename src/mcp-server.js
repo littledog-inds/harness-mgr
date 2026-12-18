@@ -15,9 +15,10 @@ import { MCP_SESSION_TOOL_DEFINITIONS, createSessionToolHandlers, resolveMcpSess
 import { TROUBLESHOOT_CONTEXT_MAX_BYTES } from './troubleshoot-context.js';
 import { runProjectDoctorAudit } from './project-audit.js';
 import { redactSensitiveOutput } from './redaction.js';
+import { createProtocol, isPlainObject, JSON_RPC_ERRORS, LEGACY_VERSIONS } from './mcp-server-protocol.js';
 
-export const MCP_PROTOCOL_VERSION = '2024-11-05';
-const SUPPORTED_PROTOCOL_VERSIONS = Object.freeze(['2025-03-26', '2024-11-05']);
+export { JSON_RPC_ERRORS };
+export const MCP_PROTOCOL_VERSION = LEGACY_VERSIONS[0];
 export const DEFAULT_MAX_MESSAGE_BYTES = 1024 * 1024; // 1 MiB safety cap
 export const MAX_HEADER_BYTES = 4096;
 export const DEFAULT_MAX_CONCURRENT_TOOL_CALLS = 4;
@@ -29,18 +30,6 @@ const EOF_DRAIN_GRACE_FACTOR = 5;
 // While backpressure pauses stdin (EOF is then invisible), a write with no progress gets this many.
 const STALLED_WRITE_GRACE_FACTOR = 10;
 const MAX_REDACT_DEPTH = 32;
-
-export const JSON_RPC_ERRORS = Object.freeze({
-  PARSE_ERROR: -32700,
-  INVALID_REQUEST: -32600,
-  METHOD_NOT_FOUND: -32601,
-  INVALID_PARAMS: -32602,
-  INTERNAL_ERROR: -32603,
-  SERVER_BUSY: -32000,
-  // A write tool was called on a server started without `--allow-write`.
-  WRITE_DISABLED: -32010,
-  REQUEST_CANCELLED: -32800,
-});
 
 const CONTENT_LENGTH_LINE_RE = /^content-length\s*:\s*(\d+)\s*$/i;
 const HEADER_PREFIX_RE = /^(?:content-length|content-type)\s*:/i;
@@ -150,18 +139,6 @@ function loadSiblingModuleDefault(key) {
     moduleCache.set(key, cached);
   }
   return cached;
-}
-
-/**
- * Check whether a value is a non-null plain object (not an array).
- *
- * @param {unknown} val
- * @returns {val is Record<string, any>}
- */
-function isPlainObject(val) {
-  if (!val || typeof val !== 'object' || Array.isArray(val)) return false;
-  const proto = Object.getPrototypeOf(val);
-  return proto === Object.prototype || proto === null;
 }
 
 /**
@@ -2029,8 +2006,8 @@ function buildMcpToolsMap(options, homeDir) {
 }
 
 /**
- * Create a JSON-RPC 2.0 / MCP protocol handler instance. Every tool is read-only unless
- * `allowWrite` is exactly `true`: only then are the write tools registered and advertised.
+ * Create a JSON-RPC 2.0 / MCP handler. Backup and fix tools need explicit write access.
+ * A verified troubleshooting session also exposes local outbox tools.
  *
  * @param {{ appVersion?: string, allowWrite?: boolean, homeDir?: string, sessionDir?: string | null, cwd?: string | null, env?: Record<string, string | undefined>, session?: any, now?: number | (() => number), handlerDeps?: Record<string, any>, toolHandlers?: Partial<Record<string, (args: Record<string, any>, ctx: { signal?: AbortSignal | null }) => Promise<any>>>, debugLog?: (event: string, data?: Record<string, any>) => void, maxConcurrentToolCalls?: number, onRequestStart?: (id: string | number) => void }} [options]
  */
@@ -2057,31 +2034,10 @@ export function createMcpServer(options = {}) {
   /** @type {Map<string | number, Set<{ cancelled: boolean }>>} */
   const pendingBatchById = new Map();
 
-  /**
-   * @param {string | number | null} id
-   * @param {number} code
-   * @param {string} message
-   * @returns {Record<string, any>}
-   */
-  const makeError = (id, code, message) => ({
-    jsonrpc: '2.0',
-    id,
-    error: {
-      code,
-      message: redactSensitiveOutput(String(message || 'Request failed'), { homeDir }),
-    },
-  });
-
-  /**
-   * @param {string | number | null} id
-   * @param {Record<string, any>} result
-   * @returns {Record<string, any>}
-   */
-  const makeResult = (id, result) => ({
-    jsonrpc: '2.0',
-    id,
-    result,
-  });
+  const protocol = createProtocol({ appVersion, homeDir, allowWrite, session: toolsByName.has('hm_session_context') });
+  const { makeError } = protocol;
+  /** @type {Set<string | number>} */
+  const outstanding = new Set();
 
   /**
    * Handle a parsed JSON-RPC 2.0 message or a JSON-RPC batch array (MCP `2025-03-26`).
@@ -2103,6 +2059,25 @@ export function createMcpServer(options = {}) {
         JSON_RPC_ERRORS.INVALID_REQUEST,
         `Invalid Request: batch exceeds ${MAX_BATCH_ENTRIES} entries`
       );
+    }
+    if (!protocol.acceptsBatch(message)) {
+      return makeError(null, JSON_RPC_ERRORS.INVALID_REQUEST, 'Batching is not supported by this protocol version');
+    }
+    // Reject conflicts before any side effect. An in-batch cancellation frees a prior
+    // entry for reuse, but cannot free an id owned by another outstanding message.
+    const admitted = new Map();
+    for (const entry of message) {
+      if (!isPlainObject(entry)) continue;
+      const id = entry.id;
+      if (typeof id === 'string' || typeof id === 'number') {
+        if (outstanding.has(id) || pendingBatchById.has(id) || admitted.has(id)) {
+          return makeError(null, JSON_RPC_ERRORS.INVALID_REQUEST, 'Duplicate outstanding request id');
+        }
+        admitted.set(id, entry.method);
+      } else if (!Object.hasOwn(entry, 'id') && entry.jsonrpc === '2.0' && entry.method === 'notifications/cancelled') {
+        const target = entry.params?.requestId;
+        if (admitted.get(target) !== 'initialize') admitted.delete(target);
+      }
     }
     // Register every request id at admission so a cancellation that arrives while an earlier
     // entry runs still finds the entries that wait behind it.
@@ -2188,7 +2163,6 @@ export function createMcpServer(options = {}) {
     const rawId = hasId ? message.id : undefined;
     const validId =
       !hasId ||
-      rawId === null ||
       typeof rawId === 'string' ||
       (typeof rawId === 'number' && Number.isFinite(rawId));
 
@@ -2196,7 +2170,7 @@ export function createMcpServer(options = {}) {
       return makeError(
         null,
         JSON_RPC_ERRORS.INVALID_REQUEST,
-        'Invalid Request: "id" must be a string, finite number, or null'
+        'Invalid Request: "id" must be a string or finite number'
       );
     }
     const id = hasId ? rawId : null;
@@ -2230,56 +2204,43 @@ export function createMcpServer(options = {}) {
       return null;
     }
 
-    if (method === 'initialize') {
-      if (params !== undefined && !isPlainObject(params)) {
-        return makeError(id, JSON_RPC_ERRORS.INVALID_PARAMS, 'Invalid params: initialize params must be an object');
-      }
-      const requestedVersion = typeof params?.protocolVersion === 'string' ? params.protocolVersion.trim() : '';
-      // Echo a supported version; otherwise offer the NEWEST one this server supports.
-      const protocolVersion = SUPPORTED_PROTOCOL_VERSIONS.includes(requestedVersion)
-        ? requestedVersion
-        : SUPPORTED_PROTOCOL_VERSIONS[0];
-      debugLog('mcp:initialize', { requestedVersion: requestedVersion || null, protocolVersion });
-      return makeResult(id, {
-        protocolVersion,
-        capabilities: {
-          tools: { listChanged: false },
-        },
-        serverInfo: {
-          name: 'harness-mgr',
-          version: appVersion,
-        },
-        instructions: allowWrite
-          ? 'Secret-redacted local diagnostic MCP server for harness-mgr (hm). Write mode is on: hm_backup_create and hm_doctor_fix (Tier 1 safe-auto fixes, or skill drift with kind "skill-override"; each fix backs up the files it changes first) change local files; every other tool is read-only.'
-          : 'Strictly read-only, secret-redacted local diagnostic MCP server for harness-mgr (hm).',
-      });
+    if (outstanding.has(id) || pendingBatchById.has(id)) {
+      return makeError(null, JSON_RPC_ERRORS.INVALID_REQUEST, 'Duplicate outstanding request id');
+    }
+    outstanding.add(id);
+    try {
+      return await handleRequest(message, callOpts.signal);
+    } finally {
+      outstanding.delete(id);
+    }
+  }
+
+  /**
+   * @param {Record<string, any>} message
+   * @param {AbortSignal | null | undefined} signal
+   * @returns {Promise<Record<string, any> | null>}
+   */
+  async function handleRequest(message, signal) {
+    const { method, params, id } = message;
+    const request = protocol.request(message);
+    const response = request.handshake();
+    if (response) {
+      if (method === 'initialize' && response.result) debugLog('mcp:initialize', { protocolVersion: response.result.protocolVersion });
+      return response;
     }
 
-    if (method === 'notifications/initialized' || method === 'initialized') {
+    if (!request.modern && (method === 'notifications/initialized' || method === 'initialized')) {
       initialized = true;
-      return makeResult(id, {});
+      return request.result({});
     }
 
-    if (method === 'ping') {
-      return makeResult(id, {});
-    }
+    if (!request.modern && method === 'ping') return request.result({});
 
     if (method === 'tools/list') {
-      if (params !== undefined && params !== null && !isPlainObject(params)) {
-        return makeError(id, JSON_RPC_ERRORS.INVALID_PARAMS, 'Invalid params: tools/list params must be an object');
-      }
       if (isPlainObject(params) && params.cursor !== undefined && typeof params.cursor !== 'string') {
         return makeError(id, JSON_RPC_ERRORS.INVALID_PARAMS, 'Invalid params: cursor must be a string');
       }
-      return makeResult(id, {
-        tools: activeToolDefinitions.map((t) => ({
-          name: t.name,
-          title: t.title,
-          description: t.description,
-          inputSchema: t.inputSchema,
-          annotations: t.annotations,
-        })),
-      });
+      return request.list(activeToolDefinitions);
     }
 
     if (method === 'tools/call') {
@@ -2306,7 +2267,7 @@ export function createMcpServer(options = {}) {
       const rawArgs = params.arguments === undefined ? {} : params.arguments;
       const schemaCheck = validateSchemaValue(rawArgs, entry.def.inputSchema, 'arguments');
       if (!schemaCheck.ok) {
-        return makeError(id, JSON_RPC_ERRORS.INVALID_PARAMS, `Invalid params: ${schemaCheck.error || 'schema validation failed'}`);
+        return request.invalidArguments(`Invalid params: ${schemaCheck.error || 'schema validation failed'}`);
       }
 
       if (activeToolCalls >= maxConcurrentToolCalls) {
@@ -2320,7 +2281,7 @@ export function createMcpServer(options = {}) {
       activeToolCalls++;
 
       const reqController = new AbortController();
-      const parentSignal = callOpts.signal || null;
+      const parentSignal = signal || null;
       const onParentAbort = () => reqController.abort(parentSignal?.reason || new Error('Server shutting down'));
       if (parentSignal) {
         if (parentSignal.aborted) {
@@ -2330,17 +2291,14 @@ export function createMcpServer(options = {}) {
         }
       }
 
-      const inflightKey = id;
-      if (inflightKey !== null) {
-        inflightById.set(inflightKey, reqController);
-      }
+      inflightById.set(id, reqController);
 
       debugLog('mcp:tool:start', { tool: toolName });
       try {
         const requestSignal = reqController.signal;
         const running = entry.handler(rawArgs, { signal: requestSignal });
         // After the handler started, so a cancellation delivered from this hook reaches its abort listeners.
-        if (inflightKey !== null) onRequestStart?.(inflightKey);
+        onRequestStart?.(id);
         const rawPayload = await running;
         // Scanners may resolve with partial/empty collections when aborted; never report that as success.
         if (requestSignal.aborted) {
@@ -2353,23 +2311,22 @@ export function createMcpServer(options = {}) {
         // Compact: the result is sent twice (text and `structuredContent`) into an LLM context.
         const serialized = JSON.stringify(redactedPayload);
         debugLog('mcp:tool:done', { tool: toolName, ok: true, bytes: Buffer.byteLength(serialized, 'utf8') });
-        return makeResult(id, {
+        return request.result({
           content: [{ type: 'text', text: serialized }],
           ...(isPlainObject(redactedPayload) ? { structuredContent: redactedPayload } : {}),
           isError: false,
         });
       } catch (err) {
+        if (request.modern && reqController.signal.aborted) return null;
         const safeErrText = redactSensitiveOutput(err?.message || String(err || 'Tool execution failed'), { homeDir });
         debugLog('mcp:tool:error', { tool: toolName, error: safeErrText });
-        return makeResult(id, {
+        return request.result({
           content: [{ type: 'text', text: `Error executing ${toolName}: ${safeErrText}` }],
           isError: true,
         });
       } finally {
         activeToolCalls--;
-        if (inflightKey !== null && inflightById.get(inflightKey) === reqController) {
-          inflightById.delete(inflightKey);
-        }
+        inflightById.delete(id);
         if (parentSignal) {
           parentSignal.removeEventListener('abort', onParentAbort);
         }

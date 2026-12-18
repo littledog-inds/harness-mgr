@@ -33,7 +33,7 @@ export const MCP_SESSION_TOOL_DEFINITIONS = Object.freeze([
     description:
       'Re-run targeted Doctor diagnostics (using host-only or verified origin workspace scope, never scanning the sandbox) and notify the live hm TUI to refresh.',
     inputSchema: TROUBLESHOOT_REPORT_INPUT_SCHEMAS.recheck,
-    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   }),
   Object.freeze({
     name: 'hm_session_draft_bug',
