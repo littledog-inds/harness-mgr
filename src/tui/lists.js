@@ -726,7 +726,8 @@ function rankDiscoverMatches(sorted, query) {
     else if (matchesWordStart(name, q) || matchesWordStart(description, q)) tiers[2].push(item);
     else {
       const fields = [...ids, name, description, item.discoverKind, item.vendor, item.category,
-        item.hmCore ? 'hm core' : '', item.tier, item.whyBadge, ...(item.whyShown || []), ...(item.pairsWith || []), ...(item.repoSignals || []),
+        item.hmCore ? 'hm core' : '', item.tier, item.whyBadge, ...(item.whyShown || []), ...(item.repoSignals || []),
+        item.pairsWithLabel, ...(Array.isArray(item.pairsWith) ? item.pairsWith : []),
         item.subCategory, item.subCategoryLabel, item.skillCategory, item.skillCategoryLabel, item.defaultInstall?.label,
         item.sourceFeedId, ...(Array.isArray(item.signalBadges) ? item.signalBadges : [])];
       if (fields.some(v => v && String(v).toLowerCase().includes(q))) tiers[3].push(item);

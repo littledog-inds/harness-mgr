@@ -29,6 +29,7 @@ import {
   resolveTrustedWslExe,
   readHostReportingPolicy,
   buildSmokeEnvInfo,
+  buildSandboxEnv,
   buildWslLauncherCommand,
   parseWslLauncherPidRecord,
   hasUsableAnsiCapture,
@@ -600,6 +601,25 @@ test('createSandboxFixture allocates a fresh child dir under rootDir, preserves 
   }
 });
 
+test('smoke sandbox confines discovery to its own fixture even with inherited probe settings', () => {
+  const fixture = createSandboxFixture(os.tmpdir());
+  try {
+    const env = buildSandboxEnv(fixture, {
+      HM_DISABLE_HOST_DISCOVERY: '0',
+      Hm_Sandbox_Root: os.tmpdir(),
+      HM_SANDBOX_PROBES: '1',
+      HM_REPRO_OVERLAY: 'host.json',
+    });
+    assert.equal(env.HM_DISABLE_HOST_DISCOVERY, '1');
+    assert.equal(env.HM_SANDBOX_ROOT, fixture.rootDir);
+    assert.equal(env.Hm_Sandbox_Root, undefined);
+    assert.equal(env.HM_SANDBOX_PROBES, undefined);
+    assert.equal(env.HM_REPRO_OVERLAY, undefined);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
 test('createSandboxFixture rejects empty, root, and os.homedir() (including Windows case variants)', () => {
   assert.throws(() => createSandboxFixture(''), /non-empty rootDir/i);
   assert.throws(() => createSandboxFixture('   '), /non-empty rootDir/i);
@@ -647,6 +667,8 @@ test('smoke-remote.mjs --sandbox runs end-to-end, isolates HM_BACKUP_DIR & CODEX
       'cli:status --json',
       'cli:discover --json',
       'cli:doctor --json',
+      'cli:doctor --no-color',
+      'cli:doctor --ascii --no-color',
       'cli:config --json',
       'cli:backup list --json',
       'cli:ecosystem --json',

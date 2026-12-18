@@ -1330,13 +1330,11 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
         : worksWith.isUniversal
           ? theme.info
           : theme.accent2;
-      const matchBadge = worksWith.isExclusive
-        ? matchedList.length > 0
-          ? theme.muted(`(${icons.check} installed)`)
-          : ''
-        : !worksWith.isUniversal && matchedList.length > 0
-          ? theme.ok(`(${matchedList.length} installed)`)
-          : '';
+      let matchBadge = '';
+      if (matchedList.length > 0) {
+        if (worksWith.isExclusive) matchBadge = theme.muted(`(${icons.check} installed)`);
+        else if (!worksWith.isUniversal) matchBadge = theme.ok(`(${matchedList.length} installed)`);
+      }
       const valBudget = Math.max(4, innerW - 13);
       const combined = matchBadge ? `${labelStyle(safeWwLabel)} ${matchBadge}` : labelStyle(safeWwLabel);
       if (visibleLength(combined) <= valBudget) {
@@ -1358,6 +1356,8 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
         }
       }
     }
+    const safePw = sanitizeText(item.pairsWithLabel || '');
+    if (safePw) content.push(kvRow('Pairs with', truncateVisible(theme.muted(safePw), Math.max(4, innerW - 13)), innerW));
     if (item.stars) content.push(kvRow('Stars', theme.accent(`${icons.star} ${formatStars(item.stars)}`), innerW));
     const velLabel = sanitizeText(item.velocityLabel || '').trim();
     if (velLabel) {

@@ -99,7 +99,7 @@ Outbound HTTP(S) requests, proxy/NO_PROXY routing, remote registry fetches, and 
 | --- | --- |
 | `refreshRemoteRegistry` | Fetches remote Discover registry JSON over HTTPS-only with manual redirect checks, 512 KiB streaming byte cap, schema validation, and per-URL atomic caching. |
 | `validateInstallAction` | Validates remote registry install actions against an allowlisted package-manager grammar (npm, uv, cargo, winget, rustup, go, brew, flatpak) and derives deterministic labels. |
-| `validateRegistryPayload` | Validates and sanitizes untrusted remote or bundled Discover registry JSON payloads, stripping ANSI/control sequences and rejecting unsafe URLs or install actions. |
+| `validateRegistryPayload` | Validates and sanitizes untrusted remote or bundled Discover registry JSON payloads, enforcing canonical sub-category allowlists, safe worksWith/pairsWith tokens, ANSI/control stripping, and rejecting unsafe URLs or install actions. |
 
 ### [`src/remote/server.js`](../src/remote/server.js)
 

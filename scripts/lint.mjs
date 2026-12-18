@@ -640,6 +640,13 @@ function checkRegistryCatalog() {
       } else if (WORKS_WITH_REQUIRED_CATEGORIES.has(cat)) {
         errors.push(`catalog/registry.json: "${cat}" entry "${valItem.id}" is missing required "worksWith" metadata`);
       }
+      if (rawItem.pairsWith !== undefined) {
+        if (!valItem.pairsWith) {
+          errors.push(`catalog/registry.json: "${cat}" entry "${valItem.id}" has an invalid "pairsWith" field`);
+        } else if (Array.isArray(rawItem.pairsWith) && rawItem.pairsWith.length !== valItem.pairsWith.length) {
+          errors.push(`catalog/registry.json: "${cat}" entry "${valItem.id}" has duplicate tokens in "pairsWith"`);
+        }
+      }
       const allowedSubCats = VALID_SUB_CATEGORIES[cat];
       if (rawItem.subCategory === undefined) {
         errors.push(`catalog/registry.json: "${cat}" entry "${valItem.id}" is missing required "subCategory" metadata`);

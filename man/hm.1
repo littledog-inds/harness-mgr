@@ -197,7 +197,7 @@ Custom CA or self\-signed certificate PEM file to trust for HTTPS remote endpoin
 Use local cached SBOM or inventory cache without running live host scans
 .TP
 .B \-\-category
-Filter Discover items by normalized sub\-category slug across any type (e.g. ai\-ide, ai\-context, docs\-search, writing, python, cli\-agent)
+Filter Discover items by normalized sub\-category slug or alias across any type (e.g. orchestrators, sandboxes, observability, routers, code\-intel, guardrails, memory, browser\-qa, mux\-shell, ai\-ide, docs\-search, writing, python, cli\-agent)
 .TP
 .B \-\-changed
 List only entries changed relative to the previous snapshot in `backup show`
@@ -851,6 +851,10 @@ Browse available AI harnesses, apps, utilities, MCPs, skills, and LSPs, or manag
 \ \ hm discover feeds refresh
 .br
 \ \ hm discover \-\-new \-\-trending
+.br
+\ \ hm discover utils \-\-category orchestrators
+.br
+\ \ hm discover \-\-category sandboxes
 .br
 \ \ hm discover apps \-\-category ai\-ide
 .br

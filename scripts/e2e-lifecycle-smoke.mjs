@@ -30,6 +30,7 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
 import { writeFileAtomic } from '../src/fs-safe.js';
+import { GENERIC_ACCOUNTS } from './lib/bug-filer.mjs';
 import {
   FIXTURE_SKILL_VERSION,
   FIXTURE_TOOL_NAME,
@@ -429,9 +430,12 @@ export function findIdentityLeaks(text, { home = os.homedir(), user = safeUserNa
     for (const s of spellings(dir)) lower = lower.replace(new RegExp(`${literal(s)}(?![\\w.-])`, 'g'), '<expected>');
   }
   const leaks = [];
-  if (home && path.parse(home).root !== home && spellings(home).some((s) => ['/', '\\', '\\\\'].some((sep) => lower.includes(s + sep)))) leaks.push('home directory');
+  const trimmedHome = home ? String(home).replace(/[\\/]+$/, '') : '';
+  if (trimmedHome && path.parse(home).root !== home && spellings(trimmedHome).some((s) => new RegExp(`${literal(s)}(?![\\w.-])`).test(lower))) leaks.push('home directory');
   const u = String(user || '').toLowerCase();
-  if (u.length >= 4 && u !== USER_MARKER && new RegExp(`(?<![a-z0-9_-])${literal(u)}(?![a-z0-9_-])`).test(lower)) leaks.push('user name');
+  // Generic CI/container account names (e.g. `runner`, `node`, `ubuntu`) occur in ordinary catalog prose;
+  // real leaks under their home directories (e.g. `/home/runner/...`) are still caught by the home check above.
+  if (u.length >= 4 && u !== USER_MARKER && !GENERIC_ACCOUNTS.has(u) && new RegExp(`(?<![a-z0-9_-])${literal(u)}(?![a-z0-9_-])`).test(lower)) leaks.push('user name');
   const host = String(hostname || '').toLowerCase();
   if (host.length >= 8 && !host.startsWith('localhost') && new RegExp(`(?<![a-z0-9-])${literal(host)}(?![a-z0-9-])`).test(lower)) leaks.push('hostname');
   if (secret && lower.includes(secret.toLowerCase())) leaks.push('planted secret');

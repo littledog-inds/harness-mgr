@@ -105,7 +105,7 @@ export function formatDiscoverCliWhyTag(item, c) {
 /**
  * Shape a single Discover catalog item for `hm discover --json`.
  * @param {any} it
- * @param {(item: any) => { worksWith: string[], worksWithLabel: string | null }} resolveDiscoverWorksWith
+ * @param {(item: any) => { worksWith: string[], worksWithLabel: string | null, pairsWith: string[], pairsWithLabel: string | null }} resolveDiscoverWorksWith
  */
 export function formatDiscoverJsonItem(it, resolveDiscoverWorksWith) {
   const compat = resolveDiscoverWorksWith(it);
@@ -114,7 +114,8 @@ export function formatDiscoverJsonItem(it, resolveDiscoverWorksWith) {
     ...it,
     tier: it.discoverKind === 'cli' || it.discoverKind === 'tui' ? it.tier ?? null : discoverTier,
     ...(it.discoverKind === 'cli' || it.discoverKind === 'tui' ? { discoverTier } : {}),
-    pairsWith: Array.isArray(it.pairsWith) ? it.pairsWith : null,
+    pairsWith: compat.pairsWith.length ? compat.pairsWith : null,
+    pairsWithLabel: compat.pairsWithLabel,
     repoSignals: Array.isArray(it.repoSignals) ? it.repoSignals : null,
     whyBadge: typeof it.whyBadge === 'string' ? it.whyBadge : null,
     whyShown: Array.isArray(it.whyShown) ? it.whyShown : [],

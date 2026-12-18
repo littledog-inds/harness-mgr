@@ -402,6 +402,7 @@ export const DOCUMENTED_NO_LATEST_REASONS = Object.freeze({
   cursor: 'Cursor Agent CLI has no public npm or GitHub Releases feed; managed via Cursor installer/app.',
   'util-git': 'Git publishes tags (not GitHub Releases) and is managed by OS package managers / Xcode / WinGet.',
   'util-go': 'Go does not publish GitHub Releases on golang/go; version tracking uses go.dev or OS package managers.',
+  'util-orbstack': 'OrbStack has no public npm or GitHub Releases feed; distributed via orbstack.dev and Homebrew Cask.',
   'util-rex-server': 'Superlogical Rex Server has no public npm or GitHub Releases feed; distributed via pkgs.superlogical.com and its WinGet/OS packages.',
   'util-rustup': 'Rustup self-updates via `rustup self update` and does not publish standard GitHub Releases.',
 });

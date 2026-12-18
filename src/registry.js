@@ -667,7 +667,7 @@ function validateEntry(raw, kind) {
  * Strictly validate a bundled or remote Discover registry payload.
  *
  * @feature network
- * @boundary Validates and sanitizes untrusted remote or bundled Discover registry JSON payloads, stripping ANSI/control sequences and rejecting unsafe URLs or install actions.
+ * @boundary Validates and sanitizes untrusted remote or bundled Discover registry JSON payloads, enforcing canonical sub-category allowlists, safe worksWith/pairsWith tokens, ANSI/control stripping, and rejecting unsafe URLs or install actions.
  */
 export function validateRegistryPayload(raw) {
   if (!isPlainObject(raw)) return null;

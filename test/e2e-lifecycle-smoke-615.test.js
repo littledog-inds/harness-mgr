@@ -106,6 +106,13 @@ test('#615: the leak scanner finds home, user, hostname, and secret, and masks e
   // A JSON-escaped Windows home is caught too.
   const win = { ...opts, home: 'C:\\Users\\alice-dev', user: '', expectedDirs: [] };
   assert.deepEqual(findIdentityLeaks(JSON.stringify({ p: 'C:\\Users\\alice-dev\\x' }), win), ['home directory']);
+  // Generic CI/container account names do not false-positive on ordinary prose (e.g. "task runner"),
+  // while real home-directory leaks under those accounts are still caught.
+  const ci = { ...opts, home: '/home/runner', user: 'runner', expectedDirs: [] };
+  assert.deepEqual(findIdentityLeaks('Polyglot dev tool version manager, env loader, and task runner', ci), []);
+  assert.deepEqual(findIdentityLeaks('wrote /home/runner/.claude.json', ci), ['home directory']);
+  assert.deepEqual(findIdentityLeaks('HOME=/home/runner', ci), ['home directory']);
+  assert.deepEqual(findIdentityLeaks('wrote /home/runner-other/.claude.json', ci), []);
 });
 
 test('#615: fixture tarballs are valid ustar archives under package/', () => {
