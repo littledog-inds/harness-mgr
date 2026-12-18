@@ -682,11 +682,15 @@ export async function applyAddToPathFix(plan, opts = {}) {
     return { ...plan, ok: false, status: 'failed', error: `Aborted: ${trust.error}` };
   }
   let fn = opts.addDirToUserPath;
+  const pathStore = {
+    ...(opts.backupDir || opts.storeDir ? { backupDir: opts.backupDir || opts.storeDir } : {}),
+    ...(opts.configDir ? { configDir: opts.configDir } : {}),
+  };
   const updaterMod = await loadLazyMod('updater', UPDATER_MOD_URL);
   if (typeof fn !== 'function') {
     const { createGuardedMutators } = await loadLazyMod('autoBackup', AUTO_BACKUP_MOD_URL);
     // Snapshots the shell profile before the PATH line is appended.
-    fn = createGuardedMutators(updaterMod, null).addDirToUserPath;
+    fn = createGuardedMutators(updaterMod, null, pathStore).addDirToUserPath;
   }
   const posixProfile = platform !== 'win32' ? updaterMod.resolveUserPathProfile?.({ isWin: false })?.profilePath || null : null;
   const profileBeforeSha256 = posixProfile ? computeFileSha256Safe(posixProfile, { fsOps: opts.fsOps }) : null;
@@ -732,7 +736,7 @@ export async function applyAddToPathFix(plan, opts = {}) {
       try {
         const { getBackupSnapshotAsync } = await loadLazyMod('backup', BACKUP_MOD_URL);
         const snapRes = await getBackupSnapshotAsync(res.backupId, {
-          ...(opts.backupDir || opts.storeDir ? { backupDir: opts.backupDir || opts.storeDir } : {}),
+          ...pathStore,
           ...(opts.homeDir ? { homeDir: opts.homeDir } : {}),
         });
         const entries = Array.isArray(snapRes?.snapshot?.entries) ? snapRes.snapshot.entries : [];

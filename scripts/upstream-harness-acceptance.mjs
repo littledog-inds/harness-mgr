@@ -238,7 +238,7 @@ function findOnHostPath(name) {
 }
 
 // An @latest release can reach registry mirrors before all its tarballs do.
-// Retry only npm 404s, revalidating cached metadata within the original install budget.
+// Retry missing tarballs or versions, refreshing metadata within the original install budget.
 export async function installHarnesses(sb, npm, pkgs, { execute = run, wait = delay, now = Date.now } = {}) {
   const end = Math.min(deadline, now() + INSTALL_TIMEOUT_MS);
   const args = [...(npm.prefixArgs || []), 'install', '-g', '--prefix', sb.harnessPrefix, '--ignore-scripts', '--no-audit', '--no-fund', '--loglevel=error'];
@@ -250,7 +250,7 @@ export async function installHarnesses(sb, npm, pkgs, { execute = run, wait = de
     result = await execute(npm.command, [...args, ...(attempt ? ['--prefer-online'] : []), ...pkgs], { env: sb.env.base, cwd: sb.work, timeoutMs });
     if (result.code === 0 && !result.timedOut) return { ok: true, detail: '' };
     const pause = backoff[attempt];
-    if (!pause || result.timedOut || !/^npm (?:error|ERR!) (?:code E404|404)\b/m.test(result.stderr) || now() + pause >= end) break;
+    if (!pause || result.timedOut || !/^npm (?:error|ERR!) (?:code E404|404|code ETARGET)\b/m.test(result.stderr) || now() + pause >= end) break;
     await wait(pause);
   }
   // The tail normally contains only npm's generic install advice and debug log path.

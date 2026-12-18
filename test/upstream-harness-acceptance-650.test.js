@@ -53,11 +53,13 @@ async function simulateInstall(results, runtime = 1000) {
   return { result, calls, pauses };
 }
 
-test('#1241: live npm install refreshes metadata after a 404 within one timeout budget', async () => {
-  const { result, calls, pauses } = await simulateInstall([missing, { code: 0 }]);
-  assert.equal(result.ok, true);
-  assert.deepEqual(calls, [600_000, 589_000]);
-  assert.deepEqual(pauses, [10_000]);
+test('#1241: live npm install refreshes metadata after a missing tarball or version within one timeout budget', async () => {
+  for (const failure of [missing, { code: 1, stderr: 'npm error code ETARGET\nnpm error notarget No matching version found' }]) {
+    const { result, calls, pauses } = await simulateInstall([failure, { code: 0 }]);
+    assert.equal(result.ok, true);
+    assert.deepEqual(calls, [600_000, 589_000]);
+    assert.deepEqual(pauses, [10_000]);
+  }
 });
 
 test('#1241: a persistent registry 404 fails with the package diagnostic after two retries', async () => {

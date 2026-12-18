@@ -27,7 +27,9 @@ test('#983: pr-operational-labels.yml uses lean storm-free triggers without Code
 
 test('#1241: label sync queues PR events and workflow completions together before calling the reusable job', () => {
   const concurrency = workflow.split('\n  sync:\n')[1].split('\n    concurrency:\n')[1].split('\n    permissions:')[0];
-  assert.ok(concurrency.includes("group: label-sync-${{ github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.head_sha || format('run-{0}', github.run_id) }}"));
+  assert.ok(concurrency.includes("group: label-sync-${{ github.event.pull_request.head.repo.id || github.event.workflow_run.head_repository.id || format('run-{0}', github.run_id) }}-"));
+  assert.ok(concurrency.includes('${{ github.event.pull_request.head.ref || github.event.workflow_run.head_branch }}'));
+  assert.doesNotMatch(concurrency, /pull_requests\[|head_sha/, 'fork workflow completions must share the PR group without a PR number');
   assert.match(concurrency, /^      cancel-in-progress: false$/m);
 });
 
