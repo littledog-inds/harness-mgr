@@ -85,6 +85,7 @@ test('#484: every include entry resolves to files, and scripts/ entries stay exp
       'scripts/lib/regex-analysis.mjs',
       'scripts/lib/secret-scanning-types.mjs',
       'scripts/lib/workflow-lint.mjs',
+      'scripts/pr-ac-gate-pending.mjs',
       'scripts/typecheck.mjs',
     ]
   );
