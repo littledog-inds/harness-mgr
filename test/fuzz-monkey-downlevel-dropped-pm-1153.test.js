@@ -275,6 +275,18 @@ test('#1153 Windows aider receipt detection classifies uv tool ownership and upg
   });
 });
 
+function assertAiderReplay(res, expectedSteps) {
+  assert.equal(res.ok, true, JSON.stringify(res.violations));
+  assert.deepEqual(res.violations, []);
+  // The sandbox can skip an install and seed a fallback harness instead.
+  assert.deepEqual(res.seeded.find((entry) => entry.id === 'aider'), {
+    id: 'aider', kind: 'harness', from: '8.19.25', pm: 'uv',
+  }, JSON.stringify(res.skipped));
+  assert.equal(res.steps.length, expectedSteps);
+  assert.ok(res.upgraded.some((entry) => entry.id === 'aider' && entry.from === '8.19.25'),
+    'hm update --all must report the seeded aider even when uv is unavailable');
+}
+
 test('#1153 runDownlevelPlan allows seeded aider under npm-only profile on status and update-all', async () => {
   const base = buildDownlevelPlan({ seed: 4204096204, steps: 3, pools, profile: 'npm-only' });
   const targetedPlan = {
@@ -293,14 +305,10 @@ test('#1153 runDownlevelPlan allows seeded aider under npm-only profile on statu
     ],
   };
 
-  const res = await runDownlevelPlan(targetedPlan);
-  assert.equal(res.ok, true, `expected targeted plan to pass, got violations: ${JSON.stringify(res.violations)}`);
-  assert.deepEqual(res.violations, []);
+  assertAiderReplay(await runDownlevelPlan(targetedPlan), 3);
 });
 
 test('#1153 issue replay seed 4204096204 (npm-only, 14 steps) passes with zero violations', async () => {
   const plan = buildDownlevelPlan({ seed: 4204096204, steps: 14, pools, profile: 'npm-only' });
-  const res = await runDownlevelPlan(plan);
-  assert.equal(res.ok, true, `expected seed 4204096204 replay to pass, got violations: ${JSON.stringify(res.violations)}`);
-  assert.deepEqual(res.violations, []);
+  assertAiderReplay(await runDownlevelPlan(plan), 14);
 });
