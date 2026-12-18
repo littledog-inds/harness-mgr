@@ -105,7 +105,7 @@ test('#652: hostile-env-run parses suites and rejects unknown input', () => {
   assert.deepEqual(parseHostileArgs(['--suite=matrix', '--long-path']).longPath, true);
   assert.match(parseHostileArgs(['--suite', 'nope']).error, /Unknown suite/);
   assert.match(parseHostileArgs(['--bogus']).error, /Unknown argument/);
-  // Full unsharded unit suite on loaded Windows runners needs >20m while leaving headroom in the 45m job cap.
+  // Keep headroom for the CLI matrix and MCP E2E inside the 45m job cap.
   assert.ok(SUITES.unit.timeoutMs >= 30 * 60 * 1000 && SUITES.unit.timeoutMs <= 40 * 60 * 1000);
 });
 
@@ -152,6 +152,10 @@ test('#656: hostile sharding applies only to node --test and preserves the worke
 test('#1194: hostile unit shards preserve concurrency and run the CLI matrix and MCP once', () => {
   for (let i = 1; i <= 4; i++) {
     const shard = `${i}/4`;
+    const regular = parseHostileArgs([`--unit-shard=${shard}`], '26.0.0');
+    assert.equal(regular.longPath, false);
+    assert.equal(regular.unitShard, shard);
+    assert.deepEqual(regular.suites, i === 1 ? ['unit', 'matrix', 'mcp'] : ['unit']);
     const opts = parseHostileArgs(['--long-path', `--unit-shard=${shard}`], '26.0.0');
     assert.equal(opts.longPath, true);
     assert.deepEqual(opts.suites, i === 1 ? ['unit', 'matrix', 'mcp'] : ['unit']);
@@ -224,8 +228,8 @@ test('#748, #1087: CI and nightly QA use the same hostile suite, scoping long-pa
   assert.ok(matrix, 'select the include list before Actions allocates runners');
   const ubuntu = { name: 'ubuntu', os: 'ubuntu-latest', args: '' };
   const macos = { name: 'macos', os: 'macos-latest', args: '' };
-  const windows = ['1/2', '2/2'].map((shard) => ({
-    name: `windows ${shard}`, os: 'windows-latest', args: '', profile_shard: shard,
+  const windows = [1, 2, 3, 4].map((i) => ({
+    name: `windows ${i}/4`, os: 'windows-latest', args: '', shard: `${i}/4`,
   }));
   const windowsLongPath = [1, 2, 3, 4].map((i) => ({
     name: `windows long path ${i}/4`, os: 'windows-latest', args: '--long-path', shard: `${i}/4`,
@@ -234,16 +238,16 @@ test('#748, #1087: CI and nightly QA use the same hostile suite, scoping long-pa
   assert.deepEqual(JSON.parse(matrix[2]), [ubuntu, macos, ...windows, ...windowsLongPath]);
   assert.deepEqual(JSON.parse(matrix[3]), [ubuntu, macos, ...windows]);
   for (const jobs of [windows, windowsLongPath]) {
-    const suites = jobs.flatMap(({ args, profile_shard: profile, shard }) => {
-      const flag = profile ? `--shard=${profile}` : `--unit-shard=${shard}`;
+    const suites = jobs.flatMap(({ args, shard }) => {
+      const flag = `--unit-shard=${shard}`;
       const opts = parseHostileArgs([args, flag].filter(Boolean), '26.0.0');
       assert.equal(opts.error, undefined);
-      const extras = profile ? [profile === '1/2' ? 'matrix' : 'mcp'] : shard === '1/4' ? ['matrix', 'mcp'] : [];
+      const extras = shard === '1/4' ? ['matrix', 'mcp'] : [];
       assert.deepEqual(opts.suites, ['unit', ...extras]);
-      assert.deepEqual(buildSuiteArgs('unit', 'win32', {}, opts.shard || opts.unitShard), ['--test', `--test-shard=${profile || shard}`]);
+      assert.deepEqual(buildSuiteArgs('unit', 'win32', {}, opts.unitShard), ['--test', `--test-shard=${shard}`]);
       return opts.suites;
     });
-    assert.deepEqual(suites, jobs === windows ? ['unit', 'matrix', 'unit', 'mcp'] : ['unit', 'matrix', 'mcp', 'unit', 'unit', 'unit']);
+    assert.deepEqual(suites, ['unit', 'matrix', 'mcp', 'unit', 'unit', 'unit']);
   }
 });
 

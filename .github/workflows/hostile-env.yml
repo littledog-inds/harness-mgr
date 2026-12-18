@@ -27,8 +27,10 @@ jobs:
               && '[
                 {"name":"ubuntu","os":"ubuntu-latest","args":""},
                 {"name":"macos","os":"macos-latest","args":""},
-                {"name":"windows 1/2","os":"windows-latest","args":"","profile_shard":"1/2"},
-                {"name":"windows 2/2","os":"windows-latest","args":"","profile_shard":"2/2"},
+                {"name":"windows 1/4","os":"windows-latest","args":"","shard":"1/4"},
+                {"name":"windows 2/4","os":"windows-latest","args":"","shard":"2/4"},
+                {"name":"windows 3/4","os":"windows-latest","args":"","shard":"3/4"},
+                {"name":"windows 4/4","os":"windows-latest","args":"","shard":"4/4"},
                 {"name":"windows long path 1/4","os":"windows-latest","args":"--long-path","shard":"1/4"},
                 {"name":"windows long path 2/4","os":"windows-latest","args":"--long-path","shard":"2/4"},
                 {"name":"windows long path 3/4","os":"windows-latest","args":"--long-path","shard":"3/4"},
@@ -37,8 +39,10 @@ jobs:
               || '[
                 {"name":"ubuntu","os":"ubuntu-latest","args":""},
                 {"name":"macos","os":"macos-latest","args":""},
-                {"name":"windows 1/2","os":"windows-latest","args":"","profile_shard":"1/2"},
-                {"name":"windows 2/2","os":"windows-latest","args":"","profile_shard":"2/2"}
+                {"name":"windows 1/4","os":"windows-latest","args":"","shard":"1/4"},
+                {"name":"windows 2/4","os":"windows-latest","args":"","shard":"2/4"},
+                {"name":"windows 3/4","os":"windows-latest","args":"","shard":"3/4"},
+                {"name":"windows 4/4","os":"windows-latest","args":"","shard":"4/4"}
               ]')) }}
 
     steps:
