@@ -30,6 +30,7 @@ export const DOCTOR_RULE_VERSIONS = Object.freeze({
   artifact: '2',
   path: '2',
   'not-in-path': '2',
+  'path-not-persisted': '1',
   'lsp-off-path': '2',
   'cache-bloat': '2',
   repair: '2',
@@ -129,6 +130,7 @@ export function resolveDoctorFixAction(plan, result = null) {
       return 'clean-artifact';
     case 'path':
     case 'not-in-path':
+    case 'path-not-persisted':
     case 'lsp-off-path':
       return 'add-to-path';
     case 'cache-bloat':

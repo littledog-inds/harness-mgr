@@ -101,6 +101,7 @@ function doctorKindBadge(item) {
       return theme.accent2(`${icons.auto} skill`);
     case 'path':
     case 'not-in-path':
+    case 'path-not-persisted':
       return theme.warn(`${icons.pathOff} path`);
     case 'duplicate':
       return theme.warn(`${icons.dup} dup`);

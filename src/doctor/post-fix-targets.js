@@ -78,7 +78,7 @@ function collectProbeConfigPaths(plan, result) {
   return dedupeAbsolutePaths(raw);
 }
 
-const ADD_PATH_FIX_KINDS = new Set(['lsp-off-path', 'path', 'not-in-path']);
+const ADD_PATH_FIX_KINDS = new Set(['lsp-off-path', 'path', 'not-in-path', 'path-not-persisted']);
 
 /**
  * Collect ONLY file paths actually modified by the applied fix (used for rollback and overlap checks),

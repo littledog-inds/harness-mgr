@@ -3,6 +3,8 @@
 import path from 'node:path';
 import os from 'node:os';
 import { IS_WIN, normalizeFsPath } from '../platform.js';
+import { isWslInteropDir } from '../inventory-cache.js';
+import { lstatSafe } from '../fs-safe.js';
 import { getEnvCaseInsensitive } from '../win-system-exe.js';
 import { resolveWorkspaceCwd } from '../wsl-workspace.js';
 import { auditRulesBudget } from '../ecosystem/rules.js';
@@ -10,7 +12,7 @@ import { hostSkillBudgetFindings } from './skill-budget.js';
 import { checkGitignoreLeaksSync, collectRepoMcpServersInChain } from '../project-audit.js';
 import { discoverProjectManifest, evaluateProjectManifest } from '../project-manifest.js';
 import { redactSensitiveOutput } from '../redaction.js';
-import { formatBytes, resolveWindowsPowerShellExe } from '../updater.js';
+import { formatBytes, resolveUserPathProfile, resolveWindowsPowerShellExe } from '../updater.js';
 import {
   getItemFixTier,
   summarizeFixTiers,
@@ -85,16 +87,20 @@ function loadSavedPathSnapshot({ platform, env, homeDir, expandedHome, readUserP
       const record = readUserPath();
       if (typeof record?.value !== 'string') return null;
       const userDirs = windowsUserPathEntries(record, env);
-      const otherDirs = windowsUserPathEntries({ value: record.machine || '', kind: 'ExpandString' }, env);
+      const hasMachinePath = typeof record.machine === 'string';
+      const otherDirs = windowsUserPathEntries({ value: hasMachinePath ? record.machine : '', kind: 'ExpandString' }, env);
       const allDirs = [...userDirs, ...otherDirs];
-      return { win: true, userDirs, otherDirs, toolchainDirs: allDirs, complete: true, allDirs };
+      return { win: true, userDirs, otherDirs, toolchainDirs: allDirs, complete: true, hasMachinePath, allDirs };
     } catch {
       return null; // An unavailable registry is not evidence of an applied fix.
     }
   }
   const saved = readShellPathSettings(homeDir, env.SHELL, expandedHome, env);
+  const profile = saved.complete && resolveUserPathProfile({ isWin: false, homeDir, env });
+  const stat = profile && lstatSafe(profile.profilePath);
   return {
     win: false,
+    linkedProfile: Boolean(stat && (stat.isSymbolicLink() || stat.nlink > 1)),
     userDirs: saved.managed,
     otherDirs: saved.other,
     toolchainDirs: saved.toolchainDirs,
@@ -231,6 +237,59 @@ function markPersistedPathFixes(items, { platform, env, homeDir, expandedHome, r
   if (extraItems.length) items.push(...extraItems);
 }
 
+/** Project and package-runner bins must not become permanent, even with --yes. */
+function inheritedPathAdvice(dir, snapshot, env, key) {
+  const getEnv = (name) => snapshot.win ? getEnvCaseInsensitive(env, name) : env[name];
+  const normalized = key(dir);
+  const parts = normalized.split(snapshot.win ? '\\' : '/');
+  const temporary = parts.includes('_npx') || parts.includes('.npx') ||
+    (parts.at(-2) === 'node_modules' && parts.at(-1) === '.bin') ||
+    (['.venv', 'venv'].includes(parts.at(-2)) && ['bin', 'scripts'].includes(parts.at(-1))) ||
+    [getEnv('VIRTUAL_ENV'), getEnv('CONDA_PREFIX')].some((prefix) => typeof prefix === 'string' && prefix &&
+      (normalized === key(prefix) || normalized.startsWith(key(prefix) + (snapshot.win ? '\\' : '/'))));
+  if (temporary) return 'This directory belongs to a temporary or project environment. Start that environment again instead of saving its PATH.';
+  if (snapshot.linkedProfile) return 'Your shell profile is linked. Add this directory through the tool that manages the profile.';
+  return null;
+}
+
+/** Only a complete snapshot can establish absence. A User-only read can still show a pending restart. */
+function collectInheritedPathItems(items, active, harnesses, getSavedPath, isWsl, env) {
+  const installed = (harnesses || []).filter((h) => h?.installed && h.inPath);
+  if (!active && !installed.length) return;
+  const snapshot = getSavedPath();
+  if (!snapshot?.complete || (snapshot.win && !snapshot.hasMachinePath)) return;
+  const paths = snapshot.win ? path.win32 : path.posix;
+  const key = (dir) => snapshot.win
+    ? paths.normalize(dir).replace(/\\$/, '').toLowerCase()
+    : paths.normalize(dir).replace(/\/$/, '');
+  const saved = new Set(snapshot.allDirs.map(key));
+  const add = (dir, binary, harness) => {
+    if (typeof dir !== 'string' || !paths.isAbsolute(dir) || saved.has(key(dir))) return;
+    if (!snapshot.win && isWslInteropDir(paths.normalize(dir), { isWsl })) return;
+    const command = harness?.activeCommand || harness?.name || harness?.id || active?.commands?.[0] || 'hm';
+    const advice = inheritedPathAdvice(dir, snapshot, env, key);
+    items.push({
+      key: `path-not-persisted:${harness?.id || 'hm'}`,
+      kind: 'path-not-persisted',
+      severity: 'warn',
+      title: `${command} is missing from the saved PATH`,
+      subtitle: 'current shell only',
+      detail: 'This command works in the current shell. A new terminal will not find this copy. ' +
+        (advice || 'Run hm doctor --fix to review adding its directory to PATH.'),
+      harness,
+      path: binary || dir,
+      addPathDir: dir,
+      sizeBytes: 0,
+      ...(advice ? { autoAddPath: false, manualOnly: true } : {}),
+      actions: advice ? [] : ['add-path'],
+    });
+  };
+  if (active && !active.stale) add(active.binDir, active.execPath, null);
+  for (const h of installed) {
+    add(h.activeDir || (typeof h.activePath === 'string' && paths.dirname(h.activePath)), h.activePath, h);
+  }
+}
+
 function isHostDiscoveryDisabled(env = process.env) {
   if (String(getEnvCaseInsensitive(env, 'HM_SANDBOX_ROOT')).trim()) return true;
   return /^(?:1|true|yes)$/i.test(String(getEnvCaseInsensitive(env, 'HM_DISABLE_HOST_DISCOVERY')).trim());
@@ -319,7 +378,7 @@ function collectPathAndToolchains(items, {
     readUserPath: effectiveReadUserPath,
     getSavedPath,
   });
-  return pathAndTools;
+  return { pathAndTools, getSavedPath };
 }
 
 /**
@@ -713,13 +772,12 @@ export function runDoctorDiagnostics({
   items.push(...cacheAndLocks.items);
 
   // 5. PATH hygiene & toolchain readiness
-  const pathAndTools = collectPathAndToolchains(items, {
+  const { pathAndTools, getSavedPath } = collectPathAndToolchains(items, {
     pathEnv, pathExt, env, platform, isWsl, effectiveCwd, effectiveHomeDir, isDefaultHomeDir, appDataDir, localAppDataDir, readUserPath, harnesses, ecosystem,
   });
 
   // 5b. Harness Manager (hm) PATH shadowing & cloud-synced git checkout hygiene (#256)
-  // Pass raw pathEnv + cwd directly (NOT pre-filtered validDirs) so empty POSIX PATH entries (meaning $PWD)
-  // and relative PATH entries are resolved accurately to absolute paths.
+  // Pass raw PATH and cwd so empty and relative POSIX entries resolve correctly.
   const hmInstall = checkHmInstallHygiene({
     pathEnv,
     pathExt,
@@ -735,6 +793,7 @@ export function runDoctorDiagnostics({
     allowRepoRootFallback: pathEnv === undefined && env === undefined,
   });
   items.push(...hmInstall.items);
+  collectInheritedPathItems(items, hmInstall.active, harnesses, getSavedPath, isWsl, env || process.env);
 
   // 5c. Node.js EOL / behind Active LTS with a manager-aware upgrade (#595). The caller resolves the
   // runtime report (cached LTS metadata, optional fetch), so this stays network-free.

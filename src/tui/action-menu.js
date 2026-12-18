@@ -1085,10 +1085,11 @@ export function createActionMenuController({ state, services, core, actions }) {
           run: () => confirmApplyDoctorItemFix(item),
         });
       }
-      if (item.kind === 'path-hygiene' && isItemAutoFixable(item)) {
+      if (['path-hygiene', 'path-not-persisted'].includes(item.kind) && isItemAutoFixable(item)) {
+        const persist = item.kind === 'path-not-persisted';
         actions.push({
-          label: 'Clean dead & duplicate User PATH entries',
-          hint: '[f] safe-auto',
+          label: persist ? 'Add directory to User PATH' : 'Clean dead & duplicate User PATH entries',
+          hint: persist ? '[f] confirm' : '[f] safe-auto',
           run: () => confirmApplyDoctorItemFix(item),
         });
       }
@@ -1327,10 +1328,9 @@ export function createActionMenuController({ state, services, core, actions }) {
         actions.push({
           label: 'Add directory to User PATH',
           hint: `[p] ${item.addPathDir || item.harness?.activeDir || ''}`,
-          run: () =>
-            item.harness?.addToPathAction
-              ? confirmAddToPath(item.harness)
-              : confirmAddDirToPath(item.addPathDir, item.title),
+          run: () => item.harness?.addToPathAction
+            ? confirmAddToPath(item.harness)
+            : confirmAddDirToPath(item.addPathDir, item.title),
         });
       }
       if ((item.kind === 'arch' || item.kind === 'arch-mismatch') && item.harness?.fixArchAction?.isCheckOnly && item.harness.fixArchAction.cmd) {

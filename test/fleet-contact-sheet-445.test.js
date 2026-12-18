@@ -894,11 +894,17 @@ test('end to end: a real sandboxed local run produces a contact sheet and a base
   assert.equal(screens.closed.state.activeModal ?? null, null);
   assert.match(fs.readFileSync(path.join(out, 'index.html'), 'utf8'), /<svg/);
 
-  // One known difference in the baseline must be reported and fail the strict gate.
+  // Replay the real capture. A second server can fail before it captures anything,
+  // which also exits 1 but never exercises the strict diff gate.
+  const originalLength = screens.help.state.listLength;
   screens.help.state.listLength = 9999;
-  fs.writeFileSync(path.join(out, 'bundle.json'), JSON.stringify(bundle));
   const next = path.join(path.dirname(out), 'next');
-  assert.equal(await main(['--local', '--skip-refresh', '--viewport', '100x30', '--baseline', out, '--fail-on-diff', '--out', next]), 1);
+  printed = '';
+  const args = ['--local', '--skip-refresh', '--viewport', '100x30', '--baseline', out, '--fail-on-diff', '--out', next, '--json'];
+  assert.equal(await main(args, { capture: async () => bundle }), 1, printed);
+  assert.equal(JSON.parse(printed).targets[0].error, null, printed);
   const report = JSON.parse(fs.readFileSync(path.join(next, 'diff-report.json'), 'utf8'));
-  assert.ok(report.baseline.some((d) => d.step === 'help' && d.diffs.some((x) => x.detail.includes('9999'))));
+  assert.equal(report.baselineCompared, FLEET_JOURNEY.length);
+  assert.deepEqual(report.baseline.map((d) => d.step), ['help']);
+  assert.deepEqual(report.baseline[0].diffs, [{ kind: 'state', detail: `listLength: ${originalLength} -> 9999` }]);
 });

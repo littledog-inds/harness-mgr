@@ -1,12 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { PassThrough } from 'node:stream';
 
 import { runTui } from '../src/tui.js';
 import { ASK_AGENT_IDS, DEFAULT_CONFIG, normalizeConfig } from '../src/config.js';
 import { getActionMenuEntries, getActionMenuRows, hasMoreOptions } from '../src/tui/action-menu-model.js';
 import { getVisibleSettingsRows } from '../src/tui/settings.js';
+import { rmTemp } from './helpers/rm-temp.js';
+
+// A real handoff creates a session and scans the cache for expired sessions.
+const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-752-'));
+test.after(() => rmTemp(cacheDir));
 
 function makeFakeTty(columns = 110, rows = 30) {
   const stdin = new PassThrough();
@@ -22,11 +30,11 @@ function makeFakeTty(columns = 110, rows = 30) {
 
 async function waitUntil(pred, label, timeoutMs = 5000) {
   const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (pred()) return;
+  // Synchronous session setup can delay the timer past the deadline after a successful handoff.
+  while (!pred()) {
+    if (Date.now() >= deadline) throw new Error(`timed out waiting for ${label}`);
     await new Promise((r) => setTimeout(r, 15));
   }
-  throw new Error(`timed out waiting for ${label}`);
 }
 
 const claude = {
@@ -53,7 +61,7 @@ async function start({ askAgent }) {
     stdout: tty.stdout,
     signalTarget: new EventEmitter(),
     exitFn: () => {},
-    env: { TERM: 'xterm-256color', HM_NO_WELCOME: '1' },
+    env: { TERM: 'xterm-256color', HM_NO_WELCOME: '1', HM_CACHE_DIR: cacheDir },
     skipInitialRefresh: true,
     escapeCodeTimeout: 10,
     initialState: {

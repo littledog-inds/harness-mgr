@@ -3126,6 +3126,42 @@ test('#119: Windows fallback preserves original Win32 error 5 diagnostic when di
   }
 });
 
+function canPinWindowsProcess(psExe, run = spawnSync) {
+  if (!psExe) return false;
+  // A busy runner can time out while starting PowerShell or querying CIM. Only an
+  // explicit capability result can justify expecting the verified kill to fail.
+  const script = `
+    $ErrorActionPreference = 'Stop'
+    if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') { exit 10 }
+    if (-not (Get-Command Get-CimInstance -ErrorAction SilentlyContinue)) { exit 10 }
+    $c = Get-CimInstance -ClassName Win32_Process -Filter ("ProcessId = " + $PID)
+    if ($null -eq $c) { exit 1 }
+    if ([string]::IsNullOrEmpty([string]$c.CommandLine) -or [string]::IsNullOrEmpty([string]$c.ExecutablePath) -or $null -eq $c.CreationDate) { exit 10 }
+    exit 0
+  `;
+  const probe = () => run(psExe, ['-NoProfile', '-NonInteractive', '-Command', script], {
+    stdio: 'ignore', windowsHide: true, shell: false, timeout: 15000,
+  });
+  let result = probe();
+  if (result.error || result.status !== 0) result = probe();
+  if (result.error) throw result.error;
+  if (result.status === 10) return false;
+  assert.equal(result.status, 0, 'Windows process identity probe failed');
+  return true;
+}
+
+test('#119: Windows process probe distinguishes transient failures from unavailable support', () => {
+  const timeout = { error: Object.assign(new Error('probe timeout'), { code: 'ETIMEDOUT' }), status: null };
+  for (const first of [timeout, { status: 1 }, { status: 10 }]) {
+    const replies = [first, { status: 0 }];
+    assert.equal(canPinWindowsProcess('powershell.exe', () => replies.shift()), true);
+  }
+  assert.equal(canPinWindowsProcess(null), false);
+  assert.equal(canPinWindowsProcess('powershell.exe', () => ({ status: 10 })), false);
+  assert.throws(() => canPinWindowsProcess('powershell.exe', () => timeout), { code: 'ETIMEDOUT' });
+  assert.throws(() => canPinWindowsProcess('powershell.exe', () => ({ status: 1 })), /identity probe failed/);
+});
+
 test('#119: PID cleanup tracker skips observed-dead PIDs and verifies process identity before signaling', async (t) => {
   // #431: the agent/grandchild fixtures below are force-killed; they must not write V8 coverage JSON
   t.after(disableV8CoverageForChildren());
@@ -3162,6 +3198,9 @@ test('#119: PID cleanup tracker skips observed-dead PIDs and verifies process id
   assert.equal(await waitForTrackedReap(recycledTracker, 90011, 40, 10), false, 'Genuine surviving target must fail reap check');
   assert.deepEqual(recycledTracker.getSurvivingPids(), [90011]);
 
+  // Probe before starting the time-limited child so slow PowerShell startup cannot exhaust its lifetime.
+  const windowsPinSupport = IS_WIN && canPinWindowsProcess(resolveWindowsPowerShellExe());
+
   // 2. Live OS check: identity verification refuses to kill mismatched live process and kills matching process
   const marker = `hm-w6-verify-${process.pid}-${Date.now()}`;
   const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)', '--', marker], {
@@ -3190,23 +3229,8 @@ test('#119: PID cleanup tracker skips observed-dead PIDs and verifies process id
   // Matching marker + executable verifies identity and terminates the child on platforms with
   // pinned process handles (Windows OpenProcess + CIM / Linux pidfd_open + pidfd_send_signal);
   // fails closed without signaling bare PIDs elsewhere or when required OS APIs are unavailable.
-  let canPinProcessHandle = false;
-  if (IS_WIN) {
-    const psExe = resolveWindowsPowerShellExe();
-    if (psExe) {
-      const probe = spawnSync(
-        psExe,
-        [
-          '-NoProfile',
-          '-NonInteractive',
-          '-Command',
-          "if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') { exit 1 }; $c = Get-CimInstance -ClassName Win32_Process -Filter ('ProcessId = ' + $PID); if ($null -eq $c -or [string]::IsNullOrEmpty([string]$c.CommandLine) -or [string]::IsNullOrEmpty([string]$c.ExecutablePath) -or $null -eq $c.CreationDate) { exit 1 }",
-        ],
-        { stdio: 'ignore', windowsHide: true, shell: false, timeout: 10000 }
-      );
-      canPinProcessHandle = !probe.error && probe.status === 0;
-    }
-  } else if (process.platform === 'linux') {
+  let canPinProcessHandle = windowsPinSupport;
+  if (process.platform === 'linux') {
     const py = resolveTrustedPosixPython3();
     if (py) {
       const probe = spawnSync(

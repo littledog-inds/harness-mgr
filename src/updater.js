@@ -3091,25 +3091,23 @@ export async function addDirToUserPath(dir, onLine = () => {}, opts = {}) {
     let fd = null;
     try {
       fs.mkdirSync(path.dirname(profilePath), { recursive: true });
-      // Open once with 'a+' so read and append operate on the same file descriptor (no TOCTOU race).
-      fd = fs.openSync(profilePath, 'a+');
+      // Read and append through one descriptor. An inherited-only fix must not follow a replaced profile.
+      const flags = fs.constants.O_RDWR | fs.constants.O_APPEND | fs.constants.O_CREAT;
+      const strictFlags = flags | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK;
+      fd = fs.openSync(profilePath, opts.persistMissingPath ? strictFlags : 'a+', opts.persistMissingPath ? 0o600 : undefined);
       const st = fs.fstatSync(fd);
+      if (!st.isFile() || (opts.persistMissingPath && st.nlink !== 1)) throw new Error('Expected a regular shell profile without hard links');
       const beforeMode = Number.isInteger(st?.mode) ? st.mode & 0o777 : null;
-      let existingBuf = Buffer.alloc(0);
-      let existing = '';
-      if (st.size > 0) {
-        const buf = Buffer.alloc(st.size);
-        let offset = 0;
-        while (offset < st.size) {
-          const n = fs.readSync(fd, buf, offset, st.size - offset, offset);
-          if (n <= 0) break;
-          offset += n;
-        }
-        existingBuf = buf.subarray(0, offset);
-        existing = existingBuf.toString('utf8');
-      }
+      if (opts.persistMissingPath && st.size > 1024 * 1024) throw new Error('Shell profile exceeds 1 MiB');
+      const existingBuf = fs.readFileSync(fd);
+      if (existingBuf.length !== st.size) throw new Error('Shell profile changed during read');
+      const existing = existingBuf.toString('utf8');
       let finalBuf = existingBuf;
-      if (existing.includes(safeDir) || existing.includes(exportLine)) {
+      // A mere mention in a comment or a longer directory did not put this command on the saved PATH.
+      const alreadyAdded = opts.persistMissingPath
+        ? existing.trimEnd().split('\n').at(-1) === exportLine
+        : existing.includes(safeDir) || existing.includes(exportLine);
+      if (alreadyAdded) {
         onLine(`Directory is already referenced in ${profilePath}.`, false);
       } else {
         const prefix = existing && !existing.endsWith('\n') ? '\n' : '';

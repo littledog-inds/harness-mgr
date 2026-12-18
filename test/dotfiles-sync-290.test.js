@@ -23,6 +23,7 @@ import {
   buildWslDotfilesWriterScript,
 } from '../src/dotfiles.js';
 import { cmdDotfiles } from '../src/cli/dotfiles.js';
+import { cleanSingleLine } from '../src/cli/shared.js';
 import { listBackupSnapshots, getBackupSnapshot } from '../src/backup.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -2290,7 +2291,8 @@ test('#290 R4 WSL writer: the backup is an independent copy and its ancestors ar
 });
 
 test('#290 R4 WSL compare: localized state labels, proposed skill directories, host byte bound, prompt names WSL', async (t) => {
-  const sb = createSandbox('hm-290-r4-wsl-');
+  // The source path can contain "WSL" even when the only destination is the host.
+  const sb = createSandbox('hm-290-r4-WSL-');
   const savedEnv = {};
   for (const key of ['HOME', 'USERPROFILE', 'HM_CONFIG_DIR', 'HM_BACKUP_DIR', 'XDG_CONFIG_HOME', 'APPDATA', 'LOCALAPPDATA', 'HM_DOTFILES_DIR']) {
     savedEnv[key] = process.env[key];
@@ -2411,7 +2413,8 @@ test('#290 R4 WSL compare: localized state labels, proposed skill directories, h
   const scanAll = await ask(['--wsl', '--scan']);
   assert.match(scanAll, /every WSL distro \(--scan starts stopped distros\)/);
   const hostOnly = await ask([], { cliSourceDir: sb.sourceDir });
-  assert.equal(/WSL/.test(hostOnly), false);
+  assert.match(hostOnly, /" into host harness paths\?/);
+  assert.doesNotMatch(hostOnly.replace(`"${cleanSingleLine(sb.sourceDir)}"`, ''), /WSL/);
   // Declined every time: nothing was linked.
   assert.equal(fs.existsSync(path.join(sb.homeDir, '.agents', 'skills', 'new-skill')), false);
 });

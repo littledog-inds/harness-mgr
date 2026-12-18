@@ -672,7 +672,7 @@ async function writeInto({ root, assertOwned }, bundle, report, baseline, { png,
   return root;
 }
 
-export async function main(argv = process.argv.slice(2)) {
+export async function main(argv = process.argv.slice(2), { capture = runFleet } = {}) {
   const cli = parseFleetArgs(argv);
   if (cli.error) {
     console.error(`[fleet] Error: ${cli.error}`);
@@ -703,7 +703,7 @@ export async function main(argv = process.argv.slice(2)) {
     }
     reservation = reserveOutputDir(cli.outDir || fs.mkdtempSync(path.join(os.tmpdir(), 'hm-fleet-')));
     const outDir = reservation.root;
-    const bundle = await runFleet({ targets: cli.targets, viewport: cli.viewport, signal: abort.signal, skipRefresh: cli.skipRefresh });
+    const bundle = await capture({ targets: cli.targets, viewport: cli.viewport, signal: abort.signal, skipRefresh: cli.skipRefresh });
     const report = compareFleet(bundle, baseline);
     // The PNG renderer is a browser process: it gets no token either.
     await withoutTokenVars(cli.targets, () =>

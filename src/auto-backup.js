@@ -1071,11 +1071,11 @@ export function createGuardedMutators(updater, selfUpdate, pathStore = {}) {
       when: (h, _onLine, opts) =>
         Boolean(h?.defaultInstall?.cmd) && isKnownBackupHarness(h?.id) && Boolean(h?.alreadyInstalled || h?.installed || opts?.replacesInPlace),
     }),
-    // Only the POSIX profile append is a file; the Windows user PATH lives in the registry.
     addDirToUserPath: withPreMutationSnapshot('path', () => pathProfileTargets(updater), updater.addDirToUserPath, {
       ...pathStore,
       onWarn: warnToLog,
-      when: (dir) => typeof updater.resolveUserPathProfile === 'function' && !profileMentions(updater, dir),
+      // A comment or longer path can mention a directory absent from the complete saved PATH.
+      when: (dir, _log, opts) => typeof updater.resolveUserPathProfile === 'function' && (opts?.persistMissingPath || !profileMentions(updater, dir)),
     }),
     // Approval rewrites the prefix's `package.json` policy (and may touch its lockfile).
     approveAndRebuildNpmScripts: withPreMutationSnapshot('allow-scripts', npmPolicyTargets, updater.approveAndRebuildNpmScripts, {

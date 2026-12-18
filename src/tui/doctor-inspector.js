@@ -290,6 +290,13 @@ function renderInstallDoctorInspector(kind, item, content, actionRows, innerW, i
     return true;
   }
 
+  if (kind === 'path-not-persisted') {
+    content.push(kvRow('Dir', theme.warn(sanitizeText(item.addPathDir)), innerW));
+    pushWrapped(content, sanitizeText(item.detail), innerW, theme.subtle);
+    if (isItemAutoFixable(item)) actionRows.push(`${theme.keyCap('f')} ${theme.text('review PATH change')}`);
+    return true;
+  }
+
   if (kind === 'path' || kind === 'not-in-path') {
     const h = item.harness || {};
     const dir = item.addPathDir || h.activeDir || '';
