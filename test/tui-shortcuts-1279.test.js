@@ -39,6 +39,8 @@ test('#1279: ux check rejects shadowed global, tab, helper and modal bindings in
     ].map((condition) => ['simple-modals', 'handleHelpModalKeypress', condition, 'help', 'Ctrl+C']),
     ['ecosystem-tab', 'handleEcosystemTabKeypress', "!(_key.ctrl) && _key.name === 'h'", 'ecosystem', 'h'],
     ['ecosystem-tab', 'handleEcosystemTabKeypress', "(_key.ctrl || _key.shift) && _key.name === 'h'", 'ecosystem', 'h'],
+    ['ecosystem-tab', 'handleEcosystemTabKeypress', "!(!_key.ctrl && _key.shift) && _key.name === 'h'", 'ecosystem', 'h'],
+    ['ecosystem-tab', 'handleEcosystemTabKeypress', "[false, true].includes(_key.ctrl) && _key.name === 'h'", 'ecosystem', 'h'],
     ['global', 'handleFilterInputKeypress', "key.name === 'c' && key.ctrl", 'filter', 'Ctrl+C'],
     ...['c', 'u', 'o', 'w'].map((key) => ['simple-modals', 'handleAboutModalKeypress', `str === '${key}'`, 'about', key]),
     ['list-modals', 'handleConfirmModalKeypress', "key?.name === 'tab'", 'confirm', 'tab'],

@@ -55,30 +55,44 @@ const variants = {
 // alternative containing the key at every enclosing level, so a Ctrl guard can
 // precede or follow a group without affecting its siblings.
 function namedKeys(code) {
-  const group = (negated = false) => ({ negated, alternatives: [{ ctrl: false, plain: false }] });
+  const group = (opaque = false) => ({ opaque, alternatives: [{ ctrl: false, plain: false }] });
   const stack = [group()];
   const branch = (g) => g.alternatives.at(-1);
   const keys = [];
   const syntax = /(?:![ \t]*)?\(|\)|\|\||(?:![ \t]*)?\b(?:_?key|k)\??\.ctrl\b(?:\s*([!=]==?)\s*(true|false))?|(?:\b(?:_?key|k)\??\.|(?<![.\w]))name\s*===?\s*['"](\w+)['"]|['"][^'"]*['"]/g;
-  for (const [op, compare, value, key] of code.matchAll(syntax)) {
+  for (const match of code.matchAll(syntax)) {
+    const [op, compare, value, key] = match;
     const current = stack.at(-1);
-    if (key) keys.push({ key, guards: stack.map(branch) });
-    else if (op.endsWith('(')) stack.push(group(op.startsWith('!')));
-    else if (op === ')' && stack.length > 1) {
+    if (key) keys.push({ key, guards: stack.filter((g) => !g.opaque).map(branch) });
+    else if (op.endsWith('(')) {
+      // Calls and negated expressions do not imply that their arguments are true.
+      const prefix = code.slice(0, match.index).trimEnd();
+      const grouping = !prefix || /(?:\bif|&&|\|\||\()$/.test(prefix);
+      stack.push(group(current.opaque || op.startsWith('!') || !grouping));
+    } else if (op === ')' && stack.length > 1) {
       stack.pop();
+      if (current.opaque) continue;
       // Only a condition required by every alternative applies to the sibling keys.
       const parent = branch(stack.at(-1));
-      if (current.alternatives.every((b) => b.ctrl)) parent[current.negated ? 'plain' : 'ctrl'] = true;
-      if (current.alternatives.every((b) => b.plain)) parent[current.negated ? 'ctrl' : 'plain'] = true;
+      if (current.alternatives.every((b) => b.ctrl)) parent.ctrl = true;
+      if (current.alternatives.every((b) => b.plain)) parent.plain = true;
     } else if (op === '||') current.alternatives.push({ ctrl: false, plain: false });
     else if (op.endsWith('.ctrl') || compare) {
       const positive = compare ? (value === 'true') === compare.startsWith('=') : true;
       branch(current)[positive !== op.startsWith('!') ? 'ctrl' : 'plain'] = true;
     }
   }
-  return keys.map(({ key, guards }) => {
-    if (key.length === 1 && guards.some((g) => g.ctrl)) return 'Ctrl+' + key.toUpperCase();
-    return key === 'return' ? 'enter' : key;
+  return keys.flatMap(({ key, guards }) => {
+    if (key.length !== 1) return key === 'return' ? 'enter' : key;
+    // readline lowercases key.name, even for shifted letters. Prefer str for
+    // exact case. Without a proven guard, reserve both plain and Ctrl forms.
+    const names = new Set();
+    if (!guards.some((g) => g.ctrl)) {
+      names.add(key);
+      names.add(key.toUpperCase());
+    }
+    if (!guards.some((g) => g.plain)) names.add('Ctrl+' + key.toUpperCase());
+    return [...names];
   });
 }
 
