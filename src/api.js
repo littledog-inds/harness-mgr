@@ -1349,12 +1349,10 @@ export async function listDiscoverCatalog(opts = {}) {
     /** @type {string | null} */
     let subCategory = null;
     if (o.category !== undefined && o.category !== null && String(o.category).trim() !== '') {
-      const scopedKind = normKind !== 'all' && normKind !== 'new' ? normKind : null;
-      const normalized = normalizeSubCategory(String(o.category), scopedKind);
-      if (!normalized) {
+      subCategory = normalizeSubCategory(String(o.category), normKind);
+      if (!subCategory) {
         throw new ApiOperationError('INVALID_ARGUMENT', `Unknown discover category "${String(o.category)}".`);
       }
-      subCategory = normalized;
     }
 
     let limit = 0;
@@ -1423,8 +1421,7 @@ export async function listDiscoverCatalog(opts = {}) {
     }
 
     if (subCategory && subCategory !== 'all') {
-      const filterKind = effectiveKind !== 'all' && effectiveKind !== 'new' ? effectiveKind : null;
-      filtered = filterDiscoverBySubCategory(filtered, subCategory, filterKind);
+      filtered = filterDiscoverBySubCategory(filtered, subCategory, effectiveKind);
     }
 
     const onlyNew = Boolean(o.onlyNew);
