@@ -221,6 +221,11 @@ test('#651: evaluatePosixPtyRestore and evaluateConPtyConsoleRestore enforce str
     afterCursorVisible: true,
   };
   assert.deepEqual(evaluateConPtyConsoleRestore(goodProbe, 'clean'), { ok: true, failures: [] });
+  for (const flag of ['hasInitialInputMode', 'hasInitialOutputMode', 'hasAfterInputMode', 'hasAfterOutputMode']) {
+    const missing = evaluateConPtyConsoleRestore({ ...goodProbe, [flag]: false, sawVtOutputOn: true }, 'clean');
+    assert.equal(missing.ok, false, flag);
+    assert.match(missing.failures[0], /could not read/, flag);
+  }
 
   // Leaked VT input + missing ECHO + hidden cursor must fail loudly
   const leakedProbe = {
@@ -333,6 +338,8 @@ test('#651: POSIX PTY Python driver and Windows ConPTY C# driver satisfy static 
   assert.doesNotMatch(csSource, /SuppressUnmanagedCodeSecurity/);
   assert.match(csSource, /out SafePseudoConsoleHandle phPC/);
   assert.match(csSource, /ResizePseudoConsole\(SafePseudoConsoleHandle hPC, COORD size\)/);
+  assert.match(csSource, /if \(screen.Cols == cols && screen.Rows == rows\) return;\s*int hr = ResizePseudoConsole/);
+  assert.match(csSource, /!sawVtOutputOn && GetConsoleMode\(hStdOut, out curOut\)/);
   assert.match(csSource, /ReleaseHandle\(\)\s*\{\s*ClosePseudoConsole\(handle\)/);
   assert.match(csSource, /if \(attrInitialized\) DeleteProcThreadAttributeList\(attrList\);\s*Marshal.FreeHGlobal\(attrList\)/);
   assert.match(csSource, /GetConsoleMode\(SafeFileHandle hConsoleHandle/);
@@ -630,6 +637,22 @@ describe('#651: Real Windows ConPTY harness for hm and hm.exe PE launcher', () =
   after(() => {
     if (sandbox) rmTemp(sandbox.tmp);
     if (buildTmp) rmTemp(buildTmp);
+  });
+
+  test('ConPTY rejects invalid dimensions before conversion to a Win32 COORD', (t) => {
+    if (process.platform !== 'win32' || !compiler.ok) {
+      t.skip(compiler.error || 'Windows ConPTY test runs on Windows with C# compiler');
+      return;
+    }
+    // The large width would wrap to 100 when cast to a signed 16-bit coordinate.
+    for (const [initialCols, initialRows] of [[65636, 30], [100, 0]]) {
+      assert.throws(
+        () => runWindowsConPtyScenario({
+          driverExe, sandbox, initialCols, initialRows, targetArgs: ['-e', 'process.exit(0)'], steps: [],
+        }),
+        new RegExp(`Invalid ConPTY size: ${initialCols}x${initialRows}`)
+      );
+    }
   });
 
   test('hm (node bin/hm.js): raw-mode lifecycle, ConPTY resize storm, and VT-mode cleanup', (t) => {

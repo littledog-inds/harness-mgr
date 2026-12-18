@@ -190,7 +190,7 @@ test('#586 connect phase receives only the remaining budget after a slow probe s
   });
   try {
     const t0 = Date.now();
-    let tAfterProbe = 0;
+    let probeElapsed = 0;
     await assert.rejects(
       callRemote(TARGET, 'ping', {}, {
         isWin: true,
@@ -203,20 +203,23 @@ test('#586 connect phase receives only the remaining budget after a slow probe s
           return recorder.connect(endpoint);
         },
         verifyPipeServer: async () => {
+          // callRemote checks the remote policy before callIpc starts its deadline.
+          // Only time spent inside this probe is guaranteed to count against it.
+          const probeStart = Date.now();
           await sleep(probeDelayMs);
-          tAfterProbe = Date.now();
+          probeElapsed = Date.now() - probeStart;
         },
       }),
       new RegExp(`Remote IPC request "ping" timed out after ${timeoutMs}ms`)
     );
     const elapsed = Date.now() - t0;
-    const probeElapsed = tAfterProbe - t0;
+    assert.ok(probeElapsed > 0, 'the probe must consume part of the deadline');
     assert.equal(recorder.attempts.length, 1, 'probe succeeded so connect phase ran');
     assert.equal(connectDelays.length, 1, 'connect phase should arm one remaining-budget timer');
     // A fresh timeoutMs connect timer after a slow probe would pass timeoutMs; remaining-budget enforcement deducts probeElapsed.
     assert.ok(
-      connectDelays[0] > 0 && connectDelays[0] <= timeoutMs - probeElapsed + 25,
-      `connect timer should receive only remaining budget (~${timeoutMs - probeElapsed}ms), got ${connectDelays[0]}ms`
+      connectDelays[0] > 0 && connectDelays[0] <= timeoutMs - probeElapsed,
+      `connect timer should receive at most ${timeoutMs - probeElapsed}ms, got ${connectDelays[0]}ms`
     );
     assert.ok(
       elapsed >= timeoutMs - 50 && elapsed < 5000,

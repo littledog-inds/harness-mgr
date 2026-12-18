@@ -173,7 +173,7 @@ internal static class HmConPtyDriver
         }
     }
 
-    private static void ResizeConsole(SafePseudoConsoleHandle hPC, int cols, int rows)
+    private static COORD ConsoleSize(int cols, int rows)
     {
         if (cols < 1 || rows < 1 || cols > short.MaxValue || rows > short.MaxValue)
         {
@@ -182,11 +182,21 @@ internal static class HmConPtyDriver
         COORD size = new COORD();
         size.X = (short)cols;
         size.Y = (short)rows;
+        return size;
+    }
+
+    private static void ResizeConsole(SafePseudoConsoleHandle hPC, VtScreen screen, int cols, int rows)
+    {
+        // Only the plan thread changes dimensions. Do not hold the reader lock
+        // across a native resize: ConPTY may need its output drained to return.
+        COORD size = ConsoleSize(cols, rows);
+        if (screen.Cols == cols && screen.Rows == rows) return;
         int hr = ResizePseudoConsole(hPC, size);
         if (hr != 0)
         {
             throw new InvalidOperationException("ResizePseudoConsole failed for " + cols + "x" + rows + ": 0x" + hr.ToString("X8"));
         }
+        lock (screen) { screen.Resize(cols, rows); }
     }
 
     private static bool WaitForProcessExit(IntPtr hProcess, int timeoutMs)
@@ -736,7 +746,8 @@ internal static class HmConPtyDriver
                         if ((curIn & ENABLE_WINDOW_INPUT) != 0) sawWindowInputOn = true;
                     }
                     uint curOut;
-                    if (GetConsoleMode(hStdOut, out curOut) && (curOut & ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0)
+                    // This observation is sticky. Still read both final modes after exit.
+                    if (!sawVtOutputOn && GetConsoleMode(hStdOut, out curOut) && (curOut & ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0)
                     {
                         sawVtOutputOn = true;
                     }
@@ -983,7 +994,7 @@ internal static class HmConPtyDriver
         SafePseudoConsoleHandle hPC = null;
         PROCESS_INFORMATION pi = new PROCESS_INFORMATION();
 
-        object sync = new object();
+        COORD initSize = ConsoleSize(initialCols, initialRows);
         bool readerStop = false;
         VtScreen screen = new VtScreen(initialCols, initialRows);
         List<string> stepResultsJson = new List<string>();
@@ -1002,9 +1013,6 @@ internal static class HmConPtyDriver
         {
             try
             {
-                COORD initSize = new COORD();
-                initSize.X = (short)initialCols;
-                initSize.Y = (short)initialRows;
                 // ConPTY duplicates the client ends. Release our copies even on startup failure
                 // so the output reader gets EOF when the pseudoconsole closes.
                 int hr;
@@ -1029,7 +1037,7 @@ internal static class HmConPtyDriver
                         {
                             int readCount = output.Read(chunk, 0, chunk.Length);
                             if (readCount <= 0) break;
-                            lock (sync)
+                            lock (screen)
                             {
                                 if (readerStop) break;
                                 rawOut.Write(chunk, 0, readCount);
@@ -1064,7 +1072,7 @@ internal static class HmConPtyDriver
                     {
                         bool ok = WaitUntil(stepTimeoutMs, delegate()
                         {
-                            lock (sync)
+                            lock (screen)
                             {
                                 return screen.HasText("Installed") || screen.HasText("Harness Manager");
                             }
@@ -1079,20 +1087,16 @@ internal static class HmConPtyDriver
                         int cols = int.Parse(parts[1]);
                         int rows = int.Parse(parts[2]);
                         int minLen = parts.Length > 3 ? int.Parse(parts[3]) : Math.Max(40, cols - 10);
-                        ResizeConsole(hPC, cols, rows);
-                        lock (sync)
-                        {
-                            screen.Resize(cols, rows);
-                        }
+                        ResizeConsole(hPC, screen, cols, rows);
                         bool ok = WaitUntil(stepTimeoutMs, delegate()
                         {
-                            lock (sync)
+                            lock (screen)
                             {
                                 return !screen.HasText("Too small") && screen.MaxVisibleRowWidth() >= minLen;
                             }
                         }, pi.hProcess);
                         int maxW;
-                        lock (sync) { maxW = screen.MaxVisibleRowWidth(); }
+                        lock (screen) { maxW = screen.MaxVisibleRowWidth(); }
                         stepResultsJson.Add(
                             "{\"index\":" + idx +
                             ",\"type\":\"resize\",\"ok\":" + (ok ? "true" : "false") +
@@ -1116,28 +1120,26 @@ internal static class HmConPtyDriver
                             if (dims.Length != 2) throw new FormatException("Invalid resize pair: " + pairs[p]);
                             int c = int.Parse(dims[0]);
                             int r = int.Parse(dims[1]);
-                            ResizeConsole(hPC, c, r);
-                            lock (sync) { screen.Resize(c, r); }
+                            ResizeConsole(hPC, screen, c, r);
                             applied++;
                             Thread.Sleep(Math.Max(10, delayMs));
-                            lock (sync)
+                            lock (screen)
                             {
                                 if (screen.HasText("Too small")) sawTooSmall = true;
                             }
                             if (WaitForProcessExit(pi.hProcess, 0)) break;
                         }
-                        ResizeConsole(hPC, finalCols, finalRows);
-                        lock (sync) { screen.Resize(finalCols, finalRows); }
+                        ResizeConsole(hPC, screen, finalCols, finalRows);
                         bool ok = applied == pairs.Length && WaitUntil(stepTimeoutMs, delegate()
                         {
-                            lock (sync)
+                            lock (screen)
                             {
                                 return !screen.HasText("Too small") && screen.MaxVisibleRowWidth() >= minLen;
                             }
                         }, pi.hProcess);
                         int maxW;
                         bool stuckTooSmall;
-                        lock (sync)
+                        lock (screen)
                         {
                             maxW = screen.MaxVisibleRowWidth();
                             stuckTooSmall = screen.HasText("Too small");
@@ -1167,7 +1169,7 @@ internal static class HmConPtyDriver
                         string needle = parts[1];
                         bool ok = WaitUntil(stepTimeoutMs, delegate()
                         {
-                            lock (sync) { return screen.HasText(needle); }
+                            lock (screen) { return screen.HasText(needle); }
                         }, pi.hProcess);
                         stepResultsJson.Add(
                             "{\"index\":" + idx + ",\"type\":\"wait_screen\",\"ok\":" + (ok ? "true" : "false") +
@@ -1180,7 +1182,7 @@ internal static class HmConPtyDriver
                         string needle = parts[1];
                         bool ok = WaitUntil(stepTimeoutMs, delegate()
                         {
-                            lock (sync) { return !screen.HasText(needle); }
+                            lock (screen) { return !screen.HasText(needle); }
                         }, pi.hProcess);
                         stepResultsJson.Add(
                             "{\"index\":" + idx + ",\"type\":\"wait_screen_absent\",\"ok\":" + (ok ? "true" : "false") +
@@ -1235,13 +1237,13 @@ internal static class HmConPtyDriver
                 SafeCloseHandle(ref pi.hThread);
                 if (hPC != null) hPC.Dispose();
                 if (readerThread != null && readerThread.IsAlive) readerThread.Join(1000);
-                lock (sync)
+                lock (screen)
                 {
                     readerStop = true;
                 }
             }
 
-            lock (sync)
+            lock (screen)
             {
                 outBytes = rawOut.ToArray();
                 rowsSnapshot = screen.AllRows();
