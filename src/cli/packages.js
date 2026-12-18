@@ -1,9 +1,6 @@
 import { asciiVerbatim, asciiVerbatimData, c, cErr, padRight, visibleLength } from '../ansi.js';
 import {
-  resolveCliColumns,
-  dividerLine,
-  allocateColumnWidths,
-  formatTableRow,
+  resolveCliColumns, dividerLine, allocateColumnWidths, formatTableRow,
   truncateCell,
   wrapSegments,
   wrapIndentedText,

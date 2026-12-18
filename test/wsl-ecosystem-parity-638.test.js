@@ -37,7 +37,7 @@ import {
   recordWslGuestActivity,
   runWslBridgeCommand,
   runWslPreMutationBackup,
-} from '../src/wsl-bridge.js';
+} from '../src/cli/wsl-bridge.js';
 import {
   inferWslInstallOwner,
   resolveWslCatalogTarget,
@@ -1102,6 +1102,25 @@ test('#638 R1 P2#4: WSL bridge launcher puts discovered off-PATH native node dir
   });
   assert.equal(res.status, 0, res.stderr || String(res.error || ''));
   assert.match(res.stdout, /NODE_OK:.*hm hooks --json/);
+
+  // A guest fallback must carry the installer guard in its current or pre-move location.
+  assert.ok(buildWslBridgeSpawnArgs('Ubuntu', ['hooks']).includes(BIN_PATH));
+  const args = buildWslBridgeSpawnArgs('Ubuntu', ['hooks', '--json'], {
+    offline: true, piped: true, hostBinPath: path.join(sb.root, 'missing-host.js'),
+  });
+  const runGuest = () => runBridgeLauncher(args, {
+    bashExe,
+    env: { HOME: sb.root, PATH: sysBin, HM_WSL_BRIDGE_PIPED: '1' },
+    encoding: 'utf8',
+  });
+  assert.equal(runGuest().status, 127);
+  const guestSrc = path.resolve(nvmBin, '..', 'src');
+  fs.mkdirSync(path.join(guestSrc, 'cli'), { recursive: true });
+  const guard = path.join(guestSrc, 'cli', 'wsl-bridge.js');
+  fs.writeFileSync(guard, 'enforceBridgedWslInstallGuard');
+  assert.match(runGuest().stdout, /NODE_OK:.*hm hooks --json/);
+  fs.renameSync(guard, path.join(guestSrc, 'wsl-bridge.js'));
+  assert.match(runGuest().stdout, /NODE_OK:.*hm hooks --json/);
 });
 
 // ---------------------------------------------------------------------------
@@ -3104,7 +3123,7 @@ test('#638 R13: sync mount guard, cleanup mount boundary, HM_OFFLINE isolation, 
   assert.match(pinnedLogsRes.stderr, new RegExp(WSL_HOST_PATH_BLOCKED_SENTINEL));
 
   // P2#1: per-manager bridged install guard checks ONLY npm (a broken pnpm on PATH does not block an npm install)
-  const { enforceBridgedWslInstallGuard } = await import('../src/wsl-bridge.js');
+  const { enforceBridgedWslInstallGuard } = await import('../src/cli/wsl-bridge.js');
   const isolatedPkgBin = path.join(sb.root, 'isolated-pkg-bin');
   fs.mkdirSync(isolatedPkgBin, { recursive: true });
   fs.writeFileSync(
@@ -3347,7 +3366,7 @@ test('#638 R15: Cargo install root/config guard, pipx active home & environment 
   assert.equal(cargoCfgRes.status, 2);
   assert.match(cargoCfgRes.stderr, new RegExp(WSL_HOST_PATH_BLOCKED_SENTINEL));
 
-  const { enforceBridgedWslInstallGuard } = await import('../src/wsl-bridge.js');
+  const { enforceBridgedWslInstallGuard } = await import('../src/cli/wsl-bridge.js');
   const bridgedCargo = await enforceBridgedWslInstallGuard(
     { cmd: 'cargo', args: ['install', 'ripgrep'] },
     () => {},
@@ -4031,7 +4050,7 @@ test('#638 R20: pipx venv descendant mount guard, activity/error log mount guard
   assert.match(pipxPrelude, /_hm_check_no_descendant_mounts "pipx venvs"/);
   assert.match(pipxPrelude, /\/proc\/mounts/);
   if (process.platform !== 'win32') {
-    const { enforceBridgedWslInstallGuard } = await import('../src/wsl-bridge.js');
+    const { enforceBridgedWslInstallGuard } = await import('../src/cli/wsl-bridge.js');
     const guardNpmRes = await enforceBridgedWslInstallGuard(
       { cmd: 'npm', args: ['install', '-g', '--prefix', '/mnt/c/Users/dev/win-pfx', 'typescript-language-server'] },
       () => {},
@@ -4270,7 +4289,7 @@ test('#638 R24: normalized WSL policy config path, Go GOMODCACHE/cache/download 
   assert.ok(instScript.length - docScript.length > 5000, 'non-package bridge script must omit unused package-manager guards');
 
   // P1#3: enforceBridgedWslInstallGuard rejects a Windows-backed installer cwd
-  const { enforceBridgedWslInstallGuard, WSL_READ_CONFIG_SCRIPT } = await import('../src/wsl-bridge.js');
+  const { enforceBridgedWslInstallGuard, WSL_READ_CONFIG_SCRIPT } = await import('../src/cli/wsl-bridge.js');
   const winCwdRes = await enforceBridgedWslInstallGuard(
     { cmd: 'npm', args: ['install', 'foo'], cwd: '/mnt/c/Users/dev/project' },
     () => {}
@@ -4918,7 +4937,7 @@ test('#638 R29: sandbox WSL refusal, unsafe self-update rejection, bridged npx n
   assert.equal(capturedUpdateOpts.envUnsetArgs.includes('HM_CONFIG_DIR'), false, 'guest HM_CONFIG_DIR must be preserved during WSL update');
 
   if (process.platform !== 'win32') {
-    const { enforceBridgedWslInstallGuard } = await import('../src/wsl-bridge.js');
+    const { enforceBridgedWslInstallGuard } = await import('../src/cli/wsl-bridge.js');
 
     // 4. [P1] Execution-time prelude ALSO rejects an unsafe PE/forwarding `claude` binary before `claude update` runs
     const unsafeHome = path.join(sb.root, 'unsafe-claude-home');

@@ -6,9 +6,9 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { IS_WIN, IS_WSL, getPlatformLabel, resolveAuthoritativeWindowsSystemRoot } from './platform.js';
-import { execCapture } from './scanner.js';
-import { CliError, cleanSingleLine, createAbortError, throwIfAborted } from './cli/shared.js';
+import { IS_WIN, IS_WSL, getPlatformLabel, resolveAuthoritativeWindowsSystemRoot } from '../platform.js';
+import { execCapture } from '../scanner.js';
+import { CliError, cleanSingleLine, createAbortError, throwIfAborted } from './shared.js';
 import { isWindowsHostPath, validateWslDistroName } from './wsl-policy.js';
 
 export { isWindowsHostPath };

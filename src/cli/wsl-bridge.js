@@ -20,11 +20,11 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { terminateChildProcess } from './subprocess.js';
-import { execCapture } from './scanner.js';
-import { runWslGuardBash } from './wsl-pkg-guards.js';
-import { isOfflineMode } from './net.js';
-import { CliError, VALUE_FLAG_MAP, cleanSingleLine, createAbortError, throwIfAborted } from './cli/shared.js';
+import { terminateChildProcess } from '../subprocess.js';
+import { execCapture } from '../scanner.js';
+import { runWslGuardBash } from '../wsl-pkg-guards.js';
+import { isOfflineMode } from '../net.js';
+import { CliError, VALUE_FLAG_MAP, cleanSingleLine, createAbortError, throwIfAborted } from './shared.js';
 import {
   assertWindowsHostForWsl,
   isWindowsHostPath,
@@ -85,7 +85,7 @@ export {
 };
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
-const HOST_HM_BIN_PATH = path.resolve(MODULE_DIR, '..', 'bin', 'hm.js');
+const HOST_HM_BIN_PATH = path.resolve(MODULE_DIR, '..', '..', 'bin', 'hm.js');
 
 const PATH_VALUE_FLAGS = new Set(['--cwd', '--source', '--repo', '--save', '--output', '--out', '-o']);
 
@@ -181,10 +181,13 @@ function buildWslBridgeLauncherScript(includePkgGuards) {
   '  fi',
   'fi',
   '_hm_guest_supports_isolation() {',
-  '  local hm_bin="$1" real_hm pkg_root',
+  '  local hm_bin="$1" real_hm pkg_root bridge',
   '  real_hm=$(_hm_readlink_any "$hm_bin")',
   '  pkg_root="${real_hm%/bin/*}"',
-  '  [ -n "$pkg_root" ] && [ "$pkg_root" != "$real_hm" ] && [ -f "$pkg_root/src/wsl-bridge.js" ] && grep -q \'enforceBridgedWslInstallGuard\' "$pkg_root/src/wsl-bridge.js" 2>/dev/null',
+  '  [ -n "$pkg_root" ] && [ "$pkg_root" != "$real_hm" ] || return 1',
+  '  bridge="$pkg_root/src/cli/wsl-bridge.js"',
+  '  [ -f "$bridge" ] || bridge="$pkg_root/src/wsl-bridge.js"',
+  '  [ -f "$bridge" ] && grep -q \'enforceBridgedWslInstallGuard\' "$bridge" 2>/dev/null',
   '}',
   'if [ -n "$native_node" ] && [ -n "$native_hm" ] && { [ -z "$host_bin_win" ] || _hm_guest_supports_isolation "$native_hm"; }; then',
   '  _hm_real_hm=$(_hm_readlink_any "$native_hm")',

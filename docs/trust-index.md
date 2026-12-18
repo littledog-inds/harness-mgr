@@ -199,6 +199,13 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | --- | --- |
 | `cmdWorkspace` | Repo-defined layouts need explicit confirmation (prompt or `--yes`) before any pane runs; panes start only through the shell-free mux adapters. |
 
+### [`src/cli/wsl-bridge.js`](../src/cli/wsl-bridge.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `recordWslGuestActivity` | Appends one redacted CLI mutation record inside the target WSL distribution without modifying Windows host state. |
+| `runWslBridgeCommand` | Executes hm inside the target WSL distribution through authoritative wsl.exe with shell: false, isolated env, and zero Windows host mutations. |
+
 ### [`src/desktop-rex.js`](../src/desktop-rex.js)
 
 | Symbol | Boundary |
@@ -495,13 +502,6 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | --- | --- |
 | `createWingetUtilityOwnerResolver` | Runs read-only `winget list --id <wingetId> -e --disable-interactivity` (and on source/agreement errors, retries with `--source winget`; never accepts agreements) with shell: false and a bounded timeout to detect WinGet-managed MSI utility installs. |
 | `probeWingetUtilityPackageAsync` | Asynchronously runs read-only `winget list --id <wingetId> -e --disable-interactivity` (and on source/agreement errors or timeout, retries with `--source winget`; never accepts agreements) with shell: false, AbortSignal, and a bounded timeout to detect WinGet-managed MSI utility installs. |
-
-### [`src/wsl-bridge.js`](../src/wsl-bridge.js)
-
-| Symbol | Boundary |
-| --- | --- |
-| `recordWslGuestActivity` | Appends one redacted CLI mutation record inside the target WSL distribution without modifying Windows host state. |
-| `runWslBridgeCommand` | Executes hm inside the target WSL distribution through authoritative wsl.exe with shell: false, isolated env, and zero Windows host mutations. |
 
 ### [`src/wsl-pkg-guards.js`](../src/wsl-pkg-guards.js)
 
@@ -858,6 +858,12 @@ Content-addressable config snapshots, auth-file exclusions, atomic restores, del
 | --- | --- |
 | `cmdBackup` | Dispatches CLI backup create, list, show, diff, restore, rollback, pin, unpin, delete, prune, verify, export, and import operations with confirmation and dry-run guards. |
 
+### [`src/cli/wsl-policy.js`](../src/cli/wsl-policy.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `runWslPreMutationBackup` | Captures a scoped pre-mutation config recovery snapshot inside the target WSL distro via the isolated WSL bridge without touching Windows host backups. |
+
 ### [`src/config-backup.js`](../src/config-backup.js)
 
 | Symbol | Boundary |
@@ -893,12 +899,6 @@ Content-addressable config snapshots, auth-file exclusions, atomic restores, del
 | Symbol | Boundary |
 | --- | --- |
 | `inspectReproBundle` | Strictly read-only repro bundle validator verifying integrity.json SHA-256 hashes on single-read buffers, schema versions, memory bounds, and symlink/UNC/path-traversal safety. |
-
-### [`src/wsl-policy.js`](../src/wsl-policy.js)
-
-| Symbol | Boundary |
-| --- | --- |
-| `runWslPreMutationBackup` | Captures a scoped pre-mutation config recovery snapshot inside the target WSL distro via the isolated WSL bridge without touching Windows host backups. |
 
 <a id="config-writes"></a>
 ## `config-writes` - Config & File Writes
@@ -1001,6 +1001,12 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | Symbol | Boundary |
 | --- | --- |
 | `withCliActivity` | Wraps mutating CLI commands so each appends one secret-redacted record to activity.jsonl; an append failure never changes the command result or exit code. |
+
+### [`src/cli/wsl-bridge.js`](../src/cli/wsl-bridge.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `recordWslGuestActivity` | Appends one redacted CLI mutation record inside the target WSL distribution without modifying Windows host state. |
 
 ### [`src/config.js`](../src/config.js)
 
@@ -1428,12 +1434,6 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | `assertNotWindowsReservedPath` | Refuses filesystem targets containing Windows reserved device name segments (CON, PRN, AUX, NUL, COM1-9, LPT1-9). |
 | `isWindowsReservedDeviceName` | Detects Windows reserved DOS device names across case, extensions, trailing dots/spaces, and NTFS streams. |
 
-### [`src/wsl-bridge.js`](../src/wsl-bridge.js)
-
-| Symbol | Boundary |
-| --- | --- |
-| `recordWslGuestActivity` | Appends one redacted CLI mutation record inside the target WSL distribution without modifying Windows host state. |
-
 ### [`src/wsl.js`](../src/wsl.js)
 
 | Symbol | Boundary |
@@ -1444,6 +1444,25 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 ## `wsl-probe` - WSL Probing
 
 Read-only WSL distro enumeration, batched Linux inventory probes, and explicit distro termination/shutdown.
+
+### [`src/cli/wsl-bridge.js`](../src/cli/wsl-bridge.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `runWslBridgeCommand` | Executes hm inside the target WSL distribution through authoritative wsl.exe with shell: false, isolated env, and zero Windows host mutations. |
+
+### [`src/cli/wsl-policy.js`](../src/cli/wsl-policy.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `readWslDistroConfig` | Reads pinnedVersions, ignoredHarnesses, and offlineMode read-only from the target WSL distro's Linux config.json without touching Windows config. |
+| `runWslPreMutationBackup` | Captures a scoped pre-mutation config recovery snapshot inside the target WSL distro via the isolated WSL bridge without touching Windows host backups. |
+
+### [`src/cli/wsl-target.js`](../src/cli/wsl-target.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `listWslDistrosTrusted` | Enumerates WSL distributions read-only through the authoritative System32 wsl.exe without waking stopped VMs. |
 
 ### [`src/dotfiles.js`](../src/dotfiles.js)
 
@@ -1470,25 +1489,6 @@ Read-only WSL distro enumeration, batched Linux inventory probes, and explicit d
 | Symbol | Boundary |
 | --- | --- |
 | `updateWslHarness` | Executes a harness update inside a specified WSL distribution via wsl.exe with bash pipefail wrapping (refused when offline mode is active). |
-
-### [`src/wsl-bridge.js`](../src/wsl-bridge.js)
-
-| Symbol | Boundary |
-| --- | --- |
-| `runWslBridgeCommand` | Executes hm inside the target WSL distribution through authoritative wsl.exe with shell: false, isolated env, and zero Windows host mutations. |
-
-### [`src/wsl-policy.js`](../src/wsl-policy.js)
-
-| Symbol | Boundary |
-| --- | --- |
-| `readWslDistroConfig` | Reads pinnedVersions, ignoredHarnesses, and offlineMode read-only from the target WSL distro's Linux config.json without touching Windows config. |
-| `runWslPreMutationBackup` | Captures a scoped pre-mutation config recovery snapshot inside the target WSL distro via the isolated WSL bridge without touching Windows host backups. |
-
-### [`src/wsl-target.js`](../src/wsl-target.js)
-
-| Symbol | Boundary |
-| --- | --- |
-| `listWslDistrosTrusted` | Enumerates WSL distributions read-only through the authoritative System32 wsl.exe without waking stopped VMs. |
 
 ### [`src/wsl.js`](../src/wsl.js)
 

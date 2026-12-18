@@ -9,12 +9,7 @@ import { isWslInteropDir, partitionWslPathDirs } from './inventory-cache.js';
 import { isPathOrSubtreeWindowsMountInWsl } from './checked-removal.js';
 import { hasCacheWipeOccurred, isExecutableFile, readCacheWipeMarker, withCacheWipeLock } from './fs-safe.js';
 import { captureSubprocess } from './subprocess.js';
-import {
-  buildSafeCmdBatchArgs,
-  resolveWindowsCmdExe,
-  resolveWindowsCommand,
-  resolveWindowsNpmNodeShim,
-} from './updater.js';
+import { buildSafeCmdBatchArgs, resolveWindowsCmdExe, resolveWindowsCommand, resolveWindowsNpmNodeShim } from './updater.js';
 import {
   getVersionCachePath,
   readVersionCache,

@@ -6,7 +6,7 @@
  *   before symlink traversal) and then resolves the physical mount of the nearest existing ancestor.
  * - Detects Windows-backed WSL mounts (`drvfs` / `9p` / `v9fs` via `/proc/mounts` or `stat -f -c %T`,
  *   plus `/mnt/<drive>` paths) regardless of custom `/etc/wsl.conf` automount roots (e.g. `/c`).
- * Zero runtime dependencies; shared by both `src/wsl.js` inventory probes and `src/wsl-bridge.js`.
+ * Zero runtime dependencies; shared by both `src/wsl.js` inventory probes and `src/cli/wsl-bridge.js`.
  */
 
 export const WSL_MOUNT_GUARD_FUNCS = [
@@ -255,3 +255,26 @@ export function buildWslHarnessUpdateInvocation(distro, wrappedScript, opts = {}
     runOpts: { signal: opts.signal, emitFailureHint: opts.emitFailureHint, ...(opts.env ? { env: opts.env } : {}) },
   };
 }
+
+// Filter inventory search paths and resolve native binaries after the probe sets up PATH.
+export const WSL_INVENTORY_PATH_SETUP = [
+  'filter_native_dirs() {',
+  '  local d out=""; local -a arr; IFS=: read -ra arr <<< "$1"',
+  '  for d in "${arr[@]}"; do',
+  '    case "$d" in /*) ;; *) continue ;; esac',
+  '    is_windows_backed_path "$d" && continue',
+  '    case ":$out:" in *":$d:"*) continue ;; esac',
+  '    out="${out:+${out}:}${d}"',
+  '  done; printf "%s" "$out"',
+  '}',
+  'orig_path=$(filter_native_dirs "$orig_path")',
+  'extra_paths=$(filter_native_dirs "$extra_paths")',
+  'find_native_bin() {',
+  '  local name="$1" dirs="$2" d cand; local -a arr; IFS=: read -ra arr <<< "$dirs"',
+  '  for d in "${arr[@]}"; do',
+  '    [ -n "$d" ] || continue',
+  '    cand="${d%/}/$name"',
+  '    if [ -f "$cand" ] && [ -x "$cand" ] && ! is_windows_backed_path "$cand"; then printf "%s" "$cand"; return 0; fi',
+  '  done; return 1',
+  '}',
+].join('\n');

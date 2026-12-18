@@ -10,8 +10,7 @@ import {
   getGithubAuthOverrideReason,
   getLocalCacheWipeGeneration,
   isGithubAuthEnabled,
-  isOfflineError,
-  isOfflineMode,
+  isOfflineError, isOfflineMode,
   resolveNetworkTimeoutMs,
   setConfigUseGithubToken,
 } from './net.js';

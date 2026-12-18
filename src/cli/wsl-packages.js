@@ -17,7 +17,7 @@ import { checkLatestVersions } from '../versions.js';
 import { updateWslHarness } from '../updater.js';
 import { parseUpdateTargetId } from '../update-target-id.js';
 import { isKnownBackupHarness } from '../auto-backup.js';
-import { inferWslInstallOwner, resolveWslForceReinstallCommand } from '../wsl-policy.js';
+import { inferWslInstallOwner, resolveWslForceReinstallCommand } from './wsl-policy.js';
 export { inferWslInstallOwner, resolveWslForceReinstallCommand };
 import {
   WSL_POLICY_PRESERVING_UNSET_ARGS,
@@ -28,7 +28,7 @@ import {
   resolveTargetWslDistro,
   runWslBridgeCommand,
   runWslPreMutationBackup,
-} from '../wsl-bridge.js';
+} from './wsl-bridge.js';
 import {
   CliError,
   cleanSingleLine,
