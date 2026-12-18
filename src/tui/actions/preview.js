@@ -6,7 +6,7 @@ import { normalizeFsPath } from '../../platform.js';
 import { formatSkillVersionTag } from '../ecosystem.js';
 import { compareFilesRedacted } from '../../diff.js';
 import { redactSecretsText } from '../../redaction.js';
-import { sanitizeText } from '../../ansi.js';
+import { BOX, sanitizeText } from '../../ansi.js';
 import { previewEcosystemItem as buildEcosystemPreview, resolveSafeDiffReadPath } from '../../ecosystem.js';
 import {
   TIER3_FILE_BACKED_PREVIEW_KINDS,
@@ -408,7 +408,7 @@ export function createPreviewActions(ctx) {
               const banner = [
                 bannerHeading,
                 ...dm.copies.map((cp, idx) => `  ${idx + 1}. ${cp.label}: ${redactLine(cp.path)}`),
-                '─'.repeat(60),
+                BOX.h.repeat(60),
                 '',
               ];
               state.textModal = {
@@ -456,7 +456,7 @@ export function createPreviewActions(ctx) {
           ? [
               `Warning: ${rejected.length} copy could not be compared:`,
               ...rejected.map((r) => `  • ${redactLine(r.path)}: ${redactLine(r.error)}`),
-              '─'.repeat(60),
+              BOX.h.repeat(60),
               '',
             ]
           : [];

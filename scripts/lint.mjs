@@ -27,6 +27,7 @@ import {
   resolveExternalTool,
   unwrapWindowsNpmCmdShim as unwrapWindowsNpmCmdShimWithRoot,
 } from './external-tool.mjs';
+import { checkTuiStyle } from './lib/tui-style.mjs';
 import { tokenizeJs } from './lib/js-tokenize.mjs';
 import { CODEQL_PATTERN_RULES, checkCodeqlPatterns } from './lib/codeql-patterns.mjs';
 import { checkWorkflowLint, formatWorkflowToolStatus } from './lib/workflow-lint.mjs';
@@ -1181,6 +1182,8 @@ function main() {
   const files = collectJsFiles(SOURCE_DIRS);
   const syntaxRes = checkSyntax(files);
   const importRes = checkRelativeImports(files);
+  const tuiErrors = files.filter((file) => toRepoRel(file).startsWith('src/tui/'))
+    .flatMap((file) => checkTuiStyle(toRepoRel(file), fs.readFileSync(file, 'utf8')));
   const catchRes = checkEmptyCatches({ repoRoot: REPO_ROOT, files });
   const oxlintRes = checkOxlint({
     requireOxlint: cli.requireOxlint,
@@ -1201,6 +1204,7 @@ function main() {
   const allErrors = [
     ...syntaxRes.errors,
     ...importRes.errors,
+    ...tuiErrors,
     ...catchRes.errors,
     ...oxlintRes.errors,
     ...pkgRes.errors,

@@ -131,11 +131,11 @@ function canStartRegex(prevToken) {
  * unless `keepComments` is set; comment tokens never affect the regex-vs-division heuristic.
  *
  * @param {string} src
- * @param {{ keepComments?: boolean }} [options]
+ * @param {{ keepComments?: boolean, onTemplateText?: (text: string, line: number) => void }} [options]
  * Regex tokens retain their body and flags.
  * @returns {JsToken[]}
  */
-export function tokenizeJs(src, { keepComments = false } = {}) {
+export function tokenizeJs(src, { keepComments = false, onTemplateText } = {}) {
   const tokens = [];
   let lastCode = null;
   let prevCode = null;
@@ -161,9 +161,17 @@ export function tokenizeJs(src, { keepComments = false } = {}) {
 
   function scanTemplateChunk(startLine) {
     let chunkLine = startLine;
+    let text = '';
     while (i < len) {
       const ch = src[i];
       if (ch === '\\') {
+        if (onTemplateText) {
+          const esc = decodeEscape(src, i);
+          text += esc.value;
+          chunkLine += esc.lines;
+          i = esc.next;
+          continue;
+        }
         if (src[i + 1] === '\r' && src[i + 2] === '\n') {
           chunkLine++;
           i += 3;
@@ -173,6 +181,8 @@ export function tokenizeJs(src, { keepComments = false } = {}) {
         i += 2;
         continue;
       }
+      if (ch === '`' || (ch === '$' && src[i + 1] === '{')) onTemplateText?.(text, startLine);
+      else if (onTemplateText) text += ch;
       if (ch === '`') {
         i++;
         push({ type: 'template', value: '`', line: chunkLine });

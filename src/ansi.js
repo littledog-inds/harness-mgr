@@ -445,6 +445,8 @@ const BOX_UNICODE = {
   br: '╯',
   h: '─',
   v: '│',
+  teeDown: '┬',
+  branch: '└─',
   teeL: '├',
   teeR: '┤',
   cross: '┼',
@@ -457,11 +459,15 @@ const BOX_ASCII = {
   br: '+',
   h: '-',
   v: '|',
+  teeDown: '+',
+  branch: '`-',
   teeL: '+',
   teeR: '+',
   cross: '+',
 };
 
+export const SGR_RESET = '\x1b[0m';
+export const BORDER_OPENERS = Object.freeze({ '╯': '╰', '┛': '┗', '+': '+' });
 export const BOX = { ...BOX_UNICODE };
 
 export const SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];

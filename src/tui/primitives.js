@@ -1,5 +1,7 @@
 import { BOX, padRight, sanitizeText, theme, truncateVisible, visibleLength } from '../ansi.js';
 
+export { BREAKPOINTS as TUI_BREAKPOINTS } from './layout.js';
+
 /** Inspectors can reserve a fixed column or scale it to the available width. */
 export function kvRow(label, value, innerW, labelWidth = Math.max(10, visibleLength(label) + 1)) {
   const labelLen = visibleLength(label);

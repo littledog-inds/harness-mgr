@@ -155,7 +155,7 @@ function buildDetailLinesForItem(item, width) {
   lines.push(truncateVisible(`${c.gray('Remote:')} ${sanitizeText(item.remoteSummary || '(absent)')}`, width));
 
   if (item.hasDiff && Array.isArray(item.diff?.unifiedLines) && item.diff.unifiedLines.length > 0) {
-    lines.push(c.gray('─'.repeat(Math.max(4, Math.min(width, 48)))));
+    lines.push(c.gray(BOX.h.repeat(Math.max(4, Math.min(width, 48)))));
     lines.push(c.bold(c.cyan(`Redacted Unified Diff (+${item.diff.added || 0} / -${item.diff.removed || 0})`)));
     for (const raw of item.diff.unifiedLines) {
       const safe = sanitizeText(raw);

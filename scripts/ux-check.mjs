@@ -17,7 +17,7 @@ import { getAppVersion } from '../src/app-version.js';
 import { writeFileAtomic } from '../src/fs-safe.js';
 import { startIsolatedSession } from '../src/remote/soak-session.js';
 import { redactSmokeText } from './lib/smoke-remote-core.mjs';
-import { checkFocusScrollRestoration, compareUxMetrics } from './lib/ux-invariants.mjs';
+import { checkFooterParity, checkFocusScrollRestoration, compareUxMetrics } from './lib/ux-invariants.mjs';
 import { UX_SURFACES, scanTuiModalCoverage } from './lib/ux-surfaces.mjs';
 import { runGallery, sandboxEnv } from './ux-gallery.mjs';
 
@@ -155,6 +155,7 @@ export function buildBaselinePayload(metricsReport) {
         unreachableDigits: v.unreachableDigits,
         duplicateChrome: v.duplicateChrome,
         duplicateNotices: v.duplicateNotices ?? 0,
+        truncations: v.truncations,
         clipping: v.clipping,
         redactionLeaks: v.redactionLeaks,
         violationCount: v.violationCount,
@@ -170,6 +171,7 @@ export function buildBaselinePayload(metricsReport) {
       unreachableDigits: s.unreachableDigits,
       duplicateChrome: s.duplicateChrome,
       duplicateNotices: s.duplicateNotices ?? 0,
+      truncations: s.truncations,
       clipping: s.clipping,
       redactionLeaks: s.redactionLeaks,
       violationCount: s.violationCount,
@@ -178,7 +180,7 @@ export function buildBaselinePayload(metricsReport) {
   }
   return {
     schema: 'hm-ux-budget-baseline/1',
-    viewports: [...PR_VIEWPORTS],
+    viewports: Object.keys(metricsReport.summary.byViewport),
     surfaces,
   };
 }
@@ -254,6 +256,10 @@ export async function runUxCheck(opts = {}) {
       surfaces: manifest.surfaces,
     };
 
+    const styleViolations = [
+      ...checkFooterParity(manifest.frames),
+      ...manifest.frames.flatMap((f) => f.violations.map((v) => ({ ...v, message: `${f.id}: ${v.message}` }))),
+    ];
     const leaks = manifest.frames.filter((f) => f.colorLeak).length;
     let baseline = null;
     if (opts.baselinePath && fs.existsSync(opts.baselinePath)) {
@@ -261,10 +267,19 @@ export async function runUxCheck(opts = {}) {
     }
 
     if (opts.initBaseline || opts.updateBaseline) {
+      if (styleViolations.length) throw new Error(styleViolations.map((v) => v.message).join('\n'));
       if (!coverage.ok || manifest.failures.length > 0 || leaks > 0 || !focus.ok) {
         throw new Error('Cannot update UX baseline while coverage, capture, NO_COLOR, or focus checks are failing.');
       }
-      if (opts.updateBaseline && baseline) {
+      if (baseline) {
+        // A partial refresh would silently drop per-viewport ceilings from the next baseline.
+        for (const [id, surface] of Object.entries(baseline.surfaces)) {
+          for (const viewport of Object.keys(surface.byViewport ?? {})) {
+            if (!metricsReport.surfaces[id]?.byViewport[viewport]) {
+              throw new Error(`docs/tui-style-guide.md §5 Tables, Columns & Truncation: missing capture for ${id}@${viewport}`);
+            }
+          }
+        }
         const check = compareUxMetrics(baseline, metricsReport);
         if (!check.ok) {
           throw new Error(
@@ -280,14 +295,15 @@ export async function runUxCheck(opts = {}) {
     const ratchet = baseline
       ? compareUxMetrics(baseline, metricsReport)
       : { ok: (manifest.summary?.totalViolations || 0) === 0, regressions: [], improvements: [] };
-    // Downward-only PR gate: fails only on coverage/capture/NO_COLOR/focus failures or regressions vs baseline.
-    const ok = coverage.ok && manifest.failures.length === 0 && leaks === 0 && focus.ok && ratchet.ok;
+    // A baseline must never grandfather a style violation.
+    const ok = coverage.ok && manifest.failures.length === 0 && leaks === 0 && focus.ok && styleViolations.length === 0 && ratchet.ok;
 
     return {
       ok,
       coverage,
       frames: manifest.frames.length,
       failures: manifest.failures,
+      styleViolations,
       colorLeaks: leaks,
       focus,
       ratchet,
@@ -320,11 +336,12 @@ async function main(argv) {
         `${res.summary?.totalViolations || 0} violation(s) · ${res.ratchet.regressions.length} regression(s) · ` +
         `${res.ratchet.improvements.length} improvement(s) · focus ${res.focus.ok ? 'ok' : 'FAIL'}`
     );
-    if (!res.coverage.ok) console.error('Coverage gap:', JSON.stringify(res.coverage));
+    for (const v of res.styleViolations) console.error(v.message);
+    if (!res.coverage.ok) console.error('docs/tui-style-guide.md §12 Coverage gap:', JSON.stringify(res.coverage));
     for (const f of res.failures) console.error(`Capture failure [${f.id}]: ${f.error}`);
     for (const r of res.ratchet.regressions) console.error(`UX regression: ${r.message}`);
     for (const c of res.focus.checks.filter((x) => !x.ok)) {
-      console.error(`Focus check failed [${c.name}]: ${c.violations.map((v) => v.message).join('; ')}`);
+      console.error(`docs/tui-style-guide.md §8 Focus check failed [${c.name}]: ${c.violations.map((v) => v.message).join('; ')}`);
     }
   }
   return res.ok ? 0 : 1;

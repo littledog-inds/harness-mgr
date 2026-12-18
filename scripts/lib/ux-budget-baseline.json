@@ -16,6 +16,7 @@
       "unreachableDigits": 0,
       "duplicateChrome": 0,
       "duplicateNotices": 0,
+      "truncations": 0,
       "clipping": 0,
       "redactionLeaks": 0,
       "violationCount": 0,
@@ -28,6 +29,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 0,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -52,6 +54,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 0,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -68,6 +71,7 @@
       "unreachableDigits": 0,
       "duplicateChrome": 0,
       "duplicateNotices": 0,
+      "truncations": 6,
       "clipping": 0,
       "redactionLeaks": 0,
       "violationCount": 0,
@@ -80,6 +84,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 6,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -104,6 +109,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 1,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -120,6 +126,7 @@
       "unreachableDigits": 0,
       "duplicateChrome": 0,
       "duplicateNotices": 0,
+      "truncations": 6,
       "clipping": 0,
       "redactionLeaks": 0,
       "violationCount": 0,
@@ -132,6 +139,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 6,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -156,6 +164,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 2,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -172,6 +181,7 @@
       "unreachableDigits": 0,
       "duplicateChrome": 0,
       "duplicateNotices": 0,
+      "truncations": 5,
       "clipping": 0,
       "redactionLeaks": 0,
       "violationCount": 0,
@@ -184,6 +194,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 5,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -208,6 +219,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 0,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -224,6 +236,7 @@
       "unreachableDigits": 0,
       "duplicateChrome": 0,
       "duplicateNotices": 0,
+      "truncations": 0,
       "clipping": 0,
       "redactionLeaks": 0,
       "violationCount": 0,
@@ -236,6 +249,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 0,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -260,6 +274,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 0,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -276,6 +291,7 @@
       "unreachableDigits": 0,
       "duplicateChrome": 0,
       "duplicateNotices": 0,
+      "truncations": 2,
       "clipping": 0,
       "redactionLeaks": 0,
       "violationCount": 0,
@@ -288,6 +304,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 2,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -312,6 +329,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 1,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -328,6 +346,7 @@
       "unreachableDigits": 0,
       "duplicateChrome": 0,
       "duplicateNotices": 0,
+      "truncations": 1,
       "clipping": 0,
       "redactionLeaks": 0,
       "violationCount": 0,
@@ -340,6 +359,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 0,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -364,6 +384,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 1,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -380,6 +401,7 @@
       "unreachableDigits": 0,
       "duplicateChrome": 0,
       "duplicateNotices": 0,
+      "truncations": 1,
       "clipping": 0,
       "redactionLeaks": 0,
       "violationCount": 0,
@@ -392,6 +414,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 0,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -416,6 +439,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 1,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -432,6 +456,7 @@
       "unreachableDigits": 0,
       "duplicateChrome": 0,
       "duplicateNotices": 0,
+      "truncations": 3,
       "clipping": 0,
       "redactionLeaks": 0,
       "violationCount": 0,
@@ -444,6 +469,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 1,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -468,6 +494,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 3,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -484,6 +511,7 @@
       "unreachableDigits": 0,
       "duplicateChrome": 0,
       "duplicateNotices": 0,
+      "truncations": 1,
       "clipping": 0,
       "redactionLeaks": 0,
       "violationCount": 0,
@@ -496,6 +524,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 1,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -520,6 +549,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 0,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -536,6 +566,7 @@
       "unreachableDigits": 0,
       "duplicateChrome": 0,
       "duplicateNotices": 0,
+      "truncations": 1,
       "clipping": 0,
       "redactionLeaks": 0,
       "violationCount": 0,
@@ -548,6 +579,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 0,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -572,6 +604,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 1,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -588,6 +621,7 @@
       "unreachableDigits": 0,
       "duplicateChrome": 0,
       "duplicateNotices": 0,
+      "truncations": 0,
       "clipping": 0,
       "redactionLeaks": 0,
       "violationCount": 0,
@@ -600,6 +634,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 0,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -624,6 +659,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 0,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -640,6 +676,7 @@
       "unreachableDigits": 0,
       "duplicateChrome": 0,
       "duplicateNotices": 0,
+      "truncations": 6,
       "clipping": 0,
       "redactionLeaks": 0,
       "violationCount": 0,
@@ -652,6 +689,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 6,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -676,6 +714,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 0,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -692,6 +731,7 @@
       "unreachableDigits": 0,
       "duplicateChrome": 0,
       "duplicateNotices": 0,
+      "truncations": 2,
       "clipping": 0,
       "redactionLeaks": 0,
       "violationCount": 0,
@@ -704,6 +744,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 0,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -728,6 +769,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 2,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -744,6 +786,7 @@
       "unreachableDigits": 0,
       "duplicateChrome": 0,
       "duplicateNotices": 0,
+      "truncations": 0,
       "clipping": 0,
       "redactionLeaks": 0,
       "violationCount": 0,
@@ -756,6 +799,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 0,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -780,6 +824,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 0,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -796,6 +841,7 @@
       "unreachableDigits": 0,
       "duplicateChrome": 0,
       "duplicateNotices": 0,
+      "truncations": 1,
       "clipping": 0,
       "redactionLeaks": 0,
       "violationCount": 0,
@@ -808,6 +854,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 0,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -832,6 +879,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 1,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -848,6 +896,7 @@
       "unreachableDigits": 0,
       "duplicateChrome": 0,
       "duplicateNotices": 0,
+      "truncations": 7,
       "clipping": 0,
       "redactionLeaks": 0,
       "violationCount": 0,
@@ -860,6 +909,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 7,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -872,6 +922,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 2,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -900,6 +951,7 @@
       "unreachableDigits": 0,
       "duplicateChrome": 0,
       "duplicateNotices": 0,
+      "truncations": 4,
       "clipping": 0,
       "redactionLeaks": 0,
       "violationCount": 0,
@@ -912,6 +964,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 4,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -924,6 +977,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 2,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -952,6 +1006,7 @@
       "unreachableDigits": 0,
       "duplicateChrome": 0,
       "duplicateNotices": 0,
+      "truncations": 1,
       "clipping": 0,
       "redactionLeaks": 0,
       "violationCount": 0,
@@ -964,6 +1019,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 1,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -988,6 +1044,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 1,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -1004,6 +1061,7 @@
       "unreachableDigits": 0,
       "duplicateChrome": 0,
       "duplicateNotices": 0,
+      "truncations": 3,
       "clipping": 0,
       "redactionLeaks": 0,
       "violationCount": 0,
@@ -1016,6 +1074,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 2,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -1040,6 +1099,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 3,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -1056,6 +1116,7 @@
       "unreachableDigits": 0,
       "duplicateChrome": 0,
       "duplicateNotices": 0,
+      "truncations": 6,
       "clipping": 0,
       "redactionLeaks": 0,
       "violationCount": 0,
@@ -1068,6 +1129,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 6,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -1080,6 +1142,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 4,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -1108,6 +1171,7 @@
       "unreachableDigits": 0,
       "duplicateChrome": 0,
       "duplicateNotices": 0,
+      "truncations": 11,
       "clipping": 0,
       "redactionLeaks": 0,
       "violationCount": 0,
@@ -1120,6 +1184,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 11,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -1132,6 +1197,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 2,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -1160,6 +1226,7 @@
       "unreachableDigits": 0,
       "duplicateChrome": 0,
       "duplicateNotices": 0,
+      "truncations": 14,
       "clipping": 0,
       "redactionLeaks": 0,
       "violationCount": 0,
@@ -1172,6 +1239,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 14,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -1184,6 +1252,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 5,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -1212,6 +1281,7 @@
       "unreachableDigits": 0,
       "duplicateChrome": 0,
       "duplicateNotices": 0,
+      "truncations": 4,
       "clipping": 0,
       "redactionLeaks": 0,
       "violationCount": 0,
@@ -1224,6 +1294,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 4,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -1248,6 +1319,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 1,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -1264,6 +1336,7 @@
       "unreachableDigits": 0,
       "duplicateChrome": 0,
       "duplicateNotices": 0,
+      "truncations": 3,
       "clipping": 0,
       "redactionLeaks": 0,
       "violationCount": 0,
@@ -1276,6 +1349,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 0,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -1300,6 +1374,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 3,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -1316,6 +1391,7 @@
       "unreachableDigits": 0,
       "duplicateChrome": 0,
       "duplicateNotices": 0,
+      "truncations": 1,
       "clipping": 0,
       "redactionLeaks": 0,
       "violationCount": 0,
@@ -1328,6 +1404,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 0,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -1352,6 +1429,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 1,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -1368,6 +1446,7 @@
       "unreachableDigits": 0,
       "duplicateChrome": 0,
       "duplicateNotices": 0,
+      "truncations": 2,
       "clipping": 0,
       "redactionLeaks": 0,
       "violationCount": 0,
@@ -1380,6 +1459,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 2,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -1392,6 +1472,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 0,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -1420,6 +1501,7 @@
       "unreachableDigits": 0,
       "duplicateChrome": 0,
       "duplicateNotices": 0,
+      "truncations": 0,
       "clipping": 0,
       "redactionLeaks": 0,
       "violationCount": 0,
@@ -1432,6 +1514,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 0,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -1444,6 +1527,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 0,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -1472,6 +1556,7 @@
       "unreachableDigits": 0,
       "duplicateChrome": 0,
       "duplicateNotices": 0,
+      "truncations": 0,
       "clipping": 0,
       "redactionLeaks": 0,
       "violationCount": 0,
@@ -1484,6 +1569,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 0,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -1508,6 +1594,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 0,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -1524,6 +1611,7 @@
       "unreachableDigits": 0,
       "duplicateChrome": 0,
       "duplicateNotices": 0,
+      "truncations": 2,
       "clipping": 0,
       "redactionLeaks": 0,
       "violationCount": 0,
@@ -1536,6 +1624,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 2,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -1560,6 +1649,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 1,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -1576,6 +1666,7 @@
       "unreachableDigits": 0,
       "duplicateChrome": 0,
       "duplicateNotices": 0,
+      "truncations": 1,
       "clipping": 0,
       "redactionLeaks": 0,
       "violationCount": 0,
@@ -1588,6 +1679,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 1,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -1612,6 +1704,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 0,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -1628,6 +1721,7 @@
       "unreachableDigits": 0,
       "duplicateChrome": 0,
       "duplicateNotices": 0,
+      "truncations": 2,
       "clipping": 0,
       "redactionLeaks": 0,
       "violationCount": 0,
@@ -1640,6 +1734,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 1,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -1664,6 +1759,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 2,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -1680,6 +1776,7 @@
       "unreachableDigits": 0,
       "duplicateChrome": 0,
       "duplicateNotices": 0,
+      "truncations": 0,
       "clipping": 0,
       "redactionLeaks": 0,
       "violationCount": 0,
@@ -1692,6 +1789,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 0,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -1716,6 +1814,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 0,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -1732,6 +1831,7 @@
       "unreachableDigits": 0,
       "duplicateChrome": 0,
       "duplicateNotices": 0,
+      "truncations": 2,
       "clipping": 0,
       "redactionLeaks": 0,
       "violationCount": 0,
@@ -1744,6 +1844,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 2,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -1768,6 +1869,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 2,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -1784,6 +1886,7 @@
       "unreachableDigits": 0,
       "duplicateChrome": 0,
       "duplicateNotices": 0,
+      "truncations": 2,
       "clipping": 0,
       "redactionLeaks": 0,
       "violationCount": 0,
@@ -1796,6 +1899,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 0,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -1820,6 +1924,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 2,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -1836,6 +1941,7 @@
       "unreachableDigits": 0,
       "duplicateChrome": 0,
       "duplicateNotices": 0,
+      "truncations": 1,
       "clipping": 0,
       "redactionLeaks": 0,
       "violationCount": 0,
@@ -1848,6 +1954,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 0,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -1872,6 +1979,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 1,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -1888,6 +1996,7 @@
       "unreachableDigits": 0,
       "duplicateChrome": 0,
       "duplicateNotices": 0,
+      "truncations": 0,
       "clipping": 0,
       "redactionLeaks": 0,
       "violationCount": 0,
@@ -1900,6 +2009,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 0,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -1924,6 +2034,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 0,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -1940,6 +2051,7 @@
       "unreachableDigits": 0,
       "duplicateChrome": 0,
       "duplicateNotices": 0,
+      "truncations": 0,
       "clipping": 0,
       "redactionLeaks": 0,
       "violationCount": 0,
@@ -1952,6 +2064,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 0,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -1976,6 +2089,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 0,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -1992,6 +2106,7 @@
       "unreachableDigits": 0,
       "duplicateChrome": 0,
       "duplicateNotices": 0,
+      "truncations": 10,
       "clipping": 0,
       "redactionLeaks": 0,
       "violationCount": 0,
@@ -2004,6 +2119,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 10,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -2028,6 +2144,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 10,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -2044,6 +2161,7 @@
       "unreachableDigits": 0,
       "duplicateChrome": 0,
       "duplicateNotices": 0,
+      "truncations": 0,
       "clipping": 0,
       "redactionLeaks": 0,
       "violationCount": 0,
@@ -2056,6 +2174,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 0,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0
@@ -2080,6 +2199,7 @@
           "unreachableDigits": 0,
           "duplicateChrome": 0,
           "duplicateNotices": 0,
+          "truncations": 0,
           "clipping": 0,
           "redactionLeaks": 0,
           "violationCount": 0

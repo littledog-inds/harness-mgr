@@ -954,7 +954,7 @@ test('#86 tui: Installed tab unifies all 6 Discover types (CLI/TUI, APP, UTIL, M
   setIconMode('ascii');
   const frame = renderFrame(state, 132, 26, {});
   const plain = stripAnsi(frame);
-  for (const badge of ['CLI', 'APP', 'UTIL', 'MCP', 'SKL', 'LSP']) {
+  for (const badge of ['CLI', 'APP', 'UTIL', 'MCP', 'SKILL', 'LSP']) {
     assert.ok(plain.includes(badge), `Installed frame must render ${badge} badge:\n${plain}`);
   }
   for (const line of frame.split('\n')) {
