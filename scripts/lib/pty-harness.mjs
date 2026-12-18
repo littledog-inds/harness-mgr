@@ -74,14 +74,17 @@ export const DEFAULT_CONPTY_RESIZE_STORM_SIZES = Object.freeze([
   Object.freeze([80, 24]),
 ]);
 
-// A lone ESC can remain pending as a VT prefix in ConPTY until the next write.
-// Use the modal's printable close shortcut so we can check dismissal before sending q.
+// ConPTY's incremental redraw can leave old title cells in the driver's grid.
+// Prove focus returned to the main view: Preferences consumes '?' without opening Help.
+// Use printable toggles because ConPTY can buffer a lone ESC as a VT prefix.
 export function conPtyPreferencesSteps() {
   return [
     { type: 'write', text: 'P' },
     { type: 'wait_screen', contains: 'Preferences' },
     { type: 'write', text: ',' },
-    { type: 'wait_screen', contains: 'Preferences', absent: true },
+    { type: 'write', text: '?' },
+    { type: 'wait_screen', contains: 'Keyboard Shortcuts' },
+    { type: 'write', text: '?' },
   ];
 }
 

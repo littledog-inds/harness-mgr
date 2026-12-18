@@ -259,11 +259,13 @@ test('#651: serializeConPtyPlan, splitUtf8ByteChunks, and pty-suite CLI parser w
   assert.match(plan, /^USE_PROBE=1$/m);
   assert.match(plan, /^STEP=resize_storm\|52x15,84x24\|25\|120\|34\|112$/m);
   assert.match(plan, /^STEP=write_b64\|Aw==\|80$/m);
-  assert.deepEqual(plan.split(/\r?\n/).filter((line) => line.startsWith('STEP=')).slice(2, 6), [
+  assert.deepEqual(plan.split(/\r?\n/).filter((line) => line.startsWith('STEP=')).slice(2, -1), [
     'STEP=write_b64|UA==|80',
     'STEP=wait_screen|Preferences',
     'STEP=write_b64|LA==|80',
-    'STEP=wait_screen_absent|Preferences',
+    'STEP=write_b64|Pw==|80',
+    'STEP=wait_screen|Keyboard Shortcuts',
+    'STEP=write_b64|Pw==|80',
   ]);
 
   assert.equal(parseCliArgs(['--help']).help, true);
@@ -392,7 +394,7 @@ describe('#651: Real OS POSIX PTY terminal-emulator suite (Linux/macOS)', () => 
     }
   });
 
-  test('ConPTY Preferences keys close the modal before quit on a real PTY', (t) => {
+  test('ConPTY keys can open Help only after Preferences closes on a resized PTY', (t) => {
     if (process.platform === 'win32' || !py.ok) {
       t.skip(py.reason || 'Windows runs these steps in ConPTY');
       return;
@@ -402,6 +404,14 @@ describe('#651: Real OS POSIX PTY terminal-emulator suite (Linux/macOS)', () => 
       sandbox,
       steps: [
         { type: 'wait_initial' },
+        { type: 'resize', cols: 120, rows: 34, minLineLen: 112 },
+        // Negative control: without the close key, Preferences consumes '?'.
+        { type: 'write', text: 'P' },
+        { type: 'wait_screen', contains: 'Preferences' },
+        { type: 'write', text: '?' },
+        { type: 'assert_alive', forbidTexts: ['Keyboard Shortcuts'] },
+        { type: 'write', text: ',' },
+        { type: 'wait_main_restored', modalTitle: 'Preferences' },
         ...conPtyPreferencesSteps(),
         { type: 'wait_main_restored', modalTitle: 'Preferences' },
         { type: 'write', text: 'q' },
