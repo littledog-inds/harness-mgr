@@ -1,3 +1,4 @@
+import { supportsTestConcurrencyFlag } from '../scripts/lib/test-concurrency.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -129,6 +130,19 @@ test('#1188: hostile shards split unit files and run the matrix and MCP exactly 
   }
 });
 
+test('#656: hostile sharding applies only to node --test and preserves the worker limit', () => {
+  const env = { HM_TEST_CONCURRENCY: '2' };
+  const { unitShard } = parseHostileArgs(['--unit-shard=1/2']);
+  const workers = supportsTestConcurrencyFlag() ? ['--test-concurrency=2'] : [];
+  assert.deepEqual(buildSuiteArgs('unit', 'win32', env, unitShard), ['--test', ...workers, '--test-shard=1/2']);
+  for (const suite of ['matrix', 'mcp']) {
+    assert.deepEqual(buildSuiteArgs(suite, 'win32', env, unitShard), buildSuiteArgs(suite, 'win32', env));
+  }
+  for (const shard of ['', '0/2', '3/2', '1/0', '1/2x', '1/2 --help']) {
+    assert.match(parseHostileArgs([`--unit-shard=${shard}`]).error, /Invalid unit shard/);
+  }
+});
+
 test('#1194: hostile unit shards preserve concurrency and run the CLI matrix and MCP once', () => {
   for (let i = 1; i <= 4; i++) {
     const shard = `${i}/4`;
@@ -212,6 +226,15 @@ test('#748, #1087: CI and nightly QA use the same hostile suite, scoping long-pa
   assert.deepEqual(JSON.parse(matrix[1]), [ubuntu]);
   assert.deepEqual(JSON.parse(matrix[2]), [ubuntu, macos, ...windows, ...windowsLongPath]);
   assert.deepEqual(JSON.parse(matrix[3]), [ubuntu, macos, ...windows]);
+  for (const jobs of [windows, windowsLongPath]) {
+    const suites = jobs.flatMap(row => {
+      const args = row.profile_shard ? [`--shard=${row.profile_shard}`] : [row.args, `--unit-shard=${row.shard}`];
+      const opts = parseHostileArgs(args, '26.0.0');
+      assert.ifError(opts.error);
+      return opts.suites;
+    });
+    assert.deepEqual(suites, jobs === windows ? ['unit', 'matrix', 'unit', 'mcp'] : ['unit', 'matrix', 'mcp', 'unit', 'unit', 'unit']);
+  }
 });
 
 test('#652: a hook under a home with $, quotes, and spaces still gets its CRLF shebang check', () => {

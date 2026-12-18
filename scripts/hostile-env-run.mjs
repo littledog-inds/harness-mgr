@@ -14,7 +14,7 @@ import { appendTestConcurrencyArg } from './lib/test-concurrency.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SUITE_TIMEOUT_MS = 20 * 60 * 1000;
-// Full unsharded `node --test` on loaded Windows runners can exceed 20m; leave headroom inside the 45m job cap.
+// CI shards Windows units to leave headroom inside the 45m job cap.
 const UNIT_SUITE_TIMEOUT_MS = 35 * 60 * 1000;
 // Loaded Windows CI runners running hostile paths + Defender can occasionally spike past the 20s default
 // CLI matrix per-subprocess cap; give the matrix suite 45s per-case headroom on Windows (#1062).
