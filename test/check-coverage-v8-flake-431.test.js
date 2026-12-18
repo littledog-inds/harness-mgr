@@ -88,6 +88,19 @@ test('Linux Node 26 reports the empty file before the summary on stderr', () => 
   }
 });
 
+test('#1248 Ubuntu Node 26 retries an empty coverage file only after a passing suite', () => {
+  const warning = `ℹ Warning: Could not report code coverage. ${EMPTY_FILE_ERROR} /tmp/node-coverage-ez6XeH/coverage-38182-1797550501995-0.json`;
+  const retry = (stderr) => isTransientV8CoverageJsonFlake(lcovRes({ stderr }), 'lcov', { platform: 'linux' });
+  const output = `${warning}\n${summary({ tests: 5565, pass: 5520, skipped: 45 })}\n`;
+  assert.equal(retry(output), true);
+  assert.equal(retry(output.replace('fail 0', 'fail 1')), false);
+  assert.equal(retry(output.replace('cancelled 0', 'cancelled 1')), false);
+  assert.equal(retry(output.replace('ℹ cancelled 0\n', '')), false);
+  assert.equal(retry(warning), false);
+  assert.equal(retry(output.replace(EMPTY_FILE_ERROR, 'Error: permission denied')), false);
+  assert.equal(retry(`${warning}\n${summary({ tests: 0 })}`), false);
+});
+
 function runEmptyCoverageFixture(t, reporterArgs) {
   const dir = fs.mkdtempSync(path.join(tmpdir(), 'hm-809-'));
   t.after(() => rmTemp(dir));
