@@ -2259,7 +2259,7 @@ export function createIsolatedSandbox(options = {}) {
   );
 
   if (seedCaches) {
-    // `version-cache.json` is read from HM_CONFIG_DIR when that is set, so seed both directories.
+    // Seed both the active cache and the config fallback.
     for (const dir of new Set([cacheDir, configDir])) {
       seedOfflineSandboxCaches(dir, pkgVersion, LOOPBACK_REGISTRY_URL);
     }

@@ -155,6 +155,7 @@ fs.writeFileSync(path.join(process.env.HM_CACHE_DIR, 'claimed'), '', { flag: 'wx
 function refreshCases(sandbox, platform = process.platform) {
   const [refresh] = buildExecutionMatrix(meta, sandbox, { caseId: REFRESH_ALL_ID, platform });
   assert.equal(refresh.id, REFRESH_ALL_ID);
+  assert.equal(refresh.isolatedCache, true);
   return Array(5).fill(refresh);
 }
 

@@ -1028,11 +1028,12 @@ function printUsage() {
 }
 
 // Node 24+ names empty files explicitly. Node 26 also names the file when a write
-// stops mid-string (#1270). Keep the older, pathless syntax error Windows-only (#431).
+// stops mid-string (#1270) or after an opening brace (#651).
+// Keep the older, pathless syntax error Windows-only (#431).
 const V8_EMPTY_FILE_RE =
   /Warning:\s*Could not report code coverage\.\s*Error \[ERR_OPERATION_FAILED\]: Operation failed: coverage file is empty:/;
-const V8_PARTIAL_STRING_RE =
-  /^(?:ℹ )?Warning: Could not report code coverage\. Error \[ERR_OPERATION_FAILED\]: Operation failed: failed to parse coverage file [^\r\n]*[/\\]coverage-\d+-\d+-\d+\.json: Unterminated string in JSON at position \d+ \(line \d+ column \d+\)$/m;
+const V8_PARTIAL_JSON_RE =
+  /^(?:ℹ )?Warning: Could not report code coverage\. Error \[ERR_OPERATION_FAILED\]: Operation failed: failed to parse coverage file [^\r\n]*[/\\]coverage-\d+-\d+-\d+\.json: (?:Unterminated string|Expected property name or '\}') in JSON at position \d+ \(line \d+ column \d+\)$/m;
 const V8_LEGACY_JSON_RE =
   /Warning:\s*Could not report code coverage\.\s*SyntaxError:\s*Unexpected end of JSON input/;
 
@@ -1055,7 +1056,7 @@ export function isTransientV8CoverageJsonFlake(res, reporter, { platform = proce
   const output = stripAnsiCodes(`${stderr}\n${stdout}`);
   const emptyFile = (platform === 'win32' || platform === 'linux') && V8_EMPTY_FILE_RE.test(output);
   const legacyWarning = platform === 'win32' && V8_LEGACY_JSON_RE.test(output);
-  if (!emptyFile && !legacyWarning && !V8_PARTIAL_STRING_RE.test(output)) return false;
+  if (!emptyFile && !legacyWarning && !V8_PARTIAL_JSON_RE.test(output)) return false;
 
   const counts = parseTestSummaryCounts(reporter === 'lcov' ? stderr : stdout);
   if (!counts) return false;

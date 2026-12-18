@@ -608,6 +608,7 @@ npm publishing is skipped unless the `NPM_TRUSTED_PUBLISHER` variable is `true` 
 A child process can stop before it finishes its coverage file. `scripts/check-coverage.mjs` retries once for these warnings:
 
 - On any platform, Node 26 reports an unterminated JSON string in a named V8 coverage file ([#1270](https://github.com/littledog-inds/harness-mgr/issues/1270)).
+- On any platform, Node 26 reports `Expected property name or '}'` after a write stops at an opening brace in a named V8 coverage file ([#651](https://github.com/littledog-inds/harness-mgr/issues/651)).
 - On Linux and Windows, Node reports an empty coverage file.
 - On Windows, Node reports `Unexpected end of JSON input` ([#431](https://github.com/littledog-inds/harness-mgr/issues/431)).
 
