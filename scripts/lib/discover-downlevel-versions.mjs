@@ -145,7 +145,8 @@ export async function resolveDownlevelVersion(item, { maxAgeReleases = 1, fetchI
     if (!older.length) return { ...skip('no-prior-release'), source };
     const age = Math.min(maxAgeReleases, older.length);
     const prior = older[age - 1];
-    return { status: /** @type {const} */ ('resolved'), source, name, current, prior, ref: versions.get(prior), age };
+    return { status: /** @type {const} */ ('resolved'), source, name, current, prior, ref: versions.get(prior), age,
+      ...(source === 'skill' ? { currentRef: versions.get(current) } : {}) };
   } catch {
     if (signal?.aborted) return failure('cancelled');
     return failure(controller.signal.aborted ? 'registry-timeout' : 'registry-unavailable');

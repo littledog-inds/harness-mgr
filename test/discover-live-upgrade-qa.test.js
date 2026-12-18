@@ -127,7 +127,7 @@ test('offline CLI plans filter before sharding, write private JSON and never sta
     assert.equal(reports.at(-1).maxAgeReleases, 3);
   }
   assert.deepEqual(reports.flatMap((r) => r.results.map((i) => i.id)).sort(), ['aider', 'claude', 'codex']);
-  for (const args of [['--only', 'unknown'], ['--only', 'util-uv'], ['--only', ''], ['--category', 'skills'],
+  for (const args of [['--only', 'unknown'], ['--only', 'util-uv'], ['--only', ''], ['--category', 'apps'],
     ['--shard', '3/2'], ['--out', ' '], ['--bad'], ['--max-age-releases', '0'], ['--max-age-releases', '1.5']]) {
     assert.equal(await main(args, deps), 2);
   }

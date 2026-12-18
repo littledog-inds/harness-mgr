@@ -152,15 +152,17 @@ export function buildDiscoverIssuePayload(occurrences, { comment = false, secret
   const platforms = [...new Set(list.map((o) => clean(o.platform, 32)))];
   const fingerprints = [...new Set(list.map((o) => o.fingerprint))];
   const prefix = primary.issueType === 'feature' ? 'feat(discover)' : 'fix(discover)';
-  const title = `${prefix}: ${clean(primary.itemId, 48)} fails live install QA (${clean(primary.failureClass, 32)})`.slice(
+  const upgrade = primary.executionMode === 'live-upgrade';
+  const suite = upgrade ? 'Upgrade' : 'Install';
+  const title = `${prefix}: ${clean(primary.itemId, 48)} fails live ${suite.toLowerCase()} QA (${clean(primary.failureClass, 32)})`.slice(
     0,
     140
   );
 
   const lines = [
     comment
-      ? `Observed the same Discovery Live Install QA failure on **${platforms.join(', ')}**.`
-      : `The automated Discovery Live Install QA harness (#1185) detected a **${primary.issueType === 'feature' ? 'missing capability / improvement' : 'broken install or detection bug'}** for \`${clean(primary.itemId, 60)}\`.`,
+      ? `Observed the same Discovery Live ${suite} QA failure on **${platforms.join(', ')}**.`
+      : `The automated Discovery Live ${suite} QA harness (#${upgrade ? 1227 : 1185}) detected a **${primary.issueType === 'feature' ? 'missing capability / improvement' : 'broken install or detection bug'}** for \`${clean(primary.itemId, 60)}\`.`,
     '',
     `- Item: \`${clean(primary.itemId, 60)}\` (${clean(primary.itemName, 60)}, category: \`${clean(primary.category, 24)}\`)`,
     `- Failure class: \`${clean(primary.failureClass, 40)}\` (\`type: ${primary.issueType}\`)`,
@@ -177,7 +179,7 @@ export function buildDiscoverIssuePayload(occurrences, { comment = false, secret
     'Error snippet (redacted):',
     '',
     '```text',
-    r(primary.detail || primary.summary, MAX_DETAIL_CHARS).replace(/```/g, "'''"),
+    ...(upgrade ? list : [primary]).map((o) => r(o.detail || o.summary, MAX_DETAIL_CHARS).replace(/```/g, "'''")),
     '```',
     '',
     `<!-- ${MARK_DISCOVER_FAMILY}: ${primary.family} -->`,

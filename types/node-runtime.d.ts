@@ -247,6 +247,7 @@ declare module 'node:url' {
 }
 
 declare module 'node:util' {
+  export function isDeepStrictEqual(a: unknown, b: unknown): boolean;
   export function parseArgs(config?: any): any;
   export function stripVTControlCharacters(str: string): string;
   export function promisify(fn: any): any;
