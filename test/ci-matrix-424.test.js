@@ -48,7 +48,6 @@ test('#424, #774, #777, #834: Ubuntu runs Node 26 coverage on non-docs changes a
     "      NODE_VERSION: '26'",
     '    steps: *coverage-steps',
   ]) assert.ok(macos.split('\n').includes(line), line);
-  assert.ok(jobBlock('static-analysis').includes('runs-on: ubuntu-slim'));
 });
 
 test('#424, #777, #1087: Windows Node 26 runs in 4 shards with WinGet validation on shard 1 and skips Draft PRs', () => {

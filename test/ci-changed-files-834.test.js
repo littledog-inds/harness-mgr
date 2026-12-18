@@ -398,9 +398,7 @@ test('#834: ci.yml has no top-level paths filter, defines internal changes job, 
   assert.doesNotMatch(onBlock, /\bpaths(?:-ignore)?:/, 'ci.yml must never use top-level paths filters');
 
   const changes = jobBlock('changes');
-  assert.ok(changes.includes('runs-on: ubuntu-slim'));
   assert.ok(changes.includes('persist-credentials: false'));
-  assert.ok(changes.includes('fetch-depth: 0'));
   for (const key of ['docs_only', 'code_or_scripts', 'hostile_env_relevant', 'hostile_long_path_relevant', 'workflows']) {
     assert.ok(changes.includes(`${key}: \${{ steps.classify.outputs.${key} }}`), `changes must expose ${key}`);
   }
@@ -460,7 +458,22 @@ test('#1289: changes reuses Node >=20 and keeps a cold-install fallback before c
   }
 });
 
-test('#834: CI Gate enforces fast-path, hostile-env, fail-closed, and output-validation policies in bash', (t) => {
+test('#1288: main pushes use standard runners and shallow checkouts without losing PR or merge group history', () => {
+  for (const [id, depth] of [['changes', 0], ['static-analysis', 2]]) {
+    const job = jobBlock(id);
+    assert.ok(job.split('\n').includes("    runs-on: ${{ github.event_name == 'push' && 'ubuntu-latest' || 'ubuntu-slim' }}"), id);
+    const checkout = job.split('\n      - name: ').find(step => step.includes('uses: actions/checkout@'));
+    assert.ok(checkout, id);
+    assert.ok(checkout.split('\n').includes(`          fetch-depth: \${{ github.event_name == 'push' && 1 || ${depth} }}`), id);
+    assert.doesNotMatch(checkout, /continue-on-error|^ {8}if:/m);
+    assert.doesNotMatch(job, /^ {4}(?:continue-on-error|if):/m);
+  }
+  const installer = jobBlock('static-analysis').split('\n      - name: ').find(step => step.includes('id: installer'));
+  assert.ok(installer?.includes("        if: github.event_name == 'pull_request'\n"));
+  assert.ok(installer.includes('git diff --quiet HEAD^1 HEAD'));
+});
+
+test('#834, #1288: CI Gate enforces fast-path, hostile-env, fail-closed, and output-validation policies in bash', (t) => {
   if (!fs.existsSync(bash)) return t.skip('Bash is unavailable');
 
   const block = jobBlock('ci-gate');
@@ -607,6 +620,29 @@ test('#834: CI Gate enforces fast-path, hostile-env, fail-closed, and output-val
     assert.equal(runGate({ EVENT_NAME: event, DOCS_ONLY: 'false', HOSTILE_ENV_RELEVANT: 'false', HOSTILE_LONG_PATH_RELEVANT: 'false' }).status, 1);
     assert.equal(runGate({ EVENT_NAME: event, DOCS_ONLY: 'false', HOSTILE_ENV_RELEVANT: 'true', HOSTILE_LONG_PATH_RELEVANT: 'false' }).status, 1);
     assert.equal(runGate({ EVENT_NAME: event, DOCS_ONLY: 'false', HOSTILE_ENV_RELEVANT: 'true', HOSTILE_LONG_PATH_RELEVANT: 'true' }).status, 0);
+  }
+
+  // Run 50377429156 lost both checkouts. Neither job may fail silently on a push.
+  const push = { EVENT_NAME: 'push', RESULT_TEST_MACOS: 'skipped', RESULT_HOSTILE_ENV: 'skipped' };
+  const failed = runGate({
+    ...push, RESULT_CHANGES: 'failure', RESULT_STATIC_ANALYSIS: 'failure',
+    DOCS_ONLY: '', HOSTILE_ENV_RELEVANT: '', HOSTILE_LONG_PATH_RELEVANT: '',
+    RESULT_SECURITY_LINT: 'skipped', RESULT_TEST: 'skipped', RESULT_TEST_WINDOWS: 'skipped',
+    RESULT_FUZZ_MONKEY_LIFECYCLE: 'skipped', RESULT_UX_INVARIANTS: 'skipped', RESULT_INSTALLER: 'skipped',
+  });
+  assert.equal(failed.status, 1);
+  assert.match(failed.stdout, /::error::changes: failure/);
+  assert.match(failed.stdout, /::error::static-analysis: failure/);
+
+  // A depth-one push has no local parent. Feed actual classifier outputs into the gate.
+  const result = evaluateCiChanges({ eventName: 'push', gitRunner: () => assert.fail('push must not need git history') });
+  const outputs = Object.fromEntries(['docs_only', 'hostile_env_relevant', 'hostile_long_path_relevant']
+    .map(key => [key.toUpperCase(), String(result[key])]));
+  assert.equal(result.fail_closed, false);
+  const recovered = runGate({ ...push, ...outputs });
+  assert.equal(recovered.status, 0, recovered.stdout + recovered.stderr);
+  for (const key of ['RESULT_CHANGES', 'RESULT_STATIC_ANALYSIS']) {
+    assert.equal(runGate({ ...push, ...outputs, [key]: 'failure' }).status, 1, key);
   }
 
   // 5. Invalid or inconsistent classifier outputs MUST FAIL

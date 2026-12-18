@@ -60,7 +60,8 @@ jobs:
   # always runs and reports on pull_request and merge_group.
   changes:
     name: Classify changed files
-    runs-on: ubuntu-slim
+    # Both slim runners exhausted checkout retries on the same main push (#1288).
+    runs-on: ${{ github.event_name == 'push' && 'ubuntu-latest' || 'ubuntu-slim' }}
     # A cold Node download can exceed five minutes (#1289).
     timeout-minutes: 15
     permissions:
@@ -79,7 +80,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0
+          # Push classification runs the full matrix without reading the diff.
+          fetch-depth: ${{ github.event_name == 'push' && 1 || 0 }}
 
       # The dependency-free classifier supports Node 20+. Keep runtime tests on their matrix versions.
       - name: Check runner Node.js
@@ -107,7 +109,7 @@ jobs:
 
   static-analysis:
     name: Static analysis (Oxlint + Typecheck)
-    runs-on: ubuntu-slim
+    runs-on: ${{ github.event_name == 'push' && 'ubuntu-latest' || 'ubuntu-slim' }}
     timeout-minutes: 15
     permissions:
       contents: read
@@ -119,7 +121,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 2
+          # Only the PR installer check needs HEAD^1.
+          fetch-depth: ${{ github.event_name == 'push' && 1 || 2 }}
 
       - name: Check installer paths in the PR merge commit
         id: installer

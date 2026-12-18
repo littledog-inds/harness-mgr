@@ -1,10 +1,11 @@
-import test, { after } from 'node:test';
+import test, { after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
+import { pinSharedAncestorTimes } from './helpers/coord-ancestors.js';
 import { rmTemp } from './helpers/rm-temp.js';
 
 // Isolate home/config/cache BEFORE importing app modules so tests never read or write real user files.
@@ -30,6 +31,8 @@ after(() => {
 });
 
 const { clearWindowsCoordParentCache } = await import('../src/windows-coord-parent.js');
+const { getCacheWipeLockPath } = await import('../src/fs-safe.js');
+const { CACHE_COORD_DIR_NAME } = await import('../src/coord-parents.js');
 const [cacheMod, { runTui }, { DEFAULT_CONFIG }, { stripAnsi }, stateMod, { getEffectiveCatalog }] = await Promise.all([
   import('../src/inventory-cache.js'),
   import('../src/tui.js'),
@@ -58,6 +61,20 @@ const {
 const { createInitialTuiState, hydrateStateFromInventoryCache, patchInventoryBucket } = stateMod;
 
 const IS_WIN = process.platform === 'win32';
+// Windows locks use the OS profile, ignoring HOME and USERPROFILE. Sibling workers
+// changing the shared lock directory can invalidate a cold verification before save.
+const coordProfile = IS_WIN
+  ? fs.realpathSync.native(fs.mkdtempSync(path.join(os.userInfo().homedir, 'hm-260-')))
+  : null;
+if (coordProfile) {
+  beforeEach((t) => {
+    const user = os.userInfo();
+    t.mock.method(os, 'userInfo', () => ({ ...user, homedir: coordProfile }));
+    pinSharedAncestorTimes(t, coordProfile);
+  });
+  after(() => rmTemp(coordProfile));
+}
+
 // Assembled at runtime so no secret-shaped literal sits in the source tree.
 const FAKE_API_KEY = ['sk', 'ant', 'api03', 'A'.repeat(32)].join('-');
 const FAKE_GH_TOKEN = `ghp_${'b'.repeat(36)}`;
@@ -684,9 +701,9 @@ function createTuiHarness({ configDir, harnessIds = ['claude', 'codex', 'gemini'
       events.push('cache:load');
       return loadInventoryCache({ configDir });
     },
-    saveInventoryCache: (snapshot) => {
+    saveInventoryCache: (snapshot, opts) => {
       events.push('cache:save');
-      return saveInventoryCache(snapshot, { configDir, fsOps: null });
+      return saveInventoryCache(snapshot, { ...opts, configDir, fsOps: null });
     },
     invalidateInventoryCache: (target) => {
       events.push(`cache:invalidate:${JSON.stringify(target ?? 'all')}`);
@@ -699,7 +716,7 @@ function createTuiHarness({ configDir, harnessIds = ['claude', 'codex', 'gemini'
       stdout: tty.stdout,
       signalTarget: tty.signalTarget,
       exitFn: tty.exitFn,
-      env: { HM_NO_WELCOME: '1' },
+      env: { HM_NO_WELCOME: '1', HM_CONFIG_DIR: configDir },
       escapeCodeTimeout: 10,
       flags,
       services,
@@ -828,7 +845,11 @@ test('#260 TUI: first-ever run (no cache) streams each bucket instead of blockin
     clearWindowsCoordParentCache();
     t.gates.utilities.resolve();
     ctl = await startPromise;
+    assert.ok(t.events.includes('cache:save'), 'foreground refresh must attempt the cold cache write');
     const firstSave = loadInventoryCache({ configDir });
+    if (IS_WIN) {
+      assert.equal(path.dirname(getCacheWipeLockPath(configDir)), path.join(coordProfile, CACHE_COORD_DIR_NAME));
+    }
     assert.deepEqual(firstSave?.buckets.harnesses.items.map((h) => h.id), ['claude', 'codex']);
     assert.equal(firstSave.buckets.utilities.items.length, 1);
     assert.equal(firstSave.buckets.ecosystem, undefined);
