@@ -11,9 +11,9 @@ import readline from 'node:readline';
 import { PassThrough } from 'node:stream';
 import { spawnSync } from 'node:child_process';
 
-import { createInputDemuxer } from '../src/tui/input.js';
-import { handleFilterInputKeypress } from '../src/tui/keypress/global.js';
-import { rmTemp } from './helpers/rm-temp.js';
+import { createInputDemuxer } from '../../src/tui/input.js';
+import { handleFilterInputKeypress } from '../../src/tui/keypress/global.js';
+import { rmTemp } from '../helpers/rm-temp.js';
 import {
   CONPTY_DRIVER_SOURCE_PATH,
   DEFAULT_CONPTY_RESIZE_STORM_SIZES,
@@ -38,8 +38,8 @@ import {
   runWindowsConPtyScenario,
   serializeConPtyPlan,
   splitUtf8ByteChunks,
-} from '../scripts/lib/pty-harness.mjs';
-import { formatUsage, parseCliArgs } from '../scripts/pty-suite.mjs';
+} from '../../scripts/lib/pty-harness.mjs';
+import { formatUsage, parseCliArgs } from '../../scripts/pty-suite.mjs';
 
 // ---------------------------------------------------------------------------
 // 1. Cross-platform unit & contract tests (Linux / macOS / Windows / WSL)
