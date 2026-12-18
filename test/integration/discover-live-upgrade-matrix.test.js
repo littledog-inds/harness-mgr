@@ -375,12 +375,12 @@ test('the issue job discards untrusted artifact fields, dry runs, skips, and inv
 });
 
 test('#1289 live upgrade fallback only installs pinned uv wheels with SHA-256 checks', () => {
-  const workflow = fs.readFileSync(new URL('../.github/workflows/discover-live-upgrade.yml', import.meta.url), 'utf8');
+  const workflow = fs.readFileSync(new URL('../../.github/workflows/discover-live-upgrade.yml', import.meta.url), 'utf8');
   const installs = workflow.split('\n').filter(line => /\bpip\d*\s+install\b/.test(line));
   assert.deepEqual(installs.map(line => line.trim()), [
     'python -m pip install --require-hashes --only-binary=:all: -r .github/tools/requirements-uv.txt',
   ]);
-  const requirements = fs.readFileSync(new URL('../.github/tools/requirements-uv.txt', import.meta.url), 'utf8');
+  const requirements = fs.readFileSync(new URL('../../.github/tools/requirements-uv.txt', import.meta.url), 'utf8');
   const entries = requirements.replace(/\\\r?\n/g, ' ').trim().split(/\r?\n/).filter(line => !line.startsWith('#'));
   assert.equal(entries.length, 1);
   const [pin, ...hashes] = entries[0].split(/\s+/);
