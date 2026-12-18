@@ -111,6 +111,7 @@ test('#652: hostile-env-run parses suites and rejects unknown input', () => {
 test('#1188: hostile shards split unit files and run the matrix and MCP exactly once per Windows profile', () => {
   for (const [shard, extra] of [['1/2', 'matrix'], ['2/2', 'mcp']]) {
     const opts = parseHostileArgs(['--long-path', `--shard=${shard}`], '20.5.0');
+    assert.equal(opts.error, undefined);
     assert.equal(opts.longPath, true);
     assert.equal(opts.shard, shard);
     assert.deepEqual(opts.suites, ['unit', extra]);
@@ -118,7 +119,9 @@ test('#1188: hostile shards split unit files and run the matrix and MCP exactly 
     assert.deepEqual(buildSuiteArgs(extra, 'win32', {}, opts.shard), buildSuiteArgs(extra, 'win32', {}));
   }
   assert.match(parseHostileArgs(['--shard=1/2'], '20.4.1').error, /Node 20.5/);
-  assert.deepEqual(parseHostileArgs([], '20.0.0').suites, Object.keys(SUITES));
+  const unsharded = parseHostileArgs([], '20.0.0');
+  assert.equal(unsharded.error, undefined);
+  assert.deepEqual(unsharded.suites, Object.keys(SUITES));
   assert.equal(parseHostileArgs(['--shard=2/2'], '26.0.0').error, undefined);
   for (const args of [['--shard=3/2'], ['--shard=1/3'], ['--shard=1/2', '--shard=2/2'],
     ['--suite=unit', '--shard=1/2'], ['--shard=2/2', '--suite', 'mcp']]) {
