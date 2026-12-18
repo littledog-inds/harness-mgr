@@ -15,9 +15,9 @@ Use [`TUI_BREAKPOINTS`](../src/tui/primitives.js) for column thresholds. Measure
 | Columns | Layout for new surfaces |
 | --- | --- |
 | Below 60 or fewer than 18 rows | Show the resize message and keep quit available. |
-| 60–79 | Keep the list visible. Open details in a popup. |
-| 80–103 | Add secondary columns if they fit. Stack details when height permits. |
-| 104–127 | Place the inspector beside the list if both fit. |
+| 60 to 79 | Keep the list visible. Open details in a popup. |
+| 80 to 103 | Add secondary columns if they fit. Stack details when height permits. |
+| 104 to 127 | Place the inspector beside the list if both fit. |
 | 128+ | Add a category rail only if all three panes fit. |
 
 Reserve at least 18 cells for Name, 28 for the Doctor title, 10 for Status and 36 for the Inspector.
@@ -93,7 +93,7 @@ On `Esc`, restore the previous focus, selection and scroll position.
 
 ## 9. Notices & Error Copy
 
-Say what happened and give the next action. For example, “Scan failed. Press r to retry.”
+Say what happened and give the next action. For example, "Scan failed. Press r to retry."
 Show a message in one place. A footer notice suppresses its toast. Keep raw `UPPER_SNAKE:` codes in diagnostic records, outside primary copy.
 
 ## 10. Mouse, Hover & Input Safety

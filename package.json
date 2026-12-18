@@ -45,7 +45,6 @@
     "lint:size:update": "node ./scripts/size-ratchet.mjs --update",
     "typecheck": "node ./scripts/typecheck.mjs",
     "man:generate": "node ./scripts/generate-man.mjs",
-    "docs:check": "node --test test/docs-structure.test.js test/docs-freshness-835.test.js",
     "man:check": "node ./scripts/generate-man.mjs --check",
     "trust:generate": "node ./scripts/generate-trust-index.mjs",
     "ux:gallery": "node ./scripts/ux-gallery.mjs",
