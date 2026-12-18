@@ -8,7 +8,7 @@ import { rmTemp } from './helpers/rm-temp.js';
 import { createMcpServer, createDefaultToolHandlers, runStdioMcpServer } from '../src/mcp-server.js';
 import { CAPABILITIES_KEY, VERSION_KEY, MODERN_VERSION } from '../src/mcp-server-protocol.js';
 import { planLspInstall } from '../src/lsp-install.js';
-import { claudeLspPaths } from '../src/ecosystem/lsp-wiring.js';
+import { claudeLspPaths, HM_LSP_PLUGIN_KEY } from '../src/ecosystem/lsp-wiring.js';
 import { manifestMcpRequirementKey } from '../src/project-manifest.js';
 import { FINDING_IO } from '../src/doctor/fixers/dup-paragraph.js';
 import { tryStrictWriterLockAsync } from '../src/file-lock.js';
@@ -417,10 +417,7 @@ test('#1261 blocked output bounds progress but preserves a legacy batch result',
   assert.deepEqual(frames[1].map((r) => r.id), batch.map((r) => r.id));
 });
 
-test('#1261 Claude LSP approval cannot drop external references or change plugin metadata', async (t) => {
-  const { f, item, params } = lspFixture(t);
-  item.missingHarnesses = ['claude'];
-  f.items = () => [item];
+function seedClaudePlugin(f, item) {
   const { plugin } = claudeLspPaths(f.home);
   const options = { harnessIds: ['claude'], homeDir: f.home, cwd: f.home };
   const target = planLspInstall(item.lsp, options).targets[0];
@@ -428,6 +425,14 @@ test('#1261 Claude LSP approval cannot drop external references or change plugin
     fs.mkdirSync(path.dirname(file.absPath), { recursive: true });
     fs.writeFileSync(file.absPath, file.content);
   }
+  return { plugin, options };
+}
+
+test('#1261 Claude LSP approval cannot drop external references or change plugin metadata', async (t) => {
+  const { f, item, params } = lspFixture(t);
+  item.missingHarnesses = ['claude'];
+  f.items = () => [item];
+  const { plugin, options } = seedClaudePlugin(f, item);
   const original = JSON.parse(read(plugin));
   for (const override of [{ lspServers: './servers.json' }, { lspServers: ['./servers.json'] },
     { lspServers: {}, name: 'other' }, { lspServers: {}, version: '' }]) {
@@ -469,3 +474,62 @@ for (const harness of ['cursor', 'claude', 'opencode']) {
     }
   });
 }
+
+test('#1261 Windows project previews match normalized paths and show runners for reserved names', async (t) => {
+  const f = setup(t);
+  const key = f.home + path.sep;
+  for (const name of ['env', 'headers']) {
+    const mcpServers = { [name]: { command: 'npx', args: ['private-value'] } };
+    fs.writeFileSync(f.file, JSON.stringify({ projects: { [key]: { mcpServers } } }));
+    f.item.mcp = { name, projectPath: f.home };
+    const prompt = await f.call();
+    assert.equal(prompt.resultType, 'input_required');
+    const legacy = await f.call({ _meta: undefined });
+    for (const text of [prompt.inputRequests.confirm.params.message, legacy.structuredContent.diffText]) {
+      assert.match(text, /^-.*"npx"/m);
+      assert.match(text, /^\+.*"cmd","\/c","npx"/m);
+      assert.doesNotMatch(text, /private-value/);
+    }
+    assert.equal((await f.call(retry(prompt.requestState))).structuredContent.verified, true);
+    assert.equal(JSON.parse(read(f.file)).projects[key].mcpServers[name].command, 'cmd');
+  }
+});
+
+test('#1261 verification ignores unrelated broken servers in the same config', async (t) => {
+  const { f, file, item, params } = lspFixture(t);
+  const broken = { kind: 'lsp-broken', lsp: { configPath: file, configKey: 'other' } };
+  fs.writeFileSync(file, JSON.stringify({ lsp: { other: { command: ['missing'] } } }));
+  f.items = () => read(file).includes('gopls') ? [broken] : [broken, item];
+  const result = await f.call({ ...params, ...retry((await f.call(params)).requestState) });
+  assert.equal(result.structuredContent.verified, true);
+  assert.deepEqual(JSON.parse(read(file)).lsp.other.command, ['missing']);
+});
+
+test('#1261 skip an ineligible OpenCode edit and stop if Claude is disabled during backup', async (t) => {
+  const { f, file, item, params } = lspFixture(t);
+  item.lsp.id = 'lsp-ruff';
+  item.key = 'lsp-unwired:lsp-ruff';
+  item.missingHarnesses = ['opencode', 'claude'];
+  fs.writeFileSync(path.join(f.home, process.platform === 'win32' ? 'ruff.exe' : 'ruff'), '', { mode: 0o755 });
+  fs.writeFileSync(file, '{"lsp":true}');
+  const { plugin } = seedClaudePlugin(f, item);
+  const before = JSON.stringify({ ...JSON.parse(read(plugin)), lspServers: {} });
+  fs.writeFileSync(plugin, before);
+  f.items = () => [item];
+  const prompt = await f.call(params);
+  assert.equal(prompt.resultType, 'input_required');
+  assert.match(prompt.inputRequests.confirm.params.message, /plugin\.json/);
+  const { settings } = claudeLspPaths(f.home);
+  const backup = FINDING_IO.invokeBackupStrict;
+  t.mock.method(FINDING_IO, 'invokeBackupStrict', async (...values) => {
+    const result = await backup(...values);
+    const config = JSON.parse(read(settings));
+    config.enabledPlugins[HM_LSP_PLUGIN_KEY] = false;
+    fs.writeFileSync(settings, JSON.stringify(config));
+    return result;
+  });
+  assert.equal((await f.call({ ...params, ...retry(prompt.requestState) })).isError, true);
+  assert.equal(JSON.parse(read(settings)).enabledPlugins[HM_LSP_PLUGIN_KEY], false);
+  assert.equal(read(plugin), before);
+  assert.equal(read(file), '{"lsp":true}');
+});
