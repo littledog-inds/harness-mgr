@@ -24,10 +24,12 @@ import {
   extractPreCommitAssessment,
   finalizeReviewResult,
   isCodexQuotaOrUnavailable,
+  needsVerdictRecovery,
   parseCliArgs,
   prepareClaudeDiffPayload,
   readReviewRoundState,
   recordBlockedReviewRound,
+  recoverMissingVerdict,
   resolveReviewRoundDir,
   resolveSafeCliBin,
   resolveStagedEffort,
@@ -1556,7 +1558,7 @@ test('#527: resolveStagedEffort, parseCliArgs effort/maxRounds validation, and b
   ]);
 });
 
-test('#527: Codex [P2]/[P3]-only missing-verdict passes as advisory, while [P1]/HIGH/fenced/Claude still fail closed', () => {
+test('#527/#1130: Codex [P2]/[P3]-only missing-verdict fails closed until explicit verdict, while [P1]/HIGH/fenced/Claude still block', () => {
   const p3Only = [
     'codex',
     '- [P3] Reset terminal styling only when truncation keeps a style code — src/text.js:636-637',
@@ -1564,21 +1566,69 @@ test('#527: Codex [P2]/[P3]-only missing-verdict passes as advisory, while [P1]/
   ].join('\n');
   const p3Res = extractPreCommitAssessment(p3Only, 'codex');
   assert.equal(p3Res.isBlock, false);
+  assert.equal(p3Res.isPass, false);
+  assert.equal(p3Res.hasVerdict, false);
   assert.equal(p3Res.hasNativeAdvisoryOnly, true);
   assert.equal(
     finalizeReviewResult(
       { notFound: false, spawnError: null, code: 0, signal: null, stdout: p3Only, stderr: '' },
       { reviewer: 'codex', isPreCommit: true, env: {} }
     ),
-    0
+    1
+  );
+  assert.equal(
+    didReviewPass({ notFound: false, spawnError: null, code: 0, signal: null, stdout: p3Only, stderr: '' }, 'codex'),
+    false
+  );
+  assert.equal(
+    shouldCountBlockedRound({ notFound: false, spawnError: null, code: 0, signal: null, stdout: p3Only, stderr: '' }, 'codex'),
+    true
+  );
+  assert.equal(
+    needsVerdictRecovery(
+      {
+        notFound: false,
+        spawnError: null,
+        code: 0,
+        signal: null,
+        stdout: p3Only,
+        stderr: '',
+        sessionId: '019d8000-0000-7000-8000-000000001130',
+      },
+      'codex'
+    ),
+    true
   );
 
   // Partial [P3] advisory output followed by quota error on stderr MUST still trigger Claude fallback
+  // and must NOT trigger verdict recovery or consume a blocked round
   assert.ok(
     detectCodexFallbackReason(
       { notFound: false, spawnError: null, code: 0, signal: null, stdout: p3Only, stderr: 'HTTP 429 Too Many Requests\n' },
       { isPreCommit: true }
     )
+  );
+  assert.equal(
+    needsVerdictRecovery(
+      {
+        notFound: false,
+        spawnError: null,
+        code: 0,
+        signal: null,
+        stdout: p3Only,
+        stderr: 'HTTP 429 Too Many Requests\n',
+        sessionId: '019d8000-0000-7000-8000-000000001130',
+      },
+      'codex'
+    ),
+    false
+  );
+  assert.equal(
+    shouldCountBlockedRound(
+      { notFound: false, spawnError: null, code: 0, signal: null, stdout: p3Only, stderr: 'HTTP 429 Too Many Requests\n' },
+      'codex'
+    ),
+    false
   );
   assert.equal(
     finalizeReviewResult(
@@ -2089,4 +2139,312 @@ test('#1243: agy rejects a repository-local executable and honors disabled fallb
   const fallback = f.run();
   assert.equal(fallback.status, 0, fallback.stderr);
   assert.ok(f.call('claude'));
+});
+
+test('#1130: verdict-less [P2]/[P3] advisory-only output fails closed in pre-commit mode and triggers #857 verdict recovery', async () => {
+  const sid = '019d8000-0000-7000-8000-000000001130';
+  const snapshot = 'a'.repeat(40);
+  const cases = [
+    [
+      'P2 only',
+      'codex\n- [P2] Clarify error message wording — src/cli/shared.js:42\n  MEDIUM: Minor wording improvement.\n',
+    ],
+    [
+      'P3 only',
+      'codex\n- [P3] Prefer const for non-reassigned local — src/text.js:12\n  LOW: Style suggestion.\n',
+    ],
+    [
+      'P2 + P3 combined',
+      'codex\n- [P2] Clarify comment — src/a.js:10\n- [P3] Remove extra newline — src/b.js:20\n',
+    ],
+  ];
+
+  for (const [label, stdout] of cases) {
+    const baseResult = {
+      notFound: false,
+      spawnError: null,
+      code: 0,
+      signal: null,
+      stdout,
+      stderr: '',
+      sessionId: sid,
+    };
+
+    const assessment = extractPreCommitAssessment(stdout, 'codex');
+    assert.equal(assessment.hasNativeAdvisoryOnly, true, `${label}: diagnostic flag remains true`);
+    assert.equal(assessment.hasVerdict, false, `${label}: no terminal verdict`);
+    assert.equal(assessment.hasNativeComments, false, `${label}: no native comments header`);
+
+    // Without explicit VERDICT: PASS, pre-commit fails closed, does not pass, counts blocked round, and requests recovery.
+    assert.equal(
+      finalizeReviewResult(baseResult, { reviewer: 'codex', isPreCommit: true, env: {} }),
+      1,
+      `${label}: verdict-less advisory-only must fail closed`
+    );
+    assert.equal(didReviewPass(baseResult, 'codex'), false, `${label}: didReviewPass must be false`);
+    assert.equal(shouldCountBlockedRound(baseResult, 'codex'), true, `${label}: shouldCountBlockedRound must be true`);
+    assert.equal(needsVerdictRecovery(baseResult, 'codex'), true, `${label}: needsVerdictRecovery must be true`);
+
+    // Verdict recovery returning VERDICT: PASS from the same session promotes to PASS.
+    const recoveredPass = await recoverMissingVerdict(baseResult, {
+      reviewer: 'codex',
+      snapshotBefore: snapshot,
+      readSnapshot: () => snapshot,
+      runReask: async () => ({
+        notFound: false,
+        spawnError: null,
+        code: 0,
+        signal: null,
+        stdout: 'VERDICT: PASS\n',
+        stderr: '',
+        sessionId: sid,
+      }),
+      log: () => {},
+    });
+    assert.equal(recoveredPass.verdictRecovered, 'VERDICT: PASS', `${label}: recovery captures PASS`);
+    assert.equal(
+      finalizeReviewResult(recoveredPass, { reviewer: 'codex', isPreCommit: true, env: {} }),
+      0,
+      `${label}: recovered PASS exits 0`
+    );
+    assert.equal(didReviewPass(recoveredPass, 'codex'), true, `${label}: recovered PASS sets didReviewPass=true`);
+    assert.equal(
+      shouldCountBlockedRound(recoveredPass, 'codex'),
+      false,
+      `${label}: recovered PASS does not count blocked round`
+    );
+
+    // Failed verdict recovery fails closed even under CODEX_REVIEW_FAIL_OPEN=1.
+    const recoveredFail = await recoverMissingVerdict(baseResult, {
+      reviewer: 'codex',
+      snapshotBefore: snapshot,
+      readSnapshot: () => snapshot,
+      runReask: async () => ({
+        notFound: false,
+        spawnError: null,
+        code: 0,
+        signal: null,
+        stdout: 'Still just advisory notes without a verdict.\n',
+        stderr: '',
+        sessionId: sid,
+      }),
+      log: () => {},
+    });
+    assert.equal(recoveredFail.verdictRecoveryFailed, true, `${label}: failed recovery marks verdictRecoveryFailed`);
+    assert.equal(
+      finalizeReviewResult(recoveredFail, { reviewer: 'codex', isPreCommit: true, env: {} }),
+      1,
+      `${label}: failed recovery blocks`
+    );
+    assert.equal(
+      finalizeReviewResult(recoveredFail, {
+        reviewer: 'codex',
+        isPreCommit: true,
+        env: { CODEX_REVIEW_FAIL_OPEN: '1' },
+      }),
+      1,
+      `${label}: failed recovery refuses fail-open`
+    );
+    assert.equal(didReviewPass(recoveredFail, 'codex'), false, `${label}: failed recovery didReviewPass=false`);
+    assert.equal(
+      shouldCountBlockedRound(recoveredFail, 'codex'),
+      true,
+      `${label}: failed recovery counts blocked round`
+    );
+
+    // Verdict recovery returning VERDICT: BLOCK stays blocked.
+    const recoveredBlock = await recoverMissingVerdict(baseResult, {
+      reviewer: 'codex',
+      snapshotBefore: snapshot,
+      readSnapshot: () => snapshot,
+      runReask: async () => ({
+        notFound: false,
+        spawnError: null,
+        code: 0,
+        signal: null,
+        stdout: 'VERDICT: BLOCK\n',
+        stderr: '',
+        sessionId: sid,
+      }),
+      log: () => {},
+    });
+    assert.equal(
+      finalizeReviewResult(recoveredBlock, { reviewer: 'codex', isPreCommit: true, env: {} }),
+      1,
+      `${label}: recovered BLOCK exits 1`
+    );
+    assert.equal(didReviewPass(recoveredBlock, 'codex'), false, `${label}: recovered BLOCK didReviewPass=false`);
+    assert.equal(
+      shouldCountBlockedRound(recoveredBlock, 'codex'),
+      true,
+      `${label}: recovered BLOCK counts blocked round`
+    );
+
+    // Explicit terminal VERDICT: PASS alongside [P2]/[P3] bullets passes directly without recovery.
+    const withExplicitPass = { ...baseResult, stdout: `${stdout}\nVERDICT: PASS\n` };
+    assert.equal(needsVerdictRecovery(withExplicitPass, 'codex'), false, `${label}: explicit PASS skips recovery`);
+    assert.equal(
+      finalizeReviewResult(withExplicitPass, { reviewer: 'codex', isPreCommit: true, env: {} }),
+      0,
+      `${label}: explicit PASS exits 0`
+    );
+    assert.equal(didReviewPass(withExplicitPass, 'codex'), true, `${label}: explicit PASS didReviewPass=true`);
+  }
+
+  // Native `Full review comments:` (`hasNativeComments`) remains accepted without recovery.
+  const nativeCommentsResult = {
+    notFound: false,
+    spawnError: null,
+    code: 0,
+    signal: null,
+    stdout: 'codex\nFull review comments:\n- [P3] Minor nit — src/text.js:12\n',
+    stderr: '',
+    sessionId: sid,
+  };
+  assert.equal(extractPreCommitAssessment(nativeCommentsResult.stdout, 'codex').hasNativeComments, true);
+  assert.equal(needsVerdictRecovery(nativeCommentsResult, 'codex'), false);
+  assert.equal(finalizeReviewResult(nativeCommentsResult, { reviewer: 'codex', isPreCommit: true, env: {} }), 0);
+  assert.equal(didReviewPass(nativeCommentsResult, 'codex'), true);
+  assert.equal(shouldCountBlockedRound(nativeCommentsResult, 'codex'), false);
+});
+
+test('#1130 subprocess: pre-commit recovers verdict for advisory-only Codex output and fails closed when recovery fails or has no session', () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-1130-advisory-'));
+  try {
+    const repoDir = createTempGitRepo(tempRoot);
+    const gitDir = createIsolatedGitPathDir(tempRoot);
+    const mockBinDir = path.join(tempRoot, 'mock-bin');
+    const realGitDir = path.join(repoDir, '.git');
+    const headOid = spawnSync(SYSTEM_GIT_BIN, ['rev-parse', 'HEAD'], {
+      cwd: repoDir,
+      env: stripEnvVars(process.env, GIT_REPO_ENV_VARS),
+      encoding: 'utf8',
+      shell: false,
+      windowsHide: true,
+    }).stdout.trim();
+    assert.match(headOid, /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i);
+
+    const sid = '019d8000-0000-7000-8000-000000001130';
+    const header = `OpenAI Codex v0.177.3\n--------\nmodel: gpt-6.2-astra\nsession id: ${sid}\n--------\n`;
+    const advisoryStdout = 'codex\n- [P2] Clarify error message — app.js:1\n- [P3] Minor nit — app.js:1\n';
+    const makeCacheEnv = (name) => {
+      const dir = path.join(tempRoot, `cache-${name}`);
+      fs.mkdirSync(dir, { recursive: true });
+      return {
+        HM_REVIEW_GIT_DIR: realGitDir,
+        HM_REVIEW_HEAD_OID: headOid,
+        XDG_CACHE_HOME: dir,
+        LOCALAPPDATA: dir,
+      };
+    };
+
+    const makeStatefulCodexMock = ({ recordFile, reviewStdout, reviewStderr, resumeStdout, resumeStderr }) =>
+      [
+        "const fs = require('node:fs');",
+        `const recordFile = ${JSON.stringify(recordFile)};`,
+        'const chunks = [];',
+        "process.stdin.on('data', (c) => chunks.push(c));",
+        "process.stdin.on('end', () => {",
+        '  const argv = process.argv.slice(2);',
+        "  const stdin = Buffer.concat(chunks).toString('utf8');",
+        "  fs.appendFileSync(recordFile, JSON.stringify({ argv, stdin }) + '\\n', 'utf8');",
+        "  const isResume = argv[0] === 'exec' && argv[1] === 'resume';",
+        `  process.stdout.write(isResume ? ${JSON.stringify(resumeStdout)} : ${JSON.stringify(reviewStdout)});`,
+        `  process.stderr.write(isResume ? ${JSON.stringify(resumeStderr)} : ${JSON.stringify(reviewStderr)});`,
+        '  process.exit(0);',
+        '});',
+        'process.stdin.resume();',
+      ].join('\n');
+
+    const readJsonl = (file) =>
+      fs
+        .readFileSync(file, 'utf8')
+        .trim()
+        .split(/\r?\n/)
+        .filter(Boolean)
+        .map((line) => JSON.parse(line));
+
+    // 1. Advisory-only output with session id -> resumes same session -> recovers VERDICT: PASS -> exits 0.
+    const cacheEnv1 = makeCacheEnv('pass');
+    const rec1 = path.join(tempRoot, 'codex-pass.jsonl');
+    createMockCli(
+      mockBinDir,
+      'codex',
+      makeStatefulCodexMock({
+        recordFile: rec1,
+        reviewStdout: advisoryStdout,
+        reviewStderr: header,
+        resumeStdout: 'VERDICT: PASS\n',
+        resumeStderr: header,
+      })
+    );
+    const passRes = runReviewSubprocess({
+      cwd: repoDir,
+      args: ['--pre-commit', '--reviewer', 'codex'],
+      pathDirs: [mockBinDir, gitDir],
+      extraEnv: cacheEnv1,
+    });
+    assert.equal(passRes.status, 0, passRes.stderr);
+    assert.match(passRes.stdout, /PASSED adversarial pre-commit review/);
+    const calls1 = readJsonl(rec1);
+    assert.equal(calls1.length, 2, 'must run initial review plus one same-session verdict re-ask');
+    assert.equal(calls1[0].argv[0], 'review');
+    assert.deepEqual(calls1[1].argv.slice(0, 2), ['exec', 'resume']);
+    assert.deepEqual(calls1[1].argv.slice(-2), [sid, '-']);
+
+    // 2. Advisory-only output with session id where re-ask omits verdict -> fails closed (even under CODEX_REVIEW_FAIL_OPEN=1) and records blocked round.
+    const cacheEnv2 = makeCacheEnv('fail');
+    const stateDir2 = resolveReviewRoundDir(SYSTEM_GIT_BIN, cacheEnv2, headOid);
+    assert.ok(stateDir2);
+    const rec2 = path.join(tempRoot, 'codex-fail.jsonl');
+    createMockCli(
+      mockBinDir,
+      'codex',
+      makeStatefulCodexMock({
+        recordFile: rec2,
+        reviewStdout: advisoryStdout,
+        reviewStderr: header,
+        resumeStdout: '- [P3] Still just a nit.\n',
+        resumeStderr: header,
+      })
+    );
+    const failRes = runReviewSubprocess({
+      cwd: repoDir,
+      args: ['--pre-commit', '--reviewer', 'codex'],
+      pathDirs: [mockBinDir, gitDir],
+      extraEnv: { ...cacheEnv2, CODEX_REVIEW_FAIL_OPEN: '1' },
+    });
+    assert.equal(failRes.status, 1, 'failed verdict recovery on advisory-only output must fail closed');
+    assert.match(failRes.stderr, /verdict recovery failed; refusing to fail open/);
+    assert.equal(readJsonl(rec2).length, 2);
+    assert.equal(readReviewRoundState(stateDir2, headOid).roundsBlocked, 1, 'failed advisory-only round must be recorded');
+
+    // 3. Advisory-only output without a session id -> fails closed without calling resume and records blocked round.
+    const cacheEnv3 = makeCacheEnv('nosid');
+    const stateDir3 = resolveReviewRoundDir(SYSTEM_GIT_BIN, cacheEnv3, headOid);
+    assert.ok(stateDir3);
+    const rec3 = path.join(tempRoot, 'codex-nosid.jsonl');
+    createMockCli(
+      mockBinDir,
+      'codex',
+      makeStatefulCodexMock({
+        recordFile: rec3,
+        reviewStdout: advisoryStdout,
+        reviewStderr: '',
+        resumeStdout: 'VERDICT: PASS\n',
+        resumeStderr: '',
+      })
+    );
+    const noSidRes = runReviewSubprocess({
+      cwd: repoDir,
+      args: ['--pre-commit', '--reviewer', 'codex'],
+      pathDirs: [mockBinDir, gitDir],
+      extraEnv: cacheEnv3,
+    });
+    assert.equal(noSidRes.status, 1, 'verdict-less advisory-only without session id must fail closed');
+    assert.equal(readJsonl(rec3).length, 1, 'must not call resume without a session id');
+    assert.equal(readReviewRoundState(stateDir3, headOid).roundsBlocked, 1, 'blocked round must be recorded');
+  } finally {
+    rmTemp(tempRoot);
+  }
 });
