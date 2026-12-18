@@ -458,6 +458,8 @@ test('#738 CLI integration: hm doctor --json and --fix --dry-run never plan rust
     SHELL: '/bin/zsh',
     HM_CONFIG_DIR: cfgDir,
     HM_CACHE_DIR: cacheDir,
+    // A detached backup can recreate activity.jsonl while teardown removes the temporary home.
+    HM_NO_AUTO_BACKUP: '1',
     HM_OFFLINE: '1',
     // A detached backup can recreate hm-cfg while teardown removes the temporary home.
     HM_NO_AUTO_BACKUP: '1',

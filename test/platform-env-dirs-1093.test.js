@@ -835,7 +835,8 @@ test('#1093: repro, safety, inventory-cache, and troubleshoot sandboxes thread e
 
         // troubleshoot-session root & discovery
         const sessionsRoot = resolveTroubleshootSessionsRoot({ env });
-        assert.equal(fs.realpathSync(sessionsRoot), fs.realpathSync(path.join(expectedCacheDir, 'troubleshoot-sessions')));
+        // The session root is canonical. On Windows, TEMP can contain an 8.3 alias like RUNNER~1.
+        assert.equal(sessionsRoot, fs.realpathSync.native(path.join(expectedCacheDir, 'troubleshoot-sessions')));
         const created = createTroubleshootSession({ env, bundle: 'diag', originCwd: root });
         const discovered = discoverTroubleshootSession({ env, cwd: created.sessionDir });
         assert.equal(discovered.active, true);
