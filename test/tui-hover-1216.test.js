@@ -6,6 +6,7 @@ import { stripAnsi, sliceVisible, visibleLength } from '../src/ansi.js';
 import { DEFAULT_CONFIG, normalizeConfig, getConfigValueCompletions } from '../src/config.js';
 import { createInitialTuiState, MODAL_PRECEDENCE } from '../src/tui/state.js';
 import { getDerivedStats } from '../src/tui/derived.js';
+import { createSystemActions } from '../src/tui/actions/system.js';
 import { createMouseHandler } from '../src/tui/mouse.js';
 import { InputController } from '../src/tui/input-controller.js';
 import { ScreenController } from '../src/tui/screen-controller.js';
@@ -393,4 +394,39 @@ test('Ecosystem reports deleted shell profiles and the full clipped LSP config a
   const paths = draw(state, 80).map.hoverTargets.filter(t => t.id.endsWith(':path'));
   assert.equal(paths.length, 1);
   assert.equal(paths[0].description, 'configuration-for-the-language-server.json · /bin/foo');
+});
+
+test('returned WSL scan and stop failures own the narrow footer even after busy clears', async () => {
+  const distro = { name: 'Test', state: 'Running', version: 2 };
+  const state = mainState({ wslInfo: { available: true, distros: [distro] } });
+  state.config.activityLogEnabled = false;
+  const actions = createSystemActions({
+    state,
+    services: {
+      scanWslDistro: async () => ({ error: 'scan refused' }),
+      terminateWslDistro: async () => ({ ok: false, error: 'stop refused' }),
+      listWslDistros: async () => state.wslInfo,
+    },
+    core: {
+      render() {},
+      wslScanTracker: { next: () => 1, isCurrent: id => id === 1 },
+      beginBusy: message => { state.busy = true; state.statusMessage = message; },
+      endBusy: () => { state.busy = false; },
+      setNotice: (level, text) => { state.notice = { level, text }; },
+    },
+  });
+  await actions.scanTargetWslDistro(distro.name);
+  assert.equal(state.busy, false);
+  assert.equal(state.notice.level, 'error');
+  assert.match(draw(state, 60, 'chip:updates').footer, /WSL scan error/);
+  assert.match(draw(state, 110, 'chip:updates').footer, /scan refused/);
+  state.notice = null;
+  actions.confirmStopWsl(distro);
+  const { onConfirm } = state.confirm;
+  state.confirm = null;
+  await onConfirm();
+  assert.equal(state.busy, false);
+  assert.equal(state.notice.level, 'error');
+  assert.match(draw(state, 60, 'chip:updates').footer, /WSL stop failed/);
+  assert.match(draw(state, 110, 'chip:updates').footer, /stop refused/);
 });
