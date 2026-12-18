@@ -346,6 +346,10 @@ function detectOwningHarness(parts, isUnderHome, caseInsensitive = IS_WIN) {
   // Check known OS config containers under homeDir first (`~/.config/<app>`, `~/Library/Application Support/<app>`,
   // `~/AppData/(Local|Roaming)/<app>`) before generic path scanning.
   if (isUnderHome) {
+    if (parts.length === 3 && segmentEquals(parts[0], '.gemini', caseInsensitive) &&
+        segmentEquals(parts[1], 'config', caseInsensitive) && segmentEquals(parts[2], 'mcp_config.json', caseInsensitive)) {
+      return 'antigravity';
+    }
     if (segmentEquals(parts[0], '.config', caseInsensitive)) {
       const owner = lookupConfigDirOwner(parts[1], caseInsensitive);
       if (owner) return owner;

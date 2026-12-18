@@ -287,7 +287,7 @@ export const FLAG_DESCRIPTIONS = {
   '--wsl': 'Include WSL distros: dotfiles compare/sync with running distros (stopped ones need --scan), `hm remote compare --wsl`, or scan every distro on `hm refresh --all` (can start stopped ones)',
   '--targets': 'Comma-separated list of target harnesses to sync (<list>); `hm rules sync` defaults to installed harnesses',
   '--prune': 'On `hm rules sync`, remove previously synced targets that this run no longer selects (needs `--targets` or `--all`; unmodified copies are backed up, then deleted; their baselines are dropped)',
-  '--harnesses': 'Comma-separated harnesses to register an MCP server in (<list>: claude, codex, gemini, cursor, opencode), link a skill into (claude, codex, antigravity, cursor, opencode, hermes), or wire a language server into (claude, opencode); on uninstall, the harnesses to remove an MCP server from',
+  '--harnesses': 'Comma-separated harnesses to register an MCP server in (<list>: claude, codex, gemini, agy, cursor, opencode), link a skill into (claude, codex, antigravity, cursor, opencode, hermes), or wire a language server into (claude, opencode); on uninstall, the harnesses to remove an MCP server from',
   '--all-harnesses': 'Register an MCP server, link a skill, or wire a language server in every detected harness that supports it (default with --yes or without a TTY)',
   '--no-configure': 'Install the package only; do not edit any harness MCP or LSP config or skill directory',
   '--no-link': 'Alias for --no-configure on a skill item: install the skills without linking them into harnesses',

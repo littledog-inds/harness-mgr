@@ -1276,9 +1276,9 @@ export async function cmdMcp(ctx) {
       hint: 'Run `hm mcp sync --cwd <dir>` to target a specific project directory.',
     });
   }
-
   const { scanHarnessConfigsAndMcps, groupMcpServers } = await import('../ecosystem/mcp.js');
-  const { mcpServers, mcpGroups } = scanHarnessConfigsAndMcps();
+  const { mcpServers, mcpGroups, opencodeWarning } = scanHarnessConfigsAndMcps();
+  if (opencodeWarning) console.error(`Warning: ${opencodeWarning}`);
   if (flags.has('--grouped')) {
     const groups = Array.isArray(mcpGroups) ? mcpGroups : groupMcpServers(mcpServers);
     if (flags.has('--json')) {

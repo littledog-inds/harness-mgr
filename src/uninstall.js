@@ -127,10 +127,10 @@ export async function planUninstall(item, opts = {}) {
     const failed = mcp.targets.filter((t) => t.status === 'error').map((t) => t.id);
     // A harness hm cannot update still starts the server, so its package stays (applyUninstall agrees).
     if (!keepReason && failed.length) keepReason = `kept: ${failed.join(', ')} config cannot be updated`;
-    if (!keepReason && opts.harnessIds) {
+    if (!keepReason) {
       // A package other harnesses still start must stay installed.
-      const removing = new Set(mcp.targets.filter((t) => t.status === 'remove').map((t) => t.id));
-      const others = mcpHarnessesStillRegistered(mcp.names, homeOpt).filter((id) => !removing.has(id));
+      const removing = new Set(mcp.targets.filter((t) => t.status === 'remove').map((t) => t.absPath));
+      const others = mcpHarnessesStillRegistered(mcp.names, homeOpt, removing);
       if (others.length) keepReason = `kept: still registered in ${others.join(', ')}`;
     }
   }
@@ -141,7 +141,7 @@ export async function planUninstall(item, opts = {}) {
 
 /** The plan as plain JSON (no contents, hashes or absolute home paths). */
 export function publicUninstallPlan(plan, applied = null) {
-  const strip = ({ content: _c, expectedHash: _h, absPath: _a, rootDir: _r, ...rest }) => rest;
+  const strip = ({ content: _c, expectedHash: _h, layerHash: _layer, absPath: _a, rootDir: _r, ...rest }) => rest;
   return {
     id: plan.id,
     name: plan.name,

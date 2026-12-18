@@ -194,10 +194,8 @@ export function scanConfigSecrets(opts = {}) {
   } else {
     if (homeDir) {
       targets.push(...buildGlobalConfigTargets(homeDir, localAppDataDir, effectivePlatform, xdgConfigHome));
-      targets.push(
-        { filePath: path.join(homeDir, '.claude', 'settings.local.json'), harness: 'claude', format: 'json', scope: 'global' },
-        { filePath: path.join(homeDir, '.gemini', 'antigravity', 'mcp_config.json'), harness: 'agy', format: 'json', scope: 'global' }
-      );
+      // buildGlobalConfigTargets includes both current and legacy Antigravity MCP files.
+      targets.push({ filePath: path.join(homeDir, '.claude', 'settings.local.json'), harness: 'claude', format: 'json', scope: 'global' });
       const claudeDesktopPaths =
         effectivePlatform === 'win32'
           ? appDataDir

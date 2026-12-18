@@ -127,6 +127,7 @@ export function buildGlobalConfigTargets(home, localAppData, effectivePlatform =
     { filePath: path.join(home, '.gemini', 'antigravity-cli', 'settings.json'), harness: 'agy', format: 'json', scope: 'global' },
     { filePath: path.join(home, '.gemini', 'antigravity-cli', 'config.json'), harness: 'agy', format: 'json', scope: 'global' },
     { filePath: path.join(home, '.gemini', 'antigravity-cli', 'hooks.json'), harness: 'agy', format: 'json', scope: 'global' },
+    { filePath: path.join(home, '.gemini', 'config', 'mcp_config.json'), harness: 'agy', format: 'json', scope: 'global' },
     { filePath: path.join(home, '.gemini', 'antigravity', 'mcp_config.json'), harness: 'agy', format: 'json', scope: 'global' },
     { filePath: path.join(home, '.pi', 'agent', 'settings.json'), harness: 'pi', format: 'json', scope: 'global' },
     { filePath: path.join(home, '.grok', 'config.json'), harness: 'grok', format: 'json', scope: 'global' },

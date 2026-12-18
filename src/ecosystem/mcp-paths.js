@@ -4,8 +4,41 @@
 
 import os from 'node:os';
 import path from 'node:path';
+import { readFileBoundedSingleFd } from '../diff.js';
+import { lstatSafe } from '../fs-safe.js';
+import { parseJsoncSafe } from '../jsonc.js';
 import { IS_WIN, getCodexHome } from '../platform.js';
-import { isRemoteOrWslUncPath } from './shared.js';
+import { isRemoteOrWslUncPath, resolveLocalPathSafe } from './shared.js';
+
+export function readLocalMcpConfig(file) {
+  const local = resolveLocalPathSafe(file);
+  if (!local.ok || !local.isFile || !local.path) return null;
+  const read = readFileBoundedSingleFd(local.path, 2 * 1024 * 1024, { expectedIdentity: local.identity });
+  return read.ok && !read.truncated ? parseJsoncSafe(read.text) : null;
+}
+
+/** Prefer OpenCode's higher-precedence JSONC file, including a link that a writer must reject. */
+export function resolveOpenCodeMcpConfig(dir) {
+  const json = path.join(dir, 'opencode.json');
+  const jsonc = path.join(dir, 'opencode.jsonc');
+  // Check ancestors before lstat: a junction can lead to a remote share.
+  const local = resolveLocalPathSafe(dir, { rejectProtectedAuth: false });
+  const hasJsonc = local.isDirectory && Boolean(lstatSafe(jsonc));
+  const both = hasJsonc && Boolean(lstatSafe(json));
+  const file = hasJsonc ? jsonc : json;
+  const warning = both ? 'Both opencode.json and opencode.jsonc exist. MCP edits target opencode.jsonc only.' : null;
+  const files = local.reason === 'remote-unc' ? [] : both ? [jsonc, json] : [file];
+  return { file, files, warning };
+}
+
+export function isShadowedOpenCodeConfig(file) {
+  return Boolean(file && path.basename(file).toLowerCase() === 'opencode.json' &&
+    resolveOpenCodeMcpConfig(path.dirname(file)).file.endsWith('.jsonc'));
+}
+
+export function antigravityMcpPaths(home) {
+  return ['config', 'antigravity'].map((dir) => path.join(home, '.gemini', dir, 'mcp_config.json'));
+}
 
 /**
  * Read a trimmed env var, with case-insensitive lookup for plain objects on Windows.
@@ -92,6 +125,7 @@ export function resolveHarnessMcpPaths(opts = {}) {
   const opencodeOverride = Boolean(xdgResolved) && !sameResolvedPath(xdgConfigHome, xdgDefault);
   const opencodeDir = path.join(xdgConfigHome, 'opencode');
 
+  const resolved = resolveOpenCodeMcpConfig(opencodeDir);
   return {
     home,
     codexHome,
@@ -100,7 +134,9 @@ export function resolveHarnessMcpPaths(opts = {}) {
     codexOverride,
     xdgConfigHome,
     opencodeDir,
-    opencodeConfig: path.join(opencodeDir, 'opencode.json'),
+    opencodeConfig: resolved.file,
+    opencodeFiles: resolved.files,
+    opencodeWarning: resolved.warning,
     opencodeOverride,
   };
 }
@@ -138,7 +174,8 @@ export function resolveMcpInstallTargetPath(target, opts = {}) {
       absPath: paths.opencodeConfig,
       detectPath: paths.opencodeDir,
       rootDir: paths.opencodeOverride ? paths.xdgConfigHome : home,
-      displayPath: paths.opencodeOverride ? '$XDG_CONFIG_HOME/opencode/opencode.json' : `~/${target.rel.join('/')}`,
+      displayPath: `${paths.opencodeOverride ? '$XDG_CONFIG_HOME' : '~/.config'}/opencode/${path.basename(paths.opencodeConfig)}`,
+      warning: paths.opencodeWarning,
     };
   }
   return {

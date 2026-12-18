@@ -1,5 +1,8 @@
 // Discovery and policy normalization of live MCP server targets across global and workspace configs.
 
+import { antigravityMcpPaths, resolveHarnessMcpPaths } from '../ecosystem/mcp-paths.js';
+import { jsoncAstToPlain, parseUniqueJsoncWithSpans } from '../jsonc.js';
+import { openCodeServers } from '../opencode-mcp.js';
 import os from 'node:os';
 import path from 'node:path';
 import { IS_WIN, normalizeFsPath } from '../platform.js';
@@ -28,6 +31,17 @@ import {
   isGeminiFolderTrusted,
   resolveClaudeMcpjsonPolicy,
 } from './mcp-policies.js';
+
+// Duplicate keys can mask a disabled override. Reject the whole layer before probing.
+function readOpenCodeProbe(file, limit) {
+  const read = readTextBoundedSafe(file, limit);
+  if (!read.ok) return { ...read, value: null };
+  try {
+    const value = jsoncAstToPlain(parseUniqueJsoncWithSpans(read.text));
+    if (value && typeof value === 'object' && !Array.isArray(value)) return { ...read, value };
+  } catch { /* Report an invalid layer below. */ }
+  return { ...read, ok: false, reason: 'invalid-json', value: null };
+}
 
 /**
  * Normalize caller-supplied MCP server descriptors without reading disk configs.
@@ -101,6 +115,8 @@ function normalizeSuppliedMcpServers(servers, cwd, homeDir) {
  */
 function collectConfigTargetMaps(opts, ctx) {
   const { homeDir, cwd, appDataDir, localAppDataDir, codexHome, hasCustomCodexHome, defaultCodexTomlNorm } = ctx;
+  const openCode = homeDir ? resolveHarnessMcpPaths({ ...opts, homeDir }) : null;
+  const defaultOpenCode = homeDir && openCode?.opencodeOverride ? normalizeFsPath(path.join(homeDir, '.config', 'opencode')) : null;
   const jsonTargets = new Map();
   const tomlTargets = new Map();
   const yamlTargets = new Map();
@@ -132,13 +148,17 @@ function collectConfigTargetMaps(opts, ctx) {
     if (!s || typeof s !== 'object' || typeof s.configPath !== 'string' || !s.configPath.trim()) continue;
     const normCfg = normalizeFsPath(path.resolve(s.configPath));
     if (hasCustomCodexHome && normCfg === defaultCodexTomlNorm) continue;
+    // Inventory hints may omit the harness. Classify the path before deduplication
+    // so hints cannot displace strict OpenCode parsing or the XDG override.
+    const harnessId = /^opencode\.jsonc?$/i.test(path.basename(s.configPath)) ? 'opencode' : s.harnessId;
+    if (defaultOpenCode && harnessId === 'opencode' && normalizeFsPath(path.dirname(s.configPath)) === defaultOpenCode) continue;
     if (!ecosystemHintsByConfig.has(normCfg)) ecosystemHintsByConfig.set(normCfg, []);
-    ecosystemHintsByConfig.get(normCfg).push(s);
+    ecosystemHintsByConfig.get(normCfg).push({ ...s, harnessId });
 
     const lower = s.configPath.toLowerCase();
     const workspaceScoped = isWorkspaceScopedMcp(s, cwd, homeDir);
     if (lower.endsWith('.json') || lower.endsWith('.jsonc')) {
-      addJsonTarget(s.configPath, s.source || s.harnessId || 'MCP', s.harnessId || 'unknown', workspaceScoped ? 'workspace' : 'global', s.projectPath || null);
+      addJsonTarget(s.configPath, s.source || harnessId || 'MCP', harnessId || 'unknown', workspaceScoped ? 'workspace' : 'global', s.projectPath || null);
     } else if (lower.endsWith('.toml')) {
       addTomlTarget(s.configPath, s.source || 'Codex CLI', s.harnessId || 'codex', workspaceScoped ? 'workspace' : 'global', s.projectPath || null);
     } else if (lower.endsWith('.yaml') || lower.endsWith('.yml')) {
@@ -155,9 +175,8 @@ function collectConfigTargetMaps(opts, ctx) {
     addJsonTarget(path.join(homeDir, '.claude', 'settings.json'), 'Claude Code', 'claude', 'global');
     addJsonTarget(path.join(homeDir, '.cursor', 'mcp.json'), 'Cursor', 'cursor', 'global');
     addJsonTarget(globalGeminiSettingsPath, 'Gemini CLI', 'gemini', 'global');
-    addJsonTarget(path.join(homeDir, '.gemini', 'antigravity', 'mcp_config.json'), 'Antigravity', 'agy', 'global');
-    addJsonTarget(path.join(homeDir, '.config', 'opencode', 'opencode.json'), 'OpenCode', 'opencode', 'global');
-    addJsonTarget(path.join(homeDir, '.config', 'opencode', 'opencode.jsonc'), 'OpenCode', 'opencode', 'global');
+    for (const file of antigravityMcpPaths(homeDir)) addJsonTarget(file, 'Antigravity', 'agy', 'global');
+    for (const file of openCode.opencodeFiles) addJsonTarget(file, 'OpenCode', 'opencode', 'global');
     if (IS_WIN && appDataDir) {
       addJsonTarget(path.join(appDataDir, 'Claude', 'claude_desktop_config.json'), 'Claude Desktop', 'claude-desktop', 'global');
     } else if (process.platform === 'darwin') {
@@ -182,6 +201,15 @@ function collectConfigTargetMaps(opts, ctx) {
     addJsonTarget(wsGeminiSettingsPath, 'Workspace (.gemini/settings.json)', 'gemini', 'workspace', cwd);
     addJsonTarget(path.join(cwd, 'opencode.json'), 'Workspace (opencode.json)', 'opencode', 'workspace', cwd);
     addJsonTarget(path.join(cwd, 'opencode.jsonc'), 'Workspace (opencode.jsonc)', 'opencode', 'workspace', cwd);
+  }
+
+  // Extra inventory paths may be outside the home and workspace scans.
+  // Read their higher layer only to suppress overrides, never to add launches.
+  for (const target of jsonTargets.values()) {
+    if (target.harnessId !== 'opencode' || path.basename(target.filePath).toLowerCase() !== 'opencode.json') continue;
+    const filePath = path.join(path.dirname(target.filePath), 'opencode.jsonc');
+    const norm = normalizeFsPath(filePath);
+    if (!jsonTargets.has(norm)) jsonTargets.set(norm, { ...target, filePath, overridesOnly: true });
   }
 
   return {
@@ -464,7 +492,7 @@ export function collectLiveMcpTargets(opts = {}) {
     if (!byKey.has(key)) byKey.set(key, entry);
   };
 
-  const maps = collectConfigTargetMaps(opts, {
+  const maps = collectConfigTargetMaps({ ...opts, env: opts.homeDir && !opts.env ? {} : env }, {
     homeDir,
     cwd,
     appDataDir,
@@ -475,11 +503,30 @@ export function collectLiveMcpTargets(opts = {}) {
   });
   const policies = preloadClaudeAndGeminiPolicies(maps, homeDir, maxClaudeJsonBytes);
 
+  // Read both layers, but never launch an overridden command. Inventory
+  // hints may list the lower-precedence file first, so filter after parsing.
+  const overrides = new Map();
   for (const [normCfg, target] of maps.jsonTargets.entries()) {
     const capBytes = normCfg === maps.claudeJsonNorm ? maxClaudeJsonBytes : MAX_CONFIG_READ_BYTES;
-    const res = policies.preReadJsonCache.has(normCfg)
-      ? policies.preReadJsonCache.get(normCfg)
-      : readJsonObjectBoundedSafe(target.filePath, true, capBytes);
+    const res = target.harnessId === 'opencode'
+      ? readOpenCodeProbe(target.filePath, capBytes)
+      : policies.preReadJsonCache.get(normCfg) ?? readJsonObjectBoundedSafe(target.filePath, true, capBytes);
+    if (target.harnessId === 'opencode' && path.basename(target.filePath).toLowerCase() === 'opencode.jsonc' && res?.reason !== 'not-found') {
+      // Pair each JSON hint with its sibling by directory. A hint can use
+      // another casing of the basename on a case-insensitive volume.
+      const dir = normalizeFsPath(path.dirname(target.filePath));
+      const map = res?.value?.mcp;
+      const servers = openCodeServers(map);
+      // An unreadable or malformed higher layer cannot authorize a fallback launch.
+      const valid = res?.ok && (map === undefined || (servers && typeof servers === 'object' && !Array.isArray(servers)));
+      if (!valid) overrides.set(dir, null);
+      else if (overrides.get(dir) !== null) {
+        const names = overrides.get(dir) ?? new Set();
+        for (const key of Object.keys(servers || {})) names.add(key.trim());
+        overrides.set(dir, names);
+      }
+    }
+    if (target.overridesOnly) continue;
     if (!res || !res.ok || !res.value) {
       if (res?.reason && res.reason !== 'not-found') {
         addUnreadableSkipsForConfig(normCfg, res.reason, maps.ecosystemHintsByConfig, addEntry, cwd, homeDir);
@@ -566,5 +613,10 @@ export function collectLiveMcpTargets(opts = {}) {
     }
   }
 
-  return [...byKey.values()];
+  return [...byKey.values()].filter((entry) => {
+    if (entry.harnessId !== 'opencode' || !entry.configPath) return true;
+    if (path.basename(entry.configPath).toLowerCase() !== 'opencode.json') return true;
+    const names = overrides.get(normalizeFsPath(path.dirname(entry.configPath)));
+    return names === undefined || (names !== null && !names.has(entry.name));
+  });
 }

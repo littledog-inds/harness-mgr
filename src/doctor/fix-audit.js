@@ -4,6 +4,7 @@
 // Zero runtime dependencies; read-only; single-FD O_NOFOLLOW reads; secret-redacted output.
 
 import fs from 'node:fs';
+import { openCodeServers } from '../opencode-mcp.js';
 import os from 'node:os';
 import path from 'node:path';
 import { readActivityLog } from '../activity-log.js';
@@ -130,7 +131,7 @@ function containsCmdWrapForUvx(text, targetPath) {
     }
     return false;
   };
-  return checkServerMap(parsed.mcpServers) || checkServerMap(parsed.mcp);
+  return checkServerMap(parsed.mcpServers) || checkServerMap(openCodeServers(parsed.mcp));
 }
 
 function collectHookTimeoutValues(text, targetPath, eventNameFilter = null) {

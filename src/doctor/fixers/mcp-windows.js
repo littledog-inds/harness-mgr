@@ -4,7 +4,9 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
-import { jsoncAstToPlain, parseJsoncWithSpans } from '../../jsonc.js';
+import { isShadowedOpenCodeConfig } from '../../ecosystem/mcp-paths.js';
+import { isOpenCodeV2 } from '../../opencode-mcp.js';
+import { jsoncAstToPlain, parseUniqueJsoncWithSpans } from '../../jsonc.js';
 import { normalizeFsPath } from '../../platform.js';
 import { isPathInsideDir, writeFileAtomic } from '../../fs-safe.js';
 import { createWinMcpNativeRunnerCheck } from '../mcp.js';
@@ -60,8 +62,11 @@ export function rewriteBareWinMcpInJsonText(rawText, opts = {}) {
 
   let root;
   try {
-    root = parseJsoncWithSpans(src);
+    root = parseUniqueJsoncWithSpans(src);
   } catch (err) {
+    if (err?.message === 'Duplicate JSON key') {
+      return { changed: false, text: src, updatedServers: [], error: 'Duplicate command/args key or other duplicate JSON key detected.' };
+    }
     return { changed: false, text: src, updatedServers: [], error: `Unable to parse JSON/JSONC: ${err?.message || err}` };
   }
   if (!root || root.type !== 'object') {
@@ -73,7 +78,6 @@ export function rewriteBareWinMcpInJsonText(rawText, opts = {}) {
   const updatedServers = [];
   const skippedUnsafeArgs = [];
   const skippedNativeRunners = [];
-  const duplicateKeyServers = [];
   const eol = src.includes('\r\n') ? '\r\n' : '\n';
 
   const processServerProp = (srvProp) => {
@@ -84,14 +88,7 @@ export function rewriteBareWinMcpInJsonText(rawText, opts = {}) {
     const enabledProp = findProp(srvNode, 'enabled');
     if (enabledProp?.valNode?.value === false) return;
 
-    const cmdProps = srvNode.props.filter((p) => p.key === 'command');
-    const argsProps = srvNode.props.filter((p) => p.key === 'args');
-    if (cmdProps.length > 1 || argsProps.length > 1) {
-      duplicateKeyServers.push(srvProp.key);
-      return;
-    }
-
-    const cmdProp = cmdProps[0] || null;
+    const cmdProp = findProp(srvNode, 'command');
     if (!cmdProp) return;
 
     // OpenCode array command: ["npx", "-y", "..."] — patch ONLY element[0] span so internal comments & trailing commas survive!
@@ -172,11 +169,12 @@ export function rewriteBareWinMcpInJsonText(rawText, opts = {}) {
   };
 
   // Match `extractMcpRecordsFromJsonObj` precedence: mcpServers -> mcp_servers -> mcp (first present container ONLY!)
-  const pickFirstContainer = (parentObj) =>
-    findProp(parentObj, 'mcpServers')?.valNode ||
-    findProp(parentObj, 'mcp_servers')?.valNode ||
-    findProp(parentObj, 'mcp')?.valNode ||
-    null;
+  const pickFirstContainer = (parentObj) => {
+    const direct = findProp(parentObj, 'mcpServers') || findProp(parentObj, 'mcp_servers');
+    if (direct) return direct.valNode;
+    const mcp = findProp(parentObj, 'mcp')?.valNode;
+    return isOpenCodeV2(jsoncAstToPlain(mcp)) ? findProp(mcp, 'servers')?.valNode : mcp;
+  };
 
   if (targetProject) {
     const projectsProp = findProp(root, 'projects');
@@ -191,15 +189,6 @@ export function rewriteBareWinMcpInJsonText(rawText, opts = {}) {
     }
   } else {
     visitContainerNode(pickFirstContainer(root));
-  }
-
-  if (duplicateKeyServers.length > 0) {
-    return {
-      changed: false,
-      text: src,
-      updatedServers: [],
-      error: `Duplicate command/args key detected in MCP server(s): ${duplicateKeyServers.join(', ')}`,
-    };
   }
 
   if (edits.length === 0) {
@@ -221,7 +210,7 @@ export function rewriteBareWinMcpInJsonText(rawText, opts = {}) {
 
   // Validate result parses cleanly as JSON/JSONC before returning
   try {
-    parseJsoncWithSpans(nextText);
+    parseUniqueJsoncWithSpans(nextText);
   } catch (err) {
     return { changed: false, text: src, updatedServers: [], error: `Rewritten JSON/JSONC failed validation: ${err?.message || err}` };
   }
@@ -255,6 +244,11 @@ export async function planMcpWindowsFix(itemOrItems, opts = {}) {
     item: primary,
     items,
   };
+
+  if (isShadowedOpenCodeConfig(targetPath)) {
+    return { ...base, fixTier: FIX_TIERS.MANUAL_GUIDED, ok: true, status: 'skipped',
+      reason: 'Both OpenCode files exist. Update the lower-precedence JSON file manually.' };
+  }
 
   // Gate automatic rewrites by supported config format (YAML configs like Hermes config.yaml are manual-guided)
   if (/\.(?:ya?ml)$/i.test(targetPath)) {
@@ -452,6 +446,7 @@ export async function applyMcpWindowsFix(plan, opts = {}) {
   }
 
   const checkIdentity = () => {
+    if (isShadowedOpenCodeConfig(plan.targetPath)) return { ok: false, error: 'Aborted: opencode.jsonc now takes precedence' };
     const read = readFileSingleFd(plan.targetPath, MAX_FIX_TEXT_BYTES, opts.fsOps || fs);
     if (!read.ok) return { ok: false, error: read.error };
     if (plan.beforeSha256 && read.sha256 !== plan.beforeSha256) {

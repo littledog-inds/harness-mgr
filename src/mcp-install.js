@@ -2,20 +2,22 @@
 // Reuses the mcp-sync renderers (JSON + Codex TOML) and the hash-guarded atomic writer; the caller
 // supplies the #259 pre-mutation backup so the CLI and the TUI can apply their own failure policy.
 
-import fs from 'node:fs';
+import { resolveLocalPathSafe } from './ecosystem/shared.js';
 import os from 'node:os';
 import path from 'node:path';
 import { catalogConfigToServerDef, validateMcpCatalogConfig } from './mcp-catalog-config.js';
 import {
+  extractCanonicalServersFromJson,
   inspectMcpServerForSecrets,
   MCP_SYNC_TARGETS,
   parseServersFromTarget,
   renderMcpTargetContent,
   roundTripServerThroughTarget,
 } from './sync/mcp-sync.js';
-import { readFileUtf8Safe, writeManagedFileAtomic } from './sync/drift-store.js';
+import { LAYER_ERROR, readOpenCodeLayer } from './sync/opencode-layer.js';
+import { assertSafeProjectPath, readFileUtf8Safe, writeManagedFileAtomic } from './sync/drift-store.js';
 import { redactSecretsText } from './redaction.js';
-import { resolveMcpInstallTargetPath } from './ecosystem/mcp-paths.js';
+import { antigravityMcpPaths, resolveMcpInstallTargetPath, resolveOpenCodeMcpConfig } from './ecosystem/mcp-paths.js';
 
 /**
  * Harness MCP configs that `hm install <mcp-id>` can write, relative to the home directory. The paths
@@ -26,13 +28,15 @@ export const MCP_INSTALL_TARGETS = Object.freeze([
   Object.freeze({ id: 'codex', label: 'Codex CLI', format: 'codex-toml', rel: ['.codex', 'config.toml'], detect: ['.codex'] }),
   // `~/.gemini` alone also exists for Antigravity users, so Gemini needs its settings file or its CLI.
   Object.freeze({ id: 'gemini', label: 'Gemini CLI', format: 'gemini-json', rel: ['.gemini', 'settings.json'], detect: null }),
+  Object.freeze({ id: 'agy', label: 'Antigravity', format: 'gemini-json', rel: ['.gemini', 'config', 'mcp_config.json'], detect: ['.gemini', 'antigravity-cli'] }),
   Object.freeze({ id: 'cursor', label: 'Cursor', format: 'cursor-json', rel: ['.cursor', 'mcp.json'], detect: ['.cursor'] }),
   Object.freeze({ id: 'opencode', label: 'OpenCode', format: 'opencode-json', rel: ['.config', 'opencode', 'opencode.json'], detect: ['.config', 'opencode'] }),
 ]);
 
 export const MCP_INSTALL_HARNESS_IDS = Object.freeze(MCP_INSTALL_TARGETS.map((t) => t.id));
 
-const ALIASES = new Map();
+/** @type {Map<string, typeof MCP_INSTALL_HARNESS_IDS[number]>} */
+const ALIASES = new Map([['agy', 'agy'], ['antigravity', 'agy']]);
 for (const t of MCP_SYNC_TARGETS) {
   ALIASES.set(t.id, t.id);
   for (const a of t.aliases) ALIASES.set(a, t.id);
@@ -57,12 +61,7 @@ function pathOptsOf(opts) {
 }
 
 function isPresent(p) {
-  try {
-    fs.statSync(p);
-    return true;
-  } catch {
-    return false;
-  }
+  return resolveLocalPathSafe(p, { rejectProtectedAuth: false }).ok;
 }
 
 /**
@@ -95,7 +94,8 @@ export function detectMcpInstallHarnesses(opts = {}) {
   return MCP_INSTALL_TARGETS.map((t) => {
     const loc = resolveMcpInstallTargetPath(t, opts);
     const detected =
-      installed.has(t.id) || isPresent(loc.absPath) || (loc.detectPath !== null && isPresent(loc.detectPath));
+      installed.has(t.id) || (t.id === 'agy' && isPresent(antigravityMcpPaths(loc.home)[1])) ||
+      isPresent(loc.absPath) || (loc.detectPath !== null && isPresent(loc.detectPath));
     return { id: t.id, label: t.label, path: loc.displayPath, detected };
   });
 }
@@ -164,17 +164,37 @@ export function resolveCatalogMcpServer(entry, opts = {}) {
  * `status`: `add` | `replace` | `unchanged` | `present` (configured under an alias) | `conflict` | `unsupported` | `error`.
  */
 function planTarget(t, resolved, opts) {
-  const { home, absPath: abs, rootDir, displayPath } = resolveMcpInstallTargetPath(t, opts);
+  const loc = resolveMcpInstallTargetPath(t, opts);
+  return warnIfAmbiguous(planRegistration(t, resolved, opts, loc), loc.warning);
+}
+
+function readTarget({ absPath, rootDir }) {
+  const safe = assertSafeProjectPath(rootDir, absPath);
+  if (!safe.ok) return { ok: false, error: 'Refused unsafe path or symlink', exists: false, content: null, sha256: null };
+  return readFileUtf8Safe(absPath, { allowSymlink: false });
+}
+
+function warnIfAmbiguous(result, warning) {
+  if (warning) result.reason += ` Warning: ${warning}`;
+  return result;
+}
+
+function planRegistration(t, resolved, opts, loc) {
+  const { home, absPath: abs, rootDir, displayPath } = loc;
   const def = targetDefFor(t, displayPath);
   const base = { id: t.id, label: t.label, path: def.relPath, absPath: abs, rootDir };
-  const read = readFileUtf8Safe(abs, { allowSymlink: false });
+  const read = readTarget(loc);
   if (!read.ok) return { ...base, status: 'error', reason: tildify(String(read.error || 'unreadable').replace(abs, def.relPath), home) };
   const content = read.exists ? read.content : null;
   const parsed = content && content.trim() ? parseServersFromTarget(def, content) : { ok: true, servers: [] };
   if (!parsed.ok) return { ...base, status: 'error', reason: tildify(parsed.error || 'unparseable config', home) };
+  const layer = readOpenCodeLayer(rootDir, abs);
+  if (!layer) return { ...base, status: 'error', reason: LAYER_ERROR };
+  const lower = extractCanonicalServersFromJson({ servers: layer.servers }, { dialect: t.format });
+  const effective = [...parsed.servers, ...lower];
   const { server } = resolved;
-  const exact = parsed.servers.find((s) => s.name === server.name) || null;
-  const alias = exact ? null : parsed.servers.find((s) => resolved.names.has(s.name.toLowerCase()));
+  const exact = effective.find((s) => s.name === server.name) || null;
+  const alias = exact ? null : effective.find((s) => resolved.names.has(s.name.toLowerCase()));
   if (alias) return { ...base, status: 'present', reason: `already configured as "${alias.name}"` };
   const desired = roundTripServerThroughTarget(def, server);
   if (!desired) return { ...base, status: 'unsupported', reason: `${t.label} cannot represent this server` };
@@ -205,6 +225,7 @@ function planTarget(t, resolved, opts) {
     ...(exact ? { existing: describeMcpServer(exact, home), proposed: describeMcpServer(desired, home) } : {}),
     content: rendered.content,
     expectedHash: read.exists ? read.sha256 : null,
+    layerHash: layer.hash,
   };
 }
 
@@ -243,7 +264,7 @@ export function planMcpInstall(entry, opts) {
  * A target whose file changed since the plan is re-planned once with the same decision.
  *
  * @feature config-writes
- * @boundary Writes MCP server entries into user-level harness configs (~/.claude.json, ~/.codex/config.toml or $CODEX_HOME/config.toml, ~/.gemini/settings.json, ~/.cursor/mcp.json, ~/.config/opencode/opencode.json or $XDG_CONFIG_HOME/opencode/opencode.json) with hash-guarded atomic 0600 writes after one pre-mutation backup; env values are written only as ${VAR} references.
+ * @boundary Writes MCP server entries into user-level harness configs (~/.claude.json, ~/.codex/config.toml or $CODEX_HOME/config.toml, ~/.gemini/settings.json, ~/.gemini/config/mcp_config.json, ~/.cursor/mcp.json, ~/.config/opencode/opencode.json[c] or $XDG_CONFIG_HOME/opencode/opencode.json[c]) with hash-guarded atomic 0600 writes after one pre-mutation backup; env values are written only as ${VAR} references.
  * @param {ReturnType<typeof planMcpInstall>} plan
  * @param {{ snapshot: (paths: string[]) => Promise<string | null>, homeDir?: string, env?: Record<string, string | undefined>, codexHome?: string, xdgConfigHome?: string, signal?: AbortSignal | null }} opts
  */
@@ -297,6 +318,10 @@ function windowsLaunchProblem(server, opts) {
 }
 
 function writeTarget(t, signal) {
+  if (t.id === 'opencode' && (resolveOpenCodeMcpConfig(path.dirname(t.absPath)).file !== t.absPath ||
+      readOpenCodeLayer(t.rootDir, t.absPath)?.hash !== t.layerHash)) {
+    return { ok: false, code: 'TARGET_CHANGED', error: 'Active OpenCode config changed. Run the command again.' };
+  }
   return writeManagedFileAtomic(t.rootDir, t.absPath, t.content, {
     expectedHash: t.expectedHash,
     mode: 0o600,
@@ -308,7 +333,7 @@ function writeTarget(t, signal) {
 
 /** Drop rendered content, hashes and absolute paths (which name the user) before output. */
 function publicTarget(t) {
-  const { content: _c, expectedHash: _h, absPath: _a, rootDir: _r, ...rest } = t;
+  const { content: _c, expectedHash: _h, layerHash: _layer, absPath: _a, rootDir: _r, ...rest } = t;
   return rest;
 }
 
@@ -442,11 +467,21 @@ export function catalogMcpNames(entry) {
  * render the content without them. `status`: `remove` | `absent` | `error`.
  */
 function planRemoveTarget(t, names, opts) {
-  const { home, absPath: abs, rootDir, displayPath } = resolveMcpInstallTargetPath(t, opts);
+  const loc = resolveMcpInstallTargetPath(t, opts);
+  return warnIfAmbiguous(planRemoval(t, names, loc), loc.warning);
+}
+
+function planRemoval(t, names, loc) {
+  const { home, absPath: abs, rootDir, displayPath } = loc;
   const def = targetDefFor(t, displayPath);
   const base = { id: t.id, label: t.label, path: def.relPath, absPath: abs, rootDir };
-  const read = readFileUtf8Safe(abs, { allowSymlink: false });
+  const read = readTarget(loc);
   if (!read.ok) return { ...base, status: 'error', reason: tildify(String(read.error || 'unreadable').replace(abs, def.relPath), home) };
+  const layer = readOpenCodeLayer(rootDir, abs);
+  if (!layer) return { ...base, status: 'error', reason: LAYER_ERROR };
+  if (Object.keys(layer.servers).some((name) => names.has(name.trim().toLowerCase()))) {
+    return { ...base, status: 'error', reason: 'Server also registered in opencode.json. Remove that registration first.' };
+  }
   if (!read.exists || !read.content.trim()) return { ...base, status: 'absent', reason: 'no config file', servers: [] };
   const parsed = parseServersFromTarget(def, read.content);
   if (!parsed.ok) return { ...base, status: 'error', reason: tildify(parsed.error || 'unparseable config', home) };
@@ -464,7 +499,7 @@ function planRemoveTarget(t, names, opts) {
     // Codex inline tables (`mcp_servers = { ... }`) are not rewritten by the TOML updater.
     return { ...base, status: 'error', reason: `could not remove "${servers[0]}" from ${def.relPath}; delete it by hand`, servers };
   }
-  return { ...base, status: 'remove', reason: `removes ${servers.map((s) => `"${s}"`).join(', ')}`, servers, content: rendered.content, expectedHash: read.sha256 };
+  return { ...base, status: 'remove', reason: `removes ${servers.map((s) => `"${s}"`).join(', ')}`, servers, content: rendered.content, expectedHash: read.sha256, layerHash: layer.hash };
 }
 
 /**
@@ -487,7 +522,7 @@ export function planMcpUninstall(entry, opts = {}) {
  * the plan is re-planned once.
  *
  * @feature config-writes
- * @boundary Removes catalog MCP server entries from user-level harness configs (~/.claude.json, ~/.codex/config.toml or $CODEX_HOME/config.toml, ~/.gemini/settings.json, ~/.cursor/mcp.json, ~/.config/opencode/opencode.json or $XDG_CONFIG_HOME/opencode/opencode.json) with hash-guarded atomic 0600 writes after one pre-mutation backup; unrelated entries and settings are kept.
+ * @boundary Removes catalog MCP server entries from user-level harness configs (~/.claude.json, ~/.codex/config.toml or $CODEX_HOME/config.toml, ~/.gemini/settings.json, ~/.gemini/config/mcp_config.json, ~/.cursor/mcp.json, ~/.config/opencode/opencode.json[c] or $XDG_CONFIG_HOME/opencode/opencode.json[c]) with hash-guarded atomic 0600 writes after one pre-mutation backup; unrelated entries and settings are kept.
  * @param {ReturnType<typeof planMcpUninstall>} plan
  * @param {{ snapshot: (paths: string[]) => Promise<string | null>, homeDir?: string, env?: Record<string, string | undefined>, codexHome?: string, xdgConfigHome?: string, signal?: AbortSignal | null }} opts
  */
@@ -523,8 +558,13 @@ export async function applyMcpUninstallPlan(plan, opts) {
  * @param {Set<string>} names
  * @param {{ homeDir?: string, env?: Record<string, string | undefined>, codexHome?: string, xdgConfigHome?: string }} [opts]
  */
-export function mcpHarnessesStillRegistered(names, opts = {}) {
-  return MCP_INSTALL_TARGETS.map((t) => planRemoveTarget(t, names, opts))
-    .filter((t) => t.status !== 'absent')
+export function mcpHarnessesStillRegistered(names, opts = {}, removing = new Set()) {
+  return MCP_INSTALL_TARGETS.filter((t) => {
+    const loc = resolveMcpInstallTargetPath(t, opts);
+    if (!removing.has(loc.absPath) && planRemoval(t, names, loc).status !== 'absent') return true;
+    // A legacy Antigravity registration can still start the package.
+    const other = t.id === 'agy' ? antigravityMcpPaths(loc.home)[1] : null;
+    return other && planRemoval(t, names, { ...loc, absPath: other }).status !== 'absent';
+  })
     .map((t) => t.id);
 }
