@@ -5727,7 +5727,7 @@ test('#1027 R21: stop overlapping rollback after conflict, child-cwd relative MC
         cwd: home,
         // Allow the supervisor and fake CLI to start and record the PID on busy
         // runners. The worker holds stdout for 30s unless the supervisor stops it.
-        timeoutMs: 2000,
+        timeoutMs: 3000,
         env: { HOME: home, PATH: `${path.dirname(fakeClaude)}:/usr/bin:/bin` },
         harnesses: [{ id: 'claude', installed: true, activePath: fakeClaude }],
       }

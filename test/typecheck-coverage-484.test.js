@@ -91,10 +91,13 @@ test('#484: every include entry resolves to files, and scripts/ entries stay exp
       'scripts/lib/js-tokenize.mjs',
       'scripts/lib/regex-analysis.mjs',
       'scripts/lib/secret-scanning-types.mjs',
+      'scripts/lib/ux-gallery-jev-core.mjs',
+      'scripts/lib/ux-gallery-jev-eval.mjs',
       'scripts/lib/workflow-lint.mjs',
       'scripts/lib/worker-watchdog-core.mjs',
       'scripts/pr-ac-gate-pending.mjs',
       'scripts/typecheck.mjs',
+      'scripts/ux-gallery-jev.mjs',
       'scripts/worker-watchdog.mjs',
     ]
   );

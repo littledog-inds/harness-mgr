@@ -13,15 +13,16 @@ import { fileURLToPath } from 'node:url';
 import { visibleLength } from '../src/ansi.js';
 import { getAppVersion } from '../src/app-version.js';
 import { detectNerdFont } from '../src/fonts.js';
-import { writeFileAtomic } from '../src/fs-safe.js';
+import { readRegularFileNoFollowSafe, writeFileAtomic } from '../src/fs-safe.js';
 import { HOME_PATH_RE, findLocalBrowser, redactHomePaths, renderAnsiToPng, renderAnsiToSvg } from '../src/remote/ansi-render.js';
 import { startIsolatedSession } from '../src/remote/soak-session.js';
 import { BUILTIN_THEMES } from '../src/themes.js';
 import { redactSmokeText } from './lib/smoke-remote-core.mjs';
+import { JEV_MAX_IMAGE_BYTES, evaluateVisualFrames, findTightPuaGlyphs, runDeterministicFrameChecks } from './lib/ux-gallery-jev-core.mjs';
 import { aggregateSurfaceMetrics, evaluateFrameInvariants, restoreAsciiCuts } from './lib/ux-invariants.mjs';
 import { UX_FIXTURES, UX_SURFACES } from './lib/ux-surfaces.mjs';
 
-export { UX_FIXTURES, UX_SURFACES };
+export { UX_FIXTURES, UX_SURFACES, findTightPuaGlyphs };
 export const REPRESENTATIVE_THEMES = Object.freeze(['copper-slate', 'catppuccin-latte']);
 export const ICON_MODES = Object.freeze(['nerd', 'unicode', 'ascii']);
 export const DEFAULT_VIEWPORTS = Object.freeze(['60x18', '110x32', '140x40']);
@@ -37,7 +38,6 @@ const BACKDROPS = {
   'gruvbox-light': { background: '#fbf1c7', foreground: '#3c3836' },
 };
 
-const PUA_RE = /[\u{E000}-\u{F8FF}\u{F0000}-\u{FFFFD}]/u;
 const COLOR_SGR_RE = /\x1b\[(?:[0-9;]*;)?(?:3[0-8]|4[0-8]|9[0-7]|10[0-7])(?:;[0-9;]*)?m/;
 const NO_NERD_FONT = 'No Nerd Font is installed, so nerd icons render as empty boxes in PNGs. Do not file those as bugs.';
 const MASKED_HOME_RE = /(?:(?:\b[A-Za-z]:|\/mnt\/[a-z])?[\\/]+Users[\\/]+|\/home\/)\*+/g;
@@ -52,7 +52,6 @@ const INHERITED_ENV = new Set(
 );
 const PNG_CONCURRENCY = 4;
 const CHILD_ENTRY = fileURLToPath(new URL('./lib/ux-gallery-child.mjs', import.meta.url));
-const segmenter = new Intl.Segmenter();
 
 const usage = (message) => Object.assign(new Error(message), { code: 'USAGE', exitCode: 2 });
 const sha256 = (data) => crypto.createHash('sha256').update(data).digest('hex');
@@ -90,26 +89,6 @@ function pickList(raw, name, known) {
   const bad = list.find((item) => !known.includes(item));
   if (!list.length || bad !== undefined) throw usage(`Invalid ${name} "${bad ?? raw}". Valid: ${known.join(', ')}`);
   return list;
-}
-
-/**
- * PUA (Nerd Font) glyphs with no blank cell after them. Terminals that draw these two cells wide
- * spill into that neighbor, which plain-text width checks cannot see, so the reviewer looks there.
- */
-export function findTightPuaGlyphs(plain) {
-  return String(plain)
-    .split('\n')
-    .flatMap((line, row) => {
-      const cells = [...segmenter.segment(line)].map((s) => s.segment);
-      let col = 1;
-      return cells.flatMap((cell, i) => {
-        const at = col;
-        col += visibleLength(cell);
-        return PUA_RE.test(cell) && i + 1 < cells.length && cells[i + 1] !== ' '
-          ? [{ row: row + 1, col: at, codepoint: `U+${cell.codePointAt(0).toString(16).toUpperCase()}` }]
-          : [];
-      });
-    });
 }
 
 function hostIdentityTokens() {
@@ -322,6 +301,10 @@ export async function runGallery({
   viewports = DEFAULT_VIEWPORTS,
   screens = UX_SURFACES,
   png = true,
+  jev = false,
+  jevApiKey = process.env.TYPESAFE_API_KEY,
+  jevFetchImpl = globalThis.fetch,
+  jevTimeoutMs,
   metricsOut = null,
   signal,
   startSession = startGallerySession,
@@ -338,6 +321,9 @@ export async function runGallery({
   const failures = [];
   const pending = [];
   const invariantRows = [];
+  /** @type {Map<string, any>} */
+  const capturedDeterministic = new Map();
+  const jevExtraSecrets = typeof jevApiKey === 'string' && jevApiKey.length >= 4 ? [jevApiKey] : [];
   const sessionGroups = groupScreensBySession(screens);
   if (png && !nerdFont && variants.some((v) => v.icons === 'nerd')) log(`warning: ${NO_NERD_FONT}`);
 
@@ -408,6 +394,7 @@ export async function runGallery({
                 screen: screen.id,
                 fixture: group.fixture,
                 kind: screen.kind || 'tab',
+                hasModal: Boolean(screen.modal || screen.modalId || screen.seedModal),
                 geometryOk: geometry.ok,
                 invariantOk: inv.ok,
                 metrics: inv.metrics,
@@ -420,6 +407,21 @@ export async function runGallery({
                 files,
               };
               frames.push(frame);
+              if (jev) {
+                capturedDeterministic.set(
+                  id,
+                  runDeterministicFrameChecks({
+                    plainText,
+                    geometry,
+                    tightPuaGlyphs: geometry.tightPuaGlyphs,
+                    viewport: dims,
+                    invariantViolations: inv.violations,
+                    colorLeak,
+                    redactionLeak: frame.redactionDegraded,
+                    extraSecretTokens: jevExtraSecrets,
+                  })
+                );
+              }
               invariantRows.push({
                 surfaceId: screen.id,
                 kind: screen.kind || 'tab',
@@ -449,6 +451,8 @@ export async function runGallery({
   }
 
   log(`render ${pending.length} PNG(s)`);
+  /** @type {Map<string, string>} */
+  const renderedPngHashes = new Map();
   let next = 0;
   const worker = async () => {
     while (next < pending.length) {
@@ -456,7 +460,8 @@ export async function runGallery({
       signal?.throwIfAborted();
       const rel = `frames/${frame.id}.png`;
       try {
-        await renderPng(ansi, path.join(outDir, rel), { ...render, signal });
+        const rendered = await renderPng(ansi, path.join(outDir, rel), { ...render, ...(jev ? { scale: 1 } : {}), signal });
+        if (Buffer.isBuffer(rendered)) renderedPngHashes.set(frame.id, sha256(rendered));
         frame.files.png = rel;
       } catch (err) {
         signal?.throwIfAborted();
@@ -468,9 +473,106 @@ export async function runGallery({
 
   for (const frame of frames) {
     frame.sha256 = Object.fromEntries(
-      Object.entries(frame.files).map(([kind, rel]) => [kind, sha256(fs.readFileSync(path.join(outDir, rel)))])
+      Object.entries(frame.files).map(([kind, rel]) => [
+        kind,
+        kind === 'png' && renderedPngHashes.has(frame.id)
+          ? renderedPngHashes.get(frame.id)
+          : sha256(fs.readFileSync(path.join(outDir, rel))),
+      ])
     );
   }
+  let jevOutliers = null;
+  if (jev) {
+    if (!png) {
+      const msg = '--jev skipped because --no-png is set (no PNG screenshots to evaluate).';
+      log(`warning: ${msg}`);
+      jevOutliers = {
+        schema: 'hm-ux-jev-outliers/1',
+        mode: 'advisory',
+        blocking: false,
+        warnings: [msg],
+        summary: {
+          totalFrames: frames.length,
+          evaluatedFrames: 0,
+          skippedFrames: frames.length,
+          errorFrames: 0,
+          missingApiKey: false,
+          deterministicFlagged: frames.filter((f) => !f.geometryOk || f.tightPuaGlyphs > 0 || f.invariantOk === false || f.colorLeak).length,
+          jevFlagged: 0,
+          jevOnlyCatches: 0,
+          inputTokens: 0,
+          outputTokens: 0,
+          estimatedUsd: 0,
+          avgLatencyMs: 0,
+        },
+        outliers: [],
+        frames: [],
+      };
+    } else {
+      log(`evaluate ${frames.length} frame(s) with Jev (advisory)`);
+      try {
+        signal?.throwIfAborted();
+        const inputs = frames.map((f) => {
+          const pngRel = f.files.png;
+          const expectedPngHash = renderedPngHashes.get(f.id) || f.sha256?.png || null;
+          const themeMode = f.noColor ? 'no-color' : BUILTIN_THEMES.find((t) => t.id === f.theme)?.mode || 'unknown';
+          const deterministic =
+            capturedDeterministic.get(f.id) ||
+            runDeterministicFrameChecks({
+              invariantViolations: f.violations,
+              colorLeak: f.colorLeak,
+              redactionLeak: true,
+            });
+          return {
+            id: f.id,
+            loadPngBuffer: pngRel
+              ? () => {
+                  const res = readRegularFileNoFollowSafe(path.join(outDir, pngRel), {
+                    maxBytes: JEV_MAX_IMAGE_BYTES + 1,
+                    skipTruncated: true,
+                  });
+                  if (res.status !== 'ok' || res.truncated) return null;
+                  if (expectedPngHash && sha256(res.bytes) !== expectedPngHash) return null;
+                  return res.bytes;
+                }
+              : undefined,
+            deterministic,
+            viewport: f.viewport,
+            theme: f.theme,
+            themeMode,
+            screen: f.screen,
+            hasModal: Boolean(f.hasModal),
+          };
+        });
+        jevOutliers = await evaluateVisualFrames(inputs, {
+          apiKey: jevApiKey,
+          fetchImpl: jevFetchImpl,
+          timeoutMs: jevTimeoutMs,
+          signal,
+        });
+        signal?.throwIfAborted();
+        for (const w of jevOutliers.warnings) log(`warning: ${w}`);
+        const byId = new Map(jevOutliers.frames.map((r) => [r.id, r]));
+        for (const f of frames) {
+          const rec = byId.get(f.id);
+          if (rec?.jev) f.jev = rec.jev;
+        }
+      } catch (err) {
+        if (signal?.aborted) throw err;
+        const safe = redactSmokeText(err?.message || String(err), { extraTokens: jevApiKey ? [jevApiKey] : [] });
+        log(`warning: advisory Jev visual check failed open: ${safe}`);
+      }
+    }
+    if (jevOutliers) {
+      try {
+        writePrivate(path.join(outDir, 'jev-outliers.json'), `${JSON.stringify(jevOutliers, null, 2)}\n`);
+      } catch (err) {
+        const safe = redactSmokeText(err?.message || String(err), { extraTokens: jevApiKey ? [jevApiKey] : [] });
+        log(`warning: could not write jev-outliers.json (fail-open): ${safe}`);
+      }
+    }
+  }
+
   const generatedAt = new Date().toISOString();
   const aggregated = aggregateSurfaceMetrics(invariantRows);
   const metricsReport = {
@@ -488,6 +590,7 @@ export async function runGallery({
     nerdFont,
     summary: aggregated.summary,
     surfaces: aggregated.surfaces,
+    ...(jevOutliers ? { jevOutliers } : {}),
     frames,
     failures,
   };
@@ -557,6 +660,7 @@ function* galleryChunks(manifest, outDir) {
       f.tightPuaGlyphs && `${f.tightPuaGlyphs} tight PUA glyph(s)`,
       f.colorLeak && 'color under NO_COLOR',
       f.redactionDegraded && 'colors dropped by redaction',
+      f.jev?.flagged && `Jev advisory outlier (${f.jev.outlierScore.toFixed(2)})`,
     ].filter(Boolean);
     yield [
       `<figure id="${escapeHtml(f.id)}">`,
@@ -663,6 +767,7 @@ Capture options:
   --screens <ids>      Comma-separated UX_SURFACES ids (default: all ${UX_SURFACES.length} surfaces)
   --fixtures <names>   ${UX_FIXTURES.join(',')} (filter surfaces by fixture)
   --metrics <file>     Also write aggregated per-surface metrics JSON to <file>
+  --jev                Run advisory Jev jev-1.14.0 visual outlier ranking (1x PNGs, fail-open)
   --no-no-color        Skip the NO_COLOR variants
   --no-png             SVG only (default needs a local Edge, Chrome, or Chromium)
   -h, --help           Show this help
@@ -674,7 +779,7 @@ export function parseGalleryArgs(argv) {
   const valueFlags = evidence
     ? ['--gallery', '--frame', '--rows', '--asset-base-url']
     : ['--out', '--themes', '--icons', '--viewports', '--screens', '--fixtures', '--metrics'];
-  const boolFlags = evidence ? [] : ['--no-png', '--no-no-color'];
+  const boolFlags = evidence ? [] : ['--no-png', '--no-no-color', '--jev'];
   const values = {};
   for (let i = evidence ? 1 : 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -719,6 +824,7 @@ export function parseGalleryArgs(argv) {
     screens,
     metricsOut: values['--metrics'] ? path.resolve(values['--metrics']) : null,
     png: !values['--no-png'],
+    jev: Boolean(values['--jev']),
   };
 }
 
@@ -746,6 +852,12 @@ async function main(argv) {
   console.log(
     `${manifest.frames.length} frame(s) · ${problems} with geometry problems · ${invViolations} UX invariant violation(s) · ${leaks} NO_COLOR leak(s) · ${manifest.failures.length} failure(s)`
   );
+  if (manifest.jevOutliers) {
+    const js = manifest.jevOutliers.summary;
+    console.log(
+      `Jev advisory outliers: ${js.jevFlagged}/${js.evaluatedFrames} evaluated (${js.jevOnlyCatches} Jev-only · ${js.skippedFrames} skipped · ${js.errorFrames} error(s))`
+    );
+  }
   return manifest.failures.length || leaks ? 1 : 0;
 }
 

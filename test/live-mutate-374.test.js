@@ -2101,18 +2101,19 @@ test('#374 R3 P2-9: sandbox accepts `npm install -g --prefix` only when the pref
   }
 });
 
-test('#374 R3 P2-10: a failed fixture validation removes the auto-created preview copy', () => {
+test('#374 R3 P2-10: a failed fixture validation removes the auto-created preview copy', (t) => {
   const tmp = makeTempDir('hm-live-r3-10-');
-  const tmpRoot = fs.realpathSync.native(os.tmpdir());
-  const previews = () => fs.readdirSync(tmpRoot).filter((n) => n.startsWith('hm-live-mutate-preview-')).sort();
   try {
     // `home` is a FILE in the user directory: the copy succeeds, then validation of the copy fails
     const seeded = path.join(tmp, 'seeded');
     fs.mkdirSync(seeded);
     fs.writeFileSync(path.join(seeded, 'home'), 'not a directory');
-    const before = previews();
+    // Track this call's real preview path. Other workers share the system temp directory.
+    const mkdir = t.mock.method(fs, 'mkdtempSync');
     assert.throws(() => createSandboxFixture(seeded, { preview: true }), /unexpected file type/);
-    assert.deepEqual(previews(), before, 'the temp preview copy must be removed on a validation failure');
+    const previews = mkdir.mock.calls.map(({ result }) => result).filter((dir) => path.basename(dir).startsWith('hm-live-mutate-preview-'));
+    assert.equal(previews.length, 1, 'validation must run on a preview copy');
+    assert.equal(fs.existsSync(previews[0]), false, 'the temp preview copy must be removed on a validation failure');
     assert.deepEqual(fs.readdirSync(seeded), ['home'], 'the user directory is never removed or changed');
 
     // A user-provided live sandbox directory is never removed on failure
