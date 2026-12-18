@@ -16,6 +16,7 @@ import { writeVersionCache } from '../src/versions.js';
 import {
   buildStagedWindowsLauncher,
   compileConPtyDriver,
+  conPtyPreferencesSteps,
   resolveConPtyCompiler,
   runWindowsConPtyScenario,
 } from '../scripts/lib/pty-harness.mjs';
@@ -792,10 +793,7 @@ test('smoke: Windows ConPTY interactive TUI startup, resize, Ctrl+C & hm.exe PE 
       steps: [
         { type: 'wait_initial' },
         { type: 'resize', cols: 120, rows: 34, minLineLen: 112 },
-        { type: 'write', text: 'P' },
-        { type: 'wait_screen', contains: 'Preferences' },
-        { type: 'write', text: '\x1b' },
-        { type: 'wait_screen', contains: 'Preferences', absent: true },
+        ...conPtyPreferencesSteps(),
         { type: 'write', text: 'q' },
       ],
     });

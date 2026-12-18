@@ -74,6 +74,17 @@ export const DEFAULT_CONPTY_RESIZE_STORM_SIZES = Object.freeze([
   Object.freeze([80, 24]),
 ]);
 
+// A lone ESC can remain pending as a VT prefix in ConPTY until the next write.
+// Use the modal's printable close shortcut so we can check dismissal before sending q.
+export function conPtyPreferencesSteps() {
+  return [
+    { type: 'write', text: 'P' },
+    { type: 'wait_screen', contains: 'Preferences' },
+    { type: 'write', text: ',' },
+    { type: 'wait_screen', contains: 'Preferences', absent: true },
+  ];
+}
+
 export const DEFAULT_MULTIPLEXER_ENVS = Object.freeze({
   tmux: Object.freeze({
     TERM: 'tmux-256color',

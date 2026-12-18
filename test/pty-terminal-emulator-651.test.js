@@ -26,6 +26,7 @@ import {
   buildSgrMouseSequence,
   buildStagedWindowsLauncher,
   compileConPtyDriver,
+  conPtyPreferencesSteps,
   createPtySandbox,
   createVtScreen,
   evaluateConPtyConsoleRestore,
@@ -250,6 +251,7 @@ test('#651: serializeConPtyPlan, splitUtf8ByteChunks, and pty-suite CLI parser w
     steps: [
       { type: 'wait_initial' },
       { type: 'resize_storm', sizes: [[52, 15], [84, 24]], delayMs: 25, finalCols: 120, finalRows: 34, minLineLen: 112 },
+      ...conPtyPreferencesSteps(),
       { type: 'write', text: '\x03' },
     ],
   });
@@ -257,6 +259,12 @@ test('#651: serializeConPtyPlan, splitUtf8ByteChunks, and pty-suite CLI parser w
   assert.match(plan, /^USE_PROBE=1$/m);
   assert.match(plan, /^STEP=resize_storm\|52x15,84x24\|25\|120\|34\|112$/m);
   assert.match(plan, /^STEP=write_b64\|Aw==\|80$/m);
+  assert.deepEqual(plan.split(/\r?\n/).filter((line) => line.startsWith('STEP=')).slice(2, 6), [
+    'STEP=write_b64|UA==|80',
+    'STEP=wait_screen|Preferences',
+    'STEP=write_b64|LA==|80',
+    'STEP=wait_screen_absent|Preferences',
+  ]);
 
   assert.equal(parseCliArgs(['--help']).help, true);
   assert.equal(parseCliArgs(['--json']).json, true);
@@ -382,6 +390,27 @@ describe('#651: Real OS POSIX PTY terminal-emulator suite (Linux/macOS)', () => 
       );
       assert.deepEqual(cleanRestore.failures, [], `${muxName}: clean restore failures`);
     }
+  });
+
+  test('ConPTY Preferences keys close the modal before quit on a real PTY', (t) => {
+    if (process.platform === 'win32' || !py.ok) {
+      t.skip(py.reason || 'Windows runs these steps in ConPTY');
+      return;
+    }
+    const { payload, cleanRestore } = runPosixPtyScenario({
+      pyBin: py.bin,
+      sandbox,
+      steps: [
+        { type: 'wait_initial' },
+        ...conPtyPreferencesSteps(),
+        { type: 'wait_main_restored', modalTitle: 'Preferences' },
+        { type: 'write', text: 'q' },
+      ],
+    });
+    assert.deepEqual(payload.stepResults.filter((s) => !s.ok), []);
+    assert.equal(payload.timedOut, false);
+    assert.equal(payload.exitCode, 0);
+    assert.deepEqual(cleanRestore.failures, []);
   });
 
   test('SIGWINCH burst storms (including <60x18 small-terminal dips) recover cleanly to final geometry', (t) => {
@@ -545,10 +574,7 @@ describe('#651: Real Windows ConPTY harness for hm and hm.exe PE launcher', () =
           finalRows: 34,
           minLineLen: 112,
         },
-        { type: 'write', text: 'P' },
-        { type: 'wait_screen', contains: 'Preferences' },
-        { type: 'write', text: '\x1b' },
-        { type: 'wait_screen', contains: 'Preferences', absent: true },
+        ...conPtyPreferencesSteps(),
         { type: 'write', text: 'q' },
       ],
     });
@@ -616,10 +642,7 @@ describe('#651: Real Windows ConPTY harness for hm and hm.exe PE launcher', () =
           finalRows: 34,
           minLineLen: 112,
         },
-        { type: 'write', text: 'P' },
-        { type: 'wait_screen', contains: 'Preferences' },
-        { type: 'write', text: '\x1b' },
-        { type: 'wait_screen', contains: 'Preferences', absent: true },
+        ...conPtyPreferencesSteps(),
         { type: 'write', text: 'q' },
       ],
     });
