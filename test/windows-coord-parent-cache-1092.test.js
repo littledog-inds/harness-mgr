@@ -28,6 +28,7 @@ import { getCacheWipeLockPath, withCacheWipeLock, withCacheWipeLockAsync } from 
 import { runTrustedPowerShellAsync, TRUSTED_POWERSHELL_TIMEOUT_MS } from '../src/remote/win-security.js';
 import { DEFAULT_CONFIG } from '../src/config.js';
 import { createSession } from '../src/tui/session.js';
+import { pinSharedAncestorTimes } from './helpers/coord-ancestors.js';
 import { rmTemp } from './helpers/rm-temp.js';
 
 const windows = process.platform === 'win32';
@@ -46,35 +47,7 @@ function setupDirs(t) {
   fs.mkdirSync(alt, { mode: 0o700 });
   const entry = path.join(profile, coordName);
 
-  // Stabilize timestamps ONLY for shared ancestors strictly above our isolated `root` (e.g. /tmp
-  // on POSIX or os.userInfo().homedir on Windows) so parallel test workers never cause spurious
-  // misses while keeping s.root, s.parent, s.profile, and s.entry 100% real live lstatSync.
-  const pinnedAncestors = new Map();
-  let cur = path.dirname(root);
-  for (let i = 0; i < 64; i++) {
-    const st = fs.lstatSync(cur, { bigint: true });
-    pinnedAncestors.set(cur, { mtimeNs: st.mtimeNs, ctimeNs: st.ctimeNs });
-    const next = path.dirname(cur);
-    if (next === cur) break;
-    cur = next;
-  }
-  const origLstat = fs.lstatSync;
-  t.mock.method(fs, 'lstatSync', (p, ...args) => {
-    const st = origLstat(p, ...args);
-    const pinned = st && typeof p === 'string' ? pinnedAncestors.get(p) : null;
-    if (pinned) {
-      return new Proxy(st, {
-        get(target, prop, receiver) {
-          if (prop === 'mtimeNs') return pinned.mtimeNs;
-          if (prop === 'ctimeNs') return pinned.ctimeNs;
-          const val = Reflect.get(target, prop, receiver);
-          return typeof val === 'function' ? val.bind(target) : val;
-        },
-      });
-    }
-    return st;
-  });
-
+  pinSharedAncestorTimes(t, root);
   return { root, parent, profile, entry, alt };
 }
 
