@@ -4,7 +4,7 @@ import os from 'node:os';
 import { HARNESS_CATALOG, getEffectiveCatalog, normalizeSupportTier } from './catalog.js';
 import { loadConfig } from './config.js';
 import { getHostArch, detectHarnessArch, evaluateArchMatch, inspectShebangRuntime } from './arch.js';
-import { IS_WIN, IS_WSL, getPlatformLabel, isHomebrewCellarPath, normalizeFsPath } from './platform.js';
+import { IS_WIN, IS_WSL, getPlatformLabel, isHomebrewCellarPath, normalizeFsPath, toForwardSlashes as toForwardSlash } from './platform.js';
 import { isWslInteropDir, partitionWslPathDirs } from './inventory-cache.js';
 import { hasCacheWipeOccurred, isExecutableFile, readCacheWipeMarker, withCacheWipeLock } from './fs-safe.js';
 import { captureSubprocess } from './subprocess.js';
@@ -545,10 +545,6 @@ function readGlobalNpmPackages(rootsOverride = null) {
 }
 
 const MAX_SHIM_INSPECT_BYTES = 64 * 1024;
-
-function toForwardSlash(p) {
-  return typeof p === 'string' ? p.replace(/\\/g, '/') : '';
-}
 
 function trimTrailingSlashes(s) {
   if (!s) return '';

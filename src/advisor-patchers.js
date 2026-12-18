@@ -9,6 +9,7 @@ import { isProtectedBackupAuthPath } from './backup-path-rules.js';
 import { isRemoteOrWslUncPath } from './ecosystem/shared.js';
 import { normalizeFsPath } from './platform.js';
 import { parseJsoncWithSpans } from './jsonc.js';
+import { isPlainObject } from './json-equal.js';
 export { inspectTomlScalarKey, patchTomlScalarConfig } from './advisor-toml.js';
 export { buildRedactedConfigDiffPreview, scrubAdvisorSecretText } from './advisor-diff.js';
 
@@ -306,12 +307,6 @@ function detectTextFormatting(rawText) {
     }
   }
   return { eol, hasTrailingNewline, indent };
-}
-
-function isPlainObject(val) {
-  if (!val || typeof val !== 'object' || Array.isArray(val)) return false;
-  const proto = Object.getPrototypeOf(val);
-  return proto === Object.prototype || proto === null;
 }
 
 /**

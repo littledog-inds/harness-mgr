@@ -121,3 +121,79 @@ export function buildDuplicateParagraphFinding(dup, showPath = (f) => f) {
     },
   };
 }
+
+/**
+ * Build Doctor findings for deprecated legacy `.cursorrules` files from `auditRulesBudget()`.
+ * Shared by host Doctor (`src/doctor/diagnostics.js`) and project audit (`src/project-audit.js`).
+ *
+ * @param {any[]} deprecatedRules
+ * @param {{
+ *   showPath?: (file: string) => string,
+ *   keyToken?: (normPath: string) => string,
+ *   includeActions?: boolean,
+ *   includeLocation?: boolean,
+ * }} [opts]
+ */
+export function buildDeprecatedCursorrulesItems(
+  deprecatedRules,
+  { showPath = (p) => p, keyToken = (norm) => norm, includeActions = false, includeLocation = false } = {}
+) {
+  const items = [];
+  for (const dep of deprecatedRules || []) {
+    const displayPath = showPath(dep.path);
+    const key = `instruction-hygiene:deprecated-cursorrules:${keyToken(normalizeFsPath(dep.path))}`;
+    items.push({
+      key,
+      kind: 'instruction-hygiene',
+      severity: 'warn',
+      title: `Deprecated legacy ${dep.fileName}`,
+      subtitle: 'deprecated',
+      detail: `${displayPath} uses the deprecated legacy .cursorrules format. Migrate rules to .cursor/rules/*.mdc with YAML frontmatter (description, globs, alwaysApply).`,
+      harness: 'cursor',
+      path: dep.path,
+      sizeBytes: 0,
+      ...(includeLocation ? { relPath: displayPath, line: 1 } : {}),
+      ...(includeActions ? { actions: ['preview', 'open-config'] } : {}),
+    });
+  }
+  return items;
+}
+
+/**
+ * Build Doctor findings for duplicated instruction paragraphs from `auditRulesBudget()`.
+ * Shared by host Doctor (`src/doctor/diagnostics.js`) and project audit (`src/project-audit.js`).
+ *
+ * @param {any[]} duplicateParagraphs
+ * @param {{
+ *   filter?: ((dup: any) => boolean) | null,
+ *   limit?: number,
+ *   showPath?: (file: string) => string,
+ *   includeActions?: boolean,
+ *   includeLocation?: boolean,
+ * }} [opts]
+ */
+export function buildDuplicateParagraphItems(
+  duplicateParagraphs,
+  { filter = null, limit = 5, showPath = (p) => p, includeActions = false, includeLocation = false } = {}
+) {
+  const source = typeof filter === 'function' ? (duplicateParagraphs || []).filter(filter) : duplicateParagraphs || [];
+  const items = [];
+  for (const dup of source.slice(0, limit)) {
+    const base = buildDuplicateParagraphFinding(dup, showPath);
+    const displayFiles = includeLocation ? dup.files.map((f) => showPath(f)) : null;
+    items.push({
+      ...base,
+      key: `instruction-hygiene:duplicate-paragraph:${dup.hash}`,
+      kind: 'instruction-hygiene',
+      ...(displayFiles ? { subtitle: `${dup.classification} · ${displayFiles.slice(0, 2).join(' & ')}` } : {}),
+      harness: null,
+      path: dup.files[0] || null,
+      sizeBytes: dup.charLength,
+      ...(displayFiles
+        ? { relPath: displayFiles[0] || null, line: dup.occurrences[0]?.lineStart || 1 }
+        : {}),
+      ...(includeActions ? { actions: dup.files[0] ? ['preview', 'open-config'] : [] } : {}),
+    });
+  }
+  return items;
+}

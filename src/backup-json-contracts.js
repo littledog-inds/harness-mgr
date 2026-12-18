@@ -1,12 +1,7 @@
 // JSON schema contract validators for `hm backup` and `hm undo` CLI outputs (#645).
 
-/**
- * @param {unknown} v
- * @returns {v is Record<string, any>}
- */
-function isPlainObject(v) {
-  return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
-}
+import { isPlainObject } from './json-equal.js';
+
 const isNonEmptyString = (v) => typeof v === 'string' && v.trim().length > 0;
 const isFiniteNumber = (v) => typeof v === 'number' && Number.isFinite(v);
 

@@ -2,7 +2,7 @@
 
 import path from 'node:path';
 import os from 'node:os';
-import { IS_WIN, normalizeFsPath } from '../platform.js';
+import { IS_WIN } from '../platform.js';
 import { isWslInteropDir } from '../inventory-cache.js';
 import { lstatSafe } from '../fs-safe.js';
 import { getEnvCaseInsensitive } from '../win-system-exe.js';
@@ -36,7 +36,11 @@ import { checkCacheAndLocks } from './locks-cache.js';
 import { checkPathAndToolchains } from './toolchains.js';
 import { checkHmInstallHygiene } from './installs.js';
 import { checkAuthPresence } from './auth.js';
-import { buildDuplicateParagraphFinding, shouldEmitDoctorDuplicateParagraph } from './duplicate-paragraph.js';
+import {
+  buildDeprecatedCursorrulesItems,
+  buildDuplicateParagraphItems,
+  shouldEmitDoctorDuplicateParagraph,
+} from './duplicate-paragraph.js';
 import { collectDesktopCliItems } from '../desktop-cli-companions.js';
 import { collectNodeRuntimeItems } from './node-runtime.js';
 import { buildHarnessArchDoctorItem, buildDesktopArchDoctorItem, collectDesktopCompanionArchDoctorItems, collectUtilityArchDoctorItems } from './arch.js';
@@ -655,22 +659,10 @@ export function runDoctorDiagnostics({
       includeGlobal: Boolean(effectiveHomeDir),
       ...wslOpts,
     });
-    for (const dep of rulesBudget.deprecatedRules) {
-      const k = `instruction-hygiene:deprecated-cursorrules:${normalizeFsPath(dep.path)}`;
-      if (existingKeys.has(k)) continue;
-      existingKeys.add(k);
-      items.push({
-        key: k,
-        kind: 'instruction-hygiene',
-        severity: 'warn',
-        title: `Deprecated legacy ${dep.fileName}`,
-        subtitle: 'deprecated',
-        detail: `${dep.path} uses the deprecated legacy .cursorrules format. Migrate to .cursor/rules/*.mdc with YAML frontmatter (description, globs, alwaysApply).`,
-        harness: 'cursor',
-        path: dep.path,
-        sizeBytes: 0,
-        actions: ['preview', 'open-config'],
-      });
+    for (const item of buildDeprecatedCursorrulesItems(rulesBudget.deprecatedRules, { includeActions: true })) {
+      if (existingKeys.has(item.key)) continue;
+      existingKeys.add(item.key);
+      items.push(item);
     }
     manifestDiscoveryCache = workspaceCwd ? discoverProjectManifest(workspaceCwd, { platform }) : null;
     const skillFindings = hostSkillBudgetFindings({
@@ -681,19 +673,14 @@ export function runDoctorDiagnostics({
       existingKeys.add(finding.key);
       items.push({ ...finding, actions: finding.path ? ['preview', 'open-config'] : [] });
     }
-    for (const dup of rulesBudget.duplicateParagraphs.filter(shouldEmitDoctorDuplicateParagraph).slice(0, 5)) {
-      const k = `instruction-hygiene:duplicate-paragraph:${dup.hash}`;
-      if (existingKeys.has(k)) continue;
-      existingKeys.add(k);
-      items.push({
-        ...buildDuplicateParagraphFinding(dup),
-        key: k,
-        kind: 'instruction-hygiene',
-        harness: null,
-        path: dup.files[0] || null,
-        sizeBytes: dup.charLength,
-        actions: dup.files[0] ? ['preview', 'open-config'] : [],
-      });
+    for (const item of buildDuplicateParagraphItems(rulesBudget.duplicateParagraphs, {
+      filter: shouldEmitDoctorDuplicateParagraph,
+      limit: 5,
+      includeActions: true,
+    })) {
+      if (existingKeys.has(item.key)) continue;
+      existingKeys.add(item.key);
+      items.push(item);
     }
     const gitignoreLeaks = workspaceCwd ? checkGitignoreLeaksSync(workspaceCwd) : { items: [] };
     for (const it of gitignoreLeaks.items) {

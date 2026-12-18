@@ -991,3 +991,5 @@ export function redactSecretsText(text, opts = {}) {
   if (typeof text !== 'string' || !text) return '';
   return redactSensitiveOutput(text, opts);
 }
+
+export { redactHttpUrlsInText, redactUrlOriginPath } from './url-redaction.js';

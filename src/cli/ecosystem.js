@@ -34,6 +34,19 @@ import { JSON_SCHEMA_VERSION } from '../json-contracts.js';
 
 const URL_CREDENTIAL_RE = /\b(?:https?|wss?):\/\/[^\s"<>]+/gi;
 
+function summarizeSkillLocations(skills) {
+  const installedSkills = [];
+  let danglingSymlinkCount = 0;
+  for (const sk of skills || []) {
+    const loc = classifySkillLocations(sk);
+    if (loc.validLocations.length > 0 || (loc.copyHashes.length === 0 && !sk.hasDanglingSymlink)) {
+      installedSkills.push(sk);
+    }
+    danglingSymlinkCount += loc.danglingCount > 0 ? loc.danglingCount : sk.hasDanglingSymlink ? 1 : 0;
+  }
+  return { installedSkills, installedCount: installedSkills.length, danglingSymlinkCount };
+}
+
 function redactMcpCommandOrUrl(value) {
   if (typeof value !== 'string' || !value.trim()) return '';
   const urlsRedacted = value.replace(URL_CREDENTIAL_RE, (match) => {
@@ -175,14 +188,7 @@ export async function cmdEcosystem(ctx) {
   const onPathLsps = lsps.filter((l) => !l.broken && l.inPath).length;
   const brokenHooks = hooks.filter((h) => h.broken).length;
   const brokenStatuslines = statuslines.filter((sl) => sl.broken).length;
-  const installedSkills = skills.filter((sk) => {
-    const loc = classifySkillLocations(sk);
-    return loc.validLocations.length > 0 || (loc.copyHashes.length === 0 && !sk.hasDanglingSymlink);
-  });
-  const danglingSymlinkCount = skills.reduce((sum, sk) => {
-    const loc = classifySkillLocations(sk);
-    return sum + (loc.danglingCount > 0 ? loc.danglingCount : sk.hasDanglingSymlink ? 1 : 0);
-  }, 0);
+  const { installedSkills, danglingSymlinkCount } = summarizeSkillLocations(skills);
   const configuredHarnesses = configs.filter((cfg) => cfg.configured);
   const authHarnesses = configs.filter((cfg) => cfg.hasAuth);
   const globalRules = rules.filter((r) => r.scope === 'global');
@@ -2193,14 +2199,7 @@ export async function cmdSkills(ctx) {
     }
   }
   console.log('');
-  const installedCount = skills.filter((sk) => {
-    const loc = classifySkillLocations(sk);
-    return loc.validLocations.length > 0 || (loc.copyHashes.length === 0 && !sk.hasDanglingSymlink);
-  }).length;
-  const totalDanglingLinks = skills.reduce((sum, sk) => {
-    const loc = classifySkillLocations(sk);
-    return sum + (loc.danglingCount > 0 ? loc.danglingCount : sk.hasDanglingSymlink ? 1 : 0);
-  }, 0);
+  const { installedCount, danglingSymlinkCount: totalDanglingLinks } = summarizeSkillLocations(skills);
   for (const line of wrapSegments(
     [
       `${c.bold(`${installedCount} skill(s)`)} detected${totalDanglingLinks > 0 ? ` · ${c.red(`${totalDanglingLinks} broken symlink${totalDanglingLinks === 1 ? '' : 's'}`)}` : ''}.`,

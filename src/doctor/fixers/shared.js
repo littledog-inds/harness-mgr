@@ -7,7 +7,8 @@ import crypto from 'node:crypto';
 import { HARNESS_CATALOG } from '../../catalog.js';
 import { isPathInsideDir, lstatSafe, realpathSafe } from '../../fs-safe.js';
 import { computeRedactedLineDiff, renderUnifiedDiff } from '../../diff.js';
-import { asciiVerbatim, stripAnsi } from '../../text.js';
+import { asciiVerbatim, formatBytes, stripAnsi } from '../../text.js';
+export { formatBytes };
 import { normalizeFsPath } from '../../platform.js';
 
 export const BACKUP_MOD_URL = new URL('../../backup.js', import.meta.url);
@@ -28,15 +29,6 @@ export async function loadLazyMod(key, url) {
     lazyModCache[key] = await import(url.href);
   }
   return lazyModCache[key];
-}
-
-export function formatBytes(bytes) {
-  const n = Number(bytes || 0);
-  if (!Number.isFinite(n) || n <= 0) return '0 B';
-  if (n < 1024) return `${Math.round(n)} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
-  return `${(n / (1024 * 1024 * 1024)).toFixed(1)} GB`;
 }
 
 export function isBinaryBufferLocal(buf) {
