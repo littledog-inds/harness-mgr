@@ -118,6 +118,15 @@ test('#1256: Discover links skill-hm and uninstall backs up the skill before rem
   assert.equal(fs.existsSync(canonical), false);
 });
 
+test('#1256: both setup guides report the default MCP tool count', () => {
+  const count = createMcpServer().getTools().length;
+  for (const file of [SKILL_PATH, MCP_DOC_PATH]) {
+    const guide = fs.readFileSync(file, 'utf8');
+    const match = guide.match(/`tools\/list`[^\n]*?\b(\d+) read-only tools\b/);
+    assert.equal(match?.[1], String(count), file);
+  }
+});
+
 test('#1256: docs/mcp-server.md documents installing the companion skill', () => {
   const doc = fs.readFileSync(MCP_DOC_PATH, 'utf8');
   assert.match(doc, /### Companion skill/);

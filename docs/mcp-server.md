@@ -246,7 +246,7 @@ Run `hm backup show <id>` to check each target config file. If the snapshot omit
    - **OpenCode v2:** `opencode mcp add --global hm -- <command> <args...>` (writes `mcp.servers.hm` with `"type": "local"` and `"command": [...]` to `~/.config/opencode/opencode.jsonc` or `opencode.json`; legacy OpenCode v1 used `mcp.hm` with `"enabled": true`).
 4. **Verify the server and registrations:**
    - Check client status with `claude mcp get hm`, `codex mcp list`, `agy mcp list` (or `/mcp` in Antigravity), and `opencode mcp list`.
-   - Verify stdio JSON-RPC framing directly (must exit `0` with empty stderr and return `initialize` + `tools/list` with 13 read-only tools):
+   - Verify stdio JSON-RPC framing directly (must exit `0` with empty stderr and return `initialize` + `tools/list` with 16 read-only tools):
 
 ```sh
 printf '%s\n' \
