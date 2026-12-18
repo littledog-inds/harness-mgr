@@ -107,17 +107,29 @@ function entries(text, dialect) {
   return rows;
 }
 
+// POSIX resolves each parent component after traversing directories and links.
+// Win32 collapses parent components first for ordinary paths.
+function appendCandidate(dir, relative) {
+  if (process.platform === 'win32') return path.join(dir, relative);
+  return dir.endsWith('/') ? dir + relative : dir + '/' + relative;
+}
+
+function expandCandidate(value, home) {
+  if (process.platform === 'win32') return expandHomePath(value, home);
+  return value.startsWith('~/') ? appendCandidate(home, value.slice(2)) : value;
+}
+
 /** Resolve a script or executable relative to a local project without normalizing UNC prefixes.
  * @param {string} value @param {string} home @param {string | null} project
  */
 function resolveCandidate(value, home, project) {
   if (isRemoteOrWslUncPath(value)) return null;
-  const expanded = expandHomePath(value, home);
+  const expanded = expandCandidate(value, home);
   if (!project || path.isAbsolute(expanded)) return resolveLocalPathSafe(expanded);
   if (isRemoteOrWslUncPath(project)) return null;
-  const base = resolveLocalPathSafe(expandHomePath(project, home));
+  const base = resolveLocalPathSafe(expandCandidate(project, home));
   if (!base.isDirectory || !base.path) return null;
-  return resolveLocalPathSafe(path.join(base.path, expanded));
+  return resolveLocalPathSafe(appendCandidate(base.path, expanded));
 }
 
 /** Filter raw entries BEFORE WSL path normalization. Never stat an unresolved candidate.
@@ -125,7 +137,7 @@ function resolveCandidate(value, home, project) {
  */
 export function localResolver(raw, home, pathExt, isWsl) {
   const local = raw.split(path.delimiter).filter(dir => !isRemoteOrWslUncPath(dir.trim().replace(/^"|"$/g, '')));
-  const dirs = parsePathEnvDirs(local.join(path.delimiter), { isWsl }).map(dir => expandHomePath(dir, home));
+  const dirs = parsePathEnvDirs(local.join(path.delimiter), { isWsl }).map(dir => expandCandidate(dir, home));
   const extensions = process.platform === 'win32' ? getWinPathExts(pathExt).filter(ext => /^\.[a-z0-9]+$/i.test(ext)) : [];
   const cache = new Map();
   return (command, project) => {
@@ -134,7 +146,7 @@ export function localResolver(raw, home, pathExt, isWsl) {
     const suffixes = extensions.some(ext => command.toLowerCase().endsWith(ext)) ? [''] : [...extensions, ''];
     for (const dir of explicit ? [''] : dirs) {
       for (const suffix of suffixes) {
-        const candidate = explicit ? command + suffix : path.join(dir, command + suffix);
+        const candidate = explicit ? command + suffix : appendCandidate(dir, command + suffix);
         const file = resolveCandidate(candidate, home, explicit ? project : null);
         if (!file || file.reason === 'remote-unc') {
           if (explicit) return null;

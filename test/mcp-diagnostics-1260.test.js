@@ -320,3 +320,20 @@ test('#1260: WSL normalization and explicit or project paths cannot probe a link
   assert.equal(resolve('./fixture-link/node', home), null);
   assert.deepEqual(probes, []);
 });
+
+test('#1260: POSIX checks each directory before a parent component in command and script paths',
+  { skip: process.platform === 'win32' }, async t => {
+    const { localResolver } = await import('../src/mcp-registration-health.js');
+    const { home, call } = fixture(t);
+    const bin = path.dirname(process.execPath);
+    const exe = path.basename(process.execPath);
+    const resolve = localResolver(bin + '/missing-hm-1260/..', home);
+    assert.equal(resolve('./missing-hm-1260/../' + exe, bin), false);
+    assert.equal(resolve(exe, null), false);
+    assert.equal(resolve('./' + exe, bin), true);
+    fs.writeFileSync(path.join(home, 'hm.js'), '', { mode: 0o600, flag: 'wx' });
+    const mcpServers = { hm: { command: process.execPath, args: ['./missing/../hm.js'] } };
+    fs.writeFileSync(path.join(home, '.claude.json'), JSON.stringify({ projects: { [home]: { mcpServers } } }),
+      { mode: 0o600, flag: 'wx' });
+    assert.equal((await call('hm_mcp_health')).registrations[0].staleHm, true);
+  });
