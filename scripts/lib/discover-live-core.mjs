@@ -56,6 +56,16 @@ export const SYNTHETIC_USER = 'hmdiscoverqa';
  * @type {Readonly<Record<string, { issueType: 'bug' | 'feature', labels: readonly string[], description: string }>>}
  */
 export const FAILURE_CLASSES = Object.freeze({
+  missing_update_target: Object.freeze({
+    issueType: 'feature',
+    labels: Object.freeze(['type: feature', 'area: ecosystem']),
+    description: 'An installed Discovery item has no named update target',
+  }),
+  upgrade_failure: Object.freeze({
+    issueType: 'bug',
+    labels: Object.freeze(['type: bug', 'area: ecosystem']),
+    description: 'Downlevel install, outdated detection, update or post-update verification failed',
+  }),
   broken_install_command: Object.freeze({
     issueType: 'bug',
     labels: Object.freeze(['type: bug', 'area: installer', 'triage: needed']),

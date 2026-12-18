@@ -85,6 +85,7 @@ The gate runs `hm install util-gh --yes --json`, checks the apt-get command and 
 | [`e2e-upgrades.yml`](../.github/workflows/e2e-upgrades.yml) | Manual | Pre-release real upgrades of harnesses and utilities on ubuntu, macOS, and Windows | `node scripts/e2e-upgrade-smoke.mjs --dry-run` |
 | [`upstream-harness-acceptance.yml`](../.github/workflows/upstream-harness-acceptance.yml) | Nightly 04:41 UTC, pull requests that touch `src/sync/**`, `src/mcp-install.js`, `src/doctor-fixers.js`, `src/doctor/fixers/**`, `src/doctor/toml.js`, `src/mcp-catalog-config.js`, or the job's own scripts, manual | Installs the real `claude`, `codex`, `gemini`, and `opencode` CLIs into a sandbox HOME and fails when one rejects or drops an MCP config that `hm` wrote (see [Upstream harness acceptance](#upstream-harness-acceptance)) | `npm run test:e2e:upstream` |
 | [`discover-live-install.yml`](../.github/workflows/discover-live-install.yml) | Weekly Sun 06:19 UTC, manual (`category`, `only`, `dry_run`, `file_issues`) | Exercises every Discovery catalog item applicable to ubuntu, macOS, and Windows inside isolated per-item sandboxes (sharded by category), validates non-headless GUI/manual/system-PM items, uploads JSON + Markdown reports, and tracks failures as deduplicated GitHub bug or improvement issues | `npm run qa:discover-live -- --dry-run` |
+| [`discover-live-upgrade.yml`](../.github/workflows/discover-live-upgrade.yml) | Weekly Tue 07:37 UTC, manual (`category`, `only`, `dry_run`, `file_issues`) | Checks [Discovery upgrades](#discovery-upgrade-qa) in six shards each on Ubuntu, macOS, and Windows. Uploads JSON and Markdown reports. Tracks bugs and missing features across operating systems. | `npm run qa:discover-live-upgrade -- --category all --dry-run` |
 | [`prepublish-e2e.yml`](../.github/workflows/prepublish-e2e.yml) | CI, release gates, nightly 05:37 UTC | Tests the packed installer on Ubuntu, macOS, and Windows | `npm run test:prepublish` |
 | [`release.yml`](../.github/workflows/release.yml) | Tag `v*.*.*`, manual run on a tag, manual dry run on `main` | Checks the release candidate (3-OS `live-e2e`, cross-OS Node 20/22/24 `node-compat`, `prepublish-e2e`, `validate` with `docs:check`, Windows launchers) and publishes on tags (see [Release pipeline](#release-pipeline)) | `npm run docs:check` and `npm run release:check -- --check-alerts` |
 | [`verify-distribution.yml`](../.github/workflows/verify-distribution.yml) | Weekly Mon 06:43 UTC, manual (`version`, `mode`) | Installs `harness-mgr` with npm, Homebrew, the Windows portable zip, and WinGet on real runners, then checks `hm --version` and `hm doctor --json` (see [Distribution install checks](#distribution-install-checks)) | `pwsh scripts/verify-npm-install.ps1 -Package <tarball> -ExpectedVersion <version>` |
@@ -228,6 +229,10 @@ To reproduce, set `HM_UPGRADE_MATRIX_PREV_BIN` to the absolute path of the insta
 
 ## Discovery upgrade QA
 
+
+The scheduled run checks harnesses, utilities, MCP servers, language servers, and skill packs.
+The local default is `--category harnesses`. Use `--category all` to include all five categories.
+
 Preview a shard offline with `npm run qa:discover-live-upgrade -- --dry-run --category harnesses --only codex,aider --shard 1/2`.
 
 Use a disposable host for live runs. Third-party installers execute code. Each item gets a separate home, package prefix, cache, and working directory.
@@ -239,7 +244,19 @@ npm run qa:discover-live-upgrade -- --only codex,aider --max-age-releases 2 --ou
 The runner selects the oldest of up to two prior stable releases in this example. The default is one.
 It checks the installed version, Discovery visibility, and the update plan before and after `hm update <id>`.
 It also checks each launcher in the sandbox for stale versions.
-The JSON report goes to stdout and, with `--out`, to `report.json` in that directory.
+
+For MCPs and LSPs, the runner checks the sandbox configuration and package launchers.
+The sandbox blocks LSP version probes. For uv language servers, the runner caches the version from `uv pip show` against the launcher signature.
+For skill packs, it compares the catalog skills in both skill directories with the files at each release tag.
+If the tags have identical `SKILL.md` files, the runner reports `unpinnable`.
+
+The current CLI has no named MCP or skill update targets.
+When `hm update <id> --check` reports `NOT_INSTALLED` for a detected MCP, the runner also checks `hm install <id> --force`.
+For skills, it reinstalls from the target tag with the skills CLI. This excludes later edits on the default branch.
+A successful reinstall still counts as `failed-outdated-detect`. The issue job tracks this gap as a feature request.
+
+The runner prints JSON. With `--out`, it writes `report.json` and `summary.md` in that directory.
+The `coverage` field distinguishes `upgraded`, `failed-downlevel-install`, `failed-outdated-detect`, `failed-upgrade`, `stale-after-upgrade`, and `unpinnable` on live runs.
 An `unpinnable` result names the reason for the skip. A registry or lifecycle failure returns exit code 1.
 
 ## Fuzz Monkey lifecycle QA
