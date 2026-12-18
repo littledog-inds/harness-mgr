@@ -135,6 +135,9 @@ test('#656: hostile sharding applies only to node --test and preserves the worke
   const argv = ['--unit-shard=1/2'];
   assert.match(parseHostileArgs(argv, '20.4.0').error, /Node.js 20\.5\.0/);
   assert.ifError(parseHostileArgs([], '20.4.0').error);
+  assert.match(parseHostileArgs([...argv, '--suite=matrix'], '20.4.0').error, /requires the unit suite/);
+  assert.match(parseHostileArgs(['--suite=mcp', ...argv], '20.4.0').error, /requires the unit suite/);
+  assert.ifError(parseHostileArgs([...argv, '--help'], '20.4.0').error);
   const { unitShard } = parseHostileArgs(argv, '20.5.0');
   const workers = supportsTestConcurrencyFlag() ? ['--test-concurrency=2'] : [];
   assert.deepEqual(buildSuiteArgs('unit', 'win32', env, unitShard), ['--test', ...workers, '--test-shard=1/2']);

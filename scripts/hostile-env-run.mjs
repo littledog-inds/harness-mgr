@@ -80,10 +80,6 @@ export function parseArgs(argv, nodeVersion = process.versions.node) {
       if (opts.unitShard || !match || Number(match[1]) > Number(match[2])) {
         return { ...opts, error: `Invalid unit shard "${value}". Expected I/N with 1 <= I <= N <= 9999.` };
       }
-      const [major, minor] = nodeVersion.split('.').map(Number);
-      if (major < 20 || (major === 20 && minor < 5)) {
-        return { ...opts, error: '--unit-shard needs Node.js 20.5.0 or later.' };
-      }
       opts.unitShard = value;
     } else if (arg.startsWith('--shard=')) {
       if (opts.shard || suiteSelected) return { ...opts, error: 'Use --shard once and without --suite.' };
@@ -100,9 +96,13 @@ export function parseArgs(argv, nodeVersion = process.versions.node) {
       else return { ...opts, error: `Unknown suite "${value ?? ''}". Expected unit, matrix, mcp, or all.` };
     } else return { ...opts, error: `Unknown argument "${arg}".` };
   }
-  if (opts.unitShard) {
+  if (opts.unitShard && !opts.help) {
     if (opts.shard) return { ...opts, error: 'Use --shard without --unit-shard.' };
     if (!opts.suites.includes('unit')) return { ...opts, error: '--unit-shard requires the unit suite.' };
+    const [major, minor] = nodeVersion.split('.').map(Number);
+    if (major < 20 || (major === 20 && minor < 5)) {
+      return { ...opts, error: '--unit-shard needs Node.js 20.5.0 or later.' };
+    }
     if (!opts.unitShard.startsWith('1/')) opts.suites = ['unit'];
   }
   if (opts.shard) {
