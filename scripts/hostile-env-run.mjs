@@ -34,7 +34,7 @@ const HELP = [
   '',
   '  --suite <name>  Suite to run (default: all)',
   '  --unit-shard=I/N  Run unit shard I of N. With all suites, only shard 1 runs matrix and mcp.',
-  '  --shard=1/2|2/2  Split unit tests and run the CLI matrix (1/2) or MCP E2E (2/2)',
+  '  --shard=1/2|2/2  Split unit tests and run the CLI matrix (1/2) or MCP E2E (2/2). Needs Node 20.5+',
   '  --long-path     Put APPDATA and LOCALAPPDATA past the Windows MAX_PATH limit (Windows only)',
   '  -h, --help      Show this help',
 ].join('\n');
@@ -64,9 +64,10 @@ export function buildSuiteArgs(name, platform = process.platform, env = process.
 
 /**
  * @param {string[]} argv
+ * @param {string} [nodeVersion]
  * @returns {{ suites: string[], longPath: boolean, unitShard: string, shard: string, help: boolean, error?: string }}
  */
-export function parseArgs(argv) {
+export function parseArgs(argv, nodeVersion = process.versions.node) {
   const opts = { suites: Object.keys(SUITES), longPath: false, unitShard: '', shard: '', help: false };
   let suiteSelected = false;
   for (let i = 0; i < argv.length; i++) {
@@ -99,6 +100,12 @@ export function parseArgs(argv) {
     if (opts.shard) return { ...opts, error: 'Use --shard without --unit-shard.' };
     if (!opts.suites.includes('unit')) return { ...opts, error: '--unit-shard requires the unit suite.' };
     if (!opts.unitShard.startsWith('1/')) opts.suites = ['unit'];
+  }
+  if (opts.shard) {
+    const [major, minor] = nodeVersion.split('.').map(Number);
+    if (major < 20 || (major === 20 && minor < 5)) {
+      return { ...opts, error: '--shard needs Node 20.5 or later. Omit --shard to run all suites.' };
+    }
   }
   return opts;
 }
