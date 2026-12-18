@@ -287,7 +287,7 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | --- | --- |
 | `probeLspServerLive` | Spawns a wired language server binary with shell: false, neutral CWD, sanitized environment, bounded Content-Length JSON-RPC initialize/shutdown/exit handshake, and guaranteed process-tree teardown. |
 
-### [`src/dotfiles.js`](../src/dotfiles.js)
+### [`src/dotfiles/wsl-transport.js`](../src/dotfiles/wsl-transport.js)
 
 | Symbol | Boundary |
 | --- | --- |
@@ -1127,24 +1127,49 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | --- | --- |
 | `replaceExisting` | Uses a system tool for atomic replacement and retains the displaced file until its identity and contents match the preview. |
 
-### [`src/dotfiles.js`](../src/dotfiles.js)
+### [`src/dotfiles/export.js`](../src/dotfiles/export.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `exportDotfiles` | Writes allowlisted, secret-redacted agent dotfiles into the chosen export directory. |
+
+### [`src/dotfiles/link-ops.js`](../src/dotfiles/link-ops.js)
 
 | Symbol | Boundary |
 | --- | --- |
 | `applyCrossPlatformLink` | Creates parent directories and replaces an allowlisted host target with a link or copy, setting the original aside first. |
 | `copyDirectorySafe` | Creates directories and atomically writes each file of a validated tree into the target without following symlinks. |
 | `createLinkAt` | Creates a symlink, junction, or exclusive copy at a dotfile target path. |
-| `exportDotfiles` | Writes allowlisted, secret-redacted agent dotfiles into the chosen export directory. |
-| `protectDotfilesSource` | Writes a managed .gitignore block and an optional .git/hooks/pre-commit file inside the dotfiles source repository. |
 | `publishStagedExclusive` | Moves a staged replacement into a target path only while that path is empty. |
 | `removeCreatedCopy` | Removes a partial directory copy that this link attempt created. |
 | `removeExistingTarget` | Deletes an existing file, symlink, junction, or directory at a link target before re-linking. |
 | `restoreAside` | Moves a set-aside original back to its target path without overwriting a newer file. |
-| `saveDotfilesState` | Atomically writes <configDir>/dotfiles-state.json with mode 0600. |
-| `syncWslDotfiles` | Writes allowlisted, redacted host dotfiles into WSL distros, backing up replaced files inside the distro; never mutates host files. |
-| `unlinkDotfilesUnlocked` | Renames hm-managed link targets aside, removes them, and restores the originals. |
-| `withDotfilesLock` | Creates and removes the exclusive <configDir>/dotfiles.lock file that serializes dotfiles mutations. |
 | `writeFileExclusive` | Creates a file with the wx flag so it never replaces an existing file, removing it again on a failed write. |
+
+### [`src/dotfiles/link.js`](../src/dotfiles/link.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `unlinkDotfilesUnlocked` | Renames hm-managed link targets aside, removes them, and restores the originals. |
+
+### [`src/dotfiles/protect.js`](../src/dotfiles/protect.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `protectDotfilesSource` | Writes a managed .gitignore block and an optional .git/hooks/pre-commit file inside the dotfiles source repository. |
+
+### [`src/dotfiles/state.js`](../src/dotfiles/state.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `saveDotfilesState` | Atomically writes <configDir>/dotfiles-state.json with mode 0600. |
+| `withDotfilesLock` | Creates and removes the exclusive <configDir>/dotfiles.lock file that serializes dotfiles mutations. |
+
+### [`src/dotfiles/wsl.js`](../src/dotfiles/wsl.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `syncWslDotfiles` | Writes allowlisted, redacted host dotfiles into WSL distros, backing up replaced files inside the distro; never mutates host files. |
 
 ### [`src/ecosystem/lazy-load-toggles.js`](../src/ecosystem/lazy-load-toggles.js)
 
@@ -1432,7 +1457,7 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 
 Read-only WSL distro enumeration, batched Linux inventory probes, and explicit distro termination/shutdown.
 
-### [`src/dotfiles.js`](../src/dotfiles.js)
+### [`src/dotfiles/wsl-transport.js`](../src/dotfiles/wsl-transport.js)
 
 | Symbol | Boundary |
 | --- | --- |
