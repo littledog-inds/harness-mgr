@@ -48,7 +48,7 @@ function isPartialDemuxPrefix(rem) {
  * (\x1b[200~ ... \x1b[201~) out of raw stdin BEFORE readline.emitKeypressEvents sees them,
  * preventing leaked digit/'m' keypresses and accidental shortcut/Enter execution on paste.
  */
-export function createInputDemuxer(inputStream, onMouse, onPaste = null) {
+export function createInputDemuxer(inputStream, onMouse, onPaste = null, onChunkStart = null) {
   const keyStream = new PassThrough();
   const decoder = new StringDecoder('utf8');
 
@@ -105,6 +105,8 @@ export function createInputDemuxer(inputStream, onMouse, onPaste = null) {
 
   const onData = (chunk) => {
     if (cleanedUp) return;
+    // One raw read can emit multiple key and mouse events, including via feedRaw.
+    onChunkStart?.();
     clearFlush();
 
     const incoming = typeof chunk === 'string' ? chunk : decoder.write(chunk);

@@ -1,3 +1,4 @@
+import { filterShortcuts, shortcutRows, shortcutCells, shortcutFooter, editShortcut, captureShortcut } from './settings-shortcuts.js';
 import { buildModalFooter, computeScrollWindow, isEscapeKey, isSpaceKey, ruleLine } from './primitives.js';
 import { ASK_AGENT_IDS, DEFAULT_CONFIG, getConfigPath, normalizeConfig, resolveEffectiveUi, generateEnvironmentId } from '../config.js';
 import { getPendingRecommendations } from '../advisor.js';
@@ -64,6 +65,7 @@ export const SETTINGS_CATEGORIES = [
     shortLabel: 'Adv',
     hint: 'Discover limits, custom registry URL, Welcome screen, config.json, and reset.',
   },
+  { id: 'shortcuts', label: 'Shortcuts', shortLabel: 'Keys', hint: 'Rebind or reset global and per-tab shortcuts.' },
 ];
 
 const CATEGORY_MAP = new Map(SETTINGS_CATEGORIES.map((cat) => [cat.id, cat]));
@@ -786,7 +788,7 @@ export function getSettingsRows(sm, currentThemeName) {
       value: cfg.askAgent && cfg.askAgent !== 'prompt' ? cfg.askAgent : 'prompt', displayValue: cfg.askAgent && cfg.askAgent !== 'prompt' ? cfg.askAgent : 'prompt',
       defaultValue: 'prompt', resetPatch: { askAgent: null }, modified: Boolean(cfg.askAgent && cfg.askAgent !== 'prompt'),
       keywords: ['ask', 'agent', 'default', 'handoff', 'doctor', 'troubleshoot', 'claude', 'codex', 'picker'],
-      hint: 'Doctor [a] hands off straight to this agent; prompt shows the picker. Falls back to the picker if it is not installed.',
+      hint: `Doctor [${cfg.keybindings['doctor.askAgent'] ?? 'a'}] hands off straight to this agent; prompt shows the picker. Falls back to the picker if it is not installed.`,
     },
     {
       key: 'troubleshootAllowWrite', categoryId: 'updates', section: 'Updates & Harnesses', kind: 'boolean', label: 'Troubleshoot MCP Write',
@@ -1158,6 +1160,12 @@ export function getSettingsRows(sm, currentThemeName) {
       keywords: ['reset', 'defaults', 'factory', 'clear', 'restore', 'danger'],
       hint: 'Press Enter or [R] to confirm resetting all preferences back to factory defaults.',
     },
+    ...shortcutRows(cfg.keybindings),
+    {
+      key: 'keybindings', categoryId: 'shortcuts', section: 'Shortcuts', kind: 'shortcut-reset',
+      label: 'Reset all shortcuts', displayValue: 'Restore defaults', modified: false,
+      hint: 'Press Enter to confirm resetting only keyboard shortcuts.',
+    },
   ];
 }
 
@@ -1225,19 +1233,21 @@ function scoreSettingsRow(row, query) {
 
 /**
  * Return the rows currently visible in the Preferences controls pane:
- * - When `sm.searchQuery` is non-empty, fuzzy-filters across ALL categories via `fuzzyScore`.
+ * - Shortcuts filters its own keys. Elsewhere, keep settings ahead of matching shortcut rows.
  * - Otherwise returns the rows belonging to `SETTINGS_CATEGORIES[sm.categoryIdx]`.
  */
 export function getVisibleSettingsRows(sm, currentThemeName, prebuiltRows = null) {
   const allRows = Array.isArray(prebuiltRows) ? prebuiltRows : getSettingsRows(sm, currentThemeName);
   const query = typeof sm?.searchQuery === 'string' ? sm.searchQuery.trim() : '';
   if (query) {
+    if (SETTINGS_CATEGORIES[getClampedCategoryIdx(sm)].id === 'shortcuts') return filterShortcuts(allRows, query);
     const scored = [];
     for (let i = 0; i < allRows.length; i++) {
       const s = scoreSettingsRow(allRows[i], query);
       if (s !== null) scored.push({ row: allRows[i], score: s, idx: i });
     }
-    scored.sort((a, b) => b.score - a.score || a.idx - b.idx);
+    scored.sort((a, b) => Number(a.row.categoryId === 'shortcuts') - Number(b.row.categoryId === 'shortcuts')
+      || b.score - a.score || a.idx - b.idx);
     return scored.map((entry) => entry.row);
   }
   const activeCat = SETTINGS_CATEGORIES[getClampedCategoryIdx(sm)] || SETTINGS_CATEGORIES[0];
@@ -1493,6 +1503,10 @@ function formatControlRow(row, isSel, isItemsFocused, paneW, showCatTag, g, sear
   const prefix = isSel && isItemsFocused ? theme.accent(` ${icons.pointer} `) : '   ';
   const modMark = row.modified ? `${theme.accent(g.dot)} ` : '  ';
   const prefixW = visibleLength(prefix) + visibleLength(modMark);
+  if (row.kind === 'shortcut') {
+    const line = prefix + modMark + shortcutCells(row, paneW - prefixW);
+    return isSel && isItemsFocused ? paintSelectedRow(line, paneW) : padCell(line, paneW);
+  }
   const catShort = showCatTag ? CATEGORY_MAP.get(row.categoryId)?.shortLabel || '' : '';
   const catTag = catShort ? theme.muted(`[${catShort}] `) : '';
   const catTagW = visibleLength(catTag);
@@ -1701,7 +1715,8 @@ function buildMainView(sm, dims, currentThemeName) {
         : 'Type to search across all categories, or Esc to clear.';
     content.push(' ' + clipText(theme.subtle(hintText), Math.max(1, innerW - 2)));
   }
-  content.push(buildFooterLine(innerW, sm, g));
+  content.push(!sm.searchMode && activeRow?.categoryId === 'shortcuts' && isItemsFocused
+    ? shortcutFooter(sm, innerW, activeRow) : buildFooterLine(innerW, sm, g));
 
   const clipped = content.slice(0, maxInnerH);
   const posText = visibleRows.length > 0 ? `${win.selected + 1}/${visibleRows.length}` : '0/0';
@@ -2250,7 +2265,7 @@ export function settingsCategoryWidth(innerW) {
  */
 export function buildSettingsModal(sm, totalW, totalH, currentThemeName) {
   const state = sm || createSettingsModalState(DEFAULT_CONFIG, []);
-  const isMain = !state.mode || state.mode === 'main';
+  const isMain = !state.mode || state.mode === 'main' || state.mode === 'shortcut';
   const dims = getBoxDimensions(totalW, totalH, isMain);
 
   switch (state.mode) {
@@ -3004,10 +3019,9 @@ function handleMainKey(sm, str, key, callbacks, opts = {}) {
   const row = rows[selIdx];
   if (!row) return true;
 
-  // Per-item Backspace reset to default
-  if (isBackspaceKey(key, str)) {
-    return resetSingleSetting(sm, row, callbacks);
-  }
+  const backspace = isBackspaceKey(key, str);
+  if (row.categoryId === 'shortcuts') return editShortcut(sm, row, str, key, callbacks, backspace);
+  if (backspace) return resetSingleSetting(sm, row, callbacks);
 
   if (row.kind === 'locked') {
     if (isEnterKey(key, str) || isSpaceKey(key, str) || isLeftKey(key) || isRightKey(key)) {
@@ -3184,6 +3198,7 @@ function handleMainKey(sm, str, key, callbacks, opts = {}) {
  */
 export function handleSettingsModalKey(sm, str, key, callbacks = {}, opts = {}) {
   if (!sm) return false;
+  const bindings = sm.configSnapshot?.keybindings;
   switch (sm.mode) {
     case 'edit-url':
       return handleEditUrlKey(sm, str, key, callbacks);
@@ -3195,8 +3210,12 @@ export function handleSettingsModalKey(sm, str, key, callbacks = {}, opts = {}) 
       return handleConfirmResetKey(sm, str, key, callbacks);
     case 'confirm-clear-data':
       return handleConfirmClearDataKey(sm, str, key, callbacks);
-    case 'main':
+    case 'shortcut':
+      captureShortcut(sm, str, key, callbacks);
+      break;
     default:
-      return handleMainKey(sm, str, key, callbacks, opts);
+      handleMainKey(sm, str, key, callbacks, opts);
   }
+  if (bindings !== sm.configSnapshot?.keybindings) syncMainScroll(sm, getVisibleSettingsRows(sm).length, opts);
+  return true;
 }

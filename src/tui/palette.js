@@ -1,9 +1,10 @@
+import { activeKey } from '../keybindings.js';
 import { buildModalFooter, computeScrollWindow } from './primitives.js';
 // Global searchable Command Palette (Issue #6, plus #5 self-update & #14 Discover refresh entries)
 // Zero runtime dependencies, 100% pure rendering, NO_COLOR-safe, strict tui-design text-field input rules.
 
 import { IS_WIN } from '../platform.js';
-import { buildShortcutPaletteItems, resolvePaletteTabId } from './palette-shortcuts.js';
+import { addCustomShortcuts, buildShortcutPaletteItems, resolvePaletteTabId } from './palette-shortcuts.js';
 import { DEFAULT_CONFIG, resolveEffectiveUi } from '../config.js';
 import {
   c,
@@ -327,10 +328,9 @@ export function buildCommandPaletteItems(state = {}, actions = {}) {
       ? s.effectiveUi
       : resolveEffectiveUi(s.config || DEFAULT_CONFIG, s.sessionUiOverrides || {});
   const visibleTabIds = Array.isArray(effectiveUi.visibleTabIds) ? effectiveUi.visibleTabIds : ['installed', 'discover'];
-  const tabHintFor = (tabId) => {
-    const idx = visibleTabIds.indexOf(tabId);
-    return idx >= 0 ? String(idx + 1) : 'open';
-  };
+  const tab = resolvePaletteTabId(s, visibleTabIds);
+  const cap = (key) => activeKey(s, tab, key);
+  const tabHintFor = (tabId) => String(visibleTabIds.indexOf(tabId) + 1 || 'open');
   const selectTabAction = (tabId, filterId) => {
     if (typeof act.onSelectTabId === 'function') {
       return act.onSelectTabId(tabId, filterId);
@@ -443,22 +443,22 @@ export function buildCommandPaletteItems(state = {}, actions = {}) {
       id: 'view:toggle-view-mode',
       category: 'Views',
       label: 'Toggle Simple / Full View',
-      hint: 'V',
+      hint: cap('V'),
       keywords: ['view', 'mode', 'simple', 'full', 'preset', 'layout', 'chrome', 'toggle', 'inspector'],
       badge: effectiveUi.viewMode === 'full' ? 'Full' : 'Simple',
       badgeTone: 'muted',
       run: () => act.toggleViewMode?.(),
     },
-    { id: 'view:settings', category: 'Views', label: 'Open Preferences', hint: 'P', keywords: ['preferences', 'settings', 'config', 'options', 'modal', 'comma', 'prefs', 'p'], run: () => act.openSettings?.() },
-    { id: 'view:advisor', category: 'Views', label: 'Open Settings Advisor (Guided Setup)', hint: 'W', keywords: ['advisor', 'setup', 'recommended', 'guided', 'walkthrough', 'wizard', 'w'], run: () => act.openAdvisor?.() },
-    { id: 'view:inspect-details', category: 'Views', label: 'Inspect Selected Item Details', hint: resolvePaletteTabId(s, visibleTabIds) === 'doctor' ? 'I' : 'Space', keywords: ['detail', 'details', 'inspect', 'inspector', 'popup', 'info', 'space', 'i'], run: () => act.openDetailPopup?.() },
+    { id: 'view:settings', category: 'Views', label: 'Open Preferences', hint: cap('P'), keywords: ['preferences', 'settings', 'config', 'options', 'modal', 'comma', 'prefs', 'p'], run: () => act.openSettings?.() },
+    { id: 'view:advisor', category: 'Views', label: 'Open Settings Advisor (Guided Setup)', hint: cap('W'), keywords: ['advisor', 'setup', 'recommended', 'guided', 'walkthrough', 'wizard', 'w'], run: () => act.openAdvisor?.() },
+    { id: 'view:inspect-details', category: 'Views', label: 'Inspect Selected Item Details', hint: cap(tab === 'doctor' ? 'I' : 'Space'), keywords: ['detail', 'details', 'inspect', 'inspector', 'popup', 'info', 'space', 'i'], run: () => act.openDetailPopup?.() },
     { id: 'view:welcome', category: 'Views', label: "Show Welcome & What's New", hint: 'welcome', keywords: ['welcome', 'whats new', "what's new", 'changelog', 'onboarding', 'setup', 'release', 'notes'], run: () => act.openWelcome?.() },
     { id: 'view:about', category: 'Views', label: 'About harness-mgr', hint: 'about', keywords: ['about', 'version', 'license', 'info', 'paths', 'system', 'runtime', 'homepage'], run: () => act.openAbout?.() },
     {
       id: 'view:theme',
       category: 'Views',
       label: 'Open Theme Selector',
-      hint: 't',
+      hint: cap('t'),
       keywords: ['theme', 'colors', 'palette', 'dark', 'light', 'appearance', 'skin', 'modal'],
       ...(currentThemeName ? { badge: currentThemeName, badgeTone: 'muted' } : {}),
       run: () => act.openTheme?.(),
@@ -467,7 +467,7 @@ export function buildCommandPaletteItems(state = {}, actions = {}) {
       id: 'view:processes',
       category: 'Views',
       label: 'Open Live Processes & RAM',
-      hint: 'M',
+      hint: cap('M'),
       keywords: ['processes', 'ram', 'memory', 'ps', 'live', 'activity', 'monitor', 'vmmem', 'modal', 'm'],
       ...(activeProcsCount > 0 ? { badge: `${activeProcsCount} active`, badgeTone: 'ok' } : {}),
       run: () => act.openProcesses?.(),
@@ -476,7 +476,7 @@ export function buildCommandPaletteItems(state = {}, actions = {}) {
       id: 'view:notices',
       category: 'Views',
       label: 'Show Activity & Notices',
-      hint: 'N',
+      hint: cap('N'),
       keywords: ['notices', 'activity', 'log', 'toast', 'toasts', 'history', 'errors', 'warnings', 'messages', 'n'],
       ...(Array.isArray(s.noticeHistory) && s.noticeHistory.length > 0
         ? { badge: String(s.noticeHistory.length), badgeTone: 'muted' }
@@ -503,7 +503,7 @@ export function buildCommandPaletteItems(state = {}, actions = {}) {
       id: 'view:help',
       category: 'Views',
       label: 'Open Keyboard Help',
-      hint: '?',
+      hint: cap('?'),
       keywords: ['help', 'shortcuts', 'keybindings', 'keys', 'cheatsheet', 'docs', 'modal'],
       run: () => act.openHelp?.(),
     },
@@ -514,7 +514,7 @@ export function buildCommandPaletteItems(state = {}, actions = {}) {
       id: 'action:refresh-selected',
       category: 'Actions',
       label: 'Refresh: Selected Item',
-      hint: 'r',
+      hint: cap('r'),
       keywords: ['refresh', 'reload', 'rescan', 'selected', 'item', 'targeted', 'single', 'probe', 'current'],
       run: () => act.refreshSelected?.(),
     },
@@ -538,7 +538,7 @@ export function buildCommandPaletteItems(state = {}, actions = {}) {
       id: 'action:refresh',
       category: 'Actions',
       label: 'Refresh: Everything (Bypass Caches)',
-      hint: 'R',
+      hint: cap('R'),
       keywords: ['refresh', 'reload', 'rescan', 'sync', 'versions', 'online', 'check', 'scan', 'everything', 'all', 'full', 'hard', 'bypass', 'cache', 'fresh'],
       run: () => (act.refreshEverything ? act.refreshEverything() : act.refreshAll?.()),
     },
@@ -554,7 +554,7 @@ export function buildCommandPaletteItems(state = {}, actions = {}) {
       id: 'action:self-update',
       category: 'Actions',
       label: selfUpdateVer ? `Self-update hm (v${selfUpdateVer})` : 'Self-update hm',
-      hint: 'update',
+      hint: cap('Ctrl+U'),
       keywords: ['self-update', 'self', 'update', 'upgrade', 'hm', 'harness-mgr', 'harness-manager', 'release', 'version'],
       ...(selfUpdateVer ? { badge: `v${selfUpdateVer}`, badgeTone: 'warn' } : {}),
       run: () => act.selfUpdate?.(),
@@ -586,7 +586,7 @@ export function buildCommandPaletteItems(state = {}, actions = {}) {
       id: 'action:toggle-desktop-apps',
       category: 'Actions',
       label: 'Toggle Companion Desktop Apps',
-      hint: 'Installed',
+      hint: s.config?.keybindings?.['installed.desktop'] ? 'Installed ' + activeKey(s, 'installed', 'a') : 'Installed',
       keywords: ['desktop', 'apps', 'companion', 'gui', 'toggle', 'detect', 'show', 'hide'],
       ...(s.detectDesktopApps !== undefined
         ? { badge: s.detectDesktopApps ? 'ON' : 'OFF', badgeTone: s.detectDesktopApps ? 'ok' : 'muted' }
@@ -617,7 +617,7 @@ export function buildCommandPaletteItems(state = {}, actions = {}) {
       id: 'action:cycle-icon-mode',
       category: 'Actions',
       label: 'Cycle Icon & Border Set',
-      hint: 'n',
+      hint: cap('n'),
       keywords: ['icon', 'icons', 'border', 'borders', 'nerd', 'unicode', 'ascii', 'font', 'glyphs', 'cycle', 'mode'],
       ...(currentIconMode ? { badge: currentIconMode, badgeTone: 'muted' } : {}),
       run: () => act.cycleIconMode?.(),
@@ -626,7 +626,7 @@ export function buildCommandPaletteItems(state = {}, actions = {}) {
       id: 'action:toggle-mouse',
       category: 'Actions',
       label: 'Toggle Mouse Support',
-      hint: 'm',
+      hint: cap('m'),
       keywords: ['mouse', 'click', 'scroll', 'wheel', 'selection', 'toggle', 'capture'],
       ...(s.mouseEnabled !== undefined
         ? { badge: s.mouseEnabled ? 'ON' : 'OFF', badgeTone: s.mouseEnabled ? 'ok' : 'muted' }
@@ -648,7 +648,7 @@ export function buildCommandPaletteItems(state = {}, actions = {}) {
     });
   }
 
-  return items;
+  return addCustomShortcuts(items, s, tab, act);
 }
 
 function formatCategoryTag(category, compact) {

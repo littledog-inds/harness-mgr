@@ -1,3 +1,5 @@
+import { getTopActiveModal } from './state.js';
+import { shortcutEvent } from '../keybindings.js';
 import { resolveInstallItemOutsideCheckout } from '../utilities.js';
 import { isOfflineMode } from '../net.js';
 import { loadSettingsModule, loadBackupModule } from './default-services.js';
@@ -5,6 +7,12 @@ import { createTuiActions } from './actions.js';
 import { createActionMenuController } from './action-menu.js';
 import { createMouseHandler } from './mouse.js';
 import { createKeypressHandler } from './keypress.js';
+
+// The palette may close over a new confirmation. A replay is never a reply to it.
+export function replayPaletteShortcut(state, handleKeypress, spec) {
+  if (getTopActiveModal(state)) return;
+  return handleKeypress(...shortcutEvent(spec), null);
+}
 
 export class ActionBindings {
   /** @param {import('./session.js').TuiSession} session */
@@ -50,7 +58,7 @@ export class ActionBindings {
         captureReproBundle: () => this.baseActions.confirmCaptureReproBundle?.(),
         openRemoteInfo: () => session.remote.openRemoteInfoModal(),
         // #754: palette hotkey entries replay the key through the normal dispatcher.
-        pressKey: (k) => this.handleKeypress(k, { name: k.toLowerCase(), sequence: k, shift: k !== k.toLowerCase() }),
+        pressKey: (k) => replayPaletteShortcut(session.state, this.handleKeypress, k),
       }),
     };
     this.actionMenu = createActionMenuController({

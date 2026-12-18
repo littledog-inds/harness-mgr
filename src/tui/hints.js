@@ -1,3 +1,4 @@
+import { activeKey } from '../keybindings.js';
 /**
  * Width-aware Inspector hint helpers (#508).
  */
@@ -13,11 +14,11 @@ import { asciiPathEllipsis, isAsciiMode, truncateVisible, visibleLength } from '
  * @param {number} width
  * @returns {string}
  */
-export function fitActionHints(hints, width) {
+export function fitActionHints(hints, width, state = null, tab = '') {
   const render = (list, gap, useShort) =>
     ' ' +
     list
-      .map((h) => `${theme.keyCap(h.key)} ${(h.style || theme.text)((useShort && h.short) || h.label)}`)
+      .map((h) => `${theme.keyCap(activeKey(state, tab, h.key))} ${(h.style || theme.text)((useShort && h.short) || h.label)}`)
       .join(gap);
   const list = [...hints];
   const steps = [['  ', false], [' ', false], [' ', true]];
@@ -122,12 +123,12 @@ export function isToastSuppressedByNotice(toast, notice) {
  *
  * @param {{ level?: string, text?: string, kind?: string, summary?: string, count?: number } | null | undefined} n
  * @param {number} width
- * @param {{ dismissible?: boolean, unfiledErrors?: number, reportable?: boolean, showLogHint?: boolean,
+ * @param {{ dismissible?: boolean, unfiledErrors?: number, reportable?: boolean, showLogHint?: boolean, state?: any,
  *   onReviewHit?: (startCol: number, endCol: number) => void }} [opts]
  * @returns {string}
  */
 export function renderFooterNotice(n, width, opts = {}) {
-  const { dismissible = true, unfiledErrors = 0, reportable = true, showLogHint = false, onReviewHit } = opts;
+  const { dismissible = true, unfiledErrors = 0, reportable = true, showLogHint = false, state = null, onReviewHit } = opts;
   const safeW = Math.max(1, Math.floor(Number(width) || 80));
   const isAscii = getIconMode() === 'ascii';
   const level = n?.level;
@@ -143,11 +144,11 @@ export function renderFooterNotice(n, width, opts = {}) {
   const advisor = n?.kind === 'advisor-upgrade';
   const shortMessage = advisor && n.count ? `${n.count} new setting${n.count === 1 ? '' : 's'}` : '';
   const minMsgW = Math.max(12, visibleLength(shortMessage));
-  const review = advisor ? `${theme.keyCap('W')} ${theme.muted('review')}` : '';
+  const review = advisor ? `${theme.keyCap(activeKey(state, 'global', 'W'))} ${theme.muted('review')}` : '';
   const reviewHint = review ? '  ' + review : '';
   const unfiled = Math.max(0, Math.floor(Number(unfiledErrors) || 0));
   const showLog = dismissible && showLogHint && (safeW >= 72 || (advisor && !unfiled));
-  const logHint = showLog ? `  ${theme.keyCap('N')} ${theme.muted('log')}` : '';
+  const logHint = showLog ? `  ${theme.keyCap(activeKey(state, 'global', 'N'))} ${theme.muted('log')}` : '';
   const dismiss = dismissible ? `  ${theme.keyCap('Esc')} ${theme.muted('dismiss')}` : '';
   const badgeW = visibleLength(badge);
   const hintsW = visibleLength(reviewHint + logHint + dismiss);
@@ -158,10 +159,10 @@ export function renderFooterNotice(n, width, opts = {}) {
     const candidates =
       unfiled > 0
         ? [
-            `  ${theme.keyCap('!')} ${theme.muted(`${unfiled} error${unfiled === 1 ? '' : 's'}`)}`,
-            `  ${theme.keyCap('!')} ${theme.muted('report')}`,
+            `  ${theme.keyCap(activeKey(state, 'global', '!'))} ${theme.muted(`${unfiled} error${unfiled === 1 ? '' : 's'}`)}`,
+            `  ${theme.keyCap(activeKey(state, 'global', '!'))} ${theme.muted('report')}`,
           ]
-        : [`  ${theme.keyCap('!')} ${theme.muted('report')}`];
+        : [`  ${theme.keyCap(activeKey(state, 'global', '!'))} ${theme.muted('report')}`];
     for (const cand of candidates) {
       if (safeW - badgeW - hintsW - visibleLength(cand) - 3 >= minMsgW) {
         reportHint = cand;

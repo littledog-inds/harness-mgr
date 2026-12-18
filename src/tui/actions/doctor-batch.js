@@ -2,6 +2,7 @@
 // Handles Doctor multi-select (`Space`, `S`/`Ctrl+A`, `g`), grouped single-backup batch execution (`f`),
 // and work-safe offline diagnostic bundle export (`E`).
 
+import { activeKey } from '../../keybindings.js';
 import { setNavigationStatus } from '../navigation-status.js';
 import path from 'node:path';
 import { getIconMode, icons, sanitizeText, theme } from '../../ansi.js';
@@ -298,6 +299,8 @@ export function createDoctorBatchActions(ctx) {
   const { state, core } = ctx;
   const { setNotice, getActiveItem, render, resetTabSelection } = core;
 
+  const fixKey = () => activeKey(state, 'doctor', 'f');
+
   function toggleDoctorBatchSelectCurrent() {
     const item = getActiveItem('doctor');
     if (!item) return false;
@@ -306,14 +309,14 @@ export function createDoctorBatchActions(ctx) {
       setNotice(
         'info',
         item.kind === 'hm-shadowed'
-          ? 'Multiple hm installs require choosing which install to keep; press [f] directly on this item'
+          ? `Multiple hm installs require choosing which install to keep; press [${fixKey()}] directly on this item`
           : 'Selected item is manual-guided (not auto-fixable); press [Enter] -> Ask Agent'
       );
       render();
       return false;
     }
     state.statusMessage = res.selected
-      ? `Selected ${res.count} Doctor fix(es) — press [f] to apply batch`
+      ? `Selected ${res.count} Doctor fix(es) — press [${fixKey()}] to apply batch`
       : res.count > 0
         ? `${res.count} Doctor fix(es) selected`
         : 'Doctor batch selection cleared';
@@ -332,7 +335,7 @@ export function createDoctorBatchActions(ctx) {
       'info',
       res.allSelected
         ? 'Cleared fixable Doctor selection'
-        : `Selected all ${res.totalCount} fixable Doctor item(s) — press [f] to apply batch`
+        : `Selected all ${res.totalCount} fixable Doctor item(s) — press [${fixKey()}] to apply batch`
     );
     render();
     return true;
@@ -354,7 +357,7 @@ export function createDoctorBatchActions(ctx) {
             'info',
             res.count === 0
               ? `No fixable Doctor items matched "${grp.label}"`
-              : `Selected ${res.count} fixable item(s) in "${grp.label}" — press [f] to execute batch`
+              : `Selected ${res.count} fixable item(s) in "${grp.label}" — press [${fixKey()}] to execute batch`
           );
           render();
         },
@@ -388,7 +391,7 @@ export function createDoctorBatchActions(ctx) {
     });
     state.actionMenu = {
       title: 'Select Doctor Fix Group',
-      subtitle: 'Pick a tier or category, then press [f] to apply under 1 backup',
+      subtitle: `Pick a tier or category, then press [${fixKey()}] to apply under 1 backup`,
       selected: 0,
       actions: menuActions,
     };
@@ -402,7 +405,7 @@ export function createDoctorBatchActions(ctx) {
       setNotice(
         'info',
         rawSelected.some((it) => it?.kind === 'hm-shadowed')
-          ? 'Multiple hm installs cannot run in a batch; press [f] directly on the hm-shadowed item to choose which install to keep'
+          ? `Multiple hm installs cannot run in a batch; press [${fixKey()}] directly on the hm-shadowed item to choose which install to keep`
           : 'No fixable Doctor items selected'
       );
       render();
