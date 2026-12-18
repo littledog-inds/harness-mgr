@@ -132,9 +132,8 @@ function extractStandardNodeShimRelativeScript(content, forOwnership) {
 
   const modernMatch = normalized.match(MODERN_CMD_SHIM_RE);
   if (modernMatch) {
-    const dp0Token = modernMatch[1].toLowerCase();
     // Require `SET dp0=%~dp0` whenever `%dp0%` is referenced in the final invocation
-    if (dp0Token === 'dp0%' && !/^SET\s+"?dp0=%~dp0"?$/im.test(normalized)) {
+    if (modernMatch[1].toLowerCase() === 'dp0%' && !/^SET\s+"?dp0=%~dp0"?$/im.test(normalized)) {
       return null;
     }
     return modernMatch[2];
