@@ -3491,9 +3491,26 @@ export function isSerialMatrixCase(tc) {
   return false;
 }
 
+/**
+ * Use both phases for the full matrix and repeated cases. Windows cache writers
+ * share a profile lock directory even when each has its own HM_CACHE_DIR.
+ * @template T, R
+ * @param {T[]} cases
+ * @param {number} concurrency
+ * @param {(tc: T) => Promise<R>} evaluateCase
+ * @returns {Promise<R[]>}
+ */
+export async function runScheduledMatrixCases(cases, concurrency, evaluateCase) {
+  const parallel = cases.filter((tc) => !isSerialMatrixCase(tc));
+  const serial = cases.filter(isSerialMatrixCase);
+  const results = await runBatch(parallel, concurrency, evaluateCase);
+  for (const tc of serial) results.push(await evaluateCase(tc));
+  return results;
+}
+
 // The text report prints only the first line of an excerpt. Keep the refresh checks visible
 // without copying paths, URLs or error text from the child's pretty-printed JSON.
-function refreshCheckExcerpt(stdout) {
+export function refreshCheckExcerpt(stdout) {
   let result;
   try {
     result = JSON.parse(stdout);
@@ -3773,16 +3790,10 @@ export async function runExecutionMatrix(options = {}) {
       platform: options.platform,
     });
 
-    const serialCases = cases.filter(isSerialMatrixCase);
-    const parallelCases = cases.filter((tc) => !isSerialMatrixCase(tc));
-    const parallelResults = await runBatch(parallelCases, concurrency, evaluateCase);
-    const serialResults = [];
-    for (const tc of serialCases) {
-      serialResults.push(await evaluateCase(tc));
-    }
+    const caseResults = await runScheduledMatrixCases(cases, concurrency, evaluateCase);
     // Flag coverage is a property of the whole matrix, so it is reported only for an unfiltered run.
     const coverageResults = filterCommand || caseId ? [] : evaluateFlagCoverage(meta, [{ category: 'setup', args: SETUP_BACKUP_ARGS }, ...cases]);
-    const rawResults = [...setupResults, ...parallelResults, ...serialResults, ...coverageResults];
+    const rawResults = [...setupResults, ...caseResults, ...coverageResults];
 
     const findings = rawResults.filter((r) => r.status === 'fail');
     return {
