@@ -1135,7 +1135,9 @@ export async function buildContractSnapshot({ repoRoot, versionOverride }) {
       ...(sessionNames.has(def.name) ? { sessionTool: true } : {}),
       annotations: {
         readOnlyHint: typeof def.annotations?.readOnlyHint === 'boolean' ? def.annotations.readOnlyHint : false,
-        destructiveHint: typeof def.annotations?.destructiveHint === 'boolean' ? def.annotations.destructiveHint : true,
+        // Preserve omission here. The comparator applies the MCP default, but
+        // only an explicit hint can correct a historical annotation.
+        ...(typeof def.annotations?.destructiveHint === 'boolean' ? { destructiveHint: def.annotations.destructiveHint } : {}),
         idempotentHint: typeof def.annotations?.idempotentHint === 'boolean' ? def.annotations.idempotentHint : false,
         openWorldHint: typeof def.annotations?.openWorldHint === 'boolean' ? def.annotations.openWorldHint : true,
       },
@@ -2660,7 +2662,7 @@ export function compareContractSnapshots(baseline, current) {
   }
 
   compareCliJsonSurface(baseline.cliJson || {}, current.cliJson || {}, breaking, additive);
-  compareMcpToolsSurface(baseline.mcpTools || {}, current.mcpTools || {}, breaking, additive);
+  compareMcpToolsSurface(baseline.mcpTools || {}, current.mcpTools || {}, breaking, additive, baseVer.raw);
   compareEsmApiSurface(baseline.esmApi || {}, current.esmApi || {}, breaking, additive);
 
   return {
@@ -2775,8 +2777,9 @@ function compareCliJsonSurface(base, curr, breaking, additive) {
  * @param {Record<string, any>} curr
  * @param {BreakingFinding[]} breaking
  * @param {AdditiveFinding[]} additive
+ * @param {string} baselineVersion
  */
-function compareMcpToolsSurface(base, curr, breaking, additive) {
+function compareMcpToolsSurface(base, curr, breaking, additive, baselineVersion) {
   const baseTools = base.tools || {};
   const currTools = curr.tools || {};
   for (const toolName of Object.keys(baseTools).sort()) {
@@ -2817,7 +2820,13 @@ function compareMcpToolsSurface(base, curr, breaking, additive) {
         reason: 'readOnlyHint changed from true to false',
       });
     }
-    if (baseDestructive === false && currDestructive === true) {
+    // v2.15.0 already pruned old snapshots. #1269 corrected its misleading
+    // hint without changing retention. Keep the historical snapshot intact.
+    const correctedRetentionHint =
+      baselineVersion === '2.15.0' && toolName === 'hm_backup_create' &&
+      baseTool.writeTool === true && currTool.writeTool === true &&
+      baseReadOnly === false && currReadOnly === false && currTool.annotations?.destructiveHint === true;
+    if (baseDestructive === false && currDestructive === true && !correctedRetentionHint) {
       breaking.push({
         surface: 'mcpTools',
         path: `mcpTools.${toolName}.annotations.destructiveHint`,

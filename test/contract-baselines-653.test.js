@@ -237,6 +237,28 @@ test('#653: CLI --json breaking changes fail while additive changes pass within 
 
 // ── 3. MCP tool input/output schema semver compatibility rules ──────────────
 
+test('#653: the v2.15.0 backup retention hint correction is limited to the gated write tool', () => {
+  const base = JSON.parse(fs.readFileSync(FROZEN_V2_15_0_PATH, 'utf8'));
+  const current = clone(base);
+  current.version = '2.16.2';
+  const backup = current.mcpTools.tools.hm_backup_create;
+  assert.equal(backup.annotations.destructiveHint, false);
+  backup.annotations.destructiveHint = true;
+  assert.equal(compareContractSnapshots(base, current).ok, true);
+
+  backup.writeTool = false;
+  assert.equal(compareContractSnapshots(base, current).ok, false);
+  backup.writeTool = true;
+  backup.annotations.readOnlyHint = true;
+  assert.equal(compareContractSnapshots(base, current).ok, false);
+  backup.annotations.readOnlyHint = false;
+  delete backup.annotations.destructiveHint;
+  assert.equal(compareContractSnapshots(base, current).ok, false);
+  backup.annotations.destructiveHint = true;
+  base.version = '2.16.0';
+  assert.equal(compareContractSnapshots(base, current).ok, false);
+});
+
 test('#653: MCP tool input/output breaking changes fail while additive changes pass within a major version', async () => {
   const base = await buildContractSnapshot({ repoRoot: REPO_ROOT, versionOverride: '2.15.0' });
 
@@ -269,7 +291,7 @@ test('#653: MCP tool input/output breaking changes fail while additive changes p
     ['removed tool', (s) => { delete s.mcpTools.tools.hm_skills; }],
     ['read-only tool moved to writeTool', (s) => { s.mcpTools.tools.hm_skills.writeTool = true; }],
     ['readOnlyHint true -> false', (s) => { s.mcpTools.tools.hm_skills.annotations.readOnlyHint = false; }],
-    ['destructiveHint false -> true', (s) => { s.mcpTools.tools.hm_backup_create.annotations.destructiveHint = true; }],
+    ['destructiveHint false -> true', (s) => { s.mcpTools.tools.hm_skills.annotations.destructiveHint = true; }],
     ['removed input property', (s) => { delete s.mcpTools.tools.hm_skills.inputSchema.properties.limit; }],
     ['optional input became required', (s) => { s.mcpTools.tools.hm_skills.inputSchema.required = ['query']; }],
     ['new required input added', (s) => {
@@ -590,13 +612,16 @@ test('#653: live MCP tool structured outputs validate against frozen same-major 
   const frozen = sameMajor[sameMajor.length - 1].snapshot;
   const sb = createOfflineSandbox('hm-contracts-mcp-');
   try {
-    // Run ALL 14 MCP tools in fully isolated stdio subprocesses using `sb.env` (never reading host HOME or host WSL).
-    const emptySysRoot = path.join(sb.tmp, 'fake-windows');
-    fs.mkdirSync(emptySysRoot, { recursive: true });
-    const mcpEnv = {
-      ...sb.env,
-      ...(process.platform === 'win32' ? { SystemRoot: emptySysRoot, WINDIR: emptySysRoot } : {}),
-    };
+    // Node needs the real SystemRoot for Windows crypto startup. Hide host WSL
+    // in the preload, after Node starts but before either MCP server loads.
+    if (process.platform === 'win32') {
+      const emptySysRoot = path.join(sb.tmp, 'fake-windows');
+      fs.mkdirSync(emptySysRoot);
+      fs.appendFileSync(
+        fileURLToPath(sb.stubUrl),
+        `process.env.SystemRoot = ${JSON.stringify(emptySysRoot)};\nprocess.env.WINDIR = process.env.SystemRoot;\n`
+      );
+    }
 
     const mcpCalls = [
       ['hm_status', 'default', { includeDesktop: false, includeUtilities: false }],
@@ -631,7 +656,7 @@ test('#653: live MCP tool structured outputs validate against frozen same-major 
 
     const stdioRes = spawnSync(process.execPath, ['--import', sb.stubUrl, HM_BIN, 'mcp-server', '--allow-write'], {
       cwd: sb.work,
-      env: mcpEnv,
+      env: sb.env,
       input: stdioLines,
       encoding: 'utf8',
       shell: false,
@@ -656,6 +681,10 @@ test('#653: live MCP tool structured outputs validate against frozen same-major 
       assert.ok(msg?.result, `${toolName} missing stdio result`);
       assert.notEqual(msg.result.isError, true, `${toolName} stdio isError: ${JSON.stringify(msg.result.content)}`);
       const out = msg.result.structuredContent;
+      if (toolName === 'hm_wsl_status' && process.platform === 'win32') {
+        assert.equal(out.available, false);
+        assert.equal(out.reason, 'wsl.exe was not found in the Windows system directory.');
+      }
       if (toolName === 'hm_backup_create') createdId = out.id;
       const frozenSchema = frozen.mcpTools.tools[toolName]?.outputVariants?.[variant];
       assert.ok(frozenSchema, `Frozen baseline missing MCP output schema for ${toolName}.${variant}`);
@@ -675,7 +704,7 @@ test('#653: live MCP tool structured outputs validate against frozen same-major 
     ].join('\n') + '\n';
     const diffRes = spawnSync(process.execPath, ['--import', sb.stubUrl, HM_BIN, 'mcp-server'], {
       cwd: sb.work,
-      env: mcpEnv,
+      env: sb.env,
       input: diffLines,
       encoding: 'utf8',
       shell: false,
