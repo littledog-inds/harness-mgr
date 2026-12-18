@@ -12,7 +12,7 @@ import {
   setOscProgressEnabled,
 } from '../src/ansi.js';
 import { loadConfig, loadConfigReadOnly, DEFAULT_CONFIG } from '../src/config.js';
-import { setLegacyMigrationSuspended } from '../src/platform.js';
+import { getCacheDir, setLegacyMigrationSuspended } from '../src/platform.js';
 import {
   getAppVersion,
   createCliContext,
@@ -92,6 +92,8 @@ const deprecation = getNodeDeprecationNotice({
   env: process.env,
   resolvedCmdName,
   isMachineFormat,
+  // Help, previews and other read-only paths must not create a cache or a lock.
+  cacheDir: shouldSkipConfigLoad ? undefined : getCacheDir(),
 });
 if (deprecation) {
   // Best effort: a closed stderr pipe (EPIPE) must not fail the command.

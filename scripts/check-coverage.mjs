@@ -856,7 +856,7 @@ export function parseTestSummaryCounts(output) {
         suites: 0,
         pass: null,
         fail: null,
-        cancelled: null,
+        cancelled: null, // A missing count cannot prove a run was free of cancellations.
         skipped: 0,
         todo: 0,
         durationMs: null,
@@ -1000,7 +1000,8 @@ const TRUNCATED_V8_FILE_RE =
   /Warning:\s*Could not report code coverage\.\s*Error \[ERR_OPERATION_FAILED\]: Operation failed: failed to parse coverage file [^\r\n]*[\\/]coverage-\d+-\d+-\d+\.json: Unterminated string in JSON at position \d+/;
 
 /**
- * Retry only a normal non-zero exit with a known warning and a passing test summary.
+ * Require a normal non-zero exit and a summary with at least one test, no failures and no cancellations.
+ * Retry empty files on Windows (#809) and Linux (#1248), and the legacy JSON warning only on Windows (#431).
  * Only the Node 26 warning with a V8 filename and a truncation error applies on every platform.
  *
  * @param {{ status?: number | null, signal?: string | null, error?: Error | null, stdout?: string | null, stderr?: string | null } | null | undefined} res
