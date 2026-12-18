@@ -262,8 +262,11 @@ test('#651: serializeConPtyPlan, splitUtf8ByteChunks, and pty-suite CLI parser w
   assert.deepEqual(plan.split(/\r?\n/).filter((line) => line.startsWith('STEP=')).slice(2, -1), [
     'STEP=write_b64|UA==|80',
     'STEP=wait_screen|Preferences',
+    'STEP=wait_screen_absent|Activity',
     'STEP=write_b64|cQ==|80',
-    'STEP=assert_alive|150',
+    'STEP=write_b64|Tg==|80',
+    'STEP=wait_screen|Activity',
+    'STEP=write_b64|Tg==|80',
   ]);
 
   assert.equal(parseCliArgs(['--help']).help, true);
@@ -407,7 +410,7 @@ describe('#651: Real OS POSIX PTY terminal-emulator suite (Linux/macOS)', () => 
     }
   });
 
-  test('ConPTY quit key closes Preferences before it exits the resized PTY', (t) => {
+  test('ConPTY keys open Activity only after q closes Preferences on a resized PTY', (t) => {
     if (process.platform === 'win32' || !py.ok) {
       t.skip(py.reason || 'Windows runs these steps in ConPTY');
       return;
@@ -418,15 +421,16 @@ describe('#651: Real OS POSIX PTY terminal-emulator suite (Linux/macOS)', () => 
       steps: [
         { type: 'wait_initial' },
         { type: 'resize', cols: 120, rows: 34, minLineLen: 112 },
-        // Negative control: without the close key, Preferences consumes '?'.
+        // Negative control: without the close key, Preferences consumes both shortcuts.
         { type: 'write', text: 'P' },
         { type: 'wait_screen', contains: 'Preferences' },
+        { type: 'write', text: 'N' },
         { type: 'write', text: '?' },
-        { type: 'assert_alive', forbidTexts: ['Keyboard Shortcuts'] },
+        { type: 'assert_alive', forbidTexts: ['Activity', 'Keyboard Shortcuts'] },
         { type: 'write', text: ',' },
         { type: 'wait_main_restored', modalTitle: 'Preferences' },
         ...conPtyPreferencesSteps(),
-        { type: 'wait_main_restored', modalTitle: 'Preferences' },
+        { type: 'wait_main_restored', modalTitle: 'Activity & Notices' },
         // Keep Help coverage on the real PTY, independent of the Windows quit check.
         { type: 'write', text: '?' },
         { type: 'wait_screen', contains: 'Keyboard Shortcuts' },

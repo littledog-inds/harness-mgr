@@ -74,14 +74,18 @@ export const DEFAULT_CONPTY_RESIZE_STORM_SIZES = Object.freeze([
   Object.freeze([80, 24]),
 ]);
 
-// A modal title can persist in ConPTY's incremental redraw. Check focus by behavior:
-// the first q must close Preferences without exiting, and the caller's next q must exit.
+// Preferences consumes N. Prove q returned focus to the main view by opening
+// Activity & Notices, even when a stale Preferences title survives a ConPTY redraw.
+// Use letter keys and a single title word so the probe needs no punctuation or spacing.
 export function conPtyPreferencesSteps() {
   return [
     { type: 'write', text: 'P' },
     { type: 'wait_screen', contains: 'Preferences' },
+    { type: 'wait_screen', contains: 'Activity', absent: true },
     { type: 'write', text: 'q' },
-    { type: 'assert_alive', waitMs: 150 },
+    { type: 'write', text: 'N' },
+    { type: 'wait_screen', contains: 'Activity' },
+    { type: 'write', text: 'N' },
   ];
 }
 
