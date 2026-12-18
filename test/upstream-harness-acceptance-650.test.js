@@ -65,7 +65,7 @@ test('#1241: live npm install refreshes metadata after a missing tarball or vers
 test('#1241: a persistent registry 404 fails with the package diagnostic after two retries', async () => {
   const { result, calls, pauses } = await simulateInstall([missing, missing, missing]);
   assert.equal(result.ok, false);
-  assert.match(result.detail, /E404.*registry\.npmjs\.org\/example/);
+  assert.equal(result.detail, 'exit 1; npm error code E404 | npm error 404 Not Found - GET https://registry.npmjs.org/example | npm error 404');
   assert.deepEqual(calls, [600_000, 589_000, 558_000]);
   assert.deepEqual(pauses, [10_000, 30_000]);
 });
