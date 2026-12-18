@@ -623,6 +623,9 @@ test('#653: live MCP tool structured outputs validate against frozen same-major 
       );
     }
 
+    fs.writeFileSync(path.join(sb.home, '.claude.json'), JSON.stringify({
+      mcpServers: { demo: { command: 'node', disabled: true }, invalid: null },
+    }));
     const mcpCalls = [
       ['hm_status', 'default', { includeDesktop: false, includeUtilities: false }],
       ['hm_doctor', 'project', { project: true, cwd: sb.work }],
@@ -640,12 +643,20 @@ test('#653: live MCP tool structured outputs validate against frozen same-major 
       ['hm_doctor_fix', 'default', { dryRun: true, cwd: sb.work }],
     ];
 
-    // Send `initialize` first, then a JSON-RPC batch array so all 14 tool calls execute sequentially
+    // These tools postdate v2.15.0. Keep the historical snapshot unchanged.
+    const diagnostics = [
+      ['hm_doctor_plan', 'default', { cwd: sb.work }],
+      ['hm_doctor_explain', 'default', { kind: 'config-syntax', subrule: 'jsonc' }],
+      ['hm_mcp_health', 'default', {}],
+    ];
+    const allCalls = [...mcpCalls, ...diagnostics];
+
+    // Send `initialize` first, then a JSON-RPC batch array so the tool calls execute sequentially
     // inside one isolated subprocess without exceeding the server's 4-call concurrency cap.
     const stdioLines = [
       JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'test', version: '1.0.0' } } }),
       JSON.stringify(
-        mcpCalls.map(([name, _variant, args], idx) => ({
+        allCalls.map(([name, _variant, args], idx) => ({
           jsonrpc: '2.0',
           id: idx + 2,
           method: 'tools/call',
@@ -675,8 +686,8 @@ test('#653: live MCP tool structured outputs validate against frozen same-major 
     const byId = new Map(parsedFrames.map((msg) => [msg.id, msg]));
 
     let createdId = null;
-    for (let i = 0; i < mcpCalls.length; i++) {
-      const [toolName, variant] = mcpCalls[i];
+    for (let i = 0; i < allCalls.length; i++) {
+      const [toolName, variant] = allCalls[i];
       const msg = byId.get(i + 2);
       assert.ok(msg?.result, `${toolName} missing stdio result`);
       assert.notEqual(msg.result.isError, true, `${toolName} stdio isError: ${JSON.stringify(msg.result.content)}`);
@@ -687,14 +698,27 @@ test('#653: live MCP tool structured outputs validate against frozen same-major 
       }
       if (toolName === 'hm_backup_create') createdId = out.id;
       const frozenSchema = frozen.mcpTools.tools[toolName]?.outputVariants?.[variant];
-      assert.ok(frozenSchema, `Frozen baseline missing MCP output schema for ${toolName}.${variant}`);
+      if (i < mcpCalls.length || frozen.mcpTools.tools[toolName]) {
+        assert.ok(frozenSchema, `Frozen baseline missing MCP output schema for ${toolName}.${variant}`);
+        const frozenCheck = validateValueAgainstJsonSchema(out, frozenSchema, `${toolName}.${variant}`);
+        assert.equal(frozenCheck.ok, true, `Frozen MCP check failed for ${toolName}: ${frozenCheck.errors.join('; ')}`);
+      }
       const liveSchema = MCP_TOOL_OUTPUT_SCHEMAS[toolName]?.variants?.[variant];
       assert.ok(liveSchema, `Live MCP_TOOL_OUTPUT_SCHEMAS missing ${toolName}.${variant}`);
 
-      const frozenCheck = validateValueAgainstJsonSchema(out, frozenSchema, `${toolName}.${variant}`);
-      assert.equal(frozenCheck.ok, true, `Frozen MCP check failed for ${toolName}: ${frozenCheck.errors.join('; ')}`);
       const liveCheck = validateValueAgainstJsonSchema(out, liveSchema, `${toolName}.${variant}`);
       assert.equal(liveCheck.ok, true, `Live MCP check failed for ${toolName}: ${liveCheck.errors.join('; ')}`);
+      if (toolName === 'hm_doctor_plan') {
+        for (const change of [{ mode: 'apply' }, { applied: [{}] }, { backupId: 'unexpected' }]) {
+          assert.equal(validateValueAgainstJsonSchema({ ...out, ...change }, liveSchema).ok, false);
+        }
+      } else if (toolName === 'hm_doctor_explain') {
+        assert.equal(validateValueAgainstJsonSchema({ ...out, guidance: {} }, liveSchema).ok, false);
+      } else if (toolName === 'hm_mcp_health') {
+        assert.ok(out.issues.length && out.registrations.length);
+        out.registrations[0].commandResolved = 'false';
+        assert.equal(validateValueAgainstJsonSchema(out, liveSchema).ok, false);
+      }
     }
 
     assert.ok(typeof createdId === 'string' && createdId.length > 0, 'hm_backup_create must return snapshot id');

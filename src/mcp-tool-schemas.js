@@ -9,6 +9,8 @@
  * Zero runtime dependencies; no I/O or stdout/stderr side effects on import.
  */
 
+import { GUIDANCE_PROVENANCE_SCHEMA } from './cli-json-schemas.js';
+
 /** @typedef {import('./cli-json-schemas.js').JsonSchemaNode} JsonSchemaNode */
 
 /**
@@ -37,6 +39,20 @@ const NON_NEG_INT_OR_NULL = Object.freeze({ type: Object.freeze(['integer', 'nul
 const NON_NEG_NUMBER = Object.freeze({ type: 'number', minimum: 0 });
 const STRING_OR_NULL = Object.freeze({ type: Object.freeze(['string', 'null']) });
 const NON_EMPTY_STRING = Object.freeze({ type: 'string', minLength: 1 });
+
+const BOOL = Object.freeze({ type: 'boolean' });
+const DIAGNOSTIC_COUNTS = Object.freeze({
+  totalCount: NON_NEG_INT, matchedCount: NON_NEG_INT, returnedCount: NON_NEG_INT, truncated: BOOL,
+});
+
+/** @param {Record<string, JsonSchemaNode>} properties */
+function requiredObject(properties) {
+  return obj(properties, Object.keys(properties));
+}
+
+const FIX_SUMMARY = requiredObject({
+  planned: NON_NEG_INT, applied: NON_NEG_INT, skipped: NON_NEG_INT, failed: NON_NEG_INT,
+});
 
 /**
  * Output schemas keyed by MCP tool name. Tools with distinct mode/shape variants
@@ -603,6 +619,55 @@ export const MCP_TOOL_OUTPUT_SCHEMAS = Object.freeze({
       ),
     }),
   }),
+  hm_doctor_plan: Object.freeze({
+    variants: Object.freeze({
+      default: requiredObject({
+        ...DIAGNOSTIC_COUNTS,
+        mode: Object.freeze({ type: 'string', const: 'dry-run' }),
+        cwd: NON_EMPTY_STRING,
+        ok: BOOL,
+        backupId: Object.freeze({ type: 'null' }),
+        planned: arr(Object.freeze({ type: 'object' })),
+        applied: Object.freeze({ type: 'array', maxItems: 0 }),
+        skipped: arr(Object.freeze({ type: 'object' })),
+        failed: arr(Object.freeze({ type: 'object' })),
+        summary: FIX_SUMMARY,
+      }),
+    }),
+  }),
+  hm_doctor_explain: Object.freeze({
+    variants: Object.freeze({
+      default: requiredObject({
+        kind: NON_EMPTY_STRING,
+        subrule: STRING_OR_NULL,
+        guidance: GUIDANCE_PROVENANCE_SCHEMA,
+        severity: Object.freeze({ type: 'string', enum: Object.freeze(['error', 'warn', 'info', 'varies']) }),
+        fixTier: Object.freeze({ type: 'string', enum: Object.freeze(['safe-auto', 'confirm-with-diff', 'manual-guided']) }),
+        remediationSteps: arr(NON_EMPTY_STRING),
+        verificationSteps: arr(NON_EMPTY_STRING),
+      }),
+    }),
+  }),
+  hm_mcp_health: Object.freeze({
+    variants: Object.freeze({
+      default: requiredObject({
+        ...DIAGNOSTIC_COUNTS,
+        issues: arr(requiredObject({
+          harnessId: NON_EMPTY_STRING, dialect: NON_EMPTY_STRING,
+          status: Object.freeze({ type: 'string', enum: Object.freeze(['unreadable-or-invalid', 'invalid-entry']) }),
+        })),
+        registrations: arr(requiredObject({
+          harnessId: NON_EMPTY_STRING, name: NON_EMPTY_STRING, dialect: NON_EMPTY_STRING,
+          scope: Object.freeze({ type: 'string', enum: Object.freeze(['global', 'project']) }),
+          status: Object.freeze({ type: 'string', enum: Object.freeze(['ok', 'broken', 'disabled', 'unprobed']) }),
+          disabled: BOOL,
+          commandResolved: Object.freeze({ type: Object.freeze(['boolean', 'null']) }),
+          staleNode: BOOL, staleHm: BOOL, duplicate: BOOL,
+          missingHarnesses: arr(NON_EMPTY_STRING),
+        })),
+      }),
+    }),
+  }),
   hm_doctor_fix: Object.freeze({
     variants: Object.freeze({
       default: obj(
@@ -615,15 +680,7 @@ export const MCP_TOOL_OUTPUT_SCHEMAS = Object.freeze({
           applied: Object.freeze({ type: 'array' }),
           skipped: Object.freeze({ type: 'array' }),
           failed: Object.freeze({ type: 'array' }),
-          summary: obj(
-            {
-              planned: NON_NEG_INT,
-              applied: NON_NEG_INT,
-              skipped: NON_NEG_INT,
-              failed: NON_NEG_INT,
-            },
-            ['planned', 'applied', 'skipped', 'failed']
-          ),
+          summary: FIX_SUMMARY,
         },
         ['mode', 'cwd', 'ok', 'backupId', 'applied', 'skipped', 'failed', 'summary']
       ),
