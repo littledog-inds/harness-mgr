@@ -262,10 +262,8 @@ test('#651: serializeConPtyPlan, splitUtf8ByteChunks, and pty-suite CLI parser w
   assert.deepEqual(plan.split(/\r?\n/).filter((line) => line.startsWith('STEP=')).slice(2, -1), [
     'STEP=write_b64|UA==|80',
     'STEP=wait_screen|Preferences',
-    'STEP=write_b64|LA==|80',
-    'STEP=write_b64|Pw==|80',
-    'STEP=wait_screen|Keyboard Shortcuts',
-    'STEP=write_b64|Pw==|80',
+    'STEP=write_b64|cQ==|80',
+    'STEP=assert_alive|150',
   ]);
 
   assert.equal(parseCliArgs(['--help']).help, true);
@@ -296,23 +294,38 @@ test('#651: POSIX PTY Python driver and Windows ConPTY C# driver satisfy static 
     'Process.GetProcessById',
     'SafeFileHandle',
     'SafeWaitHandle',
-    'FileStream',
+    'AnonymousPipeServerStream',
+    'input.ClientSafePipeHandle',
+    'output.ClientSafePipeHandle',
     'ENABLE_VIRTUAL_TERMINAL_INPUT',
     'ENABLE_VIRTUAL_TERMINAL_PROCESSING',
     '--child-probe',
   ]) {
     assert.ok(csSource.includes(sym), `conpty-driver.cs must include ${sym}`);
   }
-  // Replaced P/Invokes must stay eliminated in favor of managed SafeHandle/FileStream/WaitHandle/Process APIs
-  for (const removedPInvoke of ['CloseHandle', 'TerminateProcess', 'WaitForSingleObject', 'ReadFile', 'WriteFile']) {
+  // Replaced P/Invokes must stay eliminated in favor of managed SafeHandle/Stream/WaitHandle/Process APIs
+  for (const removedPInvoke of ['CreatePipe', 'CloseHandle', 'TerminateProcess', 'WaitForSingleObject', 'ReadFile', 'WriteFile']) {
     assert.equal(
       new RegExp(`\\b${removedPInvoke}\\b`).test(csSource),
       false,
       `conpty-driver.cs must not P/Invoke ${removedPInvoke}`
     );
   }
-  // Must compile with only mscorlib.dll + System.dll (no System.Core HashSet or System.Linq dependency,
-  // and no .NET Core-only ProcessStartInfo.ArgumentList)
+  // Only the Win32 operations needed for direct ConPTY startup, resize, teardown and probing.
+  const imports = [...csSource.matchAll(/\[DllImport\(([^)]+)\)\]\s*(?:\[return:[^\]]+\]\s*)?private static extern \w+ (\w+)\(/g)];
+  assert.deepEqual(imports.map(([, , name]) => name), [
+    'CreatePseudoConsole', 'ResizePseudoConsole', 'ClosePseudoConsole',
+    'InitializeProcThreadAttributeList', 'UpdateProcThreadAttribute', 'DeleteProcThreadAttributeList',
+    'CreateProcessExW', 'GetExitCodeProcess', 'GetStdHandle', 'GetConsoleMode',
+  ]);
+  assert.equal(imports.length, csSource.split('[DllImport(').length - 1);
+  for (const [, args] of imports) {
+    assert.match(args, /^"kernel32\.dll",/);
+    assert.match(args, /ExactSpelling = true/);
+    assert.match(args, /CallingConvention = CallingConvention\.Winapi/);
+  }
+  assert.doesNotMatch(csSource, /SuppressUnmanagedCodeSecurity/);
+  // Stay compatible with the inbox .NET Framework compiler.
   assert.equal(csSource.includes('HashSet<'), false, 'conpty-driver.cs must not depend on System.Core HashSet');
   assert.equal(csSource.includes('using System.Linq'), false, 'conpty-driver.cs must not depend on System.Core System.Linq');
   assert.equal(csSource.includes('ArgumentList'), false, 'conpty-driver.cs must stay compatible with .NET Framework 4.x');
@@ -394,7 +407,7 @@ describe('#651: Real OS POSIX PTY terminal-emulator suite (Linux/macOS)', () => 
     }
   });
 
-  test('ConPTY keys can open Help only after Preferences closes on a resized PTY', (t) => {
+  test('ConPTY quit key closes Preferences before it exits the resized PTY', (t) => {
     if (process.platform === 'win32' || !py.ok) {
       t.skip(py.reason || 'Windows runs these steps in ConPTY');
       return;
@@ -414,6 +427,11 @@ describe('#651: Real OS POSIX PTY terminal-emulator suite (Linux/macOS)', () => 
         { type: 'wait_main_restored', modalTitle: 'Preferences' },
         ...conPtyPreferencesSteps(),
         { type: 'wait_main_restored', modalTitle: 'Preferences' },
+        // Keep Help coverage on the real PTY, independent of the Windows quit check.
+        { type: 'write', text: '?' },
+        { type: 'wait_screen', contains: 'Keyboard Shortcuts' },
+        { type: 'write', text: '?' },
+        { type: 'wait_main_restored', modalTitle: 'Keyboard Shortcuts' },
         { type: 'write', text: 'q' },
       ],
     });

@@ -74,17 +74,14 @@ export const DEFAULT_CONPTY_RESIZE_STORM_SIZES = Object.freeze([
   Object.freeze([80, 24]),
 ]);
 
-// ConPTY's incremental redraw can leave old title cells in the driver's grid.
-// Prove focus returned to the main view: Preferences consumes '?' without opening Help.
-// Use printable toggles because ConPTY can buffer a lone ESC as a VT prefix.
+// A modal title can persist in ConPTY's incremental redraw. Check focus by behavior:
+// the first q must close Preferences without exiting, and the caller's next q must exit.
 export function conPtyPreferencesSteps() {
   return [
     { type: 'write', text: 'P' },
     { type: 'wait_screen', contains: 'Preferences' },
-    { type: 'write', text: ',' },
-    { type: 'write', text: '?' },
-    { type: 'wait_screen', contains: 'Keyboard Shortcuts' },
-    { type: 'write', text: '?' },
+    { type: 'write', text: 'q' },
+    { type: 'assert_alive', waitMs: 150 },
   ];
 }
 
@@ -804,6 +801,9 @@ function compileCSharpExe({ compiler, sourcePath, outPath, platform = 'anycpu' }
     `/platform:${platform}`,
     `/r:${compiler.mscorlib}`,
     `/r:${compiler.systemDll}`,
+    ...(sourcePath === CONPTY_DRIVER_SOURCE_PATH
+      ? [`/r:${path.join(path.dirname(compiler.systemDll), 'System.Core.dll')}`]
+      : []),
     `/out:${outPath}`,
     sourcePath,
   ];

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Pipes;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -10,7 +11,7 @@ using System.Threading;
 using Microsoft.Win32.SafeHandles;
 
 // Native Win32 ConPTY terminal-emulator test driver for harness-mgr (#651).
-// Compiles cleanly with only mscorlib.dll and System.dll (Roslyn csc.dll or .NET Framework 4.x csc.exe).
+// Compiles cleanly with mscorlib.dll, System.dll and System.Core.dll (Roslyn csc.dll or .NET Framework 4.x csc.exe).
 internal static class HmConPtyDriver
 {
     private const uint EXTENDED_STARTUPINFO_PRESENT = 0x00080000;
@@ -32,15 +33,6 @@ internal static class HmConPtyDriver
     {
         public short X;
         public short Y;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct SECURITY_ATTRIBUTES
-    {
-        public int nLength;
-        public IntPtr lpSecurityDescriptor;
-        [MarshalAs(UnmanagedType.Bool)]
-        public bool bInheritHandle;
     }
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
@@ -82,31 +74,24 @@ internal static class HmConPtyDriver
         public uint dwThreadId;
     }
 
-    [DllImport("kernel32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool CreatePipe(
-        out IntPtr hReadPipe,
-        out IntPtr hWritePipe,
-        ref SECURITY_ATTRIBUTES lpPipeAttributes,
-        uint nSize
-    );
-
-    [DllImport("kernel32.dll", SetLastError = true)]
+    // ConPTY has no .NET Framework API. Bind only the exact private Win32 exports.
+    // Create/resize return HRESULTs. Close and attribute-list deletion return void.
+    [DllImport("kernel32.dll", ExactSpelling = true, CallingConvention = CallingConvention.Winapi)]
     private static extern int CreatePseudoConsole(
         COORD size,
-        IntPtr hInput,
-        IntPtr hOutput,
+        SafePipeHandle hInput,
+        SafePipeHandle hOutput,
         uint dwFlags,
         out IntPtr phPC
     );
 
-    [DllImport("kernel32.dll", SetLastError = true)]
+    [DllImport("kernel32.dll", ExactSpelling = true, CallingConvention = CallingConvention.Winapi)]
     private static extern int ResizePseudoConsole(IntPtr hPC, COORD size);
 
-    [DllImport("kernel32.dll", SetLastError = true)]
+    [DllImport("kernel32.dll", ExactSpelling = true, CallingConvention = CallingConvention.Winapi)]
     private static extern void ClosePseudoConsole(IntPtr hPC);
 
-    [DllImport("kernel32.dll", SetLastError = true)]
+    [DllImport("kernel32.dll", ExactSpelling = true, CallingConvention = CallingConvention.Winapi, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool InitializeProcThreadAttributeList(
         IntPtr lpAttributeList,
@@ -115,7 +100,7 @@ internal static class HmConPtyDriver
         ref IntPtr lpSize
     );
 
-    [DllImport("kernel32.dll", SetLastError = true)]
+    [DllImport("kernel32.dll", ExactSpelling = true, CallingConvention = CallingConvention.Winapi, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool UpdateProcThreadAttribute(
         IntPtr lpAttributeList,
@@ -127,10 +112,10 @@ internal static class HmConPtyDriver
         IntPtr lpReturnSize
     );
 
-    [DllImport("kernel32.dll", SetLastError = true)]
+    [DllImport("kernel32.dll", ExactSpelling = true, CallingConvention = CallingConvention.Winapi)]
     private static extern void DeleteProcThreadAttributeList(IntPtr lpAttributeList);
 
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, EntryPoint = "CreateProcessW")]
+    [DllImport("kernel32.dll", ExactSpelling = true, CallingConvention = CallingConvention.Winapi, CharSet = CharSet.Unicode, SetLastError = true, EntryPoint = "CreateProcessW")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool CreateProcessExW(
         string lpApplicationName,
@@ -145,14 +130,14 @@ internal static class HmConPtyDriver
         out PROCESS_INFORMATION lpProcessInformation
     );
 
-    [DllImport("kernel32.dll", SetLastError = true)]
+    [DllImport("kernel32.dll", ExactSpelling = true, CallingConvention = CallingConvention.Winapi, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetExitCodeProcess(IntPtr hProcess, out uint lpExitCode);
 
-    [DllImport("kernel32.dll", SetLastError = true)]
+    [DllImport("kernel32.dll", ExactSpelling = true, CallingConvention = CallingConvention.Winapi, SetLastError = true)]
     private static extern IntPtr GetStdHandle(int nStdHandle);
 
-    [DllImport("kernel32.dll", SetLastError = true)]
+    [DllImport("kernel32.dll", ExactSpelling = true, CallingConvention = CallingConvention.Winapi, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetConsoleMode(IntPtr hConsoleHandle, out uint lpMode);
 
@@ -809,21 +794,12 @@ internal static class HmConPtyDriver
         return exitCode;
     }
 
-    private static bool WritePipeAll(IntPtr hWrite, byte[] data)
+    private static bool WritePipeAll(Stream input, byte[] data)
     {
         if (data == null || data.Length == 0) return true;
-        if (hWrite == IntPtr.Zero) return false;
         try
         {
-            using (SafeFileHandle sfh = new SafeFileHandle(hWrite, false))
-            {
-                if (sfh.IsInvalid) return false;
-                using (FileStream fs = new FileStream(sfh, FileAccess.Write, 1))
-                {
-                    fs.Write(data, 0, data.Length);
-                    fs.Flush();
-                }
-            }
+            input.Write(data, 0, data.Length);
             return true;
         }
         catch (IOException)
@@ -906,14 +882,6 @@ internal static class HmConPtyDriver
             launchArgs.AddRange(targetArgs);
         }
 
-        SECURITY_ATTRIBUTES sa = new SECURITY_ATTRIBUTES();
-        sa.nLength = Marshal.SizeOf(typeof(SECURITY_ATTRIBUTES));
-        sa.bInheritHandle = false;
-
-        IntPtr hInRead = IntPtr.Zero;
-        IntPtr hInWrite = IntPtr.Zero;
-        IntPtr hOutRead = IntPtr.Zero;
-        IntPtr hOutWrite = IntPtr.Zero;
         IntPtr hPC = IntPtr.Zero;
         IntPtr attrList = IntPtr.Zero;
         bool attrInitialized = false;
@@ -933,27 +901,26 @@ internal static class HmConPtyDriver
         int finalRowsOut;
 
         using (MemoryStream rawOut = new MemoryStream())
+        using (AnonymousPipeServerStream input = new AnonymousPipeServerStream(PipeDirection.Out, HandleInheritability.None))
+        using (AnonymousPipeServerStream output = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.None))
         {
             try
             {
-                if (!CreatePipe(out hInRead, out hInWrite, ref sa, 0) ||
-                    !CreatePipe(out hOutRead, out hOutWrite, ref sa, 0))
-                {
-                    throw new InvalidOperationException("CreatePipe failed: " + Marshal.GetLastWin32Error());
-                }
-
                 COORD initSize = new COORD();
                 initSize.X = (short)initialCols;
                 initSize.Y = (short)initialRows;
-                int hr = CreatePseudoConsole(initSize, hInRead, hOutWrite, 0, out hPC);
+                // ConPTY duplicates the client ends. Release our copies even on startup failure
+                // so the output reader gets EOF when the pseudoconsole closes.
+                int hr;
+                using (SafePipeHandle readEnd = input.ClientSafePipeHandle)
+                using (SafePipeHandle writeEnd = output.ClientSafePipeHandle)
+                {
+                    hr = CreatePseudoConsole(initSize, readEnd, writeEnd, 0, out hPC);
+                }
                 if (hr != 0)
                 {
                     throw new InvalidOperationException("CreatePseudoConsole failed with HRESULT 0x" + hr.ToString("X8"));
                 }
-
-                // Close ConPTY-side pipe ends in host so EOF propagates on ClosePseudoConsole.
-                SafeCloseHandle(ref hInRead);
-                SafeCloseHandle(ref hOutWrite);
 
                 IntPtr attrSize = IntPtr.Zero;
                 InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref attrSize);
@@ -1012,35 +979,26 @@ internal static class HmConPtyDriver
                     throw new InvalidOperationException("CreateProcessExW failed: " + Marshal.GetLastWin32Error());
                 }
 
-                IntPtr readerHandle = hOutRead;
                 readerThread = new Thread(delegate()
                 {
                     byte[] chunk = new byte[4096];
                     try
                     {
-                        using (SafeFileHandle sfh = new SafeFileHandle(readerHandle, false))
+                        while (true)
                         {
-                            if (sfh.IsInvalid) return;
-                            using (FileStream fs = new FileStream(sfh, FileAccess.Read, 1))
+                            int readCount = output.Read(chunk, 0, chunk.Length);
+                            if (readCount <= 0) break;
+                            lock (sync)
                             {
-                                while (true)
-                                {
-                                    int readCount = fs.Read(chunk, 0, chunk.Length);
-                                    if (readCount <= 0)
-                                    {
-                                        break;
-                                    }
-                                    lock (sync)
-                                    {
-                                        if (!readerStop)
-                                        {
-                                            rawOut.Write(chunk, 0, readCount);
-                                            screen.Feed(chunk, readCount);
-                                        }
-                                    }
-                                }
+                                if (readerStop) break;
+                                rawOut.Write(chunk, 0, readCount);
+                                screen.Feed(chunk, readCount);
                             }
                         }
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                        // Host teardown closed the stream after the bounded reader join.
                     }
                     catch (IOException)
                     {
@@ -1157,7 +1115,7 @@ internal static class HmConPtyDriver
                     {
                         if (parts.Length < 2) throw new FormatException("Malformed write_b64 step: " + steps[idx]);
                         byte[] payload = Convert.FromBase64String(parts[1]);
-                        bool ok = WritePipeAll(hInWrite, payload);
+                        bool ok = WritePipeAll(input, payload);
                         int settleMs = parts.Length > 2 ? int.Parse(parts[2]) : 80;
                         if (settleMs > 0) Thread.Sleep(settleMs);
                         stepResultsJson.Add("{\"index\":" + idx + ",\"type\":\"write_b64\",\"ok\":" + (ok ? "true" : "false") + "}");
@@ -1211,7 +1169,11 @@ internal static class HmConPtyDriver
                     SafeTerminateProcess(pi.dwProcessId);
                     WaitForProcessExit(pi.hProcess, 3000);
                 }
-                GetExitCodeProcess(pi.hProcess, out exitCode);
+                // Use the original process handle. A PID lookup can race child exit.
+                if (!GetExitCodeProcess(pi.hProcess, out exitCode))
+                {
+                    throw new InvalidOperationException("GetExitCodeProcess failed: " + Marshal.GetLastWin32Error());
+                }
 
                 SafeClosePseudoConsole(ref hPC);
                 if (readerThread != null)
@@ -1238,10 +1200,6 @@ internal static class HmConPtyDriver
                 }
                 if (attrInitialized) DeleteProcThreadAttributeList(attrList);
                 if (attrList != IntPtr.Zero) Marshal.FreeHGlobal(attrList);
-                SafeCloseHandle(ref hInRead);
-                SafeCloseHandle(ref hInWrite);
-                SafeCloseHandle(ref hOutRead);
-                SafeCloseHandle(ref hOutWrite);
             }
 
             lock (sync)
