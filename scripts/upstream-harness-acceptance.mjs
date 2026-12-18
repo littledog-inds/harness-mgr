@@ -9,6 +9,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
 import { writeFileAtomic } from '../src/fs-safe.js';
@@ -236,6 +237,27 @@ function findOnHostPath(name) {
   return null;
 }
 
+// An @latest release can reach registry mirrors before all its tarballs do.
+// Retry only npm 404s, revalidating cached metadata within the original install budget.
+export async function installHarnesses(sb, npm, pkgs, { execute = run, wait = delay, now = Date.now } = {}) {
+  const end = Math.min(deadline, now() + INSTALL_TIMEOUT_MS);
+  const args = [...(npm.prefixArgs || []), 'install', '-g', '--prefix', sb.harnessPrefix, '--ignore-scripts', '--no-audit', '--no-fund', '--loglevel=error'];
+  const backoff = [10_000, 30_000];
+  let result;
+  for (let attempt = 0; ; attempt++) {
+    const timeoutMs = end - now();
+    if (timeoutMs <= 0) return { ok: false, detail: 'npm install budget exhausted' };
+    result = await execute(npm.command, [...args, ...(attempt ? ['--prefer-online'] : []), ...pkgs], { env: sb.env.base, cwd: sb.work, timeoutMs });
+    if (result.code === 0 && !result.timedOut) return { ok: true, detail: '' };
+    const pause = backoff[attempt];
+    if (!pause || result.timedOut || !/^npm (?:error|ERR!) (?:code E404|404)\b/m.test(result.stderr) || now() + pause >= end) break;
+    await wait(pause);
+  }
+  // The tail normally contains only npm's generic install advice and debug log path.
+  const diagnostic = (result.stderr || result.stdout).trim().split(/\r?\n/).slice(0, 3).join(' | ');
+  return { ok: false, detail: scrubber(sb)(`exit ${result.code}${result.timedOut ? ' (timeout)' : ''}; ${diagnostic}`).slice(0, 400) };
+}
+
 /** Install (or locate) each harness; returns id -> launch. */
 async function prepareHarnesses(sb, opts, specs, check) {
   const launches = new Map();
@@ -244,8 +266,8 @@ async function prepareHarnesses(sb, opts, specs, check) {
     const npm = resolveNpmCommand(REPO_ROOT);
     if (!check('setup: npm resolves without a shell', npm.found, npm.error || 'npm not found')) return launches;
     const pkgs = specs.map((h) => `${h.pkg}@latest`);
-    const res = await run(npm.command, [...(npm.prefixArgs || []), 'install', '-g', '--prefix', prefix, '--ignore-scripts', '--no-audit', '--no-fund', '--loglevel=error', ...pkgs], { env: sb.env.base, cwd: sb.work, timeoutMs: INSTALL_TIMEOUT_MS });
-    if (!check('setup: npm installs the harnesses into the sandbox prefix', res.code === 0, why(res))) return launches;
+    const install = await installHarnesses(sb, npm, pkgs);
+    if (!check('setup: npm installs the harnesses into the sandbox prefix', install.ok, install.detail)) return launches;
   } else if (opts.source === 'prefix') {
     prefix = path.resolve(opts.prefix);
     if (!check('setup: --harness-prefix is a directory', fs.statSync(prefix, { throwIfNoEntry: false })?.isDirectory() === true, prefix)) return launches;

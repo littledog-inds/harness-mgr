@@ -44,6 +44,19 @@ import { stripAnsi } from '../src/ansi.js';
 
 const IS_WIN = process.platform === 'win32';
 
+// A missed backup override must never fall through to the developer's store.
+test.beforeEach((t) => {
+  const root = makeTempDir(t, 'hm-1027-defaults-');
+  for (const key of ['HM_CONFIG_DIR', 'HM_BACKUP_DIR']) {
+    const previous = process.env[key];
+    process.env[key] = path.join(root, key);
+    t.after(() => {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    });
+  }
+});
+
 function makeTempDir(t, prefix = 'hm-live-verify-1027-') {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
   t.after(() => rmTemp(dir));
@@ -852,11 +865,12 @@ test('#1027 AC3+AC4: real CLI runDoctorFixCli emits verified-failed warning + ro
   // Create real pre-fix backup snapshots for hookA and hookB
   const snap = createBackupSnapshot({
     trigger: 'auto:doctor-fix-batch',
-    storeDir,
+    backupDir: storeDir,
     homeDir: home,
     targets: [hookA, hookB],
   });
   assert.equal(snap.ok, true, snap.error || '');
+  assert.ok(fs.existsSync(path.join(storeDir, 'snapshots', `${snap.snapshot.id}.json`)), 'snapshot must use the requested store');
 
   // Mutate both files, simulate A passing and B failing verification in one shared snapshot
   const afterA = '#!/bin/sh\necho A\n';
@@ -1044,7 +1058,7 @@ test('#1027 AC3+AC4: real CLI runDoctorFixCli emits verified-failed warning + ro
         dryRun: false,
         safeOnly: false,
         formatBytes: (n) => `${n} B`,
-        restoreBackupSnapshot: (id, o) => restoreBackupSnapshot(id, { ...o, storeDir, homeDir: home }),
+        restoreBackupSnapshot: (id, o) => restoreBackupSnapshot(id, { ...o, backupDir: storeDir, homeDir: home }),
       }
     );
     const out = textLogs.join('\n');
@@ -1107,7 +1121,7 @@ test('#1027 AC3+AC4 TUI: single-item [f] opens 1-step rollback modal on verifica
     services: {
       restoreBackupSnapshot: async (snapId, opts) => {
         restoredSnapIds.push(snapId);
-        return restoreBackupSnapshot(snapId, { ...opts, storeDir, homeDir: home });
+        return restoreBackupSnapshot(snapId, { ...opts, backupDir: storeDir, homeDir: home });
       },
     },
     core: {
@@ -1277,7 +1291,7 @@ test('#1027 AC3: end-to-end lsp-unwired applyDoctorFix with live LSP server reco
     cwd: home,
     env,
     configDir,
-    storeDir,
+    backupDir: storeDir,
     probeHarnessAcceptance: async () => ({
       ok: true,
       status: 'ok',
@@ -2333,7 +2347,7 @@ test('#1027 R5: LSP script arg trust, per-transport MCP sandbox, unreadable MCP 
   putFile(unrelatedFile, '# before\n');
   const broadSnap = createBackupSnapshot({
     trigger: 'auto:doctor-fix-repair',
-    storeDir,
+    backupDir: storeDir,
     homeDir: home,
     targets: [changedFile, unrelatedFile],
   });
@@ -2391,7 +2405,7 @@ test('#1027 R5: LSP script arg trust, per-transport MCP sandbox, unreadable MCP 
     },
     {
       state: tuiState,
-      services: { restoreBackupSnapshot: async (id, o) => restoreBackupSnapshot(id, { ...o, storeDir, homeDir: home }) },
+      services: { restoreBackupSnapshot: async (id, o) => restoreBackupSnapshot(id, { ...o, backupDir: storeDir, homeDir: home }) },
       core: {
         setNotice: (level, msg) => notices.push({ level, msg }),
         render: () => {},
@@ -3068,7 +3082,7 @@ test('#1027 R10: stdio-with-url MCP guard, Windows cmd.exe LSP block, scoped/ful
   const editedFile = path.join(home, '.claude', 'hooks', 'post-edit.sh');
   const origContent = '#!/bin/sh\r\necho orig\r\n';
   putFile(editedFile, origContent);
-  const preSnap = createBackupSnapshot({ trigger: 'auto:doctor-fix', storeDir, homeDir: home, targets: [editedFile] });
+  const preSnap = createBackupSnapshot({ trigger: 'auto:doctor-fix', backupDir: storeDir, homeDir: home, targets: [editedFile] });
   assert.equal(preSnap.ok, true);
   // Fix runs and writes post-fix content (still CRLF so verification fails)
   const postFixBytes = '#!/bin/sh\r\necho fixed-but-crlf\r\n';
@@ -3299,7 +3313,7 @@ test('#1027 R10: stdio-with-url MCP guard, Windows cmd.exe LSP block, scoped/ful
   // 13. [P1] Deleted file rollback (`__ABSENT__`) refuses when file is recreated before rollback, and succeeds when absent
   const deletedTarget = path.join(home, '.claude', 'cache-old.json');
   putFile(deletedTarget, '{"old":true}\n');
-  const delSnap = createBackupSnapshot({ trigger: 'auto:doctor-fix-state-bloat', storeDir, homeDir: home, targets: [deletedTarget], fileTargets: [deletedTarget] });
+  const delSnap = createBackupSnapshot({ trigger: 'auto:doctor-fix-state-bloat', backupDir: storeDir, homeDir: home, targets: [deletedTarget], fileTargets: [deletedTarget] });
   assert.equal(delSnap.ok, true);
   fs.unlinkSync(deletedTarget);
   // Harness recreates the file before rollback!
@@ -3476,7 +3490,7 @@ test('#1027 R10: stdio-with-url MCP guard, Windows cmd.exe LSP block, scoped/ful
   const delDir = path.join(home, '.claude', 'pruned-dir');
   const delChild = path.join(delDir, 'nested.json');
   putFile(delChild, '{"old":1}\n');
-  const delDirSnap = createBackupSnapshot({ trigger: 'auto:doctor-fix-artifact', storeDir, homeDir: home, targets: [delDir], fileTargets: [delChild] });
+  const delDirSnap = createBackupSnapshot({ trigger: 'auto:doctor-fix-artifact', backupDir: storeDir, homeDir: home, targets: [delDir], fileTargets: [delChild] });
   assert.equal(delDirSnap.ok, true);
   fs.rmSync(delDir, { recursive: true, force: true });
   // Recreate descendant before rollback
@@ -3870,7 +3884,7 @@ test('#1027 R11: package-runner shell modes, mixed unknown-path prompts, PATH re
   const multiB = path.join(multiDir, 'b.txt');
   putFile(multiA, 'alpha\n');
   putFile(multiB, 'beta\n');
-  const multiSnap = createBackupSnapshot({ trigger: 'auto:doctor-fix-artifact', storeDir, homeDir: home, targets: [multiDir], fileTargets: [multiA, multiB] });
+  const multiSnap = createBackupSnapshot({ trigger: 'auto:doctor-fix-artifact', backupDir: storeDir, homeDir: home, targets: [multiDir], fileTargets: [multiA, multiB] });
   assert.equal(multiSnap.ok, true);
   fs.rmSync(multiDir, { recursive: true, force: true });
   const multiRbOk = await rollbackDoctorFixBatch(
@@ -4153,7 +4167,7 @@ test('#1027 R13: profile preimage check, default MCP sandbox cwd, realpath symli
   if (!IS_WIN) {
     const profFile = path.join(home, '.zshrc');
     putFile(profFile, '# original\n');
-    const profSnap = createBackupSnapshot({ trigger: 'auto:path', storeDir, homeDir: home, targets: [profFile], fileTargets: [profFile] });
+    const profSnap = createBackupSnapshot({ trigger: 'auto:path', backupDir: storeDir, homeDir: home, targets: [profFile], fileTargets: [profFile] });
     assert.equal(profSnap.ok, true);
     const binDir = '/usr/bin';
     // Simulate concurrent writer modifying profile after snapshot and before addDirToUserPath reads it
@@ -4496,7 +4510,7 @@ test('#1027 R14: fail-closed MCP exe resolution, cmd.exe runner allowlist, harne
     const permHook = path.join(home, '.claude', 'hooks', 'perm-hook.sh');
     putFile(permHook, '#!/bin/sh\r\necho a\r\n');
     fs.chmodSync(permHook, 0o755);
-    const permSnap = createBackupSnapshot({ trigger: 'auto:doctor-fix', storeDir, homeDir: home, targets: [permHook], fileTargets: [permHook] });
+    const permSnap = createBackupSnapshot({ trigger: 'auto:doctor-fix', backupDir: storeDir, homeDir: home, targets: [permHook], fileTargets: [permHook] });
     assert.equal(permSnap.ok, true);
     const fixedBody = '#!/bin/sh\necho a\n';
     putFile(permHook, fixedBody);
@@ -4608,7 +4622,7 @@ test('#1027 R15: profile mode rollback guard, non-recursive probe dir cleanup, p
     putFile(profilePath, '# existing zshrc\n');
     fs.chmodSync(profilePath, 0o644);
     const beforeSha = crypto.createHash('sha256').update('# existing zshrc\n', 'utf8').digest('hex');
-    const snap = createBackupSnapshot({ trigger: 'auto:doctor-fix', storeDir, homeDir: home, targets: [profilePath], fileTargets: [profilePath] });
+    const snap = createBackupSnapshot({ trigger: 'auto:doctor-fix', backupDir: storeDir, homeDir: home, targets: [profilePath], fileTargets: [profilePath] });
     assert.equal(snap.ok, true);
 
     const pathRes = await applyDoctorFix(
@@ -4763,7 +4777,7 @@ test('#1027 R15: profile mode rollback guard, non-recursive probe dir cleanup, p
     {
       homeDir: home,
       cwd: home,
-      storeDir,
+      backupDir: storeDir,
       deferPostVerify: true,
       env: { ...process.env, PATH: `${path.dirname(fakePyright)}${path.delimiter}${process.env.PATH || ''}` },
       runCommand: async (cmd, args) => {
@@ -4834,7 +4848,7 @@ test('#1027 R16: text/LSP mode rollback guards, sandbox LSP/MCP dir confinement,
     const claudeMd = path.join(home, '.claude', 'CLAUDE.md');
     putFile(claudeMd, 'line one\r\nline two\r\n');
     fs.chmodSync(claudeMd, 0o644);
-    const snap = createBackupSnapshot({ trigger: 'auto:doctor-fix', storeDir, homeDir: home, targets: [claudeMd], fileTargets: [claudeMd] });
+    const snap = createBackupSnapshot({ trigger: 'auto:doctor-fix', backupDir: storeDir, homeDir: home, targets: [claudeMd], fileTargets: [claudeMd] });
     assert.equal(snap.ok, true);
 
     const textIo = {
@@ -5352,7 +5366,7 @@ test('#1027 R19: batch keepSnapshotIds protection, POSIX profile beforeMode guar
     const profFile = path.join(home, '.zshrc');
     putFile(profFile, '# orig\n');
     fs.chmodSync(profFile, 0o644);
-    const snap = createBackupSnapshot({ trigger: 'auto:path', storeDir, homeDir: home, targets: [profFile], fileTargets: [profFile] });
+    const snap = createBackupSnapshot({ trigger: 'auto:path', backupDir: storeDir, homeDir: home, targets: [profFile], fileTargets: [profFile] });
     assert.equal(snap.ok, true);
     // Use `/usr/bin` (not a `/tmp`-backed temp dir) so `validateSafeUserPathDirTrust` passes on Linux CI.
     const binDir = '/usr/bin';

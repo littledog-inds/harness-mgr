@@ -732,7 +732,7 @@ export async function applyAddToPathFix(plan, opts = {}) {
       try {
         const { getBackupSnapshotAsync } = await loadLazyMod('backup', BACKUP_MOD_URL);
         const snapRes = await getBackupSnapshotAsync(res.backupId, {
-          ...(opts.backupDir || opts.storeDir ? { storeDir: opts.backupDir || opts.storeDir } : {}),
+          ...(opts.backupDir || opts.storeDir ? { backupDir: opts.backupDir || opts.storeDir } : {}),
           ...(opts.homeDir ? { homeDir: opts.homeDir } : {}),
         });
         const entries = Array.isArray(snapRes?.snapshot?.entries) ? snapRes.snapshot.entries : [];
