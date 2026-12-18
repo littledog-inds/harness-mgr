@@ -216,6 +216,20 @@ Check `isError` first. A successful result is JSON, in both `content[0].text` an
 
 The `limit`-based list tools (`hm_skills`, `hm_mcp_list`, `hm_lsp_list`, `hm_hooks`) return `totalCount`, `returnedCount`, and `truncated`.
 
+For a compact version check, call `hm_status` with `{"installedOnly":true,"fields":["id","updateStatus"]}`.
+For a broad audit, start with `summaryOnly: true`, then narrow the next call.
+
+Status, Doctor, ecosystem, skills, MCP list and Discover add these counts.
+
+- `totalCount` counts the scanned collection before the new filters. Existing section, catalog and skill query filters define the collection.
+- `matchedCount` counts matches before limits.
+- `returnedCount` counts records in the response. A summary returns zero records.
+- `truncated` means the response omits matches, including when you request a summary.
+
+These diagnostics and the three new read-only tools share a 256 KiB budget per response.
+The server counts both JSON copies after redaction. It keeps whole records in order and sets `byteLimitReached` if it drops data.
+Run `node scripts/mcp-payload-sizes.mjs` to check the fixture budgets.
+
 ### Read-only tools
 
 Always available.
@@ -229,6 +243,14 @@ Installed harnesses with cached latest versions, leftover artifacts, desktop app
 | `includeDesktop` | boolean | `false` | Detect companion AI desktop apps |
 | `includeUtilities` | boolean | `true` | Include installed AI CLI utilities |
 | `includeEcosystemSummary` | boolean | `true` | Include MCP, skill, LSP, hook, and rule counts |
+| `installedOnly` | boolean | `false` | Keep installed harnesses |
+| `outdatedOnly` | boolean | `false` | Keep harnesses with cached `updateStatus` of `outdated` |
+| `harness` | string | all | Scan one harness ID |
+| `fields` | string array | all | Select one or more allowed scalar fields from each harness. See `tools/list` for the list |
+
+A harness filter or projection skips artifacts, utilities and the ecosystem scan. Set either include flag to `true` to request that scan.
+`cache.cacheOnly` indicates offline versions. `oldestCheckedAt` gives the oldest known installed-version check among matches in Unix milliseconds, or `null`.
+`unknownCount` counts matches without a timestamp. These times do not measure upstream freshness.
 
 Prompt: *"Which coding agents are installed, and which are outdated?"*
 
@@ -251,6 +273,14 @@ Host Doctor findings with their fix tier, or a repo-only project audit.
 | `project` | boolean | `false` | Audit only the repository; skips home directories and WSL |
 | `cwd` | string (1–1024 chars) | server's workspace | Existing local directory |
 | `includeDesktop` | boolean | `false` | Add desktop app checks to host diagnostics |
+| `harness` | string | all | Match a harness ID |
+| `summaryOnly` | boolean | `false` | Omit detail records |
+| `limit` | integer 1–500 | byte budget | Maximum detail records across the selected result |
+| `minSeverity` | string | all | Minimum level, in order of `info`, `warn`, `error` |
+| `kind` | string | all | Exact diagnostic kind |
+| `fixTier` | string | all | `safe-auto`, `confirm-with-diff`, `manual-guided` |
+
+The Doctor summary covers the full scan. Use `matchedCount` for the filtered count.
 
 Prompt: *"Run a project audit on this repo and list the errors."*
 
@@ -267,6 +297,32 @@ Prompt: *"Run a project audit on this repo and list the errors."*
 
 With `project` omitted or `false`, the result has `"mode": "host"`, and each entry in `items` carries `kind`, `severity`, `fixTier`, `title`, `detail`, and `path`.
 
+#### `hm_doctor_plan`
+
+Preview repairs before you request write access. The tool shares the `hm_doctor_fix` dry run and never applies changes or takes backups.
+Check `planned`, `skipped`, `failed` and the redacted `diffText` where available. Name `skill-override` explicitly to preview skill drift.
+
+| Parameter | Type | Default | Allowed values and notes |
+| --- | --- | --- | --- |
+| `cwd` | string | server workspace | Existing local directory |
+| `kind` | string | Tier 1 | `auth-perms`, `hook-crlf`, `path-hygiene`, `stale-lock`, `artifact`, `path`, `not-in-path`, `lsp-off-path`, `cache-bloat`, `skill-override` |
+
+#### `hm_doctor_explain`
+
+Look up canonical guidance, severity, fix tier, remediation and verification steps without a host scan.
+Severity can vary by finding. The actual Doctor finding takes precedence over the general tier.
+
+| Parameter | Type | Default | Allowed values and notes |
+| --- | --- | --- | --- |
+| `kind` | string | required | Doctor rule such as `config-syntax` |
+| `subrule` | string | none | Rule suffix such as `jsonc` or full ID such as `config-syntax:jsonc` |
+
+#### `hm_mcp_health`
+
+No arguments. Check local MCP registrations without starting servers. The audit reads bounded JSON, JSONC, TOML and Hermes YAML configs.
+It reports command resolution, disabled entries, duplicates within a harness, missing registrations across detected configs and stale Node or `hm.js` paths.
+It omits commands, arguments, endpoints and environment values. UNC paths remain unprobed.
+
 #### `hm_ecosystem`
 
 MCP servers and groups, skills, LSPs, configs, rules, and hooks in one call.
@@ -275,6 +331,11 @@ MCP servers and groups, skills, LSPs, configs, rules, and hooks in one call.
 | --- | --- | --- | --- |
 | `section` | string | `"all"` | `all`, `mcp`, `skills`, `lsp`, `configs`, `rules`, `hooks` |
 | `cwd` | string (1–1024 chars) | server's workspace | Existing local directory |
+| `harness` | string | all | Match a harness ID |
+| `summaryOnly` | boolean | `false` | Omit detail records |
+| `limit` | integer 1–500 | byte budget | Maximum detail records across the selected result |
+
+The summary counts all sections for the selected harness before the limit. Groups count as records.
 
 Prompt: *"Show only the MCP section of my agent ecosystem. Which servers are broken?"*
 
@@ -298,6 +359,9 @@ The bundled or cached Discover catalog.
 | `onlyNew` | boolean | `false` | Only recently added or trending entries that are not archived |
 | `trending` | boolean | `false` | Sort by star momentum |
 | `limit` | integer 0–500 | `20` | Maximum items per category; `0` means no limit. Core utilities do not count toward it, so a result can exceed it |
+| `query` | string | none | Case-insensitive substring of ID, name, vendor or description |
+| `notInstalledOnly` | boolean | `false` | Exclude installed entries |
+| `fields` | string array | all | Select allowed scalar fields such as `id`, `name` and `discoverKind` before return |
 
 An item omits fields that are `null` or an empty string (`platforms` and `worksWith` stay). When `defaultInstall` is present, `install`, `installWin`, and `installMac` are omitted.
 
@@ -354,6 +418,9 @@ Installed skills with scopes, versions, and duplicate or override state.
 | `query` | string (1–200 chars) | none | Case-insensitive substring of the skill id or name |
 | `limit` | integer 1–500 | `100` | |
 | `cwd` | string (1–1024 chars) | server's workspace | Existing local directory |
+| `duplicatesOnly` | boolean | `false` | Keep identical duplicates |
+| `overridesOnly` | boolean | `false` | Keep divergent copies |
+| `scope` | string | all | Match an exact skill scope |
 
 Prompt: *"Do I have any duplicate skills?"*
 
@@ -373,6 +440,10 @@ MCP servers per harness, or cross-harness sync groups.
 | `grouped` | boolean | `false` | Return sync groups (`mcpGroups`) instead of per-harness entries |
 | `limit` | integer 1–500 | `100` | |
 | `cwd` | string (1–1024 chars) | server's workspace | Existing local directory |
+| `name` | string | all | Case-insensitive substring of the server or group name |
+| `harness` | string | all | Match a harness ID |
+| `brokenOnly` | boolean | `false` | Keep broken registrations or groups with broken entries |
+| `missingOnly` | boolean | `false` | Keep servers or groups absent from at least one detected harness. With `harness`, show what that harness lacks |
 
 Prompt: *"Which MCP servers does Claude Code have that Codex is missing?"*
 
@@ -657,7 +728,8 @@ A tool that starts and then fails (for example, a `cwd` that does not exist) ret
 | Buffered input while dispatch pauses | The server stops if the backlog exceeds 2 MiB or 8192 queued chunks |
 | Concurrent tool calls | 4 |
 | JSON-RPC batch | 100 entries |
-| List `limit` | 500 maximum. Defaults differ per tool; `hm_backups_list` returns all snapshots, and `hm_ecosystem` has no `limit` |
+| Request ID | At most 64 KiB after JSON encoding for a string ID |
+| List `limit` | 500 maximum. Defaults differ per tool; `hm_backups_list` returns all snapshots, and `hm_ecosystem` defaults to the diagnostic byte limit |
 | `hm_backup_diff` | 400 lines by default, 2000 maximum, 100 changed files |
 
 ## Security model
