@@ -27,12 +27,13 @@ test('#983: pr-operational-labels.yml uses lean storm-free triggers without Code
 
 test('#1241: label sync queues PR events and workflow completions together before calling the reusable job', () => {
   const concurrency = workflow.split('\n  sync:\n')[1].split('\n    concurrency:\n')[1].split('\n    permissions:')[0];
-  assert.ok(concurrency.includes("github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number)"));
-  assert.ok(concurrency.includes("github.event.workflow_run.pull_requests[0].number && format('pr-{0}', github.event.workflow_run.pull_requests[0].number)"));
-  assert.ok(concurrency.includes("format('head-{0}-{1}', github.event.pull_request.head.repo.id || github.event.workflow_run.head_repository.id"));
-  assert.ok(concurrency.includes('github.event.pull_request.head.ref || github.event.workflow_run.head_branch'));
-  assert.doesNotMatch(concurrency, /pull_request_target|head_sha/, 'fork PRs and completions without PR metadata must share the head group');
-  assert.match(concurrency, /^      cancel-in-progress: false$/m);
+  assert.equal(concurrency.trim().replace(/\s+/g, ' '), [
+    "group: >- label-sync-${{ format('{0}:{1}:{2}',",
+    "github.event.pull_request.head.repo.id || github.event.workflow_run.head_repository.id || format('run-{0}', github.run_id),",
+    'github.event.pull_request.head.ref || github.event.workflow_run.head_branch,',
+    "github.event.pull_request.base.ref || github.event.workflow_run.pull_requests[0].base.ref || 'main') }}",
+    'cancel-in-progress: false',
+  ].join(' '));
 });
 
 test('#983: pr-operational-labels.yml delegates via SHA-pinned org reusable with minimal permissions and fork-safe guards', () => {
