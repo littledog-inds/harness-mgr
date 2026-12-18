@@ -1,3 +1,4 @@
+import { initialDiscoverFilters } from './discover-feeds.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { IS_WIN, normalizeFsPath } from '../platform.js';
@@ -10,6 +11,7 @@ import { c, theme, getSpinnerFrame, sanitizeText, setIconMode, getIconMode, setT
 import { getAppVersion } from '../app-version.js';
 import { DEFAULT_CONFIG, resolveEffectiveUi } from '../config.js';
 import { getSubCategoriesForKind, normalizeSubCategory } from '../discover.js';
+import { isUnvettedDiscoverItem } from '../discover-subscriptions.js';
 import { resolveIconMode } from '../fonts.js';
 import { computeUpdateStatus } from '../versions.js';
 import { diffInventoryByStableId } from '../inventory-cache.js';
@@ -326,20 +328,7 @@ export function createInitialTuiState(overrides = {}) {
     discoverLimit: typeof initialConfig.discoverLimitPerCategory === 'number' ? initialConfig.discoverLimitPerCategory : 10,
     discoverCategoryBreakdown: initialConfig.discoverCategoryBreakdown !== false,
     discoverHideInstalled: false,
-    discoverSubCategory:
-      typeof overrides.discoverSubCategory === 'string'
-        ? overrides.discoverSubCategory
-        : typeof overrides.discoverSkillCategory === 'string' && overrides.tabFilter?.discover === 'skill'
-          ? overrides.discoverSkillCategory
-          : 'all',
-    discoverSkillCategory:
-      typeof overrides.discoverSkillCategory === 'string'
-        ? overrides.discoverSkillCategory
-        : typeof overrides.discoverSubCategory === 'string' && overrides.tabFilter?.discover === 'skill'
-          ? overrides.discoverSubCategory
-          : 'all',
-    subCategoryScroll: null,
-    skillCategoryScroll: null,
+    ...initialDiscoverFilters(overrides),
     tabFilter: { installed: 'all', discover: 'all', doctor: 'all', ecosystem: 'all' },
     tabFilterScroll: {},
     tabSort: { installed: 'default', discover: 'popular', doctor: 'severity', ecosystem: 'type' },
@@ -446,7 +435,7 @@ export function isBatchSelectableItem(tabId, item) {
     );
   }
   if (tabId === 'discover') {
-    return Boolean(item.defaultInstall?.cmd);
+    return !isUnvettedDiscoverItem(item) && Boolean(item.defaultInstall?.cmd);
   }
   return false;
 }

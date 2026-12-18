@@ -179,7 +179,14 @@ export class RefreshController {
       settings.rebuildDiscoverCatalog();
       screen.render();
     });
-    await Promise.all([harnessTask, wslListTask, utilityTask]);
+    const scans = [harnessTask, wslListTask, utilityTask];
+    try {
+      await Promise.all(scans);
+    } catch (firstError) {
+      // Keep the first failure, but don't finish while another scan can still replace rows.
+      await Promise.allSettled(scans);
+      throw firstError;
+    }
     return harnesses;
   };
 
@@ -191,10 +198,12 @@ export class RefreshController {
       checkLatestVersions,
       checkSelfUpdate,
       refreshRemoteRegistry,
+      refreshSubscribedFeeds,
       scanInstalledUtilitiesAsync,
     } = this.session.services;
     const activeCfg = loadConfig();
     const shouldRefreshCatalog = !localOnly && this.catalogTracker.isCurrent(catalogGen);
+    const startFeedGen = state.discoverFeedGen || 0;
     let regRes = null;
     let regError = null;
     if (localOnly) {
@@ -220,6 +229,23 @@ export class RefreshController {
                   })
                   .catch((err) => {
                     regError = err;
+                  })
+              : Promise.resolve(),
+            shouldRefreshCatalog && typeof refreshSubscribedFeeds === 'function'
+              ? refreshSubscribedFeeds(activeCfg, { force: forceOnline, env, signal })
+                  .then((fr) => {
+                    if (
+                      !lifecycle.exited &&
+                      !signal.aborted &&
+                      this.refreshTracker.isCurrent(reqId) &&
+                      (state.discoverFeedGen || 0) === startFeedGen &&
+                      fr?.snapshots
+                    ) {
+                      state.discoverFeedSnapshots = fr.snapshots;
+                    }
+                  })
+                  .catch((err) => {
+                    void err;
                   })
               : Promise.resolve(),
           ]

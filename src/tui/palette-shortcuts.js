@@ -16,6 +16,8 @@ const TAB_SHORTCUTS = Object.freeze({
   ],
   discover: [
     ['i', 'Install Selected Item', ['install', 'add', 'selected']],
+    ['f', 'Cycle Discovery Feed Filter', ['feed', 'feeds', 'filter', 'source', 'cycle']],
+    ['F', 'Manage Discovery Feed Subscriptions', ['feed', 'feeds', 'subscribe', 'toggle']],
     ['c', 'Cycle Sub-Category', ['category', 'subcategory', 'sub-category', 'skills', 'mcp', 'cycle']],
     ['X', 'Uninstall Selected Item', ['uninstall', 'remove', 'delete', 'selected']],
   ],

@@ -4,7 +4,7 @@ import { resolveItemFixTier } from './doctor-shared.js';
 import { selectedRow, selectionContext } from './selection-context.js';
 import { BREAKPOINTS, installedColumns, MIN_WIDTH } from './layout.js';
 import { formatInspectorVersion, kvRow } from './primitives.js';
-import { formatDiscoverRowBadges, appendDiscoverFeedInspectorRows } from './discover-badges.js';
+import { formatDiscoverRowBadges as formatLensRowBadges, appendDiscoverFeedInspectorRows as appendLensInspectorRows } from './discover-badges.js';
 import { IS_WIN } from '../platform.js';
 import { appendDesktopCompanionRows, appendUtilityArchAndDocsRows, formatDesktopRowArchTag } from './app-detail.js';
 import { formatSkillVersionTag, pushSkillProvenanceFields, resolveSkillDuplicateStatus } from './ecosystem.js';
@@ -42,6 +42,8 @@ import {
   formatRequirementStatus,
 } from '../discover.js';
 import { formatStars } from '../versions.js';
+import { isUnvettedDiscoverItem } from '../discover-subscriptions.js';
+import { discoverInspectorActions, appendDiscoverFeedInspectorRows, buildDiscoverFeedPillRow, formatDiscoverRowBadges } from './discover-feeds.js';
 import { formatRelativeAge, getWslHarnessStatus } from '../wsl.js';
 import { canOfferPrimaryUpdate, getUtilityUpdateHint, getWslFooterVerb, getWslUpdateHint } from './update-gating.js';
 import { formatBytes } from '../updater.js';
@@ -297,7 +299,11 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
       : tabId === 'installed' && activeFilter === 'wsl'
         ? ' · WSL'
         : '';
-  const title = c.bold(theme.accent(tabMeta.label + activeCatLabel)) + filterBadge;
+  const limitLabel = discoverLimit > 0 ? `top ${discoverLimit}/cat` : 'unlimited';
+  const summary = tabId === 'discover' && skipFilterPills
+    ? theme.muted(` · ${limitLabel}${state?.discoverHideInstalled ? ' · available only' : ''}`)
+    : '';
+  const title = c.bold(theme.accent(tabMeta.label + activeCatLabel)) + filterBadge + summary;
   const isAscii = getIconMode() === 'ascii';
   const searchQuery = String(state?.filter || '').trim();
   const formatMatchedName = (rawName, maxW, baseStyle) => {
@@ -326,6 +332,11 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
 
   const content = [];
 
+  if (hitMap) {
+    hitMap.discoverFeedPills = [];
+    hitMap.discoverFeedPillArrows = [];
+    hitMap.discoverFeedsBtn = null;
+  }
   if (state?.loading) {
     content.push('');
     const sp = theme.accent(getSpinnerGlyph(state, effectiveUi));
@@ -336,8 +347,10 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
   // Universal Filter Pills + Sort toolbar (Row 4 on every tab!) + optional Narrow Sub-Category Pill Bar (Row 5) + Table header [+ hairline]
   const activeSubCats = tabId === 'discover' && discoverBreakdownOn ? getSubCategoriesForKind(activeFilter) : [];
   const showSubBar = tabId === 'discover' && !skipSubCategoryBar && activeSubCats.length > 0;
-  const headerChromeRows = (isCompact ? 2 : 3) + (showSubBar ? 1 : 0);
-  const firstDataRow = (isCompact ? 6 : 7) + (showSubBar ? 1 : 0);
+  const showNarrowFeedBar = tabId === 'discover' && !skipFilterPills && (!showSubBar ? innerH >= 7 : innerH >= 9);
+  const extraBarRows = (showSubBar ? 1 : 0) + (showNarrowFeedBar ? 1 : 0);
+  const headerChromeRows = (isCompact ? 2 : 3) + extraBarRows;
+  const firstDataRow = (isCompact ? 6 : 7) + extraBarRows;
   const rowCap = Math.max(1, innerH - headerChromeRows);
 
   const useDiscoverGroupDividers = tabId === 'discover' && list.length > 0 && shouldGroupDiscoverBySubCategory(state);
@@ -395,12 +408,7 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
   const sortPillW = visibleLength(sortPillStr);
 
   if (skipFilterPills) {
-    // 3-pane Discover: left rail owns category selection, Row 4 shows active view summary + clickable Sort chip
-    const capTxt = state?.discoverLimit > 0 ? `top ${state.discoverLimit}/cat` : 'unlimited';
-    const hideTxt = state?.discoverHideInstalled ? ' · available only' : '';
-    const leftSummary = ` ${theme.muted(`${capTxt}${hideTxt}`)}`;
-    const toolGap = Math.max(1, innerW - visibleLength(leftSummary) - sortPillW - 1);
-    content.push(truncateVisible(leftSummary, Math.max(4, innerW - sortPillW - 2)) + ' '.repeat(toolGap) + sortPillStr + ' ');
+    content.push(buildDiscoverFeedPillRow(state, { innerW, row: 4, startCol: colOffset + 3, isAscii, rightChipStr: sortPillStr, hitMap, buildWindowedPillBar }));
     if (hitMap) hitMap.sortPill = null;
   } else {
     const maxPillsW = Math.max(10, innerW - sortPillW - 3);
@@ -579,6 +587,9 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
     hitMap.subCategoryArrows = [];
     hitMap.skillCategoryPills = [];
     hitMap.skillCategoryArrows = [];
+  }
+  if (showNarrowFeedBar) {
+    content.push(buildDiscoverFeedPillRow(state, { innerW, row: showSubBar ? 6 : 5, startCol: colOffset + 3, isAscii, hitMap, buildWindowedPillBar }));
   }
 
   if (hitMap) {
@@ -858,7 +869,9 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
                     : h.discoverKind === 'lsp'
                       ? theme.info('LSP')
                       : theme.accent2('CLI');
-        const { badgeStyled, badgeLen } = formatDiscoverRowBadges(h, { nameW, activeFilter, showNew, theme, sanitizeText, visibleLength });
+        let { badgeStyled, badgeLen } = formatLensRowBadges(h, { nameW, activeFilter, showNew, theme, sanitizeText, visibleLength });
+        const feedBadge = formatDiscoverRowBadges(h, { maxBudget: Math.max(0, nameW - 1 - 8 - badgeLen), isAscii });
+        if (feedBadge.styled) { badgeStyled += feedBadge.styled; badgeLen += feedBadge.len; }
         const nameMax = Math.max(8, nameW - 1 - badgeLen);
         const nameBase = isSel
           ? (s) => c.bold(theme.text(s))
@@ -868,8 +881,9 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
         const styledName = formatMatchedName(h.name, nameMax, nameBase);
         const nameCell = styledName + badgeStyled;
         const starText = h.stars ? `${icons.star} ${formatStars(h.stars)}` : getUiGlyphs().dash;
+        const isUnvetted = isUnvettedDiscoverItem(h);
         const viaCol = viaW
-          ? padRight(truncateVisible(theme.subtle(sanitizeText(h.via || 'web')), viaW - 1), viaW)
+          ? padRight(truncateVisible(theme.subtle(sanitizeText(isUnvetted ? 'feed' : h.via || 'web')), viaW - 1), viaW)
           : '';
         const stCol = statusBadge(discoverStatusKey(h), stW);
         const line =
@@ -1294,7 +1308,7 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
         : theme.accent2(kindText);
     content.push(kvRow('Kind', kindVal, innerW));
     content.push(kvRow('Status', statusBadge(discoverStatusKey(item)), innerW));
-    appendDiscoverFeedInspectorRows(content, item, { innerW, kvRow, theme, sanitizeText });
+    appendLensInspectorRows(content, item, { innerW, kvRow, theme, sanitizeText });
     // #681: every toolchain prerequisite with live status, one per line.
     if (Array.isArray(item.requires) && item.requires.length > 0) {
       const reqBudget = Math.max(4, innerW - 12);
@@ -1376,33 +1390,23 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
     content.push(kvRow('Via', theme.info(item.via || 'web'), innerW));
     if (item.homepage) content.push(kvRow('Home', theme.muted(item.homepage), innerW));
     if (item.docsUrl && item.docsUrl !== item.homepage) content.push(kvRow('Docs', theme.muted(item.docsUrl), innerW));
+    appendDiscoverFeedInspectorRows(content, item, { innerW, kvRow, wrapText, isAscii: getIconMode() === 'ascii' });
     content.push('');
     const discoverDescLines = wrapText(item.description || '', innerW - 2);
     for (const l of discoverDescLines) {
       content.push(' ' + theme.subtle(l));
     }
-    content.push('');
-    content.push(' ' + theme.muted('Install command:'));
-    const discoverCmdLines = wrapText(item.defaultInstall?.label || 'Manual', innerW - 3);
-    for (const l of discoverCmdLines) {
-      content.push('  ' + theme.accent2(l));
-    }
-    const wslCmd = (state?.renderWin ?? IS_WIN) && state?.wslInfo?.distros?.length > 0 ? getDiscoverWslInstallCmd(item) : null;
-    if (wslCmd) {
-      content.push(kvRow('WSL', theme.info(sanitizeText(wslCmd)), innerW));
-    }
-    if (item.shimOnly) {
-      content.push(' ' + theme.warn('○ VS Code shim detected — press [i] to install CLI.'));
+    const isUnvetted = isUnvettedDiscoverItem(item);
+    const wslCmd = !isUnvetted && (state?.renderWin ?? IS_WIN) && state?.wslInfo?.distros?.length > 0 ? getDiscoverWslInstallCmd(item) : null;
+    if (!isUnvetted) {
+      content.push('');
+      content.push(' ' + theme.muted('Install command:'));
+      for (const l of wrapText(item.defaultInstall?.label || 'Manual', innerW - 3)) content.push('  ' + theme.accent2(l));
+      if (wslCmd) content.push(kvRow('WSL', theme.info(sanitizeText(wslCmd)), innerW));
+      if (item.shimOnly) content.push(' ' + theme.warn('○ VS Code shim detected — press [i] to install CLI.'));
     }
     if (!isPopup) {
-      const dActs = [];
-      if (item.defaultInstall?.cmd) dActs.push({ key: 'i', label: item.alreadyInstalled ? 'reinstall' : 'install', style: theme.ok });
-      if (item.homepage) dActs.push({ key: 'o', label: 'web', style: theme.subtle });
-      if ((item.alreadyInstalled || item.partialMatch) && ['mcp', 'skill', 'utility', 'lsp'].includes(item.discoverKind)) {
-        dActs.push({ key: 'X', label: 'uninstall', style: theme.warn });
-      }
-      dActs.push({ key: 'Enter', label: wslCmd ? 'actions / WSL' : 'more', short: wslCmd ? 'actions' : 'more' });
-      addActions(dActs);
+      addActions(discoverInspectorActions(item, isUnvetted, wslCmd));
     }
   }
 
@@ -1482,7 +1486,10 @@ export function getFooterPrimaryVerb(state, tabId, batchCount = 0) {
     }
     return canOfferPrimaryUpdate(cur, state) ? ['u', 'update'] : null;
   }
-  if (tabId === 'discover') return batchCount > 0 ? ['i', `install selected (${batchCount})`] : ['i', 'install'];
+  if (tabId === 'discover') {
+    if (batchCount > 0) return ['i', `install selected (${batchCount})`];
+    return isUnvettedDiscoverItem(cur) ? ['Space', 'inspect'] : ['i', 'install'];
+  }
   if (tabId === 'doctor') {
     if (batchCount > 0) return ['f', `fix selected (${batchCount})`];
     if (!cur) return null;

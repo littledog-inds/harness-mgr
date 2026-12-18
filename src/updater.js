@@ -24,6 +24,7 @@ import {
   formatSpecVerifyError,
 } from './npm-lockfile-verify.js';
 import { runUpdateActionWithTlsRetry, runActionWithTlsDiagnostics } from './tls-proxy-hints.js';
+import { checkDiscoverInstallTrust, checkOfflinePackageAction } from './package-action-guards.js';
 
 export { resolveWindowsTaskkillExe };
 
@@ -2507,16 +2508,6 @@ function attachHarnessAllowScriptsFallback(res, action, harness) {
   return remediation ? { ...res, allowScriptsRemediation: remediation } : res;
 }
 
-async function checkOfflinePackageAction(label, onLine, opts = {}) {
-  const { isOfflineMode } = await import('./net.js');
-  if (!isOfflineMode({ env: opts.env || process.env, offline: opts.offline })) return null;
-  const msg = 'Offline mode is active (--offline / HM_OFFLINE=1 / offlineMode); package-manager actions are disabled.';
-  if (typeof onLine === 'function') {
-    onLine(`[${label || 'harness'}] ${msg}`, true);
-  }
-  return { ok: false, offline: true, skipped: true, code: 1, error: msg };
-}
-
 /**
  * Update or repair an installed host harness.
  *
@@ -2547,6 +2538,8 @@ export async function updateHostHarness(harness, onLine, opts = {}) {
  * @boundary Executes an allowlisted Discover catalog install command via runStreamingCommand (refused when offline mode is active).
  */
 export async function installDiscoverHarness(harness, onLine, opts = {}) {
+  const blocked = checkDiscoverInstallTrust(harness, onLine);
+  if (blocked) return blocked;
   const offlineRes = await checkOfflinePackageAction(harness?.name, onLine, opts);
   if (offlineRes) return offlineRes;
   const inst = harness.defaultInstall;

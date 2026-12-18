@@ -8,6 +8,7 @@ import { jsonDeepEqual } from './json-equal.js';
 import { matchesPinnedAncestor, physicalPath } from './physical-dir.js';
 
 import { ASK_AGENT_IDS, normalizeAskAgent, normalizeNetworkTimeout, normalizeAdvisorDecisions, normalizeAdvisorSeenHarnesses, normalizeAdvisorVersion, BACKUP_CONFIG_KEY_ENTRIES, DEFAULT_BACKUP_CONFIG, mergeBackupConfig, normalizeBackupConfig } from './config-values.js';
+import { DEFAULT_DISCOVER_CONFIG, normalizeDiscoverConfig, mergeDiscoverConfig } from './discover-feeds-config.js';
 export { ASK_AGENT_IDS, resolveAskAgentArg, MIN_CONFIG_NETWORK_TIMEOUT_MS, MAX_CONFIG_NETWORK_TIMEOUT_MS, ADVISOR_DECISION_VALUES, MAX_ADVISOR_DECISIONS, MAX_ADVISOR_SEEN_HARNESSES, normalizeAdvisorDecisions, normalizeAdvisorSeenHarnesses, normalizeAdvisorVersion } from './config-values.js';
 
 // Windows refuses to rename over a file that a reader or scanner holds open. Config readers take no
@@ -58,17 +59,14 @@ export const DEFAULT_CONFIG = {
   advisorNoticeDismissedVersion: null,
   advisorNoticeDismissedHarnesses: [],
   advisorSeenHarnesses: [],
+  discover: DEFAULT_DISCOVER_CONFIG,
   ui: {
     showRamChip: null,
     showDoctorChip: null,
     showWslChip: null,
     showThemeHint: null,
     inspectorMode: null,
-    tabs: {
-      discover: null,
-      doctor: null,
-      ecosystem: null,
-    },
+    tabs: { discover: null, doctor: null, ecosystem: null },
   },
 };
 
@@ -215,6 +213,7 @@ export const CONFIG_KEY_REGISTRY = Object.freeze([
   Object.freeze({ name: 'keep-backup', aliases: Object.freeze(['keeplatestold', 'keeplatestoldbackup']), configPath: 'keepLatestOldBackup', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'discover-limit', aliases: Object.freeze(['discoverlimit', 'discoverlimitpercategory', 'limit']), configPath: 'discoverLimitPerCategory', kind: 'limit', values: Object.freeze(['5', '10', '15', '20', '30', 'all']) }),
   Object.freeze({ name: 'discover-categories', aliases: Object.freeze(['discovercategories', 'discover-category-breakdown', 'discovercategorybreakdown']), configPath: 'discoverCategoryBreakdown', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
+  Object.freeze({ name: 'discover', aliases: Object.freeze(['discover-feeds']), configPath: 'discover', kind: 'action', values: Object.freeze(['show', 'enable', 'disable', 'reset']) }),
   Object.freeze({ name: 'timeout', aliases: Object.freeze(['network-timeout', 'networktimeout']), configPath: 'networkTimeout', kind: 'timeout', values: Object.freeze(['auto', 'off', '5s', '10s', '15s', '30s', '60s', '2m']) }),
   Object.freeze({ name: 'offline', aliases: Object.freeze(['offlinemode', 'offline-mode']), configPath: 'offlineMode', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'github-token', aliases: Object.freeze(['usegithubtoken', 'use-github-token', 'githubtoken']), configPath: 'useGithubToken', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
@@ -340,12 +339,7 @@ function normalizeStringRecord(val, { rejectCtrl = true } = {}) {
     const cleanVal = v.trim();
     if (!cleanVal) continue;
     if (rejectCtrl && CTRL_CHAR_RE.test(cleanVal)) continue;
-    Object.defineProperty(out, cleanKey, {
-      value: cleanVal,
-      enumerable: true,
-      writable: true,
-      configurable: true,
-    });
+    Object.defineProperty(out, cleanKey, { value: cleanVal, enumerable: true, writable: true, configurable: true });
   }
   return out;
 }
@@ -359,12 +353,7 @@ function normalizeUpdateOverrides(val) {
     if (!cleanKey || CTRL_CHAR_RE.test(cleanKey)) continue;
     if (typeof v !== 'string' || !v.trim()) continue;
     if (COMMAND_BAD_CTRL_RE.test(v)) continue;
-    Object.defineProperty(out, cleanKey, {
-      value: v,
-      enumerable: true,
-      writable: true,
-      configurable: true,
-    });
+    Object.defineProperty(out, cleanKey, { value: v, enumerable: true, writable: true, configurable: true });
   }
   return out;
 }
@@ -541,6 +530,7 @@ function createDefaultConfig() {
     advisorNoticeDismissedHarnesses: [],
     advisorSeenHarnesses: [],
     backup: normalizeBackupConfig(null),
+    discover: normalizeDiscoverConfig(null),
     ui: normalizeUi(null),
   };
 }
@@ -619,6 +609,7 @@ export function normalizeConfig(raw) {
     advisorNoticeDismissedHarnesses: normalizeAdvisorSeenHarnesses(cleaned.advisorNoticeDismissedHarnesses),
     advisorSeenHarnesses: normalizeAdvisorSeenHarnesses(cleaned.advisorSeenHarnesses),
     ui: normalizeUi(cleaned.ui),
+    discover: normalizeDiscoverConfig(cleaned.discover),
     pinnedVersions: normalizeStringRecord(cleaned.pinnedVersions),
     ignoredHarnesses: normalizeIgnoredHarnesses(cleaned.ignoredHarnesses),
     pinnedSkillOverrides: normalizePinnedSkillOverrides(cleaned.pinnedSkillOverrides),
@@ -1310,6 +1301,9 @@ function writeConfigLocked(input, opts = {}, { replace = false, target: lockedTa
       }
       if (Object.hasOwn(cleanPatch, 'backup') && cleanPatch.backup && typeof cleanPatch.backup === 'object' && !Array.isArray(cleanPatch.backup)) {
         mergedInput.backup = mergeBackupConfig(existing.backup, cleanPatch.backup);
+      }
+      if (Object.hasOwn(cleanPatch, 'discover') && cleanPatch.discover && typeof cleanPatch.discover === 'object' && !Array.isArray(cleanPatch.discover)) {
+        mergedInput.discover = mergeDiscoverConfig(existing.discover, cleanPatch.discover);
       }
       next = normalizeConfig(mergedInput);
     }

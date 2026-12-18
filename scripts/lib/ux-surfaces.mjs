@@ -342,7 +342,7 @@ export const UX_SURFACES = Object.freeze([
     modalId: 'actionMenu',
     fixture: 'default',
     routeKeys: ['enter'],
-    openers: ['openActionMenu'],
+    openers: ['openActionMenu', 'openDiscoverFeedsModal'],
     renderers: ['buildActionMenuModal'],
     keypressFiles: ['src/tui/keypress/list-modals.js'],
     expectedKeypressesToFix: 2,

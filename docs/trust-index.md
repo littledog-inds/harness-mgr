@@ -34,6 +34,14 @@ Outbound HTTP(S) requests, proxy/NO_PROXY routing, remote registry fetches, and 
 | --- | --- |
 | `runScopedRefresh` | `hm refresh <id>` fetches that one install's latest upstream version; `hm refresh --local` and `hm refresh <id> --local` open no socket. |
 
+### [`src/discover-subscriptions.js`](../src/discover-subscriptions.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `fetchAndValidateFeed` | Fetches a single subscribed Discover feed over HTTPS with offline gating, timeout, 256 KiB byte cap, and strict schema validation. |
+| `refreshSubscribedFeeds` | Refreshes only subscribed remote/custom Discover feeds with partial-failure isolation and offline fallback. |
+| `validateAndAddCustomFeed` | Validates a custom feed URL over HTTPS against the Feed JSON schema before caching and writing config.json (0600). |
+
 ### [`src/doctor-bundle.js`](../src/doctor-bundle.js)
 
 | Symbol | Boundary |
@@ -975,6 +983,13 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | Symbol | Boundary |
 | --- | --- |
 | `coordParentCandidates` | Selects an ACL-checked OS account profile on Windows or a user-owned POSIX parent with protected ancestry. Never falls back to the process temp directory. |
+
+### [`src/discover-subscriptions.js`](../src/discover-subscriptions.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `persistCachedFeed` | Atomically persists schema-validated Discover feed snapshots under a per-cache lock with mode 0600. |
+| `validateAndAddCustomFeed` | Validates a custom feed URL over HTTPS against the Feed JSON schema before caching and writing config.json (0600). |
 
 ### [`src/doctor-bundle.js`](../src/doctor-bundle.js)
 

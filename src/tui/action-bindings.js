@@ -113,6 +113,10 @@ export class ActionBindings {
         session.refresh.catalogTracker.invalidate();
         session.refresh.cancelRefreshAbort();
         session.refresh.cancelBackgroundHydration();
+        session.state.discoverFeedGen = (session.state.discoverFeedGen || 0) + 1;
+        session.state._discoverFeedRefreshAc?.abort?.();
+        session.state._discoverFeedRefreshAc = null;
+        session.state.discoverFeedSnapshots = {};
         session.state.loading = false;
         session.state.inventoryRefreshing = false;
         session.state.busy = null;
@@ -190,6 +194,8 @@ export class ActionBindings {
       checkSelfUpdate: session.services.checkSelfUpdate,
       silenceHmPathCheck: session.services.silenceHmPathCheck,
       refreshRemoteRegistry: session.services.refreshRemoteRegistry,
+      loadCachedSubscribedFeedSnapshots: session.services.loadCachedSubscribedFeedSnapshots,
+      refreshSubscribedFeeds: session.services.refreshSubscribedFeeds,
       fetchReleaseNotes: session.services.fetchReleaseNotes,
       copyToClipboardAsync: session.services.copyToClipboardAsync,
       openExternalTarget: this.guardedOpenExternalTarget,

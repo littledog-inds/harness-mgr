@@ -10,6 +10,7 @@ import { HARNESS_CATALOG, SUB_CATEGORIES_BY_KIND, ALL_SUB_CATEGORIES } from './c
 import { registryAppDesktopId } from './desktop-registry.js';
 import { isDiscoverDesktopAppInstalled } from './registry-app-meta.js';
 import { REX_SERVER_UTILITY_ID, isDiscoverRexServerUtilityInstalled } from './utility-rex.js';
+import { attachCatalogFeeds } from './discover-subscriptions.js';
 import {
   REGISTRY_SUB_CATEGORIES, SKILL_CATEGORIES, VALID_PLATFORMS, VALID_SKILL_CATEGORIES, VALID_SUB_CATEGORIES,
   VALID_DISCOVER_TIERS, formatStarVelocity, getActiveRegistry, isRecentlyAdded, isStaleEntry, isTrendingEntry,
@@ -1546,16 +1547,14 @@ export function buildDiscoverCatalog(state, opts = {}) {
   };
   for (const item of hostProbes ? all : []) {
     if (!getPrerequisiteCatalogId(item?.defaultInstall?.cmd)) continue;
-    const resolveOpts = hasExplicitEnv
-      ? { platform: runtimeEnv.platform }
-      : { brewCmd: cachedBrewResolved ? cachedBrewCmd : ((cachedBrewResolved = true), (cachedBrewCmd = IS_WIN ? null : resolveHomebrewExecutable())) };
+    const resolveOpts = hasExplicitEnv ? { platform: runtimeEnv.platform } : { brewCmd: getHostBrewCmd() };
     const requires = listInstallRequirements(item.defaultInstall, {
       registry, ...resolveOpts, isCommandAvailable: isToolOnPath, targetId: item.id,
     });
     if (requires.length > 0) item.requires = requires;
   }
-  if (opts.limitPerCategory !== undefined) {
-    return applyDiscoverCategoryLimit(all, opts.limitPerCategory);
-  }
-  return all;
+  const withFeeds = opts.includeFeeds === true
+    ? attachCatalogFeeds(all, { state, registry, runtimeEnv, hasCommand, installedAppsById, opts })
+    : all;
+  return opts.limitPerCategory === undefined ? withFeeds : applyDiscoverCategoryLimit(withFeeds, opts.limitPerCategory);
 }

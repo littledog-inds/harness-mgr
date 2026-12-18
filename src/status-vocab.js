@@ -1,3 +1,5 @@
+import { isUnvettedDiscoverItem } from './discover-feeds-schema.js';
+
 // Presentation keys only. Keep scan, sorting and update eligibility independent of badge wording.
 function entry(full, compact, explanation, icon, tone) {
   return Object.freeze({ full, compact, explanation, icon, tone });
@@ -10,6 +12,7 @@ export const STATUS_VOCAB = Object.freeze({
   'app-managed': entry('app-managed', 'via app', 'updates with the desktop app', 'auto', 'info'),
   installed: entry('installed', 'installed', 'already installed', 'ok', 'ok'),
   'not-installed': entry('available', 'available', 'available to install', 'avail', 'muted'),
+  unvetted: entry('unvetted', 'unvetted', 'unvetted feed item, inspect only', 'warn', 'warn'),
   partial: entry('partial', 'partial', 'part of this pack is installed', 'warn', 'warn'),
   ahead: entry('ahead', 'ahead', 'newer than the published version', 'ahead', 'accent2'),
   'needs-repair': entry('repair', 'repair', 'needs repair', 'error', 'err'),
@@ -31,6 +34,7 @@ export function statusEntry(key) {
 }
 
 export function discoverStatusKey(item) {
+  if (isUnvettedDiscoverItem(item)) return 'unvetted';
   return item.alreadyInstalled ? 'installed' : item.partialMatch ? 'partial' : 'not-installed';
 }
 

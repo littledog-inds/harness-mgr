@@ -1,3 +1,4 @@
+import { buildDiscoverInstallAction } from './actions/install.js';
 import { skillSizeActions } from './skill-size.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -34,6 +35,8 @@ import { maybeOpenWindowsNodeHandoff } from './node-handoff-modal.js';
 import { assembleActionMenu } from './action-menu-model.js';
 import { canOfferUninstall } from './actions/uninstall.js';
 import { formatSafeAgentName } from './actions/pickers.js';
+import { isUnvettedDiscoverItem } from '../discover-subscriptions.js';
+import { buildUnvettedDiscoverActionMenu } from './discover-feeds.js';
 import {
   hasSkillDoctorDiagnostic,
   getDiscoverWslInstallCmd,
@@ -985,46 +988,27 @@ export function createActionMenuController({ state, services, core, actions }) {
         });
       }
     } else if (tabId === 'discover') {
+      if (isUnvettedDiscoverItem(item)) {
+        const unvettedMenu = buildUnvettedDiscoverActionMenu(item, {
+          openDetailPopup: () => {
+            state.detailPopup = { item };
+            render();
+          },
+          openExternalTarget,
+          copyTextToClipboard,
+          setNotice,
+          render,
+          env: core.env || process.env,
+        });
+        showItemActionMenu(tabId, item, unvettedMenu);
+        return;
+      }
       title = item.name;
       subtitle = `${item.vendor} · ${item.category}`;
       if (item.defaultInstall?.cmd) {
-        actions.push({
-          label: 'Install harness',
-          hint: item.defaultInstall.label,
-          run: () => {
-            if (typeof confirmInstallDiscoverItem === 'function') {
-              confirmInstallDiscoverItem(item);
-              return;
-            }
-            state.confirm = {
-              title: `Install ${item.name}`,
-              lines: [
-                `Harness: ${c.bold(theme.text(item.name))} (${item.vendor})`,
-                `Command: ${theme.accent2(item.defaultInstall.label)}`,
-              ],
-              onConfirm: () => {
-                const discoverKind = item.discoverKind || item.itemKind || 'harness';
-                const versionTarget =
-                  discoverKind === 'utility'
-                    ? { kind: 'utility', id: item.id, name: item.name }
-                    : discoverKind === 'harness' || discoverKind === 'cli' || discoverKind === 'tui'
-                      ? { kind: 'harness', id: item.id, name: item.name }
-                      : null;
-                return runInModal(
-                  `Installing ${item.name}`,
-                  (onLine, signal) => installDiscoverHarness(item, onLine, { signal }),
-                  {
-                    actionLabel: `Installing ${item.name}`,
-                    commandLabel: item.defaultInstall?.label || null,
-                    beforeVersion: versionTarget ? item.installedVersion || item.version || null : null,
-                    versionTarget,
-                  }
-                );
-              },
-            };
-            render();
-          },
-        });
+        actions.push(buildDiscoverInstallAction(item, {
+          state, confirmInstallDiscoverItem, render, runInModal, installDiscoverHarness,
+        }));
       }
       const wslCmd = IS_WIN && state.wslInfo?.distros?.length > 0 ? getDiscoverWslInstallCmd(item) : null;
       if (wslCmd) {

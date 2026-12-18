@@ -1033,7 +1033,7 @@ function parseHmInvocationTokens(tokens, { sourceFile, line, raw }) {
 
   // Extract flags and first non-flag subcommand token (skipping values of known value flags)
   const VALUE_FLAGS = new Set([
-    '--theme', '--limit', '--timeout', '--diff', '--category', '--note', '--action', '--cwd', '--format', '--scope',
+    '--theme', '--limit', '--timeout', '--diff', '--category', '--feed', '--note', '--action', '--cwd', '--format', '--scope',
     '--title', '--description', '--save', '--output', '-o', '--url', '--token-file', '--ca', '--pid', '--session', '--session-file',
     '--cols', '--rows', '--out', '--actions', '--thresholds', '--scenario', '--remote-listen', '--remote-tls-cert', '--remote-tls-key', '--remote-ttl', '--tab', '--modal', '--text',
 '--source', '--targets', '--on-drift', '--strategy', '--days', '--repo', '--show', '--preset', '--segments', '--globs', '--paths',
@@ -2917,6 +2917,8 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'repair', option: '--all --json', args: ['repair', '--all', '--json'], expectExit: [0], mutatesHost: true },
     { command: 'discover', option: '--json', args: ['discover', '--json', '--no-desktop'], expectExit: [0] },
     { command: 'discover', option: 'skills --category workflow --limit 3 --json', args: ['discover', 'skills', '--category', 'workflow', '--limit', '3', '--json', '--no-desktop'], expectExit: [0] },
+    { command: 'discover', option: '--feed essential --limit 3 --json', args: ['discover', '--feed', 'essential', '--limit', '3', '--json', '--no-desktop'], expectExit: [0] },
+    { command: 'discover', option: 'feeds list --json', args: ['discover', 'feeds', 'list', '--json'], expectExit: [0] },
     { command: 'discover', option: '--new --trending --json', args: ['discover', '--new', '--trending', '--json', '--no-desktop'], expectExit: [0] },
     { command: 'discover', option: '--update --json', args: ['discover', '--update', '--json', '--no-desktop'], expectExit: [0] },
     { command: 'desktop', option: '--json', args: ['desktop', '--json'], expectExit: [0] },
@@ -3387,6 +3389,7 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'doctor', option: '--format xml (invalid)', args: ['doctor', '--format', 'xml'] },
     { command: 'discover', option: '--limit nope (invalid)', args: ['discover', '--limit', 'nope'] },
     { command: 'discover', option: '--category nope (invalid)', args: ['discover', 'skills', '--category', 'nonexistent-cat'] },
+    { command: 'discover', option: '--feed nope (invalid)', args: ['discover', '--feed', 'nonexistent-feed'] },
     { command: 'root', option: '--timeout bogus (invalid)', args: ['status', '--timeout', 'bogus'] },
     { command: 'root', option: '--timeout -5s (invalid)', args: ['status', '--timeout', '-5s'] },
     { command: 'root', option: '--theme nonexistent (invalid)', args: ['status', '--theme', 'nonexistent-theme-xyz'] },

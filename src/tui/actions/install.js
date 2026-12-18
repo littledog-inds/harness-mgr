@@ -4,6 +4,7 @@ import { c, theme, sanitizeText, icons } from '../../ansi.js';
 import { isOfflineMode } from '../../net.js';
 import { enforceBashPipefail } from '../../updater.js';
 import { detectMissingInstallPrerequisite } from '../../discover.js';
+import { isUnvettedDiscoverItem } from '../../discover-subscriptions.js';
 import {
   buildInstallPlan,
   formatInstallPlan,
@@ -23,6 +24,13 @@ import { getDiscoverWslInstallCmd, getSelectedBatchItems } from '../lists.js';
 import { runBatchHarnessUpdates } from '../batch-update.js';
 import { detectMcpInstallHarnesses, runMcpConfigure } from '../../mcp-install.js';
 import { detectSkillInstallHarnesses, runSkillHarnessLink } from '../../skill-install.js';
+
+function blockUnvettedInstall(item, { setNotice, render }) {
+  if (!isUnvettedDiscoverItem(item)) return false;
+  setNotice('warn', `${sanitizeText(item?.name || item?.id || 'Item')} is an unvetted feed item — use [Space] to inspect or [o] to open repo.`);
+  render();
+  return true;
+}
 
 /**
  * Discover installs, batch selection, and batch update/install confirms.
@@ -53,13 +61,11 @@ export function createInstallActions(ctx) {
 
   function confirmInstallDiscoverItem(item) {
     if (!item) return;
+    if (blockUnvettedInstall(item, core)) return;
     if (!item.defaultInstall?.cmd) {
       if (item.homepage) {
         if (isOfflineMode({ env })) {
-          setNotice(
-            'warn',
-            `Offline mode is active — download ${item.name} manually at ${item.homepage}`
-          );
+          setNotice('warn', `Offline mode is active — download ${item.name} manually at ${item.homepage}`);
         } else {
           openExternalTarget(item.homepage);
           setNotice('info', `Opened download page for ${item.name} (${item.homepage})`);
@@ -95,26 +101,17 @@ export function createInstallActions(ctx) {
               : theme.warn('No MCP-capable harness detected: installs the package only.'),
         ]
       : [];
-    const confirmExtras = harnessToggles?.length
-      ? { toggles: harnessToggles, togglesTitle: 'Harnesses (1-9 toggle, a = all):' }
-      : {};
+    const confirmExtras = harnessToggles?.length ? { toggles: harnessToggles, togglesTitle: 'Harnesses (1-9 toggle, a = all):' } : {};
     /** Run `install`, then register the MCP server (or link the skills) in the checked harnesses when it succeeded. */
     const withHarnessSetup = (install, toggles) => async (onLine, signal) => {
       const res = await install(onLine, signal);
       const ids = (toggles || []).filter((t) => t.checked).map((t) => t.id);
       if (!res?.ok || res?.cancelled || signal?.aborted || ids.length === 0) return res;
       if (isSkillItem) {
-        const linked = await (services.runSkillHarnessLink || runSkillHarnessLink)(item, ids, {
-          onLine,
-          ...(services.homeDir ? { homeDir: services.homeDir } : {}),
-        });
+        const linked = await (services.runSkillHarnessLink || runSkillHarnessLink)(item, ids, { onLine, ...(services.homeDir ? { homeDir: services.homeDir } : {}) });
         return linked.ok ? res : { ...res, ok: false, code: res.code || 1, error: 'Skills installed, but a harness skill link was not created' };
       }
-      const cfg = await (services.runMcpConfigure || runMcpConfigure)(item, ids, {
-        onLine,
-        signal,
-        ...(services.homeDir ? { homeDir: services.homeDir } : {}),
-      });
+      const cfg = await (services.runMcpConfigure || runMcpConfigure)(item, ids, { onLine, signal, ...(services.homeDir ? { homeDir: services.homeDir } : {}) });
       return cfg.ok ? res : { ...res, ok: false, code: res.code || 1, error: 'Package installed, but a harness MCP config was not updated' };
     };
 
@@ -122,9 +119,7 @@ export function createInstallActions(ctx) {
     const plan = buildInstallPlan(item, {
       registry: state.registry || undefined,
       env,
-      ...(typeof services.isCommandAvailable === 'function'
-        ? { isCommandAvailable: services.isCommandAvailable }
-        : {}),
+      ...(typeof services.isCommandAvailable === 'function' ? { isCommandAvailable: services.isCommandAvailable } : {}),
       ...(typeof services.platform === 'string' ? { platform: services.platform } : {}),
       ...(services.hasBrew !== undefined ? { hasBrew: services.hasBrew } : {}),
       ...(typeof services.isWin === 'boolean' ? { isWin: services.isWin } : {}),
@@ -256,6 +251,7 @@ export function createInstallActions(ctx) {
   }
 
   function confirmInstallDiscoverInWsl(item, distroName) {
+    if (blockUnvettedInstall(item, core)) return;
     if (isOfflineMode({ env })) {
       setNotice('warn', 'Offline mode is active (--offline / HM_OFFLINE=1 / offlineMode); WSL package installs are disabled.');
       render();
@@ -411,6 +407,11 @@ export function createInstallActions(ctx) {
   }
 
   function confirmBatchInstallDiscover(targets) {
+    if (targets.some(isUnvettedDiscoverItem)) {
+      setNotice('warn', 'Unvetted feed items cannot be batch-installed. Deselect unvetted items first.');
+      render();
+      return;
+    }
     const items = targets.slice();
     const hasMcp = items.some((it) => it.discoverKind === 'mcp' && it.mcpConfig);
     const hasSkill = items.some((it) => it.discoverKind === 'skill');
@@ -600,5 +601,45 @@ export function createInstallActions(ctx) {
     toggleBatchSelectCurrent,
     confirmBatchUpdateInstalled,
     confirmBatchInstallDiscover,
+  };
+}
+
+export function buildDiscoverInstallAction(item, { state, confirmInstallDiscoverItem, render, runInModal, installDiscoverHarness }) {
+  return {
+    label: 'Install harness',
+    hint: item.defaultInstall.label,
+    run: () => {
+      if (typeof confirmInstallDiscoverItem === 'function') {
+        confirmInstallDiscoverItem(item);
+        return;
+      }
+      state.confirm = {
+        title: `Install ${item.name}`,
+        lines: [
+          `Harness: ${c.bold(theme.text(item.name))} (${item.vendor})`,
+          `Command: ${theme.accent2(item.defaultInstall.label)}`,
+        ],
+        onConfirm: () => {
+          const discoverKind = item.discoverKind || item.itemKind || 'harness';
+          const versionTarget =
+            discoverKind === 'utility'
+              ? { kind: 'utility', id: item.id, name: item.name }
+              : discoverKind === 'harness' || discoverKind === 'cli' || discoverKind === 'tui'
+                ? { kind: 'harness', id: item.id, name: item.name }
+                : null;
+          return runInModal(
+            `Installing ${item.name}`,
+            (onLine, signal) => installDiscoverHarness(item, onLine, { signal }),
+            {
+              actionLabel: `Installing ${item.name}`,
+              commandLabel: item.defaultInstall?.label || null,
+              beforeVersion: versionTarget ? item.installedVersion || item.version || null : null,
+              versionTarget,
+            }
+          );
+        },
+      };
+      render();
+    },
   };
 }
