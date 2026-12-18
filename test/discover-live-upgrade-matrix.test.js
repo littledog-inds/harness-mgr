@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { resolveWindowsNpmNodeShim } from '../src/updater.js';
 import { scanLsps } from '../src/ecosystem/lsps.js';
 import { refreshUvLaunchers, sameLauncher } from '../scripts/lib/discover-upgrade-wiring.mjs';
 import { buildSingleUpdatePreview } from '../src/cli/update-plan.js';
@@ -12,6 +13,7 @@ import { exerciseUpgrade, main } from '../scripts/discover-live-upgrade-qa.mjs';
 import { buildSandboxLayout, loadDiscoverCatalogForPlatform } from '../scripts/lib/discover-live-core.mjs';
 import { fileDiscoverIssues, loadReportsFromDir } from '../scripts/lib/discover-live-issues.mjs';
 import { upgradeReport, upgradeFailures, upgradeMarkdown } from '../scripts/lib/discover-upgrade-report.mjs';
+import { formatWindowsNpmCmdShim } from '../scripts/lib/fuzz-monkey-shim-runtime.mjs';
 import { rmTemp } from './helpers/rm-temp.js';
 
 const win = process.platform === 'win32';
@@ -58,19 +60,21 @@ test('all shards partition the filtered catalog and write private JSON and Markd
   assert.deepEqual(seen.sort(), [...ids].sort());
 });
 
-function writePackage(item, layout, version, fault) {
+function writePackage(item, layout, version, fault, windows = win) {
   const command = item.checkCmd || item.mcpConfig.command;
   const pkg = path.join(layout.npmModules, item.npmPkg);
   const target = path.join(pkg, 'cli.js');
-  const file = path.join(layout.npmBin, command + (win ? '.cmd' : ''));
+  const file = path.join(layout.npmBin, command + (windows ? '.cmd' : ''));
   const bin = { [command]: 'cli.js' };
   if (fault === 'retired' && version === prior) bin.retired = 'cli.js';
   writeFileAtomic(path.join(pkg, 'package.json'), JSON.stringify({ name: item.npmPkg, version, bin }));
   writeFileAtomic(target, `#!/usr/bin/env node\nconsole.log('${version}');\n`, { mode: 0o700 });
   if (version === prior) {
     for (const name of Object.keys(bin)) {
-      if (win) writeFileAtomic(path.join(layout.npmBin, name + '.cmd'), `@set "dp0=%~dp0"\r\n@node "%dp0%\\${path.relative(layout.npmBin, target)}" %*\r\n`);
-      else fs.symlinkSync(target, path.join(layout.npmBin, name));
+      if (windows) {
+        const shim = formatWindowsNpmCmdShim(path.relative(layout.npmBin, target));
+        writeFileAtomic(path.join(layout.npmBin, name + '.cmd'), shim);
+      } else fs.symlinkSync(target, path.join(layout.npmBin, name));
     }
   } else if (fault === 'duplicate') {
     fs.copyFileSync(file, path.join(layout.localBin, path.basename(file)));
@@ -83,6 +87,21 @@ function writePackage(item, layout, version, fault) {
   }
   return file;
 }
+
+test('Windows utility fixture resolves the same launcher to the updated npm manifest', (t) => {
+  const npmBin = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-npm-'));
+  t.after(() => rmTemp(npmBin));
+  const layout = { npmBin, npmModules: path.join(npmBin, 'node_modules') };
+  const item = catalog.find((i) => i.id === 'util-ccusage');
+  const pkg = path.join(layout.npmModules, item.npmPkg);
+  for (const version of [prior, current]) {
+    const shim = writePackage(item, layout, version, '', true);
+    const target = resolveWindowsNpmNodeShim(shim, fs, { forOwnership: true });
+    assert.equal(target, path.join(pkg, 'cli.js'));
+    assert.equal(resolveWindowsNpmNodeShim(shim), target);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(path.dirname(target), 'package.json'), 'utf8')).version, version);
+  }
+});
 
 // Real private filesystem layout, simulated registries and installers. The offline
 // variant uses the CLI itself for status and Discover, including config scanning.
