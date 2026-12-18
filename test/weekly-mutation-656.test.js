@@ -41,7 +41,7 @@ test('#656: weekly mutation workflow is scheduled weekly with pinned SHAs and re
   assert.ok(workflow.includes('os: [ubuntu-latest, macos-latest, windows-latest]'));
 });
 
-test('#656: MUTATION_TARGETS covers fs-safe, file-lock, TOML/JSONC parsers, and backup.js restore with valid files and tests', () => {
+test('#656: MUTATION_TARGETS covers fs-safe, file-lock, TOML/JSONC parsers, and backup restore with valid files and tests', () => {
   const targetFiles = new Set(MUTATION_TARGETS.map((t) => t.file));
   for (const required of [
     'src/fs-safe.js',
@@ -51,7 +51,8 @@ test('#656: MUTATION_TARGETS covers fs-safe, file-lock, TOML/JSONC parsers, and 
     'src/doctor/toml.js',
     'src/backup-restore-path.js',
     'src/backup-restore-io.js',
-    'src/backup.js',
+    'src/backup/restore-plan.js',
+    'src/backup/restore.js',
   ]) {
     assert.ok(targetFiles.has(required), `MUTATION_TARGETS must cover ${required}`);
   }
@@ -195,12 +196,17 @@ test('#656: generateMutants skips comments, strings, templates, and regexes whil
   assert.ok(braceMutants.some((m) => m.line === 6 && m.original === '&&'), 'must reach code after literal `}` in strings/comments/regexes');
   assert.equal(braceMutants.some((m) => m.line === 8), false, 'must not spill into unrelatedFn after targetFn closes');
 
-  // Verify the live src/backup.js restore anchor includes the body of restoreBackupSnapshotAsync.
-  const backupSrc = read('src', 'backup.js');
-  const backupTarget = MUTATION_TARGETS.find((t) => t.id === 'backup-restore');
-  const backupBounds = resolveAnchorBounds(backupSrc, backupTarget);
-  const asyncFnIdx = backupSrc.indexOf(backupTarget.endAnchor);
-  assert.ok(backupBounds.maxOffset > asyncFnIdx + 100, 'backup-restore bounds must cover restoreBackupSnapshotAsync body');
+  // Keep both ends of the former restore region in scope after the module split.
+  for (const [id, signature] of [
+    ['backup-restore-plan', 'export function claimRestoreTarget('],
+    ['backup-restore', 'export async function restoreBackupSnapshotAsync('],
+  ]) {
+    const target = MUTATION_TARGETS.find((t) => t.id === id);
+    assert.ok(target, id);
+    const source = read(target.file);
+    const { minOffset, maxOffset } = resolveAnchorBounds(source, { startAnchor: signature, endAnchor: signature });
+    assert.ok(generateMutants(source, target).some((m) => m.start >= minOffset && m.end <= maxOffset), signature);
+  }
 
   // Missing configured anchors must throw instead of silently falling back to the whole file.
   assert.throws(() => resolveAnchorBounds(defaultParamSrc, { startAnchor: 'function missing(' }), /startAnchor not found/);

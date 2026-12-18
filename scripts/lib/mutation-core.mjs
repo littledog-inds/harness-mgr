@@ -1,6 +1,6 @@
 // Zero-dependency targeted mutation testing core (#656).
 // Generates token-aware mutations outside comments/strings/regexes for core safety modules
-// (fs-safe.js, file-lock.js, TOML/JSONC parsers, and backup.js restore) and scores assertion strength.
+// (fs-safe.js, file-lock.js, TOML/JSONC parsers, and backup restore) and scores assertion strength.
 
 /**
  * @typedef {{
@@ -22,6 +22,9 @@
  *   replacement: string,
  * }} Mutant
  */
+
+const RESTORE_TESTS = Object.freeze(['test/backup-restore-undo.test.js']);
+const RESTORE_SUITES = Object.freeze(['backup-199', 'backup-failures-558', 'backup-restore-symlink-708']);
 
 /** @type {readonly MutationTarget[]} */
 export const MUTATION_TARGETS = Object.freeze([
@@ -85,12 +88,16 @@ export const MUTATION_TARGETS = Object.freeze([
     suites: Object.freeze(['backup-restore-symlink-708', 'adversarial-security-656']),
   }),
   Object.freeze({
+    id: 'backup-restore-plan',
+    file: 'src/backup/restore-plan.js',
+    tests: RESTORE_TESTS,
+    suites: RESTORE_SUITES,
+  }),
+  Object.freeze({
     id: 'backup-restore',
-    file: 'src/backup.js',
-    startAnchor: 'function claimRestoreTarget(',
-    endAnchor: 'export async function restoreBackupSnapshotAsync(',
-    tests: Object.freeze(['test/backup-restore-undo.test.js']),
-    suites: Object.freeze(['backup-199', 'backup-failures-558', 'backup-restore-symlink-708']),
+    file: 'src/backup/restore.js',
+    tests: RESTORE_TESTS,
+    suites: RESTORE_SUITES,
   }),
 ]);
 
