@@ -23,9 +23,10 @@ import { FORBIDDEN_ENV_KEYS, MAX_CONFIG_READ_BYTES } from './constants.js';
  *
  * @param {string} filePath
  * @param {number} maxBytes
+ * @param {string | null} [database] Exclude aliases of this credential store.
  * @returns {{ ok: boolean, reason: string | null, text: string | null, resolvedPath: string | null }}
  */
-export function readTextBoundedSafe(filePath, maxBytes) {
+export function readTextBoundedSafe(filePath, maxBytes, database = null) {
   if (typeof filePath !== 'string' || !filePath.trim()) {
     return { ok: false, reason: 'invalid-path', text: null, resolvedPath: null };
   }
@@ -45,6 +46,13 @@ export function readTextBoundedSafe(filePath, maxBytes) {
   if (!localRes.isFile || !localRes.path) {
     return { ok: false, reason: 'not-file', text: null, resolvedPath: localRes.path || null };
   }
+  // Compare the identity bound to the read, so even hard links and short names cannot alias the store.
+  const db = database ? resolveLocalPathSafe(database, { rejectProtectedAuth: false }).identity : null;
+  // Some filesystems have no usable inode. Zero alone does not establish a match.
+  const sameFile = db && db.ino !== 0n && localRes.identity && db.dev === localRes.identity.dev && db.ino === localRes.identity.ino;
+  if (sameFile || path.basename(localRes.path).toLowerCase() === 'opencode.db') {
+    return { ok: false, reason: 'protected-database', text: null, resolvedPath: null };
+  }
   const readRes = readFileBoundedSingleFd(localRes.path, maxBytes, {
     expectedIdentity: localRes.identity || null,
   });
@@ -63,10 +71,11 @@ export function readTextBoundedSafe(filePath, maxBytes) {
  * @param {string} filePath
  * @param {boolean} [isJsonc]
  * @param {number} [maxBytes]
+ * @param {string | null} [database]
  * @returns {{ ok: boolean, reason: string | null, value: any, resolvedPath: string | null }}
  */
-export function readJsonObjectBoundedSafe(filePath, isJsonc = true, maxBytes = MAX_CONFIG_READ_BYTES) {
-  const res = readTextBoundedSafe(filePath, maxBytes);
+export function readJsonObjectBoundedSafe(filePath, isJsonc = true, maxBytes = MAX_CONFIG_READ_BYTES, database = null) {
+  const res = readTextBoundedSafe(filePath, maxBytes, database);
   if (!res.ok || res.text === null) {
     return { ok: false, reason: res.reason, value: null, resolvedPath: res.resolvedPath };
   }

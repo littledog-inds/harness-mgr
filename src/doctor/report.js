@@ -226,7 +226,7 @@ export function buildDoctorReport({
     const statusText = ah.present
       ? `present${escapeMdCell(srcNote)}`
       : ah.status === 'n/a' || ah.status === 'unknown'
-        ? ah.status
+        ? ah.status + (ah.statusDetail ? ' (' + escapeMdCell(r(ah.statusDetail)) + ')' : '')
         : 'missing';
     lines.push(
       `| ${escapeMdCell(ah.name)} | harness | ${statusText} |`

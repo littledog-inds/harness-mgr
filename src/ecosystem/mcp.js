@@ -6,6 +6,7 @@ import { IS_WIN } from '../platform.js';
 import { inferMcpPackageSpec } from '../repro/cyclonedx.js';
 import { antigravityMcpPaths, readLocalMcpConfig, resolveHarnessMcpPaths } from './mcp-paths.js';
 import { resolveHermesHome } from './hooks-hermes.js';
+import { getOpenCodeAuthPaths } from './opencode-auth.js';
 import { getCursorAuthEntries } from './cursor-auth.js';
 import {
   APPDATA,
@@ -31,7 +32,6 @@ import {
   statSafe,
   stripYamlScalar,
 } from './shared.js';
-
 export const MCP_CAPABLE_HARNESS_IDS = [
   'claude',
   'codex',
@@ -732,7 +732,7 @@ export function groupMcpServers(mcps = [], installedHarnesses = []) {
 }
 
 /**
- * @param {{ home?: string, homeDir?: string, codexHome?: string, appData?: string, appDataDir?: string, localAppData?: string, localAppDataDir?: string, xdgConfigHome?: string, hermesHome?: string, env?: Record<string, string | undefined>, platform?: string, isDefaultHomeDir?: boolean, opts?: Record<string, any> }} [params]
+ * @param {{ home?: string, homeDir?: string, codexHome?: string, appData?: string, appDataDir?: string, localAppData?: string, localAppDataDir?: string, xdgConfigHome?: string, xdgDataHome?: string, hermesHome?: string, env?: Record<string, string | undefined>, platform?: string, isDefaultHomeDir?: boolean, opts?: Record<string, any> }} [params]
  * @returns {{ configs: import('../types.js').HarnessConfigSummary[], mcpServers: import('../types.js').McpServerRecord[], mcpGroups: import('../types.js').McpGroup[], opencodeWarning: string | null }}
  */
 export function scanHarnessConfigsAndMcps(params = {}) {
@@ -773,7 +773,7 @@ export function scanHarnessConfigsAndMcps(params = {}) {
       name: 'OpenCode',
       entries: [
         ...opencodeFiles.map((file) => ({ path: file, label: `Config (${path.basename(file)})`, isAuth: false })),
-        { path: path.join(home, '.local', 'share', 'opencode', 'auth.json'), label: 'Auth (auth.json)', isAuth: true },
+        ...getOpenCodeAuthPaths(home, { ...opts, ...params, env: callerEnv, isDefaultHomeDir }).authFiles.map(path => ({ path, label: 'Auth (auth.json)', isAuth: true })),
       ],
     },
     {

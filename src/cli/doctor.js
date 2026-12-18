@@ -1596,7 +1596,7 @@ export function printDoctorText({ diagnostics, harnesses, artifacts, formatBytes
     const harnessAuthPills = auth.harnesses.map((ah) => {
       const safeH = cleanSingleLine(ah.id || ah.name);
       if (ah.status === 'present' || ah.present) return c.green(`${safeH}:present`);
-      if (ah.status === 'n/a' || ah.status === 'unknown') return c.gray(`${safeH}:${ah.status}`);
+      if (ah.status === 'n/a' || ah.status === 'unknown') return c.gray(`${safeH}:${ah.status}${ah.statusDetail ? ' (' + cleanSingleLine(ah.statusDetail) + ')' : ''}`);
       return c.yellow(`${safeH}:missing`);
     });
     logEnvRow('Harness auth:', harnessAuthPills, '  ');
