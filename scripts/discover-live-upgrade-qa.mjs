@@ -86,10 +86,16 @@ export function checkUpgradeObservation({ id, expected, current, entry, discover
   if (preview?.scope !== 'target' || preview.ok !== true || preview.checkOnly !== true || preview.dryRun !== true ||
       preview.id !== id || preview.kind !== 'harness' || !matchesVersion(preview, expected, current) ||
       Boolean(preview.alreadyUpToDate) !== (expected === current)) return 'check-version';
-  if (expected !== current && (!entry.updateAction?.cmd || entry.pinnedVersion || entry.ignored ||
-      preview.cmd !== entry.updateAction.cmd || !Array.isArray(preview.planned) || preview.planned.length !== 1 ||
-      preview.planned[0]?.id !== id || preview.planned[0].cmd !== preview.cmd ||
-      !matchesVersion(preview.planned[0], expected, current))) return 'no-update-action';
+  const action = entry.updateAction;
+  if (!action?.cmd || entry.pinnedVersion || entry.ignored || !Array.isArray(action.args) ||
+      !Array.isArray(preview.planned) || preview.planned.length !== 1) return 'no-update-action';
+  for (const target of [preview, preview.planned[0]]) {
+    if (target?.id !== id || target.kind !== 'harness' || target.cmd !== action.cmd ||
+        !Array.isArray(target.args) || target.args.length !== action.args.length ||
+        target.args.some((arg, i) => typeof arg !== 'string' || arg !== action.args[i]) ||
+        !matchesVersion(target, expected, current) ||
+        (target.alreadyUpToDate ?? false) !== (expected === current)) return 'no-update-action';
+  }
   return null;
 }
 

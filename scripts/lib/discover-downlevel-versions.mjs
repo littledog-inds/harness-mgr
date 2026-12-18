@@ -86,8 +86,10 @@ function published(source, data) {
     }
   } else if (source === 'pypi' && record(data?.releases)) {
     current = data.info?.version;
+    if (typeof current !== 'string' || !Object.hasOwn(data.releases, current)) return null;
     for (const [v, files] of Object.entries(data.releases)) {
-      if (Array.isArray(files) && files.some((file) => record(file) && !file.yanked)) add(v);
+      if (!Array.isArray(files) || !files.every(record)) return null;
+      if (files.some((file) => !file.yanked)) add(v);
     }
   } else if (source === 'crates' && Array.isArray(data?.versions)) {
     for (const row of data.versions) if (!row?.yanked) add(row?.num);

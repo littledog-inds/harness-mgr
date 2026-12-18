@@ -182,6 +182,7 @@ function fixture(fault = '') {
   const roots = new Set();
   const environments = [];
   let upgraded = false;
+  let scannedAction;
   let activePath;
   const runCmd = async (file, args, opts) => {
     const { env, cwd } = opts;
@@ -213,7 +214,10 @@ function fixture(fault = '') {
         const res = await runSubprocess(file, [...args, '--offline'], opts);
         const scanned = res.json?.harnesses?.find((h) => h.id === 'codex');
         // Supply only the network fields that offline status lacks.
-        if (scanned) Object.assign(scanned, { latestVersion: current, updateStatus: entry.updateStatus });
+        if (scanned) {
+          scannedAction = scanned.updateAction;
+          Object.assign(scanned, { latestVersion: current, updateStatus: entry.updateStatus });
+        }
         return res;
       }
       return success({ harnesses: [entry] });
@@ -223,6 +227,7 @@ function fixture(fault = '') {
       return success(fault === 'visible' ? [{ id: 'codex', alreadyInstalled: false }] : []);
     }
     if (args.includes('--check')) {
+      if (scannedAction) entry.updateAction = scannedAction;
       const check = buildSingleUpdatePreview(entry, { checkOnly: true });
       if (fault === 'false-current') check.updateStatus = 'up-to-date';
       return success(check);
@@ -314,4 +319,30 @@ test('CLI exits nonzero on upstream failure and emits no raw diagnostics', async
   const report = JSON.parse(reports[0]);
   assert.equal(report.ok, false);
   assert.deepEqual(report.results.map((i) => i.status).sort(), ['failed', 'unpinnable']);
+});
+
+test('missing or malformed current PyPI files fail instead of skipping a pinned upgrade', async () => {
+  for (const releases of [{ [prior]: [{}] }, { [current]: null }, { [current]: [null] }]) {
+    const result = await resolve(aider, { ...project, releases });
+    assert.equal(result.status, 'failed');
+    assert.equal(result.reason, 'invalid-metadata');
+  }
+  for (const files of [[], [{ yanked: true }]]) {
+    assert.equal((await resolve(aider, { ...project, releases: { [current]: files } })).status, 'unpinnable');
+  }
+});
+
+test('both phases need one planned target with matching arguments, version and currency flag', () => {
+  for (const expected of [prior, current]) {
+    const o = observation(expected);
+    const planned = o.preview.planned[0];
+    const wrong = ['install', '-g', 'other@latest'];
+    for (const patch of [
+      { args: wrong }, { args: [] }, { planned: [] }, { planned: [planned, planned] },
+      ...[{ args: wrong }, { args: null }, { cmd: 'other' }, { installedVersion: '1.0.0' },
+        { alreadyUpToDate: expected !== current }].map((change) => ({ planned: [{ ...planned, ...change }] })),
+    ]) {
+      assert.equal(checkUpgradeObservation({ ...o, preview: { ...o.preview, ...patch } }), 'no-update-action');
+    }
+  }
 });
