@@ -189,6 +189,7 @@ test('#297: scanHostHarnesses and hm status --json surface tier on every harness
       XDG_CONFIG_HOME: isoLocalAppData,
       XDG_CACHE_HOME: isoLocalAppData,
       HM_CONFIG_DIR: isoCfgDir,
+      HM_NO_AUTO_BACKUP: '1',
       PATH: minimalPath,
       ...(process.platform === 'win32' ? { Path: minimalPath } : {}),
       NO_COLOR: '1',

@@ -1060,6 +1060,7 @@ test('smoke runner safety guards: global prefix opt-in, empty live target reject
   // buildSmokeEnv sets GOBIN and prepends ~/go/bin ahead of system PATH so Go utilities shadow preinstalled binaries
   const linuxSmokeEnv = buildSmokeEnv('/tmp/hm-cfg', { PATH: '/usr/bin:/bin' }, 'linux', { homeDir: '/tmp/hm-home' });
   assert.equal(linuxSmokeEnv.GOBIN, '/tmp/hm-home/go/bin');
+  assert.equal(linuxSmokeEnv.HM_NO_AUTO_BACKUP, '1');
   assert.equal(linuxSmokeEnv.PATH.split(':')[0], '/tmp/hm-home/go/bin');
 
   // Partial streaming line replacement preserves final completed semver instead of truncated prefix

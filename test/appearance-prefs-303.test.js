@@ -148,6 +148,7 @@ function createCliSandbox(prefix = 'hm-303-') {
     XDG_CONFIG_HOME: tmp,
     XDG_CACHE_HOME: cacheDir,
     HM_CONFIG_DIR: configDir,
+    HM_NO_AUTO_BACKUP: '1',
     HM_CACHE_DIR: cacheDir,
     HM_NO_WELCOME: '1',
     TERM: 'xterm-256color',

@@ -150,6 +150,7 @@ function createSandbox({ registryUrl }) {
     TEMP: dirs.tmp,
     TMP: dirs.tmp,
     HM_CONFIG_DIR: dirs.hmConfig,
+    HM_NO_AUTO_BACKUP: '1',
     HM_BACKUP_DIR: dirs.hmBackups,
     HM_SANDBOX_ROOT: root,
     HM_SANDBOX_PROBES: '1',

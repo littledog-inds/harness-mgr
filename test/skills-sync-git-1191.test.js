@@ -115,6 +115,7 @@ function runHm(sb, args, cwd = sb.home) {
   const env = { ...process.env, ...sb.envPatch };
   delete env.HM_BACKUP_DIR;
   delete env.CI;
+  env.HM_NO_AUTO_BACKUP = '1';
   const res = spawnSync(process.execPath, [HM_BIN, ...args], {
     cwd,
     env,

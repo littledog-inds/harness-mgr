@@ -1061,6 +1061,7 @@ function buildSandboxFixture(customDir, fixtureOpts, created) {
     XDG_CONFIG_HOME: xdgConfig,
     XDG_CACHE_HOME: xdgCache,
     HM_CONFIG_DIR: hmConfigDir,
+    HM_NO_AUTO_BACKUP: '1',
     HM_BACKUP_DIR: hmBackupDir,
     // `npm install -g` from the sandbox can only write under the fixture
     npm_config_prefix: npmPrefixDir,

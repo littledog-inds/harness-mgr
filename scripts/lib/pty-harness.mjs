@@ -658,6 +658,7 @@ export function createPtySandbox(options = {}) {
   env.APPDATA = appdata;
   env.LOCALAPPDATA = localappdata;
   env.HM_CONFIG_DIR = configDir;
+  env.HM_NO_AUTO_BACKUP = '1';
   env.HM_NO_WELCOME = '1';
   env.HM_NO_PATH_CHECK = '1';
   env.HM_OFFLINE = '1';

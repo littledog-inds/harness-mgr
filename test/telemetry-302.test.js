@@ -94,6 +94,7 @@ function createSandbox(prefix = 'hm-302-', { telemetry = undefined } = {}) {
     XDG_CONFIG_HOME: cfgBase,
     XDG_CACHE_HOME: cacheBase,
     HM_CONFIG_DIR: configDir,
+    HM_NO_AUTO_BACKUP: '1',
     HM_CACHE_DIR: cacheDir,
     HM_BACKUP_DIR: backupDir,
     HM_OFFLINE: '1',
