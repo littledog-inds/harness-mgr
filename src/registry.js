@@ -807,6 +807,16 @@ function captureStartRegistryMarkerState(cacheDir) {
   return readCacheWipeMarkerState(resolveCacheBaseDir(cacheDir));
 }
 
+/**
+ * @param {{ url: string, fetchedAt: number } | null} cached
+ * @param {string} targetUrl
+ */
+function isRegistryCacheFresh(cached, targetUrl) {
+  if (!cached || cached.url !== targetUrl || !Number.isFinite(cached.fetchedAt)) return false;
+  const ageMs = Date.now() - cached.fetchedAt;
+  return ageMs >= 0 && ageMs < CACHE_TTL_MS;
+}
+
 async function warmAndRecheckWindowsRegistryRefresh({ targetUrl, cacheDir, dirKey, startGlobalWipeGen, startDirWipeGen, beforeRegistry, force, signal }) {
   if (!IS_WIN || !isWindowsCoordParentSyncBlocked() || hasFreshCoordParentCache(false)) return null;
   await prepareCoordParentAsync(false, { signal: signal ?? null }).catch(() => null);
@@ -817,7 +827,7 @@ async function warmAndRecheckWindowsRegistryRefresh({ targetUrl, cacheDir, dirKe
   }
   if (!force) {
     const warmedCache = getScopedRemoteCache(targetUrl, cacheDir);
-    if (warmedCache && warmedCache.url === targetUrl && Date.now() - warmedCache.fetchedAt < CACHE_TTL_MS) {
+    if (isRegistryCacheFresh(warmedCache, targetUrl)) {
       const activeReg = getActiveRegistry({ registryUrl: targetUrl, cacheDir });
       return { ok: true, cached: true, registry: activeReg, diff: diffRegistries(beforeRegistry, activeReg), status: getRegistryStatus({ registryUrl: targetUrl, cacheDir }) };
     }
@@ -1236,10 +1246,10 @@ function persistCachedRemoteRegistry(data, url, fetchedAtOrOpts, cacheDirArg, re
 
   let fetchedAt = Date.now();
   let cacheDir = extractCacheDir(cacheDirArg);
-  if (typeof fetchedAtOrOpts === 'number' && Number.isFinite(fetchedAtOrOpts)) {
+  if (typeof fetchedAtOrOpts === 'number') {
     fetchedAt = fetchedAtOrOpts;
   } else if (isPlainObject(fetchedAtOrOpts)) {
-    if (typeof fetchedAtOrOpts.fetchedAt === 'number' && Number.isFinite(fetchedAtOrOpts.fetchedAt)) {
+    if (typeof fetchedAtOrOpts.fetchedAt === 'number') {
       fetchedAt = fetchedAtOrOpts.fetchedAt;
     }
     const optDir = extractCacheDir(fetchedAtOrOpts);
@@ -1247,6 +1257,8 @@ function persistCachedRemoteRegistry(data, url, fetchedAtOrOpts, cacheDirArg, re
   } else if (typeof fetchedAtOrOpts === 'string' && !cacheDir) {
     cacheDir = extractCacheDir(fetchedAtOrOpts);
   }
+  // Never replace a non-finite legacy timestamp with the current time during migration.
+  if (!Number.isFinite(fetchedAt)) return false;
   fetchedAt = Math.max(0, Math.trunc(fetchedAt));
 
   const dir = getRegistryCacheDir(cacheDir);
@@ -1533,8 +1545,7 @@ export async function refreshRemoteRegistry({
 
   if (!force) {
     const cached = getScopedRemoteCache(targetUrl, cacheDir);
-    const cacheAgeMs = cached ? Date.now() - cached.fetchedAt : -1;
-    if (cached && cached.url === targetUrl && cacheAgeMs >= 0 && cacheAgeMs < CACHE_TTL_MS) {
+    if (isRegistryCacheFresh(cached, targetUrl)) {
       return { ok: true, cached: true, registry: beforeRegistry, diff: diffRegistries(beforeRegistry, beforeRegistry), status: getRegistryStatus({ registryUrl: targetUrl, cacheDir }) };
     }
   }
