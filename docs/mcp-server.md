@@ -258,7 +258,7 @@ printf '%s\n' \
 
 ## Tool reference
 
-Check `isError` first. A successful result is JSON, in both `content[0].text` and `structuredContent`; a failed one is plain text in `content[0].text` only. String length limits count UTF-16 code units, so one emoji can count as 2. The samples below are trimmed: real results carry more fields.
+For v2, handle [confirmation requests](#tier-2-config-edits) before you read a completed result. Check `isError` on completed calls. A successful result is JSON, in both `content[0].text` and `structuredContent`; a failed one is plain text in `content[0].text` only. String length limits count UTF-16 code units, so one emoji can count as 2. The samples below are trimmed: real results carry more fields.
 
 The `limit`-based list tools (`hm_skills`, `hm_mcp_list`, `hm_lsp_list`, `hm_hooks`) return `totalCount`, `returnedCount`, and `truncated`.
 
@@ -623,7 +623,7 @@ Applies Tier 1 `safe-auto` Doctor fixes. Each fix that changes a file backs up e
 | Parameter | Type | Default | Allowed values and notes |
 | --- | --- | --- | --- |
 | `dryRun` | boolean | `false` | Return the plan; change nothing and take no backup |
-| `kind` | string | all eligible Tier 1 kinds | `auth-perms`, `hook-crlf`, `path-hygiene`, `stale-lock`, `artifact`, `path`, `not-in-path`, `lsp-off-path`, `cache-bloat`, `skill-override` (runs only when named) |
+| `kind` | string | all eligible Tier 1 kinds | `auth-perms`, `hook-crlf`, `path-hygiene`, `stale-lock`, `artifact`, `path`, `not-in-path`, `lsp-off-path`, `cache-bloat`, `skill-override`, `mcp-windows`, `lsp-unwired`, `project-mcp-missing` (name each Tier 2 kind explicitly) |
 | `cwd` | string (1-1024 chars) | server's workspace | Existing local directory |
 
 Prompt: *"Show me which Doctor issues you can fix safely, then wait for my OK."*
@@ -639,11 +639,50 @@ Result of `{ "dryRun": true }`:
 }
 ```
 
-Without `dryRun`, the result has `"mode": "apply"` and the fixes in `applied`. Each applied record carries the `backupId` of its own snapshot. The top-level `backupId` repeats the first of these; it is `null` when no applied fix took a backup (for example `auth-perms`, which changes only file modes).
+Completed writes return `"mode": "apply"` and the fixes in `applied`. Each applied record carries the `backupId` of its own snapshot. The top-level `backupId` repeats the first of these; it is `null` when no applied fix took a backup (for example `auth-perms`, which changes only file modes).
+
+#### Tier 2 config edits
+
+Start the server with `--allow-write`. Name one of these kinds in `hm_doctor_fix`.
+
+- `mcp-windows` fixes a Windows runner or a TOML path in one MCP config.
+- `lsp-unwired` adds a catalog language server to one existing harness config.
+- `project-mcp-missing` copies one required MCP entry from the canonical project config.
+
+Diff previews show only the relevant settings. Windows runner previews mask existing arguments.
+Project sync previews show the executable and a simple leading script name when available.
+They hide other arguments and show at most the origin of a remote endpoint. Check the canonical config before you approve.
+Each call covers the first eligible edit. Run the tool again for another edit.
+Manual fixes, package installs and multi-file edits stay outside this flow.
+
+1. Preview with `{"kind":"mcp-windows","dryRun":true}`. Check `targetPath` and the redacted unified diff in `diffText`.
+2. For approval, call again without `dryRun`. Declare `{"elicitation":{"form":{}}}` in the v2 client capabilities.
+3. For `resultType: "input_required"`, show the user the form in `inputRequests.confirm`. Its message includes the diff and `planId`.
+4. Retry with the same tool arguments and a fresh request ID. Echo `params.requestState` and put the user's answer in `params.inputResponses`.
+
+For example, send this `inputResponses` value **only if the user accepts the change**.
+
+```json
+{"confirm":{"action":"accept","content":{"confirm":true}}}
+```
+
+The client must ask the user. The server trusts the client to report the answer.
+An `approved` argument cannot authorize a change. A decline or cancellation consumes the request without an edit.
+
+The SHA-256 `planId` covers the edit, source and target identities, and content hashes.
+The server signs `requestState` with HMAC-SHA-256 and binds it to the plan and arguments.
+The request expires after two minutes. Use it once on the same server.
+The server checks the target again before it takes the writer lock and after the mandatory backup.
+If the file changes or the backup fails, start with a new preview.
+After an edit, check `verified` for the file hash and Doctor result. Use `backupId` to restore the file if needed.
+
+Legacy clients and v2 clients without form support receive the preview and a CLI `command` only.
+Run that command in the same workspace, for example `hm doctor --fix mcp-windows`.
+The same limit applies to incomplete diffs. Previews show up to 80 diff lines and 8,192 UTF-16 code units.
 
 #### Doctor fix order
 
-`hm_doctor_fix` works in this order:
+For Tier 1 and skill drift, `hm_doctor_fix` works in this order.
 
 1. It runs the same diagnostics as `hm_doctor` and plans fixes with the Tier 1 filter (`hm doctor --fix --safe-only`).
 2. It keeps only these kinds: `auth-perms`, `hook-crlf`, `path-hygiene`, `stale-lock`, `artifact`, `path`, `not-in-path`, `lsp-off-path`, `cache-bloat`. It reports everything else as skipped, including every Tier 2 and Tier 3 finding. `kind: "skill-override"` replaces this step with the skill drift plan.
@@ -655,7 +694,7 @@ With `dryRun: true` the tool stops after step 2: it returns the plan, changes no
 `repair` is Tier 1 in the CLI but reinstalls a harness through a package manager, so the MCP server skips it. Run `hm doctor --fix` in a terminal for that.
 
 #### Skill drift over MCP
-`{ "kind": "skill-override" }` is the one Tier 2 fix the server runs, and only when the call names it. It plans the same resolution as `hm skills sync <skill>` with the `link` strategy:
+The separate skill drift fix runs only with `{ "kind": "skill-override" }`. It plans the same resolution as `hm skills sync <skill>` with the `link` strategy:
 
 - It relinks a stale copy only when every copy it would replace is identical to, or a strictly older semver than, the canonical copy.
 - It reports a copy with an equal, unknown, or newer version as `skipped`, because that copy may hold local edits. Review it with `hm skills sync <skill> --dry-run` in a terminal.
@@ -741,10 +780,14 @@ For example, send this line to list supported versions and capabilities.
 {"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}
 ```
 
-V2 results include `resultType: "complete"` and server identity in `_meta["io.modelcontextprotocol/serverInfo"]`.
+Completed v2 results include `resultType: "complete"` and server identity in `_meta["io.modelcontextprotocol/serverInfo"]`.
 Discovery and tool lists use `cacheScope: "private"` and `ttlMs: 60000`. Active troubleshooting sessions set `ttlMs: 0`.
 Use a unique string or number for each outstanding request. Send `notifications/cancelled` with `params.requestId` to cancel it.
 The server sends no response for a cancelled v2 tool call.
+
+For both protocol eras, set `params._meta.progressToken` to a string or number for `hm_wsl_status` or a full-host `hm_doctor` call.
+The server sends `notifications/progress` with that token, increasing `progress`, a `total` of 2 and a stage `message`.
+Project audits and calls without a token skip these notifications. A full output queue can also drop progress updates.
 
 Where the matrix shows schema support, `tools/list` describes the redacted `structuredContent` for five tools.
 These are `hm_status`, `hm_doctor`, `hm_mcp_list`, `hm_skills` and `hm_backups_list`.
@@ -788,7 +831,7 @@ A tool that starts and then fails (for example, a `cwd` that does not exist) ret
 - **Bounded.** Incoming frame size, concurrency, batch size, and some results (records or diff lines) are [capped](#protocol-errors-and-limits).
 - **Strict input.** Each tool validates its arguments against a closed JSON Schema; the protocol matrix shows how each version reports invalid arguments.
 
-A client that can call a write tool can change files in your home directory. Leave `--allow-write` off unless you want an agent to create backups, apply Tier 1 fixes, and relink drifted skill copies.
+A client that can call a write tool can change files in your home directory. Leave `--allow-write` off unless you want an agent to create backups, apply Tier 1 fixes, relink drifted skill copies or request approval for config edits.
 
 ## Troubleshooting
 
