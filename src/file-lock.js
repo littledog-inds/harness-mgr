@@ -97,7 +97,9 @@ export function ownFd(fd, fsOps = fs) {
 // where O_NOFOLLOW is unavailable, or block on a FIFO during release.
 function readLockRecord(lockPath) {
   const C = fs.constants;
-  using handle = ownFd(fs.openSync(lockPath, C.O_RDONLY | (C.O_NOFOLLOW ?? 0) | (C.O_NONBLOCK ?? 0)));
+  const flags = C.O_RDONLY | (C.O_NOFOLLOW ?? 0) | (C.O_NONBLOCK ?? 0);
+  // Match fs-safe for locks under os.tmpdir(). Without O_CREAT the mode is unused.
+  using handle = ownFd(fs.openSync(lockPath, flags, 0o600));
   const { fd } = handle;
   const st = fs.fstatSync(fd, { bigint: true });
   if (!st.isFile() || st.size > 256n) return null;

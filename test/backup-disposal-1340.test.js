@@ -135,6 +135,18 @@ test('#1340 failed stage removal preserves the export error and releases remaini
   assert.deepEqual(events, ['inner', 'sibling', 'coord']);
 });
 
+test('#1340 release reads the lock without creating or writing a file', t => {
+  const lock = path.join(fixture(t), 'writer.lock');
+  using release = acquireWriterLock(lock);
+  assert.ok(release);
+  const open = t.mock.method(fs, 'openSync');
+  release();
+  const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
+  assert.deepEqual(open.mock.calls.filter(call => call.arguments[0] === lock).map(call => call.arguments),
+    [[lock, O_RDONLY | (O_NOFOLLOW ?? 0) | (O_NONBLOCK ?? 0), 0o600]]);
+  assert.equal(fs.existsSync(lock), false);
+});
+
 test('#1340 a callable lock and its disposer share a single release', t => {
   const lock = path.join(fixture(t), 'writer.lock');
   for (const isWin of [true, false]) {
