@@ -13,6 +13,7 @@ import {
   isExecutableFile as isStandardExecutableFile,
   isPathInsideDir,
   readCacheWipeMarker,
+  realpathSafe,
   withCacheWipeLock,
 } from './fs-safe.js';
 import { captureSubprocess, captureSubprocessSync } from './subprocess.js';
@@ -249,11 +250,7 @@ function buildWellKnownUserBinDirs(homeDir, appDataDir) {
 function isWindowsAppsExePath(candidate, isWin = IS_WIN) {
   if (!isWin || typeof candidate !== 'string') return false;
   const norm = normalizeCrossPlatformPath(candidate, true);
-  if (!norm || !norm.endsWith('.exe')) return false;
-  const lastSlash = norm.lastIndexOf('/');
-  if (lastSlash <= 0) return false;
-  const dirPart = norm.slice(0, lastSlash);
-  return dirPart.endsWith('/microsoft/windowsapps');
+  return norm.endsWith('.exe') && path.posix.dirname(norm).endsWith('/microsoft/windowsapps');
 }
 
 function isWindowsAppExecutionAlias(candidate, fsOps = fs, isWin = IS_WIN) {
@@ -308,7 +305,9 @@ function isExecutableFile(candidate, fsOps = fs, isWin = IS_WIN) {
   }
 }
 
-function findCommandInDirs(cmdNames, dirs, winExts, { fsOps = fs, isWin = IS_WIN, sandboxGuard = null, blockedCmds = null } = {}) {
+const WINDOWS_TERMINAL_DIR = /[\\/](?:(?:Microsoft|Program Files(?: \(x86\))?)[\\/]WindowsApps|Microsoft\.WindowsTerminal(?:Preview|Canary)?(?:_[^\\/]+)?)[\\/]/i;
+
+function findCommandInDirs(cmdNames, dirs, winExts, { fsOps = fs, isWin = IS_WIN, sandboxGuard = null, blockedCmds = null, utilityScan = false } = {}) {
   const blocked = blockedCmds || (sandboxGuard ? new Set() : null);
   for (const dir of dirs) {
     if (!dir || isUncPath(dir)) continue;
@@ -322,6 +321,12 @@ function findCommandInDirs(cmdNames, dirs, winExts, { fsOps = fs, isWin = IS_WIN
         const cand = path.join(dir, cmdName + ext);
         if (isExecutableFile(cand, fsOps, isWin)) {
           if (sandboxGuard && !sandboxGuard.contains(cand)) continue;
+          // Windows Terminal owns the wt.exe alias. Skip it and junctions to it before probing Worktrunk.
+          if (utilityScan && isWin && (cmdName + ext).toLowerCase() === 'wt.exe') {
+            if (WINDOWS_TERMINAL_DIR.test(cand)) continue;
+            const real = realpathSafe(cand, fsOps);
+            if (!real || WINDOWS_TERMINAL_DIR.test(real)) continue;
+          }
           if (sandboxGuard && isSandboxBlockedStub(cand, fsOps)) {
             blocked.add(cmdKey);
             break;
@@ -2461,7 +2466,7 @@ function scanInstalledUtilitiesWithContext(opts, scanCtx) {
   const wingetOwnerResolver = resolveScanWingetOwnerResolver(opts, scanCtx, resolveStandaloneInstallerCommand);
   const sandboxGuard = getSandboxProbeGuard(scanCtx.envObj);
   const blockedCmds = sandboxGuard ? new Set() : null;
-  const findCmd = (cmds, dirs, exts) => findCommandInDirs(cmds, dirs, exts, { sandboxGuard, blockedCmds });
+  const findCmd = (cmds, dirs, exts) => findCommandInDirs(cmds, dirs, exts, { sandboxGuard, blockedCmds, utilityScan: true });
   const osPkgResolver =
     opts.osPkgResolver && typeof opts.osPkgResolver.resolve === 'function'
       ? opts.osPkgResolver

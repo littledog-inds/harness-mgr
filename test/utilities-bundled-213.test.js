@@ -1649,6 +1649,20 @@ test('#213 round-2 fixes 2, 3, 5 & 8: shared public launcher dir rejected for pa
   }
 });
 
+test('#1328 macOS, Linux and WSL still probe native wt in a directory named WindowsApps', { skip: IS_WIN }, (t) => {
+  const homeDir = makeTempDir('hm-wt-native-');
+  t.after(() => cleanupDir(homeDir));
+  const dir = path.join(homeDir, 'Microsoft', 'WindowsApps');
+  const native = createFakeExecutable(dir, 'wt', 'worktrunk 0.99.1');
+  createFakeExecutable(dir, 'wt.exe', '0.85.1');
+  const [row] = scanInstalledUtilities({
+    homeDir, pathEnv: dir, env: {}, onlyIds: ['util-worktrunk'], useVersionCache: false,
+    offline: false, configOffline: false, osPkgProbes: false,
+  });
+  assert.equal(row.activePath, native);
+  assert.equal(row.version, '0.99.1');
+});
+
 test('#213 round-3 fix 1: resolveStandaloneInstallerCommand recognizes WindowsApps winget.exe App Execution Aliases on EACCES while preserving checkout exclusions', () => {
   const root = makeTempDir('hm-213-r3-winapps-');
   try {
