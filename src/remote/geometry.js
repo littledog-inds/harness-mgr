@@ -92,13 +92,17 @@ function isAsciiDialog(grid, x, y, x2) {
       let col = (step < 0 ? x : x2) + step;
       if (row[col] !== '-') continue;
       while (row[col] === '-' || (row[col] === '+' && row[col + step] === '-')) col += step;
-      // A rule that runs through the candidate corner belongs to the
-      // background. Its labels (e.g. #42, #43) can line up like a side.
-      if (row[col] !== '+' || (grid[y][col] === '-' && grid[y][col + step] === '-')) continue;
+      if (row[col] !== '+') continue;
+      // A continuous top rule makes a single pipe touching text ambiguous.
+      // Two aligned sides are stronger evidence, except for numeric labels.
+      const through = grid[y][col] === '-' && grid[y][col + step] === '-';
+      let markers = 0;
       for (let above = y + 1; above < i; above++) {
         const line = grid[above];
         if (!ASCII_SIDES.has(line[col])) continue;
-        if (line[col] === '|' || !line[col + step]?.trim()) return false;
+        if (line[col] === '#' && /[0-9]/.test(line[col + 1])) continue;
+        markers++;
+        if (markers >= 2 || !line[col + step]?.trim() || (!through && line[col] === '|')) return false;
       }
     }
     return true;
