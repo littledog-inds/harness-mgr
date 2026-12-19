@@ -76,6 +76,9 @@ test('#1337: empty directive strings count and long names retain distinct, stabl
   const { failures } = await collectFailures(Readable.from(lines));
   assert.equal(failures.length, 2);
   assert.ok(failures.every((name) => name.length < prefix.length));
+  const huge = ['a', 'b'].map((suffix) => event('fail', { name: 'x'.repeat(65536) + suffix }));
+  const distinct = await collectFailures(Readable.from(flakeReporter(huge)));
+  assert.equal(distinct.failures.length, 2, 'hash differences beyond the redaction input limit');
   const repeated = ['one', 'two'].map((dir) => event('fail', { name: `${prefix} /tmp/${dir}` }));
   const normalized = await collectFailures(Readable.from(flakeReporter(repeated)));
   assert.equal(normalized.failures.length, 1, 'redacted temporary paths must not change the suffix');

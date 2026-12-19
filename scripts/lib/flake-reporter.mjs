@@ -4,6 +4,7 @@ import path from 'node:path';
 import { redactForIssue } from './bug-filer.mjs';
 
 const MAX_LABEL = 512;
+const REDACTION_CHUNK = 64 * 1024; // Input limit of redactForIssue.
 
 function summary(value, max = MAX_LABEL) {
   return redactForIssue(value, { max }).replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, ' ').trim();
@@ -12,9 +13,16 @@ function summary(value, max = MAX_LABEL) {
 // Keep the label bounded without merging tests whose names share a long prefix.
 function identity(value) {
   // Hash only redacted text. Temporary paths and credentials can change between runs.
-  const label = summary(value, Infinity);
-  if (label.length <= MAX_LABEL) return label;
-  const suffix = createHash('sha256').update(label).digest('hex').slice(0, 16);
+  const text = String(value ?? '');
+  const label = summary(text, Infinity);
+  if (label.length <= MAX_LABEL && text.length <= REDACTION_CHUNK) return label;
+  const hash = createHash('sha256').update(label, 'utf16le');
+  // Only the digest sees later chunks. Never print fragments from a split secret.
+  for (let i = REDACTION_CHUNK; i < text.length; i += REDACTION_CHUNK) {
+    const chunk = text.slice(i, i + REDACTION_CHUNK);
+    hash.update(redactForIssue(chunk, { max: Infinity }), 'utf16le');
+  }
+  const suffix = hash.digest('hex').slice(0, 16);
   return `${label.slice(0, MAX_LABEL)}… [${suffix}]`;
 }
 
