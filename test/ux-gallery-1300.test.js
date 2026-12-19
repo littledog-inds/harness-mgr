@@ -80,11 +80,13 @@ test('#1300: a panel divider must not replace the exposed right edge', () => {
   assert.deepEqual(report.boxes[0].tornEdges, ['right']);
 });
 
-test('#1300: a divider cannot close a panel with a missing top-right corner', () => {
-  const rows = ['+- Panel -+---', '|         |   |', '|         |   |', '+---------+---+'];
-  const report = analyzeScreenGeometry(rows.join('\n'));
-  assert.equal(report.ok, false);
-  assert.deepEqual(report.boxes[0].tornEdges, ['top']);
+test('#1300: a divider cannot hide a missing top-right corner even with a torn outer side', () => {
+  for (const lastSide of ['|         |   |', '|         |']) {
+    const rows = ['+- Panel -+---', '|         |   |', lastSide, '+---------+---+'];
+    const report = analyzeScreenGeometry(rows.join('\n'));
+    assert.equal(report.ok, false);
+    assert.deepEqual(report.boxes[0].tornEdges, ['top']);
+  }
 });
 
 test('#1300: a labelled junction without its own bottom corners is not a dialog', () => {
