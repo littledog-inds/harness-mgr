@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { rmTemp } from './helpers/rm-temp.js';
 import { buildReleaseNotes, selectPublishedPredecessor } from '../scripts/extract-release-notes.mjs';
 import {
@@ -104,6 +105,9 @@ test('#1327: paginated releases intersect real Git history on a rerun, excluding
   assert.throws(() => resolve(link('v2.17.0')), /Compare v2\.16\.2\.\.\.v2\.17\.1/);
   assert.throws(() => resolve(link('v2.18.0')), /not an ancestor/);
   assert.throws(() => resolve(link('v2.17.2')), /not an ancestor/);
+  for (const suffix of ['', '\r\n' + compare + 'v2.17.0...v2.17.1', ' ' + compare + 'v2.17.0...v2.17.1 bad title']) {
+    assert.throws(() => resolve(header + '  [2.17.1]:' + suffix), /invalid.*compare link/);
+  }
   assert.throws(() => resolve(link('invalid')), /invalid.*compare link/);
   assert.throws(() => resolve(link('v2.16.2') + link('v2.17.0')), /duplicate.*compare link/);
   assert.equal(checkChangelogCompareLinks(header, version, repoSlug).ok, false);
@@ -111,8 +115,18 @@ test('#1327: paginated releases intersect real Git history on a rerun, excluding
   assert.equal(checkChangelogCompareLinks(link('invalid'), version, repoSlug, true).ok, false);
 });
 
-test('#1327: either online flag rejects an absent predecessor, even with security acknowledgements', () => {
+test('#1327: either online flag rejects an absent predecessor, even with security acknowledgements', t => {
   const targetVersion = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
+  const changelog = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'CHANGELOG.md');
+  const read = fs.readFileSync;
+  const fixture = `## [${targetVersion}] - 2026-12-19
+
+Release notes.
+
+[Unreleased]: https://github.com/littledog-inds/harness-mgr/compare/v${targetVersion}...HEAD
+[${targetVersion}]: https://github.com/littledog-inds/harness-mgr/compare/v1.0.0...v${targetVersion}
+`;
+  t.mock.method(fs, 'readFileSync', (file, ...args) => file === changelog ? fixture : read(file, ...args));
   const packFiles = [...REQUIRED_PACK_FILES, ...collectRuntimeModulePaths()];
   for (const flags of [{}, { checkAlerts: true }, { checkAdvisories: true }, { checkAlerts: true, checkAdvisories: true }]) {
     let calls = 0;

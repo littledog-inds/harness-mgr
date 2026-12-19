@@ -1119,23 +1119,30 @@ test('#250: runReleaseChecks and check-release CLI pass on the live repository w
     const res = runReleaseChecks({
       repoRoot: REPO_ROOT,
       env: isolatedEnv,
-      checkAlerts: true,
+      checkAlerts: Boolean(tag),
       runGh: (args) => args.at(-1).includes('/releases?')
         ? { status: 0, stdout: JSON.stringify([{ tag_name: tag, draft: false, prerelease: false, published_at: '2026-01-01T00:00:00Z' }]) }
         : { status: 0, stdout: 'HTTP/2.0 200 OK\r\n\r\n[]', stderr: '' },
     });
-    assert.equal(res.ok, true, res.errors.join('\n'));
+    // Offline checks require an explicit link. The online fallback uses a
+    // fixture with real Git history in release-predecessor-1327.test.js.
+    const missing = `CHANGELOG.md: missing bottom [${version}] compare link definition`;
+    assert.deepEqual(res.errors, tag ? [] : [missing]);
+    assert.equal(res.ok, Boolean(tag));
     assert.equal(res.version, version);
-    assert.ok(res.summary.includes(`published-predecessor: OK (${tag})`));
-    assert.ok(res.summary.some((s) => s.includes('security-alerts: OK')));
+    if (tag) {
+      assert.ok(res.summary.includes(`published-predecessor: OK (${tag})`));
+      assert.ok(res.summary.some((s) => s.includes('security-alerts: OK')));
+    }
 
     const cliRes = spawnSync(
       process.execPath,
       [path.join(REPO_ROOT, 'scripts', 'check-release.mjs')],
       { cwd: REPO_ROOT, env: isolatedEnv, encoding: 'utf8', shell: false, windowsHide: true }
     );
-    assert.equal(cliRes.status, 0, cliRes.stderr || cliRes.stdout);
-    assert.match(cliRes.stdout, /\[release:check\] PASS/);
+    assert.equal(cliRes.status, tag ? 0 : 1, cliRes.stderr || cliRes.stdout);
+    if (tag) assert.match(cliRes.stdout, /\[release:check\] PASS/);
+    else assert.ok(cliRes.stderr.includes(missing));
 
     assert.equal(parseCheckCliArgs(['--check-advisories']).checkAdvisories, true);
     assert.equal(

@@ -345,6 +345,7 @@ export function checkChangelogCompareLinks(changelogText, version, repoSlug, all
   const lines = stripUnfencedHtmlComments(rawLines);
   const fence = { inFence: false, char: '', len: 0 };
   const releaseHeadings = [];
+  const versionKey = String(version || '').toLowerCase();
 
   for (const rawLine of lines) {
     const wasInFence = fence.inFence;
@@ -358,6 +359,10 @@ export function checkChangelogCompareLinks(changelogText, version, repoSlug, all
     }
 
     const def = parseMarkdownLinkDefLine(rawLine);
+    const label = /^ {0,3}\[([^\]]+)\]:/.exec(rawLine)?.[1]?.trim().toLowerCase();
+    if (label === versionKey && def?.label.toLowerCase() !== versionKey) {
+      errors.push(`CHANGELOG.md: invalid [${version}] compare link definition. Put the URL on the same line.`);
+    }
     if (def) {
       const key = def.label.toLowerCase();
       counts.set(key, (counts.get(key) || 0) + 1);
@@ -372,7 +377,6 @@ export function checkChangelogCompareLinks(changelogText, version, repoSlug, all
   const expectedPrevVersion =
     targetIdx >= 0 && targetIdx + 1 < releaseHeadings.length ? releaseHeadings[targetIdx + 1] : null;
 
-  const versionKey = String(version || '').toLowerCase();
   if ((counts.get('unreleased') || 0) > 1) {
     errors.push('CHANGELOG.md: duplicate [Unreleased] compare link definition');
   }
@@ -1189,7 +1193,7 @@ export function resolveReleasePredecessor({
   repoSlug = assertValidRepoSlug(repoSlug);
   // The workflow calls this directly, outside runReleaseChecks. Only an
   // omitted version link may use the fallback, never a broken definition.
-  if (requireAncestor && !checkChangelogCompareLinks(changelogText, version, repoSlug, true).ok) {
+  if (!checkChangelogCompareLinks(changelogText, version, repoSlug, true).ok) {
     throw new Error('CHANGELOG.md: invalid or duplicate compare link. Run npm run release:check for details.');
   }
   const linkedTag = extractPrevTagFromChangelog(changelogText, version, repoSlug);
