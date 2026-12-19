@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import {
   VALID_DISCOVER_TIERS,
   VALID_PLATFORMS,
@@ -28,13 +28,17 @@ import {
   unwrapWindowsNpmCmdShim as unwrapWindowsNpmCmdShimWithRoot,
 } from './external-tool.mjs';
 import { checkTuiStyle } from './lib/tui-style.mjs';
-import { tokenizeJs } from './lib/js-tokenize.mjs';
+import {
+  extractModuleSpecifiers,
+  isRelativeSpecifier,
+  resolveRelativeSpecifier,
+} from './lib/esm-imports.mjs';
 import { CODEQL_PATTERN_RULES, checkCodeqlPatterns } from './lib/codeql-patterns.mjs';
 import { checkWorkflowLint, formatWorkflowToolStatus } from './lib/workflow-lint.mjs';
 import { checkEmptyCatches } from './lib/empty-catch.mjs';
 import { checkSizeRatchet } from './lib/size-ratchet.mjs';
 
-export { buildExternalEnv, extractWindowsNpmNodeShimScript, resolveExternalNodeTool };
+export { buildExternalEnv, extractModuleSpecifiers, extractWindowsNpmNodeShimScript, resolveExternalNodeTool };
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -132,114 +136,6 @@ function collectJsFiles(dirs) {
   return files;
 }
 
-export function extractModuleSpecifiers(src) {
-  const tokens = tokenizeJs(src);
-  const specifiers = [];
-
-  for (let i = 0; i < tokens.length; i++) {
-    const tok = tokens[i];
-    if (tok.type !== 'ident' || (tok.value !== 'import' && tok.value !== 'export')) {
-      continue;
-    }
-    const prev = tokens[i - 1];
-    const next = tokens[i + 1];
-    // Ignore property accesses (`obj.import`) and object keys (`{ import: 1 }`)
-    if (prev && prev.type === 'punct' && prev.value === '.') continue;
-    if (!next || (next.type === 'punct' && next.value === ':')) continue;
-
-    if (tok.value === 'import') {
-      // import.meta
-      if (next.type === 'punct' && next.value === '.') continue;
-
-      // Dynamic import('...')
-      if (next.type === 'punct' && next.value === '(') {
-        const arg = tokens[i + 2];
-        const afterArg = tokens[i + 3];
-        if (
-          arg &&
-          arg.type === 'string' &&
-          afterArg &&
-          afterArg.type === 'punct' &&
-          (afterArg.value === ')' || afterArg.value === ',')
-        ) {
-          specifiers.push({ specifier: arg.value, line: arg.line });
-        }
-        continue;
-      }
-
-      // Side-effect import '...'
-      if (next.type === 'string') {
-        specifiers.push({ specifier: next.value, line: next.line });
-        continue;
-      }
-
-      // Static import ... from '...'
-      let j = i + 1;
-      let braceDepth = 0;
-      while (j < tokens.length) {
-        const cur = tokens[j];
-        if (cur.type === 'punct' && cur.value === '{') {
-          braceDepth++;
-        } else if (cur.type === 'punct' && cur.value === '}') {
-          braceDepth--;
-          if (braceDepth < 0) break;
-        } else if (braceDepth === 0 && cur.type === 'ident' && cur.value === 'from') {
-          // In `import from from './file.js'`, the first "from" is a binding.
-          const specTok = tokens[j + 1];
-          if (specTok && specTok.type === 'string') {
-            specifiers.push({ specifier: specTok.value, line: specTok.line });
-            break;
-          }
-        } else if (braceDepth === 0 && cur.type === 'punct' && cur.value === ';') {
-          break;
-        } else if (
-          braceDepth === 0 &&
-          cur.type === 'punct' &&
-          cur.value !== '*' &&
-          cur.value !== ','
-        ) {
-          break;
-        }
-        j++;
-      }
-      continue;
-    }
-
-    // tok.value === 'export'
-    if (next.type === 'punct' && next.value === '*') {
-      // export * from '...' or export * as ns from '...'
-      let j = i + 2;
-      if (tokens[j]?.type === 'ident' && tokens[j].value === 'as') {
-        j += 2;
-      }
-      if (tokens[j]?.type === 'ident' && tokens[j].value === 'from' && tokens[j + 1]?.type === 'string') {
-        specifiers.push({ specifier: tokens[j + 1].value, line: tokens[j + 1].line });
-      }
-      continue;
-    }
-
-    if (next.type === 'punct' && next.value === '{') {
-      // export { ... } from '...'
-      let j = i + 2;
-      while (j < tokens.length && !(tokens[j].type === 'punct' && tokens[j].value === '}')) {
-        j++;
-      }
-      if (tokens[j]?.type === 'punct' && tokens[j].value === '}') {
-        j++;
-        if (tokens[j]?.type === 'ident' && tokens[j].value === 'from' && tokens[j + 1]?.type === 'string') {
-          specifiers.push({ specifier: tokens[j + 1].value, line: tokens[j + 1].line });
-        }
-      }
-    }
-  }
-
-  return specifiers;
-}
-
-function isRelativeSpecifier(spec) {
-  return spec === '.' || spec === '..' || spec.startsWith('./') || spec.startsWith('../');
-}
-
 function checkSyntax(files) {
   const errors = [];
   if (files.length === 0) {
@@ -259,36 +155,6 @@ function checkSyntax(files) {
     }
   }
   return { ok: errors.length === 0, count: files.length, errors };
-}
-
-function resolveRelativeSpecifier(file, specifier) {
-  let resolvedUrl;
-  try {
-    resolvedUrl = new URL(specifier, pathToFileURL(file));
-  } catch (err) {
-    return { ok: false, reason: `invalid module URL (${err.message})` };
-  }
-
-  if (resolvedUrl.protocol !== 'file:') {
-    return { ok: false, reason: `disallowed non-file URL protocol "${resolvedUrl.protocol}"` };
-  }
-
-  // Strip query and fragment components so specifiers like ./config.js?fresh=1 resolve cleanly.
-  resolvedUrl.search = '';
-  resolvedUrl.hash = '';
-
-  if (/%2f|%5c/i.test(resolvedUrl.pathname)) {
-    return { ok: false, reason: 'disallowed encoded path separator (%2F or %5C) in module URL' };
-  }
-
-  let resolvedPath;
-  try {
-    resolvedPath = fileURLToPath(resolvedUrl);
-  } catch (err) {
-    return { ok: false, reason: `invalid file URL path (${err.message})` };
-  }
-
-  return { ok: true, path: resolvedPath };
 }
 
 function checkRelativeImports(files) {

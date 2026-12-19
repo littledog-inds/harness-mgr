@@ -60,6 +60,7 @@
     "qa:history": "node ./scripts/qa-history.mjs",
     "release:check": "node ./scripts/check-release.mjs",
     "test": "node ./scripts/run-tests.mjs",
+    "test:affected": "node ./scripts/test-affected.mjs",
     "test:unit": "node ./scripts/run-test-tier.mjs unit",
     "test:integration": "node ./scripts/run-test-tier.mjs integration",
     "test:scripts": "node ./scripts/run-test-tier.mjs scripts",

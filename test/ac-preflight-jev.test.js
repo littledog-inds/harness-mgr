@@ -15,6 +15,7 @@ import {
   formatPrEvidence,
   preflight,
   rangeMatchesHead,
+  resolveAffectedTestArgs,
   resolveValidatedFallback,
   sameOutputTarget,
   uncheckedCriteria,
@@ -763,5 +764,174 @@ test('collectValidatedDiff automatically falls back to origin/main...HEAD or mai
   assert.deepEqual(
     collectValidatedDiff(undefined, { fallbackBase: 'nonexistent-ref', git, isWorktreeClean }),
     { ok: false, reason: 'git diff failed' },
+  );
+});
+
+test('--affected runs scripts/test-affected.mjs and never satisfies full-suite npm test check-only criteria', async () => {
+  const seenChecks = [];
+  let recordedTests = null;
+  const status = await preflight(
+    { issue: '1141', affected: true, base: 'origin/main' },
+    {
+      check(args) {
+        seenChecks.push(args);
+        return 0;
+      },
+      assessChange: async (_issue, _base, tests) => {
+        recordedTests = tests;
+        return { verdict: 'pass', criteria: [] };
+      },
+      log: () => {},
+      warn: () => {},
+    },
+  );
+  assert.equal(status, 0);
+  assert.ok(seenChecks.some((args) => args[0] === 'scripts/test-affected.mjs' && args[1] === '--base' && args[2] === 'origin/main'));
+  assert.ok(!seenChecks.some((args) => args.length === 1 && args[0] === '--test'));
+  assert.ok(recordedTests.includes('affected tests passed'));
+  assert.ok(!recordedTests.includes('tests (includes docs-sync) passed'));
+
+  const commitChecks = [];
+  const commitStatus = await preflight(
+    { issue: '1141', affected: true, commit: true },
+    {
+      check(args) {
+        commitChecks.push(args);
+        return 0;
+      },
+      assessChange: async () => ({ verdict: 'pass', criteria: [] }),
+      log: () => {},
+      warn: () => {},
+      commitStaged: () => 0,
+    },
+  );
+  assert.equal(commitStatus, 0);
+  assert.ok(commitChecks.some((args) => args[0] === 'scripts/test-affected.mjs' && args[1] === '--base' && args[2] === 'HEAD'));
+
+  let sentQuestions = null;
+  const evalRes = await evaluate({
+    ...sample,
+    tests: ['lint passed', 'typecheck passed', 'man:check passed', 'api:check (types) passed', 'api:check (docs) passed', 'trust:check passed', 'affected tests passed'],
+    body: '## Acceptance Criteria\n- [ ] Run `npm test`.',
+    fetchImpl: async (_url, init) => {
+      sentQuestions = Object.keys(JSON.parse(init.body).questions);
+      return Response.json({ answers: { ac1: { type: 'noul', noul: 0.9 } }, usage: { input_tokens: 10, output_tokens: 2 } });
+    },
+  });
+  assert.deepEqual(sentQuestions, ['ac1']);
+  assert.equal(evalRes.verdict, 'incomplete');
+  assert.ok(formatPrEvidence(evalRes).includes('- [ ] Run `npm test`. (unverified)'));
+  const mixed = await evaluate({
+    ...sample,
+    tests: recordedTests,
+    body: '## Acceptance Criteria\n- [ ] Add coverage and run npm run test.\n- [ ] Run npm run test:affected.',
+    fetchImpl: async () => Response.json(reply(0.99, 0.99)),
+  });
+  const evidence = formatPrEvidence(mixed);
+  assert.ok(evidence.includes('- [ ] Add coverage and run npm run test. (unverified)'));
+  assert.ok(evidence.includes('- [x] Run npm run test:affected.'));
+});
+
+test('--affected cannot certify equivalent full-suite commands or aliases', async () => {
+  for (const command of [
+    'node --test', 'npm t', 'npm --silent test', 'npm run --silent test', 'npm tst', 'node ./scripts/run-tests.mjs',
+    '**npm test**', 'npm --prefix . test', 'npm.cmd test', 'npm.exe --prefix ./repo run test', 'node.exe --test',
+    'npm run test:affected -- --all', 'node scripts/test-affected.mjs --all', '[npm test](docs/ci.md)',
+  ]) {
+    const result = await evaluate({
+      ...sample,
+      tests: ['affected tests passed'],
+      body: `## Acceptance Criteria\n- [ ] Run ${command}.\n- [ ] Run npm run test:unit.`,
+      fetchImpl: async () => Response.json(reply(0.99, 0.99)),
+    });
+    assert.equal(result.verdict, 'incomplete', command);
+    const evidence = formatPrEvidence(result);
+    assert.ok(evidence.includes(`- [ ] Run ${command}. (unverified)`), command);
+    assert.ok(evidence.includes('- [x] Run npm run test:unit.'));
+  }
+});
+
+test('--affected distinguishes full-suite prose from a regression test after a lint command', async () => {
+  const result = await evaluate({
+    ...sample,
+    tests: ['lint passed', 'affected tests passed'],
+    body: '## Acceptance Criteria\n- [ ] All tests pass.\n- [ ] Run npm run lint and add a regression test.',
+    fetchImpl: async () => Response.json(reply(0.99, 0.99)),
+  });
+  assert.equal(result.verdict, 'incomplete');
+  const evidence = formatPrEvidence(result);
+  assert.ok(evidence.includes('- [ ] All tests pass. (unverified)'));
+  assert.ok(evidence.includes('- [x] Run npm run lint and add a regression test.'));
+});
+
+test('--affected keeps punctuation after npm test distinct from script names and preserves blocking scores', async () => {
+  const warnings = [];
+  let evidence;
+  const status = await preflight({ issue: '1141', commit: true, affected: true, formatPrEvidence: true }, {
+    check: () => 0,
+    assessChange: (_issue, _base, tests) => evaluate({
+      ...sample, tests,
+      body: '## Acceptance Criteria\n- [ ] Run npm test: all tests must pass.\n- [ ] Add coverage and run npm test.',
+      fetchImpl: async () => Response.json(reply(0.99, 0.01)),
+    }),
+    log: (text) => { evidence = text; },
+    warn: (text) => warnings.push(text),
+    commitStaged: () => assert.fail('missing work must block commit'),
+  });
+  assert.equal(status, 1);
+  assert.ok(evidence.includes('- [ ] Run npm test: all tests must pass. (unverified)'));
+  assert.ok(evidence.includes('- [ ] Add coverage and run npm test. (jev: 0.01)'));
+  assert.deepEqual(warnings, ['Check issue #1141: ac2', 'Run full preflight for issue #1141: ac1']);
+});
+
+test('resolveAffectedTestArgs pins --fallback-base range even with unrelated untracked files and respects staged/mismatch cases', (t) => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-ac-affected-scope-'));
+  t.after(() => rmTemp(cwd));
+  const env = isolatedGitEnv();
+  const git = (...args) => execFileSync('git', args, { cwd, env, encoding: 'utf8', shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
+
+  git('init', '-q');
+  git('symbolic-ref', 'HEAD', 'refs/heads/main');
+  git('config', 'core.autocrlf', 'false');
+  const emptyHooks = path.join(cwd, 'empty-hooks');
+  fs.mkdirSync(emptyHooks);
+  const commitFile = (name, content, msg) => {
+    fs.writeFileSync(path.join(cwd, name), content + '\n');
+    git('add', name);
+    git('-c', 'core.hooksPath=' + emptyHooks, '-c', 'commit.gpgsign=false',
+      '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', msg);
+    return git('rev-parse', 'HEAD').trim();
+  };
+
+  const baseOid = commitFile('base.txt', 'base', 'base');
+  git('branch', 'release');
+  const headOid = commitFile('feat.txt', 'feat', 'feat');
+
+  // Unrelated untracked file must not suppress --fallback-base release resolution when staged index is empty.
+  fs.writeFileSync(path.join(cwd, 'notes.txt'), 'untracked\n');
+  assert.deepEqual(
+    resolveAffectedTestArgs({ base: undefined, commit: false, fallbackBase: 'release' }, git),
+    ['scripts/test-affected.mjs', '--base', `${baseOid}...${headOid}`],
+  );
+
+  // Staged diff takes precedence over fallbackBase.
+  fs.writeFileSync(path.join(cwd, 'staged.txt'), 'staged\n');
+  git('add', 'staged.txt');
+  assert.deepEqual(
+    resolveAffectedTestArgs({ base: undefined, commit: false, fallbackBase: 'release' }, git),
+    ['scripts/test-affected.mjs', '--base', 'HEAD'],
+  );
+
+  // Mismatched fallback range fails safe to --all.
+  git('reset', '-q', '--', 'staged.txt');
+  assert.deepEqual(
+    resolveAffectedTestArgs({ base: undefined, commit: false, fallbackBase: `${baseOid}...${baseOid}` }, git),
+    ['scripts/test-affected.mjs', '--all'],
+  );
+
+  // Missing fallback branch (status === 'none') with empty staged index fails safe to --all.
+  assert.deepEqual(
+    resolveAffectedTestArgs({ base: undefined, commit: false, fallbackBase: ['missing-a', 'missing-b'] }, git),
+    ['scripts/test-affected.mjs', '--all'],
   );
 });
