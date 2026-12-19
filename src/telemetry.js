@@ -8,7 +8,7 @@ import { Worker, isMainThread, parentPort, workerData } from 'node:worker_thread
 import { isCiEnv } from './ansi.js';
 import { getAppVersion } from './app-version.js';
 import { loadConfigStrict } from './config.js';
-import { readRegularFileNoFollowSafe, withCacheWipeLock, writeFileAtomic } from './fs-safe.js';
+import { readRegularFileNoFollowSafe, withCacheWipeLock, withCacheWipeLockAsync, writeFileAtomic } from './fs-safe.js';
 import { getCacheDir } from './platform.js';
 import {
   ALLOWED_PAYLOAD_KEYS,
@@ -284,6 +284,15 @@ function mergeCounterDeltas(baseMap, deltaMap, allowlist) {
  * @returns {{ recorded: boolean, reason: string | null, path: string | null }}
  */
 export function recordTelemetryDeltas(deltas, opts = {}) {
+  return recordBatch(deltas, opts, false);
+}
+
+/**
+ * @param {Parameters<typeof recordTelemetryDeltas>[0]} deltas
+ * @param {Parameters<typeof recordTelemetryDeltas>[1]} opts
+ * @param {boolean} windowsWorker
+ */
+function recordBatch(deltas, opts, windowsWorker) {
   const policy = resolveTelemetryPolicy(opts);
   if (!policy.enabled) {
     return { recorded: false, reason: policy.reason, path: null };
@@ -295,77 +304,67 @@ export function recordTelemetryDeltas(deltas, opts = {}) {
 
   const filePath = getUsageStatsPath(opts);
   const cacheDir = path.dirname(filePath);
-  let outcome = { recorded: false, reason: 'write-failed', path: filePath };
-
-  try {
-    withCacheWipeLock(
-      cacheDir,
-      () => {
-        // Re-verify opt-in consent inside the lock in case `hm config purge` or `hm telemetry off` completed meanwhile.
-        const lockPolicy = resolveTelemetryPolicy(opts);
-        if (!lockPolicy.enabled) {
-          outcome = { recorded: false, reason: lockPolicy.reason, path: filePath };
-          return;
-        }
-        try {
-          const st = fs.lstatSync(filePath);
-          if (st.isSymbolicLink() || !st.isFile()) {
-            outcome = { recorded: false, reason: 'unsafe-target', path: filePath };
-            return;
-          }
-        } catch (err) {
-          if (err?.code !== 'ENOENT') {
-            outcome = { recorded: false, reason: 'stat-failed', path: filePath };
-            return;
-          }
-        }
-
-        const readRes = readUsageStats({ ...opts, cacheDir });
-        if (!readRes.valid) {
-          outcome = {
-            recorded: false,
-            reason: readRes.status === 'unreadable' ? 'unreadable-stats' : 'corrupt-stats',
-            path: filePath,
-          };
-          return;
-        }
-        const current = readRes.stats;
-        const nextPayload = {
-          ...current,
-          command: mergeCounterDeltas(current.command, clean.command, ALLOWED_TELEMETRY_COMMANDS),
-          tuiTab: mergeCounterDeltas(current.tuiTab, clean.tuiTab, ALLOWED_TUI_TABS),
-        };
-        const checked = validateTelemetryPayload(nextPayload);
-        if (!checked.ok || !checked.payload) {
-          outcome = { recorded: false, reason: 'invalid-payload', path: filePath };
-          return;
-        }
-        writeFileAtomic(filePath, `${JSON.stringify(checked.payload, null, 2)}\n`, {
-          mode: 0o600,
-          tmpPrefix: '.hm-usage-stats',
-        });
-        outcome = { recorded: true, reason: null, path: filePath };
-      },
-      {
-        waitMs: 0,
-        onBusy: () => {
-          outcome = { recorded: false, reason: 'lock-busy', path: filePath };
-        },
-        onError: () => {
-          outcome = { recorded: false, reason: 'lock-error', path: filePath };
-        },
+  const writeFailed = () => ({ recorded: false, reason: 'write-failed', path: filePath });
+  const lockOpts = {
+    onBusy: () => ({ recorded: false, reason: 'lock-busy', path: filePath }),
+    onError: () => ({ recorded: false, reason: 'lock-error', path: filePath }),
+  };
+  const writeBatch = () => {
+    // Re-verify opt-in consent inside the lock in case `hm config purge` or `hm telemetry off` completed meanwhile.
+    const lockPolicy = resolveTelemetryPolicy(opts);
+    if (!lockPolicy.enabled) {
+      return { recorded: false, reason: lockPolicy.reason, path: filePath };
+    }
+    try {
+      const st = fs.lstatSync(filePath);
+      if (st.isSymbolicLink() || !st.isFile()) {
+        return { recorded: false, reason: 'unsafe-target', path: filePath };
       }
-    );
-  } catch {
-    // Telemetry is best-effort and must never fail or interrupt a CLI/TUI command.
-    return { recorded: false, reason: 'write-failed', path: filePath };
-  }
+    } catch (err) {
+      if (err?.code !== 'ENOENT') {
+        return { recorded: false, reason: 'stat-failed', path: filePath };
+      }
+    }
 
-  return outcome;
+    const readRes = readUsageStats({ ...opts, cacheDir });
+    if (!readRes.valid) {
+      return {
+        recorded: false,
+        reason: readRes.status === 'unreadable' ? 'unreadable-stats' : 'corrupt-stats',
+        path: filePath,
+      };
+    }
+    const current = readRes.stats;
+    const nextPayload = {
+      ...current,
+      command: mergeCounterDeltas(current.command, clean.command, ALLOWED_TELEMETRY_COMMANDS),
+      tuiTab: mergeCounterDeltas(current.tuiTab, clean.tuiTab, ALLOWED_TUI_TABS),
+    };
+    const checked = validateTelemetryPayload(nextPayload);
+    if (!checked.ok || !checked.payload) {
+      return { recorded: false, reason: 'invalid-payload', path: filePath };
+    }
+    writeFileAtomic(filePath, `${JSON.stringify(checked.payload, null, 2)}\n`, {
+      mode: 0o600,
+      tmpPrefix: '.hm-usage-stats',
+    });
+    return { recorded: true, reason: null, path: filePath };
+  };
+
+  // A zero wait disables Windows sharing-violation retries. Only the worker can wait
+  // for the async lock's bounded backoff and post-wait profile ACL verification.
+  if (windowsWorker) {
+    return withCacheWipeLockAsync(cacheDir, writeBatch, lockOpts).catch(writeFailed);
+  }
+  try {
+    return withCacheWipeLock(cacheDir, writeBatch, { ...lockOpts, waitMs: 0 });
+  } catch {
+    return writeFailed();
+  }
 }
 
 /**
- * Run `recordTelemetryDeltas` off the calling thread inside a short-lived worker thread so
+ * Record a batch off the calling thread inside a short-lived worker thread so
  * Windows `windowsCoordParent` ACL probes never block interactive TUI input or rendering.
  *
  * @param {{ command?: Record<string, number>, tuiTab?: Record<string, number> }} deltas
@@ -644,6 +643,6 @@ export function clearUsageStats(opts = {}) {
 }
 
 if (!isMainThread && workerData?.[TELEMETRY_WORKER_SENTINEL]) {
-  const outcome = recordTelemetryDeltas(workerData.deltas, workerData.opts);
-  parentPort?.postMessage(outcome);
+  const outcome = recordBatch(workerData.deltas, workerData.opts, process.platform === 'win32');
+  Promise.resolve(outcome).then(result => parentPort?.postMessage(result));
 }
