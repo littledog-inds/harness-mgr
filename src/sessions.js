@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { dataParents, openCodeDataDir, safeDataParents, safeDataParentsAsync, topDataSubdirs } from './disk-footprint.js';
 import { IS_WIN, IS_MAC } from './platform.js';
+import { classifyDirentAsync, classifyDirentSync } from './dirent-kind.js';
 import { pruneHarnessCacheSafe } from './cache-prune.js';
 import { getPosixCommandPathDirs } from './inventory-cache.js';
 import {
@@ -325,14 +326,16 @@ function walkFootprintRootSync(
       counters.harnessEntries += 1;
       counters.totalEntries += 1;
 
-      if (entry.isSymbolicLink() || !entry.isDirectory()) {
-        let sz = 0;
+      if (entry.isSymbolicLink()) return;
+      if (!entry.isDirectory()) {
+        let st;
         try {
-          const st = fsOps.lstatSync(full);
-          if (!st.isDirectory() && !st.isSymbolicLink()) {
-            sz = st.size || 0;
-          }
-        } catch {}
+          st = fsOps.lstatSync(full);
+        } catch {
+          return;
+        }
+        if (st.isDirectory() || st.isSymbolicLink()) return;
+        const sz = st.size || 0;
         if (canDescendData) {
           dataBytes += sz;
           if (frame.topDir && sz) counters.subdirs.set(frame.topDir, (counters.subdirs.get(frame.topDir) || 0) + sz);
@@ -347,22 +350,18 @@ function walkFootprintRootSync(
         return;
       }
 
+      // Node 20 can report Windows junctions as ordinary directories.
+      if (process.platform === 'win32' && !classifyDirentSync(entry, full, { lstatSync: fsOps.lstatSync }).isDirectory) return;
       const matchedCache = cacheMetaByNorm.get(normFull) || null;
       let nextCacheNorms = frame.activeCacheNorms;
       let nextCacheDepth = frame.cacheDepthLeft > 0 ? frame.cacheDepthLeft - 1 : 0;
       if (matchedCache) {
         matchedCache.visited = true;
-        if (!nextCacheNorms.includes(normFull)) {
-          nextCacheNorms = [...nextCacheNorms, normFull];
-        }
+        if (!nextCacheNorms.includes(normFull)) nextCacheNorms = [...nextCacheNorms, normFull];
         nextCacheDepth = Math.max(nextCacheDepth, maxDepth);
       }
       const isNestedDataRoot = isDataRoot && dataDirNormSet && dataDirNormSet.has(normFull);
-      const nextDataDepth = isNestedDataRoot
-        ? maxDepth
-        : frame.dataDepthLeft > 0
-          ? frame.dataDepthLeft - 1
-          : 0;
+      const nextDataDepth = isNestedDataRoot ? maxDepth : Math.max(0, frame.dataDepthLeft - 1);
 
       if ((isDataRoot && nextDataDepth > 0) || (nextCacheNorms.length > 0 && nextCacheDepth > 0)) {
         stack.push({
@@ -522,15 +521,17 @@ async function walkFootprintRootAsync(
         if (signal?.aborted) return true;
       }
 
-      if (entry.isSymbolicLink() || !entry.isDirectory()) {
-        let sz = 0;
+      if (entry.isSymbolicLink()) return false;
+      if (!entry.isDirectory()) {
+        let st;
         try {
-          const st = await fsp.lstat(full);
-          if (!st.isDirectory() && !st.isSymbolicLink()) {
-            sz = st.size || 0;
-          }
-        } catch {}
+          st = await fsp.lstat(full);
+        } catch {
+          return Boolean(signal?.aborted);
+        }
         if (signal?.aborted) return true;
+        if (st.isDirectory() || st.isSymbolicLink()) return false;
+        const sz = st.size || 0;
         if (canDescendData) {
           dataBytes += sz;
           if (frame.topDir && sz) counters.subdirs.set(frame.topDir, (counters.subdirs.get(frame.topDir) || 0) + sz);
@@ -545,22 +546,20 @@ async function walkFootprintRootAsync(
         return false;
       }
 
+      if (process.platform === 'win32') {
+        const kind = await classifyDirentAsync(entry, full, { lstat: fsp.lstat });
+        if (signal?.aborted || !kind.isDirectory) return Boolean(signal?.aborted);
+      }
       const matchedCache = cacheMetaByNorm.get(normFull) || null;
       let nextCacheNorms = frame.activeCacheNorms;
       let nextCacheDepth = frame.cacheDepthLeft > 0 ? frame.cacheDepthLeft - 1 : 0;
       if (matchedCache) {
         matchedCache.visited = true;
-        if (!nextCacheNorms.includes(normFull)) {
-          nextCacheNorms = [...nextCacheNorms, normFull];
-        }
+        if (!nextCacheNorms.includes(normFull)) nextCacheNorms = [...nextCacheNorms, normFull];
         nextCacheDepth = Math.max(nextCacheDepth, maxDepth);
       }
       const isNestedDataRoot = isDataRoot && dataDirNormSet && dataDirNormSet.has(normFull);
-      const nextDataDepth = isNestedDataRoot
-        ? maxDepth
-        : frame.dataDepthLeft > 0
-          ? frame.dataDepthLeft - 1
-          : 0;
+      const nextDataDepth = isNestedDataRoot ? maxDepth : Math.max(0, frame.dataDepthLeft - 1);
 
       if ((isDataRoot && nextDataDepth > 0) || (nextCacheNorms.length > 0 && nextCacheDepth > 0)) {
         stack.push({

@@ -1001,7 +1001,6 @@ function createRequestSignal(callerSignal, timeoutMs) {
     err.name = 'TimeoutError';
     controller.abort(err);
   }, timeoutMs);
-  timer.unref?.();
 
   const onCallerAbort = () => {
     controller.abort(callerSignal?.reason);

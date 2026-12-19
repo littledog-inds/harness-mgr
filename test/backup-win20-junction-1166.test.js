@@ -17,6 +17,7 @@ import {
 import { planExactRestoreRemovals, planExactRestoreRemovalsAsync } from '../src/backup-exact-restore.js';
 import { createDirRemoteAdapter } from '../src/backup-remote-dir.js';
 import { classifyDirentAsync, classifyDirentSync } from '../src/dirent-kind.js';
+import { attachDiskFootprints, attachDiskFootprintsAsync } from '../src/sessions.js';
 import { actOnLargeSkill } from '../src/skill-size-actions.js';
 import { rmTemp } from './helpers/rm-temp.js';
 
@@ -145,6 +146,23 @@ function installWin20JunctionSimulation(t) {
 
   return restorePlatform;
 }
+
+test('#1305 footprint walkers skip junctions reported as directories but count real siblings', async (t) => {
+  const { homeDir, outsideDir } = createSandbox(t);
+  writeFileEnsure(path.join(outsideDir, 'private'), 'outside');
+  writeFileEnsure(path.join(homeDir, 'local', 'data'), 'abc');
+  if (!tryCreateDirLink(outsideDir, path.join(homeDir, 'conversations'))) return t.skip('directory links unavailable');
+  installWin20JunctionSimulation(t);
+  const dataDirMap = { agy: { dataDirs: [homeDir], cacheDirs: [homeDir] } };
+  for (const scan of [attachDiskFootprints, attachDiskFootprintsAsync]) {
+    const row = { id: 'agy' };
+    await scan([row], { dataDirMap });
+    assert.equal(row.dataBytes, 3);
+    assert.equal(row.cacheBytes, 3);
+    assert.equal(row.diskFootprintEntries, 3);
+    assert.deepEqual(row.topDataSubdirs, [{ name: 'local', sizeBytes: 3 }]);
+  }
+});
 
 test('#1166 unit: classifyDirentSync and classifyDirentAsync detect Windows Node 20 junctions and edge cases', async () => {
   const junctionDirent = {

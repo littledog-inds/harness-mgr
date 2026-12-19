@@ -245,6 +245,26 @@ test('question definitions include dimmed modal backdrop exclusion and valid req
   assert.equal(req.assets['fixed-ref-1'].data_base64, png.toString('base64'));
 });
 
+test('#1305 a visual request keeps its deadline referenced and clears it on caller abort', async (t) => {
+  const controller = new AbortController();
+  const timers = t.mock.method(globalThis, 'setTimeout');
+  const clears = t.mock.method(globalThis, 'clearTimeout');
+  let deadline, referenced;
+  const result = await askJevVisual({}, {
+    apiKey: FAKE_API_KEY,
+    signal: controller.signal,
+    fetchImpl: async (_url, { signal }) => {
+      deadline = timers.mock.calls.at(-1).result;
+      referenced = deadline.hasRef();
+      controller.abort();
+      throw signal.reason;
+    },
+  });
+  assert.equal(referenced, true);
+  assert.equal(result.reason, 'aborted');
+  assert.ok(clears.mock.calls.some(({ arguments: [timer] }) => timer === deadline));
+});
+
 test('askJevVisual sends required header/model and handles valid scores, timeouts, non-200, disabled-image, and malformed JSON fail-open', async () => {
   const req = buildVisualJevRequest(makeSolidPng(320, 320), { assetRef: 'shot-1' });
 
