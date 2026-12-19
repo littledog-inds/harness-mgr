@@ -3,16 +3,16 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { getIconMode, setColorEnabled, setIconMode, setTruecolorOverride, stripAnsi, theme, visibleLength } from '../src/ansi.js';
-import { DEFAULT_CONFIG } from '../src/config.js';
-import { createAdvisorActions } from '../src/tui/actions/advisor.js';
-import { maybeAttachAdvisorUpgradeNotice } from '../src/tui/advisor.js';
-import { createKeypressHandler } from '../src/tui/keypress.js';
-import { createMouseHandler } from '../src/tui/mouse.js';
-import { renderFrame } from '../src/tui/render.js';
-import { buildFooter } from '../src/tui/render-panels.js';
-import { createInitialTuiState, getTopActiveModal } from '../src/tui/state.js';
-import { rmTemp } from './helpers/rm-temp.js';
+import { getIconMode, setColorEnabled, setIconMode, setTruecolorOverride, stripAnsi, theme, visibleLength } from '../../src/ansi.js';
+import { DEFAULT_CONFIG } from '../../src/config.js';
+import { createAdvisorActions } from '../../src/tui/actions/advisor.js';
+import { maybeAttachAdvisorUpgradeNotice } from '../../src/tui/advisor.js';
+import { createKeypressHandler } from '../../src/tui/keypress.js';
+import { createMouseHandler } from '../../src/tui/mouse.js';
+import { renderFrame } from '../../src/tui/render.js';
+import { buildFooter } from '../../src/tui/render-panels.js';
+import { createInitialTuiState, getTopActiveModal } from '../../src/tui/state.js';
+import { rmTemp } from '../helpers/rm-temp.js';
 
 const ids = ['claude', 'codex', 'gemini', 'agy', 'opencode', 'hermes'];
 
