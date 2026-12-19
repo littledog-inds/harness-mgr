@@ -97,6 +97,15 @@ test('#1300: a labelled junction without its own bottom corners is not a dialog'
   assert.equal(report.boxes[0].w, 14);
 });
 
+test('#1300: text above a background junction does not extend a dialog', () => {
+  for (const rule of ['+---------+--+--', '+---------+--+']) {
+    const rows = ['+- Title -+-----', '|         |  #42', '|         |     ', rule];
+    const report = analyzeScreenGeometry(rows.join('\n'));
+    assert.equal(report.ok, true);
+    assert.equal(report.boxes[0].w, 11);
+  }
+});
+
 test('#1300: gallery counts Discover and Doctor actions and accepts intact ASCII dialogs', { timeout: 120_000 }, async (t) => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-gallery-1300-'));
   t.after(() => fs.rmSync(outDir, { recursive: true, force: true, maxRetries: 6 }));
