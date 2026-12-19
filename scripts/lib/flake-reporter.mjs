@@ -7,20 +7,29 @@ const MAX_LABEL = 512;
 const REDACTION_CHUNK = 64 * 1024; // Input limit of redactForIssue.
 
 function summary(value, max = MAX_LABEL) {
-  return redactForIssue(value, { max }).replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, ' ').trim();
+  return redactForIssue(value, { max }).replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, ' ');
 }
 
 // Keep the label bounded without merging tests whose names share a long prefix.
 function identity(value) {
   // Hash only redacted text. Temporary paths and credentials can change between runs.
-  const text = String(value ?? '');
-  const label = summary(text, Infinity);
-  if (label.length <= MAX_LABEL && text.length <= REDACTION_CHUNK) return label;
-  const hash = createHash('sha256').update(label, 'utf16le');
-  // Only the digest sees later chunks. Never print fragments from a split secret.
-  for (let i = REDACTION_CHUNK; i < text.length; i += REDACTION_CHUNK) {
-    const chunk = text.slice(i, i + REDACTION_CHUNK);
-    hash.update(redactForIssue(chunk, { max: Infinity }), 'utf16le');
+  const text = String(value ?? '').trim();
+  if (text.length <= MAX_LABEL) return summary(text);
+  const hash = createHash('sha256');
+  let label = '';
+  for (let i = 0; i < text.length;) {
+    let chunk = text.slice(i, i + REDACTION_CHUNK);
+    if (i + chunk.length < text.length) {
+      // Keep a trailing path or credential together. Bound the scan even for unbroken names.
+      const tail = chunk.slice(REDACTION_CHUNK / 2);
+      const split = tail.search(/\s/);
+      if (split >= 0) chunk = chunk.slice(0, REDACTION_CHUNK / 2 + split + 1);
+    }
+    const clean = summary(chunk, Infinity);
+    if (!i) label = clean;
+    if (chunk.length === text.length && clean.length <= MAX_LABEL) return clean;
+    hash.update(clean, 'utf16le');
+    i += chunk.length;
   }
   const suffix = hash.digest('hex').slice(0, 16);
   return `${label.slice(0, MAX_LABEL)}… [${suffix}]`;
