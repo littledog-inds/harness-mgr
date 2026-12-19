@@ -563,10 +563,14 @@ test('ledger guard release completes short reads before checking the nonce', t =
   fs.writeFileSync(lock, JSON.stringify({ pid: 999999999 }), { flag: 'wx', mode: 0o600 });
   const { openSync, readSync } = fs;
   let guardFd;
+  const guardOpens = [];
   t.mock.method(fs, 'openSync', (file, ...args) => {
     const fd = openSync(file, ...args);
     if (fd === guardFd) guardFd = undefined;
-    if (file === guard) guardFd = fd;
+    if (file === guard) {
+      guardFd = fd;
+      guardOpens.push(args);
+    }
     return fd;
   });
   let shortReads = 0;
@@ -579,6 +583,10 @@ test('ledger guard release completes short reads before checking the nonce', t =
   });
   assert.equal(appendJsonlFile(dest, [], { dedupe: false }).written, 0);
   assert.ok(shortReads >= 10);
+  for (const [flags, mode] of guardOpens) {
+    assert.equal(flags & (fs.constants.O_CREAT | fs.constants.O_WRONLY | fs.constants.O_RDWR | fs.constants.O_TRUNC), 0);
+    assert.equal(mode, 0o600);
+  }
   assert.equal(fs.existsSync(guard), false);
 });
 

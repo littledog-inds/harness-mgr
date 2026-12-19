@@ -144,7 +144,8 @@ export function removeOwnedFile(file, identity, retain = true) {
 function matchesOwnerRecord(file, record, entry) {
   const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) |
     (fs.constants.O_NONBLOCK || 0) | (fs.constants.O_NOCTTY || 0);
-  const fd = fs.openSync(file, flags);
+  // No O_CREAT. Keep the owner-only mode explicit for CodeQL on temporary paths.
+  const fd = fs.openSync(file, flags, 0o600);
   try {
     if (!matchesEntry(file, entry)) return false;
     const expected = Buffer.from(record);
