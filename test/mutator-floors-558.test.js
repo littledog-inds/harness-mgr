@@ -49,6 +49,24 @@ test('#867: backup implementation retains the mutator floors by total hits after
   assert.deepEqual(check(large, { ...small, branchesPct: null }), ['src/backup/ missing branches coverage']);
 });
 
+test('#867: mixed LCOV results use branch counts, not line weights, for the directory floor', t => {
+ const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-floor-867-'));
+ t.after(() => rmTemp(root));
+ const dir = 'src/backup/';
+ fs.mkdirSync(path.join(root, dir), { recursive: true });
+ for (const [name, size] of [['a.js', 100], ['b.js', 10]]) {
+  fs.writeFileSync(path.join(root, dir, name), 'x();\n'.repeat(size));
+ }
+ const report = parseLcovReport([
+  'SF:src/backup/a.js', 'LF:100', 'LH:100', 'BRF:2', 'BRH:2', 'end_of_record',
+  'SF:src/backup/b.js', 'LF:10', 'LH:10', 'BRF:8', 'BRH:4', 'end_of_record',
+ ].join('\n'), root);
+ const result = checkModuleFloors(report.files, { [dir]: DEFAULT_MODULE_FLOORS[dir] });
+ assert.deepEqual(result.failures, ['src/backup/ branches 60.00% < 75.00%']);
+ assert.equal(result.checked, 1);
+ assert.ok(checkModuleFloors(report.files, { [dir]: { branches: 60 } }).ok);
+});
+
 test('missing modules and missing metrics fail only their configured checks', () => {
   const floors = { 'src/backup.js': { lines: 80, branches: 75 }, 'src/text.js': 80 };
   const files = [{ file: 'src/text.js', linesPct: 80 }];

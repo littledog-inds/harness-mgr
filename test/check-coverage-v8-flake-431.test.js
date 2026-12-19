@@ -303,6 +303,7 @@ test('#431 main(): the flake check guards exactly one retry, with no loop', () =
   const src = fs.readFileSync(path.join(REPO_ROOT, 'scripts', 'check-coverage.mjs'), 'utf8');
   const mainSrc = src.slice(src.indexOf('\nfunction main() {'), src.indexOf('\nfunction isDirectExecution()'));
   assert.equal(mainSrc.split('isTransientV8CoverageJsonFlake(').length - 1, 1, 'one flake check in main()');
+  assert.equal(mainSrc.split('runCoverageSubprocess(').length - 1, 2, 'only the initial LCOV run and flake retry');
   assert.doesNotMatch(mainSrc, /\b(?:while|for|do)\s*[({]/, 'main() must not loop over coverage runs');
 
   const start = mainSrc.indexOf('if (isTransientV8CoverageJsonFlake(');
