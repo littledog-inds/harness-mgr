@@ -1366,12 +1366,25 @@ test('#1140 ecosystem/preview: previews LSP, directories, protected auth JSON, T
 
 // ── 12. src/repro/backup-sbom.js ────────────────────────────────────────────
 
-test('#1140 repro/backup-sbom: validates paths, secret hygiene, atomic 0600 attach, read, and size merging', (t) => {
+test('#1140 repro/backup-sbom: rejects a linked sboms directory for reads and writes', (t) => {
+  const dir = makeTempDir(t, 'hm-1140-link-');
+  const storeDir = path.join(dir, 'backups');
+  const outside = path.join(dir, 'outside');
+  const snapId = '20261216T080000Z-abcdef';
+  fs.mkdirSync(storeDir);
+  fs.mkdirSync(outside);
+  fs.symlinkSync(outside, path.join(storeDir, 'sboms'), process.platform === 'win32' ? 'junction' : 'dir');
+
+  const sbomJson = JSON.stringify({ bomFormat: 'CycloneDX', specVersion: '1.6', components: [] });
+  assert.equal(attachSbomToBackupSnapshot(storeDir, snapId, { sbomJson }), null);
+  assert.deepEqual(fs.readdirSync(outside), []);
+  assert.deepEqual(readBackupSnapshotSbom(storeDir, snapId), { ok: false, reason: 'sboms-root-symlink' });
+});
+
+test('#1140 repro/backup-sbom: validates paths, secret hygiene, attachment permissions, read, and size merging', (t) => {
   const dir = makeTempDir(t, 'hm-1140-bsbom-');
   const storeDir = path.join(dir, 'backups');
-  const cfgDir = path.join(dir, 'cfg');
   fs.mkdirSync(storeDir, { recursive: true });
-  fs.mkdirSync(cfgDir, { recursive: true });
 
   const snapId = '20261216T080000Z-abcdef';
   assert.equal(getBackupSnapshotSbomPath(storeDir, '../bad'), null);
@@ -1397,6 +1410,9 @@ test('#1140 repro/backup-sbom: validates paths, secret hygiene, atomic 0600 atta
   const readBack = readBackupSnapshotSbom(storeDir, snapId);
   assert.equal(readBack.ok, true);
   assert.equal(readBack.sha256, attached.sha256);
+  if (process.platform !== 'win32') {
+    assert.equal(fs.statSync(readBack.path).mode & 0o777, 0o600);
+  }
 
   const missingRead = readBackupSnapshotSbom(storeDir, '20261216T080000Z-000000');
   assert.equal(missingRead.ok, false);
