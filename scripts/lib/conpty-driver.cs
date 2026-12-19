@@ -209,6 +209,26 @@ internal static class HmConPtyDriver
         }
     }
 
+    private static uint WaitForChildExit(PROCESS_INFORMATION pi, int timeoutMs, out bool timedOut)
+    {
+        timedOut = !WaitForProcessExit(pi.hProcess, timeoutMs);
+        if (timedOut)
+        {
+            SafeTerminateProcess(pi.dwProcessId);
+            if (!WaitForProcessExit(pi.hProcess, 3000)) return 1;
+        }
+
+        // .NET Framework cannot attach Process to the CreateProcessW handle.
+        // A PID lookup can miss a fast exit. Only query the signaled handle,
+        // so STILL_ACTIVE cannot be mistaken for the child's exit status.
+        uint exitCode;
+        if (!GetExitCodeProcess(pi.hProcess, out exitCode))
+        {
+            throw new InvalidOperationException("GetExitCodeProcess failed: " + Marshal.GetLastWin32Error());
+        }
+        return exitCode;
+    }
+
     private static void SafeTerminateProcess(uint processId)
     {
         if (processId == 0 || processId > (uint)int.MaxValue) return;
@@ -995,9 +1015,9 @@ internal static class HmConPtyDriver
         bool readerStop = false;
         VtScreen screen = new VtScreen(initialCols, initialRows);
         List<string> stepResultsJson = new List<string>();
-        bool timedOut = false;
+        bool timedOut;
         bool renderedInitial = false;
-        uint exitCode = 1;
+        uint exitCode;
         Thread readerThread = null;
         byte[] outBytes;
         List<string> rowsSnapshot;
@@ -1209,19 +1229,7 @@ internal static class HmConPtyDriver
                             }
                         }
 
-                        bool exited = WaitForProcessExit(pi.hProcess, stepTimeoutMs);
-                        if (!exited)
-                        {
-                            timedOut = true;
-                            SafeTerminateProcess(pi.dwProcessId);
-                            exited = WaitForProcessExit(pi.hProcess, 3000);
-                        }
-                        // Process.GetProcessById can miss an exited child. Query the original
-                        // handle only after it signals, or STILL_ACTIVE can look like an exit code.
-                        if (exited && !GetExitCodeProcess(pi.hProcess, out exitCode))
-                        {
-                            throw new InvalidOperationException("GetExitCodeProcess failed: " + Marshal.GetLastWin32Error());
-                        }
+                        exitCode = WaitForChildExit(pi, stepTimeoutMs, out timedOut);
                     }
                     finally
                     {

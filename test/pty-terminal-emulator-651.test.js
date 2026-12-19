@@ -339,8 +339,12 @@ test('#651: POSIX PTY Python driver and Windows ConPTY C# driver satisfy static 
   assert.match(csSource, /out SafePseudoConsoleHandle phPC/);
   assert.match(csSource, /using \(hPC\)\s*\{\s*if \(hr != 0 \|\| hPC == null \|\| hPC.IsInvalid\)/);
   assert.doesNotMatch(csSource, /hPC\.Dispose\(/);
-  assert.match(csSource, /exited = WaitForProcessExit\(pi\.hProcess, 3000\);/);
-  assert.match(csSource, /if \(exited && !GetExitCodeProcess\(pi\.hProcess, out exitCode\)\)/);
+  const waitForChild = csSource.match(/private static uint WaitForChildExit\([\s\S]*?\n    \}/)?.[0] ?? '';
+  assert.match(waitForChild, /timedOut = !WaitForProcessExit\(pi\.hProcess, timeoutMs\);\s*if \(timedOut\)/);
+  assert.match(waitForChild, /SafeTerminateProcess\(pi\.dwProcessId\);\s*if \(!WaitForProcessExit\(pi\.hProcess, 3000\)\) return 1;/);
+  assert.match(waitForChild, /if \(!GetExitCodeProcess\(pi\.hProcess, out exitCode\)\)/);
+  assert.ok(waitForChild.indexOf('return 1;') < waitForChild.indexOf('GetExitCodeProcess('));
+  assert.match(csSource, /exitCode = WaitForChildExit\(pi, stepTimeoutMs, out timedOut\);/);
   assert.match(csSource, /ResizePseudoConsole\(SafePseudoConsoleHandle hPC, COORD size\)/);
   assert.match(csSource, /if \(screen.Cols == cols && screen.Rows == rows\) return;\s*int hr = ResizePseudoConsole/);
   assert.match(csSource, /!sawVtOutputOn && GetConsoleMode\(hStdOut, out curOut\)/);
@@ -708,6 +712,18 @@ describe('#651: Real Windows ConPTY harness for hm and hm.exe PE launcher', () =
     });
     assert.equal(payload.timedOut, false);
     assert.equal(payload.exitCode, 37);
+  });
+
+  test('#1308: ConPTY reports a timeout without returning STILL_ACTIVE as the exit status', (t) => {
+    if (process.platform !== 'win32' || !compiler.ok) return t.skip('Windows ConPTY requires a C# compiler');
+    const { payload } = runWindowsConPtyScenario({
+      driverExe, sandbox, useProbe: false, stepTimeoutMs: 100, sessionTimeoutMs: 15_000,
+      targetArgs: ['-e', 'setTimeout(() => {}, 30000)'], steps: [],
+    });
+    assert.equal(payload.timedOut, true);
+    assert.ok(Number.isInteger(payload.exitCode));
+    assert.notEqual(payload.exitCode, 0);
+    assert.notEqual(payload.exitCode, 259);
   });
 
   test('#1308: ConPTY reports a failed resize after attaching a live child without hanging on EOF', (t) => {
