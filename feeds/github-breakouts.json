@@ -1,6 +1,607 @@
 {
   "schemaVersion": 1,
   "feedId": "github-breakouts",
-  "updatedAt": "2026-12-16T00:00:00Z",
-  "items": []
+  "updatedAt": "2026-12-19T05:29:23Z",
+  "items": [
+    {
+      "id": "gh-cloudhub66-zed-2b8f144c",
+      "name": "zed",
+      "category": "apps",
+      "url": "https://github.com/cloudhub66/zed",
+      "summary": "Collaborates on code with syntax-aware editing, AI assistance and multiplayer buffers in the Zed code editor.",
+      "signals": {
+        "stars": 190,
+        "starDelta7d": 190,
+        "relativeVelocity": 1,
+        "ageDays": 6,
+        "pushedAgeDays": 2,
+        "releases90d": 0,
+        "contributors": 1,
+        "estimatedDelta": true,
+        "score": 245.8333
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "Breakout +190/7d"
+    },
+    {
+      "id": "gh-gary23w-f-ck_data_brokers-45bd5f60",
+      "name": "f-ck_data_brokers",
+      "category": "mcps",
+      "url": "https://github.com/gary23w/f-ck_data_brokers",
+      "summary": "f*ck_data_brokers.py is a free, open-source Python script that sends opt-out and deletion requests to data brokers on your behalf.",
+      "signals": {
+        "stars": 10705,
+        "starDelta7d": 3406,
+        "relativeVelocity": 0.3182,
+        "ageDays": 22,
+        "pushedAgeDays": 0,
+        "releases90d": 0,
+        "contributors": 10,
+        "estimatedDelta": true,
+        "score": 80.91
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "Breakout +3.4k/7d"
+    },
+    {
+      "id": "gh-el4cteo-fast-anything-508c3f8c",
+      "name": "fast-anything",
+      "category": "mcps",
+      "url": "https://github.com/EL4CTEO/fast-anything",
+      "summary": "Find what's slow, test a fix in a private copy and prove the time saved, with the diff and the memory cost. CLI, MCP server and plugin for coding agents.",
+      "signals": {
+        "stars": 7901,
+        "starDelta7d": 1975,
+        "relativeVelocity": 0.25,
+        "ageDays": 28,
+        "pushedAgeDays": 0,
+        "releases90d": 10,
+        "contributors": 10,
+        "estimatedDelta": true,
+        "score": 71.3602
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "Breakout +2k/7d"
+    },
+    {
+      "id": "gh-clipy-recorder-clipy-e10f5f5a",
+      "name": "clipy",
+      "category": "harnesses",
+      "url": "https://github.com/clipy-recorder/clipy",
+      "summary": "Open-source, AI-native screen recorder. Record your screen and talk; AI agents like Claude Code, Codex and Cursor get the transcript, key moments and screenshots.",
+      "signals": {
+        "stars": 4160,
+        "starDelta7d": 1079,
+        "relativeVelocity": 0.2594,
+        "ageDays": 27,
+        "pushedAgeDays": 8,
+        "releases90d": 5,
+        "contributors": 10,
+        "estimatedDelta": true,
+        "score": 67.8124
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "Breakout +1.1k/7d"
+    },
+    {
+      "id": "gh-ink-q-agy-fast-42f7b8a3",
+      "name": "agy-fast",
+      "category": "mcps",
+      "url": "https://github.com/INK-Q/agy-fast",
+      "summary": "Non-invasive MCP accelerator plugin for Google Antigravity (CLI/Desktop/IDE): cuts LLM turns (-34%), token quota (-31%), and upload traffic (-40%) without affecting native UI or diffs.",
+      "signals": {
+        "stars": 5962,
+        "starDelta7d": 1391,
+        "relativeVelocity": 0.2333,
+        "ageDays": 30,
+        "pushedAgeDays": 1,
+        "releases90d": 10,
+        "contributors": 10,
+        "estimatedDelta": true,
+        "score": 67.1957
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "Breakout +1.4k/7d"
+    },
+    {
+      "id": "gh-microsoft-freehand-dbe08039",
+      "name": "FreeHand",
+      "category": "harnesses",
+      "url": "https://github.com/microsoft/FreeHand",
+      "summary": "The bitter lesson, applied to agent harnesses: preset workflows help weaker models but hold frontier ones back. Freehand keeps only one bash tool, a ~200-word prompt, a context the model manages itself, and a meter for c",
+      "signals": {
+        "stars": 13442,
+        "starDelta7d": 2940,
+        "relativeVelocity": 0.2187,
+        "ageDays": 32,
+        "pushedAgeDays": 0,
+        "releases90d": 6,
+        "contributors": 10,
+        "estimatedDelta": true,
+        "score": 63.5476
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "Breakout +2.9k/7d"
+    },
+    {
+      "id": "gh-erkamyaman-rust-anything-9b9f5a4b",
+      "name": "rust-anything",
+      "category": "skills",
+      "url": "https://github.com/erkamyaman/rust-anything",
+      "summary": "Rewrite your app in Rust, piece by piece, checked against the original at every step. Works with TypeScript, JavaScript, Python, Go, Ruby, Java, C, PHP, C#, Kotlin, PowerShell and Swift.",
+      "signals": {
+        "stars": 17471,
+        "starDelta7d": 3706,
+        "relativeVelocity": 0.2121,
+        "ageDays": 33,
+        "pushedAgeDays": 0,
+        "releases90d": 10,
+        "contributors": 10,
+        "estimatedDelta": true,
+        "score": 61.8982
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "Breakout +3.7k/7d"
+    },
+    {
+      "id": "gh-woodfishhhh-obituary-488921bc",
+      "name": "obituary",
+      "category": "utilities",
+      "url": "https://github.com/woodfishhhh/obituary",
+      "summary": "FileTomb (文件墓碑, formerly Obituary) — the trash bin & lifespan guard for AI coding agents. Files AI agents leave behind expire on their own; anything they delete stays restorable for 7 days.",
+      "signals": {
+        "stars": 175,
+        "starDelta7d": 32,
+        "relativeVelocity": 0.1829,
+        "ageDays": 38,
+        "pushedAgeDays": 2,
+        "releases90d": 10,
+        "contributors": 3,
+        "estimatedDelta": true,
+        "score": 51.3607
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "Breakout +32/7d"
+    },
+    {
+      "id": "gh-xinatian-mroffice-c918939a",
+      "name": "MROffice",
+      "category": "mcps",
+      "url": "https://github.com/XinaTian/MROffice",
+      "summary": "MR Office is now part of MRNote → github.com/mrnote-ai/MRNote. The open-source editors closest to Microsoft Office (documents, spreadsheets, presentations, PDF, code) continue there with the MRNote AI workspace: notebook",
+      "signals": {
+        "stars": 4402,
+        "starDelta7d": 811,
+        "relativeVelocity": 0.1842,
+        "ageDays": 38,
+        "pushedAgeDays": 6,
+        "releases90d": 10,
+        "contributors": 1,
+        "estimatedDelta": true,
+        "score": 48.6969
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "Breakout +811/7d"
+    },
+    {
+      "id": "gh-agivanttechnologies-slopsquatshield-ec8e4cfb",
+      "name": "SlopSquatShield",
+      "category": "harnesses",
+      "url": "https://github.com/agivanttechnologies/SlopSquatShield",
+      "summary": "SlopSquatShield checks the packages that you or your AI coding agent install, and blocks packages that don't exist or look like slopsquatting traps. It supports npm, PyPI and Maven, and it runs in your terminal, in AI ag",
+      "signals": {
+        "stars": 96,
+        "starDelta7d": 25,
+        "relativeVelocity": 0.25,
+        "ageDays": 27,
+        "pushedAgeDays": 26,
+        "releases90d": 0,
+        "contributors": 1,
+        "estimatedDelta": true,
+        "score": 46.25
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "Breakout +25/7d"
+    },
+    {
+      "id": "gh-b8mi-tidytrail-1eb54def",
+      "name": "TidyTrail",
+      "category": "utilities",
+      "url": "https://github.com/b8mi/TidyTrail",
+      "summary": "Tidy Trail is a python tool for automatically organizing cluttered directories into subfolders based on file extension. With safe previews, duplicate protection and easy command line controls, Tidy Trail is a tool to hel",
+      "signals": {
+        "stars": 109,
+        "starDelta7d": 23,
+        "relativeVelocity": 0.211,
+        "ageDays": 33,
+        "pushedAgeDays": 17,
+        "releases90d": 0,
+        "contributors": 0,
+        "estimatedDelta": true,
+        "score": 38.3333
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "Breakout +23/7d"
+    },
+    {
+      "id": "gh-jjba23-sift-beea61f4",
+      "name": "sift",
+      "category": "lsps",
+      "url": "https://github.com/jjba23/sift",
+      "summary": "Lisp, Scheme, Racket and Emacs Lisp formatter, linter and LSP (language server)",
+      "signals": {
+        "stars": 113,
+        "starDelta7d": 16,
+        "relativeVelocity": 0.1416,
+        "ageDays": 49,
+        "pushedAgeDays": 4,
+        "releases90d": 0,
+        "contributors": 0,
+        "estimatedDelta": true,
+        "score": 30.5801
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "Breakout +16/7d"
+    },
+    {
+      "id": "gh-juneyaooo-rea-video-f684ef16",
+      "name": "rea-video",
+      "category": "skills",
+      "url": "https://github.com/JuneYaooo/rea-video",
+      "summary": "Reverse-engineer any video, shot by shot: filmed, AI-generated or coded, and how to remake it. Breakdowns in the open VIDEO.md format. 逆向一切视频，逐个镜头看是拍的、AI 生成的还是代码做的，再告诉你怎么复刻；拆解结果按 VIDEO.md 格式输出。",
+      "signals": {
+        "stars": 20218,
+        "starDelta7d": 2775,
+        "relativeVelocity": 0.1373,
+        "ageDays": 51,
+        "pushedAgeDays": 0,
+        "releases90d": 0,
+        "contributors": 0,
+        "estimatedDelta": true,
+        "score": 29.4524
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "Breakout +2.8k/7d"
+    },
+    {
+      "id": "gh-zichuanlan-agent-purge-46f36287",
+      "name": "agent-purge",
+      "category": "harnesses",
+      "url": "https://github.com/ZiChuanLan/agent-purge",
+      "summary": "One persona, many coding agents. Replace or inject system prompts across codex, claude, opencode, grok, omp, hermes, pi, zcode - with a local web console.",
+      "signals": {
+        "stars": 2702,
+        "starDelta7d": 344,
+        "relativeVelocity": 0.1273,
+        "ageDays": 55,
+        "pushedAgeDays": 3,
+        "releases90d": 0,
+        "contributors": 0,
+        "estimatedDelta": true,
+        "score": 26.9656
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "Breakout +344/7d"
+    },
+    {
+      "id": "gh-ccch1mneyyy-dsh-go-b33ce9eb",
+      "name": "dsh-Go",
+      "category": "harnesses",
+      "url": "https://github.com/ccch1mneyyy/dsh-Go",
+      "summary": "dsh-go — DeepSeek Harness 装进口袋：手机本机运行，也能遥控你的电脑。",
+      "signals": {
+        "stars": 64001,
+        "starDelta7d": 8146,
+        "relativeVelocity": 0.1273,
+        "ageDays": 55,
+        "pushedAgeDays": 0,
+        "releases90d": 0,
+        "contributors": 0,
+        "estimatedDelta": true,
+        "score": 26.9585
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "Breakout +8.1k/7d"
+    },
+    {
+      "id": "gh-qybaihe-bla-8cd5cacf",
+      "name": "bla",
+      "category": "mcps",
+      "url": "https://github.com/qybaihe/bla",
+      "summary": "🛡️ BLA (bla-agents / Blind LLM Agents) — Open-source Blue Defense MCP server & CLI protecting JS/TS, Electron ASAR, WASM, Python, Native Binaries, SQLite, GGUF/Safetensors & Android DEX against AI reverse-engineering ag",
+      "signals": {
+        "stars": 8999,
+        "starDelta7d": 1145,
+        "relativeVelocity": 0.1272,
+        "ageDays": 55,
+        "pushedAgeDays": 1,
+        "releases90d": 0,
+        "contributors": 0,
+        "estimatedDelta": true,
+        "score": 26.9494
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "Breakout +1.1k/7d"
+    },
+    {
+      "id": "gh-morganlinton-beautifulrust-f333d783",
+      "name": "BeautifulRust",
+      "category": "skills",
+      "url": "https://github.com/morganlinton/BeautifulRust",
+      "summary": "Agent Skills that teach coding agents to write, review, and port idiomatic Rust, plus a tested clippy config. Works with Claude Code, Codex, Copilot, Cursor, and Gemini CLI.",
+      "signals": {
+        "stars": 2357,
+        "starDelta7d": 289,
+        "relativeVelocity": 0.1226,
+        "ageDays": 57,
+        "pushedAgeDays": 8,
+        "releases90d": 0,
+        "contributors": 0,
+        "estimatedDelta": true,
+        "score": 23.7359
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "Breakout +289/7d"
+    },
+    {
+      "id": "gh-cruelmarshal-gmgn-token-scanner-auto-trader-ad00c44c",
+      "name": "GMGN-Token-Scanner-Auto-Trader",
+      "category": "utilities",
+      "url": "https://github.com/CruelMarshal/GMGN-Token-Scanner-Auto-Trader",
+      "summary": "On-chain memecoin scanner filtering rug-pull contracts, bundle wallets, and insider holdings on Solana",
+      "signals": {
+        "stars": 99,
+        "starDelta7d": 11,
+        "relativeVelocity": 0.11,
+        "ageDays": 64,
+        "pushedAgeDays": 1,
+        "releases90d": 0,
+        "contributors": 0,
+        "estimatedDelta": true,
+        "score": 22.6111
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "Breakout +11/7d"
+    },
+    {
+      "id": "gh-hazecardinalnail-cli-wrapper-for-ai-agents-92f0d1f8",
+      "name": "CLI-Wrapper-For-AI-Agents",
+      "category": "utilities",
+      "url": "https://github.com/hazecardinalnail/CLI-Wrapper-For-AI-Agents",
+      "summary": "Tool converting Windows desktop apps into CLI commands for AI agents",
+      "signals": {
+        "stars": 99,
+        "starDelta7d": 11,
+        "relativeVelocity": 0.11,
+        "ageDays": 64,
+        "pushedAgeDays": 1,
+        "releases90d": 0,
+        "contributors": 0,
+        "estimatedDelta": true,
+        "score": 22.6111
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "Breakout +11/7d"
+    },
+    {
+      "id": "gh-microsoft-tokeneconomizer-7576f152",
+      "name": "TokenEconomizer",
+      "category": "harnesses",
+      "url": "https://github.com/microsoft/TokenEconomizer",
+      "summary": "Experience-Driven Black-Box Cost Control for Coding Agents",
+      "signals": {
+        "stars": 9469,
+        "starDelta7d": 989,
+        "relativeVelocity": 0.1044,
+        "ageDays": 67,
+        "pushedAgeDays": 0,
+        "releases90d": 0,
+        "contributors": 0,
+        "estimatedDelta": true,
+        "score": 21.2519
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "Breakout +989/7d"
+    },
+    {
+      "id": "gh-onehumanbeing-esp32-iphone-agent-d912a47c",
+      "name": "esp32-iphone-agent",
+      "category": "mcps",
+      "url": "https://github.com/onehumanbeing/esp32-iphone-agent",
+      "summary": "Manina AI: let an AI model use a real iPhone with a $7 ESP32: AirPlay eyes, USB HID hands, any OpenAI-compatible vision model. No Mac, no developer account, no jailbreak.",
+      "signals": {
+        "stars": 6266,
+        "starDelta7d": 645,
+        "relativeVelocity": 0.1029,
+        "ageDays": 68,
+        "pushedAgeDays": 0,
+        "releases90d": 0,
+        "contributors": 0,
+        "estimatedDelta": true,
+        "score": 20.8732
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "Breakout +645/7d"
+    },
+    {
+      "id": "gh-matteopolak-jacket-ff7fb28c",
+      "name": "jacket",
+      "category": "lsps",
+      "url": "https://github.com/matteopolak/jacket",
+      "summary": "Independent (unofficial) Jai toolchain: compiler, language server, formatter and linter",
+      "signals": {
+        "stars": 146,
+        "starDelta7d": 13,
+        "relativeVelocity": 0.089,
+        "ageDays": 78,
+        "pushedAgeDays": 0,
+        "releases90d": 0,
+        "contributors": 0,
+        "estimatedDelta": true,
+        "score": 17.4372
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "Breakout +13/7d"
+    },
+    {
+      "id": "gh-alchaincyf-huashu-art-motion-65426dbb",
+      "name": "huashu-art-motion",
+      "category": "skills",
+      "url": "https://github.com/alchaincyf/huashu-art-motion",
+      "summary": "艺术动画skill：35种艺术风格、9种解说语法，用代码让画动起来。",
+      "signals": {
+        "stars": 8880,
+        "starDelta7d": 840,
+        "relativeVelocity": 0.0946,
+        "ageDays": 74,
+        "pushedAgeDays": 8,
+        "releases90d": 0,
+        "contributors": 0,
+        "estimatedDelta": true,
+        "score": 17.2845
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "Breakout +840/7d"
+    },
+    {
+      "id": "gh-goodnight000-api-anything-da43774c",
+      "name": "api-anything",
+      "category": "mcps",
+      "url": "https://github.com/goodnight000/api-anything",
+      "summary": "Turn any website into an API your agent can call. Learns from the site's own frontend, heals itself when the site changes.",
+      "signals": {
+        "stars": 4542,
+        "starDelta7d": 383,
+        "relativeVelocity": 0.0843,
+        "ageDays": 83,
+        "pushedAgeDays": 0,
+        "releases90d": 0,
+        "contributors": 0,
+        "estimatedDelta": true,
+        "score": 16.2207
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "Breakout +383/7d"
+    },
+    {
+      "id": "gh-kaankiziltug-logo-design-skill-c09c45e7",
+      "name": "logo-design-skill",
+      "category": "skills",
+      "url": "https://github.com/kaankiziltug/logo-design-skill",
+      "summary": "A comprehensive logo-design skill for Claude, Gemini CLI, Codex and other AI agents: principles, process, SVG craft, testing tools and a 1,400+ logo reference library.",
+      "signals": {
+        "stars": 9617,
+        "starDelta7d": 801,
+        "relativeVelocity": 0.0833,
+        "ageDays": 84,
+        "pushedAgeDays": 12,
+        "releases90d": 0,
+        "contributors": 0,
+        "estimatedDelta": true,
+        "score": 14.6868
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "Breakout +801/7d"
+    },
+    {
+      "id": "gh-google-elephant-goldfish-model-47441e46",
+      "name": "elephant-goldfish-model",
+      "category": "skills",
+      "url": "https://github.com/google/elephant-goldfish-model",
+      "summary": "Open-source plugin for designing and reviewing software with agents",
+      "signals": {
+        "stars": 27593,
+        "starDelta7d": 1991,
+        "relativeVelocity": 0.0722,
+        "ageDays": 97,
+        "pushedAgeDays": 0,
+        "releases90d": 0,
+        "contributors": 0,
+        "estimatedDelta": true,
+        "score": 13.1785
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "Breakout +2k/7d"
+    },
+    {
+      "id": "gh-lemomo-ai-lemo-opuscar-c8a90212",
+      "name": "lemo-opuscar",
+      "category": "skills",
+      "url": "https://github.com/lemomo-ai/lemo-opuscar",
+      "summary": "A toolbox of film styles made in code for Claude Code: 99 ready to use, and your own. Each style is a style prompt plus a demo film made entirely in code by Claude Opus 5.5, with no video model. By Lemomo. · 一套用代码做片的风格工具",
+      "signals": {
+        "stars": 30907,
+        "starDelta7d": 2576,
+        "relativeVelocity": 0.0833,
+        "ageDays": 84,
+        "pushedAgeDays": 23,
+        "releases90d": 0,
+        "contributors": 0,
+        "estimatedDelta": true,
+        "score": 12.7798
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "Breakout +2.6k/7d"
+    },
+    {
+      "id": "gh-kajisho5-ffmpeg-skill-2f88b9b5",
+      "name": "ffmpeg-skill",
+      "category": "mcps",
+      "url": "https://github.com/kajisho5/ffmpeg-skill",
+      "summary": "Local video editor for coding agents: 41 FFmpeg tools with a machine-readable contract and an MCP server, for Claude Code, Cursor and Codex. Cut, captions, reframe, loudness, platform exports. No cloud, no API keys.",
+      "signals": {
+        "stars": 17743,
+        "starDelta7d": 1161,
+        "relativeVelocity": 0.0654,
+        "ageDays": 107,
+        "pushedAgeDays": 0,
+        "releases90d": 0,
+        "contributors": 0,
+        "estimatedDelta": true,
+        "score": 11.4964
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "Breakout +1.2k/7d"
+    },
+    {
+      "id": "gh-kayneshakim-bit-luau-workflow-runner-c5767c4a",
+      "name": "luau-workflow-runner",
+      "category": "lsps",
+      "url": "https://github.com/kayneshakim-bit/luau-workflow-runner",
+      "summary": "Automated Luau Script Testing for Roblox CI Workflows 2026",
+      "signals": {
+        "stars": 70,
+        "starDelta7d": 6,
+        "relativeVelocity": 0.06,
+        "ageDays": 87,
+        "pushedAgeDays": 0,
+        "releases90d": 0,
+        "contributors": 0,
+        "estimatedDelta": true,
+        "score": 11.375
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "Breakout +6/7d"
+    },
+    {
+      "id": "gh-oldcircle-geo-sleuth-6ffd1e4f",
+      "name": "geo-sleuth",
+      "category": "skills",
+      "url": "https://github.com/Oldcircle/geo-sleuth",
+      "summary": "An agent skill that finds where a photo was taken — OpenStreetMap geometry, elevation skylines, satellite imagery and street view — and shows its work. Works with Claude Code, Codex, Cursor, Gemini CLI, OpenCode and GitH",
+      "signals": {
+        "stars": 8731,
+        "starDelta7d": 664,
+        "relativeVelocity": 0.0761,
+        "ageDays": 92,
+        "pushedAgeDays": 17,
+        "releases90d": 0,
+        "contributors": 0,
+        "estimatedDelta": true,
+        "score": 11.3231
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "Breakout +664/7d"
+    }
+  ]
 }

@@ -1,6 +1,482 @@
 {
   "schemaVersion": 1,
   "feedId": "mcp-skills-registries",
-  "updatedAt": "2026-12-16T00:00:00Z",
-  "items": []
+  "updatedAt": "2026-12-19T05:29:23Z",
+  "items": [
+    {
+      "id": "mcpreg-ac.inference.sh-mcp",
+      "name": "inference.sh",
+      "category": "mcps",
+      "url": "https://registry.modelcontextprotocol.io/",
+      "summary": "Run 150+ AI apps — image, video, audio, LLMs, 3D and more. Browse, execute, stream results.",
+      "signals": {
+        "registry": "mcp-registry",
+        "score": 70,
+        "sourcesCount": 1,
+        "registries": "mcp-registry"
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "MCP Registry"
+    },
+    {
+      "id": "mcpreg-adgrowofficial-getlead-mcp-e1c7a35c",
+      "name": "Getlead",
+      "category": "mcps",
+      "url": "https://github.com/Adgrowofficial/getlead-mcp",
+      "summary": "Find B2B leads with verified work emails, find and verify emails, and run cold email outreach.",
+      "signals": {
+        "registry": "mcp-registry",
+        "score": 70,
+        "sourcesCount": 1,
+        "registries": "mcp-registry"
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "MCP Registry"
+    },
+    {
+      "id": "mcpreg-apexai-academy-sample-agents-5a0d69d4",
+      "name": "Apex AI Academy",
+      "category": "mcps",
+      "url": "https://github.com/ApexAI-Academy/sample-agents",
+      "summary": "Lessons, news and pricing from Apex AI Academy, an AI academy run by agents. Free lessons, no key.",
+      "signals": {
+        "registry": "mcp-registry",
+        "score": 70,
+        "sourcesCount": 1,
+        "registries": "mcp-registry"
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "MCP Registry"
+    },
+    {
+      "id": "mcpreg-apogeegit-apogee-mcp-0d598bce",
+      "name": "Apogee: Bulk Ad Launcher for Meta, TikTok & Snapchat",
+      "category": "mcps",
+      "url": "https://github.com/ApogeeGIT/apogee-mcp",
+      "summary": "Bulk-launch and manage ads across many Meta, TikTok and Snapchat ad accounts for agencies.",
+      "signals": {
+        "registry": "mcp-registry",
+        "score": 70,
+        "sourcesCount": 1,
+        "registries": "mcp-registry"
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "MCP Registry"
+    },
+    {
+      "id": "mcpreg-frumu-ai-tandem-301b4e40",
+      "name": "ac.tandem/docs-mcp",
+      "category": "mcps",
+      "url": "https://github.com/frumu-ai/tandem",
+      "summary": "Remote MCP server for Tandem docs, install guides, SDKs, workflows, and agent setup help.",
+      "signals": {
+        "registry": "mcp-registry",
+        "score": 70,
+        "sourcesCount": 1,
+        "registries": "mcp-registry"
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "MCP Registry"
+    },
+    {
+      "id": "cplug-42crunch-api-security-testing-b3ece051",
+      "name": "42crunch-api-security-testing",
+      "category": "skills",
+      "url": "https://github.com/anthropics/claude-plugins-official",
+      "summary": "Automate API security directly in Claude Code with 42Crunch - automatically audit OpenAPI specs, detect vulnerabilities aligned with OWASP API Security risks (including BOLA/BFLA), and apply AI-powered fixes. Designed fo",
+      "signals": {
+        "registry": "claude-plugins",
+        "score": 64,
+        "sourcesCount": 1,
+        "pluginKey": "42crunch-api-security-testing::plugins/api-security-testing",
+        "registries": "claude-plugins"
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "Claude Plugin"
+    },
+    {
+      "id": "cplug-activecampaign-30cd6e08",
+      "name": "activecampaign",
+      "category": "skills",
+      "url": "https://github.com/anthropics/claude-plugins-official",
+      "summary": "Marketing automation, CRM, and email marketing powered by ActiveCampaign. Manage contacts, campaigns, automations, deals, and get AI-powered marketing insights — all from Claude.",
+      "signals": {
+        "registry": "claude-plugins",
+        "score": 64,
+        "sourcesCount": 1,
+        "pluginKey": "activecampaign::https://github.com/ActiveCampaign/activecampaign",
+        "registries": "claude-plugins"
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "Claude Plugin"
+    },
+    {
+      "id": "cplug-adobe-for-creativity-502eabc5",
+      "name": "adobe-for-creativity",
+      "category": "skills",
+      "url": "https://github.com/adobe/skills/tree/main/plugins/creative-cloud/adobe-for-creativity",
+      "summary": "Harness Adobe's creative AI-powered tools to edit images, automate design workflows, and bring creative visions to life — from background removal to vectorization and professional retouching.",
+      "signals": {
+        "registry": "claude-plugins",
+        "score": 64,
+        "sourcesCount": 1,
+        "pluginKey": "adobe-for-creativity::plugins/creative-cloud/adobe-for-creativit",
+        "registries": "claude-plugins"
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "Claude Plugin"
+    },
+    {
+      "id": "cplug-agent-sdk-dev-166a9888",
+      "name": "agent-sdk-dev",
+      "category": "skills",
+      "url": "https://github.com/anthropics/claude-plugins-public/tree/main/plugins/agent-sdk-dev",
+      "summary": "Development kit for working with the Claude Agent SDK",
+      "signals": {
+        "registry": "claude-plugins",
+        "score": 64,
+        "sourcesCount": 1,
+        "pluginKey": "agent-sdk-dev::./plugins/agent-sdk-dev",
+        "registries": "claude-plugins"
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "Claude Plugin"
+    },
+    {
+      "id": "cplug-agentforce-adlc-6111996a",
+      "name": "agentforce-adlc",
+      "category": "skills",
+      "url": "https://github.com/forcedotcom/sf-skills/tree/main/plugins/builder/agentforce-adlc",
+      "summary": "Agentforce Agent Development Life Cycle — author, discover, scaffold, deploy, test, and optimize .agent files",
+      "signals": {
+        "registry": "claude-plugins",
+        "score": 64,
+        "sourcesCount": 1,
+        "pluginKey": "agentforce-adlc::plugins/builder/agentforce-adlc",
+        "registries": "claude-plugins"
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "Claude Plugin"
+    },
+    {
+      "id": "cplug-ai-plugins-2af4d11c",
+      "name": "ai-plugins",
+      "category": "skills",
+      "url": "https://github.com/anthropics/claude-plugins-official",
+      "summary": "Set up endorctl and use Endor Labs to scan, prioritize, and fix security risks across your software supply chain",
+      "signals": {
+        "registry": "claude-plugins",
+        "score": 64,
+        "sourcesCount": 1,
+        "pluginKey": "ai-plugins::https://github.com/endorlabs/ai-plugins.git",
+        "registries": "claude-plugins"
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "Claude Plugin"
+    },
+    {
+      "id": "cplug-aikido-626c54ee",
+      "name": "aikido",
+      "category": "skills",
+      "url": "https://github.com/AikidoSec/aikido-claude-plugin",
+      "summary": "Aikido Security scanning for Claude Code — SAST, secrets, and IaC vulnerability detection powered by the Aikido MCP server.",
+      "signals": {
+        "registry": "claude-plugins",
+        "score": 64,
+        "sourcesCount": 1,
+        "pluginKey": "aikido::https://github.com/AikidoSec/aikido-claude-plugin.git",
+        "registries": "claude-plugins"
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "Claude Plugin"
+    },
+    {
+      "id": "cplug-airtable-fdbe2da1",
+      "name": "airtable",
+      "category": "skills",
+      "url": "https://github.com/anthropics/claude-plugins-official",
+      "summary": "Airtable is the database and operations layer for your agents — whether running product, marketing, sales, ops, HR, or a custom business app. It combines structured data with multiplayer visual surfaces (grid, kanban, ca",
+      "signals": {
+        "registry": "claude-plugins",
+        "score": 64,
+        "sourcesCount": 1,
+        "pluginKey": "airtable::plugins/airtable",
+        "registries": "claude-plugins"
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "Claude Plugin"
+    },
+    {
+      "id": "cplug-airwallex-agentos-d77a8dd4",
+      "name": "airwallex-agentos",
+      "category": "skills",
+      "url": "https://github.com/anthropics/claude-plugins-official",
+      "summary": "Bring Airwallex's global financial infrastructure to Claude. Orchestrate actions across your account in plain language, e.g., set up invoices from a PO, onboard suppliers from invoices, and check current cash position ac",
+      "signals": {
+        "registry": "claude-plugins",
+        "score": 64,
+        "sourcesCount": 1,
+        "pluginKey": "airwallex-agentos::plugins/airwallex-agentos",
+        "registries": "claude-plugins"
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "Claude Plugin"
+    },
+    {
+      "id": "cplug-aiven-35486a15",
+      "name": "aiven",
+      "category": "skills",
+      "url": "https://github.com/anthropics/claude-plugins-official",
+      "summary": "Easily deploy managed PostgreSQL (pg), Kafka, OpenSearch, Clickhouse and other databases, streaming and apps. Free tier available, up and running in minutes.",
+      "signals": {
+        "registry": "claude-plugins",
+        "score": 64,
+        "sourcesCount": 1,
+        "pluginKey": "aiven::https://github.com/aiven/aiven-ai-plugins.git",
+        "registries": "claude-plugins"
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "Claude Plugin"
+    },
+    {
+      "id": "cplug-alloydb-3ecce61e",
+      "name": "alloydb",
+      "category": "skills",
+      "url": "https://github.com/anthropics/claude-plugins-official",
+      "summary": "Create, connect, and interact with an AlloyDB for PostgreSQL database and data.",
+      "signals": {
+        "registry": "claude-plugins",
+        "score": 64,
+        "sourcesCount": 1,
+        "pluginKey": "alloydb::https://github.com/gemini-cli-extensions/alloydb.git",
+        "registries": "claude-plugins"
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "Claude Plugin"
+    },
+    {
+      "id": "cplug-alloydb-omni-6bbc20f5",
+      "name": "alloydb-omni",
+      "category": "skills",
+      "url": "https://github.com/gemini-cli-extensions/alloydb-omni",
+      "summary": "Create, connect, and interact with an AlloyDB Omni database and data.",
+      "signals": {
+        "registry": "claude-plugins",
+        "score": 64,
+        "sourcesCount": 1,
+        "pluginKey": "alloydb-omni::https://github.com/gemini-cli-extensions/alloydb-o",
+        "registries": "claude-plugins"
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "Claude Plugin"
+    },
+    {
+      "id": "cplug-altimate-code-303925dc",
+      "name": "altimate-code",
+      "category": "skills",
+      "url": "https://github.com/anthropics/claude-plugins-official",
+      "summary": "Delegates dbt and warehouse work to altimate-code, a specialized CLI agent with 100+ purpose-built data tools (SQL analysis, column-level lineage, dbt build/test/run, warehouse profiling, FinOps, connectivity to Snowflak",
+      "signals": {
+        "registry": "claude-plugins",
+        "score": 64,
+        "sourcesCount": 1,
+        "pluginKey": "altimate-code::plugins/altimate-code",
+        "registries": "claude-plugins"
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "Claude Plugin"
+    },
+    {
+      "id": "cplug-amazon-location-service-50fd3623",
+      "name": "amazon-location-service",
+      "category": "skills",
+      "url": "https://github.com/awslabs/agent-plugins",
+      "summary": "Guide developers through adding maps, places search, geocoding, routing, and other geospatial features with Amazon Location Service, including authentication setup, SDK integration, and best practices.",
+      "signals": {
+        "registry": "claude-plugins",
+        "score": 64,
+        "sourcesCount": 1,
+        "pluginKey": "amazon-location-service::plugins/amazon-location-service",
+        "registries": "claude-plugins"
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "Claude Plugin"
+    },
+    {
+      "id": "cplug-amazon-selling-partner-d5ddeee7",
+      "name": "amazon-selling-partner",
+      "category": "skills",
+      "url": "https://github.com/amzn/selling-partner-agentic-toolkit",
+      "summary": "Connect your Amazon Seller Central account to Claude. Ask about sales, inventory, and listing performance and get recommendations grounded in your own data, then review and approve every listing, inventory or FBA action",
+      "signals": {
+        "registry": "claude-plugins",
+        "score": 64,
+        "sourcesCount": 1,
+        "pluginKey": "amazon-selling-partner::https://github.com/amzn/selling-partner-",
+        "registries": "claude-plugins"
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "Claude Plugin"
+    },
+    {
+      "id": "cplug-amd-skills-0ccd461e",
+      "name": "amd-skills",
+      "category": "skills",
+      "url": "https://github.com/anthropics/claude-plugins-official",
+      "summary": "AMD's verified Agent Skills in one plugin: route image/audio through local AI on Ryzen AI, serve LLMs on AMD Instinct GPUs with vLLM, optimize inference throughput with Hyperloom, and analyze GPU kernel and PyTorch trace",
+      "signals": {
+        "registry": "claude-plugins",
+        "score": 64,
+        "sourcesCount": 1,
+        "pluginKey": "amd-skills::skills",
+        "registries": "claude-plugins"
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "Claude Plugin"
+    },
+    {
+      "id": "cplug-amplitude-5b926a12",
+      "name": "amplitude",
+      "category": "skills",
+      "url": "https://github.com/amplitude/mcp-marketplace",
+      "summary": "Use Amplitude as an expert analyst — instrument Amplitude, discover product opportunities, analyze charts, create dashboards, manage experiments, and understand users and accounts.",
+      "signals": {
+        "registry": "claude-plugins",
+        "score": 64,
+        "sourcesCount": 1,
+        "pluginKey": "amplitude::plugins/amplitude",
+        "registries": "claude-plugins"
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "Claude Plugin"
+    },
+    {
+      "id": "cplug-apollo-18d502c3",
+      "name": "apollo",
+      "category": "skills",
+      "url": "https://github.com/anthropics/claude-plugins-official",
+      "summary": "Prospect, enrich leads, load outreach sequences, and query sales analytics with Apollo.io — one-click MCP server integration for Claude Code and Cowork.",
+      "signals": {
+        "registry": "claude-plugins",
+        "score": 64,
+        "sourcesCount": 1,
+        "pluginKey": "apollo::https://github.com/apolloio/apollo-mcp-plugin.git",
+        "registries": "claude-plugins"
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "Claude Plugin"
+    },
+    {
+      "id": "cplug-apollo-skills-f36c7f60",
+      "name": "apollo-skills",
+      "category": "skills",
+      "url": "https://github.com/anthropics/claude-plugins-official",
+      "summary": "Apollo GraphQL agent skills for Claude Code — Apollo Client, Server, Federation, Connectors, Router, Rover CLI, iOS, Kotlin, and the Apollo MCP server. Covers schema design, query optimization, and GraphQL best practices",
+      "signals": {
+        "registry": "claude-plugins",
+        "score": 64,
+        "sourcesCount": 1,
+        "pluginKey": "apollo-skills::https://github.com/apollographql/skills.git",
+        "registries": "claude-plugins"
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "Claude Plugin"
+    },
+    {
+      "id": "cplug-appwrite-f36d26f8",
+      "name": "appwrite",
+      "category": "skills",
+      "url": "https://github.com/anthropics/claude-plugins-official",
+      "summary": "Appwrite tools for Claude Code, including SDK skills, Appwrite MCP servers, and deployment commands.",
+      "signals": {
+        "registry": "claude-plugins",
+        "score": 64,
+        "sourcesCount": 1,
+        "pluginKey": "appwrite::https://github.com/appwrite/claude-plugin.git",
+        "registries": "claude-plugins"
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "Claude Plugin"
+    },
+    {
+      "id": "cplug-asana-6edd3f4f",
+      "name": "asana",
+      "category": "skills",
+      "url": "https://github.com/anthropics/claude-plugins-public/tree/main/external_plugins/asana",
+      "summary": "Asana project management integration. Connects Claude Code to Asana's V2 MCP server to create and manage tasks, search projects, update assignments, and track progress. Requires a one-time Asana OAuth app setup — run /as",
+      "signals": {
+        "registry": "claude-plugins",
+        "score": 64,
+        "sourcesCount": 1,
+        "pluginKey": "asana::./external_plugins/asana",
+        "registries": "claude-plugins"
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "Claude Plugin"
+    },
+    {
+      "id": "cplug-astronomer-data-agents-01f4f9a3",
+      "name": "astronomer-data-agents",
+      "category": "skills",
+      "url": "https://github.com/astronomer/agents",
+      "summary": "Data engineering for Apache Airflow and Astronomer. Author DAGs with best practices, debug pipeline failures, trace data lineage, profile tables, migrate Airflow 2 to 3, and manage local and cloud deployments.",
+      "signals": {
+        "registry": "claude-plugins",
+        "score": 64,
+        "sourcesCount": 1,
+        "pluginKey": "astronomer-data-agents::https://github.com/astronomer/agents.git",
+        "registries": "claude-plugins"
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "Claude Plugin"
+    },
+    {
+      "id": "cplug-atlan-ddaacfc5",
+      "name": "atlan",
+      "category": "skills",
+      "url": "https://github.com/anthropics/claude-plugins-official",
+      "summary": "Atlan data catalog plugin for Claude Code. Search, explore, govern, and manage your data assets through natural language. Powered by the Atlan MCP server with semantic search, lineage traversal, glossary management, data",
+      "signals": {
+        "registry": "claude-plugins",
+        "score": 64,
+        "sourcesCount": 1,
+        "pluginKey": "atlan::https://github.com/atlanhq/agent-toolkit.git",
+        "registries": "claude-plugins"
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "Claude Plugin"
+    },
+    {
+      "id": "cplug-atlassian-f389b9c9",
+      "name": "atlassian",
+      "category": "skills",
+      "url": "https://github.com/atlassian/atlassian-mcp-server",
+      "summary": "Connect to Atlassian products including Jira and Confluence. Search and create issues, access documentation, manage sprints, and integrate your development workflow with Atlassian's collaboration tools.",
+      "signals": {
+        "registry": "claude-plugins",
+        "score": 64,
+        "sourcesCount": 1,
+        "pluginKey": "atlassian::https://github.com/atlassian/atlassian-mcp-server.git",
+        "registries": "claude-plugins"
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "Claude Plugin"
+    },
+    {
+      "id": "cplug-atlassian-twg-cli-0a6becd7",
+      "name": "atlassian-twg-cli",
+      "category": "skills",
+      "url": "https://github.com/anthropics/claude-plugins-official",
+      "summary": "Teamwork Graph CLI is Atlassian's agent-first interface to your entire work context: Jira issues, Confluence pages, Bitbucket PRs, along with your connected third-party data sources. Purpose-built for coding agents like",
+      "signals": {
+        "registry": "claude-plugins",
+        "score": 64,
+        "sourcesCount": 1,
+        "pluginKey": "atlassian-twg-cli::https://github.com/atlassian-labs/twg-plugins",
+        "registries": "claude-plugins"
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "Claude Plugin"
+    }
+  ]
 }

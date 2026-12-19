@@ -1,6 +1,473 @@
 {
   "schemaVersion": 1,
   "feedId": "npm-brew-movers",
-  "updatedAt": "2026-12-16T00:00:00Z",
-  "items": []
+  "updatedAt": "2026-12-19T05:29:23Z",
+  "items": [
+    {
+      "id": "brew-git-delta",
+      "name": "git-delta",
+      "category": "utilities",
+      "url": "https://formulae.brew.sh/formula/git-delta",
+      "summary": "Syntax-highlighting pager for git and diff output",
+      "signals": {
+        "ecosystem": "homebrew",
+        "installs30d": 37778,
+        "installs90d": 63242,
+        "deltaPct": 197,
+        "score": 171.736
+      },
+      "vettedCatalogId": "util-delta",
+      "sourceBadge": "brew 37.8k/30d"
+    },
+    {
+      "id": "brew-bat",
+      "name": "bat",
+      "category": "utilities",
+      "url": "https://formulae.brew.sh/formula/bat",
+      "summary": "Clone of cat(1) with syntax highlighting and Git integration",
+      "signals": {
+        "ecosystem": "homebrew",
+        "installs30d": 45858,
+        "installs90d": 79173,
+        "deltaPct": 175,
+        "score": 162.083
+      },
+      "vettedCatalogId": "util-bat",
+      "sourceBadge": "brew 45.9k/30d"
+    },
+    {
+      "id": "crate-zerocopy",
+      "name": "zerocopy",
+      "category": "utilities",
+      "url": "https://github.com/google/zerocopy",
+      "summary": "Zerocopy makes zero-cost memory manipulation effortless. We write \"unsafe\" so you don't have to.",
+      "signals": {
+        "ecosystem": "crates",
+        "recentDownloads": 416308818,
+        "totalDownloads": 1336752550,
+        "score": 155.149
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "crates 416.3M/90d"
+    },
+    {
+      "id": "brew-ripgrep",
+      "name": "ripgrep",
+      "category": "utilities",
+      "url": "https://formulae.brew.sh/formula/ripgrep",
+      "summary": "Search tool like grep and The Silver Searcher",
+      "signals": {
+        "ecosystem": "homebrew",
+        "installs30d": 97095,
+        "installs90d": 186656,
+        "deltaPct": 117,
+        "score": 138.295
+      },
+      "vettedCatalogId": "util-ripgrep",
+      "sourceBadge": "brew 97.1k/30d"
+    },
+    {
+      "id": "crate-rmcp",
+      "name": "rmcp",
+      "category": "mcps",
+      "url": "https://github.com/modelcontextprotocol/rust-sdk/",
+      "summary": "Rust SDK for Model Context Protocol",
+      "signals": {
+        "ecosystem": "crates",
+        "recentDownloads": 39790902,
+        "totalDownloads": 67618980,
+        "score": 136.796
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "crates 39.8M/90d"
+    },
+    {
+      "id": "crate-rmcp-macros",
+      "name": "rmcp-macros",
+      "category": "mcps",
+      "url": "https://github.com/modelcontextprotocol/rust-sdk/",
+      "summary": "Rust SDK for Model Context Protocol macros library",
+      "signals": {
+        "ecosystem": "crates",
+        "recentDownloads": 21429670,
+        "totalDownloads": 47285428,
+        "score": 131.958
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "crates 21.4M/90d"
+    },
+    {
+      "id": "crate-russh",
+      "name": "russh",
+      "category": "utilities",
+      "url": "https://github.com/warp-tech/russh",
+      "summary": "A client and server SSH library.",
+      "signals": {
+        "ecosystem": "crates",
+        "recentDownloads": 6905608,
+        "totalDownloads": 14071057,
+        "score": 123.106
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "crates 6.9M/90d"
+    },
+    {
+      "id": "npm-anthropic-ai-claude-code",
+      "name": "@anthropic-ai/claude-code",
+      "category": "utilities",
+      "url": "https://www.npmjs.com/package/@anthropic-ai/claude-code",
+      "summary": "npm package @anthropic-ai/claude-code: 15M downloads in the last 7d (+24% vs prior 7d).",
+      "signals": {
+        "ecosystem": "npm",
+        "downloads7d": 14983159,
+        "prevDownloads7d": 12115117,
+        "deltaPct": 24,
+        "score": 122.034
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "npm +24%"
+    },
+    {
+      "id": "npm-modelcontextprotocol-sdk",
+      "name": "@modelcontextprotocol/sdk",
+      "category": "utilities",
+      "url": "https://www.npmjs.com/package/@modelcontextprotocol/sdk",
+      "summary": "npm package @modelcontextprotocol/sdk: 102.8M downloads in the last 7d (+2% vs prior 7d).",
+      "signals": {
+        "ecosystem": "npm",
+        "downloads7d": 102774264,
+        "prevDownloads7d": 100894758,
+        "deltaPct": 2,
+        "score": 121.378
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "npm +2%"
+    },
+    {
+      "id": "npm-openai-codex",
+      "name": "@openai/codex",
+      "category": "harnesses",
+      "url": "https://www.npmjs.com/package/@openai/codex",
+      "summary": "npm package @openai/codex: 33.1M downloads in the last 7d (+12% vs prior 7d).",
+      "signals": {
+        "ecosystem": "npm",
+        "downloads7d": 33097678,
+        "prevDownloads7d": 29567741,
+        "deltaPct": 12,
+        "score": 119.997
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "npm +12%"
+    },
+    {
+      "id": "crate-polars",
+      "name": "polars",
+      "category": "utilities",
+      "url": "https://github.com/pola-rs/polars",
+      "summary": "DataFrame library based on Apache Arrow",
+      "signals": {
+        "ecosystem": "crates",
+        "recentDownloads": 4340462,
+        "totalDownloads": 19110838,
+        "score": 119.476
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "crates 4.3M/90d"
+    },
+    {
+      "id": "crate-agent-client-protocol",
+      "name": "agent-client-protocol",
+      "category": "utilities",
+      "url": "https://github.com/agentclientprotocol/rust-sdk",
+      "summary": "Core protocol types and traits for the Agent Client Protocol",
+      "signals": {
+        "ecosystem": "crates",
+        "recentDownloads": 3391973,
+        "totalDownloads": 7907086,
+        "score": 117.548
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "crates 3.4M/90d"
+    },
+    {
+      "id": "pypi-fastmcp",
+      "name": "fastmcp",
+      "category": "utilities",
+      "url": "https://pypi.org/project/fastmcp/",
+      "summary": "PyPI package fastmcp: 39.3M weekly downloads (142.3M/30d).",
+      "signals": {
+        "ecosystem": "pypi",
+        "downloads7d": 39274395,
+        "downloads30d": 142307098,
+        "deltaPct": 18,
+        "score": 117.118
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "PyPI +18%"
+    },
+    {
+      "id": "pypi-ruff",
+      "name": "ruff",
+      "category": "utilities",
+      "url": "https://pypi.org/project/ruff/",
+      "summary": "PyPI package ruff: 118.7M weekly downloads (481.1M/30d).",
+      "signals": {
+        "ecosystem": "pypi",
+        "downloads7d": 118690066,
+        "downloads30d": 481081616,
+        "deltaPct": 6,
+        "score": 116.642
+      },
+      "vettedCatalogId": "lsp-ruff",
+      "sourceBadge": "PyPI +6%"
+    },
+    {
+      "id": "npm-playwright-mcp",
+      "name": "@playwright/mcp",
+      "category": "mcps",
+      "url": "https://www.npmjs.com/package/@playwright/mcp",
+      "summary": "npm package @playwright/mcp: 13.5M downloads in the last 7d (+16% vs prior 7d).",
+      "signals": {
+        "ecosystem": "npm",
+        "downloads7d": 13495817,
+        "prevDownloads7d": 11653970,
+        "deltaPct": 16,
+        "score": 116.553
+      },
+      "vettedCatalogId": "mcp-playwright",
+      "sourceBadge": "npm +16%"
+    },
+    {
+      "id": "crate-rig-core",
+      "name": "rig-core",
+      "category": "utilities",
+      "url": "https://github.com/0xPlaygrounds/rig",
+      "summary": "An opinionated library for building LLM powered applications.",
+      "signals": {
+        "ecosystem": "crates",
+        "recentDownloads": 2749518,
+        "totalDownloads": 5632474,
+        "score": 115.907
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "crates 2.7M/90d"
+    },
+    {
+      "id": "pypi-mcp",
+      "name": "mcp",
+      "category": "mcps",
+      "url": "https://pypi.org/project/mcp/",
+      "summary": "PyPI package mcp: 95.6M weekly downloads (390.6M/30d).",
+      "signals": {
+        "ecosystem": "pypi",
+        "downloads7d": 95615875,
+        "downloads30d": 390582797,
+        "deltaPct": 5,
+        "score": 114.727
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "PyPI +5%"
+    },
+    {
+      "id": "pypi-uv",
+      "name": "uv",
+      "category": "utilities",
+      "url": "https://pypi.org/project/uv/",
+      "summary": "PyPI package uv: 50.1M weekly downloads (205.7M/30d).",
+      "signals": {
+        "ecosystem": "pypi",
+        "downloads7d": 50050115,
+        "downloads30d": 205733549,
+        "deltaPct": 4,
+        "score": 110.192
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "PyPI +4%"
+    },
+    {
+      "id": "crate-hotpath-macros",
+      "name": "hotpath-macros",
+      "category": "utilities",
+      "url": "https://github.com/hotpath-rs/hotpath",
+      "summary": "One profiler for CPU, time, memory, SQL, and async code - quickly find and debug performance bottlenecks. Proc macros crate.",
+      "signals": {
+        "ecosystem": "crates",
+        "recentDownloads": 1261753,
+        "totalDownloads": 1948901,
+        "score": 109.818
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "crates 1.3M/90d"
+    },
+    {
+      "id": "crate-hotpath",
+      "name": "hotpath",
+      "category": "utilities",
+      "url": "https://github.com/hotpath-rs/hotpath",
+      "summary": "One profiler for CPU, time, memory, SQL, and async code - quickly find and debug performance bottlenecks.",
+      "signals": {
+        "ecosystem": "crates",
+        "recentDownloads": 1259118,
+        "totalDownloads": 1950969,
+        "score": 109.801
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "crates 1.3M/90d"
+    },
+    {
+      "id": "brew-gh",
+      "name": "gh",
+      "category": "utilities",
+      "url": "https://formulae.brew.sh/formula/gh",
+      "summary": "GitHub command-line tool",
+      "signals": {
+        "ecosystem": "homebrew",
+        "installs30d": 408853,
+        "installs90d": 997186,
+        "deltaPct": 39,
+        "score": 109.285
+      },
+      "vettedCatalogId": "util-gh",
+      "sourceBadge": "brew 408.9k/30d"
+    },
+    {
+      "id": "crate-office_oxide",
+      "name": "office_oxide",
+      "category": "utilities",
+      "url": "https://github.com/yfedoseev/office_oxide",
+      "summary": "The fastest Office document processing library — DOCX, XLSX, PPTX, DOC, XLS, PPT",
+      "signals": {
+        "ecosystem": "crates",
+        "recentDownloads": 1160447,
+        "totalDownloads": 1808472,
+        "score": 109.163
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "crates 1.2M/90d"
+    },
+    {
+      "id": "crate-pdf_oxide",
+      "name": "pdf_oxide",
+      "category": "utilities",
+      "url": "https://github.com/yfedoseev/pdf_oxide",
+      "summary": "The fastest Rust PDF library — 0.8ms mean, 5× faster than the industry leaders, 100% pass rate on 3,830 real-world PDFs. Text extraction, Markdown/HTML conversion, PDF creation and editing.",
+      "signals": {
+        "ecosystem": "crates",
+        "recentDownloads": 1159500,
+        "totalDownloads": 2141587,
+        "score": 109.157
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "crates 1.2M/90d"
+    },
+    {
+      "id": "crate-rig-agent",
+      "name": "rig-agent",
+      "category": "utilities",
+      "url": "https://github.com/0xPlaygrounds/rig",
+      "summary": "Rig's classic agent runtime.",
+      "signals": {
+        "ecosystem": "crates",
+        "recentDownloads": 1109498,
+        "totalDownloads": 1244918,
+        "score": 108.812
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "crates 1.1M/90d"
+    },
+    {
+      "id": "crate-i-slint-backend-testing",
+      "name": "i-slint-backend-testing",
+      "category": "utilities",
+      "url": "https://github.com/slint-ui/slint",
+      "summary": "Testing backend for Slint",
+      "signals": {
+        "ecosystem": "crates",
+        "recentDownloads": 946928,
+        "totalDownloads": 1153544,
+        "score": 107.574
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "crates 946.9k/90d"
+    },
+    {
+      "id": "npm-opencode-ai",
+      "name": "opencode-ai",
+      "category": "harnesses",
+      "url": "https://www.npmjs.com/package/opencode-ai",
+      "summary": "npm package opencode-ai: 3.7M downloads in the last 7d (+15% vs prior 7d).",
+      "signals": {
+        "ecosystem": "npm",
+        "downloads7d": 3707612,
+        "prevDownloads7d": 3236284,
+        "deltaPct": 15,
+        "score": 107.536
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "npm +15%"
+    },
+    {
+      "id": "pypi-ty",
+      "name": "ty",
+      "category": "utilities",
+      "url": "https://pypi.org/project/ty/",
+      "summary": "PyPI package ty: 15.9M weekly downloads (61.3M/30d).",
+      "signals": {
+        "ecosystem": "pypi",
+        "downloads7d": 15873672,
+        "downloads30d": 61308546,
+        "deltaPct": 11,
+        "score": 107.409
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "PyPI +11%"
+    },
+    {
+      "id": "npm-repomix",
+      "name": "repomix",
+      "category": "utilities",
+      "url": "https://www.npmjs.com/package/repomix",
+      "summary": "npm package repomix: 351.2k downloads in the last 7d (+40% vs prior 7d).",
+      "signals": {
+        "ecosystem": "npm",
+        "downloads7d": 351211,
+        "prevDownloads7d": 251077,
+        "deltaPct": 40,
+        "score": 107.184
+      },
+      "vettedCatalogId": "util-repomix",
+      "sourceBadge": "npm +40%"
+    },
+    {
+      "id": "brew-uv",
+      "name": "uv",
+      "category": "utilities",
+      "url": "https://formulae.brew.sh/formula/uv",
+      "summary": "Extremely fast Python package installer and resolver, written in Rust",
+      "signals": {
+        "ecosystem": "homebrew",
+        "installs30d": 278943,
+        "installs90d": 683570,
+        "deltaPct": 38,
+        "score": 106.128
+      },
+      "vettedCatalogId": "util-uv",
+      "sourceBadge": "brew 278.9k/30d"
+    },
+    {
+      "id": "crate-usearch",
+      "name": "usearch",
+      "category": "utilities",
+      "url": "https://github.com/unum-cloud/USearch",
+      "summary": "Smaller & Faster Single-File Vector Search Engine from Unum",
+      "signals": {
+        "ecosystem": "crates",
+        "recentDownloads": 759021,
+        "totalDownloads": 1992603,
+        "score": 105.845
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "crates 759k/90d"
+    }
+  ]
 }
