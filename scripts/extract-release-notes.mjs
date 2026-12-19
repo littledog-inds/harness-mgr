@@ -78,7 +78,7 @@ function assertValidTag(raw, label = 'tag') {
   return trimmed;
 }
 
-function assertValidRepoSlug(raw) {
+export function assertValidRepoSlug(raw) {
   if (typeof raw !== 'string') {
     throw new Error('Invalid repo slug: expected "owner/repo".');
   }
@@ -351,6 +351,48 @@ export function extractPrevTagFromChangelog(changelogMarkdown, version, repoSlug
   }
 
   return null;
+}
+
+/**
+ * Select by publication time, independent of API page order and raw Git tags.
+ * A bad explicit link must stop publication, even when a replacement exists.
+ *
+ * @param {Array<{tag_name: string, draft: boolean, prerelease: boolean, published_at: string|null, name?: string|null}>} releases
+ * @param {string} version
+ * @param {string|null} linkedTag
+ * @param {Set<string>} [ancestors] Required for fallback and release builds.
+ */
+export function selectPublishedPredecessor(releases, version, linkedTag, ancestors) {
+  const current = `v${assertValidSemver(version)}`;
+  let latest = null;
+  let latestTime = -Infinity;
+  for (const release of releases) {
+    const tag = release?.tag_name;
+    if (typeof tag !== 'string' || !TAG_RE.test(tag) || tag.includes('-') || tag === current ||
+        release.draft !== false || release.prerelease !== false ||
+        typeof release.published_at !== 'string' ||
+        !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/.test(release.published_at)) continue;
+    // Historical halted tags have GitHub notices but no published artifacts.
+    if (typeof release.name === 'string' && release.name.toLowerCase().includes('no binaries published')) continue;
+    const time = Date.parse(release.published_at);
+    if (!Number.isFinite(time)) continue;
+    if (tag === linkedTag) {
+      if (ancestors && !ancestors.has(tag)) {
+        throw new Error(`CHANGELOG.md: ${tag} is not an ancestor tag of ${current}.`);
+      }
+      return tag;
+    }
+    if (ancestors?.has(tag) && time > latestTime) {
+      latest = tag;
+      latestTime = time;
+    }
+  }
+  if (linkedTag) {
+    const hint = latest ? ` Compare ${latest}...${current} instead.` : '';
+    throw new Error(`CHANGELOG.md: ${linkedTag} has no published stable GitHub Release.${hint}`);
+  }
+  if (!latest) throw new Error(`No published stable GitHub Release ancestor found for ${current}.`);
+  return latest;
 }
 
 /**

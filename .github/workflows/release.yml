@@ -644,38 +644,28 @@ jobs:
         run: |
           set -euo pipefail
 
-          # Resolve predecessor tag relative to target release (immune to reruns after newer releases):
-          # 1) CHANGELOG.md compare link for PKG_VERSION (must resolve to an eligible ancestor commit)
-          # 2) Eligible ancestor tag via git describe (only when no compare link is present)
-          prev_tag=""
-          cl_prev="$(node --input-type=module -e '
+          # Recheck publication at note generation. A missing link uses the latest
+          # published ancestor of HEAD. An unpublished link is a hard error.
+          prev_tag="$(node --input-type=module -e '
             import fs from "node:fs";
-            import { extractPrevTagFromChangelog } from "./scripts/extract-release-notes.mjs";
-            const md = fs.readFileSync("CHANGELOG.md", "utf8");
-            const prev = extractPrevTagFromChangelog(md, process.env.PKG_VERSION, process.env.GH_REPO);
-            if (prev) process.stdout.write(prev);
+            import { resolveReleasePredecessor } from "./scripts/check-release.mjs";
+            try {
+              process.stdout.write(resolveReleasePredecessor({
+                changelogText: fs.readFileSync("CHANGELOG.md", "utf8"),
+                version: process.env.PKG_VERSION,
+                repoSlug: process.env.GH_REPO,
+                requireAncestor: true,
+              }));
+            } catch (err) {
+              console.error("::error::" + err.message);
+              process.exitCode = 1;
+            }
           ')"
-          if [ -n "$cl_prev" ]; then
-            if [ "$cl_prev" = "$RELEASE_TAG" ] \
-              || ! git rev-parse --verify --quiet "refs/tags/${cl_prev}^{commit}" >/dev/null \
-              || ! git merge-base --is-ancestor "refs/tags/${cl_prev}^{commit}" HEAD; then
-              echo "::error::CHANGELOG.md compare link predecessor '${cl_prev}' for v${PKG_VERSION} does not resolve to an ancestor tag of ${RELEASE_TAG}."
-              exit 1
-            fi
-            prev_tag="$cl_prev"
-          else
-            candidate="$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' "${RELEASE_TAG}^" 2>/dev/null || true)"
-            if [[ "$candidate" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] && [ "$candidate" != "$RELEASE_TAG" ]; then
-              prev_tag="$candidate"
-            fi
-          fi
 
           PR_NOTES_FILE="$(mktemp)"
           trap 'rm -f "$PR_NOTES_FILE"' EXIT
           gen_args=(api "repos/${GH_REPO}/releases/generate-notes" -f "tag_name=${RELEASE_TAG}" --jq '.body')
-          if [ -n "$prev_tag" ]; then
-            gen_args+=(-f "previous_tag_name=${prev_tag}")
-          fi
+          gen_args+=(-f "previous_tag_name=${prev_tag}")
           if ! gh "${gen_args[@]}" > "$PR_NOTES_FILE" 2>/dev/null; then
             : > "$PR_NOTES_FILE"
           fi
@@ -688,9 +678,7 @@ jobs:
             --tarball "$TARBALL_NAME"
             --out dist/RELEASE_NOTES.md
           )
-          if [ -n "$prev_tag" ]; then
-            extract_args+=(--prev-tag "$prev_tag")
-          fi
+          extract_args+=(--prev-tag "$prev_tag")
           if [ -s "$PR_NOTES_FILE" ]; then
             extract_args+=(--pr-notes-file "$PR_NOTES_FILE")
           fi
