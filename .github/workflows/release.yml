@@ -231,7 +231,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, macos-latest]
         node-version: ['22', '24']
     permissions:
       contents: read
@@ -249,7 +249,7 @@ jobs:
           node-version: ${{ matrix.node-version }}
 
       - name: Syntax-check all JS/MJS files
-        run: |
+        run: &compat-syntax |
           node --input-type=module -e '
           import fs from "node:fs";
           import path from "node:path";
@@ -278,6 +278,41 @@ jobs:
 
       - name: Run test suite with coverage
         run: npm run test:coverage
+
+  # Split each Windows version into four shards without V8 coverage (#1312).
+  node-compat-windows:
+    name: Node compat pre-publish gate (windows-latest / Node ${{ matrix.node-version }} / shard ${{ matrix.shard }}/4)
+    needs: [advisory-gate]
+    runs-on: windows-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+        node-version: ['22', '24']
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout exact event commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Setup Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          package-manager-cache: false
+          node-version: ${{ matrix.node-version }}
+
+      - name: Syntax-check all JS/MJS files
+        run: *compat-syntax
+
+      - name: Run lint checks
+        run: npm run lint
+
+      - name: Run test suite shard ${{ matrix.shard }}/4
+        run: node --test --test-shard=${{ matrix.shard }}/4 --test-concurrency=2
 
   prepublish-e2e: # zizmor: ignore[self-repository] same commit; actionlint 1.7.12 rejects the $/ syntax
     needs: [advisory-gate]
@@ -358,7 +393,7 @@ jobs:
   release:
     name: Pack, GitHub Release & npm publish
     if: success() && github.ref_type == 'tag' && !inputs.dry_run
-    needs: [advisory-gate, build-windows-launchers, live-e2e, node-compat, prepublish-e2e, validate, arm64-linux]
+    needs: [advisory-gate, build-windows-launchers, live-e2e, node-compat, node-compat-windows, prepublish-e2e, validate, arm64-linux]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: release
