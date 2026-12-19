@@ -818,36 +818,44 @@ test('async native move retries the first draft stat after the move', async t =>
 });
 
 for (const acquire of [withCacheWipeLock, withCacheWipeLockAsync]) {
-  test(`${acquire.name} cannot defer abandoned guard removal past its own claim`, async t => {
-    const { dir, lock, guard } = cacheFixture(t);
-    const next = guard + '.reclaim1';
-    t.after(() => fs.rmSync(next, { force: true }));
-    const dead = JSON.stringify({ pid: 999999999, nonce: 'dead', scope: OWNER_SCOPE });
-    const peer = JSON.stringify({ pid: process.pid, nonce: 'peer', scope: OWNER_SCOPE });
-    fs.writeFileSync(guard, dead, { flag: 'wx', mode: 0o600 });
-    fs.writeFileSync(lock, 'stale', { flag: 'wx', mode: 0o600 });
-    fs.utimesSync(lock, 1, 1);
-    const { openSync } = fs;
-    let faults = 0;
-    t.mock.method(fs, 'openSync', (file, ...args) => {
-      if (file === guard && fs.existsSync(next)) {
-        faults++;
-        throw Object.assign(new Error('busy'), { code: 'EMFILE' });
+  for (const operation of ['openSync', 'unlinkSync']) {
+    test(`${acquire.name} cannot defer abandoned guard removal after ${operation} fails`, async t => {
+      const { dir, lock, guard } = cacheFixture(t);
+      const next = guard + '.reclaim1';
+      t.after(() => fs.rmSync(next, { force: true }));
+      const dead = JSON.stringify({ pid: 999999999, nonce: 'dead', scope: OWNER_SCOPE });
+      const peer = JSON.stringify({ pid: process.pid, nonce: 'peer', scope: OWNER_SCOPE });
+      fs.writeFileSync(guard, dead, { flag: 'wx', mode: 0o600 });
+      fs.writeFileSync(lock, 'stale', { flag: 'wx', mode: 0o600 });
+      fs.utimesSync(lock, 1, 1);
+      const original = fs[operation];
+      let faults = 0;
+      t.mock.method(fs, operation, (file, ...args) => {
+        if (file === guard && fs.existsSync(next)) {
+          faults++;
+          throw Object.assign(new Error('busy'), { code: 'EMFILE' });
+        }
+        return original(file, ...args);
+      });
+      const opts = { waitMs: 0, busyValue: 'busy' };
+      const removedStaleLock = operation === 'unlinkSync';
+      assert.equal(await acquire(dir, () => 'entered', opts), removedStaleLock ? 'entered' : 'busy');
+      t.mock.restoreAll();
+      assert.ok(faults >= (removedStaleLock ? 1 : 2));
+      if (removedStaleLock) {
+        // Re-enter recovery after the failed guard unlink, with a peer holding the next claim.
+        fs.writeFileSync(lock, 'stale', { flag: 'wx', mode: 0o600 });
+        fs.utimesSync(lock, 1, 1);
       }
-      return openSync(file, ...args);
+      assert.doesNotThrow(() => fs.writeFileSync(next, peer, { flag: 'wx', mode: 0o600 }),
+        'the async or sync claimant must release its own guard');
+      assert.equal(await acquire(dir, () => 'entered', opts), 'busy');
+      assert.equal(fs.readFileSync(guard, 'utf8'), dead);
+      assert.equal(fs.readFileSync(next, 'utf8'), peer);
+      fs.unlinkSync(next);
+      assert.equal(await acquire(dir, () => 'retry', opts), 'retry');
     });
-    const opts = { waitMs: 0, busyValue: 'busy' };
-    assert.equal(await acquire(dir, () => 'entered', opts), 'busy');
-    t.mock.restoreAll();
-    assert.ok(faults >= 2);
-    assert.doesNotThrow(() => fs.writeFileSync(next, peer, { flag: 'wx', mode: 0o600 }),
-      'the async or sync claimant must release its own guard');
-    assert.equal(await acquire(dir, () => 'entered', opts), 'busy');
-    assert.equal(fs.readFileSync(guard, 'utf8'), dead);
-    assert.equal(fs.readFileSync(next, 'utf8'), peer);
-    fs.unlinkSync(next);
-    assert.equal(await acquire(dir, () => 'retry', opts), 'retry');
-  });
+  }
 }
 
 for (const acquire of [withCacheWipeLock, withCacheWipeLockAsync]) {
