@@ -18,6 +18,7 @@ import {
   resolveWindowsExplorerExe,
 } from './platform.js';
 import { getAppVersion } from './app-version.js';
+import { formatLogStatus, pickBatchFailure } from './bug-report-log.js';
 import { buildNoticeBugReportSection } from './bug-report-notice.js';
 import { formatFieldFixPreview, formatTroubleshootBugDraftPreview } from './troubleshoot-session.js';
 import { buildDoctorFixFailureBugSection } from './doctor/fix-failure-packets.js';
@@ -115,11 +116,18 @@ function pickLastMeaningfulLogLine(redactedLines, homeDir) {
   return '';
 }
 
-function buildAutoLogDescription({ cleanTask, cleanCmd, statusStr, lastLine }) {
+function buildAutoLogDescription({ cleanTask, cleanCmd, statusStr, redactedLines, trimmed, homeDir }) {
   const taskSpan = escapeInlineCodeSpan(cleanTask);
   const cmdPart = cleanCmd ? ` while running \`${escapeInlineCodeSpan(cleanCmd)}\`` : '';
+  const summary = `\`${taskSpan}\` ${statusStr}${cmdPart}.`;
+  const failure = statusStr.startsWith('failed') ? pickBatchFailure(redactedLines) : null;
+  if (failure) {
+    const item = escapeInlineCodeSpan(redactSingleLine(failure.item, { homeDir, maxLen: 160 - failure.outcome.length }));
+    return `${summary} Failed item: \`${item}${failure.outcome}\`.`;
+  }
+  const lastLine = pickLastMeaningfulLogLine(trimmed, homeDir);
   const tailPart = lastLine ? ` Last output: \`${lastLine}\`.` : '';
-  return `\`${taskSpan}\` ${statusStr}${cmdPart}.${tailPart}`;
+  return `${summary}${tailPart}`;
 }
 
 function buildAutoItemDescription(safeItem) {
@@ -168,26 +176,6 @@ function chooseSafeMarkdownFence(text) {
     }
   }
   return '`'.repeat(Math.max(3, longest + 1));
-}
-
-function formatLogStatus({ ok, cancelled, exitCode, signal = null, blockedInstallScripts = null }) {
-  if (cancelled) return 'cancelled';
-  if (signal) return `failed (signal ${signal})`;
-  if (ok === true && Array.isArray(blockedInstallScripts) && blockedInstallScripts.length > 0) {
-    return Number.isInteger(exitCode)
-      ? `completed with unreviewed install scripts (exit code ${exitCode})`
-      : 'completed with unreviewed install scripts';
-  }
-  if (ok === true) {
-    return Number.isInteger(exitCode) ? `succeeded (exit code ${exitCode})` : 'succeeded';
-  }
-  if (ok === false) {
-    return Number.isInteger(exitCode) ? `failed (exit code ${exitCode})` : 'failed';
-  }
-  if (Number.isInteger(exitCode)) {
-    return exitCode === 0 ? 'succeeded (exit code 0)' : `failed (exit code ${exitCode})`;
-  }
-  return 'completed';
 }
 
 function summarizeWslEnvironment(wslInfo, platform, opts = {}) {
@@ -685,8 +673,7 @@ export function buildBugReportDraft(opts = {}) {
         ? `### Redacted Output (last ${trimmed.length} of ${redactedLines.length} lines)`
         : `### Redacted Output (${trimmed.length} ${trimmed.length === 1 ? 'line' : 'lines'})`;
 
-    const lastLine = pickLastMeaningfulLogLine(trimmed, homeDir);
-    autoDescription = buildAutoLogDescription({ cleanTask, cleanCmd, statusStr, lastLine });
+    autoDescription = buildAutoLogDescription({ cleanTask, cleanCmd, statusStr, redactedLines, trimmed, homeDir });
     finalDescription = cleanUserDescription || autoDescription;
 
     title = redactSingleLine(`Bug: ${cleanTask} (${statusStr})`, { homeDir, maxLen: MAX_TITLE_CHARS });

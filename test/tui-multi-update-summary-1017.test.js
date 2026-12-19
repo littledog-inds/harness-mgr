@@ -20,6 +20,7 @@ import {
   formatLogModalOutcomeNotice,
   renderLogModal,
 } from '../src/tui/modals.js';
+import { buildBugReportDraft } from '../src/bug-report.js';
 import { runTui } from '../src/tui.js';
 
 async function withDisplayModesAsync({ color, icons }, fn) {
@@ -227,6 +228,90 @@ test('#1017: runBatchHarnessUpdates reports partial failures, exit codes, thrown
   assert.equal(errLine?.meta?.stream, 'stderr', 'thrown error must emit on stderr so runInModal records lastErrLine');
   const summaryLine = emitted.find((e) => e.line.includes('=== Summary:'));
   assert.equal(summaryLine?.isErr, true, 'summary header must use error styling when any item fails');
+});
+
+for (const [platform, isWsl, icons] of [
+  ['darwin', false, 'nerd'],
+  ['win32', false, 'ascii'],
+  ['linux', false, 'unicode'],
+  ['linux', true, 'ascii'],
+]) {
+  test(`#1343: report names the failed update before a final success (${isWsl ? 'WSL' : platform})`, async () => {
+    const items = Array.from({ length: 9 }, (_, i) => ({ name: `Tool ${i + 1}` }));
+    items.push(
+      makeOutdatedHarness('rustup', 'Rustup (cargo)', '1.29.2', '1.29.4', 'brew upgrade rustup'),
+      makeOutdatedHarness('oxlint', 'Oxlint', '1.97.0', '1.98.0', 'npm install -g oxlint@latest')
+    );
+    const modal = { title: 'Update all 11 outdated harnesses', lines: [] };
+    const result = await withDisplayModesAsync({ color: false, icons }, () =>
+      runBatchHarnessUpdates({
+        state: { modal },
+        items,
+        render: () => {},
+        onLine: (line) => modal.lines.push(line),
+        updateHostHarness: async (item) => item.id === 'rustup' ? { ok: false, code: 1 } : { ok: true },
+      })
+    );
+    assert.equal(result.ok, false);
+    assert.equal(modal.batch.succeeded, 10);
+    assert.equal(modal.batch.failed, 1);
+    const draft = buildBugReportDraft({
+      contextKind: 'log', platform, isWsl,
+      modal: { ...modal, ok: result.ok, lines: platform === 'win32' ? modal.lines.join('\r\n') : modal.lines },
+    });
+    assert.match(draft.description, /Rustup \(cargo\).*: failed \(exit 1\)/);
+    assert.doesNotMatch(draft.description, /Oxlint|Last output:/);
+    assert.ok(draft.body.includes(draft.description));
+    assert.match(draft.body, /10\/11 succeeded, 1 failed ===[\s\S]*Rustup .*: failed \(exit 1\)\r?\n.*Oxlint .*: ok/);
+  });
+}
+
+test('#1343: first failed item survives the output limit, redaction and inline code escaping', () => {
+  const homeDir = '/test-home';
+  const secret = ['ghp', 'a'.repeat(36)].join('_');
+  const lines = [
+    '=== Summary: 120/122 succeeded, 2 failed ===',
+    `  x Tool \`name\` ${homeDir}/bin ${secret} ${'a'.repeat(200)}: failed (exit -1)`,
+    '  x Other: failed',
+    ...Array.from({ length: 120 }, (_, i) => `  + Tool ${i}: ok`),
+  ];
+  const draft = buildBugReportDraft({ contextKind: 'log', homeDir, modal: { ok: false, lines } });
+  assert.match(draft.description, /Tool 'name'.*\.\.\.: failed \(exit -1\)/);
+  assert.ok(!draft.body.includes(homeDir));
+  assert.ok(!draft.body.includes(secret));
+  assert.match(draft.body, /last 120 of 123 lines/);
+});
+
+test('#1343: latest summary wins, missing exit codes stay absent and user descriptions take precedence', () => {
+  const lines = [
+    '=== Summary: 0/1 succeeded, 1 failed ===',
+    '  x Old: failed (exit 1)',
+    '=== Summary: 1/2 succeeded, 1 failed ===',
+    '  x Current: failed',
+    '  + Last: ok (1 unreviewed script)',
+  ];
+  const draft = buildBugReportDraft({
+    contextKind: 'log', modal: { ok: false, lines }, userDescription: 'Custom report',
+  });
+  assert.equal(draft.description, 'Custom report');
+  assert.match(draft.autoDescription, /`Current: failed`/);
+  assert.doesNotMatch(draft.autoDescription, /Old|Last|exit/);
+});
+
+test('#1343: ordinary, cancelled, successful and incomplete logs keep the last meaningful output', () => {
+  const summary = ['=== Summary: 0/1 succeeded, 1 failed ===', '  x Tool: failed (exit 2)'];
+  for (const modal of [
+    { ok: false, lines: [summary[1]] },
+    { ok: false, cancelled: true, lines: summary },
+    { ok: true, lines: summary },
+    { ok: false, lines: ['=== Summary: 2/3 succeeded, 1 failed ===', summary[1]] },
+    { ok: false, lines: [summary[0], '  + Tool: ok', summary[1]] },
+    { ok: false, lines: ['=== Summary: 1/2 succeeded, 1 failed ===', summary[1], summary[1]] },
+  ]) {
+    const lines = [...modal.lines, 'Final message', '---', ''];
+    const draft = buildBugReportDraft({ contextKind: 'log', modal: { ...modal, lines } });
+    assert.match(draft.description, /Last output: `Final message`/);
+  }
 });
 
 test('#1017: runBatchHarnessUpdates handles cancellation mid-batch and ASCII-only mode cleanly', async () => {
