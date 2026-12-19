@@ -1,3 +1,4 @@
+import { activeKey } from '../keybindings.js';
 import {
   c,
   theme,
@@ -20,13 +21,18 @@ const MAX_DIGIT_KEYS = 9;
 /**
  * @param {any} act
  * @param {boolean} isAscii
+ * @param {any} state
+ * @param {string} tab
  * @returns {string}
  */
-function formatActionTail(act, isAscii) {
+function formatActionTail(act, isAscii, state, tab) {
   /** @type {string[]} */
   const shortcuts = Array.isArray(act?.shortcuts) ? act.shortcuts : [];
   const detail = act?.shortcuts ? act.detail : act?.hint;
-  const keycaps = shortcuts.map((k) => theme.keyCap(normalizeAsciiChrome(k, isAscii))).join(theme.subtle('/'));
+  const keycaps = shortcuts.map((k) => {
+    const label = act.isMoreOptions ? k : activeKey(state, tab, k);
+    return theme.keyCap(normalizeAsciiChrome(label, isAscii));
+  }).join(theme.subtle('/'));
   const detailText = typeof detail === 'string' && detail ? theme.muted(normalizeAsciiChrome(detail, isAscii)) : '';
   return [keycaps, detailText].filter(Boolean).map((s) => ` ${s}`).join('');
 }
@@ -65,9 +71,10 @@ function buildFooterCandidates(assembled, inMore, withMore, numRange, g) {
  * @param {number} totalW
  * @param {number | null} [totalH]
  * @param {Record<string, any> | null} [meta]
+ * @param {any} [state]
  * @returns {string[]}
  */
-export function buildActionMenuModal(menu, totalW, totalH = null, meta = null) {
+export function buildActionMenuModal(menu, totalW, totalH = null, meta = null, state = null) {
   const safeW = Math.max(24, Math.floor(Number(totalW) || 80));
   const boxW = Math.min(safeW, Math.max(Math.min(54, safeW), safeW - 12), 72);
   const innerW = Math.max(16, boxW - 2);
@@ -128,7 +135,7 @@ export function buildActionMenuModal(menu, totalW, totalH = null, meta = null) {
       : normalizeAsciiChrome(sanitizeText(String(act?.label ?? '')), g.isAscii);
     const styled = act?.destructive ? theme.warn(rawLabel) : theme.text(rawLabel);
     const lbl = isSel ? c.bold(styled) : styled;
-    const line = prefix + num + lbl + formatActionTail(act, g.isAscii);
+    const line = prefix + num + lbl + formatActionTail(act, g.isAscii, state, assembled ? menu.tab : '');
     content.push(isSel ? paintSelectedRow(line, innerW) : truncateVisible(line, innerW));
   });
   if (!tightFooter) content.push('');

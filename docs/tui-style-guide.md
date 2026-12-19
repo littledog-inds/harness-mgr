@@ -84,6 +84,7 @@ Put `Esc` last. Use `buildModalFooter()` for every modal. Supply candidates from
 Keep hint counts equal in color and ASCII at each viewport.
 
 Use one command per shortcut across global keys and the active tab. Check each modal separately.
+Register each global or tab shortcut and each alternate key in `src/keybindings.js`. Use its stable ID for saved overrides.
 Keep the command the same across row kinds. Case matters. Use `npm run ux:check` to check for collisions.
 On Doctor, `a` always means Ask Agent. `S` or `Ctrl+A` selects or clears all visible fixable findings.
 On Ecosystem, `H` hides or shows unconfigured entries. Shell profiles use `h` for history, `d` for diff and `u` for restore.

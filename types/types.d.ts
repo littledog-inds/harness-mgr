@@ -748,6 +748,7 @@ export type HmConfig = {
     offlineMode: boolean;
     useGithubToken: boolean;
     registryUrl: string | null;
+    keybindings: Record<string, string>;
     askAgent: string | null;
     troubleshootAllowWrite: boolean;
     discoverLimitPerCategory: number;
@@ -1636,6 +1637,7 @@ export type CliJsonValidationResult = {
  * @property {boolean} offlineMode
  * @property {boolean} useGithubToken
  * @property {string | null} registryUrl
+ * @property {Record<string, string>} keybindings
  * @property {string | null} askAgent
  * @property {boolean} troubleshootAllowWrite
  * @property {number} discoverLimitPerCategory

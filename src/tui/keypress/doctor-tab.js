@@ -16,7 +16,7 @@ export function doctorItemAllowsAddPath(item) {
   return Boolean(item) && item.kind !== 'path-pending-restart' && item.autoAddPath !== false;
 }
 
-async function handleDoctorBatchKeys(ctx, str, key, item) {
+function handleDoctorBatchKeys(ctx, str, key, item) {
   const { state, actions } = ctx;
   const {
     askAgentForDoctorItem,
@@ -30,7 +30,7 @@ async function handleDoctorBatchKeys(ctx, str, key, item) {
   if (str === ' ' || key?.name === 'space') { toggleDoctorBatchSelectCurrent?.(); return true; }
   if (str === 'g') { openDoctorBatchGroupPicker?.(); return true; }
   if (str === 'E') { openDoctorExportBundleMenu?.(); return true; }
-  if (str === 'A') { await openDoctorFixAuditModal?.(); return true; }
+  if (str === 'A') return Promise.resolve(openDoctorFixAuditModal?.()).then(() => true);
   if (!key?.meta && ((key?.ctrl && key.name === 'a') || (!key?.ctrl && str === 'S'))) {
     toggleDoctorBatchSelectAllFixable?.();
     return true;
@@ -40,8 +40,7 @@ async function handleDoctorBatchKeys(ctx, str, key, item) {
     return true;
   }
   if (str === 'f' && countDoctorBatchSelected(state) > 0 && typeof confirmApplySelectedDoctorBatch === 'function') {
-    await confirmApplySelectedDoctorBatch();
-    return true;
+    return Promise.resolve(confirmApplySelectedDoctorBatch()).then(() => true);
   }
   return false;
 }
@@ -78,7 +77,8 @@ export async function handleDoctorTabKeypress(ctx, str, _key) {
     copyRedactedDoctorReport,
   } = actions;
   const item = getActiveItem('doctor');
-  if (await handleDoctorBatchKeys(ctx, str, _key, item)) return true;
+  const batch = handleDoctorBatchKeys(ctx, str, _key, item);
+  if (batch) return batch;
   if (str === 'B') { await runBatchNativeDoctors(); return true; }
   // `c` copies everywhere else too; `R` is the global full refresh (#266) and never reaches this handler.
   if (str === 'c') { copyRedactedDoctorReport(); return true; }
@@ -179,16 +179,12 @@ export async function handleDoctorTabKeypress(ctx, str, _key) {
   if (str === 'i' && item) {
     if (item.kind === 'mcp-broken') {
       jumpToDiscoverForInstall('mcp', item.discoverQuery || item.mcp?.name || '');
-      return true;
-    }
-    if (item.kind === 'lsp-broken' || item.kind === 'lsp-off-path' || item.kind === 'lsp-unwired') {
+    } else if (['lsp-broken', 'lsp-off-path', 'lsp-unwired'].includes(item.kind)) {
       jumpToDiscoverForInstall('lsp', item.discoverQuery || item.lsp?.command || item.lsp?.name || '');
-      return true;
-    }
-    if (item.kind === 'toolchain') {
+    } else if (item.kind === 'toolchain') {
       jumpToDiscoverForInstall('utility', item.discoverQuery || item.toolchain?.name || '');
-      return true;
-    }
+    } else return false;
+    return true;
   }
   if (str === 'x' && item?.kind === 'hm-shadowed') {
     await confirmApplyDoctorItemFix(item);
