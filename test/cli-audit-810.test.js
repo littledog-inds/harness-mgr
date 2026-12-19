@@ -220,6 +220,7 @@ test('#810 (2): bare --diff works with shells alias and pre-subcommand flag orde
 
   const env = { ...process.env, HM_CONFIG_DIR: freshDir(), HM_OFFLINE: '1', NO_COLOR: '1' };
   delete env.NODE_TEST_CONTEXT;
+  env.HM_NO_AUTO_BACKUP = '1';
   const okRes = spawnSync(process.execPath, [HM_BIN, 'shells', '--diff', '--json'], { env, encoding: 'utf8', timeout: 30000 });
   assert.equal(okRes.status, 0, okRes.stderr);
   assert.ok(Array.isArray(JSON.parse(okRes.stdout).diffs));

@@ -44,6 +44,7 @@ function makeSandbox(t, prefix = 'hm-689-') {
     HOME: home,
     USERPROFILE: home,
     HM_CONFIG_DIR: configDir,
+    HM_NO_AUTO_BACKUP: '1',
     HM_CACHE_DIR: cacheDir,
     HM_DISABLE_HOST_DISCOVERY: '1',
     HM_NO_PATH_CHECK: '1',

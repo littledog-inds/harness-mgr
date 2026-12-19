@@ -527,6 +527,7 @@ test('#630 sandbox: each environment row shapes the sandbox and its allowlisted 
   assert.equal(sb.slowMs, 1500);
   assert.equal(sb.env.HM_SANDBOX_ROOT, sb.root);
   assert.equal(sb.env.HM_SANDBOX_PROBES, '1');
+  assert.equal(sb.env.HM_NO_AUTO_BACKUP, '1');
   assert.equal(sb.env.PATH.split(path.delimiter)[0], sb.shims, 'shims come first on PATH');
   assert.deepEqual(sb.targets, ['codex', 'gemini']);
   assert.equal(sb.launchers.length, 2);

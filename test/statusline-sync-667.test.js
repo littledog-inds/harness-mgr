@@ -610,6 +610,7 @@ function runCli(sb, args, input, { interactive = false } = {}) {
     HOME: sb.homeDir,
     USERPROFILE: sb.homeDir,
     HM_CONFIG_DIR: sb.configDir,
+    HM_NO_AUTO_BACKUP: '1',
     HM_BACKUP_DIR: sb.backupDir,
     XDG_CONFIG_HOME: path.join(sb.homeDir, '.config'),
     XDG_CACHE_HOME: path.join(sb.root, 'cache'),

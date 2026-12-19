@@ -418,6 +418,7 @@ test('#909: CLI hm doctor --fix --dry-run --json never plans optional go/cargo/u
       XDG_CONFIG_HOME: path.join(tmp, 'xdg-cfg'),
       XDG_DATA_HOME: path.join(tmp, 'xdg-data'),
       HM_CONFIG_DIR: cfgDir,
+      HM_NO_AUTO_BACKUP: '1',
       HM_CACHE_DIR: cacheDir,
       HM_SANDBOX_ROOT: tmp,
       HM_OFFLINE: '1',

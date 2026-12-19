@@ -547,6 +547,33 @@ test('#647 CLI auto-backup: `hm backup auto [--force] [--json]` honors autoBacku
   assert.equal(JSON.parse(r5.stdout).status, 'disabled');
 });
 
+test('#1313 routine CLI tests never schedule a detached backup worker', async () => {
+  const startup = { resolvedCmdName: 'status' };
+  const config = { autoBackupEnabled: true };
+  let spawns = 0;
+  const run = (env) => maybeRunCliAutoBackup({ flags: new Set() }, startup, config, {
+    env,
+    spawnWorker: () => {
+      spawns++;
+      return true;
+    },
+  });
+
+  for (const env of [
+    { NODE_TEST_CONTEXT: 'child-v8' },
+    { NODE_TEST_CONTEXT: 'child-v8', CI: 'false' },
+    { HM_NO_AUTO_BACKUP: '1' },
+    { HM_NO_AUTO_BACKUP: '1', CI: '0' },
+  ]) {
+    assert.equal((await run(env)).status, 'skipped');
+  }
+  assert.equal(spawns, 0);
+
+  // Explicit worker tests use a clean environment without the test runner marker.
+  assert.equal((await run({ CI: '0' })).status, 'scheduled');
+  assert.equal(spawns, 1);
+});
+
 test('#647 CLI non-blocking cooldown check: triggers on eligible CLI command, honors cooldown/disabled/guards, and never hangs', async (t) => {
   const sb = createSandbox(t, 'hm-647-cli-hook-');
   const settings = writeFileEnsure(path.join(sb.homeDir, '.claude', 'settings.json'), '{"cliAuto":1}\n');
@@ -2123,7 +2150,7 @@ test('#647 round-3b review fixes: parent-alias .ssh hop, piped here-string & com
          const r = await maybeRunCliAutoBackup({ command: 'list', flags: new Set() }, { interactive: false }, { autoBackupEnabled: true, autoBackupIntervalHours: 24 }, { homeDir: ${JSON.stringify(sbBadTmp.homeDir)}, configDir: ${JSON.stringify(sbBadTmp.configDir)}, backupDir: ${JSON.stringify(sbBadTmp.backupDir)} });
          console.log(JSON.stringify(r));`,
       ],
-      { cwd: REPO_ROOT, env: { ...process.env, CI: '', HM_CACHE_DIR: badCachePath, HM_NO_AUTO_BACKUP: '' }, encoding: 'utf8', shell: false }
+      { cwd: REPO_ROOT, env: { ...process.env, CI: '', NODE_TEST_CONTEXT: undefined, HM_CACHE_DIR: badCachePath, HM_NO_AUTO_BACKUP: '' }, encoding: 'utf8', shell: false }
     );
     assert.equal(childProbe.status, 0, childProbe.stderr);
     const probeJson = JSON.parse(childProbe.stdout.trim().split('\n').pop());

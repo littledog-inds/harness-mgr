@@ -124,6 +124,7 @@ function runHm(args, configDir) {
       XDG_CONFIG_HOME: configDir,
       XDG_CACHE_HOME: path.join(configDir, 'cache'),
       HM_CONFIG_DIR: configDir,
+      HM_NO_AUTO_BACKUP: '1',
       HM_CACHE_DIR: path.join(configDir, 'cache'),
       NO_COLOR: '1',
       PAGER: '',
