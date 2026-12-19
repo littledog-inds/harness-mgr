@@ -1209,14 +1209,16 @@ internal static class HmConPtyDriver
                             }
                         }
 
-                        if (!WaitForProcessExit(pi.hProcess, stepTimeoutMs))
+                        bool exited = WaitForProcessExit(pi.hProcess, stepTimeoutMs);
+                        if (!exited)
                         {
                             timedOut = true;
                             SafeTerminateProcess(pi.dwProcessId);
-                            WaitForProcessExit(pi.hProcess, 3000);
+                            exited = WaitForProcessExit(pi.hProcess, 3000);
                         }
-                        // Use the original process handle. A PID lookup can race child exit.
-                        if (!GetExitCodeProcess(pi.hProcess, out exitCode))
+                        // Process.GetProcessById can miss an exited child. Query the original
+                        // handle only after it signals, or STILL_ACTIVE can look like an exit code.
+                        if (exited && !GetExitCodeProcess(pi.hProcess, out exitCode))
                         {
                             throw new InvalidOperationException("GetExitCodeProcess failed: " + Marshal.GetLastWin32Error());
                         }

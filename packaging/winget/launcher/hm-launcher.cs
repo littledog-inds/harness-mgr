@@ -175,6 +175,8 @@ internal static class HmLauncher
     private static string ResolveFinalPath(string path)
     {
         if (string.IsNullOrEmpty(path)) return path;
+        // WinGet may link hm.exe into a different directory. Path.GetFullPath
+        // cannot follow that link to the install directory on .NET Framework.
         using (SafeFileHandle handle = CreateFileW(
             path,
             FILE_READ_ATTRIBUTES,
@@ -193,7 +195,8 @@ internal static class HmLauncher
             {
                 sb = new StringBuilder((int)len + 2);
                 len = GetFinalPathNameByHandleW(handle, sb, (uint)sb.Capacity, 0);
-                if (len == 0) return path;
+                // A rename can grow the final path again between calls.
+                if (len == 0 || len >= sb.Capacity) return path;
             }
             string raw = sb.ToString();
             if (raw.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase))

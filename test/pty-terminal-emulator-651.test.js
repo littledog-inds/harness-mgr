@@ -339,6 +339,8 @@ test('#651: POSIX PTY Python driver and Windows ConPTY C# driver satisfy static 
   assert.match(csSource, /out SafePseudoConsoleHandle phPC/);
   assert.match(csSource, /using \(hPC\)\s*\{\s*if \(hr != 0 \|\| hPC == null \|\| hPC.IsInvalid\)/);
   assert.doesNotMatch(csSource, /hPC\.Dispose\(/);
+  assert.match(csSource, /exited = WaitForProcessExit\(pi\.hProcess, 3000\);/);
+  assert.match(csSource, /if \(exited && !GetExitCodeProcess\(pi\.hProcess, out exitCode\)\)/);
   assert.match(csSource, /ResizePseudoConsole\(SafePseudoConsoleHandle hPC, COORD size\)/);
   assert.match(csSource, /if \(screen.Cols == cols && screen.Rows == rows\) return;\s*int hr = ResizePseudoConsole/);
   assert.match(csSource, /!sawVtOutputOn && GetConsoleMode\(hStdOut, out curOut\)/);
@@ -697,6 +699,15 @@ describe('#651: Real Windows ConPTY harness for hm and hm.exe PE launcher', () =
         new RegExp(`Invalid ConPTY size: ${initialCols}x${initialRows}`)
       );
     }
+  });
+
+  test('#1308: ConPTY preserves the exit status of a short-lived child without a probe', (t) => {
+    if (process.platform !== 'win32' || !compiler.ok) return t.skip('Windows ConPTY requires a C# compiler');
+    const { payload } = runWindowsConPtyScenario({
+      driverExe, sandbox, useProbe: false, targetArgs: ['-e', 'process.exit(37)'], steps: [],
+    });
+    assert.equal(payload.timedOut, false);
+    assert.equal(payload.exitCode, 37);
   });
 
   test('#1308: ConPTY reports a failed resize after attaching a live child without hanging on EOF', (t) => {
