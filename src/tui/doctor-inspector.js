@@ -296,7 +296,7 @@ function renderInstallDoctorInspector(kind, item, content, actionRows, innerW, i
   if (kind === 'path-not-persisted') {
     content.push(kvRow('Dir', theme.warn(sanitizeText(item.addPathDir)), innerW));
     pushWrapped(content, sanitizeText(item.detail), innerW, theme.subtle);
-    if (isItemAutoFixable(item)) actionRows.push(`${theme.keyCap('f')} ${theme.text('review PATH change')}`);
+    if (isItemAutoFixable(item)) actionRows.push(`${cap('f')} ${theme.text('review PATH change')}`);
     return true;
   }
 
