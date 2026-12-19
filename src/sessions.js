@@ -217,7 +217,8 @@ function prepareHarnessFootprintSpec(spec) {
     if (typeof c !== 'string' || !c.trim()) continue;
     const norm = normalizePathForCompare(c);
     if (!cacheMetaByNorm.has(norm)) {
-      const meta = { dir: c, norm, bytes: 0, visited: false, scanned: false, capped: false };
+      const parents = dataParents(c, spec.checkParentsFrom || os.homedir());
+      const meta = { dir: c, norm, parents, bytes: 0, visited: false, scanned: false, capped: false };
       cacheMetaByNorm.set(norm, meta);
       cacheDirsOrdered.push(meta);
     }
@@ -677,6 +678,7 @@ export function buildDataDirMap(opts = {}) {
     cacheDirs: [path.join(HOME, '.cache', 'opencode')],
   },
   agy: {
+    checkParentsFrom: HOME,
     dataDirs: [path.join(HOME, '.gemini', 'antigravity-cli')],
     cacheDirs: [path.join(HOME, '.gemini', 'antigravity-cli', 'cache')],
   },
@@ -687,6 +689,7 @@ export function buildDataDirMap(opts = {}) {
     cacheDirs: [path.join(HOME, '.gemini', 'cache')],
   },
   hermes: {
+    checkParentsFrom: isWin ? LOCAL_APPDATA : HOME,
     dataDirs: [HERMES_HOME],
     excludeDataSubdirs: ['node', 'tools', 'runtime', 'installs', 'bin'].map((name) => path.join(HERMES_HOME, name)),
     cacheDirs: [
@@ -697,6 +700,7 @@ export function buildDataDirMap(opts = {}) {
     ],
   },
   pi: {
+    checkParentsFrom: HOME,
     dataDirs: [path.join(HOME, '.pi')],
     cacheDirs: [path.join(HOME, '.pi', 'agent', 'cache')],
   },
@@ -809,6 +813,7 @@ export function attachDiskFootprints(harnesses, opts = {}) {
         counters.capped = true;
         break;
       }
+      if (!safeDataParents(cMeta.parents, fsOps)) continue;
       const res = walkFootprintRootSync(cMeta.dir, cMeta.norm, {
         isDataRoot: false,
         maxDepth,
@@ -819,13 +824,11 @@ export function attachDiskFootprints(harnesses, opts = {}) {
         counters,
         fsOps,
       });
-      if (res.existed) {
-        cacheBytes += res.cacheBytes;
-      }
+      if (res.existed) cacheBytes += res.cacheBytes;
     }
 
     // If capped before completing measurement of any configured data/cache root, still probe its
-    // existence (1 lstat each) so prune/open actions are not lost due to cap or scan order.
+    // existence without following linked parents so prune/open actions are not lost due to cap or scan order.
     if (counters.capped) {
       const recordedDataDirs = new Set(dataDirSizes.map((entry) => normalizePathForCompare(entry.dir)));
       for (const dEntry of dataDirsOrdered) {
@@ -842,10 +845,9 @@ export function attachDiskFootprints(harnesses, opts = {}) {
       for (const cMeta of cacheDirsOrdered) {
         if ((cMeta.scanned && !cMeta.capped) || cMeta.bytes > 0) continue;
         try {
+          if (!safeDataParents(cMeta.parents, fsOps)) continue;
           const st = fsOps.lstatSync(cMeta.dir);
-          if (!st.isSymbolicLink() && st.isDirectory()) {
-            cMeta.existsWhenCapped = true;
-          }
+          if (!st.isSymbolicLink() && st.isDirectory()) cMeta.existsWhenCapped = true;
         } catch {}
       }
     }
@@ -939,6 +941,7 @@ export async function attachDiskFootprintsAsync(harnesses, opts = {}) {
         counters.capped = true;
         break;
       }
+      if (!(await safeDataParentsAsync(cMeta.parents, fsp))) continue;
       const res = await walkFootprintRootAsync(cMeta.dir, cMeta.norm, {
         isDataRoot: false,
         maxDepth,
@@ -951,9 +954,7 @@ export async function attachDiskFootprintsAsync(harnesses, opts = {}) {
         signal,
       });
       if (res.aborted || signal?.aborted) return harnesses;
-      if (res.existed) {
-        cacheBytes += res.cacheBytes;
-      }
+      if (res.existed) cacheBytes += res.cacheBytes;
     }
 
     if (signal?.aborted) return harnesses;
@@ -976,14 +977,14 @@ export async function attachDiskFootprintsAsync(harnesses, opts = {}) {
         if (signal?.aborted) return harnesses;
         if ((cMeta.scanned && !cMeta.capped) || cMeta.bytes > 0) continue;
         try {
+          if (!(await safeDataParentsAsync(cMeta.parents, fsp)) || signal?.aborted) continue;
           const st = await fsp.lstat(cMeta.dir);
-          if (!st.isSymbolicLink() && st.isDirectory()) {
-            cMeta.existsWhenCapped = true;
-          }
+          if (!st.isSymbolicLink() && st.isDirectory()) cMeta.existsWhenCapped = true;
         } catch {}
       }
     }
 
+    if (signal?.aborted) return harnesses;
     finishFootprint(h, counters, dataDirSizes, cacheDirsOrdered, dataBytes, cacheBytes);
 
     await yieldFootprintTick(signal);
