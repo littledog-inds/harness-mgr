@@ -336,7 +336,7 @@ export function encodeRawPng(width, height, pixels, channels = 4) {
  * @param {ReturnType<typeof readPngMetadata>} meta
  * @returns {{ width: number, height: number, channels: 3 | 4, pixels: Uint8Array }}
  */
-function decodePngPixels(meta) {
+export function decodePngPixels(meta) {
   if (!meta) throw new Error('Not a valid PNG image');
   if (meta.animated) throw new Error('Animated PNGs are not supported by Jev');
   if (meta.bitDepth !== 8 || meta.interlace !== 0 || meta.compression !== 0 || meta.filter !== 0) {

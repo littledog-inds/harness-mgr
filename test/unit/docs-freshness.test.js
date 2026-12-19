@@ -22,9 +22,11 @@ import {
   SCREENSHOTS_META_REL,
   buildScreenshotsMeta,
   checkScreenshotsFreshness,
+  finishScreenshot,
   renderScreenshotFrames,
 } from '../../scripts/capture-screenshot.mjs';
 import { buildDeterministicRegistry } from '../../scripts/lib/sample-state.mjs';
+import { decodePngPixels, encodeRawPng, readPngMetadata } from '../../scripts/lib/ux-gallery-jev-core.mjs';
 import {
   extractJsDocReferences,
   validateApiJsDocAndDocLinks,
@@ -38,7 +40,7 @@ import {
 import { rmTemp } from '../helpers/rm-temp.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
+const VALID_PNG = encodeRawPng(16, 32, Buffer.alloc(16 * 32 * 3), 3);
 
 function makeTempRepo(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -332,6 +334,59 @@ test('#835: live repository passes checkScreenshotsFreshness and capture-screens
   assert.match(cli.stdout, /\[screenshots\] OK/);
 });
 
+test('#1359: crop only the extra viewport, preserving the entire 2x footer in RGB and RGBA', () => {
+  const frame = { widthPx: 16, heightPx: 32, file: 'frame.png' };
+  for (const channels of [3, 4]) {
+    const stride = 32 * channels;
+    const pixels = Buffer.alloc(stride * 80);
+    pixels.fill(80, stride * 3, stride * 10);
+    pixels.fill(180, stride * 60, stride * 64);
+    pixels.copy(pixels, stride * 64, 0, stride * 16);
+    const wrapped = encodeRawPng(32, 80, pixels, channels);
+    const cropped = finishScreenshot(wrapped, frame);
+    const decoded = decodePngPixels(readPngMetadata(cropped));
+    assert.equal(decoded.width, 32);
+    assert.equal(decoded.height, 64);
+    assert.deepEqual(Buffer.from(decoded.pixels), pixels.subarray(0, stride * 64));
+    assert.deepEqual(finishScreenshot(cropped, frame), cropped);
+    assert.throws(() => finishScreenshot(wrapped, { ...frame, heightPx: 40 }), /repeated top strip/);
+    assert.throws(() => finishScreenshot(wrapped, { ...frame, heightPx: 41 }), /undersized/);
+    assert.throws(() => finishScreenshot(wrapped, { ...frame, widthPx: 15 }), /Invalid/);
+  }
+  assert.throws(() => finishScreenshot(VALID_PNG.subarray(0, 33), frame), /Invalid/);
+});
+
+test('#1359: matching ANSI and PNG hashes cannot hide a repeated title strip', () => {
+  const dir = makeTempRepo('hm-shots-1359-');
+  try {
+    const version = '2.14.0';
+    const repeats = [12, 16, 18, 40, 0, 0];
+    for (const [i, file] of SCREENSHOT_FILES.entries()) {
+      const channels = i % 2 ? 4 : 3;
+      const stride = 32 * channels;
+      const pixels = Buffer.alloc(stride * 128, 255);
+      // A title stripe and a distinct footer. Leave equal flat margins.
+      pixels.fill(50, 4 * stride + channels, 5 * stride - channels);
+      pixels.fill(90, 80 * stride, 84 * stride);
+      const size = repeats[i] * stride;
+      pixels.copy(pixels, pixels.length - size, 0, size);
+      writeRel(dir, path.join('docs', 'images', file), encodeRawPng(32, 128, pixels, channels));
+    }
+    const meta = buildScreenshotsMeta({ version, repoRoot: dir });
+    writeRel(dir, SCREENSHOTS_META_REL, JSON.stringify(meta));
+    const result = checkScreenshotsFreshness(dir, { version });
+    assert.equal(result.ok, false);
+    assert.equal(result.errors.length, 4, result.errors.join('\n'));
+    for (const [i, error] of result.errors.entries()) {
+      assert.ok(error.includes(SCREENSHOT_FILES[i]), error);
+      assert.match(error, /repeated.*strip/);
+      assert.ok(error.includes(`${repeats[i]} rows`), error);
+    }
+  } finally {
+    rmTemp(dir);
+  }
+});
+
 test('#835: checkScreenshotsFreshness fails on missing PNG, corrupt PNG, extra PNG, version drift, or stale hash', () => {
   const dir = makeTempRepo('hm-shots-835-');
   try {
@@ -340,7 +395,7 @@ test('#835: checkScreenshotsFreshness fails on missing PNG, corrupt PNG, extra P
     const seedValid = () => {
       writeRel(dir, 'package.json', JSON.stringify({ name: 'harness-mgr', version }));
       for (const file of SCREENSHOT_FILES) {
-        writeRel(dir, path.join('docs', 'images', file), PNG_MAGIC);
+        writeRel(dir, path.join('docs', 'images', file), VALID_PNG);
       }
       meta = buildScreenshotsMeta({ version, repoRoot: dir });
       writeRel(dir, SCREENSHOTS_META_REL, `${JSON.stringify(meta, null, 2)}\n`);
@@ -367,7 +422,7 @@ test('#835: checkScreenshotsFreshness fails on missing PNG, corrupt PNG, extra P
 
     // 2b. Modified PNG bytes mismatching recorded pngSha256
     seedValid();
-    writeRel(dir, path.join('docs', 'images', 'screenshot-installed.png'), Buffer.concat([PNG_MAGIC, Buffer.from('extra')]));
+    writeRel(dir, path.join('docs', 'images', 'screenshot-installed.png'), Buffer.concat([VALID_PNG, Buffer.from('extra')]));
     const pngHashFail = checkScreenshotsFreshness(dir);
     assert.equal(pngHashFail.ok, false);
     assert.match(pngHashFail.errors.join('\n'), /screenshot-installed\.png.*pngSha256/);
@@ -397,7 +452,7 @@ test('#835: checkScreenshotsFreshness fails on missing PNG, corrupt PNG, extra P
 
     // 5. Unexpected untracked screenshot-*.png
     seedValid();
-    writeRel(dir, path.join('docs', 'images', 'screenshot-orphan.png'), PNG_MAGIC);
+    writeRel(dir, path.join('docs', 'images', 'screenshot-orphan.png'), VALID_PNG);
     const extraFail = checkScreenshotsFreshness(dir);
     assert.equal(extraFail.ok, false);
     assert.match(extraFail.errors.join('\n'), /unexpected screenshot.*screenshot-orphan\.png/);
