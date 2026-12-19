@@ -288,7 +288,8 @@ test('#1310: the package and docs agree on the current and next Node.js minimums
   for (const file of ['README.md', 'docs/install.md', 'docs/ci.md', 'ROADMAP.md']) {
     const doc = read(file);
     assert.ok(doc.includes('>= 22.0.0'), file);
-    assert.match(doc, /v2\.17\.0` and earlier support Node\.js 20/, file);
+    assert.match(doc, /starting with `v2\.17\.1`/i, file);
+    assert.match(doc, /v2\.16\.2` and earlier support Node\.js 20/, file);
     assert.match(doc, /v3\.0\.0` will require Node\.js `>= 24\.0\.0`/, file);
     if (file !== 'docs/ci.md') assert.match(doc, /Node\.js 22 or newer/, file);
   }

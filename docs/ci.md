@@ -531,7 +531,7 @@ Companion repositories in `littledog-inds` protect `main` with pull-request rule
 
 ## Node.js support
 
-Starting with `v2.18.0`, `package.json` requires Node.js `>= 22.0.0` (`engines.node`). Only `v2.17.0` and earlier support Node.js 20.
+Starting with `v2.17.1`, `package.json` requires Node.js `>= 22.0.0` (`engines.node`). Only `v2.16.2` and earlier support Node.js 20.
 
 Nightly QA and release checks run the same tests on Node.js 22 and 24. For each version:
 

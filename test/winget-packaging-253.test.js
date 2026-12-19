@@ -697,7 +697,7 @@ test('#253: build-windows-zip CLI supports --json, --arch, --write-checksums, --
 });
 
 test('#1310: WinGet keeps the Node.js minimum of the target release', () => {
-  for (const [version, minimum] of [['2.17.0', 20], ['2.17.1', 20], ['2.18.0', 22], ['2.19.0', 22]]) {
+  for (const [version, minimum] of [['2.16.2', 20], ['2.17.0', 22], ['2.17.1', 22], ['3.0.0', 22]]) {
     const { installerYaml } = renderWingetManifests({
       version, releaseDate: '2026-12-18', sha256X64: SAMPLE_SHA_X64, sha256Arm64: SAMPLE_SHA_ARM64,
     });
@@ -1015,6 +1015,7 @@ test('#253: tracked packaging/winget/manifests stay honest templates for pre-ZIP
 
   const installerContent = manifestEntries.find((m) => m.file.endsWith('.installer.yaml')).content;
   assert.ok(installerContent.includes('PackageIdentifier: OpenJS.NodeJS.LTS'));
+  assert.ok(installerContent.includes('MinimumVersion: 22.0.0'));
   assert.ok(
     installerContent.includes('  - Architecture: arm64\n    MinimumOSVersion: 10.0.22621.0\n'),
     'Tracked installer manifest must set arm64 MinimumOSVersion: 10.0.22621.0'

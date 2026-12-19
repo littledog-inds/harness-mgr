@@ -7,10 +7,10 @@ Every way to install `hm`, move between install methods, keep it current, and re
 ## Requirements
 
 - Windows 10/11 (x64 or ARM64), macOS (Apple Silicon or Intel), WSL, or Linux (x64 or ARM64)
-- Node.js 22 or newer (`>= 22.0.0`) for `hm` starting with `v2.18.0`. `hm` has no runtime npm dependencies.
+- Node.js 22 or newer (`>= 22.0.0`) for `hm` starting with `v2.17.1`. `hm` has no runtime npm dependencies.
 - Any ANSI terminal. `hm` detects Nerd Fonts and falls back to Unicode, plain ASCII, or `NO_COLOR`.
 
-Only `v2.17.0` and earlier support Node.js 20, which reached end of life on 2026-04-30. Upgrade Node.js before you update `hm`. Version `v3.0.0` will require Node.js `>= 24.0.0` before Node.js 22 reaches end of life on 2027-04-30.
+Only `v2.16.2` and earlier support Node.js 20, which reached end of life on 2026-04-30. Upgrade Node.js before you update `hm`. Version `v3.0.0` will require Node.js `>= 24.0.0` before Node.js 22 reaches end of life on 2027-04-30.
 
 ## Pick a method
 
@@ -38,7 +38,7 @@ hm --version
 Tagged releases publish to npm with `--provenance` when npm publishing is enabled in [`.github/workflows/release.yml`](../.github/workflows/release.yml). Each GitHub Release also ships an immutable tarball with `SHA256SUMS.txt` and build-provenance attestations. To install a tag straight from GitHub:
 
 ```bash
-npm install -g https://github.com/littledog-inds/harness-mgr/archive/refs/tags/v2.17.0.tar.gz
+npm install -g https://github.com/littledog-inds/harness-mgr/archive/refs/tags/v2.17.1.tar.gz
 ```
 
 ## Homebrew
@@ -78,7 +78,7 @@ Add flags after `-File $s`:
 | `-Yes` | Run without prompts |
 | `-CheckOnly` | Check prerequisites only |
 | `-InstallFont` | Install the JetBrainsMono Nerd Font |
-| `-Version v2.17.0` | Pin a release tag |
+| `-Version v2.17.1` | Pin a release tag |
 | `-Git` | Install a contributor git checkout |
 
 ## Linux, macOS, and WSL installer
@@ -96,12 +96,12 @@ Add flags after `bash "$s"`:
 | `--yes` | Run without prompts |
 | `--check-only` | Check prerequisites only |
 | `--install-font` | Install the JetBrainsMono Nerd Font |
-| `--version v2.17.0` | Pin a release tag |
+| `--version v2.17.1` | Pin a release tag |
 | `--git` | Install a contributor git checkout |
 
 ## Windows portable ZIP
 
-Since `v2.10.0`, each GitHub Release attaches `harness-mgr-v<version>-win-x64.zip` and `harness-mgr-v<version>-win-arm64.zip`. Each ZIP holds a native `hm.exe` launcher and needs Node.js `>= 22.0.0` on `PATH`. macOS and Linux (x64 and ARM64) use the architecture-independent npm tarball (`.tgz`) or Homebrew formula instead, so per-architecture ZIPs are Windows-only. The WinGet manifests and launcher source live in [`packaging/winget/`](../packaging/winget/README.md).
+Since `v2.10.0`, each GitHub Release attaches `harness-mgr-v<version>-win-x64.zip` and `harness-mgr-v<version>-win-arm64.zip`. Each ZIP includes a native `hm.exe` launcher. Starting with `v2.17.1`, put Node.js `>= 22.0.0` on `PATH`. macOS and Linux (x64 and ARM64) use the architecture-independent npm tarball (`.tgz`) or Homebrew formula instead, so per-architecture ZIPs are Windows-only. The WinGet manifests and launcher source live in [`packaging/winget/`](../packaging/winget/README.md).
 
 Starting with `v2.15.0`, WinGet uses `harness-mgr-v<version>-winget-x64.zip` or `harness-mgr-v<version>-winget-arm64.zip`. Each matches the portable ZIP for its architecture. GitHub counts downloads for each filename separately. These counts include automated install checks. Harness Manager sends no telemetry.
 

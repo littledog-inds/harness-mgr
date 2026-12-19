@@ -25,7 +25,7 @@ test('#502: Node < 24 gets the notice; Node >= 24 and unknown versions do not', 
 test('#1212: one line names the detected version, EOL, v3.0.0 baseline and opt-out', () => {
   const line = notice({ nodeVersion: '22.23.2' });
   assert.doesNotMatch(line, /[\r\n]/);
-  assert.ok(line.includes('v2.18.0 requires Node.js >= 22.0.0'));
+  assert.ok(line.includes('v2.17.1 requires Node.js >= 22.0.0'));
   assert.doesNotMatch(line, /unsupported/i);
   assert.match(line, /^Deprecated: Node\.js v22\.23\.2 .*2027-04-30.*v3\.0\.0 will require Node\.js >= 24\.0\.0/);
   assert.ok(line.endsWith('(silence with HM_NO_DEPRECATION=1)'));
@@ -90,7 +90,7 @@ test('#1310: forced installs below Node 22 fail before dispatch, even with warni
     const message = notice({ nodeVersion: node });
     assert.ok(message.startsWith(`Unsupported: Node.js v${node} `));
     assert.equal(message.includes('Node.js 20 is EOL and unsupported'), node.startsWith('20.'));
-    assert.ok(message.includes('v2.18.0 requires Node.js >= 22.0.0'));
+    assert.ok(message.includes('v2.17.1 requires Node.js >= 22.0.0'));
     assert.ok(message.includes('v3.0.0 will require Node.js >= 24.0.0'));
     const res = runHm(t, ['help'], { node, env: { HM_NO_DEPRECATION: '1' } });
     assert.equal(res.status, 1);
