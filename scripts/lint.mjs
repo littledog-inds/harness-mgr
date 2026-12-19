@@ -132,7 +132,7 @@ function collectJsFiles(dirs) {
   return files;
 }
 
-function extractModuleSpecifiers(src) {
+export function extractModuleSpecifiers(src) {
   const tokens = tokenizeJs(src);
   const specifiers = [];
 

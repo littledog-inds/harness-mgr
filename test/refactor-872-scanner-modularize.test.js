@@ -4,8 +4,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { expandTsconfigPattern, typecheckedFiles } from './helpers/typecheck-coverage.js';
+import { expandTsconfigPattern, listFilesRecursive, typecheckedFiles } from './helpers/typecheck-coverage.js';
 import { rmTemp } from './helpers/rm-temp.js';
+import { extractModuleSpecifiers } from '../scripts/lint.mjs';
 import { measureSource } from '../scripts/lib/size-ratchet.mjs';
 import { findUnexplainedEmptyCatches } from '../scripts/lib/empty-catch.mjs';
 
@@ -64,27 +65,21 @@ const SCANNER_SUBMODULE_HOME = {
 };
 
 function listJs(relDir) {
-  return fs
-    .readdirSync(path.join(REPO_ROOT, relDir))
-    .filter((name) => name.endsWith('.js'))
-    .sort()
-    .map((name) => `${relDir}/${name}`);
+  return listFilesRecursive(REPO_ROOT, relDir).filter((rel) => rel.endsWith('.js'));
 }
 
 function readRel(rel) {
   return fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
 }
 
-function findImportCycles(files) {
+function findImportCycles(files, read = readRel) {
   const fileSet = new Set(files);
   const graph = new Map();
   for (const rel of files) {
-    const abs = path.join(REPO_ROOT, rel);
     const deps = new Set();
-    const re = /(?:import|export)\s+[^'"]*?from\s+['"](\.[^'"]+)['"]/g;
-    let m;
-    while ((m = re.exec(readRel(rel))) !== null) {
-      const target = path.relative(REPO_ROOT, path.resolve(path.dirname(abs), m[1])).replace(/\\/g, '/');
+    for (const { specifier } of extractModuleSpecifiers(read(rel))) {
+      if (!specifier.startsWith('./') && !specifier.startsWith('../')) continue;
+      const target = path.posix.join(path.posix.dirname(rel), specifier);
       if (fileSet.has(target)) deps.add(target);
     }
     graph.set(rel, [...deps]);
@@ -104,6 +99,17 @@ function findImportCycles(files) {
   for (const rel of files) if (!visited.has(rel)) dfs(rel, [rel]);
   return cycles;
 }
+
+test('#872: the cycle guard follows side-effect imports and ignores comments', () => {
+  const sources = {
+    'scanner.js': "export * from './scanner/nested/helper.js';",
+    'scanner/nested/helper.js': "import '../../scanner.js';",
+  };
+  const cycles = () => findImportCycles(Object.keys(sources), (rel) => sources[rel]);
+  assert.deepEqual(cycles(), ['scanner.js -> scanner/nested/helper.js -> scanner.js']);
+  sources['scanner/nested/helper.js'] = "// import { scan } from '../../scanner.js';";
+  assert.deepEqual(cycles(), []);
+});
 
 test('#872: src/scanner.js is a thin barrel preserving the exact pre-split public API', async () => {
   assert.deepEqual(Object.keys(scanner).sort(), [...EXPECTED_SCANNER_EXPORTS].sort());

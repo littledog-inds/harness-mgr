@@ -9,6 +9,7 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { rmTemp } from './helpers/rm-temp.js';
+import { listFilesRecursive } from './helpers/typecheck-coverage.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -863,18 +864,15 @@ test('WSL2 safety guard: routine startup and scans enforce listing-only wsl.exe 
   //    - listWslDistros in src/wsl.js must make ONLY the single listing-only call
   //      execCapture(wslExe, ['--list', '--verbose'], ...) (default 'wsl.exe') and never pass -d / --distribution / bare wsl.exe
   const scannerFiles = [
-    path.join(REPO_ROOT, 'src', 'scanner.js'),
-    ...fs
-      .readdirSync(path.join(REPO_ROOT, 'src', 'scanner'))
-      .filter((f) => f.endsWith('.js'))
-      .map((f) => path.join(REPO_ROOT, 'src', 'scanner', f)),
+    'src/scanner.js',
+    ...listFilesRecursive(REPO_ROOT, 'src/scanner').filter((rel) => rel.endsWith('.js')),
   ];
   for (const scannerFile of scannerFiles) {
-    const scannerSrc = fs.readFileSync(scannerFile, 'utf8');
+    const scannerSrc = fs.readFileSync(path.join(REPO_ROOT, scannerFile), 'utf8');
     assert.equal(
       /wsl\.exe|scanWslDistro|--distribution|['"]-d['"]/.test(scannerSrc),
       false,
-      `${path.relative(REPO_ROOT, scannerFile)} must never invoke wsl.exe or wake WSL distros during host scans`
+      `${scannerFile} must never invoke wsl.exe or wake WSL distros during host scans`
     );
   }
 
