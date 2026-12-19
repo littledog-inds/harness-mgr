@@ -47,6 +47,14 @@ test('helpers/sandbox keeps the same cache when a child drops HM_CACHE_DIR', (t)
   assert.equal(sb.env.XDG_CACHE_HOME, sb.xdgCacheHome);
 });
 
+test('helpers/sandbox isolateProcessEnv keeps the same cache without HM_CACHE_DIR', (t) => {
+  const iso = isolateProcessEnv((restore) => t.after(restore));
+  assert.equal(getCacheDir(), iso.cacheDir);
+  delete process.env.HM_CACHE_DIR;
+  assert.equal(getCacheDir(), iso.cacheDir);
+  assert.ok(fs.statSync(iso.cacheDir).isDirectory());
+});
+
 test('helpers/sandbox isolateProcessEnv isolates and restores process.env cleanly', () => {
   const prevHome = process.env.HOME;
   let capturedRestore;

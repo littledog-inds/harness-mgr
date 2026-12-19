@@ -57,6 +57,13 @@ export function makeTempDir(tOrPrefix = 'hm-test-', maybePrefix = 'hm-test-') {
   return dir;
 }
 
+// Keep the override and the platform fallback pointed at the same cache.
+function sandboxCachePaths(root, localAppData) {
+  const xdgCacheHome = path.join(root, 'cache');
+  const cacheDir = path.join(process.platform === 'win32' ? localAppData : xdgCacheHome, 'harness-mgr');
+  return { xdgCacheHome, cacheDir };
+}
+
 /**
  * Create an isolated test sandbox with home, config, cache, backup, work, bin, and outside directories,
  * plus pre-populated `env` and `opts` objects ready for `src/backup.js`, `src/dotfiles.js`, and `runHm`.
@@ -86,11 +93,10 @@ export function createSandbox(tOrOpts = {}, maybeOpts = {}) {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
   const homeDir = path.join(root, 'home');
   const xdgConfigHome = path.join(homeDir, '.config');
-  const xdgCacheHome = path.join(root, 'cache');
   const appData = path.join(homeDir, 'AppData', 'Roaming');
   const localAppData = path.join(homeDir, 'AppData', 'Local');
   const configDir = path.join(root, 'config', 'harness-mgr');
-  const cacheDir = path.join(process.platform === 'win32' ? localAppData : xdgCacheHome, 'harness-mgr');
+  const { xdgCacheHome, cacheDir } = sandboxCachePaths(root, localAppData);
   const backupDir = path.join(configDir, 'backups');
   const work = path.join(root, 'work');
   const binDir = path.join(root, 'bin');
@@ -182,12 +188,12 @@ export function isolateProcessEnv(afterHook, options = {}) {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
   const homeDir = path.join(root, 'home');
   const configDir = path.join(root, 'config');
-  const cacheDir = path.join(root, 'cache');
   const xdgConfigHome = path.join(homeDir, '.config');
   const appData = path.join(homeDir, 'AppData', 'Roaming');
   const localAppData = path.join(homeDir, 'AppData', 'Local');
+  const { xdgCacheHome, cacheDir } = sandboxCachePaths(root, localAppData);
 
-  for (const d of [homeDir, configDir, cacheDir, xdgConfigHome, appData, localAppData]) {
+  for (const d of [homeDir, configDir, xdgCacheHome, cacheDir, xdgConfigHome, appData, localAppData]) {
     fs.mkdirSync(d, { recursive: true });
   }
 
@@ -204,7 +210,7 @@ export function isolateProcessEnv(afterHook, options = {}) {
     APPDATA: appData,
     LOCALAPPDATA: localAppData,
     XDG_CONFIG_HOME: xdgConfigHome,
-    XDG_CACHE_HOME: cacheDir,
+    XDG_CACHE_HOME: xdgCacheHome,
     HM_CONFIG_DIR: configDir,
     HM_CACHE_DIR: cacheDir,
     HM_BACKUP_DIR: path.join(configDir, 'backups'),

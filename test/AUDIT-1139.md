@@ -2,7 +2,58 @@
 
 Audit and consolidation of `test/` for issue `#1139` (`chore/v2170-audit-test-usefulness-and-consolidate-1139`).
 
-The metrics and checks below compare `93c9f175` with `7116c90b` before the rebase.
+## Rebased branch compared with `6a53cdd3`
+
+| Top-level tests in `test/` | Main | PR #1150 | Change |
+| --- | ---: | ---: | ---: |
+| `*.test.js` files | 448 | 309 | −139 (−31.0%) |
+| `*-NNN.test.js` files | 385 | 222 | −163 |
+| `wN-*.test.js` files | 11 | 0 | −11 |
+| Lines in `*.test.js` files | 320,452 | 318,869 | −1,583 |
+
+The [suite map](#consolidated-domain-suites-175-files---35-suites) accounts for all 182 old paths.
+Each of the 175 merged files retains its original name as a `describe` group in one of 35 suites.
+For example, five CLI audit and safety files now share [cli-audits-safety.test.js](./cli-audits-safety.test.js).
+Git reports seven exact renames for the remaining wave files.
+
+Of 1,807 quoted `test()` and `it()` titles found in the merged files on main, 1,804 still match in their destination suites.
+Two #688 titles changed when the tests switched to behavioral checks for signal handling and stdout color.
+The removed #371/#372 test checked its own source text. The layout tests still check chip wrapping and clipping.
+The comparison checks source text only. It cannot count generated cases or prove equivalent coverage.
+
+Outside the helper tests, 22 suites import the shared sandbox, fake binary, CLI or TTY helpers.
+In addition to the 14 suites listed below, eight suites use `isolateProcessEnv` for CLI, remote and TUI tests.
+Both `createSandbox` and `isolateProcessEnv` now keep the same cache path when a test removes `HM_CACHE_DIR`.
+The [helper tests](./test-helpers.test.js) check both cases against `getCacheDir()`.
+The #715 doctor dry runs still probe the fixture LSP without creating config or cache directories.
+
+The #68 doctor test previously rewrote `src/desktop.js` under its original URL.
+That gave V8 two different sets of source offsets for one file.
+The test now loads a separate stub for the doctor CLI and checks whether it ran with detection off and on.
+The #913 test cancels a disk scan between harnesses and checks that the next harness keeps its previous data.
+
+### Coverage on macOS with Node 26.15.0
+
+Both runs used `HM_TEST_CONCURRENCY=4 npm run test:coverage` with a separate `--cobertura` output file.
+
+| Measure | Main | PR #1150 |
+| --- | ---: | ---: |
+| Passed / failed / skipped | 6,237 / 0 / 55 | 6,250 / 0 / 55 |
+| Lines | 91.96% | 91.97% |
+| Branches | 80.83% | 80.89% |
+| Functions | 91.48% | 91.48% |
+| Production files with coverage | 602/602 | 602/602 |
+| Module floors passed | 56/56 | 56/56 |
+| Wall time | 449 s | 412 s |
+
+Global coverage held or rose on all three measures. Function coverage matched for every file at the reported precision.
+Line coverage fell in 27 files and branch coverage fell in 90, with 97 distinct files across those groups.
+The largest drop was in `src/tui/keypress/ecosystem-tab.js` (6.36 percentage points for lines and 20.45 for branches).
+These runs do not establish zero regression per module. The equal skip counts alone cannot establish identical skipped cases.
+
+## Original audit
+
+The following metrics and checks compare `93c9f175` with `7116c90b` before the rebase.
 The rebase onto `bbf335dc` also updates the weekly mutation runner to select the original suites by name.
 The only change in `src/` updates a test filename in a comment.
 

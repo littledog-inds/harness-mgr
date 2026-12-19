@@ -1,5 +1,6 @@
 import test, { describe } from 'node:test';
 import assert from 'node:assert/strict';
+import { getEventListeners } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -1270,6 +1271,21 @@ test('#913 AC5: per-harness scan budgets prevent one huge harness from starving 
   } finally {
     rmTemp(tmp);
   }
+});
+
+test('#913 cancellation between harnesses keeps the finished footprint and leaves the next one untouched', async () => {
+  const controller = new AbortController();
+  const rows = [{ id: 'first' }, { id: 'next', dataBytes: 42 }];
+  // Empty roots let the first scan finish synchronously, before the yield between harnesses.
+  const pending = attachDiskFootprintsAsync(rows, {
+    signal: controller.signal,
+    dataDirMap: { first: {}, next: {} },
+  });
+  controller.abort();
+  await pending;
+  assert.equal(rows[0].dataBytes, 0);
+  assert.deepEqual(rows[1], { id: 'next', dataBytes: 42 });
+  assert.equal(getEventListeners(controller.signal, 'abort').length, 0);
 });
 
 test('#913 AC3: ~/.claude/debug is removed from claude cacheDirs across platforms', () => {
