@@ -489,11 +489,25 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | `updateHostHarness` | Executes a harness's configured host update command via runStreamingCommand (refused when offline mode is active). |
 | `updateWslHarness` | Executes a harness update inside a specified WSL distribution via wsl.exe with bash pipefail wrapping (refused when offline mode is active). |
 
-### [`src/utilities.js`](../src/utilities.js)
+### [`src/utilities/detect.js`](../src/utilities/detect.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `scanInstalledUtilities` | Discovers installed catalog utilities and executes read-only version probes with shell: false outside excluded project checkouts. |
+| `scanInstalledUtilitiesAsync` | Concurrently executes read-only utility version probes via spawn with shell: false, bounded concurrency, checkout exclusions, and AbortSignal teardown. |
+
+### [`src/utilities/os-owners.js`](../src/utilities/os-owners.js)
 
 | Symbol | Boundary |
 | --- | --- |
 | `createOsPackageOwnerResolver` | Executes read-only OS package ownership queries (dpkg -S, rpm -qf, pacman -Qoq, apk info --who-owns, port provides). |
+
+### [`src/utilities/probe.js`](../src/utilities/probe.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `probeUtilityVersion` | Runs read-only utility version probes (`--version` / `go version`) with shell: false, offline-safe env, and bounded timeout/buffer. |
+| `probeUtilityVersionAsync` | Runs async read-only utility version probes (`--version` / `go version`) with shell: false, offline-safe env, AbortSignal, and bounded timeout/buffer. |
 
 ### [`src/windows-file-operation.js`](../src/windows-file-operation.js)
 
