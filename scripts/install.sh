@@ -11,7 +11,7 @@ readonly LEGACY_REPO_SLUG="ookla-ariel-ride/harness-manager"
 readonly REPO_URL="https://github.com/${REPO_SLUG}.git"
 readonly LATEST_RELEASE_API="https://api.github.com/repos/${REPO_SLUG}/releases/latest"
 readonly ARCHIVE_BASE_URL="https://github.com/${REPO_SLUG}/archive/refs/tags"
-readonly MIN_NODE_MAJOR=22
+MIN_NODE_MAJOR=22
 readonly VERSION_TAG_REGEX='^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
 readonly RELEASE_MARKER_FILE=".hm-installer-release.json"
 readonly RELEASE_MARKER_OWNER="harness-mgr-installer"
@@ -218,7 +218,12 @@ if [ -n "$REQUESTED_VERSION" ]; then
     err "Invalid --version tag '${REQUESTED_VERSION}'. Expected format like v2.3.0 or 2.3.0."
     exit 2
   fi
+  # Pinned releases before v2.18 still run on Node 20.
+  if [[ "$REQUESTED_VERSION" =~ ^v?([01]\.|2\.([0-9]|1[0-7])\.) ]]; then
+    MIN_NODE_MAJOR=20
+  fi
 fi
+readonly MIN_NODE_MAJOR
 
 has_control_chars() {
   local val="$1"

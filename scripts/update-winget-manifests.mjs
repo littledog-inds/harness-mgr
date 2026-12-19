@@ -371,6 +371,8 @@ export function renderWingetManifests(options) {
     '',
   ].join('\n');
 
+  const [major, minor] = version.split('.').map(Number);
+  const minNode = major > 2 || (major === 2 && minor >= 18) ? '22.0.0' : '20.0.0';
   const installerYaml = [
     `# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.${MANIFEST_VERSION}.schema.json`,
     '',
@@ -388,7 +390,7 @@ export function renderWingetManifests(options) {
     'Dependencies:',
     '  PackageDependencies:',
     '    - PackageIdentifier: OpenJS.NodeJS.LTS',
-    '      MinimumVersion: 22.0.0',
+    `      MinimumVersion: ${minNode}`,
     'UpgradeBehavior: install',
     'Commands:',
     '  - hm',

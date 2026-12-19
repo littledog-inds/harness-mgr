@@ -17,11 +17,11 @@ const RELEASE_WORKFLOW = path.join(REPO_ROOT, '.github', 'workflows', 'release.y
 
 const SUBPROCESS_TIMEOUT_MS = 120_000;
 
-test('#1310: both installers require Node.js 22 or newer', () => {
+test('#1310: both installers default to Node.js 22 or newer', () => {
   const ps = fs.readFileSync(INSTALL_PS1, 'utf8');
   assert.match(ps, /^\$Script:MinNodeMajor = 22$/m);
   assert.ok(ps.includes('MeetsRequirement = ($major -ge $Script:MinNodeMajor)'));
-  assert.match(fs.readFileSync(INSTALL_SH, 'utf8'), /^readonly MIN_NODE_MAJOR=22$/m);
+  assert.match(fs.readFileSync(INSTALL_SH, 'utf8'), /^MIN_NODE_MAJOR=22$/m);
 });
 
 function findUnquotedHeredocDelimiter(line) {
@@ -532,9 +532,12 @@ test('installers: scripts/install.ps1 offline -CheckOnly & flag validation in is
     }
 
     // 2. -CheckOnly with pinned -Version validates tag offline without network access
-    const pinnedRes = runPs1(['-CheckOnly', '-Version', 'v2.5.0', '-InstallDir', installDir]);
-    assert.equal(pinnedRes.status, 0, `install.ps1 -CheckOnly -Version v2.5.0 should exit 0\n${pinnedRes.stdout}\n${pinnedRes.stderr}`);
-    assert.ok(pinnedRes.stdout.includes('v2.5.0'), 'pinned -CheckOnly output should display normalized release tag');
+    for (const [tag, minimum] of [['v2.5.0', 20], ['2.17.0', 20], ['v2.18.0', 22]]) {
+      const pinnedRes = runPs1(['-CheckOnly', '-Version', tag, '-InstallDir', installDir]);
+      assert.equal(pinnedRes.status, 0, pinnedRes.stdout + pinnedRes.stderr);
+      assert.ok(pinnedRes.stdout.includes(tag.startsWith('v') ? tag : `v${tag}`), tag);
+      assert.ok(pinnedRes.stdout.includes(`(>= ${minimum}.0.0)`), pinnedRes.stdout);
+    }
 
     // 3. Invalid -Version tag is rejected cleanly
     const badVerRes = runPs1(['-CheckOnly', '-Version', 'not-a-semver!!', '-InstallDir', installDir]);
@@ -1113,7 +1116,7 @@ test('installers: install.sh WSL interop node guard, apt fallback hint, and WSL 
     const shLibPath = path.join(tmpDir, 'install-lib.sh');
     fs.writeFileSync(shLibPath, libSource, 'utf8');
 
-    const runBashSnippet = (snippet, { extraEnv = {}, input } = {}) => {
+    const runBashSnippet = (snippet, { extraEnv = {}, input, args = [] } = {}) => {
       const env = { ...iso.env, ...extraEnv };
       if (process.platform === 'win32') {
         const gitUsrBin = path.join(path.dirname(bashBin), '..', 'usr', 'bin');
@@ -1125,7 +1128,8 @@ test('installers: install.sh WSL interop node guard, apt fallback hint, and WSL 
         bashBin,
         [
           '-c',
-          `set -euo pipefail; export HOME="$(pwd)"; export XDG_DATA_HOME="$HOME/.local/share"; set --; source "$HM_TEST_SH_LIB"; ${snippet}`,
+          `set -euo pipefail; export HOME="$(pwd)"; export XDG_DATA_HOME="$HOME/.local/share"; source "$HM_TEST_SH_LIB"; ${snippet}`,
+          'bash', ...args,
         ],
         {
           cwd: iso.home,
@@ -1171,6 +1175,17 @@ test('installers: install.sh WSL interop node guard, apt fallback hint, and WSL 
       ].join('; '));
       assert.equal(nativeRes.status, 0, nativeRes.stderr);
       assert.ok(nativeRes.stdout.includes(`NODE_OK=${ok} NODE_WSL_INTEROP=0 NODE_VERSION=${version}`), nativeRes.stdout);
+    }
+
+    for (const [tag, ok] of [['v2.17.0', 1], ['2.17.1', 1], ['v2.18.0-rc.1', 0], ['2.18.0', 0]]) {
+      const pinned = runBashSnippet([
+        'resolve_node_path() { printf "%s" "/usr/bin/node"; }',
+        'node() { printf "v20.19.0"; }',
+        'check_prerequisites',
+        'printf "NODE_OK=%s\\n" "$NODE_OK"',
+      ].join('; '), { args: ['--version', tag] });
+      assert.equal(pinned.status, 0, pinned.stderr);
+      assert.ok(pinned.stdout.includes(`NODE_OK=${ok}`), tag);
     }
 
     // 3. run_check_only exits 1 and reports UNSUPPORTED (WSL interop) when node resolves under /mnt/*

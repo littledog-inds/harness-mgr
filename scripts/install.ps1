@@ -3578,6 +3578,10 @@ $requestedTag = $null
 if (-not [string]::IsNullOrWhiteSpace($Version)) {
   try {
     $requestedTag = Resolve-ValidatedReleaseTag -RawVersion $Version
+    # Pinned releases before v2.18 still run on Node 20.
+    if ($requestedTag -cmatch '^v([01]\.|2\.([0-9]|1[0-7])\.)') {
+      $Script:MinNodeMajor = 20
+    }
   } catch {
     Write-Fail $_.Exception.Message
     exit 1
