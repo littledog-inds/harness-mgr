@@ -151,6 +151,7 @@ export function createFuzzMonkeySandbox(envRow, { parent = os.tmpdir() } = {}) {
     LC_ALL: envRow.lang === 'C' ? 'C' : 'en_US.UTF-8',
     TERM: envRow.term || 'xterm-256color',
     HM_CONFIG_DIR: dirs.hmConfig,
+    HM_NO_AUTO_BACKUP: '1',
     HM_CACHE_DIR: dirs.hmConfig,
     HM_BACKUP_DIR: dirs.hmBackups,
     HM_SANDBOX_ROOT: root,

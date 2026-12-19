@@ -221,6 +221,7 @@ test('#1205 CLI shows an inherited-only hm even without an off-PATH harness', { 
     cwd: homeDir, encoding: 'utf8', shell: false, timeout: 30000,
     env: {
       HOME: homeDir, SHELL: '/bin/bash', PATH: bin, NO_COLOR: '1',
+      HM_NO_AUTO_BACKUP: '1',
       HM_DISABLE_HOST_DISCOVERY: '1', XDG_CONFIG_HOME: path.join(homeDir, 'config'),
     },
   });

@@ -369,6 +369,7 @@ test('#756 hm uninstall finds the npm package for MCP and utility launchers in a
     }
     const env = {
       HOME: home, USERPROFILE: home, HM_CONFIG_DIR: path.join(home, 'hm-config'), HM_OFFLINE: '1',
+      HM_NO_AUTO_BACKUP: '1',
       PATH: binDir, PATHEXT: '.EXE;.CMD', [key]: prefix, ...(IS_WIN ? { SystemRoot: process.env.SystemRoot } : {}),
     };
     const result = spawnSync(process.execPath, [BIN, 'uninstall', id, '--dry-run', '--json'], { env, encoding: 'utf8', shell: false });

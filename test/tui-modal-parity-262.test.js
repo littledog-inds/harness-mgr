@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
@@ -88,12 +89,16 @@ function flush(ms = 20) {
   return new Promise((r) => setTimeout(r, ms));
 }
 
-async function waitFor(predicate, timeoutMs = 1500, stepMs = 15) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (predicate()) return;
-    await flush(stepMs);
-  }
+// A complete CSI packet passes through the demuxer immediately. Let the async
+// key handler and in-memory preview promises settle before sending the next key.
+async function checkPaging(stdin, readSelection, pane) {
+  assert.equal(readSelection(), 0, pane);
+  stdin.write('\x1b[6~');
+  await nextTurn();
+  assert.equal(readSelection(), 6, `${pane} PgDn`);
+  stdin.write('\x1b[5~');
+  await nextTurn();
+  assert.equal(readSelection(), 0, `${pane} PgUp`);
 }
 
 async function sendKey(stdin, data, waitMs = 20) {
@@ -477,6 +482,15 @@ test('#262 interactive keybinding & mouse parity: PgUp/PgDn, strict lowercase c 
   ];
   const fakeSecret = ['sk', 'ant', 'api03', 'secretBackupDiffValue0123456789'].join('-');
 
+  const snaps = Array.from({ length: 12 }, (_, i) => ({
+    id: `snap-${i + 1}`,
+    trigger: 'manual',
+    createdAt: '2026-12-09T10:00:00Z',
+    entryCount: 10,
+    totalSizeBytes: 512,
+  }));
+  const entries = Array.from({ length: 12 }, (_, i) => ({ path: `/tmp/f${i + 1}.json`, sizeBytes: 100 }));
+
   const ctl = await runTui({
     stdin: tty.stdin,
     stdout: tty.stdout,
@@ -486,6 +500,11 @@ test('#262 interactive keybinding & mouse parity: PgUp/PgDn, strict lowercase c 
     env: { HM_NO_WELCOME: '1', TERM: 'xterm-256color' },
     config: { ...DEFAULT_CONFIG, viewMode: 'full', mouse: true, reducedMotion: true },
     services: {
+      // A late read of a nonexistent snapshot can clear activeSnapshot between file keys.
+      getBackupSnapshot: async (id) => ({ ok: true, snapshot: { ...snaps.find((snap) => snap.id === id), entries } }),
+      computeBackupEntryDrift: () => null,
+      diffBackupSnapshots: async () => ({ ok: true, files: [] }),
+      diffBackupSnapshot: async () => ({ ok: true, files: [] }),
       loadConfig: () => ({ ...DEFAULT_CONFIG, viewMode: 'full', mouse: true, reducedMotion: true }),
       saveConfigSafe: (patch) => ({ ok: true, config: { ...DEFAULT_CONFIG, viewMode: 'full', mouse: true, reducedMotion: true, ...patch } }),
       replaceConfigSafe: (cfg) => {
@@ -509,7 +528,7 @@ test('#262 interactive keybinding & mouse parity: PgUp/PgDn, strict lowercase c 
   });
 
   try {
-    await flush(40);
+    await ctl.waitForBackgroundHydration();
 
     // 1. actionMenu PgUp / PgDn
     ctl.state.actionMenu = {
@@ -518,42 +537,19 @@ test('#262 interactive keybinding & mouse parity: PgUp/PgDn, strict lowercase c 
       selected: 0,
     };
     ctl.render();
-    await sendKey(tty.stdin, '\x1b[6~'); // PgDn
-    await waitFor(() => ctl.state.actionMenu.selected === 6);
-    assert.equal(ctl.state.actionMenu.selected, 6);
-    await sendKey(tty.stdin, '\x1b[5~'); // PgUp
-    await waitFor(() => ctl.state.actionMenu.selected === 0);
-    assert.equal(ctl.state.actionMenu.selected, 0);
+    await checkPaging(tty.stdin, () => ctl.state.actionMenu.selected, 'actions');
     ctl.state.actionMenu = null;
 
     // 2. backupModal: PgUp/PgDn in snapshots & files, c/C copy in diff (redacted), \x7f / \b / <- back navigation
-    const snaps = Array.from({ length: 12 }, (_, i) => ({
-      id: `snap-${i + 1}`,
-      trigger: 'manual',
-      createdAt: '2026-12-09T10:00:00Z',
-      entryCount: 10,
-      totalSizeBytes: 512,
-    }));
-    const entries = Array.from({ length: 12 }, (_, i) => ({ path: `/tmp/f${i + 1}.json`, sizeBytes: 100 }));
     ctl.state.backupModal = createBackupModalState({ snapshots: snaps });
     ctl.render();
-    await sendKey(tty.stdin, '\x1b[6~'); // PgDn in snapshots
-    await waitFor(() => ctl.state.backupModal.selectedSnap === 6);
-    assert.equal(ctl.state.backupModal.selectedSnap, 6);
-    await sendKey(tty.stdin, '\x1b[5~'); // PgUp in snapshots
-    await waitFor(() => ctl.state.backupModal.selectedSnap === 0);
-    assert.equal(ctl.state.backupModal.selectedSnap, 0);
+    await checkPaging(tty.stdin, () => ctl.state.backupModal.selectedSnap, 'snapshots');
 
     // Switch to files view, test PgDn/PgUp + Left arrow back
     ctl.state.backupModal.view = 'files';
-    ctl.state.backupModal.activeSnapshot = { ...snaps[0], entries };
+    assert.equal(ctl.state.backupModal.activeSnapshot?.id, snaps[0].id);
     ctl.render();
-    await sendKey(tty.stdin, '\x1b[6~'); // PgDn in files
-    await waitFor(() => ctl.state.backupModal.selectedFile === 6);
-    assert.equal(ctl.state.backupModal.selectedFile, 6);
-    await sendKey(tty.stdin, '\x1b[5~'); // PgUp in files
-    await waitFor(() => ctl.state.backupModal.selectedFile === 0);
-    assert.equal(ctl.state.backupModal.selectedFile, 0);
+    await checkPaging(tty.stdin, () => ctl.state.backupModal.selectedFile, 'files');
 
     // Switch to diff view, test strict lowercase c copy (redacts secrets, uppercase C ignored), then \x7f -> files, then \x1b[D (left arrow) -> snapshots
     ctl.state.backupModal.view = 'diff';

@@ -44,6 +44,7 @@ function runHm(sb, args) {
     XDG_CACHE_HOME: path.join(sb.homeDir, '.cache'),
     XDG_DATA_HOME: path.join(sb.homeDir, '.local', 'share'),
     HM_CONFIG_DIR: sb.configDir,
+    HM_NO_AUTO_BACKUP: '1',
     NO_COLOR: '1',
     HM_NO_DEPRECATION: '1',
     COLUMNS: '120',

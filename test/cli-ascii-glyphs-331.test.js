@@ -116,6 +116,7 @@ function createSandbox(parentDir = os.tmpdir()) {
     XDG_CONFIG_HOME: tmp,
     XDG_CACHE_HOME: cacheDir,
     HM_CONFIG_DIR: configDir,
+    HM_NO_AUTO_BACKUP: '1',
     HM_CACHE_DIR: cacheDir,
     HM_NO_WELCOME: '1',
     TERM: 'xterm-256color',
@@ -751,6 +752,36 @@ function stripAnsiAll(text) {
   return stripAnsi(text).replace(/\x1b\[[0-9;]*m/g, '');
 }
 
+test('#1313 clean CLI sandbox suppresses the detached worker even without CI', (t) => {
+  const sandbox = createSandbox();
+  t.after(() => sandbox.cleanup());
+  // Observe the spawn attempt synchronously, without ever starting a worker that could race cleanup.
+  const probe = `
+    import childProcess from 'node:child_process';
+    import { syncBuiltinESMExports } from 'node:module';
+    const spawn = childProcess.spawn;
+    childProcess.spawn = (file, args, options) => {
+      if (options?.detached && args?.includes('backup') && args.includes('auto')) {
+        process.stderr.write('unexpected-backup-worker');
+        throw new Error('worker intercepted');
+      }
+      return spawn(file, args, options);
+    };
+    syncBuiltinESMExports();
+  `;
+  const run = (env) => sandbox.run(['status', '--json'], env, {
+    imports: ['data:text/javascript,' + encodeURIComponent(probe)],
+  });
+  const normal = run({});
+  assert.equal(normal.status, 0, normal.stderr);
+  assert.doesNotMatch(normal.stderr, /unexpected-backup-worker/);
+
+  // Positive control: the same command must reach the spawn probe without the sandbox opt-out.
+  const enabled = run({ HM_NO_AUTO_BACKUP: undefined });
+  assert.equal(enabled.status, 0, enabled.stderr);
+  assert.match(enabled.stderr, /unexpected-backup-worker/);
+});
+
 test('#331 CLI: `sessions --ascii` prints shell-quoted resume commands verbatim', { skip: process.platform === 'win32' }, async (t) => {
   const { formatManualResumeCommand } = await import('../src/sessions.js');
   const sandbox = createSandbox();
@@ -1266,6 +1297,7 @@ test('#331 CLI: `bug-report --ascii` shows the exact draft title and body in the
       USERPROFILE: path.join(sandbox.tmp, 'home'),
       XDG_CONFIG_HOME: sandbox.tmp,
       HM_CONFIG_DIR: sandbox.configDir,
+      HM_NO_AUTO_BACKUP: '1',
       HM_NO_WELCOME: '1',
       TERM: 'xterm-256color',
       ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),

@@ -204,6 +204,7 @@ test('#374: --sandbox --dry-run guarantees zero mutations to backups, config, an
   const tmp = makeTempDir('hm-live-dryrun-');
   try {
     const sb = createSandboxFixture(path.join(tmp, 'sb'));
+    assert.equal(sb.env.HM_NO_AUTO_BACKUP, '1');
     // Seed a Tier 1 safe-auto fixable hook-crlf file inside sandbox
     const hooksDir = path.join(sb.homeDir, '.claude', 'hooks');
     fs.mkdirSync(hooksDir, { recursive: true });

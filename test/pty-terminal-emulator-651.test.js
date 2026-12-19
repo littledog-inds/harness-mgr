@@ -157,6 +157,7 @@ test('#651: createPtySandbox strips host multiplexer/token/CI env vars and isola
     assert.equal(sandbox.env.HM_OFFLINE, '1');
     assert.equal(sandbox.env.HM_NO_WELCOME, '1');
     assert.equal(sandbox.env.HM_NO_PATH_CHECK, '1');
+    assert.equal(sandbox.env.HM_NO_AUTO_BACKUP, '1');
     assert.equal(sandbox.env.HOME, sandbox.home);
   } finally {
     if (prevTmux === undefined) delete process.env.TMUX;

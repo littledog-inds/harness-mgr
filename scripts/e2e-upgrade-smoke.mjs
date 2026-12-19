@@ -822,7 +822,7 @@ function prependPathDir(env, dir, platform = process.platform) {
 }
 
 export function buildSmokeEnv(configDir, baseEnv = process.env, platform = process.platform, { homeDir = os.homedir() } = {}) {
-  const env = { ...baseEnv, HM_CONFIG_DIR: configDir, NO_COLOR: '1' };
+  const env = { ...baseEnv, HM_CONFIG_DIR: configDir, HM_NO_AUTO_BACKUP: '1', NO_COLOR: '1' };
   const pathMod = platform === 'win32' ? path.win32 : path.posix;
   const goBinDir = pathMod.join(homeDir, 'go', 'bin');
   try {

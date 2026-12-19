@@ -68,6 +68,7 @@ function sandbox(t) {
     XDG_CONFIG_HOME: path.join(homeDir, '.config'),
     XDG_CACHE_HOME: path.join(homeDir, '.cache'),
     HM_CONFIG_DIR: configDir,
+    HM_NO_AUTO_BACKUP: '1',
     HM_CACHE_DIR: path.join(root, 'cache'),
     HM_BACKUP_DIR: store,
     NO_COLOR: '1',

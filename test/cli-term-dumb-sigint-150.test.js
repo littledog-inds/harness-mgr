@@ -144,6 +144,7 @@ function createIsolatedSandbox() {
   env.XDG_CONFIG_HOME = xdgConfig;
   env.XDG_CACHE_HOME = xdgCache;
   env.HM_CONFIG_DIR = configDir;
+  env.HM_NO_AUTO_BACKUP = '1';
 
   return {
     tmp,

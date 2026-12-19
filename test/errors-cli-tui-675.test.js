@@ -316,6 +316,7 @@ test('hm errors runs end to end in a subprocess with an isolated config dir', ()
   seed(dir, [{ message: 'subprocess failure', code: 'ESUB' }]);
   const env = { ...process.env, HM_CONFIG_DIR: dir, HM_OFFLINE: '1', NO_COLOR: '1' };
   delete env.NODE_TEST_CONTEXT;
+  env.HM_NO_AUTO_BACKUP = '1';
   const res = spawnSync(process.execPath, [HM_BIN, 'errors', '--json'], { env, encoding: 'utf8', timeout: 30000 });
   assert.equal(res.status, 0, res.stderr);
   const j = JSON.parse(res.stdout);
