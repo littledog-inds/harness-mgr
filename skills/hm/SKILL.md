@@ -11,11 +11,11 @@ Prefer the `hm` MCP server (`hm_*` tools) over ad-hoc shell probing (`where`, `w
 
 | Task | MCP tool | CLI fallback |
 | --- | --- | --- |
-| Installed harnesses, versions, outdated check | `hm_status` (`installedOnly: true`, `fields: ["id","installedVersion","updateStatus"]`) | `hm status --json` |
+| Installed harnesses, versions, outdated check | `hm_status` (`includeDesktop: false`, `includeEcosystemSummary: false` unless needed, `installedOnly: true`, `fields: ["id","installedVersion","updateStatus"]`) | `hm status --json` |
 | Repo-only agentic config audit | `hm_doctor` (`project: true`, `cwd`) | `hm doctor --project --json` |
-| Full host health (PATH, configs, auth, skills) | `hm_doctor` (`minSeverity: "warn"`, `limit: 5`) | `hm doctor --json` |
+| Full host health (PATH, configs, auth, skills) | `hm_doctor` (`project: false`, `minSeverity: "warn"`, `limit: 5`) | `hm doctor --json` |
 | Targeted MCP, skills, LSP, hooks, rules, configs | `hm_ecosystem` (narrow `section`, `harness`, `limit`) or `hm_skills`, `hm_mcp_list`, `hm_lsp_list`, `hm_hooks` | `hm ecosystem --json` |
-| Browse installable tools, MCPs, skills, LSPs | `hm_discover` (`query`, `notInstalledOnly`, `fields`, `limit`) | `hm discover --json` |
+| Browse installable tools, MCPs, skills, LSPs | `hm_discover` (`kind`, `category`, `query`, `notInstalledOnly`, `fields`, `limit`) | `hm discover --json` |
 | Running AI agents and memory usage | `hm_ps` | `hm ps --json` |
 | List or diff local backups | `hm_backups_list`, `hm_backup_diff`, `hm_backup_log` | `hm backup list --json` |
 | WSL2 distro status without waking VMs | `hm_wsl_status` | `hm wsl --json` |
@@ -48,6 +48,6 @@ Prefer the `hm` MCP server (`hm_*` tools) over ad-hoc shell probing (`where`, `w
 
 ## Safe Remediation & Guardrails
 
-- Inspect read-only first (`hm_doctor` / `hm_ecosystem`), preview mutations with `hm_doctor_plan` before you request write access, and back up before manual edits (`hm backup restore <id>` restores manual checkpoints; `hm undo` reverts automatic pre-op snapshots).
+- Inspect read-only first (`hm_doctor` / `hm_ecosystem`), preview mutations with `hm_doctor_plan` or `hm doctor --fix -n` before you request write access, and back up before manual edits (`hm backup restore <id>` restores manual checkpoints; `hm undo` reverts automatic pre-op snapshots).
 - **Never leak secrets:** Never read or dump raw auth files (`auth.json`, `oauth_creds.json`) or secret env values; rely on `hm`'s redacted outputs.
 - **RAM-safe WSL2:** Never wake stopped WSL2 distros (`hm wsl --scan`) unless the user explicitly asks.

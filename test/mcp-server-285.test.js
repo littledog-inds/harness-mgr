@@ -447,7 +447,7 @@ test('#285: createMcpServer protocol handshake, read-only tool registry, error h
   assert.equal(initRes.result.protocolVersion, '2025-03-26');
   assert.equal(initRes.result.serverInfo.name, 'harness-mgr');
   assert.equal(initRes.result.serverInfo.version, '2.9.1');
-  assert.deepEqual(initRes.result.capabilities, { tools: { listChanged: false } });
+  assert.deepEqual(initRes.result.capabilities, { tools: { listChanged: false }, prompts: { listChanged: false }, resources: { subscribe: false, listChanged: false } });
 
   const initFallback = await server.handleMessage({
     jsonrpc: '2.0',
@@ -536,7 +536,7 @@ test('#285: createMcpServer protocol handshake, read-only tool registry, error h
   });
   assert.equal(badArgRes.result.isError, true);
 
-  const badMethodRes = await server.handleMessage({ jsonrpc: '2.0', id: 8, method: 'resources/list' });
+  const badMethodRes = await server.handleMessage({ jsonrpc: '2.0', id: 8, method: 'resources/unknown' });
   assert.equal(badMethodRes.error.code, JSON_RPC_ERRORS.METHOD_NOT_FOUND);
 
   const badVersionRes = await server.handleMessage({ jsonrpc: '1.0', id: 9, method: 'ping' });

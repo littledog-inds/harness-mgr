@@ -108,7 +108,7 @@ export function validateInvocation(spec, flags, positional, cliScope = undefined
   if (['install', 'uninstall', 'mcp-server'].includes(spec.name)) {
     const server = spec.name === 'mcp-server';
     const action = server ? positional[0] : positional[0]?.toLowerCase() === 'mcp-hm' ? spec.name : null;
-    if (server && !action) validateFlagsForSpec({ ...spec, allowedFlags: ['--session', '--allow-write'] }, flags, positional);
+    if (server && !action) validateFlagsForSpec({ ...spec, allowedFlags: ['--session', '--allow-write', '--allow-network'] }, flags, positional);
     if (server && action && !spec.subactions.includes(action)) throw conflict('Unknown mcp-server action.', 'Use install, uninstall or verify.');
     if (action) {
       const allowedFlags = ['--harnesses', '--all-harnesses', '--json'];
