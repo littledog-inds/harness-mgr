@@ -145,6 +145,14 @@ function getInstallerFilename(version, arch) {
   return getWinZipFilename(version, arch, channel);
 }
 
+// Prereleases use the runtime minimum of their target release.
+function getMinimumNodeVersion(version) {
+  const [major, minor, patch] = version.split('-', 1)[0].split('.').map(Number);
+  if (major >= 3) return '24.0.0';
+  if (major === 2 && (minor > 17 || (minor === 17 && patch >= 1))) return '22.0.0';
+  return '20.0.0';
+}
+
 /**
  * Build the canonical GitHub Release `.zip` URL for a Windows architecture.
  *
@@ -371,8 +379,6 @@ export function renderWingetManifests(options) {
     '',
   ].join('\n');
 
-  const [major, minor] = version.split('.').map(Number);
-  const minNode = major > 2 || (major === 2 && minor >= 17) ? '22.0.0' : '20.0.0';
   const installerYaml = [
     `# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.${MANIFEST_VERSION}.schema.json`,
     '',
@@ -390,7 +396,7 @@ export function renderWingetManifests(options) {
     'Dependencies:',
     '  PackageDependencies:',
     '    - PackageIdentifier: OpenJS.NodeJS.LTS',
-    `      MinimumVersion: ${minNode}`,
+    `      MinimumVersion: ${getMinimumNodeVersion(version)}`,
     'UpgradeBehavior: install',
     'Commands:',
     '  - hm',
