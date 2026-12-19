@@ -9,7 +9,7 @@ Engineering, security, and maintainability invariants for `littledog-inds/harnes
 
 ## Runtime & WSL2 Memory Safety
 
-- **Zero runtime dependencies:** Keep `"dependencies": {}` in `package.json` (no `peerDependencies`, `optionalDependencies`, or `bundledDependencies`). Runtime code (`bin/`, `src/`) targets Node.js `>=20.0.0` ESM stdlib only.
+- **Zero runtime dependencies:** Keep `"dependencies": {}` in `package.json` (no `peerDependencies`, `optionalDependencies`, or `bundledDependencies`). Runtime code (`bin/`, `src/`) targets Node.js `>=22.0.0` ESM stdlib only.
 - **RAM-safe WSL2 execution:** Avoid unbounded concurrent spawns, uncapped stdout/stderr buffers, uncapped recursive walks, or loading arbitrarily large files into memory. Use bounded concurrency, chunked reads, and capped capture buffers (`src/subprocess.js`).
 
 ## Subprocess Security

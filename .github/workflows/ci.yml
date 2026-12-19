@@ -83,12 +83,12 @@ jobs:
           # Push classification runs the full matrix without reading the diff.
           fetch-depth: ${{ github.event_name == 'push' && 1 || 0 }}
 
-      # The dependency-free classifier supports Node 20+. Keep runtime tests on their matrix versions.
+      # The dependency-free classifier supports Node 22+. Keep runtime tests on their matrix versions.
       - name: Check runner Node.js
         id: runner-node
         shell: bash
         run: |
-          if [[ $(node --version 2>/dev/null) =~ ^v([0-9]+)\. ]] && (( BASH_REMATCH[1] >= 20 )); then
+          if [[ $(node --version 2>/dev/null) =~ ^v([0-9]+)\. ]] && (( BASH_REMATCH[1] >= 22 )); then
             echo 'usable=true' >> "$GITHUB_OUTPUT"
           fi
 

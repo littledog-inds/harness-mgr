@@ -91,10 +91,10 @@ test('#658: flake detector job repeats the suite 5 times', () => {
   assert.equal(pkg.scripts['test:flake'], 'node ./scripts/flake-detector.mjs');
 });
 
-test('#777: nightly runs cross-OS Node 20/22/24 compatibility and 3-OS full-e2e', () => {
+test('#777: nightly runs cross-OS Node 22/24 compatibility and 3-OS full-e2e', () => {
   const compat = job('node-compat');
   assert.ok(compat.includes('os: [ubuntu-latest, macos-latest, windows-latest]'));
-  assert.ok(compat.includes("node-version: ['20', '22', '24']"));
+  assert.ok(compat.includes("node-version: ['22', '24']"));
   assert.ok(compat.includes('run: npm run lint'));
   assert.ok(compat.includes('run: npm run test:coverage'));
 

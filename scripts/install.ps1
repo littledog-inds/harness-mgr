@@ -4,7 +4,7 @@
 
 .DESCRIPTION
   By default, installs Harness Manager from a GitHub Release archive over HTTPS
-  (requires only Node.js >= 20; Git is NOT required). Pass -Git to install or
+  (requires only Node.js >= 22; Git is NOT required). Pass -Git to install or
   fast-forward update from a Git checkout instead.
 
   Creates the %USERPROFILE%\.local\bin\hm.cmd shim (with the non-shadowing
@@ -84,7 +84,7 @@ $Script:NerdFontMaxEntries = 2048
 $Script:NerdFontMaxEntryBytes = 25MB
 $Script:NerdFontMaxTotalBytes = 200MB
 $Script:SemverTagPattern = '^v?\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$'
-$Script:MinNodeMajor = 20
+$Script:MinNodeMajor = 22
 $Script:ReleaseMarkerFileName = '.hm-installer-release.json'
 $Script:ReleaseMarkerOwner = 'harness-mgr-installer'
 $Script:AcceptedReleaseMarkerOwners = @('harness-mgr-installer', 'harness-manager-installer')
@@ -3578,6 +3578,10 @@ $requestedTag = $null
 if (-not [string]::IsNullOrWhiteSpace($Version)) {
   try {
     $requestedTag = Resolve-ValidatedReleaseTag -RawVersion $Version
+    # Pinned releases before v2.18 still run on Node 20.
+    if ($requestedTag -cmatch '^v([01]\.|2\.([0-9]|1[0-7])\.)') {
+      $Script:MinNodeMajor = 20
+    }
   } catch {
     Write-Fail $_.Exception.Message
     exit 1

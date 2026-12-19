@@ -432,7 +432,7 @@ test('#834: ci.yml has no top-level paths filter, defines internal changes job, 
   }
 });
 
-test('#1289: changes reuses Node >=20 and keeps a cold-install fallback before classification', (t) => {
+test('#1289: changes reuses Node >=22 and keeps a cold-install fallback before classification', (t) => {
   const changes = jobBlock('changes');
   assert.match(changes, /^    timeout-minutes: 15$/m);
   const probe = changes.match(/id: runner-node\n        shell: bash\n        run: \|\n((?:          .*\n)+)/);
@@ -445,7 +445,7 @@ test('#1289: changes reuses Node >=20 and keeps a cold-install fallback before c
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-ci-node-'));
   t.after(() => rmTemp(cwd));
   const output = path.join(cwd, 'output');
-  for (const [version, expected] of [['v20.0.0', 'usable=true'], ['v19.9.0', ''], ['', '']]) {
+  for (const [version, expected] of [['v22.0.0', 'usable=true'], ['v21.7.3', ''], ['v20.19.0', ''], ['', '']]) {
     fs.writeFileSync(output, '');
     const run = spawnSync(bash, ['--noprofile', '--norc', '-eo', 'pipefail'], {
       cwd,

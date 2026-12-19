@@ -1,9 +1,19 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { MIN_NODE_MAJOR } from '../app-version.js';
 import { withCacheWipeLock, writeFileAtomic } from '../fs-safe.js';
 
 /** harness-mgr v3.0.0 raises `engines.node` to `>=24.0.0` (#300, #502). */
 export const NEXT_MIN_NODE_MAJOR = 24;
+
+const NODE_REQUIREMENTS = `harness-mgr v2.18.0 requires Node.js >= ${MIN_NODE_MAJOR}.0.0. ` +
+  `harness-mgr v3.0.0 will require Node.js >= ${NEXT_MIN_NODE_MAJOR}.0.0`;
+
+/** @param {string} nodeVersion */
+export function unsupportedNodeMessage(nodeVersion) {
+  const eol = nodeVersion.startsWith('20.') ? ' Node.js 20 is EOL and unsupported.' : '';
+  return `Unsupported: Node.js v${nodeVersion} detected.${eol} ${NODE_REQUIREMENTS}. Upgrade Node.js at https://nodejs.org/`;
+}
 
 const NOTICE_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const QUIET_FLAGS = ['--json', '--plain', '-q', '--quiet', '--version', '-v', '-V'];
@@ -78,12 +88,14 @@ function alreadyWarned(cacheDir) {
  */
 export function getNodeDeprecationNotice({ nodeVersion, flags, env, resolvedCmdName = null, isMachineFormat = false, cacheDir }) {
   if (!nodeVersion || !/^\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(nodeVersion)) return null;
-  if (Number.parseInt(nodeVersion, 10) >= NEXT_MIN_NODE_MAJOR) return null;
+  const major = Number.parseInt(nodeVersion, 10);
+  if (major >= NEXT_MIN_NODE_MAJOR) return null;
   if (env.HM_NO_DEPRECATION === '1') return null;
   if (isMachineFormat || QUIET_FLAGS.some((flag) => flags.has(flag))) return null;
   if (resolvedCmdName !== null && QUIET_COMMANDS.has(resolvedCmdName)) return null;
+  if (major < MIN_NODE_MAJOR) return unsupportedNodeMessage(nodeVersion);
   const cacheDisabled = /^(?:1|true|yes)$/i.test(env.HM_NO_CACHE?.trim() ?? '');
   if (resolvedCmdName !== 'doctor' && cacheDir && !cacheDisabled && alreadyWarned(cacheDir)) return null;
-  return `Deprecated: Node.js v${nodeVersion} detected. Node.js v20 is EOL and v22 reaches EOL on 2027-04-30. ` +
-    'harness-mgr v3.0.0 will require Node.js >= 24.0.0 (silence with HM_NO_DEPRECATION=1)';
+  return `Deprecated: Node.js v${nodeVersion} detected. Node.js 22 reaches EOL on 2027-04-30. ` +
+    `${NODE_REQUIREMENTS} (silence with HM_NO_DEPRECATION=1)`;
 }

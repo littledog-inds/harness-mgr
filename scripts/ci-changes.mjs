@@ -3,7 +3,7 @@
 // Classifies PR and merge_group diffs into explicit buckets so pure docs PRs skip heavy
 // cross-OS runtime suites and non-hostile changes skip the 4-runner hostile-env workflow,
 // while failing closed on ambiguous diffs, unrecognized paths, or non-PR/merge_group events.
-// Zero runtime dependencies; Node >=20 ESM; shell: false.
+// Zero runtime dependencies; Node >=22 ESM; shell: false.
 
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';

@@ -323,7 +323,7 @@ internal static class HmLauncher
         string nodeExe = FindNodeOnPath();
         if (string.IsNullOrEmpty(nodeExe))
         {
-            Console.Error.WriteLine("harness-mgr (hm) requires Node.js >= 20 on PATH. Install from https://nodejs.org/ or run: winget install OpenJS.NodeJS.LTS");
+            Console.Error.WriteLine("harness-mgr (hm) requires Node.js >= 22 on PATH. Install from https://nodejs.org/ or run: winget install OpenJS.NodeJS.LTS");
             return 1;
         }
 

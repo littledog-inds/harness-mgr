@@ -7,7 +7,7 @@ This directory contains WinGet 1.6 multi-file manifests and the thin native Wind
 
 - `manifests/LittleDogInds.HarnessManager.yaml`: version manifest
 - `manifests/LittleDogInds.HarnessManager.locale.en-US.yaml`: default locale metadata manifest
-- `manifests/LittleDogInds.HarnessManager.installer.yaml`: installer manifest (`OpenJS.NodeJS.LTS >= 20.0.0`, `x64` Windows 10 `10.0.17763.0`, `arm64` Windows 11 22H2 `10.0.22621.0` for native ARM64 .NET Framework 4.8.1 runtime support)
+- `manifests/LittleDogInds.HarnessManager.installer.yaml`: installer manifest (`OpenJS.NodeJS.LTS >= 22.0.0` starting with `v2.18.0`, `>= 20.0.0` for earlier releases, `x64` Windows 10 `10.0.17763.0`, `arm64` Windows 11 22H2 `10.0.22621.0` for native ARM64 .NET Framework 4.8.1 runtime support)
 - `launcher/hm-launcher.cs`: zero-dependency native Windows PE launcher source compiled to `hm.exe` for `x64` (`0x8664`) and `arm64` (`0xaa64`), with Job Object child-lifetime binding (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`)
 
 ## Automated Release Pipeline

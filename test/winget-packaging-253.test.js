@@ -667,6 +667,15 @@ test('#253: build-windows-zip CLI supports --json, --arch, --write-checksums, --
   }
 });
 
+test('#1310: WinGet keeps the Node.js minimum of the target release', () => {
+  for (const [version, minimum] of [['2.17.0', 20], ['2.17.1', 20], ['2.18.0', 22], ['2.19.0', 22]]) {
+    const { installerYaml } = renderWingetManifests({
+      version, releaseDate: '2026-12-18', sha256X64: SAMPLE_SHA_X64, sha256Arm64: SAMPLE_SHA_ARM64,
+    });
+    assert.ok(installerYaml.includes(`MinimumVersion: ${minimum}.0.0\n`), version);
+  }
+});
+
 test('#253: renderWingetManifests produces valid synchronized manifests with ARM64 MinimumOSVersion 10.0.22000.0, zero placeholders, and rejects malformed inputs', () => {
   const rendered = renderWingetManifests({
     version: '2.10.0',

@@ -2,7 +2,7 @@
 
 [README](../README.md) › API and JSON contracts
 
-`harness-mgr` exposes a zero-dependency Node.js `>= 20` ESM API and versioned `--json` CLI contracts for scripts, IDE extensions, and CI tooling.
+`harness-mgr` exposes a zero-dependency Node.js `>= 22.0.0` ESM API and versioned `--json` CLI contracts for scripts, IDE extensions, and CI tooling.
 
 **Audience:** Node.js developers, IDE extension authors, and CI scripts that consume `hm` data.
 

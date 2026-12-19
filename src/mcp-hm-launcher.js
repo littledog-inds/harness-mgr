@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { MIN_NODE_MAJOR } from './app-version.js';
 import { readFileBoundedSingleFd } from './diff.js';
 import { isRemoteOrWslUncPath, resolveLocalPathSafe } from './ecosystem/shared.js';
 
@@ -21,9 +22,9 @@ export function resolveHmLauncher(allowWrite = false) {
     const command = fs.realpathSync.native(process.execPath);
     const script = fs.realpathSync.native(bin);
     const paths = [command, script];
-    if (!nodeCommand(command) || Number(process.versions.node.split('.')[0]) < 20 || paths.some((p) =>
+    if (!nodeCommand(command) || Number(process.versions.node.split('.')[0]) < MIN_NODE_MAJOR || paths.some((p) =>
       ephemeralLauncher(p) || isRemoteOrWslUncPath(p) || !fs.statSync(p).isFile() || /[\r\n]|\$\{|\{env:/.test(p))) {
-      return { error: 'Install hm and Node 20+ in permanent local directories outside temp and fnm_multishells.' };
+      return { error: `Install hm and Node ${MIN_NODE_MAJOR}+ in permanent local directories outside temp and fnm_multishells.` };
     }
     const warning = paths.some((p) => /[\\/](?:\.?nvm|\.?volta|nvm-windows)[\\/]/i.test(p))
       ? 'This nvm or Volta path can change after a Node upgrade. Run hm mcp-server verify after upgrades.' : null;
@@ -73,7 +74,7 @@ export function staleHmLauncher(server, platform = process.platform) {
   const node = nodeCommand(exe);
   const paths = node ? [exe, server.args[0]] : [exe];
   if (paths.some((p) => ephemeralLauncher(p))) return 'temporary launcher path';
-  if (node && (nodeMajor(exe) ?? Infinity) < 20) return 'Node is older than 20';
+  if (node && (nodeMajor(exe) ?? Infinity) < MIN_NODE_MAJOR) return `Node is older than ${MIN_NODE_MAJOR}`;
   if (!path.isAbsolute(exe) && !node) return platform === 'win32' ? 'bare Windows launcher' : null;
   if (paths.some((p) => !path.isAbsolute(p) || isRemoteOrWslUncPath(p) || !resolveLocalPathSafe(p).isFile)) {
     return 'missing or unsafe launcher path';
