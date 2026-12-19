@@ -11,6 +11,7 @@ import {
   prepareExportDestination,
   publishAuditedExportStaging,
 } from '../src/backup-export-stage.js';
+import { pinSharedAncestorTimes } from './helpers/coord-ancestors.js';
 import { rmTemp } from './helpers/rm-temp.js';
 
 function fixture(t) {
@@ -23,8 +24,8 @@ function exportFixture(t) {
   const root = fixture(t);
   const dest = path.join(root, 'bundle');
   fs.mkdirSync(dest, { mode: 0o700 });
-  const user = os.userInfo();
-  t.mock.method(os, 'userInfo', () => ({ ...user, homedir: root }));
+  if (process.platform === 'win32') pinSharedAncestorTimes(t, root);
+  t.mock.method(os, 'userInfo', () => ({ homedir: root }));
   t.mock.method(os, 'homedir', () => root);
   const inner = path.join(dest, '.hm-export.lock');
   const sibling = getSiblingExportLockPath(dest);
