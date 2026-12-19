@@ -176,7 +176,7 @@ test('#1098: cross-layer boundary guard prevents new core/doctor -> cli/tui stat
     'src/doctor/fix-audit.js -> src/cli/plain.js',
     'src/doctor/fix-audit.js -> src/cli/shared.js',
     'src/node-runtime.js -> src/cli/node-deprecation.js',
-    'src/project-audit.js -> src/cli/layout.js',
+    'src/project-audit/format.js -> src/cli/layout.js',
     'src/repro/sandbox.js -> src/cli/shared.js',
   ]);
 });

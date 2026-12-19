@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { listFilesRecursive } from './helpers/typecheck-coverage.js';
 
 import {
   GUIDANCE_BASES,
@@ -145,6 +146,9 @@ test('#922 CI completeness tripwire: 100% of DOCTOR_KIND_META, sub-rules, emitte
       .map((f) => path.join(REPO_ROOT, 'src', 'doctor', f)),
     path.join(REPO_ROOT, 'src', 'doctor', 'mcp.js'),
     path.join(REPO_ROOT, 'src', 'project-audit.js'),
+    ...listFilesRecursive(REPO_ROOT, 'src/project-audit')
+      .filter((rel) => rel.endsWith('.js'))
+      .map((rel) => path.join(REPO_ROOT, rel)),
     path.join(REPO_ROOT, 'src', 'project-manifest.js'),
     path.join(REPO_ROOT, 'src', 'doctor-worker.js'),
     path.join(REPO_ROOT, 'src', 'live-probes.js'),

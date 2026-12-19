@@ -23,7 +23,6 @@
     "src/net.js": 17,
     "src/platform.js": 22,
     "src/processes.js": 5,
-    "src/project-audit.js": 2,
     "src/project-manifest.js": 1,
     "src/registry.js": 5,
     "src/remote/ansi-render.js": 1,
