@@ -337,6 +337,16 @@ test('#651: POSIX PTY Python driver and Windows ConPTY C# driver satisfy static 
   }
   assert.doesNotMatch(csSource, /SuppressUnmanagedCodeSecurity/);
   assert.match(csSource, /out SafePseudoConsoleHandle phPC/);
+  assert.match(csSource, /using \(hPC\)\s*\{\s*if \(hr != 0 \|\| hPC == null \|\| hPC.IsInvalid\)/);
+  assert.doesNotMatch(csSource, /hPC\.Dispose\(/);
+  const waitForChild = csSource.match(/private static uint WaitForChildExit\([\s\S]*?\n    \}/)?.[0] ?? '';
+  assert.match(waitForChild, /timedOut = !WaitForProcessExit\(pi\.hProcess, timeoutMs\);\s*if \(timedOut\)/);
+  assert.match(waitForChild, /SafeTerminateProcess\(pi\.dwProcessId\);\s*if \(!WaitForProcessExit\(pi\.hProcess, 3000\)\) return 1;/);
+  assert.match(waitForChild, /if \(!GetExitCodeProcess\(pi\.hProcess, out exitCode\)\)/);
+  assert.ok(waitForChild.indexOf('return 1;') < waitForChild.indexOf('GetExitCodeProcess('));
+  assert.doesNotMatch(waitForChild, /Process\.GetProcessById\(/);
+  assert.match(waitForChild, /return exitCode;\s*\}$/);
+  assert.match(csSource, /exitCode = WaitForChildExit\(pi, stepTimeoutMs, out timedOut\);/);
   assert.match(csSource, /ResizePseudoConsole\(SafePseudoConsoleHandle hPC, COORD size\)/);
   assert.match(csSource, /if \(screen.Cols == cols && screen.Rows == rows\) return;\s*int hr = ResizePseudoConsole/);
   assert.match(csSource, /!sawVtOutputOn && GetConsoleMode\(hStdOut, out curOut\)/);
@@ -387,6 +397,48 @@ describe('#651: Real OS POSIX PTY terminal-emulator suite (Linux/macOS)', () => 
 
   after(() => {
     if (sandbox) rmTemp(sandbox.tmp);
+  });
+
+  test('#1308: POSIX resize and teardown tolerate child exit and close both PTY ends independently', (t) => {
+    if (!py.ok) return t.skip(py.reason);
+    const probe = `
+import os, runpy, signal, sys, unittest
+from unittest.mock import patch
+
+run_plan = runpy.run_path(sys.argv[1])["run_plan"]
+check = unittest.TestCase()
+real_close = os.close
+def close_then_fail(fd):
+    real_close(fd)
+    raise OSError("already closed")
+
+with patch("subprocess.Popen") as spawn, patch("os.kill", side_effect=ProcessLookupError) as resize, \\
+     patch("os.killpg", side_effect=ProcessLookupError) as kill, patch("os.close", side_effect=close_then_fail) as close:
+    child = spawn.return_value
+    child.poll.return_value = None
+    child.wait.side_effect = lambda timeout: setattr(child.poll, "return_value", 0)
+    plan = {"argv": ["fixture"], "stepTimeoutSec": 0, "steps": [{"type": "resize", "cols": 91, "rows": 26}]}
+    result = run_plan(plan)
+    check.assertTrue(result["timedOut"])
+    check.assertEqual((result["finalCols"], result["finalRows"]), (91, 26))
+    resize.assert_called_once_with(child.pid, signal.SIGWINCH)
+    kill.assert_called_once_with(child.pid, signal.SIGKILL)
+    child.wait.assert_called_once_with(timeout=2.0)
+    check.assertEqual(close.call_count, 2)
+    check.assertNotEqual(close.call_args_list[0], close.call_args_list[1])
+
+    child.poll.return_value = None
+    kill.reset_mock()
+    close.reset_mock()
+    with check.assertRaises(KeyError):
+        run_plan(dict(plan, steps=[{}]))
+    kill.assert_called_once_with(child.pid, signal.SIGKILL)
+    check.assertEqual(close.call_count, 2)
+`;
+    const res = spawnSync(py.bin, ['-c', probe, POSIX_PTY_DRIVER_PATH], {
+      encoding: 'utf8', shell: false, timeout: 10_000, env: sandbox.env,
+    });
+    assert.equal(res.status, 0, res.stderr || res.error?.message);
   });
 
   test('tmux (TERM=tmux-256color) and screen (TERM=screen-256color) env lifecycle & termios/VT restore', (t) => {
@@ -653,6 +705,49 @@ describe('#651: Real Windows ConPTY harness for hm and hm.exe PE launcher', () =
         new RegExp(`Invalid ConPTY size: ${initialCols}x${initialRows}`)
       );
     }
+  });
+
+  test('#1308: ConPTY preserves the exit status of a short-lived child without a probe', (t) => {
+    if (process.platform !== 'win32' || !compiler.ok) return t.skip('Windows ConPTY requires a C# compiler');
+    const { payload } = runWindowsConPtyScenario({
+      driverExe, sandbox, useProbe: false, targetArgs: ['-e', 'process.exit(37)'], steps: [],
+    });
+    assert.equal(payload.timedOut, false);
+    assert.equal(payload.exitCode, 37);
+  });
+
+  test('#1308: ConPTY preserves the status when the child exits before the final wait', (t) => {
+    if (process.platform !== 'win32' || !compiler.ok) return t.skip('Windows ConPTY requires a C# compiler');
+    const { payload } = runWindowsConPtyScenario({
+      driverExe, sandbox, useProbe: false, targetArgs: ['-e', 'process.exit(37)'],
+      // A silent child exits during or before the first step. The driver must
+      // observe that exit before it enters WaitForChildExit, even on a slow host.
+      steps: [{ type: 'wait_screen', contains: 'never printed' }, { type: 'assert_alive', waitMs: 0 }],
+    });
+    assert.equal(payload.stepResults.at(-1)?.error, 'process exited early');
+    assert.equal(payload.timedOut, false);
+    assert.equal(payload.exitCode, 37);
+  });
+
+  test('#1308: ConPTY reports a timeout without returning STILL_ACTIVE as the exit status', (t) => {
+    if (process.platform !== 'win32' || !compiler.ok) return t.skip('Windows ConPTY requires a C# compiler');
+    const { payload } = runWindowsConPtyScenario({
+      driverExe, sandbox, useProbe: false, stepTimeoutMs: 100, sessionTimeoutMs: 15_000,
+      targetArgs: ['-e', 'setTimeout(() => {}, 30000)'], steps: [],
+    });
+    assert.equal(payload.timedOut, true);
+    assert.ok(Number.isInteger(payload.exitCode));
+    assert.notEqual(payload.exitCode, 0);
+    assert.notEqual(payload.exitCode, 259);
+  });
+
+  test('#1308: ConPTY reports a failed resize after attaching a live child without hanging on EOF', (t) => {
+    if (process.platform !== 'win32' || !compiler.ok) return t.skip('Windows ConPTY requires a C# compiler');
+    assert.throws(() => runWindowsConPtyScenario({
+      driverExe, sandbox, useProbe: false, sessionTimeoutMs: 15_000,
+      targetArgs: ['-e', 'setTimeout(() => {}, 30000)'],
+      steps: [{ type: 'resize', cols: 0, rows: 30 }],
+    }), /Invalid ConPTY size: 0x30/);
   });
 
   test('hm (node bin/hm.js): raw-mode lifecycle, ConPTY resize storm, and VT-mode cleanup', (t) => {

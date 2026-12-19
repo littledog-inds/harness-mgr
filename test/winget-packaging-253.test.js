@@ -366,6 +366,14 @@ test('#253: buildWindowsPortableZips enforces version match, PE arch validation,
   }
 });
 
+test('#1308: the launcher rejects an incomplete final path even after the buffer grows', () => {
+  const source = fs.readFileSync(path.join(REPO_ROOT, 'packaging/winget/launcher/hm-launcher.cs'), 'utf8');
+  assert.match(source, /using \(SafeFileHandle handle = CreateFileW\(/);
+  const retry = source.slice(source.indexOf('sb = new StringBuilder((int)len'), source.indexOf('string raw = sb.ToString()'));
+  assert.match(retry, /len = GetFinalPathNameByHandleW\(/);
+  assert.match(retry, /if \(len == 0 \|\| len >= sb\.Capacity\) return path;/);
+});
+
 test('#253: Windows hm.exe and hm.ps1 resist CWD node.exe shadowing, preserve !/metachars, and terminate child node.exe on PID kill', async (t) => {
   if (process.platform !== 'win32') {
     t.skip('Windows-only live launcher, .NET ZipFile, and Job Object verification');
@@ -473,9 +481,15 @@ test('#253: Windows hm.exe and hm.ps1 resist CWD node.exe shadowing, preserve !/
 
     if (compiler.ok) {
       // 2. Native hm.exe works from decoy CWD and preserves metacharacters verbatim
+      const nativeEnv = { ...hostileEnv };
+      for (const key of Object.keys(nativeEnv)) {
+        if (key.toUpperCase() === 'PATH') delete nativeEnv[key];
+      }
+      // Skip malformed and drive-relative entries. The only valid entry is quoted with a trailing slash.
+      nativeEnv.PATH = `.;C:relative;C:\\bad|dir;"${path.dirname(process.execPath)}\\"`;
       const exeVer = spawnSync(path.join(extractDir, 'hm.exe'), ['--version'], {
         cwd: decoyCwd,
-        env: hostileEnv,
+        env: nativeEnv,
         encoding: 'utf8',
         shell: false,
         windowsHide: true,
@@ -483,6 +497,21 @@ test('#253: Windows hm.exe and hm.ps1 resist CWD node.exe shadowing, preserve !/
       });
       assert.equal(exeVer.status, 0, `hm.exe failed from decoy CWD:\n${exeVer.stderr || exeVer.stdout}`);
       assert.equal(exeVer.stdout.trim(), `hm v${pkg.version}`);
+
+      await t.test('WinGet-style file link finds bin/hm.js beside the target', (subtest) => {
+        const alias = path.join(tmpDir, 'alias.exe');
+        try {
+          fs.symlinkSync(path.join(extractDir, 'hm.exe'), alias, 'file');
+        } catch (err) {
+          if (err.code === 'EPERM') return subtest.skip('Windows file symlinks need Developer Mode or link privileges');
+          throw err;
+        }
+        const linked = spawnSync(alias, ['--version'], {
+          cwd: decoyCwd, env: nativeEnv, encoding: 'utf8', windowsHide: true, timeout: 15_000,
+        });
+        assert.equal(linked.status, 0, linked.stderr || linked.error?.message);
+        assert.equal(linked.stdout.trim(), exeVer.stdout.trim());
+      });
 
       const exeMetaArg = spawnSync(path.join(extractDir, 'hm.exe'), ['help', 'a!b&c|d'], {
         cwd: decoyCwd,

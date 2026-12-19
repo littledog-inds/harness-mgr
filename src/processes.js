@@ -260,7 +260,6 @@ export function resolveWindowsTasklistExe(opts = {}) {
     platform: 'win32',
   });
   if (
-    resolved &&
     !resolved.blockedCwdShadow &&
     !resolved.isBatch &&
     typeof resolved.path === 'string' &&
