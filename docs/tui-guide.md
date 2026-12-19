@@ -61,6 +61,21 @@ On a narrow terminal (down to 60x18) the tab strip drops icons, then counts, the
 
 ## Keyboard and mouse shortcuts
 
+The tables show the defaults. Changes in **Preferences > Shortcuts** take effect immediately and persist across sessions.
+
+1. Press `P` or `,` to open Preferences. Press `[` from the first category to reach Shortcuts.
+2. Press `/` to search by scope, action or key. Press `Enter` to leave search.
+3. Select a row and press `Enter`. Press the new key or `Esc` to cancel. A dot marks each change.
+4. To restore one default, press `r` or `Backspace`. If another action uses that default, move it first.
+5. To restore every default, select **Reset all shortcuts** and press `Enter`. Press `y` to confirm or `Esc` to cancel.
+
+Use a printable ASCII character or `Ctrl` plus a letter. Case matters. Tab numbers 1 to 9, navigation keys, `F6`, `Ctrl+C` and `Ctrl+Z` stay fixed.
+Lowercase `y` confirms actions, `Space` can approve a prompt, and `x` cancels a running command.
+You can move a default `Space` or `x` shortcut to another key. You cannot assign these keys to other actions.
+The editor also blocks keys that save or submit changes in the dialog they open.
+Terminals treat `Ctrl+H`, `Ctrl+I`, `Ctrl+J` and `Ctrl+M` as Backspace, Tab or Enter. These keys also stay fixed.
+A global shortcut must be free on every tab where it applies. Separate tabs can share a key. Modal controls stay fixed.
+
 ### Global navigation
 
 | Input | Action |

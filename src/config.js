@@ -1,3 +1,4 @@
+import { checkKeybindings } from './keybindings.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -16,6 +17,7 @@ export { ASK_AGENT_IDS, resolveAskAgentArg, MIN_CONFIG_NETWORK_TIMEOUT_MS, MAX_C
 const CONFIG_RENAME_RETRY_DELAYS_MS = [10, 25, 50, 100, 200, 400];
 
 export const DEFAULT_CONFIG = {
+  keybindings: {},
   askAgent: null, // null = show the agent picker; or an installed agent id to hand off directly (#752)
   troubleshootAllowWrite: true, // pass --allow-write to one-shot hm mcp-server during [a] troubleshooting (#1026)
   detectDesktopApps: true,
@@ -220,6 +222,7 @@ export const CONFIG_KEY_REGISTRY = Object.freeze([
   Object.freeze({ name: 'offline', aliases: Object.freeze(['offlinemode', 'offline-mode']), configPath: 'offlineMode', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'github-token', aliases: Object.freeze(['usegithubtoken', 'use-github-token', 'githubtoken']), configPath: 'useGithubToken', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'registry', aliases: Object.freeze(['registryurl']), configPath: 'registryUrl', kind: 'url', values: Object.freeze(['default', 'off']) }),
+  Object.freeze({ name: 'keybindings', aliases: Object.freeze([]), configPath: 'keybindings', kind: 'action', values: Object.freeze(['reset']) }),
   Object.freeze({ name: 'ask-agent', aliases: Object.freeze(['askagent']), configPath: 'askAgent', kind: 'enum', values: Object.freeze(['prompt', ...ASK_AGENT_IDS]) }),
   Object.freeze({ name: 'troubleshoot-allow-write', aliases: Object.freeze(['troubleshootallowwrite']), configPath: 'troubleshootAllowWrite', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'pin', aliases: Object.freeze([]), configPath: 'pinnedVersions', kind: 'pin', values: Object.freeze([]) }),
@@ -519,6 +522,7 @@ function createDefaultConfig() {
     icons: normalizeIconConfig(DEFAULT_CONFIG.icons),
     viewMode: normalizeViewMode(DEFAULT_CONFIG.viewMode),
     density: normalizeDensity(DEFAULT_CONFIG.density),
+    keybindings: {},
     pinnedVersions: {},
     ignoredHarnesses: [],
     pinnedSkillOverrides: {},
@@ -574,6 +578,7 @@ export function normalizeConfig(raw) {
     offlineMode: typeof cleaned.offlineMode === 'boolean' ? cleaned.offlineMode : defaults.offlineMode,
     useGithubToken: typeof cleaned.useGithubToken === 'boolean' ? cleaned.useGithubToken : defaults.useGithubToken,
     registryUrl: normalizeRegistryUrl(cleaned.registryUrl),
+    keybindings: checkKeybindings(cleaned.keybindings ?? {}).bindings,
     askAgent: normalizeAskAgent(cleaned.askAgent),
     discoverLimitPerCategory: normalizeDiscoverLimit(cleaned.discoverLimitPerCategory),
     discoverCategoryBreakdown: typeof cleaned.discoverCategoryBreakdown === 'boolean' ? cleaned.discoverCategoryBreakdown : defaults.discoverCategoryBreakdown,
@@ -1206,6 +1211,8 @@ function writeConfigAtomic(input, opts = {}, mode = {}) {
     config: normalizeConfig(input),
     path: configFile,
   });
+  const bindingError = input && Object.hasOwn(input, 'keybindings') && checkKeybindings(input.keybindings).error;
+  if (bindingError) return failure(bindingError, 'EINVAL');
   let release;
   let target;
   // Lock and write the physical file: a directory link that moves after the check cannot redirect either.

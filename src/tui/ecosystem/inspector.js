@@ -510,14 +510,14 @@ export function buildEcosystemInspectorPanel(state, selectedItem, width, height,
   }
 
   const fitHints = (hints, available) =>
-    fitActionHints(hints.filter((h) => !opts.footerKeys?.has(h.key)), available);
+    fitActionHints(hints.filter((h) => !opts.footerKeys?.has(h.key)), available, state, 'ecosystem');
   if (selectedItem.kind === 'mcp-group') renderMcpGroupInspector(content, selectedItem, innerW, sep, isPopup, fitHints);
   else if (selectedItem.kind === 'mcp') renderMcpInspector(content, selectedItem, innerW, sep, isPopup, fitHints);
   else if (selectedItem.kind === 'config') renderConfigInspector(content, selectedItem, innerW, sep, isPopup, fitHints);
   else if (selectedItem.kind === 'lsp') renderLspInspector(content, selectedItem, innerW, sep, isPopup, fitHints);
   else if (selectedItem.kind === 'skill') renderSkillInspector(content, selectedItem, innerW, sep, isPopup, fitHints);
   else if (selectedItem.kind === 'rule') renderRuleInspector(content, selectedItem, innerW, sep, isPopup, fitHints);
-  else if (selectedItem.kind === 'shell') content.push(...renderShellInspector(selectedItem, innerW, { sep, kvRow, isPopup }));
+  else if (selectedItem.kind === 'shell') content.push(...renderShellInspector(selectedItem, innerW, { sep, kvRow, isPopup, fitHints }));
   else if (selectedItem.kind === 'hook') renderHookInspector(content, selectedItem, innerW, sep, isPopup, fitHints);
   else if (selectedItem.kind === 'statusline') renderStatuslineInspector(content, selectedItem, innerW, sep, isPopup, fitHints);
 

@@ -1,3 +1,4 @@
+import { pendingConfirmation } from './keypress.js';
 import { getTopActiveModal } from './state.js';
 import {
   cachedSettingsModule,
@@ -162,6 +163,7 @@ export class InputController {
   /** One demuxer and keypress stream per origin, so remote bytes can never complete a local sequence. */
   createInputChannel = (source, input) => {
     const { lifecycle, handoff, screen, bindings, notices, escapeCodeTimeout } = this.session;
+    let chunkPrompt = null;
     const demuxer = createInputDemuxer(
       input,
       (ev) => {
@@ -172,25 +174,31 @@ export class InputController {
           return;
         }
         screen.hover.clear(true);
-        const run = () => screen.dispatchInput(source, (from) => bindings.handleMouse({ ...ev, source: from }));
+        const initialPrompt = chunkPrompt;
+        const run = () => screen.dispatchInput(source, async (from) => {
+          if (pendingConfirmation(this.session.state) !== initialPrompt) return;
+          await bindings.handleMouse({ ...ev, source: from });
+        });
         (this.backupHelperLoading ? this.backupHelperLoading.then(run) : run()).catch((err) => {
           notices.setNotice('error', `Mouse error: ${err?.message || err}`);
           screen.render();
         });
       },
-      (pastedText) => screen.dispatchInput(source, () => this.handlePaste(pastedText))
+      (pastedText) => screen.dispatchInput(source, () => this.handlePaste(pastedText)),
+      () => { chunkPrompt = pendingConfirmation(this.session.state); }
     );
     const routed = new PassThrough();
     demuxer.on('data', (chunk) => screen.dispatchInput(source, () => this.handleKeyChunk(chunk, routed)));
     readline.emitKeypressEvents(routed, { escapeCodeTimeout });
     routed.on('keypress', async (str, key) => {
       try {
-        if (source === 'local' && key?.name === 'f6' && screen.hover.focusNext(key.shift)) return;
+        const initialPrompt = chunkPrompt;
+        if (this.session.state.settingsModal?.mode !== 'shortcut' && source === 'local' && key?.name === 'f6' && screen.hover.focusNext(key.shift)) return;
         screen.hover.clear(true);
         if (this.backupHelperLoading) await this.backupHelperLoading;
         await screen.dispatchInput(source, async (from) => {
-          if (isSuspendKey(key, str) && lifecycle.requestJobSuspend()) return;
-          await bindings.handleKeypress(str, key ? { ...key, source: from } : key);
+          if (this.session.state.settingsModal?.mode !== 'shortcut' && isSuspendKey(key, str) && lifecycle.requestJobSuspend()) return;
+          await bindings.handleKeypress(str, key ? { ...key, source: from } : key, initialPrompt);
           if (
             !lifecycle.exited &&
             !getTopActiveModal(this.session.state) &&

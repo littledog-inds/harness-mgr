@@ -1,5 +1,6 @@
 // Check the actual key predicates, including branches hidden by earlier returns (#1279).
 // A Set of final keys alone would lose the second binding.
+import { shortcutsForTab, SHORTCUT_TABS } from '../../src/keybindings.js';
 import fs from 'node:fs';
 import { PATH_SHADOW_OPTIONS } from '../../src/tui/path-shadow.js';
 import { SKILL_DRIFT_OPTIONS } from '../../src/tui/skill-drift.js';
@@ -193,6 +194,21 @@ export function checkShortcutUniqueness(readSource = read) {
         if (name === 'handleDoctorBatchKeys' && key === 'f') bind(key, 'handleDoctorTabKeypress');
         else if (name === 'handleActionRowKey' && ['r', 'enter', 'space', 'right'].includes(key)) bind(key, 'handleMainKey');
         else bind(key, name);
+      }
+    }
+    if (SHORTCUT_TABS.includes(id)) {
+      const registered = new Set();
+      for (const { key } of shortcutsForTab(id)) {
+        const token = key === 'Space' ? 'space' : key;
+        if (registered.has(token)) report(`${id}: duplicate shortcut [${token}] in registry`);
+        if (!owners.has(token)) report(`${id}: no handler for [${token}]`);
+        registered.add(token);
+      }
+      for (const key of owners.keys()) {
+        if (key === 'Ctrl+C' || key === 'Ctrl+Z' || /^[1-9]$/.test(key)) continue;
+        if ((key.length === 1 || key.startsWith('Ctrl+') || key === 'space') && !registered.has(key)) {
+          report(`${id}: unregistered shortcut [${key}]`);
+        }
       }
     }
   }

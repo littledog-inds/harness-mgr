@@ -1,3 +1,4 @@
+import { activeKey } from '../keybindings.js';
 import { theme, icons, sanitizeText, visibleLength, truncateVisible } from '../ansi.js';
 import { getSubscribedFeeds, listConfiguredFeeds, normalizeDiscoverConfig } from '../discover-feeds-config.js';
 import { buildProposeCatalogUrl, formatUnvettedBadge, isUnvettedDiscoverItem } from '../discover-subscriptions.js';
@@ -63,7 +64,7 @@ export function buildDiscoverFeedPillRow(state, opts) {
   const rawActive = typeof state?.discoverFeedFilter === 'string' ? state.discoverFeedFilter.toLowerCase() : 'all';
   const activeId = options.some((o) => o.id === rawActive) ? rawActive : 'all';
 
-  const feedsBtnStr = `${theme.keyCap('F')} ${theme.accent('Feeds')}`;
+  const feedsBtnStr = `${theme.keyCap(activeKey(state, 'discover', 'F'))} ${theme.accent('Feeds')}`;
   const feedsBtnW = visibleLength(feedsBtnStr);
   const rightChipW = rightChipStr ? visibleLength(rightChipStr) : 0;
   const rightTotalW = feedsBtnW + (rightChipW > 0 ? 1 + rightChipW : 0);
