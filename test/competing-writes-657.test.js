@@ -4,10 +4,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { pinSharedAncestorTimes } from './helpers/coord-ancestors.js';
 import { rmTemp } from './helpers/rm-temp.js';
 import { exportDotfiles, linkDotfiles, protectDotfilesSource, unlinkDotfiles } from '../src/dotfiles.js';
 import { applyDoctorFix, planDoctorFix, applySkillDriftResolutions, planSkillDriftResolution } from '../src/doctor-fixers.js';
 import { scanSkills } from '../src/ecosystem/skills.js';
+import { CACHE_COORD_DIR_NAME } from '../src/coord-parents.js';
+import { getCacheWipeLockPath } from '../src/fs-safe.js';
+import { clearWindowsCoordParentCache } from '../src/windows-coord-parent.js';
 import { lockWriteTarget } from '../src/atomic-stage.js';
 import { getActiveRegistry, getRegistryCacheFilePath, readCachedRemoteRegistry, refreshRemoteRegistry, writeCachedRemoteRegistry } from '../src/registry.js';
 
@@ -259,6 +263,18 @@ test('#657 registry cache comparison preserves an edit after its timestamp check
 
 function registrySandbox(t) {
   const opts = sandbox(t);
+  if (process.platform === 'win32') {
+    // Windows uses the account profile for wipe locks, even with a private cacheDir.
+    // Other workers' lock files can invalidate the directory timestamps during a refresh.
+    const user = os.userInfo();
+    const profile = fs.realpathSync.native(fs.mkdtempSync(path.join(user.homedir, 'hm-657-')));
+    t.after(() => {
+      clearWindowsCoordParentCache();
+      rmTemp(profile);
+    });
+    t.mock.method(os, 'userInfo', () => ({ ...user, homedir: profile }));
+    pinSharedAncestorTimes(t, profile);
+  }
   const oldDir = process.env.HM_CONFIG_DIR;
   process.env.HM_CONFIG_DIR = opts.configDir;
   t.after(() => {
@@ -266,6 +282,17 @@ function registrySandbox(t) {
     else process.env.HM_CONFIG_DIR = oldDir;
   });
   return opts.root;
+}
+
+if (process.platform === 'win32') {
+  test('#657 registry refresh uses a private Windows coordination directory', async (t) => {
+    const shared = os.userInfo().homedir;
+    const cacheDir = registrySandbox(t);
+    const profile = os.userInfo().homedir;
+    assert.notEqual(profile, shared);
+    assert.equal((await startRegistryRefresh(cacheDir, 'private')()).persisted, true);
+    assert.equal(path.dirname(getCacheWipeLockPath(cacheDir)), path.join(profile, CACHE_COORD_DIR_NAME));
+  });
 }
 
 test('#657 registry refresh preserves a new cache populated during the fetch', async (t) => {
