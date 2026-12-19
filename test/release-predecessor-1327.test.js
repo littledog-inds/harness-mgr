@@ -106,7 +106,11 @@ test('#1327: paginated releases intersect real Git history on a rerun, excluding
   assert.throws(() => resolve(link('v2.18.0')), /not an ancestor/);
   assert.throws(() => resolve(link('v2.17.2')), /not an ancestor/);
   for (const suffix of ['', '\r\n' + compare + 'v2.17.0...v2.17.1', ' ' + compare + 'v2.17.0...v2.17.1 bad title']) {
-    assert.throws(() => resolve(header + '  [2.17.1]:' + suffix), /invalid.*compare link/);
+    const changelogText = header + '  [2.17.1]:' + suffix;
+    assert.throws(() => resolve(changelogText), /invalid.*compare link/);
+    assert.throws(() => resolveReleasePredecessor({
+      repoRoot, env, version, repoSlug, changelogText, runGh,
+    }), /invalid.*compare link/);
   }
   assert.throws(() => resolve(link('invalid')), /invalid.*compare link/);
   assert.throws(() => resolve(link('v2.16.2') + link('v2.17.0')), /duplicate.*compare link/);
