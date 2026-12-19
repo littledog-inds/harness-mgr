@@ -185,22 +185,24 @@ test('#68: CLI hm doctor honors cfg.detectDesktopApps and runDoctorDiagnostics e
     const { env, isoConfigDir } = createIsolatedEnv(tmp);
     const loaderPath = path.join(tmp, 'desktop-stub-loader.mjs');
     const registerPath = path.join(tmp, 'desktop-stub-register.mjs');
-    fs.writeFileSync(
-      loaderPath,
-      [
-        `export async function load(url, context, nextLoad) {`,
-        `  if (url.endsWith('/src/desktop.js')) {`,
-        `    const res = await nextLoad(url, context);`,
-        `    const src = Buffer.isBuffer(res.source) ? res.source.toString('utf8') : String(res.source);`,
-        `    const patched = src.replace('export async function scanDesktopApps(', 'async function _origScanDesktopApps(')`,
-        `      + '\\nexport async function scanDesktopApps() { const fake = { id: "claude-desktop", name: "Claude Desktop", archMismatch: true, archNote: "x64 under emulation" }; return { available: true, apps: [fake], installed: [fake] }; }\\n';`,
-        `    return { ...res, shortCircuit: true, source: patched };`,
-        `  }`,
-        `  return nextLoad(url, context);`,
-        `}`,
-      ].join('\n') + '\n',
-      'utf8'
-    );
+    // Keep stub coverage separate from the real desktop.js source and its line offsets.
+    const scanned = path.join(tmp, 'scanned');
+    fs.writeFileSync(path.join(tmp, 'desktop-stub.mjs'), `
+      import { writeFileSync } from 'node:fs';
+      export async function scanDesktopApps() {
+        writeFileSync(new URL('./scanned', import.meta.url), 'yes');
+        const fake = { id: 'claude-desktop', name: 'Claude Desktop', archMismatch: true, archNote: 'x64 under emulation' };
+        return { available: true, apps: [fake], installed: [fake] };
+      }
+    `);
+    fs.writeFileSync(loaderPath, `
+      export async function resolve(specifier, context, nextResolve) {
+        if (context.parentURL?.endsWith('/src/cli/doctor.js') && specifier === '../desktop.js') {
+          return { url: new URL('./desktop-stub.mjs', import.meta.url).href, shortCircuit: true };
+        }
+        return nextResolve(specifier, context);
+      }
+    `);
     fs.writeFileSync(
       registerPath,
       `import { register } from 'node:module';\nregister(${JSON.stringify(pathToFileURL(loaderPath).href)});\n`,
@@ -215,12 +217,14 @@ test('#68: CLI hm doctor honors cfg.detectDesktopApps and runDoctorDiagnostics e
     fs.writeFileSync(path.join(isoConfigDir, 'config.json'), JSON.stringify({ detectDesktopApps: false }), 'utf8');
     const offRes = runDoctorWithStub();
     assert.equal(offRes.status, 0, offRes.stderr);
+    assert.equal(fs.existsSync(scanned), false, 'disabled desktop detection must not run the scan');
     const offPayload = JSON.parse(offRes.stdout);
     assert.equal(offPayload.items.some((i) => i.key === 'arch-app:claude-desktop'), false);
 
     fs.writeFileSync(path.join(isoConfigDir, 'config.json'), JSON.stringify({ detectDesktopApps: true }), 'utf8');
     const onRes = runDoctorWithStub();
     assert.equal(onRes.status, 0, onRes.stderr);
+    assert.equal(fs.readFileSync(scanned, 'utf8'), 'yes');
     const onPayload = JSON.parse(onRes.stdout);
     assert.equal(onPayload.items.some((i) => i.key === 'arch-app:claude-desktop'), true);
 
