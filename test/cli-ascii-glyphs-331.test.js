@@ -120,7 +120,6 @@ function createSandbox(parentDir = os.tmpdir()) {
     HM_CONFIG_DIR: configDir,
     HM_NO_AUTO_BACKUP: '1',
     HM_CACHE_DIR: cacheDir,
-    HM_NO_AUTO_BACKUP: '1',
     HM_NO_WELCOME: '1',
     TERM: 'xterm-256color',
   };
