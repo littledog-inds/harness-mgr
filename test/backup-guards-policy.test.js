@@ -2923,7 +2923,6 @@ describe('backup-unified-policy-647', () => {
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, '..');
-const HM_BIN = path.join(REPO_ROOT, 'bin', 'hm.js');
 const DIR_LINK_TYPE = process.platform === 'win32' ? 'junction' : 'dir';
 const DAY_MS = 86_400_000;
 
@@ -2944,7 +2943,8 @@ function createSandbox(t, prefix = 'hm-647-') {
 }
 
 function runHmSubprocess(args, sb, extraEnv = {}) {
-  return runSharedHm(args, sb, extraEnv);
+  // Let the CLI decide whether to schedule a worker, including the disabled case.
+  return runSharedHm(args, sb, { HM_NO_AUTO_BACKUP: undefined, ...extraEnv }, { cwd: sb.root });
 }
 
 async function runHm(args, sb, extraEnv = {}) {
