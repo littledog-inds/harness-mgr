@@ -10,7 +10,7 @@ import { PassThrough } from 'node:stream';
 import { rmTemp } from './helpers/rm-temp.js';
 import { loadConfig, normalizeConfig, replaceConfigSafe, saveConfigSafe } from '../src/config.js';
 import { SHORTCUTS, SHORTCUT_TABS, changeShortcut, checkKeybindings, resolveShortcut, shortcutEvent, shortcutsForTab } from '../src/keybindings.js';
-import { stripAnsi, visibleLength } from '../src/ansi.js';
+import { stripAnsi, theme, visibleLength } from '../src/ansi.js';
 import { createInitialTuiState } from '../src/tui/state.js';
 import { assembleActionMenu } from '../src/tui/action-menu-model.js';
 import { buildActionMenuModal } from '../src/tui/action-menu-modal.js';
@@ -359,12 +359,25 @@ test('#1281: tab controls, LSP inspector and Help agree on independent keys', ()
   const plain = (lines) => stripAnsi(lines.join('\n'));
   assert.match(plain(buildDoctorMasterPanel(state, 116, 20)), /c\]?\s+doctors.*B\]?\s+report/);
   assert.match(plain(buildDoctorInspectorPanel(state, item, 96, 22)), /z\]?\s+install/);
+  const pathItem = { ...item, kind: 'path-not-persisted', addPathDir: '/example/bin' };
+  assert.match(plain(buildDoctorInspectorPanel(state, pathItem, 96, 22)), /z\]?\s+review PATH change/);
   assert.match(plain(buildEcosystemSectionRail(state, 40, 40)), /z\]?\s+hide unset/);
   const feeds = buildDiscoverFeedPillRow(state, { innerW: 98, row: 1, startCol: 1, isAscii: true, buildWindowedPillBar });
   assert.match(stripAnsi(feeds), /z\]?\s+Feeds/);
   const help = plain(buildHelpOverlay(120, state, 40));
   assert.doesNotMatch(help, /Category filter \(fix groups on Doctor\)/);
   assert.match(help, /Y\]?.*Doctor - Ask Agent/);
+});
+
+test('#1281: the Advisor notice keeps the rebound review key inside the click target', () => {
+  const config = normalizeConfig({ keybindings: { 'global.advisor': 'Ctrl+E', 'global.notices': 'Z' } });
+  const state = createInitialTuiState({ config });
+  state.notice = { kind: 'advisor-upgrade', count: 6, summary: '6 new settings' };
+  let target;
+  const line = stripAnsi(buildFooter(state, 80, new Set(), '', (start, end) => { target = [start - 1, end]; }));
+  const review = stripAnsi(theme.keyCap('Ctrl+E')) + ' review';
+  assert.ok(line.includes(review + '  ' + stripAnsi(theme.keyCap('Z')) + ' log'), line);
+  assert.deepEqual(target, [line.indexOf(review), line.indexOf(review) + review.length]);
 });
 
 test('#1281: Doctor jumps to Discover before the next buffered shortcut resolves', async () => {
