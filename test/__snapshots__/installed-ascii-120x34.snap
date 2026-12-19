@@ -2,15 +2,15 @@
   1 Installed  |  2 Discover 8  |  3 Doctor 1  |  4 Ecosystem 3                                      P  prefs   ?  help 
 +- Installed ------------------------------------------------------- 1/7 -+ +- Inspector ------------------------------+
 |  All 7   CLI   App   Util   MCP   Skill   LSP  >        ^v Default [s]  | | Claude Code | Anthropic                  |
-|   TYPE   NAME                       LOCAL     LATEST    STATUS          | | ---------------------------------------- |
+|   TYPE    NAME                      LOCAL     LATEST    STATUS          | | ---------------------------------------- |
 | ----------------------------------------------------------------------- | | Kind      $ CLI Harness                  |
-| > $ CLI  Claude Code                1.0.10    1.0.20    ^ update        | | Status    ^ update                       |
-|   $ CLI  Codex CLI                  0.50.0    0.50.0    + current       | | PATH      + on PATH                      |
-|   @ APP  Cursor                     0.45.0    via app   + installed     | | Version   1.0.10 -> 1.0.20               |
-|   UTIL   ripgrep                    14.1.0    14.1.0    + current       | | Source    npm                            |
-|   MCP    context7                   -         -         + installed     | | Path      /usr/local/bin/claude          |
-|   SKILL  brainstorming              -         -         + installed     | | Update    npm i -g @anthropic-ai/claude. |
-|   LSP    typescript-language-server 4.3.3     -         + installed     | | ---------------------------------------- |
+| > $ CLI   Claude Code               1.0.10    1.0.20    ^ update        | | Status    ^ update                       |
+|   $ CLI   Codex CLI                 0.50.0    0.50.0    + current       | | PATH      + on PATH                      |
+|   @ APP   Cursor                    0.45.0    via app   # installed     | | Version   1.0.10 -> 1.0.20               |
+|   # UTIL  ripgrep                   14.1.0    14.1.0    + current       | | Source    npm                            |
+|   & MCP   context7                  -         -         # installed     | | Path      /usr/local/bin/claude          |
+|   * SKILL brainstorming             -         -         # installed     | | Update    npm i -g @anthropic-ai/claude. |
+|   / LSP   typescript-language-serv. 4.3.3     -         # installed     | | ---------------------------------------- |
 |                                                                         | |  X  uninstall   u  update                |
 |                                                                         | |                                          |
 |                                                                         | |                                          |

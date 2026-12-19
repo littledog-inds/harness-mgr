@@ -2,7 +2,8 @@
 // Follows tui-design system: NO_COLOR precedence, transparent base, selectable truecolor/ANSI-16 themes, shape+label status.
 
 import { statusEntry } from './status-vocab.js';
-import { THEMES, DEFAULT_THEME_ID, getThemeById } from './themes.js';
+import { selectionPainter, inverseSelection } from './ansi-selection.js';
+import { BADGE_COLORS, THEMES, DEFAULT_THEME_ID, getThemeById } from './themes.js';
 import {
   asciiVerbatim,
   sanitizeTextKeepVerbatim,
@@ -267,8 +268,13 @@ const ansi16 = {
 };
 
 function buildThemeTokens(spec) {
-  if (!isColorEnabled() || !hasTruecolor() || spec.ansiOnly || !spec.palette) {
+  const rgb = hasTruecolor() && !spec.ansiOnly && Boolean(spec.palette);
+  const { live, ahead, ...types } = Object.fromEntries(Object.entries(BADGE_COLORS).map(([key, [code, dark, light]]) =>
+    [key, rgb ? fgTuple(spec.mode === 'light' ? light : dark) : wrap(`\x1b[${code}m`, '\x1b[39m')]));
+  if (!rgb) {
     return {
+      live, ahead, types,
+      select: inverseSelection,
       accent: ansi16.yellow,
       accent2: ansi16.cyan,
       ok: ansi16.green,
@@ -296,6 +302,8 @@ function buildThemeTokens(spec) {
   const accentFgCode = `\x1b[38;2;${ar};${ag};${ab}m`;
 
   return {
+    live, ahead, types,
+    select: selectionPainter(p.selBg, p.text),
     accent: fgTuple(p.accent),
     accent2: fgTuple(p.accent2),
     ok: fgTuple(p.ok),
@@ -492,7 +500,7 @@ const ICONS_UNICODE = {
   brand: '◆',
   pointer: '▸',
   star: '★',
-  ok: '●',
+  ok: '✓',
   update: '▲',
   ahead: '◆',
   error: '✗',
@@ -502,7 +510,8 @@ const ICONS_UNICODE = {
   avail: '○',
   dup: '▲',
   old: '◇',
-  run: '●',
+  run: '▶',
+  installed: '□',
   stop: '○',
   desktop: '●',
   cli: '●',
@@ -533,6 +542,7 @@ const ICONS_NERD = {
   avail: '\uf10c',       // nf-fa-circle_o
   dup: '\uf0c5',         // nf-fa-copy
   old: '\uf1f8',         // nf-fa-trash
+  installed: '\uf487',   // nf-oct-package
   run: '\uf04b',         // nf-fa-play
   stop: '\uf04d',        // nf-fa-stop
   desktop: '\uf108',     // nf-fa-desktop
@@ -555,7 +565,7 @@ const ICONS_ASCII = {
   star: '*',
   ok: '+',
   update: '^',
-  ahead: '>',
+  ahead: '=',
   error: 'x',
   warn: '!',
   auto: '~',
@@ -564,6 +574,7 @@ const ICONS_ASCII = {
   dup: '=',
   old: '~',
   run: '>',
+  installed: '#',
   stop: '.',
   desktop: '@',
   cli: '$',
@@ -1344,14 +1355,12 @@ export function compositeCenteredOverlay(bgLines, modalLines, width, height, opt
   return opts?.withMeta ? { lines: out, topPad, leftPad, modalW, modalH, fullModalH } : out;
 }
 
-/**
- * Highlight an entire row with a subtle background while keeping foreground colors intact.
- */
-export function paintSelectedRow(content, width) {
-  const padded = padRight(content, width);
-  if (!isColorEnabled()) return `\x1b[7m${stripAnsi(padded)}\x1b[27m`;
-  // Re-apply selection background after any inner full reset (\x1b[0m)
-  const preserved = padded.replace(/\x1b\[0m/g, `\x1b[0m${theme.selBg}`);
+// Keep severity colors on notices and other non-inventory surfaces.
+export function paintSelectedRow(content, width, { inventory = false } = {}) {
+  const line = padRight(content, width);
+  if (!isColorEnabled()) return `\x1b[7m${stripAnsi(line)}\x1b[27m`;
+  if (inventory) return theme.select(line);
+  const preserved = line.replace(/\x1b\[0m/g, `\x1b[0m${theme.selBg}`);
   return `${theme.selBg}${preserved}\x1b[0m`;
 }
 
@@ -1643,7 +1652,7 @@ export function statusBadge(status, width = Infinity) {
   const mark = icon ? icons[icon] : currentIconMode === 'ascii' ? '?' : '·';
   const label = visibleLength(full) <= width ? full : compact;
   const badge = visibleLength(mark) + 1 + visibleLength(label) <= width ? `${mark} ${label}` : label;
-  return theme[tone](tone === 'warn' || tone === 'err' ? c.bold(badge) : badge);
+  return theme[tone](tone === 'warn' || tone === 'err' || tone === 'live' ? c.bold(badge) : badge);
 }
 
 setTruncateStyle({ isAsciiIcons: () => currentIconMode === 'ascii', isColorEnabled });

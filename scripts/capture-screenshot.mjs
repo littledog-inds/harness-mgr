@@ -22,7 +22,7 @@ import {
 } from '../src/ansi.js';
 import { getAppVersion } from '../src/app-version.js';
 import { writeFileAtomic } from '../src/fs-safe.js';
-import { findLocalBrowser } from '../src/remote/ansi-render.js';
+import { cropPngHeight, findLocalBrowser } from '../src/remote/ansi-render.js';
 import { BUILTIN_THEMES } from '../src/themes.js';
 import { renderFrame } from '../src/tui.js';
 import { isInsideDir } from './external-tool.mjs';
@@ -132,7 +132,7 @@ function ansiToHtml(ansi) {
   return out;
 }
 
-function buildTerminalHtml(ansiFrame, windowTitle, bgHex = '#11141c') {
+function buildTerminalHtml(ansiFrame, windowTitle, heightPx, bgHex = '#11141c') {
   const htmlBody = ansiToHtml(ansiFrame);
   const regFont = 'C:/Windows/Fonts/JetBrainsMonoNerdFont-Regular.ttf';
   const boldFont = 'C:/Windows/Fonts/JetBrainsMonoNerdFont-Bold.ttf';
@@ -151,7 +151,7 @@ function buildTerminalHtml(ansiFrame, windowTitle, bgHex = '#11141c') {
   html, body {
     background: #0a0c10;
     width: 100%;
-    height: 100%;
+    height: ${heightPx}px;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -225,7 +225,9 @@ function renderPng(browserPath, html, outPng, widthPx, heightPx) {
         '--hide-scrollbars',
         `--user-data-dir=${profileDir}`,
         '--force-device-scale-factor=2',
-        `--window-size=${widthPx},${heightPx}`,
+        // Chromium can give the page less height than the requested window.
+        // Keep the CSS frame fixed and crop the slack at device scale.
+        `--window-size=${widthPx},${heightPx + 200}`,
         `--screenshot=${tmpPng}`,
         pathToFileURL(tmpHtml).href,
       ],
@@ -235,7 +237,7 @@ function renderPng(browserPath, html, outPng, widthPx, heightPx) {
     if (bytes.length < PNG_MAGIC.length || !bytes.subarray(0, PNG_MAGIC.length).equals(PNG_MAGIC)) {
       throw new Error(`Browser exited without writing a valid PNG for ${path.basename(outPng)}`);
     }
-    writeFileAtomic(outPng, bytes, { mode: 0o644, tmpPrefix: '.hm-shot-png' });
+    writeFileAtomic(outPng, cropPngHeight(bytes, heightPx * 2), { mode: 0o644, tmpPrefix: '.hm-shot-png' });
   } finally {
     try {
       fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -719,7 +721,7 @@ function main(argv = process.argv.slice(2)) {
       return 1;
     }
     for (const frame of rendered.frames) {
-      const html = buildTerminalHtml(frame.ansi, frame.title, frame.bgHex);
+      const html = buildTerminalHtml(frame.ansi, frame.title, frame.heightPx, frame.bgHex);
       const outPng = path.join(docsDir, frame.file);
       renderPng(browser, html, outPng, frame.widthPx, frame.heightPx);
       console.log(`Generated ${outPng}`);

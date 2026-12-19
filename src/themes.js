@@ -374,6 +374,23 @@ export const BUILTIN_THEMES = [
 
 export const DEFAULT_THEME_ID = 'copper-slate';
 
+// Derived presentation slots keep existing custom theme files valid. ANSI-16 is
+// also the portable subset for 256-color terminals without truecolor.
+/** @typedef {[number, number, number]} BadgeRgb */
+/** @type {Record<string, [number, BadgeRgb, BadgeRgb]>} */
+export const BADGE_COLORS = {
+  //             ANSI   dark RGB         light RGB
+  live:        [36, [85, 225, 237],  [0, 97, 114]],
+  ahead:       [35, [192, 157, 255], [97, 52, 158]],
+  cli:         [94, [136, 184, 255], [24, 74, 162]],
+  tui:         [95, [208, 159, 255], [119, 50, 152]],
+  app:         [96, [105, 215, 202], [0, 102, 87]],
+  utility:     [37, [188, 198, 217], [69, 78, 97]],
+  mcp:         [34, [133, 213, 250], [0, 89, 128]],
+  skill:       [35, [245, 157, 203], [152, 37, 100]],
+  lsp:         [92, [180, 215, 133], [63, 94, 17]],
+};
+
 export const PALETTE_SLOTS = [
   'accent',
   'accent2',

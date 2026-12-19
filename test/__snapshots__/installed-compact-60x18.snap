@@ -2,15 +2,15 @@
   1 Inst  │  2 Disc 8  │  3 Doc 1  │  4 Eco 3       ?  help 
 ╭─ Installed ──────────────────────────────────────── 1/7 ─╮
 │  All 7   CLI   App   Util   MCP  ›        ↕ Default [s]  │
-│   TYPE   NAME               LOCAL    LATEST   STATUS     │
+│   TYPE    NAME               LOCAL    LATEST   STATUS    │
 │ ──────────────────────────────────────────────────────── │
-│ ▸ ● CLI  Claude Code        1.0.10   1.0.20   ▲ update   │
-│   ● CLI  Codex CLI          0.50.0   0.50.0   ● current  │
-│   ● APP  Cursor             0.45.0   via app  installed  │
-│   UTIL   ripgrep            14.1.0   14.1.0   ● current  │
-│   MCP    context7           —        —        installed  │
-│   SKILL  brainstorming      —        —        installed  │
-│   LSP    typescript-langua… 4.3.3    —        installed  │
+│ ▸ › CLI   Claude Code        1.0.10   1.0.20   ▲ update  │
+│   › CLI   Codex CLI          0.50.0   0.50.0   ✓ current │
+│   ▣ APP   Cursor             0.45.0   via app  installed │
+│   ⚙ UTIL  ripgrep            14.1.0   14.1.0   ✓ current │
+│   ◇ MCP   context7           —        —        installed │
+│   ★ SKILL brainstorming      —        —        installed │
+│   λ LSP   typescript-langua… 4.3.3    —        installed │
 │                                                          │
 │                                                          │
 │                                                          │

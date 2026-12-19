@@ -2,7 +2,8 @@ import { buildWindowedPillBar } from './pill-bar.js';
 import { discoverStatusKey } from '../status-vocab.js';
 import { resolveItemFixTier } from './doctor-shared.js';
 import { selectedRow, selectionContext } from './selection-context.js';
-import { BREAKPOINTS, installedColumns, MIN_WIDTH } from './layout.js';
+import { typeBadge, typeIcon } from './type-badge.js';
+import { BREAKPOINTS, installedColumns, MIN_WIDTH, TYPE_WIDTH } from './layout.js';
 import { hoverCells, statusDescription, addWslCells } from './hover.js';
 import { formatInspectorVersion, kvRow } from './primitives.js';
 import { formatDiscoverRowBadges as formatLensRowBadges, appendDiscoverFeedInspectorRows as appendLensInspectorRows } from './discover-badges.js';
@@ -83,6 +84,8 @@ import {
   getListForTab,
 } from './lists.js';
 
+const paintInventoryRow = (line, width) => paintSelectedRow(line, width, { inventory: true });
+
 function appendArchNoteLines(content, item, innerW) {
   if (!item?.archMismatch || !item?.archNote) return;
   const safeNote = sanitizeText(String(item.archNote)).trim();
@@ -109,12 +112,6 @@ export function buildDiscoverCategoryRail(state, width, height, hitMap = null) {
     'for-you': icons.ahead,
     hot: icons.ahead,
     new: icons.update,
-    cli: icons.cli,
-    app: icons.desktop,
-    utility: icons.auto,
-    mcp: icons.tabEcosystem || icons.cli,
-    skill: icons.star,
-    lsp: icons.brand,
   };
 
   if (hitMap) {
@@ -151,7 +148,8 @@ export function buildDiscoverCategoryRail(state, width, height, hitMap = null) {
       : isAct
         ? theme.accent(`${icons.pointer} `)
         : '  ';
-    const ic = catIcons[f.id] ? `${catIcons[f.id]} ` : '';
+    const icon = typeIcon(f.id) || catIcons[f.id];
+    const ic = icon ? `${icon} ` : '';
     const redundant = isAct && activeSubCat === 'all' && !state.filter;
     const cntStr = redundant ? '' : isAct ? c.bold(theme.accent(String(cnt))) : theme.muted(String(cnt));
     const cntW = visibleLength(cntStr);
@@ -174,7 +172,7 @@ export function buildDiscoverCategoryRail(state, width, height, hitMap = null) {
       });
     }
     const highlightParent = isAct && (!isExpanded || activeSubCat === 'all');
-    content.push(highlightParent ? paintSelectedRow(line, innerW) : truncateVisible(line, innerW));
+    content.push(highlightParent ? paintInventoryRow(line, innerW) : truncateVisible(line, innerW));
 
     // Contextual accordion: expand ONLY the active type's sub-categories with live counts
     if (isExpanded) {
@@ -232,7 +230,7 @@ export function buildDiscoverCategoryRail(state, width, height, hitMap = null) {
               hitMap.skillCategoryPills.push(hitEntry);
             }
           }
-          content.push(isSubAct ? paintSelectedRow(scLine, innerW) : truncateVisible(scLine, innerW));
+          content.push(isSubAct ? paintInventoryRow(scLine, innerW) : truncateVisible(scLine, innerW));
         }
       }
     }
@@ -450,7 +448,7 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
       const labelText = redundant || (omitInactive && f.id !== activeFilter && f.id !== 'all') ? baseLbl : `${baseLbl} ${cnt}`;
       if (f.id === activeFilter) return theme.tabActive(` ${labelText} `);
       if (tabId === 'installed' && f.id === 'wsl' && wslAvailable) {
-        return theme.chip(labelText, runningWslCount > 0 ? theme.ok : theme.info);
+        return theme.chip(labelText, runningWslCount > 0 ? theme.live : theme.info);
       }
       return theme.chip(labelText, theme.subtle);
     };
@@ -632,7 +630,7 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
         let line = '';
         addWslCells(cellsFor(row, i), row, nameW, stW, verW, innerW);
         if (row.kind === 'distro') {
-          const st = row.distro.state === 'Running' ? theme.ok(`${icons.run} run`) : theme.muted(`${icons.stop} stop`);
+          const st = row.distro.state === 'Running' ? theme.live(c.bold(`${icons.run} run`)) : theme.muted(`${icons.stop} stop`);
           let note;
           if (row.scan?.scanned) {
             const age = row.scan.scannedAt ? formatRelativeAge(row.scan.scannedAt) : '';
@@ -687,7 +685,7 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
             padCol(statusBadge(wslSt, verW - 1), verW) +
             theme.muted(sanitizeText(h.activePath || '—'));
         }
-        content.push(isSel ? paintSelectedRow(line, innerW) : truncateVisible(line, innerW));
+        content.push(isSel ? paintInventoryRow(line, innerW) : truncateVisible(line, innerW));
       }
     }
   } else if (tabId === 'installed') {
@@ -737,8 +735,8 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
         const stCol = padCol(statusBadge(status, stW - 1), stW);
         cell('status', statusAt, stW - 1, statusDescription(status, h.itemKind));
         if (showSource) cell('source', statusAt + stW, srcW, h.source, true);
+        const typeCol = padCol(typeBadge(h.itemKind), typeW);
         if (h.itemKind === 'app') {
-          const typeCol = padCol(theme.ok(`${icons.desktop} APP`), typeW);
           const archTag = formatDesktopRowArchTag(h);
           const archTagW = visibleLength(archTag);
           cell('name', nameAt, nameW - 1 - archTagW, h.name, true);
@@ -748,18 +746,8 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
           const linkedNote = h.harnessId ? ` · ${h.harnessId}` : '';
           const srcCol = showSource ? padRight(theme.muted(sanitizeText((h.source || '—') + linkedNote)), srcW) : '';
           const line = prefix + typeCol + nameCol + verCol + latCol + stCol + srcCol;
-          content.push(isSel ? paintSelectedRow(line, innerW) : truncateVisible(line, innerW));
+          content.push(isSel ? paintInventoryRow(line, innerW) : truncateVisible(line, innerW));
         } else if (h.itemKind === 'utility' || h.itemKind === 'mcp' || h.itemKind === 'skill' || h.itemKind === 'lsp') {
-          const typeCol = padCol(
-            h.itemKind === 'utility'
-              ? theme.warn('UTIL')
-              : h.itemKind === 'mcp'
-                ? theme.accent2('MCP')
-                : h.itemKind === 'skill'
-                  ? theme.ok('SKILL')
-                  : theme.info('LSP'),
-            typeW
-          );
           const archTag = h.itemKind === 'utility' ? formatDesktopRowArchTag(h) : '';
           const archTagW = visibleLength(archTag);
           cell('name', nameAt, nameW - 1 - archTagW, h.name, true);
@@ -769,12 +757,8 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
           const latCol = padCol(h.updateStatus === 'outdated' ? theme.warn(latText) : theme.muted(latText), latW);
           const srcCol = showSource ? padRight(theme.muted(sanitizeText(h.source || '—')), srcW) : '';
           const line = prefix + typeCol + nameCol + verCol + latCol + stCol + srcCol;
-          content.push(isSel ? paintSelectedRow(line, innerW) : truncateVisible(line, innerW));
+          content.push(isSel ? paintInventoryRow(line, innerW) : truncateVisible(line, innerW));
         } else {
-          const typeCol = padCol(
-            h.itemKind === 'tui' ? theme.accent(`${icons.cli} TUI`) : theme.accent2(`${icons.cli} CLI`),
-            typeW
-          );
           const dupTag = h.duplicates?.length ? theme.warn(` +${h.duplicates.length}`) : '';
           const archTag = h.archMismatch
             ? h.archStatus === 'incompatible'
@@ -793,7 +777,7 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
           );
           const srcCol = showSource ? padRight(theme.muted(sanitizeText(h.source || '—')), srcW) : '';
           const line = prefix + typeCol + nameCol + verCol + latCol + stCol + srcCol;
-          content.push(isSel ? paintSelectedRow(line, innerW) : truncateVisible(line, innerW));
+          content.push(isSel ? paintInventoryRow(line, innerW) : truncateVisible(line, innerW));
         }
       }
     }
@@ -801,7 +785,7 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
     const cbW = showBatchCheckboxes ? 4 : 0;
     const isFeedLens = activeFilter === 'essential' || activeFilter === 'for-you';
     const showType = activeFilter === 'all' || isFeedLens || activeFilter === 'hot' || activeFilter === 'new';
-    const typeW = showType ? 6 : 0;
+    const typeW = showType ? TYPE_WIDTH : 0;
     const stW = 11;
     const remaining = innerW - 3 - cbW - typeW - stW;
     // Keep a feed reason such as " [gap: secret scanner]" before optional columns.
@@ -848,20 +832,6 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
         const h = discoverDisplayRows ? visible[i].item : visible[i];
         const isSel = idx === sel;
         const prefix = (isSel ? theme.accent(` ${icons.pointer} `) : '   ') + formatCheckbox(h);
-        const kindBadge =
-          h.discoverKind === 'app'
-            ? theme.ok('APP')
-            : h.discoverKind === 'tui'
-              ? theme.accent('TUI')
-              : h.discoverKind === 'utility'
-                ? theme.warn('UTIL')
-                : h.discoverKind === 'mcp'
-                  ? theme.accent2('MCP')
-                  : h.discoverKind === 'skill'
-                    ? theme.ok('SKILL')
-                    : h.discoverKind === 'lsp'
-                      ? theme.info('LSP')
-                      : theme.accent2('CLI');
         let { badgeStyled, badgeLen } = formatLensRowBadges(h, { nameW, activeFilter, showNew, theme, sanitizeText, visibleLength });
         const feedBadge = formatDiscoverRowBadges(h, { maxBudget: Math.max(0, nameW - 1 - 8 - badgeLen), isAscii });
         if (feedBadge.styled) { badgeStyled += feedBadge.styled; badgeLen += feedBadge.len; }
@@ -885,12 +855,12 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
         const stCol = statusBadge(status, stW);
         const line =
           prefix +
-          (showType ? padRight(kindBadge, typeW) : '') +
+          (showType ? padRight(typeBadge(h.discoverKind), typeW) : '') +
           padRight(nameCell, nameW) +
           (starW ? padRight(truncateVisible(theme.accent(starText), starW - 1), starW) : '') +
           viaCol +
           stCol;
-        content.push(isSel ? paintSelectedRow(line, innerW) : truncateVisible(line, innerW));
+        content.push(isSel ? paintInventoryRow(line, innerW) : truncateVisible(line, innerW));
       }
     }
   }
@@ -956,7 +926,7 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
     content.push(
       kvRow(
         'State',
-        item.distro.state === 'Running' ? theme.ok(`${icons.run} Running`) : theme.muted(`${icons.stop} Stopped`),
+        item.distro.state === 'Running' ? theme.live(c.bold(`${icons.run} Running`)) : theme.muted(`${icons.stop} Stopped`),
         innerW
       )
     );
@@ -1037,7 +1007,7 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
     const linked = item.harnessId ? (state?.harnesses || []).find((h) => h.id === item.harnessId) : null;
     content.push(heading());
     content.push(sep);
-    content.push(kvRow('Kind', theme.ok(`${icons.desktop} Desktop App`), innerW));
+    content.push(kvRow('Kind', typeBadge('app', 'Desktop App'), innerW));
     content.push(kvRow('Version', theme.text(sanitizeText(item.version || '—')), innerW));
     appendDesktopCompanionRows(content, item, innerW, kvRow);
     if (item.arch) {
@@ -1052,7 +1022,7 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
       appendArchNoteLines(content, item, innerW);
     }
     if (item.runtime?.running) {
-      content.push(kvRow('Runtime', theme.ok(`${icons.run} running (${formatBytes(item.runtime.ramBytes)})`), innerW));
+      content.push(kvRow('Runtime', `${statusBadge('running')} ${theme.subtle(`(${formatBytes(item.runtime.ramBytes)})`)}`, innerW));
     }
     content.push(kvRow('Category', theme.subtle(item.category || 'Desktop App'), innerW));
     content.push(kvRow('Source', theme.accent2(sanitizeText(item.source || '—')), innerW));
@@ -1073,10 +1043,10 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
     if (!isPopup) addActions(installedAppHints(item));
   } else if (tabId === 'installed' && (item.itemKind === 'utility' || item.itemKind === 'mcp' || item.itemKind === 'skill' || item.itemKind === 'lsp')) {
     const kindLabels = {
-      utility: theme.warn('Utility (UTIL)'),
-      mcp: theme.accent2('MCP Server (MCP)'),
-      skill: theme.ok('Agent Skill'),
-      lsp: theme.info('Language Server (LSP)'),
+      utility: 'Utility (UTIL)',
+      mcp: 'MCP Server (MCP)',
+      skill: 'Agent Skill',
+      lsp: 'Language Server (LSP)',
     };
     const isSkill = item.itemKind === 'skill';
     const skDupStatus = isSkill ? resolveSkillDuplicateStatus(item) : null;
@@ -1085,7 +1055,7 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
 
     content.push(` ${c.bold(theme.text(sanitizeText(item.name)))} ${theme.muted(`· ${sanitizeText(item.vendor || item.category || item.itemKind)}`)}`);
     content.push(sep);
-    content.push(kvRow('Kind', kindLabels[item.itemKind], innerW));
+    content.push(kvRow('Kind', typeBadge(item.itemKind, kindLabels[item.itemKind]), innerW));
     const status = isSkill && ['override', 'identical', 'unverified'].includes(skDupStatus) ? skDupStatus : resolveStatusBadgeKey(item);
     content.push(kvRow('Status', statusBadge(status), innerW));
     if (isSkill && skVerInfo?.versionMismatch) {
@@ -1195,7 +1165,7 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
   } else if (tabId === 'installed') {
     content.push(heading());
     content.push(sep);
-    content.push(kvRow('Kind', item.itemKind === 'tui' ? theme.accent(`${icons.cli} Agent TUI`) : theme.accent2(`${icons.cli} CLI Harness`), innerW));
+    content.push(kvRow('Kind', typeBadge(item.itemKind, item.itemKind === 'tui' ? 'Agent TUI' : 'CLI Harness'), innerW));
     content.push(kvRow('Status', statusBadge(resolveStatusBadgeKey(item)), innerW));
     content.push(kvRow('PATH', item.inPath ? theme.ok(`${icons.pathOk} on PATH`) : theme.warn(`${icons.pathOff} missing from PATH`), innerW));
     if (item.arch) {
@@ -1218,7 +1188,7 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
       );
     }
     if (item.runtime?.running) {
-      content.push(kvRow('Runtime', theme.ok(`${icons.run} running (${formatBytes(item.runtime.ramBytes)})`), innerW));
+      content.push(kvRow('Runtime', `${statusBadge('running')} ${theme.subtle(`(${formatBytes(item.runtime.ramBytes)})`)}`, innerW));
     }
     if (item.sizeBytes) content.push(kvRow('Install', theme.subtle(formatBytes(item.sizeBytes)), innerW));
     const isFootprintCapped = Boolean(item.diskFootprintCapped);
@@ -1291,11 +1261,13 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
         content.push(' ' + theme.warn(l));
       }
     }
-    const kindText = kindLabels[item.discoverKind] || item.category || 'Tool';
+    const kindText = Object.hasOwn(kindLabels, item.discoverKind)
+      ? typeBadge(item.discoverKind, kindLabels[item.discoverKind])
+      : theme.subtle(sanitizeText(item.category || 'Tool'));
     const kindVal =
       item.discoverKind === 'utility' && item.hmCore === true
-        ? `${theme.accent2(kindText)} ${theme.info('[HM Core]')}`
-        : theme.accent2(kindText);
+        ? `${kindText} ${theme.info('[HM Core]')}`
+        : kindText;
     content.push(kvRow('Kind', kindVal, innerW));
     content.push(kvRow('Status', statusBadge(discoverStatusKey(item)), innerW));
     appendLensInspectorRows(content, item, { innerW, kvRow, theme, sanitizeText });
