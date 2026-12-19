@@ -5,6 +5,8 @@ import path from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
 import test from 'node:test';
 import { rmTemp } from './helpers/rm-temp.js';
+import { validateValueAgainstJsonSchema } from '../src/cli-json-schemas.js';
+import { MCP_TOOL_OUTPUT_SCHEMAS } from '../src/mcp-tool-schemas.js';
 import { createMcpServer, createDefaultToolHandlers, runStdioMcpServer } from '../src/mcp-server.js';
 import { CAPABILITIES_KEY, VERSION_KEY, MODERN_VERSION } from '../src/mcp-server-protocol.js';
 import { planLspInstall } from '../src/lsp-install.js';
@@ -59,18 +61,29 @@ function setup(t) {
   return Object.assign(fixture, { server, handlerDeps, call });
 }
 
+function checkFixResult(result, planned, applied) {
+  const check = validateValueAgainstJsonSchema(result, MCP_TOOL_OUTPUT_SCHEMAS.hm_doctor_fix.variants.default);
+  assert.equal(check.ok, true, check.errors.join('; '));
+  assert.deepEqual(result.summary, { planned, applied, skipped: 0, failed: 0 });
+  assert.deepEqual(result.skipped, []);
+  assert.deepEqual(result.failed, []);
+}
+
 test('#1261 read-only refusal, dry run, redacted legacy fallback and v2 form', async (t) => {
   const f = setup(t);
   const disabled = await createMcpServer().handleMessage(rpc(1, 'hm_doctor_fix', { arguments: args, _meta: meta }));
   assert.equal(disabled.error.code, -32010);
   const dry = await f.call({ arguments: { ...args, dryRun: true } });
   const plan = dry.structuredContent;
+  checkFixResult(plan, 1, 0);
+  assert.equal(plan.cwd.includes(f.home), false);
   assert.match(plan.planId, /^[a-f0-9]{64}$/);
   assert.match(plan.diffText, /--- .*\n\+\+\+ /);
   assert.match(plan.diffText, /cmd/);
   assert.ok(plan.diffText.length <= 8192);
   for (const _meta of [undefined, { ...meta, [CAPABILITIES_KEY]: {} }, { ...meta, [CAPABILITIES_KEY]: { elicitation: { url: {} } } }]) {
     const res = await f.call({ _meta });
+    checkFixResult(res.structuredContent, 1, 0);
     assert.equal(res.structuredContent.command, 'hm doctor --fix mcp-windows');
     assert.equal(res.structuredContent.planId, plan.planId);
     assert.equal(res.requestState, undefined);
@@ -90,14 +103,27 @@ test('#1261 read-only refusal, dry run, redacted legacy fallback and v2 form', a
   assert.equal(fs.existsSync(f.store), false);
 });
 
+test('#1261 host-only previews satisfy the Doctor schema without inventing a workspace', async (t) => {
+  const f = setup(t);
+  const server = createMcpServer({
+    allowWrite: true, homeDir: f.home, handlerDeps: f.handlerDeps,
+    session: { active: true, meta: { triggerScope: 'host' } },
+  });
+  const { result } = await server.handleMessage(rpc(1, 'hm_doctor_fix', { arguments: { ...args, dryRun: true } }));
+  checkFixResult(result.structuredContent, 1, 0);
+  assert.equal(result.structuredContent.cwd, '');
+});
+
 test('#1261 only the first valid retry commits, backs up and rechecks Doctor', async (t) => {
   const f = setup(t);
   const { requestState } = await f.call();
   const [first, replay] = await Promise.all([f.call(retry(requestState)), f.call(retry(requestState))]);
   assert.equal(first.isError, false, first.content[0].text);
   assert.equal(first.structuredContent.verified, true);
+  checkFixResult(first.structuredContent, 1, 1);
   assert.ok(first.structuredContent.backupId);
   assert.equal(f.scans, 3);
+  checkFixResult((await f.call()).structuredContent, 0, 0);
   assert.equal(replay.isError, true);
   assert.equal((await f.call(retry(requestState))).isError, true);
   const server = JSON.parse(read(f.file)).mcpServers.demo;
@@ -313,6 +339,7 @@ test('#1261 server-local state and failed verification never report a verified r
   const result = (await f.call(retry(requestState))).structuredContent;
   assert.equal(result.ok, false);
   assert.equal(result.verified, false);
+  checkFixResult(result, 1, 1);
   assert.ok(result.backupId);
 });
 

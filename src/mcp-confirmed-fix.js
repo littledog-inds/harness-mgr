@@ -239,10 +239,16 @@ export async function handleConfirmedFix(ctx, args, signal, confirmation) {
   if (confirmation && !confirmation.request && confirmation.planId !== edit?.record.planId) {
     throw new Error('The plan or target changed. Request a new preview.');
   }
-  if (!edit) return { mode: 'dry-run', ok: true, planned: [], applied: [], backupId: null, command: 'hm doctor --fix ' + kind };
+  // Match the Doctor result schema. Verification reports the outcome separately
+  // because an unverified write still changed the file and created a backup.
+  const resultFields = (applied) => ({
+    cwd: targetCwd ?? '', skipped: [], failed: [],
+    summary: { planned: edit ? 1 : 0, applied, skipped: 0, failed: 0 },
+  });
+  if (!edit) return { ...resultFields(0), mode: 'dry-run', ok: true, planned: [], applied: [], backupId: null, command: 'hm doctor --fix ' + kind };
   const { record, plan } = edit;
   if (!confirmation || args.dryRun || record.truncated) {
-    return { mode: 'dry-run', ok: true, ...record, planned: [record], applied: [], backupId: null };
+    return { ...resultFields(0), mode: 'dry-run', ok: true, ...record, planned: [record], applied: [], backupId: null };
   }
   if (confirmation.request) {
     return confirmation.request(record.planId,
@@ -256,7 +262,7 @@ export async function handleConfirmedFix(ctx, args, signal, confirmation) {
     if (!result.ok || !result.backupId) throw new Error('Doctor could not back up and apply the approved edit. Check the file and request a new preview.');
     const verified = await verify(ctx, args, signal, edit);
     const applied = { kind, status: 'applied', targetPath: record.targetPath, backupId: result.backupId, verified };
-    return { mode: 'apply', ok: verified, planId: record.planId, backupId: result.backupId, verified, applied: [applied] };
+    return { ...resultFields(1), mode: 'apply', ok: verified, planId: record.planId, backupId: result.backupId, verified, applied: [applied] };
   } finally {
     await release();
   }
