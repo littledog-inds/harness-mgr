@@ -305,7 +305,7 @@ function isExecutableFile(candidate, fsOps = fs, isWin = IS_WIN) {
   }
 }
 
-const WINDOWS_TERMINAL_DIR = /[\\/](?:WindowsApps|Microsoft\.WindowsTerminal(?:Preview|Canary)?(?:_[^\\/]+)?)[\\/]/i;
+const WINDOWS_TERMINAL_DIR = /[\\/](?:(?:Microsoft|Program Files(?: \(x86\))?)[\\/]WindowsApps|Microsoft\.WindowsTerminal(?:Preview|Canary)?(?:_[^\\/]+)?)[\\/]/i;
 
 function findCommandInDirs(cmdNames, dirs, winExts, { fsOps = fs, isWin = IS_WIN, sandboxGuard = null, blockedCmds = null, utilityScan = false } = {}) {
   const blocked = blockedCmds || (sandboxGuard ? new Set() : null);

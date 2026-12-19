@@ -110,8 +110,9 @@ test('#1328 skip package paths and junctions, then find Cargo outside PATH', asy
   await checkScans(homeDir, [pkg, terminal, link], cargo());
 });
 
-test('#1328 WindowsApps prefix lookalikes remain valid Worktrunk directories', async (t) => {
+test('#1328 unrelated WindowsApps directories and prefix lookalikes remain valid', async (t) => {
   const { homeDir, bin } = fixture(t);
-  const real = bin('WindowsApps-local');
-  await checkScans(homeDir, [real], real);
+  for (const real of [bin('WindowsApps-local'), bin('Tools', 'WindowsApps', 'bin')]) {
+    await checkScans(homeDir, [real], real);
+  }
 });
