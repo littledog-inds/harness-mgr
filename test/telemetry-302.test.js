@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { syncBuiltinESMExports } from 'node:module';
+import threads from 'node:worker_threads';
 import { PassThrough } from 'node:stream';
 import { Worker } from 'node:worker_threads';
 import { spawnSync } from 'node:child_process';
@@ -604,14 +606,33 @@ test('#302: corrupt or unrecognized usage-stats.json fails closed without modify
   }
 });
 
-test('#302: recordTelemetryDeltasAsync batches writes off-thread and respects on-disk opt-out', async () => {
+// Workers do not inherit the parent test's os.userInfo mock. Preload the
+// private profile inside the real worker, leaving its entry point and data intact.
+function isolateWorkerProfile(t) {
+  const { Worker } = threads;
+  const preload = new URL('./helpers/telemetry-profile.js', import.meta.url).href;
+  const mock = t.mock.method(threads, 'Worker', function (url, options) {
+    return new Worker(url, { ...options, execArgv: ['--import', preload] });
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  });
+}
+
+test('#302: recordTelemetryDeltasAsync batches writes off-thread and respects on-disk opt-out', async (t) => {
   const sb = createSandbox('hm-302-worker-', { telemetry: true });
   try {
+    if (process.platform === 'win32') isolateWorkerProfile(t);
     const res = await recordTelemetryDeltasAsync(
       { command: { doctor: 2 }, tuiTab: { ecosystem: 1 } },
       { configDir: sb.configDir, cacheDir: sb.cacheDir, env: sb.env() }
     );
     assert.equal(res.recorded, true, res.reason || 'worker batch write failed');
+    if (process.platform === 'win32') {
+      assert.ok(fs.statSync(path.join(sb.home, CACHE_COORD_DIR_NAME)).isDirectory());
+    }
     const stats = readUsageStats({ cacheDir: sb.cacheDir }).stats;
     assert.deepEqual(stats.command, { doctor: 2 });
     assert.deepEqual(stats.tuiTab, { ecosystem: 1 });

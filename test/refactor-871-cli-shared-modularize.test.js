@@ -369,14 +369,14 @@ test('#871: decomposed writePagedOutput handles bypass, fallback, success, and a
   assert.deepEqual(bypassRes, { paged: false, fallback: false });
   assert.equal(written, longText);
 
-  // Pager spawn success path
+  // Use the host's path and permission rules for the real cwd check. Only the pager is fake.
+  const safeCwdCandidates = [path.parse(REPO_ROOT).root];
   const tty = { isTTY: true, rows: 10, columns: 80, write: (c) => { written += c; } };
   let piped = '';
   const pagedRes = await shared.writePagedOutput(longText, null, {
     stdout: tty,
     env: { PAGER: '/usr/bin/less -FIRX' },
-    platform: 'linux',
-    safeCwdCandidates: ['/'],
+    safeCwdCandidates,
     resolvePagerFn: () => ({ command: '/usr/bin/less', args: ['-FIRX'] }),
     spawnFn: () => {
       const child = Object.assign(new EventEmitter(), {
@@ -399,19 +399,21 @@ test('#871: decomposed writePagedOutput handles bypass, fallback, success, and a
 
   // Pre-spawn error falls back once to direct stdout
   let fallbackWritten = '';
+  let spawnAttempts = 0;
   const ttyFallback = { isTTY: true, rows: 10, columns: 80, write: (c) => { fallbackWritten += c; } };
   const fallbackRes = await shared.writePagedOutput(longText, null, {
     stdout: ttyFallback,
     env: { PAGER: '/usr/bin/missing-pager' },
-    platform: 'linux',
-    safeCwdCandidates: ['/'],
+    safeCwdCandidates,
     resolvePagerFn: () => ({ command: '/usr/bin/missing-pager', args: [] }),
     spawnFn: () => {
+      spawnAttempts++;
       const child = Object.assign(new EventEmitter(), { stdin: null, kill() {} });
       queueMicrotask(() => child.emit('error', Object.assign(new Error('ENOENT'), { code: 'ENOENT' })));
       return child;
     },
   });
+  assert.equal(spawnAttempts, 1);
   assert.deepEqual(fallbackRes, { paged: false, fallback: true });
   assert.equal(fallbackWritten, longText);
 
