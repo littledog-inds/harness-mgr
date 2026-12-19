@@ -114,7 +114,7 @@ test('#831: CI, nightly and release use the same read-only three-OS installer ma
   assert.match(installer, /ref: \$\{\{ github\.sha \}\}/);
   assert.match(installer, /run: npm run test:prepublish\n/);
   assert.doesNotMatch(installer, /: write|secrets\.|continue-on-error|\n\s+if:/);
-  assert.match(ci, /if: github\.event_name != 'merge_group' && \(github\.event_name != 'pull_request' \|\| \(github\.event\.pull_request\.draft == false && needs\.static-analysis\.outputs\.installer_changed == 'true'\)\)/);
+  assert.match(ci, /if: github\.event_name != 'merge_group' && \(github\.event_name != 'pull_request' \|\| needs\.static-analysis\.outputs\.installer_changed == 'true'\)/);
 });
 
 test('#831: dry runs use the shared release checks and cannot reach a publishing job', () => {

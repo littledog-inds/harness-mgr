@@ -3,8 +3,9 @@ name: CI
 on:
   push:
     branches: [main]
+  # Draft and Ready PRs run the same checks. Promotion alone must not restart CI (#1376).
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened]
   merge_group:
     types: [checks_requested]
   workflow_dispatch:
@@ -610,7 +611,7 @@ jobs:
   test-macos:
     name: macos-latest / Node 26
     needs: changes
-    if: github.event_name != 'merge_group' && github.event_name != 'push' && needs.changes.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    if: github.event_name != 'merge_group' && github.event_name != 'push' && needs.changes.outputs.docs_only != 'true'
     runs-on: macos-latest
     timeout-minutes: 30
     env:
@@ -651,11 +652,10 @@ jobs:
           fail-on-error: false
 
   # Windows runs the suite on Node 26 Active LTS in 4 parallel shards without V8 coverage collection.
-  # Draft PRs skip Windows shards to keep draft feedback fast; ready_for_review runs all 4 shards.
   test-windows:
     name: windows-latest / Node ${{ matrix.node-version }} (shard ${{ matrix.shard }}/4)
     needs: changes
-    if: needs.changes.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    if: needs.changes.outputs.docs_only != 'true'
     runs-on: windows-latest
     timeout-minutes: 45
     strategy:
@@ -830,14 +830,14 @@ jobs:
 
   hostile-env: # zizmor: ignore[self-repository] same commit; actionlint 1.7.12 rejects the $/ syntax
     needs: changes
-    if: github.event_name != 'push' && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.hostile_env_relevant != 'false' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    if: github.event_name != 'push' && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.hostile_env_relevant != 'false'
     uses: ./.github/workflows/hostile-env.yml
     with:
       include_long_path: ${{ github.event_name != 'pull_request' || needs.changes.outputs.hostile_long_path_relevant == 'true' || needs.changes.outputs.fail_closed == 'true' }}
 
   prepublish-e2e: # zizmor: ignore[self-repository] same commit; actionlint 1.7.12 rejects the $/ syntax
     needs: static-analysis
-    if: github.event_name != 'merge_group' && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && needs.static-analysis.outputs.installer_changed == 'true'))
+    if: github.event_name != 'merge_group' && (github.event_name != 'pull_request' || needs.static-analysis.outputs.installer_changed == 'true')
     uses: ./.github/workflows/prepublish-e2e.yml
 
   # The gate accepts skips only for the jobs, events, and verified fast-path classifications listed below.
@@ -853,7 +853,6 @@ jobs:
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
-          PR_DRAFT: ${{ github.event.pull_request.draft }}
           RESULT_CHANGES: ${{ needs.changes.result }}
           DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
           HOSTILE_ENV_RELEVANT: ${{ needs.changes.outputs.hostile_env_relevant }}
@@ -884,9 +883,6 @@ jobs:
           }
           is_pr_or_mq=0
           if [ "${EVENT_NAME}" = "pull_request" ] || [ "${EVENT_NAME}" = "merge_group" ]; then is_pr_or_mq=1; fi
-
-          is_draft_pr=0
-          if [ "${EVENT_NAME}" = "pull_request" ] && [ "${PR_DRAFT:-}" = "true" ]; then is_draft_pr=1; fi
 
           if [ "${RESULT_CHANGES}" = "success" ]; then
             if [ "${DOCS_ONLY}" != "true" ] && [ "${DOCS_ONLY}" != "false" ]; then
@@ -921,13 +917,10 @@ jobs:
           fi
 
           macos_skip="${docs_skip}"
-          if [ "${EVENT_NAME}" = "merge_group" ] || [ "${EVENT_NAME}" = "push" ] || [ "${is_draft_pr}" = "1" ]; then macos_skip=1; fi
-
-          windows_skip="${docs_skip}"
-          if [ "${is_draft_pr}" = "1" ]; then windows_skip=1; fi
+          if [ "${EVENT_NAME}" = "merge_group" ] || [ "${EVENT_NAME}" = "push" ]; then macos_skip=1; fi
 
           hostile_skip="${docs_skip}"
-          if [ "${EVENT_NAME}" = "push" ] || [ "${is_draft_pr}" = "1" ]; then hostile_skip=1; fi
+          if [ "${EVENT_NAME}" = "push" ]; then hostile_skip=1; fi
           if [ "${is_pr_or_mq}" = "1" ] && [ "${RESULT_CHANGES}" = "success" ] && [ "${HOSTILE_ENV_RELEVANT}" = "false" ]; then
             hostile_skip=1
           fi
@@ -937,12 +930,12 @@ jobs:
           check security-lint "${RESULT_SECURITY_LINT}" 0
           check test "${RESULT_TEST}" "${docs_skip}"
           check test-macos "${RESULT_TEST_MACOS}" "${macos_skip}"
-          check test-windows "${RESULT_TEST_WINDOWS}" "${windows_skip}"
+          check test-windows "${RESULT_TEST_WINDOWS}" "${docs_skip}"
           check fuzz-monkey-lifecycle "${RESULT_FUZZ_MONKEY_LIFECYCLE}" "${docs_skip}"
           check ux-invariants "${RESULT_UX_INVARIANTS}" "${docs_skip}"
           check hostile-env "${RESULT_HOSTILE_ENV}" "${hostile_skip}"
           installer_skip=0
-          if [ "$EVENT_NAME" = "merge_group" ] || [ "${is_draft_pr}" = "1" ] || { [ "$EVENT_NAME" = "pull_request" ] && [ "$INSTALLER_CHANGED" = "false" ]; }; then
+          if [ "$EVENT_NAME" = "merge_group" ] || { [ "$EVENT_NAME" = "pull_request" ] && [ "$INSTALLER_CHANGED" = "false" ]; }; then
             installer_skip=1
           fi
           check prepublish-e2e "$RESULT_INSTALLER" "$installer_skip"

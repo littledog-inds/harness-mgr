@@ -43,17 +43,17 @@ test('#424, #774, #777, #834: Ubuntu runs Node 26 coverage on non-docs changes a
   for (const line of [
     '    name: macos-latest / Node 26',
     '    needs: changes',
-    "    if: github.event_name != 'merge_group' && github.event_name != 'push' && needs.changes.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)",
+    "    if: github.event_name != 'merge_group' && github.event_name != 'push' && needs.changes.outputs.docs_only != 'true'",
     '    runs-on: macos-latest',
     "      NODE_VERSION: '26'",
     '    steps: *coverage-steps',
   ]) assert.ok(macos.split('\n').includes(line), line);
 });
 
-test('#424, #777, #1087: Windows Node 26 runs in 4 shards with WinGet validation on shard 1 and skips Draft PRs', () => {
+test('#424, #777, #1087: Windows Node 26 runs in 4 shards with WinGet validation on shard 1 on Draft and Ready PRs', () => {
   const block = jobBlock('test-windows');
   assert.ok(block.includes('runs-on: windows-latest'));
-  assert.ok(block.includes("if: needs.changes.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)"));
+  assert.ok(block.includes("if: needs.changes.outputs.docs_only != 'true'"));
   assert.ok(block.includes("node-version: ['26']"));
   assert.ok(block.includes('shard: [1, 2, 3, 4]'));
   assert.ok(block.includes('run: node --test --test-shard=${{ matrix.shard }}/4 --test-concurrency=2'));
@@ -116,7 +116,7 @@ test('#424, #777, #834: CI Gate checks all required jobs and their skip policies
   assert.ok(block.includes('EVENT_NAME: ${{ github.event_name }}'));
   assert.ok(block.includes('RESULT_TEST_MACOS: ${{ needs.test-macos.result }}'));
   assert.ok(block.includes('check test-macos "${RESULT_TEST_MACOS}" "${macos_skip}"'));
-  assert.ok(block.includes('check test-windows "${RESULT_TEST_WINDOWS}" "${windows_skip}"'));
+  assert.ok(block.includes('check test-windows "${RESULT_TEST_WINDOWS}" "${docs_skip}"'));
   assert.ok(block.includes('check fuzz-monkey-lifecycle "${RESULT_FUZZ_MONKEY_LIFECYCLE}" "${docs_skip}"'));
   assert.ok(block.includes('check ux-invariants "${RESULT_UX_INVARIANTS}" "${docs_skip}"'));
   assert.ok(block.includes('check hostile-env "${RESULT_HOSTILE_ENV}" "${hostile_skip}"'));
@@ -126,7 +126,7 @@ test('#424, #777, #834: CI Gate checks all required jobs and their skip policies
   assert.ok(!script.includes('${{'));
 });
 
-test('#774, #1087: CI Gate accepts a skipped macOS check only on merge groups and push: main (for non-docs Ready runs) and rejects unsuccessful results', (t) => {
+test('#774, #1087: CI Gate accepts a skipped macOS check only on merge groups and push: main (for non-docs runs) and rejects unsuccessful results', (t) => {
   // Git for Windows supplies Bash on the Windows runners. WSL uses the POSIX path.
   const windows = process.platform === 'win32';
   const bash = windows ? path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Git', 'bin', 'bash.exe') : '/bin/bash';
