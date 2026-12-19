@@ -7,6 +7,7 @@
  *   id: string,
  *   file: string,
  *   tests: readonly string[],
+ *   suites?: readonly string[],
  *   startAnchor?: string,
  *   endAnchor?: string,
  * }} MutationTarget
@@ -28,21 +29,32 @@ export const MUTATION_TARGETS = Object.freeze([
     id: 'fs-safe',
     file: 'src/fs-safe.js',
     tests: Object.freeze([
-      'test/atomic-write-failures-558.test.js',
-      'test/atomic-write-alias-657.test.js',
+      'test/atomic-durability.test.js',
       'test/fs-safe-cache-coord.test.js',
-      'test/core-dedupe-483.test.js',
+      'test/architecture-modularization.test.js',
       'test/adversarial-security-656.test.js',
+    ]),
+    suites: Object.freeze([
+      'atomic-write-failures-558',
+      'atomic-write-alias-657',
+      'fs-safe-cache-coord',
+      'core-dedupe-483',
+      'adversarial-security-656',
     ]),
   }),
   Object.freeze({
     id: 'file-lock',
     file: 'src/file-lock.js',
     tests: Object.freeze([
-      'test/restore-lock-recovery-801.test.js',
-      'test/strict-lock-drafts-657.test.js',
-      'test/publish-no-replace-657.test.js',
-      'test/core-dedupe-483.test.js',
+      'test/backup-restore-undo.test.js',
+      'test/atomic-durability.test.js',
+      'test/architecture-modularization.test.js',
+    ]),
+    suites: Object.freeze([
+      'restore-lock-recovery-801',
+      'strict-lock-drafts-657',
+      'publish-no-replace-657',
+      'core-dedupe-483',
     ]),
   }),
   Object.freeze({
@@ -63,23 +75,22 @@ export const MUTATION_TARGETS = Object.freeze([
   Object.freeze({
     id: 'backup-restore-path',
     file: 'src/backup-restore-path.js',
-    tests: Object.freeze(['test/backup-restore-symlink-708.test.js', 'test/adversarial-security-656.test.js']),
+    tests: Object.freeze(['test/backup-restore-undo.test.js', 'test/adversarial-security-656.test.js']),
+    suites: Object.freeze(['backup-restore-symlink-708', 'adversarial-security-656']),
   }),
   Object.freeze({
     id: 'backup-restore-io',
     file: 'src/backup-restore-io.js',
-    tests: Object.freeze(['test/backup-restore-symlink-708.test.js', 'test/adversarial-security-656.test.js']),
+    tests: Object.freeze(['test/backup-restore-undo.test.js', 'test/adversarial-security-656.test.js']),
+    suites: Object.freeze(['backup-restore-symlink-708', 'adversarial-security-656']),
   }),
   Object.freeze({
     id: 'backup-restore',
     file: 'src/backup.js',
     startAnchor: 'function claimRestoreTarget(',
     endAnchor: 'export async function restoreBackupSnapshotAsync(',
-    tests: Object.freeze([
-      'test/backup-199.test.js',
-      'test/backup-failures-558.test.js',
-      'test/backup-restore-symlink-708.test.js',
-    ]),
+    tests: Object.freeze(['test/backup-restore-undo.test.js']),
+    suites: Object.freeze(['backup-199', 'backup-failures-558', 'backup-restore-symlink-708']),
   }),
 ]);
 

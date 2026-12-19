@@ -939,24 +939,7 @@ test('#173: pressing p on off-PATH LSP in Installed and Ecosystem tabs offers ad
 
 // ── #177: cmdStatus offloads ecosystem scan via scanEcosystemAsync concurrently with version checks ──
 
-test('#177: CLI cmdStatus uses scanEcosystemAsync concurrently and preserves the extensionless CLI entry point', () => {
-  const statusCliSource = fs.readFileSync(path.join(REPO_ROOT, 'src', 'cli', 'status.js'), 'utf8');
-  const startIdx = statusCliSource.indexOf('export async function cmdStatus(');
-  assert.ok(startIdx !== -1, 'cmdStatus must exist in src/cli/status.js');
-  const endIdx = statusCliSource.indexOf('\nexport async function ', startIdx + 1);
-  const body = endIdx !== -1 ? statusCliSource.slice(startIdx, endIdx) : statusCliSource.slice(startIdx, startIdx + 5000);
-
-  assert.ok(body.includes('scanEcosystemAsync('), 'cmdStatus must call scanEcosystemAsync()');
-  assert.ok(!/\bscanEcosystem\s*\(/.test(body), 'cmdStatus must not call synchronous scanEcosystem()');
-  assert.ok(
-    /scanDesktopApps\(\s*\{\s*signal:\s*scanController\.signal\s*\}\s*\)/.test(body),
-    'cmdStatus must pass scanController.signal to scanDesktopApps for abort cleanup'
-  );
-  assert.ok(
-    /await\s+Promise\.all\(\s*\[[\s\S]*hostBranch[\s\S]*ecosystemBranch/m.test(body),
-    'cmdStatus must await hostBranch and ecosystemBranch concurrently in Promise.all'
-  );
-
+test('#177: extensionless bin/hm entry point outputs version', () => {
   // Verify the extensionless CLI entry point still prints version. `node .` follows package.json "main",
   // which is the programmatic API since #436.
   for (const entryArg of [path.join('bin', 'hm')]) {

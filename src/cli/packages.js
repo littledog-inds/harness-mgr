@@ -789,7 +789,7 @@ async function runUpdateCommand(ctx, deps = null) {
     const { updateNodeFromCli } = await import('./update-node.js');
     return updateNodeFromCli(ctx, { fromUpdateTarget: true });
   }
-  // #935: non-Node update previews query upstream versions, so offline mode exits 1 (cli-update-dry-run-check-935.test.js).
+  // #935: non-Node update previews query upstream versions, so offline mode exits 1 (cli-audits-safety.test.js).
   requireOnlinePackageCommand('update');
   const [{ scanHostHarnesses }, { checkLatestVersions }, { updateHostHarness }] =
     deps?.scanner && deps?.versions && deps?.updater

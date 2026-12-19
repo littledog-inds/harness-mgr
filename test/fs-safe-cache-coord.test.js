@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import { execFileSync, spawn } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import test, { describe } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { getCacheWipeLockPath, readCacheWipeMarker, withCacheWipeLock, writeCacheWipeMarker } from '../src/fs-safe.js';
 import {
@@ -59,6 +59,7 @@ function setup(t) {
   return { root, ...dirs, target: path.join(dirs.parent, 'cache') };
 }
 
+describe('fs-safe-cache-coord', () => {
 test('no trusted parent is writable: lock path and marker writer return null, tmpdir stays untouched', { skip }, t => {
   const s = setup(t);
   fs.chmodSync(s.parent, 0o500);
@@ -404,4 +405,5 @@ test('Windows repeated withCacheWipeLock reuses persistent verifier and fails cl
   assert.equal(ranAfterAcl, false);
   assert.equal(code, 'STORAGE_UNAVAILABLE');
   assert.equal(hasFreshWindowsCoordParentCache(coordName, true), false);
+});
 });

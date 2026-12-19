@@ -34,11 +34,11 @@ import {
 } from '../src/telemetry.js';
 import { ScreenController } from '../src/tui/screen-controller.js';
 import { createInitialTuiState } from '../src/tui/state.js';
-import { rmTemp } from './helpers/rm-temp.js';
+import { createSandbox as createSharedSandbox } from './helpers/sandbox.js';
+import { runHm as runSharedHm } from './helpers/run-hm.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
-const BIN_PATH = path.join(REPO_ROOT, 'bin', 'hm.js');
 
 function buildMinimalPath() {
   const dirs = [path.dirname(process.execPath)];
@@ -51,23 +51,23 @@ function buildMinimalPath() {
 }
 
 function createSandbox(prefix = 'hm-302-', { telemetry = undefined } = {}) {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-  const home = path.join(tmp, 'home');
-  const work = path.join(tmp, 'work');
-  const cfgBase = path.join(tmp, 'cfg');
-  const cacheBase = path.join(tmp, 'cache');
-  const configDir = path.join(cfgBase, 'harness-mgr');
-  const cacheDir = path.join(cacheBase, 'harness-mgr');
-  const backupDir = path.join(tmp, 'backups');
-  for (const d of [home, work, configDir, cacheDir, backupDir]) {
-    fs.mkdirSync(d, { recursive: true });
-  }
   const initialCfg = { detectDesktopApps: false, offlineMode: true };
   if (telemetry !== undefined) initialCfg.telemetry = telemetry;
-  fs.writeFileSync(path.join(configDir, 'config.json'), JSON.stringify(initialCfg, null, 2), {
-    encoding: 'utf8',
-    mode: 0o600,
+  const sb = createSharedSandbox({
+    prefix,
+    baseEnv: { PATH: buildMinimalPath() },
+    deleteEnv: ['NO_COLOR'],
+    extraEnv: {
+      HM_OFFLINE: '1',
+      HM_NO_PATH_CHECK: '1',
+      HM_NO_DEPRECATION: '1',
+      HM_DISABLE_HOST_DISCOVERY: '1',
+      TERM: 'xterm-256color',
+    },
+    config: initialCfg,
   });
+  const tmp = sb.root;
+  fs.chmodSync(path.join(sb.configDir, 'config.json'), 0o600);
 
   const fetchStubPath = path.join(tmp, 'fetch-stub.mjs');
   const fetchLogPath = path.join(tmp, 'fetch-calls.log');
@@ -85,61 +85,34 @@ function createSandbox(prefix = 'hm-302-', { telemetry = undefined } = {}) {
     'utf8'
   );
 
-  const baseEnv = {
-    PATH: buildMinimalPath(),
-    HOME: home,
-    USERPROFILE: home,
-    APPDATA: cfgBase,
-    LOCALAPPDATA: cacheBase,
-    XDG_CONFIG_HOME: cfgBase,
-    XDG_CACHE_HOME: cacheBase,
-    HM_CONFIG_DIR: configDir,
-    HM_CACHE_DIR: cacheDir,
-    HM_BACKUP_DIR: backupDir,
-    HM_OFFLINE: '1',
-    HM_NO_WELCOME: '1',
-    HM_NO_PATH_CHECK: '1',
-    HM_NO_DEPRECATION: '1',
-    HM_DISABLE_HOST_DISCOVERY: '1',
-    TERM: 'xterm-256color',
-  };
-  if (process.platform === 'win32' && process.env.SystemRoot) {
-    baseEnv.SystemRoot = process.env.SystemRoot;
-  }
-
   return {
     tmp,
-    home,
-    work,
-    configDir,
-    cacheDir,
-    backupDir,
-    statsPath: path.join(cacheDir, USAGE_STATS_FILENAME),
+    home: sb.home,
+    work: sb.work,
+    configDir: sb.configDir,
+    cacheDir: sb.cacheDir,
+    backupDir: sb.backupDir,
+    statsPath: path.join(sb.cacheDir, USAGE_STATS_FILENAME),
     fetchStubUrl: pathToFileURL(fetchStubPath).href,
     fetchLogPath,
     env(extra = {}) {
-      const merged = { ...baseEnv, ...extra };
+      const merged = { ...sb.env, ...extra };
       for (const [k, v] of Object.entries(merged)) {
         if (v === undefined) delete merged[k];
       }
       return merged;
     },
-    cleanup() {
-      rmTemp(tmp);
-    },
+    cleanup: sb.cleanup,
   };
 }
 
 function runHm(args, sandbox, extraEnv = {}) {
-  return spawnSync(process.execPath, ['--import', sandbox.fetchStubUrl, BIN_PATH, ...args], {
-    cwd: sandbox.work,
-    env: sandbox.env(extraEnv),
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'pipe'],
-    shell: false,
-    windowsHide: true,
-    timeout: 25_000,
-  });
+  return runSharedHm(
+    args,
+    { env: sandbox.env(extraEnv), cwd: sandbox.work },
+    {},
+    { nodeArgs: ['--import', sandbox.fetchStubUrl], stdio: ['ignore', 'pipe', 'pipe'], timeout: 25_000 }
+  );
 }
 
 // ── 1. Default OFF, strict opt-in, and fail-closed config parsing ────────────
