@@ -1,0 +1,30 @@
+{
+  "schema": "hm-test-duration-budget/1",
+  "defaults": {
+    "unitMs": 3000,
+    "integrationMs": 15000,
+    "scriptsMs": 15000
+  },
+  "files": {
+    "test/activity-log-255.test.js": 28000,
+    "test/backup-failures-558.test.js": 5000,
+    "test/backup-guard-followups-544.test.js": 13000,
+    "test/cli-ascii-glyphs-331.test.js": 25500,
+    "test/doctor-hm-shadowed-fixer-362.test.js": 9500,
+    "test/doctor-install-findings-633.test.js": 8000,
+    "test/fuzz-monkey-downlevel-qa-680.test.js": 33000,
+    "test/fuzz-monkey-lifecycle-qa-630.test.js": 24000,
+    "test/fuzz-monkey-runtime-invariants-723.test.js": 23000,
+    "test/fuzz-remote-444.test.js": 65000,
+    "test/live-mutate-374.test.js": 30000,
+    "test/mcp-server-285.test.js": 37500,
+    "test/mcp-server-session.test.js": 5000,
+    "test/pre-mutation-259.test.js": 6500,
+    "test/privacy-transparency-490.test.js": 23500,
+    "test/remote-hardening-495.test.js": 63500,
+    "test/smoke-remote-276.test.js": 182000,
+    "test/troubleshoot-session.test.js": 6500,
+    "test/tui-interactive.test.js": 30000,
+    "test/tui-whats-new-tabs-513.test.js": 8000
+  }
+}

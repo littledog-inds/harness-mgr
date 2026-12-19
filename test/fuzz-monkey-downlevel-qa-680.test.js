@@ -986,11 +986,20 @@ test('#680 e2e: batch and single updates advance outdated harnesses, record back
 
 test('#680 e2e: a self-updater that silently does nothing fails the round', E2E, async (t) => {
   const { runDownlevelPlan } = await import('../scripts/lib/downlevel-walk.mjs');
-  const base = buildDownlevelPlan({ seed: 1, platform: process.platform, pools });
-  const plan = { ...base, env: { ...base.env, profile: 'npm-only' }, harnesses: [{ id: 'claude', from: '1.2.3' }], items: [], skills: [], faults: { claude: 'noop' }, walk: [{ i: 0, action: 'update-one', item: 'claude' }] };
+  // A foreign runtime can fail the seed checks before the faulty self-updater runs.
+  const plan = {
+    ...buildDownlevelPlan({ seed: 1, platform: process.platform, pools, profile: 'npm-only', runtimeProfile: 'none' }),
+    harnesses: [{ id: 'claude', from: '1.2.3' }],
+    items: [],
+    skills: [],
+    faults: { claude: 'noop' },
+    walk: [{ i: 0, action: 'update-one', item: 'claude' }],
+  };
   const parent = tmp(t);
   const res = await runDownlevelPlan(plan, { parent });
-  assert.deepEqual(res.violations.map((v) => v.id), ['update-silent-noop']);
+  assert.deepEqual(res.foreignSeeded, []);
+  assert.deepEqual(res.violations.map((v) => v.id), ['update-silent-noop'], JSON.stringify(res.violations));
+  assert.equal(res.violations[0].item, 'claude');
   assert.equal(res.violations[0].command, 'hm update <id>');
   assert.deepEqual(fs.readdirSync(parent), [], 'a failing round is torn down too');
 });
