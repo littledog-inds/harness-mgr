@@ -14,6 +14,7 @@ import {
   readSessionDescriptor,
 } from '../src/remote/protocol.js';
 import { resolveRemoteTarget, callRemote } from '../src/remote/client.js';
+import { resolveHeadlessReadyTimeoutMs } from '../src/remote/headless.js';
 import { ansiToHtml, renderAnsiToSvg } from '../src/remote/ansi-render.js';
 import { loadConfigReadOnly, getConfigPath, configFileExists } from '../src/config.js';
 import { getLegacyConfigDir, resolveAuthoritativeWindowsSystemRoot } from '../src/platform.js';
@@ -815,6 +816,11 @@ function writeFilePrivate(filePath, content, expectedParentDir = null) {
   }
 }
 
+// Windows checks directory ownership before it publishes the session descriptor.
+export function resolveOwnedHeadlessReadyTimeoutMs(platform = process.platform) {
+  return platform === 'win32' ? resolveHeadlessReadyTimeoutMs(undefined, platform) : 15_000;
+}
+
 export async function spawnOwnedHeadlessServer({
   cols,
   rows,
@@ -823,7 +829,7 @@ export async function spawnOwnedHeadlessServer({
   skipRefresh = false,
   env,
   cwd,
-  timeoutMs = 15_000,
+  timeoutMs = resolveOwnedHeadlessReadyTimeoutMs(),
   signal = null,
 }) {
   if (signal?.aborted) {
@@ -2087,7 +2093,6 @@ export async function runSmokeSuite(opts) {
         full: mode === 'live',
         env: remoteEnv,
         cwd: execCwd,
-        timeoutMs: 15_000,
         signal: abortController.signal,
       });
       const session = ownedServer.session;
@@ -3067,7 +3072,6 @@ export async function runSmokeSuite(opts) {
           ascii: true,
           env: remoteEnv,
           cwd: execCwd,
-          timeoutMs: 15_000,
           signal: abortController.signal,
         });
         const session = asciiServer.session;

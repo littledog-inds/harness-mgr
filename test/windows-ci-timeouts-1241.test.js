@@ -9,6 +9,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { resolveOwnedHeadlessReadyTimeoutMs } from '../scripts/smoke-remote.mjs';
 import { resolveHeadlessReadyTimeoutMs } from '../src/remote/headless.js';
 import { resolveFirstFrameTimeoutMs } from '../src/remote/soak-session.js';
 import { runTrustedPowerShell, TRUSTED_POWERSHELL_TIMEOUT_MS } from '../src/remote/win-security.js';
@@ -95,6 +96,15 @@ test('#1241 headless and soak-session readiness budgets exceed Windows PowerShel
     assert.equal(resolveHeadlessReadyTimeoutMs(0, plat), 10_000, `${plat} zero fallback`);
     assert.equal(resolveHeadlessReadyTimeoutMs(-1, plat), 10_000, `${plat} negative fallback`);
     assert.equal(resolveHeadlessReadyTimeoutMs(Number.NaN, plat), 10_000, `${plat} NaN fallback`);
+  }
+});
+
+test('#1313 fleet and smoke servers allow the Windows owner check to finish before startup times out', () => {
+  const windows = resolveOwnedHeadlessReadyTimeoutMs('win32');
+  assert.equal(windows, resolveHeadlessReadyTimeoutMs(undefined, 'win32'));
+  assert.ok(windows > TRUSTED_POWERSHELL_TIMEOUT_MS);
+  for (const platform of ['linux', 'darwin']) {
+    assert.equal(resolveOwnedHeadlessReadyTimeoutMs(platform), 15_000);
   }
 });
 
