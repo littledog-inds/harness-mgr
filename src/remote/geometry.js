@@ -92,7 +92,11 @@ function isAsciiDialog(grid, x, y, x2) {
       let col = (step < 0 ? x : x2) + step;
       if (row[col] !== '-') continue;
       while (row[col] === '-') col += step;
-      if (row[col] === '+' && ASCII_SIDES.has(grid[i - 1][col])) return false;
+      if (row[col] !== '+') continue;
+      // The outer side may itself be torn just above the bottom corner.
+      for (let above = y + 1; above < i; above++) {
+        if (ASCII_SIDES.has(grid[above][col])) return false;
+      }
     }
     return true;
   }
