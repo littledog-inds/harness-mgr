@@ -238,6 +238,7 @@ export function scanHooksAndPlugins(opts = {}) {
   const checkCtx = createHookCheckContext({ homeDir: home, workDir, env: opts.env || null });
   const items = [];
   const seenIds = new Set();
+  /** @type {WeakMap<object, string>} */
   const rawSigByItem = new WeakMap();
   const fileBackedItems = new WeakSet();
   const pushItem = (entry, rawSig = null) => {
@@ -748,7 +749,6 @@ export function scanHooksAndPlugins(opts = {}) {
       }
     }
   }
-
 
   // 6. Gemini CLI: ~/.gemini/settings.json + <cwd>/.gemini/settings.json hooks
   scanGeminiHooks({ home, workDir, hasDistinctWorkspace, ctx: checkCtx, pushItem });
