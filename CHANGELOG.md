@@ -7,6 +7,58 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.17.0] - 2026-12-18
+
+Discover recommends tools for your project, and the built-in MCP server lets agents preview Doctor repairs without write access.
+
+### Highlights
+- Run `hm discover for-you` in a repository to see which tools match its files and your installed harnesses (#1039).
+- Preview registration in eight supported clients with `hm mcp-server install --all-harnesses --dry-run`. After installation, check each launcher with `hm mcp-server verify` (#1275).
+- Press `a` in Doctor to ask an agent about any finding. Use `S` or `Ctrl+A` to select or clear all visible fixable findings (#1284).
+
+### Added
+- Browse `hm discover essential` or filter by category to find worktree managers, sandboxes, model routers, and other tools (#1041).
+- Manage subscriptions with `hm discover feeds` or press `F` in Discover. Press `f` to cycle through feeds (#1167, #1170).
+- Use the bundled `skill-hm` companion skill to guide an agent through setup and diagnostics (#1263).
+- Preview fixes, explain findings, and check MCP registrations with `hm_doctor_plan`, `hm_doctor_explain`, and `hm_mcp_health` (#1272).
+- Doctor warns when your shell can find a CLI but its directory is missing from the saved PATH (#1250).
+
+### Changed
+- The TUI explains the selected row in the footer and gives names and issue titles more room in narrow terminals (#1265, #1266).
+- Enable mouse details with `hm config hover auto` or press `F6` to cycle through details from the keyboard (#1267).
+- In Ecosystem, use `H` for unconfigured items. In shell profiles, use `h` for history, `d` for a diff, and `u` to restore (#1284).
+- The stdio server supports MCP v2 discovery and four earlier protocol versions. Diagnostic responses have a 256 KiB limit (#1269, #1272).
+- Doctor separates data from cache, excludes Hermes runtimes, and reports how much cache the retention policy lets you remove (#1252, #1254).
+- Node.js warnings show how to silence them and repeat at most once a day for routine commands with a working cache (#1248).
+- Windows cache locks no longer start PowerShell on every lookup (#1101).
+
+### Fixed
+- Doctor shows skill findings in text output, marks manual repairs, and points to `hm skills --budget` for combined startup costs (#1201, #1244, #1247).
+- Doctor explains slow MCP starts, broken skill links, and read-only plugin copies, and suggests a valid backup setting (#1197, #1217, #1218, #1219).
+- Doctor distinguishes saved PATH problems from temporary shell entries. On Windows, `hm undo` and `hm backup restore` restore the user PATH from Doctor receipts (#1199, #1255).
+- OpenCode checks use the same credential paths and report when they cannot inspect credentials. MCP setup respects OpenCode JSONC and Antigravity configs (#1245, #1249, #1268).
+- Skill sync skips `.git`, stops on invalid sources, and no longer prompts for an ambiguous source with `--yes` (#1202, #1043).
+- Offline install previews use the local catalog. Install prompts keep diagnostics off stdout, and subcommand help omits root-only version flags (#1043).
+- Mouse drags no longer trigger buttons. Confirmation checkboxes respond to clicks, dialogs fit narrow screens, and the Settings Advisor keeps `W review` visible (#1046, #1253, #1267, #1282).
+- Update checks recognize standalone Rustup, Windows shims pinned to Node, and the Node runtime bundled with Hermes (#1114, #1155, #1200).
+- Config and cache paths honor the supplied home directory. Verified file removal works on volumes without hard links (#1100, #1135).
+
+### Security
+- Discover marks feed-only results as unvetted and keeps them out of automatic installs. Feed refreshes check HTTPS redirects and timestamps before caching data (#1170, #1295).
+- MCP verification refuses custom launchers. Doctor backs up the client config before it repairs a stale launcher in read-only mode (#1275).
+- Hardened handling of untrusted text and Windows device names. Live upgrade checks use pinned, hash-checked uv wheels when uv is missing (#1111, #1295).
+
+### Internal
+- Split large modules, tightened size limits, improved filesystem lint checks, and cleared Code Quality findings (#1168, #1047, #1294, #1295).
+- Added shared documentation checks and compatibility checks for CLI JSON, MCP schemas, and the JavaScript API (#1198, #1086).
+- Added POSIX PTY and Windows ConPTY tests, weekly mutation tests, and accessibility, scale, and resource leak checks (#1049, #1111).
+- Added live Discover install and upgrade checks across Linux, macOS, and Windows. Fixed older-version fixtures for missing package managers and conflicting runtimes (#1187, #1276, #1277, #1154, #1116).
+- Fixed Windows test concurrency and lock handling, retried truncated Node 26 coverage reports, and reduced checkout failures on main (#1246, #1285, #1271, #1291).
+- Added Antigravity review support, required an explicit review verdict, and refreshed acceptance checks after CI finishes (#1251, #1131, #1181).
+- Added optional Jev checks for duplicate candidates, screenshots, sensitive data, documentation, and upstream release notes (#1052, #1088, #1110, #1133, #1129).
+- Extended worker checks and added experimental failure classification, model selection, comment filtering, and review triage (#1136, #1127, #1128, #1134, #1132).
+
+
 ## [2.16.2] - 2026-12-17
 First published `v2.16.x` release, delivering the full `v2.16` feature set plus Windows Node 20 directory-junction detection and Node 20/22 release-gate compatibility fixes (`v2.16.0` and `v2.16.1` were tagged but halted before publishing at the Node 20/22 pre-publish gate).
 
@@ -721,7 +773,8 @@ This release completes the rename to `harness-mgr`, adds zero-dependency local C
 ### Security
 - Enforced `shell: false` execution, safe `cmd.exe` batch shim quoting, symlink-safe cache pruning, URL credential redaction, protected auth file previews, and Codex CLI adversarial pre-commit review (`scripts/adversarial-review.mjs`).
 
-[Unreleased]: https://github.com/littledog-inds/harness-mgr/compare/v2.16.2...HEAD
+[Unreleased]: https://github.com/littledog-inds/harness-mgr/compare/v2.17.0...HEAD
+[2.17.0]: https://github.com/littledog-inds/harness-mgr/compare/v2.16.2...v2.17.0
 [2.16.2]: https://github.com/littledog-inds/harness-mgr/compare/v2.16.1...v2.16.2
 [2.16.1]: https://github.com/littledog-inds/harness-mgr/compare/v2.16.0...v2.16.1
 [2.16.0]: https://github.com/littledog-inds/harness-mgr/compare/v2.15.0...v2.16.0

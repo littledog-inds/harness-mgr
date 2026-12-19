@@ -20,13 +20,13 @@ The sweep starts one headless session per variant over fixed sample data, in a t
 | Icons | `nerd`, `unicode`, `ascii` |
 | `NO_COLOR` | one variant per icon mode |
 | Viewports | `60x18`, `110x32`, `140x40` |
-| Screens | Installed, Discover, Doctor, Ecosystem, Help, Preferences, Theme, Command Palette, Notices, Backups, Bug report |
+| Screens | All 40 [registered screens and dialogs](../scripts/lib/ux-surfaces.mjs), including Installed, Discover, Doctor, and Ecosystem |
 
 The process viewer and remote-info modals are not captured, because they show host processes and connection details.
 
 PNG output needs a local Edge, Chrome, or Chromium (`HM_BROWSER_PATH` overrides discovery; `--no-png` skips PNGs). Nerd Font icons need an installed Nerd Font. Without one they render as empty boxes, and the run prints a warning.
 
-The default sweep writes about 300 frames, takes about 5 minutes, and produces an `index.html` of about 100 MB. Narrow it with `--themes`, `--icons`, `--viewports`, or `--screens`.
+The default sweep captures 1,080 frames across 40 screens, three viewport sizes, and nine theme and icon combinations. Narrow it with `--themes`, `--icons`, `--viewports`, or `--screens`.
 
 Output:
 

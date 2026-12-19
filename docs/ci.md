@@ -547,7 +547,8 @@ harness-mgr v3.0.0 will raise the floor to Node 24 ([#300](https://github.com/li
 2. Record the reviewed version in `RELEASE_ACK_ADVISORIES_VERSION` and `RELEASE_VERIFIED_ALERTS_VERSION`. See the [security alerts gate](#release-security-alerts-gate) for alert acknowledgments.
 3. Run `gh workflow run release.yml --ref main -f dry_run=true`.
 4. Open that run in Actions. Wait for advisory sign-off, the ARM64 Linux gate, release checks, the Windows launcher build, 3-OS live E2E, cross-OS Node 20/22/24 compatibility, and all three installer jobs to pass.
-5. Tag the commit SHA from the successful run. If the candidate changes, repeat the dry run for the new commit.
+5. Run `gh workflow run e2e-upgrades.yml --ref main -f dry_run=false` for live upgrades on Ubuntu, macOS, and Windows.
+6. Tag only after both workflows pass on the same commit. If the candidate changes, repeat both checks on the new commit.
 
 ### Tag workflow
 
