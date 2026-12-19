@@ -17,7 +17,7 @@ import { isRemoteOrWslUncPath, resolveLocalPathSafe } from '../ecosystem/shared.
 import { isMissingPathError } from '../fs-safe.js';
 import { listStatuslineScriptPaths } from '../statusline/scan.js';
 import { runAsync, runSync } from '../sync-async.js';
-import { MAX_DIR_WALK_DEPTH, MAX_DIR_WALK_ENTRIES, exactFsKey, yieldAsyncTick } from './constants.js';
+import { MAX_DIR_WALK_DEPTH, MAX_DIR_WALK_ENTRIES, closeBackupDir, exactFsKey, yieldAsyncTick } from './constants.js';
 import {
   classifyPathExclusion,
   expandAllowedRoots,
@@ -35,7 +35,7 @@ const SYNC_DISCOVERY_IO = {
   lstat: (p) => fs.lstatSync(p),
   opendir: (dir) => fs.opendirSync(dir),
   readDir: (handle) => handle.readSync(),
-  closeDir: (handle) => handle.closeSync(),
+  closeDir: null, // The sync walker owns the handle through its DisposableStack.
   classifyDirent: classifyDirentSync,
   yieldTick: null,
   walkSkillChildren: walkSkillChildrenSync,
@@ -73,9 +73,11 @@ function* walkDirectoryBoundedGen(
     const { dir, depth } = stack.pop();
     if (depth > maxDepth) continue;
     onDir?.(dir);
+    using handles = io.closeDir ? null : new DisposableStack();
     let d = null;
     try {
       d = yield io.opendir(dir);
+      handles?.adopt(d, closeBackupDir);
       let ent;
       while ((ent = yield io.readDir(d)) !== null) {
         if (signal?.aborted) break;
@@ -117,7 +119,7 @@ function* walkDirectoryBoundedGen(
     } catch {
       skipped.push({ path: dir, reason: 'read-error' });
     } finally {
-      if (d) {
+      if (d && io.closeDir) {
         try {
           yield io.closeDir(d);
         } catch {

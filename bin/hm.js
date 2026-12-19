@@ -1,5 +1,14 @@
 #!/usr/bin/env node
-import {
+import { unsupportedNodeMessage } from '../src/cli/node-deprecation.js';
+
+// Older runtimes cannot parse `using`. Check the version before loading the CLI module graph.
+const nodeError = unsupportedNodeMessage(process.versions.node);
+if (nodeError) {
+  console.error(nodeError);
+  process.exit(1);
+}
+
+const {
   cErr,
   getIconMode,
   setIconMode,
@@ -10,10 +19,10 @@ import {
   resolveStreamColorPolicy,
   setColorPolicy,
   setOscProgressEnabled,
-} from '../src/ansi.js';
-import { loadConfig, loadConfigReadOnly, DEFAULT_CONFIG } from '../src/config.js';
-import { setLegacyMigrationSuspended } from '../src/platform.js';
-import {
+} = await import('../src/ansi.js');
+const { loadConfig, loadConfigReadOnly, DEFAULT_CONFIG } = await import('../src/config.js');
+const { setLegacyMigrationSuspended } = await import('../src/platform.js');
+const {
   getAppVersion,
   createCliContext,
   applyNetworkStartupPolicy,
@@ -30,16 +39,8 @@ import {
   applyCliAsciiTextMode,
   isExplicitAsciiRequest,
   recordCliFailure,
-} from '../src/cli/shared.js';
-import { unsupportedNodeMessage } from '../src/cli/node-deprecation.js';
-import { parseStartupArgs, analyzeStartup, runHelpOrVersion, dispatchCommand } from '../src/cli/dispatch.js';
-
-// Reject unsupported runtimes before loading config or touching the cache.
-const nodeError = unsupportedNodeMessage(process.versions.node);
-if (nodeError) {
-  console.error(nodeError);
-  process.exit(1);
-}
+} = await import('../src/cli/shared.js');
+const { parseStartupArgs, analyzeStartup, runHelpOrVersion, dispatchCommand } = await import('../src/cli/dispatch.js');
 
 const parsed = parseStartupArgs(process.argv.slice(2));
 const { cmd, flags, positional } = parsed;

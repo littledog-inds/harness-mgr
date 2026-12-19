@@ -6,6 +6,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { ownFd } from './file-lock.js';
 import { readRegularFileNoFollowSafe, sleepSyncMs, writeFileAtomic } from './fs-safe.js';
 import { isRemoteOrWslUncPath } from './ecosystem/shared.js';
 import { IS_WIN, getCacheDir } from './platform.js';
@@ -452,10 +453,10 @@ export function enrichSnapshotManifestV2(snapshot, opts = {}, ctx = {}) {
  * @returns {{ status: 'ok' | 'incomplete' | 'missing' | 'invalid', mtimeMs: number, size: number, ino: number, raw: string, owner: Record<string, any> | null }}
  */
 function readLockInfoNoFollow(lockPath) {
-  let rfd = null;
   try {
     const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
-    rfd = fs.openSync(lockPath, flags);
+    using reader = ownFd(fs.openSync(lockPath, flags));
+    const rfd = reader.fd;
     const st = fs.fstatSync(rfd);
     if (!st.isFile()) return { status: 'invalid', mtimeMs: 0, size: 0, ino: 0, raw: '', owner: null };
     const raw = fs.readFileSync(rfd, 'utf8');
@@ -472,10 +473,6 @@ function readLockInfoNoFollow(lockPath) {
   } catch (err) {
     if (err?.code === 'ENOENT') return { status: 'missing', mtimeMs: 0, size: 0, ino: 0, raw: '', owner: null };
     return { status: 'invalid', mtimeMs: 0, size: 0, ino: 0, raw: '', owner: null };
-  } finally {
-    if (rfd !== null) {
-      try { fs.closeSync(rfd); } catch { /* ignore fd close */ }
-    }
   }
 }
 
@@ -510,18 +507,19 @@ function tryReclaimStaleRemoteLock(lockPath, isPidAlive) {
     .slice(0, 16);
   const reclaimPath = `${lockPath}.reclaim.${reclaimSig}`;
   const reclaimToken = crypto.randomBytes(8).toString('hex');
+  using guard = new DisposableStack();
   let guardFd = null;
   /** @type {number | null} */
   let guardIno = null;
   try {
-    guardFd = fs.openSync(reclaimPath, 'wx', 0o600);
+    guardFd = guard.use(ownFd(fs.openSync(reclaimPath, 'wx', 0o600))).fd;
     guardIno = !IS_WIN ? fs.fstatSync(guardFd).ino : null;
     fs.writeFileSync(guardFd, JSON.stringify({ pid: process.pid, token: reclaimToken, createdAt: Date.now() }) + '\n', 'utf8');
   } catch {
     if (guardFd !== null) {
       const cur = readLockInfoNoFollow(reclaimPath);
       const stillOurs = cur.owner?.token === reclaimToken || (guardIno !== null && cur.ino === guardIno);
-      try { fs.closeSync(guardFd); } catch { /* ignore guard fd close */ }
+      guard.dispose();
       if (stillOurs) {
         try { fs.unlinkSync(reclaimPath); } catch { /* ignore failed guard cleanup */ }
       }
@@ -547,7 +545,7 @@ function tryReclaimStaleRemoteLock(lockPath, isPidAlive) {
       return err?.code === 'ENOENT';
     }
   } finally {
-    try { fs.closeSync(guardFd); } catch { /* ignore guard fd close */ }
+    guard.dispose();
     if (verifyRemoteFileLockOwner(reclaimPath, reclaimToken, guardIno)) {
       try { fs.unlinkSync(reclaimPath); } catch { /* reclaim guard already removed */ }
     }
@@ -595,26 +593,29 @@ export async function withRemoteFileLock(lockPath, fn, label = 'remote', lockOpt
       return err?.code === 'EPERM';
     }
   };
+  using resources = new DisposableStack();
   let fd = null;
   /** @type {number | null} */
   let fdIno = null;
+  const verifyOwnership = () => verifyRemoteFileLockOwner(lockPath, token, fdIno);
   let sharingRetries = 0;
   while (fd === null) {
     if (signal?.aborted) {
       throw Object.assign(new Error(`${label} aborted while waiting for lock`), { code: 'EABORTED' });
     }
+    using attempt = new DisposableStack();
     let openedFd = null;
     /** @type {number | null} */
     let openedIno = null;
     try {
-      openedFd = fs.openSync(lockPath, 'wx', 0o600);
+      openedFd = attempt.use(ownFd(fs.openSync(lockPath, 'wx', 0o600))).fd;
       openedIno = !IS_WIN ? fs.fstatSync(openedFd).ino : null;
       fs.writeFileSync(openedFd, JSON.stringify({ pid: process.pid, token, createdAt: Date.now() }) + '\n', 'utf8');
     } catch (err) {
       if (openedFd !== null) {
         const cur = readLockInfoNoFollow(lockPath);
         const stillOurs = cur.owner?.token === token || (openedIno !== null && cur.ino === openedIno);
-        try { fs.closeSync(openedFd); } catch { /* ignore fd close after failed lock write */ }
+        attempt.dispose();
         if (stillOurs) {
           try { fs.unlinkSync(lockPath); } catch { /* ignore unlink after failed lock write */ }
         }
@@ -635,7 +636,7 @@ export async function withRemoteFileLock(lockPath, fn, label = 'remote', lockOpt
       continue;
     }
     if (!verifyRemoteFileLockOwner(lockPath, token, openedIno)) {
-      try { fs.closeSync(openedFd); } catch { /* ignore fd close after lost pre-entry ownership */ }
+      attempt.dispose();
       if (Date.now() - startMs > 10_000) {
         throw Object.assign(new Error(`Timed out waiting for ${label} lock "${lockPath}"`), { code: 'ELOCKED' });
       }
@@ -644,8 +645,13 @@ export async function withRemoteFileLock(lockPath, fn, label = 'remote', lockOpt
     }
     fd = openedFd;
     fdIno = openedIno;
+    resources.defer(() => {
+      if (verifyOwnership()) {
+        try { fs.unlinkSync(lockPath); } catch { /* lock already released */ }
+      }
+    });
+    resources.use(attempt.move());
   }
-  const verifyOwnership = () => verifyRemoteFileLockOwner(lockPath, token, fdIno);
   const heartbeat = setInterval(() => {
     try {
       if (verifyOwnership()) {
@@ -656,14 +662,7 @@ export async function withRemoteFileLock(lockPath, fn, label = 'remote', lockOpt
       // Lock file gone or unreadable; outer holder finishes and cleans up.
     }
   }, 30_000);
+  resources.defer(() => clearInterval(heartbeat));
   if (typeof heartbeat.unref === 'function') heartbeat.unref();
-  try {
-    return await fn({ lockPath, token, verifyOwnership });
-  } finally {
-    clearInterval(heartbeat);
-    try { fs.closeSync(fd); } catch { /* ignore fd close during cleanup */ }
-    if (verifyOwnership()) {
-      try { fs.unlinkSync(lockPath); } catch { /* lock already released */ }
-    }
-  }
+  return await fn({ lockPath, token, verifyOwnership });
 }

@@ -14,7 +14,7 @@ import {
   tildeHomePath,
   validateAncestorsNoSymlinkEscape,
 } from '../backup-export-helpers.js';
-import { captureDestSnapshot, cleanupAuditedExportStaging, prepareExportDestination, publishAuditedExportStaging } from '../backup-export-stage.js';
+import { captureDestSnapshot, prepareExportDestination, publishAuditedExportStaging } from '../backup-export-stage.js';
 import { enrichSnapshotManifestV2, isSupportedBackupSchema, validateLogicalPathToken } from '../backup-manifest-v2.js';
 import { resolveRefInStore, resolveRefInStoreAsync } from '../backup-ops.js';
 import { scanAllBackupSidecarSizes } from '../backup-sidecars.js';
@@ -276,12 +276,8 @@ export function exportBackupSnapshot(id, destDir, opts = {}) {
         plan: planned.plan,
       });
       if (!prep.ok) return prep;
-      try {
-        return writeExportedSnapshotFiles(dirs, snapId, snapshot, planned.plan, planned.skipped, prep, homeDir, redact);
-      } finally {
-        cleanupAuditedExportStaging(prep.stage);
-        prep.releaseDestLock?.();
-      }
+      using _resources = prep.resources;
+      return writeExportedSnapshotFiles(dirs, snapId, snapshot, planned.plan, planned.skipped, prep, homeDir, redact);
     },
     {
       create: false,

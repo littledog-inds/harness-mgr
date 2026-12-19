@@ -2,6 +2,7 @@
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { ownFd } from '../file-lock.js';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { createdFileId, expectedPinId, pinRejectsHardLink } from '../backup-created-file.js';
@@ -136,9 +137,9 @@ export function readFileSingleFdForBackup(filePath, maxBytes = MAX_FILE_BYTES, e
   }
 
   const openFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
-  let fd = null;
   try {
-    fd = fs.openSync(filePath, openFlags);
+    using handle = ownFd(fs.openSync(filePath, openFlags));
+    const { fd } = handle;
     const st = fs.fstatSync(fd);
     if (!st.isFile()) {
       return { status: 'skip', reason: 'not-regular-file' };
@@ -186,14 +187,6 @@ export function readFileSingleFdForBackup(filePath, maxBytes = MAX_FILE_BYTES, e
     if (err?.code === 'ENOENT') return { status: 'skip', reason: 'not-found' };
     if (err?.code === 'EISDIR') return { status: 'skip', reason: 'not-regular-file' };
     return { status: 'skip', reason: 'read-error' };
-  } finally {
-    if (fd !== null) {
-      try {
-        fs.closeSync(fd);
-      } catch {
-        // best-effort close of a read-only handle; the result is already decided
-      }
-    }
   }
 }
 
@@ -293,7 +286,6 @@ export function readBlobGzBytes(storeDir, expectedSha256, maxBytes = MAX_FILE_BY
   const blobPath = path.join(storeDir, 'blobs', `${expectedSha256}.gz`);
   const readCap = maxBytes + 128 * 1024;
   const openFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
-  let fd = null;
   try {
     if (!fs.constants.O_NOFOLLOW) {
       const lst = fs.lstatSync(blobPath);
@@ -301,7 +293,8 @@ export function readBlobGzBytes(storeDir, expectedSha256, maxBytes = MAX_FILE_BY
         return { ok: false, code: 'ECORRUPT', error: `Blob is not a regular file: ${expectedSha256}` };
       }
     }
-    fd = fs.openSync(blobPath, openFlags);
+    using handle = ownFd(fs.openSync(blobPath, openFlags));
+    const { fd } = handle;
     const st = fs.fstatSync(fd);
     if (!st.isFile() || st.size > readCap) {
       return { ok: false, code: 'ECORRUPT', error: `Blob invalid or oversized: ${expectedSha256}` };
@@ -320,14 +313,6 @@ export function readBlobGzBytes(storeDir, expectedSha256, maxBytes = MAX_FILE_BY
     // A link or a missing file is damage. Any other open error (EACCES, EIO) may pass: `read-error` (#644).
     const reason = ['ENOENT', 'ELOOP', 'EMLINK'].includes(err?.code) ? 'not-regular-file' : 'read-error';
     return { ok: false, code: 'ECORRUPT', reason, error: `Missing or unreadable blob ${expectedSha256}: ${err?.code || err?.message || 'read error'}` };
-  } finally {
-    if (fd !== null) {
-      try {
-        fs.closeSync(fd);
-      } catch {
-        // best-effort close of a read-only handle; the result is already decided
-      }
-    }
   }
 }
 

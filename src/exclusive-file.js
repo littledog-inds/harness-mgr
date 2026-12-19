@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import { isHardLinkUnavailable, publishNoReplace } from './publish-no-replace.js';
-import { OWNER_SCOPE, retryWinTransient, sleepSyncMs } from './file-lock.js';
+import { OWNER_SCOPE, ownFd, retryWinTransient, sleepSyncMs } from './file-lock.js';
 
 /** @typedef {{ dev: bigint, ino: bigint, birthtimeNs: bigint, ctimeNs: bigint, publishedRecord?: string }} FileIdentity */
 
@@ -22,7 +22,7 @@ export function writeExclusiveFile(file, write, fsOps = fs, mode = 0o600) {
   const flags = (fsOps.constants?.O_CREAT ?? fs.constants.O_CREAT) |
     (fsOps.constants?.O_EXCL ?? fs.constants.O_EXCL) |
     (fsOps.constants?.O_WRONLY ?? fs.constants.O_WRONLY);
-  let fd = null;
+  let fd;
   let identity = null;
   let failure = null;
   try {
@@ -30,6 +30,7 @@ export function writeExclusiveFile(file, write, fsOps = fs, mode = 0o600) {
   } catch (error) {
     return { ok: false, opened: false, identity, error };
   }
+  using handle = ownFd(fd, fsOps);
   try {
     write(fd);
   } catch (error) {
@@ -45,10 +46,8 @@ export function writeExclusiveFile(file, write, fsOps = fs, mode = 0o600) {
       if (attempt === 1) failure ??= { error };
     }
   }
-  const closing = fd;
-  fd = null;
   try {
-    fsOps.closeSync(closing);
+    handle.close();
   } catch (error) {
     failure ??= { error };
   }

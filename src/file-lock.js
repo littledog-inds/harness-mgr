@@ -71,27 +71,47 @@ function isOwnerAlive(token) {
   }
 }
 
+/**
+ * Own an open descriptor. Call close() before publication to report write errors.
+ * Disposal during rollback must not mask the original error or retry a reused fd.
+ * @param {number} fd
+ * @param {{closeSync: (fd: number) => void}} [fsOps]
+ */
+export function ownFd(fd, fsOps = fs) {
+  let closed = false;
+  function close() {
+    if (closed) return;
+    closed = true;
+    fsOps.closeSync(fd);
+  }
+  return {
+    fd,
+    close,
+    [Symbol.dispose]() {
+      try { close(); } catch { /* best-effort teardown */ }
+    },
+  };
+}
+
 // Read only an ordinary directory entry. Never follow a replaced lock on Windows,
 // where O_NOFOLLOW is unavailable, or block on a FIFO during release.
 function readLockRecord(lockPath) {
   const C = fs.constants;
-  const fd = fs.openSync(lockPath, C.O_RDONLY | (C.O_NOFOLLOW ?? 0) | (C.O_NONBLOCK ?? 0));
-  try {
-    const st = fs.fstatSync(fd, { bigint: true });
-    if (!st.isFile() || st.size > 256n) return null;
-    const sameEntry = () => {
-      const entry = fs.lstatSync(lockPath, { bigint: true });
-      return entry.isFile() && entry.dev === st.dev && entry.ino === st.ino;
-    };
-    if (!C.O_NOFOLLOW && !sameEntry()) return null;
-    const bytes = Buffer.alloc(257);
-    const length = fs.readSync(fd, bytes, 0, bytes.length, 0);
-    if (BigInt(length) !== st.size) return null;
-    if (!sameEntry()) return null;
-    return { token: bytes.toString('utf8', 0, length), ino: st.ino, dev: st.dev, mtimeMs: Number(st.mtimeMs) };
-  } finally {
-    fs.closeSync(fd);
-  }
+  using handle = ownFd(fs.openSync(lockPath, C.O_RDONLY | (C.O_NOFOLLOW ?? 0) | (C.O_NONBLOCK ?? 0)));
+  const { fd } = handle;
+  const st = fs.fstatSync(fd, { bigint: true });
+  if (!st.isFile() || st.size > 256n) return null;
+  const sameEntry = () => {
+    const entry = fs.lstatSync(lockPath, { bigint: true });
+    return entry.isFile() && entry.dev === st.dev && entry.ino === st.ino;
+  };
+  if (!C.O_NOFOLLOW && !sameEntry()) return null;
+  const bytes = Buffer.alloc(257);
+  const length = fs.readSync(fd, bytes, 0, bytes.length, 0);
+  if (BigInt(length) !== st.size) return null;
+  if (!sameEntry()) return null;
+  handle.close();
+  return { token: bytes.toString('utf8', 0, length), ino: st.ino, dev: st.dev, mtimeMs: Number(st.mtimeMs) };
 }
 
 // A lock is stale when the process that wrote its token is gone, or (pid unknown or reused) when it is old.
@@ -179,16 +199,17 @@ function createOwnerToken(tag = '') {
 function createLock(lockPath, token, atomic) {
   if (atomic) {
     const draft = `${lockPath}.${token}.tmp`;
-    const fd = fs.openSync(draft, 'wx', 0o600);
     let opened;
     try {
+      const fd = fs.openSync(draft, 'wx', 0o600);
+      using handle = ownFd(fd);
       try {
         fs.writeFileSync(fd, token);
       } finally {
         // exFAT assigns the final inode when the first bytes allocate a cluster.
         try { opened = fs.fstatSync(fd, { bigint: true }); } catch {} // Without an identity the draft is left, never a foreign file removed.
-        fs.closeSync(fd);
       }
+      handle.close();
       try {
         fs.linkSync(draft, lockPath);
       } catch (err) {
@@ -208,14 +229,14 @@ function createLock(lockPath, token, atomic) {
   }
   const C = fs.constants;
   const fd = fs.openSync(lockPath, C.O_CREAT | C.O_EXCL | C.O_WRONLY, 0o600);
+  using handle = ownFd(fd);
   try {
     fs.writeSync(fd, token);
   } catch (err) {
     fs.rmSync(lockPath, { force: true });
     throw err;
-  } finally {
-    fs.closeSync(fd);
   }
+  handle.close();
 }
 
 // Claim the right to recover `lockPath`. A guard whose owner died is never removed by a rival (two could
@@ -268,7 +289,7 @@ function reclaimWithGuards(lockPath, guards) {
  * @param {string} lockPath
  * @param {{ waitMs?: number, isWin?: boolean, requireDeadOwner?: boolean, throwOnError?: boolean }} [opts] `requireDeadOwner`: never
  *   take over from a live process, however old its lock is
- * @returns {(() => void) | null}
+ * @returns {((() => void) & Disposable) | null}
  * @feature config-writes
  * @boundary Creates, removes, and takes over stale lock files beside activity.jsonl and config.json with O_CREAT|O_EXCL, deleting only a lock it owns or has verified as abandoned.
  */
@@ -280,7 +301,10 @@ export function acquireWriterLock(lockPath, { waitMs = LOCK_WAIT_MS, isWin = IS_
     try {
       createLock(lockPath, token, requireDeadOwner);
       localWriterTokens.add(token);
-      return () => {
+      let released = false;
+      const release = () => {
+        if (released) return;
+        released = true;
         try {
           retryWinTransient(() => {
             if (readLockRecord(lockPath)?.token === token) fs.unlinkSync(lockPath);
@@ -291,6 +315,7 @@ export function acquireWriterLock(lockPath, { waitMs = LOCK_WAIT_MS, isWin = IS_
           localWriterTokens.delete(token);
         }
       };
+      return Object.assign(release, { [Symbol.dispose]: release });
     } catch (err) {
       if (err?.code !== 'EEXIST' && !(isWin && WIN_TRANSIENT_CODES.has(err?.code))) {
         // A strict caller must not mistake a full or read-only disk for a busy lock.
