@@ -1323,6 +1323,7 @@ test('#777: security-lint runs unconditionally inside CI Gate with step-level wo
     assert.match(download, /--connect-timeout 15\b/);
     assert.match(download, /--max-time 60\b/);
     assert.match(download, /--retry 3\b/);
+    assert.match(download, /(?:^|\s)--retry-connrefused(?:\s|$)/);
     assert.match(download, /--retry-max-time 180\b/);
   }
 
