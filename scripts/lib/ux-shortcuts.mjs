@@ -12,7 +12,7 @@ const read = (file) => fs.readFileSync(new URL(file, tui), 'utf8').replaceAll('\
 const delegates = {
   doctor: ['handleDoctorBatchKeys'],
   bugReport: ['handleDoctorFixReportNav'],
-  settings: ['handleSettingsModalKey', 'handleMainKey', 'handleActionRowKey'],
+  settings: ['handleSettingsModalKey', 'handleMainKey'],
   advisor: ['handleAdvisorModalKey'],
   welcome: ['handleWelcomeModalKey'],
   palette: ['handleCommandPaletteKey'],
@@ -47,7 +47,8 @@ const variants = {
   handleCompareModalKeypress: { j: 3, k: 3, up: 3, down: 3, enter: 2, r: 3, backspace: 2, e: 2, a: 2, home: 2, pageup: 2, pagedown: 2 },
   handleConfirmResetKey: { enter: 2, space: 2 },
   handleConfirmClearDataKey: { enter: 2, space: 2 },
-  handleMainKey: { up: 2, down: 2, j: 2, k: 2, home: 2, end: 2, enter: 13, space: 13, right: 9, left: 5 },
+  handleRowValueKey: { enter: 5, space: 5, right: 5, left: 5 },
+  handleRowTriggerKey: { enter: 8, space: 8, right: 4, r: 2 },
   handleAdvisorModalKey: { enter: 3, a: 2, b: 2, backspace: 2, left: 2, y: 2 },
   handleWelcomeModalKey: { up: 2, down: 2, j: 2, k: 2, left: 2, right: 2, h: 2, l: 2, '[': 2, ']': 2 },
 };
@@ -141,7 +142,7 @@ export function checkShortcutUniqueness(readSource = read) {
   const report = (message) => violations.push({ rule: 'shortcut-uniqueness', message: 'docs/tui-style-guide.md §7: ' + message });
   const files = fs.readdirSync(new URL('keypress/', tui), { withFileTypes: true })
     .filter((entry) => entry.isFile() && entry.name.endsWith('.js')).map((entry) => 'keypress/' + entry.name);
-  for (const file of [...files, 'settings.js', 'advisor.js', 'welcome.js', 'palette.js']) {
+  for (const file of [...files, 'settings/keys.js', 'settings/keys-submodals.js', 'advisor.js', 'welcome.js', 'palette.js']) {
     const source = readSource(file);
     for (const [, name, body] of source.matchAll(/^(?:export )?(?:async )?function (handle\w+)\([^\n]*\{\n([\s\S]*?)^}/gm)) {
       handlers.set(name, body);
@@ -154,6 +155,15 @@ export function checkShortcutUniqueness(readSource = read) {
     scopes.set(id, [handler, ...(delegates[id] || [])]);
   }
   for (const [id, handler] of Object.entries(modes)) scopes.set(id, [handler]);
+  // The category rail returns before row navigation. Value and trigger rows
+  // share navigation but consume activation keys for disjoint row kinds.
+  const settings = scopes.get('settings');
+  if (settings) {
+    scopes.delete('settings');
+    scopes.set('settings/categories', [...settings, 'handleCategoryRailKey']);
+    scopes.set('settings/values', [...settings, 'handleMainRowNavKey', 'handleRowValueKey']);
+    scopes.set('settings/triggers', [...settings, 'handleMainRowNavKey', 'handleRowTriggerKey']);
+  }
 
   for (const [id, names] of scopes) {
     const owners = new Map();
@@ -190,9 +200,8 @@ export function checkShortcutUniqueness(readSource = read) {
         }
         // Standalone Welcome and Advisor also route Ctrl+C to the same quit action.
         if (key === 'Ctrl+C' && ['handleWelcomeModalKey', 'handleAdvisorModalKey'].includes(name)) continue;
-        // Both selected and batch fixes use f. Settings row types share activate/reset.
+        // Both selected and batch fixes use f.
         if (name === 'handleDoctorBatchKeys' && key === 'f') bind(key, 'handleDoctorTabKeypress');
-        else if (name === 'handleActionRowKey' && ['r', 'enter', 'space', 'right'].includes(key)) bind(key, 'handleMainKey');
         else bind(key, name);
       }
     }

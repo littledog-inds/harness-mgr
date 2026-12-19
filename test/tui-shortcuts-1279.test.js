@@ -58,10 +58,16 @@ test('#1279: ux check rejects shadowed global, tab, helper and modal bindings in
     ['list-modals', 'handleConfirmModalKeypress', "key?.name === 'tab'", 'confirm', 'tab'],
     ['skill-drift-modal', 'handleSkillDriftModalKeypress', "str === 'k'", 'skillDrift', 'k'],
     ['backup-modal', 'handleFilesPaneKey', "str === 'u'", 'backup/files', 'u'],
+    ['settings/keys', 'handleCategoryRailKey', "str === 'q'", 'settings/categories', 'q'],
+    ['settings/keys', 'handleMainRowNavKey', "str === '/'", 'settings/values', '/'],
+    ['settings/keys', 'handleRowValueKey', "str === 'j'", 'settings/values', 'j'],
+    ['settings/keys', 'handleRowTriggerKey', "isEnterKey(key, str)", 'settings/triggers', 'enter'],
+    ['settings/keys-submodals', 'handlePinPickerKey', "str === 'q'", 'settings/pins', 'q'],
   ]) {
+    const target = file.includes('/') ? file + '.js' : 'keypress/' + file + '.js';
     const violations = checkShortcutUniqueness((path) => {
       const src = read(path);
-      if (path !== 'keypress/' + file + '.js') return src;
+      if (path !== target) return src;
       const pos = src.indexOf('\n', src.indexOf('function ' + handler + '('));
       return src.slice(0, pos) + '\n  if (' + condition + ') return true;' + src.slice(pos);
     });
