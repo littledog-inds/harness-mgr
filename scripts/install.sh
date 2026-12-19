@@ -11,7 +11,9 @@ readonly LEGACY_REPO_SLUG="ookla-ariel-ride/harness-manager"
 readonly REPO_URL="https://github.com/${REPO_SLUG}.git"
 readonly LATEST_RELEASE_API="https://api.github.com/repos/${REPO_SLUG}/releases/latest"
 readonly ARCHIVE_BASE_URL="https://github.com/${REPO_SLUG}/archive/refs/tags"
-MIN_NODE_MAJOR=22
+MIN_NODE_MAJOR=24
+MIN_NODE_MINOR=11
+MIN_NODE_VERSION="${MIN_NODE_MAJOR}.${MIN_NODE_MINOR}.0"
 readonly VERSION_TAG_REGEX='^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
 readonly RELEASE_MARKER_FILE=".hm-installer-release.json"
 readonly RELEASE_MARKER_OWNER="harness-mgr-installer"
@@ -99,7 +101,7 @@ usage() {
 Usage: install.sh [OPTIONS]
 
 Install or update Harness Manager (hm) on Linux, macOS, or WSL.
-By default, downloads the latest GitHub Release archive (requires node >= ${MIN_NODE_MAJOR},
+By default, downloads the latest GitHub Release archive (v3 requires node >= ${MIN_NODE_VERSION},
 tar, and curl or wget — no git required).
 
 Options:
@@ -218,12 +220,19 @@ if [ -n "$REQUESTED_VERSION" ]; then
     err "Invalid --version tag '${REQUESTED_VERSION}'. Expected format like v2.3.0 or 2.3.0."
     exit 2
   fi
-  # Pinned releases through v2.16.2 still run on Node 20.
-  if [[ "$REQUESTED_VERSION" =~ ^v?([01]\.|2\.([0-9]|1[0-6])\.) ]]; then
-    MIN_NODE_MAJOR=20
-  fi
 fi
-readonly MIN_NODE_MAJOR
+
+set_release_node_minimum() {
+  if [[ "$1" =~ ^v?([01]\.|2\.([0-9]|1[0-6])\.) ]]; then
+    MIN_NODE_MAJOR=20
+    MIN_NODE_MINOR=0
+  elif [[ "$1" =~ ^v?2\. ]]; then
+    MIN_NODE_MAJOR=22
+    MIN_NODE_MINOR=0
+  fi
+  MIN_NODE_VERSION="${MIN_NODE_MAJOR}.${MIN_NODE_MINOR}.0"
+}
+set_release_node_minimum "$REQUESTED_VERSION"
 
 has_control_chars() {
   local val="$1"
@@ -780,7 +789,6 @@ GIT_OK=0
 GIT_VERSION=""
 NODE_OK=0
 NODE_VERSION=""
-NODE_MAJOR=0
 NODE_BIN_PATH=""
 NODE_WSL_INTEROP=0
 TAR_OK=0
@@ -801,7 +809,6 @@ check_prerequisites() {
 
   NODE_OK=0
   NODE_VERSION=""
-  NODE_MAJOR=0
   NODE_BIN_PATH=""
   NODE_WSL_INTEROP=0
   local node_path=""
@@ -811,18 +818,11 @@ check_prerequisites() {
     if [ "$IS_WSL_ENV" -eq 1 ] && is_wsl_interop_path "$node_path"; then
       NODE_WSL_INTEROP=1
       warn "Detected Windows interop 'node' at '${node_path}' inside WSL."
-      warn "A native Linux Node.js >= ${MIN_NODE_MAJOR} is required (Windows /mnt/* binaries are not supported for WSL installs)."
+      warn "A native Linux Node.js >= ${MIN_NODE_VERSION} is required (Windows /mnt/* binaries are not supported for WSL installs)."
     else
-      local raw_ver clean_ver major_part
-      raw_ver="$(node -v 2>/dev/null || true)"
-      clean_ver="${raw_ver#v}"
-      major_part="${clean_ver%%.*}"
-      NODE_VERSION="$raw_ver"
-      if [[ "$major_part" =~ ^[0-9]+$ ]]; then
-        NODE_MAJOR="$major_part"
-        if (( NODE_MAJOR >= MIN_NODE_MAJOR )); then
-          NODE_OK=1
-        fi
+      NODE_VERSION="$(node -v 2>/dev/null || true)"
+      if node_meets_minimum "${NODE_VERSION#v}"; then
+        NODE_OK=1
       fi
     fi
   fi
@@ -1171,10 +1171,10 @@ EOF
   fi
   if [ "$need_node" -eq 1 ]; then
     cat >&2 <<EOF
-  Install Node.js >= ${MIN_NODE_MAJOR} (no root required with fnm or nvm):
+  Install Node.js >= ${MIN_NODE_VERSION} (no root required with fnm or nvm):
     Debian/Ubuntu/WSL: sudo apt-get update && sudo apt-get install -y nodejs
-    fnm:               curl -fsSL https://fnm.vercel.app/install | bash && fnm install 22 && fnm use 22
-    nvm:               curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.1/install.sh | bash && nvm install 22 && nvm use 22
+    fnm:               curl -fsSL https://fnm.vercel.app/install | bash && fnm install ${MIN_NODE_MAJOR} && fnm use ${MIN_NODE_MAJOR}
+    nvm:               curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.1/install.sh | bash && nvm install ${MIN_NODE_MAJOR} && nvm use ${MIN_NODE_MAJOR}
     NodeSource (apt):  https://github.com/nodesource/distributions
     Homebrew (macOS):  brew install node
     Official download: https://nodejs.org/
@@ -1260,17 +1260,10 @@ get_apt_nodejs_candidate() {
   return 0
 }
 
-parse_apt_candidate_major() {
-  local ver="$1"
-  if [[ "$ver" == *:* ]]; then
-    ver="${ver#*:}"
-  fi
-  local major="${ver%%[^0-9]*}"
-  if [[ "$major" =~ ^[0-9]+$ ]]; then
-    printf '%s' "$major"
-    return 0
-  fi
-  return 1
+node_meets_minimum() {
+  [[ "$1" =~ ^([0-9]{1,9})\.([0-9]{1,9})\.[0-9]{1,9}$ ]] || return 1
+  local major=$((10#${BASH_REMATCH[1]})) minor=$((10#${BASH_REMATCH[2]}))
+  (( major > MIN_NODE_MAJOR || (major == MIN_NODE_MAJOR && minor >= MIN_NODE_MINOR) ))
 }
 
 install_prerequisites() {
@@ -1286,7 +1279,7 @@ install_prerequisites() {
   fi
   if [ "$NODE_OK" -eq 0 ]; then
     need_node=1
-    missing_desc="${missing_desc:+${missing_desc}, }node >= ${MIN_NODE_MAJOR}"
+    missing_desc="${missing_desc:+${missing_desc}, }node >= ${MIN_NODE_VERSION}"
   fi
   if [ "$USE_GIT" -eq 0 ]; then
     if [ "$TAR_OK" -eq 0 ]; then
@@ -1367,15 +1360,14 @@ install_prerequisites() {
         install_failed=1
       else
         if [ "$need_node" -eq 1 ]; then
-          local apt_node_cand="" apt_node_major=""
+          local apt_node_cand="" apt_node_version=""
           apt_node_cand="$(get_apt_nodejs_candidate || true)"
-          if [ -n "$apt_node_cand" ] && [ "$apt_node_cand" != "(none)" ]; then
-            apt_node_major="$(parse_apt_candidate_major "$apt_node_cand" || true)"
-          fi
-          if [ -z "$apt_node_major" ] || ! (( apt_node_major >= MIN_NODE_MAJOR )); then
-            err "apt candidate for 'nodejs' is '${apt_node_cand:-(none)}', which does not satisfy Node.js >= ${MIN_NODE_MAJOR}."
+          # Drop the Debian epoch and packaging suffix before checking the Node version.
+          apt_node_version="${apt_node_cand#*:}"
+          if ! node_meets_minimum "${apt_node_version%%[+~-]*}"; then
+            err "apt candidate for 'nodejs' is '${apt_node_cand:-(none)}', which does not satisfy Node.js >= ${MIN_NODE_VERSION}."
             err "Refusing to run 'apt-get install -y nodejs' with an outdated or unavailable Node.js package."
-            err "Install Node.js >= ${MIN_NODE_MAJOR} via NodeSource, fnm, or nvm, then re-run this installer."
+            err "Install Node.js >= ${MIN_NODE_VERSION} via NodeSource, fnm, or nvm, then re-run this installer."
             print_manual_fallback "$need_git" "$need_node" "$need_tar" "$need_dl"
             exit 1
           fi
@@ -1431,9 +1423,9 @@ install_prerequisites() {
     fi
 
     if [ "$still_node" -eq 1 ] && [ "$NODE_WSL_INTEROP" -eq 1 ]; then
-      err "Only a Windows interop 'node' was found at '${NODE_BIN_PATH}'; Harness Manager requires a native Linux Node.js >= ${MIN_NODE_MAJOR}."
+      err "Only a Windows interop 'node' was found at '${NODE_BIN_PATH}'; Harness Manager requires a native Linux Node.js >= ${MIN_NODE_VERSION}."
     elif [ "$still_node" -eq 1 ] && [ -n "$NODE_VERSION" ]; then
-      err "Node.js ${NODE_VERSION} is installed, but Harness Manager requires Node.js >= ${MIN_NODE_MAJOR}."
+      err "Node.js ${NODE_VERSION} is installed, but Harness Manager requires Node.js >= ${MIN_NODE_VERSION}."
     else
       err "Prerequisites are still not satisfied after running ${pkg_mgr}."
     fi
@@ -1458,13 +1450,13 @@ run_check_only() {
   fi
 
   if [ "$NODE_OK" -eq 1 ]; then
-    printf '  node:        %sOK%s (%s >= %s)\n' "$C_GREEN" "$C_RESET" "$NODE_VERSION" "$MIN_NODE_MAJOR"
+    printf '  node:        %sOK%s (%s >= %s)\n' "$C_GREEN" "$C_RESET" "$NODE_VERSION" "$MIN_NODE_VERSION"
   elif [ "$NODE_WSL_INTEROP" -eq 1 ]; then
-    printf '  node:        %sUNSUPPORTED (WSL interop)%s (%s — native Linux node >= %s required)\n' "$C_RED" "$C_RESET" "$NODE_BIN_PATH" "$MIN_NODE_MAJOR"
+    printf '  node:        %sUNSUPPORTED (WSL interop)%s (%s — native Linux node >= %s required)\n' "$C_RED" "$C_RESET" "$NODE_BIN_PATH" "$MIN_NODE_VERSION"
   elif [ -n "$NODE_VERSION" ]; then
-    printf '  node:        %sOUTDATED%s (%s, requires >= %s)\n' "$C_RED" "$C_RESET" "$NODE_VERSION" "$MIN_NODE_MAJOR"
+    printf '  node:        %sOUTDATED%s (%s, requires >= %s)\n' "$C_RED" "$C_RESET" "$NODE_VERSION" "$MIN_NODE_VERSION"
   else
-    printf '  node:        %sMISSING%s (requires >= %s)\n' "$C_RED" "$C_RESET" "$MIN_NODE_MAJOR"
+    printf '  node:        %sMISSING%s (requires >= %s)\n' "$C_RED" "$C_RESET" "$MIN_NODE_VERSION"
   fi
 
   if [ "$USE_GIT" -eq 1 ]; then
@@ -1769,11 +1761,30 @@ resolve_release_tag() {
   printf '%s' "$tag"
 }
 
+# Existing Node 20+ can read release metadata. Request at least 22 for a new install.
+# The caller checks the actual release minimum before downloading the archive.
+resolve_latest_archive() {
+  local MIN_NODE_MAJOR=20 MIN_NODE_MINOR=0 MIN_NODE_VERSION=20.0.0
+  check_prerequisites
+  if [ "$NODE_OK" -eq 0 ]; then
+    MIN_NODE_MAJOR=22
+    MIN_NODE_VERSION=22.0.0
+  fi
+  if ! prerequisites_satisfied; then
+    install_prerequisites
+  fi
+  assert_safe_release_target "$INSTALL_DIR"
+  STAGING_DIR="$(mktemp -d "${TMPDIR:-/tmp}/harness-mgr-install.XXXXXX")"
+  REQUESTED_VERSION="$(resolve_release_tag)"
+}
+
 install_from_release() {
   # Fail fast before downloading if $INSTALL_DIR is clearly unsafe to overwrite.
   assert_safe_release_target "$INSTALL_DIR"
 
-  STAGING_DIR="$(mktemp -d "${TMPDIR:-/tmp}/harness-mgr-install.XXXXXX")"
+  if [ -z "$STAGING_DIR" ]; then
+    STAGING_DIR="$(mktemp -d "${TMPDIR:-/tmp}/harness-mgr-install.XXXXXX")"
+  fi
 
   local tag
   tag="$(resolve_release_tag)"
@@ -3872,6 +3883,10 @@ main() {
   fi
   assert_safe_wrapper_path
 
+  if [ "$USE_GIT" -eq 0 ] && [ -z "$REQUESTED_VERSION" ]; then
+    resolve_latest_archive
+    set_release_node_minimum "$REQUESTED_VERSION"
+  fi
   check_prerequisites
   if ! prerequisites_satisfied; then
     install_prerequisites

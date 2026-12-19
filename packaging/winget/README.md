@@ -10,7 +10,7 @@ This directory contains WinGet 1.6 multi-file manifests and the thin native Wind
 - `manifests/LittleDogInds.HarnessManager.installer.yaml`: installer manifest (`x64` Windows 10 `10.0.17763.0`, `arm64` Windows 11 22H2 `10.0.22621.0` for native ARM64 .NET Framework 4.8.1 runtime support)
   - For `v2.17.0` and earlier, WinGet requires `OpenJS.NodeJS.LTS >= 20.0.0`.
   - Starting with `v2.17.1` through the rest of v2, WinGet requires `OpenJS.NodeJS.LTS >= 22.0.0`.
-  - Starting with `v3.0.0`, WinGet requires `OpenJS.NodeJS.LTS >= 24.0.0`.
+  - Starting with `v3.0.0`, WinGet requires `OpenJS.NodeJS.LTS >= 24.11.0`.
   - Prereleases use the same minimum as their target release.
 - `launcher/hm-launcher.cs`: zero-dependency native Windows PE launcher source compiled to `hm.exe` for `x64` (`0x8664`) and `arm64` (`0xaa64`), with Job Object child-lifetime binding (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`)
 

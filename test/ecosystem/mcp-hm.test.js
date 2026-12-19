@@ -9,7 +9,7 @@ import { analyzeStartup, parseStartupArgs } from '../../src/cli/dispatch.js';
 import { isEligibleForCliAutoBackup } from '../../src/cli/backup-auto.js';
 import { checkEcosystemHealth } from '../../src/doctor/ecosystem-health.js';
 import { applyDoctorFix, getItemFixTier, isItemAutoFixable, planDoctorFix } from '../../src/doctor/fixers/index.js';
-import { ephemeralLauncher, hmLauncherMode, resolveHmLauncher, staleHmLauncher } from '../../src/mcp-hm-launcher.js';
+import { ephemeralLauncher, hmLauncherMode, nodeTooOld, resolveHmLauncher, staleHmLauncher } from '../../src/mcp-hm-launcher.js';
 import {
   applyMcpInstallPlan, applyMcpUninstallPlan, planHmInstall, planHmUninstall, planMcpInstall,
   HM_MCP_TARGETS, readHmRegistration,
@@ -176,6 +176,26 @@ test('#1258 no catalog opt-in, no writes after backup failure or concurrent edit
   assert.equal(read(file), '{"concurrent":true}');
 });
 
+test('#1341: Doctor checks the local Node header without executing the launcher', (t) => {
+  const { homeDir } = sandbox(t);
+  const exe = path.join(homeDir, 'bin', 'node');
+  const header = path.join(homeDir, 'include', 'node', 'node_version.h');
+  assert.equal(nodeTooOld(exe), false);
+  for (const [major, minor, expected] of [[22, null, true], [24, null, false], [24, 10, true], [24, 11, false], [25, 0, false]]) {
+    put(header, `#define NODE_MAJOR_VERSION ${major}\r\n` + (minor === null ? '' : `#define NODE_MINOR_VERSION\t${minor}\r\n`));
+    assert.equal(nodeTooOld(exe), expected);
+  }
+});
+
+test('#1341: registration rejects an early Node 24 minor even at a permanent path', permanentInstall, (t) => {
+  const before = Object.getOwnPropertyDescriptor(process.versions, 'node');
+  t.after(() => Object.defineProperty(process.versions, 'node', before));
+  Object.defineProperty(process.versions, 'node', { value: '24.10.99' });
+  assert.match(resolveHmLauncher().error, /24\.11\.0/);
+  Object.defineProperty(process.versions, 'node', { value: '24.11.0' });
+  assert.ok(resolveHmLauncher().server);
+});
+
 test('#1258 Doctor detects stale launchers on macOS, Linux, WSL and Windows without executing a config', () => {
   const server = { name: 'hm', transport: 'stdio', command: '/opt/bin/node', args: ['/opt/bin/hm.js', 'mcp-server'] };
   assert.equal(hmLauncherMode({ ...server, command: '/opt/bin/nodejs' }), 'read-only');
@@ -190,8 +210,10 @@ test('#1258 Doctor detects stale launchers on macOS, Linux, WSL and Windows with
   assert.match(staleHmLauncher({ ...server, command: 'hm.cmd', args: ['mcp-server'] }, 'win32'), /shim/);
   for (const platform of ['darwin', 'linux', 'win32']) {
     const command = platform === 'win32' ? 'C:\\nvm\\v20.19.0\\node.exe' : '/opt/node/v20.19.0/bin/node';
-    assert.equal(staleHmLauncher({ ...server, command }, platform), 'Node is older than 22');
-    assert.match(staleHmLauncher({ ...server, command: command.replace('20.19.0', '22.0.0') }, platform), /missing/);
+    assert.equal(staleHmLauncher({ ...server, command }, platform), 'Node is older than 24.11.0');
+    for (const [version, expected] of [['22.0.0', /older/], ['24.9.0', /older/], ['24.10.99', /older/], ['24.11.0', /missing/], ['25.0.0', /missing/]]) {
+      assert.match(staleHmLauncher({ ...server, command: command.replace('20.19.0', version) }, platform), expected);
+    }
     assert.match(staleHmLauncher({ ...server, command: '/missing/node' }, platform), /missing/);
     assert.match(staleHmLauncher({ ...server, args: ['/missing/hm.js', 'mcp-server'] }, platform), /missing/);
   }

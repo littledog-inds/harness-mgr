@@ -12,7 +12,7 @@ import {
   setOscProgressEnabled,
 } from '../src/ansi.js';
 import { loadConfig, loadConfigReadOnly, DEFAULT_CONFIG } from '../src/config.js';
-import { getCacheDir, setLegacyMigrationSuspended } from '../src/platform.js';
+import { setLegacyMigrationSuspended } from '../src/platform.js';
 import {
   getAppVersion,
   createCliContext,
@@ -31,14 +31,13 @@ import {
   isExplicitAsciiRequest,
   recordCliFailure,
 } from '../src/cli/shared.js';
-import { MIN_NODE_MAJOR } from '../src/app-version.js';
-import { getNodeDeprecationNotice, unsupportedNodeMessage } from '../src/cli/node-deprecation.js';
+import { unsupportedNodeMessage } from '../src/cli/node-deprecation.js';
 import { parseStartupArgs, analyzeStartup, runHelpOrVersion, dispatchCommand } from '../src/cli/dispatch.js';
 
 // Reject unsupported runtimes before loading config or touching the cache.
-const nodeMajor = Number(String(process.versions.node || '').split('.')[0]);
-if (!Number.isFinite(nodeMajor) || nodeMajor < MIN_NODE_MAJOR) {
-  console.error(unsupportedNodeMessage(process.versions.node || 'unknown'));
+const nodeError = unsupportedNodeMessage(process.versions.node);
+if (nodeError) {
+  console.error(nodeError);
   process.exit(1);
 }
 
@@ -84,26 +83,6 @@ if (flags.has('--ci') && !flags.has('--color')) {
 }
 setColorPolicy(colorPolicy);
 setOscProgressEnabled(!flags.has('--ci') && !isMcpServerReadOnly && initialConfig.oscProgress !== false);
-
-// Advance notice for the v3.0.0 Node.js baseline (#502): once, on stderr, before any TUI alternate screen.
-const deprecation = getNodeDeprecationNotice({
-  nodeVersion: process.versions.node,
-  flags,
-  env: process.env,
-  resolvedCmdName,
-  isMachineFormat,
-  // Help, previews and other read-only paths must not create a cache or a lock.
-  cacheDir: shouldSkipConfigLoad ? undefined : getCacheDir(),
-});
-if (deprecation) {
-  // Best effort: a closed stderr pipe (EPIPE) must not fail the command.
-  const ignore = () => {};
-  process.stderr.once('error', ignore);
-  process.stderr.write(`${cErr.yellow(deprecation)}\n`, (err) => {
-    if (!err) process.stderr.off('error', ignore);
-  });
-}
-
 const applyAsciiTextMode = (explicitAscii) =>
   applyCliAsciiTextMode(explicitAscii, { flags, positional, resolvedCmdName, isMetaHelpOrVersion, isMachineFormat, willLaunchTui });
 

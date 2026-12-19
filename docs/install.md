@@ -7,10 +7,10 @@ Every way to install `hm`, move between install methods, keep it current, and re
 ## Requirements
 
 - Windows 10/11 (x64 or ARM64), macOS (Apple Silicon or Intel), WSL, or Linux (x64 or ARM64)
-- Node.js 22 or newer (`>= 22.0.0`) for `hm` starting with `v2.17.1`. `hm` has no runtime npm dependencies.
+- Node.js 24.11.0 or newer. `hm` has no runtime npm dependencies.
 - Any ANSI terminal. `hm` detects Nerd Fonts and falls back to Unicode, plain ASCII, or `NO_COLOR`.
 
-Only `v2.16.2` and earlier support Node.js 20, which reached end of life on 2026-04-30. Upgrade Node.js before you update `hm`. Version `v3.0.0` will require Node.js `>= 24.0.0` before Node.js 22 reaches end of life on 2027-04-30.
+Upgrade Node.js before you update `hm`. `v3.0.0` requires Node.js `>= 24.11.0`. Starting with `v2.17.1`, `hm` v2 requires Node.js `>= 22.0.0`. Only `v2.16.2` and earlier support Node.js 20.
 
 ## Pick a method
 
@@ -59,7 +59,7 @@ Upgrade with `brew upgrade harness-mgr`. The formula source lives in [`packaging
 
 ## Windows PowerShell installer
 
-The script downloads the latest GitHub Release (no `git` needed), installs Node.js `>= 22.0.0` if it is missing, and adds `hm` to your user `PATH`:
+The script downloads the latest GitHub Release (no `git` needed), installs Node.js `>= 24.11.0` if it is missing, and adds `hm` to your user `PATH`:
 
 ```powershell
 $s = Join-Path ([System.IO.Path]::GetTempPath()) ("hm-install-" + [guid]::NewGuid().ToString("N") + ".ps1")
@@ -87,7 +87,7 @@ Add flags after `-File $s`:
 (s="$(mktemp)" && trap 'rm -f "$s"' EXIT && curl -fsSL https://raw.githubusercontent.com/littledog-inds/harness-mgr/main/scripts/install.sh -o "$s" && bash "$s")
 ```
 
-WSL needs a native Linux Node.js `>= 22.0.0`. The installer rejects Windows `node` binaries under `/mnt/*`. Install one with `sudo apt-get update && sudo apt-get install -y nodejs` or with rootless `fnm`.
+WSL needs a native Linux Node.js `>= 24.11.0`. The installer rejects Windows `node` binaries under `/mnt/*`. Install one with `sudo apt-get update && sudo apt-get install -y nodejs` or with rootless `fnm`.
 
 Add flags after `bash "$s"`:
 
@@ -101,7 +101,7 @@ Add flags after `bash "$s"`:
 
 ## Windows portable ZIP
 
-Since `v2.10.0`, each GitHub Release attaches `harness-mgr-v<version>-win-x64.zip` and `harness-mgr-v<version>-win-arm64.zip`. Each ZIP includes a native `hm.exe` launcher. Starting with `v2.17.1`, put Node.js `>= 22.0.0` on `PATH`. macOS and Linux (x64 and ARM64) use the architecture-independent npm tarball (`.tgz`) or Homebrew formula instead, so per-architecture ZIPs are Windows-only. The WinGet manifests and launcher source live in [`packaging/winget/`](../packaging/winget/README.md).
+Since `v2.10.0`, each GitHub Release attaches `harness-mgr-v<version>-win-x64.zip` and `harness-mgr-v<version>-win-arm64.zip`. Each ZIP includes a native `hm.exe` launcher. For `v3.0.0`, put Node.js `>= 24.11.0` on `PATH`. macOS and Linux (x64 and ARM64) use the architecture-independent npm tarball (`.tgz`) or Homebrew formula instead, so per-architecture ZIPs are Windows-only. The WinGet manifests and launcher source live in [`packaging/winget/`](../packaging/winget/README.md).
 
 Starting with `v2.15.0`, WinGet uses `harness-mgr-v<version>-winget-x64.zip` or `harness-mgr-v<version>-winget-arm64.zip`. Each matches the portable ZIP for its architecture. GitHub counts downloads for each filename separately. These counts include automated install checks. Harness Manager sends no telemetry.
 

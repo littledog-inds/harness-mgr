@@ -31,7 +31,7 @@ flowchart TD
   MAIN["Push to main"] --> FAST["Fast Node 26 matrix<br/>ubuntu (with coverage upload), Windows (4 shards)<br/>+ static-analysis + security-lint<br/>+ Fuzz Monkey lifecycle + ux-invariants<br/>+ macOS hostile env + prepublish-e2e (+ CodeQL)"]
   FAST --> G2{"CI Gate<br/>Node 26"}
 
-  NIGHT["Nightly QA / manual"] --> NC["Node compat<br/>Node 22, 24 x 3 OSes<br/>4 Windows shards per version"]
+  NIGHT["Nightly QA / manual"] --> NC["Node compat<br/>Node 24, 26 x 3 OSes<br/>4 Windows shards per version"]
   NIGHT --> FE["Full E2E<br/>ubuntu, macOS, Windows"]
   NIGHT --> QA["Hostile env + QA scripts<br/>+ Windows coverage + 5x flake"]
 
@@ -40,7 +40,7 @@ flowchart TD
   ARM --> REL
   ADV --> EXE["Build Windows hm.exe<br/>x64 + arm64"]
   ADV --> E2E["Live E2E (3 OSes) and<br/>three installer runners + macOS hostile env"]
-  ADV --> RNC["Node compat<br/>Node 22, 24 x 3 OSes<br/>4 Windows shards per version"]
+  ADV --> RNC["Node compat<br/>Node 24, 26 x 3 OSes<br/>4 Windows shards per version"]
   ADV --> VALID["Release checks, lint, typecheck, coverage"]
   E2E --> REL
   RNC --> REL
@@ -54,7 +54,7 @@ flowchart TD
 
 CI uses Node 26 Active LTS. Ubuntu and macOS run `npm run test:coverage`. Ubuntu also generates Cobertura XML. Windows splits the tests across four shards without V8 coverage. The [macOS job matrix](#macos-job-matrix) shows which events use macOS runners.
 
-Both `nightly-qa.yml` and `release.yml` check [Node 22 and 24 compatibility](#nodejs-support) across all three operating systems. Nightly QA runs the live suites in `full-e2e`. Releases run them in `live-e2e` before publication.
+Both `nightly-qa.yml` and `release.yml` check [Node 24 and 26 compatibility](#nodejs-support) across all three operating systems. Nightly QA runs the live suites in `full-e2e`. Releases run them in `live-e2e` before publication.
 
 A new commit on a pull request cancels the previous CI run for that pull request. Pushes to `main` coalesce bursts under concurrency group `ci-main` (`cancel-in-progress: true`). Merge groups and manual runs never cancel in-progress runs.
 
@@ -91,9 +91,9 @@ The gate runs `hm install util-gh --yes --json`, checks the apt-get command and 
 | [`discover-live-install.yml`](../.github/workflows/discover-live-install.yml) | Weekly Sun 06:19 UTC, manual (`category`, `only`, `dry_run`, `file_issues`) | Exercises every Discovery catalog item applicable to ubuntu, macOS, and Windows inside isolated per-item sandboxes (sharded by category), validates non-headless GUI/manual/system-PM items, uploads JSON + Markdown reports, and tracks failures as deduplicated GitHub bug or improvement issues | `npm run qa:discover-live -- --dry-run` |
 | [`discover-live-upgrade.yml`](../.github/workflows/discover-live-upgrade.yml) | Weekly Tue 07:37 UTC, manual (`category`, `only`, `dry_run`, `file_issues`) | Checks [Discovery upgrades](#discovery-upgrade-qa) in six shards each on Ubuntu, macOS, and Windows. Uploads JSON and Markdown reports. Tracks bugs and missing features across operating systems. | `npm run qa:discover-live-upgrade -- --category all --dry-run` |
 | [`prepublish-e2e.yml`](../.github/workflows/prepublish-e2e.yml) | CI, release gates, nightly 05:37 UTC | Tests the packed installer on Ubuntu, macOS, and Windows | `npm run test:prepublish` |
-| [`release.yml`](../.github/workflows/release.yml) | Tag `v*.*.*`, manual run on a tag, manual dry run on `main` | Checks the release candidate (3-OS `live-e2e`, Node 22/24 compatibility (`node-compat` and `node-compat-windows`), `hostile-env-macos`, `prepublish-e2e`, `validate` with `docs:check`, Windows launchers) and publishes on tags (see [Release pipeline](#release-pipeline)) | `npm run docs:check` and `npm run release:check -- --check-alerts` |
+| [`release.yml`](../.github/workflows/release.yml) | Tag `v*.*.*`, manual run on a tag, manual dry run on `main` | Checks the release candidate (3-OS `live-e2e`, Node 24/26 compatibility (`node-compat` and `node-compat-windows`), `hostile-env-macos`, `prepublish-e2e`, `validate` with `docs:check`, Windows launchers) and publishes on tags (see [Release pipeline](#release-pipeline)) | `npm run docs:check` and `npm run release:check -- --check-alerts` |
 | [`verify-distribution.yml`](../.github/workflows/verify-distribution.yml) | Weekly Mon 06:43 UTC, manual (`version`, `mode`) | Installs `harness-mgr` with npm, Homebrew, the Windows portable zip, and WinGet on real runners, then checks `hm --version` and `hm doctor --json` (see [Distribution install checks](#distribution-install-checks)) | `pwsh scripts/verify-npm-install.ps1 -Package <tarball> -ExpectedVersion <version>` |
-| [`nightly-qa.yml`](../.github/workflows/nightly-qa.yml) | Daily 05:17 UTC, manual | Runs the published npm upgrade and rollback check, all ten hostile environment jobs, Node 22/24 compatibility (`node-compat` and `node-compat-windows`), 3-OS `full-e2e`, the UX gallery and UX QA metrics review, fleet contact sheet, remote soak, Windows coverage with module floors, and a 5-run flake detector | `npm run ux:gallery`, `npm run qa:ux:review`, `npm run qa:fleet`, `npm run test:soak:remote`, `npm run test:coverage`, `npm run test:flake` |
+| [`nightly-qa.yml`](../.github/workflows/nightly-qa.yml) | Daily 05:17 UTC, manual | Runs the published npm upgrade and rollback check, all ten hostile environment jobs, Node 24/26 compatibility (`node-compat` and `node-compat-windows`), 3-OS `full-e2e`, the UX gallery and UX QA metrics review, fleet contact sheet, remote soak, Windows coverage with module floors, and a 5-run flake detector | `npm run ux:gallery`, `npm run qa:ux:review`, `npm run qa:fleet`, `npm run test:soak:remote`, `npm run test:coverage`, `npm run test:flake` |
 | [`weekly-mutation.yml`](../.github/workflows/weekly-mutation.yml) | Weekly Sun 06:23 UTC, manual | Runs targeted mutation testing on `fs-safe.js`, `file-lock.js`, TOML/JSONC parsers, and `src/backup/` restore modules plus cross-OS adversarial security, scale/FD-leak, and accessibility matrix suites | `npm run test:mutation` |
 | [`refresh-registry.yml`](../.github/workflows/refresh-registry.yml) | Every 6h at :27 UTC (feeds), Mondays 06:19 UTC, manual (`main` only) | Refreshes catalog star counts, radar history, and multi-source `feeds/*.json` snapshots. Adds advisory Jev entity alignment for catalog candidates, then opens a PR | `node scripts/discover-radar.mjs --refresh-stars --discover-candidates --refresh-feeds` (writes to `catalog/` and `feeds/`) |
 | [`milestone-rebalance.yml`](../.github/workflows/milestone-rebalance.yml) | Daily 09:17 UTC, manual, or an authorized `/apply-milestones` issue comment | Calls `littledog-inds/.github`'s SHA-pinned `milestone-rebalance-reusable.yml` (`v1.2.2`), reading `.github/milestone-budget.json` and checking live issue state before applying a digest-approved proposal | `node --test test/unit/milestone-rebalance.test.js` |
@@ -574,9 +574,9 @@ Companion repositories in `littledog-inds` protect `main` with pull-request rule
 
 ## Node.js support
 
-Starting with `v2.17.1`, `package.json` requires Node.js `>= 22.0.0` (`engines.node`). Only `v2.16.2` and earlier support Node.js 20.
+`v3.0.0` requires Node.js `>= 24.11.0`. Starting with `v2.17.1`, `hm` v2 requires Node.js `>= 22.0.0`. Only `v2.16.2` and earlier support Node.js 20.
 
-Nightly QA and release checks run the same tests on Node.js 22 and 24. For each version:
+Nightly QA and release checks run the same tests on Node.js 24 and 26. For each version:
 
 - `node-compat` runs `npm run test:coverage` on Ubuntu and macOS.
 - `node-compat-windows` runs four parallel Windows shards without V8 coverage. Each shard runs up to two test files at once. To run the first shard locally, use `node --test --test-shard=1/4 --test-concurrency=2`.
@@ -586,10 +586,10 @@ The separate nightly `windows-coverage` job runs the full suite on Node.js 26 an
 | Workflow | Trigger | OS matrix | Node.js versions | Suites |
 | --- | --- | --- | --- | --- |
 | `ci.yml` | Pull request, merge group, push to `main`, manual | ubuntu, macOS (see [matrix](#macos-job-matrix)), Windows (4 shards; PR, merge group, `main`, manual) | 26 (Active LTS) | `static-analysis`, `security-lint`, unit + coverage / Windows shards, `fuzz-monkey-lifecycle`, `ux-invariants`, `hostile-env`, `hostile-env-macos`, `prepublish-e2e`, `prepublish-other` |
-| `nightly-qa.yml` | Daily 05:17 UTC, manual | ubuntu, macOS, Windows | 22, 24 (`node-compat`, `node-compat-windows`); 26 (`full-e2e`, `hostile-env`, `qa-scripts`, `windows-coverage`, `flake-detector`) | Ubuntu and macOS coverage, 4 Windows shards per version, 3-OS `full-e2e`, hostile env, UX/fleet/soak QA, Windows module floors, 5x flake detector |
-| `release.yml` | Tag `v*.*.*`, manual dry run on `main` | ubuntu, macOS, Windows | 22, 24 (`node-compat`, `node-compat-windows`); 26 (`live-e2e`, `hostile-env-macos`, `prepublish-e2e`, `validate`, `build-windows-launchers`, `release`) | Ubuntu and macOS coverage, 4 Windows shards per version, 3-OS `live-e2e`, 3-OS `prepublish-e2e`, release checks, npm Trusted Publishing (npm >= 11.5.1) |
+| `nightly-qa.yml` | Daily 05:17 UTC, manual | ubuntu, macOS, Windows | 24, 26 (`node-compat`, `node-compat-windows`); 24 (`upgrade-rollback`); 26 (`full-e2e`, `hostile-env`, `qa-scripts`, `windows-coverage`, `flake-detector`) | Ubuntu and macOS coverage, 4 Windows shards per version, 3-OS `full-e2e`, hostile env, UX/fleet/soak QA, Windows module floors, 5x flake detector |
+| `release.yml` | Tag `v*.*.*`, manual dry run on `main` | ubuntu, macOS, Windows | 24, 26 (`node-compat`, `node-compat-windows`); 26 (`live-e2e`, `hostile-env-macos`, `prepublish-e2e`, `validate`, `build-windows-launchers`, `release`) | Ubuntu and macOS coverage, 4 Windows shards per version, 3-OS `live-e2e`, 3-OS `prepublish-e2e`, release checks, npm Trusted Publishing (npm >= 11.5.1) |
 
-`v3.0.0` will require Node.js `>= 24.0.0` before Node.js 22 reaches end of life on 2027-04-30 ([#300](https://github.com/littledog-inds/harness-mgr/issues/300)). On Node.js 22 and 23, `hm` prints a deprecation notice to `stderr` for interactive use. Set `HM_NO_DEPRECATION=1` to hide the notice. On older versions, `hm` exits with an error.
+On older Node.js versions, `hm` exits with code 1 before it reads configuration or writes to the cache.
 
 ## Release pipeline
 
@@ -598,7 +598,7 @@ The separate nightly `windows-coverage` job runs the full suite on Node.js 26 an
 1. Run `npm run release:check -- --check-advisories --check-alerts` for the candidate version on `main`.
 2. Record the reviewed version in `RELEASE_ACK_ADVISORIES_VERSION` and `RELEASE_VERIFIED_ALERTS_VERSION`. See the [security alerts gate](#release-security-alerts-gate) for alert acknowledgments.
 3. Run `gh workflow run release.yml --ref main -f dry_run=true`.
-4. Open that run in Actions. Wait for advisory sign-off, the ARM64 Linux gate, release checks, the Windows launcher build, macOS hostile tests, 3-OS live E2E, cross-OS Node 22/24 compatibility, and all three installer jobs to pass.
+4. Open that run in Actions. Wait for advisory sign-off, the ARM64 Linux gate, release checks, the Windows launcher build, macOS hostile tests, 3-OS live E2E, cross-OS Node 24/26 compatibility, and all three installer jobs to pass.
 5. Run `gh workflow run e2e-upgrades.yml --ref main -f dry_run=false` for live upgrades on Ubuntu, macOS, and Windows.
 6. Tag only after both workflows pass on the same commit. If the candidate changes, repeat both checks on the new commit.
 

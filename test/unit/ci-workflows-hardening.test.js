@@ -954,12 +954,12 @@ test('#777: ci.yml stays on Node 26 only', () => {
 });
 
 for (const name of ['nightly-qa.yml', 'release.yml']) {
-  test(`#1312: ${name} runs Node 22/24 coverage on Ubuntu and macOS and four shards per version on Windows`, () => {
+  test(`#1312: ${name} runs Node 24/26 coverage on Ubuntu and macOS and four shards per version on Windows`, () => {
     const yml = readWorkflow(name);
     const coverage = jobBlock('node-compat', yml);
     const windows = jobBlock('node-compat-windows', yml);
     for (const block of [coverage, windows]) {
-      assert.ok(block.includes("node-version: ['22', '24']"));
+      assert.ok(block.includes("node-version: ['24', '26']"));
       assert.ok(block.includes('node-version: ${{ matrix.node-version }}'));
       assert.ok(block.includes('fail-fast: false'));
       assert.ok(block.includes('run: npm run lint'));
@@ -1554,19 +1554,16 @@ if os.environ.get("MOCK_REJECT") and os.environ["MOCK_REJECT"].encode() in stdin
   assert.equal(unknownRun.res.status, 1);
 });
 
-test('#1310: the package and docs agree on the current and next Node.js minimums', () => {
+test('#1341: the package and docs agree on the v3 Node.js minimum', () => {
   const pkg = JSON.parse(read('package.json'));
-  assert.equal(pkg.engines?.node, '>=22.0.0');
+  assert.equal(pkg.engines?.node, '>=24.11.0');
   assert.deepEqual(pkg.dependencies, {});
   for (const file of ['README.md', 'docs/install.md', 'docs/ci.md', 'ROADMAP.md']) {
     const doc = read(file);
     assert.ok(doc.includes('>= 22.0.0'), file);
-    assert.match(doc, /starting with `v2\.17\.1`/i, file);
     assert.match(doc, /v2\.16\.2` and earlier support Node\.js 20/, file);
-    assert.match(doc, /v3\.0\.0` will require Node\.js `>= 24\.0\.0`/, file);
-    if (file !== 'docs/ci.md') assert.match(doc, /Node\.js 22 or newer/, file);
+    assert.match(doc, /v3\.0\.0` requires Node\.js `>= 24\.11\.0`/, file);
   }
-  assert.match(read('src', 'cli', 'node-deprecation.js'), /NEXT_MIN_NODE_MAJOR = 24/);
 });
 
 test('#777: docs/ci.md includes updated Mermaid diagram and Node version table covering ci.yml, nightly-qa.yml, and release.yml', () => {
@@ -1575,7 +1572,7 @@ test('#777: docs/ci.md includes updated Mermaid diagram and Node version table c
   const diagram = mermaidMatch[1];
   assert.ok(diagram.includes('Security lint'), 'Mermaid diagram must show Security lint');
   assert.ok(diagram.includes('Node 26'), 'Mermaid diagram must show Node 26');
-  assert.equal(diagram.match(/Node 22, 24 x 3 OSes<br\/>4 Windows shards per version/g)?.length, 2,
+  assert.equal(diagram.match(/Node 24, 26 x 3 OSes<br\/>4 Windows shards per version/g)?.length, 2,
     'nightly and release compatibility matrices');
   assert.ok(diagram.includes('Nightly QA'), 'Mermaid diagram must show Nightly QA');
 

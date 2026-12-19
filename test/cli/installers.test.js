@@ -17,11 +17,15 @@ const RELEASE_WORKFLOW = path.join(REPO_ROOT, '.github', 'workflows', 'release.y
 
 const SUBPROCESS_TIMEOUT_MS = 120_000;
 
-test('#1310: both installers default to Node.js 22 or newer', () => {
+test('#1341: both installers default to Node.js 24.11.0 or newer', () => {
   const ps = fs.readFileSync(INSTALL_PS1, 'utf8');
-  assert.match(ps, /^\$Script:MinNodeMajor = 22$/m);
-  assert.ok(ps.includes('MeetsRequirement = ($major -ge $Script:MinNodeMajor)'));
-  assert.match(fs.readFileSync(INSTALL_SH, 'utf8'), /^MIN_NODE_MAJOR=22$/m);
+  assert.ok(ps.includes("$Script:MinNodeVersion = [version]'24.11.0'"));
+  assert.ok(ps.includes('if (-not $requestedTag -and -not $CheckOnly)'));
+  assert.ok(ps.includes('$requestedTag = Get-LatestReleaseTag'));
+  assert.ok(ps.indexOf('$requestedTag = Get-LatestReleaseTag') < ps.indexOf('$nodeStatus = Get-NodeStatus'));
+  assert.ok(ps.includes('[version]$parsedVersion -ge $Script:MinNodeVersion'));
+  assert.ok(ps.includes("[version]`$Matches[1] -ge [version]'$($Script:MinNodeVersion)'"));
+  assert.match(fs.readFileSync(INSTALL_SH, 'utf8'), /^MIN_NODE_MAJOR=24\nMIN_NODE_MINOR=11$/m);
 });
 
 function findUnquotedHeredocDelimiter(line) {
@@ -532,11 +536,11 @@ test('installers: scripts/install.ps1 offline -CheckOnly & flag validation in is
     }
 
     // 2. -CheckOnly with pinned -Version validates tag offline without network access
-    for (const [tag, minimum] of [['v2.5.0', 20], ['2.16.2', 20], ['v2.17.0', 22], ['2.17.1', 22]]) {
+    for (const [tag, minimum] of [['v2.5.0', '20.0.0'], ['2.16.2', '20.0.0'], ['v2.17.0', '22.0.0'], ['2.17.1', '22.0.0'], ['v3.0.0', '24.11.0']]) {
       const pinnedRes = runPs1(['-CheckOnly', '-Version', tag, '-InstallDir', installDir]);
       assert.equal(pinnedRes.status, 0, pinnedRes.stdout + pinnedRes.stderr);
       assert.ok(pinnedRes.stdout.includes(tag.startsWith('v') ? tag : `v${tag}`), tag);
-      assert.ok(pinnedRes.stdout.includes(`(>= ${minimum}.0.0)`), pinnedRes.stdout);
+      assert.ok(pinnedRes.stdout.includes(`(>= ${minimum})`), pinnedRes.stdout);
     }
 
     // 3. Invalid -Version tag is rejected cleanly
@@ -1162,10 +1166,10 @@ test('installers: install.sh WSL interop node guard, apt fallback hint, and WSL 
     assert.equal(interopRes.status, 0, `WSL interop snippet failed:\nstdout:\n${interopRes.stdout}\nstderr:\n${interopRes.stderr}`);
     assert.match(interopRes.stdout, /NODE_OK=0 NODE_WSL_INTEROP=1 NODE_BIN_PATH=\/mnt\/c\/Program Files\/nodejs\/node SAT=0/);
     assert.match(interopRes.stderr, /Windows interop 'node'/i);
-    assert.match(interopRes.stderr, /native Linux Node\.js >= 22/i);
+    assert.match(interopRes.stderr, /native Linux Node\.js >= 24\.11\.0/i);
 
     // 2. Native Linux Node must meet the same minimum under WSL.
-    for (const [version, ok] of [['v20.19.0', 0], ['v21.7.3', 0], ['v22.0.0', 1], ['v24.0.0', 1]]) {
+    for (const [version, ok] of [['v20.19.0', 0], ['v21.7.3', 0], ['v22.0.0', 0], ['v24.0.0', 0], ['v24.10.99', 0], ['v24.11.0', 1], ['v25.0.0', 1]]) {
       const nativeRes = runBashSnippet([
         'IS_WSL_ENV=1',
         'resolve_node_path() { printf "%s" "/usr/bin/node"; }',
@@ -1177,16 +1181,56 @@ test('installers: install.sh WSL interop node guard, apt fallback hint, and WSL 
       assert.ok(nativeRes.stdout.includes(`NODE_OK=${ok} NODE_WSL_INTEROP=0 NODE_VERSION=${version}`), nativeRes.stdout);
     }
 
-    for (const [tag, ok] of [['v2.16.2', 1], ['2.17.0', 0], ['v2.17.1-rc.1', 0], ['2.17.1', 0]]) {
+    for (const [tag, version, ok] of [
+      ['v2.16.2', 'v20.19.0', 1], ['2.17.0', 'v20.19.0', 0], ['v2.17.1-rc.1', 'v20.19.0', 0],
+      ['2.17.1', 'v20.19.0', 0], ['2.17.1', 'v22.0.0', 1], ['v3.0.0', 'v24.10.0', 0], ['3.0.0', 'v24.11.0', 1],
+    ]) {
       const pinned = runBashSnippet([
         'resolve_node_path() { printf "%s" "/usr/bin/node"; }',
-        'node() { printf "v20.19.0"; }',
+        `node() { printf "${version}"; }`,
         'check_prerequisites',
         'printf "NODE_OK=%s\\n" "$NODE_OK"',
       ].join('; '), { args: ['--version', tag] });
       assert.equal(pinned.status, 0, pinned.stderr);
       assert.ok(pinned.stdout.includes(`NODE_OK=${ok}`), tag);
     }
+
+    // Resolve unpinned archives once before deciding whether Node needs an upgrade.
+    for (const [tag, version, args, expected] of [
+      ['v2.16.2', 'v20.19.0', [], 'install v2.16.2 20.0.0'],
+      ['v2.17.2', 'v20.19.0', [], 'upgrade 22.0.0'],
+      ['v2.17.2', 'v22.0.0', [], 'install v2.17.2 22.0.0'],
+      ['v3.0.0', 'v22.0.0', [], 'upgrade 24.11.0'],
+      ['v2.17.2', 'v22.0.0', ['--git'], 'upgrade 24.11.0'],
+    ]) {
+      const result = runBashSnippet([
+        'INSTALL_DIR="$HOME/hm-archive-test"',
+        'resolve_node_path() { printf "%s" "/usr/bin/node"; }',
+        `node() { if [ "$1" = "-v" ]; then printf "${version}"; else command node "$@"; fi; }`,
+        `fetch_url() { printf '%s' '{"tag_name":"${tag}"}' > "$2"; }`,
+        'install_prerequisites() { echo "upgrade $MIN_NODE_VERSION"; exit 0; }',
+        'install_from_release() { echo "install $REQUESTED_VERSION $MIN_NODE_VERSION"; exit 0; }',
+        'sync_repo() { exit 1; }',
+        'main',
+      ].join('; '), { args });
+      assert.equal(result.status, 0, result.stderr);
+      assert.ok(result.stdout.includes(expected), result.stdout);
+    }
+
+    // On a fresh host, a distro Node 22 package can bootstrap metadata lookup.
+    // The second check must still demand 24.11.0 before downloading a v3 archive.
+    const fresh = runBashSnippet([
+      'INSTALL_DIR="$HOME/hm-fresh-test"',
+      'resolve_node_path() { printf "%s" "$installed"; }',
+      'installed=""',
+      'node() { if [ "$1" = "-v" ]; then printf v22.0.0; else command node "$@"; fi; }',
+      `fetch_url() { printf '%s' '{"tag_name":"v3.0.0"}' > "$2"; }`,
+      'install_prerequisites() { echo "need $MIN_NODE_VERSION"; if [ -n "$installed" ]; then exit 0; fi; installed="/usr/bin/node"; check_prerequisites; prerequisites_satisfied; }',
+      'install_from_release() { exit 1; }',
+      'main',
+    ].join('; '));
+    assert.equal(fresh.status, 0, fresh.stderr);
+    assert.match(fresh.stdout, /need 22\.0\.0[\s\S]*need 24\.11\.0/);
 
     // 3. run_check_only exits 1 and reports UNSUPPORTED (WSL interop) when node resolves under /mnt/*
     const checkOnlyRes = runBashSnippet(
@@ -1199,7 +1243,7 @@ test('installers: install.sh WSL interop node guard, apt fallback hint, and WSL 
     );
     assert.equal(checkOnlyRes.status, 1, `run_check_only with WSL interop node must exit 1\nstdout:\n${checkOnlyRes.stdout}`);
     assert.match(checkOnlyRes.stdout, /UNSUPPORTED \(WSL interop\)/);
-    assert.match(checkOnlyRes.stdout, /native Linux node >= 22 required/i);
+    assert.match(checkOnlyRes.stdout, /native Linux node >= 24\.11\.0 required/i);
 
     // 4. print_manual_fallback includes Debian/Ubuntu/WSL apt-get nodejs alongside rootless fnm/nvm
     const fallbackRes = runBashSnippet('print_manual_fallback 0 1 0 0');

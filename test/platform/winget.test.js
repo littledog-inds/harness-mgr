@@ -769,25 +769,25 @@ test('#253: build-windows-zip CLI supports --json, --arch, --write-checksums, --
 });
 
 for (const [version, minimum] of [
-  ['2.16.2', 20],
-  ['2.17.0', 20],
-  ['2.17.1-rc.1', 22],
-  ['2.17.1', 22],
-  ['2.17.2', 22],
-  ['2.18.0', 22],
-  ['2.19.0', 22],
-  ['3.0.0-rc.1', 24],
-  ['3.0.0', 24],
-  ['3.1.0', 24],
-  ['4.0.0', 24],
+  ['2.16.2', '20.0.0'],
+  ['2.17.0', '20.0.0'],
+  ['2.17.1-rc.1', '22.0.0'],
+  ['2.17.1', '22.0.0'],
+  ['2.17.2', '22.0.0'],
+  ['2.18.0', '22.0.0'],
+  ['2.19.0', '22.0.0'],
+  ['3.0.0-rc.1', '24.11.0'],
+  ['3.0.0', '24.11.0'],
+  ['3.1.0', '24.11.0'],
+  ['4.0.0', '24.11.0'],
 ]) {
-  test(`#1323: WinGet v${version} requires Node.js >= ${minimum}.0.0`, () => {
+  test(`#1323: WinGet v${version} requires Node.js >= ${minimum}`, () => {
     const { installerYaml } = renderWingetManifests({
       version, releaseDate: '2026-12-18', sha256X64: SAMPLE_SHA_X64, sha256Arm64: SAMPLE_SHA_ARM64,
     });
     assert.ok(installerYaml.includes(
       '    - PackageIdentifier: OpenJS.NodeJS.LTS\n' +
-      `      MinimumVersion: ${minimum}.0.0\n`
+      `      MinimumVersion: ${minimum}\n`
     ));
   });
 }
@@ -1102,7 +1102,9 @@ test('#253: tracked packaging/winget/manifests stay honest templates for pre-ZIP
 
   const installerContent = manifestEntries.find((m) => m.file.endsWith('.installer.yaml')).content;
   assert.ok(installerContent.includes('PackageIdentifier: OpenJS.NodeJS.LTS'));
-  assert.ok(installerContent.includes('MinimumVersion: 22.0.0'));
+  const [major, minor, patch] = pkg.version.split('-', 1)[0].split('.').map(Number);
+  const expectedNode = major >= 3 ? '24.11.0' : major === 2 && (minor > 17 || (minor === 17 && patch >= 1)) ? '22.0.0' : '20.0.0';
+  assert.ok(installerContent.includes(`MinimumVersion: ${expectedNode}\n`));
   assert.ok(
     installerContent.includes('  - Architecture: arm64\n    MinimumOSVersion: 10.0.22621.0\n'),
     'Tracked installer manifest must set arm64 MinimumOSVersion: 10.0.22621.0'

@@ -10,7 +10,6 @@ const SAFE_APP_BUNDLE_RE = /^[A-Za-z0-9][A-Za-z0-9 ._+-]{0,62}\.app$/;
 const SAFE_BIN_RE = /^[a-z0-9][a-z0-9._+-]{0,47}$/;
 
 const isSafeSegment = (s) => typeof s === 'string' && SAFE_SEGMENT_RE.test(s) && !s.includes('..') && !s.endsWith('.');
-const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 const FLATPAK_ID_RE = /^[A-Za-z][A-Za-z0-9_-]{0,63}(?:\.[A-Za-z0-9_-]{1,63}){2,6}$/;
 
@@ -64,7 +63,7 @@ export function buildRegistryDesktopEntry(app, opts = {}) {
     // No generic system path (`/usr/bin/<id>`): a registry id can match an unrelated command (`date`).
     linuxSpec: {
       bins: safeName ? [`/opt/${safeName}/${id}`, path.posix.join(home, 'Applications', `${safeName}.AppImage`)] : [],
-      desktopRe: new RegExp(`^(?:${[id, flatpakAppId(app)].filter(Boolean).map(escapeRegExp).join('|')})(?:\\.desktop)?$`, 'i'),
+      desktopRe: new RegExp(`^(?:${[id, flatpakAppId(app)].filter(Boolean).map(RegExp.escape).join('|')})(?:\\.desktop)?$`, 'i'),
     },
     homepage: app.homepage || null,
     description: typeof app.description === 'string' ? app.description : '',

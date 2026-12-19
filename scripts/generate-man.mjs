@@ -120,7 +120,7 @@ export const ENVIRONMENT_SPECS = Object.freeze([
   },
   {
     name: 'HM_NO_DEPRECATION',
-    description: 'Set to 1 to suppress the deprecation notice printed to stderr on Node.js releases older than 24.',
+    description: 'Set to 1 to suppress the hm self-update deprecation notice. The Node.js minimum still applies.',
   },
   {
     name: 'HM_CONFIG_DIR',

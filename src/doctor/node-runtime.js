@@ -1,5 +1,6 @@
 // Doctor submodule: Node.js EOL / behind-Active-LTS findings with manager-aware upgrades (#595).
 
+import { MIN_NODE_VERSION } from '../app-version.js';
 import { buildNodeReinstallNotice } from '../node-runtime.js';
 
 /** npm package names of harnesses installed with npm (they live in the active Node.js global prefix). */
@@ -59,7 +60,7 @@ export function collectNodeRuntimeItems(nodeRuntime, opts = {}) {
     title = `Node.js v${nodeRuntime.version} is behind ${target}`;
     reason = 'A newer Node.js LTS release is available.';
   }
-  const nextMin = eol.belowNextMin ? ` harness-mgr v3.0.0 will require Node.js >= ${eol.nextMinMajor}.0.0.` : '';
+  const nextMin = eol.belowNextMin ? ` harness-mgr requires Node.js >= ${MIN_NODE_VERSION}.` : '';
   const item = {
     key: isEolKind ? `node-eol:${nodeRuntime.major}` : 'node-outdated',
     kind: isEolKind ? 'node-eol' : 'node-outdated',
