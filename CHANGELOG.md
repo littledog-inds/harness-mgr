@@ -9,49 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [2.17.1] - 2026-12-19
 
-The unsharded Windows Node.js 20 pre-publish check timed out after we tagged v2.17.0, making v2.17.1 the first published v2.17.x release.
+A timeout in the unsharded Windows Node.js 20 check halted publication after we tagged v2.17.0, so v2.17.1 is the first published v2.17.x release.
 
 > [!IMPORTANT]
 > Upgrade to Node.js 22 or newer before you update `hm`. The last published version that supports Node.js 20 is v2.16.2 (#1311).
-
-### Highlights
-
-- Run `hm discover for-you` to find tools that match your project and installed CLIs (#1039).
-- Preview local MCP server setup for eight clients with `hm mcp-server install --all-harnesses --dry-run` (#1275).
-- Press `a` in Doctor to ask an agent about a finding, or use `S` to select or clear all visible fixes (#1284).
-
-### Added
-
-- Subscribe with `hm discover feeds add <url>` or press `F` in Discover (#1167, #1170).
-- Agents can explain Doctor findings and preview repairs without write access (#1272).
-
-### Changed
-
-- The CLI, installers, and WinGet now require Node.js 22 or newer (#1311, #1318).
-- Narrow terminals give more space to names and issue titles. The footer explains the selected row (#1265, #1266).
-
-### Fixed
-
-- On Node.js 22, inventory checks keep the process alive until they finish (#1307).
-- Windows launchers check the final path when a WinGet link needs a larger buffer (#1309).
-- Doctor distinguishes temporary PATH changes from missing saved entries. On Windows, `hm undo` restores the saved user PATH (#1199, #1255).
-
-### Security
-
-- Discover checks feed redirects and timestamps and blocks installs from unvetted feed entries (#1170, #1295).
-- Doctor skips Windows junctions when it measures cache and data sizes (#1307).
-
-### Internal
-
-- Split Windows compatibility tests into four shards each for Node.js 22 and 24 in release and nightly QA (#1314).
-- Prevented background backups from racing test cleanup, stabilized dialog paging tests, and extended Windows startup deadlines in smoke tests (#1315).
-- Addressed 15 CodeQL notes in probes, terminal drivers, and the Windows launcher (#1309).
-
-See the [v2.17.0 notes](https://github.com/littledog-inds/harness-mgr/blob/v2.17.0/CHANGELOG.md#2170---2026-12-18) for the other changes from the unpublished tag.
-
-## [2.17.0] - 2026-12-18
-
-Discover recommends tools for your project, and the built-in MCP server lets agents preview Doctor repairs without write access.
 
 ### Highlights
 - Run `hm discover for-you` in a repository to see which tools match its files and your installed harnesses (#1039).
@@ -60,12 +21,13 @@ Discover recommends tools for your project, and the built-in MCP server lets age
 
 ### Added
 - Browse `hm discover essential` or filter by category to find worktree managers, sandboxes, model routers, and other tools (#1041).
-- Manage subscriptions with `hm discover feeds` or press `F` in Discover. Press `f` to cycle through feeds (#1167, #1170).
+- Subscribe with `hm discover feeds add <url>` or press `F` in Discover. Press `f` to cycle through feeds (#1167, #1170).
 - Use the bundled `skill-hm` companion skill to guide an agent through setup and diagnostics (#1263).
-- Preview fixes, explain findings, and check MCP registrations with `hm_doctor_plan`, `hm_doctor_explain`, and `hm_mcp_health` (#1272).
+- Preview fixes without write access, explain findings, and check MCP registrations with `hm_doctor_plan`, `hm_doctor_explain`, and `hm_mcp_health` (#1272).
 - Doctor warns when your shell can find a CLI but its directory is missing from the saved PATH (#1250).
 
 ### Changed
+- The CLI, installers, and WinGet now require Node.js 22 or newer (#1311, #1318).
 - The TUI explains the selected row in the footer and gives names and issue titles more room in narrow terminals (#1265, #1266).
 - Enable mouse details with `hm config hover auto` or press `F6` to cycle through details from the keyboard (#1267).
 - In Ecosystem, use `H` for unconfigured items. In shell profiles, use `h` for history, `d` for a diff, and `u` to restore (#1284).
@@ -75,6 +37,8 @@ Discover recommends tools for your project, and the built-in MCP server lets age
 - Windows cache locks no longer start PowerShell on every lookup (#1101).
 
 ### Fixed
+- On Node.js 22, inventory checks keep the process alive until they finish (#1307).
+- Windows launchers check the final path when a WinGet link needs a larger buffer (#1309).
 - Doctor shows skill findings in text output, marks manual repairs, and points to `hm skills --budget` for combined startup costs (#1201, #1244, #1247).
 - Doctor explains slow MCP starts, broken skill links, and read-only plugin copies, and suggests a valid backup setting (#1197, #1217, #1218, #1219).
 - Doctor distinguishes saved PATH problems from temporary shell entries. On Windows, `hm undo` and `hm backup restore` restore the user PATH from Doctor receipts (#1199, #1255).
@@ -86,11 +50,15 @@ Discover recommends tools for your project, and the built-in MCP server lets age
 - Config and cache paths honor the supplied home directory. Verified file removal works on volumes without hard links (#1100, #1135).
 
 ### Security
-- Discover marks feed-only results as unvetted and keeps them out of automatic installs. Feed refreshes check HTTPS redirects and timestamps before caching data (#1170, #1295).
+- Doctor skips Windows junctions when it measures cache and data sizes (#1307).
+- Discover marks feed-only results as unvetted and excludes them from automatic installs. Feed refreshes check HTTPS redirects and timestamps before caching data (#1170, #1295).
 - MCP verification refuses custom launchers. Doctor backs up the client config before it repairs a stale launcher in read-only mode (#1275).
 - Hardened handling of untrusted text and Windows device names. Live upgrade checks use pinned, hash-checked uv wheels when uv is missing (#1111, #1295).
 
 ### Internal
+- Split Windows compatibility tests into four shards each for Node.js 22 and 24 in release and nightly QA (#1314).
+- Prevented background backups from racing test cleanup, stabilized dialog paging tests, and extended Windows startup deadlines in smoke tests (#1315).
+- Addressed 15 CodeQL notes in probes, terminal drivers, and the Windows launcher (#1309).
 - Split large modules, tightened size limits, improved filesystem lint checks, and cleared Code Quality findings (#1168, #1047, #1294, #1295).
 - Added shared documentation checks and compatibility checks for CLI JSON, MCP schemas, and the JavaScript API (#1198, #1086).
 - Added POSIX PTY and Windows ConPTY tests, weekly mutation tests, and accessibility, scale, and resource leak checks (#1049, #1111).
@@ -103,34 +71,8 @@ Discover recommends tools for your project, and the built-in MCP server lets age
 
 ## [2.16.2] - 2026-12-17
 First published `v2.16.x` release, delivering the full `v2.16` feature set plus Windows Node 20 directory-junction detection and Node 20/22 release-gate compatibility fixes (`v2.16.0` and `v2.16.1` were tagged but halted before publishing at the Node 20/22 pre-publish gate).
-
+The Node.js 20 and 22 checks halted publication of v2.16.0 and v2.16.1. The first published v2.16.x release is v2.16.2.
 > [!NOTE]
-> `v2.16.0` and `v2.16.1` were never published to npm, GitHub Releases, Homebrew, or WinGet. Upgrade directly to `v2.16.2` for all `v2.16` features listed under [`[2.16.0]`](https://github.com/littledog-inds/harness-mgr/blob/v2.16.2/CHANGELOG.md#2160---2026-12-16) and [`[2.16.1]`](https://github.com/littledog-inds/harness-mgr/blob/v2.16.2/CHANGELOG.md#2161---2026-12-16).
-
-### Highlights
-- **Full Node 20, 22, 24, and 26 release-gate compatibility:** Fixed Node 20 Windows NTFS junction path assertions, Node 22 acceptance sandbox teardown retries, and macOS Node 20 TUI modal key-settlement polling so all nine OS/Node release-gate legs pass cleanly (#1174).
-
-### Internal
-- Normalized `fs.readlinkSync()` trailing backslashes on Windows Node 20 junction assertions in `test/backup-win20-junction-1166.test.js` and `test/skill-size-732.test.js`, switched `scripts/upstream-harness-acceptance.mjs` sandbox cleanup to async `fs.promises.rm` with backoff retries on `ENOTEMPTY`/`EBUSY`/`EPERM`, and added settled-state polling to PgUp/PgDn modal assertions in `test/tui-modal-parity-262.test.js` (#1174).
-
-## [2.16.1] - 2026-12-16
-Unpublished pre-release tag superseded by `v2.16.2`; added Windows Node 20 directory-junction detection (`v2.16.0` was tagged but halted before publishing when the Windows Node 20 pre-publish gate caught that bug).
-
-> [!NOTE]
-> `v2.16.0` and `v2.16.1` were never published to npm, GitHub Releases, Homebrew, or WinGet. Upgrade directly to `v2.16.2` for the full `v2.16` feature set.
-
-### Highlights
-- **Windows Node 20 directory-junction detection:** Added `lstat`-backed dirent classification in backup, skill-size, drift, and repro walkers so Windows directory junctions are skipped safely on Node 20, where `dirent.isSymbolicLink()` returns `false` (#1166).
-
-### Fixed
-- Detected Windows directory junctions via `lstat` on Node 20 across backup, skill-size, drift-store, and repro walkers so junctions are never traversed or backed up as regular directories (#1166).
-
-### Internal
-- Isolated mocked Doctor diagnostics in `test/tui-interactive.test.js`, emitted standard Windows npm `.cmd` shims in Fuzz Monkey downlevel fixtures, and stabilized Windows `cli-matrix` shims and V8 coverage stripping (#1162, #1163).
-
-## [2.16.0] - 2026-12-16
-This release delivers the Backup Time Machine with `hm undo` and encrypted offsite remotes, a guided settings advisor (`hm setup`), sandboxed troubleshooting agents and live post-fix Doctor verification, CycloneDX 1.6 SBOMs and reproducible environment bundles (`hm sbom`, `hm repro`), cross-machine comparison (`hm remote compare`), and broad Windows, WSL, skills, and CI hardening.
-
 ### Highlights
 - **Backup Time Machine and encrypted offsite remotes (`hm undo`, Manifest v2):** Unified pre-mutation backup guards, snapshot verification and repair, `hm undo` with human-readable refs and symlink rollback, an interactive 3-pane Time Machine explorer in the TUI, configurable retention tiers and store caps, shell profile backups, and encrypted offsite backup remotes (#644, #645, #646, #647, #648).
 - **Guided setup and harness settings advisor (`hm setup`, TUI `W`):** Added versioned per-release recommendation rounds for `hm` and detected AI harnesses with secret-redacted diff previews and automatic pre-mutation backups (#894, #895).
@@ -162,6 +104,7 @@ This release delivers the Backup Time Machine with `hm undo` and encrypted offsi
 - Hid `u update` in the TUI when the selected tool is already up to date, enforced strict case-sensitive shortcuts matching displayed keycaps, and polished narrow Recorded Errors, Shell columns, Statuslines, Installed hints, and Palette layout (#942, #1022, #813).
 
 ### Fixed
+- Detected Windows directory junctions via `lstat` on Node 20 across backup, skill-size, drift-store, and repro walkers so junctions are never traversed or backed up as regular directories (#1166).
 - Unified WinGet Node.js owner probing and upgrade guidance, classified Windows ARM64 Node.js and `gh` WinGet sources accurately, and handled Node.js upgrade plan edge cases (#1074, #1021, #1019, #714).
 - Retried `uv self update` with OS system certificates on `UnknownIssuer` errors (#1020).
 - Listed Rex 1.0.2 live panes per session via `block.method` process (#1085).
@@ -179,6 +122,8 @@ This release delivers the Backup Time Machine with `hm undo` and encrypted offsi
 - Required the `security-lint` gate on pull requests and pinned shared `littledog-inds/.github` reusable workflows through `v1.2.2` (#777, #1003, #1044, #983, #984, #1113, #1144).
 
 ### Internal
+- All nine release checks now pass across Node.js 20, 22, 24, and 26. Normalized `fs.readlinkSync()` trailing backslashes on Windows Node 20 junction assertions in `test/backup-win20-junction-1166.test.js` and `test/skill-size-732.test.js`, switched `scripts/upstream-harness-acceptance.mjs` sandbox cleanup to async `fs.promises.rm` with backoff retries on `ENOTEMPTY`/`EBUSY`/`EPERM`, and added settled-state polling to PgUp/PgDn modal assertions in `test/tui-modal-parity-262.test.js` (#1174).
+- Isolated mocked Doctor diagnostics in `test/tui-interactive.test.js`, emitted standard Windows npm `.cmd` shims in Fuzz Monkey downlevel fixtures, and stabilized Windows `cli-matrix` shims and V8 coverage stripping (#1162, #1163).
 - Gated releases on bare ARM64 Ubuntu with WSL isolation checks, added nightly published npm upgrade and rollback matrices, and added daily live upstream catalog/registry/skill-selector drift monitoring (#819, #816, #724, #1001).
 - Automated the TUI UX surface registry, invariants, and continual review pipeline, added Fuzz Monkey history ledger/dashboard (`qa:history`), dirty-network and clock-skew suites, downlevel prerequisite invariants, and advisory replay-tape deduplication (#755, #727, #723, #654, #843).
 - Modularized `runTui` into session controllers, `src/doctor-fixers.js` into `src/doctor/fixers/`, and `src/live-probes.js` into `src/probes/` (#822, #485, #868).
@@ -232,19 +177,8 @@ This release adds skill context-budget auditing (`hm skills --budget`), `hm upda
 
 ## [2.14.1] - 2026-12-13
 First published `v2.14.x` release, delivering all `v2.14.0` features plus a Windows fix for the pre-publish installer E2E check (`v2.14.0` was tagged but halted before publishing when that check failed).
-
+The Windows installer check halted publication of v2.14.0. The first published v2.14.x release is v2.14.1.
 > [!NOTE]
-> `v2.14.0` was never published to npm, GitHub Releases, Homebrew, or WinGet. Upgrade directly to `v2.14.1` for the full `v2.14` feature set listed under `[2.14.0]` below.
-
-### Highlights
-- **Windows pre-publish installer E2E fix:** Fixed `scripts/prepublish-e2e.mjs` to invoke colocated `npm-cli.js` directly on Windows, assert `install.ps1`'s fail-closed `BinDir` check before verifying a spaces-and-Unicode Windows profile, and pass zip paths to `Expand-Archive` through environment variables (#830).
-
-### Internal
-- Fixed Windows `npm` spawning, `install.ps1` `BinDir` test isolation, and `Expand-Archive` parameter passing in `scripts/prepublish-e2e.mjs` so pre-publish checks pass on `windows-latest` (#830).
-
-## [2.14.0] - 2026-12-13
-This release extends `hm update` to utilities, LSPs, desktop apps, and WSL managers, adds Node.js LTS/EOL checks, ten promoted Doctor fixers, statusline sync, redacted shell profiles, and a local error journal, and hardens backup restores and concurrent writes.
-
 ### Highlights
 - **Broader `hm update` and LSP/Desktop wiring:** `hm update` now upgrades utilities, language servers, desktop apps, and WSL tools through their owning package manager; catalog LSP installs wire directly into detected harnesses with a Tier 2 `lsp-unwired` fixer; desktop installs wire companion CLIs, support Linux installers, and support `hm uninstall` for apps and harnesses (#632, #631, #637, #681).
 - **Node.js manager and LTS/EOL Doctor checks:** `hm doctor` and `hm status` identify the manager behind your `node` binary (nvm, fnm, mise, Volta, Homebrew, Scoop, WinGet, distro packages), flag EOL or outdated runtimes, and offer manager-aware upgrades or reinstall notices (#595).
@@ -285,6 +219,7 @@ This release extends `hm update` to utilities, LSPs, desktop apps, and WSL manag
 - Added `expectedHash` lost-update protection, directory commit locks with NTFS short-name and case-alias guards, and real `SIGKILL` crash-recovery coverage for file mutators (#657).
 
 ### Internal
+- On Windows, `scripts/prepublish-e2e.mjs` now runs the adjacent `npm-cli.js`, checks that `install.ps1` rejects an invalid `BinDir` before testing a profile with spaces and Unicode, and passes ZIP paths to `Expand-Archive` through environment variables (#830).
 - Enforced a downward-only CI file and function LOC ratchet (`.size-ratchet.json`), audited mutation-path empty `catch` blocks with a lint baseline, and expanded JSDoc `tsc` type-checking to 100% of `src/` LOC (#559, #557, #484, #719).
 - Added single-source TOML/JSONC scanners with a Python `tomllib` differential oracle (#649).
 - Added QAos Monkey seeded lifecycle and downlevel update QA runners (`chaos-nightly.yml`, `chaos-downlevel.yml`), hostile paths/locales CI legs, upstream harness acceptance tests, bidirectional state upgrade/rollback tests, and real Actions install checks for npm, Homebrew, WinGet, and Windows ZIPs (#630, #650, #652, #655, #658, #680, #764, #789, #790).
@@ -816,14 +751,10 @@ This release completes the rename to `harness-mgr`, adds zero-dependency local C
 - Enforced `shell: false` execution, safe `cmd.exe` batch shim quoting, symlink-safe cache pruning, URL credential redaction, protected auth file previews, and Codex CLI adversarial pre-commit review (`scripts/adversarial-review.mjs`).
 
 [Unreleased]: https://github.com/littledog-inds/harness-mgr/compare/v2.17.1...HEAD
-[2.17.1]: https://github.com/littledog-inds/harness-mgr/compare/v2.17.0...v2.17.1
-[2.17.0]: https://github.com/littledog-inds/harness-mgr/compare/v2.16.2...v2.17.0
-[2.16.2]: https://github.com/littledog-inds/harness-mgr/compare/v2.16.1...v2.16.2
-[2.16.1]: https://github.com/littledog-inds/harness-mgr/compare/v2.16.0...v2.16.1
-[2.16.0]: https://github.com/littledog-inds/harness-mgr/compare/v2.15.0...v2.16.0
+[2.17.1]: https://github.com/littledog-inds/harness-mgr/compare/v2.16.2...v2.17.1
+[2.16.2]: https://github.com/littledog-inds/harness-mgr/compare/v2.15.0...v2.16.2
 [2.15.0]: https://github.com/littledog-inds/harness-mgr/compare/v2.14.1...v2.15.0
-[2.14.1]: https://github.com/littledog-inds/harness-mgr/compare/v2.14.0...v2.14.1
-[2.14.0]: https://github.com/littledog-inds/harness-mgr/compare/v2.13.0...v2.14.0
+[2.14.1]: https://github.com/littledog-inds/harness-mgr/compare/v2.13.0...v2.14.1
 [2.13.0]: https://github.com/littledog-inds/harness-mgr/compare/v2.12.0...v2.13.0
 [2.12.0]: https://github.com/littledog-inds/harness-mgr/compare/v2.11.0...v2.12.0
 [2.11.0]: https://github.com/littledog-inds/harness-mgr/compare/v2.10.0...v2.11.0

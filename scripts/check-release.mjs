@@ -8,13 +8,17 @@ import {
   getPathEnvValue,
   isInsideDir,
   resolveExternalNodeTool,
+  resolveExternalTool,
 } from './external-tool.mjs';
 import {
   SEMVER_RE,
   advanceFenceState,
+  assertValidRepoSlug,
+  extractPrevTagFromChangelog,
   isChangelogFooterDefLine,
   parseMarkdownLinkDefLine,
   parseRepoSlugFromPackage,
+  selectPublishedPredecessor,
   stripUnfencedHtmlComments,
 } from './extract-release-notes.mjs';
 import { DEFAULT_CONFIG } from '../src/config.js';
@@ -331,8 +335,9 @@ export function checkVersionSync(input) {
  * @param {string} changelogText
  * @param {string} version
  * @param {string} repoSlug
+ * @param {boolean} [allowMissingVersionLink] The caller must resolve a published ancestor if omitted.
  */
-export function checkChangelogCompareLinks(changelogText, version, repoSlug) {
+export function checkChangelogCompareLinks(changelogText, version, repoSlug, allowMissingVersionLink = false) {
   const errors = [];
   const defs = new Map();
   const counts = new Map();
@@ -405,7 +410,7 @@ export function checkChangelogCompareLinks(changelogText, version, repoSlug) {
 
   const versionRaw = defs.get(versionKey);
   if (!versionRaw) {
-    errors.push(`CHANGELOG.md: missing bottom [${version}] compare link definition`);
+    if (!allowMissingVersionLink) errors.push(`CHANGELOG.md: missing bottom [${version}] compare link definition`);
   } else {
     let parsed;
     try {
@@ -1146,6 +1151,69 @@ function createGhInvoker({ repoRoot, env, runGh }) {
       maxBuffer: 8 * 1024 * 1024,
     });
   };
+}
+
+/**
+ * Exclude all aliases of the target commit, including annotated tags.
+ * @param {string} repoRoot
+ * @param {Record<string, string | undefined>} env
+ * @returns {Set<string>}
+ */
+function releaseAncestorTags(repoRoot, env) {
+  const git = resolveExternalTool('git', repoRoot, { env }).path;
+  if (!git) throw new Error('Cannot check release ancestry: git not found.');
+  const safeEnv = buildExternalEnv(repoRoot, env);
+  const tags = (filter) => {
+    const result = spawnSync(git, ['tag', '--no-column', '--no-color', filter, 'HEAD', '--list', 'v*'], {
+      cwd: repoRoot, env: safeEnv, encoding: 'utf8',
+      shell: false, windowsHide: true, timeout: SUBPROCESS_TIMEOUT_MS,
+    });
+    if (result.status !== 0 || result.error) throw new Error('Cannot check release ancestry with git.');
+    return result.stdout.split(/\r?\n/).filter(Boolean);
+  };
+  const ancestors = new Set(tags('--merged'));
+  for (const tag of tags('--points-at')) ancestors.delete(tag);
+  return ancestors;
+}
+
+/**
+ * Read one compact JSON array per page. Never expose gh output on failure.
+ * @param {{repoSlug: string, version: string, changelogText: string, requireAncestor?: boolean,
+ *   repoRoot?: string, env?: Record<string, string | undefined>,
+ *   runGh?: (args: string[]) => {status: number|null, stdout?: string, error?: Error, signal?: string|null}
+ * }} options
+ */
+export function resolveReleasePredecessor({
+  repoSlug, version, changelogText, requireAncestor = false, repoRoot = REPO_ROOT, env = process.env, runGh,
+}) {
+  repoSlug = assertValidRepoSlug(repoSlug);
+  // The workflow calls this directly, outside runReleaseChecks. Only an
+  // omitted version link may use the fallback, never a broken definition.
+  if (requireAncestor && !checkChangelogCompareLinks(changelogText, version, repoSlug, true).ok) {
+    throw new Error('CHANGELOG.md: invalid or duplicate compare link. Run npm run release:check for details.');
+  }
+  const linkedTag = extractPrevTagFromChangelog(changelogText, version, repoSlug);
+  const invokeGh = createGhInvoker({ repoRoot, env, runGh });
+  const result = invokeGh([
+    'api', '--hostname', 'github.com', '--paginate', '--jq',
+    'map({tag_name, draft, prerelease, published_at, name}) | @json',
+    `repos/${repoSlug}/releases?per_page=100`,
+  ]);
+  if (result.status !== 0 || result.error || result.signal) {
+    throw new Error('Cannot check published GitHub Releases. Check gh access to the repository.');
+  }
+  let releases;
+  try {
+    releases = result.stdout.trim().split(/\r?\n/).flatMap((line) => {
+      const page = JSON.parse(line);
+      if (!Array.isArray(page)) throw new Error('Expected a release list.');
+      return page;
+    });
+  } catch {
+    throw new Error('Cannot check published GitHub Releases: invalid gh response.');
+  }
+  const ancestors = requireAncestor || !linkedTag ? releaseAncestorTags(repoRoot, env) : undefined;
+  return selectPublishedPredecessor(releases, version, linkedTag, ancestors);
 }
 
 /**
@@ -2633,7 +2701,17 @@ export function runReleaseChecks(options = {}) {
     `version-sync: ${versionRes.ok ? 'OK' : 'FAIL'} (v${version || '?'}, ${versionRes.date || 'no date'}, ${wingetManifests.length}/3 WinGet manifests)`
   );
 
-  const compareRes = checkChangelogCompareLinks(changelogText, version, repoSlug);
+  let publishedTag;
+  if (options.checkAlerts || options.checkAdvisories) {
+    try {
+      publishedTag = resolveReleasePredecessor({ repoSlug, version, changelogText, repoRoot, env, runGh: options.runGh });
+      summary.push(`published-predecessor: OK (${publishedTag})`);
+    } catch (err) {
+      errors.push(err.message);
+      summary.push('published-predecessor: FAIL');
+    }
+  }
+  const compareRes = checkChangelogCompareLinks(changelogText, version, repoSlug, Boolean(publishedTag));
   errors.push(...compareRes.errors);
   summary.push(`changelog-links: ${compareRes.ok ? 'OK' : 'FAIL'} (${repoSlug})`);
 
@@ -2843,6 +2921,8 @@ export function formatUsage() {
   return [
     'Usage:',
     '  node scripts/check-release.mjs [options]',
+    '',
+    'Both --check-advisories and --check-alerts also check the previous published GitHub Release.',
     '',
     'Options:',
     '  --check-advisories                       Query GitHub security advisories via gh api and fail on draft/triage advisories',

@@ -1114,14 +1114,19 @@ test('#250: runReleaseChecks and check-release CLI pass on the live repository w
       npm_config_update_notifier: 'false',
     };
 
+    const version = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8')).version;
+    const tag = extractPrevTagFromChangelog(fs.readFileSync(path.join(REPO_ROOT, 'CHANGELOG.md'), 'utf8'), version);
     const res = runReleaseChecks({
       repoRoot: REPO_ROOT,
       env: isolatedEnv,
       checkAlerts: true,
-      runGh: () => ({ status: 0, stdout: 'HTTP/2.0 200 OK\r\n\r\n[]', stderr: '' }),
+      runGh: (args) => args.at(-1).includes('/releases?')
+        ? { status: 0, stdout: JSON.stringify([{ tag_name: tag, draft: false, prerelease: false, published_at: '2026-01-01T00:00:00Z' }]) }
+        : { status: 0, stdout: 'HTTP/2.0 200 OK\r\n\r\n[]', stderr: '' },
     });
     assert.equal(res.ok, true, res.errors.join('\n'));
-    assert.equal(res.version, JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8')).version);
+    assert.equal(res.version, version);
+    assert.ok(res.summary.includes(`published-predecessor: OK (${tag})`));
     assert.ok(res.summary.some((s) => s.includes('security-alerts: OK')));
 
     const cliRes = spawnSync(
@@ -1195,8 +1200,12 @@ test('#250: release workflow, .github/release.yml, package.json, CHANGELOG.md, a
   assert.ok(releaseWorkflow.includes('Private security-advisory sign-off required'));
   assert.ok(releaseWorkflow.includes('m.title === tag'));
   assert.ok(releaseWorkflow.includes('automatic reopen FAILED'));
-  assert.ok(releaseWorkflow.includes('extractPrevTagFromChangelog'));
-  assert.ok(releaseWorkflow.includes('git merge-base --is-ancestor'));
+  assert.ok(releaseWorkflow.includes('process.stdout.write(resolveReleasePredecessor({'));
+  assert.ok(releaseWorkflow.includes('requireAncestor: true'));
+  assert.ok(!releaseWorkflow.includes('git describe'));
+  assert.ok(releaseWorkflow.includes('previous_tag_name=${prev_tag}'));
+  assert.ok(releaseWorkflow.includes('--prev-tag "$prev_tag"'));
+  assert.ok(releaseWorkflow.includes('echo "prev_tag=${prev_tag}" >> "$GITHUB_OUTPUT"'));
   assert.ok(releaseWorkflow.includes('npm run test:coverage'));
   assert.ok(releaseWorkflow.includes('sha256sum -c SHA256SUMS.txt'));
   assert.ok(releaseWorkflow.includes('npm install --prefix'));
@@ -1221,7 +1230,10 @@ test('#250: release workflow, .github/release.yml, package.json, CHANGELOG.md, a
   assert.ok(releaseWorkflow.includes('refs/tags/${tag}:scripts/install.ps1'));
   assert.ok(releaseWorkflow.includes('IsNullOrWhiteSpace($freshStatus)'));
   assert.ok(releaseWorkflow.includes('IsNullOrWhiteSpace($upgStatus)'));
-  assert.ok(releaseWorkflow.includes('does not resolve to an ancestor tag'));
+  const notesStep = releaseWorkflow.split('id: notes')[1].split('PR_NOTES_FILE=')[0];
+  assert.ok(notesStep.includes('set -euo pipefail'));
+  assert.ok(notesStep.includes('prev_tag="$(node --input-type=module'));
+  assert.ok(notesStep.includes('process.exitCode = 1;'));
   assert.ok(releaseWorkflow.includes('self-update --check'));
   assert.ok(releaseWorkflow.includes('milestones?state=open&per_page=100" --paginate --slurp'));
 
