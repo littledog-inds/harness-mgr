@@ -3,7 +3,7 @@
 // skipping scripts-only tooling tests #1137), the CLI matrix, and the live MCP E2E
 // with a HOME that has spaces, Unicode and shell metacharacters, LANG=tr_TR.UTF-8,
 // TZ=Pacific/Chatham, and (with --long-path) APPDATA and LOCALAPPDATA past the Windows MAX_PATH limit.
-// Zero runtime dependencies; Node >=20 ESM; shell: false.
+// Zero runtime dependencies; Node >=22 ESM; shell: false.
 
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -37,8 +37,8 @@ const HELP = [
   'Usage: node scripts/hostile-env-run.mjs [[--suite unit|matrix|mcp|all] [--unit-shard=I/N] | --shard=1/2|2/2] [--long-path]',
   '',
   '  --suite <name>  Suite to run (default: all)',
-  '  --unit-shard=I/N  Run unit shard I of N (Node.js 20.5.0+). With all suites, only shard 1 runs matrix and mcp.',
-  '  --shard=1/2|2/2  Split unit tests and run the CLI matrix (1/2) or MCP E2E (2/2). Needs Node 20.5+',
+  '  --unit-shard=I/N  Run unit shard I of N. With all suites, only shard 1 runs matrix and mcp.',
+  '  --shard=1/2|2/2  Split unit tests and run the CLI matrix (1/2) or MCP E2E (2/2).',
   '  --long-path     Put APPDATA and LOCALAPPDATA past the Windows MAX_PATH limit (Windows only)',
   '  -h, --help      Show this help',
 ].join('\n');
@@ -69,10 +69,9 @@ export function buildSuiteArgs(name, platform = process.platform, env = process.
 
 /**
  * @param {string[]} argv
- * @param {string} [nodeVersion]
  * @returns {{ suites: string[], longPath: boolean, unitShard: string, shard: string, help: boolean, error?: string }}
  */
-export function parseArgs(argv, nodeVersion = process.versions.node) {
+export function parseArgs(argv) {
   const opts = { suites: Object.keys(SUITES), longPath: false, unitShard: '', shard: '', help: false };
   let suiteSelected = false;
   for (let i = 0; i < argv.length; i++) {
@@ -104,17 +103,7 @@ export function parseArgs(argv, nodeVersion = process.versions.node) {
   if (opts.unitShard && !opts.help) {
     if (opts.shard) return { ...opts, error: 'Use --shard without --unit-shard.' };
     if (!opts.suites.includes('unit')) return { ...opts, error: '--unit-shard requires the unit suite.' };
-    const [major, minor] = nodeVersion.split('.').map(Number);
-    if (major < 20 || (major === 20 && minor < 5)) {
-      return { ...opts, error: '--unit-shard needs Node.js 20.5.0 or later.' };
-    }
     if (!opts.unitShard.startsWith('1/')) opts.suites = ['unit'];
-  }
-  if (opts.shard) {
-    const [major, minor] = nodeVersion.split('.').map(Number);
-    if (major < 20 || (major === 20 && minor < 5)) {
-      return { ...opts, error: '--shard needs Node 20.5 or later. Omit --shard to run all suites.' };
-    }
   }
   return opts;
 }
@@ -128,10 +117,6 @@ async function main() {
   if (opts.help) {
     process.stdout.write(`${HELP}\n`);
     return 0;
-  }
-  if (opts.unitShard && !process.allowedNodeEnvironmentFlags.has('--test-shard')) {
-    process.stderr.write('--unit-shard requires a Node.js runtime with --test-shard support.\n');
-    return 2;
   }
   if (opts.longPath && process.platform !== 'win32') {
     process.stderr.write('--long-path applies to Windows only.\n');

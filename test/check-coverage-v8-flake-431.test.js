@@ -51,18 +51,18 @@ test('#1192 Node 26 truncated V8 JSON permits one retry only after a passing sui
     'Unterminated string in JSON at position 65536 (line 1 column 65537)';
   const linux = { platform: 'linux' };
   const res = lcovRes({}, { tests: 5559, pass: 5514, skipped: 45 }, warning);
-  assert.equal(isTransientV8CoverageJsonFlake(res, 'lcov', linux), true);
-  assert.equal(isTransientV8CoverageJsonFlake(res, 'lcov', { platform: 'darwin' }), true);
-  assert.equal(isTransientV8CoverageJsonFlake({ ...res, stdout: res.stderr, stderr: '' }, 'spec', WIN), true);
+  assert.equal(isTransientV8CoverageJsonFlake(res, linux), true);
+  assert.equal(isTransientV8CoverageJsonFlake(res, { platform: 'darwin' }), true);
+  assert.equal(isTransientV8CoverageJsonFlake(res, WIN), true);
   for (const counts of [{ fail: 1 }, { cancelled: 1 }, { tests: 0 }]) {
-    assert.equal(isTransientV8CoverageJsonFlake(lcovRes({}, counts, warning), 'lcov', linux), false);
+    assert.equal(isTransientV8CoverageJsonFlake(lcovRes({}, counts, warning), linux), false);
   }
   for (const other of [
     warning.replace('Unterminated string', 'Unexpected token'),
     warning.replace('coverage-38258-1797548463803-0.json', 'config.json'),
     warning.replace('failed to parse coverage file', 'permission denied'),
   ]) {
-    assert.equal(isTransientV8CoverageJsonFlake(lcovRes({}, {}, other), 'lcov', linux), false);
+    assert.equal(isTransientV8CoverageJsonFlake(lcovRes({}, {}, other), linux), false);
   }
 });
 
@@ -70,7 +70,7 @@ test('#651 Ubuntu Node 26 can truncate the V8 file just after an opening brace',
   const warning = 'ℹ Warning: Could not report code coverage. Error [ERR_OPERATION_FAILED]: Operation failed: ' +
     'failed to parse coverage file /tmp/node-coverage-0zxZD2/coverage-62768-1797563642133-0.json: ' +
     "Expected property name or '}' in JSON at position 114688 (line 1 column 114689)";
-  const retry = (stderr) => isTransientV8CoverageJsonFlake(lcovRes({ stderr }), 'lcov', { platform: 'linux' });
+  const retry = (stderr) => isTransientV8CoverageJsonFlake(lcovRes({ stderr }), { platform: 'linux' });
   const output = warning + '\n' + summary({ tests: 5575, pass: 5525, skipped: 50 });
   assert.equal(retry(output), true);
   assert.equal(retry(output.replace('fail 0', 'fail 1')), false);
@@ -85,28 +85,28 @@ test('#651 Ubuntu Node 26 can truncate the V8 file just after an opening brace',
 test('#809 empty coverage files permit one retry on Windows and Linux after a passing run', () => {
   const res = lcovRes({}, {}, EMPTY_FILE_WARNING);
   for (const platform of ['win32', 'linux']) {
-    assert.equal(isTransientV8CoverageJsonFlake(res, 'lcov', { platform }), true, platform);
+    assert.equal(isTransientV8CoverageJsonFlake(res, { platform }), true, platform);
     for (const counts of [{ fail: 1 }, { cancelled: 1 }, { tests: 0 }]) {
       const failed = lcovRes({}, counts, EMPTY_FILE_WARNING);
-      assert.equal(isTransientV8CoverageJsonFlake(failed, 'lcov', { platform }), false, platform);
+      assert.equal(isTransientV8CoverageJsonFlake(failed, { platform }), false, platform);
     }
   }
-  assert.equal(isTransientV8CoverageJsonFlake(res, 'lcov', { platform: 'darwin' }), false);
+  assert.equal(isTransientV8CoverageJsonFlake(res, { platform: 'darwin' }), false);
 });
 
 test('Linux Node 26 reports the empty file before the summary on stderr', () => {
   const warning = `ℹ Warning: Could not report code coverage. ${EMPTY_FILE_ERROR} /tmp/node-coverage-zgsCPw/coverage-39006-1797549044350-0.json`;
   const stderr = `${warning}\n${summary({ tests: 5560, pass: 5515, skipped: 45 })}\n`;
   const linux = { platform: 'linux' };
-  assert.equal(isTransientV8CoverageJsonFlake(lcovRes({ stderr }), 'lcov', linux), true);
+  assert.equal(isTransientV8CoverageJsonFlake(lcovRes({ stderr }), linux), true);
   for (const overrides of [{ stderr: warning }, { signal: 'SIGTERM' }, { status: 0 }, { error: new Error('spawn') }]) {
-    assert.equal(isTransientV8CoverageJsonFlake(lcovRes({ stderr, ...overrides }), 'lcov', linux), false);
+    assert.equal(isTransientV8CoverageJsonFlake(lcovRes({ stderr, ...overrides }), linux), false);
   }
 });
 
 test('#1248 Ubuntu Node 26 retries an empty coverage file only after a passing suite', () => {
   const warning = `ℹ Warning: Could not report code coverage. ${EMPTY_FILE_ERROR} /tmp/node-coverage-ez6XeH/coverage-38182-1797550501995-0.json`;
-  const retry = (stderr) => isTransientV8CoverageJsonFlake(lcovRes({ stderr }), 'lcov', { platform: 'linux' });
+  const retry = (stderr) => isTransientV8CoverageJsonFlake(lcovRes({ stderr }), { platform: 'linux' });
   const output = `${warning}\n${summary({ tests: 5565, pass: 5520, skipped: 45 })}\n`;
   assert.equal(retry(output), true);
   assert.equal(retry(output.replace('fail 0', 'fail 1')), false);
@@ -125,18 +125,18 @@ test('#1270 Ubuntu Node 26 run 50236153264: retry truncated coverage only after 
   const stderr = PARSE_WARNING + '\n' + summary({ tests: 5807, pass: 5761, skipped: 46 }) + '\n';
   const res = lcovRes({ stderr });
   const linux = { platform: 'linux' }; // Includes WSL.
-  assert.equal(isTransientV8CoverageJsonFlake(res, 'lcov', linux), true);
-  assert.equal(isTransientV8CoverageJsonFlake(res, 'lcov', { platform: 'darwin' }), true);
+  assert.equal(isTransientV8CoverageJsonFlake(res, linux), true);
+  assert.equal(isTransientV8CoverageJsonFlake(res, { platform: 'darwin' }), true);
   const windows = stderr.replace('/tmp/node-coverage-fVIKSc/', 'C:\\Temp Dir\\').replaceAll('\n', '\r\n');
-  assert.equal(isTransientV8CoverageJsonFlake({ ...res, stderr: windows }, 'lcov', WIN), true);
+  assert.equal(isTransientV8CoverageJsonFlake({ ...res, stderr: windows }, WIN), true);
   for (const overrides of [
     { stderr: PARSE_WARNING }, { stdout: stderr, stderr: '' }, { status: 0 },
     { signal: 'SIGTERM' }, { error: new Error('spawn') },
   ]) {
-    assert.equal(isTransientV8CoverageJsonFlake({ ...res, ...overrides }, 'lcov', linux), false);
+    assert.equal(isTransientV8CoverageJsonFlake({ ...res, ...overrides }, linux), false);
   }
   for (const counts of [{ fail: 1 }, { cancelled: 1 }, { tests: 0 }]) {
-    assert.equal(isTransientV8CoverageJsonFlake(lcovRes({}, counts, PARSE_WARNING), 'lcov', linux), false);
+    assert.equal(isTransientV8CoverageJsonFlake(lcovRes({}, counts, PARSE_WARNING), linux), false);
   }
 });
 
@@ -152,12 +152,12 @@ test('#1270 unrelated JSON errors and malformed coverage warnings do not trigger
     'SyntaxError: Unterminated string in JSON at position 65536 (line 1 column 65537)',
   ]) {
     for (const platform of ['linux', 'win32']) {
-      assert.equal(isTransientV8CoverageJsonFlake(lcovRes({}, {}, warning), 'lcov', { platform }), false, warning);
+      assert.equal(isTransientV8CoverageJsonFlake(lcovRes({}, {}, warning), { platform }), false, warning);
     }
   }
 });
 
-function runBrokenCoverage(t, contents, reporters) {
+function runBrokenCoverage(t, contents) {
   const dir = fs.mkdtempSync(path.join(tmpdir(), 'hm-coverage-'));
   t.after(() => rmTemp(dir));
   const fixture = 'broken-coverage.cjs';
@@ -172,108 +172,100 @@ function runBrokenCoverage(t, contents, reporters) {
   `, { flag: 'wx', mode: 0o600 });
   const env = { ...withoutV8Coverage(), NODE_V8_COVERAGE: path.join(dir, 'coverage') };
   delete env.NODE_TEST_CONTEXT;
-  return spawnSync(process.execPath, ['--test', '--experimental-test-coverage', ...reporters, fixture], {
+  return spawnSync(process.execPath, [
+    '--test', '--experimental-test-coverage',
+    '--test-reporter=lcov', '--test-reporter-destination=stdout',
+    '--test-reporter=spec', '--test-reporter-destination=stderr',
+    fixture,
+  ], {
     cwd: dir, env, encoding: 'utf8', shell: false, windowsHide: true, timeout: 30_000,
   });
 }
 
-test('#809 the retry guard recognizes the spec reporter output for a zero-byte coverage file', (t) => {
-  const res = runBrokenCoverage(t, '', ['--test-reporter=spec']);
-  assert.equal(isTransientV8CoverageJsonFlake(res, 'spec', WIN), true, res.error?.message || res.stdout + res.stderr);
+test('#809 Windows retries a zero-byte coverage file with the CI lcov/spec reporters', (t) => {
+  const res = runBrokenCoverage(t, '');
+  assert.equal(isTransientV8CoverageJsonFlake(res, WIN), true, res.error?.message || res.stdout + res.stderr);
 });
 
 test('Linux CI retries an empty file with LCOV on stdout and the passing spec summary on stderr', (t) => {
   if (Number(process.versions.node.split('.')[0]) < 24) return t.skip('Node 24+ names the empty coverage file');
-  const res = runBrokenCoverage(t, '', [
-    '--test-reporter=lcov', '--test-reporter-destination=stdout',
-    '--test-reporter=spec', '--test-reporter-destination=stderr',
-  ]);
+  const res = runBrokenCoverage(t, '');
   const linux = { platform: 'linux' };
-  assert.equal(isTransientV8CoverageJsonFlake(res, 'lcov', linux), true, res.error?.message || res.stdout + res.stderr);
-  assert.equal(isTransientV8CoverageJsonFlake({ ...res, stderr: res.stderr.replace(/fail 0/, 'fail 1') }, 'lcov', linux), false);
+  assert.equal(isTransientV8CoverageJsonFlake(res, linux), true, res.error?.message || res.stdout + res.stderr);
+  assert.equal(isTransientV8CoverageJsonFlake({ ...res, stderr: res.stderr.replace(/fail 0/, 'fail 1') }, linux), false);
 });
 
 test('#1270 Node 26 reports a partial string through the CI lcov/spec reporters', {
   skip: Number(process.versions.node.split('.')[0]) < 26,
 }, (t) => {
-  const res = runBrokenCoverage(t, '{"result":[{"url":"file', [
-    '--test-reporter=lcov', '--test-reporter-destination=stdout',
-    '--test-reporter=spec', '--test-reporter-destination=stderr',
-  ]);
+  const res = runBrokenCoverage(t, '{"result":[{"url":"file');
   assert.ifError(res.error);
   assert.equal(res.status, 1);
   assert.match(res.stderr, /Unterminated string in JSON at position \d+/);
-  assert.equal(isTransientV8CoverageJsonFlake(res, 'lcov', { platform: 'linux' }), true);
+  assert.equal(isTransientV8CoverageJsonFlake(res, { platform: 'linux' }), true);
 });
 
 test('#651 Node 26 reports a partial object through the CI lcov/spec reporters', {
   skip: Number(process.versions.node.split('.')[0]) < 26,
 }, (t) => {
-  const res = runBrokenCoverage(t, '{"result":[{', [
-    '--test-reporter=lcov', '--test-reporter-destination=stdout',
-    '--test-reporter=spec', '--test-reporter-destination=stderr',
-  ]);
+  const res = runBrokenCoverage(t, '{"result":[{');
   assert.ifError(res.error);
   assert.equal(res.status, 1);
   assert.match(res.stderr, /Expected property name or '\}' in JSON at position \d+/);
-  assert.equal(isTransientV8CoverageJsonFlake(res, 'lcov', { platform: 'linux' }), true);
+  assert.equal(isTransientV8CoverageJsonFlake(res, { platform: 'linux' }), true);
 });
 
 test('#431 predicate: win32 + non-zero exit + exact warning + fail 0 is the transient flake', () => {
-  assert.equal(isTransientV8CoverageJsonFlake(lcovRes(), 'lcov', WIN), true);
-
-  // `spec` fallback (Node 20.0-20.x without the lcov reporter): summary on stdout, warning on stderr
-  const specRes = { status: 1, signal: null, error: null, stdout: `${summary()}\n`, stderr: `${FLAKE_WARNING}\n` };
-  assert.equal(isTransientV8CoverageJsonFlake(specRes, 'spec', WIN), true);
+  assert.equal(isTransientV8CoverageJsonFlake(lcovRes(), WIN), true);
 
   // The warning can wrap after the period, and Windows output uses CRLF and ANSI colors
   const wrapped = lcovRes({
     stderr: `${summary().replace(/\n/g, '\r\n')}\r\n\x1b[33mWarning: Could not report code coverage.\r\n SyntaxError: Unexpected end of JSON input\x1b[39m\r\n`,
   });
-  assert.equal(isTransientV8CoverageJsonFlake(wrapped, 'lcov', WIN), true);
+  assert.equal(isTransientV8CoverageJsonFlake(wrapped, WIN), true);
 
   // Any non-zero exit code counts, and skipped tests do not block the match
-  assert.equal(isTransientV8CoverageJsonFlake(lcovRes({ status: 7 }, { skipped: 31 }), 'lcov', WIN), true);
+  assert.equal(isTransientV8CoverageJsonFlake(lcovRes({ status: 7 }, { skipped: 31 }), WIN), true);
 });
 
 test('#431 predicate: the legacy JSON warning never matches off Windows', () => {
   for (const platform of ['linux', 'darwin', 'freebsd', 'WIN32', '']) {
-    assert.equal(isTransientV8CoverageJsonFlake(lcovRes(), 'lcov', { platform }), false, platform);
+    assert.equal(isTransientV8CoverageJsonFlake(lcovRes(), { platform }), false, platform);
   }
 });
 
 test('#431 predicate: never matches a real test failure, a cancelled test, or an empty run', () => {
-  assert.equal(isTransientV8CoverageJsonFlake(lcovRes({}, { fail: 1, pass: 1647 }), 'lcov', WIN), false, 'fail 1');
-  assert.equal(isTransientV8CoverageJsonFlake(lcovRes({}, { fail: 12, pass: 1636 }), 'lcov', WIN), false, 'fail 12');
-  assert.equal(isTransientV8CoverageJsonFlake(lcovRes({}, { cancelled: 1, pass: 1647 }), 'lcov', WIN), false, 'cancelled 1');
-  assert.equal(isTransientV8CoverageJsonFlake(lcovRes({}, { tests: 0, pass: 0 }), 'lcov', WIN), false, 'tests 0');
+  assert.equal(isTransientV8CoverageJsonFlake(lcovRes({}, { fail: 1, pass: 1647 }), WIN), false, 'fail 1');
+  assert.equal(isTransientV8CoverageJsonFlake(lcovRes({}, { fail: 12, pass: 1636 }), WIN), false, 'fail 12');
+  assert.equal(isTransientV8CoverageJsonFlake(lcovRes({}, { cancelled: 1, pass: 1647 }), WIN), false, 'cancelled 1');
+  assert.equal(isTransientV8CoverageJsonFlake(lcovRes({}, { tests: 0, pass: 0 }), WIN), false, 'tests 0');
 
   // Both a failure and the warning in one run: the failure wins
   const both = lcovRes({}, { fail: 1, cancelled: 2, pass: 1645 });
-  assert.equal(isTransientV8CoverageJsonFlake(both, 'lcov', WIN), false);
+  assert.equal(isTransientV8CoverageJsonFlake(both, WIN), false);
 });
 
 test('#431 predicate: never matches without a provable test summary', () => {
   // No summary at all
-  assert.equal(isTransientV8CoverageJsonFlake(lcovRes({ stderr: `${FLAKE_WARNING}\n` }), 'lcov', WIN), false);
+  assert.equal(isTransientV8CoverageJsonFlake(lcovRes({ stderr: `${FLAKE_WARNING}\n` }), WIN), false);
   // Incomplete summary (no `fail` line): `fail === 0` is not proven
   const noFail = lcovRes({ stderr: `ℹ tests 10\nℹ pass 10\n${FLAKE_WARNING}\n` });
-  assert.equal(isTransientV8CoverageJsonFlake(noFail, 'lcov', WIN), false);
+  assert.equal(isTransientV8CoverageJsonFlake(noFail, WIN), false);
   const noCancelled = lcovRes({ stderr: `${EMPTY_FILE_WARNING}\nℹ tests 10\nℹ pass 10\nℹ fail 0\n` });
   for (const platform of ['win32', 'linux']) {
-    assert.equal(isTransientV8CoverageJsonFlake(noCancelled, 'lcov', { platform }), false);
+    assert.equal(isTransientV8CoverageJsonFlake(noCancelled, { platform }), false);
   }
   // Summary on the wrong stream for the reporter is not read
   const wrongStream = { status: 1, signal: null, error: null, stdout: `${summary()}\n`, stderr: `${FLAKE_WARNING}\n` };
-  assert.equal(isTransientV8CoverageJsonFlake(wrongStream, 'lcov', WIN), false);
+  assert.equal(isTransientV8CoverageJsonFlake(wrongStream, WIN), false);
   // Indented (nested subtest) summary lines do not count as the top-level summary
   const nested = lcovRes({ stderr: `${summary().replace(/^/gm, '    ')}\n${FLAKE_WARNING}\n` });
-  assert.equal(isTransientV8CoverageJsonFlake(nested, 'lcov', WIN), false);
+  assert.equal(isTransientV8CoverageJsonFlake(nested, WIN), false);
 });
 
 test('#431 predicate: never matches without the exact V8 coverage JSON warning', () => {
   const noWarning = lcovRes({ stderr: `${summary()}\n` });
-  assert.equal(isTransientV8CoverageJsonFlake(noWarning, 'lcov', WIN), false, 'missing warning');
+  assert.equal(isTransientV8CoverageJsonFlake(noWarning, WIN), false, 'missing warning');
 
   for (const other of [
     'Warning: Could not report code coverage. Error: ENOENT: no such file or directory',
@@ -286,25 +278,25 @@ test('#431 predicate: never matches without the exact V8 coverage JSON warning',
     'Error: Cannot find module lcov',
   ]) {
     const res = lcovRes({ stderr: `${summary()}\n${other}\n` });
-    assert.equal(isTransientV8CoverageJsonFlake(res, 'lcov', WIN), false, other);
+    assert.equal(isTransientV8CoverageJsonFlake(res, WIN), false, other);
   }
 });
 
 test('#431 predicate: never matches a clean exit, a signal, a launch error, or a missing result', () => {
-  assert.equal(isTransientV8CoverageJsonFlake(lcovRes({ status: 0 }), 'lcov', WIN), false, 'status 0');
-  assert.equal(isTransientV8CoverageJsonFlake(lcovRes({ status: null, signal: 'SIGTERM' }), 'lcov', WIN), false, 'signal, null status');
-  assert.equal(isTransientV8CoverageJsonFlake(lcovRes({ signal: 'SIGKILL' }), 'lcov', WIN), false, 'signal');
-  assert.equal(isTransientV8CoverageJsonFlake(lcovRes({ error: new Error('spawn ENOENT') }), 'lcov', WIN), false, 'error');
-  assert.equal(isTransientV8CoverageJsonFlake(lcovRes({ status: null }), 'lcov', WIN), false, 'null status');
-  assert.equal(isTransientV8CoverageJsonFlake(lcovRes({ status: undefined }), 'lcov', WIN), false, 'undefined status');
-  assert.equal(isTransientV8CoverageJsonFlake(null, 'lcov', WIN), false);
-  assert.equal(isTransientV8CoverageJsonFlake(undefined, 'lcov', WIN), false);
-  assert.equal(isTransientV8CoverageJsonFlake(lcovRes({ stdout: null, stderr: null }), 'lcov', WIN), false, 'no output');
+  assert.equal(isTransientV8CoverageJsonFlake(lcovRes({ status: 0 }), WIN), false, 'status 0');
+  assert.equal(isTransientV8CoverageJsonFlake(lcovRes({ status: null, signal: 'SIGTERM' }), WIN), false, 'signal, null status');
+  assert.equal(isTransientV8CoverageJsonFlake(lcovRes({ signal: 'SIGKILL' }), WIN), false, 'signal');
+  assert.equal(isTransientV8CoverageJsonFlake(lcovRes({ error: new Error('spawn ENOENT') }), WIN), false, 'error');
+  assert.equal(isTransientV8CoverageJsonFlake(lcovRes({ status: null }), WIN), false, 'null status');
+  assert.equal(isTransientV8CoverageJsonFlake(lcovRes({ status: undefined }), WIN), false, 'undefined status');
+  assert.equal(isTransientV8CoverageJsonFlake(null, WIN), false);
+  assert.equal(isTransientV8CoverageJsonFlake(undefined, WIN), false);
+  assert.equal(isTransientV8CoverageJsonFlake(lcovRes({ stdout: null, stderr: null }), WIN), false, 'no output');
 });
 
 test('#431 predicate: the platform defaults to the host platform', () => {
-  assert.equal(isTransientV8CoverageJsonFlake(lcovRes(), 'lcov'), process.platform === 'win32');
-  assert.equal(isTransientV8CoverageJsonFlake(lcovRes(), 'lcov', {}), process.platform === 'win32');
+  assert.equal(isTransientV8CoverageJsonFlake(lcovRes()), process.platform === 'win32');
+  assert.equal(isTransientV8CoverageJsonFlake(lcovRes(), {}), process.platform === 'win32');
 });
 
 test('#431 main(): the flake check guards exactly one retry, with no loop', () => {

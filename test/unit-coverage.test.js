@@ -2446,12 +2446,18 @@ test('tui/ecosystem: harnesses, items, rail, master layouts, inspector, and acti
 // 9. scripts/check-coverage.mjs
 // ═════════════════════════════════════════════════════════════════════════════
 
-test('check-coverage: LCOV same-name function merging, missing-file accounting, and spec fallback parser', async () => {
-  const {
-    parseLcovReport,
-    parseSpecCoverageReport,
-    isUnsupportedLcovReporterError,
-  } = await import('../scripts/check-coverage.mjs');
+test('check-coverage: the default branch floor accepts 79% and rejects a shortfall', async () => {
+  const { checkThresholds, parseCliArgs } = await import('../scripts/check-coverage.mjs');
+  const options = parseCliArgs([]);
+  const totals = { linesPct: 100, branchesPct: 79, functionsPct: 100 };
+  assert.equal(checkThresholds(totals, options).ok, true);
+  const below = { ...totals, branchesPct: 78.99 };
+  assert.deepEqual(checkThresholds(below, options).failures, ['Branches 78.99% < 79.00%']);
+  assert.equal(checkThresholds(below, parseCliArgs(['--min-branches=78'])).ok, true);
+});
+
+test('check-coverage: LCOV same-name function merging and missing-file accounting', async () => {
+  const { parseLcovReport } = await import('../scripts/check-coverage.mjs');
 
   withTempDir((tmpRepo) => {
     const srcDir = path.join(tmpRepo, 'src');
@@ -2543,69 +2549,5 @@ test('check-coverage: LCOV same-name function merging, missing-file accounting, 
     assert.equal(cli.linesFound, 1);
     assert.equal(cli.linesHit, 0);
     assert.ok(lcovReport.totals.linesPct < 50);
-
-    // Spec coverage parser: tree-indented format (Node 20.13+ / 22+)
-    const treeSpecOutput = [
-      '✔ sample test (1.0ms)',
-      'ℹ start of coverage report',
-      'ℹ --------------------------------------------------',
-      'ℹ file           | line % | branch % | funcs % | uncovered lines',
-      'ℹ --------------------------------------------------',
-      'ℹ bin            |        |          |         | ',
-      'ℹ  cli.mjs       | 100.00 |   100.00 |  100.00 | ',
-      'ℹ src            |        |          |         | ',
-      'ℹ  alpha.js      |  50.00 |    50.00 |   50.00 | 2',
-      'ℹ test           |        |          |         | ',
-      'ℹ  demo.test.js  | 100.00 |   100.00 |  100.00 | ',
-      'ℹ --------------------------------------------------',
-      'ℹ all files      |  75.00 |    75.00 |   75.00 | ',
-      'ℹ --------------------------------------------------',
-      'ℹ end of coverage report',
-    ].join('\n');
-
-    const treeReport = parseSpecCoverageReport(treeSpecOutput, tmpRepo);
-    assert.equal(treeReport.matchedFiles, 2);
-    assert.equal(treeReport.missingFiles, 1);
-    assert.equal(treeReport.files.length, 3);
-    assert.equal(treeReport.files.find((f) => f.file === 'src/alpha.js')?.linesPct, 50);
-    assert.equal(treeReport.files.find((f) => f.file === 'bin/cli.mjs')?.linesPct, 100);
-    assert.equal(treeReport.files.find((f) => f.file === 'src/tui/untested.js')?.linesPct, 0);
-    assert.equal(treeReport.files.some((f) => f.file.startsWith('test/')), false);
-
-    // Spec coverage parser: flat relative-path format (Node 20.0–20.12)
-    const flatSpecOutput = [
-      'ℹ start of coverage report',
-      'ℹ file                | line % | branch % | funcs % | uncovered lines',
-      'ℹ bin/cli.mjs         | 100.00 |   100.00 |  100.00 | ',
-      'ℹ src/alpha.js        |  50.00 |    75.00 |  100.00 | 2',
-      'ℹ src/tui/untested.js |  25.00 |    50.00 |    0.00 | 2-4',
-      'ℹ all files           |  58.33 |    75.00 |   66.67 | ',
-      'ℹ end of coverage report',
-    ].join('\n');
-
-    const flatReport = parseSpecCoverageReport(flatSpecOutput, tmpRepo);
-    assert.equal(flatReport.matchedFiles, 3);
-    assert.equal(flatReport.missingFiles, 0);
-    assert.equal(flatReport.files.find((f) => f.file === 'src/tui/untested.js')?.linesUncovered, 3);
-    assert.equal(flatReport.files.find((f) => f.file === 'src/tui/untested.js')?.linesFound, 4);
-
-    // Unsupported lcov reporter detection
-    assert.equal(
-      isUnsupportedLcovReporterError({
-        status: 1,
-        stderr: "Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'lcov' imported from /repo/",
-        stdout: '',
-      }),
-      true
-    );
-    assert.equal(
-      isUnsupportedLcovReporterError({
-        status: 1,
-        stderr: 'AssertionError [ERR_ASSERTION]: Expected values to be strictly equal',
-        stdout: '',
-      }),
-      false
-    );
-    assert.equal(isUnsupportedLcovReporterError({ status: 0, stderr: 'lcov', stdout: '' }), false);
   });
 });
