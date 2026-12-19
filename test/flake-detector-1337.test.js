@@ -64,6 +64,20 @@ test('#1337: preserve nested paths and equal basenames, ignore directives only o
   ] });
 });
 
+test('#1337: empty directive strings count and long names retain distinct, stable labels', async () => {
+  const prefix = 'x'.repeat(600);
+  const events = [
+    event('fail', { name: 'pending', todo: '' }),
+    event('pass', { name: 'skipped', skip: '' }),
+    ...['a', 'b', 'a'].map((suffix) => event('fail', { name: prefix + suffix, todo: false })),
+  ];
+  const lines = await Array.fromAsync(flakeReporter(events));
+  assert.deepEqual(lines.map((line) => JSON.parse(line).type), ['todo', 'skip', 'fail', 'fail', 'fail']);
+  const { failures } = await collectFailures(Readable.from(lines));
+  assert.equal(failures.length, 2);
+  assert.ok(failures.every((name) => name.length < prefix.length));
+});
+
 test('#1337: hide external Windows, Unix and WSL paths even for a file-level failure', async () => {
   const events = ['C:\\work\\project\\win.js', '/opt/project/unix.js', '/mnt/c/work/wsl.js']
     .map((file) => event('fail', { file, name: file }));
@@ -108,6 +122,7 @@ test('#1337: two real runs ignore TAP-like text, diagnostics and expected failur
       t.diagnostic('not ok 3 - fake');
     });
     test.todo('expected', () => { throw new Error('later'); });
+    test('empty todo', { todo: '' }, () => { throw new Error('later'); });
     test.skip('skip', () => {});
   `);
   assert.equal(result.status, 0, result.stderr);
