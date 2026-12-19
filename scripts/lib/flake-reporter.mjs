@@ -22,8 +22,11 @@ function nameChunk(text, start) {
   const left = text.slice(end - 1024, end);
   const right = text.slice(end, end + 1024);
   if (summary(left, Infinity) + summary(right, Infinity) !== summary(left + right, Infinity)) {
-    const before = left.trimEnd().lastIndexOf(' ');
-    return text.slice(start, end - left.length + before + 1);
+    const prefix = chunk.slice(0, middle + offset).trimEnd();
+    for (let i = prefix.length - 1; i >= 0; i--) {
+      if (/\s/.test(prefix[i])) return chunk.slice(0, i + 1);
+    }
+    return chunk;
   }
   return text.slice(start, end);
 }

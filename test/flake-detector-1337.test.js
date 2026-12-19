@@ -87,6 +87,10 @@ test('#1337: empty directive strings count and long names retain distinct, stabl
     name: 'x'.repeat(32767) + ' Bearer ' + c.repeat(24) + ' ' + 'y'.repeat(34000),
   }));
   assert.equal((await collectFailures(Readable.from(flakeReporter(auth)))).failures.length, 1);
+  const mixed = ['a', 'b'].map((c) => event('fail', {
+    name: 'x'.repeat(30750) + ' /tmp/' + c.repeat(2000) + '\tBearer ' + c.repeat(24) + ' ' + 'y'.repeat(34000),
+  }));
+  assert.equal((await collectFailures(Readable.from(flakeReporter(mixed)))).failures.length, 1);
   const repeated = ['one', 'two'].map((dir) => event('fail', { name: `${prefix} /tmp/${dir}` }));
   const normalized = await collectFailures(Readable.from(flakeReporter(repeated)));
   assert.equal(normalized.failures.length, 1, 'redacted temporary paths must not change the suffix');
