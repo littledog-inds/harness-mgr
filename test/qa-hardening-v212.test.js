@@ -21,6 +21,7 @@ import { CHANGELOG_URL } from '../src/tui/changelog.js';
 import { createWelcomeModalState, buildWelcomeModal, loadBundledWhatsNew } from '../src/tui/welcome.js';
 import { buildPathShadowModal } from '../src/tui/path-shadow.js';
 import { cmdDedupe } from '../src/cli/doctor.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const execFileAsync = promisify(execFile);
 const __filename = fileURLToPath(import.meta.url);
@@ -253,7 +254,8 @@ test('#563 dim6: concurrent hm config theme processes never corrupt config.json'
   try {
     const env = makeIsolatedEnv(tmp);
     const themes = ['nord', 'dracula', 'monokai', 'tokyo-night'];
-    await Promise.all(
+    // A failed writer must not trigger teardown while its siblings still use the directory.
+    const writes = await Promise.allSettled(
       themes.map((t) =>
         execFileAsync(process.execPath, [HM_BIN, 'config', 'theme', t, '--json'], {
           cwd: REPO_ROOT,
@@ -262,11 +264,14 @@ test('#563 dim6: concurrent hm config theme processes never corrupt config.json'
         })
       )
     );
+    for (const write of writes) {
+      if (write.status === 'rejected') throw write.reason;
+    }
     const raw = fs.readFileSync(path.join(env.HM_CONFIG_DIR, 'config.json'), 'utf8');
     const parsed = JSON.parse(raw);
     assert.ok(themes.includes(parsed.theme), `unexpected theme after concurrent writes: ${parsed.theme}`);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
