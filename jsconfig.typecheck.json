@@ -1,6 +1,7 @@
 {
   "extends": "./jsconfig.json",
   "compilerOptions": {
+    "lib": ["ESNext", "DOM", "DOM.Iterable", "DOM.AsyncIterable"],
     "checkJs": true,
     "strict": false,
     "skipLibCheck": true,

@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import { TYPE_CONTRACT_VERSION, CORE_TYPE_NAMES } from '../src/types.js';
+import { buildExternalEnv } from '../scripts/external-tool.mjs';
 import {
   DEFAULT_TYPECHECK_PROJECT,
   resolveTscCommand,
@@ -81,6 +82,7 @@ test('#149: src/types.js exports frozen contract metadata and defines core @type
 
 test('#149: jsconfig.json and jsconfig.typecheck.json are valid and package.json stays zero-dep', () => {
   const jsconfig = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'jsconfig.json'), 'utf8'));
+  assert.equal(jsconfig.compilerOptions.target, 'ESNext');
   assert.equal(jsconfig.compilerOptions?.allowJs, true);
   assert.equal(jsconfig.compilerOptions?.noEmit, true);
   assert.equal(jsconfig.compilerOptions?.types, undefined);
@@ -88,6 +90,11 @@ test('#149: jsconfig.json and jsconfig.typecheck.json are valid and package.json
 
   const tcConfig = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, DEFAULT_TYPECHECK_PROJECT), 'utf8'));
   assert.equal(tcConfig.extends, './jsconfig.json');
+  const options = { ...jsconfig.compilerOptions, ...tcConfig.compilerOptions };
+  assert.equal(options.target, 'ESNext');
+  assert.ok(options.lib.includes('ESNext'));
+  assert.equal(options.noEmit, true);
+  assert.equal(options.noCheck, undefined);
   assert.equal(tcConfig.compilerOptions?.checkJs, true);
   assert.deepEqual(tcConfig.compilerOptions?.types, []);
   assert.ok(Array.isArray(tcConfig.include) && tcConfig.include.includes('types/node-runtime.d.ts'));
@@ -105,6 +112,32 @@ test('#149: jsconfig.json and jsconfig.typecheck.json are valid and package.json
   assert.equal(tools.devDependencies.typescript, '7.0.2');
   assert.match(ciYml, /HM_REQUIRE_TSC:\s*'1'/);
   assert.match(ciYml, /npm run typecheck/);
+});
+
+test('#1339: checkJs resolves using, DisposableStack, RegExp.escape and Set methods', (t) => {
+  const tsc = resolveTscCommand(REPO_ROOT);
+  if (!tsc.found) return t.skip('tsc not on PATH');
+  // Compile only. The minimum supported Node version need not parse or run the probe.
+  const dir = makeTempDir('hm typecheck 1339 ');
+  t.after(() => rmTemp(dir));
+  fs.writeFileSync(path.join(dir, DEFAULT_TYPECHECK_PROJECT), JSON.stringify({
+    extends: path.join(REPO_ROOT, DEFAULT_TYPECHECK_PROJECT),
+    include: [path.join(REPO_ROOT, 'types', 'node-runtime.d.ts'), 'probe.mjs'],
+  }));
+  fs.writeFileSync(path.join(dir, 'probe.mjs'), `
+    using stack = new DisposableStack();
+    stack.defer(() => {});
+    const escaped = RegExp.escape('a+b');
+    new Set([escaped]).union(new Set(['c'])).has('c');
+    // @ts-expect-error RegExp.escape requires a string
+    RegExp.escape(42);
+    // @ts-expect-error using requires a disposable resource
+    using invalid = {};
+  `);
+  const result = spawnSync(tsc.command, [...tsc.prefixArgs, '-p', DEFAULT_TYPECHECK_PROJECT], {
+    cwd: dir, env: buildExternalEnv(REPO_ROOT), encoding: 'utf8', shell: false, windowsHide: true, timeout: 120_000,
+  });
+  assert.equal(result.status, 0, result.error?.message || result.stdout || result.stderr);
 });
 
 test('#149: parseTypecheckArgs handles flags, env vars, precedence, --project, and conflicts', () => {
