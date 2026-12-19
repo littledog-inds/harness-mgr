@@ -208,6 +208,7 @@ export function scanModuleImportsStrict(src) {
           const specTok = tokens[j + 1];
           if (specTok && specTok.type === 'string') {
             specifiers.push({ specifier: specTok.value, line: specTok.line, kind: 'static' });
+            i = j + 1; // Imported names can themselves be keywords.
           } else {
             errors.push({ line: cur.line, message: 'Missing module specifier after from' });
           }
@@ -239,6 +240,7 @@ export function scanModuleImportsStrict(src) {
       let j = i + 2;
       if (tokens[j]?.type === 'ident' && tokens[j].value === 'as') {
         j += 2;
+        i = j - 1; // Skip the namespace alias.
       }
       if (tokens[j]?.type === 'ident' && tokens[j].value === 'from') {
         if (tokens[j + 1]?.type === 'string') {
@@ -261,6 +263,7 @@ export function scanModuleImportsStrict(src) {
         else if (tokens[j].type === 'punct' && tokens[j].value === '}') braceDepth--;
         j++;
       }
+      i = j - 1; // Exported names such as `import` are not declarations.
       if (braceDepth > 0) {
         errors.push({ line: tok.line, message: 'Unclosed export specifier brace' });
       } else if (tokens[j]?.type === 'ident' && tokens[j].value === 'from') {

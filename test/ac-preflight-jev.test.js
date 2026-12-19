@@ -773,6 +773,7 @@ test('--affected runs scripts/test-affected.mjs and never satisfies full-suite n
   const status = await preflight(
     { issue: '1141', affected: true, base: 'origin/main' },
     {
+      captureScope: () => ({ ok: true, diff: 'tested patch' }),
       check(args) {
         seenChecks.push(args);
         return 0;
@@ -795,6 +796,7 @@ test('--affected runs scripts/test-affected.mjs and never satisfies full-suite n
   const commitStatus = await preflight(
     { issue: '1141', affected: true, commit: true },
     {
+      captureScope: () => ({ ok: true, diff: 'tested patch' }),
       check(args) {
         commitChecks.push(args);
         return 0;
@@ -832,9 +834,65 @@ test('--affected runs scripts/test-affected.mjs and never satisfies full-suite n
   assert.ok(evidence.includes('- [x] Run npm run test:affected.'));
 });
 
+test('--affected rejects a changed diff before assessment, evidence output or commit', async () => {
+  for (const commit of [false, true]) {
+    let diff = commit ? 'original staged patch' : 'branch patch';
+    const warnings = [];
+    const status = await preflight({ issue: '1141', affected: true, commit, evidenceOut: 'unused' }, {
+      captureScope: () => ({ ok: true, diff }),
+      resolveAffectedArgs: () => ['scripts/test-affected.mjs', '--base', commit ? 'HEAD' : 'main...HEAD'],
+      check(args) {
+        if (args[0] === 'scripts/test-affected.mjs') diff = 'new staged patch';
+        return 0;
+      },
+      assessChange: () => assert.fail('must not assess the new patch'),
+      writeOutput: () => assert.fail('must not publish stale evidence'),
+      commitStaged: () => assert.fail('must not commit untested changes'),
+      warn: message => warnings.push(message),
+    });
+    assert.equal(status, 1);
+    assert.match(warnings[0], /Review scope changed/);
+  }
+});
+
+test('--affected --commit rejects unavailable snapshots and changes during assessment or output', async () => {
+  for (const phase of ['initial', 'assessment', 'capture failure', 'output', 'stable']) {
+    const failure = { ok: false, reason: 'test worktree differs from review scope' };
+    let snapshot = phase === 'initial' ? failure : { ok: true, diff: 'staged patch' };
+    const changed = { ok: true, diff: 'untested patch' };
+    const events = [];
+    const warnings = [];
+    const status = await preflight({ issue: '1141', affected: true, commit: true, evidenceOut: 'unused' }, {
+      captureScope: () => snapshot,
+      check: () => 0,
+      async assessChange(_issue, _base, _checks, { testedDiff }) {
+        events.push('assess');
+        assert.equal(testedDiff.diff, 'staged patch');
+        if (phase === 'assessment') snapshot = changed;
+        if (phase === 'capture failure') snapshot = failure;
+        return { verdict: 'pass', criteria: [] };
+      },
+      writeOutput() {
+        events.push('output');
+        if (phase === 'output') snapshot = changed;
+      },
+      log() {},
+      warn: message => warnings.push(message),
+      commitStaged() { events.push('commit'); return 0; },
+    });
+    assert.equal(status, phase === 'stable' ? 0 : 1, phase);
+    assert.equal(warnings.length, phase === 'stable' ? 0 : 1, phase);
+    const expected = phase === 'initial' ? [] : ['assess'];
+    if (phase === 'output' || phase === 'stable') expected.push('output');
+    if (phase === 'stable') expected.push('commit');
+    assert.deepEqual(events, expected, phase);
+  }
+});
+
 test('--affected cannot certify equivalent full-suite commands or aliases', async () => {
   for (const command of [
     'node --test', 'npm t', 'npm --silent test', 'npm run --silent test', 'npm tst', 'node ./scripts/run-tests.mjs',
+    'npm --silent "test"', 'npm --prefix "./my project" test', "npm --prefix './one and two' run test", 'npm.cmd --prefix="C:\\my project" test',
     '**npm test**', 'npm --prefix . test', 'npm.cmd test', 'npm.exe --prefix ./repo run test', 'node.exe --test',
     'npm run test:affected -- --all', 'node scripts/test-affected.mjs --all', '[npm test](docs/ci.md)',
   ]) {
@@ -868,6 +926,7 @@ test('--affected keeps punctuation after npm test distinct from script names and
   const warnings = [];
   let evidence;
   const status = await preflight({ issue: '1141', commit: true, affected: true, formatPrEvidence: true }, {
+    captureScope: () => ({ ok: true, diff: 'tested patch' }),
     check: () => 0,
     assessChange: (_issue, _base, tests) => evaluate({
       ...sample, tests,

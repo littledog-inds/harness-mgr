@@ -69,7 +69,6 @@ function makeSampleFixture(t, extraFiles = {}) {
     'test/api-json-contracts-275.test.js': "import test from 'node:test';\ntest('api-json', () => {});\n",
     'test/desktop-catalog-214.test.js': "import test from 'node:test';\ntest('catalog', () => {});\n",
     'test/ci-matrix-424.test.js': "import test from 'node:test';\ntest('ci-matrix', () => {});\n",
-    'test/lint-codeql-workflow-757.test.js': "import test from 'node:test';\ntest('workflow-lint', () => {});\n",
     'test/columns-manpage-239.test.js': "import test from 'node:test';\ntest('manpage', () => {});\n",
     'test/docs-structure.test.js': "import test from 'node:test';\ntest('docs-struct', () => {});\n",
     'test/trust-index-306.test.js': "import test from 'node:test';\ntest('trust', () => {});\n",
@@ -142,7 +141,9 @@ test('circular imports terminate cleanly and non-literal dynamic import(expr) do
 });
 
 test('non-JS contract triggers select matching tests for catalog, workflows, manpage, and docs', (t) => {
-  const root = makeSampleFixture(t);
+  const root = makeSampleFixture(t, {
+    'test/lint-codeql-workflow-757.test.js': "import test from 'node:test';\ntest('workflow-lint', () => {});\n",
+  });
   const graph = buildImportGraph(root);
 
   const catalogSel = selectAffectedTests({ changedFiles: ['catalog/registry.json'], graph });
@@ -310,6 +311,18 @@ test('parenthesized literal dynamic imports resolve while concatenated expressio
   const exprScan = scanModuleImportsStrict("import(('a') + ('b'));");
   assert.equal(exprScan.ok, true);
   assert.deepEqual(exprScan.specifiers, []);
+});
+
+test('import and export aliases are not declarations', () => {
+  const scan = scanModuleImportsStrict(`
+    import { import as load } from './a.js';
+    export { load as import };
+    export * as import from './b.js';
+    export { import as export } from './c.js';
+    import('./d.js');
+  `);
+  assert.deepEqual(scan.errors, []);
+  assert.deepEqual(scan.specifiers.map(s => s.specifier), ['./a.js', './b.js', './c.js', './d.js']);
 });
 
 test('tokenizer diagnostics allow valid template regex interpolations and report unterminated literals cleanly', () => {
@@ -581,9 +594,16 @@ test('live repository graph parses cleanly with zero errors and resolves scripts
   assert.equal(sel.fallbackToAll, false);
   assert.deepEqual(sel.selectedTests, [
     'test/ac-preflight-jev.test.js',
+    'test/lint-codeql-workflow-757.test.js',
+    'test/repo-slug-guard.test.js',
     'test/test-affected-1141.test.js',
     'test/typecheck-coverage-484.test.js',
   ]);
+
+  const script = selectAffectedTests({ changedFiles: ['scripts/ac-preflight-jev.mjs'], graph });
+  assert.equal(script.fallbackToAll, false);
+  assert.ok(script.selectedTests.includes('test/lint-codeql-workflow-757.test.js'));
+  assert.ok(script.selectedTests.includes('test/repo-slug-guard.test.js'));
 
   // Parenthesized dynamic imports in command-loaders, subprocess scripts, and non-JS triggers resolve in live repo.
   const sbomSel = selectAffectedTests({ changedFiles: ['src/cli/sbom.js'], graph });

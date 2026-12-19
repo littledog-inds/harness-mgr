@@ -102,7 +102,10 @@ function parseCheckOnlyNames(ac) {
 // Recognize full-suite invocations even when npm options precede the command.
 // Named scripts (test:affected, test:unit, etc.) and Node's test-* flags are distinct.
 function mentionsFullSuite(text) {
-  const normalized = text.toLowerCase().replace(/[`*'"]/gu, '').replaceAll('__', '').replaceAll('\\', '/');
+  // Keep a quoted option value in one token, even across spaces or command delimiters.
+  const normalized = text.toLowerCase()
+    .replace(/((?:--(?:prefix|workspace|userconfig|loglevel|registry|cache)|-w)(?:=|\s+))(?:"[^"\r\n]*"|'[^'\r\n]*')/gu, '$1value')
+    .replace(/[`*'"]/gu, '').replaceAll('__', '').replaceAll('\\', '/');
   if (/\b(?:all|every|entire|full|complete)\s+(?:[\d,]+\s+)?(?:tests?\b|suite\b)/u.test(normalized)) return true;
   if (/\btest suite\b/u.test(normalized)) return true;
   for (const command of normalized.split(/[;&|()[\]\n]+|\b(?:and|then|or)\b/u)) {
@@ -643,10 +646,10 @@ export function collectValidatedDiff(
   return { ok: true, diff: rawDiff };
 }
 
-async function assess(issue, base, tests, { commit = false, fallbackBase = undefined } = {}) {
+async function assess(issue, base, tests, { commit = false, fallbackBase = undefined, testedDiff } = {}) {
   const key = process.env.TYPESAFE_API_KEY;
   if (!key) return skip('no API key');
-  const diffResult = collectValidatedDiff(base, { commit, fallbackBase });
+  const diffResult = testedDiff ?? collectValidatedDiff(base, { commit, fallbackBase });
   if (!diffResult.ok) return skip(diffResult.reason);
   const rawDiff = diffResult.diff;
 
@@ -713,6 +716,7 @@ export function resolveAffectedTestArgs(
 export async function preflight({ issue, base, diffRef, fallbackBase, commit, affected = false, jsonOut, formatPrEvidence: printPrEvidence, evidenceOut }, {
   check = runCheck,
   resolveAffectedArgs = resolveAffectedTestArgs,
+  captureScope = collectValidatedDiff,
   assessChange = assess, log = console.log, warn = console.error,
   writeOutput = writeSafeOutputFile,
   commitStaged = runCommit,
@@ -731,12 +735,25 @@ export async function preflight({ issue, base, diffRef, fallbackBase, commit, af
   const effectiveFallbackBase = commit || effectiveBase
     ? null
     : (fallbackBase || DEFAULT_FALLBACK_BASE);
+  const scope = { commit: Boolean(commit), fallbackBase: effectiveFallbackBase };
+  const testedDiff = affected ? captureScope(effectiveBase, scope) : null;
+  if (affected && commit && !testedDiff.ok) {
+    warn('Cannot check the staged diff for affected tests: ' + testedDiff.reason);
+    return 1;
+  }
+  function scopeChanged() {
+    if (!affected || !testedDiff.ok) return false;
+    const current = captureScope(effectiveBase, scope);
+    if (current.ok && current.diff === testedDiff.diff) return false;
+    warn('Review scope changed during affected preflight. Run preflight again.');
+    return true;
+  }
   const tests = [];
   for (const [name, ...args] of CHECKS) {
     const isFullTestCheck = args.length === 1 && args[0] === '--test';
     const checkName = affected && isFullTestCheck ? 'affected tests' : name;
     const checkArgs = affected && isFullTestCheck
-      ? resolveAffectedArgs({ base: effectiveBase, commit: Boolean(commit), fallbackBase: effectiveFallbackBase })
+      ? resolveAffectedArgs({ base: effectiveBase, ...scope })
       : args;
     if (check(checkArgs) !== 0) {
       warn('Failed deterministic check: ' + checkName);
@@ -744,10 +761,13 @@ export async function preflight({ issue, base, diffRef, fallbackBase, commit, af
     }
     tests.push(checkName + ' passed');
   }
-  const result = await assessChange(issue, effectiveBase, tests, {
-    commit: Boolean(commit),
-    fallbackBase: effectiveFallbackBase,
-  });
+  // A newly staged change can replace a branch diff while the worktree stays clean.
+  // Compare the actual diff, not just the ref names, and assess only the tested snapshot.
+  if (scopeChanged()) return 1;
+  const result = affected && !testedDiff.ok
+    ? skip(testedDiff.reason)
+    : await assessChange(issue, effectiveBase, tests, affected ? { ...scope, testedDiff } : scope);
+  if (scopeChanged()) return 1;
   const record = { issue, ...result };
   const jsonLine = JSON.stringify(record);
   if (jsonOut) {
@@ -768,6 +788,7 @@ export async function preflight({ issue, base, diffRef, fallbackBase, commit, af
     if (unchecked.length) warn('Run full preflight for issue #' + issue + ': ' + unchecked.map(row => row.ac).join(', '));
     if (result.verdict === 'missing') return 1;
   }
+  if (commit && scopeChanged()) return 1;
   return commit ? commitStaged() ?? 1 : 0;
 }
 

@@ -672,7 +672,11 @@ export function selectAffectedTests({
     return failSafeAll(pendingFallbackReason);
   }
 
-  // Always include fast global invariant tests for relevant change scopes.
+  // These checks walk the repository without importing the files they check.
+  addTestReason(reasonsByTest, allTestSet, 'test/repo-slug-guard.test.js', 'invariant:repo-slug');
+  if (normalizedChanges.some(rel => JS_FILE_RE.test(rel))) {
+    addTestReason(reasonsByTest, allTestSet, 'test/lint-codeql-workflow-757.test.js', 'invariant:codeql-patterns');
+  }
   if (hasCodeChange) {
     addTestReason(reasonsByTest, allTestSet, 'test/perf-startup.test.js', 'invariant:perf-startup');
   }
