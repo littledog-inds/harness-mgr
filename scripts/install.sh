@@ -231,6 +231,8 @@ set_release_node_minimum() {
     MIN_NODE_MINOR=0
   fi
   MIN_NODE_VERSION="${MIN_NODE_MAJOR}.${MIN_NODE_MINOR}.0"
+  # resolve_latest_archive temporarily lowers the probe minimum, not the installation advice.
+  RECOMMENDED_NODE_VERSION="$MIN_NODE_VERSION"
 }
 set_release_node_minimum "$REQUESTED_VERSION"
 
@@ -1170,11 +1172,12 @@ EOF
 EOF
   fi
   if [ "$need_node" -eq 1 ]; then
+    local recommended_major="${RECOMMENDED_NODE_VERSION%%.*}"
     cat >&2 <<EOF
-  Install Node.js >= ${MIN_NODE_VERSION} (no root required with fnm or nvm):
+  Install Node.js >= ${RECOMMENDED_NODE_VERSION} (no root required with fnm or nvm):
     Debian/Ubuntu/WSL: sudo apt-get update && sudo apt-get install -y nodejs
-    fnm:               curl -fsSL https://fnm.vercel.app/install | bash && fnm install ${MIN_NODE_MAJOR} && fnm use ${MIN_NODE_MAJOR}
-    nvm:               curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.1/install.sh | bash && nvm install ${MIN_NODE_MAJOR} && nvm use ${MIN_NODE_MAJOR}
+    fnm:               curl -fsSL https://fnm.vercel.app/install | bash && fnm install ${recommended_major} && fnm use ${recommended_major}
+    nvm:               curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.1/install.sh | bash && nvm install ${recommended_major} && nvm use ${recommended_major}
     NodeSource (apt):  https://github.com/nodesource/distributions
     Homebrew (macOS):  brew install node
     Official download: https://nodejs.org/
@@ -1367,7 +1370,7 @@ install_prerequisites() {
           if ! node_meets_minimum "${apt_node_version%%[+~-]*}"; then
             err "apt candidate for 'nodejs' is '${apt_node_cand:-(none)}', which does not satisfy Node.js >= ${MIN_NODE_VERSION}."
             err "Refusing to run 'apt-get install -y nodejs' with an outdated or unavailable Node.js package."
-            err "Install Node.js >= ${MIN_NODE_VERSION} via NodeSource, fnm, or nvm, then re-run this installer."
+            err "Install Node.js >= ${RECOMMENDED_NODE_VERSION} via NodeSource, fnm, or nvm, then re-run this installer."
             print_manual_fallback "$need_git" "$need_node" "$need_tar" "$need_dl"
             exit 1
           fi
@@ -1445,8 +1448,11 @@ run_check_only() {
   printf '%sHarness Manager (hm) — environment check%s\n' "$C_BOLD" "$C_RESET"
   if [ "$USE_GIT" -eq 1 ]; then
     printf '  mode:        git (--git)\n'
+  elif [ -n "$REQUESTED_VERSION" ]; then
+    printf '  mode:        release archive (%s; no git required)\n' "$REQUESTED_VERSION"
   else
-    printf '  mode:        release archive (default; no git required)\n'
+    printf '  mode:        release archive (no git required)\n'
+    printf '  Offline check assumes v3. Use --check-only --version <tag> to check a specific release.\n'
   fi
 
   if [ "$NODE_OK" -eq 1 ]; then

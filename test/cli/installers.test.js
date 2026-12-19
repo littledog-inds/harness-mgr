@@ -20,6 +20,7 @@ const SUBPROCESS_TIMEOUT_MS = 120_000;
 test('#1341: both installers default to Node.js 24.11.0 or newer', () => {
   const ps = fs.readFileSync(INSTALL_PS1, 'utf8');
   assert.ok(ps.includes("$Script:MinNodeVersion = [version]'24.11.0'"));
+  assert.ok(ps.includes('Offline check assumes v3. Use -CheckOnly -Version <tag>'));
   assert.ok(ps.includes('if (-not $requestedTag -and -not $CheckOnly)'));
   assert.ok(ps.includes('$requestedTag = Get-LatestReleaseTag'));
   assert.ok(ps.indexOf('$requestedTag = Get-LatestReleaseTag') < ps.indexOf('$nodeStatus = Get-NodeStatus'));
@@ -391,6 +392,7 @@ test('installers: scripts/install.ps1 offline -CheckOnly & flag validation in is
       0,
       `install.ps1 -CheckOnly should exit 0\nstdout:\n${okRes.stdout}\nstderr:\n${okRes.stderr}`
     );
+    assert.ok(okRes.stdout.includes('Offline check assumes v3. Use -CheckOnly -Version <tag>'));
     assert.ok(okRes.stdout.includes('Check-only mode'), 'install.ps1 -CheckOnly should announce check-only mode');
     assert.ok(
       okRes.stdout.includes('Nerd Font: not detected'),
@@ -539,6 +541,7 @@ test('installers: scripts/install.ps1 offline -CheckOnly & flag validation in is
     for (const [tag, minimum] of [['v2.5.0', '20.0.0'], ['2.16.2', '20.0.0'], ['v2.17.0', '22.0.0'], ['2.17.1', '22.0.0'], ['v3.0.0', '24.11.0']]) {
       const pinnedRes = runPs1(['-CheckOnly', '-Version', tag, '-InstallDir', installDir]);
       assert.equal(pinnedRes.status, 0, pinnedRes.stdout + pinnedRes.stderr);
+      assert.ok(!pinnedRes.stdout.includes('assumes v3'));
       assert.ok(pinnedRes.stdout.includes(tag.startsWith('v') ? tag : `v${tag}`), tag);
       assert.ok(pinnedRes.stdout.includes(`(>= ${minimum})`), pinnedRes.stdout);
     }
@@ -681,6 +684,12 @@ test('installers: scripts/install.sh bash -n, --help, --check-only & flag valida
     );
     assert.equal(fs.existsSync(installDir), false, '--check-only must not create target install directory');
     assert.equal(fs.existsSync(path.join(iso.home, '.local', 'bin')), false, '--check-only must not create wrapper bin dir');
+
+    assert.ok(checkRes.stdout.includes('Offline check assumes v3. Use --check-only --version <tag>'));
+    const pinnedCheck = runSh(['--check-only', '--version', 'v2.17.2', '--dir', installDir]);
+    assert.equal(pinnedCheck.status, 0, pinnedCheck.stderr);
+    assert.ok(!pinnedCheck.stdout.includes('assumes v3'));
+    assert.ok(pinnedCheck.stdout.includes('>= 22.0.0'));
 
     // 3b. --check-only --install-font still mutates nothing and exits 0
     const checkInstallFontRes = runSh(['--check-only', '--install-font', '--dir', installDir], {
@@ -1231,6 +1240,24 @@ test('installers: install.sh WSL interop node guard, apt fallback hint, and WSL 
     ].join('; '));
     assert.equal(fresh.status, 0, fresh.stderr);
     assert.match(fresh.stdout, /need 22\.0\.0[\s\S]*need 24\.11\.0/);
+
+    // An unavailable bootstrap package must not cause a recommendation below the v3 floor.
+    const bootstrap = runBashSnippet([
+      'resolve_node_path() { printf ""; }',
+      'detect_pkg_manager() { printf apt-get; }',
+      'resolve_sudo() { return 0; }',
+      'run_privileged() { return 0; }',
+      'get_apt_nodejs_candidate() { printf 20.19.0; }',
+      'resolve_latest_archive',
+    ].join('; '), { args: ['--yes'] });
+    assert.equal(bootstrap.status, 1, bootstrap.stderr);
+    assert.ok(bootstrap.stderr.includes("apt candidate for 'nodejs' is '20.19.0'"), bootstrap.stderr);
+    assert.ok(bootstrap.stderr.includes('Install Node.js >= 24.11.0'));
+    assert.ok(bootstrap.stderr.includes('fnm install 24 && fnm use 24'));
+    assert.ok(bootstrap.stderr.includes('nvm install 24 && nvm use 24'));
+    const pinnedAdvice = runBashSnippet('print_manual_fallback 0 1 0 0', { args: ['--version', 'v2.17.2'] });
+    assert.equal(pinnedAdvice.status, 0, pinnedAdvice.stderr);
+    assert.ok(pinnedAdvice.stderr.includes('fnm install 22 && fnm use 22'));
 
     // 3. run_check_only exits 1 and reports UNSUPPORTED (WSL interop) when node resolves under /mnt/*
     const checkOnlyRes = runBashSnippet(

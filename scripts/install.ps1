@@ -3650,7 +3650,7 @@ if ($CheckOnly) {
   } elseif ($requestedTag) {
     "GitHub Release archive ($requestedTag; no git required)"
   } else {
-    'GitHub Release archive (latest; no git required)'
+    'GitHub Release archive (no git required). Offline check assumes v3. Use -CheckOnly -Version <tag> to check a specific release.'
   }
   Write-Info "Check-only mode (no changes will be made) - mode: $modeLabel"
   Write-Host ''
