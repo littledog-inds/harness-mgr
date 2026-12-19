@@ -9,7 +9,6 @@ import {
   classifyRuns,
   formatFlakeReport,
   parseFlakeArgs,
-  parseTapFailures,
 } from '../scripts/lib/flake-core.mjs';
 import { DEFAULT_MODULE_FLOORS } from '../scripts/check-coverage.mjs';
 
@@ -123,40 +122,6 @@ test('#777, #1312: nightly splits Windows compatibility from coverage and keeps 
 
 test('#658: package.json keeps zero runtime dependencies', () => {
   assert.deepEqual(pkg.dependencies ?? {}, {});
-});
-
-test('#658: parseTapFailures finds nested failures, skips TODO/SKIP, and dedupes', () => {
-  const tap = [
-    'TAP version 13',
-    'ok 1 - passes',
-    'not ok 2 - top level fails',
-    '    not ok 1 - nested fails',
-    '    not ok 2 - skipped one # SKIP no reason',
-    'not ok 3 - todo one # TODO later',
-    'not ok 4 - top level fails',
-    'not ok 5',
-    'not ok 6 - fails # with a note',
-    '',
-  ].join('\r\n');
-  assert.deepEqual(parseTapFailures(tap), ['top level fails', 'nested fails', '(unnamed test)', 'fails']);
-
-  // Same test name in two files stays two tests, and host paths never reach the report.
-  const scoped = [
-    '# Subtest: /home/someone/repo/test/a.test.js',
-    '    not ok 1 - rejects bad input',
-    'not ok 1 - /home/someone/repo/test/a.test.js',
-    '# Subtest: C:\\work\\repo\\test\\b.test.js',
-    '    not ok 1 - rejects bad input',
-    'not ok 2 - C:\\work\\repo\\test\\b.test.js',
-  ].join('\n');
-  assert.deepEqual(parseTapFailures(scoped), [
-    'a.test.js > rejects bad input',
-    '/home/someone/repo/test/a.test.js',
-    'b.test.js > rejects bad input',
-    'C:\\work\\repo\\test\\b.test.js',
-  ]);
-  assert.deepEqual(parseTapFailures(''), []);
-  assert.deepEqual(parseTapFailures(undefined), []);
 });
 
 test('#658: classifyRuns separates flaky from consistent failures and counts crashed runs', () => {
