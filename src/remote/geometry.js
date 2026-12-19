@@ -87,16 +87,16 @@ function isAsciiDialog(grid, x, y, x2) {
     if (!ASCII_SIDES.has(row[x]) || !ASCII_SIDES.has(row[x2])) sidesContinue = false;
     if (row[x] !== '+' || row[x2] !== '+' || row[x + 1] !== '-' || row[x2 - 1] !== '-') continue;
     // A background rule can touch the bottom too. Look for a wider panel
-    // only where the top and bottom rules end in the same column.
+    // where a bottom corner lines up with a vertical side, even if the top is clipped.
     for (const step of [-1, 1]) {
       let col = (step < 0 ? x : x2) + step;
       if (row[col] !== '-') continue;
       while (row[col] === '-' || (row[col] === '+' && row[col + step] === '-')) col += step;
-      if (row[col] !== '+' || grid[y][col - step] !== '-' || grid[y][col] === '-') continue;
+      if (row[col] !== '+') continue;
       // The outer side may itself be torn just above the bottom corner.
       for (let above = y + 1; above < i; above++) {
         const line = grid[above];
-        if (ASCII_SIDES.has(line[col]) && !line[col + step]?.trim()) return false;
+        if (line[col] === '|' || (ASCII_SIDES.has(line[col]) && !line[col + step]?.trim())) return false;
       }
     }
     return true;
