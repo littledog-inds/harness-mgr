@@ -1,0 +1,88 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { checkDeadEndActionability, checkPrimaryMenuRowBudget } from '../scripts/lib/ux-invariants.mjs';
+import { buildVariants, runGallery, UX_SURFACES } from '../scripts/ux-gallery.mjs';
+import { analyzeScreenGeometry } from '../src/remote/geometry.js';
+
+for (const pointer of ['>', '▸', '\uf460']) {
+  test(`#1300: count the selected action but reject More options alone with ${pointer}`, () => {
+    const side = pointer === '>' ? '|' : '│';
+    const selected = `${side}  ${side}\x1b[7m ${pointer} [1] `;
+    const more = 'More options [m]';
+    const menu = `${selected}Ask Agent\x1b[27m\r\n${side}  ${side}   [2] ${more}`;
+    const result = checkPrimaryMenuRowBudget(menu);
+    assert.deepEqual(result.actionRows.map((r) => r.index), [1, 2]);
+    assert.equal(result.realActions, 1);
+    assert.equal(result.ok, true);
+    assert.equal(checkPrimaryMenuRowBudget(menu, { maxPrimaryMenuRows: 1 }).ok, false);
+
+    const onlyMore = `${selected}${more}\x1b[27m`;
+    const empty = checkPrimaryMenuRowBudget(onlyMore);
+    assert.equal(empty.hasMoreOptionsRow, true);
+    assert.equal(empty.realActions, 0);
+    assert.equal(empty.ok, false);
+    assert.equal(checkDeadEndActionability(onlyMore, { kind: 'action-menu' }).deadEnds, 1);
+  });
+}
+
+test('#1300: unrelated private-use glyphs do not mark selectable rows', () => {
+  const result = checkPrimaryMenuRowBudget('│ \uf005 [1] Ask Agent\n│   [2] More options');
+  assert.equal(result.realActions, 0);
+  assert.equal(result.ok, false);
+});
+
+test('#1300: an ASCII dialog hides only the covered portion of the panel sides', () => {
+  const rows = [
+    '+--------+ +--------+',
+    '|        | |        |',
+    '|        | |        |',
+    '| ----+- Title -+   |',
+    '|     |         |   |',
+    '|     +---------+   |',
+    '|        | |        |',
+    '+--------+ +--------+',
+  ];
+  for (const top of [rows[3], '|     +- Title -+-- |', '| ----+- Title -+-- |']) {
+    const frame = rows.slice();
+    frame[3] = top;
+    const report = analyzeScreenGeometry(frame.join('\r\n'));
+    assert.deepEqual(report.boxes.map((b) => [b.x, b.y, b.w, b.closed]), [
+      [1, 1, 10, true], [12, 1, 10, true], [7, 4, 11, true],
+    ], top);
+  }
+  rows[2] = '|          |        |';
+  const torn = analyzeScreenGeometry(rows.join('\n'));
+  assert.equal(torn.ok, false);
+  assert.deepEqual(torn.boxes[0].tornEdges, ['right']);
+});
+
+test('#1300: a panel divider must not replace the exposed right edge', () => {
+  const rows = ['+- Panel -+---+', '|         |   |', '|         |', '+---------+---+'];
+  const report = analyzeScreenGeometry(rows.join('\n'));
+  assert.equal(report.ok, false);
+  assert.equal(report.boxes[0].w, 15);
+  assert.deepEqual(report.boxes[0].tornEdges, ['right']);
+});
+
+test('#1300: gallery counts Discover and Doctor actions and accepts intact ASCII dialogs', { timeout: 120_000 }, async (t) => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-gallery-1300-'));
+  t.after(() => fs.rmSync(outDir, { recursive: true, force: true, maxRetries: 6 }));
+  const menus = ['action-menu-discover', 'action-menu-doctor'];
+  const ids = [...menus, 'theme', 'detail-popup', 'about'];
+  const variants = buildVariants({ themes: ['copper-slate'], noColor: false });
+  const viewports = ['60x18', '110x32', '140x40'];
+  const { frames, failures } = await runGallery({
+    outDir, variants, viewports, screens: UX_SURFACES.filter((s) => ids.includes(s.id)),
+    png: false, nerdFont: false, identityTokens: [],
+  });
+  assert.deepEqual(failures, []);
+  assert.equal(frames.length, ids.length * variants.length * viewports.length);
+  assert.deepEqual(frames.filter((f) => !f.invariantOk).map((f) => f.id), []);
+  for (const frame of frames.filter((f) => menus.includes(f.screen))) {
+    assert.equal(frame.metrics.primaryActionRows, 2, frame.id);
+    assert.equal(frame.metrics.deadEnds, 0, frame.id);
+  }
+});
