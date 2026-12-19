@@ -73,19 +73,30 @@ function findTopRight(grid, x, y, spec, hidden = () => false) {
   return overlap;
 }
 
-/** A dialog over a rule must have its own bottom corners, not junctions inside a wider panel.
+/**
+ * A dialog over a rule has its own bottom corners or continues to the frame boundary.
  * @param {string[][]} grid
  * @param {number} x
  * @param {number} y
  * @param {number} x2
  */
-function hasAsciiDialogBottom(grid, x, y, x2) {
-  for (let i = y + 2; i < grid.length; i++) {
+function isAsciiDialog(grid, x, y, x2) {
+  let sidesContinue = true;
+  for (let i = y + 1; i < grid.length; i++) {
     const row = grid[i];
+    if (!ASCII_SIDES.has(row[x]) || !ASCII_SIDES.has(row[x2])) sidesContinue = false;
     if (row[x] !== '+' || row[x2] !== '+' || row[x + 1] !== '-' || row[x2 - 1] !== '-') continue;
-    return row[x - 1] !== '-' && row[x2 + 1] !== '-';
+    // A background rule can touch the bottom too. Only a rule that leads to
+    // another corner with a side above it proves this is a wider panel.
+    for (const step of [-1, 1]) {
+      let col = (step < 0 ? x : x2) + step;
+      if (row[col] !== '-') continue;
+      while (row[col] === '-') col += step;
+      if (row[col] === '+' && ASCII_SIDES.has(grid[i - 1][col])) return false;
+    }
+    return true;
   }
-  return false;
+  return sidesContinue;
 }
 
 /**
@@ -97,7 +108,7 @@ function traceBox(grid, x, y, spec, covered, hidden = covered) {
   const x2 = findTopRight(grid, x, y, spec, hidden);
   const overlapsLeft = spec.style === 'ascii' && grid[y][x - 1] === '-';
   const overlapsRight = spec.style === 'ascii' && grid[y][x2 + 1] === '-';
-  if (x2 < 0 || ((overlapsLeft || overlapsRight) && !hasAsciiDialogBottom(grid, x, y, x2))) {
+  if (x2 < 0 || ((overlapsLeft || overlapsRight) && !isAsciiDialog(grid, x, y, x2))) {
     // A labelled -+- junction without a matching corner is just a divider.
     if (overlapsLeft) return null;
     let end = x + 1;
