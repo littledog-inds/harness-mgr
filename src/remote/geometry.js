@@ -93,10 +93,14 @@ function isAsciiDialog(grid, x, y, x2) {
       if (row[col] !== '-') continue;
       while (row[col] === '-' || (row[col] === '+' && row[col + step] === '-')) col += step;
       if (row[col] !== '+') continue;
-      // The outer side may itself be torn just above the bottom corner.
+      // A lone marker next to text can be part of a label. Repeated sides
+      // in the same column still count, even when text touches the border.
+      let markers = 0;
       for (let above = y + 1; above < i; above++) {
         const line = grid[above];
-        if (line[col] === '|' || (ASCII_SIDES.has(line[col]) && !line[col + step]?.trim())) return false;
+        if (!ASCII_SIDES.has(line[col])) continue;
+        markers++;
+        if (markers >= 2 || !line[col + step]?.trim()) return false;
       }
     }
     return true;

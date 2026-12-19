@@ -104,8 +104,12 @@ test('#1300: a labelled junction without its own bottom corners is not a dialog'
 });
 
 test('#1300: text above a background junction does not extend a dialog', () => {
-  for (const rule of ['+---------+--+--', '+---------+--+']) {
-    const rows = ['+- Title -+-----', '|         |  #42', '|         |     ', rule];
+  for (const [label, rule] of [
+    ['#42', '+---------+--+--'],
+    ['#42', '+---------+--+'],
+    ['|42', '+---------+--+'],
+  ]) {
+    const rows = ['+- Title -+-----', '|         |  ' + label, '|         |     ', rule];
     const report = analyzeScreenGeometry(rows.join('\n'));
     assert.equal(report.ok, true);
     assert.equal(report.boxes[0].w, 11);
