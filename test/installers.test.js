@@ -17,6 +17,13 @@ const RELEASE_WORKFLOW = path.join(REPO_ROOT, '.github', 'workflows', 'release.y
 
 const SUBPROCESS_TIMEOUT_MS = 120_000;
 
+test('#1310: both installers require Node.js 22 or newer', () => {
+  const ps = fs.readFileSync(INSTALL_PS1, 'utf8');
+  assert.match(ps, /^\$Script:MinNodeMajor = 22$/m);
+  assert.ok(ps.includes('MeetsRequirement = ($major -ge $Script:MinNodeMajor)'));
+  assert.match(fs.readFileSync(INSTALL_SH, 'utf8'), /^readonly MIN_NODE_MAJOR=22$/m);
+});
+
 function findUnquotedHeredocDelimiter(line) {
   let quote = null;
   for (let i = 0; i < line.length; i++) {
@@ -1151,20 +1158,20 @@ test('installers: install.sh WSL interop node guard, apt fallback hint, and WSL 
     assert.equal(interopRes.status, 0, `WSL interop snippet failed:\nstdout:\n${interopRes.stdout}\nstderr:\n${interopRes.stderr}`);
     assert.match(interopRes.stdout, /NODE_OK=0 NODE_WSL_INTEROP=1 NODE_BIN_PATH=\/mnt\/c\/Program Files\/nodejs\/node SAT=0/);
     assert.match(interopRes.stderr, /Windows interop 'node'/i);
-    assert.match(interopRes.stderr, /native Linux Node\.js >= 20/i);
+    assert.match(interopRes.stderr, /native Linux Node\.js >= 22/i);
 
-    // 2. WSL accepts native Linux node (>= 20) not under /mnt/*
-    const nativeRes = runBashSnippet(
-      [
+    // 2. Native Linux Node must meet the same minimum under WSL.
+    for (const [version, ok] of [['v20.19.0', 0], ['v21.7.3', 0], ['v22.0.0', 1], ['v24.0.0', 1]]) {
+      const nativeRes = runBashSnippet([
         'IS_WSL_ENV=1',
         'resolve_node_path() { printf "%s" "/usr/bin/node"; }',
-        'node() { printf "v22.14.0\\n"; }',
+        `node() { printf "%s" "${version}"; }`,
         'check_prerequisites',
         'printf "NODE_OK=%s NODE_WSL_INTEROP=%s NODE_VERSION=%s\\n" "$NODE_OK" "$NODE_WSL_INTEROP" "$NODE_VERSION"',
-      ].join('; ')
-    );
-    assert.equal(nativeRes.status, 0, `WSL native node snippet failed:\nstdout:\n${nativeRes.stdout}\nstderr:\n${nativeRes.stderr}`);
-    assert.match(nativeRes.stdout, /NODE_OK=1 NODE_WSL_INTEROP=0 NODE_VERSION=v22\.14\.0/);
+      ].join('; '));
+      assert.equal(nativeRes.status, 0, nativeRes.stderr);
+      assert.ok(nativeRes.stdout.includes(`NODE_OK=${ok} NODE_WSL_INTEROP=0 NODE_VERSION=${version}`), nativeRes.stdout);
+    }
 
     // 3. run_check_only exits 1 and reports UNSUPPORTED (WSL interop) when node resolves under /mnt/*
     const checkOnlyRes = runBashSnippet(
@@ -1177,7 +1184,7 @@ test('installers: install.sh WSL interop node guard, apt fallback hint, and WSL 
     );
     assert.equal(checkOnlyRes.status, 1, `run_check_only with WSL interop node must exit 1\nstdout:\n${checkOnlyRes.stdout}`);
     assert.match(checkOnlyRes.stdout, /UNSUPPORTED \(WSL interop\)/);
-    assert.match(checkOnlyRes.stdout, /native Linux node >= 20 required/i);
+    assert.match(checkOnlyRes.stdout, /native Linux node >= 22 required/i);
 
     // 4. print_manual_fallback includes Debian/Ubuntu/WSL apt-get nodejs alongside rootless fnm/nvm
     const fallbackRes = runBashSnippet('print_manual_fallback 0 1 0 0');

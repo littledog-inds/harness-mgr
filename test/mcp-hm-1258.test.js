@@ -189,6 +189,9 @@ test('#1258 Doctor detects stale launchers on macOS, Linux, WSL and Windows with
   assert.match(staleHmLauncher({ ...server, command: 'C:\\nvm\\v18.2.0\\node.exe' }, 'win32'), /older/);
   assert.match(staleHmLauncher({ ...server, command: 'hm.cmd', args: ['mcp-server'] }, 'win32'), /shim/);
   for (const platform of ['darwin', 'linux', 'win32']) {
+    const command = platform === 'win32' ? 'C:\\nvm\\v20.19.0\\node.exe' : '/opt/node/v20.19.0/bin/node';
+    assert.equal(staleHmLauncher({ ...server, command }, platform), 'Node is older than 22');
+    assert.match(staleHmLauncher({ ...server, command: command.replace('20.19.0', '22.0.0') }, platform), /missing/);
     assert.match(staleHmLauncher({ ...server, command: '/missing/node' }, platform), /missing/);
     assert.match(staleHmLauncher({ ...server, args: ['/missing/hm.js', 'mcp-server'] }, platform), /missing/);
   }

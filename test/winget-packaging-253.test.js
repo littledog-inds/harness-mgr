@@ -706,7 +706,7 @@ test('#253: renderWingetManifests produces valid synchronized manifests with ARM
   assert.equal(extractTopLevelYamlScalar(rendered.installerYaml, 'NestedInstallerType').value, 'portable');
   assert.ok(rendered.installerYaml.includes('RelativeFilePath: hm.exe'));
   assert.ok(rendered.installerYaml.includes('PackageIdentifier: OpenJS.NodeJS.LTS'));
-  assert.ok(rendered.installerYaml.includes('MinimumVersion: 20.0.0'));
+  assert.ok(rendered.installerYaml.includes('MinimumVersion: 22.0.0'));
   assert.ok(
     rendered.installerYaml.includes('  - Architecture: arm64\n    MinimumOSVersion: 10.0.22621.0\n'),
     'arm64 installer must declare Windows 11 22H2 MinimumOSVersion 10.0.22621.0'

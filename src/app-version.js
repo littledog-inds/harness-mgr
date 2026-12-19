@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
 
+export const MIN_NODE_MAJOR = 22;
 export const HM_GITHUB_REPO = 'littledog-inds/harness-mgr';
 export const HM_RELEASES_URL = `https://github.com/${HM_GITHUB_REPO}/releases/latest`;
 

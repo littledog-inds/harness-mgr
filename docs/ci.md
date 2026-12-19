@@ -29,7 +29,7 @@ flowchart TD
   MAIN["Push to main"] --> FAST["Fast Node 26 matrix<br/>ubuntu (with coverage upload), Windows (4 shards)<br/>+ static-analysis + security-lint<br/>+ Fuzz Monkey lifecycle + ux-invariants<br/>+ prepublish-e2e (+ CodeQL)"]
   FAST --> G2{"CI Gate<br/>Node 26"}
 
-  NIGHT["Nightly QA / manual"] --> NC["Node compat<br/>Node 20, 22, 24 x 3 OSes"]
+  NIGHT["Nightly QA / manual"] --> NC["Node compat<br/>Node 22, 24 x 3 OSes"]
   NIGHT --> FE["Full E2E<br/>ubuntu, macOS, Windows"]
   NIGHT --> QA["Hostile env + QA scripts<br/>+ Windows coverage + 5x flake"]
 
@@ -38,7 +38,7 @@ flowchart TD
   ARM --> REL
   ADV --> EXE["Build Windows hm.exe<br/>x64 + arm64"]
   ADV --> E2E["Live E2E (3 OSes) and<br/>three installer runners"]
-  ADV --> RNC["Node compat<br/>Node 20, 22, 24 x 3 OSes"]
+  ADV --> RNC["Node compat<br/>Node 22, 24 x 3 OSes"]
   ADV --> VALID["Release checks, lint, typecheck, coverage"]
   E2E --> REL
   RNC --> REL
@@ -50,7 +50,7 @@ flowchart TD
   HB --> HBV["brew install verify<br/>macOS"]
 ```
 
-Pull requests, merge groups, and pushes to `main` run the fast Node 26 Active LTS matrix across ubuntu, macOS (Ready PRs and manual runs), and Windows (Windows splits into four shards without V8 coverage; ubuntu and macOS run `npm run test:coverage`, and ubuntu generates the Cobertura XML report in the same pass), alongside `static-analysis`, `security-lint` (`actionlint`, `zizmor`, and trusted-base `gitleaks`), `fuzz-monkey-lifecycle`, `ux-invariants`, `hostile-env`, `prepublish-e2e`, and CodeQL. Cross-OS compatibility legs for Node 20, 22, and 24 (`node-compat`) and the 3-OS `full-e2e` live suites run in `nightly-qa.yml` (daily and manual dispatch) and as pre-publish gates in `release.yml` (`node-compat` and 3-OS `live-e2e`).
+Pull requests, merge groups, and pushes to `main` run the fast Node 26 Active LTS matrix across ubuntu, macOS (Ready PRs and manual runs), and Windows (Windows splits into four shards without V8 coverage; ubuntu and macOS run `npm run test:coverage`, and ubuntu generates the Cobertura XML report in the same pass), alongside `static-analysis`, `security-lint` (`actionlint`, `zizmor`, and trusted-base `gitleaks`), `fuzz-monkey-lifecycle`, `ux-invariants`, `hostile-env`, `prepublish-e2e`, and CodeQL. Cross-OS compatibility legs for Node 22 and 24 (`node-compat`) and the 3-OS `full-e2e` live suites run in `nightly-qa.yml` (daily and manual dispatch) and as pre-publish gates in `release.yml` (`node-compat` and 3-OS `live-e2e`).
 
 A pull request update cancels the previous CI run for that pull request. Pushes to `main` coalesce bursts under concurrency group `ci-main` (`cancel-in-progress: true`) and skip redundant `test-macos` and `hostile-env` re-runs because every `main` commit already passed Merge Queue (`HEADGREEN`) and Ready PRs plus `nightly-qa.yml` cover full cross-OS and hostile-env runs. Merge groups and manual runs never cancel in-progress runs. Draft pull requests skip `test-macos`, `test-windows`, `hostile-env`, and `prepublish-e2e` so draft iterations finish fast and do not starve GitHub's 5-runner `macos-latest` pool, and full CI runs automatically on `ready_for_review`. Merge groups skip `test-macos` and keep the Ubuntu Node 26 coverage check, all four Windows Node 26 shards, `static-analysis`, and `security-lint`.
 
@@ -87,9 +87,9 @@ The gate runs `hm install util-gh --yes --json`, checks the apt-get command and 
 | [`discover-live-install.yml`](../.github/workflows/discover-live-install.yml) | Weekly Sun 06:19 UTC, manual (`category`, `only`, `dry_run`, `file_issues`) | Exercises every Discovery catalog item applicable to ubuntu, macOS, and Windows inside isolated per-item sandboxes (sharded by category), validates non-headless GUI/manual/system-PM items, uploads JSON + Markdown reports, and tracks failures as deduplicated GitHub bug or improvement issues | `npm run qa:discover-live -- --dry-run` |
 | [`discover-live-upgrade.yml`](../.github/workflows/discover-live-upgrade.yml) | Weekly Tue 07:37 UTC, manual (`category`, `only`, `dry_run`, `file_issues`) | Checks [Discovery upgrades](#discovery-upgrade-qa) in six shards each on Ubuntu, macOS, and Windows. Uploads JSON and Markdown reports. Tracks bugs and missing features across operating systems. | `npm run qa:discover-live-upgrade -- --category all --dry-run` |
 | [`prepublish-e2e.yml`](../.github/workflows/prepublish-e2e.yml) | CI, release gates, nightly 05:37 UTC | Tests the packed installer on Ubuntu, macOS, and Windows | `npm run test:prepublish` |
-| [`release.yml`](../.github/workflows/release.yml) | Tag `v*.*.*`, manual run on a tag, manual dry run on `main` | Checks the release candidate (3-OS `live-e2e`, cross-OS Node 20/22/24 `node-compat`, `prepublish-e2e`, `validate` with `docs:check`, Windows launchers) and publishes on tags (see [Release pipeline](#release-pipeline)) | `npm run docs:check` and `npm run release:check -- --check-alerts` |
+| [`release.yml`](../.github/workflows/release.yml) | Tag `v*.*.*`, manual run on a tag, manual dry run on `main` | Checks the release candidate (3-OS `live-e2e`, cross-OS Node 22/24 `node-compat`, `prepublish-e2e`, `validate` with `docs:check`, Windows launchers) and publishes on tags (see [Release pipeline](#release-pipeline)) | `npm run docs:check` and `npm run release:check -- --check-alerts` |
 | [`verify-distribution.yml`](../.github/workflows/verify-distribution.yml) | Weekly Mon 06:43 UTC, manual (`version`, `mode`) | Installs `harness-mgr` with npm, Homebrew, the Windows portable zip, and WinGet on real runners, then checks `hm --version` and `hm doctor --json` (see [Distribution install checks](#distribution-install-checks)) | `pwsh scripts/verify-npm-install.ps1 -Package <tarball> -ExpectedVersion <version>` |
-| [`nightly-qa.yml`](../.github/workflows/nightly-qa.yml) | Daily 05:17 UTC, manual | Runs the published npm upgrade and rollback check, all ten hostile environment jobs, cross-OS Node 20/22/24 compatibility (`node-compat`), 3-OS `full-e2e`, the UX gallery and UX QA metrics review, fleet contact sheet, remote soak, Windows coverage with module floors, and a 5-run flake detector | `npm run ux:gallery`, `npm run qa:ux:review`, `npm run qa:fleet`, `npm run test:soak:remote`, `npm run test:coverage`, `npm run test:flake` |
+| [`nightly-qa.yml`](../.github/workflows/nightly-qa.yml) | Daily 05:17 UTC, manual | Runs the published npm upgrade and rollback check, all ten hostile environment jobs, cross-OS Node 22/24 compatibility (`node-compat`), 3-OS `full-e2e`, the UX gallery and UX QA metrics review, fleet contact sheet, remote soak, Windows coverage with module floors, and a 5-run flake detector | `npm run ux:gallery`, `npm run qa:ux:review`, `npm run qa:fleet`, `npm run test:soak:remote`, `npm run test:coverage`, `npm run test:flake` |
 | [`weekly-mutation.yml`](../.github/workflows/weekly-mutation.yml) | Weekly Sun 06:23 UTC, manual | Runs targeted mutation testing on `fs-safe.js`, `file-lock.js`, TOML/JSONC parsers, and `backup.js` restore plus cross-OS adversarial security, scale/FD-leak, and accessibility matrix suites | `npm run test:mutation` |
 | [`refresh-registry.yml`](../.github/workflows/refresh-registry.yml) | Every 6h at :27 UTC (feeds), Mondays 06:19 UTC, manual (`main` only) | Refreshes catalog star counts, radar history, and multi-source `feeds/*.json` snapshots. Adds advisory Jev entity alignment for catalog candidates, then opens a PR | `node scripts/discover-radar.mjs --refresh-stars --discover-candidates --refresh-feeds` (writes to `catalog/` and `feeds/`) |
 | [`milestone-rebalance.yml`](../.github/workflows/milestone-rebalance.yml) | Daily 09:17 UTC, manual, or an authorized `/apply-milestones` issue comment | Calls `littledog-inds/.github`'s SHA-pinned `milestone-rebalance-reusable.yml` (`v1.2.2`), reading `.github/milestone-budget.json` and checking live issue state before applying a digest-approved proposal | `node --test test/milestone-rebalance.test.js` |
@@ -529,15 +529,15 @@ Companion repositories in `littledog-inds` protect `main` with pull-request rule
 
 ## Node.js support
 
-`package.json` declares `engines.node >=20.0.0`, and `README.md`, `docs/install.md`, and `src/cli/node-deprecation.js` keep Node 20 as the supported floor until v3.0.0 ([#300](https://github.com/littledog-inds/harness-mgr/issues/300)).
+Starting with `v2.18.0`, `package.json` requires Node.js `>= 22.0.0` (`engines.node`). Only `v2.17.0` and earlier support Node.js 20. Each nightly and release matrix runs six combinations of Node.js 22 and 24 across three operating systems.
 
 | Workflow | Trigger | OS matrix | Node.js versions | Suites |
 | --- | --- | --- | --- | --- |
 | `ci.yml` | Pull request, merge group, push to `main`, manual | ubuntu, macOS (Ready PR & manual), Windows (4 shards; Ready PR, merge group, `main`, manual) | 26 (Active LTS) | `static-analysis`, `security-lint`, unit + coverage / Windows shards, `fuzz-monkey-lifecycle`, `ux-invariants`, `hostile-env`, `prepublish-e2e` |
-| `nightly-qa.yml` | Daily 05:17 UTC, manual | ubuntu, macOS, Windows | 20, 22, 24 (`node-compat`); 26 (`full-e2e`, `hostile-env`, `qa-scripts`, `windows-coverage`, `flake-detector`) | Cross-OS Node 20/22/24 coverage matrix, 3-OS `full-e2e`, hostile env, UX/fleet/soak QA, Windows module floors, 5x flake detector |
-| `release.yml` | Tag `v*.*.*`, manual dry run on `main` | ubuntu, macOS, Windows | 20, 22, 24 (`node-compat`); 26 (`live-e2e`, `prepublish-e2e`, `validate`, `build-windows-launchers`, `release`) | Cross-OS Node 20/22/24 coverage gate, 3-OS `live-e2e`, 3-OS `prepublish-e2e`, release checks, npm Trusted Publishing (npm >= 11.5.1) |
+| `nightly-qa.yml` | Daily 05:17 UTC, manual | ubuntu, macOS, Windows | 22, 24 (`node-compat`); 26 (`full-e2e`, `hostile-env`, `qa-scripts`, `windows-coverage`, `flake-detector`) | Cross-OS Node 22/24 coverage matrix, 3-OS `full-e2e`, hostile env, UX/fleet/soak QA, Windows module floors, 5x flake detector |
+| `release.yml` | Tag `v*.*.*`, manual dry run on `main` | ubuntu, macOS, Windows | 22, 24 (`node-compat`); 26 (`live-e2e`, `prepublish-e2e`, `validate`, `build-windows-launchers`, `release`) | Cross-OS Node 22/24 coverage gate, 3-OS `live-e2e`, 3-OS `prepublish-e2e`, release checks, npm Trusted Publishing (npm >= 11.5.1) |
 
-harness-mgr v3.0.0 will raise the floor to Node 24 ([#300](https://github.com/littledog-inds/harness-mgr/issues/300)). Until then, code must run on Node 20. On Node older than 24, `hm` prints a one-line deprecation notice to `stderr`; set `HM_NO_DEPRECATION=1` to hide it.
+`v3.0.0` will require Node.js `>= 24.0.0` before Node.js 22 reaches end of life on 2027-04-30 ([#300](https://github.com/littledog-inds/harness-mgr/issues/300)). On Node.js 22 and 23, `hm` prints a deprecation notice to `stderr` for interactive use. Set `HM_NO_DEPRECATION=1` to hide the notice. On older versions, `hm` exits with an error.
 
 ## Release pipeline
 
@@ -546,14 +546,14 @@ harness-mgr v3.0.0 will raise the floor to Node 24 ([#300](https://github.com/li
 1. Run `npm run release:check -- --check-advisories --check-alerts` for the candidate version on `main`.
 2. Record the reviewed version in `RELEASE_ACK_ADVISORIES_VERSION` and `RELEASE_VERIFIED_ALERTS_VERSION`. See the [security alerts gate](#release-security-alerts-gate) for alert acknowledgments.
 3. Run `gh workflow run release.yml --ref main -f dry_run=true`.
-4. Open that run in Actions. Wait for advisory sign-off, the ARM64 Linux gate, release checks, the Windows launcher build, 3-OS live E2E, cross-OS Node 20/22/24 compatibility, and all three installer jobs to pass.
+4. Open that run in Actions. Wait for advisory sign-off, the ARM64 Linux gate, release checks, the Windows launcher build, 3-OS live E2E, cross-OS Node 22/24 compatibility, and all three installer jobs to pass.
 5. Run `gh workflow run e2e-upgrades.yml --ref main -f dry_run=false` for live upgrades on Ubuntu, macOS, and Windows.
 6. Tag only after both workflows pass on the same commit. If the candidate changes, repeat both checks on the new commit.
 
 ### Tag workflow
 
 1. **Advisory sign-off and Draft-CI yield.** `advisory-gate` checks the candidate version against the repository variable `RELEASE_ACK_ADVISORIES_VERSION` (dry runs read `package.json`; tag runs read the tag). In parallel, `yield-draft-ci` cancels queued Draft-PR runs of `ci.yml` so release macOS legs do not wait behind Draft PRs.
-2. **Pre-publish checks.** Six jobs run after sign-off. They run the ARM64 Linux gate, build and smoke-test the Windows launchers, run live E2E on three OSes (`live-e2e`), run cross-OS Node 20/22/24 compatibility (`node-compat`), run installer E2E on three OSes, and check lint, types, security alerts, and test coverage.
+2. **Pre-publish checks.** Six jobs run after sign-off. They run the ARM64 Linux gate, build and smoke-test the Windows launchers, run live E2E on three OSes (`live-e2e`), run cross-OS Node 22/24 compatibility (`node-compat`), run installer E2E on three OSes, and check lint, types, security alerts, and test coverage.
 3. **Release.** On a tag, the release job checks the tag against the commit and `package.json`, packs and smoke-tests the artifacts, attests provenance, creates the GitHub Release, publishes to npm, and closes the matching milestone if it has no open issues.
 4. **Post-release verify.** Fresh install and upgrade from the previous tag on ubuntu, macOS, and Windows, plus a Windows portable ZIP check. On Windows it renders the WinGet manifests, runs `winget validate`, and runs a real `winget install --manifest` and `winget uninstall` of the released zip, so a manifest that does not install never reaches `winget-publish`.
 5. **WinGet and Homebrew.** For non-prerelease tags, submits the WinGet manifest PR and updates `littledog-inds/homebrew-tap` via `homebrew-bump`, which pushes `Formula/harness-mgr.rb` to `bump/harness-mgr-v<version>`, opens (or updates) a pull request via `gh pr create`, and requests auto-merge (`--auto --squash --delete-branch`). During token migration, if `gh pr create` fails (for example, when `HOMEBREW_TAP_TOKEN` lacks `Pull requests: Read and write`), `homebrew-bump` logs a warning and falls back to pushing the tap's default branch directly. Each job is skipped when its token (`WINGET_GITHUB_TOKEN`, `HOMEBREW_TAP_TOKEN`) is not set.

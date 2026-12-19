@@ -71,14 +71,15 @@ test('#758: only Windows PR shard 2 runs the sandbox install/uninstall suite', (
   ]);
 });
 
-test('#777: ci.yml stays on Node 26 only while nightly-qa.yml and release.yml run Node 20/22/24 cross-OS compat', () => {
-  for (const removed of ['test-node20-compat', 'test-node-lts', 'full-e2e']) {
+test('#777: ci.yml stays on Node 26 only while nightly-qa.yml and release.yml run Node 22/24 cross-OS compat', () => {
+  for (const removed of ['node-compat', 'test-node20-compat', 'test-node-lts', 'full-e2e']) {
     assert.equal(ciYml.includes(`\n  ${removed}:\n`), false, `ci.yml must not define ${removed}`);
   }
   for (const name of ['nightly-qa.yml', 'release.yml']) {
     const block = jobBlock('node-compat', readWorkflow(name));
     assert.ok(block.includes('os: [ubuntu-latest, macos-latest, windows-latest]'), `${name} node-compat OS matrix`);
-    assert.ok(block.includes("node-version: ['20', '22', '24']"), `${name} node-compat Node versions`);
+    assert.ok(block.includes("node-version: ['22', '24']"), `${name} node-compat Node versions`);
+    assert.ok(block.includes('node-version: ${{ matrix.node-version }}'), `${name} installs the matrix version`);
     assert.ok(block.includes('run: npm run test:coverage'), `${name} node-compat coverage`);
   }
 });
@@ -174,7 +175,7 @@ test('#469, #777: release depends on credential-free 3-OS live-e2e and cross-OS 
   assert.doesNotMatch(gate, /: write|secrets\.|continue-on-error|\n\s+if:/);
   const compat = jobBlock('node-compat', releaseYml);
   assert.ok(compat.includes('os: [ubuntu-latest, macos-latest, windows-latest]'));
-  assert.ok(compat.includes("node-version: ['20', '22', '24']"));
+  assert.ok(compat.includes("node-version: ['22', '24']"));
   assert.doesNotMatch(compat, /: write|secrets\.|continue-on-error|\n\s+if:/);
   const release = jobBlock('release', releaseYml);
   assert.match(flat(release), /needs: \[[^\]]*\blive-e2e\b[^\]]*\]/);

@@ -388,7 +388,7 @@ export function renderWingetManifests(options) {
     'Dependencies:',
     '  PackageDependencies:',
     '    - PackageIdentifier: OpenJS.NodeJS.LTS',
-    '      MinimumVersion: 20.0.0',
+    '      MinimumVersion: 22.0.0',
     'UpgradeBehavior: install',
     'Commands:',
     '  - hm',

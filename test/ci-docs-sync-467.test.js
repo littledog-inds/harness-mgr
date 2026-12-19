@@ -33,7 +33,10 @@ test('#502, #777: docs/ci.md names every CI Gate dependency and documents the No
   assert.ok(doc.includes('`node-compat`'));
   assert.ok(doc.includes('`full-e2e`'));
   assert.match(doc, /Node 26 Active LTS/);
-  assert.match(doc, /20, 22, 24 \(`node-compat`\)/);
+  for (const workflow of ['nightly-qa.yml', 'release.yml']) {
+    const row = doc.split('\n').find(line => line.startsWith(`| \`${workflow}\` |`));
+    assert.ok(row?.includes('| 22, 24 (`node-compat`);'), workflow);
+  }
   const yml = read('.github', 'workflows', 'ci.yml');
   const gateBlock = yml.slice(yml.indexOf('\n  ci-gate:\n'));
   const needs = gateBlock.match(/needs: \[([^\]]+)\]/)[1].split(', ');

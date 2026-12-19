@@ -31,15 +31,14 @@ import {
   isExplicitAsciiRequest,
   recordCliFailure,
 } from '../src/cli/shared.js';
-import { getNodeDeprecationNotice } from '../src/cli/node-deprecation.js';
+import { MIN_NODE_MAJOR } from '../src/app-version.js';
+import { getNodeDeprecationNotice, unsupportedNodeMessage } from '../src/cli/node-deprecation.js';
 import { parseStartupArgs, analyzeStartup, runHelpOrVersion, dispatchCommand } from '../src/cli/dispatch.js';
 
-// Startup Node.js >= 20 compatibility check (§4.3)
+// Reject unsupported runtimes before loading config or touching the cache.
 const nodeMajor = Number(String(process.versions.node || '').split('.')[0]);
-if (!Number.isFinite(nodeMajor) || nodeMajor < 20) {
-  console.error(
-    `harness-mgr (hm) requires Node.js >= 20 (detected v${process.versions.node || 'unknown'}). Please upgrade Node.js from https://nodejs.org/ and try again.`
-  );
+if (!Number.isFinite(nodeMajor) || nodeMajor < MIN_NODE_MAJOR) {
+  console.error(unsupportedNodeMessage(process.versions.node || 'unknown'));
   process.exit(1);
 }
 

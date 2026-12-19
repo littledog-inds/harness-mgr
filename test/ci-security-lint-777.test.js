@@ -281,12 +281,17 @@ with open(os.environ["MOCK_GITLEAKS_LOG"], "a", encoding="utf-8") as f:
   assert.equal(unknownRun.res.status, 1);
 });
 
-test('#777: engines.node >=20.0.0 stays intact across package.json, README.md, docs/install.md, and node-deprecation.js', () => {
+test('#1310: the package and docs agree on the current and next Node.js minimums', () => {
   const pkg = JSON.parse(read('package.json'));
-  assert.equal(pkg.engines?.node, '>=20.0.0');
-  assert.deepEqual(pkg.dependencies ?? {}, {});
-  assert.match(read('README.md'), /Node\.js 20 or newer/);
-  assert.match(read('docs', 'install.md'), /Node\.js 20 or newer/);
+  assert.equal(pkg.engines?.node, '>=22.0.0');
+  assert.deepEqual(pkg.dependencies, {});
+  for (const file of ['README.md', 'docs/install.md', 'docs/ci.md', 'ROADMAP.md']) {
+    const doc = read(file);
+    assert.ok(doc.includes('>= 22.0.0'), file);
+    assert.match(doc, /v2\.17\.0` and earlier support Node\.js 20/, file);
+    assert.match(doc, /v3\.0\.0` will require Node\.js `>= 24\.0\.0`/, file);
+    if (file !== 'docs/ci.md') assert.match(doc, /Node\.js 22 or newer/, file);
+  }
   assert.match(read('src', 'cli', 'node-deprecation.js'), /NEXT_MIN_NODE_MAJOR = 24/);
 });
 
@@ -296,7 +301,7 @@ test('#777: docs/ci.md includes updated Mermaid diagram and Node version table c
   const diagram = mermaidMatch[1];
   assert.ok(diagram.includes('Security lint'), 'Mermaid diagram must show Security lint');
   assert.ok(diagram.includes('Node 26'), 'Mermaid diagram must show Node 26');
-  assert.ok(diagram.includes('Node 20, 22, 24'), 'Mermaid diagram must show nightly/release Node 20/22/24 compat');
+  assert.equal(diagram.match(/Node 22, 24 x 3 OSes/g)?.length, 2, 'nightly and release compatibility matrices');
   assert.ok(diagram.includes('Nightly QA'), 'Mermaid diagram must show Nightly QA');
 
   // Node version table under ## Node.js support
