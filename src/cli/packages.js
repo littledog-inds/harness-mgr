@@ -1827,7 +1827,7 @@ async function runSelfUpdateCommand(ctx) {
     emitUpdatePreview(ctx, buildSelfUpdatePreview(check, { force: forceFlag }), { isJson, quiet });
     return;
   }
-  // Preserve read-only behavior for `hm self-update --check` AND legacy `hm self-update --json`
+  // Preserve read-only behavior for `hm update --check` AND legacy `hm update --json`
   // (require explicit `--apply` to mutate the checkout when `--json` is used).
   if (flags.has('--check') || (isJson && !applyRequested)) {
     ctx.activity?.skip();
@@ -1860,7 +1860,7 @@ async function runSelfUpdateCommand(ctx) {
   }
 
   if (check.offline) {
-    throw new CliError('Cannot run `hm self-update` while offline mode is active.', {
+    throw new CliError('Cannot run `hm update` while offline mode is active.', {
       exitCode: 1,
       code: 'OFFLINE_MODE',
       hint: 'Disable offline mode (omit --offline, unset HM_OFFLINE, or run `hm config offline off`) and retry.',

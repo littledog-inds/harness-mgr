@@ -350,10 +350,11 @@ describe('#490: --offline / HM_OFFLINE=1 / offlineMode hard kill-switch', () => 
       const suJson = JSON.parse(su.stdout);
       assert.match(String(suJson.error || ''), /offline/i);
 
-      const suApply = runHmCliCaptureBoth(['self-update', '--apply', '--force', '--offline', '--json'], { HM_CONFIG_DIR: tmpDir });
+      const suApply = runHmCliCaptureBoth(['update', '--apply', '--force', '--offline', '--json'], { HM_CONFIG_DIR: tmpDir });
       assert.equal(suApply.status, 1);
       const suApplyJson = JSON.parse(suApply.stdout);
       assert.equal(suApplyJson.error?.code || suApplyJson.code, 'OFFLINE_MODE');
+      assert.equal(suApplyJson.error, 'Cannot run `hm update` while offline mode is active.');
 
       const reg = runHmCliCaptureBoth(['registry', 'update', '--json'], {
         HM_CONFIG_DIR: tmpDir,
