@@ -13,6 +13,8 @@ process.env.HM_CONFIG_DIR = path.join(ROOT, 'in-process');
 process.env.HM_NO_AUTO_BACKUP = '1';
 const { cmdRepair } = await import('../src/cli/doctor.js');
 const { parseCliArgs, createCliContext } = await import('../src/cli/shared.js');
+const { analyzeStartup } = await import('../src/cli/dispatch.js');
+const { getAppVersion } = await import('../src/app-version.js');
 const { readActivityLog } = await import('../src/activity-log.js');
 
 after(() => rmTemp(ROOT));
@@ -76,11 +78,34 @@ test('#522 version flags on a subcommand exit 2 with ROOT_ONLY_OPTION', async ()
   }
 });
 
-test('#522 root --version still works and rejects unknown flags', async () => {
-  for (const args of [['--version'], ['-v'], ['-V'], ['version'], ['version', '-v']]) {
+const versionSpellings = ['version', '--version', '-v', '-V'];
+
+test('#1348 all version spellings reject --json in either order with the same usage error', async () => {
+  let expected;
+  for (const spelling of versionSpellings) {
+    for (const args of [[spelling, '--json'], ['--json', spelling]]) {
+      const label = `hm ${args.join(' ')}`;
+      const res = await hm(args);
+      assert.equal(res.status, 2, label);
+      assert.equal(res.stderr, '', label);
+      const payload = JSON.parse(res.stdout);
+      assert.equal(payload.ok, false, label);
+      assert.equal(payload.code, 'UNKNOWN_OPTION', label);
+      assert.match(payload.error, /--json/, label);
+      expected ??= payload;
+      assert.deepEqual(payload, expected, label);
+    }
+  }
+});
+
+test('#522 #1348 text version queries keep the fast path and reject unknown flags', async () => {
+  for (const args of [...versionSpellings.map((s) => [s]), ['version', '-v'], ['--version', '--plain']]) {
+    const startup = analyzeStartup(parseCliArgs(args));
+    assert.equal(startup.isPureVersionFastPath, true, args.join(' '));
+    assert.equal(startup.shouldSkipConfigLoad, true, args.join(' '));
     const res = await hm(args);
     assert.equal(res.status, 0, res.stderr);
-    assert.match(res.stdout, /^hm v\d/);
+    assert.equal(res.stdout, `hm v${getAppVersion()}\n`);
   }
   await assertUsage(['--version', '--bogus'], 'UNKNOWN_OPTION');
 });
