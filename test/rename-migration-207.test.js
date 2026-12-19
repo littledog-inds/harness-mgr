@@ -15,6 +15,7 @@ const INSTALL_PS1 = path.join(REPO_ROOT, 'scripts', 'install.ps1');
 const IS_WIN = process.platform === 'win32';
 
 import * as platform from '../src/platform.js';
+import { addDirToUserPath } from '../src/updater.js';
 import { loadConfig, saveConfigSafe, getConfigPath } from '../src/config.js';
 import { isSafePurgeDir } from '../src/cli/config.js';
 import { createBackupSnapshot, diffBackupSnapshot, restoreBackupSnapshot, remapLegacyConfigEntryPath, getBackupSnapshot } from '../src/backup.js';
@@ -1062,7 +1063,7 @@ test('#207 Round 1 (M11, M12, M16): --version/--help never migrate, --theme load
   });
 });
 
-test('#207 Round 1 (M17, M18, H1, H2, M9): registry cache re-keying, updater O_NONBLOCK, and installer lock/safety checks', () => {
+test('#207 Round 1 (M17, H1, H2, M9): registry cache re-keying and installer lock/safety checks', () => {
   // 1. Registry cache re-keying from legacy default URL -> new harness-mgr default URL (#207 M17)
   withTempDir('hm-207-reg-rekey-', (root) => {
     const cacheDir = path.join(root, 'cache');
@@ -1080,7 +1081,7 @@ test('#207 Round 1 (M17, M18, H1, H2, M9): registry cache re-keying, updater O_N
     assert.equal(fs.existsSync(rekeyedPath), true, 're-keyed cache file for harness-mgr default URL must be persisted');
   });
 
-  // 2. Source structural checks for H1, H2, M9, M18
+  // 2. Source structural checks for H1, H2, M9
   const ps1Src = fs.readFileSync(INSTALL_PS1, 'utf8');
   assert.ok(ps1Src.includes('Remove-DirectorySafe -Path $legacyAppDir'), 'install.ps1 must use reparse-safe Remove-DirectorySafe');
   assert.ok(ps1Src.includes('Resolve-PhysicalPathSafe'), 'install.ps1 must compare physical canonical paths');
@@ -1091,17 +1092,25 @@ test('#207 Round 1 (M17, M18, H1, H2, M9): registry cache re-keying, updater O_N
   const shSrc = fs.readFileSync(INSTALL_SH, 'utf8');
   assert.ok(shSrc.includes('"$dir" -ef "$INSTALL_DIR"'), 'install.sh must check physical inode identity (-ef) before deleting legacy dir');
   assert.ok(shSrc.includes('paths_overlap "$dir_real" "$inst_real"'), 'install.sh must check canonical physical overlap before deleting legacy dir');
+});
 
-  const updaterDir = path.join(REPO_ROOT, 'src', 'updater');
-  const updaterSrc = [
-    fs.readFileSync(path.join(REPO_ROOT, 'src', 'updater.js'), 'utf8'),
-    ...fs
-      .readdirSync(updaterDir)
-      .filter((name) => name.endsWith('.js'))
-      .sort()
-      .map((name) => fs.readFileSync(path.join(updaterDir, name), 'utf8')),
-  ].join('\n');
-  assert.ok(updaterSrc.includes('O_NONBLOCK') && updaterSrc.includes('legacyFishPath'), 'src/updater/ must open legacy fish profile with O_NONBLOCK');
+test('#207 Round 1 (M18): updater opens the legacy Fish profile with O_NONBLOCK', { skip: IS_WIN }, async (t) => {
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-207-fish-'));
+  t.after(() => rmTemp(homeDir));
+  const conf = path.join(homeDir, '.config', 'fish', 'conf.d');
+  const legacy = writeFileEnsure(path.join(conf, 'harness-manager.fish'), 'fish_add_path /opt/hm-test\n');
+  const savedPath = process.env.PATH;
+  t.after(() => {
+    if (savedPath === undefined) delete process.env.PATH;
+    else process.env.PATH = savedPath;
+  });
+  const open = t.mock.method(fs, 'openSync');
+  const result = await addDirToUserPath('/opt/hm-test', () => {}, { homeDir, env: { SHELL: '/bin/fish' } });
+  assert.equal(result.ok, true);
+  const calls = open.mock.calls.filter(call => call.arguments[0] === legacy);
+  assert.equal(calls.length, 1);
+  assert.ok(calls[0].arguments[1] & fs.constants.O_NONBLOCK);
+  assert.equal(fs.existsSync(path.join(conf, 'harness-mgr.fish')), false);
 });
 
 test('#207 Round 2 (H1, H2, H3): mixed-generation snapshot preserves distinct targets, exclusive .store.lock reclaim, and ELOCKED guard prevents competing store', () => {
