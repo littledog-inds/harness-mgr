@@ -82,13 +82,14 @@ test('#1300: a panel divider must not replace the exposed right edge', () => {
 
 test('#1300: a divider cannot hide a missing top-right corner even with a torn outer side', () => {
   const side = '|         |   |';
-  for (const [top, first, last] of [
+  for (const [top, ...sides] of [
     ['+- Panel -+---', side, side],
     ['+- Panel -+---', side, '|         |'],
     ['+- Panel -+--', side, side],
     ['+- Panel -+---', side + 'text', side + 'text'],
+    ['+- Panel -+---', side + 'text'],
   ]) {
-    const rows = [top, first, last, '+---------+---+'];
+    const rows = [top, ...sides, '+---------+---+'];
     const report = analyzeScreenGeometry(rows.join('\n'));
     assert.equal(report.ok, false);
     assert.deepEqual(report.boxes[0].tornEdges, ['top']);
@@ -104,12 +105,13 @@ test('#1300: a labelled junction without its own bottom corners is not a dialog'
 });
 
 test('#1300: text above a background junction does not extend a dialog', () => {
-  for (const [label, rule] of [
+  for (const [label, rule, next = '   '] of [
     ['#42', '+---------+--+--'],
     ['#42', '+---------+--+'],
     ['|42', '+---------+--+'],
+    ['#42', '+---------+--+', '#43'],
   ]) {
-    const rows = ['+- Title -+-----', '|         |  ' + label, '|         |     ', rule];
+    const rows = ['+- Title -+-----', '|         |  ' + label, '|         |  ' + next, rule];
     const report = analyzeScreenGeometry(rows.join('\n'));
     assert.equal(report.ok, true);
     assert.equal(report.boxes[0].w, 11);
