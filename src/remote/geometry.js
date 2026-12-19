@@ -100,7 +100,7 @@ function isAsciiDialog(grid, x, y, x2) {
       for (let above = y + 1; above < i; above++) {
         const line = grid[above];
         if (!ASCII_SIDES.has(line[col])) continue;
-        if (line[col] === '#' && /[0-9]/.test(line[col + 1])) continue;
+        if ((through || line[col] !== '|') && /[0-9]/.test(line[col + 1])) continue;
         markers++;
         if (markers >= 2 || !line[col + step]?.trim() || (!through && line[col] === '|')) return false;
       }
