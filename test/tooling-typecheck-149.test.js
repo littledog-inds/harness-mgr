@@ -22,6 +22,8 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 const TYPECHECK_SCRIPT = path.join(REPO_ROOT, 'scripts', 'typecheck.mjs');
+const skipTsc = process.env.SKIP_TSC === '1' || process.env.SKIP_TSC === 'true'
+  ? 'tsc skipped via SKIP_TSC' : false;
 
 function makeTempDir(prefix = 'hm-typecheck-149-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -114,7 +116,7 @@ test('#149: jsconfig.json and jsconfig.typecheck.json are valid and package.json
   assert.match(ciYml, /npm run typecheck/);
 });
 
-test('#1339: checkJs resolves using, DisposableStack, RegExp.escape and Set methods', (t) => {
+test('#1339: checkJs resolves using, DisposableStack, RegExp.escape and Set methods', { skip: skipTsc }, (t) => {
   const tsc = resolveTscCommand(REPO_ROOT);
   if (!tsc.found) return t.skip('tsc not on PATH');
   // Compile only. The minimum supported Node version need not parse or run the probe.
@@ -314,11 +316,7 @@ test('#149: scripts/typecheck.mjs CLI supports --help and exits 2 on bad/conflic
   assert.match(conflict.stderr, /Conflicting flags/);
 });
 
-test('#149: runTypecheck passes on real repository when tsc is installed on PATH', (t) => {
-  if (process.env.SKIP_TSC === '1' || process.env.SKIP_TSC === 'true') {
-    t.skip('tsc skipped via SKIP_TSC');
-    return;
-  }
+test('#149: runTypecheck passes on real repository when tsc is installed on PATH', { skip: skipTsc }, (t) => {
   const resolved = resolveTscCommand(REPO_ROOT, { env: process.env });
   if (!resolved.found) {
     t.skip('tsc not installed on host PATH');
