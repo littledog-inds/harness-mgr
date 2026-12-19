@@ -4,17 +4,17 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { typecheckedFiles } from './helpers/typecheck-coverage.js';
-import { rmTemp } from './helpers/rm-temp.js';
-import { measureSource, DEFAULT_LIMITS } from '../scripts/lib/size-ratchet.mjs';
-import { parseTrustAnnotationsFromSource } from '../scripts/generate-trust-index.mjs';
-import { EMPTY_CATCH_AUDITED_FILES } from '../scripts/lib/empty-catch.mjs';
+import { typecheckedFiles } from '../helpers/typecheck-coverage.js';
+import { rmTemp } from '../helpers/rm-temp.js';
+import { measureSource, DEFAULT_LIMITS } from '../../scripts/lib/size-ratchet.mjs';
+import { parseTrustAnnotationsFromSource } from '../../scripts/generate-trust-index.mjs';
+import { EMPTY_CATCH_AUDITED_FILES } from '../../scripts/lib/empty-catch.mjs';
 
-import * as selfUpdate from '../src/self-update.js';
+import * as selfUpdate from '../../src/self-update.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const REPO_ROOT = path.resolve(__dirname, '..');
+const REPO_ROOT = path.resolve(__dirname, '../..');
 
 // Exact public export surface of src/self-update.js prior to the #870 split.
 const EXPECTED_SELF_UPDATE_EXPORTS = [
@@ -112,7 +112,7 @@ test('#870: src/self-update.js is a thin facade preserving the exact pre-split p
   assert.ok(countLoc(barrelSrc) <= 100, `facade stays thin (${countLoc(barrelSrc)} lines)`);
 
   for (const [name, file] of Object.entries(SELF_UPDATE_SUBMODULE_HOME)) {
-    const mod = await import(`../src/self-update/${file}`);
+    const mod = await import(`../../src/self-update/${file}`);
     assert.ok(name in mod, `src/self-update/${file} must export ${name}`);
     assert.strictEqual(selfUpdate[name], mod[name], `selfUpdate.${name} must be the src/self-update/${file} implementation`);
   }

@@ -4,19 +4,19 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { rmTemp } from './helpers/rm-temp.js';
+import { rmTemp } from '../helpers/rm-temp.js';
 
 // Capture Windows discovery rules in this test file's isolated module graph.
 // Keep native filesystem paths so the same scan fixtures run on every host.
 const platform = Object.getOwnPropertyDescriptor(process, 'platform');
 try {
   Object.defineProperty(process, 'platform', { value: 'win32' });
-  await import('../src/platform.js');
+  await import('../../src/platform.js');
 } finally {
   Object.defineProperty(process, 'platform', platform);
 }
-const { scanInstalledUtilities, scanInstalledUtilitiesAsync } = await import('../src/utilities.js');
-const registry = JSON.parse(fs.readFileSync(new URL('../catalog/registry.json', import.meta.url), 'utf8'));
+const { scanInstalledUtilities, scanInstalledUtilitiesAsync } = await import('../../src/utilities.js');
+const registry = JSON.parse(fs.readFileSync(new URL('../../catalog/registry.json', import.meta.url), 'utf8'));
 
 test('#1328 audit: only Worktrunk overlaps built-in WindowsApps commands', () => {
   const aliases = new Set(['wt', 'python', 'python3', 'winget', 'notepad', 'mspaint', 'msedge', 'wsl']);

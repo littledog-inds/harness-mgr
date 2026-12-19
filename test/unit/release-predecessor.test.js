@@ -5,11 +5,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { rmTemp } from './helpers/rm-temp.js';
-import { buildReleaseNotes, selectPublishedPredecessor } from '../scripts/extract-release-notes.mjs';
+import { rmTemp } from '../helpers/rm-temp.js';
+import { buildReleaseNotes, selectPublishedPredecessor } from '../../scripts/extract-release-notes.mjs';
 import {
   REQUIRED_PACK_FILES, checkChangelogCompareLinks, collectRuntimeModulePaths, resolveReleasePredecessor, runReleaseChecks,
-} from '../scripts/check-release.mjs';
+} from '../../scripts/check-release.mjs';
 
 const version = '2.17.1';
 const repoSlug = 'example/project';
@@ -120,8 +120,8 @@ test('#1327: paginated releases intersect real Git history on a rerun, excluding
 });
 
 test('#1327: either online flag rejects an absent predecessor, even with security acknowledgements', t => {
-  const targetVersion = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
-  const changelog = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'CHANGELOG.md');
+  const targetVersion = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
+  const changelog = path.join(path.dirname(fileURLToPath(import.meta.url)), '../..', 'CHANGELOG.md');
   const read = fs.readFileSync;
   const fixture = `## [${targetVersion}] - 2026-12-19
 

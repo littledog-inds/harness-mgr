@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { listFilesRecursive } from './helpers/typecheck-coverage.js';
+import { listFilesRecursive } from '../helpers/typecheck-coverage.js';
 
 import {
   GUIDANCE_BASES,

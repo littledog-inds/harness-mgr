@@ -1126,7 +1126,7 @@ test('#250: runReleaseChecks and check-release CLI pass on the live repository w
         : { status: 0, stdout: 'HTTP/2.0 200 OK\r\n\r\n[]', stderr: '' },
     });
     // Offline checks require an explicit link. The online fallback uses a
-    // fixture with real Git history in release-predecessor-1327.test.js.
+    // fixture with real Git history in release-predecessor.test.js.
     const missing = `CHANGELOG.md: missing bottom [${version}] compare link definition`;
     assert.deepEqual(res.errors, tag ? [] : [missing]);
     assert.equal(res.ok, Boolean(tag));

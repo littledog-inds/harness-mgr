@@ -3,15 +3,15 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { expandTsconfigPattern, listFilesRecursive, typecheckedFiles } from './helpers/typecheck-coverage.js';
-import { DEFAULT_LIMITS, measureSource } from '../scripts/lib/size-ratchet.mjs';
+import { expandTsconfigPattern, listFilesRecursive, typecheckedFiles } from '../helpers/typecheck-coverage.js';
+import { DEFAULT_LIMITS, measureSource } from '../../scripts/lib/size-ratchet.mjs';
 
-import * as projectAudit from '../src/project-audit.js';
-import { validateProjectJson, validateProjectToml } from '../src/project-audit/syntax.js';
+import * as projectAudit from '../../src/project-audit.js';
+import { validateProjectJson, validateProjectToml } from '../../src/project-audit/syntax.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const REPO_ROOT = path.resolve(__dirname, '..');
+const REPO_ROOT = path.resolve(__dirname, '../..');
 
 const MAX_MODULE_LOC = 1000;
 
@@ -106,7 +106,7 @@ test('#873: src/project-audit.js is a thin facade preserving all 16 public expor
   assert.ok(countPhysicalLines(facadeSrc) <= 100, 'facade stays thin (<= 100 LOC)');
 
   for (const [name, file] of Object.entries(PROJECT_AUDIT_SUBMODULE_HOME)) {
-    const mod = await import(`../src/project-audit/${file}`);
+    const mod = await import(`../../src/project-audit/${file}`);
     assert.ok(name in mod, `src/project-audit/${file} must export ${name}`);
     assert.strictEqual(projectAudit[name], mod[name], `projectAudit.${name} must re-export src/project-audit/${file}`);
   }
