@@ -103,7 +103,6 @@ export async function handleRunModalKeypress(ctx, str, key) {
         if (m.baseExitCode === undefined) {
           m.baseExitCode = m.exitCode;
         }
-        const baseOk = m.baseOk;
         const baseExitCode = m.baseExitCode;
         const resolvedEntries = new Set();
         const ctrl = new AbortController();
@@ -152,6 +151,12 @@ export async function handleRunModalKeypress(ctx, str, key) {
             remainingGroups.push(grp);
           } else {
             if (res.afterVersion && !m.batch) m.afterVersion = res.afterVersion;
+            if (grp.includeRebuild && res.afterVersion && m.batch?.failed > 0) {
+              m.batch.succeeded++;
+              m.batch.failed--;
+              m.batch.currentLabel = m.batch.failed ? `${m.batch.failed} failed` : 'Done';
+              m.baseOk = m.batch.failed === 0;
+            }
             for (const entry of grp.entries || []) {
               resolvedEntries.add(entry);
             }
@@ -164,6 +169,7 @@ export async function handleRunModalKeypress(ctx, str, key) {
         m.done = true;
         m.cancelled = anyCancelled;
         // Preserve original install/batch failure state while letting a successful retry restore baseOk
+        const baseOk = m.baseOk;
         m.ok = baseOk !== false && allOk && !anyCancelled;
         m.exitCode = baseOk === false ? baseExitCode : allOk && !anyCancelled ? (baseExitCode ?? 0) : lastCode;
         m.elapsedMs = elapsedMs;

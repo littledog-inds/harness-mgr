@@ -73,7 +73,7 @@ export async function updateHostHarness(harness, onLine, opts = {}) {
   const tracker = trackNpmBlocks(onLine);
   const raw = await runUpdateActionWithTlsRetry(action, prefix ? tracker.onLine : onLine, opts, runCmd);
   const res = attachHarnessAllowScriptsFallback(raw, action, harness);
-  return prefix ? checkLocalNpmUpdate(res, harness, prefix, tracker.count(), onLine, opts) : res;
+  return prefix ? checkLocalNpmUpdate(res, harness, prefix, tracker, onLine, opts) : res;
 }
 
 /**

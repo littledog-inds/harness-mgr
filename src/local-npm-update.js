@@ -8,23 +8,61 @@ import { stripAnsi } from './text.js';
 // Only the explicit block header justifies offering to execute them.
 const BLOCK_HEADER = /^npm\s+warn\s+install-scripts\s+(?:(\d+) packages? (?:had|have|has) )?install scripts blocked because they are not covered by allowScripts\b/i;
 
+const WARN_PREFIX = /^npm\s+warn\s+install-scripts\b/i;
+const ENTRY = /^(@?[^@\s()]+@[^@\s()]+)\s+\(/;
+
 /** @param {Function} onLine */
 export function trackNpmBlocks(onLine) {
   let count = 0;
-  let live = 0;
+  let remaining = 0;
+  let preview = '';
+  let mixed = false;
+  let continuationLines = 0;
+  const specs = new Set();
+  // Associate each warning entry with its own header. A missing blocked entry must
+  // never be filled in by an advisory entry elsewhere in the same npm output.
+  const record = text => {
+    const header = text.match(BLOCK_HEADER);
+    if (header) {
+      remaining = Number(header[1]) || 1;
+      count += remaining;
+    } else if (WARN_PREFIX.test(text)) {
+      const entry = text.replace(WARN_PREFIX, '').trim().match(ENTRY);
+      if (!entry) remaining = 0;
+      else if (!remaining || specs.size >= 200) mixed = true;
+      else {
+        specs.add(entry[1]);
+        remaining--;
+      }
+    }
+  };
+  const finish = () => {
+    if (preview) record(preview);
+    preview = '';
+    return count;
+  };
   return {
     onLine(line, isErr, meta) {
       if (meta?.stream === 'stderr' || (!meta?.stream && isErr)) {
-        const match = stripAnsi(String(line)).trim().match(BLOCK_HEADER);
-        live = match ? Number(match[1]) || 1 : 0;
+        const text = stripAnsi(String(line)).trim();
+        // A partial line is replaced on each chunk. Commit only its final form.
+        const warn = WARN_PREFIX.test(text);
+        const startsEntry = warn && ENTRY.test(text.replace(WARN_PREFIX, '').trim());
+        const wrapped = continuationLines > 0 && !startsEntry && !BLOCK_HEADER.test(text) && (warn || !/^npm\s/i.test(text));
+        preview = wrapped ? '' : text.slice(0, 512);
         if (meta?.final !== false) {
-          count += live;
-          live = 0;
+          finish();
+          // Match the parser's bounded continuation window, including repeated npm prefixes.
+          continuationLines = text.endsWith(')') ? 0 : startsEntry ? 20 : wrapped ? continuationLines - 1 : 0;
         }
+        // A flag and its value may span lines. The complete, redacted command
+        // appears in the approval preview after the parser joins the fragments.
+        line = wrapped ? '[wrapped npm script]' : redactSecretsText(String(line));
       }
-      onLine?.(isErr && typeof line === 'string' && /install-scripts/i.test(line) ? redactSecretsText(line) : line, isErr, meta);
+      onLine?.(line, isErr, meta);
     },
-    count: () => count + live,
+    count: finish,
+    covers: entries => !mixed && entries.length === count && entries.every(e => specs.has(e.spec)),
   };
 }
 
@@ -59,15 +97,16 @@ async function probeUpdatedBinary(target, signal, env = process.env) {
  * @param {Record<string, any>} res
  * @param {Record<string, any>} harness
  * @param {string} prefix
- * @param {number} blockedCount
+ * @param {ReturnType<typeof trackNpmBlocks>} tracker
  * @param {Function} onLine
  * @param {Record<string, any>} opts
  */
-export async function checkLocalNpmUpdate(res, harness, prefix, blockedCount, onLine, opts) {
+export async function checkLocalNpmUpdate(res, harness, prefix, tracker, onLine, opts) {
   if (res.blockedInstallScripts?.length) {
     res = { ...res, blockedInstallScripts: res.blockedInstallScripts.map(e => ({ ...e, scripts: redactSecretsText(e.scripts) })) };
   }
   if (!res.ok || res.cancelled || res.skipped) return res;
+  const blockedCount = tracker.count();
   const target = { id: harness.id, activePath: harness.activePath, packageDir: prefix };
   const probe = await probeUpdatedBinary(target, opts.signal, opts.env);
   if (opts.signal?.aborted || probe.aborted) return { ...res, ok: false, cancelled: true };
@@ -83,10 +122,10 @@ export async function checkLocalNpmUpdate(res, harness, prefix, blockedCount, on
   };
   if (!blockedCount) return result;
   const entries = res.blockedInstallScripts || [];
-  if (entries.length !== blockedCount || res.blockedInstallScriptsIncomplete || entries.some(e => e.incomplete)) {
+  if (!tracker.covers(entries) || res.blockedInstallScriptsIncomplete || entries.some(e => e.incomplete)) {
     return {
       ...result, hasBlockedInstallScripts: true,
-      allowScriptsRemediation: { canRunInPrefix: false, commands: [], withheldReason: 'Incomplete npm script list. Review with npm install-scripts ls in the wrapper directory.' },
+      allowScriptsRemediation: { canRunInPrefix: false, commands: [], withheldReason: 'Incomplete or mixed npm script list. Review with npm install-scripts ls in the wrapper directory.' },
     };
   }
   // Do not reinstate a prefix rejected by the invocation/lockfile checks.

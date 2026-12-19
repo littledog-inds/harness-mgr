@@ -297,3 +297,59 @@ test('#1298 cancellation, repeated blocking and remote paths fail closed', async
     assert.equal(localNpmProbePath(prefix + '/node_modules/.bin/opencode', prefix), null);
   }
 });
+
+test('#1298 an advisory package never substitutes for an unparseable blocked package', async t => {
+  const f = fixture(t);
+  const malformed = warning.replace(spec, '../invalid@1');
+  for (const output of [advisory + '\n' + malformed, malformed + '\n' + advisory]) {
+    const result = await f.update(output);
+    assert.equal(result.ok, false);
+    assert.equal(result.blockedInstallScripts.length, 1);
+    assert.equal(result.allowScriptsRemediation.canRunInPrefix, false);
+    assert.deepEqual(result.allowScriptsRemediation.commands, []);
+  }
+});
+
+test('#1298 wrapped warnings redact values in live output and the parsed script list', async t => {
+  const f = fixture(t);
+  for (const prefix of ['', 'npm warn install-scripts ']) {
+    const lines = [];
+    const start = entry.slice(0, -1) + ' --password';
+    const end = prefix + '  example-value)';
+    const output = [header, start, end].join('\n');
+    assert.ok(output.endsWith('example-value)'));
+    fs.writeFileSync(f.harness.updateAction.args[0], `console.error(${JSON.stringify(output)})`);
+    const res = await updateHostHarness(f.harness, line => lines.push(line));
+    assert.equal(res.allowScriptsRemediation.includeRebuild, true);
+    assert.doesNotMatch(lines.join('\n'), /example-value/);
+    const scripts = res.blockedInstallScripts[0].scripts;
+    assert.doesNotMatch(scripts, /example-value/);
+    assert.match(scripts, /postinstall/);
+    assert.match(scripts, /REDACTED/);
+  }
+});
+
+test('#1298 successful batch rebuilds clear only the failures they repair', async t => {
+  const f = fixture(t);
+  const res = await f.update();
+  f.binary('v2.6.4');
+  for (const otherFailed of [true, false]) {
+    const state = {};
+    const controller = new RunModalController({
+      state, lifecycle: {}, screen: { render: noop, streamRepaint: { cancel: noop } },
+    });
+    await controller.runInModal('Updating two tools', () => runBatchHarnessUpdates({
+      state, items: [f.harness, { id: 'other' }], onLine: noop, render: noop,
+      updateHostHarness: async h => h === f.harness ? res : { ok: !otherFailed },
+    }), { activity: null, invalidates: false });
+    assert.equal(state.modal.ok, false);
+    await handleRunModalKeypress({
+      state, runtime: {}, actions: {}, core: { stdout: {}, render: noop },
+      services: { approveAndRebuildNpmScripts: async () => ({ ok: true }) },
+    }, 'A', {});
+    await state.confirm.onConfirm();
+    assert.equal(state.modal.batch.failed, otherFailed ? 1 : 0);
+    assert.equal(state.modal.batch.succeeded, otherFailed ? 1 : 2);
+    assert.equal(state.modal.ok, !otherFailed);
+  }
+});
