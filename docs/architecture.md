@@ -1,8 +1,8 @@
-# Architecture & Technical-Debt Audit (v2.17.0)
+# Architecture & Technical-Debt Audit (v2.17.x)
 
 [Back to README](../README.md)
 
-This document records the post-v2.16.0 architecture audit and the ordered merge-first refactor plan for `v2.17.0` (#1098), establishing module boundaries, cycle checks, duplication targets, and size/catch ratchets before new `v2.17.0` features land.
+The post-v2.16.0 audit set module boundaries, cycle checks, duplication targets, and limits on file size and empty catch blocks. The team planned these changes before the v2.17.x features (#1098).
 
 ## Codebase Snapshot (v2.16.0 Baseline, `787bae43`)
 
@@ -80,13 +80,13 @@ Target resolution (Wave 2): extract shared OS package lookup, Node utility updat
 - **Remaining 12 modules in #866-#878 (draft PRs ready/mergeable)**: `#866` (`dotfiles.js`, PR #1158), `#867` (`backup.js`, PR #1159), `#869` (`mcp-sync.js`, PR #994), `#870` (`self-update.js`, PR #905), `#871` (`cli/shared.js`, PR #908), `#872` (`scanner.js`, PR #907), `#873` (`project-audit.js`, PR #991), `#874` (`cli/doctor.js`, PR #993), `#875` (`utilities.js`, PR #992), `#876` (`tui/settings.js`, PR #998), `#877` (`updater.js`, PR #996), `#878` (`desktop.js`, PR #995).
 - **Additional `>1,300`-LOC monoliths queued for Wave 3**: `src/mcp-server.js` (2,867), `src/net.js` (2,522), `src/cli/ecosystem.js` (2,517), `src/cli/packages.js` (2,090), `src/cli/config.js` (2,060), `src/registry.js` (2,002), `src/versions.js` (1,929), `src/api.js` (1,915), `src/tui/handoff.js` (1,857), `src/cli/status.js` (1,841), `src/project-manifest.js` (1,812), `src/tui/modals.js` (1,810), `src/tui/action-menu.js` (1,581), `src/sync/rules-sync.js` (1,460), `src/doctor-tier3.js` (1,417), `src/ecosystem/shared.js` (1,413), `src/rules-effective.js` (1,318).
 
-### Merge-First Sequence for `v2.17.0`
+### Merge-First Sequence for `v2.17.x`
 
 1. **Wave 0 (#1098, merge first)**: Architecture audit, cross-layer boundary guard, zero-conflict modular splits (`tui/ecosystem`, `ecosystem/rules`, `tui/doctor`), shared primitives, and initial `.size-ratchet.json` + empty-catch baseline burn-down.
 2. **Wave 1 (cross-cutting cleanups)**: `#357` (PR #1042) deduplication, followed by `#718` (PR #1048) empty-catch burn-down and WSL aside reporting.
 3. **Wave 2 (monolith splits #866-#878)**: `#871` (`cli/shared.js`, PR #908) first due to 56-importer fan-in; then independent splits (`#866`/`#1158`, `#867`/`#1159`, `#869`/`#994`, `#870`/`#905`); then (`#872`/`#907`, `#875`/`#992`, `#877`/`#996`, `#878`/`#995`); then (`#873`/`#991`, `#874`/`#993`, `#876`/`#998`).
 4. **Wave 3 (test suite & remaining monoliths)**: `#264` (organize 385 flat `test/*.test.js` files into domain subdirectories) and follow-up splits (`mcp-server.js`, `net.js`, `cli/config.js`, `cli/ecosystem.js`, `tui/action-menu.js`).
-5. **Wave 4 (`v2.17.0` features)**: Discover feeds (`#709`-#712) and remaining milestone feature PRs rebased cleanly onto the modularized base.
+5. **Wave 4 (`v2.17.x` features)**: Discover feeds (`#709`-#712) and remaining milestone feature PRs rebased cleanly onto the modularized base.
 
 ## Quality Ratchets & Export Hygiene
 

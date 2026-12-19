@@ -18,7 +18,7 @@ npm install -g harness-mgr
 brew install littledog-inds/tap/harness-mgr
 ```
 
-`hm` runs on Windows, macOS, WSL, and Linux. Starting with `v2.18.0`, it needs Node.js 22 or newer (`>= 22.0.0`). Only `v2.17.0` and earlier support Node.js 20. `v3.0.0` will require Node.js `>= 24.0.0`.
+`hm` runs on Windows, macOS, WSL, and Linux. Starting with `v2.17.1`, `hm` needs Node.js 22 or newer (`>= 22.0.0`). Only `v2.16.2` and earlier support Node.js 20. `v3.0.0` will require Node.js `>= 24.0.0`.
 
 Install `harness-mgr`, not `harness-manager`, which is an unrelated npm package. For the Windows and Unix installers, portable ZIPs, source installs, upgrades, and uninstalling, see [Install](./docs/install.md).
 
@@ -43,7 +43,7 @@ Use `--offline` to block network lookups or `--trace-net` to see the requests `h
 
 ## What it does
 
-- Browse the 157-entry Discover catalog in [v2.17.0](./CHANGELOG.md#2170---2026-12-18). Run `hm discover feeds list` to see subscriptions. Discover labels unvetted suggestions and disables installation for those rows.
+- Browse the 157-entry Discover catalog in [v2.17.1](./CHANGELOG.md#2171---2026-12-19). Run `hm discover feeds list` to see subscriptions. Discover labels unvetted suggestions and disables installation for those rows.
 - [Connect an agent](./docs/mcp-server.md#install-and-verify) to the local MCP server. It can explain Doctor findings and preview repairs without write access.
 
 - Detects 18 coding CLIs and 24 companion desktop apps, flags duplicates, off-`PATH` binaries, and `x64` binaries on `arm64` hosts, and removes extra copies with `hm dedupe`.
@@ -66,7 +66,7 @@ Claude Code, Codex, Cursor, OpenCode, and Gemini CLI get deep (Tier 1) checks; t
 | [Configuration](./docs/configuration.md) | `config.json`, `hm.json`, environment variables, themes, and backups |
 | [MCP server](./docs/mcp-server.md) | Client setup and the `hm mcp-server` tool reference |
 | [API and JSON contracts](./docs/api.md) | ESM imports and versioned `--json` schemas |
-| [Architecture](./docs/architecture.md) | Module map, layer boundaries, and the v2.17.0 refactor |
+| [Architecture](./docs/architecture.md) | Module map, layer boundaries, and the v2.17.x refactor |
 | [CI and releases](./docs/ci.md) | CI matrix, required checks, Fuzz Monkey QA (inspired by Netflix's [Chaos Monkey](https://netflix.github.io/chaosmonkey/)), and the release pipeline |
 | [Visual UX review](./docs/ux-review.md) | Capturing TUI screens as images for review |
 | [Trust index](./docs/trust-index.md) | Generated map of security-boundary code |

@@ -6,7 +6,7 @@ import { withCacheWipeLock, writeFileAtomic } from '../fs-safe.js';
 /** harness-mgr v3.0.0 raises `engines.node` to `>=24.0.0` (#300, #502). */
 export const NEXT_MIN_NODE_MAJOR = 24;
 
-const NODE_REQUIREMENTS = `harness-mgr v2.18.0 requires Node.js >= ${MIN_NODE_MAJOR}.0.0. ` +
+const NODE_REQUIREMENTS = `harness-mgr v2.17.1 requires Node.js >= ${MIN_NODE_MAJOR}.0.0. ` +
   `harness-mgr v3.0.0 will require Node.js >= ${NEXT_MIN_NODE_MAJOR}.0.0`;
 
 /** @param {string} nodeVersion */

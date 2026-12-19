@@ -1,36 +1,36 @@
 {
-  "version": "2.17.0",
-  "ansiSha256": "b643f0fdd64986a4ef1c8d35bf15d5e04c6d036614070ded613e7611838a72cf",
+  "version": "2.17.1",
+  "ansiSha256": "748a5cf236d6498d79f642482b13239bfa63d36acd5e19a8dc85dc91d1deb7e9",
   "screenshots": {
     "screenshot-discover.png": {
-      "version": "2.17.0",
-      "ansiSha256": "7b180315e7290c94b91426576454a28b822dded7a24ae0a8d267f33c19e625bd",
-      "pngSha256": "66773f3ee5cdc45050f8b50c73579f3768fa927b3330487e6ad231f2bf72d21c"
+      "version": "2.17.1",
+      "ansiSha256": "dc2aca00b552415355e25cc383c5423a55d0ea3894e1b7930116dc9f955f2f31",
+      "pngSha256": "2b7652d7050ddc9d5624f9a2883c5ee7fee90b4645a711b91b3978a047e1f99c"
     },
     "screenshot-doctor.png": {
-      "version": "2.17.0",
-      "ansiSha256": "045b91057e0f6054ecef660fb2914665318a025553106cedc9be138a8c2b7544",
-      "pngSha256": "fd717ef78133f8f8d95f72a5292d8c8718d15293e7bb6bd9946b82a818de8bdd"
+      "version": "2.17.1",
+      "ansiSha256": "aaaf73f3587cc71b6f4807123a50c197d3f1ea888299126eb530cf1441572212",
+      "pngSha256": "435418717f62b3de5b84cc7b7ddf8401e7f2484af49cae7e33163c374dec2334"
     },
     "screenshot-ecosystem.png": {
-      "version": "2.17.0",
-      "ansiSha256": "ff2ab0d505cbc8b6dafd5829c74185cdf39da039c4d05abc984c4b4cd88f3f82",
-      "pngSha256": "f6f6a681843905051c2b2f9ff756425c64136f473e3258d322dd76df1eab04f2"
+      "version": "2.17.1",
+      "ansiSha256": "20ab767b34f48ff01b008614bba2f425acd4d9334fcc3fcbf5ac4decf7fadc99",
+      "pngSha256": "ff20953c47b032eb99953cf56de171ba43d4e83d00efd522f067321bdac86737"
     },
     "screenshot-installed.png": {
-      "version": "2.17.0",
-      "ansiSha256": "1c8e6490ba96b1c940b0071e9306571fd610fd8bc62fddf5c44cd0b04c890d4d",
-      "pngSha256": "dad2a59582f20e82e8adbd5422146df2c54b04b94f919a43e27dc887f46514ca"
+      "version": "2.17.1",
+      "ansiSha256": "1bf4b5614fa354bc4012fb808a8a12912401d6303959f67fd08b88ad7ab5ea23",
+      "pngSha256": "0938e0d4354df1616ef8e0b4c3b91dfdcd8ced6b65ec5a584b8048eac84b1fc5"
     },
     "screenshot-simple-popup.png": {
-      "version": "2.17.0",
-      "ansiSha256": "9f483d11a36b04d3489cc0d7fe7f43b1eee98518e8c204436895eddbabc9de11",
-      "pngSha256": "3fa73362cc6b139d2f7a28614755d49ad308e7d808d8d466ea14ca2c5b0706bc"
+      "version": "2.17.1",
+      "ansiSha256": "fabd9a8a2549b20f41ff2e6ca4f0a6f9774028ed634a8e0c251ace3e03c7d254",
+      "pngSha256": "bd9492f37655928cf6299067a40a8b38c1d1a704d71613260884d2e057f8b075"
     },
     "screenshot-themes.png": {
-      "version": "2.17.0",
-      "ansiSha256": "b01fc4501898719ff093d7e88a93c822d1d90ad3a2b5196de1a569002088ae42",
-      "pngSha256": "f5b156b3cad4e320459612230af21e2fd0a92b8521a9d2adc1c14bb998849f2d"
+      "version": "2.17.1",
+      "ansiSha256": "dd70b9524810cf7ba402d0fecb1ac2b64d533c4ff4ec9beb8299e67880dbf7f7",
+      "pngSha256": "0e4e7ceca481f538453a54e799be63ae5a898563638c8002a343f932b9730053"
     }
   }
 }

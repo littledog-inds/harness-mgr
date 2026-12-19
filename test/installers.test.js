@@ -532,7 +532,7 @@ test('installers: scripts/install.ps1 offline -CheckOnly & flag validation in is
     }
 
     // 2. -CheckOnly with pinned -Version validates tag offline without network access
-    for (const [tag, minimum] of [['v2.5.0', 20], ['2.17.0', 20], ['v2.18.0', 22]]) {
+    for (const [tag, minimum] of [['v2.5.0', 20], ['2.16.2', 20], ['v2.17.0', 22], ['2.17.1', 22]]) {
       const pinnedRes = runPs1(['-CheckOnly', '-Version', tag, '-InstallDir', installDir]);
       assert.equal(pinnedRes.status, 0, pinnedRes.stdout + pinnedRes.stderr);
       assert.ok(pinnedRes.stdout.includes(tag.startsWith('v') ? tag : `v${tag}`), tag);
@@ -1177,7 +1177,7 @@ test('installers: install.sh WSL interop node guard, apt fallback hint, and WSL 
       assert.ok(nativeRes.stdout.includes(`NODE_OK=${ok} NODE_WSL_INTEROP=0 NODE_VERSION=${version}`), nativeRes.stdout);
     }
 
-    for (const [tag, ok] of [['v2.17.0', 1], ['2.17.1', 1], ['v2.18.0-rc.1', 0], ['2.18.0', 0]]) {
+    for (const [tag, ok] of [['v2.16.2', 1], ['2.17.0', 0], ['v2.17.1-rc.1', 0], ['2.17.1', 0]]) {
       const pinned = runBashSnippet([
         'resolve_node_path() { printf "%s" "/usr/bin/node"; }',
         'node() { printf "v20.19.0"; }',

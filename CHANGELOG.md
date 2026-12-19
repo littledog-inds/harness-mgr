@@ -7,6 +7,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.17.1] - 2026-12-19
+
+The unsharded Windows Node.js 20 pre-publish check timed out after we tagged v2.17.0, making v2.17.1 the first published v2.17.x release.
+
+> [!IMPORTANT]
+> Upgrade to Node.js 22 or newer before you update `hm`. The last published version that supports Node.js 20 is v2.16.2 (#1311).
+
+### Highlights
+
+- Run `hm discover for-you` to find tools that match your project and installed CLIs (#1039).
+- Preview local MCP server setup for eight clients with `hm mcp-server install --all-harnesses --dry-run` (#1275).
+- Press `a` in Doctor to ask an agent about a finding, or use `S` to select or clear all visible fixes (#1284).
+
+### Added
+
+- Subscribe with `hm discover feeds add <url>` or press `F` in Discover (#1167, #1170).
+- Agents can explain Doctor findings and preview repairs without write access (#1272).
+
+### Changed
+
+- The CLI, installers, and WinGet now require Node.js 22 or newer (#1311, #1318).
+- Narrow terminals give more space to names and issue titles. The footer explains the selected row (#1265, #1266).
+
+### Fixed
+
+- On Node.js 22, inventory checks keep the process alive until they finish (#1307).
+- Windows launchers check the final path when a WinGet link needs a larger buffer (#1309).
+- Doctor distinguishes temporary PATH changes from missing saved entries. On Windows, `hm undo` restores the saved user PATH (#1199, #1255).
+
+### Security
+
+- Discover checks feed redirects and timestamps and blocks installs from unvetted feed entries (#1170, #1295).
+- Doctor skips Windows junctions when it measures cache and data sizes (#1307).
+
+### Internal
+
+- Split Windows compatibility tests into four shards each for Node.js 22 and 24 in release and nightly QA (#1314).
+- Prevented background backups from racing test cleanup, stabilized dialog paging tests, and extended Windows startup deadlines in smoke tests (#1315).
+- Addressed 15 CodeQL notes in probes, terminal drivers, and the Windows launcher (#1309).
+
+See the [v2.17.0 notes](https://github.com/littledog-inds/harness-mgr/blob/v2.17.0/CHANGELOG.md#2170---2026-12-18) for the other changes from the unpublished tag.
+
 ## [2.17.0] - 2026-12-18
 
 Discover recommends tools for your project, and the built-in MCP server lets agents preview Doctor repairs without write access.
@@ -773,7 +815,8 @@ This release completes the rename to `harness-mgr`, adds zero-dependency local C
 ### Security
 - Enforced `shell: false` execution, safe `cmd.exe` batch shim quoting, symlink-safe cache pruning, URL credential redaction, protected auth file previews, and Codex CLI adversarial pre-commit review (`scripts/adversarial-review.mjs`).
 
-[Unreleased]: https://github.com/littledog-inds/harness-mgr/compare/v2.17.0...HEAD
+[Unreleased]: https://github.com/littledog-inds/harness-mgr/compare/v2.17.1...HEAD
+[2.17.1]: https://github.com/littledog-inds/harness-mgr/compare/v2.17.0...v2.17.1
 [2.17.0]: https://github.com/littledog-inds/harness-mgr/compare/v2.16.2...v2.17.0
 [2.16.2]: https://github.com/littledog-inds/harness-mgr/compare/v2.16.1...v2.16.2
 [2.16.1]: https://github.com/littledog-inds/harness-mgr/compare/v2.16.0...v2.16.1

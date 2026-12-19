@@ -218,8 +218,8 @@ if [ -n "$REQUESTED_VERSION" ]; then
     err "Invalid --version tag '${REQUESTED_VERSION}'. Expected format like v2.3.0 or 2.3.0."
     exit 2
   fi
-  # Pinned releases before v2.18 still run on Node 20.
-  if [[ "$REQUESTED_VERSION" =~ ^v?([01]\.|2\.([0-9]|1[0-7])\.) ]]; then
+  # Pinned releases through v2.16.2 still run on Node 20.
+  if [[ "$REQUESTED_VERSION" =~ ^v?([01]\.|2\.([0-9]|1[0-6])\.) ]]; then
     MIN_NODE_MAJOR=20
   fi
 fi
