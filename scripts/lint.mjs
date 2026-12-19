@@ -184,11 +184,12 @@ export function extractModuleSpecifiers(src) {
           braceDepth--;
           if (braceDepth < 0) break;
         } else if (braceDepth === 0 && cur.type === 'ident' && cur.value === 'from') {
+          // In `import from from './file.js'`, the first "from" is a binding.
           const specTok = tokens[j + 1];
           if (specTok && specTok.type === 'string') {
             specifiers.push({ specifier: specTok.value, line: specTok.line });
+            break;
           }
-          break;
         } else if (braceDepth === 0 && cur.type === 'punct' && cur.value === ';') {
           break;
         } else if (

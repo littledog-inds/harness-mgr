@@ -100,12 +100,14 @@ function findImportCycles(files, read = readRel) {
   return cycles;
 }
 
-test('#872: the cycle guard follows side-effect imports and ignores comments', () => {
+test('#872: the cycle guard follows side-effect and default imports and ignores comments', () => {
   const sources = {
-    'scanner.js': "export * from './scanner/nested/helper.js';",
+    'scanner.js': "export default 1; export * from './scanner/nested/helper.js';",
     'scanner/nested/helper.js': "import '../../scanner.js';",
   };
   const cycles = () => findImportCycles(Object.keys(sources), (rel) => sources[rel]);
+  assert.deepEqual(cycles(), ['scanner.js -> scanner/nested/helper.js -> scanner.js']);
+  sources['scanner/nested/helper.js'] = "import from from '../../scanner.js';";
   assert.deepEqual(cycles(), ['scanner.js -> scanner/nested/helper.js -> scanner.js']);
   sources['scanner/nested/helper.js'] = "// import { scan } from '../../scanner.js';";
   assert.deepEqual(cycles(), []);
