@@ -191,33 +191,46 @@ export function findCommandSpec(name) {
   return COMMAND_SPEC_MAP.get(String(name).toLowerCase()) || null;
 }
 
+/** @type {readonly (readonly [string, string | null])[]} */
+const EXTRA_FLAG_PROPS = [
+  ['--remote-listen', 'cliRemoteListen'], ['--remote-tls-cert', 'cliRemoteTlsCert'], ['--remote-tls-key', 'cliRemoteTlsKey'],
+  ['--remote-ttl', 'cliRemoteTtl'], ['--url', 'cliRemoteUrl'], ['--token-file', 'cliTokenFile'], ['--ca', 'cliCaFile'],
+  ['--pid', 'cliPid'], ['--session', null], ['--session-file', 'cliSessionFile'], ['--cols', 'cliCols'], ['--rows', 'cliRows'],
+  ['--out', 'cliOutPath'], ['--actions', 'cliSoakActions'], ['--thresholds', 'cliThresholdsPath'], ['--scenario', 'cliScenario'],
+  ['--tab', 'cliWaitTab'], ['--modal', 'cliWaitModal'], ['--text', 'cliWaitText'], ['--on-drift', 'cliOnDrift'],
+  ['--strategy', 'cliStrategy'], ['--source', 'cliSource'], ['--repo', 'cliSourceDir'], ['--targets', 'cliTargets'],
+  ['--harnesses', 'cliHarnesses'], ['--harness', 'cliHarness'], ['--path', 'cliPath'], ['--trigger', 'cliTrigger'],
+  ['--show', 'cliShow'], ['--preset', 'cliPreset'], ['--segments', 'cliSegments'], ['--globs', 'cliGlobs'],
+  ['--paths', 'cliPaths'], ['--dir', 'cliDir'], ['--emit-script', 'cliEmitScript'], ['--repro-bundle', 'cliReproBundle'],
+  ['--group', 'cliGroup'], ['--profile', 'cliProfile'], ['--only', 'cliOnly'], ['--exclude', 'cliExclude'],
+  ['--from-host', 'cliFromHost'], ['--host', 'cliHost'], ['--passphrase-file', 'cliPassphraseFile'],
+  ['--from-snapshot', 'cliFromSnapshot'], ['--key-file', 'cliKeyFile'], ['--recovery-key-file', 'cliRecoveryKeyFile'],
+  ['--rclone-path', 'cliRclonePath'], ['--grace-days', 'cliGraceDays'], ['--machine', 'cliMachine'], ['--snapshot', 'cliSnapshot'], ['--feed', 'cliFeed'],
+];
+
 /** @returns {Record<string, string | null>} */
 function createExtraFlagValues() {
-  return {
-    '--remote-listen': null, '--remote-tls-cert': null, '--remote-tls-key': null, '--remote-ttl': null,
-    '--url': null, '--token-file': null, '--ca': null, '--pid': null, '--session': null, '--session-file': null,
-    '--cols': null, '--rows': null, '--out': null, '--actions': null, '--thresholds': null, '--scenario': null,
-    '--tab': null, '--modal': null, '--text': null, '--on-drift': null, '--strategy': null, '--source': null,
-    '--repo': null, '--targets': null, '--harnesses': null, '--harness': null, '--path': null, '--trigger': null,
-    '--show': null, '--preset': null, '--segments': null, '--globs': null, '--paths': null, '--dir': null,
-    '--emit-script': null, '--repro-bundle': null, '--group': null, '--from-snapshot': null, '--passphrase-file': null, '--key-file': null, '--recovery-key-file': null, '--rclone-path': null, '--grace-days': null, '--machine': null, '--snapshot': null, '--feed': null,
-  };
+  return Object.fromEntries(EXTRA_FLAG_PROPS.map(([flag]) => [flag, null]));
 }
 
 /** @param {Record<string, string | null>} extraVals */
 function mapExtraFlagValues(extraVals) {
-  return {
-    cliShow: extraVals['--show'], cliRemoteListen: extraVals['--remote-listen'], cliRemoteTlsCert: extraVals['--remote-tls-cert'],
-    cliRemoteTlsKey: extraVals['--remote-tls-key'], cliRemoteTtl: extraVals['--remote-ttl'], cliRemoteUrl: extraVals['--url'],
-    cliTokenFile: extraVals['--token-file'], cliCaFile: extraVals['--ca'], cliPid: extraVals['--pid'], cliSessionFile: extraVals['--session-file'],
-    cliCols: extraVals['--cols'], cliOutPath: extraVals['--out'], cliSoakActions: extraVals['--actions'], cliThresholdsPath: extraVals['--thresholds'],
-    cliScenario: extraVals['--scenario'], cliRows: extraVals['--rows'], cliWaitTab: extraVals['--tab'], cliWaitModal: extraVals['--modal'],
-    cliWaitText: extraVals['--text'], cliOnDrift: extraVals['--on-drift'], cliStrategy: extraVals['--strategy'], cliSource: extraVals['--source'],
-    cliSourceDir: extraVals['--repo'], cliTargets: extraVals['--targets'], cliHarnesses: extraVals['--harnesses'], cliHarness: extraVals['--harness'],
-    cliPath: extraVals['--path'], cliTrigger: extraVals['--trigger'], cliPreset: extraVals['--preset'], cliSegments: extraVals['--segments'],
-    cliGlobs: extraVals['--globs'], cliPaths: extraVals['--paths'], cliDir: extraVals['--dir'],
-    cliEmitScript: extraVals['--emit-script'], cliReproBundle: extraVals['--repro-bundle'], cliGroup: extraVals['--group'], cliFromSnapshot: extraVals['--from-snapshot'], cliPassphraseFile: extraVals['--passphrase-file'], cliKeyFile: extraVals['--key-file'], cliRecoveryKeyFile: extraVals['--recovery-key-file'], cliRclonePath: extraVals['--rclone-path'], cliGraceDays: extraVals['--grace-days'], cliMachine: extraVals['--machine'], cliSnapshot: extraVals['--snapshot'], cliFeed: extraVals['--feed'],
-  };
+  /** @type {{ cliShow: string | null } & Record<string, string | null>} */
+  const mapped = { cliShow: extraVals['--show'] };
+  for (const [flag, prop] of EXTRA_FLAG_PROPS) {
+    if (prop) mapped[prop] = extraVals[flag];
+  }
+  return mapped;
+}
+
+/** @param {Record<string, any>} parsed @returns {Record<string, string | null>} */
+function copyExtraFlagProps(parsed) {
+  /** @type {Record<string, string | null>} */
+  const out = {};
+  for (const [, prop] of EXTRA_FLAG_PROPS) {
+    if (prop) out[prop] = parsed[prop] ?? null;
+  }
+  return out;
 }
 
 /**
@@ -887,42 +900,7 @@ export function createCliContext(
     cliTitle: /** @type {any} */ (parsed).cliTitle ?? null,
     cliDescription: /** @type {any} */ (parsed).cliDescription ?? null,
     cliSavePath: /** @type {any} */ (parsed).cliSavePath ?? null,
-    cliRemoteListen: /** @type {any} */ (parsed).cliRemoteListen ?? null,
-    cliRemoteTlsCert: /** @type {any} */ (parsed).cliRemoteTlsCert ?? null,
-    cliRemoteTlsKey: /** @type {any} */ (parsed).cliRemoteTlsKey ?? null,
-    cliRemoteTtl: /** @type {any} */ (parsed).cliRemoteTtl ?? null,
-    cliRemoteUrl: /** @type {any} */ (parsed).cliRemoteUrl ?? null,
-    cliTokenFile: /** @type {any} */ (parsed).cliTokenFile ?? null,
-    cliCaFile: /** @type {any} */ (parsed).cliCaFile ?? null,
-    cliPid: /** @type {any} */ (parsed).cliPid ?? null,
-    cliSessionFile: /** @type {any} */ (parsed).cliSessionFile ?? null,
-    cliOutPath: /** @type {any} */ (parsed).cliOutPath ?? null,
-    cliSoakActions: /** @type {any} */ (parsed).cliSoakActions ?? null,
-    cliThresholdsPath: /** @type {any} */ (parsed).cliThresholdsPath ?? null,
-    cliScenario: /** @type {any} */ (parsed).cliScenario ?? null,
-    cliCols: /** @type {any} */ (parsed).cliCols ?? null,
-    cliRows: /** @type {any} */ (parsed).cliRows ?? null,
-    cliWaitTab: /** @type {any} */ (parsed).cliWaitTab ?? null,
-    cliWaitModal: /** @type {any} */ (parsed).cliWaitModal ?? null,
-    cliWaitText: /** @type {any} */ (parsed).cliWaitText ?? null,
-    cliOnDrift: /** @type {any} */ (parsed).cliOnDrift ?? null,
-    cliStrategy: /** @type {any} */ (parsed).cliStrategy ?? null,
-    cliSource: /** @type {any} */ (parsed).cliSource ?? null,
-    cliSourceDir: /** @type {any} */ (parsed).cliSourceDir ?? null,
-    cliDir: /** @type {any} */ (parsed).cliDir ?? null,
-    cliEmitScript: /** @type {any} */ (parsed).cliEmitScript ?? null,
-    cliReproBundle: /** @type {any} */ (parsed).cliReproBundle ?? null,
-    cliGroup: /** @type {any} */ (parsed).cliGroup ?? null,
-    cliTargets: /** @type {any} */ (parsed).cliTargets ?? null,
-    cliHarnesses: /** @type {any} */ (parsed).cliHarnesses ?? null,
-    cliHarness: /** @type {any} */ (parsed).cliHarness ?? null,
-    cliPath: /** @type {any} */ (parsed).cliPath ?? null,
-    cliTrigger: /** @type {any} */ (parsed).cliTrigger ?? null,
-    cliPreset: /** @type {any} */ (parsed).cliPreset ?? null,
-    cliSegments: /** @type {any} */ (parsed).cliSegments ?? null,
-    cliGlobs: /** @type {any} */ (parsed).cliGlobs ?? null,
-    cliPaths: /** @type {any} */ (parsed).cliPaths ?? null,
-    cliFromSnapshot: /** @type {any} */ (parsed).cliFromSnapshot ?? null, cliPassphraseFile: /** @type {any} */ (parsed).cliPassphraseFile ?? null, cliKeyFile: /** @type {any} */ (parsed).cliKeyFile ?? null, cliRecoveryKeyFile: /** @type {any} */ (parsed).cliRecoveryKeyFile ?? null, cliRclonePath: /** @type {any} */ (parsed).cliRclonePath ?? null, cliGraceDays: /** @type {any} */ (parsed).cliGraceDays ?? null, cliMachine: /** @type {any} */ (parsed).cliMachine ?? null, cliSnapshot: /** @type {any} */ (parsed).cliSnapshot ?? null, cliFeed: /** @type {any} */ (parsed).cliFeed ?? null,
+    ...copyExtraFlagProps(/** @type {any} */ (parsed)),
     cliViewModeOverride: parsed.cliViewModeOverride,
     cliIconOverride: parsed.cliIconOverride,
     cliMouseOverride: parsed.cliMouseOverride,

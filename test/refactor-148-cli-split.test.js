@@ -118,6 +118,7 @@ test('#148: src/cli/* has zero circular imports and shared.js stays free of heav
     'backup-undo.js',
     'backup.js',
     'bug-report.js',
+    'clone.js',
     'command-loaders.js',
     'command-specs.js',
     'completion.js',

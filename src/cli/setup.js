@@ -812,6 +812,10 @@ function emitHarnessScanFailureJson({ applyRecommended, onlyNew, includeDecided,
  * }} [opts]
  */
 export async function cmdSetup(ctx, opts = {}) {
+  if (String(ctx.positional?.[0] || '').toLowerCase() === 'export') {
+    const { cmdSetupExport } = await import('./clone.js');
+    return cmdSetupExport(ctx, opts);
+  }
   const { flags, jsonMode, c } = ctx;
   const dryRun = isDryRun(flags);
   const onlyNew = flags.has('--new');

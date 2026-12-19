@@ -53,6 +53,7 @@ import {
   loadSbom,
   loadRepro,
   loadTelemetry,
+  loadClone,
   loadTui,
 } from './command-loaders.js';
 import { recordTelemetryEvent } from '../telemetry.js';
@@ -120,7 +121,7 @@ function resolveStartupError(parsed, isMetaHelpOrVersion) {
 
 const SIGNAL_AWARE_COMMANDS = new Set([
   'status', 'check', 'refresh', 'update', 'update-node', 'discover', 'registry', 'backup',
-  'self-update', 'install', 'uninstall', 'desktop', 'ps', 'launch', 'workspace', 'changelog', 'wsl', 'bug-report', 'troubleshoot-report', 'remote', 'mcp-server', 'dotfiles', 'errors', 'sbom', 'repro',
+  'self-update', 'install', 'uninstall', 'desktop', 'ps', 'launch', 'workspace', 'changelog', 'wsl', 'bug-report', 'troubleshoot-report', 'remote', 'mcp-server', 'dotfiles', 'errors', 'sbom', 'repro', 'clone',
 ]);
 
 /**
@@ -165,13 +166,12 @@ export function analyzeStartup(parsed) {
   const isIsolatedRemote =
     resolvedCmdName === 'remote' &&
     (String(positional[0] || '').toLowerCase() === 'soak' || flags.has('--sandbox') || flags.has('--scenario'));
-  // `hm setup --json` (read-only status) never mutates or migrates legacy directories.
+  // `hm setup --json` (read-only status) and `hm setup export` never mutate or migrate legacy directories.
   const isSetupReadOnly =
     resolvedCmdName === 'setup' &&
     !isMetaHelpOrVersion &&
-    flags.has('--json') &&
-    !flags.has('--apply-recommended') &&
-    !flags.has('--reset');
+    (String(positional[0] || '').toLowerCase() === 'export' ||
+      (flags.has('--json') && !flags.has('--apply-recommended') && !flags.has('--reset')));
   // `hm telemetry [status|preview]` is strictly read-only.
   const isTelemetryReadOnly =
     resolvedCmdName === 'telemetry' &&
@@ -226,6 +226,7 @@ export function analyzeStartup(parsed) {
     (!cmd ||
       (resolvedCmdName !== null &&
         (SIGNAL_AWARE_COMMANDS.has(resolvedCmdName) ||
+          (resolvedCmdName === 'setup' && String(positional[0] || '').toLowerCase() === 'export') ||
           (resolvedCmdName === 'skills' && ['remove', 'replace', 'keep'].includes(positional[0])) ||
           (resolvedCmdName === 'doctor' &&
             (flags.has('--live') ||
@@ -509,6 +510,7 @@ export async function dispatchCommand(ctx, cmd, { dumbTerminal, willLaunchTui, s
     case 'changelog': await (await loadStatus()).cmdChangelog(ctx); break;
     case 'config': await (await loadConfig()).cmdConfig(ctx); break;
     case 'setup': await (await loadSetup()).cmdSetup(ctx); break;
+    case 'clone': await (await loadClone()).cmdClone(ctx); break;
     case 'backup': await (await loadBackup()).cmdBackup(ctx); break;
     case 'undo': await (await loadBackup()).cmdUndo(ctx); break;
     case 'dotfiles': await (await loadDotfiles()).cmdDotfiles(ctx); break;

@@ -247,6 +247,9 @@ Write the generated provisioning script (.ps1, .sh, or Dockerfile) to a file (`\
 .B \-\-exact
 Opt\-in for `backup restore`: also remove files added after the snapshot inside captured directory groups (captured in pre\-restore backup first)
 .TP
+.B \-\-exclude
+Comma\-separated Gold Setup categories to exclude (<list>)
+.TP
 .B \-\-exec
 Run an `hm` command inside the isolated repro sandbox (pass child args after `\-\-`)
 .TP
@@ -273,6 +276,9 @@ Run `hm remote spawn` in the foreground instead of detaching
 .TP
 .B \-\-format
 Output format: doctor audit/export (<text|json|github|md>) or `hm repro apply \-\-provision` script (<ps1|sh|dockerfile>)
+.TP
+.B \-\-from\-host
+Source host alias to pull from a Git setup remote (<alias>)
 .TP
 .B \-\-from\-snapshot
 Reinstall harnesses recorded in a Manifest v2 backup snapshot (<ref> or <machineId>/<ref>)
@@ -310,6 +316,9 @@ Include TUI mouse hit\-map bounds in `hm remote screen \-\-json` output
 .B \-\-hook
 Let `dotfiles protect` also write a git pre\-commit hook that blocks commits with secrets
 .TP
+.B \-\-host
+Host alias to tag this machine under on a Git setup remote (<alias>)
+.TP
 .B \-\-http
 Enable loopback HTTP(S) remote control for `hm remote spawn`
 .TP
@@ -324,6 +333,9 @@ Include bundle\-relative redacted config copy steps in `\-\-provision` scripts o
 .TP
 .B \-\-include\-manual
 Let `backup prune` remove old manual snapshots too (pinned ones are always kept)
+.TP
+.B \-\-interactive
+Open interactive TUI category checklist before applying `hm clone`
 .TP
 .B \-\-json\-stdin
 Read a bounded JSON payload from stdin (for hm troubleshoot\-report)
@@ -394,6 +406,9 @@ Drift resolution policy when a managed target has local edits (<keep\-local|pull
 .B \-\-online
 Opt\-in: query upstream registries/latest versions while generating an SBOM or repro bundle (offline by default)
 .TP
+.B \-\-only
+Comma\-separated Gold Setup categories to include (tools,harnesses,utilities,lsps,apps,mcps,skills,configs,rules,hooks,settings,statuslines,shell\-profiles)
+.TP
 .B \-\-open
 Open the pre\-filled GitHub issue URL in the default browser (requires signing in to a GitHub account)
 .TP
@@ -404,7 +419,7 @@ Output file for `hm remote screenshot` (.svg or .png), `record`, `animate` (.svg
 Write command output to a local file (<path>, alias for \-\-out / \-\-save; use `\-` for stdout on text outputs)
 .TP
 .B \-\-passphrase\-file
-Read offsite remote encryption passphrase from a local file (<path>; overrides HM_BACKUP_PASSPHRASE)
+Read encryption/decryption passphrase from a local file for offsite backup remotes or setup bundles (<path>; overrides HM_BACKUP_PASSPHRASE)
 .TP
 .B \-\-path
 Filter `hm undo` / `hm backup rollback` to snapshots touching a file or directory (<path>)
@@ -420,6 +435,9 @@ Opt\-in unencrypted Git backup mode (permitted only for `git` remotes after stri
 .TP
 .B \-\-preset
 Curated canonical statusline preset for `hm statusline sync` (<minimal|standard|full>)
+.TP
+.B \-\-profile
+Named Gold Setup profile (<name>, default: gold)
 .TP
 .B \-\-project
 Run a fast, read\-only, repo\-only project audit without scanning home directories or WSL
@@ -447,6 +465,9 @@ Read an HMRK\-... backup recovery key from a file when connecting a new machine 
 .TP
 .B \-\-redact
 Let `backup export` mask secrets and home paths in the exported copy
+.TP
+.B \-\-redacted
+Export a shareable unencrypted setup bundle with secrets and home paths stripped
 .TP
 .B \-\-refresh
 Fetch live GitHub issue status for `hm errors` now, ignoring the 15\-minute cache
@@ -744,6 +765,21 @@ Remove leftover .old backup binaries and .broken\-* directories
 \ \ hm clean \-\-purge \-\-yes
 .br
 \ \ hm clean \-\-all \-\-yes
+.TP
+.B hm clone <path.hmbundle|remote> [\-\-profile <name>] [\-\-from\-host <alias>] [\-\-only <list>] [\-\-exclude <list>] [\-\-strategy <link|copy>] [\-\-passphrase\-file <path>] [\-\-interactive] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-force|\-f] [\-\-json]
+Restore a cross\-OS Gold Setup bundle or Git setup remote (tools, skills, MCPs, LSPs, configs, rules, hooks, statuslines, shell profiles)
+.br
+\fBOptions:\fR \-\-profile, \-\-from\-host, \-\-only, \-\-exclude, \-\-strategy, \-\-passphrase\-file, \-\-interactive, \-\-dry\-run, \-n, \-\-yes, \-y, \-\-force, \-f, \-\-json
+.br
+\fBExamples:\fR
+.br
+\ \ hm clone <path.hmbundle> \-\-dry\-run
+.br
+\ \ hm clone <path.hmbundle> \-\-only tools,configs,statuslines \-\-yes
+.br
+\ \ hm clone <path.hmbundle> \-\-only shell\-profiles \-\-dry\-run \-\-json
+.br
+\ \ hm clone <remote\-or\-git\-url> \-\-from\-host <alias> \-\-profile gold \-\-dry\-run
 .TP
 .B hm completion <pwsh|bash|zsh|fish>
 Generate opt\-in shell completion scripts for pwsh (alias: powershell), bash, zsh, or fish
@@ -1334,12 +1370,12 @@ List recent local sessions across harnesses with resume commands
 .br
 \ \ hm sessions \-\-usage \-\-days 14 \-\-json
 .TP
-.B hm setup [\-\-scope hm|harnesses|all] [\-\-new] [\-\-all] [\-\-apply\-recommended [\-\-yes|\-y] [\-\-force|\-f]] [\-\-reset] [\-\-dry\-run|\-n] [\-\-json]
-Review and apply recommended harness\-mgr and detected AI harness settings
+.B hm setup [\-\-scope hm|harnesses|all] [\-\-new] [\-\-all] [\-\-apply\-recommended [\-\-yes|\-y] [\-\-force|\-f]] [\-\-reset] [\-\-dry\-run|\-n] [\-\-json] | hm setup export [<path.hmbundle|remote>] [\-\-profile <name>] [\-\-host <alias>] [\-\-only <list>] [\-\-exclude <list>] [\-\-redacted] [\-\-passphrase\-file <path>] [\-\-out <path>] [\-\-dry\-run|\-n] [\-\-json]
+Review and apply recommended settings, or export a cross\-OS Gold Setup bundle (`hm setup export`)
 .br
 \fBAliases:\fR advisor
 .br
-\fBOptions:\fR \-\-scope, \-\-new, \-\-all, \-\-apply\-recommended, \-\-yes, \-y, \-\-force, \-f, \-\-reset, \-\-dry\-run, \-n, \-\-json
+\fBOptions:\fR \-\-scope, \-\-new, \-\-all, \-\-apply\-recommended, \-\-yes, \-y, \-\-force, \-f, \-\-reset, \-\-dry\-run, \-n, \-\-json, \-\-out, \-\-output, \-o, \-\-profile, \-\-host, \-\-only, \-\-exclude, \-\-redacted, \-\-passphrase\-file
 .br
 \fBExamples:\fR
 .br
@@ -1356,6 +1392,10 @@ Review and apply recommended harness\-mgr and detected AI harness settings
 \ \ hm setup \-\-apply\-recommended \-\-yes
 .br
 \ \ hm setup \-\-json
+.br
+\ \ hm setup export <path.hmbundle> \-\-redacted \-\-dry\-run
+.br
+\ \ hm setup export <remote\-or\-git\-url> \-\-profile gold \-\-redacted \-\-dry\-run
 .TP
 .B hm shell [\-\-show <name|path>] [\-\-diff [name|path]] [\-\-plain|\-\-json]
 List shell startup profiles with PATH and AI env summaries, backup drift, and redacted contents or diffs
@@ -1755,6 +1795,9 @@ Set to 1 to disable automatic local cache and auto\-SBOM persistence (sbom.cdx.j
 .TP
 .B HM_REPRO_OVERLAY
 Internal read\-only JSON overlay path set by hm repro apply \-\-sandbox \-\-simulate\-host to replay captured cross\-OS inventory without touching the host.
+.TP
+.B HM_SETUP_PASSPHRASE
+Passphrase used to encrypt (hm setup export) or decrypt (hm clone) .hmbundle Gold Setup bundles when \-\-passphrase\-file is not passed.
 .SH EXIT STATUS
 .TP
 .B 0
