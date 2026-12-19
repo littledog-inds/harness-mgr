@@ -35,8 +35,11 @@ test('#502, #777: docs/ci.md names every CI Gate dependency and documents the No
   assert.match(doc, /Node 26 Active LTS/);
   for (const workflow of ['nightly-qa.yml', 'release.yml']) {
     const row = doc.split('\n').find(line => line.startsWith(`| \`${workflow}\` |`));
-    assert.ok(row?.includes('| 22, 24 (`node-compat`);'), workflow);
+    assert.ok(row?.includes('| 22, 24 (`node-compat`, `node-compat-windows`);'), workflow);
+    assert.ok(row.includes('Ubuntu and macOS coverage, 4 Windows shards per version'), workflow);
   }
+  assert.ok(doc.includes('`node --test --test-shard=1/4 --test-concurrency=2`'));
+  assert.ok(doc.includes('all eight Windows shards'));
   const yml = read('.github', 'workflows', 'ci.yml');
   const gateBlock = yml.slice(yml.indexOf('\n  ci-gate:\n'));
   const needs = gateBlock.match(/needs: \[([^\]]+)\]/)[1].split(', ');

@@ -172,7 +172,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, macos-latest]
         node-version: ['22', '24']
 
     steps:
@@ -187,7 +187,7 @@ jobs:
           node-version: ${{ matrix.node-version }}
 
       - name: Syntax-check all JS/MJS files
-        run: |
+        run: &compat-syntax |
           node --input-type=module -e '
           import fs from "node:fs";
           import path from "node:path";
@@ -216,6 +216,37 @@ jobs:
 
       - name: Run test suite with coverage
         run: npm run test:coverage
+
+  # Split each Windows version into four shards without V8 coverage (#1312).
+  node-compat-windows:
+    name: Node compat (windows-latest / Node ${{ matrix.node-version }} / shard ${{ matrix.shard }}/4)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+        node-version: ['22', '24']
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node-version }}
+
+      - name: Syntax-check all JS/MJS files
+        run: *compat-syntax
+
+      - name: Run lint checks
+        run: npm run lint
+
+      - name: Run test suite shard ${{ matrix.shard }}/4
+        run: node --test --test-shard=${{ matrix.shard }}/4 --test-concurrency=2
 
   # Live CLI, headless TUI, and sandboxed mutating suites across all 3 OSes (#777).
   full-e2e:
