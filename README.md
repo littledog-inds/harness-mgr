@@ -43,7 +43,8 @@ Use `--offline` to block network lookups or `--trace-net` to see the requests `h
 
 ## What it does
 
-- Browse the 157-entry Discover catalog in [v2.17.1](./CHANGELOG.md#2171---2026-12-19). Run `hm discover feeds list` to see subscriptions. Discover labels unvetted suggestions and disables installation for those rows.
+- On Windows, [v2.17.2](./CHANGELOG.md#2172---2026-12-19) checks for Worktrunk without opening Windows Terminal Help.
+- Browse the 157-entry Discover catalog. Run `hm discover feeds list` to see subscriptions. Discover labels unvetted suggestions and disables installation for those rows.
 - [Connect an agent](./docs/mcp-server.md#install-and-verify) to the local MCP server. It can explain Doctor findings and preview repairs without write access.
 
 - Detects 18 coding CLIs and 24 companion desktop apps, flags duplicates, off-`PATH` binaries, and `x64` binaries on `arm64` hosts, and removes extra copies with `hm dedupe`.
@@ -80,4 +81,4 @@ Claude Code, Codex, Cursor, OpenCode, and Gemini CLI get deep (Tier 1) checks; t
 See [CONTRIBUTING.md](./CONTRIBUTING.md) for setup, tests, docs checks (`npm run docs:check` / `npm run docs:generate`), and the pull request process.
 Released under the [MIT License](./LICENSE).
 
-*Last reviewed: 2026-12-18*
+*Last reviewed: 2026-12-19*

@@ -145,7 +145,14 @@ Tracking shipped releases and planned work for `harness-mgr`, a zero-dependency 
 
 See the [v2.17.1 release notes](./CHANGELOG.md#2171---2026-12-19) for fixes and test coverage.
 
-## Planned Milestones (Post-`v2.17.1`)
+### v2.17.2: Windows Terminal and Worktrunk
+
+- [x] Windows scans skip the Windows Terminal alias and keep looking for Worktrunk.
+- [x] Release notes use the last published stable release for comparisons and recommend `hm update` for upgrades.
+
+See the [v2.17.2 release notes](./CHANGELOG.md#2172---2026-12-19).
+
+## Planned Milestones (Post-`v2.17.2`)
 Starting with `v2.17.1`, `hm` needs Node.js 22 or newer (`>= 22.0.0`, [#1310](https://github.com/littledog-inds/harness-mgr/issues/1310)). Only `v2.16.2` and earlier support Node.js 20. Version `v3.0.0` will require Node.js `>= 24.0.0` before Node.js 22 reaches end of life on 2027-04-30 ([#300](https://github.com/littledog-inds/harness-mgr/issues/300)).
 
 Track open work in [GitHub Issues](https://github.com/littledog-inds/harness-mgr/issues) and [Milestones](https://github.com/littledog-inds/harness-mgr/milestones).
