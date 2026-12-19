@@ -2,6 +2,13 @@
 // Zero runtime dependencies (Node.js >= 20 built-ins only); all subprocess calls use `shell: false`.
 // Thin backwards-compatible re-export facade (#866): implementation lives in focused submodules under src/dotfiles/.
 
+/**
+ * @typedef {import('./dotfiles/constants.js').DotfileCategory} DotfileCategory
+ * @typedef {import('./dotfiles/constants.js').DotfileLinkMethod} DotfileLinkMethod
+ * @typedef {import('./dotfiles/constants.js').DotfileEntryKind} DotfileEntryKind
+ * @typedef {import('./dotfiles/constants.js').DotfileEnv} DotfileEnv
+ */
+
 export {
   buildWslDotfilesProbeScript,
   buildWslDotfilesWriterScript,

@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { expandTsconfigPattern, typecheckedFiles } from './helpers/typecheck-coverage.js';
+import { expandTsconfigPattern, listFilesRecursive, typecheckedFiles } from './helpers/typecheck-coverage.js';
 import { measureSource } from '../scripts/lib/size-ratchet.mjs';
 import { EMPTY_CATCH_AUDITED_FILES } from '../scripts/lib/empty-catch.mjs';
 
@@ -69,13 +69,8 @@ const DOTFILES_SUBMODULE_HOME = {
   protectDotfilesSource: 'protect.js',
 };
 
-function listJs(relDir) {
-  return fs
-    .readdirSync(path.join(REPO_ROOT, relDir))
-    .filter((name) => name.endsWith('.js'))
-    .sort()
-    .map((name) => `${relDir}/${name}`);
-}
+const submodules = listFilesRecursive(REPO_ROOT, 'src/dotfiles').filter((rel) => rel.endsWith('.js'));
+const allFiles = ['src/dotfiles.js', ...submodules];
 
 function readRel(rel) {
   return fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
@@ -120,6 +115,9 @@ test('#866: src/dotfiles.js is a thin facade preserving the exact 23-export surf
   assert.deepEqual(Object.keys(dotfilesIndex).sort(), [...EXPECTED_DOTFILES_EXPORTS].sort());
 
   const facadeSrc = readRel('src/dotfiles.js');
+  for (const name of ['DotfileCategory', 'DotfileLinkMethod', 'DotfileEntryKind', 'DotfileEnv']) {
+    assert.ok(facadeSrc.includes(`@typedef {import('./dotfiles/constants.js').${name}} ${name}`), `missing facade type ${name}`);
+  }
   assert.doesNotMatch(facadeSrc, /^(?:export\s+)?(?:async\s+)?function\s/m, 'facade must not define functions');
   assert.doesNotMatch(facadeSrc, /^(?:export\s+)?(?:const|let|var)\s/m, 'facade must not define bindings');
   assert.ok(measureSource(facadeSrc).lines <= 100, 'facade stays thin');
@@ -132,9 +130,7 @@ test('#866: src/dotfiles.js is a thin facade preserving the exact 23-export surf
 });
 
 test('#866: every src/dotfiles/ module and src/dotfiles.js stays <= 1000 LOC (functions <= 200 LOC) with zero circular imports', () => {
-  const submodules = listJs('src/dotfiles');
   assert.ok(submodules.length >= 10, 'dotfiles logic is split into focused submodules');
-  const allFiles = ['src/dotfiles.js', ...submodules];
 
   for (const rel of allFiles) {
     const metrics = measureSource(readRel(rel));
@@ -147,15 +143,13 @@ test('#866: every src/dotfiles/ module and src/dotfiles.js stays <= 1000 LOC (fu
   assert.deepEqual(findImportCycles(allFiles), []);
 });
 
-test('#866: lazy module URLs resolve, typecheck covers all submodules, empty-catch audits all, and size ratchet has zero dotfiles offenders', () => {
-  const submodules = listJs('src/dotfiles');
-  const allFiles = ['src/dotfiles.js', ...submodules];
+test('#866: module URLs resolve, typecheck covers all submodules, empty-catch audits all, and size ratchet has zero dotfiles offenders', () => {
 
-  // Lazy URL imports in src/dotfiles/deps.js resolve to existing files on disk.
+  // URL imports in src/dotfiles/deps.js resolve to existing files on disk.
   const depsBase = pathToFileURL(path.join(REPO_ROOT, 'src', 'dotfiles', 'deps.js'));
   const depsSrc = readRel('src/dotfiles/deps.js');
   const urlSpecs = [...depsSrc.matchAll(/new URL\('([^']+)', import\.meta\.url\)/g)].map((m) => m[1]);
-  assert.equal(urlSpecs.length, 3, 'deps.js should retain the 3 lazy backup/scanner URLs');
+  assert.equal(urlSpecs.length, 3, 'deps.js should retain the 3 backup/scanner URLs');
   for (const spec of urlSpecs) {
     const target = fileURLToPath(new URL(spec, depsBase));
     assert.ok(fs.existsSync(target), `deps.js: ${spec} -> ${target} does not exist`);

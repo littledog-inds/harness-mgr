@@ -1,5 +1,4 @@
-// `src/backup.js` and `src/scanner.js` are outside `jsconfig.typecheck.json` (they pull in
-// `src/net.js`, `src/registry.js` and `src/versions.js`). Load them through URLs so `tsc` does not follow them, as `src/doctor-fixers.js` does.
+// Keep the original module-relative imports. The src/**/*.js glob checks the target files independently.
 const BACKUP_MOD_URL = new URL('../backup.js', import.meta.url);
 const BACKUP_CREATED_MOD_URL = new URL('../backup-created-file.js', import.meta.url);
 const SCANNER_MOD_URL = new URL('../scanner.js', import.meta.url);
