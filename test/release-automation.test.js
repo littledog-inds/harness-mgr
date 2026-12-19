@@ -154,7 +154,7 @@ test('#250: buildReleaseNotes formats curated notes, upgrade block, provenance c
   assert.ok(notes.includes('Short summary for 2.7.0.'));
   assert.ok(notes.includes('\n---\n'));
   assert.ok(notes.includes('### Install or Upgrade'));
-  assert.ok(notes.includes('hm self-update'));
+  assert.ok(notes.includes('\n```bash\nhm update\n```'));
   assert.ok(notes.includes('https://github.com/littledog-inds/harness-mgr#quick-install'));
   assert.ok(notes.includes('<summary>Verify release provenance & checksums</summary>'));
   assert.ok(notes.includes('gh attestation verify "harness-mgr-2.7.0.tgz" --repo "littledog-inds/harness-mgr"'));
@@ -188,10 +188,10 @@ test('#250: buildReleaseNotes formats curated notes, upgrade block, provenance c
     /does not match version/i
   );
 
-  // Stable notes include legacy < v2.7.0 archive/npm upgrade guidance alongside hm self-update
+  // Stable notes include legacy < v2.7.0 archive/npm upgrade guidance alongside hm update
   assert.ok(notes.includes('< v2.7.0'));
 
-  // Prerelease notes pin the exact GitHub tag archive instead of suggesting bare `hm self-update` or unpublished npm registry versions
+  // Prerelease notes pin the exact GitHub tag archive instead of suggesting bare `hm update` or unpublished npm registry versions
   const preChangelog = `# Changelog\n\n## [2.8.0-rc.1] - 2026-12-09\n\n### Highlights\n- Release candidate.\n\n[2.8.0-rc.1]: https://github.com/littledog-inds/harness-mgr/compare/v2.7.0...v2.8.0-rc.1\n`;
   const preNotes = buildReleaseNotes({
     changelogMarkdown: preChangelog,
@@ -201,6 +201,7 @@ test('#250: buildReleaseNotes formats curated notes, upgrade block, provenance c
     prevTag: 'v2.7.0',
   });
   assert.ok(preNotes.includes('### Install or Upgrade (Prerelease)'));
+  assert.ok(preNotes.includes('Prereleases are not served by `hm update`'));
   assert.ok(preNotes.includes('--version v2.8.0-rc.1'));
   assert.ok(preNotes.includes('https://github.com/littledog-inds/harness-mgr/archive/refs/tags/v2.8.0-rc.1.tar.gz'));
   assert.ok(!preNotes.includes('npm install -g harness-mgr@2.8.0-rc.1'));

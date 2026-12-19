@@ -1299,7 +1299,7 @@ Generate a redacted CycloneDX 1.6 JSON SBOM of installed harnesses, utilities, a
 \ \ hm sbom \-\-diff <prev\-sbom\-or\-snapshot>
 .TP
 .B hm self\-update [\-\-check|\-\-dry\-run|\-n|\-\-apply] [\-\-force|\-f] [\-\-yes|\-y] [\-\-json]
-Deprecated alias for hm update: self\-update via git, release installer, or global npm
+Deprecated v2.x alias for hm update: self\-update via git, release installer, or global npm
 .br
 \fBAliases:\fR selfupdate
 .br
@@ -1307,13 +1307,13 @@ Deprecated alias for hm update: self\-update via git, release installer, or glob
 .br
 \fBExamples:\fR
 .br
-\ \ hm self\-update \-\-check
+\ \ hm update \-\-check
 .br
-\ \ hm self\-update \-\-dry\-run
+\ \ hm update \-\-dry\-run
 .br
-\ \ hm self\-update \-\-apply
+\ \ hm update \-\-apply
 .br
-\ \ hm self\-update \-\-apply \-\-json
+\ \ hm update \-\-apply \-\-json
 .TP
 .B hm sessions [id] [\-\-usage [\-\-days <N>]] [\-\-plain|\-\-json]
 List recent local sessions across harnesses with resume commands

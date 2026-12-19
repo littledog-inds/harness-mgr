@@ -770,11 +770,11 @@ export const COMMAND_SPECS = [
     name: 'self-update',
     aliases: ['selfupdate'],
     group: 'Maintenance',
-    summary: 'Deprecated alias for hm update: self-update via git, release installer, or global npm',
+    summary: 'Deprecated v2.x alias for hm update: self-update via git, release installer, or global npm',
     usage: 'hm self-update [--check|--dry-run|-n|--apply] [--force|-f] [--yes|-y] [--json]',
     allowedFlags: ['--check', '--dry-run', '-n', '--apply', '--force', '-f', '--yes', '-y', '--json'],
     maxPositionals: 0,
-    examples: ['hm self-update --check', 'hm self-update --dry-run', 'hm self-update --apply', 'hm self-update --apply --json'],
+    examples: ['hm update --check', 'hm update --dry-run', 'hm update --apply', 'hm update --apply --json'],
   },
   {
     name: 'wsl',
