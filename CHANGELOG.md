@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.17.2] - 2026-12-19
+
+Windows scans no longer open Windows Terminal Help when `hm` checks for Worktrunk.
+
+### Highlights
+
+- Run `hm update` for the latest stable release. To install a prerelease, pin its tag (#1353).
+- If Windows Terminal comes first on `PATH`, `hm` keeps looking for Worktrunk, including in `.cargo/bin` (#1331).
+
+### Changed
+
+- CLI help, the manual, and upgrade instructions now use `hm update`. The deprecated `hm self-update` alias still works in v2.x (#1353).
+
+### Fixed
+
+- Worktrunk scans skip `wt.exe` in `Microsoft\WindowsApps`, `Program Files\WindowsApps`, Windows Terminal package directories, and links to those locations (#1331).
+
+### Internal
+
+- Release checks reject unpublished comparison tags. The release workflow builds the PR list from the previous published stable release (#1351).
+- The v2.17.1 notes now cover the halted v2.17.0 tag. The same correction applies to v2.16.2 and v2.14.1 (#1351).
+
 ## [2.17.1] - 2026-12-19
 
 A timeout in the unsharded Windows Node.js 20 check halted publication after we tagged v2.17.0, so v2.17.1 is the first published v2.17.x release.
@@ -750,7 +772,8 @@ This release completes the rename to `harness-mgr`, adds zero-dependency local C
 ### Security
 - Enforced `shell: false` execution, safe `cmd.exe` batch shim quoting, symlink-safe cache pruning, URL credential redaction, protected auth file previews, and Codex CLI adversarial pre-commit review (`scripts/adversarial-review.mjs`).
 
-[Unreleased]: https://github.com/littledog-inds/harness-mgr/compare/v2.17.1...HEAD
+[Unreleased]: https://github.com/littledog-inds/harness-mgr/compare/v2.17.2...HEAD
+[2.17.2]: https://github.com/littledog-inds/harness-mgr/compare/v2.17.1...v2.17.2
 [2.17.1]: https://github.com/littledog-inds/harness-mgr/compare/v2.16.2...v2.17.1
 [2.16.2]: https://github.com/littledog-inds/harness-mgr/compare/v2.15.0...v2.16.2
 [2.15.0]: https://github.com/littledog-inds/harness-mgr/compare/v2.14.1...v2.15.0
