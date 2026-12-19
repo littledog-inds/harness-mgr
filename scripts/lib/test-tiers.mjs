@@ -51,12 +51,7 @@ export const INTEGRATION_IMPORT_MODULES = Object.freeze(new Set([
   'src/subprocess.js',
   'scripts/smoke-remote.mjs',
   'scripts/cli-matrix.mjs',
-]));
-
-// Tooling scripts whose tests belong in `scripts` even when they also import runtime catalog/theme helpers.
-export const TOOLING_PRIMARY_SCRIPTS = Object.freeze(new Set([
   'scripts/ux-gallery.mjs',
-  'scripts/lib/sample-state.mjs',
 ]));
 
 const SKIP_DIRS = new Set(['node_modules', '.git', 'fixtures', '__snapshots__']);
@@ -178,7 +173,6 @@ export function classifyTestSource(relPath, source) {
   const runtimeImports = imports.filter((s) => s.startsWith('src/') || s.startsWith('bin/'));
   const scriptImports = imports.filter((s) => s.startsWith('scripts/') && !TEST_UTILITY_SCRIPTS.has(s));
   const runtimeScriptImports = scriptImports.filter((s) => RUNTIME_SCRIPTS.has(s));
-  const toolingScriptImports = scriptImports.filter((s) => !RUNTIME_SCRIPTS.has(s));
 
   const invokesInstallerScript = INSTALLER_REF_RE.test(source);
   const invokesRepoHmBin =
@@ -189,22 +183,11 @@ export function classifyTestSource(relPath, source) {
     imports.includes('node:worker_threads') ||
     imports.includes('worker_threads');
   const hasIntegrationModule = imports.some((s) => INTEGRATION_IMPORT_MODULES.has(s));
-  const hasToolingPrimaryScript = toolingScriptImports.some((s) => TOOLING_PRIMARY_SCRIPTS.has(s));
   const isHostileRuntime = runtimeScriptImports.length > 0 || invokesInstallerScript;
 
-  if (!isHostileRuntime) {
-    if (runtimeImports.length === 0 && !invokesRepoHmBin) {
-      return { file, tier: 'scripts', reason: 'no src/bin runtime imports' };
-    }
-    if (
-      !hasChildProcess &&
-      !invokesRepoHmBin &&
-      !hasIntegrationModule &&
-      (hasToolingPrimaryScript ||
-        (toolingScriptImports.length > 0 && toolingScriptImports.length > runtimeImports.length))
-    ) {
-      return { file, tier: 'scripts', reason: 'primarily tests tooling scripts' };
-    }
+  // Mixed tests still exercise hm, regardless of how many tooling helpers they import.
+  if (!isHostileRuntime && runtimeImports.length === 0 && !invokesRepoHmBin) {
+    return { file, tier: 'scripts', reason: 'no src/bin runtime imports' };
   }
 
   if (

@@ -134,6 +134,12 @@ test('#1137: classifier handles nested subdirs, Windows paths, utility helpers, 
   );
   assert.equal(scriptToolingSample.tier, 'scripts');
 
+  const mixed = classifyTestSource(
+    'test/mixed.test.js',
+    "import '../src/utilities.js';\nimport '../scripts/a.mjs';\nimport '../scripts/b.mjs';\n"
+  );
+  assert.equal(mixed.tier, 'unit');
+
   const hostileRuntimeSample = classifyTestSource(
     'test/hostile-check.test.js',
     "import { createHostileHome } from '../scripts/lib/hostile-env.mjs';\n"
@@ -193,6 +199,10 @@ test('#1137: hostile-env-run skips scripts-only tooling tests while keeping all 
     'test/verify-distribution-764.test.js',
     'test/fetch-published-tarball-1056.test.js',
     'test/winget-assets-796.test.js',
+    'test/util-rustup-actionable-1104.test.js',
+    'test/fuzz-monkey-downlevel-dropped-pm-1153.test.js',
+    'test/tui-style-guide-1215.test.js',
+    'test/ux-gallery-448.test.js',
   ]) {
     assert.ok(runtimeTier.files.includes(required), `${required} must remain in hostile-env runtime tier`);
   }

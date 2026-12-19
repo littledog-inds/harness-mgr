@@ -846,8 +846,7 @@ test('#646 Round-3 regressions: production TUI wiring, absent receipts, exact-re
   const prevDiffText = stripAnsi((bm.diffLines || []).join('\n'));
   assert.match(prevDiffText, /"step":1/, 'vs-prev preview should compare against s1');
   assert.match(prevDiffText, /"step":2/);
-  prodActions.toggleDiffModeAction();
-  await new Promise((r) => setTimeout(r, 30));
+  await prodActions.toggleDiffModeAction();
   const liveDiffText = stripAnsi((bm.diffLines || []).join('\n'));
   assert.equal(bm.diffMode, 'vs-live');
   assert.match(liveDiffText, /"step":3/, 'vs-live preview should compare against live disk');
