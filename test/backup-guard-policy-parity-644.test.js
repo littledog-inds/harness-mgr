@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { withoutV8Coverage } from '../scripts/lib/v8-coverage-env.mjs';
 
 import {
   createBackupSnapshot,
@@ -100,7 +101,11 @@ const res = await tryWithBackupStoreLock({ configDir: process.argv[3] }, () => {
 process.stdout.write(res.ok ? 'released\\n' : 'failed ' + res.error + '\\n');
 `
   );
-  const child = spawn(process.execPath, [script, BACKUP_URL, s.configDir, String(holdMs)], { shell: false, windowsHide: true });
+  const child = spawn(process.execPath, [script, BACKUP_URL, s.configDir, String(holdMs)], {
+    env: withoutV8Coverage(),
+    shell: false,
+    windowsHide: true,
+  });
   const done = new Promise((resolve) => child.on('exit', resolve));
   t.after(async () => {
     child.kill();

@@ -11,6 +11,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { rmTemp } from './helpers/rm-temp.js';
+import { withoutV8Coverage } from '../scripts/lib/v8-coverage-env.mjs';
 
 const IS_WIN = process.platform === 'win32';
 const ROOT = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'hm-526-')));
@@ -378,7 +379,11 @@ async function startForeignPipeServer(endpoint) {
     srv.listen(process.argv[1], () => process.stdout.write('ready\\n'));
     process.stdin.on('data', () => { process.stdout.write(JSON.stringify({ got }) + '\\n'); srv.close(); process.exit(0); });
   `;
-  const child = spawn(process.execPath, ['-e', script, endpoint], { stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
+  const child = spawn(process.execPath, ['-e', script, endpoint], {
+    env: withoutV8Coverage(),
+    stdio: ['pipe', 'pipe', 'inherit'],
+    windowsHide: true,
+  });
   let out = '';
   child.stdout.setEncoding('utf8');
   await new Promise((resolve, reject) => {
