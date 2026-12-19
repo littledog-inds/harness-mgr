@@ -34,6 +34,7 @@ function sandbox(t) {
     APPDATA: path.join(home, 'AppData', 'Roaming'),
     XDG_CONFIG_HOME: path.join(home, '.config'),
     HM_CONFIG_DIR: path.join(root, 'cfg'),
+    HM_NO_AUTO_BACKUP: '1',
     NO_COLOR: '1',
     COLUMNS: '120',
   };

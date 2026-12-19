@@ -150,7 +150,7 @@ function createSandbox({ rootParent, ids }) {
   // Claude Code on Windows needs Git Bash; the runner image ships it.
   const gitBash = process.env.CLAUDE_CODE_GIT_BASH_PATH || (IS_WIN ? path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Git', 'bin', 'bash.exe') : '');
   if (IS_WIN && gitBash && fs.existsSync(gitBash)) base.CLAUDE_CODE_GIT_BASH_PATH = gitBash;
-  const hm = { ...base, HM_CONFIG_DIR: d.hmConfig, HM_BACKUP_DIR: d.hmBackups, HM_SANDBOX_ROOT: root, HM_SANDBOX_PROBES: '1' };
+  const hm = { ...base, HM_CONFIG_DIR: d.hmConfig, HM_BACKUP_DIR: d.hmBackups, HM_NO_AUTO_BACKUP: '1', HM_SANDBOX_ROOT: root, HM_SANDBOX_PROBES: '1' };
   return { root, ...d, configs, env: { base, hm }, binOf };
 }
 

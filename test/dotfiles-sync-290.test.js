@@ -76,6 +76,7 @@ function createSandbox(prefix = 'hm-dotfiles-290-') {
     HOME: homeDir,
     USERPROFILE: homeDir,
     HM_CONFIG_DIR: configDir,
+    HM_NO_AUTO_BACKUP: '1',
     HM_BACKUP_DIR: backupDir,
     XDG_CONFIG_HOME: xdgConfigHome,
     XDG_CACHE_HOME: path.join(root, 'xdg-cache'),

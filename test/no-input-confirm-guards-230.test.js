@@ -62,6 +62,7 @@ function createSandbox(prefix = 'hm-230-') {
     HOME: home,
     USERPROFILE: home,
     HM_CONFIG_DIR: configDir,
+    HM_NO_AUTO_BACKUP: '1',
     HM_BACKUP_DIR: backupDir,
     XDG_CONFIG_HOME: xdgConfig,
     XDG_CACHE_HOME: xdgCache,

@@ -350,6 +350,8 @@ export function isEligibleForCliAutoBackup(ctx, startup, initialConfig, env = pr
     return false;
   }
   if (env?.HM_NO_AUTO_BACKUP === '1' || isCiEnv(env)) return false;
+  // A detached worker can outlive a node:test sandbox. Worker tests omit this marker.
+  if (env?.NODE_TEST_CONTEXT) return false;
   if (ctx?.flags?.has?.('--ci')) return false;
   if (startup.resolvedCmdName && CLI_AUTO_BACKUP_SKIP_COMMANDS.has(startup.resolvedCmdName)) return false;
   // `hm sessions --usage` / `hm sessions --days` route to read-only token usage reports.
