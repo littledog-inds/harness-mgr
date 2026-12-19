@@ -81,6 +81,7 @@ export function getNodeDeprecationNotice({ nodeVersion, flags, env, resolvedCmdN
   if (Number.parseInt(nodeVersion, 10) >= NEXT_MIN_NODE_MAJOR) return null;
   if (env.HM_NO_DEPRECATION === '1') return null;
   if (isMachineFormat || QUIET_FLAGS.some((flag) => flags.has(flag))) return null;
+  if (resolvedCmdName === 'remote' && flags.has('--stdio')) return null;
   if (resolvedCmdName !== null && QUIET_COMMANDS.has(resolvedCmdName)) return null;
   const cacheDisabled = /^(?:1|true|yes)$/i.test(env.HM_NO_CACHE?.trim() ?? '');
   if (resolvedCmdName !== 'doctor' && cacheDir && !cacheDisabled && alreadyWarned(cacheDir)) return null;

@@ -437,7 +437,7 @@ Remove all .old backups without retaining the newest copy
 Absolute path to user\-installed rclone executable for opt\-in `rclone` offsite remotes (<path>)
 .TP
 .B \-\-readonly
-Start `hm remote spawn` in read\-only observer mode
+Start `hm remote spawn` in read\-only observer mode, or enforce read\-only mode for `hm remote serve \-\-stdio` / `hm fleet ping`
 .TP
 .B \-\-rebase
 Remap Manifest v2 logical paths to the current machine during `hm backup restore` (flags OS\-incompatible paths and prints auth re\-login checklist)
@@ -541,6 +541,9 @@ Launch agent in a split pane inside the active multiplexer
 .B \-\-stat
 Show concise per\-file change summary counts for `backup diff` without full patch hunks
 .TP
+.B \-\-stdio
+Serve zero\-daemon typed read\-only F1 JSON\-RPC 2.0 requests over stdin/stdout (`hm remote serve \-\-stdio`)
+.TP
 .B \-\-stop
 Terminate a specific WSL distro or shut down WSL2
 .TP
@@ -564,6 +567,9 @@ JSON file of upper limits for `hm remote soak`: ttffMs, keyP50Ms, keyP95Ms, resi
 .TP
 .B \-\-title
 Pre\-fill a sanitized GitHub issue title (<text>)
+.TP
+.B \-\-token\-env
+Local HM_REMOTE_* environment variable holding the bearer token for a `url:` fleet target (default: HM_REMOTE_TOKEN)
 .TP
 .B \-\-token\-file
 Path to a file containing the remote bearer auth token (<path>)
@@ -976,6 +982,29 @@ List redacted errors that hm recorded, with live GitHub issue status; file new o
 .br
 \ \ hm errors clear \-\-yes
 .TP
+.B hm fleet <add|list|remove|ping> [args...]
+Manage named fleet hosts (SSH, WSL, Docker, URL) without waking stopped WSL distros on add/list/remove (explicit ping may wake a targeted WSL distro)
+.br
+\fBOptions:\fR \-\-token\-env, \-\-token\-file, \-\-ca, \-\-allow\-insecure\-http, \-\-readonly, \-\-force, \-f, \-\-plain, \-\-json
+.br
+\fBExamples:\fR
+.br
+\ \ hm fleet add ssh:studio
+.br
+\ \ hm fleet add wsl:Ubuntu
+.br
+\ \ hm fleet add docker:dev
+.br
+\ \ hm fleet add url:https://192.168.1.50:45821 \-\-token\-env HM_REMOTE_TOKEN
+.br
+\ \ hm fleet list
+.br
+\ \ hm fleet list \-\-json
+.br
+\ \ hm fleet remove studio
+.br
+\ \ hm fleet ping studio
+.TP
 .B hm help [subcommand]
 Show general help or scoped help for a specific subcommand
 .br
@@ -1169,18 +1198,22 @@ Inspect or refresh the remote Discover catalog registry
 .br
 \ \ hm registry update \-\-json
 .TP
-.B hm remote <sessions|spawn|info|ping|screen|screenshot|resize|record|replay|animate|soak|state|compare|diagnostics|bug\-report|key|keys|type|paste|mouse|action|wait|watch|quit> [args...]
-Inspect or drive a local, headless, or LAN remote\-controlled hm TUI instance (opt\-in debugging)
+.B hm remote <sessions|spawn|serve|info|ping|screen|screenshot|resize|record|replay|animate|soak|state|compare|diagnostics|bug\-report|key|keys|type|paste|mouse|action|wait|watch|quit> [args...]
+Inspect or drive a local, headless, LAN, or zero\-daemon stdio remote hm instance
 .br
 \fBAliases:\fR ctl
 .br
-\fBOptions:\fR \-\-url, \-\-token\-file, \-\-pid, \-\-session, \-\-session\-file, \-\-ca, \-\-ansi, \-\-hitmap, \-\-geometry, \-\-out, \-\-output, \-o, \-\-actions, \-\-thresholds, \-\-save, \-\-open, \-\-gh, \-\-yes, \-y, \-\-title, \-\-description, \-\-cols, \-\-rows, \-\-http, \-\-lan, \-\-readonly, \-\-allow\-insecure\-lan, \-\-foreground, \-\-skip\-refresh, \-\-sandbox, \-\-scenario, \-\-remote\-http, \-\-remote\-lan, \-\-remote\-listen, \-\-remote\-readonly, \-\-remote\-allow\-mutations, \-\-remote\-allow\-insecure\-lan, \-\-remote\-tls\-cert, \-\-remote\-tls\-key, \-\-remote\-ttl, \-\-show\-token, \-\-allow\-insecure\-http, \-\-wsl, \-\-scan, \-\-diff, \-\-targets, \-\-apply, \-\-dry\-run, \-n, \-\-force, \-f, \-\-all, \-\-tui, \-\-idle, \-\-tab, \-\-modal, \-\-text, \-\-json
+\fBOptions:\fR \-\-url, \-\-token\-file, \-\-pid, \-\-session, \-\-session\-file, \-\-ca, \-\-ansi, \-\-hitmap, \-\-geometry, \-\-out, \-\-output, \-o, \-\-actions, \-\-thresholds, \-\-save, \-\-open, \-\-gh, \-\-yes, \-y, \-\-title, \-\-description, \-\-cols, \-\-rows, \-\-http, \-\-lan, \-\-readonly, \-\-stdio, \-\-allow\-insecure\-lan, \-\-foreground, \-\-skip\-refresh, \-\-sandbox, \-\-scenario, \-\-remote\-http, \-\-remote\-lan, \-\-remote\-listen, \-\-remote\-readonly, \-\-remote\-allow\-mutations, \-\-remote\-allow\-insecure\-lan, \-\-remote\-tls\-cert, \-\-remote\-tls\-key, \-\-remote\-ttl, \-\-show\-token, \-\-allow\-insecure\-http, \-\-wsl, \-\-scan, \-\-diff, \-\-targets, \-\-apply, \-\-dry\-run, \-n, \-\-force, \-f, \-\-all, \-\-tui, \-\-idle, \-\-tab, \-\-modal, \-\-text, \-\-json
 .br
 \fBExamples:\fR
 .br
 \ \ hm remote sessions
 .br
 \ \ hm remote spawn \-\-lan
+.br
+\ \ hm remote serve \-\-stdio
+.br
+\ \ hm remote serve \-\-stdio \-\-readonly
 .br
 \ \ hm remote info
 .br

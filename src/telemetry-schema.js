@@ -58,6 +58,7 @@ export const ALLOWED_TELEMETRY_COMMANDS = Object.freeze(
     'sbom',
     'repro',
     'telemetry',
+    'fleet',
     'completion',
     'help',
     'version',

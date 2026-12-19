@@ -356,7 +356,7 @@ export function validateHmCommand(command) {
 const READ_ONLY_COMMANDS = new Set([
   'status', 'check', 'doctor', 'log', 'usage', 'sessions', 'lsp', 'skills', 'hooks', 'mcp', 'rules', 'desktop',
   'ps', 'completion', 'discover', 'changelog', 'ecosystem', 'registry', 'backup', 'dotfiles', 'workspace',
-  'config', 'bug-report', 'errors', 'help', 'version', 'shell', 'statusline', 'sbom', 'telemetry',
+  'config', 'bug-report', 'errors', 'help', 'version', 'shell', 'statusline', 'sbom', 'telemetry', 'fleet',
 ]);
 
 /** Subactions of read-only commands that only read. Any other subaction is a write. */
@@ -371,6 +371,7 @@ const READ_ONLY_SUBACTIONS = new Map([
   ['errors', new Set(['list'])],
   ['statusline', new Set(['render'])],
   ['telemetry', new Set(['status', 'preview'])],
+  ['fleet', new Set(['list'])],
 ]);
 
 /** Commands that support `--dry-run` as a true preview; with it they run live in the sandbox. */
@@ -420,6 +421,7 @@ export const STATIC_ONLY_COMMAND_REASONS = Object.freeze({
   launch: 'opens a harness in a new terminal or window',
   statusline: 'writes harness statusline settings',
   remote: 'drives a live PTY session or remote server',
+  fleet: 'modifies fleet host registry or connects to remote targets',
   'mcp-server': 'long-running stdio MCP server',
   wsl: 'stops or scans WSL distros on the host',
   refresh: 'refreshes inventory and versions over the network',

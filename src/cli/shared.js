@@ -100,7 +100,7 @@ function enableAsciiTextMode(enabled) {
 export function applyCliAsciiTextMode(explicitAscii, opts) {
   const { flags, positional, resolvedCmdName, isMetaHelpOrVersion, isMachineFormat, willLaunchTui } = opts;
   const remoteSub = resolvedCmdName === "remote" && !isMetaHelpOrVersion ? String(positional[0] ?? "").toLowerCase() : "";
-  const isJsonlStreamCommand = remoteSub === "watch";
+  const isJsonlStreamCommand = remoteSub === "watch" || remoteSub === "serve";
   const isForegroundRemoteTui = remoteSub === "spawn" && flags.has("--foreground");
   enableAsciiTextMode(
     explicitAscii &&
@@ -195,7 +195,7 @@ export function findCommandSpec(name) {
 function createExtraFlagValues() {
   return {
     '--remote-listen': null, '--remote-tls-cert': null, '--remote-tls-key': null, '--remote-ttl': null,
-    '--url': null, '--token-file': null, '--ca': null, '--pid': null, '--session': null, '--session-file': null,
+    '--url': null, '--token-file': null, '--token-env': null, '--ca': null, '--pid': null, '--session': null, '--session-file': null,
     '--cols': null, '--rows': null, '--out': null, '--actions': null, '--thresholds': null, '--scenario': null,
     '--tab': null, '--modal': null, '--text': null, '--on-drift': null, '--strategy': null, '--source': null,
     '--repo': null, '--targets': null, '--harnesses': null, '--harness': null, '--path': null, '--trigger': null,
@@ -209,7 +209,7 @@ function mapExtraFlagValues(extraVals) {
   return {
     cliShow: extraVals['--show'], cliRemoteListen: extraVals['--remote-listen'], cliRemoteTlsCert: extraVals['--remote-tls-cert'],
     cliRemoteTlsKey: extraVals['--remote-tls-key'], cliRemoteTtl: extraVals['--remote-ttl'], cliRemoteUrl: extraVals['--url'],
-    cliTokenFile: extraVals['--token-file'], cliCaFile: extraVals['--ca'], cliPid: extraVals['--pid'], cliSessionFile: extraVals['--session-file'],
+    cliTokenFile: extraVals['--token-file'], cliTokenEnv: extraVals['--token-env'], cliCaFile: extraVals['--ca'], cliPid: extraVals['--pid'], cliSessionFile: extraVals['--session-file'],
     cliCols: extraVals['--cols'], cliOutPath: extraVals['--out'], cliSoakActions: extraVals['--actions'], cliThresholdsPath: extraVals['--thresholds'],
     cliScenario: extraVals['--scenario'], cliRows: extraVals['--rows'], cliWaitTab: extraVals['--tab'], cliWaitModal: extraVals['--modal'],
     cliWaitText: extraVals['--text'], cliOnDrift: extraVals['--on-drift'], cliStrategy: extraVals['--strategy'], cliSource: extraVals['--source'],
@@ -892,7 +892,7 @@ export function createCliContext(
     cliRemoteTlsKey: /** @type {any} */ (parsed).cliRemoteTlsKey ?? null,
     cliRemoteTtl: /** @type {any} */ (parsed).cliRemoteTtl ?? null,
     cliRemoteUrl: /** @type {any} */ (parsed).cliRemoteUrl ?? null,
-    cliTokenFile: /** @type {any} */ (parsed).cliTokenFile ?? null,
+    cliTokenFile: /** @type {any} */ (parsed).cliTokenFile ?? null, cliTokenEnv: /** @type {any} */ (parsed).cliTokenEnv ?? null,
     cliCaFile: /** @type {any} */ (parsed).cliCaFile ?? null,
     cliPid: /** @type {any} */ (parsed).cliPid ?? null,
     cliSessionFile: /** @type {any} */ (parsed).cliSessionFile ?? null,
@@ -923,8 +923,7 @@ export function createCliContext(
     cliGlobs: /** @type {any} */ (parsed).cliGlobs ?? null,
     cliPaths: /** @type {any} */ (parsed).cliPaths ?? null,
     cliFromSnapshot: /** @type {any} */ (parsed).cliFromSnapshot ?? null, cliPassphraseFile: /** @type {any} */ (parsed).cliPassphraseFile ?? null, cliKeyFile: /** @type {any} */ (parsed).cliKeyFile ?? null, cliRecoveryKeyFile: /** @type {any} */ (parsed).cliRecoveryKeyFile ?? null, cliRclonePath: /** @type {any} */ (parsed).cliRclonePath ?? null, cliGraceDays: /** @type {any} */ (parsed).cliGraceDays ?? null, cliMachine: /** @type {any} */ (parsed).cliMachine ?? null, cliSnapshot: /** @type {any} */ (parsed).cliSnapshot ?? null, cliFeed: /** @type {any} */ (parsed).cliFeed ?? null,
-    cliViewModeOverride: parsed.cliViewModeOverride,
-    cliIconOverride: parsed.cliIconOverride,
+    cliViewModeOverride: parsed.cliViewModeOverride, cliIconOverride: parsed.cliIconOverride,
     cliMouseOverride: parsed.cliMouseOverride,
     signal: signal || null,
     appVersion,
@@ -2929,7 +2928,8 @@ const HELP_COMMAND_SIGNATURES = {
   errors: 'hm errors [list|upload|dismiss|clear]',
   'bug-report': 'hm bug-report [--open|--gh|-o <path>]',
   'troubleshoot-report': 'hm troubleshoot-report <bug|fix|recheck> [--json-stdin] [--session <dir>]',
-  remote: 'hm remote <sessions|spawn|info|screen|state|...>',
+  remote: 'hm remote <sessions|spawn|serve|info|screen|...>',
+  fleet: 'hm fleet <add|list|remove|ping> [args...]',
   completion: 'hm completion <pwsh|bash|zsh|fish>',
   help: 'hm help [subcommand]',
   version: 'hm version',

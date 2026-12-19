@@ -51,8 +51,9 @@ const DEBUG_ENABLED = isDebugEnabled(flags, process.env);
 const startup = analyzeStartup(parsed);
 const {
   isHelpFlag, isReadOnlyInvocation, isMetaHelpOrVersion, dumbTerminal, resolvedCmdName, isProjectDoctorFastPath, isMcpServerReadOnly,
-  shouldSkipConfigLoad, isPureVersionFastPath, willLaunchTui, shouldInterceptSignals,
+  isRemoteServeStdio, shouldSkipConfigLoad, isPureVersionFastPath, willLaunchTui, shouldInterceptSignals,
 } = startup;
+const isStdioProtocol = isMcpServerReadOnly || isRemoteServeStdio;
 let { startupError } = startup;
 setLegacyMigrationSuspended(isReadOnlyInvocation);
 
@@ -75,7 +76,7 @@ const colorPolicy = resolveStreamColorPolicy({
   stderr: process.stderr,
   configNoColor: initialConfig.noColor === true,
 });
-if (isMachineFormat || isMcpServerReadOnly) {
+if (isMachineFormat || isStdioProtocol) {
   colorPolicy.stdout = false;
 }
 if (flags.has('--ci') && !flags.has('--color')) {
@@ -83,7 +84,7 @@ if (flags.has('--ci') && !flags.has('--color')) {
   colorPolicy.stderr = false;
 }
 setColorPolicy(colorPolicy);
-setOscProgressEnabled(!flags.has('--ci') && !isMcpServerReadOnly && initialConfig.oscProgress !== false);
+setOscProgressEnabled(!flags.has('--ci') && !isStdioProtocol && initialConfig.oscProgress !== false);
 
 // Advance notice for the v3.0.0 Node.js baseline (#502): once, on stderr, before any TUI alternate screen.
 const deprecation = getNodeDeprecationNotice({
@@ -256,7 +257,7 @@ main()
       return;
     }
     // Usage errors (exit 2) and read-only fast paths leave no record; every other failure goes to `hm errors` (#675).
-    const mayRecord = !isReadOnlyInvocation && !isProjectDoctorFastPath && !isPureVersionFastPath && !isMcpServerReadOnly;
+    const mayRecord = !isReadOnlyInvocation && !isProjectDoctorFastPath && !isPureVersionFastPath && !isStdioProtocol;
     if (err instanceof CliError) {
       if (mayRecord && err.exitCode !== 2 && err.exitCode !== 130) recordCliFailure(err, resolvedCmdName, ctx);
       process.exitCode = renderCliError(err, ctx);
