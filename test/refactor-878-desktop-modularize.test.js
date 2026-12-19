@@ -69,13 +69,8 @@ const DESKTOP_SUBMODULE_HOME = {
   launchDesktopApp: 'index.js',
 };
 
-function listJs(relDir) {
-  return fs
-    .readdirSync(path.join(REPO_ROOT, relDir))
-    .filter((name) => name.endsWith('.js'))
-    .sort()
-    .map((name) => `${relDir}/${name}`);
-}
+const desktopSubmodules = expandTsconfigPattern(REPO_ROOT, 'src/desktop/**/*.js');
+const desktopFiles = ['src/desktop.js', ...desktopSubmodules];
 
 function readRel(rel) {
   return fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
@@ -96,7 +91,8 @@ function findImportCycles(files) {
     const deps = new Set();
     const re = /(?:import|export)\s+[^'"]*?from\s+['"](\.[^'"]+)['"]/g;
     let m;
-    while ((m = re.exec(readRel(rel))) !== null) {
+    const source = readRel(rel);
+    while ((m = re.exec(source)) !== null) {
       const target = path.relative(REPO_ROOT, path.resolve(path.dirname(abs), m[1])).replace(/\\/g, '/');
       if (fileSet.has(target)) deps.add(target);
     }
@@ -134,10 +130,7 @@ test('#878: src/desktop.js is a thin barrel preserving all 23 pre-split exports 
 });
 
 test('#878: every module under src/desktop/ and src/desktop.js is <= 1,000 LOC with <= 200-LOC functions and zero circular imports', () => {
-  const submodules = listJs('src/desktop');
-  assert.ok(submodules.length >= 6, `expected focused submodules under src/desktop/, found ${submodules.length}`);
-
-  const desktopFiles = ['src/desktop.js', ...submodules];
+  assert.ok(desktopSubmodules.length >= 6, `expected focused submodules under src/desktop/, found ${desktopSubmodules.length}`);
   for (const rel of desktopFiles) {
     const src = readRel(rel);
     const lines = countPhysicalLines(src);
@@ -163,8 +156,7 @@ test('#878: every module under src/desktop/ and src/desktop.js is <= 1,000 LOC w
 test('#878: jsconfig.typecheck.json covers src/desktop.js and all src/desktop/ submodules, and .size-ratchet.json drops desktop ceilings', () => {
   const tcConfig = JSON.parse(readRel('jsconfig.typecheck.json'));
   const checked = typecheckedFiles(REPO_ROOT, tcConfig);
-  const expected = ['src/desktop.js', ...listJs('src/desktop')];
-  for (const rel of expected) {
+  for (const rel of desktopFiles) {
     assert.ok(checked.has(rel), `jsconfig.typecheck.json must cover ${rel}`);
   }
   for (const rel of tcConfig.include) {
