@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { expandTsconfigPattern, typecheckedFiles } from './helpers/typecheck-coverage.js';
+import { expandTsconfigPattern, listFilesRecursive, typecheckedFiles } from './helpers/typecheck-coverage.js';
 import { DEFAULT_LIMITS, measureSource } from '../scripts/lib/size-ratchet.mjs';
 
 import * as projectAudit from '../src/project-audit.js';
@@ -54,13 +54,8 @@ const PROJECT_AUDIT_SUBMODULE_HOME = {
   formatProjectAuditJson: 'format.js',
 };
 
-function listJs(relDir) {
-  return fs
-    .readdirSync(path.join(REPO_ROOT, relDir))
-    .filter((name) => name.endsWith('.js'))
-    .sort()
-    .map((name) => `${relDir}/${name}`);
-}
+const submodules = listFilesRecursive(REPO_ROOT, 'src/project-audit').filter((rel) => rel.endsWith('.js'));
+const auditFiles = ['src/project-audit.js', ...submodules];
 
 function readRel(rel) {
   return fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
@@ -80,8 +75,7 @@ function findImportCycles(files) {
     const abs = path.join(REPO_ROOT, rel);
     const deps = new Set();
     const re = /(?:import|export)\s+[^'"]*?from\s+['"](\.[^'"]+)['"]/g;
-    let m;
-    while ((m = re.exec(readRel(rel))) !== null) {
+    for (const m of readRel(rel).matchAll(re)) {
       const target = path.relative(REPO_ROOT, path.resolve(path.dirname(abs), m[1])).replace(/\\/g, '/');
       if (fileSet.has(target)) deps.add(target);
     }
@@ -119,11 +113,9 @@ test('#873: src/project-audit.js is a thin facade preserving all 16 public expor
 });
 
 test('#873: every module under src/project-audit/ and facade is <= 1,000 LOC (and functions <= 200 LOC) with zero circular imports', () => {
-  const submodules = listJs('src/project-audit');
   assert.ok(submodules.length >= 5, 'src/project-audit/ is split into focused submodules');
 
-  const allFiles = ['src/project-audit.js', ...submodules];
-  for (const rel of allFiles) {
+  for (const rel of auditFiles) {
     const src = readRel(rel);
     const lines = countPhysicalLines(src);
     assert.ok(lines <= MAX_MODULE_LOC, `${rel} has ${lines} lines (cap ${MAX_MODULE_LOC})`);
@@ -138,14 +130,13 @@ test('#873: every module under src/project-audit/ and facade is <= 1,000 LOC (an
     }
   }
 
-  assert.deepEqual(findImportCycles(allFiles), []);
+  assert.deepEqual(findImportCycles(auditFiles), []);
 });
 
 test('#873: jsconfig.typecheck.json includes facade and all src/project-audit/ submodules', () => {
   const tcConfig = JSON.parse(readRel('jsconfig.typecheck.json'));
   const checked = typecheckedFiles(REPO_ROOT, tcConfig);
-  const expected = ['src/project-audit.js', ...listJs('src/project-audit')];
-  for (const rel of expected) {
+  for (const rel of auditFiles) {
     assert.ok(checked.has(rel), `jsconfig.typecheck.json must type-check ${rel}`);
   }
   for (const rel of tcConfig.include) {
