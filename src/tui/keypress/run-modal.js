@@ -1,5 +1,6 @@
 // TUI keypress controller: run-modal
 
+import { runReviewedNpmScripts } from '../../local-npm-update.js';
 import { spawnSync } from 'node:child_process';
 import { isEnterKey, isUpKey, isDownKey } from '../input.js';
 import {
@@ -65,22 +66,13 @@ export async function handleRunModalKeypress(ctx, str, key) {
     return true;
   }
   if (!m.running && str === 'A' && canModalApproveBlockedScripts(m)) {
-    const groups =
-      Array.isArray(m.allowScriptsGroups) && m.allowScriptsGroups.length > 0
-        ? m.allowScriptsGroups
-        : m.allowScriptsRemediation?.canRunInPrefix
-          ? [
-              {
-                prefixDir: m.allowScriptsRemediation.prefixDir,
-                pkgNames: m.allowScriptsRemediation.pkgNames,
-                entries: m.blockedInstallScripts || [],
-                commands: m.allowScriptsRemediation.commands || [],
-              },
-            ]
-          : [];
+    const groups = m.allowScriptsGroups?.length
+      ? m.allowScriptsGroups
+      : [{ ...m.allowScriptsRemediation, entries: m.blockedInstallScripts || [] }];
+    const rebuild = groups.some(g => g.includeRebuild);
     if (groups.length === 0) return true;
     const confirmLines = [
-      'npm 11.20+ reported install scripts not yet covered by allowScripts policy.',
+      rebuild ? 'npm rebuild will execute the listed blocked scripts.' : 'npm 11.20+ reported install scripts not yet covered by allowScripts policy.',
       'Review carefully before approving (Cancel is preselected):',
       '',
     ];
@@ -94,10 +86,11 @@ export async function handleRunModalKeypress(ctx, str, key) {
         );
       }
       confirmLines.push(`  $ ${theme.subtle(`npm install-scripts approve --allow-scripts-pin=true ${targets.join(' ')}`)}`);
+      if (grp.includeRebuild) confirmLines.push(`  $ ${theme.subtle(`npm rebuild ${targets.join(' ')}`)}`);
       confirmLines.push('');
     }
     state.confirm = {
-      title: 'Approve npm Install Scripts Policy',
+      title: rebuild ? 'Approve and rebuild blocked npm scripts' : 'Approve npm Install Scripts Policy',
       destructive: true,
       selected: 1,
       scrollOffset: 0,
@@ -105,7 +98,7 @@ export async function handleRunModalKeypress(ctx, str, key) {
       onConfirm: async () => {
         if (state.modal !== m) return;
         if (m.baseOk === undefined) {
-          m.baseOk = m.ok;
+          m.baseOk = Boolean(m.ok || m.blockedUpdate);
         }
         if (m.baseExitCode === undefined) {
           m.baseExitCode = m.exitCode;
@@ -141,11 +134,10 @@ export async function handleRunModalKeypress(ctx, str, key) {
             remainingGroups.push(grp);
             continue;
           }
-          const res = await approveAndRebuildNpmScripts({
+          const res = await runReviewedNpmScripts(approveAndRebuildNpmScripts, grp, {
             pkgNames: grp.pkgNames,
             specs: grpSpecs,
             prefixDir: grp.prefixDir,
-            rebuild: false,
             onLine: streamLine,
             signal: ctrl.signal,
           });
@@ -159,6 +151,7 @@ export async function handleRunModalKeypress(ctx, str, key) {
             lastCode = typeof res?.code === 'number' ? res.code : 1;
             remainingGroups.push(grp);
           } else {
+            if (res.afterVersion && !m.batch) m.afterVersion = res.afterVersion;
             for (const entry of grp.entries || []) {
               resolvedEntries.add(entry);
             }

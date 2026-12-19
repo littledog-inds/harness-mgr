@@ -43,8 +43,7 @@ function collectBlockedScripts(res, blockedInstallScripts, allowScriptsGroups) {
   blockedInstallScripts.push(...res.blockedInstallScripts);
   if (res.allowScriptsRemediation?.canRunInPrefix && res.allowScriptsRemediation.pkgNames?.length) {
     allowScriptsGroups.push({
-      prefixDir: res.allowScriptsRemediation.prefixDir,
-      pkgNames: res.allowScriptsRemediation.pkgNames,
+      ...res.allowScriptsRemediation,
       entries: res.blockedInstallScripts,
       commands: res.allowScriptsRemediation.commands || [],
     });

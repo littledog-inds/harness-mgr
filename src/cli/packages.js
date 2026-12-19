@@ -42,6 +42,7 @@ import { JSON_SCHEMA_VERSION } from '../json-contracts.js';
 import { hmConfigTargets } from '../auto-backup.js';
 import { guardHarnessMutation, guardPreMutation, guardReinstall } from './pre-mutation.js';
 import { captureSkillSnapshot, reportPostSkillUpdate } from './skill-update-hints.js';
+import { runReviewedNpmScripts } from '../local-npm-update.js';
 import { formatUpdateResultRecord } from './update-plan.js';
 import {
   DISCOVER_KIND_ALIASES,
@@ -599,7 +600,9 @@ export async function handleBlockedInstallScriptsCli(res, ctx = {}, opts = {}) {
   const blocked = Array.isArray(res?.blockedInstallScripts) ? res.blockedInstallScripts : [];
   const remediation = res?.allowScriptsRemediation || null;
   const remediationCommands = Array.isArray(remediation?.commands) ? remediation.commands : [];
-  if (!res?.ok || blocked.length === 0) {
+  const blockedUpdate = res?.failureReason === 'npm-scripts-blocked';
+  const rebuild = blockedUpdate && remediation?.includeRebuild === true;
+  if ((!res?.ok && !blockedUpdate) || blocked.length === 0) {
     return {
       hasBlocked: false,
       approved: false,
@@ -615,7 +618,7 @@ export async function handleBlockedInstallScriptsCli(res, ctx = {}, opts = {}) {
     return {
       hasBlocked: true,
       approved: false,
-      ok: true,
+      ok: Boolean(res.ok),
       blockedInstallScripts: blocked,
       remediationCommands,
     };
@@ -628,14 +631,16 @@ export async function handleBlockedInstallScriptsCli(res, ctx = {}, opts = {}) {
   const pkgCountLabel = blocked.length === 1 ? '1 package' : `${blocked.length} packages`;
 
   log('');
-  log(col.bold(col.yellow(`⚠ Warning: npm reported unreviewed install scripts not yet covered by allowScripts${targetLabel} (${pkgCountLabel}, exit 0):`)));
+  if (blockedUpdate) log(col.bold(col.yellow(`npm blocked install scripts${targetLabel} (${pkgCountLabel}, exit 0):`)));
+  else log(col.bold(col.yellow(`⚠ Warning: npm reported unreviewed install scripts not yet covered by allowScripts${targetLabel} (${pkgCountLabel}, exit 0):`)));
   for (const entry of blocked) {
     log(`  • ${col.bold(cleanSingleLine(entry.spec))} ${col.yellow(`(${cleanSingleLine(entry.scripts)})`)}`);
   }
   if (res?.blockedInstallScriptsIncomplete || blocked.some((b) => b?.incomplete)) {
     log(col.yellow('  Note: npm\'s warning was cut off mid-entry, so the script list above may be incomplete; check the npm output.'));
   }
-  log(col.gray('  Review the script(s) above and update allowScripts policy if trusted (if scripts were blocked under strict mode, run `npm rebuild` afterward).'));
+  if (blockedUpdate) log(col.gray('  Review these scripts. Rebuild only if you trust them.'));
+  else log(col.gray('  Review the script(s) above and update allowScripts policy if trusted (if scripts were blocked under strict mode, run `npm rebuild` afterward).'));
 
   const noInput = Boolean(ctx?.noInput || flags.has('--no-input'));
   const interactive =
@@ -655,7 +660,7 @@ export async function handleBlockedInstallScriptsCli(res, ctx = {}, opts = {}) {
         col.yellow(
           remediation?.isGlobal
             ? '  For global npm installs, inspect existing user-level allow-scripts before updating (do not clobber unrelated approvals):'
-            : '  To record policy approval manually, run:'
+            : rebuild ? '  To approve and rebuild after review, run:' : '  To record policy approval manually, run:'
         )
       );
       for (const cmdLine of remediationCommands) {
@@ -673,7 +678,7 @@ export async function handleBlockedInstallScriptsCli(res, ctx = {}, opts = {}) {
     return {
       hasBlocked: true,
       approved: false,
-      ok: true,
+      ok: Boolean(res.ok),
       blockedInstallScripts: blocked,
       remediationCommands,
     };
@@ -685,7 +690,9 @@ export async function handleBlockedInstallScriptsCli(res, ctx = {}, opts = {}) {
   const promptFn = typeof opts.promptConfirmFn === 'function' ? opts.promptConfirmFn : promptConfirm;
   const specList = (specs.length > 0 ? specs : pkgNames).join(', ');
   const approved = await promptFn(
-    `Record allowScripts policy approval for ${specList} now? [y/N] `,
+    rebuild
+      ? `Approve and run install scripts for ${specList} with npm rebuild now? [y/N] `
+      : `Record allowScripts policy approval for ${specList} now? [y/N] `,
     {
       input: ctx?.input || process.stdin,
       output: ctx?.output || process.stderr,
@@ -700,7 +707,7 @@ export async function handleBlockedInstallScriptsCli(res, ctx = {}, opts = {}) {
     return {
       hasBlocked: true,
       approved: false,
-      ok: true,
+      ok: Boolean(res.ok),
       blockedInstallScripts: blocked,
       remediationCommands,
     };
@@ -716,11 +723,10 @@ export async function handleBlockedInstallScriptsCli(res, ctx = {}, opts = {}) {
     const text = streamLineVerbatim(line, meta);
     (isErr ? errorLog : log)(isErr ? cErr.red(text) : text);
   };
-  const rebuildRes = await approveAndRebuild({
+  const rebuildRes = await runReviewedNpmScripts(approveAndRebuild, remediation, {
     pkgNames,
     specs,
     prefixDir: remediation.prefixDir,
-    rebuild: false,
     onLine,
     signal: ctx?.signal || null,
     ...(typeof opts.spawnFn === 'function' ? { spawnFn: opts.spawnFn } : {}),
@@ -731,7 +737,7 @@ export async function handleBlockedInstallScriptsCli(res, ctx = {}, opts = {}) {
   if (!rebuildRes?.ok) {
     errorLog(
       cErr.red(
-        `✗ Failed while recording allowScripts policy approval (${cleanSingleLine(rebuildRes?.error || 'unknown error')}).`
+        `✗ Failed while ${rebuild ? 'approving, rebuilding or checking the CLI' : 'recording allowScripts policy approval'} (${cleanSingleLine(rebuildRes?.error || 'unknown error')}).`
       )
     );
     return {
@@ -743,7 +749,8 @@ export async function handleBlockedInstallScriptsCli(res, ctx = {}, opts = {}) {
       rebuildResult: rebuildRes,
     };
   }
-  log(col.green(`✓ Recorded allowScripts policy approval for ${specList}.`));
+  if (rebuild) log(col.green(`✓ Rebuilt ${specList}. Live version: ${rebuildRes.afterVersion}.`));
+  else log(col.green(`✓ Recorded allowScripts policy approval for ${specList}.`));
   return {
     hasBlocked: true,
     approved: true,
@@ -931,11 +938,8 @@ async function runUpdateCommand(ctx, deps = null) {
         }
       }
       const res = await runUpdateWithQuietErrors(h, { snapshotTaken: true });
-      let itemOk = Boolean(res.ok);
       const blockedOutcome = await handleBlockedInstallScriptsCli(res, ctx, { targetName: h.name, ...blockedLogOpts });
-      if (blockedOutcome.hasBlocked && blockedOutcome.approved && !blockedOutcome.ok) {
-        itemOk = false;
-      }
+      const itemOk = blockedOutcome.ok;
       if (!itemOk) failed++;
       jsonResults.push(formatUpdateResultRecord(h, res, itemOk));
     }
@@ -1012,11 +1016,8 @@ async function runUpdateCommand(ctx, deps = null) {
     }
   }
   const res = await runUpdateWithQuietErrors(target);
-  let ok = Boolean(res.ok);
   const blockedOutcome = await handleBlockedInstallScriptsCli(res, ctx, { targetName: target.name, ...blockedLogOpts });
-  if (blockedOutcome.hasBlocked && blockedOutcome.approved && !blockedOutcome.ok) {
-    ok = false;
-  }
+  const ok = blockedOutcome.ok;
   if (isJson) {
     console.log(JSON.stringify(formatUpdateResultRecord(target, res, ok), null, 2));
   }

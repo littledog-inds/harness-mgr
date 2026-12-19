@@ -1287,6 +1287,13 @@ export function formatLogModalOutcomeBanner(m, maxWidth) {
   }
 
   const glyph = isAscii ? '[ERR]' : icons.error;
+  if (m.blockedUpdate && hasModalBlockedInstallScripts(m)) {
+    const action = canModalApproveBlockedScripts(m) ? '[A] Approve and rebuild' : 'Review allowScripts';
+    return pickBanner([
+      ` ${c.bold(theme.err(`${glyph} Update incomplete: npm blocked scripts`))} ${dash} ${theme.warn(action)}`,
+      ` ${theme.err('npm blocked scripts')} ${theme.warn(action)}`,
+    ]);
+  }
   const exitPart = formatModalExitPart(m);
   const detail = [batchPart, exitPart, `${elapsedStr}s`].filter(Boolean).join(` ${sep} `);
   const lead = ` ${c.bold(theme.err(`${glyph} Failed`))} ${theme.err(`(${detail})`)}`;
@@ -1488,10 +1495,11 @@ export function renderLogModal(m, totalW, totalH, spinIdx, opts = {}) {
       ])
     );
   } else if (canModalApproveBlockedScripts(m)) {
+    const rebuild = m.allowScriptsGroups?.some(g => g.includeRebuild) || m.allowScriptsRemediation?.includeRebuild;
     content.push(
       pickFooter([
-        ` ${followBadge}  ${theme.keyCap('A')} ${c.bold(theme.warn('Approve scripts policy'))}  ${theme.keyCap('Enter')} ${theme.text('done')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('agent')}  ${theme.keyCap('B')} ${theme.subtle('bug')}`,
-        ` ${followBadge}  ${theme.keyCap('A')} ${c.bold(theme.warn('Approve policy'))}  ${theme.keyCap('Enter')} ${theme.text('done')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('B')} ${theme.subtle('bug')}`,
+        ` ${followBadge}  ${theme.keyCap('A')} ${c.bold(theme.warn(rebuild ? 'Approve and rebuild' : 'Approve scripts policy'))}  ${theme.keyCap('Enter')} ${theme.text('done')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('agent')}  ${theme.keyCap('B')} ${theme.subtle('bug')}`,
+        ` ${followBadge}  ${theme.keyCap('A')} ${c.bold(theme.warn(rebuild ? 'Approve and rebuild' : 'Approve policy'))}  ${theme.keyCap('Enter')} ${theme.text('done')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('B')} ${theme.subtle('bug')}`,
         ` ${theme.keyCap('A')} ${c.bold(theme.warn('Approve'))}  ${theme.keyCap('Enter')} ${theme.text('done')}  ${theme.keyCap('c')} ${theme.subtle('copy')}`,
       ])
     );

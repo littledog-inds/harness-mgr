@@ -26,6 +26,7 @@ export {
   resolveBinaryOwnerUpdate,
 } from './scanner/owner.js';
 export {
+  probeBinaryVersion,
   classifyHermesProbeResult,
   getBinaryFileSignature,
   applyCachedProbeFallback,

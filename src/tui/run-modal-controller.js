@@ -187,6 +187,7 @@ export class RunModalController {
           ? updaterMod.parseNpmBlockedInstallScripts(modal.lines.map((l) => stripAnsi(String(l ?? ''))).join('\n'))
           : [];
       modal.blockedInstallScripts = rawBlocked;
+      modal.blockedUpdate = res?.failureReason === 'npm-scripts-blocked';
       if (rawBlocked.length > 0) {
         const prefixFromRes =
           typeof res?.allowScriptsRemediation?.prefixDir === 'string' && res.allowScriptsRemediation.prefixDir.trim()
@@ -208,10 +209,8 @@ export class RunModalController {
         } else if (modal.allowScriptsRemediation?.canRunInPrefix && modal.allowScriptsRemediation.pkgNames.length > 0) {
           modal.allowScriptsGroups = [
             {
-              prefixDir: modal.allowScriptsRemediation.prefixDir,
-              pkgNames: modal.allowScriptsRemediation.pkgNames,
+              ...modal.allowScriptsRemediation,
               entries: rawBlocked,
-              commands: modal.allowScriptsRemediation.commands,
             },
           ];
         }
