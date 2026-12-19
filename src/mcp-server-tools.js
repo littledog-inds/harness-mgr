@@ -460,7 +460,7 @@ export function resolveTrustedWslExe(env = process.env) {
     const candidate = path.win32.join(sysRoot, sub, 'wsl.exe');
     try {
       if (fs.statSync(candidate).isFile()) return candidate;
-    } catch {}
+    } catch { /* System32/Sysnative candidate absent; try next */ }
   }
   return null;
 }

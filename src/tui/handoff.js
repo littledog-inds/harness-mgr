@@ -1052,7 +1052,7 @@ export function resolveTrustedPosixSystemBin(binName, opts = {}) {
         fsOps.accessSync(candidate, fs.constants.X_OK);
       }
       return candidate;
-    } catch {}
+    } catch { /* candidate binary absent or not executable; try next */ }
   }
   return null;
 }
@@ -1074,7 +1074,7 @@ export function resolveTrustedPosixPython3(opts = {}) {
         fsOps.accessSync(candidate, fs.constants.X_OK);
       }
       return candidate;
-    } catch {}
+    } catch { /* candidate binary absent or not executable; try next */ }
   }
   return null;
 }
@@ -1103,7 +1103,7 @@ export function isPosixForegroundTty(opts = {}) {
           return tpgid === myPgrp || (childPgid !== null && tpgid === childPgid);
         }
       }
-    } catch {}
+    } catch { /* /proc or ps foreground probe unavailable; fall through to default */ }
   }
 
   // Cross-POSIX fallback (macOS/BSD without /proc, and without requiring Python):
@@ -1128,7 +1128,7 @@ export function isPosixForegroundTty(opts = {}) {
           return tpgid === myPgrp || (childPgid !== null && tpgid === childPgid);
         }
       }
-    } catch {}
+    } catch { /* /proc or ps foreground probe unavailable; fall through to default */ }
   }
   return !failClosed;
 }
@@ -1154,7 +1154,7 @@ export function capturePosixTermios(opts = {}) {
     if (!res.error && res.status === 0 && typeof res.stdout === 'string' && res.stdout.trim()) {
       return res.stdout.trim();
     }
-  } catch {}
+  } catch { /* stty probe failed; return empty string */ }
   return '';
 }
 
@@ -1213,10 +1213,10 @@ export function readPosixProcessTable(opts = {}) {
           const ppid = Number(fields[1]);
           const startTime = fields[19];
           if (Number.isInteger(ppid) && startTime) recordProc(pid, ppid, `proc:${startTime}`);
-        } catch {}
+        } catch { /* process exited mid-scan */ }
       }
       if (procs.size > 0) return { procs, childrenByParent };
-    } catch {}
+    } catch { /* /proc unavailable; fall back to ps below */ }
   }
 
   const psBin = opts.psBin ?? resolveTrustedPosixSystemBin('ps', opts);
@@ -1234,7 +1234,7 @@ export function readPosixProcessTable(opts = {}) {
         }
         return { procs, childrenByParent };
       }
-    } catch {}
+    } catch { /* ps probe failed; return empty process table */ }
   }
   return { procs, childrenByParent };
 }
@@ -1257,7 +1257,7 @@ function collectPosixDescendantsWithIdentity(rootPid, opts = {}) {
         }
       }
     }
-  } catch {}
+  } catch { /* process table probe failed; return descendants collected so far */ }
   return out;
 }
 
@@ -1281,7 +1281,7 @@ function reapVerifiedPosixProcs(targetProcs, opts = {}) {
   for (const [pid] of initialAlive) {
     try {
       killFn(pid, 'SIGTERM');
-    } catch {}
+    } catch { /* process already exited */ }
   }
   const deadline = Date.now() + graceMs;
   while (Date.now() < deadline && getMatchingAlive().length > 0) {
@@ -1290,7 +1290,7 @@ function reapVerifiedPosixProcs(targetProcs, opts = {}) {
   for (const [pid] of getMatchingAlive()) {
     try {
       killFn(pid, 'SIGKILL');
-    } catch {}
+    } catch { /* process already exited */ }
   }
 }
 
@@ -1330,7 +1330,7 @@ export function reapPosixProcessGroup(pgid, opts = {}) {
     try {
       killFn(-pgid, 'SIGKILL');
       escalated = true;
-    } catch {}
+    } catch { /* process group already exited */ }
   }
   return { signaled, escalated };
 }
@@ -1466,12 +1466,12 @@ export function startInteractiveHandoff(agent, args = [], opts = {}) {
     if (payload && !stream.destroyed && !stream.writableEnded) {
       try {
         stream.write(payload, () => {});
-      } catch {}
+      } catch { /* supervisor pipe already closed */ }
     }
     if (!stream.destroyed && !stream.writableEnded) {
       try {
         stream.end();
-      } catch {}
+      } catch { /* supervisor pipe already closed */ }
     }
   };
 
@@ -1486,12 +1486,12 @@ export function startInteractiveHandoff(agent, args = [], opts = {}) {
       if (supervisorProc && !supervisorProc.killed) {
         try {
           supervisorProc.kill();
-        } catch {}
+        } catch { /* supervisor already exited */ }
       }
       if (childProc && !childProc.killed) {
         try {
           killProcessTree(childProc);
-        } catch {}
+        } catch { /* child already exited */ }
       }
       return;
     }
@@ -1501,10 +1501,10 @@ export function startInteractiveHandoff(agent, args = [], opts = {}) {
       safePipeClose(supervisorProc.stdio?.[4], 'TERMINATE\n');
       try {
         supervisorProc.kill('SIGTERM');
-      } catch {}
+      } catch { /* supervisor already exited */ }
       try {
         supervisorProc.kill('SIGCONT');
-      } catch {}
+      } catch { /* supervisor already exited */ }
     }
 
     const targets = new Map(trackedPosixProcs);
@@ -1737,7 +1737,7 @@ export function startInteractiveHandoff(agent, args = [], opts = {}) {
       if (tmpDir) {
         try {
           fs.rmSync(tmpDir, { recursive: true, force: true });
-        } catch {}
+        } catch { /* best-effort temp dir cleanup on fallback */ }
       }
       return runDirectWindows({ cmd: agent.cmd, fallbackReason: 'status_file_init', helperError: err });
     }
@@ -1799,7 +1799,7 @@ export function startInteractiveHandoff(agent, args = [], opts = {}) {
     const status = parseWindowsJobStatusFile(statusFile);
     try {
       fs.rmSync(tmpDir, { recursive: true, force: true });
-    } catch {}
+    } catch { /* best-effort temp dir cleanup after reading status */ }
 
     if (status.startedPid) {
       childPgid = status.startedPid;

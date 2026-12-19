@@ -252,7 +252,7 @@ export function resolveWindowsTasklistExe(opts = {}) {
     const candidate = path.win32.join(path.win32.dirname(cmdExe), 'tasklist.exe');
     try {
       if (fsOps.statSync(candidate).isFile()) return candidate;
-    } catch {}
+    } catch { /* sibling tasklist.exe absent; fall back to command resolver */ }
   }
   const resolved = resolveWindowsCommand('tasklist.exe', {
     fs: fsOps,
@@ -414,9 +414,9 @@ function readLinuxProcEntry(procDir, entry, fsOps, verifyZedBinary, signal, anch
       let exePath = null;
       let cmdline = '';
       let environTxt = '';
-      try { exePath = fsOps.readlinkSync(`${procDir}/${entry}/exe`); } catch {}
-      try { cmdline = fsOps.readFileSync(`${procDir}/${entry}/cmdline`, 'utf8'); } catch {}
-      try { environTxt = fsOps.readFileSync(`${procDir}/${entry}/environ`, 'utf8'); } catch {}
+      try { exePath = fsOps.readlinkSync(`${procDir}/${entry}/exe`); } catch { /* proc entry exited or unreadable */ }
+      try { cmdline = fsOps.readFileSync(`${procDir}/${entry}/cmdline`, 'utf8'); } catch { /* proc entry exited or unreadable */ }
+      try { environTxt = fsOps.readFileSync(`${procDir}/${entry}/environ`, 'utf8'); } catch { /* proc entry exited or unreadable */ }
       if (!isLinuxZedEditorProcess({ exePath, cmdline, statusTxt, environTxt }, { verifyZedBinary })) {
         return { aborted: Boolean(signal?.aborted), row: null };
       }
@@ -453,7 +453,7 @@ export function readLinuxProcesses(opts = {}) {
       if (res.aborted) return [];
       if (res.row) rows.push(res.row);
     }
-  } catch {}
+  } catch { /* /proc unavailable or unreadable; return rows collected so far */ }
   return signal?.aborted ? [] : rows;
 }
 

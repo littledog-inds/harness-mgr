@@ -410,7 +410,7 @@ function isCommandInstalled(cmdName) {
         if (!IS_WIN) fs.accessSync(p, fs.constants.X_OK);
         if (sandbox && isSandboxBlockedStub(p, fs)) return false;
         return true;
-      } catch {}
+      } catch { /* candidate binary absent or not executable; try next */ }
     }
   }
   return false;
@@ -440,7 +440,7 @@ function isGlobalNpmPkgInstalled(pkgName) {
       // Confined probes (#627) ignore global prefixes outside the sandbox root.
       if (sandbox && !(sandbox.contains(base) && sandbox.contains(manifest))) continue;
       if (fs.existsSync(manifest)) return true;
-    } catch {}
+    } catch { /* candidate package dir absent or unreadable; try next */ }
   }
   return false;
 }
@@ -606,7 +606,7 @@ export function findExecutableInDirs(cmdName, dirs, opts = {}) {
         if (!isWin) fsOps.accessSync(candidate, fs.constants.X_OK);
         if (guard && isSandboxBlockedStub(candidate, fsOps)) return null;
         return candidate;
-      } catch {}
+      } catch { /* candidate executable absent or not executable; try next */ }
     }
   }
   return null;
@@ -701,7 +701,7 @@ function readWindowsRegistryPathDirs(env = process.env) {
       if (!match || !match[1]) continue;
       const expanded = expandWindowsEnvVars(match[1].trim(), env);
       dirs.push(...parsePathDirs(expanded, true));
-    } catch {}
+    } catch { /* registry PATH query failed; skip hive */ }
   }
   return dirs;
 }

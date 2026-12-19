@@ -29,7 +29,7 @@ function canonicalWinPath(targetPath, fsOps) {
     if (typeof fsOps?.realpathSync === 'function') {
       return fsOps.realpathSync(resolved).replace(/[\\/]+$/, '').toLowerCase();
     }
-  } catch {}
+  } catch { /* fall back to normalized input path when realpath fails */ }
   return resolved.replace(/[\\/]+$/, '').toLowerCase();
 }
 
@@ -39,7 +39,7 @@ export function resolveApprovedWinTarget(filePath, fsOps) {
     if (typeof fsOps?.realpathSync === 'function') {
       return fsOps.realpathSync(resolved);
     }
-  } catch {}
+  } catch { /* fall back to resolved path when realpath fails */ }
   return resolved;
 }
 
@@ -68,7 +68,7 @@ function findWinCheckoutRoot(startDir, homeNorm, fsOps) {
         fsOps.statSync(gitPath);
         return cur;
       }
-    } catch {}
+    } catch { /* .git absent or inaccessible at this level; walk up */ }
     const parent = path.win32.dirname(cur).replace(/[\\/]+$/, '');
     if (!parent || parent.toLowerCase() === low) break;
     cur = parent;
@@ -158,7 +158,7 @@ function canonicalPosixPath(targetPath, fsOps) {
     if (typeof fsOps?.realpathSync === 'function') {
       return fsOps.realpathSync(resolved).replace(/\/+$/, '') || '/';
     }
-  } catch {}
+  } catch { /* fall back to normalized input path when realpath fails */ }
   return resolved.replace(/\/+$/, '') || '/';
 }
 
@@ -168,7 +168,7 @@ export function resolveApprovedPosixTarget(filePath, fsOps) {
     if (typeof fsOps?.realpathSync === 'function') {
       return fsOps.realpathSync(resolved);
     }
-  } catch {}
+  } catch { /* fall back to resolved path when realpath fails */ }
   return resolved;
 }
 
@@ -195,7 +195,7 @@ function findPosixCheckoutRoot(startDir, homeNorm, fsOps) {
         fsOps.statSync(gitPath);
         return cur;
       }
-    } catch {}
+    } catch { /* .git absent or inaccessible at this level; walk up */ }
     const parent = path.posix.dirname(cur).replace(/\/+$/, '') || '/';
     if (!parent || parent === cur) break;
     cur = parent;

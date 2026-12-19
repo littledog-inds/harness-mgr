@@ -519,10 +519,10 @@ function readGlobalNpmPackages(rootsOverride = null) {
                     binDir: rootBinDir,
                     npmPrefix: rootNpmPrefix,
                   });
-                } catch {}
+                } catch { /* malformed or unreadable scoped package.json; skip */ }
               }
             }
-          } catch {}
+          } catch { /* scoped dir unreadable; skip */ }
         } else {
           const pkgPath = path.join(root, entry.name, 'package.json');
           if (fs.existsSync(pkgPath)) {
@@ -535,11 +535,11 @@ function readGlobalNpmPackages(rootsOverride = null) {
                 binDir: rootBinDir,
                 npmPrefix: rootNpmPrefix,
               });
-            } catch {}
+            } catch { /* malformed or unreadable package.json; skip */ }
           }
         }
       }
-    } catch {}
+    } catch { /* global node_modules root absent or unreadable; skip */ }
   }
   return map;
 }
@@ -585,7 +585,7 @@ function readSmallTextFileSafe(filePath, fsOps = fs, maxBytes = MAX_SHIM_INSPECT
         return Buffer.byteLength(raw, 'utf8') <= maxBytes ? raw : null;
       }
     }
-  } catch {}
+  } catch { /* file missing or unreadable; return null */ }
   return null;
 }
 
@@ -770,7 +770,7 @@ function detectScoopInstall(hit, harness, realTarget, ctx) {
     if (!appDir) {
       try {
         if (fsOps.existsSync(currentDir)) appDir = currentDir;
-      } catch {}
+      } catch { /* scoop current dir absent or unreadable */ }
     }
     const manifestPath = pathMod.join(appDir || currentDir, 'manifest.json');
     const manifestTxt = readSmallTextFileSafe(manifestPath, fsOps);
@@ -780,7 +780,7 @@ function detectScoopInstall(hit, harness, realTarget, ctx) {
         if (typeof parsed?.version === 'string' && parsed.version.trim() && parsed.version.length <= 64) {
           localVersion = parsed.version.trim();
         }
-      } catch {}
+      } catch { /* malformed scoop manifest.json; keep localVersion null */ }
     }
   }
 
@@ -1001,7 +1001,7 @@ function resolvePnpmStoreLinkDir(depDir, projectRoot, pkgName, fsOps, isWin) {
   try {
     const resolvedProj = fsOps.realpathSync(projectRoot);
     if (typeof resolvedProj === 'string' && resolvedProj) realProjectRoot = resolvedProj;
-  } catch {}
+  } catch { /* fall back to unresolved projectRoot when realpath fails */ }
 
   const realDepNorm = normalizeSlashPath(realDepDir, isWin);
   const realProjNorm = normalizeSlashPath(realProjectRoot, isWin);
@@ -1064,7 +1064,7 @@ export function classifyInstall(hit, harness, globalNpm = new Map(), npmBinDirs 
     if (typeof fsOps.realpathSync === 'function' && p) {
       realTarget = fsOps.realpathSync(p);
     }
-  } catch {}
+  } catch { /* fall back to original path when realpath fails */ }
   const realSlash = toForwardSlash(realTarget);
   const realLower = realSlash.toLowerCase();
 
@@ -1116,7 +1116,7 @@ export function classifyInstall(hit, harness, globalNpm = new Map(), npmBinDirs 
       if (binMetaTxt) {
         try {
           pkgName = sanitizeNpmPkgName(JSON.parse(binMetaTxt)?.package);
-        } catch {}
+        } catch { /* malformed Volta bin metadata; fall back to default pkgName */ }
       }
       if (!pkgName) pkgName = sanitizeNpmPkgName(harness?.npmPackages?.[0]);
       return {
@@ -1229,7 +1229,7 @@ export function classifyInstall(hit, harness, globalNpm = new Map(), npmBinDirs 
               break;
             }
           }
-        } catch {}
+        } catch { /* malformed package.json; fall back to default pkgName */ }
       }
       if (!pkgName) pkgName = sanitizeNpmPkgName(harness?.npmPackages?.[0]);
       if (pkgName) {
@@ -1240,7 +1240,7 @@ export function classifyInstall(hit, harness, globalNpm = new Map(), npmBinDirs 
         if (depPkgTxt) {
           try {
             localVersion = JSON.parse(depPkgTxt)?.version || null;
-          } catch {}
+          } catch { /* malformed dependency package.json; keep localVersion null */ }
         }
       }
       return {
@@ -1308,13 +1308,13 @@ export function classifyInstall(hit, harness, globalNpm = new Map(), npmBinDirs 
           localVersion = JSON.parse(depTxt).version || null;
         }
       }
-    } catch {}
+    } catch { /* malformed package.json; keep localVersion null */ }
     const normRoot = normalizeSlashPath(projectRoot, isWin);
     const normLocal = normalizeSlashPath(localAppData, isWin);
     let hasGit = false;
     try {
       hasGit = Boolean(fsOps.existsSync(pathMod.join(projectRoot, '.git')));
-    } catch {}
+    } catch { /* .git probe failed; treat as non-git */ }
     const verifiedWrapper =
       isWin &&
       Boolean(normLocal) &&
@@ -1381,7 +1381,7 @@ export function classifyInstall(hit, harness, globalNpm = new Map(), npmBinDirs 
           if (typeof fsOps.lstatSync === 'function' && fsOps.lstatSync(depDir)?.isSymbolicLink?.()) {
             isSym = true;
           }
-        } catch {}
+        } catch { /* depDir absent or unreadable; treat as non-symlink */ }
         let isLinked = false;
         let manifestDir = depDir;
         if (isSym) {
@@ -1404,7 +1404,7 @@ export function classifyInstall(hit, harness, globalNpm = new Map(), npmBinDirs 
               if (!localVersion && typeof depJson?.version === 'string' && depJson.version) {
                 localVersion = depJson.version;
               }
-            } catch {}
+            } catch { /* malformed dep package.json; leave localRegistrySpecValid false */ }
           }
         }
       }
@@ -1434,7 +1434,7 @@ export function classifyInstall(hit, harness, globalNpm = new Map(), npmBinDirs 
         try {
           const r = normalizeSlashPath(fsOps.realpathSync(d), true);
           if (r && !isDriveRootOnly(r)) winNpmBinKeys.add(r);
-        } catch {}
+        } catch { /* npm bin dir realpath unavailable; normalized input is already in set */ }
       }
     }
     const hitDirNorm = normalizeSlashPath(hitDir, true);
@@ -1524,7 +1524,7 @@ export function classifyInstall(hit, harness, globalNpm = new Map(), npmBinDirs 
           pkgDir = candDir;
           try {
             localVersion = JSON.parse(candPkgTxt)?.version || null;
-          } catch {}
+          } catch { /* malformed candidate package.json; keep localVersion null */ }
         }
       }
       if (!pkgName && isKnownWinNpmDir && !Array.isArray(npmBinDirs) && harness?.npmPackages?.length === 1) {
@@ -1562,7 +1562,7 @@ export function classifyInstall(hit, harness, globalNpm = new Map(), npmBinDirs 
           if (pjTxt) {
             try {
               localVersion = JSON.parse(pjTxt)?.version || null;
-            } catch {}
+            } catch { /* malformed package.json; keep localVersion null */ }
           }
         }
         let npmPrefix = null;
@@ -1626,7 +1626,7 @@ export function classifyInstall(hit, harness, globalNpm = new Map(), npmBinDirs 
       }
       const verTxt = readSmallTextFileSafe(pathMod.join(pathMod.dirname(hitDir), 'install', 'current-version'), fsOps);
       if (verTxt) localVersion = verTxt.trim();
-    } catch {}
+    } catch { /* managed install metadata absent or unreadable */ }
     return {
       source: `managed (${pkgName})`,
       packageManager: 'managed',
@@ -2489,7 +2489,7 @@ async function probeBinaryVersion(hit, harness, meta, signal = null, env = proce
           const stamp = JSON.parse(fs.readFileSync(stampPath, 'utf8'));
           fallbackVer = stamp.version || fallbackVer;
         }
-      } catch {}
+      } catch { /* optional version stamp unreadable or malformed */ }
 
       // Inspect hermes update.log for root-cause diagnostic hint
       try {
@@ -2502,7 +2502,7 @@ async function probeBinaryVersion(hit, harness, meta, signal = null, env = proce
             .find((l) => /ObjectNotFound|non-zero exit status|did not finish|Error:/i.test(l));
           if (errLine) rootCause = errLine.slice(0, 140);
         }
-      } catch {}
+      } catch { /* optional update.log unreadable */ }
     }
 
     const hermesResult = classifyHermesProbeResult(res, {
@@ -2661,7 +2661,7 @@ export function scanLeftoverArtifacts(opts = {}) {
           });
         }
       }
-    } catch {}
+    } catch { /* artifact dir absent or unreadable; skip */ }
   }
 
   return artifacts.sort((a, b) => b.sizeBytes - a.sizeBytes);
@@ -2902,7 +2902,7 @@ function readJsonManifestSingleFd(manifestPath) {
     return { exists: true, json: null };
   } finally {
     if (fd !== null) {
-      try { fs.closeSync(fd); } catch {}
+      try { fs.closeSync(fd); } catch { /* best-effort fd close */ }
     }
   }
 }
@@ -2963,7 +2963,7 @@ function isItemHomebrewCellarOwned(item, isWin, opts = {}) {
     try {
       const real = realpathSyncFn(cand);
       if (isHomebrewCellarPath(real, false)) return true;
-    } catch {}
+    } catch { /* candidate realpath unavailable; try next */ }
   }
   return false;
 }

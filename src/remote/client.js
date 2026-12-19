@@ -57,7 +57,7 @@ function readCaCertFile(caFilePath, fsOps = fs) {
     return buf.subarray(0, bytesRead);
   } finally {
     if (fd !== null) {
-      try { fsOps.closeSync(fd); } catch {}
+      try { fsOps.closeSync(fd); } catch { /* best-effort fd close */ }
     }
   }
 }
@@ -78,7 +78,7 @@ export function readTokenFromFile(tokenFilePath, fsOps = fs) {
     return tok;
   } finally {
     if (fd !== null) {
-      try { fsOps.closeSync(fd); } catch {}
+      try { fsOps.closeSync(fd); } catch { /* best-effort fd close */ }
     }
   }
 }
@@ -300,7 +300,7 @@ function callIpc(target, method, params, opts = {}) {
     const cleanup = () => {
       clearTimeout(timer);
       signal?.removeEventListener?.('abort', onAbort);
-      try { socket.destroy(); } catch {}
+      try { socket.destroy(); } catch { /* best-effort socket teardown */ }
     };
     const finish = (err, res) => {
       if (settled) return;
@@ -567,7 +567,7 @@ function subscribeRemoteEvents(target, onEvent, opts) {
         let authed = false;
 
         const onAbort = () => {
-          try { socket.destroy(); } catch {}
+          try { socket.destroy(); } catch { /* best-effort socket teardown */ }
           resolve();
         };
         if (signal) {
@@ -606,7 +606,7 @@ function subscribeRemoteEvents(target, onEvent, opts) {
                 continue;
               }
               onEvent(msg);
-            } catch {}
+            } catch { /* ignore malformed event frame or subscriber error */ }
           }
           if (Buffer.byteLength(buf, 'utf8') > MAX_REMOTE_EVENT_LINE_BYTES) {
             socket.destroy();
@@ -675,7 +675,7 @@ function subscribeRemoteEvents(target, onEvent, opts) {
             if (!line) continue;
             try {
               onEvent(JSON.parse(line));
-            } catch {}
+            } catch { /* ignore malformed event frame or subscriber error */ }
           }
           if (Buffer.byteLength(buf, 'utf8') > MAX_REMOTE_EVENT_LINE_BYTES) {
             req.destroy();

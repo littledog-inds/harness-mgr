@@ -70,7 +70,7 @@ export function terminateChildProcess(child, opts = {}) {
   if (usesTreeKill && !isRealSpawn && (isWin || !customProcessKill)) {
     try {
       child.kill?.(opts.sync === true ? 'SIGKILL' : 'SIGTERM');
-    } catch {}
+    } catch { /* child already exited */ }
     if (opts.sync === true) destroyStreams(child);
     return;
   }
@@ -97,7 +97,7 @@ export function terminateChildProcess(child, opts = {}) {
       } catch {
         try {
           child.kill?.('SIGKILL');
-        } catch {}
+        } catch { /* child already exited */ }
       }
     }
   } else if (!alreadyExited) {
@@ -115,7 +115,7 @@ export function terminateChildProcess(child, opts = {}) {
               if (typeof child.exitCode !== 'number' && typeof child.signalCode !== 'string') {
                 try {
                   child.kill?.();
-                } catch {}
+                } catch { /* child already exited */ }
               }
             };
             tk.on('error', fallbackKill);
@@ -126,31 +126,31 @@ export function terminateChildProcess(child, opts = {}) {
           } catch {
             try {
               child.kill?.();
-            } catch {}
+            } catch { /* child already exited */ }
           }
         } else {
           try {
             child.kill?.();
-          } catch {}
+          } catch { /* child already exited */ }
         }
       } else {
         try {
           child.kill?.(isWin ? undefined : 'SIGKILL');
-        } catch {}
+        } catch { /* child already exited */ }
       }
     } catch {
       try {
         child.kill?.();
-      } catch {}
+      } catch { /* child already exited */ }
     }
   }
 
   try {
     child.stdout?.destroy?.();
-  } catch {}
+  } catch { /* best-effort stream teardown */ }
   try {
     child.stderr?.destroy?.();
-  } catch {}
+  } catch { /* best-effort stream teardown */ }
   try {
     child.unref?.();
   } catch {
@@ -163,17 +163,17 @@ const hasExited = (child) => typeof child.exitCode === 'number' || typeof child.
 function destroyStreams(child) {
   try {
     child.stdout?.destroy?.();
-  } catch {}
+  } catch { /* best-effort stream teardown */ }
   try {
     child.stderr?.destroy?.();
-  } catch {}
+  } catch { /* best-effort stream teardown */ }
 }
 
 function killTreeSync(child, { isWin, detached = true, timeoutMs = 2000, processKill, resolveTaskkill, spawnSyncFn = spawnSync }) {
   const killLeader = () => {
     try {
       child.kill?.('SIGKILL');
-    } catch {}
+    } catch { /* child already exited */ }
   };
   if (!hasExited(child) && Number.isInteger(child.pid) && child.pid > 0) {
     try {
@@ -217,7 +217,7 @@ function terminateGracefully(child, { isWin, graceMs, processKill, resolveTaskki
   const killLeader = (signal) => {
     try {
       child.kill?.(signal);
-    } catch {}
+    } catch { /* child already exited */ }
   };
   try {
     if (isWin) {
@@ -262,7 +262,7 @@ function terminateGracefully(child, { isWin, graceMs, processKill, resolveTaskki
       }
       try {
         processKill(-child.pid, 'SIGKILL');
-      } catch {}
+      } catch { /* process group already exited */ }
     }, graceMs);
     timer.unref?.();
     return timer;
@@ -288,7 +288,7 @@ export function killSurvivingProcessGroup(pgid) {
   }
   try {
     process.kill(-pgid, 'SIGKILL');
-  } catch {}
+  } catch { /* process group already exited */ }
 }
 
 /**
@@ -415,7 +415,7 @@ export function captureSubprocess(cmd, args = [], opts = {}) {
       if (abortSignal) {
         try {
           abortSignal.removeEventListener?.('abort', onAbort);
-        } catch {}
+        } catch { /* best-effort listener cleanup */ }
       }
     };
 

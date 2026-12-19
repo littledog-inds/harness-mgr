@@ -536,7 +536,7 @@ function readElectronFallbackVersion(exePath, fsOps = fs) {
         const ver = txt && /\d+\.\d+/.test(txt) ? cleanVersion(txt) : null;
         if (ver) return ver;
       }
-    } catch {}
+    } catch { /* version file missing or unreadable; try next candidate */ }
   }
   return null;
 }
@@ -678,11 +678,11 @@ export function detectCompanionBinaries(entry, opts = {}) {
         if (platform !== 'win32' && typeof st.mode === 'number' && (st.mode & 0o111) === 0) continue;
         found = candidate;
         break;
-      } catch {}
+      } catch { /* companion binary absent or unreadable; try next */ }
     }
     let rawArch = null;
     if (found) {
-      try { rawArch = readArchFn(found) || null; } catch {}
+      try { rawArch = readArchFn(found) || null; } catch { /* binary arch unreadable; keep null */ }
     }
     const archEval = evaluateArchMatch(rawArch, hostArch, archOpts);
     out.push({
@@ -825,7 +825,7 @@ export async function runExecCapture(execFn, cmd, args = [], opts = {}) {
     const cleanup = () => {
       try {
         signal.removeEventListener?.('abort', onAbort);
-      } catch {}
+      } catch { /* best-effort listener cleanup */ }
     };
     const onAbort = () => {
       if (settled) return;
@@ -1382,7 +1382,7 @@ function scanLinuxDesktopEntries(opts = {}) {
         const parsed = parseLinuxDesktopEntryFile(dir, f, fsOps);
         if (parsed) entries.push(parsed);
       }
-    } catch {}
+    } catch { /* desktop entry dir absent or unreadable; skip */ }
   }
   return entries;
 }
@@ -1414,7 +1414,7 @@ async function scanLinuxDesktopEntriesAsync(opts = {}) {
         const parsed = parseLinuxDesktopEntryFile(dir, f, fsOps);
         if (parsed) entries.push(parsed);
       }
-    } catch {}
+    } catch { /* desktop entry dir absent or unreadable; skip */ }
   }
   return signal?.aborted ? [] : entries;
 }
@@ -1428,7 +1428,7 @@ function resolveLinuxCommandOnPath(cmdName, pathEnv = process.env.PATH || '', fs
         fsOps.accessSync(p, fs.constants.X_OK);
         return p;
       }
-    } catch {}
+    } catch { /* candidate binary absent or not executable; try next */ }
   }
   return null;
 }
@@ -1479,7 +1479,7 @@ export function isLinuxZedEditorBinary(binPath, opts = {}) {
   let realPath = binPath;
   try {
     realPath = fsOps.realpathSync(binPath);
-  } catch {}
+  } catch { /* fall back to original binPath when realpath fails */ }
   const normReal = realPath.replace(/\\/g, '/');
 
   // Explicit ZFS or sbin daemon path is never Zed Editor
@@ -1507,9 +1507,9 @@ export function isLinuxZedEditorBinary(binPath, opts = {}) {
         if (/zed-editor|zed\.app|\/opt\/zed|zeditor/i.test(head)) return true;
       }
     } finally {
-      try { fsOps.closeSync(fd); } catch {}
+      try { fsOps.closeSync(fd); } catch { /* best-effort fd close */ }
     }
-  } catch {}
+  } catch { /* wrapper script unreadable; continue with remaining Zed heuristics */ }
 
   // Metadata-only callers (the read-only MCP server) never execute the binary. With no positive
   // evidence left to gather, an ambiguous `zed` path fails closed and is reported as not Zed Editor.
@@ -1537,7 +1537,7 @@ export function isLinuxZedEditorBinary(binPath, opts = {}) {
     ) {
       versionRejectedByUsage = true;
     }
-  } catch {}
+  } catch { /* --version probe unavailable; fall through to marker checks */ }
 
   // Reject if `--version` explicitly behaved like ZFS Event Daemon getopt usage failure
   if (versionRejectedByUsage || signal?.aborted) return false;
@@ -1572,7 +1572,7 @@ export function isLinuxZedEditorBinary(binPath, opts = {}) {
     if (signal?.aborted) return false;
     try {
       if (fsOps.existsSync(marker)) return true;
-    } catch {}
+    } catch { /* marker path unreadable; try next */ }
   }
 
   return false;
@@ -1608,7 +1608,7 @@ export function selectLinuxDesktopEntry(entryId, spec, desktopEntries = [], opts
     if (!isWrapperExec && hit.execBin) {
       try {
         existsExec = Boolean(fsOps.existsSync(hit.execBin));
-      } catch {}
+      } catch { /* desktop Exec binary unreadable; treat as unverified */ }
     }
     const verifiedExe = existsExec ? hit.execBin : null;
 
@@ -1719,7 +1719,7 @@ async function scanLinuxDesktopApps(opts = {}) {
             source = b.includes('snap') ? 'Snap' : b.endsWith('.AppImage') ? 'AppImage' : 'Linux binary';
             break;
           }
-        } catch {}
+        } catch { /* candidate Linux binary absent or unreadable; try next */ }
       }
       if (!foundBin && layer.desktopRe) {
         const selected = selectLinuxDesktopEntry(entry.id, layer, desktopEntries, {
@@ -2163,7 +2163,7 @@ function readBoundedFileBuffer(filePath, maxBytes, fsOps = fs) {
       if (fd !== null) {
         try {
           fsOps.closeSync(fd);
-        } catch {}
+        } catch { /* best-effort fd close */ }
       }
     }
   }
@@ -2226,7 +2226,7 @@ export function parseInfoPlist(plistPath, opts = {}) {
           if (dict && opts.strictSingleRead) fromBoundedBytes = true;
         }
       }
-    } catch {}
+    } catch { /* plutil unavailable or failed; return null plist */ }
   }
 
   if (!dict || typeof dict !== 'object') return null;
@@ -2339,7 +2339,7 @@ function resolveMacBundleExecutable(appPath, executableName, fsOps = fs) {
       if (fsOps.existsSync(candidate) && fsOps.statSync(candidate).isFile()) {
         return candidate;
       }
-    } catch {}
+    } catch { /* candidate executable absent or unreadable */ }
     return null;
   };
 
@@ -2370,7 +2370,7 @@ function resolveMacBundleExecutable(appPath, executableName, fsOps = fs) {
         return path.join(macOsDir, files[0]);
       }
     }
-  } catch {}
+  } catch { /* Contents/MacOS dir absent or unreadable */ }
 
   return null;
 }
@@ -2382,7 +2382,7 @@ function readMacElectronFallbackVersion(appPath, fsOps = fs) {
   try {
     const pkg = JSON.parse(buf.toString('utf8'));
     if (pkg?.version) return cleanVersion(pkg.version);
-  } catch {}
+  } catch { /* malformed package.json; return null version */ }
   return null;
 }
 
@@ -2390,7 +2390,7 @@ function hasMacBundleEvidence(appPath, fsOps = fs) {
   try {
     const plistStat = fsOps.statSync(path.join(appPath, 'Contents', 'Info.plist'));
     if (plistStat.isFile()) return true;
-  } catch {}
+  } catch { /* Info.plist absent; fall back to Contents/MacOS check */ }
   try {
     const macOsDir = path.join(appPath, 'Contents', 'MacOS');
     if (fsOps.statSync(macOsDir).isDirectory()) {
@@ -2398,10 +2398,10 @@ function hasMacBundleEvidence(appPath, fsOps = fs) {
         if (!isSafeSinglePathSegment(f)) continue;
         try {
           if (fsOps.statSync(path.join(macOsDir, f)).isFile()) return true;
-        } catch {}
+        } catch { /* bundle entry unreadable; try next */ }
       }
     }
-  } catch {}
+  } catch { /* Contents/MacOS absent or unreadable */ }
   return false;
 }
 
@@ -2546,7 +2546,7 @@ function evaluateMacCatalogEntry(entry, ctx) {
         let resolvedBin = normBin;
         try {
           resolvedBin = fsOps.realpathSync(bin).replace(/\\/g, '/');
-        } catch {}
+        } catch { /* fall back to original bin path when realpath fails */ }
         const isHomebrew =
           normBin.startsWith('/opt/homebrew/') ||
           resolvedBin.includes('/Cellar/') ||
@@ -2568,7 +2568,7 @@ function evaluateMacCatalogEntry(entry, ctx) {
           arm64Note: archNote,
           launchAction: null,
         };
-      } catch {}
+      } catch { /* CLI binary absent or unreadable; try next candidate */ }
     }
   }
 
@@ -2623,7 +2623,7 @@ export function scanMacDesktopApps(opts = {}) {
         if (signal?.aborted) return createAbortedDesktopResult();
         indexMacAppDirent(dir, dirent, source, fsOps, index);
       }
-    } catch {}
+    } catch { /* Applications dir absent or unreadable; skip */ }
     if (index.size > 0) dirIndexes.push(index);
   }
 
@@ -2700,7 +2700,7 @@ async function scanMacDesktopAppsAsync(opts = {}) {
         workUnits++;
         indexMacAppDirent(dir, dirent, source, fsOps, index);
       }
-    } catch {}
+    } catch { /* Applications dir absent or unreadable; skip */ }
     if (index.size > 0) dirIndexes.push(index);
   }
 
@@ -2757,7 +2757,7 @@ function matchSharedAppx(pkg, shared, fsOps) {
   let hasExe = false;
   try {
     hasExe = fsOps.existsSync(path.join(root, 'app', shared.exeName));
-  } catch {}
+  } catch { /* Appx executable probe failed; treat as absent */ }
   const buf = readBoundedFileBuffer(path.join(root, 'AppxManifest.xml'), MAX_APPX_MANIFEST_BYTES, fsOps);
   // One forward pass drops comments and CDATA, so a `<!--` inside either never opens another.
   const xml = (buf ? buf.toString('utf8') : '').split(/<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>/).join('');

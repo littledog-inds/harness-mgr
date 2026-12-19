@@ -4714,7 +4714,7 @@ process.stdin.setEncoding("utf8");
 process.stdin.on("data",(d)=>{raw+=d;});
 process.stdin.on("end",()=>{
   let tmp=null,held=null,dst=null;
-  const dropTmp=()=>{if(tmp){try{fs.unlinkSync(tmp);}catch(_){}tmp=null;}};
+  const dropTmp=()=>{if(tmp){try{fs.unlinkSync(tmp);}catch(_){/* best-effort temp cleanup */}tmp=null;}};
   const putBack=(error)=>{
     dropTmp();
     if(!held)return done({ok:false,error});
@@ -4723,7 +4723,7 @@ process.stdin.on("end",()=>{
       try{fs.copyFileSync(held,dst,fs.constants.COPYFILE_EXCL);}
       catch(_2){return done({ok:false,error:error+"; original-preserved-at "+held});}
     }
-    try{fs.unlinkSync(held);}catch(_){}
+    try{fs.unlinkSync(held);}catch(e){if(!e||(e.code!=="ENOENT"&&e.code!=="ENOTDIR"))error+="; aside-copy-left-at "+held+" ("+String((e&&e.code)||(e&&e.message)||e)+")";}
     done({ok:false,error});
   };
   try{
@@ -4777,14 +4777,15 @@ process.stdin.on("end",()=>{
       catch(e){return putBack(e.code==="EEXIST"?"backup-exists":String(e.code||e.message));}
       try{let off=0;while(off<orig.length)off+=fs.writeSync(bfd,orig,off);fs.fsyncSync(bfd);}finally{fs.closeSync(bfd);}
       if(sha(fs.readFileSync(backupPath))!==req.expectSha||sha(fs.readFileSync(aside))!==req.expectSha){
-        try{fs.unlinkSync(backupPath);}catch(_){}
+        try{fs.unlinkSync(backupPath);}catch(_){/* best-effort cleanup of mismatched backup */}
         return putBack("changed-during-backup");
       }
     }
     try{fs.linkSync(tmp,dst);}catch(e){return putBack(e.code==="EEXIST"?"destination-recreated":String(e.code||e.message));}
     dropTmp();
-    if(held){try{fs.unlinkSync(held);}catch(_){}held=null;}
-    done({ok:true,backupPath});
+    let warning=null,asidePath=null,asideError=null;
+    if(held){try{fs.unlinkSync(held);}catch(e){if(!e||(e.code!=="ENOENT"&&e.code!=="ENOTDIR")){asidePath=held;asideError=String((e&&e.code)||(e&&e.message)||e);warning="The replaced original could not be removed and is kept at "+held+" ("+asideError+").";}}held=null;}
+    done(warning?{ok:true,backupPath,warning,asidePath,asideError}:{ok:true,backupPath});
   }catch(e){
     putBack(String((e&&e.code)||(e&&e.message)||e));
   }
@@ -4919,7 +4920,7 @@ function execWithStdin(cmd, args, input, opts = {}) {
  * @param {string} distroName
  * @param {{ rel: string, action: 'create' | 'update', content: string, expectSha: string | null, stamp: string }} request
  * @param {{ signal?: AbortSignal | null, wslExecWithStdin?: Function, systemRootFs?: any }} [opts]
- * @returns {Promise<{ ok: boolean, backupPath: string | null, error?: string }>}
+ * @returns {Promise<{ ok: boolean, backupPath: string | null, warning?: string, asidePath?: string, error?: string }>}
  */
 async function writeWslDotfile(distroName, request, opts = {}) {
   const runner = typeof opts.wslExecWithStdin === 'function' ? opts.wslExecWithStdin : execWithStdin;
@@ -4952,7 +4953,10 @@ async function writeWslDotfile(distroName, request, opts = {}) {
     const detail = parsed?.error || res?.error || String(res?.stderr || '').trim() || 'WSL write failed';
     return { ok: false, backupPath: null, error: cleanWslError(detail) };
   }
-  return { ok: true, backupPath: typeof parsed.backupPath === 'string' ? parsed.backupPath : null };
+  const asidePath = typeof parsed.asidePath === 'string' && parsed.asidePath ? parsed.asidePath : null;
+  const asideError = typeof parsed.asideError === 'string' && parsed.asideError.trim() ? cleanWslError(parsed.asideError) : null;
+  const warning = asidePath ? `The replaced original could not be removed and is kept at ${asidePath} (${asideError || 'error'}).` : typeof parsed.warning === 'string' && parsed.warning.trim() ? cleanWslError(parsed.warning) : null;
+  return { ok: true, backupPath: typeof parsed.backupPath === 'string' ? parsed.backupPath : null, ...(warning ? { warning } : {}), ...(asidePath ? { asidePath } : {}) };
 }
 
 /** @param {unknown} detail @returns {string} */
@@ -5530,6 +5534,8 @@ export async function syncWslDotfiles(opts = {}) {
     }
     const isUpdate = item.action === 'update-in-wsl';
     let backupPath = null;
+    let warning = null;
+    let asidePath = null;
 
     if (adapter) {
       if (isUpdate) {
@@ -5557,16 +5563,12 @@ export async function syncWslDotfiles(opts = {}) {
         errors.push({ distro: item.distro, repoKey: item.repoKey, error: cleanWslError(wr?.error || 'WSL write failed') });
         continue;
       }
+      if (typeof wr.asidePath === 'string' && wr.asidePath) asidePath = wr.asidePath;
+      if (typeof wr.warning === 'string' && wr.warning.trim()) warning = asidePath ? wr.warning : cleanWslError(wr.warning);
     } else {
       const wr = await writeWslDotfile(
         item.distro,
-        {
-          rel: item.wslRel,
-          action: isUpdate ? 'update' : 'create',
-          content: item.content,
-          expectSha: item.expectSha,
-          stamp,
-        },
+        { rel: item.wslRel, action: isUpdate ? 'update' : 'create', content: item.content, expectSha: item.expectSha, stamp },
         opts
       );
       if (!wr.ok) {
@@ -5578,16 +5580,12 @@ export async function syncWslDotfiles(opts = {}) {
         continue;
       }
       backupPath = wr.backupPath;
+      if (wr.asidePath) asidePath = wr.asidePath;
+      if (wr.warning) warning = wr.warning;
     }
 
     if (backupPath) wslBackups.push({ distro: item.distro, repoKey: item.repoKey, wslRel: item.wslRel, backupPath });
-    synced.push({
-      distro: item.distro,
-      repoKey: item.repoKey,
-      wslRel: item.wslRel,
-      action: item.action,
-      wslBackupPath: backupPath,
-    });
+    synced.push({ distro: item.distro, repoKey: item.repoKey, wslRel: item.wslRel, action: item.action, wslBackupPath: backupPath, ...(warning ? { warning } : {}), ...(asidePath ? { asidePath } : {}) });
   }
 
   return {

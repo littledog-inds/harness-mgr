@@ -1017,7 +1017,7 @@ export function mcpEndpointOrigin(val) {
   try {
     const parsed = new URL(text);
     if (parsed.host) return `${parsed.protocol}//${parsed.host}`;
-  } catch {}
+  } catch { /* unparseable URL falls back to redacted placeholder below */ }
   return '(redacted url)';
 }
 
@@ -1183,7 +1183,7 @@ export function runProjectAuditInWorker(auditOpts, signal) {
     const onAbort = () => {
       try {
         worker.postMessage('abort');
-      } catch {}
+      } catch { /* worker already terminated; kill timer handles leftovers */ }
       // Not settled here: the tool-call slot stays occupied until the worker is really gone.
       const killTimer = setTimeout(() => void worker.terminate().catch(() => {}), PROJECT_AUDIT_WORKER_KILL_MS);
       worker.once('exit', () => clearTimeout(killTimer));
@@ -2308,7 +2308,7 @@ export function createMcpServer(options = {}) {
       for (const ctrl of inflightById.values()) {
         try {
           ctrl.abort(new Error('Server shutting down'));
-        } catch {}
+        } catch { /* best-effort shutdown abort; remaining requests must still abort */ }
       }
       inflightById.clear();
     },
@@ -2420,7 +2420,7 @@ export function runStdioMcpServer(options = {}) {
       try {
         const line = args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' ');
         stderr.write(`${redactSensitiveOutput(line, { homeDir: options.homeDir })}\n`);
-      } catch {}
+      } catch { /* best-effort log redirect; never crash MCP stdio transport */ }
     };
     console.log = writeToStderr;
     console.info = writeToStderr;
@@ -2539,11 +2539,11 @@ export function runStdioMcpServer(options = {}) {
         input.off?.('end', onEnd);
         input.off?.('close', onClose);
         input.off?.('error', onInputError);
-      } catch {}
+      } catch { /* best-effort input listener cleanup */ }
       if (signal) {
         try {
           signal.removeEventListener('abort', onAbort);
-        } catch {}
+        } catch { /* best-effort abort listener cleanup */ }
       }
 
       // Keep the output error listener until the in-flight write settles (bounded grace),
@@ -2556,7 +2556,7 @@ export function runStdioMcpServer(options = {}) {
         try {
           output.off?.('error', onOutputError);
           output.off?.('close', onOutputClose);
-        } catch {}
+        } catch { /* best-effort output listener cleanup */ }
         if (savedConsole) {
           console.log = savedConsole.log;
           console.info = savedConsole.info;
@@ -2734,7 +2734,7 @@ export function runStdioMcpServer(options = {}) {
           inputPaused = shouldPause;
           try {
             incoming.pause(shouldPause);
-          } catch {}
+          } catch { /* custom or closed input stream without pause/resume */ }
         }
       }
       maybeFinish();

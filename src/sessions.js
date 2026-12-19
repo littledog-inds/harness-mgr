@@ -178,7 +178,7 @@ function yieldFootprintTick(signal = null) {
       if (signal) {
         try {
           signal.removeEventListener?.('abort', onAbort);
-        } catch {}
+        } catch { /* best-effort listener cleanup */ }
       }
       resolve();
     });
@@ -331,7 +331,7 @@ function walkFootprintRootSync(
         try {
           st = fsOps.lstatSync(full);
         } catch {
-          return;
+          return; // Skip vanished or unreadable entries.
         }
         if (st.isDirectory() || st.isSymbolicLink()) return;
         const sz = st.size || 0;
@@ -395,7 +395,7 @@ function walkFootprintRootSync(
         if (dirHandle) {
           try {
             dirHandle.closeSync();
-          } catch {}
+          } catch { /* best-effort dir handle close */ }
         }
       }
     } else {
@@ -524,7 +524,7 @@ async function walkFootprintRootAsync(
         try {
           st = await fsp.lstat(full);
         } catch {
-          return Boolean(signal?.aborted);
+          return Boolean(signal?.aborted); // Skip vanished or unreadable entries.
         }
         if (signal?.aborted) return true;
         if (st.isDirectory() || st.isSymbolicLink()) return false;
@@ -601,7 +601,7 @@ async function walkFootprintRootAsync(
         if (dirHandle) {
           try {
             await dirHandle.close();
-          } catch {}
+          } catch { /* best-effort dir handle close */ }
         }
       }
     } else {
@@ -839,7 +839,7 @@ export function attachDiskFootprints(harnesses, opts = {}) {
             dataDirSizes.push({ dir: dEntry.dir, sizeBytes: 0 });
             recordedDataDirs.add(dEntry.norm);
           }
-        } catch {}
+        } catch { /* dir absent or unreadable when walk cap hit; skip */ }
       }
       for (const cMeta of cacheDirsOrdered) {
         if ((cMeta.scanned && !cMeta.capped) || cMeta.bytes > 0) continue;
@@ -847,7 +847,7 @@ export function attachDiskFootprints(harnesses, opts = {}) {
           if (!safeDataParents(cMeta.parents, fsOps)) continue;
           const st = fsOps.lstatSync(cMeta.dir);
           if (!st.isSymbolicLink() && st.isDirectory()) cMeta.existsWhenCapped = true;
-        } catch {}
+        } catch { /* cache dir absent or unreadable when walk cap hit */ }
       }
     }
 
@@ -970,7 +970,7 @@ export async function attachDiskFootprintsAsync(harnesses, opts = {}) {
             dataDirSizes.push({ dir: dEntry.dir, sizeBytes: 0 });
             recordedDataDirs.add(dEntry.norm);
           }
-        } catch {}
+        } catch { /* dir absent or unreadable when walk cap hit; skip */ }
       }
       for (const cMeta of cacheDirsOrdered) {
         if (signal?.aborted) return harnesses;
@@ -979,7 +979,7 @@ export async function attachDiskFootprintsAsync(harnesses, opts = {}) {
           if (!(await safeDataParentsAsync(cMeta.parents, fsp)) || signal?.aborted) continue;
           const st = await fsp.lstat(cMeta.dir);
           if (!st.isSymbolicLink() && st.isDirectory()) cMeta.existsWhenCapped = true;
-        } catch {}
+        } catch { /* cache dir absent or unreadable when walk cap hit */ }
       }
     }
 
@@ -1016,10 +1016,10 @@ function collectFilesRecursive(dir, maxDepth, predicate, out = [], fsOps = fs) {
         try {
           const st = fsOps.statSync(full);
           out.push({ filePath: full, name: entry.name, mtimeMs: st.mtimeMs, sizeBytes: st.size });
-        } catch {}
+        } catch { /* session file vanished or unreadable; skip */ }
       }
     }
-  } catch {}
+  } catch { /* session dir absent or unreadable; return files collected so far */ }
   return out;
 }
 
@@ -1043,11 +1043,11 @@ function extractShortTitleFromJsonl(filePath, fallback, fsOps = fs) {
         if (cand && typeof cand === 'string' && cand.trim()) {
           return cand.replace(/\s+/g, ' ').trim().slice(0, 64);
         }
-      } catch {}
+      } catch { /* skip malformed JSONL session line */ }
     }
-  } catch {} finally {
+  } catch { /* session file unreadable; return null title */ } finally {
     if (fd !== null) {
-      try { fsOps.closeSync(fd); } catch {}
+      try { fsOps.closeSync(fd); } catch { /* best-effort fd close */ }
     }
   }
   return fallback;
@@ -1127,10 +1127,10 @@ export function scanRecentSessions(limit = 25, filterHarnessId = null, opts = nu
               mtimeMs: st.mtimeMs,
               sizeBytes: 0,
             });
-          } catch {}
+          } catch { /* session entry vanished or unreadable; skip */ }
         }
       }
-    } catch {}
+    } catch { /* session root absent or unreadable */ }
   }
 
   // 4. Hermes (<hermesHome>/sessions/*)
@@ -1229,7 +1229,7 @@ function resolvePosixExecutable(cmdName, pathEnv = process.env.PATH || '', fsOps
         fsOps.accessSync(cmdName, fs.constants.X_OK);
         return cmdName;
       }
-    } catch {}
+    } catch { /* command absent or not executable; return null */ }
     return null;
   }
   for (const dir of getPosixCommandPathDirs(pathEnv, opts)) {
@@ -1239,7 +1239,7 @@ function resolvePosixExecutable(cmdName, pathEnv = process.env.PATH || '', fsOps
         fsOps.accessSync(candidate, fs.constants.X_OK);
         return candidate;
       }
-    } catch {}
+    } catch { /* candidate binary absent or not executable; try next */ }
   }
   return null;
 }
@@ -1324,7 +1324,7 @@ function detectMacTerminalEmulator(opts = {}) {
         if (fsOps.existsSync(appPath)) {
           return { kind: 'open-app', name: path.posix.basename(appPath, '.app'), appPath, openPath };
         }
-      } catch {}
+      } catch { /* terminal app bundle unreadable; try next */ }
     }
   }
 
@@ -1402,8 +1402,8 @@ function launchDetachedTerminal(bin, termArgs, spawnOpts, terminalName, fallback
 
 function cleanupMacCommandLauncher(launcherPath) {
   if (!launcherPath) return;
-  try { fs.unlinkSync(launcherPath); } catch {}
-  try { fs.rmdirSync(path.dirname(launcherPath)); } catch {}
+  try { fs.unlinkSync(launcherPath); } catch { /* best-effort launcher file cleanup */ }
+  try { fs.rmdirSync(path.dirname(launcherPath)); } catch { /* best-effort temp dir cleanup */ }
 }
 
 /**
@@ -1412,7 +1412,7 @@ function cleanupMacCommandLauncher(launcherPath) {
  */
 function writeMacCommandLauncher(cmd, args, cwd) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-resume-'));
-  try { fs.chmodSync(dir, 0o700); } catch {}
+  try { fs.chmodSync(dir, 0o700); } catch { /* defense-in-depth: mkdtempSync already creates 0700 on POSIX */ }
   const file = path.join(dir, `resume-${crypto.randomBytes(6).toString('hex')}.command`);
   const shebang = /\s/.test(process.execPath) ? '#!/usr/bin/env node' : `#!${process.execPath}`;
   const payload = JSON.stringify({ cmd, args: args || [], cwd: cwd || null });
@@ -1460,7 +1460,7 @@ export function openSessionInTerminal(session, opts = {}) {
   if (rawCwd) {
     try {
       if (fsOps.statSync(rawCwd).isDirectory()) validCwd = rawCwd;
-    } catch {}
+    } catch { /* session cwd absent or unreadable; launch without cwd override */ }
   }
 
   const runAsync = typeof opts.spawn === 'function' ? opts.spawn : spawn;
@@ -1576,7 +1576,7 @@ export function openSessionInTerminal(session, opts = {}) {
       return { ok: false, mode: 'inline', status: -1, signal: null, cmd, args, cwd: validCwd, error: err.message };
     } finally {
       if (typeof opts.onAfterSpawn === 'function') {
-        try { opts.onAfterSpawn(); } catch {}
+        try { opts.onAfterSpawn(); } catch { /* best-effort post-spawn callback */ }
       }
     }
   }

@@ -328,7 +328,7 @@ export function readFileUtf8Safe(filePath, opts = {}) {
     if (fd !== null) {
       try {
         fs.closeSync(fd);
-      } catch {}
+      } catch { /* best-effort fd close */ }
     }
   }
 }
@@ -538,10 +538,10 @@ function recoverStaleBaselinesLock(lockPath, createFlags) {
           fs.renameSync(recoverPath, tomb);
           const tombSt = lstatSafe(tomb);
           if (tombSt && Date.now() - tombSt.mtimeMs < STALE_LOCK_MS) {
-            try { fs.linkSync(tomb, recoverPath); } catch {}
+            try { fs.linkSync(tomb, recoverPath); } catch { /* another process already recreated recoverPath */ }
           }
           fs.unlinkSync(tomb);
-        } catch {}
+        } catch { /* another recoverer raced us for the stale marker */ }
       }
     }
     return false;
@@ -553,7 +553,7 @@ function recoverStaleBaselinesLock(lockPath, createFlags) {
   } catch {
     return false;
   } finally {
-    try { fs.unlinkSync(recoverPath); } catch {}
+    try { fs.unlinkSync(recoverPath); } catch { /* best-effort recovery-marker cleanup */ }
   }
 }
 

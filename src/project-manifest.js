@@ -854,7 +854,7 @@ function streamCountCharsAndLinesBounded(filePath, expectedIdentity = null) {
     if (fd !== null) {
       try {
         fs.closeSync(fd);
-      } catch {}
+      } catch { /* best-effort fd close */ }
     }
   }
 }

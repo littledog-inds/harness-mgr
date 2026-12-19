@@ -387,7 +387,7 @@ async function warnOnPathShadow(ctx, cmdName) {
     if (!mayShadowHm(process.env)) return;
     const { maybeWarnPathShadow } = await import('./path-check.js');
     await maybeWarnPathShadow(ctx, cmdName);
-  } catch {}
+  } catch { /* best-effort advisory warning; never block CLI dispatch */ }
 }
 
 /**
