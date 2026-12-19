@@ -344,6 +344,8 @@ test('#651: POSIX PTY Python driver and Windows ConPTY C# driver satisfy static 
   assert.match(waitForChild, /SafeTerminateProcess\(pi\.dwProcessId\);\s*if \(!WaitForProcessExit\(pi\.hProcess, 3000\)\) return 1;/);
   assert.match(waitForChild, /if \(!GetExitCodeProcess\(pi\.hProcess, out exitCode\)\)/);
   assert.ok(waitForChild.indexOf('return 1;') < waitForChild.indexOf('GetExitCodeProcess('));
+  assert.doesNotMatch(waitForChild, /Process\.GetProcessById\(/);
+  assert.match(waitForChild, /return exitCode;\s*\}$/);
   assert.match(csSource, /exitCode = WaitForChildExit\(pi, stepTimeoutMs, out timedOut\);/);
   assert.match(csSource, /ResizePseudoConsole\(SafePseudoConsoleHandle hPC, COORD size\)/);
   assert.match(csSource, /if \(screen.Cols == cols && screen.Rows == rows\) return;\s*int hr = ResizePseudoConsole/);
@@ -710,6 +712,19 @@ describe('#651: Real Windows ConPTY harness for hm and hm.exe PE launcher', () =
     const { payload } = runWindowsConPtyScenario({
       driverExe, sandbox, useProbe: false, targetArgs: ['-e', 'process.exit(37)'], steps: [],
     });
+    assert.equal(payload.timedOut, false);
+    assert.equal(payload.exitCode, 37);
+  });
+
+  test('#1308: ConPTY preserves the status when the child exits before the final wait', (t) => {
+    if (process.platform !== 'win32' || !compiler.ok) return t.skip('Windows ConPTY requires a C# compiler');
+    const { payload } = runWindowsConPtyScenario({
+      driverExe, sandbox, useProbe: false, targetArgs: ['-e', 'process.exit(37)'],
+      // A silent child exits during or before the first step. The driver must
+      // observe that exit before it enters WaitForChildExit, even on a slow host.
+      steps: [{ type: 'wait_screen', contains: 'never printed' }, { type: 'assert_alive', waitMs: 0 }],
+    });
+    assert.equal(payload.stepResults.at(-1)?.error, 'process exited early');
     assert.equal(payload.timedOut, false);
     assert.equal(payload.exitCode, 37);
   });
