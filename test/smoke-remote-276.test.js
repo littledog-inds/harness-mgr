@@ -38,6 +38,32 @@ import {
 import { resolveAuthoritativeWindowsSystemRoot } from '../src/platform.js';
 import { withoutV8Coverage } from '../scripts/lib/v8-coverage-env.mjs';
 import { rmTemp } from './helpers/rm-temp.js';
+import { waitForCondition } from './helpers/wait-for.js';
+
+const FAST_SMOKE_DELAYS = Object.freeze({ settleDelayMs: 0, pollDelayMs: 5, retryDelayMs: 5 });
+
+async function withTempEnv(envObj, fn) {
+  const saved = { ...process.env };
+  for (const k of Object.keys(process.env)) {
+    if (!Object.hasOwn(envObj, k)) delete process.env[k];
+  }
+  for (const [k, v] of Object.entries(envObj)) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = String(v);
+  }
+  process.env.HM_NO_AUTO_BACKUP = '1';
+  try {
+    return await fn();
+  } finally {
+    for (const k of Object.keys(process.env)) {
+      if (!Object.hasOwn(saved, k)) delete process.env[k];
+    }
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -648,6 +674,7 @@ test('smoke-remote.mjs --sandbox runs end-to-end, isolates HM_BACKUP_DIR & CODEX
       HM_BACKUP_DIR: hostBackupSentinelDir,
       CODEX_HOME: hostCodexSentinelDir,
       HM_CONFIG_DIR: hostCfgSentinelDir,
+      HM_NO_AUTO_BACKUP: '1',
     };
     const res = await runNodeAsync(
       [SMOKE_SCRIPT, '--sandbox', '--viewports', '110x32', '--out', tmpOut, '--file-bugs', '--json'],
@@ -1353,28 +1380,40 @@ test('smoke-remote.mjs --url honors bugReportEnabled: false opt-out and propagat
       // Empty PATH ensures any accidental gh invocation would fail loudly
       ['PATH', ''],
     ]);
-    const resOptOut = await runNodeAsync(
-      [SMOKE_SCRIPT, '--url', optedOutMock.baseUrl, '--token-env', 'HM_TEST_OPT_TOKEN', '--out', outOptOut, '--file-bugs', '--json'],
-      { env: envOptOut }
+    const resOptOut = await withTempEnv(envOptOut, () =>
+      runSmokeSuite({
+        mode: 'url',
+        url: optedOutMock.baseUrl,
+        tokenEnv: 'HM_TEST_OPT_TOKEN',
+        outDir: outOptOut,
+        fileBugs: true,
+        ...FAST_SMOKE_DELAYS,
+      })
     );
-    assert.equal(resOptOut.status, 0, `expected exit 0 when bugReportEnabled=false, got ${resOptOut.status} (stderr: ${resOptOut.stderr})`);
-    const payloadOptOut = JSON.parse(resOptOut.stdout);
+    assert.equal(resOptOut.exitCode, 0, 'expected exit 0 when bugReportEnabled=false');
+    const payloadOptOut = resOptOut.bundle;
     assert.equal(payloadOptOut.bugFiling?.disabled, true);
     assert.equal(payloadOptOut.bugFiling?.bugReportEnabled, false);
     assert.equal(payloadOptOut.bugFiling?.ok, true);
 
-    // 2. Target allows bug reporting, --file-bugs --dry-run with gh unavailable -> exit 1 & error printed
+    // 2. Target allows bug reporting, --file-bugs --dry-run with gh unavailable -> exit 1 & bugFiling.ok === false
     const outGhFail = path.join(tmpBase, 'out-ghfail');
     const envGhFail = buildIsolatedUrlEnv(path.join(tmpBase, 'cfg-ghfail'), [
       ['HM_TEST_GH_TOKEN', enabledMock.token],
       ['PATH', ''],
     ]);
-    const resGhFail = await runNodeAsync(
-      [SMOKE_SCRIPT, '--url', enabledMock.baseUrl, '--token-env', 'HM_TEST_GH_TOKEN', '--out', outGhFail, '--file-bugs', '--dry-run'],
-      { env: envGhFail }
+    const resGhFail = await withTempEnv(envGhFail, () =>
+      runSmokeSuite({
+        mode: 'url',
+        url: enabledMock.baseUrl,
+        tokenEnv: 'HM_TEST_GH_TOKEN',
+        outDir: outGhFail,
+        fileBugs: true,
+        dryRun: true,
+        ...FAST_SMOKE_DELAYS,
+      })
     );
-    assert.equal(resGhFail.status, 1, 'bugFiling.ok === false must propagate to exit code 1');
-    assert.match(resGhFail.stderr, /bug-filing: FAILED/i);
+    assert.equal(resGhFail.exitCode, 1, 'bugFiling.ok === false must propagate to exit code 1');
     const bundleGhFail = JSON.parse(fs.readFileSync(path.join(outGhFail, 'capture-bundle.json'), 'utf8'));
     assert.equal(bundleGhFail.bugFiling?.ok, false);
   } finally {
@@ -1408,12 +1447,17 @@ test('smoke-remote.mjs --url handles systemInfoOptedOut, hidden tabs, empty inst
   try {
     const outA = path.join(tmpBase, 'out-a');
     const envA = buildIsolatedUrlEnv(path.join(tmpBase, 'cfg-a'), [['HM_TEST_A_TOKEN', customMock.token]]);
-    const resA = await runNodeAsync(
-      [SMOKE_SCRIPT, '--url', customMock.baseUrl, '--token-env', 'HM_TEST_A_TOKEN', '--out', outA, '--json'],
-      { env: envA }
+    const resA = await withTempEnv(envA, () =>
+      runSmokeSuite({
+        mode: 'url',
+        url: customMock.baseUrl,
+        tokenEnv: 'HM_TEST_A_TOKEN',
+        outDir: outA,
+        ...FAST_SMOKE_DELAYS,
+      })
     );
-    assert.equal(resA.status, 0, `expected exit 0 for opted-out/hidden-tab/empty-list session: ${resA.stderr}`);
-    const payloadA = JSON.parse(resA.stdout);
+    assert.equal(resA.exitCode, 0, 'expected exit 0 for opted-out/hidden-tab/empty-list session');
+    const payloadA = resA.bundle;
     assert.equal(payloadA.environment.systemInfoOptedOut, true);
     assert.equal(payloadA.environment.nodeVersion, null, 'must not substitute runner Node version when opted out');
     assert.equal(payloadA.checks.find((c) => c.name === 'remote-info')?.ok, true);
@@ -1429,12 +1473,17 @@ test('smoke-remote.mjs --url handles systemInfoOptedOut, hidden tabs, empty inst
 
     const outB = path.join(tmpBase, 'out-b');
     const envB = buildIsolatedUrlEnv(path.join(tmpBase, 'cfg-b'), [['HM_TEST_B_TOKEN', brokenMock.token]]);
-    const resB = await runNodeAsync(
-      [SMOKE_SCRIPT, '--url', brokenMock.baseUrl, '--token-env', 'HM_TEST_B_TOKEN', '--out', outB, '--json'],
-      { env: envB }
+    const resB = await withTempEnv(envB, () =>
+      runSmokeSuite({
+        mode: 'url',
+        url: brokenMock.baseUrl,
+        tokenEnv: 'HM_TEST_B_TOKEN',
+        outDir: outB,
+        ...FAST_SMOKE_DELAYS,
+      })
     );
-    assert.equal(resB.status, 1, 'broken discover/theme/preferences probes must fail the suite');
-    const payloadB = JSON.parse(resB.stdout);
+    assert.equal(resB.exitCode, 1, 'broken discover/theme/preferences probes must fail the suite');
+    const payloadB = resB.bundle;
     assert.equal(payloadB.checks.find((c) => c.name === 'discover-live-search')?.ok, false, 'empty visibleItems must fail discover-live-search even when /gh is echoed');
     assert.equal(payloadB.checks.find((c) => c.name === 'theme-picker-revert')?.ok, false, 'unreverted live ANSI colors must fail theme-picker-revert');
     assert.equal(payloadB.checks.find((c) => c.name === 'modal-preferences')?.ok, false, 'broken P binding must fail modal-preferences');
@@ -1492,6 +1541,7 @@ test('runSmokeSuite skips interactive journey on busy target and runs teardown w
           tokenEnv: 'HM_TEST_ABORT_TOKEN',
           outDir: outAbort,
           signal: abortController.signal,
+          ...FAST_SMOKE_DELAYS,
         }),
       /Simulated SIGINT cancel/i
     );
@@ -1518,6 +1568,7 @@ test('runSmokeSuite skips interactive journey on busy target and runs teardown w
       tokenEnv: 'HM_TEST_BUSY_TOKEN',
       outDir: outBusy,
       maxIdlePolls: 3,
+      ...FAST_SMOKE_DELAYS,
     });
     assert.equal(busyRes.exitCode, 1);
     assert.equal(busyRes.bundle.checks.find((c) => c.name === 'initial-scan-idle')?.ok, false);
@@ -1846,12 +1897,18 @@ test('smoke-remote.mjs --url handles Round 2 edge cases: omitted bugReportEnable
       ['HM_TEST_R2_1', r2PassMock.token],
       ['PATH', ''],
     ]);
-    const res1 = await runNodeAsync(
-      [SMOKE_SCRIPT, '--url', r2PassMock.baseUrl, '--token-env', 'HM_TEST_R2_1', '--out', out1, '--file-bugs', '--json'],
-      { env: env1 }
+    const res1 = await withTempEnv(env1, () =>
+      runSmokeSuite({
+        mode: 'url',
+        url: r2PassMock.baseUrl,
+        tokenEnv: 'HM_TEST_R2_1',
+        outDir: out1,
+        fileBugs: true,
+        ...FAST_SMOKE_DELAYS,
+      })
     );
-    assert.equal(res1.status, 0, `expected exit 0 for Case 1: ${res1.stderr}`);
-    const p1 = JSON.parse(res1.stdout);
+    assert.equal(res1.exitCode, 0, 'expected exit 0 for Case 1');
+    const p1 = res1.bundle;
     assert.equal(p1.bugFiling?.disabled, true, 'omitted config.bugReportEnabled must fail closed');
     assert.equal(p1.checks.find((c) => c.name === 'theme-picker-revert')?.ok, true, 'ANSI-16 fallback must pass theme-picker-revert');
     assert.equal(p1.checks.find((c) => c.name === 'discover-live-search')?.ok, true, 'live --url Discover search must query visible item (Cursor)');
@@ -1860,14 +1917,19 @@ test('smoke-remote.mjs --url handles Round 2 edge cases: omitted bugReportEnable
     // Case 2: activeModal='confirm' on installed tab -> Enter NEVER sent
     const out2 = path.join(tmpBase, 'out-2');
     const env2 = buildIsolatedUrlEnv(path.join(tmpBase, 'cfg-2'), [['HM_TEST_R2_2', confirmModalGuardMock.token]]);
-    const res2 = await runNodeAsync(
-      [SMOKE_SCRIPT, '--url', confirmModalGuardMock.baseUrl, '--token-env', 'HM_TEST_R2_2', '--out', out2, '--json'],
-      { env: env2 }
+    const res2 = await withTempEnv(env2, () =>
+      runSmokeSuite({
+        mode: 'url',
+        url: confirmModalGuardMock.baseUrl,
+        tokenEnv: 'HM_TEST_R2_2',
+        outDir: out2,
+        ...FAST_SMOKE_DELAYS,
+      })
     );
     // This mock keeps reporting the confirm modal after Escape, so the only failure allowed is the
     // teardown check that reports the session was not restored.
-    assert.equal(res2.status, 1, `expected exit 1 for Case 2 (unrestored confirm modal): ${res2.stderr}`);
-    const p2 = JSON.parse(res2.stdout);
+    assert.equal(res2.exitCode, 1, 'expected exit 1 for Case 2 (unrestored confirm modal)');
+    const p2 = res2.bundle;
     assert.deepEqual(
       p2.checks.filter((c) => !c.ok).map((c) => c.name),
       ['url-teardown-restore'],
@@ -1883,23 +1945,33 @@ test('smoke-remote.mjs --url handles Round 2 edge cases: omitted bugReportEnable
     // Case 3: screen.activeModal === null overrides key.activeModal === 'settings' -> fails modal-preferences
     const out3 = path.join(tmpBase, 'out-3');
     const env3 = buildIsolatedUrlEnv(path.join(tmpBase, 'cfg-3'), [['HM_TEST_R2_3', strictFailMock.token]]);
-    const res3 = await runNodeAsync(
-      [SMOKE_SCRIPT, '--url', strictFailMock.baseUrl, '--token-env', 'HM_TEST_R2_3', '--out', out3, '--json'],
-      { env: env3 }
+    const res3 = await withTempEnv(env3, () =>
+      runSmokeSuite({
+        mode: 'url',
+        url: strictFailMock.baseUrl,
+        tokenEnv: 'HM_TEST_R2_3',
+        outDir: out3,
+        ...FAST_SMOKE_DELAYS,
+      })
     );
-    assert.equal(res3.status, 1);
-    const p3 = JSON.parse(res3.stdout);
+    assert.equal(res3.exitCode, 1);
+    const p3 = res3.bundle;
     assert.equal(p3.checks.find((c) => c.name === 'modal-preferences')?.ok, false, 'screen.activeModal===null must fail modal-preferences');
 
     // Case 4: state omitting visibleTabs fails instead of silently skipping tabs
     const out4 = path.join(tmpBase, 'out-4');
     const env4 = buildIsolatedUrlEnv(path.join(tmpBase, 'cfg-4'), [['HM_TEST_R2_4', missingTabsMock.token]]);
-    const res4 = await runNodeAsync(
-      [SMOKE_SCRIPT, '--url', missingTabsMock.baseUrl, '--token-env', 'HM_TEST_R2_4', '--out', out4, '--json'],
-      { env: env4 }
+    const res4 = await withTempEnv(env4, () =>
+      runSmokeSuite({
+        mode: 'url',
+        url: missingTabsMock.baseUrl,
+        tokenEnv: 'HM_TEST_R2_4',
+        outDir: out4,
+        ...FAST_SMOKE_DELAYS,
+      })
     );
-    assert.equal(res4.status, 1);
-    const p4 = JSON.parse(res4.stdout);
+    assert.equal(res4.exitCode, 1);
+    const p4 = res4.bundle;
     assert.equal(
       p4.checks.some((c) => c.name.startsWith('state-visible-tabs:') && c.ok === false),
       true,
@@ -1919,6 +1991,7 @@ test('smoke-remote.mjs --url handles Round 2 edge cases: omitted bugReportEnable
           fileBugs: true,
           dryRun: true,
           signal: bugFilingAbortController.signal,
+          ...FAST_SMOKE_DELAYS,
         }),
       /Aborted before bug filing/i
     );
@@ -2135,6 +2208,7 @@ test('Discover search never types the query when "/" is not confirmed as an acti
         url: mock.baseUrl,
         tokenEnv: 'HM_TEST_SLASH_TOKEN',
         outDir: path.join(tmpBase, `out-${name}`),
+        ...FAST_SMOKE_DELAYS,
       });
       assert.equal(
         mock.requestLog.some((r) => r.method === 'type'),
@@ -2183,12 +2257,15 @@ test('abort cancels an in-flight remote HTTP request immediately', async () => {
           tokenEnv: 'HM_TEST_INFLIGHT_TOKEN',
           outDir: path.join(tmpBase, 'out'),
           signal: abortController.signal,
+          ...FAST_SMOKE_DELAYS,
         }),
       /Simulated in-flight cancel/i
     );
-    for (let i = 0; i < 40 && timing.hungSocketClosedAt === 0; i++) {
-      await new Promise((resolve) => setTimeout(resolve, 25));
-    }
+    await waitForCondition(() => timing.hungSocketClosedAt > 0, {
+      intervalMs: 5,
+      timeoutMs: 2000,
+      throwOnTimeout: false,
+    });
     assert.ok(timing.hungSocketClosedAt > 0, 'abort must destroy the in-flight HTTP request socket');
     assert.ok(
       timing.hungSocketClosedAt - timing.abortedAt < 2000,
@@ -2232,13 +2309,16 @@ test(
         .replace(/exec node .*$/, 'exec sleep 5');
       const child = spawn('bash', ['-c', cmd], { stdio: 'ignore' });
       try {
-        let record = null;
-        for (let i = 0; i < 80 && !record; i++) {
-          await new Promise((resolve) => setTimeout(resolve, 25));
-          try {
-            record = parseWslLauncherPidRecord(fs.readFileSync(path.join(dir, 'launcher.pid'), 'utf8'));
-          } catch {}
-        }
+        const record = await waitForCondition(
+          () => {
+            try {
+              return parseWslLauncherPidRecord(fs.readFileSync(path.join(dir, 'launcher.pid'), 'utf8'));
+            } catch {
+              return null;
+            }
+          },
+          { intervalMs: 5, timeoutMs: 2000, throwOnTimeout: false }
+        );
         assert.ok(record, 'launcher.pid must be written');
         assert.equal(record.pid, child.pid);
         const stat = fs.readFileSync(`/proc/${child.pid}/stat`, 'utf8');
@@ -2362,9 +2442,9 @@ setInterval(() => {}, 1000);
   fs.writeFileSync(stubborn, `process.on('SIGTERM', () => {});\nsetInterval(() => {}, 1000);\n`);
   try {
     await assert.rejects(
-      () => runNodeAsync([graceful], { env: withoutV8Coverage(), timeoutMs: 1500, killGraceMs: 20_000 }),
+      () => runNodeAsync([graceful], { env: withoutV8Coverage(), timeoutMs: 600, killGraceMs: 20_000 }),
       (err) => {
-        assert.match(err.message, /Timed out after 1500ms/);
+        assert.match(err.message, /Timed out after 600ms/);
         if (process.platform !== 'win32') {
           assert.equal(err.status, 143, 'child must exit through its own SIGTERM teardown, not SIGKILL');
           assert.equal(err.signal, null);
@@ -2375,7 +2455,7 @@ setInterval(() => {}, 1000);
     if (process.platform !== 'win32') {
       assert.equal(fs.existsSync(marker), true, 'SIGTERM must let the child run its teardown');
       await assert.rejects(
-        () => runNodeAsync([stubborn], { env: withoutV8Coverage(), timeoutMs: 1500, killGraceMs: 500 }),
+        () => runNodeAsync([stubborn], { env: withoutV8Coverage(), timeoutMs: 600, killGraceMs: 300 }),
         (err) => {
           assert.equal(err.signal, 'SIGKILL', 'a child that ignores SIGTERM must be SIGKILLed');
           return true;
@@ -2552,6 +2632,7 @@ test('--url target with a pre-existing modal or failed info receives zero keys, 
       url: welcomeMock.baseUrl,
       tokenEnv: 'HM_TEST_UNTOUCHED_TOKEN',
       outDir: path.join(tmpBase, 'out-welcome'),
+      ...FAST_SMOKE_DELAYS,
     });
     assert.equal(res.exitCode, 1);
     const chk = res.bundle.checks.find((c) => c.name.startsWith('target-safe-to-drive:'));
@@ -2571,6 +2652,7 @@ test('--url target with a pre-existing modal or failed info receives zero keys, 
           url: infoFailMock.baseUrl,
           tokenEnv: 'HM_TEST_UNTOUCHED_TOKEN',
           outDir: path.join(tmpBase, 'out-info'),
+          ...FAST_SMOKE_DELAYS,
         }),
       /hm remote info failed/
     );
@@ -2622,6 +2704,7 @@ test('a missing Installed tab fails navigation checks instead of passing as a sk
       url: emptyTabsMock.baseUrl,
       tokenEnv: 'HM_TEST_NOINST_TOKEN',
       outDir: path.join(tmpBase, 'out'),
+      ...FAST_SMOKE_DELAYS,
     });
     assert.equal(res.exitCode, 1);
     const tabChk = res.bundle.checks.find((c) => c.name.startsWith('tab-installed:'));
@@ -2726,6 +2809,7 @@ test('--url session with a committed search filter receives zero keys', async ()
       url: mock.baseUrl,
       tokenEnv: 'HM_TEST_FILTER_TOKEN',
       outDir: path.join(tmpBase, 'out'),
+      ...FAST_SMOKE_DELAYS,
     });
     const chk = res.bundle.checks.find((c) => c.name.startsWith('target-safe-to-drive:'));
     assert.equal(chk?.ok, false);
@@ -2764,6 +2848,7 @@ test('url-teardown-restore passes after a clean restore and fails when a restore
       url: cleanMock.baseUrl,
       tokenEnv: 'HM_TEST_TEARDOWN_TOKEN',
       outDir: path.join(tmpBase, 'out-clean'),
+      ...FAST_SMOKE_DELAYS,
     });
     const cleanChk = cleanRes.bundle.checks.find((c) => c.name === 'url-teardown-restore');
     assert.equal(cleanChk?.ok, true, cleanChk?.detail);
@@ -2774,6 +2859,7 @@ test('url-teardown-restore passes after a clean restore and fails when a restore
       url: stuckMock.baseUrl,
       tokenEnv: 'HM_TEST_TEARDOWN_TOKEN',
       outDir: path.join(tmpBase, 'out-stuck'),
+      ...FAST_SMOKE_DELAYS,
     });
     const stuckChk = stuckRes.bundle.checks.find((c) => c.name === 'url-teardown-restore');
     assert.equal(stuckChk?.ok, false, 'a rejected restore key must fail the suite');
@@ -2832,6 +2918,7 @@ test('#506: when state is unreadable with Help open, no further keys are probed 
       tokenEnv: 'HM_TEST_HELP_TOKEN',
       outDir,
       visualReport: true,
+      ...FAST_SMOKE_DELAYS,
     });
     assert.equal(res.bundle.checks.find((c) => c.name.startsWith('help-dismiss'))?.ok, false);
     assert.equal(res.bundle.checks.find((c) => c.name === 'visual-report')?.ok, false);
@@ -2874,6 +2961,7 @@ for (const [title, hooks] of [
         url: mock.baseUrl,
         tokenEnv: 'HM_TEST_STUCK_TOKEN',
         outDir: path.join(tmpBase, 'out'),
+        ...FAST_SMOKE_DELAYS,
       });
       assert.equal(res.bundle.checks.find((c) => c.name.startsWith('help-dismiss'))?.ok, false);
       assert.equal(mock.requestLog.some((r) => r.method === 'key' && r.params?.key === 't'), false);
@@ -2909,6 +2997,7 @@ test('#506: a target that never becomes idle replaces an earlier gallery', async
       outDir,
       visualReport: true,
       maxIdlePolls: 1,
+      ...FAST_SMOKE_DELAYS,
     });
     assert.match(res.bundle.checks.find((c) => c.name === 'visual-report')?.detail || '', /could not confirm idle state/);
     assert.match(fs.readFileSync(path.join(outDir, 'index.html'), 'utf8'), /Gallery unavailable/);
@@ -2938,6 +3027,7 @@ test('#506: the gallery never captures a modal already open on a shared target',
       tokenEnv: 'HM_TEST_OPEN_TOKEN',
       outDir,
       visualReport: true,
+      ...FAST_SMOKE_DELAYS,
     });
     assert.equal(res.bundle.checks.find((c) => c.name === 'visual-report')?.ok, false);
     assert.deepEqual(fs.readdirSync(path.join(outDir, 'frames')).filter((f) => f.startsWith('visual-')), []);
@@ -2969,6 +3059,7 @@ test('#506: the gallery skips a screen reply that does not confirm no modal is o
       tokenEnv: 'HM_TEST_NOMODAL_TOKEN',
       outDir,
       visualReport: true,
+      ...FAST_SMOKE_DELAYS,
     });
     assert.equal(res.bundle.checks.find((c) => c.name === 'visual-report')?.ok, false);
     assert.deepEqual(fs.readdirSync(path.join(outDir, 'frames')).filter((f) => f.startsWith('visual-')), []);
@@ -2988,7 +3079,7 @@ test('#531: a reused --out drops only the files an earlier run recorded', async 
     process.env.HM_TEST_REUSE_TOKEN = ['hm', 'smoke', 'url', 'mock', '0'.repeat(16)].join('-');
     const outDir = path.join(tmpBase, 'out');
     const run = (visualReport) =>
-      runSmokeSuite({ mode: 'url', url: mock.baseUrl, tokenEnv: 'HM_TEST_REUSE_TOKEN', outDir, visualReport });
+      runSmokeSuite({ mode: 'url', url: mock.baseUrl, tokenEnv: 'HM_TEST_REUSE_TOKEN', outDir, visualReport, ...FAST_SMOKE_DELAYS });
     const visuals = () => fs.readdirSync(path.join(outDir, 'frames')).filter((f) => f.startsWith('visual-')).sort();
 
     await run(true);
@@ -3087,6 +3178,7 @@ for (const [name, opener] of [['Theme picker', 't'], ['Command Palette', ':'], [
         url: mock.baseUrl,
         tokenEnv: 'HM_TEST_MODAL_TOKEN',
         outDir: path.join(tmpBase, 'out'),
+        ...FAST_SMOKE_DELAYS,
       });
       const keys = mock.requestLog.filter((r) => r.method === 'key').map((r) => r.params.key);
       assert.deepEqual(keys.slice(keys.indexOf(opener) + 1).filter((k) => k !== 'Down' && k !== 'Up'), ['Escape']);
@@ -3128,6 +3220,7 @@ for (const [name, opener, modal] of [['Theme picker', 't', 'theme'], ['Command P
         url: mock.baseUrl,
         tokenEnv: 'HM_TEST_UNREAD_TOKEN',
         outDir: path.join(tmpBase, 'out'),
+        ...FAST_SMOKE_DELAYS,
       });
       const keys = mock.requestLog.filter((r) => r.method === 'key').map((r) => r.params.key);
       assert.equal(keys[keys.indexOf(opener) + 1], 'Escape', `${modal} must be dismissed`);

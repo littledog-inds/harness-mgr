@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { waitForCondition } from './helpers/wait-for.js';
 import { getLegacyCacheDir, getLegacyConfigDir } from '../src/platform.js';
 import {
   EXIT_USAGE,
@@ -874,16 +875,19 @@ test('#374 review P1-5: spawnCapture timeout kills the whole process group, incl
   assert.equal(res.timedOut, true);
   const grandchild = Number(String(res.stdout).trim());
   assert.ok(Number.isInteger(grandchild) && grandchild > 0, `no grandchild pid in ${JSON.stringify(res.stdout)}`);
-  let alive = true;
-  for (let i = 0; i < 40 && alive; i++) {
-    try {
-      process.kill(grandchild, 0);
-      await new Promise((r) => setTimeout(r, 50));
-    } catch {
-      alive = false;
-    }
-  }
-  assert.equal(alive, false, 'descendant must not survive the timeout');
+  const reaped = await waitForCondition(
+    () => {
+      try {
+        process.kill(grandchild, 0);
+        return false;
+      } catch {
+        // errno ESRCH means process has exited
+        return true;
+      }
+    },
+    { intervalMs: 10, timeoutMs: 2000, throwOnTimeout: false }
+  );
+  assert.equal(reaped, true, 'descendant must not survive the timeout');
 });
 
 test('#374 review P1-6: interrupted config change is rolled back after the write settles, with a fresh signal, and verified', async () => {
@@ -2352,7 +2356,7 @@ setInterval(() => {}, 1000);
     const sigFiles = () => fs.readdirSync(tmp).filter((n) => n.startsWith('sig-'));
     let teardown = null;
     const suite = runLiveMutateSuite(parseCliArgs(['--local', '--dry-run', '--hm-bin', fakeHm]), { installSignals: false, onTeardownHandle: (fn) => (teardown = fn) });
-    for (let i = 0; i < 200 && sigFiles().length < 2; i += 1) await new Promise((r) => setTimeout(r, 50));
+    await waitForCondition(() => sigFiles().length >= 2, { intervalMs: 10, timeoutMs: 10_000, throwOnTimeout: false });
     assert.equal(sigFiles().length, 2, 'both baseline children started');
     await teardown();
     await suite;
@@ -2494,7 +2498,7 @@ test('#374 R6: one stop request per child, truncated output is incomplete, and s
     const src = "const fs = require('node:fs'); const [log, ready] = process.argv.slice(1); process.on('SIGTERM', () => { fs.appendFileSync(log, 'T'); setTimeout(() => process.exit(0), 500); }); fs.writeFileSync(ready, ''); setInterval(() => {}, 1000);";
     const ac = new AbortController();
     const run = spawnCapture(process.execPath, ['-e', src, log, ready], { env: withoutV8Coverage(), timeoutMs: 1500, signal: ac.signal });
-    for (let i = 0; i < 100 && !fs.existsSync(ready); i += 1) await new Promise((r) => setTimeout(r, 20));
+    await waitForCondition(() => fs.existsSync(ready), { intervalMs: 10, timeoutMs: 2000, throwOnTimeout: false });
     await new Promise((r) => setTimeout(r, 1550));
     ac.abort();
     const res = await run;

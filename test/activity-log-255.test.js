@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { rmTemp } from './helpers/rm-temp.js';
+import { runCliInProcess, withNoAutoBackup } from './helpers/in-process-cli.js';
 
 // Isolate home/config/cache BEFORE importing app modules so nothing touches the developer's real directories.
 const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-255-'));
@@ -24,6 +25,7 @@ Object.assign(process.env, {
   XDG_CACHE_HOME: PROCESS_CACHE,
   HM_CONFIG_DIR: PROCESS_CONFIG,
   HM_CACHE_DIR: PROCESS_CACHE,
+  HM_NO_AUTO_BACKUP: '1',
 });
 delete process.env.HM_BACKUP_DIR;
 
@@ -72,29 +74,37 @@ function makeConfigDir() {
 }
 const logFile = (dir) => path.join(dir, ACTIVITY_LOG_FILENAME);
 
-function runHm(args, configDir, extraEnv = {}) {
+function makeHmEnv(configDir, extraEnv = {}) {
   const home = path.join(configDir, 'home');
   fs.mkdirSync(home, { recursive: true });
+  return withNoAutoBackup({
+    PATH: process.env.PATH,
+    SystemRoot: process.env.SystemRoot,
+    HOME: home,
+    USERPROFILE: home,
+    APPDATA: configDir,
+    LOCALAPPDATA: configDir,
+    XDG_CONFIG_HOME: configDir,
+    XDG_CACHE_HOME: path.join(configDir, 'cache'),
+    HM_CONFIG_DIR: configDir,
+    HM_CACHE_DIR: path.join(configDir, 'cache'),
+    HM_BACKUP_DIR: path.join(configDir, 'backup-store'),
+    NO_COLOR: '1',
+    PAGER: '',
+    ...extraEnv,
+  });
+}
+
+function runHmSubprocess(args, configDir, extraEnv = {}) {
   return spawnSync(process.execPath, [BIN_PATH, ...args], {
     encoding: 'utf8',
     timeout: 60_000,
-    env: {
-      PATH: process.env.PATH,
-      SystemRoot: process.env.SystemRoot,
-      HOME: home,
-      USERPROFILE: home,
-      APPDATA: configDir,
-      LOCALAPPDATA: configDir,
-      XDG_CONFIG_HOME: configDir,
-      XDG_CACHE_HOME: path.join(configDir, 'cache'),
-      HM_CONFIG_DIR: configDir,
-      HM_CACHE_DIR: path.join(configDir, 'cache'),
-      HM_BACKUP_DIR: path.join(configDir, 'backup-store'),
-      NO_COLOR: '1',
-      PAGER: '',
-      ...extraEnv,
-    },
+    env: makeHmEnv(configDir, extraEnv),
   });
+}
+
+function runHm(args, configDir, extraEnv = {}) {
+  return runCliInProcess(args, { env: makeHmEnv(configDir, extraEnv) });
 }
 
 // Secrets are assembled at runtime so no literal credential ever appears in this file.
@@ -223,14 +233,14 @@ test('#255 rotation never acknowledges a write to the log it is about to replace
   assert.deepEqual(readActivityLog(opts).entries.slice(-2).map((e) => e.summary), ['rotate', 'during rotation']);
 });
 
-test('#255 config purge leaves a live activity writer and its log intact', () => {
+test('#255 config purge leaves a live activity writer and its log intact', async () => {
   const dir = path.join(makeConfigDir(), 'harness-mgr');
   fs.mkdirSync(dir);
   const file = logFile(dir);
   const lock = `${file}.write.lock`;
   fs.writeFileSync(file, 'before purge\n');
   fs.writeFileSync(lock, 'live writer');
-  const res = runHm(['config', 'purge', '--yes', '--json'], dir);
+  const res = await runHm(['config', 'purge', '--yes', '--json'], dir);
   assert.equal(res.status, 1, res.stderr);
   assert.ok(JSON.parse(res.stdout).errors.some((e) => e.path === file && /another hm process/.test(e.error)));
   assert.equal(fs.readFileSync(file, 'utf8'), 'before purge\n');
@@ -496,45 +506,45 @@ test('#255 test isolation: a `node --test` process without an isolated config di
   }
 });
 
-test('#255 CLI: `hm config activity-log off` stops recording and `on` resumes it', () => {
+test('#255 CLI: `hm config activity-log off` stops recording and `on` resumes it', async () => {
   const dir = makeConfigDir();
-  const off = runHm(['config', 'activity-log', 'off', '--json'], dir);
+  const off = await runHm(['config', 'activity-log', 'off', '--json'], dir);
   assert.equal(off.status, 0, off.stderr);
   assert.deepEqual(JSON.parse(off.stdout).value, false);
-  assert.equal(runHm(['config', 'density', 'compact'], dir).status, 0);
+  assert.equal((await runHm(['config', 'density', 'compact'], dir)).status, 0);
   assert.equal(fs.existsSync(logFile(dir)), false, 'no activity file while disabled');
-  const show = runHm(['config', 'show'], dir);
+  const show = await runHm(['config', 'show'], dir);
   assert.match(show.stdout, /activityLogEnabled:\s+off/);
-  const disabledLog = runHm(['log'], dir);
+  const disabledLog = await runHm(['log'], dir);
   assert.equal(disabledLog.status, 0);
   assert.match(disabledLog.stdout, /No activity recorded yet/);
   assert.match(disabledLog.stdout, /Activity logging is OFF/);
 
-  assert.equal(runHm(['config', 'activity-log', 'on'], dir).status, 0);
-  assert.equal(runHm(['config', 'density', 'comfortable'], dir).status, 0);
+  assert.equal((await runHm(['config', 'activity-log', 'on'], dir)).status, 0);
+  assert.equal((await runHm(['config', 'density', 'comfortable'], dir)).status, 0);
   const entries = readActivityLog({ configDir: dir }).entries;
   assert.deepEqual(entries.map((e) => e.targets.join()), ['activityLogEnabled', 'density']);
-  assert.equal(runHm(['config', 'activity-log', 'maybe'], dir).status, 2);
-  assert.equal(runHm(['config', 'activity-log'], dir).status, 2);
+  assert.equal((await runHm(['config', 'activity-log', 'maybe'], dir)).status, 2);
+  assert.equal((await runHm(['config', 'activity-log'], dir)).status, 2);
 });
 
-test('#255 CLI wiring: mutating commands append redacted records; read-only commands and usage errors do not', () => {
+test('#255 CLI wiring: mutating commands append redacted records; read-only commands and usage errors do not', async () => {
   const dir = makeConfigDir();
   const secretUrl = `https://reguser:${SECRETS.urlPass}@registry.example.com/r.json?token=${SECRETS.queryToken}`;
-  assert.equal(runHm(['config', 'registry', secretUrl], dir).status, 0);
-  assert.equal(runHm(['config', 'density', 'compact'], dir).status, 0);
-  const created = runHm(['backup', 'create', '--note', 'activity test', '--json'], dir);
+  assert.equal((await runHm(['config', 'registry', secretUrl], dir)).status, 0);
+  assert.equal((await runHm(['config', 'density', 'compact'], dir)).status, 0);
+  const created = await runHm(['backup', 'create', '--note', 'activity test', '--json'], dir);
   assert.equal(created.status, 0, created.stderr);
   const snapId = JSON.parse(created.stdout).snapshot.id;
-  const preview = runHm(['backup', 'restore', snapId, '--dry-run'], dir);
+  const preview = await runHm(['backup', 'restore', snapId, '--dry-run'], dir);
   assert.equal(preview.status, 0, preview.stderr);
-  assert.equal(runHm(['backup', 'restore', 'no-such-snapshot', '--yes'], dir).status, 2);
+  assert.equal((await runHm(['backup', 'restore', 'no-such-snapshot', '--yes'], dir)).status, 2);
   // Read-only commands and usage errors leave no record.
-  assert.equal(runHm(['config', 'show'], dir).status, 0);
-  assert.equal(runHm(['backup', 'list'], dir).status, 0);
-  assert.equal(runHm(['update', '--all', '--bogus'], dir).status, 2);
-  assert.equal(runHm(['install'], dir).status, 2);
-  assert.equal(runHm(['clean', '--dry-run'], dir).status, 0);
+  assert.equal((await runHm(['config', 'show'], dir)).status, 0);
+  assert.equal((await runHm(['backup', 'list'], dir)).status, 0);
+  assert.equal((await runHm(['update', '--all', '--bogus'], dir)).status, 2);
+  assert.equal((await runHm(['install'], dir)).status, 2);
+  assert.equal((await runHm(['clean', '--dry-run'], dir)).status, 0);
 
   const raw = fs.readFileSync(logFile(dir), 'utf8');
   assert.equal(raw.includes(SECRETS.urlPass), false);
@@ -555,10 +565,10 @@ test('#255 CLI wiring: mutating commands append redacted records; read-only comm
   if (!IS_WIN) assert.equal(fs.statSync(logFile(dir)).mode & 0o777, 0o600);
 });
 
-test('#255 CLI wiring: a failing activity-log append never fails the command', () => {
+test('#255 CLI wiring: a failing activity-log append never fails the command', async () => {
   const dir = makeConfigDir();
   fs.mkdirSync(logFile(dir)); // activity.jsonl is a directory: every append fails
-  const res = runHm(['config', 'density', 'compact', '--json'], dir);
+  const res = await runHm(['config', 'density', 'compact', '--json'], dir);
   assert.equal(res.status, 0, res.stderr);
   assert.equal(JSON.parse(res.stdout).ok, true);
   assert.equal(res.stderr.trim(), '');
@@ -629,7 +639,7 @@ test('#255 withCliActivity: maps results to ok / failed / cancelled and skips dr
   }
 });
 
-test('#255 hm log: --limit, --action, --json, text output, and argument validation', () => {
+test('#255 hm log: --limit, --action, --json, text output, and argument validation', async () => {
   const dir = makeConfigDir();
   const opts = { configDir: dir, enabled: true };
   const base = Date.parse('2026-03-01T10:00:00.000Z');
@@ -657,7 +667,7 @@ test('#255 hm log: --limit, --action, --json, text output, and argument validati
     );
   });
 
-  const all = runHm(['log', '--json'], dir);
+  const all = await runHm(['log', '--json'], dir);
   assert.equal(all.status, 0, all.stderr);
   const allJson = JSON.parse(all.stdout);
   assert.deepEqual([allJson.total, allJson.matched, allJson.count, allJson.enabled], [6, 6, 6, true]);
@@ -665,19 +675,19 @@ test('#255 hm log: --limit, --action, --json, text output, and argument validati
   assert.deepEqual(allJson.entries.map((e) => e.summary), ['summary-5', 'summary-4', 'summary-3', 'summary-2', 'summary-1', 'summary-0']);
   assert.deepEqual(Object.keys(allJson.entries[4]), ['timestamp', 'source', 'action', 'targets', 'outcome', 'durationMs', 'summary', 'error']);
 
-  const limited = JSON.parse(runHm(['log', '--limit', '2', '--json'], dir).stdout);
+  const limited = JSON.parse((await runHm(['log', '--limit', '2', '--json'], dir)).stdout);
   assert.deepEqual([limited.count, limited.matched], [2, 6]);
   assert.deepEqual(limited.entries.map((e) => e.summary), ['summary-5', 'summary-4']);
-  assert.equal(JSON.parse(runHm(['log', '--limit=all', '--json'], dir).stdout).count, 6);
+  assert.equal(JSON.parse((await runHm(['log', '--limit=all', '--json'], dir)).stdout).count, 6);
 
-  const updates = JSON.parse(runHm(['log', '--action', 'update', '--json'], dir).stdout);
+  const updates = JSON.parse((await runHm(['log', '--action', 'update', '--json'], dir)).stdout);
   assert.deepEqual([updates.total, updates.matched, updates.count], [6, 3, 3]);
   assert.ok(updates.entries.every((e) => e.action === 'update'));
-  const combined = JSON.parse(runHm(['log', '--action=UPDATE', '--limit', '1', '--json'], dir).stdout);
+  const combined = JSON.parse((await runHm(['log', '--action=UPDATE', '--limit', '1', '--json'], dir)).stdout);
   assert.deepEqual(combined.entries.map((e) => e.targets[0]), ['opencode']);
-  assert.equal(JSON.parse(runHm(['log', '--action', 'wsl', '--json'], dir).stdout).count, 0);
+  assert.equal(JSON.parse((await runHm(['log', '--action', 'wsl', '--json'], dir)).stdout).count, 0);
 
-  const text = runHm(['log', '--limit', '3'], dir);
+  const text = await runHm(['log', '--limit', '3'], dir);
   assert.equal(text.status, 0, text.stderr);
   assert.match(text.stdout, /Activity Log/);
   assert.match(text.stdout, /cli\s+config\s+ok\s+6\.0s\s+theme\s+summary-4/);
@@ -686,45 +696,45 @@ test('#255 hm log: --limit, --action, --json, text output, and argument validati
   assert.match(text.stdout, /Showing 3 of 6 entries/);
   assert.equal(text.stdout.includes('summary-0'), false);
   assert.equal(/\x1b\[/.test(text.stdout), false);
-  const failedView = runHm(['log', '--action', 'install'], dir);
+  const failedView = await runHm(['log', '--action', 'install'], dir);
   assert.match(failedView.stdout, /install\s+failed/);
   assert.match(failedView.stdout, /error: exit 1/);
-  assert.match(runHm(['activity', '--limit', '1'], dir).stdout, /summary-5/, 'alias `hm activity`');
+  assert.match((await runHm(['activity', '--limit', '1'], dir)).stdout, /summary-5/, 'alias `hm activity`');
 
   for (const bad of [['log', '--action', 'nope'], ['log', '--action'], ['log', '--limit', 'abc'], ['log', '--limit', '-3'], ['log', 'extra'], ['log', '--fresh']]) {
-    const res = runHm(bad, dir);
+    const res = await runHm(bad, dir);
     assert.equal(res.status, 2, `${bad.join(' ')} => ${res.status}`);
   }
   assert.equal(readActivityLog({ configDir: dir }).entries.length, 6, '`hm log` itself is read-only');
 });
 
-test('#255 hm log --clear: requires confirmation, deletes the file, and is idempotent', () => {
+test('#255 hm log --clear: requires confirmation, deletes the file, and is idempotent', async () => {
   const dir = makeConfigDir();
   appendActivity({ action: 'update', summary: 'one' }, { configDir: dir, enabled: true });
 
-  const refused = runHm(['log', '--clear'], dir);
+  const refused = await runHm(['log', '--clear'], dir);
   assert.equal(refused.status, 2);
   assert.match(refused.stderr, /--yes/);
-  const refusedJson = runHm(['log', '--clear', '--json'], dir);
+  const refusedJson = await runHm(['log', '--clear', '--json'], dir);
   assert.equal(refusedJson.status, 2);
-  assert.equal(runHm(['log', '--clear', '--limit', '1', '--yes'], dir).status, 2);
+  assert.equal((await runHm(['log', '--clear', '--limit', '1', '--yes'], dir)).status, 2);
   assert.equal(fs.existsSync(logFile(dir)), true, 'unconfirmed clear keeps the log');
 
-  const cleared = runHm(['log', '--clear', '--yes', '--json'], dir);
+  const cleared = await runHm(['log', '--clear', '--yes', '--json'], dir);
   assert.equal(cleared.status, 0, cleared.stderr);
   const clearedBody = JSON.parse(cleared.stdout);
   assert.match(clearedBody.backupId, /^\d{8}T\d{6}Z-[0-9a-f]{8}$/, 'the log is backed up before it is cleared (#644)');
   assert.deepEqual({ ...clearedBody, backupId: null }, { ok: true, cleared: true, path: logFile(dir), backupId: null });
   assert.equal(fs.existsSync(logFile(dir)), false);
 
-  const again = runHm(['log', '--clear', '-y'], dir);
+  const again = await runHm(['log', '--clear', '-y'], dir);
   assert.equal(again.status, 0);
   assert.match(again.stdout, /already empty/);
   assert.deepEqual(clearActivityLog({ configDir: dir }), { ok: true, removed: false, path: logFile(dir) });
-  assert.deepEqual(JSON.parse(runHm(['log', '--json'], dir).stdout).entries, []);
+  assert.deepEqual(JSON.parse((await runHm(['log', '--json'], dir)).stdout).entries, []);
 });
 
-test('#255 hm log: registered in the command table, parser, help, and man page', () => {
+test('#255 hm log: registered in the command table, parser, help, and man page', async () => {
   const spec = findCommandSpec('log');
   assert.equal(spec.name, 'log');
   assert.deepEqual(spec.allowedFlags, ['--limit', '--action', '--json', '--clear', '--yes', '-y', '--force', '-f']);
@@ -735,17 +745,17 @@ test('#255 hm log: registered in the command table, parser, help, and man page',
   assert.ok(parsed.flags.has('--clear'));
   assert.match(parseCliArgs(['log', '--action']).cliArgError, /--action/);
   const dir = makeConfigDir();
-  const help = runHm(['log', '--help'], dir);
+  const help = await runHm(['log', '--help'], dir);
   assert.equal(help.status, 0);
   assert.match(help.stdout, /hm log \[--limit <N\|all>\] \[--action <type>\] \[--json\] \[--clear\] \[--yes\|-y\]/);
-  assert.match(runHm(['--help'], dir).stdout, /hm log \[--limit <N\|all>\] \[--clear\] /);
+  assert.match((await runHm(['--help'], dir)).stdout, /hm log \[--limit <N\|all>\] \[--clear\] /);
   const man = fs.readFileSync(path.join(path.dirname(BIN_PATH), '..', 'man', 'hm.1'), 'utf8');
   assert.match(man, /hm log/);
   assert.match(man, /\\-\\-clear|--clear/);
   assert.equal(fs.existsSync(logFile(dir)), false, 'help output writes nothing');
 });
 
-test('#255 symlink refusal: appends, reads, and `hm log` never follow a symlinked activity.jsonl', posixOnly, () => {
+test('#255 symlink refusal: appends, reads, and `hm log` never follow a symlinked activity.jsonl', posixOnly, async () => {
   const dir = makeConfigDir();
   const victim = path.join(ROOT, `victim-${dirSeq}.txt`);
   const original = `${JSON.stringify({ action: 'update', summary: 'foreign record' })}\n`;
@@ -761,12 +771,12 @@ test('#255 symlink refusal: appends, reads, and `hm log` never follow a symlinke
   assert.deepEqual([read.ok, read.reason, read.entries.length], [false, 'unsafe-target', 0]);
   assert.deepEqual(loadPersistedActivity(10, { configDir: dir }), []);
 
-  const cli = runHm(['log'], dir);
+  const cli = await runHm(['log'], dir);
   assert.equal(cli.status, 1);
   assert.match(cli.stderr, /symbolic link/);
   assert.equal(cli.stdout.includes('foreign record'), false);
   // A mutating command still succeeds, and still does not write through the link.
-  assert.equal(runHm(['config', 'density', 'compact'], dir).status, 0);
+  assert.equal((await runHm(['config', 'density', 'compact'], dir)).status, 0);
   assert.equal(fs.readFileSync(victim, 'utf8'), original);
 
   // A dangling symlink is refused too (O_CREAT must not create the link target).
@@ -777,9 +787,20 @@ test('#255 symlink refusal: appends, reads, and `hm log` never follow a symlinke
   assert.equal(fs.existsSync(ghost), false);
 
   // `--clear` removes the link itself, never its target.
-  assert.equal(runHm(['log', '--clear', '--yes'], dir).status, 0);
+  assert.equal((await runHm(['log', '--clear', '--yes'], dir)).status, 0);
   assert.equal(fs.existsSync(logFile(dir)), false);
   assert.equal(fs.readFileSync(victim, 'utf8'), original);
+});
+
+test('#255 CLI E2E smoke: bin/hm.js records activity and serves `hm log --json`', () => {
+  const dir = makeConfigDir();
+  const cfg = runHmSubprocess(['config', 'density', 'compact', '--json'], dir);
+  assert.equal(cfg.status, 0, cfg.stderr);
+  const logRes = runHmSubprocess(['log', '--json'], dir);
+  assert.equal(logRes.status, 0, logRes.stderr);
+  const parsed = JSON.parse(logRes.stdout);
+  assert.equal(parsed.count, 1);
+  assert.equal(parsed.entries[0].action, 'config');
 });
 
 test('#255 unsafe targets: hard links and FIFOs are refused without blocking', posixOnly, () => {

@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { rmTemp } from './helpers/rm-temp.js';
 import { isolateDoctorStore } from './helpers/doctor-store.js';
+import { runCliInProcess, withNoAutoBackup } from './helpers/in-process-cli.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -34,7 +35,7 @@ function createIsolatedEnv(rootDir, extra = {}) {
     isoLocal,
     isoAppData,
     isoConfig,
-    env: {
+    env: withNoAutoBackup({
       ...process.env,
       HOME: isoHome,
       USERPROFILE: isoHome,
@@ -47,17 +48,24 @@ function createIsolatedEnv(rootDir, extra = {}) {
       HM_NO_AUTO_BACKUP: '1',
       NO_COLOR: '1',
       ...extra,
-    },
+    }),
   };
 }
 
-function runCli(args, env, opts = {}) {
+function runCliSubprocess(args, env, opts = {}) {
   return spawnSync(process.execPath, [BIN_HM, ...args], {
-    env,
+    env: withNoAutoBackup(env),
     cwd: opts.cwd || REPO_ROOT,
     encoding: 'utf8',
     timeout: 30000,
     input: opts.input ?? '',
+  });
+}
+
+async function runCli(args, env, opts = {}) {
+  return runCliInProcess(args, {
+    cwd: opts.cwd || REPO_ROOT,
+    env: withNoAutoBackup(env),
   });
 }
 
@@ -693,21 +701,21 @@ test('#279: lsp-broken and toolchain resolve catalog install commands and suppor
 });
 
 // ── 9. CLI `hm doctor --json` and `hm doctor --fix` flags (--dry-run, --safe-only, <kind>, --no-input, unknown kind exit 2) ──
-test('#278/#279: CLI hm doctor --json exposes fixTier and hm doctor --fix validates flags/kinds cleanly', () => {
+test('#278/#279: CLI hm doctor --json exposes fixTier and hm doctor --fix validates flags/kinds cleanly', async () => {
   const tmp = makeTempDir();
   try {
     const { env } = createIsolatedEnv(tmp);
 
     // Unknown kind -> exit code 2
-    const badKind = runCli(['doctor', '--fix', 'not-a-real-kind'], env, { cwd: tmp });
+    const badKind = await runCli(['doctor', '--fix', 'not-a-real-kind'], env, { cwd: tmp });
     assert.equal(badKind.status, 2, `Expected exit 2 for unknown kind, got ${badKind.status}: ${badKind.stderr}`);
 
     // --safe-only without --fix -> exit code 2
-    const badSafeOnly = runCli(['doctor', '--safe-only'], env, { cwd: tmp });
+    const badSafeOnly = await runCli(['doctor', '--safe-only'], env, { cwd: tmp });
     assert.equal(badSafeOnly.status, 2, `Expected exit 2 for --safe-only without --fix, got ${badSafeOnly.status}`);
 
     // hm doctor --json exposes fixTier on every item and summary.byTier
-    const docJson = runCli(['doctor', '--json'], env, { cwd: tmp });
+    const docJson = await runCli(['doctor', '--json'], env, { cwd: tmp });
     assert.equal(docJson.status, 0, docJson.stderr);
     const parsedDoc = JSON.parse(docJson.stdout);
     assert.ok(parsedDoc.summary?.byTier, 'hm doctor --json must include summary.byTier');
@@ -716,7 +724,7 @@ test('#278/#279: CLI hm doctor --json exposes fixTier and hm doctor --fix valida
     }
 
     // hm doctor --fix --dry-run --json returns structured plan without mutating disk
-    const dryJson = runCli(['doctor', '--fix', '--dry-run', '--json'], env, { cwd: tmp });
+    const dryJson = await runCli(['doctor', '--fix', '--dry-run', '--json'], env, { cwd: tmp });
     assert.equal(dryJson.status, 0, dryJson.stderr);
     const parsedDry = JSON.parse(dryJson.stdout);
     assert.equal(parsedDry.ok, true);
@@ -726,7 +734,7 @@ test('#278/#279: CLI hm doctor --json exposes fixTier and hm doctor --fix valida
     assert.equal(parsedDry.applied.length, 0);
 
     // hm doctor --fix --safe-only --dry-run --json never plans Tier 2 items
-    const safeDry = runCli(['doctor', '--fix', '--safe-only', '--dry-run', '--json'], env, { cwd: tmp });
+    const safeDry = await runCli(['doctor', '--fix', '--safe-only', '--dry-run', '--json'], env, { cwd: tmp });
     assert.equal(safeDry.status, 0, safeDry.stderr);
     const parsedSafe = JSON.parse(safeDry.stdout);
     assert.equal(parsedSafe.safeOnly, true);
@@ -950,7 +958,7 @@ test('#278/#279: CLI hm doctor --fix mcp-windows respects --no-input (skips) and
     fs.writeFileSync(tomlPath, brokenToml, 'utf8');
 
     // Non-interactive without --yes -> must skip Tier 2 without hanging or mutating
-    const skippedRes = runCli(['doctor', '--fix', 'mcp-windows', '--no-input', '--json'], env, { cwd: tmp });
+    const skippedRes = runCliSubprocess(['doctor', '--fix', 'mcp-windows', '--no-input', '--json'], env, { cwd: tmp });
     assert.equal(skippedRes.status, 0, skippedRes.stderr);
     const skippedJson = JSON.parse(skippedRes.stdout);
     assert.equal(skippedJson.applied.length, 0);
@@ -961,7 +969,7 @@ test('#278/#279: CLI hm doctor --fix mcp-windows respects --no-input (skips) and
     assert.equal(fs.readFileSync(tomlPath, 'utf8'), brokenToml, 'file must remain untouched without --yes');
 
     // With --yes -> applies fix and records backup
-    const appliedRes = runCli(['doctor', '--fix', 'mcp-windows', '--yes', '--json'], env, { cwd: tmp });
+    const appliedRes = runCliSubprocess(['doctor', '--fix', 'mcp-windows', '--yes', '--json'], env, { cwd: tmp });
     assert.equal(appliedRes.status, 0, appliedRes.stderr);
     const appliedJson = JSON.parse(appliedRes.stdout);
     assert.equal(appliedJson.ok, true);
@@ -1238,9 +1246,9 @@ test('#278/#279 Codex R2 regressions: Gemini chats excluded, TOML unicode & reda
 
     // 15i. Empty positional filter `hm doctor --fix ""` and `--project --safe-only` rejected with exit code 2
     const { env } = createIsolatedEnv(tmp);
-    const emptyKind = runCli(['doctor', '--fix', ''], env, { cwd: tmp });
+    const emptyKind = await runCli(['doctor', '--fix', ''], env, { cwd: tmp });
     assert.equal(emptyKind.status, 2, `Expected exit 2 for empty kind filter, got ${emptyKind.status}`);
-    const projSafe = runCli(['doctor', '--project', '--safe-only'], env, { cwd: tmp });
+    const projSafe = await runCli(['doctor', '--project', '--safe-only'], env, { cwd: tmp });
     assert.equal(projSafe.status, 2, `Expected exit 2 for --project --safe-only, got ${projSafe.status}`);
   } finally {
     rmTemp(tmp);
@@ -1359,7 +1367,7 @@ test('#278/#279 Codex R3 regressions: dotted TOML redaction, duplicate JSON keys
   }
 });
 
-test('#633 CLI previews and applies a project JSON repair through --cwd', () => {
+test('#633 CLI previews and applies a project JSON repair through --cwd', async () => {
   const root = makeTempDir();
   try {
     const { env } = createIsolatedEnv(root, { HM_OFFLINE: '1' });
@@ -1368,22 +1376,22 @@ test('#633 CLI previews and applies a project JSON repair through --cwd', () => 
     const file = path.join(project, '.mcp.json');
     const original = '{"mcpServers":{},}\n';
     fs.writeFileSync(file, original);
-    const run = (...flags) => {
-      const res = runCli(['doctor', '--cwd', project, '--fix', 'config-syntax', '--json', ...flags], env, { cwd: root });
+    const run = async (...flags) => {
+      const res = await runCli(['doctor', '--cwd', project, '--fix', 'config-syntax', '--json', ...flags], env, { cwd: root });
       assert.equal(res.status, 0, res.stderr || res.stdout);
       return JSON.parse(res.stdout);
     };
-    assert.equal(run('--dry-run', '--safe-only').planned.length, 0);
-    const preview = run('--dry-run').planned;
+    assert.equal((await run('--dry-run', '--safe-only')).planned.length, 0);
+    const preview = (await run('--dry-run')).planned;
     assert.equal(preview.length, 1);
     assert.equal(preview[0].fixTier, 'confirm-with-diff');
     assert.ok(preview[0].diff);
     assert.equal(fs.readFileSync(file, 'utf8'), original);
-    const applied = run('--yes').applied;
+    const applied = (await run('--yes')).applied;
     assert.equal(applied.length, 1);
     assert.ok(applied[0].backupId);
     assert.equal(fs.readFileSync(file, 'utf8'), '{"mcpServers":{}}\n');
-    assert.deepEqual(run('--dry-run').planned, []);
+    assert.deepEqual((await run('--dry-run')).planned, []);
   } finally {
     rmTemp(root);
   }

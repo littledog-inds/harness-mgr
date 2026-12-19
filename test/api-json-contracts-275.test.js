@@ -20,6 +20,7 @@ import { writeVersionCache } from '../src/versions.js';
 import { cmdWsl } from '../src/cli/status.js';
 import { parseCliArgs, createCliContext } from '../src/cli/shared.js';
 import { rmTemp } from './helpers/rm-temp.js';
+import { runCliInProcess, withNoAutoBackup } from './helpers/in-process-cli.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -173,7 +174,7 @@ function createSandbox(prefix = 'hm-api-275-') {
   seedSandboxCaches(cacheDir, LOOPBACK_REGISTRY_URL);
   const offlineStubUrl = writeOfflineFetchStub(tmp);
 
-  const env = {
+  const env = withNoAutoBackup({
     PATH: buildMinimalPath(),
     HOME: home,
     USERPROFILE: home,
@@ -186,7 +187,7 @@ function createSandbox(prefix = 'hm-api-275-') {
     HM_NO_WELCOME: '1',
     NO_COLOR: '1',
     CI: '1',
-  };
+  });
   if (process.platform === 'win32' && process.env.SystemRoot) {
     env.SystemRoot = process.env.SystemRoot;
   }
@@ -213,15 +214,32 @@ function asCliPayload(envelope) {
   return { schemaVersion: envelope.schemaVersion, ...envelope.data };
 }
 
-function runHm(args, sandbox) {
+function runHmSubprocess(args, sandbox) {
   return spawnSync(process.execPath, ['--import', sandbox.offlineStubUrl, HM_BIN, ...args], {
     cwd: sandbox.work,
-    env: sandbox.env,
+    env: withNoAutoBackup(sandbox.env),
     encoding: 'utf8',
     shell: false,
     windowsHide: true,
     timeout: 25_000,
   });
+}
+
+async function runHm(args, sandbox, { subprocess = false } = {}) {
+  if (subprocess) return runHmSubprocess(args, sandbox);
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = async (input) => {
+    const u = typeof input === 'string' ? input : input?.url || String(input);
+    throw new Error('offline fetch stub blocked network call: ' + u);
+  };
+  try {
+    return await runCliInProcess(args, {
+      cwd: sandbox.work,
+      env: withNoAutoBackup(sandbox.env),
+    });
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
 }
 
 // ── 1. Package exports & zero side effects on import ─────────────────────────
@@ -569,7 +587,7 @@ test('#275: timeoutMs bounds slow async calls and invalid options return INVALID
 
 // ── 4. CLI --json subcommands validated against CLI_JSON_CONTRACTS ───────────
 
-test('#275: every --json CLI subcommand in isolated sandbox validates against validateCliJsonPayload', () => {
+test('#275: every --json CLI subcommand in isolated sandbox validates against validateCliJsonPayload', async () => {
   for (const name of EXPECTED_CLI_JSON_COMMANDS) {
     assert.ok(CLI_JSON_COMMAND_NAMES.includes(name), `CLI_JSON_COMMAND_NAMES missing "${name}"`);
     assert.ok(CLI_JSON_CONTRACTS[name], `CLI_JSON_CONTRACTS missing "${name}"`);
@@ -583,11 +601,11 @@ test('#275: every --json CLI subcommand in isolated sandbox validates against va
     fs.writeFileSync(profilePath, '# test profile\n');
     const cases = [
       { cmd: 'shells', args: ['shells', '--json'], expectSchemaVersion: true },
-      { cmd: 'shell', args: ['shell', '--show', profile, '--json'], expectSchemaVersion: true },
-      { cmd: 'shell', args: ['shell', '--diff', '--json'], expectSchemaVersion: true },
+      { cmd: 'shell', args: ['shell', '--show', profile, '--json'], expectSchemaVersion: true, subprocess: true },
+      { cmd: 'shell', args: ['shell', '--diff', '--json'], expectSchemaVersion: true, subprocess: true },
       { cmd: 'statuslines', args: ['statuslines', '--json'], expectSchemaVersion: true },
       { cmd: 'errors', args: ['errors', '--json'], expectSchemaVersion: true },
-      { cmd: 'status', args: ['status', '--no-desktop', '--json'], expectSchemaVersion: true },
+      { cmd: 'status', args: ['status', '--no-desktop', '--json'], expectSchemaVersion: true, subprocess: true },
       { cmd: 'doctor', args: ['doctor', '--json'], expectSchemaVersion: true },
       { cmd: 'doctor', args: ['doctor', '--project', '--cwd', sb.work, '--json'], expectSchemaVersion: true },
       { cmd: 'doctor', args: ['doctor', '--fix', '--dry-run', '--json'], expectSchemaVersion: true },
@@ -604,7 +622,7 @@ test('#275: every --json CLI subcommand in isolated sandbox validates against va
       { cmd: 'backup', args: ['backup', 'list', '--json'], expectSchemaVersion: true },
       { cmd: 'ps', args: ['ps', '--json'], expectSchemaVersion: true },
       { cmd: 'wsl', args: ['wsl', '--json'], expectSchemaVersion: true },
-      { cmd: 'sessions', args: ['sessions', '--json'], expectSchemaVersion: false },
+      { cmd: 'sessions', args: ['sessions', '--json'], expectSchemaVersion: false, subprocess: true },
       { cmd: 'config', args: ['config', '--json'], expectSchemaVersion: true },
       { cmd: 'config', args: ['config', 'theme', 'list', '--json'], expectSchemaVersion: true },
       { cmd: 'setup', args: ['setup', '--json'], expectSchemaVersion: true },
@@ -612,7 +630,7 @@ test('#275: every --json CLI subcommand in isolated sandbox validates against va
     ];
 
     for (const tc of cases) {
-      const res = runHm(tc.args, sb);
+      const res = await runHm(tc.args, sb, { subprocess: Boolean(tc.subprocess) });
       assert.equal(
         res.status,
         0,
@@ -654,7 +672,7 @@ test('#275: every --json CLI subcommand in isolated sandbox validates against va
     }
 
     // Backup create -> show -> diff -> restore --dry-run JSON contracts
-    const createRes = runHm(['backup', 'create', '--note', 'contract-check', '--json'], sb);
+    const createRes = await runHm(['backup', 'create', '--note', 'contract-check', '--json'], sb);
     assert.equal(createRes.status, 0, createRes.stderr || createRes.stdout);
     const createdPayload = JSON.parse(createRes.stdout);
     assert.equal(createdPayload.schemaVersion, JSON_SCHEMA_VERSION);
@@ -666,7 +684,7 @@ test('#275: every --json CLI subcommand in isolated sandbox validates against va
       ['backup', 'diff', snapId, '--json'],
       ['backup', 'restore', snapId, '--dry-run', '--json'],
     ]) {
-      const subRes = runHm(subArgs, sb);
+      const subRes = await runHm(subArgs, sb);
       assert.equal(subRes.status, 0, `hm ${subArgs.join(' ')} failed: ${subRes.stderr || subRes.stdout}`);
       const subParsed = JSON.parse(subRes.stdout);
       assert.equal(subParsed.schemaVersion, JSON_SCHEMA_VERSION);
@@ -675,7 +693,7 @@ test('#275: every --json CLI subcommand in isolated sandbox validates against va
     }
 
     // Structured CLI error envelope contract
-    const errRes = runHm(['backup', 'show', '--json'], sb);
+    const errRes = await runHm(['backup', 'show', '--json'], sb);
     assert.equal(errRes.status, 2);
     const errParsed = JSON.parse(errRes.stdout);
     assert.equal(errParsed.schemaVersion, JSON_SCHEMA_VERSION);

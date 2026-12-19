@@ -56,6 +56,7 @@ import { scanLeftoverArtifacts } from '../src/scanner.js';
 import { disableV8CoverageForChildren } from '../scripts/lib/v8-coverage-env.mjs';
 import { getInstalledUtilities, getInstalledUtilitiesAsync, scanInstalledUtilities } from '../src/utilities.js';
 import { rmTemp } from './helpers/rm-temp.js';
+import { waitForCondition } from './helpers/wait-for.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -782,16 +783,19 @@ setInterval(() => {}, 1000);
     const res = await runHmSubprocess([], sandbox, { hmBin: parent, timeoutMs: 1500 });
     assert.equal(res.timedOut, true);
     const gcPid = Number(fs.readFileSync(pidFile, 'utf8'));
-    let alive = true;
-    for (let i = 0; i < 40 && alive; i++) {
-      try {
-        process.kill(gcPid, 0);
-        await new Promise((r) => setTimeout(r, 50));
-      } catch {
-        alive = false;
-      }
-    }
-    assert.equal(alive, false, 'grandchild must not outlive the timed-out child');
+    const gcExited = await waitForCondition(
+      () => {
+        try {
+          process.kill(gcPid, 0);
+          return false;
+        } catch {
+          // errno ESRCH means process has exited
+          return true;
+        }
+      },
+      { intervalMs: 10, timeoutMs: 2000, throwOnTimeout: false }
+    );
+    assert.equal(gcExited, true, 'grandchild must not outlive the timed-out child');
   } finally {
     sandbox.cleanup();
   }
@@ -1072,15 +1076,18 @@ setInterval(() => {}, 1000);
     const res = await runHmSubprocess([], sandbox, { hmBin: parent, timeoutMs: 1500 });
     assert.equal(res.timedOut, true);
     const gcPid = Number(fs.readFileSync(pidFile, 'utf8'));
-    let alive = true;
-    for (let i = 0; i < 40 && alive; i++) {
-      try {
-        process.kill(gcPid, 0);
-        await new Promise((r) => setTimeout(r, 50));
-      } catch {
-        alive = false;
-      }
-    }
+    const alive = !(await waitForCondition(
+      () => {
+        try {
+          process.kill(gcPid, 0);
+          return false;
+        } catch {
+          // errno ESRCH means process has exited
+          return true;
+        }
+      },
+      { intervalMs: 10, timeoutMs: 2000, throwOnTimeout: false }
+    ));
     if (alive) process.kill(gcPid, 'SIGKILL');
     assert.equal(alive, false, 'a detached grandchild that ignores SIGTERM must not outlive the timed-out case');
   } finally {
