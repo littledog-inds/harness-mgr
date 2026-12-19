@@ -1,3 +1,4 @@
+import { SHORTCUTS, activeKey } from '../keybindings.js';
 import { BREAKPOINTS, MIN_WIDTH } from './layout.js';
 import { addActionMenuHitRegions } from './action-menu-modal.js';
 import { renderErrorInboxView } from './error-inbox.js';
@@ -103,8 +104,14 @@ export function buildHelpOverlay(totalW, state = null, totalH = 25, meta = null)
   const innerW = Math.max(20, boxW - 2);
   const g = getUiGlyphs();
   const verStr = `v${state?.appVersion || getAppVersion()}`;
+  const caps = (tab) => (group) => {
+    const separator = group.includes(' ') ? ' ' : '/';
+    const keys = group.length === 1 ? [group] : group.split(separator);
+    return theme.keyCap(keys.map((key) => activeKey(state, tab, key)).join(separator));
+  };
+  const [globalCap, installed, discover, doctor, ecosystem] = ['global', 'installed', 'discover', 'doctor', 'ecosystem'].map(caps);
   const upHint = state?.selfUpdate?.updateAvailable
-    ? ` ${g.arrowR} v${state.selfUpdate.latestVersion} available! (Ctrl+U to self-update)`
+    ? ` ${g.arrowR} v${state.selfUpdate.latestVersion} available! (${activeKey(state, 'global', 'Ctrl+U')} to self-update)`
     : '';
   const effective = getEffectiveUi(state);
   const viewLabel = effective.viewMode === 'full' ? 'Full' : 'Simple';
@@ -113,34 +120,38 @@ export function buildHelpOverlay(totalW, state = null, totalH = 25, meta = null)
       heading: 'Navigation & Views',
       entries: [
         { keys: `${theme.keyCap(g.arrowsLR)} ${theme.keyCap('1-4')} ${theme.keyCap('Tab')}`, desc: `Switch visible tabs (${viewLabel} View)` },
-        { keys: `${theme.keyCap('V')}`, desc: 'Toggle Simple / Full View (tabs, chips & inspector)' },
-        { keys: `${theme.keyCap('Space')} / ${theme.keyCap('I')} ${theme.keyCap('F6')}`, desc: 'Inspect selected item (I on Doctor) / Cycle cell details' },
-        { keys: `${theme.keyCap('P')} / ${theme.keyCap(',')}`, desc: "Open Preferences (view, tabs, Welcome & What's New)" },
-        { keys: `${theme.keyCap(':')} / ${theme.keyCap('Ctrl+P')}`, desc: 'Command Palette (Backups, hidden tabs & Welcome)' },
-        { keys: `${theme.keyCap(g.arrowsUD)} ${theme.keyCap('PgUp/Dn')} ${theme.keyCap('j k')}`, desc: 'Move selection (Home / End)' },
-        { keys: `${theme.keyCap('g')} ${theme.keyCap('s')} ${theme.keyCap('/')}`, desc: 'Category filter (fix groups on Doctor) / Sort / Search' },
-        { keys: `${theme.keyCap('Enter')} ${theme.keyCap('[ ]')} ${theme.keyCap('v')}`, desc: 'Actions menu (incl. skill removal) / Scroll pane / Preview' },
-        { keys: `${theme.keyCap('t')} ${theme.keyCap('N')} ${theme.keyCap('M')} ${theme.keyCap('n')} ${theme.keyCap('m')}`, desc: 'Theme / Notices / RAM / Icons / Mouse' },
-        { keys: `${theme.keyCap('Ctrl+U')} ${theme.keyCap('!')}/${theme.keyCap('Ctrl+B')} ${theme.keyCap('?')} ${theme.keyCap('q')}`, desc: 'Self-update / Bug+Diag / Help / Quit' },
-        { keys: `${theme.keyCap('r')} / ${theme.keyCap('R')}`, desc: 'Refresh selected item / Refresh everything (bypass caches)' },
+        { keys: `${globalCap('V')}`, desc: 'Toggle Simple / Full View (tabs, chips & inspector)' },
+        { keys: `${globalCap('Space')} / ${globalCap('I')} ${theme.keyCap('F6')}`, desc: `Inspect selected item (${activeKey(state, 'doctor', 'I')} on Doctor) / Cycle cell details` },
+        { keys: `${globalCap('P')} / ${globalCap(',')}`, desc: "Open Preferences (view, tabs, Welcome & What's New)" },
+        { keys: `${globalCap(':')} / ${globalCap('Ctrl+P')}`, desc: 'Command Palette (Backups, hidden tabs & Welcome)' },
+        { keys: `${theme.keyCap(g.arrowsUD)} ${theme.keyCap('PgUp/Dn')} ${globalCap('j k')}`, desc: 'Move selection (Home / End)' },
+        { keys: `${globalCap('g')} ${globalCap('s')} ${globalCap('/')}`, desc: 'Category filter (except Doctor) / Sort / Search' },
+        { keys: `${theme.keyCap('Enter')} ${globalCap('[ ]')} ${globalCap('v')}`, desc: 'Actions menu (incl. skill removal) / Scroll pane / Preview' },
+        { keys: `${globalCap('t')} ${globalCap('N')} ${globalCap('M')} ${globalCap('n')} ${globalCap('m')}`, desc: 'Theme / Notices / RAM / Icons / Mouse' },
+        { keys: `${globalCap('Ctrl+U')} ${globalCap('!')}/${globalCap('Ctrl+B')} ${globalCap('?')} ${globalCap('q')}`, desc: 'Self-update / Bug+Diag / Help / Quit' },
+        { keys: `${globalCap('r')} / ${globalCap('R')}`, desc: 'Refresh selected item / Refresh everything (bypass caches)' },
       ],
     },
     {
       heading: `Installed ${g.sep} Discover ${g.sep} Doctor ${g.sep} Ecosystem`,
       entries: [
-        { keys: `${theme.keyCap('u')} / ${theme.keyCap('U')} ${theme.keyCap('b')} ${theme.keyCap('B')} ${theme.keyCap('X')}`, desc: 'Update / Update ALL / Batch select / Outdated / Uninstall' },
-        { keys: `${theme.keyCap('l')} ${theme.keyCap('a')} ${theme.keyCap('x')} ${theme.keyCap('p')} ${theme.keyCap('d')}`, desc: 'Launch / Toggle apps / Dupes / PATH / Doctor' },
-        { keys: `${theme.keyCap('w')} ${theme.keyCap('S')}`, desc: `WSL scan / Stop VM (Installed ${g.arrowR} WSL)` },
-        { keys: `${theme.keyCap('i')}${theme.keyCap('o')} ${theme.keyCap('f/F')} ${theme.keyCap('b/B')} ${theme.keyCap('c/C')} ${theme.keyCap('H/L')}`, desc: 'Install / Web / Batch / Feeds / Sub / Hide / Limit (Discover)' },
-        { keys: `${theme.keyCap('G')} ${theme.keyCap('H')} ${theme.keyCap('b')} ${theme.keyCap('f')}`, desc: 'Group MCP / Hide uncfg / Tool pivot / Skill drift (Ecosystem)' },
-        { keys: `${theme.keyCap('a')} ${theme.keyCap('Space')} ${theme.keyCap('g')}`, desc: 'Doctor - Ask Agent (any tier) / Select one / Pick group' },
-        { keys: `${theme.keyCap('S')} / ${theme.keyCap('Ctrl+A')}`, desc: 'Doctor - Select or clear all visible fixable findings' },
-        { keys: `${theme.keyCap('d')} ${theme.keyCap('h')} ${theme.keyCap('u')}`, desc: 'Shell profiles - Diff / History / Restore from backup' },
-        { keys: `${theme.keyCap('f')} ${theme.keyCap('F')} ${theme.keyCap('K')} ${theme.keyCap('O')} ${theme.keyCap('B')} ${theme.keyCap('c')}`, desc: 'Fix / All / Cache prune / Clean .old / Doctors / Copy report' },
+        { keys: `${installed('u')} / ${installed('U')} ${installed('b')} ${installed('B')} ${installed('X')}`, desc: 'Update / Update ALL / Batch select / Outdated / Uninstall' },
+        { keys: `${installed('l')} ${installed('a')} ${installed('x')} ${installed('p')} ${installed('d')}`, desc: 'Launch / Toggle apps / Dupes / PATH / Doctor' },
+        { keys: `${installed('w')} ${installed('S')}`, desc: `WSL scan / Stop VM (Installed ${g.arrowR} WSL)` },
+        { keys: `${discover('i')}${discover('o')} ${discover('f/F')} ${discover('b/B')} ${discover('c/C')} ${discover('H/L')}`, desc: 'Install / Web / Batch / Feeds / Sub / Hide / Limit (Discover)' },
+        { keys: `${ecosystem('G')} ${ecosystem('H')} ${ecosystem('b')} ${ecosystem('f')}`, desc: 'Group MCP / Hide uncfg / Tool pivot / Skill drift (Ecosystem)' },
+        { keys: `${doctor('a')} ${doctor('Space')} ${doctor('g')}`, desc: 'Doctor - Ask Agent (any tier) / Select one / Pick group' },
+        { keys: `${doctor('S')} / ${doctor('Ctrl+A')}`, desc: 'Doctor - Select or clear all visible fixable findings' },
+        { keys: `${ecosystem('d')} ${ecosystem('h')} ${ecosystem('u')}`, desc: 'Shell profiles - Diff / History / Restore from backup' },
+        { keys: `${doctor('f')} ${doctor('F')} ${doctor('K')} ${doctor('O')} ${doctor('B')} ${doctor('c')}`, desc: 'Fix / All / Cache prune / Clean .old / Doctors / Copy report' },
       ],
     },
   ];
 
+  const changed = SHORTCUTS.filter((row) => state?.config?.keybindings?.[row.id]);
+  if (changed.length) sections.push({ heading: 'Custom shortcuts', entries: changed.map((row) => ({
+    keys: theme.keyCap(state.config.keybindings[row.id]), desc: row.scope + ' / ' + row.label,
+  })) });
   const indent = '   ';
   const gutter = '  ';
   const maxKeyLen = Math.max(0, ...sections.flatMap((sec) => sec.entries.map((entry) => visibleLength(entry.keys))));
@@ -961,8 +972,8 @@ function buildFrame(state, cols, rows, hitMap) {
 
   // ── 2. Tab Strip ──
   const showTabIcons = W >= 96 && getIconMode() === 'nerd';
-  const prefsHint = W >= BREAKPOINTS.standard ? `${theme.keyCap('P')} ${theme.muted('prefs')}  ` : '';
-  const helpHint = `${theme.keyCap('?')} ${theme.muted('help')} `;
+  const prefsHint = W >= BREAKPOINTS.standard ? `${theme.keyCap(activeKey(renderState, 'global', 'P'))} ${theme.muted('prefs')}  ` : '';
+  const helpHint = `${theme.keyCap(activeKey(renderState, 'global', '?'))} ${theme.muted('help')} `;
   const rightHints = prefsHint + helpHint;
   const maxLeftW = W - visibleLength(rightHints) - 1;
   const tabStrip = buildTabStrip(visibleTabs, counts, safeTab, maxLeftW, { showIcons: showTabIcons, isAscii });
@@ -1217,7 +1228,7 @@ function buildFrame(state, cols, rows, hitMap) {
   } else if (topModal === 'actionMenu') {
     const bgLines = getBgLines();
     const menuMeta = { visibleStart: 0, visibleCount: 0, rowTop: 2, items: /** @type {Array<{ idx: number, rowOffset: number }>} */ ([]), headerOffsets: /** @type {number[]} */ ([]) };
-    const modalLines = buildActionMenuModal(renderState.actionMenu, W, bodyH, menuMeta);
+    const modalLines = buildActionMenuModal(renderState.actionMenu, W, bodyH, menuMeta, renderState);
     const placement = renderCenteredOverlay(W, bodyH, modalLines, true, bgLines);
     lines.push(...placement.lines);
     if (hitMap) addActionMenuHitRegions(hitMap, placement, menuMeta);

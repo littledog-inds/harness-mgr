@@ -1,3 +1,4 @@
+import { activeKey } from '../../keybindings.js';
 // Pure Ecosystem section rail and master table panel rendering.
 
 import { buildWindowedPillBar } from '../pill-bar.js';
@@ -139,23 +140,23 @@ export function buildEcosystemSectionRail(state, width, height, hitMap = null) {
 
     const groupRow = 4 + content.length;
     const groupLbl = state?.ecosystemGroupedMcp
-      ? ` ${theme.keyCap('G')} ${theme.ok('MCP matrix')}`
-      : ` ${theme.keyCap('G')} ${theme.muted('MCP flat')}`;
+      ? ` ${theme.keyCap(activeKey(state, 'ecosystem', 'G'))} ${theme.ok('MCP matrix')}`
+      : ` ${theme.keyCap(activeKey(state, 'ecosystem', 'G'))} ${theme.muted('MCP flat')}`;
     if (hitMap) hitMap.ecoGroupBtn = { row: groupRow, startCol: 2, endCol: w - 1 };
     content.push(truncateVisible(groupLbl, innerW));
 
     const hideRow = 4 + content.length;
     const hideLbl = state?.ecosystemHideUnconfigured
-      ? ` ${theme.keyCap('H')} ${theme.ok('set only')}`
-      : ` ${theme.keyCap('H')} ${theme.muted('hide unset')}`;
+      ? ` ${theme.keyCap(activeKey(state, 'ecosystem', 'H'))} ${theme.ok('set only')}`
+      : ` ${theme.keyCap(activeKey(state, 'ecosystem', 'H'))} ${theme.muted('hide unset')}`;
     if (hitMap) hitMap.ecoHideBtn = { row: hideRow, startCol: 2, endCol: w - 1 };
     content.push(truncateVisible(hideLbl, innerW));
 
     const pivotId = state?.ecosystemHarnessPivot || 'all';
     const pivotRow = 4 + content.length;
     const pivotLbl = pivotId !== 'all'
-      ? ` ${theme.keyCap('b')} ${theme.accent2(formatHarnessShort(pivotId))}`
-      : ` ${theme.keyCap('b')} ${theme.muted('all tools')}`;
+      ? ` ${theme.keyCap(activeKey(state, 'ecosystem', 'b'))} ${theme.accent2(formatHarnessShort(pivotId))}`
+      : ` ${theme.keyCap(activeKey(state, 'ecosystem', 'b'))} ${theme.muted('all tools')}`;
     if (hitMap) hitMap.ecoPivotBtn = { row: pivotRow, startCol: 2, endCol: w - 1 };
     content.push(truncateVisible(pivotLbl, innerW));
   }
@@ -500,7 +501,7 @@ export function buildEcosystemMasterPanel(state, width, height, hitMap = null, o
 
   const sortId = state?.tabSort?.ecosystem || 'type';
   const activeSort = ECOSYSTEM_SORTS.find((s) => s.id === sortId) || ECOSYSTEM_SORTS[0];
-  const sortPillStr = theme.chip(`${getIconMode() === 'ascii' ? '^v' : '↕'} ${activeSort.label} [s]`, theme.accent2);
+  const sortPillStr = theme.chip(`${getIconMode() === 'ascii' ? '^v' : '↕'} ${activeSort.label} [${activeKey(state, 'global', 's')}]`, theme.accent2);
   const sortPillW = visibleLength(sortPillStr);
   content.push(buildToolbarLine(state, activeSection, innerW, colOffset, hitMap, sortPillStr, sortPillW, skipFilterPills));
 

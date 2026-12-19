@@ -5270,7 +5270,7 @@ test('v25 task4 preferences: 2-pane categories, tri-state overrides, / search in
   // Category list, CLI flag override label, tri-state inspector, locked Installed tab, onOpenWelcome, Tab/[/], paste in search, ASCII/NO_COLOR safety
   assert.deepEqual(
     SETTINGS_CATEGORIES.map((cat) => cat.id),
-    ['view', 'tabs', 'appearance', 'updates', 'advanced']
+    ['view', 'tabs', 'appearance', 'updates', 'advanced', 'shortcuts']
   );
 
   const smCli = createSettingsModalState(DEFAULT_CONFIG, [], { sessionOverrides: { viewMode: 'full' } });
@@ -5291,9 +5291,9 @@ test('v25 task4 preferences: 2-pane categories, tri-state overrides, / search in
   assert.equal(smCli.focusPane, 'items');
   handleSettingsModalKey(smCli, '\t', { name: 'tab' }, cb);
   assert.equal(smCli.focusPane, 'categories');
-  assert.equal(getSettingsModalListLength(smCli), 5);
+  assert.equal(getSettingsModalListLength(smCli), 6);
   assert.equal(scrollSettingsModal(smCli, 99), true);
-  assert.equal(smCli.categoryIdx, 4);
+  assert.equal(smCli.categoryIdx, 5);
   assert.equal(scrollSettingsModal(smCli, -99), true);
   assert.equal(smCli.categoryIdx, 0);
 

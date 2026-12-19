@@ -1,3 +1,4 @@
+import { changeShortcut } from '../keybindings.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -298,6 +299,7 @@ export async function cmdConfig(ctx) {
     );
     console.log(`  discover:          ${c.cyan(formatDiscoverFeedsSummary(cfg.discover))}`);
     console.log(`  registryUrl:       ${c.gray(linkUrl(safeRegUrl))}`);
+    console.log(`  keybindings:       ${JSON.stringify(cfg.keybindings)}`);
     console.log(`  askAgent:          ${cfg.askAgent ? c.cyan(cfg.askAgent) : c.gray('prompt')} ${c.gray('(Doctor Ask Agent handoff target)')}`);
     console.log(`  troubleshootAllowWrite: ${(cfg.troubleshootAllowWrite ?? true) ? c.green('on') : c.yellow('off')} ${c.gray('(Enable --allow-write on one-shot troubleshooting MCP server)')}`);
     console.log(
@@ -463,6 +465,23 @@ export async function cmdConfig(ctx) {
       return;
     }
     logWrite(`Row density set to ${c.cyan(val)} (${c.gray(configPathText())}).`);
+    return;
+  }
+
+  if (key === 'keybindings') {
+    const current = loadConfig().keybindings;
+    const usage = 'hm config keybindings [reset|<scope.action> <key|default>]';
+    let value = current;
+    if (positional.length > 1) {
+      const reset = val === 'reset' && positional.length === 2;
+      if (!reset && positional.length !== 3) reportConfigError(ctx, usage);
+      const edit = reset ? { bindings: {}, error: '' } : changeShortcut(current, positional[1], positional[2]);
+      if (edit.error) reportConfigError(ctx, edit.error, 2, { usage });
+      value = edit.bindings;
+      if (!persistConfigOrFail(ctx, { keybindings: value }, 'save shortcuts', { keybindings: current })) return;
+    }
+    if (flags.has('--json')) console.log(JSON.stringify({ ok: true, key, value, path: getConfigPath() }, null, 2));
+    else if (positional.length === 1 || !quiet) console.log(JSON.stringify(value, null, 2));
     return;
   }
 
@@ -2031,7 +2050,7 @@ export async function cmdConfig(ctx) {
 
   reportConfigError(
     ctx,
-    `Unknown config key: ${cleanSingleLine(key)}. Supported: view, density, theme, no-color, color, osc-progress, desktop, icons, mouse, hover, reduced-motion, whats-new, bug-report, auto-backup, activity-log, error-journal, telemetry, auto-sync-skills, env-id, share-env-id, system-info, keep-backup, discover-limit, discover-categories, timeout, offline, github-token, registry, pin, ignore, ask-agent, pinned-skill-overrides, ui.<key>, ui.tabs.<tab>, reset, purge`,
+    `Unknown config key: ${cleanSingleLine(key)}. Supported: view, density, theme, no-color, color, osc-progress, desktop, icons, mouse, hover, reduced-motion, whats-new, bug-report, auto-backup, activity-log, error-journal, telemetry, auto-sync-skills, env-id, share-env-id, system-info, keep-backup, discover-limit, discover-categories, timeout, offline, github-token, registry, pin, ignore, ask-agent, keybindings, pinned-skill-overrides, ui.<key>, ui.tabs.<tab>, reset, purge`,
     2
   );
 }
