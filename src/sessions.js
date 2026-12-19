@@ -275,9 +275,7 @@ function walkFootprintRootSync(
 
   if (rootStat.isSymbolicLink()) return { existed: false, dataBytes: 0, cacheBytes: 0 };
   const rootCacheMeta = cacheMetaByNorm.get(rootNorm) || null;
-  if (rootCacheMeta) {
-    rootCacheMeta.visited = true;
-  }
+  if (rootCacheMeta) rootCacheMeta.visited = true;
 
   if (!rootStat.isDirectory()) {
     const sz = rootStat.size || 0;
@@ -461,9 +459,7 @@ async function walkFootprintRootAsync(
 
   if (rootStat.isSymbolicLink()) return { existed: false, dataBytes: 0, cacheBytes: 0, aborted: false };
   const rootCacheMeta = cacheMetaByNorm.get(rootNorm) || null;
-  if (rootCacheMeta) {
-    rootCacheMeta.visited = true;
-  }
+  if (rootCacheMeta) rootCacheMeta.visited = true;
 
   if (!rootStat.isDirectory()) {
     const sz = rootStat.size || 0;
@@ -661,11 +657,13 @@ export function buildDataDirMap(opts = {}) {
   const HERMES_HOME = isWin ? path.join(LOCAL_APPDATA, 'hermes') : path.join(HOME, '.hermes');
   return {
   claude: {
+    checkParentsFrom: HOME,
     dataDirs: [path.join(HOME, '.claude')],
     // ~/.claude/debug is owned by retention-managed state-bloat (#913)
     cacheDirs: [path.join(HOME, '.claude', 'statsig')],
   },
   codex: {
+    checkParentsFrom: HOME,
     dataDirs: [path.join(HOME, '.codex')],
     cacheDirs: [path.join(HOME, '.codex', 'log')],
   },
@@ -683,6 +681,7 @@ export function buildDataDirMap(opts = {}) {
     cacheDirs: [path.join(HOME, '.gemini', 'antigravity-cli', 'cache')],
   },
   gemini: {
+    checkParentsFrom: HOME,
     dataDirs: [path.join(HOME, '.gemini')],
     excludeDataSubdirs: [path.join(HOME, '.gemini', 'antigravity-cli')],
     // Do NOT include ~/.gemini/tmp — Gemini CLI stores resumable project chats under ~/.gemini/tmp/<project>/chats

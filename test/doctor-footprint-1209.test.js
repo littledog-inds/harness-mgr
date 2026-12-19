@@ -182,6 +182,26 @@ test('#1209 skips linked runtime data, OpenCode roots and conversations', async 
   assert.deepEqual(checkCacheAndLocks([], { homeDir, stateBloatThresholdBytes: 1 }).items, []);
 });
 
+test('#1305 capped cache probes start below the selected home even when the home is a link', async (t) => {
+  const root = sandbox(t);
+  const homeDir = path.join(root, 'home');
+  const target = path.join(root, 'profile');
+  fs.mkdirSync(target);
+  fs.symlinkSync(target, homeDir, process.platform === 'win32' ? 'junction' : 'dir');
+  const dataDirMap = buildDataDirMap({ homeDir });
+  write(homeDir, '.cursor/state', 1);
+  for (const id of ['claude', 'codex', 'gemini']) {
+    const cache = dataDirMap[id].cacheDirs[0];
+    write(cache, 'entry', 3);
+    for (const scanFootprints of [attachDiskFootprints, attachDiskFootprintsAsync]) {
+      const row = { id };
+      await scanFootprints([{ id: 'cursor' }, row], { dataDirMap, maxTotalEntries: 1 });
+      assert.equal(row.diskFootprintUnscanned, true);
+      assert.deepEqual(row.cacheDirs, [cache]);
+    }
+  }
+});
+
 test('#1209 neither scanner follows a linked XDG parent or a linked database', async (t) => {
   const homeDir = sandbox(t);
   const target = path.join(homeDir, 'elsewhere');
