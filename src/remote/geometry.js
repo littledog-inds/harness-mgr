@@ -36,12 +36,15 @@ function toColumns(line) {
   return cols;
 }
 
-function isTopLeft(grid, x, y, spec) {
+function isTopLeft(grid, x, y, spec, allowOverlap = false) {
   if (grid[y][x] !== spec.tl) return false;
   if (spec.style !== 'ascii') return true;
-  // In ASCII every corner is `+`: a top-left has a rule to its right, none to its left, and a side below it.
+  // A titled dialog can start on a background rule. Treat "-+- " as a candidate only
+  // during corner collection: a divider must not interrupt another box's top edge.
+  const row = grid[y];
   const below = grid[y + 1]?.[x];
-  return grid[y][x - 1] !== '-' && grid[y][x + 1] === '-' && (below === '|' || below === '#');
+  if (row[x - 1] === '-' && !(allowOverlap && row[x + 2] === ' ')) return false;
+  return row[x + 1] === '-' && (below === '|' || below === '#');
 }
 
 /**
@@ -53,15 +56,21 @@ function isTopLeft(grid, x, y, spec) {
  */
 function findTopRight(grid, x, y, spec, hidden = () => false) {
   const row = grid[y];
+  let overlap = -1;
   for (let i = x + 1; i < row.length; i++) {
-    if (hidden(i, y)) return -1;
+    if (hidden(i, y)) break;
     if (spec.style === 'ascii') {
-      if (isTopLeft(grid, i, y, spec)) return -1;
-      if (row[i] === '+' && row[i - 1] === '-' && row[i + 1] !== '-') return i;
+      if (isTopLeft(grid, i, y, spec)) break;
+      if (row[i] !== '+' || row[i - 1] !== '-') continue;
+      if (row[i + 1] !== '-') return i;
+      // A rule can continue behind the right corner too. Prefer an unambiguous
+      // corner over an interior junction and require a side below the fallback.
+      const below = grid[y + 1]?.[i];
+      if (row[x + 2] === ' ' && (below === '|' || below === '#')) overlap = i;
     } else if (row[i] === spec.tr) return i;
     else if (row[i] === spec.tl) return -1;
   }
-  return -1;
+  return overlap;
 }
 
 /**
@@ -72,6 +81,8 @@ function traceBox(grid, x, y, spec, covered, hidden = covered) {
   const sides = spec.style === 'ascii' ? ASCII_SIDES : UNICODE_SIDES;
   const x2 = findTopRight(grid, x, y, spec, hidden);
   if (x2 < 0) {
+    // A labelled -+- junction without a matching corner is just a divider.
+    if (spec.style === 'ascii' && grid[y][x - 1] === '-') return null;
     let end = x + 1;
     while (end < grid[y].length && !covered(end, y)) end++;
     if (end < grid[y].length && !(grid[y][end - 1] === ' ' && grid[y][end - 2] === ' ' && !hidden(end, y))) return null;
@@ -116,7 +127,7 @@ function findBoxes(grid) {
   let skipped = false;
   grid.forEach((row, y) => {
     row.forEach((_, x) => {
-      const spec = BOX_STYLES.find((s) => isTopLeft(grid, x, y, s));
+      const spec = BOX_STYLES.find((s) => isTopLeft(grid, x, y, s, true));
       if (!spec) return;
       if (corners.length < MAX_BOX_CORNERS) corners.push({ x, y, spec });
       else skipped = true;
