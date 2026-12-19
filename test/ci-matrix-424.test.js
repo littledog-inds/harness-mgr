@@ -15,7 +15,7 @@ const flat = (text) => text.replace(/\s+/g, ' ');
 function jobBlock(id, yml = ciYml) {
   const start = yml.indexOf(`\n  ${id}:\n`);
   assert.notEqual(start, -1, `workflow must define job ${id}`);
-  const next = yml.slice(start + 1).search(/\n {2}[a-z0-9-]+:\n/);
+  const next = yml.slice(start + 1).search(/\n {2}[a-z0-9-]+:(?: #.*)?\n/);
   return next === -1 ? yml.slice(start) : yml.slice(start, start + 1 + next);
 }
 
@@ -71,18 +71,34 @@ test('#758: only Windows PR shard 2 runs the sandbox install/uninstall suite', (
   ]);
 });
 
-test('#777: ci.yml stays on Node 26 only while nightly-qa.yml and release.yml run Node 22/24 cross-OS compat', () => {
-  for (const removed of ['node-compat', 'test-node20-compat', 'test-node-lts', 'full-e2e']) {
+test('#777: ci.yml stays on Node 26 only', () => {
+  for (const removed of ['node-compat', 'node-compat-windows', 'test-node20-compat', 'test-node-lts', 'full-e2e']) {
     assert.equal(ciYml.includes(`\n  ${removed}:\n`), false, `ci.yml must not define ${removed}`);
   }
-  for (const name of ['nightly-qa.yml', 'release.yml']) {
-    const block = jobBlock('node-compat', readWorkflow(name));
-    assert.ok(block.includes('os: [ubuntu-latest, macos-latest, windows-latest]'), `${name} node-compat OS matrix`);
-    assert.ok(block.includes("node-version: ['22', '24']"), `${name} node-compat Node versions`);
-    assert.ok(block.includes('node-version: ${{ matrix.node-version }}'), `${name} installs the matrix version`);
-    assert.ok(block.includes('run: npm run test:coverage'), `${name} node-compat coverage`);
-  }
 });
+
+for (const name of ['nightly-qa.yml', 'release.yml']) {
+  test(`#1312: ${name} runs Node 22/24 coverage on Ubuntu and macOS and four shards per version on Windows`, () => {
+    const yml = readWorkflow(name);
+    const coverage = jobBlock('node-compat', yml);
+    const windows = jobBlock('node-compat-windows', yml);
+    for (const block of [coverage, windows]) {
+      assert.ok(block.includes("node-version: ['22', '24']"));
+      assert.ok(block.includes('node-version: ${{ matrix.node-version }}'));
+      assert.ok(block.includes('fail-fast: false'));
+      assert.ok(block.includes('run: npm run lint'));
+      assert.doesNotMatch(block, /continue-on-error|^ +(?:if|exclude|max-parallel):/m);
+    }
+    assert.ok(coverage.includes('runs-on: ${{ matrix.os }}'));
+    assert.ok(coverage.includes('os: [ubuntu-latest, macos-latest]'));
+    assert.ok(coverage.includes('run: npm run test:coverage\n'));
+    assert.doesNotMatch(coverage, /windows-latest|--test-shard/);
+    assert.ok(windows.includes('runs-on: windows-latest'));
+    assert.ok(windows.includes('shard: [1, 2, 3, 4]'));
+    assert.ok(windows.includes('run: node --test --test-shard=${{ matrix.shard }}/4 --test-concurrency=2\n'));
+    assert.doesNotMatch(windows, /test:coverage|--experimental-test-coverage/);
+  });
+}
 
 test('#424, #777, #834: CI Gate checks all required jobs and their skip policies', () => {
   const block = jobBlock('ci-gate');
@@ -173,13 +189,18 @@ test('#469, #777: release depends on credential-free 3-OS live-e2e and cross-OS 
   assert.ok(flat(gate).includes('permissions: contents: read steps:'));
   assert.match(gate, CHECKOUT_WITHOUT_CREDENTIALS);
   assert.doesNotMatch(gate, /: write|secrets\.|continue-on-error|\n\s+if:/);
-  const compat = jobBlock('node-compat', releaseYml);
-  assert.ok(compat.includes('os: [ubuntu-latest, macos-latest, windows-latest]'));
-  assert.ok(compat.includes("node-version: ['22', '24']"));
-  assert.doesNotMatch(compat, /: write|secrets\.|continue-on-error|\n\s+if:/);
   const release = jobBlock('release', releaseYml);
-  assert.match(flat(release), /needs: \[[^\]]*\blive-e2e\b[^\]]*\]/);
-  assert.match(flat(release), /needs: \[[^\]]*\bnode-compat\b[^\]]*\]/);
+  const needs = release.match(/^    needs: \[([^\]]+)\]/m)[1].split(', ');
+  assert.ok(needs.includes('live-e2e'));
+  for (const id of ['node-compat', 'node-compat-windows']) {
+    assert.ok(needs.includes(id), `publish requires ${id}`);
+    const compat = jobBlock(id, releaseYml);
+    assert.ok(compat.includes('needs: [advisory-gate]'));
+    assert.match(compat, CHECKOUT_WITHOUT_CREDENTIALS);
+    assert.ok(compat.includes('ref: ${{ github.sha }}'));
+    assert.ok(compat.includes('package-manager-cache: false'));
+    assert.doesNotMatch(compat, /: write|secrets\./);
+  }
   assert.ok(release.includes("    if: success() && github.ref_type == 'tag' && !inputs.dry_run\n"));
 });
 

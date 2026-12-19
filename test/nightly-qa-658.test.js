@@ -44,7 +44,7 @@ test('#658: every nightly job drops checkout credentials and pins actions to a S
     assert.match(ref, /@[0-9a-f]{40}$/, `${ref} must be pinned`);
   }
   assert.match(flat(hostile), /actions\/checkout@\S+ # v\S+ with: persist-credentials: false/);
-  for (const id of ['qa-scripts', 'upgrade-rollback', 'windows-coverage', 'flake-detector', 'node-compat', 'full-e2e']) {
+  for (const id of ['qa-scripts', 'upgrade-rollback', 'windows-coverage', 'flake-detector', 'node-compat', 'node-compat-windows', 'full-e2e']) {
     assert.match(job(id), /actions\/checkout@\S+ # v\S+ with: persist-credentials: false/, id);
   }
   assert.doesNotMatch(nightly, /\$\{\{\s*(?:github\.(?:event|head_ref)|inputs)/, 'no untrusted expression interpolation');
@@ -78,8 +78,10 @@ test('#726: nightly upgrade and rollback uses the npm release on all three runne
 test('#658: Windows coverage runs the full thresholds and module floors nightly', () => {
   const block = job('windows-coverage');
   assert.ok(block.includes('runs-on: windows-latest'));
-  assert.ok(block.includes('run: npm run test:coverage'));
-  assert.doesNotMatch(block, /--no-fail/);
+  assert.ok(block.includes("node-version: '26'"));
+  assert.ok(block.includes('run: npm run test:coverage -- --cobertura'));
+  assert.ok(block.includes('name: cobertura-coverage-windows'));
+  assert.doesNotMatch(block, /--no-fail|--test-shard|matrix:/);
   const floors = Object.keys(DEFAULT_MODULE_FLOORS);
   assert.ok(floors.length >= 10, 'core safety modules keep per-module floors');
   for (const file of floors) assert.ok(fs.existsSync(path.join(REPO_ROOT, file)), `${file} exists`);
@@ -91,12 +93,18 @@ test('#658: flake detector job repeats the suite 5 times', () => {
   assert.equal(pkg.scripts['test:flake'], 'node ./scripts/flake-detector.mjs');
 });
 
-test('#777: nightly runs cross-OS Node 22/24 compatibility and 3-OS full-e2e', () => {
+test('#777, #1312: nightly splits Windows compatibility from coverage and keeps 3-OS full-e2e', () => {
   const compat = job('node-compat');
-  assert.ok(compat.includes('os: [ubuntu-latest, macos-latest, windows-latest]'));
-  assert.ok(compat.includes("node-version: ['22', '24']"));
-  assert.ok(compat.includes('run: npm run lint'));
+  assert.ok(compat.includes('os: [ubuntu-latest, macos-latest]'));
   assert.ok(compat.includes('run: npm run test:coverage'));
+  const windows = job('node-compat-windows');
+  assert.ok(windows.includes('runs-on: windows-latest'));
+  assert.ok(windows.includes('shard: [1, 2, 3, 4]'));
+  assert.ok(windows.includes('run: node --test --test-shard=${{ matrix.shard }}/4 --test-concurrency=2'));
+  for (const block of [compat, windows]) {
+    assert.ok(block.includes("node-version: ['22', '24']"));
+    assert.ok(block.includes('run: npm run lint'));
+  }
 
   const e2e = job('full-e2e');
   assert.ok(e2e.includes('os: [ubuntu-latest, macos-latest, windows-latest]'));

@@ -301,7 +301,8 @@ test('#777: docs/ci.md includes updated Mermaid diagram and Node version table c
   const diagram = mermaidMatch[1];
   assert.ok(diagram.includes('Security lint'), 'Mermaid diagram must show Security lint');
   assert.ok(diagram.includes('Node 26'), 'Mermaid diagram must show Node 26');
-  assert.equal(diagram.match(/Node 22, 24 x 3 OSes/g)?.length, 2, 'nightly and release compatibility matrices');
+  assert.equal(diagram.match(/Node 22, 24 x 3 OSes<br\/>4 Windows shards per version/g)?.length, 2,
+    'nightly and release compatibility matrices');
   assert.ok(diagram.includes('Nightly QA'), 'Mermaid diagram must show Nightly QA');
 
   // Node version table under ## Node.js support
@@ -312,4 +313,5 @@ test('#777: docs/ci.md includes updated Mermaid diagram and Node version table c
   }
   assert.ok(nightlyYml.includes('node-compat:') && nightlyYml.includes('full-e2e:'));
   assert.ok(releaseYml.includes('node-compat:') && releaseYml.includes('live-e2e:'));
+  for (const workflow of [nightlyYml, releaseYml]) assert.ok(workflow.includes('node-compat-windows:'));
 });
