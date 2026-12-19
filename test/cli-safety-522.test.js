@@ -248,6 +248,8 @@ test('#522 dry-run previews and usage errors never migrate or write activity', a
     ['wsl', '--shutdown', '-n'],
     ['update', 'claude', '--all'],
     ['update', 'claude', 'other'],
+    ['config', 'no-color', 'on', 'off'],
+    ['discover', 'feeds', 'disable', 'hackernews', 'github-breakouts'],
     ['repair'],
     ['status', '--bogus'],
     ['no-such-command'],
@@ -257,6 +259,84 @@ test('#522 dry-run previews and usage errors never migrate or write activity', a
     await hm(args, sb);
     assert.equal(fs.existsSync(path.join(sb.legacyDir, 'config.json')), true, `hm ${args.join(' ')} moved legacy config`);
     assert.equal(fs.existsSync(sb.currentDir), false, `hm ${args.join(' ')} created the config dir`);
+  }
+});
+
+for (const json of [false, true]) {
+  test(`#1347 ${json ? 'JSON' : 'human'}: reject surplus settings and feed targets before any write`, () => {
+    const sb = sandbox();
+    sb.env.HM_CONFIG_DIR = sb.currentDir;
+    sb.env.HM_CACHE_DIR = sb.env.XDG_CACHE_HOME;
+    sb.env.HM_NO_AUTO_BACKUP = '1';
+    const run = (args) => hm(json ? [...args, '--json'] : args, sb);
+    for (const args of [
+      ['config', 'no-color', 'off'],
+      ['config', 'timeout', '15s'],
+      ['config', 'pin', 'claude', '1.2.3'],
+      ['discover', 'feeds', 'enable', 'hackernews'],
+      ['discover', 'feeds', 'enable', 'github-breakouts'],
+    ]) {
+      const res = run(args);
+      assert.equal(res.status, 0, res.stderr || res.stdout);
+      if (json) assert.equal(JSON.parse(res.stdout).ok, true);
+    }
+    const file = path.join(sb.currentDir, 'config.json');
+    const before = fs.readFileSync(file, 'utf8');
+    const saved = JSON.parse(before);
+    assert.equal(saved.noColor, false);
+    assert.equal(saved.networkTimeout, 15000);
+    assert.equal(saved.pinnedVersions.claude, '1.2.3');
+    assert.equal(saved.discover.feeds.hackernews, true);
+    assert.equal(saved.discover.feeds['github-breakouts'], true);
+
+    for (const args of [
+      ['config', 'no-color', 'on', 'off'],
+      ['config', 'timeout', '5s', '30s'],
+      ['config', 'pin', 'claude', 'off', 'extra'],
+      ['discover', 'feeds', 'disable', 'hackernews', 'github-breakouts'],
+      ['config', 'discover', 'disable', 'hackernews', 'github-breakouts'],
+    ]) {
+      const res = run(args);
+      assert.equal(res.status, 2, args.join(' '));
+      if (json) {
+        const error = JSON.parse(res.stdout);
+        assert.equal(error.ok, false);
+        assert.equal(error.code, 'UNEXPECTED_ARG');
+        assert.match(error.hint, /^hm /);
+      } else {
+        assert.match(res.stderr, /Code: UNEXPECTED_ARG/);
+        assert.match(res.stderr, /Usage:/);
+      }
+      assert.equal(fs.readFileSync(file, 'utf8'), before, args.join(' '));
+    }
+  });
+}
+
+test('#1347 check each settings argument limit without echoing surplus input', async () => {
+  const { validateInvocation } = await import('../src/cli/safety.js');
+  const { findCommandSpec } = await import('../src/cli/shared.js');
+  for (const args of [
+    ['config', 'show'], ['config', 'reset'], ['config', 'purge'],
+    ['config', 'NoColor', 'on'], ['config', 'network-timeout', '5s'], ['config', 'ui.tabs.doctor', 'on'],
+    ['config', 'ignore', 'copilot', 'off'], ['config', 'ignored', 'copilot', 'on'],
+    ['config', 'skill-pins', 'clear'], ['config', 'pinned-skill-overrides', 'remove', 'pdf'],
+    ['config', 'backup', 'retention', 'daily', '10'], ['config', 'backup.retention', 'daily', '10'],
+    ['config', 'backup-retention', 'daily', '10'], ['config', 'backup', 'cap', '100mb'],
+    ['config', 'discover-feeds', ' enable ', 'hackernews'], ['config', 'discover', 'reset'],
+    ['config', 'discover.feeds.hackernews', 'off'],
+    ['discover', 'feeds', 'list'], ['discover', 'feeds', 'ENABLE', 'hackernews'],
+    ['discover', 'feeds', 'refresh', 'hackernews'], ['discover', 'feeds', 'remove', 'team'],
+    ['discover', 'feeds', 'add', 'https://example.com/feed.json', 'team'],
+  ]) {
+    const { cmd, flags, positional } = parseCliArgs(args);
+    const validate = (values) => validateInvocation(findCommandSpec(cmd), flags, values);
+    assert.doesNotThrow(() => validate(positional), args.join(' '));
+    assert.throws(() => validate([...positional, 'private-value']), (err) => {
+      assert.equal(err.exitCode, 2);
+      assert.equal(err.code, 'UNEXPECTED_ARG');
+      assert.doesNotMatch([err.message, err.hint, err.usage].join(' '), /private-value/);
+      return true;
+    }, args.join(' '));
   }
 });
 
