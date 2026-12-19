@@ -5,16 +5,17 @@ import { redactForIssue } from './bug-filer.mjs';
 
 const MAX_LABEL = 512;
 
-function summary(value) {
-  return redactForIssue(value, { max: MAX_LABEL }).replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, ' ').trim();
+function summary(value, max = MAX_LABEL) {
+  return redactForIssue(value, { max }).replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, ' ').trim();
 }
 
 // Keep the label bounded without merging tests whose names share a long prefix.
 function identity(value) {
-  const label = summary(value);
-  if (!value || value.length <= MAX_LABEL) return label;
-  const suffix = createHash('sha256').update(value).digest('hex').slice(0, 16);
-  return `${label} [${suffix}]`;
+  // Hash only redacted text. Temporary paths and credentials can change between runs.
+  const label = summary(value, Infinity);
+  if (label.length <= MAX_LABEL) return label;
+  const suffix = createHash('sha256').update(label).digest('hex').slice(0, 16);
+  return `${label.slice(0, MAX_LABEL)}… [${suffix}]`;
 }
 
 function hasDirective(value) {

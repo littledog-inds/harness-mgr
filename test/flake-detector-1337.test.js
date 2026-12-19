@@ -76,6 +76,9 @@ test('#1337: empty directive strings count and long names retain distinct, stabl
   const { failures } = await collectFailures(Readable.from(lines));
   assert.equal(failures.length, 2);
   assert.ok(failures.every((name) => name.length < prefix.length));
+  const repeated = ['one', 'two'].map((dir) => event('fail', { name: `${prefix} /tmp/${dir}` }));
+  const normalized = await collectFailures(Readable.from(flakeReporter(repeated)));
+  assert.equal(normalized.failures.length, 1, 'redacted temporary paths must not change the suffix');
 });
 
 test('#1337: hide external Windows, Unix and WSL paths even for a file-level failure', async () => {
