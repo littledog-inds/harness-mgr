@@ -73,6 +73,21 @@ function findTopRight(grid, x, y, spec, hidden = () => false) {
   return overlap;
 }
 
+/** A dialog over a rule must have its own bottom corners, not junctions inside a wider panel.
+ * @param {string[][]} grid
+ * @param {number} x
+ * @param {number} y
+ * @param {number} x2
+ */
+function hasAsciiDialogBottom(grid, x, y, x2) {
+  for (let i = y + 2; i < grid.length; i++) {
+    const row = grid[i];
+    if (row[x] !== '+' || row[x2] !== '+' || row[x + 1] !== '-' || row[x2 - 1] !== '-') continue;
+    return row[x - 1] !== '-' && row[x2 + 1] !== '-';
+  }
+  return false;
+}
+
 /**
  * Trace one box clockwise from its top-left corner. `covered(x, y)` marks cells hidden under another
  * box (a modal drawn over a panel), which are not tears.
@@ -80,9 +95,11 @@ function findTopRight(grid, x, y, spec, hidden = () => false) {
 function traceBox(grid, x, y, spec, covered, hidden = covered) {
   const sides = spec.style === 'ascii' ? ASCII_SIDES : UNICODE_SIDES;
   const x2 = findTopRight(grid, x, y, spec, hidden);
-  if (x2 < 0) {
+  const overlapsLeft = spec.style === 'ascii' && grid[y][x - 1] === '-';
+  const overlapsRight = spec.style === 'ascii' && grid[y][x2 + 1] === '-';
+  if (x2 < 0 || ((overlapsLeft || overlapsRight) && !hasAsciiDialogBottom(grid, x, y, x2))) {
     // A labelled -+- junction without a matching corner is just a divider.
-    if (spec.style === 'ascii' && grid[y][x - 1] === '-') return null;
+    if (overlapsLeft) return null;
     let end = x + 1;
     while (end < grid[y].length && !covered(end, y)) end++;
     if (end < grid[y].length && !(grid[y][end - 1] === ' ' && grid[y][end - 2] === ' ' && !hidden(end, y))) return null;

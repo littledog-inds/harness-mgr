@@ -67,6 +67,21 @@ test('#1300: a panel divider must not replace the exposed right edge', () => {
   assert.deepEqual(report.boxes[0].tornEdges, ['right']);
 });
 
+test('#1300: a divider cannot close a panel with a missing top-right corner', () => {
+  const rows = ['+- Panel -+---', '|         |   |', '|         |   |', '+---------+---+'];
+  const report = analyzeScreenGeometry(rows.join('\n'));
+  assert.equal(report.ok, false);
+  assert.deepEqual(report.boxes[0].tornEdges, ['top']);
+});
+
+test('#1300: a labelled junction without its own bottom corners is not a dialog', () => {
+  const rows = ['+----+- Tab -+', '|    |       |', '|            |', '+------------+'];
+  const report = analyzeScreenGeometry(rows.join('\n'));
+  assert.equal(report.ok, true);
+  assert.equal(report.boxes.length, 1);
+  assert.equal(report.boxes[0].w, 14);
+});
+
 test('#1300: gallery counts Discover and Doctor actions and accepts intact ASCII dialogs', { timeout: 120_000 }, async (t) => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-gallery-1300-'));
   t.after(() => fs.rmSync(outDir, { recursive: true, force: true, maxRetries: 6 }));
