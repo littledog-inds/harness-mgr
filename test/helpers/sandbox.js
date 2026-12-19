@@ -90,7 +90,7 @@ export function createSandbox(tOrOpts = {}, maybeOpts = {}) {
   const appData = path.join(homeDir, 'AppData', 'Roaming');
   const localAppData = path.join(homeDir, 'AppData', 'Local');
   const configDir = path.join(root, 'config', 'harness-mgr');
-  const cacheDir = path.join(xdgCacheHome, 'harness-mgr');
+  const cacheDir = path.join(process.platform === 'win32' ? localAppData : xdgCacheHome, 'harness-mgr');
   const backupDir = path.join(configDir, 'backups');
   const work = path.join(root, 'work');
   const binDir = path.join(root, 'bin');
@@ -119,7 +119,7 @@ export function createSandbox(tOrOpts = {}, maybeOpts = {}) {
     APPDATA: appData,
     LOCALAPPDATA: localAppData,
     XDG_CONFIG_HOME: xdgConfigHome,
-    XDG_CACHE_HOME: cacheDir,
+    XDG_CACHE_HOME: xdgCacheHome,
     HM_CONFIG_DIR: configDir,
     HM_CACHE_DIR: cacheDir,
     HM_BACKUP_DIR: backupDir,

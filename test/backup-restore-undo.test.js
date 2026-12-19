@@ -145,22 +145,16 @@ function createSandbox(prefix = 'hm-backup-199-') {
     deleteEnv: ['HM_BACKUP_DIR'],
   });
   const configDir = IS_WIN ? path.join(sb.localAppData, 'harness-mgr') : sb.configDir;
-  const cacheDir = IS_WIN ? path.join(sb.localAppData, 'harness-mgr') : sb.cacheDir;
   const backupDir = path.join(configDir, 'backups');
-  for (const d of [configDir, cacheDir]) {
-    fs.mkdirSync(d, { recursive: true });
-  }
+  fs.mkdirSync(configDir, { recursive: true });
   // Preserve lazy 0o700 creation by backup.js and exact XDG / Windows canonical paths (#199).
   fs.rmSync(sb.backupDir, { recursive: true, force: true });
   fs.rmSync(backupDir, { recursive: true, force: true });
   sb.env.XDG_CONFIG_HOME = path.join(sb.root, 'config');
-  sb.env.XDG_CACHE_HOME = path.join(sb.root, 'cache');
   sb.env.HM_CONFIG_DIR = configDir;
-  sb.env.HM_CACHE_DIR = cacheDir;
   return {
     ...sb,
     configDir,
-    cacheDir,
     backupDir,
     appDataDir: sb.appData,
     localAppDataDir: sb.localAppData,

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { getCacheDir } from '../src/platform-dirs.js';
 import { createSandbox, isolateProcessEnv, makeTempDir, writeFileEnsure } from './helpers/sandbox.js';
 import { HM_BIN, REPO_ROOT, runHm, runHmJson } from './helpers/run-hm.js';
 import { createFakePathDir, writeFakeBin } from './helpers/fake-bin.js';
@@ -37,6 +38,13 @@ test('helpers/sandbox creates isolated dirs, config, env, and cleans up via t.af
   const tmp = makeTempDir(t, 'hm-helper-tmp-');
   const ensured = writeFileEnsure(path.join(tmp, 'a', 'b.txt'), 'ok');
   assert.equal(fs.readFileSync(ensured, 'utf8'), 'ok');
+});
+
+test('helpers/sandbox keeps the same cache when a child drops HM_CACHE_DIR', (t) => {
+  const sb = createSandbox(t, { deleteEnv: ['HM_CACHE_DIR'] });
+  assert.equal(Object.hasOwn(sb.env, 'HM_CACHE_DIR'), false);
+  assert.equal(getCacheDir({ env: sb.env }), sb.cacheDir);
+  assert.equal(sb.env.XDG_CACHE_HOME, sb.xdgCacheHome);
 });
 
 test('helpers/sandbox isolateProcessEnv isolates and restores process.env cleanly', () => {
