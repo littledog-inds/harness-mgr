@@ -4,7 +4,7 @@
 [![npm](https://img.shields.io/npm/v/harness-mgr)](https://www.npmjs.com/package/harness-mgr)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
 
-One terminal UI and CLI to find, check, fix, and update the AI coding CLIs on your machine: Claude Code, OpenAI Codex, Cursor, OpenCode, Gemini CLI, and 13 more, with their MCP servers, skills, hooks, rules, and LSPs.
+Use `hm` to find, check, fix, and update AI coding tools from your terminal. It manages Claude Code, OpenAI Codex, Cursor, OpenCode, Gemini CLI, and 13 more, along with their MCP servers, skills, hooks, rules, and LSPs.
 
 ![Harness Manager TUI: Installed view](./docs/images/screenshot-installed.png)
 
@@ -25,6 +25,7 @@ brew install littledog-inds/tap/harness-mgr
 ```bash
 hm                  # open the TUI
 hm status           # list installed CLIs, versions, and available updates
+hm discover for-you # find tools that match your project and installed CLIs
 hm doctor --fix     # find problems and fix the safe ones
 hm update           # update hm itself (hm update --all updates every outdated CLI)
 hm skills sync --all  # sync drifted skill copies to one canonical copy
@@ -34,9 +35,14 @@ Run `hm help <command>` or `man hm` for offline help.
 
 ## How it works
 
-`hm` builds one inventory of your machine. It looks in known install paths, on `PATH`, and in npm and other package managers, then reads each CLI's config, MCP servers, skills, hooks, rules, and LSPs. Doctor checks that inventory, and `--fix` repairs what it can, taking a local backup before each change. The TUI, the `--json` and `--plain` output, the [MCP server](./docs/mcp-server.md), and the [Node.js API](./docs/api.md) all read the same inventory. Everything runs locally with no network telemetry: `--offline` blocks every network call, and `--trace-net` logs each one (see [Privacy](./PRIVACY.md)). Remote control is off by default; [SECURITY.md](./SECURITY.md) covers its threat model.
+`hm` checks known install paths, `PATH`, and package managers. It reads each CLI's config to build an inventory. Doctor, the TUI, the [MCP server](./docs/mcp-server.md), and the [Node.js API](./docs/api.md) use the same inventory. In scripts, use `--json` or `--plain`.
+
+Use `--offline` to block network lookups or `--trace-net` to see the requests `hm` makes. External programs can make their own connections. See [Privacy](./PRIVACY.md) for details. The optional usage counters stay on your machine. Remote control is off by default. [SECURITY.md](./SECURITY.md) covers its threat model.
 
 ## What it does
+
+- Browse the 157-entry Discover catalog in [v2.17.0](./CHANGELOG.md#2170---2026-12-18). Run `hm discover feeds list` to see subscriptions. Discover labels unvetted suggestions and disables installation for those rows.
+- [Connect an agent](./docs/mcp-server.md#install-and-verify) to the local MCP server. It can explain Doctor findings and preview repairs without write access.
 
 - Detects 18 coding CLIs and 24 companion desktop apps, flags duplicates, off-`PATH` binaries, and `x64` binaries on `arm64` hosts, and removes extra copies with `hm dedupe`.
 - `hm doctor` checks JSON, TOML, and YAML configs, Windows MCP quoting, shadowed instruction files (`CLAUDE.md` vs `AGENTS.md`), Node.js LTS/EOL status, plaintext secrets (values never printed), and cache bloat. `hm doctor --live` probes MCP servers and auth; `hm doctor --project --ci` gates pull requests.
@@ -58,7 +64,7 @@ Claude Code, Codex, Cursor, OpenCode, and Gemini CLI get deep (Tier 1) checks; t
 | [Configuration](./docs/configuration.md) | `config.json`, `hm.json`, environment variables, themes, and backups |
 | [MCP server](./docs/mcp-server.md) | Client setup and the `hm mcp-server` tool reference |
 | [API and JSON contracts](./docs/api.md) | ESM imports and versioned `--json` schemas |
-| [Architecture](./docs/architecture.md) | Post-v2.16.0 module map, layer boundaries, and v2.17.0 refactor plan |
+| [Architecture](./docs/architecture.md) | Module map, layer boundaries, and the v2.17.0 refactor |
 | [CI and releases](./docs/ci.md) | CI matrix, required checks, Fuzz Monkey QA (inspired by Netflix's [Chaos Monkey](https://netflix.github.io/chaosmonkey/)), and the release pipeline |
 | [Visual UX review](./docs/ux-review.md) | Capturing TUI screens as images for review |
 | [Trust index](./docs/trust-index.md) | Generated map of security-boundary code |
@@ -72,4 +78,4 @@ Claude Code, Codex, Cursor, OpenCode, and Gemini CLI get deep (Tier 1) checks; t
 See [CONTRIBUTING.md](./CONTRIBUTING.md) for setup, tests, docs checks (`npm run docs:check` / `npm run docs:generate`), and the pull request process.
 Released under the [MIT License](./LICENSE).
 
-*Last reviewed: 2026-12-16*
+*Last reviewed: 2026-12-18*

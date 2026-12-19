@@ -112,6 +112,14 @@ Link every pull request to a same-repo issue with `Closes #<number>` (`Fixes` an
 
 See [CI and release pipeline](./docs/ci.md) for the checks a pull request must pass and how to troubleshoot them.
 
+### Release pull requests
+
+For v2.17.0, run `npm run ux:check` and `npm run test:prepublish -- --check npm-pack` locally after the checks above. The package check installs the tarball in a temporary directory.
+
+Run the full `npm run test:prepublish` suite only on disposable CI runners. Its cleanup can remove local Homebrew taps, and the Windows installer can leave a temporary directory in the user PATH.
+
+After the PR merges, follow the [pre-tag checks](./docs/ci.md#before-you-tag) on `main`. Keep the release untagged until both workflows pass on the same commit.
+
 ### Optional acceptance-criteria preflight
 
 Run this from the repository root after staging a trusted change, passing the linked issue number. Set `TYPESAFE_API_KEY` through your local secret manager to enable the external check. With the repository hook installed, this command opens the normal Git commit editor after the preflight passes:
