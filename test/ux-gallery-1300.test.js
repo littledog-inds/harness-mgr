@@ -82,12 +82,15 @@ test('#1300: a panel divider must not replace the exposed right edge', () => {
 
 test('#1300: a divider cannot hide a missing top-right corner even with a torn outer side', () => {
   const side = '|         |   |';
+  const thumb = '|         |   #text';
   for (const [top, ...sides] of [
     ['+- Panel -+---', side, side],
     ['+- Panel -+---', side, '|         |'],
     ['+- Panel -+--', side, side],
     ['+- Panel -+---', side + 'text', side + 'text'],
     ['+- Panel -+---', side + 'text'],
+    ['+- Panel -+---', thumb, thumb],
+    ['+- Panel -+-----', side, side],
   ]) {
     const rows = [top, ...sides, '+---------+---+'];
     const report = analyzeScreenGeometry(rows.join('\n'));
