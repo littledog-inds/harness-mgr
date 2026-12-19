@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { matchesExclusiveFile, publishLockRecord, removeOwnedFile, writeExclusiveLock } from '../../src/exclusive-file.js';
 import { writeFileAtomic } from '../../src/fs-safe.js';
 import { redactForIssue } from './bug-filer.mjs';
 
@@ -642,9 +643,9 @@ function isPidAlive(pid) {
  */
 function tryRecoverDeadLock(lockPath) {
   const recoverPath = `${lockPath}.recover`;
-  let rfd;
+  const nonce = crypto.randomUUID();
   try {
-    rfd = fs.openSync(recoverPath, 'wx', 0o600);
+    publishLockRecord(recoverPath, JSON.stringify({ nonce }));
   } catch {
     return false;
   }
@@ -652,12 +653,11 @@ function tryRecoverDeadLock(lockPath) {
     const info = inspectLockFile(lockPath);
     if (!info) return false;
     const deadOwner = info.meta && Number.isInteger(info.meta.pid) && !isPidAlive(info.meta.pid);
-    if (!deadOwner) return false;
+    if (!deadOwner || inspectLockFile(recoverPath)?.meta?.nonce !== nonce) return false;
     fs.rmSync(lockPath, { force: true });
     return true;
   } finally {
-    try { fs.closeSync(rfd); } catch { /* ignore */ }
-    fs.rmSync(recoverPath, { force: true });
+    if (inspectLockFile(recoverPath)?.meta?.nonce === nonce) fs.rmSync(recoverPath, { force: true });
   }
 }
 
@@ -671,40 +671,25 @@ function tryRecoverDeadLock(lockPath) {
 function tryAcquireLockFile(lockPath, nonce) {
   const payload = JSON.stringify({ pid: process.pid, nonce, ts: Date.now() });
   const tmpLock = `${lockPath}.init.${process.pid}.${nonce}`;
-  let tfd = null;
+  const write = fd => writeAllSync(fd, payload);
+  const draft = writeExclusiveLock(tmpLock, payload, write);
+  if (!draft.ok) throw draft.error;
   try {
-    tfd = fs.openSync(tmpLock, 'wx', 0o600);
-    writeAllSync(tfd, payload);
-    fs.closeSync(tfd);
-    tfd = null;
-    fs.linkSync(tmpLock, lockPath);
-    return true;
-  } catch (err) {
-    if (tfd !== null) {
-      try { fs.closeSync(tfd); } catch { /* ignore */ }
+    if (!matchesExclusiveFile(tmpLock, draft.identity)) throw new Error('Ledger lock draft changed before publication');
+    try {
+      fs.linkSync(tmpLock, lockPath);
+      return true;
+    } catch (err) {
+      if (err?.code === 'EEXIST') return false;
+      if (!['EPERM', 'EXDEV', 'ENOTSUP'].includes(err?.code)) throw err;
     }
-    const code = err && typeof err === 'object' && 'code' in err ? err.code : '';
-    if (code === 'EEXIST') return false;
-    if (code === 'EPERM' || code === 'EXDEV' || code === 'ENOTSUP') {
-      // Fallback on filesystems without hard links: clean up lockPath if metadata write fails.
-      let fd = null;
-      try {
-        fd = fs.openSync(lockPath, 'wx', 0o600);
-        writeAllSync(fd, payload);
-        fs.closeSync(fd);
-        return true;
-      } catch (fbErr) {
-        if (fd !== null) {
-          try { fs.closeSync(fd); } catch { /* ignore */ }
-          fs.rmSync(lockPath, { force: true });
-        }
-        if (fbErr && typeof fbErr === 'object' && 'code' in fbErr && fbErr.code === 'EEXIST') return false;
-        throw fbErr;
-      }
-    }
-    throw err;
+    // Only a failed link can select the fallback. A write or close error must propagate.
+    const direct = writeExclusiveLock(lockPath, payload, write);
+    if (direct.ok) return true;
+    if (!direct.opened && direct.error?.code === 'EEXIST') return false;
+    throw direct.error;
   } finally {
-    fs.rmSync(tmpLock, { force: true });
+    removeOwnedFile(tmpLock, draft.identity);
   }
 }
 
