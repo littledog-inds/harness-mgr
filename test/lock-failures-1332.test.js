@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -6,6 +7,8 @@ import test from 'node:test';
 import {
   getCacheWipeLockPath, tryCreateLockFile, withCacheWipeLock, withCacheWipeLockAsync, writeFileAtomic,
 } from '../src/fs-safe.js';
+import { runCacheWipeLockAsync } from '../src/cache-wipe-lock-async.js';
+import { OWNER_SCOPE } from '../src/file-lock.js';
 import { appendJsonlFile } from '../scripts/lib/fuzz-monkey-ledger.mjs';
 import { rmTemp } from './helpers/rm-temp.js';
 
@@ -93,20 +96,16 @@ for (const replace of [false, true]) {
       assert.equal(fs.readFileSync(dest, 'utf8'), 'original');
     });
 
-    for (const fallback of [false, true]) {
-      test(`ledger ${fallback ? 'fallback' : 'draft'} ${op} failure closes once and ${outcome}`, t => {
-        const dest = path.join(tempDir(t), 'ledger.jsonl');
-        const lock = dest + '.lock';
-        if (fallback) t.mock.method(fs, 'linkSync', () => { throw Object.assign(new Error('no links'), { code: 'EXDEV' }); });
-        const state = inject(t, p => fallback ? p === lock : p.startsWith(lock + '.init.'), op, replace, 'EPERM');
-        assert.throws(() => appendJsonlFile(dest, []), err => err === state.error);
-        check(t, state, replace);
-        assert.equal(fs.existsSync(dest), false);
-        if (fallback) assert.ok(!fs.readdirSync(path.dirname(dest)).some(p => p.includes('.init.')));
-        else assert.equal(fs.existsSync(lock), false);
-        if (!replace) assert.equal(appendJsonlFile(dest, []).written, 0);
-      });
-    }
+    test(`ledger draft ${op} failure closes once and ${outcome}`, t => {
+      const dest = path.join(tempDir(t), 'ledger.jsonl');
+      const lock = dest + '.lock';
+      const state = inject(t, p => p.startsWith(lock + '.init.'), op, replace, 'EPERM');
+      assert.throws(() => appendJsonlFile(dest, []), err => err === state.error);
+      check(t, state, replace);
+      assert.equal(fs.existsSync(dest), false);
+      assert.equal(fs.existsSync(lock), false);
+      if (!replace) assert.equal(appendJsonlFile(dest, []).written, 0);
+    });
   }
 
   test(`ledger recovery guard close failure closes once and ${outcome}`, t => {
@@ -394,3 +393,490 @@ test('a partial ledger guard and two stat errors cannot block the next recovery'
   assert.equal(appendJsonlFile(dest, [], { dedupe: false }).written, 0);
   assert.equal(fs.existsSync(guard), false);
 });
+
+function noLinks() {
+  throw Object.assign(new Error('no links'), { code: 'EXDEV' });
+}
+
+// Emulate a native helper which can lose its success response after the move.
+function simulateNativeMove(t, file, asyncMove, onMove, timeout = true) {
+  const { linkSync } = fs;
+  t.mock.method(fs, 'linkSync', (from, to) => to === file ? noLinks() : linkSync(from, to));
+  if (asyncMove) t.mock.method(fs.promises, 'link', noLinks);
+  const method = asyncMove ? 'execFile' : 'spawnSync';
+  const original = childProcess[method];
+  t.mock.method(childProcess, method, (cmd, args, opts, ...rest) => {
+    const target = opts?.env?.HM_PUBLISH_PATH || args.at(-1);
+    if (target !== file) return original(cmd, args, opts, ...rest);
+    const source = opts.env.HM_STAGE_PATH || args.at(-2);
+    assert.equal(path.dirname(source), path.dirname(file));
+    try {
+      fs.copyFileSync(source, file, fs.constants.COPYFILE_EXCL);
+    } catch (err) {
+      if (err.code !== 'EEXIST') throw err;
+      if (asyncMove) return rest[0](err, '');
+      return { status: 0, stdout: 'EEXIST' };
+    }
+    fs.unlinkSync(source);
+    onMove();
+    if (!timeout) return asyncMove ? rest[0](null, 'OK') : { status: 0, stdout: 'OK' };
+    const error = Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' });
+    if (asyncMove) return rest[0](error, '');
+    return { error, status: null, stdout: '' };
+  });
+}
+
+for (const acquire of [withCacheWipeLock, withCacheWipeLockAsync]) {
+  test(`${acquire.name} recognizes a successful native move after a timeout`, async t => {
+    const { dir, lock } = cacheFixture(t);
+    const asyncMove = acquire === withCacheWipeLockAsync;
+    let pending;
+    let moved = false;
+    simulateNativeMove(t, lock, asyncMove, () => {
+      moved = true;
+      if (asyncMove) pending = withCacheWipeLock(dir, () => 'entered', { waitMs: 0, onBusy: reason => reason });
+    });
+    assert.equal(await acquire(dir, () => 'entered', { waitMs: 0 }), 'entered');
+    assert.ok(moved);
+    if (asyncMove) assert.match(pending, /active async operation/);
+    assert.equal(fs.existsSync(lock), false);
+    t.mock.restoreAll();
+    assert.equal(withCacheWipeLock(dir, () => 'retry', { waitMs: 0 }), 'retry');
+  });
+}
+
+test('async publication clears the pending marker on failure and preserves a peer', async t => {
+  const { dir, lock } = cacheFixture(t);
+  const { linkSync } = fs;
+  t.mock.method(fs, 'linkSync', (from, to) => to === lock ? noLinks() : linkSync(from, to));
+  t.mock.method(fs.promises, 'link', async () => {
+    fs.writeFileSync(lock, 'peer', { mode: 0o600, flag: 'wx' });
+    throw Object.assign(new Error('busy'), { code: 'EEXIST' });
+  });
+  const opts = { waitMs: 0, busyValue: 'busy' };
+  assert.equal(await withCacheWipeLockAsync(dir, () => 'entered', opts), 'busy');
+  assert.equal(fs.readFileSync(lock, 'utf8'), 'peer');
+  t.mock.restoreAll();
+  fs.unlinkSync(lock);
+  assert.equal(withCacheWipeLock(dir, () => 'retry', opts), 'retry');
+});
+
+test('ledger fallback publishes complete bytes without a second exclusive open', t => {
+  const dest = path.join(tempDir(t), 'ledger.jsonl');
+  const lock = dest + '.lock';
+  const { openSync } = fs;
+  let moves = 0;
+  let publishedPid;
+  simulateNativeMove(t, lock, false, () => {
+    moves++;
+    publishedPid = JSON.parse(fs.readFileSync(lock, 'utf8')).pid;
+  });
+  t.mock.method(fs, 'openSync', (file, flags, ...args) => {
+    if (file === lock) assert.ok(flags !== 'wx' && !(flags & fs.constants.O_EXCL));
+    return openSync(file, flags, ...args);
+  });
+  assert.equal(appendJsonlFile(dest, [], { dedupe: false }).written, 0);
+  assert.equal(moves, 1);
+  assert.equal(publishedPid, process.pid);
+  assert.deepEqual(fs.readdirSync(path.dirname(dest)), []);
+});
+
+test('ledger guard release retries a transient nonce read failure', t => {
+  const dest = path.join(tempDir(t), 'ledger.jsonl');
+  const lock = dest + '.lock';
+  const guard = lock + '.recover';
+  fs.writeFileSync(lock, JSON.stringify({ pid: 999999999 }), { flag: 'wx', mode: 0o600 });
+  simulateNativeMove(t, guard, false, () => {}, false);
+  const { openSync, rmSync } = fs;
+  let releasing = false;
+  let reads = 0;
+  t.mock.method(fs, 'rmSync', (file, opts) => {
+    rmSync(file, opts);
+    if (file === lock) releasing = true;
+  });
+  t.mock.method(fs, 'openSync', (file, ...args) => {
+    if (file === guard && releasing && ++reads === 1) throw Object.assign(new Error('read failed'), { code: 'EIO' });
+    return openSync(file, ...args);
+  });
+  assert.equal(appendJsonlFile(dest, [], { dedupe: false }).written, 0);
+  assert.equal(fs.existsSync(guard), false);
+  assert.equal(reads, 2);
+});
+
+for (const duringRelease of [false, true]) {
+  test(`a changed ledger nonce on the same inode stops ${duringRelease ? 'guard release' : 'dead-owner recovery'}`, t => {
+    const dest = path.join(tempDir(t), 'ledger.jsonl');
+    const lock = dest + '.lock';
+    const guard = lock + '.recover';
+    const dead = JSON.stringify({ pid: 999999999 });
+    fs.writeFileSync(lock, dead, { flag: 'wx', mode: 0o600 });
+    const { openSync, linkSync } = fs;
+    let attempts = 0;
+    let recovering = false;
+    let changed = false;
+    t.mock.method(fs, 'linkSync', (from, to) => {
+      if (to === lock && ++attempts === 2) throw new Error('retried');
+      return linkSync(from, to);
+    });
+    simulateNativeMove(t, guard, false, () => {}, false);
+    t.mock.method(fs, 'openSync', (file, ...args) => {
+      if (file === lock && fs.existsSync(guard)) recovering = true;
+      if (file === guard && recovering && !changed && fs.existsSync(lock) !== duringRelease) {
+        changed = true;
+        fs.writeFileSync(guard, 'x'.repeat(36), { flag: 'w', mode: 0o600 });
+      }
+      return openSync(file, ...args);
+    });
+    assert.throws(() => appendJsonlFile(dest, []), /retried/);
+    t.mock.restoreAll();
+    assert.ok(changed);
+    assert.equal(fs.readFileSync(guard, 'utf8'), 'x'.repeat(36));
+    if (duringRelease) assert.equal(fs.existsSync(lock), false);
+    else assert.equal(fs.readFileSync(lock, 'utf8'), dead);
+  });
+}
+
+for (const timeout of [false, true]) {
+  test(`ledger guard recovery accepts a changed file ID after a native move (timeout=${timeout})`, t => {
+    const dest = path.join(tempDir(t), 'ledger.jsonl');
+    const lock = dest + '.lock';
+    const guard = lock + '.recover';
+    fs.writeFileSync(lock, JSON.stringify({ pid: 999999999 }), { flag: 'wx', mode: 0o600 });
+    let moved = false;
+    simulateNativeMove(t, guard, false, () => { moved = true; }, timeout);
+    const { lstatSync } = fs;
+    t.mock.method(fs, 'lstatSync', (file, opts) => {
+      const st = lstatSync(file, opts);
+      if (st && moved && file === guard && opts?.bigint) st.ino += 1n;
+      return st;
+    });
+    assert.equal(appendJsonlFile(dest, [], { dedupe: false }).written, 0);
+    assert.ok(moved);
+    assert.equal(fs.existsSync(guard), false);
+  });
+}
+
+test('ledger guard release completes short reads before checking the nonce', t => {
+  const dest = path.join(tempDir(t), 'ledger.jsonl');
+  const lock = dest + '.lock';
+  const guard = lock + '.recover';
+  fs.writeFileSync(lock, JSON.stringify({ pid: 999999999 }), { flag: 'wx', mode: 0o600 });
+  const { openSync, readSync } = fs;
+  let guardFd;
+  t.mock.method(fs, 'openSync', (file, ...args) => {
+    const fd = openSync(file, ...args);
+    if (fd === guardFd) guardFd = undefined;
+    if (file === guard) guardFd = fd;
+    return fd;
+  });
+  let shortReads = 0;
+  t.mock.method(fs, 'readSync', (fd, buf, offset, length, pos) => {
+    if (fd === guardFd && length > 7) {
+      shortReads++;
+      return readSync(fd, buf, offset, 7, pos);
+    }
+    return readSync(fd, buf, offset, length, pos);
+  });
+  assert.equal(appendJsonlFile(dest, [], { dedupe: false }).written, 0);
+  assert.ok(shortReads >= 10);
+  assert.equal(fs.existsSync(guard), false);
+});
+
+for (const failures of [1, 2, 5, 6, 10]) {
+  const code = failures === 1 ? 'EMFILE' : 'EBUSY';
+  test(`native ledger move leaves no guard after ${failures} ${code} nonce read errors`, t => {
+    const dest = path.join(tempDir(t), 'ledger.jsonl');
+    const lock = dest + '.lock';
+    const guard = lock + '.recover';
+    fs.writeFileSync(lock, JSON.stringify({ pid: 999999999 }), { flag: 'wx', mode: 0o600 });
+    let moves = 0;
+    simulateNativeMove(t, guard, false, () => { moves++; }, false);
+    const { openSync, unlinkSync } = fs;
+    let busy = 0;
+    let busyUnlink = false;
+    t.mock.method(fs, 'unlinkSync', file => {
+      if (file === guard && failures === 5 && !busyUnlink) {
+        busyUnlink = true;
+        throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      }
+      return unlinkSync(file);
+    });
+    t.mock.method(fs, 'openSync', (file, ...args) => {
+      if (file === guard && busy < failures) {
+        busy++;
+        throw Object.assign(new Error('busy'), { code });
+      }
+      return openSync(file, ...args);
+    });
+    assert.equal(appendJsonlFile(dest, [], { dedupe: false }).written, 0);
+    assert.equal(busy, failures);
+    assert.equal(busyUnlink, failures === 5);
+    assert.equal(moves, failures < 5 ? 1 : 2);
+    assert.equal(fs.existsSync(guard), false);
+  });
+}
+
+test('ledger retries recovery when the guard is busy after the dead-owner read', t => {
+  const dest = path.join(tempDir(t), 'ledger.jsonl');
+  const lock = dest + '.lock';
+  const guard = lock + '.recover';
+  fs.writeFileSync(lock, JSON.stringify({ pid: 999999999 }), { flag: 'wx', mode: 0o600 });
+  const { openSync } = fs;
+  let recovering = false;
+  let busy = false;
+  t.mock.method(fs, 'openSync', (file, ...args) => {
+    if (file === lock && fs.existsSync(guard)) recovering = true;
+    if (file === guard && recovering && !busy) {
+      busy = true;
+      throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+    }
+    return openSync(file, ...args);
+  });
+  assert.equal(appendJsonlFile(dest, [], { dedupe: false }).written, 0);
+  assert.ok(busy);
+  assert.equal(fs.existsSync(guard), false);
+});
+
+test('pending native cleanup refuses a replacement and the next move cannot overwrite it', t => {
+  const { dir, lock } = cacheFixture(t);
+  let moves = 0;
+  simulateNativeMove(t, lock, false, () => { moves++; }, false);
+  const { openSync } = fs;
+  let busy = true;
+  t.mock.method(fs, 'openSync', (file, ...args) => {
+    if (busy && file === lock) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+    return openSync(file, ...args);
+  });
+  const opts = { waitMs: 0, busyValue: 'busy' };
+  assert.equal(withCacheWipeLock(dir, () => 'entered', opts), 'busy');
+  busy = false;
+  fs.writeFileSync(lock, 'peer', { flag: 'w', mode: 0o600 });
+  assert.equal(withCacheWipeLock(dir, () => 'entered', opts), 'busy');
+  assert.equal(moves, 1);
+  assert.equal(fs.readFileSync(lock, 'utf8'), 'peer');
+});
+
+for (const api of ['ledger', 'sync', 'async']) {
+  test(`a fresh process recovers a ${api} guard after a native move crosses the deadline`, t => {
+    const ledger = api === 'ledger';
+    const dest = path.join(tempDir(t), ledger ? 'ledger.jsonl' : 'cache');
+    const lock = ledger ? dest + '.lock' : getCacheWipeLockPath(dest, { create: true });
+    const guard = ledger ? lock + '.recover' : lock.replace(/\.lock$/, '.recover.lock');
+    fs.writeFileSync(lock, 'stale', { flag: 'wx', mode: 0o600 });
+    if (ledger) fs.writeFileSync(lock, JSON.stringify({ pid: 999999999 }));
+    else fs.utimesSync(lock, 1, 1);
+    t.after(() => {
+      for (const file of [lock, guard, guard + '.reclaim1']) fs.rmSync(file, { force: true });
+    });
+    const worker = `
+      import fs from 'node:fs';
+      import childProcess from 'node:child_process';
+      import assert from 'node:assert/strict';
+      import { appendJsonlFile } from ${JSON.stringify(new URL('../scripts/lib/fuzz-monkey-ledger.mjs', import.meta.url).href)};
+      import { withCacheWipeLock, withCacheWipeLockAsync } from ${JSON.stringify(new URL('../src/fs-safe.js', import.meta.url).href)};
+      const [dest, phase, api, guard] = process.argv.slice(1);
+      const opts = { waitMs: 0, busyValue: 'busy' };
+      if (phase === 'publish') {
+        const { linkSync, openSync } = fs;
+        const now = Date.now;
+        let moved = false;
+        let busy = 0;
+        Date.now = () => now() + (moved ? 6000 : 0);
+        fs.linkSync = (from, to) => {
+          if (to === guard) throw Object.assign(new Error('no links'), { code: 'EXDEV' });
+          return linkSync(from, to);
+        };
+        const spawn = childProcess.spawnSync;
+        childProcess.spawnSync = (cmd, args, opts) => {
+          if ((opts.env?.HM_PUBLISH_PATH || args.at(-1)) !== guard) return spawn(cmd, args, opts);
+          const source = opts.env.HM_STAGE_PATH || args.at(-2);
+          fs.copyFileSync(source, guard, fs.constants.COPYFILE_EXCL);
+          fs.unlinkSync(source);
+          moved = true;
+          return { status: 0, stdout: 'OK' };
+        };
+        fs.openSync = (file, ...args) => {
+          if (file === guard && busy < 10) {
+            busy++;
+            throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+          }
+          return openSync(file, ...args);
+        };
+        if (api === 'ledger') assert.throws(() => appendJsonlFile(dest, []), /Timed out waiting for ledger lock/);
+        else assert.equal(withCacheWipeLock(dest, () => 'entered', opts), 'busy');
+        assert.equal(busy, 10);
+        assert.equal(JSON.parse(fs.readFileSync(guard, 'utf8')).pid, process.pid);
+      } else if (api === 'ledger') {
+        assert.equal(appendJsonlFile(dest, [], { dedupe: false }).written, 0);
+      } else {
+        const acquire = api === 'sync' ? withCacheWipeLock : withCacheWipeLockAsync;
+        assert.equal(await acquire(dest, () => 'entered', opts), 'entered');
+      }
+    `;
+    for (const phase of ['publish', 'recover']) {
+      const child = childProcess.spawnSync(process.execPath, ['--input-type=module', '-e', worker, dest, phase, api, guard],
+        { shell: false, encoding: 'utf8', timeout: 20000 });
+      assert.equal(child.status, 0, child.stderr);
+      assert.equal(fs.existsSync(guard), phase === 'publish');
+    }
+    assert.equal(fs.existsSync(lock), false);
+    assert.equal(fs.existsSync(guard + '.reclaim1'), false);
+  });
+}
+
+for (const live of [true, false]) {
+  test(`ledger preserves a ${live ? 'live local' : 'foreign'} recovery guard`, t => {
+    const dest = path.join(tempDir(t), 'ledger.jsonl');
+    const lock = dest + '.lock';
+    const guard = lock + '.recover';
+    const record = JSON.stringify({ pid: live ? process.pid : 999999999, scope: live ? OWNER_SCOPE : 'foreign', nonce: 'peer' });
+    fs.writeFileSync(lock, JSON.stringify({ pid: 999999999 }), { flag: 'wx', mode: 0o600 });
+    fs.writeFileSync(guard, record, { flag: 'wx', mode: 0o600 });
+    const { linkSync } = fs;
+    let attempts = 0;
+    t.mock.method(fs, 'linkSync', (from, to) => {
+      if (to === lock && ++attempts === 2) throw new Error('retried');
+      return linkSync(from, to);
+    });
+    assert.throws(() => appendJsonlFile(dest, []), /retried/);
+    assert.equal(fs.readFileSync(guard, 'utf8'), record);
+    assert.equal(fs.existsSync(lock), true);
+  });
+}
+
+test('async native move recovery rechecks the selected coordination parent', { skip: process.platform === 'win32' }, async t => {
+  const dir = tempDir(t);
+  const lock = path.join(dir, 'lock-test.lock');
+  let moved = false;
+  simulateNativeMove(t, lock, true, () => { moved = true; });
+  let selections = 0;
+  const result = await runCacheWipeLockAsync({
+    validateTargetDirForLock: () => ({ ok: true }),
+    computeCacheCoordKey: () => 'test',
+    ensureCacheCoordDir: () => ++selections === 1 ? dir : null,
+    handleLockUnavailable: (_, reason, code) => code,
+    readSmallRecord: file => ({ raw: fs.readFileSync(file, 'utf8').trim() }),
+  }, dir, () => 'entered');
+  assert.ok(moved);
+  assert.equal(selections, 2);
+  assert.equal(result, 'STORAGE_UNAVAILABLE');
+  assert.equal(fs.existsSync(lock), false);
+});
+
+test('a timed-out native reclaim move still serializes ledger recovery', t => {
+  const dest = path.join(tempDir(t), 'ledger.jsonl');
+  const guard = dest + '.lock.recover';
+  const owner = { pid: 999999999, nonce: 'expired', scope: OWNER_SCOPE };
+  for (const file of [dest + '.lock', guard]) fs.writeFileSync(file, JSON.stringify(owner), { flag: 'wx', mode: 0o600 });
+  let moved = false;
+  simulateNativeMove(t, guard + '.reclaim1', false, () => { moved = true; });
+  assert.equal(appendJsonlFile(dest, [], { dedupe: false }).written, 0);
+  assert.ok(moved);
+  assert.deepEqual(fs.readdirSync(path.dirname(dest)), []);
+});
+
+test('guard inspection uses nonblocking opens and refuses special files', { skip: !fs.constants.O_NONBLOCK }, t => {
+  const dest = path.join(tempDir(t), 'ledger.jsonl');
+  const guard = dest + '.lock.recover';
+  const { openSync, linkSync } = fs;
+  fs.writeFileSync(dest + '.lock', '{}', { flag: 'wx', mode: 0o600 });
+  fs.mkdirSync(guard);
+  let inspected = false;
+  let attempts = 0;
+  t.mock.method(fs, 'openSync', (file, flags, ...args) => {
+    if (file === guard) inspected = Boolean(flags & fs.constants.O_NONBLOCK);
+    return openSync(file, flags, ...args);
+  });
+  t.mock.method(fs, 'linkSync', (from, to) => {
+    if (to === dest + '.lock' && ++attempts === 2) throw new Error('retried');
+    if (to === guard) throw Object.assign(new Error('busy'), { code: 'EEXIST' });
+    return linkSync(from, to);
+  });
+  assert.throws(() => appendJsonlFile(dest, []), /retried/);
+  assert.ok(inspected);
+  assert.ok(fs.lstatSync(guard).isDirectory());
+});
+
+test('async native move retries the first draft stat after the move', async t => {
+  const { dir, lock } = cacheFixture(t);
+  let moved = false;
+  let injected = false;
+  simulateNativeMove(t, lock, true, () => { moved = true; }, false);
+  const { lstatSync } = fs;
+  t.mock.method(fs, 'lstatSync', (file, ...args) => {
+    if (moved && !injected && file.startsWith(lock + '.init.')) {
+      injected = true;
+      throw Object.assign(new Error('stat failed'), { code: 'EIO' });
+    }
+    return lstatSync(file, ...args);
+  });
+  assert.equal(await withCacheWipeLockAsync(dir, () => 'entered'), 'entered');
+  assert.ok(injected);
+  assert.equal(fs.existsSync(lock), false);
+  t.mock.restoreAll();
+  assert.equal(withCacheWipeLock(dir, () => 'retry', { waitMs: 0 }), 'retry');
+});
+
+for (const acquire of [withCacheWipeLock, withCacheWipeLockAsync]) {
+  test(`${acquire.name} cannot defer abandoned guard removal past its own claim`, async t => {
+    const { dir, lock, guard } = cacheFixture(t);
+    const next = guard + '.reclaim1';
+    t.after(() => fs.rmSync(next, { force: true }));
+    const dead = JSON.stringify({ pid: 999999999, nonce: 'dead', scope: OWNER_SCOPE });
+    const peer = JSON.stringify({ pid: process.pid, nonce: 'peer', scope: OWNER_SCOPE });
+    fs.writeFileSync(guard, dead, { flag: 'wx', mode: 0o600 });
+    fs.writeFileSync(lock, 'stale', { flag: 'wx', mode: 0o600 });
+    fs.utimesSync(lock, 1, 1);
+    const { openSync } = fs;
+    let faults = 0;
+    t.mock.method(fs, 'openSync', (file, ...args) => {
+      if (file === guard && fs.existsSync(next)) {
+        faults++;
+        throw Object.assign(new Error('busy'), { code: 'EMFILE' });
+      }
+      return openSync(file, ...args);
+    });
+    const opts = { waitMs: 0, busyValue: 'busy' };
+    assert.equal(await acquire(dir, () => 'entered', opts), 'busy');
+    t.mock.restoreAll();
+    assert.ok(faults >= 2);
+    assert.doesNotThrow(() => fs.writeFileSync(next, peer, { flag: 'wx', mode: 0o600 }),
+      'the async or sync claimant must release its own guard');
+    assert.equal(await acquire(dir, () => 'entered', opts), 'busy');
+    assert.equal(fs.readFileSync(guard, 'utf8'), dead);
+    assert.equal(fs.readFileSync(next, 'utf8'), peer);
+    fs.unlinkSync(next);
+    assert.equal(await acquire(dir, () => 'retry', opts), 'retry');
+  });
+}
+
+for (const acquire of [withCacheWipeLock, withCacheWipeLockAsync]) {
+  test(`${acquire.name} leaves the base guard intact when a peer claims an intermediate generation`, async t => {
+    const { dir, lock, guard } = cacheFixture(t);
+    const first = guard + '.reclaim1';
+    const second = guard + '.reclaim2';
+    t.after(() => {
+      for (const file of [first, second]) fs.rmSync(file, { force: true });
+    });
+    const dead = JSON.stringify({ pid: 999999999, nonce: 'dead', scope: OWNER_SCOPE });
+    const peer = JSON.stringify({ pid: process.pid, nonce: 'peer', scope: OWNER_SCOPE });
+    for (const file of [guard, first]) fs.writeFileSync(file, dead, { flag: 'wx', mode: 0o600 });
+    fs.writeFileSync(lock, 'stale', { flag: 'wx', mode: 0o600 });
+    fs.utimesSync(lock, 1, 1);
+    const { linkSync } = fs;
+    t.mock.method(fs, 'linkSync', (from, to) => {
+      if (to === second) {
+        // Another reclaimer retired only the first generation. A live peer took its place.
+        fs.unlinkSync(first);
+        fs.writeFileSync(first, peer, { flag: 'wx', mode: 0o600 });
+      }
+      return linkSync(from, to);
+    });
+    const opts = { waitMs: 0, busyValue: 'busy' };
+    assert.equal(await acquire(dir, () => 'entered', opts), 'busy');
+    assert.equal(fs.readFileSync(first, 'utf8'), peer);
+    assert.equal(fs.existsSync(second), false);
+    assert.equal(fs.readFileSync(guard, 'utf8'), dead);
+    assert.equal(fs.readFileSync(lock, 'utf8'), 'stale');
+  });
+}

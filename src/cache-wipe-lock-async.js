@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { matchesExclusiveFile, prepareLockDraft } from './exclusive-file.js';
+import { deferOwnedCleanup, guardsToRelease, matchesExclusiveFile, prepareLockDraft, movedLockIdentity, ownsGuardChain, recoveryCandidates } from './exclusive-file.js';
 import { isHardLinkUnavailable, linkOrMoveNoReplaceAsync } from './publish-no-replace.js';
 import { prepareCoordParentAsync, runWithoutSyncWindowsCoordParent, withLockedCoordParent } from './coord-parents.js';
 
@@ -20,6 +20,8 @@ const CACHE_WIPE_LOCK_MAX_RECOVERIES = 4;
 /** Per-directory keys currently owned by an active `withCacheWipeLockAsync` call in this process (key -> lockPayload). */
 const heldAsyncLockOwners = new Map();
 const recoveringKeys = new Set();
+// Concurrent contenders can await native publication for the same key.
+const pendingPublishers = new Map();
 
 /**
  * Return `true` when an async cache wipe lock for `coordKey` is currently held in this process,
@@ -30,7 +32,7 @@ const recoveringKeys = new Set();
  * @returns {boolean}
  */
 export function isAsyncCacheWipeLockHeld(coordKey) {
-  return heldAsyncLockOwners.has(coordKey) || recoveringKeys.has(coordKey);
+  return heldAsyncLockOwners.has(coordKey) || recoveringKeys.has(coordKey) || pendingPublishers.has(coordKey);
 }
 
 /**
@@ -144,28 +146,39 @@ function isSameCoordDirIdentity(coordDir, expected) {
  * @returns {Promise<boolean>}
  */
 async function trySerializedStaleLockRecoveryAsync(lockPath, recoverPath, coordKey, readSmallRecord, isPidAlive) {
-  const recoverPayload = `${process.pid}:${crypto.randomBytes(8).toString('hex')}`;
   if (recoveringKeys.has(coordKey)) return false;
   recoveringKeys.add(coordKey);
-  let acquired = false;
+  let guards;
   try {
-    const guard = await createLockFileOwnedAsync(recoverPath, recoverPayload);
-    if (!guard.ok) return false;
-    acquired = true;
+    for (const candidate of recoveryCandidates(recoverPath)) {
+      const guard = await createLockFileOwnedAsync(candidate.file, candidate.record);
+      if (guard.ok === true) {
+        guards = [...candidate.abandoned, { file: candidate.file, identity: guard.identity }];
+        break;
+      }
+      if (guard.error?.code !== 'EEXIST') return false;
+    }
+    if (!guards) return false;
     const record = readSmallRecord(lockPath);
     if (!record || Date.now() - record.mtimeMs <= CACHE_WIPE_LOCK_STALE_MS) return false;
     const match = /^(\d+):/.exec(record.raw);
     const canReclaim = !match || !isPidAlive(Number(match[1]));
-    if (!canReclaim) return false;
-    await unlinkWithAsyncRetry(lockPath);
+    if (!canReclaim || !ownsGuardChain(guards)) return false;
+    await unlinkWithAsyncRetry(lockPath, () => ownsGuardChain(guards));
     return true;
   } catch {
     return false;
   } finally {
     try {
-      if (acquired) await unlinkWithAsyncRetry(recoverPath, () => readSmallRecord(recoverPath)?.raw === recoverPayload);
-    } catch {
-      /* Recovery guard cleanup is best-effort after settlement. */
+      for (const guard of guardsToRelease(guards || [])) {
+        const { file, identity } = guard;
+        try {
+          await unlinkWithAsyncRetry(file, () => matchesExclusiveFile(file, identity));
+        } catch {
+          // Only the last guard is ours. Continue to it even if an earlier removal failed.
+          if (guard === guards.at(-1)) deferOwnedCleanup(file, identity);
+        }
+      }
     } finally {
       recoveringKeys.delete(coordKey);
     }
@@ -177,21 +190,47 @@ async function trySerializedStaleLockRecoveryAsync(lockPath, recoverPath, coordK
  * @param {string} lockPath
  * @param {string} lockPayload
  * @param {string} [coordKey]
- * @returns {Promise<{ok: true} | {ok: false, error: any}>}
+ * @returns {Promise<{ok: true, identity: import('./exclusive-file.js').FileIdentity, waited: boolean} | {ok: false, error: any}>}
  */
 async function createLockFileOwnedAsync(lockPath, lockPayload, coordKey) {
-  const { draft, result } = prepareLockDraft(lockPath, `${lockPayload}\n`);
+  const publishedRecord = `${lockPayload}\n`;
+  const { draft, result } = prepareLockDraft(lockPath, publishedRecord);
+  let waited = false;
   try {
     if (result.ok === false) return result;
+    let identity = { ...result.identity, publishedRecord };
     if (!matchesExclusiveFile(draft, result.identity)) throw new Error('Lock draft changed before publication');
     try {
       fs.linkSync(draft, lockPath);
     } catch (err) {
       if (!isHardLinkUnavailable(err?.code)) throw err;
-      await linkOrMoveNoReplaceAsync(draft, lockPath);
+      waited = true;
+      if (coordKey !== undefined) pendingPublishers.set(coordKey, (pendingPublishers.get(coordKey) || 0) + 1);
+      try {
+        let failure;
+        try {
+          await linkOrMoveNoReplaceAsync(draft, lockPath);
+        } catch (moveError) {
+          failure = moveError;
+        }
+        const checks = movedLockIdentity(draft, lockPath, publishedRecord, result.identity, !failure);
+        let step = checks.next();
+        while (step.done === false) {
+          await sleepAsyncMs(step.value, null);
+          step = checks.next();
+        }
+        if (!step.value) throw failure || new Error('Cannot verify published lock');
+        identity = { ...step.value, publishedRecord };
+      } finally {
+        if (coordKey !== undefined) {
+          const remaining = pendingPublishers.get(coordKey) - 1;
+          if (remaining) pendingPublishers.set(coordKey, remaining);
+          else pendingPublishers.delete(coordKey);
+        }
+      }
     }
     if (coordKey !== undefined) heldAsyncLockOwners.set(coordKey, lockPayload);
-    return { ok: true };
+    return { ok: true, identity, waited };
   } catch (error) {
     return { ok: false, error };
   } finally {
@@ -304,6 +343,7 @@ export async function runCacheWipeLockAsync(deps, dir, fn, opts = {}) {
       }
       const attempt = await createLockFileOwnedAsync(lockPath, lockPayload, coordKey);
       if (attempt.ok === true) {
+        waited ||= attempt.waited;
         acquired = true;
         break;
       }
@@ -332,6 +372,7 @@ export async function runCacheWipeLockAsync(deps, dir, fn, opts = {}) {
           recoveries < CACHE_WIPE_LOCK_MAX_RECOVERIES &&
           (await trySerializedStaleLockRecoveryAsync(lockPath, recoverPath, coordKey, readSmallRecord, isPidAlive))
         ) {
+          waited = true;
           recoveries++;
           continue;
         }

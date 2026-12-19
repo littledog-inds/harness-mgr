@@ -5,7 +5,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 
 import { assertAtomicDestination, checkAtomicAlias, stageHasPosixNames, lockWriteTarget, stagePrefix, reapAbandonedStages } from './atomic-stage.js';
-import { matchesExclusiveFile, publishLockRecord, writeExclusiveFile, writeExclusiveLock } from './exclusive-file.js';
+import { claimRecoveryGuard, matchesExclusiveFile, ownsGuardChain, publishLockRecord, releaseRecoveryGuard, writeExclusiveFile, writeExclusiveLock } from './exclusive-file.js';
 import { retryWinTransient, sleepSyncMs } from './file-lock.js';
 import { publishNoReplace, isHardLinkUnavailable } from './publish-no-replace.js';
 import { coordParentCandidates, isWindowsCoordMarkerPotentiallyUnreadable, tryPrepareCoordDirInParent, withLockedCoordParent } from './coord-parents.js';
@@ -844,21 +844,6 @@ function handleLockUnavailable(opts, reason, code = 'LOCK_BUSY') {
 }
 
 /**
- * Publish a complete recovery guard without replacing an existing guard.
- * @param {string} recoverPath
- * @returns {string | null} The owned guard payload if acquired, or `null`.
- */
-function acquireRecoveryGuard(recoverPath) {
-  const payload = `${process.pid}:${crypto.randomBytes(8).toString('hex')}`;
-  try {
-    publishLockRecord(recoverPath, `${payload}\n`);
-    return payload;
-  } catch {
-    return null;
-  }
-}
-
-/**
  * Attempt serialized stale-lock recovery under an exclusive `.recover.lock` guard so two competing
  * processes can never both observe the same dead owner and have the second unlink the first's
  * newly acquired live lock.
@@ -868,25 +853,21 @@ function acquireRecoveryGuard(recoverPath) {
  * @returns {boolean} `true` if a confirmed dead/corrupt stale lock was safely removed.
  */
 function trySerializedStaleLockRecovery(lockPath, recoverPath) {
-  const recoverPayload = acquireRecoveryGuard(recoverPath);
-  if (!recoverPayload) return false;
+  const guards = claimRecoveryGuard(recoverPath);
+  if (!guards) return false;
 
   try {
     const record = readSmallRecord(lockPath);
     if (!record || Date.now() - record.mtimeMs <= CACHE_WIPE_LOCK_STALE_MS) return false;
     const match = /^(\d+):/.exec(record.raw);
     const canReclaim = !match || !isPidAlive(Number(match[1]));
-    if (!canReclaim) return false;
+    if (!canReclaim || !ownsGuardChain(guards)) return false;
     retryWinTransient(() => fs.unlinkSync(lockPath), IS_WIN);
     return true;
   } catch {
     return false;
   } finally {
-    try {
-      if (readSmallRecord(recoverPath)?.raw === recoverPayload) {
-        retryWinTransient(() => fs.unlinkSync(recoverPath), IS_WIN);
-      }
-    } catch { /* best-effort recovery-guard release */ }
+    releaseRecoveryGuard(guards);
   }
 }
 

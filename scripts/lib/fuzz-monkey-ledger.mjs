@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { matchesExclusiveFile, publishLockRecord, removeOwnedFile, writeExclusiveLock } from '../../src/exclusive-file.js';
+import { claimRecoveryGuard, ownsGuardChain, publishLockDraft, releaseRecoveryGuard, removeOwnedFile, writeExclusiveLock } from '../../src/exclusive-file.js';
 import { writeFileAtomic } from '../../src/fs-safe.js';
 import { redactForIssue } from './bug-filer.mjs';
 
@@ -597,7 +597,7 @@ export function assertConfinedPath(rootDir, targetPath) {
 function inspectLockFile(lockPath) {
   let fd;
   try {
-    fd = fs.openSync(lockPath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+    fd = fs.openSync(lockPath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
   } catch (err) {
     if (err && typeof err === 'object' && 'code' in err && err.code === 'ELOOP') {
       throw new Error(`Refusing symlink lockfile: ${path.basename(lockPath)}`);
@@ -605,15 +605,15 @@ function inspectLockFile(lockPath) {
     return null;
   }
   try {
-    const st = fs.fstatSync(fd);
-    if (!st.isFile()) return null;
+    const st = fs.fstatSync(fd, { bigint: true });
+    if (!st.isFile() || st.size > 4096n) return null;
     let meta = null;
     try {
       meta = JSON.parse(fs.readFileSync(fd, 'utf8'));
     } catch {
       meta = null;
     }
-    return { mtimeMs: st.mtimeMs, meta };
+    return { meta };
   } finally {
     try { fs.closeSync(fd); } catch { /* ignore */ }
   }
@@ -642,27 +642,28 @@ function isPidAlive(pid) {
  * @param {string} lockPath
  */
 function tryRecoverDeadLock(lockPath) {
-  const recoverPath = `${lockPath}.recover`;
-  const nonce = crypto.randomUUID();
-  try {
-    publishLockRecord(recoverPath, JSON.stringify({ nonce }));
-  } catch {
-    return false;
-  }
+  const guards = claimRecoveryGuard(`${lockPath}.recover`);
+  if (!guards) return false;
   try {
     const info = inspectLockFile(lockPath);
     if (!info) return false;
     const deadOwner = info.meta && Number.isInteger(info.meta.pid) && !isPidAlive(info.meta.pid);
-    if (!deadOwner || inspectLockFile(recoverPath)?.meta?.nonce !== nonce) return false;
+    if (!deadOwner) return false;
+    try {
+      if (!ownsGuardChain(guards)) return false;
+    } catch (err) {
+      if (['EIO', 'EPERM', 'EACCES', 'EBUSY', 'ENOENT'].includes(err?.code)) return false;
+      throw err;
+    }
     fs.rmSync(lockPath, { force: true });
     return true;
   } finally {
-    if (inspectLockFile(recoverPath)?.meta?.nonce === nonce) fs.rmSync(recoverPath, { force: true });
+    releaseRecoveryGuard(guards);
   }
 }
 
 /**
- * Publish an initialized lockfile atomically (`tmp` -> `linkSync`) so a crash can never leave
+ * Publish an initialized lockfile atomically (hard link or no-replace move) so a crash can never leave
  * an empty unrecoverable lockfile behind. Returns `true` if acquired, `false` on `EEXIST`.
  *
  * @param {string} lockPath
@@ -675,19 +676,11 @@ function tryAcquireLockFile(lockPath, nonce) {
   const draft = writeExclusiveLock(tmpLock, payload, write);
   if (!draft.ok) throw draft.error;
   try {
-    if (!matchesExclusiveFile(tmpLock, draft.identity)) throw new Error('Ledger lock draft changed before publication');
-    try {
-      fs.linkSync(tmpLock, lockPath);
-      return true;
-    } catch (err) {
-      if (err?.code === 'EEXIST') return false;
-      if (!['EPERM', 'EXDEV', 'ENOTSUP'].includes(err?.code)) throw err;
-    }
-    // Only a failed link can select the fallback. A write or close error must propagate.
-    const direct = writeExclusiveLock(lockPath, payload, write);
-    if (direct.ok) return true;
-    if (!direct.opened && direct.error?.code === 'EEXIST') return false;
-    throw direct.error;
+    publishLockDraft(tmpLock, lockPath, payload, draft.identity);
+    return true;
+  } catch (err) {
+    if (err?.code === 'EEXIST') return false;
+    throw err;
   } finally {
     removeOwnedFile(tmpLock, draft.identity);
   }
@@ -695,7 +688,7 @@ function tryAcquireLockFile(lockPath, nonce) {
 
 /**
  * Acquire an owner-aware exclusive advisory lockfile to serialize concurrent writers to the same
- * JSONL ledger file. Lock metadata is published atomically via hard link, dead-owner recovery is
+ * JSONL ledger file. Lock metadata is published atomically, dead-owner recovery is
  * serialized behind a dedicated `.recover` lock, and release verifies this writer's nonce.
  *
  * @param {string} targetFile

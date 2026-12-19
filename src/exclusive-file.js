@@ -2,9 +2,9 @@
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import { isHardLinkUnavailable, publishNoReplace } from './publish-no-replace.js';
-import { retryWinTransient } from './file-lock.js';
+import { OWNER_SCOPE, retryWinTransient, sleepSyncMs } from './file-lock.js';
 
-/** @typedef {{ dev: bigint, ino: bigint, birthtimeNs: bigint, ctimeNs: bigint }} FileIdentity */
+/** @typedef {{ dev: bigint, ino: bigint, birthtimeNs: bigint, ctimeNs: bigint, publishedRecord?: string }} FileIdentity */
 
 /**
  * Capture the identity after even a partial write (exFAT can assign the inode on first write).
@@ -63,27 +63,73 @@ export function writeExclusiveFile(file, write, fsOps = fs, mode = 0o600) {
  * @param {FileIdentity} identity
  * @param {typeof fs} [fsOps]
  */
-export function matchesExclusiveFile(file, identity, fsOps = fs) {
+function matchesEntry(file, identity, fsOps = fs) {
   const entry = fsOps.lstatSync(file, { bigint: true, throwIfNoEntry: false });
   if (!entry?.isFile() || identity.ino === 0n || entry.dev !== identity.dev || entry.ino !== identity.ino) return false;
   // On volumes without birth time Node can report ctime instead. Publishing a
   // hard link changes ctime on both names, but leaves the device and inode intact.
   return entry.birthtimeNs === identity.birthtimeNs ||
-    (entry.nlink > 1n && identity.birthtimeNs === identity.ctimeNs && entry.birthtimeNs === entry.ctimeNs);
+    ((entry.nlink > 1n || identity.publishedRecord !== undefined) && identity.birthtimeNs === identity.ctimeNs && entry.birthtimeNs === entry.ctimeNs);
+}
+
+/**
+ * A published guard can outlive its draft link. Require its nonce too, since
+ * an inode can be reused on a filesystem that substitutes ctime for birth time.
+ * @param {string} file
+ * @param {FileIdentity} identity
+ * @param {typeof fs} [fsOps]
+ */
+export function matchesExclusiveFile(file, identity, fsOps = fs) {
+  if (identity.publishedRecord === undefined) return matchesEntry(file, identity, fsOps);
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return matchesEntry(file, identity, fsOps) && matchesOwnerRecord(file, identity.publishedRecord, identity);
+    } catch (err) {
+      if (attempt || err?.code !== 'EIO') throw err;
+    }
+  }
+}
+
+// Keep proof of failed publication cleanup for the next attempt in this
+// process. Never carry a deletion decision across a retry: recheck the nonce.
+const pendingCleanup = new Map();
+
+/** @param {string} file @param {FileIdentity} identity */
+export function deferOwnedCleanup(file, identity) {
+  if (identity.publishedRecord) pendingCleanup.set(file, { dev: identity.dev, identity });
+}
+
+/** @param {string} file */
+function retryPendingCleanup(file) {
+  const pending = pendingCleanup.get(file);
+  if (!pending) return;
+  try {
+    const entry = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+    if (entry?.isFile() && entry.dev === pending.dev) {
+      const identity = pending.identity ?? { ...entry, publishedRecord: pending.record };
+      if (matchesExclusiveFile(file, identity)) fs.unlinkSync(file);
+    }
+    pendingCleanup.delete(file);
+  } catch (err) {
+    if (err?.code === 'ENOENT') pendingCleanup.delete(file);
+    // Keep the proof on I/O failure. Exclusive publication still refuses a busy path.
+  }
 }
 
 /**
  * @param {string} file
  * @param {FileIdentity} identity
+ * @param {boolean} [retain] Never retain a dead owner's cleanup beyond our claim.
  * @feature config-writes
  * @boundary Checks the file type, device, inode and creation time before each unlink attempt.
  */
-export function removeOwnedFile(file, identity) {
+export function removeOwnedFile(file, identity, retain = true) {
   try {
     retryWinTransient(() => {
       if (matchesExclusiveFile(file, identity)) fs.unlinkSync(file);
-    }, process.platform === 'win32');
+    }, process.platform === 'win32' || identity.publishedRecord !== undefined);
   } catch {
+    if (retain) deferOwnedCleanup(file, identity);
     // Cleanup is best-effort. Preserve the original write or close error.
   }
 }
@@ -100,11 +146,16 @@ function matchesOwnerRecord(file, record, entry) {
     (fs.constants.O_NONBLOCK || 0) | (fs.constants.O_NOCTTY || 0);
   const fd = fs.openSync(file, flags);
   try {
-    if (!matchesExclusiveFile(file, entry)) return false;
+    if (!matchesEntry(file, entry)) return false;
     const expected = Buffer.from(record);
     const bytes = Buffer.alloc(expected.length + 1);
-    return fs.readSync(fd, bytes, 0, bytes.length, 0) === expected.length &&
-      expected.every((byte, index) => bytes[index] === byte) && matchesExclusiveFile(file, entry);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const n = fs.readSync(fd, bytes, offset, bytes.length - offset, offset);
+      if (n === 0) break;
+      offset += n;
+    }
+    return offset === expected.length && expected.every((byte, index) => bytes[index] === byte) && matchesEntry(file, entry);
   } finally {
     fs.closeSync(fd);
   }
@@ -147,14 +198,84 @@ export function writeExclusiveLock(file, record, write) {
  * @param {string} record
  */
 export function prepareLockDraft(file, record) {
+  retryPendingCleanup(file);
   const draft = `${file}.init.${crypto.randomUUID()}`;
   const result = writeExclusiveRecord(draft, record);
   return { draft, result };
 }
 
 /**
- * Publish a complete record without replacing a peer. The async cache path uses
- * the nonblocking equivalent for volumes that cannot publish hard links.
+ * FAT can assign a new file ID on rename. A helper may also time out after
+ * the move. Require the draft to be gone and bind the destination to its nonce.
+ * @param {string} draft
+ * @param {string} file
+ * @param {string} record
+ * @param {FileIdentity} identity
+ * @param {boolean} [allowLink] Async publication may succeed via a link on its second attempt.
+ * @returns {Generator<number, FileIdentity | null, void>} Delays for the sync or async caller.
+ */
+export function* movedLockIdentity(draft, file, record, identity, allowLink = false) {
+  let moved;
+  // Verification and cleanup each get a separate bounded backoff. Retain the
+  // first destination identity and recheck it and the nonce on every retry.
+  for (const cleanup of [false, true]) {
+    for (const delay of [0, 10, 25, 50, 100]) {
+      if (delay) yield delay;
+      try {
+        const linked = fs.lstatSync(draft, { throwIfNoEntry: false });
+        if (linked && !allowLink) return null;
+        if (!moved) {
+          const dest = fs.lstatSync(file, { bigint: true });
+          if (!dest.isFile() || dest.dev !== identity.dev || (linked && dest.ino !== identity.ino)) return null;
+          moved = { ...dest, publishedRecord: record };
+        }
+        if (!matchesExclusiveFile(file, moved)) return null;
+        if (!cleanup) return moved;
+        fs.unlinkSync(file);
+        return null;
+      } catch (err) {
+        if (err?.code === 'ENOENT') return null;
+        if (!['EIO', 'EPERM', 'EACCES', 'EBUSY', 'EMFILE', 'ENFILE'].includes(err?.code)) break;
+      }
+    }
+  }
+  pendingCleanup.set(file, { dev: identity.dev, identity: moved, record });
+  return null;
+}
+
+/**
+ * @param {string} draft
+ * @param {string} file
+ * @param {string} record
+ * @param {FileIdentity} identity
+ */
+export function publishLockDraft(draft, file, record, identity) {
+  retryPendingCleanup(file);
+  if (!matchesExclusiveFile(draft, identity)) throw new Error('Lock draft changed before publication');
+  try {
+    fs.linkSync(draft, file);
+  } catch (error) {
+    if (!isHardLinkUnavailable(error?.code)) throw error;
+    let failure;
+    try {
+      publishNoReplace(draft, file);
+    } catch (moveError) {
+      failure = moveError;
+    }
+    const checks = movedLockIdentity(draft, file, record, identity);
+    let step = checks.next();
+    while (step.done === false) {
+      sleepSyncMs(step.value);
+      step = checks.next();
+    }
+    if (!step.value) throw failure || new Error('Cannot verify published lock');
+    return step.value;
+  }
+  return { ...identity, publishedRecord: record };
+}
+
+/**
+ * Publish a complete record without replacing a peer.
  * @param {string} file
  * @param {string} record
  */
@@ -162,14 +283,98 @@ export function publishLockRecord(file, record) {
   const { draft, result } = prepareLockDraft(file, record);
   try {
     if (result.ok === false) throw result.error;
-    if (!matchesExclusiveFile(draft, result.identity)) throw new Error('Lock draft changed before publication');
-    try {
-      fs.linkSync(draft, file);
-    } catch (error) {
-      if (!isHardLinkUnavailable(error?.code)) throw error;
-      publishNoReplace(draft, file);
-    }
+    return publishLockDraft(draft, file, record, result.identity);
   } finally {
     if (result.identity) removeOwnedFile(draft, result.identity);
+  }
+}
+
+/** @typedef {{file: string, identity: FileIdentity}} OwnedGuard */
+
+/** @param {string} file @returns {FileIdentity | null} */
+function deadGuard(file) {
+  const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
+  const fd = fs.openSync(file, flags);
+  try {
+    const entry = fs.fstatSync(fd, { bigint: true });
+    if (!entry.isFile() || entry.size > 256n || !matchesEntry(file, entry)) return null;
+    const buf = Buffer.alloc(257);
+    const length = fs.readSync(fd, buf, 0, buf.length, 0);
+    if (BigInt(length) !== entry.size) return null;
+    const publishedRecord = buf.toString('utf8', 0, length);
+    const owner = JSON.parse(publishedRecord);
+    if (owner?.scope !== OWNER_SCOPE || !Number.isSafeInteger(owner.pid) || owner.pid <= 0 ||
+        typeof owner.nonce !== 'string' || !owner.nonce) return null;
+    try {
+      process.kill(owner.pid, 0);
+    } catch (err) {
+      if (err?.code === 'ESRCH') return { ...entry, publishedRecord };
+    }
+    return null;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/**
+ * As in file-lock.js, only the claimant of the next generation may retire
+ * a dead guard. Revalidate the chain after claiming it: another writer may
+ * have completed recovery between our stale read and exclusive publication.
+ * @param {string} base
+ */
+export function* recoveryCandidates(base) {
+  /** @type {OwnedGuard[]} */
+  const abandoned = [];
+  const record = JSON.stringify({ pid: process.pid, scope: OWNER_SCOPE, nonce: crypto.randomUUID() });
+  for (let n = 0; n < 8; n++) {
+    const file = n ? `${base}.reclaim${n}` : base;
+    yield { file, record, abandoned };
+    const identity = deadGuard(file);
+    if (!identity) return;
+    abandoned.push({ file, identity });
+  }
+}
+
+/** @param {OwnedGuard[]} guards */
+export function ownsGuardChain(guards) {
+  return guards.every(({ file, identity }) => matchesExclusiveFile(file, identity));
+}
+
+/** @param {string} base @returns {OwnedGuard[] | null} */
+export function claimRecoveryGuard(base) {
+  try {
+    for (const { file, record, abandoned } of recoveryCandidates(base)) {
+      try {
+        const identity = publishLockRecord(file, record);
+        return [...abandoned, { file, identity }];
+      } catch (err) {
+        if (err?.code !== 'EEXIST') return null;
+      }
+    }
+  } catch {
+    // A live, unreadable or invalid guard cannot be reclaimed.
+  }
+  return null;
+}
+
+/**
+ * A peer may have claimed an intermediate generation before we published
+ * the last guard. In that case the base still protects the peer's recovery.
+ * @param {OwnedGuard[]} guards
+ */
+export function guardsToRelease(guards) {
+  if (guards.length < 2) return guards;
+  try {
+    if (ownsGuardChain(guards)) return guards;
+  } catch {
+    // Without proof of the full chain, release only our own claim.
+  }
+  return guards.slice(-1);
+}
+
+/** @param {OwnedGuard[]} guards */
+export function releaseRecoveryGuard(guards) {
+  for (const guard of guardsToRelease(guards)) {
+    removeOwnedFile(guard.file, guard.identity, guard === guards.at(-1));
   }
 }
