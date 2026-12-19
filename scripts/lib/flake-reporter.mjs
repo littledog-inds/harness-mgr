@@ -10,6 +10,24 @@ function summary(value, max = MAX_LABEL) {
   return redactForIssue(value, { max }).replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, ' ');
 }
 
+// Prefer a word boundary. Check nearby context with the existing redactor so a
+// credential prefix and value stay together even when the limit falls between them.
+function nameChunk(text, start) {
+  const chunk = text.slice(start, start + REDACTION_CHUNK);
+  if (start + chunk.length === text.length) return chunk;
+  const middle = REDACTION_CHUNK / 2;
+  const offset = chunk.slice(middle).search(/\s/);
+  if (offset < 0) return chunk;
+  const end = start + middle + offset + 1;
+  const left = text.slice(end - 1024, end);
+  const right = text.slice(end, end + 1024);
+  if (summary(left, Infinity) + summary(right, Infinity) !== summary(left + right, Infinity)) {
+    const before = left.trimEnd().lastIndexOf(' ');
+    return text.slice(start, end - left.length + before + 1);
+  }
+  return text.slice(start, end);
+}
+
 // Keep the label bounded without merging tests whose names share a long prefix.
 function identity(value) {
   // Hash only redacted text. Temporary paths and credentials can change between runs.
@@ -18,13 +36,7 @@ function identity(value) {
   const hash = createHash('sha256');
   let label = '';
   for (let i = 0; i < text.length;) {
-    let chunk = text.slice(i, i + REDACTION_CHUNK);
-    if (i + chunk.length < text.length) {
-      // Keep a trailing path or credential together. Bound the scan even for unbroken names.
-      const tail = chunk.slice(REDACTION_CHUNK / 2);
-      const split = tail.search(/\s/);
-      if (split >= 0) chunk = chunk.slice(0, REDACTION_CHUNK / 2 + split + 1);
-    }
+    const chunk = nameChunk(text, i);
     const clean = summary(chunk, Infinity);
     if (!i) label = clean;
     if (chunk.length === text.length && clean.length <= MAX_LABEL) return clean;
