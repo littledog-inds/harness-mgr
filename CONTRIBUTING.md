@@ -38,7 +38,7 @@ The hook uses the review driver from `HEAD`. Set `HM_REVIEWER` for the hook or p
 - Set `HM_REVIEW_FALLBACK=agy` to use Antigravity if Codex or Claude Code is missing or hits a limit. Explicit `codex` only allows this fallback.
 - Set `HM_REVIEW_FALLBACK=none` to keep the diff with one provider. The driver never retries the same provider as a fallback.
 
-Try `npm run review -- --reviewer agy --effort high`. Antigravity uses `gemini-4-neon-high` unless you set `HM_REVIEW_AGY_MODEL`. The `--model` flag overrides the primary model only. Antigravity reads the prompt and diff from stdin in sandboxed plan mode with a 10-minute timeout. Manual runs default to `medium` effort. The hook uses the same effort for both attempts and refuses partial diffs over 262,144 characters for Claude Code and Antigravity.
+Try `npm run review -- --reviewer agy --effort high`. Antigravity uses `gemini-4-neon` unless you set `HM_REVIEW_AGY_MODEL`. Choose a model without an effort suffix so the hook can set the effort for each round. The `--model` flag overrides the primary model only. Antigravity reads the prompt and diff as one `stream-json` message from stdin in sandboxed plan mode with a 10-minute timeout. Manual runs default to `medium` effort. The hook uses the same effort for both attempts and refuses partial diffs over 262,144 characters for Claude Code and Antigravity.
 
 Antigravity must exit successfully with a final `VERDICT: PASS` to pass the hook. A missing verdict, `VERDICT: FAIL`, `VERDICT: BLOCK`, or a P0, P1, or P2 finding blocks the commit. The hook does not resume Antigravity sessions or apply `CODEX_REVIEW_FAIL_OPEN=1` to Antigravity reviews.
 
