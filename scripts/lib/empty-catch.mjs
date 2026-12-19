@@ -36,6 +36,18 @@ export const EMPTY_CATCH_AUDITED_FILES = Object.freeze([
   'src/doctor/fixers/tiers.js',
   'src/dotfiles.js',
   'src/self-update.js',
+  'src/self-update/apply-git.js',
+  'src/self-update/apply-npm.js',
+  'src/self-update/apply-release.js',
+  'src/self-update/apply.js',
+  'src/self-update/check.js',
+  'src/self-update/constants.js',
+  'src/self-update/detect.js',
+  'src/self-update/npm-collision.js',
+  'src/self-update/npm-staging.js',
+  'src/self-update/shim-verify.js',
+  'src/self-update/subprocess-env.js',
+  'src/self-update/unc-guard.js',
   'src/updater.js',
 ]);
 

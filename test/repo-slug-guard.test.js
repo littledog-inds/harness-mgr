@@ -39,7 +39,7 @@ const PATTERNS = [
 // code the exact number of matching lines, so a new old URL there still fails.
 const ALLOWLIST = new Map([
   ['src/registry.js', { lines: 2, reason: 'migrates cached catalog URLs that point at the old repository' }],
-  ['src/self-update.js', { lines: 4, reason: 'recognizes installs that came from the old repository' }],
+  ['src/self-update/detect.js', { lines: 4, reason: 'recognizes installs that came from the old repository' }],
   ['scripts/install.sh', { lines: 2, reason: 'upgrades checkouts whose remote is the old repository' }],
   ['scripts/install.ps1', { lines: 1, reason: 'upgrades checkouts whose remote is the old repository' }],
   ['test/rename-migration-207.test.js', { reason: 'tests migration from the old repository' }],

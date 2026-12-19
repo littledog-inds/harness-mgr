@@ -107,7 +107,7 @@ Outbound HTTP(S) requests, proxy/NO_PROXY routing, remote registry fetches, and 
 | --- | --- |
 | `startRemoteControlServer` | Starts the opt-in IPC and HTTP(S) TUI debug server (refused under the kill-switch) with 256-bit bearer auth, browser and foreign-Host blocking, TLS 1.2+ LAN binds (insecure LAN is read-only, private-source only, and expires), rate, connection, subscriber and wait caps, 64 KiB body caps, and secret-redacted outputs. |
 
-### [`src/self-update.js`](../src/self-update.js)
+### [`src/self-update/check.js`](../src/self-update/check.js)
 
 | Symbol | Boundary |
 | --- | --- |
@@ -422,11 +422,23 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | --- | --- |
 | `execCapture` | Runs a short probe command through captureSubprocess with a timeout and process-tree teardown. |
 
-### [`src/self-update.js`](../src/self-update.js)
+### [`src/self-update/apply-npm.js`](../src/self-update/apply-npm.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `runNpmSelfUpdate` | Runs verified global npm self-update with sanitized PATH, atomic EEXIST collision staging/rollback, and post-update verification. |
+
+### [`src/self-update/apply.js`](../src/self-update/apply.js)
 
 | Symbol | Boundary |
 | --- | --- |
 | `runSelfUpdate` | Updates hm in place for verified git checkouts, release-installer archives, or global npm installs while refusing dirty trees, downgrades, and unmanaged directories. |
+
+### [`src/self-update/subprocess-env.js`](../src/self-update/subprocess-env.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `runDetachedPosixStreamingCommand` | Spawns detached POSIX self-update installer or package-manager commands with shell: false and sanitized environment. |
 
 ### [`src/sessions.js`](../src/sessions.js)
 
@@ -1295,6 +1307,18 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | --- | --- |
 | `cleanupIdentityCheckedDir` | Removes only the identity-verified temporary probe directory created by `createPrivateProbeCwd` without following symlinks or deleting replaced directories. |
 
+### [`src/self-update/apply-release.js`](../src/self-update/apply-release.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `runReleaseSelfUpdate` | Stages the verified release installer script in a private temp directory, runs the non-interruptible swap, and verifies the resulting hm version. |
+
+### [`src/self-update/npm-staging.js`](../src/self-update/npm-staging.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `removeVerifiedCollidingLauncher` | Atomically stages, verifies ownership of, and removes or restores colliding hm launchers during npm self-update without following foreign UNC paths. |
+
 ### [`src/sessions.js`](../src/sessions.js)
 
 | Symbol | Boundary |
@@ -1480,13 +1504,47 @@ Install-mode classification, release version checks, and verified in-place upgra
 | --- | --- |
 | `buildSelfUpdatePreview` | Builds read-only self-update dry-run plans (planned commands, versions, and manual/skipped states) without executing any updater or mutating local installs. |
 
-### [`src/self-update.js`](../src/self-update.js)
+### [`src/self-update/apply-npm.js`](../src/self-update/apply-npm.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `runNpmSelfUpdate` | Runs verified global npm self-update with sanitized PATH, atomic EEXIST collision staging/rollback, and post-update verification. |
+
+### [`src/self-update/apply-release.js`](../src/self-update/apply-release.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `runReleaseSelfUpdate` | Stages the verified release installer script in a private temp directory, runs the non-interruptible swap, and verifies the resulting hm version. |
+
+### [`src/self-update/apply.js`](../src/self-update/apply.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `runSelfUpdate` | Updates hm in place for verified git checkouts, release-installer archives, or global npm installs while refusing dirty trees, downgrades, and unmanaged directories. |
+
+### [`src/self-update/check.js`](../src/self-update/check.js)
 
 | Symbol | Boundary |
 | --- | --- |
 | `checkSelfUpdate` | Queries npm registry or GitHub Releases (with anonymous fallback and redirect probe) for newer hm versions and caches results locally. |
+
+### [`src/self-update/detect.js`](../src/self-update/detect.js)
+
+| Symbol | Boundary |
+| --- | --- |
 | `detectInstallMode` | Classifies the active hm installation (git, homebrew, release, global npm, or manual) using checkout, Cellar, and release ownership markers. |
-| `runSelfUpdate` | Updates hm in place for verified git checkouts, release-installer archives, or global npm installs while refusing dirty trees, downgrades, and unmanaged directories. |
+
+### [`src/self-update/npm-staging.js`](../src/self-update/npm-staging.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `removeVerifiedCollidingLauncher` | Atomically stages, verifies ownership of, and removes or restores colliding hm launchers during npm self-update without following foreign UNC paths. |
+
+### [`src/self-update/subprocess-env.js`](../src/self-update/subprocess-env.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `runDetachedPosixStreamingCommand` | Spawns detached POSIX self-update installer or package-manager commands with shell: false and sanitized environment. |
 
 <a id="remote-control"></a>
 ## `remote-control` - Remote Control

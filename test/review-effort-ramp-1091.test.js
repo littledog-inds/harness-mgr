@@ -194,6 +194,8 @@ test('#1091: isHighRiskReviewPath identifies security/hook/CI paths cross-platfo
     'src/subprocess.js',
     'src/net.js',
     'src/self-update.js',
+    'src/self-update/apply-npm.js',
+    'src\\self-update\\apply-release.js',
     'src/mcp-server.js',
     'src/remote/server.js',
     'src\\remote\\server.js',

@@ -91,7 +91,7 @@ export const DEFAULT_EFFORT_THRESHOLDS = Object.freeze({
   highRiskFilesForHigh: 3,
 });
 
-const HIGH_RISK_PREFIXES = ['.githooks/', '.github/workflows/', 'src/remote/'];
+const HIGH_RISK_PREFIXES = ['.githooks/', '.github/workflows/', 'src/remote/', 'src/self-update/'];
 const HIGH_RISK_EXACT = new Set([
   'scripts/adversarial-review.mjs',
   'src/fs-safe.js',
