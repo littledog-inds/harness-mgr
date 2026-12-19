@@ -987,7 +987,6 @@ export function resolveLiveProbeCommand(activePath, env = process.env, platform 
     const resolvedPwsh = resolveWindowsCommand('pwsh', { env, platform });
     let psExe = null;
     if (
-      resolvedPwsh &&
       !resolvedPwsh.blockedCwdShadow &&
       !resolvedPwsh.isBatch &&
       typeof resolvedPwsh.path === 'string' &&

@@ -175,7 +175,9 @@ internal static class HmLauncher
     private static string ResolveFinalPath(string path)
     {
         if (string.IsNullOrEmpty(path)) return path;
-        SafeFileHandle handle = CreateFileW(
+        // WinGet may link hm.exe into a different directory. Path.GetFullPath
+        // cannot follow that link to the install directory on .NET Framework.
+        using (SafeFileHandle handle = CreateFileW(
             path,
             FILE_READ_ATTRIBUTES,
             FILE_SHARE_ALL,
@@ -183,14 +185,9 @@ internal static class HmLauncher
             OPEN_EXISTING,
             FILE_FLAG_BACKUP_SEMANTICS,
             IntPtr.Zero
-        );
-        if (handle == null || handle.IsInvalid)
+        ))
         {
-            if (handle != null) handle.Dispose();
-            return path;
-        }
-        try
-        {
+            if (handle == null || handle.IsInvalid) return path;
             StringBuilder sb = new StringBuilder(1024);
             uint len = GetFinalPathNameByHandleW(handle, sb, (uint)sb.Capacity, 0);
             if (len == 0) return path;
@@ -198,7 +195,8 @@ internal static class HmLauncher
             {
                 sb = new StringBuilder((int)len + 2);
                 len = GetFinalPathNameByHandleW(handle, sb, (uint)sb.Capacity, 0);
-                if (len == 0) return path;
+                // A rename can grow the final path again between calls.
+                if (len == 0 || len >= sb.Capacity) return path;
             }
             string raw = sb.ToString();
             if (raw.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase))
@@ -210,10 +208,6 @@ internal static class HmLauncher
                 return raw.Substring(4);
             }
             return raw;
-        }
-        finally
-        {
-            handle.Dispose();
         }
     }
 
@@ -231,28 +225,26 @@ internal static class HmLauncher
         return false;
     }
 
+    // .NET Framework lacks Path.Join. Append only fixed relative literals to this prefix.
+    private static string DirectoryPrefix(string dir)
+    {
+        char last = dir[dir.Length - 1];
+        return last == '\\' || last == '/' ? dir : dir + Path.DirectorySeparatorChar;
+    }
+
     private static string FindNodeOnPath()
     {
         string pathEnv = Environment.GetEnvironmentVariable("PATH");
         if (string.IsNullOrEmpty(pathEnv)) return null;
 
+        char[] invalid = Path.GetInvalidPathChars();
         string[] segments = pathEnv.Split(';');
         for (int i = 0; i < segments.Length; i++)
         {
             string dir = segments[i].Trim().Trim('"');
-            if (!IsAbsoluteWindowsDir(dir)) continue;
-            try
-            {
-                string candidate = Path.Combine(dir, "node.exe");
-                if (File.Exists(candidate))
-                {
-                    return candidate;
-                }
-            }
-            catch
-            {
-                // Skip malformed or unavailable PATH entries
-            }
+            if (!IsAbsoluteWindowsDir(dir) || dir.IndexOfAny(invalid) >= 0) continue;
+            string candidate = DirectoryPrefix(dir) + "node.exe";
+            if (File.Exists(candidate)) return candidate;
         }
         return null;
     }
@@ -312,7 +304,7 @@ internal static class HmLauncher
         string exePath = Assembly.GetExecutingAssembly().Location;
         string realExePath = ResolveFinalPath(exePath);
         string appDir = Path.GetDirectoryName(realExePath);
-        string entryScript = string.IsNullOrEmpty(appDir) ? null : Path.Combine(appDir, "bin", "hm.js");
+        string entryScript = string.IsNullOrEmpty(appDir) ? null : DirectoryPrefix(appDir) + @"bin\hm.js";
 
         if (string.IsNullOrEmpty(entryScript) || !File.Exists(entryScript))
         {

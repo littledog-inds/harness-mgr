@@ -9,6 +9,7 @@ virtual VT screen rows without any third-party packages.
 
 import base64
 import codecs
+from contextlib import suppress
 import fcntl
 import json
 import os
@@ -327,10 +328,9 @@ def run_plan(plan):
         fcntl.ioctl(slave_fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
         screen.resize(cols, rows)
         if proc is not None and proc.poll() is None:
-            try:
+            # The child can exit between poll() and this resize notification.
+            with suppress(OSError):
                 os.kill(proc.pid, signal.SIGWINCH)
-            except OSError:
-                pass
 
     def wait_for_resized_frame(target_cols, target_rows, min_line_len, start_offset):
         def ready():
@@ -560,10 +560,9 @@ def run_plan(plan):
             rem = exit_deadline - time.monotonic()
             if rem <= 0:
                 timed_out = True
-                try:
+                # Reap the child even if its process group already exited.
+                with suppress(OSError):
                     os.killpg(proc.pid, signal.SIGKILL)
-                except OSError:
-                    pass
                 proc.wait(timeout=2.0)
                 break
             drain(min(0.1, rem))
@@ -577,15 +576,13 @@ def run_plan(plan):
         )[:2]
     finally:
         if proc is not None and proc.poll() is None:
-            try:
+            # A vanished process group must not prevent closing the PTY.
+            with suppress(OSError):
                 os.killpg(proc.pid, signal.SIGKILL)
-            except OSError:
-                pass
         for fd in (slave_fd, master_fd):
-            try:
+            # Close both ends independently, even if one is already closed.
+            with suppress(OSError):
                 os.close(fd)
-            except OSError:
-                pass
 
     raw_out = bytes(buf)
     return {

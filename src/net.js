@@ -330,7 +330,6 @@ function redactUrlForTrace(rawUrl, { tracePath = false } = {}) {
 }
 
 function redactProxyOriginForTrace(proxyUrl) {
-  if (proxyUrl === null || proxyUrl === undefined) return '';
   const raw = proxyUrl instanceof URL ? proxyUrl.href : String(proxyUrl).trim();
   if (!raw || CTRL_CHAR_RE.test(raw)) return '<redacted-invalid-proxy-url>';
   try {

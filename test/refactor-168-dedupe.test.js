@@ -24,6 +24,7 @@ import {
 } from '../src/ecosystem.js';
 import { getReadNonBlockFlags } from '../src/arch.js';
 import { IS_WIN, normalizeFsPath } from '../src/platform.js';
+import { resolveLiveProbeCommand } from '../scripts/e2e-upgrade-smoke.mjs';
 import { rmTemp } from './helpers/rm-temp.js';
 
 function makeTempDir(prefix) {
@@ -137,6 +138,33 @@ function createSyntheticNativeX64(filePath) {
 }
 
 // ── 1. resolveUtilityProbeInvocation & sync/async utility version probe parity ──
+
+test('#1308: PowerShell probes reject bare and batch hosts and accept an absolute pwsh.exe', async (t) => {
+  const dir = makeTempDir('hm-probe-1308-');
+  t.after(() => cleanupDir(dir));
+  const script = path.join(dir, 'example tool.ps1');
+  const env = { PATH: dir, SystemRoot: 'relative' };
+  writeFileEnsure(script, '');
+  const exe = path.join(dir, 'pwsh.exe');
+  const args = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script, '--version'];
+  for (const host of [null, 'pwsh.cmd', 'pwsh.exe']) {
+    if (host) writeFileEnsure(path.join(dir, host), '');
+    const accepted = IS_WIN && host === 'pwsh.exe';
+    assert.deepEqual(resolveLiveProbeCommand(script, env, 'win32'), accepted ? { cmd: exe, args } : null);
+    if (!IS_WIN) continue;
+    assert.deepEqual(resolveUtilityProbeInvocation(script, { env }),
+      accepted ? { runCmd: exe, runArgs: args, windowsVerbatimArguments: false } : null);
+    const calls = [];
+    await probeLspVersionsAsync([{ path: script, command: 'example' }], {
+      env, allowUntrustedProbes: true, useVersionCache: false,
+      spawn(cmd, argv) {
+        calls.push([cmd, argv]);
+        return createMockSpawnEmitter('example 1.2.3');
+      },
+    });
+    assert.deepEqual(calls, accepted ? [[exe, args]] : []);
+  }
+});
 
 test('#168-1: resolveUtilityProbeInvocation validates paths and shares invocation logic between sync and async probes', async () => {
   assert.equal(resolveUtilityProbeInvocation(''), null);

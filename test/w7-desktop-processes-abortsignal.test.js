@@ -643,6 +643,20 @@ test('scanDesktopApps / isLinuxZedEditorBinary (Linux): pre-aborted & mid-loop a
 
 // ── 3. src/processes.js AbortSignal propagation (Windows, macOS, Linux) ──
 
+test('#1308: tasklist fallback rejects missing and CWD-only results and accepts an absolute PATH match', () => {
+  const candidate = 'C:\\tools\\tasklist.exe';
+  const files = new Set();
+  const opts = {
+    env: { PATH: '.;relative;C:\\tools' },
+    fs: { statSync: (name) => ({ isFile: () => files.has(name) }) },
+  };
+  assert.equal(resolveWindowsTasklistExe(opts), null);
+  files.add(path.win32.join(process.cwd(), 'tasklist.exe'));
+  assert.equal(resolveWindowsTasklistExe(opts), null);
+  files.add(candidate);
+  assert.equal(resolveWindowsTasklistExe(opts), candidate);
+});
+
 test('resolveWindowsTasklistExe resolves trusted System32 absolute path rather than bare tasklist.exe', () => {
   const resolved = resolveWindowsTasklistExe({
     env: { SystemRoot: 'C:\\Windows' },

@@ -52,6 +52,8 @@ import {
   setDefaultNetworkTimeoutMs,
   getDefaultCliTimeoutMs,
   setNetworkDebugLogger,
+  emitNetworkTrace,
+  setNetworkTraceWriter,
   validateEnvTimeout,
   resolveNetworkTimeoutMs,
   shouldBypassProxy,
@@ -79,6 +81,23 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 const BIN_PATH = path.join(REPO_ROOT, 'bin', 'hm.js');
+
+test('#1308: network traces omit direct connections and show only valid proxy origins', (t) => {
+  const lines = [];
+  setNetworkTraceWriter((line) => lines.push(line));
+  t.after(() => setNetworkTraceWriter(null));
+  const proxyUrl = new URL('https://proxy.invalid:8080/private?key=value');
+  proxyUrl.username = 'fixture';
+  const direct = '[hm:net] GET https://target.invalid';
+  for (const proxy of [null, undefined, '', 'direct', proxyUrl, proxyUrl.href, 'invalid proxy']) {
+    emitNetworkTrace({ url: 'https://target.invalid/private', purpose: 'test', proxy });
+  }
+  assert.deepEqual(lines, [
+    ...Array(4).fill(direct + ' (test)\n'),
+    ...Array(2).fill(direct + ' via https://proxy.invalid:8080 (test)\n'),
+    direct + ' via <redacted-invalid-proxy-url> (test)\n',
+  ]);
+});
 
 const [
   { fetchJson, checkLatestVersions, fetchReleaseNotes, resolveGithubLatestReleaseRedirect },
