@@ -349,8 +349,7 @@ export class RefreshController {
       inventory.doctorFsReady = false;
       this.cancelRefreshAbort();
       this.cancelBackgroundHydration();
-      const startWipeMarker = inventory.needsWindowsCoordWarmup() ? await inventory.readInventoryWipeMarkerAsync() : inventory.readInventoryWipeMarker();
-      if (lifecycle.exited || !this.refreshTracker.isCurrent(reqId)) return;
+      if (lifecycle.exited) return;
       const refreshCtrl = new AbortController();
       try {
         setMaxListeners(0, refreshCtrl.signal);
@@ -359,6 +358,7 @@ export class RefreshController {
       }
       this.refreshAbortController = refreshCtrl;
       const { signal } = refreshCtrl;
+      const isRefreshCurrent = () => !lifecycle.exited && !signal.aborted && this.refreshTracker.isCurrent(reqId);
       let resolveHostReady = null;
       const hostReadyPromise = new Promise((resolve) => {
         resolveHostReady = resolve;
@@ -384,9 +384,13 @@ export class RefreshController {
       screen.render();
 
       try {
+        const startWipeMarker = inventory.needsWindowsCoordWarmup()
+          ? await inventory.readInventoryWipeMarkerAsync(signal)
+          : inventory.readInventoryWipeMarker();
+        if (!isRefreshCurrent()) return;
         if (!forceOnline && state.harnesses.length === 0) {
           const fast = await scanHostHarnessesFast().catch(() => null);
-          if (lifecycle.exited || signal.aborted || !this.refreshTracker.isCurrent(reqId)) return;
+          if (!isRefreshCurrent()) return;
           if (fast && Array.isArray(fast.harnesses)) {
             applyConfigPinsAndIgnores(fast.harnesses, loadConfig());
             state.harnesses = fast.harnesses;
@@ -395,7 +399,7 @@ export class RefreshController {
               inventory.syncSettingsHarnessesSafe(state.settingsModal, state.harnesses);
             }
             await loadDoctorWorkerModule();
-            if (lifecycle.exited || signal.aborted || !this.refreshTracker.isCurrent(reqId)) return;
+            if (!isRefreshCurrent()) return;
             state.loading = false;
             inventory.recomputeDoctorDiagnostics();
             settings.rebuildDiscoverCatalog();
@@ -409,7 +413,6 @@ export class RefreshController {
         const bgPromise = inventory.scheduleBackgroundHydration(reqId, hostReadyPromise, startWipeMarker);
 
         // Stream each discovery bucket into the UI as it resolves (#260): no bucket waits for the slowest scanner.
-        const isRefreshCurrent = () => !lifecycle.exited && !signal.aborted && this.refreshTracker.isCurrent(reqId);
         const harnesses = await this.streamHostInventory({ isRefreshCurrent, bypassCaches, inventoryGen, signal });
         if (!isRefreshCurrent() || !harnesses) return;
 
@@ -443,11 +446,9 @@ export class RefreshController {
         });
         if (!upstream || !isRefreshCurrent()) return;
         const { regRes, regError } = upstream;
-        const pendingSave = inventory.persistInventoryCache(inventoryGen, startWipeMarker);
-        if (pendingSave) {
-          await pendingSave;
-          if (!isRefreshCurrent()) return;
-        }
+        const pendingSave = inventory.persistInventoryCache(inventoryGen, startWipeMarker, signal);
+        if (pendingSave) await pendingSave;
+        if (!isRefreshCurrent()) return;
 
         // Auto-scan only WSL distros that are ALREADY running (never auto-wake stopped distros).
         // When forceOnline is true (e.g. manual [r] or after closing a WSL update modal), rescan running distros too.
@@ -457,14 +458,14 @@ export class RefreshController {
         });
         if (wslProbeTargets.length > 0) {
           await this.scanRunningDistros(wslProbeTargets, signal, isRefreshCurrent);
-          if (lifecycle.exited || signal.aborted || !this.refreshTracker.isCurrent(reqId)) return;
+          if (!isRefreshCurrent()) return;
           markBucketFresh(state, 'wsl');
         }
 
         let bgRes = null;
         if (!deferBackgroundScans) {
           bgRes = await bgPromise;
-          if (lifecycle.exited || signal.aborted || !this.refreshTracker.isCurrent(reqId)) return;
+          if (!isRefreshCurrent()) return;
         }
 
         if (forceOnline && !lifecycle.exited && this.refreshTracker.isCurrent(reqId)) {
@@ -546,8 +547,6 @@ export class RefreshController {
     const reqId = this.refreshTracker.current();
     const catalogGen = this.catalogTracker.next();
     const inventoryGen = inventory.inventoryGeneration;
-    const startWipeMarker = inventory.needsWindowsCoordWarmup() ? await inventory.readInventoryWipeMarkerAsync() : inventory.readInventoryWipeMarker();
-    if (lifecycle.exited || this.refreshTracker.current() !== reqId) return;
     state.catalogGen = catalogGen;
     // Registered with the targeted controllers, so a full refresh or exit cancels the in-flight checks.
     const controller = new AbortController();
@@ -557,6 +556,10 @@ export class RefreshController {
     screen.beginBusy('Refreshing upstream versions…');
     screen.render();
     try {
+      const startWipeMarker = inventory.needsWindowsCoordWarmup()
+        ? await inventory.readInventoryWipeMarkerAsync(signal)
+        : inventory.readInventoryWipeMarker();
+      if (!stillCurrent()) return;
       const activeCfg = loadConfig();
       let regRes = null;
       let regError = null;
@@ -586,7 +589,9 @@ export class RefreshController {
       if (!stillCurrent()) return;
       inventory.recomputeDoctorDiagnostics();
       settings.rebuildDiscoverCatalog();
-      inventory.persistInventoryCache(inventoryGen, startWipeMarker);
+      const pendingSave = inventory.persistInventoryCache(inventoryGen, startWipeMarker, signal);
+      if (pendingSave) await pendingSave;
+      if (!stillCurrent()) return;
       const summary = summarizeManualRefreshNotice({
         regRes: catalogCurrent ? regRes : null,
         regError: catalogCurrent ? regError : null,
@@ -641,8 +646,6 @@ export class RefreshController {
     if (lifecycle.exited) return undefined;
     const reqId = this.refreshTracker.current();
     const inventoryGen = inventory.inventoryGeneration;
-    const startWipeMarker = inventory.needsWindowsCoordWarmup() ? await inventory.readInventoryWipeMarkerAsync() : inventory.readInventoryWipeMarker();
-    if (lifecycle.exited || this.refreshTracker.current() !== reqId) return undefined;
     const controller = new AbortController();
     this.targetRefreshControllers.add(controller);
     const { signal } = controller;
@@ -652,6 +655,10 @@ export class RefreshController {
     screen.beginBusy(`Refreshing ${target.name}…`);
     screen.render();
     try {
+      const startWipeMarker = inventory.needsWindowsCoordWarmup()
+        ? await inventory.readInventoryWipeMarkerAsync(signal)
+        : inventory.readInventoryWipeMarker();
+      if (!stillCurrent()) return undefined;
       if (target.kind === 'harness') {
         const res = await scanHostHarnesses({ onlyIds: [target.id], bypassVersionCache: true, signal });
         if (!stillCurrent()) return undefined;
@@ -746,7 +753,9 @@ export class RefreshController {
       inventory.refreshInventoryStale();
       inventory.recomputeDoctorDiagnostics();
       settings.rebuildDiscoverCatalog();
-      inventory.persistInventoryCache(inventoryGen, startWipeMarker);
+      const pendingSave = inventory.persistInventoryCache(inventoryGen, startWipeMarker, signal);
+      if (pendingSave) await pendingSave;
+      if (!stillCurrent()) return undefined;
       if (!quiet) notices.setNotice('ok', `Refreshed ${target.name} (${Date.now() - startedAt}ms)`);
     } catch (err) {
       if (stillCurrent()) notices.setNotice('error', `Refresh of ${target.name} failed: ${err?.message || err}`);

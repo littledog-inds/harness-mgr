@@ -37,7 +37,7 @@
     "src/safe-env.js": 6,
     "src/scanner.js": 25,
     "src/session-usage.js": 4,
-    "src/sessions.js": 24,
+    "src/sessions.js": 22,
     "src/subprocess.js": 16,
     "src/sync/drift-store.js": 4,
     "src/sync/mcp-sync.js": 3,

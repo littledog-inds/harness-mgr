@@ -64,10 +64,11 @@ export class InventoryController {
     return state.status === 'ok' ? state.marker : WIPE_MARKER_UNAVAILABLE;
   };
 
-  readInventoryWipeMarkerAsync = async () => {
+  /** @param {AbortSignal} signal */
+  readInventoryWipeMarkerAsync = async (signal) => {
     if (this.needsWindowsCoordWarmup()) {
-      const parent = await prepareCoordParentAsync(true, { unref: true }).catch(() => null);
-      if (!parent) return WIPE_MARKER_UNAVAILABLE;
+      const parent = await prepareCoordParentAsync(true, { signal }).catch(() => null);
+      if (!parent || signal.aborted) return WIPE_MARKER_UNAVAILABLE;
     }
     return runWithoutSyncWindowsCoordParent(() => this.readInventoryWipeMarker());
   };
@@ -75,27 +76,14 @@ export class InventoryController {
   /**
    * @param {number} [generation]
    * @param {string | null | symbol | undefined} [expectedWipeMarker]
-   * @param {boolean} [afterWarmup]
+   * @param {AbortSignal} [signal]
    */
-  persistInventoryCache = (generation = this.inventoryGeneration, expectedWipeMarker = undefined, afterWarmup = false) => {
+  persistInventoryCache = (generation = this.inventoryGeneration, expectedWipeMarker = undefined, signal = undefined) => {
     const { lifecycle, saveInventoryCacheSvc } = this.session;
-    if (lifecycle.exited || generation !== this.inventoryGeneration) return;
+    if (lifecycle.exited || signal?.aborted || generation !== this.inventoryGeneration) return;
     if (expectedWipeMarker === WIPE_MARKER_UNAVAILABLE) return;
     // Injected services can wrap the same on-disk cache. Only disabled services skip coordination.
     if (!saveInventoryCacheSvc) return;
-    if (IS_WIN && !afterWarmup && !hasFreshCoordParentCache(true)) {
-      return prepareCoordParentAsync(true, { unref: true })
-        .then((parent) => {
-          if (parent && !lifecycle.exited && generation === this.inventoryGeneration) {
-            runWithoutSyncWindowsCoordParent(() =>
-              this.persistInventoryCache(generation, expectedWipeMarker, true)
-            );
-          }
-        })
-        .catch(() => {
-          /* The live rows remain usable if background warmup or optional cache write fails. */
-        });
-    }
     const write = () => {
       const expectedMarker = typeof expectedWipeMarker === 'symbol' ? undefined : expectedWipeMarker;
       if (expectedMarker !== undefined && hasCacheWipeOccurred(this.resolveInventoryCacheDir(), expectedMarker))
@@ -135,6 +123,17 @@ export class InventoryController {
         /* The live rows remain usable if the optional cache write fails. */
       }
     };
+    if (this.needsWindowsCoordWarmup()) {
+      return prepareCoordParentAsync(true, { signal })
+        .then((parent) => {
+          if (parent && !lifecycle.exited && !signal?.aborted && generation === this.inventoryGeneration) {
+            runWithoutSyncWindowsCoordParent(write);
+          }
+        })
+        .catch(() => {
+          /* The live rows remain usable if warmup or the optional cache write fails. */
+        });
+    }
     if (IS_WIN) {
       runWithoutSyncWindowsCoordParent(write);
       return;
@@ -164,7 +163,7 @@ export class InventoryController {
         !hasFreshCoordParentCache(true)
       ) {
         const signal = opts?.signal ?? null;
-        return prepareCoordParentAsync(true, { signal, unref: true })
+        return prepareCoordParentAsync(true, { signal, unref: !signal })
           .then((parent) => {
             if (!parent || signal?.aborted) return;
             try {
@@ -437,7 +436,7 @@ export class InventoryController {
         .catch((err) => recordBgError('Doctor scan', err));
 
       await Promise.all([desktopTask, processTask, ecosystemTask, doctorTask]);
-      if (isStillValid()) await this.persistInventoryCache(inventoryGen, startWipeMarker);
+      if (isStillValid()) await this.persistInventoryCache(inventoryGen, startWipeMarker, signal);
       if (bgErrors.length > 0 && isStillValid()) {
         notices.setNotice('warn', `Background refresh partial error (${bgErrors.join('; ')})`);
         screen.render();

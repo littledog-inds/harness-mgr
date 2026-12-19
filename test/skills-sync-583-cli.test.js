@@ -45,6 +45,7 @@ function runHm(sb, args) {
     XDG_DATA_HOME: path.join(sb.homeDir, '.local', 'share'),
     HM_CONFIG_DIR: sb.configDir,
     NO_COLOR: '1',
+    HM_NO_DEPRECATION: '1',
     COLUMNS: '120',
   };
   delete env.CI;

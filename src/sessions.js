@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { dataParents, openCodeDataDir, safeDataParents, safeDataParentsAsync, topDataSubdirs } from './disk-footprint.js';
 import { IS_WIN, IS_MAC } from './platform.js';
+import { classifyDirentAsync, classifyDirentSync } from './dirent-kind.js';
 import { pruneHarnessCacheSafe } from './cache-prune.js';
 import { getPosixCommandPathDirs } from './inventory-cache.js';
 import {
@@ -216,7 +217,8 @@ function prepareHarnessFootprintSpec(spec) {
     if (typeof c !== 'string' || !c.trim()) continue;
     const norm = normalizePathForCompare(c);
     if (!cacheMetaByNorm.has(norm)) {
-      const meta = { dir: c, norm, bytes: 0, visited: false, scanned: false, capped: false };
+      const parents = dataParents(c, spec.checkParentsFrom || os.homedir());
+      const meta = { dir: c, norm, parents, bytes: 0, visited: false, scanned: false, capped: false };
       cacheMetaByNorm.set(norm, meta);
       cacheDirsOrdered.push(meta);
     }
@@ -273,9 +275,7 @@ function walkFootprintRootSync(
 
   if (rootStat.isSymbolicLink()) return { existed: false, dataBytes: 0, cacheBytes: 0 };
   const rootCacheMeta = cacheMetaByNorm.get(rootNorm) || null;
-  if (rootCacheMeta) {
-    rootCacheMeta.visited = true;
-  }
+  if (rootCacheMeta) rootCacheMeta.visited = true;
 
   if (!rootStat.isDirectory()) {
     const sz = rootStat.size || 0;
@@ -325,14 +325,16 @@ function walkFootprintRootSync(
       counters.harnessEntries += 1;
       counters.totalEntries += 1;
 
-      if (entry.isSymbolicLink() || !entry.isDirectory()) {
-        let sz = 0;
+      if (entry.isSymbolicLink()) return;
+      if (!entry.isDirectory()) {
+        let st;
         try {
-          const st = fsOps.lstatSync(full);
-          if (!st.isDirectory() && !st.isSymbolicLink()) {
-            sz = st.size || 0;
-          }
-        } catch {}
+          st = fsOps.lstatSync(full);
+        } catch {
+          return;
+        }
+        if (st.isDirectory() || st.isSymbolicLink()) return;
+        const sz = st.size || 0;
         if (canDescendData) {
           dataBytes += sz;
           if (frame.topDir && sz) counters.subdirs.set(frame.topDir, (counters.subdirs.get(frame.topDir) || 0) + sz);
@@ -347,22 +349,18 @@ function walkFootprintRootSync(
         return;
       }
 
+      // Node 20 can report Windows junctions as ordinary directories.
+      if (process.platform === 'win32' && !classifyDirentSync(entry, full, { lstatSync: fsOps.lstatSync }).isDirectory) return;
       const matchedCache = cacheMetaByNorm.get(normFull) || null;
       let nextCacheNorms = frame.activeCacheNorms;
       let nextCacheDepth = frame.cacheDepthLeft > 0 ? frame.cacheDepthLeft - 1 : 0;
       if (matchedCache) {
         matchedCache.visited = true;
-        if (!nextCacheNorms.includes(normFull)) {
-          nextCacheNorms = [...nextCacheNorms, normFull];
-        }
+        if (!nextCacheNorms.includes(normFull)) nextCacheNorms = [...nextCacheNorms, normFull];
         nextCacheDepth = Math.max(nextCacheDepth, maxDepth);
       }
       const isNestedDataRoot = isDataRoot && dataDirNormSet && dataDirNormSet.has(normFull);
-      const nextDataDepth = isNestedDataRoot
-        ? maxDepth
-        : frame.dataDepthLeft > 0
-          ? frame.dataDepthLeft - 1
-          : 0;
+      const nextDataDepth = isNestedDataRoot ? maxDepth : Math.max(0, frame.dataDepthLeft - 1);
 
       if ((isDataRoot && nextDataDepth > 0) || (nextCacheNorms.length > 0 && nextCacheDepth > 0)) {
         stack.push({
@@ -461,9 +459,7 @@ async function walkFootprintRootAsync(
 
   if (rootStat.isSymbolicLink()) return { existed: false, dataBytes: 0, cacheBytes: 0, aborted: false };
   const rootCacheMeta = cacheMetaByNorm.get(rootNorm) || null;
-  if (rootCacheMeta) {
-    rootCacheMeta.visited = true;
-  }
+  if (rootCacheMeta) rootCacheMeta.visited = true;
 
   if (!rootStat.isDirectory()) {
     const sz = rootStat.size || 0;
@@ -522,15 +518,17 @@ async function walkFootprintRootAsync(
         if (signal?.aborted) return true;
       }
 
-      if (entry.isSymbolicLink() || !entry.isDirectory()) {
-        let sz = 0;
+      if (entry.isSymbolicLink()) return false;
+      if (!entry.isDirectory()) {
+        let st;
         try {
-          const st = await fsp.lstat(full);
-          if (!st.isDirectory() && !st.isSymbolicLink()) {
-            sz = st.size || 0;
-          }
-        } catch {}
+          st = await fsp.lstat(full);
+        } catch {
+          return Boolean(signal?.aborted);
+        }
         if (signal?.aborted) return true;
+        if (st.isDirectory() || st.isSymbolicLink()) return false;
+        const sz = st.size || 0;
         if (canDescendData) {
           dataBytes += sz;
           if (frame.topDir && sz) counters.subdirs.set(frame.topDir, (counters.subdirs.get(frame.topDir) || 0) + sz);
@@ -545,22 +543,20 @@ async function walkFootprintRootAsync(
         return false;
       }
 
+      if (process.platform === 'win32') {
+        const kind = await classifyDirentAsync(entry, full, { lstat: fsp.lstat });
+        if (signal?.aborted || !kind.isDirectory) return Boolean(signal?.aborted);
+      }
       const matchedCache = cacheMetaByNorm.get(normFull) || null;
       let nextCacheNorms = frame.activeCacheNorms;
       let nextCacheDepth = frame.cacheDepthLeft > 0 ? frame.cacheDepthLeft - 1 : 0;
       if (matchedCache) {
         matchedCache.visited = true;
-        if (!nextCacheNorms.includes(normFull)) {
-          nextCacheNorms = [...nextCacheNorms, normFull];
-        }
+        if (!nextCacheNorms.includes(normFull)) nextCacheNorms = [...nextCacheNorms, normFull];
         nextCacheDepth = Math.max(nextCacheDepth, maxDepth);
       }
       const isNestedDataRoot = isDataRoot && dataDirNormSet && dataDirNormSet.has(normFull);
-      const nextDataDepth = isNestedDataRoot
-        ? maxDepth
-        : frame.dataDepthLeft > 0
-          ? frame.dataDepthLeft - 1
-          : 0;
+      const nextDataDepth = isNestedDataRoot ? maxDepth : Math.max(0, frame.dataDepthLeft - 1);
 
       if ((isDataRoot && nextDataDepth > 0) || (nextCacheNorms.length > 0 && nextCacheDepth > 0)) {
         stack.push({
@@ -661,11 +657,13 @@ export function buildDataDirMap(opts = {}) {
   const HERMES_HOME = isWin ? path.join(LOCAL_APPDATA, 'hermes') : path.join(HOME, '.hermes');
   return {
   claude: {
+    checkParentsFrom: HOME,
     dataDirs: [path.join(HOME, '.claude')],
     // ~/.claude/debug is owned by retention-managed state-bloat (#913)
     cacheDirs: [path.join(HOME, '.claude', 'statsig')],
   },
   codex: {
+    checkParentsFrom: HOME,
     dataDirs: [path.join(HOME, '.codex')],
     cacheDirs: [path.join(HOME, '.codex', 'log')],
   },
@@ -678,16 +676,19 @@ export function buildDataDirMap(opts = {}) {
     cacheDirs: [path.join(HOME, '.cache', 'opencode')],
   },
   agy: {
+    checkParentsFrom: HOME,
     dataDirs: [path.join(HOME, '.gemini', 'antigravity-cli')],
     cacheDirs: [path.join(HOME, '.gemini', 'antigravity-cli', 'cache')],
   },
   gemini: {
+    checkParentsFrom: HOME,
     dataDirs: [path.join(HOME, '.gemini')],
     excludeDataSubdirs: [path.join(HOME, '.gemini', 'antigravity-cli')],
     // Do NOT include ~/.gemini/tmp — Gemini CLI stores resumable project chats under ~/.gemini/tmp/<project>/chats
     cacheDirs: [path.join(HOME, '.gemini', 'cache')],
   },
   hermes: {
+    checkParentsFrom: isWin ? LOCAL_APPDATA : HOME,
     dataDirs: [HERMES_HOME],
     excludeDataSubdirs: ['node', 'tools', 'runtime', 'installs', 'bin'].map((name) => path.join(HERMES_HOME, name)),
     cacheDirs: [
@@ -698,6 +699,7 @@ export function buildDataDirMap(opts = {}) {
     ],
   },
   pi: {
+    checkParentsFrom: HOME,
     dataDirs: [path.join(HOME, '.pi')],
     cacheDirs: [path.join(HOME, '.pi', 'agent', 'cache')],
   },
@@ -810,6 +812,7 @@ export function attachDiskFootprints(harnesses, opts = {}) {
         counters.capped = true;
         break;
       }
+      if (!safeDataParents(cMeta.parents, fsOps)) continue;
       const res = walkFootprintRootSync(cMeta.dir, cMeta.norm, {
         isDataRoot: false,
         maxDepth,
@@ -820,13 +823,11 @@ export function attachDiskFootprints(harnesses, opts = {}) {
         counters,
         fsOps,
       });
-      if (res.existed) {
-        cacheBytes += res.cacheBytes;
-      }
+      if (res.existed) cacheBytes += res.cacheBytes;
     }
 
     // If capped before completing measurement of any configured data/cache root, still probe its
-    // existence (1 lstat each) so prune/open actions are not lost due to cap or scan order.
+    // existence without following linked parents so prune/open actions are not lost due to cap or scan order.
     if (counters.capped) {
       const recordedDataDirs = new Set(dataDirSizes.map((entry) => normalizePathForCompare(entry.dir)));
       for (const dEntry of dataDirsOrdered) {
@@ -843,10 +844,9 @@ export function attachDiskFootprints(harnesses, opts = {}) {
       for (const cMeta of cacheDirsOrdered) {
         if ((cMeta.scanned && !cMeta.capped) || cMeta.bytes > 0) continue;
         try {
+          if (!safeDataParents(cMeta.parents, fsOps)) continue;
           const st = fsOps.lstatSync(cMeta.dir);
-          if (!st.isSymbolicLink() && st.isDirectory()) {
-            cMeta.existsWhenCapped = true;
-          }
+          if (!st.isSymbolicLink() && st.isDirectory()) cMeta.existsWhenCapped = true;
         } catch {}
       }
     }
@@ -940,6 +940,7 @@ export async function attachDiskFootprintsAsync(harnesses, opts = {}) {
         counters.capped = true;
         break;
       }
+      if (!(await safeDataParentsAsync(cMeta.parents, fsp))) continue;
       const res = await walkFootprintRootAsync(cMeta.dir, cMeta.norm, {
         isDataRoot: false,
         maxDepth,
@@ -952,9 +953,7 @@ export async function attachDiskFootprintsAsync(harnesses, opts = {}) {
         signal,
       });
       if (res.aborted || signal?.aborted) return harnesses;
-      if (res.existed) {
-        cacheBytes += res.cacheBytes;
-      }
+      if (res.existed) cacheBytes += res.cacheBytes;
     }
 
     if (signal?.aborted) return harnesses;
@@ -977,14 +976,14 @@ export async function attachDiskFootprintsAsync(harnesses, opts = {}) {
         if (signal?.aborted) return harnesses;
         if ((cMeta.scanned && !cMeta.capped) || cMeta.bytes > 0) continue;
         try {
+          if (!(await safeDataParentsAsync(cMeta.parents, fsp)) || signal?.aborted) continue;
           const st = await fsp.lstat(cMeta.dir);
-          if (!st.isSymbolicLink() && st.isDirectory()) {
-            cMeta.existsWhenCapped = true;
-          }
+          if (!st.isSymbolicLink() && st.isDirectory()) cMeta.existsWhenCapped = true;
         } catch {}
       }
     }
 
+    if (signal?.aborted) return harnesses;
     finishFootprint(h, counters, dataDirSizes, cacheDirsOrdered, dataBytes, cacheBytes);
 
     await yieldFootprintTick(signal);

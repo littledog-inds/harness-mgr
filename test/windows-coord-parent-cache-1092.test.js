@@ -18,7 +18,9 @@ import {
   WINDOWS_COORD_PARENT_CACHE_TTL_MS,
   windowsCoordParent,
 } from '../src/windows-coord-parent.js';
-import { createWindowsCoordVerifier } from '../src/windows-coord-helper.js';
+import { createWindowsCoordVerifier, getDefaultWindowsCoordVerifier } from '../src/windows-coord-helper.js';
+import { InventoryController } from '../src/tui/inventory-controller.js';
+import { RefreshController } from '../src/tui/refresh-controller.js';
 import {
   createPersistentPowerShellClient,
   encodeCoordProbeLine,
@@ -86,6 +88,63 @@ function makeFakeAsyncSpawn({ stdout = 'trusted=yes\n', stderr = '', exitCode = 
   };
   return { spawn, calls };
 }
+
+test('#1305 awaited inventory checks keep the Windows worker alive and cancel on exit', async t => {
+  const { profile } = setupDirs(t);
+  t.mock.method(os, 'userInfo', () => ({ homedir: profile }));
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+  t.after(() => Object.defineProperty(process, 'platform', platform));
+  Object.defineProperty(process, 'platform', { value: 'win32' });
+  const probes = [];
+  const writes = [];
+  const session = {
+    opts: {}, state: { harnesses: [], utilities: [] }, lifecycle: { exited: false }, services: {},
+    screen: { beginBusy() {}, endBusy() {}, render() {} },
+    saveInventoryCacheSvc: snapshot => writes.push(snapshot),
+  };
+  const inventory = session.inventory = new InventoryController(session);
+  const refresh = session.refresh = new RefreshController(session);
+  inventory.needsWindowsCoordWarmup = () => true;
+  inventory.inventoryLive.harnesses = [];
+  const verify = t.mock.method(getDefaultWindowsCoordVerifier(), 'verifyAsync', async (_path, _dirs, opts) => {
+    probes.push(opts);
+    session.lifecycle.exited = true;
+    refresh.cancelRefreshAbort();
+    return new Map([['trusted', 'yes']]);
+  });
+  for (const run of [
+    () => refresh.refreshAll(),
+    () => refresh.refreshVersionsOnly(),
+    () => refresh.refreshTarget({ kind: 'harness', id: 'demo', name: 'Demo' }),
+    () => {
+      refresh.refreshAbortController = new AbortController();
+      return inventory.persistInventoryCache(0, undefined, refresh.refreshAbortController.signal);
+    },
+  ]) {
+    session.lifecycle.exited = false;
+    await run();
+    assert.equal(probes.length, 1);
+    const probe = probes.pop();
+    assert.equal(probe.unref, false);
+    assert.equal(probe.signal?.aborted, true);
+    assert.equal(refresh.targetRefreshControllers.size, 0);
+    assert.equal(refresh.refreshAbortController, null);
+    assert.deepEqual(writes, []);
+  }
+
+  // A successful probe must still respect invalidation while the write was pending.
+  session.lifecycle.exited = false;
+  verify.mock.mockImplementation(async () => new Map([['trusted', 'yes']]));
+  const { signal } = new AbortController();
+  const pending = inventory.persistInventoryCache(0, undefined, signal);
+  inventory.invalidateInventory(undefined, { memoryOnly: true });
+  inventory.inventoryLive.harnesses = [];
+  await pending;
+  assert.deepEqual(writes, []);
+  clearWindowsCoordParentCache();
+  await inventory.persistInventoryCache(inventory.inventoryGeneration, undefined, signal);
+  assert.deepEqual(writes, [{ harnesses: [] }]);
+});
 
 test('windowsCoordParent caches unchanged directories strictly and re-verifies on any timestamp drift', t => {
   const s = setupDirs(t);
