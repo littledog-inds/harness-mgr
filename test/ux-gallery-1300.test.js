@@ -45,18 +45,31 @@ test('#1300: an ASCII dialog hides only the covered portion of the panel sides',
     '|        | |        |',
     '+--------+ +--------+',
   ];
-  for (const top of [rows[3], '|     +- Title -+-- |', '| ----+- Title -+-- |']) {
+  for (const [top, bottom] of [
+    [rows[3], rows[5]],
+    ['|     +- Title -+-- |', rows[5]],
+    ['| ----+- Title -+-- |', rows[5]],
+    ['| ----+- Title -+-- |', '| ----+---------+-- |'],
+  ]) {
     const frame = rows.slice();
     frame[3] = top;
+    frame[5] = bottom;
     const report = analyzeScreenGeometry(frame.join('\r\n'));
     assert.deepEqual(report.boxes.map((b) => [b.x, b.y, b.w, b.closed]), [
       [1, 1, 10, true], [12, 1, 10, true], [7, 4, 11, true],
-    ], top);
+    ], `${top} / ${bottom}`);
   }
   rows[2] = '|          |        |';
   const torn = analyzeScreenGeometry(rows.join('\n'));
   assert.equal(torn.ok, false);
   assert.deepEqual(torn.boxes[0].tornEdges, ['right']);
+});
+
+test('#1300: a dialog clipped at the frame boundary still needs a bottom edge', () => {
+  const rows = ['----+- Title -+--', '    |         |', '    |         |'];
+  const report = analyzeScreenGeometry(rows.join('\n'));
+  assert.equal(report.ok, false);
+  assert.deepEqual(report.boxes[0].tornEdges, ['bottom']);
 });
 
 test('#1300: a panel divider must not replace the exposed right edge', () => {
