@@ -8,21 +8,25 @@ import { isPathInsideDir, lstatSafe, realpathSafe } from './fs-safe.js';
 import { readFileBoundedSingleFd } from './diff.js';
 import { redactSensitiveOutput } from './redaction.js';
 import {
-  advanceTomlMultilineState,
   isRemoteOrWslUncPath,
+  resolveLocalPathSafe,
+} from './ecosystem/shared.js';
+import {
+  hasPathScopedClaudeFrontmatter,
+  parseCopilotApplyTo,
+  parseMdcFrontmatter,
+} from './parsers/frontmatter.js';
+import {
+  advanceTomlMultilineState,
   parseTomlKeySegments,
   parseTomlStringArray,
-  resolveLocalPathSafe,
-  stripYamlScalar,
-} from './ecosystem/shared.js';
+} from './parsers/toml.js';
 import {
   MAX_BUDGET_IMPORT_HOPS,
   MAX_BUDGET_IMPORT_VISITS,
   collectBoundedRuleDirFiles,
   countRuleLines,
   extractMarkdownAtImports,
-  hasPathScopedClaudeFrontmatter,
-  parseMdcFrontmatter,
   resolveBudgetImportTarget,
 } from './ecosystem/rules.js';
 
@@ -310,34 +314,6 @@ function collectDirectoryChain(absCwd, { gitRoot, homeDir, includeGlobal, maxHop
     cur = parent;
   }
   return chain;
-}
-
-/**
- * Parse Copilot `.github/instructions/*.instructions.md` YAML frontmatter `applyTo` scalar.
- *
- * @param {string} rawText
- * @returns {string | null}
- */
-function parseCopilotApplyTo(rawText) {
-  if (typeof rawText !== 'string' || !rawText) return null;
-  const clean = rawText.replace(/^\uFEFF/, '');
-  const lines = clean.split(/\r?\n/);
-  if (!/^---[ \t]*$/.test(lines[0] || '')) return null;
-  let closeIdx = -1;
-  for (let i = 1; i < lines.length; i++) {
-    if (/^(?:---|\.\.\.)[ \t]*$/.test(lines[i])) {
-      closeIdx = i;
-      break;
-    }
-  }
-  if (closeIdx === -1) return null;
-  for (let i = 1; i < closeIdx; i++) {
-    const m = /^applyTo[ \t]*:[ \t]*(.*)$/i.exec(lines[i]);
-    if (!m) continue;
-    const val = stripYamlScalar(m[1].trim());
-    if (val) return val;
-  }
-  return null;
 }
 
 /**

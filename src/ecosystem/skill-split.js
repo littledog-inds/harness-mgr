@@ -11,7 +11,9 @@ import { normalizeFsPath } from '../platform.js';
 import { redactSecretsText } from '../redaction.js';
 import { stripAnsi } from '../text.js';
 import { MAX_ECO_READ_BYTES, hashTextNormalized, isRemoteOrWslUncPath, resolveLocalPathSafe } from './shared.js';
+import { extractFrontmatterRaw } from '../parsers/frontmatter.js';
 import { DEFAULT_SKILL_LIMITS, lintSkillDisclosure } from './skill-budget.js';
+export { extractFrontmatterRaw };
 import { extractTier3Links, measureSkillDisclosure, measureSkillFile, parseSkillDisclosure } from './skill-tiers.js';
 
 const MAX_SLUG_LEN = 60;
@@ -37,36 +39,6 @@ const REFERENCES_ROUTER_RE = /^(?:references?|reference\s+files?|on-demand\s+ref
 /** @param {string | Buffer} data */
 function sha256(data) {
   return crypto.createHash('sha256').update(data).digest('hex');
-}
-
-/**
- * Extract the verbatim YAML frontmatter block, BOM, EOL style, and body from a SKILL.md string.
- * Preserves every byte of existing frontmatter and custom metadata untouched.
- *
- * @param {string} rawText
- */
-export function extractFrontmatterRaw(rawText) {
-  const src = typeof rawText === 'string' ? rawText : '';
-  const bom = src.startsWith('\uFEFF') ? '\uFEFF' : '';
-  const text = bom ? src.slice(1) : src;
-  const eol = text.includes('\r\n') ? '\r\n' : '\n';
-  const lines = text.split(/\r?\n/);
-  if (lines.length < 3 || lines[0].trim() !== '---') {
-    return { bom, eol, hasFrontmatter: false, frontmatterRaw: '', body: text, bodyStartLine: 1 };
-  }
-  let endIdx = -1;
-  for (let i = 1; i < lines.length; i++) {
-    if (lines[i].trim() === '---') {
-      endIdx = i;
-      break;
-    }
-  }
-  if (endIdx === -1) {
-    return { bom, eol, hasFrontmatter: false, frontmatterRaw: '', body: text, bodyStartLine: 1 };
-  }
-  const frontmatterRaw = lines.slice(0, endIdx + 1).join(eol) + eol;
-  const body = lines.slice(endIdx + 1).join(eol);
-  return { bom, eol, hasFrontmatter: true, frontmatterRaw, body, bodyStartLine: endIdx + 2 };
 }
 
 /**

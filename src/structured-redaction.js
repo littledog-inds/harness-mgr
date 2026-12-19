@@ -1,7 +1,7 @@
 // Structural secret masking shared by doctor fix previews, backup diffs and redacted backup exports.
 // A regex scan cannot see an opaque credential under `env`/`headers` (`"DD_APP_KEY": "a1b2..."`), so
 // JSON/JSONC, TOML and YAML configs mask every string value inside those containers by structure.
-import { parseJsoncWithSpans } from './jsonc.js';
+import { parseJsoncWithSpans } from './parsers/jsonc.js';
 import { redactSecretsText } from './redaction.js';
 
 /** Containers whose child values are credentials or credential-bearing (env vars, HTTP headers, secrets). */

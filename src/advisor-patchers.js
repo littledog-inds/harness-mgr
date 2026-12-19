@@ -8,7 +8,14 @@ import { readRegularFileNoFollowSafe } from './fs-safe.js';
 import { isProtectedBackupAuthPath } from './backup-path-rules.js';
 import { isRemoteOrWslUncPath } from './ecosystem/shared.js';
 import { normalizeFsPath } from './platform.js';
-import { parseJsoncWithSpans } from './jsonc.js';
+import { parseJsoncWithSpans } from './parsers/jsonc.js';
+import {
+  parseYamlFlowMapping,
+  splitYamlFlowKeyValue,
+  splitYamlMappingLine,
+  stripYamlComment,
+  unquoteYamlScalar,
+} from './parsers/yaml.js';
 export { inspectTomlScalarKey, patchTomlScalarConfig } from './advisor-toml.js';
 export { buildRedactedConfigDiffPreview, scrubAdvisorSecretText } from './advisor-diff.js';
 
@@ -653,147 +660,7 @@ export function patchJsonConfig(rawText, segments, nextValue, opts = {}) {
   return { ok: true, afterContent: serialized, changed: true };
 }
 
-// ── Quote-Aware YAML Inspection Helpers ─────────────────────────────────────
-
-function stripYamlComment(rawLine) {
-  let quote = null;
-  for (let i = 0; i < rawLine.length; i++) {
-    const ch = rawLine[i];
-    if (quote) {
-      if (quote === '"' && ch === '\\' && i + 1 < rawLine.length) {
-        i++;
-        continue;
-      }
-      if (ch === quote) quote = null;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      continue;
-    }
-    if (ch === '#' && (i === 0 || /\s/.test(rawLine[i - 1]))) {
-      return rawLine.slice(0, i);
-    }
-  }
-  return rawLine;
-}
-
-function unquoteYamlScalar(rawVal, { lower = true } = {}) {
-  const s = String(rawVal ?? '').trim();
-  if (!s) return '';
-  let decoded = s;
-  if (s.startsWith('"') && s.endsWith('"') && s.length >= 2) {
-    try {
-      decoded = String(JSON.parse(s)).trim();
-    } catch {
-      decoded = s.slice(1, -1).trim();
-    }
-  } else if (s.startsWith("'") && s.endsWith("'") && s.length >= 2) {
-    decoded = s.slice(1, -1).replace(/''/g, "'").trim();
-  }
-  return lower ? decoded.toLowerCase() : decoded;
-}
-
-function parseYamlFlowMapping(inner) {
-  /** @type {string[]} */
-  const entries = [];
-  let start = 0;
-  let quote = null;
-  let depth = 0;
-  for (let i = 0; i < inner.length; i++) {
-    const ch = inner[i];
-    if (quote) {
-      if (quote === '"' && ch === '\\') {
-        i++;
-        continue;
-      }
-      if (quote === "'" && ch === "'" && inner[i + 1] === "'") {
-        i++;
-        continue;
-      }
-      if (ch === quote) quote = null;
-      continue;
-    }
-    if (ch === '"' || ch === "'") quote = ch;
-    else if (ch === '{' || ch === '[') depth++;
-    else if (ch === '}' || ch === ']') {
-      depth--;
-      if (depth < 0) return null;
-    } else if (ch === ',' && depth === 0) {
-      entries.push(inner.slice(start, i));
-      start = i + 1;
-    }
-  }
-  if (quote || depth !== 0) return null;
-  entries.push(inner.slice(start));
-  return entries;
-}
-
-function splitYamlFlowKeyValue(entry) {
-  let quote = null;
-  let depth = 0;
-  for (let i = 0; i < entry.length; i++) {
-    const ch = entry[i];
-    if (quote) {
-      if (quote === '"' && ch === '\\') {
-        i++;
-        continue;
-      }
-      if (quote === "'" && ch === "'" && entry[i + 1] === "'") {
-        i++;
-        continue;
-      }
-      if (ch === quote) quote = null;
-      continue;
-    }
-    if (ch === '"' || ch === "'") quote = ch;
-    else if (ch === '{' || ch === '[') depth++;
-    else if (ch === '}' || ch === ']') depth--;
-    else if (ch === ':' && depth === 0) {
-      const rawKey = entry.slice(0, i).trim();
-      const isQuotedKey =
-        (rawKey.startsWith('"') && rawKey.endsWith('"')) || (rawKey.startsWith("'") && rawKey.endsWith("'"));
-      const next = entry[i + 1];
-      if (!isQuotedKey && next !== undefined && !/\s/.test(next)) continue;
-      return { key: unquoteYamlScalar(rawKey, { lower: false }), value: entry.slice(i + 1) };
-    }
-  }
-  return null;
-}
-
-function splitYamlMappingLine(trimmed) {
-  let quote = null;
-  for (let i = 0; i < trimmed.length; i++) {
-    const ch = trimmed[i];
-    if (quote) {
-      if (quote === '"' && ch === '\\') {
-        i++;
-        continue;
-      }
-      if (quote === "'" && ch === "'" && trimmed[i + 1] === "'") {
-        i++;
-        continue;
-      }
-      if (ch === quote) quote = null;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      continue;
-    }
-    if (ch === ':') {
-      const rawKey = trimmed.slice(0, i).trim();
-      if (!rawKey) return null;
-      const isQuotedKey =
-        (rawKey.startsWith('"') && rawKey.endsWith('"') && rawKey.length >= 2) ||
-        (rawKey.startsWith("'") && rawKey.endsWith("'") && rawKey.length >= 2);
-      const next = trimmed[i + 1];
-      if (!isQuotedKey && next !== undefined && !/\s/.test(next)) continue;
-      return { key: unquoteYamlScalar(rawKey, { lower: false }), value: trimmed.slice(i + 1).trim() };
-    }
-  }
-  return null;
-}
+// ── Quote-Aware YAML Inspection Helpers (shared via ./parsers/yaml.js) ──────
 
 /**
  * Quote-aware inspector for `approvals.mode` in Hermes YAML configs.

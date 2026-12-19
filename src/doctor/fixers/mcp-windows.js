@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import crypto from 'node:crypto';
 import { isShadowedOpenCodeConfig } from '../../ecosystem/mcp-paths.js';
 import { isOpenCodeV2 } from '../../opencode-mcp.js';
-import { jsoncAstToPlain, parseUniqueJsoncWithSpans } from '../../jsonc.js';
+import { jsoncAstToPlain, parseUniqueJsoncWithSpans } from '../../parsers/jsonc.js';
 import { normalizeFsPath } from '../../platform.js';
 import { isPathInsideDir, writeFileAtomic } from '../../fs-safe.js';
 import { createWinMcpNativeRunnerCheck } from '../mcp.js';

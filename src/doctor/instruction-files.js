@@ -7,7 +7,16 @@ import crypto from 'node:crypto';
 import { IS_WIN, normalizeFsPath } from '../platform.js';
 import { isWslWindowsHomeBoundary } from '../wsl-workspace.js';
 import { isPathInsideDir, lstatSafe, realpathSafe } from '../fs-safe.js';
-import { isProtectedAuthFile, advanceTomlMultilineState, parseTomlStringArray, resolveLocalPathSafe } from '../ecosystem/shared.js';
+import { isProtectedAuthFile, resolveLocalPathSafe } from '../ecosystem/shared.js';
+import { splitFrontmatter } from '../parsers/frontmatter.js';
+import {
+  advanceTomlMultilineState,
+  findUnquotedChar,
+  parseTomlKeySegments,
+  parseTomlStringArray,
+  splitTomlAssignment,
+  stripTomlLineComment,
+} from '../parsers/toml.js';
 import {
   CLAUDE_MD_MAX_BYTES,
   DEFAULT_CODEX_PROJECT_DOC_MAX_BYTES,
@@ -15,7 +24,6 @@ import {
 } from './constants.js';
 import { isRemoteOrWslUncPathLocal, verifyNoSymlinkSegments, readConfigTextNoFollowSafe } from './helpers.js';
 import { isWithinAnyRoot } from './instruction-imports.js';
-import { stripTomlLineComment, splitTomlAssignment, parseTomlKeySegments, findUnquotedChar } from './toml.js';
 
 const COLLAPSED_MD_MIN_BYTES = 300;
 const MAX_INSTRUCTION_READ_BYTES = 512 * 1024; // 512 KiB bounded text inspection cap
@@ -487,11 +495,10 @@ export function inspectSkillFrontmatter(text, { truncatedRead = false, totalFile
       bodyLines: 0,
     };
   }
-  const hasBomBeforeFrontmatter = /^\uFEFF---[ \t]*(?:\r?\n|$)/.test(text);
-  const clean = text.startsWith('\uFEFF') ? text.slice(1) : text;
-  const lines = clean.split(/\r?\n/);
-  const hasOpening = lines.length > 0 && /^---[ \t]*$/.test(lines[0]);
-  if (!hasOpening) {
+  const parts = splitFrontmatter(text, { allowEllipsisClose: true, allowLeadingIndent: false });
+  const { hasBomBeforeFrontmatter } = parts;
+  if (!parts.hasFrontmatter) {
+    const clean = text.startsWith('\uFEFF') ? text.slice(1) : text;
     const bodyLines =
       truncatedRead && typeof totalFileLines === 'number' && totalFileLines > 0
         ? totalFileLines
@@ -505,15 +512,7 @@ export function inspectSkillFrontmatter(text, { truncatedRead = false, totalFile
       bodyLines,
     };
   }
-
-  let closeIdx = -1;
-  for (let i = 1; i < lines.length; i++) {
-    if (/^(?:---|\.\.\.)[ \t]*$/.test(lines[i])) {
-      closeIdx = i;
-      break;
-    }
-  }
-  if (closeIdx === -1) {
+  if (parts.unclosed) {
     return {
       hasBomBeforeFrontmatter,
       missingFrontmatter: false,
@@ -524,7 +523,7 @@ export function inspectSkillFrontmatter(text, { truncatedRead = false, totalFile
     };
   }
 
-  const fmLines = lines.slice(1, closeIdx);
+  const { fmLines, closeIdx } = parts;
   let hasName = false;
   let hasDescription = false;
 
@@ -572,7 +571,7 @@ export function inspectSkillFrontmatter(text, { truncatedRead = false, totalFile
   const bodyLines =
     truncatedRead && typeof totalFileLines === 'number' && totalFileLines > 0
       ? Math.max(0, totalFileLines - headerLinesCount)
-      : countTextLines(lines.slice(closeIdx + 1).join('\n'));
+      : countTextLines(parts.bodyLines.join('\n'));
   return {
     hasBomBeforeFrontmatter,
     missingFrontmatter: false,

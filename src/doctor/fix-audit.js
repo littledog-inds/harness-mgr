@@ -21,8 +21,8 @@ import { createWinMcpNativeRunnerCheck } from './mcp.js';
 import { openAndReadNoFollowSingleFd, isRemoteOrWslUncPathLocal } from './helpers.js';
 import { MAX_CONFIG_VALIDATION_BYTES } from './constants.js';
 import { validateConfigSyntax } from './syntax.js';
-import { stripJsoncComments } from '../ecosystem.js';
-import { parseTomlStringArray, parseTomlStringValue } from '../ecosystem/shared.js';
+import { parseJsonOrJsoncSafe } from '../parsers/jsonc.js';
+import { parseTomlStringArray, parseTomlStringValue } from '../parsers/toml.js';
 
 const SEMVER_CORE_RE = /^v?(\d+)\.(\d+)\.(\d+)/;
 
@@ -44,20 +44,6 @@ export function compareSemverSimple(a, b) {
     if (na !== nb) return na < nb ? -1 : 1;
   }
   return 0;
-}
-
-function parseJsonOrJsoncSafe(text, filePath) {
-  try {
-    const clean = String(text || '').replace(/^\uFEFF/, '');
-    if (String(filePath || '').toLowerCase().endsWith('.jsonc') || path.basename(String(filePath || '')).toLowerCase() === 'opencode.json') {
-      const stripped = stripJsoncComments(clean);
-      if (!stripped.ok) return null;
-      return JSON.parse(stripped.text);
-    }
-    return JSON.parse(clean);
-  } catch {
-    return null;
-  }
 }
 
 function containsTomlCmdWrapForUvx(text) {

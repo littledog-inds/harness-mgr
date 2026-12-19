@@ -10,7 +10,8 @@ import { readFileBoundedSingleFd } from '../diff.js';
 import { lstatSafe, writeFileAtomic } from '../fs-safe.js';
 import { normalizeFsPath } from '../platform.js';
 import { MAX_ECO_READ_BYTES, isRemoteOrWslUncPath, resolveLocalPathSafe } from './shared.js';
-import { parseMdcFrontmatter } from './rules.js';
+import { parseMdcFrontmatter, splitFrontmatter } from '../parsers/frontmatter.js';
+import { findTopLevelYamlKeySpan, yamlQuote } from '../parsers/yaml.js';
 import { parseSkillFrontmatter } from './skill-frontmatter.js';
 import { parseSkillDisclosure } from './skill-tiers.js';
 import { buildRedactedTextDiff } from './skill-split.js';
@@ -73,16 +74,6 @@ export function parseGlobListInput(raw) {
 }
 
 /**
- * Quote a YAML double-quoted scalar safely.
- *
- * @param {string} value
- * @returns {string}
- */
-function yamlQuote(value) {
-  return `"${String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
-}
-
-/**
  * Suggest deterministic globs for a Cursor `.cursor/rules/*.mdc` rule based on filename, metadata,
  * body extension hints, or workspace layout.
  *
@@ -125,73 +116,6 @@ export function suggestClaudeSkillPaths({ skillName = '', description = '', body
 }
 
 /**
- * Split a YAML-frontmatter Markdown file into frontmatter lines and body lines, preserving BOM and EOL.
- *
- * @param {string} rawText
- */
-function splitFrontmatterLines(rawText) {
-  const src = typeof rawText === 'string' ? rawText : '';
-  const bom = src.startsWith('\uFEFF') ? '\uFEFF' : '';
-  const text = bom ? src.slice(1) : src;
-  const eol = text.includes('\r\n') ? '\r\n' : '\n';
-  const lines = text.split(/\r?\n/);
-  if (lines.length < 2 || !/^---[ \t]*$/.test(lines[0] || '')) {
-    return { bom, eol, hasFrontmatter: false, unclosed: false, openLine: '---', closeLine: '---', fmLines: /** @type {string[]} */ ([]), bodyLines: lines };
-  }
-  let closeIdx = -1;
-  for (let i = 1; i < lines.length; i++) {
-    if (/^(?:---|\.\.\.)[ \t]*$/.test(lines[i])) {
-      closeIdx = i;
-      break;
-    }
-  }
-  if (closeIdx === -1) {
-    return { bom, eol, hasFrontmatter: true, unclosed: true, openLine: lines[0], closeLine: '---', fmLines: /** @type {string[]} */ ([]), bodyLines: [] };
-  }
-  return {
-    bom,
-    eol,
-    hasFrontmatter: true,
-    unclosed: false,
-    openLine: lines[0],
-    closeLine: lines[closeIdx],
-    fmLines: lines.slice(1, closeIdx),
-    bodyLines: lines.slice(closeIdx + 1),
-  };
-}
-
-/**
- * Find the span `[start, endExclusive)` of a top-level YAML key (including any indented block lines).
- *
- * @param {string[]} fmLines
- * @param {(lowerKey: string) => boolean} matchKey
- * @returns {{ start: number, end: number, rawKey: string, comment: string } | null}
- */
-function findTopLevelYamlKeySpan(fmLines, matchKey) {
-  for (let i = 0; i < fmLines.length; i++) {
-    const line = fmLines[i];
-    if (!line || /^[ \t]/.test(line) || line.startsWith('#')) continue;
-    const colon = line.indexOf(':');
-    if (colon <= 0) continue;
-    const rawKey = line.slice(0, colon).trim();
-    if (!matchKey(rawKey.toLowerCase())) continue;
-    const afterColon = line.slice(colon + 1);
-    const commentIdx = afterColon.search(/[ \t]#/);
-    const comment = commentIdx === -1 ? '' : afterColon.slice(commentIdx);
-    let end = i + 1;
-    while (end < fmLines.length) {
-      const next = fmLines[end];
-      if (!next.trim() || /^[ \t]/.test(next)) end++;
-      else break;
-    }
-    // Keep trailing blank lines between keys untouched.
-    while (end > i + 1 && !fmLines[end - 1].trim()) end--;
-    return { start: i, end, rawKey, comment };
-  }
-  return null;
-}
-
-/**
  * Convert a Cursor `.cursor/rules/*.mdc` file from `alwaysApply: true` (no globs) to
  * `alwaysApply: false` with suggested or user-supplied `globs:`.
  *
@@ -213,7 +137,7 @@ export function transformCursorMdcLazyLoad(rawText, opts = {}) {
     return { ok: true, status: 'noop', reason: 'Cursor rule is already lazy-loaded with globs.', afterText: rawText, globs: parsed.globs, globsSuggested: false };
   }
 
-  const parts = splitFrontmatterLines(rawText);
+  const parts = splitFrontmatter(rawText);
   const nextFm = [...parts.fmLines];
   const globsLine = `globs: ${yamlQuote(targetGlobs.join(', '))}`;
 
@@ -258,7 +182,7 @@ export function transformClaudeSkillLazyLoad(rawText, opts = {}) {
   const rawMeta = parseSkillFrontmatter(String(rawText ?? '').replace(/^\uFEFF/, ''), opts.fallbackName || 'skill', {
     sanitizeDisplay: false,
   });
-  const parts = splitFrontmatterLines(rawText);
+  const parts = splitFrontmatter(rawText);
   if (parts.unclosed) {
     return { ok: false, status: 'failed', error: 'SKILL.md has unclosed YAML frontmatter.' };
   }
