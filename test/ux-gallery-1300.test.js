@@ -113,6 +113,8 @@ test('#1300: text above a background junction does not extend a dialog', () => {
     ['#42', '+---------+--+'],
     ['|42', '+---------+--+'],
     ['#42', '+---------+--+', '#43'],
+    ['+12', '+---------+--+', '+13'],
+    ['|42', '+---------+--+', '|43'],
   ]) {
     const rows = ['+- Title -+-----', '|         |  ' + label, '|         |  ' + next, rule];
     const report = analyzeScreenGeometry(rows.join('\n'));
