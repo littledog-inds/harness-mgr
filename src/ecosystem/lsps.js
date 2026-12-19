@@ -298,7 +298,6 @@ function resolveLspProbeInvocation(activePath, { env = process.env, versionArgs 
     const resolvedPwsh = resolveWindowsCommand('pwsh', { env });
     let psExe = null;
     if (
-      resolvedPwsh &&
       !resolvedPwsh.blockedCwdShadow &&
       !resolvedPwsh.isBatch &&
       typeof resolvedPwsh.path === 'string' &&

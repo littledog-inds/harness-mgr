@@ -473,9 +473,15 @@ test('#253: Windows hm.exe and hm.ps1 resist CWD node.exe shadowing, preserve !/
 
     if (compiler.ok) {
       // 2. Native hm.exe works from decoy CWD and preserves metacharacters verbatim
+      const nativeEnv = { ...hostileEnv };
+      for (const key of Object.keys(nativeEnv)) {
+        if (key.toUpperCase() === 'PATH') delete nativeEnv[key];
+      }
+      // Skip malformed and drive-relative entries. The only valid entry is quoted with a trailing slash.
+      nativeEnv.PATH = `.;C:relative;C:\\bad|dir;"${path.dirname(process.execPath)}\\"`;
       const exeVer = spawnSync(path.join(extractDir, 'hm.exe'), ['--version'], {
         cwd: decoyCwd,
-        env: hostileEnv,
+        env: nativeEnv,
         encoding: 'utf8',
         shell: false,
         windowsHide: true,
