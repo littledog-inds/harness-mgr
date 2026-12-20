@@ -157,17 +157,7 @@ async function resolveHarnessProbe({
         needsLiveProbe: true,
       };
     }
-    if (meta.localVersion) {
-      return {
-        version: meta.localVersion,
-        health: 'ok',
-        healthNote: null,
-        timedOut: false,
-        fromVersionCache: false,
-        needsLiveProbe: true,
-      };
-    }
-    if (cachedEntry) {
+    if (cachedEntry && !meta.localVersion) {
       return {
         version: cachedEntry.installedVersion,
         health: 'ok',
@@ -179,7 +169,7 @@ async function resolveHarnessProbe({
       };
     }
     return {
-      version: 'unknown',
+      version: meta.localVersion || 'unknown',
       health: 'ok',
       healthNote: null,
       timedOut: false,
@@ -429,7 +419,7 @@ async function scanSingleHarness(harness, ctx) {
     addToPathAction: !primaryInPath
       ? { dir: primaryHit.dir, label: `Add ${primaryHit.dir} to User PATH` }
       : null,
-    repairAction: harness.repairAction || (probe.health === 'needs-repair' ? resolveUpdateAction({ id: harness.id, health: 'needs-repair' }) : null),
+    repairAction: harness.repairAction || (probe.health === 'needs-repair' && meta.localPackageManager !== 'npm' ? resolveUpdateAction({ id: harness.id, health: 'needs-repair' }) : null),
     doctorAction: harness.doctorAction || null,
   };
   item.updateAction = overrideCmd

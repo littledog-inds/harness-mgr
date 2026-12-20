@@ -3,11 +3,13 @@ import path from 'node:path';
 import { wrapBashPipefail } from './shell.js';
 import {
   isNpmGlobalArgs,
+  resolveLocalNpmPrefixFromInvocation,
   isNpmCommandInvocation,
   buildNpmAllowScriptsRemediation,
 } from './npm-scripts-policy.js';
 import { runStreamingCommand } from './runner.js';
 import { runUpdateActionWithTlsRetry, runActionWithTlsDiagnostics } from '../tls-proxy-hints.js';
+import { checkLocalNpmUpdate, trackNpmBlocks } from '../local-npm-update.js';
 import { checkDiscoverInstallTrust, checkOfflinePackageAction } from '../package-action-guards.js';
 import {
   validateUserPathDir,
@@ -49,7 +51,7 @@ function attachHarnessAllowScriptsFallback(res, action, harness) {
  * Update or repair an installed host harness.
  *
  * @feature subprocess
- * @boundary Executes a harness's configured host update command via runStreamingCommand (refused when offline mode is active).
+ * @boundary Runs the configured host update unless offline. Checks local npm updates with the installed executable's --version command.
  */
 export async function updateHostHarness(harness, onLine, opts = {}) {
   const offlineRes = await checkOfflinePackageAction(harness?.name, onLine, opts);
@@ -64,8 +66,14 @@ export async function updateHostHarness(harness, onLine, opts = {}) {
     return { ok: false, skipped: true };
   }
   const runCmd = typeof opts.runCommand === 'function' ? opts.runCommand : runStreamingCommand;
-  const res = await runUpdateActionWithTlsRetry(action, onLine, opts, runCmd);
-  return attachHarnessAllowScriptsFallback(res, action, harness);
+  const prefix = !isNpmGlobalArgs(action.args) && (harness.kind || 'harness') === 'harness'
+    ? resolveLocalNpmPrefixFromInvocation(action.cmd, action.args, action.cwd) ||
+      (harness.localPackageManager === 'npm' && harness.packageDir)
+    : null;
+  const tracker = trackNpmBlocks(onLine);
+  const raw = await runUpdateActionWithTlsRetry(action, prefix ? tracker.onLine : onLine, opts, runCmd);
+  const res = attachHarnessAllowScriptsFallback(raw, action, harness);
+  return prefix ? checkLocalNpmUpdate(res, harness, prefix, tracker, onLine, opts) : res;
 }
 
 /**

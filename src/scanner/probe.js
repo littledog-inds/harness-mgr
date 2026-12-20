@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { failedNpmProbe, localNpmProbePath } from '../local-npm-update.js';
 import { IS_WIN } from '../platform.js';
 import {
   buildSafeCmdBatchArgs,
@@ -202,7 +203,9 @@ function buildProbeCommand(hit, meta) {
     };
   }
   if (nodeShimScript) {
-    return { ok: true, runCmd: process.execPath, runArgs: [nodeShimScript, '--version'], useCmdBatch: false };
+    const script = meta.localPackageManager === 'npm' ? localNpmProbePath(nodeShimScript, meta.packageDir) : nodeShimScript;
+    if (!script) return { ok: false, result: failedNpmProbe() };
+    return { ok: true, runCmd: process.execPath, runArgs: [script, '--version'], useCmdBatch: false };
   }
   if (useCmdBatch) {
     const cmdExePath = resolveWindowsCmdExe();
@@ -287,8 +290,18 @@ function classifyHermesLiveProbe(res, combined, meta, timedOut) {
 
 /**
  * Run the harness binary to get its live version and detect shims or broken installs.
+ * @returns {Promise<Record<string, any>>}
  */
 export async function probeBinaryVersion(hit, harness, meta, signal = null, env = process.env) {
+  if (meta.localPackageManager !== 'npm') return probeVersion(hit, harness, meta, signal, env);
+  const file = localNpmProbePath(hit.path, meta.packageDir);
+  if (!file) return failedNpmProbe();
+  const live = await probeVersion({ ...hit, path: file }, harness, { packageDir: meta.packageDir, localPackageManager: 'npm' }, signal, env);
+  if (('aborted' in live && live.aborted) || (live.health === 'ok' && live.version && live.version !== 'unknown')) return live;
+  return failedNpmProbe(live.timedOut);
+}
+
+async function probeVersion(hit, harness, meta, signal, env) {
   if (signal?.aborted) {
     return { version: 'unknown', health: 'ok', healthNote: null, timedOut: false, aborted: true };
   }
@@ -331,7 +344,7 @@ export async function probeBinaryVersion(hit, harness, meta, signal = null, env 
   }
 
   // Classify Hermes probe output (preserve healthy version if slow/stale-locked, flag genuine repair errors)
-  if (harness.id === 'hermes') {
+  if (harness.id === 'hermes' && meta.localPackageManager !== 'npm') {
     const hermesResult = classifyHermesLiveProbe(res, combined, meta, timedOut);
     if (hermesResult) return hermesResult;
   }

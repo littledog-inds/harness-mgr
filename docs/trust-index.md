@@ -321,6 +321,12 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | --- | --- |
 | `buildNativeLinuxPackageInstallAction` | Builds the elevated (`sudo -n`) native package-manager install argv from fixed system paths and validated package names only. |
 
+### [`src/local-npm-update.js`](../src/local-npm-update.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `runReviewedNpmScripts` | After explicit consent, approves pinned npm scripts in the wrapper directory. For blocked updates, rebuilds those packages and checks the local executable with --version. |
+
 ### [`src/mux/detect.js`](../src/mux/detect.js)
 
 | Symbol | Boundary |
@@ -498,7 +504,7 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | --- | --- |
 | `installDiscoverHarness` | Executes an allowlisted Discover catalog install command via runStreamingCommand (refused when offline mode is active). |
 | `removeInstallAction` | Uninstalls duplicate npm or standalone harness installations and cleans associated user PATH entries. |
-| `updateHostHarness` | Executes a harness's configured host update command via runStreamingCommand (refused when offline mode is active). |
+| `updateHostHarness` | Runs the configured host update unless offline. Checks local npm updates with the installed executable's --version command. |
 | `updateWslHarness` | Executes a harness update inside a specified WSL distribution via wsl.exe with bash pipefail wrapping (refused when offline mode is active). |
 
 ### [`src/updater/npm-scripts-approve.js`](../src/updater/npm-scripts-approve.js)
