@@ -7,6 +7,63 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.18.0] - 2026-12-20
+
+You can now change keyboard shortcuts in Preferences and review individual Doctor edits in an MCP client.
+
+### Highlights
+
+- Press `P` to open Preferences, then `[` from the first category to reach Shortcuts. Select an action and press `Enter` to change its key (#1296).
+- Installed and Discover share seven type badges. Distinct colors and icons help you spot updates and repairs across themes (#1370).
+- Ask your MCP client for `hm-triage`, `hm-mcp-sync` or `hm-checkpoint` to plan a repair, compare registrations or check a backup (#1273).
+
+### Added
+
+- Shortcuts take effect immediately. Press `r` to reset one shortcut or choose **Reset all shortcuts** and confirm with `y` (#1296).
+- MCP clients can read cached versions, Doctor rules, MCP registrations and the latest snapshot without network access (#1273).
+- Clients that send a progress token receive updates during full-host Doctor and WSL scans (#1274).
+
+### Changed
+
+- `hm discover feeds --plain` separates the action and feed ID with a tab for add, remove, enable, disable and refresh (#1364).
+- `hm doctor <id>` now rejects JSON, GitHub annotations, `--report` and `--bug-report`. Omit the ID for those modes (#1362).
+- All version commands reject `--json` with exit code 2 (#1363).
+- Config and feed commands reject extra arguments before they write changes (#1366).
+
+### Fixed
+
+- `hm status` offers Cargo updates for Atuin and Zellij on macOS and Linux, including WSL (#1293, #1320).
+- Local npm updates now report blocked install scripts even when npm exits successfully. Doctor flags broken launchers for repair (#1321).
+- `hm discover feeds refresh` exits with code 1 when offline mode blocks every request and no requested feed has a cached copy (#1365).
+- Bug reports name the first failed item in the latest complete batch summary (#1369).
+- Registry refreshes ignore cache entries with future timestamps (#1356).
+- Clock changes no longer affect lock waits or remote retry deadlines (#1355).
+- Failed lock writes no longer risk closing the same descriptor twice or removing a replacement lock (#1361).
+- Windows telemetry workers retry temporary lock failures before they drop a batch (#1373).
+- WSL dotfile sync reports failures when it cannot remove a temporary copy (#1048).
+
+### Security
+
+- With `--allow-write`, MCP v2 clients can show a redacted diff and request one-time approval for one supported MCP or LSP config edit (#1274).
+- `hm_doctor_live` needs `--allow-network` and can send configured credentials to MCP servers. `hm_refresh_versions` also needs `--allow-write`. Offline mode blocks both tools (#1273).
+- If npm blocks an OpenCode install script, `hm` asks before it approves the pinned package or rebuilds it (#1321).
+
+### Internal
+
+- Split the scanner, desktop detection and utilities into smaller modules (#907, #995, #992).
+- Split backups, dotfiles, MCP sync and project audits into smaller modules (#1159, #1158, #994, #991).
+- Separated the updater and self-update code into modules (#996, #905).
+- Split Doctor, shared CLI helpers and TUI settings into modules (#993, #908, #998).
+- Reused file walkers, builders and TUI refresh logic across commands (#1042).
+- Documented intentional error handling and switched network cancellation to `AbortSignal.any()` (#1048, #1354).
+- Organized tests by domain, shared fixtures and replaced slow subprocess and timer tests (#1165, #1150, #1148).
+- Added test timing budgets, an import-based test selector and a streaming reporter for flaky tests (#1149, #1147, #1358).
+- Added coverage gap reports and more module thresholds. The default branch coverage minimum rose to 79% (#1145, #1352).
+- Removed Node.js 20 test fallbacks and set the JavaScript type check target to ESNext (#1352, #1357).
+- Updated catalog checks for Zoekt and tmux and kept Stagehand in upgrade tests without a launcher (#1319, #1292).
+- Removed Windows remote startup from the backup soak isolation test (#1382).
+- Marking a PR ready no longer repeats CI. The acceptance gate rechecks failures after CI finishes (#1377, #1378).
+
 ## [2.17.2] - 2026-12-19
 
 Windows scans no longer open Windows Terminal Help when `hm` checks for Worktrunk.
@@ -772,7 +829,8 @@ This release completes the rename to `harness-mgr`, adds zero-dependency local C
 ### Security
 - Enforced `shell: false` execution, safe `cmd.exe` batch shim quoting, symlink-safe cache pruning, URL credential redaction, protected auth file previews, and Codex CLI adversarial pre-commit review (`scripts/adversarial-review.mjs`).
 
-[Unreleased]: https://github.com/littledog-inds/harness-mgr/compare/v2.17.2...HEAD
+[Unreleased]: https://github.com/littledog-inds/harness-mgr/compare/v2.18.0...HEAD
+[2.18.0]: https://github.com/littledog-inds/harness-mgr/compare/v2.17.2...v2.18.0
 [2.17.2]: https://github.com/littledog-inds/harness-mgr/compare/v2.17.1...v2.17.2
 [2.17.1]: https://github.com/littledog-inds/harness-mgr/compare/v2.16.2...v2.17.1
 [2.16.2]: https://github.com/littledog-inds/harness-mgr/compare/v2.15.0...v2.16.2
