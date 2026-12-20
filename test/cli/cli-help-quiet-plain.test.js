@@ -102,7 +102,7 @@ function seedSandboxCaches(cacheDir, registryUrl = LOOPBACK_REGISTRY_URL) {
   );
 }
 
-function createSandbox({ seedCaches = true, extraPathDirs = [], extraEnv = {}, configPatch = {} } = {}) {
+function createSandbox({ seedCaches = true, extraEnv = {}, configPatch = {} } = {}) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-231-232-'));
   const home = path.join(tmp, 'home');
   const xdgConfig = path.join(tmp, 'xdg-config');
@@ -153,7 +153,7 @@ function createSandbox({ seedCaches = true, extraPathDirs = [], extraEnv = {}, c
     env[key] = value;
   }
 
-  env.PATH = buildMinimalPath(extraPathDirs);
+  env.PATH = buildMinimalPath();
   env.HOME = home;
   env.USERPROFILE = home;
   env.XDG_CONFIG_HOME = xdgConfig;
@@ -501,24 +501,22 @@ test('#232: passing both --plain and --json fails fast with exit 2 and clear std
 
 test('#232: --plain outputs uncolored, non-truncating TSV across all tabular commands even with FORCE_COLOR=1 and --color', async () => {
   const longSubdir = path.join('very-long-bin-directory-name-for-non-truncation-verification-segment-0123456789');
-  const tmpBinRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-plain-bin-'));
-  const binDir = path.join(tmpBinRoot, longSubdir);
-  fs.mkdirSync(binDir, { recursive: true });
-  const exeName = process.platform === 'win32' ? 'claude.cmd' : 'claude';
-  const exePath = path.join(binDir, exeName);
-  fs.writeFileSync(
-    exePath,
-    process.platform === 'win32' ? '@echo 1.2.3\r\n' : '#!/bin/sh\necho 1.2.3\n',
-    { encoding: 'utf8', mode: 0o755 }
-  );
-
-  const sandbox = createSandbox({
-    seedCaches: true,
-    extraPathDirs: [binDir],
-    extraEnv: { FORCE_COLOR: '1' },
-  });
-
+  const sandbox = createSandbox({ extraEnv: { FORCE_COLOR: '1', HM_OFFLINE: '1' } });
   try {
+    const binDir = path.join(sandbox.tmp, longSubdir);
+    fs.mkdirSync(binDir, { recursive: true });
+    const exeName = process.platform === 'win32' ? 'claude.cmd' : 'claude';
+    const exePath = path.join(binDir, exeName);
+    fs.writeFileSync(
+      exePath,
+      process.platform === 'win32' ? '@echo 1.2.3\r\n' : '#!/bin/sh\necho 1.2.3\n',
+      { encoding: 'utf8', mode: 0o755 }
+    );
+    // Only probe the fixture. Host tools and their version checks can exhaust the CLI timeout.
+    sandbox.env.PATH = buildMinimalPath([binDir]);
+    sandbox.env.HM_SANDBOX_ROOT = sandbox.tmp;
+    sandbox.env.HM_SANDBOX_PROBES = '1';
+
     // Seed Claude MCP config with a secret query param to verify redaction in --plain
     fs.writeFileSync(
       path.join(sandbox.home, '.claude.json'),
@@ -572,8 +570,8 @@ test('#232: --plain outputs uncolored, non-truncating TSV across all tabular com
     );
 
     const commands = [
-      { args: ['status', '--plain', '--no-desktop', '--color'], cols: 7, minLines: 1, mustInclude: ['claude', longSubdir] },
-      { args: ['--plain', '--no-desktop'], cols: 7, minLines: 1, mustInclude: ['claude'] },
+      { args: ['status', '--plain', '--no-desktop', '--color'], cols: 7, minLines: 1, ids: ['claude'], mustInclude: [longSubdir] },
+      { args: ['--plain', '--no-desktop'], cols: 7, minLines: 1, ids: ['claude'] },
       { args: ['discover', 'cli', '--plain', '--no-desktop', '--limit', '3', '--color'], cols: 6, minLines: 1 },
       { args: ['mcp', '--plain', '--color'], cols: 6, minLines: 1, mustInclude: ['demo-mcp'], mustExclude: ['super_secret_token_123'] },
       { args: ['mcp', '--grouped', '--plain'], cols: 6, minLines: 1, mustInclude: ['demo-mcp'], mustExclude: ['super_secret_token_123'] },
@@ -591,6 +589,7 @@ test('#232: --plain outputs uncolored, non-truncating TSV across all tabular com
     const runPlainSpec = async (spec) => {
       const label = `hm ${spec.args.join(' ')}`;
       const res = await runHm(spec.args, sandbox, { subprocess: true });
+      assert.equal(res.timedOut, false, `${label}: timed out after ${SUBPROCESS_TIMEOUT_MS}ms`);
       assert.equal(res.status, 0, `${label}: expected exit 0, stderr=${res.stderr}`);
       assert.equal(res.stderr, '', `${label}: expected empty stderr`);
       assert.equal(res.stdout.includes('\x1b'), false, `${label}: --plain must emit zero ANSI escapes`);
@@ -598,6 +597,9 @@ test('#232: --plain outputs uncolored, non-truncating TSV across all tabular com
 
       const lines = res.stdout.split(/\r?\n/).filter((l) => l.length > 0);
       assert.ok(lines.length >= spec.minLines, `${label}: expected >= ${spec.minLines} line(s), got ${lines.length}\nstdout:\n${res.stdout}`);
+      if (spec.ids) {
+        assert.deepEqual(lines.map((line) => line.split('\t')[0]), spec.ids, `${label}: expected only the sandbox harness`);
+      }
       for (const line of lines) {
         const fields = line.split('\t');
         assert.equal(fields.length, spec.cols, `${label}: expected ${spec.cols} TSV columns, got ${fields.length} in line: ${JSON.stringify(line)}`);
@@ -612,13 +614,10 @@ test('#232: --plain outputs uncolored, non-truncating TSV across all tabular com
         assert.equal(res.stdout.includes(forbidden), false, `${label}: stdout leaked forbidden token "${forbidden}"`);
       }
     };
-    const CONCURRENCY = 4;
-    for (let i = 0; i < commands.length; i += CONCURRENCY) {
-      await Promise.all(commands.slice(i, i + CONCURRENCY).map(runPlainSpec));
-    }
+    // The explicit and implicit status commands share the same cache.
+    for (const spec of commands) await runPlainSpec(spec);
   } finally {
     rmTemp(sandbox.tmp);
-    rmTemp(tmpBinRoot);
   }
 });
 
