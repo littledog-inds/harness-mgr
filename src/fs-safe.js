@@ -617,14 +617,15 @@ export function releaseFileLock(lockPath, token) {
  */
 export function acquireFileLock(lockPath, { timeoutMs, retryMs = 20, reclaim }) {
   const token = createLockToken();
-  const deadline = Date.now() + timeoutMs;
+  const deadline = performance.now() + timeoutMs;
   for (;;) {
     const attempt = tryCreateLockFile(lockPath, token);
     if (attempt.ok === true) return { ok: true, release: () => releaseFileLock(lockPath, token) };
     if (attempt.opened || attempt.error?.code !== 'EEXIST') return { ok: false, reason: 'error', error: attempt.error };
     if (reclaim?.()) continue;
-    if (Date.now() >= deadline) return { ok: false, reason: 'timeout', error: attempt.error };
-    sleepSyncMs(Math.min(retryMs, deadline - Date.now()));
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) return { ok: false, reason: 'timeout', error: attempt.error };
+    sleepSyncMs(Math.min(retryMs, Math.ceil(remaining)));
   }
 }
 
@@ -978,7 +979,7 @@ export function withCacheWipeLock(dir, fn, opts = {}) {
     typeof opts?.waitMs === 'number' && Number.isFinite(opts.waitMs) && opts.waitMs >= 0
       ? opts.waitMs
       : CACHE_WIPE_LOCK_WAIT_MS;
-  const deadline = Date.now() + waitMs;
+  const deadline = performance.now() + waitMs;
   let acquired = false;
   let ioErrorReason = null;
   let transientWinErrors = 0;
@@ -1003,9 +1004,9 @@ export function withCacheWipeLock(dir, fn, opts = {}) {
             transientWinErrors < CACHE_WIPE_LOCK_WIN_TRANSIENT_LIMIT
           ) {
             transientWinErrors++;
-            const remaining = deadline - Date.now();
+            const remaining = deadline - performance.now();
             if (remaining > 0) {
-              sleepSyncMs(Math.min(CACHE_WIPE_LOCK_RETRY_MS * transientWinErrors, remaining));
+              sleepSyncMs(Math.min(CACHE_WIPE_LOCK_RETRY_MS * transientWinErrors, Math.ceil(remaining)));
               continue;
             }
           }
@@ -1025,9 +1026,9 @@ export function withCacheWipeLock(dir, fn, opts = {}) {
             continue;
           }
         } catch {}
-        const remaining = deadline - Date.now();
+        const remaining = deadline - performance.now();
         if (remaining <= 0) break;
-        sleepSyncMs(Math.min(CACHE_WIPE_LOCK_RETRY_MS, remaining));
+        sleepSyncMs(Math.min(CACHE_WIPE_LOCK_RETRY_MS, Math.ceil(remaining)));
       }
     }
 

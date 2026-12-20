@@ -271,7 +271,7 @@ function raceIpcPeerVerify(target, opts, { signal = null, timeoutMs = 0, timeout
 
 function callIpc(target, method, params, opts = {}) {
   const timeoutMs = Math.max(200, Math.floor(Number(opts.timeoutMs) || DEFAULT_REMOTE_REQUEST_TIMEOUT_MS));
-  const deadline = Date.now() + timeoutMs;
+  const deadline = performance.now() + timeoutMs;
   const id = `req-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
 
   const signal = opts.signal || null;
@@ -285,7 +285,7 @@ function callIpc(target, method, params, opts = {}) {
       reject(makeAbortError());
       return;
     }
-    const remainingMs = deadline - Date.now();
+    const remainingMs = deadline - performance.now();
     if (remainingMs <= 0) {
       reject(new Error(timeoutMessage));
       return;
@@ -312,7 +312,7 @@ function callIpc(target, method, params, opts = {}) {
 
     const timer = setTimeout(() => {
       finish(new Error(timeoutMessage));
-    }, remainingMs);
+    }, Math.ceil(remainingMs));
 
     socket.on('connect', () => {
       socket.write(JSON.stringify({ id, token: target.token, method, params }) + '\n');
@@ -391,7 +391,7 @@ async function callHttp(target, method, params, opts = {}) {
   assertSafeHttpUrl(new URL(target.url), target.allowInsecureHttp);
   const timeoutMs = Math.max(200, Math.floor(Number(opts.timeoutMs) || DEFAULT_REMOTE_REQUEST_TIMEOUT_MS));
   const signal = opts.signal || null;
-  const deadline = Date.now() + timeoutMs;
+  const deadline = performance.now() + timeoutMs;
   // The active attempt registers how to stop itself; the single timer below fires it at the deadline.
   let expireActive = null;
   const deadlineTimer = setTimeout(() => expireActive?.(), timeoutMs);
@@ -405,7 +405,7 @@ async function callHttp(target, method, params, opts = {}) {
       if (readRemoteControlConfig().remoteControlRevocation !== startRevocation) {
         throw Object.assign(new Error('Remote control was switched off during the request.'), { exitCode: 2, code: 'REMOTE_DISABLED' });
       }
-      if (Date.now() >= deadline) {
+      if (performance.now() >= deadline) {
         throw lastErr || new Error(`Remote HTTP request "${method}" timed out after ${timeoutMs}ms`);
       }
       try {
@@ -421,7 +421,7 @@ async function callHttp(target, method, params, opts = {}) {
         lastErr = err;
         const delayMs = CONNECT_REFUSED_RETRY_DELAYS_MS[attempt];
         const refused = err?.cause?.code === 'ECONNREFUSED';
-        if (!refused || delayMs === undefined || Date.now() + delayMs >= deadline) throw err;
+        if (!refused || delayMs === undefined || performance.now() + delayMs >= deadline) throw err;
         await sleepAbortable(delayMs, signal);
       }
     }

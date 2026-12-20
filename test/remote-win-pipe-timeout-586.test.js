@@ -177,6 +177,42 @@ test('#586 stalled identity probe rejects callRemote at about timeoutMs instead 
   }
 });
 
+for (const jump of [-1000, 1000]) {
+  test(`#1334 IPC deducts probe time despite a ${jump}ms wall clock step`, async t => {
+    let elapsed = 0;
+    const timers = [];
+    t.mock.method(performance, 'now', () => elapsed);
+    t.mock.method(Date, 'now', () => 50_000 + (elapsed ? 125 + jump : 0));
+    t.mock.method(globalThis, 'setTimeout', (fn, ms) => {
+      timers.push(ms);
+      if (timers.length === 2) queueMicrotask(fn);
+    });
+    const recorder = makeConnectRecorder();
+    await assert.rejects(callRemote(TARGET, 'ping', {}, {
+      isWin: true,
+      timeoutMs: 300,
+      verifyPipeServer: async () => { elapsed = 125.25; },
+      connect: recorder.connect,
+    }), { message: 'Remote IPC request "ping" timed out after 300ms' });
+    assert.deepEqual(timers, [300, 175]);
+    assert.equal(recorder.destroyed, 1);
+  });
+}
+
+test('#1334 an expired IPC probe cannot connect after a backward clock step', async t => {
+  let elapsed = 0;
+  t.mock.method(performance, 'now', () => elapsed);
+  t.mock.method(Date, 'now', () => 50_000 - elapsed);
+  const recorder = makeConnectRecorder();
+  await assert.rejects(callRemote(TARGET, 'ping', {}, {
+    isWin: true,
+    timeoutMs: 200,
+    verifyPipeServer: async () => { elapsed = 200; },
+    connect: recorder.connect,
+  }), { message: 'Remote IPC request "ping" timed out after 200ms' });
+  assert.equal(recorder.attempts.length, 0);
+});
+
 test('#586 connect phase receives only the remaining budget after a slow probe succeeds', async () => {
   const timeoutMs = 1500;
   const probeDelayMs = 450;
@@ -205,9 +241,9 @@ test('#586 connect phase receives only the remaining budget after a slow probe s
         verifyPipeServer: async () => {
           // callRemote checks the remote policy before callIpc starts its deadline.
           // Only time spent inside this probe is guaranteed to count against it.
-          const probeStart = Date.now();
+          const probeStart = performance.now();
           await sleep(probeDelayMs);
-          probeElapsed = Date.now() - probeStart;
+          probeElapsed = performance.now() - probeStart;
         },
       }),
       new RegExp(`Remote IPC request "ping" timed out after ${timeoutMs}ms`)
@@ -218,8 +254,8 @@ test('#586 connect phase receives only the remaining budget after a slow probe s
     assert.equal(connectDelays.length, 1, 'connect phase should arm one remaining-budget timer');
     // A fresh timeoutMs connect timer after a slow probe would pass timeoutMs; remaining-budget enforcement deducts probeElapsed.
     assert.ok(
-      connectDelays[0] > 0 && connectDelays[0] <= timeoutMs - probeElapsed,
-      `connect timer should receive at most ${timeoutMs - probeElapsed}ms, got ${connectDelays[0]}ms`
+      connectDelays[0] > 0 && connectDelays[0] <= Math.ceil(timeoutMs - probeElapsed),
+      `connect timer should receive at most ${Math.ceil(timeoutMs - probeElapsed)}ms, got ${connectDelays[0]}ms`
     );
     assert.ok(
       elapsed >= timeoutMs - 50 && elapsed < 5000,

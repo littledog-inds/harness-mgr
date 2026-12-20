@@ -449,14 +449,16 @@ test('#366 callRemote retries a transient ECONNREFUSED and delivers the request 
   }
 });
 
-for (const { timeoutMs, lag, delays, attempts } of [
+for (const { timeoutMs, lag, delays, attempts, jump = 0 } of [
   { timeoutMs: 10_000, lag: 0, delays: [100, 200, 300, 400], attempts: [0, 100, 300, 600, 1000] },
   { timeoutMs: 300, lag: 0, delays: [100], attempts: [0, 100] },
   { timeoutMs: 250, lag: 0, delays: [100], attempts: [0, 100] },
   { timeoutMs: 250, lag: 150, delays: [100], attempts: [0] },
   { timeoutMs: 250, lag: 229, delays: [100], attempts: [0] },
+  { timeoutMs: 250, lag: 0, jump: 1000, delays: [100], attempts: [0, 100] },
+  { timeoutMs: 300, lag: 0, jump: -1000, delays: [100], attempts: [0, 100] },
 ]) {
-  test(`#366 ECONNREFUSED retry budget of ${timeoutMs}ms with ${lag}ms timer lag`, async (t) => {
+  test(`#366 ECONNREFUSED retry budget of ${timeoutMs}ms with ${lag}ms timer lag and ${jump}ms clock step`, async (t) => {
     // A loaded runner can resume a 100ms timer at 329ms. Check what the client schedules
     // and when it sends each request, not how soon the OS lets the test finish.
     const target = { transport: 'http', url: 'http://127.0.0.1:12345', token: 'x'.repeat(32) };
@@ -464,7 +466,9 @@ for (const { timeoutMs, lag, delays, attempts } of [
     const sent = [];
     let now = 0;
     let expire;
-    t.mock.method(Date, 'now', () => now);
+    t.mock.method(performance, 'now', () => now);
+    // Step the wall clock on the first refusal, before the backoff budget check (#1334).
+    t.mock.method(Date, 'now', () => 50_000 + now + (sent.length ? jump : 0));
     t.mock.method(globalThis, 'setTimeout', (fn, ms) => {
       timers.push(ms);
       if (timers.length === 1) {
