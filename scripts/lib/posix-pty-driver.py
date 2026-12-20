@@ -260,17 +260,22 @@ def mouse_flags(raw):
     reset = b"\x1b[?1003l\x1b[?1000l\x1b[?1006l"
     # The TUI also resets before enabling. Only the reset after the last
     # enable and before leaving the alternate screen counts as teardown.
-    last_on = max(raw.rfind(code) for code in (b"\x1b[?1000h", b"\x1b[?1003h", b"\x1b[?1006h"))
+    last_on = -1
     last_frame = raw.rfind(b"\x1b[?2026h")
     end = raw.rfind(b"\x1b[?1049l")
     first_frame = raw.find(b"\x1b[?2026h")
-    startup = raw[:first_frame] if first_frame >= 0 else b""
     # Injected motion reaches stdin even if a later command cancelled
-    # tracking. Check which pair is still active at the first draw.
+    # tracking. DECSET/DECRST can change several modes in one command.
+    mouse_modes = {b"9", b"1000", b"1002", b"1003", b"1005", b"1006", b"1015", b"1016"}
     last_command = 0
-    for command in re.finditer(rb"\x1b\[\?(?:9|100[02356]|1015)[hl]", startup):
-        last_command = command.end()
-    active = startup[:last_command]
+    for command in re.finditer(rb"\x1b\[\?([0-9;]+)([hl])", raw):
+        if not any(mode.lstrip(b"0") in mouse_modes for mode in command[1].split(b";")):
+            continue
+        if command[2] == b"h":
+            last_on = command.start()
+        if command.end() <= first_frame:
+            last_command = command.end()
+    active = raw[:last_command]
     return {
         "sawMouseOn": active.endswith((click, hover)),
         "sawClickOn": active.endswith(click),

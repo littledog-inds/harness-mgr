@@ -441,6 +441,10 @@ assert not flags(hover + reset + frame + reset + end)["sawMouseOn"]
 assert not flags(hover + click + frame + reset + end)["sawHoverOn"]
 assert not flags(click + hover + frame + reset + end)["sawClickOn"]
 assert not flags(hover + b"\x1b[?1006l" + frame + reset + end)["sawHoverOn"]
+for change in (b"\x1b[?1003;1006l", b"\x1b[?25;01003;2004l"):
+    assert not flags(hover + change + frame + reset + end)["sawMouseOn"]
+assert flags(hover + b"\x1b[?25;2004l" + frame + reset + end)["sawHoverOn"]
+assert not flags(hover + frame + reset + b"\x1b[?1003;1006h" + end)["sawMouseOff"]
 `;
     const res = spawnSync(py.bin, ['-B', '-c', probe, POSIX_PTY_DRIVER_PATH], { shell: false, encoding: 'utf8' });
     assert.equal(res.status, 0, res.stderr);
