@@ -238,6 +238,14 @@ function validateCommonDoctorOptions(ctx) {
     hasDryRunFlag,
     hasYesFlag,
   });
+  if (!isFixMode && positional.length > 0 && (effectiveFormat !== 'text' || flags.has('--report') || isBugReportMode)) {
+    const option = ['--bug-report', '--report', '--json'].find((flag) => flags.has(flag)) || `--format ${effectiveFormat}`;
+    throw new CliError(`\`hm doctor <id>\` supports only native text output and cannot be combined with \`${option}\`.`, {
+      exitCode: 2,
+      code: 'CONFLICTING_OPTIONS',
+      hint: "Run 'hm doctor <id>' for a native check or omit the harness ID for general diagnostics.",
+    });
+  }
   if (isAllMode && (isFixMode || isProjectMode || isBugReportMode || flags.has('--audit-fixes') || positional.length > 0)) {
     throw new CliError(
       'Option `--all` cannot be combined with `--fix`, `--project`, `--bug-report`, `--audit-fixes`, or a harness `<id>`.',
@@ -756,7 +764,6 @@ export async function cmdDoctor(rawCtx) {
     effectiveFormat,
     targetCwd,
     isFixMode,
-    isBugReportMode,
     isSafeOnly,
     hasDryRunFlag,
     hasYesFlag,
@@ -781,17 +788,9 @@ export async function cmdDoctor(rawCtx) {
   const targetId = positional[0]?.toLowerCase();
   const isLiveMode = flags.has('--live');
   const allowWorkspaceMcp = flags.has('--allow-workspace-mcp');
-  const isNativeDoctorMode =
-    !isAllMode &&
-    !isFixMode &&
-    !isBugReportMode &&
-    !flags.has('--report') &&
-    effectiveFormat === 'text' &&
-    !isLiveMode &&
-    Boolean(targetId);
-
   validateHostDoctorOptions(ctx, { isAllMode, isFixMode, isLiveMode, allowWorkspaceMcp, targetId });
 
+  const isNativeDoctorMode = !isFixMode && Boolean(targetId);
   const data = await collectHostDoctorData(
     ctx,
     { ...opts, isNativeDoctorMode, isLiveMode, allowWorkspaceMcp },
