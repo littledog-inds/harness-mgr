@@ -5,16 +5,16 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { expandTsconfigPattern, listFilesRecursive, typecheckedFiles } from './helpers/typecheck-coverage.js';
-import { measureSource } from '../scripts/lib/size-ratchet.mjs';
-import { EMPTY_CATCH_AUDITED_FILES } from '../scripts/lib/empty-catch.mjs';
+import { expandTsconfigPattern, listFilesRecursive, typecheckedFiles } from '../helpers/typecheck-coverage.js';
+import { measureSource } from '../../scripts/lib/size-ratchet.mjs';
+import { EMPTY_CATCH_AUDITED_FILES } from '../../scripts/lib/empty-catch.mjs';
 
-import * as dotfiles from '../src/dotfiles.js';
-import * as dotfilesIndex from '../src/dotfiles/index.js';
+import * as dotfiles from '../../src/dotfiles.js';
+import * as dotfilesIndex from '../../src/dotfiles/index.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const REPO_ROOT = path.resolve(__dirname, '..');
+const REPO_ROOT = path.resolve(__dirname, '../..');
 
 // Public surface of src/dotfiles.js before the #866 split (23 exports).
 const EXPECTED_DOTFILES_EXPORTS = [
@@ -123,7 +123,7 @@ test('#866: src/dotfiles.js is a thin facade preserving the exact 23-export surf
   assert.ok(measureSource(facadeSrc).lines <= 100, 'facade stays thin');
 
   for (const [name, file] of Object.entries(DOTFILES_SUBMODULE_HOME)) {
-    const mod = await import(`../src/dotfiles/${file}`);
+    const mod = await import(`../../src/dotfiles/${file}`);
     assert.ok(name in mod, `src/dotfiles/${file} must export ${name}`);
     assert.strictEqual(dotfiles[name], mod[name], `dotfiles.${name} must be the src/dotfiles/${file} implementation`);
   }
