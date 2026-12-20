@@ -16,9 +16,8 @@ flowchart TD
   CH -->|code/config| U["ubuntu / Node 26<br/>coverage + Cobertura"]
   CH -->|code/config PR| M["macOS / Node 26<br/>coverage"]
   SA -->|installer, packaging or hostile PR| H["macOS hostile env + installer E2E"]
-  MQ["Merge group"] --> H
   H --> G
-  MQ --> CH
+  MQ["Merge group"] --> CH
   MQ --> SA
   CH -->|code/config| W["Windows / Node 26<br/>shards 1/4 to 4/4"]
   CH --> G{"CI Gate"}
@@ -80,7 +79,7 @@ The gate runs `hm install util-gh --yes --json`, checks the apt-get command and 
 
 | Workflow | Trigger | Purpose | Local equivalent |
 | --- | --- | --- | --- |
-| [`ci.yml`](../.github/workflows/ci.yml) | Pull request (`opened`, `synchronize`, `reopened`), merge group, push to `main`, manual | Changed-files classification, macOS path checks, release-PR Draft-CI yield, static analysis (Oxlint, Typecheck, unified `npm run docs:check`), always-reporting `security-lint` (`actionlint`, `zizmor`, trusted-base `gitleaks`), Node 26 Active LTS test matrix, `ux-invariants` PR budget ratchet, coverage upload to GitHub Code Quality (PRs and `main`), WinGet manifest validation, `CI Gate`, shadow-mode failure triage (see [CI failure triage](#ci-failure-triage-shadow-mode)) | `npm run lint`, `npm run typecheck`, `npm run docs:check`, `npm run test:coverage`, `npm run ux:check` |
+| [`ci.yml`](../.github/workflows/ci.yml) | Pull request (`opened`, `synchronize`, `reopened`), merge group, push to `main`, manual | Changed-files classification, macOS path checks, Draft-CI yield for merge groups and release PRs, static analysis (Oxlint, Typecheck, unified `npm run docs:check`), always-reporting `security-lint` (`actionlint`, `zizmor`, trusted-base `gitleaks`), Node 26 Active LTS test matrix, `ux-invariants` PR budget ratchet, coverage upload to GitHub Code Quality (PRs and `main`), WinGet manifest validation, `CI Gate`, shadow-mode failure triage (see [CI failure triage](#ci-failure-triage-shadow-mode)) | `npm run lint`, `npm run typecheck`, `npm run docs:check`, `npm run test:coverage`, `npm run ux:check` |
 | [`hostile-env.yml`](../.github/workflows/hostile-env.yml) | CI, release checks and nightly QA | Runs macOS separately from Ubuntu and the Windows shards. See the [macOS job matrix](#macos-job-matrix). | `npm run test:hostile` |
 | [`secrets.yml`](../.github/workflows/secrets.yml) | `pull_request_target` (opened, synchronize, reopened, base change), push to `main` | Calls `littledog-inds/.github`'s SHA-pinned `secrets-reusable.yml` (`v1.2.2`) for Gitleaks commit, raw-blob, and UTF-16 blob scanning using the default branch's policy. Never runs PR code | `npm run lint` (runs Gitleaks when installed) |
 | [`verify-secrets.yml`](../.github/workflows/verify-secrets.yml) | Manual | Checks Homebrew and QA token access to their target repositories. Checks the WinGet token with `GET /user` when set. The `scope` input picks the `release` or `qa-ledger` environment | Run on GitHub with `gh workflow run verify-secrets.yml --ref main -f scope=qa-ledger` |
@@ -179,14 +178,15 @@ Fail-closed guarantees:
 
 ## macOS job matrix
 
-Concurrent PRs share five hosted `macos-latest` runners. An ordinary code PR uses one runner for early feedback. The merge queue checks the combined commit with both expensive suites, even for a docs-only group.
+Concurrent PRs share five hosted `macos-latest` runners. An ordinary code PR uses one runner for early feedback. Merge groups skip all three macOS jobs to avoid delays when runners are busy. Pushes to `main` run both heavy suites.
 
 | Event | `macos-latest / Node 26` | Hostile env (macos) | Pre-publish installer E2E (macos-latest) |
 | --- | --- | --- | --- |
 | Docs-only PR | Skip | Skip | Skip |
 | Other code or config PR, draft or ready | Run | Skip | Skip |
 | Installer, packaging or hostile script PR, draft or ready | Run | Run | Run |
-| `merge_group` or push to `main` | Skip | Run | Run |
+| `merge_group` | Skip | Skip | Skip |
+| Push to `main` | Skip | Run | Run |
 | Manual CI | Run | Run | Run |
 | Release tag or release dry run | Separate release checks | Run | Run |
 
@@ -197,7 +197,7 @@ On PRs, `static-analysis` compares the merge commit with its first parent. It se
 - The tarball fetcher, release notes extractor, CLI matrix, MCP smoke test, MCP coverage helper, JavaScript tokenizer and test tier or concurrency helpers listed in `ci.yml`.
 - The `ci.yml`, `hostile-env.yml`, `prepublish-e2e.yml` and `release.yml` workflows.
 
-Git errors fail static analysis. `CI Gate` checks `hostile-env-macos` and `prepublish-e2e` separately. Only a PR with an explicit `heavy_macos=false` can skip them. A missing or invalid PR output fails the gate.
+Git errors fail static analysis. `CI Gate` checks `hostile-env-macos` and `prepublish-e2e` separately. The gate accepts skips for merge groups and for PRs with an explicit `heavy_macos=false`. A missing or invalid PR output fails the gate.
 
 ### Installer checks
 
@@ -213,7 +213,15 @@ Marking a PR Ready (`ready_for_review`) does not restart CI or cancel an active 
 
 The main ruleset requires `CI Gate`, `Dependency Review & Zero-Dep Guard`, and native CodeQL scanning. Merge Queue requests fresh CI and Dependency Review checks on the merge commit via `merge_group: checks_requested`. The separate `pr-ac-gate` job runs on PR events. Its workflow refreshes the PR comment after CI completes. It is not a required queue check.
 
-**Release auto-yield.** Both `release.yml` (on every tag and dry-run dispatch) and `ci.yml` (on non-draft, same-repo `release/*` PRs) run an early `yield-draft-ci` job on `ubuntu-slim` with `actions: write` scoped strictly to that job (`contents: read`, `pull-requests: read`, `actions: write`). It runs [`scripts/ci-yield-draft-runs.mjs`](../scripts/ci-yield-draft-runs.mjs) (checked out from `refs/heads/main` in `ci.yml` so PR branch code never runs with `actions: write`) to cancel `queued`, `waiting`, or `pending` `pull_request` runs of `ci.yml` that explicitly belong to open non-release Draft PRs, re-verifying each run's status and associated PR's live draft state immediately before cancelling so a newly readied PR or started run is never cancelled. The job fails open on transient GitHub API errors and runs outside `CI Gate`, so it never blocks a release.
+**Priority over queued drafts.** These workflows run `yield-draft-ci` on `ubuntu-slim` in parallel with other jobs.
+
+- `ci.yml` runs it for each `merge_group` and for non-draft PRs from `release/*` or `chore/release-*` branches in the same repository.
+- `e2e-upgrades.yml` runs it on each manual dispatch, including dry runs.
+- `release.yml` runs it for release tags and manual release checks.
+
+Only the yield job gets `actions: write`. CI and manual upgrades use a sparse checkout of [the helper](../scripts/ci-yield-draft-runs.mjs) from `refs/heads/main`. The release workflow uses the event SHA.
+
+The helper targets `queued`, `waiting` or `pending` runs of `ci.yml` that belong only to open, non-release Draft PRs. It checks the run status and each associated PR again before cancellation. API errors produce warnings. The job runs outside `CI Gate`.
 
 ## CI failure triage (shadow mode)
 When a `ci.yml` run fails, the `failure-triage` job (**CI failure triage (shadow)**) runs [`scripts/ci-failure-triage.mjs`](../scripts/ci-failure-triage.mjs) and gives each failed job one category: `known_flake`, `pre_existing_main`, `infra_runner`, `pr_regression`, `lint_typecheck_ratchet`, or `unclassified`. The job runs after `CI Gate` and the coverage upload, so it also sees the failures of the hostile environment legs that `ci.yml` calls. `hostile-env.yml` has no trigger of its own (`workflow_call` only), so it has no separate triage job.
@@ -544,7 +552,7 @@ Branch protection requires `CI Gate`. The gate checks job results on every CI ru
 | `test-windows` (Windows / Node 26, 4 shards) | Pull requests and merge groups when `changes` reports `docs_only=true` |
 | `test-macos` (macOS / Node 26) | Merge groups, pushes to `main`, or pull requests when `changes` reports `docs_only=true` |
 | `hostile-env` (Ubuntu and Windows) | Pushes to `main`, or pull requests and merge groups when `changes` reports `docs_only=true` or `hostile_env_relevant=false` |
-| `hostile-env-macos`, `prepublish-e2e` (macOS) | Only PRs with `heavy_macos=false` |
+| `hostile-env-macos`, `prepublish-e2e` (macOS) | Merge groups and PRs with `heavy_macos=false` |
 | `prepublish-other` (Ubuntu and Windows) | Merge groups and PRs with `installer_changed=false` |
 
 A failure, cancellation, or missing result fails the gate. Add each new required job to the gate's `needs` list and result checks. The coverage publishing job `coverage-upload` and the `yield-draft-ci` job run outside the gate.

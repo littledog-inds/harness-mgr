@@ -860,8 +860,9 @@ test('#1376: Draft and Ready PRs select the same CI Gate dependencies', () => {
   }
 });
 
-test('#1012: ci.yml and release.yml scope actions: write strictly to yield-draft-ci', () => {
-  for (const [name, yml] of [['ci.yml', ciYml], ['release.yml', releaseYml]]) {
+test('#1012, #1396: CI, upgrades and releases scope actions: write strictly to yield-draft-ci', () => {
+  const upgrades = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'e2e-upgrades.yml'), 'utf8').replace(/\r\n/g, '\n');
+  for (const [name, yml] of [['ci.yml', ciYml], ['e2e-upgrades.yml', upgrades], ['release.yml', releaseYml]]) {
     const writeMatches = [...yml.matchAll(/^\s+actions:\s*write\b/gm)];
     assert.equal(writeMatches.length, 1, `${name} must declare actions: write in exactly one job`);
 
@@ -876,17 +877,25 @@ test('#1012: ci.yml and release.yml scope actions: write strictly to yield-draft
     );
     assert.match(yieldBlock, /persist-credentials: false/);
     assert.match(yieldBlock, /sparse-checkout: scripts\/ci-yield-draft-runs\.mjs/);
-    assert.match(yieldBlock, /run: node scripts\/ci-yield-draft-runs\.mjs/);
+    assert.match(yieldBlock, /^        run: node scripts\/ci-yield-draft-runs\.mjs$/m);
+    assert.match(yieldBlock, /package-manager-cache: false/);
+    if (yml !== releaseYml) {
+      assert.match(yieldBlock, /^    continue-on-error: true$/m);
+      assert.match(yieldBlock, /^          ref: refs\/heads\/main$/m);
+      assert.match(yieldBlock, /sparse-checkout-cone-mode: false/);
+      assert.match(yieldBlock, /hashFiles\('scripts\/ci-yield-draft-runs\.mjs'\) != ''/);
+      assert.doesNotMatch(yieldBlock, /inputs\.|github\.sha|github\.ref\b/);
+    }
   }
 
-  // ci.yml yield-draft-ci runs only on non-draft same-repo release/* PRs and checks out main only.
+  // Both prefixes must stay inside the same-repo, non-draft PR guard.
   const ciYield = jobBlock('yield-draft-ci', ciYml);
-  assert.match(ciYield, /github\.event_name == 'pull_request'/);
-  assert.match(ciYield, /github\.event\.pull_request\.draft == false/);
-  assert.match(ciYield, /github\.event\.pull_request\.head\.repo\.full_name == github\.repository/);
-  assert.match(ciYield, /startsWith\(github\.head_ref, 'release\/'\)/);
-  assert.match(ciYield, /ref: refs\/heads\/main/);
-  assert.match(ciYield, /hashFiles\('scripts\/ci-yield-draft-runs\.mjs'\) != ''/);
+  assert.equal(ciYield.split('    if: >-')[1].split('    runs-on:')[0].trim().replace(/\s+/g, ' '),
+    "github.event_name == 'merge_group' || (github.event_name == 'pull_request' && " +
+    "github.event.pull_request.draft == false && github.event.pull_request.head.repo.full_name == github.repository && " +
+    "(startsWith(github.head_ref, 'release/') || startsWith(github.head_ref, 'chore/release-')))");
+  assert.doesNotMatch(jobBlock('yield-draft-ci', upgrades), /^    if:/m);
+  assert.doesNotMatch(jobBlock('e2e-upgrades', upgrades), /yield-draft-ci|actions: write|GH_TOKEN/);
 
   // yield-draft-ci stays outside CI Gate so a GitHub API blip never blocks a release PR.
   const gate = jobBlock('ci-gate', ciYml);
@@ -936,9 +945,13 @@ test('#1376: CI Gate rejects incomplete PR checks and preserves queue, push and 
     }
   }
 
-  const queue = { EVENT_NAME: 'merge_group', RESULT_TEST_MACOS: 'skipped', RESULT_INSTALLER_OTHER: 'skipped' };
+  const queue = {
+    EVENT_NAME: 'merge_group', HEAVY_MACOS: '', INSTALLER_CHANGED: '',
+    RESULT_TEST_MACOS: 'skipped', RESULT_INSTALLER_OTHER: 'skipped',
+    RESULT_HOSTILE_MACOS: 'skipped', RESULT_INSTALLER: 'skipped',
+  };
   assert.equal(runGate(queue).status, 0);
-  for (const key of ['RESULT_TEST', 'RESULT_TEST_WINDOWS', 'RESULT_HOSTILE_ENV', 'RESULT_HOSTILE_MACOS', 'RESULT_INSTALLER']) {
+  for (const key of ['RESULT_STATIC_ANALYSIS', 'RESULT_TEST', 'RESULT_TEST_WINDOWS', 'RESULT_HOSTILE_ENV']) {
     assert.equal(runGate({ ...queue, [key]: 'skipped' }).status, 1, key);
   }
 
@@ -986,6 +999,10 @@ test('#1012: ci-yield-draft-runs validators reject unsafe URLs, slugs, workflows
   assert.equal(parseStatuses(''), null);
 
   assert.equal(isReleaseBranchRef('release/v2.16.0'), true);
+  assert.equal(isReleaseBranchRef('chore/release-v2.16.0'), true);
+  assert.equal(isReleaseBranchRef('Chore/Release-next'), true);
+  assert.equal(isReleaseBranchRef('chore/releaseNotes'), false);
+  assert.equal(isReleaseBranchRef('feat/chore/release-v2.16.0'), false);
   assert.equal(isReleaseBranchRef('feat/release/v2.16.0'), false);
 });
 
@@ -999,9 +1016,11 @@ test('#1012: selectDraftRunsToCancel targets only queued open non-release Draft 
     // Shared SHA between a draft PR and a ready PR -> must NEVER cancel by SHA fallback!
     { number: 106, draft: true, head: { ref: 'feat/shared-draft', sha: 'sha-shared' } },
     { number: 107, draft: false, head: { ref: 'feat/shared-ready', sha: 'sha-shared' } },
+    { number: 108, draft: true, head: { ref: 'chore/release-next' } },
   ];
 
   const runs = [
+    { id: 1012, event: 'pull_request', status: 'queued', head_branch: 'chore/release-next', pull_requests: [{ number: 108 }] },
     // Eligible: queued same-repo Draft PR #101
     { id: 1001, event: 'pull_request', status: 'queued', head_branch: 'feat/a', head_sha: 'sha-draft-a', pull_requests: [{ number: 101, head: { ref: 'feat/a' } }] },
     // Duplicate of 1001 (e.g. seen across status queries) -> deduplicated
@@ -1047,6 +1066,7 @@ test('#1012: selectDraftRunsToCancel targets only queued open non-release Draft 
   assert.equal(reasons[1008], 'missing_pr_association');
   assert.equal(reasons[1009], 'not_open_draft_pr');
   assert.equal(reasons[1010], 'not_open_draft_pr');
+  assert.equal(reasons[1012], 'release_branch');
 });
 
 test('#1012: ci-yield-draft-runs CLI rechecks live run/PR state before cancel, respects dry-run, and fails open', async () => {
@@ -1252,6 +1272,9 @@ test('#1012: docs/ci.md documents Draft PR gating, ready_for_review, CI Gate ski
     'scripts/ci-yield-draft-runs.mjs',
     'actions: write',
     'release/*',
+    'chore/release-*',
+    '| `merge_group` | Skip | Skip | Skip |',
+    '| Push to `main` | Skip | Run | Run |',
     'Draft pull requests',
   ]) {
     assert.ok(ciDocs.includes(token), `docs/ci.md must document ${token}`);
@@ -1828,7 +1851,7 @@ test('#831: the PR path check detects nested edits, removals and workflow change
   assert.match(fs.readFileSync(output, 'utf8'), /^heavy_macos=true$/m);
 });
 
-test('#831, #1379: only an explicit unrelated PR can skip either heavy macOS job', (t) => {
+test('#831, #1379, #1396: merge groups and explicitly unrelated PRs can skip both heavy macOS jobs', (t) => {
   if (!fs.existsSync(bash)) return t.skip('Bash is unavailable');
   const script = stepScript(ci, 'Check results of required jobs');
   const passing = Object.fromEntries([...ci.matchAll(/^ {10}(RESULT_[A-Z0-9_]+):/gm)].map(([, key]) => [key, 'success']));
@@ -1846,14 +1869,14 @@ test('#831, #1379: only an explicit unrelated PR can skip either heavy macOS job
     assert.equal(gate({ HEAVY_MACOS: invalid }).status, 1);
   }
   for (const [key, job] of [['RESULT_HOSTILE_MACOS', 'hostile-env-macos'], ['RESULT_INSTALLER', 'prepublish-e2e']]) {
-    for (const event of ['pull_request', 'merge_group', 'push', 'workflow_dispatch']) {
+    for (const event of ['pull_request', 'push', 'workflow_dispatch']) {
       const res = gate({ EVENT_NAME: event, HEAVY_MACOS: event === 'pull_request' ? 'true' : 'false', [key]: 'skipped' });
       assert.equal(res.status, 1, res.stdout + res.stderr);
       assert.ok(res.stdout.includes(`::error::${job}: skipped`), event);
     }
     const docsGroup = gate({ EVENT_NAME: 'merge_group', DOCS_ONLY: 'true', HOSTILE_ENV_RELEVANT: 'false',
       HOSTILE_LONG_PATH_RELEVANT: 'false', [key]: 'skipped' });
-    assert.equal(docsGroup.status, 1);
+    assert.equal(docsGroup.status, 0, docsGroup.stdout + docsGroup.stderr);
     for (const result of ['failure', 'cancelled', '']) {
       assert.equal(gate({ [key]: result }).status, 1);
     }
@@ -1909,7 +1932,7 @@ test('#831: CI splits the read-only installer matrix while nightly and release k
   assert.ok(ci.includes('HEAVY_MACOS: ${{ needs.static-analysis.outputs.heavy_macos }}'));
   for (const job of ['hostile-env-macos', 'prepublish-e2e']) {
     const block = ci.split(`\n  ${job}:`)[1].split('\n\n')[0];
-    assert.ok(block.includes("    needs: static-analysis\n    if: github.event_name != 'pull_request' || needs.static-analysis.outputs.heavy_macos != 'false'\n"));
+    assert.ok(block.includes("    needs: static-analysis\n    if: github.event_name != 'merge_group' && (github.event_name != 'pull_request' || needs.static-analysis.outputs.heavy_macos != 'false')\n"), job);
   }
   assert.ok(ci.split('\n  prepublish-e2e:')[1].split('\n\n')[0].includes('platforms: macos'));
   assert.ok(ci.split('\n  prepublish-other:')[1].split('\n\n')[0].includes('platforms: non-macos'));
