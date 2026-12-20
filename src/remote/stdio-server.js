@@ -5,6 +5,7 @@
 import os from 'node:os';
 import { Worker } from 'node:worker_threads';
 import { getAppVersion } from '../app-version.js';
+import { isPlainObject } from '../json-equal.js';
 import {
   JSON_RPC_ERRORS,
   createDefaultToolHandlers,
@@ -141,18 +142,6 @@ export const STDIO_RPC_SCHEMAS = Object.freeze({
 });
 
 export const STDIO_RPC_METHODS = Object.freeze(Object.keys(STDIO_RPC_SCHEMAS));
-
-/**
- * Check whether an object is a plain JSON record.
- *
- * @param {unknown} val
- * @returns {val is Record<string, any>}
- */
-function isPlainObject(val) {
-  if (!val || typeof val !== 'object' || Array.isArray(val)) return false;
-  const proto = Object.getPrototypeOf(val);
-  return proto === Object.prototype || proto === null;
-}
 
 const USAGE_TOKEN_COUNTER_KEYS = Object.freeze(['input', 'output', 'cacheRead', 'cacheWrite', 'total']);
 
