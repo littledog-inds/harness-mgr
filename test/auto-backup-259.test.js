@@ -1257,23 +1257,45 @@ test('a config.json that is not an object skips the periodic backup', async (t) 
   }
 });
 
-test('a soak session never writes to the caller backup store', async (t) => {
+test('#1381 a soak session writes a periodic snapshot only inside its temporary root', async (t) => {
   const { startIsolatedSession } = await import('../src/remote/soak-session.js');
   const s = sandbox(t);
-  const external = path.join(s.root, 'callers-backups');
+  const external = path.join(s.root, 'caller backups');
   fs.mkdirSync(external);
-  const saved = process.env.HM_BACKUP_DIR;
-  process.env.HM_BACKUP_DIR = external;
-  t.after(() => {
-    if (saved === undefined) delete process.env.HM_BACKUP_DIR;
-    else process.env.HM_BACKUP_DIR = saved;
-  });
-  const session = await startIsolatedSession({ cols: 100, rows: 30 });
-  try {
-    // The first automatic backup is scheduled 1.5s after startup.
-    await new Promise((resolve) => setTimeout(resolve, 3500));
-  } finally {
-    await session.stop();
-  }
+  const entry = path.join(s.root, 'backup probe.mjs');
+  const autoUrl = new URL('../src/auto-backup.js', import.meta.url).href;
+  const backupUrl = new URL('../src/backup.js', import.meta.url).href;
+  let soakRoot;
+
+  // Use the real soak launcher and child environment. Starting a remote server here made
+  // backup isolation depend on a cold Windows PowerShell owner check (45s ETIMEDOUT).
+  const prepare = (root) => {
+    soakRoot = root;
+    const codex = path.join(root, 'home', '.codex');
+    fs.mkdirSync(codex);
+    fs.writeFileSync(path.join(codex, 'config.toml'), 'x = 1\n', { mode: 0o600 });
+    fs.writeFileSync(entry, `
+      import assert from 'node:assert/strict';
+      import { runAutoBackup } from ${JSON.stringify(autoUrl)};
+      import { getBackupSnapshot } from ${JSON.stringify(backupUrl)};
+      const backupDir = ${JSON.stringify(path.join(root, 'backups'))};
+      assert.equal(process.env.HM_BACKUP_DIR, backupDir);
+      assert.equal(process.env.CODEX_HOME, ${JSON.stringify(codex)});
+      const result = await runAutoBackup();
+      assert.equal(result.status, 'created');
+      const { snapshot } = getBackupSnapshot(result.snapshotId, { backupDir });
+      assert.equal(snapshot.trigger, 'auto:periodic');
+      assert.ok(snapshot.entries.some(e => e.path === ${JSON.stringify(path.join(codex, 'config.toml'))}));
+    `, { flag: 'wx', mode: 0o600 });
+    return {};
+  };
+
+  // The probe exits after its assertions without publishing a remote descriptor.
+  await assert.rejects(startIsolatedSession({
+    cols: 100, rows: 30, entry, prepare,
+    baseEnv: { ...process.env, HM_BACKUP_DIR: external },
+    env: { HM_BACKUP_DIR: external },
+  }), /^Error: Headless hm remote session exited prematurely \(code 0\):/);
   assert.deepEqual(fs.readdirSync(external), []);
+  assert.equal(fs.existsSync(soakRoot), false);
 });
