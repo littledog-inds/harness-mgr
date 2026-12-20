@@ -38,6 +38,7 @@ import {
   EXIT_OK,
   EXIT_USAGE,
   createItemSandbox,
+  exerciseCatalogItem,
   main,
   neededToolchainsForItem,
   parseDiscoverLiveArgs,
@@ -262,6 +263,41 @@ test('buildSandboxEnv isolates all tool/state directories and strips host secret
     verifyStandalone: () => true,
   });
   assert.equal(standaloneCargo, '/usr/bin/cargo');
+});
+
+test('#1387 gopls needs runner Go for live installs on macOS, Windows, Linux and WSL', () => {
+  for (const [platform, isWsl] of [['darwin', false], ['win32', false], ['linux', false], ['linux', true]]) {
+    const catalog = loadDiscoverCatalogForPlatform({ platform, isWsl });
+    const item = catalog.find((entry) => entry.id === 'lsp-gopls');
+    assert.equal(item.qaCategory, 'lsps');
+    const mode = classifyExecutionMode(item, platform, { isWsl });
+    assert.equal(mode.mode, 'live-install');
+    assert.deepEqual(neededToolchainsForItem(item, mode), ['go']);
+    assert.equal(resolveHostToolchainExecutable('go', { platform, hostEnv: {} }), null);
+  }
+  assert.deepEqual(neededToolchainsForItem({ id: 'util-go' }, { installCmd: 'go' }), []);
+});
+
+test('#1387 runner Go installs gopls in the sandbox and Discovery finds it offline', async (t) => {
+  const root = makeTempDir();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const win = process.platform === 'win32';
+  const go = win
+    ? '@echo off\r\nif "%~1"=="version" (echo go version go1.26.0 & exit /b 0)\r\n' +
+      'if not "%~1"=="install" exit /b 1\r\nif not "%~2"=="golang.org/x/tools/gopls@latest" exit /b 1\r\n' +
+      '>"%GOBIN%\\gopls.cmd" echo @echo gopls v1.2.3\r\n'
+    : '#!/bin/sh\nset -eu\nif [ "$1" = version ]; then echo go version go1.26.0; exit 0; fi\n' +
+      '[ "$1" = install ] && [ "$2" = golang.org/x/tools/gopls@latest ] || exit 1\n' +
+      'printf "#!/bin/sh\\necho gopls v1.2.3\\n" > "$GOBIN/gopls"\nchmod 700 "$GOBIN/gopls"\n';
+  fs.writeFileSync(path.join(root, win ? 'go.cmd' : 'go'), go, { mode: 0o700 });
+  const item = loadDiscoverCatalogForPlatform().find((entry) => entry.id === 'lsp-gopls');
+  const result = await exerciseCatalogItem(item, {
+    platform: process.platform, platformLabel: process.platform, timeoutMs: 30_000,
+    dryRun: false, rootParent: root, keep: false, hostEnv: { PATH: root }, secrets: [],
+  });
+  assert.equal(result.status, 'passed', result.failure?.detail);
+  assert.equal(result.checks.discoverInstalled, true);
+  assert.equal(result.checks.binaryReachable, true);
 });
 
 test('createItemSandbox seeds isolated config files and cleans up cleanly', () => {
@@ -1233,4 +1269,14 @@ test('discover-live-install.yml workflow defines cross-OS sharded matrix, workfl
   assert.match(wf, /report\.json/);
   assert.match(wf, /summary\.md/);
   assert.match(wf, /--file-issues-from/);
+  const steps = wf.split('      - name: ');
+  const setup = steps.findIndex((step) => step.includes('uses: actions/setup-go@'));
+  const run = steps.findIndex((step) => step.includes('node scripts/discover-live-install-qa.mjs'));
+  assert.ok(setup > 0 && setup < run, 'Provision Go before the live gopls install (#1387)');
+  assert.match(steps[setup], /uses: actions\/setup-go@[0-9a-f]{40} # v7\./);
+  assert.match(steps[setup], /matrix\.bucket\.category == 'lsps'/);
+  assert.match(steps[setup], /inputs\.category == '' \|\| inputs\.category == 'all' \|\| inputs\.category == matrix\.bucket\.category/);
+  assert.match(steps[setup], /inputs\.dry_run != true/);
+  assert.match(steps[setup], /go-version: 'stable'/);
+  assert.match(steps[setup], /cache: false/);
 });
