@@ -682,6 +682,23 @@ test('smoke waits for a late scan after a successful but unmatched idle RPC', as
   assert.deepEqual(calls, ['wait', 'state', 'state']);
 });
 
+test('smoke rejects a scan that finishes loading but stays busy through the last poll', async () => {
+  const calls = [];
+  const result = await waitForSmokeIdle({
+    rpc: async (method) => {
+      calls.push(method);
+      if (method === 'wait') return { ok: true, data: { matched: false, timedOut: true } };
+      return { ok: true, data: { loading: false, busy: true } };
+    },
+    waitMs: 15_000,
+    maxIdlePolls: 2,
+    pause: async () => { calls.push('pause'); },
+  });
+  assert.equal(result.ok, false);
+  assert.match(result.detail, /loading=false, busy=true/);
+  assert.deepEqual(calls, ['wait', 'state', 'pause', 'state']);
+});
+
 test('sandbox coverage needs a rendered frame for each modal except About on opt-out', () => {
   const captured = new Set(MODAL_PRECEDENCE.map(([, id]) => id));
   assert.ok(modalCoverage(captured, false).ok);
@@ -874,6 +891,9 @@ test('smoke-remote.mjs --sandbox runs end-to-end, isolates HM_BACKUP_DIR & CODEX
     // Every TUI check and sandbox mutating check must pass
     for (const chk of payload.checks) {
       assert.equal(chk.ok, true, `expected check "${chk.name}" to pass: ${chk.detail}`);
+    }
+    for (const name of ['initial-scan-idle', 'tui-ascii-screens']) {
+      assert.ok(payload.checks.some((chk) => chk.name === name), `missing sandbox check "${name}"`);
     }
     for (const chk of payload.sandboxMutatingChecks) {
       assert.equal(chk.ok, true, `expected sandbox mutating check "${chk.name}" to pass: ${chk.detail}`);
