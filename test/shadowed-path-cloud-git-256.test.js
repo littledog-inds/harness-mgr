@@ -20,6 +20,9 @@ const HM_BIN = path.join(REPO_ROOT, 'bin', 'hm.js');
 const INSTALL_PS1 = path.join(REPO_ROOT, 'scripts', 'install.ps1');
 const INSTALL_SH = path.join(REPO_ROOT, 'scripts', 'install.sh');
 
+// Match test/installers.test.js for cold PowerShell starts and Git Bash subprocesses on busy Windows runners.
+const INSTALLER_TIMEOUT_MS = process.platform === 'win32' ? 120_000 : 30_000;
+
 function makeTempDir(t, prefix = 'hm-256-') {
   const raw = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   let dir = raw;
@@ -172,12 +175,14 @@ function findPowerShellBinary() {
         encoding: 'utf8',
         shell: false,
         windowsHide: true,
-        timeout: 8000,
+        timeout: INSTALLER_TIMEOUT_MS,
       }
     );
+    if (probe.error && probe.error.code !== 'ENOENT') throw probe.error;
     if (!probe.error && probe.status === 0) {
       const resolved = (probe.stdout || '').trim();
-      if (resolved && fs.existsSync(resolved)) return resolved;
+      if (path.isAbsolute(resolved) && fs.existsSync(resolved)) return resolved;
+      assert.notEqual(process.platform, 'win32', 'PowerShell probe did not return an absolute executable path');
       return bin;
     }
   }
@@ -197,8 +202,9 @@ function findBashBinary() {
       encoding: 'utf8',
       shell: false,
       windowsHide: true,
-      timeout: 5000,
+      timeout: INSTALLER_TIMEOUT_MS,
     });
+    if (probe.error && probe.error.code !== 'ENOENT') throw probe.error;
     if (!probe.error && probe.status === 0) return bin;
   }
   return null;
@@ -566,9 +572,10 @@ test('#256: scripts/install.ps1 shadow check parses cleanly and deduplicates sib
       encoding: 'utf8',
       shell: false,
       windowsHide: true,
-      timeout: 30_000,
+      timeout: INSTALLER_TIMEOUT_MS,
     }
   );
+  assert.ifError(parseRes.error);
   assert.equal(parseRes.status, 0, `install.ps1 parse error:\n${parseRes.stderr}`);
 
   if (process.platform !== 'win32') {
@@ -608,22 +615,25 @@ test('#256: scripts/install.ps1 shadow check parses cleanly and deduplicates sib
     TEMP: tmp,
     TMP: tmp,
     Path: testPath,
+    // A fresh LOCALAPPDATA otherwise makes PowerShell index unrelated runner modules.
+    PSModulePath: path.join(path.dirname(psBin), 'Modules'),
     HM_FONT_SEARCH_DIRS: emptyFonts,
   };
   fs.mkdirSync(env.APPDATA, { recursive: true });
 
   const res = spawnSync(
     psBin,
-    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', INSTALL_PS1, '-CheckOnly', '-InstallDir', installDir],
+    ['-NoProfile', '-NonInteractive', '-InputFormat', 'None', '-ExecutionPolicy', 'Bypass', '-File', INSTALL_PS1, '-CheckOnly', '-InstallDir', installDir],
     {
       cwd: tmp,
       env,
       encoding: 'utf8',
       shell: false,
       windowsHide: true,
-      timeout: 60_000,
+      timeout: INSTALLER_TIMEOUT_MS,
     }
   );
+  assert.ifError(res.error);
   assert.equal(res.status, 0, `install.ps1 -CheckOnly failed:\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`);
   assert.match(res.stdout, /Another 'hm' \/ 'harness-mgr' command appears earlier on PATH/);
   assert.match(res.stdout, /\(npm\)/);
@@ -655,8 +665,9 @@ test('#256: scripts/install.sh shadow check syntax and deduplication behavior', 
     encoding: 'utf8',
     shell: false,
     windowsHide: true,
-    timeout: 15_000,
+    timeout: INSTALLER_TIMEOUT_MS,
   });
+  assert.ifError(syntaxRes.error);
   assert.equal(syntaxRes.status, 0, `install.sh bash -n syntax error:\n${syntaxRes.stderr}`);
 
   // 2. Behavioral test of find_shadowing_hm_entries + print_shadowing_hm_warnings (POSIX & Git Bash)
@@ -730,8 +741,9 @@ test('#256: scripts/install.sh shadow check syntax and deduplication behavior', 
     encoding: 'utf8',
     shell: false,
     windowsHide: true,
-    timeout: 30_000,
+    timeout: INSTALLER_TIMEOUT_MS,
   });
+  assert.ifError(runRes.error);
   assert.equal(runRes.status, 0, `install.sh shadow helper run failed:\nstdout:\n${runRes.stdout}\nstderr:\n${runRes.stderr}`);
 
   const entriesBlock = (runRes.stdout.split('===ENTRIES===')[1] || '').split('===WARNINGS===')[0].trim();

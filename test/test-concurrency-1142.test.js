@@ -8,7 +8,6 @@ import {
   MAX_TEST_CONCURRENCY,
   appendTestConcurrencyArg,
   parseTestConcurrency,
-  supportsTestConcurrencyFlag,
 } from '../scripts/lib/test-concurrency.mjs';
 import { buildTestRunnerArgs } from '../scripts/run-tests.mjs';
 import { SUITES, buildSuiteArgs } from '../scripts/hostile-env-run.mjs';
@@ -32,58 +31,41 @@ test('#1142 parseTestConcurrency accepts 1..64 integers and ignores invalid or e
 });
 
 test('#1142 appendTestConcurrencyArg inserts after --test, skips non-test commands, and honors explicit CLI override', () => {
+  assert.deepEqual(appendTestConcurrencyArg(['--', '--test'], { HM_TEST_CONCURRENCY: '4' }), ['--', '--test']);
   assert.deepEqual(
-    appendTestConcurrencyArg(['scripts/lint.mjs'], { HM_TEST_CONCURRENCY: '4' }, '20.10.0'),
+    appendTestConcurrencyArg(['scripts/lint.mjs'], { HM_TEST_CONCURRENCY: '4' }),
     ['scripts/lint.mjs'],
   );
   assert.deepEqual(
-    appendTestConcurrencyArg(['--test', 'test/foo.test.js'], {}, '20.10.0'),
+    appendTestConcurrencyArg(['--test', 'test/foo.test.js'], {}),
     ['--test', 'test/foo.test.js'],
   );
   assert.deepEqual(
-    appendTestConcurrencyArg(['--test', 'test/foo.test.js'], { HM_TEST_CONCURRENCY: '4' }, '20.10.0'),
+    appendTestConcurrencyArg(['--test', 'test/foo.test.js'], { HM_TEST_CONCURRENCY: '4' }),
     ['--test', '--test-concurrency=4', 'test/foo.test.js'],
   );
   assert.deepEqual(
-    appendTestConcurrencyArg(['--test', '--test-concurrency=8', 'test/foo.test.js'], { HM_TEST_CONCURRENCY: '4' }, '20.10.0'),
+    appendTestConcurrencyArg(['--test', '--test-concurrency=8', 'test/foo.test.js'], { HM_TEST_CONCURRENCY: '4' }),
     ['--test', '--test-concurrency=8', 'test/foo.test.js'],
   );
   assert.deepEqual(
-    appendTestConcurrencyArg(['--test', '--test-concurrency', '8', 'test/foo.test.js'], { HM_TEST_CONCURRENCY: '4' }, '20.10.0'),
+    appendTestConcurrencyArg(['--test', '--test-concurrency', '8', 'test/foo.test.js'], { HM_TEST_CONCURRENCY: '4' }),
     ['--test', '--test-concurrency', '8', 'test/foo.test.js'],
   );
   assert.deepEqual(
-    appendTestConcurrencyArg(['--test', '--', '--test-concurrency=8'], { HM_TEST_CONCURRENCY: '4' }, '20.10.0'),
+    appendTestConcurrencyArg(['--test', '--', '--test-concurrency=8'], { HM_TEST_CONCURRENCY: '4' }),
     ['--test', '--test-concurrency=4', '--', '--test-concurrency=8'],
   );
 });
 
-test('#1142 supportsTestConcurrencyFlag gates injection on Node >=20.10.0', () => {
-  assert.equal(supportsTestConcurrencyFlag('20.0.0'), false);
-  assert.equal(supportsTestConcurrencyFlag('20.9.9'), false);
-  assert.equal(supportsTestConcurrencyFlag('20.10.0'), true);
-  assert.equal(supportsTestConcurrencyFlag('21.0.0'), true);
-  assert.equal(supportsTestConcurrencyFlag('26.15.0'), true);
-  assert.equal(supportsTestConcurrencyFlag('invalid'), false);
-  assert.deepEqual(
-    appendTestConcurrencyArg(['--test', 'test/foo.test.js'], { HM_TEST_CONCURRENCY: '4' }, '20.9.0'),
-    ['--test', 'test/foo.test.js'],
-  );
-  assert.deepEqual(
-    appendTestConcurrencyArg(['--test', 'test/foo.test.js'], { HM_TEST_CONCURRENCY: '4' }, '20.10.0'),
-    ['--test', '--test-concurrency=4', 'test/foo.test.js'],
-  );
-});
-
 test('#1142 buildTestRunnerArgs and hostile-env buildSuiteArgs wire HM_TEST_CONCURRENCY cleanly', () => {
-  const supported = supportsTestConcurrencyFlag();
   assert.deepEqual(
     buildTestRunnerArgs(['test/milestone-rebalance.test.js'], { HM_TEST_CONCURRENCY: '4' }),
-    supported ? ['--test', '--test-concurrency=4', 'test/milestone-rebalance.test.js'] : ['--test', 'test/milestone-rebalance.test.js'],
+    ['--test', '--test-concurrency=4', 'test/milestone-rebalance.test.js'],
   );
   assert.deepEqual(
     buildSuiteArgs('unit', 'linux', { HM_TEST_CONCURRENCY: '4' }),
-    supported ? ['--test', '--test-concurrency=4', ...SUITES.unit.args.slice(1)] : [...SUITES.unit.args],
+    ['--test', '--test-concurrency=4', ...SUITES.unit.args.slice(1)],
   );
   assert.deepEqual(
     buildSuiteArgs('unit', 'linux', {}),
