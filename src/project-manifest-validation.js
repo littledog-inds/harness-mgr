@@ -1,4 +1,7 @@
+import { isPlainObject } from './json-equal.js';
 import { redactSensitiveOutput } from './redaction.js';
+
+export { isPlainObject };
 
 /** `skills` limits for the #742 progressive-disclosure lint: numeric limit -> inclusive maximum. */
 const SKILLS_NUMERIC_LIMITS = Object.freeze({ maxDescriptionChars: 100_000, maxDiscoveryTokens: 2_500_000, maxBodyLines: 100_000 });
@@ -25,17 +28,6 @@ export function safeErrorToken(raw, maxLen = 48) {
   const redacted = redactSensitiveOutput(String(raw ?? '')).replace(/[\r\n\t]+/g, ' ').trim();
   if (redacted.length <= maxLen) return redacted;
   return `${redacted.slice(0, maxLen)}...`;
-}
-
-/**
- * Return true when `val` is a plain JSON object (non-null, non-array).
- * @param {unknown} val
- * @returns {val is Record<string, unknown>}
- */
-export function isPlainObject(val) {
-  if (!val || typeof val !== 'object' || Array.isArray(val)) return false;
-  const proto = Object.getPrototypeOf(val);
-  return proto === Object.prototype || proto === null;
 }
 
 /**

@@ -2,6 +2,7 @@ import { filterShortcuts, shortcutRows, shortcutCells, shortcutFooter, editShort
 import { buildModalFooter, computeScrollWindow, isEscapeKey, isSpaceKey, ruleLine } from './primitives.js';
 import { ASK_AGENT_IDS, DEFAULT_CONFIG, getConfigPath, normalizeConfig, resolveEffectiveUi, generateEnvironmentId } from '../config.js';
 import { getPendingRecommendations } from '../advisor.js';
+import { redactUrlOriginPath } from '../redaction.js';
 import { DEFAULT_REGISTRY_URL } from '../registry.js';
 import { HOVER_MODES, formatBackupCapBytes, normalizeBackupConfig } from '../config-values.js';
 import { formatDiscoverFeedsSummary, normalizeDiscoverConfig } from '../discover-feeds-config.js';
@@ -178,16 +179,7 @@ function cloneConfigSnapshot(config = {}) {
  * Returns `https://origin/path` (or `<redacted-url>` if malformed).
  */
 export function redactRegistryUrl(url) {
-  if (typeof url !== 'string' || !url.trim()) return '';
-  try {
-    const u = new URL(url.trim());
-    if (u.origin && u.origin !== 'null') {
-      return sanitizeText(`${u.origin}${u.pathname}`);
-    }
-    return sanitizeText(`${u.protocol}//<redacted>`);
-  } catch {
-    return '<redacted-url>';
-  }
+  return redactUrlOriginPath(url, { fallback: '<redacted-url>', sanitize: true });
 }
 
 function hasRedactedUrlParts(url) {

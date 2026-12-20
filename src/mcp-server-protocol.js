@@ -1,5 +1,8 @@
 // Stdio wire contracts. Only initialize changes the legacy connection version.
+import { isPlainObject } from './json-equal.js';
 import { redactSensitiveOutput } from './redaction.js';
+
+export { isPlainObject };
 
 export const MODERN_VERSION = '2026-07-28';
 export const LEGACY_VERSIONS = Object.freeze(['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05']);
@@ -22,18 +25,6 @@ export const JSON_RPC_ERRORS = Object.freeze({
   UNSUPPORTED_VERSION: -32022,
   REQUEST_CANCELLED: -32800,
 });
-
-/**
- * Check whether a value is a non-null plain object (not an array).
- *
- * @param {unknown} val
- * @returns {val is Record<string, any>}
- */
-export function isPlainObject(val) {
-  if (!val || typeof val !== 'object' || Array.isArray(val)) return false;
-  const proto = Object.getPrototypeOf(val);
-  return proto === Object.prototype || proto === null;
-}
 
 const array = { type: 'array' };
 const count = { type: 'integer', minimum: 0 };

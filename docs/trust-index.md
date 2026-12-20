@@ -721,6 +721,13 @@ Single-pass scrubbing of credentials, PEM private keys, JWTs, URLs, auth headers
 | `sanitizeUntrustedMetadataText` | Sanitizes untrusted SKILL.md and MCP metadata by stripping bidi/tag stealth characters and neutralizing indirect prompt-injection delimiters and override directives. |
 | `stripBidiAndStealthChars` | Strips Trojan Source Unicode bidi controls and Unicode Tag smuggling sequences from untrusted text. |
 
+### [`src/url-redaction.js`](../src/url-redaction.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `redactHttpUrlsInText` | Redacts credentials, query parameters, and fragments from embedded HTTP(S) URLs in text. |
+| `redactUrlOriginPath` | Strips URL credentials, query strings, and fragments before logging or displaying URLs. |
+
 ### [`src/versions.js`](../src/versions.js)
 
 | Symbol | Boundary |

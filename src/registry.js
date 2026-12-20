@@ -9,6 +9,7 @@ import {
 } from './registry-cache-paths.js';
 import { hasFreshCoordParentCache, prepareCoordParentAsync } from './coord-parents.js';
 import { isWindowsCoordParentSyncBlocked } from './windows-coord-parent.js';
+import { isPlainObject } from './json-equal.js';
 import {
   CACHE_WIPE_MARKER_FILE,
   hasCacheWipeOccurred,
@@ -149,12 +150,6 @@ const ALLOWED_VERSION_ARG_MAP = Object.freeze({
   version: 'version',
 });
 const MAX_VERSION_ARGS = 2;
-
-function isPlainObject(val) {
-  if (!val || typeof val !== 'object' || Array.isArray(val)) return false;
-  const proto = Object.getPrototypeOf(val);
-  return proto === Object.prototype || proto === null;
-}
 
 function reconstructPrintableText(str, maxLen = 220) {
   let out = '';

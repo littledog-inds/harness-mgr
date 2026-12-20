@@ -62,13 +62,8 @@ export class NoticeController {
     runWithoutSyncWindowsCoordParent(() => {
       const { state } = this.session;
       if (!text) return;
-      const rawStr = String(text);
-      if (!rawStr.trim()) return;
-      const entry = recordNoticeEntry({ noticeHistory: [] }, level, rawStr);
+      const entry = recordNoticeEntry(state, level, text, { toast: false });
       if (!entry) return;
-      if (!Array.isArray(state.noticeHistory)) state.noticeHistory = [];
-      state.noticeHistory.unshift(entry);
-      if (state.noticeHistory.length > 50) state.noticeHistory.length = 50;
       recordTuiNotice(entry, { config: state.config });
     });
 

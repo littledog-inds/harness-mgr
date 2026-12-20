@@ -3,6 +3,8 @@
  * Zero runtime npm dependencies; Node built-ins only.
  */
 
+import { isPlainObject } from './json-equal.js';
+
 export const FEED_SCHEMA_VERSION = 1;
 export const MAX_FEED_BYTES = 256 * 1024; // 256 KiB per feed snapshot
 export const MAX_FEED_ITEMS = 100;
@@ -126,16 +128,6 @@ const SECRET_OR_INJECTION_RULES = Object.freeze([
  * @property {string} updatedAt
  * @property {FeedItem[]} items
  */
-
-/**
- * @param {unknown} val
- * @returns {val is Record<string, unknown>}
- */
-function isPlainObject(val) {
-  if (!val || typeof val !== 'object' || Array.isArray(val)) return false;
-  const proto = Object.getPrototypeOf(val);
-  return proto === Object.prototype || proto === null;
-}
 
 /**
  * Check whether a string contains raw ANSI/ESC, C0/C1 control chars, DEL, or BiDi override/isolate characters.

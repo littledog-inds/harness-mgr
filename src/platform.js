@@ -7,8 +7,9 @@ import { isPidAlive, readCacheWipeMarker, withCacheWipeLock } from './fs-safe.js
 
 import { resolveAuthoritativeWindowsSystemRoot } from './win-system-root.js';
 import { APP_DIR_NAME, LEGACY_APP_DIR_NAME, getCacheDir, getConfigDir, getDefaultCacheDir, getLegacyCacheDir, getLegacyConfigDir, readPlatformEnvVar, resolveEnvHomeDir, resolveExplicitEnvHomeDir, tracePathResolutionSteps } from './platform-dirs.js';
+import { normalizeFsPath, toForwardSlashes } from './path-normalize.js';
 
-export { APP_DIR_NAME, LEGACY_APP_DIR_NAME, getCacheDir, getConfigDir, getDefaultCacheDir, getLegacyCacheDir, getLegacyConfigDir, readPlatformEnvVar, resolveEnvHomeDir, resolveExplicitEnvHomeDir, resolveAuthoritativeWindowsSystemRoot, tracePathResolutionSteps };
+export { APP_DIR_NAME, LEGACY_APP_DIR_NAME, getCacheDir, getConfigDir, getDefaultCacheDir, getLegacyCacheDir, getLegacyConfigDir, readPlatformEnvVar, resolveEnvHomeDir, resolveExplicitEnvHomeDir, resolveAuthoritativeWindowsSystemRoot, tracePathResolutionSteps, normalizeFsPath, toForwardSlashes };
 export const IS_WIN = process.platform === 'win32';
 const IS_LINUX = process.platform === 'linux';
 export const IS_MAC = process.platform === 'darwin';
@@ -969,23 +970,6 @@ export function getPlatformLabel() {
   if (IS_LINUX) return 'Linux';
   if (IS_MAC) return 'macOS';
   return process.platform;
-}
-
-/**
- * Normalize a filesystem directory path for deduplication (case-insensitive on Windows, case-sensitive on Linux).
- */
-export function normalizeFsPath(p) {
-  if (!p) return '';
-  const cleaned = String(p).replace(/^"|"$/g, '').trim();
-  if (!cleaned) return '';
-  let resolved;
-  try {
-    resolved = path.resolve(cleaned);
-  } catch {
-    resolved = cleaned;
-  }
-  const trimmed = resolved.length > 1 ? resolved.replace(/[\\/]+$/, '') : resolved;
-  return IS_WIN ? trimmed.toLowerCase() : trimmed;
 }
 
 const WIN_SYSTEM_ROOT_RE = /^C:[\\/]Windows$/i;

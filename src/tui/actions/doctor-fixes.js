@@ -403,7 +403,7 @@ export function createDoctorFixActions(ctx) {
             const verOk = !streamBatch || streamBatch.ok !== false;
             return { ok: Boolean(r.ok && verOk), error: r.error, cancelled: r.status === 'cancelled' };
           }, { invalidates: { buckets: ['harnesses', 'utilities', 'desktopApps', 'ecosystem'] }, ...(plan.kind === 'artifact' ? { escCancels: true } : {}) });
-          await refreshAfterMutation();
+          // Closing the completed modal triggers the post-mutation refresh in handleRunModalKeypress.
           if (streamBatch?.summary?.verificationFailed > 0) openDoctorRollbackModal(streamBatch, ctx, { mode: 'failed' });
           return;
         }
@@ -507,7 +507,7 @@ export function createDoctorFixActions(ctx) {
           onLine(`\nCompleted: ${appliedCount}/${bundle.tier1.length} applied.`, !allOk);
           return { ok: allOk, doctorFixFailures: batchOutcome.failurePackets, doctorFixBatchSummary: batchOutcome.batchSummary };
         }, { invalidates: { buckets: ['harnesses', 'utilities', 'desktopApps', 'ecosystem'] } });
-        await refreshAfterMutation();
+        // Closing the completed modal triggers the post-mutation refresh in handleRunModalKeypress.
         maybeOpenTuiDoctorBatchSummary(batchVerify, batchOutcome, ctx);
       },
     };

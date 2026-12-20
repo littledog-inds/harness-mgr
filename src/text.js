@@ -696,13 +696,15 @@ export function truncateVisible(str, maxWidth) {
 }
 
 export function formatBytes(bytes) {
-  if (!bytes || bytes <= 0) return '0 B';
+  const n = Number(bytes || 0);
+  if (!Number.isFinite(n) || n <= 0) return '0 B';
+  if (n < 1024) return `${Math.round(n)} B`;
   const units = ['B', 'KB', 'MB', 'GB'];
   let idx = 0;
-  let val = bytes;
+  let val = n;
   while (val >= 1024 && idx < units.length - 1) {
     val /= 1024;
     idx++;
   }
-  return `${val.toFixed(idx === 0 ? 0 : 1)} ${units[idx]}`;
+  return `${val.toFixed(1)} ${units[idx]}`;
 }

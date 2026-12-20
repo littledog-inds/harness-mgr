@@ -5,10 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { getSandboxProbeGuard } from './sandbox-probes.js';
-
-function isPlainObject(v) {
-  return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
-}
+import { isPlainObject } from './json-equal.js';
 
 // Native Linux package managers in preference order, each at fixed absolute paths (never resolved via PATH,
 // so a checkout or user-writable PATH entry cannot stand in for the system package manager).
