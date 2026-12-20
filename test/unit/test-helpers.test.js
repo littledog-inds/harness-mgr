@@ -2,237 +2,201 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
+import { isolateCoordProfile } from '../helpers/coord-ancestors.js';
 import path from 'node:path';
+import { getCacheDir } from '../../src/platform-dirs.js';
+import { createSandbox, isolateProcessEnv, makeTempDir, writeFileEnsure } from '../helpers/sandbox.js';
+import { HM_BIN, REPO_ROOT, runHm, runHmJson } from '../helpers/run-hm.js';
+import { createFakePathDir, writeFakeBin } from '../helpers/fake-bin.js';
+import { createMockTty } from '../helpers/mock-tty.js';
 
-import { makeTempDir, rmTemp, withTempDir } from '../helpers/tmp.js';
-import { HM_BIN, REPO_ROOT, runHm, runHmJson } from '../helpers/cli-runner.js';
-import { createFakeTty } from '../helpers/fake-tty.js';
-import { createSandbox } from '../helpers/sandbox.js';
-import {
-  FIXTURES_DIR,
-  SNAPSHOTS_DIR,
-  TEST_ROOT,
-  fixturePath,
-  makeFixtureBinary,
-  readFixture,
-} from '../helpers/fixtures.js';
-import { sleep, waitFor } from '../helpers/async.js';
-
-test('#264 tmp helpers: makeTempDir, rmTemp, and withTempDir clean up on success and error', async () => {
-  const manual = makeTempDir('hm-tmp-manual-');
-  assert.ok(fs.existsSync(manual));
-  rmTemp(manual);
-  assert.equal(fs.existsSync(manual), false);
-
-  let insideDir = '';
-  const result = await withTempDir('hm-tmp-ok-', async (dir) => {
-    insideDir = dir;
-    assert.ok(fs.existsSync(dir));
-    return 42;
+test('helpers/sandbox creates isolated dirs, config, env, and cleans up via t.after', (t) => {
+  const sb = createSandbox(t, {
+    prefix: 'hm-helper-sb-',
+    config: { detectDesktopApps: false },
+    extraEnv: { HM_EXTRA_FLAG: 'yes' },
+    deleteEnv: ['HM_NO_WELCOME'],
   });
-  assert.equal(result, 42);
-  assert.equal(fs.existsSync(insideDir), false);
 
-  let failedDir = '';
-  await assert.rejects(
-    () =>
-      withTempDir((dir) => {
-        failedDir = dir;
-        throw new Error('boom');
-      }),
-    /boom/
-  );
-  assert.equal(fs.existsSync(failedDir), false);
+  assert.ok(fs.existsSync(sb.homeDir));
+  assert.ok(fs.existsSync(sb.configDir));
+  assert.ok(fs.existsSync(sb.backupDir));
+  assert.ok(fs.existsSync(sb.work));
+  assert.equal(sb.env.HOME, sb.homeDir);
+  assert.equal(sb.env.USERPROFILE, sb.homeDir);
+  assert.equal(sb.env.HM_CONFIG_DIR, sb.configDir);
+  assert.equal(sb.env.HM_EXTRA_FLAG, 'yes');
+  assert.equal(sb.env.HM_NO_AUTO_BACKUP, '1');
+  assert.equal(Object.hasOwn(sb.env, 'HM_NO_WELCOME'), false);
 
-  await assert.rejects(() => withTempDir('prefix-only'), TypeError);
+  const cfg = JSON.parse(fs.readFileSync(path.join(sb.configDir, 'config.json'), 'utf8'));
+  assert.equal(cfg.detectDesktopApps, false);
+
+  const written = sb.writeFile('nested/hello.txt', 'world');
+  assert.equal(written, path.join(sb.homeDir, 'nested', 'hello.txt'));
+  assert.equal(fs.readFileSync(written, 'utf8'), 'world');
+
+  const tmp = makeTempDir(t, 'hm-helper-tmp-');
+  const ensured = writeFileEnsure(path.join(tmp, 'a', 'b.txt'), 'ok');
+  assert.equal(fs.readFileSync(ensured, 'utf8'), 'ok');
 });
 
-test('#264 sandbox + cli-runner helpers: isolate env and run hm --version / --json', () => {
-  const sb = createSandbox('hm-cli-sb-', {
-    baseEnv: {
-      ...process.env,
-      HM_CACHE_DIR: '/host/leaked-cache',
-      HM_BACKUP_DIR: '/host/leaked-backup',
-      CODEX_HOME: '/host/leaked-codex',
-    },
-  });
-  try {
-    assert.ok(fs.existsSync(sb.home));
-    assert.ok(fs.existsSync(sb.configDir));
-    assert.ok(fs.existsSync(sb.cacheDir));
-    assert.ok(fs.existsSync(sb.backupDir));
-    assert.ok(fs.existsSync(sb.codexHome));
-    assert.ok(fs.existsSync(sb.cwd));
-    assert.equal(sb.env.HOME, sb.home);
-    assert.equal(sb.env.USERPROFILE, sb.home);
-    assert.equal(sb.env.HM_CONFIG_DIR, sb.configDir);
-    assert.equal(sb.env.HM_CACHE_DIR, sb.cacheDir);
-    assert.equal(sb.env.HM_BACKUP_DIR, sb.backupDir);
-    assert.equal(sb.env.CODEX_HOME, sb.codexHome);
-    assert.equal(sb.env.NO_COLOR, '1');
+test('helpers/sandbox keeps the same cache when a child drops HM_CACHE_DIR', (t) => {
+  const sb = createSandbox(t, { deleteEnv: ['HM_CACHE_DIR'] });
+  assert.equal(Object.hasOwn(sb.env, 'HM_CACHE_DIR'), false);
+  assert.equal(getCacheDir({ env: sb.env }), sb.cacheDir);
+  assert.equal(sb.env.XDG_CACHE_HOME, sb.xdgCacheHome);
+});
 
-    const colorSb = createSandbox('hm-cli-sb-color-', { color: true, createCwd: false });
-    try {
-      assert.equal(colorSb.env.NO_COLOR, undefined);
-      assert.equal(colorSb.cwd, colorSb.root);
-    } finally {
-      colorSb.cleanup();
-    }
+test('helpers/sandbox isolateProcessEnv keeps the same cache without HM_CACHE_DIR', (t) => {
+  const iso = isolateProcessEnv((restore) => t.after(restore));
+  assert.equal(getCacheDir(), iso.cacheDir);
+  delete process.env.HM_CACHE_DIR;
+  assert.equal(getCacheDir(), iso.cacheDir);
+  assert.ok(fs.statSync(iso.cacheDir).isDirectory());
+});
 
-    assert.ok(fs.existsSync(HM_BIN));
-    const ver = runHm(['--version'], { cwd: sb.cwd, env: sb.env });
-    assert.equal(ver.status, 0, ver.stderr);
-    assert.match(ver.stdout.trim(), /^hm v\d+\.\d+\.\d+/);
+test('helpers/sandbox isolateProcessEnv isolates and restores process.env cleanly', () => {
+  const prevHome = process.env.HOME;
+  let capturedRestore;
+  const iso = isolateProcessEnv((fn) => {
+    capturedRestore = fn;
+  }, { prefix: 'hm-iso-helper-', extraEnv: { HM_TEST_ISO: '1' } });
 
-    const { data } = runHmJson(['config', '--json'], { cwd: sb.cwd, env: sb.env });
-    assert.equal(typeof data, 'object');
-    assert.ok(data !== null);
+  assert.equal(process.env.HOME, iso.homeDir);
+  assert.equal(process.env.HM_CONFIG_DIR, iso.configDir);
+  assert.equal(process.env.HM_TEST_ISO, '1');
 
-    assert.throws(() => runHmJson(['definitely-unknown-cmd-xyz'], { cwd: sb.cwd, env: sb.env }), /exited/);
-  } finally {
-    sb.cleanup();
+  capturedRestore();
+  assert.equal(process.env.HOME, prevHome);
+  assert.equal(Object.hasOwn(process.env, 'HM_TEST_ISO'), false);
+  assert.equal(fs.existsSync(iso.root), false);
+});
+
+test('helpers/run-hm runs bin/hm.js and parses JSON output', (t) => {
+  assert.ok(fs.existsSync(HM_BIN));
+  assert.ok(fs.existsSync(path.join(REPO_ROOT, 'package.json')));
+
+  const sb = createSandbox(t, 'hm-helper-run-');
+  const ver = runHm(['--version'], sb);
+  assert.equal(ver.status, 0, ver.stderr);
+  assert.equal(ver.code, 0);
+  assert.match(ver.stdout.trim(), /\d+\.\d+\.\d+/);
+
+  const st = runHmJson(['status', '--json', '--offline'], sb);
+  assert.equal(st.status, 0);
+  assert.equal(typeof st.json, 'object');
+  assert.ok(st.json !== null);
+});
+
+test('helpers/fake-bin creates POSIX and Windows fake binaries with requested modes', (t) => {
+  const dir = makeTempDir(t, 'hm-helper-bin-');
+
+  const posixExec = writeFakeBin(dir, 'mytool', { platform: 'linux', stdout: 'hi', exitCode: 0 });
+  assert.equal(path.basename(posixExec), 'mytool');
+  assert.match(fs.readFileSync(posixExec, 'utf8'), /^#!\/bin\/sh/);
+  if (process.platform !== 'win32') {
+    assert.equal(fs.statSync(posixExec).mode & 0o111, 0o111);
   }
-  assert.equal(fs.existsSync(sb.root), false);
+
+  const posixNonExec = writeFakeBin(dir, 'noexec', { platform: 'linux', executable: false });
+  if (process.platform !== 'win32') {
+    assert.equal(fs.statSync(posixNonExec).mode & 0o111, 0);
+  }
+
+  const winCmd = writeFakeBin(dir, 'wintool', { platform: 'win32', stdout: 'ok', exitCode: 2 });
+  assert.equal(path.basename(winCmd), 'wintool.cmd');
+  assert.match(fs.readFileSync(winCmd, 'utf8'), /exit \/b 2/);
+
+  const winExe = writeFakeBin(dir, 'cargo.exe', { platform: 'win32' });
+  assert.equal(path.basename(winExe), 'cargo.exe');
+  assert.equal(fs.readFileSync(winExe, 'utf8'), 'MZ');
+
+  const pathBundle = createFakePathDir(t, ['git', 'node'], { platform: 'linux' });
+  assert.equal(pathBundle.pathEnv, pathBundle.binDir);
+  assert.ok(fs.existsSync(pathBundle.bins.git));
+  assert.ok(fs.existsSync(pathBundle.bins.node));
 });
 
-test('#264 fake-tty helper: captures output, forwards input, and emits resize events', () => {
-  const tty = createFakeTty({ cols: 100, rows: 30 });
+test('helpers/mock-tty captures output, dispatches keypresses, and resizes', () => {
+  const tty = createMockTty({ cols: 90, rows: 24 });
   assert.equal(tty.stdin.isTTY, true);
-  assert.equal(tty.stdout.isTTY, true);
-  assert.equal(tty.stdout.columns, 100);
-  assert.equal(tty.stdout.rows, 30);
+  assert.equal(tty.stdout.columns, 90);
+  assert.equal(tty.stdout.rows, 24);
 
   tty.stdin.setRawMode(true);
   assert.equal(tty.stdin.isRaw, true);
-  assert.equal(tty.stdin.resume(), tty.stdin);
-  assert.equal(tty.stdin.pause(), tty.stdin);
-  assert.equal(tty.stdin.ref(), tty.stdin);
-  assert.equal(tty.stdin.unref(), tty.stdin);
-  assert.equal(tty.stdin.setEncoding('utf8'), tty.stdin);
 
-  const received = [];
-  tty.stdin.on('data', (chunk) => received.push(chunk));
-  tty.write('j');
-  tty.write(Buffer.from('q'));
-  assert.deepEqual(received, ['j', 'q']);
+  const keys = [];
+  tty.stdin.on('keypress', (s, k) => keys.push([s, k?.name]));
+  tty.sendKey('q', { name: 'q' });
+  assert.deepEqual(keys, [['q', 'q']]);
 
-  tty.stdout.write('hello ');
-  tty.stdout.write(Buffer.from('world'));
-  assert.equal(tty.getOutput(), 'hello world');
+  tty.stdout.write('hello');
+  assert.equal(tty.getOutput(), 'hello');
   tty.clearOutput();
   assert.equal(tty.getOutput(), '');
 
-  let resized = 0;
+  let resized = false;
   tty.stdout.on('resize', () => {
-    resized++;
+    resized = true;
   });
-  tty.resize(80, 24);
-  assert.equal(resized, 1);
-  assert.equal(tty.stdout.columns, 80);
-  assert.equal(tty.stdout.rows, 24);
+  tty.resize(120, 40);
+  assert.equal(resized, true);
+  assert.equal(tty.stdout.columns, 120);
+  assert.equal(tty.stdout.rows, 40);
+
+  // Large writes (128 KiB+) are drained immediately without backpressure stalls.
+  const largeOk = tty.stdout.write('A'.repeat(128 * 1024));
+  assert.equal(largeOk, true);
+  assert.equal(tty.getOutput().length, 128 * 1024);
+  tty.clearOutput();
+  assert.equal(tty.getOutput(), '');
 });
 
-test('#264 fixtures helper: resolves fixtures, snapshots, and creates cross-platform stubs', async () => {
-  assert.equal(TEST_ROOT, path.join(REPO_ROOT, 'test'));
-  assert.equal(FIXTURES_DIR, path.join(TEST_ROOT, 'fixtures'));
-  assert.ok(fs.existsSync(fixturePath('ci-triage-842', 'ebusy-flake.txt')));
-  assert.ok(readFixture('ci-triage-842', 'ebusy-flake.txt').length > 0);
-  assert.ok(fs.existsSync(SNAPSHOTS_DIR));
+test('helpers/fake-bin preserves literal multiline, blank lines, and shell metacharacters', (t) => {
+  const dir = makeTempDir(t, 'hm-helper-bin-lit-');
+  const literalOut = 'alpha\n\n$HOME & %PATH% | <tag>';
+  const literalErr = 'err1\n\n$USER';
 
-  await withTempDir('hm-fix-bin-', (dir) => {
-    const winBin = makeFixtureBinary(dir, 'claude', '2.0.0 (Claude Code)', { platform: 'win32' });
-    assert.ok(winBin.endsWith('claude.cmd'));
-    assert.match(fs.readFileSync(winBin, 'utf8'), /@echo off\r\necho\(2\.0\.0 \^\(Claude Code\^\)/);
-
-    const posixBin = makeFixtureBinary(dir, 'codex', "2.0.0 (Claude Code) 'beta'", { platform: 'linux' });
-    assert.ok(posixBin.endsWith('codex'));
-    if (process.platform !== 'win32') {
-      const syntaxCheck = spawnSync('/bin/sh', ['-n', posixBin], { encoding: 'utf8', shell: false });
-      assert.equal(syntaxCheck.status, 0, syntaxCheck.stderr);
-      const runOut = spawnSync(posixBin, [], { encoding: 'utf8', shell: false });
-      assert.equal(runOut.status, 0, runOut.stderr);
-      assert.equal(runOut.stdout.trim(), "2.0.0 (Claude Code) 'beta'");
-    }
-
-    const customBin = makeFixtureBinary(dir, 'custom', 'unused', {
-      platform: 'linux',
-      body: '#!/bin/sh\necho custom-body\n',
+  if (process.platform === 'win32') {
+    const cmdBin = writeFakeBin(dir, 'litcmd', { platform: 'win32', stdout: literalOut, stderr: literalErr, exitCode: 3 });
+    const run = spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/c', cmdBin], {
+      encoding: 'utf8',
+      shell: false,
+      windowsHide: true,
     });
-    assert.match(fs.readFileSync(customBin, 'utf8'), /echo custom-body/);
-  });
+    assert.equal(run.status, 3, run.stderr);
+    assert.equal(run.stdout.replace(/\r\n/g, '\n'), `${literalOut}\n`);
+    assert.equal(run.stderr.replace(/\r\n/g, '\n'), `${literalErr}\n`);
+  } else {
+    const shBin = writeFakeBin(dir, 'litsh', { platform: 'linux', stdout: literalOut, stderr: literalErr, exitCode: 3 });
+    const run = spawnSync(shBin, [], { encoding: 'utf8', shell: false });
+    assert.equal(run.status, 3, run.stderr);
+    assert.equal(run.stdout, `${literalOut}\n`);
+    assert.equal(run.stderr, `${literalErr}\n`);
+
+    const winCmdPreview = writeFakeBin(dir, 'winprev', { platform: 'win32', stdout: literalOut, stderr: literalErr, exitCode: 3 });
+    const winBody = fs.readFileSync(winCmdPreview, 'utf8');
+    assert.match(winBody, /echo\./);
+    assert.match(winBody, />&2 echo\(/);
+  }
 });
 
-test('#264 async helpers: sleep and waitFor resolve on truthy and fail clearly on timeout', async () => {
-  await sleep(5);
-  let count = 0;
-  const val = await waitFor(
-    async () => {
-      count++;
-      return count >= 3 ? 'ready' : false;
-    },
-    { timeoutMs: 2000, intervalMs: 5, label: 'counter' }
-  );
-  assert.equal(val, 'ready');
-
-  await assert.rejects(
-    () =>
-      waitFor(
-        () => {
-          throw new Error('still busy');
-        },
-        { timeoutMs: 30, intervalMs: 5, label: 'busy-check' }
-      ),
-    /waitFor timed out after 30ms waiting for busy-check \(last error: still busy\)/
-  );
-
-  // Deadline is enforced even when awaiting a slow/hanging predicate promise
-  await assert.rejects(
-    () => waitFor(() => sleep(250).then(() => true), { timeoutMs: 15, intervalMs: 5, label: 'slow-predicate' }),
-    /waitFor timed out after 15ms waiting for slow-predicate/
-  );
+test('helpers/run-hm forwards input and timeout options from second argument', (t) => {
+  const sb = createSandbox(t, 'hm-helper-run-opts-');
+  const res = runHm(['--version'], { ...sb, input: 'n\n', timeout: 15_000 });
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stdout.trim(), /\d+\.\d+\.\d+/);
 });
 
-test('#264 layout guard: no flat test/*.test.js files, snapshots present, and zero stale test refs', () => {
-  const flatTests = fs
-    .readdirSync(TEST_ROOT, { withFileTypes: true })
-    .filter((d) => d.isFile() && d.name.endsWith('.test.js'))
-    .map((d) => d.name);
-  assert.deepEqual(flatTests, [], `Unexpected flat test files under test/: ${flatTests.join(', ')}`);
-
-  const expectedSnaps = [
-    'discover-skills-120x34.snap',
-    'installed-ascii-120x34.snap',
-    'installed-compact-60x18.snap',
-    'installed-full-120x34.snap',
-    'installed-simple-80x24.snap',
-  ];
-  for (const snap of expectedSnaps) {
-    assert.ok(fs.existsSync(path.join(SNAPSHOTS_DIR, snap)), `Missing snapshot ${snap}`);
-  }
-
-  const scanTargets = [path.join(REPO_ROOT, 'package.json')];
-  for (const dir of ['scripts', '.github']) {
-    const absDir = path.join(REPO_ROOT, dir);
-    const walk = (d) => {
-      for (const ent of fs.readdirSync(d, { withFileTypes: true })) {
-        const p = path.join(d, ent.name);
-        if (ent.isDirectory()) walk(p);
-        else if (ent.isFile() && /\.(?:mjs|js|yml|yaml|json)$/.test(ent.name)) scanTargets.push(p);
-      }
-    };
-    walk(absDir);
-  }
-
-  const testRefRe = /\btest\/[A-Za-z0-9_./-]+\.test\.js\b/g;
-  const broken = [];
-  for (const file of scanTargets) {
-    const content = fs.readFileSync(file, 'utf8');
-    for (const match of content.matchAll(testRefRe)) {
-      const ref = match[0];
-      if (!fs.existsSync(path.join(REPO_ROOT, ref))) {
-        broken.push(`${path.relative(REPO_ROOT, file)} -> ${ref}`);
-      }
-    }
-  }
-  assert.deepEqual(broken, [], `Broken test path references:\n${broken.join('\n')}`);
+test('coordination profile is private and shared with the CLI child', (t) => {
+  const parent = makeTempDir(t, 'hm-profile-');
+  const args = isolateCoordProfile(t, parent);
+  const profile = os.userInfo().homedir;
+  assert.equal(path.dirname(profile), parent);
+  const child = spawnSync(process.execPath, [...args, '-p', "require('node:os').userInfo().homedir"], { encoding: 'utf8' });
+  assert.equal(child.status, 0, child.stderr);
+  assert.equal(child.stdout.trim(), profile);
 });

@@ -228,7 +228,7 @@ test('#68: CLI hm doctor honors cfg.detectDesktopApps and runDoctorDiagnostics e
     const onPayload = JSON.parse(onRes.stdout);
     assert.equal(onPayload.items.some((i) => i.key === 'arch-app:claude-desktop'), true);
 
-    const { runDoctorDiagnostics } = await import('../src/doctor.js');
+    const { runDoctorDiagnostics } = await import('../../src/doctor.js');
     const fakeDesktop = { installed: [{ id: 'claude-desktop', name: 'Claude Desktop', archMismatch: true, archNote: 'x64 under emulation' }] };
     const diagDisabled = runDoctorDiagnostics({ harnesses: [], configFiles: [], pathEnv: '', homeDir: tmp, desktopInfo: fakeDesktop, detectDesktopApps: false });
     assert.equal(diagDisabled.items.some((i) => i.key === 'arch-app:claude-desktop'), false);

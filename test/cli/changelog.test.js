@@ -11,9 +11,12 @@ import {
   selectRecentNpmReleases,
   writeVersionCache,
 } from '../../src/versions.js';
+import { isolateCoordProfile } from '../helpers/coord-ancestors.js';
 import { rmTemp } from '../helpers/rm-temp.js';
 
-test('#524: transient release-note failures are never written to version-cache.json and poisoned entries are ignored on read', async () => {
+test('#524: transient release-note failures are never written to version-cache.json and poisoned entries are ignored on read', async (t) => {
+  // Other workers can invalidate the shared Windows profile while the cache lock checks its ancestors.
+  if (process.platform === 'win32') isolateCoordProfile(t);
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-notes-524-'));
   try {
     const cacheOpts = { cacheDir: tempRoot };
@@ -55,6 +58,7 @@ test('#524: transient release-note failures are never written to version-cache.j
       cacheOpts
     );
 
+    assert.equal(readVersionCache(cacheOpts)['notes:codex']?.data?.version, '0.175.0');
     const recovered = await fetchReleaseNotes(harness, {
       ...cacheOpts,
       fetchJson: async (url) => {

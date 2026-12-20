@@ -23,7 +23,7 @@
  * }} Mutant
  */
 
-const RESTORE_TESTS = Object.freeze(['test/backup-restore-undo.test.js']);
+const RESTORE_TESTS = Object.freeze(['test/sync/backup-restore-undo.test.js']);
 const RESTORE_SUITES = Object.freeze(['backup-199', 'backup-failures-558', 'backup-restore-symlink-708']);
 
 /** @type {readonly MutationTarget[]} */
@@ -32,10 +32,10 @@ export const MUTATION_TARGETS = Object.freeze([
     id: 'fs-safe',
     file: 'src/fs-safe.js',
     tests: Object.freeze([
-      'test/atomic-durability.test.js',
-      'test/fs-safe-cache-coord.test.js',
-      'test/architecture-modularization.test.js',
-      'test/adversarial-security-656.test.js',
+      'test/sync/atomic-durability.test.js',
+      'test/sync/fs-safe-cache-coord.test.js',
+      'test/unit/architecture-modularization.test.js',
+      'test/security/adversarial-security.test.js',
     ]),
     suites: Object.freeze([
       'atomic-write-failures-558',
@@ -49,9 +49,9 @@ export const MUTATION_TARGETS = Object.freeze([
     id: 'file-lock',
     file: 'src/file-lock.js',
     tests: Object.freeze([
-      'test/backup-restore-undo.test.js',
-      'test/atomic-durability.test.js',
-      'test/architecture-modularization.test.js',
+      'test/sync/backup-restore-undo.test.js',
+      'test/sync/atomic-durability.test.js',
+      'test/unit/architecture-modularization.test.js',
     ]),
     suites: Object.freeze([
       'restore-lock-recovery-801',
@@ -63,28 +63,28 @@ export const MUTATION_TARGETS = Object.freeze([
   Object.freeze({
     id: 'jsonc-parser',
     file: 'src/jsonc.js',
-    tests: Object.freeze(['test/toml-jsonc-oracle-649.test.js']),
+    tests: Object.freeze(['test/unit/toml-jsonc-oracle.test.js']),
   }),
   Object.freeze({
     id: 'toml-scan',
     file: 'src/toml-scan.js',
-    tests: Object.freeze(['test/toml-jsonc-oracle-649.test.js']),
+    tests: Object.freeze(['test/unit/toml-jsonc-oracle.test.js']),
   }),
   Object.freeze({
     id: 'toml-validator',
     file: 'src/doctor/toml.js',
-    tests: Object.freeze(['test/toml-jsonc-oracle-649.test.js', 'test/doctor-hygiene-155-156-159.test.js']),
+    tests: Object.freeze(['test/unit/toml-jsonc-oracle.test.js', 'test/doctor/doctor-hygiene.test.js']),
   }),
   Object.freeze({
     id: 'backup-restore-path',
     file: 'src/backup-restore-path.js',
-    tests: Object.freeze(['test/backup-restore-undo.test.js', 'test/adversarial-security-656.test.js']),
+    tests: Object.freeze(['test/sync/backup-restore-undo.test.js', 'test/security/adversarial-security.test.js']),
     suites: Object.freeze(['backup-restore-symlink-708', 'adversarial-security-656']),
   }),
   Object.freeze({
     id: 'backup-restore-io',
     file: 'src/backup-restore-io.js',
-    tests: Object.freeze(['test/backup-restore-undo.test.js', 'test/adversarial-security-656.test.js']),
+    tests: Object.freeze(['test/sync/backup-restore-undo.test.js', 'test/security/adversarial-security.test.js']),
     suites: Object.freeze(['backup-restore-symlink-708', 'adversarial-security-656']),
   }),
   Object.freeze({

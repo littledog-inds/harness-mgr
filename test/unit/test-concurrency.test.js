@@ -60,8 +60,8 @@ test('#1142 appendTestConcurrencyArg inserts after --test, skips non-test comman
 
 test('#1142 buildTestRunnerArgs and hostile-env buildSuiteArgs wire HM_TEST_CONCURRENCY cleanly', () => {
   assert.deepEqual(
-    buildTestRunnerArgs(['test/milestone-rebalance.test.js'], { HM_TEST_CONCURRENCY: '4' }),
-    ['--test', '--test-concurrency=4', 'test/milestone-rebalance.test.js'],
+    buildTestRunnerArgs(['test/unit/milestone-rebalance.test.js'], { HM_TEST_CONCURRENCY: '4' }),
+    ['--test', '--test-concurrency=4', 'test/unit/milestone-rebalance.test.js'],
   );
   assert.deepEqual(
     buildSuiteArgs('unit', 'linux', { HM_TEST_CONCURRENCY: '4' }),

@@ -20,7 +20,7 @@ const HM_BIN = path.join(REPO_ROOT, 'bin', 'hm.js');
 const INSTALL_PS1 = path.join(REPO_ROOT, 'scripts', 'install.ps1');
 const INSTALL_SH = path.join(REPO_ROOT, 'scripts', 'install.sh');
 
-// Match test/installers.test.js for cold PowerShell starts and Git Bash subprocesses on busy Windows runners.
+// Match test/cli/installers.test.js for cold PowerShell starts and Git Bash subprocesses on busy Windows runners.
 const INSTALLER_TIMEOUT_MS = process.platform === 'win32' ? 120_000 : 30_000;
 
 function makeTempDir(t, prefix = 'hm-256-') {

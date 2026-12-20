@@ -17,7 +17,7 @@ import {
   selectMutants,
   summarizeMutationResults,
 } from '../../scripts/lib/mutation-core.mjs';
-import { mutationTestArgs, resolveSafeSandboxTargetPath, writeMutantReplacingTarget } from '../../scripts/run-mutation.mjs';
+import { createSandbox, mutationTestArgs, resolveSafeSandboxTargetPath, writeMutantReplacingTarget } from '../../scripts/run-mutation.mjs';
 import { DEFAULT_MODULE_FLOORS } from '../../scripts/check-coverage.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -87,11 +87,11 @@ test('#656: MUTATION_TARGETS covers fs-safe, file-lock, TOML/JSONC parsers, and 
   assert.deepEqual(pkg.dependencies ?? {}, {});
 });
 
-test('#264: the file-lock sandbox includes the coverage helper used by publish-no-replace', (t) => {
+test('#264: the file-lock sandbox includes the coverage helper used by the atomic durability suite', (t) => {
   const target = MUTATION_TARGETS.find(({ id }) => id === 'file-lock');
   const dir = createSandbox(REPO_ROOT, target.tests);
   t.after(() => rmTemp(dir));
-  const suite = path.join(dir, 'test/sync/publish-no-replace.test.js');
+  const suite = path.join(dir, 'test/sync/atomic-durability.test.js');
   const helper = path.resolve(path.dirname(suite), '../../scripts/lib/v8-coverage-env.mjs');
   assert.ok(fs.existsSync(suite));
   assert.deepEqual(fs.readFileSync(helper), fs.readFileSync(path.join(REPO_ROOT, 'scripts/lib/v8-coverage-env.mjs')));

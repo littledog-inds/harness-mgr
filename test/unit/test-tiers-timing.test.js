@@ -185,33 +185,33 @@ test('#1137: hostile-env-run skips scripts-only tooling tests while keeping all 
 
   // Critical runtime, CLI, TUI, fs, mixed-runtime, launcher, lifecycle, and installer tests stay in hostile-env runtime tier.
   for (const required of [
-    'test/hm.test.js',
-    'test/smoke.test.js',
-    'test/integration.test.js',
-    'test/hostile-env-652.test.js',
-    'test/installers.test.js',
-    'test/doctor-windows.test.js',
-    'test/empty-catch-557.test.js',
-    'test/smoke-remote-276.test.js',
-    'test/winget.test.js',
-    'test/fuzz-monkey-lifecycle-qa-630.test.js',
-    'test/upstream-harness-acceptance-650.test.js',
-    'test/verify-distribution-764.test.js',
-    'test/fetch-published-tarball-1056.test.js',
-    'test/util-rustup-actionable-1104.test.js',
-    'test/fuzz-monkey-downlevel-dropped-pm-1153.test.js',
-    'test/tui-style-guide-1215.test.js',
-    'test/ux-qa.test.js',
+    'test/unit/hm.test.js',
+    'test/integration/smoke.test.js',
+    'test/integration/integration.test.js',
+    'test/integration/hostile-env.test.js',
+    'test/cli/installers.test.js',
+    'test/doctor/doctor-windows.test.js',
+    'test/security/empty-catch.test.js',
+    'test/remote/smoke-remote.test.js',
+    'test/platform/winget.test.js',
+    'test/integration/fuzz-monkey-lifecycle-qa.test.js',
+    'test/integration/upstream-harness-acceptance.test.js',
+    'test/integration/verify-distribution.test.js',
+    'test/unit/fetch-published-tarball.test.js',
+    'test/ecosystem/util-rustup-actionable.test.js',
+    'test/integration/fuzz-monkey-downlevel-dropped-pm.test.js',
+    'test/tui/tui-style-guide.test.js',
+    'test/tui/ux-qa.test.js',
   ]) {
     assert.ok(runtimeTier.files.includes(required), `${required} must remain in hostile-env runtime tier`);
   }
 
   // Scripts-only tooling/workflow/docs tests are skipped in hostile-env runtime tier.
   for (const toolingOnly of [
-    'test/size-ratchet-559.test.js',
-    'test/ci-workflows-hardening.test.js',
-    'test/docs-structure.test.js',
-    'test/adversarial-review-policy.test.js',
+    'test/unit/size-ratchet.test.js',
+    'test/unit/ci-workflows-hardening.test.js',
+    'test/unit/docs-structure.test.js',
+    'test/unit/adversarial-review-policy.test.js',
   ]) {
     assert.ok(runtimeTier.skipped.includes(toolingOnly), `${toolingOnly} should be skipped in hostile-env runtime tier`);
     assert.ok(!runtimeTier.files.includes(toolingOnly));

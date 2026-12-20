@@ -67,14 +67,14 @@ export const UNIVERSAL_FULL_SUITE_FILES = new Set([
  * @type {Readonly<Record<string, readonly string[]>>}
  */
 export const SCRIPT_SUBPROCESS_TESTS = Object.freeze({
-  'scripts/build-windows-launcher.mjs': ['test/winget.test.js'],
-  'scripts/build-windows-zip.mjs': ['test/winget.test.js'],
-  'scripts/docs-check.mjs': ['test/api-dts-docs-284.test.js', 'test/ci-triage-release.test.js', 'test/trust-index-306.test.js'],
-  'scripts/e2e-mcp-smoke.mjs': ['test/mcp-wiring-e2e.test.js', 'test/ci-triage-release.test.js'],
-  'scripts/flake-detector.mjs': ['test/nightly-qa-658.test.js'],
-  'scripts/live-mutate-e2e.mjs': ['test/live-mutate-bugs-380-382.test.js'],
-  'scripts/verify-bare-distro-smoke.mjs': ['test/verify-distribution-764.test.js'],
-  'scripts/verify-distro-pkg-manager.mjs': ['test/verify-distribution-764.test.js'],
+  'scripts/build-windows-launcher.mjs': ['test/platform/winget.test.js'],
+  'scripts/build-windows-zip.mjs': ['test/platform/winget.test.js'],
+  'scripts/docs-check.mjs': ['test/unit/api-dts-docs.test.js', 'test/unit/ci-triage-release.test.js', 'test/security/trust-index.test.js'],
+  'scripts/e2e-mcp-smoke.mjs': ['test/ecosystem/mcp-wiring-e2e.test.js', 'test/unit/ci-triage-release.test.js'],
+  'scripts/flake-detector.mjs': ['test/unit/nightly-qa.test.js'],
+  'scripts/live-mutate-e2e.mjs': ['test/integration/live-mutate-bugs.test.js'],
+  'scripts/verify-bare-distro-smoke.mjs': ['test/integration/verify-distribution.test.js'],
+  'scripts/verify-distro-pkg-manager.mjs': ['test/integration/verify-distribution.test.js'],
 });
 
 /**
@@ -89,51 +89,51 @@ export const NON_JS_TRIGGER_RULES = Object.freeze([
     match: (relPath) => /^catalog\/[^/]+\.json$/.test(relPath),
     select: (_relPath, allTests) => {
       const fixed = [
-        'test/api-json-contracts-275.test.js',
-        'test/appearance-prefs-303.test.js',
-        'test/ci-triage-release.test.js',
-        'test/ci-workflows-hardening.test.js',
-        'test/cli-ascii-glyphs-331.test.js',
-        'test/cli-error-debug-pager-233-234.test.js',
-        'test/cli-help-quiet-plain-231-232.test.js',
-        'test/cli-matrix.test.js',
-        'test/cli-term-dumb-sigint-150.test.js',
-        'test/color-icons-policy-229-235.test.js',
-        'test/config-parity-gate-304.test.js',
-        'test/config-session-overrides-305.test.js',
-        'test/desktop-discovery.test.js',
-        'test/dirty-network-clock-skew-qa-654.test.js',
-        'test/discover-compat.test.js',
-        'test/discover-env-scope-319.test.js',
-        'test/discover-feeds-712.test.js',
-        'test/discover-hm-core-361.test.js',
-        'test/discover-subcategories-277.test.js',
-        'test/docs-commands-validation.test.js',
-        'test/docs-freshness-835.test.js',
-        'test/doctor-bloat-auth-hooks.test.js',
-        'test/e2e-lifecycle-smoke-615.test.js',
-        'test/fixes-261-catalog.test.js',
-        'test/gitignore-hardening-1009.test.js',
-        'test/homebrew-tap-252.test.js',
-        'test/live-mutate-bugs-380-382.test.js',
-        'test/lsp-wiring-631.test.js',
-        'test/mcp-codex-xdg-home-622.test.js',
-        'test/mcp-install-harness-613.test.js',
-        'test/mcp-server-285.test.js',
-        'test/privacy-transparency-490.test.js',
-        'test/release-automation.test.js',
-        'test/rename-migration-207.test.js',
-        'test/repo-slug-guard.test.js',
-        'test/rex-catalog-detection-1018.test.js',
-        'test/skill-categories.test.js',
-        'test/telemetry-302.test.js',
-        'test/tty-progress-236.test.js',
-        'test/tui-layout-primitives.test.js',
-        'test/uninstall-614.test.js',
-        'test/update-routing.test.js',
-        'test/winget.test.js',
+        'test/unit/api-json-contracts.test.js',
+        'test/tui/appearance-prefs.test.js',
+        'test/unit/ci-triage-release.test.js',
+        'test/unit/ci-workflows-hardening.test.js',
+        'test/cli/cli-ascii-glyphs.test.js',
+        'test/cli/cli-error-debug-pager.test.js',
+        'test/cli/cli-help-quiet-plain.test.js',
+        'test/cli/cli-matrix.test.js',
+        'test/cli/cli-term-dumb-sigint.test.js',
+        'test/tui/color-icons-policy.test.js',
+        'test/unit/config-parity-gate.test.js',
+        'test/unit/config-session-overrides.test.js',
+        'test/platform/desktop-discovery.test.js',
+        'test/integration/dirty-network-clock-skew-qa.test.js',
+        'test/ecosystem/discover-compat.test.js',
+        'test/ecosystem/discover-env-scope.test.js',
+        'test/ecosystem/discover-feeds.test.js',
+        'test/ecosystem/discover-hm-core.test.js',
+        'test/ecosystem/discover-subcategories.test.js',
+        'test/unit/docs-commands-validation.test.js',
+        'test/unit/docs-freshness.test.js',
+        'test/doctor/doctor-bloat-auth-hooks.test.js',
+        'test/integration/e2e-lifecycle-smoke.test.js',
+        'test/ecosystem/catalog-fixes.test.js',
+        'test/security/gitignore-hardening.test.js',
+        'test/platform/homebrew-tap.test.js',
+        'test/integration/live-mutate-bugs.test.js',
+        'test/ecosystem/lsp-wiring.test.js',
+        'test/ecosystem/mcp-codex-xdg-home.test.js',
+        'test/ecosystem/mcp-install-harness.test.js',
+        'test/ecosystem/mcp-server.test.js',
+        'test/security/privacy-transparency.test.js',
+        'test/unit/release-automation.test.js',
+        'test/unit/rename-migration.test.js',
+        'test/security/repo-slug-guard.test.js',
+        'test/ecosystem/rex-catalog-detection.test.js',
+        'test/ecosystem/skill-categories.test.js',
+        'test/unit/telemetry.test.js',
+        'test/cli/tty-progress.test.js',
+        'test/tui/tui-layout-primitives.test.js',
+        'test/cli/uninstall.test.js',
+        'test/cli/update-routing.test.js',
+        'test/platform/winget.test.js',
       ];
-      const pattern = allTests.filter((t) => /^test\/[^/]*(?:catalog|registry)[^/]*\.test\.(?:js|mjs)$/.test(t));
+      const pattern = allTests.filter((t) => /^[^/]*(?:catalog|registry)[^/]*\.test\.(?:js|mjs)$/.test(path.posix.basename(t)));
       return [...fixed, ...pattern];
     },
   },
@@ -141,12 +141,12 @@ export const NON_JS_TRIGGER_RULES = Object.freeze([
     id: 'package-manifest',
     match: (relPath) => relPath === 'package.json' || relPath === 'package-lock.json',
     select: () => [
-      'test/ci-triage-release.test.js',
-      'test/ci-docs-sync-467.test.js',
-      'test/release-automation.test.js',
-      'test/docs-freshness-835.test.js',
-      'test/api-dts-docs-284.test.js',
-      'test/api-json-contracts-275.test.js',
+      'test/unit/ci-triage-release.test.js',
+      'test/unit/ci-docs-sync.test.js',
+      'test/unit/release-automation.test.js',
+      'test/unit/docs-freshness.test.js',
+      'test/unit/api-dts-docs.test.js',
+      'test/unit/api-json-contracts.test.js',
     ],
   },
   {
@@ -157,58 +157,58 @@ export const NON_JS_TRIGGER_RULES = Object.freeze([
       relPath === '.github/dependabot.yml' ||
       relPath === 'renovate.json',
     select: (_relPath, allTests) => [
-      ...allTests.filter((t) => /^test\/ci-.*\.test\.(?:js|mjs)$/.test(t)),
-      'test/api-dts-docs-284.test.js',
-      'test/cobertura-coverage-493.test.js',
-      'test/docs-freshness-835.test.js',
-      'test/e2e-lifecycle-smoke-615.test.js',
-      'test/e2e-upgrades.test.js',
-      'test/fetch-published-tarball-1056.test.js',
-      'test/fuzz-monkey-downlevel-qa-680.test.js',
-      'test/fuzz-monkey-ledger-727.test.js',
-      'test/fuzz-monkey-runtime-invariants-723.test.js',
-      'test/generated-docs-merge-788.test.js',
-      'test/homebrew-tap-252.test.js',
-      'test/hostile-env-652.test.js',
-      'test/installers.test.js',
-      'test/lint-codeql-workflow-757.test.js',
-      'test/mcp-wiring-e2e.test.js',
-      'test/milestone-rebalance.test.js',
-      'test/nightly-qa-658.test.js',
-      'test/pr-ac-gate-pending-1179.test.js',
-      'test/pr-operational-labels.test.js',
-      'test/architecture-modularization.test.js',
-      'test/release-automation.test.js',
-      'test/adversarial-review-policy.test.js',
-      'test/tooling-oxlint-222.test.js',
-      'test/tooling-typecheck-149.test.js',
-      'test/trust-index-306.test.js',
-      'test/trust-index-guard-466.test.js',
-      'test/upstream-drift-724.test.js',
-      'test/upstream-harness-acceptance-650.test.js',
-      'test/ux-qa.test.js',
-      'test/doctor-v29-regressions.test.js',
-      'test/verify-distribution-764.test.js',
-      'test/winget.test.js',
+      ...allTests.filter((t) => /^ci-.*\.test\.(?:js|mjs)$/.test(path.posix.basename(t))),
+      'test/unit/api-dts-docs.test.js',
+      'test/unit/cobertura-coverage.test.js',
+      'test/unit/docs-freshness.test.js',
+      'test/integration/e2e-lifecycle-smoke.test.js',
+      'test/integration/e2e-upgrades.test.js',
+      'test/unit/fetch-published-tarball.test.js',
+      'test/integration/fuzz-monkey-downlevel-qa.test.js',
+      'test/integration/fuzz-monkey-ledger.test.js',
+      'test/integration/fuzz-monkey-runtime-invariants.test.js',
+      'test/unit/generated-docs-merge.test.js',
+      'test/platform/homebrew-tap.test.js',
+      'test/integration/hostile-env.test.js',
+      'test/cli/installers.test.js',
+      'test/security/lint-codeql-workflow.test.js',
+      'test/ecosystem/mcp-wiring-e2e.test.js',
+      'test/unit/milestone-rebalance.test.js',
+      'test/unit/nightly-qa.test.js',
+      'test/unit/pr-ac-gate-pending.test.js',
+      'test/unit/pr-operational-labels.test.js',
+      'test/unit/architecture-modularization.test.js',
+      'test/unit/release-automation.test.js',
+      'test/unit/adversarial-review-policy.test.js',
+      'test/unit/tooling-oxlint.test.js',
+      'test/unit/tooling-typecheck.test.js',
+      'test/security/trust-index.test.js',
+      'test/security/trust-index-guard.test.js',
+      'test/unit/upstream-drift.test.js',
+      'test/integration/upstream-harness-acceptance.test.js',
+      'test/tui/ux-qa.test.js',
+      'test/doctor/doctor-v29-regressions.test.js',
+      'test/integration/verify-distribution.test.js',
+      'test/platform/winget.test.js',
     ],
   },
   {
     id: 'manpage',
     match: (relPath) => relPath.startsWith('man/'),
     select: (_relPath, allTests) => [
-      'test/columns-manpage-239.test.js',
-      'test/docs-commands-extractor-598.test.js',
-      'test/docs-commands-validation.test.js',
-      'test/generated-docs-merge-788.test.js',
-      'test/cli-help-quiet-plain-231-232.test.js',
-      'test/cli-matrix-373.test.js',
-      'test/cli-audits-safety.test.js',
-      'test/no-input-confirm-guards-230.test.js',
-      'test/homebrew-tap-252.test.js',
-      'test/winget.test.js',
-      'test/release-automation.test.js',
-      'test/docs-structure.test.js',
-      ...allTests.filter((t) => /^test\/[^/]*manpage[^/]*\.test\.(?:js|mjs)$/.test(t)),
+      'test/cli/columns-manpage.test.js',
+      'test/unit/docs-commands-extractor.test.js',
+      'test/unit/docs-commands-validation.test.js',
+      'test/unit/generated-docs-merge.test.js',
+      'test/cli/cli-help-quiet-plain.test.js',
+      'test/cli/cli-matrix-sandbox.test.js',
+      'test/cli/cli-audits-safety.test.js',
+      'test/cli/no-input-confirm-guards.test.js',
+      'test/platform/homebrew-tap.test.js',
+      'test/platform/winget.test.js',
+      'test/unit/release-automation.test.js',
+      'test/unit/docs-structure.test.js',
+      ...allTests.filter((t) => /^[^/]*manpage[^/]*\.test\.(?:js|mjs)$/.test(path.posix.basename(t))),
     ],
   },
   {
@@ -216,29 +216,29 @@ export const NON_JS_TRIGGER_RULES = Object.freeze([
     match: (relPath) => relPath.startsWith('docs/') || /^[^/]+\.md$/i.test(relPath),
     select: (relPath, allTests) => {
       const selected = [
-        ...allTests.filter((t) => /^test\/docs-.*\.test\.(?:js|mjs)$/.test(t)),
-        'test/ci-docs-sync-467.test.js',
-        'test/ci-workflows-hardening.test.js',
-        'test/generated-docs-merge-788.test.js',
-        'test/trust-index-306.test.js',
-        'test/trust-index-guard-466.test.js',
-        'test/repo-slug-guard.test.js',
+        ...allTests.filter((t) => /^docs-.*\.test\.(?:js|mjs)$/.test(path.posix.basename(t))),
+        'test/unit/ci-docs-sync.test.js',
+        'test/unit/ci-workflows-hardening.test.js',
+        'test/unit/generated-docs-merge.test.js',
+        'test/security/trust-index.test.js',
+        'test/security/trust-index-guard.test.js',
+        'test/security/repo-slug-guard.test.js',
       ];
       if (relPath === 'docs/mcp-server.md' || relPath === 'README.md') {
-        selected.push('test/mcp-docs-sync.test.js');
+        selected.push('test/ecosystem/mcp-docs-sync.test.js');
       }
       if (relPath === 'docs/api.md' || relPath === 'README.md') {
-        selected.push('test/api-dts-docs-284.test.js');
+        selected.push('test/unit/api-dts-docs.test.js');
       }
       if (relPath === 'docs/ci.md') {
-        selected.push('test/pr-ac-gate-pending-1179.test.js');
-        selected.push(...allTests.filter((t) => /^test\/ci-.*\.test\.(?:js|mjs)$/.test(t)));
+        selected.push('test/unit/pr-ac-gate-pending.test.js');
+        selected.push(...allTests.filter((t) => /^ci-.*\.test\.(?:js|mjs)$/.test(path.posix.basename(t))));
       }
       if (relPath === 'PRIVACY.md' || relPath === 'README.md') {
-        selected.push('test/privacy-transparency-490.test.js');
+        selected.push('test/security/privacy-transparency.test.js');
       }
       if (relPath === 'README.md') {
-        selected.push('test/release-automation.test.js');
+        selected.push('test/unit/release-automation.test.js');
       }
       return selected;
     },
@@ -247,18 +247,18 @@ export const NON_JS_TRIGGER_RULES = Object.freeze([
     id: 'types-dts',
     match: (relPath) => relPath.startsWith('types/') && relPath.endsWith('.d.ts'),
     select: () => [
-      'test/api-dts-docs-284.test.js',
-      'test/api-json-contracts-275.test.js',
-      'test/docs-freshness-835.test.js',
-      'test/tooling-typecheck-149.test.js',
+      'test/unit/api-dts-docs.test.js',
+      'test/unit/api-json-contracts.test.js',
+      'test/unit/docs-freshness.test.js',
+      'test/unit/tooling-typecheck.test.js',
     ],
   },
   {
     id: 'snapshots',
-    match: (relPath) => relPath.startsWith('test/__snapshots__/'),
+    match: (relPath) => relPath.startsWith('test/snapshots/__snapshots__/'),
     select: (_relPath, allTests) => [
-      'test/golden-snapshots.test.js',
-      ...allTests.filter((t) => /^test\/[^/]*snapshot[^/]*\.test\.(?:js|mjs)$/.test(t)),
+      'test/snapshots/golden-snapshots.test.js',
+      ...allTests.filter((t) => /^[^/]*snapshot[^/]*\.test\.(?:js|mjs)$/.test(path.posix.basename(t))),
     ],
   },
   {
@@ -268,7 +268,7 @@ export const NON_JS_TRIGGER_RULES = Object.freeze([
       relPath.startsWith('test/fixtures/fuzz-monkey-dedupe-843/'),
     select: (relPath, allTests) => {
       if (relPath.startsWith('test/fixtures/ci-triage-842/')) {
-        return ['test/ci-triage-release.test.js'];
+        return ['test/unit/ci-triage-release.test.js'];
       }
       return allTests.filter((t) => /fuzz-monkey-dedupe/.test(t));
     },
@@ -669,18 +669,18 @@ export function selectAffectedTests({
   }
 
   // These checks walk the repository without importing the files they check.
-  addTestReason(reasonsByTest, allTestSet, 'test/repo-slug-guard.test.js', 'invariant:repo-slug');
+  addTestReason(reasonsByTest, allTestSet, 'test/security/repo-slug-guard.test.js', 'invariant:repo-slug');
   if (normalizedChanges.some(rel => JS_FILE_RE.test(rel))) {
-    addTestReason(reasonsByTest, allTestSet, 'test/lint-codeql-workflow-757.test.js', 'invariant:codeql-patterns');
+    addTestReason(reasonsByTest, allTestSet, 'test/security/lint-codeql-workflow.test.js', 'invariant:codeql-patterns');
   }
   if (hasCodeChange) {
-    addTestReason(reasonsByTest, allTestSet, 'test/perf-startup.test.js', 'invariant:perf-startup');
+    addTestReason(reasonsByTest, allTestSet, 'test/unit/perf-startup.test.js', 'invariant:perf-startup');
   }
   if (hasEnvDocTrigger) {
-    addTestReason(reasonsByTest, allTestSet, 'test/docs-env-vars-835.test.js', 'invariant:docs-env-vars');
+    addTestReason(reasonsByTest, allTestSet, 'test/unit/docs-env-vars.test.js', 'invariant:docs-env-vars');
   }
   if (hasCiDocsSyncTrigger) {
-    addTestReason(reasonsByTest, allTestSet, 'test/ci-docs-sync-467.test.js', 'invariant:ci-docs-sync');
+    addTestReason(reasonsByTest, allTestSet, 'test/unit/ci-docs-sync.test.js', 'invariant:ci-docs-sync');
   }
 
   const selectedTests = [...reasonsByTest.keys()].sort();
