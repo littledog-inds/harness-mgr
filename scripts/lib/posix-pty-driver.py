@@ -278,11 +278,11 @@ def mouse_flags(raw):
             if enable:
                 last_on = command.start()
             if command.end() <= first_frame:
+                # Treat each group as one terminal setting. A reset can
+                # cancel tracking even if it names another protocol.
+                active.difference_update(tracking if mode in tracking else encoding)
                 if enable:
-                    active.difference_update(tracking if mode in tracking else encoding)
                     active.add(mode)
-                else:
-                    active.discard(mode)
     # Require both the exact startup sequence and the effective mode.
     click_on = active == {b"1000", b"1006"} and raw.find(click, 0, first_frame) >= 0
     hover_on = active == {b"1003", b"1006"} and raw.find(hover, 0, first_frame) >= 0
