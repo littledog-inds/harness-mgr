@@ -1228,35 +1228,37 @@ test('installers: install.sh WSL interop node guard, apt fallback hint, and WSL 
       assert.ok(result.stdout.includes(expected), result.stdout);
     }
 
-    // On a fresh host, a distro Node 22 package can bootstrap metadata lookup.
-    // The second check must still demand 26.0.0 before downloading a v3 archive.
-    const fresh = runBashSnippet([
-      'INSTALL_DIR="$HOME/hm-fresh-test"',
-      'resolve_node_path() { printf "%s" "$installed"; }',
-      'installed=""',
-      'node() { if [ "$1" = "-v" ]; then printf v22.0.0; else command node "$@"; fi; }',
-      `fetch_url() { printf '%s' '{"tag_name":"v3.0.0"}' > "$2"; }`,
-      'install_prerequisites() { echo "need $MIN_NODE_VERSION"; if [ -n "$installed" ]; then exit 0; fi; installed="/usr/bin/node"; check_prerequisites; prerequisites_satisfied; }',
-      'install_from_release() { exit 1; }',
-      'main',
+    const crlf = runBashSnippet([
+      'resolve_node_path() { printf "/usr/bin/node"; }',
+      'node() { printf "v26.0.0\\r\\n"; }',
+      'check_prerequisites',
+      'printf "NODE_OK=%s NODE_VERSION=%s" "$NODE_OK" "$NODE_VERSION"',
     ].join('; '));
-    assert.equal(fresh.status, 0, fresh.stderr);
-    assert.match(fresh.stdout, /need 22\.0\.0[\s\S]*need 26\.0\.0/);
+    assert.equal(crlf.status, 0, crlf.stderr);
+    assert.ok(crlf.stdout.endsWith('NODE_OK=1 NODE_VERSION=v26.0.0'), crlf.stdout);
 
-    // An unavailable bootstrap package must not cause a recommendation below the v3 floor.
-    const bootstrap = runBashSnippet([
-      'resolve_node_path() { printf ""; }',
-      'detect_pkg_manager() { printf apt-get; }',
-      'resolve_sudo() { return 0; }',
-      'run_privileged() { return 0; }',
-      'get_apt_nodejs_candidate() { printf 20.19.0; }',
-      'resolve_latest_archive',
-    ].join('; '), { args: ['--yes'] });
-    assert.equal(bootstrap.status, 1, bootstrap.stderr);
-    assert.ok(bootstrap.stderr.includes("apt candidate for 'nodejs' is '20.19.0'"), bootstrap.stderr);
-    assert.ok(bootstrap.stderr.includes('Install Node.js >= 26.0.0'));
-    assert.ok(bootstrap.stderr.includes('fnm install 26 && fnm use 26'));
-    assert.ok(bootstrap.stderr.includes('nvm install 26 && nvm use 26'));
+    // A fresh install must never try an old or prerelease package to fetch metadata.
+    for (const [candidate, accepted] of [
+      ['20.19.0', false], ['22.0.0', false], ['1:24.11.0+dfsg-1', false],
+      ['26.0.0~rc.1-1', false], ['26.0.0-rc.1', false], ['(none)', false],
+      ['26.0.0', true], ['1:26.0.0+dfsg-1', true], ['26.1.0-1nodesource1', true],
+    ]) {
+      const bootstrap = runBashSnippet([
+        'resolve_node_path() { printf ""; }',
+        'detect_pkg_manager() { printf apt-get; }',
+        'resolve_sudo() { return 0; }',
+        'run_privileged() { if [[ "$*" == *"install -y nodejs"* ]]; then echo INSTALL; exit 0; fi; }',
+        `get_apt_nodejs_candidate() { printf '%s' '${candidate}'; }`,
+        'resolve_latest_archive',
+      ].join('; '), { args: ['--yes'] });
+      assert.equal(bootstrap.status, accepted ? 0 : 1, candidate + bootstrap.stderr);
+      assert.equal(bootstrap.stdout.includes('INSTALL'), accepted, candidate);
+      if (accepted) continue;
+      assert.ok(bootstrap.stderr.includes(`apt candidate for 'nodejs' is '${candidate}'`), bootstrap.stderr);
+      assert.ok(bootstrap.stderr.includes('Install Node.js >= 26.0.0'));
+      assert.ok(bootstrap.stderr.includes('fnm install 26 && fnm use 26'));
+      assert.ok(bootstrap.stderr.includes('nvm install 26 && nvm use 26'));
+    }
     const pinnedAdvice = runBashSnippet('print_manual_fallback 0 1 0 0', { args: ['--version', 'v2.17.2'] });
     assert.equal(pinnedAdvice.status, 0, pinnedAdvice.stderr);
     assert.ok(pinnedAdvice.stderr.includes('fnm install 22 && fnm use 22'));
