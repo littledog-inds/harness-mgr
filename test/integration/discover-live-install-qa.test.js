@@ -51,6 +51,7 @@ import {
   terminateAllLiveChildren,
 } from '../../scripts/discover-live-install-qa.mjs';
 import { withoutV8Coverage } from '../../scripts/lib/v8-coverage-env.mjs';
+import { writeFakeBin } from '../helpers/fake-bin.js';
 import { enforceBashPipefail } from '../../src/updater/shell.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -302,6 +303,59 @@ test('buildSandboxEnv isolates all tool/state directories and strips host secret
     verifyStandalone: () => true,
   });
   assert.equal(standaloneCargo, '/usr/bin/cargo');
+});
+
+test('#1383 Aider uses the uv bridge for live installs including WSL', () => {
+  for (const [platform, isWsl] of [['linux', false], ['linux', true], ['darwin', false], ['win32', false]]) {
+    const item = loadDiscoverCatalogForPlatform({ platform, isWsl }).find(it => it.id === 'aider');
+    const mode = classifyExecutionMode(item, platform, { isWsl });
+    assert.equal(mode.mode, 'live-install');
+    assert.equal(mode.installMethod, 'uv tool install aider-chat');
+    assert.deepEqual(neededToolchainsForItem(item, mode), ['uv']);
+  }
+});
+
+test('#1383 missing uv fails before the prerequisite build but still permits dry runs', async (t) => {
+  const rootParent = makeTempDir();
+  t.after(() => removeSandbox(rootParent));
+  const item = loadDiscoverCatalogForPlatform().find(it => it.id === 'aider');
+  const opts = { platform: process.platform, hostEnv: { PATH: '' }, rootParent, timeoutMs: 30_000, secrets: [] };
+  const result = await exerciseCatalogItem(item, {
+    ...opts, dryRun: false, runCmd: () => assert.fail('must not bootstrap uv'),
+  });
+  assert.equal(result.status, 'failed');
+  assert.equal(result.failure.failureClass, 'missing_prerequisite');
+  assert.match(result.note, /install uv/);
+  assert.doesNotMatch(result.failure.detail, /timed out|did not detect|invalid JSON/);
+  const dry = await exerciseCatalogItem(item, { ...opts, dryRun: true });
+  assert.equal(dry.status, 'dry-run', dry.note);
+  assert.deepEqual(fs.readdirSync(rootParent), []);
+});
+
+test('#1383 hm installs and detects Aider through a sandboxed uv wrapper', async (t) => {
+  const rootParent = makeTempDir();
+  t.after(() => removeSandbox(rootParent));
+  const bin = path.join(rootParent, 'runner tools');
+  writeFakeBin(bin, 'uv', {
+    script: process.platform === 'win32'
+      ? '@echo off\r\nif not "%~1 %~2 %~3"=="tool install aider-chat" exit /b 1\r\n> "%UV_TOOL_BIN_DIR%\\aider.cmd" echo @echo aider 1.2.3\r\n'
+      : `#!/bin/sh
+set -eu
+[ "$*" = 'tool install aider-chat' ]
+printf '%s\\n' '#!/bin/sh' 'echo aider 1.2.3' > "$UV_TOOL_BIN_DIR/aider"
+chmod +x "$UV_TOOL_BIN_DIR/aider"
+`,
+  });
+  const item = loadDiscoverCatalogForPlatform().find(it => it.id === 'aider');
+  const result = await exerciseCatalogItem(item, {
+    platform: process.platform, rootParent, timeoutMs: 30_000, dryRun: false, secrets: [],
+    hostEnv: { ...process.env, PATH: bin },
+  });
+  assert.equal(result.status, 'passed', result.failure?.detail);
+  assert.equal(result.checks.statusInstalled, true);
+  assert.equal(result.checks.discoverConsistent, true);
+  assert.equal(result.checks.binaryReachable, true);
+  assert.deepEqual(fs.readdirSync(rootParent), ['runner tools']);
 });
 
 test('#1387 gopls needs runner Go for live installs on macOS, Windows, Linux and WSL', () => {
@@ -1349,7 +1403,7 @@ test('#1385 live LSP shard prepares a pinned uv before hm can build it from sour
     shell: false, encoding: 'utf8', cwd: REPO_ROOT,
     env: { NODE: process.execPath, RUNNER_OS: os, RUNNER_TEMP: '/tmp', GITHUB_STEP_SUMMARY: 'summary', PLATFORM_LABEL: os,
       BUCKET_CATEGORY: category, BUCKET_SHARD: '1/1', BUCKET_SLUG: category, INPUT_DRY_RUN: dryRun,
-      INPUT_ONLY: category === 'lsps' ? only : '' },
+      INPUT_ONLY: only },
   }).trim().split('\n');
   assert.match(run('Linux', 'false', false, 'lsps', 'lsp-typescript').join('\n'), /^node \/empty .* --only lsp-typescript$/);
   assert.equal(run('Linux', 'false', false, 'lsps', 'lsp-typescript, LSP-RUFF').length, 3);
@@ -1361,9 +1415,12 @@ test('#1385 live LSP shard prepares a pinned uv before hm can build it from sour
     assert.equal(lines[1], 'python -m pip install --require-hashes --only-binary=:all: -r .github/tools/requirements-uv.txt');
     assert.ok(lines[2].startsWith(`node /tmp/qa tools/${os === 'Windows' ? 'Scripts' : 'bin'}:/empty scripts/discover-live-install-qa.mjs `));
     assert.ok(lines[2].endsWith('--only lsp-basedpyright'));
+    const aider = run(os, 'false', false, 'harnesses', 'aider');
+    assert.deepEqual(aider.slice(0, 2), lines.slice(0, 2));
+    assert.ok(aider[2].endsWith('--only aider'));
     assert.match(run(os, 'true').join('\n'), /^node \/empty .* --dry-run$/);
     assert.match(run(os, 'false', true).join('\n'), /^node \/empty /);
-    assert.match(run(os, 'false', false, 'apps').join('\n'), /^node \/empty /);
+    assert.match(run(os, 'false', false, 'apps', '').join('\n'), /^node \/empty /);
   }
 });
 

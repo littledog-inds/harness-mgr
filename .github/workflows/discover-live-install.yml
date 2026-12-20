@@ -132,7 +132,7 @@ jobs:
           needs_uv=false
           if [ "${INPUT_DRY_RUN:-false}" = "true" ]; then
             args+=(--dry-run)
-          elif [[ "$BUCKET_CATEGORY" == lsps ]] && ! command -v uv >/dev/null; then
+          elif [[ "$BUCKET_CATEGORY" =~ ^(harnesses|utilities|mcps|lsps)$ ]] && ! command -v uv >/dev/null; then
             needs_uv=$(node --input-type=module -e '
               import { parseDiscoverLiveArgs, neededToolchainsForItem } from "./scripts/discover-live-install-qa.mjs";
               import { loadDiscoverCatalogForPlatform, filterAndShardCatalog, classifyExecutionMode } from "./scripts/lib/discover-live-core.mjs";
@@ -142,7 +142,7 @@ jobs:
             ' -- "${args[@]}")
           fi
           if [[ "$needs_uv" == true ]]; then
-            # Bridge uv into LSP sandboxes before the per-item timeout starts.
+            # Bridge uv into item sandboxes before the per-item timeout starts.
             # Otherwise hm can spend the entire budget building uv via Cargo.
             venv=$(mktemp -d)
             if [[ "$RUNNER_OS" == Windows ]]; then

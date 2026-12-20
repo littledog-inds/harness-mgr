@@ -681,17 +681,18 @@ function defaultRustupWhich(rustupBin, toolName, hostEnv) {
  * @param {string} [platform]
  */
 function writeToolchainWrapper(binDir, toolName, hostExecutable, platform = process.platform) {
-  if (/[\r\n\0]/.test(hostExecutable)) return;
+  if (/[\r\n\0]/.test(hostExecutable)) return false;
   if (platform === 'win32') {
-    if (/["&|<>^%]/.test(hostExecutable)) return;
+    if (/["&|<>^%]/.test(hostExecutable)) return false;
     const wrapperPath = path.join(binDir, `${toolName}.cmd`);
     writeFileAtomic(wrapperPath, `@echo off\r\n"${hostExecutable}" %*\r\n`, { mode: 0o700 });
-    return;
+    return true;
   }
   const escaped = hostExecutable.replace(/'/g, "'\\''");
   const wrapperPath = path.join(binDir, toolName);
   writeFileAtomic(wrapperPath, `#!/bin/sh\nexec '${escaped}' "$@"\n`, { mode: 0o700 });
   fs.chmodSync(wrapperPath, 0o700);
+  return true;
 }
 
 /**
@@ -810,8 +811,13 @@ export function createItemSandbox({
   const extraPathDirs = [];
   /** @type {string | null} */
   let resolvedRustc = null;
+  let missingUv = false;
   for (const tool of neededToolchainsForItem(item, modeInfo)) {
     const found = resolveToolchain(tool, { hostEnv, platform });
+    if (tool === 'uv') {
+      missingUv = !found || !writeToolchainWrapper(layout.toolchainsBin, tool, found, platform);
+      continue;
+    }
     if (!found) continue;
     if (tool === 'pwsh' && platform === 'win32') {
       // PowerShell 7 (`pwsh.exe`) must be directly discoverable on PATH for `spawn('pwsh', ..., { shell: false })`.
@@ -826,7 +832,7 @@ export function createItemSandbox({
   if (resolvedRustc) {
     env.RUSTC = resolvedRustc;
   }
-  return { root, layout, env };
+  return { root, layout, env, missingUv };
 }
 
 /**
@@ -1235,7 +1241,7 @@ export async function exerciseCatalogItem(item, opts) {
     }
 
     // Real live headless install inside the isolated per-item sandbox.
-    const setupError = neededToolchainsForItem(item, modeInfo).includes('uv') ? await prepareSandboxUv(sb, opts) : null;
+    const setupError = sb.missingUv ? await prepareSandboxUv(sb, opts) : null;
     const installRes = setupError ? null : await runHm(['install', item.id, '--yes', '--json'], opts.timeoutMs);
     /** @type {{ code: number, stdout: string, stderr: string, timedOut: boolean, json: any } | null} */
     let statusRes = null;
