@@ -11,6 +11,7 @@ import {
   redactSmokeText,
   buildSmokeFingerprint,
   analyzeCapturedScreen,
+  validJourneyFrame,
   matchExistingOpenIssue,
   formatSmokeBugIssue,
   createSandboxFixture,
@@ -31,11 +32,15 @@ import {
   readHostReportingPolicy,
   buildSmokeEnvInfo,
   buildSandboxEnv,
+  buildJourneyEnv,
+  modalCoverage,
+  runSandboxJourneys,
   buildWslLauncherCommand,
   parseWslLauncherPidRecord,
   hasUsableAnsiCapture,
   evaluateViewModeRoundtrip,
 } from '../../scripts/smoke-remote.mjs';
+import { MODAL_PRECEDENCE } from '../../src/tui/state.js';
 import { resolveAuthoritativeWindowsSystemRoot } from '../../src/platform.js';
 import { withoutV8Coverage } from '../../scripts/lib/v8-coverage-env.mjs';
 import { rmTemp } from '../helpers/rm-temp.js';
@@ -675,6 +680,72 @@ test('smoke waits for a late scan after a successful but unmatched idle RPC', as
   assert.deepEqual(calls, ['wait', 'state', 'state']);
 });
 
+test('sandbox coverage needs a rendered frame for each modal except About on opt-out', () => {
+  const captured = new Set(MODAL_PRECEDENCE.map(([, id]) => id));
+  assert.ok(modalCoverage(captured, false).ok);
+  for (const [, id] of MODAL_PRECEDENCE) {
+    captured.delete(id);
+    assert.deepEqual(modalCoverage(captured, false), { ok: false, detail: 'Missing ' + id });
+    assert.equal(modalCoverage(captured, true).ok, id === 'about');
+    captured.add(id);
+  }
+});
+
+test('original frame audit counts terminal cells and rejects malformed ANSI and lost rows', () => {
+  const good = '\x1b[38;5;42m界\x1b[0m';
+  for (const newline of ['\n', '\r\n']) {
+    assert.ok(validJourneyFrame(good + newline + 'ab' + newline, 2, 2));
+  }
+  for (const bad of ['界', good + 'x', good + '\x1b[31', good + '\x1b[2J', good + '\x1b]0;title\x07',
+    good + '\n\n', good + '\t', good + '\x9b', null]) {
+    assert.equal(validJourneyFrame(bad, 2, 1), false);
+  }
+  assert.equal(validJourneyFrame(good, 2, 2), false);
+});
+
+test('journey environment excludes host overrides even with Windows casing and WSL paths', t => {
+  const fixture = createSandboxFixture(os.tmpdir());
+  t.after(fixture.cleanup);
+  const env = buildJourneyEnv(fixture, {
+    Path: '/mnt/c/host', USERPROFILE: 'C:\\host', hM_cOnFig_DiR: '/host', HM_BACKUP_DIR: '/host',
+    HM_REMOTE_URL: '/host', NODE_OPTIONS: '/host', XDG_CACHE_HOME: '/host', HERMES_HOME: '/host',
+    CLAUDE_CONFIG_DIR: '/host', CI: 'true', HM_NO_PATH_CHECK: '1', HM_SANDBOX_PROBES: '1',
+  });
+  for (const key of ['HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME',
+    'XDG_DATA_HOME', 'CODEX_HOME', 'HM_BACKUP_DIR', 'HM_CACHE_DIR', 'HM_CONFIG_DIR', 'TMPDIR', 'TEMP', 'TMP']) {
+    const rel = path.relative(fixture.rootDir, env[key]);
+    assert.ok(!path.isAbsolute(rel) && !rel.startsWith('..'), key);
+  }
+  for (const key of ['Path', 'hM_cOnFig_DiR', 'HM_REMOTE_URL', 'NODE_OPTIONS', 'HERMES_HOME',
+    'CLAUDE_CONFIG_DIR', 'CI', 'HM_NO_PATH_CHECK', 'HM_SANDBOX_PROBES']) assert.equal(env[key], undefined);
+  assert.equal(env.HM_DISABLE_HOST_DISCOVERY, '1');
+  assert.equal(env.HM_SANDBOX_ROOT, fixture.rootDir);
+  if (process.platform !== 'win32') {
+    for (const file of [path.join(env.HM_CONFIG_DIR, 'config.json'), path.join(env.HOME, '.claude', 'settings.json')]) {
+      assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+    }
+  }
+});
+
+test('cancellation stops the sandbox worker before it starts', async () => {
+  await assert.rejects(runSandboxJourneys(AbortSignal.abort()), { code: 'ABORT_ERR' });
+});
+
+test('sandbox walkthrough frames pass the suite audit', async () => {
+  const result = await runSandboxJourneys();
+  assert.ok(result.ok, result.detail);
+  const canary = ['HM', 'SMOKE', 'CANARY', 'SECRET'].join('_');
+  assert.ok(!result.frames.some(({ screen }) => screen.text.includes(canary + '_')), 'canary value leaked');
+  const defects = result.frames.flatMap(({ label, screen }) =>
+    analyzeCapturedScreen(screen.text, { label, expectedCols: 140, expectedRows: 42 }).anomalies);
+  assert.deepEqual(defects.map(({ label, kind, row }) => ({ label, kind, row })), []);
+  const screens = new Map(result.frames.map(f => [f.label, f.screen]));
+  assert.equal(screens.get('restore-apply')?.activeModal, 'confirm');
+  assert.match(screens.get('backup-diff').text, /smokeChange/);
+  assert.match(screens.get('report-preview').text, /Smoke description/);
+  assert.ok(!screens.get('report-preview').text.includes('0'.repeat(36)));
+});
+
 test('smoke-remote.mjs --sandbox runs end-to-end, isolates HM_BACKUP_DIR & CODEX_HOME, honors host bugReportEnabled=false, verifies Doctor safe-only dry-run, and leaves zero suite-owned orphan processes', async () => {
   const tmpOut = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-smoke-276-out-'));
   const hostBackupSentinelDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-smoke-276-host-bkp-'));
@@ -752,6 +823,20 @@ test('smoke-remote.mjs --sandbox runs end-to-end, isolates HM_BACKUP_DIR & CODEX
     assert.ok(Array.isArray(payload.checks) && payload.checks.length >= 15);
     assert.ok(Array.isArray(payload.cliChecks) && payload.cliChecks.length >= 10);
     assert.ok(Array.isArray(payload.sandboxMutatingChecks) && payload.sandboxMutatingChecks.length >= 7);
+
+    const mutations = new Map(payload.sandboxMutatingChecks.map(c => [c.name, c]));
+    assert.equal(mutations.get('sandbox:modal-coverage')?.detail, '21 modals captured');
+    for (const step of [
+      'path-shadow-option', 'duplicate-selected', 'installed-actions', 'native-doctor',
+      'advisor-keep', 'activity-next', 'compare-diff', 'doctor-preview', 'troubleshoot-return',
+      'skill-diff-toggle', 'inspect-smoke-mcp', 'inspect-smoke-drift', 'report-preview',
+      'settings-density', 'settings-mouse', 'shortcut-rebind', 'shortcut-reset',
+      'backup-create', 'backup-files', 'backup-diff', 'restore-cancel', 'restore-apply', 'backup-restored',
+    ]) {
+      assert.equal(mutations.get('sandbox:' + step)?.ok, true, step);
+      assert.ok(payload.frames.some(f => f.label === step + '-140x42'), step);
+    }
+    assert.equal(mutations.get('sandbox:tui-journeys')?.ok, true);
 
     // Report the failing check above before checking the aggregate exit code.
     const asciiLeaks = new Set(payload.cliChecks.filter((chk) => !chk.ok && isKnownAsciiLeak(chk)).map((chk) => chk.name));

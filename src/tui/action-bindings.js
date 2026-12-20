@@ -188,6 +188,8 @@ export class ActionBindings {
       loadWslCache: session.services.loadWslCache,
       resolveIconMode: session.services.resolveIconMode,
       attachDiskFootprints: session.services.attachDiskFootprints,
+      getExtraCompareTargets: session.services.getExtraCompareTargets,
+      collectLocalInventorySnapshot: session.services.collectLocalInventorySnapshot,
       scanHostHarnessesFast: session.services.scanHostHarnessesFast,
       scanHostHarnesses: session.services.scanHostHarnesses,
       listWslDistros: session.services.listWslDistros,

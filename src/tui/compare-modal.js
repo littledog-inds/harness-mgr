@@ -252,7 +252,7 @@ export function renderCompareModal(cm, totalW, totalH, meta = {}) {
       const slice = detailLines.slice(scroll, scroll + bodyRows).map((l) => padRight(truncateVisible(l, innerW), innerW));
       while (slice.length < bodyRows) slice.push(' '.repeat(innerW));
       contentLines = slice;
-      footerCandidates = [`[${g.upDown}/PgUp/PgDn] Scroll diff  [e] Export Gold Setup  [a] Apply  [Esc] Back`];
+      footerCandidates = [`[${g.arrowsUD}/PgUp/PgDn] Scroll diff  [e] Export Gold Setup  [a] Apply  [Esc] Back`];
     } else {
       const filterLine = renderFilterBar(cm, innerW);
       const listH = Math.max(2, bodyRows - 2);

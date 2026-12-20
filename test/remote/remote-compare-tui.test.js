@@ -167,6 +167,7 @@ test('#669 TUI compare modal: renders Local-only / Remote-only / Drifted items a
   const diffPlain = stripAnsi(built.lines.join('\n'));
   assert.ok(diffPlain.includes('Redacted Unified Diff'));
   assert.ok(diffPlain.includes('Verify diffs.'));
+  assert.match(diffPlain, /\[(?:↑↓|\^v)\/PgUp\/PgDn\] Scroll diff/);
   assert.equal(diffPlain.includes(DECOY_SECRET), false, 'TUI diff view must never leak secret');
 
   // Dismiss via dismissActiveModal

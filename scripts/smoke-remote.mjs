@@ -27,6 +27,7 @@ import {
   formatSmokeBugIssue,
   createSandboxFixture,
 } from './lib/smoke-remote-core.mjs';
+import { MODAL_PRECEDENCE } from '../src/tui/state.js';
 import { auditAsciiScreens } from './lib/ascii-tui-audit.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -444,6 +445,46 @@ export function buildSandboxEnv(fixture, hostEnv = process.env) {
     ['HM_NO_AUTO_BACKUP', '1']
   );
   return Object.fromEntries(entries);
+}
+
+export function buildJourneyEnv(fixture, hostEnv = process.env) {
+  const system = Object.fromEntries(Object.entries(hostEnv).filter(([key]) =>
+    /^(SystemRoot|windir|ComSpec|PATHEXT|LANG|LC_ALL)$/i.test(key)
+  ));
+  return {
+    ...buildSandboxEnv(fixture, system),
+    TMP: fixture.rootDir, TEMP: fixture.rootDir, TMPDIR: fixture.rootDir,
+    PATH: path.dirname(process.execPath), FORCE_COLOR: '3', HM_OFFLINE: '1', HM_NO_TELEMETRY: '1',
+  };
+}
+
+export function modalCoverage(captured, systemInfoOptedOut) {
+  const required = MODAL_PRECEDENCE.map(([, id]) => id).filter(id => id !== 'about' || !systemInfoOptedOut);
+  const missing = required.filter(id => !captured.has(id));
+  return {
+    ok: missing.length === 0,
+    detail: missing.length ? 'Missing ' + missing.join(', ') : `${required.length} modals captured`,
+  };
+}
+
+// Start a separate process so module-level home paths, config and the session
+// registry all point at a fresh sandbox before the TUI or backup engine loads.
+export async function runSandboxJourneys(signal) {
+  const fixture = createSandboxFixture(fs.realpathSync(os.tmpdir()));
+  try {
+    const env = buildJourneyEnv(fixture);
+    const result = await execAsync(process.execPath, [path.join(__dirname, 'lib', 'smoke-journeys.mjs')], {
+      env, cwd: fixture.workspaceDir, signal, timeoutMs: 90_000,
+    });
+    if (result.aborted) throw makeAbortError(result.error);
+    const parsed = parseJsonSafe(result.stdout);
+    if (result.status !== 0 || !parsed.ok || !Array.isArray(parsed.value?.frames)) {
+      throw new Error('Sandbox walkthrough process failed');
+    }
+    return parsed.value;
+  } finally {
+    fixture.cleanup();
+  }
 }
 
 function readEnvVar(name, envObj = process.env) {
@@ -2014,6 +2055,7 @@ export async function runSmokeSuite(opts) {
   const checks = [];
   const cliChecks = [];
   const sandboxMutatingChecks = [];
+  const capturedModals = new Set();
   const anomalies = [];
   const frames = [];
   let canaryAuditLeaks = 0;
@@ -2062,6 +2104,9 @@ export async function runSmokeSuite(opts) {
       remoteEnv = baseEnv;
       execCwd = fixture.workspaceDir;
       canaryTokens = collectFixtureCanaries(fixture);
+      // The backup diff can show the JSON field name beside its masked value.
+      // Audit the full canary first and scrub the field name from saved frames.
+      extraRedactTokens.push('HM_SMOKE_CANARY_SECRET');
     } else if (mode === 'live') {
       baseEnv = buildChildEnv(process.env, [
         ['HM_REMOTE_URL', null],
@@ -2279,6 +2324,7 @@ export async function runSmokeSuite(opts) {
     const analyzeAndPersistScreen = (label, screenData, expectedCols, expectedRows) => {
       const cols = expectedCols || screenData.cols || 0;
       const rows = expectedRows || screenData.rows || 0;
+      if (screenData.activeModal) capturedModals.add(screenData.activeModal);
       const fullLabel = `${label}-${cols}x${rows}`;
       const analysis = analyzeCapturedScreen(screenData.text, {
         label: fullLabel,
@@ -3287,6 +3333,20 @@ export async function runSmokeSuite(opts) {
 
     // 8. Mutating Sandbox-Only Suite (ONLY in --sandbox)
     if (mode === 'sandbox' && fixture) {
+      try {
+        const journey = await runSandboxJourneys(abortController.signal);
+        for (const { label, screen } of journey.frames) {
+          const cap = analyzeAndPersistScreen(label, screen, 140, 42);
+          recordCheck(sandboxMutatingChecks, `sandbox:${label}`, !cap.anomalies.length, `modal=${screen.activeModal}`);
+        }
+        recordCheck(sandboxMutatingChecks, 'sandbox:tui-journeys', journey.ok, journey.detail);
+        const coverage = modalCoverage(capturedModals, systemInfoOptedOut || hostSystemInfoOptedOut);
+        recordCheck(sandboxMutatingChecks, 'sandbox:modal-coverage', coverage.ok, coverage.detail);
+      } catch {
+        checkCancelled();
+        recordCheck(sandboxMutatingChecks, 'sandbox:tui-journeys', false, 'Sandbox walkthrough process failed');
+      }
+
       const runSandboxCli = async (cliArgs) => {
         checkCancelled();
         const r = await execAsync(process.execPath, [HM_BIN, ...cliArgs], {
@@ -3329,7 +3389,7 @@ export async function runSmokeSuite(opts) {
           null,
           2
         ) + '\n';
-        fs.writeFileSync(claudeSettingsPath, mutatedSettings, 'utf8');
+        writeFilePrivate(claudeSettingsPath, mutatedSettings);
 
         const diffRes = await runSandboxCli(['backup', 'diff', snapshotId, '--json']);
         const diffCanaries = [...canaryTokens, mutatedKey];
