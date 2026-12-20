@@ -59,15 +59,15 @@ const HELP_COMMAND_SIGNATURES = {
   workspace: 'hm workspace <list|up [name]> [--dry-run|-n]',
   discover: 'hm discover [kind] [--plain|--json]',
   changelog: 'hm changelog <id> [--fresh]',
-  doctor: 'hm doctor [id|--fix|--live|--project|--report]',
-  repair: 'hm repair [id|--all] [-n] [-y] [-q]',
+  doctor: 'hm doctor [id|fix [kind]|--live|--project|--report]',
+  repair: 'hm repair <id|--all> [-n] [-y] [-q]',
   dedupe: 'hm dedupe [id] [-n] [-y] [--json]',
   clean: 'hm clean [--all|--purge] [-n] [-y] [--json]',
   backup: 'hm backup <create|list|show|diff|restore|rollback|pin|unpin|delete|prune|export|import>',
   undo: 'hm undo [--harness <id>] [--action <type>] [--path <path>] [-n] [-y]',
   ecosystem: 'hm ecosystem [--plain|--json]',
   mcp: 'hm mcp [sync] [--grouped] [--plain|--json]',
-  'mcp-server': 'hm mcp-server [--allow-write] [--allow-network] [--session <dir>] | hm mcp-server install|uninstall|verify [--harnesses <list>|--all-harnesses] [--json] [--dry-run] [--force] [--allow-write]',
+  'mcp-server': 'hm mcp-server [--allow-write] [--allow-network] [--session <dir>] | hm mcp-server install|uninstall|verify [--harnesses <list>|--all-harnesses] [--json|--format <text|json>] [--dry-run] [--force] [--allow-write]',
   skills: 'hm skills [sync] [--diff <name>] [--json]',
   lsp: 'hm lsp [--plain|--json]',
   rules: 'hm rules [sync] [--budget] [--cwd <dir>] [--plain|--json]',
@@ -79,10 +79,10 @@ const HELP_COMMAND_SIGNATURES = {
   usage: 'hm usage [id] [--days <N>] [--plain|--json]',
   shell: 'hm shell [--show <name|path>] [--diff [name|path]]',
   dotfiles: 'hm dotfiles <status|link|unlink|export|protect>',
-  wsl: 'hm wsl [--scan|--stop [distro]|--shutdown]',
+  wsl: 'hm wsl [stop <distro>|shutdown|--scan]',
   config: 'hm config [key [value]]',
   registry: 'hm registry <status|update>',
-  log: 'hm log [--limit <N|all>] [--clear]',
+  log: 'hm log [clear] [--limit <N|all>]',
   errors: 'hm errors [list|upload|dismiss|clear]',
   'bug-report': 'hm bug-report [--open|--gh|-o <path>]',
   'troubleshoot-report': 'hm troubleshoot-report <bug|fix|recheck> [--json-stdin] [--session <dir>]',
@@ -120,7 +120,7 @@ ${c.bold('Examples:')}
   hm                                   # Open interactive Terminal TUI
   hm status --fresh                    # Live-check installed harnesses and latest versions
   hm status --plain                    # Tab-separated output (1 record/line) for awk/cut/grep
-  hm doctor --fix --dry-run            # Preview automated fixes without modifying files
+  hm doctor fix --dry-run              # Preview automated fixes without modifying files
   hm update                            # Update hm itself
   hm update --all -q                   # Quietly update all outdated harnesses
   hm discover --new --trending         # Browse new & trending AI harnesses, MCPs & skills

@@ -548,29 +548,31 @@ test('#689 item 7: hm install <id> --dry-run --offline previews bundled catalog 
   assert.doesNotMatch(missing.stderr, /https?:\/\//);
 });
 
-// ── Item 8: -v/-V/--version removed from GLOBAL_FLAGS (root-only & version) ─
+// ── Item 8: -V/--version removed from GLOBAL_FLAGS (root-only & version) ─
 
-test('#689 item 8: -v/-V/--version are root-only in GLOBAL_FLAGS, help, and all 4 shell completions', (t) => {
+test('#689 item 8: -V/--version are root-only in GLOBAL_FLAGS, help, and all 4 shell completions', (t) => {
   const sb = makeSandbox(t, 'hm-689-item8-');
 
-  for (const vf of ['-v', '-V', '--version']) {
+  for (const vf of ['-V', '--version']) {
     assert.equal(GLOBAL_FLAGS.includes(vf), false, `GLOBAL_FLAGS must not include ${vf}`);
     assert.equal(ROOT_ALLOWED_FLAGS.has(vf), true, `ROOT_ALLOWED_FLAGS must include ${vf}`);
   }
 
-  // Subcommand help must omit -v/-V/--version; root help and `version --help` must include them
+  // Subcommand help must omit -V/--version; root help and `version --help` must include them
   const rootHelp = runHm(['--help'], sb.env);
   assert.equal(rootHelp.status, 0);
   const globalBlock = rootHelp.stdout.split('Global Options:')[1]?.split('Root Options:')[0] || '';
   const rootBlock = rootHelp.stdout.split('Root Options:')[1]?.split('Environment:')[0] || '';
-  for (const vf of ['-v', '-V', '--version']) {
+  for (const vf of ['-V', '--version']) {
     assert.doesNotMatch(globalBlock, new RegExp(`^\\s+${vf}\\b`, 'm'), `Global Options must omit ${vf}`);
     assert.match(rootBlock, new RegExp(`^\\s+${vf}\\b`, 'm'), `Root Options must list ${vf}`);
   }
+  assert.match(globalBlock, /^\s+-v\s+Enable verbose/m);
+  assert.doesNotMatch(rootBlock, /^\s+-v\b/m);
   for (const sub of ['status', 'install', 'doctor']) {
     const subHelp = runHm([sub, '--help'], sb.env);
     assert.equal(subHelp.status, 0);
-    assert.doesNotMatch(subHelp.stdout, /^\s+(?:-v|-V|--version)\b/m, `hm ${sub} --help must omit version flags`);
+    assert.doesNotMatch(subHelp.stdout, /^\s+(?:-V|--version)\b/m, `hm ${sub} --help must omit version flags`);
   }
   const versionHelp = runHm(['version', '--help'], sb.env);
   assert.equal(versionHelp.status, 0);
@@ -578,25 +580,28 @@ test('#689 item 8: -v/-V/--version are root-only in GLOBAL_FLAGS, help, and all 
 
   // Shell completions: root includes version flags, non-version subcommands do not
   const bash = generateBashCompletion();
-  const bashStatusLine = bash.split('\n').find((l) => l.includes('status)')) || '';
-  assert.doesNotMatch(bashStatusLine, /(?:^| )(?:-v|-V|--version)(?: |"|$)/);
+  const bashStatusLine = bash.split('\n').find((l) => l.includes('status|ls|list) opts=')) || '';
+  assert.match(bashStatusLine, / -v /);
+  assert.doesNotMatch(bashStatusLine, /(?:^| )(?:-V|--version)(?: |"|$)/);
   assert.match(bash, /local root_flags="[^"]*--version/);
 
   const pwsh = generatePwshCompletion();
   const pwshStatusLine = pwsh.split('\n').find((l) => l.includes("'status' = @(")) || '';
-  assert.doesNotMatch(pwshStatusLine, /'(?:-v|-V|--version)'/);
+  assert.match(pwshStatusLine, /'-v'/);
+  assert.doesNotMatch(pwshStatusLine, /'(?:-V|--version)'/);
   assert.match(pwsh, /\$rootOnlyFlags = @\([^)]*'--version'/);
 
   const zsh = generateZshCompletion();
-  const zshStatusBlock = zsh.split('      status)')[1]?.split(';;')[0] || '';
-  assert.doesNotMatch(zshStatusBlock, /'(?:-v|-V|--version)\[/);
+  const zshStatusBlock = zsh.split('status|ls|list)')[1]?.split(';;')[0] || '';
+  assert.match(zshStatusBlock, /'-v\[/);
+  assert.doesNotMatch(zshStatusBlock, /'(?:-V|--version)\[/);
   const zshRootBlock = zsh.split('  case "$state" in')[0] || '';
   assert.match(zshRootBlock, /'--version\[/);
 
   const fish = generateFishCompletion();
   assert.match(fish, /complete -c hm -n __hm_no_command -l version\b/);
   assert.doesNotMatch(fish, /complete -c hm -l version\b/, 'fish must not register --version globally');
-  assert.doesNotMatch(fish, /complete -c hm -s v\b/, 'fish must not register -v globally');
+  assert.match(fish, /complete -c hm -s v\b/, 'fish must register -v globally for verbose output');
   assert.doesNotMatch(fish, /complete -c hm -s V\b/, 'fish must not register -V globally');
 });
 

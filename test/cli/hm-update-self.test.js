@@ -149,9 +149,9 @@ test('#517 resolveUpdateRoute picks self-update or harness update', () => {
   assert.deepEqual(route(['self', 'extra']).positional, ['extra']);
 });
 
-test('#517 bare update, update self/hm, and upgrade apply the self-update', async (t) => {
+test('#517 bare update, and update self/hm apply the self-update', async (t) => {
   const dir = sandbox(t);
-  await runBatch([['update'], ['update', 'self'], ['update', 'hm'], ['upgrade'], ['update', '--apply']], 4, async (args) => {
+  await runBatch([['update'], ['update', 'self'], ['update', 'hm'], ['update', '--apply']], 4, async (args) => {
     const res = await hmAsync(dir, args);
     assert.equal(res.status, 0, `${args}: ${res.stderr}`);
     assert.match(res.stdout, /STUB-SELF-UPDATE-APPLIED/, String(args));

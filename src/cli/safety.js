@@ -4,36 +4,82 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { cErr } from '../ansi.js';
 import { IS_WIN, getConfigDir, getLegacyConfigDir, readPlatformEnvVar } from '../platform.js';
 import {
   CliError,
-  canPromptInteractively,
   cleanSingleLine,
   findCommandSpec,
   isDryRun,
+  throwMissingArgumentError,
   validateFlagsForSpec,
 } from './shared.js';
+
+/**
+ * Emit a one-line deprecation notice to stderr unless muted by machine-output/quiet flags or `HM_NO_DEPRECATION=1`.
+ *
+ * @param {Set<string>} flags
+ * @param {string} notice
+ * @param {string | null} [cliFormat]
+ */
+export function warnDeprecated(flags, notice, cliFormat = null) {
+  if (process.env.HM_NO_DEPRECATION === '1') return;
+  if (['--json', '--plain', '-q', '--quiet'].some((f) => flags?.has?.(f))) return;
+  const fmt = typeof cliFormat === 'string' ? cliFormat.trim().toLowerCase() : '';
+  if (fmt === 'json' || fmt === 'plain' || fmt === 'github') return;
+  process.stderr.write(`${notice}\n`);
+}
+
+/**
+ * Normalize `hm doctor fix [kind]` and `--fix-path` shorthand (#519, #525); deprecate legacy `--fix`.
+ *
+ * @param {any} ctx
+ */
+export function expandFixPathAlias(ctx) {
+  const { flags, positional } = ctx;
+  if (String(positional[0] || '').toLowerCase() === 'fix') {
+    if (flags.has('--fix') || flags.has('--fix-path')) {
+      throw conflict('`hm doctor fix` cannot be combined with `--fix` or `--fix-path`.', "Use 'hm doctor fix [kind]' on its own.");
+    }
+    return { ...ctx, flags: new Set([...flags, '--fix']), positional: positional.slice(1) };
+  }
+  if (!flags.has('--fix-path')) {
+    if (flags.has('--fix')) warnDeprecated(flags, `${cErr.yellow('Warning:')} \`hm doctor --fix\` is deprecated; use \`hm doctor fix\` instead.`, ctx.cliFormat);
+    return ctx;
+  }
+  const conflicts = ['--all', '--fix', '--batch', '--group', '--audit-fixes', '--safe-only', '--project', '--report', '--bug-report', '--live', '--ci', '--strict'].filter((f) => flags.has(f));
+  if (conflicts.length > 0 || positional.length > 0) {
+    throw conflict(
+      `\`--fix-path\` cannot be combined with ${conflicts.length > 0 ? `\`${conflicts[0]}\`` : 'a positional argument'}.`,
+      "Run 'hm doctor --fix-path [--dry-run] [--yes]'."
+    );
+  }
+  if (String(ctx.cliFormat || '').trim().toLowerCase() === 'github') {
+    throw conflict('`--fix-path` does not support `--format github`.', 'Use `--fix-path` with `--json` or omit `--format`.');
+  }
+  return { ...ctx, flags: new Set([...flags, '--fix']), positional: ['hm-shadowed'] };
+}
 
 export function hasHelpFlag(flags) {
   return flags.has('-h') || flags.has('--help');
 }
 
 export function hasVersionFlag(flags) {
-  return flags.has('-v') || flags.has('-V') || flags.has('--version');
+  return flags.has('-V') || flags.has('--version');
 }
 
 /**
- * `-v` / `-V` / `--version` belong to bare `hm` (and `hm version`) only.
+ * `-V` / `--version` belong to bare `hm` (and `hm version`) only (`-v` is `--verbose` in v3.0.0).
  *
  * @throws {CliError} when a version flag accompanies any other subcommand.
  */
 export function assertVersionFlagIsRootOnly(cmd, flags) {
   if (!cmd || !hasVersionFlag(flags) || findCommandSpec(cmd)?.name === 'version') return;
   const safeCmd = cleanSingleLine(cmd);
-  throw new CliError(`Options \`-v\`, \`-V\`, and \`--version\` cannot be combined with \`hm ${safeCmd}\`.`, {
+  throw new CliError(`Options \`-V\` and \`--version\` cannot be combined with \`hm ${safeCmd}\`.`, {
     exitCode: 2,
     code: 'ROOT_ONLY_OPTION',
-    hint: "Run 'hm --version' on its own to print the installed version.",
+    hint: "Run 'hm --version' (or 'hm -V') on its own to print the installed version.",
   });
 }
 
@@ -41,9 +87,64 @@ function conflict(message, hint) {
   return new CliError(message, { exitCode: 2, code: 'CONFLICTING_OPTIONS', hint });
 }
 
+const REMOTE_SELECTOR_FLAGS = ['--url', '--pid', '--session', '--session-file'];
+
+/**
+ * Validate `--format` values and reject conflicts with `--json` / `--plain` (exit 2, `CONFLICTING_OPTIONS`).
+ *
+ * @param {import('../types.js').CliCommandSpec | null} spec
+ * @param {Set<string>} flags
+ * @param {string[]} positional
+ * @param {string | null | undefined} cliFormat
+ * @returns {string | null}
+ */
+export function validateFormatOption(spec, flags, positional, cliFormat) {
+  if (!flags.has('--format')) return null;
+  const raw = typeof cliFormat === 'string' ? cliFormat.trim().toLowerCase() : '';
+  const cmdName = spec?.name || null;
+  if (cmdName === 'repro') return raw || null;
+  if (cmdName === 'doctor') {
+    const sub = String(positional?.[0] || '').toLowerCase();
+    if (sub === 'export' || sub === 'import') return raw || null;
+    if (flags.has('--json') && raw && raw !== 'json') {
+      throw conflict(
+        `Conflicting options \`--json\` and \`--format ${cleanSingleLine(raw)}\` cannot be used together.`,
+        'Use either `--json` or `--format <text|json|github>`.'
+      );
+    }
+    return raw || null;
+  }
+  const allowsPlain = spec ? spec.allowedFlags.includes('--plain') : true;
+  const allowsJson = spec ? spec.allowedFlags.includes('--json') : true;
+  const valid = ['text', ...(allowsJson ? ['json'] : []), ...(allowsPlain ? ['plain'] : [])];
+  if (!raw || !valid.includes(raw)) {
+    throw new CliError(
+      `Invalid \`--format\` value "${cleanSingleLine(cliFormat || '')}". Expected one of: ${valid.join(', ')}.`,
+      {
+        exitCode: 2,
+        code: 'INVALID_OPTION',
+        hint: `Use \`--format ${valid.join('|')}\`.`,
+      }
+    );
+  }
+  if (flags.has('--json') && raw !== 'json') {
+    throw conflict(
+      `Conflicting options \`--json\` and \`--format ${cleanSingleLine(raw)}\` cannot be used together.`,
+      `Use either \`--json\` or \`--format ${valid.join('|')}\`.`
+    );
+  }
+  if (flags.has('--plain') && raw !== 'plain') {
+    throw conflict(
+      `Conflicting options \`--plain\` and \`--format ${cleanSingleLine(raw)}\` cannot be used together.`,
+      `Use either \`--plain\` or \`--format ${valid.join('|')}\`.`
+    );
+  }
+  return raw;
+}
+
 const SELF_UPDATE_TARGETS = new Set(['self', 'hm']);
-const SELF_UPDATE_FLAGS = ['--check', '--dry-run', '-n', '--apply', '--force', '-f', '--yes', '-y', '--json'];
-const HARNESS_UPDATE_FLAGS = ['--all', '--dry-run', '-n', '--check', '--json'];
+const SELF_UPDATE_FLAGS = ['--check', '--dry-run', '-n', '--apply', '--force', '-f', '--yes', '-y', '--json', '--format'];
+const HARNESS_UPDATE_FLAGS = ['--all', '--dry-run', '-n', '--check', '--json', '--format'];
 
 /**
  * Decide whether `hm update` targets hm itself or installed harnesses (#517).
@@ -148,14 +249,92 @@ function validateFeedArguments(args) {
   if (sub === 'enable' || sub === 'disable') checkArgumentCount(args, 3, `hm discover feeds ${sub} <id>`);
 }
 
+function validateWslInvocation(spec, flags, positional) {
+  const sub = String(positional[0] || '').toLowerCase();
+  const isStopSub = sub === 'stop';
+  const isShutdownSub = sub === 'shutdown';
+  if (flags.has('--stop') && flags.has('--shutdown')) {
+    throw conflict(
+      'Conflicting options `--stop` and `--shutdown` cannot be used together.',
+      "Use 'hm wsl stop <distro>' for one distro, or 'hm wsl shutdown' for the whole WSL2 VM."
+    );
+  }
+  if (flags.has('--scan') && (flags.has('--stop') || flags.has('--shutdown') || isStopSub || isShutdownSub)) {
+    throw conflict(
+      'Conflicting options: `--scan` cannot be combined with `stop`, `shutdown`, `--stop`, or `--shutdown`.',
+      "Run 'hm wsl --scan' to inspect distros, or 'hm wsl stop <distro>' / 'hm wsl shutdown' to stop them."
+    );
+  }
+  if (isStopSub) {
+    if (flags.has('--stop') || flags.has('--shutdown')) {
+      throw conflict(
+        'Conflicting options: `hm wsl stop` cannot be combined with `--stop` or `--shutdown`.',
+        "Use 'hm wsl stop <distro>' for one distro, or 'hm wsl shutdown' for the whole WSL2 VM."
+      );
+    }
+    if (positional.length < 2 || !String(positional[1] || '').trim()) {
+      throwMissingArgumentError(spec, 'Missing required <distro> for `hm wsl stop <distro>`.');
+    }
+    return;
+  }
+  if (isShutdownSub) {
+    if (flags.has('--stop') || flags.has('--shutdown')) {
+      throw conflict(
+        'Conflicting options: `hm wsl shutdown` cannot be combined with `--stop` or `--shutdown`.',
+        "Use 'hm wsl shutdown' on its own, or 'hm wsl stop <distro>' for one distro."
+      );
+    }
+    if (positional.length > 1) {
+      throw new CliError(`Unexpected argument "${cleanSingleLine(positional[1])}": \`hm wsl shutdown\` stops every distro.`, {
+        exitCode: 2,
+        code: 'UNEXPECTED_ARG',
+        hint: "Use 'hm wsl stop <distro>' to stop one distro.",
+      });
+    }
+    return;
+  }
+  if (flags.has('--shutdown')) {
+    if (positional.length > 0) {
+      throw new CliError(`Unexpected argument "${cleanSingleLine(positional[0])}": \`hm wsl --shutdown\` stops every distro.`, {
+        exitCode: 2,
+        code: 'UNEXPECTED_ARG',
+        hint: "Use 'hm wsl stop <distro>' to stop one distro.",
+      });
+    }
+    return;
+  }
+  if (flags.has('--stop')) {
+    if (positional.length > 1) {
+      throw new CliError(`Unexpected argument "${cleanSingleLine(positional[1])}": \`hm wsl --stop\` takes at most one distro.`, {
+        exitCode: 2,
+        code: 'UNEXPECTED_ARG',
+        hint: "Use 'hm wsl stop <distro>' to stop one distro.",
+      });
+    }
+    return;
+  }
+  if (positional.length > 0) {
+    throw new CliError(`Unexpected argument "${cleanSingleLine(positional[0])}" for \`hm wsl\`.`, {
+      exitCode: 2,
+      code: 'UNEXPECTED_ARG',
+      usage: spec.usage,
+      hint: "Use 'hm wsl', 'hm wsl --scan', 'hm wsl stop <distro>', or 'hm wsl shutdown'.",
+    });
+  }
+}
+
 /**
  * Validate flags and positionals for one subcommand, rejecting selectors that would silently widen scope.
  *
  * @returns {{ self: boolean, positional: string[] } | null} the update route for `hm update`, else null.
  * @throws {CliError}
  */
-export function validateInvocation(spec, flags, positional, cliScope = undefined) {
-  if (spec.name === 'update') return validateUpdateRoute(spec, flags, positional);
+export function validateInvocation(spec, flags, positional, cliScope = undefined, cliFormat = null) {
+  if (spec.name === 'update') {
+    const route = validateUpdateRoute(spec, flags, positional);
+    validateFormatOption(spec, flags, positional, cliFormat);
+    return route;
+  }
   validateFlagsForSpec(spec, flags, positional);
   if (spec.name === 'config') validateConfigArguments(positional);
   if (spec.name === 'discover' && positional[0]?.toLowerCase() === 'feeds') validateFeedArguments(positional);
@@ -165,7 +344,7 @@ export function validateInvocation(spec, flags, positional, cliScope = undefined
     if (server && !action) validateFlagsForSpec({ ...spec, allowedFlags: ['--session', '--allow-write', '--allow-network'] }, flags, positional);
     if (server && action && !spec.subactions.includes(action)) throw conflict('Unknown mcp-server action.', 'Use install, uninstall or verify.');
     if (action) {
-      const allowedFlags = ['--harnesses', '--all-harnesses', '--json'];
+      const allowedFlags = ['--harnesses', '--all-harnesses', '--json', '--format'];
       if (action !== 'verify') allowedFlags.push('--dry-run', '-n', '--yes', '-y', '--force', '-f');
       if (action === 'install') allowedFlags.push('--allow-write');
       validateFlagsForSpec({ ...spec, allowedFlags }, flags, positional);
@@ -174,6 +353,7 @@ export function validateInvocation(spec, flags, positional, cliScope = undefined
       throw conflict('This option only applies to mcp-hm.', 'Use hm mcp-server --help.');
     }
   }
+  validateFormatOption(spec, flags, positional, cliFormat);
   if (spec.name === 'bug-report' && flags.has('--scope') && cliScope !== undefined && cliScope !== 'focused' && cliScope !== 'full') {
     throw new CliError('Option `--scope` requires `focused` or `full`.', {
       exitCode: 2,
@@ -221,49 +401,72 @@ export function validateInvocation(spec, flags, positional, cliScope = undefined
       });
     }
   }
-  if (spec.name === 'repair') assertNoIdWithAll(spec, flags, positional);
-  if (spec.name !== 'wsl' || !flags.has('--shutdown')) return null;
-  if (flags.has('--stop')) {
+  if (spec.name === 'repair') {
+    assertNoIdWithAll(spec, flags, positional);
+    if (!flags.has('--all') && positional.length === 0) {
+      throwMissingArgumentError(spec, 'Missing required target: pass a harness <id> or `--all` (e.g. `hm repair <id>` or `hm repair --all`).');
+    }
+  }
+  if (spec.name === 'doctor' && String(positional[0] || '').toLowerCase() === 'fix' && (flags.has('--fix') || flags.has('--fix-path'))) {
     throw conflict(
-      'Conflicting options `--stop` and `--shutdown` cannot be used together.',
-      "Use 'hm wsl --stop <distro>' for one distro, or 'hm wsl --shutdown' for the whole WSL2 VM."
+      'Conflicting options: `hm doctor fix` cannot be combined with `--fix` or `--fix-path`.',
+      "Use 'hm doctor fix [kind]' on its own, or 'hm doctor --fix-path' for PATH-only repair."
     );
   }
-  if (positional.length > 0) {
-    throw new CliError(`Unexpected argument "${cleanSingleLine(positional[0])}": \`hm wsl --shutdown\` stops every distro.`, {
-      exitCode: 2,
-      code: 'UNEXPECTED_ARG',
-      hint: "Use 'hm wsl --stop <distro>' to stop one distro.",
-    });
+  if (spec.name === 'log' && String(positional[0] || '').toLowerCase() === 'clear' && flags.has('--clear')) {
+    throw conflict('Conflicting options: `hm log clear` cannot be combined with `--clear`.', "Use 'hm log clear' on its own.");
   }
+  if (spec.name === 'remote') {
+    const remoteSub = String(positional[0] || '').toLowerCase();
+    if (remoteSub && remoteSub !== 'compare' && (flags.has('--dry-run') || flags.has('-n'))) {
+      throw new CliError(
+        `Option \`--dry-run\` / \`-n\` is only supported on \`hm remote compare\`, not \`hm remote ${cleanSingleLine(remoteSub)}\`.`,
+        {
+          exitCode: 2,
+          code: 'INVALID_OPTION',
+          hint: 'Omit `--dry-run` / `-n`, or use `hm remote compare --apply --dry-run` to preview config comparisons.',
+        }
+      );
+    }
+    if (flags.has('--wsl')) {
+      const remoteSel = REMOTE_SELECTOR_FLAGS.find((f) => flags.has(f));
+      if (remoteSel) {
+        throw conflict(
+          `Conflicting remote target options \`--wsl\` and \`${remoteSel}\` cannot be used together.`,
+          'Pass either `--wsl` or a remote target selector (`--url`, `--pid`, `--session`, or `--session-file`), not both.'
+        );
+      }
+    }
+  }
+  if (spec.name === 'wsl') validateWslInvocation(spec, flags, positional);
   return null;
-}
-
-/**
- * Whether bare `hm repair` may ask for (or was given) confirmation. Startup and the handler share this.
- */
-export function canConfirmBareRepair(ctx, isInteractive) {
-  const { flags } = ctx;
-  return Boolean((isInteractive || canPromptInteractively)(ctx)) && (!flags.has('--json') || flags.has('--yes') || flags.has('-y'));
 }
 
 /**
  * True when the invocation is certain to end in a usage error, so startup must stay read-only.
  */
-export function isUsageErrorInvocation({ cmd, flags, positional, cliScope = null }) {
-  if (!cmd) return false;
+export function isUsageErrorInvocation({ cmd, flags, positional, cliScope = null, cliFormat = null }) {
+  if (!cmd) {
+    if (flags.has('-h') || flags.has('--help')) return false;
+    try {
+      validateFlagsForSpec(null, flags);
+      validateFormatOption(null, flags, positional, cliFormat);
+    } catch {
+      return true;
+    }
+    return false;
+  }
   const spec = findCommandSpec(cmd);
   if (!spec) return true;
   try {
     assertVersionFlagIsRootOnly(cmd, flags);
-    validateInvocation(spec, flags, positional, cliScope);
+    validateInvocation(spec, flags, positional, cliScope, cliFormat);
   } catch {
     return true;
   }
   if (positional.length > 0 || flags.has('--all') || (spec.name === 'install' && flags.has('--from-snapshot'))) return false;
-  if (spec.name === 'install' || spec.name === 'uninstall') return true;
-  if (spec.name !== 'repair' || isDryRun(flags)) return false;
-  return !canConfirmBareRepair({ flags, noInput: flags.has('--no-input') || flags.has('--ci') });
+  if (spec.name === 'install' || spec.name === 'uninstall' || spec.name === 'repair') return true;
+  return false;
 }
 
 function isRealDir(p) {

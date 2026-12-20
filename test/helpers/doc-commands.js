@@ -249,11 +249,18 @@ function usageError(code, message) {
   return Object.assign(new Error(message), { code, exitCode: 2 });
 }
 
-function checkOperand(spec, operand, flags = new Set()) {
+function checkOperand(spec, operand, flags = new Set(), allPositionals = []) {
   if (!operand || !spec) return;
   if (spec.name === 'doctor' && flags.has('--fix')) {
     if (!Object.hasOwn(DOCTOR_KIND_META, operand) && operand !== 'hm-shadowed') {
       throw usageError('UNKNOWN_FIX_KIND', `\`hm doctor --fix\`: "${operand}" is not a Doctor fix kind`);
+    }
+    return;
+  }
+  if (spec.name === 'doctor' && operand === 'fix') {
+    const fixKind = allPositionals[1];
+    if (fixKind && !Object.hasOwn(DOCTOR_KIND_META, fixKind) && fixKind !== 'hm-shadowed') {
+      throw usageError('UNKNOWN_FIX_KIND', `\`hm doctor fix\`: "${fixKind}" is not a Doctor fix kind`);
     }
     return;
   }
@@ -295,7 +302,7 @@ function checkEnumValues(args, commandName) {
     const value = inline ?? args[i + 1];
     if (value === undefined || /[<[|]/.test(value)) continue;
     if (meta.signedNumber && /^-?\d+[a-z]*$/i.test(value)) continue;
-    const allowed = meta.values ?? (meta.enumKind === 'category' ? CATEGORY_SLUGS : null);
+    const allowed = (commandName && meta.valuesByCommand?.[commandName]) ?? meta.values ?? (meta.enumKind === 'category' ? CATEGORY_SLUGS : null);
     if (allowed && !allowed.includes?.(value) && !allowed.has?.(value)) {
       throw usageError('INVALID_VALUE', `Invalid value "${value}" for ${flag}.`);
     }
@@ -345,9 +352,9 @@ export function validateHmCommand(command) {
   const spec = findCommandSpec(parsed.cmd);
   if (!spec) throw createUnknownCommandError(parsed.cmd);
   assertVersionFlagIsRootOnly(parsed.cmd, parsed.flags);
-  validateInvocation(spec, parsed.flags, parsed.positional, parsed.cliScope);
+  validateInvocation(spec, parsed.flags, parsed.positional, parsed.cliScope, parsed.cliFormat);
   validateFlagsForSpec(spec, parsed.flags, parsed.positional);
-  checkOperand(spec, parsed.positional[0], parsed.flags);
+  checkOperand(spec, parsed.positional[0], parsed.flags, parsed.positional);
   checkEnumValues(args, spec.name);
   return { spec, template: false, parsed };
 }
@@ -368,6 +375,7 @@ const READ_ONLY_SUBACTIONS = new Map([
   ['mcp', new Set()],
   ['rules', new Set()],
   ['skills', new Set()],
+  ['log', new Set()],
   ['errors', new Set(['list'])],
   ['statusline', new Set(['render'])],
   ['telemetry', new Set(['status', 'preview'])],
@@ -449,7 +457,7 @@ export function classifyHmCommand({ spec, parsed }) {
   const { flags, positional } = parsed;
   const name = spec?.name ?? '';
   if (flags.has('--help') || flags.has('-h') || name === 'help' || name === 'version') return { live: true, reason: null };
-  if (!spec && [...flags].some((f) => f === '--version' || f === '-v' || f === '-V')) return { live: true, reason: null };
+  if (!spec && [...flags].some((f) => f === '--version' || f === '-V')) return { live: true, reason: null };
   const dryRun = flags.has('--dry-run') || flags.has('-n');
   for (const flag of flags) {
     const reason = STATIC_ONLY_FLAG_REASONS[flag];
@@ -464,6 +472,12 @@ export function classifyHmCommand({ spec, parsed }) {
   if (hostPath) return { live: false, reason: `${hostPath}: names a path outside the sandbox` };
   if ((name === 'doctor' || name === 'errors') && positional[0] === 'import') {
     return { live: false, reason: `hm ${name} import: requires an exported offline bundle file` };
+  }
+  if (name === 'doctor' && positional[0] === 'fix' && !dryRun) {
+    return { live: false, reason: 'hm doctor fix: mutates harness config (Doctor fixers)' };
+  }
+  if (name === 'log' && positional[0] === 'clear') {
+    return { live: false, reason: 'hm log clear: clears the activity log' };
   }
   if (dryRun && DRY_RUN_COMMANDS.has(name)) return { live: true, reason: null };
   if (name === 'setup' && !flags.has('--apply-recommended') && !flags.has('--reset')) return { live: true, reason: null };
