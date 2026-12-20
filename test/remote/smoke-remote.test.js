@@ -731,6 +731,37 @@ test('cancellation stops the sandbox worker before it starts', async () => {
   await assert.rejects(runSandboxJourneys(AbortSignal.abort()), { code: 'ABORT_ERR' });
 });
 
+test('cancelling a live sandbox journey waits for exit and removes the private session', async t => {
+  const tmp = fs.mkdtempSync(path.join(process.platform === 'win32' ? os.tmpdir() : '/tmp', 'hm j-'));
+  t.after(() => rmTemp(tmp));
+  await withTempEnv({ ...process.env, TMPDIR: tmp, TEMP: tmp, TMP: tmp }, async () => {
+    const controller = new AbortController();
+    const pending = runSandboxJourneys(controller.signal).catch(err => err);
+    let pid;
+    try {
+      await waitForCondition(() => {
+        const root = fs.readdirSync(tmp).find(name => name.startsWith('hm-smoke-'));
+        if (!root) return false;
+        const dir = path.join(tmp, root, 'cache', 'remote');
+        try {
+          const name = fs.readdirSync(dir).find(file => /^session-\d+\.json$/.test(file));
+          if (name) pid = Number(name.slice(8, -5));
+          return Boolean(pid);
+        } catch (err) {
+          if (err.code !== 'ENOENT') throw err;
+          return false;
+        }
+      }, { timeoutMs: 30_000, label: 'private journey session' });
+    } finally {
+      controller.abort();
+      await pending;
+    }
+    assert.equal((await pending).code, 'ABORT_ERR');
+    assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+    assert.deepEqual(fs.readdirSync(tmp), []);
+  });
+});
+
 test('sandbox walkthrough frames pass the suite audit', async () => {
   const result = await runSandboxJourneys();
   assert.ok(result.ok, result.detail);
@@ -742,7 +773,11 @@ test('sandbox walkthrough frames pass the suite audit', async () => {
   const screens = new Map(result.frames.map(f => [f.label, f.screen]));
   assert.equal(screens.get('restore-apply')?.activeModal, 'confirm');
   assert.match(screens.get('backup-diff').text, /smokeChange/);
+  const restored = screens.get('backup-restored').text;
+  assert.match(restored, /\(no differences\)/);
+  assert.doesNotMatch(restored, /smokeChange/);
   assert.match(screens.get('report-preview').text, /Smoke description/);
+  assert.ok(!screens.get('report-preview').text.includes(process.version));
   assert.ok(!screens.get('report-preview').text.includes('0'.repeat(36)));
 });
 

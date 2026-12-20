@@ -37,9 +37,9 @@ function seed() {
   check(process.env.HM_DISABLE_HOST_DISCOVERY === '1' && process.env.HOME === home &&
     normalizeFsPath(fs.realpathSync(workspace)) === normalizeFsPath(fs.realpathSync(process.cwd())) &&
     getConfigPath() === configPath && process.env.HM_BACKUP_DIR === path.join(path.dirname(configPath), 'backups') &&
-    process.env.HM_CACHE_DIR === path.join(home, '.cache', 'harness-mgr'), 'sandbox roots');
+    process.env.HM_CACHE_DIR === path.join(root, 'cache'), 'sandbox roots');
   const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-  writeFileAtomic(configPath, JSON.stringify({ ...config, viewMode: 'full', autoBackupEnabled: false, mouse: true }));
+  writeFileAtomic(configPath, JSON.stringify({ ...config, viewMode: 'full', autoBackupEnabled: false, shareSystemInfo: false, mouse: true }));
   for (const scope of ['.agents', '.claude']) {
     writeFileAtomic(path.join(home, scope, 'skills', 'smoke-drift', 'SKILL.md'),
       `---\nname: smoke-drift\ndescription: Fixture skill\n---\nUse the ${scope} copy\n`);
@@ -215,6 +215,7 @@ async function diagnostics({ state, key, type, select, tab, capture, close }) {
   const { userDescription, body } = state.bugReportModal;
   check(userDescription.includes('Smoke description') && /redacted/i.test(userDescription) &&
     !userDescription.includes(marker) && !body.includes(marker), 'draft redaction');
+  check(body.includes('extended system info opted out'), 'system information opt-out');
   const preview = await capture('report-preview', 'bugReport', /Smoke description/);
   check(!state.bugReportModal.editingDescription && !preview.includes(marker) && /redacted/i.test(preview), 'report redaction');
   await close();
@@ -292,8 +293,13 @@ async function backups({ state, key, open, capture, close }) {
   await key('r');
   await capture('restore-apply', 'confirm', /Restore file.*settings\.json/);
   await key('y');
-  await until(() => !state.busy && !state.confirm && fs.readFileSync(settings, 'utf8') === original);
-  await capture('backup-restored', 'backup', /Files \[all\]/);
+  step = 'backup-restored';
+  // busy clears before the restore callback refreshes the timeline and live diff.
+  await until(() => !state.busy && !state.confirm && !bm.diffLoading && bm.view === 'diff' &&
+    bm.diffLines.includes('(no differences)'));
+  check(fs.readFileSync(settings, 'utf8') === original, 'restored file mismatch');
+  const restored = await capture('backup-restored', 'backup', /\(no differences\)/);
+  check(!restored.includes('smokeChange'), 'stale restore diff');
   await close();
 }
 
@@ -311,7 +317,8 @@ try {
   }
   console.log(JSON.stringify({ ok: true, detail: 'All journeys dismissed', frames }));
 } catch (err) {
-  const reason = err instanceof JourneyFailure ? err.message : 'unexpected TUI error';
+  const code = /^[A-Z_]{2,32}$/.test(err?.code) ? err.code : 'unexpected TUI error';
+  const reason = err instanceof JourneyFailure ? err.message : code;
   console.log(JSON.stringify({ ok: false, detail: step + ' - ' + reason, frames }));
 } finally {
   ctl?.exit(0);

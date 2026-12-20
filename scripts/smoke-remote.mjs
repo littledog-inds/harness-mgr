@@ -10,6 +10,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   getRemoteSessionDir,
+  listLocalSessions,
   getSessionDescriptorPath,
   readSessionDescriptor,
 } from '../src/remote/protocol.js';
@@ -453,6 +454,7 @@ export function buildJourneyEnv(fixture, hostEnv = process.env) {
   ));
   return {
     ...buildSandboxEnv(fixture, system),
+    HM_CACHE_DIR: path.join(fixture.rootDir, 'cache'),
     TMP: fixture.rootDir, TEMP: fixture.rootDir, TMPDIR: fixture.rootDir,
     PATH: path.dirname(process.execPath), FORCE_COLOR: '3', HM_OFFLINE: '1', HM_NO_TELEMETRY: '1',
   };
@@ -470,13 +472,18 @@ export function modalCoverage(captured, systemInfoOptedOut) {
 // Start a separate process so module-level home paths, config and the session
 // registry all point at a fresh sandbox before the TUI or backup engine loads.
 export async function runSandboxJourneys(signal) {
-  const fixture = createSandboxFixture(fs.realpathSync(os.tmpdir()));
+  // Reserve room for the fixture, cache and socket under the 96-byte IPC limit.
+  const tmp = fs.realpathSync(os.tmpdir());
+  const short = process.platform !== 'win32' && Buffer.byteLength(tmp) > 30;
+  const fixture = createSandboxFixture(short ? fs.realpathSync('/tmp') : tmp);
   try {
     const env = buildJourneyEnv(fixture);
     const result = await execAsync(process.execPath, [path.join(__dirname, 'lib', 'smoke-journeys.mjs')], {
-      env, cwd: fixture.workspaceDir, signal, timeoutMs: 90_000,
+      env, cwd: fixture.workspaceDir, signal, timeoutMs: 90_000, waitForClose: true,
     });
-    if (result.aborted) throw makeAbortError(result.error);
+    // Only the worker's private registry may prune a fallback POSIX socket.
+    if (result.status !== 0) listLocalSessions({ cacheDir: env.HM_CACHE_DIR });
+    if (result.aborted) throw makeAbortError(signal.reason);
     const parsed = parseJsonSafe(result.stdout);
     if (result.status !== 0 || !parsed.ok || !Array.isArray(parsed.value?.frames)) {
       throw new Error('Sandbox walkthrough process failed');
@@ -531,7 +538,7 @@ export function buildChildEnv(baseEnv, overrides = []) {
 function execAsync(
   command,
   args,
-  { cwd = REPO_ROOT, env = process.env, timeoutMs = DEFAULT_CMD_TIMEOUT_MS, signal = null } = {}
+  { cwd = REPO_ROOT, env = process.env, timeoutMs = DEFAULT_CMD_TIMEOUT_MS, signal = null, waitForClose = false } = {}
 ) {
   return new Promise((resolve) => {
     if (signal?.aborted) {
@@ -579,7 +586,8 @@ function execAsync(
     const onAbort = () => {
       aborted = true;
       try {
-        child.kill('SIGKILL');
+        const killed = child.kill('SIGKILL');
+        if (waitForClose && killed) return;
       } catch {
         // Ignore kill race
       }
@@ -599,7 +607,8 @@ function execAsync(
     const timer = setTimeout(() => {
       timedOut = true;
       try {
-        child.kill('SIGKILL');
+        const killed = child.kill('SIGKILL');
+        if (waitForClose && killed) return;
       } catch {
         // Ignore kill race
       }
