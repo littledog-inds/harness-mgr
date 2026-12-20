@@ -5,6 +5,7 @@
 // Default (offline) mode: a throwaway sandbox (HOME, hm config/cache/backups, npm prefix and cache)
 // with `HM_SANDBOX_ROOT` + `HM_SANDBOX_PROBES=1` (#627), seeded Claude/Codex/Gemini configs, and a
 // loopback npm registry that serves fixture packages under the bundled catalog names. Every phase:
+//   - Commands (#1406): encrypted backup, recovery, sync, maintenance and diagnostics in a separate profile.
 //   - MCP (#613): package in the sandbox prefix, entries in ~/.claude.json, ~/.codex/config.toml and
 //     ~/.gemini/settings.json, `hm mcp --json` / `hm discover mcp --json`, then the exact configured
 //     command + args from each config is spawned for a JSON-RPC 2.0 `initialize` + `tools/list`.
@@ -30,7 +31,9 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
 import { writeFileAtomic } from '../src/fs-safe.js';
-import { GENERIC_ACCOUNTS } from './lib/bug-filer.mjs';
+import { exerciseCommands } from './lib/lifecycle-commands.mjs';
+import { findIdentityLeaks, hostFingerprint } from './lib/qa-privacy.mjs';
+export { findIdentityLeaks } from './lib/qa-privacy.mjs';
 import {
   FIXTURE_SKILL_VERSION,
   FIXTURE_TOOL_NAME,
@@ -95,8 +98,8 @@ export function parseLifecycleArgs(argv) {
 
 const writePrivate = (file, text) => writeFileAtomic(file, text, { mode: 0o600 });
 
-function createSandbox({ registryUrl }) {
-  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'hm-lifecycle-')));
+function createSandbox({ registryUrl, parent = os.tmpdir() }) {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(parent, 'hm-lifecycle-')));
   const home = path.join(root, 'home');
   const dirs = {
     home,
@@ -200,7 +203,7 @@ function killTree(child) {
 }
 
 /** Run a command (no shell) in the sandbox; resolves with exit code, stdout, stderr, and parsed JSON. */
-function run(command, args, sandbox, { label = path.basename(command), timeoutMs = HM_TIMEOUT_MS } = {}) {
+function run(command, args, sandbox, { label = path.basename(command), timeoutMs = HM_TIMEOUT_MS, input = '' } = {}) {
   return new Promise((resolve) => {
     let stdout = '';
     let stderr = '';
@@ -230,14 +233,17 @@ function run(command, args, sandbox, { label = path.basename(command), timeoutMs
     liveChildren.add(child);
     child.stdout.setEncoding('utf8').on('data', (d) => (stdout += d));
     child.stderr.setEncoding('utf8').on('data', (d) => (stderr += d));
-    child.stdin.end();
+    child.stdin.on('error', (err) => {
+      if (input) stderr += 'stdin: ' + err.code;
+    });
+    child.stdin.end(input);
     timer = setTimeout(() => killTree(child), timeoutMs);
     child.once('error', (err) => done(-1, String(err?.message || err)));
     child.once('close', (code) => done(code));
   });
 }
 
-const runHm = (sandbox, args) => run(process.execPath, [HM_BIN, ...args], sandbox, { label: 'hm' });
+const runHm = (sandbox, args, input = '') => run(process.execPath, [HM_BIN, ...args], sandbox, { label: 'hm', input });
 
 /**
  * Spawn a stdio MCP server exactly as a harness would (command + args, no shell) and run the
@@ -358,89 +364,6 @@ function configuredServer(sandbox, harness, name) {
   if (harness === 'codex') return codexServerFromToml(readText(sandbox.configs.codex), name);
   const entry = readJson(sandbox.configs[harness])?.mcpServers?.[name];
   return entry && typeof entry.command === 'string' ? { command: entry.command, args: Array.isArray(entry.args) ? entry.args : [] } : null;
-}
-
-const sha256 = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
-
-/**
- * Claude Code rewrites ~/.claude.json while it runs (startup counters, project stats), so only its
- * MCP sections are compared: the top-level `mcpServers` and each project's `mcpServers`.
- */
-function claudeMcpFingerprint(text) {
-  let parsed;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    return sha256(text);
-  }
-  const projects = parsed?.projects && typeof parsed.projects === 'object' ? parsed.projects : {};
-  const perProject = Object.keys(projects).sort().map((k) => [k, projects[k]?.mcpServers ?? null]);
-  return sha256(JSON.stringify([parsed?.mcpServers ?? null, perProject]));
-}
-
-/** Fingerprint host files the suite must never touch (content hash + mtime; paths never printed). */
-function hostFingerprint() {
-  const home = os.homedir();
-  const files = [['.claude.json'], ['.claude', 'settings.json'], ['.codex', 'config.toml'], ['.gemini', 'settings.json'], ['.agents', '.skill-lock.json'], ['.npmrc']];
-  const dirs = [['.agents', 'skills'], ['.claude', 'skills'], ['.codex', 'skills'], ['.gemini', 'antigravity', 'skills']];
-  const out = {};
-  for (const rel of files) {
-    const f = path.join(home, ...rel);
-    const key = `~/${rel.join('/')}`;
-    try {
-      const fd = fs.openSync(f, 'r'); // one handle for stat and read: no check-then-use race
-      try {
-        out[key] = rel[0] === '.claude.json' ? claudeMcpFingerprint(fs.readFileSync(fd, 'utf8')) : `${fs.fstatSync(fd).mtimeMs}:${sha256(fs.readFileSync(fd))}`;
-      } finally {
-        fs.closeSync(fd);
-      }
-    } catch {
-      out[key] = 'absent';
-    }
-  }
-  for (const rel of dirs) {
-    const key = `~/${rel.join('/')}/`;
-    try {
-      out[key] = fs.readdirSync(path.join(home, ...rel)).sort().join('\n');
-    } catch {
-      out[key] = 'absent';
-    }
-  }
-  return out;
-}
-
-function safeUserName() {
-  try {
-    return os.userInfo().username;
-  } catch {
-    return '';
-  }
-}
-
-/**
- * Names of the host identity values that appear in `text`: the real home directory, user name, and
- * hostname, plus the planted secret. The Node install and this checkout are expected paths (they
- * often sit under the real home) and are masked first.
- */
-export function findIdentityLeaks(text, { home = os.homedir(), user = safeUserName(), hostname = os.hostname(), secret = SECRET, expectedDirs = [] } = {}) {
-  const literal = (v) => v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  // JSON output escapes backslashes, so check both spellings.
-  const spellings = (v) => [...new Set([v, JSON.stringify(v).slice(1, -1)])].map((s) => s.toLowerCase());
-  let lower = String(text).toLowerCase();
-  for (const dir of expectedDirs) {
-    for (const s of spellings(dir)) lower = lower.replace(new RegExp(`${literal(s)}(?![\\w.-])`, 'g'), '<expected>');
-  }
-  const leaks = [];
-  const trimmedHome = home ? String(home).replace(/[\\/]+$/, '') : '';
-  if (trimmedHome && path.parse(home).root !== home && spellings(trimmedHome).some((s) => new RegExp(`${literal(s)}(?![\\w.-])`).test(lower))) leaks.push('home directory');
-  const u = String(user || '').toLowerCase();
-  // Generic CI/container account names (e.g. `runner`, `node`, `ubuntu`) occur in ordinary catalog prose;
-  // real leaks under their home directories (e.g. `/home/runner/...`) are still caught by the home check above.
-  if (u.length >= 4 && u !== USER_MARKER && !GENERIC_ACCOUNTS.has(u) && new RegExp(`(?<![a-z0-9_-])${literal(u)}(?![a-z0-9_-])`).test(lower)) leaks.push('user name');
-  const host = String(hostname || '').toLowerCase();
-  if (host.length >= 8 && !host.startsWith('localhost') && new RegExp(`(?<![a-z0-9-])${literal(host)}(?![a-z0-9-])`).test(lower)) leaks.push('hostname');
-  if (secret && lower.includes(secret.toLowerCase())) leaks.push('planted secret');
-  return leaks;
 }
 
 /** Every symlink or junction directly under `dir` whose target does not exist. */
@@ -658,6 +581,30 @@ async function utilityPhase(sandbox, { check }, live) {
 
 const FIXTURE_REQUEST_RE = /^GET (?:@upstash\/context7-mcp|ccusage|skills|-\/tarballs\/[\w.-]+\.tgz)$/;
 
+export async function runCommandLifecycles(parent) {
+  const before = hostFingerprint();
+  const sandbox = createSandbox({ parent });
+  const passphrase = crypto.randomBytes(32).toString('hex');
+  sandbox.env.HM_BACKUP_PASSPHRASE = passphrase;
+  const privateOutput = (output) => {
+    const leaks = findIdentityLeaks(output, { secret: SECRET, expectedDirs: [sandbox.root, path.dirname(process.execPath), path.dirname(fs.realpathSync(process.execPath))] });
+    if (output.includes(passphrase)) leaks.push('passphrase');
+    if (output.includes(USER_MARKER)) leaks.push('fixture user');
+    if (leaks.length) throw new Error('Private data in command output: ' + leaks.join(', '));
+  };
+  try {
+    await exerciseCommands(sandbox, runHm, privateOutput);
+  } catch (err) {
+    // A failed assertion or filesystem call can contain private data, even in its stack.
+    const message = String(err?.message || err);
+    privateOutput(message);
+    throw new Error(message.replaceAll(sandbox.root, '<sandbox>'));
+  } finally {
+    fs.rmSync(sandbox.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+  if (JSON.stringify(before) !== JSON.stringify(hostFingerprint())) throw new Error('Host files changed');
+}
+
 export async function runLifecycleSuite({ liveNetwork = false, keep = false } = {}) {
   transcript.length = 0;
   const hostBefore = hostFingerprint();
@@ -682,6 +629,7 @@ export async function runLifecycleSuite({ liveNetwork = false, keep = false } = 
   try {
     sandbox = createSandbox({ registryUrl: registry?.url || null });
     sandboxRoot = sandbox.root;
+    if (!liveNetwork) await runCommandLifecycles(sandbox.root);
     await mcpPhase(sandbox, reporter, liveNetwork);
     await skillPhase(sandbox, reporter, liveNetwork);
     await utilityPhase(sandbox, reporter, liveNetwork);
@@ -707,7 +655,7 @@ export async function runLifecycleSuite({ liveNetwork = false, keep = false } = 
   // The sandbox is expected output too: on Windows `os.tmpdir()` (and so the sandbox) is under the
   // real home. Masking it whole keeps any other mention of the home or user name a leak.
   const expectedDirs = [path.dirname(process.execPath), path.dirname(fs.realpathSync(process.execPath)), path.resolve(HM_BIN, '..', '..'), sandboxRoot].filter(Boolean);
-  const leaks = findIdentityLeaks(transcript.join('\n'), { expectedDirs });
+  const leaks = findIdentityLeaks(transcript.join('\n'), { expectedDirs, secret: SECRET });
   check('privacy: no real home, user name, hostname, or secret in any output', leaks.length === 0, leaks.join(', '));
 
   const failed = reporter.results.filter((r) => !r.ok);

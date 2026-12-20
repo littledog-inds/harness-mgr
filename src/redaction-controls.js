@@ -22,7 +22,7 @@ const OUTER_CREDENTIAL_START_AT_JOIN_RE =
 // Case-sensitive standalone token prefixes matching `SECRET_TOKEN_RE` / JWTs, kept separate from
 // case-insensitive URL schemes so a case-variant suffix inside a Basic credential never splits it.
 const STANDALONE_TOKEN_START_AT_JOIN_RE =
-  /(?:sk-(?:ant-|proj-|svcacct-|or-v1-)?[A-Za-z0-9_-]{12}|gh[pousr]_[A-Za-z0-9]{16}|github_pat_[A-Za-z0-9_]{20}|AIza[A-Za-z0-9_-]{20}|xai-[A-Za-z0-9_-]{12}|npm_[A-Za-z0-9]{20}|glpat-[A-Za-z0-9_-]{16}|xox[baprs]-[A-Za-z0-9-]{12}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{8})/y;
+  /(?:sk-(?:ant-|proj-|svcacct-|or-v1-)?[A-Za-z0-9_-]{12}|gh[pousr]_[A-Za-z0-9]{16}|github_pat_[A-Za-z0-9_]{20}|AIza[A-Za-z0-9_-]{20}|(?:xai|ctx7sk)-[A-Za-z0-9_-]{12}|npm_[A-Za-z0-9]{20}|glpat-[A-Za-z0-9_-]{16}|xox[baprs]-[A-Za-z0-9-]{12}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{8})/y;
 const URL_SCHEME_START_AT_JOIN_RE = /[a-z][a-z0-9+.-]{1,23}:\/\//iy;
 const AUTH_HEAD_RE = /(?:^|[^\w])(Bearer|Basic)[ \t]+/gi;
 const AKIA_EXACT_RE = /^AKIA[0-9A-Z]{16}$/;

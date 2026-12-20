@@ -10,6 +10,9 @@ import { spawn, spawnSync } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import { createTroubleshootSession, drainTroubleshootOutbox } from '../src/troubleshoot-session.js';
+import { writeFileAtomic } from '../src/fs-safe.js';
+import { findIdentityLeaks, hostFingerprint } from './lib/qa-privacy.mjs';
 import { tokenizeJs } from './lib/js-tokenize.mjs';
 import { getEffectiveCatalog } from '../src/catalog.js';
 import { HM_GITHUB_REPO } from '../src/cli/shared.js';
@@ -2323,7 +2326,12 @@ export function createIsolatedSandbox(options = {}) {
   env.NO_COLOR = '1';
   env.CI = '1';
 
+  const session = createTroubleshootSession({ baseDir: path.join(tmp, 'sessions'), homeDir: home, triggerScope: 'host' });
+  writeFileAtomic(path.join(work, '.hm-workspace.json'), JSON.stringify({
+    version: 1, default: 'matrix', layouts: { matrix: { panes: [{ position: 'main', command: 'hm' }] } },
+  }), { mode: 0o600 });
   const sandbox = {
+    session,
     tmp,
     home,
     xdgConfig,
@@ -3010,6 +3018,39 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     });
   }
 
+  // These commands accept text and JSON. A plain request must fail as a usage error.
+  const session = sandbox.session;
+  const report = ['recheck', '--session', session?.sessionDir || path.join(sandbox.work, 'session')];
+  const contracts = [
+    ['workspace', ['list'], /Workspace layouts[\s\S]*matrix/, (j) =>
+      j?.ok && j.default === 'matrix' && Array.isArray(j.layouts) && j.layouts.some((l) => l?.name === 'matrix' && l.origin === 'repo')],
+    ['telemetry', ['status'], /Effective status:\s+OFF/, (j) =>
+      j?.subcommand === 'status' && j.enabled === false && j.networkTransmission === false],
+    ['troubleshoot-report', report, /^Queued Doctor recheck /, (j) =>
+      j?.ok === true && j.queued === true && j.type === 'recheck' && session && j.sessionId === session.sessionId &&
+      drainTroubleshootOutbox(session.sessionDir, { autoAck: false }).events?.some((e) => e.type === j.type && e.eventId === j.eventId)],
+  ];
+  for (const [command, args, textPattern, checkJson] of contracts) {
+    for (const format of ['json', 'text', 'plain']) {
+      const flags = format === 'text' ? ['--format', 'text'] : ['--' + format];
+      const invalid = format === 'plain';
+      add({
+        id: `${format}:${command}:${args[0]}`, category: invalid ? 'invalid' : format,
+        command, option: [args[0], ...flags].join(' '), args: [command, ...args, ...flags],
+        expectExit: [invalid ? 2 : 0], expectJson: format === 'json', expectNoAnsi: true,
+        expectNonEmptyStderr: invalid, sharedCoordDir: command === 'troubleshoot-report',
+        validate(res) {
+          const output = res.stdout + res.stderr;
+          const leaks = findIdentityLeaks(output, { expectedDirs: [sandbox.tmp], secret: session?.token });
+          if (leaks.length) return [{ rule: 'privacy', detail: leaks.join(', '), excerptOverride: '[private]' }];
+          if (invalid) return res.stderr.includes('--plain') ? [] : [{ rule: 'plain-rejection', detail: 'Missing --plain diagnostic' }];
+          const ok = format === 'json' ? checkJson(evaluateJsonOutput(res.stdout, res.stderr, res.status, [0]).parsed) : textPattern.test(res.stdout);
+          return ok ? [] : [{ rule: 'output-contract', detail: `Unexpected ${command} ${format} output` }];
+        },
+      });
+    }
+  }
+
   // --- Phase B2: --plain Tab-Separated Record Contract on EVERY command that accepts --plain ---
   // Each `--json` case above becomes a `--plain` case when the command registers `--plain`, so a command
   // that gains `--plain` gets a case without an edit here. FORCE_COLOR=1 proves `--plain` wins over color.
@@ -3594,6 +3635,7 @@ export async function runExecutionMatrix(options = {}) {
   // Validate filters BEFORE any sandbox or subprocess exists (throws MatrixUsageError -> exit 2)
   validateMatrixFilters(meta, { filterCommand, caseId });
 
+  const before = hostFingerprint();
   const sandbox = createIsolatedSandbox({ repoRoot });
   const liveHelpByCmd = new Map();
   let liveRootHelp = null;
@@ -3763,6 +3805,9 @@ export async function runExecutionMatrix(options = {}) {
       }
 
       // Details can quote child output (JSON parse errors, escape samples), so they get the same redaction as excerpts.
+      if (failures.some((f) => f.rule === 'privacy')) {
+        failures.splice(0, failures.length, { rule: 'privacy', detail: 'Private output suppressed', excerptOverride: '[private]' });
+      }
       const cleanFailures = failures.map((f) => ({ rule: f.rule, detail: redact(f.detail) }));
       const primaryRule = cleanFailures[0]?.rule || 'pass';
       const excerptSrc = failures[0]?.excerptOverride || res.stderr || res.stdout;
@@ -3775,7 +3820,7 @@ export async function runExecutionMatrix(options = {}) {
         rule: primaryRule,
         message: cleanFailures.length === 0 ? 'OK' : cleanFailures.map((f) => f.detail).join('; '),
         failures: cleanFailures,
-        excerpt: cleanFailures.length > 0 ? redact(excerptSrc) : '',
+        excerpt: !res.outputLimitExceeded && cleanFailures.length > 0 ? redact(excerptSrc) : '',
         fingerprint: computeFindingFingerprint({
           category: tc.category,
           command: tc.command,
@@ -3834,6 +3879,7 @@ export async function runExecutionMatrix(options = {}) {
     const coverageResults = filterCommand || caseId ? [] : evaluateFlagCoverage(meta, [{ category: 'setup', args: SETUP_BACKUP_ARGS }, ...cases]);
     const rawResults = [...setupResults, ...caseResults, ...coverageResults];
 
+    if (JSON.stringify(before) !== JSON.stringify(hostFingerprint())) throw new Error('CLI matrix: host files changed');
     const findings = rawResults.filter((r) => r.status === 'fail');
     return {
       checks: rawResults,
