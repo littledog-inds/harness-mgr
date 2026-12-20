@@ -3,9 +3,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { checkDeadEndActionability, checkPrimaryMenuRowBudget } from '../scripts/lib/ux-invariants.mjs';
-import { buildVariants, runGallery, UX_SURFACES } from '../scripts/ux-gallery.mjs';
-import { analyzeScreenGeometry } from '../src/remote/geometry.js';
+import { checkDeadEndActionability, checkPrimaryMenuRowBudget } from '../../scripts/lib/ux-invariants.mjs';
+import { buildVariants, runGallery, UX_SURFACES } from '../../scripts/ux-gallery.mjs';
+import { analyzeScreenGeometry } from '../../src/remote/geometry.js';
 
 for (const pointer of ['>', '▸', '\uf460']) {
   test(`#1300: count the selected action but reject More options alone with ${pointer}`, () => {
@@ -18,6 +18,11 @@ for (const pointer of ['>', '▸', '\uf460']) {
     assert.equal(result.realActions, 1);
     assert.equal(result.ok, true);
     assert.equal(checkPrimaryMenuRowBudget(menu, { maxPrimaryMenuRows: 1 }).ok, false);
+
+    const wslMenu = [selected + 'Install\x1b[27m', `${side} ${side} [2] Install into WSL`, `${side} ${side} [3] ${more}`].join('\r\n');
+    const wsl = checkPrimaryMenuRowBudget(wslMenu);
+    assert.deepEqual(wsl.actionRows.map((r) => r.index), [1, 2, 3]);
+    assert.equal(wsl.realActions, 2);
 
     const onlyMore = `${selected}${more}\x1b[27m`;
     const empty = checkPrimaryMenuRowBudget(onlyMore);
@@ -138,7 +143,9 @@ test('#1300: gallery counts Discover and Doctor actions and accepts intact ASCII
   assert.equal(frames.length, ids.length * variants.length * viewports.length);
   assert.deepEqual(frames.filter((f) => !f.invariantOk).map((f) => f.id), []);
   for (const frame of frames.filter((f) => menus.includes(f.screen))) {
-    assert.equal(frame.metrics.primaryActionRows, 2, frame.id);
+    // The sample has one distro. Only Windows adds Install into WSL to Discover.
+    const hasWslAction = frame.screen === 'action-menu-discover' && process.platform === 'win32';
+    assert.equal(frame.metrics.primaryActionRows, hasWslAction ? 3 : 2, frame.id);
     assert.equal(frame.metrics.deadEnds, 0, frame.id);
   }
 });
