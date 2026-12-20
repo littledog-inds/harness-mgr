@@ -29,6 +29,7 @@ function mkRoot() {
   return root;
 }
 const lines = (n, prefix = '// l') => Array.from({ length: n }, (_, i) => `${prefix}${i}`).join('\n') + '\n';
+const fn = (name, n) => `function ${name}() {\n${lines(n - 2)}}\n`;
 function writeBaseline(root, files = {}, functions = {}) {
   fs.writeFileSync(path.join(root, BASELINE_FILENAME), JSON.stringify({ version: 1, files, functions }));
 }
@@ -162,7 +163,6 @@ test('a brand-new oversized file fails with a clear message; an exactly-at-cap f
 test('function ratchet: growth fails, shrink passes, new oversized function fails', (t) => {
   const root = mkRoot();
   t.after(() => rmTemp(root));
-  const fn = (name, n) => `function ${name}() {\n${lines(n - 2)}}\n`;
   fs.writeFileSync(path.join(root, 'src', 'f.js'), fn('grown', 9) + fn('shrunk', 7) + fn('fresh', 8));
   writeBaseline(root, { 'src/f.js': 24 }, { 'src/f.js::grown': 8, 'src/f.js::shrunk': 9 });
   const res = check(root);
@@ -187,14 +187,18 @@ test('missing or malformed baseline is an error', (t) => {
 
 test('lowerBaseline only shrinks or removes entries and never adds', () => {
   const metrics = new Map([
-    ['src/a.js', { lines: 50, functions: [{ name: 'f', lines: 30 }] }],
+    ['src/a.js', { lines: 50, functions: [{ name: 'f', lines: 30 }, { name: 'g', lines: 6 }, { name: 'h', lines: 5 }] }],
     ['src/b.js', { lines: 5, functions: [] }],
     ['src/new.js', { lines: 99, functions: [] }],
   ]);
-  const base = { version: 1, files: { 'src/a.js': 60, 'src/b.js': 40, 'src/gone.js': 20 }, functions: { 'src/a.js::f': 20 } };
+  const base = {
+    version: 1,
+    files: { 'src/a.js': 60, 'src/b.js': 40, 'src/gone.js': 20 },
+    functions: { 'src/a.js::f': 20, 'src/a.js::g': 9, 'src/a.js::h': 7 },
+  };
   const out = lowerBaseline(metrics, base, LIMITS);
   assert.deepEqual(out.files, { 'src/a.js': 50 });
-  assert.deepEqual(out.functions, { 'src/a.js::f': 20 }); // grown function is not raised
+  assert.deepEqual(out.functions, { 'src/a.js::f': 20, 'src/a.js::g': 6 });
 });
 
 test('buildBaseline records only entries over the caps; serialize is sorted and round-trips', () => {
@@ -223,6 +227,24 @@ test('size-ratchet CLI: --init, refuses overwrite, --update lowers, bad args exi
   assert.equal(runSizeRatchetCli(['--update'], root, sink), 0);
   assert.deepEqual(loadBaseline(p).baseline.files, {});
   assert.equal(fs.readdirSync(root).some((n) => n.endsWith('.tmp')), false);
+});
+
+test('size-ratchet CLI: --update clears file and function warnings for LF and CRLF', (t) => {
+  const root = mkRoot();
+  t.after(() => rmTemp(root));
+  const source = lines(610) + fn('large', 201) + fn('small', 190);
+  for (const eol of ['\n', '\r\n']) {
+    fs.writeFileSync(path.join(root, 'src', 'one.js'), source.replaceAll('\n', eol));
+    writeBaseline(root, { 'src/one.js': 1200 }, { 'src/one.js::large': 240, 'src/one.js::small': 203 });
+    assert.equal(checkSizeRatchet({ root }).warnings.length, 3);
+    assert.equal(runSizeRatchetCli(['--update'], root, { log() {}, error() {} }), 0);
+    const { baseline } = loadBaseline(path.join(root, BASELINE_FILENAME));
+    assert.deepEqual(baseline.files, { 'src/one.js': 1001 });
+    assert.deepEqual(baseline.functions, { 'src/one.js::large': 201 });
+    const result = checkSizeRatchet({ root });
+    assert.deepEqual(result.errors, []);
+    assert.deepEqual(result.warnings, []);
+  }
 });
 
 test('repository passes its own committed ratchet', () => {
