@@ -986,8 +986,8 @@ function sanitizeWarning(text, apiKey) {
 }
 
 /**
- * Combine an optional caller `AbortSignal` and a millisecond timeout without relying on
- * `AbortSignal.any` (which was added in Node 20.3 and is absent on Node 20.0–20.2).
+ * Keep the deadline referenced even when fetch has no active handles (#1305).
+ * AbortSignal.timeout() uses an unreferenced timer and cannot be cleared on completion.
  *
  * @param {AbortSignal | undefined} callerSignal
  * @param {number} timeoutMs
@@ -1002,24 +1002,10 @@ function createRequestSignal(callerSignal, timeoutMs) {
     controller.abort(err);
   }, timeoutMs);
 
-  const onCallerAbort = () => {
-    controller.abort(callerSignal?.reason);
-  };
-  if (callerSignal) {
-    if (callerSignal.aborted) {
-      onCallerAbort();
-    } else {
-      callerSignal.addEventListener('abort', onCallerAbort, { once: true });
-    }
-  }
-
   return {
-    signal: controller.signal,
+    signal: callerSignal ? AbortSignal.any([callerSignal, controller.signal]) : controller.signal,
     isTimedOut: () => timedOut,
-    cleanup: () => {
-      clearTimeout(timer);
-      if (callerSignal) callerSignal.removeEventListener('abort', onCallerAbort);
-    },
+    cleanup: () => clearTimeout(timer),
   };
 }
 

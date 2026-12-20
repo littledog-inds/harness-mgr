@@ -1,5 +1,6 @@
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
+import { getEventListeners } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -245,21 +246,35 @@ test('question definitions include dimmed modal backdrop exclusion and valid req
   assert.equal(req.assets['fixed-ref-1'].data_base64, png.toString('base64'));
 });
 
+test('#1338 a pre-aborted visual request skips fetch', async (t) => {
+  const fetchImpl = t.mock.fn();
+  const result = await askJevVisual({}, { apiKey: FAKE_API_KEY, signal: AbortSignal.abort(), fetchImpl });
+  assert.equal(result.status, 'skipped');
+  assert.equal(result.reason, 'aborted');
+  assert.equal(fetchImpl.mock.callCount(), 0);
+});
+
 test('#1305 a visual request keeps its deadline referenced and clears it on caller abort', async (t) => {
   const controller = new AbortController();
   const timers = t.mock.method(globalThis, 'setTimeout');
   const clears = t.mock.method(globalThis, 'clearTimeout');
-  let deadline, referenced;
+  const reason = new Error('cancelled');
+  let deadline, referenced, requestSignal, parentListeners;
   const result = await askJevVisual({}, {
     apiKey: FAKE_API_KEY,
     signal: controller.signal,
     fetchImpl: async (_url, { signal }) => {
       deadline = timers.mock.calls.at(-1).result;
       referenced = deadline.hasRef();
-      controller.abort();
+      requestSignal = signal;
+      parentListeners = getEventListeners(controller.signal, 'abort').length;
+      controller.abort(reason);
       throw signal.reason;
     },
   });
+  assert.equal(parentListeners, 0);
+  assert.equal(requestSignal.reason, reason);
+  assert.equal(getEventListeners(controller.signal, 'abort').length, 0);
   assert.equal(referenced, true);
   assert.equal(result.reason, 'aborted');
   assert.ok(clears.mock.calls.some(({ arguments: [timer] }) => timer === deadline));
@@ -310,18 +325,18 @@ test('askJevVisual sends required header/model and handles valid scores, timeout
   assert.equal(noKey.reason, 'missing_api_key');
 
   // 3. Timeout -> fail-open error without throwing
+  const parent = new AbortController();
   const timedOut = await askJevVisual(req, {
+    signal: parent.signal,
     apiKey: FAKE_API_KEY,
     timeoutMs: 15,
     fetchImpl: async (_url, init) =>
       new Promise((_resolve, reject) => {
-        init.signal.addEventListener('abort', () => {
-          const err = new Error('The operation was aborted due to timeout');
-          err.name = 'TimeoutError';
-          reject(err);
-        });
+        init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true });
       }),
   });
+  assert.equal(parent.signal.aborted, false);
+  assert.equal(getEventListeners(parent.signal, 'abort').length, 0);
   assert.equal(timedOut.status, 'error');
   assert.equal(timedOut.reason, 'timeout');
   assert.match(timedOut.warning, /timed out/i);

@@ -1022,29 +1022,20 @@ function sanitizeNetworkError(err, proxyHref = null, targetHref = null) {
 }
 
 /**
- * Create an AbortController linked to both an optional external `AbortSignal` and a timeout timer.
- * Compatible with Node 20.0+ (does not use `AbortSignal.any`). Always call `cleanup()` in `finally`.
+ * Use signal for requests and ctrl.abort() for local cancellation. Call cleanup() in finally.
+ * AbortSignal.timeout() cannot supply our ETIMEDOUT error or clear the deadline on success.
  */
 export function createLinkedTimeoutController(timeoutMs, externalSignal = null) {
   const ctrl = new AbortController();
+  const signal = externalSignal ? AbortSignal.any([externalSignal, ctrl.signal]) : ctrl.signal;
   let timedOut = false;
-  let onExternalAbort = null;
-
-  if (externalSignal) {
-    if (externalSignal.aborted) {
-      ctrl.abort(externalSignal.reason);
-    } else {
-      onExternalAbort = () => ctrl.abort(externalSignal.reason);
-      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
-    }
-  }
 
   const effectiveMs =
     typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0
       ? Math.min(MAX_TIMEOUT_MS, Math.max(1, Math.round(timeoutMs)))
       : DEFAULT_NETWORK_TIMEOUT_MS;
 
-  const timer = ctrl.signal.aborted
+  const timer = signal.aborted
     ? null
     : setTimeout(() => {
         timedOut = true;
@@ -1056,15 +1047,13 @@ export function createLinkedTimeoutController(timeoutMs, externalSignal = null) 
 
   const cleanup = () => {
     if (timer !== null) clearTimeout(timer);
-    if (externalSignal && onExternalAbort) {
-      externalSignal.removeEventListener('abort', onExternalAbort);
-      onExternalAbort = null;
-    }
+    signal.removeEventListener('abort', cleanup);
   };
+  if (timer !== null) signal.addEventListener('abort', cleanup, { once: true });
 
   return {
     ctrl,
-    signal: ctrl.signal,
+    signal,
     isTimedOut: () => timedOut,
     cleanup,
   };
@@ -1088,7 +1077,7 @@ function applyResponseMeta(res, { url = null, redirected = null } = {}) {
 }
 
 /**
- * Tie the linked timeout timer and external AbortSignal listener lifecycle directly to the
+ * Tie the linked timeout timer and abort listener lifecycle directly to the
  * underlying response `ReadableStream` so EVERY body consumer (`text()`, `json()`, `arrayBuffer()`,
  * `blob()`, `formData()`, `body.getReader()`, `for await`) shares a single stream lifecycle and
  * cleans up deterministically on stream close, error, cancel, or abort.

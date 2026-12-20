@@ -585,6 +585,7 @@ function subscribeRemoteEvents(target, onEvent, opts) {
           buf += chunk;
           let nlIdx;
           while ((nlIdx = buf.indexOf('\n')) >= 0) {
+            if (signal?.aborted) return;
             const rawLine = buf.slice(0, nlIdx);
             buf = buf.slice(nlIdx + 1);
             if (Buffer.byteLength(rawLine, 'utf8') > MAX_REMOTE_EVENT_LINE_BYTES) {
@@ -627,6 +628,7 @@ function subscribeRemoteEvents(target, onEvent, opts) {
 
   assertSafeHttpUrl(new URL(target.url), target.allowInsecureHttp);
   return new Promise(/** @param {(value?: any) => void} resolve */ (resolve, reject) => {
+    if (signal?.aborted) return resolve();
     const fullUrl = new URL('/api/v1/events', `${target.url}/`);
     const env = opts.env || process.env;
     const purpose = 'remote control HTTP event stream';
@@ -664,6 +666,7 @@ function subscribeRemoteEvents(target, onEvent, opts) {
           buf += chunk;
           let nlIdx;
           while ((nlIdx = buf.indexOf('\n')) >= 0) {
+            if (signal?.aborted) return;
             const rawLine = buf.slice(0, nlIdx);
             buf = buf.slice(nlIdx + 1);
             if (Buffer.byteLength(rawLine, 'utf8') > MAX_REMOTE_EVENT_LINE_BYTES) {
@@ -700,6 +703,7 @@ function subscribeRemoteEvents(target, onEvent, opts) {
         return;
       }
       signal.addEventListener('abort', onAbort, { once: true });
+      req.once('close', () => signal.removeEventListener('abort', onAbort));
     }
     req.on('error', (err) => {
       if (signal?.aborted) resolve();
@@ -719,11 +723,8 @@ export function watchRemoteEvents(target, onEvent, opts = {}) {
   assertRemoteControlEnabled();
   const startRevocation = readRemoteControlConfig().remoteControlRevocation;
   const stop = new AbortController();
-  // Forwarded by hand: `AbortSignal.any` needs Node 20.3.
-  const forwardAbort = () => stop.abort();
-  if (opts.signal?.aborted) forwardAbort();
-  opts.signal?.addEventListener('abort', forwardAbort, { once: true });
-  const watching = subscribeRemoteEvents(target, onEvent, { ...opts, signal: stop.signal });
+  const signal = opts.signal ? AbortSignal.any([opts.signal, stop.signal]) : stop.signal;
+  const watching = subscribeRemoteEvents(target, onEvent, { ...opts, signal });
   let disabled = null;
   // A remote server cannot see this machine's switch, so the subscription watches it itself.
   const timer = setInterval(() => {
@@ -737,8 +738,5 @@ export function watchRemoteEvents(target, onEvent, opts = {}) {
     .then(() => {
       if (disabled) throw disabled;
     })
-    .finally(() => {
-      clearInterval(timer);
-      opts.signal?.removeEventListener('abort', forwardAbort);
-    });
+    .finally(() => clearInterval(timer));
 }
