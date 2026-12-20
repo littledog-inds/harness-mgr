@@ -27,7 +27,7 @@ import {
   validateFormatOption,
   validateInvocation,
 } from './safety.js';
-import { WSL_BRIDGED_COMMANDS, WSL_TARGETED_COMMANDS } from './wsl-args.js';
+import { WSL_BRIDGED_COMMANDS, WSL_TARGETED_COMMANDS } from './shared/wsl-args.js';
 
 export { resolveUpdateRoute } from './safety.js';
 import {

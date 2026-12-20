@@ -6,7 +6,7 @@ import {
   VALUE_FLAG_MAP,
 } from './constants.js';
 import { REMOVED_COMMANDS, RETIRED_COMMAND_ALIASES } from '../command-specs.js';
-import { recordWslFlagToken, resolveWslOptionAfterParse } from '../wsl-args.js';
+import { recordWslFlagToken, resolveWslOptionAfterParse } from './wsl-args.js';
 import { findCommandSpec, COMMAND_SPECS } from './commands.js';
 import { cleanSingleLine } from './format.js';
 import { CliError } from './errors.js';

@@ -56,6 +56,9 @@ import { writeVersionCache } from '../../src/versions.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '../..');
 const BIN_PATH = path.join(REPO_ROOT, 'bin', 'hm.js');
+// These host-side Bash fixtures fork many utilities under parallel test load.
+// Keep a finite test deadline independent of the live WSL RPC timeout.
+const GUEST_FIXTURE_TIMEOUT_MS = 30_000;
 
 // Keep temporary paths out of bash source, including when TMPDIR contains shell syntax.
 function withTestMounts(script) {
@@ -1934,6 +1937,7 @@ test('#638 R7 P1#2, P2#5, P2#6: inaccessible config dir fails closed, 100 KiB co
           const script = `${bannerPrefix}${WSL_READ_CONFIG_SCRIPT}`;
           return runCapturedBash(script, [nonce], {
             ...opts,
+            timeoutMs: GUEST_FIXTURE_TIMEOUT_MS,
             env: { HOME: fakeHome, PATH: '/usr/bin:/bin', HM_WSL_BRIDGE_PIPED: '1' },
           });
         },
@@ -2427,6 +2431,7 @@ test('#638 R8 P1#1-#4 & P2#5-#9 & P3#10: blank distro, physical --cwd, bridged i
       const envIdx = args.indexOf('env');
       return captureSubprocess('env', args.slice(envIdx + 1), {
         ...opts,
+        timeoutMs: GUEST_FIXTURE_TIMEOUT_MS,
         env: { HOME: envOfflineHome, PATH: '/usr/bin:/bin', HM_OFFLINE: '1' },
       });
     },
@@ -2516,7 +2521,7 @@ test('#638 R9 P1#1-#2 & P2#3-#4: npm global dest symlinks, unknown default distr
   const freshNpmSymRes = spawnSync(
     'bash',
     ['--noprofile', '--norc', '-c', buildWslPackageInstallPrelude('npm install -g @openai/codex@latest', { owner: 'npm' })],
-    { env: { HOME: sb.root, PATH: `${path.join(npmPrefix, 'bin')}:/usr/bin:/bin`, HM_WSL_BRIDGE_PIPED: '1' }, encoding: 'utf8', timeout: 15000 }
+    { env: { HOME: sb.root, PATH: `${path.join(npmPrefix, 'bin')}:/usr/bin:/bin`, HM_WSL_BRIDGE_PIPED: '1' }, encoding: 'utf8', timeout: GUEST_FIXTURE_TIMEOUT_MS }
   );
   assert.equal(freshNpmSymRes.status, 2);
   assert.match(freshNpmSymRes.stderr, new RegExp(WSL_HOST_PATH_BLOCKED_SENTINEL));
@@ -3101,6 +3106,7 @@ test('#638 R13: sync mount guard, cleanup mount boundary, HM_OFFLINE isolation, 
       const envIdx = args.indexOf('env');
       return captureSubprocess('env', args.slice(envIdx + 1), {
         ...opts,
+        timeoutMs: GUEST_FIXTURE_TIMEOUT_MS,
         env: { ...opts.env, HOME: offHome, PATH: '/usr/bin:/bin' },
       });
     },
@@ -3684,7 +3690,7 @@ test('#638 R17: export descendant mount guard, auth-perms WSL mount guard, --cd 
     const cargoEnvBinRes = spawnSync(
       'bash',
       ['--noprofile', '--norc', '-c', buildWslPackageInstallPrelude('cargo install ripgrep', { owner: 'cargo' })],
-      { env: { HOME: sb.root, CARGO_INSTALL_ROOT: cargoNativeRoot, PATH: '/usr/bin:/bin', HM_WSL_BRIDGE_PIPED: '1' }, encoding: 'utf8', timeout: 15000 }
+      { env: { HOME: sb.root, CARGO_INSTALL_ROOT: cargoNativeRoot, PATH: '/usr/bin:/bin', HM_WSL_BRIDGE_PIPED: '1' }, encoding: 'utf8', timeout: GUEST_FIXTURE_TIMEOUT_MS }
     );
     assert.equal(cargoEnvBinRes.status, 2);
     assert.match(cargoEnvBinRes.stderr, new RegExp(WSL_HOST_PATH_BLOCKED_SENTINEL));
@@ -3695,7 +3701,7 @@ test('#638 R17: export descendant mount guard, auth-perms WSL mount guard, --cd 
     const cargoCfgBinRes = spawnSync(
       'bash',
       ['--noprofile', '--norc', '-c', buildWslPackageInstallPrelude('cargo install ripgrep', { owner: 'cargo' })],
-      { env: { HOME: cargoCfgBinHome, PATH: '/usr/bin:/bin', HM_WSL_BRIDGE_PIPED: '1' }, encoding: 'utf8', timeout: 15000 }
+      { env: { HOME: cargoCfgBinHome, PATH: '/usr/bin:/bin', HM_WSL_BRIDGE_PIPED: '1' }, encoding: 'utf8', timeout: GUEST_FIXTURE_TIMEOUT_MS }
     );
     assert.equal(cargoCfgBinRes.status, 2);
     assert.match(cargoCfgBinRes.stderr, new RegExp(WSL_HOST_PATH_BLOCKED_SENTINEL));
@@ -3841,7 +3847,7 @@ test('#638 R18: skill-duplicate mount guard, npm _cacache/_logs guard, pip cache
     const pipCfgRes = spawnSync(
       'bash',
       ['--noprofile', '--norc', '-c', buildWslPackageInstallPrelude('pipx upgrade aider-chat', { owner: 'pipx' })],
-      { env: { HOME: pipCfgHome, PATH: '/usr/bin:/bin', HM_WSL_BRIDGE_PIPED: '1' }, encoding: 'utf8', timeout: 15000 }
+      { env: { HOME: pipCfgHome, PATH: '/usr/bin:/bin', HM_WSL_BRIDGE_PIPED: '1' }, encoding: 'utf8', timeout: GUEST_FIXTURE_TIMEOUT_MS }
     );
     assert.equal(pipCfgRes.status, 2);
     assert.match(pipCfgRes.stderr, new RegExp(WSL_HOST_PATH_BLOCKED_SENTINEL));
@@ -4768,6 +4774,7 @@ test('#638 R28: guest policy preservation, Cargo TOML quote parsing, PE/MZ binar
         // Now simulate guest distro's own HM_CONFIG_DIR without rewriting any launcher arg/script
         return captureSubprocess('env', args.slice(envIdx + 1), {
           ...opts,
+          timeoutMs: GUEST_FIXTURE_TIMEOUT_MS,
           env: { HOME: guestHome, PATH: '/usr/bin:/bin', HM_CONFIG_DIR: customCfgDir },
         });
       },
@@ -4870,6 +4877,7 @@ test('#638 R28: guest policy preservation, Cargo TOML quote parsing, PE/MZ binar
         const envTail = args.slice(envIdx + 1).filter((a) => process.platform === 'linux' || a !== 'HM_WSL_BRIDGED=1');
         return captureSubprocess('env', envTail, {
           ...opts,
+          timeoutMs: GUEST_FIXTURE_TIMEOUT_MS,
           env: { HOME: actGuestHome, PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`, HM_CONFIG_DIR: actGuestCfg },
         });
       },

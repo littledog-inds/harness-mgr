@@ -1271,7 +1271,6 @@ test('#148: src/cli/* has zero circular imports and shared.js stays free of heav
     'update-node.js',
     'update-plan.js',
     'workspace.js',
-    'wsl-args.js',
     'wsl-bridge.js',
     'wsl-packages.js',
     'wsl-policy.js',
@@ -1279,7 +1278,7 @@ test('#148: src/cli/* has zero circular imports and shared.js stays free of heav
   ]);
 
   const edges = new Map();
-  for (const file of cliFiles) {
+  for (const file of [...cliFiles, 'shared/wsl-args.js']) {
     const src = fs.readFileSync(path.join(CLI_DIR, file), 'utf8');
     const deps = [];
     for (const m of src.matchAll(/(?:from|import\((?:\s*\/\*\*[^*]*\*\/\s*\()?)\s*['"](\.\/[^'"]+\.js)['"]/g)) {
@@ -1292,7 +1291,7 @@ test('#148: src/cli/* has zero circular imports and shared.js stays free of heav
   const sharedSiblingDeps = (edges.get('shared.js') || []).filter((dep) => !dep.startsWith('shared/'));
   assert.deepEqual(new Set(sharedSiblingDeps), new Set(['command-specs.js']));
   assert.deepEqual(edges.get('command-specs.js'), []);
-  assert.deepEqual(edges.get('wsl-args.js'), []);
+  assert.deepEqual(edges.get('shared/wsl-args.js'), []);
 
   // Verify acyclic graph via DFS
   const visiting = new Set();

@@ -763,15 +763,13 @@ export async function cmdRules(ctx, deps = {}) {
     }
     if (flags.has('--plain')) {
       throw new CliError('Conflicting option `--plain` cannot be used with `hm rules sync`.', {
-        exitCode: 2,
-        code: 'CONFLICTING_OPTIONS',
+        exitCode: 2, code: 'CONFLICTING_OPTIONS',
         hint: 'Run `hm rules --plain` to list records, or `hm rules sync --json` for machine-readable sync results.',
       });
     }
     if (flags.has('--budget')) {
       throw new CliError('Conflicting option `--budget` cannot be used with `hm rules sync`.', {
-        exitCode: 2,
-        code: 'CONFLICTING_OPTIONS',
+        exitCode: 2, code: 'CONFLICTING_OPTIONS',
         hint: 'Run `hm rules --budget` to audit context budget, or `hm rules sync` to synchronize rules.',
       });
     }
