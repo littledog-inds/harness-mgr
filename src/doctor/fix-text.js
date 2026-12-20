@@ -59,13 +59,15 @@ function makePlan(item, specs, opts, io) {
     if (after === (before?.text ?? '')) return { ...base, ok: true, status: 'noop', reason: 'No edit needed' };
     const projections = [...new Set(specs.map((s) => s.previewText).filter(Boolean))];
     if (!projections.length) projections.push((text) => text);
+    let truncated = false;
     const diffs = projections.map((project) => {
       const diff = io.buildRedactedUnifiedDiff(project(before?.text ?? ''), project(after), { filePath: spec.path });
+      if (diff.truncated) truncated = true;
       return redactDoctorText(diff.diffText, opts);
     });
     const plan = { ...base, ok: true, status: 'planned', diffText: [...new Set(diffs)].join('\n'),
       previewLines: [summary] };
-    transactions.set(plan, { item, specs, before, after, physicalRoot });
+    transactions.set(plan, { item, specs, before, after, physicalRoot, truncated });
     return plan;
   } catch (err) {
     return { ...base, ok: false, status: 'failed', error: redactDoctorText(err.message, opts) };
@@ -113,6 +115,15 @@ export function combineTextPlans(plans, opts, io) {
 
 export const isTextPlan = (plan) => transactions.has(plan);
 
+// Bind approval to the actual transaction, including bytes hidden by redaction.
+export function textPlanIdentity(plan) {
+  const { before, after, physicalRoot, specs, truncated } = transactions.get(plan);
+  return {
+    physicalRoot, truncated, path: specs[0].path, before: before?.hash ?? null, dev: before?.dev, ino: before?.ino,
+    after: digest(after), sources: specs.map(({ sourcePath, sourceHash }) => [sourcePath, sourceHash]),
+  };
+}
+
 /**
  * @feature config-writes
  * @boundary Rechecks the source and target around a verified backup before atomically publishing a 0600 Doctor edit.
@@ -122,6 +133,7 @@ export async function applyText(plan, opts, io) {
   const spec = specs[0];
   const verify = () => {
     opts.signal?.throwIfAborted();
+    opts.checkApproval?.();
     if (fs.realpathSync(spec.root) !== physicalRoot) throw new Error('The edit root moved since preview.');
     checkConditions(specs);
     const now = readTarget(spec, io);

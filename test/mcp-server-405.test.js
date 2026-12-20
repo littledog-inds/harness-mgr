@@ -284,21 +284,21 @@ test('#405: input schemas bound every new tool', () => {
   assert.equal(validateSchemaValue({ distro: 'Ubuntu' }, schema('hm_wsl_status')).ok, false);
   assert.equal(validateSchemaValue({ note: 'n'.repeat(201) }, schema('hm_backup_create')).ok, false);
   assert.equal(validateSchemaValue({ kind: 'repair' }, schema('hm_doctor_fix')).ok, false, 'repair is not selectable');
-  assert.equal(validateSchemaValue({ kind: 'mcp-windows' }, schema('hm_doctor_fix')).ok, false, 'a Tier 2 kind is not selectable');
+  assert.equal(validateSchemaValue({ kind: 'mcp-windows' }, schema('hm_doctor_fix')).ok, true, 'explicitly named config edit');
   assert.equal(validateSchemaValue({ kind: 'auth-perms', dryRun: true }, schema('hm_doctor_fix')).ok, true);
   assert.equal(validateSchemaValue({ safeOnly: false }, schema('hm_doctor_fix')).ok, false, 'the tier cannot be widened');
 });
 
-test('#405/#584: every MCP-eligible Doctor fix kind is Tier 1 safe-auto except skill-override, and repair is excluded', () => {
+test('#405/#584/#1261: only named exceptions extend Tier 1, and repair is excluded', () => {
+  const exceptions = ['skill-override', 'mcp-windows', 'lsp-unwired', 'project-mcp-missing'];
   for (const kind of MCP_DOCTOR_FIX_KINDS) {
-    if (kind === 'skill-override') continue;
+    if (exceptions.includes(kind)) continue;
     assert.equal(FIX_TIER_BY_KIND[kind], 'safe-auto', kind);
   }
   assert.equal(MCP_DOCTOR_FIX_KINDS.includes('repair'), false);
   const tier2 = Object.entries(FIX_TIER_BY_KIND).filter(([, tier]) => tier !== 'safe-auto').map(([kind]) => kind);
   assert.ok(tier2.length > 1);
-  // #584: skill-override is the one Tier 2 kind, gated to identical or strictly-older copies.
-  for (const kind of tier2) assert.equal(MCP_DOCTOR_FIX_KINDS.includes(kind), kind === 'skill-override', kind);
+  for (const kind of tier2) assert.equal(MCP_DOCTOR_FIX_KINDS.includes(kind), exceptions.includes(kind), kind);
 });
 
 // ───────────────────────────── read-only tools ─────────────────────────────
@@ -644,7 +644,7 @@ test('#405 hm_doctor_fix: plans with safeOnly, leaves backups to each fixer, and
   assert.equal(body.applied[0].targetPath, '~/.codex/auth.json');
   assert.deepEqual(body.skipped.map((r) => r.key).sort(), ['mislabelled', 'not-planned', 'r', 's', 't2', 'wrong-tier']);
   assert.match(body.skipped.find((r) => r.key === 'r').reason, /package manager/);
-  assert.match(body.skipped.find((r) => r.key === 't2').reason, /Tier 2 fixes are never applied/);
+  assert.match(body.skipped.find((r) => r.key === 't2').reason, /Tier 2 fixes require an explicitly named eligible kind/);
   assert.deepEqual(body.failed.map((r) => r.key), ['f']);
   assert.deepEqual(body.summary, { planned: 2, applied: 2, skipped: 6, failed: 1 });
   assert.equal(res.content[0].text.includes(SYNTHETIC_KEY), false, 'preview lines, items, and remediation text are not returned');

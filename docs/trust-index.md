@@ -1297,6 +1297,12 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | --- | --- |
 | `writeLspConfigFile` | Writes one planned OpenCode or Claude Code LSP config file inside `root` with an atomic, hash-checked 0600 replace; refuses symlinked targets. |
 
+### [`src/mcp-confirmed-fix.js`](../src/mcp-confirmed-fix.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `handleConfirmedFix` | Applies one signed Doctor text transaction after a fresh scan, under a writer lock with mandatory backup and post-write checks. |
+
 ### [`src/mcp-install.js`](../src/mcp-install.js)
 
 | Symbol | Boundary |
