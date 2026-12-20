@@ -33,39 +33,33 @@ function jobBlock(id, yml) {
   return next === -1 ? yml.slice(start) : yml.slice(start, start + 1 + next);
 }
 
-test('#1012: ci.yml triggers on ready_for_review and gates heavy macOS/E2E legs on non-draft PRs', () => {
-  const onBlock = ciYml.slice(ciYml.indexOf('\non:\n'), ciYml.indexOf('\npermissions:\n'));
-  assert.match(onBlock, /\n {2}pull_request:\n {4}types: \[opened, synchronize, reopened, ready_for_review\]\n/);
-  assert.doesNotMatch(onBlock, /\bpaths(?:-ignore)?:/);
+test('#1376: promotion reuses PR checks and merge groups request fresh checks', () => {
+  const triggers = (yml) => yml.slice(yml.indexOf('\non:\n'), yml.indexOf('\npermissions:'));
+  const readWorkflow = (file) => fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', file), 'utf8').replace(/\r\n/g, '\n');
+  const dependency = readWorkflow('dependency-review.yml');
+  const ac = readWorkflow('pr-ac-gate.yml');
 
-  const macos = jobBlock('test-macos', ciYml);
-  assert.match(
-    macos,
-    /\n {4}if: github\.event_name != 'merge_group' && github\.event_name != 'push' && needs\.changes\.outputs\.docs_only != 'true' && \(github\.event_name != 'pull_request' \|\| github\.event\.pull_request\.draft == false\)\n/
-  );
+  assert.match(ciYml, /^name: CI$/m);
+  assert.match(triggers(ciYml), /\n  pull_request:\n    types: \[opened, synchronize, reopened\]\n/);
+  assert.match(triggers(dependency), /\n  pull_request:\n  merge_group:/);
+  for (const workflow of [ciYml, dependency]) {
+    assert.match(triggers(workflow), /\n  merge_group:\n    types: \[checks_requested\]\n/);
+    assert.doesNotMatch(triggers(workflow), /ready_for_review|\bpaths(?:-ignore)?:/);
+  }
+  assert.match(jobBlock('ci-gate', ciYml), /\n    name: CI Gate\n/);
+  assert.match(jobBlock('dependency-review', dependency), /\n    name: Dependency Review & Zero-Dep Guard\n/);
 
-  const windows = jobBlock('test-windows', ciYml);
-  assert.match(
-    windows,
-    /\n {4}if: needs\.changes\.outputs\.docs_only != 'true' && \(github\.event_name != 'pull_request' \|\| github\.event\.pull_request\.draft == false\)\n/
-  );
+  // The AC gate runs on the PR and refreshes on CI completion, outside the queue.
+  assert.match(triggers(ac), /\n  pull_request:\n    types: \[opened, edited, reopened, synchronize, labeled, unlabeled\]/);
+  assert.match(triggers(ac), /\n  workflow_run:[^\n]*\n    workflows: \[CI\]\n    types: \[completed\]/);
+  assert.match(jobBlock('pr-ac-gate', ac), /if: github\.event_name == 'pull_request'/);
+});
 
-  const hostile = jobBlock('hostile-env', ciYml);
-  assert.match(
-    hostile,
-    /\n {4}if: github\.event_name != 'push' && needs\.changes\.outputs\.docs_only != 'true' && needs\.changes\.outputs\.hostile_env_relevant != 'false' && \(github\.event_name != 'pull_request' \|\| github\.event\.pull_request\.draft == false\)\n/
-  );
-
-  const prepublish = jobBlock('prepublish-e2e', ciYml);
-  assert.match(
-    prepublish,
-    /\n {4}if: github\.event_name != 'merge_group' && \(github\.event_name != 'pull_request' \|\| \(github\.event\.pull_request\.draft == false && needs\.static-analysis\.outputs\.installer_changed == 'true'\)\)\n/
-  );
-
-  // Fast Ubuntu + Fuzz Monkey feedback still runs on Draft PRs.
-  for (const fastJob of ['test', 'fuzz-monkey-lifecycle']) {
-    const block = jobBlock(fastJob, ciYml);
-    assert.doesNotMatch(block, /pull_request\.draft/, `${fastJob} should still run on Draft PRs`);
+test('#1376: Draft and Ready PRs select the same CI Gate dependencies', () => {
+  const gate = jobBlock('ci-gate', ciYml);
+  const jobs = gate.match(/needs: \[([^\]]+)\]/)[1].split(', ');
+  for (const id of [...jobs, 'ci-gate']) {
+    assert.doesNotMatch(jobBlock(id, ciYml), /pull_request\.draft|PR_DRAFT|ready_for_review/, id);
   }
 });
 
@@ -100,7 +94,6 @@ test('#1012: ci.yml and release.yml scope actions: write strictly to yield-draft
   // yield-draft-ci stays outside CI Gate so a GitHub API blip never blocks a release PR.
   const gate = jobBlock('ci-gate', ciYml);
   assert.doesNotMatch(gate, /\byield-draft-ci\b/);
-  assert.match(gate, /PR_DRAFT: \$\{\{ github\.event\.pull_request\.draft \}\}/);
 
   // release.yml yield-draft-ci uses exact event SHA and package-manager-cache: false.
   const relYield = jobBlock('yield-draft-ci', releaseYml);
@@ -108,7 +101,7 @@ test('#1012: ci.yml and release.yml scope actions: write strictly to yield-draft
   assert.match(relYield, /package-manager-cache: false/);
 });
 
-test('#1012: CI Gate allows skipping macOS/hostile/prepublish only on Draft PRs and fails closed otherwise', (t) => {
+test('#1376: CI Gate rejects incomplete PR checks and preserves queue, push and manual policies', (t) => {
   if (!fs.existsSync(BASH)) return t.skip('Bash is unavailable');
 
   const block = jobBlock('ci-gate', ciYml);
@@ -125,7 +118,6 @@ test('#1012: CI Gate allows skipping macOS/hostile/prepublish only on Draft PRs 
       env: {
         ...baseEnv,
         EVENT_NAME: 'pull_request',
-        PR_DRAFT: 'false',
         DOCS_ONLY: 'false',
         HOSTILE_ENV_RELEVANT: 'true',
         HOSTILE_LONG_PATH_RELEVANT: 'true',
@@ -137,76 +129,35 @@ test('#1012: CI Gate allows skipping macOS/hostile/prepublish only on Draft PRs 
     return res;
   };
 
-  // 1. Draft PR skipping heavy macOS / Windows / hostile-env / prepublish-e2e legs -> PASS
-  const draftPass = runGate({
-    PR_DRAFT: 'true',
-    RESULT_TEST_MACOS: 'skipped',
-    RESULT_TEST_WINDOWS: 'skipped',
-    RESULT_HOSTILE_ENV: 'skipped',
-    RESULT_INSTALLER: 'skipped',
-  });
-  assert.equal(draftPass.status, 0, draftPass.stdout + draftPass.stderr);
-
-  // 2. Draft PR skipping fast required legs (test, fuzz-monkey, static-analysis, changes, security-lint) -> FAIL
-  for (const key of ['RESULT_CHANGES', 'RESULT_STATIC_ANALYSIS', 'RESULT_SECURITY_LINT', 'RESULT_TEST', 'RESULT_FUZZ_MONKEY_LIFECYCLE']) {
-    const res = runGate({
-      PR_DRAFT: 'true',
-      RESULT_TEST_MACOS: 'skipped',
-      RESULT_TEST_WINDOWS: 'skipped',
-      RESULT_HOSTILE_ENV: 'skipped',
-      RESULT_INSTALLER: 'skipped',
-      [key]: 'skipped',
-    });
-    assert.equal(res.status, 1, `Draft PR must not allow skipping ${key}`);
-  }
-
-  // 3. Draft PR with failure or cancellation on heavy legs -> STILL FAIL
-  for (const key of ['RESULT_TEST_MACOS', 'RESULT_TEST_WINDOWS', 'RESULT_HOSTILE_ENV', 'RESULT_INSTALLER']) {
-    for (const bad of ['failure', 'cancelled', '']) {
-      const res = runGate({ PR_DRAFT: 'true', [key]: bad });
-      assert.equal(res.status, 1, `Draft PR must reject ${key}=${bad}`);
+  // The gate no longer receives draft state. Exercise the same script for both PR states.
+  assert.equal(runGate({}).status, 0);
+  for (const key of Object.keys(baseEnv).filter((name) => name.startsWith('RESULT_'))) {
+    for (const bad of ['skipped', 'failure', 'cancelled', '']) {
+      const res = runGate({ [key]: bad });
+      assert.equal(res.status, 1, `PR must reject ${key}=${bad}`);
     }
   }
 
-  // 4. Ready PR (draft=false or missing/invalid PR_DRAFT) skipping any heavy leg -> FAIL
-  for (const draftVal of ['false', '', 'yes', '1']) {
-    for (const key of ['RESULT_TEST_MACOS', 'RESULT_TEST_WINDOWS', 'RESULT_HOSTILE_ENV', 'RESULT_INSTALLER']) {
-      const res = runGate({ PR_DRAFT: draftVal, [key]: 'skipped' });
-      assert.equal(res.status, 1, `Ready PR (PR_DRAFT=${draftVal}) must reject skipped ${key}`);
-    }
+  const queue = { EVENT_NAME: 'merge_group', RESULT_TEST_MACOS: 'skipped', RESULT_INSTALLER: 'skipped' };
+  assert.equal(runGate(queue).status, 0);
+  for (const key of ['RESULT_TEST', 'RESULT_TEST_WINDOWS', 'RESULT_HOSTILE_ENV']) {
+    assert.equal(runGate({ ...queue, [key]: 'skipped' }).status, 1, key);
   }
 
-  // 5. Non-PR events MUST ignore PR_DRAFT=true (fail-closed)
   // workflow_dispatch never allows skipping any leg; push only skips redundant macOS/hostile-env (never test-windows or prepublish-e2e).
   for (const key of ['RESULT_TEST_MACOS', 'RESULT_TEST_WINDOWS', 'RESULT_HOSTILE_ENV', 'RESULT_INSTALLER']) {
-    const res = runGate({ EVENT_NAME: 'workflow_dispatch', PR_DRAFT: 'true', [key]: 'skipped' });
-    assert.equal(res.status, 1, `workflow_dispatch must never allow Draft skip for ${key}`);
+    const res = runGate({ EVENT_NAME: 'workflow_dispatch', [key]: 'skipped' });
+    assert.equal(res.status, 1, `workflow_dispatch must never skip ${key}`);
   }
   for (const key of ['RESULT_TEST_WINDOWS', 'RESULT_INSTALLER']) {
-    const res = runGate({ EVENT_NAME: 'push', PR_DRAFT: 'true', [key]: 'skipped' });
-    assert.equal(res.status, 1, `push must never allow Draft skip for ${key}`);
+    const res = runGate({ EVENT_NAME: 'push', [key]: 'skipped' });
+    assert.equal(res.status, 1, `push must never skip ${key}`);
   }
   assert.equal(
     runGate({ EVENT_NAME: 'push', RESULT_TEST_MACOS: 'skipped', RESULT_HOSTILE_ENV: 'skipped' }).status,
     0,
     'push: main permits skipping redundant test-macos and hostile-env'
   );
-  const mqHostileSkip = runGate({
-    EVENT_NAME: 'merge_group',
-    PR_DRAFT: 'true',
-    RESULT_TEST_MACOS: 'skipped',
-    RESULT_INSTALLER: 'skipped',
-    RESULT_HOSTILE_ENV: 'skipped',
-  });
-  assert.equal(mqHostileSkip.status, 1, 'merge_group must ignore PR_DRAFT=true for hostile-env');
-  const mqWindowsSkip = runGate({
-    EVENT_NAME: 'merge_group',
-    PR_DRAFT: 'true',
-    RESULT_TEST_MACOS: 'skipped',
-    RESULT_INSTALLER: 'skipped',
-    RESULT_TEST_WINDOWS: 'skipped',
-  });
-  assert.equal(mqWindowsSkip.status, 1, 'merge_group must ignore PR_DRAFT=true for test-windows');
 });
 
 test('#1012: ci-yield-draft-runs validators reject unsafe URLs, slugs, workflows, and statuses', () => {
@@ -498,7 +449,7 @@ test('#1012: docs/ci.md documents Draft PR gating, ready_for_review, CI Gate ski
   assert.match(ciDocs, /^## Draft PR gating and release auto-yield$/m);
   for (const token of [
     'ready_for_review',
-    'github.event.pull_request.draft == true',
+    '[opened, synchronize, reopened]',
     'yield-draft-ci',
     'scripts/ci-yield-draft-runs.mjs',
     'actions: write',

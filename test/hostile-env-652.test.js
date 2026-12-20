@@ -213,7 +213,7 @@ test('#748, #1087: CI and nightly QA use the same hostile suite, scoping long-pa
   assert.match(nightly, /\n  schedule:\n    - cron:/);
   assert.match(
     ci,
-    /\n  hostile-env:(?: #[^\n]*)?\n    needs: changes\n    if: github\.event_name != 'push' && needs\.changes\.outputs\.docs_only != 'true' && needs\.changes\.outputs\.hostile_env_relevant != 'false' && \(github\.event_name != 'pull_request' \|\| github\.event\.pull_request\.draft == false\)\n    uses: \.\/\.github\/workflows\/hostile-env\.yml\n    with:\n      include_long_path: \$\{\{ github\.event_name != 'pull_request' \|\| needs\.changes\.outputs\.hostile_long_path_relevant == 'true' \|\| needs\.changes\.outputs\.fail_closed == 'true' \}\}\n(?=\n  \S)/
+    /\n  hostile-env:(?: #[^\n]*)?\n    needs: changes\n    if: github\.event_name != 'push' && needs\.changes\.outputs\.docs_only != 'true' && needs\.changes\.outputs\.hostile_env_relevant != 'false'\n    uses: \.\/\.github\/workflows\/hostile-env\.yml\n    with:\n      include_long_path: \$\{\{ github\.event_name != 'pull_request' \|\| needs\.changes\.outputs\.hostile_long_path_relevant == 'true' \|\| needs\.changes\.outputs\.fail_closed == 'true' \}\}\n(?=\n  \S)/
   );
   assert.match(nightly, /\n  hostile-env:(?: #[^\n]*)?\n    uses: \.\/\.github\/workflows\/hostile-env\.yml\n(?=\n  \S)/);
   assert.match(hostile, /\n  workflow_call:\n    inputs:\n      include_long_path:\n[\s\S]*?type: boolean\n        default: true\n/);
