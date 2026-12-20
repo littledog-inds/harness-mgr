@@ -531,7 +531,7 @@ test('#1005: prepublish-e2e.yml and verify-secrets.yml declare scoped concurrenc
   const prepublish = read('.github', 'workflows', 'prepublish-e2e.yml');
   assert.match(
     prepublish,
-    /^concurrency:\n {2}group: prepublish-e2e-\$\{\{ github\.workflow \}\}-\$\{\{ github\.ref \}\}\n {2}cancel-in-progress: false$/m,
+    /^concurrency:\n {2}group: prepublish-e2e-\$\{\{ github\.workflow \}\}-\$\{\{ github\.ref \}\}-\$\{\{ inputs\.platforms \|\| 'all' \}\}\n {2}cancel-in-progress: false$/m,
   );
 
   const verifySecrets = read('.github', 'workflows', 'verify-secrets.yml');
@@ -981,8 +981,8 @@ test('#424, #777, #834: CI Gate checks all required jobs and their skip policies
   assert.ok(block.includes('name: CI Gate'));
   assert.ok(block.includes('if: always()'));
   assert.ok(block.includes('runs-on: ubuntu-slim'));
-  assert.ok(block.includes('needs: [changes, static-analysis, security-lint, test, test-macos, test-windows, fuzz-monkey-lifecycle, ux-invariants, hostile-env, prepublish-e2e]'));
-  for (const id of ['changes', 'static-analysis', 'security-lint', 'test', 'test-macos', 'test-windows', 'fuzz-monkey-lifecycle', 'ux-invariants', 'hostile-env', 'prepublish-e2e']) {
+  assert.ok(block.includes('needs: [changes, static-analysis, security-lint, test, test-macos, test-windows, fuzz-monkey-lifecycle, ux-invariants, hostile-env, hostile-env-macos, prepublish-e2e, prepublish-other]'));
+  for (const id of ['changes', 'static-analysis', 'security-lint', 'test', 'test-macos', 'test-windows', 'fuzz-monkey-lifecycle', 'ux-invariants', 'hostile-env', 'hostile-env-macos', 'prepublish-e2e', 'prepublish-other']) {
     assert.ok(block.includes(`\${{ needs.${id}.result }}`), `ci-gate must read needs.${id}.result`);
   }
   assert.ok(block.includes('check changes "${RESULT_CHANGES}" 0'));
@@ -1010,7 +1010,7 @@ test('#774, #1087: CI Gate accepts a skipped macOS check only on merge groups an
 
   const block = jobBlock('ci-gate');
   const script = block.split('        run: |\n')[1].replace(/^ {10}/gm, '');
-  const env = { INSTALLER_CHANGED: 'true', ...(windows && { SystemRoot: process.env.SystemRoot }) };
+  const env = { HEAVY_MACOS: 'true', INSTALLER_CHANGED: 'true', ...(windows && { SystemRoot: process.env.SystemRoot }) };
   for (const [, key] of block.matchAll(/^ {10}(RESULT_[A-Z0-9_]+):/gm)) env[key] = 'success';
   env.DOCS_ONLY = 'false';
   env.HOSTILE_ENV_RELEVANT = 'true';

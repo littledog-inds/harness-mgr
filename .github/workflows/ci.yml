@@ -116,6 +116,7 @@ jobs:
       contents: read
 
     outputs:
+      heavy_macos: ${{ steps.installer.outputs.heavy_macos }}
       installer_changed: ${{ steps.installer.outputs.changed }}
     steps:
       - name: Checkout repository
@@ -131,14 +132,26 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if git diff --quiet HEAD^1 HEAD -- scripts/ packaging/ bin/ package.json \
-            .github/workflows/{ci,prepublish-e2e,release}.yml; then
-            echo 'changed=false' >> "$GITHUB_OUTPUT"
-          else
-            status=$?
-            if [ "$status" -ne 1 ]; then exit "$status"; fi
-            echo 'changed=true' >> "$GITHUB_OUTPUT"
-          fi
+          check_paths() {
+            local key="$1" status
+            shift
+            if git diff --quiet HEAD^1 HEAD --no-renames -- "$@"; then
+              echo "${key}=false" >> "$GITHUB_OUTPUT"
+            else
+              status=$?
+              if [ "$status" -ne 1 ]; then exit "$status"; fi
+              echo "${key}=true" >> "$GITHUB_OUTPUT"
+            fi
+          }
+          # Preserve the broader Linux/Windows installer check for all scripts.
+          check_paths changed scripts/ packaging/ bin/ package.json \
+            .github/workflows/{ci,prepublish-e2e,release}.yml
+          check_paths heavy_macos packaging/ bin/ package.json package-lock.json .npmignore .npmrc \
+            'scripts/*install*' 'scripts/*pack*' 'scripts/*hostile*' 'scripts/*prepublish*' \
+            'scripts/*brew*' 'scripts/*winget*' 'scripts/build-*' 'scripts/*distribution*' \
+            scripts/{fetch-published-tarball,extract-release-notes,cli-matrix,e2e-mcp-smoke,run-test-tier}.mjs \
+            scripts/lib/{js-tokenize,mcp-e2e-coverage,test-tiers,test-concurrency}.mjs \
+            .github/workflows/{ci,hostile-env,prepublish-e2e,release}.yml
 
       - name: Setup Node.js 26
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -777,16 +790,33 @@ jobs:
     with:
       include_long_path: ${{ github.event_name != 'pull_request' || needs.changes.outputs.hostile_long_path_relevant == 'true' || needs.changes.outputs.fail_closed == 'true' }}
 
+  # Separate results keep a successful non-macOS matrix from masking a skipped macOS check.
+  hostile-env-macos: # zizmor: ignore[self-repository] same commit; actionlint 1.7.12 rejects the $/ syntax
+    needs: static-analysis
+    if: github.event_name != 'pull_request' || needs.static-analysis.outputs.heavy_macos != 'false'
+    uses: ./.github/workflows/hostile-env.yml
+    with:
+      macos_only: true
+
   prepublish-e2e: # zizmor: ignore[self-repository] same commit; actionlint 1.7.12 rejects the $/ syntax
+    needs: static-analysis
+    if: github.event_name != 'pull_request' || needs.static-analysis.outputs.heavy_macos != 'false'
+    uses: ./.github/workflows/prepublish-e2e.yml
+    with:
+      platforms: macos
+
+  prepublish-other: # zizmor: ignore[self-repository] same commit; actionlint 1.7.12 rejects the $/ syntax
     needs: static-analysis
     if: github.event_name != 'merge_group' && (github.event_name != 'pull_request' || needs.static-analysis.outputs.installer_changed == 'true')
     uses: ./.github/workflows/prepublish-e2e.yml
+    with:
+      platforms: non-macos
 
   # The gate accepts skips only for the jobs, events, and verified fast-path classifications listed below.
   ci-gate:
     name: CI Gate
     if: always()
-    needs: [changes, static-analysis, security-lint, test, test-macos, test-windows, fuzz-monkey-lifecycle, ux-invariants, hostile-env, prepublish-e2e]
+    needs: [changes, static-analysis, security-lint, test, test-macos, test-windows, fuzz-monkey-lifecycle, ux-invariants, hostile-env, hostile-env-macos, prepublish-e2e, prepublish-other]
     runs-on: ubuntu-slim
     timeout-minutes: 5
 
@@ -806,6 +836,9 @@ jobs:
           RESULT_TEST_WINDOWS: ${{ needs.test-windows.result }}
           RESULT_FUZZ_MONKEY_LIFECYCLE: ${{ needs.fuzz-monkey-lifecycle.result }}
           RESULT_UX_INVARIANTS: ${{ needs.ux-invariants.result }}
+          HEAVY_MACOS: ${{ needs.static-analysis.outputs.heavy_macos }}
+          RESULT_HOSTILE_MACOS: ${{ needs.hostile-env-macos.result }}
+          RESULT_INSTALLER_OTHER: ${{ needs.prepublish-other.result }}
           RESULT_INSTALLER: ${{ needs.prepublish-e2e.result }}
           INSTALLER_CHANGED: ${{ needs.static-analysis.outputs.installer_changed }}
           RESULT_HOSTILE_ENV: ${{ needs.hostile-env.result }}
@@ -876,11 +909,21 @@ jobs:
           check fuzz-monkey-lifecycle "${RESULT_FUZZ_MONKEY_LIFECYCLE}" "${docs_skip}"
           check ux-invariants "${RESULT_UX_INVARIANTS}" "${docs_skip}"
           check hostile-env "${RESULT_HOSTILE_ENV}" "${hostile_skip}"
+          heavy_skip=0
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            case "$HEAVY_MACOS" in
+              false) heavy_skip=1 ;;
+              true) ;;
+              *) echo "::error::static-analysis: invalid heavy_macos output"; failed=1 ;;
+            esac
+          fi
+          check hostile-env-macos "$RESULT_HOSTILE_MACOS" "$heavy_skip"
+          check prepublish-e2e "$RESULT_INSTALLER" "$heavy_skip"
           installer_skip=0
           if [ "$EVENT_NAME" = "merge_group" ] || { [ "$EVENT_NAME" = "pull_request" ] && [ "$INSTALLER_CHANGED" = "false" ]; }; then
             installer_skip=1
           fi
-          check prepublish-e2e "$RESULT_INSTALLER" "$installer_skip"
+          check prepublish-other "$RESULT_INSTALLER_OTHER" "$installer_skip"
           exit "${failed}"
 
   # Shadow-mode failure triage (#842). It only reports: it never reruns jobs, comments, labels, or

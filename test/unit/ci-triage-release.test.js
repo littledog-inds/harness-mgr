@@ -643,7 +643,7 @@ test('#834, #1288: CI Gate enforces fast-path, hostile-env, fail-closed, and out
       timeout: windows ? 30_000 : 5_000,
       env: {
         ...baseEnv,
-        INSTALLER_CHANGED: 'true',
+        HEAVY_MACOS: 'true', INSTALLER_CHANGED: 'true',
         DOCS_ONLY: 'false',
         HOSTILE_ENV_RELEVANT: 'true',
         HOSTILE_LONG_PATH_RELEVANT: 'true',
@@ -918,6 +918,7 @@ test('#1376: CI Gate rejects incomplete PR checks and preserves queue, push and 
         DOCS_ONLY: 'false',
         HOSTILE_ENV_RELEVANT: 'true',
         HOSTILE_LONG_PATH_RELEVANT: 'true',
+        HEAVY_MACOS: 'true',
         INSTALLER_CHANGED: 'true',
         ...overrides,
       },
@@ -935,25 +936,25 @@ test('#1376: CI Gate rejects incomplete PR checks and preserves queue, push and 
     }
   }
 
-  const queue = { EVENT_NAME: 'merge_group', RESULT_TEST_MACOS: 'skipped', RESULT_INSTALLER: 'skipped' };
+  const queue = { EVENT_NAME: 'merge_group', RESULT_TEST_MACOS: 'skipped', RESULT_INSTALLER_OTHER: 'skipped' };
   assert.equal(runGate(queue).status, 0);
-  for (const key of ['RESULT_TEST', 'RESULT_TEST_WINDOWS', 'RESULT_HOSTILE_ENV']) {
+  for (const key of ['RESULT_TEST', 'RESULT_TEST_WINDOWS', 'RESULT_HOSTILE_ENV', 'RESULT_HOSTILE_MACOS', 'RESULT_INSTALLER']) {
     assert.equal(runGate({ ...queue, [key]: 'skipped' }).status, 1, key);
   }
 
-  // workflow_dispatch never allows skipping any leg; push only skips redundant macOS/hostile-env (never test-windows or prepublish-e2e).
-  for (const key of ['RESULT_TEST_MACOS', 'RESULT_TEST_WINDOWS', 'RESULT_HOSTILE_ENV', 'RESULT_INSTALLER']) {
+  // workflow_dispatch never allows skipping any leg; push only skips test-macos and non-macOS hostile-env (never test-windows or prepublish-e2e).
+  for (const key of ['RESULT_TEST_MACOS', 'RESULT_TEST_WINDOWS', 'RESULT_HOSTILE_ENV', 'RESULT_HOSTILE_MACOS', 'RESULT_INSTALLER', 'RESULT_INSTALLER_OTHER']) {
     const res = runGate({ EVENT_NAME: 'workflow_dispatch', [key]: 'skipped' });
     assert.equal(res.status, 1, `workflow_dispatch must never skip ${key}`);
   }
-  for (const key of ['RESULT_TEST_WINDOWS', 'RESULT_INSTALLER']) {
+  for (const key of ['RESULT_TEST_WINDOWS', 'RESULT_HOSTILE_MACOS', 'RESULT_INSTALLER', 'RESULT_INSTALLER_OTHER']) {
     const res = runGate({ EVENT_NAME: 'push', [key]: 'skipped' });
     assert.equal(res.status, 1, `push must never skip ${key}`);
   }
   assert.equal(
     runGate({ EVENT_NAME: 'push', RESULT_TEST_MACOS: 'skipped', RESULT_HOSTILE_ENV: 'skipped' }).status,
     0,
-    'push: main permits skipping redundant test-macos and hostile-env'
+    'push: main permits skipping test-macos and non-macOS hostile-env'
   );
 });
 
@@ -1791,8 +1792,21 @@ test('#831: the PR path check detects nested edits, removals and workflow change
   assert.notEqual(check().status, 0, 'missing first parent must fail the job');
   assert.equal(fs.readFileSync(output, 'utf8'), '');
 
-  for (const file of ['docs/package.json', 'scripts/nested/with spaces.mjs', 'bin/hm.js',
-    'packaging/nested/manifest', 'package.json', '.github/workflows/prepublish-e2e.yml']) {
+  for (const [file, changed, heavy] of [
+    ['docs/package.json', false, false], ['src/app.js', false, false],
+    ['scripts/nested/with spaces.mjs', true, false], ['scripts/lint.mjs', true, false],
+    ['bin/hm.js', true, true], ['packaging/nested/manifest', true, true],
+    ['package.json', true, true], ['package-lock.json', false, true],
+    ['scripts/install.sh', true, true], ['scripts/install.ps1', true, true],
+    ['scripts/hostile-env-run.mjs', true, true], ['scripts/lib/hostile-env.mjs', true, true],
+    ['scripts/prepublish-e2e.mjs', true, true], ['scripts/generate-homebrew-formula.mjs', true, true],
+    ['scripts/build-windows-zip.mjs', true, true], ['scripts/nested/pack tool.mjs', true, true],
+    ['scripts/extract-release-notes.mjs', true, true], ['scripts/lib/js-tokenize.mjs', true, true],
+    ['scripts/lib/mcp-e2e-coverage.mjs', true, true],
+    ['.github/workflows/hostile-env.yml', false, true], ['.github/workflows/nightly-qa.yml', false, false],
+    ['.github/workflows/ci.yml', true, true], ['.github/workflows/prepublish-e2e.yml', true, true],
+    ['.github/workflows/release.yml', true, true],
+  ]) {
     fs.mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true });
     fs.writeFileSync(path.join(cwd, file), 'fixture\n');
     for (const operation of ['add', 'rm']) {
@@ -1800,15 +1814,50 @@ test('#831: the PR path check detects nested edits, removals and workflow change
       git('commit', '-qm', 'Fixture change');
       const res = check();
       assert.equal(res.status, 0, res.stderr);
-      assert.equal(fs.readFileSync(output, 'utf8').trim(), `changed=${!file.startsWith('docs/')}`, `${operation} ${file}`);
+      assert.equal(fs.readFileSync(output, 'utf8').trim(), `changed=${changed}\nheavy_macos=${heavy}`, `${operation} ${file}`);
     }
   }
+  for (const dir of ['scripts', 'docs']) fs.mkdirSync(path.join(cwd, dir), { recursive: true });
+  fs.writeFileSync(path.join(cwd, 'scripts', 'install.sh'), 'rename');
+  git('add', 'scripts/install.sh');
+  git('commit', '-qm', 'Installer');
+  git('mv', 'scripts/install.sh', 'docs/old.md');
+  git('commit', '-qm', 'Move installer outside the path list');
+  const renamed = check();
+  assert.equal(renamed.status, 0, renamed.stderr);
+  assert.match(fs.readFileSync(output, 'utf8'), /^heavy_macos=true$/m);
 });
 
-test('#831: CI Gate rejects failed, cancelled and missing installer results, and restricts skips', (t) => {
+test('#831, #1379: only an explicit unrelated PR can skip either heavy macOS job', (t) => {
   if (!fs.existsSync(bash)) return t.skip('Bash is unavailable');
   const script = stepScript(ci, 'Check results of required jobs');
   const passing = Object.fromEntries([...ci.matchAll(/^ {10}(RESULT_[A-Z0-9_]+):/gm)].map(([, key]) => [key, 'success']));
+  const gate = (opts) => runStep(script, undefined, {
+    ...passing, DOCS_ONLY: 'false', HOSTILE_ENV_RELEVANT: 'true', HOSTILE_LONG_PATH_RELEVANT: 'true',
+    EVENT_NAME: 'pull_request', INSTALLER_CHANGED: 'false', HEAVY_MACOS: 'false', ...opts,
+  });
+  const skipped = { RESULT_HOSTILE_MACOS: 'skipped', RESULT_INSTALLER: 'skipped', RESULT_INSTALLER_OTHER: 'skipped' };
+  for (const draft of ['true', 'false']) {
+    const result = gate({ ...skipped, PR_DRAFT: draft });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.equal(gate({ ...skipped, PR_DRAFT: draft, HEAVY_MACOS: 'true' }).status, 1);
+  }
+  for (const invalid of ['', 'unknown', 'False']) {
+    assert.equal(gate({ HEAVY_MACOS: invalid }).status, 1);
+  }
+  for (const [key, job] of [['RESULT_HOSTILE_MACOS', 'hostile-env-macos'], ['RESULT_INSTALLER', 'prepublish-e2e']]) {
+    for (const event of ['pull_request', 'merge_group', 'push', 'workflow_dispatch']) {
+      const res = gate({ EVENT_NAME: event, HEAVY_MACOS: event === 'pull_request' ? 'true' : 'false', [key]: 'skipped' });
+      assert.equal(res.status, 1, res.stdout + res.stderr);
+      assert.ok(res.stdout.includes(`::error::${job}: skipped`), event);
+    }
+    const docsGroup = gate({ EVENT_NAME: 'merge_group', DOCS_ONLY: 'true', HOSTILE_ENV_RELEVANT: 'false',
+      HOSTILE_LONG_PATH_RELEVANT: 'false', [key]: 'skipped' });
+    assert.equal(docsGroup.status, 1);
+    for (const result of ['failure', 'cancelled', '']) {
+      assert.equal(gate({ [key]: result }).status, 1);
+    }
+  }
   for (const [event, changed, result, expected] of [
     ['pull_request', 'true', 'success', 0], ['pull_request', 'true', 'skipped', 1],
     ['pull_request', 'false', 'skipped', 0], ['pull_request', '', 'skipped', 1],
@@ -1816,9 +1865,7 @@ test('#831: CI Gate rejects failed, cancelled and missing installer results, and
     ['merge_group', '', 'skipped', 0], ['merge_group', '', '', 1],
     ['push', '', 'skipped', 1], ['workflow_dispatch', '', 'skipped', 1],
   ]) {
-    const res = runStep(script, undefined, {
-      ...passing, DOCS_ONLY: 'false', HOSTILE_ENV_RELEVANT: 'true', HOSTILE_LONG_PATH_RELEVANT: 'true', EVENT_NAME: event, INSTALLER_CHANGED: changed, RESULT_INSTALLER: result,
-    });
+    const res = gate({ EVENT_NAME: event, INSTALLER_CHANGED: changed, RESULT_INSTALLER_OTHER: result });
     assert.equal(res.status, expected, res.stdout + res.stderr);
   }
 });
@@ -1844,15 +1891,28 @@ test('#831: advisory sign-off uses the main package version for dry runs and the
   assert.equal(check(true, 'branch', 'main', 'invalid'), 1);
 });
 
-test('#831: CI, nightly and release use the same read-only three-OS installer matrix', () => {
+test('#831: CI splits the read-only installer matrix while nightly and release keep all platforms', () => {
   for (const caller of [ci, release]) assert.match(caller, /\n  prepublish-e2e:(?: #[^\n]*)?\n(?:    [^\n]+\n)*?    uses: \.\/\.github\/workflows\/prepublish-e2e\.yml/);
-  assert.match(installer, /  workflow_call:\n  schedule:\n    - cron: '\d+ \d+ \* \* \*'/);
+  assert.match(installer, /  workflow_call:\n    inputs:\n      platforms:[\s\S]*?default: all\n  schedule:\n    - cron: '\d+ \d+ \* \* \*'/);
   assert.match(installer, /runs-on: \$\{\{ matrix\.os \}\}/);
-  assert.match(installer, /fail-fast: false\n      matrix:\n        os: \[ubuntu-latest, macos-latest, windows-latest\]/);
+  const matrix = installer.match(/os: >-\s+\$\{\{ fromJSON\(inputs\.platforms == 'macos' && '([^']+)'\s+\|\| inputs\.platforms == 'non-macos' && '([^']+)'\s+\|\| '([^']+)'\) \}\}/);
+  assert.ok(matrix);
+  assert.deepEqual(JSON.parse(matrix[1]), ['macos-latest']);
+  assert.deepEqual(JSON.parse(matrix[2]), ['ubuntu-latest', 'windows-latest']);
+  assert.deepEqual(JSON.parse(matrix[3]), ['ubuntu-latest', 'macos-latest', 'windows-latest']);
+  assert.match(installer, /fail-fast: false/);
   assert.match(installer, /ref: \$\{\{ github\.sha \}\}/);
   assert.match(installer, /run: npm run test:prepublish\n/);
   assert.doesNotMatch(installer, /: write|secrets\.|continue-on-error|\n\s+if:/);
   assert.match(ci, /if: github\.event_name != 'merge_group' && \(github\.event_name != 'pull_request' \|\| needs\.static-analysis\.outputs\.installer_changed == 'true'\)/);
+  assert.ok(ci.includes('heavy_macos: ${{ steps.installer.outputs.heavy_macos }}'));
+  assert.ok(ci.includes('HEAVY_MACOS: ${{ needs.static-analysis.outputs.heavy_macos }}'));
+  for (const job of ['hostile-env-macos', 'prepublish-e2e']) {
+    const block = ci.split(`\n  ${job}:`)[1].split('\n\n')[0];
+    assert.ok(block.includes("    needs: static-analysis\n    if: github.event_name != 'pull_request' || needs.static-analysis.outputs.heavy_macos != 'false'\n"));
+  }
+  assert.ok(ci.split('\n  prepublish-e2e:')[1].split('\n\n')[0].includes('platforms: macos'));
+  assert.ok(ci.split('\n  prepublish-other:')[1].split('\n\n')[0].includes('platforms: non-macos'));
 });
 
 test('#831: dry runs use the shared release checks and cannot reach a publishing job', () => {

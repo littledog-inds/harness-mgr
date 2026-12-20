@@ -1140,7 +1140,7 @@ test('#253: release.yml, ci.yml, and packaging/winget/README.md wire native hm.e
   assert.ok(launcherJobBlock.includes('retention-days: 30'));
 
   // Release job depends on build-windows-launchers, verifies launcher hashes, and bundles hm.exe into both zips
-  assert.ok(releaseYml.includes('needs: [advisory-gate, build-windows-launchers, live-e2e, node-compat, node-compat-windows, prepublish-e2e, validate, arm64-linux]'));
+  assert.ok(releaseYml.includes('needs: [advisory-gate, build-windows-launchers, live-e2e, node-compat, node-compat-windows, hostile-env-macos, prepublish-e2e, validate, arm64-linux]'));
   assert.match(releaseYml, /uses: actions\/download-artifact@[0-9a-f]{40} # v8\./);
   assert.ok(releaseYml.includes('--launcher-exe-x64 "$LAUNCHER_X64"'));
   assert.ok(releaseYml.includes('--launcher-exe-arm64 "$LAUNCHER_ARM64"'));

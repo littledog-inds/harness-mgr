@@ -8,6 +8,10 @@ on:
         required: false
         type: boolean
         default: true
+      macos_only:
+        description: 'Run macOS instead of the Ubuntu and Windows matrix.'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -21,12 +25,13 @@ jobs:
       fail-fast: false
       matrix:
         include: >-
-          ${{ fromJSON(github.event_name == 'merge_group'
+          ${{ fromJSON(inputs.macos_only
+            && '[{"name":"macos","os":"macos-latest","args":""}]'
+            || github.event_name == 'merge_group'
             && '[{"name":"ubuntu","os":"ubuntu-latest","args":""}]'
             || (inputs.include_long_path
               && '[
                 {"name":"ubuntu","os":"ubuntu-latest","args":""},
-                {"name":"macos","os":"macos-latest","args":""},
                 {"name":"windows 1/4","os":"windows-latest","args":"","shard":"1/4"},
                 {"name":"windows 2/4","os":"windows-latest","args":"","shard":"2/4"},
                 {"name":"windows 3/4","os":"windows-latest","args":"","shard":"3/4"},
@@ -38,7 +43,6 @@ jobs:
               ]'
               || '[
                 {"name":"ubuntu","os":"ubuntu-latest","args":""},
-                {"name":"macos","os":"macos-latest","args":""},
                 {"name":"windows 1/4","os":"windows-latest","args":"","shard":"1/4"},
                 {"name":"windows 2/4","os":"windows-latest","args":"","shard":"2/4"},
                 {"name":"windows 3/4","os":"windows-latest","args":"","shard":"3/4"},
