@@ -44,11 +44,12 @@ function closing(tokens, start, open, close) {
 }
 
 // The MCP suite dispatches named async helpers from its top-level sessions.
-// Follow await calls from that entry point, ignoring disconnected definitions.
+// Follow direct calls in that style, including returned promises. This is a
+// structural check, not a general JS interpreter for dynamic dispatch.
 function mcpCalls(tokens) {
-  const helpers = new Map();
-  function extract(start, stop) {
-    const body = [];
+  function extract(start, stop, parent) {
+    const scope = { parent, helpers: new Map(), body: [] };
+    const { helpers, body } = scope;
     for (let i = start; i < stop; i++) {
       let name, first;
       if (matches(tokens, i, 'async', 'function')) {
@@ -65,25 +66,40 @@ function mcpCalls(tokens) {
         body.push(tokens[i]);
       } else if (tokens[first] === '{') {
         const end = closing(tokens, first, '{', '}');
-        helpers.set(name, extract(first + 1, end));
+        helpers.set(name, extract(first + 1, end, scope));
         i = end;
       } else {
         // Single-expression arrow helper in a semicolon-terminated declaration.
-        const end = tokens.indexOf(';', first);
-        if (end < 0 || end >= stop) throw new Error('Expected a terminated MCP helper');
-        helpers.set(name, tokens.slice(first, end));
+        let end = first;
+        for (; end < stop && tokens[end] !== ';'; end++) {
+          if (tokens[end] === '(') end = closing(tokens, end, '(', ')');
+          else if (tokens[end] === '[') end = closing(tokens, end, '[', ']');
+          else if (tokens[end] === '{' || tokens[end] === '${') end = closing(tokens, end, '{', '}');
+        }
+        if (end >= stop) throw new Error('Expected a terminated MCP helper');
+        helpers.set(name, extract(first, end, scope));
         i = end;
       }
     }
-    return body;
+    return scope;
   }
-  const active = extract(0, tokens.length);
-  for (let i = 0; i < active.length; i++) {
-    const name = active[i + 1];
-    if (active[i] === 'await' && active[i + 2] === '(' && helpers.has(name)) {
-      active.push(...helpers.get(name));
-      helpers.delete(name);
+
+  const reachable = new Set([extract(0, tokens.length, null)]);
+  const active = [];
+  for (const scope of reachable) {
+    const { body } = scope;
+    for (let i = 0; i < body.length; i++) {
+      active.push(body[i]);
+      if (body[i + 1] !== '(' || body[i - 1] === '.') continue;
+      for (let owner = scope; owner; owner = owner.parent) {
+        const target = owner.helpers.get(body[i]);
+        if (target) {
+          reachable.add(target);
+          break;
+        }
+      }
     }
+    active.push(';');
   }
   return active;
 }

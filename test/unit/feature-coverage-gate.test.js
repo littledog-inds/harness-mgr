@@ -180,3 +180,18 @@ test('only reachable async arrow helpers contribute MCP calls', () => {
   ` : '');
   assert.deepEqual([...index.keys()].sort(), ['mcp:hm_hooks', 'mcp:hm_ps']);
 });
+
+test('MCP dispatch respects helper scope, returned promises and nested callback boundaries', () => {
+  const index = scenarioIndex([], suite => suite === 'e2e-mcp-smoke' ? `
+    const list = async server => server.call('hm_hooks');
+    const session = async server => list(server);
+    async function run(server) { return session(server); }
+    async function unused() {
+      const list = async server => server.call('hm_doctor');
+      return list(server);
+    }
+    const ignored = async () => items.map(x => { log(x); return server.call('hm_status'); });
+    await run(server);
+  ` : '');
+  assert.deepEqual([...index.keys()], ['mcp:hm_hooks']);
+});
