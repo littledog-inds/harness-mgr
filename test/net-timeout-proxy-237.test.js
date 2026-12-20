@@ -44,6 +44,7 @@ after(() => {
 });
 
 import {
+  createLinkedTimeoutController,
   MIN_TIMEOUT_MS,
   MAX_TIMEOUT_MS,
   DEFAULT_NETWORK_TIMEOUT_MS,
@@ -789,6 +790,50 @@ test('#237 fetchWithNetPolicy: HTTPS CONNECT tunnel sends Proxy-Authorization on
     !tunnelFirstBytes.toString('latin1').includes(basicToken),
     'Proxy-Authorization MUST NEVER be sent inside the TLS tunnel'
   );
+});
+
+test('#1338 linked deadlines preserve the first abort reason without listeners on the parent', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const parent = new AbortController();
+  const reason = new Error('cancelled');
+  const active = createLinkedTimeoutController(100, parent.signal);
+  assert.equal(getEventListeners(parent.signal, 'abort').length, 0);
+  parent.abort(reason);
+  const preAborted = createLinkedTimeoutController(100, parent.signal);
+  t.mock.timers.tick(100);
+  for (const linked of [active, preAborted]) {
+    assert.equal(linked.signal.reason, reason);
+    assert.equal(linked.isTimedOut(), false);
+    assert.equal(getEventListeners(linked.signal, 'abort').length, 0);
+    linked.cleanup();
+  }
+  assert.equal(getEventListeners(parent.signal, 'abort').length, 0);
+});
+
+test('#1338 linked deadlines distinguish timeout, local cancellation and early cleanup', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const parent = new AbortController();
+  const pending = createLinkedTimeoutController(100, parent.signal);
+  const local = createLinkedTimeoutController(100, parent.signal);
+  const done = createLinkedTimeoutController(100, parent.signal);
+  const reason = new Error('offline');
+  local.ctrl.abort(reason);
+  done.cleanup();
+  t.mock.timers.tick(100);
+  assert.equal(local.signal.reason, reason);
+  assert.equal(local.isTimedOut(), false);
+  assert.equal(done.signal.aborted, false);
+  assert.equal(done.isTimedOut(), false);
+  assert.equal(parent.signal.aborted, false);
+  assert.equal(pending.isTimedOut(), true);
+  assert.equal(pending.signal.reason.name, 'TimeoutError');
+  assert.equal(pending.signal.reason.code, 'ETIMEDOUT');
+  assert.equal(pending.signal.reason.message, 'Request timed out after 100ms');
+  for (const linked of [pending, local, done]) {
+    assert.equal(getEventListeners(linked.signal, 'abort').length, 0);
+    linked.cleanup();
+  }
+  assert.equal(getEventListeners(parent.signal, 'abort').length, 0);
 });
 
 test('#237 fetchWithNetPolicy: aborts cleanly on timeout and external AbortSignal without leaking listeners', async (t) => {

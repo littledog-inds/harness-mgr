@@ -6,7 +6,7 @@ import path from 'node:path';
 import http from 'node:http';
 import net from 'node:net';
 import zlib from 'node:zlib';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, getEventListeners } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -1423,6 +1423,53 @@ test('#495 replay skips a key batch that contains Escape', async () => {
   assert.equal(result.skipped, 1);
 });
 
+test('#1338 a pre-aborted HTTP watch resolves without opening a request', async (t) => {
+  resetConfig();
+  const request = t.mock.method(http, 'request', () => assert.fail('unexpected request'));
+  const target = { transport: 'http', url: 'http://127.0.0.1' };
+  await watchRemoteEvents(target, () => {}, { signal: AbortSignal.abort() });
+  assert.equal(request.mock.callCount(), 0);
+});
+
+for (const transport of ['http', 'ipc']) {
+  test('#1338 ' + transport + ' watch stops within a chunk when the first event cancels it', async (t) => {
+    resetConfig();
+    const controller = new AbortController();
+    const events = '{"seq":1}\n{"seq":2}\n';
+    const seen = [];
+    const onEvent = (event) => {
+      seen.push(event.seq);
+      controller.abort();
+    };
+    if (transport === 'http') {
+      t.mock.method(http, 'request', (_url, _opts, respond) => {
+        const req = new PassThrough();
+        req.once('finish', () => {
+          const res = new PassThrough();
+          respond(res);
+          res.end(events);
+        });
+        return req;
+      });
+      await watchRemoteEvents({ transport, url: 'http://127.0.0.1' }, onEvent, { signal: controller.signal });
+    } else {
+      const target = { transport, ipcEndpoint: '\\\\.\\pipe\\hm-remote-4242-abc123' };
+      await watchRemoteEvents(target, onEvent, {
+        signal: controller.signal,
+        isWin: true,
+        verifyPipeServer: async () => {},
+        connect: () => {
+          const socket = new PassThrough();
+          queueMicrotask(() => socket.end('{"id":"sub","ok":true}\n' + events));
+          return socket;
+        },
+      });
+    }
+    assert.deepEqual(seen, [1]);
+    assert.equal(getEventListeners(controller.signal, 'abort').length, 0);
+  });
+}
+
 test('#495 an open watch ends when this machine switches remote control off', async () => {
   resetConfig();
   const server = http.createServer((req, res) => res.writeHead(200).write('\n'));
@@ -1433,7 +1480,10 @@ test('#495 an open watch ends when this machine switches remote control off', as
     const target = { transport: 'http', url: `http://127.0.0.1:${server.address().port}`, token: 't' };
     const watch = watchRemoteEvents(target, () => {}, { signal: controller.signal });
     setTimeout(() => saveConfigSafe({ remoteControlEnabled: false }), 20);
-    await assert.rejects(watch, { code: 'REMOTE_DISABLED' });
+    assert.equal(getEventListeners(controller.signal, 'abort').length, 0);
+    await assert.rejects(watch, { code: 'REMOTE_DISABLED', exitCode: 2 });
+    assert.equal(controller.signal.aborted, false);
+    assert.equal(getEventListeners(controller.signal, 'abort').length, 0);
   } finally {
     clearTimeout(giveUp);
     server.closeAllConnections();
