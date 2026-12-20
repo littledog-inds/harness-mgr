@@ -1,3 +1,4 @@
+import { refreshProfile } from './helpers/refresh-profile.js';
 import test, { describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
@@ -535,21 +536,6 @@ test('cli-matrix #1092: five refreshes run one at a time on Windows and concurre
     assert.equal(peak, expected, platform);
   }
 });
-
-// Windows takes the lock parent from os.userInfo(), not USERPROFILE or HM_CACHE_DIR.
-// Give each child a private profile before any probe starts. Keep the real ACL checks.
-function refreshProfile(t, parent = os.userInfo().homedir, entry = new URL('../bin/hm.js', import.meta.url)) {
-  const profile = fs.mkdtempSync(path.join(parent, 'hm-569-'));
-  t.after(() => rmTemp(profile));
-  const hmBin = path.join(profile, 'refresh.mjs');
-  fs.writeFileSync(hmBin, `
-    import os from 'node:os';
-    const userInfo = os.userInfo;
-    os.userInfo = (options) => ({ ...userInfo(options), homedir: ${JSON.stringify(profile)} });
-    await import(${JSON.stringify(entry.href)});
-  `);
-  return hmBin;
-}
 
 test('cli-matrix #569: the Windows profile fixture gives each child a distinct account home', async (t) => {
   t.after(disableV8CoverageForChildren());
