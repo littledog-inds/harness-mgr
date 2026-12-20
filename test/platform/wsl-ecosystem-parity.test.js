@@ -80,7 +80,7 @@ function runBridgeLauncher(
   const scriptTail = spawnArgs.slice(scriptIdx + 2);
   // Keep fixture paths out of the command. Read the whole block before exec so the
   // guest cannot inherit unconsumed launcher lines on stdin.
-  const bash = fs.existsSync('/bin/bash') ? '/bin/bash' : '/usr/bin/bash';
+  const bash = ['/bin/bash', '/usr/bin/bash'].find((p) => fs.existsSync(p)) || 'bash';
   return spawnSync(bash, ['--noprofile', '--norc', '-s', '--', ...scriptTail], {
     ...spawnOpts,
     input: `{\n${script}\n}\n`,
