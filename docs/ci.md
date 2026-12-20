@@ -625,12 +625,12 @@ npm publishing is skipped unless the `NPM_TRUSTED_PUBLISHER` variable is `true` 
 
 | Script | Tier | Scope | File count |
 | --- | --- | --- | --- |
-| `npm run test:unit` | `unit` | Fast in-process `src/` and `bin/` unit tests (original local profile of 97 files: `9.37s` wall-clock / `78.36s` summed file time) | 120 |
-| `npm run test:integration` | `integration` | Subprocess CLI, PTY/TUI, remote, worker, and installer tests | 270 |
-| `npm run test:scripts` | `scripts` | `scripts/` and `.github/workflows/` tooling, doc, and release tests | 61 |
-| `npm test` | all | Runs `node ./scripts/run-tests.mjs` (`node --test`, honoring `HM_TEST_CONCURRENCY`) across the full suite | 451 |
+| `npm run test:unit` | `unit` | Fast in-process `src/` and `bin/` unit tests (original local profile of 97 files: `9.37s` wall-clock / `78.36s` summed file time) | 69 |
+| `npm run test:integration` | `integration` | Subprocess CLI, PTY/TUI, remote, worker, and installer tests | 207 |
+| `npm run test:scripts` | `scripts` | `scripts/` and `.github/workflows/` tooling, doc, and release tests | 42 |
+| `npm test` | all | Runs `node ./scripts/run-tests.mjs` (`node --test`, honoring `HM_TEST_CONCURRENCY`) across the full suite | 318 |
 
-`scripts/hostile-env-run.mjs` launches `node --test` directly on the `runtime` tier (`unit` + `integration` = 390 files) instead of running `scripts`-only tooling tests redundantly on every OS leg. The runtime tier skips 61 tooling files. Tests that import `src/` or `bin/` stay in the runtime tier even when they import more tooling helpers than runtime modules. The original profile estimated a reduction of roughly one-fifth to one-third of per-leg elapsed test time across Ubuntu, macOS, Windows, and Windows long-path (measured `351.00s` summed file time / `124.21s` wall-clock across all script-classified files before mixed-runtime promotions) while keeping all `hm` runtime, CLI, TUI, filesystem, launcher, lifecycle, and installer tests running on every platform.
+`scripts/hostile-env-run.mjs` launches `node --test` directly on the `runtime` tier (`unit` + `integration` = 276 files) instead of running `scripts`-only tooling tests redundantly on every OS leg. The runtime tier skips 42 tooling files. Tests that import `src/` or `bin/` stay in the runtime tier even when they import more tooling helpers than runtime modules. The original profile estimated a reduction of roughly one-fifth to one-third of per-leg elapsed test time across Ubuntu, macOS, Windows, and Windows long-path (measured `351.00s` summed file time / `124.21s` wall-clock across all script-classified files before mixed-runtime promotions) while keeping all `hm` runtime, CLI, TUI, filesystem, launcher, lifecycle, and installer tests running on every platform.
 
 To profile suite timings or enforce per-file duration ceilings against `scripts/lib/test-duration-budget.json`:
 
