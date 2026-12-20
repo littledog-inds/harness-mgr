@@ -88,7 +88,7 @@ export function failedNpmProbe(timedOut = false) {
 
 /** Probe the same installation, never a PATH fallback, cached version or package manifest. */
 async function probeUpdatedBinary(target, signal, env = process.env) {
-  const { probeBinaryVersion } = await import('./scanner.js');
+  const { probeBinaryVersion } = await import('./scanner/probe.js');
   const hit = { path: target.activePath, ext: path.extname(target.activePath || '').toLowerCase() };
   return probeBinaryVersion(hit, target, { localPackageManager: 'npm', packageDir: target.packageDir }, signal, env);
 }

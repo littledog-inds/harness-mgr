@@ -297,7 +297,7 @@ export async function probeBinaryVersion(hit, harness, meta, signal = null, env 
   const file = localNpmProbePath(hit.path, meta.packageDir);
   if (!file) return failedNpmProbe();
   const live = await probeVersion({ ...hit, path: file }, harness, { packageDir: meta.packageDir, localPackageManager: 'npm' }, signal, env);
-  if (live.aborted || (live.health === 'ok' && live.version && live.version !== 'unknown')) return live;
+  if (('aborted' in live && live.aborted) || (live.health === 'ok' && live.version && live.version !== 'unknown')) return live;
   return failedNpmProbe(live.timedOut);
 }
 
