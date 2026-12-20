@@ -104,10 +104,10 @@ test('#1337: hide external Windows, Unix and WSL paths even for a file-level fai
 });
 
 test('#1337: consume split UTF-8, CRLF, malformed records and a final line without newline', async () => {
-  const record = JSON.stringify({ type: 'fail', name: 'café', file: 'x.js', parents: [] });
-  const bytes = Buffer.from(`${record}\r\n{broken\nnull\n{"type":"fail"}\n${record}`);
+  const record = (name) => JSON.stringify({ type: 'fail', name, file: 'x.js', parents: [] });
+  const bytes = Buffer.from(`${record('café')}\r\n{broken\nnull\n{"type":"fail"}\n${record('final')}`);
   const result = await collectFailures(Readable.from(Array.from(bytes, (b) => Buffer.from([b]))));
-  assert.deepEqual(result, { failures: ['x.js > café'], invalid: true });
+  assert.deepEqual(result, { failures: ['x.js > café', 'x.js > final'], invalid: true });
 });
 
 function fixture(t, source) {
