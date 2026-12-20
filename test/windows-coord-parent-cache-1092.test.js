@@ -532,6 +532,56 @@ test('windowsCoordParent detects TOCTOU swap during verification, never caches u
   assert.equal(hasFreshWindowsCoordParentCache(coordName, true), false);
 });
 
+test('sync verification survives competing lockfile churn and fails closed on persistent changes', t => {
+  const s = setupDirs(t);
+  fs.mkdirSync(s.entry, { mode: 0o700 });
+  t.mock.method(os, 'userInfo', () => ({ homedir: s.profile }));
+  let probes = 0;
+  const start = Date.now();
+  let changes = 5;
+  const runPowerShell = () => {
+    if (++probes <= changes) {
+      const stamp = new Date(start + probes * 1000);
+      fs.utimesSync(s.entry, stamp, stamp);
+    }
+    return new Map([['trusted', 'yes']]);
+  };
+  assert.equal(windowsCoordParent(coordName, true, { runPowerShell }), s.profile);
+  assert.equal(probes, 6);
+
+  clearWindowsCoordParentCache();
+  probes = 0;
+  changes = 11;
+  assert.equal(windowsCoordParent(coordName, true, { runPowerShell }), null);
+  assert.equal(probes, 10);
+  assert.equal(hasFreshWindowsCoordParentCache(coordName, true), false);
+});
+
+test('sync verification rejects directory replacement between probes', t => {
+  const s = setupDirs(t);
+  fs.mkdirSync(s.entry, { mode: 0o700 });
+  const moved = path.join(s.alt, 'moved');
+  let probes = 0;
+  t.mock.method(os, 'userInfo', () => {
+    if (probes === 1 && !fs.existsSync(moved)) {
+      fs.renameSync(s.entry, moved);
+      fs.mkdirSync(s.entry, { mode: 0o700 });
+    }
+    return { homedir: s.profile };
+  });
+  const runPowerShell = () => {
+    if (++probes === 1) {
+      const stamp = new Date(Date.now() + 5000);
+      fs.utimesSync(s.entry, stamp, stamp);
+    }
+    return new Map([['trusted', 'yes']]);
+  };
+  assert.equal(windowsCoordParent(coordName, true, { runPowerShell }), null);
+  assert.ok(fs.existsSync(moved));
+  assert.equal(probes, 1);
+  assert.equal(hasFreshWindowsCoordParentCache(coordName, true), false);
+});
+
 test('async verification survives competing lockfile churn but stops on ACL failure', async t => {
   const s = setupDirs(t);
   fs.mkdirSync(s.entry, { mode: 0o700 });
