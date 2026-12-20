@@ -27,7 +27,8 @@ export const VALID_EFFORTS = new Set(['low', 'medium', 'high']);
 export const DEFAULT_MAX_ROUNDS = 3;
 export const MAX_ALLOWED_ROUNDS = 10;
 export const DEFAULT_CLAUDE_MODEL = 'claude-opus-5-5';
-export const DEFAULT_AGY_MODEL = 'gemini-4-neon-high';
+// The -high variant conflicts with --effort low and medium in agy 1.6.0.
+export const DEFAULT_AGY_MODEL = 'gemini-4-neon';
 const REVIEWER_LABELS = { codex: 'Codex', claude: 'Claude Code', agy: 'Antigravity' };
 
 const DISALLOWED_SHELL_NAMES_WIN = new Set(['cmd.exe', 'command.com']);
@@ -3173,12 +3174,18 @@ export function detectReviewerFallbackReason(result, reviewer, { isPreCommit = f
   if (assessment.isBlock || (assessment.isPass && (result.code === 0 || reviewer !== 'codex'))) {
     return null;
   }
+  // Malformed streams can hide a blocking verdict. Never retry them on a stderr quota message.
+  if (reviewer === 'agy' && result.reviewerError === 'incomplete_stream') return null;
 
   // Truncation can remove an exec marker. Only trust diagnostics near the end of the transcript.
   const stderrText = extractReviewerDiagnosticText(result.stderrTruncated ? stderr.replace(/\x1b\[[0-9;]{0,64}m/g, '') : stderr);
   const diagnosticStderr = result.stderrTruncated
     ? stderrText.split('\n').slice(-8).filter(isCodexErrorLine).join('\n')
     : stderrText;
+  // On a stream error, response is partial review text, even if it looks like a provider error.
+  if (reviewer === 'agy' && result.reviewerError === 'error') {
+    return result.agyDiagnostic ?? matchReviewerDiagnostic(diagnosticStderr, reviewer);
+  }
   const diagnosticStdout = extractReviewerDiagnosticText(assessment.finalSection);
 
   if (result.code === 0 && assessment.hasNativeComments) return null;
@@ -3222,9 +3229,11 @@ export function buildCodexArgs({ model = null, effort = null } = {}) {
 
 export function buildAgyArgs({ model = DEFAULT_AGY_MODEL, effort = 'medium' } = {}) {
   if (!isValidModelName(model) || !VALID_EFFORTS.has(effort)) throw new Error('Invalid agy model or effort.');
+  // agy 1.6.0 takes a prompt argument after --print, even if it is a flag.
+  // Stream mode reads stdin directly. --disable-slash-commands would also disable plan mode.
   return [
-    '--print', '--model', model, '--effort', effort, '--disable-slash-commands',
-    '--mode', 'plan', '--sandbox', '--print-timeout', '10m',
+    '--input-format', 'stream-json', '--output-format', 'stream-json',
+    '--model', model, '--effort', effort, '--mode', 'plan', '--sandbox', '--print-timeout', '10m',
   ];
 }
 
@@ -3658,10 +3667,46 @@ function runReviewerProcess(bin, args, prompt, { env = process.env, echoStdout =
   });
 }
 
+// One stdin message must produce one final result. Never treat tool output or deltas as a verdict.
+export function parseAgyResult(raw) {
+  // A provider can reject the request on stderr before it starts the stream.
+  if (!raw.stdout.trim() && !raw.stdoutTruncated) {
+    return { ...raw, code: raw.code === 0 ? 1 : raw.code, reviewerError: 'no_output' };
+  }
+  const failed = { ...raw, stdout: '', code: raw.code === 0 ? 1 : raw.code, reviewerError: 'incomplete_stream' };
+  if (raw.stdoutTruncated) return failed;
+  let result;
+  for (const line of raw.stdout.trim().split(/\r?\n/)) {
+    if (result) return failed;
+    let entry;
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      return failed;
+    }
+    if (entry?.event === 'init' || entry?.event === 'step_update') continue;
+    if (entry?.event !== 'result' || !entry.result) return failed;
+    result = entry.result;
+  }
+  if (result?.status === 'ERROR') {
+    return {
+      ...failed, reviewerError: 'error',
+      stdout: typeof result.response === 'string' ? result.response : '',
+      agyDiagnostic: typeof result.error === 'string' ? matchReviewerDiagnostic(result.error, 'agy') : null,
+    };
+  }
+  if (result?.status !== 'SUCCESS' || result.error || typeof result.response !== 'string' || !result.response.trim()) {
+    return failed;
+  }
+  return { ...raw, stdout: result.response };
+}
+
 async function runAgyReview(bin, prompt, { model, effort, isPreCommit }) {
   const args = buildAgyArgs({ model, effort: effort ?? 'medium' });
-  // Inspect the original response, but never stream raw authentication diagnostics to the hook log.
-  const result = await runReviewerProcess(bin, args, prompt, { echoStdout: false, echoStderr: false });
+  // The driver supplies the fixed first line. JSON encoding keeps the entire diff in the same turn.
+  const input = JSON.stringify({ event: 'user', message: { content: prompt } }) + '\n';
+  const raw = await runReviewerProcess(bin, args, input, { echoStdout: false, echoStderr: false });
+  const result = parseAgyResult(raw);
   const diagnostic = detectReviewerFallbackReason(result, 'agy', { isPreCommit });
   if (diagnostic) {
     console.error(`[codex-review] Antigravity: ${diagnostic}.`);
