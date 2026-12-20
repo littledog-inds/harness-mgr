@@ -41,6 +41,39 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Only this job can cancel queued CI runs. Never check out the dispatch input here.
+  yield-draft-ci:
+    name: Yield queued Draft-PR CI runs
+    runs-on: ubuntu-slim
+    continue-on-error: true
+    timeout-minutes: 2
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: write
+    steps:
+      - name: Checkout yield helper from main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+          sparse-checkout: scripts/ci-yield-draft-runs.mjs
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Node.js 26
+        if: hashFiles('scripts/ci-yield-draft-runs.mjs') != ''
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          package-manager-cache: false
+          node-version: '26'
+
+      - name: Cancel queued Draft-PR CI runs
+        if: hashFiles('scripts/ci-yield-draft-runs.mjs') != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/ci-yield-draft-runs.mjs
+
   e2e-upgrades:
     name: ${{ matrix.os }} / Node 26
     runs-on: ${{ matrix.os }}

@@ -18,18 +18,18 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
 
 jobs:
-  # Early best-effort concurrency yield (#1012): when a non-draft same-repo release/* PR runs,
-  # cancel queued Draft-PR CI runs so release macos-latest legs start immediately. Checks out
-  # only the helper from refs/heads/main so PR branch code never runs with actions: write.
-  # Not part of CI Gate so an API error never blocks a release PR.
+  # Give merge groups and ready same-repo release PRs priority over queued drafts.
+  # Keep the write token isolated from PR and merge-group code and outside CI Gate.
   yield-draft-ci:
     name: Yield queued Draft-PR CI runs
     if: >-
-      github.event_name == 'pull_request' &&
-      github.event.pull_request.draft == false &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      startsWith(github.head_ref, 'release/')
+      github.event_name == 'merge_group' ||
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.draft == false &&
+       github.event.pull_request.head.repo.full_name == github.repository &&
+       (startsWith(github.head_ref, 'release/') || startsWith(github.head_ref, 'chore/release-')))
     runs-on: ubuntu-slim
+    continue-on-error: true
     timeout-minutes: 2
     permissions:
       contents: read
@@ -48,6 +48,7 @@ jobs:
         if: hashFiles('scripts/ci-yield-draft-runs.mjs') != ''
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
+          package-manager-cache: false
           node-version: '26'
 
       - name: Cancel queued Draft-PR CI runs
@@ -793,14 +794,14 @@ jobs:
   # Separate results keep a successful non-macOS matrix from masking a skipped macOS check.
   hostile-env-macos: # zizmor: ignore[self-repository] same commit; actionlint 1.7.12 rejects the $/ syntax
     needs: static-analysis
-    if: github.event_name != 'pull_request' || needs.static-analysis.outputs.heavy_macos != 'false'
+    if: github.event_name != 'merge_group' && (github.event_name != 'pull_request' || needs.static-analysis.outputs.heavy_macos != 'false')
     uses: ./.github/workflows/hostile-env.yml
     with:
       macos_only: true
 
   prepublish-e2e: # zizmor: ignore[self-repository] same commit; actionlint 1.7.12 rejects the $/ syntax
     needs: static-analysis
-    if: github.event_name != 'pull_request' || needs.static-analysis.outputs.heavy_macos != 'false'
+    if: github.event_name != 'merge_group' && (github.event_name != 'pull_request' || needs.static-analysis.outputs.heavy_macos != 'false')
     uses: ./.github/workflows/prepublish-e2e.yml
     with:
       platforms: macos
@@ -910,7 +911,9 @@ jobs:
           check ux-invariants "${RESULT_UX_INVARIANTS}" "${docs_skip}"
           check hostile-env "${RESULT_HOSTILE_ENV}" "${hostile_skip}"
           heavy_skip=0
-          if [ "$EVENT_NAME" = "pull_request" ]; then
+          if [ "$EVENT_NAME" = "merge_group" ]; then
+            heavy_skip=1
+          elif [ "$EVENT_NAME" = "pull_request" ]; then
             case "$HEAVY_MACOS" in
               false) heavy_skip=1 ;;
               true) ;;

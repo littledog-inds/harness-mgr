@@ -246,7 +246,11 @@ test('#748, #1087: CI and nightly QA use the same hostile suite, scoping long-pa
   for (const caller of [ci, nightly, workflow('release.yml')]) {
     const job = caller.split('\n  hostile-env-macos:')[1]?.split('\n\n')[0];
     assert.ok(job?.includes('uses: ./.github/workflows/hostile-env.yml\n    with:\n      macos_only: true'));
-    if (caller !== ci) assert.doesNotMatch(job, /\n    if:/);
+    if (caller === ci) {
+      assert.match(job, /^    if: github\.event_name != 'merge_group' && /m);
+    } else {
+      assert.doesNotMatch(job, /\n    if:/);
+    }
   }
   for (const jobs of [windows, windowsLongPath]) {
     const suites = jobs.flatMap(({ args, shard }) => {
