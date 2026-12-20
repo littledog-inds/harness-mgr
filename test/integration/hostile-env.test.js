@@ -197,7 +197,7 @@ test('#652: hostile-env CI leg and pre-publish E2E are declared, gated, and docu
   const release = read('.github', 'workflows', 'release.yml');
   assert.ok(release.includes('uses: ./.github/workflows/prepublish-e2e.yml'));
   assert.ok(read('.github', 'workflows', 'prepublish-e2e.yml').includes('run: npm run test:prepublish\n'));
-  assert.match(release, /needs: \[advisory-gate, build-windows-launchers, live-e2e, node-compat, node-compat-windows, prepublish-e2e, validate, arm64-linux\]/);
+  assert.match(release, /needs: \[advisory-gate, build-windows-launchers, live-e2e, node-compat, node-compat-windows, hostile-env-macos, prepublish-e2e, validate, arm64-linux\]/);
   const docs = read('docs', 'ci.md');
   assert.ok(docs.includes('npm run test:hostile') && docs.includes('npm run test:prepublish'));
 });
@@ -227,7 +227,7 @@ test('#748, #1087: CI and nightly QA use the same hostile suite, scoping long-pa
   assert.ok(hostile.includes('set -- "$@" "--unit-shard=${UNIT_SHARD}"'));
   assert.ok(hostile.includes('npm run test:hostile -- "$@"'));
   const matrix = hostile.match(
-    /include: >-\s+\$\{\{ fromJSON\(github\.event_name == 'merge_group'\s+&& '([^']+)'\s+\|\| \(inputs\.include_long_path\s+&& '([^']+)'\s+\|\| '([^']+)'\)\) \}\}/
+    /include: >-\s+\$\{\{ fromJSON\(inputs\.macos_only\s+&& '([^']+)'\s+\|\| github\.event_name == 'merge_group'\s+&& '([^']+)'\s+\|\| \(inputs\.include_long_path\s+&& '([^']+)'\s+\|\| '([^']+)'\)\) \}\}/
   );
   assert.ok(matrix, 'select the include list before Actions allocates runners');
   const ubuntu = { name: 'ubuntu', os: 'ubuntu-latest', args: '' };
@@ -238,9 +238,16 @@ test('#748, #1087: CI and nightly QA use the same hostile suite, scoping long-pa
   const windowsLongPath = [1, 2, 3, 4].map((i) => ({
     name: `windows long path ${i}/4`, os: 'windows-latest', args: '--long-path', shard: `${i}/4`,
   }));
-  assert.deepEqual(JSON.parse(matrix[1]), [ubuntu]);
-  assert.deepEqual(JSON.parse(matrix[2]), [ubuntu, macos, ...windows, ...windowsLongPath]);
-  assert.deepEqual(JSON.parse(matrix[3]), [ubuntu, macos, ...windows]);
+  assert.deepEqual(JSON.parse(matrix[1]), [macos]);
+  assert.deepEqual(JSON.parse(matrix[2]), [ubuntu]);
+  assert.deepEqual(JSON.parse(matrix[3]), [ubuntu, ...windows, ...windowsLongPath]);
+  assert.deepEqual(JSON.parse(matrix[4]), [ubuntu, ...windows]);
+  assert.match(hostile, /macos_only:\n        description: [^\n]+\n        type: boolean\n        default: false/);
+  for (const caller of [ci, nightly, workflow('release.yml')]) {
+    const job = caller.split('\n  hostile-env-macos:')[1]?.split('\n\n')[0];
+    assert.ok(job?.includes('uses: ./.github/workflows/hostile-env.yml\n    with:\n      macos_only: true'));
+    if (caller !== ci) assert.doesNotMatch(job, /\n    if:/);
+  }
   for (const jobs of [windows, windowsLongPath]) {
     const suites = jobs.flatMap(({ args, shard }) => {
       const flag = `--unit-shard=${shard}`;

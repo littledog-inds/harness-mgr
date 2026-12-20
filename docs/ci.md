@@ -14,8 +14,11 @@ flowchart TD
   PR --> SA["Static analysis<br/>Oxlint + Typecheck + docs/man/trust"]
   CH --> SL["Security lint<br/>actionlint + zizmor + gitleaks"]
   CH -->|code/config| U["ubuntu / Node 26<br/>coverage + Cobertura"]
-  CH -->|code/config| M["macOS / Node 26<br/>coverage"]
-  MQ["Merge group"] --> CH
+  CH -->|code/config PR| M["macOS / Node 26<br/>coverage"]
+  SA -->|installer, packaging or hostile PR| H["macOS hostile env + installer E2E"]
+  MQ["Merge group"] --> H
+  H --> G
+  MQ --> CH
   MQ --> SA
   CH -->|code/config| W["Windows / Node 26<br/>shards 1/4 to 4/4"]
   CH --> G{"CI Gate"}
@@ -26,7 +29,7 @@ flowchart TD
   M --> G
   W --> G
 
-  MAIN["Push to main"] --> FAST["Fast Node 26 matrix<br/>ubuntu (with coverage upload), Windows (4 shards)<br/>+ static-analysis + security-lint<br/>+ Fuzz Monkey lifecycle + ux-invariants<br/>+ prepublish-e2e (+ CodeQL)"]
+  MAIN["Push to main"] --> FAST["Fast Node 26 matrix<br/>ubuntu (with coverage upload), Windows (4 shards)<br/>+ static-analysis + security-lint<br/>+ Fuzz Monkey lifecycle + ux-invariants<br/>+ macOS hostile env + prepublish-e2e (+ CodeQL)"]
   FAST --> G2{"CI Gate<br/>Node 26"}
 
   NIGHT["Nightly QA / manual"] --> NC["Node compat<br/>Node 22, 24 x 3 OSes<br/>4 Windows shards per version"]
@@ -37,7 +40,7 @@ flowchart TD
   ADV --> ARM["Ubuntu 26.04 ARM64 release gate"]
   ARM --> REL
   ADV --> EXE["Build Windows hm.exe<br/>x64 + arm64"]
-  ADV --> E2E["Live E2E (3 OSes) and<br/>three installer runners"]
+  ADV --> E2E["Live E2E (3 OSes) and<br/>three installer runners + macOS hostile env"]
   ADV --> RNC["Node compat<br/>Node 22, 24 x 3 OSes<br/>4 Windows shards per version"]
   ADV --> VALID["Release checks, lint, typecheck, coverage"]
   E2E --> REL
@@ -50,11 +53,11 @@ flowchart TD
   HB --> HBV["brew install verify<br/>macOS"]
 ```
 
-Pull requests, merge groups, and pushes to `main` run the fast Node 26 Active LTS matrix across ubuntu, macOS (PRs and manual runs), and Windows (Windows splits into four shards without V8 coverage; ubuntu and macOS run `npm run test:coverage`, and ubuntu generates the Cobertura XML report in the same pass), alongside `static-analysis`, `security-lint` (`actionlint`, `zizmor`, and trusted-base `gitleaks`), `fuzz-monkey-lifecycle`, `ux-invariants`, `hostile-env`, `prepublish-e2e`, and CodeQL.
+CI uses Node 26 Active LTS. Ubuntu and macOS run `npm run test:coverage`. Ubuntu also generates Cobertura XML. Windows splits the tests across four shards without V8 coverage. The [macOS job matrix](#macos-job-matrix) shows which events use macOS runners.
 
 Both `nightly-qa.yml` and `release.yml` check [Node 22 and 24 compatibility](#nodejs-support) across all three operating systems. Nightly QA runs the live suites in `full-e2e`. Releases run them in `live-e2e` before publication.
 
-A new commit on a pull request cancels the previous CI run for that pull request. Pushes to `main` coalesce bursts under concurrency group `ci-main` (`cancel-in-progress: true`) and skip redundant `test-macos` and `hostile-env` re-runs because every `main` commit already passed Merge Queue (`HEADGREEN`) and PRs plus `nightly-qa.yml` cover full cross-OS and hostile-env runs. Merge groups and manual runs never cancel in-progress runs. Merge groups skip `test-macos` and keep the Ubuntu Node 26 coverage check, all four Windows Node 26 shards, `static-analysis`, and `security-lint`.
+A new commit on a pull request cancels the previous CI run for that pull request. Pushes to `main` coalesce bursts under concurrency group `ci-main` (`cancel-in-progress: true`). Merge groups and manual runs never cancel in-progress runs.
 
 ## ARM64 Linux and WSL
 
@@ -77,8 +80,8 @@ The gate runs `hm install util-gh --yes --json`, checks the apt-get command and 
 
 | Workflow | Trigger | Purpose | Local equivalent |
 | --- | --- | --- | --- |
-| [`ci.yml`](../.github/workflows/ci.yml) | Pull request (`opened`, `synchronize`, `reopened`), merge group, push to `main`, manual | Changed-files classification, release-PR Draft-CI yield, static analysis (Oxlint, Typecheck, unified `npm run docs:check`), always-reporting `security-lint` (`actionlint`, `zizmor`, trusted-base `gitleaks`), Node 26 Active LTS test matrix, `ux-invariants` PR budget ratchet, coverage upload to GitHub Code Quality (PRs and `main`), WinGet manifest validation, `CI Gate`, shadow-mode failure triage (see [CI failure triage](#ci-failure-triage-shadow-mode)) | `npm run lint`, `npm run typecheck`, `npm run docs:check`, `npm run test:coverage`, `npm run ux:check` |
-| [`hostile-env.yml`](../.github/workflows/hostile-env.yml) | CI (PRs and merge groups when `hostile_env_relevant` is true, plus manual runs) and nightly QA | Runs the hostile environment tests on Ubuntu alone for merge groups, on Ubuntu, macOS, and four Windows shards for PRs (adding four Windows long-path shards when `hostile_long_path_relevant` is true), and in all ten jobs for manual CI runs and nightly QA | `npm run test:hostile` |
+| [`ci.yml`](../.github/workflows/ci.yml) | Pull request (`opened`, `synchronize`, `reopened`), merge group, push to `main`, manual | Changed-files classification, macOS path checks, release-PR Draft-CI yield, static analysis (Oxlint, Typecheck, unified `npm run docs:check`), always-reporting `security-lint` (`actionlint`, `zizmor`, trusted-base `gitleaks`), Node 26 Active LTS test matrix, `ux-invariants` PR budget ratchet, coverage upload to GitHub Code Quality (PRs and `main`), WinGet manifest validation, `CI Gate`, shadow-mode failure triage (see [CI failure triage](#ci-failure-triage-shadow-mode)) | `npm run lint`, `npm run typecheck`, `npm run docs:check`, `npm run test:coverage`, `npm run ux:check` |
+| [`hostile-env.yml`](../.github/workflows/hostile-env.yml) | CI, release checks and nightly QA | Runs macOS separately from Ubuntu and the Windows shards. See the [macOS job matrix](#macos-job-matrix). | `npm run test:hostile` |
 | [`secrets.yml`](../.github/workflows/secrets.yml) | `pull_request_target` (opened, synchronize, reopened, base change), push to `main` | Calls `littledog-inds/.github`'s SHA-pinned `secrets-reusable.yml` (`v1.2.2`) for Gitleaks commit, raw-blob, and UTF-16 blob scanning using the default branch's policy. Never runs PR code | `npm run lint` (runs Gitleaks when installed) |
 | [`verify-secrets.yml`](../.github/workflows/verify-secrets.yml) | Manual | Checks Homebrew and QA token access to their target repositories. Checks the WinGet token with `GET /user` when set. The `scope` input picks the `release` or `qa-ledger` environment | Run on GitHub with `gh workflow run verify-secrets.yml --ref main -f scope=qa-ledger` |
 | [`dependency-review.yml`](../.github/workflows/dependency-review.yml) | Pull request, merge group | Calls `littledog-inds/.github`'s SHA-pinned `dependency-review-reusable.yml` (`forbid_runtime_deps: true`) to fail on moderate or higher advisories (on PRs) and any runtime/peer/optional/bundled dependency, then reports the required `Dependency Review & Zero-Dep Guard` check | `npm run lint` checks `package.json`; the advisory review runs only on GitHub pull requests |
@@ -89,7 +92,7 @@ The gate runs `hm install util-gh --yes --json`, checks the apt-get command and 
 | [`discover-live-install.yml`](../.github/workflows/discover-live-install.yml) | Weekly Sun 06:19 UTC, manual (`category`, `only`, `dry_run`, `file_issues`) | Exercises every Discovery catalog item applicable to ubuntu, macOS, and Windows inside isolated per-item sandboxes (sharded by category), validates non-headless GUI/manual/system-PM items, uploads JSON + Markdown reports, and tracks failures as deduplicated GitHub bug or improvement issues | `npm run qa:discover-live -- --dry-run` |
 | [`discover-live-upgrade.yml`](../.github/workflows/discover-live-upgrade.yml) | Weekly Tue 07:37 UTC, manual (`category`, `only`, `dry_run`, `file_issues`) | Checks [Discovery upgrades](#discovery-upgrade-qa) in six shards each on Ubuntu, macOS, and Windows. Uploads JSON and Markdown reports. Tracks bugs and missing features across operating systems. | `npm run qa:discover-live-upgrade -- --category all --dry-run` |
 | [`prepublish-e2e.yml`](../.github/workflows/prepublish-e2e.yml) | CI, release gates, nightly 05:37 UTC | Tests the packed installer on Ubuntu, macOS, and Windows | `npm run test:prepublish` |
-| [`release.yml`](../.github/workflows/release.yml) | Tag `v*.*.*`, manual run on a tag, manual dry run on `main` | Checks the release candidate (3-OS `live-e2e`, Node 22/24 compatibility (`node-compat` and `node-compat-windows`), `prepublish-e2e`, `validate` with `docs:check`, Windows launchers) and publishes on tags (see [Release pipeline](#release-pipeline)) | `npm run docs:check` and `npm run release:check -- --check-alerts` |
+| [`release.yml`](../.github/workflows/release.yml) | Tag `v*.*.*`, manual run on a tag, manual dry run on `main` | Checks the release candidate (3-OS `live-e2e`, Node 22/24 compatibility (`node-compat` and `node-compat-windows`), `hostile-env-macos`, `prepublish-e2e`, `validate` with `docs:check`, Windows launchers) and publishes on tags (see [Release pipeline](#release-pipeline)) | `npm run docs:check` and `npm run release:check -- --check-alerts` |
 | [`verify-distribution.yml`](../.github/workflows/verify-distribution.yml) | Weekly Mon 06:43 UTC, manual (`version`, `mode`) | Installs `harness-mgr` with npm, Homebrew, the Windows portable zip, and WinGet on real runners, then checks `hm --version` and `hm doctor --json` (see [Distribution install checks](#distribution-install-checks)) | `pwsh scripts/verify-npm-install.ps1 -Package <tarball> -ExpectedVersion <version>` |
 | [`nightly-qa.yml`](../.github/workflows/nightly-qa.yml) | Daily 05:17 UTC, manual | Runs the published npm upgrade and rollback check, all ten hostile environment jobs, Node 22/24 compatibility (`node-compat` and `node-compat-windows`), 3-OS `full-e2e`, the UX gallery and UX QA metrics review, fleet contact sheet, remote soak, Windows coverage with module floors, and a 5-run flake detector | `npm run ux:gallery`, `npm run qa:ux:review`, `npm run qa:fleet`, `npm run test:soak:remote`, `npm run test:coverage`, `npm run test:flake` |
 | [`weekly-mutation.yml`](../.github/workflows/weekly-mutation.yml) | Weekly Sun 06:23 UTC, manual | Runs targeted mutation testing on `fs-safe.js`, `file-lock.js`, TOML/JSONC parsers, and `src/backup/` restore modules plus cross-OS adversarial security, scale/FD-leak, and accessibility matrix suites | `npm run test:mutation` |
@@ -144,7 +147,9 @@ The suite (`scripts/e2e-lifecycle-smoke.mjs`) runs `hm install`, then `hm uninst
 
 `npm run test:e2e:lifecycle -- --live-network --sandbox` installs the real upstream packages instead (npm registry and GitHub), still inside the sandbox. Without `--sandbox` or `--live-mutate`, `--live-network` exits `2`. Use it on a test host before a release.
 
-Pull requests that change runtime, test, installer, launcher, hostile-env, workflow, or unrecognized files (`hostile_env_relevant=true`), plus manual CI runs and nightly QA, run `npm run test:hostile` on Ubuntu, macOS, and Windows. The Windows long-path leg (`npm run test:hostile -- --long-path`) runs on pull requests only when `hostile_long_path_relevant=true` (path, filesystem, backup, symlink, Windows-path, or hostile-env files, or fail-closed diffs), and always runs on manual CI runs and nightly QA. Pushes to `main` skip `hostile-env` because PRs, Merge Queue, and nightly QA already cover it. Merge groups run only the Ubuntu leg when `hostile_env_relevant=true`, and skip `hostile-env` only when the verified merge-group diff proves `docs_only=true` or `hostile_env_relevant=false` (never blindly skipped for code changes, because merge groups batch up to 5 PRs). `CI Gate` requires every selected leg to pass. Each environment runs the `hm` runtime test tiers (`unit` and `integration`, skipping `scripts`-only tooling tests), the CLI matrix, and the MCP E2E with a `HOME` that has spaces, non-ASCII characters, and shell metacharacters, `LANG=tr_TR.UTF-8`, and `TZ=Pacific/Chatham`.
+PRs with `hostile_env_relevant=true` run `npm run test:hostile` on Ubuntu and Windows. They add four Windows long-path shards when `hostile_long_path_relevant=true`. Merge groups with `hostile_env_relevant=true` also run the Ubuntu job. Manual CI and nightly QA run all ten jobs. The [macOS job matrix](#macos-job-matrix) controls the separate macOS check.
+
+Each environment runs the `hm` runtime test tiers (`unit` and `integration`, skipping `scripts`-only tooling tests), the CLI matrix, and the MCP E2E with a `HOME` that has spaces, non-ASCII characters, and shell metacharacters, `LANG=tr_TR.UTF-8`, and `TZ=Pacific/Chatham`.
 
 Each Windows job runs up to two unit test files at once. Both Windows path modes use four unit shards (`--unit-shard=1/4` through `--unit-shard=4/4`). Only shard 1 runs the CLI matrix and MCP E2E for each mode. To run the second standard Windows shard locally, use `npm run test:hostile -- --unit-shard=2/4`. Omit `--unit-shard` to run all suites.
 
@@ -166,13 +171,39 @@ On other events, both jobs use `ubuntu-slim`. The `changes` job fetches the full
 
 Fail-closed guarantees:
 
-- `push` to `main` and `workflow_dispatch` never fast-path the `changes` classifier (`docs_only=false`, `hostile_env_relevant=true`, `hostile_long_path_relevant=true`); `push` to `main` only skips redundant `test-macos` and `hostile-env` re-runs, while `workflow_dispatch` runs every job including all ten `hostile-env` jobs.
+- Pushes to `main` and manual CI runs always set `docs_only=false`, `hostile_env_relevant=true` and `hostile_long_path_relevant=true`. Pushes skip `test-macos` and the Ubuntu and Windows hostile jobs. Manual CI runs all checks.
 - On `merge_group`, if `base_sha` is missing, unavailable locally, or not an ancestor of `HEAD`, `changes` fails closed (`docs_only=false`, `code_or_scripts=true`, `hostile_env_relevant=true`, `hostile_long_path_relevant=true`).
-- Empty diffs, malformed paths, and any unrecognized file fail closed to full runtime and `hostile-env` (including long-path) checks.
+- Empty diffs, malformed paths and unknown files select the runtime and Windows long-path checks where the event permits them. The macOS hostile and installer jobs use a separate Git path check.
 - On `docs_only=true` pull requests and merge groups, `static-analysis` still runs Oxlint, Typecheck, and the unified `npm run docs:check` gate (`api:check`, `trust:check`, `man:check`, screenshot freshness, config/narrative/CLI/man/doctor-fixer parity, and all doc contract test suites including env vars, freshness, and TUI keybindings), and `security-lint` still runs its trusted-base Gitleaks scan (skipping only its internal `actionlint` and `zizmor` steps when `workflows=false` and `fail_closed=false`), while `test`, `test-macos`, `test-windows`, `fuzz-monkey-lifecycle`, `ux-invariants`, `hostile-env`, and `coverage-upload` are skipped.
 - `CI Gate` rejects invalid or inconsistent classifier outputs and rejects any fast-path skip outside `pull_request` and `merge_group`.
 
-CI runs `npm run test:prepublish` on Ubuntu, macOS, and Windows for PRs that change `scripts/**`, `packaging/**`, `bin/**`, `package.json`, or the CI, installer E2E, or release workflow. The same matrix runs on every push to `main`, manual CI runs, nightly, and during release checks. It packs the release candidate and checks each way users install it, in a hostile home: `npm install` of the tarball, `install.sh --git` (POSIX), `install.ps1 -Git` (Windows), the Homebrew formula (`brew install`, `test`, `audit`, when `brew` is present), and the Windows `hm.exe` launcher. The installers clone this checkout through a git `insteadOf` rewrite, so the check needs no network and no published tag. The npm wrapper, the `install.sh` wrapper, and `hm.exe` must forward metacharacter arguments such as `$(echo pwned)` and `&echo pwned` unchanged. The `install.ps1` check runs the installed `bin/hm.js`; it does not run the `hm.cmd` shim. Run one check with `npm run test:prepublish -- --check npm-pack`.
+## macOS job matrix
+
+Concurrent PRs share five hosted `macos-latest` runners. An ordinary code PR uses one runner for early feedback. The merge queue checks the combined commit with both expensive suites, even for a docs-only group.
+
+| Event | `macos-latest / Node 26` | Hostile env (macos) | Pre-publish installer E2E (macos-latest) |
+| --- | --- | --- | --- |
+| Docs-only PR | Skip | Skip | Skip |
+| Other code or config PR, draft or ready | Run | Skip | Skip |
+| Installer, packaging or hostile script PR, draft or ready | Run | Run | Run |
+| `merge_group` or push to `main` | Skip | Run | Run |
+| Manual CI | Run | Run | Run |
+| Release tag or release dry run | Separate release checks | Run | Run |
+
+On PRs, `static-analysis` compares the merge commit with its first parent. It sets `heavy_macos=true` if either side of a rename or any other change matches these paths:
+
+- `packaging/**`, `bin/**`, `package.json`, `package-lock.json`, `.npmignore` or `.npmrc`.
+- Paths under `scripts/` that contain `install`, `pack`, `hostile`, `prepublish`, `brew`, `winget` or `distribution`, plus `scripts/build-*`.
+- The tarball fetcher, release notes extractor, CLI matrix, MCP smoke test, MCP coverage helper, JavaScript tokenizer and test tier or concurrency helpers listed in `ci.yml`.
+- The `ci.yml`, `hostile-env.yml`, `prepublish-e2e.yml` and `release.yml` workflows.
+
+Git errors fail static analysis. `CI Gate` checks `hostile-env-macos` and `prepublish-e2e` separately. Only a PR with an explicit `heavy_macos=false` can skip them. A missing or invalid PR output fails the gate.
+
+### Installer checks
+
+The Ubuntu and Windows installer jobs (`prepublish-other`) keep their broader PR path check. They run on PRs that change `scripts/**`, `packaging/**`, `bin/**`, `package.json`, `ci.yml`, `prepublish-e2e.yml` or `release.yml`. They also run on pushes to `main` and manual CI runs. Release checks and the nightly schedule run all three platforms.
+
+`npm run test:prepublish` packs the release candidate and checks each way users install it, in a hostile home: `npm install` of the tarball, `install.sh --git` (POSIX), `install.ps1 -Git` (Windows), the Homebrew formula (`brew install`, `test`, `audit`, when `brew` is present), and the Windows `hm.exe` launcher. The installers clone this checkout through a git `insteadOf` rewrite, so the check needs no network and no published tag. The npm wrapper, the `install.sh` wrapper, and `hm.exe` must forward metacharacter arguments such as `$(echo pwned)` and `&echo pwned` unchanged. The `install.ps1` check runs the installed `bin/hm.js`; it does not run the `hm.cmd` shim. Run one check with `npm run test:prepublish -- --check npm-pack`.
 
 ## Draft PR gating and release auto-yield
 
@@ -512,8 +543,9 @@ Branch protection requires `CI Gate`. The gate checks job results on every CI ru
 | `test` (ubuntu / Node 26), `fuzz-monkey-lifecycle`, `ux-invariants` | Pull requests and merge groups when `changes` reports `docs_only=true` |
 | `test-windows` (Windows / Node 26, 4 shards) | Pull requests and merge groups when `changes` reports `docs_only=true` |
 | `test-macos` (macOS / Node 26) | Merge groups, pushes to `main`, or pull requests when `changes` reports `docs_only=true` |
-| `hostile-env` | Pushes to `main`, or pull requests and merge groups when `changes` reports `docs_only=true` or `hostile_env_relevant=false` |
-| `prepublish-e2e` | All merge groups, or PRs with no installer path changes |
+| `hostile-env` (Ubuntu and Windows) | Pushes to `main`, or pull requests and merge groups when `changes` reports `docs_only=true` or `hostile_env_relevant=false` |
+| `hostile-env-macos`, `prepublish-e2e` (macOS) | Only PRs with `heavy_macos=false` |
+| `prepublish-other` (Ubuntu and Windows) | Merge groups and PRs with `installer_changed=false` |
 
 A failure, cancellation, or missing result fails the gate. Add each new required job to the gate's `needs` list and result checks. The coverage publishing job `coverage-upload` and the `yield-draft-ci` job run outside the gate.
 
@@ -545,9 +577,9 @@ The separate nightly `windows-coverage` job runs the full suite on Node.js 26 an
 
 | Workflow | Trigger | OS matrix | Node.js versions | Suites |
 | --- | --- | --- | --- | --- |
-| `ci.yml` | Pull request, merge group, push to `main`, manual | ubuntu, macOS (PR & manual), Windows (4 shards; PR, merge group, `main`, manual) | 26 (Active LTS) | `static-analysis`, `security-lint`, unit + coverage / Windows shards, `fuzz-monkey-lifecycle`, `ux-invariants`, `hostile-env`, `prepublish-e2e` |
+| `ci.yml` | Pull request, merge group, push to `main`, manual | ubuntu, macOS (see [matrix](#macos-job-matrix)), Windows (4 shards; PR, merge group, `main`, manual) | 26 (Active LTS) | `static-analysis`, `security-lint`, unit + coverage / Windows shards, `fuzz-monkey-lifecycle`, `ux-invariants`, `hostile-env`, `hostile-env-macos`, `prepublish-e2e`, `prepublish-other` |
 | `nightly-qa.yml` | Daily 05:17 UTC, manual | ubuntu, macOS, Windows | 22, 24 (`node-compat`, `node-compat-windows`); 26 (`full-e2e`, `hostile-env`, `qa-scripts`, `windows-coverage`, `flake-detector`) | Ubuntu and macOS coverage, 4 Windows shards per version, 3-OS `full-e2e`, hostile env, UX/fleet/soak QA, Windows module floors, 5x flake detector |
-| `release.yml` | Tag `v*.*.*`, manual dry run on `main` | ubuntu, macOS, Windows | 22, 24 (`node-compat`, `node-compat-windows`); 26 (`live-e2e`, `prepublish-e2e`, `validate`, `build-windows-launchers`, `release`) | Ubuntu and macOS coverage, 4 Windows shards per version, 3-OS `live-e2e`, 3-OS `prepublish-e2e`, release checks, npm Trusted Publishing (npm >= 11.5.1) |
+| `release.yml` | Tag `v*.*.*`, manual dry run on `main` | ubuntu, macOS, Windows | 22, 24 (`node-compat`, `node-compat-windows`); 26 (`live-e2e`, `hostile-env-macos`, `prepublish-e2e`, `validate`, `build-windows-launchers`, `release`) | Ubuntu and macOS coverage, 4 Windows shards per version, 3-OS `live-e2e`, 3-OS `prepublish-e2e`, release checks, npm Trusted Publishing (npm >= 11.5.1) |
 
 `v3.0.0` will require Node.js `>= 24.0.0` before Node.js 22 reaches end of life on 2027-04-30 ([#300](https://github.com/littledog-inds/harness-mgr/issues/300)). On Node.js 22 and 23, `hm` prints a deprecation notice to `stderr` for interactive use. Set `HM_NO_DEPRECATION=1` to hide the notice. On older versions, `hm` exits with an error.
 
@@ -558,14 +590,14 @@ The separate nightly `windows-coverage` job runs the full suite on Node.js 26 an
 1. Run `npm run release:check -- --check-advisories --check-alerts` for the candidate version on `main`.
 2. Record the reviewed version in `RELEASE_ACK_ADVISORIES_VERSION` and `RELEASE_VERIFIED_ALERTS_VERSION`. See the [security alerts gate](#release-security-alerts-gate) for alert acknowledgments.
 3. Run `gh workflow run release.yml --ref main -f dry_run=true`.
-4. Open that run in Actions. Wait for advisory sign-off, the ARM64 Linux gate, release checks, the Windows launcher build, 3-OS live E2E, cross-OS Node 22/24 compatibility, and all three installer jobs to pass.
+4. Open that run in Actions. Wait for advisory sign-off, the ARM64 Linux gate, release checks, the Windows launcher build, macOS hostile tests, 3-OS live E2E, cross-OS Node 22/24 compatibility, and all three installer jobs to pass.
 5. Run `gh workflow run e2e-upgrades.yml --ref main -f dry_run=false` for live upgrades on Ubuntu, macOS, and Windows.
 6. Tag only after both workflows pass on the same commit. If the candidate changes, repeat both checks on the new commit.
 
 ### Tag workflow
 
 1. **Advisory sign-off and Draft-CI yield.** `advisory-gate` checks the candidate version against the repository variable `RELEASE_ACK_ADVISORIES_VERSION` (dry runs read `package.json`; tag runs read the tag). In parallel, `yield-draft-ci` cancels queued Draft-PR runs of `ci.yml` so release macOS legs do not wait behind Draft PRs.
-2. **Pre-publish checks.** After sign-off, `release` requires both `node-compat` and `node-compat-windows` to pass, including all eight Windows shards. It also waits for the ARM64 Linux gate, Windows launcher checks, three-OS live and installer E2E suites, and `validate`.
+2. **Pre-publish checks.** After sign-off, `release` requires both `node-compat` and `node-compat-windows` to pass, including all eight Windows shards. It also waits for the ARM64 Linux gate, Windows launcher checks, macOS hostile tests, three-OS live and installer E2E suites, and `validate`.
 3. **Release.** On a tag, the release job checks the tag against the commit and `package.json`, packs and smoke-tests the artifacts, attests provenance, creates the GitHub Release, publishes to npm, and closes the matching milestone if it has no open issues.
 4. **Post-release verify.** Fresh install and upgrade from the previous tag on ubuntu, macOS, and Windows, plus a Windows portable ZIP check. On Windows it renders the WinGet manifests, runs `winget validate`, and runs a real `winget install --manifest` and `winget uninstall` of the released zip, so a manifest that does not install never reaches `winget-publish`.
 5. **WinGet and Homebrew.** For non-prerelease tags, submits the WinGet manifest PR and updates `littledog-inds/homebrew-tap` via `homebrew-bump`, which pushes `Formula/harness-mgr.rb` to `bump/harness-mgr-v<version>`, opens (or updates) a pull request via `gh pr create`, and requests auto-merge (`--auto --squash --delete-branch`). During token migration, if `gh pr create` fails (for example, when `HOMEBREW_TAP_TOKEN` lacks `Pull requests: Read and write`), `homebrew-bump` logs a warning and falls back to pushing the tap's default branch directly. Each job is skipped when its token (`WINGET_GITHUB_TOKEN`, `HOMEBREW_TAP_TOKEN`) is not set.

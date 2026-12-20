@@ -314,6 +314,12 @@ jobs:
       - name: Run test suite shard ${{ matrix.shard }}/4
         run: node --test --test-shard=${{ matrix.shard }}/4 --test-concurrency=2
 
+  hostile-env-macos: # zizmor: ignore[self-repository] same commit; actionlint 1.7.12 rejects the $/ syntax
+    needs: [advisory-gate]
+    uses: ./.github/workflows/hostile-env.yml
+    with:
+      macos_only: true
+
   prepublish-e2e: # zizmor: ignore[self-repository] same commit; actionlint 1.7.12 rejects the $/ syntax
     needs: [advisory-gate]
     uses: ./.github/workflows/prepublish-e2e.yml
@@ -393,7 +399,7 @@ jobs:
   release:
     name: Pack, GitHub Release & npm publish
     if: success() && github.ref_type == 'tag' && !inputs.dry_run
-    needs: [advisory-gate, build-windows-launchers, live-e2e, node-compat, node-compat-windows, prepublish-e2e, validate, arm64-linux]
+    needs: [advisory-gate, build-windows-launchers, live-e2e, node-compat, node-compat-windows, hostile-env-macos, prepublish-e2e, validate, arm64-linux]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: release

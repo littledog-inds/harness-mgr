@@ -17,6 +17,11 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  hostile-env-macos: # zizmor: ignore[self-repository] same commit; actionlint 1.7.12 rejects the $/ syntax
+    uses: ./.github/workflows/hostile-env.yml
+    with:
+      macos_only: true
+
   hostile-env: # zizmor: ignore[self-repository] same commit; actionlint 1.7.12 rejects the $/ syntax
     uses: ./.github/workflows/hostile-env.yml
 
