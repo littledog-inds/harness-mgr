@@ -449,11 +449,14 @@ test('#366 callRemote retries a transient ECONNREFUSED and delivers the request 
   }
 });
 
-for (const { timeoutMs, lag, delays, attempts, jump = 0 } of [
+for (const { timeoutMs, lag, delays, attempts, jump = 0, expireAt = timeoutMs } of [
   { timeoutMs: 10_000, lag: 0, delays: [100, 200, 300, 400], attempts: [0, 100, 300, 600, 1000] },
   { timeoutMs: 300, lag: 0, delays: [100], attempts: [0, 100] },
   { timeoutMs: 250, lag: 0, delays: [100], attempts: [0, 100] },
-  { timeoutMs: 250, lag: 150, delays: [100], attempts: [0] },
+  // Node's millisecond timer can fire just before the high-resolution deadline.
+  { timeoutMs: 200, lag: 99.75, expireAt: 199.75, delays: [100], attempts: [0] },
+  // A late timer must not permit a retry past the monotonic deadline either.
+  { timeoutMs: 250, lag: 150, expireAt: 251, delays: [100], attempts: [0] },
   { timeoutMs: 250, lag: 229, delays: [100], attempts: [0] },
   { timeoutMs: 250, lag: 0, jump: 1000, delays: [100], attempts: [0, 100] },
   { timeoutMs: 300, lag: 0, jump: -1000, delays: [100], attempts: [0, 100] },
@@ -477,7 +480,7 @@ for (const { timeoutMs, lag, delays, attempts, jump = 0 } of [
       }
       queueMicrotask(() => {
         now += ms + lag;
-        if (now >= timeoutMs) expire();
+        if (now >= expireAt) expire();
         fn();
       });
     });

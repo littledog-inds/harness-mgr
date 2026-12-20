@@ -394,7 +394,12 @@ async function callHttp(target, method, params, opts = {}) {
   const deadline = performance.now() + timeoutMs;
   // The active attempt registers how to stop itself; the single timer below fires it at the deadline.
   let expireActive = null;
-  const deadlineTimer = setTimeout(() => expireActive?.(), timeoutMs);
+  // If the timer fires during backoff, no timer remains to stop another attempt.
+  let expired = false;
+  const deadlineTimer = setTimeout(() => {
+    expired = true;
+    expireActive?.();
+  }, timeoutMs);
   let lastErr = null;
   const startRevocation = readRemoteControlConfig().remoteControlRevocation;
   try {
@@ -405,7 +410,7 @@ async function callHttp(target, method, params, opts = {}) {
       if (readRemoteControlConfig().remoteControlRevocation !== startRevocation) {
         throw Object.assign(new Error('Remote control was switched off during the request.'), { exitCode: 2, code: 'REMOTE_DISABLED' });
       }
-      if (performance.now() >= deadline) {
+      if (expired || performance.now() >= deadline) {
         throw lastErr || new Error(`Remote HTTP request "${method}" timed out after ${timeoutMs}ms`);
       }
       try {
