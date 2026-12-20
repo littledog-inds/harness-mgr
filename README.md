@@ -43,10 +43,9 @@ Use `--offline` to block network lookups or `--trace-net` to see the requests `h
 
 ## What it does
 
-- On Windows, [v2.17.2](./CHANGELOG.md#2172---2026-12-19) checks for Worktrunk without opening Windows Terminal Help.
+- In [v2.18.0](./CHANGELOG.md#2180---2026-12-20), press `P` and open [Shortcuts](./docs/tui-guide.md#keyboard-and-mouse-shortcuts) to change or reset a key. Help and the footer show the new key immediately.
 - Browse the 157-entry Discover catalog. Run `hm discover feeds list` to see subscriptions. Discover labels unvetted suggestions and disables installation for those rows.
 - [Connect an agent](./docs/mcp-server.md#install-and-verify) to the local MCP server. It can explain Doctor findings and preview repairs without write access.
-
 - Detects 18 coding CLIs and 24 companion desktop apps, flags duplicates, off-`PATH` binaries, and `x64` binaries on `arm64` hosts, and removes extra copies with `hm dedupe`.
 - `hm doctor` checks JSON, TOML, and YAML configs, Windows MCP quoting, shadowed instruction files (`CLAUDE.md` vs `AGENTS.md`), Node.js LTS/EOL status, plaintext secrets (values never printed), and cache bloat. `hm doctor --live` probes MCP servers and auth; `hm doctor --project --ci` gates pull requests.
 - `hm update` routes each CLI, utility, language server, and desktop app through the package manager that installed it (in WSL too). Pass `--dry-run` to preview updates; harness updates back up configs first.

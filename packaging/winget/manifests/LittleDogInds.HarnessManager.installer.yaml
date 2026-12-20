@@ -5,7 +5,7 @@
 # uses harness-mgr-v<version>-winget-<arch>.zip for both InstallerUrl entries.
 
 PackageIdentifier: LittleDogInds.HarnessManager
-PackageVersion: 2.17.2
+PackageVersion: 2.18.0
 InstallerLocale: en-US
 Platform:
   - Windows.Desktop
@@ -22,14 +22,14 @@ Dependencies:
 UpgradeBehavior: install
 Commands:
   - hm
-ReleaseDate: 2026-12-19
+ReleaseDate: 2026-12-20
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/littledog-inds/harness-mgr/releases/download/v2.17.2/harness-mgr-v2.17.2-winget-x64.zip
+    InstallerUrl: https://github.com/littledog-inds/harness-mgr/releases/download/v2.18.0/harness-mgr-v2.18.0-winget-x64.zip
     InstallerSha256: <SHA256_PLACEHOLDER>
   - Architecture: arm64
     MinimumOSVersion: 10.0.22621.0
-    InstallerUrl: https://github.com/littledog-inds/harness-mgr/releases/download/v2.17.2/harness-mgr-v2.17.2-winget-arm64.zip
+    InstallerUrl: https://github.com/littledog-inds/harness-mgr/releases/download/v2.18.0/harness-mgr-v2.18.0-winget-arm64.zip
     InstallerSha256: <SHA256_PLACEHOLDER>
 ManifestType: installer
 ManifestVersion: 1.6.0
