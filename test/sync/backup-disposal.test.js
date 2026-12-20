@@ -3,17 +3,17 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { CACHE_COORD_DIR_NAME } from '../src/coord-parents.js';
-import { acquireWriterLock, ownFd } from '../src/file-lock.js';
-import { readRegularFileNoFollowSafe, writeFileAtomic } from '../src/fs-safe.js';
-import { withRemoteFileLock } from '../src/backup-manifest-v2.js';
+import { CACHE_COORD_DIR_NAME } from '../../src/coord-parents.js';
+import { acquireWriterLock, ownFd } from '../../src/file-lock.js';
+import { readRegularFileNoFollowSafe, writeFileAtomic } from '../../src/fs-safe.js';
+import { withRemoteFileLock } from '../../src/backup-manifest-v2.js';
 import {
   getSiblingExportLockPath,
   prepareExportDestination,
   publishAuditedExportStaging,
-} from '../src/backup-export-stage.js';
-import { pinSharedAncestorTimes } from './helpers/coord-ancestors.js';
-import { rmTemp } from './helpers/rm-temp.js';
+} from '../../src/backup-export-stage.js';
+import { pinSharedAncestorTimes } from '../helpers/coord-ancestors.js';
+import { rmTemp } from '../helpers/rm-temp.js';
 
 function fixture(t) {
   // Match the coordination parent's native spelling, including expanded Windows short names.
