@@ -332,6 +332,18 @@ test('#1383 missing uv fails before the prerequisite build but still permits dry
   assert.deepEqual(fs.readdirSync(rootParent), []);
 });
 
+test('#1383 a rejected uv wrapper leaves Aider without its prerequisite', (t) => {
+  const rootParent = makeTempDir();
+  t.after(() => removeSandbox(rootParent));
+  const item = loadDiscoverCatalogForPlatform().find(it => it.id === 'aider');
+  const sb = createItemSandbox({
+    item, rootParent, modeInfo: classifyExecutionMode(item, process.platform),
+    resolveToolchain: () => process.platform === 'win32' ? 'C:\\tools%qa\\uv.exe' : '/tools\nqa/uv',
+  });
+  assert.equal(sb.missingUv, true);
+  assert.deepEqual(fs.readdirSync(sb.layout.toolchainsBin), []);
+});
+
 test('#1383 hm installs and detects Aider through a sandboxed uv wrapper', async (t) => {
   const rootParent = makeTempDir();
   t.after(() => removeSandbox(rootParent));
