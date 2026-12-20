@@ -40,23 +40,18 @@ function deriveUvUpgradeAction(rawAct) {
   };
 }
 
-function pickValidatedActionByCmd(u, targetCmd, preferWin = false) {
-  const candidates = preferWin
-    ? [u?.installWin, u?.install, u?.installMac]
-    : [u?.install, u?.installWin, u?.installMac];
+function pickValidatedActionByCmd(u, targetCmd, platform = process.platform) {
+  // Keep existing owner matches first. A Unix fallback can own the binary even when
+  // a fresh install would prefer Homebrew (e.g. Cargo-installed Atuin on macOS).
+  const candidates = [u?.install, u?.installWin, u?.installMac];
+  const isLinux = platform === 'linux' || platform === 'wsl';
+  if (isLinux) candidates.push(u?.installLinux);
+  if (isLinux || platform === 'darwin') candidates.push(u?.installUnix);
   for (const cand of candidates) {
     const validated = validateInstallAction(cand);
     if (validated && validated.cmd === targetCmd) {
       return cloneInstallAction(validated);
     }
-  }
-  return null;
-}
-
-function pickValidatedUvUpgrade(u) {
-  for (const cand of [u?.install, u?.installWin, u?.installMac]) {
-    const upgraded = deriveUvUpgradeAction(cand);
-    if (upgraded) return upgraded;
   }
   return null;
 }
@@ -196,12 +191,16 @@ export function buildUtilityUpdateAction(u, source = null, opts = {}) {
   // the detected package manager owns the active binary (never overwrite distro /usr/bin, brew, etc.).
   if (source !== null && source !== undefined) {
     if (typeof source === 'string' && source.startsWith('bundled (')) return null;
-    if (source === 'npm') return makeValidatedNpm() || pickValidatedActionByCmd(u, 'npm');
+    const ownerAction = () => pickValidatedActionByCmd(u, source, opts.platform);
+    if (source === 'npm') return makeValidatedNpm() || ownerAction();
     // Select cargo action directly even on Windows where installWin (WinGet) is preferred for fresh installs.
-    if (source === 'cargo') { const cargoAct = pickValidatedActionByCmd(u, 'cargo'); if (cargoAct) return cargoAct; }
-    if (source === 'go') return pickValidatedActionByCmd(u, 'go');
+    if (source === 'cargo') {
+      const cargoAct = ownerAction();
+      if (cargoAct) return cargoAct;
+    }
+    if (source === 'go') return ownerAction();
     if (source === 'winget') return isWin ? pickValidatedWingetUpgrade(u) : null;
-    if (source === 'uv') return pickValidatedUvUpgrade(u);
+    if (source === 'uv') return deriveUvUpgradeAction(ownerAction());
     if (source === 'brew' && !isWin && opts.activePath) {
       // `brew upgrade <formula>` needs no sudo and only touches the keg that owns the active binary.
       // Run the brew that owns the keg (an Intel and an ARM Homebrew can coexist); a custom prefix is
