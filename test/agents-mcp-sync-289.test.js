@@ -1020,6 +1020,63 @@ test('#289 review P2-10/P2-11: canonical source is rechecked before the first wr
   assert.equal(okRes.operations[0].appliedAction, 'overwritten');
 });
 
+test('#1140 MCP sync refuses to overwrite a target excluded from the backup', async (t) => {
+  const { root, configDir } = makeSandbox();
+  t.after(() => rmTemp(root));
+  const projectRoot = path.join(root, 'node_modules', 'demo-pkg');
+  const target = path.join(projectRoot, '.cursor', 'mcp.json');
+  writeJson(path.join(projectRoot, '.mcp.json'), { mcpServers: { a: { command: 'new' } } });
+  writeJson(target, { mcpServers: { a: { command: 'local' } } });
+  const before = fs.readFileSync(target, 'utf8');
+
+  const result = await syncMcpConfigs({ projectRoot, configDir, targets: ['cursor'], onDrift: 'overwrite' });
+  assert.equal(result.code, 'BACKUP_INCOMPLETE', result.error);
+  assert.equal(result.backup.ok, false);
+  assert.equal(result.operations[0].plannedAction, 'overwritten');
+  assert.equal(result.operations[0].appliedAction, null);
+  assert.equal(fs.readFileSync(target, 'utf8'), before);
+  assert.equal(fs.existsSync(result.baselinesPath), false);
+});
+
+for (const failure of ['SYNC_LOCK_FAILED', 'BASELINE_SAVE_FAILED']) {
+  test(`#1140 MCP sync reports whether the target changed on ${failure}`, async (t) => {
+    const { root, projectDir, configDir } = makeSandbox();
+    t.after(() => rmTemp(root));
+    const target = path.join(projectDir, '.cursor', 'mcp.json');
+    writeJson(path.join(projectDir, '.mcp.json'), { mcpServers: { a: { command: 'new' } } });
+    writeJson(target, { mcpServers: { a: { command: 'local' } } });
+    const before = fs.readFileSync(target, 'utf8');
+    const dir = path.join(configDir, 'state');
+    const baselinesPath = path.join(dir, 'baselines.json');
+    const lockFailure = failure === 'SYNC_LOCK_FAILED';
+    const blocker = lockFailure ? dir : baselinesPath;
+
+    const result = await syncMcpConfigs({
+      projectRoot: projectDir, configDir, baselinesPath, targets: ['cursor'],
+      resolveDrift: async () => {
+        // Simulate a competing change after the initial baseline read, before the commit.
+        if (!lockFailure) fs.mkdirSync(dir);
+        fs.writeFileSync(blocker, 'invalid baseline');
+        return 'overwrite';
+      },
+    });
+    assert.equal(result.ok, false);
+    assert.equal(result.code, failure, result.error);
+    assert.equal(result.backup.ok, true);
+    assert.equal(fs.readFileSync(blocker, 'utf8'), 'invalid baseline');
+    assert.equal(result.operations[0].plannedAction, 'overwritten');
+    if (lockFailure) {
+      assert.match(result.error, /non-directory config dir/);
+      assert.equal(result.operations[0].appliedAction, null);
+      assert.equal(fs.readFileSync(target, 'utf8'), before);
+    } else {
+      assert.match(result.error, /invalid JSON/);
+      assert.equal(result.operations[0].appliedAction, 'overwritten');
+      assert.equal(JSON.parse(fs.readFileSync(target, 'utf8')).mcpServers.a.command, 'new');
+    }
+  });
+}
+
 test('#289 review P2-12: rendered output over the 2 MiB reader limit is refused before any write or successful dry-run', async (t) => {
   const { root, projectDir, configDir } = makeSandbox('hm-sync-size-');
   t.after(() => rmTemp(root));
