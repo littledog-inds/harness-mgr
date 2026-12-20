@@ -1507,10 +1507,35 @@ test('#331 unified diff headers keep a marked file path verbatim and fold the sc
   });
 });
 
-test('#331 `skills --diff` marks the diff header paths verbatim', () => {
-  const src = fs.readFileSync(path.join(REPO_ROOT, 'src', 'cli', 'ecosystem.js'), 'utf8');
-  assert.match(src, /const leftLabel = `\$\{scopes\[0\]\} \(\$\{asciiVerbatim\(paths\[0\]\)\}\)`;/);
-  assert.match(src, /const rightLabel = `\$\{scopes\[i\]\} \(\$\{asciiVerbatim\(paths\[i\]\)\}\)`;/);
+test('#331 `skills --diff` prints non-ASCII diff header paths verbatim under --ascii', (t) => {
+  const sb = createSandbox();
+  t.after(() => sb.cleanup());
+  const unicodeHome = path.join(sb.tmp, 'home—é');
+  const agentsDir = path.join(unicodeHome, '.agents', 'skills', 'demo-skill');
+  const claudeDir = path.join(unicodeHome, '.claude', 'skills', 'demo-skill');
+  fs.mkdirSync(agentsDir, { recursive: true });
+  fs.mkdirSync(claudeDir, { recursive: true });
+  const agentsSkillMd = path.join(agentsDir, 'SKILL.md');
+  const claudeSkillMd = path.join(claudeDir, 'SKILL.md');
+  fs.writeFileSync(agentsSkillMd, '---\nname: demo-skill\nversion: 2.0.0\n---\nnew body\n', 'utf8');
+  fs.writeFileSync(claudeSkillMd, '---\nname: demo-skill\nversion: 1.0.0\n---\nold body\n', 'utf8');
+
+  const res = sb.run(['skills', '--diff', 'demo-skill', '--ascii', '--no-color'], {
+    HOME: unicodeHome,
+    USERPROFILE: unicodeHome,
+    XDG_CONFIG_HOME: path.join(unicodeHome, '.config'),
+  });
+  assert.equal(res.status, 0, res.stderr);
+  const diffLines = res.stdout.split(/\r?\n/);
+  const minusHeader = diffLines.find((line) => line.startsWith('--- ')) || '';
+  const plusHeader = diffLines.find((line) => line.startsWith('+++ ')) || '';
+  assert.ok(minusHeader.includes('home—é'), `expected non-ASCII path in '--- ' header:\n${res.stdout}`);
+  assert.ok(plusHeader.includes('home—é'), `expected non-ASCII path in '+++ ' header:\n${res.stdout}`);
+  const headerText = `${minusHeader}\n${plusHeader}`;
+  assert.ok(
+    headerText.includes(agentsSkillMd) && headerText.includes(claudeSkillMd),
+    `expected both complete SKILL.md paths in diff headers:\n${headerText}`
+  );
 });
 
 test('#331 streamLineVerbatim keeps streamed commands and child output verbatim, folds hm meta lines', async () => {

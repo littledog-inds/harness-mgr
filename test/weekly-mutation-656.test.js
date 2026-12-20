@@ -17,7 +17,7 @@ import {
   selectMutants,
   summarizeMutationResults,
 } from '../scripts/lib/mutation-core.mjs';
-import { resolveSafeSandboxTargetPath, writeMutantReplacingTarget } from '../scripts/run-mutation.mjs';
+import { mutationTestArgs, resolveSafeSandboxTargetPath, writeMutantReplacingTarget } from '../scripts/run-mutation.mjs';
 import { DEFAULT_MODULE_FLOORS } from '../scripts/check-coverage.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -62,6 +62,15 @@ test('#656: MUTATION_TARGETS covers fs-safe, file-lock, TOML/JSONC parsers, and 
     assert.ok(target.tests.length > 0, `target ${target.id} must declare tests`);
     for (const relTest of target.tests) {
       assert.ok(fs.existsSync(path.join(REPO_ROOT, relTest)), `target test must exist: ${relTest}`);
+    }
+    if (target.suites) {
+      const flag = mutationTestArgs(target).find((arg) => arg.startsWith('--test-name-pattern='));
+      assert.ok(flag, target.id);
+      const pattern = new RegExp(flag.slice('--test-name-pattern='.length));
+      const selected = target.tests.flatMap((file) =>
+        [...read(file).matchAll(/^describe\('([^']+)'/gm)].map((m) => m[1]).filter((name) => pattern.test(name))
+      );
+      assert.deepEqual(selected.sort(), [...target.suites].sort(), target.id);
     }
     const src = fs.readFileSync(absFile, 'utf8');
     const mutants = generateMutants(src, {

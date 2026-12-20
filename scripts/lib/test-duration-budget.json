@@ -7,11 +7,11 @@
   },
   "files": {
     "test/activity-log-255.test.js": 28000,
-    "test/backup-failures-558.test.js": 5000,
-    "test/backup-guard-followups-544.test.js": 13000,
+    "test/backup-guards-policy.test.js": 48500,
+    "test/backup-restore-undo.test.js": 66000,
     "test/cli-ascii-glyphs-331.test.js": 25500,
+    "test/doctor-fixers.test.js": 30000,
     "test/doctor-hm-shadowed-fixer-362.test.js": 9500,
-    "test/doctor-install-findings-633.test.js": 8000,
     "test/fuzz-monkey-downlevel-qa-680.test.js": 33000,
     "test/fuzz-monkey-lifecycle-qa-630.test.js": 24000,
     "test/fuzz-monkey-runtime-invariants-723.test.js": 23000,
@@ -24,7 +24,6 @@
     "test/remote-hardening-495.test.js": 63500,
     "test/smoke-remote-276.test.js": 182000,
     "test/troubleshoot-session.test.js": 6500,
-    "test/tui-interactive.test.js": 30000,
-    "test/tui-whats-new-tabs-513.test.js": 8000
+    "test/tui-interactive.test.js": 30000
   }
 }

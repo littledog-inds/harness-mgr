@@ -431,7 +431,7 @@ test('#431 force-killed fixture children in the audited tests do not inherit NOD
   /** @type {Array<[string, RegExp[]]>} */
   const expectations = [
     ['cli-matrix-373.test.js', [/async \(t\) => \{\n  t\.after\(disableV8CoverageForChildren\(\)\);/]],
-    ['cli-matrix-bugs-376-379.test.js', [/env: withoutV8Coverage\(\)/]],
+    ['cli-matrix-regressions.test.js', [/env: withoutV8Coverage\(\)/]],
     ['cli-term-dumb-sigint-150.test.js', [/runStreamingCommand\(process\.execPath, \['-e', trapScript\], \{\s*env: withoutV8Coverage\(\)/, /execCapture\(process\.execPath, \['-e', 'setTimeout\(\(\) => \{\}, 15000\);'\], \{\s*env: withoutV8Coverage\(\)/]],
     ['discover-live-install-qa.test.js', [/env: withoutV8Coverage\(\)/]],
     ['doctor-live-post-fix-1027.test.js', ['AC1: probeLspServerLive reports redacted errors', 'R3:', 'R6:', 'R21:'].map(
@@ -443,12 +443,12 @@ test('#431 force-killed fixture children in the audited tests do not inherit NOD
     ['mux-adapter-294.test.js', [/env: withoutV8Coverage\(\)/]],
     ['remote-skill-bugs-364-366.test.js', [/\['-e', helper\], \{ env: withoutV8Coverage\(\)/, /disableV8CoverageForChildren\(\)/, /restoreV8Coverage\(\);/]],
     ['smoke-remote-276.test.js', [/\[graceful\], \{ env: withoutV8Coverage\(\)/, /\[stubborn\], \{ env: withoutV8Coverage\(\)/]],
-    ['w8-adversarial-review-fallback.test.js', [/const env = stripEnvVars\(withoutV8Coverage\(\), toStrip, \{ stripPath: true \}\);/]],
-    ['w4-tui-columns-handoff.test.js', [/t\.after\(disableV8CoverageForChildren\(\)\);/]],
-    ['w7-desktop-processes-abortsignal.test.js', [/\['-e', childScript\], \{\s*env: withoutV8Coverage\(\)/]],
-    ['winget-packaging-253.test.js', [/const hostileEnv = \{\s*\.\.\.withoutV8Coverage\(\),/]],
+    ['adversarial-review-policy.test.js', [/const env = stripEnvVars\(withoutV8Coverage\(\), toStrip, \{ stripPath: true \}\);/]],
+    ['tui-columns-handoff.test.js', [/t\.after\(disableV8CoverageForChildren\(\)\);/]],
+    ['desktop-processes-abort.test.js', [/\['-e', childScript\], \{\s*env: withoutV8Coverage\(\)/]],
+    ['winget.test.js', [/const hostileEnv = \{\s*\.\.\.withoutV8Coverage\(\),/]],
     ['durability-crash-657.test.js', [/const env = boundary \? withoutV8Coverage\(baseEnv\) : baseEnv;/]],
-    ['publish-no-replace-657.test.js', [/\{ env: withoutV8Coverage\(\), encoding: 'utf8', timeout: 30_000 \}/]],
+    ['atomic-durability.test.js', [/\{ env: withoutV8Coverage\(\), encoding: 'utf8', timeout: 30_000 \}/]],
     ['remote-hardening-495.test.js', [/t\.after\(disableV8CoverageForChildren\(\)\);/]],
     ['remote-scenarios-443.test.js', [/const env = \{ \.\.\.withoutV8Coverage\(\), HM_CACHE_DIR: cacheDir/]],
   ];
@@ -457,7 +457,7 @@ test('#431 force-killed fixture children in the audited tests do not inherit NOD
     assert.match(src, /from '\.\.\/scripts\/lib\/v8-coverage-env\.mjs'/, `${file} imports the helper`);
     for (const re of patterns) assert.match(src, re, `${file}: ${re}`);
   }
-  const w4 = fs.readFileSync(path.join(REPO_ROOT, 'test', 'w4-tui-columns-handoff.test.js'), 'utf8');
+  const w4 = fs.readFileSync(path.join(REPO_ROOT, 'test', 'tui-columns-handoff.test.js'), 'utf8');
   assert.equal(w4.split('t.after(disableV8CoverageForChildren());').length - 1, 4, 'four w4 tests with force-killed fixture trees');
 
   const m373 = fs.readFileSync(path.join(REPO_ROOT, 'test', 'cli-matrix-373.test.js'), 'utf8');

@@ -67,14 +67,14 @@ function makeSampleFixture(t, extraFiles = {}) {
     'test/docs-env-vars-835.test.js': "import test from 'node:test';\ntest('env', () => {});\n",
     'test/ci-docs-sync-467.test.js': "import test from 'node:test';\ntest('ci-docs', () => {});\n",
     'test/api-json-contracts-275.test.js': "import test from 'node:test';\ntest('api-json', () => {});\n",
-    'test/desktop-catalog-214.test.js': "import test from 'node:test';\ntest('catalog', () => {});\n",
-    'test/ci-matrix-424.test.js': "import test from 'node:test';\ntest('ci-matrix', () => {});\n",
+    'test/desktop-discovery.test.js': "import test from 'node:test';\ntest('catalog', () => {});\n",
+    'test/ci-workflows-hardening.test.js': "import test from 'node:test';\ntest('ci-matrix', () => {});\n",
     'test/columns-manpage-239.test.js': "import test from 'node:test';\ntest('manpage', () => {});\n",
     'test/docs-structure.test.js': "import test from 'node:test';\ntest('docs-struct', () => {});\n",
     'test/trust-index-306.test.js': "import test from 'node:test';\ntest('trust', () => {});\n",
     'test/mcp-docs-sync.test.js': "import test from 'node:test';\ntest('mcp-docs', () => {});\n",
     'test/api-dts-docs-284.test.js': "import test from 'node:test';\ntest('api-dts', () => {});\n",
-    'test/prepublish-ci-831.test.js': "import test from 'node:test';\ntest('prepublish', () => {});\n",
+    'test/ci-triage-release.test.js': "import test from 'node:test';\ntest('prepublish', () => {});\n",
     ...extraFiles,
   };
   for (const [rel, content] of Object.entries(files)) {
@@ -150,12 +150,12 @@ test('non-JS contract triggers select matching tests for catalog, workflows, man
   assert.equal(catalogSel.fallbackToAll, false);
   assert.deepEqual(catalogSel.matchedRules, ['catalog-registry']);
   assert.ok(catalogSel.selectedTests.includes('test/api-json-contracts-275.test.js'));
-  assert.ok(catalogSel.selectedTests.includes('test/desktop-catalog-214.test.js'));
+  assert.ok(catalogSel.selectedTests.includes('test/desktop-discovery.test.js'));
 
   const workflowSel = selectAffectedTests({ changedFiles: ['.github/workflows/ci.yml'], graph });
   assert.equal(workflowSel.fallbackToAll, false);
   assert.deepEqual(workflowSel.matchedRules, ['github-workflows']);
-  assert.ok(workflowSel.selectedTests.includes('test/ci-matrix-424.test.js'));
+  assert.ok(workflowSel.selectedTests.includes('test/ci-workflows-hardening.test.js'));
   assert.ok(workflowSel.selectedTests.includes('test/ci-docs-sync-467.test.js'));
   assert.ok(workflowSel.selectedTests.includes('test/lint-codeql-workflow-757.test.js'));
 
@@ -616,7 +616,7 @@ test('live repository graph parses cleanly with zero errors and resolves scripts
   // The registry also reaches src/skill-overlap.js. Check the actual closure before the threshold applies.
   const regSel = selectAffectedTests({ changedFiles: ['catalog/registry.json'], graph, maxTests: graph.allTests.length });
   assert.equal(regSel.fallbackToAll, false, regSel.fallbackReason);
-  assert.ok(regSel.selectedTests.includes('test/doctor-lsp-unwired-911.test.js'));
+  assert.ok(regSel.selectedTests.includes('test/doctor-bloat-auth-hooks.test.js'));
   assert.ok(regSel.selectedTests.includes('test/utility-worktrunk-1328.test.js'));
   assert.ok(regSel.selectedTests.includes('test/mcp-config-1257.test.js'));
   assert.ok(regSel.selectedTests.includes('test/discover-feeds-712.test.js'));
@@ -624,13 +624,18 @@ test('live repository graph parses cleanly with zero errors and resolves scripts
   assert.ok(regSel.selectedTests.length < graph.allTests.length);
 
   for (const [file, readers] of [
+    ['scripts/build-windows-launcher.mjs', ['winget']],
+    ['scripts/build-windows-zip.mjs', ['winget']],
+    ['scripts/e2e-mcp-smoke.mjs', ['mcp-wiring-e2e', 'ci-triage-release']],
+    ['test/fixtures/ci-triage-842/sample.json', ['ci-triage-release']],
+    ['man/hm.1', ['cli-audits-safety', 'winget']],
     ['.github/workflows/pr-ac-gate.yml', ['pr-ac-gate-pending-1179']],
-    ['SECURITY.md', ['privacy-transparency-490', 'release-tap-pr-778']],
-    ['README.md', ['ci-security-lint-777']],
+    ['SECURITY.md', ['privacy-transparency-490', 'ci-triage-release']],
+    ['README.md', ['ci-workflows-hardening']],
     ['src/api.js', ['docs-freshness-835']],
     ['.github/workflows/weekly-mutation.yml', ['weekly-mutation-656']],
     ['.github/workflows/ci.yml', ['windows-ci-timeouts-1241', 'contract-baselines-653']],
-    ['docs/ci.md', ['pr-ac-gate-pending-1179', 'verify-distribution-764', 'release-tap-pr-778', 'doctor-rule-quality-923']],
+    ['docs/ci.md', ['pr-ac-gate-pending-1179', 'verify-distribution-764', 'ci-triage-release', 'doctor-rule-quality-923']],
   ]) {
     const selection = selectAffectedTests({ changedFiles: [file], graph });
     assert.equal(selection.fallbackToAll, false);
@@ -640,14 +645,14 @@ test('live repository graph parses cleanly with zero errors and resolves scripts
   }
   const docsCheck = selectAffectedTests({ changedFiles: ['scripts/docs-check.mjs'], graph });
   assert.equal(docsCheck.fallbackToAll, false);
-  for (const name of ['api-dts-docs-284', 'ci-changed-files-834', 'trust-index-306']) {
+  for (const name of ['api-dts-docs-284', 'ci-triage-release', 'trust-index-306']) {
     assert.ok(docsCheck.selectedTests.includes(`test/${name}.test.js`), name);
   }
 
   const ciSel = selectAffectedTests({ changedFiles: ['.github/workflows/ci.yml'], graph });
   assert.equal(ciSel.fallbackToAll, false);
   assert.ok(ciSel.selectedTests.includes('test/trust-index-306.test.js'));
-  assert.ok(ciSel.selectedTests.includes('test/ux-qa-pipeline-755.test.js'));
+  assert.ok(ciSel.selectedTests.includes('test/ux-qa.test.js'));
   assert.ok(ciSel.selectedTests.includes('test/tooling-typecheck-149.test.js'));
   assert.ok(ciSel.selectedTests.includes('test/tooling-oxlint-222.test.js'));
   assert.ok(ciSel.selectedTests.includes('test/cobertura-coverage-493.test.js'));

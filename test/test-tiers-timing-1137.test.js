@@ -80,12 +80,12 @@ test('#1137: 100% of test/**/*.test.{js,mjs} files belong to exactly one tier wi
   const discovered = discoverTestFiles(REPO_ROOT);
   const res = classifyTestSuite(REPO_ROOT);
 
-  assert.ok(discovered.length >= 380, `expected >= 380 test files, got ${discovered.length}`);
+  assert.ok(discovered.length >= 318, `expected >= 318 test files, got ${discovered.length}`);
   assert.deepEqual(res.orphans, [], 'zero orphaned test files allowed');
   assert.equal(res.files.length, discovered.length);
 
   const union = new Set([...res.byTier.unit, ...res.byTier.integration, ...res.byTier.scripts]);
-  assert.equal(union.size, res.files.length, 'tiers must cover 100% of test files with no duplicates');
+  assert.deepEqual([...union].sort(), discovered, 'tiers must cover every discovered file');
   assert.equal(
     res.byTier.unit.length + res.byTier.integration.length + res.byTier.scripts.length,
     res.files.length
@@ -190,19 +190,18 @@ test('#1137: hostile-env-run skips scripts-only tooling tests while keeping all 
     'test/integration.test.js',
     'test/hostile-env-652.test.js',
     'test/installers.test.js',
-    'test/doctor-host-discovery-win-1062.test.js',
+    'test/doctor-windows.test.js',
     'test/empty-catch-557.test.js',
     'test/smoke-remote-276.test.js',
-    'test/winget-packaging-253.test.js',
+    'test/winget.test.js',
     'test/fuzz-monkey-lifecycle-qa-630.test.js',
     'test/upstream-harness-acceptance-650.test.js',
     'test/verify-distribution-764.test.js',
     'test/fetch-published-tarball-1056.test.js',
-    'test/winget-assets-796.test.js',
     'test/util-rustup-actionable-1104.test.js',
     'test/fuzz-monkey-downlevel-dropped-pm-1153.test.js',
     'test/tui-style-guide-1215.test.js',
-    'test/ux-gallery-448.test.js',
+    'test/ux-qa.test.js',
   ]) {
     assert.ok(runtimeTier.files.includes(required), `${required} must remain in hostile-env runtime tier`);
   }
@@ -210,9 +209,9 @@ test('#1137: hostile-env-run skips scripts-only tooling tests while keeping all 
   // Scripts-only tooling/workflow/docs tests are skipped in hostile-env runtime tier.
   for (const toolingOnly of [
     'test/size-ratchet-559.test.js',
-    'test/ci-matrix-424.test.js',
+    'test/ci-workflows-hardening.test.js',
     'test/docs-structure.test.js',
-    'test/review-admission-537.test.js',
+    'test/adversarial-review-policy.test.js',
   ]) {
     assert.ok(runtimeTier.skipped.includes(toolingOnly), `${toolingOnly} should be skipped in hostile-env runtime tier`);
     assert.ok(!runtimeTier.files.includes(toolingOnly));

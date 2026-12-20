@@ -67,10 +67,10 @@ export const UNIVERSAL_FULL_SUITE_FILES = new Set([
  * @type {Readonly<Record<string, readonly string[]>>}
  */
 export const SCRIPT_SUBPROCESS_TESTS = Object.freeze({
-  'scripts/build-windows-launcher.mjs': ['test/winget-packaging-253.test.js', 'test/winget-win-arm64-1019.test.js'],
-  'scripts/build-windows-zip.mjs': ['test/winget-packaging-253.test.js'],
-  'scripts/docs-check.mjs': ['test/api-dts-docs-284.test.js', 'test/ci-changed-files-834.test.js', 'test/trust-index-306.test.js'],
-  'scripts/e2e-mcp-smoke.mjs': ['test/mcp-e2e-gate-477.test.js', 'test/mcp-e2e-coverage-554.test.js', 'test/ci-changed-files-834.test.js'],
+  'scripts/build-windows-launcher.mjs': ['test/winget.test.js'],
+  'scripts/build-windows-zip.mjs': ['test/winget.test.js'],
+  'scripts/docs-check.mjs': ['test/api-dts-docs-284.test.js', 'test/ci-triage-release.test.js', 'test/trust-index-306.test.js'],
+  'scripts/e2e-mcp-smoke.mjs': ['test/mcp-wiring-e2e.test.js', 'test/ci-triage-release.test.js'],
   'scripts/flake-detector.mjs': ['test/nightly-qa-658.test.js'],
   'scripts/live-mutate-e2e.mjs': ['test/live-mutate-bugs-380-382.test.js'],
   'scripts/verify-bare-distro-smoke.mjs': ['test/verify-distribution-764.test.js'],
@@ -91,8 +91,8 @@ export const NON_JS_TRIGGER_RULES = Object.freeze([
       const fixed = [
         'test/api-json-contracts-275.test.js',
         'test/appearance-prefs-303.test.js',
-        'test/ci-changed-files-834.test.js',
-        'test/ci-link-check-498.test.js',
+        'test/ci-triage-release.test.js',
+        'test/ci-workflows-hardening.test.js',
         'test/cli-ascii-glyphs-331.test.js',
         'test/cli-error-debug-pager-233-234.test.js',
         'test/cli-help-quiet-plain-231-232.test.js',
@@ -101,8 +101,7 @@ export const NON_JS_TRIGGER_RULES = Object.freeze([
         'test/color-icons-policy-229-235.test.js',
         'test/config-parity-gate-304.test.js',
         'test/config-session-overrides-305.test.js',
-        'test/desktop-catalog-214.test.js',
-        'test/desktop-apps-637.test.js',
+        'test/desktop-discovery.test.js',
         'test/dirty-network-clock-skew-qa-654.test.js',
         'test/discover-compat.test.js',
         'test/discover-env-scope-319.test.js',
@@ -111,7 +110,7 @@ export const NON_JS_TRIGGER_RULES = Object.freeze([
         'test/discover-subcategories-277.test.js',
         'test/docs-commands-validation.test.js',
         'test/docs-freshness-835.test.js',
-        'test/doctor-lsp-unwired-911.test.js',
+        'test/doctor-bloat-auth-hooks.test.js',
         'test/e2e-lifecycle-smoke-615.test.js',
         'test/fixes-261-catalog.test.js',
         'test/gitignore-hardening-1009.test.js',
@@ -129,10 +128,10 @@ export const NON_JS_TRIGGER_RULES = Object.freeze([
         'test/skill-categories.test.js',
         'test/telemetry-302.test.js',
         'test/tty-progress-236.test.js',
-        'test/tui-ux-p1-368-370.test.js',
+        'test/tui-layout-primitives.test.js',
         'test/uninstall-614.test.js',
-        'test/update-registry-746.test.js',
-        'test/winget-packaging-253.test.js',
+        'test/update-routing.test.js',
+        'test/winget.test.js',
       ];
       const pattern = allTests.filter((t) => /^test\/[^/]*(?:catalog|registry)[^/]*\.test\.(?:js|mjs)$/.test(t));
       return [...fixed, ...pattern];
@@ -142,7 +141,7 @@ export const NON_JS_TRIGGER_RULES = Object.freeze([
     id: 'package-manifest',
     match: (relPath) => relPath === 'package.json' || relPath === 'package-lock.json',
     select: () => [
-      'test/prepublish-ci-831.test.js',
+      'test/ci-triage-release.test.js',
       'test/ci-docs-sync-467.test.js',
       'test/release-automation.test.js',
       'test/docs-freshness-835.test.js',
@@ -173,27 +172,24 @@ export const NON_JS_TRIGGER_RULES = Object.freeze([
       'test/hostile-env-652.test.js',
       'test/installers.test.js',
       'test/lint-codeql-workflow-757.test.js',
-      'test/mcp-e2e-gate-477.test.js',
+      'test/mcp-wiring-e2e.test.js',
       'test/milestone-rebalance.test.js',
       'test/nightly-qa-658.test.js',
       'test/pr-ac-gate-pending-1179.test.js',
       'test/pr-operational-labels.test.js',
-      'test/prepublish-ci-831.test.js',
-      'test/refactor-485-doctor-fixers-modularize.test.js',
+      'test/architecture-modularization.test.js',
       'test/release-automation.test.js',
-      'test/release-tap-pr-778.test.js',
-      'test/review-effort-ramp-1091.test.js',
-      'test/security-alerts-monitor-493.test.js',
+      'test/adversarial-review-policy.test.js',
       'test/tooling-oxlint-222.test.js',
       'test/tooling-typecheck-149.test.js',
       'test/trust-index-306.test.js',
       'test/trust-index-guard-466.test.js',
       'test/upstream-drift-724.test.js',
       'test/upstream-harness-acceptance-650.test.js',
-      'test/ux-qa-pipeline-755.test.js',
-      'test/v291-scanner-rules-infra-350-358.test.js',
+      'test/ux-qa.test.js',
+      'test/doctor-v29-regressions.test.js',
       'test/verify-distribution-764.test.js',
-      'test/winget-packaging-253.test.js',
+      'test/winget.test.js',
     ],
   },
   {
@@ -206,10 +202,10 @@ export const NON_JS_TRIGGER_RULES = Object.freeze([
       'test/generated-docs-merge-788.test.js',
       'test/cli-help-quiet-plain-231-232.test.js',
       'test/cli-matrix-373.test.js',
-      'test/cli-update-dry-run-check-935.test.js',
+      'test/cli-audits-safety.test.js',
       'test/no-input-confirm-guards-230.test.js',
       'test/homebrew-tap-252.test.js',
-      'test/winget-packaging-253.test.js',
+      'test/winget.test.js',
       'test/release-automation.test.js',
       'test/docs-structure.test.js',
       ...allTests.filter((t) => /^test\/[^/]*manpage[^/]*\.test\.(?:js|mjs)$/.test(t)),
@@ -222,7 +218,7 @@ export const NON_JS_TRIGGER_RULES = Object.freeze([
       const selected = [
         ...allTests.filter((t) => /^test\/docs-.*\.test\.(?:js|mjs)$/.test(t)),
         'test/ci-docs-sync-467.test.js',
-        'test/ci-link-check-498.test.js',
+        'test/ci-workflows-hardening.test.js',
         'test/generated-docs-merge-788.test.js',
         'test/trust-index-306.test.js',
         'test/trust-index-guard-466.test.js',
@@ -272,7 +268,7 @@ export const NON_JS_TRIGGER_RULES = Object.freeze([
       relPath.startsWith('test/fixtures/fuzz-monkey-dedupe-843/'),
     select: (relPath, allTests) => {
       if (relPath.startsWith('test/fixtures/ci-triage-842/')) {
-        return ['test/ci-failure-triage-842.test.js'];
+        return ['test/ci-triage-release.test.js'];
       }
       return allTests.filter((t) => /fuzz-monkey-dedupe/.test(t));
     },

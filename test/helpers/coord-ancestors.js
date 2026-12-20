@@ -1,5 +1,8 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { rmTemp } from './rm-temp.js';
 
 // Sibling test workers change timestamps in the shared temp directory or Windows profile.
 // Pin only those timestamps above the fixture. Keep its entire subtree and all identities live.
@@ -29,4 +32,25 @@ export function pinSharedAncestorTimes(t, root) {
     }
     return st;
   });
+}
+
+// Windows lock checks use the account profile even when USERPROFILE is set.
+// Give the test and its CLI children the same private profile, with real ACL checks.
+export function bindCoordProfile(t, profile) {
+  const userInfo = os.userInfo;
+  t.mock.method(os, 'userInfo', (options) => ({ ...userInfo(options), homedir: profile }));
+  pinSharedAncestorTimes(t, profile);
+}
+
+export function isolateCoordProfile(t, parent = os.userInfo().homedir) {
+  const profile = fs.realpathSync.native(fs.mkdtempSync(path.join(parent, 'hm-coord-test-')));
+  t.after(() => rmTemp(profile));
+  bindCoordProfile(t, profile);
+  const preload = path.join(profile, 'profile.mjs');
+  fs.writeFileSync(preload, `
+    import { mock } from 'node:test';
+    import { bindCoordProfile } from ${JSON.stringify(import.meta.url)};
+    bindCoordProfile({ mock }, ${JSON.stringify(profile)});
+  `, { flag: 'wx' });
+  return ['--import', pathToFileURL(preload).href];
 }
