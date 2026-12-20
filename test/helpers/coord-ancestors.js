@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { clearWindowsCoordParentCache } from '../../src/windows-coord-parent.js';
 import { rmTemp } from './rm-temp.js';
 
 // Sibling test workers change timestamps in the shared temp directory or Windows profile.
@@ -53,4 +54,17 @@ export function isolateCoordProfile(t, parent = os.userInfo().homedir) {
     bindCoordProfile({ mock }, ${JSON.stringify(profile)});
   `, { flag: 'wx' });
   return ['--import', pathToFileURL(preload).href];
+}
+
+// Windows wipe locks use the OS profile even with a private cacheDir. Other workers'
+// lock files can invalidate the directory timestamps during a refresh.
+export function isolateWindowsCoordProfile(t) {
+  if (process.platform !== 'win32') return null;
+  const profile = fs.realpathSync.native(fs.mkdtempSync(path.join(os.userInfo().homedir, 'hm-coord-')));
+  t.after(() => {
+    clearWindowsCoordParentCache();
+    rmTemp(profile);
+  });
+  bindCoordProfile(t, profile);
+  return profile;
 }

@@ -5,9 +5,8 @@ import path from 'node:path';
 import childProcess, { execFileSync, spawnSync, execFile } from 'node:child_process';
 import os from 'node:os';
 import { checkAtomicAliasAsync, lockWriteTarget, writeTargetLockPath, stageHasPosixNames } from '../src/atomic-stage.js';
-import { pinSharedAncestorTimes } from './helpers/coord-ancestors.js';
+import { isolateWindowsCoordProfile } from './helpers/coord-ancestors.js';
 import { CACHE_COORD_DIR_NAME } from '../src/coord-parents.js';
-import { clearWindowsCoordParentCache } from '../src/windows-coord-parent.js';
 import { getCacheWipeLockPath, readFileHash, writeFileAtomic } from '../src/fs-safe.js';
 import { createBackupSnapshot, restoreBackupSnapshot, restoreBackupSnapshotAsync } from '../src/backup.js';
 import { resolveAuthoritativeWindowsSystemRoot } from '../src/win-system-root.js';
@@ -936,18 +935,7 @@ test('#657 registry cache comparison preserves an edit after its timestamp check
 
 function registrySandbox(t) {
   const opts = sandbox(t);
-  if (process.platform === 'win32') {
-    // Windows uses the account profile for wipe locks, even with a private cacheDir.
-    // Other workers' lock files can invalidate the directory timestamps during a refresh.
-    const user = os.userInfo();
-    const profile = fs.realpathSync.native(fs.mkdtempSync(path.join(user.homedir, 'hm-657-')));
-    t.after(() => {
-      clearWindowsCoordParentCache();
-      rmTemp(profile);
-    });
-    t.mock.method(os, 'userInfo', () => ({ ...user, homedir: profile }));
-    pinSharedAncestorTimes(t, profile);
-  }
+  isolateWindowsCoordProfile(t);
   const oldDir = process.env.HM_CONFIG_DIR;
   process.env.HM_CONFIG_DIR = opts.configDir;
   t.after(() => {
