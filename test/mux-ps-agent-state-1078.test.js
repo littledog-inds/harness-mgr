@@ -699,8 +699,11 @@ test('#1078: Utility helpers sort stably and format plain badges cleanly', () =>
   assert.equal(formatAgentStatusPlainLabel(null), '');
 });
 
-test('#1078 review hardening: process probes finish before optional status, stopped app does not mislabel, per-process muxPanes validated, and refresh preserves selection', async () => {
+test('#1078 review hardening: process probes finish before optional status, stopped app does not mislabel, per-process muxPanes validated, and refresh preserves selection', async (t) => {
   // 1. At concurrency: 1, a slow program_status on pane 1 must NOT starve pane 2's required process probe
+  // Advance time only inside the slow probe. Host scheduling must not consume the scan budget.
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const probes = [];
   const slowStatusConcurrency1 = await listRexPanes({
     binary: '/usr/local/bin/rex',
     concurrency: 1,
@@ -724,6 +727,7 @@ test('#1078 review hardening: process probes finish before optional status, stop
         };
       }
       const payload = JSON.parse(args[6]);
+      probes.push([payload.method, payload.block_id]);
       if (payload.method === 'process') {
         return {
           ok: true,
@@ -733,18 +737,26 @@ test('#1078 review hardening: process probes finish before optional status, stop
         };
       }
       if (payload.block_id === BLK_SLOW_STATUS) {
-        await new Promise((r) => setTimeout(r, 300));
+        t.mock.timers.tick(100);
       }
       return { ok: true, code: 0, stdout: JSON.stringify({ records: [{ state: 'working' }] }), stderr: '' };
     },
   });
+  t.mock.timers.reset();
   assert.equal(slowStatusConcurrency1.ok, true);
+  assert.deepEqual(probes, [
+    ['process', BLK_SLOW_STATUS],
+    ['process', BLK_WORKING],
+    ['program_status', BLK_SLOW_STATUS],
+    ['program_status', BLK_WORKING],
+  ]);
   assert.deepEqual(
     slowStatusConcurrency1.panes.map((p) => p.paneId),
     [BLK_SLOW_STATUS, BLK_WORKING],
     'Both panes must survive even when first pane has a slow program_status at concurrency 1'
   );
   assert.equal(slowStatusConcurrency1.panes[0].agentStatus, null);
+  assert.equal(slowStatusConcurrency1.panes[1].agentStatus?.state, 'working');
 
   // 2. Active-process command match must NOT copy an app-derived harnessId for a stopped harness
   const procInfoStoppedApp = {

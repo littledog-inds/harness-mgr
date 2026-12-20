@@ -2446,14 +2446,14 @@ test('tui/ecosystem: harnesses, items, rail, master layouts, inspector, and acti
 // 9. scripts/check-coverage.mjs
 // ═════════════════════════════════════════════════════════════════════════════
 
-test('check-coverage: the default branch floor accepts 79% and rejects a shortfall', async () => {
+test('check-coverage: the default branch floor accepts 80% and rejects a shortfall', async () => {
   const { checkThresholds, parseCliArgs } = await import('../scripts/check-coverage.mjs');
   const options = parseCliArgs([]);
-  const totals = { linesPct: 100, branchesPct: 79, functionsPct: 100 };
+  const totals = { linesPct: 100, branchesPct: 80, functionsPct: 100 };
   assert.equal(checkThresholds(totals, options).ok, true);
-  const below = { ...totals, branchesPct: 78.99 };
-  assert.deepEqual(checkThresholds(below, options).failures, ['Branches 78.99% < 79.00%']);
-  assert.equal(checkThresholds(below, parseCliArgs(['--min-branches=78'])).ok, true);
+  const below = { ...totals, branchesPct: 79.99 };
+  assert.deepEqual(checkThresholds(below, options).failures, ['Branches 79.99% < 80.00%']);
+  assert.equal(checkThresholds(below, parseCliArgs(['--min-branches=79'])).ok, true);
 });
 
 test('check-coverage: LCOV same-name function merging and missing-file accounting', async () => {
