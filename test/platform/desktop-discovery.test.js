@@ -2332,7 +2332,7 @@ test('#936: cross-platform placeholder versions in Linux/Windows desktop stamps 
       code: 0,
       stdout: JSON.stringify({
         appxOk: true,
-        appx: [{ Name: 'Claude', Version: '0.0.0.0', Architecture: 'Arm64', InstallLocation: 'C:\\WindowsApps\\Claude' }],
+        appx: [{ Name: 'Claude', PackageFamilyName: 'Claude_pzs8sxrjxfjjc', Version: '0.0.0.0', Architecture: 'Arm64', InstallLocation: 'C:\\WindowsApps\\Claude' }],
         exeVersions: {},
       }),
       stderr: '',
