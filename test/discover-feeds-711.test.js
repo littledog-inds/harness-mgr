@@ -447,11 +447,19 @@ test('#711 CLI: hm discover feeds list|enable|disable|add|remove|refresh (--json
       assert.equal(addOut.ok, true);
       assert.equal(addOut.feed.id, 'team-feed');
 
-      const refParsed = parseCliArgs(['discover', 'feeds', 'refresh', 'team-feed', '--fresh', '--json']);
-      await cmdDiscoverFeeds(createCliContext(refParsed), { configDir, cacheDir, fetchFn: mockFetch });
-      const refOut = JSON.parse(logs.pop());
-      assert.equal(refOut.ok, true);
-      assert.equal(refOut.results[0].feedId, 'team-feed');
+      const refresh = ['discover', 'feeds', 'refresh', 'team-feed', '--fresh'];
+      const deps = { configDir, cacheDir, fetchFn: mockFetch };
+      await cmdDiscoverFeeds(createCliContext(parseCliArgs([...refresh, '--json'])), deps);
+      assert.deepEqual(JSON.parse(logs.pop()), {
+        ok: true,
+        offline: false,
+        results: [{
+          feedId: 'team-feed', ok: true, cached: false, stale: false,
+          offline: false, persisted: true, itemCount: 2,
+        }],
+      });
+      await cmdDiscoverFeeds(createCliContext(parseCliArgs(refresh)), deps);
+      assert.deepEqual(logs.splice(0).map(stripAnsi), ['  team-feed: refreshed (2)']);
 
       const rmParsed = parseCliArgs(['discover', 'feeds', 'remove', 'team-feed', '--json']);
       await cmdDiscoverFeeds(createCliContext(rmParsed), { configDir, cacheDir });
@@ -467,6 +475,69 @@ test('#711 CLI: hm discover feeds list|enable|disable|add|remove|refresh (--json
     if (prevCacheDir === undefined) delete process.env.HM_CACHE_DIR;
     else process.env.HM_CACHE_DIR = prevCacheDir;
   }
+});
+
+test('#1350 CLI: plain list, toggles and offline refresh preserve exact rows and exit codes', (t) => {
+  const dirs = makeTempEnv();
+  t.after(() => rmTemp(dirs.root));
+  function run(...args) {
+    const result = runHmCli(['discover', 'feeds', ...args], dirs);
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.replaceAll('\r\n', '\n');
+  }
+
+  const list = run('list', '--plain').split('\n');
+  assert.equal(list.pop(), '');
+  assert.ok(list.every((line) => line.split('\t').length === 5));
+  assert.ok(list.includes('essential\tbuiltin-local\tenabled\tbuilt-in local\t-'));
+  assert.equal(run('enable', 'HACKERNEWS', '--plain', '--quiet'), 'enable\thackernews\n');
+  assert.equal(loadConfig(dirs).discover.feeds.hackernews, true);
+  assert.equal(run('disable', 'hackernews', '--plain'), 'disable\thackernews\n');
+  assert.equal(loadConfig(dirs).discover.feeds.hackernews, false);
+  assert.equal(run('refresh', 'github-breakouts', '--offline', '--plain'),
+    'refresh\tgithub-breakouts\terror\t0\tfalse\ttrue\n');
+  assert.equal(run('refresh', 'github-breakouts', '--offline'),
+    '  github-breakouts: failed — Offline mode enabled\n');
+  assert.equal(run('enable', 'hackernews'), 'Enabled discovery feed hackernews (Hacker News).\n');
+});
+
+test('#1350 CLI: plain custom feed lifecycle, mixed refresh results and empty subscriptions', async (t) => {
+  const { root, configDir, cacheDir } = makeTempEnv();
+  t.after(() => rmTemp(root));
+  const prevExitCode = process.exitCode;
+  t.after(() => { process.exitCode = prevExitCode; });
+  const url = 'https://feeds.example.com/team.json';
+  const lines = [];
+  t.mock.method(console, 'log', (line) => lines.push(line));
+  let failTeam = false;
+  const fetchFn = async (target) => {
+    if (String(target) !== url || failTeam) throw new Error('network\tfailure\nextra line');
+    return new Response(JSON.stringify(makeSampleFeed('team-feed')));
+  };
+  async function plain(...args) {
+    const parsed = parseCliArgs(['discover', 'feeds', ...args, '--plain']);
+    process.exitCode = undefined;
+    await cmdDiscoverFeeds(createCliContext(parsed), { configDir, cacheDir, fetchFn });
+    return lines.splice(0);
+  }
+
+  assert.deepEqual(await plain('add', url), ['add\tteam-feed\t2']);
+  assert.deepEqual(await plain('refresh', 'team-feed', '--fresh'), ['refresh\tteam-feed\tok\t2\tfalse\tfalse']);
+  assert.equal(process.exitCode, undefined);
+  assert.deepEqual(await plain('refresh', 'team-feed'), ['refresh\tteam-feed\tok\t2\ttrue\tfalse']);
+  assert.deepEqual(await plain('refresh', '--fresh'), [
+    'refresh\tgithub-breakouts\terror\t0\tfalse\tfalse',
+    'refresh\tteam-feed\tok\t2\tfalse\tfalse',
+  ]);
+  assert.equal(process.exitCode, 1);
+  failTeam = true;
+  assert.deepEqual(await plain('refresh', 'team-feed', '--fresh'), ['refresh\tteam-feed\terror\t2\ttrue\tfalse']);
+  assert.equal(process.exitCode, 1);
+  assert.deepEqual(await plain('remove', url), ['remove\tteam-feed']);
+  assert.equal(loadConfig({ configDir }).discover.feeds.custom.length, 0);
+  assert.deepEqual(await plain('disable', 'github-breakouts'), ['disable\tgithub-breakouts']);
+  assert.deepEqual(await plain('refresh'), []);
+  assert.equal(process.exitCode, undefined);
 });
 
 test('#711 trust boundary & TUI: vetted matches keep install, unvetted blocked everywhere, feed pills/badges/toggles render cleanly', async (t) => {
@@ -904,15 +975,20 @@ test('#711 review regressions: CLI --feed filtering, bundled isolation, installe
   process.env.HM_CONFIG_DIR = configDir;
   try {
     process.exitCode = undefined;
-    const ctx = createCliContext(parseCliArgs(['discover', 'feeds', 'refresh', 'hackernews', '--fresh', '--json']));
-    await cmdDiscoverFeeds(ctx, {
+    const refresh = (format) => createCliContext(parseCliArgs(['discover', 'feeds', 'refresh', 'hackernews', '--fresh', format]));
+    const deps = {
       configDir,
       cacheDir: fileBlockingCache,
       fetchFn: async () => new Response(JSON.stringify(makeSampleFeed('hackernews')), { status: 200 }),
-    });
+    };
+    await cmdDiscoverFeeds(refresh('--json'), deps);
     const out = JSON.parse(logs.pop());
     assert.equal(out.ok, false);
     assert.equal(out.results[0].persisted, false);
+    assert.equal(process.exitCode, 1);
+    process.exitCode = undefined;
+    await cmdDiscoverFeeds(refresh('--plain'), deps);
+    assert.deepEqual(logs, ['refresh\thackernews\terror\t2\tfalse\tfalse']);
     assert.equal(process.exitCode, 1);
   } finally {
     console.log = origLog;
