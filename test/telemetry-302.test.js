@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PassThrough } from 'node:stream';
+import { Worker } from 'node:worker_threads';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -664,6 +665,58 @@ test('#302: recordTelemetryDeltasAsync batches writes off-thread and respects on
     assert.deepEqual(readUsageStats({ cacheDir: sb.cacheDir }).stats.command, { doctor: 2 });
   } finally {
     sb.cleanup();
+  }
+});
+
+test('#1367: Windows telemetry worker retries only transient lock failures and rechecks consent', async (t) => {
+  const transient = ['EPERM', 'EBUSY', 'EACCES', 'EEXIST'];
+  for (const scenario of [
+    { name: 'sharing violations and contention', faults: transient, reason: null },
+    { name: 'persistent sharing violation', faults: Array(8).fill('EBUSY'), persistent: true, reason: 'lock-error' },
+    { name: 'permanent I/O failure', faults: ['ENOSPC'], reason: 'lock-error' },
+    { name: 'purge during backoff', faults: ['EPERM'], optOut: true, reason: 'not-opted-in' },
+    { name: 'profile ACL denial', faults: [], deny: true, reason: 'lock-error' },
+  ]) {
+    await t.test(scenario.name, { timeout: 15_000 }, async (t) => {
+      const sb = createSandbox('hm-1367-', { telemetry: true });
+      t.after(() => sb.cleanup());
+      const worker = new Worker(new URL('./helpers/telemetry-lock-worker.js', import.meta.url), {
+        env: sb.env(),
+        workerData: {
+          __hmTelemetryWorker: true,
+          home: fs.realpathSync.native(sb.home),
+          ...scenario,
+          deltas: { command: { doctor: 2 }, tuiTab: { ecosystem: 1 } },
+          opts: { configDir: sb.configDir, cacheDir: sb.cacheDir },
+        },
+      });
+      t.after(() => worker.terminate());
+      const attempts = [];
+      const results = [];
+      await new Promise((resolve, reject) => {
+        worker.on('message', msg => msg.attempt ? attempts.push(msg.attempt) : results.push(msg));
+        worker.once('error', reject);
+        worker.once('exit', code => code ? reject(new Error(`Worker exited ${code}`)) : resolve());
+      });
+      assert.equal(results.length, 1);
+      assert.equal(results[0].reason, scenario.reason);
+      assert.equal(results[0].recorded, scenario.reason === null);
+      if (scenario.persistent) {
+        // One initial open and at most six transient retries within the lock deadline.
+        assert.ok(attempts.length > 1 && attempts.length <= 7);
+      } else {
+        const acquired = !scenario.reason || scenario.optOut;
+        assert.deepEqual(attempts, acquired ? [...scenario.faults, 'success'] : scenario.faults);
+      }
+      assert.deepEqual(fs.readdirSync(path.join(sb.home, CACHE_COORD_DIR_NAME)), []);
+      if (scenario.reason) {
+        assert.equal(fs.existsSync(sb.statsPath), false);
+      } else {
+        const { stats } = readUsageStats({ cacheDir: sb.cacheDir });
+        assert.deepEqual(stats.command, { doctor: 2 });
+        assert.deepEqual(stats.tuiTab, { ecosystem: 1 });
+      }
+    });
   }
 });
 
