@@ -1302,6 +1302,13 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | `recordError` | Records one redacted, fingerprinted error in errors.jsonl (0600), merging repeats into one record; writes nothing when errorJournalEnabled is false or under an unisolated test runner. |
 | `updateErrorJournal` | Rewrites <configDir>/errors.jsonl atomically with mode 0600 while holding an O_EXCL writer lock, keeping at most 200 redacted records. |
 
+### [`src/exclusive-file.js`](../src/exclusive-file.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `removeOwnedFile` | Checks the file type, device, inode and creation time before each unlink attempt. |
+| `writeExclusiveFile` | Creates an exclusive file with mode 0600 by default, records its identity and closes the descriptor once. |
+
 ### [`src/file-lock.js`](../src/file-lock.js)
 
 | Symbol | Boundary |
@@ -1313,7 +1320,7 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | Symbol | Boundary |
 | --- | --- |
 | `releaseFileLock` | Removes a PID lockfile only when its owner record matches this process and token. |
-| `tryCreateLockFile` | Creates an exclusive 0600 PID lockfile and removes it again if the owner record cannot be written. |
+| `tryCreateLockFile` | Creates an exclusive 0600 PID lockfile and checks ownership before cleanup on write or close failure. |
 | `writeFileAtomic` | Atomically writes files via exclusive sibling temp files (O_CREAT\|O_EXCL), explicit POSIX mode 0600, fsync, and bounded Windows rename retries. |
 
 ### [`src/inventory-cache.js`](../src/inventory-cache.js)

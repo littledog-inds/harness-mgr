@@ -173,7 +173,11 @@ test('health probe: a binary that exits non-zero without a version is broken (ru
   fakeBin(bin, 'rust-analyzer', { out: "error: Unknown binary 'rust-analyzer' in official toolchain 'stable'", code: 1 });
   fakeBin(bin, 'clangd', { out: 'clangd version 19.1.0' });
   const registry = { lsps: RAW_REGISTRY.lsps.filter((l) => l.id === 'lsp-rust-analyzer' || l.id === 'lsp-clangd') };
-  const base = { homeDir: home, pathEnv: bin, env: { PATH: bin }, cwd, registry, useVersionCache: false, skipCacheWrite: true };
+  // Test exit status and version parsing independently of the interactive 1.5s timeout.
+  const base = {
+    homeDir: home, pathEnv: bin, env: { PATH: bin }, cwd, registry,
+    useVersionCache: false, skipCacheWrite: true, versionTimeoutMs: 5000,
+  };
   const unprobed = scanLsps(base);
   assert.ok(unprobed.every((r) => r.status === 'ok'), 'no probe: no health verdict');
   const recs = scanLsps({ ...base, probeVersions: true });
@@ -188,9 +192,10 @@ test('health probe: a binary that exits non-zero without a version is broken (ru
   // The async probe (TUI / hm ecosystem) gives the same verdict.
   const { probeLspVersionsAsync } = await import('../src/ecosystem/lsps.js');
   const fresh = scanLsps(base);
-  await probeLspVersionsAsync(fresh, { homeDir: home, pathEnv: bin, env: { PATH: bin }, cwd, useVersionCache: false, skipCacheWrite: true });
+  await probeLspVersionsAsync(fresh, base);
   assert.equal(fresh.find((r) => r.id === 'lsp-rust-analyzer').status, 'broken');
   assert.equal(fresh.find((r) => r.id === 'lsp-clangd').status, 'ok');
+  assert.equal(fresh.find((r) => r.id === 'lsp-clangd').version, '19.1.0');
 
   // Doctor words the finding as a failed health check.
   const { checkEcosystemHealth } = await import('../src/doctor/ecosystem-health.js');

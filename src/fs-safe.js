@@ -5,6 +5,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 
 import { assertAtomicDestination, checkAtomicAlias, stageHasPosixNames, lockWriteTarget, stagePrefix, reapAbandonedStages } from './atomic-stage.js';
+import { claimRecoveryGuard, matchesExclusiveFile, ownsGuardChain, publishLockRecord, releaseRecoveryGuard, writeExclusiveFile, writeExclusiveLock } from './exclusive-file.js';
 import { retryWinTransient, sleepSyncMs } from './file-lock.js';
 import { publishNoReplace, isHardLinkUnavailable } from './publish-no-replace.js';
 import { coordParentCandidates, isWindowsCoordMarkerPotentiallyUnreadable, tryPrepareCoordDirInParent, withLockedCoordParent } from './coord-parents.js';
@@ -140,13 +141,7 @@ export function writeFileAtomic(destPath, data, opts = {}) {
       ? Buffer.from(data.buffer, data.byteOffset, data.byteLength)
       : Buffer.from(String(data), encoding);
 
-  const writeFlags =
-    (fsOps.constants?.O_CREAT ?? fs.constants.O_CREAT) |
-    (fsOps.constants?.O_EXCL ?? fs.constants.O_EXCL) |
-    (fsOps.constants?.O_WRONLY ?? fs.constants.O_WRONLY);
-
-  let fd = null;
-  let createdTmp = false;
+  let createdTmp = null;
   let renamed = false;
   let failure = null;
   let cleanupError = null;
@@ -159,40 +154,40 @@ export function writeFileAtomic(destPath, data, opts = {}) {
     }
 
     if (opts.expectedHash !== undefined) reapAbandonedStages(dir, prefix, fsOps, opts.stageIndex);
-    fd = fsOps.openSync(tmpPath, writeFlags, safeMode);
-    createdTmp = true;
-    const createOnly = opts.expectedHash === null ||
-      (opts.expectedHash === undefined && !opts.publishExclusive && !opts.publishStaged && alias === 'missing' && !stageHasPosixNames(fd, dir));
+    let createOnly = false;
+    const stage = writeExclusiveFile(tmpPath, (fd) => {
+      createOnly = opts.expectedHash === null ||
+        (opts.expectedHash === undefined && !opts.publishExclusive && !opts.publishStaged && alias === 'missing' && !stageHasPosixNames(fd, dir));
 
-    let offset = 0;
-    while (offset < buf.length) {
-      const written = fsOps.writeSync(fd, buf, offset, buf.length - offset);
-      if (written <= 0) {
-        throw new Error(`Short write while persisting ${path.basename(destPath)}`);
+      let offset = 0;
+      while (offset < buf.length) {
+        const written = fsOps.writeSync(fd, buf, offset, buf.length - offset);
+        if (written <= 0) {
+          throw new Error(`Short write while persisting ${path.basename(destPath)}`);
+        }
+        offset += written;
       }
-      offset += written;
-    }
 
-    if (!isWin) {
-      if (typeof fsOps.fchmodSync === 'function') {
-        fsOps.fchmodSync(fd, safeMode);
-      } else if (typeof fsOps.chmodSync === 'function') {
-        fsOps.chmodSync(tmpPath, safeMode);
-      }
-    }
-
-    if (shouldFsync && typeof fsOps.fsyncSync === 'function') {
-      try {
-        fsOps.fsyncSync(fd);
-      } catch (fsyncErr) {
-        if (!(opts.ignorableFsyncCodes ?? IGNORABLE_FSYNC_CODES).has(fsyncErr?.code || '')) {
-          throw fsyncErr;
+      if (!isWin) {
+        if (typeof fsOps.fchmodSync === 'function') {
+          fsOps.fchmodSync(fd, safeMode);
+        } else if (typeof fsOps.chmodSync === 'function') {
+          fsOps.chmodSync(tmpPath, safeMode);
         }
       }
-    }
 
-    fsOps.closeSync(fd);
-    fd = null;
+      if (shouldFsync && typeof fsOps.fsyncSync === 'function') {
+        try {
+          fsOps.fsyncSync(fd);
+        } catch (fsyncErr) {
+          if (!(opts.ignorableFsyncCodes ?? IGNORABLE_FSYNC_CODES).has(fsyncErr?.code || '')) {
+            throw fsyncErr;
+          }
+        }
+      }
+    }, fsOps, safeMode);
+    createdTmp = stage.identity;
+    if (stage.ok === false) throw stage.error;
 
     if (typeof opts.expectedHash === 'string' || (!createOnly && alias === 'exists')) {
       // An exclusive publisher never renames over the target: a restore replaces a moved-aside link.
@@ -246,15 +241,10 @@ export function writeFileAtomic(destPath, data, opts = {}) {
     failure = { error: err };
   } finally {
     release?.();
-    if (fd !== null) {
-      try {
-        fsOps.closeSync(fd);
-      } catch { /* best-effort fd close */ }
-    }
     if (createdTmp && !renamed) {
       for (let attempt = 0; ; attempt++) {
         try {
-          fsOps.unlinkSync(tmpPath);
+          if (matchesExclusiveFile(tmpPath, createdTmp, fsOps)) fsOps.unlinkSync(tmpPath);
           break;
         } catch (err) {
           if (err.code === 'ENOENT') break;
@@ -555,40 +545,27 @@ export function createLockToken() {
 
 /**
  * Create a PID lockfile once, with `O_CREAT | O_EXCL` and mode 0600. A lockfile that was created but
- * could not be written is removed.
+ * could not be written is removed only if the entry still belongs to this attempt.
  *
  * @param {string} lockPath
  * @param {string} token
  * @returns {{ ok: true } | { ok: false, error: Error & { code?: string }, opened: boolean }}
  * @feature config-writes
- * @boundary Creates an exclusive 0600 PID lockfile and removes it again if the owner record cannot be written.
+ * @boundary Creates an exclusive 0600 PID lockfile and checks ownership before cleanup on write or close failure.
  */
 export function tryCreateLockFile(lockPath, token) {
-  let fd = null;
-  let opened = false;
-  try {
-    fd = fs.openSync(lockPath, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY, 0o600);
-    opened = true;
-    const buf = Buffer.from(JSON.stringify({ pid: process.pid, token, createdAt: Date.now() }) + '\n', 'utf8');
+  const record = JSON.stringify({ pid: process.pid, token, createdAt: Date.now() }) + '\n';
+  const result = writeExclusiveLock(lockPath, record, (fd) => {
+    const buf = Buffer.from(record, 'utf8');
     let offset = 0;
     while (offset < buf.length) {
       const written = fs.writeSync(fd, buf, offset, buf.length - offset);
       if (written <= 0) throw Object.assign(new Error('Short write while writing lock payload'), { code: 'EIO' });
       offset += written;
     }
-    fs.closeSync(fd);
-    return { ok: true };
-  } catch (error) {
-    if (opened) {
-      try {
-        fs.closeSync(/** @type {number} */ (fd));
-      } catch { /* best-effort fd close */ }
-      try {
-        fs.unlinkSync(lockPath);
-      } catch { /* best-effort rollback of partial lock file */ }
-    }
-    return { ok: false, error, opened };
-  }
+  });
+  if (result.ok === false) return { ok: false, error: result.error, opened: result.opened };
+  return { ok: true };
 }
 
 /**
@@ -867,37 +844,6 @@ function handleLockUnavailable(opts, reason, code = 'LOCK_BUSY') {
 }
 
 /**
- * Acquire the exclusive recovery guard (`recoverPath`) via a single atomic `O_CREAT|O_EXCL`.
- * If a recovery guard already exists, leave it in place rather than renaming or replacing it
- * non-atomically, preserving strict mutual exclusion even under concurrent recovery attempts.
- *
- * @param {string} recoverPath
- * @returns {string | null} The owned guard payload if acquired, or `null`.
- */
-function acquireRecoveryGuard(recoverPath) {
-  const token = crypto.randomBytes(8).toString('hex');
-  const payload = `${process.pid}:${token}`;
-  let fd = null;
-  try {
-    fd = fs.openSync(recoverPath, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY, 0o600);
-    try {
-      fs.writeFileSync(fd, `${payload}\n`, 'utf8');
-    } finally {
-      fs.closeSync(fd);
-      fd = null;
-    }
-    return payload;
-  } catch {
-    if (fd !== null) {
-      try {
-        fs.closeSync(fd);
-      } catch { /* best-effort fd close */ }
-    }
-    return null;
-  }
-}
-
-/**
  * Attempt serialized stale-lock recovery under an exclusive `.recover.lock` guard so two competing
  * processes can never both observe the same dead owner and have the second unlink the first's
  * newly acquired live lock.
@@ -907,25 +853,21 @@ function acquireRecoveryGuard(recoverPath) {
  * @returns {boolean} `true` if a confirmed dead/corrupt stale lock was safely removed.
  */
 function trySerializedStaleLockRecovery(lockPath, recoverPath) {
-  const recoverPayload = acquireRecoveryGuard(recoverPath);
-  if (!recoverPayload) return false;
+  const guards = claimRecoveryGuard(recoverPath);
+  if (!guards) return false;
 
   try {
     const record = readSmallRecord(lockPath);
     if (!record || Date.now() - record.mtimeMs <= CACHE_WIPE_LOCK_STALE_MS) return false;
     const match = /^(\d+):/.exec(record.raw);
     const canReclaim = !match || !isPidAlive(Number(match[1]));
-    if (!canReclaim) return false;
+    if (!canReclaim || !ownsGuardChain(guards)) return false;
     retryWinTransient(() => fs.unlinkSync(lockPath), IS_WIN);
     return true;
   } catch {
     return false;
   } finally {
-    try {
-      if (readSmallRecord(recoverPath)?.raw === recoverPayload) {
-        retryWinTransient(() => fs.unlinkSync(recoverPath), IS_WIN);
-      }
-    } catch { /* best-effort recovery-guard release */ }
+    releaseRecoveryGuard(guards);
   }
 }
 
@@ -988,12 +930,7 @@ export function withCacheWipeLock(dir, fn, opts = {}) {
   try {
     for (;;) {
       try {
-        const fd = fs.openSync(lockPath, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY, 0o600);
-        try {
-          fs.writeFileSync(fd, `${lockPayload}\n`, 'utf8');
-        } finally {
-          fs.closeSync(fd);
-        }
+        publishLockRecord(lockPath, `${lockPayload}\n`);
         acquired = true;
         break;
       } catch (err) {
@@ -1071,5 +1008,5 @@ export function withCacheWipeLock(dir, fn, opts = {}) {
  * @returns {Promise<T | any>}
  */
 export function withCacheWipeLockAsync(dir, fn, opts = {}) {
-  return runCacheWipeLockAsync({ validateTargetDirForLock, handleLockUnavailable, ensureCacheCoordDir, computeCacheCoordKey, readSmallRecord, acquireRecoveryGuard, isPidAlive }, dir, fn, opts);
+  return runCacheWipeLockAsync({ validateTargetDirForLock, handleLockUnavailable, ensureCacheCoordDir, computeCacheCoordKey, readSmallRecord, isPidAlive }, dir, fn, opts);
 }

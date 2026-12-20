@@ -42,8 +42,28 @@ export async function auditAsciiScreens({ call, findViolation, settle = async ()
     await call('key', { key });
     await settle();
   };
+  // An idle session can still have an empty Installed list. Space is a no-op
+  // there, and replaying Enter after the menu opens can select an action.
+  const waitForSelection = async () => {
+    for (let attempt = 0; attempt < 40; attempt++) {
+      if (attempt) await settle();
+      const state = await call('state', {});
+      if (state?.activeTab === 'installed' && state.activeModal === null &&
+          state.loading === false && state.busy === false && state.filtering === false &&
+          state.listLength > 0 && state.selectedItem) return true;
+    }
+    return false;
+  };
   const check = async (label, expectedModal = null) => {
-    const shot = await call('screen', {});
+    let shot = await call('screen', {});
+    // The screen reports the last rendered modal, while state reports the live one.
+    // Allow a slow render to catch up without replaying a key or accepting a wrong modal.
+    for (let retry = 0; retry < 3; retry++) {
+      if (!expectedModal || shot?.activeModal === expectedModal) break;
+      if ((await call('state', {}))?.activeModal !== expectedModal) break;
+      await settle();
+      shot = await call('screen', {});
+    }
     if (typeof shot?.text !== 'string' || !shot.text.trim()) {
       failures.push({ label, detail: 'empty screen capture' });
       return;
@@ -65,6 +85,10 @@ export async function auditAsciiScreens({ call, findViolation, settle = async ()
   }
   await press('1');
   for (const step of MODAL_STEPS) {
+    if ((step.modal === 'detailPopup' || step.modal === 'actionMenu') && !(await waitForSelection())) {
+      failures.push({ label: step.label, detail: 'timed out waiting for an installed item' });
+      break;
+    }
     if (step.palette) {
       await press(':');
       await call('type', { text: step.palette });

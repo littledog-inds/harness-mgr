@@ -20,18 +20,32 @@ if (workerData?.__hmTelemetryWorker) {
   mock.method(getDefaultWindowsCoordVerifier(), 'verifySync', verify);
   mock.method(getDefaultWindowsCoordVerifier(), 'verifyAsync', async () => verify());
 
+  // Sharing and I/O errors occur on the exclusive draft open. Contention
+  // occurs only when the worker publishes that draft under the shared name.
+  const isLock = file => typeof file === 'string' && path.dirname(file) === coord &&
+    /^lock-[a-f0-9]{32}\.lock$/.test(path.basename(file));
   const open = fs.openSync;
   mock.method(fs, 'openSync', (file, flags, ...args) => {
-    if (typeof file === 'string' && path.dirname(file) === coord &&
-        /^lock-[a-f0-9]{32}\.lock$/.test(path.basename(file)) && (flags & fs.constants.O_EXCL)) {
+    if (typeof file === 'string' && typeof flags === 'number' && (flags & fs.constants.O_EXCL) &&
+        path.dirname(file) === coord && /^lock-[a-f0-9]{32}\.lock\.init\.[a-f0-9-]{36}$/.test(path.basename(file)) &&
+        faults.length && faults[0] !== 'EEXIST') {
       const code = faults.shift();
-      parentPort.postMessage({ attempt: code || 'success' });
-      if (code) {
-        if (optOut) fs.unlinkSync(path.join(opts.configDir, 'config.json'));
-        throw Object.assign(new Error(code), { code });
-      }
+      parentPort.postMessage({ attempt: code });
+      if (optOut) fs.unlinkSync(path.join(opts.configDir, 'config.json'));
+      throw Object.assign(new Error(code), { code });
     }
     return open(file, flags, ...args);
+  });
+  const link = fs.linkSync;
+  mock.method(fs, 'linkSync', (draft, file) => {
+    if (!isLock(file)) return link(draft, file);
+    if (faults[0] === 'EEXIST') {
+      const code = faults.shift();
+      parentPort.postMessage({ attempt: code });
+      throw Object.assign(new Error(code), { code });
+    }
+    link(draft, file);
+    parentPort.postMessage({ attempt: 'success' });
   });
   await import('../../src/telemetry.js');
 }
