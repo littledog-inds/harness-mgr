@@ -27,6 +27,7 @@ import { BUILTIN_THEMES } from '../src/themes.js';
 import { renderFrame } from '../src/tui.js';
 import { isInsideDir } from './external-tool.mjs';
 import { buildSampleState } from './lib/sample-state.mjs';
+import { decodePngPixels, readPngMetadata } from './lib/ux-gallery-jev-core.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -45,6 +46,8 @@ export const SCREENSHOT_FILES = Object.freeze([
 
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const SCREENSHOT_GLOB_RE = /^screenshot-.+\.png$/i;
+const SCALE = 2;
+const WINDOW_SLACK_PX = 200;
 
 function sha256Hex(data) {
   return typeof data === 'string'
@@ -132,7 +135,7 @@ function ansiToHtml(ansi) {
   return out;
 }
 
-function buildTerminalHtml(ansiFrame, windowTitle, heightPx, bgHex = '#11141c') {
+function buildTerminalHtml({ ansi: ansiFrame, title: windowTitle, bgHex, heightPx }) {
   const htmlBody = ansiToHtml(ansiFrame);
   const regFont = 'C:/Windows/Fonts/JetBrainsMonoNerdFont-Regular.ttf';
   const boldFont = 'C:/Windows/Fonts/JetBrainsMonoNerdFont-Bold.ttf';
@@ -148,7 +151,7 @@ function buildTerminalHtml(ansiFrame, windowTitle, heightPx, bgHex = '#11141c') 
 <style>
   ${fontFaceCss}
   * { box-sizing: border-box; margin: 0; padding: 0; }
-  html, body {
+  body {
     background: #0a0c10;
     width: 100%;
     height: ${heightPx}px;
@@ -207,13 +210,39 @@ function buildTerminalHtml(ansiFrame, windowTitle, heightPx, bgHex = '#11141c') 
 </html>`;
 }
 
-function renderPng(browserPath, html, outPng, widthPx, heightPx) {
+// Chrome can wrap the top of the viewport onto the bottom of the PNG (#1359).
+// Compare decoded full rows so differing PNG filters and matching hashes don't hide it.
+function checkScreenshotPixels(bytes, file) {
+  const { width, height, channels, pixels } = decodePngPixels(readPngMetadata(bytes));
+  const data = Buffer.from(pixels.buffer, pixels.byteOffset, pixels.byteLength);
+  const stride = width * channels;
+  // The smallest reported strip was 12 rows. Ignore identical solid margins.
+  for (let rows = Math.floor(height / 2); rows >= 12; rows--) {
+    const top = data.subarray(0, stride * rows);
+    if (!top.equals(data.subarray(-top.length))) continue;
+    if (top.subarray(channels).equals(top.subarray(0, -channels))) break;
+    throw new Error(`${file}: repeated top strip at the bottom (${rows} rows). Regenerate the screenshots.`);
+  }
+}
+
+/** Keep the fixed CSS frame and discard the browser's extra viewport space. */
+export function finishScreenshot(bytes, { widthPx, heightPx, file }) {
+  const meta = readPngMetadata(bytes);
+  if (!meta || meta.width !== widthPx * SCALE || meta.height < heightPx * SCALE) {
+    throw new Error(`Invalid or undersized browser screenshot for ${file}`);
+  }
+  const png = cropPngHeight(bytes, heightPx * SCALE);
+  checkScreenshotPixels(png, file);
+  return png;
+}
+
+function renderPng(browserPath, frame, outPng) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-shot-'));
   const tmpHtml = path.join(tmpDir, 'frame.html');
   const tmpPng = path.join(tmpDir, 'out.png');
   const profileDir = path.join(tmpDir, 'profile');
-  fs.writeFileSync(tmpHtml, html, 'utf8');
   try {
+    fs.writeFileSync(tmpHtml, buildTerminalHtml(frame), { mode: 0o600 });
     execFileSync(
       browserPath,
       [
@@ -224,20 +253,16 @@ function renderPng(browserPath, html, outPng, widthPx, heightPx) {
         '--disable-extensions',
         '--hide-scrollbars',
         `--user-data-dir=${profileDir}`,
-        '--force-device-scale-factor=2',
-        // Chromium can give the page less height than the requested window.
-        // Keep the CSS frame fixed and crop the slack at device scale.
-        `--window-size=${widthPx},${heightPx + 200}`,
+        `--force-device-scale-factor=${SCALE}`,
+        // Chrome's usable viewport can be shorter than its window on macOS.
+        `--window-size=${frame.widthPx},${frame.heightPx + WINDOW_SLACK_PX}`,
         `--screenshot=${tmpPng}`,
         pathToFileURL(tmpHtml).href,
       ],
       { stdio: 'pipe', windowsHide: true, timeout: 25000, shell: false }
     );
-    const bytes = fs.readFileSync(tmpPng);
-    if (bytes.length < PNG_MAGIC.length || !bytes.subarray(0, PNG_MAGIC.length).equals(PNG_MAGIC)) {
-      throw new Error(`Browser exited without writing a valid PNG for ${path.basename(outPng)}`);
-    }
-    writeFileAtomic(outPng, cropPngHeight(bytes, heightPx * 2), { mode: 0o644, tmpPrefix: '.hm-shot-png' });
+    const bytes = finishScreenshot(fs.readFileSync(tmpPng), frame);
+    writeFileAtomic(outPng, bytes, { mode: 0o644, tmpPrefix: '.hm-shot-png' });
   } finally {
     try {
       fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -519,6 +544,11 @@ export function checkScreenshotsFreshness(repoRoot = ROOT, opts = {}) {
         errors.push(`screenshots: ${SCREENSHOTS_DIR_REL}/${file} does not have a valid PNG header`);
       } else {
         actualPngHashes.set(file, sha256Hex(bytes));
+        try {
+          checkScreenshotPixels(bytes, file);
+        } catch (err) {
+          errors.push(`screenshots: ${SCREENSHOTS_DIR_REL}/${file} failed pixel check (${err.message})`);
+        }
       }
     } catch (err) {
       if (err?.code === 'ELOOP') {
@@ -649,9 +679,7 @@ function writeScreenshotsMeta(repoRoot, rendered) {
   for (const frame of [...rendered.frames].sort((a, b) => a.file.localeCompare(b.file))) {
     const absPng = path.join(repoRoot, SCREENSHOTS_DIR_REL, frame.file);
     const bytes = fs.readFileSync(absPng);
-    if (bytes.length < PNG_MAGIC.length || !bytes.subarray(0, PNG_MAGIC.length).equals(PNG_MAGIC)) {
-      throw new Error(`Invalid PNG bytes at ${SCREENSHOTS_DIR_REL}/${frame.file}`);
-    }
+    checkScreenshotPixels(bytes, frame.file);
     screenshots[frame.file] = {
       version: rendered.version,
       ansiSha256: frame.ansiSha256,
@@ -721,9 +749,8 @@ function main(argv = process.argv.slice(2)) {
       return 1;
     }
     for (const frame of rendered.frames) {
-      const html = buildTerminalHtml(frame.ansi, frame.title, frame.heightPx, frame.bgHex);
       const outPng = path.join(docsDir, frame.file);
-      renderPng(browser, html, outPng, frame.widthPx, frame.heightPx);
+      renderPng(browser, frame, outPng);
       console.log(`Generated ${outPng}`);
     }
   }
