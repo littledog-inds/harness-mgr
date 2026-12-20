@@ -1586,6 +1586,41 @@ test('#777: docs/ci.md includes updated Mermaid diagram and Node version table c
   assert.ok(releaseYml.includes('node-compat:') && releaseYml.includes('live-e2e:'));
   for (const workflow of [nightlyYml, releaseYml]) assert.ok(workflow.includes('node-compat-windows:'));
 });
+
+test('#1341: ARM64 gate retries only the pull and keeps the Ubuntu digest', (t) => {
+  if (process.platform === 'win32') return t.skip('POSIX bash workflow');
+  const workflow = read('.github', 'workflows', 'arm64-linux.yml');
+  const script = stepScript(workflow, 'Check the candidate inside bare ARM64 Ubuntu 26.04');
+  const stub = `
+    docker() {
+      echo "$*"
+      case "$1" in
+        pull) (( ++pulls > failures )) ;;
+        run) return "$gate" ;;
+        *) return 99 ;;
+      esac
+    }
+    pulls=0
+  `;
+  for (const [failures, gate] of [[0, 0], [1, 0], [2, 0], [0, 42]]) {
+    const result = spawnSync('/bin/bash', ['-e'], {
+      input: stub + script, encoding: 'utf8', env: { GITHUB_WORKSPACE: '/repo', failures: String(failures), gate: String(gate) },
+    });
+    assert.equal(result.status, failures === 2 ? 1 : gate, result.stderr);
+    const calls = result.stdout.trim().split('\n');
+    const image = calls[0].match(/^pull --platform linux\/arm64 public\.ecr\.aws\/docker\/library\/(ubuntu:26\.04@sha256:[a-f0-9]{64})$/)?.[1];
+    assert.ok(image, calls[0]);
+    const hub = 'docker.io/library/' + image;
+    const expected = [calls[0]];
+    if (failures) expected.push('pull --platform linux/arm64 ' + hub);
+    if (failures < 2) {
+      const selected = failures ? hub : 'public.ecr.aws/docker/library/' + image;
+      expected.push('run --rm --pull=never --platform linux/arm64 --volume /repo:/repo:ro --workdir /repo ' +
+        selected + ' bash scripts/arm64-release-gate.sh --container');
+    }
+    assert.deepEqual(calls, expected);
+  }
+});
 });
 
 describe('ci-verify-secrets-763', () => {

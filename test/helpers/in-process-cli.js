@@ -60,7 +60,7 @@ import {
   isNoInputMode,
   setNoInputMode,
 } from '../../src/cli/shared.js';
-import { getNodeDeprecationNotice } from '../../src/cli/node-deprecation.js';
+import { unsupportedNodeMessage } from '../../src/cli/node-deprecation.js';
 import { parseStartupArgs, analyzeStartup, runHelpOrVersion, dispatchCommand } from '../../src/cli/dispatch.js';
 
 let mutexTail = Promise.resolve();
@@ -181,6 +181,9 @@ function formatWriteChunk(chunk, encoding) {
  */
 export function runCliInProcess(argv, opts = {}) {
   const run = async () => {
+    const nodeError = unsupportedNodeMessage(process.versions.node);
+    if (nodeError) return { status: 1, stdout: '', stderr: nodeError + '\n', signal: null, error: undefined };
+
     // Install ASCII output filter once before intercepting stream.write so our temporary
     // capture wrapper is never permanently captured inside `asciiFilteredStreams`.
     if (!asciiFilterInstalled) {
@@ -306,17 +309,6 @@ export function runCliInProcess(argv, opts = {}) {
       }
       setColorPolicy(colorPolicy);
       setOscProgressEnabled(!flags.has('--ci') && !isMcpServerReadOnly && initialConfig.oscProgress !== false);
-
-      const deprecation = getNodeDeprecationNotice({
-        nodeVersion: process.versions.node,
-        flags,
-        env: process.env,
-        resolvedCmdName,
-        isMachineFormat,
-      });
-      if (deprecation) {
-        process.stderr.write(`${cErr.yellow(deprecation)}\n`);
-      }
 
       const applyAsciiTextMode = (explicitAscii) =>
         applyCliAsciiTextMode(explicitAscii, {
