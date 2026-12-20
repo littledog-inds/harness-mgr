@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
+import { isolateCoordProfile } from './helpers/coord-ancestors.js';
 import path from 'node:path';
 import { getCacheDir } from '../src/platform-dirs.js';
 import { createSandbox, isolateProcessEnv, makeTempDir, writeFileEnsure } from './helpers/sandbox.js';
@@ -187,4 +189,14 @@ test('helpers/run-hm forwards input and timeout options from second argument', (
   const res = runHm(['--version'], { ...sb, input: 'n\n', timeout: 15_000 });
   assert.equal(res.status, 0, res.stderr);
   assert.match(res.stdout.trim(), /\d+\.\d+\.\d+/);
+});
+
+test('coordination profile is private and shared with the CLI child', (t) => {
+  const parent = makeTempDir(t, 'hm-profile-');
+  const args = isolateCoordProfile(t, parent);
+  const profile = os.userInfo().homedir;
+  assert.equal(path.dirname(profile), parent);
+  const child = spawnSync(process.execPath, [...args, '-p', "require('node:os').userInfo().homedir"], { encoding: 'utf8' });
+  assert.equal(child.status, 0, child.stderr);
+  assert.equal(child.stdout.trim(), profile);
 });

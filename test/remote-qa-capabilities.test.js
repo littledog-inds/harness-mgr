@@ -49,7 +49,7 @@ const {
   cropPngHeight,
 } = await import('../src/remote/ansi-render.js');
 const { analyzeScreenGeometry } = await import('../src/remote/geometry.js');
-const { parseViewportSize } = await import('../src/remote/protocol.js');
+const { getRemoteSessionDir, getSessionDescriptorPath, parseViewportSize } = await import('../src/remote/protocol.js');
 
 describe('remote-animate-soak-446', () => {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -175,10 +175,10 @@ test('the flight recorder returns event frames only when asked, within a byte bu
 });
 
 test('a live recording exports to animated SVG, and typed text never gets a per-event frame', async () => {
-  const sessionDir = path.join(ROOT, 'cache', 'remote');
+  const sessionDir = getRemoteSessionDir();
   const ctl = await runHeadlessRemoteTui({ cols: 100, rows: 30, skipInitialRefresh: true, sessionDir, exitFn: () => {}, signalTarget: new EventEmitter() });
   try {
-    const target = resolveRemoteTarget({ sessionFile: path.join(sessionDir, `session-${process.pid}.json`) });
+    const target = resolveRemoteTarget({ sessionFile: getSessionDescriptorPath(sessionDir) });
     await callRemote(target, 'key', { key: 'down' });
     await callRemote(target, 'key', { key: '2' });
     await callRemote(target, 'key', { key: '/' });
@@ -881,7 +881,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BIN_PATH = path.resolve(__dirname, '..', 'bin', 'hm.js');
 
 const ROOT = __envIso.root;
-const SESSION_DIR = path.join(ROOT, 'cache', 'remote');
+const SESSION_DIR = getRemoteSessionDir();
 /** Async so the in-process TUI server can answer while the CLI child runs. */
 function hm(args, env = {}) {
   return new Promise((resolve) => {
@@ -1151,7 +1151,7 @@ test('live session: resize, screenshot, geometry, record and replay', async (t) 
     signalTarget: new EventEmitter(),
   });
   t.after(() => ctl.exit?.(0));
-  const sessionFile = path.join(SESSION_DIR, `session-${process.pid}.json`);
+  const sessionFile = getSessionDescriptorPath(SESSION_DIR);
   const target = resolveRemoteTarget({ sessionFile });
   const cli = (...args) => hm(['remote', '--session', sessionFile, ...args]);
   const geometry = async () => {

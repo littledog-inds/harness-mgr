@@ -1,6 +1,7 @@
 import test, { describe } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { isolateCoordProfile } from './helpers/coord-ancestors.js';
 import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
@@ -415,7 +416,8 @@ test('#268: writeFileAtomic writes atomically with 0600 mode, cleans temp files 
   }
 });
 
-test('#268: wsl and self-update cache writes are atomic with zero leftover temp files', async () => {
+test('#268: wsl and self-update cache writes are atomic with zero leftover temp files', async (t) => {
+  if (process.platform === 'win32') isolateCoordProfile(t);
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-268-caches-'));
   try {
     const wslCacheFile = path.join(tmpDir, 'wsl-cache.json');
@@ -428,7 +430,7 @@ test('#268: wsl and self-update cache writes are atomic with zero leftover temp 
     }
 
     const selfUpdateCache = path.join(tmpDir, 'self-update-cache.json');
-    await checkSelfUpdate({
+    const result = await checkSelfUpdate({
       force: true,
       cacheFile: selfUpdateCache,
       installDir: tmpDir,
@@ -442,7 +444,7 @@ test('#268: wsl and self-update cache writes are atomic with zero leftover temp 
         }),
       }),
     });
-    assert.equal(fs.existsSync(selfUpdateCache), true);
+    assert.equal(result.persisted, true, result.error);
     assert.equal(JSON.parse(fs.readFileSync(selfUpdateCache, 'utf8')).latestVersion, '2.9.0');
     assert.equal(fs.readdirSync(tmpDir).filter((f) => f.endsWith('.tmp')).length, 0);
     if (process.platform !== 'win32') {

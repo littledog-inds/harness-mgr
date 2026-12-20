@@ -1,6 +1,7 @@
 import test, { describe } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { isolateCoordProfile } from './helpers/coord-ancestors.js';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync, spawn } from 'node:child_process';
@@ -291,9 +292,10 @@ test('#643 backup diff never shows opaque MCP keys in CLI, TUI or MCP output', a
   }
 });
 
-test('#643 backup export --redact masks secrets and home paths; plain export warns and stays owner-only', () => {
+test('#643 backup export --redact masks secrets and home paths; plain export warns and stays owner-only', (t) => {
   const sb = createSandbox();
   try {
+    if (IS_WIN) sb.nodeArgs = isolateCoordProfile(t);
     const targets = writeMcpConfigs(sb, 'gen');
     const snap = createBackupSnapshot({ ...sb.opts, trigger: 'manual', targets });
     assert.equal(snap.ok, true);
@@ -324,11 +326,11 @@ test('#643 backup export --redact masks secrets and home paths; plain export war
 
     // CLI: the plaintext warning reaches stderr even with --json; --redact is rejected elsewhere.
     const cliPlain = runHm(['backup', 'export', snap.snapshot.id, path.join(sb.root, 'cli-plain'), '--json'], sb);
-    assert.equal(cliPlain.status, 0, cliPlain.stderr);
+    assert.equal(cliPlain.status, 0, cliPlain.stderr || cliPlain.stdout);
     assert.match(cliPlain.stderr, /unredacted plaintext/);
     assert.equal(JSON.parse(cliPlain.stdout).redacted, false);
     const cliRed = runHm(['backup', 'export', snap.snapshot.id, path.join(sb.root, 'cli-red'), '--redact', '--json'], sb);
-    assert.equal(cliRed.status, 0, cliRed.stderr);
+    assert.equal(cliRed.status, 0, cliRed.stderr || cliRed.stdout);
     assert.equal(JSON.parse(cliRed.stdout).redacted, true);
     assert.doesNotMatch(cliRed.stderr, /unredacted/);
     const misuse = runHm(['backup', 'list', '--redact'], sb);
@@ -338,9 +340,10 @@ test('#643 backup export --redact masks secrets and home paths; plain export war
   }
 });
 
-test('#643 backup import ingests an export as a snapshot and refuses redacted, tampered or symlinked input', () => {
+test('#643 backup import ingests an export as a snapshot and refuses redacted, tampered or symlinked input', (t) => {
   const sb = createSandbox();
   try {
+    if (IS_WIN) sb.nodeArgs = isolateCoordProfile(t);
     const targets = writeMcpConfigs(sb, 'orig');
     const snap = createBackupSnapshot({ ...sb.opts, trigger: 'manual', targets });
     const plainDir = path.join(sb.root, 'plain');
