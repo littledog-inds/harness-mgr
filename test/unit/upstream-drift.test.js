@@ -555,7 +555,7 @@ test('#1080: catalog and registry use current canonical upstream repos after ups
   ]);
   assert.equal(
     goose?.wslInstall,
-    'curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh | bash',
+    'curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh | CONFIGURE=false bash',
   );
 
   const gooseDesktop = DESKTOP_CATALOG.find((a) => a.id === 'goose-desktop');

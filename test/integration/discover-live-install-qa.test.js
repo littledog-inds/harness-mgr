@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -50,6 +51,7 @@ import {
   terminateAllLiveChildren,
 } from '../../scripts/discover-live-install-qa.mjs';
 import { withoutV8Coverage } from '../../scripts/lib/v8-coverage-env.mjs';
+import { enforceBashPipefail } from '../../src/updater/shell.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const SYNTHETIC_GH_TOKEN = ['ghp', 'SyntheticTestToken0000000000000001'].join('_');
@@ -79,6 +81,43 @@ test('catalog loading covers all 6 categories and filters by OS platform', () =>
   const wslIds = new Set(loadDiscoverCatalogForPlatform({ platform: 'linux', isWsl: true }).map((i) => i.id));
   assert.equal(linuxIds.has('app-vscode'), true);
   assert.equal(wslIds.has('app-vscode'), false, 'WSL should exclude native Linux desktop apps');
+});
+
+test('#1384: Goose uses a non-interactive Bash installer on macOS, Linux and WSL and preserves Windows PowerShell', () => {
+  for (const [platform, isWsl] of [['darwin', false], ['linux', false], ['linux', true], ['win32', false]]) {
+    const item = loadDiscoverCatalogForPlatform({ platform, isWsl }).find((it) => it.id === 'goose');
+    const mode = classifyExecutionMode(item, platform, { isWsl });
+    assert.equal(mode.mode, 'live-install');
+    assert.deepEqual(item.sandboxInstall, item.defaultInstall);
+    if (platform === 'win32') {
+      assert.equal(mode.installCmd, 'pwsh');
+      assert.deepEqual(item.defaultInstall.args, ['-NoProfile', '-Command', 'irm https://raw.githubusercontent.com/aaif-goose/goose/main/download_cli.ps1 | iex']);
+    } else {
+      assert.equal(mode.installCmd, 'bash');
+      assert.match(mode.installMethod, /\| CONFIGURE=false bash$/);
+      assert.deepEqual(item.defaultInstall.args, ['-lc', mode.installMethod]);
+    }
+  }
+});
+
+test('#1384: Goose skips interactive setup and propagates download and installer failures', { skip: process.platform === 'win32' }, () => {
+  const { sandboxInstall } = loadDiscoverCatalogForPlatform().find((it) => it.id === 'goose');
+  const { cmd, args } = enforceBashPipefail(sandboxInstall.cmd, sandboxInstall.args);
+  // Stand in for curl so the real pipeline runs offline. Only the installer should see CONFIGURE=false.
+  const stub = `curl() {
+    [ "$CONFIGURE" = true ] || return 99
+    [ "$DOWNLOAD_EXIT" = 0 ] || return "$DOWNLOAD_EXIT"
+    printf '%s\\n' '[ "$CONFIGURE" = false ] || exit 1' 'echo installed' 'exit "$INSTALL_EXIT"'
+  }`;
+  for (const [download, install] of [[0, 0], [22, 0], [0, 7]]) {
+    const result = spawnSync(cmd, ['--noprofile', '--norc', args[0], `${stub}\n${args[1]}`], {
+      shell: false, encoding: 'utf8', timeout: 5000,
+      env: { PATH: '/usr/bin:/bin', CONFIGURE: 'true', DOWNLOAD_EXIT: String(download), INSTALL_EXIT: String(install) },
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, download || install, result.stderr);
+    assert.equal(result.stdout.trim(), download ? '' : 'installed');
+  }
 });
 
 test('filterAndShardCatalog handles category, --only (unknown vs OS-inapplicable), and round-robin sharding', () => {
