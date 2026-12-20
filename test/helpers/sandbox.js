@@ -98,6 +98,7 @@ export function createSandbox(tOrOpts = {}, maybeOpts = {}) {
   const configDir = path.join(root, 'config', 'harness-mgr');
   const { xdgCacheHome, cacheDir } = sandboxCachePaths(root, localAppData);
   const backupDir = path.join(configDir, 'backups');
+  const codexHome = path.join(homeDir, '.codex');
   const work = path.join(root, 'work');
   const binDir = path.join(root, 'bin');
   const outsideDir = path.join(root, 'outside');
@@ -122,6 +123,7 @@ export function createSandbox(tOrOpts = {}, maybeOpts = {}) {
       : {}),
     HOME: homeDir,
     USERPROFILE: homeDir,
+    CODEX_HOME: codexHome,
     APPDATA: appData,
     LOCALAPPDATA: localAppData,
     XDG_CONFIG_HOME: xdgConfigHome,
@@ -160,6 +162,7 @@ export function createSandbox(tOrOpts = {}, maybeOpts = {}) {
     backupDir,
     work,
     cwd: work,
+    codexHome,
     binDir,
     outsideDir,
     xdgConfigHome,

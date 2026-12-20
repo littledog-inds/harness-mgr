@@ -256,6 +256,7 @@ jobs:
             local ign_path="$4"
             python3 - "$git_dir" "$rev_range" "$cfg_path" "$ign_path" <<'PY'
           import codecs, re, subprocess, sys
+          from concurrent.futures import ThreadPoolExecutor
 
           git_dir, rev_range, cfg_path, ign_path = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
           sha_re = re.compile(r"^[0-9a-f]{40,64}$", re.IGNORECASE)
@@ -343,111 +344,50 @@ jobs:
           if ign_path:
               gl_cmd.extend(["--gitleaks-ignore-path", ign_path])
 
-          gl = subprocess.Popen(gl_cmd, stdin=subprocess.PIPE)
-          broken_pipe = False
-          utf16_candidates = []
+          # Gitleaks selects rules by keyword per stdin chunk (#387). Isolate each
+          # blob and each decoded view so unrelated files cannot activate a rule.
+          gl_cmd.extend(["--log-level", "warn"])
 
-          def stream_utf16_view(sha, encoding, skip_bom):
-              global broken_pipe
-              cat = subprocess.Popen(["git", "-C", git_dir, "cat-file", "blob", sha], stdout=subprocess.PIPE)
-              dec = codecs.getincrementaldecoder(encoding)(errors="replace")
-              cat_completed = False
-              skip_left = 2 if skip_bom else 0
+          def scan_view(sha, encoding=None, skip_bom=False):
+              decoder = codecs.getincrementaldecoder(encoding)(errors="replace") if encoding else None
+              head = b""
+              has_nul = False
+              with subprocess.Popen(gl_cmd, stdin=subprocess.PIPE) as gl:
+                  with gl.stdin as sink:
+                      sink.write(raw_scan_prefix + b"\n\n")
+                      cmd = ["git", "-C", git_dir, "cat-file", "blob", sha]
+                      with subprocess.Popen(cmd, stdout=subprocess.PIPE) as cat:
+                          if skip_bom:
+                              cat.stdout.read(2)
+                          for chunk in iter(lambda: cat.stdout.read(65536), b""):
+                              if decoder:
+                                  sink.write(decoder.decode(chunk).encode("utf-8"))
+                              else:
+                                  if not head:
+                                      head = chunk[:2]
+                                  has_nul = has_nul or b"\x00" in chunk
+                                  sink.write(chunk)
+                      if cat.returncode:
+                          raise RuntimeError("git cat-file failed")
+                      if decoder:
+                          sink.write(decoder.decode(b"", final=True).encode("utf-8"))
+                      sink.write(b"\n")
+              if gl.returncode:
+                  raise RuntimeError(f"gitleaks exited with code {gl.returncode}")
+              return head, has_nul
+
+          def scan_blob(sha):
               try:
-                  gl.stdin.write(b"\n\n")
-                  while True:
-                      chunk = cat.stdout.read(65536)
-                      if not chunk:
-                          cat_completed = True
-                          break
-                      if skip_left > 0:
-                          take = min(skip_left, len(chunk))
-                          chunk = chunk[take:]
-                          skip_left -= take
-                      if chunk:
-                          text = dec.decode(chunk, final=False)
-                          if text:
-                              gl.stdin.write(text.encode("utf-8"))
-                  tail = dec.decode(b"", final=True)
-                  if tail:
-                      gl.stdin.write(tail.encode("utf-8"))
-              except BrokenPipeError:
-                  broken_pipe = True
-              finally:
-                  if not cat_completed:
-                      terminate_proc(cat)
-                  else:
-                      if cat.stdout is not None:
-                          cat.stdout.close()
-                      rc = cat.wait()
-                      if rc != 0:
-                          sys.exit(rc)
+                  head, has_nul = scan_view(sha)
+                  if has_nul or head in (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE):
+                      scan_view(sha, "utf-16-le", head == codecs.BOM_UTF16_LE)
+                      scan_view(sha, "utf-16-be", head == codecs.BOM_UTF16_BE)
+              except (OSError, RuntimeError) as exc:
+                  sys.exit(f"[gitleaks] ERROR: blob {sha}: {exc}")
 
-          try:
-              try:
-                  gl.stdin.write(raw_scan_prefix)
-                  for sha in blob_shas:
-                      cat = subprocess.Popen(["git", "-C", git_dir, "cat-file", "blob", sha], stdout=subprocess.PIPE)
-                      cat_completed = False
-                      head = bytearray()
-                      has_nul = False
-                      total_len = 0
-                      try:
-                          gl.stdin.write(b"\n\n")
-                          while True:
-                              chunk = cat.stdout.read(65536)
-                              if not chunk:
-                                  cat_completed = True
-                                  break
-                              total_len += len(chunk)
-                              if len(head) < 2:
-                                  head.extend(chunk[: 2 - len(head)])
-                              if not has_nul and (b"\x00" in chunk):
-                                  has_nul = True
-                              gl.stdin.write(chunk)
-                      except BrokenPipeError:
-                          broken_pipe = True
-                      finally:
-                          if not cat_completed:
-                              terminate_proc(cat)
-                          else:
-                              if cat.stdout is not None:
-                                  cat.stdout.close()
-                              rc = cat.wait()
-                              if rc != 0:
-                                  sys.exit(rc)
-                      if broken_pipe:
-                          break
-                      has_le_bom = bytes(head) == b"\xff\xfe"
-                      has_be_bom = bytes(head) == b"\xfe\xff"
-                      if total_len >= 2 and (has_le_bom or has_be_bom or has_nul):
-                          utf16_candidates.append((sha, has_le_bom, has_be_bom))
-
-                  if not broken_pipe:
-                      for sha, has_le_bom, has_be_bom in utf16_candidates:
-                          stream_utf16_view(sha, "utf-16-le", has_le_bom)
-                          if broken_pipe:
-                              break
-                          stream_utf16_view(sha, "utf-16-be", has_be_bom)
-                          if broken_pipe:
-                              break
-                  if not broken_pipe:
-                      gl.stdin.write(b"\n")
-              except BrokenPipeError:
-                  broken_pipe = True
-          finally:
-              if gl.stdin is not None:
-                  try:
-                      gl.stdin.close()
-                  except OSError:
-                      pass
-              gl_rc = gl.wait()
-
-          if gl_rc != 0:
-              sys.exit(gl_rc)
-          if broken_pipe:
-              sys.stderr.write("[gitleaks] ERROR: gitleaks stdin closed prematurely before scanning all blobs.\n")
-              sys.exit(1)
+          with ThreadPoolExecutor(max_workers=4) as pool:
+              for _ in pool.map(scan_blob, blob_shas):
+                  pass
           PY
           }
 

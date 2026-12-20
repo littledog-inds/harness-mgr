@@ -40,4 +40,4 @@ jobs:
       - name: Verify live upstream skill-context7 selector
         env:
           HM_LIVE_UPSTREAM: '1'
-        run: node --test test/skill-context7-selector-682.test.js
+        run: node --test test/ecosystem/skill-context7-selector.test.js

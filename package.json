@@ -66,7 +66,7 @@
     "test:scripts": "node ./scripts/run-test-tier.mjs scripts",
     "test:profile": "node ./scripts/test-timing-audit.mjs",
     "test:budget": "node ./scripts/test-timing-audit.mjs --budget",
-    "test:smoke": "node --test test/smoke.test.js",
+    "test:smoke": "node --test test/integration/smoke.test.js",
     "test:pty": "node ./scripts/pty-suite.mjs",
     "test:soak:remote": "node ./bin/hm.js remote soak",
     "test:smoke:remote": "node ./scripts/smoke-remote.mjs --sandbox --viewports 60x18,110x32",

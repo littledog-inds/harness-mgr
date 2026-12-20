@@ -101,7 +101,7 @@ export function writeMutantReplacingTarget(sandboxDir, relFile, content) {
   }
 }
 
-function createSandbox(repoRoot, testFiles) {
+export function createSandbox(repoRoot, testFiles) {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'hm-mut-656-')));
   try {
     fs.copyFileSync(path.join(repoRoot, 'package.json'), path.join(dir, 'package.json'));
