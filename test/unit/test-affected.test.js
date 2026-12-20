@@ -5,18 +5,18 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { scanModuleImportsStrict } from '../scripts/lib/esm-imports.mjs';
-import { tokenizeJsWithDiagnostics } from '../scripts/lib/js-tokenize.mjs';
+import { scanModuleImportsStrict } from '../../scripts/lib/esm-imports.mjs';
+import { tokenizeJsWithDiagnostics } from '../../scripts/lib/js-tokenize.mjs';
 import {
   buildImportGraph,
   collectChangedFiles,
   parseAffectedArgs,
   runAffectedCli,
   selectAffectedTests,
-} from '../scripts/test-affected.mjs';
-import { rmTemp } from './helpers/rm-temp.js';
+} from '../../scripts/test-affected.mjs';
+import { rmTemp } from '../helpers/rm-temp.js';
 
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
 function writeRel(root, rel, content) {
   const abs = path.join(root, rel);
@@ -92,12 +92,12 @@ test('direct, 2-hop, 3-hop re-export, dynamic import(), side-effect import, and 
   assert.equal(leafSel.fallbackToAll, false);
   assert.deepEqual(leafSel.selectedTests, [
     'test/direct-leaf.test.js',
-    'test/docs-env-vars-835.test.js',
     'test/dynamic-hop.test.js',
-    'test/perf-startup.test.js',
     'test/side-effect.test.js',
     'test/three-hop-reexport.test.js',
     'test/two-hop.test.js',
+    'test/unit/docs-env-vars.test.js',
+    'test/unit/perf-startup.test.js',
     'test/url-ref.test.js',
   ]);
   assert.ok(!leafSel.selectedTests.includes('test/unrelated.test.js'));
@@ -107,8 +107,8 @@ test('direct, 2-hop, 3-hop re-export, dynamic import(), side-effect import, and 
   const unrelatedSel = selectAffectedTests({ changedFiles: ['src/unrelated.js'], graph });
   assert.equal(unrelatedSel.fallbackToAll, false);
   assert.deepEqual(unrelatedSel.selectedTests, [
-    'test/docs-env-vars-835.test.js',
-    'test/perf-startup.test.js',
+    'test/unit/docs-env-vars.test.js',
+    'test/unit/perf-startup.test.js',
     'test/unrelated.test.js',
   ]);
 
@@ -134,15 +134,15 @@ test('circular imports terminate cleanly and non-literal dynamic import(expr) do
   const nonLitSel = selectAffectedTests({ changedFiles: ['src/non-literal-dyn.js'], graph });
   assert.equal(nonLitSel.fallbackToAll, false);
   assert.deepEqual(nonLitSel.selectedTests, [
-    'test/docs-env-vars-835.test.js',
     'test/non-literal.test.js',
-    'test/perf-startup.test.js',
+    'test/unit/docs-env-vars.test.js',
+    'test/unit/perf-startup.test.js',
   ]);
 });
 
 test('non-JS contract triggers select matching tests for catalog, workflows, manpage, and docs', (t) => {
   const root = makeSampleFixture(t, {
-    'test/lint-codeql-workflow-757.test.js': "import test from 'node:test';\ntest('workflow-lint', () => {});\n",
+    'test/security/lint-codeql-workflow.test.js': "import test from 'node:test';\ntest('workflow-lint', () => {});\n",
   });
   const graph = buildImportGraph(root);
 
@@ -162,23 +162,41 @@ test('non-JS contract triggers select matching tests for catalog, workflows, man
   const manSel = selectAffectedTests({ changedFiles: ['man/hm.1'], graph });
   assert.equal(manSel.fallbackToAll, false);
   assert.deepEqual(manSel.matchedRules, ['manpage']);
-  assert.ok(manSel.selectedTests.includes('test/columns-manpage-239.test.js'));
-  assert.ok(manSel.selectedTests.includes('test/docs-structure.test.js'));
+  assert.ok(manSel.selectedTests.includes('test/cli/columns-manpage.test.js'));
+  assert.ok(manSel.selectedTests.includes('test/unit/docs-structure.test.js'));
 
   const trustDocSel = selectAffectedTests({ changedFiles: ['docs/trust-index.md'], graph });
   assert.equal(trustDocSel.fallbackToAll, false);
   assert.deepEqual(trustDocSel.matchedRules, ['docs']);
-  assert.ok(trustDocSel.selectedTests.includes('test/trust-index-306.test.js'));
-  assert.ok(trustDocSel.selectedTests.includes('test/docs-env-vars-835.test.js'));
-  assert.ok(trustDocSel.selectedTests.includes('test/ci-docs-sync-467.test.js'));
+  assert.ok(trustDocSel.selectedTests.includes('test/security/trust-index.test.js'));
+  assert.ok(trustDocSel.selectedTests.includes('test/unit/docs-env-vars.test.js'));
+  assert.ok(trustDocSel.selectedTests.includes('test/unit/ci-docs-sync.test.js'));
 
   const mcpDocSel = selectAffectedTests({ changedFiles: ['docs/mcp-server.md'], graph });
   assert.equal(mcpDocSel.fallbackToAll, false);
-  assert.ok(mcpDocSel.selectedTests.includes('test/mcp-docs-sync.test.js'));
+  assert.ok(mcpDocSel.selectedTests.includes('test/ecosystem/mcp-docs-sync.test.js'));
 
   const apiDocSel = selectAffectedTests({ changedFiles: ['docs/api.md'], graph });
   assert.equal(apiDocSel.fallbackToAll, false);
-  assert.ok(apiDocSel.selectedTests.includes('test/api-dts-docs-284.test.js'));
+  assert.ok(apiDocSel.selectedTests.includes('test/unit/api-dts-docs.test.js'));
+});
+
+test('snapshot changes select nested snapshot suites by filename, not by directory', (t) => {
+  const root = makeSampleFixture(t, {
+    'test/snapshots/golden-snapshots.test.js': 'export {};',
+    'test/tui/render-snapshot.test.mjs': 'export {};',
+    'test/snapshots/unrelated.test.js': 'export {};',
+  });
+  const selection = selectAffectedTests({
+    changedFiles: ['test/snapshots/__snapshots__/installed.snap'],
+    graph: buildImportGraph(root),
+  });
+  assert.equal(selection.fallbackToAll, false);
+  assert.deepEqual(selection.matchedRules, ['snapshots']);
+  assert.deepEqual(selection.selectedTests, [
+    'test/snapshots/golden-snapshots.test.js',
+    'test/tui/render-snapshot.test.mjs',
+  ]);
 });
 
 test('fail-safe full-suite fallback triggers on universal files, parse errors, missing imports, deleted sources, unmapped files, and thresholds', (t) => {
@@ -443,8 +461,8 @@ test('real temp git repo integration: staged, unstaged, untracked, --base ref, a
   assert.equal(branchReport.baseRef, 'main');
   assert.deepEqual(branchReport.changedFiles, ['src/unrelated.js']);
   assert.deepEqual(branchReport.selectedTests, [
-    'test/docs-env-vars-835.test.js',
-    'test/perf-startup.test.js',
+    'test/unit/docs-env-vars.test.js',
+    'test/unit/perf-startup.test.js',
     'test/unrelated.test.js',
   ]);
 
@@ -588,30 +606,30 @@ test('live repository graph parses cleanly with zero errors and resolves scripts
   const graph = buildImportGraph(REPO_ROOT);
   assert.deepEqual(graph.parseErrors, []);
   assert.ok(graph.allTests.length > 100);
-  assert.ok(graph.allTests.includes('test/test-affected-1141.test.js'));
+  assert.ok(graph.allTests.includes('test/unit/test-affected.test.js'));
 
   const sel = selectAffectedTests({ changedFiles: ['scripts/test-affected.mjs'], graph });
   assert.equal(sel.fallbackToAll, false);
   assert.deepEqual(sel.selectedTests, [
-    'test/ac-preflight-jev.test.js',
-    'test/lint-codeql-workflow-757.test.js',
-    'test/repo-slug-guard.test.js',
-    'test/test-affected-1141.test.js',
-    'test/typecheck-coverage-484.test.js',
+    'test/security/lint-codeql-workflow.test.js',
+    'test/security/repo-slug-guard.test.js',
+    'test/unit/ac-preflight-jev.test.js',
+    'test/unit/test-affected.test.js',
+    'test/unit/typecheck-coverage.test.js',
   ]);
 
   const script = selectAffectedTests({ changedFiles: ['scripts/ac-preflight-jev.mjs'], graph });
   assert.equal(script.fallbackToAll, false);
-  assert.ok(script.selectedTests.includes('test/lint-codeql-workflow-757.test.js'));
-  assert.ok(script.selectedTests.includes('test/repo-slug-guard.test.js'));
+  assert.ok(script.selectedTests.includes('test/security/lint-codeql-workflow.test.js'));
+  assert.ok(script.selectedTests.includes('test/security/repo-slug-guard.test.js'));
 
   // Parenthesized dynamic imports in command-loaders, subprocess scripts, and non-JS triggers resolve in live repo.
   const sbomSel = selectAffectedTests({ changedFiles: ['src/cli/sbom.js'], graph });
-  assert.ok(sbomSel.selectedTests.includes('test/sbom-repro-1070.test.js'));
+  assert.ok(sbomSel.selectedTests.includes('test/cli/sbom-repro.test.js'));
 
   const flakeSel = selectAffectedTests({ changedFiles: ['scripts/flake-detector.mjs'], graph });
   assert.equal(flakeSel.fallbackToAll, false);
-  assert.ok(flakeSel.selectedTests.includes('test/nightly-qa-658.test.js'));
+  assert.ok(flakeSel.selectedTests.includes('test/unit/nightly-qa.test.js'));
 
   // The registry also reaches src/skill-overlap.js. Check the actual closure before the threshold applies.
   const regSel = selectAffectedTests({ changedFiles: ['catalog/registry.json'], graph, maxTests: graph.allTests.length });
@@ -659,7 +677,7 @@ test('live repository graph parses cleanly with zero errors and resolves scripts
 
   const readmeSel = selectAffectedTests({ changedFiles: ['README.md'], graph });
   assert.equal(readmeSel.fallbackToAll, false);
-  assert.ok(readmeSel.selectedTests.includes('test/trust-index-306.test.js'));
+  assert.ok(readmeSel.selectedTests.includes('test/security/trust-index.test.js'));
 
   // Subprocess CLI smoke test on live repo with --help and --dry-run --json
   const childEnv = { ...process.env };

@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { loadPools } from '../scripts/fuzz-monkey-downlevel-qa.mjs';
-import { buildDownlevelPlan } from '../scripts/lib/downlevel-plan.mjs';
-import { runDownlevelPlan } from '../scripts/lib/downlevel-walk.mjs';
-import { loadBundledRegistry } from '../src/registry.js';
-import { buildUtilityUpdateAction, classifyUtilitySource } from '../src/utilities.js';
+import { loadPools } from '../../scripts/fuzz-monkey-downlevel-qa.mjs';
+import { buildDownlevelPlan } from '../../scripts/lib/downlevel-plan.mjs';
+import { runDownlevelPlan } from '../../scripts/lib/downlevel-walk.mjs';
+import { loadBundledRegistry } from '../../src/registry.js';
+import { buildUtilityUpdateAction, classifyUtilitySource } from '../../src/utilities.js';
 
 const atuin = loadBundledRegistry().utilities.find((u) => u.id === 'util-atuin');
 const cargoAction = { cmd: 'cargo', args: ['install', 'atuin'], label: 'cargo install atuin' };

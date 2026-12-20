@@ -3,12 +3,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { pruneBackupStore, pruneBackupStoreAsync } from '../src/backup.js';
+import { pruneBackupStore, pruneBackupStoreAsync } from '../../src/backup.js';
 import {
   acquireFileLock, getCacheWipeLockPath, sleepSyncMs, withCacheWipeLock, withCacheWipeLockAsync,
-} from '../src/fs-safe.js';
-import { pinSharedAncestorTimes } from './helpers/coord-ancestors.js';
-import { rmTemp } from './helpers/rm-temp.js';
+} from '../../src/fs-safe.js';
+import { pinSharedAncestorTimes } from '../helpers/coord-ancestors.js';
+import { rmTemp } from '../helpers/rm-temp.js';
 
 function fixture(t) {
   const base = process.platform === 'win32' ? os.userInfo().homedir : os.tmpdir();
