@@ -16,6 +16,7 @@ import { parseArgs } from 'node:util';
 
 import { writeFileAtomic } from '../src/fs-safe.js';
 import { IS_WSL } from '../src/platform.js';
+import { isConfinedToSandbox } from '../src/sandbox-probes.js';
 import {
   DEFAULT_TIMEOUT_MS,
   MAX_TIMEOUT_MS,
@@ -1010,6 +1011,49 @@ export async function runPackageManagerLookup(
 }
 
 /**
+ * Without a host uv bridge, hm can spend the entire install timeout building uv from source.
+ * Use the upgrade QA wheel pin in a private directory outside the item detection paths.
+ * @param {ReturnType<typeof createItemSandbox>} sb
+ * @param {{ platform: string, hostEnv: Record<string, string | undefined>, timeoutMs: number,
+ *   runCmd?: typeof runSubprocess, findExec?: typeof findHostExecutable }} opts
+ * @returns {Promise<string | null>} A safe prerequisite error, or null when uv is available.
+ */
+export async function prepareSandboxUv(sb, { platform, hostEnv, timeoutMs, runCmd = runSubprocess, findExec = findHostExecutable }) {
+  if (findHostExecutable('uv', { platform, hostEnv: { PATH: sb.layout.toolchainsBin } })) return null;
+  const win = platform === 'win32';
+  const python = findExec(win ? 'python' : 'python3', { platform, hostEnv });
+  if (!python) return 'Missing prerequisite: install uv or Python 3 with pip for live QA';
+
+  const target = path.join(sb.root, 'uv-bootstrap');
+  const res = await runCmd(python, [
+    '-I', '-m', 'pip', '--isolated', '--disable-pip-version-check', '--no-input', '--no-cache-dir',
+    'install', '--target', target, '--require-hashes', '--only-binary=:all:', '--no-deps',
+    '-r', path.join(REPO_ROOT, '.github', 'tools', 'requirements-uv.txt'),
+  ], {
+    env: { ...sb.env, PIP_CONFIG_FILE: win ? 'nul' : '/dev/null' },
+    cwd: sb.layout.work,
+    timeoutMs: Math.min(timeoutMs, STATUS_TIMEOUT_MS),
+  });
+  // Do not forward pip diagnostics, which may contain index credentials.
+  if (res.timedOut) return 'Missing prerequisite: sandbox uv setup timed out';
+  if (res.code !== 0) return `Missing prerequisite: sandbox uv setup failed (pip exit ${res.code})`;
+  for (const subdir of win ? ['Scripts', 'bin'] : ['bin']) {
+    const dir = path.join(target, subdir);
+    const exe = path.join(dir, win ? 'uv.exe' : 'uv');
+    if (!isConfinedToSandbox(exe, sb.root, sb.root)) continue;
+    try {
+      if (!fs.lstatSync(exe).isFile()) continue;
+      if (!win) fs.accessSync(exe, fs.constants.X_OK);
+    } catch {
+      continue; // pip may use a different scripts directory.
+    }
+    sb.env.PATH = dir + (win ? ';' : ':') + sb.env.PATH;
+    return null;
+  }
+  return 'Missing prerequisite: pip did not install a usable sandbox uv executable';
+}
+
+/**
  * Exercise a single Discovery item inside a brand-new isolated sandbox and return its structured
  * item result record.
  *
@@ -1190,12 +1234,13 @@ export async function exerciseCatalogItem(item, opts) {
     }
 
     // Real live headless install inside the isolated per-item sandbox.
-    const installRes = await runHm(['install', item.id, '--yes', '--json'], opts.timeoutMs);
+    const setupError = neededToolchainsForItem(item, modeInfo).includes('uv') ? await prepareSandboxUv(sb, opts) : null;
+    const installRes = setupError ? null : await runHm(['install', item.id, '--yes', '--json'], opts.timeoutMs);
     /** @type {{ code: number, stdout: string, stderr: string, timedOut: boolean, json: any } | null} */
     let statusRes = null;
     /** @type {{ code: number, stdout: string, stderr: string, timedOut: boolean, json: any } | null} */
     let discoverRes = null;
-    if (!installRes.timedOut && installRes.code === 0 && installRes.json?.ok === true) {
+    if (installRes && !installRes.timedOut && installRes.code === 0 && installRes.json?.ok === true) {
       [statusRes, discoverRes] = await Promise.all([
         runHm(['status', '--json', '--no-desktop'], Math.min(opts.timeoutMs, STATUS_TIMEOUT_MS)),
         runHm(
@@ -1205,7 +1250,9 @@ export async function exerciseCatalogItem(item, opts) {
       ]);
     }
 
-    const verified = verifyPostInstallResult({
+    const verified = setupError ? {
+      ok: false, errors: [setupError], detectedVersion: null, postconditions: {},
+    } : verifyPostInstallResult({
       item,
       installRes,
       statusRes,
