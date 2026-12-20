@@ -54,6 +54,14 @@ function writeRel(root, rel, content) {
 // 1. JSDoc {@link ...} / @see ... and docs/api.md link validation
 // ---------------------------------------------------------------------------
 
+test('#1345: captured PNGs keep the frame dimensions at 2x without extra browser space', () => {
+  for (const { file, widthPx, heightPx } of renderScreenshotFrames().frames) {
+    const png = fs.readFileSync(path.join(REPO_ROOT, 'docs/images', file));
+    assert.equal(png.readUInt32BE(16), 2 * widthPx, file);
+    assert.equal(png.readUInt32BE(20), 2 * heightPx, file);
+  }
+});
+
 test('#835: live repository passes JSDoc reference and docs/api.md link validation', () => {
   const res = validateApiJsDocAndDocLinks(REPO_ROOT);
   assert.equal(res.ok, true, res.errors.join('\n'));
