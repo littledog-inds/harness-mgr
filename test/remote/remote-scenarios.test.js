@@ -211,6 +211,8 @@ test('#443: help lists --sandbox and --scenario', () => {
 function waitForSession(child, sessionDir, label, stderr = () => '') {
   return waitForCondition(() => {
     if (child.exitCode !== null || child.signalCode !== null) {
+      // Exit can precede the final stderr chunk. Keep the existing startup deadline.
+      if (child.stderr && !child.stderr.closed && !child.stderr.readableEnded) return false;
       throw new Error(`${label} exited before startup (${child.exitCode ?? child.signalCode}): ${stderr()}`);
     }
     return listLocalSessions({ sessionDir, pruneStale: false })[0];
@@ -221,6 +223,15 @@ test('#443: a wrapper exit before session publication reports its diagnostic', a
   const child = { exitCode: 2, signalCode: null };
   await assert.rejects(waitForSession(child, tempDir(t), 'sandbox', () => 'invalid scenario'),
     /sandbox exited before startup \(2\): invalid scenario/);
+});
+
+test('#443: wait for the final stderr chunk after an early wrapper exit', async (t) => {
+  const child = { exitCode: 1, signalCode: null, stderr: { closed: false } };
+  let stderr = '';
+  const session = waitForSession(child, tempDir(t), 'sandbox', () => stderr);
+  stderr = 'Windows identity check failed: spawnSync powershell.exe ETIMEDOUT';
+  child.stderr.closed = true;
+  await assert.rejects(session, /sandbox exited before startup \(1\): Windows identity check failed: .*ETIMEDOUT/);
 });
 
 // Foreground mode keeps stderr attached, so an unhandled error in the session is observable.
