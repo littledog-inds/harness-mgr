@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { CACHE_COORD_DIR_NAME } from '../src/coord-parents.js';
 import { acquireWriterLock, ownFd } from '../src/file-lock.js';
 import { readRegularFileNoFollowSafe, writeFileAtomic } from '../src/fs-safe.js';
 import { withRemoteFileLock } from '../src/backup-manifest-v2.js';
@@ -15,7 +16,8 @@ import { pinSharedAncestorTimes } from './helpers/coord-ancestors.js';
 import { rmTemp } from './helpers/rm-temp.js';
 
 function fixture(t) {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hm-dispose-')));
+  // Match the coordination parent's native spelling, including expanded Windows short names.
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'hm-dispose-')));
   t.after(() => rmTemp(root));
   return root;
 }
@@ -29,16 +31,14 @@ function exportFixture(t) {
   t.mock.method(os, 'homedir', () => root);
   const inner = path.join(dest, '.hm-export.lock');
   const sibling = getSiblingExportLockPath(dest);
+  const coord = path.join(root, CACHE_COORD_DIR_NAME, 'backup-export.lock');
   const events = [];
   const { unlinkSync, rmSync } = fs;
   t.mock.method(fs, 'unlinkSync', (file, ...args) => {
     const result = unlinkSync(file, ...args);
     if (file === inner) events.push('inner');
     if (file === sibling) events.push('sibling');
-    if (path.basename(file) === 'backup-export.lock') {
-      assert.equal(path.dirname(path.dirname(file)), root);
-      events.push('coord');
-    }
+    if (file === coord) events.push('coord');
     return result;
   });
   t.mock.method(fs, 'rmSync', (file, opts) => {
@@ -46,7 +46,7 @@ function exportFixture(t) {
     if (path.basename(file).startsWith('.hm-export-stage-')) events.push('stage');
     return result;
   });
-  return { dest, inner, sibling, events };
+  return { dest, inner, sibling, coord, events };
 }
 
 test('#1340 a failed inner acquisition releases only the sibling and coordination locks', t => {
@@ -72,16 +72,18 @@ test('#1340 audited rejection after acquisition unwinds all three locks in rever
 
 for (const requireEmptyDest of [false, true]) {
   test(`#1340 ${requireEmptyDest ? 'audited' : 'direct'} export transfers live resources to the caller exactly once`, t => {
-    const { dest, inner, sibling, events } = exportFixture(t);
+    const { dest, inner, sibling, coord, events } = exportFixture(t);
     const result = prepareExportDestination(dest, { requireEmptyDest });
     assert.equal(result.ok, true, result.code);
     using owner = result.resources;
     assert.equal(owner.disposed, false);
     assert.ok(fs.existsSync(inner) && fs.existsSync(sibling));
+    assert.ok(fs.existsSync(coord), coord);
     assert.deepEqual(events, []);
     fs.writeFileSync(path.join(result.writeRoot, 'data'), 'content', { mode: 0o600 });
     owner.dispose();
     owner.dispose();
+    assert.equal(fs.existsSync(coord), false, coord);
     assert.deepEqual(events, [...(requireEmptyDest ? ['stage'] : []), 'inner', 'sibling', 'coord']);
     assert.equal(fs.existsSync(result.writeRoot), !requireEmptyDest);
   });
