@@ -285,7 +285,9 @@ test('#1387 runner Go installs gopls in the sandbox and Discovery finds it offli
   const go = win
     ? '@echo off\r\nif "%~1"=="version" (echo go version go1.26.0 & exit /b 0)\r\n' +
       'if not "%~1"=="install" exit /b 1\r\nif not "%~2"=="golang.org/x/tools/gopls@latest" exit /b 1\r\n' +
-      '>"%GOBIN%\\gopls.cmd" echo @echo gopls v1.2.3\r\n'
+      // Harnesses start LSPs without a shell. The copied node.exe runs "gopls version" in the sandbox work dir.
+      `>"%HM_SANDBOX_ROOT%\\work\\version" echo console.log('gopls v1.2.3')\r\n` +
+      `node -e "require('node:fs').copyFileSync(process.execPath, require('node:path').join(process.env.GOBIN, 'gopls.exe'))"\r\n`
     : '#!/bin/sh\nset -eu\nif [ "$1" = version ]; then echo go version go1.26.0; exit 0; fi\n' +
       '[ "$1" = install ] && [ "$2" = golang.org/x/tools/gopls@latest ] || exit 1\n' +
       'printf "#!/bin/sh\\necho gopls v1.2.3\\n" > "$GOBIN/gopls"\nchmod 700 "$GOBIN/gopls"\n';
@@ -296,6 +298,7 @@ test('#1387 runner Go installs gopls in the sandbox and Discovery finds it offli
     dryRun: false, rootParent: root, keep: false, hostEnv: { PATH: root }, secrets: [],
   });
   assert.equal(result.status, 'passed', result.failure?.detail);
+  assert.equal(result.detectedVersion, '1.2.3');
   assert.equal(result.checks.discoverInstalled, true);
   assert.equal(result.checks.binaryReachable, true);
 });
