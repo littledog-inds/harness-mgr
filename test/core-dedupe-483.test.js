@@ -286,12 +286,29 @@ test('terminateChildProcess sync on Windows runs taskkill /T /F and falls back t
   assert.deepEqual(child.signals, ['SIGKILL']);
 });
 
-test('updater.js and cli/shared.js do not run taskkill or signal process groups for kills', () => {
-  for (const rel of ['src/updater.js', 'src/cli/shared.js']) {
-    assert.doesNotMatch(read(rel), /['"]\/T['"],\s*['"]\/F['"]/, rel);
-    assert.doesNotMatch(read(rel), /process\.kill\(-[^)]*SIG/, rel);
-    assert.match(read(rel), /terminateChildProcess/, rel);
+test('updater.js (and src/updater/*) and cli/shared.js do not run taskkill or signal process groups for kills', () => {
+  const updaterDir = path.join(ROOT, 'src', 'updater');
+  const updaterFiles = [
+    'src/updater.js',
+    ...fs
+      .readdirSync(updaterDir)
+      .filter((name) => name.endsWith('.js'))
+      .sort()
+      .map((name) => `src/updater/${name}`),
+  ];
+  let updaterCombined = '';
+  for (const rel of updaterFiles) {
+    const src = read(rel);
+    updaterCombined += `${src}\n`;
+    assert.doesNotMatch(src, /['"]\/T['"],\s*['"]\/F['"]/, rel);
+    assert.doesNotMatch(src, /process\.kill\(-[^)]*SIG/, rel);
   }
+  assert.match(updaterCombined, /terminateChildProcess/, 'src/updater');
+
+  const sharedSrc = read('src/cli/shared.js');
+  assert.doesNotMatch(sharedSrc, /['"]\/T['"],\s*['"]\/F['"]/, 'src/cli/shared.js');
+  assert.doesNotMatch(sharedSrc, /process\.kill\(-[^)]*SIG/, 'src/cli/shared.js');
+  assert.match(sharedSrc, /terminateChildProcess/, 'src/cli/shared.js');
 });
 
 // ── dead exports / public API ────────────────────────────────────────────────
