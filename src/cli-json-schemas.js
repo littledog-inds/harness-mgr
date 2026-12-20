@@ -809,6 +809,46 @@ export const CLI_JSON_OUTPUT_SCHEMAS = Object.freeze({
         },
         ['command', 'mode', 'dryRun', 'ok', 'clearedCount']
       ),
+      export: versionedObj(
+        {
+          command: Object.freeze({ type: 'string', const: 'setup' }),
+          mode: Object.freeze({ type: 'string', const: 'export' }),
+          dryRun: Object.freeze({ type: 'boolean' }),
+          ok: Object.freeze({ type: 'boolean' }),
+          profile: NON_EMPTY_STRING,
+          transport: Object.freeze({ type: 'string', enum: Object.freeze(['file', 'git-remote']) }),
+          bundleMode: Object.freeze({ type: 'string', enum: Object.freeze(['encrypted', 'redacted']) }),
+          summary: Object.freeze({ type: 'object' }),
+        },
+        ['command', 'mode', 'dryRun', 'ok', 'profile', 'transport', 'bundleMode', 'summary']
+      ),
+    }),
+  }),
+  clone: Object.freeze({
+    variants: Object.freeze({
+      'dry-run': versionedObj(
+        {
+          command: Object.freeze({ type: 'string', const: 'clone' }),
+          dryRun: Object.freeze({ type: 'boolean', const: true }),
+          ok: Object.freeze({ type: 'boolean' }),
+          profile: NON_EMPTY_STRING,
+          summary: Object.freeze({ type: 'object' }),
+          plan: Object.freeze({ type: 'object' }),
+        },
+        ['command', 'dryRun', 'ok', 'profile', 'summary', 'plan']
+      ),
+      apply: versionedObj(
+        {
+          command: Object.freeze({ type: 'string', const: 'clone' }),
+          dryRun: Object.freeze({ type: 'boolean', const: false }),
+          ok: Object.freeze({ type: 'boolean' }),
+          profile: NON_EMPTY_STRING,
+          summary: Object.freeze({ type: 'object' }),
+          result: Object.freeze({ type: 'object' }),
+          checklist: Object.freeze({ type: 'object' }),
+        },
+        ['command', 'dryRun', 'ok', 'profile', 'summary', 'result', 'checklist']
+      ),
     }),
   }),
   telemetry: Object.freeze({

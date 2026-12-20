@@ -247,7 +247,9 @@ export async function runInteractiveCloneChecklist(plan, opts = {}) {
   let lastLineCount = 0;
   const draw = () => {
     if (lastLineCount > 0) {
-      stdout.write(`\x1b[${lastLineCount}A\r\x1b[J`);
+      readline.moveCursor(stdout, 0, -lastLineCount);
+      stdout.write('\r');
+      readline.clearScreenDown(stdout);
     }
     const rendered = renderCloneChecklist(state, stdout.columns || 88);
     lastLineCount = rendered.split('\n').length;

@@ -5,6 +5,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 
 import {
@@ -41,6 +42,7 @@ import {
 import { setColorPolicy } from '../src/ansi.js';
 import { restoreBackupSnapshot } from '../src/backup.js';
 import { validateCliJsonPayload } from '../src/json-contracts.js';
+import { CLI_JSON_OUTPUT_SCHEMAS, validateValueAgainstJsonSchema } from '../src/cli-json-schemas.js';
 import { cmdSetup } from '../src/cli/setup.js';
 import { cmdClone } from '../src/cli/clone.js';
 import { c } from '../src/ansi.js';
@@ -370,6 +372,19 @@ test('#664 AES-256-GCM bundle round-trip, wrong-key rejection, tamper detection,
 // ---------------------------------------------------------------------------
 // 4. Interactive TUI Checklist Reducer & Renderer
 // ---------------------------------------------------------------------------
+
+test('#664 interactive TTY redraw clears the previous checklist before repainting', async () => {
+  const stdin = Object.assign(new PassThrough(), { isTTY: true });
+  let output = '';
+  const stdout = { isTTY: true, columns: 80, write(chunk) { output += chunk; return true; } };
+  const result = runInteractiveCloneChecklist({ selectedCategories: ['configs'] }, { stdin, stdout });
+  const first = output;
+  stdin.emit('keypress', ' ', { name: 'space' });
+  stdin.emit('keypress', '', { name: 'escape' });
+  assert.equal((await result).confirmed, false);
+  assert.ok(output.slice(first.length).startsWith('\x1b[' + (first.split('\n').length - 1) + 'A\r\x1b[0J'));
+  assert.match(output.slice(first.length), /Gold Setup Clone Checklist/);
+});
 
 test('#664 interactive TUI checklist toggles categories, renders NO_COLOR/ASCII cleanly, and filters plan', async () => {
   const samplePlan = {
@@ -798,6 +813,16 @@ test('#664 CLI subprocess tests for hm setup export, hm clone, JSON contracts, a
   assert.equal(applyRes.status, 0, applyRes.stderr);
   const applyJson = JSON.parse(applyRes.stdout);
   assert.equal(validateCliJsonPayload('clone', applyJson).ok, true, validateCliJsonPayload('clone', applyJson).errors.join('; '));
+
+  for (const [payload, schema, invalid] of [
+    [expJson, CLI_JSON_OUTPUT_SCHEMAS.setup.variants.export, { bundleMode: 'unknown' }],
+    [dryJson, CLI_JSON_OUTPUT_SCHEMAS.clone.variants['dry-run'], { plan: null }],
+    [applyJson, CLI_JSON_OUTPUT_SCHEMAS.clone.variants.apply, { checklist: null }],
+  ]) {
+    const check = validateValueAgainstJsonSchema(payload, schema);
+    assert.equal(check.ok, true, check.errors.join('; '));
+    assert.equal(validateValueAgainstJsonSchema({ ...payload, ...invalid }, schema).ok, false);
+  }
 
   // Direct cmdSetup delegation works for 'export'
   assert.equal(typeof cmdSetup, 'function');
