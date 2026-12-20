@@ -144,15 +144,21 @@ jobs:
           if [[ "$needs_uv" == true ]]; then
             # Bridge uv into item sandboxes before the per-item timeout starts.
             # Otherwise hm can spend the entire budget building uv via Cargo.
-            venv=$(mktemp -d)
             if [[ "$RUNNER_OS" == Windows ]]; then
-              python -m venv "$venv"
-              export PATH="$venv/Scripts:$PATH"
+              python_cmd=python
+              bin_dir=Scripts
             else
-              python3 -m venv "$venv"
-              export PATH="$venv/bin:$PATH"
+              python_cmd=python3
+              bin_dir=bin
             fi
-            python -m pip install --require-hashes --only-binary=:all: -r .github/tools/requirements-uv.txt
+            if uv_dir="$(mktemp -d)" &&
+              "$python_cmd" -m venv "$uv_dir" &&
+              "$uv_dir/$bin_dir/python" -m pip install --require-hashes --only-binary=:all: -r .github/tools/requirements-uv.txt
+            then
+              export PATH="$uv_dir/$bin_dir:$PATH"
+            else
+              echo "::warning::Could not set up uv. Live QA will report missing prerequisites per item."
+            fi
           fi
           node scripts/discover-live-install-qa.mjs "${args[@]}"
 

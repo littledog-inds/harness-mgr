@@ -1380,13 +1380,18 @@ test('#1385 BasedPyright uses the sandbox uv bridge and requires both discovery 
 
 test('#1385 live LSP shard prepares a pinned uv before hm can build it from source', {
   skip: process.platform === 'win32' && 'requires POSIX bash to simulate runner environments',
-}, () => {
+}, (t) => {
   const wf = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'discover-live-install.yml'), 'utf8');
   const shard = wf.split('Run Discovery live install QA shard')[1].split('run: |')[1].split('\n      - name:')[0];
   // Exercise the actual Bash branch offline. No host uv, Python or Node on PATH.
+  const venv = makeTempDir('qa tools ');
+  t.after(() => removeSandbox(venv));
+  for (const dir of ['bin', 'Scripts']) {
+    writeFakeBin(path.join(venv, dir), 'python', { script: '#!/bin/sh\necho "python $*"\nexit "$PIP_EXIT"\n' });
+  }
   const stubs = `
     PATH=/empty
-    mktemp() { echo '/tmp/qa tools'; }
+    mktemp() { echo "$VENV"; }
     python3() { echo "venv $*"; }
     python() { echo "python $*"; }
     node() {
@@ -1397,23 +1402,26 @@ test('#1385 live LSP shard prepares a pinned uv before hm can build it from sour
       fi
     }
   `;
-  const run = (os, dryRun = 'false', hasUv = false, category = 'lsps', only = 'lsp-basedpyright') => execFileSync('/bin/bash', [
+  const run = (os, dryRun = 'false', hasUv = false, category = 'lsps', only = 'lsp-basedpyright', pipExit = '0') => execFileSync('/bin/bash', [
     '-c', stubs + (hasUv ? 'uv() { :; }\n' : '') + shard,
   ], {
     shell: false, encoding: 'utf8', cwd: REPO_ROOT,
     env: { NODE: process.execPath, RUNNER_OS: os, RUNNER_TEMP: '/tmp', GITHUB_STEP_SUMMARY: 'summary', PLATFORM_LABEL: os,
       BUCKET_CATEGORY: category, BUCKET_SHARD: '1/1', BUCKET_SLUG: category, INPUT_DRY_RUN: dryRun,
-      INPUT_ONLY: only },
+      INPUT_ONLY: only, VENV: venv, PIP_EXIT: pipExit },
   }).trim().split('\n');
   assert.match(run('Linux', 'false', false, 'lsps', 'lsp-typescript').join('\n'), /^node \/empty .* --only lsp-typescript$/);
   assert.equal(run('Linux', 'false', false, 'lsps', 'lsp-typescript, LSP-RUFF').length, 3);
   assert.equal(run('Linux', 'false', false, 'lsps', '').length, 3);
+  const failed = run('Linux', 'false', false, 'harnesses', 'aider', '1');
+  assert.match(failed[2], /^::warning::/);
+  assert.match(failed[3], /^node \/empty .* --only aider$/);
   for (const os of ['Linux', 'macOS', 'Windows']) {
     const lines = run(os);
     assert.equal(lines.length, 3);
-    assert.equal(lines[0], `${os === 'Windows' ? 'python' : 'venv'} -m venv /tmp/qa tools`);
+    assert.equal(lines[0], `${os === 'Windows' ? 'python' : 'venv'} -m venv ${venv}`);
     assert.equal(lines[1], 'python -m pip install --require-hashes --only-binary=:all: -r .github/tools/requirements-uv.txt');
-    assert.ok(lines[2].startsWith(`node /tmp/qa tools/${os === 'Windows' ? 'Scripts' : 'bin'}:/empty scripts/discover-live-install-qa.mjs `));
+    assert.ok(lines[2].startsWith(`node ${venv}/${os === 'Windows' ? 'Scripts' : 'bin'}:/empty scripts/discover-live-install-qa.mjs `));
     assert.ok(lines[2].endsWith('--only lsp-basedpyright'));
     const aider = run(os, 'false', false, 'harnesses', 'aider');
     assert.deepEqual(aider.slice(0, 2), lines.slice(0, 2));
@@ -1447,4 +1455,19 @@ test('discover-live-install.yml workflow defines cross-OS sharded matrix, workfl
   assert.match(steps[setup], /inputs\.dry_run != true/);
   assert.match(steps[setup], /go-version: 'stable'/);
   assert.match(steps[setup], /cache: false/);
+});
+
+test('#1383 live install workflow provides hash-checked uv wheels only when needed', () => {
+  const wf = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'discover-live-install.yml'), 'utf8');
+  const setup = wf.slice(wf.indexOf('args+=(--dry-run)'), wf.indexOf('node scripts/discover-live-install-qa.mjs'));
+  assert.match(setup, /elif .*harnesses.*! command -v uv/);
+  assert.match(setup, /python_cmd=python\s+bin_dir=Scripts/);
+  assert.match(setup, /python_cmd=python3\s+bin_dir=bin/);
+  // With set -e, each operation must be guarded so unrelated installs still run on setup failure.
+  assert.ok(setup.includes('if uv_dir="$(mktemp -d)" &&'));
+  assert.ok(setup.includes('"$python_cmd" -m venv "$uv_dir" &&'));
+  assert.deepEqual(setup.split('\n').filter(line => line.includes('pip install')).map(line => line.trim()), [
+    '"$uv_dir/$bin_dir/python" -m pip install --require-hashes --only-binary=:all: -r .github/tools/requirements-uv.txt',
+  ]);
+  assert.match(setup, /requirements-uv\.txt\s+then\s+export PATH="\$uv_dir\/\$bin_dir:\$PATH"\s+else\s+echo "::warning::[^"]+"\s+fi\s+fi\s*$/);
 });
