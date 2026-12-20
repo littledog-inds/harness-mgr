@@ -424,7 +424,8 @@ export const HARNESS_CATALOG = [
       args: ['-NoProfile', '-Command', 'irm https://raw.githubusercontent.com/aaif-goose/goose/main/download_cli.ps1 | iex'],
     },
     popularRank: 10,
-    wslInstall: 'curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh | bash',
+    // Skip upstream's interactive `goose configure` and PATH prompts when there is no controlling terminal.
+    wslInstall: 'curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh | CONFIGURE=false bash',
     platforms: ['win32', 'darwin', 'linux', 'wsl'],
   },
   {
