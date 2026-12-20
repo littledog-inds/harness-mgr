@@ -51,7 +51,7 @@ const COVERAGE_SKIPS = {};
 const ECOSYSTEM_SECTIONS = ['all', 'mcp', 'skills', 'lsp', 'configs', 'rules', 'hooks'];
 const DISCOVER_KINDS = ['all', 'new', 'cli', 'apps', 'utils', 'mcp', 'skills', 'lsp'];
 const DISCOVER_CATEGORIES = ['all', 'workflow', 'writing', 'frontend', 'backend', 'cloud', 'security', 'testing', 'ai'];
-const FIX_KINDS = [
+const TIER1_FIX_KINDS = [
   'auth-perms',
   'hook-crlf',
   'path-hygiene',
@@ -63,6 +63,8 @@ const FIX_KINDS = [
   'cache-bloat',
   'skill-override',
 ];
+// Only hm_doctor_fix accepts explicitly named Tier 2 edits.
+const FIX_KINDS = [...TIER1_FIX_KINDS, 'mcp-windows', 'lsp-unwired', 'project-mcp-missing'];
 // `hm_discover` `kind` -> the echoed `filter`.
 const DISCOVER_FILTERS = { all: 'all', new: 'new', cli: 'cli', apps: 'app', utils: 'utility', mcp: 'mcp', skills: 'skill', lsp: 'lsp' };
 // `hm_ecosystem` `section` -> the payload keys it returns besides `section` and `summary`.
@@ -488,6 +490,7 @@ async function runWriteSession(server, sandbox) {
     const plan = await server.call('hm_doctor_fix', { dryRun: true, kind });
     assert.equal(plan.mode, 'dry-run');
     assert.equal(plan.backupId, null);
+    assert.equal(plan.summary.applied, 0, kind);
     const records = [...plan.planned, ...plan.skipped, ...plan.failed];
     const ofKind = (r) => r.kind === kind || (kind === 'path' && r.kind === 'not-in-path');
     assert.ok(records.every(ofKind), `${kind}: ${JSON.stringify(plan).slice(0, 300)}`);
@@ -717,7 +720,7 @@ async function runReadOnlySession(server, writeTools, snapshotId, sandbox) {
 
   await server.call('hm_mcp_health');
   await server.call('hm_doctor_explain', { kind: 'config-syntax', subrule: 'jsonc' });
-  for (const kind of FIX_KINDS) {
+  for (const kind of TIER1_FIX_KINDS) {
     const preview = await server.call('hm_doctor_plan', { kind, cwd: sandbox.project });
     assert.equal(preview.mode, 'dry-run');
   }
