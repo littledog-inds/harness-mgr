@@ -362,9 +362,9 @@ export function isEligibleForCliAutoBackup(ctx, startup, initialConfig, env = pr
   if (startup.resolvedCmdName === 'doctor' && (ctx?.flags?.has?.('--bug-report') || ctx?.flags?.has?.('--audit-fixes'))) {
     return false;
   }
-  // `hm update --json` / `hm self-update --json` / `hm update-node --json` without `--apply` are read-only previews.
+  // `hm update --json` / `hm update-node --json` without `--apply` are read-only previews.
   if (
-    (startup.resolvedCmdName === 'update' || startup.resolvedCmdName === 'self-update' || startup.resolvedCmdName === 'update-node') &&
+    (startup.resolvedCmdName === 'update' || startup.resolvedCmdName === 'update-node') &&
     ctx?.flags?.has?.('--json') &&
     !ctx?.flags?.has?.('--apply')
   ) {

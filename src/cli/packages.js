@@ -1828,7 +1828,7 @@ async function runSelfUpdateCommand(ctx) {
     emitUpdatePreview(ctx, buildSelfUpdatePreview(check, { force: forceFlag }), { isJson, quiet });
     return;
   }
-  // Preserve read-only behavior for `hm update --check` AND legacy `hm update --json`
+  // Preserve read-only behavior for `hm update --check` AND `hm update --json`
   // (require explicit `--apply` to mutate the checkout when `--json` is used).
   if (flags.has('--check') || (isJson && !applyRequested)) {
     ctx.activity?.skip();

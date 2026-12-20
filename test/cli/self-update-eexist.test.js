@@ -1091,17 +1091,17 @@ test('runSelfUpdate (npm): NEVER prompts or deletes unverified colliding file ev
 // 5. P2 #8 & #9: CLI flag spec (--yes/-y) and canPromptInteractively stderr guard
 // ═════════════════════════════════════════════════════════════════════════════
 
-test('CLI self-update (P2 #8 & #9): accepts --yes/-y in COMMAND_SPECS and guards prompts with canPromptInteractively', () => {
-  const spec = findCommandSpec('self-update');
-  assert.ok(spec, 'self-update command spec must exist');
-  assert.ok(spec.allowedFlags.includes('--yes'), 'self-update must allow --yes');
-  assert.ok(spec.allowedFlags.includes('-y'), 'self-update must allow -y');
+test('CLI update self (P2 #8 & #9): accepts --yes/-y in COMMAND_SPECS and guards prompts with canPromptInteractively', () => {
+  const spec = findCommandSpec('update');
+  assert.ok(spec, 'update command spec must exist');
+  assert.ok(spec.allowedFlags.includes('--yes'), 'update must allow --yes');
+  assert.ok(spec.allowedFlags.includes('-y'), 'update must allow -y');
 
-  const parsedYes = parseCliArgs(['self-update', '--yes']);
+  const parsedYes = parseCliArgs(['update', '--yes']);
   assert.equal(validateFlagsForSpec(spec, parsedYes.flags), true);
-  const parsedShortY = parseCliArgs(['self-update', '-y', '--apply']);
+  const parsedShortY = parseCliArgs(['update', '-y', '--apply']);
   assert.equal(validateFlagsForSpec(spec, parsedShortY.flags), true);
-  const parsedUnknown = parseCliArgs(['self-update', '--bogus-flag']);
+  const parsedUnknown = parseCliArgs(['update', '--bogus-flag']);
   assert.throws(() => validateFlagsForSpec(spec, parsedUnknown.flags), /--bogus-flag/);
 
   // Redirected stderr must NOT allow interactive prompts even when stdin & stdout are TTYs
