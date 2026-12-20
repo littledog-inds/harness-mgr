@@ -36,12 +36,15 @@ function toColumns(line) {
   return cols;
 }
 
-function isTopLeft(grid, x, y, spec) {
+function isTopLeft(grid, x, y, spec, allowOverlap = false) {
   if (grid[y][x] !== spec.tl) return false;
   if (spec.style !== 'ascii') return true;
-  // In ASCII every corner is `+`: a top-left has a rule to its right, none to its left, and a side below it.
+  // A titled dialog can start on a background rule. Treat "-+- " as a candidate only
+  // during corner collection: a divider must not interrupt another box's top edge.
+  const row = grid[y];
   const below = grid[y + 1]?.[x];
-  return grid[y][x - 1] !== '-' && grid[y][x + 1] === '-' && (below === '|' || below === '#');
+  if (row[x - 1] === '-' && !(allowOverlap && row[x + 2] === ' ')) return false;
+  return row[x + 1] === '-' && (below === '|' || below === '#');
 }
 
 /**
@@ -53,15 +56,58 @@ function isTopLeft(grid, x, y, spec) {
  */
 function findTopRight(grid, x, y, spec, hidden = () => false) {
   const row = grid[y];
+  let overlap = -1;
   for (let i = x + 1; i < row.length; i++) {
-    if (hidden(i, y)) return -1;
+    if (hidden(i, y)) break;
     if (spec.style === 'ascii') {
-      if (isTopLeft(grid, i, y, spec)) return -1;
-      if (row[i] === '+' && row[i - 1] === '-' && row[i + 1] !== '-') return i;
+      if (isTopLeft(grid, i, y, spec)) break;
+      if (row[i] !== '+' || row[i - 1] !== '-') continue;
+      if (row[i + 1] !== '-') return i;
+      // A rule can continue behind the right corner too. Prefer an unambiguous
+      // corner over an interior junction and require a side below the fallback.
+      const below = grid[y + 1]?.[i];
+      if (row[x + 2] === ' ' && (below === '|' || below === '#')) overlap = i;
     } else if (row[i] === spec.tr) return i;
     else if (row[i] === spec.tl) return -1;
   }
-  return -1;
+  return overlap;
+}
+
+/**
+ * A dialog over a rule has its own bottom corners or continues to the frame boundary.
+ * @param {string[][]} grid
+ * @param {number} x
+ * @param {number} y
+ * @param {number} x2
+ */
+function isAsciiDialog(grid, x, y, x2) {
+  let sidesContinue = true;
+  for (let i = y + 1; i < grid.length; i++) {
+    const row = grid[i];
+    if (!ASCII_SIDES.has(row[x]) || !ASCII_SIDES.has(row[x2])) sidesContinue = false;
+    if (row[x] !== '+' || row[x2] !== '+' || row[x + 1] !== '-' || row[x2 - 1] !== '-') continue;
+    // A background rule can touch the bottom too. Look for a wider panel
+    // where a bottom corner lines up with a vertical side, even if the top is clipped.
+    for (const step of [-1, 1]) {
+      let col = (step < 0 ? x : x2) + step;
+      if (row[col] !== '-') continue;
+      while (row[col] === '-' || (row[col] === '+' && row[col + step] === '-')) col += step;
+      if (row[col] !== '+') continue;
+      // A continuous top rule makes a single pipe touching text ambiguous.
+      // Two aligned sides are stronger evidence, except for numeric labels.
+      const through = grid[y][col] === '-' && grid[y][col + step] === '-';
+      let markers = 0;
+      for (let above = y + 1; above < i; above++) {
+        const line = grid[above];
+        if (!ASCII_SIDES.has(line[col])) continue;
+        if ((through || line[col] !== '|') && /[0-9]/.test(line[col + 1])) continue;
+        markers++;
+        if (markers >= 2 || !line[col + step]?.trim() || (!through && line[col] === '|')) return false;
+      }
+    }
+    return true;
+  }
+  return sidesContinue;
 }
 
 /**
@@ -71,7 +117,11 @@ function findTopRight(grid, x, y, spec, hidden = () => false) {
 function traceBox(grid, x, y, spec, covered, hidden = covered) {
   const sides = spec.style === 'ascii' ? ASCII_SIDES : UNICODE_SIDES;
   const x2 = findTopRight(grid, x, y, spec, hidden);
-  if (x2 < 0) {
+  const overlapsLeft = spec.style === 'ascii' && grid[y][x - 1] === '-';
+  const overlapsRight = spec.style === 'ascii' && grid[y][x2 + 1] === '-';
+  if (x2 < 0 || ((overlapsLeft || overlapsRight) && !isAsciiDialog(grid, x, y, x2))) {
+    // A labelled -+- junction without a matching corner is just a divider.
+    if (overlapsLeft) return null;
     let end = x + 1;
     while (end < grid[y].length && !covered(end, y)) end++;
     if (end < grid[y].length && !(grid[y][end - 1] === ' ' && grid[y][end - 2] === ' ' && !hidden(end, y))) return null;
@@ -116,7 +166,7 @@ function findBoxes(grid) {
   let skipped = false;
   grid.forEach((row, y) => {
     row.forEach((_, x) => {
-      const spec = BOX_STYLES.find((s) => isTopLeft(grid, x, y, s));
+      const spec = BOX_STYLES.find((s) => isTopLeft(grid, x, y, s, true));
       if (!spec) return;
       if (corners.length < MAX_BOX_CORNERS) corners.push({ x, y, spec });
       else skipped = true;

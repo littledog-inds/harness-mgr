@@ -33,7 +33,8 @@ const MASKED_HOME_RE = /(?:(?:\b[A-Za-z]:|\/mnt\/[a-z])?[\\/]+Users[\\/]+|\/home
 const BOX_RULE_RE = /^[\s│|]*[─━═-]{4,}[\s│|]*$/;
 const BOX_BORDER_RE = /^[\s╭╮╰╯┌┐└┘┏┓┗┛╔╗╚╝─━═│┃║+\-|]+$/;
 const NOTICE_BAR_RE = /^\s*(?:[^\s]{1,3}\s+)?(?:ERROR|NOTE):/;
-const ACTION_ROW_RE = /(?:^|[│|])\s*(?:[❯▸>*•]\s*)?\[(\d{1,3})\]\s+\S/;
+// Include the Nerd Font pointer (nf-oct-chevron_right) from src/ansi.js.
+const ACTION_ROW_RE = /(?:^|[│|])\s*(?:[❯▸>*•\uf460]\s*)?\[(\d{1,3})\]\s+\S/;
 const MORE_OPTIONS_RE = /\bMore options\b/i;
 // Unreachable single-key digit labels: `[0]` or `[10]`..`[999]` followed by an action label,
 // or shortcut ranges ending above 9 such as `1-10`.
