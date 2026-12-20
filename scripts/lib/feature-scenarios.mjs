@@ -47,17 +47,37 @@ function closing(tokens, start, open, close) {
 // Follow await calls from that entry point, ignoring disconnected definitions.
 function mcpCalls(tokens) {
   const helpers = new Map();
-  const active = [];
-  for (let i = 0; i < tokens.length; i++) {
-    if (!matches(tokens, i, 'async', 'function')) {
-      active.push(tokens[i]);
-      continue;
+  function extract(start, stop) {
+    const body = [];
+    for (let i = start; i < stop; i++) {
+      let name, first;
+      if (matches(tokens, i, 'async', 'function')) {
+        name = tokens[i + 2];
+        first = closing(tokens, i + 3, '(', ')') + 1;
+      } else if (['const', 'let', 'var'].includes(tokens[i]) && matches(tokens, i + 2, '=', 'async')) {
+        const arrow = tokens[i + 4] === '(' ? closing(tokens, i + 4, '(', ')') + 1 : i + 5;
+        if (tokens[arrow] === '=>') {
+          name = tokens[i + 1];
+          first = arrow + 1;
+        }
+      }
+      if (!name) {
+        body.push(tokens[i]);
+      } else if (tokens[first] === '{') {
+        const end = closing(tokens, first, '{', '}');
+        helpers.set(name, extract(first + 1, end));
+        i = end;
+      } else {
+        // Single-expression arrow helper in a semicolon-terminated declaration.
+        const end = tokens.indexOf(';', first);
+        if (end < 0 || end >= stop) throw new Error('Expected a terminated MCP helper');
+        helpers.set(name, tokens.slice(first, end));
+        i = end;
+      }
     }
-    const body = closing(tokens, i + 3, '(', ')') + 1;
-    const end = closing(tokens, body, '{', '}');
-    helpers.set(tokens[i + 2], tokens.slice(body + 1, end));
-    i = end;
+    return body;
   }
+  const active = extract(0, tokens.length);
   for (let i = 0; i < active.length; i++) {
     const name = active[i + 1];
     if (active[i] === 'await' && active[i + 2] === '(' && helpers.has(name)) {
@@ -108,10 +128,8 @@ function indexSuite(suite, source, add, cli) {
     }
     if (suite === 'smoke-remote') {
       if (at(i, 'runSandboxCli', '(', '[')) invocation(i + 2);
-      // Other remoteJson calls use RPC. Bug report falls through to the CLI.
-      if (at(i, 'remoteJson', '(', '[', ':bug-report') && has('return', 'remoteCliJson', '(', 'subArgs')) {
-        invocation(i + 2, ['remote']);
-      }
+      // remoteJson can select RPC. Only explicit CLI calls count here.
+      if (at(i, 'remoteCliJson', '(', '[')) invocation(i + 2, ['remote']);
       if (at(i, 'probeModal', '(', '{') || at(i, 'probePaletteModal', '(', '{')) {
         let frame, modal;
         let depth = 1;

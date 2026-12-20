@@ -131,10 +131,9 @@ test('exit-2 usage checks and help after positional arguments cannot cover a com
   assert.equal(index.size, 0);
 });
 
-test('remote sandbox commands and the bug-report CLI fallback count independently of RPC', () => {
+test('remote sandbox commands and the direct bug-report CLI call count independently of RPC', () => {
   const index = scenarioIndex([], suite => suite === 'smoke-remote' ? `
-    const remoteJson = subArgs => { return remoteCliJson(subArgs, true); };
-    remoteJson(['bug-report', '--title', 'Preview']);
+    remoteCliJson(['bug-report', '--title', 'Preview']);
     remoteJson(['state']);
     runSandboxCli(['config', 'density', 'compact']);
     runSandboxCli(['config', 'reset', '--yes']);
@@ -154,4 +153,30 @@ test('labels do not survive missing Preferences steps, retargeted spawn or disco
   }
   assert.deepEqual([...index.get('modal:settings')], ['smoke-remote:modal-preferences']);
   assert.ok(index.has('mcp:hm_status'));
+});
+
+test('a CLI fallback for unrelated commands does not cover an RPC bug report', () => {
+  const index = scenarioIndex([], suite => suite === 'smoke-remote' ? `
+    const remoteJson = subArgs => {
+      if (subArgs[0] === 'bug-report') return remoteRpc('bug-report');
+      return remoteCliJson(subArgs, true);
+    };
+    remoteJson(['bug-report']);
+  ` : '');
+  assert.equal(index.has('cli:remote bug-report'), false);
+});
+
+test('only reachable async arrow helpers contribute MCP calls', () => {
+  const index = scenarioIndex([], suite => suite === 'e2e-mcp-smoke' ? `
+    const unused = async () => { await server.call('hm_status'); };
+    const unusedShort = async server => server.call('hm_doctor');
+    const list = async server => server.call('hm_hooks');
+    const session = async (server) => {
+      const disconnected = async () => { await server.call('hm_skills'); };
+      await list(server);
+      await server.call('hm_ps');
+    };
+    await session(server);
+  ` : '');
+  assert.deepEqual([...index.keys()].sort(), ['mcp:hm_hooks', 'mcp:hm_ps']);
 });
