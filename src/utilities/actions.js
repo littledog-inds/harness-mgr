@@ -43,10 +43,10 @@ function deriveUvUpgradeAction(rawAct) {
 function pickValidatedActionByCmd(u, targetCmd, platform = process.platform) {
   // Keep existing owner matches first. A Unix fallback can own the binary even when
   // a fresh install would prefer Homebrew (e.g. Cargo-installed Atuin on macOS).
-  const candidates = [u?.install, u?.installWin, u?.installMac];
-  const isLinux = platform === 'linux' || platform === 'wsl';
-  if (isLinux) candidates.push(u?.installLinux);
-  if (isLinux || platform === 'darwin') candidates.push(u?.installUnix);
+  const candidates = [u?.install];
+  if (platform === 'win32') candidates.push(u?.installWin);
+  if (platform === 'darwin') candidates.push(u?.installMac, u?.installUnix);
+  if (platform === 'linux' || platform === 'wsl') candidates.push(u?.installLinux, u?.installUnix);
   for (const cand of candidates) {
     const validated = validateInstallAction(cand);
     if (validated && validated.cmd === targetCmd) {
