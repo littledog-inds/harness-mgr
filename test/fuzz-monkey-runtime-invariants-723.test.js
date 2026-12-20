@@ -939,8 +939,11 @@ test('#723 profiles and bare-distro smoke: pairwise ENV_AXES, downlevel runtime 
   }
 });
 
-test('#723 e2e sandbox: distro-apt, pipx, core-runtimes functional shims, and downlevel reinstall sync', { timeout: 120_000 }, async (t) => {
-  const baseRow = {
+// Each scenario starts its own processes. Keep the timeout local to that scenario
+// so Windows long-path runs do not spend one deadline across unrelated sandboxes.
+function runtimeRow(runtimeProfile) {
+  return {
+    runtimeProfile,
     color: 'NO_COLOR',
     term: 'dumb',
     lang: 'C',
@@ -952,32 +955,32 @@ test('#723 e2e sandbox: distro-apt, pipx, core-runtimes functional shims, and do
     shims: 'fast',
     targets: 'codex',
   };
+}
 
-  // 1. distro-apt seeds an apt-owned Node binary (not a tarball) with real apt update guidance.
-  if (!IS_WIN) {
-    const aptSb = createFuzzMonkeySandbox({ ...baseRow, runtimeProfile: 'distro-apt' }, { parent: tmp(t) });
-    t.after(() => rmTemp(aptSb.top));
-    const st = await runHm(aptSb, ['status', '--json']);
-    assert.equal(st.code, 0, st.stderr);
-    const nodeRow = st.json?.utilities?.find((u) => u.id === 'util-node');
-    assert.ok(nodeRow?.installed, 'distro-apt detects util-node');
-    assert.equal(nodeRow.nodeRuntime?.managerId, 'apt', 'distro-apt classifies util-node as apt-owned');
-    assert.equal(nodeRow.outdated, true);
-    assert.match(String(nodeRow.updateGuidance || ''), /apt/);
-    assert.deepEqual(
-      checkSeededDownlevelActionability({
-        seeded: aptSb.foreignSeeded,
-        statusJson: st.json,
-        target: FIXTURE_VERSION,
-        nodeLtsTarget: NODE_LTS_TARGET,
-        isCommandAvailable: sandboxCommandAvailable(aptSb),
-      }),
-      []
-    );
-  }
+test('#723 e2e sandbox: distro-apt detects apt-owned Node and its update guidance', { skip: IS_WIN, timeout: 120_000 }, async (t) => {
+  const aptSb = createFuzzMonkeySandbox(runtimeRow('distro-apt'), { parent: tmp(t) });
+  t.after(() => rmTemp(aptSb.top));
+  const st = await runHm(aptSb, ['status', '--json']);
+  assert.equal(st.code, 0, st.stderr);
+  const nodeRow = st.json?.utilities?.find((u) => u.id === 'util-node');
+  assert.ok(nodeRow?.installed, 'distro-apt detects util-node');
+  assert.equal(nodeRow.nodeRuntime?.managerId, 'apt', 'distro-apt classifies util-node as apt-owned');
+  assert.equal(nodeRow.outdated, true);
+  assert.match(String(nodeRow.updateGuidance || ''), /apt/);
+  assert.deepEqual(
+    checkSeededDownlevelActionability({
+      seeded: aptSb.foreignSeeded,
+      statusJson: st.json,
+      target: FIXTURE_VERSION,
+      nodeLtsTarget: NODE_LTS_TARGET,
+      isCommandAvailable: sandboxCommandAvailable(aptSb),
+    }),
+    []
+  );
+});
 
-  // 2. pipx profile seeds util-gitingest with version cache and recognizable pipx ownership on POSIX and Windows.
-  const pipxSb = createFuzzMonkeySandbox({ ...baseRow, runtimeProfile: 'pipx' }, { parent: tmp(t) });
+test('#723 e2e sandbox: pipx detects downlevel gitingest and its update guidance', { timeout: 120_000 }, async (t) => {
+  const pipxSb = createFuzzMonkeySandbox(runtimeRow('pipx'), { parent: tmp(t) });
   t.after(() => rmTemp(pipxSb.top));
   const pipxSt = await runHm(pipxSb, ['status', '--json']);
   assert.equal(pipxSt.code, 0, pipxSt.stderr);
@@ -996,10 +999,11 @@ test('#723 e2e sandbox: distro-apt, pipx, core-runtimes functional shims, and do
     }),
     []
   );
+});
 
-  // 3. core-runtimes seeds functional downlevel go/uv shims that report their downlevel version AND install tools.
+function coreRuntimePlan() {
   const profile = IS_WIN ? 'winget-dev' : process.platform === 'darwin' ? 'brew' : 'polyglot';
-  const corePlan = {
+  return {
     kind: 'hm-downlevel-plan',
     schema: 1,
     seed: 723,
@@ -1017,6 +1021,10 @@ test('#723 e2e sandbox: distro-apt, pipx, core-runtimes functional shims, and do
       { i: 2, action: 'status' },
     ],
   };
+}
+
+test('#723 e2e sandbox: core-runtimes provides functional downlevel go and uv shims', { timeout: 120_000 }, async (t) => {
+  const corePlan = coreRuntimePlan();
   const coreSb = createDownlevelSandbox(corePlan, { parent: tmp(t) });
   t.after(() => destroySandbox(coreSb));
   const disc = await runHm(coreSb, ['discover', '--limit', 'all', '--json']);
@@ -1037,14 +1045,15 @@ test('#723 e2e sandbox: distro-apt, pipx, core-runtimes functional shims, and do
   assert.deepEqual(await probeBin(coreSb, 'uv'), { count: 1, version: TARGET_VERSION }, 'uv self update advances shim version to target');
   assert.ok(seededEnv.foreignSeeded.some((f) => f.id === 'util-go'), 'core-runtimes seeded util-go on profile keeping go');
   assert.ok(seededEnv.foreignSeeded.some((f) => f.id === 'util-uv'), 'core-runtimes seeded util-uv on profile keeping uv');
+});
 
-  // 4. Downlevel walk keeps seededHarnessVersions synced after reinstall before update-all, and checks all baseline seeds without exemptions.
-  const walkRes = await runDownlevelPlan(corePlan, { parent: tmp(t) });
+test('#723 e2e sandbox: reinstall syncs seeded harness versions before update-all', { timeout: 120_000 }, async (t) => {
+  const walkRes = await runDownlevelPlan(coreRuntimePlan(), { parent: tmp(t) });
   assert.deepEqual(walkRes.violations, [], `downlevel walk with core-runtimes + reinstall before update-all must have zero violations: ${JSON.stringify(walkRes.violations)}`);
+});
 
-  // 5. Seeding a PM-shim utility (util-uv) via plan.items drops the generic pre-seeded shim in sb.shims
-  // so hm status resolves the real installed binary and its package-manager ownership/actionability,
-  // while keeping a refusing fallback stub after sandbox bin dirs so uninstall never reaches host PATH.
+test('#723 e2e sandbox: seeded uv takes precedence over the blocked fallback', { timeout: 120_000 }, async (t) => {
+  const corePlan = coreRuntimePlan();
   const uvItemPlan = {
     ...corePlan,
     seed: 3,
