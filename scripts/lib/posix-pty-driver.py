@@ -14,6 +14,7 @@ import fcntl
 import json
 import os
 import pty
+import re
 import select
 import signal
 import struct
@@ -263,9 +264,17 @@ def mouse_flags(raw):
     last_frame = raw.rfind(b"\x1b[?2026h")
     end = raw.rfind(b"\x1b[?1049l")
     first_frame = raw.find(b"\x1b[?2026h")
+    startup = raw[:first_frame] if first_frame >= 0 else b""
+    # Injected motion reaches stdin even if a later command cancelled
+    # tracking. Check which pair is still active at the first draw.
+    last_command = 0
+    for command in re.finditer(rb"\x1b\[\?(?:9|100[02356]|1015)[hl]", startup):
+        last_command = command.end()
+    active = startup[:last_command]
     return {
-        "sawMouseOn": click in raw or hover in raw,
-        "sawHoverOn": first_frame >= 0 and hover in raw[:first_frame],
+        "sawMouseOn": active.endswith((click, hover)),
+        "sawClickOn": active.endswith(click),
+        "sawHoverOn": active.endswith(hover),
         "sawMouseOff": end >= 0 and raw.rfind(reset, 0, end) > max(last_on, last_frame),
     }
 
@@ -479,6 +488,7 @@ def run_plan(plan):
                 rec["chunksWritten"] = len(chunks)
 
             elif stype == "hover_chip":
+                col = None
                 for label in step["labels"]:
                     col = screen.find_text_col(1, label)
                     if col is not None:

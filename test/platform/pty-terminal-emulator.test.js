@@ -431,14 +431,34 @@ frame = b"\x1b[?2026h"
 end = b"\x1b[?1049l"
 for mode in (click, hover):
     start = reset + mode + frame
-    assert flags(start + reset + end) == dict(sawMouseOn=True, sawHoverOn=mode == hover, sawMouseOff=True)
+    assert flags(start + reset + end) == dict(sawMouseOn=True, sawClickOn=mode == click,
+                                           sawHoverOn=mode == hover, sawMouseOff=True)
     for bad in (end, reset[8:] + end, reset[:-8] + end, reset + mode + end, reset + frame + end, end + reset):
         assert not flags(start + bad)["sawMouseOff"]
 assert not flags(frame + hover + reset + end)["sawHoverOn"]
 assert not flags(hover[:8] + frame + hover[8:] + reset + end)["sawMouseOn"]
+assert not flags(hover + reset + frame + reset + end)["sawMouseOn"]
+assert not flags(hover + click + frame + reset + end)["sawHoverOn"]
+assert not flags(click + hover + frame + reset + end)["sawClickOn"]
+assert not flags(hover + b"\x1b[?1006l" + frame + reset + end)["sawHoverOn"]
 `;
     const res = spawnSync(py.bin, ['-B', '-c', probe, POSIX_PTY_DRIVER_PATH], { shell: false, encoding: 'utf8' });
     assert.equal(res.status, 0, res.stderr);
+  });
+
+  test('#1404: empty chip lookups fail before and after a valid lookup', (t) => {
+    if (!py.ok) return t.skip(py.reason);
+    const empty = { type: 'hover_chip', labels: [] };
+    const { payload } = runPosixPtyScenario({
+      pyBin: py.bin, sandbox,
+      steps: [
+        { type: 'wait_initial' }, empty,
+        { type: 'hover_chip', labels: ['hm'] }, empty,
+        { type: 'write', text: 'q' },
+      ],
+    });
+    assert.deepEqual(payload.stepResults.map(step => step.ok), [true, false, true, false, true]);
+    assert.equal(payload.exitCode, 0);
   });
 
   test('#1404: SGR motion and F6 change Discover help without moving selection on a real PTY', (t) => {
@@ -699,7 +719,7 @@ with patch("subprocess.Popen") as spawn, patch("os.kill", side_effect=ProcessLoo
     assert.equal(payload.timedOut, false, 'UTF-8/paste/mouse PTY session timed out');
     assert.equal(payload.exitCode, 0, `expected exit 0, got ${payload.exitCode}`);
     assert.equal(payload.sawBracketedPasteOn, true, 'TUI must enable bracketed paste (\\x1b[?2004h)');
-    assert.equal(payload.sawMouseOn, true, 'TUI must enable SGR 1006 mouse tracking (\\x1b[?1000h\\x1b[?1006h)');
+    assert.equal(payload.sawClickOn, true, 'Default mode must enable click tracking (\\x1b[?1000h\\x1b[?1006h)');
     assert.deepEqual(
       payload.stepResults.filter((s) => !s.ok),
       [],
