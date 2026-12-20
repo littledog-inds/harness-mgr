@@ -16,6 +16,7 @@ const MAX_CAPTURE_DIFF = 4 * 1024 * 1024;
 const MAX_BODY = 64 * 1024;
 const MAX_REQUEST = 96 * 1024;
 const VERIFIED_THRESHOLD = 0.8;
+const MISSING_THRESHOLD = 0.2;
 const REPO = 'littledog-inds/harness-mgr';
 export const DEFAULT_FALLBACK_BASE = Object.freeze(['origin/main', 'main']);
 
@@ -96,6 +97,40 @@ function parseCheckOnlyNames(ac) {
     else return null;
   }
   return names;
+}
+
+// Recognize full-suite invocations even when npm options precede the command.
+// Named scripts (test:affected, test:unit, etc.) and Node's test-* flags are distinct.
+function mentionsFullSuite(text) {
+  // Keep a quoted option value in one token, even across spaces or command delimiters.
+  const normalized = text.toLowerCase()
+    .replace(/((?:--(?:prefix|workspace|userconfig|loglevel|registry|cache)|-w)(?:=|\s+))(?:"[^"\r\n]*"|'[^'\r\n]*')/gu, '$1value')
+    .replace(/[`*'"]/gu, '').replaceAll('__', '').replaceAll('\\', '/');
+  if (/\b(?:all|every|entire|full|complete)\s+(?:[\d,]+\s+)?(?:tests?\b|suite\b)/u.test(normalized)) return true;
+  if (/\btest suite\b/u.test(normalized)) return true;
+  for (const command of normalized.split(/[;&|()[\]\n]+|\b(?:and|then|or)\b/u)) {
+    const args = command.trim().split(/\s+/u).map(word => word.replace(/[.,:;!?]+$/u, ''));
+    for (let i = 0; i < args.length; i++) {
+      const arg = args[i];
+      if (arg === '--test' || /(?:^|\/)scripts\/run-tests\.mjs$/u.test(arg)) return true;
+      if (arg === 'test:affected' || /(?:^|\/)scripts\/test-affected\.mjs$/u.test(arg)) {
+        if (args.includes('--all', i + 1)) return true;
+      }
+      if (!/(?:^|\/)npm(?:\.cmd|\.exe|\.ps1)?$/u.test(arg)) continue;
+      // Stop at the first subcommand or script name. A later word like "test" may be prose.
+      for (let j = i + 1; j < args.length; j++) {
+        const next = args[j];
+        if (/^(?:--(?:prefix|workspace|userconfig|loglevel|registry|cache)|-w)$/u.test(next)) {
+          j++;
+          continue;
+        }
+        if (next.startsWith('-') || next === 'run' || next === 'run-script') continue;
+        if (next === 'test' || next === 't' || next === 'tst') return true;
+        break;
+      }
+    }
+  }
+  return false;
 }
 
 function passedCheckSet(tests) {
@@ -290,6 +325,7 @@ export async function evaluate({ issue, body, diff, tests, key, fetchImpl = fetc
         ac: 'ac' + (index + 1),
         text: scrub(ac, key),
         checkOnly: checkVerified,
+        needsFullSuite: !passedChecks.has('tests') && mentionsFullSuite(ac),
       };
     });
     const questions = Object.fromEntries(scrubbedCriteria.flatMap((entry) => entry.checkOnly ? [] : [[
@@ -332,13 +368,17 @@ export async function evaluate({ issue, body, diff, tests, key, fetchImpl = fetc
       if (answer?.type !== 'noul' || !Number.isFinite(answer.noul) || answer.noul < 0 || answer.noul > 1) {
         throw new Error('Invalid answer');
       }
+      // A low score can still flag missing implementation work in a mixed criterion.
+      if (entry.needsFullSuite && answer.noul >= MISSING_THRESHOLD) {
+        return { ac: entry.ac, text: entry.text, noul: null, method: 'unverified' };
+      }
       return { ac: entry.ac, text: entry.text, noul: answer.noul, method: 'jev' };
     });
     const counts = [usage?.input_tokens, usage?.output_tokens];
     if (!counts.every(n => Number.isSafeInteger(n) && n >= 0)) return skip('invalid token usage');
-    const hasMissing = rows.some(row => row.method === 'jev' && row.noul < 0.2);
+    const hasMissing = rows.some(row => row.method === 'jev' && row.noul < MISSING_THRESHOLD);
     return {
-      issue, verdict: hasMissing ? 'missing' : 'pass',
+      issue, verdict: hasMissing ? 'missing' : rows.some(row => row.method === 'unverified') ? 'incomplete' : 'pass',
       criteria: rows, elapsedMs: Math.round(performance.now() - start), tokens: counts[0] + counts[1],
     };
   } catch {
@@ -365,7 +405,7 @@ export function formatPrEvidence(result, { threshold = VERIFIED_THRESHOLD } = {}
         lines.push(`- [ ] ${label} (unverified)`);
       }
     }
-    if (result?.compacted && result?.verdict === 'incomplete') {
+    if (result?.compacted && result?.verdict === 'incomplete' && rows.some(row => row.method === 'jev' && row.noul < MISSING_THRESHOLD)) {
       lines.push('- Note: diff was compacted to fit request budget; review unchecked items manually.');
     }
   }
@@ -606,10 +646,10 @@ export function collectValidatedDiff(
   return { ok: true, diff: rawDiff };
 }
 
-async function assess(issue, base, tests, { commit = false, fallbackBase = undefined } = {}) {
+async function assess(issue, base, tests, { commit = false, fallbackBase = undefined, testedDiff } = {}) {
   const key = process.env.TYPESAFE_API_KEY;
   if (!key) return skip('no API key');
-  const diffResult = collectValidatedDiff(base, { commit, fallbackBase });
+  const diffResult = testedDiff ?? collectValidatedDiff(base, { commit, fallbackBase });
   if (!diffResult.ok) return skip(diffResult.reason);
   const rawDiff = diffResult.diff;
 
@@ -651,8 +691,32 @@ export function runCommit() {
   return runTool('git', ['commit'], { stdio: ['inherit', 2, 2], timeout: 0 }).status;
 }
 
-export async function preflight({ issue, base, diffRef, fallbackBase, commit, jsonOut, formatPrEvidence: printPrEvidence, evidenceOut }, {
+export function resolveAffectedTestArgs(
+  { base, commit = false, fallbackBase = null },
+  git = (...args) => capture('git', args, MAX_BODY),
+) {
+  if (base) return ['scripts/test-affected.mjs', '--base', base];
+  if (commit) return ['scripts/test-affected.mjs', '--base', 'HEAD'];
+  try {
+    const staged = git('-c', 'core.quotepath=false', 'diff', '--no-ext-diff', '--no-textconv', '--cached', '--name-only', '--');
+    if (staged.trim()) return ['scripts/test-affected.mjs', '--base', 'HEAD'];
+    if (fallbackBase) {
+      const resolved = resolveValidatedFallback(fallbackBase, git);
+      if (resolved.status === 'ok' && resolved.range) {
+        return ['scripts/test-affected.mjs', '--base', resolved.range];
+      }
+      return ['scripts/test-affected.mjs', '--all'];
+    }
+    return ['scripts/test-affected.mjs', '--base', 'HEAD'];
+  } catch {
+    return ['scripts/test-affected.mjs', '--all'];
+  }
+}
+
+export async function preflight({ issue, base, diffRef, fallbackBase, commit, affected = false, jsonOut, formatPrEvidence: printPrEvidence, evidenceOut }, {
   check = runCheck,
+  resolveAffectedArgs = resolveAffectedTestArgs,
+  captureScope = collectValidatedDiff,
   assessChange = assess, log = console.log, warn = console.error,
   writeOutput = writeSafeOutputFile,
   commitStaged = runCommit,
@@ -665,24 +729,45 @@ export async function preflight({ issue, base, diffRef, fallbackBase, commit, js
     (effectiveBase && fallbackBase) ||
     sameOutputTarget(jsonOut, evidenceOut)
   ) {
-    warn('Usage: node scripts/ac-preflight-jev.mjs --issue NUMBER [--base REF | --diff-ref REF | --fallback-base REF | --commit] [--json-out FILE] [--format-pr-evidence] [--evidence-out FILE]');
+    warn('Usage: node scripts/ac-preflight-jev.mjs --issue NUMBER [--base REF | --diff-ref REF | --fallback-base REF | --commit] [--affected] [--json-out FILE] [--format-pr-evidence] [--evidence-out FILE]');
     return 2;
-  }
-  const tests = [];
-  for (const [name, ...args] of CHECKS) {
-    if (check(args) !== 0) {
-      warn('Failed deterministic check: ' + name);
-      return 1;
-    }
-    tests.push(name + ' passed');
   }
   const effectiveFallbackBase = commit || effectiveBase
     ? null
     : (fallbackBase || DEFAULT_FALLBACK_BASE);
-  const result = await assessChange(issue, effectiveBase, tests, {
-    commit: Boolean(commit),
-    fallbackBase: effectiveFallbackBase,
-  });
+  const scope = { commit: Boolean(commit), fallbackBase: effectiveFallbackBase };
+  const testedDiff = affected ? captureScope(effectiveBase, scope) : null;
+  if (affected && commit && !testedDiff.ok) {
+    warn('Cannot check the staged diff for affected tests: ' + testedDiff.reason);
+    return 1;
+  }
+  function scopeChanged() {
+    if (!affected || !testedDiff.ok) return false;
+    const current = captureScope(effectiveBase, scope);
+    if (current.ok && current.diff === testedDiff.diff) return false;
+    warn('Review scope changed during affected preflight. Run preflight again.');
+    return true;
+  }
+  const tests = [];
+  for (const [name, ...args] of CHECKS) {
+    const isFullTestCheck = args.length === 1 && args[0] === '--test';
+    const checkName = affected && isFullTestCheck ? 'affected tests' : name;
+    const checkArgs = affected && isFullTestCheck
+      ? resolveAffectedArgs({ base: effectiveBase, ...scope })
+      : args;
+    if (check(checkArgs) !== 0) {
+      warn('Failed deterministic check: ' + checkName);
+      return 1;
+    }
+    tests.push(checkName + ' passed');
+  }
+  // A newly staged change can replace a branch diff while the worktree stays clean.
+  // Compare the actual diff, not just the ref names, and assess only the tested snapshot.
+  if (scopeChanged()) return 1;
+  const result = affected && !testedDiff.ok
+    ? skip(testedDiff.reason)
+    : await assessChange(issue, effectiveBase, tests, affected ? { ...scope, testedDiff } : scope);
+  if (scopeChanged()) return 1;
   const record = { issue, ...result };
   const jsonLine = JSON.stringify(record);
   if (jsonOut) {
@@ -693,13 +778,17 @@ export async function preflight({ issue, base, diffRef, fallbackBase, commit, js
     writeOutput(evidenceOut, prEvidence + '\n', { append: false });
   }
   log(printPrEvidence ? prEvidence : jsonLine);
-  if (result.verdict === 'missing') {
-    warn('Check issue #' + issue + ': ' + result.criteria.filter(row => row.method !== 'checks' && row.noul < 0.2).map(row => row.ac).join(', '));
-    return 1;
+  if (result.verdict === 'missing' || result.verdict === 'incomplete') {
+    const missing = result.criteria.filter(row => row.method === 'jev' && row.noul < MISSING_THRESHOLD);
+    if (missing.length) {
+      const action = result.verdict === 'missing' ? 'Check issue #' : 'Review compacted diff for issue #';
+      warn(action + issue + ': ' + missing.map(row => row.ac).join(', '));
+    }
+    const unchecked = result.criteria.filter(row => row.method === 'unverified');
+    if (unchecked.length) warn('Run full preflight for issue #' + issue + ': ' + unchecked.map(row => row.ac).join(', '));
+    if (result.verdict === 'missing') return 1;
   }
-  if (result.verdict === 'incomplete') {
-    warn('Review compacted diff for issue #' + issue + ': ' + result.criteria.filter(row => row.method !== 'checks' && row.noul < 0.2).map(row => row.ac).join(', '));
-  }
+  if (commit && scopeChanged()) return 1;
   return commit ? commitStaged() ?? 1 : 0;
 }
 
@@ -711,6 +800,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       'diff-ref': { type: 'string' },
       'fallback-base': { type: 'string' },
       commit: { type: 'boolean' },
+      affected: { type: 'boolean' },
       'json-out': { type: 'string' },
       'format-pr-evidence': { type: 'boolean' },
       'evidence-out': { type: 'string' },
@@ -721,12 +811,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       diffRef: values['diff-ref'],
       fallbackBase: values['fallback-base'],
       commit: values.commit,
+      affected: values.affected,
       jsonOut: values['json-out'],
       formatPrEvidence: values['format-pr-evidence'],
       evidenceOut: values['evidence-out'],
     });
   } catch {
-    console.error('Could not run AC preflight. Use --issue NUMBER [--base REF | --diff-ref REF | --fallback-base REF | --commit] [--json-out FILE] [--format-pr-evidence] [--evidence-out FILE].');
+    console.error('Could not run AC preflight. Use --issue NUMBER [--base REF | --diff-ref REF | --fallback-base REF | --commit] [--affected] [--json-out FILE] [--format-pr-evidence] [--evidence-out FILE].');
     process.exitCode = 2;
   }
 }
