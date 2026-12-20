@@ -116,6 +116,9 @@ function validateConfigArguments(args) {
     return checkArgumentCount(args, 1, `hm config ${key}`);
   }
   if (key === 'pin') return checkArgumentCount(args, 3, 'hm config pin <harness-id> <version|off>');
+  if (key === 'keybindings') {
+    return checkArgumentCount(args, action === 'reset' ? 2 : 3, 'hm config keybindings [reset|<scope.action> <key|default>]');
+  }
   if (key === 'ignore' || key === 'ignored') return checkArgumentCount(args, 3, 'hm config ignore <harness-id> <on|off>');
   if (key === 'skill-pins' || key === 'pinned-skill-overrides') {
     return checkArgumentCount(args, action === 'remove' ? 3 : 2, 'hm config pinned-skill-overrides [clear|remove <skill>]');

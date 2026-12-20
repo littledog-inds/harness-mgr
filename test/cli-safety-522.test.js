@@ -263,7 +263,7 @@ test('#522 dry-run previews and usage errors never migrate or write activity', a
 });
 
 for (const json of [false, true]) {
-  test(`#1347 ${json ? 'JSON' : 'human'}: reject surplus settings and feed targets before any write`, () => {
+  test(`#1347 ${json ? 'JSON' : 'human'}: reject surplus settings and feed targets before any write`, async () => {
     const sb = sandbox();
     sb.env.HM_CONFIG_DIR = sb.currentDir;
     sb.env.HM_CACHE_DIR = sb.env.XDG_CACHE_HOME;
@@ -273,10 +273,11 @@ for (const json of [false, true]) {
       ['config', 'no-color', 'off'],
       ['config', 'timeout', '15s'],
       ['config', 'pin', 'claude', '1.2.3'],
+      ['config', 'keybindings', 'doctor.askAgent', 'z'],
       ['discover', 'feeds', 'enable', 'hackernews'],
       ['discover', 'feeds', 'enable', 'github-breakouts'],
     ]) {
-      const res = run(args);
+      const res = await run(args);
       assert.equal(res.status, 0, res.stderr || res.stdout);
       if (json) assert.equal(JSON.parse(res.stdout).ok, true);
     }
@@ -286,6 +287,7 @@ for (const json of [false, true]) {
     assert.equal(saved.noColor, false);
     assert.equal(saved.networkTimeout, 15000);
     assert.equal(saved.pinnedVersions.claude, '1.2.3');
+    assert.equal(saved.keybindings['doctor.askAgent'], 'z');
     assert.equal(saved.discover.feeds.hackernews, true);
     assert.equal(saved.discover.feeds['github-breakouts'], true);
 
@@ -293,10 +295,12 @@ for (const json of [false, true]) {
       ['config', 'no-color', 'on', 'off'],
       ['config', 'timeout', '5s', '30s'],
       ['config', 'pin', 'claude', 'off', 'extra'],
+      ['config', 'keybindings', 'doctor.askAgent', 'default', 'extra'],
+      ['config', 'keybindings', 'reset', 'extra'],
       ['discover', 'feeds', 'disable', 'hackernews', 'github-breakouts'],
       ['config', 'discover', 'disable', 'hackernews', 'github-breakouts'],
     ]) {
-      const res = run(args);
+      const res = await run(args);
       assert.equal(res.status, 2, args.join(' '));
       if (json) {
         const error = JSON.parse(res.stdout);
@@ -319,6 +323,7 @@ test('#1347 check each settings argument limit without echoing surplus input', a
     ['config', 'show'], ['config', 'reset'], ['config', 'purge'],
     ['config', 'NoColor', 'on'], ['config', 'network-timeout', '5s'], ['config', 'ui.tabs.doctor', 'on'],
     ['config', 'ignore', 'copilot', 'off'], ['config', 'ignored', 'copilot', 'on'],
+    ['config', 'keybindings', 'doctor.askAgent', 'default'], ['config', 'keybindings', 'RESET'],
     ['config', 'skill-pins', 'clear'], ['config', 'pinned-skill-overrides', 'remove', 'pdf'],
     ['config', 'backup', 'retention', 'daily', '10'], ['config', 'backup.retention', 'daily', '10'],
     ['config', 'backup-retention', 'daily', '10'], ['config', 'backup', 'cap', '100mb'],
