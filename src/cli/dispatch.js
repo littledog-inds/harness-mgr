@@ -1,6 +1,5 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { cErr } from '../ansi.js';
 import { IS_WSL } from '../platform.js';
 import { isWslInteropDir } from '../inventory-cache.js';
 import { setDefaultNetworkTimeoutMs, parseTimeoutDurationMs, validateEnvTimeout } from '../net.js';
@@ -25,6 +24,7 @@ import {
   hasHelpFlag,
   hasVersionFlag,
   isUsageErrorInvocation,
+  validateFormatOption,
   validateInvocation,
 } from './safety.js';
 
@@ -165,11 +165,12 @@ export function analyzeStartup(parsed) {
   const isIsolatedRemote =
     resolvedCmdName === 'remote' &&
     (String(positional[0] || '').toLowerCase() === 'soak' || flags.has('--sandbox') || flags.has('--scenario'));
-  // `hm setup --json` (read-only status) never mutates or migrates legacy directories.
+  const formatLower = typeof parsed.cliFormat === 'string' ? parsed.cliFormat.trim().toLowerCase() : '';
+  // `hm setup --json` / `--format json` (read-only status) never mutates or migrates legacy directories.
   const isSetupReadOnly =
     resolvedCmdName === 'setup' &&
     !isMetaHelpOrVersion &&
-    flags.has('--json') &&
+    (flags.has('--json') || formatLower === 'json') &&
     !flags.has('--apply-recommended') &&
     !flags.has('--reset');
   // `hm telemetry [status|preview]` is strictly read-only.
@@ -216,6 +217,8 @@ export function analyzeStartup(parsed) {
     !flags.has('--ci') &&
     !flags.has('--json') &&
     !flags.has('--plain') &&
+    formatLower !== 'json' &&
+    formatLower !== 'plain' &&
     !flags.has('-q') &&
     !flags.has('--quiet') &&
     Boolean(process.stdin.isTTY && process.stdout.isTTY);
@@ -232,7 +235,7 @@ export function analyzeStartup(parsed) {
               flags.has('--all') ||
               flags.has('--fix') ||
               flags.has('--fix-path') ||
-              (typeof positional[0] === 'string' && positional[0].toLowerCase() === 'export'))) ||
+              (typeof positional[0] === 'string' && ['fix', 'export'].includes(positional[0].toLowerCase())))) ||
           ((resolvedCmdName === 'rules' || resolvedCmdName === 'mcp' || resolvedCmdName === 'skills' || resolvedCmdName === 'statusline') &&
             typeof positional[0] === 'string' &&
             positional[0].toLowerCase() === 'sync'))));
@@ -253,11 +256,6 @@ export function analyzeStartup(parsed) {
   };
 }
 
-function warnDeprecated(flags, notice) {
-  if (process.env.HM_NO_DEPRECATION === '1') return;
-  if (['--json', '--plain', '-q', '--quiet'].some((f) => flags.has(f))) return;
-  process.stderr.write(`${notice}\n`);
-}
 
 /**
  * Handle `help`, `--help`, and `--version`.
@@ -415,6 +413,14 @@ export async function dispatchCommand(ctx, cmd, { dumbTerminal, willLaunchTui, s
   };
   if (!cmd) {
     validateFlagsForSpec(null, flags);
+    const rootFormat = validateFormatOption(null, flags, positional, ctx.cliFormat);
+    if (rootFormat === 'json') {
+      flags.add('--json');
+      ctx.jsonMode = true;
+    } else if (rootFormat === 'plain') {
+      flags.add('--plain');
+      ctx.plainMode = true;
+    }
     // Checked before choosing TUI or plain status so a disabled flag never silently falls through.
     const remote = remoteControlOptions(ctx);
     // The TUI reads and then drops these itself; the status fallbacks spawn harness binaries.
@@ -454,9 +460,17 @@ export async function dispatchCommand(ctx, cmd, { dumbTerminal, willLaunchTui, s
   // Only `hm remote` needs these; every other command spawns installers or agents that must not see them.
   if (spec.name !== 'remote') deleteRemoteEnv(process.env);
 
-  const updateRoute = validateInvocation(spec, flags, positional, ctx.cliScope);
-  if (String(cmd).toLowerCase() === 'fix') {
-    warnDeprecated(flags, `${cErr.yellow('Warning:')} \`hm fix\` is deprecated; use \`hm repair\` instead.`);
+  const updateRoute = validateInvocation(spec, flags, positional, ctx.cliScope, ctx.cliFormat);
+  if (flags.has('--format') && spec.name !== 'doctor' && spec.name !== 'repro') {
+    const normFmt = String(ctx.cliFormat || '').trim().toLowerCase();
+    if (normFmt === 'json') {
+      flags.add('--json');
+      ctx.jsonMode = true;
+    } else if (normFmt === 'plain') {
+      flags.add('--plain');
+      ctx.plainMode = true;
+    }
+    flags.delete('--format');
   }
   ctx.debugLog('dispatch', { command: spec.name, positionalCount: positional.length, flags: [...flags] });
 

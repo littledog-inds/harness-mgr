@@ -184,12 +184,13 @@ export function createCliContext(
   parsed,
   { debugEnabled = false, appVersion = getAppVersion(), signal = null } = {}
 ) {
-  const debugLog = createDebugLogger(debugEnabled);
+  const verboseMode = parsed.flags.has('-v') || parsed.flags.has('--verbose');
+  const debugLog = createDebugLogger(Boolean(debugEnabled || verboseMode));
   const ciMode = parsed.flags.has('--ci');
   const formatLower = typeof (/** @type {any} */ (parsed).cliFormat) === 'string'
     ? /** @type {any} */ (parsed).cliFormat.trim().toLowerCase()
     : null;
-  const plainMode = parsed.flags.has('--plain');
+  const plainMode = parsed.flags.has('--plain') || formatLower === 'plain';
   const quietMode = parsed.flags.has('-q') || parsed.flags.has('--quiet');
   const rawJsonMode = parsed.flags.has('--json') || formatLower === 'json';
   const hasPlainJsonConflict = plainMode && rawJsonMode;
@@ -200,6 +201,7 @@ export function createCliContext(
     positional: parsed.positional,
     jsonMode: !hasPlainJsonConflict && rawJsonMode,
     plainMode,
+    verboseMode,
     quietMode,
     debugMode: Boolean(debugEnabled),
     offlineMode: parsed.flags.has('--offline'),

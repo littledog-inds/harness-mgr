@@ -264,6 +264,7 @@ test('CLI status, forced offline sync, JSON contract failures, help, completions
   const cached = JSON.parse(cli('data', 'sync', '--json').stdout);
   assert.equal(cached.source, 'remote-cache');
   assert.equal(validateCliJsonPayload('data', cached).ok, true);
+  assert.equal(JSON.parse(cli('data', 'status', '--format', 'json').stdout).sha256, cached.sha256);
   assert.equal(cli('data', 'status', '--force').status, 2);
   assert.equal(cli('data', 'bad').status, 2);
   assert.match(cli('data', '--help').stdout, /data sync/);

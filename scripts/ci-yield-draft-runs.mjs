@@ -1,9 +1,6 @@
 #!/usr/bin/env node
-// Release auto-yield helper (#1012).
-// Cancels queued pull_request CI runs belonging to open Draft PRs whenever a
-// release.yml run or non-draft release/* PR starts, freeing scarce macos-latest
-// runners immediately. Zero runtime dependencies; Node >=20 ESM; fail-open on
-// transient GitHub API errors so releases are never blocked.
+// Merge groups, releases and manual upgrade checks yield queued CI runs
+// for open non-release Draft PRs. GitHub API errors are non-blocking.
 
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -102,12 +99,14 @@ export function parseStatuses(raw) {
 }
 
 /**
- * Returns true if a branch ref is a release branch (`release/*`).
+ * Match both release prefixes case-insensitively like Actions startsWith().
  * @param {unknown} ref
  * @returns {boolean}
  */
 export function isReleaseBranchRef(ref) {
-  return typeof ref === 'string' && ref.startsWith('release/');
+  if (typeof ref !== 'string') return false;
+  const branch = ref.toLowerCase();
+  return branch.startsWith('release/') || branch.startsWith('chore/release-');
 }
 
 /**

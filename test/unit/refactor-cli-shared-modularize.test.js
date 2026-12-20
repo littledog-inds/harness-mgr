@@ -15,7 +15,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '../..');
 
-// Exact public API of src/cli/shared.js before the #871 modularization.
+// Exact public API of the #871 facade, including the v3 additions (#525).
 const EXPECTED_SHARED_EXPORTS = [
   'COMMAND_SPECS',
   'CliError',
@@ -29,6 +29,7 @@ const EXPECTED_SHARED_EXPORTS = [
   'HM_ISSUES_URL',
   'INTERRUPT_NOTICE',
   'KNOWN_SHORT_FLAGS',
+  'RETIRED_COMMAND_ALIASES',
   'ROOT_ALLOWED_FLAGS',
   'ROOT_FLAG_DESCRIPTIONS',
   'VALUE_FLAGS',
@@ -85,6 +86,7 @@ const EXPECTED_SHARED_EXPORTS = [
   'throwIfAborted',
   'throwMissingArgumentError',
   'validateFlagsForSpec',
+  'validateLimitValue',
   'validatePositionalsForSpec',
   'validateStartupOptions',
   'withCliActivity',
@@ -121,6 +123,7 @@ const SUBMODULE_HOME = {
   promptLine: 'prompts.js',
   promptConfirm: 'prompts.js',
   parseCliArgs: 'args.js',
+  validateLimitValue: 'args.js',
   findConflictingFlags: 'args.js',
   validateStartupOptions: 'args.js',
   damerauLevenshtein: 'args.js',
@@ -184,7 +187,7 @@ function findImportCycles(files) {
   return cycles;
 }
 
-test('#871: src/cli/shared.js is a thin facade preserving the exact pre-split public API', async () => {
+test('#871: src/cli/shared.js is a thin facade with the exact public API', async () => {
   assert.deepEqual(Object.keys(shared).sort(), [...EXPECTED_SHARED_EXPORTS].sort());
 
   const facadeSrc = readRel('src/cli/shared.js');
@@ -281,16 +284,20 @@ test('#871: decomposed parseCliArgs preserves custom, generic, optional, and err
   const skillsDiff = shared.parseCliArgs(['skills', '--diff']);
   assert.match(skillsDiff.cliArgError || '', /Option `--diff` requires a skill name/);
 
-  // --session is boolean on `hm launch` (even before the subcommand) and rejects --session=<file>
+  // Preserve the launch command after legacy --session so validation can suggest --new-session.
   const launchBefore = shared.parseCliArgs(['--session', 'launch', 'claude']);
   assert.equal(launchBefore.cmd, 'launch');
   assert.deepEqual(launchBefore.positional, ['claude']);
   assert.equal(launchBefore.cliSessionFile, null);
   assert.equal(launchBefore.cliArgError, null);
+  assert.throws(
+    () => shared.validateFlagsForSpec(shared.findCommandSpec('launch'), launchBefore.flags, launchBefore.positional),
+    { code: 'UNKNOWN_OPTION', exitCode: 2, message: /renamed to `--new-session`/ }
+  );
 
   const launchEq = shared.parseCliArgs(['launch', 'claude', '--session=/tmp/s.json']);
   assert.equal(launchEq.cliSessionFile, null);
-  assert.match(launchEq.cliArgError || '', /does not take a value for `hm launch`/);
+  assert.match(launchEq.cliArgError || '', /`--session` on `hm launch` was renamed to `--new-session`/);
 
   // --text preserves whitespace and allows dash values without swallowing --help
   const waitText = shared.parseCliArgs(['remote', 'wait', '--text', '--ready']);

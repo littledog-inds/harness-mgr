@@ -39,8 +39,23 @@ function resolveValueFlagChoices(meta, cmdName = null) {
   if (cmdName && meta.valuesByCommand && Array.isArray(meta.valuesByCommand[cmdName]) && meta.valuesByCommand[cmdName].length > 0) {
     return meta.valuesByCommand[cmdName];
   }
+  if (meta.flag === '--format' && cmdName) {
+    const spec = findCommandSpec(cmdName);
+    if (spec && !spec.allowedFlags.includes('--plain')) return ['text', 'json'];
+  }
   if (meta.kind === 'enum' && Array.isArray(meta.values) && meta.values.length > 0) return meta.values;
   return null;
+}
+
+function resolveValuesByCommandMap(meta) {
+  if (!meta?.valuesByCommand || typeof meta.valuesByCommand !== 'object') return null;
+  if (meta.flag !== '--format') return meta.valuesByCommand;
+  const map = { ...meta.valuesByCommand };
+  for (const spec of COMMAND_SPECS) {
+    if (!spec.allowedFlags.includes('--format') || map[spec.name]) continue;
+    map[spec.name] = spec.allowedFlags.includes('--plain') ? ['text', 'json', 'plain'] : ['text', 'json'];
+  }
+  return map;
 }
 
 function getCommandAliases(cmdName) {
@@ -115,9 +130,10 @@ export function generatePwshCompletion() {
     if (meta.enumKind === 'category') {
       return `  if ($prevToken -eq '--category') {\n    foreach ($cat in $categorySlugs) {\n      if ($cat -like "$wordToComplete*") {\n        $results += [System.Management.Automation.CompletionResult]::new($cat, $cat, 'ParameterValue', "Discover category ($cat)")\n      }\n    }\n    return $results\n  }`;
     }
-    if (meta.kind === 'enum' && meta.valuesByCommand && typeof meta.valuesByCommand === 'object') {
+    const vbc = resolveValuesByCommandMap(meta);
+    if (meta.kind === 'enum' && vbc) {
       const label = esc(meta.flag.replace(/^--/, ''));
-      const branches = Object.entries(meta.valuesByCommand)
+      const branches = Object.entries(vbc)
         .map(([cmdName, list]) => {
           const names = getCommandAliases(cmdName)
             .map((n) => `'${esc(n)}'`)
@@ -260,8 +276,9 @@ export function generateBashCompletion() {
   const categoryStr = DISCOVER_CATEGORY_SLUGS.join(' ');
   const bashSkipCase = COMPLETION_VALUE_FLAGS.join('|');
   const bashEnumChecks = VALUE_FLAGS.map((meta) => {
-    if (meta.kind === 'enum' && meta.valuesByCommand && typeof meta.valuesByCommand === 'object') {
-      const cases = Object.entries(meta.valuesByCommand)
+    const vbc = resolveValuesByCommandMap(meta);
+    if (meta.kind === 'enum' && vbc) {
+      const cases = Object.entries(vbc)
         .map(([cmdName, list]) => `      ${getCommandAliases(cmdName).join('|')}) flag_vals="${list.join(' ')}" ;;`)
         .join('\n');
       const fallback = Array.isArray(meta.values) ? meta.values.join(' ') : '';

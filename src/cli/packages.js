@@ -34,6 +34,7 @@ import {
   isAbortError,
   throwIfAborted,
   raceWithAbort,
+  validateLimitValue,
   withCliActivity,
 } from './shared.js';
 import { createCliProgress } from './progress.js';
@@ -281,19 +282,9 @@ export async function cmdDiscover(ctx) {
 
   let limitPerCat = typeof cfg.discoverLimitPerCategory === 'number' ? cfg.discoverLimitPerCategory : 10;
   if (cliLimitOverride !== null) {
-    if (cliLimitOverride.toLowerCase() === 'all' || cliLimitOverride === '0') {
-      limitPerCat = 0;
-    } else {
-      const parsed = Number(cliLimitOverride);
-      if (!Number.isInteger(parsed) || parsed < 1) {
-        throw new CliError(`Invalid --limit value "${cleanSingleLine(cliLimitOverride)}". Use a positive integer or "all".`, {
-          exitCode: 2,
-          code: 'INVALID_ARG',
-          hint: "Example: 'hm discover --limit 10' or 'hm discover --limit all'.",
-        });
-      }
-      limitPerCat = parsed;
-    }
+    const limRes = validateLimitValue(cliLimitOverride, 'hm discover');
+    if (!limRes.ok) throw limRes.error;
+    limitPerCat = limRes.limit;
   }
 
   const isFresh = flags.has('--fresh');

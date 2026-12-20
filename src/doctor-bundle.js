@@ -402,12 +402,32 @@ export function readAndParseDoctorBundle(bundlePath) {
   if (!raw || raw.includes('\0')) {
     return { ok: false, code: 'INVALID_PATH', error: 'Bundle path is required.' };
   }
-  if (isRemoteOrWslUncPath(raw)) {
-    return { ok: false, code: 'UNSAFE_PATH', error: 'Refusing remote/UNC/WSL bundle path.' };
+  let absPath;
+  let read;
+  if (raw === '-') {
+    absPath = '-';
+    try {
+      const buf = Buffer.alloc(MAX_BUNDLE_READ_BYTES + 1);
+      let length = 0;
+      let bytes;
+      do {
+        bytes = fs.readSync(0, buf, length, buf.length - length, null);
+        length += bytes;
+      } while (bytes > 0 && length < buf.length);
+      read = length > MAX_BUNDLE_READ_BYTES
+        ? { status: 'ok', raw: '', truncated: true }
+        : { status: 'ok', raw: buf.toString('utf8', 0, length), truncated: false };
+    } catch {
+      read = { status: 'error', raw: null, truncated: false };
+    }
+  } else {
+    if (isRemoteOrWslUncPath(raw)) {
+      return { ok: false, code: 'UNSAFE_PATH', error: 'Refusing remote/UNC/WSL bundle path.' };
+    }
+    absPath = path.resolve(raw);
+    const noFollow = IS_WIN ? 0 : fs.constants.O_NOFOLLOW;
+    read = readRegularFileNoFollowSafe(absPath, { maxBytes: MAX_BUNDLE_READ_BYTES, noFollow });
   }
-  const absPath = path.resolve(raw);
-  const noFollow = IS_WIN ? 0 : fs.constants.O_NOFOLLOW;
-  const read = readRegularFileNoFollowSafe(absPath, { maxBytes: MAX_BUNDLE_READ_BYTES, noFollow });
   if (read.status === 'missing') {
     return { ok: false, code: 'NOT_FOUND', error: `Bundle file not found: ${absPath}` };
   }

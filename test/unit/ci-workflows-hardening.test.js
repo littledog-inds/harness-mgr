@@ -1002,7 +1002,7 @@ test('#424, #777, #834: CI Gate checks all required jobs and their skip policies
   assert.ok(!script.includes('${{'));
 });
 
-test('#774, #1087: CI Gate accepts a skipped macOS check only on merge groups and push: main (for non-docs runs) and rejects unsuccessful results', (t) => {
+test('#774, #1087, #1396: CI Gate accepts non-docs macOS skips on merge groups and only test-macos skips on main', (t) => {
   // Git for Windows supplies Bash on the Windows runners. WSL uses the POSIX path.
   const windows = process.platform === 'win32';
   const bash = windows ? path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Git', 'bin', 'bash.exe') : '/bin/bash';
@@ -1015,16 +1015,23 @@ test('#774, #1087: CI Gate accepts a skipped macOS check only on merge groups an
   env.DOCS_ONLY = 'false';
   env.HOSTILE_ENV_RELEVANT = 'true';
   env.HOSTILE_LONG_PATH_RELEVANT = 'true';
-  for (const event of ['pull_request', 'push', 'merge_group', 'workflow_dispatch']) {
-    for (const result of ['success', 'skipped', 'failure', 'cancelled', '']) {
-      const run = spawnSync(bash, ['--noprofile', '--norc'], {
-        input: script, encoding: 'utf8', shell: false, timeout: 5000,
-        env: { ...env, EVENT_NAME: event, RESULT_TEST_MACOS: result },
-      });
-      assert.ifError(run.error);
-      const pass = result === 'success' || ((event === 'merge_group' || event === 'push') && result === 'skipped');
-      assert.equal(run.status, pass ? 0 : 1, `${event} / ${result}: ${run.stdout}${run.stderr}`);
-      if (!pass) assert.ok(run.stdout.includes(`::error::test-macos: ${result || 'missing'}`));
+  for (const [key, job] of [
+    ['RESULT_TEST_MACOS', 'test-macos'],
+    ['RESULT_HOSTILE_MACOS', 'hostile-env-macos'],
+    ['RESULT_INSTALLER', 'prepublish-e2e'],
+  ]) {
+    for (const event of ['pull_request', 'push', 'merge_group', 'workflow_dispatch']) {
+      const allowSkip = event === 'merge_group' || (event === 'push' && job === 'test-macos');
+      for (const result of ['success', 'skipped', 'failure', 'cancelled', '']) {
+        const run = spawnSync(bash, ['--noprofile', '--norc'], {
+          input: script, encoding: 'utf8', shell: false, timeout: 5000,
+          env: { ...env, EVENT_NAME: event, [key]: result },
+        });
+        assert.ifError(run.error);
+        const pass = result === 'success' || (allowSkip && result === 'skipped');
+        assert.equal(run.status, pass ? 0 : 1, `${event} / ${job} / ${result}: ${run.stdout}${run.stderr}`);
+        if (!pass) assert.ok(run.stdout.includes(`::error::${job}: ${result || 'missing'}`));
+      }
     }
   }
 });
