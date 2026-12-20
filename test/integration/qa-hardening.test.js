@@ -96,15 +96,19 @@ test('#563 dim1: clean empty HOME handles --offline status/config/backup --json 
   }
 });
 
-test('#563 dim1: hm self-update emits deprecation warning on stderr in human mode and stays clean in --json mode', () => {
+test('#563 dim1 / #518: removed hm self-update exits 2 with hm update hint in human and --json modes', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-qa-upgrade-'));
   try {
     const env = makeIsolatedEnv(tmp);
     const human = runHm(['self-update', '--check', '--offline'], env);
-    assert.match(human.stderr, /deprecated/i, 'expected deprecation notice on stderr in human mode');
+    assert.equal(human.status, 2, 'expected exit 2 for removed hm self-update');
+    assert.match(human.stderr, /UNKNOWN_COMMAND/);
+    assert.match(human.stderr, /hm update/i, 'expected hint pointing to hm update on stderr in human mode');
     const jsonRes = runHm(['self-update', '--check', '--offline', '--json'], env);
-    assert.doesNotMatch(jsonRes.stdout, /deprecated/i, 'deprecation notice must not pollute stdout');
-    assert.doesNotThrow(() => JSON.parse(jsonRes.stdout), 'stdout must remain valid JSON');
+    assert.equal(jsonRes.status, 2, 'expected exit 2 in --json mode');
+    const parsed = JSON.parse(jsonRes.stdout);
+    assert.equal(parsed.error?.code || parsed.code, 'UNKNOWN_COMMAND');
+    assert.match(String(parsed.error?.hint || parsed.hint || ''), /hm update/i);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

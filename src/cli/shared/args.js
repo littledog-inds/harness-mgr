@@ -5,6 +5,7 @@ import {
   ROOT_ALLOWED_FLAGS,
   VALUE_FLAG_MAP,
 } from './constants.js';
+import { REMOVED_COMMANDS } from '../command-specs.js';
 import { findCommandSpec, COMMAND_SPECS } from './commands.js';
 import { cleanSingleLine } from './format.js';
 import { CliError } from './errors.js';
@@ -746,6 +747,19 @@ export function suggestFlag(rawFlag, spec = null) {
  */
 export function createUnknownCommandError(rawCmd) {
   const safeCmd = cleanSingleLine(rawCmd);
+  const lowerCmd = safeCmd.toLowerCase();
+  if (Object.hasOwn(REMOVED_COMMANDS, lowerCmd)) {
+    const removed = REMOVED_COMMANDS[lowerCmd];
+    return new CliError(
+      `Unknown command: ${safeCmd}. \`hm ${lowerCmd}\` was removed in ${removed.removedIn}; use \`${removed.replacement}\` instead.`,
+      {
+        exitCode: 2,
+        code: 'UNKNOWN_COMMAND',
+        hint: removed.hint,
+        details: { suggestion: removed.replacement, removedIn: removed.removedIn },
+      },
+    );
+  }
   const suggestion = suggestCommand(safeCmd);
   const message = suggestion
     ? `Unknown command: ${safeCmd}. Did you mean \`hm ${suggestion}\`?`

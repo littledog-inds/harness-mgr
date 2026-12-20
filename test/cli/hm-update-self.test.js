@@ -16,7 +16,6 @@ import { runCliInProcess, withNoAutoBackup } from '../helpers/in-process-cli.js'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const bin = path.join(root, 'bin', 'hm.js');
-const NOTICE = 'hm self-update is deprecated and will be removed in v3.0.0; use "hm update" instead';
 
 const STUBS = {
   'self-update.js': `
@@ -83,7 +82,6 @@ function buildTestEnv(dir, env = {}) {
     HM_CACHE_DIR: dir,
     NO_COLOR: '1',
     HM_NO_WELCOME: '1',
-    HM_NO_DEPRECATION: '',
     ...env,
   });
 }
@@ -157,22 +155,21 @@ test('#517 bare update, update self/hm, and upgrade apply the self-update', asyn
     const res = await hmAsync(dir, args);
     assert.equal(res.status, 0, `${args}: ${res.stderr}`);
     assert.match(res.stdout, /STUB-SELF-UPDATE-APPLIED/, String(args));
-    assert.ok(!res.stderr.includes(NOTICE), String(args));
+    assert.doesNotMatch(res.stderr, /hm self-update/i, String(args));
   });
 });
 
-test('#517 update --check [--json] matches self-update', async (t) => {
+test('#517 update --check [--json] matches across bare update, update self, and update hm', async (t) => {
   const dir = sandbox(t);
   const extras = [['--check'], ['--check', '--json'], ['--json']];
   const heads = [['update'], ['update', 'self'], ['update', 'hm']];
   await runBatch(extras, 4, async (extra) => {
-    const [direct, ...runs] = await Promise.all([
-      hmAsync(dir, ['self-update', ...extra]),
-      ...heads.map((head) => hmAsync(dir, [...head, ...extra])),
-    ]);
+    const [bare, ...runs] = await Promise.all(heads.map((head) => hmAsync(dir, [...head, ...extra])));
+    assert.equal(bare.status, 0, bare.stderr);
+    assert.doesNotMatch(bare.stdout, /STUB-SELF-UPDATE-APPLIED/);
     runs.forEach((res, idx) => {
-      assert.equal(res.status, direct.status, res.stderr);
-      assert.equal(res.stdout, direct.stdout, `${heads[idx]} ${extra}`);
+      assert.equal(res.status, bare.status, res.stderr);
+      assert.equal(res.stdout, bare.stdout, `${heads[idx + 1]} ${extra}`);
       assert.doesNotMatch(res.stdout, /STUB-SELF-UPDATE-APPLIED/);
     });
   });
@@ -208,38 +205,37 @@ test('#517 self-update flags stay invalid on a harness update', async (t) => {
   assert.match(stray.stderr, /Unexpected argument "extra"/);
 });
 
-test('#517 self-update still works and warns once on stderr', async (t) => {
+test('#518 removed self-update and selfupdate exit 2 with a hint pointing to hm update', async (t) => {
   const dir = sandbox(t);
-  await Promise.all(['self-update', 'selfupdate'].map(async (name) => {
-    const res = await hmAsync(dir, [name]);
-    assert.equal(res.status, 0, res.stderr);
-    assert.match(res.stdout, /STUB-SELF-UPDATE-APPLIED/);
-    assert.equal(res.stderr.split(NOTICE).length, 2, res.stderr);
-    assert.ok(!res.stdout.includes(NOTICE));
-  }));
-});
-
-test('#517 the deprecation notice is suppressed for quiet and machine output', async (t) => {
-  const dir = sandbox(t);
-  await runBatch(['--json', '-q', '--quiet'], 4, async (flag) => {
-    const res = await hmAsync(dir, ['self-update', '--check', flag]);
-    assert.equal(res.status, 0, res.stderr);
-    assert.ok(!res.stderr.includes(NOTICE), flag);
+  await runBatch([
+    ['self-update'],
+    ['selfupdate'],
+    ['self-update', '--check'],
+    ['self-update', '--apply'],
+    ['self-update', '--help'],
+    ['help', 'self-update'],
+  ], 4, async (args) => {
+    const res = await hmAsync(dir, args);
+    assert.equal(res.status, 2, `${args}: ${res.stderr}`);
+    assert.equal(res.stdout, '', String(args));
+    assert.match(res.stderr, /Code: UNKNOWN_COMMAND/);
+    assert.match(res.stderr, /hm update/);
+    assert.doesNotMatch(res.stdout + res.stderr, /STUB-SELF-UPDATE/);
   });
-  // self-update has no --plain output: it stays a usage error, with no notice added to it.
-  const plain = await runCliInProcess(['self-update', '--check', '--plain'], { cwd: dir, env: buildTestEnv(dir) });
-  assert.equal(plain.status, 2);
-  assert.ok(!plain.stderr.includes(NOTICE));
-  assert.ok(!(await hmAsync(dir, ['self-update', '--check'], { HM_NO_DEPRECATION: '1' })).stderr.includes(NOTICE));
+  const jsonRes = await hmAsync(dir, ['self-update', '--check', '--json']);
+  assert.equal(jsonRes.status, 2, jsonRes.stderr);
+  const parsed = JSON.parse(jsonRes.stdout);
+  assert.equal(parsed.error?.code || parsed.code, 'UNKNOWN_COMMAND');
+  assert.match(String(parsed.error?.hint || parsed.hint || ''), /hm update/);
 });
 
-test('#517 root --update and -U self-update without a notice', async (t) => {
+test('#517 root --update and -U self-update cleanly', async (t) => {
   const dir = sandbox(t);
   await Promise.all(['--update', '-U'].map(async (flag) => {
     const res = await hmAsync(dir, [flag]);
     assert.equal(res.status, 0, res.stderr);
     assert.match(res.stdout, /STUB-SELF-UPDATE-APPLIED/);
-    assert.ok(!res.stderr.includes(NOTICE), flag);
+    assert.doesNotMatch(res.stderr, /hm self-update/i, flag);
   }));
   const bad = await runCliInProcess(['status', '-U'], { cwd: dir, env: buildTestEnv(dir) });
   assert.equal(bad.status, 2);
@@ -260,6 +256,7 @@ test('#517 help and completion document hm update as the self-update command', a
     assert.match(res.stdout, /hm update — /);
     assert.doesNotMatch(res.stdout, /STUB-/);
   }
-  assert.match(findCommandSpec('self-update').summary, /^Deprecated/);
+  assert.equal(findCommandSpec('self-update'), null);
+  assert.equal(findCommandSpec('selfupdate'), null);
   assert.match(generateBashCompletion(), /self hm/);
 });

@@ -50,7 +50,6 @@ export const ALLOWED_TELEMETRY_COMMANDS = Object.freeze(
     'log',
     'errors',
     'registry',
-    'self-update',
     'wsl',
     'bug-report',
     'troubleshoot-report',
@@ -74,6 +73,8 @@ export const ALLOWED_PAYLOAD_KEYS = Object.freeze([
   'tuiTab',
 ]);
 
+// Saved schema-v1 previews can contain the former command. New counters use only active names.
+const V1_COMMAND_KEYS = new Set([...ALLOWED_TELEMETRY_COMMANDS, 'self-update']);
 const ALLOWED_PAYLOAD_KEY_SET = new Set(ALLOWED_PAYLOAD_KEYS);
 export const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]{1,32})?$/;
 export const FORBIDDEN_VALUE_RE = /[/\\~@\r\n\t\x00-\x1f\x7f]|^[A-Za-z]:|https?:/i;
@@ -146,7 +147,7 @@ export function validateTelemetryPayload(payload) {
   ) {
     errors.push('telemetry: "nodeMajor" must be an integer between 0 and 999');
   }
-  validateCounterBucketMap(obj.command, ALLOWED_TELEMETRY_COMMANDS, 'command', errors);
+  validateCounterBucketMap(obj.command, V1_COMMAND_KEYS, 'command', errors);
   validateCounterBucketMap(obj.tuiTab, ALLOWED_TUI_TABS, 'tuiTab', errors);
   return {
     ok: errors.length === 0,

@@ -686,9 +686,9 @@ test('#523: -d/--debug, scoped -f/--force, -o/--output (and - stdout), signed nu
   assert.equal(dbg.status, 0, dbg.stderr);
   assert.match(dbg.stderr, /\[hm:debug /);
 
-  // -f is scoped to config and self-update (rejected on status)
+  // -f is scoped to config and update (rejected on status)
   assert.equal(validateFlagsForSpec(findCommandSpec('config'), new Set(['-f'])), true);
-  assert.equal(validateFlagsForSpec(findCommandSpec('self-update'), new Set(['-f'])), true);
+  assert.equal(validateFlagsForSpec(findCommandSpec('update'), new Set(['-f'])), true);
   assert.throws(() => validateFlagsForSpec(findCommandSpec('status'), new Set(['-f'])), /Unknown or unsupported option "-f"/);
 
   // -o / --output parses into both cliOutPath and cliSavePath, including literal `-`
@@ -1623,7 +1623,6 @@ test('#935 hm update --dry-run --json previews self-update command and versions 
     ['update', 'self', '--dry-run', '--json'],
     ['update', 'hm', '--dry-run', '--json'],
     ['--update', '--dry-run', '--json'],
-    ['self-update', '--dry-run', '--json'],
   ];
   await runBatch(cases, 4, async (args) => {
     const res = await hmAsync(dir, args);
@@ -1833,8 +1832,6 @@ test('#935 conflicting and unsupported update option combinations fail with exit
     ['update', '--dry-run', '--apply'],
     ['update', '-n', '--apply'],
     ['update', '--check', '--apply'],
-    ['self-update', '--dry-run', '--apply'],
-    ['self-update', '--check', '--apply'],
     ['update', 'claude', '--all', '--dry-run'],
     ['update', 'claude', '--all', '--check'],
   ]) {

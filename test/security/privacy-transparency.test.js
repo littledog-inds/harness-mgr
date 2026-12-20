@@ -346,7 +346,7 @@ describe('#490: --offline / HM_OFFLINE=1 / offlineMode hard kill-switch', () => 
   it('CLI --offline and HM_OFFLINE=1 short-circuit self-update and registry update cleanly (including --apply --force)', () => {
     const tmpDir = makeTempDir('hm-490-cli-offline-');
     try {
-      const su = runHmCliCaptureBoth(['self-update', '--check', '--offline', '--json'], { HM_CONFIG_DIR: tmpDir });
+      const su = runHmCliCaptureBoth(['update', '--check', '--offline', '--json'], { HM_CONFIG_DIR: tmpDir });
       const suJson = JSON.parse(su.stdout);
       assert.match(String(suJson.error || ''), /offline/i);
 
@@ -752,7 +752,7 @@ describe('#490: --trace-net / HM_DEBUG_NET=1 redacted live stderr tracing', () =
   it('CLI --trace-net + --offline emits redacted trace line to stderr', () => {
     const tmpDir = makeTempDir('hm-490-trace-cli-');
     try {
-      const res = runHmCliCaptureBoth(['self-update', '--check', '--offline', '--trace-net', '--json'], {
+      const res = runHmCliCaptureBoth(['update', '--check', '--offline', '--trace-net', '--json'], {
         HM_CONFIG_DIR: tmpDir,
       });
       assert.match(res.stderr, /\[hm:net\] BLOCKED \(offline\) GET https:\/\//);

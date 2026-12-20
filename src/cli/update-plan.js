@@ -236,7 +236,7 @@ export function describeSelfUpdateCommand(check) {
 }
 
 /**
- * Build the preview payload for `hm update --dry-run` / `hm self-update --dry-run`.
+ * Build the preview payload for `hm update --dry-run`.
  *
  * @feature self-update
  * @boundary Builds read-only self-update dry-run plans (planned commands, versions, and manual/skipped states) without executing any updater or mutating local installs.

@@ -121,7 +121,6 @@ hm update --all      # update every outdated tool
 ```
 
 `hm update` picks the right channel for how `hm` was installed (npm, Homebrew, release installer, or git checkout).
-`hm self-update` still works through v2.x, but it is deprecated.
 
 ### Migrating from a release installer or git checkout to npm
 

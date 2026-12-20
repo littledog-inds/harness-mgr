@@ -102,7 +102,7 @@ function seedSandboxCaches(cacheDir, registryUrl = LOOPBACK_REGISTRY_URL) {
   );
 }
 
-function createSandbox({ seedCaches = true, extraPathDirs = [], extraEnv = {}, configPatch = {} } = {}) {
+function createSandbox({ seedCaches = true, extraEnv = {}, configPatch = {} } = {}) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-231-232-'));
   const home = path.join(tmp, 'home');
   const xdgConfig = path.join(tmp, 'xdg-config');
@@ -153,7 +153,7 @@ function createSandbox({ seedCaches = true, extraPathDirs = [], extraEnv = {}, c
     env[key] = value;
   }
 
-  env.PATH = buildMinimalPath(extraPathDirs);
+  env.PATH = buildMinimalPath();
   env.HOME = home;
   env.USERPROFILE = home;
   env.XDG_CONFIG_HOME = xdgConfig;
@@ -310,7 +310,8 @@ test('#231: root --help groups commands by workflow, puts examples prominently, 
     }
 
     assert.equal(out.includes('fast-forward git pull'), false, 'stale "(fast-forward git pull)" must be removed');
-    assert.match(out, /self-update.*git.*release installer.*global npm/i);
+    assert.match(out, /hm update\b.*Update hm itself/i);
+    assert.equal(out.includes('hm self-update'), false, 'removed hm self-update must not appear in root --help');
   } finally {
     rmTemp(sandbox.tmp);
   }
@@ -319,7 +320,7 @@ test('#231: root --help groups commands by workflow, puts examples prominently, 
 test('#231: subcommand --help includes Docs & Issues URLs, -q/--quiet, --plain where supported, and accurate self-update text', async () => {
   const sandbox = createSandbox({ seedCaches: false });
   try {
-    const subcommands = ['status', 'doctor', 'discover', 'self-update', 'mcp', 'skills', 'clean', 'backup'];
+    const subcommands = ['status', 'doctor', 'discover', 'update', 'mcp', 'skills', 'clean', 'backup'];
     const results = await Promise.all(subcommands.map((c) => runHm([c, '--help'], sandbox).then((res) => ({ c, res }))));
 
     for (const { c, res } of results) {
@@ -334,8 +335,8 @@ test('#231: subcommand --help includes Docs & Issues URLs, -q/--quiet, --plain w
       if (['status', 'discover', 'mcp', 'skills'].includes(c)) {
         assert.ok(res.stdout.includes('--plain'), `hm ${c} --help must document --plain`);
       }
-      if (c === 'self-update') {
-        assert.equal(res.stdout.includes('fast-forward'), false, 'hm self-update --help must not claim fast-forward only');
+      if (c === 'update') {
+        assert.equal(res.stdout.includes('fast-forward'), false, 'hm update --help must not claim fast-forward only');
         assert.match(res.stdout, /git.*release installer.*global npm/i);
       }
     }
@@ -352,7 +353,7 @@ test('#231: edit-distance unit helpers suggest close commands & flags and reject
   assert.equal(shared.suggestCommand('doctr'), 'doctor');
   assert.equal(shared.suggestCommand('stauts'), 'status');
   assert.equal(shared.suggestCommand('discovr'), 'discover');
-  assert.equal(shared.suggestCommand('self-updat'), 'self-update');
+  assert.equal(shared.suggestCommand('updaet'), 'update');
   assert.equal(shared.suggestCommand('zzzzzzzzzz'), null);
 
   const doctorSpec = shared.findCommandSpec('doctor');
@@ -500,24 +501,22 @@ test('#232: passing both --plain and --json fails fast with exit 2 and clear std
 
 test('#232: --plain outputs uncolored, non-truncating TSV across all tabular commands even with FORCE_COLOR=1 and --color', async () => {
   const longSubdir = path.join('very-long-bin-directory-name-for-non-truncation-verification-segment-0123456789');
-  const tmpBinRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-plain-bin-'));
-  const binDir = path.join(tmpBinRoot, longSubdir);
-  fs.mkdirSync(binDir, { recursive: true });
-  const exeName = process.platform === 'win32' ? 'claude.cmd' : 'claude';
-  const exePath = path.join(binDir, exeName);
-  fs.writeFileSync(
-    exePath,
-    process.platform === 'win32' ? '@echo 1.2.3\r\n' : '#!/bin/sh\necho 1.2.3\n',
-    { encoding: 'utf8', mode: 0o755 }
-  );
-
-  const sandbox = createSandbox({
-    seedCaches: true,
-    extraPathDirs: [binDir],
-    extraEnv: { FORCE_COLOR: '1' },
-  });
-
+  const sandbox = createSandbox({ extraEnv: { FORCE_COLOR: '1', HM_OFFLINE: '1' } });
   try {
+    const binDir = path.join(sandbox.tmp, longSubdir);
+    fs.mkdirSync(binDir, { recursive: true });
+    const exeName = process.platform === 'win32' ? 'claude.cmd' : 'claude';
+    const exePath = path.join(binDir, exeName);
+    fs.writeFileSync(
+      exePath,
+      process.platform === 'win32' ? '@echo 1.2.3\r\n' : '#!/bin/sh\necho 1.2.3\n',
+      { encoding: 'utf8', mode: 0o755 }
+    );
+    // Only probe the fixture. Host tools and their version checks can exhaust the CLI timeout.
+    sandbox.env.PATH = buildMinimalPath([binDir]);
+    sandbox.env.HM_SANDBOX_ROOT = sandbox.tmp;
+    sandbox.env.HM_SANDBOX_PROBES = '1';
+
     // Seed Claude MCP config with a secret query param to verify redaction in --plain
     fs.writeFileSync(
       path.join(sandbox.home, '.claude.json'),
@@ -571,8 +570,8 @@ test('#232: --plain outputs uncolored, non-truncating TSV across all tabular com
     );
 
     const commands = [
-      { args: ['status', '--plain', '--no-desktop', '--color'], cols: 7, minLines: 1, mustInclude: ['claude', longSubdir] },
-      { args: ['--plain', '--no-desktop'], cols: 7, minLines: 1, mustInclude: ['claude'] },
+      { args: ['status', '--plain', '--no-desktop', '--color'], cols: 7, minLines: 1, ids: ['claude'], mustInclude: [longSubdir] },
+      { args: ['--plain', '--no-desktop'], cols: 7, minLines: 1, ids: ['claude'] },
       { args: ['discover', 'cli', '--plain', '--no-desktop', '--limit', '3', '--color'], cols: 6, minLines: 1 },
       { args: ['mcp', '--plain', '--color'], cols: 6, minLines: 1, mustInclude: ['demo-mcp'], mustExclude: ['super_secret_token_123'] },
       { args: ['mcp', '--grouped', '--plain'], cols: 6, minLines: 1, mustInclude: ['demo-mcp'], mustExclude: ['super_secret_token_123'] },
@@ -590,6 +589,7 @@ test('#232: --plain outputs uncolored, non-truncating TSV across all tabular com
     const runPlainSpec = async (spec) => {
       const label = `hm ${spec.args.join(' ')}`;
       const res = await runHm(spec.args, sandbox, { subprocess: true });
+      assert.equal(res.timedOut, false, `${label}: timed out after ${SUBPROCESS_TIMEOUT_MS}ms`);
       assert.equal(res.status, 0, `${label}: expected exit 0, stderr=${res.stderr}`);
       assert.equal(res.stderr, '', `${label}: expected empty stderr`);
       assert.equal(res.stdout.includes('\x1b'), false, `${label}: --plain must emit zero ANSI escapes`);
@@ -597,6 +597,9 @@ test('#232: --plain outputs uncolored, non-truncating TSV across all tabular com
 
       const lines = res.stdout.split(/\r?\n/).filter((l) => l.length > 0);
       assert.ok(lines.length >= spec.minLines, `${label}: expected >= ${spec.minLines} line(s), got ${lines.length}\nstdout:\n${res.stdout}`);
+      if (spec.ids) {
+        assert.deepEqual(lines.map((line) => line.split('\t')[0]), spec.ids, `${label}: expected only the sandbox harness`);
+      }
       for (const line of lines) {
         const fields = line.split('\t');
         assert.equal(fields.length, spec.cols, `${label}: expected ${spec.cols} TSV columns, got ${fields.length} in line: ${JSON.stringify(line)}`);
@@ -611,13 +614,10 @@ test('#232: --plain outputs uncolored, non-truncating TSV across all tabular com
         assert.equal(res.stdout.includes(forbidden), false, `${label}: stdout leaked forbidden token "${forbidden}"`);
       }
     };
-    const CONCURRENCY = 4;
-    for (let i = 0; i < commands.length; i += CONCURRENCY) {
-      await Promise.all(commands.slice(i, i + CONCURRENCY).map(runPlainSpec));
-    }
+    // The explicit and implicit status commands share the same cache.
+    for (const spec of commands) await runPlainSpec(spec);
   } finally {
     rmTemp(sandbox.tmp);
-    rmTemp(tmpBinRoot);
   }
 });
 
@@ -683,15 +683,15 @@ test('#232: -q/--quiet suppresses informational stdout across mutating/refresh/d
     assert.equal(installErr.stdout, '');
     assert.ok(installErr.stderr.includes('Unknown item'), 'hm install -q must preserve errors on stderr');
 
-    // 7. hm self-update --check -q (up-to-date -> empty stdout, exit 0; error -> stderr, exit 1)
-    const selfCheckOk = await runHm(['self-update', '--check', '-q'], sandbox, { nodeArgs: ['--import', okStubUrl] });
-    assert.equal(selfCheckOk.status, 0, `hm self-update --check -q stderr=${selfCheckOk.stderr}`);
+    // 7. hm update --check -q (up-to-date -> empty stdout, exit 0; error -> stderr, exit 1)
+    const selfCheckOk = await runHm(['update', '--check', '-q'], sandbox, { nodeArgs: ['--import', okStubUrl] });
+    assert.equal(selfCheckOk.status, 0, `hm update --check -q stderr=${selfCheckOk.stderr}`);
     assert.equal(selfCheckOk.stdout, '');
 
-    const selfCheckFail = await runHm(['self-update', '--check', '-q'], sandbox, { nodeArgs: ['--import', failStubUrl] });
+    const selfCheckFail = await runHm(['update', '--check', '-q'], sandbox, { nodeArgs: ['--import', failStubUrl] });
     assert.equal(selfCheckFail.status, 1);
     assert.equal(selfCheckFail.stdout, '');
-    assert.ok(selfCheckFail.stderr.trim().length > 0, 'hm self-update --check -q must preserve stderr error');
+    assert.ok(selfCheckFail.stderr.trim().length > 0, 'hm update --check -q must preserve stderr error');
 
     // 8. hm doctor -q, hm doctor --fix --dry-run -q, and hm doctor --project --ci -q
     const [docQuiet, docFixDryQuiet, docProjectQuiet] = await Promise.all([
@@ -1024,11 +1024,11 @@ test('#232 P1/P2 regressions: isolated cmdUpdate/cmdInstall quiet & manual-only 
     assert.equal(nativeDocFail.stdout, '', 'native doctor -q failure must keep stdout empty');
     assert.match(nativeDocFail.stderr, /Claude Code: doctor failed \(exit 7\)/);
 
-    // Round-2 P2 #5: hm self-update --check -q prints available latest version when updateAvailable is true
+    // Round-2 P2 #5: hm update --check -q prints available latest version when updateAvailable is true
     const availStubUrl = writeFetchStub(sandbox.tmp, { failAll: false, hmTag: 'v9.9.9', filename: 'fetch-stub-avail.mjs' });
-    const selfCheckAvail = await runHm(['self-update', '--check', '-q'], sandbox, { nodeArgs: ['--import', availStubUrl] });
-    assert.equal(selfCheckAvail.status, 0, `self-update --check -q stderr=${selfCheckAvail.stderr}`);
-    assert.equal(selfCheckAvail.stdout.trim(), '9.9.9', 'self-update --check -q must print latestVersion when update is available');
+    const selfCheckAvail = await runHm(['update', '--check', '-q'], sandbox, { nodeArgs: ['--import', availStubUrl] });
+    assert.equal(selfCheckAvail.status, 0, `update --check -q stderr=${selfCheckAvail.stderr}`);
+    assert.equal(selfCheckAvail.stdout.trim(), '9.9.9', 'update --check -q must print latestVersion when update is available');
     assert.equal(selfCheckAvail.stderr, '');
 
     // P2 #7: hm backup create -q warns on stderr with snapshot ID when unreadable/oversized file is skipped

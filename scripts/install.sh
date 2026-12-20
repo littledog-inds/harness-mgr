@@ -3692,7 +3692,7 @@ install_man_page() {
     return 0
   fi
 
-  # For --git installs, prefer an installer-owned symlink so `hm self-update` (git pull) keeps `man hm` current.
+  # For --git installs, prefer an installer-owned symlink so `hm update` (git pull) keeps `man hm` current.
   if [ "${USE_GIT:-0}" -eq 1 ]; then
     if [ "$dst_existed" -eq 0 ]; then
       # Atomic exact-path create-if-absent symlink (fails with EEXIST even if dst_man became a directory).

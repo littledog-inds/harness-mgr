@@ -371,6 +371,27 @@ test('#302: validateTelemetryPayload and buildTelemetryPayload strip/reject path
     assert.deepEqual(built.payload.command, { status: 3 });
     assert.deepEqual(built.payload.tuiTab, { ecosystem: 2 });
 
+    // Historical `self-update` counts merge into `update` without dropping saved data (#518)
+    fs.writeFileSync(
+      getUsageStatsPath({ cacheDir: sb.cacheDir }),
+      JSON.stringify({
+        schemaVersion: 1,
+        command: { status: 2, update: 4, 'self-update': 3 },
+        tuiTab: { installed: 1 },
+      }),
+      'utf8'
+    );
+    const merged = buildTelemetryPayload({ cacheDir: sb.cacheDir });
+    assert.equal(merged.ok, true, merged.errors.join('; '));
+    assert.deepEqual(merged.payload.command, { status: 2, update: 7 });
+
+    // Saved v1 previews bypass the on-disk migration when passed to the public validator.
+    const preview = { ...built.payload, schemaVersion: 1, hmVersion: '2.11.0', command: { 'self-update': 3, update: 4 } };
+    assert.equal(validateCliJsonPayload('telemetry', preview).ok, true);
+    for (const command of [{ 'self-update': 0 }, { selfupdate: 3 }]) {
+      assert.equal(validateCliJsonPayload('telemetry', { ...preview, command }).ok, false);
+    }
+
     // ALLOWED_TELEMETRY_COMMANDS stays in exact lockstep with COMMAND_SPECS + 'tui'
     assert.deepEqual(
       [...ALLOWED_TELEMETRY_COMMANDS].sort(),

@@ -155,6 +155,7 @@ test('#250: buildReleaseNotes formats curated notes, upgrade block, provenance c
   assert.ok(notes.includes('\n---\n'));
   assert.ok(notes.includes('### Install or Upgrade'));
   assert.ok(notes.includes('\n```bash\nhm update\n```'));
+  assert.ok(notes.includes('v2.7.0') && notes.includes('v2.11.x'));
   assert.ok(notes.includes('https://github.com/littledog-inds/harness-mgr#quick-install'));
   assert.ok(notes.includes('<summary>Verify release provenance & checksums</summary>'));
   assert.ok(notes.includes('gh attestation verify "harness-mgr-2.7.0.tgz" --repo "littledog-inds/harness-mgr"'));
@@ -1242,7 +1243,8 @@ test('#250: release workflow, .github/release.yml, package.json, CHANGELOG.md, a
   assert.ok(notesStep.includes('set -euo pipefail'));
   assert.ok(notesStep.includes('prev_tag="$(node --input-type=module'));
   assert.ok(notesStep.includes('process.exitCode = 1;'));
-  assert.ok(releaseWorkflow.includes('self-update --check'));
+  assert.ok(releaseWorkflow.includes('update --check'));
+  assert.ok(!releaseWorkflow.includes('self-update --check'));
   assert.ok(releaseWorkflow.includes('milestones?state=open&per_page=100" --paginate --slurp'));
 
   const releaseYml = fs.readFileSync(path.join(REPO_ROOT, '.github', 'release.yml'), 'utf8');

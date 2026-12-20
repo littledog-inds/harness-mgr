@@ -48,8 +48,8 @@ const EXPECTED_USAGE_ERRORS = new Map([
   ['hm wsl --stop --shutdown', 'CONFLICTING_OPTIONS'],
 ]);
 
-/** Deprecated spellings allowed only where the line itself says so (or in the spec-generated man page). */
-const DEPRECATED_COMMANDS = [{ pattern: /^hm (?:self-update|selfupdate)\b/, context: /deprecat|alias|formerly|removed in/i }];
+/** Removed commands must not appear in any active tracked doc or man page (#518). */
+const REMOVED_DOC_COMMANDS = [/^hm (?:self-update|selfupdate)\b/];
 
 /**
  * Live commands that stop with exit 1 in the empty, offline sandbox: nothing is installed, no skill
@@ -137,17 +137,14 @@ test('#598 expected-failure allowlist entries are still documented', () => {
   for (const command of EXPECTED_USAGE_ERRORS.keys()) assert.ok(documented.has(command), `${command} is still in the docs`);
 });
 
-test('#598 deprecated commands appear only where the docs call them deprecated', () => {
-  const lines = new Map();
+test('#598 removed commands do not appear in active docs or man page', () => {
   const offenders = [];
   for (const e of HM) {
-    for (const { pattern, context } of DEPRECATED_COMMANDS) {
-      if (!pattern.test(e.command) || e.file === 'man/hm.1') continue;
-      if (!lines.has(e.file)) lines.set(e.file, fs.readFileSync(path.join(REPO_ROOT, e.file), 'utf8').split(/\r?\n/));
-      if (!context.test(lines.get(e.file)[e.line - 1])) offenders.push(`${e.file}:${e.line} ${e.command}`);
+    for (const pattern of REMOVED_DOC_COMMANDS) {
+      if (pattern.test(e.command)) offenders.push(`${e.file}:${e.line} ${e.command}`);
     }
   }
-  assert.deepEqual(offenders, [], `use \`hm update\` instead of the deprecated alias:\n${offenders.join('\n')}`);
+  assert.deepEqual(offenders, [], `use \`hm update\` instead of removed commands:\n${offenders.join('\n')}`);
 });
 
 /** @returns {{ live: string[], staticOnly: Map<string, string> }} */
