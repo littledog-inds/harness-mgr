@@ -130,15 +130,14 @@ test('#1300: text above a background junction does not extend a dialog', () => {
 
 test('#1300: gallery counts Discover and Doctor actions and accepts intact ASCII dialogs', { timeout: 120_000 }, async (t) => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-gallery-1300-'));
-  t.after(() => fs.rmSync(outDir, { recursive: true, force: true, maxRetries: 6 }));
   const menus = ['action-menu-discover', 'action-menu-doctor'];
   const ids = [...menus, 'theme', 'detail-popup', 'about'];
   const variants = buildVariants({ themes: ['copper-slate'], noColor: false });
   const viewports = ['60x18', '110x32', '140x40'];
   const { frames, failures } = await runGallery({
-    outDir, variants, viewports, screens: UX_SURFACES.filter((s) => ids.includes(s.id)),
+    outDir, signal: t.signal, variants, viewports, screens: UX_SURFACES.filter((s) => ids.includes(s.id)),
     png: false, nerdFont: false, identityTokens: [],
-  });
+  }).finally(() => fs.rmSync(outDir, { recursive: true, force: true, maxRetries: 6 }));
   assert.deepEqual(failures, []);
   assert.equal(frames.length, ids.length * variants.length * viewports.length);
   assert.deepEqual(frames.filter((f) => !f.invariantOk).map((f) => f.id), []);
