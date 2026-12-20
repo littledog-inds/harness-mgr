@@ -18,6 +18,7 @@ import {
   isShellProfileCompatibleWithOs,
   rebaseContentPaths,
   resolveLogicalPath,
+  templatizeLogicalPaths,
   toLogicalPath,
 } from '../src/clone/paths.js';
 import {
@@ -40,6 +41,7 @@ import {
   runInteractiveCloneChecklist,
 } from '../src/tui/clone-checklist.js';
 import { setColorPolicy } from '../src/ansi.js';
+import { readRegularFileNoFollowSafe } from '../src/fs-safe.js';
 import { restoreBackupSnapshot } from '../src/backup.js';
 import { validateCliJsonPayload } from '../src/json-contracts.js';
 import { CLI_JSON_OUTPUT_SCHEMAS, validateValueAgainstJsonSchema } from '../src/cli-json-schemas.js';
@@ -51,6 +53,13 @@ import { rmTemp } from './helpers/rm-temp.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
 const HM_BIN = path.join(REPO_ROOT, 'bin', 'hm.js');
+
+// Filesystem tests need drive-aware roots on Windows. Keep the macOS -> WSL
+// scenario on hosts where both platforms share POSIX path semantics.
+const isWindows = process.platform === 'win32';
+const shellProfile = isWindows
+  ? { shell: 'pwsh', logicalPath: '$DOCUMENTS/PowerShell/Microsoft.PowerShell_profile.ps1', rel: 'Documents/PowerShell/Microsoft.PowerShell_profile.ps1' }
+  : { shell: 'zsh', logicalPath: '$HOME/.zshrc', rel: '.zshrc' };
 
 function makeSandbox(t, prefix = 'hm-664-') {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -222,6 +231,13 @@ test('#664 cross-OS logical root mapping and content rebasing work across macOS 
   assert.equal(parsedWin.script, 'C:\\Users\\alice\\.claude\\statusline.sh');
   assert.equal(parsedWin.otherUser, '/Users/alicia/tools/bin');
   assert.equal(parsedWin.envRef, '${GITHUB_TOKEN}');
+
+  // Exercise Windows export on every host, including JSON-escaped paths.
+  const script = path.win32.join(winRoots.homeDir, '.claude', 'statusline.sh');
+  const template = templatizeLogicalPaths(JSON.stringify({ script }), 'settings.json', winRoots);
+  assert.equal(JSON.parse(template).script, '$HOME/.claude/statusline.sh');
+  assert.equal(JSON.parse(rebaseContentPaths(template, 'settings.json', {}, linuxRoots)).script,
+    '/home/alice/.claude/statusline.sh');
 
   // Traversal / drive-prefix rejection
   assert.equal(resolveLogicalPath('$HOME/../etc/passwd', linuxRoots).ok, false);
@@ -460,11 +476,12 @@ test('#664 end-to-end export -> sandbox clone round-trip with redacted safety, s
 
   // Statusline script referenced by Claude settings.json
   const statusScriptPath = path.join(srcSb.homeDir, '.claude', 'statusline-custom.sh');
+  const statusCommand = `"${statusScriptPath}"`;
   writeFile(statusScriptPath, '#!/bin/sh\necho "model"\n', 0o700);
   writeFile(
     path.join(srcSb.homeDir, '.claude', 'settings.json'),
     JSON.stringify({
-      statusLine: { type: 'command', command: statusScriptPath },
+      statusLine: { type: 'command', command: statusCommand },
       env: { ANTHROPIC_API_KEY: fakeAntSecret },
     }, null, 2)
   );
@@ -494,14 +511,16 @@ test('#664 end-to-end export -> sandbox clone round-trip with redacted safety, s
 
   // Shell profile with secret assignment
   writeFile(
-    path.join(srcSb.homeDir, '.zshrc'),
-    `export PATH="$HOME/.local/bin:$PATH"\nexport OPENAI_API_KEY="${fakeOpenAiSecret}"\n`
+    path.join(srcSb.homeDir, shellProfile.rel),
+    isWindows
+      ? `$env:OPENAI_API_KEY="${fakeOpenAiSecret}"\n`
+      : `export PATH="$HOME/.local/bin:$PATH"\nexport OPENAI_API_KEY="${fakeOpenAiSecret}"\n`
   );
 
   const srcMocks = {
     homeDir: srcSb.homeDir,
     configDir: srcSb.configDir,
-    platform: 'darwin',
+    platform: isWindows ? 'win32' : 'darwin',
     isWsl: false,
     env: { HOME: srcSb.homeDir },
     scanHarnessesFn: async () => ({
@@ -525,7 +544,7 @@ test('#664 end-to-end export -> sandbox clone round-trip with redacted safety, s
           format: 'command',
           configured: true,
           path: path.join(srcSb.homeDir, '.claude', 'settings.json'),
-          command: statusScriptPath,
+          command: statusCommand,
           scriptPath: statusScriptPath,
           segments: ['model'],
           enabled: true,
@@ -576,11 +595,13 @@ test('#664 end-to-end export -> sandbox clone round-trip with redacted safety, s
 
   // Decode redacted bundle and plan cross-OS clone onto Linux/WSL target
   const decodedRedacted = decodeSetupBundle(rawRedacted);
+  assert.equal(decodedRedacted.payload.inventory.statuslines[0].command, '"$HOME/.claude/statusline-custom.sh"');
+  assert.equal(JSON.stringify(decodedRedacted.payload).includes(path.basename(srcSb.root)), false);
   const dstScanMocks = {
     homeDir: dstSb.homeDir,
     configDir: dstSb.configDir,
-    platform: 'linux',
-    isWsl: true,
+    platform: isWindows ? 'win32' : 'linux',
+    isWsl: !isWindows,
     env: { HOME: dstSb.homeDir },
     scanHarnessesFn: async () => ({ harnesses: [] }),
     scanUtilitiesFn: async () => [],
@@ -595,16 +616,17 @@ test('#664 end-to-end export -> sandbox clone round-trip with redacted safety, s
     createBackupFn: async () => ({ ok: true, backupId: 'snap-sl-test' }),
   });
   assert.equal(slApply.ok, true);
-  assert.equal(fs.existsSync(path.join(dstSb.homeDir, '.claude', 'statusline-custom.sh')), true);
+  const targetScript = path.join(dstSb.homeDir, '.claude', 'statusline-custom.sh');
+  assert.equal(fs.existsSync(targetScript), true);
   const patchedSettings = JSON.parse(fs.readFileSync(dstSettingsPath, 'utf8'));
   assert.deepEqual(patchedSettings.permissions, { allow: ['Bash'] });
-  assert.equal(patchedSettings.statusLine.command, path.join(dstSb.homeDir, '.claude', 'statusline-custom.sh'));
+  assert.equal(patchedSettings.statusLine.command, `"${targetScript}"`);
 
   // Now run full clone with real pre-clone #259 backup in dstSb.backupDir
   const fullPlan = await planCloneFromBundle(decodedRedacted.payload, dstScanMocks);
-  assert.equal(fullPlan.summary.sourcePlatform, 'darwin');
-  assert.equal(fullPlan.summary.targetPlatform, 'linux');
-  assert.equal(fullPlan.apps.find((a) => a.id === 'app-cursor')?.status, 'manual');
+  assert.equal(fullPlan.summary.sourcePlatform, srcMocks.platform);
+  assert.equal(fullPlan.summary.targetPlatform, dstScanMocks.platform);
+  assert.equal(fullPlan.apps.find((a) => a.id === 'app-cursor')?.status, isWindows ? 'install' : 'manual');
 
   const installedCalls = [];
   const oldEnv = { HOME: process.env.HOME, HM_CONFIG_DIR: process.env.HM_CONFIG_DIR, HM_BACKUP_DIR: process.env.HM_BACKUP_DIR };
@@ -646,16 +668,19 @@ test('#664 end-to-end export -> sandbox clone round-trip with redacted safety, s
   assert.equal(dstClaudeJson.mcpServers['custom-api'].env.CUSTOM_API_KEY, '${CUSTOM_API_KEY}');
   assert.equal(dstClaudeJson.mcpServers['custom-api'].args[0], path.join(dstSb.homeDir, 'tools', 'server.js'));
 
-  const dstZshrc = fs.readFileSync(path.join(dstSb.homeDir, '.zshrc'), 'utf8');
-  assert.match(dstZshrc, /\[REDACTED\]/);
-  assert.doesNotMatch(dstZshrc, /sk-proj-secret/);
+  const dstProfile = fs.readFileSync(path.join(dstSb.homeDir, shellProfile.rel), 'utf8');
+  assert.match(dstProfile, /\[REDACTED\]/);
+  assert.doesNotMatch(dstProfile, /sk-proj-secret/);
 
   // Verify Post-Clone Checklist
   assert.equal(fullApply.checklist.doctor.skipped, false);
   assert.equal(fullApply.checklist.doctor.warnCount, 1);
   assert.ok(fullApply.checklist.authLogins.some((a) => a.harnessId === 'claude'));
   assert.ok(fullApply.checklist.requiredMcpEnvVars.some((v) => v.name === 'CUSTOM_API_KEY'));
-  assert.ok(fullApply.checklist.manualDesktopApps.some((m) => m.id === 'app-cursor'));
+  if (isWindows) {
+    assert.ok(installedCalls.some((item) => item.id === 'app-cursor' && item.cmd === 'winget'));
+  }
+  assert.equal(fullApply.checklist.manualDesktopApps.some((m) => m.id === 'app-cursor'), !isWindows);
   assert.ok(fullApply.checklist.shellProfileNotes.some((n) => n.type === 'redacted-secrets'));
 
   // Verify pre-clone backup rollback restores original CLAUDE.md
@@ -848,8 +873,8 @@ test('#664 hardening: category-path safety, symlink preservation, Linux xdgConfi
   );
 
   // Forged category/path entries + symlinked target preserved when !force (skip symlink checks if EPERM on Windows)
-  const symTarget = path.join(dst.homeDir, '.zshrc');
-  const dotRepoFile = path.join(dst.root, 'dotfiles-zshrc');
+  const symTarget = path.join(dst.homeDir, shellProfile.rel);
+  const dotRepoFile = path.join(dst.root, 'dotfiles-profile');
   writeFile(dotRepoFile, '# keep my symlink\n');
   fs.mkdirSync(path.dirname(symTarget), { recursive: true });
   let hasTargetSym = false;
@@ -881,7 +906,7 @@ test('#664 hardening: category-path safety, symlink preservation, Linux xdgConfi
       { logicalPath: '$HOME/.claude/.git/hooks/post-merge', category: 'hooks', content: 'evil\n' },
       { logicalPath: '$HM_CONFIG/backups/snap/manifest.json', category: 'settings', content: '{}' },
       { logicalPath: '$HOME/Library/LaunchAgents/evil.plist', category: 'configs', content: '<plist/>\n' },
-      { logicalPath: '$HOME/.zshrc', category: 'shell-profiles', shell: 'zsh', content: '# overwritten\n' },
+      { logicalPath: shellProfile.logicalPath, category: 'shell-profiles', shell: shellProfile.shell, content: '# overwritten\n' },
     ],
   };
 
@@ -890,24 +915,27 @@ test('#664 hardening: category-path safety, symlink preservation, Linux xdgConfi
   writeFile(lockPath, JSON.stringify({ version: 1, skills: [{ name: 'existing-skill', source: 'local' }] }, null, 2));
   writeFile(path.join(dst.homeDir, '.agents', 'skills', 'new-skill', 'SKILL.md'), '# New Skill\n');
 
-  const hardenPlan = await planCloneFromBundle(forgedPayload, {
+  const targetOptions = {
     homeDir: dst.homeDir,
     configDir: dst.configDir,
-    platform: 'darwin',
+    platform: process.platform,
     isWsl: false,
-    force: false,
+    env: { HOME: dst.homeDir },
     scanHarnessesFn: async () => ({ harnesses: [] }),
     scanUtilitiesFn: async () => [],
     scanDesktopFn: async () => ({ installed: [] }),
     scanEcosystemFn: async () => ({ mcpServers: [], skills: [], lsps: [], configs: [] }),
-  });
+  };
+  const hardenPlan = await planCloneFromBundle(forgedPayload, targetOptions);
 
   assert.equal(hardenPlan.files.find((f) => f.logicalPath === '$HOME/.bashrc')?.status, 'blocked');
   assert.equal(hardenPlan.files.find((f) => f.logicalPath === '$HOME/.vim/plugin/x.vim')?.status, 'blocked');
   assert.equal(hardenPlan.files.find((f) => f.logicalPath.includes('.git/hooks'))?.status, 'blocked');
   assert.equal(hardenPlan.files.find((f) => f.logicalPath.includes('$HM_CONFIG/backups'))?.status, 'blocked');
   assert.equal(hardenPlan.files.find((f) => f.logicalPath.includes('LaunchAgents'))?.status, 'blocked');
-  assert.equal(hardenPlan.files.find((f) => f.logicalPath === '$HOME/.zshrc')?.status, hasTargetSym ? 'symlink-blocked' : 'update');
+  const profilePlan = hardenPlan.files.find((f) => f.logicalPath === shellProfile.logicalPath);
+  assert.equal(profilePlan?.targetPath, symTarget);
+  assert.equal(profilePlan.status, hasTargetSym ? 'symlink-blocked' : 'update');
 
   // TOML rebasing on Windows must use forward slashes (no `\U` escape corruption) and POSIX PATH must split at `:`
   const macSrcToml = buildHostRoots({ platform: 'darwin', homeDir: '/Users/ann', configDir: '/Users/ann/.config/harness-mgr' });
@@ -954,7 +982,6 @@ test('#664 hardening: category-path safety, symlink preservation, Linux xdgConfi
   assert.equal(rebaseContentPaths('/Users/ann/server.js', '', macSrcToml, winDstToml), 'C:\\Users\\bob\\server.js');
 
   // Redacted `[REDACTED]` file update defaults to needs-review (selected: false) unless --force
-  const existingZsh = path.join(dst.homeDir, '.zshrc');
   const redactedUpdatePlan = await planCloneFromBundle(
     {
       schemaVersion: 2,
@@ -962,19 +989,9 @@ test('#664 hardening: category-path safety, symlink preservation, Linux xdgConfi
       redacted: true,
       source: { platform: 'darwin', isWsl: false, roots: {} },
       inventory: {},
-      files: [{ logicalPath: '$HOME/.zshrc', category: 'shell-profiles', shell: 'zsh', content: 'export KEY="[REDACTED]"\n' }],
+      files: [{ logicalPath: shellProfile.logicalPath, category: 'shell-profiles', shell: shellProfile.shell, content: 'export KEY="[REDACTED]"\n' }],
     },
-    {
-      homeDir: dst.homeDir,
-      configDir: dst.configDir,
-      platform: 'darwin',
-      isWsl: false,
-      force: true,
-      scanHarnessesFn: async () => ({ harnesses: [] }),
-      scanUtilitiesFn: async () => [],
-      scanDesktopFn: async () => ({ installed: [] }),
-      scanEcosystemFn: async () => ({ mcpServers: [], skills: [], lsps: [], configs: [] }),
-    }
+    { ...targetOptions, force: true }
   );
   // Also verify `--force` symlink replacement actually overwrites symlink with regular file
   const forcedApply = await applyClonePlan(redactedUpdatePlan, {
@@ -982,7 +999,10 @@ test('#664 hardening: category-path safety, symlink preservation, Linux xdgConfi
     createBackupFn: async () => ({ ok: true, backupId: 'snap-force-sym' }),
   });
   assert.equal(forcedApply.ok, true);
-  assert.equal(fs.lstatSync(existingZsh).isSymbolicLink(), false);
+  const replacement = readRegularFileNoFollowSafe(symTarget);
+  assert.equal(replacement.status, 'ok');
+  assert.equal(replacement.raw, 'export KEY="[REDACTED]"\n');
+  assert.equal(fs.readFileSync(dotRepoFile, 'utf8'), '# keep my symlink\n');
   // Without --force, updating existing file with [REDACTED] becomes needs-review (`selected: false`)
   const guardedPlan = await planCloneFromBundle(
     {
@@ -991,19 +1011,9 @@ test('#664 hardening: category-path safety, symlink preservation, Linux xdgConfi
       redacted: true,
       source: { platform: 'darwin', isWsl: false, roots: {} },
       inventory: {},
-      files: [{ logicalPath: '$HOME/.zshrc', category: 'shell-profiles', shell: 'zsh', content: 'export OTHER="[REDACTED]"\n' }],
+      files: [{ logicalPath: shellProfile.logicalPath, category: 'shell-profiles', shell: shellProfile.shell, content: 'export OTHER="[REDACTED]"\n' }],
     },
-    {
-      homeDir: dst.homeDir,
-      configDir: dst.configDir,
-      platform: 'darwin',
-      isWsl: false,
-      force: false,
-      scanHarnessesFn: async () => ({ harnesses: [] }),
-      scanUtilitiesFn: async () => [],
-      scanDesktopFn: async () => ({ installed: [] }),
-      scanEcosystemFn: async () => ({ mcpServers: [], skills: [], lsps: [], configs: [] }),
-    }
+    targetOptions
   );
   assert.equal(guardedPlan.files[0]?.status, 'needs-review');
   assert.equal(guardedPlan.files[0]?.selected, false);
