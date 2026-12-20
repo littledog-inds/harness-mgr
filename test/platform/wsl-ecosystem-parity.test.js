@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { resolveExternalTool } from '../../scripts/external-tool.mjs';
 import { parseCliArgs, createCliContext, findCommandSpec, CliError } from '../../src/cli/shared.js';
 import { analyzeStartup, dispatchCommand } from '../../src/cli/dispatch.js';
 import { resolveUpdateRoute, validateInvocation, isUsageErrorInvocation } from '../../src/cli/safety.js';
@@ -80,7 +81,9 @@ function runBridgeLauncher(
   const scriptTail = spawnArgs.slice(scriptIdx + 2);
   // Keep fixture paths out of the command. Read the whole block before exec so the
   // guest cannot inherit unconsumed launcher lines on stdin.
-  const bash = ['/bin/bash', '/usr/bin/bash'].find((p) => fs.existsSync(p)) || 'bash';
+  // The guest fixture PATH can deliberately exclude every system executable.
+  const bash = resolveExternalTool('bash', REPO_ROOT, { env: { PATH: `/bin:/usr/bin:${process.env.PATH || ''}` } }).path;
+  assert.ok(bash, 'WSL launcher tests need Bash on the host');
   return spawnSync(bash, ['--noprofile', '--norc', '-s', '--', ...scriptTail], {
     ...spawnOpts,
     input: `{\n${script}\n}\n`,
