@@ -10,10 +10,15 @@ import { makeTempDir, rmTemp } from '../helpers/tmp.js';
 function doctor(t, ...args) {
   const home = makeTempDir('hm-doctor-1346-');
   t.after(() => rmTemp(home));
+  // Node warns on stderr if inherited FORCE_COLOR overrides NO_COLOR.
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (key.toUpperCase() === 'FORCE_COLOR') delete env[key];
+  }
   const result = runHm(['doctor', ...args], {
     cwd: home, timeout: 30_000,
     env: {
-      ...process.env,
+      ...env,
       HOME: home, USERPROFILE: home, PATH: home,
       APPDATA: path.join(home, 'Roaming'), LOCALAPPDATA: path.join(home, 'Local'),
       XDG_CONFIG_HOME: path.join(home, '.config'), XDG_CACHE_HOME: path.join(home, '.cache'),

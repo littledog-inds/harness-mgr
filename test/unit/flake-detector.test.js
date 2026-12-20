@@ -6,8 +6,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 
-import flakeReporter from '../scripts/lib/flake-reporter.mjs';
-import { collectFailures } from '../scripts/lib/flake-core.mjs';
+import flakeReporter from '../../scripts/lib/flake-reporter.mjs';
+import { collectFailures } from '../../scripts/lib/flake-core.mjs';
 
 const event = (type, data) => ({ type: `test:${type}`, data });
 
@@ -117,7 +117,7 @@ function fixture(t, source) {
   const summary = path.join(cwd, 'summary.md');
   const env = { ...process.env, GITHUB_STEP_SUMMARY: summary };
   delete env.NODE_TEST_CONTEXT;
-  const detector = new URL('../scripts/flake-detector.mjs', import.meta.url).href;
+  const detector = new URL('../../scripts/flake-detector.mjs', import.meta.url).href;
   const code = `import { main } from ${JSON.stringify(detector)};
     process.exitCode = await main(['--runs', '2', '--out', 'report.md'], process.cwd());`;
   const result = spawnSync(process.execPath, ['--input-type=module', '--eval', code], {
