@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import * as parsers from '../src/parsers/index.js';
+import * as parsers from '../../src/parsers/index.js';
 import {
   stripJsoncComments,
   jsoncHasComments,
@@ -13,7 +13,7 @@ import {
   parseJsoncWithSpans,
   jsoncAstToPlain,
   parseUniqueJsoncWithSpans,
-} from '../src/parsers/jsonc.js';
+} from '../../src/parsers/jsonc.js';
 import {
   advanceTomlMultilineState,
   findUnquotedChar,
@@ -37,7 +37,7 @@ import {
   formatTomlKey,
   formatTomlScalar,
   parseSimpleTomlScalar,
-} from '../src/parsers/toml.js';
+} from '../../src/parsers/toml.js';
 import {
   stripYamlScalar,
   stripYamlComment,
@@ -54,25 +54,25 @@ import {
   readYamlBlockScalar,
   findYamlBlockEnd,
   findTopLevelYamlKeySpan,
-} from '../src/parsers/yaml.js';
+} from '../../src/parsers/yaml.js';
 import {
   splitFrontmatter,
   extractFrontmatterRaw,
   parseMdcFrontmatter,
   hasPathScopedClaudeFrontmatter,
   parseCopilotApplyTo,
-} from '../src/parsers/frontmatter.js';
+} from '../../src/parsers/frontmatter.js';
 
-import * as jsoncShim from '../src/jsonc.js';
-import * as tomlScanShim from '../src/toml-scan.js';
-import * as ecoShared from '../src/ecosystem/shared.js';
-import * as doctorToml from '../src/doctor/toml.js';
-import * as rulesMod from '../src/ecosystem/rules.js';
-import * as skillSplitMod from '../src/ecosystem/skill-split.js';
-import * as statuslineNative from '../src/statusline/native.js';
-import * as probesMcp from '../src/probes/mcp-parsers.js';
+import * as jsoncShim from '../../src/jsonc.js';
+import * as tomlScanShim from '../../src/toml-scan.js';
+import * as ecoShared from '../../src/ecosystem/shared.js';
+import * as doctorToml from '../../src/doctor/toml.js';
+import * as rulesMod from '../../src/ecosystem/rules.js';
+import * as skillSplitMod from '../../src/ecosystem/skill-split.js';
+import * as statuslineNative from '../../src/statusline/native.js';
+import * as probesMcp from '../../src/probes/mcp-parsers.js';
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const SRC_DIR = path.join(ROOT, 'src');
 
 function walkJsFiles(dir) {
