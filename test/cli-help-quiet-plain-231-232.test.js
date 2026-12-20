@@ -13,9 +13,11 @@ import * as completion from '../src/cli/completion.js';
 import { cmdUpdate, cmdInstall } from '../src/cli/packages.js';
 import { cmdDedupe } from '../src/cli/doctor.js';
 import { loadBundledRegistry, writeCachedRemoteRegistry } from '../src/registry.js';
+import { CACHE_COORD_DIR_NAME } from '../src/coord-parents.js';
 import { writeVersionCache } from '../src/versions.js';
 import { getEffectiveCatalog } from '../src/catalog.js';
 import { generateManPage, DEFAULT_MAN_PATH } from '../scripts/generate-man.mjs';
+import { isolateCoordProfile } from './helpers/coord-ancestors.js';
 import { rmTemp } from './helpers/rm-temp.js';
 import { runCliInProcess, withNoAutoBackup } from './helpers/in-process-cli.js';
 
@@ -619,7 +621,7 @@ test('#232: --plain outputs uncolored, non-truncating TSV across all tabular com
   }
 });
 
-test('#232: -q/--quiet suppresses informational stdout across mutating/refresh/doctor commands while preserving stderr errors & exit codes', async () => {
+test('#232: -q/--quiet suppresses informational stdout across mutating/refresh/doctor commands while preserving stderr errors & exit codes', async (t) => {
   const sandbox = createSandbox({ seedCaches: true });
   try {
     const okStubUrl = writeFetchStub(sandbox.tmp, { failAll: false, filename: 'fetch-stub-ok.mjs' });
@@ -647,13 +649,20 @@ test('#232: -q/--quiet suppresses informational stdout across mutating/refresh/d
     assert.equal(cleanNone.stdout, '');
 
     // 3. hm refresh -q (success -> empty stdout, exit 0)
-    const refreshOk = await runHm(['refresh', '-q'], sandbox, { nodeArgs: ['--import', okStubUrl] });
+    // Windows cache locks use the OS profile even with a sandbox USERPROFILE.
+    // Keep other workers' lockfile changes out of the refresh permission checks.
+    const coordArgs = process.platform === 'win32' ? isolateCoordProfile(t) : [];
+    const refreshOk = await runHm(['refresh', '-q'], sandbox, { nodeArgs: [...coordArgs, '--import', okStubUrl] });
     assert.equal(refreshOk.status, 0, `hm refresh -q stderr=${refreshOk.stderr}`);
     assert.equal(refreshOk.stdout, '', 'hm refresh -q must suppress informational stdout');
     assert.equal(refreshOk.stderr, '');
+    if (process.platform === 'win32') {
+      const coordDir = path.join(os.userInfo().homedir, CACHE_COORD_DIR_NAME);
+      assert.ok(fs.statSync(coordDir).isDirectory(), 'refresh must use the private coordination directory');
+    }
 
     // 4. hm refresh --quiet (failure -> empty stdout, error on stderr, exit 1)
-    const refreshFail = await runHm(['refresh', '--quiet'], sandbox, { nodeArgs: ['--import', failStubUrl] });
+    const refreshFail = await runHm(['refresh', '--quiet'], sandbox, { nodeArgs: [...coordArgs, '--import', failStubUrl] });
     assert.equal(refreshFail.status, 1, 'hm refresh --quiet must preserve exit 1 on failure');
     assert.equal(refreshFail.stdout, '', 'hm refresh --quiet must not print informational stdout on failure');
     assert.ok(refreshFail.stderr.trim().length > 0, 'hm refresh --quiet must preserve error on stderr');
