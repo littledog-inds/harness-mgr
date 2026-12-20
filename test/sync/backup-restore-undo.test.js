@@ -4337,6 +4337,35 @@ test('#645 time helpers: formatLocalBackupTime includes local time & TZ label; p
   }
 });
 
+test('#1342 restore refuses a repeated hour before writing and accepts each explicit offset', (t) => {
+  const sb = createSandbox(t);
+  const env = { TZ: 'America/New_York' };
+  const cfg = path.join(sb.homeDir, '.claude', 'settings.json');
+  const ids = [];
+  for (const hour of ['05', '06']) {
+    writeFile(cfg, JSON.stringify({ hour }));
+    const nowMs = Date.parse(`2024-11-03T${hour}:15:00Z`);
+    const snap = createBackupSnapshot({ ...sb.opts, trigger: 'manual', nowMs });
+    assert.equal(snap.ok, true, snap.error);
+    ids.push(snap.snapshot.id);
+  }
+  writeFile(cfg, '{"live":true}');
+  const ref = 'before:2024-11-03T01:30:00';
+  const rejected = runHmSubprocess(['backup', 'restore', ref, '--yes'], sb, env);
+  assert.equal(rejected.status, 2, rejected.stderr);
+  assert.match(rejected.stderr, /ambiguous/i);
+  assert.equal(fs.readFileSync(cfg, 'utf8'), '{"live":true}');
+  assert.equal(getBackupSnapshot('latest', sb.opts).snapshot.id, ids[1]);
+
+  for (const [index, offset] of ['-04:00', '-05:00'].entries()) {
+    const choice = ref + offset;
+    assert.ok(rejected.stderr.includes(choice), rejected.stderr);
+    const preview = runHmSubprocess(['backup', 'restore', choice, '--dry-run', '--json'], sb, env);
+    assert.equal(preview.status, 0, preview.stderr);
+    assert.equal(JSON.parse(preview.stdout).snapshotId, ids[index]);
+  }
+});
+
 // ── 2. Snapshot ref resolver across show, diff, restore, pin, unpin, delete, export ──
 
 test('#645 ref resolver: unit checks for latest, unique/ambiguous prefix, -N, before:<local-time>, last-pre-restore', () => {

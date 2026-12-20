@@ -78,23 +78,79 @@ export function formatLocalBackupTimeCompact(isoOrDate, fallback = '-') {
   return formatLocalBackupTime(isoOrDate, { includeSeconds: false, includeTz: true, fallback });
 }
 
-function isValidLocalCalendarDate(y, m, d, hh, mm, ss, ms = 0) {
-  if (m < 1 || m > 12 || d < 1 || d > 31 || hh < 0 || hh > 23 || mm < 0 || mm > 59 || ss < 0 || ss > 59 || ms < 0 || ms > 999) {
-    return null;
+/** @typedef {{ ok: true, cutoffMs: number } | { ok: false, code: 'EINVAL', error: string }} TimeResult */
+
+/**
+ * Return zero instants for a gap, one for ordinary times, or two for a repeated time.
+ * @param {string} local Validated local ISO timestamp without an offset.
+ * @param {number} wallMs Local fields stored as UTC, independent of the host zone.
+ * @returns {[] | [number] | [number, number]}
+ */
+function localInstants(local, wallMs) {
+  const Temporal = globalThis.Temporal;
+  if (Temporal) {
+    const plain = Temporal.PlainDateTime.from(local);
+    const zone = Temporal.Now.timeZoneId();
+    try {
+      return [plain.toZonedDateTime(zone, { disambiguation: 'reject' }).epochMilliseconds];
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error;
+      const first = plain.toZonedDateTime(zone, { disambiguation: 'earlier' });
+      // For gaps Temporal moves the clock to a different local time.
+      if (!plain.equals(first.toPlainDateTime())) return [];
+      const second = plain.toZonedDateTime(zone, { disambiguation: 'later' });
+      return [first.epochMilliseconds, second.epochMilliseconds];
+    }
   }
-  const dt = new Date(y, m - 1, d, hh, mm, ss, ms);
-  if (
-    !Number.isFinite(dt.getTime()) ||
-    dt.getFullYear() !== y ||
-    dt.getMonth() !== m - 1 ||
-    dt.getDate() !== d ||
-    dt.getHours() !== hh ||
-    dt.getMinutes() !== mm ||
-    dt.getSeconds() !== ss
-  ) {
-    return null;
+
+  // Node 22/24: Date picks the first occurrence. Probe the next day's offset
+  // and accept a second instant only if it maps back to the same wall clock.
+  const first = new Date(local);
+  if (localFieldsMs(first) !== wallMs) return [];
+  const earlier = first.getTime();
+  const next = new Date(earlier + 86_400_000);
+  const later = wallMs + (next.getTime() - localFieldsMs(next));
+  return later > earlier && localFieldsMs(new Date(later)) === wallMs ? [earlier, later] : [earlier];
+}
+
+/**
+ * @param {Date} wall Validated local fields stored as UTC.
+ * @returns {TimeResult}
+ */
+function resolveLocalTime(wall) {
+  const local = wall.toISOString().slice(0, -1).replace(/\.?0{1,3}$/, '');
+  let instants;
+  try {
+    instants = localInstants(local, wall.getTime());
+  } catch {
+    return { ok: false, code: 'EINVAL', error: `Cannot resolve local time "${local}". Specify a UTC offset.` };
   }
-  return dt;
+  if (instants.length === 1) return { ok: true, cutoffMs: instants[0] };
+  if (instants.length === 0) {
+    return {
+      ok: false, code: 'EINVAL',
+      error: `Local time "${local}" does not exist in your time zone. Choose another time or specify a UTC offset.`,
+    };
+  }
+
+  /** @param {number} instant */
+  function candidate(instant) {
+    const offset = (wall.getTime() - instant) / 60_000;
+    // Historical offsets can include seconds, outside the parser's ±HH:MM syntax.
+    if (!Number.isInteger(offset)) return `before:${new Date(instant).toISOString()}`;
+    const abs = Math.abs(offset);
+    return `before:${local}${offset < 0 ? '-' : '+'}${pad2(Math.floor(abs / 60))}:${pad2(abs % 60)}`;
+  }
+  return {
+    ok: false, code: 'EINVAL',
+    error: `Ambiguous local time "${local}". Choose "${candidate(instants[0])}" or "${candidate(instants[1])}".`,
+  };
+}
+
+/** @param {Date} date */
+function localFieldsMs(date) {
+  return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate(), date.getHours(),
+    date.getMinutes(), date.getSeconds(), date.getMilliseconds());
 }
 
 const RELATIVE_UNITS_MS = Object.freeze({
@@ -116,7 +172,7 @@ const RELATIVE_UNITS_MS = Object.freeze({
  *
  * @param {string} raw
  * @param {number} [nowMs]
- * @returns {{ ok: true, cutoffMs: number } | { ok: false, code: 'EINVAL', error: string }}
+ * @returns {TimeResult}
  */
 export function parseBeforeLocalTime(raw, nowMs = Date.now()) {
   const text = typeof raw === 'string' ? raw.trim() : '';
@@ -142,21 +198,21 @@ export function parseBeforeLocalTime(raw, nowMs = Date.now()) {
     const hh = Number(timeOnlyMatch[1]);
     const mm = Number(timeOnlyMatch[2]);
     const ss = timeOnlyMatch[3] !== undefined ? Number(timeOnlyMatch[3]) : 0;
-    const dt = isValidLocalCalendarDate(base.getFullYear(), base.getMonth() + 1, base.getDate(), hh, mm, ss, 0);
-    if (!dt) {
+    const wall = new Date(Date.UTC(base.getFullYear(), base.getMonth(), base.getDate(), hh, mm, ss));
+    if (wall.getUTCFullYear() !== base.getFullYear() || hh > 23 || mm > 59 || ss > 59) {
       return { ok: false, code: 'EINVAL', error: `Invalid local time "${text}" in snapshot reference.` };
     }
-    return { ok: true, cutoffMs: dt.getTime() };
+    return resolveLocalTime(wall);
   }
 
   // Date-only (`YYYY-MM-DD`) in local time
   const dateOnlyMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
   if (dateOnlyMatch) {
-    const dt = isValidLocalCalendarDate(Number(dateOnlyMatch[1]), Number(dateOnlyMatch[2]), Number(dateOnlyMatch[3]), 0, 0, 0, 0);
-    if (!dt) {
+    const wall = new Date(Date.UTC(Number(dateOnlyMatch[1]), Number(dateOnlyMatch[2]) - 1, Number(dateOnlyMatch[3])));
+    if (!Number.isFinite(wall.getTime()) || wall.toISOString().slice(0, 10) !== text) {
       return { ok: false, code: 'EINVAL', error: `Invalid calendar date "${text}" in snapshot reference.` };
     }
-    return { ok: true, cutoffMs: dt.getTime() };
+    return resolveLocalTime(wall);
   }
 
   // Full date + time with optional fractional seconds and optional explicit TZ (`Z` or `±HH:MM`)
@@ -196,11 +252,7 @@ export function parseBeforeLocalTime(raw, nowMs = Date.now()) {
       }
       return { ok: true, cutoffMs: parsed };
     }
-    const localDt = isValidLocalCalendarDate(y, mo, d, hh, mm, ss, ms);
-    if (!localDt) {
-      return { ok: false, code: 'EINVAL', error: `Invalid local date/time "${text}" in snapshot reference.` };
-    }
-    return { ok: true, cutoffMs: localDt.getTime() };
+    return resolveLocalTime(calendarCheck);
   }
 
   return {
