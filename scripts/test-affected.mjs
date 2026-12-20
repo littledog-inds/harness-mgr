@@ -73,8 +73,6 @@ export const SCRIPT_SUBPROCESS_TESTS = Object.freeze({
   'scripts/e2e-mcp-smoke.mjs': ['test/ecosystem/mcp-wiring-e2e.test.js', 'test/unit/ci-triage-release.test.js'],
   'scripts/flake-detector.mjs': ['test/unit/nightly-qa.test.js'],
   'scripts/live-mutate-e2e.mjs': ['test/integration/live-mutate-bugs.test.js'],
-  'scripts/verify-bare-distro-smoke.mjs': ['test/integration/verify-distribution.test.js'],
-  'scripts/verify-distro-pkg-manager.mjs': ['test/integration/verify-distribution.test.js'],
 });
 
 /**
@@ -258,6 +256,7 @@ export const NON_JS_TRIGGER_RULES = Object.freeze([
     match: (relPath) => relPath.startsWith('test/snapshots/__snapshots__/'),
     select: (_relPath, allTests) => [
       'test/snapshots/golden-snapshots.test.js',
+      'test/unit/test-layout.test.js',
       ...allTests.filter((t) => /^[^/]*snapshot[^/]*\.test\.(?:js|mjs)$/.test(path.posix.basename(t))),
     ],
   },

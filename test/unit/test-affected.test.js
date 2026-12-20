@@ -181,10 +181,11 @@ test('non-JS contract triggers select matching tests for catalog, workflows, man
   assert.ok(apiDocSel.selectedTests.includes('test/unit/api-dts-docs.test.js'));
 });
 
-test('snapshot changes select nested snapshot suites by filename, not by directory', (t) => {
+test('snapshot changes select the layout guard and nested snapshot suites by filename', (t) => {
   const root = makeSampleFixture(t, {
     'test/snapshots/golden-snapshots.test.js': 'export {};',
     'test/tui/render-snapshot.test.mjs': 'export {};',
+    'test/unit/test-layout.test.js': 'export {};',
     'test/snapshots/unrelated.test.js': 'export {};',
   });
   const selection = selectAffectedTests({
@@ -196,6 +197,7 @@ test('snapshot changes select nested snapshot suites by filename, not by directo
   assert.deepEqual(selection.selectedTests, [
     'test/snapshots/golden-snapshots.test.js',
     'test/tui/render-snapshot.test.mjs',
+    'test/unit/test-layout.test.js',
   ]);
 });
 
@@ -626,6 +628,18 @@ test('live repository graph parses cleanly with zero errors and resolves scripts
   // Parenthesized dynamic imports in command-loaders, subprocess scripts, and non-JS triggers resolve in live repo.
   const sbomSel = selectAffectedTests({ changedFiles: ['src/cli/sbom.js'], graph });
   assert.ok(sbomSel.selectedTests.includes('test/cli/sbom-repro.test.js'));
+
+  // A literal script path here would count this selector test as a reader of the script.
+  const scriptPath = (name) => `scripts/${name}.mjs`;
+  const distroPath = scriptPath('verify-distro-pkg-manager');
+  const distro = selectAffectedTests({ changedFiles: [distroPath], graph });
+  assert.equal(distro.fallbackToAll, true);
+  assert.equal(distro.fallbackReason, `unreached source module: ${distroPath}`);
+
+  const bare = selectAffectedTests({ changedFiles: [scriptPath('verify-bare-distro-smoke')], graph });
+  assert.equal(bare.fallbackToAll, false);
+  assert.ok(bare.selectedTests.includes('test/integration/fuzz-monkey-runtime-invariants.test.js'));
+  assert.ok(!bare.selectedTests.includes('test/integration/verify-distribution.test.js'));
 
   const flakeSel = selectAffectedTests({ changedFiles: ['scripts/flake-detector.mjs'], graph });
   assert.equal(flakeSel.fallbackToAll, false);
