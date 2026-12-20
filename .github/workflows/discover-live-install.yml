@@ -131,6 +131,18 @@ jobs:
           fi
           if [ "${INPUT_DRY_RUN:-false}" = "true" ]; then
             args+=(--dry-run)
+          elif [[ "$BUCKET_CATEGORY" == lsps ]] && ! command -v uv >/dev/null; then
+            # Bridge uv into LSP sandboxes before the per-item timeout starts.
+            # Otherwise hm can spend the entire budget building uv via Cargo.
+            venv=$(mktemp -d)
+            if [[ "$RUNNER_OS" == Windows ]]; then
+              python -m venv "$venv"
+              export PATH="$venv/Scripts:$PATH"
+            else
+              python3 -m venv "$venv"
+              export PATH="$venv/bin:$PATH"
+            fi
+            python -m pip install --require-hashes --only-binary=:all: -r .github/tools/requirements-uv.txt
           fi
           node scripts/discover-live-install-qa.mjs "${args[@]}"
 

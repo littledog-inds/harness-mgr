@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -1295,6 +1295,66 @@ test('runSubprocess terminates detached POSIX descendants and replacement worker
       }
     }
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('#1385 BasedPyright uses the sandbox uv bridge and requires both discovery and a server shim', () => {
+  for (const [platform, isWsl] of [['darwin', false], ['linux', false], ['linux', true], ['win32', false]]) {
+    const item = loadDiscoverCatalogForPlatform({ platform, isWsl }).find((it) => it.id === 'lsp-basedpyright');
+    const mode = classifyExecutionMode(item, platform, { isWsl });
+    assert.equal(mode.mode, 'live-install');
+    assert.equal(mode.installMethod, 'uv tool install basedpyright');
+    assert.deepEqual(neededToolchainsForItem(item, mode), ['uv']);
+    const win = platform === 'win32';
+    const layout = buildSandboxLayout(win ? 'C:\\qa' : '/qa', { platform });
+    const env = buildSandboxEnv(layout, { platform, hostEnv: {} });
+    const dirs = env.PATH.split(win ? ';' : ':');
+    assert.ok(dirs.includes(layout.toolchainsBin));
+    assert.ok(dirs.includes(layout.uvToolBinDir));
+    const server = path.join(layout.uvToolBinDir, win ? 'basedpyright-langserver.exe' : 'basedpyright-langserver');
+    const check = (installed, present) => verifyPostInstallResult({
+      item, platform, sandboxLayout: layout,
+      installRes: { code: 0, timedOut: false, json: { ok: true } },
+      discoverJson: [{ id: item.id, alreadyInstalled: installed }],
+      fsOps: { statSync: (file) => ({ isFile: () => present && file === server }) },
+    });
+    assert.equal(check(true, true).ok, true);
+    assert.equal(check(false, true).ok, false);
+    assert.equal(check(true, false).ok, false);
+  }
+});
+
+test('#1385 live LSP shard prepares a pinned uv before hm can build it from source', {
+  skip: process.platform === 'win32' && 'requires POSIX bash to simulate runner environments',
+}, () => {
+  const wf = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'discover-live-install.yml'), 'utf8');
+  const shard = wf.split('Run Discovery live install QA shard')[1].split('run: |')[1].split('\n      - name:')[0];
+  // Exercise the actual Bash branch offline. No host uv, Python or Node on PATH.
+  const stubs = `
+    PATH=/empty
+    mktemp() { echo '/tmp/qa tools'; }
+    python3() { echo "venv $*"; }
+    python() { echo "python $*"; }
+    node() { echo "node $PATH $*"; }
+  `;
+  const run = (os, dryRun = 'false', hasUv = false, category = 'lsps') => execFileSync('/bin/bash', [
+    '-c', stubs + (hasUv ? 'uv() { :; }\n' : '') + shard,
+  ], {
+    shell: false, encoding: 'utf8',
+    env: { RUNNER_OS: os, RUNNER_TEMP: '/tmp', GITHUB_STEP_SUMMARY: 'summary', PLATFORM_LABEL: os,
+      BUCKET_CATEGORY: category, BUCKET_SHARD: '1/1', BUCKET_SLUG: category, INPUT_DRY_RUN: dryRun,
+      INPUT_ONLY: category === 'lsps' ? 'lsp-basedpyright' : '' },
+  }).trim().split('\n');
+  for (const os of ['Linux', 'macOS', 'Windows']) {
+    const lines = run(os);
+    assert.equal(lines.length, 3);
+    assert.equal(lines[0], `${os === 'Windows' ? 'python' : 'venv'} -m venv /tmp/qa tools`);
+    assert.equal(lines[1], 'python -m pip install --require-hashes --only-binary=:all: -r .github/tools/requirements-uv.txt');
+    assert.ok(lines[2].startsWith(`node /tmp/qa tools/${os === 'Windows' ? 'Scripts' : 'bin'}:/empty scripts/discover-live-install-qa.mjs `));
+    assert.ok(lines[2].endsWith('--only lsp-basedpyright'));
+    assert.match(run(os, 'true').join('\n'), /^node \/empty .* --dry-run$/);
+    assert.match(run(os, 'false', true).join('\n'), /^node \/empty /);
+    assert.match(run(os, 'false', false, 'apps').join('\n'), /^node \/empty /);
   }
 });
 
