@@ -97,6 +97,14 @@ jobs:
           node-version: '26'
           package-manager-cache: false
 
+      # The gopls sandbox can use runner Go, but cannot install Go via Homebrew.
+      - name: Setup Go for live LSP installs
+        if: ${{ matrix.bucket.category == 'lsps' && (inputs.category == '' || inputs.category == 'all' || inputs.category == matrix.bucket.category) && inputs.dry_run != true }}
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: 'stable'
+          cache: false
+
       - name: Run Discovery live install QA shard
         if: ${{ inputs.category == '' || inputs.category == 'all' || inputs.category == matrix.bucket.category }}
         shell: bash
