@@ -129,8 +129,30 @@ jobs:
           if [ -n "${INPUT_ONLY:-}" ]; then
             args+=(--only "${INPUT_ONLY}")
           fi
+          needs_uv=false
           if [ "${INPUT_DRY_RUN:-false}" = "true" ]; then
             args+=(--dry-run)
+          elif [[ "$BUCKET_CATEGORY" == lsps ]] && ! command -v uv >/dev/null; then
+            needs_uv=$(node --input-type=module -e '
+              import { parseDiscoverLiveArgs, neededToolchainsForItem } from "./scripts/discover-live-install-qa.mjs";
+              import { loadDiscoverCatalogForPlatform, filterAndShardCatalog, classifyExecutionMode } from "./scripts/lib/discover-live-core.mjs";
+              const opts = parseDiscoverLiveArgs(process.argv.slice(1));
+              const { items } = filterAndShardCatalog(loadDiscoverCatalogForPlatform(), opts);
+              console.log(items.some(item => neededToolchainsForItem(item, classifyExecutionMode(item)).includes("uv")));
+            ' -- "${args[@]}")
+          fi
+          if [[ "$needs_uv" == true ]]; then
+            # Bridge uv into LSP sandboxes before the per-item timeout starts.
+            # Otherwise hm can spend the entire budget building uv via Cargo.
+            venv=$(mktemp -d)
+            if [[ "$RUNNER_OS" == Windows ]]; then
+              python -m venv "$venv"
+              export PATH="$venv/Scripts:$PATH"
+            else
+              python3 -m venv "$venv"
+              export PATH="$venv/bin:$PATH"
+            fi
+            python -m pip install --require-hashes --only-binary=:all: -r .github/tools/requirements-uv.txt
           fi
           node scripts/discover-live-install-qa.mjs "${args[@]}"
 
