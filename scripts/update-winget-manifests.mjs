@@ -148,7 +148,7 @@ function getInstallerFilename(version, arch) {
 // Prereleases use the runtime minimum of their target release.
 function getMinimumNodeVersion(version) {
   const [major, minor, patch] = version.split('-', 1)[0].split('.').map(Number);
-  if (major >= 3) return '24.11.0';
+  if (major >= 3) return '26.0.0';
   if (major === 2 && (minor > 17 || (minor === 17 && patch >= 1))) return '22.0.0';
   return '20.0.0';
 }

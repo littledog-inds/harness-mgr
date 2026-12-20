@@ -5,8 +5,8 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
 
-export const MIN_NODE_MAJOR = 24;
-const MIN_NODE_MINOR = 11;
+export const MIN_NODE_MAJOR = 26;
+const MIN_NODE_MINOR = 0;
 export const MIN_NODE_VERSION = `${MIN_NODE_MAJOR}.${MIN_NODE_MINOR}.0`;
 
 /** @param {string} version Node's process.versions.node or a detected installation version. */

@@ -4,7 +4,7 @@
 
 .DESCRIPTION
   By default, installs Harness Manager from a GitHub Release archive over HTTPS
-  (v3 requires only Node.js >= 24.11.0; Git is NOT required). Pass -Git to install or
+  (v3 requires only Node.js >= 26.0.0; Git is NOT required). Pass -Git to install or
   fast-forward update from a Git checkout instead.
 
   Creates the %USERPROFILE%\.local\bin\hm.cmd shim (with the non-shadowing
@@ -84,7 +84,7 @@ $Script:NerdFontMaxEntries = 2048
 $Script:NerdFontMaxEntryBytes = 25MB
 $Script:NerdFontMaxTotalBytes = 200MB
 $Script:SemverTagPattern = '^v?\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$'
-$Script:MinNodeVersion = [version]'24.11.0'
+$Script:MinNodeVersion = [version]'26.0.0'
 $Script:ReleaseMarkerFileName = '.hm-installer-release.json'
 $Script:ReleaseMarkerOwner = 'harness-mgr-installer'
 $Script:AcceptedReleaseMarkerOwners = @('harness-mgr-installer', 'harness-manager-installer')

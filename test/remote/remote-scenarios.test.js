@@ -65,7 +65,7 @@ test('#443: the sandbox env points every home inside the temp root and drops hos
     assert.ok(env[key].startsWith(root + path.sep), `${key} escapes the sandbox: ${env[key]}`);
   }
   assert.equal(env.GITHUB_TOKEN, undefined);
-  assert.equal(env.HM_NO_DEPRECATION, '1', 'the parent already printed any Node.js notice');
+  assert.equal(env.HM_NO_DEPRECATION, '1', 'suppress command deprecation notices in the child');
   assert.equal(env.HM_REMOTE_TOKEN, undefined, 'a sandbox must get its own token');
   assert.equal(env.HTTPS_PROXY, undefined);
   assert.equal(env.CLAUDE_CONFIG_DIR, undefined);
@@ -254,7 +254,7 @@ test('#443: an open stderr pipe at the deadline preserves the wrapper diagnostic
 async function runScenario(t, scenario, check, extraArgs = []) {
   const cacheDir = tempDir(t);
   const tmp = tempDir(t);
-  // The caller's own Node.js deprecation notice (#502) is not a session error.
+  // Keep command deprecation notices separate from session errors.
   const env = { ...process.env, HM_NO_DEPRECATION: '1', HM_CACHE_DIR: cacheDir, HM_CONFIG_DIR: tempDir(t), TMPDIR: tmp, TEMP: tmp, TMP: tmp };
   const child = spawn(process.execPath, [BIN, 'remote', 'spawn', '--sandbox', '--scenario', scenario, '--foreground', '--full', ...extraArgs], {
     env,

@@ -41,7 +41,7 @@ function readShippedPs1ShimBody() {
     if (s.startsWith("'")) return s.slice(1, -1).replace(/''/g, "'");
     return s
       .slice(1, -1)
-      .replace(/\$\(\$Script:MinNodeVersion\)/g, '24.11.0')
+      .replace(/\$\(\$Script:MinNodeVersion\)/g, '26.0.0')
       .replace(/\$activeShimOwner/g, 'harness-mgr-shim')
       .replace(/`(.)/g, '$1');
   });
@@ -1892,7 +1892,7 @@ test('inspectCollidingHmLauncher (R3 P2 #4): standalone hm.ps1 must match the sh
   const swapped = [...lines];
   [swapped[1], swapped[2]] = [swapped[2], swapped[1]];
   const rejected = {
-    'version in the error differs from the check': body.replace('>= 24.11.0', '>= 24.10.0'),
+    'version in the error differs from the check': body.replace('>= 26.0.0', '>= 24.10.0'),
     'extra template line `exit 1` before the invocation': body.replace(invoke, `exit 1\r\n${invoke}`),
     'two template lines swapped': swapped.join('\r\n'),
     'a template line removed': body.replace("$ErrorActionPreference = 'Stop'\r\n", ''),
@@ -1905,10 +1905,10 @@ test('inspectCollidingHmLauncher (R3 P2 #4): standalone hm.ps1 must match the sh
   const versionPattern = String.raw`^v?([0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9})$`;
   const legacy = body
     .replace(new RegExp(RegExp.escape(versionPattern)), String.raw`^v?(\d+)\.`)
-    .replace("[version]$Matches[1] -ge [version]'24.11.0'", '[int]$Matches[1] -ge 22')
-    .replace('>= 24.11.0', '>= 22')
+    .replace("[version]$Matches[1] -ge [version]'26.0.0'", '[int]$Matches[1] -ge 22')
+    .replace('>= 26.0.0', '>= 22')
     .replace('# harness-mgr-shim', '# harness-manager-shim');
-  for (const shim of [legacy, body.replaceAll('24.11.0', '22.0.0')]) {
+  for (const shim of [legacy, body.replaceAll('26.0.0', '22.0.0')]) {
     fs.writeFileSync(ps1, shim, 'utf8');
     assert.equal(inspectCollidingHmLauncher(ps1, { platform: 'win32' }).verified, true);
   }

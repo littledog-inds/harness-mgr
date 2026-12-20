@@ -216,7 +216,7 @@ export async function handleRunModalKeypress(ctx, str, key) {
     const relaunch = spawnSync(process.execPath, [process.argv[1], ...process.argv.slice(2)], {
       stdio: 'inherit',
       shell: false,
-      // This process already printed any Node.js deprecation notice (#502).
+      // Avoid duplicate command deprecation notices after a restart.
       env: { ...process.env, HM_NO_DEPRECATION: '1' },
     });
     if (relaunch.error) {

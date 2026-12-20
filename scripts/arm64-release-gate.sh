@@ -32,10 +32,10 @@ apt-get -qq update
 apt-get -qq install -y --no-install-recommends ca-certificates curl xz-utils libatomic1
 
 # Use the upstream ARM64 tarball, independent of the runner's tool cache.
-dist=node-v24.24.0-linux-arm64
+dist=node-v26.15.0-linux-arm64
 curl --fail --silent --show-error --location --proto '=https' --max-time 120 \
-  "https://nodejs.org/dist/v24.24.0/$dist.tar.xz" --output node.tar.xz
-echo '1d72b6c0f94bed300f455af7a57c373b1b899cf6768c51176b336a200db5de31  node.tar.xz' | sha256sum --check --status || fail 'Node archive checksum mismatch'
+  "https://nodejs.org/dist/v26.15.0/$dist.tar.xz" --output node.tar.xz
+echo '9e5b85bcf94d014fa1790a3215f9d72974ad5832fa9f9b9459fa01d415fd30af  node.tar.xz' | sha256sum --check --status || fail 'Node archive checksum mismatch'
 mkdir -p home/.local/share
 tar -xJf node.tar.xz -C home/.local/share
 bin="$work/home/.local/share/$dist/bin"
