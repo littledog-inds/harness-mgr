@@ -26,7 +26,7 @@ import { resolveAppManualInstallLabel, resolveUtilityManualInstallAction, valida
 import { createLinkedTimeoutController, fetchWithNetPolicy, getOfflineOverrideReason, isOfflineError, resolveNetworkTimeoutMs } from './net.js';
 import { getMinimalUserAgent, HM_GITHUB_REPO } from './app-version.js';
 import { isWindowsReservedDeviceName } from './win-device-names.js';
-import { SKILL_CATEGORIES, VALID_SKILL_CATEGORIES, REGISTRY_SUB_CATEGORIES, VALID_SUB_CATEGORIES } from './catalog.js';
+import { SKILL_CATEGORIES, VALID_SKILL_CATEGORIES, REGISTRY_SUB_CATEGORIES, VALID_SUB_CATEGORIES } from './catalog-categories.js';
 import {
   NATIVE_LINUX_PACKAGE_MANAGERS,
   NATIVE_LINUX_PACKAGE_MANAGER_IDS,

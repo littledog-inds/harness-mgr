@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { getHostArch, readElfArch, evaluateArchMatch } from '../arch.js';
 import { IS_WSL } from '../platform.js';
 import { getPosixCommandPathDirs } from '../inventory-cache.js';
-import { DESKTOP_CATALOG, LINUX_DESKTOP_SPECS } from './catalog.js';
+import { getEffectiveDesktopCatalog, LINUX_DESKTOP_SPECS } from './catalog.js';
 import { withCompanionBinariesAsync } from './companions.js';
 import {
   HOME,
@@ -548,7 +548,7 @@ export async function scanLinuxDesktopApps(opts = {}) {
   const gioPath = resolveLinuxCommandOnPath('gio', pathEnv, fsOps, { isWsl, cwd: opts.cwd });
   const hasGtkLaunch = Boolean(gtkLaunchPath);
   const hasGio = Boolean(gioPath);
-  const catalog = Array.isArray(opts.catalog) ? opts.catalog : DESKTOP_CATALOG;
+  const catalog = Array.isArray(opts.catalog) ? opts.catalog : getEffectiveDesktopCatalog({ ...opts, platform: 'linux' });
 
   const apps = [];
   for (let i = 0; i < catalog.length; i++) {

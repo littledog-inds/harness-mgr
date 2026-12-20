@@ -1,10 +1,11 @@
+import { withMutationApproval } from '../../mutation-approval.js';
 // TUI keypress controller: installed-tab
 
 import { buildScopedUpdateAllConfirm } from '../state.js';
 import { runBatchHarnessUpdates } from '../batch-update.js';
 import { getSelectedBatchItems, getScopedUpdateTargets, toggleBatchSelectVisibleOutdated } from '../lists.js';
 import { resolveInstalledOwnedUpdate, runOwnedTargetUpdate } from '../owned-update.js';
-import { formatAlreadyUpToDateNotice, isItemAlreadyUpToDate } from '../update-gating.js';
+import { formatAlreadyUpToDateNotice, isItemAlreadyUpToDate, withVersionWarning, guardUpdateConfirmation } from '../update-gating.js';
 import { maybeOpenWindowsNodeHandoff } from '../node-handoff-modal.js';
 
 /**
@@ -101,9 +102,9 @@ async function handleInstalledUpdateKey(ctx, item) {
     render();
     return true;
   }
-  await runInModal(
+  await withVersionWarning(item, state, cancelIfChanged => runInModal(
     `Updating ${item.name}`,
-    (onLine, signal) => updateHostHarness(item, onLine, { signal }),
+    (onLine, signal) => withMutationApproval(updateHostHarness)(item, onLine, { signal, cancelIfChanged }),
     {
       actionLabel: `Updating ${item.name}`,
       commandLabel: item.updateAction?.label || null,
@@ -111,7 +112,7 @@ async function handleInstalledUpdateKey(ctx, item) {
       allowScriptsPrefix: item.updateAction?.cwd || item.packageDir || null,
       versionTarget: { kind: item.itemKind === 'utility' ? 'utility' : 'harness', id: item.id, name: item.name },
     }
-  );
+  ), render)();
   return true;
 }
 
@@ -169,16 +170,16 @@ export async function handleInstalledTabKeypress(ctx, str, _key) {
         render();
         return true;
       }
-      await runInModal(
+      await withVersionWarning(item, state, cancelIfChanged => runInModal(
         `Updating ${item.harness.name} in WSL (${item.distro.name})`,
-        (onLine, signal) => updateWslHarness(item.harness, onLine, { signal }),
+        (onLine, signal) => withMutationApproval(updateWslHarness)(item.harness, onLine, { signal, cancelIfChanged }),
         {
           actionLabel: `Updating ${item.harness.name} in WSL (${item.distro.name})`,
           commandLabel: item.harness.updateLabel || null,
           beforeVersion: item.harness.installedVersion || item.harness.version || null,
           versionTarget: { kind: 'wsl', distro: item.distro.name, id: item.harness.id, name: item.harness.name },
         }
-      );
+      ), render)();
       return true;
     }
     return true;
@@ -296,12 +297,12 @@ export async function handleInstalledTabKeypress(ctx, str, _key) {
       title: cf.title,
       scrollOffset: 0,
       lines: cf.lines,
-      onConfirm: async () => {
+      onConfirm: guardUpdateConfirmation(state, targets, render, async guards => {
         await runInModal(
           cf.title,
           (onLine, signal) =>
             runBatchHarnessUpdates({
-              state,
+              state, guards,
               items: targets,
               updateHostHarness,
               render,
@@ -312,7 +313,7 @@ export async function handleInstalledTabKeypress(ctx, str, _key) {
             }),
           { commandLabel: cmdSummary || null }
         );
-      },
+      }),
     };
     render();
     return true;

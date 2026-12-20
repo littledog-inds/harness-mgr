@@ -1,3 +1,5 @@
+import { withMutationApproval } from '../mutation-approval.js';
+import { brokenWarnings } from '../knowledge-consumers.js';
 // Shared update-availability gating for Installed CLI, WSL, and Utility items (#931).
 
 import { sanitizeText } from '../ansi.js';
@@ -133,15 +135,17 @@ export function formatAlreadyUpToDateNotice(item) {
  * @param {{
  *   item: Record<string, any>,
  *   state?: Record<string, any> | null,
+ *   render?: () => void,
  *   primaryLabel: string,
  *   repairLabel?: string,
  *   hint?: string,
- *   run: () => any,
+ *   run: (cancelIfChanged?: () => boolean) => any,
  * }} opts
  * @returns {{ label: string, hint?: string, tier?: 'primary' | 'more', noPromote?: boolean, run: () => any }}
  */
-export function buildGatedUpdateMenuAction({ item, state = null, primaryLabel, repairLabel, hint, run }) {
+export function buildGatedUpdateMenuAction({ item, state = null, render = undefined, primaryLabel, repairLabel, hint, run }) {
   const target = item?.kind === 'wsl-harness' ? item.harness : item;
+  run = withVersionWarning(item, state, run, render);
   if (target?.health === 'needs-repair') {
     return { label: repairLabel || 'Repair & verify', hint, run };
   }
@@ -156,12 +160,13 @@ export function buildGatedUpdateMenuAction({ item, state = null, primaryLabel, r
  * @param {{
  *   item: Record<string, any>,
  *   state?: Record<string, any> | null,
+ *   render?: () => void,
  *   runInModal: (...args: any[]) => any,
  *   updateWslHarness: (...args: any[]) => any,
  *   setNotice: (level: string, text: string) => any,
  * }} opts
  */
-export function buildWslUpdateMenuAction({ item, state = null, runInModal, updateWslHarness, setNotice }) {
+export function buildWslUpdateMenuAction({ item, state = null, render = undefined, runInModal, updateWslHarness, setNotice }) {
   if (!item?.harness?.updateLabel) {
     const note = item?.harness?.updateNote || 'No update command is known for this install.';
     if (isItemAlreadyUpToDate(item, state)) return null;
@@ -169,14 +174,14 @@ export function buildWslUpdateMenuAction({ item, state = null, runInModal, updat
   }
   return buildGatedUpdateMenuAction({
     item,
-    state,
+    state, render,
     primaryLabel: 'Update harness in WSL',
     repairLabel: 'Update harness in WSL',
     hint: item.harness.updateLabel,
-    run: () =>
+    run: cancelIfChanged =>
       runInModal(
         `Updating ${item.harness.name} in WSL (${item.distro.name})`,
-        (onLine, signal) => updateWslHarness(item.harness, onLine, { signal }),
+        (onLine, signal) => withMutationApproval(updateWslHarness)(item.harness, onLine, { signal, cancelIfChanged }),
         {
           actionLabel: `Updating ${item.harness.name} in WSL (${item.distro.name})`,
           commandLabel: item.harness.updateLabel || null,
@@ -192,13 +197,14 @@ export function buildWslUpdateMenuAction({ item, state = null, runInModal, updat
  * @param {{
  *   item: Record<string, any>,
  *   state?: Record<string, any> | null,
+ *   render?: () => void,
  *   runInModal: (...args: any[]) => any,
  *   updateHostHarness: (...args: any[]) => any,
  *   repairHostHarness: (...args: any[]) => any,
  *   onBeforeHostUpdate?: ((item: Record<string, any>) => Promise<boolean> | boolean) | null,
  * }} opts
  */
-export function buildHostUpdateMenuAction({ item, state = null, runInModal, updateHostHarness, repairHostHarness, onBeforeHostUpdate = null }) {
+export function buildHostUpdateMenuAction({ item, state = null, render = undefined, runInModal, updateHostHarness, repairHostHarness, onBeforeHostUpdate = null }) {
   if (!item) return null;
   const isUtility = item.itemKind === 'utility';
   const beforeVersion = isUtility ? item.version || item.installedVersion || null : item.installedVersion || null;
@@ -225,12 +231,12 @@ export function buildHostUpdateMenuAction({ item, state = null, runInModal, upda
   if (!item.updateAction?.cmd) return null;
   return buildGatedUpdateMenuAction({
     item,
-    state,
+    state, render,
     primaryLabel: isUtility ? 'Update utility' : 'Update harness',
     hint: item.updateAction.label,
-    run: async () => {
+    run: async cancelIfChanged => {
       if (typeof onBeforeHostUpdate === 'function' && (await onBeforeHostUpdate(item))) return;
-      return runInModal(`Updating ${item.name}`, (onLine, signal) => updateHostHarness(item, onLine, { signal }), {
+      return runInModal(`Updating ${item.name}`, (onLine, signal) => withMutationApproval(updateHostHarness)(item, onLine, { signal, cancelIfChanged }), {
         actionLabel: `Updating ${item.name}`,
         commandLabel: item.updateAction.label,
         beforeVersion,
@@ -240,4 +246,83 @@ export function buildHostUpdateMenuAction({ item, state = null, runInModal, upda
       });
     },
   });
+}
+
+// Capture the action by value. Refreshes can replace a row or change it in place.
+function updateIdentity(row) {
+  return JSON.stringify([row.id, row.distro, row.activePath, row.realPath, row.packageDir, row.npmPrefix,
+    row.packageManager, row.packageName, row.npmPackage, row.updateAction, row.updateOwner, row.updateLabel,
+    row.updateAction?.cmd ? null : row.defaultInstall, row.fixArchAction, row.health === 'needs-repair', row.repairAction, row.installed !== false, !!row.ignored, row.pinnedVersion]);
+}
+
+export function changedUpdateGuard(state, targets, render) {
+  const checks = targets.map(item => {
+    const guest = item.kind === 'wsl-harness';
+    const row = guest ? item.harness : item;
+    const distro = item.distro?.name || row.distro;
+    const expected = updateIdentity(row);
+    const id = row.id;
+    return () => {
+      if (!state) return false;
+      const scans = state.wslScans;
+      const scan = guest && (scans instanceof Map ? scans.get(distro) : scans?.[distro]);
+      const rows = guest ? scan?.harnesses : item.itemKind === 'utility' ? state.utilities : state.harnesses;
+      const live = rows?.find(h => h.id === id);
+      if (rows || (guest && scans)) return !live || expected !== updateIdentity(live) || expected !== updateIdentity(row);
+      return expected !== updateIdentity(row);
+    };
+  });
+  return () => {
+    if (!checks.some(check => check())) return false;
+    state.confirm = null;
+    state.statusMessage = 'The update command or target changed. Select the item again.';
+    render?.();
+    return true;
+  };
+}
+
+export function approvedUpdateGuard(state, item, render) {
+  const changed = changedUpdateGuard(state, [item], render);
+  const warnings = () => JSON.stringify(brokenWarnings(item, undefined, state));
+  const shown = warnings();
+  return () => changed() || shown !== warnings();
+}
+
+/** Pause a single update until the user acknowledges all matching releases. */
+export function withVersionWarning(item, state, run, render = null) {
+  if (!state) return run;
+  const changed = changedUpdateGuard(state, [item], render);
+  return () => {
+    if (changed()) return;
+    const warnings = brokenWarnings(item, undefined, state);
+    if (!warnings.length) return run(approvedUpdateGuard(state, item, render));
+    state.confirm = {
+      title: 'Known broken version', lines: warnings.map(w => sanitizeText(w)), scrollOffset: 0,
+      onConfirm: guardUpdateConfirmation(state, [item], render, guards => run(guards[0])),
+    };
+    render?.();
+  };
+}
+
+/** Menu and batch items are snapshots. Recheck against the live inventory at each acknowledgement. */
+export function guardUpdateConfirmation(state, targets, render, run) {
+  const read = () => targets.flatMap(item => brokenWarnings(item, undefined, state));
+  const shown = JSON.stringify(read());
+  const changed = changedUpdateGuard(state, targets, render);
+  return () => {
+    if (changed()) return;
+    const current = read();
+    if (shown === JSON.stringify(current)) return run(targets.map(item => approvedUpdateGuard(state, item, render)));
+    state.confirm = {
+      title: 'Update warnings changed',
+      lines: [
+        ...targets.map(t => sanitizeText(t.harness?.name || t.name || t.id)),
+        ...(current.length ? current.map(w => sanitizeText(w)) : ['No known broken versions now match.']),
+        'Continue with the update?',
+      ],
+      scrollOffset: 0,
+      onConfirm: guardUpdateConfirmation(state, targets, render, run),
+    };
+    render?.();
+  };
 }

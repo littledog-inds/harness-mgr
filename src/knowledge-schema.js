@@ -1,3 +1,4 @@
+import { sanitizeNpmPkgName } from './package-names.js';
 import { knowledgeHttpsUrl } from './knowledge-url.js';
 import { isPlainObject } from './json-equal.js';
 import { validateInstallAction, VALID_PLATFORMS } from './registry.js';
@@ -54,13 +55,23 @@ function safeTree(value, depth = 0) {
     && safeTree(v, depth + 1));
 }
 
+function versionExpression(value) {
+  return text(80)(value) && (value === '*' || value.trim().split(/\s+/).every(term =>
+    semver(term.replace(/^(?:>=|<=|>|<|=)?v?/, ''))));
+}
+
+const versionFields = {
+  version: semver, range: versionExpression, versions: list(semver), minVersion: semver, maxVersion: semver,
+  versionRange: v => versionExpression(v) || (isPlainObject(v) && Object.keys(v).length > 0 &&
+    Object.entries(v).every(([k, value]) => ['min', 'max'].includes(k) && semver(value))),
+};
 const brokenFields = {
   reason: text(240), platforms, fixedIn: semver, docsUrl: knowledgeHttpsUrl,
-  version: text(80), range: text(80), versions: list(text(80)),
+  ...versionFields,
 };
 const broken = v => isPlainObject(v) && text(240)(v.reason)
   && Object.entries(v).every(([k, val]) => Object.hasOwn(brokenFields, k) && brokenFields[k](val));
-const npmPackage = pkg => action({ cmd: 'npm', args: ['install', '-g', pkg] });
+const npmPackage = pkg => sanitizeNpmPkgName(pkg) === pkg && action({ cmd: 'npm', args: ['install', '-g', pkg] });
 const brew = (cask) => pkg => action({ cmd: 'brew', args: cask ? ['install', '--cask', pkg] : ['install', pkg] });
 const harness = v => v === '*' || id(v);
 
@@ -75,11 +86,13 @@ const sections = {
   },
   desktopApps: {
     harnessId: v => v === null || id(v), appxNames: list(text(120)), processNames: list(text(80)),
+    sharedAppx: v => isPlainObject(v) && ['name', 'exeName', 'displayName'].every(k =>
+      text(120)(v[k]) && /^[a-z0-9][a-z0-9. +_()-]*$/i.test(v[k])) && /[.]exe$/i.test(v.exeName),
     macAppNames: list(matches(/^[a-z0-9][a-z0-9 ._+-]{0,62}\.app$/i)),
     macBundleIds: list(matches(/^[a-z0-9][a-z0-9._*-]{1,127}$/i)), relativeExePaths: list(pathTemplate),
   },
   'doctor.advisories': {
-    title: text(160), remediation: text(360), severity, docsUrl: knowledgeHttpsUrl, platforms, harnessId: harness,
+    ...versionFields, title: text(160), remediation: text(360), severity, docsUrl: knowledgeHttpsUrl, platforms, harnessId: harness,
   },
   'doctor.authEnvVars': { label: text(80), harnessId: id },
   'doctor.providerOverrideEnvVars': { label: text(80), kind: id, harnessIds: list(id), severity },
@@ -88,7 +101,8 @@ const sections = {
     harnessId: id, keyPath: s => matches(/^[a-z0-9_.-]{1,128}$/i)(s) && !s.split('.').some(k => forbidden.has(k)),
     replacement: text(160), docsUrl: knowledgeHttpsUrl,
   },
-  deprecations: { message: text(280), docsUrl: knowledgeHttpsUrl, severity, targetId: id },
+  deprecations: { message: text(280), docsUrl: knowledgeHttpsUrl, severity, targetId: id, targetKind: id,
+    sunsetAt: text(48), sunsetDate: text(48), replacement: text(160), replacementId: id, platforms },
   runtimeRequirements: { targetId: id, runtime: id, minVersion: semver, platforms },
 };
 const required = {
@@ -165,7 +179,7 @@ function mapSections(pack, transform) {
 export function validateKnowledgePack(raw) {
   try {
     check(isPlainObject(raw) && raw.schemaVersion === 1 && isPlainObject(raw.doctor));
-    check(Buffer.byteLength(JSON.stringify(raw)) <= MAX_KNOWLEDGE_BYTES && safeTree(raw));
+    check(safeTree(raw) && Buffer.byteLength(JSON.stringify(raw)) <= MAX_KNOWLEDGE_BYTES);
     check(text(64)(raw.dataVersion) && matches(/^\d{4}\.\d{2}\.\d{2}(?:\.\d+)?$/)(raw.dataVersion));
     const day = raw.dataVersion.slice(0, 10).replaceAll('.', '-');
     check(new Date(day).toISOString().slice(0, 10) === day);

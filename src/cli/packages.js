@@ -1,3 +1,4 @@
+import { brokenWarnings } from '../knowledge-consumers.js';
 import { asciiVerbatim, asciiVerbatimData, c, cErr, padRight, visibleLength } from '../ansi.js';
 import {
   resolveCliColumns,
@@ -478,11 +479,10 @@ export async function cmdDiscover(ctx) {
           h.stars ? c.yellow(formatStars(h.stars)) : c.gray('—'),
           descDisplay,
         ],
-        discoverCols,
-        2,
-        2
+        discoverCols, 2, 2
       )
     );
+    for (const notice of h.deprecations || []) outLines.push(c.yellow(cleanSingleLine(notice)));
     const isUnvetted = feedMod.isUnvettedDiscoverItem(h);
     const rawInstallLabel = isUnvetted ? 'Unvetted feed item (inspect/open repo only)' : cleanSingleLine(h.defaultInstall?.label || 'Manual');
     const rawInstallLine = isUnvetted ? rawInstallLabel : `Install: ${rawInstallLabel}`;
@@ -781,13 +781,11 @@ async function runUpdateCommand(ctx, deps = null) {
   if (!flags.has('--all') && !targetId) {
     throwMissingArgumentError(findCommandSpec('update'), 'Missing required <id> (or pass --all).');
   }
-  // #722: util-node --dry-run previews from cached Active LTS even when offline.
   if (isNodeUtilityTarget(positional[0])) {
     if (!isDry) requireOnlinePackageCommand('update');
     const { updateNodeFromCli } = await import('./update-node.js');
     return updateNodeFromCli(ctx, { fromUpdateTarget: true });
   }
-  // #935: non-Node update previews query upstream versions, so offline mode exits 1 (cli-audits-safety.test.js).
   requireOnlinePackageCommand('update');
   const [{ scanHostHarnesses }, { checkLatestVersions }, { updateHostHarness }] =
     deps?.scanner && deps?.versions && deps?.updater
@@ -870,7 +868,6 @@ async function runUpdateCommand(ctx, deps = null) {
     return res;
   };
 
-  // Utilities, language servers, and desktop apps (#632). Injected test deps opt in with `deps.extraTargets`.
   const extraMod = await import('../update-target-scan.js');
   const loadExtraTargets = async (kinds, checkLatest = true) =>
     extraMod.normalizeExtraScan(
@@ -882,7 +879,7 @@ async function runUpdateCommand(ctx, deps = null) {
   if (flags.has('--all')) {
     const scanRes = await raceWithAbort(loadExtraTargets(), signal);
     throwIfAborted(signal);
-    const extras = scanRes.targets;
+    const { targets: extras } = scanRes;
     // Kinds whose scan or version check failed were not checked: report them, never "all up to date".
     const failedKinds = [...new Set([...scanRes.failedKinds, ...scanRes.uncheckedKinds])];
     if (failedKinds.length > 0 && !isJson) {
@@ -901,6 +898,7 @@ async function runUpdateCommand(ctx, deps = null) {
       emitUpdatePreview(ctx, buildAllUpdatePreview({ installed, extras, plannedTargets: targets, manualTargets, failedKinds, checkOnly: isCheck && !isDry }), { isJson, quiet });
       return;
     }
+    if (!isJson && !quiet) for (const row of installed) for (const w of brokenWarnings(row)) console.log(c.yellow(cleanSingleLine(w)));
     if (targets.length === 0 && manualTargets.length === 0) {
       ctx.activity?.skip();
       if (isJson) {
@@ -1002,6 +1000,7 @@ async function runUpdateCommand(ctx, deps = null) {
   throwIfAborted(signal);
   if (!isJson && !quiet) {
     console.log(c.bold(c.cyan(`Updating ${cleanSingleLine(String(target.name || target.id))}…`)));
+    for (const w of brokenWarnings(target)) console.log(c.yellow(cleanSingleLine(w)));
     if (target.updateAction?.note) {
       console.log(c.yellow(`Note: ${asciiVerbatimData(cleanSingleLine(target.updateAction.note))}`));
     }

@@ -1,3 +1,4 @@
+import { withMutationApproval } from '../mutation-approval.js';
 import { configFileExists, loadConfig, saveConfig, saveConfigSafe, replaceConfigSafe } from '../config.js';
 import { loadWslCache, listWslDistros, scanWslDistro, terminateWslDistro, shutdownWsl } from '../wsl.js';
 import { resolveIconMode } from '../fonts.js';
@@ -210,7 +211,7 @@ const DEFAULT_TUI_SERVICES = Object.freeze({
   captureReproBundle: (opts) => import('../repro/capture.js').then((m) => m.captureReproBundleAsync(opts)),
   updateHostHarness: (...args) => callGuarded('updateHostHarness', 2, args),
   installDiscoverHarness: (...args) => callGuarded('installDiscoverHarness', 2, args),
-  updateWslHarness: (...args) => loadUpdaterModule().then((m) => m.updateWslHarness(...args)),
+  updateWslHarness: (...args) => loadUpdaterModule().then((m) => withMutationApproval(m.updateWslHarness)(...args)),
   repairHostHarness: (...args) => callGuarded('repairHostHarness', 2, args),
   runNativeDoctor: (...args) => loadUpdaterModule().then((m) => m.runNativeDoctor(...args)),
   fixHarnessArch: (...args) => callGuarded('fixHarnessArch', 2, args),

@@ -1,3 +1,4 @@
+import { approvedInstall, cancelChangedInstall } from '../install-guard.js';
 // TUI keypress controller: discover-tab
 
 import { setNavigationStatus } from '../navigation-status.js';
@@ -159,6 +160,7 @@ export async function handleDiscoverTabKeypress(ctx, str, _key) {
         `Command: ${theme.accent2(item.defaultInstall.label)}`,
       ],
       onConfirm: async () => {
+        if (cancelChangedInstall(state, [item], render)) return;
         const discoverKind = item.discoverKind || item.itemKind || 'harness';
         const versionTarget =
           discoverKind === 'utility'
@@ -168,7 +170,7 @@ export async function handleDiscoverTabKeypress(ctx, str, _key) {
               : null;
         await runInModal(
           `Installing ${item.name}`,
-          (onLine, signal) => installDiscoverHarness(item, onLine, { signal }),
+          (onLine, signal) => approvedInstall(state, item, render, installDiscoverHarness)(item, onLine, { signal }),
           {
             actionLabel: `Installing ${item.name}`,
             commandLabel: item.defaultInstall?.label || null,

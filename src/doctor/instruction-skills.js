@@ -1,3 +1,4 @@
+import { knowledgeLimit } from './knowledge.js';
 // Doctor: skill directory and SKILL.md checks.
 
 import { fixableInstructionLink } from './dangling-links.js';
@@ -322,6 +323,8 @@ function inspectCanonicalSkillFile(entry, c, skillAllowedRoots, reported) {
   if (checkCorruptNul(canonicalPath, readRes, null)) return;
   checkCollapsedMarkdown(canonicalPath, readRes, null);
 
+  const warnLines = knowledgeLimit('skillBodyLines', inferSkillHarnessFromScopeOrPath(null, canonicalPath), SKILL_MD_BODY_MAX_LINES);
+  const guide = warnLines === SKILL_MD_BODY_MAX_LINES ? 'agentskills.io guideline' : 'configured guideline';
   const skillDirName = path.basename(path.dirname(canonicalPath)) || 'skill';
   const linkedSuffix = formatLinkedScopesSuffix(linkedAliases);
   const fm = inspectSkillFrontmatter(readRes.text, {
@@ -386,7 +389,7 @@ function inspectCanonicalSkillFile(entry, c, skillAllowedRoots, reported) {
     });
   }
 
-  if (!fm.missingClosing && !fm.truncatedFrontmatter && fm.bodyLines > SKILL_MD_BODY_MAX_LINES) {
+  if (!fm.missingClosing && !fm.truncatedFrontmatter && fm.bodyLines > warnLines) {
     if (reported?.has(normCanonical)) return;
     const lineCountStr = readRes.lineCountCapped ? `${fm.bodyLines}+ body lines` : `${fm.bodyLines} body lines`;
     const capSuffix = readRes.lineCountCapped ? ' (line count capped at 4 MiB scan limit)' : '';
@@ -394,9 +397,9 @@ function inspectCanonicalSkillFile(entry, c, skillAllowedRoots, reported) {
       key: `instruction-size:skill-body-lines:${normCanonical}`,
       kind: 'instruction-size',
       severity: 'warn',
-      title: `SKILL.md body exceeds ${SKILL_MD_BODY_MAX_LINES} lines (${skillDirName})`,
+      title: `SKILL.md body exceeds ${warnLines} lines (${skillDirName})`,
       subtitle: lineCountStr,
-      detail: `${canonicalPath} has ${lineCountStr}${capSuffix} after YAML frontmatter (exceeding the agentskills.io guideline of <= ${SKILL_MD_BODY_MAX_LINES} lines). Keep SKILL.md concise and move deep reference material into supporting files.${linkedSuffix}`,
+      detail: `${canonicalPath} has ${lineCountStr}${capSuffix} after YAML frontmatter (exceeding the ${guide} of <= ${warnLines} lines). Keep SKILL.md concise and move deep reference material into supporting files.${linkedSuffix}`,
       harness: null,
       path: canonicalPath,
       sizeBytes: readRes.sizeBytes,
@@ -409,7 +412,7 @@ function inspectCanonicalSkillFile(entry, c, skillAllowedRoots, reported) {
       severity: 'info',
       title: `SKILL.md line count scan capped (${skillDirName})`,
       subtitle: `${fm.bodyLines}+ lines (scan capped)`,
-      detail: `${canonicalPath} (${formatBytes(readRes.sizeBytes)}) exceeds the 4 MiB streaming line-count scan cap (${fm.bodyLines}+ body lines scanned). Review file length manually against the 500-line agentskills.io guideline.${linkedSuffix}`,
+      detail: `${canonicalPath} (${formatBytes(readRes.sizeBytes)}) exceeds the 4 MiB streaming line-count scan cap (${fm.bodyLines}+ body lines scanned). Review file length manually against the ${warnLines}-line ${guide}.${linkedSuffix}`,
       harness: null,
       path: canonicalPath,
       sizeBytes: readRes.sizeBytes,

@@ -97,12 +97,12 @@ export function createSystemActions(ctx) {
 
   async function scanTargetWslDistro(distroName) {
     if (!distroName) return;
-    const reqId = wslScanTracker.next();
+    const reqId = wslScanTracker.next(), generation = state.knowledgeGeneration;
     beginBusy(`Scanning WSL ${distroName}…`);
     render();
     try {
       const scanRes = await scanWslDistro(distroName);
-      if (!wslScanTracker.isCurrent(reqId)) return;
+      if (!wslScanTracker.isCurrent(reqId) || generation !== state.knowledgeGeneration) return;
       state.wslScans.set(distroName, scanRes);
       const nextInfo = await listWslDistros();
       if (!wslScanTracker.isCurrent(reqId)) return;

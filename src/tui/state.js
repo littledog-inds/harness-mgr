@@ -1,3 +1,4 @@
+import { brokenWarnings } from '../knowledge-consumers.js';
 import { initialDiscoverFilters } from './discover-feeds.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -321,6 +322,7 @@ export function createInitialTuiState(overrides = {}) {
     ecosystemHarnessPivot: 'all',
     doctorDiagnostics: null,
     discoverCatalog: [],
+    knowledgeDeprecations: [], knowledgeGeneration: 0,
     repoSignals: /** @type {any} */ (undefined),
     cwd: /** @type {string | undefined} */ (undefined),
     latestRemoteRegistry: null,
@@ -377,7 +379,6 @@ export function createInitialTuiState(overrides = {}) {
     ...overrides,
   };
 }
-
 export function itemKey(tabIdxOrId, item, state = null) {
   if (!item) return null;
   const tid = getTabId(tabIdxOrId, state);
@@ -478,9 +479,8 @@ export function buildScopedUpdateAllConfirm(state, targets = []) {
     lines.push('');
   }
   for (const h of items) {
-    lines.push(
-      `• ${c.bold(theme.text(sanitizeText(h.name)))} (${sanitizeText(h.installedVersion || '—')} → ${theme.accent2(sanitizeText(h.latestVersion || '—'))}) · ${theme.muted(sanitizeText(h.updateAction?.label || 'auto'))}`
-    );
+    lines.push(`• ${c.bold(theme.text(sanitizeText(h.name)))} (${sanitizeText(h.installedVersion || '—')} → ${theme.accent2(sanitizeText(h.latestVersion || '—'))}) · ${theme.muted(sanitizeText(h.updateAction?.label || 'auto'))}`);
+    for (const warning of brokenWarnings(h, undefined, state)) lines.push(theme.warn(sanitizeText(warning)));
   }
   return { title, lines, isScoped };
 }

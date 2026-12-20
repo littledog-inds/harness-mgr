@@ -115,6 +115,12 @@ export class ActionBindings {
       persistConfig: session.settings.persistConfig,
       replacePersistedConfig: session.settings.replacePersistedConfig,
       rebuildDiscoverCatalog: session.settings.rebuildDiscoverCatalog,
+      resetKnowledgeDoctor: () => {
+        session.refresh.lastHarnessRules = null;
+        session.inventory.cachedFsDoctor = null;
+        session.inventory.doctorFsReady = false;
+        session.inventory.recomputeDoctorDiagnostics();
+      },
       invalidateCatalogTracker: () => session.refresh.catalogTracker.invalidate(),
       cancelActiveRefreshes: () => {
         session.refresh.refreshTracker.invalidate();

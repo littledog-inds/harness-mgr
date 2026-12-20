@@ -1,3 +1,4 @@
+import { getEffectiveDesktopCatalog } from './desktop/catalog.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { resolveWindowsCmdExe, resolveWindowsCommand } from './updater.js';
@@ -89,10 +90,11 @@ export function buildDynamicProcessRegistry(harnesses = null, desktopApps = null
   const harnessList = Array.isArray(harnesses) && (honorEmpty || harnesses.length > 0)
     ? harnesses
     : getEffectiveCatalog(loadConfig().customHarnesses);
+  const catalog = getEffectiveDesktopCatalog(opts);
   const desktopList = Array.isArray(desktopApps) && (honorEmpty || desktopApps.length > 0)
     ? desktopApps
-    : DESKTOP_CATALOG;
-  const catalogById = new Map(DESKTOP_CATALOG.map((entry) => [entry.id, entry]));
+    : catalog;
+  const catalogById = new Map(catalog.map((entry) => [entry.id, entry]));
 
   const harnessNames = new Map();
   for (const h of harnessList) {
@@ -133,7 +135,7 @@ export function buildDynamicProcessRegistry(harnesses = null, desktopApps = null
     for (const alias of EXTRA_DESKTOP_ALIASES[app.id] || []) {
       addProcessNameVariants(names, alias);
     }
-    for (const extra of app.processNames || []) {
+    for (const extra of app.processNames || fallback?.processNames || []) {
       addProcessNameVariants(names, extra);
     }
     if (effectivePlatform === 'win32') {

@@ -1,3 +1,4 @@
+import { warningFields } from '../knowledge-consumers.js';
 /**
  * Dry-run and check preview builders and formatters for `hm update` (#935).
  * Produces structured JSON and human-readable update plans without executing any updater.
@@ -43,6 +44,7 @@ export function formatUpdateCommand(action) {
  */
 function toPlannedRecord(target) {
   return {
+    ...warningFields(target),
     id: target.id,
     kind: target.kind || 'harness',
     name: target.name || target.id,
@@ -67,6 +69,7 @@ function toPlannedRecord(target) {
  */
 function toManualRecord(target) {
   return {
+    ...warningFields(target),
     id: target.id,
     kind: target.kind || 'harness',
     name: target.name || target.id,
@@ -117,6 +120,7 @@ export function buildAllUpdatePreview({ installed, extras, plannedTargets, manua
     if (plannedSet.has(item) || manualSet.has(item)) continue;
     const reason = classifySkippedReason(item);
     skipped.push({
+      ...warningFields(item),
       id: item.id,
       kind: item.kind || 'harness',
       name: item.name || item.id,
@@ -374,6 +378,9 @@ export function renderUpdatePreviewText(preview, { quiet = false } = {}) {
   const manualTargets = Array.isArray(preview.manualTargets) ? preview.manualTargets : [];
   const skipped = Array.isArray(preview.skipped) ? preview.skipped : [];
 
+  for (const row of [...planned, ...manualTargets, ...skipped]) {
+    for (const warning of row.warnings || []) console.log(c.yellow(cleanSingleLine(warning)));
+  }
   if (planned.length > 0) {
     console.log(c.bold(c.cyan(`\nPlanned updates (${planned.length}):`)));
     for (const p of planned) {
@@ -468,6 +475,7 @@ export async function selectExtraUpdateTarget(matches, failedKinds, parsedTarget
 export function formatUpdateResultRecord(target, res, ok) {
   return {
     ok,
+    ...warningFields(target),
     id: target.id,
     kind: target.kind || 'harness',
     name: target.name,

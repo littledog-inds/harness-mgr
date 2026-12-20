@@ -1,3 +1,4 @@
+import { knowledgeAdvisories } from './knowledge.js';
 // Doctor submodule: diagnostics.js
 
 import path from 'node:path';
@@ -332,6 +333,7 @@ function collectPathAndToolchains(items, {
   appDataDir,
   localAppDataDir,
   readUserPath,
+  utilities, nodeRuntime,
   harnesses,
   ecosystem,
 }) {
@@ -367,7 +369,7 @@ function collectPathAndToolchains(items, {
     homeDir: effectiveHomeDir,
     appDataDir,
     localAppDataDir,
-    harnesses,
+    harnesses, utilities, nodeRuntime,
     ecosystem,
     includeSystemDirs:
       isDefaultHomeDir && pathEnv === undefined && env === undefined && !platform && !hostDiscoveryDisabled,
@@ -430,7 +432,7 @@ export function runDoctorDiagnostics({
   const wslOpts = { ...(typeof isWsl === 'boolean' ? { isWsl } : {}), platform, env };
   const workspaceCwd = resolveWorkspaceCwd(effectiveCwd, wslOpts);
 
-  // 1. Existing harness health checks
+  items.push(...knowledgeAdvisories(harnesses, wslOpts));
   for (const h of harnesses || []) {
     if (!h || typeof h !== 'object') continue;
     if (h.health === 'needs-repair') {
@@ -518,7 +520,7 @@ export function runDoctorDiagnostics({
   // 2. Config syntax validation (global + project-scoped workspace configs)
   const configSyntax = validateConfigSyntax({
     homeDir: effectiveHomeDir, _isDefaultHomeDir: isDefaultHomeDir, localAppDataDir, xdgConfigHome,
-    ...wslOpts, cwd: workspaceCwd, files: configFiles,
+    ...wslOpts, cwd: workspaceCwd, files: configFiles, onDeprecatedKey: item => items.push(item),
   });
   for (const cfg of configSyntax) {
     const baseName = path.basename(cfg.filePath);
@@ -760,7 +762,7 @@ export function runDoctorDiagnostics({
 
   // 5. PATH hygiene & toolchain readiness
   const { pathAndTools, getSavedPath } = collectPathAndToolchains(items, {
-    pathEnv, pathExt, env, platform, isWsl, effectiveCwd, effectiveHomeDir, isDefaultHomeDir, appDataDir, localAppDataDir, readUserPath, harnesses, ecosystem,
+    pathEnv, pathExt, env, platform, isWsl, effectiveCwd, effectiveHomeDir, isDefaultHomeDir, appDataDir, localAppDataDir, readUserPath, harnesses, ecosystem, utilities, nodeRuntime,
   });
 
   // 5b. Harness Manager (hm) PATH shadowing & cloud-synced git checkout hygiene (#256)

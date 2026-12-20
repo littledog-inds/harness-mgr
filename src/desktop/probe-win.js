@@ -6,7 +6,7 @@ import {
   resolveRexWindowsClientPaths,
 } from '../desktop-rex.js';
 import { isUncPathEntry, resolveScopedRexFs } from '../rex-sandbox.js';
-import { DESKTOP_CATALOG } from './catalog.js';
+import { getEffectiveDesktopCatalog } from './catalog.js';
 import { applyCompanionBinaries, detectCompanionBinaries } from './companions.js';
 import {
   buildDesktopArchNote,
@@ -334,7 +334,7 @@ export async function scanWindowsDesktopApps(opts = {}) {
 
   const platform = opts.platform || 'win32';
   const { fsOps } = resolveScopedRexFs(opts, 'win32');
-  const catalog = Array.isArray(opts.catalog) ? opts.catalog : DESKTOP_CATALOG;
+  const catalog = Array.isArray(opts.catalog) ? opts.catalog : getEffectiveDesktopCatalog({ ...opts, platform: 'win32' });
   const readPeFn = typeof opts.readPeArch === 'function' ? opts.readPeArch : readPeArch;
 
   // Step 1: fast filesystem check for direct .exe installs

@@ -624,3 +624,32 @@ test('files excluded by design in a harness tree do not block a destructive chan
   const res = await snapshotBeforeMutation('dedupe', harnessBackupTargets(['claude'], s.opts), s.opts);
   assert.equal(res.ok, true, res.error);
 });
+
+test('round 3: a withdrawal during backup cancels updates, repairs, arch fixes and parent reinstalls', async t => {
+  const s = sandbox(t);
+  sandboxEnv(t, s);
+  if (os.homedir() !== s.homeDir) return t.skip('os.homedir() ignores HOME on this platform');
+  const { approvedUpdateGuard } = await import('../../src/tui/update-gating.js');
+  const { runBatchHarnessUpdates } = await import('../../src/tui/batch-update.js');
+  const stale = () => assert.fail('obsolete command after backup');
+  const guarded = createGuardedMutators({
+    updateHostHarness: stale, repairHostHarness: stale, fixHarnessArch: stale, installDiscoverHarness: stale,
+  }, null);
+  for (const [name, key] of [
+    ['updateHostHarness', 'updateAction'], ['repairHostHarness', 'repairAction'],
+    ['fixHarnessArch', 'fixArchAction'], ['installDiscoverHarness', 'defaultInstall'],
+  ]) {
+    const item = { id: 'claude', installed: true, [key]: { cmd: 'npm', args: ['install', '-g', 'demo'] } };
+    const state = { harnesses: [item] };
+    const cancelIfChanged = approvedUpdateGuard(state, item, () => {});
+    assert.equal(cancelIfChanged(), false);
+    const pending = name === 'updateHostHarness'
+      ? runBatchHarnessUpdates({ state, items: [item], updateHostHarness: guarded.updateHostHarness, render() {}, onLine() {} })
+      : guarded[name](item, () => {}, { cancelIfChanged });
+    state.harnesses = [{ ...item, [key]: null }];
+    const result = await pending;
+    assert.equal(result.cancelled, true, name);
+    assert.equal(result.ok, false, name);
+  }
+  assert.ok(count(s) > 0);
+});

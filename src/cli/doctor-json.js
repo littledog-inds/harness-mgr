@@ -83,6 +83,7 @@ export function buildDoctorJsonPayload(diagnostics) {
       title: item.title ?? null,
       subtitle: item.subtitle ?? null,
       detail: item.detail ?? null,
+      ...(item.remediation ? { remediation: item.remediation, docsUrl: item.docsUrl ?? null } : {}),
       guidance,
       harnessId: harnessObj?.id || item.harnessId || harnessStr || null,
       harnessName: harnessObj?.name || null,

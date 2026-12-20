@@ -1,3 +1,4 @@
+import { deprecationNotices } from '../knowledge-consumers.js';
 import { resolveStatusBadgeKey } from '../status-vocab.js';
 export { resolveStatusBadgeKey };
 import os from 'node:os';
@@ -438,7 +439,13 @@ function buildInstalledUnifiedList(state) {
     };
   });
 
-  return [...cliItems, ...appItems, ...utilItems, ...mcpSource, ...skillItems, ...lspItems];
+  const rows = [...cliItems, ...appItems, ...utilItems, ...mcpSource, ...skillItems, ...lspItems];
+  if (!state?.knowledgeDeprecations?.length) return rows;
+  for (const row of rows) {
+    const notices = deprecationNotices(row, state.knowledgeDeprecations);
+    if (notices.length) row.deprecations = notices;
+  }
+  return rows;
 }
 
 export function getDiscoverList(state) {
@@ -538,7 +545,9 @@ function buildWslFlatRows(state) {
     rows.push({ key: `distro:${d.name}`, kind: 'distro', itemKind: 'wsl-distro', distro: d, scan });
     if (scan?.scanned) {
       for (const h of scan.harnesses || []) {
-        rows.push({ key: `wsl:${d.name}:${h.id}`, kind: 'wsl-harness', itemKind: 'wsl-harness', distro: d, harness: h });
+        const notices = deprecationNotices(h, state.knowledgeDeprecations || [], 'wsl');
+        rows.push({ key: `wsl:${d.name}:${h.id}`, kind: 'wsl-harness', itemKind: 'wsl-harness', distro: d, harness: h,
+          ...(notices.length ? { deprecations: notices } : {}) });
       }
       for (const l of scan.lsps || []) {
         if (l && (l.installed || l.opencodeConfigured)) {

@@ -1,3 +1,4 @@
+import { runtimeFindings } from './knowledge.js';
 // Doctor submodule: toolchains.js
 
 import os from 'node:os';
@@ -932,7 +933,7 @@ export function checkPathAndToolchains(opts = {}) {
     ...(typeof opts.resolveInstallerCommand === 'function' ? { resolveInstallerCommand: opts.resolveInstallerCommand } : {}),
     ...(opts.registry !== undefined ? { registry: opts.registry } : {}),
   };
-  items.push(...buildToolchainFindingItems(toolchains, isWin, platform, probeOpts));
+  items.push(...buildToolchainFindingItems(toolchains, isWin, platform, probeOpts), ...runtimeFindings(opts));
 
   return {
     pathHygiene: {

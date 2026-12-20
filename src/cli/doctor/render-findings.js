@@ -591,6 +591,13 @@ export function printProjectAndStateFindings(diagnostics, formatBytes, output) {
 export function printRuntimeFindings(diagnostics, output) {
   const { cols, detailIndent, subIndent, logWrapped, logPath, finishFinding } = output;
   let issueCount = 0;
+  for (const item of diagnostics.items || []) {
+    if (!['knowledge-advisory', 'runtime-requirement', 'deprecated-config-key'].includes(item.kind)) continue;
+    issueCount++;
+    logWrapped(cleanSingleLine(item.title), { indent: 2, prefix: '[' + item.severity + '] ' });
+    logWrapped(cleanSingleLine(item.subtitle + ' · ' + item.detail), { indent: detailIndent });
+    finishFinding(item);
+  }
   // Expanded diagnostics: shadowed hm installs on PATH & cloud-synced git checkouts (#256)
   const hmShadowedItems = (diagnostics.items || []).filter((it) => it.kind === 'hm-shadowed');
   if (hmShadowedItems.length > 0) {

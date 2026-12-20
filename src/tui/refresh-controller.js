@@ -1,3 +1,6 @@
+import { isDeepStrictEqual } from 'node:util';
+import { activeKnowledge } from '../knowledge-consumers.js';
+import { refreshKnowledgeRows } from './knowledge-refresh.js';
 import { isOfflineMode } from '../net.js';
 import {
   createAsyncRequestTracker,
@@ -21,17 +24,41 @@ import { setMaxListeners } from 'node:events';
 
 export class RefreshController {
   // Registry rendering and notices never wait for this independent cache.
-  syncKnowledge(config, force, parentSignal = undefined) {
-    const { services, env } = this.session;
+  syncKnowledge(config, force, parentSignal = undefined, versionsOnly = false) {
+    const { services, env, state, settings, screen, lifecycle, inventory } = this.session;
+    const generation = this.catalogTracker.current();
     this.knowledgeController?.abort();
     this.knowledgeController = null;
     if (!services.refreshRemoteKnowledge || isOfflineMode({ env, configOffline: config.offlineMode })) return;
     const controller = new AbortController();
     this.knowledgeController = controller;
     const signal = parentSignal ? AbortSignal.any([controller.signal, parentSignal]) : controller.signal;
-    void Promise.resolve().then(() => !signal.aborted && services.refreshRemoteKnowledge({
+    const prior = activeKnowledge();
+    this.lastHarnessRules ??= JSON.stringify(prior.harnesses || []);
+    return Promise.resolve().then(() => !signal.aborted && services.refreshRemoteKnowledge({
       force, knowledgeUrl: config.knowledgeUrl, env, signal,
-    })).catch(() => { /* Background refresh is best effort. */ }).finally(() => {
+    })).then(result => {
+      if (signal?.aborted || lifecycle.exited || !this.catalogTracker.isCurrent(generation)) return;
+      if (!result?.ok || !result.resolved) result = { resolved: activeKnowledge(true) };
+      if (!Array.isArray(result.resolved.harnesses)) return;
+      const rules = JSON.stringify(result.resolved.harnesses);
+      const updated = refreshKnowledgeRows(state, result.resolved.harnesses);
+      if (updated || rules !== this.lastHarnessRules) state.knowledgeGeneration = (state.knowledgeGeneration || 0) + 1;
+      this.lastHarnessRules = rules;
+      settings.rebuildDiscoverCatalog();
+      const rulesChanged = ['doctor', 'runtimeRequirements'].some(key =>
+        JSON.stringify(prior[key]) !== JSON.stringify(result.resolved[key]));
+      if (rulesChanged && versionsOnly && inventory.cachedFsDoctor) {
+        inventory.cachedFsDoctor = { ...inventory.cachedFsDoctor, knowledgeStale: true };
+      }
+      if (rulesChanged && !versionsOnly) {
+        inventory.cachedFsDoctor = null;
+        inventory.doctorFsReady = false;
+      }
+      inventory.recomputeDoctorDiagnostics();
+      screen.render();
+      if (rulesChanged && !versionsOnly) return inventory.runOffThreadDoctorForRefresh?.(this.refreshTracker.current(), signal);
+    }).catch(() => { /* Background refresh is best effort. */ }).finally(() => {
       if (this.knowledgeController === controller) this.knowledgeController = null;
     });
   }
@@ -39,6 +66,9 @@ export class RefreshController {
   /** @param {import('./session.js').TuiSession} session */
   constructor(session) {
     this.session = session;
+    this.knowledgeController = null;
+    this.lastHarnessRules = null;
+    this.versionsController = null;
     this.refreshTracker = createAsyncRequestTracker();
     this.bgHydrationTracker = createAsyncRequestTracker();
     this.releaseNotesTracker = createAsyncRequestTracker();
@@ -46,7 +76,6 @@ export class RefreshController {
     // Shared monotonic registry-fetch generation tracker between refreshAll() and refreshDiscoverCatalog()
     this.catalogTracker = createAsyncRequestTracker();
     this.desktopToggleTracker = createAsyncRequestTracker();
-    this.knowledgeController = null;
     this.refreshAbortController = null;
     this.bgHydrationController = null;
     /** @type {Promise<unknown>} */
@@ -138,11 +167,13 @@ export class RefreshController {
     const { state, inventory, settings, screen, configExisted, stdin, stdout, isCi, appVersion, env } = this.session;
     const { scanHostHarnesses, listWslDistros, scanInstalledUtilitiesAsync } = this.session.services;
     let harnesses = null;
+    const generation = state.knowledgeGeneration;
     const harnessTask = Promise.resolve(
       bypassCaches ? scanHostHarnesses({ bypassVersionCache: true }) : scanHostHarnesses()
     ).then(async (res) => {
       if (!isRefreshCurrent()) return;
       if (!Array.isArray(res?.harnesses)) throw new Error('host scan returned no harness list');
+      if (generation !== state.knowledgeGeneration) return;
       const scanned = res.harnesses;
       if (state.detectDesktopApps && state.desktopInfo) {
         attachDesktopApps(scanned, state.desktopInfo);
@@ -229,7 +260,7 @@ export class RefreshController {
     } = this.session.services;
     const activeCfg = refreshCfg || loadConfig();
     const shouldRefreshCatalog = !localOnly && this.catalogTracker.isCurrent(catalogGen);
-    if (shouldRefreshCatalog) this.syncKnowledge(activeCfg, forceOnline, signal);
+    const knowledge = shouldRefreshCatalog && this.syncKnowledge(activeCfg, forceOnline, signal);
     const startFeedGen = state.discoverFeedGen || 0;
     let regRes = null;
     let regError = null;
@@ -243,7 +274,10 @@ export class RefreshController {
         ? []
         : [
             footprintTask,
-            checkLatestVersions(state.harnesses, { force: forceOnline, env }),
+            Promise.resolve(knowledge).then(() => {
+              if (!signal?.aborted && this.refreshTracker.isCurrent(reqId))
+                return this.checkHostVersions(checkLatestVersions, { force: forceOnline, env, signal });
+            }),
             checkUtilityLatestVersions(state.utilities, { force: forceOnline, env, signal }),
             checkSelfUpdate({ force: forceOnline, env }).then((su) => {
               if (!lifecycle.exited && this.refreshTracker.isCurrent(reqId))
@@ -338,8 +372,10 @@ export class RefreshController {
         while (nextIdx < wslProbeTargets.length) {
           if (!isRefreshCurrent()) return;
           const d = wslProbeTargets[nextIdx++];
+          const generation = this.session.state.knowledgeGeneration;
           const res = await scanWslDistro(d.name, { signal });
           if (!isRefreshCurrent()) return;
+          if (generation !== this.session.state.knowledgeGeneration) continue;
           this.session.state.wslScans.set(d.name, res);
         }
       })
@@ -439,8 +475,9 @@ export class RefreshController {
         if (!isRefreshCurrent()) return;
         const refreshCfg = loadConfig();
         if (!forceOnline && state.harnesses.length === 0) {
+          const generation = state.knowledgeGeneration;
           const fast = await scanHostHarnessesFast().catch(() => null);
-          if (!isRefreshCurrent()) return;
+          if (!isRefreshCurrent() || generation !== state.knowledgeGeneration) return;
           if (fast && Array.isArray(fast.harnesses)) {
             this.reconcileConfigPinsAndIgnores(fast.harnesses, refreshCfg);
             state.harnesses = fast.harnesses;
@@ -570,6 +607,23 @@ export class RefreshController {
     if (this.activeRefreshPromise) await this.activeRefreshPromise.catch(() => {});
   };
 
+  // Never let a late lookup write into rows that now refer to a different package.
+  async checkHostVersions(check, opts) {
+    const { state } = this.session;
+    const rows = state.harnesses.slice();
+    const pending = rows.map(row => ({ ...row, latestSource: structuredClone(row.latestSource) }));
+    await check(pending, opts);
+    if (opts.signal?.aborted) return;
+    const fields = ['latestVersion', 'latestCheckStatus', 'latestCheckFailed', 'latestCheckError',
+      'latestCheckedAt', 'updateStatus', 'outdated'];
+    for (const [i, row] of rows.entries()) {
+      const result = pending[i];
+      if (row !== state.harnesses[i] || !isDeepStrictEqual(row.latestSource, result.latestSource)) continue;
+      if (row.githubRepo === result.githubRepo && Object.hasOwn(result, 'stars')) row.stars = result.stars;
+      for (const key of fields) if (Object.hasOwn(result, key)) row[key] = result[key];
+    }
+  }
+
   /** Scope `versions` (#266): upstream versions, registry and self-update only. No host disk or PATH scan. */
   refreshVersionsOnly = async () => {
     const { lifecycle, inventory, state, screen, env, settings, notices } = this.session;
@@ -583,6 +637,8 @@ export class RefreshController {
     state.catalogGen = catalogGen;
     // Registered with the targeted controllers, so a full refresh or exit cancels the in-flight checks.
     const controller = new AbortController();
+    this.versionsController?.abort();
+    this.versionsController = controller;
     this.targetRefreshControllers.add(controller);
     const { signal } = controller;
     const stillCurrent = () => !lifecycle.exited && !signal.aborted && this.refreshTracker.current() === reqId;
@@ -594,11 +650,12 @@ export class RefreshController {
         : inventory.readInventoryWipeMarker();
       if (!stillCurrent()) return;
       const activeCfg = loadConfig();
-      this.syncKnowledge(activeCfg, true, signal);
+      await this.syncKnowledge(activeCfg, true, signal, true);
+      if (!stillCurrent()) return;
       let regRes = null;
       let regError = null;
       await Promise.all([
-        checkLatestVersions(state.harnesses, { force: true, env, signal }),
+        this.checkHostVersions(checkLatestVersions, { force: true, env, signal }),
         checkUtilityLatestVersions(state.utilities, { force: true, env, signal }),
         checkSelfUpdate({ force: true, env }).then((su) => {
           if (stillCurrent()) state.selfUpdate = mergeSelfUpdate(state.selfUpdate, su);
@@ -637,6 +694,7 @@ export class RefreshController {
       if (stillCurrent()) notices.setNotice('error', `Version refresh failed: ${err?.message || err}`);
     } finally {
       const current = stillCurrent();
+      if (this.versionsController === controller) this.versionsController = null;
       this.targetRefreshControllers.delete(controller);
       screen.endBusy(current);
       screen.render();
@@ -682,7 +740,9 @@ export class RefreshController {
     const controller = new AbortController();
     this.targetRefreshControllers.add(controller);
     const { signal } = controller;
-    const stillCurrent = () => !lifecycle.exited && !signal.aborted && this.refreshTracker.current() === reqId;
+    const generation = state.knowledgeGeneration;
+    const stillCurrent = () => !lifecycle.exited && !signal.aborted && this.refreshTracker.current() === reqId &&
+      (!['harness', 'wsl'].includes(target.kind) || generation === state.knowledgeGeneration);
     const startedAt = Date.now();
     let fallbackToLocal = false;
     screen.beginBusy(`Refreshing ${target.name}…`);

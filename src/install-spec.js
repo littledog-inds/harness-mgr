@@ -10,7 +10,7 @@ export { classifyInstallActionPlatform } from './install-action-platform.js';
 /**
  * Resolve the install action for a catalog harness on one platform.
  *
- * Order: Windows uses `defaultInstall`. Elsewhere: macOS `installMac` (a Homebrew action only when
+ * Order: use explicit Windows/Linux installers first. Elsewhere: macOS `installMac` (a Homebrew action only when
  * Homebrew is available), then a `defaultInstall` that runs on the platform, then `wslInstall`, then the
  * first npm package. Returns null when nothing applies (a manual install).
  *
@@ -24,24 +24,21 @@ export function resolveHarnessInstallSpec(harness, opts = {}) {
   if (!harness || typeof harness !== 'object') return null;
   const explicitPlatform = typeof opts.platform === 'string';
   const platform = explicitPlatform ? opts.platform : process.platform;
-  if (platform === 'win32') return harness.defaultInstall?.cmd ? harness.defaultInstall : null;
-
-  const mac = harness.installMac;
-  if (platform === 'darwin' && mac?.cmd) {
-    if ((String(mac.cmd).trim().split(/[\\/]/).pop() || '').toLowerCase() !== 'brew') return mac;
-    const brewCmd =
-      opts.brewCmd !== undefined
-        ? opts.brewCmd
-        : explicitPlatform
-          ? 'brew'
-          : resolveHomebrewExecutable(opts.env ? { env: opts.env } : {});
-    if (typeof brewCmd === 'string' && brewCmd.trim()) {
-      return brewCmd === mac.cmd ? mac : { ...mac, cmd: brewCmd };
-    }
-    // No Homebrew: fall through to the script installer rather than a command that cannot run.
-  }
-  // A cross-platform `defaultInstall` (npm, uv, a POSIX script) is the declared installer: use it as is.
-  if (harness.defaultInstall?.cmd && installActionRunsOn(harness.defaultInstall, platform)) return harness.defaultInstall;
+  const specific = platform === 'win32' ? harness.installWin : platform === 'darwin' ? harness.installMac :
+    platform === 'linux' || platform === 'wsl' ? harness.installLinux : null;
+  const target = platform === 'wsl' ? 'linux' : platform;
+  const usable = action => {
+    if (!action?.cmd || !installActionRunsOn(action, target)) return null;
+    if (action.cmd !== 'brew') return action;
+    const brewCmd = opts.brewCmd !== undefined ? opts.brewCmd : explicitPlatform ? 'brew'
+      : resolveHomebrewExecutable(opts.env ? { env: opts.env } : {});
+    if (typeof brewCmd !== 'string' || !brewCmd.trim()) return null;
+    return brewCmd === action.cmd ? action : { ...action, cmd: brewCmd };
+  };
+  const unix = platform !== 'win32' && harness.knowledgeInstallUnix;
+  const custom = harness.custom && harness.knowledgeCustomFields?.includes('defaultInstall');
+  const installer = usable(specific) || (custom && usable(harness.defaultInstall)) || usable(unix) || usable(harness.defaultInstall);
+  if (installer || platform === 'win32') return installer;
   if (typeof harness.wslInstall === 'string' && harness.wslInstall.trim()) {
     const cmdStr = harness.wslInstall.trim();
     return { label: cmdStr, cmd: 'bash', args: ['-lc', cmdStr] };

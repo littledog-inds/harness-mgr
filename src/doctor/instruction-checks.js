@@ -1,3 +1,4 @@
+import { knowledgeLimit } from './knowledge.js';
 // Doctor: workspace, Codex, and Claude instruction-file checks.
 
 import { fixableInstructionLink } from './dangling-links.js';
@@ -548,6 +549,7 @@ export function checkCodexAgentsBudget(c) {
 export function checkClaudeRootFiles(c) {
   const { pushItem, homeDir, cwd, readFileCached, checkCorruptNul, checkCollapsedMarkdown, allowedRoots } = c;
   // ── 3b. Claude Code CLAUDE.md (>200 lines warn, >4 MiB error), subdirs, rules & @imports ──
+  const warnLines = knowledgeLimit('instructionLines', 'claude', CLAUDE_MD_WARN_LINES);
   const rootClaudeTargets = [
     ...(homeDir ? [{ filePath: path.join(homeDir, '.claude', 'CLAUDE.md'), label: '~/.claude/CLAUDE.md' }] : []),
     ...(cwd
@@ -589,15 +591,15 @@ export function checkClaudeRootFiles(c) {
     checkCollapsedMarkdown(target.filePath, readRes, 'claude');
 
     const lineCount = readRes.lineCount;
-    if (lineCount > CLAUDE_MD_WARN_LINES) {
+    if (lineCount > warnLines) {
       const countLabel = `${lineCount} lines`;
       pushItem({
         key: `instruction-size:claude-lines:${norm}`,
         kind: 'instruction-size',
         severity: 'warn',
-        title: `${target.label} exceeds ${CLAUDE_MD_WARN_LINES} lines`,
+        title: `${target.label} exceeds ${warnLines} lines`,
         subtitle: countLabel,
-        detail: `${target.filePath} has ${countLabel} (recommended <= ${CLAUDE_MD_WARN_LINES} lines). Longer CLAUDE.md files suffer documented instruction adherence drops in Claude Code. Move detailed reference material into @imported docs or .claude/rules/*.md files.`,
+        detail: `${target.filePath} has ${countLabel} (recommended <= ${warnLines} lines). Longer CLAUDE.md files suffer documented instruction adherence drops in Claude Code. Move detailed reference material into @imported docs or .claude/rules/*.md files.`,
         harness: 'claude',
         path: target.filePath,
         sizeBytes: readRes.sizeBytes,

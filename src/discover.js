@@ -1,3 +1,4 @@
+import { activeKnowledge, applyHarnessKnowledge, deprecationNotices, hasKnowledgeInstaller } from './knowledge-consumers.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -1280,7 +1281,11 @@ export function buildDiscoverCatalog(state, opts = {}) {
     return resolveRegistryInstallAction(entry, kind, { brewCmd: getHostBrewCmd() });
   };
 
-  const resolveHarnessDiscoverInstall = (h, regMeta, isUserCustom) => {
+  const knowledge = activeKnowledge();
+  const resolveHarnessDiscoverInstall = (h, regMeta, isUserCustom, patch) => {
+    if (patch && hasKnowledgeInstaller(patch, runtimeEnv.platform, hasExplicitEnv || !hostProbes || getHostBrewCmd())) {
+      return resolveHarnessInstallSpec(h, { platform: runtimeEnv.platform, brewCmd: hasExplicitEnv || !hostProbes ? 'brew' : getHostBrewCmd() });
+    }
     // Preserve user-configured customHarnesses installers on registry ID collisions.
     if (!isUserCustom && regMeta) {
       const hasTargetRegInstaller =
@@ -1293,16 +1298,13 @@ export function buildDiscoverCatalog(state, opts = {}) {
       }
     }
     const cur = h.defaultInstall || null;
-    if (runtimeEnv.platform === 'win32') return cur;
+    if (runtimeEnv.platform === 'win32') return h.knowledgeCustomFields ? resolveHarnessInstallSpec(h, { platform: 'win32' }) : cur;
     if (!isUserCustom && runtimeEnv.platform === 'darwin' && regMeta?.installMac && classifyInstallActionPlatform(cur) === 'win32') {
       return resolveInstall(regMeta, 'harness');
     }
     // Same resolver as the scanner (#632): `installMac` (e.g. agy's Homebrew cask) only when Homebrew is
     // present, then a `defaultInstall` that runs here, then `wslInstall`, then the first npm package.
-    const spec = resolveHarnessInstallSpec(h, {
-      platform: runtimeEnv.platform,
-      brewCmd: hasExplicitEnv || !hostProbes ? 'brew' : getHostBrewCmd(),
-    });
+    const spec = resolveHarnessInstallSpec(h, { platform: runtimeEnv.platform, brewCmd: hasExplicitEnv || !hostProbes ? 'brew' : getHostBrewCmd() });
     if (spec?.cmd) return spec;
     return isUserCustom ? resolveInstall(h, 'harness') : resolveInstall(regMeta || h, 'harness');
   };
@@ -1315,13 +1317,14 @@ export function buildDiscoverCatalog(state, opts = {}) {
       const isUserCustom = h.custom === true || !BUILTIN_HARNESS_ID_SET.has(normId);
       const regMeta = isUserCustom ? null : regHarnessById.get(normId);
       const discoverKind = h.category === 'Agent TUI' ? 'tui' : 'cli';
-      // Prefer active-registry platform overrides for built-in harnesses; preserve customHarnesses locally.
+      const patch = (!isUserCustom || h.knowledgeCustomFields) && knowledge.harnesses?.find(p => p.id === normId);
+      h = applyHarnessKnowledge(h, patch, HARNESS_CATALOG.find(entry => entry.id === normId));
       const platforms = isUserCustom
         ? validatePlatforms(h.platforms) || null
         : validatePlatforms(regMeta?.platforms) || validatePlatforms(h.platforms) || null;
       const envCandidate = platforms ? { ...regMeta, ...h, platforms } : { ...regMeta, ...h };
       if (!isEntrySupported(envCandidate, discoverKind)) return acc;
-      const defaultInstall = resolveHarnessDiscoverInstall(h, regMeta, isUserCustom);
+      const defaultInstall = resolveHarnessDiscoverInstall(h, regMeta, isUserCustom, patch);
       const addedAt = h.addedAt || regMeta?.addedAt || null;
       acc.push({
         ...h,
@@ -1522,22 +1525,19 @@ export function buildDiscoverCatalog(state, opts = {}) {
       };
     });
 
-  const all = [...cliAndTui, ...apps, ...utils, ...mcps, ...skills, ...lsps].filter(
-    (item) => opts.includeArchived || item.archived !== true
-  );
-  // #681: toolchain prerequisites (with live status) for the Inspector `Requires:` row. Without
-  // host probes the status is unknown, so reproducible captures carry no row.
+  const all = [...cliAndTui, ...apps, ...utils, ...mcps, ...skills, ...lsps].filter(item => opts.includeArchived || item.archived !== true);
+  // Reproducible captures skip host probes for toolchain prerequisites.
   const toolProbe = new Map();
   const isToolOnPath = (cmd) => {
     if (!toolProbe.has(cmd)) toolProbe.set(cmd, isCommandOnExecPath(cmd));
     return toolProbe.get(cmd);
   };
-  for (const item of hostProbes ? all : []) {
-    if (!getPrerequisiteCatalogId(item?.defaultInstall?.cmd)) continue;
+  for (const item of all) {
+    const notices = deprecationNotices(item, knowledge.deprecations, runtimeEnv.activeEnv);
+    if (notices.length) item.deprecations = notices;
+    if (!hostProbes || !getPrerequisiteCatalogId(item?.defaultInstall?.cmd)) continue;
     const resolveOpts = hasExplicitEnv ? { platform: runtimeEnv.platform } : { brewCmd: getHostBrewCmd() };
-    const requires = listInstallRequirements(item.defaultInstall, {
-      registry, ...resolveOpts, isCommandAvailable: isToolOnPath, targetId: item.id,
-    });
+    const requires = listInstallRequirements(item.defaultInstall, { registry, ...resolveOpts, isCommandAvailable: isToolOnPath, targetId: item.id });
     if (requires.length > 0) item.requires = requires;
   }
   const withFeeds = opts.includeFeeds === true

@@ -23,7 +23,7 @@ import {
 export function resolveInstallAction(harness, opts = {}) {
   if (!harness) return null;
   const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
-  if (platform === 'win32') return harness.defaultInstall || null;
+  if (platform === 'win32') return resolveHarnessInstallSpec(harness, opts) || (harness.defaultInstall?.cmd ? null : harness.defaultInstall || null);
   // Shared with Discover (#632) so both honor `installMac` the same way.
   const spec = resolveHarnessInstallSpec(harness, opts);
   if (spec) return spec;

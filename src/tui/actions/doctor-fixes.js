@@ -1,5 +1,7 @@
+import { withMutationApproval } from '../../mutation-approval.js';
 // TUI action controller: doctor-fixes
 
+import { changedUpdateGuard } from '../update-gating.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { IS_WIN } from '../../platform.js';
@@ -182,7 +184,6 @@ export function createDoctorFixActions(ctx) {
   } = core;
   // Post-mutation (#266): rescan the local host only; a Doctor fix never changes upstream versions.
   const refreshAfterMutation = core.refreshAfterMutation || (() => refreshAll(false));
-
   function confirmFixArch(harness) {
     const act = harness?.fixArchAction;
     if (!act?.cmd) {
@@ -190,6 +191,7 @@ export function createDoctorFixActions(ctx) {
       render();
       return;
     }
+    const changed = changedUpdateGuard(state, [harness], render);
     state.confirm = {
       title: act.available ? `Fix arch · ${harness.name} (${harness.hostArch})` : `Check update · ${harness.name}`,
       lines: [
@@ -198,9 +200,10 @@ export function createDoctorFixActions(ctx) {
         `Command:   ${theme.accent2(act.label)}`,
       ].filter(Boolean),
       onConfirm: async () => {
+        if (changed()) return;
         await runInModal(
           `Fixing arch · ${harness.name}`,
-          (onLine, signal) => fixHarnessArch(harness, onLine, { signal }),
+          (onLine, signal) => withMutationApproval(fixHarnessArch)(harness, onLine, { signal, cancelIfChanged: changed }),
           {
             actionLabel: `Fixing arch · ${harness.name}`,
             commandLabel: act.label || null,
@@ -212,7 +215,6 @@ export function createDoctorFixActions(ctx) {
     };
     render();
   }
-
   function confirmAddDirToPath(dir, label = 'Tool') {
     const cleanDir = resolveResolvablePathDir(dir, true);
     if (!cleanDir) {

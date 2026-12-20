@@ -1,3 +1,4 @@
+import { activeKnowledge } from '../knowledge-consumers.js';
 // Doctor submodule: auth.js
 
 import path from 'node:path';
@@ -141,6 +142,23 @@ function missingAuthFinding(harness, record) {
   };
 }
 
+function authEnvironment(env) {
+  const doctor = activeKnowledge().doctor;
+  const additions = doctor?.authEnvVars || [];
+  const extra = additions.filter(a => !STANDARD_AUTH_ENV_VARS.some(b => b.name === a.name));
+  const envVars = [...STANDARD_AUTH_ENV_VARS, ...extra].map((spec) => {
+    const present = hasNonEmptyEnvVar(env, spec.name);
+    return {
+      name: spec.name,
+      harnessId: spec.harnessId,
+      label: spec.label,
+      present,
+      status: present ? 'present' : 'missing',
+    };
+  });
+  return { doctor, additions, envVars };
+}
+
 /**
  * Zero-leak auth presence check.
  * Checks presence of expected auth files, keyring entries and standard API key env vars,
@@ -154,17 +172,7 @@ export function checkAuthPresence(harnesses = [], ecosystem = null, opts = {}) {
   // An injected environment describes a separate scan. Do not mix it with host credentials.
   const probeAgyKeyring = opts.agyKeyringPresence ?? (env === process.env ? agyKeyringPresence : () => null);
 
-  const envVars = STANDARD_AUTH_ENV_VARS.map((spec) => {
-    const present = hasNonEmptyEnvVar(env, spec.name);
-    return {
-      name: spec.name,
-      harnessId: spec.harnessId,
-      label: spec.label,
-      present,
-      status: present ? 'present' : 'missing',
-    };
-  });
-
+  const { doctor, additions, envVars } = authEnvironment(env);
   const configById = new Map();
   for (const cfg of ecosystem?.configs || []) {
     if (cfg?.id) configById.set(cfg.id, cfg);
@@ -183,7 +191,8 @@ export function checkAuthPresence(harnesses = [], ecosystem = null, opts = {}) {
 
   for (const h of installedHarnesses) {
     const cfg = configById.get(h.id) || null;
-    const expectedEnvNames = HARNESS_ENV_VAR_MAP.get(h.id) || [];
+    const expectedEnvNames = [...new Set([...(HARNESS_ENV_VAR_MAP.get(h.id) || []),
+      ...additions.filter(a => a.harnessId === h.id).map(a => a.name)])];
     const declaresAuthFile = Array.isArray(cfg?.configFiles)
       ? cfg.configFiles.some((f) => Boolean(f?.isAuth))
       : Boolean(cfg?.hasAuth || cfg?.primaryIsAuth);
@@ -281,14 +290,16 @@ export function checkAuthPresence(harnesses = [], ecosystem = null, opts = {}) {
 
   // Active custom base-URL & cloud-backend override env vars (#155)
   const authRecordById = new Map(authHarnesses.map((rec) => [rec.id, rec]));
-  for (const spec of PROVIDER_OVERRIDE_ENV_VARS) {
+  const providers = (doctor?.providerOverrideEnvVars || []).filter(a =>
+    Array.isArray(a.harnessIds) && !PROVIDER_OVERRIDE_ENV_VARS.some(b => b.name === a.name));
+  for (const spec of [...PROVIDER_OVERRIDE_ENV_VARS, ...providers]) {
     const matchedHarness = spec.harnessIds.map((id) => installedById.get(id)).find(Boolean) || null;
     if (!matchedHarness) continue;
     const matchedAuthRecord = authRecordById.get(matchedHarness.id) || null;
 
     if (spec.kind === 'base-url') {
       if (!hasNonEmptyEnvVar(env, spec.name)) continue;
-      const safeOrigin = redactBaseUrlOrigin(env[spec.name]);
+      const safeOrigin = providers.includes(spec) ? '[redacted]' : redactBaseUrlOrigin(env[spec.name]);
       overrides.push({
         name: spec.name,
         kind: spec.kind,
@@ -300,7 +311,7 @@ export function checkAuthPresence(harnesses = [], ecosystem = null, opts = {}) {
       items.push({
         key: `auth-override:${spec.name}`,
         kind: 'auth-override',
-        severity: spec.severity,
+        severity: spec.severity || 'warn',
         title: `${spec.name} active (${matchedHarness.name || matchedHarness.id})`,
         subtitle: safeOrigin,
         detail: `${spec.name} overrides the default endpoint for ${matchedHarness.name || matchedHarness.id} (${safeOrigin}). If stale or unintended, unset it (\`unset ${spec.name}\` / \`Remove-Item Env:${spec.name}\`).`,
@@ -325,7 +336,7 @@ export function checkAuthPresence(harnesses = [], ecosystem = null, opts = {}) {
       items.push({
         key: `auth-override:${spec.name}`,
         kind: 'auth-override',
-        severity: spec.severity,
+        severity: spec.severity || 'info',
         title: `${spec.name} enabled (${matchedHarness.name || matchedHarness.id})`,
         subtitle: 'cloud backend',
         detail: `${spec.name} is enabled, routing ${matchedHarness.name || matchedHarness.id} through ${spec.label}. Unset it (\`unset ${spec.name}\` / \`Remove-Item Env:${spec.name}\`) to use default provider auth.`,
