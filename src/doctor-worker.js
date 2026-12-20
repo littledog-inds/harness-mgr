@@ -707,7 +707,7 @@ function runDoctorFallback(rawOpts, signal, deadlineMs = 0, fallbackFn = null) {
       if (signal) {
         try {
           signal.removeEventListener?.('abort', onAbort);
-        } catch {}
+        } catch { /* best-effort listener cleanup */ }
       }
     };
 
@@ -989,7 +989,7 @@ export async function runDoctorDiagnosticsAsync(opts = {}) {
     if (signal && onAbort) {
       try {
         signal.removeEventListener?.('abort', onAbort);
-      } catch {}
+      } catch { /* best-effort listener cleanup */ }
       onAbort = null;
     }
     await terminateWorkerSafely();
@@ -1024,7 +1024,7 @@ export function createDoctorWorkerRunner({
       activeController = null;
       try {
         ctrl.abort();
-      } catch {}
+      } catch { /* controller already aborted */ }
     }
   };
 
@@ -1058,7 +1058,7 @@ export function createDoctorWorkerRunner({
     const forwardAbort = () => {
       try {
         ctrl.abort();
-      } catch {}
+      } catch { /* controller already aborted */ }
     };
     if (callerSignal) {
       if (callerSignal.aborted) {
@@ -1092,7 +1092,7 @@ export function createDoctorWorkerRunner({
       if (callerSignal) {
         try {
           callerSignal.removeEventListener?.('abort', forwardAbort);
-        } catch {}
+        } catch { /* best-effort listener cleanup */ }
       }
       if (activeController === ctrl) {
         activeController = null;

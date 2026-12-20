@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { clearActivityLog } from './activity-log.js';
 import { invalidateInventoryCache } from './inventory-cache.js';
-import { getCacheWipeLockIdentity, withCacheWipeLock, writeCacheWipeMarker } from './fs-safe.js';
+import { getCacheWipeLockIdentity, isMissingPathError, withCacheWipeLock, writeCacheWipeMarker } from './fs-safe.js';
 import { clearInMemoryRegistryCache } from './registry.js';
 import { clearInMemoryFeedCache } from './discover-subscriptions.js';
 import { bumpLocalCacheWipeGeneration } from './net.js';
@@ -558,7 +558,7 @@ export function clearLocalCachesAndActivityLog(opts = {}) {
       try {
         fs.lstatSync(p);
         if (!legacyRemaining.includes(p)) legacyRemaining.push(p);
-      } catch { /* Missing or inaccessible legacy path does not need purge warning. */ }
+      } catch (err) { if (!isMissingPathError(err) && !legacyRemaining.includes(p)) legacyRemaining.push(p); }
     };
     if (!isSameDirectoryPath(legacyCfg, configDir)) {
       checkLegacy(path.join(legacyCfg, 'activity.jsonl'));

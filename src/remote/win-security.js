@@ -322,7 +322,7 @@ export function windowsPathChain(target, realpath = null) {
   if (realpath) {
     try {
       chains.push(path.win32.resolve(String(realpath(target)).replace(/^\\\\\?\\/, '')));
-    } catch {}
+    } catch { /* realpath unavailable; caller still checks the logical chain */ }
   }
   const seen = new Map();
   for (const full of chains) {
@@ -491,7 +491,7 @@ export function createPipeIdentityHelper({ spawn = nodeSpawn, resolveSystemRoot 
       try {
         if (on) h?.ref?.();
         else h?.unref?.();
-      } catch {}
+      } catch { /* stream or child already closed */ }
     }
   };
   const reset = (reason) => {
@@ -500,7 +500,7 @@ export function createPipeIdentityHelper({ spawn = nodeSpawn, resolveSystemRoot 
     buf = '';
     try {
       old?.kill();
-    } catch {}
+    } catch { /* helper already exited */ }
     const err = winSecurityError(`Windows identity check failed: ${reason}`);
     for (const r of queue.splice(0)) {
       clearTimeout(r.timer);

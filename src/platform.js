@@ -55,7 +55,7 @@ function realpathSafeNative(fsOps, p) {
     if (typeof fsOps.realpathSync === 'function') {
       return fsOps.realpathSync(p);
     }
-  } catch {}
+  } catch { /* path missing or unreadable */ }
   return null;
 }
 
@@ -154,7 +154,7 @@ function readBackupLockSingleFdLocal(fsOps, lockPath) {
     return { status: 'error', st: null, raw: null };
   } finally {
     if (fd !== null) {
-      try { fsOps.closeSync(fd); } catch {}
+      try { fsOps.closeSync(fd); } catch { /* best-effort fd close */ }
     }
   }
 }
@@ -168,7 +168,7 @@ function releaseOwnedBackupLockLocal(fsOps, lockPath, token) {
         fsOps.unlinkSync(lockPath);
       }
     }
-  } catch {}
+  } catch { /* best-effort lock release; stale recovery reclaims leftovers */ }
 }
 
 /**
@@ -186,7 +186,7 @@ function tryReclaimStaleBackupLockLocal(fsOps, backupsDir, lockPath, staleLockMs
   let parsed = null;
   try {
     parsed = JSON.parse(initial.raw);
-  } catch {}
+  } catch { /* corrupt lock payload falls through as unowned */ }
   const hasValidPid = parsed && Number.isInteger(parsed.pid) && parsed.pid > 0;
   const deadOwner = hasValidPid && !isPidAlive(parsed.pid);
   const corruptOld = !hasValidPid && ageMs >= staleLockMs * 2;
@@ -214,7 +214,7 @@ function tryReclaimStaleBackupLockLocal(fsOps, backupsDir, lockPath, staleLockMs
       reclaimAcquired = true;
     } catch (reclaimErr) {
       if (reclaimFd !== null) {
-        try { fsOps.closeSync(reclaimFd); } catch {}
+        try { fsOps.closeSync(reclaimFd); } catch { /* best-effort fd close */ }
       }
       if (reclaimErr?.code === 'EEXIST' && rAttempt === 0) {
         // Recover an abandoned .lock.reclaim left behind by a crashed process so migration never wedges permanently.
@@ -222,7 +222,7 @@ function tryReclaimStaleBackupLockLocal(fsOps, backupsDir, lockPath, staleLockMs
           const rRead = readBackupLockSingleFdLocal(fsOps, reclaimPath);
           if (rRead.status === 'ok' && rRead.st && Date.now() - rRead.st.mtimeMs >= staleLockMs) {
             let rParsed = null;
-            try { rParsed = JSON.parse(rRead.raw); } catch {}
+            try { rParsed = JSON.parse(rRead.raw); } catch { /* corrupt reclaim payload treated as unowned */ }
             const rValid = rParsed && Number.isInteger(rParsed.pid) && rParsed.pid > 0;
             const rDead = rValid && !isPidAlive(rParsed.pid);
             const rCorruptOld = !rValid && Date.now() - rRead.st.mtimeMs >= staleLockMs * 2;
@@ -231,7 +231,7 @@ function tryReclaimStaleBackupLockLocal(fsOps, backupsDir, lockPath, staleLockMs
               continue;
             }
           }
-        } catch {}
+        } catch { /* another process raced on reclaimPath; treat as not reclaimed */ }
       }
       return { ok: true, reclaimed: false };
     }
@@ -283,7 +283,7 @@ function acquireExclusiveBackupMigrationLock(fsOps, backupsDir, staleLockMs = BA
       return { ok: true, lockPath, token };
     } catch (err) {
       if (fd !== null) {
-        try { fsOps.closeSync(fd); } catch {}
+        try { fsOps.closeSync(fd); } catch { /* best-effort fd close */ }
       }
       if (err?.code !== 'EEXIST') {
         return { ok: false, reason: 'backup-store-locked' };
@@ -407,7 +407,7 @@ function copyFileSingleFdNoFollow(
       if (typeof fsOps.fchmodSync === 'function') {
         try {
           fsOps.fchmodSync(dstFd, targetMode);
-        } catch {}
+        } catch { /* best-effort mode preservation; file was already created with targetMode */ }
       }
     }
 
@@ -419,7 +419,7 @@ function copyFileSingleFdNoFollow(
     if (!IS_WIN && typeof fsOps.fchmodSync !== 'function' && typeof fsOps.chmodSync === 'function') {
       try {
         fsOps.chmodSync(tmpPath, targetMode);
-      } catch {}
+      } catch { /* best-effort mode preservation on fallback fsOps */ }
     }
 
     // Publish atomically without overwriting an existing destination.
@@ -452,13 +452,13 @@ function copyFileSingleFdNoFollow(
     return { status: 'error', error: err?.message || String(err), code: err?.code || null };
   } finally {
     if (dstFd !== null) {
-      try { fsOps.closeSync(dstFd); } catch {}
+      try { fsOps.closeSync(dstFd); } catch { /* best-effort fd close */ }
     }
     if (srcFd !== null) {
-      try { fsOps.closeSync(srcFd); } catch {}
+      try { fsOps.closeSync(srcFd); } catch { /* best-effort fd close */ }
     }
     if (tmpCreated && tmpPath) {
-      try { fsOps.unlinkSync(tmpPath); } catch {}
+      try { fsOps.unlinkSync(tmpPath); } catch { /* best-effort temp file cleanup */ }
     }
   }
 }
@@ -809,7 +809,7 @@ function migrateLegacyDirPair(
             if (!stagePublished) {
               try {
                 fsOps.rmSync(stageDir, { recursive: true, force: true });
-              } catch {}
+              } catch { /* best-effort staging dir cleanup */ }
             }
           }
         } else {
@@ -932,7 +932,7 @@ export function migrateLegacyAppDirs(opts = {}) {
     try {
       const lst = fsOps.lstatSync(legacyCache);
       legacyCacheExists = Boolean(lst && !lst.isSymbolicLink() && lst.isDirectory());
-    } catch {}
+    } catch { /* legacy cache dir absent or unreadable */ }
 
     if (legacyCacheExists && !hasExplicitCacheDir) {
       const runCacheMigration = () => {
@@ -1054,7 +1054,7 @@ function resolveTrustedPosixClipboardBin(binName, opts = {}) {
         fsOps.accessSync(candidate, fs.constants.X_OK);
       }
       return candidate;
-    } catch {}
+    } catch { /* candidate absent or not executable; try next */ }
   }
   // Support known Nix profile bin directories (never scanning arbitrary PATH dirs)
   // and verify the canonical target resolves to the expected binary inside read-only /nix/store.
@@ -1083,7 +1083,7 @@ function resolveTrustedPosixClipboardBin(binName, opts = {}) {
           fsOps.accessSync(realTarget, fs.constants.X_OK);
         }
         return realTarget;
-      } catch {}
+      } catch { /* candidate absent or not executable; try next */ }
     }
   }
   return null;
@@ -1336,7 +1336,7 @@ export function copyToClipboard(text, opts = {}) {
       if (!res?.error && res?.status === 0) {
         return true;
       }
-    } catch {}
+    } catch { /* clipboard helper failed; try next candidate */ }
   }
   return false;
 }
@@ -1373,13 +1373,13 @@ function tryCopyCandidateAsync(spawnFn, cmd, args, payload, timeoutMs, abortSign
     const killChild = () => {
       try {
         child.stdin?.destroy?.();
-      } catch {}
+      } catch { /* best-effort stdin teardown */ }
       try {
         child.kill?.('SIGKILL');
       } catch {
         try {
           child.kill?.();
-        } catch {}
+        } catch { /* child already exited */ }
       }
     };
 
@@ -1399,7 +1399,7 @@ function tryCopyCandidateAsync(spawnFn, cmd, args, payload, timeoutMs, abortSign
       if (abortSignal) {
         try {
           abortSignal.removeEventListener?.('abort', onAbort);
-        } catch {}
+        } catch { /* best-effort listener cleanup */ }
       }
       resolve(Boolean(ok));
     };
@@ -1425,7 +1425,7 @@ function tryCopyCandidateAsync(spawnFn, cmd, args, payload, timeoutMs, abortSign
       child.stdin.on?.('error', () => {});
       try {
         child.stdin.end?.(payload);
-      } catch {}
+      } catch { /* child closed stdin early; exit handler reports failure */ }
     }
   });
 }

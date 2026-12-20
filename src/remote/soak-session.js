@@ -164,7 +164,7 @@ export async function startIsolatedSession({ cols, rows, signal, prepare, env = 
       async stop() {
         try {
           await callRemote(target, 'quit', {}, { timeoutMs: 3000 });
-        } catch {}
+        } catch { /* server may already have exited; endChild cleans up below */ }
         await endChild(child);
         removeRoot();
         if (socketPath) fs.rmSync(socketPath, { force: true });

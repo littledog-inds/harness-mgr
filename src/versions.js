@@ -407,7 +407,7 @@ export function readVersionCache(opts = {}) {
     if (fd !== null) {
       try {
         fs.closeSync(fd);
-      } catch {}
+      } catch { /* best-effort fd close */ }
     }
   }
 }

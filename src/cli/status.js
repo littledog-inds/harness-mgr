@@ -473,7 +473,7 @@ export async function cmdStatus(ctx, force = false, opts = {}) {
     scanController = new AbortController();
     try {
       setMaxListeners(0, scanController.signal);
-    } catch {}
+    } catch { /* setMaxListeners unsupported on custom signal implementations */ }
     onParentAbort = () => scanController.abort();
     if (signal) {
       if (signal.aborted) {
@@ -1317,7 +1317,7 @@ async function runWslCommand(ctx, deps = null) {
       try {
         const st = fs.statSync(cand);
         if (st.isFile()) return cand;
-      } catch {}
+      } catch { /* candidate absent or unreadable; try next */ }
     }
     return null;
   };

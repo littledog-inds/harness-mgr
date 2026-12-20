@@ -1043,7 +1043,7 @@ export async function withCliActivity(ctx, meta, fn) {
     if (preview) return;
     try {
       tracker.finish(defaults);
-    } catch {}
+    } catch { /* best-effort activity tracker completion */ }
   };
   // A handler that fails by setting `process.exitCode` usually explains why on stderr; keep that line (#675).
   const stderrTail = preview ? null : tapStderrTail();
@@ -1192,7 +1192,7 @@ export function installCliSignalHandlers(controller, opts = {}) {
     if (controller?.signal) {
       setMaxListeners(0, controller.signal);
     }
-  } catch {}
+  } catch { /* setMaxListeners unsupported on custom signal implementations */ }
 
   let cancelling = false;
   let protectedSwapWarnings = 0;
@@ -1202,7 +1202,7 @@ export function installCliSignalHandlers(controller, opts = {}) {
   const triggerForceExit = (code) => {
     try {
       if (typeof opts.onForceExit === 'function') opts.onForceExit();
-    } catch {}
+    } catch { /* best-effort force-exit callback; remaining hooks must still run */ }
     if (opts.runGlobalHooks !== false) {
       runForceExitHooks();
     }
@@ -1217,7 +1217,7 @@ export function installCliSignalHandlers(controller, opts = {}) {
           stderr.write(
             'Self-update swap in progress — waiting for swap to finish (press Ctrl+C again to force exit anyway)\n'
           );
-        } catch {}
+        } catch { /* best-effort stderr notice during signal handler */ }
         return;
       }
       triggerForceExit(exitCode);
@@ -1231,7 +1231,7 @@ export function installCliSignalHandlers(controller, opts = {}) {
     }
     try {
       stderr.write(INTERRUPT_NOTICE);
-    } catch {}
+    } catch { /* best-effort stderr notice during signal handler */ }
     if (!controller.signal.aborted) {
       controller.abort(
         createAbortError(
@@ -2039,7 +2039,7 @@ function getPathIdentityKey(targetPath) {
     if (st && typeof st.dev === 'bigint' && typeof st.ino === 'bigint' && st.ino !== 0n) {
       return `${st.dev}:${st.ino}`;
     }
-  } catch {}
+  } catch { /* target absent or inaccessible; return null identity */ }
   return null;
 }
 
@@ -2077,7 +2077,7 @@ function findEnclosingGitRoots(startDir, maxDepth = 4096) {
       if (!st.isSymbolicLink() && (st.isDirectory() || st.isFile())) {
         found.push(cur);
       }
-    } catch {}
+    } catch { /* .git marker absent or inaccessible at this ancestor */ }
     const parent = path.dirname(cur);
     if (!parent || parent === cur) {
       return { roots: found, incomplete: false };
@@ -2179,7 +2179,7 @@ function resolveSafePagerCwd(blocked, platform, candidates = null, env = process
       // On POSIX, never use world-writable directories (such as /tmp or /var/tmp) as pager cwd
       if (platform !== 'win32' && (st.mode & 0o002) !== 0) continue;
       return cand;
-    } catch {}
+    } catch { /* candidate pager cwd absent or unreadable; try next */ }
   }
   return null;
 }
@@ -2472,14 +2472,14 @@ export async function writePagedOutput(text, ctx = null, opts = {}) {
       if (killTreeFn && Number.isInteger(child.pid) && child.pid > 0) {
         try {
           killTreeFn(child.pid, safeEnv);
-        } catch {}
+        } catch { /* best-effort pager tree kill; direct kill below is the fallback */ }
       }
       try {
         child.kill(force ? 'SIGKILL' : 'SIGTERM');
       } catch {
         try {
           child.kill();
-        } catch {}
+        } catch { /* pager already exited */ }
       }
       if (!force && !killTimer) {
         killTimer = setTimeout(() => {
@@ -2658,7 +2658,7 @@ export async function writePagedOutput(text, ctx = null, opts = {}) {
       try {
         // The child's stdin bypasses the stdout filter, so remove the verbatim markers here.
         child.stdin.end(isAsciiMode() ? asciiFold(output) : output);
-      } catch {}
+      } catch { /* pager closed stdin early (e.g. user pressed q) */ }
     }
   });
 }

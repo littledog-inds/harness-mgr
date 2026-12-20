@@ -300,7 +300,7 @@ export function installTerminalSafetyHooks(restoreFn, options = {}) {
       try {
         doKill(process.pid, signal);
         sleepSyncMs(100);
-      } catch {}
+      } catch { /* signal re-raise failed; doExit below handles termination */ }
     }
     doExit(SIGNAL_EXIT_CODES[signal] ?? 128, { signal, skipTty });
   };
@@ -382,7 +382,7 @@ export function createJobControlSuspender(options = {}) {
     try {
       if (typeof target.off === 'function') target.off(event, handler);
       else if (typeof target.removeListener === 'function') target.removeListener(event, handler);
-    } catch {}
+    } catch { /* best-effort signal listener detach */ }
   };
   const safeCall = (fn) => {
     if (typeof fn !== 'function') return;
@@ -403,7 +403,7 @@ export function createJobControlSuspender(options = {}) {
     try {
       target.on('SIGTSTP', onTstp);
       tstpAttached = true;
-    } catch {}
+    } catch { /* SIGTSTP unsupported on this runtime */ }
   };
   const detachTstp = () => {
     if (!tstpAttached) return;
@@ -450,7 +450,7 @@ export function createJobControlSuspender(options = {}) {
     attachTstp();
     try {
       target.on('SIGCONT', onCont);
-    } catch {}
+    } catch { /* SIGCONT unsupported on this runtime */ }
   }
 
   return {

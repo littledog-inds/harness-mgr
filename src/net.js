@@ -51,7 +51,7 @@ function abortActiveRequestsIfOffline(fromConfigSwitch = false) {
     if (isOfflineMode({ env: entry.env, offline: entry.explicitOffline, configOffline: effectiveConfigOffline })) {
       try {
         entry.abort(makeOfflineError(entry.purpose || 'offline mode enabled'));
-      } catch {}
+      } catch { /* best-effort abort; remaining requests must still be cancelled */ }
     }
   }
 }
@@ -311,7 +311,7 @@ function inferRequestPurpose(rawUrl) {
     if (host === 'api.github.com') return 'GitHub API metadata';
     if (host === 'github.com') return 'GitHub release lookup';
     if (host === 'raw.githubusercontent.com') return 'Discover registry';
-  } catch {}
+  } catch { /* unparseable URL falls back to generic label */ }
   return 'outbound HTTP(S) request';
 }
 
@@ -982,7 +982,7 @@ function sanitizeNetworkError(err, proxyHref = null, targetHref = null) {
     try {
       const parsedTarget = new URL(targetHref);
       msg = msg.replaceAll(parsedTarget.href, redactedTarget);
-    } catch {}
+    } catch { /* targetHref was not a full URL; raw replacement above suffices */ }
   }
 
   if (proxyHref) {
@@ -1071,7 +1071,7 @@ function applyResponseMeta(res, { url = null, redirected = null } = {}) {
   if (Object.keys(defs).length > 0) {
     try {
       Object.defineProperties(res, defs);
-    } catch {}
+    } catch { /* non-configurable Response property; keep native value */ }
   }
   return res;
 }
@@ -1111,7 +1111,7 @@ function attachResponseBodyCleanup(res, cleanup, linkedSignal, meta = {}) {
     cleanupOnce();
     try {
       streamController?.error(abortErr);
-    } catch {}
+    } catch { /* stream already closed or errored */ }
     if (reader) {
       Promise.resolve(reader.cancel(abortErr)).catch(() => {});
     } else {
@@ -1459,7 +1459,7 @@ function buildStreamingNodeResponse(
     const headers = buildHeadersFromNode(nodeRes.headers, false);
     try {
       nodeRes.destroy();
-    } catch {}
+    } catch { /* best-effort response teardown */ }
     onFinish?.();
     const response =
       typeof globalThis.Response === 'function' && status >= 200 && status <= 599
@@ -1528,12 +1528,12 @@ function buildStreamingNodeResponse(
       activeDecoder = null;
       try {
         dec.destroy();
-      } catch {}
+      } catch { /* best-effort decoder teardown */ }
     }
     if (destroyRes) {
       try {
         nodeRes.destroy();
-      } catch {}
+      } catch { /* best-effort response teardown */ }
     }
     onFinish?.();
   };
@@ -1546,7 +1546,7 @@ function buildStreamingNodeResponse(
       teardown(true);
       try {
         streamController.error(cleanErr);
-      } catch {}
+      } catch { /* stream already closed or errored */ }
     } else {
       errorBeforePull = cleanErr;
       teardown(true);
@@ -1598,7 +1598,7 @@ function buildStreamingNodeResponse(
       teardown(false);
       try {
         streamController.close();
-      } catch {}
+      } catch { /* stream already closed or errored */ }
     }
   });
 
@@ -1617,7 +1617,7 @@ function buildStreamingNodeResponse(
         if (done) {
           try {
             controller.close();
-          } catch {}
+          } catch { /* stream already closed or errored */ }
           return;
         }
 
@@ -1977,8 +1977,8 @@ function sendHttpsViaConnectProxy({
     let originReq = null;
 
     const cleanupSockets = () => {
-      try { tlsSocket?.destroy(); } catch {}
-      try { rawSocket?.destroy(); } catch {}
+      try { tlsSocket?.destroy(); } catch { /* best-effort socket teardown */ }
+      try { rawSocket?.destroy(); } catch { /* best-effort socket teardown */ }
     };
     const cleanupAll = () => { cleanupSockets(); onStreamDone?.(); };
 
@@ -1994,8 +1994,8 @@ function sendHttpsViaConnectProxy({
     const onAbort = () => {
       const err = makeAbortError(signal?.reason);
       failWith(err);
-      try { connectReq?.destroy(err); } catch {}
-      try { originReq?.destroy(err); } catch {}
+      try { connectReq?.destroy(err); } catch { /* best-effort request teardown */ }
+      try { originReq?.destroy(err); } catch { /* best-effort request teardown */ }
     };
 
     if (signal) signal.addEventListener('abort', onAbort, { once: true });
@@ -2437,7 +2437,7 @@ export async function fetchWithNetPolicy(url, init = {}, netOpts = {}) {
         if (redirectMode === 'error') {
           try {
             await res.body?.cancel?.();
-          } catch {}
+          } catch { /* best-effort body cancel before throwing */ }
           throw new TypeError(`Unexpected redirect (HTTP ${res.status})`);
         }
         const location = res.headers?.get?.('location');
@@ -2448,7 +2448,7 @@ export async function fetchWithNetPolicy(url, init = {}, netOpts = {}) {
         // Cancel/drain the redirect response body before moving to the next hop or throwing
         try {
           await res.body?.cancel?.();
-        } catch {}
+        } catch { /* best-effort body cancel before redirect hop */ }
 
         if (hop >= maxRedirects) {
           throw new Error(`Maximum redirect limit (${maxRedirects}) exceeded`);
