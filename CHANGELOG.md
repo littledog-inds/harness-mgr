@@ -20,7 +20,7 @@ You can now change keyboard shortcuts in Preferences and review individual Docto
 ### Added
 
 - Shortcuts take effect immediately. Press `r` to reset one shortcut or choose **Reset all shortcuts** and confirm with `y` (#1296).
-- MCP clients can read cached versions, Doctor rules, MCP registrations and the latest snapshot without network access (#1273).
+- MCP clients can read cached versions, Doctor rules, MCP registrations and metadata for the latest snapshot without network access (#1273).
 - Clients that send a progress token receive updates during full-host Doctor and WSL scans (#1274).
 
 ### Changed

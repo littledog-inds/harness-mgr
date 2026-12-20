@@ -22,7 +22,7 @@ Dependencies:
 UpgradeBehavior: install
 Commands:
   - hm
-ReleaseDate: 2026-12-19
+ReleaseDate: 2026-12-20
 Installers:
   - Architecture: x64
     InstallerUrl: https://github.com/littledog-inds/harness-mgr/releases/download/v2.18.0/harness-mgr-v2.18.0-winget-x64.zip
