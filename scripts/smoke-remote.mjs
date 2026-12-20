@@ -633,10 +633,17 @@ function isTransientConnRefused(res, subcommand) {
   return READ_ONLY_REMOTE_METHODS.has(String(subcommand)) && AMBIGUOUS_CONN_FAILURE_RE.test(combined);
 }
 
+// A CLI invocation with --session rechecks the descriptor's Windows owner chain.
+export function resolveRemoteCliTimeoutMs(targetArgs, platform = process.platform) {
+  return targetArgs.includes('--session')
+    ? Math.max(DEFAULT_CMD_TIMEOUT_MS, resolveHeadlessReadyTimeoutMs(undefined, platform))
+    : DEFAULT_CMD_TIMEOUT_MS;
+}
+
 async function runHmRemote(
   targetArgs,
   subArgs,
-  { env, cwd, retry = true, timeoutMs = DEFAULT_CMD_TIMEOUT_MS, signal = null, retryDelayMs = RETRY_DELAY_MS } = {}
+  { env, cwd, retry = true, timeoutMs = resolveRemoteCliTimeoutMs(targetArgs), signal = null, retryDelayMs = RETRY_DELAY_MS } = {}
 ) {
   const fullArgs = [HM_BIN, 'remote', ...targetArgs, ...subArgs];
   let lastRes = null;
@@ -3149,7 +3156,7 @@ export async function runSmokeSuite(opts) {
       checks,
       'remote-bug-report',
       bugReportRes.ok && bugReportGuidOk && bugReportClean,
-      `guidPresent=${bugReportGuidOk} canaryClean=${bugReportClean}`
+      `guidPresent=${bugReportGuidOk} canaryClean=${bugReportClean} exit=${bugReportRes.res.status} timeout=${bugReportRes.res.timedOut === true}`
     );
 
     // Determine effective outbound bug-report opt-in/opt-out (fail closed unless host AND target explicitly allow)

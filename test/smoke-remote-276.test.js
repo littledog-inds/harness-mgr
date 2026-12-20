@@ -722,7 +722,7 @@ test('smoke-remote.mjs --sandbox runs end-to-end, isolates HM_BACKUP_DIR & CODEX
     ]) {
       assert.ok(cliByName.has(name), `expected CLI check "${name}" to be recorded`);
     }
-    // Known open product bug #331: human-readable `--ascii --no-color` output still leaks non-ASCII glyphs.
+    // Legacy exception for #331: human-readable `--ascii --no-color` output still leaks non-ASCII glyphs.
     // Only that exact failure is tolerated, and only on the `--ascii` checks; everything else must pass.
     const isKnownAsciiLeak = (chk) =>
       chk.name.endsWith(' --ascii --no-color') && chk.detail === 'non-ASCII character leaked';
@@ -753,12 +753,13 @@ test('smoke-remote.mjs --sandbox runs end-to-end, isolates HM_BACKUP_DIR & CODEX
     assert.ok(Array.isArray(payload.cliChecks) && payload.cliChecks.length >= 10);
     assert.ok(Array.isArray(payload.sandboxMutatingChecks) && payload.sandboxMutatingChecks.length >= 7);
 
-    if (res.status === 1) {
-      assert.ok(
-        payload.cliChecks.some((chk) => !chk.ok && isKnownAsciiLeak(chk)),
-        'exit 1 is acceptable only for the known --ascii glyph leak (#331)'
-      );
-    }
+    // Report the failing check above before checking the aggregate exit code.
+    const asciiLeaks = new Set(payload.cliChecks.filter((chk) => !chk.ok && isKnownAsciiLeak(chk)).map((chk) => chk.name));
+    const unexpected = payload.anomalies.filter((a) =>
+      a.severity === 'bug' && !(a.kind === 'non-ascii' && asciiLeaks.has(a.label))
+    );
+    assert.deepEqual(unexpected.map(({ kind, label }) => ({ kind, label })), [], 'unexpected smoke anomalies');
+    assert.equal(res.status, asciiLeaks.size ? 1 : 0, 'only the known --ascii glyph leak (#331) permits exit 1');
 
     // Host HM_BACKUP_DIR and CODEX_HOME must remain completely untouched
     assert.deepEqual(

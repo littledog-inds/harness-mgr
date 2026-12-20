@@ -9,7 +9,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { resolveOwnedHeadlessReadyTimeoutMs } from '../scripts/smoke-remote.mjs';
+import { resolveOwnedHeadlessReadyTimeoutMs, resolveRemoteCliTimeoutMs } from '../scripts/smoke-remote.mjs';
 import { resolveHeadlessReadyTimeoutMs } from '../src/remote/headless.js';
 import { resolveFirstFrameTimeoutMs } from '../src/remote/soak-session.js';
 import { runTrustedPowerShell, TRUSTED_POWERSHELL_TIMEOUT_MS } from '../src/remote/win-security.js';
@@ -106,6 +106,15 @@ test('#1313 fleet and smoke servers allow the Windows owner check to finish befo
   for (const platform of ['linux', 'darwin']) {
     assert.equal(resolveOwnedHeadlessReadyTimeoutMs(platform), 15_000);
   }
+});
+
+test('#1287 smoke CLI allows the Windows owner check only for session files', () => {
+  const target = ['--session', 'session-123.json'];
+  assert.ok(resolveRemoteCliTimeoutMs(target, 'win32') > TRUSTED_POWERSHELL_TIMEOUT_MS);
+  for (const platform of ['linux', 'darwin']) {
+    assert.equal(resolveRemoteCliTimeoutMs(target, platform), 30_000);
+  }
+  assert.equal(resolveRemoteCliTimeoutMs(['--url', 'http://localhost'], 'win32'), 30_000);
 });
 
 test('#1241 Windows CI shards cap worker concurrency to avoid CPU/Defender timeout storms', () => {
