@@ -9,28 +9,40 @@ import { runDoctorDiagnostics } from '../../src/doctor.js';
 import { computeInMemoryDoctorDiagnostics, mergeDoctorDiagnostics } from '../../src/doctor-worker.js';
 import { planDoctorFixes, applyDoctorFix, windowsUserPathEntries } from '../../src/doctor-fixers.js';
 import { getHarnessById } from '../../src/catalog.js';
+import { CACHE_COORD_DIR_NAME } from '../../src/coord-parents.js';
 import { doctorItemAllowsAddPath } from '../../src/tui/keypress.js';
 import { rmTemp } from '../helpers/rm-temp.js';
 import { isolateDoctorStore } from '../helpers/doctor-store.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
-function tempDir(t) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-live-bugs-'));
+function tempDir(t, parent = os.tmpdir()) {
+  const dir = fs.mkdtempSync(path.join(parent, 'hm-live-bugs-'));
   t.after(() => rmTemp(dir));
   return dir;
 }
 
 test('#380 refresh reports the failing harness and preserves installed, catalog and cache exit codes', (t) => {
-  const home = tempDir(t);
+  const win = process.platform === 'win32';
+  const home = win ? fs.realpathSync.native(tempDir(t, os.userInfo().homedir)) : tempDir(t);
   const bin = path.join(home, 'bin');
   fs.mkdirSync(bin);
-  const win = process.platform === 'win32';
   fs.writeFileSync(path.join(bin, win ? 'codex.cmd' : 'codex'), win ? '@echo 1.0.0\r\n' : '#!/bin/sh\necho 1.0.0\n', { mode: 0o755 });
 
   const program = `
     import fs from 'node:fs';
-    import { cmdRefresh } from './src/cli/status.js';
+    import os from 'node:os';
+    import { mock } from 'node:test';
+    import { pinSharedAncestorTimes } from './test/helpers/coord-ancestors.js';
+    if (process.platform === 'win32') {
+      // Windows locks use the account profile even when USERPROFILE points at the fixture.
+      // Keep sibling workers' lock churn out of the profile and its ancestry checks.
+      const profile = process.env.USERPROFILE;
+      const account = os.userInfo();
+      mock.method(os, 'userInfo', () => ({ ...account, homedir: profile }));
+      pinSharedAncestorTimes({ mock }, profile);
+    }
+    const { cmdRefresh } = await import('./src/cli/status.js');
     const catalog = fs.readFileSync('./catalog/registry.json', 'utf8');
     const mode = process.env.CHECK_MODE;
     globalThis.fetch = async (input) => {
@@ -75,6 +87,9 @@ test('#380 refresh reports the failing harness and preserves installed, catalog 
   assert.deepEqual(getHarnessById('droid').latestSource, { type: 'npm', pkg: '@factory/cli' });
   const clean = refresh('none');
   assert.equal(clean.status, 0, JSON.stringify(clean.output));
+  assert.equal(clean.output.selfUpdate.persisted, true);
+  assert.ok(fs.statSync(path.join(home, 'harness-mgr', 'self-update-cache.json')).isFile());
+  if (win) assert.ok(fs.statSync(path.join(home, CACHE_COORD_DIR_NAME)).isDirectory());
   assert.equal(clean.output.harnesses.failedChecks, 0);
   assert.deepEqual(clean.output.harnesses.failedHarnesses, []);
 
