@@ -8,6 +8,7 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { runCliInProcess, withNoAutoBackup } from './helpers/in-process-cli.js';
 
 import { readPeArch, readElfArch, readShebangRuntime, evaluateArchMatch } from '../src/arch.js';
 import {
@@ -817,7 +818,7 @@ test('scanner: parseVersionString and resolveUpdateAction handle native, npm, gr
   assert.equal(resolveUpdateAction({ id: 'agy', source: 'native' }).cmd, null);
 });
 
-test('cli: bin/hm.js handles --version, rejects invalid --theme/--limit, enforces --limit, and rejects ambiguous install aliases', () => {
+test('cli: bin/hm.js handles --version, rejects invalid --theme/--limit, enforces --limit, and rejects ambiguous install aliases', async () => {
   const isoTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-cli-iso-'));
   const isoHome = path.join(isoTmp, 'home');
   const isoAppData = path.join(isoTmp, 'appdata');
@@ -858,20 +859,17 @@ test('cli: bin/hm.js handles --version, rejects invalid --theme/--limit, enforce
   isoEnv.LOCALAPPDATA = isoLocalAppData;
   isoEnv.XDG_CONFIG_HOME = isoXdgConfig;
   isoEnv.XDG_CACHE_HOME = isoXdgCache;
+  isoEnv.HM_NO_AUTO_BACKUP = '1';
   isoEnv.PATH = path.dirname(process.execPath);
   try {
     const verOut = execFileSync(process.execPath, [HM_BIN, '--version'], { encoding: 'utf8', env: isoEnv }).trim();
     assert.equal(verOut, `hm v${getAppVersion()}`);
 
-    assert.throws(
-      () => execFileSync(process.execPath, [HM_BIN, 'clean', '--theme'], { stdio: 'pipe', env: isoEnv }),
-      (err) => err.status === 2
-    );
+    const cleanThemeRes = await runCliInProcess(['clean', '--theme'], { env: isoEnv });
+    assert.equal(cleanThemeRes.status, 2);
 
-    assert.throws(
-      () => execFileSync(process.execPath, [HM_BIN, 'discover', '--limit'], { stdio: 'pipe', env: isoEnv }),
-      (err) => err.status === 2
-    );
+    const discLimitRes = await runCliInProcess(['discover', '--limit'], { env: isoEnv });
+    assert.equal(discLimitRes.status, 2);
 
     const lspJson = execFileSync(process.execPath, [HM_BIN, 'discover', 'lsp', '--limit', '3', '--json'], { encoding: 'utf8', env: isoEnv });
     const parsedLsps = JSON.parse(lspJson);
@@ -881,10 +879,9 @@ test('cli: bin/hm.js handles --version, rejects invalid --theme/--limit, enforce
     const ecoLspOut = execFileSync(process.execPath, [HM_BIN, '--json', 'lsp'], { encoding: 'utf8', env: isoEnv });
     assert.ok(Array.isArray(JSON.parse(ecoLspOut)));
 
-    assert.throws(
-      () => execFileSync(process.execPath, [HM_BIN, 'install', 'context7', '--no-desktop'], { stdio: 'pipe', env: isoEnv }),
-      (err) => err.status === 1 && /Ambiguous ID/i.test(String(err.stderr || ''))
-    );
+    const ambigRes = await runCliInProcess(['install', 'context7', '--no-desktop'], { env: isoEnv });
+    assert.equal(ambigRes.status, 1);
+    assert.match(ambigRes.stderr, /Ambiguous ID/i);
   } finally {
     rmTemp(isoTmp);
   }
@@ -2220,7 +2217,7 @@ test('wsl: wsl-cache.json persists lsps alongside harnesses, normalizes legacy e
   }
 });
 
-test('themes: loadCustomThemes, reloadThemes, validateCustomTheme, palette fallbacks, rejection warnings, and ANSI stripping', () => {
+test('themes: loadCustomThemes, reloadThemes, validateCustomTheme, palette fallbacks, rejection warnings, and ANSI stripping', async () => {
   // CUSTOM_THEME_TEMPLATE must validate cleanly with zero warnings and full RGB palette
   const tmplCheck = validateCustomTheme(CUSTOM_THEME_TEMPLATE);
   assert.equal(tmplCheck.ok, true);
@@ -2417,10 +2414,11 @@ test('themes: loadCustomThemes, reloadThemes, validateCustomTheme, palette fallb
     assert.ok(warnFor(reservedListPath)?.message.includes('reserved'));
 
     // CLI `hm config theme list` sanitizes warning messages & filenames cleanly
-    const themeCliOut = execFileSync(process.execPath, [HM_BIN, 'config', 'theme', 'list'], {
-      encoding: 'utf8',
-      env: { ...process.env, HM_CONFIG_DIR: tmp, NO_COLOR: '1' },
+    const themeCliRes = await runCliInProcess(['config', 'theme', 'list'], {
+      env: withNoAutoBackup({ ...process.env, HM_CONFIG_DIR: tmp, NO_COLOR: '1' }),
     });
+    assert.equal(themeCliRes.status, 0, themeCliRes.stderr);
+    const themeCliOut = themeCliRes.stdout;
     assert.ok(themeCliOut.includes('ocean-breeze'));
     assert.ok(themeCliOut.includes('Custom theme warning(s)'));
     assert.equal(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/.test(themeCliOut), false);
@@ -2498,6 +2496,7 @@ function createIsolatedCliSandbox(prefix = 'hm-cli-wave3-') {
   isoEnv.LOCALAPPDATA = isoLocalAppData;
   isoEnv.XDG_CONFIG_HOME = isoXdgConfig;
   isoEnv.XDG_CACHE_HOME = isoXdgCache;
+  isoEnv.HM_NO_AUTO_BACKUP = '1';
   isoEnv.PATH = path.dirname(process.execPath);
 
   return {
@@ -2520,7 +2519,7 @@ function createIsolatedCliSandbox(prefix = 'hm-cli-wave3-') {
 function runIsolatedHm(args, env, opts = {}) {
   return spawnSync(process.execPath, [HM_BIN, ...args], {
     encoding: 'utf8',
-    env,
+    env: withNoAutoBackup(env),
     ...(opts.cwd ? { cwd: opts.cwd } : {}),
     stdio: 'pipe',
     shell: false,
@@ -2528,67 +2527,74 @@ function runIsolatedHm(args, env, opts = {}) {
   });
 }
 
-test('cli: POSIX exit codes, scoped help, non-TTY/--no-color ANSI suppression, completions, registry status, and --debug stderr isolation', () => {
+async function runIsolatedHmInProcess(args, env, opts = {}) {
+  return runCliInProcess(args, {
+    cwd: opts.cwd,
+    env: withNoAutoBackup(env),
+  });
+}
+
+test('cli: POSIX exit codes, scoped help, non-TTY/--no-color ANSI suppression, completions, registry status, and --debug stderr isolation', async () => {
   const sb = createIsolatedCliSandbox('hm-cli-ux-');
   try {
     // 1. Unknown flag exits with POSIX code 2
-    const unknownFlag = runIsolatedHm(['status', '--definitely-unknown'], sb.isoEnv);
+    const unknownFlag = await runIsolatedHmInProcess(['status', '--definitely-unknown'], sb.isoEnv);
     assert.equal(unknownFlag.status, 2);
     assert.match(unknownFlag.stderr, /Unknown or unsupported option/i);
 
     // 2. Scoped subcommand help exits 0 with usage text
-    const regHelp = runIsolatedHm(['registry', '--help'], sb.isoEnv);
+    const regHelp = await runIsolatedHmInProcess(['registry', '--help'], sb.isoEnv);
     assert.equal(regHelp.status, 0);
     assert.match(regHelp.stdout, /hm registry/i);
     assert.match(regHelp.stdout, /Usage:/i);
     assert.match(regHelp.stdout, /hm registry <status\|update>/i);
 
-    const compHelp = runIsolatedHm(['help', 'completion'], sb.isoEnv);
+    const compHelp = await runIsolatedHmInProcess(['help', 'completion'], sb.isoEnv);
     assert.equal(compHelp.status, 0);
     assert.match(compHelp.stdout, /hm completion/i);
     assert.match(compHelp.stdout, /Usage:/i);
     assert.match(compHelp.stdout, /hm completion <pwsh\|bash\|zsh\|fish>/i);
 
     // 3. Non-TTY stdout automatically omits ANSI escape codes; --no-color overrides FORCE_COLOR=1
-    const nonTty = runIsolatedHm(['registry', 'status'], sb.isoEnv);
+    const nonTty = await runIsolatedHmInProcess(['registry', 'status'], sb.isoEnv);
     assert.equal(nonTty.status, 0);
     assert.equal(/\x1b\[/.test(nonTty.stdout), false, 'Non-TTY stdout must omit ANSI escape codes');
 
     const forceColorEnv = { ...sb.isoEnv, FORCE_COLOR: '1' };
-    const forcedColor = runIsolatedHm(['registry', 'status'], forceColorEnv);
+    const forcedColor = await runIsolatedHmInProcess(['registry', 'status'], forceColorEnv);
     assert.equal(forcedColor.status, 0);
     assert.equal(/\x1b\[/.test(forcedColor.stdout), true, 'FORCE_COLOR=1 control should emit ANSI codes');
 
-    const noColorOverride = runIsolatedHm(['registry', 'status', '--no-color'], forceColorEnv);
+    const noColorOverride = await runIsolatedHmInProcess(['registry', 'status', '--no-color'], forceColorEnv);
     assert.equal(noColorOverride.status, 0);
     assert.equal(/\x1b\[/.test(noColorOverride.stdout), false, '--no-color must suppress ANSI even with FORCE_COLOR=1');
 
     // 4. Shell completions: pwsh, bash, zsh, fish exit 0 with scripts; unsupported tcsh exits 2
-    const pwshComp = runIsolatedHm(['completion', 'pwsh'], sb.isoEnv);
+    const pwshComp = await runIsolatedHmInProcess(['completion', 'pwsh'], sb.isoEnv);
     assert.equal(pwshComp.status, 0);
     assert.ok(pwshComp.stdout.trim().length > 0);
     assert.ok(pwshComp.stdout.includes('Register-ArgumentCompleter'));
 
-    const bashComp = runIsolatedHm(['completion', 'bash'], sb.isoEnv);
+    const bashComp = await runIsolatedHmInProcess(['completion', 'bash'], sb.isoEnv);
     assert.equal(bashComp.status, 0);
     assert.ok(bashComp.stdout.trim().length > 0);
     assert.ok(bashComp.stdout.includes('_hm_completions'));
 
-    const zshComp = runIsolatedHm(['completion', 'zsh'], sb.isoEnv);
+    const zshComp = await runIsolatedHmInProcess(['completion', 'zsh'], sb.isoEnv);
     assert.equal(zshComp.status, 0);
     assert.ok(zshComp.stdout.trim().length > 0);
     assert.ok(zshComp.stdout.includes('#compdef hm'));
 
-    const fishComp = runIsolatedHm(['completion', 'fish'], sb.isoEnv);
+    const fishComp = await runIsolatedHmInProcess(['completion', 'fish'], sb.isoEnv);
     assert.equal(fishComp.status, 0);
     assert.ok(fishComp.stdout.includes('complete -c hm'));
 
-    const badComp = runIsolatedHm(['completion', 'tcsh'], sb.isoEnv);
+    const badComp = await runIsolatedHmInProcess(['completion', 'tcsh'], sb.isoEnv);
     assert.equal(badComp.status, 2);
     assert.match(badComp.stderr, /Unsupported shell/i);
 
     // 5. `hm registry status --json` returns valid JSON with expected fields & expanded utility catalog
-    const regStatusRes = runIsolatedHm(['registry', 'status', '--json'], sb.isoEnv);
+    const regStatusRes = await runIsolatedHmInProcess(['registry', 'status', '--json'], sb.isoEnv);
     assert.equal(regStatusRes.status, 0);
     const regStatus = JSON.parse(regStatusRes.stdout);
     assert.equal(typeof regStatus.registryUrl, 'string');
@@ -2603,7 +2609,7 @@ test('cli: POSIX exit codes, scoped help, non-TTY/--no-color ANSI suppression, c
     for (const expectedId of ['util-ripgrep', 'util-fd', 'util-jq', 'util-gitleaks']) {
       assert.ok(bundledUtilIds.has(expectedId), `Expected ${expectedId} in bundled registry utilities`);
     }
-    const discoverUtilsRes = runIsolatedHm(['discover', 'utils', '--limit', 'all', '--no-desktop', '--json'], sb.isoEnv);
+    const discoverUtilsRes = await runIsolatedHmInProcess(['discover', 'utils', '--limit', 'all', '--no-desktop', '--json'], sb.isoEnv);
     assert.equal(discoverUtilsRes.status, 0);
     const discoveredUtils = JSON.parse(discoverUtilsRes.stdout);
     const discoveredIds = new Set(discoveredUtils.map((u) => u.id));
@@ -2611,7 +2617,7 @@ test('cli: POSIX exit codes, scoped help, non-TTY/--no-color ANSI suppression, c
       assert.ok(discoveredIds.has(expectedId), `Expected ${expectedId} in hm discover utils output`);
     }
 
-    // 6. `hm --debug registry status --json` logs `[hm:debug` to stderr while keeping stdout strictly valid JSON
+    // 6. `hm --debug registry status --json` logs `[hm:debug` to stderr while keeping stdout strictly valid JSON (real subprocess E2E smoke)
     const debugRes = runIsolatedHm(['--debug', 'registry', 'status', '--json'], sb.isoEnv);
     assert.equal(debugRes.status, 0);
     assert.ok(debugRes.stderr.includes('[hm:debug'), 'Expected [hm:debug diagnostics on stderr');
@@ -2625,35 +2631,35 @@ test('cli: POSIX exit codes, scoped help, non-TTY/--no-color ANSI suppression, c
   }
 });
 
-test('cli: hm config ignore, reset --yes, and safe non-interactive purge guard', () => {
+test('cli: hm config ignore, reset --yes, and safe non-interactive purge guard', async () => {
   const sb = createIsolatedCliSandbox('hm-cli-cfg-');
   try {
     // 1. `hm config ignore codex on` -> `hm config --json` includes `codex`
-    const ignoreOn = runIsolatedHm(['config', 'ignore', 'codex', 'on'], sb.isoEnv);
+    const ignoreOn = await runIsolatedHmInProcess(['config', 'ignore', 'codex', 'on'], sb.isoEnv);
     assert.equal(ignoreOn.status, 0);
 
-    const cfgAfterOn = runIsolatedHm(['config', '--json'], sb.isoEnv);
+    const cfgAfterOn = await runIsolatedHmInProcess(['config', '--json'], sb.isoEnv);
     assert.equal(cfgAfterOn.status, 0);
     const parsedOn = JSON.parse(cfgAfterOn.stdout);
     assert.ok(Array.isArray(parsedOn.config.ignoredHarnesses));
     assert.ok(parsedOn.config.ignoredHarnesses.includes('codex'));
 
     // 2. `hm config ignore codex off` removes `codex`
-    const ignoreOff = runIsolatedHm(['config', 'ignore', 'codex', 'off'], sb.isoEnv);
+    const ignoreOff = await runIsolatedHmInProcess(['config', 'ignore', 'codex', 'off'], sb.isoEnv);
     assert.equal(ignoreOff.status, 0);
 
-    const cfgAfterOff = runIsolatedHm(['config', '--json'], sb.isoEnv);
+    const cfgAfterOff = await runIsolatedHmInProcess(['config', '--json'], sb.isoEnv);
     assert.equal(cfgAfterOff.status, 0);
     const parsedOff = JSON.parse(cfgAfterOff.stdout);
     assert.equal(parsedOff.config.ignoredHarnesses.includes('codex'), false);
 
     // 3. Re-add ignore & non-default setting, then `hm config reset --yes` resets cleanly
-    assert.equal(runIsolatedHm(['config', 'ignore', 'codex', 'on'], sb.isoEnv).status, 0);
-    assert.equal(runIsolatedHm(['config', 'theme', 'nord'], sb.isoEnv).status, 0);
-    const resetRes = runIsolatedHm(['config', 'reset', '--yes'], sb.isoEnv);
+    assert.equal((await runIsolatedHmInProcess(['config', 'ignore', 'codex', 'on'], sb.isoEnv)).status, 0);
+    assert.equal((await runIsolatedHmInProcess(['config', 'theme', 'nord'], sb.isoEnv)).status, 0);
+    const resetRes = await runIsolatedHmInProcess(['config', 'reset', '--yes'], sb.isoEnv);
     assert.equal(resetRes.status, 0);
 
-    const cfgAfterReset = runIsolatedHm(['config', '--json'], sb.isoEnv);
+    const cfgAfterReset = await runIsolatedHmInProcess(['config', '--json'], sb.isoEnv);
     assert.equal(cfgAfterReset.status, 0);
     const parsedReset = JSON.parse(cfgAfterReset.stdout);
     assert.deepEqual(parsedReset.config.ignoredHarnesses, []);
@@ -2703,7 +2709,7 @@ test('cli: hm config ignore, reset --yes, and safe non-interactive purge guard',
 
     const purgeEnv = { ...sb.isoEnv, HM_CONFIG_DIR: customHmDir };
 
-    const purgeRefused = runIsolatedHm(['config', 'purge'], purgeEnv);
+    const purgeRefused = await runIsolatedHmInProcess(['config', 'purge'], purgeEnv);
     assert.notEqual(purgeRefused.status, 0);
     assert.match(purgeRefused.stderr, /--yes/i);
     assert.equal(fs.existsSync(configJsonPath), true);
@@ -2711,7 +2717,7 @@ test('cli: hm config ignore, reset --yes, and safe non-interactive purge guard',
     assert.equal(fs.existsSync(appSentinel), true);
     assert.equal(fs.existsSync(customHmDir), true);
 
-    const purgeYes = runIsolatedHm(['config', 'purge', '--yes'], purgeEnv);
+    const purgeYes = await runIsolatedHmInProcess(['config', 'purge', '--yes'], purgeEnv);
     assert.equal(purgeYes.status, 0);
     assert.equal(fs.existsSync(configJsonPath), false, 'Owned config.json must be deleted');
     assert.equal(fs.existsSync(versionCachePath), false, 'Owned version-cache.json must be deleted');
@@ -4510,7 +4516,7 @@ test('pr2 #23 processes: isLinuxZedEditorProcess prioritizes verified Zed binary
   );
 });
 
-test('pr2 #26 cli: hm config reset --yes drops obsolete keys and hm config purge --yes unlinks symlinked config.json safely', (t) => {
+test('pr2 #26 cli: hm config reset --yes drops obsolete keys and hm config purge --yes unlinks symlinked config.json safely', async (t) => {
   const sb = createIsolatedCliSandbox('hm-cli-p26-');
   try {
     const activeCfgDir = IS_WIN ? sb.isoLocalCfgDir : sb.isoXdgConfigDir;
@@ -4527,7 +4533,7 @@ test('pr2 #26 cli: hm config reset --yes drops obsolete keys and hm config purge
       'utf8'
     );
 
-    const resetRes = runIsolatedHm(['config', 'reset', '--yes'], sb.isoEnv);
+    const resetRes = await runIsolatedHmInProcess(['config', 'reset', '--yes'], sb.isoEnv);
     assert.equal(resetRes.status, 0, `hm config reset --yes failed: ${resetRes.stderr}`);
 
     const rawAfterReset = JSON.parse(fs.readFileSync(cfgFile, 'utf8'));
@@ -4550,7 +4556,7 @@ test('pr2 #26 cli: hm config reset --yes drops obsolete keys and hm config purge
       throw err;
     }
 
-    const purgeRes = runIsolatedHm(['config', 'purge', '--yes', '--json'], sb.isoEnv);
+    const purgeRes = await runIsolatedHmInProcess(['config', 'purge', '--yes', '--json'], sb.isoEnv);
     assert.ifError(purgeRes.error);
     if (purgeRes.status !== 0) {
       // JSON errors go to stdout; an early process failure may only write stderr.
@@ -5694,30 +5700,30 @@ test('v25 task5 tui: Simple View chrome, visibleTabs hiding & tempRevealedTab, S
   }
 });
 
-test('v25 task6 cli: --simple/--full validation, hm config view/density/icons ascii/reduced-motion/whats-new, reset preserves lastSeenVersion, and completions', () => {
+test('v25 task6 cli: --simple/--full validation, hm config view/density/icons ascii/reduced-motion/whats-new, reset preserves lastSeenVersion, and completions', async () => {
   const sb = createIsolatedCliSandbox('hm-v25-cli-');
   try {
     // Conflicting --simple --full exits 2 with a clear stderr error
-    const conflict = runIsolatedHm(['--simple', '--full'], sb.isoEnv);
+    const conflict = await runIsolatedHmInProcess(['--simple', '--full'], sb.isoEnv);
     assert.equal(conflict.status, 2);
     assert.match(conflict.stderr, /Conflicting options/i);
 
     // hm config view / density / icons ascii / reduced-motion / whats-new
-    assert.equal(runIsolatedHm(['config', 'view', 'full'], sb.isoEnv).status, 0);
-    assert.equal(runIsolatedHm(['config', 'density', 'compact'], sb.isoEnv).status, 0);
-    assert.equal(runIsolatedHm(['config', 'icons', 'ascii'], sb.isoEnv).status, 0);
-    assert.equal(runIsolatedHm(['config', 'reduced-motion', 'on'], sb.isoEnv).status, 0);
-    assert.equal(runIsolatedHm(['config', 'whats-new', 'off'], sb.isoEnv).status, 0);
+    assert.equal((await runIsolatedHmInProcess(['config', 'view', 'full'], sb.isoEnv)).status, 0);
+    assert.equal((await runIsolatedHmInProcess(['config', 'density', 'compact'], sb.isoEnv)).status, 0);
+    assert.equal((await runIsolatedHmInProcess(['config', 'icons', 'ascii'], sb.isoEnv)).status, 0);
+    assert.equal((await runIsolatedHmInProcess(['config', 'reduced-motion', 'on'], sb.isoEnv)).status, 0);
+    assert.equal((await runIsolatedHmInProcess(['config', 'whats-new', 'off'], sb.isoEnv)).status, 0);
 
     // Invalid value exits 2
-    assert.equal(runIsolatedHm(['config', 'view', 'invalid'], sb.isoEnv).status, 2);
-    assert.equal(runIsolatedHm(['config', 'reduced-motion', 'maybe'], sb.isoEnv).status, 2);
-    assert.equal(runIsolatedHm(['config', 'density', 'tiny'], sb.isoEnv).status, 2);
-    assert.equal(runIsolatedHm(['config', 'icons', 'emoji'], sb.isoEnv).status, 2);
-    assert.equal(runIsolatedHm(['config', 'whats-new', 'maybe'], sb.isoEnv).status, 2);
+    assert.equal((await runIsolatedHmInProcess(['config', 'view', 'invalid'], sb.isoEnv)).status, 2);
+    assert.equal((await runIsolatedHmInProcess(['config', 'reduced-motion', 'maybe'], sb.isoEnv)).status, 2);
+    assert.equal((await runIsolatedHmInProcess(['config', 'density', 'tiny'], sb.isoEnv)).status, 2);
+    assert.equal((await runIsolatedHmInProcess(['config', 'icons', 'emoji'], sb.isoEnv)).status, 2);
+    assert.equal((await runIsolatedHmInProcess(['config', 'whats-new', 'maybe'], sb.isoEnv)).status, 2);
 
     // Verify JSON output reflects all persisted fields
-    const shown = runIsolatedHm(['config', '--json'], sb.isoEnv);
+    const shown = await runIsolatedHmInProcess(['config', '--json'], sb.isoEnv);
     assert.equal(shown.status, 0);
     const parsed = JSON.parse(shown.stdout);
     assert.equal(parsed.config.viewMode, 'full');
@@ -5727,7 +5733,7 @@ test('v25 task6 cli: --simple/--full validation, hm config view/density/icons as
     assert.equal(parsed.config.showWhatsNew, false);
 
     // Verify plain-text hm config & hm config show output surface new fields
-    const shownPlain = runIsolatedHm(['config'], sb.isoEnv);
+    const shownPlain = await runIsolatedHmInProcess(['config'], sb.isoEnv);
     assert.equal(shownPlain.status, 0);
     assert.match(shownPlain.stdout, /viewMode:/);
     assert.match(shownPlain.stdout, /density:/);
@@ -5735,30 +5741,30 @@ test('v25 task6 cli: --simple/--full validation, hm config view/density/icons as
     assert.match(shownPlain.stdout, /showWhatsNew:/);
     assert.match(shownPlain.stdout, /lastSeenVersion:/);
 
-    const shownSub = runIsolatedHm(['config', 'show'], sb.isoEnv);
+    const shownSub = await runIsolatedHmInProcess(['config', 'show'], sb.isoEnv);
     assert.equal(shownSub.status, 0);
     assert.match(shownSub.stdout, /viewMode:/);
-    const shownSubJson = runIsolatedHm(['config', 'show', '--json'], sb.isoEnv);
+    const shownSubJson = await runIsolatedHmInProcess(['config', 'show', '--json'], sb.isoEnv);
     assert.equal(shownSubJson.status, 0);
     assert.equal(JSON.parse(shownSubJson.stdout).config.viewMode, 'full');
 
     // --ascii global flag works on non-TUI commands like `hm --ascii config` and `hm --ascii status` (zero Unicode rules)
-    const asciiShow = runIsolatedHm(['--ascii', 'config'], sb.isoEnv);
+    const asciiShow = await runIsolatedHmInProcess(['--ascii', 'config'], sb.isoEnv);
     assert.equal(asciiShow.status, 0);
     assert.match(asciiShow.stdout, /active: ascii/);
-    const asciiStatus = runIsolatedHm(['--ascii', 'status'], sb.isoEnv);
+    const asciiStatus = await runIsolatedHmInProcess(['--ascii', 'status'], sb.isoEnv);
     assert.equal(asciiStatus.status, 0);
     assert.ok(!asciiStatus.stdout.includes('─'), 'hm --ascii status must output pure ASCII rules with zero ─');
     assert.ok(asciiStatus.stdout.includes('----'), 'hm --ascii status must draw ASCII horizontal table rule');
 
     // --simple / --full session flags are accepted globally
-    assert.equal(runIsolatedHm(['--simple', '--help'], sb.isoEnv).status, 0);
-    assert.equal(runIsolatedHm(['--full', '--help'], sb.isoEnv).status, 0);
+    assert.equal((await runIsolatedHmInProcess(['--simple', '--help'], sb.isoEnv)).status, 0);
+    assert.equal((await runIsolatedHmInProcess(['--full', '--help'], sb.isoEnv)).status, 0);
 
     // hm config reset --yes restores defaults AND stamps lastSeenVersion
-    const resetRes = runIsolatedHm(['config', 'reset', '--yes', '--json'], sb.isoEnv);
+    const resetRes = await runIsolatedHmInProcess(['config', 'reset', '--yes', '--json'], sb.isoEnv);
     assert.equal(resetRes.status, 0);
-    const afterReset = JSON.parse(runIsolatedHm(['config', '--json'], sb.isoEnv).stdout);
+    const afterReset = JSON.parse((await runIsolatedHmInProcess(['config', '--json'], sb.isoEnv)).stdout);
     assert.equal(afterReset.config.viewMode, 'simple');
     assert.equal(afterReset.config.density, 'comfortable');
     assert.equal(afterReset.config.reducedMotion, false);
@@ -5767,7 +5773,7 @@ test('v25 task6 cli: --simple/--full validation, hm config view/density/icons as
 
     // Shell completion includes new config subactions and global flags
     for (const sh of ['pwsh', 'bash', 'zsh']) {
-      const comp = runIsolatedHm(['completion', sh], sb.isoEnv);
+      const comp = await runIsolatedHmInProcess(['completion', sh], sb.isoEnv);
       assert.equal(comp.status, 0);
       assert.ok(comp.stdout.includes('show') && comp.stdout.includes('reduced-motion') && comp.stdout.includes('whats-new') && comp.stdout.includes('density'));
       assert.ok(comp.stdout.includes('--simple') && comp.stdout.includes('--full') && comp.stdout.includes('--ascii'));

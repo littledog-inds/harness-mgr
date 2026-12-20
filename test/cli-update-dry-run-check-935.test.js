@@ -2,7 +2,7 @@
 // preview exact planned update commands, targets, versions, and skipped/up-to-date items without
 // executing any updater, and align CLI help, man/hm.1, docs, and completions.
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -24,6 +24,7 @@ import {
 import { findCommandSpec, parseCliArgs, createCliContext } from '../src/cli/shared.js';
 import { cmdUpdate } from '../src/cli/packages.js';
 import { rmTemp } from './helpers/rm-temp.js';
+import { runCliInProcess, withNoAutoBackup } from './helpers/in-process-cli.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BIN = path.join(ROOT, 'bin', 'hm.js');
@@ -187,45 +188,83 @@ export async function resolve(specifier, context, next) {
   return dir;
 }
 
-function hm(dir, args, env = {}) {
-  const res = spawnSync(process.execPath, ['--import', pathToFileURL(path.join(dir, 'register.mjs')).href, BIN, ...args], {
-    cwd: dir,
-    env: {
-      ...process.env,
-      HOME: dir,
-      USERPROFILE: dir,
-      APPDATA: dir,
-      LOCALAPPDATA: dir,
-      XDG_CONFIG_HOME: dir,
-      XDG_CACHE_HOME: dir,
-      XDG_DATA_HOME: dir,
-      HM_CONFIG_DIR: dir,
-      HM_CACHE_DIR: dir,
-      NO_COLOR: '1',
-      HM_NO_WELCOME: '1',
-      HM_NO_DEPRECATION: '1',
-      HM_NO_PATH_CHECK: '1',
-      ...env,
-    },
-    encoding: 'utf8',
-    shell: false,
-    timeout: 30_000,
+function buildTestEnv(dir, env = {}) {
+  return withNoAutoBackup({
+    ...process.env,
+    HOME: dir,
+    USERPROFILE: dir,
+    APPDATA: dir,
+    LOCALAPPDATA: dir,
+    XDG_CONFIG_HOME: dir,
+    XDG_CACHE_HOME: dir,
+    XDG_DATA_HOME: dir,
+    HM_CONFIG_DIR: dir,
+    HM_CACHE_DIR: dir,
+    NO_COLOR: '1',
+    HM_NO_WELCOME: '1',
+    HM_NO_DEPRECATION: '1',
+    HM_NO_PATH_CHECK: '1',
+    ...env,
   });
-  assert.ifError(res.error);
-  return res;
 }
 
-test('#935 hm update --dry-run --json previews self-update command and versions without executing updater', (t) => {
+function hmAsync(dir, args, env = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(
+      process.execPath,
+      ['--import', pathToFileURL(path.join(dir, 'register.mjs')).href, BIN, ...args],
+      { cwd: dir, env: buildTestEnv(dir, env), stdio: ['ignore', 'pipe', 'pipe'], shell: false, windowsHide: true }
+    );
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try { child.kill('SIGKILL'); } catch { /* already exited */ }
+      reject(new Error(`hm timed out for ${args.join(' ')}`));
+    }, 30_000);
+    child.stdout.setEncoding('utf8').on('data', (c) => { stdout += c; });
+    child.stderr.setEncoding('utf8').on('data', (c) => { stderr += c; });
+    child.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.on('close', (status, signal) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ status, signal, stdout, stderr });
+    });
+  });
+}
+
+async function runBatch(items, concurrency, fn) {
+  const results = Array.from({ length: items.length });
+  let next = 0;
+  const worker = async () => {
+    for (let i = next++; i < items.length; i = next++) {
+      results[i] = await fn(items[i], i);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, worker));
+  return results;
+}
+
+test('#935 hm update --dry-run --json previews self-update command and versions without executing updater', async (t) => {
   const dir = sandbox(t);
-  for (const args of [
+  const cases = [
     ['update', '--dry-run', '--json'],
     ['update', '-n', '--json'],
     ['update', 'self', '--dry-run', '--json'],
     ['update', 'hm', '--dry-run', '--json'],
     ['--update', '--dry-run', '--json'],
     ['self-update', '--dry-run', '--json'],
-  ]) {
-    const res = hm(dir, args);
+  ];
+  await runBatch(cases, 4, async (args) => {
+    const res = await hmAsync(dir, args);
     assert.equal(res.status, 0, `${args.join(' ')}: stderr=${res.stderr}`);
     assert.doesNotMatch(res.stdout, /STUB-SELF-UPDATE-EXECUTED/);
     const json = JSON.parse(res.stdout);
@@ -240,13 +279,16 @@ test('#935 hm update --dry-run --json previews self-update command and versions 
     assert.equal(json.planned[0].command, 'npm install -g harness-mgr@2.15.0');
     assert.deepEqual(json.manualTargets, []);
     assert.deepEqual(json.skipped, []);
-  }
+  });
   assert.equal(fs.existsSync(path.join(dir, 'activity.jsonl')), false, 'dry-run must not record activity');
 });
 
-test('#935 hm update --dry-run human output prints planned self-update command and versions without mutating', (t) => {
+test('#935 hm update --dry-run human output prints planned self-update command and versions without mutating', async (t) => {
   const dir = sandbox(t);
-  const res = hm(dir, ['update', '--dry-run']);
+  const [res, quietRes] = await Promise.all([
+    hmAsync(dir, ['update', '--dry-run']),
+    hmAsync(dir, ['update', '--dry-run', '-q']),
+  ]);
   assert.equal(res.status, 0, res.stderr);
   assert.match(res.stdout, /Dry-run preview \(no updates will be run\):/);
   assert.match(res.stdout, /harness-mgr \(hm\)/);
@@ -254,20 +296,20 @@ test('#935 hm update --dry-run human output prints planned self-update command a
   assert.match(res.stdout, /npm install -g harness-mgr@2\.15\.0/);
   assert.doesNotMatch(res.stdout, /STUB-SELF-UPDATE-EXECUTED/);
 
-  const quietRes = hm(dir, ['update', '--dry-run', '-q']);
   assert.equal(quietRes.status, 0, quietRes.stderr);
   assert.equal(quietRes.stdout, '');
 });
 
-test('#935 hm update --all --dry-run --json and --all --check --json return full plan without running updaters', (t) => {
+test('#935 hm update --all --dry-run --json and --all --check --json return full plan without running updaters', async (t) => {
   const dir = sandbox(t);
-  for (const [args, expectCheckOnly] of [
+  const cases = [
     [['update', '--all', '--dry-run', '--json'], false],
     [['update', '--all', '-n', '--json'], false],
     [['update', '--all', '--check', '--json'], true],
     [['update', '--all', '--dry-run', '--check', '--json'], false],
-  ]) {
-    const res = hm(dir, args);
+  ];
+  await runBatch(cases, 4, async ([args, expectCheckOnly]) => {
+    const res = await hmAsync(dir, args);
     assert.equal(res.status, 0, `${args.join(' ')}: stderr=${res.stderr}`);
     assert.doesNotMatch(res.stdout, /STUB-HARNESS-EXECUTED/);
     assert.doesNotMatch(res.stdout, /STUB-SELF-UPDATE-EXECUTED/);
@@ -302,13 +344,16 @@ test('#935 hm update --all --dry-run --json and --all --check --json return full
       ]
     );
     assert.equal(json.skipped.find((s) => s.id === 'gemini').pinnedVersion, '0.1.0');
-  }
+  });
   assert.equal(fs.existsSync(path.join(dir, 'activity.jsonl')), false, 'previews must not record activity');
 });
 
-test('#935 hm update --all --dry-run and --all --check human output list commands, versions, manual, and skipped items', (t) => {
+test('#935 hm update --all --dry-run and --all --check human output list commands, versions, manual, and skipped items', async (t) => {
   const dir = sandbox(t);
-  const dry = hm(dir, ['update', '--all', '--dry-run']);
+  const [dry, chk] = await Promise.all([
+    hmAsync(dir, ['update', '--all', '--dry-run']),
+    hmAsync(dir, ['update', '--all', '--check']),
+  ]);
   assert.equal(dry.status, 0, dry.stderr);
   assert.match(dry.stdout, /Dry-run preview \(no updates will be run\):/);
   assert.match(dry.stdout, /Planned updates \(2\):/);
@@ -322,17 +367,27 @@ test('#935 hm update --all --dry-run and --all --check human output list command
   assert.match(dry.stdout, /Aider.*ignored/);
   assert.doesNotMatch(dry.stdout, /STUB-HARNESS-EXECUTED/);
 
-  const chk = hm(dir, ['update', '--all', '--check']);
   assert.equal(chk.status, 0, chk.stderr);
   assert.match(chk.stdout, /Update check \(no updates will be run\):/);
   assert.match(chk.stdout, /npm install -g @anthropic-ai\/claude-code@latest/);
   assert.doesNotMatch(chk.stdout, /STUB-HARNESS-EXECUTED/);
 });
 
-test('#935 hm update <id> --dry-run and --check preview single targets (outdated, up-to-date, manual, kind-qualified)', (t) => {
+test('#935 hm update <id> --dry-run and --check preview single targets (outdated, up-to-date, manual, kind-qualified)', async (t) => {
   const dir = sandbox(t);
 
-  const outdated = hm(dir, ['update', 'claude', '--dry-run', '--json']);
+  const [outdated, upToDate, upToDateText, manual, lsp] = await runBatch(
+    [
+      ['update', 'claude', '--dry-run', '--json'],
+      ['update', 'codex', '--check', '--json'],
+      ['update', 'codex', '--dry-run'],
+      ['update', 'cursor', '--dry-run', '--json'],
+      ['update', 'lsp:pyright', '--check', '--json'],
+    ],
+    4,
+    (args) => hmAsync(dir, args)
+  );
+
   assert.equal(outdated.status, 0, outdated.stderr);
   const outJson = JSON.parse(outdated.stdout);
   assert.equal(outJson.ok, true);
@@ -343,7 +398,6 @@ test('#935 hm update <id> --dry-run and --check preview single targets (outdated
   assert.equal(outJson.planned.length, 1);
   assert.equal(outJson.skipped.length, 0);
 
-  const upToDate = hm(dir, ['update', 'codex', '--check', '--json']);
   assert.equal(upToDate.status, 0, upToDate.stderr);
   const upJson = JSON.parse(upToDate.stdout);
   assert.equal(upJson.ok, true);
@@ -356,12 +410,10 @@ test('#935 hm update <id> --dry-run and --check preview single targets (outdated
   assert.equal(upJson.planned[0].command, 'npm install -g @openai/codex@latest');
   assert.equal(upJson.skipped.length, 0);
 
-  const upToDateText = hm(dir, ['update', 'codex', '--dry-run']);
   assert.equal(upToDateText.status, 0, upToDateText.stderr);
   assert.match(upToDateText.stdout, /already up to date/);
   assert.match(upToDateText.stdout, /npm install -g @openai\/codex@latest/);
 
-  const manual = hm(dir, ['update', 'cursor', '--dry-run', '--json']);
   assert.equal(manual.status, 0, manual.stderr);
   const manJson = JSON.parse(manual.stdout);
   assert.equal(manJson.ok, true);
@@ -369,7 +421,6 @@ test('#935 hm update <id> --dry-run and --check preview single targets (outdated
   assert.equal(manJson.manualTargets.length, 1);
   assert.equal(manJson.manualTargets[0].label, 'Auto-updates via Cursor app');
 
-  const lsp = hm(dir, ['update', 'lsp:pyright', '--check', '--json']);
   assert.equal(lsp.status, 0, lsp.stderr);
   const lspJson = JSON.parse(lsp.stdout);
   assert.equal(lspJson.kind, 'lsp');
@@ -413,8 +464,9 @@ test('#935 single extra target preview requests checkLatest=true while real upda
   assert.deepEqual(seen, [true, true]);
 });
 
-test('#935 conflicting and unsupported update option combinations fail with exit 2', (t) => {
+test('#935 conflicting and unsupported update option combinations fail with exit 2', async (t) => {
   const dir = sandbox(t);
+  const env = buildTestEnv(dir);
   for (const args of [
     ['update', '--dry-run', '--apply'],
     ['update', '-n', '--apply'],
@@ -424,7 +476,7 @@ test('#935 conflicting and unsupported update option combinations fail with exit
     ['update', 'claude', '--all', '--dry-run'],
     ['update', 'claude', '--all', '--check'],
   ]) {
-    const res = hm(dir, args);
+    const res = await runCliInProcess(args, { cwd: dir, env });
     assert.equal(res.status, 2, `${args.join(' ')}: stdout=${res.stdout} stderr=${res.stderr}`);
     assert.match(res.stderr, /Conflicting options|Cannot combine/);
   }
@@ -433,37 +485,44 @@ test('#935 conflicting and unsupported update option combinations fail with exit
     ['update', '--all', '--force'],
     ['update', 'claude', '--yes'],
   ]) {
-    const res = hm(dir, args);
+    const res = await runCliInProcess(args, { cwd: dir, env });
     assert.equal(res.status, 2, `${args.join(' ')}`);
     assert.match(res.stderr, /Unknown or unsupported option/);
   }
 });
 
-test('#935 incomplete scans, self-update check errors, and offline mode exit 1 cleanly in preview mode', (t) => {
+test('#935 incomplete scans, self-update check errors, and offline mode exit 1 cleanly in preview mode', async (t) => {
   const dirErr = sandbox(t, {
     selfCheck: { currentVersion: '2.14.1', latestVersion: null, updateAvailable: false, installMode: 'npm', error: 'network timeout' },
     extraScan: { targets: [], failedKinds: ['lsp'], uncheckedKinds: ['app'] },
   });
 
-  const selfJson = hm(dirErr, ['update', '--dry-run', '--json']);
+  const [selfJson, selfText, allInc, offline] = await runBatch(
+    [
+      ['update', '--dry-run', '--json'],
+      ['update', '--dry-run'],
+      ['update', '--all', '--check', '--json'],
+      ['update', '--all', '--dry-run', '--offline'],
+    ],
+    4,
+    (args) => hmAsync(dirErr, args)
+  );
+
   assert.equal(selfJson.status, 1);
   const sj = JSON.parse(selfJson.stdout);
   assert.equal(sj.ok, false);
   assert.equal(sj.dryRun, true);
   assert.equal(sj.error, 'network timeout');
 
-  const selfText = hm(dirErr, ['update', '--dry-run']);
   assert.equal(selfText.status, 1);
   assert.match(selfText.stderr, /network timeout/);
 
-  const allInc = hm(dirErr, ['update', '--all', '--check', '--json']);
   assert.equal(allInc.status, 1);
   const aj = JSON.parse(allInc.stdout);
   assert.equal(aj.ok, false);
   assert.equal(aj.incomplete, true);
   assert.deepEqual(aj.failedKinds, ['lsp', 'app']);
 
-  const offline = hm(dirErr, ['update', '--all', '--dry-run', '--offline']);
   assert.equal(offline.status, 1);
   assert.match(offline.stderr, /offline mode/i);
 });
@@ -517,7 +576,7 @@ test('#935 unit tests for update-plan cross-platform formatting and self-update 
   assert.equal(single.planned.length, 1);
 });
 
-test('#935 help, man/hm.1, docs/cli-reference.md, and all 4 shell completions document --dry-run, -n, and --check on hm update', (t) => {
+test('#935 help, man/hm.1, docs/cli-reference.md, and all 4 shell completions document --dry-run, -n, and --check on hm update', async (t) => {
   const dir = sandbox(t);
   const spec = findCommandSpec('update');
   for (const flag of ['--dry-run', '-n', '--check', '--all', '--json']) {
@@ -525,7 +584,7 @@ test('#935 help, man/hm.1, docs/cli-reference.md, and all 4 shell completions do
   }
   assert.match(spec.usage, /hm update \[self\|hm\].*--dry-run.*\| hm update <id>\|<kind>:<id>\|--all \[--dry-run\|-n\|--check\] \[--json\]/);
 
-  const helpRes = hm(dir, ['update', '--help']);
+  const helpRes = await runCliInProcess(['update', '--help'], { cwd: dir, env: buildTestEnv(dir) });
   assert.equal(helpRes.status, 0, helpRes.stderr);
   assert.match(helpRes.stdout, /--dry-run/);
   assert.match(helpRes.stdout, /--check/);

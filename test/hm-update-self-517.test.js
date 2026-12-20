@@ -2,7 +2,7 @@
 // Every subprocess runs with stubbed self-update/scanner/updater modules: nothing here can
 // touch the network, the checkout, or a harness installed on the host.
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,6 +12,7 @@ import { resolveUpdateRoute } from '../src/cli/dispatch.js';
 import { generateBashCompletion } from '../src/cli/completion.js';
 import { findCommandSpec } from '../src/cli/shared.js';
 import { rmTemp } from './helpers/rm-temp.js';
+import { runCliInProcess, withNoAutoBackup } from './helpers/in-process-cli.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const bin = path.join(root, 'bin', 'hm.js');
@@ -68,20 +69,68 @@ export async function resolve(specifier, context, next) {
   return dir;
 }
 
-function hm(dir, args, env = {}) {
-  const res = spawnSync(process.execPath, ['--import', pathToFileURL(path.join(dir, 'register.mjs')).href, bin, ...args], {
-    cwd: dir,
-    env: {
-      ...process.env,
-      HOME: dir, USERPROFILE: dir, APPDATA: dir, LOCALAPPDATA: dir,
-      XDG_CONFIG_HOME: dir, XDG_CACHE_HOME: dir, XDG_DATA_HOME: dir,
-      HM_CONFIG_DIR: dir, HM_CACHE_DIR: dir, NO_COLOR: '1', HM_NO_WELCOME: '1', HM_NO_DEPRECATION: '',
-      ...env,
-    },
-    encoding: 'utf8', shell: false, timeout: 30_000,
+function buildTestEnv(dir, env = {}) {
+  return withNoAutoBackup({
+    ...process.env,
+    HOME: dir,
+    USERPROFILE: dir,
+    APPDATA: dir,
+    LOCALAPPDATA: dir,
+    XDG_CONFIG_HOME: dir,
+    XDG_CACHE_HOME: dir,
+    XDG_DATA_HOME: dir,
+    HM_CONFIG_DIR: dir,
+    HM_CACHE_DIR: dir,
+    NO_COLOR: '1',
+    HM_NO_WELCOME: '1',
+    HM_NO_DEPRECATION: '',
+    ...env,
   });
-  assert.ifError(res.error);
-  return res;
+}
+
+function hmAsync(dir, args, env = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(
+      process.execPath,
+      ['--import', pathToFileURL(path.join(dir, 'register.mjs')).href, bin, ...args],
+      { cwd: dir, env: buildTestEnv(dir, env), stdio: ['ignore', 'pipe', 'pipe'], shell: false, windowsHide: true }
+    );
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try { child.kill('SIGKILL'); } catch { /* already exited */ }
+      reject(new Error(`hm timed out for ${args.join(' ')}`));
+    }, 30_000);
+    child.stdout.setEncoding('utf8').on('data', (c) => { stdout += c; });
+    child.stderr.setEncoding('utf8').on('data', (c) => { stderr += c; });
+    child.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.on('close', (status, signal) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ status, signal, stdout, stderr });
+    });
+  });
+}
+
+async function runBatch(items, concurrency, fn) {
+  const results = Array.from({ length: items.length });
+  let next = 0;
+  const worker = async () => {
+    for (let i = next++; i < items.length; i = next++) {
+      results[i] = await fn(items[i], i);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, worker));
+  return results;
 }
 
 test('#517 resolveUpdateRoute picks self-update or harness update', () => {
@@ -102,97 +151,102 @@ test('#517 resolveUpdateRoute picks self-update or harness update', () => {
   assert.deepEqual(route(['self', 'extra']).positional, ['extra']);
 });
 
-test('#517 bare update, update self/hm, and upgrade apply the self-update', (t) => {
+test('#517 bare update, update self/hm, and upgrade apply the self-update', async (t) => {
   const dir = sandbox(t);
-  for (const args of [['update'], ['update', 'self'], ['update', 'hm'], ['upgrade'], ['update', '--apply']]) {
-    const res = hm(dir, args);
+  await runBatch([['update'], ['update', 'self'], ['update', 'hm'], ['upgrade'], ['update', '--apply']], 4, async (args) => {
+    const res = await hmAsync(dir, args);
     assert.equal(res.status, 0, `${args}: ${res.stderr}`);
     assert.match(res.stdout, /STUB-SELF-UPDATE-APPLIED/, String(args));
     assert.ok(!res.stderr.includes(NOTICE), String(args));
-  }
+  });
 });
 
-test('#517 update --check [--json] matches self-update', (t) => {
+test('#517 update --check [--json] matches self-update', async (t) => {
   const dir = sandbox(t);
-  for (const extra of [['--check'], ['--check', '--json'], ['--json']]) {
-    const direct = hm(dir, ['self-update', ...extra]);
-    for (const head of [['update'], ['update', 'self'], ['update', 'hm']]) {
-      const res = hm(dir, [...head, ...extra]);
+  const extras = [['--check'], ['--check', '--json'], ['--json']];
+  const heads = [['update'], ['update', 'self'], ['update', 'hm']];
+  await runBatch(extras, 4, async (extra) => {
+    const [direct, ...runs] = await Promise.all([
+      hmAsync(dir, ['self-update', ...extra]),
+      ...heads.map((head) => hmAsync(dir, [...head, ...extra])),
+    ]);
+    runs.forEach((res, idx) => {
       assert.equal(res.status, direct.status, res.stderr);
-      assert.equal(res.stdout, direct.stdout, `${head} ${extra}`);
+      assert.equal(res.stdout, direct.stdout, `${heads[idx]} ${extra}`);
       assert.doesNotMatch(res.stdout, /STUB-SELF-UPDATE-APPLIED/);
-    }
-  }
-  assert.match(hm(dir, ['update', '--check']).stdout, /Run hm update to update\./);
+    });
+  });
+  assert.match((await hmAsync(dir, ['update', '--check'])).stdout, /Run hm update to update\./);
 });
 
-test('#517 update <id> and update --all still update harnesses', (t) => {
+test('#517 update <id> and update --all still update harnesses', async (t) => {
   const dir = sandbox(t);
-  for (const args of [['update', 'fake'], ['update', '--all']]) {
-    const res = hm(dir, args);
+  await Promise.all([['update', 'fake'], ['update', '--all']].map(async (args) => {
+    const res = await hmAsync(dir, args);
     assert.equal(res.status, 0, `${args}: ${res.stderr}`);
     assert.match(res.stdout, /STUB-HARNESS-UPDATED fake/);
     assert.doesNotMatch(res.stdout, /STUB-SELF-UPDATE/);
-  }
+  }));
 });
 
-test('#517 self-update flags stay invalid on a harness update', (t) => {
+test('#517 self-update flags stay invalid on a harness update', async (t) => {
   const dir = sandbox(t);
+  const env = buildTestEnv(dir);
   for (const args of [['update', '--all', '--apply'], ['update', 'fake', '--apply'], ['update', 'fake', '--yes'], ['update', '--all', '--force']]) {
-    const res = hm(dir, args);
+    const res = await runCliInProcess(args, { cwd: dir, env });
     assert.equal(res.status, 2, String(args));
     assert.match(res.stderr, /Unknown or unsupported option .* for `hm update`/);
     assert.equal(res.stdout, '');
   }
   for (const args of [['update', 'self', '--all'], ['--update', '--all']]) {
-    const res = hm(dir, args);
+    const res = await runCliInProcess(args, { cwd: dir, env });
     assert.equal(res.status, 2, String(args));
     assert.doesNotMatch(res.stdout, /STUB-/);
   }
-  const stray = hm(dir, ['update', 'self', 'extra']);
+  const stray = await runCliInProcess(['update', 'self', 'extra'], { cwd: dir, env });
   assert.equal(stray.status, 2);
   assert.match(stray.stderr, /Unexpected argument "extra"/);
 });
 
-test('#517 self-update still works and warns once on stderr', (t) => {
+test('#517 self-update still works and warns once on stderr', async (t) => {
   const dir = sandbox(t);
-  for (const name of ['self-update', 'selfupdate']) {
-    const res = hm(dir, [name]);
+  await Promise.all(['self-update', 'selfupdate'].map(async (name) => {
+    const res = await hmAsync(dir, [name]);
     assert.equal(res.status, 0, res.stderr);
     assert.match(res.stdout, /STUB-SELF-UPDATE-APPLIED/);
     assert.equal(res.stderr.split(NOTICE).length, 2, res.stderr);
     assert.ok(!res.stdout.includes(NOTICE));
-  }
+  }));
 });
 
-test('#517 the deprecation notice is suppressed for quiet and machine output', (t) => {
+test('#517 the deprecation notice is suppressed for quiet and machine output', async (t) => {
   const dir = sandbox(t);
-  for (const flag of ['--json', '-q', '--quiet']) {
-    const res = hm(dir, ['self-update', '--check', flag]);
+  await runBatch(['--json', '-q', '--quiet'], 4, async (flag) => {
+    const res = await hmAsync(dir, ['self-update', '--check', flag]);
     assert.equal(res.status, 0, res.stderr);
     assert.ok(!res.stderr.includes(NOTICE), flag);
-  }
+  });
   // self-update has no --plain output: it stays a usage error, with no notice added to it.
-  const plain = hm(dir, ['self-update', '--check', '--plain']);
+  const plain = await runCliInProcess(['self-update', '--check', '--plain'], { cwd: dir, env: buildTestEnv(dir) });
   assert.equal(plain.status, 2);
   assert.ok(!plain.stderr.includes(NOTICE));
-  assert.ok(!hm(dir, ['self-update', '--check'], { HM_NO_DEPRECATION: '1' }).stderr.includes(NOTICE));
+  assert.ok(!(await hmAsync(dir, ['self-update', '--check'], { HM_NO_DEPRECATION: '1' })).stderr.includes(NOTICE));
 });
 
-test('#517 root --update and -U self-update without a notice', (t) => {
+test('#517 root --update and -U self-update without a notice', async (t) => {
   const dir = sandbox(t);
-  for (const flag of ['--update', '-U']) {
-    const res = hm(dir, [flag]);
+  await Promise.all(['--update', '-U'].map(async (flag) => {
+    const res = await hmAsync(dir, [flag]);
     assert.equal(res.status, 0, res.stderr);
     assert.match(res.stdout, /STUB-SELF-UPDATE-APPLIED/);
     assert.ok(!res.stderr.includes(NOTICE), flag);
-  }
-  const bad = hm(dir, ['status', '-U']);
+  }));
+  const bad = await runCliInProcess(['status', '-U'], { cwd: dir, env: buildTestEnv(dir) });
   assert.equal(bad.status, 2);
   assert.match(bad.stderr, /Option "-U" cannot be combined with `hm status`/);
 });
 
-test('#517 help and completion document hm update as the self-update command', (t) => {
+test('#517 help and completion document hm update as the self-update command', async (t) => {
   const dir = sandbox(t);
   const spec = findCommandSpec('update');
   assert.ok(spec.examples.includes('hm update'));
@@ -201,7 +255,7 @@ test('#517 help and completion document hm update as the self-update command', (
   }
   // `--help` on any update form shows the update help and never runs anything.
   for (const args of [['update', '--help'], ['update', 'self', '--help'], ['help', 'update']]) {
-    const res = hm(dir, args);
+    const res = await runCliInProcess(args, { cwd: dir, env: buildTestEnv(dir) });
     assert.equal(res.status, 0, res.stderr);
     assert.match(res.stdout, /hm update — /);
     assert.doesNotMatch(res.stdout, /STUB-/);

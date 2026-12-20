@@ -1,10 +1,10 @@
 // Seeded TUI chaos fuzzer (#444)
-import test from 'node:test';
+import test, { describe } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   generateActions,
@@ -346,39 +346,66 @@ test('fuzz: on failure shrinks and writes a replay tape plus redacted ANSI and S
   }
 });
 
-const runCli = (args, env = {}) =>
-  spawnSync(process.execPath, [SCRIPT, '--sandbox', '--json', ...args], {
-    encoding: 'utf8',
-    timeout: 240_000,
-    shell: false,
-    env: { ...withoutV8Coverage(process.env), ...env },
+const runCliAsync = (args, env = {}) =>
+  new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [SCRIPT, '--sandbox', '--json', ...args], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      shell: false,
+      windowsHide: true,
+      env: { ...withoutV8Coverage(process.env), HM_NO_AUTO_BACKUP: '1', ...env },
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8').on('data', (chunk) => {
+      stdout += chunk;
+    });
+    child.stderr.setEncoding('utf8').on('data', (chunk) => {
+      stderr += chunk;
+    });
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL');
+      reject(new Error(`fuzz-remote CLI timed out: ${args.join(' ')}`));
+    }, 240_000);
+    child.on('error', (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.on('close', (status, signal) => {
+      clearTimeout(timer);
+      resolve({ status, signal, stdout, stderr });
+    });
   });
 
-test('CLI: clean when the temp directory is under a user profile (Windows layout)', { timeout: 180_000 }, (t) => {
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-fz-'));
-  t.after(() => rmTemp(base));
-  const tmp = path.join(base, 'Users', 'someone', 'tmp');
-  fs.mkdirSync(tmp, { recursive: true });
-  const res = runCli(['--steps', '60'], { TMPDIR: tmp, TEMP: tmp, TMP: tmp });
-  assert.equal(res.status, 0, res.stderr || res.stdout);
-});
+describe('fuzz-remote CLI sandbox suite', { concurrency: true }, () => {
+  test('CLI: clean when the temp directory is under a user profile (Windows layout)', { timeout: 180_000 }, async (t) => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-fz-'));
+    t.after(() => rmTemp(base));
+    const tmp = path.join(base, 'Users', 'someone', 'tmp');
+    fs.mkdirSync(tmp, { recursive: true });
+    const res = await runCliAsync(['--steps', '60'], { TMPDIR: tmp, TEMP: tmp, TMP: tmp });
+    assert.equal(res.status, 0, res.stderr || res.stdout);
+  });
 
-test('CLI: the 200-step default seed has 0 failures on this platform', { timeout: 250_000 }, () => {
-  const res = runCli([]);
-  assert.equal(res.status, 0, res.stderr || res.stdout);
-  assert.equal(JSON.parse(res.stdout).stepsRun, 200);
-});
+  test('CLI: the 200-step default seed has 0 failures on this platform', { timeout: 250_000 }, async () => {
+    const res = await runCliAsync([]);
+    assert.equal(res.status, 0, res.stderr || res.stdout);
+    assert.equal(JSON.parse(res.stdout).stepsRun, 200);
+  });
 
-test('CLI: a real sandbox run is deterministic', { timeout: 180_000 }, () => {
-  const run = () => runCli(['--seed', '444', '--steps', '40']);
-  const first = run();
-  assert.equal(first.status, 0, first.stderr || first.stdout);
-  const a = JSON.parse(first.stdout);
-  assert.equal(a.ok, true);
-  assert.equal(a.stepsRun, 40);
-  const b = JSON.parse(run().stdout);
-  assert.equal(b.sequenceDigest, a.sequenceDigest);
-  assert.equal(b.finalStateHash, a.finalStateHash);
+  test('CLI: a real sandbox run is deterministic', { timeout: 180_000 }, async () => {
+    const [first, second] = await Promise.all([
+      runCliAsync(['--seed', '444', '--steps', '40']),
+      runCliAsync(['--seed', '444', '--steps', '40']),
+    ]);
+    assert.equal(first.status, 0, first.stderr || first.stdout);
+    assert.equal(second.status, 0, second.stderr || second.stdout);
+    const a = JSON.parse(first.stdout);
+    assert.equal(a.ok, true);
+    assert.equal(a.stepsRun, 40);
+    const b = JSON.parse(second.stdout);
+    assert.equal(b.sequenceDigest, a.sequenceDigest);
+    assert.equal(b.finalStateHash, a.finalStateHash);
+  });
 });
 
 test('geometry: a toast drawn over a panel bottom-left corner is not a torn border', () => {
@@ -456,12 +483,26 @@ test('checkPaint: quotes and commas end a sandbox path; borders and escapes are 
   assert.deepEqual(found('/tmp/fuzz/bin/undefined', '/tmp/fuzz'), ['js-artifact']);
 });
 
-test('CLI: runs when invoked through a symlinked path', { skip: process.platform === 'win32' }, (t) => {
+test('CLI: runs when invoked through a symlinked path', { skip: process.platform === 'win32' }, async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-fuzz-test-'));
   t.after(() => rmTemp(dir));
   const link = path.join(dir, 'repo');
   fs.symlinkSync(path.resolve(path.dirname(SCRIPT), '..'), link);
-  const res = spawnSync(process.execPath, [path.join(link, 'scripts', 'fuzz-remote.mjs'), '--help'], { encoding: 'utf8', shell: false });
+  const res = await new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [path.join(link, 'scripts', 'fuzz-remote.mjs'), '--help'], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      shell: false,
+      windowsHide: true,
+      env: { ...withoutV8Coverage(process.env), HM_NO_AUTO_BACKUP: '1' },
+    });
+    let stdout = '';
+    child.stdout.setEncoding('utf8').on('data', (c) => {
+      stdout += c;
+    });
+    child.on('error', reject);
+    child.on('close', (status) => resolve({ status, stdout }));
+  });
+  assert.equal(res.status, 0);
   assert.match(res.stdout, /Usage:/);
 });
 

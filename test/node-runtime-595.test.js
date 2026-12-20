@@ -8,6 +8,8 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { rmTemp } from './helpers/rm-temp.js';
+import { runCliInProcess, withNoAutoBackup } from './helpers/in-process-cli.js';
+import { waitForCondition } from './helpers/wait-for.js';
 import {
   NODE_MANAGERS,
   NODE_MANAGER_UPGRADE_COMMANDS,
@@ -716,7 +718,7 @@ function cliEnv(t) {
     path.join(cacheDir, 'node-lts.json'),
     JSON.stringify({ schemaVersion: 1, fetchedAt: new Date().toISOString(), activeLts: LTS.activeLts, latestByMajor: LTS.latestByMajor })
   );
-  return {
+  return withNoAutoBackup({
     ...process.env,
     HOME: root,
     USERPROFILE: root,
@@ -727,7 +729,7 @@ function cliEnv(t) {
     HM_OFFLINE: '1',
     NO_COLOR: '1',
     HM_NO_DEPRECATION: '1',
-  };
+  });
 }
 
 test('#595: `hm doctor --json` reports the Node.js runtime from the offline cache', (t) => {
@@ -781,9 +783,9 @@ test('#595: `hm doctor --fix node-eol --dry-run` reads a fresh release index but
   assert.match(fs.readFileSync(cacheFile, 'utf8'), /"99\.1\.0"/, 'a normal run refreshes the stale cache');
 });
 
-test('#595: `hm status --json` includes the Node.js runtime report', (t) => {
+test('#595: `hm status --json` includes the Node.js runtime report', async (t) => {
   const env = cliEnv(t);
-  const res = spawnSync(process.execPath, [BIN, 'status', '--json', '--no-desktop'], { env, encoding: 'utf8', timeout: 120_000 });
+  const res = await runCliInProcess(['status', '--json', '--no-desktop'], { env });
   assert.equal(res.status, 0, res.stderr);
   const out = JSON.parse(res.stdout);
   assert.equal(out.nodeRuntime.version, process.versions.node);
@@ -849,11 +851,10 @@ test('#595: a TUI with injected scanners never resolves the host Node.js unless 
       },
     });
     try {
-      const deadline = Date.now() + 15000;
       // `runDoctorDiagnostics: undefined` runs the real off-thread Doctor: read its result from state.
       const realDoctor = 'runDoctorDiagnostics' in extra && extra.runDoctorDiagnostics === undefined;
       const done = () => (realDoctor ? ctl.state.doctorDiagnostics?.pendingFsScan === false : seen.length > 0);
-      while (!done() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 15));
+      await waitForCondition(done, { intervalMs: 5, timeoutMs: 15000, throwOnTimeout: false });
       return realDoctor ? [ctl.state.doctorDiagnostics] : seen;
     } finally {
       ctl?.exit?.(0);

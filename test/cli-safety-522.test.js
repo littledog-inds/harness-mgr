@@ -5,14 +5,17 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { rmTemp } from './helpers/rm-temp.js';
+import { runCliInProcess, withNoAutoBackup } from './helpers/in-process-cli.js';
 
 const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-522-'));
 process.env.HM_CONFIG_DIR = path.join(ROOT, 'in-process');
+process.env.HM_NO_AUTO_BACKUP = '1';
 const { cmdRepair } = await import('../src/cli/doctor.js');
 const { parseCliArgs, createCliContext } = await import('../src/cli/shared.js');
 const { readActivityLog } = await import('../src/activity-log.js');
 
-after(() => fs.rmSync(ROOT, { recursive: true, force: true }));
+after(() => rmTemp(ROOT));
 
 const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'hm.js');
 let seq = 0;
@@ -24,7 +27,7 @@ function sandbox({ legacy = false } = {}) {
   const cfgBase = path.join(dir, 'config');
   fs.mkdirSync(home, { recursive: true });
   fs.mkdirSync(cfgBase, { recursive: true });
-  const env = {
+  const env = withNoAutoBackup({
     ...process.env,
     HOME: home,
     USERPROFILE: home,
@@ -34,7 +37,7 @@ function sandbox({ legacy = false } = {}) {
     APPDATA: cfgBase,
     HM_DISABLE_HOST_DISCOVERY: '1',
     NO_COLOR: '1',
-  };
+  });
   for (const k of ['HM_NO_DEPRECATION', 'HM_CONFIG_DIR', 'HM_BACKUP_DIR', 'HM_THEME', 'HM_TIMEOUT', 'FORCE_COLOR']) delete env[k];
   const legacyDir = path.join(cfgBase, 'harness-manager');
   const currentDir = path.join(cfgBase, 'harness-mgr');
@@ -45,18 +48,22 @@ function sandbox({ legacy = false } = {}) {
   return { env, home, legacyDir, currentDir };
 }
 
-function hm(args, sb = sandbox()) {
+function hmSubprocess(args, sb = sandbox()) {
   return spawnSync(process.execPath, [BIN, ...args], { encoding: 'utf8', env: sb.env, timeout: 60_000 });
 }
 
-function assertUsage(args, code) {
-  const res = hm([...args, '--json']);
+function hm(args, sb = sandbox()) {
+  return runCliInProcess(args, { env: sb.env });
+}
+
+async function assertUsage(args, code) {
+  const res = await hm([...args, '--json']);
   assert.equal(res.status, 2, `hm ${args.join(' ')}: ${res.stdout}${res.stderr}`);
   assert.equal(JSON.parse(res.stdout).code, code, `hm ${args.join(' ')}`);
 }
 
 // ── 1. version flags are root-only ──────────────────────────────────────────
-test('#522 version flags on a subcommand exit 2 with ROOT_ONLY_OPTION', () => {
+test('#522 version flags on a subcommand exit 2 with ROOT_ONLY_OPTION', async () => {
   for (const args of [
     ['install', 'nonexistent', '-v'],
     ['update', '--all', '-v'],
@@ -65,52 +72,52 @@ test('#522 version flags on a subcommand exit 2 with ROOT_ONLY_OPTION', () => {
     ['help', '-v'],
     ['--update', '--version'],
   ]) {
-    assertUsage(args, 'ROOT_ONLY_OPTION');
+    await assertUsage(args, 'ROOT_ONLY_OPTION');
   }
 });
 
-test('#522 root --version still works and rejects unknown flags', () => {
+test('#522 root --version still works and rejects unknown flags', async () => {
   for (const args of [['--version'], ['-v'], ['-V'], ['version'], ['version', '-v']]) {
-    const res = hm(args);
+    const res = await hm(args);
     assert.equal(res.status, 0, res.stderr);
     assert.match(res.stdout, /^hm v\d/);
   }
-  assertUsage(['--version', '--bogus'], 'UNKNOWN_OPTION');
+  await assertUsage(['--version', '--bogus'], 'UNKNOWN_OPTION');
 });
 
-test('#522 help describes the version flags as root-only and omits them from subcommand help', () => {
-  const rootHelp = hm(['--help']);
+test('#522 help describes the version flags as root-only and omits them from subcommand help', async () => {
+  const rootHelp = await hm(['--help']);
   assert.equal(rootHelp.status, 0, rootHelp.stderr);
   assert.match(rootHelp.stdout, /--version\s+Show installed hm version \(bare `hm` only\)/);
-  const subHelp = hm(['status', '--help']);
+  const subHelp = await hm(['status', '--help']);
   assert.equal(subHelp.status, 0, subHelp.stderr);
   assert.doesNotMatch(subHelp.stdout, /^\s+(?:-v|-V|--version)\b/m);
 });
 
 // ── 2. bare repair is guarded ───────────────────────────────────────────────
-test('#522 bare repair/fix off-TTY, --no-input, and --ci fail with MISSING_ARG', () => {
+test('#522 bare repair/fix off-TTY, --no-input, and --ci fail with MISSING_ARG', async () => {
   for (const args of [['repair'], ['fix'], ['repair', '--no-input'], ['repair', '--ci'], ['repair', '-y']]) {
-    assertUsage(args, 'MISSING_ARG');
+    await assertUsage(args, 'MISSING_ARG');
   }
 });
 
-test('#522 fix alias warns on stderr; repair does not', () => {
-  const fix = hm(['fix', '--all']);
+test('#522 fix alias warns on stderr; repair does not', async () => {
+  const fix = await hm(['fix', '--all']);
   assert.equal(fix.status, 0, fix.stderr);
   assert.match(fix.stderr, /`hm fix` is deprecated.*`hm repair`/);
   assert.doesNotMatch(fix.stdout, /deprecated/);
-  assert.doesNotMatch(hm(['repair', '--all']).stderr, /deprecated/);
+  assert.doesNotMatch((await hm(['repair', '--all'])).stderr, /deprecated/);
   for (const flag of ['-q', '--json']) {
-    assert.doesNotMatch(hm(['fix', '--all', flag]).stderr, /deprecated/, flag);
+    assert.doesNotMatch((await hm(['fix', '--all', flag])).stderr, /deprecated/, flag);
   }
   const sb = sandbox();
   sb.env.HM_NO_DEPRECATION = '1';
-  assert.doesNotMatch(hm(['fix', '--all'], sb).stderr, /deprecated/);
+  assert.doesNotMatch((await hm(['fix', '--all'], sb)).stderr, /deprecated/);
 });
 
-test('#522 repair -n/--dry-run is accepted off-TTY', () => {
+test('#522 repair -n/--dry-run is accepted off-TTY', async () => {
   for (const args of [['repair', '-n'], ['repair', '--all', '--dry-run'], ['fix', '-n']]) {
-    const res = hm(args);
+    const res = await hm(args);
     assert.equal(res.status, 0, res.stderr);
   }
 });
@@ -187,19 +194,19 @@ test('#522 repair --dry-run lists commands, runs nothing, and logs no activity',
 });
 
 // ── 3. conflicting operands ─────────────────────────────────────────────────
-test('#522 conflicting operands exit 2 before scanning', () => {
-  assertUsage(['update', 'claude', '--all'], 'CONFLICTING_OPTIONS');
-  assertUsage(['upgrade', 'claude', '--all'], 'CONFLICTING_OPTIONS');
-  assertUsage(['update', 'claude', 'other'], 'UNEXPECTED_ARG');
-  assertUsage(['repair', 'claude', '--all'], 'CONFLICTING_OPTIONS');
-  assertUsage(['repair', 'claude', 'other'], 'UNEXPECTED_ARG');
-  assertUsage(['wsl', '--stop', 'Ubuntu', '--shutdown', '-y'], 'CONFLICTING_OPTIONS');
-  assertUsage(['wsl', '--shutdown', 'Ubuntu', '-y'], 'UNEXPECTED_ARG');
-  assertUsage(['wsl', '--stop', 'Ubuntu', 'Debian', '-y'], 'UNEXPECTED_ARG');
+test('#522 conflicting operands exit 2 before scanning', async () => {
+  await assertUsage(['update', 'claude', '--all'], 'CONFLICTING_OPTIONS');
+  await assertUsage(['upgrade', 'claude', '--all'], 'CONFLICTING_OPTIONS');
+  await assertUsage(['update', 'claude', 'other'], 'UNEXPECTED_ARG');
+  await assertUsage(['repair', 'claude', '--all'], 'CONFLICTING_OPTIONS');
+  await assertUsage(['repair', 'claude', 'other'], 'UNEXPECTED_ARG');
+  await assertUsage(['wsl', '--stop', 'Ubuntu', '--shutdown', '-y'], 'CONFLICTING_OPTIONS');
+  await assertUsage(['wsl', '--shutdown', 'Ubuntu', '-y'], 'UNEXPECTED_ARG');
+  await assertUsage(['wsl', '--stop', 'Ubuntu', 'Debian', '-y'], 'UNEXPECTED_ARG');
 });
 
 // ── 4. help always wins ─────────────────────────────────────────────────────
-test('#522 -h/--help wins over malformed and conflicting flags', () => {
+test('#522 -h/--help wins over malformed and conflicting flags', async () => {
   for (const args of [
     ['--plain', '--json', '--help'],
     ['discover', '--limit', '--help'],
@@ -217,20 +224,20 @@ test('#522 -h/--help wins over malformed and conflicting flags', () => {
     ['help', '--bogus', '--help'],
     ['--mouse', '--no-mouse', '-h'],
   ]) {
-    const res = hm(args);
+    const res = await hm(args);
     assert.equal(res.status, 0, `hm ${args.join(' ')}: ${res.stderr}${res.stdout}`);
     assert.match(res.stdout, /Usage:/i, `hm ${args.join(' ')}`);
   }
 });
 
 // ── 5. previews and usage errors are read-only ──────────────────────────────
-test('#522 positive control: a normal command migrates the legacy config dir', () => {
+test('#522 positive control: a normal command migrates the legacy config dir (subprocess E2E)', () => {
   const sb = sandbox({ legacy: true });
-  assert.equal(hm(['config', 'show'], sb).status, 0);
+  assert.equal(hmSubprocess(['config', 'show'], sb).status, 0);
   assert.equal(fs.existsSync(path.join(sb.currentDir, 'config.json')), true);
 });
 
-test('#522 dry-run previews and usage errors never migrate or write activity', () => {
+test('#522 dry-run previews and usage errors never migrate or write activity', async () => {
   for (const args of [
     ['clean', '--dry-run'],
     ['clean', '-n'],
@@ -247,7 +254,7 @@ test('#522 dry-run previews and usage errors never migrate or write activity', (
     ['clean', '-v'],
   ]) {
     const sb = sandbox({ legacy: true });
-    hm(args, sb);
+    await hm(args, sb);
     assert.equal(fs.existsSync(path.join(sb.legacyDir, 'config.json')), true, `hm ${args.join(' ')} moved legacy config`);
     assert.equal(fs.existsSync(sb.currentDir), false, `hm ${args.join(' ')} created the config dir`);
   }
@@ -314,32 +321,32 @@ test('#715 registry fallback leaves legacy config in place during LSP scans and 
   }
 });
 
-test('#522 clean -n with leftovers appends nothing to activity.jsonl', () => {
+test('#522 clean -n with leftovers appends nothing to activity.jsonl', async () => {
   const sb = sandbox();
   sb.env.HM_CONFIG_DIR = sb.currentDir;
-  const created = hm(['backup', 'create', '--json'], sb);
+  const created = await hm(['backup', 'create', '--json'], sb);
   assert.equal(created.status, 0, created.stderr);
   const logPath = path.join(sb.currentDir, 'activity.jsonl');
   const before = fs.readFileSync(logPath, 'utf8');
   const id = JSON.parse(created.stdout).snapshot.id;
   for (const args of [['backup', 'restore', id, '-n'], ['clean', '-n']]) {
-    const res = hm(args, sb);
+    const res = await hm(args, sb);
     assert.equal(res.status, 0, res.stderr);
   }
   assert.equal(fs.readFileSync(logPath, 'utf8'), before);
 });
 
-test('#522 backup restore -n previews a snapshot still in the legacy store without migrating it', () => {
+test('#522 backup restore -n previews a snapshot still in the legacy store without migrating it', async () => {
   const sb = sandbox({ legacy: true });
   const store = path.join(sb.legacyDir, 'backups');
   const target = path.join(sb.home, '.claude', 'settings.json');
   fs.mkdirSync(path.dirname(target), { recursive: true });
   fs.writeFileSync(target, '{}\n');
-  const created = hm(['backup', 'create', '--json'], { ...sb, env: { ...sb.env, HM_CONFIG_DIR: sb.legacyDir } });
+  const created = await hm(['backup', 'create', '--json'], { ...sb, env: { ...sb.env, HM_CONFIG_DIR: sb.legacyDir } });
   assert.equal(created.status, 0, created.stderr);
   const id = JSON.parse(created.stdout).snapshot.id;
   assert.equal(fs.existsSync(store), true);
-  const res = hm(['backup', 'restore', id, '-n'], sb);
+  const res = await hm(['backup', 'restore', id, '-n'], sb);
   assert.equal(res.status, 0, res.stderr);
   assert.equal(fs.existsSync(store), true);
   assert.equal(fs.existsSync(sb.currentDir), false);

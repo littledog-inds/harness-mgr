@@ -26,6 +26,7 @@ import { IS_WIN } from '../src/platform.js';
 import { resolveWindowsPowerShellExe } from '../src/updater.js';
 import { disableV8CoverageForChildren } from '../scripts/lib/v8-coverage-env.mjs';
 import { rmTemp } from './helpers/rm-temp.js';
+import { waitForCondition } from './helpers/wait-for.js';
 
 const WIN_VERIFIED_KILL_PS = String.raw`
 $ErrorActionPreference = 'Stop'
@@ -368,16 +369,11 @@ function createPidCleanupTracker(opts = {}) {
   return { track, markDead, checkAlive, isTargetAlive, getSurvivingPids, cleanup };
 }
 
-async function waitUntil(predicate, timeoutMs = 5000, intervalMs = 40) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (await predicate()) return true;
-    await new Promise((r) => setTimeout(r, intervalMs));
-  }
-  return Boolean(await predicate());
+async function waitUntil(predicate, timeoutMs = 5000, intervalMs = 10) {
+  return waitForCondition(predicate, { timeoutMs, intervalMs, throwOnTimeout: false });
 }
 
-async function waitForTrackedReap(tracker, pids, timeoutMs = 15000, intervalMs = 50) {
+async function waitForTrackedReap(tracker, pids, timeoutMs = 15000, intervalMs = 10) {
   const list = Array.isArray(pids) ? pids : [pids];
   const allFastDead = await waitUntil(() => list.every((pid) => !tracker.checkAlive(pid)), timeoutMs, intervalMs);
   if (allFastDead) return true;
@@ -1103,7 +1099,7 @@ await handoff.promise;
     tracker.track(agentPid, { marker: testMarker, expectedExe: process.execPath });
     handoff.terminate();
     await handoff.promise;
-    const allDead = await waitForTrackedReap(tracker, [agentPid, grandchildPid], 15000, 40);
+    const allDead = await waitForTrackedReap(tracker, [agentPid, grandchildPid], 15000, 10);
     assert.equal(allDead, true);
     return;
   }
@@ -1117,7 +1113,7 @@ await handoff.promise;
     middleClosed = true;
   });
 
-  const wrote = await waitUntil(() => fs.existsSync(stateFile), 25000, 50);
+  const wrote = await waitUntil(() => fs.existsSync(stateFile), 25000, 10);
   assert.equal(wrote, true, 'Simulated hm process must spawn agent + grandchild and write state file');
   const parsed = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
   const agentPid = parsed.agentPid;
@@ -1128,14 +1124,14 @@ await handoff.promise;
   assert.ok(tracker.checkAlive(grandchildPid), 'Grandchild should be alive before abrupt parent termination');
 
   // Give Job Object / PGID supervisor a brief beat to finish recording assignment before abrupt SIGKILL
-  await new Promise((r) => setTimeout(r, 200));
+  await new Promise((r) => setTimeout(r, 50));
 
   // Abruptly terminate simulated hm (untrapable SIGKILL / TerminateProcess!)
   middleProc.kill('SIGKILL');
   await new Promise((resolve) => middleProc.once('close', resolve));
   middleClosed = true;
 
-  const allReaped = await waitForTrackedReap(tracker, [agentPid, grandchildPid], 15000, 50);
+  const allReaped = await waitForTrackedReap(tracker, [agentPid, grandchildPid], 15000, 10);
   assert.equal(
     allReaped,
     true,
