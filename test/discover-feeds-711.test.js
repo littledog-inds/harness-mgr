@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_CONFIG, normalizeConfig, loadConfig, getConfigPath } from '../src/config.js';
+import { DEFAULT_CONFIG, normalizeConfig, loadConfig, getConfigPath, saveConfigSafe } from '../src/config.js';
 import {
   BUILTIN_DISCOVER_FEEDS,
   MAX_CUSTOM_DISCOVER_FEEDS,
@@ -370,6 +370,82 @@ test('#711 fetch & cache: subscribed-only fetch, HM_OFFLINE cache fallback, time
   assert.equal(Object.keys(loadCachedSubscribedFeedSnapshots(cfg, { cacheDir })).length, 0);
 });
 
+test('#1349 forced offline refresh never fetches on a cache miss', async (t) => {
+  const { root, cacheDir } = makeTempEnv();
+  t.after(() => rmTemp(root));
+  const fetchFn = t.mock.fn(async () => { throw new Error('unexpected network request'); });
+  const result = await refreshSubscribedFeeds(DEFAULT_CONFIG, {
+    feedId: 'github-breakouts', force: true, offline: true, cacheDir, fetchFn,
+  });
+  assert.equal(fetchFn.mock.callCount(), 0);
+  assert.equal(result.offline, true);
+  assert.equal(result.results[0].feed, null);
+});
+
+test('#1349 offline refresh without a cache exits 1 in JSON, text and quiet modes', (t) => {
+  const env = makeTempEnv();
+  t.after(() => rmTemp(env.root));
+  const args = ['discover', 'feeds', 'refresh', 'github-breakouts', '--fresh', '--offline'];
+  const json = runHmCli([...args, '--json'], env);
+  assert.deepEqual(JSON.parse(json.stdout), {
+    ok: false,
+    offline: true,
+    results: [{
+      feedId: 'github-breakouts', ok: false, cached: false, stale: false,
+      offline: true, persisted: false, itemCount: 0, error: 'Offline mode enabled',
+    }],
+  });
+  assert.equal(json.status, 1, json.stderr);
+  const text = runHmCli(args, env);
+  assert.equal(text.status, 1, text.stderr);
+  assert.match(text.stdout, /github-breakouts: failed — Offline mode enabled/);
+  const quiet = runHmCli([...args, '--quiet'], env);
+  assert.equal(quiet.status, 1, quiet.stderr);
+  assert.equal(quiet.stdout, '');
+  assert.equal(quiet.stderr, '');
+});
+
+test('#1349 offline refresh keeps a cached fallback and an empty subscription list nonfatal', (t) => {
+  const env = makeTempEnv();
+  t.after(() => rmTemp(env.root));
+  const { id, url } = BUILTIN_DISCOVER_FEEDS.find((f) => f.id === 'github-breakouts');
+  const feed = makeSampleFeed(id);
+  assert.equal(persistCachedFeed(id, url, feed, Date.now(), env.cacheDir), true);
+  const args = ['discover', 'feeds', 'refresh', '--fresh', '--offline', '--json'];
+  const cached = runHmCli(args, env);
+  assert.equal(cached.status, 0, cached.stderr);
+  assert.deepEqual(JSON.parse(cached.stdout), {
+    ok: false,
+    offline: true,
+    results: [{
+      feedId: id, ok: false, cached: true, stale: true,
+      offline: true, persisted: false, itemCount: feed.items.length, error: 'Offline mode enabled',
+    }],
+  });
+  const opts = { configDir: env.configDir };
+  assert.ok(saveConfigSafe({ discover: { feeds: { hackernews: true } } }, opts).ok);
+  const mixed = runHmCli(args, env);
+  assert.equal(mixed.status, 0, mixed.stderr);
+  const { results } = JSON.parse(mixed.stdout);
+  assert.equal(results.find((r) => r.feedId === id).cached, true);
+  assert.equal(results.find((r) => r.feedId === 'hackernews').cached, false);
+  const miss = runHmCli([...args, 'hackernews'], env);
+  assert.equal(miss.status, 1, miss.stderr);
+  assert.deepEqual(JSON.parse(miss.stdout), {
+    ok: false,
+    offline: true,
+    results: [{
+      feedId: 'hackernews', ok: false, cached: false, stale: false,
+      offline: true, persisted: false, itemCount: 0, error: 'Offline mode enabled',
+    }],
+  });
+
+  assert.ok(saveConfigSafe({ discover: { feeds: { [id]: false, hackernews: false } } }, opts).ok);
+  const empty = runHmCli(args, env);
+  assert.equal(empty.status, 0, empty.stderr);
+  assert.deepEqual(JSON.parse(empty.stdout), { ok: true, offline: false, results: [] });
+});
+
 test('#711 CLI: hm config discover and hm discover feeds share persisted subscriptions', (t) => {
   const { root, configDir, cacheDir } = makeTempEnv('hm-feeds-config-');
   t.after(() => rmTemp(root));
@@ -480,25 +556,25 @@ test('#711 CLI: hm discover feeds list|enable|disable|add|remove|refresh (--json
 test('#1350 CLI: plain list, toggles and offline refresh preserve exact rows and exit codes', (t) => {
   const dirs = makeTempEnv();
   t.after(() => rmTemp(dirs.root));
-  function run(...args) {
+  function run(expectedStatus, ...args) {
     const result = runHmCli(['discover', 'feeds', ...args], dirs);
-    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.status, expectedStatus, result.stderr);
     return result.stdout.replaceAll('\r\n', '\n');
   }
 
-  const list = run('list', '--plain').split('\n');
+  const list = run(0, 'list', '--plain').split('\n');
   assert.equal(list.pop(), '');
   assert.ok(list.every((line) => line.split('\t').length === 5));
   assert.ok(list.includes('essential\tbuiltin-local\tenabled\tbuilt-in local\t-'));
-  assert.equal(run('enable', 'HACKERNEWS', '--plain', '--quiet'), 'enable\thackernews\n');
+  assert.equal(run(0, 'enable', 'HACKERNEWS', '--plain', '--quiet'), 'enable\thackernews\n');
   assert.equal(loadConfig(dirs).discover.feeds.hackernews, true);
-  assert.equal(run('disable', 'hackernews', '--plain'), 'disable\thackernews\n');
+  assert.equal(run(0, 'disable', 'hackernews', '--plain'), 'disable\thackernews\n');
   assert.equal(loadConfig(dirs).discover.feeds.hackernews, false);
-  assert.equal(run('refresh', 'github-breakouts', '--offline', '--plain'),
+  assert.equal(run(1, 'refresh', 'github-breakouts', '--offline', '--plain'),
     'refresh\tgithub-breakouts\terror\t0\tfalse\ttrue\n');
-  assert.equal(run('refresh', 'github-breakouts', '--offline'),
+  assert.equal(run(1, 'refresh', 'github-breakouts', '--offline'),
     '  github-breakouts: failed — Offline mode enabled\n');
-  assert.equal(run('enable', 'hackernews'), 'Enabled discovery feed hackernews (Hacker News).\n');
+  assert.equal(run(0, 'enable', 'hackernews'), 'Enabled discovery feed hackernews (Hacker News).\n');
 });
 
 test('#1350 CLI: plain custom feed lifecycle, mixed refresh results and empty subscriptions', async (t) => {

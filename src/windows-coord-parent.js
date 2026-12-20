@@ -15,10 +15,11 @@ import { getDefaultWindowsCoordVerifier } from './windows-coord-helper.js';
 export const WINDOWS_COORD_PARENT_CACHE_TTL_MS = 30_000;
 const MAX_CACHE_ENTRIES = 16;
 const MAX_ANCESTRY_DEPTH = 128;
-const MAX_VERIFY_ATTEMPTS = 3;
 // Different cache keys still share one directory. Give concurrent writers time to finish
-// creating/removing their lockfiles without extending the synchronous retry loop.
+// creating/removing their lockfiles. Sync callers (including config purge) use the same
+// bounded probe count without timer waits between live checks.
 const ASYNC_RETRY_DELAYS_MS = [5, 10, 20, 40, 80, 80, 80, 80, 80];
+const MAX_VERIFY_ATTEMPTS = ASYNC_RETRY_DELAYS_MS.length + 1;
 
 // Ancestors may allow users to add siblings (the drive root commonly does). They must not
 // allow replacement of an existing child, a reparse point, or a change of owner or DACL.
@@ -299,6 +300,16 @@ function isSameDirInode(a, b) {
  */
 function isSameDirIdentity(a, b) {
   return a.dir === b.dir && isSameDirInode(a, b);
+}
+
+/**
+ * A missing entry may appear between probes. Every existing ancestor must keep its identity.
+ * @param {DirFingerprint[]} before
+ * @param {DirFingerprint[]} after
+ */
+function sameRetryAncestry(before, after) {
+  const offset = after.length - before.length;
+  return offset >= 0 && before.every((fp, i) => isSameDirIdentity(fp, after[i + offset]));
 }
 
 /**
@@ -618,11 +629,7 @@ export async function warmWindowsCoordParentAsync(coordName, create, opts = {}) 
         await delay(ASYNC_RETRY_DELAYS_MS[attempt], undefined, { signal: opts.signal ?? undefined, ref: !unref });
         if (startEpoch !== cacheEpoch || opts.signal?.aborted) return null;
         const nextSnap = inspectProfileAndAncestry(coordName, create);
-        if (!nextSnap) return null;
-        // A previously absent entry can appear, but no existing directory may change identity
-        // while the timer yields. Compare the common chain from the root down.
-        const offset = nextSnap.chain.length - snapshot.chain.length;
-        if (offset < 0 || !snapshot.chain.every((fp, i) => isSameDirIdentity(fp, nextSnap.chain[i + offset]))) return null;
+        if (!nextSnap || !sameRetryAncestry(snapshot.chain, nextSnap.chain)) return null;
         snapshot = nextSnap;
       }
     })
@@ -715,7 +722,7 @@ export function windowsCoordParent(coordName, create, opts = {}) {
 
   const injectedSync = typeof opts.runPowerShell === 'function' ? opts.runPowerShell : null;
   const startEpoch = cacheEpoch;
-  for (let attempt = 0; attempt < MAX_VERIFY_ATTEMPTS; attempt++) {
+  for (let attempt = 0; ; attempt++) {
     const privateDirs = snapshot.entryExisted ? '2' : '1';
     const result = injectedSync
       ? injectedSync(checkProfile, {
@@ -725,10 +732,9 @@ export function windowsCoordParent(coordName, create, opts = {}) {
     if (result?.get?.('trusted') !== 'yes') return null;
     const fin = finalizeTrustedVerification(snapshot, coordName, startEpoch, nowFn(), ttlMs, !bypassCache);
     if (fin.status === 'ok') return fin.parent;
-    if (fin.status === 'unsafe') return null;
+    if (fin.status === 'unsafe' || attempt + 1 === MAX_VERIFY_ATTEMPTS) return null;
     const nextSnap = inspectProfileAndAncestry(coordName, create);
-    if (!nextSnap) return null;
+    if (!nextSnap || !sameRetryAncestry(snapshot.chain, nextSnap.chain)) return null;
     snapshot = nextSnap;
   }
-  return null;
 }

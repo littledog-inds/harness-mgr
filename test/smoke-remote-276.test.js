@@ -21,6 +21,7 @@ import {
   parseOpenIssuesOutput,
   findAsciiModeViolation,
   runSmokeSuite,
+  waitForSmokeIdle,
   removeRecordedOutputs,
   SMOKE_MANIFEST,
   shouldRetryRemoteRpc,
@@ -658,6 +659,22 @@ test('createSandboxFixture rejects empty, root, and os.homedir() (including Wind
   }
 });
 
+test('smoke waits for a late scan after a successful but unmatched idle RPC', async () => {
+  const calls = [];
+  const rpc = async (method, params, opts) => {
+    calls.push(method);
+    if (method === 'wait') {
+      assert.deepEqual(params, { idle: true, timeoutMs: 15_000 });
+      assert.ok(opts.timeoutMs > params.timeoutMs);
+      return { ok: true, data: { matched: false, timedOut: true } };
+    }
+    return { ok: true, data: { loading: calls.length === 2, busy: false } };
+  };
+  const result = await waitForSmokeIdle({ rpc, waitMs: 15_000, maxIdlePolls: 2, pause: async () => {} });
+  assert.equal(result.ok, true);
+  assert.deepEqual(calls, ['wait', 'state', 'state']);
+});
+
 test('smoke-remote.mjs --sandbox runs end-to-end, isolates HM_BACKUP_DIR & CODEX_HOME, honors host bugReportEnabled=false, verifies Doctor safe-only dry-run, and leaves zero suite-owned orphan processes', async () => {
   const tmpOut = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-smoke-276-out-'));
   const hostBackupSentinelDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-smoke-276-host-bkp-'));
@@ -713,22 +730,12 @@ test('smoke-remote.mjs --sandbox runs end-to-end, isolates HM_BACKUP_DIR & CODEX
       if (isKnownAsciiLeak(chk)) continue;
       assert.equal(chk.ok, true, `expected CLI check "${chk.name}" to pass: ${chk.detail}`);
     }
-    if (res.status === 1) {
-      assert.ok(
-        payload.cliChecks.some((chk) => !chk.ok && isKnownAsciiLeak(chk)),
-        'exit 1 is acceptable only for the known --ascii glyph leak (#331)'
-      );
-    }
     assert.equal(payload.schemaVersion, 1);
     assert.equal(payload.mode, 'sandbox');
     assert.match(
       String(payload.environment?.environmentId || ''),
       /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
     );
-    assert.ok(Array.isArray(payload.checks) && payload.checks.length >= 15);
-    assert.ok(Array.isArray(payload.cliChecks) && payload.cliChecks.length >= 10);
-    assert.ok(Array.isArray(payload.sandboxMutatingChecks) && payload.sandboxMutatingChecks.length >= 7);
-
     // Host bugReportEnabled: false MUST block --file-bugs even in --sandbox mode
     assert.equal(payload.bugFiling?.disabled, true);
     assert.equal(payload.bugFiling?.bugReportEnabled, false);
@@ -740,6 +747,17 @@ test('smoke-remote.mjs --sandbox runs end-to-end, isolates HM_BACKUP_DIR & CODEX
     }
     for (const chk of payload.sandboxMutatingChecks) {
       assert.equal(chk.ok, true, `expected sandbox mutating check "${chk.name}" to pass: ${chk.detail}`);
+    }
+
+    assert.ok(Array.isArray(payload.checks) && payload.checks.length >= 15);
+    assert.ok(Array.isArray(payload.cliChecks) && payload.cliChecks.length >= 10);
+    assert.ok(Array.isArray(payload.sandboxMutatingChecks) && payload.sandboxMutatingChecks.length >= 7);
+
+    if (res.status === 1) {
+      assert.ok(
+        payload.cliChecks.some((chk) => !chk.ok && isKnownAsciiLeak(chk)),
+        'exit 1 is acceptable only for the known --ascii glyph leak (#331)'
+      );
     }
 
     // Host HM_BACKUP_DIR and CODEX_HOME must remain completely untouched

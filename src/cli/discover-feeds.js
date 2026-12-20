@@ -330,7 +330,9 @@ export async function cmdDiscoverFeeds(ctx, deps = null) {
     };
   });
   const hasAnyError = normalized.some((r) => !r.ok);
-  const allOffline = normalized.length > 0 && normalized.every((r) => r.offline);
+  // An offline batch can still serve cached data even though no refresh succeeded.
+  const offlineFallback = normalized.every((r) => r.offline) && normalized.some((r) => r.cached);
+  if (hasAnyError && !offlineFallback) process.exitCode = 1;
   if (isJson) {
     console.log(
       JSON.stringify(
@@ -371,7 +373,6 @@ export async function cmdDiscoverFeeds(ctx, deps = null) {
       }
     }
   }
-  if (hasAnyError && !allOffline) process.exitCode = 1;
 }
 
 /**

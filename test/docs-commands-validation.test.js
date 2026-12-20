@@ -53,10 +53,11 @@ const DEPRECATED_COMMANDS = [{ pattern: /^hm (?:self-update|selfupdate)\b/, cont
 
 /**
  * Live commands that stop with exit 1 in the empty, offline sandbox: nothing is installed, no skill
- * exists, and offline mode refuses package installs. The command still parsed and reached its
- * handler; each must stop with exactly this code (any other outcome fails), and stale entries fail.
+ * exists, and offline mode blocks downloads. Each must return the expected error code or feed
+ * status line. Stale entries fail.
  */
 const SANDBOX_STATE_OUTCOMES = new Map([
+  ['hm discover feeds refresh', 'github-breakouts: failed — Offline mode enabled'],
   ['hm doctor hermes', 'NOT_INSTALLED'],
   ['hm install skill-humanizer --harnesses claude,codex --dry-run', 'HARNESS_NOT_DETECTED'],
   ['hm launch gemini --new-session --dry-run --json', 'HARNESS_NOT_INSTALLED'],
@@ -351,11 +352,13 @@ function checkRun(command, argv, res, refs) {
   const out = `${res.stdout}\n${res.stderr}`;
   const errorCode = /Code: ([A-Z_]+)/.exec(res.stderr)?.[1] ?? /"code":\s*"([A-Z_]+)"/.exec(res.stdout)?.[1];
   const nameRef = res.code === 2 && errorCode === 'MISSING_ARG' && refs.has(command);
-  const sandboxCode = SANDBOX_STATE_OUTCOMES.get(command);
+  const expected = SANDBOX_STATE_OUTCOMES.get(command);
+  // Feed refresh reports per-feed failures on stdout without a CLI error code.
+  const outcome = command === 'hm discover feeds refresh' ? res.stdout.trim() : errorCode;
   if (res.timedOut) problems.push(`timed out after ${RUN_TIMEOUT_MS} ms`);
-  else if (sandboxCode && (res.code !== 1 || errorCode !== sandboxCode)) {
-    problems.push(`expected exit 1 with ${sandboxCode} in the sandbox, got exit ${res.code} ${errorCode ?? ''}`.trim());
-  } else if (!sandboxCode && res.code !== 0 && !nameRef) problems.push(`exit ${res.code}`);
+  else if (expected && (res.code !== 1 || outcome !== expected)) {
+    problems.push(`expected exit 1 with ${expected} in the sandbox, got exit ${res.code} ${outcome ?? ''}`.trim());
+  } else if (!expected && res.code !== 0 && !nameRef) problems.push(`exit ${res.code}`);
   if (/Unknown (?:or unsupported )?(?:option|command)/.test(out)) problems.push('prints Unknown option/command');
   // Offline mode refuses requests before fetch; the stub catches any code path that skips that gate.
   if (/unexpected outbound fetch/.test(out)) problems.push('tried to reach the network');

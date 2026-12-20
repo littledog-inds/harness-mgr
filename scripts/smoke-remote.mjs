@@ -805,6 +805,25 @@ function writeFilePrivate(filePath, content, expectedParentDir = null) {
   }
 }
 
+// Both sandbox sessions must finish scanning before the first key. A timed-out
+// wait is a successful RPC with matched=false, not permission to drive the TUI.
+export async function waitForSmokeIdle({ rpc, waitMs, maxIdlePolls, pause }) {
+  const wait = await rpc('wait', { idle: true, timeoutMs: waitMs }, { timeoutMs: waitMs + 5_000 });
+  if (wait.ok && wait.data?.matched === true) return { ok: true, detail: 'loading=false, busy=false' };
+
+  let detail = 'timed out waiting for loading=false && busy=false';
+  for (let poll = 0; poll < maxIdlePolls; poll++) {
+    const state = await rpc('state');
+    if (state.ok && state.data) {
+      const { loading, busy } = state.data;
+      if (loading === false && busy === false) return { ok: true, detail: 'loading=false, busy=false (polled)' };
+      detail = `timed out (loading=${String(loading)}, busy=${String(busy)})`;
+    }
+    if (poll + 1 < maxIdlePolls) await pause();
+  }
+  return { ok: false, detail };
+}
+
 // Windows checks directory ownership before it publishes the session descriptor.
 export function resolveOwnedHeadlessReadyTimeoutMs(platform = process.platform) {
   return platform === 'win32' ? resolveHeadlessReadyTimeoutMs(undefined, platform) : 15_000;
@@ -2152,13 +2171,13 @@ export async function runSmokeSuite(opts) {
         );
       });
 
-    const remoteRpc = async (method, params = {}, { retry = true, timeoutMs = DEFAULT_CMD_TIMEOUT_MS } = {}) => {
+    const remoteRpc = async (method, params = {}, { target = remoteTarget, retry = true, timeoutMs = DEFAULT_CMD_TIMEOUT_MS } = {}) => {
       const maxAttempts = retry ? RETRY_MAX_ATTEMPTS : 1;
       let lastErr = null;
       for (let attempt = 0; attempt < maxAttempts; attempt++) {
         checkCancelled();
         try {
-          const data = await callRemoteWithSignal(remoteTarget, method, params, timeoutMs, abortController.signal);
+          const data = await callRemoteWithSignal(target, method, params, timeoutMs, abortController.signal);
           recordCanaryCheck(`remote:${method}`, JSON.stringify(data || {}));
           return { ok: true, data, res: { stdout: '', stderr: '', status: 0, error: null } };
         } catch (err) {
@@ -2212,13 +2231,6 @@ export async function runSmokeSuite(opts) {
       }
       if (sub === 'type') {
         return remoteRpc('type', { text: subArgs[1] }, { retry });
-      }
-      if (sub === 'wait') {
-        const timeoutIdx = subArgs.indexOf('--timeout');
-        const rawSec = timeoutIdx >= 0 ? String(subArgs[timeoutIdx + 1] || '') : '';
-        const secMatch = /^(\d+)s$/i.exec(rawSec.trim());
-        const waitMs = secMatch ? Math.min(60_000, Math.max(1_000, Number(secMatch[1]) * 1000)) : 15_000;
-        return remoteRpc('wait', { idle: subArgs.includes('--idle'), timeoutMs: waitMs }, { retry, timeoutMs: waitMs + 5_000 });
       }
       if (sub === 'action' && subArgs[1] === 'resize') {
         return remoteRpc('action', { action: 'resize', cols: Number(subArgs[2]), rows: Number(subArgs[3]) }, { retry });
@@ -2409,28 +2421,13 @@ export async function runSmokeSuite(opts) {
     );
 
     // 4. Wait for initial scan idle (loading === false && busy === false, bounded wait)
-    let idleOk = false;
-    let idleDetail = 'timed out waiting for loading=false && busy=false';
-    const idleWaitSec = mode === 'sandbox' ? '15s' : '30s';
-    const waitRes = await remoteJson(['wait', '--idle', '--timeout', idleWaitSec], true);
-    if (waitRes.ok && waitRes.data?.matched) {
-      idleOk = true;
-      idleDetail = 'loading=false, busy=false';
-    } else {
-      for (let poll = 0; poll < maxIdlePolls; poll++) {
-        checkCancelled();
-        const st = await remoteJson(['state'], true);
-        if (st.ok && st.data && st.data.loading === false && st.data.busy === false) {
-          idleOk = true;
-          idleDetail = 'loading=false, busy=false (polled)';
-          break;
-        }
-        if (st.ok && st.data) {
-          idleDetail = `timed out (loading=${String(st.data.loading)}, busy=${String(st.data.busy)})`;
-        }
-        await delayPoll(abortController.signal);
-      }
-    }
+    const waitForIdle = (target) => waitForSmokeIdle({
+      rpc: (method, params, options) => remoteRpc(method, params, { ...options, target }),
+      waitMs: mode === 'sandbox' ? 15_000 : 30_000,
+      maxIdlePolls,
+      pause: () => delayPoll(abortController.signal),
+    });
+    const { ok: idleOk, detail: idleDetail } = await waitForIdle(remoteTarget);
     recordCheck(checks, 'initial-scan-idle', idleOk, idleDetail);
 
     // Determine viewports to test
@@ -3080,9 +3077,13 @@ export async function runSmokeSuite(opts) {
             ? { sessionFile: session.sessionFile, sessionDir: path.dirname(session.sessionFile) }
             : { url: session.httpUrl, token: session.token }
         );
-        const call = (method, params) =>
-          callRemote(target, method, params, { timeoutMs: DEFAULT_CMD_TIMEOUT_MS, signal: abortController.signal });
-        await call('wait', { idle: true, timeoutMs: 15_000 });
+        const idle = await waitForIdle(target);
+        if (!idle.ok) throw new Error(`ASCII session: ${idle.detail}`);
+        const call = async (method, params) => {
+          const result = await remoteRpc(method, params, { target });
+          if (!result.ok) throw result.res.error;
+          return result.data;
+        };
         const audit = await auditAsciiScreens({
           call,
           findViolation: findAsciiModeViolation,
