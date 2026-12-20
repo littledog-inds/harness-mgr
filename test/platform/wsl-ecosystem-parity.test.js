@@ -68,7 +68,7 @@ function withTestMounts(script) {
  */
 function runBridgeLauncher(
   spawnArgs,
-  { checkPackageManagers = false, omitSystemPaths = false, bashExe = 'bash', ...spawnOpts } = {}
+  { checkPackageManagers = false, omitSystemPaths = false, ...spawnOpts } = {}
 ) {
   const scriptIdx = spawnArgs.indexOf('-c') + 1;
   const expectedScript = getWslBridgeLauncherScript(checkPackageManagers);
@@ -78,7 +78,13 @@ function runBridgeLauncher(
     : expectedScript;
   const script = spawnOpts.env?.HM_TEST_MOUNTS ? withTestMounts(launcher) : launcher;
   const scriptTail = spawnArgs.slice(scriptIdx + 2);
-  return spawnSync(bashExe, ['--noprofile', '--norc', '-c', script, '_', ...scriptTail], spawnOpts);
+  // Keep fixture paths out of the command. Read the whole block before exec so the
+  // guest cannot inherit unconsumed launcher lines on stdin.
+  const bash = fs.existsSync('/bin/bash') ? '/bin/bash' : '/usr/bin/bash';
+  return spawnSync(bash, ['--noprofile', '--norc', '-s', '--', ...scriptTail], {
+    ...spawnOpts,
+    input: `{\n${script}\n}\n`,
+  });
 }
 
 /**
@@ -1101,10 +1107,8 @@ test('#638 R1 P2#4: WSL bridge launcher puts discovered off-PATH native node dir
     const src = ['/bin/' + tool, '/usr/bin/' + tool].find((p) => fs.existsSync(p));
     if (src) fs.symlinkSync(src, path.join(sysBin, tool));
   }
-  const bashExe = ['/bin/bash', '/usr/bin/bash'].find((p) => fs.existsSync(p)) || 'bash';
   const spawnArgs = buildWslBridgeSpawnArgs('Ubuntu', ['hooks', '--json'], { offline: true, hostBinPath: '', piped: true });
   const res = runBridgeLauncher(spawnArgs, {
-    bashExe,
     env: { HOME: sb.root, PATH: sysBin, HM_WSL_BRIDGE_PIPED: '1' },
     encoding: 'utf8',
   });
@@ -1117,7 +1121,6 @@ test('#638 R1 P2#4: WSL bridge launcher puts discovered off-PATH native node dir
     offline: true, piped: true, hostBinPath: path.join(sb.root, 'missing-host.js'),
   });
   const runGuest = () => runBridgeLauncher(args, {
-    bashExe,
     env: { HOME: sb.root, PATH: sysBin, HM_WSL_BRIDGE_PIPED: '1' },
     encoding: 'utf8',
   });
@@ -4813,7 +4816,6 @@ test('#638 R28: guest policy preservation, Cargo TOML quote parsing, PE/MZ binar
     const hmRanMarker = path.join(peHome, 'hm-ran');
     fs.writeFileSync(path.join(peBin, 'hm'), `#!/usr/bin/env node\nconsole.log("${hmRanMarker}");\n`, { mode: 0o755 });
     const bridgePeRes = runBridgeLauncher(bridgeNoNodeArgs, {
-      bashExe: '/bin/bash',
       omitSystemPaths: true,
       env: { HOME: peHome, PATH: peBin, HM_WSL_BRIDGE_PIPED: '1' },
       encoding: 'utf8',
@@ -4827,7 +4829,6 @@ test('#638 R28: guest policy preservation, Cargo TOML quote parsing, PE/MZ binar
     fs.mkdirSync(fallbackNodeBin, { recursive: true });
     fs.symlinkSync(process.execPath, path.join(fallbackNodeBin, 'node'));
     const fallbackHmRes = runBridgeLauncher(bridgeNoNodeArgs, {
-      bashExe: '/bin/bash',
       omitSystemPaths: true,
       env: { HOME: peHome, PATH: `${peBin}:${fallbackNodeBin}`, HM_WSL_BRIDGE_PIPED: '1' },
       encoding: 'utf8',
