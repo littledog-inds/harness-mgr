@@ -3,24 +3,24 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { measureSource } from '../scripts/lib/size-ratchet.mjs';
-import { typecheckedFiles } from './helpers/typecheck-coverage.js';
+import { measureSource } from '../../scripts/lib/size-ratchet.mjs';
+import { typecheckedFiles } from '../helpers/typecheck-coverage.js';
 
-import * as settingsFacade from '../src/tui/settings.js';
-import * as settingsIndex from '../src/tui/settings/index.js';
-import * as schemaMod from '../src/tui/settings/schema.js';
-import * as validatorsMod from '../src/tui/settings/validators.js';
-import * as layoutMod from '../src/tui/settings/layout.js';
-import * as rowsMod from '../src/tui/settings/rows.js';
-import * as stateMod from '../src/tui/settings/state.js';
-import * as renderMod from '../src/tui/settings/render.js';
-import * as keysSubMod from '../src/tui/settings/keys-submodals.js';
-import * as keysMod from '../src/tui/settings/keys.js';
-import { visibleLength } from '../src/ansi.js';
+import * as settingsFacade from '../../src/tui/settings.js';
+import * as settingsIndex from '../../src/tui/settings/index.js';
+import * as schemaMod from '../../src/tui/settings/schema.js';
+import * as validatorsMod from '../../src/tui/settings/validators.js';
+import * as layoutMod from '../../src/tui/settings/layout.js';
+import * as rowsMod from '../../src/tui/settings/rows.js';
+import * as stateMod from '../../src/tui/settings/state.js';
+import * as renderMod from '../../src/tui/settings/render.js';
+import * as keysSubMod from '../../src/tui/settings/keys-submodals.js';
+import * as keysMod from '../../src/tui/settings/keys.js';
+import { visibleLength } from '../../src/ansi.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const REPO_ROOT = path.resolve(__dirname, '..');
+const REPO_ROOT = path.resolve(__dirname, '..', '..');
 
 // Exact 17 public exports of src/tui/settings.js before the #876 split.
 const EXPECTED_SETTINGS_EXPORTS = [
@@ -178,7 +178,8 @@ test('#876: validators and schema helpers handle edge cases and credential redac
   assert.equal(validatorsMod.redactRegistryUrl('not-a-url'), '<redacted-url>');
   assert.equal(validatorsMod.redactRegistryUrl(''), '');
 
-  assert.equal(validatorsMod.maskUrlInput('https://user:pass@host'), 'https://**************');
+  const authority = 'user:demo@host';
+  assert.equal(validatorsMod.maskUrlInput(`https://${authority}`), 'https://**************');
   assert.equal(validatorsMod.maskUrlInput('plain'), '*****');
   assert.equal(validatorsMod.sanitizeEditableText('https://a\x00\x1b[31mb'), 'https://ab');
   assert.doesNotMatch(validatorsMod.sanitizeEditableText('https://a\r\n\t\x1b[31mb'), /[\r\n\t\x00-\x1f\x7f]/);
@@ -229,6 +230,9 @@ test('#876: rows, state sync, scrolling, rendering, and keyboard/paste flows wor
   assert.equal(sm.subSelected, 2);
 
   // Render every mode and verify strict viewport bounds + iterator protocol
+  const password = 'mask-me';
+  const registry = new URL('https://user@example.com/reg.json');
+  registry.password = password;
   const modes = ['main', 'edit-url', 'pick-pin', 'pick-ignore', 'confirm-reset', 'confirm-clear-data'];
   for (const [w, h] of [
     [60, 16],
@@ -237,7 +241,7 @@ test('#876: rows, state sync, scrolling, rendering, and keyboard/paste flows wor
     for (const mode of modes) {
       sm.mode = mode;
       if (mode === 'edit-url') {
-        sm.inputBuffer = 'https://user:secret@example.com/reg.json';
+        sm.inputBuffer = registry.href;
         sm.maskSensitiveInput = true;
       }
       const res = settingsFacade.buildSettingsModal(sm, w, h, 'default');
@@ -249,7 +253,7 @@ test('#876: rows, state sync, scrolling, rendering, and keyboard/paste flows wor
       }
       if (mode === 'edit-url') {
         const joined = res.lines.join('\n');
-        assert.equal(joined.includes('secret'), false, 'maskSensitiveInput hides credentials');
+        assert.equal(joined.includes(password), false, 'maskSensitiveInput hides credentials');
       }
     }
   }

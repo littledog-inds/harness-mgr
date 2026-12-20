@@ -10,16 +10,16 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import * as backupFacade from '../src/backup.js';
-import * as backupIndex from '../src/backup/index.js';
-import { EMPTY_CATCH_AUDITED_FILES } from '../scripts/lib/empty-catch.mjs';
-import { measureSource } from '../scripts/lib/size-ratchet.mjs';
-import { rmTemp } from './helpers/rm-temp.js';
-import { expandTsconfigPattern, typecheckedFiles } from './helpers/typecheck-coverage.js';
+import * as backupFacade from '../../src/backup.js';
+import * as backupIndex from '../../src/backup/index.js';
+import { EMPTY_CATCH_AUDITED_FILES } from '../../scripts/lib/empty-catch.mjs';
+import { measureSource } from '../../scripts/lib/size-ratchet.mjs';
+import { rmTemp } from '../helpers/rm-temp.js';
+import { expandTsconfigPattern, typecheckedFiles } from '../helpers/typecheck-coverage.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const REPO_ROOT = path.resolve(__dirname, '..');
+const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const BACKUP_DIR = path.join(REPO_ROOT, 'src', 'backup');
 const MODULE_LINE_CAP = 1000;
 const FUNCTION_LINE_CAP = 200;
@@ -172,7 +172,7 @@ test('#867: src/backup.js is a thin facade preserving all 73 exports with identi
   assert.doesNotMatch(code, /\b(?:function|class|const|let|var|import)\b/);
 
   for (const [name, file] of Object.entries(BACKUP_EXPORT_HOME)) {
-    const mod = await import(`../src/backup/${file}`);
+    const mod = await import(`../../src/backup/${file}`);
     assert.ok(name in mod, `src/backup/${file} must export ${name}`);
     assert.strictEqual(backupFacade[name], mod[name], `backup.${name} must match src/backup/${file}`);
     assert.strictEqual(backupIndex[name], mod[name], `backup/index.${name} must match src/backup/${file}`);

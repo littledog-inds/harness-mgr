@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { checkSeededDownlevelActionability } from '../scripts/lib/downlevel-oracle.mjs';
-import { TARGET_VERSION, validatePlan } from '../scripts/lib/downlevel-plan.mjs';
-import { seededUtilitiesForStatus } from '../scripts/lib/downlevel-sandbox.mjs';
-import { runDownlevelPlan } from '../scripts/lib/downlevel-walk.mjs';
+import { checkSeededDownlevelActionability } from '../../scripts/lib/downlevel-oracle.mjs';
+import { TARGET_VERSION, validatePlan } from '../../scripts/lib/downlevel-plan.mjs';
+import { seededUtilitiesForStatus } from '../../scripts/lib/downlevel-sandbox.mjs';
+import { runDownlevelPlan } from '../../scripts/lib/downlevel-walk.mjs';
 
 test('#1287 missing commands still fail status unless both catalog and shims lack a command', () => {
   const catalog = [

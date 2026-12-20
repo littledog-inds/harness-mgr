@@ -8,13 +8,13 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-import { checkEmptyCatches, loadEmptyCatchBaseline } from '../scripts/lib/empty-catch.mjs';
-import { withoutV8Coverage } from '../scripts/lib/v8-coverage-env.mjs';
-import { buildWslDotfilesWriterScript, syncWslDotfiles } from '../src/dotfiles.js';
-import { cmdDotfiles } from '../src/cli/dotfiles.js';
-import { rmTemp } from './helpers/rm-temp.js';
+import { checkEmptyCatches, loadEmptyCatchBaseline } from '../../scripts/lib/empty-catch.mjs';
+import { withoutV8Coverage } from '../../scripts/lib/v8-coverage-env.mjs';
+import { buildWslDotfilesWriterScript, syncWslDotfiles } from '../../src/dotfiles.js';
+import { cmdDotfiles } from '../../src/cli/dotfiles.js';
+import { rmTemp } from '../helpers/rm-temp.js';
 
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
 const FAKE_WSL_EXE = 'C:\\Windows\\System32\\wsl.exe';
 const FAKE_SYSTEM_ROOT_FS = {
