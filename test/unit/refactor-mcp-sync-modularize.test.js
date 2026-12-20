@@ -4,15 +4,15 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { expandTsconfigPattern, typecheckedFiles } from './helpers/typecheck-coverage.js';
-import { measureSource } from '../scripts/lib/size-ratchet.mjs';
+import { expandTsconfigPattern, typecheckedFiles } from '../helpers/typecheck-coverage.js';
+import { measureSource } from '../../scripts/lib/size-ratchet.mjs';
 
-import * as mcpSync from '../src/sync/mcp-sync.js';
-import * as syncIndex from '../src/sync/index.js';
+import * as mcpSync from '../../src/sync/mcp-sync.js';
+import * as syncIndex from '../../src/sync/index.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const REPO_ROOT = path.resolve(__dirname, '..');
+const REPO_ROOT = path.resolve(__dirname, '..', '..');
 
 // Exact public surface of src/sync/mcp-sync.js before the #869 split (21 exports).
 const EXPECTED_MCP_SYNC_EXPORTS = [
@@ -114,7 +114,7 @@ test('#869: src/sync/mcp-sync.js is a thin facade preserving all 21 pre-split ex
   assert.ok(measureSource(facadeSrc).lines <= 100, 'facade stays thin');
 
   for (const [name, file] of Object.entries(MCP_SUBMODULE_HOME)) {
-    const mod = await import(`../src/sync/mcp/${file}`);
+    const mod = await import(`../../src/sync/mcp/${file}`);
     assert.ok(name in mod, `src/sync/mcp/${file} must export ${name}`);
     assert.strictEqual(mcpSync[name], mod[name], `mcpSync.${name} must be the src/sync/mcp/${file} implementation`);
   }

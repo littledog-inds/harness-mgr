@@ -4,18 +4,18 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { expandTsconfigPattern, typecheckedFiles } from './helpers/typecheck-coverage.js';
-import { measureSource } from '../scripts/lib/size-ratchet.mjs';
+import { expandTsconfigPattern, typecheckedFiles } from '../helpers/typecheck-coverage.js';
+import { measureSource } from '../../scripts/lib/size-ratchet.mjs';
 
-import * as doctorCli from '../src/cli/doctor.js';
-import { buildDoctorJsonPayload } from '../src/cli/doctor-json.js';
-import { detailVerbatim, planTextVerbatim, recordTextVerbatim } from '../src/cli/doctor/verbatim.js';
-import { createCliContext, parseCliArgs } from '../src/cli/shared.js';
-import { asciiFold, setAsciiMode } from '../src/ansi.js';
+import * as doctorCli from '../../src/cli/doctor.js';
+import { buildDoctorJsonPayload } from '../../src/cli/doctor-json.js';
+import { detailVerbatim, planTextVerbatim, recordTextVerbatim } from '../../src/cli/doctor/verbatim.js';
+import { createCliContext, parseCliArgs } from '../../src/cli/shared.js';
+import { asciiFold, setAsciiMode } from '../../src/ansi.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const REPO_ROOT = path.resolve(__dirname, '..');
+const REPO_ROOT = path.resolve(__dirname, '..', '..');
 
 // Exact public surface of src/cli/doctor.js before the #874 modularization.
 const EXPECTED_CLI_DOCTOR_EXPORTS = [
@@ -95,7 +95,7 @@ test('#874: src/cli/doctor.js is a thin barrel preserving all 8 exports and exac
   assert.ok(measureSource(barrelSrc).lines <= 50, 'facade stays thin');
 
   for (const [name, file] of Object.entries(CLI_DOCTOR_SUBMODULE_HOME)) {
-    const mod = await import(`../src/cli/${file}`);
+    const mod = await import(`../../src/cli/${file}`);
     assert.ok(name in mod, `src/cli/${file} must export ${name}`);
     assert.strictEqual(doctorCli[name], mod[name], `doctorCli.${name} must re-export src/cli/${file}`);
   }

@@ -4,23 +4,23 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import * as utilities from '../src/utilities.js';
-import * as pathsMod from '../src/utilities/paths.js';
-import * as osOwnersMod from '../src/utilities/os-owners.js';
-import * as classifyMod from '../src/utilities/classify.js';
-import * as installersMod from '../src/utilities/installers.js';
-import * as actionsMod from '../src/utilities/actions.js';
-import * as probeMod from '../src/utilities/probe.js';
-import * as detectMod from '../src/utilities/detect.js';
-import * as latestMod from '../src/utilities/latest.js';
-import * as unifiedRowsMod from '../src/utilities/unified-rows.js';
-import * as wingetOwnerMod from '../src/winget-owner.js';
-import { measureSource } from '../scripts/lib/size-ratchet.mjs';
-import { tokenizeJs } from '../scripts/lib/js-tokenize.mjs';
+import * as utilities from '../../src/utilities.js';
+import * as pathsMod from '../../src/utilities/paths.js';
+import * as osOwnersMod from '../../src/utilities/os-owners.js';
+import * as classifyMod from '../../src/utilities/classify.js';
+import * as installersMod from '../../src/utilities/installers.js';
+import * as actionsMod from '../../src/utilities/actions.js';
+import * as probeMod from '../../src/utilities/probe.js';
+import * as detectMod from '../../src/utilities/detect.js';
+import * as latestMod from '../../src/utilities/latest.js';
+import * as unifiedRowsMod from '../../src/utilities/unified-rows.js';
+import * as wingetOwnerMod from '../../src/winget-owner.js';
+import { measureSource } from '../../scripts/lib/size-ratchet.mjs';
+import { tokenizeJs } from '../../scripts/lib/js-tokenize.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const REPO_ROOT = path.resolve(__dirname, '..');
+const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const UTILITIES_DIR = path.join(REPO_ROOT, 'src', 'utilities');
 const FACADE_PATH = path.join(REPO_ROOT, 'src', 'utilities.js');
 

@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { rmTemp } from './helpers/rm-temp.js';
+import { rmTemp } from '../helpers/rm-temp.js';
 import {
   HOSTILE_ENV_TIERS,
   RUNTIME_SCRIPTS,
@@ -20,8 +20,8 @@ import {
   extractRelativeImports,
   getTierFiles,
   normalizeRepoRelPath,
-} from '../scripts/lib/test-tiers.mjs';
-import { parseTierRunnerArgs, runTierCli } from '../scripts/run-test-tier.mjs';
+} from '../../scripts/lib/test-tiers.mjs';
+import { parseTierRunnerArgs, runTierCli } from '../../scripts/run-test-tier.mjs';
 import {
   buildTimingReport,
   formatDurationMs,
@@ -29,7 +29,7 @@ import {
   normalizeTestFilePath,
   parseReporterJsonl,
   parseTapTimingOutput,
-} from '../scripts/lib/test-timing-core.mjs';
+} from '../../scripts/lib/test-timing-core.mjs';
 import {
   BUDGET_SCHEMA,
   DEFAULT_BUDGET_FILENAME,
@@ -41,12 +41,12 @@ import {
   lowerDurationBaseline,
   serializeDurationBaseline,
   writeDurationBaselineAtomic,
-} from '../scripts/lib/test-budget.mjs';
-import { parseTimingAuditArgs, runTimingAuditCli } from '../scripts/test-timing-audit.mjs';
-import { SUITES, buildSuiteArgs } from '../scripts/hostile-env-run.mjs';
-import { NON_HOSTILE_SCRIPTS, classifyChangedFiles } from '../scripts/ci-changes.mjs';
+} from '../../scripts/lib/test-budget.mjs';
+import { parseTimingAuditArgs, runTimingAuditCli } from '../../scripts/test-timing-audit.mjs';
+import { SUITES, buildSuiteArgs } from '../../scripts/hostile-env-run.mjs';
+import { NON_HOSTILE_SCRIPTS, classifyChangedFiles } from '../../scripts/ci-changes.mjs';
 
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
 function withTempDir(fn) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-1137-'));
@@ -93,7 +93,7 @@ test('#1137: 100% of test/**/*.test.{js,mjs} files belong to exactly one tier wi
   assert.ok(res.byTier.unit.length >= 50, 'unit tier should contain pure in-process tests');
   assert.ok(res.byTier.integration.length >= 100, 'integration tier should contain CLI/TUI/subprocess tests');
   assert.ok(res.byTier.scripts.length >= 40, 'scripts tier should contain scripts/tooling tests');
-  assert.ok(HOSTILE_ENV_TIERS.includes(res.fileToTier.get('test/test-tiers-timing-1137.test.js')));
+  assert.ok(HOSTILE_ENV_TIERS.includes(res.fileToTier.get('test/unit/test-tiers-timing.test.js')));
 });
 
 test('#1137: classifier handles nested subdirs, Windows paths, utility helpers, and hostile runtime scripts', () => {
@@ -345,9 +345,9 @@ test('#1137: parseTapTimingOutput parses nested multi-file TAP, flat TAP, CRLF, 
     '# duration_ms 80.0',
   ].join('\n');
 
-  const flatParsed = parseTapTimingOutput(flatTap, REPO_ROOT, { defaultFile: 'test/smoke.test.js' });
+  const flatParsed = parseTapTimingOutput(flatTap, REPO_ROOT, { defaultFile: 'test/integration/smoke.test.js' });
   assert.equal(flatParsed.files.length, 1);
-  assert.equal(flatParsed.files[0].file, 'test/smoke.test.js');
+  assert.equal(flatParsed.files[0].file, 'test/integration/smoke.test.js');
   assert.equal(flatParsed.files[0].durationMs, 44);
   assert.equal(flatParsed.tests[1].status, 'todo');
 });
@@ -525,7 +525,7 @@ test('#1137: test-timing-audit CLI rejects invalid tolerances/reports, propagate
       tapPath,
       [
         'TAP version 13',
-        '# Subtest: test/size-ratchet-559.test.js',
+        '# Subtest: test/unit/size-ratchet.test.js',
         '    # Subtest: ok',
         '    ok 1 - ok',
         '      ---',
@@ -533,7 +533,7 @@ test('#1137: test-timing-audit CLI rejects invalid tolerances/reports, propagate
         "      type: 'test'",
         '      ...',
         '    1..1',
-        'ok 1 - test/size-ratchet-559.test.js',
+        'ok 1 - test/unit/size-ratchet.test.js',
         '  ---',
         '  duration_ms: 120',
         '  ...',
@@ -550,7 +550,7 @@ test('#1137: test-timing-audit CLI rejects invalid tolerances/reports, propagate
     });
     assert.equal(code, 0, err.text());
     const report = JSON.parse(out.text());
-    assert.equal(report.slowestFiles[0].file, 'test/size-ratchet-559.test.js');
+    assert.equal(report.slowestFiles[0].file, 'test/unit/size-ratchet.test.js');
     assert.equal(report.slowestFiles[0].tier, 'scripts');
 
     // Imported failed TAP report propagates exit 1 and refuses baseline update.
@@ -559,7 +559,7 @@ test('#1137: test-timing-audit CLI rejects invalid tolerances/reports, propagate
       failTapPath,
       [
         'TAP version 13',
-        '# Subtest: test/size-ratchet-559.test.js',
+        '# Subtest: test/unit/size-ratchet.test.js',
         '    # Subtest: boom',
         '    not ok 1 - boom',
         '      ---',
@@ -567,7 +567,7 @@ test('#1137: test-timing-audit CLI rejects invalid tolerances/reports, propagate
         "      type: 'test'",
         '      ...',
         '    1..1',
-        'not ok 1 - test/size-ratchet-559.test.js',
+        'not ok 1 - test/unit/size-ratchet.test.js',
         '  ---',
         '  duration_ms: 20',
         '  ...',
@@ -615,8 +615,8 @@ test('#1137: test-timing-audit CLI rejects invalid tolerances/reports, propagate
       JSON.stringify({
         schema: 'hm-test-timing-report/1',
         summary: { testCount: 2, passed: 2, failed: 0, skipped: 0, wallMs: 50, sumTestMs: 10 },
-        files: [{ file: 'test/size-ratchet-559.test.js', durationMs: 40, testCount: 2, passed: 2, failed: 0, skipped: 0 }],
-        slowestTests: [{ file: 'test/size-ratchet-559.test.js', name: 't1', durationMs: 7, status: 'pass', nesting: 0 }],
+        files: [{ file: 'test/unit/size-ratchet.test.js', durationMs: 40, testCount: 2, passed: 2, failed: 0, skipped: 0 }],
+        slowestTests: [{ file: 'test/unit/size-ratchet.test.js', name: 't1', durationMs: 7, status: 'pass', nesting: 0 }],
       })
     );
     const jsonOut = captureStream();
@@ -635,7 +635,7 @@ test('#1137: test-timing-audit CLI rejects invalid tolerances/reports, propagate
   const liveOut = captureStream();
   const liveErr = captureStream();
   const liveCode = await runTimingAuditCli(
-    ['--files', 'test/docs-commands-extractor-598.test.js', '--json', '--top', '3'],
+    ['--files', 'test/unit/docs-commands-extractor.test.js', '--json', '--top', '3'],
     {
       rootDir: REPO_ROOT,
       stdout: liveOut.stream,
@@ -645,7 +645,7 @@ test('#1137: test-timing-audit CLI rejects invalid tolerances/reports, propagate
   assert.equal(liveCode, 0, liveErr.text());
   const liveReport = JSON.parse(liveOut.text());
   assert.equal(liveReport.summary.fileCount, 1);
-  assert.equal(liveReport.slowestFiles[0].file, 'test/docs-commands-extractor-598.test.js');
+  assert.equal(liveReport.slowestFiles[0].file, 'test/unit/docs-commands-extractor.test.js');
   assert.ok(liveReport.slowestFiles[0].durationMs > 0);
 });
 
