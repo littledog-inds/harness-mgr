@@ -42,6 +42,18 @@ export async function auditAsciiScreens({ call, findViolation, settle = async ()
     await call('key', { key });
     await settle();
   };
+  // An idle session can still have an empty Installed list. Space is a no-op
+  // there, and replaying Enter after the menu opens can select an action.
+  const waitForSelection = async () => {
+    for (let attempt = 0; attempt < 40; attempt++) {
+      if (attempt) await settle();
+      const state = await call('state', {});
+      if (state?.activeTab === 'installed' && state.activeModal === null &&
+          state.loading === false && state.busy === false && state.filtering === false &&
+          state.listLength > 0 && state.selectedItem) return;
+    }
+    throw new Error('ASCII session did not reach an idle installed item selection');
+  };
   const check = async (label, expectedModal = null) => {
     let shot = await call('screen', {});
     // The screen reports the last rendered modal, while state reports the live one.
@@ -73,6 +85,7 @@ export async function auditAsciiScreens({ call, findViolation, settle = async ()
   }
   await press('1');
   for (const step of MODAL_STEPS) {
+    if (step.modal === 'detailPopup' || step.modal === 'actionMenu') await waitForSelection();
     if (step.palette) {
       await press(':');
       await call('type', { text: step.palette });

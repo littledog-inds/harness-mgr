@@ -1462,9 +1462,42 @@ test('#510: the spinner cycles | / - \\ under ASCII icons and stays braille othe
   assert.equal(SPINNER_CYCLE % SPINNER_FRAMES_ASCII.length, 0);
 });
 
+const installedSelection = {
+  activeTab: 'installed', activeModal: null, busy: false, loading: false,
+  filtering: false, selectedItem: { name: 'gh' }, listLength: 1,
+};
+
+test('#510: the ASCII audit waits for an installed item before pressing Space once', async () => {
+  let reads = 0;
+  let presses = 0;
+  let activeModal = null;
+  const call = async (method, params) => {
+    if (method === 'state' && ++reads === 1) return { ...installedSelection, listLength: 0, selectedItem: null };
+    if (method === 'key' && params.key === 'Space') {
+      assert.ok(reads >= 2);
+      presses++;
+      activeModal = 'detailPopup';
+    }
+    if (method === 'key' && params.key === 'Escape') activeModal = null;
+    return { ...installedSelection, activeModal, text: 'plain' };
+  };
+  const { failures } = await auditAsciiScreens({ call, findViolation: findAsciiModeViolation });
+  assert.equal(presses, 1);
+  assert.ok(!failures.some(f => f.label === 'detail-popup'));
+});
+
+test('#510: an empty installed list fails the ASCII audit without opening a modal', async () => {
+  const call = async (method, params) => {
+    if (method === 'key') assert.notEqual(params.key, 'Space');
+    return { ...installedSelection, listLength: 0, selectedItem: null, text: 'plain' };
+  };
+  await assert.rejects(auditAsciiScreens({ call, findViolation: findAsciiModeViolation }), /installed item/);
+});
+
 test('#510: the smoke audit reports a leaked glyph and a modal that did not open', async () => {
   let modal = null;
   const call = async (method, params) => {
+    if (method === 'state') return { ...installedSelection, activeModal: modal };
     if (method === 'key' && params.key === '?') modal = 'help';
     if (method === 'key' && params.key === 'Escape') modal = null;
     if (method === 'screen') return { text: modal === 'help' ? 'Help · keys' : 'plain', activeModal: modal };
@@ -1480,6 +1513,7 @@ test('#510: a delayed modal frame must still be checked for non-ASCII text witho
   let frames = 0;
   let activeModal = null;
   const call = async (method, params) => {
+    if (method === 'state') return { ...installedSelection, activeModal };
     if (method === 'key' && params.key === '?') {
       helpKeys++;
       activeModal = 'help';
