@@ -541,10 +541,10 @@ export function runSubprocess(command, args, { env, cwd, timeoutMs, termGraceMs 
  * Locate an executable on the host PATH without spawning a shell.
  *
  * @param {string} name
- * @param {{ hostEnv?: Record<string, string | undefined>, platform?: string }} [opts]
+ * @param {{ hostEnv?: Record<string, string | undefined>, platform?: string, exeOnly?: boolean }} [opts]
  * @returns {string | null}
  */
-export function findHostExecutable(name, { hostEnv = process.env, platform = process.platform } = {}) {
+export function findHostExecutable(name, { hostEnv = process.env, platform = process.platform, exeOnly = false } = {}) {
   const isWin = platform === 'win32';
   const delimiter = isWin ? ';' : ':';
   const rawPath = isWin ? hostEnv.PATH || hostEnv.Path || '' : hostEnv.PATH || '';
@@ -557,7 +557,7 @@ export function findHostExecutable(name, { hostEnv = process.env, platform = pro
     const pf86 = hostEnv['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
     dirs.push(path.win32.join(pf, 'PowerShell', '7'), path.win32.join(pf86, 'PowerShell', '7'));
   }
-  const exts = isWin ? ['.exe', '.cmd', '.bat'] : [''];
+  const exts = isWin ? (exeOnly ? ['.exe'] : ['.exe', '.cmd', '.bat']) : [''];
   const pathJoin = isWin ? path.win32.join : path.join;
   for (const dir of dirs) {
     for (const ext of exts) {
@@ -1021,7 +1021,8 @@ export async function runPackageManagerLookup(
 export async function prepareSandboxUv(sb, { platform, hostEnv, timeoutMs, runCmd = runSubprocess, findExec = findHostExecutable }) {
   if (findHostExecutable('uv', { platform, hostEnv: { PATH: sb.layout.toolchainsBin } })) return null;
   const win = platform === 'win32';
-  const python = findExec(win ? 'python' : 'python3', { platform, hostEnv });
+  // Direct spawn cannot launch a Windows batch shim. Keep searching for python.exe.
+  const python = findExec(win ? 'python' : 'python3', { platform, hostEnv, exeOnly: true });
   if (!python) return 'Missing prerequisite: install uv or Python 3 with pip for live QA';
 
   const target = path.join(sb.root, 'uv-bootstrap');

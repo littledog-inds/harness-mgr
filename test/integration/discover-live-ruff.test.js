@@ -4,7 +4,7 @@ import path from 'node:path';
 import test from 'node:test';
 
 import {
-  createItemSandbox, exerciseCatalogItem, neededToolchainsForItem, prepareSandboxUv, removeSandbox,
+  createItemSandbox, exerciseCatalogItem, findHostExecutable, neededToolchainsForItem, prepareSandboxUv, removeSandbox,
 } from '../../scripts/discover-live-install-qa.mjs';
 import { classifyExecutionMode, loadDiscoverCatalogForPlatform } from '../../scripts/lib/discover-live-core.mjs';
 
@@ -42,8 +42,9 @@ test('#1386 Ruff uses a private pinned uv wheel when the host has no uv bridge',
     let bin;
     const error = await prepareSandboxUv(sb, {
       ...opts, platform,
-      findExec(name) {
+      findExec(name, lookup) {
         assert.equal(name, win ? 'python' : 'python3');
+        assert.equal(lookup.exeOnly, true);
         return process.execPath;
       },
       async runCmd(cmd, args, { env, cwd, timeoutMs }) {
@@ -66,6 +67,20 @@ test('#1386 Ruff uses a private pinned uv wheel when the host has no uv bridge',
     assert.equal(sb.env.PATH, bin + (win ? ';' : ':') + originalPath);
     assert.equal(sb.env.PIP_CONFIG_FILE, undefined);
   }
+});
+
+test('#1386 direct Python spawn skips earlier batch shims on Windows', { skip: process.platform !== 'win32' }, async (t) => {
+  const item = ruff();
+  const sb = createItemSandbox({ item, modeInfo: classifyExecutionMode(item), hostEnv: opts.hostEnv });
+  t.after(() => removeSandbox(sb.root));
+  const { work, tmp } = sb.layout;
+  const hostEnv = { Path: work + ';' + tmp };
+  for (const ext of ['cmd', 'bat']) fs.writeFileSync(path.join(work, 'python.' + ext), '');
+  assert.equal(findHostExecutable('python', { hostEnv, exeOnly: true }), null);
+  const python = path.join(tmp, 'python.exe');
+  fs.writeFileSync(python, '');
+  assert.equal(findHostExecutable('python', { hostEnv }), path.join(work, 'python.cmd'));
+  assert.equal(findHostExecutable('python', { hostEnv, exeOnly: true }), python);
 });
 
 test('#1386 live QA installs Ruff and still checks discovery and the actual sandbox binary', async () => {
