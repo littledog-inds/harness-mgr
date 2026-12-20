@@ -21,12 +21,19 @@ import { setMaxListeners } from 'node:events';
 
 export class RefreshController {
   // Registry rendering and notices never wait for this independent cache.
-  syncKnowledge(config, force, signal = undefined) {
+  syncKnowledge(config, force, parentSignal = undefined) {
     const { services, env } = this.session;
+    this.knowledgeController?.abort();
+    this.knowledgeController = null;
     if (!services.refreshRemoteKnowledge || isOfflineMode({ env, configOffline: config.offlineMode })) return;
-    void Promise.resolve().then(() => services.refreshRemoteKnowledge({
+    const controller = new AbortController();
+    this.knowledgeController = controller;
+    const signal = parentSignal ? AbortSignal.any([controller.signal, parentSignal]) : controller.signal;
+    void Promise.resolve().then(() => !signal.aborted && services.refreshRemoteKnowledge({
       force, knowledgeUrl: config.knowledgeUrl, env, signal,
-    })).catch(() => { /* Background refresh is best effort. */ });
+    })).catch(() => { /* Background refresh is best effort. */ }).finally(() => {
+      if (this.knowledgeController === controller) this.knowledgeController = null;
+    });
   }
 
   /** @param {import('./session.js').TuiSession} session */
@@ -39,6 +46,7 @@ export class RefreshController {
     // Shared monotonic registry-fetch generation tracker between refreshAll() and refreshDiscoverCatalog()
     this.catalogTracker = createAsyncRequestTracker();
     this.desktopToggleTracker = createAsyncRequestTracker();
+    this.knowledgeController = null;
     this.refreshAbortController = null;
     this.bgHydrationController = null;
     /** @type {Promise<unknown>} */
@@ -73,6 +81,8 @@ export class RefreshController {
   }
 
   cancelRefreshAbort = () => {
+    this.knowledgeController?.abort();
+    this.knowledgeController = null;
     if (this.refreshAbortController) {
       try {
         this.refreshAbortController.abort();

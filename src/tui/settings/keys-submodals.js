@@ -1,4 +1,4 @@
-import { knowledgeHttpsUrl } from '../../knowledge-url.js';
+import { knowledgeHttpsUrl, MAX_KNOWLEDGE_URL_LENGTH } from '../../knowledge-url.js';
 import { DEFAULT_CONFIG } from '../../config.js';
 import { segmentGraphemes } from '../../ansi.js';
 import { isEnterKey, isUpKey, isDownKey, isLeftKey, isRightKey } from '../input.js';
@@ -38,6 +38,22 @@ export function cycleEnumValue(options, currentValue, delta) {
   return options[0];
 }
 
+function appendUrlInput(sm, text) {
+  const cleaned = sanitizeEditableText(text);
+  if (!cleaned) return;
+  const current = String(sm.inputBuffer || '');
+  if (sm.urlKey === 'knowledgeUrl') {
+    if (current.length + cleaned.length > MAX_KNOWLEDGE_URL_LENGTH) {
+      sm.inputError = `Knowledge URL exceeds ${MAX_KNOWLEDGE_URL_LENGTH} characters. Press Ctrl+U to clear it.`;
+      return;
+    }
+    sm.inputBuffer = current + cleaned;
+  } else {
+    sm.inputBuffer = current + cleaned.slice(0, Math.max(0, MAX_URL_INPUT_LEN - current.length));
+  }
+  sm.inputError = null;
+}
+
 /**
  * Handle bracketed paste events while the Preferences modal is active.
  * Edits `inputBuffer` in `edit-url` mode or `searchQuery` when `searchMode` is active;
@@ -46,14 +62,7 @@ export function cycleEnumValue(options, currentValue, delta) {
 export function handleSettingsModalPaste(sm, text) {
   if (!sm || typeof text !== 'string') return false;
   if (sm.mode === 'edit-url') {
-    const cleaned = sanitizeEditableText(text);
-    if (!cleaned) return true;
-    const current = String(sm.inputBuffer || '');
-    const remaining = Math.max(0, MAX_URL_INPUT_LEN - current.length);
-    if (remaining > 0) {
-      sm.inputBuffer = current + cleaned.slice(0, remaining);
-    }
-    sm.inputError = null;
+    appendUrlInput(sm, text);
     return true;
   }
   if ((!sm.mode || sm.mode === 'main') && sm.searchMode) {
@@ -97,6 +106,7 @@ export function handleEditUrlKey(sm, str, key, callbacks) {
   }
 
   if (isEnterKey(key, str)) {
+    if (knowledge && sm.inputError) return true;
     const trimmed = String(sm.inputBuffer ?? '').trim();
     if (!trimmed) {
       sm.inputBuffer = '';
@@ -111,7 +121,7 @@ export function handleEditUrlKey(sm, str, key, callbacks) {
       return true;
     }
     if (knowledge && !knowledgeHttpsUrl(trimmed)) {
-      sm.inputError = 'Use an HTTPS URL without embedded credentials.';
+      sm.inputError = `Use HTTPS without credentials and at most ${MAX_KNOWLEDGE_URL_LENGTH} characters after URL encoding.`;
       return true;
     }
     sm.configSnapshot[field] = res.value;
@@ -150,15 +160,7 @@ export function handleEditUrlKey(sm, str, key, callbacks) {
 
   // Strictly route ALL printable characters (including q, j, k, /, r, R, o) into inputBuffer
   if (isPrintableInput(str, key)) {
-    const cleaned = sanitizeEditableText(str);
-    if (cleaned) {
-      const current = String(sm.inputBuffer || '');
-      const remaining = Math.max(0, MAX_URL_INPUT_LEN - current.length);
-      if (remaining > 0) {
-        sm.inputBuffer = current + cleaned.slice(0, remaining);
-      }
-      sm.inputError = null;
-    }
+    appendUrlInput(sm, str);
     return true;
   }
 

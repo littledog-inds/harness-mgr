@@ -13,7 +13,7 @@ import { normalizeConfig } from '../../src/config.js';
 import { getAppVersion } from '../../src/app-version.js';
 import { RefreshController } from '../../src/tui/refresh-controller.js';
 import {
-  createSettingsModalState, SETTINGS_CATEGORIES, getVisibleSettingsRows, handleSettingsModalKey,
+  createSettingsModalState, SETTINGS_CATEGORIES, getVisibleSettingsRows, handleSettingsModalKey, handleSettingsModalPaste,
 } from '../../src/tui/settings.js';
 import {
   generateBashCompletion, generateFishCompletion, generatePwshCompletion, generateZshCompletion,
@@ -175,8 +175,15 @@ test('Preferences edits and resets knowledgeUrl independently of registryUrl', (
   sm.inputBuffer = 'http://example.org';
   key('return');
   assert.ok(sm.inputError);
-  const knowledgeUrl = 'https://example.org/knowledge.json';
-  sm.inputBuffer = knowledgeUrl;
+  handleSettingsModalKey(sm, '', { name: 'u', ctrl: true });
+  const knowledgeUrl = 'https://example.org/' + 'a'.repeat(510) + '/knowledge.json';
+  handleSettingsModalPaste(sm, knowledgeUrl);
+  handleSettingsModalPaste(sm, 'b'.repeat(2048));
+  assert.ok(sm.inputError);
+  key('return');
+  assert.deepEqual(patches, []);
+  handleSettingsModalKey(sm, '', { name: 'u', ctrl: true });
+  handleSettingsModalPaste(sm, knowledgeUrl);
   key('return');
   key('backspace');
   assert.deepEqual(patches, [{ knowledgeUrl }, { knowledgeUrl: null }]);
@@ -199,9 +206,29 @@ test('registry refresh finishes independently of background knowledge sync and s
   assert.equal(calls.length, 1);
   assert.equal(calls[0].knowledgeUrl, DEFAULT_KNOWLEDGE_URL);
   assert.equal(calls[0].force, true);
+  controller.cancelRefreshAbort();
+  assert.equal(calls[0].signal.aborted, true);
+  await controller.refreshDiscoverCatalog(true);
+  assert.equal(calls[1].signal.aborted, false);
   session.env.HM_OFFLINE = '1';
   await controller.refreshDiscoverCatalog(true);
-  assert.equal(calls.length, 1);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].signal.aborted, true);
+});
+
+test('late sync cannot replace the cache after a mirror change', async t => {
+  const { opts } = sandbox(t);
+  const other = { ...opts, knowledgeUrl: 'https://example.org/other' };
+  let release;
+  let started;
+  const ready = new Promise(resolve => { started = resolve; });
+  const first = refresh({ ...opts, fetchFn: () => new Promise(resolve => { release = resolve; started(); }) });
+  await ready;
+  const second = await refresh(other);
+  assert.equal(second.source, 'remote-cache');
+  release(response());
+  assert.equal((await first).source, 'bundled');
+  assert.equal(getActiveKnowledge(other).source, 'remote-cache');
 });
 
 test('CLI status, forced offline sync, JSON contract failures, help, completions and bad arguments', async t => {
@@ -229,6 +256,7 @@ test('CLI status, forced offline sync, JSON contract failures, help, completions
   assert.equal(JSON.parse(saved.stdout).key, 'knowledgeUrl');
   assert.doesNotMatch(saved.stdout + saved.stderr + cli('config', 'show', '--json').stdout, /private=omit/);
   assert.equal(cli('config', 'knowledge', 'http://example.org').status, 2);
+  assert.equal(cli('config', 'knowledge', 'https://example.org/' + '漢'.repeat(230)).status, 2);
   assert.equal(JSON.parse(cli('config', 'knowledge', 'default', '--json').stdout).value, null);
   const compatible = JSON.parse(raw);
   compatible.minHmVersion = getAppVersion();

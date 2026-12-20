@@ -60,10 +60,17 @@ function context(opts) {
   };
 }
 
-function cached(ctx) {
+function cacheBytes(ctx) {
   try {
     if (!ctx.url || lstatSafe(ctx.dir)?.isSymbolicLink()) return null;
-    const bytes = read(ctx.file, 2 * MAX_KNOWLEDGE_BYTES);
+    return read(ctx.file, 2 * MAX_KNOWLEDGE_BYTES);
+  } catch {
+    return null;
+  }
+}
+
+function cached(ctx, bytes = cacheBytes(ctx)) {
+  try {
     if (!bytes) return null;
     const record = JSON.parse(bytes.toString('utf8'));
     const { urlHash, body, sha256, lastSyncedAt, etag, endpoint } = record;
@@ -136,7 +143,10 @@ async function download(ctx, prior, opts) {
  */
 export async function refreshRemoteKnowledge(opts = {}) {
   const ctx = context(opts);
-  const prior = cached(ctx);
+  // Compare the whole file under the write lock, even if it belongs to another mirror.
+  const initial = cacheBytes(ctx);
+  const initialHash = initial && digest(initial);
+  const prior = cached(ctx, initial);
   const fallback = error => ({ ...active(ctx, null), ok: false, error });
   if (isOfflineMode({ env: ctx.env, configOffline: ctx.config.offlineMode }))
     return { ...active(ctx, prior), ok: true, offline: true };
@@ -151,8 +161,8 @@ export async function refreshRemoteKnowledge(opts = {}) {
     const record = { body, sha256, etag, endpoint, urlHash: ctx.urlHash, lastSyncedAt: new Date().toISOString() };
     const saved = await withCacheWipeLockAsync(ctx.dir, () => {
       if (opts.signal?.aborted || marker.status !== 'ok' || hasCacheWipeOccurred(ctx.dir, marker.marker)) return false;
-      const current = cached(ctx);
-      if (current?.lastSyncedAt !== prior?.lastSyncedAt || current?.sha256 !== prior?.sha256) return !!current;
+      const current = cacheBytes(ctx);
+      if (initialHash !== (current && digest(current))) return !!cached(ctx, current);
       writeFileAtomic(ctx.file, JSON.stringify(record), { mode: 0o600 });
       return true;
     }, { signal: opts.signal, busyValue: false });
