@@ -300,13 +300,18 @@ test('#431 predicate: the platform defaults to the host platform', () => {
 });
 
 test('#431 main(): the flake check guards exactly one retry, with no loop', () => {
-  const src = fs.readFileSync(path.join(REPO_ROOT, 'scripts', 'check-coverage.mjs'), 'utf8');
+  const src = fs.readFileSync(path.join(REPO_ROOT, 'scripts', 'check-coverage.mjs'), 'utf8').replaceAll('\r\n', '\n');
   const mainSrc = src.slice(src.indexOf('\nfunction main() {'), src.indexOf('\nfunction isDirectExecution()'));
   assert.equal(mainSrc.split('isTransientV8CoverageJsonFlake(').length - 1, 1, 'one flake check in main()');
-  assert.doesNotMatch(mainSrc, /\b(?:while|for|do)\s*[({]/, 'main() must not loop over coverage runs');
+  // Reporting can loop over warnings after the last coverage run.
+  const calls = mainSrc.split('runCoverageSubprocess(');
+  assert.equal(calls.length - 1, 2, 'only the initial LCOV run and flake retry');
+  const runSection = mainSrc.slice(0, mainSrc.lastIndexOf('runCoverageSubprocess('));
+  assert.doesNotMatch(runSection, /\b(?:while|for|do)\s*[({]/, 'main() must not loop over coverage runs');
 
   const start = mainSrc.indexOf('if (isTransientV8CoverageJsonFlake(');
   const end = mainSrc.indexOf('\n  }\n', start);
+  assert.ok(start >= 0 && end > start, 'found the flake retry block');
   const block = mainSrc.slice(start, end);
   assert.equal(block.split('runCoverageSubprocess(').length - 1, 1, 'exactly one retry run in the flake block');
   assert.match(block, /console\.warn\(/, 'the retry is announced');

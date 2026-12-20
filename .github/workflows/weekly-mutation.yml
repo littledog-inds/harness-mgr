@@ -1,7 +1,7 @@
 name: Weekly Mutation & Security QA
 
 # Weekly targeted mutation testing on core safety modules (fs-safe.js, file-lock.js,
-# TOML/JSONC parsers, backup.js restore) plus cross-OS adversarial security, scale/FD-leak,
+# TOML/JSONC parsers, backup restore) plus cross-OS adversarial security, scale/FD-leak,
 # and accessibility matrix verification (#656).
 on:
   schedule:

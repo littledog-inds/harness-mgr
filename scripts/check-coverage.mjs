@@ -35,6 +35,7 @@ export const DEFAULT_MODULE_FLOORS = Object.freeze({
   'src/arch.js': 80,
   'src/auto-backup.js': MUTATOR_FLOOR,
   'src/backup.js': MUTATOR_FLOOR,
+  'src/backup/': MUTATOR_FLOOR,
   'src/config.js': MUTATOR_FLOOR,
   'src/dotfiles.js': MUTATOR_FLOOR,
   'src/fs-safe.js': MUTATOR_FLOOR,
@@ -810,6 +811,21 @@ export function checkZeroCoverageFiles(files, allowlist = ZERO_COVERAGE_ALLOWLIS
   return { ok: violations.length === 0, violations, allowlisted };
 }
 
+// A trailing slash applies the original module floor to the split implementation (#867).
+function directoryCoverage(byFile, prefix) {
+  const rows = [];
+  for (const [key, entry] of byFile) {
+    if (key.startsWith(prefix)) rows.push(entry);
+  }
+  if (!rows.length || rows.some(row => row.missingFromReport)) return null;
+  const totals = computeCoverageTotals(rows);
+  // Keep missing LCOV metrics distinct from explicit zero totals.
+  for (const metric of ['linesPct', 'branchesPct', 'functionsPct']) {
+    if (rows.some(row => !Number.isFinite(row[metric]))) totals[metric] = null;
+  }
+  return totals;
+}
+
 /**
  * Check each configured metric for each module.
  */
@@ -824,7 +840,7 @@ export function checkModuleFloors(files, floors = DEFAULT_MODULE_FLOORS) {
   const entries = Object.entries(floors || {});
   for (const [relFile, floor] of entries) {
     const key = process.platform === 'win32' ? relFile.toLowerCase() : relFile;
-    const found = byFile.get(key);
+    const found = key.endsWith('/') ? directoryCoverage(byFile, key) : byFile.get(key);
     if (!found || found.missingFromReport) {
       failures.push(`${relFile} missing from coverage report`);
       continue;
