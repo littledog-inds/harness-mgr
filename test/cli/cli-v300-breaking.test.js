@@ -15,19 +15,19 @@ import {
   validateLimitValue,
   createUnknownCommandError,
   RETIRED_COMMAND_ALIASES,
-} from '../src/cli/shared.js';
-import { validateInvocation, warnDeprecated } from '../src/cli/safety.js';
-import { analyzeStartup } from '../src/cli/dispatch.js';
+} from '../../src/cli/shared.js';
+import { validateInvocation, warnDeprecated } from '../../src/cli/safety.js';
+import { analyzeStartup } from '../../src/cli/dispatch.js';
 import {
   generatePwshCompletion,
   generateBashCompletion,
   generateZshCompletion,
   generateFishCompletion,
-} from '../src/cli/completion.js';
-import { isPidAlive } from '../src/fs-safe.js';
-import { readAndParseDoctorBundle } from '../src/doctor-bundle.js';
+} from '../../src/cli/completion.js';
+import { isPidAlive } from '../../src/fs-safe.js';
+import { readAndParseDoctorBundle } from '../../src/doctor-bundle.js';
 
-const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const BIN_PATH = path.join(ROOT_DIR, 'bin', 'hm.js');
 
 function makeIsolatedEnv(baseDir, extra = {}) {
