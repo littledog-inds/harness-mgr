@@ -729,24 +729,29 @@ test('journey environment excludes host overrides even with Windows casing and W
 });
 
 test('cancellation stops the sandbox worker before it starts', async () => {
-  await assert.rejects(runSandboxJourneys(AbortSignal.abort()), { code: 'ABORT_ERR' });
+  let sessionDir;
+  await assert.rejects(runSandboxJourneys(AbortSignal.abort(), dir => {
+    sessionDir = dir;
+    if (process.platform !== 'win32') assert.ok(fs.statSync(dir).isDirectory());
+  }), { code: 'ABORT_ERR' });
+  assert.ok(sessionDir && !fs.existsSync(sessionDir));
 });
 
 test('cancelling a live sandbox journey waits for exit and removes the private session', async t => {
-  // Force the POSIX socket beyond the 96-byte sockaddr limit even with a short TMPDIR.
+  // A session under this TMPDIR would exceed the POSIX socket length limit.
   const prefix = process.platform === 'win32' ? 'hm j-' : 'hm journey ' + 'x'.repeat(80);
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   t.after(() => rmTemp(tmp));
   await withTempEnv({ ...process.env, TMPDIR: tmp, TEMP: tmp, TMP: tmp }, async () => {
     const controller = new AbortController();
-    const pending = runSandboxJourneys(controller.signal).catch(err => err);
+    let sessionDir;
+    const pending = runSandboxJourneys(controller.signal, dir => { sessionDir = dir; }).catch(err => err);
     let pid;
     let socket;
     try {
       await waitForCondition(() => {
         const root = fs.readdirSync(tmp).find(name => name.startsWith('hm-smoke-'));
         if (!root) return false;
-        const sessionDir = path.join(tmp, root, 'cache', 'remote');
         const [session] = listLocalSessions({ sessionDir, pruneStale: false });
         if (!session) return false;
         pid = session.pid;
@@ -754,7 +759,7 @@ test('cancelling a live sandbox journey waits for exit and removes the private s
         return true;
       }, { timeoutMs: 30_000, label: 'private journey session' });
       if (process.platform !== 'win32') {
-        assert.match(path.basename(path.dirname(socket)), /^hm-r-/);
+        assert.equal(path.dirname(socket), sessionDir);
         assert.ok(fs.lstatSync(socket).isSocket());
       }
     } finally {

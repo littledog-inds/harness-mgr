@@ -18,6 +18,7 @@ import { getVisibleBackupFiles } from '../../src/tui/backup-explorer.js';
 import { SETTINGS_CATEGORIES } from '../../src/tui/settings/schema.js';
 
 const root = process.env.HM_SANDBOX_ROOT;
+const sessionDir = getRemoteSessionDir({ sessionDir: process.env.HM_SMOKE_SESSION_DIR });
 const home = path.join(root, 'home');
 const workspace = path.join(root, 'workspace');
 const configPath = path.join(home, '.config', 'harness-mgr', 'config.json');
@@ -95,7 +96,7 @@ async function until(predicate) {
 }
 
 function driver(state) {
-  const target = resolveRemoteTarget({ sessionDir: getRemoteSessionDir(), pid: process.pid });
+  const target = resolveRemoteTarget({ sessionDir, pid: process.pid });
   const rpc = (method, params) => callRemote(target, method, params);
   const key = key => rpc('key', { key });
   const type = text => rpc('type', { text });
@@ -307,7 +308,7 @@ let ctl;
 try {
   ctl = await runHeadlessRemoteTui({
     onFrame: frame => { rawFrame = frame; },
-    cols: 140, rows: 42, skipInitialRefresh: true, allowMutations: true,
+    sessionDir, cols: 140, rows: 42, skipInitialRefresh: true, allowMutations: true,
     suppressTelemetry: true, exitFn: () => {}, ...seed(),
   });
   const ui = driver(ctl.state);

@@ -10,7 +10,6 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   getRemoteSessionDir,
-  listLocalSessions,
   getSessionDescriptorPath,
   readSessionDescriptor,
 } from '../src/remote/protocol.js';
@@ -471,15 +470,21 @@ export function modalCoverage(captured, systemInfoOptedOut) {
 
 // Start a separate process so module-level home paths, config and the session
 // registry all point at a fresh sandbox before the TUI or backup engine loads.
-export async function runSandboxJourneys(signal) {
+export async function runSandboxJourneys(signal, onSessionDir) {
   const fixture = createSandboxFixture(fs.realpathSync(os.tmpdir()));
+  let socketDir;
   try {
     const env = buildJourneyEnv(fixture);
+    // A long TMPDIR can force an IPC fallback outside the fixture. Own a
+    // short directory before spawn, even if no session descriptor is published.
+    if (process.platform !== 'win32') {
+      socketDir = fs.mkdtempSync(path.join(fs.realpathSync('/tmp'), 'hm-journey-'));
+      env.HM_SMOKE_SESSION_DIR = socketDir;
+    }
+    onSessionDir?.(socketDir || getRemoteSessionDir({ cacheDir: env.HM_CACHE_DIR }));
     const result = await execAsync(process.execPath, [path.join(__dirname, 'lib', 'smoke-journeys.mjs')], {
       env, cwd: fixture.workspaceDir, signal, timeoutMs: 90_000, waitForClose: true,
     });
-    // Only the worker's private registry may prune a fallback POSIX socket.
-    if (result.status !== 0) listLocalSessions({ cacheDir: env.HM_CACHE_DIR });
     if (result.aborted) throw makeAbortError(signal.reason);
     const parsed = parseJsonSafe(result.stdout);
     if (result.status !== 0 || !parsed.ok || !Array.isArray(parsed.value?.frames)) {
@@ -488,6 +493,7 @@ export async function runSandboxJourneys(signal) {
     return parsed.value;
   } finally {
     fixture.cleanup();
+    if (socketDir) fs.rmSync(socketDir, { recursive: true, force: true, maxRetries: 3 });
   }
 }
 
