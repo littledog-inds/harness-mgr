@@ -610,7 +610,7 @@ test('#302: corrupt or unrecognized usage-stats.json fails closed without modify
 // private profile inside the real worker, leaving its entry point and data intact.
 function isolateWorkerProfile(t) {
   const { Worker } = threads;
-  const preload = new URL('./helpers/telemetry-profile.js', import.meta.url).href;
+  const preload = new URL('../helpers/telemetry-profile.js', import.meta.url).href;
   const mock = t.mock.method(threads, 'Worker', function (url, options) {
     return new Worker(url, { ...options, execArgv: ['--import', preload] });
   });

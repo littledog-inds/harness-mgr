@@ -4,16 +4,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { fileURLToPath } from 'node:url';
-import { expandTsconfigPattern, typecheckedFiles } from './helpers/typecheck-coverage.js';
-import { measureSource } from '../scripts/lib/size-ratchet.mjs';
-import { extractCliMetadataFromSource } from '../scripts/cli-matrix.mjs';
+import { expandTsconfigPattern, typecheckedFiles } from '../helpers/typecheck-coverage.js';
+import { measureSource } from '../../scripts/lib/size-ratchet.mjs';
+import { extractCliMetadataFromSource } from '../../scripts/cli-matrix.mjs';
 
-import * as shared from '../src/cli/shared.js';
-import { DEFAULT_REPO_ROOT } from '../src/cli/shared/constants.js';
+import * as shared from '../../src/cli/shared.js';
+import { DEFAULT_REPO_ROOT } from '../../src/cli/shared/constants.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const REPO_ROOT = path.resolve(__dirname, '..');
+const REPO_ROOT = path.resolve(__dirname, '../..');
 
 // Exact public API of src/cli/shared.js before the #871 modularization.
 const EXPECTED_SHARED_EXPORTS = [
@@ -194,7 +194,7 @@ test('#871: src/cli/shared.js is a thin facade preserving the exact pre-split pu
   assert.ok(measureSource(facadeSrc).lines <= 200, 'facade stays thin');
 
   for (const [name, file] of Object.entries(SUBMODULE_HOME)) {
-    const mod = await import(`../src/cli/shared/${file}`);
+    const mod = await import(`../../src/cli/shared/${file}`);
     assert.ok(name in mod, `src/cli/shared/${file} must export ${name}`);
     assert.strictEqual(shared[name], mod[name], `shared.${name} must be the src/cli/shared/${file} implementation`);
   }

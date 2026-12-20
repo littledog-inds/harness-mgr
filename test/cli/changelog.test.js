@@ -11,12 +11,13 @@ import {
   selectRecentNpmReleases,
   writeVersionCache,
 } from '../../src/versions.js';
-import { isolateCoordProfile } from '../helpers/coord-ancestors.js';
+import { isolateWindowsCoordProfile } from '../helpers/coord-ancestors.js';
 import { rmTemp } from '../helpers/rm-temp.js';
 
-test('#524: transient release-note failures are never written to version-cache.json and poisoned entries are ignored on read', async (t) => {
-  // Other workers can invalidate the shared Windows profile while the cache lock checks its ancestors.
-  if (process.platform === 'win32') isolateCoordProfile(t);
+// Windows cache locks use the account profile even with a private cacheDir.
+test.beforeEach(isolateWindowsCoordProfile);
+
+test('#524: transient release-note failures are never written to version-cache.json and poisoned entries are ignored on read', async () => {
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-notes-524-'));
   try {
     const cacheOpts = { cacheDir: tempRoot };
@@ -203,6 +204,9 @@ test('#524: npm release listing filters prerelease/platform tags and respects --
     });
     assert.match(unicodeNotes.body, /• v0\.175\.0/);
     assert.doesNotMatch(unicodeNotes.body, /alpha|win32|darwin|linux/);
+
+    const stored = readVersionCache({ cacheDir: tempRoot })['notes:codex'];
+    assert.equal(stored?.data?.body, unicodeNotes.body, 'persist the Unicode notes before the ASCII cache hit');
 
     // Cached read with ascii: true must convert bullets cleanly to ASCII `-`
     const asciiCached = await fetchReleaseNotes(codex, {
