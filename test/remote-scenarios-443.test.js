@@ -174,10 +174,16 @@ test('#443: corrupt-cache plants malformed state and symlink traps inside the ro
 
 // Windows verifies ownership before publishing a session and again on each --session read.
 const sessionTimeoutMs = Math.max(20_000, resolveHeadlessReadyTimeoutMs(undefined));
-const scenarioTimeoutMs = process.platform === 'win32' ? sessionTimeoutMs * 3 : 60_000;
+const sessionCommandMs = Math.max(30_000, sessionTimeoutMs);
+const shutdownMs = 20_000;
+
+// Include startup, each sequential --session command (including wait and quit), and teardown.
+function scenarioTimeoutMs(commands) {
+  return process.platform === 'win32' ? sessionTimeoutMs + commands * sessionCommandMs + shutdownMs + 10_000 : 60_000;
+}
 
 function runCli(args, env) {
-  const timeout = args.includes('--session') ? Math.max(30_000, sessionTimeoutMs) : 30_000;
+  const timeout = args.includes('--session') ? sessionCommandMs : 30_000;
   return spawnSync(process.execPath, [BIN, ...args], { env: { ...process.env, ...env }, encoding: 'utf8', timeout });
 }
 
@@ -229,7 +235,6 @@ async function runScenario(t, scenario, check, extraArgs = []) {
   });
   let stderr = '';
   child.stderr.on('data', (d) => (stderr += d));
-  const exited = new Promise((resolve) => child.once('exit', resolve));
   t.after(() => child.kill('SIGKILL'));
 
   const sessionDir = path.join(cacheDir, 'remote');
@@ -242,12 +247,15 @@ async function runScenario(t, scenario, check, extraArgs = []) {
   remote('wait', '--idle', '--timeout', '15s');
   await check(remote, tmp);
   remote('quit');
-  assert.equal(await exited, 0, stderr);
+  await waitForCondition(() => child.exitCode !== null || child.signalCode !== null, {
+    label: `${scenario} wrapper exit`, timeoutMs: shutdownMs,
+  });
+  assert.equal(child.exitCode, 0, stderr);
   assert.equal(stderr, '');
   assert.deepEqual(fs.readdirSync(tmp).filter((n) => n.startsWith('hm-sandbox-')), [], 'sandbox root was left behind');
 }
 
-test('#443 E2E: bundled-utils', { timeout: scenarioTimeoutMs }, (t) =>
+test('#443 E2E: bundled-utils', { timeout: scenarioTimeoutMs(6) }, (t) =>
   runScenario(t, 'bundled-utils', (remote) => {
     remote('action', 'filter', 'utility');
     // The inspector shows the source of the selected row only.
@@ -257,14 +265,14 @@ test('#443 E2E: bundled-utils', { timeout: scenarioTimeoutMs }, (t) =>
   })
 );
 
-test('#443 E2E: shadowed-path', { timeout: scenarioTimeoutMs }, (t) =>
+test('#443 E2E: shadowed-path', { timeout: scenarioTimeoutMs(4) }, (t) =>
   runScenario(t, 'shadowed-path', (remote) => {
     remote('action', 'filter', 'utility');
     assert.match(remote('screen'), /bat/);
   })
 );
 
-test('#443 E2E: offline', { timeout: scenarioTimeoutMs }, (t) =>
+test('#443 E2E: offline', { timeout: scenarioTimeoutMs(5) }, (t) =>
   runScenario(t, 'offline', (remote) => {
     assert.match(remote('screen'), /Claude Code/);
     remote('key', 'r');
@@ -272,7 +280,7 @@ test('#443 E2E: offline', { timeout: scenarioTimeoutMs }, (t) =>
   })
 );
 
-test('#443 E2E: corrupt-cache', { timeout: scenarioTimeoutMs }, (t) =>
+test('#443 E2E: corrupt-cache', { timeout: scenarioTimeoutMs(8) }, (t) =>
   runScenario(t, 'corrupt-cache', (remote, tmp) => {
     assert.match(remote('screen'), /Claude Code/);
     remote('key', 'r');
@@ -435,7 +443,7 @@ test('#443: an already-aborted foreground run starts nothing', async () => {
   await assert.rejects(runSandboxForeground({ signal: AbortSignal.abort() }), { name: 'AbortError' });
 });
 
-test('#443 E2E: killing the foreground wrapper stops the session', { timeout: scenarioTimeoutMs }, async (t) => {
+test('#443 E2E: killing the foreground wrapper stops the session', { timeout: scenarioTimeoutMs(0) }, async (t) => {
   const cacheDir = tempDir(t);
   const tmp = tempDir(t);
   const env = { ...withoutV8Coverage(), HM_CACHE_DIR: cacheDir, HM_CONFIG_DIR: tempDir(t), TMPDIR: tmp, TEMP: tmp, TMP: tmp };
@@ -450,7 +458,7 @@ test('#443 E2E: killing the foreground wrapper stops the session', { timeout: sc
   wrapper.kill('SIGKILL');
   if (process.platform !== 'win32') {
     // Only the session removes the root here, and only on its way out (a zombie PID would still look alive).
-    await waitForCondition(() => !fs.existsSync(root), { label: 'sandbox root removal', timeoutMs: 20_000 });
+    await waitForCondition(() => !fs.existsSync(root), { label: 'sandbox root removal', timeoutMs: shutdownMs });
     return;
   }
   // Windows terminates the child together with its parent, before it can remove anything.
@@ -460,7 +468,7 @@ test('#443 E2E: killing the foreground wrapper stops the session', { timeout: sc
     } catch {
       return true;
     }
-  }, { label: 'sandbox session exit', timeoutMs: 20_000 });
+  }, { label: 'sandbox session exit', timeoutMs: shutdownMs });
 });
 
 // The wrapper can die while the TUI is still starting, which is a bare `process.exit()`: the
@@ -544,7 +552,7 @@ test('#443: automatic icon mode does not scan host terminal profiles', () => {
   assert.equal(resolveIconMode('nerd', null, { env: {} }).mode, 'nerd');
 });
 
-test('#443 E2E: a refused browser action is not reported as opened', { timeout: scenarioTimeoutMs }, (t) =>
+test('#443 E2E: a refused browser action is not reported as opened', { timeout: scenarioTimeoutMs(9) }, (t) =>
   runScenario(t, 'offline', (remote) => {
     remote('action', 'tab', 'discover');
     const refusals = () => JSON.parse(remote('state', '--json')).notice?.text || '';
