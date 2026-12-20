@@ -39,7 +39,7 @@ import {
   serializeConPtyPlan,
   splitUtf8ByteChunks,
 } from '../../scripts/lib/pty-harness.mjs';
-import { formatUsage, parseCliArgs } from '../../scripts/pty-suite.mjs';
+import { formatUsage, hoverSteps, parseCliArgs, runHoverScenario } from '../../scripts/pty-suite.mjs';
 
 // ---------------------------------------------------------------------------
 // 1. Cross-platform unit & contract tests (Linux / macOS / Windows / WSL)
@@ -190,6 +190,13 @@ test('#651: evaluatePosixPtyRestore and evaluateConPtyConsoleRestore enforce str
     failures: [],
   });
 
+  const hover = { ...goodPosix, sawHoverOn: true };
+  const requireHover = { expectHoverMode: true };
+  assert.equal(evaluatePosixPtyRestore(hover, '', requireHover).ok, true);
+  assert.equal(evaluatePosixPtyRestore(goodPosix, '', requireHover).ok, false);
+  assert.equal(evaluatePosixPtyRestore({ ...hover, sawMouseOff: false }, '', requireHover).ok, false);
+  assert.equal(evaluatePosixPtyRestore({ ...hover, sawMouseOn: false }, '', requireHover).ok, false);
+
   const badPosix = evaluatePosixPtyRestore({ ...goodPosix, restoredEcho: false, sawMouseOff: false }, 'TypeError: boom');
   assert.equal(badPosix.ok, false);
   assert.ok(badPosix.failures.some((f) => f.includes('ECHO')));
@@ -282,6 +289,18 @@ test('#651: serializeConPtyPlan, splitUtf8ByteChunks, and pty-suite CLI parser w
   assert.equal(parseCliArgs(['--json']).json, true);
   assert.ok(parseCliArgs(['--bogus']).error);
   assert.match(formatUsage(), /scripts\/pty-suite\.mjs/);
+});
+
+test('#1404: ConPTY transports motion without clicks, both F6 directions and footer checks', () => {
+  const plan = serializeConPtyPlan({ targetExe: process.execPath, cwd: os.tmpdir(), steps: hoverSteps() });
+  const writes = plan.split('\n').filter(line => line.startsWith('STEP=write_b64|'))
+    .map(line => Buffer.from(line.split('|')[1], 'base64').toString());
+  assert.deepEqual(writes, [
+    '2', '\x1b[<35;9;5M', '\x1b[<35;9;4M', '\x1b[17~', '\x1b[17;2~', '\x1b[H',
+    '\x1b[<35;112;4M', '\x1b[<35;114;8M', 'q',
+  ]);
+  assert.equal(plan.match(/^STEP=hover_chip\|/gm)?.length, 2);
+  assert.equal(plan.match(/^STEP=wait_discover\|/gm)?.length, 10);
 });
 
 test('#651: POSIX PTY Python driver and Windows ConPTY C# driver satisfy static source contracts', () => {
@@ -398,6 +417,34 @@ describe('#651: Real OS POSIX PTY terminal-emulator suite (Linux/macOS)', () => 
 
   after(() => {
     if (sandbox) rmTemp(sandbox.tmp);
+  });
+
+  test('#1404: startup resets, partial resets and late enables cannot pass as mouse restoration', (t) => {
+    if (!py.ok) return t.skip(py.reason);
+    const probe = String.raw`
+import runpy, sys
+flags = runpy.run_path(sys.argv[1])["mouse_flags"]
+click = b"\x1b[?1000h\x1b[?1006h"
+hover = b"\x1b[?1003h\x1b[?1006h"
+reset = b"\x1b[?1003l\x1b[?1000l\x1b[?1006l"
+frame = b"\x1b[?2026h"
+end = b"\x1b[?1049l"
+for mode in (click, hover):
+    start = reset + mode + frame
+    assert flags(start + reset + end) == dict(sawMouseOn=True, sawHoverOn=mode == hover, sawMouseOff=True)
+    for bad in (end, reset[8:] + end, reset[:-8] + end, reset + mode + end, reset + frame + end, end + reset):
+        assert not flags(start + bad)["sawMouseOff"]
+assert not flags(frame + hover + reset + end)["sawHoverOn"]
+assert not flags(hover[:8] + frame + hover[8:] + reset + end)["sawMouseOn"]
+`;
+    const res = spawnSync(py.bin, ['-B', '-c', probe, POSIX_PTY_DRIVER_PATH], { shell: false, encoding: 'utf8' });
+    assert.equal(res.status, 0, res.stderr);
+  });
+
+  test('#1404: SGR motion and F6 change Discover help without moving selection on a real PTY', (t) => {
+    if (!py.ok) return t.skip(py.reason);
+    const result = runHoverScenario('posix:hover', { pyBin: py.bin });
+    assert.equal(result.ok, true, JSON.stringify(result.details));
   });
 
   test('#1308: POSIX resize and teardown tolerate child exit and close both PTY ends independently', (t) => {
@@ -691,6 +738,19 @@ describe('#651: Real Windows ConPTY harness for hm and hm.exe PE launcher', () =
     if (sandbox) rmTemp(sandbox.tmp);
     if (buildTmp) rmTemp(buildTmp);
   });
+
+  for (const label of ['hm-node', 'hm-exe']) {
+    test('#1404: ConPTY hover, F6 and console restoration for ' + label, (t) => {
+      if (!compiler.ok) return t.skip(compiler.error);
+      const node = label === 'hm-node';
+      const result = runHoverScenario('conpty:' + label + ':hover', {
+        driverExe,
+        targetExe: node ? process.execPath : stagedLauncher.exePath,
+        targetArgs: node ? [HM_BIN] : [],
+      });
+      assert.equal(result.ok, true, JSON.stringify(result.details));
+    });
+  }
 
   test('ConPTY rejects invalid dimensions before conversion to a Win32 COORD', (t) => {
     if (process.platform !== 'win32' || !compiler.ok) {

@@ -1037,6 +1037,7 @@ test('#774, #1087, #1396: CI Gate accepts non-docs macOS skips on merge groups a
 const CHECKOUT_WITHOUT_CREDENTIALS = /uses: actions\/checkout@[0-9a-f]{40} # v7\.\d+\.\d+\n {8}with:\n(?: {10}\S.*\n)*? {10}persist-credentials: false\n/;
 
 const LIVE_SUITES = [
+  'npm run test:pty',
   'npm run test:cli:matrix',
   'npm run test:e2e:mcp',
   'npm run test:e2e:lifecycle',

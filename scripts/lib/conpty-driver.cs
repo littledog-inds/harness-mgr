@@ -1186,6 +1186,39 @@ internal static class HmConPtyDriver
                                 if (settleMs > 0) Thread.Sleep(settleMs);
                                 stepResultsJson.Add("{\"index\":" + idx + ",\"type\":\"write_b64\",\"ok\":" + (ok ? "true" : "false") + "}");
                             }
+                            else if (stype == "hover_chip")
+                            {
+                                int col = 0;
+                                lock (screen)
+                                {
+                                    string header = screen.RowText(1);
+                                    for (int j = 1; j < parts.Length; j++)
+                                    {
+                                        string label = Encoding.UTF8.GetString(Convert.FromBase64String(parts[j]));
+                                        int pos = header.IndexOf(label, StringComparison.Ordinal);
+                                        if (pos < 0) continue;
+                                        col = pos + label.Length / 2 + 1;
+                                        break;
+                                    }
+                                }
+                                bool ok = col > 0 && WritePipeAll(input, Encoding.ASCII.GetBytes("\x1b[<35;" + col + ";1M"));
+                                stepResultsJson.Add("{\"index\":" + idx + ",\"type\":\"hover_chip\",\"ok\":" + (ok ? "true" : "false") + "}");
+                            }
+                            else if (stype == "wait_discover")
+                            {
+                                string needle = Encoding.UTF8.GetString(Convert.FromBase64String(parts[1]));
+                                bool ok = WaitUntil(stepTimeoutMs, delegate()
+                                {
+                                    lock (screen)
+                                    {
+                                        string title = screen.RowText(3);
+                                        return title.Contains("Discover") && title.Contains(" 1/") &&
+                                            screen.RowText(7).Contains("| > ") && screen.RowText(screen.Rows).Contains(needle);
+                                    }
+                                }, pi.hProcess);
+                                stepResultsJson.Add("{\"index\":" + idx + ",\"type\":\"wait_discover\",\"ok\":" +
+                                    (ok ? "true" : "false") + ",\"contains\":" + JsonEscape(needle) + "}");
+                            }
                             else if (stype == "wait_screen")
                             {
                                 if (parts.Length < 2) throw new FormatException("Malformed wait_screen step: " + steps[idx]);
