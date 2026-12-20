@@ -471,11 +471,9 @@ test('#1190: artifact Tier 3 remediation emits valid hm commands (no hm config s
     }
   }
 
-  assert.throws(
-    () => validateHmCommand('hm config set keep-backup off'),
-    (err) => err?.code === 'UNKNOWN_SUBCOMMAND',
-    'validateHmCommand must reject invalid hm config set syntax'
-  );
+  // The CLI checks argument counts before the docs helper checks the config key.
+  assert.throws(() => validateHmCommand('hm config set keep-backup off'), { code: 'UNEXPECTED_ARG' });
+  assert.throws(() => validateHmCommand('hm config set'), { code: 'UNKNOWN_SUBCOMMAND' });
 
   // Execute the emitted `hm config keep-backup off` command end-to-end against the real CLI
   const tmp = makeTempDir('hm-cli-1190-');

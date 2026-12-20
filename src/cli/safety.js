@@ -96,6 +96,58 @@ function validateUpdateRoute(spec, flags, positional) {
   return route;
 }
 
+// Check subcommand-specific limits here so startup also skips migration on usage errors.
+// Never echo extra values: they can contain private registry or feed URLs.
+function checkArgumentCount(args, max, usage) {
+  if (args.length <= max) return;
+  throw new CliError('Too many arguments.', {
+    exitCode: 2,
+    code: 'UNEXPECTED_ARG',
+    usage,
+    hint: usage,
+  });
+}
+
+/** @param {string[]} args */
+function validateConfigArguments(args) {
+  const key = args[0]?.toLowerCase();
+  const action = args[1]?.toLowerCase();
+  if (key === 'show' || key === 'reset' || key === 'purge') {
+    return checkArgumentCount(args, 1, `hm config ${key}`);
+  }
+  if (key === 'pin') return checkArgumentCount(args, 3, 'hm config pin <harness-id> <version|off>');
+  if (key === 'keybindings') {
+    return checkArgumentCount(args, action === 'reset' ? 2 : 3, 'hm config keybindings [reset|<scope.action> <key|default>]');
+  }
+  if (key === 'ignore' || key === 'ignored') return checkArgumentCount(args, 3, 'hm config ignore <harness-id> <on|off>');
+  if (key === 'skill-pins' || key === 'pinned-skill-overrides') {
+    return checkArgumentCount(args, action === 'remove' ? 3 : 2, 'hm config pinned-skill-overrides [clear|remove <skill>]');
+  }
+  if (key === 'backup-retention' || key === 'backup.retention') {
+    return checkArgumentCount(args, 3, 'hm config backup-retention <tier> <count>');
+  }
+  if (key === 'backup') {
+    const sub = action?.trim();
+    if (sub === 'retention') return checkArgumentCount(args, 4, 'hm config backup retention <tier> <count>');
+    return checkArgumentCount(args, !sub || sub === 'show' ? 2 : 3, 'hm config backup [show|<setting> <value>]');
+  }
+  if ((key === 'discover' || key === 'discover-feeds' || key?.startsWith('discover.')) && !key.startsWith('discover.feeds.')) {
+    const sub = action?.trim();
+    return checkArgumentCount(args, sub === 'enable' || sub === 'disable' ? 3 : 2, 'hm config discover [show|reset|enable <id>|disable <id>]');
+  }
+  checkArgumentCount(args, 2, 'hm config <key> <value>');
+}
+
+/** @param {string[]} args */
+function validateFeedArguments(args) {
+  const sub = (args[1] || 'list').trim().toLowerCase();
+  if (sub === 'list') return checkArgumentCount(args, 2, 'hm discover feeds list');
+  if (sub === 'add') return checkArgumentCount(args, 4, 'hm discover feeds add <url> [id]');
+  if (sub === 'refresh') return checkArgumentCount(args, 3, 'hm discover feeds refresh [id]');
+  if (sub === 'remove') return checkArgumentCount(args, 3, 'hm discover feeds remove <id|url>');
+  if (sub === 'enable' || sub === 'disable') checkArgumentCount(args, 3, `hm discover feeds ${sub} <id>`);
+}
+
 /**
  * Validate flags and positionals for one subcommand, rejecting selectors that would silently widen scope.
  *
@@ -105,6 +157,8 @@ function validateUpdateRoute(spec, flags, positional) {
 export function validateInvocation(spec, flags, positional, cliScope = undefined) {
   if (spec.name === 'update') return validateUpdateRoute(spec, flags, positional);
   validateFlagsForSpec(spec, flags, positional);
+  if (spec.name === 'config') validateConfigArguments(positional);
+  if (spec.name === 'discover' && positional[0]?.toLowerCase() === 'feeds') validateFeedArguments(positional);
   if (['install', 'uninstall', 'mcp-server'].includes(spec.name)) {
     const server = spec.name === 'mcp-server';
     const action = server ? positional[0] : positional[0]?.toLowerCase() === 'mcp-hm' ? spec.name : null;
