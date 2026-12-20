@@ -3176,13 +3176,16 @@ export function detectReviewerFallbackReason(result, reviewer, { isPreCommit = f
   }
   // Malformed streams can hide a blocking verdict. Never retry them on a stderr quota message.
   if (reviewer === 'agy' && result.reviewerError === 'incomplete_stream') return null;
-  if (reviewer === 'agy' && result.agyDiagnostic) return result.agyDiagnostic;
 
   // Truncation can remove an exec marker. Only trust diagnostics near the end of the transcript.
   const stderrText = extractReviewerDiagnosticText(result.stderrTruncated ? stderr.replace(/\x1b\[[0-9;]{0,64}m/g, '') : stderr);
   const diagnosticStderr = result.stderrTruncated
     ? stderrText.split('\n').slice(-8).filter(isCodexErrorLine).join('\n')
     : stderrText;
+  // On a stream error, response is partial review text, even if it looks like a provider error.
+  if (reviewer === 'agy' && result.reviewerError === 'error') {
+    return result.agyDiagnostic ?? matchReviewerDiagnostic(diagnosticStderr, reviewer);
+  }
   const diagnosticStdout = extractReviewerDiagnosticText(assessment.finalSection);
 
   if (result.code === 0 && assessment.hasNativeComments) return null;

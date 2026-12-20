@@ -3705,6 +3705,20 @@ test('#1301: malformed agy streams cannot hide a block behind a quota diagnostic
   }
 });
 
+test('#1301: partial agy reviews cannot trigger fallback on a stream error', () => {
+  for (const response of ['The endpoint allows unauthorized requests.', 'HTTP 429']) {
+    const stdout = agyResult(response, { status: 'ERROR', error: 'timeout' });
+    for (const code of [0, 1]) {
+      const result = parseAgyResult({ code, stdout, stderr: '' });
+      assert.equal(didReviewPass(result, 'agy'), false);
+      for (const isPreCommit of [false, true]) {
+        assert.equal(detectReviewerFallbackReason(result, 'agy', { isPreCommit }), null);
+        assert.equal(detectReviewerFallbackReason({ ...result, stderr: 'HTTP 429' }, 'agy', { isPreCommit }), 'HTTP 429');
+      }
+    }
+  }
+});
+
 test('#1301: agy stream errors retain fallback diagnostics without exposing provider details or overriding a block', () => {
   const fields = { status: 'ERROR', error: 'HTTP 429: private diagnostic' };
   for (const response of ['', 'VERDICT: BLOCK']) {
