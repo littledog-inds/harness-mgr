@@ -2564,8 +2564,8 @@ async function runBatch(items, concurrency, fn) {
   return results;
 }
 
-const SETUP_BACKUP_CASE_ID = 'setup:backup:create';
-const SETUP_BACKUP_ARGS = ['backup', 'create', '--note', 'matrix-seed', '--json'];
+export const SETUP_BACKUP_CASE_ID = 'setup:backup:create';
+export const SETUP_BACKUP_ARGS = ['backup', 'create', '--note', 'matrix-seed', '--json'];
 const REMOTE_TOKEN_FILE_NAME = 'remote-token.txt';
 const SEED_BACKUP_PLACEHOLDER = '<seed-backup-id>';
 // Subaction to put before a value flag so the command line is otherwise well formed.

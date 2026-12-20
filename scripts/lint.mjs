@@ -37,6 +37,7 @@ import {
 import { CODEQL_PATTERN_RULES, checkCodeqlPatterns } from './lib/codeql-patterns.mjs';
 import { checkWorkflowLint, formatWorkflowToolStatus } from './lib/workflow-lint.mjs';
 import { checkEmptyCatches } from './lib/empty-catch.mjs';
+import { runFeatureGate, summary as featureSummary } from './check-feature-coverage.mjs';
 import { checkSizeRatchet } from './lib/size-ratchet.mjs';
 
 export { buildExternalEnv, extractModuleSpecifiers, extractWindowsNpmNodeShimScript, resolveExternalNodeTool };
@@ -1081,6 +1082,7 @@ function main() {
     requireWorkflowLint: cli.requireWorkflowLint,
     skipWorkflowLint: cli.skipWorkflowLint,
   });
+  const features = runFeatureGate();
   const sizeRes = checkSizeRatchet({ root: REPO_ROOT });
 
   const allErrors = [
@@ -1097,6 +1099,7 @@ function main() {
     ...codeqlRes.errors,
     ...workflowRes.errors,
     ...sizeRes.errors,
+    ...features.errors,
   ];
 
   console.log(`[lint] syntax:   ${syntaxRes.ok ? 'OK' : 'FAIL'} (${syntaxRes.count} JS/MJS files)`);
@@ -1119,6 +1122,7 @@ function main() {
   console.log(`[lint] package:  ${pkgRes.ok ? 'OK' : 'FAIL'} (package.json)`);
   console.log(`[lint] registry: ${regRes.ok ? 'OK' : 'FAIL'} (${regRes.count} validated catalog entries)`);
   console.log(`[lint] feeds:    ${feedsRes.ok ? 'OK' : 'FAIL'} (${feedsRes.count} validated discovery feed snapshots)`);
+  console.log(`[lint] features: ${featureSummary(features)}`);
   console.log(`[lint] size:     ${sizeRes.ok ? 'OK' : 'FAIL'} (${sizeRes.count} files in bin/ + src/; ${sizeRes.tracked ?? 0} baselined)`);
   for (const w of sizeRes.warnings) console.warn(`[lint] warning: ${w}`);
   if (gitleaksRes.skipped) {
