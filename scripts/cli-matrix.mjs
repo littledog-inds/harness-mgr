@@ -1198,9 +1198,20 @@ export function extractCliMetadataFromSource(repoRoot = DEFAULT_REPO_ROOT) {
   }
 
   const errorsBeforeShared = inputErrors.length;
-  const sharedSrc = rootIsDir ? readRequired('src/cli/shared.js') : '';
+  const sharedFacadeSrc = rootIsDir ? readRequired('src/cli/shared.js') : '';
+  const sharedSubDir = path.join(repoRoot, 'src', 'cli', 'shared');
+  const sharedSubFiles =
+    rootIsDir && fs.existsSync(sharedSubDir)
+      ? fs
+          .readdirSync(sharedSubDir, { withFileTypes: true })
+          .filter((entry) => entry.isFile() && entry.name.endsWith('.js'))
+          .map((entry) => entry.name)
+          .sort((a, b) => a.localeCompare(b))
+      : [];
+  const sharedParts = [sharedFacadeSrc, ...sharedSubFiles.map((name) => readOpt(`src/cli/shared/${name}`) || '')];
+  const sharedSrc = sharedParts.join('\n');
   // Older checkouts keep both the parser and command specs in shared.js.
-  const tokens = tokenizeJs(sharedSrc);
+  const tokens = tokenizeJs(sharedFacadeSrc);
   const hasSeparateSpecs = tokens.some((token, index) =>
     token.type === 'string' && token.value === './command-specs.js' &&
     tokens[index - 1]?.type === 'ident' && tokens[index - 1].value === 'from'
@@ -1250,6 +1261,11 @@ export function extractCliMetadataFromSource(repoRoot = DEFAULT_REPO_ROOT) {
       const src = readOpt(rel) || '';
       implementedFlagsByFile.set(rel, extractFlagsHasCalls(src));
     }
+  }
+  for (const name of sharedSubFiles) {
+    const rel = `src/cli/shared/${name}`;
+    const src = readOpt(rel) || '';
+    implementedFlagsByFile.set(rel, extractFlagsHasCalls(src));
   }
 
   const man = extractManMetadata(manSrc);

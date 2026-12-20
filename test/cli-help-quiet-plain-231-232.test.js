@@ -656,6 +656,9 @@ test('#232: -q/--quiet suppresses informational stdout across mutating/refresh/d
     assert.equal(refreshOk.status, 0, `hm refresh -q stderr=${refreshOk.stderr}`);
     assert.equal(refreshOk.stdout, '', 'hm refresh -q must suppress informational stdout');
     assert.equal(refreshOk.stderr, '');
+    // The seeded record has no source. A successful refresh must write a new record.
+    const cache = JSON.parse(fs.readFileSync(path.join(sandbox.cacheDir, 'self-update-cache.json'), 'utf8'));
+    assert.ok(['npm', 'github'].includes(cache.source));
     if (process.platform === 'win32') {
       const coordDir = path.join(os.userInfo().homedir, CACHE_COORD_DIR_NAME);
       assert.ok(fs.statSync(coordDir).isDirectory(), 'refresh must use the private coordination directory');

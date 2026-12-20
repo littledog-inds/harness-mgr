@@ -186,7 +186,7 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | --- | --- |
 | `runDirectInteractiveSpawn` | Spawns the chosen agent CLI interactively with shell: false and forwards AbortSignal cancellation. |
 
-### [`src/cli/shared.js`](../src/cli/shared.js)
+### [`src/cli/shared/pager.js`](../src/cli/shared/pager.js)
 
 | Symbol | Boundary |
 | --- | --- |
@@ -1092,7 +1092,7 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | --- | --- |
 | `cmdSbom` | Writes redacted CycloneDX 1.6 SBOM files atomically (0600) only after fail-closed secret scanning and symlink/UNC refusal. |
 
-### [`src/cli/shared.js`](../src/cli/shared.js)
+### [`src/cli/shared/context.js`](../src/cli/shared/context.js)
 
 | Symbol | Boundary |
 | --- | --- |

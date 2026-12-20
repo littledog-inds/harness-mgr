@@ -319,6 +319,15 @@ function formatGeometrySummary(g) {
   return lines.join('\n');
 }
 
+function validateRemoteSubcommandFlags(sub, flags, ctx) {
+  if (sub !== 'spawn' && (flags.has('--sandbox') || (ctx.cliScenario ?? null) !== null)) {
+    throw usageError('`--sandbox` and `--scenario` are only valid with `hm remote spawn`.', 'INVALID_OPTION');
+  }
+  if (sub !== 'compare' && (flags.has('--dry-run') || flags.has('-n'))) {
+    throw usageError('`--dry-run` and `-n` are only valid with `hm remote compare`.', 'INVALID_OPTION');
+  }
+}
+
 /**
  * @feature remote-control
  * @boundary Dispatches hm remote client subcommands (refused under the kill-switch), sanitizes all server-returned text, withholds spawn tokens unless --show-token, and replays only confirmed navigation steps against headless sessions.
@@ -360,9 +369,7 @@ export async function cmdRemote(ctx, deps = {}) {
 
   const sandbox = flags.has('--sandbox');
   const scenario = ctx.cliScenario ?? null;
-  if (sub !== 'spawn' && (sandbox || scenario !== null)) {
-    throw usageError('`--sandbox` and `--scenario` are only valid with `hm remote spawn`.', 'INVALID_OPTION');
-  }
+  validateRemoteSubcommandFlags(sub, flags, ctx);
 
   if (sub === 'sessions' || sub === 'ls' || sub === 'list') {
     const sessions = cleanRemoteValue(listLocalSessions());
