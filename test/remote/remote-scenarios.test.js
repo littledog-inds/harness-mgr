@@ -234,8 +234,10 @@ test('#443: wait for the final stderr chunk after an early wrapper exit', async 
   const child = { exitCode: 1, signalCode: null, stderr: { closed: false } };
   let stderr = '';
   const session = waitForSession(child, tempDir(t), 'sandbox', () => stderr);
-  stderr = 'Windows identity check failed: spawnSync powershell.exe ETIMEDOUT';
-  child.stderr.closed = true;
+  setImmediate(() => {
+    stderr = 'Windows identity check failed: spawnSync powershell.exe ETIMEDOUT';
+    child.stderr.closed = true;
+  });
   await assert.rejects(session, /sandbox exited before startup \(1\): Windows identity check failed: .*ETIMEDOUT/);
 });
 
