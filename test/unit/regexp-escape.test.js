@@ -23,7 +23,11 @@ test('#1341: bundle redaction and leak checks agree on literal identities and wo
   const raw = 'a+B 9-BOX App(2) c:\\work\\A+b[1] AAb App2';
   const clean = redactEnterpriseText(raw, ctx);
   assert.equal(clean, '[USER] [HOST] [REDACTED_REPO] <workspace> AAb App2');
-  assert.equal(verifyBundleRedaction(raw, ctx).passed, false);
+  const { passed, checks } = verifyBundleRedaction(raw, ctx);
+  assert.equal(passed, false);
+  for (const category of ['usernames', 'hostnames', 'workRepoNames', 'homeAndWorkspacePaths']) {
+    assert.equal(checks[category].leaksFound, 1, category);
+  }
   assert.equal(verifyBundleRedaction(clean, ctx).passed, true);
   assert.equal(redactErrorText('a+B 9-BOX AAb', { username: 'A+b', hostname: '9-box' }), '[USER] [HOST] AAb');
 });
