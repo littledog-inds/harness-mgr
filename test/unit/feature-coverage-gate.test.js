@@ -122,3 +122,36 @@ test('removing real suite IDs breaks their mappings, including loop-dispatched M
     assert.ok(errors.some(error => error.endsWith(' -> ' + ref)), ref);
   }
 });
+
+test('exit-2 usage checks and help after positional arguments cannot cover a command', () => {
+  const index = scenarioIndex([
+    { category: 'options', id: 'missing', args: ['errors', 'import'], expectExit: [2] },
+  ], suite => suite === 'e2e-lifecycle-smoke'
+    ? "runHm(sandbox, ['backup', 'restore', id, '--help']); runHm(sandbox, ['install', item.id, '-h']);" : '');
+  assert.equal(index.size, 0);
+});
+
+test('remote sandbox commands and the bug-report CLI fallback count independently of RPC', () => {
+  const index = scenarioIndex([], suite => suite === 'smoke-remote' ? `
+    const remoteJson = subArgs => { return remoteCliJson(subArgs, true); };
+    remoteJson(['bug-report', '--title', 'Preview']);
+    remoteJson(['state']);
+    runSandboxCli(['config', 'density', 'compact']);
+    runSandboxCli(['config', 'reset', '--yes']);
+  ` : '');
+  assert.deepEqual([...index.keys()].sort(), ['cli:config', 'cli:config density', 'cli:config reset', 'cli:remote', 'cli:remote bug-report']);
+});
+
+test('labels do not survive missing Preferences steps, retargeted spawn or disconnected MCP helpers', () => {
+  const index = scenarioIndex([], suite => {
+    const source = readFileSync(new URL(`../../scripts/${suite}.mjs`, import.meta.url), 'utf8');
+    return source.replace('await runListMatrix(server, sandbox);', '')
+      .replaceAll("contains: 'Preferences'", "contains: 'Other'")
+      .replaceAll("'spawn'", "'info'");
+  });
+  for (const feature of ['mcp:hm_hooks', 'mcp:hm_lsp_list', 'cli:remote spawn']) {
+    assert.equal(index.has(feature), false, feature);
+  }
+  assert.deepEqual([...index.get('modal:settings')], ['smoke-remote:modal-preferences']);
+  assert.ok(index.has('mcp:hm_status'));
+});

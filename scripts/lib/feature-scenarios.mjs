@@ -29,21 +29,66 @@ function readSuite(suite) {
   return raw;
 }
 
+// Keep quoted values distinct from JavaScript syntax, including braces in strings.
+function matches(tokens, i, ...values) {
+  return values.every((value, n) => tokens[i + n] === value);
+}
+
+function closing(tokens, start, open, close) {
+  let depth = 1;
+  for (let i = start + 1; i < tokens.length; i++) {
+    if (tokens[i] === open || (open === '{' && tokens[i] === '${')) depth++;
+    if (tokens[i] === close && --depth === 0) return i;
+  }
+  throw new Error('Unclosed scenario expression');
+}
+
+// The MCP suite dispatches named async helpers from its top-level sessions.
+// Follow await calls from that entry point, ignoring disconnected definitions.
+function mcpCalls(tokens) {
+  const helpers = new Map();
+  const active = [];
+  for (let i = 0; i < tokens.length; i++) {
+    if (!matches(tokens, i, 'async', 'function')) {
+      active.push(tokens[i]);
+      continue;
+    }
+    const body = closing(tokens, i + 3, '(', ')') + 1;
+    const end = closing(tokens, body, '{', '}');
+    helpers.set(tokens[i + 2], tokens.slice(body + 1, end));
+    i = end;
+  }
+  for (let i = 0; i < active.length; i++) {
+    const name = active[i + 1];
+    if (active[i] === 'await' && active[i + 2] === '(' && helpers.has(name)) {
+      active.push(...helpers.get(name));
+      helpers.delete(name);
+    }
+  }
+  return active;
+}
+
 // Match tokens, never comments, example strings, or the MCP tools/list inventory.
 function indexSuite(suite, source, add, cli) {
-  const { tokens, errors } = tokenizeJsWithDiagnostics(source);
+  const { tokens: parsed, errors } = tokenizeJsWithDiagnostics(source);
   if (errors.length) throw new Error(`Cannot tokenize scripts/${suite}.mjs at line ${errors[0].line}`);
-  const literal = i => tokens[i]?.type === 'string' ? tokens[i].value : null;
-  const at = (i, ...values) => values.every((v, n) => {
-    const token = tokens[i + n];
-    return token && token.type !== 'string' && token.value === v;
-  });
+  const values = parsed.map(t => t.type === 'string' ? ':' + t.value : t.value);
+  const tokens = suite === 'e2e-mcp-smoke' ? mcpCalls(values) : values;
+  const literal = i => tokens[i]?.startsWith(':') ? tokens[i].slice(1) : null;
+  const at = (i, ...parts) => matches(tokens, i, ...parts);
+  const has = (...parts) => tokens.some((_, i) => at(i, ...parts));
+
+  function invocation(start, prefix = []) {
+    const end = closing(tokens, start, '[', ']');
+    const args = tokens.slice(start + 1, end);
+    if (args.includes(':--help') || args.includes(':-h')) return;
+    const [command, action] = [...prefix, literal(start + 1), literal(start + 3)];
+    if (command) cli(suite, action && !action.startsWith('-') ? command + ' ' + action : command, [command, action]);
+  }
+
+  let preferences = false;
   for (let i = 0; i < tokens.length; i++) {
-    if (suite === 'e2e-lifecycle-smoke' && at(i, 'runHm', '(', 'sandbox', ',', '[')) {
-      const command = literal(i + 5);
-      const action = literal(i + 7);
-      if (command) cli(suite, action && !action.startsWith('-') ? command + ' ' + action : command, [command, action]);
-    }
+    if (suite === 'e2e-lifecycle-smoke' && at(i, 'runHm', '(', 'sandbox', ',', '[')) invocation(i + 4);
     if (suite === 'e2e-mcp-smoke') {
       if (at(i, 'server', '.', 'call', '(') && literal(i + 4)) {
         add('mcp:' + literal(i + 4), suite + ':' + literal(i + 4));
@@ -62,6 +107,11 @@ function indexSuite(suite, source, add, cli) {
       }
     }
     if (suite === 'smoke-remote') {
+      if (at(i, 'runSandboxCli', '(', '[')) invocation(i + 2);
+      // Other remoteJson calls use RPC. Bug report falls through to the CLI.
+      if (at(i, 'remoteJson', '(', '[', ':bug-report') && has('return', 'remoteCliJson', '(', 'subArgs')) {
+        invocation(i + 2, ['remote']);
+      }
       if (at(i, 'probeModal', '(', '{') || at(i, 'probePaletteModal', '(', '{')) {
         let frame, modal;
         let depth = 1;
@@ -76,15 +126,25 @@ function indexSuite(suite, source, add, cli) {
       }
       if (at(i, 'recordCheck', '(', 'checks', ',') && literal(i + 4) && at(i + 5, ',')) {
         const id = literal(i + 4);
-        if (id === 'remote-spawn') cli(suite, id, ['remote', 'spawn']);
+        if (id === 'remote-spawn' && has('await', 'spawnOwnedHeadlessServer', '(') &&
+            has('const', 'args', '=', '[', 'HM_BIN', ',', ':remote', ',', ':spawn', ',') &&
+            has('spawn', '(', 'process', '.', 'execPath', ',', 'args')) {
+          cli(suite, id, ['remote', 'spawn']);
+        }
         if (id === 'view-mode-roundtrip' && at(i + 6, 'roundtrip', '.', 'ok')) add('setting:viewMode', suite + ':' + id);
         // New Preferences checks use the row key in the check ID.
         if (id.startsWith('setting:') && !at(i + 6, 'true')) add(id, suite + ':' + id);
       }
     }
-    if (suite === 'pty-suite' && at(i, 'results', '.', 'push', '(', '{', 'name', ':')) {
-      const id = literal(i + 7);
-      if (id === 'posix:utf8-paste-sgr-mouse') add('modal:settings', suite + ':' + id);
+    if (suite === 'pty-suite' && at(i, 'runPosixPtyScenario', '(', '{')) {
+      const end = closing(tokens, i + 2, '{', '}');
+      const steps = tokens.slice(i + 3, end);
+      preferences = steps.some((_, j) => matches(steps, j, ':wait_screen', ',', 'contains', ':', ':Preferences')) &&
+        steps.some((_, j) => matches(steps, j, ':wait_main_restored', ',', 'modalTitle', ':', ':Preferences'));
+    }
+    if (suite === 'pty-suite' && at(i, 'results', '.', 'push', '(', '{')) {
+      if (preferences && at(i + 5, 'name', ':') && literal(i + 7)) add('modal:settings', suite + ':' + literal(i + 7));
+      preferences = false;
     }
   }
 }
@@ -100,7 +160,8 @@ export function scenarioIndex(cases = matrixCases(), read = readSuite) {
     add('cli:' + command, ref);
     if (action && !action.startsWith('-')) add('cli:' + command + ' ' + action, ref);
   }
-  for (const { id, category, skipReason, args } of cases) {
+  for (const { id, category, skipReason, args, expectExit } of cases) {
+    if (expectExit?.length && expectExit.every(code => code === 2)) continue;
     if (skipReason || category === 'invalid' || category === 'help' || args.includes('--help') || args.includes('-h')) continue;
     cli('cli-matrix', id, args);
   }
