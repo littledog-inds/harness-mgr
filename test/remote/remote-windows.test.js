@@ -1,4 +1,4 @@
-import { withoutV8Coverage } from '../scripts/lib/v8-coverage-env.mjs';
+import { withoutV8Coverage } from '../../scripts/lib/v8-coverage-env.mjs';
 import test, { describe, after } from 'node:test';
 import { isolateProcessEnv } from '../helpers/sandbox.js';
 import assert from 'node:assert/strict';

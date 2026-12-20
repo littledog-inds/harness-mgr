@@ -14,9 +14,9 @@ import {
   formatCoverageGapsTable,
   parseCliArgs,
   parseLcovReport,
-} from '../scripts/check-coverage.mjs';
+} from '../../scripts/check-coverage.mjs';
 
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
 test('#1140 parseCliArgs parses --gaps, --gap-lines, and --gap-branches', () => {
   const defaults = parseCliArgs([]);

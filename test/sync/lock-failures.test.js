@@ -6,11 +6,11 @@ import path from 'node:path';
 import test from 'node:test';
 import {
   getCacheWipeLockPath, tryCreateLockFile, withCacheWipeLock, withCacheWipeLockAsync, writeFileAtomic,
-} from '../src/fs-safe.js';
-import { runCacheWipeLockAsync } from '../src/cache-wipe-lock-async.js';
-import { OWNER_SCOPE } from '../src/file-lock.js';
-import { appendJsonlFile } from '../scripts/lib/fuzz-monkey-ledger.mjs';
-import { rmTemp } from './helpers/rm-temp.js';
+} from '../../src/fs-safe.js';
+import { runCacheWipeLockAsync } from '../../src/cache-wipe-lock-async.js';
+import { OWNER_SCOPE } from '../../src/file-lock.js';
+import { appendJsonlFile } from '../../scripts/lib/fuzz-monkey-ledger.mjs';
+import { rmTemp } from '../helpers/rm-temp.js';
 
 function tempDir(t) {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(process.platform === 'win32' ? os.userInfo().homedir : os.tmpdir(), 'hm-lock-1332-')));
@@ -685,8 +685,8 @@ for (const api of ['ledger', 'sync', 'async']) {
       import fs from 'node:fs';
       import childProcess from 'node:child_process';
       import assert from 'node:assert/strict';
-      import { appendJsonlFile } from ${JSON.stringify(new URL('../scripts/lib/fuzz-monkey-ledger.mjs', import.meta.url).href)};
-      import { withCacheWipeLock, withCacheWipeLockAsync } from ${JSON.stringify(new URL('../src/fs-safe.js', import.meta.url).href)};
+      import { appendJsonlFile } from ${JSON.stringify(new URL('../../scripts/lib/fuzz-monkey-ledger.mjs', import.meta.url).href)};
+      import { withCacheWipeLock, withCacheWipeLockAsync } from ${JSON.stringify(new URL('../../src/fs-safe.js', import.meta.url).href)};
       const [dest, phase, api, guard] = process.argv.slice(1);
       const opts = { waitMs: 0, busyValue: 'busy' };
       if (phase === 'publish') {

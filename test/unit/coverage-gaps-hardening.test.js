@@ -11,10 +11,10 @@ import {
   applyDuplicateHarnessFix,
   applyDuplicateWithBackup,
   planDuplicateHarnessFix,
-} from '../src/doctor/fixers/duplicate-harness.js';
-import { applyAuthPermsFix, planAuthPermsFix } from '../src/doctor/fixers/auth-perms.js';
-import { applyNpmAllowScriptsFix, planNpmAllowScriptsFix } from '../src/doctor/fixers/npm-allow-scripts.js';
-import { applyLspBrokenFix, applyLspUnwiredFix, planLspBrokenFix } from '../src/doctor/fixers/lsp.js';
+} from '../../src/doctor/fixers/duplicate-harness.js';
+import { applyAuthPermsFix, planAuthPermsFix } from '../../src/doctor/fixers/auth-perms.js';
+import { applyNpmAllowScriptsFix, planNpmAllowScriptsFix } from '../../src/doctor/fixers/npm-allow-scripts.js';
+import { applyLspBrokenFix, applyLspUnwiredFix, planLspBrokenFix } from '../../src/doctor/fixers/lsp.js';
 import {
   applyArtifactFix,
   applyRepairFix,
@@ -22,27 +22,27 @@ import {
   planArtifactFix,
   planRepairFix,
   planStaleLockFix,
-} from '../src/doctor/fixers/cleanup.js';
-import { previewEcosystemItem } from '../src/ecosystem/preview.js';
+} from '../../src/doctor/fixers/cleanup.js';
+import { previewEcosystemItem } from '../../src/ecosystem/preview.js';
 import {
   attachSbomToBackupSnapshot,
   getBackupSnapshotSbomPath,
   mergeBackupSbomSizes,
   readBackupSnapshotSbom,
   resolveAttachableBackupSbom,
-} from '../src/repro/backup-sbom.js';
+} from '../../src/repro/backup-sbom.js';
 import {
   CLI_AUTO_BACKUP_SKIP_COMMANDS,
   isEligibleForCliAutoBackup,
   maybeRunCliAutoBackup,
   runBackupAutoCommand,
   spawnDetachedAutoBackup,
-} from '../src/cli/backup-auto.js';
+} from '../../src/cli/backup-auto.js';
 import {
   buildWslCompareProbeScript,
   collectWslInventorySnapshot,
   parseWslCompareProbeOutput,
-} from '../src/remote/compare-wsl.js';
+} from '../../src/remote/compare-wsl.js';
 import {
   collectLocalInventorySnapshot,
   handleRemoteDataRpc,
@@ -50,7 +50,7 @@ import {
   readRedactedTextFile,
   redactFileTextForWire,
   toLogicalPath,
-} from '../src/remote/data-rpc.js';
+} from '../../src/remote/data-rpc.js';
 import {
   MAX_BUNDLE_FILES,
   REPRO_BUNDLE_FORMAT,
@@ -59,9 +59,9 @@ import {
   classifyReproConfigRelPath,
   inspectReproBundle,
   isSafeBundleRelPath,
-} from '../src/repro/inspect.js';
-import { previewShellProfile } from '../src/shell-profiles/preview.js';
-import { attachShellProfileDrift, diffShellProfile, driftLabel } from '../src/shell-profiles/drift.js';
+} from '../../src/repro/inspect.js';
+import { previewShellProfile } from '../../src/shell-profiles/preview.js';
+import { attachShellProfileDrift, diffShellProfile, driftLabel } from '../../src/shell-profiles/drift.js';
 import {
   applyFrontmatterToggle,
   parseGlobListInput,
@@ -71,9 +71,9 @@ import {
   suggestCursorGlobs,
   transformClaudeSkillLazyLoad,
   transformCursorMdcLazyLoad,
-} from '../src/ecosystem/lazy-load-toggles.js';
-import { createBackupSnapshot } from '../src/backup.js';
-import { rmTemp } from './helpers/rm-temp.js';
+} from '../../src/ecosystem/lazy-load-toggles.js';
+import { createBackupSnapshot } from '../../src/backup.js';
+import { rmTemp } from '../helpers/rm-temp.js';
 
 const FAKE_TOKEN = ['sk', 'proj', 'A1b2C3d4E5f6G7h8I9j0K1l2'].join('-');
 const FAKE_TOKEN_2 = ['sk', 'proj', 'Z9y8X7w6V5u4T3s2R1q0P9o8'].join('-');
