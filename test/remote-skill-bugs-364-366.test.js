@@ -69,7 +69,9 @@ const [serverMod, clientMod, headlessMod, ansiMod, skillsMod, ecoTuiMod, bugRepo
 
 const { realignRedactedRows, scrubPlainScreenFrame, startRemoteControlServer } = serverMod;
 const { callRemote } = clientMod;
-const { probeHttpListener, spawnHeadlessRemoteProcess } = headlessMod;
+const { probeHttpListener, spawnHeadlessRemoteProcess, resolveHeadlessReadyTimeoutMs } = headlessMod;
+// #1241: Windows can spend up to 45s on the PowerShell ownership check before the probe.
+const HEADLESS_READY_MS = Math.max(20_000, resolveHeadlessReadyTimeoutMs());
 const { visibleLength } = ansiMod;
 const { scanSkills } = skillsMod;
 const { formatCompactScopes, getEcosystemItems } = ecoTuiMod;
@@ -667,7 +669,7 @@ test('#366 spawnHeadlessRemoteProcess: an abort during the readiness probe rejec
       spawnHeadlessRemoteProcess({
         http: true,
         skipInitialRefresh: true,
-        timeoutMs: 20_000,
+        timeoutMs: HEADLESS_READY_MS,
         signal: ac.signal,
         // The listener is ready (probe says true), but the caller aborts while the probe is in flight.
         probeListener: async (host, port) => {
@@ -700,7 +702,7 @@ test('#366 spawnHeadlessRemoteProcess: an abort during the readiness probe rejec
 });
 
 test('#366 spawnHeadlessRemoteProcess --http returns only once the listener accepts connections', async () => {
-  const desc = await spawnHeadlessRemoteProcess({ http: true, skipInitialRefresh: true, timeoutMs: 20_000 });
+  const desc = await spawnHeadlessRemoteProcess({ http: true, skipInitialRefresh: true, timeoutMs: HEADLESS_READY_MS });
   const target = { transport: 'http', url: desc.httpUrl, token: desc.token };
   try {
     assert.ok(desc.httpUrl, 'descriptor carries the HTTP URL');
