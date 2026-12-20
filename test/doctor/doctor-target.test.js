@@ -1,22 +1,17 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { cmdDoctor } from '../src/cli/doctor.js';
-import { CliError, createCliContext, parseCliArgs } from '../src/cli/shared.js';
-import { validateCliJsonPayload } from '../src/json-contracts.js';
-import { rmTemp } from './helpers/rm-temp.js';
-
-const bin = fileURLToPath(new URL('../bin/hm.js', import.meta.url));
+import { cmdDoctor } from '../../src/cli/doctor.js';
+import { CliError, createCliContext, parseCliArgs } from '../../src/cli/shared.js';
+import { validateCliJsonPayload } from '../../src/json-contracts.js';
+import { runHm } from '../helpers/cli-runner.js';
+import { makeTempDir, rmTemp } from '../helpers/tmp.js';
 
 function doctor(t, ...args) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-doctor-1346-'));
+  const home = makeTempDir('hm-doctor-1346-');
   t.after(() => rmTemp(home));
-  const result = spawnSync(process.execPath, [bin, 'doctor', ...args], {
-    cwd: home, encoding: 'utf8', shell: false, timeout: 30_000,
+  const result = runHm(['doctor', ...args], {
+    cwd: home, timeout: 30_000,
     env: {
       ...process.env,
       HOME: home, USERPROFILE: home, PATH: home,
