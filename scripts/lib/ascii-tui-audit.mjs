@@ -43,7 +43,15 @@ export async function auditAsciiScreens({ call, findViolation, settle = async ()
     await settle();
   };
   const check = async (label, expectedModal = null) => {
-    const shot = await call('screen', {});
+    let shot = await call('screen', {});
+    // The screen reports the last rendered modal, while state reports the live one.
+    // Allow a slow render to catch up without replaying a key or accepting a wrong modal.
+    for (let retry = 0; retry < 3; retry++) {
+      if (!expectedModal || shot?.activeModal === expectedModal) break;
+      if ((await call('state', {}))?.activeModal !== expectedModal) break;
+      await settle();
+      shot = await call('screen', {});
+    }
     if (typeof shot?.text !== 'string' || !shot.text.trim()) {
       failures.push({ label, detail: 'empty screen capture' });
       return;

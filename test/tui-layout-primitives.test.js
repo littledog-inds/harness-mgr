@@ -1475,6 +1475,25 @@ test('#510: the smoke audit reports a leaked glyph and a modal that did not open
   assert.ok(failures.some((f) => f.label === 'about' && f.detail.startsWith('expected modal about')));
 });
 
+test('#510: a delayed modal frame must still be checked for non-ASCII text without replaying keys', async () => {
+  let helpKeys = 0;
+  let frames = 0;
+  let activeModal = null;
+  const call = async (method, params) => {
+    if (method === 'key' && params.key === '?') {
+      helpKeys++;
+      activeModal = 'help';
+    }
+    if (method === 'key' && params.key === 'Escape') activeModal = null;
+    if (method === 'screen' && activeModal && ++frames === 1) return { text: 'old', activeModal: null };
+    return { activeModal, text: activeModal ? 'Help · keys' : 'plain' };
+  };
+  const { failures } = await auditAsciiScreens({ call, findViolation: findAsciiModeViolation });
+  assert.equal(helpKeys, 1);
+  assert.equal(frames, 2);
+  assert.ok(failures.some(f => f.label === 'help' && f.detail === 'non-ASCII U+B7'));
+});
+
 test('#510: an applied filter renders as typed on every tab, and the bundled theme name folds', () => {
   setIconMode('ascii');
   try {
