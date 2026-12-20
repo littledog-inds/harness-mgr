@@ -6,14 +6,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { validateInvocation } from '../src/cli/safety.js';
-import { findCommandSpec } from '../src/cli/shared.js';
-import { createMcpServer, runStdioMcpServer } from '../src/mcp-server.js';
-import { VERSION_KEY, CAPABILITIES_KEY, MODERN_VERSION, LEGACY_VERSIONS } from '../src/mcp-server-protocol.js';
-import { checkLatestVersions, readVersionCache, getVersionCachePath } from '../src/versions.js';
-import { collectLiveMcpTargets } from '../src/live-probes.js';
-import { writeFileAtomic } from '../src/fs-safe.js';
-import { rmTemp } from './helpers/rm-temp.js';
+import { validateInvocation } from '../../src/cli/safety.js';
+import { findCommandSpec } from '../../src/cli/shared.js';
+import { createMcpServer, runStdioMcpServer } from '../../src/mcp-server.js';
+import { VERSION_KEY, CAPABILITIES_KEY, MODERN_VERSION, LEGACY_VERSIONS } from '../../src/mcp-server-protocol.js';
+import { checkLatestVersions, readVersionCache, getVersionCachePath } from '../../src/versions.js';
+import { collectLiveMcpTargets } from '../../src/live-probes.js';
+import { writeFileAtomic } from '../../src/fs-safe.js';
+import { rmTemp } from '../helpers/rm-temp.js';
 
 const meta = { [VERSION_KEY]: MODERN_VERSION, [CAPABILITIES_KEY]: {} };
 const rpc = (method, params = {}, id = 1) => ({ jsonrpc: '2.0', id, method, params });
@@ -260,7 +260,7 @@ test('#1262: real CLI flags register both tools but --offline refuses calls', t 
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-mcp-'));
   t.after(() => rmTemp(home));
   const env = { ...process.env, HOME: home, USERPROFILE: home, HM_CONFIG_DIR: home, HM_CACHE_DIR: home, HM_OFFLINE: '0' };
-  const bin = fileURLToPath(new URL('../bin/hm.js', import.meta.url));
+  const bin = fileURLToPath(new URL('../../bin/hm.js', import.meta.url));
   const input = [rpc('tools/list'), call(live, {}, 2), call(refresh, {}, 3)].map(m => JSON.stringify(m)).join('\n') + '\n';
   const res = spawnSync(process.execPath, [bin, 'mcp-server', '--allow-network', '--allow-write', '--offline'], {
     input, env, shell: false, encoding: 'utf8', timeout: 15000,

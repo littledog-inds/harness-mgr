@@ -8,7 +8,7 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { runCliInProcess, withNoAutoBackup } from './helpers/in-process-cli.js';
+import { runCliInProcess, withNoAutoBackup } from '../helpers/in-process-cli.js';
 
 import { readPeArch, readElfArch, readShebangRuntime, evaluateArchMatch } from '../../src/arch.js';
 import {

@@ -3,13 +3,13 @@ import assert from 'node:assert/strict';
 import {
   getIconMode, getTheme, icons, c, getTruecolorOverride, isColorEnabled, paintSelectedRow,
   setColorEnabled, setIconMode, setTheme, setTruecolorOverride, statusBadge, stripAnsi, theme, visibleLength,
-} from '../src/ansi.js';
-import { BUILTIN_THEMES } from '../src/themes.js';
-import { STATUS_VOCAB } from '../src/status-vocab.js';
-import { DEFAULT_CONFIG } from '../src/config.js';
-import { createInitialTuiState } from '../src/tui/state.js';
-import { buildInspectorPanel, buildMasterPanel } from '../src/tui/render-panels.js';
-import { typeBadge } from '../src/tui/type-badge.js';
+} from '../../src/ansi.js';
+import { BUILTIN_THEMES } from '../../src/themes.js';
+import { STATUS_VOCAB } from '../../src/status-vocab.js';
+import { DEFAULT_CONFIG } from '../../src/config.js';
+import { createInitialTuiState } from '../../src/tui/state.js';
+import { buildInspectorPanel, buildMasterPanel } from '../../src/tui/render-panels.js';
+import { typeBadge } from '../../src/tui/type-badge.js';
 
 const previous = [getTheme().id, getTruecolorOverride(), isColorEnabled(), getIconMode()];
 after(() => {

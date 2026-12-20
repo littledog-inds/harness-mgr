@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { rmTemp } from './helpers/rm-temp.js';
+import { rmTemp } from '../helpers/rm-temp.js';
 
 const registryUrl = 'https://example.invalid/registry.json';
 const data = { schemaVersion: 2, utilities: [{ id: 'cached', name: 'Cached' }] };
@@ -25,9 +25,9 @@ test('#1335 registry freshness before and after Windows coordination warmup', as
   t.after(() => Object.defineProperty(process, 'platform', platform));
   Object.defineProperty(process, 'platform', { value: 'win32' });
   t.mock.method(os, 'userInfo', () => ({ homedir: root }));
-  const { getRegistryCacheFilePath, refreshRemoteRegistry, writeCachedRemoteRegistry } = await import('../src/registry.js');
-  const { runWithoutSyncWindowsCoordParent } = await import('../src/windows-coord-parent.js');
-  const { writeFileAtomic } = await import('../src/fs-safe.js');
+  const { getRegistryCacheFilePath, refreshRemoteRegistry, writeCachedRemoteRegistry } = await import('../../src/registry.js');
+  const { runWithoutSyncWindowsCoordParent } = await import('../../src/windows-coord-parent.js');
+  const { writeFileAtomic } = await import('../../src/fs-safe.js');
   const now = Date.now();
   t.mock.method(Date, 'now', () => now);
 

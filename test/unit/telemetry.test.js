@@ -673,7 +673,7 @@ test('#1367: Windows telemetry worker retries only transient lock failures and r
     await t.test(scenario.name, { timeout: 15_000 }, async (t) => {
       const sb = createSandbox('hm-1367-', { telemetry: true });
       t.after(() => sb.cleanup());
-      const worker = new Worker(new URL('./helpers/telemetry-lock-worker.js', import.meta.url), {
+      const worker = new Worker(new URL('../helpers/telemetry-lock-worker.js', import.meta.url), {
         env: sb.env(),
         workerData: {
           __hmTelemetryWorker: true,

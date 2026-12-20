@@ -4,16 +4,16 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { typecheckedFiles } from './helpers/typecheck-coverage.js';
-import { rmTemp } from './helpers/rm-temp.js';
-import { measureSource } from '../scripts/lib/size-ratchet.mjs';
-import { findUnexplainedEmptyCatches } from '../scripts/lib/empty-catch.mjs';
+import { typecheckedFiles } from '../helpers/typecheck-coverage.js';
+import { rmTemp } from '../helpers/rm-temp.js';
+import { measureSource } from '../../scripts/lib/size-ratchet.mjs';
+import { findUnexplainedEmptyCatches } from '../../scripts/lib/empty-catch.mjs';
 
-import * as updater from '../src/updater.js';
+import * as updater from '../../src/updater.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const REPO_ROOT = path.resolve(__dirname, '..');
+const REPO_ROOT = path.resolve(__dirname, '..', '..');
 
 // Exact pre-split public export surface of src/updater.js (40 exports).
 const EXPECTED_UPDATER_EXPORTS = [
@@ -153,7 +153,7 @@ test('#877: src/updater.js is a thin facade preserving every pre-split export by
   assert.ok(barrelSrc.split('\n').length <= 150, 'facade stays thin');
 
   for (const [name, file] of Object.entries(UPDATER_SUBMODULE_HOME)) {
-    const mod = await import(`../src/updater/${file}`);
+    const mod = await import(`../../src/updater/${file}`);
     assert.ok(name in mod, `src/updater/${file} must export ${name}`);
     assert.strictEqual(updater[name], mod[name], `updater.${name} must be the src/updater/${file} implementation`);
   }

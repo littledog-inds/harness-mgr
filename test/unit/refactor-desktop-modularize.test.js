@@ -4,17 +4,17 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { expandTsconfigPattern, typecheckedFiles } from './helpers/typecheck-coverage.js';
-import { rmTemp } from './helpers/rm-temp.js';
-import { measureSource } from '../scripts/lib/size-ratchet.mjs';
-import { findUnexplainedEmptyCatches } from '../scripts/lib/empty-catch.mjs';
-import { scanTrustIndex } from '../scripts/generate-trust-index.mjs';
+import { expandTsconfigPattern, typecheckedFiles } from '../helpers/typecheck-coverage.js';
+import { rmTemp } from '../helpers/rm-temp.js';
+import { measureSource } from '../../scripts/lib/size-ratchet.mjs';
+import { findUnexplainedEmptyCatches } from '../../scripts/lib/empty-catch.mjs';
+import { scanTrustIndex } from '../../scripts/generate-trust-index.mjs';
 
-import * as desktop from '../src/desktop.js';
+import * as desktop from '../../src/desktop.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const REPO_ROOT = path.resolve(__dirname, '..');
+const REPO_ROOT = path.resolve(__dirname, '..', '..');
 
 // Exact pre-split public API of src/desktop.js (23 exports).
 const EXPECTED_DESKTOP_EXPORTS = [
@@ -123,7 +123,7 @@ test('#878: src/desktop.js is a thin barrel preserving all 23 pre-split exports 
   assert.ok(countPhysicalLines(barrelSrc) <= 100, 'barrel stays thin (<= 100 LOC)');
 
   for (const [name, file] of Object.entries(DESKTOP_SUBMODULE_HOME)) {
-    const mod = await import(`../src/desktop/${file}`);
+    const mod = await import(`../../src/desktop/${file}`);
     assert.ok(name in mod, `src/desktop/${file} must export ${name}`);
     assert.strictEqual(desktop[name], mod[name], `desktop.${name} must be identical to src/desktop/${file}`);
   }

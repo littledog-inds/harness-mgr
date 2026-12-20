@@ -4,17 +4,17 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { expandTsconfigPattern, listFilesRecursive, typecheckedFiles } from './helpers/typecheck-coverage.js';
-import { rmTemp } from './helpers/rm-temp.js';
-import { extractModuleSpecifiers } from '../scripts/lint.mjs';
-import { measureSource } from '../scripts/lib/size-ratchet.mjs';
-import { findUnexplainedEmptyCatches } from '../scripts/lib/empty-catch.mjs';
+import { expandTsconfigPattern, listFilesRecursive, typecheckedFiles } from '../helpers/typecheck-coverage.js';
+import { rmTemp } from '../helpers/rm-temp.js';
+import { extractModuleSpecifiers } from '../../scripts/lint.mjs';
+import { measureSource } from '../../scripts/lib/size-ratchet.mjs';
+import { findUnexplainedEmptyCatches } from '../../scripts/lib/empty-catch.mjs';
 
-import * as scanner from '../src/scanner.js';
+import * as scanner from '../../src/scanner.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const REPO_ROOT = path.resolve(__dirname, '..');
+const REPO_ROOT = path.resolve(__dirname, '..', '..');
 
 // Exact public export surface of src/scanner.js before the #872 modularization.
 const EXPECTED_SCANNER_EXPORTS = [
@@ -123,7 +123,7 @@ test('#872: src/scanner.js is a thin barrel preserving the exact pre-split publi
   assert.ok(barrelLines <= 150, `src/scanner.js barrel has ${barrelLines} lines (expected <= 150)`);
 
   for (const [name, file] of Object.entries(SCANNER_SUBMODULE_HOME)) {
-    const mod = await import(`../src/scanner/${file}`);
+    const mod = await import(`../../src/scanner/${file}`);
     assert.ok(name in mod, `src/scanner/${file} must export ${name}`);
     assert.strictEqual(scanner[name], mod[name], `scanner.${name} must re-export src/scanner/${file}`);
   }

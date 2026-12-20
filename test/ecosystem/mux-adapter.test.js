@@ -7,7 +7,7 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { waitForCondition } from './helpers/wait-for.js';
+import { waitForCondition } from '../helpers/wait-for.js';
 
 import { stripAnsi, visibleLength } from '../../src/ansi.js';
 import { DEFAULT_CONFIG } from '../../src/config.js';

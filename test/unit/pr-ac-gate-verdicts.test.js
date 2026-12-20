@@ -4,8 +4,8 @@ import {
   AC_GATE_MARKER, PENDING_CI_NOTE_PREFIX, computeCriterionHash, extractCriteriaByHash,
   isPureCiCriterion, parseGateMetadata, readBoundedContext, reconcilePendingCiComment, reconcilePrPendingCi,
   resolveCriterionVerdict, serializeGateMetadata, summarizeCiStatus,
-} from '../scripts/pr-ac-gate-pending.mjs';
-import { evaluateWithContext, summarizePrBody } from '../scripts/lib/pr-ac-context.mjs';
+} from '../../scripts/pr-ac-gate-pending.mjs';
+import { evaluateWithContext, summarizePrBody } from '../../scripts/lib/pr-ac-context.mjs';
 
 const headSha = 'a'.repeat(40);
 const baseSha = 'b'.repeat(40);

@@ -7,11 +7,11 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { getIconMode, isColorEnabled } from '../src/ansi.js';
-import { isAsciiMode } from '../src/text.js';
-import { runCliInProcess, withNoAutoBackup } from './helpers/in-process-cli.js';
-import { rmTemp } from './helpers/rm-temp.js';
-import { waitForCondition, waitForEvent } from './helpers/wait-for.js';
+import { getIconMode, isColorEnabled } from '../../src/ansi.js';
+import { isAsciiMode } from '../../src/text.js';
+import { runCliInProcess, withNoAutoBackup } from '../helpers/in-process-cli.js';
+import { rmTemp } from '../helpers/rm-temp.js';
+import { waitForCondition, waitForEvent } from '../helpers/wait-for.js';
 
 function makeSandbox(t, prefix = 'hm-helper-1138-') {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));

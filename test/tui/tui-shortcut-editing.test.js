@@ -7,28 +7,28 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { emitKeypressEvents } from 'node:readline';
 import { PassThrough } from 'node:stream';
-import { rmTemp } from './helpers/rm-temp.js';
-import { loadConfig, normalizeConfig, replaceConfigSafe, saveConfigSafe } from '../src/config.js';
-import { SHORTCUTS, SHORTCUT_TABS, changeShortcut, checkKeybindings, resolveShortcut, shortcutEvent, shortcutsForTab } from '../src/keybindings.js';
-import { stripAnsi, theme, visibleLength } from '../src/ansi.js';
-import { createInitialTuiState } from '../src/tui/state.js';
-import { assembleActionMenu } from '../src/tui/action-menu-model.js';
-import { buildActionMenuModal } from '../src/tui/action-menu-modal.js';
-import { replayPaletteShortcut } from '../src/tui/action-bindings.js';
-import { createKeypressHandler } from '../src/tui/keypress.js';
-import { createSystemActions } from '../src/tui/actions/system.js';
-import { InputController } from '../src/tui/input-controller.js';
-import { createDoctorBatchActions } from '../src/tui/actions/doctor-batch.js';
-import { buildEcosystemInspectorPanel } from '../src/tui/ecosystem/inspector.js';
-import { createSettingsActions } from '../src/tui/actions/settings.js';
-import { buildSettingsModal, createSettingsModalState, getVisibleSettingsRows, handleSettingsModalKey, handleSettingsModalPaste, SETTINGS_CATEGORIES } from '../src/tui/settings.js';
-import { buildDoctorInspectorPanel, buildDoctorMasterPanel } from '../src/tui/doctor.js';
-import { buildDiscoverFeedPillRow } from '../src/tui/discover-feeds.js';
-import { buildEcosystemSectionRail } from '../src/tui/ecosystem/master.js';
-import { buildWindowedPillBar } from '../src/tui/pill-bar.js';
-import { buildFooter } from '../src/tui/render-panels.js';
-import { buildHelpOverlay } from '../src/tui/render.js';
-import { buildCommandPaletteItems } from '../src/tui/palette.js';
+import { rmTemp } from '../helpers/rm-temp.js';
+import { loadConfig, normalizeConfig, replaceConfigSafe, saveConfigSafe } from '../../src/config.js';
+import { SHORTCUTS, SHORTCUT_TABS, changeShortcut, checkKeybindings, resolveShortcut, shortcutEvent, shortcutsForTab } from '../../src/keybindings.js';
+import { stripAnsi, theme, visibleLength } from '../../src/ansi.js';
+import { createInitialTuiState } from '../../src/tui/state.js';
+import { assembleActionMenu } from '../../src/tui/action-menu-model.js';
+import { buildActionMenuModal } from '../../src/tui/action-menu-modal.js';
+import { replayPaletteShortcut } from '../../src/tui/action-bindings.js';
+import { createKeypressHandler } from '../../src/tui/keypress.js';
+import { createSystemActions } from '../../src/tui/actions/system.js';
+import { InputController } from '../../src/tui/input-controller.js';
+import { createDoctorBatchActions } from '../../src/tui/actions/doctor-batch.js';
+import { buildEcosystemInspectorPanel } from '../../src/tui/ecosystem/inspector.js';
+import { createSettingsActions } from '../../src/tui/actions/settings.js';
+import { buildSettingsModal, createSettingsModalState, getVisibleSettingsRows, handleSettingsModalKey, handleSettingsModalPaste, SETTINGS_CATEGORIES } from '../../src/tui/settings.js';
+import { buildDoctorInspectorPanel, buildDoctorMasterPanel } from '../../src/tui/doctor.js';
+import { buildDiscoverFeedPillRow } from '../../src/tui/discover-feeds.js';
+import { buildEcosystemSectionRail } from '../../src/tui/ecosystem/master.js';
+import { buildWindowedPillBar } from '../../src/tui/pill-bar.js';
+import { buildFooter } from '../../src/tui/render-panels.js';
+import { buildHelpOverlay } from '../../src/tui/render.js';
+import { buildCommandPaletteItems } from '../../src/tui/palette.js';
 
 function sandbox(t) {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'hm-1281-')));
@@ -231,7 +231,7 @@ test('#1281: live Preferences save updates dispatch, footer, Help and palette wi
 
 test('#1281: CLI preserves case, rejects conflicts and restores the previous shortcut snapshot with undo', (t) => {
   const { configDir, root } = sandbox(t);
-  const bin = fileURLToPath(new URL('../bin/hm.js', import.meta.url));
+  const bin = fileURLToPath(new URL('../../bin/hm.js', import.meta.url));
   const env = { ...process.env, HOME: root, USERPROFILE: root, APPDATA: root, LOCALAPPDATA: root,
     XDG_CONFIG_HOME: root, XDG_CACHE_HOME: root, XDG_DATA_HOME: root, HM_CONFIG_DIR: configDir,
     HM_CACHE_DIR: path.join(root, 'cache'), HM_BACKUP_DIR: path.join(configDir, 'backups'), HM_OFFLINE: '1', NO_COLOR: '1' };
