@@ -261,7 +261,7 @@ export async function runCacheWipeLockAsync(deps, dir, fn, opts = {}) {
     typeof opts?.waitMs === 'number' && Number.isFinite(opts.waitMs) && opts.waitMs >= 0
       ? opts.waitMs
       : CACHE_WIPE_LOCK_WAIT_MS;
-  const deadline = Date.now() + waitMs;
+  const deadline = performance.now() + waitMs;
 
   // On Windows, a competing writer creating its lockfile right after warmup can invalidate our
   // strict timestamp fingerprint before ensureCacheCoordDir runs; retry async verification within
@@ -276,7 +276,7 @@ export async function runCacheWipeLockAsync(deps, dir, fn, opts = {}) {
       coordDir = runWithoutSyncWindowsCoordParent(() => ensureCacheCoordDir(resolvedDir, { create: true }));
       coordDirId = coordDir ? captureCoordDirIdentity(coordDir) : null;
       if (coordDir && coordDirId) break;
-      if (Date.now() >= deadline) break;
+      if (performance.now() >= deadline) break;
       if (!(await sleepAsyncMs(CACHE_WIPE_LOCK_RETRY_MS, signal))) {
         return handleLockUnavailable(opts, 'Operation cancelled', 'ABORT_ERR');
       }
@@ -315,7 +315,7 @@ export async function runCacheWipeLockAsync(deps, dir, fn, opts = {}) {
       if (err?.code !== 'EEXIST') {
         if (IS_WIN && RETRYABLE_WIN_CODES.has(err?.code || '') && transientWinErrors < CACHE_WIPE_LOCK_WIN_TRANSIENT_LIMIT) {
           transientWinErrors++;
-          const remaining = deadline - Date.now();
+          const remaining = deadline - performance.now();
           if (remaining > 0) {
             waited = true;
             if (!(await sleepAsyncMs(Math.min(CACHE_WIPE_LOCK_RETRY_MS * transientWinErrors, remaining), signal))) {
@@ -342,7 +342,7 @@ export async function runCacheWipeLockAsync(deps, dir, fn, opts = {}) {
       } catch {
         /* Lockfile may vanish between EEXIST and lstatSync; retry acquisition. */
       }
-      const remaining = deadline - Date.now();
+      const remaining = deadline - performance.now();
       if (remaining <= 0) break;
       waited = true;
       if (!(await sleepAsyncMs(Math.min(CACHE_WIPE_LOCK_RETRY_MS, remaining), signal))) {

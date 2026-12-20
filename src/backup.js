@@ -915,7 +915,7 @@ function tryAcquireBackupStoreLock(lockPath, token, staleLockMs, deadline, backo
   if (retryReclaimed && (reclaim.reclaimed || (reclaim.missing && !sharingDenied))) {
     return tryAcquireBackupStoreLock(lockPath, token, staleLockMs, deadline, backoffMs, false);
   }
-  const remainingMs = deadline - Date.now();
+  const remainingMs = deadline - performance.now();
   if (remainingMs <= 0) {
     if (sharingDenied && reclaim.missing) return acquireError;
     return {
@@ -924,7 +924,7 @@ function tryAcquireBackupStoreLock(lockPath, token, staleLockMs, deadline, backo
       error: `Backup store is locked by another hm process (${lockPath}); try again shortly.`,
     };
   }
-  return { ok: true, acquired: false, waitMs: Math.min(backoffMs, remainingMs) };
+  return { ok: true, acquired: false, waitMs: Math.min(backoffMs, Math.ceil(remainingMs)) };
 }
 
 /**
@@ -974,7 +974,7 @@ function withBackupStoreLock(storeDir, fn, opts = {}) {
   const lockPath = path.join(dirs.storeDir, '.store.lock');
   const { lockTimeoutMs, staleLockMs } = lockTimings(opts, asyncLockHolds.get(storeHoldKey(dirs.storeDir)) > 0);
 
-  const deadline = Date.now() + lockTimeoutMs;
+  const deadline = performance.now() + lockTimeoutMs;
   const token = createLockToken();
   let backoffMs = 15;
   while (true) {
@@ -1012,7 +1012,7 @@ async function withBackupStoreLockAsync(storeDir, fn, opts = {}) {
   const lockPath = path.join(dirs.storeDir, '.store.lock');
   const { lockTimeoutMs, staleLockMs } = lockTimings(opts);
 
-  const deadline = Date.now() + lockTimeoutMs;
+  const deadline = performance.now() + lockTimeoutMs;
   const token = createLockToken();
   let backoffMs = 15;
   while (true) {

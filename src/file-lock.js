@@ -30,8 +30,8 @@ export function sleepSyncMs(ms) {
     Atomics.wait(view, 0, 0, Math.trunc(ms));
   } catch {
     // Fallback if SharedArrayBuffer is unavailable in a restricted runtime
-    const end = Date.now() + Math.trunc(ms);
-    while (Date.now() < end) {
+    const end = performance.now() + Math.trunc(ms);
+    while (performance.now() < end) {
       // bounded short wait
     }
   }
