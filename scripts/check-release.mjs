@@ -2312,6 +2312,114 @@ function extractParenCallArgs(source, openParenIdx) {
   return null;
 }
 
+function readSettingsSurfaceSources(absRoot) {
+  const facadePath = path.join(absRoot, 'src', 'tui', 'settings.js');
+  const sources = [];
+  try {
+    sources.push({ filePath: facadePath, src: fs.readFileSync(facadePath, 'utf8') });
+  } catch (err) {
+    return { ok: false, sources: [], error: `config-parity: failed to read src/tui/settings.js (${err.message})` };
+  }
+  const subDir = path.join(absRoot, 'src', 'tui', 'settings');
+  let entries = [];
+  try {
+    entries = fs.readdirSync(subDir, { withFileTypes: true });
+  } catch (err) {
+    if (err?.code !== 'ENOENT') {
+      return { ok: false, sources: [], error: `config-parity: failed to read src/tui/settings/ (${err.message})` };
+    }
+  }
+  const jsFiles = entries
+    .filter((entry) => entry.isFile() && entry.name.endsWith('.js'))
+    .map((entry) => entry.name)
+    .sort();
+  for (const name of jsFiles) {
+    const filePath = path.join(subDir, name);
+    try {
+      sources.push({ filePath, src: fs.readFileSync(filePath, 'utf8') });
+    } catch (err) {
+      return { ok: false, sources: [], error: `config-parity: failed to read src/tui/settings/${name} (${err.message})` };
+    }
+  }
+  return { ok: true, sources, error: null };
+}
+
+function collectRowKeysFromReturnArrays(cleanedBody, registeredCategories, prefKeys) {
+  const returnArrRe = /\breturn\s*\[/g;
+  const spreadCalls = [];
+  let rm;
+  while ((rm = returnArrRe.exec(cleanedBody)) !== null) {
+    let idx = rm.index + rm[0].length;
+    let arrDepth = 1;
+    while (idx < cleanedBody.length && arrDepth > 0) {
+      const tok = advanceStringOrComment(cleanedBody, idx);
+      if (tok) {
+        idx = tok.nextIdx;
+        continue;
+      }
+      const ch = cleanedBody[idx];
+      if (ch === '[') {
+        arrDepth++;
+      } else if (ch === ']') {
+        arrDepth--;
+      } else if (ch === '{' && arrDepth === 1) {
+        const rowObj = extractBraceBlock(cleanedBody, idx);
+        if (rowObj) {
+          const keyM = /\bkey\s*:\s*['"]([A-Za-z0-9_.-]+)['"]/.exec(rowObj.text);
+          const catM = /\bcategoryId\s*:\s*['"]([A-Za-z0-9_-]+)['"]/.exec(rowObj.text);
+          const hasKind = /\bkind\s*:\s*['"][A-Za-z0-9_-]+['"]/.test(rowObj.text);
+          const validCat = catM && (registeredCategories.size === 0 || registeredCategories.has(catM[1]));
+          if (keyM && validCat && hasKind) {
+            prefKeys.add(keyM[1]);
+          }
+          idx = rowObj.endIdx;
+          continue;
+        }
+      } else if (arrDepth === 1 && cleanedBody.startsWith('...', idx)) {
+        const spreadM = /^\.\.\.\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*\(/.exec(cleanedBody.slice(idx));
+        if (spreadM) {
+          spreadCalls.push(spreadM[1]);
+          idx += spreadM[0].length;
+          continue;
+        }
+      }
+      idx++;
+    }
+    returnArrRe.lastIndex = idx;
+  }
+  return spreadCalls;
+}
+
+function indexSettingsModules(sources) {
+  const modules = new Map();
+  const fnRe = /(?:export\s+)?function\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\([^)]*\)\s*\{/g;
+  const importRe = /import\s*\{([^}]+)\}\s*from\s*['"](\.[^'"]+)['"]/g;
+  for (const { filePath, src } of sources) {
+    const fnBlocks = new Map();
+    const imports = new Map();
+    let m;
+    while ((m = fnRe.exec(src)) !== null) {
+      const block = extractBraceBlock(src, m.index + m[0].length - 1);
+      if (block) {
+        fnBlocks.set(m[1], block.text);
+      }
+    }
+    while ((m = importRe.exec(src)) !== null) {
+      const targetPath = path.resolve(path.dirname(filePath), m[2]);
+      for (const part of m[1].split(',')) {
+        const trimmed = part.trim();
+        if (!trimmed) continue;
+        const asM = /^([A-Za-z_$][A-Za-z0-9_$]*)(?:\s+as\s+([A-Za-z_$][A-Za-z0-9_$]*))?$/.exec(trimmed);
+        if (asM) {
+          imports.set(asM[2] || asM[1], { filePath: targetPath, exportName: asM[1] });
+        }
+      }
+    }
+    modules.set(filePath, { fnBlocks, imports });
+  }
+  return modules;
+}
+
 function extractSettingsCategoryIds(settingsSource) {
   const catMatch = /export\s+const\s+SETTINGS_CATEGORIES\s*=\s*\[/.exec(settingsSource);
   if (!catMatch) return new Set();
@@ -2437,57 +2545,57 @@ export function checkConfigSurfaceParity(repoRoot = REPO_ROOT, options = {}) {
     }
   }
 
-  // 1. TUI Preferences (src/tui/settings.js)
-  let settingsSource = null;
-  try {
-    settingsSource = fs.readFileSync(path.join(absRoot, 'src', 'tui', 'settings.js'), 'utf8');
-  } catch (err) {
-    errors.push(`config-parity: failed to read src/tui/settings.js (${err.message})`);
-  }
-  if (settingsSource !== null) {
-    const rowsMatch = /export\s+function\s+getSettingsRows\s*\([^)]*\)\s*\{/.exec(settingsSource);
-    const rowsBlock = rowsMatch ? extractBraceBlock(settingsSource, rowsMatch.index + rowsMatch[0].length - 1) : null;
-    if (!rowsBlock) {
+  // 1. TUI Preferences (src/tui/settings.js and src/tui/settings/*.js)
+  const settingsRead = readSettingsSurfaceSources(absRoot);
+  if (!settingsRead.ok) {
+    errors.push(settingsRead.error);
+  } else {
+    const settingsSources = settingsRead.sources;
+    let rowsEntry = null;
+    for (const entry of settingsSources) {
+      const rowsMatch = /export\s+function\s+getSettingsRows\s*\([^)]*\)\s*\{/.exec(entry.src);
+      if (rowsMatch) {
+        const block = extractBraceBlock(entry.src, rowsMatch.index + rowsMatch[0].length - 1);
+        if (block) {
+          rowsEntry = { filePath: entry.filePath, text: block.text };
+          break;
+        }
+      }
+    }
+    if (!rowsEntry) {
       errors.push('config-parity: failed to locate getSettingsRows() in src/tui/settings.js');
     } else {
-      const registeredCategories = extractSettingsCategoryIds(settingsSource);
-      const cleanedRows = stripJsComments(rowsBlock.text);
-      const prefKeys = new Set();
-      // Scan every `return [...]` array inside getSettingsRows() and verify each row object
-      // declares key + kind + a registered categoryId from SETTINGS_CATEGORIES.
-      const returnArrRe = /\breturn\s*\[/g;
-      let rm;
-      while ((rm = returnArrRe.exec(cleanedRows)) !== null) {
-        let idx = rm.index + rm[0].length;
-        let arrDepth = 1;
-        while (idx < cleanedRows.length && arrDepth > 0) {
-          const tok = advanceStringOrComment(cleanedRows, idx);
-          if (tok) {
-            idx = tok.nextIdx;
-            continue;
-          }
-          const ch = cleanedRows[idx];
-          if (ch === '[') {
-            arrDepth++;
-          } else if (ch === ']') {
-            arrDepth--;
-          } else if (ch === '{' && arrDepth === 1) {
-            const rowObj = extractBraceBlock(cleanedRows, idx);
-            if (rowObj) {
-              const keyM = /\bkey\s*:\s*['"]([A-Za-z0-9_.-]+)['"]/.exec(rowObj.text);
-              const catM = /\bcategoryId\s*:\s*['"]([A-Za-z0-9_-]+)['"]/.exec(rowObj.text);
-              const hasKind = /\bkind\s*:\s*['"][A-Za-z0-9_-]+['"]/.test(rowObj.text);
-              const validCat = catM && (registeredCategories.size === 0 || registeredCategories.has(catM[1]));
-              if (keyM && validCat && hasKind) {
-                prefKeys.add(keyM[1]);
-              }
-              idx = rowObj.endIdx;
-              continue;
-            }
-          }
-          idx++;
+      const registeredCategories = new Set();
+      for (const entry of settingsSources) {
+        for (const id of extractSettingsCategoryIds(entry.src)) {
+          registeredCategories.add(id);
         }
-        returnArrRe.lastIndex = idx;
+      }
+      const modules = indexSettingsModules(settingsSources);
+      const prefKeys = new Set();
+      const visited = new Set([`${rowsEntry.filePath}::getSettingsRows`]);
+      const queue = [rowsEntry];
+      while (queue.length > 0) {
+        const current = queue.shift();
+        const cleaned = stripJsComments(current.text);
+        const delegated = collectRowKeysFromReturnArrays(cleaned, registeredCategories, prefKeys);
+        const mod = modules.get(current.filePath);
+        if (!mod) continue;
+        for (const fnName of delegated) {
+          let targetFile = current.filePath;
+          let targetName = fnName;
+          let helperBody = mod.fnBlocks.get(fnName);
+          if (!helperBody && mod.imports.has(fnName)) {
+            const binding = mod.imports.get(fnName);
+            targetFile = binding.filePath;
+            targetName = binding.exportName;
+            helperBody = modules.get(targetFile)?.fnBlocks.get(targetName);
+          }
+          const visitKey = `${targetFile}::${targetName}`;
+          if (!helperBody || visited.has(visitKey)) continue;
+          visited.add(visitKey);
+          queue.push({ filePath: targetFile, text: helperBody });
+        }
       }
       const hasNestedUi = Array.from(prefKeys).some((pk) => pk.startsWith('ui.'));
       for (const configKey of defaultKeys) {

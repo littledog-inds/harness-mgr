@@ -4,6 +4,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { IS_WIN } from '../src/platform.js';
+import { CACHE_COORD_DIR_NAME } from '../src/coord-parents.js';
+import { getCacheWipeLockPath } from '../src/fs-safe.js';
+import { isolateWindowsCoordProfile } from './helpers/coord-ancestors.js';
 import { writeVersionCache } from '../src/versions.js';
 import {
   INSTALLED_UNIFIED_FILTERS,
@@ -466,7 +469,8 @@ test('scanInstalledUtilities generates npm @latest updateAction or mirrors insta
   }
 });
 
-test('checkUtilityLatestVersions resolves npm & GitHub releases, caches hits, and survives offline errors', async () => {
+test('checkUtilityLatestVersions resolves npm & GitHub releases, caches hits, and survives offline errors', async (t) => {
+  const profile = isolateWindowsCoordProfile(t);
   const cacheDir = makeTempDir('hm-util-cache-');
   try {
     const utilities = [
@@ -517,6 +521,9 @@ test('checkUtilityLatestVersions resolves npm & GitHub releases, caches hits, an
 
     await checkUtilityLatestVersions(utilities, { cacheDir, fetchJson: mockFetch });
 
+    if (IS_WIN) {
+      assert.equal(path.dirname(getCacheWipeLockPath(cacheDir)), path.join(profile, CACHE_COORD_DIR_NAME));
+    }
     assert.equal(fetchCount, 2);
     assert.equal(utilities[0].latestVersion, '1.2.0');
     assert.equal(utilities[0].outdated, true);
