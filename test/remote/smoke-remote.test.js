@@ -33,6 +33,7 @@ import {
   buildSmokeEnvInfo,
   buildSandboxEnv,
   buildJourneyEnv,
+  journeySocketFits,
   modalCoverage,
   runSandboxJourneys,
   buildWslLauncherCommand,
@@ -728,6 +729,14 @@ test('journey environment excludes host overrides even with Windows casing and W
   }
 });
 
+test('POSIX sandbox socket length uses UTF-8 bytes and reserves room for the worker PID', () => {
+  const max = 96 - Buffer.byteLength('/ipc/hm-2147483647-00000000.sock');
+  const root = '/' + 'a'.repeat(max - 1);
+  assert.ok(journeySocketFits(root));
+  assert.equal(journeySocketFits(root + 'a'), false);
+  assert.equal(journeySocketFits(root.slice(0, -1) + '界'), false);
+});
+
 test('cancellation stops the sandbox worker before it starts', async () => {
   let sessionDir;
   await assert.rejects(runSandboxJourneys(AbortSignal.abort(), dir => {
@@ -759,6 +768,7 @@ test('cancelling a live sandbox journey waits for exit and removes the private s
         return true;
       }, { timeoutMs: 30_000, label: 'private journey session' });
       if (process.platform !== 'win32') {
+        assert.equal(path.dirname(sessionDir), '/tmp');
         assert.equal(path.dirname(socket), sessionDir);
         assert.ok(fs.lstatSync(socket).isSocket());
       }

@@ -27,6 +27,7 @@ import {
   formatSmokeBugIssue,
   createSandboxFixture,
 } from './lib/smoke-remote-core.mjs';
+import { isTrustedPathChain } from '../src/posix-path-trust.js';
 import { MODAL_PRECEDENCE } from '../src/tui/state.js';
 import { auditAsciiScreens } from './lib/ascii-tui-audit.mjs';
 
@@ -468,6 +469,11 @@ export function modalCoverage(captured, systemInfoOptedOut) {
   };
 }
 
+// Reserve a full PID and nonce for buildIpcEndpoint's 96-byte limit.
+export function journeySocketFits(root) {
+  return Buffer.byteLength(path.posix.join(root, 'ipc', 'hm-2147483647-00000000.sock')) <= 96;
+}
+
 // Start a separate process so module-level home paths, config and the session
 // registry all point at a fresh sandbox before the TUI or backup engine loads.
 export async function runSandboxJourneys(signal, onSessionDir) {
@@ -478,7 +484,12 @@ export async function runSandboxJourneys(signal, onSessionDir) {
     // A long TMPDIR can force an IPC fallback outside the fixture. Own a
     // short directory before spawn, even if no session descriptor is published.
     if (process.platform !== 'win32') {
-      socketDir = fs.mkdtempSync(path.join(fs.realpathSync('/tmp'), 'hm-journey-'));
+      if (journeySocketFits(fixture.rootDir) && isTrustedPathChain(fixture.rootDir, process.getuid())) {
+        socketDir = path.join(fixture.rootDir, 'ipc');
+        fs.mkdirSync(socketDir, { mode: 0o700 });
+      } else {
+        socketDir = fs.mkdtempSync('/tmp/hm-journey-');
+      }
       env.HM_SMOKE_SESSION_DIR = socketDir;
     }
     onSessionDir?.(socketDir || getRemoteSessionDir({ cacheDir: env.HM_CACHE_DIR }));
@@ -492,8 +503,11 @@ export async function runSandboxJourneys(signal, onSessionDir) {
     }
     return parsed.value;
   } finally {
-    fixture.cleanup();
-    if (socketDir) fs.rmSync(socketDir, { recursive: true, force: true, maxRetries: 3 });
+    try {
+      if (socketDir) fs.rmSync(socketDir, { recursive: true, force: true, maxRetries: 3 });
+    } finally {
+      fixture.cleanup();
+    }
   }
 }
 
