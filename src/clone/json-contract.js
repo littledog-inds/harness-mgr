@@ -1,13 +1,7 @@
 // @ts-check
 // Versioned JSON contract validators for `hm setup export` and `hm clone` (#664).
 
-/**
- * @param {unknown} v
- * @returns {v is Record<string, any>}
- */
-function isPlainObject(v) {
-  return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
-}
+import { isPlainObject } from '../json-equal.js';
 
 /**
  * Validate `hm setup export --json` payload.

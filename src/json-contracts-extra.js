@@ -6,11 +6,7 @@
  */
 
 import { validateSetupExportPayload } from './clone/json-contract.js';
-
-/** @param {unknown} v @returns {v is Record<string, any>} */
-function isPlainObject(v) {
-  return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
-}
+import { isPlainObject } from './json-equal.js';
 
 /** @param {unknown} v @returns {v is string} */
 function isNonEmptyString(v) {
