@@ -218,6 +218,7 @@ export async function cmdDiscoverFeeds(ctx, deps = null) {
   throwIfAborted(signal);
   const sub = String(positional[1] || 'list').trim().toLowerCase();
   const isJson = flags.has('--json');
+  const plain = isPlainMode(ctx);
   const quiet = isQuietMode(ctx);
   const cfgOpts = deps?.configDir ? { configDir: deps.configDir } : {};
   const cacheDir = deps?.cacheDir ?? null;
@@ -243,6 +244,8 @@ export async function cmdDiscoverFeeds(ctx, deps = null) {
     const res = toggleFeedSubscription(cfg, positional[2], enabled, cfgOpts);
     if (isJson) {
       console.log(JSON.stringify({ ok: true, action: sub, feed: res.feed }, null, 2));
+    } else if (plain) {
+      writePlainRecords([[sub, res.feed.id]]);
     } else if (!quiet) {
       console.log(
         `${enabled ? c.green('Enabled') : c.yellow('Disabled')} discovery feed ${c.cyan(res.feed.id)} (${res.feed.label}).`
@@ -277,6 +280,8 @@ export async function cmdDiscoverFeeds(ctx, deps = null) {
       console.log(
         JSON.stringify({ ok: true, action: 'add', feed: res.feed, itemCount: res.itemCount }, null, 2)
       );
+    } else if (plain) {
+      writePlainRecords([[sub, res.feed.id, res.itemCount]]);
     } else if (!quiet) {
       console.log(
         `${c.green('Added')} custom feed ${c.cyan(res.feed.id)} (${res.itemCount} item(s)) from ${c.gray(res.feed.url)}`
@@ -289,6 +294,8 @@ export async function cmdDiscoverFeeds(ctx, deps = null) {
     const res = removeCustomFeedSubscription(cfg, positional[2], { ...cfgOpts, cacheDir });
     if (isJson) {
       console.log(JSON.stringify({ ok: true, action: 'remove', removed: res.removed }, null, 2));
+    } else if (plain) {
+      writePlainRecords([[sub, res.removed.id]]);
     } else if (!quiet) {
       console.log(`${c.yellow('Removed')} custom feed ${c.cyan(res.removed.id)}.`);
     }
@@ -317,6 +324,7 @@ export async function cmdDiscoverFeeds(ctx, deps = null) {
     return {
       ...r,
       ok: Boolean(r.ok) && !persistFailed,
+      itemCount: Array.isArray(r.feed?.items) ? r.feed.items.length : 0,
       persisted: Boolean(r.persisted),
       error: r.error || (persistFailed ? 'Failed to write feed cache snapshot to disk.' : null),
     };
@@ -336,7 +344,7 @@ export async function cmdDiscoverFeeds(ctx, deps = null) {
             stale: Boolean(r.stale),
             offline: Boolean(r.offline),
             persisted: r.persisted,
-            itemCount: Array.isArray(r.feed?.items) ? r.feed.items.length : 0,
+            itemCount: r.itemCount,
             ...(r.error ? { error: r.error } : {}),
           })),
         },
@@ -344,15 +352,16 @@ export async function cmdDiscoverFeeds(ctx, deps = null) {
         2
       )
     );
-    if (hasAnyError && !allOffline) process.exitCode = 1;
-    return;
-  }
-  if (!quiet) {
+  } else if (plain) {
+    writePlainRecords(normalized.map((r) => [
+      sub, r.feedId, r.ok ? 'ok' : 'error', r.itemCount, Boolean(r.cached), Boolean(r.offline),
+    ]));
+  } else if (!quiet) {
     if (normalized.length === 0) {
       console.log(c.gray('No subscribed remote discovery feeds to refresh.'));
     } else {
       for (const r of normalized) {
-        const cnt = Array.isArray(r.feed?.items) ? r.feed.items.length : 0;
+        const cnt = r.itemCount;
         const status = r.ok
           ? c.green(r.cached ? `cached (${cnt})` : `refreshed (${cnt})`)
           : r.cached

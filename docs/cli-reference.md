@@ -183,10 +183,26 @@ Destructive commands (`hm dedupe`, `hm uninstall`, `hm clean --purge`/`--all`, `
 | `hm hooks [--json]` | `plugins` | List hooks, plugins, custom commands, and agent configs for Claude Code, Codex, Cursor, Gemini CLI, Hermes, Antigravity, and OpenCode. Flags broken hooks: missing scripts, commands not on `PATH`, and unset variables |
 | `hm statusline [sync\|render] [--preset <minimal\|standard\|full>] [--segments <list>] [--source <path>] [--targets <list>] [--on-drift <keep-local\|overwrite>] [--cwd <dir>] [-n\|--dry-run] [-y\|--yes] [--plain\|--json]` | `statuslines` | List statusline settings across Claude Code, Codex, Gemini CLI, OpenCode, and Hermes, sync one canonical statusline, or render it for Claude Code (see [Syncing statuslines](#syncing-statuslines)) |
 | `hm discover [kind] [--category <slug>] [--feed <id>] [--new] [--trending] [--cwd <dir>] [--limit <N\|all>] [--fresh] [--update] [--desktop\|--no-desktop] [--plain\|--json]` | | Browse the Discover catalog (`all`, `essential`, `for-you`, `new`, `cli`, `apps`, `utils`, `mcp`, `skills`, `lsp`) for your active platform or WSL runtime. Use `--feed <id>` to filter by feed. Run `hm discover feeds list` to find feed IDs |
-| `hm discover feeds list\|enable\|disable\|add\|remove\|refresh` | `--plain`, `--json` | Manage subscriptions. Use `hm discover feeds add <url>` for a custom HTTPS feed or `hm discover feeds disable <id>` to stop updates |
+| `hm discover feeds list\|enable\|disable\|add\|remove\|refresh` | `--plain`, `--json` | Manage subscriptions. Use `hm discover feeds add <url>` for a custom HTTPS feed or `hm discover feeds disable <id>` to stop updates. See [plain feed output](#plain-feed-output) |
 | `hm registry <status\|update> [--json]` | | Inspect cached Discover registry metadata or force-refresh from remote |
 | `hm install [<id>\|--from-snapshot <ref>] [-n\|--dry-run] [-y\|--yes] [-f\|--force] [--json] [--desktop\|--no-desktop] [--harnesses <list>\|--all-harnesses\|--no-configure\|--no-link] [--strategy <link\|copy>]` | | Install a platform-compatible CLI, utility, MCP server, skill pack, or LSP from the allowlisted catalog, or reinstall harnesses recorded in a Manifest v2 backup snapshot with `--from-snapshot <ref>` (`-n`/`--dry-run` previews the command without executing; exits `1` with a `"not supported on"` diagnostic on `stderr` for incompatible platforms). After a harness, utility, or LSP install, hm checks that the executable exists, probes its version, and checks `PATH`: an exit-0 install that leaves no executable exits `1`, and an off-`PATH` install prints the bin directory and the `PATH` fix. `--json` adds `verified`, `binaryPath`, `version`, and `onPath`. On Linux and WSL without Homebrew, a core utility (for example `util-gh`, `util-go`, `util-git`, `util-jq`, `util-ripgrep`) installs through the system package manager (`apt-get`, `dnf`, `pacman`, or `apk`) before any `go install` or `cargo install` source build. hm runs it as root or through `sudo -n`; when sudo needs a password, the install fails and hm prints the `sudo` command to run yourself. An item that is already installed is skipped; `-f`/`--force` reinstalls it. A desktop app is checked with a fresh desktop scan after the install. An app with no installer on the platform (the registry lists it in `manualPlatforms`) prints its download page; on a terminal, hm then offers to rescan, and otherwise the next `hm install <id>` rescans and reports it as installed |. For an MCP server, it also registers the server in harness MCP configs (see [Installing MCP servers into harnesses](#installing-mcp-servers-into-harnesses)); `--force` also replaces an existing MCP entry. For an LSP, it also wires the server into OpenCode and Claude Code (see [Wiring language servers into harnesses](#wiring-language-servers-into-harnesses)), also when the server was already installed |
 | `hm uninstall <id> [-n\|--dry-run] [-y\|--yes] [-f\|--force] [--json] [--harnesses <list>] [--keep-package]` | `remove` | Uninstall a catalog MCP server, skill pack or skill, utility, LSP, desktop app, or harness after a pre-mutation backup (see [Uninstalling catalog items, desktop apps, and harnesses](#uninstalling-catalog-items-desktop-apps-and-harnesses)) |
+
+### Plain feed output
+
+`hm discover feeds` with `--plain` writes one tab-separated row per result, without a header. An empty result set produces no rows.
+
+| Command | Fields in order |
+|---|---|
+| `list` | Feed ID, kind, state (`enabled` or `disabled`), cache status, URL or `-` |
+| `enable`, `disable`, `remove` | Action, feed ID |
+| `add` | `add`, feed ID, item count |
+| `refresh` | `refresh`, feed ID, result (`ok` or `error`), item count, cached, offline |
+
+The action matches the subcommand name. For `refresh`, cached and offline are `true` or `false`.
+If a refresh fails and uses a cached copy, the row reports `error`, the cached item count, and `true` for cached.
+If the download succeeds but the cache write fails, the row reports `error`, the downloaded item count, and `false` for cached.
+Check the result field even when the command exits with code `0`. A refresh with only offline failures exits with code `0`.
 
 ### Installing missing prerequisites in order
 
