@@ -12,7 +12,7 @@ import {
   normalizeHostAlias,
   normalizeProfileName,
   parseCloneCategoryFilter,
-} from '../src/clone/categories.js';
+} from '../../src/clone/categories.js';
 import {
   buildHostRoots,
   isShellProfileCompatibleWithOs,
@@ -20,38 +20,38 @@ import {
   resolveLogicalPath,
   templatizeLogicalPaths,
   toLogicalPath,
-} from '../src/clone/paths.js';
+} from '../../src/clone/paths.js';
 import {
   decodeSetupBundle,
   encodeSetupBundle,
   readPassphraseFromFile,
   readSetupBundleFile,
   writeSetupBundleFile,
-} from '../src/clone/bundle.js';
-import { translateToolForTarget } from '../src/clone/translate.js';
-import { exportSetupBundle } from '../src/clone/export.js';
-import { planCloneFromBundle } from '../src/clone/plan.js';
-import { applyClonePlan } from '../src/clone/apply.js';
-import { validateGitRemoteTarget } from '../src/clone/remote.js';
+} from '../../src/clone/bundle.js';
+import { translateToolForTarget } from '../../src/clone/translate.js';
+import { exportSetupBundle } from '../../src/clone/export.js';
+import { planCloneFromBundle } from '../../src/clone/plan.js';
+import { applyClonePlan } from '../../src/clone/apply.js';
+import { validateGitRemoteTarget } from '../../src/clone/remote.js';
 import {
   applyChecklistSelectionToPlan,
   createCloneChecklistState,
   handleCloneChecklistKey,
   renderCloneChecklist,
   runInteractiveCloneChecklist,
-} from '../src/tui/clone-checklist.js';
-import { setColorPolicy } from '../src/ansi.js';
-import { readRegularFileNoFollowSafe } from '../src/fs-safe.js';
-import { restoreBackupSnapshot } from '../src/backup.js';
-import { validateCliJsonPayload } from '../src/json-contracts.js';
-import { CLI_JSON_OUTPUT_SCHEMAS, validateValueAgainstJsonSchema } from '../src/cli-json-schemas.js';
-import { cmdSetup } from '../src/cli/setup.js';
-import { cmdClone } from '../src/cli/clone.js';
-import { c } from '../src/ansi.js';
-import { rmTemp } from './helpers/rm-temp.js';
+} from '../../src/tui/clone-checklist.js';
+import { setColorPolicy } from '../../src/ansi.js';
+import { readRegularFileNoFollowSafe } from '../../src/fs-safe.js';
+import { restoreBackupSnapshot } from '../../src/backup.js';
+import { validateCliJsonPayload } from '../../src/json-contracts.js';
+import { CLI_JSON_OUTPUT_SCHEMAS, validateValueAgainstJsonSchema } from '../../src/cli-json-schemas.js';
+import { cmdSetup } from '../../src/cli/setup.js';
+import { cmdClone } from '../../src/cli/clone.js';
+import { c } from '../../src/ansi.js';
+import { rmTemp } from '../helpers/rm-temp.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const REPO_ROOT = path.resolve(__dirname, '..');
+const REPO_ROOT = path.resolve(__dirname, '../..');
 const HM_BIN = path.join(REPO_ROOT, 'bin', 'hm.js');
 
 // Filesystem tests need drive-aware roots on Windows. Keep the macOS -> WSL

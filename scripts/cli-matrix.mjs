@@ -2732,14 +2732,14 @@ export const FLAG_COVERAGE_SKIPS = Object.freeze({
   '--grace-days': 'configures offsite remote GC orphan grace window; tested in test/sync/backup-manifest-v2-offsite.test.js',
   '--key-file': 'selects an external 0600 backup encryption keyfile; tested in test/sync/backup-manifest-v2-offsite.test.js',
   '--machine': 'filters backup pull/list to a specific offsite machineId; tested in test/sync/backup-manifest-v2-offsite.test.js',
-  '--passphrase-file': 'reads an encryption passphrase from a local file; tested in test/sync/backup-manifest-v2-offsite.test.js and test/setup-clone-664.test.js',
+  '--passphrase-file': 'reads an encryption passphrase from a local file; tested in test/sync/backup-manifest-v2-offsite.test.js and test/sync/setup-clone.test.js',
   '--plaintext': 'configures opt-in redacted plaintext Git backup remote; tested in test/sync/backup-manifest-v2-offsite.test.js',
   '--rclone-path': 'sets a validated absolute rclone executable path for opt-in rclone remotes; tested in test/sync/backup-manifest-v2-offsite.test.js',
   '--recovery-key-file': 'reads a recovery kit keyfile when connecting an encrypted offsite remote; tested in test/sync/backup-manifest-v2-offsite.test.js',
   '--shared-lock': 'enables coordinated POSIX locking on single-host dir offsite remotes; tested in test/sync/backup-manifest-v2-offsite.test.js',
   '--snapshot': 'pushes a single backup snapshot ID to an offsite remote; tested in test/sync/backup-manifest-v2-offsite.test.js',
-  '--interactive': 'launches the interactive TTY checklist for hm clone; tested in test/setup-clone-664.test.js',
-  '--from-host': 'selects source host alias from a Git setup remote; tested in test/setup-clone-664.test.js',
+  '--interactive': 'launches the interactive TTY checklist for hm clone; tested in test/sync/setup-clone.test.js',
+  '--from-host': 'selects source host alias from a Git setup remote; tested in test/sync/setup-clone.test.js',
 });
 
 /**
