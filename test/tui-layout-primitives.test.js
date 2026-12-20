@@ -1486,12 +1486,19 @@ test('#510: the ASCII audit waits for an installed item before pressing Space on
   assert.ok(!failures.some(f => f.label === 'detail-popup'));
 });
 
-test('#510: an empty installed list fails the ASCII audit without opening a modal', async () => {
+test('#510: an empty installed list stops input and preserves earlier ASCII failures', async () => {
+  let screens = 0;
   const call = async (method, params) => {
     if (method === 'key') assert.notEqual(params.key, 'Space');
-    return { ...installedSelection, listLength: 0, selectedItem: null, text: 'plain' };
+    const text = method === 'screen' && ++screens === 1 ? 'Installed · items' : 'plain';
+    return { ...installedSelection, listLength: 0, selectedItem: null, text };
   };
-  await assert.rejects(auditAsciiScreens({ call, findViolation: findAsciiModeViolation }), /installed item/);
+  const audit = await auditAsciiScreens({ call, findViolation: findAsciiModeViolation });
+  assert.equal(audit.screens, 6);
+  assert.deepEqual(audit.failures.map(f => [f.label, f.detail]), [
+    ['installed-simple', 'non-ASCII U+B7'],
+    ['detail-popup', 'timed out waiting for an installed item'],
+  ]);
 });
 
 test('#510: the smoke audit reports a leaked glyph and a modal that did not open', async () => {

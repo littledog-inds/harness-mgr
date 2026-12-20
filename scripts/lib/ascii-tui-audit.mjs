@@ -50,9 +50,9 @@ export async function auditAsciiScreens({ call, findViolation, settle = async ()
       const state = await call('state', {});
       if (state?.activeTab === 'installed' && state.activeModal === null &&
           state.loading === false && state.busy === false && state.filtering === false &&
-          state.listLength > 0 && state.selectedItem) return;
+          state.listLength > 0 && state.selectedItem) return true;
     }
-    throw new Error('ASCII session did not reach an idle installed item selection');
+    return false;
   };
   const check = async (label, expectedModal = null) => {
     let shot = await call('screen', {});
@@ -85,7 +85,10 @@ export async function auditAsciiScreens({ call, findViolation, settle = async ()
   }
   await press('1');
   for (const step of MODAL_STEPS) {
-    if (step.modal === 'detailPopup' || step.modal === 'actionMenu') await waitForSelection();
+    if ((step.modal === 'detailPopup' || step.modal === 'actionMenu') && !(await waitForSelection())) {
+      failures.push({ label: step.label, detail: 'timed out waiting for an installed item' });
+      break;
+    }
     if (step.palette) {
       await press(':');
       await call('type', { text: step.palette });
