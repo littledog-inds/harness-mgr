@@ -208,15 +208,20 @@ test('#443: help lists --sandbox and --scenario', () => {
   assert.match(res.stdout, /--scenario/);
 });
 
-function waitForSession(child, sessionDir, label, stderr = () => '') {
-  return waitForCondition(() => {
-    if (child.exitCode !== null || child.signalCode !== null) {
+async function waitForSession(child, sessionDir, label, stderr = () => '', timeoutMs = sessionTimeoutMs) {
+  const exited = () => child.exitCode !== null || child.signalCode !== null;
+  const session = await waitForCondition(() => {
+    if (exited()) {
       // Exit can precede the final stderr chunk. Keep the existing startup deadline.
-      if (child.stderr && !child.stderr.closed && !child.stderr.readableEnded) return false;
-      throw new Error(`${label} exited before startup (${child.exitCode ?? child.signalCode}): ${stderr()}`);
+      return !child.stderr || child.stderr.closed || child.stderr.readableEnded;
     }
     return listLocalSessions({ sessionDir, pruneStale: false })[0];
-  }, { label, timeoutMs: sessionTimeoutMs, intervalMs: 50 });
+  }, { label, timeoutMs, intervalMs: 50, throwOnTimeout: false });
+  if (exited()) {
+    throw new Error(`${label} exited before startup (${child.exitCode ?? child.signalCode}): ${stderr()}`);
+  }
+  if (!session) throw new Error(`Timed out after ${timeoutMs}ms waiting for ${label}`);
+  return session;
 }
 
 test('#443: a wrapper exit before session publication reports its diagnostic', async (t) => {
@@ -232,6 +237,15 @@ test('#443: wait for the final stderr chunk after an early wrapper exit', async 
   stderr = 'Windows identity check failed: spawnSync powershell.exe ETIMEDOUT';
   child.stderr.closed = true;
   await assert.rejects(session, /sandbox exited before startup \(1\): Windows identity check failed: .*ETIMEDOUT/);
+});
+
+test('#443: an open stderr pipe at the deadline preserves the wrapper diagnostic', async (t) => {
+  const child = { exitCode: 1, signalCode: null, stderr: { closed: false } };
+  await assert.rejects(waitForSession(child, tempDir(t), 'sandbox', () => 'access denied', 0),
+    /sandbox exited before startup \(1\): access denied/);
+  child.exitCode = null;
+  await assert.rejects(waitForSession(child, tempDir(t), 'sandbox', () => '', 0),
+    /Timed out after 0ms waiting for sandbox/);
 });
 
 // Foreground mode keeps stderr attached, so an unhandled error in the session is observable.
