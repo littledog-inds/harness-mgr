@@ -1,7 +1,7 @@
 // Bidirectional `--on-drift pull` merge, conflict detection, and canonical source re-rendering.
 
 import { editOpenCodeJsonc, isOpenCodeV2, mcpMap, setMcpMap } from '../../opencode-mcp.js';
-import { parseJsoncSafe } from '../../ecosystem/shared.js';
+import { jsoncHasComments, parseJsoncSafe } from '../../parsers/jsonc.js';
 import { jsonDeepEqual } from '../../json-equal.js';
 import { getBaselineEntry } from '../drift-store.js';
 import { inspectMcpServerForSecrets } from './secrets.js';
@@ -14,7 +14,6 @@ import {
 import { updateCodexConfigToml } from './toml-writer.js';
 import {
   jsoncCommentsError,
-  jsoncHasComments,
   mergeServerForJsonTarget,
   parseServersFromTarget,
   roundTripServerThroughTarget,

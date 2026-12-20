@@ -11,7 +11,7 @@ import {
   readFileUtf8Safe,
   summarizeSyncDiff,
 } from '../drift-store.js';
-import { jsoncAstToPlain, parseUniqueJsoncWithSpans } from '../../jsonc.js';
+import { jsoncAstToPlain, parseUniqueJsoncWithSpans } from '../../parsers/jsonc.js';
 import { mcpMap } from '../../opencode-mcp.js';
 import { checkOpenCodeSyncLayer, guardOpenCodeSource, recoverOpenCodeBaseline } from '../opencode-layer.js';
 import {

@@ -2,7 +2,7 @@
 
 import { editOpenCodeJsonc, isOpenCodeV2, mcpMap, setMcpMap } from '../../opencode-mcp.js';
 import { jsonDeepEqual } from '../../json-equal.js';
-import { parseJsoncSafe } from '../../ecosystem/shared.js';
+import { jsoncHasComments, parseJsoncSafe } from '../../parsers/jsonc.js';
 import { redactSecretsText } from '../../redaction.js';
 import {
   canonicalizeEnvRefs,
@@ -273,27 +273,7 @@ export function renderMcpTargetContent(targetDef, existingContent, servers, opts
   };
 }
 
-/**
- * Return true when JSONC text holds a `//` or a block comment outside a string.
- *
- * @param {string} text
- * @returns {boolean}
- */
-export function jsoncHasComments(text) {
-  let inStr = false;
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    if (inStr) {
-      if (ch === '\\') i++;
-      else if (ch === '"') inStr = false;
-    } else if (ch === '"') {
-      inStr = true;
-    } else if (ch === '/' && (text[i + 1] === '/' || text[i + 1] === '*')) {
-      return true;
-    }
-  }
-  return false;
-}
+export { jsoncHasComments };
 
 /** @param {string} relPath */
 export function jsoncCommentsError(relPath) {

@@ -1,7 +1,13 @@
 // Doctor fixers: TOML rewriters for Windows MCP command wrappers and path backslashes.
 // Split from src/doctor-fixers.js (#485). Zero runtime dependencies; shell: false everywhere.
 
-import { advanceTomlMultilineState } from '../../toml-scan.js';
+import {
+  advanceTomlMultilineState,
+  decodeTomlBasicString as decodeTomlBasicStringBase,
+  decodeTomlStringArray,
+} from '../../parsers/toml.js';
+
+const decodeTomlBasicString = (inner) => decodeTomlBasicStringBase(inner, { rejectSurrogates: false });
 import { createWinMcpNativeRunnerCheck } from '../mcp.js';
 import { WIN_CMD_META_RE } from './shared.js';
 
@@ -202,110 +208,7 @@ export function hasUnsafeWinCmdArgs(args) {
  * Rewrite bare `command = "npx"` inside `[mcp_servers.<name>]` in Codex TOML.
  * Handles `args` appearing BEFORE or AFTER `command` AND multiline `args = [...]` arrays,
  * never inserting duplicate `args` keys and refusing args containing Windows cmd metacharacters.
- *
- * @param {string} rawText
- * @param {{ serverName?: string, runner?: string }} [opts]
- * @returns {{ changed: boolean, text: string, skippedUnsafeArgs?: string[], error?: string }}
  */
-/**
- * Decode a single TOML basic string (`"..."`) with full TOML escape semantics (`\uXXXX`, `\UXXXXXXXX`, `\b`, `\t`, `\n`, `\f`, `\r`, `\"`, `\\`).
- * Returns `null` on invalid escape sequence.
- */
-function decodeTomlBasicString(inner) {
-  let out = '';
-  let i = 0;
-  while (i < inner.length) {
-    if (inner[i] !== '\\') {
-      out += inner[i++];
-      continue;
-    }
-    if (i + 1 >= inner.length) return null;
-    const nxt = inner[i + 1];
-    if (nxt === 'b') { out += '\b'; i += 2; continue; }
-    if (nxt === 't') { out += '\t'; i += 2; continue; }
-    if (nxt === 'n') { out += '\n'; i += 2; continue; }
-    if (nxt === 'f') { out += '\f'; i += 2; continue; }
-    if (nxt === 'r') { out += '\r'; i += 2; continue; }
-    if (nxt === '"') { out += '"'; i += 2; continue; }
-    if (nxt === '\\') { out += '\\'; i += 2; continue; }
-    if (nxt === 'u') {
-      const hex = inner.slice(i + 2, i + 6);
-      if (!/^[0-9a-fA-F]{4}$/.test(hex)) return null;
-      out += String.fromCodePoint(parseInt(hex, 16));
-      i += 6;
-      continue;
-    }
-    if (nxt === 'U') {
-      const hex = inner.slice(i + 2, i + 10);
-      if (!/^[0-9a-fA-F]{8}$/.test(hex)) return null;
-      const cp = parseInt(hex, 16);
-      if (cp > 0x10ffff) return null;
-      out += String.fromCodePoint(cp);
-      i += 10;
-      continue;
-    }
-    return null;
-  }
-  return out;
-}
-
-/**
- * Decode a TOML array of string literals (`"..."`, `'...'`), respecting comments and trailing commas.
- * Returns `{ ok: true, values: string[] }` or `{ ok: false }` if any element is non-string or invalid.
- */
-function decodeTomlStringArray(innerRaw) {
-  const values = [];
-  let i = 0;
-  const len = innerRaw.length;
-  const skipWs = () => {
-    while (i < len) {
-      const ch = innerRaw[i];
-      if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') { i++; continue; }
-      if (ch === '#') {
-        while (i < len && innerRaw[i] !== '\n') i++;
-        continue;
-      }
-      break;
-    }
-  };
-  skipWs();
-  while (i < len) {
-    const ch = innerRaw[i];
-    if (ch === '"') {
-      if (innerRaw.startsWith('"""', i)) return { ok: false };
-      let j = i + 1;
-      while (j < len) {
-        if (innerRaw[j] === '\\') { j += 2; continue; }
-        if (innerRaw[j] === '"') break;
-        j++;
-      }
-      if (j >= len || innerRaw[j] !== '"') return { ok: false };
-      const decoded = decodeTomlBasicString(innerRaw.slice(i + 1, j));
-      if (decoded === null) return { ok: false };
-      values.push(decoded);
-      i = j + 1;
-    } else if (ch === "'") {
-      if (innerRaw.startsWith("'''", i)) return { ok: false };
-      const j = innerRaw.indexOf("'", i + 1);
-      if (j === -1) return { ok: false };
-      values.push(innerRaw.slice(i + 1, j));
-      i = j + 1;
-    } else {
-      return { ok: false };
-    }
-    skipWs();
-    if (i < len) {
-      if (innerRaw[i] === ',') {
-        i++;
-        skipWs();
-      } else {
-        return { ok: false };
-      }
-    }
-  }
-  return { ok: true, values };
-}
-
 function parseTomlHeaderMcpServer(headerStr) {
   const trimmed = headerStr.trim();
   if (!trimmed.startsWith('mcp_servers.')) return null;

@@ -3,7 +3,7 @@
 import { stripAnsi } from './text.js';
 import { computeRedactedLineDiff, renderUnifiedDiff } from './diff.js';
 import { redactSecretsText } from './redaction.js';
-import { parseJsoncWithSpans } from './jsonc.js';
+import { parseJsoncWithSpans } from './parsers/jsonc.js';
 import {
   SECRET_FIELD_KEY_RE,
   SENSITIVE_CONTAINER_KEY_RE,

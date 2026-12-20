@@ -13,8 +13,14 @@ import {
   statSafe,
 } from '../fs-safe.js';
 import { redactSecretsText, redactSensitiveOutput } from '../redaction.js';
-import { parseJsoncSafe, stripJsoncComments } from '../jsonc.js';
-import { advanceTomlMultilineState } from '../toml-scan.js';
+import { parseJsoncSafe, stripJsoncComments } from '../parsers/jsonc.js';
+import {
+  advanceTomlMultilineState,
+  parseTomlKeySegments,
+  parseTomlStringArray,
+  parseTomlStringValue,
+} from '../parsers/toml.js';
+import { stripYamlScalar } from '../parsers/yaml.js';
 
 export {
   getWinPathExts,
@@ -27,6 +33,10 @@ export {
   parseJsoncSafe,
   stripJsoncComments,
   advanceTomlMultilineState,
+  parseTomlKeySegments,
+  parseTomlStringValue,
+  parseTomlStringArray,
+  stripYamlScalar,
 };
 
 export function redactHookDisplayText(text) {
@@ -553,246 +563,6 @@ export function resolveExplicitFileExecutable(rawPath, homeDir = HOME, winExts =
     }
   }
   return null;
-}
-
-function parseTomlStringToken(str, startIdx = 0) {
-  if (typeof str !== 'string' || startIdx < 0 || startIdx >= str.length) {
-    return { ok: false, value: '', nextIdx: startIdx };
-  }
-  const quote = str[startIdx];
-  if (quote !== '"' && quote !== "'") {
-    return { ok: false, value: '', nextIdx: startIdx };
-  }
-  if (quote === "'") {
-    const closeIdx = str.indexOf("'", startIdx + 1);
-    if (closeIdx === -1) return { ok: false, value: '', nextIdx: str.length };
-    return { ok: true, value: str.slice(startIdx + 1, closeIdx), nextIdx: closeIdx + 1 };
-  }
-  let out = '';
-  let i = startIdx + 1;
-  while (i < str.length) {
-    const ch = str[i];
-    if (ch === '\\' && i + 1 < str.length) {
-      const next = str[i + 1];
-      if (next === '"' || next === '\\' || next === '/') {
-        out += next;
-        i += 2;
-      } else if (next === 'n') {
-        out += '\n';
-        i += 2;
-      } else if (next === 'r') {
-        out += '\r';
-        i += 2;
-      } else if (next === 't') {
-        out += '\t';
-        i += 2;
-      } else if (next === 'b') {
-        out += '\b';
-        i += 2;
-      } else if (next === 'f') {
-        out += '\f';
-        i += 2;
-      } else if (next === 'u' && i + 5 < str.length && /^[0-9a-fA-F]{4}$/.test(str.slice(i + 2, i + 6))) {
-        out += String.fromCharCode(parseInt(str.slice(i + 2, i + 6), 16));
-        i += 6;
-      } else if (next === 'U' && i + 9 < str.length && /^[0-9a-fA-F]{8}$/.test(str.slice(i + 2, i + 10))) {
-        const cp = parseInt(str.slice(i + 2, i + 10), 16);
-        if (cp <= 0x10ffff) out += String.fromCodePoint(cp);
-        i += 10;
-      } else {
-        out += `\\${next}`;
-        i += 2;
-      }
-      continue;
-    }
-    if (ch === '"') {
-      return { ok: true, value: out, nextIdx: i + 1 };
-    }
-    out += ch;
-    i++;
-  }
-  return { ok: false, value: '', nextIdx: str.length };
-}
-
-/**
- * Parse a TOML dotted table key path (e.g. `projects."/work/repo"` or `mcp_servers."my.demo".env`)
- * into individual decoded key segments. Returns `null` if malformed.
- *
- * @param {string} keyBody
- * @returns {string[] | null}
- */
-export function parseTomlKeySegments(keyBody) {
-  const s = String(keyBody || '').trim();
-  if (!s) return null;
-  /** @type {string[]} */
-  const segments = [];
-  let i = 0;
-
-  while (i < s.length) {
-    while (i < s.length && (s[i] === ' ' || s[i] === '\t')) i++;
-    if (i >= s.length) return null;
-
-    if (s[i] === '"') {
-      let val = '';
-      i++;
-      let closed = false;
-      while (i < s.length) {
-        if (s[i] === '\\' && i + 1 < s.length) {
-          val += s[i + 1];
-          i += 2;
-          continue;
-        }
-        if (s[i] === '"') {
-          closed = true;
-          i++;
-          break;
-        }
-        val += s[i++];
-      }
-      if (!closed) return null;
-      segments.push(val);
-    } else if (s[i] === "'") {
-      const closeIdx = s.indexOf("'", i + 1);
-      if (closeIdx === -1) return null;
-      segments.push(s.slice(i + 1, closeIdx));
-      i = closeIdx + 1;
-    } else {
-      const start = i;
-      while (i < s.length && /[A-Za-z0-9_-]/.test(s[i])) i++;
-      if (i === start) return null;
-      segments.push(s.slice(start, i));
-    }
-
-    while (i < s.length && (s[i] === ' ' || s[i] === '\t')) i++;
-    if (i >= s.length) break;
-    if (s[i] !== '.') return null;
-    i++;
-    if (i >= s.length) return null;
-  }
-
-  return segments.length > 0 ? segments : null;
-}
-
-export function parseTomlStringValue(rhs) {
-  if (typeof rhs !== 'string') return null;
-  const trimmed = rhs.trim();
-  if (!trimmed || (trimmed[0] !== '"' && trimmed[0] !== "'")) return null;
-  const tok = parseTomlStringToken(trimmed, 0);
-  if (!tok.ok) return null;
-  const rest = trimmed.slice(tok.nextIdx).trim();
-  if (rest && !rest.startsWith('#')) return null;
-  return tok.value;
-}
-
-export function parseTomlStringArray(lines, startLineIdx, startCol) {
-  const items = [];
-  let lineIdx = startLineIdx;
-  let col = startCol;
-  while (lineIdx < lines.length) {
-    const line = lines[lineIdx];
-    while (col < line.length) {
-      const ch = line[col];
-      if (ch === ' ' || ch === '\t' || ch === '\r' || ch === ',') {
-        col++;
-        continue;
-      }
-      if (ch === '#') {
-        break;
-      }
-      if (ch === ']') {
-        return { ok: true, items, endLineIdx: lineIdx };
-      }
-      if (ch === '"' || ch === "'") {
-        const tok = parseTomlStringToken(line, col);
-        if (!tok.ok) return { ok: false, items, endLineIdx: lineIdx };
-        items.push(tok.value);
-        col = tok.nextIdx;
-        continue;
-      }
-      // Unexpected bare token inside string array; advance to avoid infinite loop
-      col++;
-    }
-    lineIdx++;
-    col = 0;
-  }
-  return { ok: false, items, endLineIdx: lines.length - 1 };
-}
-
-export function stripYamlScalar(rawVal) {
-  if (typeof rawVal !== 'string') return null;
-  const trimmed = rawVal.trim();
-  if (!trimmed || trimmed.startsWith('#')) return null;
-
-  if (trimmed.startsWith('"')) {
-    let out = '';
-    let i = 1;
-    let closed = false;
-    while (i < trimmed.length) {
-      const ch = trimmed[i];
-      if (ch === '\\' && i + 1 < trimmed.length) {
-        const next = trimmed[i + 1];
-        if (next === '"' || next === '\\' || next === '/') {
-          out += next;
-        } else if (next === 'n') {
-          out += '\n';
-        } else if (next === 'r') {
-          out += '\r';
-        } else if (next === 't') {
-          out += '\t';
-        } else {
-          out += `\\${next}`;
-        }
-        i += 2;
-        continue;
-      }
-      if (ch === '"') {
-        closed = true;
-        i++;
-        break;
-      }
-      out += ch;
-      i++;
-    }
-    if (closed) {
-      const rest = trimmed.slice(i).trim();
-      if (!rest || rest.startsWith('#')) {
-        const inner = out.trim();
-        return inner.length > 0 ? inner : null;
-      }
-    }
-  }
-
-  if (trimmed.startsWith("'")) {
-    let out = '';
-    let i = 1;
-    let closed = false;
-    while (i < trimmed.length) {
-      const ch = trimmed[i];
-      if (ch === "'") {
-        if (trimmed[i + 1] === "'") {
-          out += "'";
-          i += 2;
-          continue;
-        }
-        closed = true;
-        i++;
-        break;
-      }
-      out += ch;
-      i++;
-    }
-    if (closed) {
-      const rest = trimmed.slice(i).trim();
-      if (!rest || rest.startsWith('#')) {
-        const inner = out.trim();
-        return inner.length > 0 ? inner : null;
-      }
-    }
-  }
-
-  const noComment = trimmed.replace(/\s+#.*$/, '').trim();
-  if (!noComment || noComment === 'null' || noComment === '~') return null;
-  return noComment;
 }
 
 export const MAX_ECO_READ_BYTES = 256 * 1024;

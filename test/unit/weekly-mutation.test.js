@@ -46,8 +46,8 @@ test('#656: MUTATION_TARGETS covers fs-safe, file-lock, TOML/JSONC parsers, and 
   for (const required of [
     'src/fs-safe.js',
     'src/file-lock.js',
-    'src/jsonc.js',
-    'src/toml-scan.js',
+    'src/parsers/jsonc.js',
+    'src/parsers/toml.js',
     'src/doctor/toml.js',
     'src/backup-restore-path.js',
     'src/backup-restore-io.js',
@@ -80,6 +80,12 @@ test('#656: MUTATION_TARGETS covers fs-safe, file-lock, TOML/JSONC parsers, and 
       maxMutants: 10,
     });
     assert.ok(mutants.length > 0, `target ${target.id} must generate at least 1 mutant`);
+    if (target.id === 'toml-scan') {
+      const start = src.indexOf('export function advanceTomlMultilineState(');
+      const end = src.indexOf('\n}', start);
+      assert.ok(start >= 0 && end > start);
+      assert.ok(mutants.every((m) => m.start >= start && m.end <= end), 'only mutate the multiline scanner');
+    }
   }
 
   const pkg = JSON.parse(read('package.json'));
@@ -232,7 +238,7 @@ test('#656: summarizeMutationResults, formatMutationMarkdown, and parseMutationA
     [
       {
         id: 'toml-scan',
-        file: 'src/toml-scan.js',
+        file: 'src/parsers/toml.js',
         baselineOk: true,
         killed: 8,
         timeout: 1,
@@ -246,7 +252,7 @@ test('#656: summarizeMutationResults, formatMutationMarkdown, and parseMutationA
   assert.equal(summary.scorePct, 90);
   const md = formatMutationMarkdown(summary);
   assert.match(md, /PASS/);
-  assert.match(md, /src\/toml-scan\.js:30/);
+  assert.match(md, /src\/parsers\/toml\.js:30/);
 
   const failedBaseline = summarizeMutationResults(
     [{ id: 'fs-safe', file: 'src/fs-safe.js', baselineOk: false, killed: 0, timeout: 0, survived: [], total: 5 }],
@@ -294,7 +300,7 @@ test('#656: summarizeMutationResults, formatMutationMarkdown, and parseMutationA
 
   const emptyMixed = summarizeMutationResults(
     [
-      { id: 'toml-scan', file: 'src/toml-scan.js', baselineOk: true, killed: 10, timeout: 0, survived: [], total: 10 },
+      { id: 'toml-scan', file: 'src/parsers/toml.js', baselineOk: true, killed: 10, timeout: 0, survived: [], total: 10 },
       { id: 'empty-target', file: 'src/empty.js', baselineOk: true, killed: 0, timeout: 0, survived: [], total: 0 },
     ],
     { minScore: 50 }
@@ -387,6 +393,8 @@ test('#656: DEFAULT_MODULE_FLOORS covers all required core safety modules (fs-sa
     'src/win-device-names.js',
     'src/jsonc.js',
     'src/toml-scan.js',
+    'src/parsers/jsonc.js',
+    'src/parsers/toml.js',
     'src/sync/drift-store.js',
     'src/sync/mcp-sync.js',
     'src/sync/rules-sync.js',
