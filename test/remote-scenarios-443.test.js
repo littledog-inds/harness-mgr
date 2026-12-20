@@ -16,6 +16,7 @@ import {
   resolveCallerPaths,
   runSandboxForeground,
 } from '../src/remote/sandbox.js';
+import { resolveHeadlessReadyTimeoutMs } from '../src/remote/headless.js';
 import { listLocalSessions } from '../src/remote/protocol.js';
 import { getVersionCachePath } from '../src/versions.js';
 import { loadBundledRegistry, resolveHomebrewExecutable } from '../src/registry.js';
@@ -24,6 +25,7 @@ import { buildDiscoverCatalog } from '../src/discover.js';
 import { sandboxUtilities } from '../src/remote/sandbox-fixtures.js';
 import { applyDoctorFix } from '../src/doctor-fixers.js';
 import { parseStartupArgs, analyzeStartup } from '../src/cli/dispatch.js';
+import { waitForCondition } from './helpers/wait-for.js';
 import { rmTemp } from './helpers/rm-temp.js';
 import { withoutV8Coverage } from '../scripts/lib/v8-coverage-env.mjs';
 
@@ -170,8 +172,19 @@ test('#443: corrupt-cache plants malformed state and symlink traps inside the ro
   }
 });
 
+// Windows verifies ownership before publishing a session and again on each --session read.
+const sessionTimeoutMs = Math.max(20_000, resolveHeadlessReadyTimeoutMs(undefined));
+const sessionCommandMs = Math.max(30_000, sessionTimeoutMs);
+const shutdownMs = 20_000;
+
+// Include startup, each sequential --session command (including wait and quit), and teardown.
+function scenarioTimeoutMs(commands) {
+  return process.platform === 'win32' ? sessionTimeoutMs + commands * sessionCommandMs + shutdownMs + 10_000 : 60_000;
+}
+
 function runCli(args, env) {
-  return spawnSync(process.execPath, [BIN, ...args], { env: { ...process.env, ...env }, encoding: 'utf8', timeout: 30_000 });
+  const timeout = args.includes('--session') ? sessionCommandMs : 30_000;
+  return spawnSync(process.execPath, [BIN, ...args], { env: { ...process.env, ...env }, encoding: 'utf8', timeout });
 }
 
 test('#443: --scenario requires --sandbox, a known name, and `remote spawn`', (t) => {
@@ -195,15 +208,20 @@ test('#443: help lists --sandbox and --scenario', () => {
   assert.match(res.stdout, /--scenario/);
 });
 
-async function until(fn, label, timeoutMs = 20_000) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    const value = fn();
-    if (value) return value;
-    await new Promise((r) => setTimeout(r, 50));
-  }
-  throw new Error(`Timed out waiting for ${label}`);
+function waitForSession(child, sessionDir, label, stderr = () => '') {
+  return waitForCondition(() => {
+    if (child.exitCode !== null || child.signalCode !== null) {
+      throw new Error(`${label} exited before startup (${child.exitCode ?? child.signalCode}): ${stderr()}`);
+    }
+    return listLocalSessions({ sessionDir, pruneStale: false })[0];
+  }, { label, timeoutMs: sessionTimeoutMs, intervalMs: 50 });
 }
+
+test('#443: a wrapper exit before session publication reports its diagnostic', async (t) => {
+  const child = { exitCode: 2, signalCode: null };
+  await assert.rejects(waitForSession(child, tempDir(t), 'sandbox', () => 'invalid scenario'),
+    /sandbox exited before startup \(2\): invalid scenario/);
+});
 
 // Foreground mode keeps stderr attached, so an unhandled error in the session is observable.
 async function runScenario(t, scenario, check, extraArgs = []) {
@@ -217,25 +235,27 @@ async function runScenario(t, scenario, check, extraArgs = []) {
   });
   let stderr = '';
   child.stderr.on('data', (d) => (stderr += d));
-  const exited = new Promise((resolve) => child.once('exit', resolve));
   t.after(() => child.kill('SIGKILL'));
 
   const sessionDir = path.join(cacheDir, 'remote');
-  const session = await until(() => listLocalSessions({ sessionDir })[0], `${scenario} session (${stderr})`);
+  const session = await waitForSession(child, sessionDir, `${scenario} session`, () => stderr);
   const remote = (...args) => {
     const res = runCli(['remote', '--session', session.sessionFile, ...args], env);
-    assert.equal(res.status, 0, `${args.join(' ')}: ${res.stderr}${stderr}`);
+    assert.equal(res.status, 0, `${args.join(' ')}: ${res.error?.message || res.stderr}${stderr}`);
     return res.stdout;
   };
   remote('wait', '--idle', '--timeout', '15s');
   await check(remote, tmp);
   remote('quit');
-  assert.equal(await exited, 0, stderr);
+  await waitForCondition(() => child.exitCode !== null || child.signalCode !== null, {
+    label: `${scenario} wrapper exit`, timeoutMs: shutdownMs,
+  });
+  assert.equal(child.exitCode, 0, stderr);
   assert.equal(stderr, '');
   assert.deepEqual(fs.readdirSync(tmp).filter((n) => n.startsWith('hm-sandbox-')), [], 'sandbox root was left behind');
 }
 
-test('#443 E2E: bundled-utils', { timeout: 60_000 }, (t) =>
+test('#443 E2E: bundled-utils', { timeout: scenarioTimeoutMs(6) }, (t) =>
   runScenario(t, 'bundled-utils', (remote) => {
     remote('action', 'filter', 'utility');
     // The inspector shows the source of the selected row only.
@@ -245,14 +265,14 @@ test('#443 E2E: bundled-utils', { timeout: 60_000 }, (t) =>
   })
 );
 
-test('#443 E2E: shadowed-path', { timeout: 60_000 }, (t) =>
+test('#443 E2E: shadowed-path', { timeout: scenarioTimeoutMs(4) }, (t) =>
   runScenario(t, 'shadowed-path', (remote) => {
     remote('action', 'filter', 'utility');
     assert.match(remote('screen'), /bat/);
   })
 );
 
-test('#443 E2E: offline', { timeout: 60_000 }, (t) =>
+test('#443 E2E: offline', { timeout: scenarioTimeoutMs(5) }, (t) =>
   runScenario(t, 'offline', (remote) => {
     assert.match(remote('screen'), /Claude Code/);
     remote('key', 'r');
@@ -260,7 +280,7 @@ test('#443 E2E: offline', { timeout: 60_000 }, (t) =>
   })
 );
 
-test('#443 E2E: corrupt-cache', { timeout: 60_000 }, (t) =>
+test('#443 E2E: corrupt-cache', { timeout: scenarioTimeoutMs(8) }, (t) =>
   runScenario(t, 'corrupt-cache', (remote, tmp) => {
     assert.match(remote('screen'), /Claude Code/);
     remote('key', 'r');
@@ -423,7 +443,7 @@ test('#443: an already-aborted foreground run starts nothing', async () => {
   await assert.rejects(runSandboxForeground({ signal: AbortSignal.abort() }), { name: 'AbortError' });
 });
 
-test('#443 E2E: killing the foreground wrapper stops the session', { timeout: 60_000 }, async (t) => {
+test('#443 E2E: killing the foreground wrapper stops the session', { timeout: scenarioTimeoutMs(0) }, async (t) => {
   const cacheDir = tempDir(t);
   const tmp = tempDir(t);
   const env = { ...withoutV8Coverage(), HM_CACHE_DIR: cacheDir, HM_CONFIG_DIR: tempDir(t), TMPDIR: tmp, TEMP: tmp, TMP: tmp };
@@ -431,24 +451,24 @@ test('#443 E2E: killing the foreground wrapper stops the session', { timeout: 60
   // Killing the wrapper closes the IPC channel, which also ends the session if an assertion fails.
   t.after(() => wrapper.kill('SIGKILL'));
   const sessionDir = path.join(cacheDir, 'remote');
-  const session = await until(() => listLocalSessions({ sessionDir })[0], 'sandbox session');
+  const session = await waitForSession(wrapper, sessionDir, 'sandbox session');
   const roots = fs.readdirSync(tmp).filter((n) => n.startsWith('hm-sandbox-'));
   assert.equal(roots.length, 1);
   const root = path.join(tmp, roots[0]);
   wrapper.kill('SIGKILL');
   if (process.platform !== 'win32') {
     // Only the session removes the root here, and only on its way out (a zombie PID would still look alive).
-    await until(() => !fs.existsSync(root), 'sandbox root removal');
+    await waitForCondition(() => !fs.existsSync(root), { label: 'sandbox root removal', timeoutMs: shutdownMs });
     return;
   }
   // Windows terminates the child together with its parent, before it can remove anything.
-  await until(() => {
+  await waitForCondition(() => {
     try {
       return !process.kill(session.pid, 0);
     } catch {
       return true;
     }
-  }, 'sandbox session exit');
+  }, { label: 'sandbox session exit', timeoutMs: shutdownMs });
 });
 
 // The wrapper can die while the TUI is still starting, which is a bare `process.exit()`: the
@@ -532,7 +552,7 @@ test('#443: automatic icon mode does not scan host terminal profiles', () => {
   assert.equal(resolveIconMode('nerd', null, { env: {} }).mode, 'nerd');
 });
 
-test('#443 E2E: a refused browser action is not reported as opened', { timeout: 60_000 }, (t) =>
+test('#443 E2E: a refused browser action is not reported as opened', { timeout: scenarioTimeoutMs(9) }, (t) =>
   runScenario(t, 'offline', (remote) => {
     remote('action', 'tab', 'discover');
     const refusals = () => JSON.parse(remote('state', '--json')).notice?.text || '';

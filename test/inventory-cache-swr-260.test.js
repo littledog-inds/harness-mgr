@@ -655,6 +655,9 @@ function createTuiHarness({ configDir, harnessIds = ['claude', 'codex', 'gemini'
   const selectedKey = [null, null, null, null];
   const selected = [0, 0, 0, 0];
   const services = {
+    // Frame 1 rebuilds Discover inside the hydration timer. Use the fixture inventory
+    // instead of probing the host PATH and global npm packages during that rebuild.
+    discoverOptions: { hostProbes: false },
     configFileExists: () => true,
     loadConfig: () => ({ ...DEFAULT_CONFIG, theme: 'default', detectDesktopApps: true }),
     saveConfig: () => ({ ok: true }),

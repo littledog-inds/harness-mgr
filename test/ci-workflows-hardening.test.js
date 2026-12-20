@@ -1317,6 +1317,16 @@ test('#777: security-lint runs unconditionally inside CI Gate with step-level wo
   assert.match(gitleaksInstallStep, /GITLEAKS_SHA256: [0-9a-f]{64}/);
   assert.ok(gitleaksInstallStep.indexOf('sha256sum -c -') > 0 && gitleaksInstallStep.indexOf('sha256sum -c -') < gitleaksInstallStep.indexOf('tar -xzf'));
 
+  // A stalled connection must leave time for retries and the mandatory scan (#1287).
+  for (const step of [actionlintStep, gitleaksInstallStep]) {
+    const download = step.replace(/\\\n\s*/g, ' ').split('\n').find((line) => line.trimStart().startsWith('curl '));
+    assert.match(download, /--connect-timeout 15\b/);
+    assert.match(download, /--max-time 60\b/);
+    assert.match(download, /--retry 3\b/);
+    assert.match(download, /(?:^|\s)--retry-connrefused(?:\s|$)/);
+    assert.match(download, /--retry-max-time 180\b/);
+  }
+
   assert.ok(gitleaksScanStep && !gitleaksScanStep.includes('\n        if:'), 'gitleaks scan must always run');
   const scanScript = stepScript(block, 'Scan commits, raw blobs, and UTF-16 blobs for secrets (trusted base policy)');
   assert.ok(!scanScript.includes('${{'), 'gitleaks scan script must never interpolate GitHub expressions directly');

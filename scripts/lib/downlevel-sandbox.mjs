@@ -84,6 +84,16 @@ function setPins(sb, pins) {
 /** SKILL.md text that depends on the name and version only, so equal versions are equal files. */
 export const skillText = (name, version) => `---\nname: ${name}\ndescription: Fuzz Monkey downlevel drift fixture.\nversion: ${version}\n---\n\n# ${name} ${version}\n`;
 
+// Status detects utilities by command, not by npm manifest. Keep package-only installs
+// in the walk, but exempt them from status only when the bundled catalog agrees.
+// An empty shim list alone could mean discover lost a command (#1287).
+export function seededUtilitiesForStatus(seeded, utilities) {
+  const packageOnly = new Set(utilities
+    .filter((u) => u.checkCmd === null && !u.altCmds?.length)
+    .map((u) => u.id));
+  return seeded.filter((s) => s.kind === 'utility' && (s.bins.length > 0 || !packageOnly.has(s.id)));
+}
+
 /**
  * Seed the sandbox for `plan`. Items whose install does not run through a fake package manager on
  * this platform are returned in `skipped` with the reason, never silently dropped.
@@ -314,7 +324,8 @@ export async function seedEnvironment(sb, plan, discovered) {
     for (const c of sk.copies) writePrivate(path.join(sb.home, ...c.scope.split('/'), sk.name, 'SKILL.md'), skillText(sk.name, c.version));
   }
   const userFiles = seedUserFiles(sb);
-  return { seeded, foreignSeeded, skipped, specs, runnable, userFiles, blocked };
+  const statusUtilities = seededUtilitiesForStatus(seeded, bundled.utilities);
+  return { seeded, statusUtilities, foreignSeeded, skipped, specs, runnable, userFiles, blocked };
 }
 
 /** Check PATH and the standalone installer's fallback directories for a host command. */
