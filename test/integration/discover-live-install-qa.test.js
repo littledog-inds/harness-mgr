@@ -1335,16 +1335,25 @@ test('#1385 live LSP shard prepares a pinned uv before hm can build it from sour
     mktemp() { echo '/tmp/qa tools'; }
     python3() { echo "venv $*"; }
     python() { echo "python $*"; }
-    node() { echo "node $PATH $*"; }
+    node() {
+      if [[ "$1" == --input-type=module ]]; then
+        "$NODE" "$@"
+      else
+        echo "node $PATH $*"
+      fi
+    }
   `;
-  const run = (os, dryRun = 'false', hasUv = false, category = 'lsps') => execFileSync('/bin/bash', [
+  const run = (os, dryRun = 'false', hasUv = false, category = 'lsps', only = 'lsp-basedpyright') => execFileSync('/bin/bash', [
     '-c', stubs + (hasUv ? 'uv() { :; }\n' : '') + shard,
   ], {
-    shell: false, encoding: 'utf8',
-    env: { RUNNER_OS: os, RUNNER_TEMP: '/tmp', GITHUB_STEP_SUMMARY: 'summary', PLATFORM_LABEL: os,
+    shell: false, encoding: 'utf8', cwd: REPO_ROOT,
+    env: { NODE: process.execPath, RUNNER_OS: os, RUNNER_TEMP: '/tmp', GITHUB_STEP_SUMMARY: 'summary', PLATFORM_LABEL: os,
       BUCKET_CATEGORY: category, BUCKET_SHARD: '1/1', BUCKET_SLUG: category, INPUT_DRY_RUN: dryRun,
-      INPUT_ONLY: category === 'lsps' ? 'lsp-basedpyright' : '' },
+      INPUT_ONLY: category === 'lsps' ? only : '' },
   }).trim().split('\n');
+  assert.match(run('Linux', 'false', false, 'lsps', 'lsp-typescript').join('\n'), /^node \/empty .* --only lsp-typescript$/);
+  assert.equal(run('Linux', 'false', false, 'lsps', 'lsp-typescript, LSP-RUFF').length, 3);
+  assert.equal(run('Linux', 'false', false, 'lsps', '').length, 3);
   for (const os of ['Linux', 'macOS', 'Windows']) {
     const lines = run(os);
     assert.equal(lines.length, 3);
