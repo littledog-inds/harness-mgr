@@ -495,7 +495,9 @@ test('#595: EOL, approaching-EOL, outdated and current status', () => {
   assert.equal(s('14.21.3').status, 'eol');
   const v22 = s('22.11.0');
   assert.deepEqual([v22.status, v22.belowNextMin, v22.eolDate], ['approaching-eol', true, '2027-04-30']);
-  assert.equal(s('24.1.0').status, 'outdated');
+  assert.equal(s('24.10.99').belowNextMin, true);
+  assert.equal(s('24.11.0').belowNextMin, false);
+  assert.equal(s('24.11.0').status, 'outdated');
   assert.equal(s('26.14.0').status, 'outdated');
   assert.equal(s('26.15.0').status, 'current');
   assert.equal(s('27.3.0').status, 'current');
@@ -546,7 +548,7 @@ test('#595: nvm on EOL Node 20 is a guided node-eol warning with a reinstall not
   assert.equal(it.fixTier, 'manual-guided');
   assert.equal(isItemAutoFixable(it), false);
   assert.match(it.detail, /reached end-of-life on 2026-04-30/);
-  assert.match(it.detail, /harness-mgr v3\.0\.0 will require Node\.js >= 24\.0\.0/);
+  assert.match(it.detail, /harness-mgr requires Node\.js >= 24\.11\.0/);
   assert.match(it.detail, /npm install -g harness-mgr @openai\/codex/);
   assert.equal(diag.nodeRuntime.manager.id, 'nvm');
   const plan = await planDoctorFix(it);
@@ -581,7 +583,7 @@ test('#595: fnm on Node 22 plans the fnm upgrade (Tier 2) and applies it with sh
 });
 
 test('#595: the Node.js fix refuses offline mode, tampered steps and sandbox sessions', async (t) => {
-  const it = collectNodeRuntimeItems(report('24.1.0', '/home/alice/.volta/tools/image/node/24.1.0/bin/node'))[0];
+  const it = collectNodeRuntimeItems(report('24.11.0', '/home/alice/.volta/tools/image/node/24.1.0/bin/node'))[0];
   assert.equal(it.kind, 'node-outdated');
   assert.equal(it.severity, 'info');
   assert.equal(getItemFixTier(it), 'confirm-with-diff');

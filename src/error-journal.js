@@ -61,10 +61,6 @@ export function onNewErrorRecorded(listener) {
   return () => newErrorListeners.delete(listener);
 }
 
-function escapeRegExp(str) {
-  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
 /**
  * Names that identify this machine or account and must never reach the journal or an issue.
  *
@@ -132,11 +128,11 @@ export function redactErrorText(text, opts = {}) {
   if (homeDir && homeDir.length > 1) {
     const variants = new Set([homeDir, homeDir.replace(/\\/g, '/'), homeDir.replace(/\//g, '\\')]);
     for (const v of variants) {
-      raw = raw.replace(new RegExp(`${escapeRegExp(v)}(?=$|[\\\\/\\s"'\`:),;])`, IS_WIN ? 'gi' : 'g'), '~');
+      raw = raw.replace(new RegExp(`${RegExp.escape(v)}(?=$|[\\\\/\\s"'\`:),;])`, IS_WIN ? 'gi' : 'g'), '~');
     }
   }
   for (const { value, token, pathOnly } of identityNeedles(opts)) {
-    const v = escapeRegExp(value);
+    const v = RegExp.escape(value);
     const re = pathOnly
       ? new RegExp(`(?<=[\\\\/])${v}(?=$|[\\\\/\\s"'\`:),;])|(?<![A-Za-z0-9._-])${v}(?=@)`, 'gi')
       : new RegExp(`(?<![A-Za-z0-9])${v}(?![A-Za-z0-9])`, 'gi');

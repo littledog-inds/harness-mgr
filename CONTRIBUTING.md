@@ -8,7 +8,7 @@ Thanks for helping improve Harness Manager. This repository follows a small set 
 
 ## Prerequisites
 
-- Node.js `>= 22.0.0` (ESM only, zero runtime `npm` dependencies)
+- Node.js `>= 24.11.0` (ESM only, zero runtime `npm` dependencies)
 - Git, Gitleaks, and a reviewer CLI on `PATH` for `.githooks/pre-commit` (`npm run setup:hooks`). Sign in to Codex (`codex`), Claude Code (`claude`), or Google Antigravity (`agy`).
 - Optional external static-analysis tools on `PATH`: `oxlint` (`npm i -g oxlint`), `actionlint` and `zizmor` (`brew install actionlint zizmor`) for `npm run lint`, and TypeScript `tsc` (`npm i -g typescript`) for `npm run typecheck`
 

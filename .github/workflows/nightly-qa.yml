@@ -1,6 +1,6 @@
 name: Nightly QA
 
-# Runs the QA scripts, cross-OS Node 22/24 compatibility matrix, and full E2E suites (#658, #777),
+# Runs the QA scripts, cross-OS Node 24/26 compatibility matrix, and full E2E suites (#658, #777),
 # so they cannot bitrot unnoticed: the UX gallery, the fleet contact sheet, the remote soak,
 # Windows coverage with per-module floors, a 5x repeat-run flake detector, cross-OS Node compat,
 # and full live E2E. Any failing job turns the run red.
@@ -89,10 +89,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Setup Node.js 22
+      - name: Setup Node.js 24
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '22'
+          node-version: '24'
           package-manager-cache: false
 
       - name: Fetch and SHA-512 verify the latest published release in the runner temp directory
@@ -169,7 +169,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # Cross-OS Node 22/24 compatibility matrix moved off everyday PR / push:main runs (#777).
+  # Cross-OS Node 24/26 compatibility matrix moved off everyday PR / push:main runs (#777).
   node-compat:
     name: Node compat (${{ matrix.os }} / Node ${{ matrix.node-version }})
     runs-on: ${{ matrix.os }}
@@ -178,7 +178,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
-        node-version: ['22', '24']
+        node-version: ['24', '26']
 
     steps:
       - name: Checkout repository
@@ -231,7 +231,7 @@ jobs:
       fail-fast: false
       matrix:
         shard: [1, 2, 3, 4]
-        node-version: ['22', '24']
+        node-version: ['24', '26']
 
     steps:
       - name: Checkout repository

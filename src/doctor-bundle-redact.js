@@ -100,10 +100,6 @@ function scrubNonDotHomePath(match) {
   return '<redacted-path>';
 }
 
-function escapeRegExp(str) {
-  return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
 function addPathVariants(set, rawPath) {
   if (typeof rawPath !== 'string') return;
   const clean = rawPath.trim().replace(/[\\/]+$/, '');
@@ -340,7 +336,7 @@ export function redactEnterpriseText(text, ctx) {
     let next = input;
     for (const wp of ctx.workspaceVariants) {
       const flags = IS_WIN || /^[A-Za-z]:[\\/]/.test(wp) ? 'gi' : 'g';
-      next = next.replace(new RegExp(`${escapeRegExp(wp)}(?=[\\\\/\\s"'\`),;:\\]]|$)`, flags), '<workspace>');
+      next = next.replace(new RegExp(`${RegExp.escape(wp)}(?=[\\\\/\\s"'\`),;:\\]]|$)`, flags), '<workspace>');
     }
     return next;
   };
@@ -354,7 +350,7 @@ export function redactEnterpriseText(text, ctx) {
   // 2. Home paths (all variants, plus generic /Users/<any>, /home/<any>, C:\Users\<any>).
   for (const hp of ctx.homeVariants) {
     const flags = IS_WIN || /^[A-Za-z]:[\\/]/.test(hp) ? 'gi' : 'g';
-    out = out.replace(new RegExp(`${escapeRegExp(hp)}(?=[\\\\/\\s"'\`),;:\\]]|$)`, flags), '~');
+    out = out.replace(new RegExp(`${RegExp.escape(hp)}(?=[\\\\/\\s"'\`),;:\\]]|$)`, flags), '~');
   }
   out = out.replace(ANY_HOME_PATH_RE, '~');
 
@@ -399,18 +395,18 @@ export function redactEnterpriseText(text, ctx) {
 
   // 6. Explicit hostnames, usernames, and detected work repo/org names.
   for (const host of ctx.hostnames) {
-    out = out.replace(new RegExp(`(?<![A-Za-z0-9])${escapeRegExp(host)}(?![A-Za-z0-9])`, 'gi'), '[HOST]');
+    out = out.replace(new RegExp(`(?<![A-Za-z0-9])${RegExp.escape(host)}(?![A-Za-z0-9])`, 'gi'), '[HOST]');
   }
   for (const user of ctx.usernames) {
     const generic = GENERIC_IDENTITY_RE.test(user);
-    const escaped = escapeRegExp(user);
+    const escaped = RegExp.escape(user);
     const re = generic
       ? new RegExp(`(?<=[\\\\/])${escaped}(?=$|[\\\\/\\s"'\`:),;])|(?<![A-Za-z0-9._-])${escaped}(?=@)`, 'gi')
       : new RegExp(`(?<![A-Za-z0-9])${escaped}(?![A-Za-z0-9])`, 'gi');
     out = out.replace(re, '[USER]');
   }
   for (const wn of ctx.workNames) {
-    out = out.replace(new RegExp(`(?<![A-Za-z0-9])${escapeRegExp(wn)}(?![A-Za-z0-9])`, 'gi'), '[REDACTED_REPO]');
+    out = out.replace(new RegExp(`(?<![A-Za-z0-9])${RegExp.escape(wn)}(?![A-Za-z0-9])`, 'gi'), '[REDACTED_REPO]');
   }
 
   return out;
@@ -509,7 +505,7 @@ export function verifyBundleRedaction(serializedText, ctx, opts = {}) {
   if (ANY_HOME_PATH_RE.test(pathAuditText)) usernameLeaks++;
   for (const user of ctx.usernames) {
     const generic = GENERIC_IDENTITY_RE.test(user);
-    const escaped = escapeRegExp(user);
+    const escaped = RegExp.escape(user);
     const re = generic
       ? new RegExp(`(?<=[\\\\/])${escaped}(?=$|[\\\\/\\s"'\`:),;])|(?<![A-Za-z0-9._-])${escaped}(?=@)`, 'i')
       : new RegExp(`(?<![A-Za-z0-9])${escaped}(?![A-Za-z0-9])`, 'i');
@@ -537,22 +533,22 @@ export function verifyBundleRedaction(serializedText, ctx, opts = {}) {
     }
   }
   for (const host of ctx.hostnames) {
-    if (new RegExp(`(?<![A-Za-z0-9])${escapeRegExp(host)}(?![A-Za-z0-9])`, 'i').test(identityText)) hostnameLeaks++;
+    if (new RegExp(`(?<![A-Za-z0-9])${RegExp.escape(host)}(?![A-Za-z0-9])`, 'i').test(identityText)) hostnameLeaks++;
   }
 
   let pathLeaks = 0;
   for (const hp of ctx.homeVariants) {
     const flags = IS_WIN || /^[A-Za-z]:[\\/]/.test(hp) ? 'i' : '';
-    if (new RegExp(`${escapeRegExp(hp)}(?=[\\\\/\\s"'\`),;:\\]]|$)`, flags).test(pathAuditText)) pathLeaks++;
+    if (new RegExp(`${RegExp.escape(hp)}(?=[\\\\/\\s"'\`),;:\\]]|$)`, flags).test(pathAuditText)) pathLeaks++;
   }
   for (const wp of ctx.workspaceVariants) {
     const flags = IS_WIN || /^[A-Za-z]:[\\/]/.test(wp) ? 'i' : '';
-    if (new RegExp(`${escapeRegExp(wp)}(?=[\\\\/\\s"'\`),;:\\]]|$)`, flags).test(pathAuditText)) pathLeaks++;
+    if (new RegExp(`${RegExp.escape(wp)}(?=[\\\\/\\s"'\`),;:\\]]|$)`, flags).test(pathAuditText)) pathLeaks++;
   }
 
   let workRepoLeaks = 0;
   for (const wn of ctx.workNames) {
-    if (new RegExp(`(?<![A-Za-z0-9])${escapeRegExp(wn)}(?![A-Za-z0-9])`, 'i').test(identityText)) workRepoLeaks++;
+    if (new RegExp(`(?<![A-Za-z0-9])${RegExp.escape(wn)}(?![A-Za-z0-9])`, 'i').test(identityText)) workRepoLeaks++;
   }
   NON_DOT_HOME_PATH_RE.lastIndex = 0;
   if (NON_DOT_HOME_PATH_RE.test(pathAuditText)) workRepoLeaks++;

@@ -51,7 +51,7 @@ Target resolution (Wave 2): extract shared OS package lookup, Node utility updat
 | `src/tui/actions/mux.js` -> `src/cli/launch.js` | `tui -> cli` | Intentional lazy launch loader; keep or extract `launch` core into `src/mux/`. |
 | `src/tui/skill-size.js` -> `src/cli/skill-size.js` | `tui -> cli` | Follow-up: move `describeSkillAction` to `src/skill-size.js`. |
 | `src/diagnostics.js` -> `src/tui/state.js` | `core -> tui` | Follow-up: invert via injected UI selector or shared tab constants. |
-| `src/node-runtime.js` -> `src/cli/node-deprecation.js` | `core -> cli` | Keep `NEXT_MIN_NODE_MAJOR` contract (pinned by `test/unit/ci-workflows-hardening.test.js`); move constant to `src/runtime-policy.js` when updating that guard. |
+| `src/node-runtime.js` -> `src/cli/node-deprecation.js` | `core -> cli` | **Fixed in #1341**. Both modules use the runtime check in `src/app-version.js`. |
 | `src/project-audit.js` -> `src/cli/layout.js` | `core -> cli` | Follow-up in `#873`: move wrapping/divider helpers to `src/text.js`. |
 | `src/repro/sandbox.js` -> `src/cli/shared.js` | `core -> cli` | Follow-up after `#871`: extract CLI command spec registry from `cli/shared.js`. |
 | `src/doctor/cli-fix-report.js` -> `cli/bug-report`, `cli/layout`, `cli/shared` | `doctor -> cli` | Follow-up: move CLI-only doctor wrappers to `src/cli/`. |

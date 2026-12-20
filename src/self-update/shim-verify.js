@@ -194,10 +194,9 @@ export function isVerifiedWindowsCmdHmShim(rawText, { shimDir = null, fsOps = fs
   return hasMarker || ownershipChecks.every((check) => check());
 }
 
-// Ordered body of the installer-generated PowerShell shim (`$ps1ShimContent` in scripts/install.ps1): every
-// non-empty line after the marker, trimmed. `<N>` stands for the minimum Node.js major version the installer
-// interpolates. The body is identical in every release that shipped install.ps1 (v2.4.0 onwards).
-const STANDALONE_PS1_HM_SHIM_BODY = Object.freeze([
+// Trimmed lines after the marker in install.ps1's $ps1ShimContent. Older shims compare only the major.
+/** @param {string} minimum */
+const standalonePs1Body = (minimum, legacy = !minimum.includes('.')) => [
   '$ErrorActionPreference = \'Stop\'',
   '$cfgPath = Join-Path $PSScriptRoot \'hm-shim.json\'',
   '$cfg = Get-Content -LiteralPath $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json',
@@ -221,8 +220,9 @@ const STANDALONE_PS1_HM_SHIM_BODY = Object.freeze([
   'if ($code -ne 0 -or [string]::IsNullOrWhiteSpace([string]$verOut)) {',
   'return $false',
   '}',
-  'if ([string]$verOut -match \'^v?(\\d+)\\.\') {',
-  'return ([int]$Matches[1] -ge <N>)',
+  legacy ? "if ([string]$verOut -match '^v?(\\d+)\\.') {"
+    : "if ([string]$verOut -match '^v?([0-9]{1,9}\\.[0-9]{1,9}\\.[0-9]{1,9})$') {",
+  legacy ? `return ([int]$Matches[1] -ge ${minimum})` : `return ([version]$Matches[1] -ge [version]'${minimum}')`,
   '}',
   'return $false',
   '} catch {',
@@ -282,13 +282,13 @@ const STANDALONE_PS1_HM_SHIM_BODY = Object.freeze([
   '}',
   '}',
   'if ([string]::IsNullOrWhiteSpace($nodeExe)) {',
-  '[Console]::Error.WriteLine(\'hm-shim: Node.js (>= <N>) was not found. Re-run the Harness Manager installer or install Node.js LTS.\')',
+  `[Console]::Error.WriteLine('hm-shim: Node.js (>= ${minimum}) was not found. Re-run the Harness Manager installer or install Node.js LTS.')`,
   'exit 1',
   '}',
   '$ErrorActionPreference = \'Continue\'',
   '& $nodeExe $entryPath @args',
   'exit $(if (Test-Path Variable:LASTEXITCODE) { [int]$LASTEXITCODE } else { 0 })',
-]);
+];
 const STANDALONE_PS1_HM_SHIM_MARKER_RE = /^# harness-(?:mgr|manager)-shim$/;
 
 /**
@@ -303,16 +303,11 @@ export function isVerifiedWindowsPs1HmShim(rawText) {
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter(Boolean);
-  if (lines.length !== STANDALONE_PS1_HM_SHIM_BODY.length + 1) return false;
   if (!STANDALONE_PS1_HM_SHIM_MARKER_RE.test(lines[0])) return false;
-  for (let i = 0; i < STANDALONE_PS1_HM_SHIM_BODY.length; i++) {
-    const line = lines[i + 1];
-    const expected = STANDALONE_PS1_HM_SHIM_BODY[i];
-    if (line === expected) continue;
-    if (expected.includes('<N>') && line.replace(/(-ge |>= )\d{1,3}\)/, '$1<N>)') === expected) continue;
-    return false;
-  }
-  return true;
+  const minimum = /Node\.js \(>= (\d{1,3}(?:\.\d{1,3}\.\d{1,3})?)\)/.exec(rawText)?.[1];
+  if (!minimum) return false;
+  const expected = standalonePs1Body(minimum);
+  return lines.length === expected.length + 1 && expected.every((line, i) => lines[i + 1] === line);
 }
 
 const NPM_POSIX_HM_SHIM_ENTRY_SRC =

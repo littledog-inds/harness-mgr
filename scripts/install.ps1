@@ -4,7 +4,7 @@
 
 .DESCRIPTION
   By default, installs Harness Manager from a GitHub Release archive over HTTPS
-  (requires only Node.js >= 22; Git is NOT required). Pass -Git to install or
+  (v3 requires only Node.js >= 24.11.0; Git is NOT required). Pass -Git to install or
   fast-forward update from a Git checkout instead.
 
   Creates the %USERPROFILE%\.local\bin\hm.cmd shim (with the non-shadowing
@@ -84,7 +84,7 @@ $Script:NerdFontMaxEntries = 2048
 $Script:NerdFontMaxEntryBytes = 25MB
 $Script:NerdFontMaxTotalBytes = 200MB
 $Script:SemverTagPattern = '^v?\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$'
-$Script:MinNodeMajor = 22
+$Script:MinNodeVersion = [version]'24.11.0'
 $Script:ReleaseMarkerFileName = '.hm-installer-release.json'
 $Script:ReleaseMarkerOwner = 'harness-mgr-installer'
 $Script:AcceptedReleaseMarkerOwners = @('harness-mgr-installer', 'harness-manager-installer')
@@ -898,13 +898,15 @@ function Get-NodeStatus {
   $raw = $res.Text.Trim()
   $major = 0
   $parsedVersion = $raw
-  if ($raw -match '^v?(\d+)\.(\d+)\.(\d+)') {
+  $meetsMinimum = $false
+  if ($raw -match '^v?([0-9]{1,9})\.([0-9]{1,9})\.([0-9]{1,9})$') {
     $major = [int]$Matches[1]
     $parsedVersion = "$($Matches[1]).$($Matches[2]).$($Matches[3])"
+    $meetsMinimum = [version]$parsedVersion -ge $Script:MinNodeVersion
   }
   return [pscustomobject]@{
     Found            = $true
-    MeetsRequirement = ($major -ge $Script:MinNodeMajor)
+    MeetsRequirement = $meetsMinimum
     Path             = $cmd.Source
     Version          = $parsedVersion
     Major            = $major
@@ -928,7 +930,7 @@ function Show-ManualPrereqInstructions {
     Write-Host '      or download from: https://git-scm.com/download/win'
   }
   if ($NeedNode) {
-    Write-Host "  - Node.js LTS (>= $($Script:MinNodeMajor).0.0):"
+    Write-Host "  - Node.js LTS (>= $($Script:MinNodeVersion)):"
     Write-Host '      winget install --id OpenJS.NodeJS.LTS --exact'
     Write-Host '      or download from: https://nodejs.org/'
   }
@@ -2601,8 +2603,8 @@ function Write-HmCmdShim {
     '    if ($code -ne 0 -or [string]::IsNullOrWhiteSpace([string]$verOut)) {'
     '      return $false'
     '    }'
-    "    if ([string]`$verOut -match '^v?(\d+)\.') {"
-    "      return ([int]`$Matches[1] -ge $($Script:MinNodeMajor))"
+    "    if ([string]`$verOut -match '^v?([0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9})$') {"
+    "      return ([version]`$Matches[1] -ge [version]'$($Script:MinNodeVersion)')"
     '    }'
     '    return $false'
     '  } catch {'
@@ -2666,7 +2668,7 @@ function Write-HmCmdShim {
     '}'
     ''
     'if ([string]::IsNullOrWhiteSpace($nodeExe)) {'
-    "  [Console]::Error.WriteLine('hm-shim: Node.js (>= $($Script:MinNodeMajor)) was not found. Re-run the Harness Manager installer or install Node.js LTS.')"
+    "  [Console]::Error.WriteLine('hm-shim: Node.js (>= $($Script:MinNodeVersion)) was not found. Re-run the Harness Manager installer or install Node.js LTS.')"
     '  exit 1'
     '}'
     ''
@@ -3578,10 +3580,6 @@ $requestedTag = $null
 if (-not [string]::IsNullOrWhiteSpace($Version)) {
   try {
     $requestedTag = Resolve-ValidatedReleaseTag -RawVersion $Version
-    # Pinned releases through v2.16.2 still run on Node 20.
-    if ($requestedTag -cmatch '^v([01]\.|2\.([0-9]|1[0-6])\.)') {
-      $Script:MinNodeMajor = 20
-    }
   } catch {
     Write-Fail $_.Exception.Message
     exit 1
@@ -3617,6 +3615,21 @@ if (Test-PathEqualOrAncestor -CandidateAncestor $binDir -Path $resolvedInstallDi
 }
 
 $shimPath = Join-Path $binDir 'hm.cmd'
+if (-not $Git) {
+  try {
+    if (-not $requestedTag -and -not $CheckOnly) {
+      $requestedTag = Get-LatestReleaseTag
+    }
+    if ($requestedTag -cmatch '^v([01]\.|2\.([0-9]|1[0-6])\.)') {
+      $Script:MinNodeVersion = [version]'20.0.0'
+    } elseif ($requestedTag -cmatch '^v2\.') {
+      $Script:MinNodeVersion = [version]'22.0.0'
+    }
+  } catch {
+    Write-Fail $_.Exception.Message
+    exit 1
+  }
+}
 $nodeStatus = Get-NodeStatus
 $gitStatus = if ($Git) { Get-GitStatus } else { $null }
 $wingetCmd = Get-WingetCommand
@@ -3637,7 +3650,7 @@ if ($CheckOnly) {
   } elseif ($requestedTag) {
     "GitHub Release archive ($requestedTag; no git required)"
   } else {
-    'GitHub Release archive (latest; no git required)'
+    'GitHub Release archive (no git required). Offline check assumes v3. Use -CheckOnly -Version <tag> to check a specific release.'
   }
   Write-Info "Check-only mode (no changes will be made) - mode: $modeLabel"
   Write-Host ''
@@ -3656,13 +3669,13 @@ if ($CheckOnly) {
   }
 
   if ($nodeStatus.Found -and $nodeStatus.MeetsRequirement) {
-    Write-Ok "node v$($nodeStatus.Version) (>= $($Script:MinNodeMajor).0.0) ($($nodeStatus.Path))"
+    Write-Ok "node v$($nodeStatus.Version) (>= $($Script:MinNodeVersion)) ($($nodeStatus.Path))"
   } elseif ($nodeStatus.Found) {
-    Write-Fail "node v$($nodeStatus.Version) is below required >= $($Script:MinNodeMajor).0.0 ($($nodeStatus.Path))"
-    $issues.Add("Upgrade Node.js to LTS >= $($Script:MinNodeMajor).0.0 (winget install --id OpenJS.NodeJS.LTS --exact)")
+    Write-Fail "node v$($nodeStatus.Version) is below required >= $($Script:MinNodeVersion) ($($nodeStatus.Path))"
+    $issues.Add("Upgrade Node.js to LTS >= $($Script:MinNodeVersion) (winget install --id OpenJS.NodeJS.LTS --exact)")
   } else {
-    Write-Fail "node: not found on PATH (requires >= $($Script:MinNodeMajor).0.0)"
-    $issues.Add("Install Node.js LTS >= $($Script:MinNodeMajor).0.0 (winget install --id OpenJS.NodeJS.LTS --exact)")
+    Write-Fail "node: not found on PATH (requires >= $($Script:MinNodeVersion))"
+    $issues.Add("Install Node.js LTS >= $($Script:MinNodeVersion) (winget install --id OpenJS.NodeJS.LTS --exact)")
   }
 
   if ($wingetCmd) {
@@ -3765,9 +3778,9 @@ if ($Git) {
 if (-not $nodeStatus.Found -or -not $nodeStatus.MeetsRequirement) {
   $hadOldNode = $nodeStatus.Found
   if ($hadOldNode) {
-    Write-Warn "Node.js v$($nodeStatus.Version) is below the minimum required version ($($Script:MinNodeMajor).0.0)."
+    Write-Warn "Node.js v$($nodeStatus.Version) is below the minimum required version ($($Script:MinNodeVersion))."
   } else {
-    Write-Warn "Node.js (>= $($Script:MinNodeMajor).0.0) was not found on PATH."
+    Write-Warn "Node.js (>= $($Script:MinNodeVersion)) was not found on PATH."
   }
 
   $null = Install-PrereqWithWinget -PackageId 'OpenJS.NodeJS.LTS' -DisplayName 'Node.js LTS' -PreferUpgrade:$hadOldNode
@@ -3782,9 +3795,9 @@ if (-not $nodeStatus.Found -or -not $nodeStatus.MeetsRequirement) {
   }
   if (-not $nodeStatus.Found -or -not $nodeStatus.MeetsRequirement) {
     if ($nodeStatus.Found) {
-      Write-Fail "Node.js is still v$($nodeStatus.Version) at $($nodeStatus.Path). If you use a version manager (nvm/fnm/volta) or have an older Node earlier in PATH, switch to Node >= $($Script:MinNodeMajor) and re-run."
+      Write-Fail "Node.js is still v$($nodeStatus.Version) at $($nodeStatus.Path). If you use a version manager (nvm/fnm/volta) or have an older Node earlier in PATH, switch to Node >= $($Script:MinNodeVersion) and re-run."
     } else {
-      Write-Fail "Node.js (>= $($Script:MinNodeMajor).0.0) is still not available on PATH after installation attempt."
+      Write-Fail "Node.js (>= $($Script:MinNodeVersion)) is still not available on PATH after installation attempt."
     }
     Show-ManualPrereqInstructions -NeedGit $false -NeedNode $true
     exit 1
@@ -3852,7 +3865,7 @@ try {
       throw $dirInfo.Message
     }
 
-    $releaseTag = if ($requestedTag) { $requestedTag } else { Get-LatestReleaseTag }
+    $releaseTag = $requestedTag
     $installedPkgVersion = Install-FromReleaseArchive -TargetDir $resolvedInstallDir -ReleaseTag $releaseTag -NodePath $nodeStatus.Path
     Write-Ok "Installed harness-mgr $releaseTag (v$installedPkgVersion) to $resolvedInstallDir"
   }

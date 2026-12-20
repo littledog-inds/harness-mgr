@@ -28,7 +28,7 @@ import {
 export { hasCoexistingSecondaryNode, hostProbesAllowed, isProgramFilesNode };
 import { probeWingetNodeOwnerAsync } from './winget-owner.js';
 import { getSandboxProbeGuard } from './sandbox-probes.js';
-import { NEXT_MIN_NODE_MAJOR } from './cli/node-deprecation.js';
+import { MIN_NODE_MAJOR as NEXT_MIN_NODE_MAJOR, supportsNode } from './app-version.js';
 import { NODE_MANAGER_UPGRADE_COMMANDS } from './doctor-fix-node.js';
 import {
   NODE_MANAGERS,
@@ -699,7 +699,7 @@ export function evaluateNodeRuntimeStatus({ nodeVersion, lts = null, now = Date.
   const eolMs = eolDate ? Date.parse(`${eolDate}T00:00:00Z`) : NaN;
   const isEol = Number.isFinite(eolMs) ? now >= eolMs : v.major < EOL_TABLE_MIN_MAJOR;
   const daysToEol = Number.isFinite(eolMs) ? Math.ceil((eolMs - now) / DAY_MS) : null;
-  const belowNextMin = v.major < NEXT_MIN_NODE_MAJOR;
+  const belowNextMin = !supportsNode(v.version);
   const approachingEol = !isEol && (belowNextMin || (daysToEol !== null && daysToEol <= NODE_APPROACHING_EOL_DAYS));
   const activeLts = lts?.activeLts && parseNodeVersion(lts.activeLts.version) ? lts.activeLts : null;
   const latestInMajor =

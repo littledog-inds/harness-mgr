@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { MIN_NODE_MAJOR } from './app-version.js';
+import { MIN_NODE_MAJOR, MIN_NODE_VERSION, supportsNode } from './app-version.js';
 import { readFileBoundedSingleFd } from './diff.js';
 import { isRemoteOrWslUncPath, resolveLocalPathSafe } from './ecosystem/shared.js';
 
@@ -22,9 +22,9 @@ export function resolveHmLauncher(allowWrite = false) {
     const command = fs.realpathSync.native(process.execPath);
     const script = fs.realpathSync.native(bin);
     const paths = [command, script];
-    if (!nodeCommand(command) || Number(process.versions.node.split('.')[0]) < MIN_NODE_MAJOR || paths.some((p) =>
+    if (!nodeCommand(command) || !supportsNode(process.versions.node) || paths.some((p) =>
       ephemeralLauncher(p) || isRemoteOrWslUncPath(p) || !fs.statSync(p).isFile() || /[\r\n]|\$\{|\{env:/.test(p))) {
-      return { error: `Install hm and Node ${MIN_NODE_MAJOR}+ in permanent local directories outside temp and fnm_multishells.` };
+      return { error: `Install hm and Node ${MIN_NODE_VERSION}+ in permanent local directories outside temp and fnm_multishells.` };
     }
     const warning = paths.some((p) => /[\\/](?:\.?nvm|\.?volta|nvm-windows)[\\/]/i.test(p))
       ? 'This nvm or Volta path can change after a Node upgrade. Run hm mcp-server verify after upgrades.' : null;
@@ -53,18 +53,24 @@ export function hmLauncherMode(server) {
 }
 
 // Doctor must not run a config-supplied executable, even for --version.
-function nodeMajor(exe) {
-  if (exe === process.execPath) return Number(process.versions.node.split('.')[0]);
-  const version = /(?:^|[\\/])(?:node-)?v?(\d{1,3})\.\d+\.\d+(?:[\\/](?:bin|installation))?[\\/]node(?:\.exe)?$/i.exec(exe);
-  if (version) return Number(version[1]);
-  if (!path.isAbsolute(exe) || isRemoteOrWslUncPath(exe)) return null;
+/** @param {string} exe */
+export function nodeTooOld(exe) {
+  if (exe === process.execPath) return !supportsNode(process.versions.node);
+  const version = /(?:^|[\\/])(?:node-)?v?(\d{1,3}\.\d{1,9}\.\d{1,9})(?:[\\/]installation)?(?:[\\/]bin)?[\\/]node(?:\.exe)?$/i.exec(exe);
+  if (version) return !supportsNode(version[1]);
+  if (!path.isAbsolute(exe) || isRemoteOrWslUncPath(exe)) return false;
   const root = path.dirname(exe);
   const header = path.join(path.basename(root) === 'bin' ? path.dirname(root) : root, 'include', 'node', 'node_version.h');
   const local = resolveLocalPathSafe(header);
-  if (!local.isFile || !local.path) return null;
+  if (!local.isFile || !local.path) return false;
   const read = readFileBoundedSingleFd(local.path, 32768, { expectedIdentity: local.identity });
-  const major = read.ok && /^#define NODE_MAJOR_VERSION[ \t]+(\d+)/m.exec(read.text);
-  return major ? Number(major[1]) : null;
+  if (!read.ok) return false;
+  const major = /^#define NODE_MAJOR_VERSION[ \t]+(\d{1,3})\b/m.exec(read.text)?.[1];
+  const minor = /^#define NODE_MINOR_VERSION[ \t]+(\d{1,9})\b/m.exec(read.text)?.[1];
+  // A partial header can only prove an older major.
+  if (!major) return false;
+  if (!minor) return Number(major) < MIN_NODE_MAJOR;
+  return !supportsNode(`${major}.${minor}.0`);
 }
 
 export function staleHmLauncher(server, platform = process.platform) {
@@ -74,7 +80,7 @@ export function staleHmLauncher(server, platform = process.platform) {
   const node = nodeCommand(exe);
   const paths = node ? [exe, server.args[0]] : [exe];
   if (paths.some((p) => ephemeralLauncher(p))) return 'temporary launcher path';
-  if (node && (nodeMajor(exe) ?? Infinity) < MIN_NODE_MAJOR) return `Node is older than ${MIN_NODE_MAJOR}`;
+  if (node && nodeTooOld(exe)) return `Node is older than ${MIN_NODE_VERSION}`;
   if (!path.isAbsolute(exe) && !node) return platform === 'win32' ? 'bare Windows launcher' : null;
   if (paths.some((p) => !path.isAbsolute(p) || isRemoteOrWslUncPath(p) || !resolveLocalPathSafe(p).isFile)) {
     return 'missing or unsafe launcher path';

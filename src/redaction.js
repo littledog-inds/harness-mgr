@@ -67,10 +67,6 @@ const STANDALONE_DOT_RUN_RE = /[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*/g;
 const MULTI_URL_DELIM_RE = /([,;|])(?=[a-z][a-z0-9+.-]{1,23}:\/\/)/gi;
 const SECOND_SCHEME_RE = /[a-z][a-z0-9+.-]{1,23}:\/\//i;
 
-function escapeRegExp(str) {
-  return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
 function stripTrailingProsePunctuation(rawMatch) {
   let end = rawMatch.length;
   let openParen = 0;
@@ -683,9 +679,9 @@ function redactHomePathsWithOffsets(text, homeDir, { boundaryOnly = false } = {}
   let tracked = offsets;
   for (const h of homeCandidates(homeDir)) {
     const re = boundaryOnly
-      ? new RegExp('^' + escapeRegExp(h) + '(?=[\\\\/]|$)', homeFlags(h))
+      ? new RegExp('^' + RegExp.escape(h) + '(?=[\\\\/]|$)', homeFlags(h))
       : // A box-drawing character or an ellipsis ends a path too: panels print them right after it.
-        new RegExp(escapeRegExp(h) + '(?=[\\\\/\\s"\'`)|,;:\\u2026\\u2500-\\u257f]|\\.\\.\\.|$)', homeFlags(h));
+        new RegExp(RegExp.escape(h) + '(?=[\\\\/\\s"\'`)|,;:\\u2026\\u2500-\\u257f]|\\.\\.\\.|$)', homeFlags(h));
     const res = replaceWithOffsetTracking(out, re, '~', tracked);
     out = res.text;
     tracked = res.offsets;
@@ -732,10 +728,10 @@ export function redactClippedHomePaths(text) {
     const paths = [];
     const names = [];
     for (let cut = 1; cut <= h.length - MIN_CLIPPED_NAME_CHARS; cut += 1) {
-      (cut < nameStart ? paths : names).push(escapeRegExp(h.slice(cut)));
+      (cut < nameStart ? paths : names).push(RegExp.escape(h.slice(cut)));
     }
     const heads = [];
-    for (let end = h.length; end > nameStart; end -= 1) heads.push(escapeRegExp(h.slice(0, end)));
+    for (let end = h.length; end > nameStart; end -= 1) heads.push(RegExp.escape(h.slice(0, end)));
     const flags = homeFlags(h);
     // A `.` is an ASCII ellipsis only when no name continues after it (`j.doe` is not a clip).
     const dot = '\\.(?![A-Za-z0-9_-])';

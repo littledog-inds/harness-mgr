@@ -27,7 +27,13 @@ jobs:
 
       - name: Check the candidate inside bare ARM64 Ubuntu 26.04
         run: |
-          docker run --rm --platform linux/arm64 \
+          ubuntu='ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd'
+          image="public.ecr.aws/docker/library/$ubuntu"
+          if ! docker pull --platform linux/arm64 "$image"; then
+            echo "ECR pull failed. Trying the same Ubuntu digest on Docker Hub." >&2
+            image="docker.io/library/$ubuntu"
+            docker pull --platform linux/arm64 "$image"
+          fi
+          docker run --rm --pull=never --platform linux/arm64 \
             --volume "${GITHUB_WORKSPACE}:/repo:ro" --workdir /repo \
-            public.ecr.aws/docker/library/ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd \
-            bash scripts/arm64-release-gate.sh --container
+            "$image" bash scripts/arm64-release-gate.sh --container

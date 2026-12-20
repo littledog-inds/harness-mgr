@@ -201,7 +201,7 @@ export function buildHmPs1Launcher() {
     '  }',
     '}',
     'if ($null -eq $nodeExe) {',
-    "  [Console]::Error.WriteLine('harness-mgr (hm) requires Node.js >= 22 on PATH. Install from https://nodejs.org/ or run: winget install OpenJS.NodeJS.LTS')",
+    "  [Console]::Error.WriteLine('harness-mgr (hm) requires Node.js >= 24.11.0 on PATH. Install from https://nodejs.org/ or run: winget install OpenJS.NodeJS.LTS')",
     '  exit 1',
     '}',
     "$entryScript = [System.IO.Path]::Combine($PSScriptRoot, 'bin', 'hm.js')",

@@ -5,7 +5,17 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
 
-export const MIN_NODE_MAJOR = 22;
+export const MIN_NODE_MAJOR = 24;
+const MIN_NODE_MINOR = 11;
+export const MIN_NODE_VERSION = `${MIN_NODE_MAJOR}.${MIN_NODE_MINOR}.0`;
+
+/** @param {string} version Node's process.versions.node or a detected installation version. */
+export function supportsNode(version) {
+  const match = /^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})$/.exec(version);
+  if (!match) return false;
+  const major = Number(match[1]);
+  return major > MIN_NODE_MAJOR || (major === MIN_NODE_MAJOR && Number(match[2]) >= MIN_NODE_MINOR);
+}
 export const HM_GITHUB_REPO = 'littledog-inds/harness-mgr';
 export const HM_RELEASES_URL = `https://github.com/${HM_GITHUB_REPO}/releases/latest`;
 
