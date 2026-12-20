@@ -134,6 +134,25 @@ export function removeOwnedFile(file, identity, retain = true) {
   }
 }
 
+/** @param {string} file */
+function openOwnerRecord(file) {
+  const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) |
+    (fs.constants.O_NONBLOCK || 0) | (fs.constants.O_NOCTTY || 0);
+  // No O_CREAT. Keep the owner-only mode explicit for CodeQL on temporary paths.
+  return fs.openSync(file, flags, 0o600);
+}
+
+/** @param {number} fd @param {Buffer} bytes */
+function readOwnerRecord(fd, bytes) {
+  let offset = 0;
+  while (offset < bytes.length) {
+    const n = fs.readSync(fd, bytes, offset, bytes.length - offset, offset);
+    if (n === 0) break;
+    offset += n;
+  }
+  return offset;
+}
+
 /**
  * If descriptor metadata is unavailable, accept only the exact, unique owner
  * record from this attempt. Bound the read and reject non-files and symlinks.
@@ -142,20 +161,12 @@ export function removeOwnedFile(file, identity, retain = true) {
  * @param {FileIdentity} entry
  */
 function matchesOwnerRecord(file, record, entry) {
-  const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) |
-    (fs.constants.O_NONBLOCK || 0) | (fs.constants.O_NOCTTY || 0);
-  // No O_CREAT. Keep the owner-only mode explicit for CodeQL on temporary paths.
-  const fd = fs.openSync(file, flags, 0o600);
+  const fd = openOwnerRecord(file);
   try {
     if (!matchesEntry(file, entry)) return false;
     const expected = Buffer.from(record);
     const bytes = Buffer.alloc(expected.length + 1);
-    let offset = 0;
-    while (offset < bytes.length) {
-      const n = fs.readSync(fd, bytes, offset, bytes.length - offset, offset);
-      if (n === 0) break;
-      offset += n;
-    }
+    const offset = readOwnerRecord(fd, bytes);
     return offset === expected.length && expected.every((byte, index) => bytes[index] === byte) && matchesEntry(file, entry);
   } finally {
     fs.closeSync(fd);
@@ -294,13 +305,12 @@ export function publishLockRecord(file, record) {
 
 /** @param {string} file @returns {FileIdentity | null} */
 function deadGuard(file) {
-  const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
-  const fd = fs.openSync(file, flags);
+  const fd = openOwnerRecord(file);
   try {
     const entry = fs.fstatSync(fd, { bigint: true });
     if (!entry.isFile() || entry.size > 256n || !matchesEntry(file, entry)) return null;
     const buf = Buffer.alloc(257);
-    const length = fs.readSync(fd, buf, 0, buf.length, 0);
+    const length = readOwnerRecord(fd, buf);
     if (BigInt(length) !== entry.size) return null;
     const publishedRecord = buf.toString('utf8', 0, length);
     const owner = JSON.parse(publishedRecord);
