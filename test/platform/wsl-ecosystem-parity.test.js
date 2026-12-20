@@ -56,6 +56,11 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '../..');
 const BIN_PATH = path.join(REPO_ROOT, 'bin', 'hm.js');
 
+// Keep temporary paths out of bash source, including when TMPDIR contains shell syntax.
+function withTestMounts(script) {
+  return script.replaceAll('"/proc/mounts"', '"$HM_TEST_MOUNTS"').replaceAll('/proc/mounts', '"$HM_TEST_MOUNTS"');
+}
+
 /**
  * Execute the static WSL bridge launcher script with positional args from `buildWslBridgeSpawnArgs`,
  * verifying the array carries the exact static launcher constant rather than reading the `-c` body
@@ -63,12 +68,15 @@ const BIN_PATH = path.join(REPO_ROOT, 'bin', 'hm.js');
  */
 function runBridgeLauncher(
   spawnArgs,
-  { checkPackageManagers = false, transformScript = null, bashExe = 'bash', ...spawnOpts } = {}
+  { checkPackageManagers = false, omitSystemPaths = false, bashExe = 'bash', ...spawnOpts } = {}
 ) {
   const scriptIdx = spawnArgs.indexOf('-c') + 1;
   const expectedScript = getWslBridgeLauncherScript(checkPackageManagers);
   assert.equal(spawnArgs[scriptIdx], expectedScript);
-  const script = typeof transformScript === 'function' ? transformScript(expectedScript) : expectedScript;
+  const launcher = omitSystemPaths
+    ? expectedScript.replace(':/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin', '')
+    : expectedScript;
+  const script = spawnOpts.env?.HM_TEST_MOUNTS ? withTestMounts(launcher) : launcher;
   const scriptTail = spawnArgs.slice(scriptIdx + 2);
   return spawnSync(bashExe, ['--noprofile', '--norc', '-c', script, '_', ...scriptTail], spawnOpts);
 }
@@ -1161,7 +1169,7 @@ test('#638 R2 P1#3: custom non-/mnt Windows-backed mount (drvfs/9p) is blocked f
   const sb = makeSandbox(t);
   const customWinMount = path.join(sb.root, 'custom-c');
   fs.mkdirSync(customWinMount, { recursive: true });
-  const fakeMounts = path.join(sb.root, 'fake-proc-mounts');
+  const fakeMounts = path.join(sb.root, 'fake mounts; $HOME $(false)');
   fs.writeFileSync(fakeMounts, `/dev/sda / ext4 rw 0 0\nC:\\\\ ${fs.realpathSync(customWinMount)} drvfs rw,noatime 0 0\n`);
 
   // 1. Export destination under custom drvfs mount is rejected even though path does not start with /mnt/
@@ -1174,16 +1182,15 @@ test('#638 R2 P1#3: custom non-/mnt Windows-backed mount (drvfs/9p) is blocked f
     baseCwd: '',
   });
   const res = runBridgeLauncher(spawnArgs, {
-    transformScript: (s) => s.replaceAll('/proc/mounts', fakeMounts),
-    env: { HOME: sb.root, PATH: '/usr/bin:/bin', HM_WSL_BRIDGE_PIPED: '1' },
+    env: { HM_TEST_MOUNTS: fakeMounts, HOME: sb.root, PATH: '/usr/bin:/bin', HM_WSL_BRIDGE_PIPED: '1' },
     encoding: 'utf8',
   });
   assert.equal(res.status, 2);
   assert.match(res.stderr, new RegExp(WSL_HOST_PATH_BLOCKED_SENTINEL));
 
   // 2. WSL_NATIVE_PATH_PRELUDE strips custom drvfs mount from PATH so a Windows binary there cannot run
-  const pathCheck = spawnSync('bash', ['--noprofile', '--norc', '-c', `${WSL_NATIVE_PATH_PRELUDE.replaceAll('/proc/mounts', fakeMounts)}\nprintf '%s' "$PATH"`], {
-    env: { HOME: sb.root, PATH: `${customWinMount}:/usr/bin:/bin` },
+  const pathCheck = spawnSync('bash', ['--noprofile', '--norc', '-c', `${withTestMounts(WSL_NATIVE_PATH_PRELUDE)}\nprintf '%s' "$PATH"`], {
+    env: { HM_TEST_MOUNTS: fakeMounts, HOME: sb.root, PATH: `${customWinMount}:/usr/bin:/bin` },
     encoding: 'utf8',
   });
   assert.equal(pathCheck.status, 0, pathCheck.stderr);
@@ -1490,8 +1497,7 @@ test('#638 R4 P1#4 & P1#7: buildWslProbeScript checks mount before running binar
 
   const spawnArgs = buildWslBridgeSpawnArgs('Ubuntu', ['hooks', '--json'], { offline: true, hostBinPath: '', piped: true });
   const res = runBridgeLauncher(spawnArgs, {
-    transformScript: (s) => s.replaceAll('/proc/mounts', fakeMounts),
-    env: { HOME: sb.root, PATH: `${earlyDir}:${linuxBinDir}:/usr/bin:/bin`, HM_WSL_BRIDGE_PIPED: '1' },
+    env: { HM_TEST_MOUNTS: fakeMounts, HOME: sb.root, PATH: `${earlyDir}:${linuxBinDir}:/usr/bin:/bin`, HM_WSL_BRIDGE_PIPED: '1' },
     encoding: 'utf8',
     timeout: 15000,
   });
@@ -4107,8 +4113,8 @@ test('#638 R21: state-bloat mount guard, trusted Linux tools before PATH filter,
     fs.writeFileSync(fakeMounts, `/dev/sda / ext4 rw 0 0\nC:\\\\ ${fs.realpathSync(evilBin)} drvfs rw 0 0\n`);
     const safePathRes = spawnSync(
       'bash',
-      ['--noprofile', '--norc', '-c', `${WSL_NATIVE_PATH_PRELUDE.replaceAll('/proc/mounts', fakeMounts)}\nprintf '%s' "$PATH"`],
-      { env: { HOME: sb.root, PATH: `${evilBin}:/usr/bin:/bin`, HM_WSL_BRIDGE_PIPED: '1' }, encoding: 'utf8', timeout: 15000 }
+      ['--noprofile', '--norc', '-c', `${withTestMounts(WSL_NATIVE_PATH_PRELUDE)}\nprintf '%s' "$PATH"`],
+      { env: { HM_TEST_MOUNTS: fakeMounts, HOME: sb.root, PATH: `${evilBin}:/usr/bin:/bin`, HM_WSL_BRIDGE_PIPED: '1' }, encoding: 'utf8', timeout: 15000 }
     );
     assert.equal(safePathRes.status, 0, safePathRes.stderr);
     assert.equal(fs.existsSync(pwnMarker), false, 'planted readlink in Windows-mounted PATH dir must never run');
@@ -4122,8 +4128,8 @@ test('#638 R21: state-bloat mount guard, trusted Linux tools before PATH filter,
     fs.writeFileSync(legMounts, `/dev/sda / ext4 rw 0 0\nC:\\\\ ${fs.realpathSync(legBak)} drvfs rw 0 0\n`);
     const legRes = spawnSync(
       'bash',
-      ['--noprofile', '--norc', '-c', WSL_NATIVE_PATH_PRELUDE.replaceAll('/proc/mounts', legMounts)],
-      { env: { HOME: legHome, PATH: '/usr/bin:/bin', HM_WSL_BRIDGE_PIPED: '1' }, encoding: 'utf8', timeout: 15000 }
+      ['--noprofile', '--norc', '-c', withTestMounts(WSL_NATIVE_PATH_PRELUDE)],
+      { env: { HM_TEST_MOUNTS: legMounts, HOME: legHome, PATH: '/usr/bin:/bin', HM_WSL_BRIDGE_PIPED: '1' }, encoding: 'utf8', timeout: 15000 }
     );
     assert.equal(legRes.status, 2);
     assert.match(legRes.stderr, new RegExp(WSL_HOST_PATH_BLOCKED_SENTINEL));
@@ -4149,8 +4155,8 @@ test('#638 R21: state-bloat mount guard, trusted Linux tools before PATH filter,
     fs.writeFileSync(uvMounts, `/dev/sda / ext4 rw 0 0\nC:\\\\ ${fs.realpathSync(uvSitePkgs)} drvfs rw 0 0\n`);
     const uvRes = spawnSync(
       'bash',
-      ['--noprofile', '--norc', '-c', buildWslPackageInstallPrelude('uv tool upgrade aider-chat', { owner: 'uv' }).replaceAll('/proc/mounts', uvMounts)],
-      { env: { HOME: uvHome, PATH: '/usr/bin:/bin', HM_WSL_BRIDGE_PIPED: '1' }, encoding: 'utf8', timeout: 15000 }
+      ['--noprofile', '--norc', '-c', withTestMounts(buildWslPackageInstallPrelude('uv tool upgrade aider-chat', { owner: 'uv' }))],
+      { env: { HM_TEST_MOUNTS: uvMounts, HOME: uvHome, PATH: '/usr/bin:/bin', HM_WSL_BRIDGE_PIPED: '1' }, encoding: 'utf8', timeout: 15000 }
     );
     assert.equal(uvRes.status, 2);
     assert.match(uvRes.stderr, new RegExp(WSL_HOST_PATH_BLOCKED_SENTINEL));
@@ -4209,8 +4215,8 @@ test('#638 R22: native installer destinations, npm _cacache/content-v2 mount gua
     fs.writeFileSync(ncMounts, `/dev/sda / ext4 rw 0 0\nC:\\\\ ${fs.realpathSync(ncContentV2)} drvfs rw 0 0\n`);
     const ncRes = spawnSync(
       'bash',
-      ['--noprofile', '--norc', '-c', buildWslPackageInstallPrelude('npm install -g @openai/codex@latest', { owner: 'npm' }).replaceAll('/proc/mounts', ncMounts)],
-      { env: { HOME: ncHome, PATH: `${ncBin}:/usr/bin:/bin`, HM_WSL_BRIDGE_PIPED: '1' }, encoding: 'utf8', timeout: 15000 }
+      ['--noprofile', '--norc', '-c', withTestMounts(buildWslPackageInstallPrelude('npm install -g @openai/codex@latest', { owner: 'npm' }))],
+      { env: { HM_TEST_MOUNTS: ncMounts, HOME: ncHome, PATH: `${ncBin}:/usr/bin:/bin`, HM_WSL_BRIDGE_PIPED: '1' }, encoding: 'utf8', timeout: 15000 }
     );
     assert.equal(ncRes.status, 2);
     assert.match(ncRes.stderr, new RegExp(WSL_HOST_PATH_BLOCKED_SENTINEL));
@@ -4255,8 +4261,8 @@ test('#638 R23: skill-drift mount guard, registry-cache mount guard, and fail-cl
     fs.writeFileSync(rcMounts, `/dev/sda / ext4 rw 0 0\nC:\\\\ ${fs.realpathSync(regCache)} drvfs rw 0 0\n`);
     const rcRes = spawnSync(
       'bash',
-      ['--noprofile', '--norc', '-c', WSL_NATIVE_PATH_PRELUDE.replaceAll('/proc/mounts', rcMounts)],
-      { env: { HOME: rcHome, PATH: '/usr/bin:/bin', HM_WSL_BRIDGE_PIPED: '1' }, encoding: 'utf8', timeout: 15000 }
+      ['--noprofile', '--norc', '-c', withTestMounts(WSL_NATIVE_PATH_PRELUDE)],
+      { env: { HM_TEST_MOUNTS: rcMounts, HOME: rcHome, PATH: '/usr/bin:/bin', HM_WSL_BRIDGE_PIPED: '1' }, encoding: 'utf8', timeout: 15000 }
     );
     assert.equal(rcRes.status, 2);
     assert.match(rcRes.stderr, new RegExp(WSL_HOST_PATH_BLOCKED_SENTINEL));
@@ -4264,14 +4270,14 @@ test('#638 R23: skill-drift mount guard, registry-cache mount guard, and fail-cl
     // P1#3: _hm_check_no_descendant_mounts fails closed on Linux when both /proc/mounts and /proc/self/mounts are missing
     const missingMtab = path.join(sb.root, 'nonexistent-mounts');
     const missingSelf = path.join(sb.root, 'nonexistent-self-mounts');
-    const simulatedLinuxScript = WSL_NATIVE_PATH_PRELUDE
-      .replaceAll('/proc/self/mounts', missingSelf)
-      .replaceAll('/proc/mounts', missingMtab)
+    const simulatedLinuxScript = withTestMounts(WSL_NATIVE_PATH_PRELUDE)
+      .replaceAll('"/proc/self/mounts"', '"$HM_TEST_SELF_MOUNTS"')
+      .replaceAll('/proc/self/mounts', '"$HM_TEST_SELF_MOUNTS"')
       .replace('command uname -s 2>/dev/null || true', 'echo Linux');
     const failClosedRes = spawnSync(
       'bash',
       ['--noprofile', '--norc', '-c', `${simulatedLinuxScript}\n_hm_check_no_descendant_mounts "test" "$HOME" "$HOME"`],
-      { env: { HOME: sb.root, PATH: '/usr/bin:/bin', HM_WSL_BRIDGE_PIPED: '1' }, encoding: 'utf8', timeout: 15000 }
+      { env: { HM_TEST_MOUNTS: missingMtab, HM_TEST_SELF_MOUNTS: missingSelf, HOME: sb.root, PATH: '/usr/bin:/bin', HM_WSL_BRIDGE_PIPED: '1' }, encoding: 'utf8', timeout: 15000 }
     );
     assert.equal(failClosedRes.status, 2);
     assert.match(failClosedRes.stderr, new RegExp(WSL_HOST_PATH_BLOCKED_SENTINEL));
@@ -4331,8 +4337,8 @@ test('#638 R24: normalized WSL policy config path, Go GOMODCACHE/cache/download 
     fs.writeFileSync(goMounts, `/dev/sda / ext4 rw 0 0\nC:\\\\ ${fs.realpathSync(goDownload)} drvfs rw 0 0\n`);
     const goDlRes = spawnSync(
       'bash',
-      ['--noprofile', '--norc', '-c', buildWslPackageInstallPrelude('go install golang.org/x/tools/gopls@latest', { owner: 'go' }).replaceAll('/proc/mounts', goMounts)],
-      { env: { HOME: goCacheHome, PATH: `${goBin}:/usr/bin:/bin`, HM_WSL_BRIDGE_PIPED: '1' }, encoding: 'utf8', timeout: 15000 }
+      ['--noprofile', '--norc', '-c', withTestMounts(buildWslPackageInstallPrelude('go install golang.org/x/tools/gopls@latest', { owner: 'go' }))],
+      { env: { HM_TEST_MOUNTS: goMounts, HOME: goCacheHome, PATH: `${goBin}:/usr/bin:/bin`, HM_WSL_BRIDGE_PIPED: '1' }, encoding: 'utf8', timeout: 15000 }
     );
     assert.equal(goDlRes.status, 2);
     assert.match(goDlRes.stderr, new RegExp(WSL_HOST_PATH_BLOCKED_SENTINEL));
@@ -4344,8 +4350,8 @@ test('#638 R24: normalized WSL policy config path, Go GOMODCACHE/cache/download 
     fs.writeFileSync(cwdMounts, `/dev/sda / ext4 rw 0 0\nC:\\\\ ${fs.realpathSync(customCwd)} drvfs rw 0 0\n`);
     const cwdRes = spawnSync(
       'bash',
-      ['--noprofile', '--norc', '-c', buildWslPackageInstallPrelude('npm install foo', { owner: 'npm', cwd: customCwd }).replaceAll('/proc/mounts', cwdMounts)],
-      { env: { HOME: sb.root, PATH: '/usr/bin:/bin', HM_WSL_BRIDGE_PIPED: '1' }, encoding: 'utf8', timeout: 15000 }
+      ['--noprofile', '--norc', '-c', withTestMounts(buildWslPackageInstallPrelude('npm install foo', { owner: 'npm', cwd: customCwd }))],
+      { env: { HM_TEST_MOUNTS: cwdMounts, HOME: sb.root, PATH: '/usr/bin:/bin', HM_WSL_BRIDGE_PIPED: '1' }, encoding: 'utf8', timeout: 15000 }
     );
     assert.equal(cwdRes.status, 2);
     assert.match(cwdRes.stderr, new RegExp(WSL_HOST_PATH_BLOCKED_SENTINEL));
@@ -4403,8 +4409,8 @@ test('#638 R25: placeSkillLink mount guard, Go native /tmp with WSLg child mount
     fs.writeFileSync(wslgMounts, `/dev/sda / ext4 rw 0 0\ntmpfs ${fs.realpathSync(fakeTmp)} tmpfs rw 0 0\n/dev/sdd ${fs.realpathSync(fakeX11)} ext4 rw 0 0\n`);
     const goWslgRes = spawnSync(
       'bash',
-      ['--noprofile', '--norc', '-c', buildWslPackageInstallPrelude('go install golang.org/x/tools/gopls@latest', { owner: 'go' }).replaceAll('/proc/mounts', wslgMounts)],
-      { env: { HOME: goOkHome, TMPDIR: fakeTmp, PATH: `${goOkBin}:/usr/bin:/bin`, HM_WSL_BRIDGE_PIPED: '1' }, encoding: 'utf8', timeout: 15000 }
+      ['--noprofile', '--norc', '-c', withTestMounts(buildWslPackageInstallPrelude('go install golang.org/x/tools/gopls@latest', { owner: 'go' }))],
+      { env: { HM_TEST_MOUNTS: wslgMounts, HOME: goOkHome, TMPDIR: fakeTmp, PATH: `${goOkBin}:/usr/bin:/bin`, HM_WSL_BRIDGE_PIPED: '1' }, encoding: 'utf8', timeout: 15000 }
     );
     assert.equal(goWslgRes.status, 0, `Go install must succeed on native tmpfs with WSLg .X11-unix mount: ${goWslgRes.stderr}`);
   }
@@ -4435,8 +4441,8 @@ test('#638 R26: node interpreter guard before npm probes, nested _cacache symlin
     fs.writeFileSync(npmNodeMounts, `drvfs ${fs.realpathSync(fakeWinNodeDir)} 9p rw,aname=drvfs 0 0\n`);
     const npmNodeRes = spawnSync(
       'bash',
-      ['--noprofile', '--norc', '-c', buildWslPackageInstallPrelude('npm install -g @openai/codex@latest', { owner: 'npm' }).replaceAll('/proc/mounts', npmNodeMounts)],
-      { env: { HOME: npmNodeHome, PATH: `${npmNodeBin}:/usr/bin:/bin`, HM_WSL_BRIDGE_PIPED: '1' }, encoding: 'utf8', timeout: 15000 }
+      ['--noprofile', '--norc', '-c', withTestMounts(buildWslPackageInstallPrelude('npm install -g @openai/codex@latest', { owner: 'npm' }))],
+      { env: { HM_TEST_MOUNTS: npmNodeMounts, HOME: npmNodeHome, PATH: `${npmNodeBin}:/usr/bin:/bin`, HM_WSL_BRIDGE_PIPED: '1' }, encoding: 'utf8', timeout: 15000 }
     );
     assert.equal(npmNodeRes.status, 2);
     assert.match(npmNodeRes.stderr, new RegExp(WSL_HOST_PATH_BLOCKED_SENTINEL));
@@ -4626,11 +4632,13 @@ test('#638 R27: duplicate skill dev/ino guard, no login profiles before WSL guar
     fs.writeFileSync(path.join(probeBin, 'claude'), '#!/bin/sh\necho "2.0.0"\n', { mode: 0o755 });
     const probeMounts = path.join(sb.root, 'probe-mounts');
     fs.writeFileSync(probeMounts, `drvfs ${fs.realpathSync(winNodeDir)} 9p rw,aname=drvfs 0 0\n`);
-    const fullProbeScript = buildWslProbeScript({ offline: false }).replaceAll('/proc/mounts', probeMounts);
+    // macOS runners may lack GNU timeout. The outer spawn still bounds the whole probe.
+    fs.writeFileSync(path.join(probeBin, 'timeout'), '#!/bin/sh\n[ "$1" = 3 ] || exit 1\nshift\nexec "$@"\n', { mode: 0o755 });
+    const fullProbeScript = withTestMounts(buildWslProbeScript({ offline: false }));
     // Slice before OpenCode heredoc snippet so macOS bash 3.2 (which cannot parse `$(... <<'EOF')` quotes) runs the real harness probe loop verbatim.
     const probeScript = `${fullProbeScript.split('printf "__HM_SECTION:OPENCODE_LSP__')[0]}printf '__HM_SECTION:END__\\n'\n`;
     const probeRun = spawnSync('bash', ['--noprofile', '--norc', '-c', probeScript], {
-      env: { HOME: probeHome, PATH: `${probeBin}:/usr/bin:/bin` },
+      env: { HM_TEST_MOUNTS: probeMounts, HOME: probeHome, PATH: `${probeBin}:/usr/bin:/bin` },
       encoding: 'utf8',
       timeout: 15000,
     });
@@ -4776,8 +4784,8 @@ test('#638 R28: guest policy preservation, Cargo TOML quote parsing, PE/MZ binar
     fs.writeFileSync(cgMounts, `drvfs ${fs.realpathSync(cgWinDir)} 9p rw,aname=drvfs 0 0\n`);
     const cgHashRes = spawnSync(
       'bash',
-      ['--noprofile', '--norc', '-c', buildWslPackageInstallPrelude('cargo install ripgrep', { owner: 'cargo' }).replaceAll('/proc/mounts', cgMounts)],
-      { env: { HOME: cgHome, PATH: '/usr/bin:/bin', HM_WSL_BRIDGE_PIPED: '1' }, encoding: 'utf8', timeout: 15000 }
+      ['--noprofile', '--norc', '-c', withTestMounts(buildWslPackageInstallPrelude('cargo install ripgrep', { owner: 'cargo' }))],
+      { env: { HM_TEST_MOUNTS: cgMounts, HOME: cgHome, PATH: '/usr/bin:/bin', HM_WSL_BRIDGE_PIPED: '1' }, encoding: 'utf8', timeout: 15000 }
     );
     assert.equal(cgHashRes.status, 2, 'Cargo install.root containing `#` inside quotes must not be truncated before mount check');
     assert.match(cgHashRes.stderr, new RegExp(WSL_HOST_PATH_BLOCKED_SENTINEL));
@@ -4785,8 +4793,8 @@ test('#638 R28: guest policy preservation, Cargo TOML quote parsing, PE/MZ binar
     fs.writeFileSync(path.join(cgHome, '.cargo', 'config.toml'), '[install]\nroot = "\\u002fmnt\\u002fc\\u002fwin"\n');
     const cgEscRes = spawnSync(
       'bash',
-      ['--noprofile', '--norc', '-c', buildWslPackageInstallPrelude('cargo install ripgrep', { owner: 'cargo' }).replaceAll('/proc/mounts', cgMounts)],
-      { env: { HOME: cgHome, PATH: '/usr/bin:/bin', HM_WSL_BRIDGE_PIPED: '1' }, encoding: 'utf8', timeout: 15000 }
+      ['--noprofile', '--norc', '-c', withTestMounts(buildWslPackageInstallPrelude('cargo install ripgrep', { owner: 'cargo' }))],
+      { env: { HM_TEST_MOUNTS: cgMounts, HOME: cgHome, PATH: '/usr/bin:/bin', HM_WSL_BRIDGE_PIPED: '1' }, encoding: 'utf8', timeout: 15000 }
     );
     assert.equal(cgEscRes.status, 2, 'Unparseable TOML unicode escape in Cargo config must fail closed');
 
@@ -4804,11 +4812,9 @@ test('#638 R28: guest policy preservation, Cargo TOML quote parsing, PE/MZ binar
     // Control runtime search directories so `/usr/bin/node` on Linux CI cannot satisfy `find_native_node`.
     const hmRanMarker = path.join(peHome, 'hm-ran');
     fs.writeFileSync(path.join(peBin, 'hm'), `#!/usr/bin/env node\nconsole.log("${hmRanMarker}");\n`, { mode: 0o755 });
-    const stripSysExtraPaths = (s) =>
-      s.replace(':/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin', '');
     const bridgePeRes = runBridgeLauncher(bridgeNoNodeArgs, {
       bashExe: '/bin/bash',
-      transformScript: stripSysExtraPaths,
+      omitSystemPaths: true,
       env: { HOME: peHome, PATH: peBin, HM_WSL_BRIDGE_PIPED: '1' },
       encoding: 'utf8',
       timeout: 15000,
@@ -4822,7 +4828,7 @@ test('#638 R28: guest policy preservation, Cargo TOML quote parsing, PE/MZ binar
     fs.symlinkSync(process.execPath, path.join(fallbackNodeBin, 'node'));
     const fallbackHmRes = runBridgeLauncher(bridgeNoNodeArgs, {
       bashExe: '/bin/bash',
-      transformScript: stripSysExtraPaths,
+      omitSystemPaths: true,
       env: { HOME: peHome, PATH: `${peBin}:${fallbackNodeBin}`, HM_WSL_BRIDGE_PIPED: '1' },
       encoding: 'utf8',
       timeout: 15000,
@@ -4972,8 +4978,8 @@ test('#638 R29: sandbox WSL refusal, unsafe self-update rejection, bridged npx n
     fs.writeFileSync(fakeAptMounts, 'drvfs /var/cache/apt/archives 9p rw,aname=drvfs 0 0\n');
     const aptGuardRes = spawnSync(
       'bash',
-      ['--noprofile', '--norc', '-c', aptPrelude.replaceAll('/proc/mounts', fakeAptMounts)],
-      { env: { HOME: sb.root, PATH: '/usr/bin:/bin', HM_WSL_BRIDGE_PIPED: '1' }, encoding: 'utf8', timeout: 15000 }
+      ['--noprofile', '--norc', '-c', withTestMounts(aptPrelude)],
+      { env: { HM_TEST_MOUNTS: fakeAptMounts, HOME: sb.root, PATH: '/usr/bin:/bin', HM_WSL_BRIDGE_PIPED: '1' }, encoding: 'utf8', timeout: 15000 }
     );
     assert.equal(aptGuardRes.status, 2, 'apt-get install must fail closed when /var/cache/apt/archives is on a Windows mount');
     assert.match(aptGuardRes.stderr, new RegExp(WSL_HOST_PATH_BLOCKED_SENTINEL));
@@ -5004,16 +5010,16 @@ test('#638 R29: sandbox WSL refusal, unsafe self-update rejection, bridged npx n
     fs.writeFileSync(bunMounts, `drvfs ${fs.realpathSync(bunWinDir)} 9p rw,aname=drvfs 0 0\n`);
     const bunHashRes = spawnSync(
       'bash',
-      ['--noprofile', '--norc', '-c', buildWslPackageInstallPrelude('bun add -g @openai/codex', { owner: 'bun' }).replaceAll('/proc/mounts', bunMounts)],
-      { env: { HOME: bunHome, PATH: '/usr/bin:/bin', HM_WSL_BRIDGE_PIPED: '1' }, encoding: 'utf8', timeout: 15000 }
+      ['--noprofile', '--norc', '-c', withTestMounts(buildWslPackageInstallPrelude('bun add -g @openai/codex', { owner: 'bun' }))],
+      { env: { HM_TEST_MOUNTS: bunMounts, HOME: bunHome, PATH: '/usr/bin:/bin', HM_WSL_BRIDGE_PIPED: '1' }, encoding: 'utf8', timeout: 15000 }
     );
     assert.equal(bunHashRes.status, 2, 'bunfig globalDir with `#` inside quotes must not be truncated before mount check');
     assert.match(bunHashRes.stderr, new RegExp(WSL_HOST_PATH_BLOCKED_SENTINEL));
     fs.writeFileSync(path.join(bunHome, '.bunfig.toml'), '[install]\nglobalBinDir = "\\u002fmnt\\u002fc"\n');
     const bunEscRes = spawnSync(
       'bash',
-      ['--noprofile', '--norc', '-c', buildWslPackageInstallPrelude('bun add -g @openai/codex', { owner: 'bun' }).replaceAll('/proc/mounts', bunMounts)],
-      { env: { HOME: bunHome, PATH: '/usr/bin:/bin', HM_WSL_BRIDGE_PIPED: '1' }, encoding: 'utf8', timeout: 15000 }
+      ['--noprofile', '--norc', '-c', withTestMounts(buildWslPackageInstallPrelude('bun add -g @openai/codex', { owner: 'bun' }))],
+      { env: { HM_TEST_MOUNTS: bunMounts, HOME: bunHome, PATH: '/usr/bin:/bin', HM_WSL_BRIDGE_PIPED: '1' }, encoding: 'utf8', timeout: 15000 }
     );
     assert.equal(bunEscRes.status, 2, 'unparseable unicode escape in bunfig.toml must fail closed');
   }

@@ -828,7 +828,12 @@ test('cli-matrix-373 review P2#4 / P2#11: wsl dry-run exit follows the platform;
   assert.deepEqual(byId.get('invalid:remote:--cols= (empty value)').args, ['remote', 'info', '--cols=']);
 
   const missingValueCases = cases.filter((c) => / \((?:missing|empty) value\)$/.test(c.id));
-  assert.equal(missingValueCases.length, meta.valueFlags.size * 2);
+  assert.ok(byId.has('invalid:refresh:--wsl without --all (conflict)'));
+  assert.deepEqual(byId.get('invalid:update:--wsl= (empty value)').args, ['update', '--wsl=']);
+  for (const flag of meta.valueFlags) {
+    const forms = missingValueCases.filter((c) => c.args.at(-1).replace(/=$/, '') === flag);
+    assert.deepEqual(forms.map((c) => c.args.at(-1)), flag === '--wsl' ? ['--wsl='] : [flag, `${flag}=`]);
+  }
   for (const c of missingValueCases) {
     const flag = c.args.at(-1).replace(/=$/, '');
     const spec = meta.commandSpecs.find((s) => s.name === c.args[0]);
