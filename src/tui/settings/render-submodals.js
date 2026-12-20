@@ -1,3 +1,4 @@
+import { DEFAULT_KNOWLEDGE_URL } from '../../knowledge-url.js';
 import { DEFAULT_CONFIG, getConfigPath } from '../../config.js';
 import { DEFAULT_REGISTRY_URL } from '../../registry.js';
 import { buildModalFooter, computeScrollWindow, ruleLine } from '../primitives.js';
@@ -35,7 +36,7 @@ export function buildEditUrlView(sm, dims) {
   const g = getGlyphs();
   // While remote control can read the screen, a half-typed URL may hold credentials no redactor recognizes yet.
   const typed = sanitizeText(sm.inputBuffer || '');
-  const rawBuf = sm.maskSensitiveInput ? maskUrlInput(typed) : typed;
+  const rawBuf = sm.maskSensitiveInput || sm.urlKey === 'knowledgeUrl' ? maskUrlInput(typed) : typed;
   const fieldW = Math.max(8, innerW - 6);
   let displayBuf = rawBuf;
   if (visibleLength(displayBuf) > fieldW - 1) {
@@ -53,12 +54,11 @@ export function buildEditUrlView(sm, dims) {
     displayBuf = g.ellipsis + tail;
   }
 
-  const savedUrl =
-    typeof sm?.configSnapshot?.registryUrl === 'string' && sm.configSnapshot.registryUrl.trim()
-      ? sm.configSnapshot.registryUrl.trim()
-      : '';
+  const knowledge = sm.urlKey === 'knowledgeUrl';
+  const label = knowledge ? 'Knowledge' : 'Registry';
+  const savedUrl = (knowledge ? sm.configSnapshot?.knowledgeUrl : sm.configSnapshot?.registryUrl)?.trim() || '';
   const currentMasked = savedUrl
-    ? `${redactRegistryUrl(savedUrl)}${hasRedactedUrlParts(savedUrl) ? ' (masked)' : ''}`
+    ? knowledge ? 'Custom HTTPS URL (masked)' : `${redactRegistryUrl(savedUrl)}${hasRedactedUrlParts(savedUrl) ? ' (masked)' : ''}`
     : 'Default (GitHub)';
 
   const cursor = theme.accent(g.cursor);
@@ -71,8 +71,8 @@ export function buildEditUrlView(sm, dims) {
       ` ${theme.muted('Current:')} ${savedUrl ? theme.accent2(currentMasked) : theme.subtle(currentMasked)}`,
       innerW
     ),
-    clipText(` ${theme.muted('Default:')} ${theme.subtle(DEFAULT_REGISTRY_URL)}`, innerW),
-    clipText(` ${theme.muted('New Registry URL (blank keeps current):')}`, innerW),
+    clipText(` ${theme.muted('Default:')} ${theme.subtle(knowledge ? DEFAULT_KNOWLEDGE_URL : DEFAULT_REGISTRY_URL)}`, innerW),
+    clipText(` ${theme.muted(`New ${label} URL (blank keeps current):`)}`, innerW),
     paintSelectedRow(clipText(inputLine, innerW), innerW),
   ];
 
@@ -114,7 +114,7 @@ export function buildEditUrlView(sm, dims) {
 
   return makeModalResult({
     lines: renderBox({
-      title: c.bold(theme.accent(`Preferences ${g.sep} Custom Registry URL`)),
+      title: c.bold(theme.accent(`Preferences ${g.sep} Custom ${label} URL`)),
       rightTitle: theme.muted('https:// only'),
       width: boxW,
       height: Math.min(maxBoxH, clipped.length + 2),
@@ -289,6 +289,7 @@ export function buildConfirmResetView(sm, dims) {
   const cfgPath = sanitizeText(getConfigPath());
 
   const impactParts = [];
+  if (cfg.knowledgeUrl) impactParts.push('custom knowledge URL');
   if (cfg.registryUrl) impactParts.push('custom registry URL');
   if (pinnedCount > 0) impactParts.push(`${pinnedCount} pinned version(s)`);
   if (ignoredCount > 0) impactParts.push(`${ignoredCount} ignored harness(es)`);

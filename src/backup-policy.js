@@ -116,7 +116,7 @@ export const EPHEMERAL_CACHE_BASENAMES = new Set([
   'version-cache.json',
   'wsl-cache.json',
   'self-update-cache.json',
-  'registry-cache.json',
+  'registry-cache.json', 'knowledge-cache.json',
   'node-lts.json',
 ]);
 

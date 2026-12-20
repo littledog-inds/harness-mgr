@@ -1,3 +1,4 @@
+import { knowledgeHttpsUrl } from '../../knowledge-url.js';
 import { DEFAULT_CONFIG } from '../../config.js';
 import { segmentGraphemes } from '../../ansi.js';
 import { isEnterKey, isUpKey, isDownKey, isLeftKey, isRightKey } from '../input.js';
@@ -86,6 +87,8 @@ export function isPrintableInput(str, key) {
 }
 
 export function handleEditUrlKey(sm, str, key, callbacks) {
+  const knowledge = sm.urlKey === 'knowledgeUrl';
+  const field = knowledge ? 'knowledgeUrl' : 'registryUrl';
   if (isEscapeKey(key, str)) {
     sm.mode = 'main';
     sm.inputBuffer = '';
@@ -99,7 +102,7 @@ export function handleEditUrlKey(sm, str, key, callbacks) {
       sm.inputBuffer = '';
       sm.inputError = null;
       sm.mode = 'main';
-      callbacks?.onNotice?.('info', 'Registry URL unchanged');
+      callbacks?.onNotice?.('info', knowledge ? 'Knowledge URL unchanged' : 'Registry URL unchanged');
       return true;
     }
     const res = /** @type {any} */ (validateRegistryUrl(trimmed));
@@ -107,15 +110,19 @@ export function handleEditUrlKey(sm, str, key, callbacks) {
       sm.inputError = res.error;
       return true;
     }
-    sm.configSnapshot.registryUrl = res.value;
+    if (knowledge && !knowledgeHttpsUrl(trimmed)) {
+      sm.inputError = 'Use an HTTPS URL without embedded credentials.';
+      return true;
+    }
+    sm.configSnapshot[field] = res.value;
     sm.inputBuffer = '';
     sm.inputError = null;
     sm.mode = 'main';
     const safeUrl = res.value ? redactRegistryUrl(res.value) : null;
-    callbacks?.onSavePatch?.({ registryUrl: res.value });
+    callbacks?.onSavePatch?.({ [field]: res.value });
     callbacks?.onNotice?.(
       'ok',
-      safeUrl ? `Saved custom registry URL (${safeUrl})` : 'Reset registry URL to default'
+      knowledge ? 'Saved custom knowledge URL' : safeUrl ? `Saved custom registry URL (${safeUrl})` : 'Reset registry URL to default'
     );
     return true;
   }

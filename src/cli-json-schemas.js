@@ -9,6 +9,7 @@
  */
 
 import { JSON_SCHEMA_VERSION } from './json-contracts.js';
+import { KNOWLEDGE_SECTIONS } from './knowledge-contract.js';
 import { GUIDANCE_BASES } from './guidance-schema.js';
 import { ALLOWED_TELEMETRY_ARCH, ALLOWED_TELEMETRY_OS, MAX_COUNTER_VALUE } from './telemetry-schema.js';
 export { validateValueAgainstJsonSchema } from './json-schema-validator.js';
@@ -61,6 +62,20 @@ function versionedObj(properties, required) {
  */
 function arr(items) {
   return Object.freeze({ type: 'array', items });
+}
+
+const KNOWLEDGE_COUNTS = obj(
+  { active: NON_NEG_INT, skippedByVersion: NON_NEG_INT, skippedByCapability: NON_NEG_INT },
+  ['active', 'skippedByVersion', 'skippedByCapability']
+);
+function knowledgeResult(action) {
+  return versionedObj({
+    action: Object.freeze({ type: 'string', const: action }),
+    ok: Object.freeze({ type: 'boolean' }), offline: Object.freeze({ type: 'boolean' }), error: STRING_OR_NULL,
+    dataVersion: NON_EMPTY_STRING, source: Object.freeze({ type: 'string', enum: Object.freeze(['bundled', 'remote-cache']) }),
+    etag: STRING_OR_NULL, lastSyncedAt: STRING_OR_NULL, sha256: Object.freeze({ type: 'string', minLength: 64, maxLength: 64 }),
+    sections: obj(Object.fromEntries(KNOWLEDGE_SECTIONS.map(name => [name, KNOWLEDGE_COUNTS])), KNOWLEDGE_SECTIONS),
+  }, ['action', 'ok', 'offline', 'error', 'dataVersion', 'source', 'etag', 'lastSyncedAt', 'sha256', 'sections']);
 }
 
 const SNAPSHOT_OBJECT = obj(
@@ -310,6 +325,9 @@ export const CLI_JSON_OUTPUT_SCHEMAS = Object.freeze({
         ]
       ),
     }),
+  }),
+  data: Object.freeze({
+    variants: Object.freeze({ status: knowledgeResult('status'), sync: knowledgeResult('sync') }),
   }),
   discover: Object.freeze({
     variants: Object.freeze({

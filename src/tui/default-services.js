@@ -199,6 +199,7 @@ const DEFAULT_TUI_SERVICES = Object.freeze({
   silenceHmPathCheck: (fingerprint, opts) =>
     import('../doctor/path-check.js').then((m) => m.silencePathCheck(fingerprint, opts)),
   refreshRemoteRegistry,
+  refreshRemoteKnowledge: async opts => (await import('../knowledge.js')).refreshRemoteKnowledge(opts),
   loadCachedSubscribedFeedSnapshots,
   refreshSubscribedFeeds,
   fetchReleaseNotes,

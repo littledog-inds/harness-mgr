@@ -747,6 +747,7 @@ export type HmConfig = {
     networkTimeout: number | null;
     offlineMode: boolean;
     useGithubToken: boolean;
+    knowledgeUrl: string | null;
     registryUrl: string | null;
     keybindings: Record<string, string>;
     askAgent: string | null;
@@ -1636,6 +1637,7 @@ export type CliJsonValidationResult = {
  * @property {number | null} networkTimeout
  * @property {boolean} offlineMode
  * @property {boolean} useGithubToken
+ * @property {string | null} knowledgeUrl
  * @property {string | null} registryUrl
  * @property {Record<string, string>} keybindings
  * @property {string | null} askAgent

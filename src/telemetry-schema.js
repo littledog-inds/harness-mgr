@@ -50,6 +50,7 @@ export const ALLOWED_TELEMETRY_COMMANDS = Object.freeze(
     'log',
     'errors',
     'registry',
+    'data',
     'wsl',
     'bug-report',
     'troubleshoot-report',

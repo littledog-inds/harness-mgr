@@ -1,3 +1,4 @@
+import { isOfflineMode } from '../net.js';
 import {
   createAsyncRequestTracker,
   applyConfigPinsAndIgnores,
@@ -19,6 +20,15 @@ import { maybeAttachAdvisorUpgradeNotice } from './advisor.js';
 import { setMaxListeners } from 'node:events';
 
 export class RefreshController {
+  // Registry rendering and notices never wait for this independent cache.
+  syncKnowledge(config, force, signal = undefined) {
+    const { services, env } = this.session;
+    if (!services.refreshRemoteKnowledge || isOfflineMode({ env, configOffline: config.offlineMode })) return;
+    void Promise.resolve().then(() => services.refreshRemoteKnowledge({
+      force, knowledgeUrl: config.knowledgeUrl, env, signal,
+    })).catch(() => { /* Background refresh is best effort. */ });
+  }
+
   /** @param {import('./session.js').TuiSession} session */
   constructor(session) {
     this.session = session;
@@ -209,6 +219,7 @@ export class RefreshController {
     } = this.session.services;
     const activeCfg = refreshCfg || loadConfig();
     const shouldRefreshCatalog = !localOnly && this.catalogTracker.isCurrent(catalogGen);
+    if (shouldRefreshCatalog) this.syncKnowledge(activeCfg, forceOnline, signal);
     const startFeedGen = state.discoverFeedGen || 0;
     let regRes = null;
     let regError = null;
@@ -573,6 +584,7 @@ export class RefreshController {
         : inventory.readInventoryWipeMarker();
       if (!stillCurrent()) return;
       const activeCfg = loadConfig();
+      this.syncKnowledge(activeCfg, true, signal);
       let regRes = null;
       let regError = null;
       await Promise.all([
@@ -825,6 +837,7 @@ export class RefreshController {
     screen.render();
     try {
       const activeCfg = loadConfig();
+      this.syncKnowledge(activeCfg, force);
       const regRes = await refreshRemoteRegistry({
         force,
         registryUrl: activeCfg.registryUrl || undefined,

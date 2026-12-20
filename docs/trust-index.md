@@ -61,6 +61,18 @@ Outbound HTTP(S) requests, proxy/NO_PROXY routing, remote registry fetches, and 
 | --- | --- |
 | `validateFeedPayload` | Validates untrusted discovery feed JSON payloads against the versioned Feed JSON schema, HTTPS host allowlist, 256 KiB byte cap, ANSI/control-char restrictions, and secret/injection guards. |
 
+### [`src/knowledge-schema.js`](../src/knowledge-schema.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `validateKnowledgePack` | Reject unsafe knowledge fields before caching or applying version overrides. |
+
+### [`src/knowledge.js`](../src/knowledge.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `refreshRemoteKnowledge` | Fetch a declarative pack over HTTPS with at most three checked redirects and a 512 KiB streaming cap. Cache only validated compatible bytes. |
+
 ### [`src/leak-audit.js`](../src/leak-audit.js)
 
 | Symbol | Boundary |

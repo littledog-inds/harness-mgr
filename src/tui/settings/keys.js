@@ -76,9 +76,9 @@ function resetSingleSetting(sm, row, callbacks) {
   }
 
   if (row.kind === 'url') {
-    sm.configSnapshot.registryUrl = null;
-    callbacks?.onSavePatch?.({ registryUrl: null });
-    callbacks?.onNotice?.('ok', 'Registry URL reset to default');
+    sm.configSnapshot[row.key] = null;
+    callbacks?.onSavePatch?.({ [row.key]: null });
+    callbacks?.onNotice?.('ok', row.key === 'knowledgeUrl' ? 'Knowledge URL reset to default' : 'Registry URL reset to default');
     return true;
   }
 
@@ -269,6 +269,7 @@ function handleRowTriggerKey(sm, row, str, key, callbacks) {
 
   if (row.kind === 'url') {
     if (isEnterKey(key, str) || isSpaceKey(key, str)) {
+      sm.urlKey = row.key;
       sm.mode = 'edit-url';
       // Never prefill with the raw saved URL so embedded userinfo/query credentials remain masked
       sm.inputBuffer = '';

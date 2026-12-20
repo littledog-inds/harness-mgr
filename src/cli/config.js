@@ -1,3 +1,4 @@
+import { knowledgeHttpsUrl } from '../knowledge-url.js';
 import { changeShortcut } from '../keybindings.js';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -244,16 +245,11 @@ export async function cmdConfig(ctx) {
 
   if (!key || key === 'show') {
     const cfg = loadConfig();
-    const redactedConfig =
-      cfg.registryUrl !== null && cfg.registryUrl !== undefined
-        ? {
-            ...cfg,
-            registryUrl:
-              typeof cfg.registryUrl === 'string' && !cfg.registryUrl.trim()
-                ? null
-                : redactRegistryUrlForDisplay(cfg.registryUrl),
-          }
-        : cfg;
+    const redactedConfig = {
+      ...cfg,
+      registryUrl: cfg.registryUrl?.trim() ? redactRegistryUrlForDisplay(cfg.registryUrl) : null,
+      knowledgeUrl: cfg.knowledgeUrl ? '<custom HTTPS URL>' : null,
+    };
     if (flags.has('--json')) {
       console.log(JSON.stringify({ schemaVersion: JSON_SCHEMA_VERSION, path: getConfigPath(), config: redactedConfig }, null, 2));
       return;
@@ -290,6 +286,7 @@ export async function cmdConfig(ctx) {
       `  discoverCategoryBreakdown: ${(cfg.discoverCategoryBreakdown ?? true) ? c.green('on') : c.yellow('off')} ${c.gray('(Sub-category accordion/pills & group dividers)')}`
     );
     console.log(`  discover:          ${c.cyan(formatDiscoverFeedsSummary(cfg.discover))}`);
+    console.log(`  knowledgeUrl:      ${redactedConfig.knowledgeUrl ?? 'Default (GitHub)'}`);
     console.log(`  registryUrl:       ${c.gray(linkUrl(safeRegUrl))}`);
     console.log(`  keybindings:       ${JSON.stringify(cfg.keybindings)}`);
     console.log(`  askAgent:          ${cfg.askAgent ? c.cyan(cfg.askAgent) : c.gray('prompt')} ${c.gray('(Doctor Ask Agent handoff target)')}`);
@@ -1336,6 +1333,20 @@ export async function cmdConfig(ctx) {
     return;
   }
 
+  if (key === 'knowledge' || key === 'knowledgeurl') {
+    const reset = ['default', 'reset', 'off'].includes(val);
+    const url = reset ? null : knowledgeHttpsUrl(positional[1]);
+    if ((!reset && !url) || positional.length !== 2) {
+      reportConfigError(ctx, 'Usage: hm config knowledge <https://...|default|off>', 2);
+    }
+    const saved = persistConfigOrFail(ctx, { knowledgeUrl: url }, 'save knowledge URL');
+    if (!saved) return;
+    if (flags.has('--json')) {
+      console.log(JSON.stringify({ ok: true, key: 'knowledgeUrl', value: url ? '<custom HTTPS URL>' : null, path: saved.path || getConfigPath() }, null, 2));
+    } else logWrite(url ? 'Knowledge URL saved.' : 'Knowledge URL reset to default.');
+    return;
+  }
+
   if (key === 'registry' || key === 'registryurl') {
     if (!val) {
       throwMissingConfigArg(
@@ -1348,19 +1359,9 @@ export async function cmdConfig(ctx) {
       const saved = persistConfigOrFail(ctx, { registryUrl: null }, 'reset registry URL');
       if (!saved) return;
       if (flags.has('--json')) {
-        console.log(
-          JSON.stringify(
-            {
-              ok: true,
-              key: 'registryUrl',
-              value: null,
-              defaultUrl: DEFAULT_REGISTRY_URL,
-              path: saved.path || getConfigPath(),
-            },
-            null,
-            2
-          )
-        );
+        console.log(JSON.stringify({
+          ok: true, key: 'registryUrl', value: null, defaultUrl: DEFAULT_REGISTRY_URL, path: saved.path || getConfigPath(),
+        }, null, 2));
         return;
       }
       logWrite(`Discover registry URL reset to default (${c.gray(linkUrl(DEFAULT_REGISTRY_URL))}).`);
@@ -1377,18 +1378,9 @@ export async function cmdConfig(ctx) {
     if (!saved) return;
     const safeRegUrl = redactUrlForLog(parsedUrl.toString());
     if (flags.has('--json')) {
-      console.log(
-        JSON.stringify(
-          {
-            ok: true,
-            key: 'registryUrl',
-            value: safeRegUrl,
-            path: saved.path || getConfigPath(),
-          },
-          null,
-          2
-        )
-      );
+      console.log(JSON.stringify({
+        ok: true, key: 'registryUrl', value: safeRegUrl, path: saved.path || getConfigPath(),
+      }, null, 2));
       return;
     }
     logWrite(`Discover registry URL set to ${c.cyan(linkUrl(safeRegUrl))}.`);
@@ -1577,7 +1569,7 @@ export async function cmdConfig(ctx) {
   if (key === 'purge') {
     const CONFIG_OWNED_FILES = ['config.json', 'inventory-cache.json', ACTIVITY_LOG_FILENAME, ERROR_JOURNAL_FILENAME];
     const CONFIG_OWNED_DIRS = ['themes'];
-    const CACHE_OWNED_FILES = ['version-cache.json', 'self-update-cache.json', 'wsl-cache.json', 'registry-cache.json', 'node-lts.json', 'usage-stats.json'];
+    const CACHE_OWNED_FILES = ['version-cache.json', 'self-update-cache.json', 'wsl-cache.json', 'registry-cache.json', 'knowledge-cache.json', 'node-lts.json', 'usage-stats.json'];
     const CACHE_OWNED_DIRS = ['registry-cache'];
 
     const planByKey = new Map();
@@ -2042,7 +2034,7 @@ export async function cmdConfig(ctx) {
 
   reportConfigError(
     ctx,
-    `Unknown config key: ${cleanSingleLine(key)}. Supported: view, density, theme, no-color, color, osc-progress, desktop, icons, mouse, hover, reduced-motion, whats-new, bug-report, auto-backup, activity-log, error-journal, telemetry, auto-sync-skills, env-id, share-env-id, system-info, keep-backup, discover-limit, discover-categories, timeout, offline, github-token, registry, pin, ignore, ask-agent, keybindings, pinned-skill-overrides, ui.<key>, ui.tabs.<tab>, reset, purge`,
+    `Unknown config key: ${cleanSingleLine(key)}. Supported: view, density, theme, no-color, color, osc-progress, desktop, icons, mouse, hover, reduced-motion, whats-new, bug-report, auto-backup, activity-log, error-journal, telemetry, auto-sync-skills, env-id, share-env-id, system-info, keep-backup, discover-limit, discover-categories, timeout, offline, github-token, registry, knowledge, pin, ignore, ask-agent, keybindings, pinned-skill-overrides, ui.<key>, ui.tabs.<tab>, reset, purge`,
     2
   );
 }

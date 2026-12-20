@@ -81,6 +81,7 @@ const HELP_COMMAND_SIGNATURES = {
   dotfiles: 'hm dotfiles <status|link|unlink|export|protect>',
   wsl: 'hm wsl [--scan|--stop [distro]|--shutdown]',
   config: 'hm config [key [value]]',
+  data: 'hm data status [--json] | hm data sync [--force] [--json]',
   registry: 'hm registry <status|update>',
   log: 'hm log [--limit <N|all>] [--clear]',
   errors: 'hm errors [list|upload|dismiss|clear]',
@@ -124,6 +125,7 @@ ${c.bold('Examples:')}
   hm update                            # Update hm itself
   hm update --all -q                   # Quietly update all outdated harnesses
   hm discover --new --trending         # Browse new & trending AI harnesses, MCPs & skills
+  hm data sync                         # Refresh knowledge pack if stale
   hm registry update                   # Refresh Discover catalog registry and show diff
   hm discover --help                   # Show scoped help and examples for a subcommand
 
@@ -143,6 +145,7 @@ ${c.bold('Environment:')}
   DEBUG                         Standard debug filter (\`1\`, \`*\`, \`hm\`, \`hm:*\`, \`harness-mgr\`, with \`-hm\` negation)
   HM_DEBUG=1                    Emit timestamped diagnostic details to stderr
   HM_OFFLINE=1                  Block all outbound HTTP(S) network requests (overrides \`hm config offline\`; overridden by \`--offline\`)
+  HM_KNOWLEDGE_URL=<https-url>  Override knowledgeUrl for the knowledge pack
   HM_DEBUG_NET=1                Print every redacted outbound HTTP(S) request URL and purpose to stderr (same as \`--trace-net\`)
   HM_NO_GITHUB_AUTH=1           Do not attach ambient \`GITHUB_TOKEN\`/\`GH_TOKEN\` to \`api.github.com\` requests
   HM_TIMEOUT=<duration>         Default timeout for network requests and \`hm doctor --live\` probes (overridden by \`--timeout\`)

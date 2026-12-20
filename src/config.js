@@ -1,3 +1,4 @@
+import { knowledgeHttpsUrl } from './knowledge-url.js';
 import { checkKeybindings } from './keybindings.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -7,16 +8,13 @@ import { readFileHash, writeFileAtomic } from './fs-safe.js';
 import { acquireWriterLock } from './file-lock.js';
 import { jsonDeepEqual } from './json-equal.js';
 import { matchesPinnedAncestor, physicalPath } from './physical-dir.js';
-
 import { HOVER_MODES, ASK_AGENT_IDS, normalizeAskAgent, normalizeNetworkTimeout, normalizeAdvisorDecisions, normalizeAdvisorSeenHarnesses, normalizeAdvisorVersion, BACKUP_CONFIG_KEY_ENTRIES, DEFAULT_BACKUP_CONFIG, mergeBackupConfig, normalizeBackupConfig } from './config-values.js';
 import { DEFAULT_DISCOVER_CONFIG, normalizeDiscoverConfig, mergeDiscoverConfig } from './discover-feeds-config.js';
 import { RESERVED_THEME_IDS, THEME_ID_RE } from './themes.js';
 export { ASK_AGENT_IDS, resolveAskAgentArg, MIN_CONFIG_NETWORK_TIMEOUT_MS, MAX_CONFIG_NETWORK_TIMEOUT_MS, ADVISOR_DECISION_VALUES, MAX_ADVISOR_DECISIONS, MAX_ADVISOR_SEEN_HARNESSES, normalizeAdvisorDecisions, normalizeAdvisorSeenHarnesses, normalizeAdvisorVersion } from './config-values.js';
-
 // Windows refuses to rename over a file that a reader or scanner holds open. Config readers take no
 // lock, so wait longer than the default (785 ms in total, inside the 2 s writer-lock wait) (#611).
 const CONFIG_RENAME_RETRY_DELAYS_MS = [10, 25, 50, 100, 200, 400];
-
 export const DEFAULT_CONFIG = {
   keybindings: {},
   askAgent: null, // null = show the agent picker; or an installed agent id to hand off directly (#752)
@@ -29,6 +27,7 @@ export const DEFAULT_CONFIG = {
   networkTimeout: null, // optional default network timeout in ms (1000..120000, or null for operation default)
   offlineMode: false, // block all outbound HTTP(S) network requests (overridden by --offline and HM_OFFLINE)
   useGithubToken: true, // attach ambient GITHUB_TOKEN/GH_TOKEN to https://api.github.com (overridden by HM_NO_GITHUB_AUTH=1)
+  knowledgeUrl: null,
   registryUrl: null, // optional custom https:// URL for catalog/registry.json
   discoverLimitPerCategory: 10, // max items shown per category in Discover (0 = unlimited)
   discoverCategoryBreakdown: true, // show normalized sub-category accordion/pills and group dividers in Discover
@@ -173,7 +172,6 @@ export const UI_CONFIG_KEY_SPECS = Object.freeze([
     examples: Object.freeze(['hm config ui.tabs.ecosystem on', 'hm config ui.tabs.ecosystem auto']),
   }),
 ]);
-
 const UI_CONFIG_KEY_MAP = new Map();
 for (const spec of UI_CONFIG_KEY_SPECS) {
   UI_CONFIG_KEY_MAP.set(spec.id.toLowerCase(), spec);
@@ -220,6 +218,7 @@ export const CONFIG_KEY_REGISTRY = Object.freeze([
   Object.freeze({ name: 'timeout', aliases: Object.freeze(['network-timeout', 'networktimeout']), configPath: 'networkTimeout', kind: 'timeout', values: Object.freeze(['auto', 'off', '5s', '10s', '15s', '30s', '60s', '2m']) }),
   Object.freeze({ name: 'offline', aliases: Object.freeze(['offlinemode', 'offline-mode']), configPath: 'offlineMode', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'github-token', aliases: Object.freeze(['usegithubtoken', 'use-github-token', 'githubtoken']), configPath: 'useGithubToken', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
+  Object.freeze({ name: 'knowledge', aliases: Object.freeze(['knowledgeurl']), configPath: 'knowledgeUrl', kind: 'url', values: Object.freeze(['default', 'off']) }),
   Object.freeze({ name: 'registry', aliases: Object.freeze(['registryurl']), configPath: 'registryUrl', kind: 'url', values: Object.freeze(['default', 'off']) }),
   Object.freeze({ name: 'keybindings', aliases: Object.freeze([]), configPath: 'keybindings', kind: 'action', values: Object.freeze(['reset']) }),
   Object.freeze({ name: 'ask-agent', aliases: Object.freeze(['askagent']), configPath: 'askAgent', kind: 'enum', values: Object.freeze(['prompt', ...ASK_AGENT_IDS]) }),
@@ -576,6 +575,7 @@ export function normalizeConfig(raw) {
     networkTimeout: normalizeNetworkTimeout(cleaned.networkTimeout),
     offlineMode: typeof cleaned.offlineMode === 'boolean' ? cleaned.offlineMode : defaults.offlineMode,
     useGithubToken: typeof cleaned.useGithubToken === 'boolean' ? cleaned.useGithubToken : defaults.useGithubToken,
+    knowledgeUrl: knowledgeHttpsUrl(cleaned.knowledgeUrl),
     registryUrl: normalizeRegistryUrl(cleaned.registryUrl),
     keybindings: checkKeybindings(cleaned.keybindings ?? {}).bindings,
     askAgent: normalizeAskAgent(cleaned.askAgent),
