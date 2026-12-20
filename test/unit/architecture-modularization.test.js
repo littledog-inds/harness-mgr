@@ -1281,8 +1281,9 @@ test('#148: src/cli/* has zero circular imports and shared.js stays free of heav
   for (const file of [...cliFiles, 'shared/wsl-args.js']) {
     const src = fs.readFileSync(path.join(CLI_DIR, file), 'utf8');
     const deps = [];
-    for (const m of src.matchAll(/(?:from|import\((?:\s*\/\*\*[^*]*\*\/\s*\()?)\s*['"](\.\/[^'"]+\.js)['"]/g)) {
-      deps.push(m[1].slice(2));
+    for (const m of src.matchAll(/(?:from|import(?:\((?:\s*\/\*\*[^*]*\*\/\s*\()?)?)\s*['"](\.\.?\/[^'"]+\.js)['"]/g)) {
+      const dep = path.posix.join(path.posix.dirname(file), m[1]);
+      if (!dep.startsWith('../')) deps.push(dep);
     }
     edges.set(file, deps);
   }
