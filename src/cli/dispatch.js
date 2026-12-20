@@ -306,7 +306,9 @@ export function runHelpOrVersion(ctx, cmd) {
 
   if (hasVersionFlag(flags) || cmd === 'version') {
     assertVersionFlagIsRootOnly(cmd, flags);
-    validateFlagsForSpec(cmd ? findCommandSpec('version') : null, flags, cmd ? positional : null);
+    // Keep root text options such as --plain, but apply the version command's JSON contract to every spelling.
+    const spec = cmd || flags.has('--json') ? findCommandSpec('version') : null;
+    validateFlagsForSpec(spec, flags, cmd ? positional : null);
     console.log(`hm v${ctx.appVersion}`);
     return true;
   }
