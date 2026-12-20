@@ -266,20 +266,30 @@ def mouse_flags(raw):
     first_frame = raw.find(b"\x1b[?2026h")
     # Injected motion reaches stdin even if a later command cancelled
     # tracking. DECSET/DECRST can change several modes in one command.
-    mouse_modes = {b"9", b"1000", b"1002", b"1003", b"1005", b"1006", b"1015", b"1016"}
-    last_command = 0
+    tracking = {b"9", b"1000", b"1002", b"1003"}
+    encoding = {b"1005", b"1006", b"1015", b"1016"}
+    active = set()
     for command in re.finditer(rb"\x1b\[\?([0-9;]+)([hl])", raw):
-        if not any(mode.lstrip(b"0") in mouse_modes for mode in command[1].split(b";")):
-            continue
-        if command[2] == b"h":
-            last_on = command.start()
-        if command.end() <= first_frame:
-            last_command = command.end()
-    active = raw[:last_command]
+        for param in command[1].split(b";"):
+            mode = param.lstrip(b"0")
+            if mode not in tracking and mode not in encoding:
+                continue
+            enable = command[2] == b"h"
+            if enable:
+                last_on = command.start()
+            if command.end() <= first_frame:
+                if enable:
+                    active.difference_update(tracking if mode in tracking else encoding)
+                    active.add(mode)
+                else:
+                    active.discard(mode)
+    # Require both the exact startup sequence and the effective mode.
+    click_on = active == {b"1000", b"1006"} and raw.find(click, 0, first_frame) >= 0
+    hover_on = active == {b"1003", b"1006"} and raw.find(hover, 0, first_frame) >= 0
     return {
-        "sawMouseOn": active.endswith((click, hover)),
-        "sawClickOn": active.endswith(click),
-        "sawHoverOn": active.endswith(hover),
+        "sawMouseOn": click_on or hover_on,
+        "sawClickOn": click_on,
+        "sawHoverOn": hover_on,
         "sawMouseOff": end >= 0 and raw.rfind(reset, 0, end) > max(last_on, last_frame),
     }
 
