@@ -85,7 +85,9 @@ export const NODE_DIST_URL = 'https://nodejs.org/dist/index.json';
  * Entries with `latestSource.type === 'none'` are exempt without being listed here.
  * @type {Record<string, string>}
  */
-export const VERSION_EXEMPTIONS = Object.freeze({});
+export const VERSION_EXEMPTIONS = Object.freeze({
+  'util-zoekt': 'Zoekt installs via go install at @latest and publishes no GitHub releases.',
+});
 
 /** @param {unknown} v */
 export function isParseableVersion(v) {
@@ -800,7 +802,12 @@ async function checkTarget(t, http, tree, { collectReleaseNotes = false } = {}) 
       return unsure(rel, kinds);
     } else {
       captureRelease(rel.data);
-      if (!isParseableVersion(String(rel.data?.tag_name ?? '').replace(/^[^\d]*(?=\d)/, ''))) fail('version-unparseable', 'Latest release tag has no parseable version');
+      const tag = rel.data?.tag_name;
+      // tmux uses a single lowercase patch letter (e.g. 3.8a) instead of a third number.
+      const tmuxPatch = t.subject.toLowerCase() === 'tmux/tmux' && typeof tag === 'string' && /^\d+\.\d+[a-z]$/.test(tag);
+      if (!tmuxPatch && !isParseableVersion(String(tag ?? '').replace(/^[^\d]*(?=\d)/, ''))) {
+        fail('version-unparseable', 'Latest release tag has no parseable version');
+      }
     }
   } else if (collectReleaseNotes && t.kind === 'github-repo' && repoRes.data?.archived !== true) {
     const rel = await http.getJson(`https://api.github.com/repos/${repoPath}/releases/latest`);

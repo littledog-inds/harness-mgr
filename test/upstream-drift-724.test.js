@@ -63,6 +63,64 @@ test('exempt ids do not expect a version; latestSource none is exempt', () => {
   assert.equal(targets.length, 1);
 });
 
+test('#1316: the catalog checks Zoekt without a release and accepts tmux patch tags', async () => {
+  const reg = JSON.parse(fs.readFileSync(path.join(ROOT, 'catalog', 'registry.json'), 'utf8'));
+  const targets = collectTargets({ registry: reg, harnesses: [] })
+    .filter((t) => t.ids.includes('util-zoekt') || t.ids.includes('util-tmux'));
+  const { http: h, calls } = http({
+    'api.github.com/repos/sourcegraph/zoekt': { full_name: 'sourcegraph/zoekt' },
+    'api.github.com/repos/tmux/tmux': { full_name: 'tmux/tmux' },
+    'api.github.com/repos/tmux/tmux/releases/latest': { tag_name: '3.8a' },
+  });
+  const res = await runChecks({ targets, http: h, nodeDist: false });
+  assert.deepEqual(res.findings, []);
+  assert.deepEqual(res.inconclusive, []);
+  assert.deepEqual(calls.map(({ url }) => new URL(url).pathname).sort(), [
+    '/repos/sourcegraph/zoekt',
+    '/repos/tmux/tmux',
+    '/repos/tmux/tmux/releases/latest',
+  ]);
+});
+
+test('#1316: Zoekt still reports repository drift and other repos still reject letter suffixes', async () => {
+  const targets = collectTargets({
+    registry: registry({ utilities: [
+      { id: 'util-zoekt', githubRepo: 'sourcegraph/zoekt' },
+      { id: 'other', githubRepo: 'other/tmux' },
+    ] }),
+    harnesses: [],
+  });
+  const { http: h } = http({
+    'api.github.com/repos/sourcegraph/zoekt': { archived: true },
+    'api.github.com/repos/other/tmux': { full_name: 'other/tmux' },
+    'api.github.com/repos/other/tmux/releases/latest': { tag_name: '3.8a' },
+  });
+  const res = await runChecks({ targets, http: h, nodeDist: false });
+  assert.deepEqual(res.findings.map((f) => `${f.kind}:${f.subject}`).sort(), [
+    'github-archived:sourcegraph/zoekt',
+    'version-unparseable:other/tmux',
+  ]);
+});
+
+test('#1316: tmux still requires a release with a valid version', async () => {
+  const targets = collectTargets({
+    registry: registry({ utilities: [{ id: 'util-tmux', githubRepo: 'tmux/tmux' }] }),
+    harnesses: [],
+  });
+  for (const [tag, expected] of [
+    ['3.9', []], ['3.10b', []], ['3.8ab', ['version-unparseable']],
+    ['nightly', ['version-unparseable']], [null, ['github-no-release']],
+  ]) {
+    const { http: h } = http({
+      'api.github.com/repos/tmux/tmux': { full_name: 'tmux/tmux' },
+      'api.github.com/repos/tmux/tmux/releases/latest': tag === null ? [404, {}] : { tag_name: tag },
+    });
+    const res = await runChecks({ targets, http: h, nodeDist: false });
+    assert.deepEqual(res.inconclusive, []);
+    assert.deepEqual(res.findings.map((f) => f.kind), expected, String(tag));
+  }
+});
+
 test('isParseableVersion accepts semver-ish and rejects junk', () => {
   for (const v of ['1.2.3', 'v2.0', '10.1.0-beta.1', '1.2.3+build', '1.2.3-rc.1+build.5']) assert.ok(isParseableVersion(v), v);
   for (const v of ['', 'latest', null, undefined, 42, 'x.y.z']) assert.ok(!isParseableVersion(v), String(v));
