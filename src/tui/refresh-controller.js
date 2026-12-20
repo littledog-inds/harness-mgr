@@ -1,3 +1,4 @@
+import { isOfflineMode } from '../net.js';
 import {
   createAsyncRequestTracker,
   applyConfigPinsAndIgnores,
@@ -19,6 +20,22 @@ import { maybeAttachAdvisorUpgradeNotice } from './advisor.js';
 import { setMaxListeners } from 'node:events';
 
 export class RefreshController {
+  // Registry rendering and notices never wait for this independent cache.
+  syncKnowledge(config, force, parentSignal = undefined) {
+    const { services, env } = this.session;
+    this.knowledgeController?.abort();
+    this.knowledgeController = null;
+    if (!services.refreshRemoteKnowledge || isOfflineMode({ env, configOffline: config.offlineMode })) return;
+    const controller = new AbortController();
+    this.knowledgeController = controller;
+    const signal = parentSignal ? AbortSignal.any([controller.signal, parentSignal]) : controller.signal;
+    void Promise.resolve().then(() => !signal.aborted && services.refreshRemoteKnowledge({
+      force, knowledgeUrl: config.knowledgeUrl, env, signal,
+    })).catch(() => { /* Background refresh is best effort. */ }).finally(() => {
+      if (this.knowledgeController === controller) this.knowledgeController = null;
+    });
+  }
+
   /** @param {import('./session.js').TuiSession} session */
   constructor(session) {
     this.session = session;
@@ -29,6 +46,7 @@ export class RefreshController {
     // Shared monotonic registry-fetch generation tracker between refreshAll() and refreshDiscoverCatalog()
     this.catalogTracker = createAsyncRequestTracker();
     this.desktopToggleTracker = createAsyncRequestTracker();
+    this.knowledgeController = null;
     this.refreshAbortController = null;
     this.bgHydrationController = null;
     /** @type {Promise<unknown>} */
@@ -63,6 +81,8 @@ export class RefreshController {
   }
 
   cancelRefreshAbort = () => {
+    this.knowledgeController?.abort();
+    this.knowledgeController = null;
     if (this.refreshAbortController) {
       try {
         this.refreshAbortController.abort();
@@ -209,6 +229,7 @@ export class RefreshController {
     } = this.session.services;
     const activeCfg = refreshCfg || loadConfig();
     const shouldRefreshCatalog = !localOnly && this.catalogTracker.isCurrent(catalogGen);
+    if (shouldRefreshCatalog) this.syncKnowledge(activeCfg, forceOnline, signal);
     const startFeedGen = state.discoverFeedGen || 0;
     let regRes = null;
     let regError = null;
@@ -573,6 +594,7 @@ export class RefreshController {
         : inventory.readInventoryWipeMarker();
       if (!stillCurrent()) return;
       const activeCfg = loadConfig();
+      this.syncKnowledge(activeCfg, true, signal);
       let regRes = null;
       let regError = null;
       await Promise.all([
@@ -825,6 +847,7 @@ export class RefreshController {
     screen.render();
     try {
       const activeCfg = loadConfig();
+      this.syncKnowledge(activeCfg, force);
       const regRes = await refreshRemoteRegistry({
         force,
         registryUrl: activeCfg.registryUrl || undefined,

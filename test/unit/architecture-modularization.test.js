@@ -1218,6 +1218,7 @@ test('#148: src/cli/* has zero circular imports and shared.js stays free of heav
     'completion.js',
     'config-theme-list.js',
     'config.js',
+    'data.js',
     'discover-feeds.js',
     'discover-format.js',
     'dispatch.js',

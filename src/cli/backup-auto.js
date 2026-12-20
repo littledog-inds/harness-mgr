@@ -198,6 +198,7 @@ export const CLI_AUTO_BACKUP_SKIP_COMMANDS = new Set([
   'dotfiles',
   'config',
   'completion',
+  'data',
   'remote',
   'errors',
   'log',

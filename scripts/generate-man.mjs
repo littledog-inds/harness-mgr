@@ -91,6 +91,10 @@ export const ENVIRONMENT_SPECS = Object.freeze([
     description: 'Disable all outbound HTTP(S) network requests when set to 1/true (0/false forces online over config.offlineMode; overridden by --offline).',
   },
   {
+    name: 'HM_KNOWLEDGE_URL',
+    description: 'Override knowledgeUrl with an HTTPS knowledge.json URL for hm data and TUI refresh.',
+  },
+  {
     name: 'HM_DEBUG_NET',
     description: 'Print every redacted outbound HTTP(S) request URL and purpose to stderr when set to 1/true (same as --trace-net).',
   },

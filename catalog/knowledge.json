@@ -1,0 +1,260 @@
+{
+  "schemaVersion": 1,
+  "dataVersion": "2026.12.20.1",
+  "updatedAt": "2026-12-20T21:20:00Z",
+  "minHmVersion": "3.0.0",
+  "maxHmVersion": null,
+  "harnesses": [
+    {
+      "id": "claude",
+      "hmVersion": {
+        "min": "3.0.0"
+      },
+      "requiresCapabilities": [
+        "harnesses.overrides.v1"
+      ],
+      "npmPackages": [
+        "@anthropic-ai/claude-code"
+      ],
+      "brewCask": "claude-code",
+      "wingetId": "Anthropic.ClaudeCode",
+      "githubRepo": "anthropics/claude-code",
+      "homepage": "https://claude.ai/code",
+      "knownBrokenVersions": [],
+      "versionOverrides": []
+    },
+    {
+      "id": "codex",
+      "hmVersion": {
+        "min": "3.0.0"
+      },
+      "requiresCapabilities": [
+        "harnesses.overrides.v1"
+      ],
+      "npmPackages": [
+        "@openai/codex"
+      ],
+      "brewCask": "codex",
+      "wingetId": "OpenAI.Codex",
+      "githubRepo": "openai/codex",
+      "homepage": "https://github.com/openai/codex",
+      "knownBrokenVersions": [],
+      "versionOverrides": []
+    },
+    {
+      "id": "opencode",
+      "hmVersion": {
+        "min": "3.0.0"
+      },
+      "requiresCapabilities": [
+        "harnesses.overrides.v1"
+      ],
+      "npmPackages": [
+        "@opencode/cli",
+        "opencode-ai"
+      ],
+      "brewFormula": "opencode",
+      "wingetId": "Anomaly.OpenCode",
+      "githubRepo": "anomalyco/opencode",
+      "homepage": "https://opencode.ai",
+      "knownBrokenVersions": [],
+      "versionOverrides": []
+    }
+  ],
+  "desktopApps": [
+    {
+      "id": "claude-desktop",
+      "hmVersion": {
+        "min": "3.0.0"
+      },
+      "requiresCapabilities": [
+        "desktop.signatures.v1"
+      ],
+      "harnessId": "claude",
+      "appxNames": [
+        "Claude"
+      ],
+      "macAppNames": [
+        "Claude.app"
+      ],
+      "relativeExePaths": [
+        "$LOCALAPPDATA/AnthropicClaude/claude.exe"
+      ],
+      "versionOverrides": []
+    },
+    {
+      "id": "codex-desktop",
+      "hmVersion": {
+        "min": "3.0.0"
+      },
+      "requiresCapabilities": [
+        "desktop.signatures.v1"
+      ],
+      "harnessId": "codex",
+      "appxNames": [
+        "OpenAI.Codex"
+      ],
+      "macAppNames": [
+        "Codex.app",
+        "OpenAI Codex.app"
+      ],
+      "macBundleIds": [
+        "com.openai.codex",
+        "com.openai.codex.*"
+      ],
+      "versionOverrides": []
+    },
+    {
+      "id": "antigravity-ide",
+      "hmVersion": {
+        "min": "3.0.0"
+      },
+      "requiresCapabilities": [
+        "desktop.signatures.v1"
+      ],
+      "harnessId": "agy",
+      "macAppNames": [
+        "Antigravity.app"
+      ],
+      "relativeExePaths": [
+        "$LOCALAPPDATA/Programs/antigravity/Antigravity.exe",
+        "$PROGRAMFILES/Antigravity/Antigravity.exe"
+      ],
+      "versionOverrides": []
+    }
+  ],
+  "doctor": {
+    "advisories": [],
+    "authEnvVars": [
+      {
+        "name": "ANTHROPIC_API_KEY",
+        "harnessId": "claude",
+        "label": "Anthropic / Claude",
+        "hmVersion": {
+          "min": "3.0.0"
+        },
+        "requiresCapabilities": [
+          "doctor.env.v1"
+        ]
+      },
+      {
+        "name": "OPENAI_API_KEY",
+        "harnessId": "codex",
+        "label": "OpenAI / Codex",
+        "hmVersion": {
+          "min": "3.0.0"
+        },
+        "requiresCapabilities": [
+          "doctor.env.v1"
+        ]
+      },
+      {
+        "name": "GEMINI_API_KEY",
+        "harnessId": "gemini",
+        "label": "Google / Gemini",
+        "hmVersion": {
+          "min": "3.0.0"
+        },
+        "requiresCapabilities": [
+          "doctor.env.v1"
+        ]
+      }
+    ],
+    "providerOverrideEnvVars": [
+      {
+        "name": "ANTHROPIC_BASE_URL",
+        "kind": "base-url",
+        "harnessIds": [
+          "claude",
+          "opencode",
+          "hermes"
+        ],
+        "label": "Anthropic base URL",
+        "severity": "warn",
+        "hmVersion": {
+          "min": "3.0.0"
+        },
+        "requiresCapabilities": [
+          "doctor.env.v1"
+        ]
+      },
+      {
+        "name": "OPENAI_BASE_URL",
+        "kind": "base-url",
+        "harnessIds": [
+          "codex",
+          "opencode",
+          "hermes"
+        ],
+        "label": "OpenAI base URL",
+        "severity": "warn",
+        "hmVersion": {
+          "min": "3.0.0"
+        },
+        "requiresCapabilities": [
+          "doctor.env.v1"
+        ]
+      }
+    ],
+    "limits": [
+      {
+        "id": "claude-md-lines",
+        "harnessId": "claude",
+        "metric": "instructionLines",
+        "warnThreshold": 200,
+        "hmVersion": {
+          "min": "3.0.0"
+        },
+        "requiresCapabilities": [
+          "doctor.limits.v1"
+        ]
+      },
+      {
+        "id": "codex-project-doc-bytes",
+        "harnessId": "codex",
+        "metric": "instructionBytes",
+        "warnThreshold": 32768,
+        "hmVersion": {
+          "min": "3.0.0"
+        },
+        "requiresCapabilities": [
+          "doctor.limits.v1"
+        ]
+      },
+      {
+        "id": "skill-md-lines",
+        "harnessId": "*",
+        "metric": "skillBodyLines",
+        "warnThreshold": 500,
+        "hmVersion": {
+          "min": "3.0.0"
+        },
+        "requiresCapabilities": [
+          "doctor.limits.v1"
+        ]
+      }
+    ],
+    "deprecatedConfigKeys": []
+  },
+  "deprecations": [],
+  "runtimeRequirements": [
+    {
+      "id": "hm-node-floor",
+      "targetId": "hm",
+      "runtime": "node",
+      "minVersion": "26.0.0",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
+      "hmVersion": {
+        "min": "3.0.0"
+      },
+      "requiresCapabilities": [
+        "runtime.requirements.v1"
+      ]
+    }
+  ]
+}

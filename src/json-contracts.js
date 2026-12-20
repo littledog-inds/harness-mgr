@@ -5,6 +5,7 @@
  * Zero runtime dependencies, zero I/O or stdout/stderr side effects on import.
  */
 
+import { validateDataPayload } from './knowledge-contract.js';
 import { validateGuidance } from './guidance-schema.js';
 import { validateSkillSizeActionPayload, validateSkillSubcommandPayload } from './json-contracts-skills.js';
 import { validateBackupPayload as validateBackupPayloadImpl, validateUndoPayload as validateUndoPayloadImpl } from './backup-json-contracts.js';
@@ -45,6 +46,12 @@ export const CLI_JSON_CONTRACTS = Object.freeze({
     versionedField: true,
     summary: 'Host diagnostics, repo-only `--project` audit, `--audit-fixes` verification, `--fix` plan/outcome, or `--bug-report` bundle.',
     variants: Object.freeze(['default', 'project', 'audit-fixes', 'fix', 'bug-report']),
+  }),
+  data: Object.freeze({
+    command: 'data', aliases: Object.freeze([]), schemaVersion: JSON_SCHEMA_VERSION,
+    rootType: 'object', versionedField: true,
+    summary: 'Knowledge pack source, digest, sync metadata and section counts.',
+    variants: Object.freeze(['status', 'sync']),
   }),
   discover: Object.freeze({
     command: 'discover',
@@ -887,6 +894,7 @@ function validateTelemetryCliPayload(payload, errors) {
 const VALIDATORS = {
   status: validateStatusPayload,
   doctor: validateDoctorPayload,
+  data: validateDataPayload,
   discover: validateDiscoverPayload,
   ecosystem: validateEcosystemPayload,
   mcp: validateMcpPayload,

@@ -119,7 +119,7 @@ function resolveStartupError(parsed, isMetaHelpOrVersion) {
 }
 
 const SIGNAL_AWARE_COMMANDS = new Set([
-  'status', 'check', 'refresh', 'update', 'update-node', 'discover', 'registry', 'backup',
+  'status', 'check', 'refresh', 'update', 'update-node', 'discover', 'registry', 'data', 'backup',
   'install', 'uninstall', 'desktop', 'ps', 'launch', 'workspace', 'changelog', 'wsl', 'bug-report', 'troubleshoot-report', 'remote', 'mcp-server', 'dotfiles', 'errors', 'sbom', 'repro',
 ]);
 
@@ -153,7 +153,7 @@ export function analyzeStartup(parsed) {
   const isStatuslineReadOnly =
     resolvedCmdName === 'statusline' && String(positional[0] || '').toLowerCase() !== 'sync';
   const isReadOnlyCommand =
-    (['bug-report', 'troubleshoot-report', 'workspace', 'shell', 'repro'].includes(resolvedCmdName) || isStatuslineReadOnly) &&
+    (['bug-report', 'troubleshoot-report', 'workspace', 'shell', 'repro', 'data'].includes(resolvedCmdName) || isStatuslineReadOnly) &&
     !isMetaHelpOrVersion;
   const isMcpServerReadOnly = resolvedCmdName === 'mcp-server' && !isMetaHelpOrVersion && !['install', 'uninstall'].includes(positional[0]);
   // `hm dotfiles status` and every `--dry-run` are read-only: no startup migration of legacy config directories.
@@ -493,6 +493,7 @@ export async function dispatchCommand(ctx, cmd, { dumbTerminal, willLaunchTui, s
     case 'dedupe': await (await loadDoctor()).cmdDedupe(ctx); break;
     case 'clean': await (await loadDoctor()).cmdClean(ctx); break;
     case 'discover': await (await loadPackages()).cmdDiscover(ctx); break;
+    case 'data': await (await import('./data.js')).cmdData(ctx); break;
     case 'registry': await (await loadPackages()).cmdRegistry(ctx); break;
     case 'update': {
       const packages = await loadPackages();

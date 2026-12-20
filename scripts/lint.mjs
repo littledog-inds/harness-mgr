@@ -11,6 +11,7 @@ import {
   VALID_SUB_CATEGORIES,
   validateRegistryPayload,
 } from '../src/registry.js';
+import { MAX_KNOWLEDGE_BYTES, validateKnowledgePack } from '../src/knowledge-schema.js';
 import { validateMcpCatalogConfig } from '../src/mcp-catalog-config.js';
 import {
   BUILTIN_FEED_IDS,
@@ -309,6 +310,20 @@ function checkPackageJson() {
   }
 
   return { ok: errors.length === 0, errors };
+}
+
+function checkKnowledgeCatalog() {
+  const file = path.join(REPO_ROOT, 'catalog', 'knowledge.json');
+  const result = readRegularFileNoFollowSafe(file, { maxBytes: MAX_KNOWLEDGE_BYTES, skipTruncated: true });
+  if (result.status === 'ok' && !result.truncated) {
+    try {
+      const pack = validateKnowledgePack(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(result.bytes)));
+      if (pack?.minHmVersion === '3.0.0') return [];
+    } catch {
+      return ['catalog/knowledge.json: invalid UTF-8 or JSON'];
+    }
+  }
+  return ['catalog/knowledge.json: expected a valid schema 1 pack with minHmVersion 3.0.0 (max 512 KiB)'];
 }
 
 function checkRegistryCatalog() {
@@ -1076,6 +1091,7 @@ function main() {
     ...oxlintRes.errors,
     ...pkgRes.errors,
     ...regRes.errors,
+    ...checkKnowledgeCatalog(),
     ...feedsRes.errors,
     ...gitleaksRes.errors,
     ...codeqlRes.errors,

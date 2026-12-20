@@ -481,6 +481,8 @@ export function classifyHmCommand({ spec, parsed }) {
   }
   if (dryRun && DRY_RUN_COMMANDS.has(name)) return { live: true, reason: null };
   if (name === 'setup' && !flags.has('--apply-recommended') && !flags.has('--reset')) return { live: true, reason: null };
+  // The documentation sandbox forces offline mode, so sync can only read the local pack.
+  if (name === 'data' && ['status', 'sync'].includes(positional[0])) return { live: true, reason: null };
   if (name === 'refresh' && flags.has('--local') && positional.length === 0) return { live: true, reason: null };
   if (READ_ONLY_COMMANDS.has(name)) {
     const sub = positional[0];

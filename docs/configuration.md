@@ -81,6 +81,7 @@ Inspect active values with `hm config` and update them via `hm config <key> <val
 | `discoverLimitPerCategory` | `10` | Items shown per category in Discover (`number`; `0` means unlimited in `config.json`, set via `hm config discover-limit all`) |
 | `discoverCategoryBreakdown` | `true` | Show normalized sub-category accordion/pills and group dividers across Discover types (`hm config discover-categories <on\|off>`) |
 | `discover` | `{ feeds: { ... } }` | Discovery feed subscriptions (`essential`, `for-you`, `github-breakouts` enabled by default; opt-in `hackernews`, `npm-brew-movers`, `mcp-skills-registries`, `lobsters`, `trusted-orgs`; plus `custom` HTTPS JSON feeds; manage via `hm discover feeds` or `hm config discover`) |
+| `knowledgeUrl` | `null` | Set the HTTPS knowledge pack URL with `hm config knowledge <https-url>` or Preferences. Use `hm config knowledge default` to reset it. |
 | `registryUrl` | `null` | Optional HTTPS override for the remote Discover registry |
 | `pinnedVersions` | `{}` | Map of `<id>: "<version>"` skipped during `hm update --all` |
 | `ignoredHarnesses` | `[]` | Array of harness IDs excluded from update prompts |
@@ -140,6 +141,7 @@ Each entry records which scopes to keep separate and the canonical copy's versio
 | `DEBUG` | Standard debug selector (`1`, `*`, `hm`, `hm:*`, `harness-mgr`, with `-hm` negation) |
 | `HM_DEBUG=1` | Emit timestamped diagnostic logs to `stderr` |
 | `HM_TIMEOUT=<duration>` | Default network request timeout (for example `10s`, `5000ms`, `2m`; overrides `config.networkTimeout`, overridden by `--timeout`) |
+| `HM_KNOWLEDGE_URL=<https-url>` | Override `knowledgeUrl` for the CLI and TUI. The default is `https://raw.githubusercontent.com/littledog-inds/harness-mgr-data/main/knowledge.json`. |
 | `HM_OFFLINE=1` | Block all outbound HTTP(S) network requests (`0`/`false` forces online over `config.offlineMode`; overridden by `--offline`) |
 | `HM_DEBUG_NET=1` | Print every redacted outbound HTTP(S) request URL and purpose to `stderr` (same as `--trace-net`) |
 | `HM_NO_GITHUB_AUTH=1` | Prevent ambient `GITHUB_TOKEN`/`GH_TOKEN` from being attached to `api.github.com` requests (overrides `config.useGithubToken`) |

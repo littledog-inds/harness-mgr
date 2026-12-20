@@ -24,6 +24,7 @@ Metadata, version, release-note, Discover catalog, and self-update lookups flow 
 | `raw.githubusercontent.com` | `hm registry update`, `hm refresh`, `hm discover --update`, TUI Discover refresh | Fetch the signed-off default Discover catalog (`catalog/registry.json`) |
 | Custom HTTPS feed host and any HTTPS redirect targets | `hm discover feeds add <url>` | Fetch and check the feed before saving the subscription. The host receives the request even if the response fails validation. |
 | `raw.githubusercontent.com`, subscribed custom feed hosts, and any HTTPS redirect targets | `hm discover feeds refresh`, `hm discover --fresh`, and TUI feed refreshes | Fetch enabled feeds (256 KiB each). GitHub Breakouts is on by default. Essential and For You match tools locally. |
+| `raw.githubusercontent.com` or a custom HTTPS mirror | `hm data sync` and online TUI catalog refresh | Fetch `littledog-inds/harness-mgr-data/main/knowledge.json` (512 KiB limit). `HM_KNOWLEDGE_URL` overrides the `knowledgeUrl` preference. |
 | Custom `registryUrl` (optional) | Only if you set `hm config registry <https://...>` | Fetch your custom Discover catalog JSON (HTTPS-only, 512 KiB cap) |
 | Configured HTTP/SSE MCP URLs (optional) | Only when you explicitly run `hm doctor --live` | Perform opt-in MCP `initialize` and `tools/list` health probes |
 | `api.typesafe.ai` (optional) | Only when `TYPESAFE_API_KEY` is explicitly set in your environment during `hm errors upload` or `hm backup export --redact` (never contacted by default; skipped under `--offline` / `HM_OFFLINE=1`) | Opt-in advisory second-pass PII and secret-leak audit (`jev-1.14.0`) on already-redacted text before upload or export |
@@ -76,6 +77,7 @@ HM_DEBUG_NET=1 hm check            # Same live network trace via environment var
 - **Cache directory** (`${XDG_CACHE_HOME:-~/.cache}/harness-mgr` on Linux, macOS, and WSL; `%LOCALAPPDATA%\harness-mgr` on Windows; `HM_CONFIG_DIR` redirects `version-cache.json` to the config override while keeping `self-update-cache.json`, `wsl-cache.json`, `node-lts.json`, and `registry-cache/` in the cache root):
   - `discover-feeds/` stores the feed URL, fetch time, and validated results for offline use.
   - `version-cache.json`, `self-update-cache.json`, `wsl-cache.json`, `registry-cache/`
+  - `knowledge-cache.json` stores the pack, URL hashes, SHA-256 digest, sync time and ETag. After six hours, the next sync sends the ETag to the same endpoint for revalidation. `hm data sync --force` rechecks it immediately when online. `hm data status` reads local data only.
   - `node-lts.json` — the Node.js Active LTS version and the newest release per major, read from `https://nodejs.org/dist/index.json`
   - `usage-stats.json` — optional local-only command and TUI tab counters (`0600`), written only when explicitly opted in via `hm config telemetry on` and never transmitted over the network
 

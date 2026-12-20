@@ -45,6 +45,7 @@ const EXPECTED_API_FUNCTIONS = [
 ];
 
 const EXPECTED_CLI_JSON_COMMANDS = [
+  'data',
   'status',
   'doctor',
   'discover',
@@ -600,6 +601,8 @@ test('#275: every --json CLI subcommand in isolated sandbox validates against va
     fs.mkdirSync(path.dirname(profilePath), { recursive: true });
     fs.writeFileSync(profilePath, '# test profile\n');
     const cases = [
+      { cmd: 'data', args: ['data', 'status', '--json'], expectSchemaVersion: true },
+      { cmd: 'data', args: ['data', 'sync', '--offline', '--force', '--json'], expectSchemaVersion: true },
       { cmd: 'shells', args: ['shells', '--json'], expectSchemaVersion: true },
       { cmd: 'shell', args: ['shell', '--show', profile, '--json'], expectSchemaVersion: true, subprocess: true },
       { cmd: 'shell', args: ['shell', '--diff', '--json'], expectSchemaVersion: true, subprocess: true },
@@ -655,7 +658,7 @@ test('#275: every --json CLI subcommand in isolated sandbox validates against va
         true,
         `Contract validation failed for "hm ${tc.args.join(' ')}": ${check.errors.join('; ')}`
       );
-      if (['shell', 'shells', 'statuslines', 'errors'].includes(tc.cmd)) {
+      if (['data', 'shell', 'shells', 'statuslines', 'errors'].includes(tc.cmd)) {
         const { schemaVersion, ...unversioned } = parsed;
         for (const invalid of [unversioned, { ...parsed, schemaVersion: schemaVersion + 1 }, { schemaVersion }, []]) {
           assert.equal(validateCliJsonPayload(tc.cmd, invalid).ok, false, tc.args.join(' '));
