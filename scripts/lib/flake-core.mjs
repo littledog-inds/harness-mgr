@@ -1,37 +1,36 @@
-// Pure helpers for scripts/flake-detector.mjs (#658): parse TAP failures, classify repeat runs.
+// Stream reporter records and classify repeat runs for scripts/flake-detector.mjs.
+import { createInterface } from 'node:readline';
 
 export const DEFAULT_RUNS = 5;
 export const MIN_RUNS = 2;
 export const MAX_RUNS = 20;
 
-const SUBTEST_RE = /^# Subtest: (.*)$/;
-const FILE_NAME_RE = /[^\\/]+\.[cm]?js$/;
-
-// Matches `not ok 3 - name` at any nesting depth; skips `# TODO` and `# SKIP` directives.
-const NOT_OK_RE = /^[ \t]*not ok \d+(?: - (.*?))?(?: #\s*(.*))?$/;
-
-/**
- * @param {string} tap TAP output from `node --test --test-reporter=tap`.
- * @returns {string[]} Unique failing test names (`file > name` when nested), in first-seen order.
- */
-export function parseTapFailures(tap) {
+/** Keep only distinct failures. Drain malformed output so the child cannot block on stdout. */
+export async function collectFailures(stdout) {
   const seen = new Set();
-  let file = null;
-  for (const raw of String(tap ?? '').split(/\r?\n/)) {
-    const sub = SUBTEST_RE.exec(raw);
-    if (sub) {
-      // A top-level subtest is a test file; its basename scopes nested names (no host paths in reports).
-      file = FILE_NAME_RE.exec(sub[1].trim())?.[0] ?? file;
+  let invalid = false;
+  for await (const line of createInterface({ input: stdout, crlfDelay: Infinity })) {
+    let record;
+    try {
+      record = JSON.parse(line);
+    } catch {
+      invalid = true;
       continue;
     }
-    const m = NOT_OK_RE.exec(raw);
-    if (!m) continue;
-    if (m[2] && /^(?:TODO|SKIP)\b/i.test(m[2])) continue;
-    const name = (m[1] || '(unnamed test)').trim();
-    const nested = /^[ \t]/.test(raw);
-    seen.add(nested && file && !FILE_NAME_RE.test(name) ? `${file} > ${name}` : name);
+    if (['diagnostic', 'skip', 'todo', 'pass'].includes(record?.type)) continue;
+    if (record?.type !== 'fail' || typeof record.file !== 'string' || typeof record.name !== 'string' ||
+        !Array.isArray(record.parents) || !record.parents.every((part) => typeof part === 'string')) {
+      invalid = true;
+      continue;
+    }
+    // A parent failed only because a child failed. Count the actual failing test once.
+    if (record.aggregate) continue;
+    const { file, name, parents } = record;
+    const parts = file && file !== name ? [file, ...parents, name] : [...parents, name];
+    // Quote ambiguous components so a literal "outer > inner" cannot alias a child test.
+    seen.add(parts.map((part) => part.includes(' > ') || part.startsWith('"') ? JSON.stringify(part) : part).join(' > '));
   }
-  return [...seen];
+  return { failures: [...seen], invalid };
 }
 
 /**

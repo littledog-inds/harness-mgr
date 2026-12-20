@@ -3,27 +3,33 @@
 // in some runs but not all. Exit 1 on any failure. Zero runtime npm dependencies, shell: false.
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { writeFileAtomic } from '../src/fs-safe.js';
-import { classifyRuns, formatFlakeReport, parseFlakeArgs, parseTapFailures } from './lib/flake-core.mjs';
+import { classifyRuns, collectFailures, formatFlakeReport, parseFlakeArgs } from './lib/flake-core.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const USAGE = 'Usage: node scripts/flake-detector.mjs [--runs <2..20>] [--out <report.md>]\n';
 
-function runSuiteOnce() {
-  const res = spawnSync(process.execPath, ['--test', '--test-reporter=tap'], {
-    cwd: REPO_ROOT,
-    encoding: 'utf8',
-    maxBuffer: 256 * 1024 * 1024,
+const REPORTER = new URL('./lib/flake-reporter.mjs', import.meta.url).href;
+
+async function runSuiteOnce(cwd) {
+  const child = spawn(process.execPath, ['--test', `--test-reporter=${REPORTER}`], {
+    cwd,
+    stdio: ['ignore', 'pipe', 'ignore'],
     shell: false,
     windowsHide: true,
   });
-  const status = res.error || res.signal ? 1 : res.status;
-  return { status, failures: parseTapFailures(res.stdout) };
+  const closed = new Promise((resolve) => {
+    child.once('error', () => resolve(1));
+    child.once('close', (code) => resolve(code ?? 1));
+  });
+  const { failures, invalid } = await collectFailures(child.stdout);
+  const status = await closed;
+  return { status: invalid ? 1 : status, failures };
 }
 
-function main(argv) {
+export async function main(argv, cwd = REPO_ROOT) {
   let opts;
   try {
     opts = parseFlakeArgs(argv);
@@ -37,7 +43,7 @@ function main(argv) {
   }
   const runs = [];
   for (let i = 1; i <= opts.runs; i++) {
-    const run = runSuiteOnce();
+    const run = await runSuiteOnce(cwd);
     runs.push(run);
     process.stderr.write(`[flake] run ${i}/${opts.runs}: exit ${run.status}, ${run.failures.length} failing test(s)\n`);
   }
@@ -51,5 +57,5 @@ function main(argv) {
 }
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url))) {
-  process.exitCode = main(process.argv.slice(2));
+  process.exitCode = await main(process.argv.slice(2));
 }
