@@ -34,14 +34,19 @@ jobs:
 
   reconcile-pending-ci:
     name: Reconcile Pending CI AC Verdicts
-    needs: [pr-ac-gate]
+    needs: [pr-ac-gate, pr-ac-gate-refresh]
     if: >-
       !cancelled() &&
-      github.event_name == 'pull_request' &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      (needs.pr-ac-gate.result == 'success' || needs.pr-ac-gate.result == 'failure')
+      ((github.event_name == 'pull_request' &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        contains(fromJSON('["success","failure"]'), needs.pr-ac-gate.result)) ||
+       (github.event_name == 'workflow_run' &&
+        github.event.workflow_run.event == 'pull_request' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        github.event.workflow_run.pull_requests[0].number != null &&
+        contains(fromJSON('["success","failure"]'), needs.pr-ac-gate-refresh.result)))
     concurrency:
-      group: pr-ac-gate-comment-${{ github.repository }}-${{ github.event.pull_request.number }}
+      group: pr-ac-gate-comment-${{ github.repository }}-${{ github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number }}
       cancel-in-progress: false
     runs-on: ubuntu-slim
     timeout-minutes: 2
@@ -50,6 +55,7 @@ jobs:
       checks: read
       contents: read
       issues: read
+      models: read
       pull-requests: write
       statuses: read
     steps:
@@ -58,7 +64,9 @@ jobs:
         with:
           ref: refs/heads/main
           persist-credentials: false
-          sparse-checkout: scripts/pr-ac-gate-pending.mjs
+          sparse-checkout: |
+            scripts/pr-ac-gate-pending.mjs
+            scripts/lib/pr-ac-context.mjs
           sparse-checkout-cone-mode: false
 
       - name: Setup Node.js 26
@@ -68,14 +76,23 @@ jobs:
           node-version: '26'
           package-manager-cache: false
 
-      - name: Mark in-flight CI criteria PENDING
+      - name: Checkout the same pinned evaluator for supplemental evidence
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: littledog-inds/.github
+          ref: '236fc311fa15b9266bb4808128b590b7fdc03923'
+          path: .ac-gate-kit
+          persist-credentials: false
+
+      - name: Reconcile CI verdicts and supplemental evidence
         if: hashFiles('scripts/pr-ac-gate-pending.mjs') != ''
         shell: bash
         env:
+          TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
           GITHUB_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.workflow_run.head_sha }}
           GITHUB_API_URL: ${{ github.api_url }}
         run: node scripts/pr-ac-gate-pending.mjs
 
@@ -100,7 +117,9 @@ jobs:
         with:
           ref: refs/heads/main
           persist-credentials: false
-          sparse-checkout: scripts/pr-ac-gate-pending.mjs
+          sparse-checkout: |
+            scripts/pr-ac-gate-pending.mjs
+            scripts/lib/pr-ac-context.mjs
           sparse-checkout-cone-mode: false
 
       - name: Setup Node.js 26

@@ -1,11 +1,8 @@
 #!/usr/bin/env node
-// Pending-CI AC verdict reconciler for `.github/workflows/pr-ac-gate.yml` (#1179).
-// Marks CI/test-execution criteria as `PENDING` (instead of misleading `FAIL`) in
-// the `<!-- hm-ac-gate -->` comment while the monitored `CI` workflow is still in
-// progress at `pull_request` open/sync time, without masking real CI failures,
-// incomplete evidence, or non-CI defects.
+// Reconcile the shared AC gate comment with the monitored CI run (#1179, #1375).
 // Zero runtime dependencies; Node >=20 ESM.
 
+import { evaluateWithContext } from './lib/pr-ac-context.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -53,6 +50,7 @@ const SELF_CHECK_NAME_RE =
  *   total: number,
  *   counts: CiCounts,
  *   passed: string[],
+ *   passedJobs: string[],
  *   failed: string[],
  *   pending: string[],
  *   skipped: string[],
@@ -188,6 +186,54 @@ export function isCiVerificationCriterion(text) {
   return CI_SUBJECT_RE.test(str) && CI_EXECUTION_OUTCOME_RE.test(str);
 }
 
+// The broader pending detector may defer mixed requirements. Only this closed
+// grammar can turn a failure into a pass. Never discard arbitrary trailing prose.
+// actionlint and zizmor have conditional steps even when Security lint succeeds.
+const COMMAND = /^(?:npm test|npm run (?:lint|typecheck|test|test:coverage|man:check|trust:check|api:check)|node --test)$/;
+const CHECK_NAME = /^(?:(?:all )?ci(?: gate| checks?)?|(?:all |unit |integration |targeted )?tests?|test suite|lint(?:ing)?|typecheck(?:ing)?)$/i;
+const OUTCOME = / (?:pass(?:es|ed|ing)?|succeed(?:s|ed|ing)?|(?:(?:is|are) )?green|(?:reports? )?(?:zero|0|no) (?:errors?|failures?))$/i;
+
+/** @param {string} text */
+function pureChecks(text) {
+  let value = normalizeCriterionText(text).replaceAll('`', '').trim();
+  if (!value || value.length > 1000) return [];
+  value = value.replace(/[.!]$/, '').replace(/ (?:with (?:0|zero|no) (?:failures|errors)|without (?:failures|errors|regressions))$/i, '')
+    .replace(/ cleanly$/i, '').replace(/ on (?:the )?pr head(?: commit)?$/i, '');
+  const prefix = /^(?:pass(?:es)?|run) /i.test(value);
+  value = value.replace(/^(?:pass(?:es)?|run) /i, '');
+  const parts = value.split(/&&|,|\band\b| \/ /i).map(part => part.trim()).filter(Boolean);
+  const commands = parts.map(part => part.replace(OUTCOME, ''));
+  if (!commands.every(command => COMMAND.test(command) || CHECK_NAME.test(command))) return [];
+  return prefix || OUTCOME.test(parts.at(-1) ?? '') || commands.every(cmd => COMMAND.test(cmd)) ? commands : [];
+}
+
+/** @param {string} text */
+export function isPureCiCriterion(text) {
+  return pureChecks(text).length > 0;
+}
+
+/**
+ * Match the required jobs in ci.yml, not optional shards or commit status contexts.
+ * A green aggregate alone cannot prove that docs-only CI executed the test suite.
+ * @param {string} text
+ * @param {string[]} passedJobs
+ */
+function hasExecutionEvidence(text, passedJobs) {
+  if (!passedJobs.includes('CI Gate')) return false;
+  return pureChecks(text).every(command => {
+    if (/\bci\b/i.test(command)) return true;
+    if (/\btests?\b/i.test(command)) return passedJobs.some(job => /^ubuntu-latest \/ Node \d+$/.test(job));
+    return passedJobs.includes('Static analysis (Oxlint + Typecheck)');
+  });
+}
+
+/** @param {string} text */
+function allowsSupplementalEvaluation(text) {
+  // Supplemental facts never establish that an arbitrary command executed.
+  return !isCiVerificationCriterion(text) && !isPureCiCriterion(text) &&
+    !/\b(?:npm|npx|node|pnpm|yarn|actionlint|zizmor|lint|typecheck|green|pass(?:es|ed|ing)?|succeed(?:s|ed|ing)?|run(?:s|ning)?|execute[ds]?|exits?|test:)\b/i.test(text);
+}
+
 /**
  * Extracts `issueNumber:hash -> fullText` entries for markdown checklist items on a linked issue
  * so criteria truncated to 160 characters in the PR comment table are still classified accurately.
@@ -303,7 +349,7 @@ function classifyMonitoredWorkflowRuns(monitoredWorkflowRuns) {
   if (status !== 'completed') return 'pending';
 
   const conclusion = String(latest.conclusion ?? '').trim().toLowerCase();
-  if (conclusion === 'success' || conclusion === 'neutral' || conclusion === 'skipped') return 'passed';
+  if (conclusion === 'success') return 'passed';
   if (conclusion === 'cancelled') return 'cancelled';
   return 'failed';
 }
@@ -346,6 +392,7 @@ export function summarizeCiStatus(
       total: 0,
       counts: { passed: 0, failed: 0, pending: 0, skipped: 0 },
       passed: [],
+      passedJobs: [],
       failed: [],
       pending: [],
       skipped: [],
@@ -384,6 +431,12 @@ export function summarizeCiStatus(
   const pending = [];
   /** @type {string[]} */
   const skipped = [];
+  /** @type {string[]} */
+  const passedJobs = [];
+  const monitoredId = monitoredWorkflowRuns?.reduce((/** @type {number} */ max, item) => {
+    const run = /** @type {{ id?: unknown }} */ (item);
+    return Math.max(max, parsePositiveInt(run?.id) ?? 0);
+  }, 0);
 
   for (const run of dedupedRuns.values()) {
     const name = String(run.name ?? '').replace(/\s+/g, ' ').trim().slice(0, 100);
@@ -394,6 +447,11 @@ export function summarizeCiStatus(
       pending.push(name);
     } else if (conclusion === 'success') {
       passed.push(name);
+      // A commit can also have similarly named jobs from other workflows.
+      const details = String(run.details_url ?? '');
+      const app = /** @type {{ slug?: string }} */ (run.app);
+      if (!monitoredWorkflowRuns || (monitoredId && app?.slug === 'github-actions' &&
+          details.includes(`/actions/runs/${monitoredId}/`))) passedJobs.push(name);
     } else if (conclusion === 'neutral' || conclusion === 'skipped') {
       skipped.push(name);
     } else {
@@ -455,9 +513,9 @@ export function summarizeCiStatus(
     if (monitoredState === 'pending') {
       state = 'pending';
     } else if (monitoredState === 'none') {
-      state = total === 0 ? 'pending' : counts.passed > 0 ? 'passed' : 'skipped';
+      state = total === 0 ? 'pending' : 'unavailable';
     } else {
-      state = counts.passed > 0 ? 'passed' : 'skipped';
+      state = counts.pending > 0 ? 'unavailable' : counts.passed > 0 ? 'passed' : 'skipped';
     }
   } else if (counts.pending > 0 || total === 0) {
     state = 'pending';
@@ -474,6 +532,7 @@ export function summarizeCiStatus(
     total,
     counts,
     passed: passed.slice(0, 60),
+    passedJobs,
     failed: failed.slice(0, 60),
     pending: pending.slice(0, 60),
     skipped: skipped.slice(0, 20),
@@ -482,26 +541,21 @@ export function summarizeCiStatus(
 
 /**
  * Resolves an acceptance criterion's effective verdict given its text, evaluator verdict, and CI state.
- * Only CI/test-execution criteria that scored `FAIL` while CI checks are still in-flight (with zero
- * observed failures and complete CI evidence) become `PENDING`; non-CI criteria and completed,
- * cancelled, failed, or unavailable CI runs keep `PASS`/`FAIL`.
- *
+ * Only a pure execution assertion can inherit a completed CI verdict.
  * @param {{ criterionText: string, baseVerdict: string, ciState: CiSummary['state'] }} params
  * @returns {'PASS' | 'FAIL' | 'PENDING' | 'UNVERIFIED'}
  */
 export function resolveCriterionVerdict({ criterionText, baseVerdict, ciState }) {
   const verdict = String(baseVerdict ?? '').trim().toUpperCase();
+  if (!['PASS', 'FAIL', 'PENDING'].includes(verdict)) return 'UNVERIFIED';
+  const pure = isPureCiCriterion(criterionText);
+  if (ciState === 'pending') {
+    if (verdict === 'PASS') return 'PASS';
+    if (pure || isCiVerificationCriterion(criterionText)) return 'PENDING';
+  }
+  if (pure) return ciState === 'passed' ? 'PASS' : 'FAIL';
   if (verdict === 'PASS') return 'PASS';
-  if (verdict === 'FAIL') {
-    if (ciState === 'pending' && isCiVerificationCriterion(criterionText)) {
-      return 'PENDING';
-    }
-    return 'FAIL';
-  }
-  if (verdict === 'PENDING') {
-    return ciState === 'pending' && isCiVerificationCriterion(criterionText) ? 'PENDING' : 'UNVERIFIED';
-  }
-  return 'UNVERIFIED';
+  return 'FAIL';
 }
 
 /**
@@ -645,7 +699,8 @@ function parseCriteriaTableRow(line) {
  * @returns {string}
  */
 function toTableCellPrefix(text) {
-  return normalizeCriterionText(text).replace(/\|/g, '/').slice(0, 160).trim();
+  return normalizeCriterionText(text).replaceAll('`', '').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+    .replaceAll('|', '&#124;').slice(0, 160).trim();
 }
 
 /**
@@ -658,7 +713,8 @@ function toTableCellPrefix(text) {
 function checkCandidateRenderedMatch(candidate, rowNorm, fullCriteriaByKey) {
   const full = fullCriteriaByKey?.get(`${candidate.issue}:${candidate.hash}`) ?? null;
   if (full !== null) {
-    return { matches: toTableCellPrefix(full) === rowNorm, fullText: full };
+    const legacy = normalizeCriterionText(full).replaceAll('|', '/').slice(0, 160).trim();
+    return { matches: toTableCellPrefix(full) === rowNorm || legacy === rowNorm, fullText: full };
   }
   const exactHash = computeCriterionHash(candidate.issue, rowNorm);
   return { matches: candidate.hash === exactHash, fullText: null };
@@ -689,7 +745,7 @@ function matchRowToMetadata(row, rowIdx, criteriaMeta, matchedMetaIndices, fullC
     const pos = criteriaMeta[rowIdx];
     if (pos.issue === row.issue && pos.verdict === expectedMetaVerdict) {
       const full = fullCriteriaByKey?.get(`${pos.issue}:${pos.hash}`) ?? null;
-      if (full === null || toTableCellPrefix(full) === rowNorm) {
+      if (full === null || checkCandidateRenderedMatch(pos, rowNorm, fullCriteriaByKey).matches) {
         matchedMetaIndices.add(rowIdx);
         return { metaRow: pos, fullText: full || row.criterion, ambiguous: false, matchedPositionally: true };
       }
@@ -725,21 +781,22 @@ function matchRowToMetadata(row, rowIdx, criteriaMeta, matchedMetaIndices, fullC
  * When the monitored `CI` workflow is still in-flight (`ciSummary.state === 'pending'`), upgrades
  * CI/test-execution criteria that scored `FAIL` into `**PENDING**` (with `UNVERIFIED` metadata so
  * merge checkoff remains strictly schema-compatible and never treats pending rows as `PASS`).
- * Leaves non-CI criteria, ambiguous metadata rows, and completed/failed/incomplete CI runs untouched.
+ * Reconcile both fresh evaluator rows and previously deferred rows after CI completes.
+ * Never promote a truncated or mismatched row without hash-verified full text.
  *
  * @param {string} commentBody
  * @param {CiSummary} ciSummary
- * @param {{ fullCriteriaByKey?: Map<string, string> | null }} [options]
+ * @param {{ fullCriteriaByKey?: Map<string, string> | null, contextPasses?: Map<string, number> }} [options]
  * @returns {{ changed: boolean, body: string, pendingCount: number, reason: string }}
  */
-export function reconcilePendingCiComment(commentBody, ciSummary, { fullCriteriaByKey = null } = {}) {
+export function reconcilePendingCiComment(commentBody, ciSummary, { fullCriteriaByKey = null, contextPasses = new Map() } = {}) {
   const raw = String(commentBody ?? '');
   const meta = parseGateMetadata(raw);
   if (!meta) {
     return { changed: false, body: raw, pendingCount: 0, reason: 'invalid-gate-comment' };
   }
-  if (!ciSummary || ciSummary.state !== 'pending') {
-    return { changed: false, body: raw, pendingCount: 0, reason: `ci-${ciSummary?.state || 'unknown'}` };
+  if (!ciSummary) {
+    return { changed: false, body: raw, pendingCount: 0, reason: 'ci-unknown' };
   }
 
   const dataStartIdx = raw.lastIndexOf(AC_GATE_DATA_PREFIX);
@@ -750,7 +807,12 @@ export function reconcilePendingCiComment(commentBody, ciSummary, { fullCriteria
   const nextCriteriaMeta = meta.criteria.map((c) => ({ ...c }));
   /** @type {Set<number>} */
   const matchedMetaIndices = new Set();
-  const pendingEvidence = formatPendingEvidence(ciSummary);
+  const counts = ciSummary.counts;
+  const ciState = !ciSummary.available || ciSummary.incomplete || counts.failed > 0 ||
+    (ciSummary.state === 'passed' && (counts.pending > 0 || counts.passed === 0))
+    ? 'unavailable' : ciSummary.state;
+  let changed = false;
+  let deferred = 0;
 
   let inCriteriaTable = false;
   let rowIdx = 0;
@@ -781,28 +843,35 @@ export function reconcilePendingCiComment(commentBody, ciSummary, { fullCriteria
       positionalAligned,
     );
     if (!matchedPositionally) positionalAligned = false;
-    const nextVerdict = resolveCriterionVerdict({
-      criterionText: fullText,
-      baseVerdict: row.verdict,
-      ciState: ciSummary.state,
-    });
-
-    if (nextVerdict === 'PENDING' && row.verdict !== 'PENDING' && !ambiguous) {
-      lines[i] = `| #${row.issue} | ${row.criterion} | **PENDING** | — | ${pendingEvidence} |`;
-      if (metaRow) {
-        metaRow.verdict = 'UNVERIFIED';
-        metaRow.confidence = 0;
-      }
-      pendingCount += 1;
-    }
     rowIdx += 1;
+    if (!metaRow || ambiguous) continue;
+    const rowState = ciState === 'passed' && !hasExecutionEvidence(fullText, ciSummary.passedJobs ?? []) ? 'unavailable' : ciState;
+    const score = rowState === 'passed' && row.verdict === 'FAIL' && allowsSupplementalEvaluation(fullText)
+      ? contextPasses.get(`${row.issue}:${metaRow.hash}`) : undefined;
+    const nextVerdict = score ? 'PASS' : resolveCriterionVerdict({ criterionText: fullText, baseVerdict: row.verdict, ciState: rowState });
+    if (nextVerdict === 'PENDING') deferred += 1;
+    if (nextVerdict === row.verdict || nextVerdict === 'UNVERIFIED') continue;
+    if (nextVerdict === 'PASS' && computeCriterionHash(row.issue, fullText) !== metaRow.hash) continue;
+
+    const passing = nextVerdict === 'PASS';
+    const pending = nextVerdict === 'PENDING';
+    const evidence = score ? 'Independent evaluation with supplemental LOC or PR body evidence'
+      : pending ? formatPendingEvidence(ciSummary)
+      : passing ? `CI completed: ${counts.passed} passed, 0 failed, 0 pending`
+      : `CI ${rowState}; criterion not verified`;
+    const confidence = score ?? (passing ? 1 : 0);
+    const percent = pending ? '—' : Math.round(confidence * 100) + '%';
+    lines[i] = `| #${row.issue} | ${row.criterion} | **${nextVerdict}** | ${percent} | ${evidence} |`;
+    metaRow.verdict = pending ? 'UNVERIFIED' : nextVerdict;
+    metaRow.confidence = confidence;
+    if (pending) pendingCount += 1;
+    changed = true;
   }
 
-  if (pendingCount === 0) {
-    return { changed: false, body: raw, pendingCount: 0, reason: 'no-pending-ci-criteria' };
+  if (!changed) {
+    return { changed: false, body: raw, pendingCount: 0, reason: ciState === 'pending' ? 'no-pending-ci-criteria' : `ci-${ciState}` };
   }
 
-  // Update or insert the `- **CI checks observed:** ...` summary line.
   const ciLine = formatCiObservedLine(ciSummary);
   const ciLineIdx = lines.findIndex((l) => l.startsWith('- **CI checks observed:**'));
   if (ciLineIdx >= 0) {
@@ -819,9 +888,11 @@ export function reconcilePendingCiComment(commentBody, ciSummary, { fullCriteria
   }
 
   // Upsert a single pending-CI callout before the footer enforcement line.
-  const pendingCallout = `${PENDING_CI_NOTE_PREFIX} ${pendingCount} CI/test-execution criterion row(s) are marked \`PENDING\` while CI checks are in progress and will be re-evaluated automatically once \`CI\` completes.`;
+  const pendingCallout = `${PENDING_CI_NOTE_PREFIX} ${deferred} CI/test-execution criterion row(s) are marked \`PENDING\` while CI checks are in progress and will be re-evaluated automatically once \`CI\` completes.`;
   const existingCalloutIdx = lines.findIndex((l) => l.startsWith(PENDING_CI_NOTE_PREFIX));
-  if (existingCalloutIdx >= 0) {
+  if (deferred === 0) {
+    if (existingCalloutIdx >= 0) lines.splice(existingCalloutIdx, 1);
+  } else if (existingCalloutIdx >= 0) {
     lines[existingCalloutIdx] = pendingCallout;
   } else {
     const enforcementIdx = lines.findIndex((l) => l.startsWith('_Enforcement:'));
@@ -837,20 +908,42 @@ export function reconcilePendingCiComment(commentBody, ciSummary, { fullCriteria
   if (nextBody.length > MAX_COMMENT_CHARS) {
     return { changed: false, body: raw, pendingCount: 0, reason: 'comment-size-limit' };
   }
-  return { changed: true, body: nextBody, pendingCount, reason: 'marked-pending' };
+  return { changed: true, body: nextBody, pendingCount, reason: pendingCount ? 'marked-pending' : 'reconciled' };
+}
+
+/**
+ * Bound decoded bytes even for compressed or chunked blob and compare responses.
+ * @param {Response} response
+ * @param {number} maxBytes
+ */
+export async function readBoundedContext(response, maxBytes) {
+  if (!response.body) return '';
+  const reader = response.body.getReader();
+  const chunks = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return Buffer.concat(chunks).toString('utf8');
+    size += value.byteLength;
+    if (size > maxBytes) {
+      await reader.cancel();
+      throw new Error('GitHub evidence response exceeds byte limit');
+    }
+    chunks.push(value);
+  }
 }
 
 /**
  * Performs an authenticated GitHub REST API request with timeout and no redirects.
  * @param {string} token
  * @param {string} apiPath
- * @param {{ method?: string, body?: unknown, apiBase?: string, fetchImpl?: typeof fetch, timeoutMs?: number }} [options]
+ * @param {{ method?: string, body?: unknown, apiBase?: string, fetchImpl?: typeof fetch, timeoutMs?: number, maxBytes?: number }} [options]
  * @returns {Promise<{ ok: boolean, status: number, data: unknown }>}
  */
 async function ghApiRequest(
   token,
   apiPath,
-  { method = 'GET', body = undefined, apiBase = GITHUB_API_BASE, fetchImpl = fetch, timeoutMs = 15_000 } = {},
+  { method = 'GET', body = undefined, apiBase = GITHUB_API_BASE, fetchImpl = fetch, timeoutMs = 15_000, maxBytes = 0 } = {},
 ) {
   const base = normalizeApiBase(apiBase);
   if (!base) throw new Error('Invalid GitHub API base URL');
@@ -869,7 +962,7 @@ async function ghApiRequest(
   });
   let data = null;
   if (res.status !== 204) {
-    const text = await res.text();
+    const text = maxBytes ? await readBoundedContext(res, maxBytes) : await res.text();
     if (text) {
       try {
         data = JSON.parse(text);
@@ -930,10 +1023,12 @@ export async function fetchCommitCiStatus({
     const batch = Array.isArray(payload?.check_runs) ? payload.check_runs : [];
     checkRuns.push(...batch);
     const totalCount = Number(payload?.total_count ?? 0);
+    if (!Array.isArray(payload?.check_runs) || !Number.isSafeInteger(payload?.total_count) ||
+        (batch.length < 100 && totalCount !== checkRuns.length)) incomplete = true;
     if (batch.length < 100 || (totalCount > 0 && checkRuns.length >= totalCount)) {
       break;
     }
-    if (page === maxPages && totalCount > checkRuns.length) {
+    if (page === maxPages) {
       incomplete = true;
     }
   }
@@ -945,7 +1040,9 @@ export async function fetchCommitCiStatus({
     fetchImpl,
   });
   if (statusRes.ok && statusRes.data && typeof statusRes.data === 'object') {
-    statusAvailable = true;
+    const status = /** @type {{ statuses?: unknown[], total_count?: number }} */ (statusRes.data);
+    statusAvailable = Array.isArray(status.statuses) &&
+      (status.total_count === undefined ? status.statuses.length < 100 : status.total_count === status.statuses.length);
     commitStatus = /** @type {{ state?: unknown, statuses?: unknown[] }} */ (statusRes.data);
   } else if (statusRes.status !== 403 && statusRes.status !== 404) {
     throw new Error(`commit status API failed (${statusRes.status})`);
@@ -960,8 +1057,9 @@ export async function fetchCommitCiStatus({
       { apiBase, fetchImpl },
     );
     if (wfRes.ok && wfRes.data && typeof wfRes.data === 'object') {
-      const wfPayload = /** @type {{ workflow_runs?: unknown[] }} */ (wfRes.data);
+      const wfPayload = /** @type {{ workflow_runs?: unknown[], total_count?: number }} */ (wfRes.data);
       monitoredWorkflowRuns = Array.isArray(wfPayload.workflow_runs) ? wfPayload.workflow_runs : [];
+      if (!Array.isArray(wfPayload.workflow_runs) || (wfPayload.total_count ?? 0) > monitoredWorkflowRuns.length) incomplete = true;
     } else if (wfRes.status === 403 || wfRes.status === 404) {
       incomplete = true;
     } else {
@@ -980,14 +1078,15 @@ export async function fetchCommitCiStatus({
 
 /**
  * Fetches the live PR, finds its latest authentic `<!-- hm-ac-gate -->` comment for `headSha`,
- * checks live commit CI status and monitored `CI` workflow state, and patches CI-dependent `FAIL`
- * criteria to `PENDING` when `CI` is still running.
+ * checks the monitored workflow and live commit checks before updating CI-dependent rows.
  *
  * @param {{
  *   token: string,
  *   repo: string,
  *   prNumber: number,
  *   expectedHeadSha?: string,
+ *   key?: string,
+ *   evaluate?: typeof evaluateWithContext,
  *   selfRunId?: number | null,
  *   apiBase?: string,
  *   fetchImpl?: typeof fetch,
@@ -999,6 +1098,8 @@ export async function reconcilePrPendingCi({
   repo,
   prNumber,
   expectedHeadSha = '',
+  key = '',
+  evaluate = evaluateWithContext,
   selfRunId = null,
   apiBase = GITHUB_API_BASE,
   fetchImpl = fetch,
@@ -1015,7 +1116,7 @@ export async function reconcilePrPendingCi({
   if (!prRes.ok || !prRes.data || typeof prRes.data !== 'object') {
     throw new Error(`Failed to fetch PR #${prNumber} (${prRes.status})`);
   }
-  const pr = /** @type {{ state?: unknown, head?: { sha?: unknown } }} */ (prRes.data);
+  const pr = /** @type {{ state?: unknown, head?: { sha?: unknown }, base?: { sha?: string }, body?: string, changed_files?: number }} */ (prRes.data);
   if (String(pr.state ?? '').toLowerCase() !== 'open') {
     return { updated: false, reason: 'pr-not-open', pendingCount: 0 };
   }
@@ -1056,15 +1157,15 @@ export async function reconcilePrPendingCi({
 
   // When running inside a specific workflow run (`selfRunId`), never rewrite a comment already
   // published by a different/newer gate run (for example a completed CI refresh).
+  if (pr.base?.sha && pr.base.sha !== gateComment.meta.baseSha) {
+    return { updated: false, reason: 'stale-pr-state', pendingCount: 0 };
+  }
   const expectedRunId = parsePositiveInt(selfRunId);
   if (expectedRunId !== null && gateComment.meta.runId > 0 && gateComment.meta.runId !== expectedRunId) {
     return { updated: false, reason: 'stale-gate-run', pendingCount: 0 };
   }
 
   const ciSummary = await fetchCommitCiStatus({ token, repo, headSha, selfRunId, apiBase, fetchImpl });
-  if (ciSummary.state !== 'pending') {
-    return { updated: false, reason: `ci-${ciSummary.state}`, pendingCount: 0, ciSummary };
-  }
 
   // Best-effort: fetch full linked issue bodies so >160-char criteria truncated in the table match cleanly.
   /** @type {Map<string, string>} */
@@ -1086,7 +1187,33 @@ export async function reconcilePrPendingCi({
     }
   }
 
-  const reconciled = reconcilePendingCiComment(gateComment.body, ciSummary, { fullCriteriaByKey });
+  const contextPasses = new Map();
+  if (ciSummary.state === 'passed' && pr.base?.sha === gateComment.meta.baseSha && pr.changed_files) {
+    const criteria = gateComment.meta.criteria.flatMap(({ issue, hash, verdict }) => {
+      const text = fullCriteriaByKey.get(`${issue}:${hash}`);
+      if (!text || verdict !== 'FAIL' || !allowsSupplementalEvaluation(text)) return [];
+      return [{ issue, text }];
+    });
+    try {
+      const results = await evaluate({
+        criteria, body: pr.body ?? '', changedFiles: pr.changed_files, baseSha: pr.base.sha, headSha, token, key,
+        get: async suffix => {
+          const maxBytes = suffix.startsWith('/git/blobs/') ? 1_600_000 : 8 * 1024 * 1024;
+          const res = await ghApiRequest(token, `/repos/${repo}${suffix}`, { apiBase, fetchImpl, maxBytes });
+          return res.ok ? res.data : null;
+        },
+      });
+      for (const result of results) {
+        if (result.verdict === 'PASS' && Number.isFinite(result.confidence) && result.confidence > 0 && result.confidence <= 1) {
+          contextPasses.set(`${result.issue}:${result.hash}`, result.confidence);
+        }
+      }
+    } catch {
+      // Extra context is optional. Keep the shared verdict on API or evaluator failure.
+    }
+  }
+  const options = { fullCriteriaByKey, contextPasses };
+  const reconciled = reconcilePendingCiComment(gateComment.body, ciSummary, options);
   if (!reconciled.changed) {
     return { updated: false, reason: reconciled.reason, pendingCount: 0, ciSummary };
   }
@@ -1097,9 +1224,10 @@ export async function reconcilePrPendingCi({
   if (!livePrRes.ok || !livePrRes.data || typeof livePrRes.data !== 'object') {
     throw new Error(`Failed to re-verify PR #${prNumber} before patch (${livePrRes.status})`);
   }
-  const livePr = /** @type {{ state?: unknown, head?: { sha?: unknown } }} */ (livePrRes.data);
+  const livePr = /** @type {typeof pr} */ (livePrRes.data);
   const liveHeadSha = String(livePr.head?.sha ?? '').trim().toLowerCase();
-  if (String(livePr.state ?? '').toLowerCase() !== 'open' || (liveHeadSha && liveHeadSha !== headSha)) {
+  if (String(livePr.state ?? '').toLowerCase() !== 'open' || liveHeadSha !== headSha ||
+      livePr.body !== pr.body || livePr.base?.sha !== pr.base?.sha) {
     return { updated: false, reason: 'stale-pr-state', pendingCount: 0, ciSummary };
   }
 
@@ -1124,13 +1252,15 @@ export async function reconcilePrPendingCi({
   }
 
   const liveCiSummary = await fetchCommitCiStatus({ token, repo, headSha, selfRunId, apiBase, fetchImpl });
-  if (liveCiSummary.state !== 'pending') {
+  if (liveCiSummary.state !== ciSummary.state) {
     return { updated: false, reason: `ci-${liveCiSummary.state}`, pendingCount: 0, ciSummary: liveCiSummary };
   }
 
+  const final = reconcilePendingCiComment(gateComment.body, liveCiSummary, options);
+  if (!final.changed) return { updated: false, reason: final.reason, pendingCount: 0, ciSummary: liveCiSummary };
   const patchRes = await ghApiRequest(token, `/repos/${repo}/issues/comments/${gateComment.id}`, {
     method: 'PATCH',
-    body: { body: reconciled.body },
+    body: { body: final.body },
     apiBase,
     fetchImpl,
   });
@@ -1140,10 +1270,10 @@ export async function reconcilePrPendingCi({
 
   return {
     updated: true,
-    reason: 'marked-pending',
-    pendingCount: reconciled.pendingCount,
+    reason: final.reason,
+    pendingCount: final.pendingCount,
     commentId: gateComment.id,
-    ciSummary,
+    ciSummary: liveCiSummary,
   };
 }
 
@@ -1304,6 +1434,7 @@ export async function runCli({
 
   try {
     const result = await reconcilePrPendingCi({
+      key: env.TYPESAFE_API_KEY,
       token,
       repo,
       prNumber,

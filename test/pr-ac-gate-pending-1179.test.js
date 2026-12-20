@@ -134,16 +134,16 @@ test('#1179: pr-ac-gate.yml separates PR and CI-refresh concurrency queues, runs
   assert.match(prGateBlock, /enforce_ac: false/);
 
   // reconcile-pending-ci and pr-ac-gate-refresh serialize comment writes per PR via job-level concurrency.
-  assert.match(reconcileBlock, /^ {4}needs: \[pr-ac-gate\]$/m);
+  assert.match(reconcileBlock, /^ {4}needs: \[pr-ac-gate, pr-ac-gate-refresh\]$/m);
   assert.match(reconcileBlock, /github\.event_name == 'pull_request'/);
   assert.match(reconcileBlock, /github\.event\.pull_request\.head\.repo\.full_name == github\.repository/);
-  assert.match(reconcileBlock, /group: pr-ac-gate-comment-\$\{\{ github\.repository \}\}-\$\{\{ github\.event\.pull_request\.number \}\}/);
+  assert.match(reconcileBlock, /group: pr-ac-gate-comment-\$\{\{ github\.repository \}\}-\$\{\{ github\.event\.pull_request\.number \|\| github\.event\.workflow_run\.pull_requests\[0\]\.number \}\}/);
   assert.match(reconcileBlock, /cancel-in-progress: false/);
   assert.match(reconcileBlock, /^ {4}timeout-minutes: 2$/m);
   assert.match(reconcileBlock, /^ {6}actions: read$/m);
   assert.match(reconcileBlock, /^ {10}ref: refs\/heads\/main$/m);
   assert.match(reconcileBlock, /^ {10}persist-credentials: false$/m);
-  assert.match(reconcileBlock, /^ {10}sparse-checkout: scripts\/pr-ac-gate-pending\.mjs$/m);
+  assert.match(reconcileBlock, /^ {12}scripts\/pr-ac-gate-pending\.mjs$/m);
   assert.match(reconcileBlock, /run: node scripts\/pr-ac-gate-pending\.mjs/);
 
   // wait-for-active-pr-gate waits for active pull_request gate runs without holding the comment lock (avoids deadlock).
@@ -246,7 +246,7 @@ test('#1179: summarizeCiStatus aligns pending state with monitored CI workflow a
     { state: 'pending', statuses: [{ context: 'external/deploy-preview', state: 'pending' }] },
     { selfRunId, monitoredWorkflowRuns: [{ id: 500, status: 'completed', conclusion: 'success' }] },
   );
-  assert.equal(externalOnlyPending.state, 'passed');
+  assert.equal(externalOnlyPending.state, 'unavailable');
 
   // Monitored CI cancelled -> cancelled (never pending!).
   const cancelled = summarizeCiStatus(
@@ -289,7 +289,7 @@ test('#1179: summarizeCiStatus aligns pending state with monitored CI workflow a
   assert.equal(unavailable.state, 'unavailable');
 });
 
-test('#1179: resolveCriterionVerdict transitions pending CI criteria to PENDING and preserves PASS/FAIL on completed, cancelled, or non-CI checks', () => {
+test('#1179: resolveCriterionVerdict transitions pending CI criteria to PENDING and promotes only completed pure checks', () => {
   const ciCrit = 'Targeted tests, npm run lint, and npm run typecheck pass cleanly.';
   const codeCrit = 'Add workflow_run trigger to .github/workflows/pr-ac-gate.yml.';
 
@@ -299,7 +299,7 @@ test('#1179: resolveCriterionVerdict transitions pending CI criteria to PENDING 
   assert.equal(resolveCriterionVerdict({ criterionText: codeCrit, baseVerdict: 'PASS', ciState: 'pending' }), 'PASS');
 
   assert.equal(resolveCriterionVerdict({ criterionText: ciCrit, baseVerdict: 'PASS', ciState: 'passed' }), 'PASS');
-  assert.equal(resolveCriterionVerdict({ criterionText: ciCrit, baseVerdict: 'FAIL', ciState: 'passed' }), 'FAIL');
+  assert.equal(resolveCriterionVerdict({ criterionText: ciCrit, baseVerdict: 'FAIL', ciState: 'passed' }), 'PASS');
   assert.equal(resolveCriterionVerdict({ criterionText: ciCrit, baseVerdict: 'FAIL', ciState: 'failed' }), 'FAIL');
   assert.equal(resolveCriterionVerdict({ criterionText: ciCrit, baseVerdict: 'FAIL', ciState: 'cancelled' }), 'FAIL');
   assert.equal(resolveCriterionVerdict({ criterionText: ciCrit, baseVerdict: 'FAIL', ciState: 'unavailable' }), 'FAIL');
@@ -448,7 +448,7 @@ test('#1179: reconcilePendingCiComment resolves >160-char truncated CI criteria 
   assert.match(res.body, /\| #1179 \| Document npm test in README[^|]+\| \*\*FAIL\*\* \| 12% \|/);
 });
 
-test('#1179: reconcilePrPendingCi patches authentic bot comment only when monitored CI is pending and guards stale/incomplete states', async () => {
+test('#1179: reconcilePrPendingCi patches authentic bot comment during CI and guards stale/incomplete states', async () => {
   const initialBody = buildSampleGateComment();
   const spoofedBody = buildSampleGateComment({ runId: 999 });
   const patches = [];
@@ -557,7 +557,7 @@ test('#1179: reconcilePrPendingCi patches authentic bot comment only when monito
     }),
   });
   assert.equal(doneRes.updated, false);
-  assert.equal(doneRes.reason, 'ci-passed');
+  assert.equal(doneRes.reason, 'ci-unavailable');
   assert.equal(patches.length, 0);
 
   // 403 on commit status -> unavailable, never hides a potentially failing commit status as PENDING!
