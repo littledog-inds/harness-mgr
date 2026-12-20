@@ -253,27 +253,56 @@ test('#563 dim5: --ascii & NO_COLOR emit zero non-ASCII and zero ANSI across Wha
 
 // ─── Dimension 6: Concurrency & Persistence Safety ──────────────────────────
 
+function isThemeLockRefusal(err, theme) {
+  if (err.code !== 1 || err.killed || err.signal || err.timedOut || err.stderr) return false;
+  const result = JSON.parse(err.stdout);
+  return result.ok === false && result.code === 'CONFIG_WRITE_FAILED' &&
+    result.error.startsWith(`Failed to save theme "${theme}": Config is locked by another hm process (`);
+}
+
+test('#563 dim6: only an explicit theme lock refusal permits a retry', () => {
+  const failure = (error) => ({
+    code: 1, stdout: JSON.stringify({ ok: false, code: 'CONFIG_WRITE_FAILED', error }),
+  });
+  const busy = failure('Failed to save theme "nord": Config is locked by another hm process (config.json.lock). Try again.');
+  assert.ok(isThemeLockRefusal(busy, 'nord'));
+  assert.ok(!isThemeLockRefusal(busy, 'dracula'));
+  assert.ok(!isThemeLockRefusal({ ...busy, timedOut: true }, 'nord'));
+  assert.ok(!isThemeLockRefusal(failure('Failed to save theme "nord": ENOSPC'), 'nord'));
+});
+
 test('#563 dim6: concurrent hm config theme processes never corrupt config.json', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-qa-conc-'));
   try {
     const env = makeIsolatedEnv(tmp);
     const themes = ['nord', 'dracula', 'monokai', 'tokyo-night'];
-    // A failed writer must not trigger teardown while its siblings still use the directory.
-    const writes = await Promise.allSettled(
-      themes.map((t) =>
-        execFileAsync(process.execPath, [HM_BIN, 'config', 'theme', t, '--json'], {
-          cwd: REPO_ROOT,
-          env,
-          timeout: 20_000,
-        })
-      )
-    );
-    for (const write of writes) {
-      if (write.status === 'rejected') throw write.reason;
+    const file = path.join(env.HM_CONFIG_DIR, 'config.json');
+    const readTheme = () => JSON.parse(fs.readFileSync(file, 'utf8')).theme;
+    const save = async (theme) => {
+      const { stdout } = await execFileAsync(process.execPath, [HM_BIN, 'config', 'theme', theme, '--json'], {
+        cwd: REPO_ROOT, env, timeout: 20_000,
+      });
+      const result = JSON.parse(stdout);
+      assert.equal(result.ok, true);
+      assert.equal(result.value, theme);
+    };
+    const writes = await Promise.allSettled(themes.map(save));
+    const saved = [];
+    const refused = [];
+    for (const [i, write] of writes.entries()) {
+      if (write.status === 'fulfilled') saved.push(themes[i]);
+      else if (process.platform === 'win32' && isThemeLockRefusal(write.reason, themes[i])) refused.push(themes[i]);
+      else throw write.reason;
     }
-    const raw = fs.readFileSync(path.join(env.HM_CONFIG_DIR, 'config.json'), 'utf8');
-    const parsed = JSON.parse(raw);
-    assert.ok(themes.includes(parsed.theme), `unexpected theme after concurrent writes: ${parsed.theme}`);
+    // Windows writers can exhaust the two-second lock wait. Check the concurrent result
+    // before a serial retry can mask a corrupt file, a lost lock, or a failed write.
+    assert.ok(saved.length > 0, 'all concurrent writes failed');
+    assert.ok(saved.includes(readTheme()), 'the saved theme must belong to a successful writer');
+    assert.equal(fs.existsSync(file + '.lock'), false);
+    for (const theme of refused) {
+      await save(theme);
+      assert.equal(readTheme(), theme);
+    }
   } finally {
     rmTemp(tmp);
   }

@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildRegistryDesktopEntry } from '../src/desktop-registry.js';
-import { redactEnterpriseText, verifyBundleRedaction } from '../src/doctor-bundle-redact.js';
-import { redactErrorText } from '../src/error-journal.js';
-import { redactSensitiveOutput } from '../src/redaction.js';
+import { buildRegistryDesktopEntry } from '../../src/desktop-registry.js';
+import { redactEnterpriseText, verifyBundleRedaction } from '../../src/doctor-bundle-redact.js';
+import { redactErrorText } from '../../src/error-journal.js';
+import { redactSensitiveOutput } from '../../src/redaction.js';
 
 test('#1341: native escapes match literal home paths and preserve adjacent names', () => {
   for (const homeDir of ['/Users/A+b[1]', '/home/A+b[1]', '/mnt/c/A+b[1]', 'C:\\Users\\A+b[1]']) {
