@@ -416,7 +416,7 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | `runReproSandboxExec` | Runs read-only child hm commands inside the repro sandbox using execPath with shell: false, output byte cap, and process-tree teardown. |
 | `runReproSandboxShell` | Launches an interactive shell inside the isolated repro sandbox with shell: false, a [hm-repro] prompt, and signal-safe temp directory cleanup. |
 
-### [`src/scanner.js`](../src/scanner.js)
+### [`src/scanner/exec.js`](../src/scanner/exec.js)
 
 | Symbol | Boundary |
 | --- | --- |

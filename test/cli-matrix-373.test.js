@@ -1001,7 +1001,7 @@ test('cli-matrix-373 R2 P1#1 / R3 P1#1+#3: repair --all is always skipped unless
   const repairIds = ['json:repair:--all --json', 'ascii:repair:--all --ascii'];
   assert.match(HOST_ISOLATION_SKIP_REASON, /skipped by default unless OS-level host isolation is provided/);
   // This checkout's scanner honors HM_DISABLE_HOST_DISCOVERY, and that source text still authorizes nothing.
-  assert.match(fs.readFileSync(path.join(REPO_ROOT, 'src', 'scanner.js'), 'utf8'), /process\.env\.HM_DISABLE_HOST_DISCOVERY/);
+  assert.match(fs.readFileSync(path.join(REPO_ROOT, 'src', 'scanner', 'paths.js'), 'utf8'), /process\.env\.HM_DISABLE_HOST_DISCOVERY/);
   for (const platform of ['linux', 'win32', 'darwin']) {
     for (const hostIsolation of [undefined, false]) {
       const cases = buildExecutionMatrix(meta, PLACEHOLDER_SANDBOX, { wslDryRunExit: [1], platform, hostIsolation });
