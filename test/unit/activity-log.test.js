@@ -184,11 +184,13 @@ test('#255 concurrency: parallel writers at the rotation boundary lose no record
   assert.equal(fs.readdirSync(dir).includes(path.basename(lockPath)), false);
   // A fresh lock whose owner process no longer exists is taken over at once.
   const dead = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' });
+  assert.equal(dead.status, 0, dead.stderr);
   fs.writeFileSync(lockPath, `${dead.stdout}.deadbeef`);
-  const t0 = Date.now();
-  assert.equal(appendActivity({ action: 'clean', summary: 'after dead owner' }, opts).written, true);
-  assert.ok(Date.now() - t0 < 200, 'no retry wait for a dead lock owner');
+  // Reclaim must succeed without a retry budget, regardless of how long disk I/O takes.
+  // An unlocked append also succeeds, but leaves an extra line instead of rotating.
+  assert.equal(appendActivity({ action: 'clean', summary: 'after dead owner' }, { ...opts, lockWaitMs: 0 }).written, true);
   assert.equal(fs.readdirSync(dir).includes(path.basename(lockPath)), false);
+  assert.equal(fs.readFileSync(logFile(dir), 'utf8').trimEnd().split('\n').length, ACTIVITY_LOG_MAX_ENTRIES);
   // A live lock held by another writer: the append still lands (without rotating), the foreign lock survives,
   // and `clear` refuses rather than race an in-flight rotation.
   fs.writeFileSync(lockPath, 'other-process-token');
