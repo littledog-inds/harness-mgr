@@ -472,10 +472,7 @@ export function modalCoverage(captured, systemInfoOptedOut) {
 // Start a separate process so module-level home paths, config and the session
 // registry all point at a fresh sandbox before the TUI or backup engine loads.
 export async function runSandboxJourneys(signal) {
-  // Reserve room for the fixture, cache and socket under the 96-byte IPC limit.
-  const tmp = fs.realpathSync(os.tmpdir());
-  const short = process.platform !== 'win32' && Buffer.byteLength(tmp) > 30;
-  const fixture = createSandboxFixture(short ? fs.realpathSync('/tmp') : tmp);
+  const fixture = createSandboxFixture(fs.realpathSync(os.tmpdir()));
   try {
     const env = buildJourneyEnv(fixture);
     const result = await execAsync(process.execPath, [path.join(__dirname, 'lib', 'smoke-journeys.mjs')], {

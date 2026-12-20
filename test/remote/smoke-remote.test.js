@@ -40,6 +40,7 @@ import {
   hasUsableAnsiCapture,
   evaluateViewModeRoundtrip,
 } from '../../scripts/smoke-remote.mjs';
+import { listLocalSessions } from '../../src/remote/protocol.js';
 import { MODAL_PRECEDENCE } from '../../src/tui/state.js';
 import { resolveAuthoritativeWindowsSystemRoot } from '../../src/platform.js';
 import { withoutV8Coverage } from '../../scripts/lib/v8-coverage-env.mjs';
@@ -732,26 +733,30 @@ test('cancellation stops the sandbox worker before it starts', async () => {
 });
 
 test('cancelling a live sandbox journey waits for exit and removes the private session', async t => {
-  const tmp = fs.mkdtempSync(path.join(process.platform === 'win32' ? os.tmpdir() : '/tmp', 'hm j-'));
+  // Force the POSIX socket beyond the 96-byte sockaddr limit even with a short TMPDIR.
+  const prefix = process.platform === 'win32' ? 'hm j-' : 'hm journey ' + 'x'.repeat(80);
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   t.after(() => rmTemp(tmp));
   await withTempEnv({ ...process.env, TMPDIR: tmp, TEMP: tmp, TMP: tmp }, async () => {
     const controller = new AbortController();
     const pending = runSandboxJourneys(controller.signal).catch(err => err);
     let pid;
+    let socket;
     try {
       await waitForCondition(() => {
         const root = fs.readdirSync(tmp).find(name => name.startsWith('hm-smoke-'));
         if (!root) return false;
-        const dir = path.join(tmp, root, 'cache', 'remote');
-        try {
-          const name = fs.readdirSync(dir).find(file => /^session-\d+\.json$/.test(file));
-          if (name) pid = Number(name.slice(8, -5));
-          return Boolean(pid);
-        } catch (err) {
-          if (err.code !== 'ENOENT') throw err;
-          return false;
-        }
+        const sessionDir = path.join(tmp, root, 'cache', 'remote');
+        const [session] = listLocalSessions({ sessionDir, pruneStale: false });
+        if (!session) return false;
+        pid = session.pid;
+        socket = session.ipcEndpoint;
+        return true;
       }, { timeoutMs: 30_000, label: 'private journey session' });
+      if (process.platform !== 'win32') {
+        assert.match(path.basename(path.dirname(socket)), /^hm-r-/);
+        assert.ok(fs.lstatSync(socket).isSocket());
+      }
     } finally {
       controller.abort();
       await pending;
@@ -759,6 +764,10 @@ test('cancelling a live sandbox journey waits for exit and removes the private s
     assert.equal((await pending).code, 'ABORT_ERR');
     assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
     assert.deepEqual(fs.readdirSync(tmp), []);
+    if (process.platform !== 'win32') {
+      assert.ok(!fs.existsSync(socket));
+      assert.ok(!fs.existsSync(path.dirname(socket)));
+    }
   });
 });
 
