@@ -15,6 +15,8 @@ export const DESKTOP_CATALOG = attachCliCompanions([
     category: 'Desktop App',
     harnessId: 'claude',
     appxNames: ['Claude'],
+    // WinGet Anthropic.Claude ships the same MSIX family on ARM64 and x64.
+    appxFamilyName: 'Claude_pzs8sxrjxfjjc',
     macAppNames: ['Claude.app'],
     exePaths: [
       path.join(LOCAL_APPDATA, 'AnthropicClaude', 'claude.exe'),

@@ -235,20 +235,36 @@ function matchSharedAppx(pkg, shared, fsOps) {
   return appId ? { ...pkg, AppId: appId } : pkg;
 }
 
+/**
+ * A package name alone does not distinguish publishers. Prefer the native build within a pinned family.
+ * @param {Array<Record<string, any>> | undefined} packages
+ * @param {string | undefined} familyName
+ * @param {string} hostArch
+ */
+function selectAppxPackage(packages, familyName, hostArch) {
+  if (!packages?.length) return null;
+  if (!familyName) return packages.at(-1);
+  const family = familyName.toLowerCase();
+  const matches = packages.filter((pkg) =>
+    typeof pkg.PackageFamilyName === 'string' && pkg.PackageFamilyName.toLowerCase() === family
+  );
+  return matches.find((pkg) => normalizeAppxArch(pkg.Architecture) === hostArch) ?? matches.at(-1);
+}
+
 function evaluateWindowsCatalogEntry(entry, ctx) {
   const { appxByName, foundExeById, meta, hostArch, readPeFn, fsOps } = ctx;
 
   // Check MSIX match first
   let appxMatch = null;
   for (const name of entry.appxNames || []) {
-    const m = appxByName.get(name.toLowerCase());
+    const m = selectAppxPackage(appxByName.get(name.toLowerCase()), entry.appxFamilyName, hostArch);
     if (m) {
       appxMatch = m;
       break;
     }
   }
   if (!appxMatch && entry.sharedAppx) {
-    const m = appxByName.get(entry.sharedAppx.name.toLowerCase());
+    const m = appxByName.get(entry.sharedAppx.name.toLowerCase())?.at(-1);
     if (m) appxMatch = matchSharedAppx(m, entry.sharedAppx, fsOps);
   }
 
@@ -392,7 +408,10 @@ export async function scanWindowsDesktopApps(opts = {}) {
 
   const appxByName = new Map();
   for (const pkg of meta.appx) {
-    if (pkg?.Name) appxByName.set(pkg.Name.toLowerCase(), pkg);
+    if (typeof pkg?.Name !== 'string' || !pkg.Name) continue;
+    const name = pkg.Name.toLowerCase();
+    if (!appxByName.has(name)) appxByName.set(name, []);
+    appxByName.get(name).push(pkg);
   }
 
   // Step 3: assemble structured results
