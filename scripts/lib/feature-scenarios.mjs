@@ -47,26 +47,28 @@ function closing(tokens, start, open, close) {
 // Follow direct calls in that style, including returned promises. This is a
 // structural check, not a general JS interpreter for dynamic dispatch.
 function mcpCalls(tokens) {
-  function extract(start, stop, parent) {
-    const scope = { parent, helpers: new Map(), body: [] };
+  function extract(start, stop, parent, params = []) {
+    const scope = { parent, params, helpers: new Map(), body: [] };
     const { helpers, body } = scope;
     for (let i = start; i < stop; i++) {
-      let name, first;
+      let name, first, params;
       if (matches(tokens, i, 'async', 'function')) {
         name = tokens[i + 2];
         first = closing(tokens, i + 3, '(', ')') + 1;
+        params = tokens.slice(i + 4, first - 1);
       } else if (['const', 'let', 'var'].includes(tokens[i]) && matches(tokens, i + 2, '=', 'async')) {
         const arrow = tokens[i + 4] === '(' ? closing(tokens, i + 4, '(', ')') + 1 : i + 5;
         if (tokens[arrow] === '=>') {
           name = tokens[i + 1];
           first = arrow + 1;
+          params = tokens.slice(i + 4, arrow);
         }
       }
       if (!name) {
         body.push(tokens[i]);
       } else if (tokens[first] === '{') {
         const end = closing(tokens, first, '{', '}');
-        helpers.set(name, extract(first + 1, end, scope));
+        helpers.set(name, extract(first + 1, end, scope, params));
         i = end;
       } else {
         // Single-expression arrow helper in a semicolon-terminated declaration.
@@ -77,7 +79,7 @@ function mcpCalls(tokens) {
           else if (tokens[end] === '{' || tokens[end] === '${') end = closing(tokens, end, '{', '}');
         }
         if (end >= stop) throw new Error('Expected a terminated MCP helper');
-        helpers.set(name, extract(first, end, scope));
+        helpers.set(name, extract(first, end, scope, params));
         i = end;
       }
     }
@@ -92,9 +94,11 @@ function mcpCalls(tokens) {
       active.push(body[i]);
       if (body[i + 1] !== '(' || body[i - 1] === '.') continue;
       for (let owner = scope; owner; owner = owner.parent) {
+        if (owner.params.includes(body[i])) break;
         const target = owner.helpers.get(body[i]);
         if (target) {
-          reachable.add(target);
+          // A method declaration has a body after its parameter list.
+          if (body[closing(body, i + 1, '(', ')') + 1] !== '{') reachable.add(target);
           break;
         }
       }

@@ -195,3 +195,14 @@ test('MCP dispatch respects helper scope, returned promises and nested callback 
   ` : '');
   assert.deepEqual([...index.keys()], ['mcp:hm_hooks']);
 });
+
+test('method declarations and parameter callbacks do not invoke same-named MCP helpers', () => {
+  const index = scenarioIndex([], suite => suite === 'e2e-mcp-smoke' ? `
+    async function list() { await server.call('hm_hooks'); }
+    async function status() { await server.call('hm_status'); }
+    const handlers = { list() {} };
+    async function run(status) { return status(); }
+    await run(noop);
+  ` : '');
+  assert.equal(index.size, 0);
+});
