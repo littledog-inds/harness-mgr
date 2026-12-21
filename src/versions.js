@@ -1492,16 +1492,14 @@ export async function checkLatestVersions(harnesses, opts = {}) {
         const cur = Object.hasOwn(merged.installedById, id)
           ? sanitizeInstalledEntry(merged.installedById[id])
           : null;
+        const sameLatest = (entry) => cur && entry &&
+          cur.latestVersion === entry.latestVersion &&
+          cur.latestCheckedAt === entry.latestCheckedAt &&
+          cur.latestSourceKey === entry.latestSourceKey;
+        if (sameLatest(patch)) continue;
+        // A local scan can change installed metadata without a new upstream check.
         if (retry && cur?.latestCheckedAt >= patch.latestCheckedAt &&
-            !jsonDeepEqual(cur, initialCache.installedById[id])) continue;
-        if (
-          cur &&
-          cur.latestVersion === patch.latestVersion &&
-          cur.latestCheckedAt === patch.latestCheckedAt &&
-          cur.latestSourceKey === patch.latestSourceKey
-        ) {
-          continue;
-        }
+            !sameLatest(initialCache.installedById[id])) continue;
         setCleanProp(merged.installedById, id, {
           installedVersion: cur?.installedVersion ?? null,
           activePath: cur?.activePath ?? null,
