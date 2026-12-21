@@ -120,7 +120,7 @@ test('#1413: Linux, macOS and WSL find local versions, hide home paths and ignor
     const [item] = collectNodeRuntimeItems(await resolveNodeRuntime(opts));
     assert.ok(item.detail.includes('~/.hermes/node/bin/node'));
     assert.ok(item.detail.includes('~/' + rel), item.detail);
-    assert.doesNotMatch(item.detail, /fixture|hm\.cmd/);
+    assert.doesNotMatch(item.detail, /fixture|hm\.cmd|Reinstall/);
     assert.ok(opts.fsOps.calls.every(file => !file.startsWith('/mnt/')));
   }
 });
@@ -221,6 +221,10 @@ test('#1413: a stale Windows install directory cannot override an older FileVers
 });
 
 test('#1413: empty Windows entries do not hide a pin, and uncertain shim precedence keeps conditional reinstall advice', () => {
+  const uncertain = { Path: '%ROOT%;' + active };
+  assert.equal(bundledNodeAdvice(windows({ [active + '\\hm.cmd']: 'node hm.js' }, uncertain)), null);
+  const unpinned = windows({ [tools + '\\node-26.1.0\\node.exe']: 'node' }, uncertain);
+  assert.doesNotMatch(bundledNodeAdvice(unpinned), /Reinstall/);
   const files = { [active + '\\hm.cmd']: pinned, [tools + '\\node-26.1.0\\node.exe']: 'node' };
   assert.match(bundledNodeAdvice(windows(files, { Path: 'C:\\bin;;' + active })), /hm\.cmd pins/);
   for (const Path of ['C:\\bin;'.repeat(48) + active, '\\\\remote\\share;' + active, '%ROOT%;' + active]) {

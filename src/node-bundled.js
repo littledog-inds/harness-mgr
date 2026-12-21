@@ -136,15 +136,15 @@ function pinsSiblingNode(text) {
 
 function pinnedShim(dirs, active, io, key, isWin) {
   const p = isWin ? path.win32 : path.posix;
+  const name = isWin ? 'hm.cmd' : 'hm';
+  const text = io.read(p.join(active, name))?.toString('utf8') || '';
+  const pins = isWin ? pinsSiblingNode(text) : /^[ \t]*exec[ \t]+"?\$basedir\/node"?(?:[ \t]|$)/m.test(text);
+  if (!pins) return null;
   for (const dir of dirs) {
     if (!dir) return 'unknown'; // Unsafe or truncated PATH, so we cannot determine precedence.
-    if (isWin && ['hm.com', 'hm.exe', 'hm.bat'].some(name => io.exists(p.join(dir, name)))) return null;
-    const shim = p.join(dir, isWin ? 'hm.cmd' : 'hm');
-    if (!io.exists(shim)) continue;
-    if (key(dir) !== key(active)) return null;
-    const text = io.read(shim)?.toString('utf8') || '';
-    if (isWin) return pinsSiblingNode(text) ? 'hm.cmd pins %~dp0\\node.exe.' : null;
-    return /^[ \t]*exec[ \t]+"?\$basedir\/node"?(?:[ \t]|$)/m.test(text) ? 'hm pins $basedir/node.' : null;
+    if (isWin && ['hm.com', 'hm.exe', 'hm.bat'].some(file => io.exists(p.join(dir, file)))) return null;
+    if (key(dir) === key(active)) return isWin ? 'hm.cmd pins %~dp0\\node.exe.' : 'hm pins $basedir/node.';
+    if (io.exists(p.join(dir, name))) return null;
   }
   return null;
 }
@@ -242,7 +242,6 @@ export function bundledNodeAdvice(opts = {}) {
     return file.replace(/^([a-z]:\\Users\\|\/(?:Users|home)\/)[^\\/]+/i, '$1<user>');
   }
   if (!found && !pinned) return null;
-  if (!found && pinned === 'unknown' && !io.exists(p.join(active, isWin ? 'hm.cmd' : 'hm'))) return null;
   const summary = 'Node.js is bundled by Hermes Agent at ' + display(target) + '.' + found;
   if (!pinned) return summary + ' Put the supported Node.js directory first on PATH.';
   const warning = pinned === 'unknown'
