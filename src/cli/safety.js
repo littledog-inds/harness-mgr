@@ -418,9 +418,9 @@ export function validateInvocation(spec, flags, positional, cliScope = undefined
   }
   if (spec.name === 'remote') {
     const remoteSub = String(positional[0] || '').toLowerCase();
-    if (remoteSub && remoteSub !== 'compare' && (flags.has('--dry-run') || flags.has('-n'))) {
+    if (remoteSub && remoteSub !== 'compare' && remoteSub !== 'push' && (flags.has('--dry-run') || flags.has('-n'))) {
       throw new CliError(
-        `Option \`--dry-run\` / \`-n\` is only supported on \`hm remote compare\`, not \`hm remote ${cleanSingleLine(remoteSub)}\`.`,
+        `Option \`--dry-run\` / \`-n\` is only supported on \`hm remote compare\` or \`hm remote push\`, not \`hm remote ${cleanSingleLine(remoteSub)}\`.`,
         {
           exitCode: 2,
           code: 'INVALID_OPTION',

@@ -166,10 +166,10 @@ export function analyzeStartup(parsed) {
     resolvedCmdName === 'dotfiles' &&
     !isMetaHelpOrVersion &&
     (!['link', 'unlink', 'export', 'protect'].includes(String(positional[0] || '').toLowerCase()) || flags.has('--dry-run') || flags.has('-n'));
-  // `hm remote soak` and `spawn --sandbox` run an isolated child; the parent must not migrate the caller's config either.
+  // Remote push reads the source only. Like isolated children, it must not migrate local config.
   const isIsolatedRemote =
     resolvedCmdName === 'remote' &&
-    (String(positional[0] || '').toLowerCase() === 'soak' || flags.has('--sandbox') || flags.has('--scenario'));
+    (['soak', 'push'].includes(String(positional[0] || '').toLowerCase()) || flags.has('--sandbox') || flags.has('--scenario'));
   const formatLower = typeof parsed.cliFormat === 'string' ? parsed.cliFormat.trim().toLowerCase() : '';
   // `hm setup --json` / `--format json` (read-only status) never mutates or migrates legacy directories.
   const isSetupReadOnly =

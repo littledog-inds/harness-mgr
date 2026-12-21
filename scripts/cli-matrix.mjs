@@ -1041,7 +1041,7 @@ function parseHmInvocationTokens(tokens, { sourceFile, line, raw }) {
     '--theme', '--limit', '--timeout', '--diff', '--category', '--feed', '--note', '--action', '--cwd', '--format', '--scope',
     '--title', '--description', '--save', '--output', '-o', '--url', '--token-env', '--token-file', '--ca', '--pid', '--session', '--session-file',
     '--cols', '--rows', '--out', '--actions', '--thresholds', '--scenario', '--remote-listen', '--remote-tls-cert', '--remote-tls-key', '--remote-ttl', '--tab', '--modal', '--text',
-'--source', '--targets', '--on-drift', '--strategy', '--days', '--repo', '--show', '--preset', '--segments', '--globs', '--paths',
+'--source', '--targets', '--to', '--on-drift', '--strategy', '--days', '--repo', '--show', '--preset', '--segments', '--globs', '--paths',
   ]);
 
   let command = null;
@@ -2691,6 +2691,7 @@ export const FLAG_COVERAGE_SKIPS = Object.freeze({
   '--http': SKIP_REMOTE_SPAWN,
   '--lan': SKIP_REMOTE_SPAWN,
   '--readonly': SKIP_REMOTE_SPAWN,
+  '--receive-push': 'Dedicated interactive stdio receiver tested with paired clients in test/remote/remote-push.test.js',
   '--stdio': '`hm remote serve --stdio` runs an interactive JSON-RPC stdio server',
   '--allow-insecure-lan': SKIP_REMOTE_SPAWN,
   '--foreground': SKIP_REMOTE_SPAWN,
@@ -3372,6 +3373,7 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     // Flag coverage: confirmation flags on dry runs, and remote client flags against targets that do not exist
     { command: 'dedupe', option: '--dry-run --yes', args: ['dedupe', '--dry-run', '--yes'], expectExit: [0] },
     { command: 'clean', option: '-n -y', args: ['clean', '-n', '-y'], expectExit: [0] },
+    { command: 'remote', option: 'push --to --dry-run --json', args: ['remote', 'push', 'theme', '--to', 'matrix-missing', '--dry-run', '--json'], expectExit: [2], expectJson: true },
     { command: 'remote', option: 'info --pid --json', args: ['remote', 'info', '--pid', '999999', '--json'], expectExit: [1], expectJson: true },
     { command: 'remote', option: 'info --session --json', args: ['remote', 'info', '--session', missingSessionFile, '--json'], expectExit: [1], expectJson: true },
     { command: 'remote', option: 'info --session-file --json', args: ['remote', 'info', '--session-file', missingSessionFile, '--json'], expectExit: [1], expectJson: true },

@@ -87,6 +87,7 @@ export function resolveFleetWslExe(opts = {}) {
  *   config?: any,
  *   platform?: string,
  *   readonly?: boolean,
+ *   receivePush?: boolean,
  *   fsOps?: typeof fs,
  *   resolveCommand?: (cmdName: string, opts?: any) => string | null,
  *   resolveWslExe?: (opts?: any) => string | null,
@@ -119,7 +120,7 @@ export function buildFleetTransportCommand(target, opts = {}) {
   if (!hmCheck.ok) {
     throw Object.assign(new Error(hmCheck.error), { code: 'INVALID_TARGET', exitCode: 2 });
   }
-  const serveArgs = [hmCheck.remoteHm, 'remote', 'serve', '--stdio', ...(readonly ? ['--readonly'] : [])];
+  const serveArgs = [hmCheck.remoteHm, 'remote', 'serve', '--stdio', ...(opts.receivePush ? ['--receive-push'] : []), ...(readonly ? ['--readonly'] : [])];
   const childEnv = buildScrubbedTransportEnv(env, opts);
 
   if (target.kind === 'ssh') {
@@ -497,6 +498,7 @@ function createStdioRpcChannel(child, ctx) {
  *   config?: any,
  *   platform?: string,
  *   readonly?: boolean,
+ *   receivePush?: boolean,
  *   wakeStopped?: boolean,
  *   signal?: AbortSignal | null,
  *   fsOps?: typeof fs,
