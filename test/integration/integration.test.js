@@ -1086,20 +1086,24 @@ test('Integration 4: Discover + Remote Registry Cache + Velocity end-to-end', ()
       assert.equal(skillPack.alreadyInstalled, true);
       assert.equal(skillPack.isNew, true);
 
-      // Only rank the remote fixtures. Bundled star deltas change on every refresh.
-      // Put Nova last so a missing sort cannot pass.
-      const tuiState = createInitialTuiState({
-        discoverCatalog: [ctxMcp, skillPack, legacyMcp, synthIde, nova].filter(Boolean),
-        discoverLimit: 0,
-        tabFilter: { installed: 'all', discover: 'hot', doctor: 'all', ecosystem: 'all' },
-        tabSort: { installed: 'default', discover: 'trending', doctor: 'severity', ecosystem: 'type' },
-      });
-
-      const hotList = getListForTab(tuiState, 'discover');
+      // Put Nova last so a missing sort cannot pass on the isolated fixtures.
+      const fixtures = [ctxMcp, skillPack, legacyMcp, synthIde, nova].filter(Boolean);
+      const fixtureIds = new Set(fixtures.map((it) => it.id));
       const expected = platform === 'wsl'
         ? ['nova-agent', 'demo-skill-pack', 'ctx-mcp']
         : ['nova-agent', 'synth-ide', 'demo-skill-pack', 'ctx-mcp'];
-      assert.deepEqual(hotList.map((it) => it.id), expected, `New & Hot in Trending order on ${platform}`);
+      // A bundled entry can outrank Nova without changing the fixtures' relative order.
+      for (const discoverCatalog of [fixtures, catalog]) {
+        const tuiState = createInitialTuiState({
+          discoverCatalog,
+          discoverLimit: 0,
+          tabFilter: { installed: 'all', discover: 'hot', doctor: 'all', ecosystem: 'all' },
+          tabSort: { installed: 'default', discover: 'trending', doctor: 'severity', ecosystem: 'type' },
+        });
+        const hotList = getListForTab(tuiState, 'discover');
+        const actual = hotList.map((it) => it.id).filter((id) => fixtureIds.has(id));
+        assert.deepEqual(actual, expected, `New & Hot in Trending order on ${platform}`);
+      }
     }
   });
 });
