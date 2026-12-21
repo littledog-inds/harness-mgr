@@ -66,7 +66,7 @@ export class ConfigController {
   };
 
   persistConfig = (patch, expectedFields = undefined) => {
-    const { passedRemoteOpts, state, notices, remoteRequested, remote, lifecycle, screen } = this.session;
+    const { state, notices, remoteRequested, remote, lifecycle, screen } = this.session;
     const {
       snapshotSettingsSession: requestSettingsSnapshot,
       getSettingsSessionBackupId,
@@ -76,7 +76,6 @@ export class ConfigController {
     const keys = Object.keys(patch || {});
     if (
       getInputSource() === 'remote' &&
-      passedRemoteOpts?.allowMutations !== true &&
       keys.length > 0 &&
       keys.every((k) => this.SESSION_ONLY_REMOTE_KEYS.has(k))
     ) {

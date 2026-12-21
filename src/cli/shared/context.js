@@ -233,6 +233,7 @@ export function createCliContext(
     cliRemoteTlsCert: /** @type {any} */ (parsed).cliRemoteTlsCert ?? null,
     cliRemoteTlsKey: /** @type {any} */ (parsed).cliRemoteTlsKey ?? null,
     cliRemoteTtl: /** @type {any} */ (parsed).cliRemoteTtl ?? null,
+    cliSsh: /** @type {any} */ (parsed).cliSsh ?? null,
     cliRemoteUrl: /** @type {any} */ (parsed).cliRemoteUrl ?? null,
     cliTokenFile: /** @type {any} */ (parsed).cliTokenFile ?? null,
     cliTokenEnv: /** @type {any} */ (parsed).cliTokenEnv ?? null,

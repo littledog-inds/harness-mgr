@@ -23,6 +23,12 @@ export function validateRemoteTargetSelectors(ctx) {
 }
 
 export function validateRemoteSubcommandFlags(sub, flags, ctx) {
+  if (flags.has('--remote-allow-mutations')) throw usageError('Blanket remote mutations are disabled.', 'INVALID_OPTION');
+  if (sub !== 'doctor' && flags.has('--ssh')) throw usageError('Use --ssh with doctor --fix.', 'INVALID_OPTION');
+  if (flags.has('--fix') && sub !== 'doctor' &&
+      (sub !== 'serve' || [...flags].some((f) => !['--stdio', '--fix'].includes(f)))) {
+    throw usageError('Invalid remote Doctor options.', 'INVALID_OPTION');
+  }
   if (sub !== 'spawn' && (flags.has('--sandbox') || (ctx.cliScenario ?? null) !== null)) {
     throw usageError('`--sandbox` and `--scenario` are only valid with `hm remote spawn`.', 'INVALID_OPTION');
   }

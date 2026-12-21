@@ -92,6 +92,7 @@ export function resolveFleetWslExe(opts = {}) {
  *   platform?: string,
  *   readonly?: boolean,
  *   receivePush?: boolean,
+ *   doctorFix?: boolean,
  *   fsOps?: typeof fs,
  *   resolveCommand?: (cmdName: string, opts?: any) => string | null,
  *   resolveWslExe?: (opts?: any) => string | null,
@@ -127,6 +128,10 @@ export function buildFleetTransportCommand(target, opts = {}) {
   const serveArgs = [hmCheck.remoteHm, 'remote', 'serve', '--stdio', ...(opts.receivePush ? ['--receive-push'] : []), ...(readonly ? ['--readonly'] : [])];
   const childEnv = buildScrubbedTransportEnv(env, opts);
 
+  if (opts.doctorFix === true) {
+    if (readonly || target.kind !== 'ssh') throw new Error('Doctor fixes need a dedicated SSH session');
+    serveArgs.push('--fix');
+  }
   if (target.kind === 'ssh') {
     const hostCheck = validateSshHost(target.host);
     if (!hostCheck.ok) {
@@ -498,6 +503,7 @@ function createStdioRpcChannel(child, ctx) {
  *   platform?: string,
  *   readonly?: boolean,
  *   receivePush?: boolean,
+ *   doctorFix?: boolean,
  *   wakeStopped?: boolean,
  *   signal?: AbortSignal | null,
  *   fsOps?: typeof fs,

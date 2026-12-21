@@ -1,6 +1,5 @@
 import { isRemoteControlEnvOn, deleteRemoteEnv, assertRemoteControlEnabled } from '../remote/policy.js';
 import { createMutationGate, guardMutationServices } from '../remote/capability.js';
-import { recordTuiActivity } from './actions.js';
 import { DEFAULT_TUI_SERVICES, injectsConfigIo } from './default-services.js';
 import { loadInventoryCache, saveInventoryCache, invalidateInventoryCache } from '../inventory-cache.js';
 import { hydrateHarnessesFromVersionCache } from '../versions.js';
@@ -75,7 +74,6 @@ export function createSession(opts) {
   }
   // One gate for every host-mutating action, checked when it executes (#496).
   const mutationGate = createMutationGate({
-    allowMutations: passedRemoteOpts?.allowMutations === true,
     onDenied: (denial) => {
       const displayText = denial.userMessage || denial.error;
       session.notices.setNotice('error', denial.error, { displayText, code: denial.code });
@@ -88,11 +86,6 @@ export function createSession(opts) {
         session.screen.render();
       });
     },
-    onAllowed: (operation) =>
-      recordTuiActivity(
-        { action: 'remote', targets: [operation], outcome: 'ok', summary: `Remote input allowed to ${operation}` },
-        { config: session.state.config }
-      ),
   });
   const mockFeedIsolation =
     injectsConfigIo(rawServices) ||

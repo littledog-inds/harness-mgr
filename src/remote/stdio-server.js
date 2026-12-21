@@ -242,6 +242,7 @@ function prepareSafeResult(value, opts = {}) {
  * @param {{
  *   appVersion?: string,
  *   readonly?: boolean,
+ *   doctorFix?: boolean,
  *   toolHandlers?: Record<string, (args: Record<string, any>, ctx: { signal?: AbortSignal | null }) => Promise<any>>,
  *   collectUsage?: (opts: { days?: number, harnessId?: string | null }) => any,
  *   platform?: string,
@@ -291,7 +292,7 @@ export function createStdioRpcHandlers(deps = {}) {
         protocolVersion: STDIO_RPC_PROTOCOL_VERSION,
         transport: 'stdio',
         readonly,
-        methods: [...STDIO_RPC_METHODS],
+        methods: [...STDIO_RPC_METHODS, ...(!readonly && deps.doctorFix ? ['doctor.preview', 'doctor.apply'] : [])],
         environment: {
           platform,
           osFamily,
@@ -378,6 +379,7 @@ export function createStdioRpcHandlers(deps = {}) {
  *   homeDir?: string,
  *   readonly?: boolean,
  *   receivePush?: boolean,
+ *   doctorSession?: ReturnType<typeof import('./doctor.js').createDoctorSession>,
  *   appVersion?: string,
  *   handlers?: Record<string, (params: Record<string, any>, ctx: { signal?: AbortSignal | null }) => Promise<any>>,
  *   toolHandlers?: Record<string, (args: Record<string, any>, ctx: { signal?: AbortSignal | null }) => Promise<any>>,
@@ -398,6 +400,7 @@ export function createStdioRpcDispatcher(opts = {}) {
     createStdioRpcHandlers({
       appVersion: opts.appVersion,
       readonly: opts.readonly !== false,
+      doctorFix: Boolean(opts.doctorSession),
       toolHandlers: opts.toolHandlers,
       collectUsage: opts.collectUsage,
     });
@@ -453,6 +456,27 @@ export function createStdioRpcDispatcher(opts = {}) {
     }
 
     const method = message.method;
+    if (opts.doctorSession && opts.readonly === false && (method === 'doctor.preview' || method === 'doctor.apply')) {
+      if (!hasId || id === null) return null;
+      const params = message.params === undefined ? {} : message.params;
+      const apply = method === 'doctor.apply';
+      if (!isPlainObject(params) || Object.keys(params).length !== (apply ? 2 : 0) ||
+          (apply && (!Object.hasOwn(params, 'id') || !Object.hasOwn(params, 'hash') ||
+            typeof params.id !== 'string' || typeof params.hash !== 'string'))) {
+        return makeError(id, STDIO_RPC_ERRORS.INVALID_PARAMS, 'Invalid Doctor request', 'INVALID_PARAMS');
+      }
+      const check = () => {
+        if (checkEnabled() || callCtx.signal?.aborted) throw new Error('Remote Doctor disabled');
+      };
+      try {
+        // The session returns only structural fields. Never forward raw plans or fixer errors.
+        const result = await opts.doctorSession(method, params, check, callCtx.signal);
+        check();
+        return { jsonrpc: '2.0', id, result: prepareSafeResult(result, { homeDir, method }) };
+      } catch {
+        return makeError(id, STDIO_RPC_ERRORS.INTERNAL_ERROR, 'Remote Doctor refused or failed. Preview again.', 'DOCTOR_FAILED');
+      }
+    }
     if ((push && (!hasId || id === null)) || !Object.prototype.hasOwnProperty.call(schemas, method) || typeof handlers[method] !== 'function') {
       return hasId
         ? makeError(id, STDIO_RPC_ERRORS.METHOD_NOT_FOUND, `Method not found: "${sanitizeRemoteString(method)}"`, 'METHOD_NOT_FOUND')
@@ -689,6 +713,7 @@ function createStdioFrameWriter({ input, output, writeStallTimeoutMs, onFatal, o
  *   homeDir?: string,
  *   readonly?: boolean,
  *   receivePush?: boolean,
+ *   doctorSession?: ReturnType<typeof import('./doctor.js').createDoctorSession>,
  *   appVersion?: string,
  *   maxLineBytes?: number,
  *   maxConcurrent?: number,
@@ -701,7 +726,7 @@ function createStdioFrameWriter({ input, output, writeStallTimeoutMs, onFatal, o
  * }} [opts]
  * @returns {Promise<{ servedCount: number }>}
  * @feature remote-control
- * @boundary Serves read-only F1 RPCs or an explicitly selected single-artifact push session with deep redaction over stdin/stdout with zero network sockets and hard HM_NO_REMOTE / remoteControlEnabled enforcement.
+ * @boundary Serves read-only F1 RPCs, scoped Doctor fixes or a dedicated single-artifact push over stdio with deep redaction, zero network sockets and HM_NO_REMOTE / remoteControlEnabled enforcement.
  */
 export async function runStdioRpcServer(opts = {}) {
   const env = opts.env || process.env;
@@ -731,6 +756,8 @@ export async function runStdioRpcServer(opts = {}) {
   /** @type {any[]} */
   const queue = [];
   const callAbort = new AbortController();
+  const disconnected = new AbortController();
+  const applySignal = AbortSignal.any([callAbort.signal, disconnected.signal]);
 
   return new Promise((resolve) => {
     let settled = false;
@@ -775,7 +802,7 @@ export async function runStdioRpcServer(opts = {}) {
         const parsed = queue.shift();
         inFlight += 1;
         dispatcher
-          .handleMessage(parsed, { signal: callAbort.signal })
+          .handleMessage(parsed, { signal: parsed?.method === 'doctor.apply' ? applySignal : callAbort.signal })
           .then((response) => {
             servedCount += 1;
             if (response) writeFrame(response);
@@ -853,6 +880,8 @@ export async function runStdioRpcServer(opts = {}) {
     };
 
     const onEnd = () => {
+      // A piped read may drain after EOF. Apply needs a live client through backup.
+      disconnected.abort();
       if (!closed) splitter.flush();
       eof = true;
       maybeFinish();

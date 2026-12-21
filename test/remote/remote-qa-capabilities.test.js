@@ -469,7 +469,7 @@ test('input source defaults to local and follows async continuations', async () 
   assert.equal(getInputSource(), 'local');
 });
 
-test('every guarded service is blocked from remote input, allowed locally and with the opt-in', async () => {
+test('every guarded service is blocked from remote input, allowed locally even with the retired opt-in', async () => {
   for (const name of Object.keys(GUARDED_SERVICES)) {
     for (const allowMutations of [false, true]) {
       let calls = 0;
@@ -486,15 +486,11 @@ test('every guarded service is blocked from remote input, allowed locally and wi
       assert.equal(allowed.length, 0, `${name}: local input is not audited`);
 
       const res = await runWithInputSource('remote', () => services[name]());
-      if (allowMutations) {
-        assert.equal(res, 'ran', `${name} must run with --remote-allow-mutations`);
-        assert.equal(calls, 2);
-        assert.equal(allowed.length, 1, `${name} must be audited`);
-      } else {
-        assert.equal(calls, 1, `${name} must not run for remote input`);
-        assert.equal(denied.length, 1);
-        assert.equal(denied[0].code, 'MUTATION_FORBIDDEN');
-      }
+      assert.notEqual(res, 'ran');
+      assert.equal(allowed.length, 0);
+      assert.equal(calls, 1, `${name} must not run for remote input`);
+      assert.equal(denied.length, 1);
+      assert.equal(denied[0].code, 'MUTATION_FORBIDDEN');
     }
   }
 });
@@ -512,8 +508,8 @@ test('guarded services cover every privileged operation in the issue', () => {
   }
 });
 
-test('headless spawn forwards --remote-allow-mutations only when asked', () => {
-  assert.ok(buildSpawnArgs({ allowMutations: true }).includes('--remote-allow-mutations'));
+test('headless spawn never forwards --remote-allow-mutations', () => {
+  assert.ok(!buildSpawnArgs({ allowMutations: true }).includes('--remote-allow-mutations'));
   assert.equal(buildSpawnArgs({}).includes('--remote-allow-mutations'), false);
 });
 
@@ -607,15 +603,15 @@ for (const [method, send] of Object.entries(REMOTE_CONFIRMS)) {
     });
   });
 
-  test(`remote "${method}" confirms a config write with allowMutations, and audits it`, async () => {
+  test(`remote "${method}" refuses the retired allowMutations bypass`, async () => {
     await withSession({ allowMutations: true }, async ({ rpc, writes, sources, armConfirm }) => {
       armConfirm();
       await send(rpc);
       await tick();
-      assert.equal(writes.length, 1);
+      assert.equal(writes.length, 0);
       assert.deepEqual(sources, ['remote']);
       const entries = readActivityLog().entries.filter((e) => e.action === 'remote');
-      assert.ok(entries.some((e) => e.targets.includes('write config.json')), JSON.stringify(entries));
+      assert.ok(!entries.some((e) => e.targets.includes('write config.json')), JSON.stringify(entries));
     });
   });
 }
@@ -638,7 +634,7 @@ test('remote mouse click on the confirm button is gated at execution time', asyn
       await rpc('mouse', { action: 'click', col: hit.yesStart, row: hit.row });
       await tick();
       assert.deepEqual(sources, ['remote']);
-      assert.equal(writes.length, allowMutations ? 1 : 0);
+      assert.equal(writes.length, 0);
     });
   }
 });
@@ -684,7 +680,7 @@ test('remote paste then Enter in the registry URL editor does not write config',
       await rpc('paste', { text: 'https://registry.example.test/r.json' });
       await rpc('key', { key: 'enter' });
       await tick();
-      assert.equal(writes.some((w) => 'registryUrl' in w), allowMutations, JSON.stringify(writes));
+      assert.equal(writes.some((w) => 'registryUrl' in w), false, JSON.stringify(writes));
     });
   }
 });
@@ -731,7 +727,7 @@ test('a dialog opened by a remote "action" cannot be committed by a local key', 
       ctl.state.settingsModal.inputBuffer = 'https://registry.example.test/r.json';
       tty.stdin.write('\r');
       await tick();
-      assert.equal(writes.some((w) => 'registryUrl' in w), allowMutations, JSON.stringify(writes));
+      assert.equal(writes.some((w) => 'registryUrl' in w), false, JSON.stringify(writes));
     });
   }
 });

@@ -342,6 +342,9 @@ function remoteControlOptions(ctx) {
     const reason = getRemoteDisableReason();
     if (reason) throw new CliError(reason, { exitCode: 2, code: 'REMOTE_DISABLED' });
   }
+  if (flags.has('--remote-allow-mutations')) {
+    throw new CliError('Blanket remote mutations are disabled. Use hm remote --ssh <host> doctor --fix.', { exitCode: 2, code: 'INVALID_OPTION' });
+  }
   if (!hasAnyRemoteFlags) return {};
   const ttlMs = ctx.cliRemoteTtl ? parseRemoteTtl(ctx.cliRemoteTtl) : null;
   if (ctx.cliRemoteTtl && !ttlMs) {
@@ -358,7 +361,6 @@ function remoteControlOptions(ctx) {
       allowInsecureLan: flags.has('--remote-allow-insecure-lan'),
       listen: ctx.cliRemoteListen || null,
       readonly: flags.has('--remote-readonly'),
-      allowMutations: flags.has('--remote-allow-mutations'),
       tlsCert: ctx.cliRemoteTlsCert || null,
       tlsKey: ctx.cliRemoteTlsKey || null,
       ttlMs,

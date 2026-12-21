@@ -397,8 +397,9 @@ async function cmdRemoteServe(rest, ctx, deps = {}) {
     stderr: deps.stderr || process.stderr,
     signal: ctx.signal,
     appVersion: ctx.appVersion,
-    readonly: !ctx.flags.has('--receive-push') || ctx.flags.has('--readonly') || ctx.flags.has('--remote-readonly'),
+    readonly: (!ctx.flags.has('--receive-push') && !ctx.flags.has('--fix')) || ctx.flags.has('--readonly') || ctx.flags.has('--remote-readonly'),
     receivePush: ctx.flags.has('--receive-push'),
+    ...(ctx.flags.has('--fix') ? { doctorSession: (await import('../remote/doctor.js')).createDoctorSession() } : {}),
     guardConsole: deps.guardConsole !== false,
   });
 }
@@ -427,7 +428,6 @@ async function cmdRemoteSpawn(ctx, remoteEnv, deps, { sandbox, scenario }) {
     if (!check.ok) throw new CliError(check.error, { exitCode: 2, code: 'INVALID_OPTION' });
   }
   const readonly = flags.has('--remote-readonly') || flags.has('--readonly');
-  const allowMutations = flags.has('--remote-allow-mutations');
   const allowInsecureLan = flags.has('--remote-allow-insecure-lan') || flags.has('--allow-insecure-lan');
   const tlsCert = ctx.cliRemoteTlsCert || null;
   const tlsKey = ctx.cliRemoteTlsKey || null;
@@ -480,7 +480,6 @@ async function cmdRemoteSpawn(ctx, remoteEnv, deps, { sandbox, scenario }) {
     allowInsecureLan,
     listen: listenRaw,
     readonly,
-    allowMutations,
     tlsCert,
     tlsKey,
     ttlMs,
@@ -634,6 +633,7 @@ export async function cmdRemote(ctx, deps = {}) {
   const sandbox = flags.has('--sandbox');
   const scenario = ctx.cliScenario ?? null;
   validateRemoteSubcommandFlags(sub, flags, ctx);
+  if (sub === 'doctor') return (await import('./remote-doctor.js')).cmdRemoteDoctor(ctx, deps);
 
   if (sub === 'sessions' || sub === 'ls' || sub === 'list') {
     cmdRemoteSessions(jsonMode);

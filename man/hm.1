@@ -135,7 +135,7 @@ Opt\-in: bind authenticated HTTP(S) debug remote control on <host:port>
 Restrict debug remote control to read\-only inspection (block key/mouse/action control)
 .TP
 .B \-\-remote\-allow\-mutations
-Let remote input change this host (config, installs, updates, Doctor fixes, backups, launches, GitHub issues); each is audit\-logged
+Removed for safety. Use hm remote \-\-ssh <host> doctor \-\-fix
 .TP
 .B \-\-remote\-allow\-insecure\-lan
 Explicitly allow unencrypted HTTP on non\-loopback LAN binds (otherwise TLS is required)
@@ -271,7 +271,7 @@ Include only failing, degraded, shadowed, or mismatched entries in `hm repro cap
 Filter `hm discover` items by subscribed discovery feed id (e.g. essential, for\-you, github\-breakouts, hackernews)
 .TP
 .B \-\-fix
-Deprecated alias for `hm doctor fix`: run automated Doctor fixes (Tier 1 safe\-auto + confirmed Tier 2; optional <kind>, \-\-safe\-only, \-\-batch, \-\-group, \-\-dry\-run, \-\-yes)
+With hm remote \-\-ssh <host> doctor, preview and approve exact fixes. For local Doctor, deprecated alias for `hm doctor fix`: run automated Doctor fixes (Tier 1 safe\-auto + confirmed Tier 2; optional <kind>, \-\-safe\-only, \-\-batch, \-\-group, \-\-dry\-run, \-\-yes)
 .TP
 .B \-\-fix\-path
 Fix multiple `hm` installs on PATH (same as `\-\-fix hm\-shadowed`; optional \-\-dry\-run, \-\-yes)
@@ -552,11 +552,14 @@ Sync source: canonical source file for agents/mcp sync, the portable agent dotfi
 .B \-\-split
 Launch agent in a split pane inside the active multiplexer
 .TP
+.B \-\-ssh
+Preview remote Tier 1 Doctor fixes over SSH and approve exact fix IDs locally
+.TP
 .B \-\-stat
 Show concise per\-file change summary counts for `backup diff` without full patch hunks
 .TP
 .B \-\-stdio
-Serve zero\-daemon typed read\-only F1 JSON\-RPC 2.0 requests over stdin/stdout (`hm remote serve \-\-stdio`)
+Serve typed JSON\-RPC over stdin/stdout (read\-only by default, \-\-fix for scoped Doctor fixes or \-\-receive\-push for one artifact)
 .TP
 .B \-\-stop
 Deprecated alias for `hm wsl stop <distro>`: terminate a specific WSL distro or shut down WSL2
@@ -1226,12 +1229,12 @@ Inspect or refresh the remote Discover catalog registry
 .br
 \ \ hm registry update \-\-json
 .TP
-.B hm remote <sessions|spawn|serve|proxy\-mcp|serve\-mcp|info|ping|screen|screenshot|resize|record|replay|animate|soak|state|compare|push|diagnostics|bug\-report|key|keys|type|paste|mouse|action|wait|watch|quit> [args...] [\-\-json|\-\-format <text|json>]
+.B hm remote <sessions|spawn|serve|proxy\-mcp|serve\-mcp|doctor|info|ping|screen|screenshot|resize|record|replay|animate|soak|state|compare|push|diagnostics|bug\-report|key|keys|type|paste|mouse|action|wait|watch|quit> [args...] [\-\-json|\-\-format <text|json>]
 Inspect or drive a local, headless, LAN, or zero\-daemon stdio remote hm instance
 .br
 \fBAliases:\fR ctl
 .br
-\fBOptions:\fR \-\-url, \-\-token\-file, \-\-pid, \-\-session, \-\-session\-file, \-\-ca, \-\-ansi, \-\-hitmap, \-\-geometry, \-\-out, \-\-output, \-o, \-\-actions, \-\-thresholds, \-\-save, \-\-open, \-\-gh, \-\-yes, \-y, \-\-title, \-\-description, \-\-cols, \-\-rows, \-\-http, \-\-lan, \-\-readonly, \-\-stdio, \-\-from, \-\-receive\-push, \-\-to, \-\-on\-drift, \-\-allow\-insecure\-lan, \-\-foreground, \-\-skip\-refresh, \-\-sandbox, \-\-scenario, \-\-remote\-http, \-\-remote\-lan, \-\-remote\-listen, \-\-remote\-readonly, \-\-remote\-allow\-mutations, \-\-remote\-allow\-insecure\-lan, \-\-remote\-tls\-cert, \-\-remote\-tls\-key, \-\-remote\-ttl, \-\-show\-token, \-\-allow\-insecure\-http, \-\-wsl, \-\-scan, \-\-diff, \-\-targets, \-\-apply, \-\-dry\-run, \-n, \-\-force, \-f, \-\-all, \-\-tui, \-\-idle, \-\-tab, \-\-modal, \-\-text, \-\-json, \-\-format
+\fBOptions:\fR \-\-ssh, \-\-fix, \-\-url, \-\-token\-file, \-\-pid, \-\-session, \-\-session\-file, \-\-ca, \-\-ansi, \-\-hitmap, \-\-geometry, \-\-out, \-\-output, \-o, \-\-actions, \-\-thresholds, \-\-save, \-\-open, \-\-gh, \-\-yes, \-y, \-\-title, \-\-description, \-\-cols, \-\-rows, \-\-http, \-\-lan, \-\-readonly, \-\-stdio, \-\-from, \-\-receive\-push, \-\-to, \-\-on\-drift, \-\-allow\-insecure\-lan, \-\-foreground, \-\-skip\-refresh, \-\-sandbox, \-\-scenario, \-\-remote\-http, \-\-remote\-lan, \-\-remote\-listen, \-\-remote\-readonly, \-\-remote\-allow\-mutations, \-\-remote\-allow\-insecure\-lan, \-\-remote\-tls\-cert, \-\-remote\-tls\-key, \-\-remote\-ttl, \-\-show\-token, \-\-allow\-insecure\-http, \-\-wsl, \-\-scan, \-\-diff, \-\-targets, \-\-apply, \-\-dry\-run, \-n, \-\-force, \-f, \-\-all, \-\-tui, \-\-idle, \-\-tab, \-\-modal, \-\-text, \-\-json, \-\-format
 .br
 \fBExamples:\fR
 .br
@@ -1242,6 +1245,8 @@ Inspect or drive a local, headless, LAN, or zero\-daemon stdio remote hm instanc
 \ \ hm remote proxy\-mcp tools \-\-from lab
 .br
 \ \ hm remote serve\-mcp tools
+.br
+\ \ hm remote \-\-ssh studio doctor \-\-fix
 .br
 \ \ hm remote serve \-\-stdio
 .br
