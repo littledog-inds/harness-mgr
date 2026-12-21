@@ -26,6 +26,7 @@ import { sandboxUtilities } from '../../src/remote/sandbox-fixtures.js';
 import { applyDoctorFix } from '../../src/doctor-fixers.js';
 import { parseStartupArgs, analyzeStartup } from '../../src/cli/dispatch.js';
 import { waitForCondition } from '../helpers/wait-for.js';
+import { retryWindowsIdentityTimeout } from '../helpers/windows-identity.js';
 import { rmTemp } from '../helpers/rm-temp.js';
 import { withoutV8Coverage } from '../../scripts/lib/v8-coverage-env.mjs';
 
@@ -470,23 +471,12 @@ test('#443: an already-aborted foreground run starts nothing', async () => {
   await assert.rejects(runSandboxForeground({ signal: AbortSignal.abort() }), { name: 'AbortError' });
 });
 
-// A loaded Windows worker can time out in PowerShell before the session exists (#1241).
-// Only retry that setup failure. Never retry a failed shutdown or an ownership rejection.
-async function startWrapper(start, platform = process.platform) {
-  try {
-    return await start();
-  } catch (err) {
-    if (platform !== 'win32' || !/Windows identity check failed: [^\r\n]*\b(?:ETIMEDOUT|timed out)\b/.test(err.message)) throw err;
-    return start();
-  }
-}
-
 test('#443: retry only one Windows identity timeout before publication', async () => {
   const timeout = new Error('Windows identity check failed: spawnSync powershell.exe ETIMEDOUT');
   const denied = new Error('Windows identity check failed: access denied');
   for (const [platform, error, expected] of [['win32', timeout, 2], ['win32', denied, 1], ['linux', timeout, 1]]) {
     let attempts = 0;
-    await assert.rejects(startWrapper(() => { attempts++; throw error; }, platform), error);
+    await assert.rejects(retryWindowsIdentityTimeout(() => { attempts++; throw error; }, platform), error);
     assert.equal(attempts, expected);
   }
 });
@@ -509,7 +499,7 @@ async function spawnWrapper(t) {
 
 const wrapperTimeoutMs = scenarioTimeoutMs(0) + (process.platform === 'win32' ? sessionTimeoutMs : 0);
 test('#443 E2E: killing the foreground wrapper stops the session', { timeout: wrapperTimeoutMs }, async (t) => {
-  const { wrapper, session, tmp } = await startWrapper(() => spawnWrapper(t));
+  const { wrapper, session, tmp } = await retryWindowsIdentityTimeout(() => spawnWrapper(t));
   const roots = fs.readdirSync(tmp).filter((n) => n.startsWith('hm-sandbox-'));
   assert.equal(roots.length, 1);
   const root = path.join(tmp, roots[0]);

@@ -10,6 +10,7 @@ import { EventEmitter, getEventListeners } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { retryWindowsIdentityTimeout } from '../helpers/windows-identity.js';
 import { rmTemp } from '../helpers/rm-temp.js';
 import { disableV8CoverageForChildren } from '../../scripts/lib/v8-coverage-env.mjs';
 import { runCliInProcess, withNoAutoBackup } from '../helpers/in-process-cli.js';
@@ -55,6 +56,14 @@ const { runTui } = await import('../../src/tui.js');
 const CONFIG_FILE = path.join(CONFIG_DIR, 'config.json');
 const resetConfig = () => fs.rmSync(CONFIG_FILE, { force: true });
 const newSessionDir = () => fs.mkdtempSync(path.join(CACHE_DIR, 's-'));
+// Finish the Windows owner check before runTui changes process state or starts a server.
+// ensurePrivateDir caches the successful ACL setup for this directory.
+async function newTuiSessionDir(platform = process.platform, prepare = protocol.ensurePrivateDir) {
+  const dir = newSessionDir();
+  if (platform === 'win32') await retryWindowsIdentityTimeout(() => prepare(dir), platform);
+  return dir;
+}
+
 const strongToken = () => protocol.createSessionToken();
 const lanIp = protocol.listLanIpv4Addresses().find((ip) => policy.isLanSourceAllowed(ip));
 
@@ -221,9 +230,22 @@ test('#495 runTui and the server refuse to start when disabled', async () => {
   await assert.rejects(startRemoteControlServer(fakeBridge(), { env: { HM_NO_REMOTE: '1' } }), /HM_NO_REMOTE/);
 });
 
+test('#495 retries a Windows owner timeout on the same directory before TUI startup', async () => {
+  const paths = [];
+  const dir = await newTuiSessionDir('win32', (p) => {
+    paths.push(p);
+    if (paths.length === 1) throw new Error('Windows identity check failed: spawnSync powershell.exe ETIMEDOUT');
+  });
+  assert.deepEqual(paths, [dir, dir]);
+  const denied = new Error('Windows identity check failed: access denied');
+  let attempts = 0;
+  await assert.rejects(newTuiSessionDir('win32', () => { attempts++; throw denied; }), denied);
+  assert.equal(attempts, 1);
+});
+
 test('#495 disabling live closes the server, removes the session file, and a remote session cannot re-enable', async () => {
   resetConfig();
-  const sessionDir = newSessionDir();
+  const sessionDir = await newTuiSessionDir();
   const ctl = await runTui(tuiOpts({ remoteControl: { enabled: true, sessionDir } }));
   try {
     const { sessionFile } = ctl.remoteServer;
@@ -246,7 +268,7 @@ test('#495 disabling live closes the server, removes the session file, and a rem
 
 test('#495 a running server closes when the config is switched off from another process', async () => {
   resetConfig();
-  const ctl = await runTui(tuiOpts({ remoteControl: { enabled: true, sessionDir: newSessionDir() } }));
+  const ctl = await runTui(tuiOpts({ remoteControl: { enabled: true, sessionDir: await newTuiSessionDir() } }));
   try {
     const { sessionFile } = ctl.remoteServer;
     saveConfigSafe({ remoteControlEnabled: false });
@@ -266,11 +288,12 @@ test('#495 a running server closes when the config is switched off from another 
 
 test('#495 TUI startup scrubs HM_REMOTE_* from process.env after reading the token', async () => {
   const token = strongToken();
+  const sessionDir = await newTuiSessionDir();
   const prevTerm = process.env.TERM;
   process.env.TERM = 'xterm-256color';
   process.env.HM_REMOTE_TOKEN = token;
   process.env.HM_REMOTE_CONTROL = '1';
-  const ctl = await runTui(tuiOpts({ env: process.env, remoteControl: { sessionDir: newSessionDir() } }));
+  const ctl = await runTui(tuiOpts({ env: process.env, remoteControl: { sessionDir } }));
   try {
     assert.equal(ctl.remoteServer.token, token);
     assert.equal(process.env.HM_REMOTE_TOKEN, undefined);
@@ -863,7 +886,7 @@ test('#495 a config directory that is a file fails closed', { skip: process.plat
 
 test('#495 switching off then on again still revokes a running server', async () => {
   resetConfig();
-  const ctl = await runTui(tuiOpts({ remoteControl: { enabled: true, sessionDir: newSessionDir() } }));
+  const ctl = await runTui(tuiOpts({ remoteControl: { enabled: true, sessionDir: await newTuiSessionDir() } }));
   try {
     const { sessionFile } = ctl.remoteServer;
     saveConfigSafe({ remoteControlEnabled: false });
@@ -1244,7 +1267,7 @@ test('#495 config directories sharing one config.json through a symlink share th
 test('#495 commands are refused as soon as the switch-off is saved, before the next poll', async () => {
   for (const turnBackOn of [false, true]) {
     resetConfig();
-    const sessionDir = newSessionDir();
+    const sessionDir = await newTuiSessionDir();
     const ctl = await runTui(tuiOpts({ remoteControl: { enabled: true, sessionDir } }));
     try {
       const target = resolveRemoteTarget({ sessionDir });
@@ -1302,7 +1325,7 @@ test('#495 a capture with bare carriage returns is measured per row', () => {
 
 test('#495 a command already authenticated is refused at dispatch after a switch-off', async () => {
   resetConfig();
-  const sessionDir = newSessionDir();
+  const sessionDir = await newTuiSessionDir();
   const ctl = await runTui(tuiOpts({ remoteControl: { enabled: true, sessionDir, http: true } }));
   try {
     const { httpUrl } = ctl.remoteServer;
