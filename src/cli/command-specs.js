@@ -988,16 +988,13 @@ export const COMMAND_SPECS = [
   },
 ];
 
+const REMOVED_SELF_UPDATE = Object.freeze({
+  replacement: 'hm update',
+  removedIn: 'v3.0.0',
+  hint: "Use 'hm update' to update hm itself (or 'hm update --check' / 'hm update --dry-run').",
+});
 /** @type {Readonly<Record<string, { replacement: string, removedIn: string, hint: string }>>} */
 export const REMOVED_COMMANDS = Object.freeze({
-  'self-update': Object.freeze({
-    replacement: 'hm update',
-    removedIn: 'v3.0.0',
-    hint: "Use 'hm update' to update hm itself (or 'hm update --check' / 'hm update --dry-run').",
-  }),
-  selfupdate: Object.freeze({
-    replacement: 'hm update',
-    removedIn: 'v3.0.0',
-    hint: "Use 'hm update' to update hm itself (or 'hm update --check' / 'hm update --dry-run').",
-  }),
+  'self-update': REMOVED_SELF_UPDATE,
+  selfupdate: REMOVED_SELF_UPDATE,
 });

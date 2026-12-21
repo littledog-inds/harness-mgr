@@ -16,6 +16,7 @@ import { findIdentityLeaks, hostFingerprint } from './lib/qa-privacy.mjs';
 import { tokenizeJs } from './lib/js-tokenize.mjs';
 import { getEffectiveCatalog } from '../src/catalog.js';
 import { HM_GITHUB_REPO } from '../src/cli/shared.js';
+import { encodeSetupBundle } from '../src/clone/bundle.js';
 import { validateCliJsonPayload } from '../src/json-contracts.js';
 import { DEFAULT_KNOWLEDGE_URL } from '../src/knowledge-url.js';
 import { resolveAuthoritativeWindowsSystemRoot } from '../src/platform.js';
@@ -2256,6 +2257,11 @@ export function createIsolatedSandbox(options = {}) {
     '# Matrix Sandbox Project\n\nKeep instructions concise and deterministic.\n',
     'utf8'
   );
+  // Clone must run independently of the setup export dry-run, which writes no file.
+  const bundle = encodeSetupBundle({
+    schemaVersion: 2, profile: 'gold', redacted: true, source: { platform }, files: [], inventory: {},
+  }, { mode: 'redacted' });
+  fs.writeFileSync(path.join(work, 'matrix.hmbundle'), JSON.stringify(bundle), { mode: 0o600 });
   // Seed a sample config file in isolated HOME so `hm backup create` has content to snapshot
   const claudeDir = path.join(home, '.claude');
   fs.mkdirSync(claudeDir, { recursive: true });
@@ -3034,6 +3040,8 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
   const session = sandbox.session;
   const report = ['recheck', '--session', session?.sessionDir || path.join(sandbox.work, 'session')];
   const contracts = [
+    ['clone', ['matrix.hmbundle', '--dry-run', '--only', 'settings'], /Clone Preview .*profile "gold"/, (j) =>
+      j?.ok === true && j.dryRun === true && j.profile === 'gold' && validateCliJsonPayload('clone', j).ok],
     ...['status', 'sync'].map((action) => {
       const source = action === 'sync' ? 'remote-cache' : 'bundled';
       return ['data', [action], new RegExp(`^Knowledge pack .+ \\(schema 1, ${source}\\)`, 'm'), (j) =>
