@@ -154,6 +154,7 @@ export function validateYamlSyntax(text, statementStarts = null) {
       continue;
     }
     if (trimmed === '---' || trimmed === '...') {
+      statementStarts?.push(idx);
       parentStack.length = 0;
       continue;
     }

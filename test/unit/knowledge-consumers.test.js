@@ -1053,5 +1053,7 @@ test('deprecated keys ignore TOML nested arrays and YAML quoted text but include
   assert.equal(check('toml', 'matrix = [\n  ["provider"]\n]\n[provider]\nold = 1'), 1);
   assert.equal(check('yaml', 'provider: "start\n  old: 1\n  end"'), 0);
   assert.equal(check('yaml', 'provider: { other: 2,\n  old: 1 }\nnext: 3'), 1);
+  assert.equal(check('yaml', 'provider: {old: 1}\n...'), 1);
+  assert.equal(check('yaml', '---\nprovider: {\n  old: 1\n}\n...\n---\nother: 2'), 1);
   assert.equal(check('yaml', 'provider: |\n  old: 1'), 0);
 });

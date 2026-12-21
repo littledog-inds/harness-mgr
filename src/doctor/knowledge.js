@@ -105,6 +105,10 @@ function configKeys(raw, format) {
     const stack = [];
     for (const [pos, index] of starts.entries()) {
       const line = stripYamlComment(lines[index]);
+      if (line.trim() === '---' || line.trim() === '...') {
+        stack.length = 0;
+        continue;
+      }
       const flow = () => lines.slice(index, starts[pos + 1] ?? lines.length).map(part => stripYamlComment(part)).join(' ').trim();
       if (line.trimStart().startsWith('{')) {
         recordKeys(keys, stack.map(p => p.key), flow(), false);
