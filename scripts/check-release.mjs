@@ -22,6 +22,7 @@ import {
   selectPublishedPredecessor,
   stripUnfencedHtmlComments,
 } from './extract-release-notes.mjs';
+import { snapshotErrorMessage, syncKnowledgeSnapshot } from './sync-knowledge-snapshot.mjs';
 import { DEFAULT_CONFIG } from '../src/config.js';
 import { checkScreenshotsFreshness } from './capture-screenshot.mjs';
 import { checkTrustIndex } from './generate-trust-index.mjs';
@@ -3208,6 +3209,15 @@ async function main() {
         ...(cli.jevProseNotes ? { jevProseNotes: cli.jevProseNotes } : {}),
       })
     : { ...runReleaseChecks(checkOpts), jevProse: null };
+
+  try {
+    const status = await syncKnowledgeSnapshot({ mode: 'release' });
+    if (status === 'offline') res.warnings.push('knowledge: offline, bundled snapshot valid but freshness unchecked');
+    res.summary.push(`knowledge: ${status}`);
+  } catch (err) {
+    res.errors.push(`knowledge: ${snapshotErrorMessage(err)}`);
+    res.ok = false;
+  }
 
   const logLine = cli.jevProseJson ? console.error : console.log;
   for (const line of res.summary) {

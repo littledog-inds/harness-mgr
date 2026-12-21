@@ -90,6 +90,25 @@ For TUI changes, follow the [TUI style guide](./docs/tui-style-guide.md) and run
 7. **Doctor rule quality & 180-day review cadence:** Every Doctor rule must register guidance provenance with a `verifiedAt` date (`src/doctor-guidance.js`), ship true-positive and false-positive cross-OS fixtures (`test/doctor/doctor-rule-quality.test.js`), keep `getItemFixTier()` consistent with `planDoctorFixes()` across `win32`/`darwin`/`linux`, and uphold Tier 1 `safe-auto` safety invariants (no platform-skipped `safe-auto`, no deletion of git-tracked files/symlinks or live logs, no unconfirmed package installers). Whenever an existing Doctor fixer's behavior is revised or retracted, increment `DOCTOR_RULE_VERSIONS` (`src/doctor/fix-ledger.js`) and register superseded behavior in `SUPERSEDED_DOCTOR_FIXES` (`src/doctor/fix-audit.js`) so `hm doctor --audit-fixes` can flag prior fixes and offer 1-step backup rollback. Stale `verifiedAt` entries (>180 days) are surfaced by `npm run qa:upstream-drift` and `npm run release:check`.
 8. **Keep AI agentic coding configs local-only:** Do not commit local AI coding instruction files, tool configs, or planning docs (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.claude/`, `.codex/`, `docs/superpowers/`, etc.).
 
+## Where to change knowledge data
+
+Edit [`knowledge.json` in littledog-inds/harness-mgr-data](https://github.com/littledog-inds/harness-mgr-data/blob/main/knowledge.json) for these changes.
+
+- Harness install and upgrade overrides, package names and known broken versions.
+- Desktop executable paths, MSIX package names and family names, macOS app names and bundle IDs, and process names.
+- Doctor advisories, auth and provider environment variables, limits and deprecated config keys.
+- Deprecations and runtime requirements.
+
+`harness-mgr` owns the engine, schema, capabilities and bundled offline fallback. Never hardcode these data updates in `src/` or edit `catalog/knowledge.json` by hand. If a field needs new engine support, add the validator and consumer here first. Gate the data by version or capability in the data repository.
+
+### Refresh the offline fallback
+
+1. Run `node scripts/sync-knowledge-snapshot.mjs --dry-run` to preview changes.
+2. Before the first pin, run `node scripts/sync-knowledge-snapshot.mjs` to update the fallback. Manual catalog and full refreshes also run this command. Once `catalog/manifest.json` exists, refresh jobs only check the pin. Use `npm run data:snapshot` to update the complete snapshot.
+3. Run `node scripts/sync-knowledge-snapshot.mjs --check` to fail on drift without a write. Both preview and check need network access.
+
+`npm run release:check` checks the bundled schema and version compatibility. Online, it checks the published bytes at the pinned commit and fails on drift. Before the first pin, it checks `main`. With `HM_OFFLINE=1` or an unreachable network, it warns that freshness is unknown.
+
 ## Labels and release notes
 
 Issues use the universal `littledog-inds` label taxonomy from [`littledog-inds/.github`](https://github.com/littledog-inds/.github):

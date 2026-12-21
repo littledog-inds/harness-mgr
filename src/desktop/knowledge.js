@@ -48,6 +48,7 @@ export function mergeDesktopSignatures(entry, patch, opts, linuxSpec) {
   for (const key of ['appxNames', 'macAppNames', 'macBundleIds', 'processNames']) {
     if (patch[key]?.length) next[key] = [...new Set([...(entry[key] || []), ...patch[key]])];
   }
+  if (Object.hasOwn(patch, 'appxFamilyName')) next.appxFamilyName = patch.appxFamilyName;
   const shared = patch.sharedAppx;
   if (shared && [shared.name, shared.exeName, shared.displayName].every(s => typeof s === 'string' && /^[\w. +()-]+$/.test(s))) {
     next.sharedAppx = { name: shared.name, exeName: shared.exeName, displayName: shared.displayName };

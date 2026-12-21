@@ -21,8 +21,9 @@ import {
 import {
   generateBashCompletion, generateFishCompletion, generatePwshCompletion, generateZshCompletion,
 } from '../../src/cli/completion.js';
+import { knowledgePack } from '../helpers/knowledge-pack.js';
 
-const raw = fs.readFileSync(new URL('../../catalog/knowledge.json', import.meta.url), 'utf8');
+const raw = JSON.stringify(knowledgePack());
 const response = () => new Response(raw, { headers: { ETag: 'W/"one"' } });
 const redirect = location => new Response(null, { status: 302, headers: { location } });
 
@@ -52,7 +53,7 @@ test('exact remote digest, private cache, TTL, force, conditional 304 and URL is
   assert.equal(first.source, 'remote-cache', first.error);
   assert.equal(first.sha256, createHash('sha256').update(raw).digest('hex'));
   assert.equal(first.etag, 'W/"one"');
-  assert.equal(first.stats.active, 15);
+  assert.equal(first.stats.active, 9);
   const text = fs.readFileSync(file, 'utf8');
   assert.ok(!text.includes('private'));
   if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o600);
@@ -112,8 +113,8 @@ test('invalid remote data never reaches disk and oversized streams stop before E
   });
   for (const fetchFn of [
     () => new Response(huge), () => new Response(raw, { headers: { 'content-length': '524289' } }),
-    () => new Response(raw.replace('"schemaVersion": 1', '"schemaVersion": 2')),
-    () => new Response(raw.replace('"minHmVersion": "3.0.0"', '"minHmVersion": "4.0.0"')),
+    () => new Response(JSON.stringify({ ...knowledgePack(), schemaVersion: 2 })),
+    () => new Response(JSON.stringify({ ...knowledgePack(), minHmVersion: '4.0.0' })),
     () => new Response('{'), () => new Response(null, { status: 500 }),
     () => { throw new Error('private detail'); },
   ]) {
@@ -338,6 +339,7 @@ test('TUI reports newer data and successful sync without a blocking prompt', asy
   const { env, opts } = sandbox(t);
   const notices = [];
   const result = { ...getActiveKnowledge(opts), ok: true };
+  const local = result.dataVersion;
   const services = {
     refreshRemoteKnowledge: async () => result,
     checkDataVersions: async () => ({ knowledge: '2099.01.01.10' }),
@@ -351,7 +353,7 @@ test('TUI reports newer data and successful sync without a blocking prompt', asy
   result.dataVersion = '2099.01.01.10';
   await controller.syncKnowledge({}, true);
   assert.deepEqual(notices, [
-    ['info', `Data update available: 2099.01.01.10 (local: ${JSON.parse(raw).dataVersion})`],
+    ['info', `Data update available: 2099.01.01.10 (local: ${local})`],
     ['ok', result.updateNotice],
   ]);
 });

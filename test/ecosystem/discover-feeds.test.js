@@ -868,4 +868,7 @@ test('#712: CLI --validate-feeds, --feeds-dir path safety, committed feeds/*.jso
   assert.match(workflow, /branch=chore\/refresh-registry/);
   assert.match(workflow, /--refresh-feeds/);
   assert.match(workflow, /--validate-feeds/);
+  const syncStep = workflow.split('      - name: ').find(step => step.includes('run: node scripts/sync-knowledge-snapshot.mjs'));
+  assert.ok(syncStep?.includes("if: steps.refresh.outputs.mode == 'catalog' || steps.refresh.outputs.mode == 'all'"));
+  assert.equal(workflow.split('TARGET_PATHS+=(catalog/registry.json catalog/history.json catalog/knowledge.json)').length, 3);
 });

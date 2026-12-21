@@ -12,6 +12,14 @@ The post-v2.16.0 audit set module boundaries, cycle checks, duplication targets,
 - **Size ratchet (`.size-ratchet.json`)**: 55 files (>1,000 LOC) and 151 functions (>200 LOC), 206 baselined entries total (43 stale file entries and 87 stale function entries, including 2 files and 11 functions already under cap).
 - **Empty-catch ratchet (`scripts/empty-catch-baseline.json`)**: 70 non-audited files accounting for 383 unexplained empty `catch` blocks (#718).
 
+## Knowledge pack ownership
+
+[`littledog-inds/harness-mgr-data`](https://github.com/littledog-inds/harness-mgr-data) owns `knowledge.json`. It supplies harness install, upgrade and broken-version overrides, desktop paths and MSIX identities, Doctor advisories, auth and provider variables, limits, deprecated config keys, deprecations and runtime requirements. Never copy these updates into engine code or hand-edit `catalog/knowledge.json`.
+
+`harness-mgr` owns the engine, schema, capability gates and offline fallback. [Snapshot sync](../CONTRIBUTING.md#refresh-the-offline-fallback) compares SHA-256 hashes from the raw file and GitHub Contents API over HTTPS. Both endpoints serve the same repository. This checks consistency, not publisher identity. The script checks the schema and version before it atomically replaces the fallback with the published bytes.
+
+The desktop overlay adds package names and replaces the Windows family filter only when the pack supplies `appxFamilyName`. The Windows probe uses that family to distinguish publishers.
+
 ## Module Layers & Dependency Graph
 
 ```mermaid

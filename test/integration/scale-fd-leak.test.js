@@ -73,10 +73,22 @@ function countOpenPosixFds() {
   return null;
 }
 
+// With fewer than 20 samples, nearest-rank p95 is the maximum. A single
+// Windows runner stall then fails the budget even when all other cycles pass.
+const CYCLES = 20;
+
 function p95(values) {
   const sorted = [...values].sort((a, b) => a - b);
   return sorted[Math.max(0, Math.ceil(0.95 * sorted.length) - 1)];
 }
+
+test('#656: scale p95 tolerates one slow cycle but catches two', () => {
+  const samples = Array(CYCLES).fill(100);
+  samples[0] = 11308;
+  assert.equal(p95(samples), 100);
+  samples[1] = 11000;
+  assert.equal(p95(samples), 11000);
+});
 
 /**
  * Create a combined large-scale sandbox fixture:
@@ -385,7 +397,6 @@ test('#656: combined large-scale fixture (100+ skills, 50+ MCPs, 50+ rules, 30+ 
   const backupLatencies = [];
   const mcpLatencies = [];
 
-  const CYCLES = 5;
   for (let i = 0; i < CYCLES; i++) {
     const t0 = performance.now();
     const eco = await scanEcosystemAsync({

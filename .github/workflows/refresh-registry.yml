@@ -86,6 +86,12 @@ jobs:
             node scripts/discover-radar.mjs --refresh-stars --discover-candidates --refresh-feeds --pr-summary "$CANDIDATES_MD" --align-report "$ALIGN_JSON"
           fi
 
+      - name: Sync the published offline knowledge snapshot
+        if: steps.refresh.outputs.mode == 'catalog' || steps.refresh.outputs.mode == 'all'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/sync-knowledge-snapshot.mjs
+
       - name: Validate discovery feed snapshots
         run: node scripts/discover-radar.mjs --validate-feeds
 
@@ -128,7 +134,7 @@ jobs:
           set -euo pipefail
           TARGET_PATHS=()
           if [ "$REFRESH_MODE" != "feeds" ]; then
-            TARGET_PATHS+=(catalog/registry.json catalog/history.json)
+            TARGET_PATHS+=(catalog/registry.json catalog/history.json catalog/knowledge.json)
           fi
           if [ "$REFRESH_MODE" != "catalog" ]; then
             TARGET_PATHS+=(feeds)
@@ -142,7 +148,7 @@ jobs:
 
           CODEX_HOME="$(mktemp -d)"
           export CODEX_HOME
-          trap 'git reset --quiet HEAD -- catalog/registry.json catalog/history.json feeds 2>/dev/null || true; rm -rf "$CODEX_HOME"' EXIT
+          trap 'git reset --quiet HEAD -- catalog/registry.json catalog/history.json catalog/knowledge.json feeds 2>/dev/null || true; rm -rf "$CODEX_HOME"' EXIT
 
           # Install Codex CLI outside the workspace so scripts/adversarial-review.mjs resolves a trusted binary outside CWD.
           CODEX_DIR="${RUNNER_TEMP}/hm-codex"
@@ -159,7 +165,7 @@ jobs:
               git add -- "$target_path"
             fi
           done
-          node scripts/adversarial-review.mjs --pre-commit --focus "Automated Discover Radar refresh: verify only star counts, deltas, metadata, updatedAt in catalog/registry.json, snapshots in catalog/history.json, and sanitized feed snapshots in feeds/*.json changed cleanly."
+          node scripts/adversarial-review.mjs --pre-commit --focus "Automated Discover Radar refresh: verify only star counts, deltas, metadata, updatedAt in catalog/registry.json, snapshots in catalog/history.json, the upstream knowledge snapshot in catalog/knowledge.json, and sanitized feed snapshots in feeds/*.json changed cleanly."
           git reset --quiet HEAD -- "${TARGET_PATHS[@]}"
           echo "status=passed (Codex CLI adversarial review)" >> "$GITHUB_OUTPUT"
 
@@ -177,7 +183,7 @@ jobs:
           CANDIDATES_MD="${RUNNER_TEMP}/discover-candidates.md"
           TARGET_PATHS=()
           if [ "$REFRESH_MODE" != "feeds" ]; then
-            TARGET_PATHS+=(catalog/registry.json catalog/history.json)
+            TARGET_PATHS+=(catalog/registry.json catalog/history.json catalog/knowledge.json)
           fi
           if [ "$REFRESH_MODE" != "catalog" ]; then
             TARGET_PATHS+=(feeds)
@@ -190,7 +196,11 @@ jobs:
 
           # Fail closed if any file outside the intended catalog/feed targets was modified or created
           # before running workspace hooks or scripts with REFRESH_PR_TOKEN.
-          UNEXPECTED_STATUS="$(git status --porcelain -- . ':!catalog/registry.json' ':!catalog/history.json' ':!feeds')"
+          EXCLUSIONS=()
+          for target_path in "${TARGET_PATHS[@]}"; do
+            EXCLUSIONS+=(":!$target_path")
+          done
+          UNEXPECTED_STATUS="$(git status --porcelain -- . "${EXCLUSIONS[@]}")"
           if [ -n "$UNEXPECTED_STATUS" ]; then
             echo "Refusing to proceed: unexpected workspace modifications outside catalog/feeds:" >&2
             echo "$UNEXPECTED_STATUS" >&2
@@ -269,10 +279,11 @@ jobs:
 
           # shellcheck disable=SC2016 # single quotes are intentional: the text must not expand
           PR_BODY="$(printf '%s\n' \
-            'Automated Discover Radar refresh for `catalog/registry.json`, `catalog/history.json`, and `feeds/*.json`.' \
+            'Automated Discover Radar refresh for `catalog/registry.json`, `catalog/history.json`, `catalog/knowledge.json`, and `feeds/*.json`.' \
             '' \
-            '- Refreshed live GitHub `stargazers_count`, `lastPushedAt`, `archived`, and 7d/30d star deltas (weekly/full mode)' \
+            '- Refreshed live GitHub `stargazers_count`, `lastPushedAt`, `archived`, and 7d/30d star deltas (catalog or full mode)' \
             '- Updated rolling catalog star snapshots in `catalog/history.json` and multi-source discovery feed snapshots in `feeds/*.json`' \
+            '- Synced the SHA-256 and schema-checked knowledge snapshot from harness-mgr-data (catalog or full mode)' \
             '- Validated via `validateRegistryPayload()`, `validateFeedPayload()`, `npm run lint`, `npm test`, and Gitleaks (`gitleaks dir` + `.githooks/pre-commit`)' \
             "- Optional Codex adversarial review: ${CODEX_REVIEW_STATUS}" \
             "${MERGE_NOTE}")"
