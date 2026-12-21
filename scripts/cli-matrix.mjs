@@ -2684,6 +2684,13 @@ export const HOST_ISOLATION_SKIP_REASON =
 const REAL_WSL_SKIP_REASON =
   'the case would query the real WSL distributions on this Windows host; pass --allow-real-wsl to run it';
 
+export function queriesRealWsl(command, args) {
+  // Diagnostic bundles scan WSL unless the case disables diagnostics.
+  const collectsDiagnostics =
+    (command === 'bug-report' || args.includes('--bug-report')) && !args.includes('--no-diagnostics');
+  return command === 'wsl' || collectsDiagnostics || args.some((arg) => arg === '--wsl' || arg.startsWith('--wsl='));
+}
+
 // Registered flags that the matrix deliberately does not execute. Every other registered flag needs at
 // least one execution case; `evaluateFlagCoverage` fails a flag that has neither.
 const SKIP_REMOTE_SPAWN = '`hm remote spawn` starts a detached TUI process with a remote-control server';
@@ -2833,13 +2840,8 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     if (filterCommand && c.command !== filterCommand) return;
     if (caseId && c.id !== caseId) return;
     if (!c.skipReason && c.mutatesHost && !hostIsolation) c.skipReason = HOST_ISOLATION_SKIP_REASON;
-    // `bug-report` (and `doctor --bug-report`) with diagnostics reach `collectDiagnosticBundle({ scan: true })`,
-    // which calls `listWslDistros()`. `--no-diagnostics` returns before WSL discovery, so it still runs.
     const args = Array.isArray(c.args) ? c.args : [];
-    const collectsDiagnostics =
-      (c.command === 'bug-report' || args.includes('--bug-report')) && !args.includes('--no-diagnostics');
-    const queriesRealWsl = c.command === 'wsl' || collectsDiagnostics || (Array.isArray(c.args) && c.args.includes('--wsl'));
-    if (!c.skipReason && realWslBlocked && queriesRealWsl && c.category !== 'help' && c.category !== 'invalid') {
+    if (!c.skipReason && realWslBlocked && c.category !== 'help' && c.category !== 'invalid' && queriesRealWsl(c.command, args)) {
       c.skipReason = REAL_WSL_SKIP_REASON;
     }
     // #569: isolate cache writers and keep data status independent of concurrent syncs.

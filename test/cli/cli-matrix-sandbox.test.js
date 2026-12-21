@@ -32,6 +32,7 @@ import {
   splitShellSegments,
   killProcessTree,
   expectedWslShutdownDryRunExit,
+  queriesRealWsl,
   buildExecutionMatrix,
   validateMatrixFilters,
   runExecutionMatrix,
@@ -1032,6 +1033,17 @@ test('cli-matrix-373 R2 P1#1 / R3 P1#1+#3: repair --all is always skipped unless
   assert.equal(res.checks[0].status, 'skip');
   assert.equal(res.checks[0].exitCode, null);
   assert.match(res.checks[0].message, /OS-level host isolation/);
+});
+
+test('#638: the Windows matrix guards both forms of the WSL distro option', () => {
+  for (const flags of [['--wsl'], ['--wsl', 'Ubuntu'], ['--wsl=Ubuntu']]) {
+    assert.equal(queriesRealWsl('update', ['update', 'claude', ...flags, '--dry-run']), true);
+  }
+  assert.equal(queriesRealWsl('update', ['update', 'claude', '--dry-run']), false);
+  const meta = extractCliMetadataFromSource(REPO_ROOT);
+  const cases = buildExecutionMatrix(meta, PLACEHOLDER_SANDBOX, { platform: 'win32' });
+  const empty = cases.find((c) => c.id === 'invalid:update:--wsl= (empty value)');
+  assert.equal(empty.skipReason ?? null, null);
 });
 
 test('cli-matrix-373 R2 P1#2: Windows wsl cases skip real WSL unless --allow-real-wsl is passed', () => {
