@@ -151,7 +151,9 @@ test('labels do not survive missing Preferences steps, retargeted spawn or disco
   for (const feature of ['mcp:hm_hooks', 'mcp:hm_lsp_list', 'cli:remote spawn']) {
     assert.equal(index.has(feature), false, feature);
   }
-  assert.deepEqual([...index.get('modal:settings')], ['smoke-remote:modal-preferences']);
+  assert.deepEqual(index.get('modal:settings'), new Set([
+    'smoke-remote:modal-preferences', 'smoke-remote:sandbox:shortcut-rebind', 'smoke-remote:sandbox:shortcut-reset',
+  ]));
   assert.ok(index.has('mcp:hm_status'));
 });
 
@@ -205,4 +207,20 @@ test('method declarations and parameter callbacks do not invoke same-named MCP h
     await run(noop);
   ` : '');
   assert.equal(index.size, 0);
+});
+
+test('sandbox coverage follows the remote launcher, dispatched journeys and checked controls', () => {
+  const changed = (before, after) => scenarioIndex([], suite =>
+    readFileSync(new URL(`../../scripts/${suite}.mjs`, import.meta.url), 'utf8').replace(before, after));
+  for (const [key, label] of [
+    ['modal:advisor', 'advisor'], ['modal:diff', 'skill-diff'], ['setting:density', 'settings-density'],
+    ['setting:mouse', 'settings-mouse'], ['setting:doctor.askAgent', 'shortcut-reset'],
+  ]) assert.ok(scenarios.get(key)?.has('smoke-remote:sandbox:' + label), key);
+  assert.equal(changed('await runSandboxJourneys(', 'await other(').has('modal:advisor'), false);
+  assert.equal(changed('smoke-journeys.mjs', 'other.mjs').has('modal:advisor'), false);
+  assert.equal(changed('[overlays, diagnostics,', '[overlays,').has('modal:diff'), false);
+  assert.equal(changed("capture('skill-diff', 'diff'", "capture('skill-diff', 'text'")
+    .get('modal:diff')?.has('smoke-remote:sandbox:skill-diff'), false);
+  assert.equal(changed("['mouse', false]", "['other', false]").has('setting:mouse'), false);
+  assert.equal(changed("!config().keybindings?.['doctor.askAgent']", 'true').has('setting:doctor.askAgent'), false);
 });

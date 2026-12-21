@@ -109,10 +109,66 @@ function mcpCalls(tokens) {
 }
 
 // Match tokens, never comments, example strings, or the MCP tools/list inventory.
-function indexSuite(suite, source, add, cli) {
+function suiteTokens(suite, source) {
   const { tokens: parsed, errors } = tokenizeJsWithDiagnostics(source);
   if (errors.length) throw new Error(`Cannot tokenize scripts/${suite}.mjs at line ${errors[0].line}`);
-  const values = parsed.map(t => t.type === 'string' ? ':' + t.value : t.value);
+  return parsed.map(t => t.type === 'string' ? ':' + t.value : t.value);
+}
+
+// The sandbox child dispatches a literal list of journeys. Only count captures
+// inside those functions, and require actual configuration checks for settings.
+function indexJourneys(source, add) {
+  const tokens = suiteTokens('lib/smoke-journeys', source);
+  const loop = tokens.findIndex((_, i) => matches(tokens, i, 'for', '(', 'const', 'journey', 'of', '['));
+  if (loop < 0) return;
+  const end = closing(tokens, loop + 5, '[', ']');
+  if (!matches(tokens, end + 1, ')', '{')) return;
+  const dispatch = tokens.slice(end + 3, closing(tokens, end + 2, '{', '}'));
+  if (!dispatch.some((_, i) => matches(dispatch, i, 'await', 'journey', '(', 'ui', ')'))) return;
+  const names = new Set(tokens.slice(loop + 6, end).filter(t => t !== ','));
+  const record = (key, label) => add(key, 'smoke-remote:sandbox:' + label);
+  for (let i = 0; i < tokens.length; i++) {
+    if (!matches(tokens, i, 'async', 'function') || !names.has(tokens[i + 2])) continue;
+    const start = closing(tokens, i + 3, '(', ')') + 1;
+    if (tokens[start] !== '{') continue;
+    const stop = closing(tokens, start, '{', '}');
+    const body = tokens.slice(start + 1, stop);
+    const has = (...parts) => body.some((_, j) => matches(body, j, ...parts));
+    for (let j = 0; j < body.length; j++) {
+      if (!matches(body, j, 'await', 'capture', '(') || !body[j + 3]?.startsWith(':') ||
+          !matches(body, j + 4, ',') || !body[j + 5]?.startsWith(':') || body[j + 6] !== ',') continue;
+      const label = body[j + 3].slice(1);
+      const modal = body[j + 5].slice(1);
+      record('modal:' + modal, label);
+      if (modal === 'settings' && label === 'shortcut-reset' &&
+          has('config', '(', ')', '.', 'keybindings', '?', '.', '[', ':doctor.askAgent', ']', '=', '=', '=', ':z') &&
+          has('!', 'config', '(', ')', '.', 'keybindings', '?', '.', '[', ':doctor.askAgent', ']')) {
+        record('setting:doctor.askAgent', label);
+      }
+    }
+    const rows = body.findIndex((_, j) => matches(body, j, 'for', '(', 'const', '[', 'name', ',', 'value', ']', 'of', '['));
+    if (rows >= 0) {
+      const last = closing(body, rows + 9, '[', ']');
+      if (!matches(body, last + 1, ')', '{')) continue;
+      const steps = body.slice(last + 3, closing(body, last + 2, '{', '}'));
+      const checks = (...parts) => steps.some((_, j) => matches(steps, j, ...parts));
+      if (checks('await', 'capture', '(', ':settings-', '+', 'name', ',', ':settings', ',') &&
+          checks('config', '(', ')', '[', 'name', ']', '=', '=', '=', 'value') &&
+          checks('config', '(', ')', '[', 'name', ']', '=', '=', '=', 'DEFAULT_CONFIG', '[', 'name', ']')) {
+        for (let j = rows + 10; j < last && body[j] === '['; j += 6) {
+          if (body[j + 1]?.startsWith(':') && body[j + 2] === ',' && body[j + 4] === ']') {
+            const key = body[j + 1].slice(1);
+            record('setting:' + key, 'settings-' + key);
+          }
+        }
+      }
+    }
+    i = stop;
+  }
+}
+
+function indexSuite(suite, source, add, cli, read) {
+  const values = suiteTokens(suite, source);
   const tokens = suite === 'e2e-mcp-smoke' ? mcpCalls(values) : values;
   const literal = i => tokens[i]?.startsWith(':') ? tokens[i].slice(1) : null;
   const at = (i, ...parts) => matches(tokens, i, ...parts);
@@ -126,6 +182,11 @@ function indexSuite(suite, source, add, cli) {
     if (command) cli(suite, action && !action.startsWith('-') ? command + ' ' + action : command, [command, action]);
   }
 
+  if (suite === 'smoke-remote' && has('await', 'runSandboxJourneys', '(') &&
+      has('await', 'execAsync', '(', 'process', '.', 'execPath', ',', '[', 'path', '.', 'join', '(',
+        '__dirname', ',', ':lib', ',', ':smoke-journeys.mjs', ')', ']')) {
+    indexJourneys(read('lib/smoke-journeys'), add);
+  }
   let preferences = false;
   for (let i = 0; i < tokens.length; i++) {
     if (suite === 'e2e-lifecycle-smoke' && at(i, 'runHm', '(', 'sandbox', ',', '[')) invocation(i + 4);
@@ -203,6 +264,6 @@ export function scenarioIndex(cases = matrixCases(), read = readSuite) {
     if (skipReason || category === 'invalid' || category === 'help' || args.includes('--help') || args.includes('-h')) continue;
     cli('cli-matrix', id, args);
   }
-  for (const suite of suites) indexSuite(suite, read(suite), add, cli);
+  for (const suite of suites) indexSuite(suite, read(suite), add, cli, read);
   return index;
 }
