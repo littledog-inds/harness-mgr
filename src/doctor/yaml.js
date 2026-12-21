@@ -67,6 +67,7 @@ function scanYamlFlow(fragment, lineNum, flowStack) {
   return { ok: true, openedQuote: null };
 }
 
+const YAML_DOCUMENT_MARKER = /^(?:---|\.\.\.)(?:\s+#.*)?$/;
 const YAML_BLOCK_SCALAR_RE = /^[|>](?:[+-]\d?|\d[+-]?)?(?:\s+#.*)?$/;
 const YAML_NODE_PROP_ONLY_RE = /^(?:&[^\s,[\]{}]+|![^\s,[\]{}]*)(?:\s+(?:&[^\s,[\]{}]+|![^\s,[\]{}]*))?(?:\s+#.*)?$/;
 
@@ -75,7 +76,7 @@ const YAML_NODE_PROP_ONLY_RE = /^(?:&[^\s,[\]{}]+|![^\s,[\]{}]*)(?:\s+(?:&[^\s,[
  * Rejects tab indentation, unbalanced quotes, unbalanced/mismatched flow brackets,
  * invalid nesting under inline scalar values, and malformed mapping/list lines without printing raw values.
  */
-export function validateYamlSyntax(text) {
+export function validateYamlSyntax(text, statementStarts = null) {
   const lines = String(text ?? '').replace(/^\uFEFF/, '').split(/\r?\n/);
   const flowStack = [];
   let blockScalarIndent = null;
@@ -89,9 +90,7 @@ export function validateYamlSyntax(text) {
 
     if (!trimmed) continue;
 
-    // Leading whitespace check
-    const indentMatch = raw.match(/^([ \t]*)/);
-    const leadingWs = indentMatch ? indentMatch[1] : '';
+    const leadingWs = raw.match(/^[ \t]*/)[0];
 
     if (blockScalarIndent !== null) {
       const spaceCount = leadingWs.replace(/\t/g, '  ').length;
@@ -150,12 +149,11 @@ export function validateYamlSyntax(text) {
     }
 
     if (trimmed.startsWith('#')) {
-      if (parentStack.length > 0) {
-        parentStack[parentStack.length - 1].canContinuePlain = false;
-      }
+      if (parentStack.length) parentStack.at(-1).canContinuePlain = false;
       continue;
     }
-    if (trimmed === '---' || trimmed === '...') {
+    if (indent === 0 && YAML_DOCUMENT_MARKER.test(trimmed)) {
+      statementStarts?.push(idx);
       parentStack.length = 0;
       continue;
     }
@@ -171,6 +169,7 @@ export function validateYamlSyntax(text) {
       continue;
     }
 
+    statementStarts?.push(idx);
     // Sequence item: `-` or `- ...`
     if (trimmed === '-' || /^-\s+/.test(trimmed)) {
       while (parentStack.length > 0 && parentStack[parentStack.length - 1].indent > indent) {
@@ -183,7 +182,7 @@ export function validateYamlSyntax(text) {
       ) {
         parentStack.pop();
       }
-      const parent = parentStack.length > 0 ? parentStack[parentStack.length - 1] : null;
+      const parent = parentStack.at(-1);
       if (parent && parent.hasValue) {
         // In YAML block context, a more-indented line starting with `-` / `- ` after a plain scalar
         // is a folded plain-scalar continuation (e.g. `description: first\n  - second`),
@@ -289,7 +288,7 @@ export function validateYamlSyntax(text) {
       while (parentStack.length > 0 && parentStack[parentStack.length - 1].indent > indent) {
         parentStack.pop();
       }
-      const parent = parentStack.length > 0 ? parentStack[parentStack.length - 1] : null;
+      const parent = parentStack.at(-1);
       if (parent && parent.hasValue) {
         if (parent.canContinuePlain && indent > parent.indent) {
           if (findYamlMappingColon(trimmed) === -1) {
@@ -328,7 +327,7 @@ export function validateYamlSyntax(text) {
       while (parentStack.length > 0 && parentStack[parentStack.length - 1].indent >= indent) {
         parentStack.pop();
       }
-      const parent = parentStack.length > 0 ? parentStack[parentStack.length - 1] : null;
+      const parent = parentStack.at(-1);
       if (parent && parent.hasValue) {
         return {
           valid: false,
@@ -357,9 +356,9 @@ export function validateYamlSyntax(text) {
       continue;
     }
 
-    // Allow indented plain-scalar continuation line only when immediately following an inline plain scalar at smaller indent
-    const topParent = parentStack.length > 0 ? parentStack[parentStack.length - 1] : null;
-    if (topParent && topParent.canContinuePlain && indent > topParent.indent) {
+    const topParent = parentStack.at(-1);
+    if (acceptIndentedMarker(topParent, indent, trimmed)) continue;
+    if (topParent?.canContinuePlain && indent > topParent.indent) {
       const qCheck = checkYamlQuotedScalar(trimmed, lineNum);
       if (!qCheck.ok) return { valid: false, errorLine: qCheck.errorLine, errorMessage: qCheck.errorMessage };
       if (qCheck.openedQuote) {
@@ -393,6 +392,14 @@ export function validateYamlSyntax(text) {
   }
 
   return { valid: true, errorLine: null, errorMessage: null };
+}
+
+// A marker below an empty key is a plain scalar, not a document boundary.
+function acceptIndentedMarker(parent, indent, trimmed) {
+  if (!parent || indent <= parent.indent || parent.hasValue || !YAML_DOCUMENT_MARKER.test(trimmed)) return false;
+  parent.hasValue = true;
+  parent.canContinuePlain = !trimmed.includes('#');
+  return true;
 }
 
 function validateYamlValuePart(val, lineNum, indent, flowStack) {

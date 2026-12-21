@@ -3,7 +3,7 @@ import { IS_WIN, IS_MAC, resolveWindowsExplorerExe } from '../platform.js';
 import { withCliCompanions } from '../desktop-cli-companions.js';
 import { mergeRegistryDesktopApps } from '../desktop-registry.js';
 import { getReproOverlayDesktopApps } from '../repro/overlay.js';
-import { DESKTOP_CATALOG } from './catalog.js';
+import { DESKTOP_CATALOG, getEffectiveDesktopCatalog } from './catalog.js';
 import { isLinuxZedEditorBinary, scanLinuxDesktopApps } from './probe-linux.js';
 import { scanMacDesktopAppsAsync } from './probe-mac.js';
 import { scanWindowsDesktopApps } from './probe-win.js';
@@ -48,7 +48,7 @@ export async function scanDesktopApps(opts = {}) {
         registryApps = [];
       }
     }
-    catalog = mergeRegistryDesktopApps(DESKTOP_CATALOG, registryApps);
+    catalog = getEffectiveDesktopCatalog(opts, mergeRegistryDesktopApps(DESKTOP_CATALOG, registryApps));
   }
   const res = await scanDesktopAppsForCatalog({ ...opts, catalog });
   if (res.aborted || opts.cliCompanions === false) return res;

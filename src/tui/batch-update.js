@@ -1,5 +1,6 @@
 // Shared multi-item host harness update/repair runner and batch outcome formatting for TUI log modals (#1017).
 
+import { approvedUpdateGuard } from './update-gating.js';
 import { getUiGlyphs, icons, sanitizeText } from '../ansi.js';
 
 /**
@@ -82,6 +83,7 @@ function formatSummaryEntryLine(entry) {
  * @param {{
  *   state: Record<string, any>,
  *   items: Array<Record<string, any>>,
+ *   guards?: Array<() => boolean>,
  *   updateHostHarness: (item: any, onLine: any, opts?: any) => Promise<any>,
  *   repairHostHarness?: (item: any, onLine: any, opts?: any) => Promise<any>,
  *   render: () => void,
@@ -95,6 +97,7 @@ function formatSummaryEntryLine(entry) {
 export async function runBatchHarnessUpdates({
   state,
   items,
+  guards: approvals,
   updateHostHarness,
   repairHostHarness,
   render,
@@ -123,6 +126,7 @@ export async function runBatchHarnessUpdates({
   const metaLineOpts = { stream: 'meta', final: true };
 
   const activeModal = state?.modal || null;
+  const guards = approvals || list.map(item => approvedUpdateGuard(state, item, render));
 
   const setBatchState = (current, completed, currentLabel, pct) => {
     if (!activeModal || state?.modal !== activeModal) return;
@@ -186,11 +190,15 @@ export async function runBatchHarnessUpdates({
     render();
     onLine(`\n=== [${i + 1}/${total}] ${verb} ${itemName}${verSuffix ? ` ${verSuffix}` : ''} ===`, false, metaLineOpts);
 
+    if (guards[i]()) {
+      onLine('The update command, target or warnings changed. Review the remaining items.', true, metaLineOpts);
+      return emitCancelled(i, false);
+    }
     let r;
     try {
       r = isRepair
-        ? await repairHostHarness(h, onLine, { runDoctorAfter: true, signal, mutationBatch })
-        : await updateHostHarness(h, onLine, { signal, mutationBatch });
+        ? await repairHostHarness(h, onLine, { runDoctorAfter: true, signal, mutationBatch, cancelIfChanged: guards[i] })
+        : await updateHostHarness(h, onLine, { signal, mutationBatch, cancelIfChanged: guards[i] });
     } catch (err) {
       if (signal?.aborted) {
         return emitCancelled(i, true, itemName);

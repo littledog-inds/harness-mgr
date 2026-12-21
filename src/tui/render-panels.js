@@ -1,3 +1,4 @@
+import { brokenWarnings } from '../knowledge-consumers.js';
 import { activeKey } from '../keybindings.js';
 import { buildWindowedPillBar } from './pill-bar.js';
 import { discoverStatusKey } from '../status-vocab.js';
@@ -898,15 +899,12 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
   const sel = list.length > 0 ? Math.max(0, Math.min(state?.selected?.[slot] ?? 0, list.length - 1)) : 0;
   const item = opts?.itemOverride !== undefined ? opts.itemOverride : list[sel];
   const content = [];
-
   if (!item) {
     content.push(' ' + theme.muted('Select an item to inspect details.'));
     if (opts?.meta) opts.meta.maxScroll = 0;
     return renderBox({
       title: isPopup ? c.bold(theme.accent('Item Details')) : theme.subtle('Inspector'),
-      width,
-      height,
-      content,
+      width, height, content,
       focused: isPopup,
       dimInactive: !isPopup,
     });
@@ -914,6 +912,8 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
 
   const sep = ' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2)));
   const actionFooter = [];
+  const notices = [...brokenWarnings(item, undefined, state), ...(item.deprecations ?? [])];
+  for (const msg of notices) for (const line of wrapText(sanitizeText(msg), innerW - 2)) content.push(' ' + theme.warn(line));
   const heading = () => ` ${c.bold(theme.text(sanitizeText(item.name)))}` +
     (item.vendor ? theme.muted(` · ${sanitizeText(item.vendor)}`) : '');
   const addActions = (hints) => {

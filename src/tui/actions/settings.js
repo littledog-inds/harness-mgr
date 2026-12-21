@@ -1,5 +1,6 @@
 // TUI action controller: settings
 
+import { resetKnowledgeRows } from '../knowledge-refresh.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createSettingsModalState, formatNetworkTimeout, redactRegistryUrl } from '../settings.js';
@@ -12,8 +13,7 @@ import { DEFAULT_CONFIG, getConfigPath, resolveExistingConfigFile } from '../../
 import { clearLocalCachesAndActivityLog, formatClearLocalDataNotice } from '../../local-data.js';
 import { runWithNonBlockingCoordParent } from '../../coord-parents.js';
 import {
-  TAB_FILTERS,
-  TAB_BY_ID,
+  TAB_FILTERS, TAB_BY_ID,
   getEffectiveUi,
   getVisibleTabs,
   redactUrlsInNoticeText,
@@ -29,6 +29,7 @@ function applyClearLocalData(ctx) {
         ctx.cancelActiveRefreshes?.();
         ctx.invalidateCatalogTracker?.();
         ctx.state.latestRemoteRegistry = null;
+        resetKnowledgeRows(ctx.state, ctx.resetDoctor);
         if (ctx.state.wslScans instanceof Map) {
           if (res.ok || res.removed.some((p) => path.basename(p) === 'wsl-cache.json')) ctx.state.wslScans.clear();
         }
@@ -747,7 +748,7 @@ export function createSettingsActions(ctx) {
       onOpenThemeSelector: () => openThemeSelector(),
       onOpenWelcome: () => openWelcomeModal('manual'),
       onOpenAdvisor: () => actions.openAdvisorModal?.(),
-      onClearLocalData: () => applyClearLocalData({ state, cancelActiveRefreshes, invalidateCatalogTracker, invalidateInventory, rebuildDiscoverCatalog, setNotice, render, trackAdvisorOp: core?.trackAdvisorOp }),
+      onClearLocalData: () => applyClearLocalData({ state, resetDoctor: core.resetKnowledgeDoctor, cancelActiveRefreshes, invalidateCatalogTracker, invalidateInventory, rebuildDiscoverCatalog, setNotice, render, trackAdvisorOp: core?.trackAdvisorOp }),
       onOpenAbout: () => actions.openAboutModal(),
       onOpenConfigFile: () => {
         const cfgPath = getConfigPath();

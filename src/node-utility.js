@@ -317,6 +317,8 @@ export async function refreshNodeUtility(row, opts) {
 }
 
 export async function runNodeUtilityUpdate(row, onLine, opts) {
+  const cancelled = { ok: false, cancelled: true, code: 130, error: 'Node.js update approval expired.' };
+  if (opts.cancelIfChanged?.()) return cancelled;
   const fail = (error) => { onLine(error, true); return { ok: false, code: 1, error }; };
   if (!hostProbesAllowed() || !hostProbesAllowed(opts.env)) return fail('Host Node.js updates are disabled in this session.');
   if (!row.updateAction) {
@@ -331,10 +333,12 @@ export async function runNodeUtilityUpdate(row, onLine, opts) {
   if (rt?.managerId === 'tarball') {
     try {
       const { updateNodeTarball } = await import('./node-tarball-update.js');
+      if (opts.cancelIfChanged?.()) return cancelled;
       await updateNodeTarball(row.activePath, rt.activeLts, opts);
       onLine(`Installed Node.js v${rt.activeLts}. The previous release remains available.`, false);
       return { ok: true, code: 0 };
     } catch (err) {
+      if (err?.code === 'APPROVAL_EXPIRED') return cancelled;
       // Native fs errors may contain home paths. Only expose our own diagnostic text.
       return fail(err instanceof NodeTarballError ? err.message : 'Could not update standalone Node.js. Check network access, directory permissions and existing links.');
     }
@@ -348,6 +352,7 @@ export async function runNodeUtilityUpdate(row, onLine, opts) {
   if (selfLock.selfLocked) {
     if (opts.allowDetachedHandoff && selfLock.canHandoff) {
       const plan = buildWindowsNodeHandoffPlan(row, opts);
+      if (opts.cancelIfChanged?.()) return cancelled;
       const handoffRes = await spawnWindowsNodeHandoff(plan, opts);
       if (!handoffRes.ok) return fail(handoffRes.error || 'Failed to launch detached Windows Node.js upgrade.');
       if (handoffRes.dryRun) {
@@ -366,9 +371,12 @@ export async function runNodeUtilityUpdate(row, onLine, opts) {
     return { ok: false, code: 1, selfLocked: true, handoffRequired: selfLock.canHandoff, error: msg };
   }
   const { runInstallerStep } = await import('./doctor-fixers.js');
+  let expired = false;
+  const cancelIfChanged = () => (expired ||= Boolean(opts.cancelIfChanged?.()));
   const result = await applyNodeUpgradeFix({ managerId: rt?.managerId, upgradeSteps: row.updateAction.upgradeSteps }, {
-    runStep: (step) => runInstallerStep(step, { ...opts, onLine }),
+    runStep: (step) => runInstallerStep(step, { ...opts, onLine, cancelIfChanged }),
   });
+  if (expired) return cancelled;
   if (!result.ok) return fail(result.error);
   onLine(result.message, false);
   return { ok: true, code: 0 };

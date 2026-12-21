@@ -17,6 +17,7 @@ import {
 
 export { DEFAULT_KNOWLEDGE_URL, SUPPORTED_KNOWLEDGE_CAPABILITIES, validateKnowledgePack };
 
+const pendingRefresh = new Map();
 const TTL = 6 * 60 * 60 * 1000;
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const tag = value => typeof value === 'string' && /^(?:W\/)?"[!#-~]{0,254}"$/.test(value) ? value : null;
@@ -152,6 +153,8 @@ export async function refreshRemoteKnowledge(opts = {}) {
     return { ...active(ctx, prior), ok: true, offline: true };
   if (!ctx.url) return fallback('Invalid knowledge URL');
   if (!opts.force && prior && Date.now() - prior.time < TTL) return { ...active(ctx, prior), ok: true };
+  const request = Symbol();
+  pendingRefresh.set(ctx.file, request);
   try {
     await prepareCoordParentAsync(false, { signal: opts.signal });
     const marker = readCacheWipeMarkerState(ctx.dir);
@@ -160,6 +163,7 @@ export async function refreshRemoteKnowledge(opts = {}) {
     const { body, sha256, etag, endpoint } = data;
     const record = { body, sha256, etag, endpoint, urlHash: ctx.urlHash, lastSyncedAt: new Date().toISOString() };
     const saved = await withCacheWipeLockAsync(ctx.dir, () => {
+      if (pendingRefresh.get(ctx.file) !== request) return false;
       if (opts.signal?.aborted || marker.status !== 'ok' || hasCacheWipeOccurred(ctx.dir, marker.marker)) return false;
       const current = cacheBytes(ctx);
       if (initialHash !== (current && digest(current))) return !!cached(ctx, current);
@@ -170,5 +174,7 @@ export async function refreshRemoteKnowledge(opts = {}) {
     return result ? { ...active(ctx, result), ok: true } : fallback('Knowledge cache unavailable');
   } catch {
     return fallback('Knowledge sync failed');
+  } finally {
+    if (pendingRefresh.get(ctx.file) === request) pendingRefresh.delete(ctx.file);
   }
 }

@@ -48,6 +48,10 @@ export function findSystemTar(fsOps = fs) {
   throw new NodeTarballError('Install the system tar utility before updating standalone Node.js.');
 }
 
+function checkApproval(opts) {
+  if (opts.cancelIfChanged?.()) throw Object.assign(new Error('Node.js update approval expired.'), { code: 'APPROVAL_EXPIRED' });
+}
+
 async function extractRelease(stage, name, version, opts) {
   const tar = findSystemTar();
   const base = `https://nodejs.org/dist/v${version}/`;
@@ -70,6 +74,7 @@ async function extractRelease(stage, name, version, opts) {
   }
   if (hash.digest('hex') !== hashes[0][1]) throw new NodeTarballError('Node.js archive SHA-256 mismatch.');
   // Only the verified official archive reaches the system tar. Ignore ambient TAR_OPTIONS and PATH.
+  checkApproval(opts);
   const res = await captureSubprocess(tar, ['-xzf', archive, '--no-same-owner', '--', name], {
     cwd: stage, env: { PATH: '/usr/bin:/bin' }, signal: opts.signal, timeoutMs: 120000,
   });
@@ -126,6 +131,7 @@ export async function updateNodeTarball(activePath, version, opts = {}) {
   try {
     if (optionalStat(dest)) throw new NodeTarballError('The target release directory already exists.');
     await extractRelease(lock, name, version, opts);
+    checkApproval(opts);
     opts.signal?.throwIfAborted();
     if (checkedTarballLocation(activePath, opts.homeDir).root !== loc.root) throw new NodeTarballError('The active Node.js install changed.');
     const extracted = path.join(lock, name);

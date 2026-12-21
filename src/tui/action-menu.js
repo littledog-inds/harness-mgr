@@ -1,11 +1,11 @@
+import { withMutationApproval } from '../mutation-approval.js';
 import { buildDiscoverInstallAction } from './actions/install.js';
 import { skillSizeActions } from './skill-size.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { IS_WIN, normalizeFsPath } from '../platform.js';
 import {
-  formatSkillVersionTag,
-  resolveSkillDuplicateStatus,
+  formatSkillVersionTag, resolveSkillDuplicateStatus,
   buildEcosystemActionMenu,
 } from './ecosystem.js';
 import { c, theme, sanitizeText, wrapText, getIconMode } from '../ansi.js';
@@ -30,7 +30,7 @@ import {
 import { getTabId, resolveRefreshTarget } from './state.js';
 import { appendDoctorLspActions } from './doctor-lsp.js';
 import { resolveInstalledOwnedUpdate, runOwnedTargetUpdate } from './owned-update.js';
-import { buildHostUpdateMenuAction, buildWslUpdateMenuAction } from './update-gating.js';
+import { buildHostUpdateMenuAction, buildWslUpdateMenuAction, withVersionWarning } from './update-gating.js';
 import { maybeOpenWindowsNodeHandoff } from './node-handoff-modal.js';
 import { assembleActionMenu } from './action-menu-model.js';
 import { canOfferUninstall } from './actions/uninstall.js';
@@ -470,7 +470,7 @@ export function createActionMenuController({ state, services, core, actions }) {
     } else if (tabId === 'installed' && item.kind === 'wsl-harness') {
       title = `${item.harness.name} (${item.distro.name})`;
       subtitle = `v${item.harness.installedVersion || '—'} · ${item.harness.activePath || '—'}`;
-      const wslUpdAct = buildWslUpdateMenuAction({ item, state, runInModal, updateWslHarness, setNotice });
+      const wslUpdAct = buildWslUpdateMenuAction({ item, state, render, runInModal, updateWslHarness, setNotice });
       if (wslUpdAct) actions.push(wslUpdAct);
       actions.push({
         label: 'Rescan WSL distro',
@@ -603,7 +603,7 @@ export function createActionMenuController({ state, services, core, actions }) {
       const utilUpdAct =
         item.itemKind === 'utility'
           ? buildHostUpdateMenuAction({
-              item,
+              item, render,
               state,
               runInModal,
               updateHostHarness,
@@ -621,7 +621,7 @@ export function createActionMenuController({ state, services, core, actions }) {
           if (parentHarness && doesParentHarnessOwnBundledUtility(parentHarness, item)) {
             const parentName = parentHarness.name || item.bundledByHarnessName || parentHarness.id;
             const parentUpdateAct = parentHarness.updateAction?.cmd ? parentHarness.updateAction : null;
-            const parentDefaultAct = !parentUpdateAct && parentHarness.defaultInstall?.cmd ? parentHarness.defaultInstall : null;
+            const parentDefaultAct = !parentUpdateAct && !parentHarness.updateAction?.requiresRescan && parentHarness.defaultInstall?.cmd ? parentHarness.defaultInstall : null;
             const needsParentRepair = parentHarness.health === 'needs-repair' || Boolean(parentUpdateAct?.isRepair);
             const parentTarget = cloneParentHarnessWithActivePath(parentHarness);
             if (needsParentRepair) {
@@ -658,20 +658,20 @@ export function createActionMenuController({ state, services, core, actions }) {
                 actions.push({
                   label: `Update parent harness (${parentName})`,
                   hint: parentHint,
-                  run: () =>
+                  run: withVersionWarning(parentHarness, state, cancelIfChanged =>
                     runInModal(
                       `Updating ${parentName}`,
                       (onLine, signal) =>
                         parentUpdateAct
-                          ? updateHostHarness(parentTarget, onLine, { signal })
-                          : installDiscoverHarness(parentTarget, onLine, { signal }),
+                          ? withMutationApproval(updateHostHarness)(parentTarget, onLine, { signal, cancelIfChanged })
+                          : withMutationApproval(installDiscoverHarness)(parentTarget, onLine, { signal, cancelIfChanged }),
                       {
                         actionLabel: `Updating ${parentName}`,
                         commandLabel: parentHint,
                         beforeVersion: parentHarness.installedVersion || null,
                         versionTarget: { kind: 'harness', id: parentHarness.id, name: parentName },
                       }
-                    ),
+                    ), render),
                 });
               }
             }
@@ -849,7 +849,7 @@ export function createActionMenuController({ state, services, core, actions }) {
       title = item.name;
       subtitle = `${item.source || 'installed'} · v${item.installedVersion || '?'}`;
       const hostUpdAct = buildHostUpdateMenuAction({
-        item,
+        item, render,
         state,
         runInModal,
         updateHostHarness,

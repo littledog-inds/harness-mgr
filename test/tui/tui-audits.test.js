@@ -536,7 +536,7 @@ test('#811.3: Installed tab gates WSL u/hints on updateLabel and routes updatabl
   };
   const wslUpdatable = {
     ...wslManual,
-    harness: { ...wslManual.harness, updateLabel: 'npm i -g @anthropic-ai/claude-code', updateNote: null },
+    harness: { ...wslManual.harness, id: 'claude-npm', updateLabel: 'npm i -g @anthropic-ai/claude-code', updateNote: null },
   };
   state.wslInfo = {
     available: true,

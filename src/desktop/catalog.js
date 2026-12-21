@@ -1,3 +1,5 @@
+import { activeKnowledge } from '../knowledge-consumers.js';
+import { mergeDesktopSignatures } from './knowledge.js';
 import path from 'node:path';
 import { attachCliCompanions } from '../desktop-cli-companions.js';
 import { REX_DOCS_URL, resolveRexWindowsClientPaths } from '../desktop-rex.js';
@@ -533,3 +535,10 @@ export const LINUX_DESKTOP_SPECS = {
     desktopRe: /(?:^|[-.])superlogical[-.]?rex(?:\.desktop|$)|^com\.superlogical\.rex(?:\.desktop|$)|^superlogical rex$/i,
   },
 };
+
+/** @param {Record<string, any>} [opts] */
+export function getEffectiveDesktopCatalog(opts = {}, catalog = DESKTOP_CATALOG) {
+  const patches = activeKnowledge().desktopApps;
+  if (!patches?.length) return catalog;
+  return catalog.map(entry => mergeDesktopSignatures(entry, patches.find(p => p.id === entry.id), opts, LINUX_DESKTOP_SPECS[entry.id]));
+}

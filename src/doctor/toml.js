@@ -166,7 +166,7 @@ function validateTomlKeyPath(keyStr) {
  * Checks balanced quotes/brackets, valid `[section]` / `[[array]]` headers, escape sequences,
  * and valid `key = value` assignments without ever embedding raw values in error messages.
  */
-export function validateTomlSyntax(text) {
+export function validateTomlSyntax(text, statementStarts = null) {
   const lines = String(text ?? '').replace(/^\uFEFF/, '').split(/\r?\n/);
   let multilineQuote = null; // '"""' or "'''"
   let multilineStartLine = null;
@@ -241,6 +241,7 @@ export function validateTomlSyntax(text) {
       continue;
     }
 
+    statementStarts?.push(idx);
     // Section header: [section] or [[section]]
     if (trimmed.startsWith('[')) {
       const stripped = stripTomlLineComment(trimmed);

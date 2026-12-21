@@ -142,6 +142,8 @@ export async function planInstallFix(item, opts = {}) {
  * @returns {Promise<{ ok: boolean, error?: string }>}
  */
 export async function runInstallerStep(act, opts = {}) {
+  const cancelled = { ok: false, error: 'Installer approval expired.' };
+  if (opts.cancelIfChanged?.()) return cancelled;
   const args = Array.isArray(act.args) ? act.args : [];
   if (typeof opts.runCommand === 'function') {
     const res = await opts.runCommand(act.cmd, args, { signal: opts.signal, onLine: opts.onLine });
@@ -159,6 +161,7 @@ export async function runInstallerStep(act, opts = {}) {
   if (!resolvedCmd.ok || !resolvedCmd.path) {
     return { ok: false, error: resolvedCmd.error || `Installer "${act.cmd}" not found on PATH` };
   }
+  if (opts.cancelIfChanged?.()) return cancelled;
   const res = await runStreamingCommand(resolvedCmd.path, args, {
     onLine: opts.onLine || (() => {}),
     signal: opts.signal,

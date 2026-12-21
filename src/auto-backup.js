@@ -1,5 +1,5 @@
 // Automatic change-detected & pre-mutation backups (Issue #259). Restore is never automatic.
-
+import { withMutationApproval } from './mutation-approval.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -1051,22 +1051,22 @@ export function createGuardedMutators(updater, selfUpdate, pathStore = {}) {
   const warnToLog = (message, _target, onLine) => onLine?.(message, true);
   const harnessTargets = (h) => harnessBackupTargetsAsync([h?.id]);
   return {
-    updateHostHarness: withPreMutationSnapshot('update', harnessTargets, updater.updateHostHarness, {
+    updateHostHarness: withPreMutationSnapshot('update', harnessTargets, withMutationApproval(updater.updateHostHarness), {
       onWarn: warnToLog,
       when: (h) => Boolean(h?.updateAction?.cmd) && ['harness', 'cli', 'tui'].includes(h.kind ?? h.itemKind ?? 'harness'),
     }),
-    repairHostHarness: withPreMutationSnapshot('repair', harnessTargets, updater.repairHostHarness, {
+    repairHostHarness: withPreMutationSnapshot('repair', harnessTargets, withMutationApproval(updater.repairHostHarness), {
       onWarn: warnToLog,
       when: (h) => Boolean(h?.repairAction?.cmd),
     }),
     // A reinstall for the host architecture can rewrite the harness config, like an update.
-    fixHarnessArch: withPreMutationSnapshot('arch-fix', harnessTargets, updater.fixHarnessArch, {
+    fixHarnessArch: withPreMutationSnapshot('arch-fix', harnessTargets, withMutationApproval(updater.fixHarnessArch), {
       onWarn: warnToLog,
       when: (h) => Boolean(h?.fixArchAction?.cmd) && !h.fixArchAction.isCheckOnly,
     }),
     // Reinstalling a harness over an existing copy can migrate its config. A fresh install of
     // anything else writes binaries and packages, which backups exclude by design.
-    installDiscoverHarness: withPreMutationSnapshot('install', harnessTargets, updater.installDiscoverHarness, {
+    installDiscoverHarness: withPreMutationSnapshot('install', harnessTargets, withMutationApproval(updater.installDiscoverHarness), {
       onWarn: warnToLog,
       when: (h, _onLine, opts) =>
         Boolean(h?.defaultInstall?.cmd) && isKnownBackupHarness(h?.id) && Boolean(h?.alreadyInstalled || h?.installed || opts?.replacesInPlace),

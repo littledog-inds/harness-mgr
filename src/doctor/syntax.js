@@ -1,3 +1,4 @@
+import { deprecatedKeys } from './knowledge.js';
 // Doctor submodule: syntax.js
 
 import path from 'node:path';
@@ -263,6 +264,9 @@ export function validateConfigSyntax(opts = {}) {
       res = { valid: true, errorLine: null, errorMessage: null };
     }
 
+    if (res.valid && opts.onDeprecatedKey) {
+      for (const item of deprecatedKeys(raw, fmt, target)) opts.onDeprecatedKey(item);
+    }
     results.push({
       filePath: target.filePath,
       harness: target.harness || 'unknown',

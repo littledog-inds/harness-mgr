@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { getHostArch, readMachOArch, evaluateArchMatch } from '../arch.js';
-import { DESKTOP_CATALOG } from './catalog.js';
+import { getEffectiveDesktopCatalog } from './catalog.js';
 import { withCompanionBinaries, withCompanionBinariesAsync } from './companions.js';
 import { parseInfoPlist } from './plist.js';
 import {
@@ -295,11 +295,12 @@ function evaluateMacCatalogEntry(entry, ctx) {
     };
   }
 
-  // Standalone macOS Ollama runtime fallback (Homebrew / CLI-only installs without Ollama.app)
-  if (entry.id === 'ollama') {
-    const bins = Array.isArray(ollamaBins)
+  // Standalone macOS runtime fallback (including CLI-only Ollama installs).
+  if (entry.id === 'ollama' || entry.knowledgeBins?.length) {
+    const defaults = Array.isArray(ollamaBins)
       ? ollamaBins
       : ['/opt/homebrew/bin/ollama', '/usr/local/bin/ollama', path.join(home, '.local', 'bin', 'ollama')];
+    const bins = [...(entry.knowledgeBins || []), ...(entry.id === 'ollama' ? defaults : [])];
     for (const bin of bins) {
       if (signal?.aborted) return null;
       try {
@@ -332,7 +333,7 @@ function evaluateMacCatalogEntry(entry, ctx) {
           arm64Note: archNote,
           launchAction: null,
         };
-      } catch { /* skip inaccessible Ollama binary candidate */ }
+      } catch { /* skip inaccessible macOS binary candidate */ }
     }
   }
 
@@ -360,7 +361,7 @@ export function scanMacDesktopApps(opts = {}) {
     ? opts.appDirs
     : ['/Applications', path.join(home, 'Applications')];
   const openBin = typeof opts.openBin === 'string' && opts.openBin ? opts.openBin : '/usr/bin/open';
-  const catalog = Array.isArray(opts.catalog) ? opts.catalog : DESKTOP_CATALOG;
+  const catalog = Array.isArray(opts.catalog) ? opts.catalog : getEffectiveDesktopCatalog({ ...opts, platform: 'darwin' });
 
   const dirIndexes = [];
   for (const dir of appDirs) {
@@ -434,7 +435,7 @@ export async function scanMacDesktopAppsAsync(opts = {}) {
     ? opts.appDirs
     : ['/Applications', path.join(home, 'Applications')];
   const openBin = typeof opts.openBin === 'string' && opts.openBin ? opts.openBin : '/usr/bin/open';
-  const catalog = Array.isArray(opts.catalog) ? opts.catalog : DESKTOP_CATALOG;
+  const catalog = Array.isArray(opts.catalog) ? opts.catalog : getEffectiveDesktopCatalog({ ...opts, platform: 'darwin' });
 
   const dirIndexes = [];
   let workUnits = 0;

@@ -2590,6 +2590,21 @@ test('#213 round-3 fix 3: Action Menu substitutes verified parentHarness.activeP
   assert.equal(capturedUpdates[0].updateAction.cmd, hermesExe);
   assert.equal(updateState.harnesses[0].updateAction.cmd, 'hermes', 'Must clone parentHarness without mutating state');
 
+  const parent = updateState.harnesses[0];
+  parent.updateAction = null;
+  parent.defaultInstall = { cmd: 'npm', args: ['install', '-g', 'demo'] };
+  const parentAction = () => {
+    makeCtrl(updateState, {}).openActionMenu();
+    return updateState.actionMenu.actions.find(a => a.label === 'Update parent harness (Hermes Agent)');
+  };
+  const pending = parentAction();
+  assert.ok(pending);
+  parent.defaultInstall = { cmd: 'npm', args: ['install', '-g', 'other'] };
+  await pending.run();
+  assert.match(updateState.statusMessage, /target changed/);
+  parent.updateAction = { cmd: null, requiresRescan: true };
+  assert.equal(parentAction(), undefined);
+
   // Off-PATH parent repair + doctor action
   const capturedRepairs = [];
   const repairState = createInitialTuiState({

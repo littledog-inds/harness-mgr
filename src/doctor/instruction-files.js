@@ -1,3 +1,4 @@
+import { knowledgeLimit } from './knowledge.js';
 // Doctor: bounded, symlink-safe readers and collectors for instruction, rule, and skill files.
 
 import fs from 'node:fs';
@@ -403,13 +404,13 @@ export function claudeSettingsEnableAgentsMd(obj) {
 }
 
 export function readCodexProjectDocConfig(codexHomeDir) {
-  const defaults = { maxBytes: DEFAULT_CODEX_PROJECT_DOC_MAX_BYTES, fallbackFilenames: [] };
+  const defaults = { maxBytes: knowledgeLimit('instructionBytes', 'codex', DEFAULT_CODEX_PROJECT_DOC_MAX_BYTES), fallbackFilenames: [] };
   if (!codexHomeDir || isRemoteOrWslUncPathLocal(codexHomeDir)) return defaults;
   const tomlPath = path.join(codexHomeDir, 'config.toml');
   const raw = readConfigTextNoFollowSafe(tomlPath, MAX_CONFIG_VALIDATION_BYTES);
   if (raw === null) return defaults;
 
-  let maxBytes = DEFAULT_CODEX_PROJECT_DOC_MAX_BYTES;
+  let maxBytes = defaults.maxBytes;
   const fallbackFilenames = [];
   const seenFallback = new Set();
   const addFallbackNames = (arr) => {

@@ -1,3 +1,4 @@
+import { activeKnowledge } from '../knowledge-consumers.js';
 import path from 'node:path';
 import { getConfigDir, IS_WIN } from '../platform.js';
 import { readCacheWipeMarkerState, hasCacheWipeOccurred } from '../fs-safe.js';
@@ -229,6 +230,7 @@ export class InventoryController {
       return;
     }
     const inMem = cachedDoctorWorkerModule.computeInMemoryDoctorDiagnostics({
+      advisories: activeKnowledge().doctor?.advisories,
       harnesses: state.harnesses,
       artifacts: state.artifacts,
       ecosystem: state.ecosystem,
@@ -273,6 +275,7 @@ export class InventoryController {
     } else {
       const doctorMod = await loadDoctorWorkerModule();
       const inMem = doctorMod.computeInMemoryDoctorDiagnostics({
+        advisories: activeKnowledge().doctor?.advisories,
         harnesses: state.harnesses,
         artifacts: state.artifacts,
         ecosystem: state.ecosystem,

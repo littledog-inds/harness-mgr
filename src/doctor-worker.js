@@ -1,6 +1,6 @@
 // Worker-thread runner + pure in-memory inventory diagnostics for Doctor (Issue #267).
 // Zero runtime dependencies; uses Node stdlib only (node:worker_threads, node:path).
-
+import { knowledgeAdvisories } from './doctor/knowledge.js';
 import { largeSkillFindings } from './skill-overlap.js';
 import path from 'node:path';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
@@ -71,7 +71,7 @@ const SEVERITY_RANK = Object.freeze({ error: 0, warn: 1, info: 2 });
  */
 export const IN_MEMORY_DOCTOR_KINDS = Object.freeze(
   new Set([
-    'repair',
+    'repair', 'knowledge-advisory',
     'path',
     'duplicate',
     'arch',
@@ -219,7 +219,7 @@ function summarizeDoctorItems(items, nativeDoctorTargets, baseSummary = null) {
  *   desktopInfo?: any,
  *   detectDesktopApps?: boolean,
  *   utilities?: any[],
- *   pinnedSkillOverrides?: Record<string, any>,
+ *   pinnedSkillOverrides?: Record<string, any>, advisories?: any[],
  *   platform?: string,
  *   keepLatestOldBackup?: boolean,
  * }} [opts]
@@ -231,11 +231,11 @@ export function computeInMemoryDoctorDiagnostics({
   desktopInfo = null,
   detectDesktopApps = false,
   utilities = [],
-  pinnedSkillOverrides,
+  pinnedSkillOverrides, advisories = [],
   platform,
   keepLatestOldBackup = true,
 } = {}) {
-  let items = [];
+  let items = knowledgeAdvisories(harnesses, { platform }, advisories);
 
   for (const h of harnesses || []) {
     if (!h || typeof h !== 'object') continue;
@@ -557,7 +557,7 @@ export function mergeDoctorDiagnostics(inMemoryDiag, fsDiag = null) {
   });
 
   return {
-    items: mergedItems,
+    items: mergedItems, ...(fsRes?.knowledgeStale ? { knowledgeStale: true } : {}),
     summary,
     configSyntax: Array.isArray(fsRes?.configSyntax) ? fsRes.configSyntax : [],
     pathHygiene: fsRes?.pathHygiene || createEmptyPathHygiene(),

@@ -594,6 +594,7 @@ test('#150: mid-flight SIGTERM on `hm refresh` cancels promptly, exits 143, and 
             format: 'module',
             shortCircuit: true,
             source: \`
+              export { VALID_PLATFORMS, validateInstallAction, readResponseBytesLimited } from \${JSON.stringify(url + '?helpers')};
               export async function refreshRemoteRegistry(opts = {}) {
                 return await new Promise((resolve) => {
                   const t = setTimeout(() => resolve({ ok: true }), 10000);
@@ -696,7 +697,7 @@ test('#150: mid-flight SIGINT on `hm update --all` passes signal to updateHostHa
           return {
             format: 'module',
             shortCircuit: true,
-            source: 'export async function checkLatestVersions() {}',
+            source: 'export { compareSemver } from ' + JSON.stringify(url + '?helpers') + '; export async function checkLatestVersions() {}',
           };
         }
         if (url.endsWith('/src/updater.js')) {
@@ -804,7 +805,7 @@ test('#150: 2nd SIGINT during hung update skips cleanup and force-exits immediat
           return {
             format: 'module',
             shortCircuit: true,
-            source: 'export async function checkLatestVersions() {}',
+            source: 'export { compareSemver } from ' + JSON.stringify(url + '?helpers') + '; export async function checkLatestVersions() {}',
           };
         }
         if (url.endsWith('/src/updater.js')) {

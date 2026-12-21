@@ -1,3 +1,4 @@
+import { brokenWarnings, warningFields, deprecationNotices } from '../knowledge-consumers.js';
 import { resolveStatusBadgeKey } from '../status-vocab.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -76,8 +77,7 @@ export async function cmdRefresh(ctx) {
   });
 
   let compareSemver;
-  let getRegistryStatus;
-  let readCachedRemoteRegistry;
+  let getRegistryStatus, readCachedRemoteRegistry;
   let harnesses;
   let registryRes;
   let selfUpdateRes;
@@ -123,6 +123,7 @@ export async function cmdRefresh(ctx) {
     [harnesses, registryRes, selfUpdateRes] = await raceWithAbort(
       Promise.all([
         (async () => {
+          await import('../knowledge.js').then(m => m.refreshRemoteKnowledge({ force: true, signal }));
           throwIfAborted(signal);
           const versionCacheDir =
             typeof getVersionCachePath === 'function' ? path.dirname(getVersionCachePath()) : null;
@@ -424,8 +425,7 @@ export async function cmdStatus(ctx, force = false, opts = {}) {
     iconMode: ctx.cliIconOverride || undefined,
   });
 
-  let scanController = null;
-  let onParentAbort = null;
+  let scanController = null, onParentAbort = null;
   let attachDesktopApps;
   let compareSemver;
   let getHostArch;
@@ -544,7 +544,7 @@ export async function cmdStatus(ctx, force = false, opts = {}) {
       JSON.stringify(
         {
           schemaVersion: JSON_SCHEMA_VERSION,
-          harnesses,
+          harnesses: harnesses.map(h => ({ ...h, ...warningFields(h) })),
           artifacts,
           desktopApps: desktopInfo?.installed || [],
           utilities: installedUtilities,
@@ -565,6 +565,7 @@ export async function cmdStatus(ctx, force = false, opts = {}) {
   }
 
   if (isPlainMode(ctx)) {
+    for (const h of harnesses) for (const warning of brokenWarnings(h)) console.error(cleanSingleLine(warning));
     const installed = harnesses.filter((h) => h.installed);
     writePlainRecords(
       installed.map((h) => [
@@ -648,11 +649,10 @@ export async function cmdStatus(ctx, force = false, opts = {}) {
           h.source || '—',
           notes.join(' · '),
         ],
-        statusCols,
-        2,
-        1
+        statusCols, 2, 1
       )
     );
+    for (const notice of [...brokenWarnings(h), ...deprecationNotices(h)]) console.log(c.yellow(cleanSingleLine(notice)));
   }
 
   const { outdated, manualOutdated, skippedOutdated } = countHarnessUpdates(installed, compareSemver);

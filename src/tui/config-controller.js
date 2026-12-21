@@ -1,3 +1,4 @@
+import { activeKnowledge } from '../knowledge-consumers.js';
 import { canHover } from './hover-controller.js';
 import { recordTuiActivity } from './actions.js';
 import { readRemoteControlConfig } from '../remote/policy.js';
@@ -156,6 +157,7 @@ export class ConfigController {
     if (!hasSnaps && feedSnapshots && Object.keys(feedSnapshots).length > 0) {
       state.discoverFeedSnapshots = feedSnapshots;
     }
+    state.knowledgeDeprecations = activeKnowledge().deprecations || [];
     state.discoverCatalog = buildDiscoverCatalog(state, {
       registry: state.latestRemoteRegistry || undefined,
       config: state.config,

@@ -653,11 +653,12 @@ test('#1281: repeated cancellation cannot run a rebound update after the prompt 
   const config = normalizeConfig({ keybindings: { 'global.icons': 'z', 'installed.update': 'n' } });
   const state = createInitialTuiState({ config, confirm: { selected: 0 } });
   const calls = [];
+  state.harnesses = [{ id: 'example', name: 'Example', updateAction: { cmd: 'example' }, health: 'outdated' }];
   const dispatch = createKeypressHandler({
     state, services: {}, runtime: { lastHitMap: {} }, actionMenu: {}, actions: {},
     core: {
       isSmallTerminal: () => false, render() {},
-      getActiveItem: () => ({ name: 'Example', updateAction: { cmd: 'example' }, health: 'outdated' }),
+      getActiveItem: () => state.harnesses[0],
       runInModal: (title) => calls.push(title),
     },
   });
@@ -678,11 +679,12 @@ test('#1281: x remains available to cancel and cannot start an update even after
   assert.deepEqual(changeShortcut(config.keybindings, 'installed.dedupe', 'default'), { bindings: {}, error: '' });
   const state = createInitialTuiState({ config });
   const controller = new AbortController();
+  state.harnesses = [{ id: 'example', name: 'Example', updateAction: { cmd: 'example' }, health: 'outdated' }];
   const dispatch = createKeypressHandler({
     state, services: {}, runtime: { lastHitMap: {}, lastRows: 30 }, actionMenu: {}, actions: {},
     core: {
       isSmallTerminal: () => false, render() {},
-      getActiveItem: () => ({ name: 'Example', updateAction: { cmd: 'example' }, health: 'outdated' }),
+      getActiveItem: () => state.harnesses[0],
       runInModal: () => { state.modal = { running: true, lines: [], controller }; },
     },
   });

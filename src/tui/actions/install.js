@@ -1,5 +1,8 @@
+import { approvedInstall, cancelChangedInstall } from '../install-guard.js';
+import { guardUpdateConfirmation } from '../update-gating.js';
 // TUI action controller: install
 
+import { brokenWarnings } from '../../knowledge-consumers.js';
 import { c, theme, sanitizeText, icons } from '../../ansi.js';
 import { isOfflineMode } from '../../net.js';
 import { enforceBashPipefail } from '../../updater.js';
@@ -171,10 +174,8 @@ export function createInstallActions(ctx) {
         ],
         ...confirmExtras,
         onConfirm: async ({ toggles = null } = {}) => {
-          const installStep =
-            typeof services.runStandaloneDiscoverInstall === 'function'
-              ? services.runStandaloneDiscoverInstall
-              : installDiscoverHarness;
+          if (cancelChangedInstall(state, [item], render)) return;
+          const installStep = services.runStandaloneDiscoverInstall || installDiscoverHarness;
           await runInModal(
             `Installing ${total} steps → ${item.name}`,
             withHarnessSetup(async (onLine, signal) => {
@@ -217,8 +218,8 @@ export function createInstallActions(ctx) {
                 };
               }
               onLine(`\n=== Step ${total}/${total}: Installing ${item.name} ===`, false);
-              // The target step resolves its installer and child environment outside the active checkout as well
-              const res = await installStep(run.target || item, onLine, {
+              if (cancelChangedInstall(state, [item], render)) return { ok: false, cancelled: true };
+              const res = await approvedInstall(state, item, render, installStep)(run.target || item, onLine, {
                 signal,
                 ...(run.env ? { env: run.env } : {}),
               });
@@ -249,14 +250,13 @@ export function createInstallActions(ctx) {
       ],
       ...confirmExtras,
       onConfirm: async ({ toggles = null } = {}) => {
+        if (cancelChangedInstall(state, [item], render)) return;
         await runInModal(
           `Installing ${item.name}`,
           // Resolve the installer outside the active checkout even when no prerequisite is missing
           withHarnessSetup(
             (onLine, signal) =>
-              (typeof services.runStandaloneDiscoverInstall === 'function'
-                ? services.runStandaloneDiscoverInstall
-                : installDiscoverHarness)(item, onLine, { signal }),
+              approvedInstall(state, item, render, services.runStandaloneDiscoverInstall || installDiscoverHarness)(item, onLine, { signal }),
             toggles
           ),
           {
@@ -293,6 +293,7 @@ export function createInstallActions(ctx) {
         `Command: ${theme.accent2(wslCmd)}`,
       ],
       onConfirm: async () => {
+        if (cancelChangedInstall(state, [item], render)) return;
         if (isOfflineMode({ env })) {
           setNotice('warn', 'Offline mode is active (--offline / HM_OFFLINE=1 / offlineMode); WSL package installs are disabled.');
           render();
@@ -300,7 +301,7 @@ export function createInstallActions(ctx) {
         }
         await runInModal(
           `Installing ${item.name} in WSL (${distroName})`,
-          (onLine, signal) => runStreamingCommand(cmd, args, { onLine, signal }),
+          (onLine, signal) => cancelChangedInstall(state, [item], render) ? { ok: false, cancelled: true } : runStreamingCommand(cmd, args, { onLine, signal }),
           {
             actionLabel: `Installing ${item.name} in WSL (${distroName})`,
             commandLabel: wslCmd,
@@ -354,7 +355,6 @@ export function createInstallActions(ctx) {
   }
 
   function confirmBatchUpdateInstalled(targets) {
-    // Only queue items whose mode (repair or update) has a runnable command; the rest would fail in the modal (#441).
     const items = targets.filter((h) =>
       h?.health === 'needs-repair' && h.repairAction?.cmd ? true : Boolean(h?.updateAction?.cmd)
     );
@@ -370,17 +370,18 @@ export function createInstallActions(ctx) {
       lines: [
         `Queued ${items.length} host harness(es) for sequential update/repair:`,
         '',
-        ...items.map((h, i) => {
+        ...items.flatMap((h, i) => {
           const isRepair = h.health === 'needs-repair' && h.repairAction?.cmd;
           const act = isRepair ? h.repairAction : h.updateAction;
           const modeTag = isRepair ? theme.err('repair') : theme.ok('update');
-          return `${i + 1}. ${c.bold(theme.text(sanitizeText(h.name)))} [${modeTag}] → ${theme.accent2(sanitizeText(act?.label || 'auto'))}`;
+          return [`${i + 1}. ${c.bold(theme.text(sanitizeText(h.name)))} [${modeTag}] → ${theme.accent2(sanitizeText(act?.label || 'auto'))}`,
+            ...brokenWarnings(h, undefined, state).map(w => theme.warn(sanitizeText(w)))];
         }),
         ...(skippedCount > 0
           ? ['', theme.muted(`Skipped ${skippedCount} item(s) with no automatic update command.`)]
           : []),
       ],
-      onConfirm: async () => {
+      onConfirm: guardUpdateConfirmation(state, items, render, async guards => {
         clearBatchSelection(state);
         const cmdSummary = items
           .map((h) => (h.health === 'needs-repair' && h.repairAction?.cmd ? h.repairAction.label : h.updateAction?.label))
@@ -390,7 +391,7 @@ export function createInstallActions(ctx) {
           `Update Selected (${items.length})`,
           (onLine, signal) =>
             runBatchHarnessUpdates({
-              state,
+              state, guards,
               items,
               updateHostHarness,
               repairHostHarness,
@@ -402,7 +403,7 @@ export function createInstallActions(ctx) {
             }),
           { commandLabel: cmdSummary || null }
         );
-      },
+      }),
     };
     render();
   }
@@ -469,6 +470,7 @@ export function createInstallActions(ctx) {
       ],
       ...(batchToggles.length > 0 ? { toggles: batchToggles, togglesTitle: 'Harnesses (1-9 toggle, a = all):' } : {}),
       onConfirm: async ({ toggles = null } = {}) => {
+        if (cancelChangedInstall(state, items, render)) return;
         const checkedIds = (toggles || []).filter((t) => t.checked).map((t) => t.id);
         const mcpIds = checkedIds.filter((id) => mcpIdSet.has(id));
         const skillIds = checkedIds.filter((id) => skillIdSet.has(id));
@@ -504,6 +506,7 @@ export function createInstallActions(ctx) {
               return { ok: false, cancelled: true };
             }
             const it = items[i];
+            if (cancelChangedInstall(state, [it], render)) return { ok: false, cancelled: true };
             if (state.modal) {
               state.modal.batch = {
                 current: i + 1,
@@ -536,7 +539,7 @@ export function createInstallActions(ctx) {
               onLine(prereqMsg, true);
               r = { ok: false, code: 1, error: prereqMsg };
             } else {
-              r = await (typeof services.runStandaloneDiscoverInstall === 'function'
+              r = await approvedInstall(state, it, render, typeof services.runStandaloneDiscoverInstall === 'function'
                 ? services.runStandaloneDiscoverInstall
                 : installDiscoverHarness)(it, onLine, { signal });
               if (r?.ok && !signal.aborted && it.discoverKind === 'mcp' && it.mcpConfig && mcpIds.length > 0) {
@@ -639,6 +642,7 @@ export function buildDiscoverInstallAction(item, { state, confirmInstallDiscover
           `Command: ${theme.accent2(item.defaultInstall.label)}`,
         ],
         onConfirm: () => {
+          if (cancelChangedInstall(state, [item], render)) return;
           const discoverKind = item.discoverKind || item.itemKind || 'harness';
           const versionTarget =
             discoverKind === 'utility'
@@ -648,7 +652,7 @@ export function buildDiscoverInstallAction(item, { state, confirmInstallDiscover
                 : null;
           return runInModal(
             `Installing ${item.name}`,
-            (onLine, signal) => installDiscoverHarness(item, onLine, { signal }),
+            (onLine, signal) => approvedInstall(state, item, render, installDiscoverHarness)(item, onLine, { signal }),
             {
               actionLabel: `Installing ${item.name}`,
               commandLabel: item.defaultInstall?.label || null,

@@ -17,6 +17,17 @@ import {
   removeDirFromEnvPath,
 } from './user-path.js';
 
+// Package checks and TLS retries can yield after approval. Recheck at each dispatch.
+function approvedRunner(opts, onLine) {
+  const run = typeof opts.runCommand === 'function' ? opts.runCommand : runStreamingCommand;
+  return async (cmd, args, runOpts) => {
+    if (!opts.cancelIfChanged?.()) return run(cmd, args, runOpts);
+    const error = 'Command, target or warnings changed. Review the action again.';
+    onLine?.(error, true);
+    return { ok: false, cancelled: true, code: 130, error };
+  };
+}
+
 function attachHarnessAllowScriptsFallback(res, action, harness) {
   if (
     !res?.hasBlockedInstallScripts ||
@@ -65,7 +76,7 @@ export async function updateHostHarness(harness, onLine, opts = {}) {
     onLine(`[${harness.name}] ${action?.label || 'No automated update command available.'}`, false);
     return { ok: false, skipped: true };
   }
-  const runCmd = typeof opts.runCommand === 'function' ? opts.runCommand : runStreamingCommand;
+  const runCmd = approvedRunner(opts, onLine);
   const prefix = !isNpmGlobalArgs(action.args) && (harness.kind || 'harness') === 'harness'
     ? resolveLocalNpmPrefixFromInvocation(action.cmd, action.args, action.cwd) ||
       (harness.localPackageManager === 'npm' && harness.packageDir)
@@ -92,7 +103,7 @@ export async function installDiscoverHarness(harness, onLine, opts = {}) {
     onLine(`[${harness.name}] ${inst?.label || 'No automated install command available.'}`, false);
     return { ok: false, skipped: true };
   }
-  const runCmd = typeof opts.runCommand === 'function' ? opts.runCommand : runStreamingCommand;
+  const runCmd = approvedRunner(opts, onLine);
   const res = await runActionWithTlsDiagnostics(inst, onLine, opts, runCmd);
   return attachHarnessAllowScriptsFallback(res, inst, harness);
 }
@@ -116,7 +127,7 @@ export async function updateWslHarness(wslHarness, onLine, opts = {}) {
     onLine(`[WSL:${wslHarness.distro}] No update command configured for ${wslHarness.name}.`, false);
     return { ok: false, skipped: true };
   }
-  const runCmd = typeof opts.runCommand === 'function' ? opts.runCommand : runStreamingCommand;
+  const runCmd = approvedRunner(opts, onLine);
   return runActionWithTlsDiagnostics(
     { cmd: 'wsl.exe', args: ['-d', wslHarness.distro, '--', 'bash', '-lc', wrapBashPipefail(cmdStr)] },
     onLine,
@@ -142,7 +153,7 @@ export async function repairHostHarness(harness, onLine = () => {}, opts = {}) {
   }
 
   onLine(`=== Repairing ${harness.name} ===`, false);
-  const rawRes = await runStreamingCommand(action.cmd, action.args, {
+  const rawRes = await approvedRunner(opts, onLine)(action.cmd, action.args, {
     cwd: action.cwd,
     onLine,
     signal: opts.signal,
@@ -151,7 +162,7 @@ export async function repairHostHarness(harness, onLine = () => {}, opts = {}) {
 
   if (res.ok && !res.cancelled && opts.runDoctorAfter && harness.doctorAction?.cmd) {
     onLine(`\n=== Verifying with ${harness.doctorAction.label} ===`, false);
-    const docRes = await runStreamingCommand(harness.doctorAction.cmd, harness.doctorAction.args, {
+    const docRes = await approvedRunner(opts, onLine)(harness.doctorAction.cmd, harness.doctorAction.args, {
       onLine,
       signal: opts.signal,
     });
@@ -202,7 +213,7 @@ export async function fixHarnessArch(harness, onLine = () => {}, opts = {}) {
     return { ok: false, skipped: true };
   }
   onLine(`=== ${act.isCheckOnly ? 'Checking upstream update' : `Reinstalling native ${harness.hostArch}`} for ${harness.name} ===`, false);
-  return runStreamingCommand(act.cmd, act.args || [], {
+  return approvedRunner(opts, onLine)(act.cmd, act.args || [], {
     cwd: opts.cwd ?? act.cwd,
     env: opts.env,
     onLine,

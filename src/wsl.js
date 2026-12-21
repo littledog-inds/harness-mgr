@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { execCapture, parseVersionString } from './scanner.js';
-import { HARNESS_CATALOG } from './catalog.js';
+import { HARNESS_CATALOG, getEffectiveCatalog } from './catalog.js';
 import { getActiveRegistry } from './registry.js';
 import { compareSemver } from './versions.js';
 import { parseWslCache } from './wsl-cache.js';
@@ -265,7 +265,7 @@ export function parseWslOpenCodeLspConfig(rawText) {
 
 export function loadWslCache(cacheFileOrOpts) {
   const read = readRegularFileNoFollowSafe(resolveCacheFile(cacheFileOrOpts), { maxBytes: Infinity });
-  return read.status === 'ok' ? parseWslCache(read.raw) : {};
+  return read.status === 'ok' ? parseWslCache(read.raw, getEffectiveCatalog()) : {};
 }
 
 /**
@@ -277,7 +277,7 @@ export function saveWslDistroCache(distroName, scanResult, cacheFileOrOpts) {
   const targetFile = resolveCacheFile(cacheFileOrOpts);
   const read = readRegularFileNoFollowSafe(targetFile, { maxBytes: Infinity });
   if (read.status !== 'ok' && read.status !== 'missing') return;
-  const cache = read.status === 'ok' ? parseWslCache(read.raw) : {};
+  const cache = read.status === 'ok' ? parseWslCache(read.raw, getEffectiveCatalog()) : {};
   cache[distroName] = {
     distro: distroName,
     scanned: true,
@@ -805,7 +805,7 @@ export function parseWslProbeOutput(rawOutput, distroName = '', opts = {}) {
   }
 
   const harnesses = [];
-  for (const entry of HARNESS_CATALOG) {
+  for (const entry of getEffectiveCatalog()) {
     for (const cmd of entry.commands) {
       if (foundByCmd.has(cmd)) {
         const hit = foundByCmd.get(cmd);
