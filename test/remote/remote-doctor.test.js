@@ -190,7 +190,14 @@ test('SSH invocation stays fixed across Windows, macOS, Linux and WSL', () => {
     assert.ok(spec.args.includes('ForwardAgent=no') && spec.args.includes('BatchMode=yes'));
     assert.throws(() => buildFleetTransportCommand({ ...target, host: '-oProxyCommand=x' }, opts));
     assert.throws(() => buildFleetTransportCommand(target, { ...opts, readonly: true }));
+    assert.throws(() => buildFleetTransportCommand(target, { ...opts, receivePush: true }), /dedicated SSH/);
   }
+});
+
+test('a dedicated push receiver cannot also dispatch Doctor fixes', () => {
+  assert.throws(() => createStdioRpcDispatcher({
+    readonly: false, receivePush: true, doctorSession: createDoctorSession(),
+  }), /separate sessions/);
 });
 
 test('a real stdio session applies two approvals through the fixed SSH transport', async () => {
@@ -269,6 +276,7 @@ test('even a matching snapshot cannot authorize a replacement file or expired ap
 
 test('CLI rejects legacy permission, mixed transports, remote exec and readonly conflicts before dispatch', async () => {
   for (const args of [
+    ['serve', '--stdio', '--fix', '--receive-push'],
     ['spawn', '--remote-allow-mutations'], ['serve', '--stdio', '--fix', '--readonly'],
     ['--ssh', 'studio', 'doctor', '--fix', '--url', 'https://example.invalid'],
     ['--ssh', 'studio', 'exec', 'anything'], ['--ssh', 'studio', 'doctor'],

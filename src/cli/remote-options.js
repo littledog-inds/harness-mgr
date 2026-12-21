@@ -1,3 +1,4 @@
+import { findRemoteSelectorConflict } from './shared/args.js';
 import { CliError } from './shared.js';
 
 export function usageError(message, code = 'INVALID_ARG') {
@@ -5,21 +6,11 @@ export function usageError(message, code = 'INVALID_ARG') {
 }
 
 export function validateRemoteTargetSelectors(ctx) {
-  const selectors = [];
-  if (ctx.cliRemoteUrl) selectors.push('--url');
-  if (ctx.cliPid) selectors.push('--pid');
-  if (ctx.flags?.has('--session')) selectors.push('--session');
-  if (ctx.flags?.has('--session-file')) selectors.push('--session-file');
-  if (selectors.length > 1) {
-    throw new CliError(
-      `Conflicting remote target options \`${selectors[0]}\` and \`${selectors[1]}\` cannot be used together.`,
-      {
-        exitCode: 2,
-        code: 'CONFLICTING_OPTIONS',
-        hint: 'Pass at most one remote target selector (`--url`, `--pid`, `--session`, or `--session-file`).',
-      }
-    );
-  }
+  const flags = new Set(ctx.flags);
+  if (ctx.cliRemoteUrl) flags.add('--url');
+  if (ctx.cliPid) flags.add('--pid');
+  const conflict = findRemoteSelectorConflict(flags);
+  if (conflict) throw new CliError(conflict.message, { exitCode: 2, code: 'CONFLICTING_OPTIONS', hint: conflict.hint });
 }
 
 export function validateRemoteSubcommandFlags(sub, flags, ctx) {

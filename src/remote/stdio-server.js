@@ -388,6 +388,7 @@ export function createStdioRpcHandlers(deps = {}) {
  * }} [opts]
  */
 export function createStdioRpcDispatcher(opts = {}) {
+  if (opts.receivePush && opts.doctorSession) throw new Error('Artifact push and Doctor need separate sessions');
   const env = opts.env || process.env;
   const config = opts.config;
   const homeDir = opts.homeDir;

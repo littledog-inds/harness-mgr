@@ -129,7 +129,7 @@ export function buildFleetTransportCommand(target, opts = {}) {
   const childEnv = buildScrubbedTransportEnv(env, opts);
 
   if (opts.doctorFix === true) {
-    if (readonly || target.kind !== 'ssh') throw new Error('Doctor fixes need a dedicated SSH session');
+    if (readonly || opts.receivePush || target.kind !== 'ssh') throw new Error('Doctor fixes need a dedicated SSH session');
     serveArgs.push('--fix');
   }
   if (target.kind === 'ssh') {

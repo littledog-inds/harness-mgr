@@ -559,6 +559,11 @@ export function findConflictingFlags(flags) {
   if (vFlag && qFlag) return pairErr(vFlag, qFlag, 'Pass either `--verbose` (`-v`) or `--quiet` (`-q`), not both.');
   const roFlag = flags.has('--remote-readonly') ? '--remote-readonly' : flags.has('--readonly') ? '--readonly' : null;
   if (roFlag && flags.has('--remote-allow-mutations')) return pairErr(roFlag, '--remote-allow-mutations', 'Remove `--remote-allow-mutations`. Use `hm remote --ssh <host> doctor --fix` for scoped fixes.');
+  return findRemoteSelectorConflict(flags);
+}
+
+/** @param {Set<string>} flags */
+export function findRemoteSelectorConflict(flags) {
   const remoteSel = REMOTE_SELECTOR_FLAGS.filter((f) => flags.has(f));
   if (remoteSel.length > 1) {
     return {
