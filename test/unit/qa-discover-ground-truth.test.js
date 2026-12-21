@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { LEGACY_LINUX_REX_GUI_PATHS } from '../../src/rex-sandbox.js';
 import { createProbe, ProbeError } from '../../scripts/lib/discover-ground-truth.mjs';
 import { auditDiscover } from '../../scripts/qa-discover-ground-truth.mjs';
 
@@ -55,6 +57,22 @@ test('a remote editor helper and Copilot shim are insufficient evidence', () => 
     exec: (_, args) => paths.get(args.at(-1)) || '', file: file => [...paths.values()].includes(file) });
   assert.equal(probe({ id: 'app-vscode' }, { id: 'vscode', companionBinaries: [{ kind: 'cli', command: 'code' }] }), null);
   assert.equal(probe({ id: 'copilot', commands: ['copilot'] }), null);
+});
+
+test('Linux and WSL reject resolved Rex GUI paths before reading binary headers', t => {
+  const link = '/usr/local/bin/rex';
+  let target;
+  const resolve = t.mock.method(fs, 'realpathSync', () => target);
+  const open = t.mock.method(fs, 'openSync', () => assert.fail('unexpected binary read'));
+  for (const isWsl of [false, true]) {
+    for (target of LEGACY_LINUX_REX_GUI_PATHS) {
+      const probe = createProbe({ platform: 'linux', isWsl, appDirs: [], env: { PATH: '/usr/local/bin' },
+        exec: () => link, file: file => file === link });
+      assert.equal(probe({ checkCmd: 'rex' }), null);
+    }
+  }
+  assert.equal(resolve.mock.callCount(), 2 * LEGACY_LINUX_REX_GUI_PATHS.size);
+  assert.equal(open.mock.callCount(), 0);
 });
 
 test('probe failures show only a known tool and reason', () => {

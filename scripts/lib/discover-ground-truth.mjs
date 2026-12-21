@@ -8,7 +8,7 @@ import { IS_WSL, resolveAuthoritativeWindowsSystemRoot } from '../../src/platfor
 import { getPosixCommandPathDirs } from '../../src/inventory-cache.js';
 import { resolveHomebrewExecutable } from '../../src/registry.js';
 import { LINUX_DESKTOP_SPECS } from '../../src/desktop/catalog.js';
-import { hasNativeBinaryMagic } from '../../src/rex-sandbox.js';
+import { hasNativeBinaryMagic, LEGACY_LINUX_REX_GUI_PATHS } from '../../src/rex-sandbox.js';
 
 const lower = value => value.toLowerCase();
 const lines = text => text.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
@@ -213,6 +213,7 @@ export function createProbe({
       if (['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'ELOOP'].includes(error.code)) return false;
       throw error;
     }
+    if (linux && LEGACY_LINUX_REX_GUI_PATHS.has(target)) return false;
     const head = readRegularFileNoFollowSafe(target, { maxBytes: 8 });
     return head.status === 'ok' && hasNativeBinaryMagic(head.bytes, platform);
   }

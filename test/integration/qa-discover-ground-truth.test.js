@@ -11,6 +11,7 @@ import { writeFileAtomic } from '../../src/fs-safe.js';
 import { DESKTOP_CATALOG, scanDesktopApps } from '../../src/desktop.js';
 import { buildDiscoverCatalog } from '../../src/discover.js';
 import { IS_WSL } from '../../src/platform.js';
+import { LEGACY_LINUX_REX_GUI_PATHS } from '../../src/rex-sandbox.js';
 import { loadBundledRegistry } from '../../src/registry.js';
 
 const bundle = loadBundledRegistry();
@@ -249,13 +250,18 @@ test('Homebrew on PATH finds an unlinked formula under its reported prefix', t =
   assert.equal(probe({ checkCmd: 'tool', installMac: { cmd: 'brew', args: ['install', 'fixture'] } }), 'brew formula');
 });
 
-test('a POSIX rex symlink points to a native binary', { skip: process.platform === 'win32' }, t => {
+test('a POSIX rex symlink proves a native install unless it targets the legacy Linux GUI', { skip: process.platform === 'win32' }, t => {
   const home = fixture(t);
   const link = path.join(home, 'rex');
   const target = path.join(home, 'native');
   writeFileAtomic(target, '\x7fELF');
   fs.chmodSync(target, 0o700);
   fs.symlinkSync(target, link);
-  const probe = createProbe({ platform: 'linux', home, appDirs: [], isWsl: false, exec: () => link });
-  assert.equal(probe({ checkCmd: 'rex' }), 'command -v');
+  const check = () => createProbe({ platform: 'linux', home, appDirs: [], isWsl: false,
+    exec: () => link, file: p => p === link && fs.statSync(p).isFile() })({ checkCmd: 'rex' });
+  assert.equal(check(), 'command -v');
+  const gui = fs.realpathSync(target);
+  LEGACY_LINUX_REX_GUI_PATHS.add(gui);
+  t.after(() => LEGACY_LINUX_REX_GUI_PATHS.delete(gui));
+  assert.equal(check(), null);
 });
