@@ -145,7 +145,7 @@ function pinnedShim(dirs, active, io, key, isWin) {
   const unreadable = isWin && !bytes && io.exists(shim);
   if (!pins && !unreadable) return null;
   for (const dir of dirs) {
-    if (!dir) return 'unknown'; // Unsafe or truncated PATH, so we cannot determine precedence.
+    if (!dir) return unreadable ? 'unreadable' : 'unknown'; // Unsafe or truncated PATH, so we cannot determine precedence.
     if (isWin && ['hm.com', 'hm.exe', 'hm.bat'].some(file => io.exists(p.join(dir, file)))) return null;
     if (key(dir) === key(active)) {
       if (unreadable) return 'unreadable';

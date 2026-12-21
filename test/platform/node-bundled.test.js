@@ -224,7 +224,7 @@ test('#1413: empty Windows entries do not hide a pin, and uncertain shim precede
   const uncertain = { Path: '%ROOT%;' + active };
   assert.equal(bundledNodeAdvice(windows({ [active + '\\hm.cmd']: 'node hm.js' }, uncertain)), null);
   const oversized = { [active + '\\hm.cmd']: pinned.padEnd(32769) };
-  assert.match(bundledNodeAdvice(windows(oversized, uncertain)), /could not determine.*Reinstall/);
+  assert.equal(bundledNodeAdvice(windows(oversized, uncertain)), null);
   const unknown = windows({ ...oversized, [tools + '\\node-26.1.0\\node.exe']: 'node' });
   assert.match(bundledNodeAdvice(unknown), /could not determine.*Reinstall/);
   const unpinned = windows({ [tools + '\\node-26.1.0\\node.exe']: 'node' }, uncertain);
