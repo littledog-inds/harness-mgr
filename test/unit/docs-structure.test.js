@@ -173,6 +173,30 @@ function anchorsOf(text) {
   return anchors;
 }
 
+test('#1444: the README links to the Windows signing policy and both credit SignPath', () => {
+  const readme = read('README.md');
+  const policy = read('SECURITY.md').split(/^## Code Signing Policy\r?$/m)[1]?.split(/^## /m)[0];
+  assert.ok(policy, 'Missing Code Signing Policy section');
+  assert.ok(localLinks(readme).some(({ target }) => target === './SECURITY.md#code-signing-policy'));
+  const credit = 'Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/)';
+  for (const doc of [readme, policy]) {
+    assert.ok(doc.includes(credit), 'Missing SignPath attribution');
+    assert.ok(doc.includes('https://github.com/littledog-inds/harness-mgr/issues/1414'));
+    assert.match(doc, /SignPath enrollment is in progress/);
+    assert.match(doc, /remain unsigned/);
+  }
+  for (const term of [
+    'hm.exe', 'x64', 'arm64', 'refs/tags/v*', '.github/workflows/release.yml',
+    'public source', 'GitHub-hosted runners', 'CI checks', 'CodeQL', 'Merge Queue', 'HSM',
+  ]) {
+    assert.ok(policy.includes(term), `Signing policy must cover ${term}`);
+  }
+  assert.match(policy, /maintainer reviews and merges changes to the protected `main` branch/);
+  assert.match(policy, /maintainer approves each release signing request/);
+  assert.match(policy, /enforce multi-factor authentication \(MFA\) on both GitHub and SignPath/);
+  assert.match(policy, /never sign local builds or re-sign third-party binaries/i);
+});
+
 test('#626 README.md stays within its line budget', () => {
   const lines = read('README.md').replace(/\n$/, '').split('\n').length;
   assert.ok(lines <= README_MAX_LINES, `README.md has ${lines} lines; the budget is ${README_MAX_LINES}. Move detail into docs/.`);

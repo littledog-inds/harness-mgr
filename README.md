@@ -31,6 +31,10 @@ winget source update
 winget upgrade --id LittleDogInds.HarnessManager --exact
 ```
 
+**Windows code signing.** The `hm.exe` launchers remain unsigned while [SignPath enrollment is in progress](https://github.com/littledog-inds/harness-mgr/issues/1414). See the [Code Signing Policy](./SECURITY.md#code-signing-policy).
+
+Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/)
+
 ## Quick start
 
 ```bash
