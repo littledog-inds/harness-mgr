@@ -63,6 +63,10 @@ test('MCP accepts split UTF-8, CRLF and coalesced messages without rewriting JSO
   assert.equal(Buffer.byteLength(line), MAX_MCP_FRAME_BYTES);
   assert.equal(await filter([line, '\n']), line + '\n');
   await assert.rejects(filter([line, ' ']), /oversized/);
+  // The byte limit applies before LF, including a CR split across chunks.
+  const shorter = line.slice(0, -1);
+  assert.equal(await filter([shorter, '\r', '\n']), shorter + '\n');
+  await assert.rejects(filter([line, '\r', '\n']), /oversized/);
 });
 
 test('uncorrelated errors with missing or null IDs keep the session open for a later reply', async () => {
