@@ -38,7 +38,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - image: debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+          - image: debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
             expect: apt
             label: debian
             node: host
@@ -66,7 +66,7 @@ jobs:
             node: host
             install: pacman -Syu --noconfirm --disable-sandbox ripgrep jq
           # musl: the runner's glibc Node cannot run here, so use Alpine's own.
-          - image: alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+          - image: alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
             expect: apk
             label: alpine
             node: distro
@@ -115,13 +115,13 @@ jobs:
       matrix:
         include:
           - label: ubuntu
-            image: ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
+            image: ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
             expect: apt
             node: host
             prep: apt-get update && apt-get install -y --no-install-recommends libatomic1
             expect_os_id: ''
           - label: debian-mint
-            image: debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+            image: debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
             expect: apt
             node: host
             prep: apt-get update && apt-get install -y --no-install-recommends libatomic1 && printf 'NAME="Linux Mint"\nVERSION="22.1 (Xia)"\nID=linuxmint\nID_LIKE="ubuntu debian"\n' > /etc/os-release
@@ -148,7 +148,7 @@ jobs:
             expect_os_id: ''
           # musl: the runner's glibc Node cannot run here, so use Alpine's own.
           - label: alpine
-            image: alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+            image: alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
             expect: apk
             node: distro
             prep: apk add --no-cache nodejs
