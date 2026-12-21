@@ -14,9 +14,10 @@ import {
   getBatchNativeDoctorTargets,
   isTrustedStaleLockPath,
 } from '../../doctor.js';
-import { FIX_TIERS, planDoctorFix, applyDoctorFix, finalizeDoctorFixBatch, planDoctorFixes, createDoctorFixBatches } from '../../doctor-fixers.js';
+import { FIX_TIERS, planDoctorFix, applyDoctorFix, finalizeDoctorFixBatch, createDoctorFixBatches } from '../../doctor-fixers.js';
 import { isLinuxUserPrivateGroup } from '../../doctor/posix-path-profiles.js';
 import { POSIX_SHARED_TMP_ROOT_RE, resolveResolvablePathDir } from '../state.js';
+import { createTuiPostDiagnosticsRunner, doesDoctorPlanDeleteFiles, reviewDoctorFixAll } from './doctor-batch.js';
 import { openDoctorFixAuditModalImpl } from '../doctor-audit.js';
 import { maybeOpenWindowsNodeDoctorHandoff } from '../node-handoff-modal.js';
 import {
@@ -28,40 +29,7 @@ import {
   reportSingleTuiDoctorFixOutcome,
 } from '../doctor-verify.js';
 
-export function createTuiPostDiagnosticsRunner(state, services, signal = null) {
-  return async () => {
-    if (signal?.aborted) return null;
-    const scanOpts = signal ? { signal } : {};
-    const freshHost = typeof services.scanHostHarnesses === 'function' ? await services.scanHostHarnesses(scanOpts) : null;
-    if (signal?.aborted) return null;
-    const harnesses = freshHost?.harnesses || state.harnesses || [];
-    const artifacts = freshHost?.artifacts || state.artifacts || [];
-    if (typeof services.attachDiskFootprints === 'function') {
-      await services.attachDiskFootprints(harnesses, scanOpts);
-      if (signal?.aborted) return null;
-    }
-    const ecosystem =
-      typeof services.scanEcosystem === 'function'
-        ? await services.scanEcosystem({ installedHarnesses: harnesses, cwd: process.cwd(), probeLspVersions: false, ...scanOpts })
-        : state.ecosystem || {};
-    if (signal?.aborted) return null;
-    const diagOpts = {
-      harnesses,
-      artifacts,
-      ecosystem,
-      desktopInfo: state.desktopInfo,
-      detectDesktopApps: state.detectDesktopApps,
-      keepLatestOldBackup: state.config?.keepLatestOldBackup !== false,
-      cwd: process.cwd(),
-      ...scanOpts,
-    };
-    if (typeof services.runDoctorDiagnostics === 'function') {
-      return await services.runDoctorDiagnostics(diagOpts);
-    }
-    const { runDoctorDiagnosticsAsync } = await import('../../doctor-worker.js');
-    return await runDoctorDiagnosticsAsync(diagOpts);
-  };
-}
+export { createTuiPostDiagnosticsRunner, doesDoctorPlanDeleteFiles };
 
 function isTrustedPosixOwner(uid, myUid) {
   return uid === 0 || (myUid !== null && uid === myUid);
@@ -113,34 +81,6 @@ function isPosixPathSafeForUserPath(targetDir) {
   }
   if (path.parse(realDir).root === realDir || POSIX_SHARED_TMP_ROOT_RE.test(realDir)) return false;
   return checkAncestorsAndTarget(targetDir) && checkAncestorsAndTarget(realDir);
-}
-
-const FILE_DELETING_DOCTOR_PLAN_KINDS = new Set([
-  'cache-bloat',
-  'artifact',
-  'stale-lock',
-  'state-bloat',
-  'duplicate',
-  'skill-duplicate',
-  'hm-shadowed',
-]);
-
-/**
- * Returns true if a planned Doctor fix will delete files or directories on disk,
- * regardless of whether the plan is Tier 1 (`safe-auto`) or Tier 2 (`confirm-with-diff`).
- *
- * @param {any} plan
- * @returns {boolean}
- */
-export function doesDoctorPlanDeleteFiles(plan) {
-  if (!plan || typeof plan !== 'object') return false;
-  if (plan.status && plan.status !== 'planned') return false;
-  if (plan.deletesFiles === true || plan.destructive === true) return true;
-  if (Array.isArray(plan.deletePaths) && plan.deletePaths.length > 0) return true;
-  if (Array.isArray(plan.artifacts) && plan.artifacts.length > 0) return true;
-  if (Array.isArray(plan.cacheDirs) && plan.cacheDirs.length > 0) return true;
-  if (Array.isArray(plan.prunableEntries) && plan.prunableEntries.length > 0) return true;
-  return typeof plan.kind === 'string' && FILE_DELETING_DOCTOR_PLAN_KINDS.has(plan.kind);
 }
 
 /**
@@ -428,18 +368,12 @@ export function createDoctorFixActions(ctx) {
     render();
   }
 
-  async function confirmFixAllSafeAutoDoctorItems() {
-    const bundle = await planDoctorFixes(state.doctorDiagnostics, {
-      safeOnly: true,
-      cwd: process.cwd(),
-      isTrustedStaleLockPath,
-    });
-    const planFailedPairs = (bundle.failed || []).map((p) => ({ plan: p, result: p }));
-    if (bundle.tier1.length === 0) {
-      if (planFailedPairs.length > 0) maybeOpenTuiDoctorBatchSummary(null, buildTuiDoctorBatchOutcome(planFailedPairs, null, 0, state), ctx);
-      else { state.statusMessage = 'No Tier 1 safe-auto fixes available'; render(); }
-      return;
-    }
+  function confirmFixAllSafeAutoDoctorItems() {
+    return reviewDoctorFixAll(ctx, confirmSafeAuto);
+  }
+
+  function confirmSafeAuto(bundle, notes) {
+    const planFailedPairs = bundle.failed.map((p) => ({ plan: p, result: p }));
     const bullet = getIconMode() === 'ascii' ? '-' : '•';
     const okMark = getIconMode() === 'ascii' ? '+' : icons.check;
     const errMark = getIconMode() === 'ascii' ? 'x' : icons.error;
@@ -449,6 +383,7 @@ export function createDoctorFixActions(ctx) {
       destructive: deletesFiles,
       selected: deletesFiles ? 1 : 0,
       lines: [
+        ...notes,
         deletesFiles
           ? 'Includes file/cache deletions — review carefully (Cancel preselected):'
           : 'Safe deterministic fixes (backups created before file edits):',

@@ -1,6 +1,6 @@
 {
   "version": "3.0.0",
-  "ansiSha256": "6510ef545ebfd88017de4f79d81075605387d2a05952ec45b4ffd5b9ce4dcb72",
+  "ansiSha256": "8182cfe77121d33cdb83a95822ae96f53de1b2d346b5865086ff46f44145b2aa",
   "screenshots": {
     "screenshot-discover.png": {
       "version": "3.0.0",
@@ -9,8 +9,8 @@
     },
     "screenshot-doctor.png": {
       "version": "3.0.0",
-      "ansiSha256": "c10281853f76a3d523243441eb0a05d780ff240a7c6fa35eb655212c93e870a2",
-      "pngSha256": "1361c27db55b83129e0ee2283385198adad767e790c86c4a9c5e57628af02bfb"
+      "ansiSha256": "2c7ca2b071757b1509f62ba0f706371b33903031f1ee36b58f0fa6bad5dc8085",
+      "pngSha256": "9725a7a0280b52ae2e825d00220a2951cddb6868999c46347dfd4f7e3630d1a4"
     },
     "screenshot-ecosystem.png": {
       "version": "3.0.0",

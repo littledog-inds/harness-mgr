@@ -19,7 +19,7 @@ import {
   visibleLength,
 } from '../ansi.js';
 import { hoverCells, tableCells } from './hover.js';
-import { countDoctorBatchSelected, formatDoctorBatchRowPrefix, formatDoctorBatchSummaryBadge } from './doctor-batch.js';
+import { countDoctorBatchSelected, formatDoctorBatchRowPrefix, formatDoctorBatchSummaryBadge, isDoctorItemBatchSelectable } from './doctor-batch.js';
 import {
   DOCTOR_FILTERS,
   DOCTOR_SORTS,
@@ -34,6 +34,28 @@ import {
 import { buildDoctorInspectorPanel } from './doctor-inspector.js';
 
 export { DOCTOR_FILTERS, DOCTOR_SORTS, buildDoctorInspectorPanel, filterDoctorItemsByCategory, getDoctorDisplayItems };
+
+// [F] spans all categories. [S] only selects visible findings.
+function doctorSummaryRow(state, items, visible, selected, summary, width) {
+  const count = items.filter(isDoctorItemBatchSelectable).length;
+  const hint = (key, label) => `${theme.keyCap(activeKey(state, 'doctor', key))} ${theme.muted(label)}`;
+  const hints = [];
+  if (count) {
+    hints.push(hint('F', `fix all (${count})`));
+    if (selected) hints.push(hint('f', 'fix selected'));
+    if (visible.some(isDoctorItemBatchSelectable)) hints.push(hint('S', 'select fixable'));
+  }
+  const available = width - visibleLength(summary) - 2;
+  const other = [hint('B', 'doctors'), hint('E', 'export'), hint('c', 'report')].join(' ');
+  if (visibleLength([...hints, other].join(' ')) <= available) hints.push(other);
+  while (hints.length > 1 && visibleLength(hints.join(' ')) > available) hints.pop();
+  if (!hints.length) return truncateVisible(summary, width);
+  const actions = hints.join(' ');
+  const leftWidth = width - visibleLength(actions) - 2;
+  if (leftWidth < 1) return truncateVisible(actions, width);
+  const left = truncateVisible(summary, leftWidth);
+  return left + ' '.repeat(leftWidth - visibleLength(left) + 1) + actions + ' ';
+}
 
 function doctorKindBadge(item) {
   const sev = normalizeSeverity(item?.severity);
@@ -259,16 +281,10 @@ export function buildDoctorMasterPanel(state, width, height, hitMap = null, opts
     const suffix = manager && manager !== 'unknown' ? ` · ${sanitizeText(manager)}` : '';
     issues.push(theme.warn(`node v${sanitizeText(rt.version)}${suffix}`));
   }
-  const rightActions = innerW >= 62 ? `${theme.keyCap(activeKey(state, 'doctor', 'B'))} ${theme.muted('doctors')} ${theme.keyCap(activeKey(state, 'doctor', 'E'))} ${theme.muted('export')} ${theme.keyCap(activeKey(state, 'doctor', 'c'))} ${theme.muted('report')}` : '';
-  const sumLeft = ` ${issues.join('  ')}${formatDoctorBatchSummaryBadge(state)}`;
-  if (rightActions && visibleLength(sumLeft) + visibleLength(rightActions) + 2 <= innerW) {
-    const gap = Math.max(1, innerW - visibleLength(sumLeft) - visibleLength(rightActions) - 1);
-    content.push(sumLeft + ' '.repeat(gap) + rightActions + ' ');
-  } else {
-    content.push(truncateVisible(sumLeft, innerW));
-  }
-
   const batchSelCount = countDoctorBatchSelected(state);
+  const sumLeft = ` ${issues.join('  ')}${formatDoctorBatchSummaryBadge(state)}`;
+  content.push(doctorSummaryRow(state, rawAll, list, batchSelCount, sumLeft, innerW));
+
   const prefixW = batchSelCount > 0 ? (getIconMode() === 'ascii' ? 6 : 4) : 2;
   const columns = doctorColumns(innerW, prefixW);
   const formatRow = createTableRowFormatter(innerW - prefixW, columns);

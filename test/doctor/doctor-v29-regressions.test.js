@@ -2939,16 +2939,25 @@ test('#338 interactive TUI: K, f, F, and Doctor action-menu opens Cancel-presele
     assert.equal(ctl.state.confirm.selected, 1);
     await sendKey(tty.stdin, '\r', 50);
     assert.equal(fs.existsSync(artNew), true);
-    ctl.state.doctorDiagnostics.items[1] = artifactItem;
 
-    // 5. Press [F] (Fix All Tier 1 Safe-Auto) when bundle includes deleting plans -> destructive: true, selected: 1 (Cancel)
-    await sendKey(tty.stdin, 'F', 60);
-    assert.ok(await waitFor(() => Boolean(ctl.state.confirm)), 'Pressing [F] must open Fix All confirm modal');
-    assert.equal(ctl.state.confirm.destructive, true, '[F] Fix All containing deleting plans must be destructive');
-    assert.equal(ctl.state.confirm.selected, 1, '[F] Fix All containing deleting plans must preselect Cancel (1)');
-    await sendKey(tty.stdin, '\r', 50);
-    assert.equal(fs.existsSync(cacheFile), true, 'Fix All Enter on Cancel must NOT delete cache');
-    assert.equal(fs.existsSync(artOld), true, 'Fix All Enter on Cancel must NOT delete artifact');
+    // 5. Keep both copies in the inventory. Only All fixable may offer the retained rollback copy.
+    ctl.state.doctorDiagnostics.items.push(artifactItem);
+    for (const [key, label] of [['1', /Safe-auto only/], ['2', /All fixable/]]) {
+      await sendKey(tty.stdin, 'F', 60);
+      assert.ok(await waitFor(() => Boolean(ctl.state.actionMenu)), '[F] must offer both scopes');
+      assert.match(ctl.state.actionMenu.actions[Number(key) - 1].label, label);
+      await sendKey(tty.stdin, key, 50);
+      assert.ok(await waitFor(() => Boolean(ctl.state.confirm)), 'Choosing a scope must open Fix All confirmation');
+      const preview = ctl.state.confirm.lines.join(' ');
+      assert.equal(preview.includes('rollback to the previous binary will no longer be available'), key === '2');
+      assert.equal(ctl.state.confirm.destructive, true, '[F] Fix All containing deleting plans must be destructive');
+      assert.equal(ctl.state.confirm.selected, 1, '[F] Fix All containing deleting plans must preselect Cancel (1)');
+      await sendKey(tty.stdin, '\r', 50);
+      assert.equal(ctl.state.confirm, null);
+      assert.equal(fs.existsSync(cacheFile), true, 'Fix All Enter on Cancel must NOT delete cache');
+      assert.equal(fs.existsSync(artOld), true, 'Fix All Enter on Cancel must NOT delete artifact');
+      assert.equal(fs.existsSync(artNew), true, 'Fix All Enter on Cancel must NOT delete rollback copy');
+    }
 
     // 6. Press [F] when bundle contains ONLY non-deleting Tier 1 fixes (hook-crlf) -> destructive: false, selected: 0
     ctl.state.doctorDiagnostics = {

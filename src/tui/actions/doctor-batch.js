@@ -1,5 +1,5 @@
 // TUI action controller: doctor-batch (#687)
-// Handles Doctor multi-select (`Space`, `S`/`Ctrl+A`, `g`), grouped single-backup batch execution (`f`),
+// Handles Doctor multi-select (`Space`, `S`/`Ctrl+A`, `g`), grouped single-backup batch execution (`f` and `F`),
 // and work-safe offline diagnostic bundle export (`E`).
 
 import { activeKey } from '../../keybindings.js';
@@ -26,14 +26,16 @@ import {
   getFixTierBadge,
   getItemFixTier,
   planDoctorFixes,
+  redactDoctorText,
 } from '../../doctor-fixers.js';
 import { isTrustedStaleLockPath, runDoctorDiagnostics } from '../../doctor.js';
 import { readErrorJournal } from '../../error-journal.js';
-import { createTuiPostDiagnosticsRunner, doesDoctorPlanDeleteFiles } from './doctor-fixes.js';
+import { getDoctorDisplayItems, getRawDoctorItems } from '../doctor-shared.js';
 import {
   clearDoctorBatchSelection,
   countDoctorBatchSelected,
   getSelectedDoctorBatchItems,
+  isLocalNpmRepairItem,
   selectDoctorBatchGroup,
   toggleDoctorBatchItem,
   toggleDoctorSelectAllFixable,
@@ -44,8 +46,70 @@ import {
   flushTuiDoctorFixesOnError,
   maybeOpenTuiDoctorBatchSummary,
 } from '../doctor-verify.js';
-import { getDoctorDisplayItems } from '../doctor.js';
 import { getOrderedTabFilters } from '../state.js';
+
+export function createTuiPostDiagnosticsRunner(state, services, signal = null) {
+  return async () => {
+    if (signal?.aborted) return null;
+    const scanOpts = signal ? { signal } : {};
+    const freshHost = typeof services.scanHostHarnesses === 'function' ? await services.scanHostHarnesses(scanOpts) : null;
+    if (signal?.aborted) return null;
+    const harnesses = freshHost?.harnesses || state.harnesses || [];
+    const artifacts = freshHost?.artifacts || state.artifacts || [];
+    if (typeof services.attachDiskFootprints === 'function') {
+      await services.attachDiskFootprints(harnesses, scanOpts);
+      if (signal?.aborted) return null;
+    }
+    const ecosystem =
+      typeof services.scanEcosystem === 'function'
+        ? await services.scanEcosystem({ installedHarnesses: harnesses, cwd: process.cwd(), probeLspVersions: false, ...scanOpts })
+        : state.ecosystem || {};
+    if (signal?.aborted) return null;
+    const diagOpts = {
+      harnesses,
+      artifacts,
+      ecosystem,
+      desktopInfo: state.desktopInfo,
+      detectDesktopApps: state.detectDesktopApps,
+      keepLatestOldBackup: state.config?.keepLatestOldBackup !== false,
+      cwd: process.cwd(),
+      ...scanOpts,
+    };
+    if (typeof services.runDoctorDiagnostics === 'function') {
+      return await services.runDoctorDiagnostics(diagOpts);
+    }
+    const { runDoctorDiagnosticsAsync } = await import('../../doctor-worker.js');
+    return await runDoctorDiagnosticsAsync(diagOpts);
+  };
+}
+
+const FILE_DELETING_DOCTOR_PLAN_KINDS = new Set([
+  'cache-bloat',
+  'artifact',
+  'stale-lock',
+  'state-bloat',
+  'duplicate',
+  'skill-duplicate',
+  'hm-shadowed',
+]);
+
+/**
+ * Returns true if a planned Doctor fix will delete files or directories on disk,
+ * regardless of whether the plan is Tier 1 (`safe-auto`) or Tier 2 (`confirm-with-diff`).
+ *
+ * @param {any} plan
+ * @returns {boolean}
+ */
+export function doesDoctorPlanDeleteFiles(plan) {
+  if (!plan || typeof plan !== 'object') return false;
+  if (plan.status && plan.status !== 'planned') return false;
+  if (plan.deletesFiles === true || plan.destructive === true) return true;
+  if (Array.isArray(plan.deletePaths) && plan.deletePaths.length > 0) return true;
+  if (Array.isArray(plan.artifacts) && plan.artifacts.length > 0) return true;
+  if (Array.isArray(plan.cacheDirs) && plan.cacheDirs.length > 0) return true;
+  if (Array.isArray(plan.prunableEntries) && plan.prunableEntries.length > 0) return true;
+  return typeof plan.kind === 'string' && FILE_DELETING_DOCTOR_PLAN_KINDS.has(plan.kind);
+}
 
 function defaultExportFileName(format) {
   const stamp = new Date().toISOString().slice(0, 10);
@@ -135,6 +199,9 @@ async function runConfirmedDoctorBatchModal(ctx, planned, planFailedPairs, opts)
           if (r.status !== 'cancelled') failedPairs.push({ plan, result: r });
           onLine(`  ${errMark} ${r.error || 'Failed'}`, true);
         }
+        for (const warning of Array.isArray(r.warnings) ? r.warnings : []) {
+          onLine(`  ! ${sanitizeText(redactDoctorText(warning))}`, true);
+        }
       }
     } catch (err) {
       await flushTuiDoctorFixesOnError(appliedPairs, { harnesses: state.harnesses, cwd: opts.cwd || process.cwd() });
@@ -160,14 +227,14 @@ async function runConfirmedDoctorBatchModal(ctx, planned, planFailedPairs, opts)
       doctorFixFailures: batchOutcome.failurePackets,
       doctorFixBatchSummary: batchOutcome.batchSummary,
     };
-  });
+  }, opts.refreshOnDismiss ? { invalidates: { buckets: ['harnesses', 'utilities', 'desktopApps', 'ecosystem'] } } : {});
   if (abortedBackupError) {
     setNotice('error', `Aborted batch fix: pre-mutation backup failed (${abortedBackupError})`);
     render();
     return;
   }
   clearDoctorBatchSelection(state);
-  await refreshAfterMutation();
+  if (!opts.refreshOnDismiss) await refreshAfterMutation();
   maybeOpenTuiDoctorBatchSummary(batchVerify, batchOutcome, ctx);
 }
 
@@ -283,11 +350,96 @@ function buildDoctorBatchConfirmLines(planned) {
     previewBody.push(`${bullet} ${getFixTierBadge(p.fixTier || getItemFixTier(p))} [${p.kind}] ${sanitizeText(p.summary || p.title || '')}`);
   }
   return [
-    'All selected fixes execute under 1 confirmation and 1 pre-mutation backup (#259):',
+    'Eligible files share 1 pre-mutation backup (#259). Other fixes use their own safeguards.',
     '',
     ...previewBody,
     ...(tier1Plans.length > maxTier1Preview ? [theme.muted(`... and ${tier1Plans.length - maxTier1Preview} more Tier 1 safe auto-fix(es)`)] : []),
   ];
+}
+
+const NPM_REPAIR_NOTE = 'Confirm npm postinstall individually on the Doctor finding.';
+
+// Both [f] and [F] apply exactly the plans shown in the preview.
+function confirmPlannedDoctorBatch(ctx, bundle, opts, notes = []) {
+  const { state, core: { render, setNotice } } = ctx;
+  const planned = bundle.planned.filter((p) => !p.localNpmRepair);
+  if (planned.length !== bundle.planned.length) {
+    notes = [...notes, NPM_REPAIR_NOTE];
+  }
+  const planFailedPairs = (bundle.failed || []).map((p) => ({ plan: p, result: p }));
+  if (planned.length === 0) {
+    if (planFailedPairs.length > 0) {
+      maybeOpenTuiDoctorBatchSummary(null, buildTuiDoctorBatchOutcome(planFailedPairs, null, 0, state), ctx);
+    } else {
+      setNotice('info', notes.join(' ') || (opts.group === 'all'
+        ? 'No Doctor fixes available'
+        : 'No automated fixes planned for selected items'));
+      render();
+    }
+    return;
+  }
+
+  const isDestructive =
+    planned.some((p) => p.fixTier === FIX_TIERS.CONFIRM_WITH_DIFF) || planned.some((p) => doesDoctorPlanDeleteFiles(p));
+  state.confirm = {
+    title: `Apply ${planned.length} Selected Doctor Fix(es)`,
+    destructive: isDestructive,
+    selected: isDestructive ? 1 : 0,
+    lines: [...notes, ...buildDoctorBatchConfirmLines(planned)],
+    onConfirm: () => runConfirmedDoctorBatchModal(ctx, planned, planFailedPairs, opts),
+  };
+  render();
+}
+
+/**
+ * Resolve grouped edits and manual downgrades before offering either scope.
+ * @param {{state: any, core: any, services: any, actions?: any}} ctx
+ * @param {(bundle: Pick<Awaited<ReturnType<typeof planDoctorFixes>>, 'tier1' | 'failed'>, notes: string[]) => void} confirmSafe
+ */
+export async function reviewDoctorFixAll(ctx, confirmSafe) {
+  const { state, core } = ctx;
+  const diagnostics = state.doctorDiagnostics;
+  const items = getRawDoctorItems(state);
+  const candidates = items.filter((item) => item?.kind !== 'hm-shadowed' && !isLocalNpmRepairItem(item));
+  const bundle = await planDoctorFixes({ ...diagnostics, items: candidates }, {
+    cwd: process.cwd(),
+    isTrustedStaleLockPath,
+  });
+  // A single skipped MCP file can represent several manual findings.
+  const manual = bundle.skipped.reduce((count, p) =>
+    count + (p.fixTier === FIX_TIERS.MANUAL_GUIDED ? p.items?.length || 1 : 0), 0);
+  const manualNote = `${manual} manual-guided: cannot safely auto-fix. Review individually.`;
+  const notes = manual ? [manualNote] : [];
+  if (items.some(isLocalNpmRepairItem)) notes.push(NPM_REPAIR_NOTE);
+  if (items.some((item) => item?.kind === 'hm-shadowed')) {
+    notes.push('Multiple hm installs: choose which install to keep separately.');
+  }
+  if (bundle.failed.length) notes.push(`Doctor could not plan ${bundle.failed.length} fix(es).`);
+  if (!bundle.planned.length) {
+    const skipped = bundle.skipped.find((p) => p.fixTier !== FIX_TIERS.MANUAL_GUIDED && p.status === 'skipped' && p.reason);
+    if (skipped) notes.push(sanitizeText(redactDoctorText(skipped.reason)));
+  }
+  const reviewAll = () => confirmPlannedDoctorBatch(ctx, bundle, { group: 'all', refreshOnDismiss: true }, notes);
+  if (!bundle.tier1.length) return reviewAll();
+  const reviewSafe = () => confirmSafe({
+    tier1: bundle.tier1,
+    failed: bundle.failed.filter((p) => p.fixTier !== FIX_TIERS.CONFIRM_WITH_DIFF),
+  }, notes);
+  if (!bundle.tier2.length) return reviewSafe();
+
+  state.actionMenu = {
+    title: 'Fix all Doctor findings',
+    subtitle: manual ? manualNote : '0 manual-guided findings',
+    selected: 0,
+    actions: [
+      {
+        label: `Safe-auto only (${bundle.tier1.length})`,
+        run: reviewSafe,
+      },
+      { label: `All fixable (${bundle.planned.length}) - review diffs`, run: reviewAll },
+    ],
+  };
+  core.render();
 }
 
 /**
@@ -415,30 +567,7 @@ export function createDoctorBatchActions(ctx) {
       cwd: opts.cwd || process.cwd(),
       isTrustedStaleLockPath,
     });
-    const planned = bundle.planned.filter(p => !p.localNpmRepair);
-    const skippedNpm = bundle.planned.length - planned.length;
-    const reason = 'Confirm npm postinstall individually on the Doctor finding.';
-    const planFailedPairs = (bundle.failed || []).map((p) => ({ plan: p, result: p }));
-    if (planned.length === 0) {
-      if (planFailedPairs.length > 0) {
-        maybeOpenTuiDoctorBatchSummary(null, buildTuiDoctorBatchOutcome(planFailedPairs, null, 0, state), ctx);
-      } else {
-        setNotice('info', skippedNpm ? reason : 'No automated fixes planned for selected items');
-        render();
-      }
-      return;
-    }
-
-    const isDestructive =
-      planned.some((p) => p.fixTier === FIX_TIERS.CONFIRM_WITH_DIFF) || planned.some((p) => doesDoctorPlanDeleteFiles(p));
-    state.confirm = {
-      title: `Apply ${planned.length} Selected Doctor Fix(es)`,
-      destructive: isDestructive,
-      selected: isDestructive ? 1 : 0,
-      lines: [...(skippedNpm ? [reason] : []), ...buildDoctorBatchConfirmLines(planned)],
-      onConfirm: () => runConfirmedDoctorBatchModal(ctx, planned, planFailedPairs, opts),
-    };
-    render();
+    confirmPlannedDoctorBatch(ctx, bundle, opts);
   }
 
   const exportDoctorBundleAction = (opts = {}) => exportDoctorBundleImpl(ctx, opts);
