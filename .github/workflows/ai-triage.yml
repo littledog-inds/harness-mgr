@@ -1,4 +1,4 @@
-name: AI Issue Triage (GitHub Models)
+name: AI Issue Triage (TypeSafe Jev with GitHub Models fallback)
 
 on:
   issues:
@@ -39,13 +39,16 @@ jobs:
          (github.event.comment.author_association == 'OWNER' || github.event.comment.author_association == 'MEMBER' ||
           (github.event.comment.user.login == 'ariel-ookla-ride' && github.event.comment.user.id == 42082417)) &&
          (github.event.comment.body == '/triage' || startsWith(github.event.comment.body, '/triage ')))))
-    uses: littledog-inds/.github/.github/workflows/ai-triage-reusable.yml@236fc311fa15b9266bb4808128b590b7fdc03923 # v1.2.2
+    uses: littledog-inds/.github/.github/workflows/ai-triage-reusable.yml@a5f29e7260aec6c11c5e598e0774c9f6d20d9e6f # zizmor: ignore[ref-version-mismatch] untagged commit with Jev primary support
     with:
       issue_number: ${{ format('{0}', github.event.issue.number || inputs.issue_number) }}
-      helper_ref: '236fc311fa15b9266bb4808128b590b7fdc03923'
+      helper_ref: 'a5f29e7260aec6c11c5e598e0774c9f6d20d9e6f'
+      jev_mode: 'primary'
       model: 'openai/gpt-4.1-mini'
       trigger_mode: ${{ github.event_name == 'issues' && 'opened' || 'command' }}
       comment_id: ${{ format('{0}', github.event.comment.id || '') }}
+    secrets:
+      typesafe_api_key: ${{ secrets.TYPESAFE_API_KEY }}
 
   sweep:
     permissions:
@@ -55,9 +58,12 @@ jobs:
     if: >-
       github.event_name == 'schedule' ||
       (github.event_name == 'workflow_dispatch' && inputs.issue_number == '')
-    uses: littledog-inds/.github/.github/workflows/ai-triage-reusable.yml@236fc311fa15b9266bb4808128b590b7fdc03923 # v1.2.2
+    uses: littledog-inds/.github/.github/workflows/ai-triage-reusable.yml@a5f29e7260aec6c11c5e598e0774c9f6d20d9e6f # zizmor: ignore[ref-version-mismatch] untagged commit with Jev primary support
     with:
-      helper_ref: '236fc311fa15b9266bb4808128b590b7fdc03923'
+      helper_ref: 'a5f29e7260aec6c11c5e598e0774c9f6d20d9e6f'
+      jev_mode: 'primary'
       model: 'openai/gpt-4.1-mini'
       trigger_mode: 'sweep'
       max_sweep_issues: '5'
+    secrets:
+      typesafe_api_key: ${{ secrets.TYPESAFE_API_KEY }}
