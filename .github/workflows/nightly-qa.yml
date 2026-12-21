@@ -243,9 +243,13 @@ jobs:
           node-version: '26'
 
       - name: Syntax-check all JS/MJS files
+        if: matrix.shard == 1
+        timeout-minutes: 5
         run: *compat-syntax
 
       - name: Run lint checks
+        if: matrix.shard == 1
+        timeout-minutes: 5
         run: npm run lint
 
       - name: Run test suite shard ${{ matrix.shard }}/4

@@ -1,4 +1,5 @@
 import { HM_GITHUB_REPO } from './app-version.js';
+import { SAFE_ITEM_ID_RE } from './feed-schema.js';
 import { isPlainObject } from './json-equal.js';
 
 export { isPlainObject };
@@ -128,7 +129,7 @@ function validateFeedSignals(rawSignals) {
 function validateFeedItem(raw) {
   if (!isPlainObject(raw)) return null;
   const id = typeof raw.id === 'string' ? raw.id.trim() : '';
-  if (!id || !SAFE_ID_RE.test(id) || FORBIDDEN_KEYS.has(id.toLowerCase())) return null;
+  if (!id || !SAFE_ITEM_ID_RE.test(id) || FORBIDDEN_KEYS.has(id.toLowerCase())) return null;
   const name = sanitizeFeedText(raw.name, 80);
   if (!name) return null;
   const url = safeFeedHttpsUrl(raw.url);
