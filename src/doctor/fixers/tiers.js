@@ -4,7 +4,7 @@
 import { isDuplicateParagraphAutoFixable, isDuplicateParagraphItem } from '../../doctor-fix-dup-paragraph.js';
 import { NODE_DOCTOR_KINDS, isNodeUpgradeAutoFixable } from '../../doctor-fix-node.js';
 import { isToolchainAutoFixable } from '../../doctor-fix-toolchain.js';
-import { isManualArtifactItem } from '../artifacts.js';
+import { artifactFixTier } from '../artifacts.js';
 import { getCacheBloatFixTier } from '../fix-cache-bloat.js';
 import { configFixTier } from '../fix-config-findings.js';
 import { instructionFixTier } from '../fix-instruction-findings.js';
@@ -152,9 +152,7 @@ export function getItemFixTier(item, opts) {
     return isNodeUpgradeAutoFixable(item) ? FIX_TIERS.CONFIRM_WITH_DIFF : FIX_TIERS.MANUAL_GUIDED;
   }
   if (item.kind === 'mcp-hm-launcher-stale' && item.fixTier === 'manual-guided') return FIX_TIERS.MANUAL_GUIDED;
-  if (item.kind === 'artifact' && isManualArtifactItem(item)) {
-    return FIX_TIERS.MANUAL_GUIDED;
-  }
+  if (item.kind === 'artifact') return artifactFixTier(item);
   if (item.kind === 'toolchain') {
     if (isOptionalUnrequiredToolchainItem(item)) return FIX_TIERS.MANUAL_GUIDED;
     return isToolchainAutoFixable(item, opts) ? FIX_TIERS.CONFIRM_WITH_DIFF : FIX_TIERS.MANUAL_GUIDED;

@@ -914,6 +914,7 @@ test('#278: unified engine handles stale-lock, artifact, path, cache-bloat, and 
     const artPlan = await planDoctorFix(artItem, { purge: true });
     assert.equal(artPlan.ok, true);
     assert.equal(artPlan.status, 'planned');
+    assert.equal(artPlan.fixTier, 'confirm-with-diff');
     const artApplied = await applyDoctorFix(artPlan);
     assert.equal(artApplied.ok, true);
     assert.equal(fs.existsSync(oldArt), false);
@@ -1114,7 +1115,7 @@ test('#278/#279 Codex R1 regressions: structural env redaction, JSONC comment/st
     assert.equal(batch.tier1.length, 1);
     assert.equal(batch.tier1[0].artifacts.length, 1);
     assert.equal(batch.tier1[0].artifacts[0].path, art1, 'only older .old should be deleted; newest retained');
-    assert.ok(batch.skipped.some((s) => s.key === `art:${art2}`));
+    assert.ok(batch.tier2.some((s) => s.key === `art:${art2}` && s.fixTier === 'confirm-with-diff'));
     assert.ok(batch.skipped.some((s) => s.key === `art:${brokenDir}`));
 
     // 14j. Retention-managed ~/.claude/debug excluded from Tier 1 cache-bloat bulk deletion

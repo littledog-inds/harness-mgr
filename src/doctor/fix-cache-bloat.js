@@ -151,13 +151,15 @@ function resolveMeasuredCacheBytes(item) {
   return rawCacheBytes === null || rawCacheBytes === undefined ? 0 : Number(rawCacheBytes);
 }
 
-function isUnmeasuredOrBelowThreshold(item, opts = {}) {
+function isUnmeasuredOrBelowThreshold(item, opts = {}, eligibleBytes = item?.pruneTarget?.reclaimableCacheBytes) {
   const thresholdBytes = resolveThresholdBytes(item, opts);
   const measuredCacheBytes = resolveMeasuredCacheBytes(item);
+  const minimum = item?.pruneTarget?.minReclaimableCacheBytes;
+  const actionable = Number.isFinite(minimum) && minimum > 0 && Number.isFinite(eligibleBytes) && eligibleBytes >= minimum;
   return Boolean(
     item?.footprintUnscanned ||
       item?.pruneTarget?.footprintUnscanned ||
-      !(Number.isFinite(measuredCacheBytes) && measuredCacheBytes > thresholdBytes)
+      !(Number.isFinite(measuredCacheBytes) && (measuredCacheBytes > thresholdBytes || actionable))
   );
 }
 
@@ -424,7 +426,6 @@ export function planCacheBloatFix(item, { FIX_TIERS, verifyNoSymlinkedAncestors 
     };
   }
 
-  const isBelowThreshold = isUnmeasuredOrBelowThreshold(item, opts);
   const thresholdBytes = resolveThresholdBytes(item, opts);
   const totalBytes = Number(item?.sizeBytes || target.cacheBytes || 0);
   const scan = measureCachePrune(cacheDirs, totalBytes, thresholdBytes, verifyNoSymlinkedAncestors, opts);
@@ -451,7 +452,7 @@ export function planCacheBloatFix(item, { FIX_TIERS, verifyNoSymlinkedAncestors 
     };
   }
 
-  if (isBelowThreshold) {
+  if (isUnmeasuredOrBelowThreshold(item, opts, eligibleBytes)) {
     return {
       ...base,
       fixTier: FIX_TIERS.MANUAL_GUIDED,

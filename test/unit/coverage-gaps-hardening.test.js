@@ -1268,8 +1268,9 @@ test('#1140 doctor/fixers/cleanup: stale locks, artifacts, and repair fixers cov
 
   const oldBin = path.join(dir, 'hm.old');
   fs.writeFileSync(oldBin, 'old');
-  const oldNoop = await planArtifactFix({ artifact: { path: oldBin, type: 'old-binary', sizeBytes: 3, mtimeMs: Date.now() } });
-  assert.equal(oldNoop.status, 'noop');
+  const oldPurge = await planArtifactFix({ artifact: { path: oldBin, type: 'old-binary', sizeBytes: 3, mtimeMs: Date.now() } });
+  assert.equal(oldPurge.status, 'planned');
+  assert.equal(oldPurge.fixTier, 'confirm-with-diff');
 
   const artPlan = { kind: 'artifact', key: 'art:1', title: 'Clean', artifacts: [{ path: oldBin, type: 'old-binary' }] };
   assert.match((await applyArtifactFix(artPlan, { cleanLeftoverArtifacts: async () => ({ backupBlocked: true, backupWarning: 'no backup' }) })).error, /--force/);

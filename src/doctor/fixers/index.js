@@ -503,10 +503,11 @@ export async function planDoctorFixes(diagnostics, opts = {}) {
     }
   }
 
-  // Batch artifact retention planning together (retains newest .old rollback copy when enabled, never purges .broken-* dirs!)
+  // Only older copies belong in the safe batch when rollback retention is enabled.
   if (artifactItems.length > 0) {
     const artBatch = planArtifactBatch(artifactItems, diagnostics, opts, buildTier3RemediationSteps);
     tier1.push(...artBatch.tier1);
+    tier2.push(...artBatch.tier2);
     skipped.push(...artBatch.skipped);
   }
 

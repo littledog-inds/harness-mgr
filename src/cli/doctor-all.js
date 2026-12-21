@@ -557,6 +557,7 @@ export async function runDoctorBatchFixCli(ctx, deps) {
   const scopedDiag = { ...deps.diagnostics, items: matchedItems };
 
   const planBundle = await planDoctorFixes(scopedDiag, {
+    assumeYes,
     kindFilter,
     safeOnly: safeOnly || group === 'tier1',
     cwd: deps.targetCwd || process.cwd(),

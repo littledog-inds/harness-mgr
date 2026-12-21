@@ -204,3 +204,53 @@ test('#1210 exact duplicate paths count once and macOS case variants cannot hide
   const overlap = diagnose({ ...h, cacheDirs: [root, protectedDir] }, opts, 150, 0);
   assert.equal(overlap.pruneTarget.canPrune, false);
 });
+
+for (const [platform, isWsl] of [['win32', false], ['darwin', false], ['linux', false], ['linux', true]]) {
+  test(`#1442 ${isWsl ? 'WSL' : platform}: eligible cache below 250 MB survives a capped footprint`, async (t) => {
+    const opts = { ...sandbox(t), platform, isWsl, thresholdBytes: undefined };
+    const minimum = 10 * 1024 * 1024;
+    const dir = path.join(opts.homeDir, '.hermes', 'cache');
+    const recent = file(dir, 'recent', 64, day - 2000);
+    const stale = file(dir, 'stale', 0);
+    fs.truncateSync(stale, minimum);
+    fs.utimesSync(stale, 1, 1);
+    const h = { id: 'hermes', cacheDirs: [dir], dataBytes: 231 * 1024 * 1024, cacheBytes: 0, diskFootprintCapped: true };
+    const item = diagnose(h, opts, minimum + 64, minimum);
+    assert.equal(item.footprintCapped, true);
+    assert.equal(item.severity, 'warn');
+    assert.match(item.detail, /entry cap reached/);
+    assert.doesNotMatch(item.detail, /exceeds/);
+    assert.deepEqual(item.actions, ['prune-cache']);
+    assert.equal(getItemFixTier(item, opts), 'safe-auto');
+    const plan = await planDoctorFix(item, opts);
+    assert.equal(plan.status, 'planned');
+    assert.equal(plan.estimatedBytes, minimum);
+    assert.equal(plan.skippedRecentCount, 1);
+    const complete = diagnose({ ...h, cacheBytes: minimum + 64, diskFootprintCapped: false }, opts, minimum + 64, minimum);
+    assert.equal(getItemFixTier(complete, opts), 'safe-auto');
+    const applied = await applyDoctorFix(plan, opts);
+    assert.equal(applied.freedBytes, minimum);
+    assert.equal(fs.existsSync(stale), false);
+    assert.equal(fs.statSync(recent).size, 64);
+    assert.equal(diagnose(h, opts, 64, 0, 'data-footprint').pruneTarget.canPrune, false);
+  });
+}
+
+test('#1442 capped logs need Tier 2 and a fresh measurement above the configured minimum', async (t) => {
+  const opts = { ...sandbox(t), minReclaimableCacheBytes: 40 };
+  const [dir] = opts.dataDirMap.codex.cacheDirs;
+  file(dir, 'old', 39);
+  file(dir, 'active', 20, 0);
+  const h = { id: 'codex', cacheDirs: [dir], diskFootprintCapped: true, cacheBytes: 59 };
+  assert.equal(diagnose(h, opts, 59, 39, 'data-footprint').pruneTarget.canPrune, false);
+  file(dir, 'extra', 2);
+  const item = diagnose(h, opts, 61, 41);
+  assert.equal(getItemFixTier(item, opts), 'confirm-with-diff');
+  const plan = await planDoctorFix(item, opts);
+  assert.equal(plan.fixTier, 'confirm-with-diff');
+  assert.equal(plan.estimatedBytes, 41);
+  file(dir, 'extra', 2, 0);
+  assert.equal((await planDoctorFix(item, opts)).status, 'skipped');
+  const { items } = checkCacheAndLocks([{ ...h, diskFootprintCapped: false }], opts);
+  assert.equal(items.some((it) => it.kind === 'cache-bloat'), false);
+});

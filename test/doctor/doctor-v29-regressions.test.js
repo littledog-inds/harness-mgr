@@ -2926,6 +2926,21 @@ test('#338 interactive TUI: K, f, F, and Doctor action-menu opens Cancel-presele
     await sendKey(tty.stdin, '\r', 50);
     assert.equal(fs.existsSync(artOld), true, 'Artifact must NOT be deleted when pressing f then Enter');
 
+    // #1442: the newest rollback copy has its own Tier 2 preview, also Cancel by default.
+    ctl.state.doctorDiagnostics.items[1] = {
+      ...artifactItem, key: `art:${artNew}`, path: artNew, title: artifactNewObj.name, artifact: artifactNewObj,
+      artifactRetention: 'retained-latest-old', fixTier: 'confirm-with-diff',
+    };
+    await sendKey(tty.stdin, 'f', 50);
+    assert.ok(await waitFor(() => Boolean(ctl.state.confirm)));
+    assert.match(ctl.state.confirm.title, /Tier 2/);
+    assert.match(ctl.state.confirm.lines.join(' '), /rollback to the previous binary will no longer be available/);
+    assert.equal(ctl.state.confirm.destructive, true);
+    assert.equal(ctl.state.confirm.selected, 1);
+    await sendKey(tty.stdin, '\r', 50);
+    assert.equal(fs.existsSync(artNew), true);
+    ctl.state.doctorDiagnostics.items[1] = artifactItem;
+
     // 5. Press [F] (Fix All Tier 1 Safe-Auto) when bundle includes deleting plans -> destructive: true, selected: 1 (Cancel)
     await sendKey(tty.stdin, 'F', 60);
     assert.ok(await waitFor(() => Boolean(ctl.state.confirm)), 'Pressing [F] must open Fix All confirm modal');

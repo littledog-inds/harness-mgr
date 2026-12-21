@@ -578,7 +578,7 @@ function runCli(args, env, cwd) {
   });
 }
 
-test('#914: single retained .old binary is manual-guided (isItemAutoFixable === false) with hm clean --purge guidance', async () => {
+test('#1442: a retained .old binary needs Tier 2 confirmation even with a purge override', async () => {
   const { runDoctorDiagnostics } = await import('../../src/doctor.js');
   const {
     FIX_TIERS,
@@ -586,7 +586,6 @@ test('#914: single retained .old binary is manual-guided (isItemAutoFixable === 
     isItemAutoFixable,
     planDoctorFix,
     planDoctorFixes,
-    buildTier3RemediationSteps,
   } = await import('../../src/doctor-fixers.js');
 
   const tmp = makeTempDir();
@@ -606,49 +605,90 @@ test('#914: single retained .old binary is manual-guided (isItemAutoFixable === 
 
     const artItem = diag.items.find((it) => it.key === `art:${singleOld}`);
     assert.ok(artItem, 'artifact finding should be emitted');
-    assert.equal(artItem.fixTier, FIX_TIERS.MANUAL_GUIDED);
-    assert.equal(getItemFixTier(artItem), FIX_TIERS.MANUAL_GUIDED);
-    assert.equal(isItemAutoFixable(artItem), false);
-    assert.match(artItem.detail, /hm clean --purge/);
+    assert.equal(artItem.fixTier, FIX_TIERS.CONFIRM_WITH_DIFF);
+    assert.equal(getItemFixTier(artItem), FIX_TIERS.CONFIRM_WITH_DIFF);
+    assert.equal(isItemAutoFixable(artItem), true);
+    assert.match(artItem.detail, /rollback to the previous binary will no longer be available/);
     assert.equal(diag.summary.byTier['safe-auto'], 0);
-    assert.ok(diag.summary.byTier['manual-guided'] >= 1);
+    assert.ok(diag.summary.byTier['confirm-with-diff'] >= 1);
 
-    const steps = buildTier3RemediationSteps(artItem, { homeDir: tmp });
-    assert.ok(steps.some((s) => /hm clean --purge/.test(s)), `expected hm clean --purge guidance, got: ${steps.join(' | ')}`);
-
-    for (const opts of [{}, { safeOnly: true }, { kindFilter: 'artifact' }]) {
+    for (const opts of [{}, { kindFilter: 'artifact' }, { purge: true }, { keepLatestOld: false }]) {
+      const singlePlan = await planDoctorFix(artItem, opts);
+      assert.equal(singlePlan.status, 'planned');
+      assert.equal(singlePlan.fixTier, FIX_TIERS.CONFIRM_WITH_DIFF);
+      assert.equal(singlePlan.estimatedBytes, 15);
+      assert.match(singlePlan.summary, /rollback to the previous binary will no longer be available/);
+      assert.deepEqual(singlePlan.previewLines, [`REMOVE: ${singleOld}`]);
       const bundle = await planDoctorFixes(diag, opts);
-      assert.equal(
-        bundle.planned.filter((p) => p.kind === 'artifact').length,
-        0,
-        `expected no planned artifact fixes for opts=${JSON.stringify(opts)}`
-      );
       assert.equal(bundle.tier1.length, 0);
-      const skippedArt = bundle.skipped.find((s) => s.key === `art:${singleOld}`);
-      assert.ok(skippedArt, 'retained .old should appear in skipped');
-      assert.equal(skippedArt.fixTier, FIX_TIERS.MANUAL_GUIDED);
-      assert.match(skippedArt.reason || '', /hm clean --purge/);
-      assert.ok(
-        Array.isArray(skippedArt.remediationSteps) && skippedArt.remediationSteps.some((s) => /hm clean --purge/.test(s)),
-        'skipped retained .old should include hm clean --purge remediation steps'
-      );
+      assert.deepEqual(bundle.tier2.filter((p) => p.kind === 'artifact'), [singlePlan]);
+      const safe = { ...opts, safeOnly: true };
+      assert.equal((await planDoctorFix(artItem, safe)).status, 'skipped');
+      const safeBundle = await planDoctorFixes(diag, safe);
+      assert.equal(safeBundle.planned.length, 0);
+      assert.equal(safeBundle.skipped.find((p) => p.key === artItem.key)?.fixTier, FIX_TIERS.CONFIRM_WITH_DIFF);
     }
-
-    // Single-item planning agrees by default and still supports explicit { purge: true }
-    const singlePlan = await planDoctorFix(artItem);
-    assert.equal(singlePlan.status, 'noop');
-    assert.equal(singlePlan.fixTier, FIX_TIERS.MANUAL_GUIDED);
-    assert.match(singlePlan.reason || '', /hm clean --purge/);
-
-    const purgePlan = await planDoctorFix(artItem, { purge: true });
-    assert.equal(purgePlan.status, 'planned');
-    assert.equal(purgePlan.fixTier, FIX_TIERS.SAFE_AUTO);
+    assert.equal(fs.readFileSync(singleOld, 'utf8'), 'rollback-binary');
   } finally {
     rmTemp(tmp);
   }
 });
 
-test('#914: multiple .old binaries classify older as safe-auto and newest as manual-guided, agreeing with planDoctorFixes', async () => {
+test('#1442: CLI requires explicit confirmation to purge retained .old binaries', (t) => {
+  const tmp = makeTempDir();
+  t.after(() => rmTemp(tmp));
+  const iso = createIsolatedEnv(tmp);
+  const names = ['agy.exe.123.old', 'claude.exe.old.123', 'grok.exe.old'];
+  const paths = names.map((name) => path.join(iso.localBin, name));
+  for (const target of paths) fs.writeFileSync(target, 'rollback', { mode: 0o600 });
+  const broken = path.join(iso.localBin, 'codex.broken-123');
+  fs.mkdirSync(broken);
+  for (const args of [['--safe-only', '--yes'], []]) {
+    const result = runCli(['doctor', '--fix', 'artifact', '--json', ...args], iso.env, tmp);
+    assert.equal(result.status, 0, result.stderr);
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.applied.length, 0);
+    for (const target of paths) {
+      assert.ok(report.skipped.some((p) => p.key === `art:${target}` && p.fixTier === 'confirm-with-diff'));
+      assert.equal(fs.readFileSync(target, 'utf8'), 'rollback');
+    }
+  }
+  const confirmed = runCli(['doctor', '--fix', 'artifact', '--yes', '--json'], iso.env, tmp);
+  assert.equal(confirmed.status, 0, confirmed.stderr);
+  const report = JSON.parse(confirmed.stdout);
+  assert.equal(report.applied.length, paths.length);
+  assert.ok(report.applied.every((p) => p.fixTier === 'confirm-with-diff'));
+  for (const target of paths) assert.equal(fs.existsSync(target), false);
+  assert.ok(fs.statSync(broken).isDirectory());
+});
+
+test('#1442: retained purge refuses safe-only apply, changed files and symlinked parents', async (t) => {
+  const { collectArtifactDoctorItems } = await import('../../src/doctor/artifacts.js');
+  const { planDoctorFix, planDoctorFixes, applyDoctorFix } = await import('../../src/doctor-fixers.js');
+  const tmp = makeTempDir();
+  t.after(() => rmTemp(tmp));
+  const bin = path.join(tmp, 'bin');
+  const moved = path.join(tmp, 'moved');
+  fs.mkdirSync(bin);
+  const target = path.join(bin, 'grok.exe.old');
+  fs.writeFileSync(target, 'old', { mode: 0o600 });
+  const [item] = collectArtifactDoctorItems([{ path: target, type: 'old-binary', sizeBytes: 3 }]);
+  const plan = await planDoctorFix(item);
+  const guarded = await planDoctorFixes({ items: [item] }, { assumeYes: true });
+  assert.equal(guarded.planned.length, 0);
+  assert.equal(guarded.skipped[0].fixTier, 'confirm-with-diff');
+  const opts = { cleanLeftoverArtifacts: () => assert.fail('must refuse before cleanup') };
+  assert.equal((await applyDoctorFix(plan, { ...opts, safeOnly: true })).status, 'skipped');
+  fs.writeFileSync(target, 'replacement');
+  assert.equal((await applyDoctorFix(plan, opts)).status, 'failed');
+  fs.writeFileSync(target, 'old');
+  fs.renameSync(bin, moved);
+  fs.symlinkSync(moved, bin, process.platform === 'win32' ? 'junction' : 'dir');
+  assert.equal((await applyDoctorFix(plan, opts)).status, 'failed');
+  assert.equal(fs.readFileSync(target, 'utf8'), 'old');
+});
+
+test('#914: multiple .old binaries classify older as safe-auto and newest as confirm-with-diff, agreeing with planDoctorFixes', async () => {
   const { runDoctorDiagnostics } = await import('../../src/doctor.js');
   const { FIX_TIERS, getItemFixTier, isItemAutoFixable, planDoctorFixes } = await import('../../src/doctor-fixers.js');
 
@@ -691,11 +731,11 @@ test('#914: multiple .old binaries classify older as safe-auto and newest as man
     assert.equal(olderItem.fixTier, FIX_TIERS.SAFE_AUTO);
     assert.equal(isItemAutoFixable(olderItem), true);
 
-    assert.equal(newerItem.fixTier, FIX_TIERS.MANUAL_GUIDED);
-    assert.equal(isItemAutoFixable(newerItem), false);
+    assert.equal(newerItem.fixTier, FIX_TIERS.CONFIRM_WITH_DIFF);
+    assert.equal(isItemAutoFixable(newerItem), true);
 
-    assert.equal(otherItem.fixTier, FIX_TIERS.MANUAL_GUIDED);
-    assert.equal(isItemAutoFixable(otherItem), false);
+    assert.equal(otherItem.fixTier, FIX_TIERS.CONFIRM_WITH_DIFF);
+    assert.equal(isItemAutoFixable(otherItem), true);
 
     assert.equal(brokenItem.fixTier, FIX_TIERS.MANUAL_GUIDED);
     assert.equal(isItemAutoFixable(brokenItem), false);
@@ -717,8 +757,13 @@ test('#914: multiple .old binaries classify older as safe-auto and newest as man
       );
 
       const skippedByKey = new Map(bundle.skipped.map((s) => [s.key, s]));
-      assert.equal(skippedByKey.get(`art:${newer}`)?.fixTier, FIX_TIERS.MANUAL_GUIDED);
-      assert.equal(skippedByKey.get(`art:${otherSingle}`)?.fixTier, FIX_TIERS.MANUAL_GUIDED);
+      for (const target of [newer, otherSingle]) {
+        const key = `art:${target}`;
+        const plan = bundle.tier2.find((p) => p.key === key);
+        assert.equal(Boolean(plan), !opts.safeOnly);
+        assert.equal(skippedByKey.has(key), Boolean(opts.safeOnly));
+        assert.equal((plan ?? skippedByKey.get(key)).fixTier, FIX_TIERS.CONFIRM_WITH_DIFF);
+      }
       assert.equal(skippedByKey.get(`art:${brokenDir}`)?.fixTier, FIX_TIERS.MANUAL_GUIDED);
       assert.match(skippedByKey.get(`art:${brokenDir}`)?.reason || '', /hm clean --all/);
       assert.equal(skippedByKey.has(`art:${older}`), false);
@@ -796,20 +841,21 @@ test('#914: computeInMemoryDoctorDiagnostics and TUI inspector agree on retained
 
   assert.equal(older.fixTier, FIX_TIERS.SAFE_AUTO);
   assert.equal(isItemAutoFixable(older), true);
-  assert.equal(newer.fixTier, FIX_TIERS.MANUAL_GUIDED);
-  assert.equal(isItemAutoFixable(newer), false);
+  assert.equal(newer.fixTier, FIX_TIERS.CONFIRM_WITH_DIFF);
+  assert.equal(isItemAutoFixable(newer), true);
   assert.equal(broken.fixTier, FIX_TIERS.MANUAL_GUIDED);
   assert.equal(isItemAutoFixable(broken), false);
 
   // Fallback TUI doctor items (when doctorDiagnostics is not yet populated) agree too
   const fallbackItems = getDoctorDisplayItems({ harnesses: [], artifacts, config: { keepLatestOldBackup: true } });
   const fbNewer = fallbackItems.find((it) => it.key === `art:${winNewer}`);
-  assert.equal(fbNewer.fixTier, FIX_TIERS.MANUAL_GUIDED);
-  assert.equal(isItemAutoFixable(fbNewer), false);
+  assert.equal(fbNewer.fixTier, FIX_TIERS.CONFIRM_WITH_DIFF);
+  assert.equal(isItemAutoFixable(fbNewer), true);
 
   const panel = buildDoctorInspectorPanel({ doctorDiagnostics: memDiag, artifacts }, newer, 80, 22).join('\n');
-  assert.match(panel, /Manual guided/);
-  assert.match(panel, /hm clean --purge/);
+  assert.match(panel, /Confirm with diff/);
+  assert.match(panel, /rollback to the previous binary/);
+  assert.match(panel, /preview .old purge/);
 });
 
 test('#914: CLI hm doctor --json fixTier and hm doctor --fix --dry-run --json planned/skipped agree on every artifact', () => {
@@ -862,12 +908,16 @@ test('#914: CLI hm doctor --json fixTier and hm doctor --fix --dry-run --json pl
       const safeAutoDocItems = docArtifacts.filter((it) => it.fixTier === 'safe-auto');
       const manualDocItems = docArtifacts.filter((it) => it.fixTier === 'manual-guided');
 
-      assert.equal(safeAutoDocItems.length + manualDocItems.length, docArtifacts.length);
-      if (safeAutoDocItems.length > 0) {
-        assert.equal(plannedArtifacts.length, 1, 'safe-auto artifacts should produce one planned batch');
-        assert.equal(plannedArtifacts[0].fixTier, 'safe-auto');
-      } else {
-        assert.equal(plannedArtifacts.length, 0);
+      const retained = docArtifacts.filter((it) => it.fixTier === 'confirm-with-diff');
+      assert.equal(safeAutoDocItems.length + manualDocItems.length + retained.length, docArtifacts.length);
+      assert.equal(plannedArtifacts.length, Number(safeAutoDocItems.length > 0) + retained.length);
+      assert.equal(plannedArtifacts.filter((p) => p.fixTier === 'safe-auto').length, Number(safeAutoDocItems.length > 0));
+      for (const it of retained) {
+        const plan = plannedArtifacts.find((p) => p.key === it.key);
+        assert.equal(plan.fixTier, 'confirm-with-diff');
+        assert.match(plan.summary, /rollback to the previous binary/);
+        assert.ok(fixKindJson.planned.some((p) => p.key === it.key && p.fixTier === plan.fixTier));
+        assert.equal(skippedByKey.has(it.key), false);
       }
 
       for (const it of manualDocItems) {
@@ -883,14 +933,14 @@ test('#914: CLI hm doctor --json fixTier and hm doctor --fix --dry-run --json pl
       return { docByKey: new Map(docArtifacts.map((it) => [it.key, it])), fixJson, skippedByKey };
     };
 
-    // 1. Default keepLatestOldBackup: true -> grok.exe.old, claude.old.2, codex.broken-123 are manual-guided; claude.old.1 is safe-auto
+    // Retention on: only the older copy permits safe cleanup.
     const on = assertCliAgreement(true);
-    assert.equal(on.docByKey.get(`art:${singleGrok}`)?.fixTier, 'manual-guided');
-    assert.equal(on.docByKey.get(`art:${singleGrok}`)?.fixTierBadge, '[manual]');
-    assert.equal(on.docByKey.get(`art:${claudeOld2}`)?.fixTier, 'manual-guided');
+    assert.equal(on.docByKey.get(`art:${singleGrok}`)?.fixTier, 'confirm-with-diff');
+    assert.equal(on.docByKey.get(`art:${singleGrok}`)?.fixTierBadge, '[diff]');
+    assert.equal(on.docByKey.get(`art:${claudeOld2}`)?.fixTier, 'confirm-with-diff');
     assert.equal(on.docByKey.get(`art:${codexBroken}`)?.fixTier, 'manual-guided');
     assert.equal(on.docByKey.get(`art:${claudeOld1}`)?.fixTier, 'safe-auto');
-    assert.match(on.skippedByKey.get(`art:${singleGrok}`)?.reason || '', /hm clean --purge/);
+    assert.equal(on.skippedByKey.has(`art:${singleGrok}`), false);
     assert.match(on.skippedByKey.get(`art:${codexBroken}`)?.reason || '', /hm clean --all/);
 
     // 2. keepLatestOldBackup: false -> all 3 .old binaries are safe-auto & planned; codex.broken-123 remains manual-guided & skipped
