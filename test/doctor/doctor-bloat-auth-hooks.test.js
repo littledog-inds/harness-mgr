@@ -2588,15 +2588,11 @@ test('#911 AC4: lsp-unwired confirm-with-diff plans populate targetPath, redacte
   const fixActions = createDoctorFixActions({
     state: tuiState,
     core: { setNotice: () => {}, render: () => {}, isBusy: () => false },
-    services: {
-      planDoctorFix: async (it) => planDoctorFix(it, { homeDir: home, env }),
-      applyDoctorFix: async () => ({ ok: true, status: 'applied' }),
-      getItemFixTier,
-    },
+    services: {},
     modals: { closeModal: () => {} },
     refresh: { refreshAll: async () => {} },
   });
-  await fixActions.confirmApplyDoctorItemFix(item);
+  await fixActions.confirmApplyDoctorItemFix(item, { homeDir: home, env });
   assert.ok(tuiState.confirm, 'TUI confirmation modal opened');
   const modalText = stripAnsi((tuiState.confirm.lines || []).join('\n'));
   assert.match(modalText, /rust-analyzer/, 'TUI confirm modal renders diff lines');

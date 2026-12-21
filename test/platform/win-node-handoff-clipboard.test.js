@@ -304,9 +304,13 @@ test('#1476: aliased TEMP resolves to the worker directory, including a native W
   });
   const target = path.join(root, 'long path');
   fs.mkdirSync(target);
-  const alias = path.join(root, 'LONGPA~1');
+  // NTFS can already expose "long path" as LONGPA~1. Reproduce that collision on POSIX.
+  if (!win) fs.mkdirSync(path.join(root, 'LONGPA~1'));
+  const alias = path.join(root, 'temp-link');
   fs.symlinkSync(target, alias, win ? 'junction' : 'dir');
   process.env[key] = alias;
+  assert.equal(os.tmpdir(), alias);
+  assert.equal(fs.realpathSync.native(alias), fs.realpathSync.native(target));
   const parent = spawn(process.execPath, ['-e', 'process.stdin.resume()'], { stdio: ['pipe', 'ignore', 'ignore'] });
   t.after(() => parent.stdin.end());
   let dir;
