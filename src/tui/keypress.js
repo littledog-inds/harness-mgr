@@ -109,7 +109,7 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
   async function handleKeypress(str, key, initialPrompt = currentBurst()) {
     // readline can emit multiple keys in one chunk. Apply navigation before resolving
     // the next key, without queuing input behind long-running actions.
-    if (handleLifecycleKeypress(ctx, str, key)) return;
+    if (handleLifecycleKeypress(ctx, str, key) || state.applyProgress) return;
 
     const topModal = getTopActiveModal(state);
     const prompt = pendingConfirmation(state, topModal);

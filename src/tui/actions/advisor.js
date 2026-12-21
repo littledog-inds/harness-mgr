@@ -1,5 +1,6 @@
 // TUI action controller: settings advisor
 
+import { withApplyProgress } from '../apply-progress.js';
 import { setIconMode, setTheme } from '../../ansi.js';
 import {
   applyHarnessRecommendations,
@@ -45,6 +46,15 @@ function resolveAdvisorSaveNotice(res, harnessRes, preBackup) {
     return { level: 'warn', text: `${summary} (pre-session backup failed: ${preBackup.error})` };
   }
   return { level: 'ok', text: summary };
+}
+
+async function snapshotAdvisorSettings(services, am, isCancelled) {
+  const result = await services.snapshotSettingsSession?.(am);
+  // A cold default service resolves to the loaded module, before it takes the snapshot.
+  if (!isCancelled() && typeof result?.createSessionSnapshot === 'function') {
+    return services.snapshotSettingsSession(am);
+  }
+  return result;
 }
 
 /**
@@ -118,10 +128,10 @@ export function createAdvisorActions(ctx) {
     return {
       onSave: (decisions, { markReviewed = true, detectedHarnessIds = null } = {}) => {
         const am = state.advisorModal;
-        if (!am || am.saving) return;
+        if (!am || am.saving || state.applyProgress || runtime?.exited || advisorAbortSignal?.aborted) return;
         am.saving = true;
         const isCancelled = () => Boolean(runtime?.exited || advisorAbortSignal?.aborted);
-        const runSave = (async () => {
+        const runSave = withApplyProgress(ctx, 'Creating backup', async (setPhase) => {
           try {
             if (isCancelled()) return;
             const harnessEvalItems = (am.items || []).filter((r) => r.kind === 'harness');
@@ -129,7 +139,8 @@ export function createAdvisorActions(ctx) {
             const hmDecisions = (decisions || []).filter((d) => !harnessIdSet.has(d.id));
             const harnessDecisions = (decisions || []).filter((d) => harnessIdSet.has(d.id));
 
-            const preBackup = hmDecisions.length ? services.snapshotSettingsSession?.(am || state) : null;
+            const preBackup = hmDecisions.length ? await snapshotAdvisorSettings(services, am, isCancelled) : null;
+            if (isCancelled()) return;
             const harnessRes =
               harnessDecisions.length > 0
                 ? await applyHarnessRecommendations(harnessDecisions, harnessEvalItems, {
@@ -141,7 +152,11 @@ export function createAdvisorActions(ctx) {
                     signal: advisorAbortSignal,
                     isCancelled,
                     harnessCatalog: am.harnessCatalog || null,
-                    createBackupSnapshotFn: services.createBackupSnapshot,
+                    createBackupSnapshotFn: services.createBackupSnapshot && (async (opts) => {
+                      const result = await services.createBackupSnapshot(opts);
+                      if (result?.ok && !isCancelled()) setPhase('Applying changes');
+                      return result;
+                    }),
                   })
                 : null;
             if (isCancelled() || harnessRes?.code === 'CANCELLED') return;
@@ -152,6 +167,7 @@ export function createAdvisorActions(ctx) {
             const seenHarnesses =
               allCompleted && am.scope !== 'hm' ? detectedHarnessIds || am.detectedHarnessIds || [] : [];
 
+            setPhase('Saving config');
             const res = applyHmRecommendations(hmDecisions, {
               config: am.configSnapshot || state.config,
               version: state.appVersion,
@@ -178,16 +194,14 @@ export function createAdvisorActions(ctx) {
 
             const notice = resolveAdvisorSaveNotice(res, harnessRes, preBackup);
             if (notice) setNotice(notice.level, notice.text);
-            render();
           } catch (err) {
             if (isCancelled()) return;
             state.advisorModal = null;
             setNotice('warn', `Settings Advisor save failed: ${err?.message || 'unexpected error'}`);
-            render();
           } finally {
             am.saving = false;
           }
-        })();
+        });
         trackAdvisorOp?.(runSave);
         return runSave;
       },

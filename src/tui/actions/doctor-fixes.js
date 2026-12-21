@@ -1,3 +1,4 @@
+import { withApplyProgress } from '../apply-progress.js';
 import { withMutationApproval } from '../../mutation-approval.js';
 // TUI action controller: doctor-fixes
 
@@ -116,15 +117,42 @@ export function buildManualGuidanceModal(item, plan) {
 const doctorErrorKeysOf = (diag) =>
   new Set((diag?.items || []).filter((it) => it?.severity === 'error' && it.key).map((it) => it.key));
 
+function applyLocalDoctorFix(ctx, item, plan, opts) {
+  const { state, core, services } = ctx;
+  const { invalidateInventory = () => {}, refreshAll } = core;
+  const refreshAfterMutation = core.refreshAfterMutation || (() => refreshAll(false));
+  return withApplyProgress(ctx, 'Applying Doctor fix', async (setPhase) => {
+    const confirmRef = state.confirm;
+    const exitSig = core.advisorAbortSignal ?? null;
+    const pendingInv = invalidateInventory({ buckets: ['ecosystem'] }, { signal: exitSig });
+    if (pendingInv) {
+      await pendingInv;
+      if (exitSig?.aborted || state.modal || (state.confirm && state.confirm !== confirmRef)) return;
+    }
+    const t0 = Date.now();
+    const rawRes = await applyDoctorFix(plan, { cwd: process.cwd(), isTrustedStaleLockPath, deferPostVerify: true, source: 'tui', beforeErrorKeys: doctorErrorKeysOf(state.doctorDiagnostics), ...opts });
+    let fin = { results: [rawRes], batch: null };
+    if (rawRes.ok && rawRes.status === 'applied') {
+      setPhase('Checking Doctor fix');
+      const pair = { plan, result: rawRes, startedAt: t0, durationMs: Math.max(0, Date.now() - t0) };
+      fin = await finalizeDoctorFixBatch([pair], {
+        harnesses: state.harnesses, cwd: process.cwd(), configOffline: Boolean(state.config?.offlineMode),
+        runPostDiagnostics: createTuiPostDiagnosticsRunner(state, services),
+        beforeErrorKeys: doctorErrorKeysOf(state.doctorDiagnostics), source: 'tui', ...opts,
+      });
+    }
+    reportSingleTuiDoctorFixOutcome(item, plan, fin.results[0] || rawRes, ctx, fin.batch);
+    return refreshAfterMutation;
+  });
+}
+
 export function createDoctorFixActions(ctx) {
   const { state, runtime, services, core, actions } = ctx;
   const { runNativeDoctor, fixHarnessArch, addDirToUserPath } = services;
   const {
-    setNotice, copyTextToClipboard, render, refreshAll, runInModal,
-    waitForDoctorDiagnostics, invalidateInventory = () => {},
+    setNotice, copyTextToClipboard, render, runInModal,
+    waitForDoctorDiagnostics,
   } = core;
-  // Post-mutation (#266): rescan the local host only; a Doctor fix never changes upstream versions.
-  const refreshAfterMutation = core.refreshAfterMutation || (() => refreshAll(false));
   function confirmFixArch(harness) {
     const act = harness?.fixArchAction;
     if (!act?.cmd) {
@@ -330,6 +358,7 @@ export function createDoctorFixActions(ctx) {
               source: 'tui', beforeErrorKeys: doctorErrorKeysOf(state.doctorDiagnostics), deferPostVerify: true, ...opts,
             });
             if (r.ok && r.status === 'applied') {
+              onLine('Checking Doctor fix...', false, { stream: 'meta' });
               streamBatch = await finalizeAndStreamTuiDoctorBatch([{ plan, result: r, startedAt: t0, durationMs: Math.max(0, Date.now() - t0) }], onLine, {
                 harnesses: state.harnesses, cwd: process.cwd(), configOffline: Boolean(state.config?.offlineMode),
                 runPostDiagnostics: createTuiPostDiagnosticsRunner(state, services, signal), beforeErrorKeys: doctorErrorKeysOf(state.doctorDiagnostics), source: 'tui', signal, ...opts,
@@ -349,20 +378,7 @@ export function createDoctorFixActions(ctx) {
           if (streamBatch?.summary?.verificationFailed > 0) openDoctorRollbackModal(streamBatch, ctx, { mode: 'failed' });
           return;
         }
-        const confirmRef = state.confirm;
-        const exitSig = core.advisorAbortSignal ?? null;
-        const pendingInv = invalidateInventory({ buckets: ['ecosystem'] }, { signal: exitSig });
-        if (pendingInv) {
-          await pendingInv;
-          if (exitSig?.aborted || state.modal || (state.confirm && state.confirm !== confirmRef)) return;
-        }
-        const t0 = Date.now();
-        const rawRes = await applyDoctorFix(plan, { cwd: process.cwd(), isTrustedStaleLockPath, deferPostVerify: true, source: 'tui', beforeErrorKeys: doctorErrorKeysOf(state.doctorDiagnostics), ...opts });
-        const fin = rawRes.ok && rawRes.status === 'applied'
-          ? await finalizeDoctorFixBatch([{ plan, result: rawRes, startedAt: t0, durationMs: Math.max(0, Date.now() - t0) }], { harnesses: state.harnesses, cwd: process.cwd(), configOffline: Boolean(state.config?.offlineMode), runPostDiagnostics: createTuiPostDiagnosticsRunner(state, services), beforeErrorKeys: doctorErrorKeysOf(state.doctorDiagnostics), source: 'tui', ...opts })
-          : { results: [rawRes], batch: null };
-        reportSingleTuiDoctorFixOutcome(item, plan, fin.results[0] || rawRes, ctx, fin.batch);
-        await refreshAfterMutation();
+        return applyLocalDoctorFix(ctx, item, plan, opts);
       },
     };
     render();
@@ -411,9 +427,9 @@ export function createDoctorFixActions(ctx) {
             return { ok: false, cancelled: true, doctorFixFailures: batchOutcome.failurePackets, doctorFixBatchSummary: batchOutcome.batchSummary };
           };
           try {
-            for (const plan of bundle.tier1) {
+            for (const [index, plan] of bundle.tier1.entries()) {
               if (signal.aborted) return await cancelledAt();
-              onLine(`[${plan.kind}] ${plan.summary || plan.title}`, false);
+              onLine(`Applying ${index + 1}/${bundle.tier1.length} [${plan.kind}] ${plan.summary || plan.title}`, false, { stream: 'meta' });
               const t0 = Date.now();
               const r = await applyDoctorFix(plan, { cwd: process.cwd(), signal, onLine, isTrustedStaleLockPath, batches, deferPostVerify: true, source: 'tui', beforeErrorKeys: doctorErrorKeysOf(state.doctorDiagnostics) });
               if (r.backupId) batches.keepSnapshotIds?.add(r.backupId);
@@ -434,6 +450,7 @@ export function createDoctorFixActions(ctx) {
             throw err;
           }
           if (appliedPairs.length > 0) {
+            onLine('Checking Doctor fixes...', false, { stream: 'meta' });
             batchVerify = await finalizeAndStreamTuiDoctorBatch(appliedPairs, onLine, {
               harnesses: state.harnesses, cwd: process.cwd(), configOffline: Boolean(state.config?.offlineMode),
               runPostDiagnostics: createTuiPostDiagnosticsRunner(state, services, signal), beforeErrorKeys: doctorErrorKeysOf(state.doctorDiagnostics), source: 'tui', signal,

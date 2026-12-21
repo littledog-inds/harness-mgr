@@ -123,7 +123,7 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
   const { openActionMenu, confirmDedupeSelection } = actionMenu;
 
   async function handleMouse(ev) {
-    if ((ev.btn & 32) !== 0 || runtime.exited || !state.mouseEnabled || ev.release || isSmallTerminal()) return;
+    if ((ev.btn & 32) !== 0 || runtime.exited || state.applyProgress || !state.mouseEnabled || ev.release || isSmallTerminal()) return;
     const { btn, col, row } = ev;
     const isWheelUp = btn === 64;
     const isWheelDown = btn === 65;

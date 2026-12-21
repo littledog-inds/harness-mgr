@@ -25,7 +25,7 @@ export class InputController {
 
   handlePaste = (pastedText) => {
     const { lifecycle, handoff, screen, state, notices } = this.session;
-    if (lifecycle.exited || handoff.tuiSuspended || screen.isSmallTerminal()) return;
+    if (lifecycle.exited || handoff.tuiSuspended || state.applyProgress || screen.isSmallTerminal()) return;
     screen.hover.clear(true);
     const topModal = getTopActiveModal(state);
     if (topModal) {

@@ -1,5 +1,6 @@
 // TUI Doctor post-fix live verification display & 1-step rollback modal helpers (#1027).
 
+import { withApplyProgress } from './apply-progress.js';
 import { theme, sanitizeText, getIconMode } from '../ansi.js';
 import { getAppVersion } from '../app-version.js';
 import {
@@ -346,7 +347,7 @@ export function openDoctorRollbackModal(batch, ctx, opts = {}) {
     selected: 1,
     lines,
     ...(failurePackets.length > 0 ? { doctorFixFailures: failurePackets, onBugReport: triggerBugReport } : {}),
-    onConfirm: async () => {
+    onConfirm: () => withApplyProgress(ctx, 'Rolling back Doctor fixes', async () => {
       if (core.isBackupRestoreActive?.()) {
         core.setNotice('warn', 'A backup restore is already in progress');
         return;
@@ -384,8 +385,8 @@ export function openDoctorRollbackModal(batch, ctx, opts = {}) {
         core.setNotice('warn', `Rollback failed: ${err}`);
       }
       const refresh = core.refreshAfterMutation || (() => core.refreshAll?.(false));
-      await refresh();
-    },
+      return refresh;
+    }),
   };
   core.render?.();
   return true;

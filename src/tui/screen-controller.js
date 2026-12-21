@@ -36,6 +36,7 @@ export class ScreenController {
     this.session = session;
     this.hover = createHoverController(session);
     this.spinTimer = null;
+    this.spinPeriod = 0;
     // Streaming log lines mutate the modal at once; their repaints coalesce on this timer (#270).
     this.streamRepaint = createRenderCoalescer({ render: () => this.render({ reuseDerived: true }) });
     this.aboutAnimator = createAboutAnimator({
@@ -162,7 +163,9 @@ export class ScreenController {
     const { state } = this.session;
     this.activeBusyOps = Math.max(0, this.activeBusyOps - 1);
     state.busy = this.activeBusyOps > 0;
-    if (clearMessage && this.activeBusyOps === 0) state.statusMessage = '';
+    // Apply counts toward remote busy, but its phase never owns the background status text.
+    const backgroundOps = this.activeBusyOps - (state.applyProgress ? 1 : 0);
+    if (clearMessage && backgroundOps === 0) state.statusMessage = '';
   };
 
   /** @param {number | string} [tab] */
@@ -317,17 +320,22 @@ export class ScreenController {
   updateSpinnerLifecycle = () => {
     const { state } = this.session;
     const reduced = Boolean(getEffectiveUi(state).reducedMotion);
-    const needsSpin = !reduced && (state.loading || state.busy || Boolean(state.modal?.running));
-    if (needsSpin && !this.spinTimer) {
-      runWithInputSource('local', () => {
-        this.spinTimer = setInterval(() => {
-          state.spinIdx = (state.spinIdx + 1) % SPINNER_CYCLE;
-          this.render({ reuseDerived: true });
-        }, 120);
-      });
-    } else if (!needsSpin && this.spinTimer) {
+    // Reduced motion keeps elapsed seconds live without advancing the spinner.
+    const timed = state.applyProgress || state.modal?.running;
+    const needsSpin = timed || (!reduced && (state.loading || state.busy));
+    const period = reduced ? 1000 : 120;
+    if (this.spinTimer && (!needsSpin || this.spinPeriod !== period)) {
       clearInterval(this.spinTimer);
       this.spinTimer = null;
+    }
+    if (needsSpin && !this.spinTimer) {
+      runWithInputSource('local', () => {
+        this.spinPeriod = period;
+        this.spinTimer = setInterval(() => {
+          if (!reduced) state.spinIdx = (state.spinIdx + 1) % SPINNER_CYCLE;
+          this.render({ reuseDerived: true });
+        }, period);
+      });
     }
   };
 
@@ -386,6 +394,8 @@ export class ScreenController {
     const { stdout, state, opts, remote } = this.session;
     for (const t of ALL_TABS) this.syncSelection(t.id);
     this.updateSpinnerLifecycle();
+    const progress = state.applyProgress;
+    if (progress) progress.seconds = Math.max(0, Math.floor((Date.now() - progress.startedAt) / 1000));
     const cols = stdout.columns || 110;
     const rows = stdout.rows || 30;
     this.lastCols = cols;

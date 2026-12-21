@@ -4,6 +4,7 @@ import {
   BOX,
   icons,
   getIconMode,
+  getSpinnerFrame,
   getUiGlyphs,
   truncateVisible,
   visibleLength,
@@ -269,7 +270,7 @@ function buildSummaryBody(am, innerW, isAscii) {
   const dismissedTotal = plan.dismissed.length + harnessDecisions.filter((d) => d.decision === 'dismissed').length;
 
   const out = [
-    clipLine(` ${c.bold(theme.accent2('Review complete — confirm before saving'))}`, innerW, isAscii),
+    clipLine(` ${c.bold(theme.accent2(am.saving ? 'Saving settings' : 'Review complete — confirm before saving'))}`, innerW, isAscii),
     clipLine(
       ` ${theme.subtle(`Applied: ${appliedTotal}   Kept: ${keptTotal}   Dismissed: ${dismissedTotal}   Skipped: ${skippedCount}`)}`,
       innerW,
@@ -388,7 +389,7 @@ function buildAdvisorFooter(am, innerW, isAscii, hasExternalWrites = false) {
  * Pure renderer for the Settings Advisor overlay modal.
  * Zero I/O, `NO_COLOR`-safe, ASCII-safe, and strictly bounded to `totalW x totalH`.
  */
-export function buildAdvisorModal(am, totalW, totalH, meta = null) {
+export function buildAdvisorModal(am, totalW, totalH, meta = null, progress = '') {
   const safeW = Math.max(20, Math.floor(Number(totalW) || 80));
   const safeH = Math.max(8, Math.floor(Number(totalH) || 24));
   const boxW = Math.min(safeW, Math.max(Math.min(56, safeW), Math.min(92, safeW - 6)));
@@ -416,7 +417,9 @@ export function buildAdvisorModal(am, totalW, totalH, meta = null) {
     rightTitle = `${built.stepText}${state.onlyNew ? ` ${g.sep} New` : ''}`;
   }
 
-  const footerLine = buildAdvisorFooter(state, innerW, isAscii, hasExternalWrites);
+  const footerLine = state.saving
+    ? clipLine(progress || ` ${getSpinnerFrame()} Saving config${isAscii ? '...' : '…'} 0s`, innerW, isAscii)
+    : buildAdvisorFooter(state, innerW, isAscii, hasExternalWrites);
   const showRule = maxInnerH >= 6;
   const reserved = showRule ? 2 : 1;
   const availH = Math.max(1, maxInnerH - reserved);

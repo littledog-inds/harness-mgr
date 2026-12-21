@@ -281,7 +281,7 @@ function renderCompactSinglePane(bm, view, innerW, bodyRows, isAscii) {
  * Pure renderer for the Time Machine Backups & Restore modal overlay.
  * Returns `{ lines, visibleStart, visibleCount, listStartOffset, maxScroll, view }`.
  */
-export function renderBackupModal(bm, totalW, totalH, meta = null) {
+export function renderBackupModal(bm, totalW, totalH, meta = null, progress = '') {
   const safeW = Math.max(36, Math.floor(Number(totalW) || 80));
   const safeH = Math.max(10, Math.floor(Number(totalH) || 24));
   const boxW = Math.min(safeW, Math.max(Math.min(78, safeW), Math.min(126, safeW - 2)));
@@ -336,7 +336,7 @@ export function renderBackupModal(bm, totalW, totalH, meta = null) {
   }
 
   content.push(ruleLine);
-  content.push(renderBackupPromptLine(bm, innerW) || buildTimeMachineFooter(bm, innerW, g.arrowsUD));
+  content.push(progress || renderBackupPromptLine(bm, innerW) || buildTimeMachineFooter(bm, innerW, g.arrowsUD));
 
   if (meta && typeof meta === 'object') {
     meta.visibleStart = visibleStart;
