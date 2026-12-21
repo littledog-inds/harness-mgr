@@ -1,5 +1,6 @@
 // TUI action controller: cleanup
 
+import { withApplyProgress } from '../apply-progress.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -64,6 +65,7 @@ export function skillCaptureProblem(snapshot, skillFile) {
 export function createCleanupActions(ctx) {
   const { state, services, core, actions } = ctx;
   const { pruneHarnessCache, createPreMutationBackup, createPreMutationBackupAsync } = services;
+  const preBackupFn = typeof createPreMutationBackupAsync === 'function' ? createPreMutationBackupAsync : createPreMutationBackup;
   const { setNotice, render, refreshAll } = core;
   // Post-mutation (#266): rescan the local host only; a cleanup never changes upstream versions.
   const refreshAfterMutation = core.refreshAfterMutation || (() => refreshAll(false));
@@ -241,7 +243,7 @@ export function createCleanupActions(ctx) {
         `Folder: ${theme.warn(sanitizeText(check.skillDir))}`,
         'Effect: Permanently deletes this non-symlink skill copy folder.',
       ],
-      onConfirm: async () => {
+      onConfirm: () => withApplyProgress(ctx, 'Backing up skill', async (setPhase) => {
         if (services.authorizeMutation?.('delete a skill copy') === false) return;
         const recheck = validateSafeSkillDirRemoval(skillFilePath, item);
         if (!recheck.ok) {
@@ -261,10 +263,6 @@ export function createCleanupActions(ctx) {
           let snapId = null;
           let skippedCount = 0;
           let backupAttempted = false;
-          const preBackupFn =
-            typeof createPreMutationBackupAsync === 'function'
-              ? createPreMutationBackupAsync
-              : createPreMutationBackup;
           if (typeof preBackupFn === 'function') {
             backupAttempted = true;
             const snapRes = await Promise.resolve(
@@ -299,6 +297,7 @@ export function createCleanupActions(ctx) {
               return;
             }
           }
+          setPhase('Removing skill copy');
           // Revalidate ancestor safety & directory identity immediately before deletion after async backup
           const postBackupCheck = validateSafeSkillDirRemoval(skillFilePath, item);
           if (!postBackupCheck.ok || postBackupCheck.realDir !== recheck.realDir) {
@@ -340,8 +339,9 @@ export function createCleanupActions(ctx) {
         } catch (err) {
           actions.showErrorDetails('Remove skill copy', [{ path: recheck.skillDir, error: err?.message || String(err) }]);
         }
+        setPhase('Refreshing inventory');
         await refreshAfterMutation();
-      },
+      }),
     };
     render();
   }
@@ -387,7 +387,7 @@ export function createCleanupActions(ctx) {
         `Size: ${theme.subtle(formatBytes(check.sizeBytes))}`,
         'Note: Verified trusted non-symlink regular lockfile. Ensure the harness is not currently running.',
       ],
-      onConfirm: async () => {
+      onConfirm: () => withApplyProgress(ctx, 'Backing up lockfile', async (setPhase) => {
         if (services.authorizeMutation?.('delete a lockfile') === false) return;
         const recheck = validateSafeStaleLockPath(lockPath, item?.harness);
         if (!recheck.ok) {
@@ -441,10 +441,6 @@ export function createCleanupActions(ctx) {
           }
           let snapId = null;
           let backupAttempted = false;
-          const preBackupFn =
-            typeof createPreMutationBackupAsync === 'function'
-              ? createPreMutationBackupAsync
-              : createPreMutationBackup;
           if (typeof preBackupFn === 'function') {
             backupAttempted = true;
             const snapRes = await Promise.resolve(
@@ -470,6 +466,8 @@ export function createCleanupActions(ctx) {
               return;
             }
           }
+          if (ctx.runtime?.exited) return;
+          setPhase('Removing stale lockfile');
           // Revalidate trusted path & exact lockfile identity/content immediately before unlinking
           const postLockCheck = validateSafeStaleLockPath(lockPath, item?.harness);
           if (!postLockCheck.ok || postLockCheck.path !== recheck.path) {
@@ -496,8 +494,9 @@ export function createCleanupActions(ctx) {
         } catch (err) {
           actions.showErrorDetails('Remove stale lockfile', [{ path: recheck.path, error: err?.message || String(err) }]);
         }
+        setPhase('Refreshing inventory');
         await refreshAfterMutation();
-      },
+      }),
     };
     render();
   }
@@ -535,7 +534,7 @@ export function createCleanupActions(ctx) {
         ...shownDirs.map((d) => `• ${theme.muted(sanitizeText(d))}`),
         ...(extraDirs > 0 ? [theme.muted(`${ellipsis} and ${extraDirs} more`)] : []),
       ],
-      onConfirm: async () => {
+      onConfirm: () => withApplyProgress(ctx, 'Pruning cache', async (setPhase) => {
         const homeDir = os.homedir();
         const localAppData = process.env.LOCALAPPDATA ? path.resolve(process.env.LOCALAPPDATA) : null;
         const safeCacheDirs = [];
@@ -559,8 +558,9 @@ export function createCleanupActions(ctx) {
         } else {
           setNotice('ok', `Cleared ${r.removedCount} cache item(s), freed ${formatBytes(r.freedBytes)}`);
         }
+        setPhase('Refreshing inventory');
         await refreshAfterMutation();
-      },
+      }),
     };
     render();
   }

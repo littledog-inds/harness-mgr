@@ -133,7 +133,7 @@ async function runConfirmedDoctorBatchModal(ctx, planned, planFailedPairs, opts)
     (state.doctorDiagnostics?.items || []).filter((it) => it?.severity === 'error' && it.key).map((it) => it.key)
   );
   await runInModal(`Applying ${planned.length} selected Doctor fix(es)`, async (onLine, signal) => {
-    onLine('Creating pre-mutation backup (#259)...', false);
+    onLine('Creating pre-mutation backup (#259)...', false, { stream: 'meta' });
     const batchBackup = await createSingleBackupDoctorBatch(planned, {
       group: opts.group || 'selected',
       cwd: opts.cwd || process.cwd(),
@@ -161,7 +161,7 @@ async function runConfirmedDoctorBatchModal(ctx, planned, planFailedPairs, opts)
     const appliedPairs = [];
     const failedPairs = [...planFailedPairs];
     try {
-      for (const plan of planned) {
+      for (const [index, plan] of planned.entries()) {
         if (signal?.aborted) {
           if (appliedPairs.length > 0) {
             await finalizeDoctorFixBatch(appliedPairs, {
@@ -174,7 +174,7 @@ async function runConfirmedDoctorBatchModal(ctx, planned, planFailedPairs, opts)
           }
           return { ok: false, cancelled: true };
         }
-        onLine(`[${plan.kind}] ${plan.summary || plan.title}`, false);
+        onLine(`Applying ${index + 1}/${planned.length} [${plan.kind}] ${plan.summary || plan.title}`, false, { stream: 'meta' });
         const t0 = Date.now();
         const r = await applyDoctorFix(plan, {
           cwd: opts.cwd || process.cwd(),
@@ -208,6 +208,7 @@ async function runConfirmedDoctorBatchModal(ctx, planned, planFailedPairs, opts)
       throw err;
     }
     if (appliedPairs.length > 0) {
+      onLine('Checking Doctor fixes...', false, { stream: 'meta' });
       batchVerify = await finalizeAndStreamTuiDoctorBatch(appliedPairs, onLine, {
         harnesses: state.harnesses,
         cwd: opts.cwd || process.cwd(),

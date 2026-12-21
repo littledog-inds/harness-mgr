@@ -1,13 +1,12 @@
 // Additional TUI backup modal actions: delete, prune, export, and custom-note prompt (#645).
 
+import { withApplyProgress } from '../apply-progress.js';
 import { c, theme, sanitizeText } from '../../ansi.js';
 import { formatBytes } from '../../updater.js';
 import { recordTuiActivity } from './activity.js';
 
-async function runBackupOpWithBusy(core, busyLabel, fn) {
-  const { beginBusy, endBusy, render, trackActiveBackupRestore } = core;
-  if (typeof beginBusy === 'function') beginBusy(busyLabel);
-  render();
+async function runBackupOp(core, fn) {
+  const { trackActiveBackupRestore } = core;
   const startedAt = Date.now();
   const ctrl = new AbortController();
   const opPromise = (async () => {
@@ -21,8 +20,6 @@ async function runBackupOpWithBusy(core, busyLabel, fn) {
     return { res, durationMs: Date.now() - startedAt };
   } catch (err) {
     return { res: { ok: false, error: err?.message || String(err) }, durationMs: Date.now() - startedAt };
-  } finally {
-    if (typeof endBusy === 'function') endBusy(true);
   }
 }
 
@@ -104,7 +101,7 @@ export function createExtraBackupActions(ctx) {
       render();
       return;
     }
-    const { res, durationMs } = await runBackupOpWithBusy(core, `Exporting snapshot ${snapId}…`, (signal) =>
+    const { res, durationMs } = await runBackupOp(core, (signal) =>
       exportBackupSnapshot(snapId, destDir, { redact: Boolean(redact), signal })
     );
     recordTuiActivity(
@@ -144,8 +141,8 @@ export function createExtraBackupActions(ctx) {
       destructive: true,
       selected: 1,
       lines,
-      onConfirm: async () => {
-        const { res, durationMs } = await runBackupOpWithBusy(core, `Deleting snapshot ${safeId}…`, (signal) =>
+      onConfirm: () => withApplyProgress(ctx, 'Deleting backup', async () => {
+        const { res, durationMs } = await runBackupOp(core, (signal) =>
           deleteBackupSnapshot(snap.id, { signal })
         );
         recordTuiActivity(
@@ -180,7 +177,7 @@ export function createExtraBackupActions(ctx) {
           res.gcSkipped ? `Deleted ${safeId} (blob GC skipped due to unreadable manifest(s))` : `Deleted ${safeId} (freed ${freed})`
         );
         render();
-      },
+      }),
     };
     render();
   }
@@ -196,9 +193,9 @@ export function createExtraBackupActions(ctx) {
         'Pinned snapshots are always kept.',
       ],
       toggles: [{ id: 'includeManual', label: 'Also prune old manual checkpoints (--include-manual)', checked: false }],
-      onConfirm: async (confirmMeta) => {
+      onConfirm: (confirmMeta) => withApplyProgress(ctx, 'Pruning backup store', async () => {
         const includeManual = Boolean(confirmMeta?.toggles?.find((t) => t.id === 'includeManual')?.checked);
-        const { res, durationMs } = await runBackupOpWithBusy(core, 'Pruning backup store…', (signal) =>
+        const { res, durationMs } = await runBackupOp(core, (signal) =>
           pruneBackupStore({ includeManual, signal })
         );
         recordTuiActivity(
@@ -227,7 +224,7 @@ export function createExtraBackupActions(ctx) {
           `Pruned ${prunedCount} snapshot(s), freed ${formatBytes(res.freedBytes || 0)}${res.warning ? ` (${res.warning})` : ''}`
         );
         render();
-      },
+      }),
     };
     render();
   }
@@ -236,7 +233,8 @@ export function createExtraBackupActions(ctx) {
     startBackupNotePrompt,
     startBackupExportPrompt,
     cancelBackupPrompt,
-    submitBackupExportAction,
+    submitBackupExportAction: (bm, dir, redact) =>
+      withApplyProgress(ctx, 'Exporting backup', () => submitBackupExportAction(bm, dir, redact)),
     confirmDeleteBackup,
     confirmPruneBackups,
   };

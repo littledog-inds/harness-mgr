@@ -1,5 +1,6 @@
 // TUI action controller: backup
 
+import { withApplyProgress } from '../apply-progress.js';
 import path from 'node:path';
 import { normalizeFsPath } from '../../platform.js';
 import { createBackupModalState, getFilteredSnapshots, getVisibleBackupFiles } from '../backup.js';
@@ -155,17 +156,14 @@ export function createBackupActions(ctx) {
       render();
       return;
     }
-    if (typeof beginBusy === 'function') beginBusy('Creating backup checkpoint…');
-    render();
     let res;
     const backupStartedAt = Date.now();
     try {
       await new Promise((r) => setImmediate(r));
+      if (runtime.exited) return;
       res = await Promise.resolve(createBackupSnapshot({ trigger: 'manual', note }));
     } catch (err) {
       res = { ok: false, error: err?.message || String(err) };
-    } finally {
-      if (typeof endBusy === 'function') endBusy(true);
     }
     recordTuiActivity(
       {
@@ -379,14 +377,12 @@ export function createBackupActions(ctx) {
           : `Scope:    ${theme.warn(`All ${fileCount} backed-up file(s)`)}`,
         'Safety:   A `pre-restore` snapshot of existing live files is taken automatically before writing.',
       ],
-      onConfirm: async () => {
+      onConfirm: () => withApplyProgress(ctx, 'Restoring backup', async (setPhase) => {
         if (typeof isBackupRestoreActive === 'function' && isBackupRestoreActive()) {
           setNotice('warn', 'A backup restore is already in progress — wait for it to finish');
           render();
           return;
         }
-        if (typeof beginBusy === 'function') beginBusy('Restoring backup…');
-        render();
         let res;
         const restoreCtrl = new AbortController();
         const restoreStartedAt = Date.now();
@@ -404,8 +400,6 @@ export function createBackupActions(ctx) {
           res = await tracked;
         } catch (err) {
           res = { ok: false, error: err?.message || String(err) };
-        } finally {
-          if (typeof endBusy === 'function') endBusy(true);
         }
         const activityBackupId = res?.preRestoreSnapshotId || (res?.ok ? snap.id : null);
         recordTuiActivity(
@@ -480,8 +474,9 @@ export function createBackupActions(ctx) {
         } else {
           setNotice('ok', `Restored ${res.restored.length} file(s) from ${safeSnapId}${prePart}`);
         }
+        setPhase('Refreshing inventory');
         await refreshAfterMutation();
-      },
+      }),
     };
     render();
   }
@@ -490,7 +485,9 @@ export function createBackupActions(ctx) {
   return {
     ...explorer,
     applyBackupListResult, openBackupsModal, refreshBackupModalSnapshots,
-    createManualBackupAction, toggleBackupPinAction, applyBackupSnapshotFilesResult,
+    createManualBackupAction: (note) => withApplyProgress(ctx, 'Creating backup', () => createManualBackupAction(note)),
+    toggleBackupPinAction: (bm) => withApplyProgress(ctx, 'Updating backup pin', () => toggleBackupPinAction(bm)),
+    applyBackupSnapshotFilesResult,
     openBackupSnapshotFiles, applyBackupFileDiffResult, openBackupFileDiff,
     applyRestoredConfigIfNeeded, confirmRestoreBackup,
     ...createExtraBackupActions({ state, runtime, services, core, helpers: { refreshBackupModalSnapshots } }),

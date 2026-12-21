@@ -286,14 +286,13 @@ export function createLatestSerialRunner(runJob) {
 export function createInitialTuiState(overrides = {}) {
   const initialConfig = overrides.config || DEFAULT_CONFIG;
   const initialSessionOverrides = overrides.sessionUiOverrides || {};
-  const initialEffectiveUi = overrides.effectiveUi || resolveEffectiveUi(initialConfig, initialSessionOverrides);
   return {
     tab: 0,
     selected: ALL_TABS.map(() => 0),
     selectedKey: ALL_TABS.map(() => null),
     config: initialConfig,
     sessionUiOverrides: initialSessionOverrides,
-    effectiveUi: initialEffectiveUi,
+    effectiveUi: overrides.effectiveUi || resolveEffectiveUi(initialConfig, initialSessionOverrides),
     tempRevealedTab: null,
     detailPopup: null,
     welcomeModal: null,
@@ -304,6 +303,7 @@ export function createInitialTuiState(overrides = {}) {
     whatsNew: null,
     loading: false,
     busy: false,
+    applyProgress: null,
     spinIdx: 0,
     statusMessage: '',
     harnesses: [],

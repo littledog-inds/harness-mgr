@@ -32,6 +32,7 @@ import {
 } from './ecosystem.js';
 import { SETTINGS_CATEGORIES, buildSettingsModal, settingsCategoryWidth } from './settings.js';
 import { buildWelcomeModal } from './welcome.js';
+import { applyProgressLine } from './apply-progress.js';
 import { buildAdvisorModal } from './advisor.js';
 import { buildAboutModal, setAboutHitMap } from './about.js';
 import { buildPathShadowModal, PATH_SHADOW_OPTIONS } from './path-shadow.js';
@@ -517,6 +518,7 @@ function composeTerminalTabTitle(state) {
 
 export function buildTerminalProgressSequence(state) {
   const reducedMotion = Boolean(getEffectiveUi(state).reducedMotion);
+  if (state?.applyProgress) return formatOscProgress('indeterminate', 0, { reducedMotion });
   if (state?.modal?.running) {
     if (Number.isFinite(state.modal.progressPct)) {
       return formatOscProgress('normal', state.modal.progressPct);
@@ -1007,7 +1009,9 @@ function buildFrame(state, cols, rows, hitMap) {
   const onReviewHit = hitMap ? (startCol, endCol) => {
     hitMap.advisorReviewBtn = { row: H, startCol, endCol };
   } : undefined;
-  const footer = buildFooter(renderState, W, footerKeys, '', onReviewHit);
+  const progress = applyProgressLine(renderState);
+  const footer = progress && topModal !== 'advisor' && topModal !== 'backup'
+    ? padRight(progress, W) : buildFooter(renderState, W, footerKeys, '', onReviewHit);
 
   if (topModal === 'help') {
     const bgLines = getBgLines();
@@ -1171,7 +1175,7 @@ function buildFrame(state, cols, rows, hitMap) {
   } else if (topModal === 'advisor') {
     const bgLines = getBgLines();
     const advisorMeta = { maxScroll: 0 };
-    const builtLines = buildAdvisorModal(renderState.advisorModal, W, bodyH, advisorMeta);
+    const builtLines = buildAdvisorModal(renderState.advisorModal, W, bodyH, advisorMeta, progress);
     lines.push(...renderCenteredOverlay(W, bodyH, builtLines, false, bgLines));
     if (hitMap) hitMap.advisorMaxScroll = Math.max(0, Math.floor(Number(advisorMeta.maxScroll) || 0));
   } else if (topModal === 'welcome') {
@@ -1346,7 +1350,7 @@ function buildFrame(state, cols, rows, hitMap) {
   } else if (topModal === 'backup') {
     const bgLines = getBgLines();
     const bmMeta = { visibleStart: 0, visibleCount: 0, listStartOffset: 3, maxScroll: 0, view: 'snapshots' };
-    const built = renderBackupModal(renderState.backupModal, W, bodyH, bmMeta);
+    const built = renderBackupModal(renderState.backupModal, W, bodyH, bmMeta, progress);
     const placement = renderCenteredOverlay(W, bodyH, built.lines, true, bgLines);
     lines.push(...placement.lines);
     if (hitMap) {
@@ -1373,11 +1377,7 @@ function buildFrame(state, cols, rows, hitMap) {
   } else if (topModal === 'compare') {
     lines.push(...renderCompareOverlay(renderState.compareModal, W, bodyH, getBgLines(), hitMap));
   } else if (topModal === 'modal') {
-    const modalSpinGlyph = effectiveUi.reducedMotion
-      ? isAscii
-        ? '.'
-        : '…'
-      : getSpinnerFrame(renderState.spinIdx);
+    const modalSpinGlyph = effectiveUi.reducedMotion ? (isAscii ? '.' : '…') : getSpinnerFrame(renderState.spinIdx);
     const logLines = renderLogModal(renderState.modal, W, bodyH, renderState.spinIdx || 0, {
       spinGlyph: modalSpinGlyph,
     });
@@ -1435,7 +1435,7 @@ function buildFrame(state, cols, rows, hitMap) {
     // Pad the idle footer: a trailing empty string reads as a missing row in screen captures.
     lines.push(footer || ' '.repeat(W));
   } else {
-    const detail = finishHover(hitMap, lines, W, renderState);
+    const detail = !progress && finishHover(hitMap, lines, W, renderState);
     lines.push(padRight(detail ? buildFooter(renderState, W, new Set(), detail) : footer, W));
   }
 
