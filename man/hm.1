@@ -778,10 +778,10 @@ Remove leftover .old backup binaries and .broken\-* directories
 .br
 \ \ hm clean \-\-all \-\-yes
 .TP
-.B hm clone <path.hmbundle|remote> [\-\-profile <name>] [\-\-from\-host <alias>] [\-\-only <list>] [\-\-exclude <list>] [\-\-strategy <link|copy>] [\-\-passphrase\-file <path>] [\-\-interactive] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-force|\-f] [\-\-json]
+.B hm clone <path.hmbundle|remote> [\-\-profile <name>] [\-\-from\-host <alias>] [\-\-only <list>] [\-\-exclude <list>] [\-\-strategy <link|copy>] [\-\-passphrase\-file <path>] [\-\-interactive] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-force|\-f] [\-\-json|\-\-format <text|json>]
 Restore a cross\-OS Gold Setup bundle or Git setup remote (tools, skills, MCPs, LSPs, configs, rules, hooks, statuslines, shell profiles)
 .br
-\fBOptions:\fR \-\-profile, \-\-from\-host, \-\-only, \-\-exclude, \-\-strategy, \-\-passphrase\-file, \-\-interactive, \-\-dry\-run, \-n, \-\-yes, \-y, \-\-force, \-f, \-\-json
+\fBOptions:\fR \-\-profile, \-\-from\-host, \-\-only, \-\-exclude, \-\-strategy, \-\-passphrase\-file, \-\-interactive, \-\-dry\-run, \-n, \-\-yes, \-y, \-\-force, \-f, \-\-json, \-\-format
 .br
 \fBExamples:\fR
 .br
@@ -1401,7 +1401,7 @@ List recent local sessions across harnesses with resume commands
 .br
 \ \ hm sessions \-\-usage \-\-days 14 \-\-json
 .TP
-.B hm setup [\-\-scope hm|harnesses|all] [\-\-new] [\-\-all] [\-\-apply\-recommended [\-\-yes|\-y] [\-\-force|\-f]] [\-\-reset] [\-\-dry\-run|\-n] [\-\-json|\-\-format <text|json>] | hm setup export [<path.hmbundle|remote>] [\-\-profile <name>] [\-\-host <alias>] [\-\-only <list>] [\-\-exclude <list>] [\-\-redacted] [\-\-passphrase\-file <path>] [\-\-out <path>] [\-\-dry\-run|\-n] [\-\-json]
+.B hm setup [\-\-scope hm|harnesses|all] [\-\-new] [\-\-all] [\-\-apply\-recommended [\-\-yes|\-y] [\-\-force|\-f]] [\-\-reset] [\-\-dry\-run|\-n] [\-\-json|\-\-format <text|json>] | hm setup export [<path.hmbundle|remote>] [\-\-profile <name>] [\-\-host <alias>] [\-\-only <list>] [\-\-exclude <list>] [\-\-redacted] [\-\-passphrase\-file <path>] [\-\-out <path>] [\-\-dry\-run|\-n] [\-\-json|\-\-format <text|json>]
 Review and apply recommended settings, or export a cross\-OS Gold Setup bundle (`hm setup export`)
 .br
 \fBAliases:\fR advisor

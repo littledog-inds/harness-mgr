@@ -807,10 +807,18 @@ test('#664 CLI subprocess tests for hm setup export, hm clone, JSON contracts, a
   assert.equal(expJson.mode, 'export');
   assert.equal(expJson.encrypted, true);
 
+  // v3 format selection must preserve JSON output and the non-interactive guard.
+  const preview = runHmCli(['setup', 'export', '--only', 'rules', '--redacted', '-n', '--format', 'json'], sb);
+  assert.equal(preview.status, 0, preview.stderr);
+  assert.equal(JSON.parse(preview.stdout).mode, 'export');
+  const conflict = runHmCli(['clone', bundlePath, '-n', '--interactive', '--format', 'json'], sb);
+  assert.equal(conflict.status, 2, conflict.stderr);
+  assert.match(conflict.stdout, /CONFLICTING_OPTIONS/);
+
   // Dry-run clone on fresh home via HM_SETUP_PASSPHRASE
   const dstSb = makeSandbox(t, 'hm-664-cli-dst-');
   const dryRes = runHmCli(
-    ['clone', bundlePath, '--dry-run', '--json'],
+    ['clone', bundlePath, '--dry-run', '--format', 'json'],
     dstSb,
     { HM_SETUP_PASSPHRASE: 'cli-test-passphrase' }
   );

@@ -172,11 +172,12 @@ export function analyzeStartup(parsed) {
     resolvedCmdName === 'remote' &&
     (String(positional[0] || '').toLowerCase() === 'soak' || flags.has('--sandbox') || flags.has('--scenario'));
   const formatLower = typeof parsed.cliFormat === 'string' ? parsed.cliFormat.trim().toLowerCase() : '';
-  // `hm setup --json` (read-only status) / `--format json` and `hm setup export` never mutate or migrate legacy directories.
+  // Setup status and export must not migrate legacy config directories.
+  const isSetupExport = resolvedCmdName === 'setup' && String(positional[0] || '').toLowerCase() === 'export';
   const isSetupReadOnly =
     resolvedCmdName === 'setup' &&
     !isMetaHelpOrVersion &&
-    (String(positional[0] || '').toLowerCase() === 'export' ||
+    (isSetupExport ||
       ((flags.has('--json') || formatLower === 'json') && !flags.has('--apply-recommended') && !flags.has('--reset')));
   // `hm telemetry [status|preview]` is strictly read-only.
   const isTelemetryReadOnly =
@@ -237,7 +238,7 @@ export function analyzeStartup(parsed) {
     (!cmd ||
       (resolvedCmdName !== null &&
         (SIGNAL_AWARE_COMMANDS.has(resolvedCmdName) ||
-          (resolvedCmdName === 'setup' && String(positional[0] || '').toLowerCase() === 'export') ||
+          isSetupExport ||
           (resolvedCmdName === 'skills' && ['remove', 'replace', 'keep'].includes(positional[0])) ||
           (resolvedCmdName === 'doctor' &&
             (flags.has('--live') ||

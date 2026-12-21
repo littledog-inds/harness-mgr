@@ -356,7 +356,7 @@ export function validateInvocation(spec, flags, positional, cliScope = undefined
       throw conflict('This option only applies to mcp-hm.', 'Use hm mcp-server --help.');
     }
   }
-  validateFormatOption(spec, flags, positional, cliFormat);
+  const format = validateFormatOption(spec, flags, positional, cliFormat);
   if (spec.name === 'bug-report' && flags.has('--scope') && cliScope !== undefined && cliScope !== 'focused' && cliScope !== 'full') {
     throw new CliError('Option `--scope` requires `focused` or `full`.', {
       exitCode: 2,
@@ -417,7 +417,7 @@ export function validateInvocation(spec, flags, positional, cliScope = undefined
     }
   }
   if (spec.name === 'clone' && flags.has('--interactive')) {
-    const badInteractive = ['--json', '--yes', '-y', '--no-input', '--ci'].find((f) => flags.has(f));
+    const badInteractive = format === 'json' ? '--format json' : ['--json', '--yes', '-y', '--no-input', '--ci'].find((f) => flags.has(f));
     if (badInteractive) {
       throw conflict(
         `Conflicting options \`--interactive\` and \`${badInteractive}\` cannot be used together for \`hm clone\`.`,
