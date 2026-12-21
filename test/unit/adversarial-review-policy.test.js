@@ -2072,7 +2072,7 @@ test('buildClaudeArgs builds hardened read-only headless args with --restricted 
   assert.equal(directDefault[directDefault.indexOf('--model') + 1], 'claude-opus-5-5');
 
   const codexArgs = buildCodexArgs({ model: 'gpt-5.4' });
-  assert.deepEqual(codexArgs, ['review', '-c', 'model="gpt-5.4"', '-']);
+  assert.deepEqual(codexArgs, ['review', '-c', 'sandbox_mode="read-only"', '-c', 'approval_policy="never"', '-c', 'model="gpt-5.4"', '-']);
 });
 
 // ---------------------------------------------------------------------------
@@ -3298,15 +3298,23 @@ test('#527: resolveStagedEffort, parseCliArgs effort/maxRounds validation, and b
   assert.throws(() => parseCliArgs([], { HM_REVIEW_MAX_ROUNDS: '0' }), /Invalid HM_REVIEW_MAX_ROUNDS/);
   assert.throws(() => parseCliArgs([], { HM_REVIEW_MAX_ROUNDS: '99' }), /Invalid HM_REVIEW_MAX_ROUNDS/);
 
-  assert.deepEqual(buildCodexArgs({ model: null, effort: null }), ['review', '-']);
+  assert.deepEqual(buildCodexArgs({ model: null, effort: null }), ['review', '-c', 'sandbox_mode="read-only"', '-c', 'approval_policy="never"', '-']);
   assert.deepEqual(buildCodexArgs({ model: null, effort: 'low' }), [
     'review',
+    '-c',
+    'sandbox_mode="read-only"',
+    '-c',
+    'approval_policy="never"',
     '-c',
     'model_reasoning_effort="low"',
     '-',
   ]);
   assert.deepEqual(buildCodexArgs({ model: 'gpt-6', effort: 'high' }), [
     'review',
+    '-c',
+    'sandbox_mode="read-only"',
+    '-c',
+    'approval_policy="never"',
     '-c',
     'model="gpt-6"',
     '-c',
@@ -3584,6 +3592,10 @@ test('#527 subprocess: stages effort low -> medium -> high across 3 blocked roun
     assert.deepEqual(JSON.parse(fs.readFileSync(codexRec, 'utf8')).argv, [
       'review',
       '-c',
+      'sandbox_mode="read-only"',
+      '-c',
+      'approval_policy="never"',
+      '-c',
       'model_reasoning_effort="low"',
       '-',
     ]);
@@ -3595,6 +3607,10 @@ test('#527 subprocess: stages effort low -> medium -> high across 3 blocked roun
     assert.match(r2.stdout, /Round 2\/3 \(effort: medium\)/);
     assert.deepEqual(JSON.parse(fs.readFileSync(codexRec, 'utf8')).argv, [
       'review',
+      '-c',
+      'sandbox_mode="read-only"',
+      '-c',
+      'approval_policy="never"',
       '-c',
       'model_reasoning_effort="medium"',
       '-',
@@ -3608,6 +3624,10 @@ test('#527 subprocess: stages effort low -> medium -> high across 3 blocked roun
     assert.match(r3.stderr, /ROUND LIMIT REACHED \(3\/3\)/);
     assert.deepEqual(JSON.parse(fs.readFileSync(codexRec, 'utf8')).argv, [
       'review',
+      '-c',
+      'sandbox_mode="read-only"',
+      '-c',
+      'approval_policy="never"',
       '-c',
       'model_reasoning_effort="high"',
       '-',

@@ -18,7 +18,7 @@ function interopDirsLast(dirs, opts) {
 }
 import {
   resolveWindowsCommand,
-} from './updater.js';
+} from './updater/windows.js';
 
 export const UNSAFE_PATH_CTRL_RE = /[\0\r\n]/;
 

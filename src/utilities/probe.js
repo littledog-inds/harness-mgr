@@ -1,8 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import os from 'node:os';
 import { spawnSync, spawn } from 'node:child_process';
 import { IS_WIN, normalizeFsPath } from '../platform.js';
+import { getPrivateProbeCwd } from '../probe-security.js';
 import { captureSubprocess, captureSubprocessSync } from '../subprocess.js';
 import { readFileBoundedSingleFd } from '../diff.js';
 import {
@@ -136,7 +136,7 @@ export function probeUtilityVersion(activePath, { timeoutMs = DEFAULT_VERSION_TI
 
   const res = captureSubprocessSync(spec.runCmd, spec.runArgs, {
     timeoutMs: safeTimeout,
-    cwd: os.tmpdir(),
+    cwd: getPrivateProbeCwd(),
     windowsVerbatimArguments: spec.windowsVerbatimArguments,
     maxBuffer: MAX_PROBE_BUFFER_BYTES,
     env: probeEnv,
@@ -243,7 +243,7 @@ export async function probeUtilityVersionAsync(
     versionArgs = ['--version'],
     npmPkg = null,
     skipPackageVersion = false,
-    cwd = os.tmpdir(),
+    cwd = getPrivateProbeCwd(),
     signal = null,
     spawnFn = spawn,
   } = {}

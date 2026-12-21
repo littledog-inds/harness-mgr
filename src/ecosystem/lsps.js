@@ -1,8 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import os from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
 import { IS_WIN, normalizeFsPath } from '../platform.js';
+import { getPrivateProbeCwd } from '../probe-security.js';
 import { getEnvCaseInsensitive } from '../win-system-exe.js';
 import { captureSubprocess, captureSubprocessSync } from '../subprocess.js';
 import { getActiveRegistry, loadBundledRegistry, validateVersionArgs } from '../registry.js';
@@ -333,7 +333,7 @@ function probeLspBinarySync(
   if (!spec) return { version: null, failure: null };
   const res = captureSubprocessSync(spec.runCmd, spec.runArgs, {
     timeoutMs: safeTimeout,
-    cwd: os.tmpdir(),
+    cwd: getPrivateProbeCwd(),
     windowsVerbatimArguments: spec.windowsVerbatimArguments,
     maxBuffer: MAX_LSP_PROBE_BUFFER_BYTES,
     env,
@@ -403,7 +403,7 @@ async function probeLspBinaryAsync(
 
   const res = await captureSubprocess(spec.runCmd, spec.runArgs, {
     timeoutMs: effectiveTimeout,
-    cwd: os.tmpdir(),
+    cwd: getPrivateProbeCwd(),
     windowsVerbatimArguments: spec.windowsVerbatimArguments,
     maxCombinedBytes: MAX_LSP_PROBE_BUFFER_BYTES,
     unrefTimer: true,
@@ -503,12 +503,9 @@ function buildSafeLspProbeEnv(baseEnv, excludedRoots = []) {
     if (!cleaned || !isLspDirSafeForProbe(cleaned, excludedRoots)) continue;
     safePathDirs.push(path.resolve(cleaned));
   }
-  if (IS_WIN) {
-    env.Path = safePathDirs.join(sep);
-    env.NoDefaultCurrentDirectoryInExePath = '1';
-  } else {
-    env.PATH = safePathDirs.join(sep);
-  }
+  if (IS_WIN) { env.Path = safePathDirs.join(sep); env.NoDefaultCurrentDirectoryInExePath = '1'; }
+  else env.PATH = safePathDirs.join(sep);
+  env.RUSTUP_AUTO_INSTALL = '0'; env.GOTOOLCHAIN = 'local';
   return env;
 }
 

@@ -55,7 +55,7 @@ export function redactExportBuffer(buf, entryPath, homeDir, isBinaryBuffer, cate
       parseJsoncWithSpans(text);
       validJson = true;
     } catch {
-      validJson = false;
+      return { ok: false, reason: 'invalid-json-not-redactable' };
     }
   }
   if (!format && isShell) {

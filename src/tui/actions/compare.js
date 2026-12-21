@@ -173,6 +173,7 @@ export function createCompareActions({ state, runtime, services, core }) {
   async function exportCompareModalManifest() {
     const cm = state.compareModal;
     if (!cm?.report || cm.loading || cm.error) return;
+    if (services.authorizeMutation?.('export a Gold Setup compare manifest') === false) return;
     const keys = cm.checkedIds?.size > 0 ? [...cm.checkedIds] : null;
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
     const outPath = path.join(getCacheDir(), `gold-setup-compare-${stamp}.json`);
@@ -199,6 +200,7 @@ export function createCompareActions({ state, runtime, services, core }) {
   function confirmApplyCompareSelection() {
     const cm = state.compareModal;
     if (!cm?.report || cm.loading || cm.error) return;
+    if (services.authorizeMutation?.('apply compared setup items') === false) return;
     const visible = getVisibleCompareItems(cm);
     const sel = visible[Math.max(0, Math.min(cm.selectedIdx || 0, visible.length - 1))];
     const checked = cm.checkedIds?.size > 0;
@@ -223,6 +225,7 @@ export function createCompareActions({ state, runtime, services, core }) {
       destructive: true,
       selected: 1,
       onConfirm: async () => {
+        if (services.authorizeMutation?.('apply compared setup items') === false) return;
         try {
           const applyFn =
             services.applyCompareSelection || (await import('../../remote/compare-bridge.js')).applyCompareSelection;

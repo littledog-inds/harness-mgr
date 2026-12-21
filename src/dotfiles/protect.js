@@ -5,6 +5,7 @@ import {
 } from '../fs-safe.js';
 import { captureSubprocessSync } from '../subprocess.js';
 import { isRemoteOrWslUncPath } from '../ecosystem/shared.js';
+import { resolveGitExecutableOutsideRepo } from '../project-audit/git.js';
 import {
   exactPathKey,
   resolvePhysicalPath,
@@ -153,10 +154,23 @@ export function protectDotfilesSource(sourceDir, opts = {}) {
     }
     // Ask git where it runs hooks (`core.hooksPath` included). A hook anywhere else would never run, and a
     // git that cannot answer (missing, `safe.directory` refusal, bad config) fails closed.
-    const gitHooks = captureSubprocessSync('git', ['-C', absSource, 'rev-parse', '--git-path', 'hooks'], {
-      timeoutMs: 5000,
-      ...(opts.gitEnv ? { env: opts.gitEnv } : {}),
-    });
+    const gitBin = resolveGitExecutableOutsideRepo(absSource, absSource);
+    if (!gitBin) {
+      return protectFailure(
+        'EGITCONFIG',
+        `git executable could not be resolved safely outside ${absSource}; no hook was written.`,
+        absSource,
+        dryRun
+      );
+    }
+    const gitHooks = captureSubprocessSync(
+      gitBin,
+      ['-C', absSource, '-c', 'core.fsmonitor=false', '--no-optional-locks', 'rev-parse', '--git-path', 'hooks'],
+      {
+        timeoutMs: 5000,
+        ...(opts.gitEnv ? { env: opts.gitEnv } : {}),
+      }
+    );
     const gitHooksOut = gitHooks.ok ? gitHooks.stdout.trim() : '';
     if (!gitHooksOut) {
       return protectFailure(

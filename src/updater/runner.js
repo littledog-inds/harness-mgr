@@ -1,6 +1,8 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { IS_WIN } from '../platform.js';
+import { buildSafeHandoffEnv, resolvePosixCommandOutsideCwd } from '../safe-env.js';
 import { stripAnsi } from '../text.js';
 import { killSurvivingProcessGroup, terminateChildProcess } from '../subprocess.js';
 import { activeStreamingChildren, killProcessTree } from './process.js';
@@ -28,9 +30,16 @@ function resolveStreamingSpawnTarget(cmd, args, opts) {
   const hardened = enforceBashPipefail(cmd, args);
   const effectiveCmd = hardened.cmd;
   const effectiveArgs = hardened.args;
-  const resolved = IS_WIN
-    ? resolveWindowsCommand(effectiveCmd, { cwd: opts.cwd, env: opts.env })
-    : { path: effectiveCmd, isBatch: false };
+  const safeEnv = opts.allowCheckoutPath ? (opts.env || process.env) : buildSafeHandoffEnv(opts.env || process.env, { cwd: opts.cwd });
+  let resolved;
+  if (IS_WIN) {
+    resolved = resolveWindowsCommand(effectiveCmd, { cwd: opts.cwd, env: safeEnv });
+  } else if (!effectiveCmd.includes('/')) {
+    const posixPath = resolvePosixCommandOutsideCwd(effectiveCmd, { cwd: opts.cwd, env: safeEnv }, fs);
+    resolved = { path: posixPath || effectiveCmd, isBatch: false };
+  } else {
+    resolved = { path: effectiveCmd, isBatch: false };
+  }
 
   if (resolved.blockedCwdShadow || !resolved.path) {
     return {
@@ -226,8 +235,11 @@ export function runStreamingCommand(cmd, args = [], opts = {}) {
       isCommandEcho: true,
     });
 
+    const baseEnv = opts.allowCheckoutPath
+      ? (opts.env || process.env)
+      : buildSafeHandoffEnv(opts.env || process.env, { cwd: opts.cwd });
     const env = {
-      ...(opts.env || process.env),
+      ...baseEnv,
       PYTHONUNBUFFERED: '1',
       PYTHONIOENCODING: 'utf-8',
       PIP_PROGRESS_BAR: 'off',

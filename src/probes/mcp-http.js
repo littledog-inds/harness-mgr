@@ -3,6 +3,7 @@
 import os from 'node:os';
 import { redactSensitiveOutput } from '../redaction.js';
 import { normalizeTransport } from '../ecosystem/mcp.js';
+import { shouldBlockInsecureHttpCredentials } from '../probe-security.js';
 import {
   CTRL_CHAR_RE,
   DEFAULT_LIVE_PROBE_TIMEOUT_MS,
@@ -437,17 +438,8 @@ export async function probeHttpMcpServer(server, opts = {}) {
     return { ...baseRecord, status: 'error', severity: 'error', error: 'Invalid remote MCP URL', latencyMs: Date.now() - startedAt };
   }
   if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
-    return {
-      ...baseRecord,
-      status: 'skipped',
-      severity: 'info',
-      error: null,
-      note: `Unsupported live probe transport protocol (${parsedUrl.protocol})`,
-      skippedReason: 'unsupported-protocol',
-      latencyMs: Date.now() - startedAt,
-    };
+    return { ...baseRecord, status: 'skipped', severity: 'info', error: null, note: `Unsupported live probe transport protocol (${parsedUrl.protocol})`, skippedReason: 'unsupported-protocol', latencyMs: Date.now() - startedAt };
   }
-
   opts.debugLog?.('live-probe:mcp-http', { name: baseRecord.name, origin: originUrl });
 
   const netOpts = {
@@ -472,6 +464,10 @@ export async function probeHttpMcpServer(server, opts = {}) {
     });
     return { headers: res.headers, hasConfiguredCredentials: res.hasConfiguredCredentials || urlHasUserinfo };
   };
+
+  if (shouldBlockInsecureHttpCredentials(parsedUrl, buildHeadersMeta().hasConfiguredCredentials, opts)) {
+    return { ...baseRecord, status: 'skipped', severity: 'warn', error: null, note: 'Refused to send configured credentials over non-loopback plain HTTP. Use https:// instead.', skippedReason: 'insecure-http-credentials', latencyMs: Date.now() - startedAt };
+  }
 
   const state = {
     sessionId: /** @type {string | null} */ (null),

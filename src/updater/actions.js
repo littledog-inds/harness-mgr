@@ -11,6 +11,7 @@ import { runStreamingCommand } from './runner.js';
 import { runUpdateActionWithTlsRetry, runActionWithTlsDiagnostics } from '../tls-proxy-hints.js';
 import { checkLocalNpmUpdate, trackNpmBlocks } from '../local-npm-update.js';
 import { checkDiscoverInstallTrust, checkOfflinePackageAction } from '../package-action-guards.js';
+import { resolveWslExePath } from '../probe-security.js';
 import {
   validateUserPathDir,
   WIN_REMOVE_USER_PATH_PS_SCRIPT,
@@ -128,8 +129,16 @@ export async function updateWslHarness(wslHarness, onLine, opts = {}) {
     return { ok: false, skipped: true };
   }
   const runCmd = approvedRunner(opts, onLine);
+  const wslExe =
+    (typeof opts.wslExe === 'string' && opts.wslExe.trim()) ||
+    resolveWslExePath(opts) ||
+    (typeof opts.runCommand === 'function' ? 'wsl.exe' : null);
+  if (!wslExe) {
+    onLine(`[WSL:${wslHarness.distro}] WSL executable could not be resolved in System32.`, true);
+    return { ok: false, error: 'WSL executable could not be resolved in System32' };
+  }
   return runActionWithTlsDiagnostics(
-    { cmd: 'wsl.exe', args: ['-d', wslHarness.distro, '--', 'bash', '-lc', wrapBashPipefail(cmdStr)] },
+    { cmd: wslExe, args: ['-d', wslHarness.distro, '--', 'bash', '-lc', wrapBashPipefail(cmdStr)] },
     onLine,
     { signal: opts.signal, emitFailureHint: opts.emitFailureHint },
     runCmd

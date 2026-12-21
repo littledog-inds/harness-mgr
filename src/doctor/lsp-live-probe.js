@@ -573,6 +573,7 @@ export function checkProbeArgsTrust(resolvedCommand, args, opts) {
   const isDeno = normalizedNames.includes('deno');
   const isBun = normalizedNames.includes('bun');
   let seenScript = false;
+  let endOfOpts = false;
   let denoNeedsScript = false;
   let isUnwrappedPkgRunner = false;
   for (let i = 0; i < list.length; i++) {
@@ -580,11 +581,11 @@ export function checkProbeArgsTrust(resolvedCommand, args, opts) {
     const trimmed = rawArg.trim();
     if (!trimmed) continue;
     const eqIdx = rawArg.startsWith('-') ? rawArg.indexOf('=') : -1;
-    const isFlag = rawArg.startsWith('-') && eqIdx < 0;
+    const isFlag = !endOfOpts && rawArg.startsWith('-') && eqIdx < 0;
     const val = eqIdx > 0 ? rawArg.slice(eqIdx + 1) : rawArg;
     if (isInterpreter && !seenScript) {
-      if (rawArg === '--') { seenScript = true; continue; }
-      if (trimmed.startsWith('-')) {
+      if (!endOfOpts && rawArg === '--') { endOfOpts = true; continue; }
+      if (!endOfOpts && trimmed.startsWith('-')) {
         if (strictOpts && (rawArg !== trimmed || !SAFE_INTERPRETER_OPT_RE.test(rawArg))) return { ok: false, ...blockFlag, error: 'Unrecognized interpreter option requires consent' };
         if (eqIdx > 0) { const r = checkPathValueTrust(val, { homeDir, cwd, invokingCwd, allowWorkspace, sandboxGuard }); if (!r.ok) return r; }
         continue;
