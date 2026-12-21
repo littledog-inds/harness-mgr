@@ -155,6 +155,7 @@ export async function runInstallerStep(act, opts = {}) {
         { env: opts.env, cwd: opts.cwd || act.cwd, signal: opts.signal, execCapture: opts.execCapture }
       );
       if (guardRes) return guardRes.cancelled ? { ok: false, cancelled: true } : { ok: false, error: guardRes.error || 'Blocked Windows-backed WSL package destination' };
+      if (opts.cancelIfChanged?.()) return cancelled;
     }
     const res = await opts.runCommand(act.cmd, args, { signal: opts.signal, onLine: opts.onLine });
     return res?.ok ? { ok: true } : { ok: false, error: res?.error || `Installer exited with code ${res?.code ?? 1}` };

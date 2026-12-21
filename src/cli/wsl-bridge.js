@@ -20,6 +20,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { MIN_NODE_MAJOR } from '../app-version.js';
 import { terminateChildProcess } from '../subprocess.js';
 import { execCapture } from '../scanner.js';
 import { runWslGuardBash } from '../wsl-pkg-guards.js';
@@ -172,7 +173,7 @@ function buildWslBridgeLauncherScript(includePkgGuards) {
         'fi',
       ]
     : []),
-  '# Prefer the current host bin/hm.js with verified native Node.js >= 20 so bridged runs always enforce current isolation checks.',
+  '# Prefer the current host bin/hm.js with a supported native Node.js runtime so bridged runs always enforce current isolation checks.',
   'if [ -n "$native_node" ] && [ -n "$host_bin_win" ]; then',
   '  host_bin_linux=$(wslpath -a -u -- "$host_bin_win" 2>/dev/null || true)',
   '  if [ -n "$host_bin_linux" ] && [ -f "$host_bin_linux" ] && [ -r "$host_bin_linux" ]; then',
@@ -210,7 +211,7 @@ function buildWslBridgeLauncherScript(includePkgGuards) {
   'if [ "${HM_WSL_BRIDGE_PIPED:-0}" = "1" ]; then',
   `  printf '%s\\n' '${WSL_BRIDGE_UNAVAILABLE_SENTINEL}' >&2`,
   'else',
-  '  printf \'Error: Neither native Linux hm nor Node.js >= 20 was found inside this WSL distro.\\n\' >&2',
+  `  printf 'Error: Neither native Linux hm nor Node.js >= ${MIN_NODE_MAJOR} was found inside this WSL distro.\\n' >&2`,
   'fi',
   'exit 127',
 ].join('\n');
@@ -658,10 +659,10 @@ function buildWslBridgeCloseError({ distroName, exitCode, sawHostPathBlocked, sa
     );
   }
   if (exitCode === 127 && (sawUnavailable || stderrTail.includes(WSL_BRIDGE_UNAVAILABLE_SENTINEL))) {
-    return new CliError(`Neither native Linux \`hm\` nor Node.js >= 20 was found inside WSL distro "${safeName}".`, {
+    return new CliError(`Neither native Linux \`hm\` nor Node.js >= ${MIN_NODE_MAJOR} was found inside WSL distro "${safeName}".`, {
       exitCode: 1,
       code: 'WSL_HM_UNAVAILABLE',
-      hint: `Install Node.js >= 20 or harness-mgr inside WSL (for example \`wsl -d ${safeName} -- npm install -g harness-mgr\`).`,
+      hint: `Install Node.js >= ${MIN_NODE_MAJOR} or harness-mgr inside WSL (for example \`wsl -d ${safeName} -- npm install -g harness-mgr\`).`,
     });
   }
   if (missingStdoutMarker) {

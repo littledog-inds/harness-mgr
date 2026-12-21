@@ -9,6 +9,7 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { MIN_NODE_MAJOR } from '../app-version.js';
 import { execCapture } from '../scanner.js';
 import { CliError, cleanSingleLine, createAbortError, throwIfAborted } from './shared.js';
 import { WSL_MOUNT_GUARD_FUNCS, WSL_PROBE_EXEC_GUARD_FUNCS } from '../wsl-mount-guard.js';
@@ -406,7 +407,7 @@ export const WSL_NATIVE_PATH_PRELUDE = [
   'done',
 ].join('\n');
 
-/** Shared native binary + Node.js >= 20 locator for WSL launchers (verifies native binary format & interpreter chain, skips Node < 20 and Windows mounts). */
+/** Shared native binary + Node.js locator for WSL launchers (verifies native binary format & interpreter chain, skips unsupported Node versions and Windows mounts). */
 export const WSL_FIND_NATIVE_RUNTIME_FUNCS = [
   WSL_PROBE_EXEC_GUARD_FUNCS,
   'find_native_bin() {',
@@ -431,7 +432,7 @@ export const WSL_FIND_NATIVE_RUNTIME_FUNCS = [
   '      ver=$("$cand" --version 2>/dev/null || true)',
   '      ver="${ver#v}"',
   '      major="${ver%%.*}"',
-  '      if [ -n "$major" ] && [ "$major" -eq "$major" ] 2>/dev/null && [ "$major" -ge 20 ]; then',
+  `      if [ -n "$major" ] && [ "$major" -eq "$major" ] 2>/dev/null && [ "$major" -ge ${MIN_NODE_MAJOR} ]; then`,
   '        printf \'%s\' "$cand"',
   '        return 0',
   '      fi',
@@ -839,7 +840,7 @@ export async function runWslPreMutationBackup(opts) {
   if (!res || res.code !== 0) {
     const errMsg =
       res?.code === 127 && stderrText.includes(WSL_BRIDGE_UNAVAILABLE_SENTINEL)
-        ? `Neither native Linux \`hm\` nor Node.js >= 20 was found inside WSL distro "${cleanSingleLine(safeDistro)}".`
+        ? `Neither native Linux \`hm\` nor Node.js >= ${MIN_NODE_MAJOR} was found inside WSL distro "${cleanSingleLine(safeDistro)}".`
         : parsed && typeof parsed.error === 'string' && parsed.error.trim()
           ? cleanSingleLine(parsed.error)
           : cleanSingleLine(String(stderrText || res?.stdout || res?.error || 'WSL backup command failed').replace(/\0/g, ''));

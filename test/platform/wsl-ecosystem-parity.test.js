@@ -244,6 +244,11 @@ test('#638 parseCliArgs: --wsl [distro] and --wsl=<distro> parse cleanly across 
   assert.equal(p.cliWslDistro, 'Ubuntu');
   assert.deepEqual(p.cliWslForwardArgs, ['doctor', '--fix', 'auth-perms', '--dry-run']);
 
+  p = parseCliArgs(['doctor', '--wsl', 'fix', 'auth-perms', '--dry-run']);
+  assert.equal(p.cliArgError, null);
+  assert.equal(p.cliWslDistro, null);
+  assert.deepEqual(p.cliWslForwardArgs, ['doctor', 'fix', 'auth-perms', '--dry-run']);
+
   p = parseCliArgs(['--wsl', 'Ubuntu', 'doctor', '--json']);
   assert.equal(p.cliArgError, null);
   assert.equal(p.cmd, 'doctor');
@@ -304,6 +309,15 @@ test('#638 parseCliArgs & safety: boolean --wsl preserved on dotfiles/refresh; u
   const bareWslUpdate = parseCliArgs(['update', '--wsl']);
   assert.equal(resolveUpdateRoute(bareWslUpdate.flags, bareWslUpdate.positional).self, false);
   assert.equal(isUsageErrorInvocation(bareWslUpdate), true);
+
+  const update = parseCliArgs(['update', 'claude', '--wsl', 'Ubuntu', '--format', 'json']);
+  assert.equal(update.cliArgError, null);
+  assert.equal(update.cliWslDistro, 'Ubuntu');
+  assert.equal(update.cliFormat, 'json');
+  assert.deepEqual(
+    validateInvocation(findCommandSpec('update'), update.flags, update.positional, update.cliScope, update.cliFormat),
+    { self: false, positional: ['claude'] }
+  );
 
   // `hm update self --wsl` is rejected cleanly
   const selfWslUpdate = parseCliArgs(['update', 'self', '--wsl']);
@@ -1099,14 +1113,14 @@ test('#638 R1 P2#3: interactive TTY runs inherit stdin/stdout/stderr so WSL prom
 test('#638 R1 P2#4: WSL bridge launcher puts discovered off-PATH native node directory on PATH before execing hm', (t) => {
   if (process.platform === 'win32') return t.skip('POSIX bash launcher test');
   const sb = makeSandbox(t);
-  const nvmBin = path.join(sb.root, '.nvm', 'versions', 'node', 'v22.9.0', 'bin');
+  const nvmBin = path.join(sb.root, '.nvm', 'versions', 'node', 'v26.0.0', 'bin');
   fs.mkdirSync(nvmBin, { recursive: true });
   // Fake native node + fake hm whose shebang relies on `/usr/bin/env node`
-  fs.writeFileSync(path.join(nvmBin, 'node'), '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "v22.9.0"; exit 0; fi\necho "NODE_OK:$*"\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(nvmBin, 'node'), '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "v26.0.0"; exit 0; fi\necho "NODE_OK:$*"\n', { mode: 0o755 });
   fs.writeFileSync(path.join(nvmBin, 'hm'), '#!/usr/bin/env node\n', { mode: 0o755 });
 
   // Build a clean PATH dir containing ONLY ls/sort/tail (never node) so `_hm_extra_paths`
-  // searches `~/.nvm/versions/node/v22.9.0/bin` BEFORE `/usr/bin`, even on Linux with `/usr/bin/node`.
+  // searches `~/.nvm/versions/node/v26.0.0/bin` BEFORE `/usr/bin`, even on Linux with `/usr/bin/node`.
   const sysBin = path.join(sb.root, 'sys-bin');
   fs.mkdirSync(sysBin, { recursive: true });
   for (const tool of ['ls', 'sort', 'tail']) {
@@ -1495,7 +1509,7 @@ test('#638 R4 P1#4 & P1#7: buildWslProbeScript checks mount before running binar
   fs.mkdirSync(winMountDir, { recursive: true });
   fs.mkdirSync(linuxBinDir, { recursive: true });
   fs.writeFileSync(path.join(winMountDir, 'node'), '#!/bin/sh\necho "BAD_WINDOWS_NODE"\nexit 99\n', { mode: 0o755 });
-  fs.writeFileSync(path.join(linuxBinDir, 'node'), '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "v22.9.0"; exit 0; fi\necho "GOOD_LINUX_NODE:$*"\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(linuxBinDir, 'node'), '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "v26.0.0"; exit 0; fi\necho "GOOD_LINUX_NODE:$*"\n', { mode: 0o755 });
   fs.writeFileSync(path.join(linuxBinDir, 'hm'), '#!/usr/bin/env node\n', { mode: 0o755 });
   // Put a wrapper dir containing a symlink to winMountDir/node earlier on PATH (dir itself is ext4, target is drvfs)
   const earlyDir = path.join(sb.root, 'early-bin');
@@ -2366,7 +2380,7 @@ test('#638 R8 P1#1-#4 & P2#5-#9 & P3#10: blank distro, physical --cwd, bridged i
   // P1#3: bridged `hm install` runs npm destination checks BEFORE executing `hm`
   const badNpmDir = path.join(sb.root, 'bridged-bad-npm');
   fs.mkdirSync(badNpmDir, { recursive: true });
-  fs.writeFileSync(path.join(badNpmDir, 'node'), '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "v22.9.0"; exit 0; fi\nexit 0\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(badNpmDir, 'node'), '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "v26.0.0"; exit 0; fi\nexit 0\n', { mode: 0o755 });
   fs.writeFileSync(path.join(badNpmDir, 'npm'), '#!/bin/sh\necho "/mnt/c/Users/dev/npm-global"\n', { mode: 0o755 });
   const installBridgeArgs = buildWslBridgeSpawnArgs('Ubuntu', ['install', 'util-ccusage'], {
     offline: true,
@@ -2443,7 +2457,7 @@ test('#638 R8 P1#1-#4 & P2#5-#9 & P3#10: blank distro, physical --cwd, bridged i
   // P2#9: login-profile banners printed before bridged `--json` commands are stripped cleanly from stdout
   const bannerBinDir = path.join(sb.root, 'banner-bin');
   fs.mkdirSync(bannerBinDir, { recursive: true });
-  fs.writeFileSync(path.join(bannerBinDir, 'node'), '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "v22.9.0"; exit 0; fi\nexit 0\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(bannerBinDir, 'node'), '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "v26.0.0"; exit 0; fi\nexit 0\n', { mode: 0o755 });
   fs.writeFileSync(path.join(bannerBinDir, 'hm'), '#!/bin/sh\nprintf \'{"ok":true,"hooks":[]}\\n\'\n', { mode: 0o755 });
   let capturedStdout = '';
   const bannerCtx = createCliContext(parseCliArgs(['hooks', '--wsl', 'Ubuntu', '--json']));
@@ -2548,7 +2562,7 @@ test('#638 R9 P1#1-#2 & P2#3-#4: npm global dest symlinks, unknown default distr
   assert.match(nestedSymRes.stderr, new RegExp(WSL_HOST_PATH_BLOCKED_SENTINEL));
 });
 
-test('#638 R10 P1#1-#2 & P2#3-#6: cleanup root guard, env whitespace trimming, tilde expansion, Node >= 20 selection, dry-run skip, and backpressure', async (t) => {
+test('#638 R10 P1#1-#2 & P2#3-#6: cleanup root guard, env whitespace trimming, tilde expansion, Node >= 26 selection, dry-run skip, and backpressure', async (t) => {
   // P2#5: `hm install <id> --wsl --dry-run` (without `--force`) shows skipped install (command: null), while `--force --dry-run` shows reinstall command
   const installedScan = async () => ({
     distro: 'Ubuntu',
@@ -2693,7 +2707,7 @@ test('#638 R10 P1#1-#2 & P2#3-#6: cleanup root guard, env whitespace trimming, t
   // P2#3: forwarded `~/project` under `--cwd` expands to `$HOME/project`, while `--note '~/keep'` stays literal
   const tildeBin = path.join(sb.root, 'tilde-bin');
   fs.mkdirSync(tildeBin, { recursive: true });
-  fs.writeFileSync(path.join(tildeBin, 'node'), '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "v22.9.0"; exit 0; fi\nexit 0\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(tildeBin, 'node'), '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "v26.0.0"; exit 0; fi\nexit 0\n', { mode: 0o755 });
   fs.writeFileSync(path.join(tildeBin, 'hm'), '#!/bin/sh\nprintf \'%s\\n\' "$@"\n', { mode: 0o755 });
   const tildeArgs = buildWslBridgeSpawnArgs('Ubuntu', ['doctor', '--cwd', '~/project', '--note', '~/literal'], {
     offline: true,
@@ -2710,13 +2724,13 @@ test('#638 R10 P1#1-#2 & P2#3-#6: cleanup root guard, env whitespace trimming, t
   assert.equal(tildeRes.status, 0);
   assert.deepEqual(tildeRes.stdout.trim().split('\n'), ['doctor', '--cwd', `${sb.root}/project`, '--note', '~/literal']);
 
-  // P2#4: Node 18 earlier on PATH is skipped in favor of Node 22 later on PATH
-  const oldNodeDir = path.join(sb.root, 'node18-bin');
-  const newNodeDir = path.join(sb.root, 'node22-bin');
+  // P2#4: Node 25 earlier on PATH is skipped in favor of Node 26 later on PATH
+  const oldNodeDir = path.join(sb.root, 'node25-bin');
+  const newNodeDir = path.join(sb.root, 'node26-bin');
   fs.mkdirSync(oldNodeDir, { recursive: true });
   fs.mkdirSync(newNodeDir, { recursive: true });
-  fs.writeFileSync(path.join(oldNodeDir, 'node'), '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "v18.19.0"; exit 0; fi\necho "BAD_NODE18"\nexit 99\n', { mode: 0o755 });
-  fs.writeFileSync(path.join(newNodeDir, 'node'), '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "v22.9.0"; exit 0; fi\necho "GOOD_NODE22:$*"\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(oldNodeDir, 'node'), '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "v25.9.0"; exit 0; fi\necho "BAD_NODE25"\nexit 99\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(newNodeDir, 'node'), '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "v26.0.0"; exit 0; fi\necho "GOOD_NODE26:$*"\n', { mode: 0o755 });
   fs.writeFileSync(path.join(newNodeDir, 'hm'), '#!/usr/bin/env node\n', { mode: 0o755 });
   const verArgs = buildWslBridgeSpawnArgs('Ubuntu', ['hooks', '--json'], { offline: true, hostBinPath: '', piped: true });
   const verRes = runBridgeLauncher(verArgs, {
@@ -2725,8 +2739,8 @@ test('#638 R10 P1#1-#2 & P2#3-#6: cleanup root guard, env whitespace trimming, t
     timeout: 15000,
   });
   assert.equal(verRes.status, 0);
-  assert.match(verRes.stdout, /GOOD_NODE22:/);
-  assert.doesNotMatch(verRes.stdout, /BAD_NODE18/);
+  assert.match(verRes.stdout, /GOOD_NODE26:/);
+  assert.doesNotMatch(verRes.stdout, /BAD_NODE25/);
 });
 
 test('#638 R11 P1#1-#5 & P2#6-#9: mounted subtrees, finalized-PATH npm guard, zero-write npmrc, bun cache, online BASH_ENV strip, marker requirement, -o/timeout tilde expand, backup ls, not-found backup', async (t) => {
@@ -2863,15 +2877,15 @@ test('#638 R11 P1#1-#5 & P2#6-#9: mounted subtrees, finalized-PATH npm guard, ze
   assert.match(npmrcRes.stderr, new RegExp(WSL_HOST_PATH_BLOCKED_SENTINEL));
   assert.equal(fs.existsSync(npmRanFlag), false, 'npm must never be spawned when .npmrc points cache at Windows');
 
-  // P1#2: bridged install checks the npm inside the FINALIZED Node 22 PATH (not earlier Node 18 PATH)
-  const sys18Bin = path.join(sb.root, 'sys18-bin');
-  const nvm22Bin = path.join(sb.root, 'nvm22-bin');
-  fs.mkdirSync(sys18Bin, { recursive: true });
-  fs.mkdirSync(nvm22Bin, { recursive: true });
-  fs.writeFileSync(path.join(sys18Bin, 'node'), '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "v18.19.0"; exit 0; fi\nexit 0\n', { mode: 0o755 });
-  fs.writeFileSync(path.join(sys18Bin, 'npm'), `#!/bin/sh\necho "${sb.root}/safe-npm"\n`, { mode: 0o755 });
-  fs.writeFileSync(path.join(nvm22Bin, 'node'), '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "v22.9.0"; exit 0; fi\nexit 0\n', { mode: 0o755 });
-  fs.writeFileSync(path.join(nvm22Bin, 'npm'), '#!/bin/sh\necho "/mnt/c/Users/dev/nvm22-win-npm"\n', { mode: 0o755 });
+  // P1#2: bridged install checks the npm inside the FINALIZED Node 26 PATH (not earlier Node 25 PATH)
+  const sys25Bin = path.join(sb.root, 'sys25-bin');
+  const nvm26Bin = path.join(sb.root, 'nvm26-bin');
+  fs.mkdirSync(sys25Bin, { recursive: true });
+  fs.mkdirSync(nvm26Bin, { recursive: true });
+  fs.writeFileSync(path.join(sys25Bin, 'node'), '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "v25.9.0"; exit 0; fi\nexit 0\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(sys25Bin, 'npm'), `#!/bin/sh\necho "${sb.root}/safe-npm"\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(nvm26Bin, 'node'), '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "v26.0.0"; exit 0; fi\nexit 0\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(nvm26Bin, 'npm'), '#!/bin/sh\necho "/mnt/c/Users/dev/nvm26-win-npm"\n', { mode: 0o755 });
   const ordArgs = buildWslBridgeSpawnArgs('Ubuntu', ['install', 'util-ccusage'], {
     offline: true,
     hostBinPath: '',
@@ -2880,7 +2894,7 @@ test('#638 R11 P1#1-#5 & P2#6-#9: mounted subtrees, finalized-PATH npm guard, ze
   });
   const ordRes = runBridgeLauncher(ordArgs, {
     checkPackageManagers: true,
-    env: { HOME: sb.root, PATH: `${sys18Bin}:${nvm22Bin}:/usr/bin:/bin`, HM_WSL_BRIDGE_PIPED: '1' },
+    env: { HOME: sb.root, PATH: `${sys25Bin}:${nvm26Bin}:/usr/bin:/bin`, HM_WSL_BRIDGE_PIPED: '1' },
     encoding: 'utf8',
     timeout: 15000,
   });
@@ -2910,7 +2924,7 @@ test('#638 R11 P1#1-#5 & P2#6-#9: mounted subtrees, finalized-PATH npm guard, ze
   // P2#7 (bash integration): `-o ~/report.md` and `backup --timeout 10s export snap1 ~/out.tar.gz` expand `~`
   const expBin = path.join(sb.root, 'exp-bin');
   fs.mkdirSync(expBin, { recursive: true });
-  fs.writeFileSync(path.join(expBin, 'node'), '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "v22.9.0"; exit 0; fi\nexit 0\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(expBin, 'node'), '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "v26.0.0"; exit 0; fi\nexit 0\n', { mode: 0o755 });
   fs.writeFileSync(path.join(expBin, 'hm'), '#!/bin/sh\nprintf \'%s\\n\' "$@"\n', { mode: 0o755 });
   const expArgs = buildWslBridgeSpawnArgs('Ubuntu', ['doctor', '--bug-report', '-o', '~/report.md'], {
     offline: true,
@@ -3149,7 +3163,7 @@ test('#638 R13: sync mount guard, cleanup mount boundary, HM_OFFLINE isolation, 
     `#!/bin/sh\nif [ "$1" = "config" ] && [ "$2" = "get" ] && [ "$3" = "logs-dir" ]; then echo "null"; exit 0; fi\necho "${sb.root}/npm-ok"\n`,
     { mode: 0o755 }
   );
-  fs.writeFileSync(path.join(isolatedPkgBin, 'node'), '#!/bin/sh\necho v22.0.0\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(isolatedPkgBin, 'node'), '#!/bin/sh\necho v26.0.0\n', { mode: 0o755 });
   fs.writeFileSync(path.join(isolatedPkgBin, 'pnpm'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
   const npmWithBrokenPnpm = await enforceBridgedWslInstallGuard(
     { cmd: 'npm', args: ['install', '-g', 'ccusage'] },
@@ -3310,7 +3324,7 @@ test('#638 R14: rule/skill mount guard, backup subdirs, current CLI precedence, 
   const fakeHostBin = path.join(sb.root, 'current-hm.js');
   fs.mkdirSync(prefDir, { recursive: true });
   fs.writeFileSync(fakeHostBin, 'console.log("CURRENT_HOST_HM");\n');
-  fs.writeFileSync(path.join(prefDir, 'node'), '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "v22.9.0"; exit 0; fi\nprintf "NODE_EXEC:%s\\n" "$1"\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(prefDir, 'node'), '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "v26.0.0"; exit 0; fi\nprintf "NODE_EXEC:%s\\n" "$1"\n', { mode: 0o755 });
   fs.writeFileSync(path.join(prefDir, 'hm'), '#!/bin/sh\necho "OLD_GUEST_HM"\n', { mode: 0o755 });
   fs.writeFileSync(path.join(prefDir, 'wslpath'), `#!/bin/sh\necho "${fakeHostBin}"\n`, { mode: 0o755 });
   const prefArgs = buildWslBridgeSpawnArgs('Ubuntu', ['hooks', '--json'], {
@@ -3941,6 +3955,21 @@ test('#638 R19: cache-prune mount guard, shell profile mount guard, Doctor runIn
   assert.equal(docGuardRes.ok, false);
   assert.equal(doctorInstallerRan, false, 'Doctor repair installer must not run when WSL destination guard rejects it');
 
+  let expired = false;
+  const expiredGuardRes = await runInstallerStep(
+    { cmd: 'npm', args: ['install', '-g', 'typescript-language-server'], label: 'npm install -g typescript-language-server' },
+    {
+      enforceWslPackageGuard: true,
+      cancelIfChanged: () => expired,
+      execCapture: async () => {
+        expired = true;
+        return { code: 0, stdout: '', stderr: '', timedOut: false, aborted: false };
+      },
+      runCommand: async () => assert.fail('Installer approval expired during the WSL guard'),
+    }
+  );
+  assert.equal(expiredGuardRes.error, 'Installer approval expired.');
+
   // P2#4: skills sync --source <scope> treats bare scope name as scope, not a relative path under $HOME
   const scopeChecked = validateWslIsolatedArgs('skills', { positional: ['sync'], cliSource: 'claude' });
   assert.deepEqual(scopeChecked, []);
@@ -4446,7 +4475,7 @@ test('#638 R26: node interpreter guard before npm probes, nested _cacache symlin
     const npmRanMarker = path.join(npmNodeHome, 'npm-ran');
     fs.mkdirSync(npmNodeBin, { recursive: true });
     fs.mkdirSync(fakeWinNodeDir, { recursive: true });
-    fs.writeFileSync(fakeWinNodeExe, '#!/bin/sh\necho v22.0.0\n', { mode: 0o755 });
+    fs.writeFileSync(fakeWinNodeExe, '#!/bin/sh\necho v26.0.0\n', { mode: 0o755 });
     fs.writeFileSync(path.join(npmNodeBin, 'npm'), `#!/bin/sh\necho RAN > "${npmRanMarker}"\necho ok\n`, { mode: 0o755 });
     fs.symlinkSync(fakeWinNodeExe, path.join(npmNodeBin, 'node'));
     const npmNodeMounts = path.join(sb.root, 'npm-node-mounts');
@@ -4468,7 +4497,7 @@ test('#638 R26: node interpreter guard before npm probes, nested _cacache symlin
     fs.mkdirSync(nestC2, { recursive: true });
     fs.mkdirSync(nestBin, { recursive: true });
     fs.symlinkSync('/mnt/c/Users/dev/win-sha512', path.join(nestC2, 'sha512'));
-    fs.writeFileSync(path.join(nestBin, 'node'), '#!/bin/sh\necho v22.0.0\n', { mode: 0o755 });
+    fs.writeFileSync(path.join(nestBin, 'node'), '#!/bin/sh\necho v26.0.0\n', { mode: 0o755 });
     fs.writeFileSync(
       path.join(nestBin, 'npm'),
       `#!/bin/sh\nif [ "$1" = "config" ] && [ "$2" = "get" ] && [ "$3" = "cache" ]; then echo "${nestCache}"; exit 0; fi\nif [ "$1" = "config" ] && [ "$2" = "get" ] && [ "$3" = "prefix" ]; then echo "${nestHome}/pfx"; exit 0; fi\nif [ "$1" = "config" ] && [ "$2" = "get" ] && [ "$3" = "logs-dir" ]; then echo "undefined"; exit 0; fi\necho "${nestHome}/pfx/lib/node_modules"\n`,
@@ -4821,7 +4850,7 @@ test('#638 R28: guest policy preservation, Cargo TOML quote parsing, PE/MZ binar
     // Also a Linux `#!/bin/sh` wrapper pointing to Windows `.exe`
     fs.writeFileSync(path.join(peBin, 'aider'), '#!/bin/sh\nexec /mnt/c/Users/dev/aider.exe "$@"\n', { mode: 0o755 });
     const bridgeNoNodeArgs = buildWslBridgeSpawnArgs('Ubuntu', ['hooks', '--json'], { offline: false, piped: true, hostBinPath: '' });
-    // 6. [P1] Guest npm-installed `hm` (`#!/usr/bin/env node`) must NOT run when no verified native Node >= 20 exists
+    // 6. [P1] Guest npm-installed `hm` (`#!/usr/bin/env node`) must NOT run when no verified native Node >= 26 exists
     // Control runtime search directories so `/usr/bin/node` on Linux CI cannot satisfy `find_native_node`.
     const hmRanMarker = path.join(peHome, 'hm-ran');
     fs.writeFileSync(path.join(peBin, 'hm'), `#!/usr/bin/env node\nconsole.log("${hmRanMarker}");\n`, { mode: 0o755 });
@@ -4831,7 +4860,7 @@ test('#638 R28: guest policy preservation, Cargo TOML quote parsing, PE/MZ binar
       encoding: 'utf8',
       timeout: 15000,
     });
-    assert.equal(bridgePeRes.status, 127, 'bridge must refuse PE node and guest hm when no verified native Node >= 20 exists');
+    assert.equal(bridgePeRes.status, 127, 'bridge must refuse PE node and guest hm when no verified native Node >= 26 exists');
     assert.match(bridgePeRes.stderr, new RegExp(WSL_BRIDGE_UNAVAILABLE_SENTINEL));
     assert.equal(fs.existsSync(hmRanMarker), false);
     // Separately verify fallback to a valid second native Node when the first `node` on PATH is a PE binary
