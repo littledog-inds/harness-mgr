@@ -491,6 +491,7 @@ export function buildTerminalTabTitle(state) {
 }
 
 function composeTerminalTabTitle(state) {
+  if (state?.applyProgress) return `hm · ${sanitizeText(state.applyProgress.phase)}`;
   if (state?.modal?.running) {
     const title = sanitizeText(state.modal.title || '').trim() || 'Running';
     return `hm · ${title}`;

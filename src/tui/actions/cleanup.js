@@ -339,8 +339,7 @@ export function createCleanupActions(ctx) {
         } catch (err) {
           actions.showErrorDetails('Remove skill copy', [{ path: recheck.skillDir, error: err?.message || String(err) }]);
         }
-        setPhase('Refreshing inventory');
-        await refreshAfterMutation();
+        return refreshAfterMutation;
       }),
     };
     render();
@@ -494,8 +493,7 @@ export function createCleanupActions(ctx) {
         } catch (err) {
           actions.showErrorDetails('Remove stale lockfile', [{ path: recheck.path, error: err?.message || String(err) }]);
         }
-        setPhase('Refreshing inventory');
-        await refreshAfterMutation();
+        return refreshAfterMutation;
       }),
     };
     render();
@@ -534,7 +532,7 @@ export function createCleanupActions(ctx) {
         ...shownDirs.map((d) => `• ${theme.muted(sanitizeText(d))}`),
         ...(extraDirs > 0 ? [theme.muted(`${ellipsis} and ${extraDirs} more`)] : []),
       ],
-      onConfirm: () => withApplyProgress(ctx, 'Pruning cache', async (setPhase) => {
+      onConfirm: () => withApplyProgress(ctx, 'Pruning cache', async () => {
         const homeDir = os.homedir();
         const localAppData = process.env.LOCALAPPDATA ? path.resolve(process.env.LOCALAPPDATA) : null;
         const safeCacheDirs = [];
@@ -558,8 +556,7 @@ export function createCleanupActions(ctx) {
         } else {
           setNotice('ok', `Cleared ${r.removedCount} cache item(s), freed ${formatBytes(r.freedBytes)}`);
         }
-        setPhase('Refreshing inventory');
-        await refreshAfterMutation();
+        return refreshAfterMutation;
       }),
     };
     render();

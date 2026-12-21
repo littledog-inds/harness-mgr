@@ -142,8 +142,7 @@ function applyLocalDoctorFix(ctx, item, plan, opts) {
       });
     }
     reportSingleTuiDoctorFixOutcome(item, plan, fin.results[0] || rawRes, ctx, fin.batch);
-    setPhase('Refreshing inventory');
-    await refreshAfterMutation();
+    return refreshAfterMutation;
   });
 }
 

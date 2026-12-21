@@ -312,3 +312,63 @@ for (const batch of [false, true]) {
     assert.ok(!f.state.applyProgress);
   });
 }
+
+test('#1475 remote wait --idle and the terminal title track pending backup work', async t => {
+  const f = fixture(t);
+  const { startRemoteControlServer } = await import('../../src/remote/server.js');
+  const { callRemote } = await import('../../src/remote/client.js');
+  const { buildTerminalTabTitle } = await import('../../src/tui/render.js');
+  const srv = await startRemoteControlServer({
+    state: f.state, getDims: () => ({ cols: 110, rows: 32 }), getLastFrame: () => f.frames.at(-1),
+  }, { sessionDir: fs.mkdtempSync(path.join(f.homeDir, 'ipc-')) });
+  const target = { transport: 'ipc', ipcEndpoint: srv.ipcEndpoint, token: srv.token };
+  const gate = Promise.withResolvers();
+  const pending = withApplyProgress(f.ctx, 'Restoring backup', () => gate.promise);
+  try {
+    const during = await callRemote(target, 'wait', { idle: true, timeoutMs: 50 });
+    assert.equal(during.matched, false);
+    assert.equal((await callRemote(target, 'state')).busy, true);
+    assert.match(buildTerminalTabTitle(f.state), /Restoring backup/);
+    gate.resolve();
+    await pending;
+    const after = await callRemote(target, 'wait', { idle: true });
+    assert.equal(after.matched, true);
+    assert.equal(after.state.busy, false);
+  } finally {
+    gate.resolve();
+    await pending;
+    srv.close();
+  }
+});
+
+test('#1475 rescan keeps its own busy state but accepts input once cleanup finishes', async t => {
+  const f = fixture(t);
+  const prune = Promise.withResolvers();
+  const scan = Promise.withResolvers();
+  const entered = Promise.withResolvers();
+  f.services.pruneHarnessCache = () => prune.promise;
+  f.core.refreshAfterMutation = async () => {
+    f.screen.beginBusy('Rescanning');
+    f.core.render();
+    entered.resolve();
+    await scan.promise;
+    f.screen.endBusy(true);
+    f.core.render();
+  };
+  createCleanupActions(f.ctx).confirmPruneHarnessCache({ name: 'tool', cacheDirs: [f.homeDir] });
+  const pending = confirm(f.state);
+  prune.resolve({ removedCount: 1, freedBytes: 10 });
+  await entered.promise;
+  try {
+    assert.equal(f.state.busy, true);
+    f.state.filtering = true;
+    await createKeypressHandler(f.ctx)('', { name: 'escape' });
+    assert.equal(f.state.filtering, false);
+    assert.equal(f.state.applyProgress, null);
+  } finally {
+    scan.resolve();
+    await pending;
+  }
+  assert.equal(f.state.busy, false);
+  assert.equal(f.screen.spinTimer, null);
+});

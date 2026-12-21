@@ -6,7 +6,7 @@ import { getEffectiveUi, getSpinnerGlyph } from './state.js';
  * Own the foreground indicator independently of background scans and their status messages.
  * @param {{ state: any, core: any, runtime?: any }} ctx
  * @param {string} phase
- * @param {(setPhase: (phase: string) => void) => Promise<void>} work
+ * @param {(setPhase: (phase: string) => void) => Promise<void | (() => unknown)>} work Return a rescan to run after input unlocks.
  */
 export async function withApplyProgress({ state, core, runtime }, phase, work) {
   if (state.applyProgress || runtime?.exited) return;
@@ -17,13 +17,23 @@ export async function withApplyProgress({ state, core, runtime }, phase, work) {
     progress.phase = next;
     core.render?.();
   };
+  let refresh;
+  let rescan;
   try {
+    // Remote wait --idle reads the shared busy counter. Leave background status text alone.
+    core.beginBusy?.();
     core.render?.();
-    await work(setPhase);
+    refresh = await work(setPhase);
   } finally {
     state.applyProgress = null;
-    if (!runtime?.exited) core.render?.();
+    core.endBusy?.();
+    if (!runtime?.exited) {
+      // Let the scan take over the busy counter before publishing the next frame.
+      if (typeof refresh === 'function') rescan = refresh();
+      core.render?.();
+    }
   }
+  return rescan;
 }
 
 export function applyProgressLine(state) {

@@ -377,7 +377,7 @@ export function createBackupActions(ctx) {
           : `Scope:    ${theme.warn(`All ${fileCount} backed-up file(s)`)}`,
         'Safety:   A `pre-restore` snapshot of existing live files is taken automatically before writing.',
       ],
-      onConfirm: () => withApplyProgress(ctx, 'Restoring backup', async (setPhase) => {
+      onConfirm: () => withApplyProgress(ctx, 'Restoring backup', async () => {
         if (typeof isBackupRestoreActive === 'function' && isBackupRestoreActive()) {
           setNotice('warn', 'A backup restore is already in progress — wait for it to finish');
           render();
@@ -474,8 +474,7 @@ export function createBackupActions(ctx) {
         } else {
           setNotice('ok', `Restored ${res.restored.length} file(s) from ${safeSnapId}${prePart}`);
         }
-        setPhase('Refreshing inventory');
-        await refreshAfterMutation();
+        return refreshAfterMutation;
       }),
     };
     render();
