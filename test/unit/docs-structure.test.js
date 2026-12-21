@@ -128,17 +128,26 @@ function findStrayProseTypography(text) {
   return hits;
 }
 
-/** Local Markdown link and image targets: `[text](target)` minus URLs and pure schemes. */
-function localLinks(text) {
+/** Markdown links outside code, optionally including image targets. */
+function markdownLinks(text, includeImages = false) {
   const links = [];
   for (const { line, text: prose } of proseLines(text)) {
     for (const m of prose.matchAll(/!?\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/g)) {
-      const target = m[1];
-      if (/^[a-z][a-z0-9+.-]*:/i.test(target)) continue;
-      links.push({ line, target });
+      if (!includeImages && m[0].startsWith('!')) continue;
+      links.push({ line, target: m[1] });
     }
   }
   return links;
+}
+
+function localLinks(text) {
+  return markdownLinks(text, true).filter(({ target }) => !/^[a-z][a-z0-9+.-]*:/i.test(target));
+}
+
+const enrollmentUrl = 'https://github.com/littledog-inds/harness-mgr/issues/1414';
+
+function hasEnrollmentLink(text) {
+  return markdownLinks(text).some(({ target }) => target === enrollmentUrl);
 }
 
 /** GitHub heading anchors, including `-1`, `-2` suffixes for repeats and explicit `<a id>` / `<a name>`. */
@@ -173,6 +182,14 @@ function anchorsOf(text) {
   return anchors;
 }
 
+test('#1444: only an exact enrollment link counts', () => {
+  assert.ok(hasEnrollmentLink(`[#1414](${enrollmentUrl})`));
+  assert.ok(!hasEnrollmentLink(`[redirect](https://example.org/?next=${enrollmentUrl})`));
+  assert.ok(!hasEnrollmentLink(`[other issue](${enrollmentUrl}0)`));
+  assert.ok(!hasEnrollmentLink(`![image](${enrollmentUrl})`));
+  assert.ok(!hasEnrollmentLink(`\`[#1414](${enrollmentUrl})\``));
+});
+
 test('#1444: the README links to the Windows signing policy and both credit SignPath', () => {
   const readme = read('README.md');
   const policy = read('SECURITY.md').split(/^## Code Signing Policy\r?$/m)[1]?.split(/^## /m)[0];
@@ -181,7 +198,7 @@ test('#1444: the README links to the Windows signing policy and both credit Sign
   const credit = 'Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/)';
   for (const doc of [readme, policy]) {
     assert.ok(doc.includes(credit), 'Missing SignPath attribution');
-    assert.ok(doc.includes('https://github.com/littledog-inds/harness-mgr/issues/1414'));
+    assert.ok(hasEnrollmentLink(doc), 'Missing link to SignPath enrollment issue #1414');
     assert.match(doc, /SignPath enrollment is in progress/);
     assert.match(doc, /remain unsigned/);
   }
