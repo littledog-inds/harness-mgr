@@ -188,7 +188,9 @@ export async function runBatchHarnessUpdates({
     const verSuffix = showVersions && !isRepair ? formatBatchVersionTransition(h) : '';
     setBatchState(i + 1, i, `${verb} ${itemName}`, (i / total) * 100);
     render();
-    onLine(`\n=== [${i + 1}/${total}] ${verb} ${itemName}${verSuffix ? ` ${verSuffix}` : ''} ===`, false, metaLineOpts);
+    onLine(`\n=== [${i + 1}/${total}] ${verb} ${itemName}${verSuffix ? ` ${verSuffix}` : ''} ===`, false, {
+      ...metaLineOpts, isBatchItemStart: true,
+    });
 
     if (guards[i]()) {
       onLine('The update command, target or warnings changed. Review the remaining items.', true, metaLineOpts);

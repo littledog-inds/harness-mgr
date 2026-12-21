@@ -5,6 +5,7 @@ import { loadUpdaterModule } from './default-services.js';
 import { stripAnsi } from '../ansi.js';
 import { formatLogStatus } from '../bug-report-log.js';
 import { redactErrorText } from '../error-journal.js';
+import { redactSensitiveOutput } from '../redaction.js';
 
 /** @param {Record<string, any>} result */
 function modalExitCode(result) {
@@ -26,7 +27,8 @@ function updateFailure(label, result, lastErrLine) {
   const status = formatLogStatus({ ok: false, cancelled: false, exitCode, signal });
   const reason = [result?.error?.message, result?.error, lastErrLine, result?.failureReason]
     .find(value => typeof value === 'string' && value.trim());
-  const detail = reason ? redactErrorText(stripAnsi(reason)) : '';
+  // The secret redactor needs the original ANSI boundaries to recognize adjacent tokens.
+  const detail = reason ? redactErrorText(redactSensitiveOutput(reason)) : '';
   return { exitCode, error: `${label} ${status}${detail ? `: ${detail}` : ''}` };
 }
 
@@ -159,6 +161,7 @@ export class RunModalController {
     const activity = modalOpts.activity === null ? null : modalOpts.activity || inferTuiActivity(actionLabel);
     // The last stderr line explains a failure that returns no error object (#675).
     let lastErrLine = '';
+    let previousItemError = '';
     const logModalActivity = (outcome, err = null, result = null) => {
       if (!activity) return;
       recordTuiActivity(
@@ -168,7 +171,8 @@ export class RunModalController {
     };
 
     const onLine = (line, isErr, meta = {}) => {
-      if (meta?.isRetryStart) lastErrLine = '';
+      if (meta?.isBatchItemStart) previousItemError = lastErrLine;
+      else if (meta?.isRetryStart) lastErrLine = previousItemError;
       else if (isErr && meta?.stream !== 'meta' && typeof line === 'string' && line.trim()) lastErrLine = line.trim();
       if (state.modal !== modal) return;
       appendLogModalLine(modal, line, isErr, meta);

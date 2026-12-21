@@ -509,10 +509,11 @@ test('footer shows a subtle badge only while unfiled errors exist', () => {
 async function runUpdateModal(run, label = 'Updating GitHub CLI (gh)') {
   const { RunModalController } = await import('../../src/tui/run-modal-controller.js');
   const noop = () => {};
+  const state = {};
   const controller = new RunModalController({
-    state: {}, lifecycle: {}, screen: { render: noop, streamRepaint: { request: noop, cancel: noop } },
+    state, lifecycle: {}, screen: { render: noop, streamRepaint: { request: noop, cancel: noop } },
   });
-  await controller.runInModal(label, run, { invalidates: false });
+  await controller.runInModal(label, (onLine, signal) => run(onLine, signal, state), { invalidates: false });
   return readActivityLog().entries.at(-1);
 }
 
@@ -559,7 +560,7 @@ test('#1436: WSL stderr and launch errors are redacted in both logs', async () =
       signal, offline: false, wslExe: 'wsl.exe',
       runCommand: async (_cmd, _args, opts) => {
         opts.onLine('first error', true);
-        opts.onLine(`access denied GH_TOKEN=${secret}`, true);
+        opts.onLine(`access denied token\x1b[31m${secret}\x1b[0m`, true);
         opts.onLine('  ', true);
         opts.onLine('private command', true, { stream: 'meta' });
         return { ok: false, exitCode: 42 };
@@ -574,6 +575,25 @@ test('#1436: WSL stderr and launch errors are redacted in both logs', async () =
   for (const file of ['activity.jsonl', 'errors.jsonl']) {
     assert.ok(!fs.readFileSync(path.join(PROCESS_CONFIG, file), 'utf8').includes(secret));
   }
+});
+
+test('#1436: a retry on a later batch item preserves an earlier failure', async () => {
+  const { runBatchHarnessUpdates } = await import('../../src/tui/batch-update.js');
+  const entry = await runUpdateModal((onLine, signal, state) => runBatchHarnessUpdates({
+    state, onLine, signal, render: () => {},
+    items: [{ id: 'first' }, { id: 'second' }],
+    guards: [() => false, () => false],
+    updateHostHarness: async (item, emit) => {
+      if (item.id === 'first') {
+        emit('first failed', true);
+        return { ok: false };
+      }
+      emit('temporary error', true);
+      emit('retry', false, { stream: 'meta', isRetryStart: true });
+      return { ok: true };
+    },
+  }), 'Update Selected (2)');
+  assert.equal(entry.error, 'Update Selected (2) failed: first failed');
 });
 
 test('#1436: update diagnostics keep the final attempt and ignore non-failures', async () => {
