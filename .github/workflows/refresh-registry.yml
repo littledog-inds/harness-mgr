@@ -88,6 +88,8 @@ jobs:
 
       - name: Sync the published offline knowledge snapshot
         if: steps.refresh.outputs.mode != 'feeds'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: node scripts/sync-knowledge-snapshot.mjs
 
       - name: Validate discovery feed snapshots

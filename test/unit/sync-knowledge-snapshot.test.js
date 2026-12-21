@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { checkKnowledgeCatalog } from '../../scripts/lint.mjs';
 import { syncKnowledgeSnapshot, snapshotErrorMessage } from '../../scripts/sync-knowledge-snapshot.mjs';
 import { MAX_KNOWLEDGE_BYTES } from '../../src/knowledge-schema.js';
 import { DEFAULT_KNOWLEDGE_URL } from '../../src/knowledge-url.js';
@@ -30,6 +31,32 @@ function fixture(t) {
   const run = (mode, options) => syncKnowledgeSnapshot({ repoRoot: work, env: {}, fetchFn, mode, ...options });
   return { run, dir, file, outsideDir, calls, read: () => fs.readFileSync(file, 'utf8') };
 }
+
+test('lint and sync accept compatible version ranges and reject an expired pack', async t => {
+  const { run, dir } = fixture(t);
+  const version = '3.1.0';
+  for (const minHmVersion of [undefined, version]) {
+    const bytes = JSON.stringify({ ...pack, minHmVersion, maxHmVersion: '4.0.0' });
+    assert.equal(await run('sync', { version, fetchFn: async () => new Response(bytes) }), 'updated');
+    assert.deepEqual(checkKnowledgeCatalog(path.dirname(dir), version), []);
+    assert.equal(checkKnowledgeCatalog(path.dirname(dir), '4.0.0').length, 1);
+    await assert.rejects(run('release', { version: '4.0.0' }), /incompatible bundled/);
+  }
+});
+
+test('only the Contents API receives optional GitHub authorization', async t => {
+  const { run } = fixture(t);
+  for (const disabled of [false, true]) {
+    const env = { GH_TOKEN: 'fixture', HM_NO_GITHUB_AUTH: disabled ? '1' : '0' };
+    const seen = [];
+    const fetchFn = async (url, { headers }) => {
+      seen.push([new URL(url).hostname, new Headers(headers).has('authorization')]);
+      return new Response(original);
+    };
+    assert.equal(await run('check', { env, fetchFn }), 'current');
+    assert.deepEqual(seen, [['raw.githubusercontent.com', false], ['api.github.com', !disabled]]);
+  }
+});
 
 test('sync compares two fixed HTTPS sources and atomically publishes the original bytes', async t => {
   const { run, dir, file, read, calls } = fixture(t);
@@ -93,8 +120,11 @@ test('only releases tolerate offline mode and network outages, and still require
   assert.deepEqual(calls, []);
   const fetchFn = async () => { throw Object.assign(new Error('offline'), { code: 'ENETUNREACH' }); };
   assert.equal(await run('release', { fetchFn }), 'offline');
-  const dnsFailure = async () => { throw new TypeError('fetch failed', { cause: { code: 'ENOTFOUND' } }); };
-  assert.equal(await run('release', { fetchFn: dnsFailure }), 'offline');
+  for (const code of ['ENOTFOUND', 'ECONNREFUSED', 'ECONNRESET', 'UND_ERR_SOCKET']) {
+    const failure = async () => { throw new TypeError('fetch failed', { cause: { code } }); };
+    assert.equal(await run('release', { fetchFn: failure }), 'offline');
+    await assert.rejects(run('sync', { fetchFn: failure }), /unreachable/);
+  }
   await assert.rejects(run('check', { fetchFn }), /unreachable/);
   fs.writeFileSync(file, '{}', { mode: 0o600 });
   await assert.rejects(run('release', { env }), /Invalid/);

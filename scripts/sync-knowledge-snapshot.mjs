@@ -7,6 +7,7 @@ import { readRegularFileNoFollowSafe, writeFileAtomic } from '../src/fs-safe.js'
 import { compatible, MAX_KNOWLEDGE_BYTES, validateKnowledgePack } from '../src/knowledge-schema.js';
 import { DEFAULT_KNOWLEDGE_URL } from '../src/knowledge-url.js';
 import { isOfflineMode } from '../src/net.js';
+import { getGithubApiAuthHeaders } from '../src/versions.js';
 import { readResponseBytesLimited } from '../src/registry.js';
 
 const CONTENTS_URL = 'https://api.github.com/repos/littledog-inds/harness-mgr-data/contents/knowledge.json?ref=main';
@@ -23,9 +24,9 @@ function validate(bytes, version, source) {
   throw new SnapshotError(`Invalid or incompatible ${source} knowledge snapshot`);
 }
 
-async function download(url, fetchFn) {
+async function download(url, fetchFn, env) {
   if (!url.startsWith('https://')) throw new SnapshotError('Knowledge source must use HTTPS');
-  const headers = { 'User-Agent': getMinimalUserAgent(), Accept: 'application/vnd.github.raw+json' };
+  const headers = { ...getGithubApiAuthHeaders(url, env), 'User-Agent': getMinimalUserAgent(), Accept: 'application/vnd.github.raw+json' };
   try {
     const res = await fetchFn(url, { redirect: 'manual', headers, signal: AbortSignal.timeout(10000) });
     if (res.status !== 200) {
@@ -36,7 +37,8 @@ async function download(url, fetchFn) {
     if (!result.ok) throw new SnapshotError('Knowledge snapshot exceeds 512 KiB');
     return result.bytes;
   } catch (err) {
-    if (err.name === 'TimeoutError' || ['ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH', 'ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT']
+    if (err.name === 'TimeoutError' || ['ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH', 'ETIMEDOUT',
+      'ECONNREFUSED', 'ECONNRESET', 'UND_ERR_SOCKET', 'UND_ERR_CONNECT_TIMEOUT']
       .includes(err.code ?? err.cause?.code)) throw new OfflineError('Knowledge source unreachable');
     throw err;
   }
@@ -68,10 +70,10 @@ export async function syncKnowledgeSnapshot({
     if (isOfflineMode({ env })) throw new OfflineError('Offline mode');
     // The data repo publishes no checksum sidecar. Compare the exact raw bytes
     // against a separate GitHub Contents API read, including whitespace and unknown fields.
-    bytes = await download(DEFAULT_KNOWLEDGE_URL, fetchFn);
+    bytes = await download(DEFAULT_KNOWLEDGE_URL, fetchFn, env);
     validate(bytes, version, 'published');
     digest = sha256(bytes);
-    const reference = await download(CONTENTS_URL, fetchFn);
+    const reference = await download(CONTENTS_URL, fetchFn, env);
     if (digest !== sha256(reference)) throw new SnapshotError('Knowledge SHA-256 mismatch between GitHub endpoints');
   } catch (err) {
     if (mode === 'release' && err instanceof OfflineError) return 'offline';
