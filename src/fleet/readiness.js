@@ -117,7 +117,9 @@ export function recentQuota(home, now, env = process.env) {
 }
 
 export function authStates(harnesses, home, env = process.env) {
-  const { configs } = scanHarnessConfigsAndMcps({ home, env, isDefaultHomeDir: env === process.env, presenceOnly: true });
+  const { configs } = scanHarnessConfigsAndMcps({
+    home, env, localAppData: env.LOCALAPPDATA, isDefaultHomeDir: env === process.env, presenceOnly: true,
+  });
   const auth = checkAuthPresence(harnesses, { configs }, { homeDir: home, env, _isDefaultHomeDir: env === process.env });
   const byId = new Map(auth.harnesses.map(h => [h.id, h.status]));
   return harnesses.map(h => ({ id: h.id, version: h.installedVersion, status: byId.get(h.id) || 'unknown' }));

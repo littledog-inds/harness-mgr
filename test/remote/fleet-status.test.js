@@ -280,7 +280,8 @@ test('CLI JSON and HTML work with an empty registry, conflicts and locks fail ea
   assert.equal(html.status, 0, html.stderr);
   assert.match(html.stdout, /^<!doctype html>/);
   for (const args of [['fleet', 'status', '--gold', 'absent'], ['fleet', 'status', '--json', '--html'],
-    ['fleet', 'list', '--html'], ['remote', 'preflight'], ['remote', 'preflight', 'lab', '--pid', '42']]) {
+    ['fleet', 'list', '--html'], ['remote', 'preflight'], ['remote', 'preflight', 'absent'],
+    ['remote', 'preflight', 'lab', '--pid', '42']]) {
     assert.equal(cli(args).status, 2, args.join(' '));
   }
   assert.equal(cli(['fleet', 'status'], { HM_NO_REMOTE: '1' }).status, 2);
@@ -346,4 +347,16 @@ test('preflight recognizes file-only logins and respects isolated Codex and Herm
   assert.deepEqual(states.map(h => h.status), ['present', 'present', 'present', 'present']);
   assert.ok(!JSON.stringify(states).includes(home));
   assert.equal(authStates(harnesses, home, { ...env, CODEX_HOME: '~/empty' })[0].status, 'missing');
+});
+
+test('preflight uses redirected LOCALAPPDATA for Hermes only on Windows', () => {
+  const home = fs.mkdtempSync(path.join(dir, 'redirect-'));
+  const redirected = path.join(home, 'custom-local');
+  const folder = path.join(redirected, 'hermes');
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(path.join(folder, 'auth.json'), '{}', { mode: 0o600 });
+  const harnesses = [{ id: 'hermes', installed: true }];
+  const [auth] = authStates(harnesses, home, { LOCALAPPDATA: redirected });
+  assert.equal(auth.status, process.platform === 'win32' ? 'present' : 'missing');
+  assert.equal(authStates(harnesses, home, {})[0].status, 'missing');
 });
