@@ -20,6 +20,10 @@ export function doctorBatchKey(item) {
   return null;
 }
 
+export function isLocalNpmRepairItem(item) {
+  return item?.kind === 'repair' && Boolean(item.harness?.repairAction?.localNpmRepair);
+}
+
 /**
  * True when a Doctor diagnostic item can participate in TUI multi-select batch fixes.
  *
@@ -27,7 +31,7 @@ export function doctorBatchKey(item) {
  * @returns {boolean}
  */
 export function isDoctorItemBatchSelectable(item) {
-  if (!item || item.kind === 'hm-shadowed') return false;
+  if (!item || item.kind === 'hm-shadowed' || isLocalNpmRepairItem(item)) return false;
   return Boolean(isItemAutoFixable(item) || isFixableWinTomlBackslashItem(item));
 }
 

@@ -29,6 +29,10 @@ function fixture(t, kinds) {
     diff: { key: 'toml', kind: 'config-syntax', path: toml, winTomlBackslash: true, title: 'Windows path' },
     manual,
     shadow: { kind: 'hm-shadowed', title: 'Multiple installs', key: 'installs' },
+    npm: {
+      kind: 'repair', title: 'Local npm repair', key: 'repair:local',
+      harness: { id: 'local', repairAction: { cmd: 'npm', label: 'npm rebuild local', localNpmRepair: {} } },
+    },
   };
   const items = kinds.map((kind) => ({ severity: 'warn', ...findings[kind] }));
   const state = createInitialTuiState({ tab: 2, loading: false, harnesses: [], doctorDiagnostics: { items } });
@@ -88,7 +92,7 @@ test('#1440 Doctor header counts all batch findings, respects filters, width and
   assert.doesNotMatch(ui.panel(), /fix selected/);
   await ui.press('S');
   assert.match(ui.panel(), /\[f\] fix selected/);
-  ui.state.config.keybindings = { 'doctor.fixAll': 'Z', 'doctor.fix': 'z', 'doctor.selectAllFixable': 'Y' };
+  ui.state.config = { ...ui.state.config, keybindings: { 'doctor.fixAll': 'Z', 'doctor.fix': 'z', 'doctor.selectAllFixable': 'Y' } };
   assert.match(ui.panel(), /\[Z\] fix all \(2\).*\[z\] fix selected.*\[Y\] select fixable/);
   ui.state.filter = 'Read-only';
   assert.doesNotMatch(ui.panel(), /select fixable/);
@@ -215,6 +219,30 @@ test('#1440 [F] empty or individual-only findings give an actionable notice', as
   ui.state.doctorDiagnostics.items = [];
   await ui.press('F');
   assert.match(ui.notices.at(-1).message, /No Doctor fixes available/);
+  assert.ok(!ui.state.confirm && !ui.state.actionMenu);
+});
+
+test('#1440 [F] excludes local npm repairs from batch counts and scope choices', async (t) => {
+  const ui = fixture(t, ['npm', 'safe', 'diff']);
+  assert.match(ui.panel(), /fix all \(2\)/);
+  await ui.press('F');
+  assert.match(ui.state.actionMenu.actions[1].label, /All fixable \(2\)/);
+  await ui.choose('2');
+  assert.match(ui.preview(), /postinstall individually/);
+  assert.doesNotMatch(ui.preview(), /npm rebuild local/);
+  await ui.confirm('\r');
+  ui.state.doctorDiagnostics.items.pop();
+  await ui.press('F');
+  assert.ok(!ui.state.actionMenu);
+  assert.match(ui.state.confirm.title, /1 Tier 1 Safe-Auto/);
+  assert.match(ui.preview(), /postinstall individually/);
+});
+
+test('#1440 [F] directs npm-only repairs to individual approval', async (t) => {
+  const ui = fixture(t, ['npm']);
+  assert.doesNotMatch(ui.panel(), /fix all|select fixable/);
+  await ui.press('F');
+  assert.match(ui.notices.at(-1).message, /postinstall individually/);
   assert.ok(!ui.state.confirm && !ui.state.actionMenu);
 });
 

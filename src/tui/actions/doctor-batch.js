@@ -35,6 +35,7 @@ import {
   clearDoctorBatchSelection,
   countDoctorBatchSelected,
   getSelectedDoctorBatchItems,
+  isLocalNpmRepairItem,
   selectDoctorBatchGroup,
   toggleDoctorBatchItem,
   toggleDoctorSelectAllFixable,
@@ -356,12 +357,14 @@ function buildDoctorBatchConfirmLines(planned) {
   ];
 }
 
+const NPM_REPAIR_NOTE = 'Confirm npm postinstall individually on the Doctor finding.';
+
 // Both [f] and [F] apply exactly the plans shown in the preview.
 function confirmPlannedDoctorBatch(ctx, bundle, opts, notes = []) {
   const { state, core: { render, setNotice } } = ctx;
   const planned = bundle.planned.filter((p) => !p.localNpmRepair);
   if (planned.length !== bundle.planned.length) {
-    notes = [...notes, 'Confirm npm postinstall individually on the Doctor finding.'];
+    notes = [...notes, NPM_REPAIR_NOTE];
   }
   const planFailedPairs = (bundle.failed || []).map((p) => ({ plan: p, result: p }));
   if (planned.length === 0) {
@@ -397,7 +400,7 @@ export async function reviewDoctorFixAll(ctx, confirmSafe) {
   const { state, core } = ctx;
   const diagnostics = state.doctorDiagnostics;
   const items = getRawDoctorItems(state);
-  const candidates = items.filter((item) => item?.kind !== 'hm-shadowed');
+  const candidates = items.filter((item) => item?.kind !== 'hm-shadowed' && !isLocalNpmRepairItem(item));
   const bundle = await planDoctorFixes({ ...diagnostics, items: candidates }, {
     cwd: process.cwd(),
     isTrustedStaleLockPath,
@@ -407,7 +410,8 @@ export async function reviewDoctorFixAll(ctx, confirmSafe) {
     count + (p.fixTier === FIX_TIERS.MANUAL_GUIDED ? p.items?.length || 1 : 0), 0);
   const manualNote = `${manual} manual-guided: cannot safely auto-fix. Review individually.`;
   const notes = manual ? [manualNote] : [];
-  if (items.length !== candidates.length) {
+  if (items.some(isLocalNpmRepairItem)) notes.push(NPM_REPAIR_NOTE);
+  if (items.some((item) => item?.kind === 'hm-shadowed')) {
     notes.push('Multiple hm installs: choose which install to keep separately.');
   }
   if (bundle.failed.length) notes.push(`Doctor could not plan ${bundle.failed.length} fix(es).`);
