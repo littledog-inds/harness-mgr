@@ -247,7 +247,10 @@ async function verifyAppRemoved(plan, pkg, opts) {
     if (plan.app?.source === 'MSIX Store' && res.appxAvailable === false) throw new Error('the MSIX package query was unavailable');
     const copies = (res.installed || []).filter((a) => String(a.id).toLowerCase() === plan.app?.desktopId && !a.headless);
     const removed = plan.app?._installPath || null;
-    still = copies.some((a) => !removed || a.installPath === removed);
+    // A registry-only plan has a family name where PowerShell reports a
+    // versioned path. A matching MSIX desktop ID still means the app remains.
+    still = copies.some((a) => !removed || a.installPath === removed ||
+      (plan.app?.source === 'MSIX Store' && a.source === 'MSIX Store'));
     const other = !still && copies.find((a) => a.installPath);
     if (other) return { status: 'uninstalled', reason: `ran \`${pkg.action.label}\``, note: `another copy remains at ${other.installPath}` };
   } catch (err) {

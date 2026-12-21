@@ -67,13 +67,20 @@ test('#1446 concurrent scanDesktopApps calls keep slow success separate from tim
   } });
   release.resolve();
   assert.deepEqual(calls, [pwsh, reg]);
-  assert.equal(timeout.appxAvailable, true);
+  assert.equal(timeout.appxAvailable, false, 'registry presence cannot prove absence');
   assert.deepEqual(timeout.installed.map(a => [a.id, a.version, a.arch, a.launchAction]), [
     ['claude-desktop', '19.39161.4.0', 'arm64', null],
     ['codex-desktop', '26.1215.5372.0', 'arm64', null],
     ['chatgpt-desktop', '1.2.3.4', 'x64', null],
   ]);
   assert.deepEqual((await slow).installed.map(a => [a.id, a.version]), [['codex-desktop', '9.0.0.0']]);
+});
+
+test('#1446 a shared Codex package without a manifest cannot prove ChatGPT is absent or installed', async () => {
+  const res = await scan({ ...windows, execCapture: cmd => cmd === pwsh
+    ? { code: -1, timedOut: true } : { code: 0, stdout: prefix + names[1] } });
+  assert.deepEqual(res.installed.map(app => app.id), ['codex-desktop']);
+  assert.equal(res.appxAvailable, false);
 });
 
 test('#1446 registry fallback fails closed on unavailable, incomplete or cancelled queries', async () => {

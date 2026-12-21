@@ -414,10 +414,9 @@ export async function scanWindowsDesktopApps(opts = {}) {
   if (!meta.appxOk && allAppxNames.length) {
     const packages = await queryAppModelPackages(opts);
     if (signal?.aborted) return createAbortedDesktopResult();
-    if (packages) {
-      meta.appx = packages;
-      meta.appxOk = true;
-    }
+    // Subkeys prove presence only. Without a manifest we cannot distinguish
+    // shared packages, infer launch actions, or prove an uninstall succeeded.
+    if (packages) meta.appx = packages;
   }
 
   const appxByName = new Map();

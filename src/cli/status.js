@@ -898,7 +898,7 @@ export async function cmdDesktop(ctx) {
   printDesktopArchWarnings(desktopInfo, cols, { c, cleanSingleLine, wrapSegments, wrapIndentedText }, true);
   if (!desktopInfo.appxAvailable) {
     for (const line of wrapIndentedText(
-      'MSIX Store package query was unavailable in this shell (showing direct .exe installs only).',
+      'Full MSIX Store package details were unavailable. Shared apps and launch actions may be missing.',
       cols, { indent: 2, continuationIndent: 4, prefix: `${c.yellow('Note:')} ` }
     )) console.log(line);
   }
