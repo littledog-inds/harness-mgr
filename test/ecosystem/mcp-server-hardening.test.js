@@ -566,7 +566,7 @@ test('#405 hm_wsl_status: off Windows it reports unavailable; on Windows it list
 
 test('#405: wsl.listWslDistros runs the caller-supplied wsl.exe path', async () => {
   const src = fs.readFileSync(path.join(REPO_ROOT, 'src', 'wsl.js'), 'utf8');
-  assert.match(src, /const wslExe = typeof opts\?\.wslExe === 'string' && opts\.wslExe\.trim\(\) \? opts\.wslExe : 'wsl\.exe';/);
+  assert.match(src, /const wslExe = resolveTrustedWslExe\(opts\);/);
   assert.match(src, /execCapture\(wslExe, \['--list', '--verbose'\]/);
 });
 

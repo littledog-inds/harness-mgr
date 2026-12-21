@@ -47,7 +47,7 @@ export function redactExportBuffer(buf, entryPath, homeDir, isBinaryBuffer, cate
   if (isBinaryBufferForBackup(buf, isBinaryBuffer, entryPath, category)) return { ok: false, reason: 'binary-not-redactable' };
   const { text, encoding } = decodeBackupTextBuffer(buf, entryPath, category);
   if (text.length > MAX_EXPORT_REDACT_CHARS) return { ok: false, reason: 'too-large-to-redact' };
-  const format = inferStructuredFormat(entryPath, text);
+  let format = inferStructuredFormat(entryPath, text);
   const isShell = isShellMaskTarget(entryPath, category);
   let validJson = false;
   if (format === 'json') {
@@ -55,7 +55,11 @@ export function redactExportBuffer(buf, entryPath, homeDir, isBinaryBuffer, cate
       parseJsoncWithSpans(text);
       validJson = true;
     } catch {
-      return { ok: false, reason: 'invalid-json-not-redactable' };
+      if (isShell && inferStructuredFormat(entryPath, '') !== 'json') {
+        format = null;
+      } else {
+        return { ok: false, reason: 'invalid-json-not-redactable' };
+      }
     }
   }
   if (!format && isShell) {

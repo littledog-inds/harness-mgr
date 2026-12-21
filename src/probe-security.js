@@ -6,33 +6,86 @@ import os from 'node:os';
 import path from 'node:path';
 import { IS_WIN, getCacheDir, resolveAuthoritativeWindowsSystemRoot } from './platform.js';
 
+let ephemeralProbeDir = null;
+
+function isSafeExistingProbeDir(dir, { maxWinLen = 240 } = {}) {
+  if (typeof dir !== 'string' || !dir) return false;
+  if (IS_WIN && dir.length >= maxWinLen) return false;
+  try {
+    const st = fs.lstatSync(dir);
+    if (!st.isDirectory() || st.isSymbolicLink()) return false;
+    if (!IS_WIN) {
+      if (typeof process.getuid === 'function' && st.uid !== process.getuid()) return false;
+      if ((st.mode & 0o022) !== 0) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function getOrCreateEphemeralProbeDir() {
+  if (ephemeralProbeDir && isSafeExistingProbeDir(ephemeralProbeDir, { maxWinLen: 240 })) {
+    return ephemeralProbeDir;
+  }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-probe-'));
+  if (!IS_WIN) fs.chmodSync(dir, 0o700);
+  ephemeralProbeDir = dir;
+  process.once('exit', () => {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // Best-effort cleanup of process-private probe CWD on exit.
+    }
+  });
+  return dir;
+}
+
 /**
- * Return a private (mode 0700 on POSIX) working directory under the user's `hm` cache directory
- * for read-only subprocess version probes, avoiding world-writable `os.tmpdir()` (`/tmp`).
+ * Return a private working directory for read-only subprocess version probes, avoiding
+ * world-writable `os.tmpdir()` (`/tmp`) on POSIX, never creating an absent `hm` cache
+ * directory during read-only probes, and staying under Windows `MAX_PATH` (`< 240` chars).
  *
+ * @feature subprocess
+ * @boundary Enforces a non-world-writable working directory for read-only subprocess probes, creating `probe-cwd` (mode `0700` on POSIX) only inside an existing cache directory and validating ownership/permissions before use.
  * @param {string} [cacheDir]
  * @returns {string}
  */
-export function getPrivateProbeCwd(cacheDir = getCacheDir()) {
-  const probeDir = path.join(cacheDir, 'probe-cwd');
-  try {
-    fs.mkdirSync(probeDir, { recursive: true, mode: 0o700 });
-    const st = fs.lstatSync(probeDir);
-    if (!st.isDirectory() || st.isSymbolicLink()) throw new Error('probe-cwd is not a real directory');
-    if (!IS_WIN) {
-      if (typeof process.getuid === 'function' && st.uid !== process.getuid()) throw new Error('probe-cwd not owned by current user');
-      if ((st.mode & 0o077) !== 0) {
-        fs.chmodSync(probeDir, 0o700);
-        const tightened = fs.lstatSync(probeDir);
-        if (!tightened.isDirectory() || tightened.isSymbolicLink() || (tightened.mode & 0o077) !== 0) {
-          throw new Error('probe-cwd permissions could not be tightened');
+export function getPrivateProbeCwd(cacheDir) {
+  const explicitCache = typeof cacheDir === 'string' && cacheDir.trim().length > 0;
+  const resolvedCacheDir = explicitCache ? cacheDir : getCacheDir();
+  const probeDir = path.join(resolvedCacheDir, 'probe-cwd');
+  if (!IS_WIN || probeDir.length < 240) {
+    try {
+      try {
+        fs.mkdirSync(probeDir, { mode: 0o700 });
+      } catch (err) {
+        if (err?.code !== 'EEXIST') throw err;
+      }
+      const st = fs.lstatSync(probeDir);
+      if (!st.isDirectory() || st.isSymbolicLink()) throw new Error('probe-cwd is not a real directory');
+      if (!IS_WIN) {
+        if (typeof process.getuid === 'function' && st.uid !== process.getuid()) throw new Error('probe-cwd not owned by current user');
+        if ((st.mode & 0o077) !== 0) {
+          fs.chmodSync(probeDir, 0o700);
+          const tightened = fs.lstatSync(probeDir);
+          if (!tightened.isDirectory() || tightened.isSymbolicLink() || (tightened.mode & 0o077) !== 0) {
+            throw new Error('probe-cwd permissions could not be tightened');
+          }
         }
       }
+      return probeDir;
+    } catch {
+      // Cache parent absent or unsafe; fall through to validated user-private fallback.
     }
-    return probeDir;
-  } catch {
-    return os.homedir();
   }
+  const home = os.homedir();
+  if (isSafeExistingProbeDir(home)) return home;
+  if (IS_WIN) {
+    const winTmp = os.tmpdir();
+    if (isSafeExistingProbeDir(winTmp)) return winTmp;
+  }
+  return getOrCreateEphemeralProbeDir();
 }
 
 /**
