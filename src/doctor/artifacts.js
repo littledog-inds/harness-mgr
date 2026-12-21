@@ -21,7 +21,7 @@ export function normalizeArtifactRecord(item) {
   if (!rawArt || !rawArt.path) return null;
   return {
     ...rawArt,
-    isDirectory: typeof rawArt.isDirectory === 'boolean' ? rawArt.isDirectory : rawArt.type === 'broken-dir',
+    isDirectory: rawArt.isDirectory === true || rawArt.type === 'broken-dir',
   };
 }
 
@@ -33,32 +33,46 @@ export function normalizeArtifactRecord(item) {
  * @returns {boolean}
  */
 export function resolveKeepLatestOldPolicy(diagnostics, opts = {}) {
-  if (opts?.purge === true) return false;
+  // A purge requests removal, but never changes which binary requires confirmation.
   if (typeof opts?.keepLatestOld === 'boolean') return opts.keepLatestOld;
   if (typeof opts?.keepLatestOldBackup === 'boolean') return opts.keepLatestOldBackup;
   if (typeof diagnostics?.keepLatestOldBackup === 'boolean') return diagnostics.keepLatestOldBackup;
   return true;
 }
 
-/**
- * Return true when an `artifact` diagnostic item is intentionally retained or directory-backed
- * and therefore cannot be removed under Tier 1 `safe-auto` (`hm doctor --fix`).
- * @param {any} item
- * @returns {boolean}
- */
-export function isManualArtifactItem(item) {
-  if (!item || typeof item !== 'object' || item.kind !== 'artifact') return false;
-  if (
-    item.artifactRetention === ARTIFACT_RETENTION.RETAINED_LATEST_OLD ||
-    item.artifactRetention === ARTIFACT_RETENTION.BROKEN_DIR
-  ) {
-    return true;
+export const ROLLBACK_WARNING = 'After this purge, rollback to the previous binary will no longer be available.';
+
+/** @param {any} item */
+export function artifactFixTier(item) {
+  if (item.artifactRetention === ARTIFACT_RETENTION.BROKEN_DIR ||
+      item.artifact?.isDirectory || item.artifact?.type === 'broken-dir') return 'manual-guided';
+  return item.artifactRetention === ARTIFACT_RETENTION.RETAINED_LATEST_OLD ? 'confirm-with-diff' : 'safe-auto';
+}
+
+/** Plan one rollback copy per confirmation. Never include it in a safe cleanup batch. */
+export function planRollbackPurge(artifact, opts) {
+  const base = {
+    ok: true,
+    kind: 'artifact',
+    key: `art:${artifact.path}`,
+    title: `Purge ${path.basename(artifact.path)}`,
+    artifactRetention: ARTIFACT_RETENTION.RETAINED_LATEST_OLD,
+    fixTier: 'confirm-with-diff',
+    targetPath: artifact.path,
+  };
+  if (opts.safeOnly || (opts.assumeYes && opts.kindFilter !== 'artifact')) {
+    return { ...base, status: 'skipped', reason: `Retained .old rollback binary. Confirm with hm doctor --fix artifact. ${ROLLBACK_WARNING}` };
   }
-  const art = item.artifact;
-  if (art && typeof art === 'object') {
-    if (art.isDirectory === true || art.type === 'broken-dir') return true;
-  }
-  return false;
+  const estimatedBytes = Number(artifact.sizeBytes || 0);
+  return {
+    ...base,
+    status: 'planned',
+    artifacts: [artifact],
+    includeDirs: false,
+    estimatedBytes,
+    summary: `${base.title} (${formatBytes(estimatedBytes)}). ${ROLLBACK_WARNING}`,
+    previewLines: [`REMOVE: ${artifact.path}`],
+  };
 }
 
 /**
@@ -79,7 +93,7 @@ export function collectArtifactDoctorItems(artifacts, opts = {}) {
   // Avoid synchronous fs.statSync on pure in-memory TUI render paths while preserving explicit mtimeMs.
   const normalized = rawList.map((a) => ({
     ...a,
-    isDirectory: typeof a.isDirectory === 'boolean' ? a.isDirectory : a.type === 'broken-dir',
+    isDirectory: a.isDirectory === true || a.type === 'broken-dir',
     ...(!allowFsStat && !(Number.isFinite(a.mtimeMs) && a.mtimeMs > 0) ? { mtimeMs: 1 } : {}),
   }));
 
@@ -96,7 +110,6 @@ export function collectArtifactDoctorItems(artifacts, opts = {}) {
     } else if (keptRefs.has(norm)) {
       retention = ARTIFACT_RETENTION.RETAINED_LATEST_OLD;
     }
-    const isManual = retention !== ARTIFACT_RETENTION.REMOVABLE;
     const sizeText = formatBytes(a.sizeBytes || 0);
     const subtitle =
       retention === ARTIFACT_RETENTION.RETAINED_LATEST_OLD
@@ -107,14 +120,14 @@ export function collectArtifactDoctorItems(artifacts, opts = {}) {
     const rawPath = a.path || '';
     const detail =
       retention === ARTIFACT_RETENTION.RETAINED_LATEST_OLD
-        ? `${rawPath ? `${rawPath} — ` : ''}Retained newest .old rollback binary (use \`hm clean --purge\` to remove)`
+        ? `${rawPath ? `${rawPath} — ` : ''}Retained newest .old rollback binary. ${ROLLBACK_WARNING}`
         : retention === ARTIFACT_RETENTION.BROKEN_DIR
           ? `${rawPath ? `${rawPath} — ` : ''}Broken directory artifact skipped under safe-auto (use \`hm clean --all\` to remove)`
           : rawPath;
     return {
       key: `art:${a.path}`,
       kind: 'artifact',
-      fixTier: isManual ? 'manual-guided' : 'safe-auto',
+      fixTier: artifactFixTier({ artifact: a, artifactRetention: retention }),
       severity: a.type === 'broken-dir' || norm.isDirectory ? 'warn' : 'info',
       title: a.name || path.basename(a.path || 'artifact'),
       subtitle,
@@ -162,18 +175,26 @@ export function buildArtifactRemediationSteps(item, safePath = '') {
  * @param {any} diagnostics
  * @param {any} opts
  * @param {(item: any, opts?: any) => string[]} buildRemediation
- * @returns {{ tier1: any[], skipped: any[] }}
+ * @returns {{ tier1: any[], tier2: any[], skipped: any[] }}
  */
 export function planArtifactBatch(artifactItems, diagnostics, opts, buildRemediation) {
   const tier1 = [];
+  const tier2 = [];
   const skipped = [];
   if (!Array.isArray(artifactItems) || artifactItems.length === 0) {
-    return { tier1, skipped };
+    return { tier1, tier2, skipped };
   }
   const keepLatestOld = resolveKeepLatestOldPolicy(diagnostics, opts);
   const normalizedArts = artifactItems.map(normalizeArtifactRecord).filter(Boolean);
   const itemByPath = new Map(artifactItems.map((it) => [it.artifact?.path || it.path, it]));
   const batchClean = planBackupCleanup(normalizedArts, { includeDirs: false, keepLatestOld });
+  // A narrower selection or a policy override must never demote a retained finding to Tier 1.
+  batchClean.toRemove = batchClean.toRemove.filter((art) => {
+    if (itemByPath.get(art.path)?.artifactRetention !== ARTIFACT_RETENTION.RETAINED_LATEST_OLD) return true;
+    batchClean.kept.push(art);
+    batchClean.bytesToFree -= art.sizeBytes || 0;
+    return false;
+  });
 
   if (batchClean.toRemove.length > 0) {
     tier1.push({
@@ -193,24 +214,10 @@ export function planArtifactBatch(artifactItems, diagnostics, opts, buildRemedia
       previewLines: batchClean.toRemove.slice(0, 6).map((a) => `Delete: ${a.path} (${formatBytes(a.sizeBytes || 0)})`),
     });
   }
-  for (const k of batchClean.kept) {
-    const src = itemByPath.get(k.path) || {
-      kind: 'artifact',
-      key: `art:${k.path}`,
-      title: k.name || path.basename(k.path),
-      path: k.path,
-      artifact: k,
-    };
-    skipped.push({
-      ok: true,
-      status: 'skipped',
-      kind: 'artifact',
-      key: `art:${k.path}`,
-      title: k.name || path.basename(k.path),
-      fixTier: 'manual-guided',
-      reason: 'Retained newest .old rollback binary (use `hm clean --purge` to remove)',
-      remediationSteps: buildRemediation({ ...src, artifactRetention: ARTIFACT_RETENTION.RETAINED_LATEST_OLD }, opts),
-    });
+  for (const art of batchClean.kept) {
+    const plan = planRollbackPurge(art, opts);
+    if (plan.status === 'planned') tier2.push(plan);
+    else skipped.push(plan);
   }
   for (const d of batchClean.skippedDirs) {
     const src = itemByPath.get(d.path) || {
@@ -231,5 +238,5 @@ export function planArtifactBatch(artifactItems, diagnostics, opts, buildRemedia
       remediationSteps: buildRemediation({ ...src, artifactRetention: ARTIFACT_RETENTION.BROKEN_DIR }, opts),
     });
   }
-  return { tier1, skipped };
+  return { tier1, tier2, skipped };
 }

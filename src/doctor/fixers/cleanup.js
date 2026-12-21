@@ -6,10 +6,13 @@ import os from 'node:os';
 import fs from 'node:fs';
 import { IS_WIN, normalizeFsPath } from '../../platform.js';
 import { isPathInsideDir, isPidAlive, lstatSafe, realpathSafe } from '../../fs-safe.js';
+import { isOldBinaryName } from '../../scanner/artifacts.js';
+import { isRemoteOrWslUncPathLocal } from '../helpers.js';
 import { buildTier3RemediationSteps } from '../../doctor-tier3.js';
 import {
   ARTIFACT_RETENTION,
   normalizeArtifactRecord,
+  planRollbackPurge,
   resolveKeepLatestOldPolicy,
 } from '../artifacts.js';
 import {
@@ -221,7 +224,7 @@ export async function planArtifactFix(item, opts = {}) {
   if (!art) {
     return { ...base, ok: false, status: 'failed', error: 'Missing artifact path' };
   }
-  if (art.isDirectory && !opts.includeDirs) {
+  if (art.isDirectory) {
     return {
       ...base,
       fixTier: FIX_TIERS.MANUAL_GUIDED,
@@ -236,33 +239,51 @@ export async function planArtifactFix(item, opts = {}) {
     ? opts.allArtifacts.map((a) => normalizeArtifactRecord({ artifact: a })).filter(Boolean)
     : [art];
   const cleanPlan = planBackupCleanup(allArts, {
-    includeDirs: Boolean(opts.includeDirs),
+    includeDirs: false,
     keepLatestOld: resolveKeepLatestOldPolicy(null, opts),
   });
   const targetNorm = normalizeFsPath(path.resolve(art.path));
   const targetRemovable = (cleanPlan.toRemove || []).filter(
     (r) => normalizeFsPath(path.resolve(r.path)) === targetNorm
   );
+  if (item.artifactRetention === ARTIFACT_RETENTION.RETAINED_LATEST_OLD ||
+      cleanPlan.kept.some((a) => normalizeFsPath(path.resolve(a.path)) === targetNorm)) {
+    return planRollbackPurge(art, opts);
+  }
   if (targetRemovable.length === 0) {
-    return {
-      ...base,
-      fixTier: FIX_TIERS.MANUAL_GUIDED,
-      ok: true,
-      status: 'noop',
-      reason: 'Newest .old rollback binary retained (run `hm clean --purge` to remove)',
-      remediationSteps: buildTier3RemediationSteps({ ...item, artifactRetention: ARTIFACT_RETENTION.RETAINED_LATEST_OLD }, opts),
-    };
+    return { ...base, ok: true, status: 'noop', reason: 'Artifact is no longer in the cleanup inventory' };
   }
   return {
     ...base,
     ok: true,
     status: 'planned',
     artifacts: targetRemovable,
-    includeDirs: Boolean(opts.includeDirs),
+    includeDirs: false,
     estimatedBytes: Number(art.sizeBytes || 0),
     summary: `Delete leftover artifact ${art.path} (${formatBytes(art.sizeBytes || 0)})`,
     previewLines: [`Artifact: ${art.path}`, `Size:     ${formatBytes(art.sizeBytes || 0)}`],
   };
+}
+
+/** Reject stale previews, links and non-binary targets before the backup guard runs. */
+function checkRollbackPurge(plan, opts) {
+  if (plan.kind !== 'artifact' || plan.artifactRetention !== ARTIFACT_RETENTION.RETAINED_LATEST_OLD) return null;
+  if (opts.safeOnly || plan.fixTier !== FIX_TIERS.CONFIRM_WITH_DIFF) {
+    return { ...plan, ok: true, status: 'skipped', reason: 'Rollback purge requires Tier 2 confirmation' };
+  }
+  const art = plan.artifacts?.[0];
+  const target = plan.targetPath;
+  const refused = { ...plan, ok: false, status: 'failed', error: 'Unsafe or changed rollback binary. Run Doctor again.' };
+  if (plan.includeDirs || plan.artifacts?.length !== 1 || art?.type !== 'old-binary' || art.isDirectory ||
+      typeof target !== 'string' || target !== art.path || !path.isAbsolute(target) || isRemoteOrWslUncPathLocal(target) ||
+      !isOldBinaryName(path.basename(target)) ||
+      path.resolve(target) !== target || !verifyNoSymlinkedAncestors(path.parse(target).root, target, 'rollback binary').ok) {
+    return refused;
+  }
+  const st = lstatSafe(target);
+  if (!st?.isFile() || (art.mtimeMs && st.mtimeMs !== art.mtimeMs) ||
+      (Number.isFinite(art.sizeBytes) && st.size !== art.sizeBytes)) return refused;
+  return null;
 }
 
 export async function applyArtifactFix(plan, opts) {
@@ -272,6 +293,8 @@ export async function applyArtifactFix(plan, opts) {
     const { createGuardedMutators } = await loadLazyMod('autoBackup', AUTO_BACKUP_MOD_URL);
     clean = createGuardedMutators(updater, null).cleanLeftoverArtifacts;
   }
+  const refusal = checkRollbackPurge(plan, opts);
+  if (refusal) return refusal;
   const list = Array.isArray(plan.artifacts) ? plan.artifacts : plan.artifact ? [plan.artifact] : [];
   const keepSnapshotIds = collectBatchKeepSnapshotIds(opts);
   // A failed backup blocks the deletion unless `--force` (#644); MCP and the TUI fix list never force.

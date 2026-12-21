@@ -632,6 +632,7 @@ export async function runDoctorFixCli(
     typeof ctx?.promptConfirm === 'function' ? ctx.promptConfirm : (q) => promptConfirm(q, promptStreams);
 
   const planBundle = await planDoctorFixes(diagnostics, {
+    assumeYes,
     kindFilter,
     safeOnly,
     cwd: targetCwd,

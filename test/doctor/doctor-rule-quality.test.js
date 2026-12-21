@@ -245,7 +245,7 @@ test('#923 (b): Tier 1 safe-auto invariants forbid deleting git-tracked symlinks
       artifactRetention: 'broken-dir',
       artifact: { name: 'claude.broken-1', path: '/tmp/claude.broken-1', type: 'broken-dir', isDirectory: true },
     };
-    assert.equal(getItemFixTier(retainedArt), FIX_TIERS.MANUAL_GUIDED);
+    assert.equal(getItemFixTier(retainedArt), FIX_TIERS.CONFIRM_WITH_DIFF);
     assert.equal(getItemFixTier(brokenDirArt), FIX_TIERS.MANUAL_GUIDED);
 
     // Invariant 5: Git-tracked dangling symlinks are NEVER Tier 1 safe-auto (tested in a real temp git repo)

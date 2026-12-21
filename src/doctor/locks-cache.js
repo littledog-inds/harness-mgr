@@ -669,7 +669,7 @@ function buildFootprintFinding(h, { limit, minReclaimableBytes, opts }) {
   const footprintCacheBytes = Math.max(cacheBytes, legacyCacheBytes);
   const effectiveDataBytes = Math.max(dataBytes, diskBytes);
   const isDataFootprintBloat = !footprintUnscanned && effectiveDataBytes > limit;
-  if (footprintCacheBytes <= limit && !isDataFootprintBloat && !footprintCapped && !footprintUnscanned) return null;
+  if (footprintCacheBytes <= limit && footprintCacheBytes < minReclaimableBytes && !isDataFootprintBloat && !footprintCapped && !footprintUnscanned) return null;
 
   const rawCacheDirs = Array.isArray(h.cacheDirs)
     ? h.cacheDirs.filter((d) => typeof d === 'string' && d.trim())
@@ -681,9 +681,10 @@ function buildFootprintFinding(h, { limit, minReclaimableBytes, opts }) {
   // The cache-only scan can cover more entries than a capped harness footprint.
   const scannedBytes = measured ? measured.eligibleBytes + measured.recentBytes + measured.excludedBytes : 0;
   const totalCacheBytes = Math.max(footprintCacheBytes, scannedBytes);
-  const isCacheBloat = !footprintUnscanned && totalCacheBytes > limit;
   const reclaimableCacheBytes = measured && !measured.blockedByRetention ? measured.eligibleBytes : 0;
-  const canPrune = isCacheBloat && reclaimableCacheBytes >= minReclaimableBytes;
+  const canPrune = reclaimableCacheBytes >= minReclaimableBytes;
+  const isCacheBloat = canPrune || (!footprintUnscanned && totalCacheBytes > limit);
+  if (!isCacheBloat && !isDataFootprintBloat && !footprintCapped && !footprintUnscanned) return null;
   const cacheDirs = canPrune ? rawCacheDirs : [];
   const severity = canPrune ? 'warn' : 'info';
   const bloatBytes = isCacheBloat ? totalCacheBytes : Math.max(totalCacheBytes, effectiveDataBytes);
@@ -711,7 +712,9 @@ function buildFootprintFinding(h, { limit, minReclaimableBytes, opts }) {
   const cacheDesc = `total cache: ${footprintCapped ? '≥ ' : ''}${formatBytes(totalCacheBytes)}, ${reclaimLabel}`;
   let detail;
   if (isCacheBloat) {
-    const prefix = `Cache footprint (${sizeLabel}${capSuffix}) exceeds ${formatBytes(limit)} threshold (${reclaimLabel}).`;
+    const prefix = totalCacheBytes > limit
+      ? `Cache footprint (${sizeLabel}${capSuffix}) exceeds ${formatBytes(limit)} threshold (${reclaimLabel}).`
+      : `Cache footprint (${sizeLabel}${capSuffix}, ${reclaimLabel}) meets the ${formatBytes(minReclaimableBytes)} reclaimable minimum.`;
     if (!canPrune) {
       const reason = measured?.recentCount && !measured.eligibleBytes
         ? 'Recent files are preserved.'
@@ -779,6 +782,7 @@ function buildFootprintFinding(h, { limit, minReclaimableBytes, opts }) {
       canPrune,
       ...sizes,
       thresholdBytes: limit,
+      minReclaimableCacheBytes: minReclaimableBytes,
       footprintCapped,
       footprintUnscanned,
     },

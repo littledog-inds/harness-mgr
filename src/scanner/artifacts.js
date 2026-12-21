@@ -20,6 +20,11 @@ const EXTRA_PRIVATE_BIN_DIRS = [
 // ~/.herdr is also the user's config root, so it is scanned but keeps the filename-prefix allowlist.
 const EXTRA_CLEAN_DIRS = [...EXTRA_PRIVATE_BIN_DIRS, path.join(HOME, '.herdr')];
 
+/** @param {string} name */
+export function isOldBinaryName(name) {
+  return /\.old(\.[0-9.]+)?$/i.test(name) || /\.exe\.old\./i.test(name);
+}
+
 /**
  * Scan known harness install directories for leftover .old / .old.* / .broken-* artifacts.
  */
@@ -96,7 +101,7 @@ export function scanLeftoverArtifacts(opts = {}) {
       if (!fs.existsSync(dir)) continue;
       for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
         const name = entry.name;
-        const isOldBinary = /\.old(\.[0-9.]+)?$/i.test(name) || /\.exe\.old\./i.test(name);
+        const isOldBinary = isOldBinaryName(name);
         const isBrokenDir = /\.broken-[0-9-]+$/i.test(name);
         if ((isOldBinary || isBrokenDir) && isHarnessOwnedArtifact(name, dir)) {
           const fullPath = path.join(dir, name);

@@ -13,6 +13,7 @@ import {
   truncateVisible,
   wrapText,
 } from '../ansi.js';
+import { ROLLBACK_WARNING } from '../doctor/artifacts.js';
 import { formatBytes } from '../updater.js';
 import { resolveDoctorItemGuidance } from '../doctor-guidance.js';
 import { buildGuidanceInspectorRows } from '../guidance.js';
@@ -550,6 +551,10 @@ function renderStateAndMiscDoctorInspector(cap, kind, item, itemTier, informatio
     content.push(kvRow('Type', theme.subtle(sanitizeText(art.type || 'artifact')), innerW));
     content.push(kvRow('Size', theme.warn(formatBytes(art.sizeBytes ?? item.sizeBytes ?? 0)), innerW));
     content.push(kvRow('Path', theme.muted(sanitizeText(art.path || item.path || '—')), innerW));
+    if (itemTier === FIX_TIERS.CONFIRM_WITH_DIFF) {
+      pushWrapped(content, ROLLBACK_WARNING, innerW, theme.warn);
+      actionRows.push(`${cap('f')} ${theme.warn('preview .old purge')}`);
+    }
     actionRows.push(`${cap('O')} ${theme.text('clean .old')}  ${cap('C')} ${theme.text('clean all')}`);
   } else {
     content.push(` ${c.bold(theme.text(sanitizeText(item.title || 'Diagnostic')))}`);
