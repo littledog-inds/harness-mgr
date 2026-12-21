@@ -6,6 +6,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { isolateWindowsCoordProfile } from '../helpers/coord-ancestors.js';
+import { CACHE_COORD_DIR_NAME } from '../../src/coord-parents.js';
+import { getCacheWipeLockPath } from '../../src/fs-safe.js';
 import { getActiveKnowledge, refreshRemoteKnowledge as refresh, DEFAULT_KNOWLEDGE_URL } from '../../src/knowledge.js';
 import { CLI_JSON_OUTPUT_SCHEMAS, validateValueAgainstJsonSchema } from '../../src/cli-json-schemas.js';
 import { validateCliJsonPayload } from '../../src/json-contracts.js';
@@ -24,6 +27,8 @@ const response = () => new Response(raw, { headers: { ETag: 'W/"one"' } });
 const redirect = location => new Response(null, { status: 302, headers: { location } });
 
 function sandbox(t) {
+  // Windows wipe locks use the account profile even when HM_CACHE_DIR is private.
+  const profile = isolateWindowsCoordProfile(t);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-knowledge-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const env = {
@@ -31,7 +36,7 @@ function sandbox(t) {
     HM_CACHE_DIR: dir, HM_CONFIG_DIR: dir, HM_OFFLINE: '0', NO_PROXY: '*',
   };
   const file = path.join(dir, 'knowledge-cache.json');
-  return { dir, env, file, opts: { env, hmVersion: '3.0.0', fetchFn: response } };
+  return { dir, env, file, profile, opts: { env, hmVersion: '3.0.0', fetchFn: response } };
 }
 
 test('exact remote digest, private cache, TTL, force, conditional 304 and URL isolation', async t => {
@@ -71,7 +76,7 @@ test('exact remote digest, private cache, TTL, force, conditional 304 and URL is
 });
 
 test('reject downgrades, excess redirects and unsolicited 304, allow three HTTPS redirects', async t => {
-  const { opts } = sandbox(t);
+  const { dir, opts, profile } = sandbox(t);
   for (const [location, expected] of [['http://example.org', 1], ['https://x@example.org', 1], ['/loop', 4]]) {
     let calls = 0;
     const result = await refresh({ ...opts, fetchFn: () => { calls++; return redirect(location); } });
@@ -84,8 +89,12 @@ test('reject downgrades, excess redirects and unsolicited 304, allow three HTTPS
     urls.push(url);
     return urls.length === 4 ? response() : redirect('/next' + urls.length);
   } });
-  assert.equal(urls[0], DEFAULT_KNOWLEDGE_URL);
-  assert.equal(result.source, 'remote-cache');
+  const targets = [1, 2, 3].map(n => new URL('/next' + n, DEFAULT_KNOWLEDGE_URL).href);
+  assert.deepEqual(urls, [DEFAULT_KNOWLEDGE_URL, ...targets]);
+  assert.equal(result.source, 'remote-cache', result.error);
+  if (process.platform === 'win32') {
+    assert.equal(path.dirname(getCacheWipeLockPath(dir)), path.join(profile, CACHE_COORD_DIR_NAME));
+  }
   let header;
   await refresh({ ...opts, force: true, fetchFn: (_, init) => {
     header = new Headers(init.headers).get('if-none-match');
