@@ -1902,7 +1902,7 @@ test('#275 R4: checkVersions({ skipCacheWrite: true }) never writes version-cach
   }
 });
 
-test('#275 R4: a caller abort is never replaced by a later TIMEOUT', async () => {
+test('#275 R4: a caller abort is never replaced by a later TIMEOUT', async (t) => {
   const sb = createSandbox('hm-api-r4-firstcancel-');
   try {
     const target = path.join(sb.home, 'r4-cancel.txt');
@@ -1929,9 +1929,12 @@ test('#275 R4: a caller abort is never replaced by a later TIMEOUT', async () =>
     assert.equal(res.error.code, 'ABORTED', `${res.error.code}: ${res.error.message}`);
     assert.match(res.error.message, /caller stop/);
 
-    // Read-only operation: abort at 10 ms, timeout at 60 ms.
+    // Module loading can exhaust a real deadline before the caller's timer runs.
+    // Advance both the timer queue and the API's monotonic clock inside the request.
+    let elapsed = 0;
+    t.mock.method(performance, 'now', () => elapsed);
+    t.mock.timers.enable({ apis: ['setTimeout'] });
     const ctrl2 = new AbortController();
-    setTimeout(() => ctrl2.abort(new Error('caller stop')), 10);
     const scan = await api.checkVersions({
       cacheDir: sb.cacheDir,
       force: true,
@@ -1939,9 +1942,17 @@ test('#275 R4: a caller abort is never replaced by a later TIMEOUT', async () =>
       skipCacheWrite: true,
       harnesses: [{ ...SLOW_HARNESS }],
       signal: ctrl2.signal,
+      config: {},
+      offline: false, // Always exercise the injected fetch, even on offline hosts.
       timeoutMs: 60,
-      fetchJson: () => new Promise(() => {}),
+      fetchJson: () => {
+        ctrl2.abort(new Error('caller stop'));
+        elapsed = 61;
+        t.mock.timers.tick(elapsed);
+        return new Promise(() => {});
+      },
     });
+    assert.equal(elapsed, 61, 'the request must cross the deadline after caller abort');
     assert.equal(scan.ok, false);
     assert.equal(scan.error.code, 'ABORTED');
     assert.match(scan.error.message, /caller stop/);
