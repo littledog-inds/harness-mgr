@@ -67,6 +67,7 @@ test('#1446 concurrent scanDesktopApps calls keep slow success separate from tim
   } });
   release.resolve();
   assert.deepEqual(calls, [pwsh, reg]);
+  assert.equal(timeout.installed.find(a => a.id === 'codex-desktop').appxFamilyName, 'OpenAI.Codex_2p2nqsd0c76g0');
   assert.equal(timeout.appxAvailable, false, 'registry presence cannot prove absence');
   assert.deepEqual(timeout.installed.map(a => [a.id, a.version, a.arch, a.launchAction]), [
     ['claude-desktop', '19.39161.4.0', 'arm64', null],

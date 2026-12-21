@@ -282,6 +282,7 @@ function evaluateWindowsCatalogEntry(entry, ctx) {
       installed: true,
       version: cleanVersion(appxMatch.Version) || 'unknown',
       source: 'MSIX Store',
+      appxFamilyName: appxMatch.PackageFamilyName || entry.appxFamilyName,
       installPath: appxMatch.InstallLocation || appxMatch.PackageFamilyName || 'WindowsApps',
       arch: archEval.arch,
       hostArch: archEval.hostArch,

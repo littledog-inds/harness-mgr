@@ -220,7 +220,11 @@ export async function planAppUninstall(item, opts = {}) {
   const pkg = resolveAppUninstallAction(item, app, opts);
   const home = path.resolve(opts.homeDir || os.homedir());
   return {
-    app: { desktopId, installed: true, installPath: app.installPath ? tildify(app.installPath, home) : null, source: app.source || null, version: app.version || null, _installPath: app.installPath || null },
+    app: {
+      desktopId, installed: true, installPath: app.installPath ? tildify(app.installPath, home) : null,
+      source: app.source || null, version: app.version || null, _installPath: app.installPath || null,
+      ...(app.source === 'MSIX Store' ? { _appxFamilyName: app.appxFamilyName || null } : {}),
+    },
     package: pkg,
     // The harness the app shares its config with (Claude Desktop -> Claude Code) is backed up first.
     backupHarnessIds: app.harnessId ? [app.harnessId] : [],

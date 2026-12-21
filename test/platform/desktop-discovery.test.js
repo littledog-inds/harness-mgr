@@ -677,6 +677,20 @@ test('app uninstall: a failed backup runs nothing; an app still there after exit
     assert.equal(result.package.status, 'error');
     assert.match(result.package.reason, appxAvailable ? /still there/ : /MSIX package query was unavailable/);
   }
+  const fromRegistry = await planUninstall(item, appPlanOpts(home, [
+    { ...app, source: 'MSIX Store', installPath: family, appxFamilyName: family },
+  ]));
+  assert.equal(fromRegistry.app._appxFamilyName, family);
+  assert.equal('_appxFamilyName' in publicUninstallPlan(fromRegistry).app, false);
+  for (const [appxFamilyName, ok] of [[family.toUpperCase(), false], ['Other_aaaaaaaaaaaaa', true]]) {
+    const remaining = { ...app, source: 'MSIX Store', installPath: location, appxFamilyName };
+    const result = await applyUninstall({ ...msixPlan, app: fromRegistry.app }, {
+      ...opts, scanDesktop: async () => ({ installed: [remaining], appxAvailable: true }),
+      snapshot: async () => null, runCommand: async () => ({ ok: true, code: 0 }),
+    });
+    assert.equal(result.ok, ok);
+    if (ok) assert.match(result.package.note, /another copy remains/);
+  }
   assert.equal(JSON.stringify(publicUninstallPlan(plan)).includes('_installPath'), false);
 
   const missing = await planUninstall(item, appPlanOpts(home, []));
