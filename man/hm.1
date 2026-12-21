@@ -295,6 +295,9 @@ Submit the redacted GitHub issue via authenticated `gh` CLI (requires a GitHub a
 .B \-\-globs
 Comma\-separated glob patterns for Cursor `.cursor/rules/*.mdc` lazy\-load conversion (`hm rules lazy\-load` or `hm doctor \-\-fix skill\-eager\-load`) (<list>)
 .TP
+.B \-\-gold
+Compare installed harness versions with this fleet host (default: local)
+.TP
 .B \-\-grace\-days
 Grace window in days before remote GC deletes unreferenced blobs (<N>, default 7)
 .TP
@@ -315,6 +318,9 @@ Include TUI mouse hit\-map bounds in `hm remote screen \-\-json` output
 .TP
 .B \-\-hook
 Let `dotfiles protect` also write a git pre\-commit hook that blocks commits with secrets
+.TP
+.B \-\-html
+Write a standalone fleet status contact sheet to stdout
 .TP
 .B \-\-http
 Enable loopback HTTP(S) remote control for `hm remote spawn`
@@ -1001,10 +1007,10 @@ List redacted errors that hm recorded, with live GitHub issue status; file new o
 .br
 \ \ hm errors clear \-\-yes
 .TP
-.B hm fleet <add|list|remove|ping> [args...]
-Manage named fleet hosts (SSH, WSL, Docker, URL) without waking stopped WSL distros on add/list/remove (explicit ping may wake a targeted WSL distro)
+.B hm fleet <add|list|remove|ping|status> [args...]
+Manage SSH, WSL, Docker and URL hosts or check fleet status. Only explicit ping may start a stopped WSL distro
 .br
-\fBOptions:\fR \-\-token\-env, \-\-token\-file, \-\-ca, \-\-allow\-insecure\-http, \-\-readonly, \-\-force, \-f, \-\-plain, \-\-json
+\fBOptions:\fR \-\-gold, \-\-html, \-\-token\-env, \-\-token\-file, \-\-ca, \-\-allow\-insecure\-http, \-\-readonly, \-\-force, \-f, \-\-plain, \-\-json
 .br
 \fBExamples:\fR
 .br
@@ -1015,6 +1021,12 @@ Manage named fleet hosts (SSH, WSL, Docker, URL) without waking stopped WSL dist
 \ \ hm fleet add docker:dev
 .br
 \ \ hm fleet add url:https://192.168.1.50:45821 \-\-token\-env HM_REMOTE_TOKEN
+.br
+\ \ hm fleet status
+.br
+\ \ hm fleet status \-\-gold studio \-\-json
+.br
+\ \ hm fleet status \-\-html
 .br
 \ \ hm fleet list
 .br
@@ -1215,7 +1227,7 @@ Inspect or refresh the remote Discover catalog registry
 .br
 \ \ hm registry update \-\-json
 .TP
-.B hm remote <sessions|spawn|serve|info|ping|screen|screenshot|resize|record|replay|animate|soak|state|compare|diagnostics|bug\-report|key|keys|type|paste|mouse|action|wait|watch|quit> [args...] [\-\-json|\-\-format <text|json>]
+.B hm remote <sessions|spawn|serve|preflight|info|ping|screen|screenshot|resize|record|replay|animate|soak|state|compare|diagnostics|bug\-report|key|keys|type|paste|mouse|action|wait|watch|quit> [args...] [\-\-json|\-\-format <text|json>]
 Inspect or drive a local, headless, LAN, or zero\-daemon stdio remote hm instance
 .br
 \fBAliases:\fR ctl
@@ -1235,6 +1247,8 @@ Inspect or drive a local, headless, LAN, or zero\-daemon stdio remote hm instanc
 \ \ hm remote info
 .br
 \ \ hm remote screen
+.br
+\ \ hm remote preflight studio \-\-json
 .br
 \ \ hm remote compare \-\-json
 .br

@@ -452,7 +452,7 @@ test('#656: TUI accessibility & viewport matrix covers every tab and every modal
   }
 
   // 1) Every canonical TUI tab across all policies and extreme full-render viewports (60x18 & 240x60)
-  assert.equal(ALL_TABS.length, 4);
+  assert.equal(ALL_TABS.length, 5);
   for (const policy of policies) {
     setColorEnabled(!policy.noColor);
     setIconMode(policy.ascii ? 'ascii' : 'unicode');
@@ -461,6 +461,7 @@ test('#656: TUI accessibility & viewport matrix covers every tab and every modal
       for (let tabIdx = 0; tabIdx < ALL_TABS.length; tabIdx++) {
         const tabId = ALL_TABS[tabIdx].id;
         const state0 = buildBaseTuiState({ reducedMotion: policy.reducedMotion, spinIdx: 0 });
+        if (tabId === 'fleet') state0.tempRevealedTab = tabId;
         state0.tab = tabIdx;
         const frame0 = renderFrame(state0, vp.cols, vp.rows);
         assert.doesNotMatch(stripAnsi(frame0), /Terminal too small/i, `tab:${tabId} at ${vp.cols}x${vp.rows} must render full tab, not fallback`);
@@ -473,6 +474,7 @@ test('#656: TUI accessibility & viewport matrix covers every tab and every modal
         // Under reducedMotion, advancing spinIdx must produce a completely static frame (zero spinner drift).
         if (policy.reducedMotion) {
           const state3 = buildBaseTuiState({ reducedMotion: true, spinIdx: 3 });
+          if (tabId === 'fleet') state3.tempRevealedTab = tabId;
           state3.tab = tabIdx;
           const frame3 = renderFrame(state3, vp.cols, vp.rows);
           assert.equal(frame3, frame0, `tab:${tabId} [${policy.name} ${vp.cols}x${vp.rows}] must stay static across spin ticks`);

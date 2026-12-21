@@ -98,6 +98,7 @@ const definitions = {
     ['skillDrift', 'f', 'Review skill drift'],
     ['category', 'e', 'Cycle category (alternate)'],
   ],
+  fleet: [], // Fleet uses the global navigation, category (gold) and refresh keys.
 };
 
 export const SHORTCUTS = Object.entries(definitions).flatMap(([scope, rows]) =>

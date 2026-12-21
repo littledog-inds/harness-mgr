@@ -1,7 +1,7 @@
 // `hm fleet` CLI subcommand — manage named SSH, WSL, Docker, and URL fleet targets (#676).
 
 import { asciiVerbatim, c } from '../ansi.js';
-import { getRemoteDisableReason } from '../remote/policy.js';
+import { deleteRemoteEnv, getRemoteDisableReason } from '../remote/policy.js';
 import { resolveNetworkTimeoutMs } from '../net.js';
 import {
   addFleetHost,
@@ -10,10 +10,11 @@ import {
   removeFleetHost,
 } from '../fleet/registry.js';
 import { callFleetTarget } from '../fleet/transport.js';
+import { GLOBAL_FLAG_SET } from './command-specs.js';
 import { CliError, cleanSingleLine } from './shared.js';
 import { isPlainMode, writePlainRecords } from './plain.js';
 
-const FLEET_SUBCOMMANDS = Object.freeze(['add', 'list', 'remove', 'ping']);
+const FLEET_SUBCOMMANDS = Object.freeze(['add', 'list', 'remove', 'ping', 'status']);
 const ADD_ONLY_FLAGS = Object.freeze(['--token-env', '--token-file', '--ca', '--allow-insecure-http', '--force', '-f']);
 
 function rejectDisallowedFlags(sub, flags, disallowed) {
@@ -28,7 +29,7 @@ function usageError(message, code = 'INVALID_ARG') {
   return new CliError(message, {
     exitCode: 2,
     code,
-    usage: 'hm fleet <add|list|remove|ping> [args...]',
+    usage: 'hm fleet <add|list|remove|ping|status> [args...]',
     hint: "Run 'hm fleet --help' for details.",
   });
 }
@@ -56,7 +57,7 @@ function resolveTimeoutMs(ctx, env, fallback = 15_000) {
 }
 
 /**
- * Dispatch `hm fleet <add|list|remove|ping>`.
+ * Dispatch `hm fleet <add|list|remove|ping|status>`.
  * `add`, `list`, and `remove` operate purely on `<configDir>/fleet.json` (never waking stopped WSL distros).
  * `ping` enforces the remote-control kill-switch and dispatches over the target's transport.
  *
@@ -96,6 +97,21 @@ export async function cmdFleet(ctx, deps = {}) {
   }
 
   try {
+    if (sub !== 'status') rejectDisallowedFlags(sub, flags, ['--gold', '--html']);
+    if (sub === 'status') {
+      rejectDisallowedFlags(sub, flags, [...ADD_ONLY_FLAGS, '--readonly', '--plain']);
+      if (rest.length || (flags.has('--html') && jsonMode)) {
+        throw usageError('Use hm fleet status [--gold <host>] [--json | --html].');
+      }
+      const env = { ...(deps.env || process.env) };
+      if (!deps.env) deleteRemoteEnv(process.env);
+      const { collectFleetStatus } = await import('../fleet/status.js');
+      const report = await collectFleetStatus({ ...deps, env, signal, gold: ctx.cliGold, timeoutMs: resolveTimeoutMs(ctx, env) });
+      if (jsonMode) console.log(JSON.stringify(report, null, 2));
+      else if (flags.has('--html')) console.log((await import('../fleet/contact-sheet.js')).fleetHtml(report));
+      else console.log((await import('../fleet/display.js')).formatFleet(report));
+      return;
+    }
     if (sub === 'add') {
       rejectDisallowedFlags('add', flags, ['--readonly', '--plain']);
       if (rest.length === 0) {
@@ -227,4 +243,16 @@ export async function cmdFleet(ctx, deps = {}) {
   } catch (err) {
     throw wrapFleetError(err);
   }
+}
+
+export async function cmdPreflight(ctx, deps, timeoutMs) {
+  const { flags, positional, jsonMode, signal } = ctx;
+  if (positional.length !== 2 || [...flags].some(flag => !GLOBAL_FLAG_SET.has(flag) && !['--json', '--format'].includes(flag))) {
+    throw new CliError('Use hm remote preflight <registered-host> [--json].', { exitCode: 2, code: 'INVALID_ARG' });
+  }
+  const env = { ...process.env };
+  deleteRemoteEnv(process.env);
+  const { remotePreflight, formatPreflight } = await import('../fleet/preflight.js');
+  const report = await remotePreflight(positional[1], { ...deps, env, signal, timeoutMs });
+  console.log(jsonMode ? JSON.stringify(report, null, 2) : formatPreflight(report));
 }

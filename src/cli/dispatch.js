@@ -159,8 +159,9 @@ export function analyzeStartup(parsed) {
   const isMcpServerReadOnly = resolvedCmdName === 'mcp-server' && !isMetaHelpOrVersion && !['install', 'uninstall'].includes(positional[0]);
   const isRemoteServeStdio =
     resolvedCmdName === 'remote' && !isMetaHelpOrVersion && String(positional[0] || '').toLowerCase() === 'serve';
-  const isFleetListReadOnly =
-    resolvedCmdName === 'fleet' && !isMetaHelpOrVersion && ['list', 'ls'].includes(String(positional[0] || '').toLowerCase());
+  const isFleetReadOnly =
+    !isMetaHelpOrVersion && ((resolvedCmdName === 'fleet' && ['list', 'ls', 'status'].includes(String(positional[0] || '').toLowerCase())) ||
+      (resolvedCmdName === 'remote' && String(positional[0] || '').toLowerCase() === 'preflight'));
   // `hm dotfiles status` and every `--dry-run` are read-only: no startup migration of legacy config directories.
   const isDotfilesReadOnly =
     resolvedCmdName === 'dotfiles' &&
@@ -197,7 +198,7 @@ export function analyzeStartup(parsed) {
     flags.has('-n') ||
     isUpdateCheck ||
     isReproReadOnly ||
-    isFleetListReadOnly ||
+    isFleetReadOnly ||
     startupError !== null ||
     isUsageErrorInvocation(parsed) ||
     isTelemetryReadOnly;
@@ -210,7 +211,7 @@ export function analyzeStartup(parsed) {
     isMcpServerReadOnly ||
     isDotfilesReadOnly ||
     isRemoteServeStdio ||
-    isFleetListReadOnly ||
+    isFleetReadOnly ||
     isIsolatedRemote ||
     isSetupReadOnly ||
     isTelemetryReadOnly ||

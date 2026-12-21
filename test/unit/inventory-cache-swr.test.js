@@ -652,8 +652,7 @@ function createTuiHarness({ configDir, harnessIds = ['claude', 'codex', 'gemini'
   };
   const tty = createMockTty();
   const stream = {};
-  const selectedKey = [null, null, null, null];
-  const selected = [0, 0, 0, 0];
+  const { selectedKey, selected } = createInitialTuiState();
   const services = {
     // Frame 1 rebuilds Discover inside the hydration timer. Use the fixture inventory
     // instead of probing the host PATH and global npm packages during that rebuild.

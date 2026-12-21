@@ -36,7 +36,7 @@ export const MAX_DIFF_FILES_BUDGET = 48;
 export const MAX_TOTAL_CONTENT_BYTES = 768 * 1024;
 
 export const REMOTE_DATA_RPC_METHODS = Object.freeze(
-  new Set(['inventory', 'doctor.report', 'usage.summary', 'backups.status', 'ps'])
+  new Set(['inventory', 'doctor.report', 'usage.summary', 'backups.status', 'ps', 'preflight'])
 );
 
 export const REMOTE_DATA_HTTP_ROUTES = Object.freeze({
@@ -767,11 +767,16 @@ export async function handleRemoteDataRpc(method, params = {}, ctx = {}) {
       const limit = Number.isInteger(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 500) : undefined;
       return redact(await handlers.hm_backups_list(limit ? { limit } : {}, { signal }));
     }
+    case 'preflight': {
+      const { collectReadiness } = await import('../fleet/readiness.js');
+      return redact(await collectReadiness(deps.mcpHandlers || createDefaultToolHandlers(), { signal }));
+    }
     case 'ps': {
       if (bridge?.state?.processInfo) {
         const p = bridge.state.processInfo;
         return redact({
           available: Boolean(p.available),
+          activeAgents: p.byHarness?.size ?? null,
           wslVm: p.wslVm || { running: false, ramBytes: 0 },
           totalAiRamBytes: Number(p.totalAiRamBytes || 0),
           activeProcesses: Array.isArray(p.activeProcesses) ? p.activeProcesses : [],

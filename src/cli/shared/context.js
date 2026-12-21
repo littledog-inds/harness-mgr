@@ -235,6 +235,7 @@ export function createCliContext(
     cliRemoteTtl: /** @type {any} */ (parsed).cliRemoteTtl ?? null,
     cliRemoteUrl: /** @type {any} */ (parsed).cliRemoteUrl ?? null,
     cliTokenFile: /** @type {any} */ (parsed).cliTokenFile ?? null,
+    cliGold: /** @type {any} */ (parsed).cliGold ?? null,
     cliTokenEnv: /** @type {any} */ (parsed).cliTokenEnv ?? null,
     cliCaFile: /** @type {any} */ (parsed).cliCaFile ?? null,
     cliPid: /** @type {any} */ (parsed).cliPid ?? null,

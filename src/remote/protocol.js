@@ -522,6 +522,7 @@ export const READONLY_ALLOWED_METHODS = Object.freeze(
     'doctor.report',
     'usage.summary',
     'backups.status',
+    'preflight',
     'ps',
   ])
 );

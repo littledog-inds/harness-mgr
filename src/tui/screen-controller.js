@@ -267,6 +267,8 @@ export class ScreenController {
 
   recordTabVisit = (tabId, prevTabId = null) => {
     if (!tabId || tabId === prevTabId) return;
+    if (prevTabId === 'fleet') this.session.fleet?.cancel();
+    if (tabId === 'fleet') void this.session.fleet?.refresh();
     if (getInputSource() === 'remote' && this.session.passedRemoteOpts?.allowMutations !== true) return;
     this.pendingTabTelemetry.set(tabId, (this.pendingTabTelemetry.get(tabId) || 0) + 1);
     if (!this.telemetryTimer) {
@@ -301,6 +303,7 @@ export class ScreenController {
   };
 
   stopScreenUpdates = () => {
+    this.session.fleet?.cancel();
     const { notices, stdout } = this.session;
     this.clearTelemetryTimer();
     notices.clearToastTimer();

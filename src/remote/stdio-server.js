@@ -138,6 +138,7 @@ export const STDIO_RPC_SCHEMAS = Object.freeze({
     },
     additionalProperties: false,
   }),
+  preflight: Object.freeze({ type: 'object', properties: {}, additionalProperties: false }),
   ps: Object.freeze({ type: 'object', properties: {}, additionalProperties: false }),
 });
 
@@ -358,6 +359,12 @@ export function createStdioRpcHandlers(deps = {}) {
       const tools = getTools();
       const args = typeof params.limit === 'number' ? { limit: params.limit } : {};
       return tools.hm_backups_list(args, ctx);
+    },
+
+    /** @param {Record<string, any>} _params @param {{ signal?: AbortSignal | null }} ctx */
+    async preflight(_params, ctx) {
+      const { collectReadiness } = await import('../fleet/readiness.js');
+      return collectReadiness(getTools(), ctx);
     },
 
     /** @param {Record<string, any>} _params @param {{ signal?: AbortSignal | null }} ctx */

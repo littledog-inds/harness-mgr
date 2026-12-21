@@ -22,9 +22,9 @@ export const ALL_TABS = [
   { id: 'discover', label: 'Discover', iconKey: 'tabDiscover' },
   { id: 'doctor', label: 'Doctor', iconKey: 'tabDoctor' },
   { id: 'ecosystem', label: 'Ecosystem', iconKey: 'tabEcosystem' },
+  { id: 'fleet', label: 'Fleet', iconKey: 'tabEcosystem' },
 ];
-export const TABS = ALL_TABS.map((t, i) => ({ ...t, num: String(i + 1) }));
-
+export const TABS = ALL_TABS.filter(t => t.id !== 'fleet').map((t, i) => ({ ...t, num: String(i + 1) }));
 export const TAB_FILTERS = {
   installed: [
     { id: 'all', label: 'All' },
