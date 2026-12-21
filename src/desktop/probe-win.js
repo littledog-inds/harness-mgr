@@ -1,4 +1,6 @@
 import path from 'node:path';
+import { readPeVersion } from '../pe-version.js';
+import { queryAppModelPackages } from './appmodel.js';
 import { resolveWindowsCommand, resolveWindowsPowerShellExe } from '../updater.js';
 import { getHostArch, readPeArch, normalizeAppxArch, evaluateArchMatch } from '../arch.js';
 import {
@@ -93,7 +95,7 @@ function classifyExeSource(exePath) {
 }
 
 function parseWindowsDesktopMetaOutput(res) {
-  if (!res || res.code !== 0 || !String(res.stdout || '').trim()) return null;
+  if (!res || res.timedOut || res.code !== 0 || !String(res.stdout || '').trim()) return null;
   try {
     const parsed = JSON.parse(String(res.stdout).trim());
     return {
@@ -297,14 +299,14 @@ function evaluateWindowsCatalogEntry(entry, ctx) {
   // Check direct executable match
   const exePath = foundExeById.get(entry.id);
   if (exePath) {
-    const psVer = cleanVersion(meta.exeVersions[exePath]);
-    const fallbackVer = readElectronFallbackVersion(exePath, fsOps);
+    const version = cleanVersion(meta.exeVersions[exePath]) ||
+      cleanVersion(readPeVersion(exePath, { fs: fsOps })) || readElectronFallbackVersion(exePath, fsOps);
     const archEval = evaluateArchMatch(readPeFn(exePath), hostArch, { platform: 'win32' });
     const archNote = buildDesktopArchNote(entry, archEval, { platform: 'win32' });
     return {
       ...entry,
       installed: true,
-      version: psVer || fallbackVer || 'unknown',
+      version: version || 'unknown',
       source: classifyExeSource(exePath),
       installPath: exePath,
       arch: archEval.arch,
@@ -394,6 +396,7 @@ export async function scanWindowsDesktopApps(opts = {}) {
 
   // Step 2: single batched PowerShell metadata probe (MSIX + PE ProductVersion)
   const meta = await probeWindowsDesktopMeta(allAppxNames, allFoundExes, {
+    timeoutMs: opts.timeoutMs,
     signal,
     execCapture: opts.execCapture,
     spawn: opts.spawn,
@@ -404,6 +407,17 @@ export async function scanWindowsDesktopApps(opts = {}) {
   });
   if (signal?.aborted || meta?.aborted) {
     return createAbortedDesktopResult();
+  }
+
+  // Keep the PowerShell deadline shared between shells. A separate, short registry
+  // query still works after Get-AppxPackage exhausts that deadline.
+  if (!meta.appxOk && allAppxNames.length) {
+    const packages = await queryAppModelPackages(opts);
+    if (signal?.aborted) return createAbortedDesktopResult();
+    if (packages) {
+      meta.appx = packages;
+      meta.appxOk = true;
+    }
   }
 
   const appxByName = new Map();

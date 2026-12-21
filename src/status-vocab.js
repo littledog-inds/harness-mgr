@@ -12,6 +12,7 @@ export const STATUS_VOCAB = Object.freeze({
   'app-managed': entry('app-managed', 'via app', 'updates with the desktop app', 'auto', 'info'),
   installed: entry('installed', 'installed', 'already installed', 'installed', 'subtle'),
   'not-installed': entry('available', 'available', 'available to install', 'avail', 'muted'),
+  'detection-off': entry('desktop detection off', 'scan off', 'desktop app detection is off', 'warn', 'warn'),
   unvetted: entry('unvetted', 'unvetted', 'unvetted feed item, inspect only', 'warn', 'warn'),
   partial: entry('partial pack installed', 'partial', 'part of this pack is installed', 'warn', 'warn'),
   ahead: entry('ahead', 'ahead', 'newer than the published version', 'ahead', 'ahead'),
@@ -35,8 +36,9 @@ export function statusEntry(key) {
   return Object.hasOwn(STATUS_VOCAB, key) ? STATUS_VOCAB[key] : STATUS_VOCAB.unknown;
 }
 
-export function discoverStatusKey(item) {
+export function discoverStatusKey(item, detectDesktopApps = true) {
   if (isUnvettedDiscoverItem(item)) return 'unvetted';
+  if (item.discoverKind === 'app' && detectDesktopApps === false) return 'detection-off';
   return item.alreadyInstalled ? 'installed' : item.partialMatch ? 'partial' : 'not-installed';
 }
 

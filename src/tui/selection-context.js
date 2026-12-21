@@ -38,7 +38,7 @@ function describe(state, tabId, row) {
   }
   if (tabId === 'discover') {
     if (row.archived) return 'archived by the author';
-    return statusEntry(discoverStatusKey(row)).explanation;
+    return statusEntry(discoverStatusKey(row, state.detectDesktopApps)).explanation;
   }
   if (row.kind === 'distro') return `WSL ${row.distro.state || 'unknown'}`;
   if (row.kind === 'wsl-lsp') {
@@ -74,7 +74,7 @@ export function selectionContext(state, tabId, row, width) {
     if (tabId === 'ecosystem' && row.kind === 'skill' && detail === statusEntry('installed').explanation) {
       detail = statusEntry('installed').compact;
     }
-    if (tabId === 'discover' && !row.archived) detail = statusEntry(discoverStatusKey(row)).compact;
+    if (tabId === 'discover' && !row.archived) detail = statusEntry(discoverStatusKey(row, state.detectDesktopApps)).compact;
     if (tabId === 'doctor') {
       detail = row.kind === 'path-pending-restart' ? 'restart' :
         resolveItemFixTier(row) === 'manual-guided' ? 'manual fix' : 'review';

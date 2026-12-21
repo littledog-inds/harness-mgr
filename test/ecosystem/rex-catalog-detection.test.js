@@ -2200,6 +2200,22 @@ function buildSyntheticPeWithVersion({ productVersion = null, fileVersion = null
   return peBuf;
 }
 
+test('#1446 desktop scan reads PE metadata when PowerShell times out and prefers live versions on success', async () => {
+  const exe = 'C:\\Apps\\Example.exe';
+  const pe = buildSyntheticPeWithVersion({ productVersion: '1.2.3', fileVersion: '1.2.0.0' });
+  const opts = {
+    platform: 'win32', hostArch: 'arm64', cliCompanions: false,
+    catalog: [{ id: 'example', name: 'Example', exePaths: [exe] }],
+    fs: makeVirtualFs([exe], { contents: { [exe]: pe } }),
+    resolveWindowsCommand: () => ({ path: MOCK_PWSH }),
+    resolveWindowsRegExe: () => assert.fail('no MSIX candidates'),
+  };
+  const timedOut = await scanDesktopApps({ ...opts, execCapture: () => ({ code: -1, timedOut: true }) });
+  assert.equal(timedOut.installed[0].version, '1.2.3');
+  const success = await scanDesktopApps({ ...opts, execCapture: makeWinProbe({ [exe]: '2.0.0' }) });
+  assert.equal(success.installed[0].version, '2.0.0');
+});
+
 test('#1018 copilot review fixes: UNC root rejection, legacy rex-server identity, POSIX rex process tracking, utility status/doctor parity, TUI Doctor merge, system ELF version probe, and PE version metadata', async () => {
   const bundled = loadBundledRegistry();
   const rexUtilEntry = bundled.utilities.find((u) => u.id === 'util-rex-server');

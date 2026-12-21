@@ -301,10 +301,10 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
         ? ' · WSL'
         : '';
   const limitLabel = discoverLimit > 0 ? `top ${discoverLimit}/cat` : 'unlimited';
-  const summary = tabId === 'discover' && skipFilterPills
-    ? theme.muted(` · ${limitLabel}${state?.discoverHideInstalled ? ' · available only' : ''}`)
-    : '';
-  const title = c.bold(theme.accent(tabMeta.label + activeCatLabel)) + filterBadge + summary;
+  const appsOff = tabId === 'discover' && activeFilter === 'app' && state.detectDesktopApps === false;
+  const summary = tabId === 'discover' && skipFilterPills && !appsOff
+    ? theme.muted(` · ${limitLabel}${state?.discoverHideInstalled ? ' · available only' : ''}`) : '';
+  const title = c.bold(theme.accent(tabMeta.label + (appsOff ? ' · Desktop detection OFF' : activeCatLabel))) + filterBadge + summary;
   const isAscii = getIconMode() === 'ascii';
   const searchQuery = String(state?.filter || '').trim();
   const formatMatchedName = (rawName, maxW, baseStyle) => {
@@ -840,7 +840,7 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
         const nameMax = Math.max(8, nameW - 1 - badgeLen);
         const cell = cellsFor(h, i);
         cell('name', 3 + cbW + typeW, nameMax, h.name, true);
-        const status = discoverStatusKey(h);
+        const status = discoverStatusKey(h, state.detectDesktopApps);
         cell('status', innerW - stW, stW, statusDescription(status));
         const nameBase = isSel
           ? (s) => c.bold(theme.text(s))
@@ -1270,7 +1270,7 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
         ? `${kindText} ${theme.info('[HM Core]')}`
         : kindText;
     content.push(kvRow('Kind', kindVal, innerW));
-    content.push(kvRow('Status', statusBadge(discoverStatusKey(item)), innerW));
+    content.push(kvRow('Status', statusBadge(discoverStatusKey(item, state.detectDesktopApps)), innerW));
     appendLensInspectorRows(content, item, { innerW, kvRow, theme, sanitizeText });
     // #681: every toolchain prerequisite with live status, one per line.
     if (Array.isArray(item.requires) && item.requires.length > 0) {
