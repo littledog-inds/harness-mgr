@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "updatedAt": "2026-12-14",
+  "updatedAt": "2026-12-21",
   "apps": [
     {
       "id": "app-claude-desktop",
@@ -477,7 +477,7 @@
       "category": "AI IDE",
       "subCategory": "ai-ide",
       "popularRank": 14,
-      "stars": 712,
+      "stars": 710,
       "addedAt": "2026-12-06",
       "githubRepo": "trypear/pearai-app",
       "homepage": "https://trypear.ai",
@@ -501,7 +501,8 @@
       "manualPlatforms": [
         "darwin",
         "linux"
-      ]
+      ],
+      "starDelta7d": -2
     },
     {
       "id": "app-ollama",
@@ -511,7 +512,7 @@
       "category": "Local LLM",
       "subCategory": "local-llm",
       "popularRank": 15,
-      "stars": 189481,
+      "stars": 190940,
       "addedAt": "2026-12-06",
       "githubRepo": "ollama/ollama",
       "homepage": "https://ollama.com",
@@ -551,7 +552,8 @@
           "ollama"
         ]
       },
-      "lastPushedAt": "2026-12-07"
+      "lastPushedAt": "2026-12-21",
+      "starDelta7d": 1459
     },
     {
       "id": "app-jan",
@@ -561,7 +563,7 @@
       "category": "Local LLM",
       "subCategory": "local-llm",
       "popularRank": 16,
-      "stars": 46502,
+      "stars": 46792,
       "addedAt": "2026-12-06",
       "githubRepo": "janhq/jan",
       "homepage": "https://jan.ai",
@@ -597,7 +599,8 @@
       "lastPushedAt": "2026-11-23",
       "manualPlatforms": [
         "win32"
-      ]
+      ],
+      "starDelta7d": 290
     },
     {
       "id": "app-anythingllm",
@@ -607,7 +610,7 @@
       "category": "Local LLM",
       "subCategory": "local-llm",
       "popularRank": 17,
-      "stars": 68983,
+      "stars": 69465,
       "addedAt": "2026-12-06",
       "githubRepo": "Mintplex-Labs/anything-llm",
       "homepage": "https://anythingllm.com",
@@ -627,11 +630,12 @@
           "-e"
         ]
       },
-      "lastPushedAt": "2026-12-06",
+      "lastPushedAt": "2026-12-21",
       "manualPlatforms": [
         "darwin",
         "linux"
-      ]
+      ],
+      "starDelta7d": 482
     },
     {
       "id": "app-cherry-studio",
@@ -641,7 +645,7 @@
       "category": "Desktop App",
       "subCategory": "desktop",
       "popularRank": 18,
-      "stars": 54213,
+      "stars": 54665,
       "addedAt": "2026-12-06",
       "githubRepo": "CherryHQ/cherry-studio",
       "homepage": "https://cherry-ai.com",
@@ -681,7 +685,8 @@
           "com.cherry_ai.CherryStudio"
         ]
       },
-      "lastPushedAt": "2026-12-07"
+      "lastPushedAt": "2026-12-21",
+      "starDelta7d": 452
     },
     {
       "id": "app-chatgpt-desktop",
@@ -733,7 +738,7 @@
       "category": "Terminal",
       "subCategory": "terminal-editor",
       "popularRank": 20,
-      "stars": null,
+      "stars": 65362,
       "addedAt": "2026-12-08",
       "githubRepo": "ghostty-org/ghostty",
       "homepage": "https://ghostty.org",
@@ -756,7 +761,8 @@
       },
       "manualPlatforms": [
         "linux"
-      ]
+      ],
+      "lastPushedAt": "2026-12-21"
     },
     {
       "id": "app-superlogical-rex",
@@ -795,7 +801,7 @@
       "category": "Token Optimizer",
       "subCategory": "ai-context",
       "popularRank": 1,
-      "stars": 66,
+      "stars": 76,
       "addedAt": "2026-12-01",
       "checkCmd": "tokenade",
       "npmPkg": "@tokenade/cli",
@@ -836,7 +842,8 @@
           "@tokenade/cli"
         ]
       },
-      "lastPushedAt": "2026-12-07"
+      "lastPushedAt": "2026-12-21",
+      "starDelta7d": 10
     },
     {
       "id": "util-ccusage",
@@ -845,7 +852,7 @@
       "category": "Usage Analytics",
       "subCategory": "observability",
       "popularRank": 2,
-      "stars": 19775,
+      "stars": 20003,
       "addedAt": "2026-11-18",
       "checkCmd": "ccusage",
       "npmPkg": "ccusage",
@@ -880,7 +887,8 @@
           "ccusage"
         ]
       },
-      "lastPushedAt": "2026-12-07"
+      "lastPushedAt": "2026-12-21",
+      "starDelta7d": 228
     },
     {
       "id": "util-ccstatusline",
@@ -889,7 +897,7 @@
       "category": "Statusline",
       "subCategory": "observability",
       "popularRank": 3,
-      "stars": 13749,
+      "stars": 13826,
       "addedAt": "2026-11-22",
       "checkCmd": "ccstatusline",
       "npmPkg": "ccstatusline",
@@ -919,7 +927,8 @@
           "ccstatusline"
         ]
       },
-      "lastPushedAt": "2026-12-07"
+      "lastPushedAt": "2026-12-21",
+      "starDelta7d": 77
     },
     {
       "id": "util-rtk",
@@ -928,7 +937,7 @@
       "category": "Token Optimizer",
       "subCategory": "ai-context",
       "popularRank": 4,
-      "stars": 89028,
+      "stars": 90592,
       "addedAt": "2026-11-28",
       "checkCmd": "rtk",
       "homepage": "https://github.com/rtk-ai/rtk",
@@ -957,7 +966,8 @@
           "rtk"
         ]
       },
-      "lastPushedAt": "2026-12-06"
+      "lastPushedAt": "2026-12-18",
+      "starDelta7d": 1564
     },
     {
       "id": "util-skills-cli",
@@ -1007,7 +1017,7 @@
       "category": "Context Packer",
       "subCategory": "ai-context",
       "popularRank": 6,
-      "stars": 29709,
+      "stars": 30052,
       "addedAt": "2026-07-10",
       "checkCmd": "repomix",
       "npmPkg": "repomix",
@@ -1031,11 +1041,12 @@
           "repomix"
         ]
       },
-      "lastPushedAt": "2026-12-06",
+      "lastPushedAt": "2026-12-21",
       "pairsWith": [
         "util-tokenade",
         "util-gitingest"
-      ]
+      ],
+      "starDelta7d": 343
     },
     {
       "id": "util-mcp-inspector",
@@ -1044,7 +1055,7 @@
       "category": "MCP Debugger",
       "subCategory": "ai-context",
       "popularRank": 7,
-      "stars": 11442,
+      "stars": 11534,
       "addedAt": "2026-08-01",
       "checkCmd": "mcp-inspector",
       "npmPkg": "@modelcontextprotocol/inspector",
@@ -1076,7 +1087,8 @@
           "@modelcontextprotocol/inspector"
         ]
       },
-      "lastPushedAt": "2026-12-05"
+      "lastPushedAt": "2026-12-21",
+      "starDelta7d": 92
     },
     {
       "id": "util-gitingest",
@@ -1085,7 +1097,7 @@
       "category": "Context Packer",
       "subCategory": "ai-context",
       "popularRank": 8,
-      "stars": 16224,
+      "stars": 16392,
       "addedAt": "2026-08-12",
       "checkCmd": "gitingest",
       "homepage": "https://github.com/cyclotruc/gitingest",
@@ -1108,7 +1120,8 @@
           "gitingest"
         ]
       },
-      "lastPushedAt": "2026-12-03"
+      "lastPushedAt": "2026-12-19",
+      "starDelta7d": 168
     },
     {
       "id": "util-ast-grep",
@@ -1161,7 +1174,7 @@
       "category": "Git TUI",
       "subCategory": "git-diff",
       "popularRank": 10,
-      "stars": 84392,
+      "stars": 84589,
       "addedAt": "2026-06-15",
       "checkCmd": "lazygit",
       "homepage": "https://github.com/jesseduffield/lazygit",
@@ -1205,7 +1218,8 @@
           "github.com/jesseduffield/lazygit@latest"
         ]
       },
-      "lastPushedAt": "2026-12-07"
+      "lastPushedAt": "2026-12-21",
+      "starDelta7d": 197
     },
     {
       "id": "util-ripgrep",
@@ -1214,7 +1228,7 @@
       "category": "Code Search",
       "subCategory": "search-files",
       "popularRank": 11,
-      "stars": 70892,
+      "stars": 71212,
       "addedAt": "2026-12-05",
       "checkCmd": "rg",
       "homepage": "https://github.com/BurntSushi/ripgrep",
@@ -1263,7 +1277,8 @@
         "pacman": "ripgrep",
         "apk": "ripgrep"
       },
-      "lastPushedAt": "2026-11-24"
+      "lastPushedAt": "2026-11-24",
+      "starDelta7d": 320
     },
     {
       "id": "util-fd",
@@ -1272,7 +1287,7 @@
       "category": "File Finder",
       "subCategory": "search-files",
       "popularRank": 12,
-      "stars": 45459,
+      "stars": 45485,
       "addedAt": "2026-12-05",
       "checkCmd": "fd",
       "homepage": "https://github.com/sharkdp/fd",
@@ -1320,7 +1335,8 @@
         "pacman": "fd",
         "apk": "fd"
       },
-      "lastPushedAt": "2026-12-06"
+      "lastPushedAt": "2026-12-13",
+      "starDelta7d": 26
     },
     {
       "id": "util-fzf",
@@ -1329,7 +1345,7 @@
       "category": "Fuzzy Finder",
       "subCategory": "search-files",
       "popularRank": 13,
-      "stars": 84943,
+      "stars": 85011,
       "addedAt": "2026-12-05",
       "checkCmd": "fzf",
       "homepage": "https://github.com/junegunn/fzf",
@@ -1378,7 +1394,8 @@
         "pacman": "fzf",
         "apk": "fzf"
       },
-      "lastPushedAt": "2026-12-01"
+      "lastPushedAt": "2026-12-21",
+      "starDelta7d": 68
     },
     {
       "id": "util-jq",
@@ -1387,7 +1404,7 @@
       "category": "JSON Processor",
       "subCategory": "data-format",
       "popularRank": 14,
-      "stars": 36688,
+      "stars": 36628,
       "addedAt": "2026-12-05",
       "checkCmd": "jq",
       "homepage": "https://github.com/jqlang/jq",
@@ -1429,7 +1446,8 @@
         "pacman": "jq",
         "apk": "jq"
       },
-      "lastPushedAt": "2026-12-07"
+      "lastPushedAt": "2026-12-21",
+      "starDelta7d": -60
     },
     {
       "id": "util-yq",
@@ -1438,7 +1456,7 @@
       "category": "YAML Processor",
       "subCategory": "data-format",
       "popularRank": 15,
-      "stars": 16478,
+      "stars": 16487,
       "addedAt": "2026-12-05",
       "checkCmd": "yq",
       "homepage": "https://github.com/mikefarah/yq",
@@ -1484,7 +1502,8 @@
           "github.com/mikefarah/yq/v4@latest"
         ]
       },
-      "lastPushedAt": "2026-12-03"
+      "lastPushedAt": "2026-12-19",
+      "starDelta7d": 9
     },
     {
       "id": "util-bat",
@@ -1493,7 +1512,7 @@
       "category": "Code Viewer",
       "subCategory": "search-files",
       "popularRank": 16,
-      "stars": 61872,
+      "stars": 61917,
       "addedAt": "2026-12-05",
       "checkCmd": "bat",
       "homepage": "https://github.com/sharkdp/bat",
@@ -1535,7 +1554,8 @@
           "--locked"
         ]
       },
-      "lastPushedAt": "2026-12-06"
+      "lastPushedAt": "2026-12-21",
+      "starDelta7d": 45
     },
     {
       "id": "util-delta",
@@ -1544,7 +1564,7 @@
       "category": "Diff Viewer",
       "subCategory": "git-diff",
       "popularRank": 17,
-      "stars": 33127,
+      "stars": 33104,
       "addedAt": "2026-12-05",
       "checkCmd": "delta",
       "homepage": "https://github.com/dandavison/delta",
@@ -1596,7 +1616,8 @@
         "pacman": "git-delta",
         "apk": "delta"
       },
-      "lastPushedAt": "2026-12-07"
+      "lastPushedAt": "2026-12-20",
+      "starDelta7d": -23
     },
     {
       "id": "util-gh",
@@ -1605,7 +1626,7 @@
       "category": "Git CLI",
       "subCategory": "git-diff",
       "popularRank": 18,
-      "stars": 47574,
+      "stars": 47680,
       "addedAt": "2026-12-05",
       "checkCmd": "gh",
       "hmCore": true,
@@ -1667,7 +1688,8 @@
         "pacman": "github-cli",
         "apk": "github-cli"
       },
-      "lastPushedAt": "2026-12-07"
+      "lastPushedAt": "2026-12-21",
+      "starDelta7d": 106
     },
     {
       "id": "util-uv",
@@ -1676,7 +1698,7 @@
       "category": "Python Toolchain",
       "subCategory": "dev-security",
       "popularRank": 19,
-      "stars": 93105,
+      "stars": 93578,
       "addedAt": "2026-12-05",
       "checkCmd": "uv",
       "hmCore": true,
@@ -1739,7 +1761,8 @@
         "pacman": "uv",
         "apk": "uv"
       },
-      "lastPushedAt": "2026-12-07"
+      "lastPushedAt": "2026-12-21",
+      "starDelta7d": 473
     },
     {
       "id": "util-gitleaks",
@@ -1748,7 +1771,7 @@
       "category": "Secret Scanner",
       "subCategory": "guardrails",
       "popularRank": 20,
-      "stars": 31626,
+      "stars": 31985,
       "addedAt": "2026-12-05",
       "checkCmd": "gitleaks",
       "homepage": "https://github.com/gitleaks/gitleaks",
@@ -1788,12 +1811,13 @@
         "zypper": "gitleaks",
         "pacman": "gitleaks"
       },
-      "lastPushedAt": "2026-11-25",
+      "lastPushedAt": "2026-12-09",
       "pairsWith": [
         "util-lefthook",
         "util-semgrep",
         "util-zizmor"
-      ]
+      ],
+      "starDelta7d": 359
     },
     {
       "id": "util-eza",
@@ -1802,7 +1826,7 @@
       "category": "File Listing",
       "subCategory": "search-files",
       "popularRank": 21,
-      "stars": 24351,
+      "stars": 24358,
       "addedAt": "2026-12-05",
       "checkCmd": "eza",
       "homepage": "https://github.com/eza-community/eza",
@@ -1842,7 +1866,8 @@
           "eza"
         ]
       },
-      "lastPushedAt": "2026-08-06"
+      "lastPushedAt": "2026-08-06",
+      "starDelta7d": 7
     },
     {
       "id": "util-git",
@@ -2143,7 +2168,7 @@
       "category": "Agent Orchestrator",
       "subCategory": "orchestrators",
       "popularRank": 27,
-      "stars": 8700,
+      "stars": 9007,
       "addedAt": "2026-12-14",
       "checkCmd": "cs",
       "altCmds": [
@@ -2184,7 +2209,8 @@
           "install",
           "claude-squad"
         ]
-      }
+      },
+      "lastPushedAt": "2026-11-13"
     },
     {
       "id": "util-worktrunk",
@@ -2193,7 +2219,7 @@
       "category": "Worktree Manager",
       "subCategory": "orchestrators",
       "popularRank": 28,
-      "stars": 2400,
+      "stars": 13091,
       "addedAt": "2026-12-14",
       "checkCmd": "wt",
       "githubRepo": "max-sixty/worktrunk",
@@ -2228,7 +2254,8 @@
           "install",
           "worktrunk"
         ]
-      }
+      },
+      "lastPushedAt": "2026-12-21"
     },
     {
       "id": "util-vibe-kanban",
@@ -2237,7 +2264,7 @@
       "category": "Agent Orchestrator",
       "subCategory": "orchestrators",
       "popularRank": 29,
-      "stars": 6200,
+      "stars": 29066,
       "addedAt": "2026-12-14",
       "checkCmd": "vibe-kanban",
       "npmPkg": "vibe-kanban",
@@ -2270,7 +2297,8 @@
           "-g",
           "vibe-kanban"
         ]
-      }
+      },
+      "lastPushedAt": "2026-12-05"
     },
     {
       "id": "util-agent-deck",
@@ -2279,7 +2307,7 @@
       "category": "Session Manager",
       "subCategory": "orchestrators",
       "popularRank": 30,
-      "stars": 1300,
+      "stars": 1430,
       "addedAt": "2026-12-14",
       "checkCmd": "agent-deck",
       "githubRepo": "asheshgoplani/agent-deck",
@@ -2316,7 +2344,8 @@
           "install",
           "agent-deck"
         ]
-      }
+      },
+      "lastPushedAt": "2026-12-21"
     },
     {
       "id": "util-devcontainer",
@@ -2325,7 +2354,7 @@
       "category": "Container Sandbox",
       "subCategory": "sandboxes",
       "popularRank": 31,
-      "stars": 1900,
+      "stars": 3068,
       "addedAt": "2026-12-14",
       "checkCmd": "devcontainer",
       "npmPkg": "@devcontainers/cli",
@@ -2354,7 +2383,8 @@
           "-g",
           "@devcontainers/cli"
         ]
-      }
+      },
+      "lastPushedAt": "2026-12-17"
     },
     {
       "id": "util-e2b",
@@ -2363,7 +2393,7 @@
       "category": "Cloud Sandbox",
       "subCategory": "sandboxes",
       "popularRank": 32,
-      "stars": 9500,
+      "stars": 15320,
       "addedAt": "2026-12-14",
       "checkCmd": "e2b",
       "npmPkg": "@e2b/cli",
@@ -2400,7 +2430,8 @@
           "-g",
           "@e2b/cli"
         ]
-      }
+      },
+      "lastPushedAt": "2026-12-21"
     },
     {
       "id": "util-srt",
@@ -2409,7 +2440,7 @@
       "category": "OS Sandbox",
       "subCategory": "sandboxes",
       "popularRank": 33,
-      "stars": 3400,
+      "stars": 7624,
       "addedAt": "2026-12-14",
       "checkCmd": "srt",
       "npmPkg": "@anthropic-ai/sandbox-runtime",
@@ -2438,7 +2469,8 @@
           "-g",
           "@anthropic-ai/sandbox-runtime"
         ]
-      }
+      },
+      "lastPushedAt": "2026-12-21"
     },
     {
       "id": "util-lima",
@@ -2447,7 +2479,7 @@
       "category": "Linux VM",
       "subCategory": "sandboxes",
       "popularRank": 34,
-      "stars": 17500,
+      "stars": 22694,
       "addedAt": "2026-12-14",
       "checkCmd": "limactl",
       "githubRepo": "lima-vm/lima",
@@ -2479,7 +2511,8 @@
           "install",
           "lima"
         ]
-      }
+      },
+      "lastPushedAt": "2026-12-21"
     },
     {
       "id": "util-colima",
@@ -2488,7 +2521,7 @@
       "category": "Container Runtime",
       "subCategory": "sandboxes",
       "popularRank": 35,
-      "stars": 22500,
+      "stars": 32122,
       "addedAt": "2026-12-14",
       "checkCmd": "colima",
       "githubRepo": "abiosoft/colima",
@@ -2521,7 +2554,8 @@
           "install",
           "colima"
         ]
-      }
+      },
+      "lastPushedAt": "2026-10-13"
     },
     {
       "id": "util-bubblewrap",
@@ -2530,7 +2564,7 @@
       "category": "Linux Sandbox",
       "subCategory": "sandboxes",
       "popularRank": 36,
-      "stars": 4600,
+      "stars": 9972,
       "addedAt": "2026-12-14",
       "checkCmd": "bwrap",
       "githubRepo": "containers/bubblewrap",
@@ -2553,7 +2587,8 @@
         "dnf": "bubblewrap",
         "pacman": "bubblewrap",
         "apk": "bubblewrap"
-      }
+      },
+      "lastPushedAt": "2026-11-25"
     },
     {
       "id": "util-direnv",
@@ -2562,7 +2597,7 @@
       "category": "Env Isolation",
       "subCategory": "sandboxes",
       "popularRank": 37,
-      "stars": 13800,
+      "stars": 15637,
       "addedAt": "2026-12-14",
       "checkCmd": "direnv",
       "githubRepo": "direnv/direnv",
@@ -2601,7 +2636,8 @@
           "install",
           "direnv"
         ]
-      }
+      },
+      "lastPushedAt": "2026-12-14"
     },
     {
       "id": "util-claude-trace",
@@ -2610,7 +2646,7 @@
       "category": "Trace Viewer",
       "subCategory": "observability",
       "popularRank": 38,
-      "stars": 2100,
+      "stars": 1647,
       "addedAt": "2026-12-14",
       "checkCmd": "claude-trace",
       "npmPkg": "@mariozechner/claude-trace",
@@ -2639,7 +2675,8 @@
           "-g",
           "@mariozechner/claude-trace"
         ]
-      }
+      },
+      "lastPushedAt": "2025-08-13"
     },
     {
       "id": "util-cxstatusline",
@@ -2648,7 +2685,7 @@
       "category": "Statusline",
       "subCategory": "observability",
       "popularRank": 39,
-      "stars": 320,
+      "stars": 19,
       "addedAt": "2026-12-14",
       "checkCmd": "cxstatusline",
       "npmPkg": "cxstatusline",
@@ -2676,7 +2713,8 @@
           "-g",
           "cxstatusline"
         ]
-      }
+      },
+      "lastPushedAt": "2026-12-18"
     },
     {
       "id": "util-langfuse-cli",
@@ -2685,7 +2723,7 @@
       "category": "LLM Observability",
       "subCategory": "observability",
       "popularRank": 40,
-      "stars": 11200,
+      "stars": 71,
       "addedAt": "2026-12-14",
       "checkCmd": "langfuse",
       "npmPkg": "@langfuse/cli",
@@ -2713,7 +2751,8 @@
           "-g",
           "@langfuse/cli"
         ]
-      }
+      },
+      "lastPushedAt": "2026-12-15"
     },
     {
       "id": "util-llama-cpp",
@@ -2722,7 +2761,7 @@
       "category": "Local Inference",
       "subCategory": "routers",
       "popularRank": 41,
-      "stars": 78000,
+      "stars": 140079,
       "addedAt": "2026-12-14",
       "checkCmd": "llama-cli",
       "altCmds": [
@@ -2769,7 +2808,8 @@
           "install",
           "llama.cpp"
         ]
-      }
+      },
+      "lastPushedAt": "2026-12-21"
     },
     {
       "id": "util-litellm",
@@ -2778,7 +2818,7 @@
       "category": "LLM Gateway",
       "subCategory": "routers",
       "popularRank": 42,
-      "stars": 21000,
+      "stars": 65446,
       "addedAt": "2026-12-14",
       "checkCmd": "litellm",
       "githubRepo": "BerriAI/litellm",
@@ -2806,7 +2846,8 @@
           "install",
           "litellm"
         ]
-      }
+      },
+      "lastPushedAt": "2026-12-21"
     },
     {
       "id": "util-claude-code-router",
@@ -2815,7 +2856,7 @@
       "category": "Model Router",
       "subCategory": "routers",
       "popularRank": 43,
-      "stars": 14500,
+      "stars": 38663,
       "addedAt": "2026-12-14",
       "checkCmd": "ccr",
       "npmPkg": "@musistudio/claude-code-router",
@@ -2845,7 +2886,8 @@
           "-g",
           "@musistudio/claude-code-router"
         ]
-      }
+      },
+      "lastPushedAt": "2026-11-21"
     },
     {
       "id": "util-mlx-lm",
@@ -2854,7 +2896,7 @@
       "category": "Local Inference",
       "subCategory": "routers",
       "popularRank": 44,
-      "stars": 3500,
+      "stars": 8039,
       "addedAt": "2026-12-14",
       "checkCmd": "mlx_lm.generate",
       "altCmds": [
@@ -2881,7 +2923,8 @@
           "install",
           "mlx-lm"
         ]
-      }
+      },
+      "lastPushedAt": "2026-12-17"
     },
     {
       "id": "util-vllm",
@@ -2890,7 +2933,7 @@
       "category": "Inference Server",
       "subCategory": "routers",
       "popularRank": 45,
-      "stars": 46000,
+      "stars": 99267,
       "addedAt": "2026-12-14",
       "checkCmd": "vllm",
       "githubRepo": "vllm-project/vllm",
@@ -2915,7 +2958,8 @@
           "install",
           "vllm"
         ]
-      }
+      },
+      "lastPushedAt": "2026-12-21"
     },
     {
       "id": "util-tree-sitter",
@@ -2924,7 +2968,7 @@
       "category": "AST Parser",
       "subCategory": "code-intel",
       "popularRank": 46,
-      "stars": 21000,
+      "stars": 27824,
       "addedAt": "2026-12-14",
       "checkCmd": "tree-sitter",
       "npmPkg": "tree-sitter-cli",
@@ -2960,7 +3004,8 @@
           "-g",
           "tree-sitter-cli"
         ]
-      }
+      },
+      "lastPushedAt": "2026-12-21"
     },
     {
       "id": "util-serena",
@@ -2969,7 +3014,7 @@
       "category": "Semantic Code Intel",
       "subCategory": "code-intel",
       "popularRank": 47,
-      "stars": 31000,
+      "stars": 32423,
       "addedAt": "2026-12-14",
       "checkCmd": "serena",
       "githubRepo": "oraios/serena",
@@ -2997,7 +3042,8 @@
           "install",
           "serena-agent"
         ]
-      }
+      },
+      "lastPushedAt": "2026-12-21"
     },
     {
       "id": "util-zoekt",
@@ -3006,7 +3052,7 @@
       "category": "Trigram Search",
       "subCategory": "code-intel",
       "popularRank": 48,
-      "stars": 2400,
+      "stars": 2151,
       "addedAt": "2026-12-14",
       "checkCmd": "zoekt",
       "githubRepo": "sourcegraph/zoekt",
@@ -3032,7 +3078,8 @@
           "install",
           "github.com/sourcegraph/zoekt/cmd/zoekt@latest"
         ]
-      }
+      },
+      "lastPushedAt": "2026-12-21"
     },
     {
       "id": "util-semgrep",
@@ -3041,7 +3088,7 @@
       "category": "SAST Scanner",
       "subCategory": "guardrails",
       "popularRank": 49,
-      "stars": 11800,
+      "stars": 18405,
       "addedAt": "2026-12-14",
       "checkCmd": "semgrep",
       "githubRepo": "semgrep/semgrep",
@@ -3076,7 +3123,8 @@
           "install",
           "semgrep"
         ]
-      }
+      },
+      "lastPushedAt": "2026-12-21"
     },
     {
       "id": "util-zizmor",
@@ -3085,7 +3133,7 @@
       "category": "CI Security Scanner",
       "subCategory": "guardrails",
       "popularRank": 50,
-      "stars": 6600,
+      "stars": 7368,
       "addedAt": "2026-12-14",
       "checkCmd": "zizmor",
       "githubRepo": "zizmorcore/zizmor",
@@ -3120,7 +3168,8 @@
           "install",
           "zizmor"
         ]
-      }
+      },
+      "lastPushedAt": "2026-12-21"
     },
     {
       "id": "util-oxlint",
@@ -3129,7 +3178,7 @@
       "category": "Fast Linter",
       "subCategory": "guardrails",
       "popularRank": 51,
-      "stars": 15200,
+      "stars": 23955,
       "addedAt": "2026-12-14",
       "checkCmd": "oxlint",
       "npmPkg": "oxlint",
@@ -3165,7 +3214,8 @@
           "-g",
           "oxlint"
         ]
-      }
+      },
+      "lastPushedAt": "2026-12-21"
     },
     {
       "id": "util-lefthook",
@@ -3174,7 +3224,7 @@
       "category": "Git Hooks Manager",
       "subCategory": "guardrails",
       "popularRank": 52,
-      "stars": 5900,
+      "stars": 9117,
       "addedAt": "2026-12-14",
       "checkCmd": "lefthook",
       "npmPkg": "lefthook",
@@ -3221,7 +3271,8 @@
           "-g",
           "lefthook"
         ]
-      }
+      },
+      "lastPushedAt": "2026-12-21"
     },
     {
       "id": "util-beads",
@@ -3230,7 +3281,7 @@
       "category": "Agent Memory",
       "subCategory": "memory",
       "popularRank": 53,
-      "stars": 9200,
+      "stars": 29759,
       "addedAt": "2026-12-14",
       "checkCmd": "bd",
       "npmPkg": "@beads/bd",
@@ -3271,7 +3322,8 @@
           "-g",
           "@beads/bd"
         ]
-      }
+      },
+      "lastPushedAt": "2026-12-21"
     },
     {
       "id": "util-openspec",
@@ -3280,7 +3332,7 @@
       "category": "Spec Workflow",
       "subCategory": "memory",
       "popularRank": 54,
-      "stars": 6800,
+      "stars": 77529,
       "addedAt": "2026-12-14",
       "checkCmd": "openspec",
       "npmPkg": "@fission-ai/openspec",
@@ -3312,7 +3364,8 @@
           "-g",
           "@fission-ai/openspec"
         ]
-      }
+      },
+      "lastPushedAt": "2026-12-21"
     },
     {
       "id": "util-basic-memory",
@@ -3321,7 +3374,7 @@
       "category": "Knowledge Memory",
       "subCategory": "memory",
       "popularRank": 55,
-      "stars": 4100,
+      "stars": 5045,
       "addedAt": "2026-12-14",
       "checkCmd": "basic-memory",
       "githubRepo": "basicmachines-co/basic-memory",
@@ -3349,7 +3402,8 @@
           "install",
           "basic-memory"
         ]
-      }
+      },
+      "lastPushedAt": "2026-12-18"
     },
     {
       "id": "util-playwright-cli",
@@ -3358,7 +3412,7 @@
       "category": "Browser QA Driver",
       "subCategory": "browser-qa",
       "popularRank": 56,
-      "stars": 74000,
+      "stars": 16138,
       "addedAt": "2026-12-14",
       "checkCmd": "playwright-cli",
       "npmPkg": "@playwright/cli",
@@ -3390,7 +3444,8 @@
           "-g",
           "@playwright/cli"
         ]
-      }
+      },
+      "lastPushedAt": "2026-12-21"
     },
     {
       "id": "util-agent-browser",
@@ -3399,7 +3454,7 @@
       "category": "Browser QA Driver",
       "subCategory": "browser-qa",
       "popularRank": 57,
-      "stars": 8500,
+      "stars": 56632,
       "addedAt": "2026-12-14",
       "checkCmd": "agent-browser",
       "npmPkg": "agent-browser",
@@ -3431,7 +3486,8 @@
           "-g",
           "agent-browser"
         ]
-      }
+      },
+      "lastPushedAt": "2026-12-21"
     },
     {
       "id": "util-stagehand",
@@ -3440,7 +3496,7 @@
       "category": "AI Browser Driver",
       "subCategory": "browser-qa",
       "popularRank": 58,
-      "stars": 13000,
+      "stars": 26385,
       "addedAt": "2026-12-14",
       "checkCmd": null,
       "npmPkg": "@browserbasehq/stagehand",
@@ -3468,7 +3524,8 @@
           "-g",
           "@browserbasehq/stagehand"
         ]
-      }
+      },
+      "lastPushedAt": "2026-12-20"
     },
     {
       "id": "util-tmux",
@@ -3477,7 +3534,7 @@
       "category": "Terminal Mux",
       "subCategory": "mux-shell",
       "popularRank": 59,
-      "stars": 37500,
+      "stars": 51008,
       "addedAt": "2026-12-14",
       "checkCmd": "tmux",
       "githubRepo": "tmux/tmux",
@@ -3517,7 +3574,8 @@
           "install",
           "tmux"
         ]
-      }
+      },
+      "lastPushedAt": "2026-12-21"
     },
     {
       "id": "util-zellij",
@@ -3526,7 +3584,7 @@
       "category": "Terminal Mux",
       "subCategory": "mux-shell",
       "popularRank": 60,
-      "stars": 24500,
+      "stars": 36760,
       "addedAt": "2026-12-14",
       "checkCmd": "zellij",
       "githubRepo": "zellij-org/zellij",
@@ -3564,7 +3622,8 @@
           "install",
           "zellij"
         ]
-      }
+      },
+      "lastPushedAt": "2026-12-21"
     },
     {
       "id": "util-starship",
@@ -3573,7 +3632,7 @@
       "category": "Shell Prompt",
       "subCategory": "mux-shell",
       "popularRank": 61,
-      "stars": 49000,
+      "stars": 61296,
       "addedAt": "2026-12-14",
       "checkCmd": "starship",
       "githubRepo": "starship/starship",
@@ -3623,7 +3682,8 @@
           "install",
           "starship"
         ]
-      }
+      },
+      "lastPushedAt": "2026-12-21"
     },
     {
       "id": "util-atuin",
@@ -3632,7 +3692,7 @@
       "category": "Shell History",
       "subCategory": "mux-shell",
       "popularRank": 62,
-      "stars": 25000,
+      "stars": 33069,
       "addedAt": "2026-12-14",
       "checkCmd": "atuin",
       "githubRepo": "atuinsh/atuin",
@@ -3666,7 +3726,8 @@
           "install",
           "atuin"
         ]
-      }
+      },
+      "lastPushedAt": "2026-12-21"
     },
     {
       "id": "util-zoxide",
@@ -3675,7 +3736,7 @@
       "category": "Directory Jumper",
       "subCategory": "mux-shell",
       "popularRank": 63,
-      "stars": 27000,
+      "stars": 41171,
       "addedAt": "2026-12-14",
       "checkCmd": "zoxide",
       "githubRepo": "ajeetdsouza/zoxide",
@@ -3726,7 +3787,8 @@
           "install",
           "zoxide"
         ]
-      }
+      },
+      "lastPushedAt": "2026-12-03"
     },
     {
       "id": "util-mise",
@@ -3735,7 +3797,7 @@
       "category": "Runtime Manager",
       "subCategory": "mux-shell",
       "popularRank": 64,
-      "stars": 16500,
+      "stars": 37262,
       "addedAt": "2026-12-14",
       "checkCmd": "mise",
       "githubRepo": "jdx/mise",
@@ -3780,7 +3842,8 @@
           "install",
           "mise"
         ]
-      }
+      },
+      "lastPushedAt": "2026-12-21"
     },
     {
       "id": "util-orbstack",
@@ -3827,7 +3890,7 @@
       "category": "Docs MCP",
       "subCategory": "docs-search",
       "popularRank": 1,
-      "stars": 66039,
+      "stars": 66778,
       "addedAt": "2026-11-15",
       "mcpNames": [
         "context7",
@@ -3877,7 +3940,8 @@
           }
         ]
       },
-      "lastPushedAt": "2026-12-07"
+      "lastPushedAt": "2026-12-21",
+      "starDelta7d": 739
     },
     {
       "id": "mcp-playwright",
@@ -3886,7 +3950,7 @@
       "category": "Browser MCP",
       "subCategory": "browser-web",
       "popularRank": 2,
-      "stars": 40675,
+      "stars": 41299,
       "addedAt": "2026-11-10",
       "mcpNames": [
         "playwright",
@@ -3924,11 +3988,12 @@
         "command": "playwright-mcp",
         "args": []
       },
-      "lastPushedAt": "2026-12-07",
+      "lastPushedAt": "2026-12-21",
       "pairsWith": [
         "util-playwright-cli",
         "util-agent-browser"
-      ]
+      ],
+      "starDelta7d": 624
     },
     {
       "id": "mcp-github",
@@ -3937,7 +4002,7 @@
       "category": "Git MCP",
       "subCategory": "git-code",
       "popularRank": 3,
-      "stars": 92625,
+      "stars": 93068,
       "addedAt": "2026-07-01",
       "mcpNames": [
         "github",
@@ -3988,7 +4053,8 @@
           }
         ]
       },
-      "lastPushedAt": "2026-12-05"
+      "lastPushedAt": "2026-12-21",
+      "starDelta7d": 443
     },
     {
       "id": "mcp-sequential-thinking",
@@ -3997,7 +4063,7 @@
       "category": "Reasoning MCP",
       "subCategory": "db-memory",
       "popularRank": 4,
-      "stars": 92625,
+      "stars": 93068,
       "addedAt": "2026-07-01",
       "mcpNames": [
         "sequential-thinking",
@@ -4036,7 +4102,8 @@
         "command": "mcp-server-sequential-thinking",
         "args": []
       },
-      "lastPushedAt": "2026-12-05"
+      "lastPushedAt": "2026-12-21",
+      "starDelta7d": 443
     },
     {
       "id": "mcp-filesystem",
@@ -4045,7 +4112,7 @@
       "category": "Local MCP",
       "subCategory": "git-code",
       "popularRank": 5,
-      "stars": 92625,
+      "stars": 93068,
       "addedAt": "2026-06-01",
       "mcpNames": [
         "filesystem"
@@ -4079,7 +4146,8 @@
           "."
         ]
       },
-      "lastPushedAt": "2026-12-05"
+      "lastPushedAt": "2026-12-21",
+      "starDelta7d": 443
     },
     {
       "id": "mcp-memory",
@@ -4088,7 +4156,7 @@
       "category": "Memory MCP",
       "subCategory": "db-memory",
       "popularRank": 6,
-      "stars": 92625,
+      "stars": 93068,
       "addedAt": "2026-06-01",
       "mcpNames": [
         "memory"
@@ -4120,11 +4188,12 @@
         "command": "mcp-server-memory",
         "args": []
       },
-      "lastPushedAt": "2026-12-05",
+      "lastPushedAt": "2026-12-21",
       "pairsWith": [
         "util-basic-memory",
         "util-beads"
-      ]
+      ],
+      "starDelta7d": 443
     },
     {
       "id": "mcp-fetch",
@@ -4133,7 +4202,7 @@
       "category": "Web MCP",
       "subCategory": "browser-web",
       "popularRank": 7,
-      "stars": 92625,
+      "stars": 93068,
       "addedAt": "2026-06-01",
       "mcpNames": [
         "fetch"
@@ -4165,7 +4234,8 @@
         "command": "mcp-server-fetch",
         "args": []
       },
-      "lastPushedAt": "2026-12-05"
+      "lastPushedAt": "2026-12-21",
+      "starDelta7d": 443
     },
     {
       "id": "mcp-chrome-devtools",
@@ -4174,7 +4244,7 @@
       "category": "Browser MCP",
       "subCategory": "browser-web",
       "popularRank": 8,
-      "stars": 61679,
+      "stars": 64032,
       "addedAt": "2026-11-27",
       "mcpNames": [
         "chrome-devtools",
@@ -4212,7 +4282,8 @@
         "command": "chrome-devtools-mcp",
         "args": []
       },
-      "lastPushedAt": "2026-12-07"
+      "lastPushedAt": "2026-12-21",
+      "starDelta7d": 2353
     },
     {
       "id": "mcp-postgres",
@@ -4221,7 +4292,7 @@
       "category": "Database MCP",
       "subCategory": "db-memory",
       "popularRank": 9,
-      "stars": 92625,
+      "stars": 93068,
       "addedAt": "2026-08-01",
       "mcpNames": [
         "postgres",
@@ -4262,7 +4333,8 @@
           "postgresql://localhost/postgres"
         ]
       },
-      "lastPushedAt": "2026-12-05"
+      "lastPushedAt": "2026-12-21",
+      "starDelta7d": 443
     },
     {
       "id": "mcp-brave-search",
@@ -4271,7 +4343,7 @@
       "category": "Search MCP",
       "subCategory": "docs-search",
       "popularRank": 10,
-      "stars": 92625,
+      "stars": 93068,
       "addedAt": "2026-07-20",
       "mcpNames": [
         "brave-search",
@@ -4311,7 +4383,8 @@
           }
         ]
       },
-      "lastPushedAt": "2026-12-05"
+      "lastPushedAt": "2026-12-21",
+      "starDelta7d": 443
     },
     {
       "id": "mcp-supabase",
@@ -4320,7 +4393,7 @@
       "category": "Database MCP",
       "subCategory": "db-memory",
       "popularRank": 11,
-      "stars": 3038,
+      "stars": 3069,
       "addedAt": "2026-12-06",
       "mcpNames": [
         "supabase",
@@ -4367,7 +4440,8 @@
           }
         ]
       },
-      "lastPushedAt": "2026-12-06"
+      "lastPushedAt": "2026-12-21",
+      "starDelta7d": 31
     },
     {
       "id": "mcp-cloudflare",
@@ -4376,7 +4450,7 @@
       "category": "Cloud MCP",
       "subCategory": "cloud-ops",
       "popularRank": 12,
-      "stars": 4521,
+      "stars": 4552,
       "addedAt": "2026-12-06",
       "mcpNames": [
         "cloudflare",
@@ -4429,7 +4503,8 @@
           }
         ]
       },
-      "lastPushedAt": "2026-10-22"
+      "lastPushedAt": "2026-12-21",
+      "starDelta7d": 31
     },
     {
       "id": "mcp-sentry",
@@ -4438,7 +4513,7 @@
       "category": "Monitoring MCP",
       "subCategory": "cloud-ops",
       "popularRank": 13,
-      "stars": 989,
+      "stars": 1006,
       "addedAt": "2026-12-06",
       "mcpNames": [
         "sentry",
@@ -4484,7 +4559,8 @@
           }
         ]
       },
-      "lastPushedAt": "2026-12-07"
+      "lastPushedAt": "2026-12-21",
+      "starDelta7d": 17
     },
     {
       "id": "mcp-firecrawl",
@@ -4493,7 +4569,7 @@
       "category": "Web MCP",
       "subCategory": "browser-web",
       "popularRank": 14,
-      "stars": 8014,
+      "stars": 8122,
       "addedAt": "2026-12-06",
       "mcpNames": [
         "firecrawl",
@@ -4534,7 +4610,8 @@
           }
         ]
       },
-      "lastPushedAt": "2026-12-07"
+      "lastPushedAt": "2026-12-21",
+      "starDelta7d": 108
     },
     {
       "id": "mcp-tavily",
@@ -4543,7 +4620,7 @@
       "category": "Search MCP",
       "subCategory": "docs-search",
       "popularRank": 15,
-      "stars": 2513,
+      "stars": 2541,
       "addedAt": "2026-12-06",
       "mcpNames": [
         "tavily",
@@ -4584,7 +4661,8 @@
           }
         ]
       },
-      "lastPushedAt": "2026-11-18"
+      "lastPushedAt": "2026-12-12",
+      "starDelta7d": 28
     },
     {
       "id": "mcp-exa",
@@ -4593,7 +4671,7 @@
       "category": "Search MCP",
       "subCategory": "docs-search",
       "popularRank": 16,
-      "stars": 5307,
+      "stars": 5359,
       "addedAt": "2026-12-06",
       "mcpNames": [
         "exa",
@@ -4634,7 +4712,8 @@
           }
         ]
       },
-      "lastPushedAt": "2026-12-02"
+      "lastPushedAt": "2026-12-19",
+      "starDelta7d": 52
     },
     {
       "id": "mcp-git",
@@ -4643,7 +4722,7 @@
       "category": "Git MCP",
       "subCategory": "git-code",
       "popularRank": 17,
-      "stars": 92625,
+      "stars": 93068,
       "addedAt": "2026-12-06",
       "mcpNames": [
         "git",
@@ -4680,7 +4759,8 @@
         "command": "mcp-server-git",
         "args": []
       },
-      "lastPushedAt": "2026-12-05"
+      "lastPushedAt": "2026-12-21",
+      "starDelta7d": 443
     },
     {
       "id": "mcp-sqlite",
@@ -4689,7 +4769,7 @@
       "category": "Database MCP",
       "subCategory": "db-memory",
       "popularRank": 18,
-      "stars": 92625,
+      "stars": 93068,
       "addedAt": "2026-12-06",
       "mcpNames": [
         "sqlite",
@@ -4728,7 +4808,8 @@
         "command": "mcp-server-sqlite",
         "args": []
       },
-      "lastPushedAt": "2026-12-05"
+      "lastPushedAt": "2026-12-21",
+      "starDelta7d": 443
     },
     {
       "id": "mcp-figma",
@@ -4737,7 +4818,7 @@
       "category": "Design MCP",
       "subCategory": "design-team",
       "popularRank": 19,
-      "stars": 16404,
+      "stars": 16470,
       "addedAt": "2026-12-06",
       "mcpNames": [
         "figma",
@@ -4780,7 +4861,8 @@
           }
         ]
       },
-      "lastPushedAt": "2026-11-15"
+      "lastPushedAt": "2026-12-20",
+      "starDelta7d": 66
     },
     {
       "id": "mcp-slack",
@@ -4789,7 +4871,7 @@
       "category": "Team MCP",
       "subCategory": "design-team",
       "popularRank": 20,
-      "stars": 92625,
+      "stars": 93068,
       "addedAt": "2026-12-06",
       "mcpNames": [
         "slack",
@@ -4835,7 +4917,8 @@
           }
         ]
       },
-      "lastPushedAt": "2026-12-05"
+      "lastPushedAt": "2026-12-21",
+      "starDelta7d": 443
     }
   ],
   "skills": [
@@ -4847,7 +4930,7 @@
       "subCategory": "workflow",
       "skillCategory": "workflow",
       "popularRank": 1,
-      "stars": 334322,
+      "stars": 341658,
       "addedAt": "2026-11-20",
       "skillIds": [
         "brainstorming",
@@ -4875,7 +4958,8 @@
         "util-openspec"
       ],
       "description": "Complete agentic engineering workflow: brainstorming, TDD, systematic debugging, code review, subagents.",
-      "lastPushedAt": "2026-11-28"
+      "lastPushedAt": "2026-12-18",
+      "starDelta7d": 7336
     },
     {
       "id": "skill-anthropic-official",
@@ -4885,7 +4969,7 @@
       "subCategory": "ai",
       "skillCategory": "ai",
       "popularRank": 2,
-      "stars": 205441,
+      "stars": 210474,
       "addedAt": "2026-11-18",
       "skillIds": [
         "frontend-design",
@@ -4907,7 +4991,8 @@
         "claude"
       ],
       "description": "Official Anthropic agent skills: frontend-design, mcp-builder, PDF/DOCX/XLSX document tools.",
-      "lastPushedAt": "2026-12-04"
+      "lastPushedAt": "2026-12-17",
+      "starDelta7d": 5033
     },
     {
       "id": "skill-context7",
@@ -4917,7 +5002,7 @@
       "subCategory": "writing",
       "skillCategory": "writing",
       "popularRank": 3,
-      "stars": 66039,
+      "stars": 66778,
       "addedAt": "2026-11-29",
       "skillIds": [
         "find-docs"
@@ -4938,7 +5023,8 @@
         "mcp-context7"
       ],
       "description": "Agent skill for querying up-to-date framework & SDK documentation via Context7.",
-      "lastPushedAt": "2026-12-07"
+      "lastPushedAt": "2026-12-21",
+      "starDelta7d": 739
     },
     {
       "id": "skill-vercel-labs",
@@ -4948,7 +5034,7 @@
       "subCategory": "frontend",
       "skillCategory": "frontend",
       "popularRank": 4,
-      "stars": 35610,
+      "stars": 36186,
       "addedAt": "2026-11-21",
       "skillIds": [
         "vercel-react-best-practices",
@@ -4970,7 +5056,8 @@
         "vercel.json"
       ],
       "description": "React, Next.js performance best practices, and web UI design guidelines for coding agents.",
-      "lastPushedAt": "2026-11-20"
+      "lastPushedAt": "2026-12-11",
+      "starDelta7d": 576
     },
     {
       "id": "skill-humanizer",
@@ -4980,7 +5067,7 @@
       "subCategory": "writing",
       "skillCategory": "writing",
       "popularRank": 5,
-      "stars": 77968,
+      "stars": 83166,
       "addedAt": "2026-11-24",
       "skillIds": [
         "humanizer"
@@ -4998,7 +5085,8 @@
         "skills-agents"
       ],
       "description": "Rewrites AI-sounding prose into natural human voice without altering meaning.",
-      "lastPushedAt": "2026-11-19"
+      "lastPushedAt": "2026-12-19",
+      "starDelta7d": 5198
     },
     {
       "id": "skill-avoid-ai-writing",
@@ -5008,7 +5096,7 @@
       "subCategory": "writing",
       "skillCategory": "writing",
       "popularRank": 6,
-      "stars": 6578,
+      "stars": 6853,
       "addedAt": "2026-11-26",
       "skillIds": [
         "avoid-ai-writing"
@@ -5026,7 +5114,8 @@
         "skills-agents"
       ],
       "description": "Audits and rewrites docs, posts, and READMEs to strip AI writing tells.",
-      "lastPushedAt": "2026-12-04"
+      "lastPushedAt": "2026-12-21",
+      "starDelta7d": 275
     },
     {
       "id": "skill-find-skills",
@@ -5036,7 +5125,7 @@
       "subCategory": "ai",
       "skillCategory": "ai",
       "popularRank": 7,
-      "stars": 42696,
+      "stars": 44533,
       "addedAt": "2026-11-19",
       "skillIds": [
         "find-skills"
@@ -5054,7 +5143,8 @@
         "skills-agents"
       ],
       "description": "Lets agents search the skills.sh registry and recommend installable skills on demand.",
-      "lastPushedAt": "2026-12-07"
+      "lastPushedAt": "2026-12-21",
+      "starDelta7d": 1837
     },
     {
       "id": "skill-supabase",
@@ -5064,7 +5154,7 @@
       "subCategory": "backend",
       "skillCategory": "backend",
       "popularRank": 8,
-      "stars": 3202,
+      "stars": 3264,
       "addedAt": "2026-11-23",
       "skillIds": [
         "supabase-postgres-best-practices"
@@ -5085,7 +5175,8 @@
         "supabase/config.toml"
       ],
       "description": "Postgres indexing, RLS policies, schema design, and query performance best practices.",
-      "lastPushedAt": "2026-12-02"
+      "lastPushedAt": "2026-12-17",
+      "starDelta7d": 62
     },
     {
       "id": "skill-cloudflare",
@@ -5095,7 +5186,7 @@
       "subCategory": "cloud",
       "skillCategory": "cloud",
       "popularRank": 9,
-      "stars": 3611,
+      "stars": 3749,
       "addedAt": "2026-11-27",
       "skillIds": [
         "wrangler",
@@ -5118,7 +5209,8 @@
         "wrangler.jsonc"
       ],
       "description": "Official Cloudflare Workers, Durable Objects, D1, R2, and Wrangler deployment skills.",
-      "lastPushedAt": "2026-12-02"
+      "lastPushedAt": "2026-12-17",
+      "starDelta7d": 138
     },
     {
       "id": "skill-trailofbits",
@@ -5128,7 +5220,7 @@
       "subCategory": "security",
       "skillCategory": "security",
       "popularRank": 10,
-      "stars": 8700,
+      "stars": 9074,
       "addedAt": "2026-12-02",
       "skillIds": [
         "static-analysis",
@@ -5146,7 +5238,8 @@
         "skills-agents"
       ],
       "description": "Security auditing, static analysis, and vulnerability-hunting skills from Trail of Bits.",
-      "lastPushedAt": "2026-12-02"
+      "lastPushedAt": "2026-12-17",
+      "starDelta7d": 374
     },
     {
       "id": "skill-openai-official",
@@ -5156,7 +5249,7 @@
       "subCategory": "ai",
       "skillCategory": "ai",
       "popularRank": 11,
-      "stars": 29366,
+      "stars": 30643,
       "addedAt": "2026-12-06",
       "skillIds": [
         "skill-creator",
@@ -5178,7 +5271,8 @@
         "codex"
       ],
       "description": "Official OpenAI agent skill catalog with reusable engineering workflows and skill-authoring templates.",
-      "lastPushedAt": "2026-10-28"
+      "lastPushedAt": "2026-10-28",
+      "starDelta7d": 1277
     },
     {
       "id": "skill-expo",
@@ -5188,7 +5282,7 @@
       "subCategory": "frontend",
       "skillCategory": "frontend",
       "popularRank": 12,
-      "stars": 4340,
+      "stars": 4432,
       "addedAt": "2026-12-06",
       "skillIds": [
         "building-native-ui",
@@ -5212,7 +5306,8 @@
         "eas.json"
       ],
       "description": "Official Expo & React Native agent skills for native UI, EAS builds, SDK upgrades, and app store releases.",
-      "lastPushedAt": "2026-12-04"
+      "lastPushedAt": "2026-12-18",
+      "starDelta7d": 92
     },
     {
       "id": "skill-huggingface",
@@ -5222,7 +5317,7 @@
       "subCategory": "ai",
       "skillCategory": "ai",
       "popularRank": 13,
-      "stars": 11483,
+      "stars": 11543,
       "addedAt": "2026-12-06",
       "skillIds": [
         "hugging-face-cli",
@@ -5240,7 +5335,8 @@
         "skills-agents"
       ],
       "description": "Official Hugging Face skills for Hub CLI operations, dataset creation, TRL fine-tuning, and model evaluations.",
-      "lastPushedAt": "2026-12-07"
+      "lastPushedAt": "2026-12-17",
+      "starDelta7d": 60
     },
     {
       "id": "skill-ui-ux-pro-max",
@@ -5250,7 +5346,7 @@
       "subCategory": "frontend",
       "skillCategory": "frontend",
       "popularRank": 14,
-      "stars": 160370,
+      "stars": 166364,
       "addedAt": "2026-12-06",
       "skillIds": [
         "ui-ux-pro-max"
@@ -5267,7 +5363,8 @@
         "skills-agents"
       ],
       "description": "Design intelligence skill with curated typography, color systems, and layout rules for Tailwind, React, and Next.js.",
-      "lastPushedAt": "2026-12-07"
+      "lastPushedAt": "2026-12-21",
+      "starDelta7d": 5994
     },
     {
       "id": "skill-remotion",
@@ -5277,7 +5374,7 @@
       "subCategory": "frontend",
       "skillCategory": "frontend",
       "popularRank": 15,
-      "stars": 8936,
+      "stars": 9918,
       "addedAt": "2026-12-06",
       "skillIds": [
         "remotion-best-practices"
@@ -5294,7 +5391,8 @@
         "skills-agents"
       ],
       "description": "Official Remotion best-practice skills for building programmatic React motion graphics and video renders.",
-      "lastPushedAt": "2026-12-07"
+      "lastPushedAt": "2026-12-21",
+      "starDelta7d": 982
     },
     {
       "id": "skill-better-auth",
@@ -5304,7 +5402,7 @@
       "subCategory": "backend",
       "skillCategory": "backend",
       "popularRank": 16,
-      "stars": 234,
+      "stars": 235,
       "addedAt": "2026-12-06",
       "skillIds": [
         "better-auth-best-practices"
@@ -5321,7 +5419,8 @@
         "skills-agents"
       ],
       "description": "Official Better Auth TypeScript authentication skills covering adapters, sessions, OAuth, and security plugins.",
-      "lastPushedAt": "2026-10-19"
+      "lastPushedAt": "2026-10-19",
+      "starDelta7d": 1
     },
     {
       "id": "skill-awesome-copilot",
@@ -5331,7 +5430,7 @@
       "subCategory": "workflow",
       "skillCategory": "workflow",
       "popularRank": 17,
-      "stars": 41905,
+      "stars": 42312,
       "addedAt": "2026-12-06",
       "skillIds": [
         "awesome-copilot"
@@ -5353,7 +5452,8 @@
         "vscode"
       ],
       "description": "Official GitHub collection of community-curated custom instructions, prompts, agent modes, and skills.",
-      "lastPushedAt": "2026-12-07"
+      "lastPushedAt": "2026-12-21",
+      "starDelta7d": 407
     },
     {
       "id": "skill-mattpocock",
@@ -5363,7 +5463,7 @@
       "subCategory": "workflow",
       "skillCategory": "workflow",
       "popularRank": 18,
-      "stars": 341826,
+      "stars": 354410,
       "addedAt": "2026-12-06",
       "skillIds": [
         "tdd",
@@ -5382,7 +5482,8 @@
         "skills-agents"
       ],
       "description": "Practical engineering workflow skills for TDD, PRD writing, architecture grilling, and clean TypeScript refactors.",
-      "lastPushedAt": "2026-12-07"
+      "lastPushedAt": "2026-12-21",
+      "starDelta7d": 12584
     },
     {
       "id": "skill-elements-of-style",
@@ -5392,7 +5493,7 @@
       "subCategory": "writing",
       "skillCategory": "writing",
       "popularRank": 19,
-      "stars": 648,
+      "stars": 655,
       "addedAt": "2026-12-07",
       "skillIds": [
         "writing-clearly-and-concisely"
@@ -5410,7 +5511,8 @@
         "skills-agents"
       ],
       "description": "Strunk's Elements of Style rules for clear, concise prose in docs, commit messages, error messages, and reports.",
-      "lastPushedAt": "2026-08-12"
+      "lastPushedAt": "2026-08-12",
+      "starDelta7d": 7
     },
     {
       "id": "skill-crafting-readmes",
@@ -5420,7 +5522,7 @@
       "subCategory": "writing",
       "skillCategory": "writing",
       "popularRank": 20,
-      "stars": 2756,
+      "stars": 2799,
       "addedAt": "2026-12-07",
       "skillIds": [
         "crafting-effective-readmes"
@@ -5438,7 +5540,8 @@
         "skills-agents"
       ],
       "description": "Audience-tailored README and documentation templates that verify install and usage commands against the codebase.",
-      "lastPushedAt": "2026-03-05"
+      "lastPushedAt": "2026-03-05",
+      "starDelta7d": 43
     },
     {
       "id": "skill-playwright-cli",
@@ -5448,7 +5551,7 @@
       "subCategory": "testing",
       "skillCategory": "testing",
       "popularRank": 21,
-      "stars": 15695,
+      "stars": 16138,
       "addedAt": "2026-12-07",
       "skillIds": [
         "playwright-cli"
@@ -5468,11 +5571,12 @@
         "playwright.config.*"
       ],
       "description": "Official Microsoft Playwright CLI skills for browser automation, selector inspection, screenshots, and E2E tests.",
-      "lastPushedAt": "2026-12-07",
+      "lastPushedAt": "2026-12-21",
       "pairsWith": [
         "util-playwright-cli",
         "mcp-playwright"
-      ]
+      ],
+      "starDelta7d": 443
     },
     {
       "id": "skill-vitest",
@@ -5482,7 +5586,7 @@
       "subCategory": "testing",
       "skillCategory": "testing",
       "popularRank": 22,
-      "stars": 6144,
+      "stars": 6162,
       "addedAt": "2026-12-07",
       "skillIds": [
         "vitest"
@@ -5503,7 +5607,7 @@
         "vitest.config.*"
       ],
       "description": "A guide to writing Vitest tests, mocking modules, checking snapshots, and measuring coverage.",
-      "lastPushedAt": "2026-12-09"
+      "lastPushedAt": "2026-12-15"
     },
     {
       "id": "skill-playwright-qa",
@@ -5513,7 +5617,7 @@
       "subCategory": "testing",
       "skillCategory": "testing",
       "popularRank": 23,
-      "stars": 3349,
+      "stars": 3377,
       "addedAt": "2026-12-07",
       "skillIds": [
         "playwright-skill"
@@ -5533,7 +5637,8 @@
         "playwright.config.*"
       ],
       "description": "General-purpose Playwright QA skill that detects dev servers, tests user flows, checks layouts, and validates UX.",
-      "lastPushedAt": "2026-12-01"
+      "lastPushedAt": "2026-12-01",
+      "starDelta7d": 28
     },
     {
       "id": "skill-semgrep",
@@ -5543,7 +5648,7 @@
       "subCategory": "security",
       "skillCategory": "security",
       "popularRank": 24,
-      "stars": 356,
+      "stars": 363,
       "addedAt": "2026-12-07",
       "skillIds": [
         "semgrep"
@@ -5569,7 +5674,8 @@
       "pairsWith": [
         "util-semgrep",
         "util-gitleaks"
-      ]
+      ],
+      "starDelta7d": 7
     },
     {
       "id": "skill-owasp",
@@ -5597,7 +5703,8 @@
         "skills-agents"
       ],
       "description": "Modular OWASP Top 10 security review skills covering web apps, CI/CD pipelines, Docker, and agentic systems.",
-      "lastPushedAt": "2026-04-15"
+      "lastPushedAt": "2026-04-15",
+      "starDelta7d": 0
     },
     {
       "id": "skill-prisma",
@@ -5607,7 +5714,7 @@
       "subCategory": "backend",
       "skillCategory": "backend",
       "popularRank": 26,
-      "stars": 83,
+      "stars": 87,
       "addedAt": "2026-12-07",
       "skillIds": [
         "prisma-client-api",
@@ -5630,7 +5737,8 @@
         "prisma/schema.prisma"
       ],
       "description": "Official Prisma skills for schema modeling, migrations, Prisma ORM queries, and Prisma Postgres deployments.",
-      "lastPushedAt": "2026-12-03"
+      "lastPushedAt": "2026-12-18",
+      "starDelta7d": 4
     },
     {
       "id": "skill-neon-postgres",
@@ -5640,7 +5748,7 @@
       "subCategory": "backend",
       "skillCategory": "backend",
       "popularRank": 27,
-      "stars": 122,
+      "stars": 129,
       "addedAt": "2026-12-07",
       "skillIds": [
         "neon-postgres"
@@ -5661,7 +5769,8 @@
         "drizzle.config.*"
       ],
       "description": "Official Neon serverless Postgres skills for database branching, migrations, connection pooling, and SQL APIs.",
-      "lastPushedAt": "2026-12-07"
+      "lastPushedAt": "2026-12-19",
+      "starDelta7d": 7
     },
     {
       "id": "skill-hashicorp-terraform",
@@ -5671,7 +5780,7 @@
       "subCategory": "cloud",
       "skillCategory": "cloud",
       "popularRank": 28,
-      "stars": 951,
+      "stars": 958,
       "addedAt": "2026-12-07",
       "skillIds": [
         "terraform-style-guide",
@@ -5694,7 +5803,8 @@
         ".terraform/"
       ],
       "description": "Official HashiCorp agent skills for Terraform modules, HCL style conventions, provider schemas, and Packer.",
-      "lastPushedAt": "2026-11-04"
+      "lastPushedAt": "2026-11-04",
+      "starDelta7d": 7
     },
     {
       "id": "skill-docker",
@@ -5704,7 +5814,7 @@
       "subCategory": "cloud",
       "skillCategory": "cloud",
       "popularRank": 29,
-      "stars": 674,
+      "stars": 691,
       "addedAt": "2026-12-07",
       "skillIds": [
         "docker-docs",
@@ -5730,7 +5840,8 @@
         "compose.yaml"
       ],
       "description": "Official Docker agent skills covering container foundations, multi-stage builds, Compose patterns, and sandboxes.",
-      "lastPushedAt": "2026-12-07"
+      "lastPushedAt": "2026-12-18",
+      "starDelta7d": 17
     },
     {
       "id": "skill-vercel-next",
@@ -5740,7 +5851,7 @@
       "subCategory": "frontend",
       "skillCategory": "frontend",
       "popularRank": 30,
-      "stars": 995,
+      "stars": 996,
       "addedAt": "2026-12-07",
       "skillIds": [
         "next-best-practices",
@@ -5761,7 +5872,8 @@
         "next.config.*"
       ],
       "description": "Official Vercel Next.js App Router skills for Server Components, caching, routing, and accessible UI patterns.",
-      "lastPushedAt": "2026-09-16"
+      "lastPushedAt": "2026-09-16",
+      "starDelta7d": 1
     },
     {
       "id": "skill-vercel-ai-sdk",
@@ -5771,7 +5883,7 @@
       "subCategory": "ai",
       "skillCategory": "ai",
       "popularRank": 31,
-      "stars": 28431,
+      "stars": 28675,
       "addedAt": "2026-12-07",
       "skillIds": [
         "ai-sdk"
@@ -5788,7 +5900,8 @@
         "skills-agents"
       ],
       "description": "Official Vercel AI SDK skills for building streaming LLM apps, structured outputs, tool calling, and agent evals.",
-      "lastPushedAt": "2026-12-07"
+      "lastPushedAt": "2026-12-21",
+      "starDelta7d": 244
     },
     {
       "id": "skill-compound-engineering",
@@ -5798,7 +5911,7 @@
       "subCategory": "workflow",
       "skillCategory": "workflow",
       "popularRank": 32,
-      "stars": 26357,
+      "stars": 26533,
       "addedAt": "2026-12-07",
       "skillIds": [
         "ce-plan",
@@ -5818,7 +5931,8 @@
         "skills-agents"
       ],
       "description": "Planning, atomic git commits, PR shipping, refactoring, and code-review engineering workflow skills.",
-      "lastPushedAt": "2026-12-07"
+      "lastPushedAt": "2026-12-21",
+      "starDelta7d": 176
     },
     {
       "id": "skill-hm",
@@ -5846,7 +5960,7 @@
         "skills-agents"
       ],
       "description": "Harness-agnostic companion skill teaching AI coding agents when and how to use the hm MCP server and CLI.",
-      "lastPushedAt": "2026-12-17"
+      "lastPushedAt": "2026-12-21"
     }
   ],
   "lsps": [
@@ -5858,7 +5972,7 @@
       "subCategory": "web-js",
       "language": "TypeScript / JavaScript",
       "popularRank": 1,
-      "stars": 2613,
+      "stars": 2619,
       "addedAt": "2026-12-01",
       "checkCmd": "typescript-language-server",
       "npmPkg": "typescript-language-server",
@@ -5889,7 +6003,8 @@
           "typescript-language-server"
         ]
       },
-      "lastPushedAt": "2026-12-07"
+      "lastPushedAt": "2026-12-20",
+      "starDelta7d": 6
     },
     {
       "id": "lsp-basedpyright",
@@ -5899,7 +6014,7 @@
       "subCategory": "python",
       "language": "Python",
       "popularRank": 2,
-      "stars": 3670,
+      "stars": 3680,
       "addedAt": "2026-12-02",
       "checkCmd": "basedpyright-langserver",
       "npmPkg": "basedpyright",
@@ -5929,7 +6044,8 @@
           "basedpyright"
         ]
       },
-      "lastPushedAt": "2026-11-25"
+      "lastPushedAt": "2026-12-20",
+      "starDelta7d": 10
     },
     {
       "id": "lsp-pyright",
@@ -5939,7 +6055,7 @@
       "subCategory": "python",
       "language": "Python",
       "popularRank": 3,
-      "stars": 15772,
+      "stars": 15789,
       "addedAt": "2026-07-01",
       "checkCmd": "pyright-langserver",
       "npmPkg": "pyright",
@@ -5968,7 +6084,8 @@
           "pyright"
         ]
       },
-      "lastPushedAt": "2026-12-04"
+      "lastPushedAt": "2026-12-14",
+      "starDelta7d": 17
     },
     {
       "id": "lsp-ruff",
@@ -6090,7 +6207,7 @@
       "subCategory": "web-js",
       "language": "JSON / HTML / CSS",
       "popularRank": 7,
-      "stars": 775,
+      "stars": 782,
       "addedAt": "2026-08-01",
       "checkCmd": "vscode-json-language-server",
       "npmPkg": "vscode-langservers-extracted",
@@ -6118,7 +6235,8 @@
           "vscode-langservers-extracted"
         ]
       },
-      "lastPushedAt": "2024-06-04"
+      "lastPushedAt": "2024-06-04",
+      "starDelta7d": 7
     },
     {
       "id": "lsp-yaml",
@@ -6128,7 +6246,7 @@
       "subCategory": "config-shell",
       "language": "YAML",
       "popularRank": 8,
-      "stars": 1546,
+      "stars": 1548,
       "addedAt": "2026-08-10",
       "checkCmd": "yaml-language-server",
       "npmPkg": "yaml-language-server",
@@ -6157,7 +6275,8 @@
           "yaml-language-server"
         ]
       },
-      "lastPushedAt": "2026-12-07"
+      "lastPushedAt": "2026-12-21",
+      "starDelta7d": 2
     },
     {
       "id": "lsp-bash",
@@ -6167,7 +6286,7 @@
       "subCategory": "config-shell",
       "language": "Bash / Shell",
       "popularRank": 9,
-      "stars": 2818,
+      "stars": 2825,
       "addedAt": "2026-08-15",
       "checkCmd": "bash-language-server",
       "npmPkg": "bash-language-server",
@@ -6194,7 +6313,8 @@
           "bash-language-server"
         ]
       },
-      "lastPushedAt": "2026-12-06"
+      "lastPushedAt": "2026-12-19",
+      "starDelta7d": 7
     },
     {
       "id": "lsp-clangd",
@@ -6287,7 +6407,7 @@
       "subCategory": "web-js",
       "language": "Tailwind CSS",
       "popularRank": 12,
-      "stars": 3482,
+      "stars": 3485,
       "addedAt": "2026-11-18",
       "checkCmd": "tailwindcss-language-server",
       "npmPkg": "@tailwindcss/language-server",
@@ -6314,7 +6434,8 @@
           "@tailwindcss/language-server"
         ]
       },
-      "lastPushedAt": "2026-11-23"
+      "lastPushedAt": "2026-11-23",
+      "starDelta7d": 3
     },
     {
       "id": "lsp-dockerfile",
@@ -6324,7 +6445,7 @@
       "subCategory": "config-shell",
       "language": "Dockerfile",
       "popularRank": 13,
-      "stars": 486,
+      "stars": 487,
       "addedAt": "2026-12-06",
       "checkCmd": "docker-langserver",
       "npmPkg": "dockerfile-language-server-nodejs",
@@ -6353,7 +6474,8 @@
           "dockerfile-language-server-nodejs"
         ]
       },
-      "lastPushedAt": "2025-10-15"
+      "lastPushedAt": "2025-10-15",
+      "starDelta7d": 1
     },
     {
       "id": "lsp-terraform",
@@ -6363,7 +6485,7 @@
       "subCategory": "config-shell",
       "language": "Terraform / HCL",
       "popularRank": 14,
-      "stars": 1207,
+      "stars": 1208,
       "addedAt": "2026-12-06",
       "checkCmd": "terraform-ls",
       "versionArgs": [
@@ -6411,7 +6533,8 @@
           "github.com/hashicorp/terraform-ls@latest"
         ]
       },
-      "lastPushedAt": "2026-12-03"
+      "lastPushedAt": "2026-12-03",
+      "starDelta7d": 1
     },
     {
       "id": "lsp-lua",
@@ -6421,7 +6544,7 @@
       "subCategory": "other",
       "language": "Lua",
       "popularRank": 15,
-      "stars": 4428,
+      "stars": 4435,
       "addedAt": "2026-12-06",
       "checkCmd": "lua-language-server",
       "githubRepo": "LuaLS/lua-language-server",
@@ -6458,7 +6581,8 @@
           "lua-language-server"
         ]
       },
-      "lastPushedAt": "2026-12-06"
+      "lastPushedAt": "2026-12-21",
+      "starDelta7d": 7
     },
     {
       "id": "lsp-zls",
@@ -6468,7 +6592,7 @@
       "subCategory": "systems",
       "language": "Zig",
       "popularRank": 16,
-      "stars": 5476,
+      "stars": 5442,
       "addedAt": "2026-12-06",
       "checkCmd": "zls",
       "githubRepo": "zigtools/zls",
@@ -6505,7 +6629,8 @@
           "zls"
         ]
       },
-      "lastPushedAt": "2026-12-04"
+      "lastPushedAt": "2026-12-16",
+      "starDelta7d": -34
     },
     {
       "id": "lsp-svelte",
@@ -6515,7 +6640,7 @@
       "subCategory": "web-js",
       "language": "Svelte",
       "popularRank": 17,
-      "stars": 1456,
+      "stars": 1464,
       "addedAt": "2026-12-06",
       "checkCmd": "svelteserver",
       "npmPkg": "svelte-language-server",
@@ -6543,7 +6668,8 @@
           "svelte-language-server"
         ]
       },
-      "lastPushedAt": "2026-12-07"
+      "lastPushedAt": "2026-12-21",
+      "starDelta7d": 8
     },
     {
       "id": "lsp-vue",
@@ -6553,7 +6679,7 @@
       "subCategory": "web-js",
       "language": "Vue",
       "popularRank": 18,
-      "stars": 6768,
+      "stars": 6775,
       "addedAt": "2026-12-06",
       "checkCmd": "vue-language-server",
       "npmPkg": "@vue/language-server",
@@ -6582,7 +6708,8 @@
           "@vue/language-server"
         ]
       },
-      "lastPushedAt": "2026-12-07"
+      "lastPushedAt": "2026-12-21",
+      "starDelta7d": 7
     }
   ],
   "harnesses": [
