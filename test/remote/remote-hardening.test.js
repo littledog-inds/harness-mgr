@@ -1331,23 +1331,28 @@ test('#495 a command already authenticated is refused at dispatch after a switch
     const { httpUrl } = ctl.remoteServer;
     const { token } = JSON.parse(fs.readFileSync(ctl.remoteServer.sessionFile, 'utf8'));
     const body = JSON.stringify({ method: 'action', params: { action: 'tab', value: 'doctor' } });
-    const status = await new Promise((resolve, reject) => {
+    // The RPC handler authenticates before it reads the body. Revoke on the
+    // first chunk, before 'end' triggers dispatch, even on a busy runner.
+    let saved;
+    ctl.remoteServer.getHttpServer().once('request', (incoming) => {
+      incoming.once('data', () => {
+        saved = saveConfigSafe({ remoteControlEnabled: false });
+      });
+    });
+    const response = await new Promise((resolve, reject) => {
       const req = http.request(
         `${httpUrl}/api/v1/rpc`,
         { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) } },
-        (res) => {
-          res.resume();
-          resolve(res.statusCode);
-        }
+        resolve
       );
       req.on('error', reject);
-      req.write(body.slice(0, 5));
-      setTimeout(() => {
-        saveConfigSafe({ remoteControlEnabled: false });
-        req.end(body.slice(5));
-      }, 30);
+      req.end(body);
     });
-    assert.equal(status, 403);
+    let text = '';
+    for await (const chunk of response) text += chunk;
+    assert.equal(saved?.ok, true);
+    assert.equal(response.statusCode, 403);
+    assert.equal(JSON.parse(text).code, 'REMOTE_CLOSED');
   } finally {
     ctl.exit(0);
     resetConfig();

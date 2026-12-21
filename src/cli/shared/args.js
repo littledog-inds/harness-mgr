@@ -195,6 +195,11 @@ const GENERIC_VALUE_FLAG_FIELD_MAP = new Map([
   ['--grace-days', 'cliGraceDays'],
   ['--machine', 'cliMachine'],
   ['--snapshot', 'cliSnapshot'],
+  ['--profile', 'cliProfile'],
+  ['--only', 'cliOnly'],
+  ['--exclude', 'cliExclude'],
+  ['--from-host', 'cliFromHost'],
+  ['--host', 'cliHost'],
 ]);
 
 function createInitialParseState() {
@@ -261,6 +266,11 @@ function createInitialParseState() {
     cliGraceDays: null,
     cliMachine: null,
     cliSnapshot: null,
+    cliProfile: null,
+    cliOnly: null,
+    cliExclude: null,
+    cliFromHost: null,
+    cliHost: null,
     cliArgError: null,
   };
 }

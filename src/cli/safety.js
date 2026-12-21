@@ -323,6 +323,9 @@ function validateWslInvocation(spec, flags, positional) {
   }
 }
 
+const SETUP_ADVISOR_FLAGS = ['--scope', '--new', '--all', '--apply-recommended', '--reset'];
+const SETUP_EXPORT_FLAGS = ['--out', '--output', '-o', '--profile', '--host', '--only', '--exclude', '--redacted', '--passphrase-file'];
+
 /**
  * Validate flags and positionals for one subcommand, rejecting selectors that would silently widen scope.
  *
@@ -353,7 +356,7 @@ export function validateInvocation(spec, flags, positional, cliScope = undefined
       throw conflict('This option only applies to mcp-hm.', 'Use hm mcp-server --help.');
     }
   }
-  validateFormatOption(spec, flags, positional, cliFormat);
+  const format = validateFormatOption(spec, flags, positional, cliFormat);
   if (spec.name === 'bug-report' && flags.has('--scope') && cliScope !== undefined && cliScope !== 'focused' && cliScope !== 'full') {
     throw new CliError('Option `--scope` requires `focused` or `full`.', {
       exitCode: 2,
@@ -362,23 +365,63 @@ export function validateInvocation(spec, flags, positional, cliScope = undefined
     });
   }
   if (spec.name === 'setup') {
-    if (flags.has('--scope') && cliScope !== undefined && cliScope !== 'hm' && cliScope !== 'harnesses' && cliScope !== 'all') {
-      throw new CliError('Option `--scope` for `hm setup` requires `hm`, `harnesses`, or `all`.', {
-        exitCode: 2,
-        code: 'INVALID_OPTION',
-        hint: 'Use `--scope hm`, `--scope harnesses`, or `--scope all` (default).',
-      });
+    const sub = String(positional[0] || '').toLowerCase();
+    if (sub === 'export') {
+      if (positional.length > 2) {
+        throw new CliError(`Unexpected argument "${cleanSingleLine(positional[2])}" for \`hm setup export\`.`, {
+          exitCode: 2,
+          code: 'UNEXPECTED_ARG',
+        });
+      }
+      const badAdvisor = SETUP_ADVISOR_FLAGS.find((f) => flags.has(f));
+      if (badAdvisor) {
+        throw conflict(
+          `Option \`${badAdvisor}\` cannot be used with \`hm setup export\`.`,
+          "Run 'hm setup export --help' to see Gold Setup export options."
+        );
+      }
+    } else {
+      if (positional.length > 0) {
+        throw new CliError(`Unexpected argument "${cleanSingleLine(positional[0])}" for \`hm setup\`.`, {
+          exitCode: 2,
+          code: 'UNEXPECTED_ARG',
+          hint: "Use 'hm setup export' to export a setup bundle, or run 'hm setup --help'.",
+        });
+      }
+      const badExport = SETUP_EXPORT_FLAGS.find((f) => flags.has(f));
+      if (badExport) {
+        throw conflict(
+          `Option \`${badExport}\` belongs to \`hm setup export\`, not \`hm setup\`.`,
+          "Run 'hm setup export' with export flags, or 'hm setup' for settings advisor."
+        );
+      }
+      if (flags.has('--scope') && cliScope !== undefined && cliScope !== 'hm' && cliScope !== 'harnesses' && cliScope !== 'all') {
+        throw new CliError('Option `--scope` for `hm setup` requires `hm`, `harnesses`, or `all`.', {
+          exitCode: 2,
+          code: 'INVALID_OPTION',
+          hint: 'Use `--scope hm`, `--scope harnesses`, or `--scope all` (default).',
+        });
+      }
+      if (flags.has('--new') && flags.has('--all')) {
+        throw conflict(
+          'Conflicting options `--new` and `--all` cannot be used together for `hm setup`.',
+          "Use 'hm setup --new' for unreviewed recommendations since your last review, or 'hm setup --all' to include previously decided settings."
+        );
+      }
+      if (flags.has('--reset') && (flags.has('--new') || flags.has('--all') || flags.has('--apply-recommended') || flags.has('--scope'))) {
+        throw conflict(
+          'Option `--reset` cannot be combined with `--new`, `--all`, `--scope`, or `--apply-recommended`.',
+          "Run 'hm setup --reset' first, then run 'hm setup'."
+        );
+      }
     }
-    if (flags.has('--new') && flags.has('--all')) {
+  }
+  if (spec.name === 'clone' && flags.has('--interactive')) {
+    const badInteractive = format === 'json' ? '--format json' : ['--json', '--yes', '-y', '--no-input', '--ci'].find((f) => flags.has(f));
+    if (badInteractive) {
       throw conflict(
-        'Conflicting options `--new` and `--all` cannot be used together for `hm setup`.',
-        "Use 'hm setup --new' for unreviewed recommendations since your last review, or 'hm setup --all' to include previously decided settings."
-      );
-    }
-    if (flags.has('--reset') && (flags.has('--new') || flags.has('--all') || flags.has('--apply-recommended') || flags.has('--scope'))) {
-      throw conflict(
-        'Option `--reset` cannot be combined with `--new`, `--all`, `--scope`, or `--apply-recommended`.',
-        "Run 'hm setup --reset' first, then run 'hm setup'."
+        `Conflicting options \`--interactive\` and \`${badInteractive}\` cannot be used together for \`hm clone\`.`,
+        "Pass either '--interactive' for the TUI checklist or '--yes'/'--json' for non-interactive clone."
       );
     }
   }
@@ -465,7 +508,7 @@ export function isUsageErrorInvocation({ cmd, flags, positional, cliScope = null
     return true;
   }
   if (positional.length > 0 || flags.has('--all') || (spec.name === 'install' && flags.has('--from-snapshot'))) return false;
-  if (spec.name === 'install' || spec.name === 'uninstall' || spec.name === 'repair') return true;
+  if (spec.name === 'install' || spec.name === 'uninstall' || spec.name === 'repair' || spec.name === 'clone') return true;
   return false;
 }
 

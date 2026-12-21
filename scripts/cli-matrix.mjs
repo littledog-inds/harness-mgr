@@ -16,6 +16,7 @@ import { findIdentityLeaks, hostFingerprint } from './lib/qa-privacy.mjs';
 import { tokenizeJs } from './lib/js-tokenize.mjs';
 import { getEffectiveCatalog } from '../src/catalog.js';
 import { HM_GITHUB_REPO } from '../src/cli/shared.js';
+import { encodeSetupBundle } from '../src/clone/bundle.js';
 import { validateCliJsonPayload } from '../src/json-contracts.js';
 import { DEFAULT_KNOWLEDGE_URL } from '../src/knowledge-url.js';
 import { resolveAuthoritativeWindowsSystemRoot } from '../src/platform.js';
@@ -2256,6 +2257,11 @@ export function createIsolatedSandbox(options = {}) {
     '# Matrix Sandbox Project\n\nKeep instructions concise and deterministic.\n',
     'utf8'
   );
+  // Clone must run independently of the setup export dry-run, which writes no file.
+  const bundle = encodeSetupBundle({
+    schemaVersion: 2, profile: 'gold', redacted: true, source: { platform }, files: [], inventory: {},
+  }, { mode: 'redacted' });
+  fs.writeFileSync(path.join(work, 'matrix.hmbundle'), JSON.stringify(bundle), { mode: 0o600 });
   // Seed a sample config file in isolated HOME so `hm backup create` has content to snapshot
   const claudeDir = path.join(home, '.claude');
   fs.mkdirSync(claudeDir, { recursive: true });
@@ -2569,7 +2575,7 @@ const SETUP_BACKUP_ARGS = ['backup', 'create', '--note', 'matrix-seed', '--json'
 const REMOTE_TOKEN_FILE_NAME = 'remote-token.txt';
 const SEED_BACKUP_PLACEHOLDER = '<seed-backup-id>';
 // Subaction to put before a value flag so the command line is otherwise well formed.
-const VALUE_FLAG_HOST_SUBACTION = { backup: ['create'], remote: ['info'], fleet: ['add'], mcp: ['sync'], rules: ['sync'] };
+const VALUE_FLAG_HOST_SUBACTION = { backup: ['create'], remote: ['info'], fleet: ['add'], mcp: ['sync'], rules: ['sync'], setup: ['export'] };
 // Commands that accept the flag as a boolean, so they cannot host its missing-value case.
 const VALUE_FLAG_BOOLEAN_HOSTS = {};
 
@@ -2732,12 +2738,14 @@ export const FLAG_COVERAGE_SKIPS = Object.freeze({
   '--grace-days': 'configures offsite remote GC orphan grace window; tested in test/sync/backup-manifest-v2-offsite.test.js',
   '--key-file': 'selects an external 0600 backup encryption keyfile; tested in test/sync/backup-manifest-v2-offsite.test.js',
   '--machine': 'filters backup pull/list to a specific offsite machineId; tested in test/sync/backup-manifest-v2-offsite.test.js',
-  '--passphrase-file': 'reads an offsite backup encryption passphrase from a 0600 file; tested in test/sync/backup-manifest-v2-offsite.test.js',
+  '--passphrase-file': 'reads an encryption passphrase from a local file; tested in test/sync/backup-manifest-v2-offsite.test.js and test/sync/setup-clone.test.js',
   '--plaintext': 'configures opt-in redacted plaintext Git backup remote; tested in test/sync/backup-manifest-v2-offsite.test.js',
   '--rclone-path': 'sets a validated absolute rclone executable path for opt-in rclone remotes; tested in test/sync/backup-manifest-v2-offsite.test.js',
   '--recovery-key-file': 'reads a recovery kit keyfile when connecting an encrypted offsite remote; tested in test/sync/backup-manifest-v2-offsite.test.js',
   '--shared-lock': 'enables coordinated POSIX locking on single-host dir offsite remotes; tested in test/sync/backup-manifest-v2-offsite.test.js',
   '--snapshot': 'pushes a single backup snapshot ID to an offsite remote; tested in test/sync/backup-manifest-v2-offsite.test.js',
+  '--interactive': 'launches the interactive TTY checklist for hm clone; tested in test/sync/setup-clone.test.js',
+  '--from-host': 'selects source host alias from a Git setup remote; tested in test/sync/setup-clone.test.js',
 });
 
 /**
@@ -2998,6 +3006,7 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'sbom', option: '--cached --no-desktop --no-mcp --no-skills --json', args: ['sbom', '--cached', '--no-desktop', '--no-mcp', '--no-skills', '--json'], expectExit: [0, 1] },
     { command: 'repro', option: 'capture --single-file --no-configs --no-doctor --failed-only --json', args: ['repro', 'capture', '--single-file', '--no-configs', '--no-doctor', '--failed-only', '--out', path.join(sandbox.work, 'matrix.hm-repro.json'), '--json'], expectExit: [0] },
     { command: 'fleet', option: 'list --json', args: ['fleet', 'list', '--json'], expectExit: [0] },
+    { command: 'setup', option: 'export --redacted --dry-run --json', args: ['setup', 'export', path.join(sandbox.work, 'gold.hmbundle'), '--profile', 'gold', '--host', 'sandbox-host', '--only', 'settings,configs', '--exclude', 'shell-profiles', '--redacted', '--dry-run', '--json'], expectExit: [0] },
   ];
   if (seedBackupId) {
     jsonCases.push(
@@ -3031,6 +3040,8 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
   const session = sandbox.session;
   const report = ['recheck', '--session', session?.sessionDir || path.join(sandbox.work, 'session')];
   const contracts = [
+    ['clone', ['matrix.hmbundle', '--dry-run', '--only', 'settings'], /Clone Preview .*profile "gold"/, (j) =>
+      j?.ok === true && j.dryRun === true && j.profile === 'gold' && validateCliJsonPayload('clone', j).ok],
     ...['status', 'sync'].map((action) => {
       const source = action === 'sync' ? 'remote-cache' : 'bundled';
       return ['data', [action], new RegExp(`^Knowledge pack .+ \\(schema 1, ${source}\\)`, 'm'), (j) =>

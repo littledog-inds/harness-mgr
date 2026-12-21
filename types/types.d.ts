@@ -959,6 +959,12 @@ export type ParsedCliArgs = {
     cliGraceDays?: string | null;
     cliMachine?: string | null;
     cliSnapshot?: string | null;
+    cliProfile?: string | null;
+    cliOnly?: string | null;
+    cliExclude?: string | null;
+    cliFromHost?: string | null;
+    cliHost?: string | null;
+    cliStrategy?: string | null;
     cliViewModeOverride: 'simple' | 'full' | null;
     cliIconOverride: 'ascii' | 'nerd' | 'unicode' | null;
     cliMouseOverride: boolean | null;
@@ -1000,6 +1006,14 @@ export type CliContext = {
     cliGraceDays?: string | null;
     cliMachine?: string | null;
     cliSnapshot?: string | null;
+    cliOutPath?: string | null;
+    cliSavePath?: string | null;
+    cliProfile?: string | null;
+    cliOnly?: string | null;
+    cliExclude?: string | null;
+    cliFromHost?: string | null;
+    cliHost?: string | null;
+    cliStrategy?: string | null;
     cliViewModeOverride: 'simple' | 'full' | null;
     cliIconOverride: 'ascii' | 'nerd' | 'unicode' | null;
     cliMouseOverride: boolean | null;
@@ -1825,6 +1839,12 @@ export type CliJsonValidationResult = {
  * @property {string | null} [cliGraceDays]
  * @property {string | null} [cliMachine]
  * @property {string | null} [cliSnapshot]
+ * @property {string | null} [cliProfile]
+ * @property {string | null} [cliOnly]
+ * @property {string | null} [cliExclude]
+ * @property {string | null} [cliFromHost]
+ * @property {string | null} [cliHost]
+ * @property {string | null} [cliStrategy]
  * @property {'simple' | 'full' | null} cliViewModeOverride
  * @property {'ascii' | 'nerd' | 'unicode' | null} cliIconOverride
  * @property {boolean | null} cliMouseOverride
@@ -1868,6 +1888,14 @@ export type CliJsonValidationResult = {
  * @property {string | null} [cliGraceDays]
  * @property {string | null} [cliMachine]
  * @property {string | null} [cliSnapshot]
+ * @property {string | null} [cliOutPath]
+ * @property {string | null} [cliSavePath]
+ * @property {string | null} [cliProfile]
+ * @property {string | null} [cliOnly]
+ * @property {string | null} [cliExclude]
+ * @property {string | null} [cliFromHost]
+ * @property {string | null} [cliHost]
+ * @property {string | null} [cliStrategy]
  * @property {'simple' | 'full' | null} cliViewModeOverride
  * @property {'ascii' | 'nerd' | 'unicode' | null} cliIconOverride
  * @property {boolean | null} cliMouseOverride

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { buildExecutionMatrix, extractCliMetadataFromSource, runExecutionMatrix } from '../../scripts/cli-matrix.mjs';
 
-for (const command of ['workspace', 'troubleshoot-report', 'telemetry', 'data']) {
+for (const command of ['workspace', 'troubleshoot-report', 'telemetry', 'data', 'clone']) {
   test(`#1406: ${command} honors JSON, text and unsupported plain contracts`, async () => {
     const { checks, findings } = await runExecutionMatrix({ filterCommand: command });
     assert.deepEqual(findings.map(({ id, rule, detail, exitCode }) => ({ id, rule, detail, exitCode })), []);
@@ -32,7 +32,7 @@ test('#1406: every registered command has a non-help execution case', () => {
   const workspace = cases.find((c) => c.id === 'json:workspace:list');
   const stdout = JSON.stringify({ ok: true, default: 'matrix', layouts: [null] });
   assert.equal(workspace.validate({ status: 0, stdout, stderr: '' })[0].rule, 'output-contract');
-  for (const tc of cases.filter((c) => ['workspace', 'telemetry', 'troubleshoot-report', 'data'].includes(c.command) && c.category === 'json')) {
+  for (const tc of cases.filter((c) => ['workspace', 'telemetry', 'troubleshoot-report', 'data', 'clone'].includes(c.command) && c.category === 'json')) {
     assert.equal(tc.validate({ status: 0, stdout: '{}', stderr: '' })[0].rule, 'output-contract');
   }
 });
