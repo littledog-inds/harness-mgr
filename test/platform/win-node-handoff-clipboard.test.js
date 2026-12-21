@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { Writable } from 'node:stream';
 import { spawn } from 'node:child_process';
 import { buildWindowsNodeHandoffPlan, resolveHandoffPowerShell, spawnWindowsNodeHandoff } from '../../src/node-win-handoff.js';
@@ -206,7 +206,25 @@ test('#1476: a successful bootstrap exit without worker readiness cannot arm the
     },
   });
   assert.equal(result.ok, false);
-  assert.match(result.error, /acknowledge/);
+  assert.match(result.error, /worker\.pid.*missing/);
+  assert.equal(fs.existsSync(dir), false);
+});
+
+test('#1476: a conflicting gate after worker readiness fails closed with a distinct diagnostic', async () => {
+  let dir;
+  const result = await spawnWindowsNodeHandoff(plan, {
+    spawnFn: (_, __, options) => {
+      dir = path.dirname(options.env.HM_HANDOFF_GATE_FILE);
+      return spawn(process.execPath, ['-e', [
+        'const fs = require("node:fs"), path = require("node:path");',
+        'const gate = process.env.HM_HANDOFF_GATE_FILE;',
+        'fs.writeFileSync(path.join(path.dirname(gate), "worker.pid"), String(process.pid));',
+        'fs.writeFileSync(gate, "other", { flag: "wx" });',
+      ].join('')], options);
+    },
+  });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /go\.flag/);
   assert.equal(fs.existsSync(dir), false);
 });
 
@@ -311,27 +329,40 @@ test('#1476: aliased TEMP resolves to the worker directory, including a native W
   process.env[key] = alias;
   assert.equal(os.tmpdir(), alias);
   assert.equal(fs.realpathSync.native(alias), fs.realpathSync.native(target));
-  const parent = spawn(process.execPath, ['-e', 'process.stdin.resume()'], { stdio: ['pipe', 'ignore', 'ignore'] });
-  t.after(() => parent.stdin.end());
-  let dir;
+  const parent = spawn(process.execPath, ['-e', 'process.on("message", () => process.disconnect()); process.send("ready");'], {
+    stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+  });
+  t.after(() => { if (parent.exitCode === null) parent.kill(); });
+  const [message] = await once(parent, 'message', { signal: AbortSignal.timeout(15000) });
+  assert.equal(message, 'ready');
+  let dir, cwd;
   const result = await spawnWindowsNodeHandoff({ ...plan, command: ps, parentPid: parent.pid }, {
     spawnFn: (file, args, options) => {
       dir = path.dirname(options.env.HM_HANDOFF_GATE_FILE);
+      cwd = options.cwd;
       // Never start an installer, even if the bootstrapper and the gate both succeed.
       options.env.HM_HANDOFF_WINGET_EXE = '';
       options.env.HM_HANDOFF_CMD = '';
       if (win) return spawn(file, args, options);
-      return spawn(process.execPath, ['-e', 'process.exitCode = 1'], options);
+      return spawn(process.execPath, ['-e', [
+        'const fs = require("node:fs"), path = require("node:path");',
+        'const dir = path.dirname(process.env.HM_HANDOFF_GATE_FILE);',
+        'if (process.cwd() !== path.dirname(dir)) process.exit(1);',
+        'fs.writeFileSync(path.join(dir, "worker.tmp"), String(process.pid));',
+        'fs.renameSync(path.join(dir, "worker.tmp"), path.join(dir, "worker.pid"));',
+      ].join('')], options);
     },
   });
   assert.equal(path.dirname(dir), fs.realpathSync.native(target));
-  assert.equal(result.ok, win, result.error);
-  if (!win) return;
+  assert.equal(cwd, path.dirname(dir));
+  assert.equal(parent.exitCode, null);
+  assert.equal(result.ok, true, result.error);
   assert.equal(fs.existsSync(path.join(dir, 'go.flag')), true);
+  if (!win) return;
   const changes = fs.promises.watch(target, { signal: AbortSignal.timeout(15000) });
   // File deletions can change the directory timestamp before the directory itself disappears.
   let event = changes.next();
-  parent.stdin.end();
+  parent.send('exit');
   try {
     while (!(await event).done && fs.existsSync(dir)) event = changes.next();
   } finally {

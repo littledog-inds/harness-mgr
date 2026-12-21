@@ -559,7 +559,7 @@ export function buildWindowsNodeHandoffPlan(target, opts = {}) {
   const rawEntry = typeof opts.hmEntryScript === 'string' ? opts.hmEntryScript : process.argv[1];
   const hmEntryScript = isSafeHmEntryScript(rawEntry) ? rawEntry.trim() : '';
   const noInput = Boolean(opts.noInput);
-  const args = ['-NoProfile', '-NoLogo', '-Command', WINDOWS_NODE_HANDOFF_SCRIPT];
+  const args = ['-NoProfile', '-NoLogo', '-NonInteractive', '-Command', WINDOWS_NODE_HANDOFF_SCRIPT];
   const handoffEnv = {
     HM_HANDOFF_PARENT_PID: String(parentPid),
     HM_HANDOFF_PS_EXE: psBin,
@@ -607,11 +607,12 @@ function validateHandoffSpawnPlan(plan) {
     return 'Invalid parent PID for detached handoff.';
   }
   if (
-    plan.args.length !== 4 ||
+    plan.args.length !== 5 ||
     plan.args[0] !== '-NoProfile' ||
     plan.args[1] !== '-NoLogo' ||
-    plan.args[2] !== '-Command' ||
-    plan.args[3] !== WINDOWS_NODE_HANDOFF_SCRIPT
+    plan.args[2] !== '-NonInteractive' ||
+    plan.args[3] !== '-Command' ||
+    plan.args[4] !== WINDOWS_NODE_HANDOFF_SCRIPT
   ) {
     return 'Refused tampered detached PowerShell handoff arguments.';
   }
@@ -635,7 +636,8 @@ function bootstrapDiagnostic(raw, token = '') {
 function createHandoffGate() {
   const token = crypto.randomBytes(16).toString('hex');
   // Match PowerShell's expanded $PSScriptRoot even when TEMP uses an 8.3 alias.
-  let dir = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'hm-node-handoff-'));
+  const tempDir = fs.realpathSync.native(os.tmpdir());
+  let dir = fs.mkdtempSync(path.join(tempDir, 'hm-node-handoff-'));
   const privateWrite = { mode: 0o600, mkdir: false, expectedHash: null };
   try {
     // Windows inherits the user's temp ACL. Fail closed on POSIX permission errors.
@@ -649,12 +651,14 @@ function createHandoffGate() {
   const pidFile = path.join(dir, 'worker.pid');
   return {
     file,
+    tempDir,
     token,
     readWorkerPid() {
       const result = readRegularFileNoFollowSafe(pidFile, { maxBytes: 32 });
-      if (result.status !== 'ok' || result.truncated) return null;
+      if (result.status !== 'ok') return { error: result.status };
       const pid = Number(result.raw.trim());
-      return Number.isInteger(pid) && pid > 0 && pid <= 0x7fffffff ? pid : null;
+      if (result.truncated || !Number.isInteger(pid) || pid <= 0 || pid > 0x7fffffff) return { error: 'invalid' };
+      return { pid };
     },
     arm() {
       try {
@@ -677,8 +681,8 @@ function createHandoffGate() {
 }
 
 /**
- * Spawn the detached PowerShell bootstrapper after re-verifying every allowlist invariant.
- * Uses `shell: false`, `detached: true`, honors sandbox and AbortSignal guards, waits for bootstrap
+ * Spawn the PowerShell bootstrapper after re-verifying every allowlist invariant.
+ * Uses `shell: false`, honors sandbox and AbortSignal guards, waits for bootstrap
  * exit 0 before arming the single-use handoff gate and calling `child.unref()`, and stops + refuses
  * the gate on timeout, abort, or error.
  *
@@ -692,7 +696,7 @@ function createHandoffGate() {
  * }} [opts]
  * @returns {Promise<{ ok: boolean, handedOff: boolean, dryRun?: boolean, cancelled?: boolean, pid?: number | null, command?: string | null, args?: string[] | null, error?: string | null }>}
  * @feature subprocess
- * @boundary Spawns a detached PowerShell helper (shell: false, detached: true, unref) that opens an interactive console, waits for hm to exit and acknowledge the gate file, and runs the exact allowlisted winget.exe Node.js upgrade argv.
+ * @boundary Runs a noninteractive PowerShell bootstrapper (shell: false) that starts a separate interactive worker. The worker waits for hm to exit and checks the gate token before running the exact allowlisted winget.exe Node.js upgrade argv.
  */
 export async function spawnWindowsNodeHandoff(plan, opts = {}) {
   if (!hostProbesAllowed() || !hostProbesAllowed(opts.env || process.env)) {
@@ -776,8 +780,10 @@ export async function spawnWindowsNodeHandoff(plan, opts = {}) {
 
     try {
       child = spawnImpl(plan.command, [...plan.args], {
-        cwd: os.tmpdir(),
-        detached: true,
+        // Use the same canonical TEMP as the gate, even through a junction. Only the
+        // interactive Start-Process worker needs to outlive hm, not this bootstrapper.
+        cwd: gate.tempDir,
+        detached: false,
         shell: false,
         stdio: ['ignore', 'ignore', 'pipe'],
         windowsHide: true,
@@ -812,9 +818,13 @@ export async function spawnWindowsNodeHandoff(plan, opts = {}) {
         fail(`Detached PowerShell bootstrapper failed to start the interactive upgrade console (${detail}).`);
         return;
       }
-      const pid = gate.readWorkerPid();
-      if (!pid || !gate.arm()) {
-        fail('Failed to acknowledge detached PowerShell upgrade handoff.');
+      const { pid, error } = gate.readWorkerPid();
+      if (!pid) {
+        fail(`PowerShell exited without worker readiness (worker.pid: ${error}).`);
+        return;
+      }
+      if (!gate.arm()) {
+        fail('Failed to acknowledge detached PowerShell upgrade handoff (could not create go.flag).');
         return;
       }
       finish({ ok: true, handedOff: true, pid, command: plan.command, args: [...plan.args], error: null });

@@ -152,7 +152,7 @@ export const WINDOWS_NODE_HANDOFF_WORKER_SCRIPT = [
 ].join('\n');
 
 /**
- * Static detached bootstrap script spawned by Node.js (`shell: false`, `detached: true`).
+ * Static noninteractive bootstrap script spawned by Node.js (`shell: false`).
  * Opens a fresh interactive console window via `Start-Process -PassThru` (inheriting validated
  * `HM_HANDOFF_*` env vars with unredirected CONIN$/CONOUT$ handles) and exits 0 only once the
  * interactive worker process is launched.

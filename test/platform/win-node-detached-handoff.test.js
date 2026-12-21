@@ -390,7 +390,7 @@ test('#1060: summarizeNodeCommandHint redacts credentials and queryWindowsNodeLo
 // 4. Detached PowerShell handoff planner & spawner + zero shell injection
 // ---------------------------------------------------------------------------
 
-test('#1060: buildWindowsNodeHandoffPlan and spawnWindowsNodeHandoff enforce strict argv, trusted winget.exe, shell: false, detached: true, unref()', async () => {
+test('#1060: buildWindowsNodeHandoffPlan and spawnWindowsNodeHandoff enforce strict argv, trusted winget.exe, shell: false, supervised launch, unref()', async () => {
   const row = makeWinWingetNodeRow();
   const plan = buildWindowsNodeHandoffPlan(row, {
     platform: 'win32',
@@ -408,7 +408,7 @@ test('#1060: buildWindowsNodeHandoffPlan and spawnWindowsNodeHandoff enforce str
   assert.equal(plan.mode, 'detached-powershell');
   assert.equal(plan.command, PWSH_EXE);
   assert.equal(plan.wingetExe, WINGET_EXE);
-  assert.deepEqual(plan.args, ['-NoProfile', '-NoLogo', '-Command', WINDOWS_NODE_HANDOFF_SCRIPT]);
+  assert.deepEqual(plan.args, ['-NoProfile', '-NoLogo', '-NonInteractive', '-Command', WINDOWS_NODE_HANDOFF_SCRIPT]);
   assert.equal(plan.handoffEnv.HM_HANDOFF_PARENT_PID, '9876');
   assert.equal(plan.handoffEnv.HM_HANDOFF_PS_EXE, PWSH_EXE);
   assert.equal(plan.handoffEnv.HM_HANDOFF_CMD, 'winget');
@@ -448,7 +448,7 @@ test('#1060: buildWindowsNodeHandoffPlan and spawnWindowsNodeHandoff enforce str
   assert.equal(dryRes.dryRun, true);
   assert.equal(dryRes.handedOff, false);
 
-  // Live spawn verifies detached: true, shell: false, env vars, worker.pid reporting, and unref() after exit 0.
+  // Live spawn verifies supervised bootstrap, shell: false, env vars, worker.pid reporting, and unref() after exit 0.
   let captured = null;
   let spawnedChild = null;
   const liveRes = await spawnWindowsNodeHandoff(plan, {
@@ -465,8 +465,9 @@ test('#1060: buildWindowsNodeHandoffPlan and spawnWindowsNodeHandoff enforce str
   assert.equal(liveRes.handedOff, true);
   assert.equal(liveRes.pid, 7788, 'must report worker.pid rather than exited bootstrapper PID');
   assert.equal(captured.cmd, PWSH_EXE);
-  assert.deepEqual(captured.args, ['-NoProfile', '-NoLogo', '-Command', WINDOWS_NODE_HANDOFF_SCRIPT]);
-  assert.equal(captured.opts.detached, true);
+  assert.deepEqual(captured.args, ['-NoProfile', '-NoLogo', '-NonInteractive', '-Command', WINDOWS_NODE_HANDOFF_SCRIPT]);
+  assert.equal(captured.opts.detached, false);
+  assert.equal(captured.opts.windowsHide, true);
   assert.equal(captured.opts.shell, false);
   assert.deepEqual(captured.opts.stdio, ['ignore', 'ignore', 'pipe']);
   assert.equal(captured.opts.env.HM_HANDOFF_PARENT_PID, '9876');
@@ -643,7 +644,7 @@ test('#1060: spawnWindowsNodeHandoff refuses tampered args, injected commands, i
 
   // Tampered PowerShell script argument.
   const tamperedScript = await spawnWindowsNodeHandoff(
-    { ...plan, args: ['-NoProfile', '-NoLogo', '-Command', 'Start-Process calc.exe'] },
+    { ...plan, args: [...plan.args.slice(0, -1), 'Start-Process calc.exe'] },
     { spawnFn }
   );
   assert.equal(tamperedScript.ok, false);
