@@ -374,7 +374,7 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | Symbol | Boundary |
 | --- | --- |
 | `queryWindowsNodeLockHolders` | Queries running Windows node.exe processes via trusted PowerShell (shell: false, -NoProfile -NonInteractive, static script) to warn about MSI lock holders before detached handoff. |
-| `spawnWindowsNodeHandoff` | Spawns a detached PowerShell helper (shell: false, detached: true, unref) that opens an interactive console, waits for hm to exit and acknowledge the gate file, and runs the exact allowlisted winget.exe Node.js upgrade argv. |
+| `spawnWindowsNodeHandoff` | Runs a noninteractive PowerShell bootstrapper (shell: false) that starts a separate interactive worker. The worker waits for hm to exit and checks the gate token before running the exact allowlisted winget.exe Node.js upgrade argv. |
 
 ### [`src/platform.js`](../src/platform.js)
 
