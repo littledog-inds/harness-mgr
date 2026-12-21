@@ -16,6 +16,7 @@ import {
 import {
   MAX_FEED_BYTES,
   attachDiscoverFeeds,
+  buildProposeCatalogUrl,
   fetchAndValidateFeed,
   filterDiscoverByFeed,
   formatSignalBadges,
@@ -201,7 +202,11 @@ test('#1466: only item IDs use the 80-character Feed JSON v1 limit', () => {
   const validate = (fields) => validateFeedPayload({ ...feed, items: [{ ...item, ...fields }] });
   for (const length of [49, 50, 80]) {
     const id = 'a'.repeat(length);
-    assert.equal(validate({ id }).feed?.items[0].id, id);
+    const accepted = validate({ id }).feed?.items[0];
+    assert.equal(accepted?.id, id);
+    const feedId = 'b'.repeat(49);
+    const proposal = new URL(buildProposeCatalogUrl(accepted, feedId));
+    assert.ok(proposal.searchParams.get('body').includes(`\`${id}\` from \`${feedId}\``));
   }
   for (const id of ['a'.repeat(81), 'bad/id', 'Constructor', '__proto__']) {
     assert.equal(validate({ id }).ok, false, id);
