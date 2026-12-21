@@ -2,7 +2,7 @@
 
 import { IS_WIN } from '../../platform.js';
 import { theme, sanitizeText } from '../../ansi.js';
-import { HM_RELEASES_URL } from '../../app-version.js';
+import { HM_RELEASES_URL, HM_WINGET_UPGRADE_HINT } from '../../app-version.js';
 import { attachDesktopApps } from '../../desktop.js';
 import { attachProcessInfo } from '../../processes.js';
 import { recordTuiActivity } from './activity.js';
@@ -201,8 +201,8 @@ export function createSystemActions(ctx) {
         ? su.canSelfUpdate
         : installMode === 'git' || installMode === 'release' || installMode === 'npm';
     if (!canSelfUpdate) {
-      if (installMode === 'homebrew') {
-        setNotice('info', 'Managed by Homebrew — run: brew update && brew upgrade harness-mgr');
+      if (installMode === 'homebrew' || installMode === 'winget') {
+        setNotice('info', installMode === 'winget' ? HM_WINGET_UPGRADE_HINT : 'Managed by Homebrew — run: brew update && brew upgrade harness-mgr');
         render();
         return;
       }

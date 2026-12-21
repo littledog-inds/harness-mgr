@@ -1,3 +1,4 @@
+import { HM_WINGET_UPGRADE_HINT } from '../app-version.js';
 import { warningFields } from '../knowledge-consumers.js';
 /**
  * Dry-run and check preview builders and formatters for `hm update` (#935).
@@ -226,6 +227,9 @@ export function describeSelfUpdateCommand(check) {
     const ver = check?.latestVersion ? `v${cleanSingleLine(String(check.latestVersion))}` : 'latest';
     const label = `Download and install hm ${ver} release archive`;
     return { automated: true, command: label, cmd: null, args: [], label };
+  }
+  if (mode === 'winget') {
+    return { automated: false, command: null, cmd: null, args: [], label: HM_WINGET_UPGRADE_HINT };
   }
   if (mode === 'homebrew') {
     return { automated: false, command: null, cmd: null, args: [], label: 'brew upgrade harness-mgr' };

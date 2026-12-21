@@ -716,6 +716,54 @@ test('runSelfUpdate: updates global npm install via verified npm root -g, privat
   assert.equal(badNpmRes.ok, false);
 });
 
+test('#1415: WinGet portable installs get manual upgrade guidance only on Windows', async (t) => {
+  const { buildSelfUpdatePreview } = await import('../../src/cli/update-plan.js');
+  const root = createTempDir(t);
+  function portable(dir, name = 'harness-mgr') {
+    const installDir = path.join(root, dir);
+    fs.mkdirSync(installDir, { recursive: true });
+    fs.writeFileSync(path.join(installDir, 'package.json'), JSON.stringify({ name, version: '2.5.0' }));
+    return installDir;
+  }
+  const packageDir = 'LittleDogInds.HarnessManager_Microsoft.Winget.Source_8wekyb3d8bbwe';
+  const user = portable(`Microsoft/WinGet/Packages/${packageDir}`);
+  const machine = portable('Program Files/WINGET/packages/littledoginds.harnessmanager__DefaultSource');
+  const hint = 'Run `winget source update` then `winget upgrade --id LittleDogInds.HarnessManager --exact`.';
+  for (const installDir of [user, machine]) {
+    const info = detectInstallMode(installDir, { isWin: true });
+    assert.equal(info.mode, 'winget');
+    assert.equal(info.canSelfUpdate, false);
+    const lines = [];
+    const res = await runSelfUpdate((line) => lines.push(line), {
+      installDir, platform: 'win32', force: true, runCommand: assert.fail, execCapture: assert.fail,
+    });
+    assert.equal(res.manual, true);
+    assert.equal(res.mode, 'winget');
+    assert.equal(res.afterVer, res.beforeVer);
+    assert.ok(lines.includes(hint));
+    const check = { installMode: info.mode, updateAvailable: true };
+    const preview = buildSelfUpdatePreview(check);
+    assert.deepEqual(preview.planned, []);
+    assert.equal(preview.manualTargets[0].command, null);
+    assert.equal(preview.manualTargets[0].label, hint);
+    assert.equal(buildSelfUpdatePreview({ ...check, updateAvailable: false }).manualTargets.length, 0);
+  }
+  for (const installDir of [
+    portable(`portable/Packages/${packageDir}`),
+    portable('WinGet/Packages/LittleDogInds.HarnessManagerOther_source'),
+    portable('WinGet/Packages/LittleDogInds.HarnessManager_'),
+    portable(`WinGet/Packages/${packageDir}`, 'unrelated'),
+  ]) {
+    assert.equal(detectInstallMode(installDir, { isWin: true }).mode, 'manual');
+  }
+  for (const [platform, env] of [['darwin', {}], ['linux', {}], ['linux', { WSL_DISTRO_NAME: 'test' }]]) {
+    const lines = [];
+    const res = await runSelfUpdate((line) => lines.push(line), { installDir: user, platform, env });
+    assert.equal(res.mode, 'manual');
+    assert.ok(!lines.join(' ').includes('winget source update'));
+  }
+});
+
 test('runSelfUpdate: refuses unmanaged manual directory cleanly', async (t) => {
   const root = createTempDir(t, 'hm-212-manual-');
   const manualDir = path.join(root, 'manual-app');
@@ -805,6 +853,14 @@ test('TUI confirmSelfUpdate: opens in-place confirmation modal for release and n
   assert.match(state.confirm.lines.join('\n'), /npm install -g harness-mgr@2\.6\.0/);
   await state.confirm.onConfirm();
   assert.equal(selfUpdateCalls.length, 2);
+
+  // WinGet users upgrade outside hm, without a browser or an in-place update.
+  state.confirm = null;
+  state.selfUpdate = { updateAvailable: true, installMode: 'winget', canSelfUpdate: false };
+  actions.confirmSelfUpdate();
+  assert.equal(state.confirm, null);
+  assert.equal(openedUrls.length, 0);
+  assert.match(state.notice.text, /winget source update.*winget upgrade --id LittleDogInds\.HarnessManager --exact/);
 
   // 3. Manual install opens release page in browser
   state.confirm = null;

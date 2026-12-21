@@ -1685,7 +1685,7 @@ Install-mode classification, release version checks, and verified in-place upgra
 
 | Symbol | Boundary |
 | --- | --- |
-| `detectInstallMode` | Classifies the active hm installation (git, homebrew, release, global npm, or manual) using checkout, Cellar, and release ownership markers. |
+| `detectInstallMode` | Classifies the active hm installation using Git, Homebrew, WinGet, release installer, and global npm markers. WinGet paths select manual upgrade guidance only. |
 
 ### [`src/self-update/npm-staging.js`](../src/self-update/npm-staging.js)
 

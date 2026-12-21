@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { isOfflineMode } from '../net.js';
-import { HM_RELEASES_URL } from '../app-version.js';
+import { HM_RELEASES_URL, HM_WINGET_UPGRADE_HINT } from '../app-version.js';
 import { captureSubprocess as execCapture } from '../subprocess.js';
 import { runStreamingCommand } from '../updater.js';
 import { REPO_ROOT, sanitizeSemver } from './constants.js';
@@ -113,6 +113,11 @@ export async function runSelfUpdate(onLine = () => {}, opts = {}) {
       execCap,
       useCustomExec,
     });
+  }
+
+  if (installInfo.mode === 'winget') {
+    onLine(HM_WINGET_UPGRADE_HINT, true);
+    return { ok: false, mode: 'winget', manual: true, beforeVer, afterVer: beforeVer, releaseUrl: HM_RELEASES_URL };
   }
 
   if (installInfo.mode === 'homebrew') {

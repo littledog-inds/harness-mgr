@@ -14,6 +14,17 @@ This directory contains WinGet 1.6 multi-file manifests and the thin native Wind
   - Prereleases use the same minimum as their target release.
 - `launcher/hm-launcher.cs`: zero-dependency native Windows PE launcher source compiled to `hm.exe` for `x64` (`0x8664`) and `arm64` (`0xaa64`), with Job Object child-lifetime binding (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`)
 
+## Upgrade after a release
+
+WinGet can cache an older catalog for up to an hour. Once the new version reaches the WinGet catalog, exit `hm` and run these commands in PowerShell.
+
+```powershell
+winget source update
+winget upgrade --id LittleDogInds.HarnessManager --exact
+```
+
+The refresh cannot install a version while its manifest PR still awaits approval.
+
 ## Automated Release Pipeline
 
 Tagged releases in [`.github/workflows/release.yml`](../../.github/workflows/release.yml) automate Windows portable zip builds and WinGet manifest publishing:
@@ -24,8 +35,8 @@ Tagged releases in [`.github/workflows/release.yml`](../../.github/workflows/rel
    - `harness-mgr-v<version>-win-arm64.zip`
    Starting with v2.15.0, WinGet uses byte-identical copies named `harness-mgr-v<version>-winget-x64.zip` and `harness-mgr-v<version>-winget-arm64.zip`. Earlier releases use the portable filenames in their manifests.
 3. **Checksums and provenance.** The release workflow records all four ZIPs in `SHA256SUMS.txt`, attests them with `actions/attest-build-provenance`, and uploads them to the GitHub Release.
-4. **Post-release verification:** On `windows-latest`, `post-release-verify` downloads the published zip, verifies its SHA-256, smoke-tests `hm.exe --version` and `hm.ps1 --version`, renders synchronized manifests via `scripts/update-winget-manifests.mjs`, and runs `winget validate`.
-5. **Automated `winget-pkgs` PR (`winget-publish`):** On stable releases, when repository secret `WINGET_GITHUB_TOKEN` (a fine-grained or classic PAT with `public_repo` scope for a fork of `microsoft/winget-pkgs`) is configured, the `winget-publish` job validates the rendered manifests and runs `wingetcreate submit`. When `WINGET_GITHUB_TOKEN` is not configured, the job skips cleanly with a notice.
+4. **Post-release verification:** On `windows-latest`, `winget-verify` downloads the published zip, verifies its SHA-256, smoke-tests `hm.exe --version` and `hm.ps1 --version`, renders synchronized manifests via `scripts/update-winget-manifests.mjs`, and runs `winget validate`. It also installs and uninstalls the package with WinGet.
+5. **Automated `winget-pkgs` PR (`winget-publish`):** Only `release` and `winget-verify` gate submission. On stable releases, when repository secret `WINGET_GITHUB_TOKEN` (a fine-grained or classic PAT with `public_repo` scope for a fork of `microsoft/winget-pkgs`) is configured, the `winget-publish` job validates the rendered manifests and runs `wingetcreate submit`. When `WINGET_GITHUB_TOKEN` is not configured, the job skips cleanly with a notice.
 
 ## Manual Submission (from Published Release Assets)
 

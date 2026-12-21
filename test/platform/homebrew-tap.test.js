@@ -429,7 +429,7 @@ test('#252: release.yml homebrew-bump job is guarded, retry-safe, CodeQL-safe, a
   const nextJobIdx = releaseYml.slice(jobIdx + 1).search(/\n  [a-z][a-z0-9-]*:\n/);
   const jobBlock = nextJobIdx === -1 ? releaseYml.slice(jobIdx) : releaseYml.slice(jobIdx, jobIdx + 1 + nextJobIdx);
 
-  assert.ok(jobBlock.includes('needs: [release, post-release-verify]'));
+  assert.ok(jobBlock.includes('needs: [release, post-release-verify, winget-verify]'));
   assert.ok(jobBlock.includes("if: needs.release.outputs.prerelease != 'true'"));
   assert.ok(jobBlock.includes('contents: read'));
   assert.ok(jobBlock.includes('persist-credentials: false'));
