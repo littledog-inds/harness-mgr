@@ -852,7 +852,7 @@ export async function resolveNodeRuntime(opts = {}) {
     now,
     platform,
   });
-  return withBundleAdvice(report, { ...opts, platform, env, execPath: resolvedExecPath });
+  return withBundleAdvice(report, { ...opts, platform, env, execPath });
 }
 
 /**

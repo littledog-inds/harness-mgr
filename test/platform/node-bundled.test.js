@@ -107,6 +107,10 @@ test('#1433: app-specific embedded paths qualify but ordinary project, manager a
     assert.equal(report.manager.id, 'bundled');
     assert.equal(report.bundledOnly, true);
     assert.match(report.upgrade.notes[0], /bundled by another app/);
+    const [item] = collectNodeRuntimeItems(report);
+    const fix = planNodeUpgradeFix(item);
+    assert.match(fix.reason, /bundled by another app.*Leave the bundle intact/);
+    assert.doesNotMatch(fix.reason, /upgrade Node.js with/);
   }
   for (const file of ['/opt/node/bin/node', '/fixture/projects/editor/node/bin/node', '/usr/bin/node',
     '/fixture/.nvm/versions/node/v26.0.0/bin/node', '/opt/editor/embedded/../bin/node']) {
@@ -276,7 +280,7 @@ test('#1413: reject unsafe roots, unknown versions, changed files and links', ()
   assert.doesNotMatch(bundledNodeAdvice(opts), /Found Node|hm.cmd pins/);
   assert.ok(opts.fsOps.calls.every(file => !/remote|escape|other/.test(file)));
   const linked = windows({ [tools + '\\node-26.1.0\\node.exe']: 'node' });
-  linked.fsOps.realpathSync.native = () => 'C:\\outside\\node.exe';
+  linked.fsOps.realpathSync.native = file => file === linked.execPath ? file : 'C:\\outside\\node.exe';
   assert.doesNotMatch(bundledNodeAdvice(linked), /Found Node/);
 });
 
@@ -303,7 +307,9 @@ test('#1413: the CLI reports shadowing before dispatch on Node 22 and keeps proj
       [active + '\\hm.cmd']: npmShim,
     })}, true);
     globalThis.fixture = io;
+    delete String.prototype.replaceAll;
     registerHooks({ resolve(specifier, context, next) {
+      if (process.argv[2] === 'help' && specifier.endsWith('/node-bundled.js')) throw new Error('probe unavailable');
       if (specifier === 'node:fs' && context.parentURL?.endsWith('/src/node-bundled.js')) {
         const source = "import { constants } from 'node:fs'; export default { constants, ...globalThis.fixture };";
         return { shortCircuit: true, url: 'data:text/javascript,' + encodeURIComponent(source) };
@@ -311,7 +317,7 @@ test('#1413: the CLI reports shadowing before dispatch on Node 22 and keeps proj
       return next(specifier, context);
     } });
   `;
-  for (const args of [['doctor'], ['doctor', '--project'], ['--version'], ['status']]) {
+  for (const args of [['doctor'], ['doctor', '--project'], ['--version'], ['status'], ['help']]) {
     const fixture = args[0] === 'status' ? preload.replace('node-26.0.0', 'node-22.0.0') : preload;
     const res = spawnSync(process.execPath, ['--import', 'data:text/javascript,' + encodeURIComponent(fixture), script, ...args], {
       shell: false, encoding: 'utf8', timeout: 15000,
@@ -331,7 +337,10 @@ test('#1413: the CLI reports shadowing before dispatch on Node 22 and keeps proj
       assert.match(res.stderr, /hm.cmd pins/);
       assert.equal(res.stderr.split('npm install -g harness-mgr@latest').length, 2);
       assert.doesNotMatch(res.stderr, /Upgrade Node.js at|Found Node/);
-    } else assert.doesNotMatch(res.stderr, /Hermes|hm\.cmd/);
+    } else {
+      assert.match(res.stderr, /requires Node.js >= 26.0.0/);
+      assert.doesNotMatch(res.stderr, /Hermes|hm\.cmd|probe unavailable/);
+    }
   }
 });
 
@@ -380,4 +389,18 @@ test('#1413: Homebrew revisions retain their disk path and other profiles do not
   assert.ok(note.includes('v26.1.0 at ' + exe));
   assert.ok(note.includes('/Users/<user>/.hermes/node/bin/node'));
   assert.doesNotMatch(note, /fixture|~\//);
+});
+
+test('#1433: startup and both Doctor probes recognize Windows aliases without following linked shims', async () => {
+  const alias = 'C:\\Alias';
+  const opts = windows({ [active + '\\hm.cmd']: pinned }, { Path: alias });
+  opts.execPath = alias + '\\node.exe';
+  opts.realpathSync = opts.fsOps.realpathSync.native = file => file.replace(alias, active);
+  assert.match(inspectBundledNode(opts).advice, /hm\.cmd pins/);
+  for (const report of [detectNodeRuntimeSync(opts), await resolveNodeRuntime(opts)]) {
+    assert.equal(report.bundledOnly, true);
+    assert.match(report.upgrade.notes[0], /hm\.cmd pins/);
+  }
+  const offPath = windows({ [active + '\\hm.cmd']: pinned }, { Path: 'C:\\bin' });
+  assert.match(inspectBundledNode(offPath).advice, /could not determine.*If it pins/);
 });

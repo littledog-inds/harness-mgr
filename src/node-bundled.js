@@ -120,7 +120,15 @@ function localFiles(io, key) {
       return false;
     }
   }
-  return { stat, read, versions, exists };
+  function matchesActiveDir(dir, active) {
+    if (key(dir) === key(active)) return true;
+    try {
+      return key(io.realpathSync.native(dir)) === key(active);
+    } catch {
+      return false;
+    }
+  }
+  return { stat, read, versions, exists, matchesActiveDir };
 }
 
 // Windows MSI installs need not include headers. Read the FileVersion string in the
@@ -152,7 +160,7 @@ function pinsSiblingNode(text) {
       lines.some(line => /(?:^|[ &])"?%_prog%"?[ \t]/.test(line) && !/^(?:@?rem\b|::)/.test(line)));
 }
 
-function pinnedShim(dirs, active, io, key, isWin) {
+function pinnedShim(dirs, active, io, isWin) {
   const p = isWin ? path.win32 : path.posix;
   const name = isWin ? 'hm.cmd' : 'hm';
   const shim = p.join(active, name);
@@ -165,19 +173,20 @@ function pinnedShim(dirs, active, io, key, isWin) {
   for (const dir of dirs) {
     if (!dir) return unreadable ? 'unreadable' : 'unknown'; // Unsafe or truncated PATH, so we cannot determine precedence.
     if (isWin && ['hm.com', 'hm.exe', 'hm.bat'].some(file => io.exists(p.join(dir, file)))) return null;
-    if (key(dir) === key(active)) {
+    if (io.matchesActiveDir(dir, active)) {
       if (unreadable) return 'unreadable';
       return isWin ? 'hm.cmd pins %~dp0\\node.exe.' : 'hm pins $basedir/node.';
     }
     if (io.exists(p.join(dir, name))) return null;
   }
-  return null;
+  // An absolute invocation may still run this shim even when its directory is off PATH.
+  return unreadable ? 'unreadable' : 'unknown';
 }
 
 /**
  * One read-only probe for startup and Doctor. Prefer an existing supported LTS to a new install.
  * @param {{platform?: string, execPath?: string, env?: Record<string,string|undefined>, homedir?: string|null,
- *   localAppDataDir?: string|null, fsOps?: typeof fs, activeMajor?: number, downlevel?: boolean}} [opts]
+ *   localAppDataDir?: string|null, fsOps?: typeof fs, realpathSync?: ((path:string) => string)|null, activeMajor?: number, downlevel?: boolean}} [opts]
  */
 export function inspectBundledNode(opts = {}) {
   const { platform = process.platform, env = process.env, execPath = process.execPath, fsOps = fs } = opts;
@@ -199,8 +208,17 @@ export function inspectBundledNode(opts = {}) {
   const inHome = rel => sub(home, rel);
   const winLocal = opts.localAppDataDir || get('LOCALAPPDATA') || inHome('AppData/Local');
   const xdgData = get('XDG_DATA_HOME') || inHome('.local/share');
-  const target = local(isWin ? stripExtendedWinDrivePrefix(execPath) : execPath);
-  const norm = file => key(file).replaceAll('\\', '/');
+  const norm = file => key(file).replace(/\\/g, '/');
+  // Check the raw process path above, then resolve it here for both sync and async callers.
+  const localFile = file => local(isWin ? stripExtendedWinDrivePrefix(file) : file);
+  let target = localFile(execPath);
+  if (!target) return null;
+  try {
+    const resolve = fsOps === fs ? fs.realpathSync.native : opts.realpathSync ?? fsOps.realpathSync.native;
+    target = localFile(resolve(target));
+  } catch {
+    // Keep the literal path if the running binary has moved.
+  }
   if (!target) return null;
   function bundleOwner(file) {
     if (isHermesBundledNode({ target: file, isWin, envGet: get, inHome, xdgData, winLocal, norm })) return 'Hermes Agent';
@@ -215,7 +233,7 @@ export function inspectBundledNode(opts = {}) {
   const entries = get('PATH').split(p.delimiter, 49);
   const dirs = entries.slice(0, 48).filter(dir => !isWin || dir !== '').map(dir => local(dir.replace(/^"|"$/g, '')));
   if (entries.length > 48) dirs.push(''); // Preserve uncertainty without probing beyond the cap.
-  const pinned = downlevel ? pinnedShim(dirs, active, io, key, isWin) : null;
+  const pinned = downlevel ? pinnedShim(dirs, active, io, isWin) : null;
   const candidates = new Map();
   // Prefer explicit install roots over arbitrary PATH entries.
   function add(dir, version = '', sibling = false) {
