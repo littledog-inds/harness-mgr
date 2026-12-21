@@ -161,6 +161,24 @@ test('#1433: PATH aliases to the active app and other app bundles do not count a
   }
 });
 
+test('#1433: older Hermes tools on PATH are bundled, including aliases', async () => {
+  const winDir = tools + '\\node-22.1.0-win-x64';
+  const bin = '/fixture/.hermes/tools/node-v22.1.0-linux-x64/bin';
+  const mac = posix('darwin', { '/usr/local/bin/node': 'link', '/fixture/.hermes/tools/node-24.0.0/bin/node': 'binary' });
+  mac.fsOps.realpathSync.native = file => file === '/usr/local/bin/node' ? '/fixture/.hermes/tools/node-24.0.0/bin/node' : file;
+  for (const opts of [
+    windows({ [winDir + '\\node.exe']: 'binary' }, { Path: active + ';' + winDir }),
+    posix('linux', { [bin + '/node']: 'binary' }, { PATH: bin }),
+    mac,
+  ]) {
+    assert.equal(inspectBundledNode(opts)?.bundledOnly, true, opts.platform);
+    for (const report of [detectNodeRuntimeSync(opts), await resolveNodeRuntime(opts)]) {
+      assert.equal(report.bundledOnly, true, opts.platform);
+      assert.match(collectNodeRuntimeItems(report)[0].detail, /no standalone Node.js/);
+    }
+  }
+});
+
 test('#1433: a newer LTS takes precedence over standalone install advice, including a pinned shim', async () => {
   for (const file of [tools + '\\node-26.1.0\\node.exe', 'C:\\Data\\Volta\\tools\\image\\node\\26.1.0\\node.exe']) {
     const opts = windows({ [active + '\\hm.cmd']: pinned, [file]: 'binary' });

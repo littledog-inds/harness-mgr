@@ -60,6 +60,8 @@ function installAdvice(platform, owner, warning) {
     ' Check `node -v` and make sure `npm prefix -g` points to the standalone prefix. Reinstall harness-mgr with `npm install -g harness-mgr@latest`.';
 }
 
+const VERSION_DIR = /^(?:node-)?v?\d{1,3}\.\d{1,9}\.\d{1,9}(?:_\d{1,3}|-(?:win|linux|darwin)-(?:x64|arm64|x86))?$/;
+
 // Only probe canonical local paths. Recheck identity on the descriptor before reading any bytes.
 function localFiles(io, key) {
   function stat(file) {
@@ -100,7 +102,7 @@ function localFiles(io, key) {
         for (let i = 0; i < 64; i++) {
           const entry = dir.readSync();
           if (!entry) break;
-          if (entry.isDirectory() && /^(?:node-)?v?\d{1,3}\.\d{1,9}\.\d{1,9}(?:_\d{1,3}|-(?:win|linux|darwin)-(?:x64|arm64|x86))?$/.test(entry.name)) {
+          if (entry.isDirectory() && VERSION_DIR.test(entry.name)) {
             names.push(entry.name);
           }
         }
@@ -247,7 +249,16 @@ export function inspectBundledNode(opts = {}) {
     }
   }
   const prefix = p.basename(active) === 'bin' ? p.dirname(active) : active;
-  if (downlevel) scan(sub(p.dirname(prefix), 'tools'), '', true);
+  const tools = sub(p.dirname(prefix), 'tools');
+  if (downlevel) scan(tools, '', true);
+  // PATH can also reach older app tools that the supported-LTS scan skips.
+  function bundledCandidate(file) {
+    if (bundleOwner(file)) return true;
+    const dir = p.dirname(file);
+    if (!tools || (!isWin && p.basename(dir) !== 'bin')) return false;
+    const versionDir = isWin ? dir : p.dirname(dir);
+    return key(p.dirname(versionDir)) === key(tools) && VERSION_DIR.test(p.basename(versionDir));
+  }
   if (isWin) {
     for (const root of listMachineProgramFilesRoots(env)) add(sub(root, 'nodejs'));
     for (const root of [get('SCOOP'), inHome('scoop'), get('SCOOP_GLOBAL'), sub(get('ProgramData') || 'C:\\ProgramData', 'scoop')]) {
@@ -294,13 +305,13 @@ export function inspectBundledNode(opts = {}) {
   for (const { dir, version: hint, sibling } of candidates.values()) {
     const exe = p.join(dir, isWin ? 'node.exe' : 'node');
     const st = io.stat(exe);
-    const bundled = sibling || Boolean(bundleOwner(exe));
+    const bundled = sibling || bundledCandidate(exe);
     if (!st) {
       // A linked installation can disprove absence, but never read metadata through it.
       if (!bundled && io.exists(exe)) {
         try {
-          const resolved = local(fsOps.realpathSync.native(exe));
-          if (resolved && !bundleOwner(resolved) && executable(io.stat(resolved))) standalone = true;
+          const resolved = localFile(fsOps.realpathSync.native(exe));
+          if (resolved && !bundledCandidate(resolved) && executable(io.stat(resolved))) standalone = true;
         } catch {
           // Broken link.
         }
