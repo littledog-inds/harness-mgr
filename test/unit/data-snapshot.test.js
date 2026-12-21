@@ -97,7 +97,7 @@ test('release compares both knowledge sources at the pin and standalone sync pre
     'https://api.github.com/repos/littledog-inds/harness-mgr-data/contents/knowledge.json?ref=' + sha]);
   bodies.set('knowledge.json', bodies.get('knowledge.json') + ' ');
   await assert.rejects(run('release'), /drift/);
-  await assert.rejects(run('sync'), /data:snapshot/);
+  for (const mode of ['dry-run', 'sync']) await assert.rejects(run(mode), /data:snapshot/);
   assert.equal(verifySnapshot(root).sourceCommit, sha);
 });
 

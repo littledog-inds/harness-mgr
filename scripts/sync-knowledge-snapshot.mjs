@@ -86,8 +86,8 @@ export async function syncKnowledgeSnapshot({
   }
   if (catalogIdentity(dir) !== identity) throw new SnapshotError('Catalog directory changed during sync');
   if (digest === expectedHash) return 'current';
-  if (mode === 'dry-run') return 'would update';
   if (pinned || hasManifest()) throw new SnapshotError('Snapshot drift. Update the complete pin with npm run data:snapshot');
+  if (mode === 'dry-run') return 'would update';
   if (mode !== 'sync') throw new SnapshotError('Snapshot drift. Run node scripts/sync-knowledge-snapshot.mjs');
   writeFileAtomic(file, bytes, { mode: 0o600, mkdir: false, expectedHash });
   return 'updated';
