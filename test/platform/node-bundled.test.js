@@ -219,3 +219,27 @@ test('#1413: a stale Windows install directory cannot override an older FileVers
   const resource = Buffer.from('VS_VERSION_INFO\0Node.js\0FileVersion\0' + '22.1.0\0', 'utf16le');
   assert.equal(bundledNodeAdvice(windows({ [file]: resource })), null);
 });
+
+test('#1413: empty Windows entries do not hide a pin, and uncertain shim precedence keeps conditional reinstall advice', () => {
+  const files = { [active + '\\hm.cmd']: pinned, [tools + '\\node-26.1.0\\node.exe']: 'node' };
+  assert.match(bundledNodeAdvice(windows(files, { Path: 'C:\\bin;;' + active })), /hm\.cmd pins/);
+  for (const Path of ['C:\\bin;'.repeat(48) + active, '\\\\remote\\share;' + active, '%ROOT%;' + active]) {
+    const opts = windows(files, { Path });
+    const note = bundledNodeAdvice(opts);
+    assert.match(note, /could not determine.*reordering PATH alone will not switch.*Reinstall harness-mgr/);
+    assert.doesNotMatch(note, /hm\.cmd pins/);
+    assert.ok(opts.fsOps.calls.every(file => !file.includes('remote')));
+  }
+  assert.match(bundledNodeAdvice(windows({ [active + '\\hm.cmd']: pinned }, { Path: '%ROOT%;' + active })), /Reinstall/);
+});
+
+test('#1413: Homebrew revisions retain their disk path and other profiles do not map to the current home', () => {
+  const exe = '/opt/homebrew/Cellar/node/26.1.0_1/bin/node';
+  const note = bundledNodeAdvice({
+    platform: 'darwin', execPath: '/Users/fixture/.hermes/node/bin/node',
+    env: { HOME: '/Users/current', PATH: '/usr/bin' }, fsOps: tree({ [exe]: 'node' }),
+  });
+  assert.ok(note.includes('v26.1.0 at ' + exe));
+  assert.ok(note.includes('/Users/<user>/.hermes/node/bin/node'));
+  assert.doesNotMatch(note, /fixture|~\//);
+});

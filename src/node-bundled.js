@@ -82,7 +82,7 @@ function localFiles(io, key) {
         for (let i = 0; i < 64; i++) {
           const entry = dir.readSync();
           if (!entry) break;
-          if (entry.isDirectory() && /^(?:node-)?v?\d{1,3}\.\d{1,9}\.\d{1,9}(?:-(?:win|linux|darwin)-(?:x64|arm64|x86))?$/.test(entry.name)) {
+          if (entry.isDirectory() && /^(?:node-)?v?\d{1,3}\.\d{1,9}\.\d{1,9}(?:_\d{1,3}|-(?:win|linux|darwin)-(?:x64|arm64|x86))?$/.test(entry.name)) {
             names.push(entry.name);
           }
         }
@@ -137,7 +137,7 @@ function pinsSiblingNode(text) {
 function pinnedShim(dirs, active, io, key, isWin) {
   const p = isWin ? path.win32 : path.posix;
   for (const dir of dirs) {
-    if (!dir) return null; // Precedence is unknown beyond an unsafe search directory.
+    if (!dir) return 'unknown'; // Unsafe or truncated PATH, so we cannot determine precedence.
     if (isWin && ['hm.com', 'hm.exe', 'hm.bat'].some(name => io.exists(p.join(dir, name)))) return null;
     const shim = p.join(dir, isWin ? 'hm.cmd' : 'hm');
     if (!io.exists(shim)) continue;
@@ -180,7 +180,9 @@ export function bundledNodeAdvice(opts = {}) {
 
   const io = localFiles(fsOps, key);
   const active = p.dirname(target);
-  const dirs = get('PATH').split(p.delimiter, 48).map(dir => local(dir.replace(/^"|"$/g, '')));
+  const entries = get('PATH').split(p.delimiter, 49);
+  const dirs = entries.slice(0, 48).filter(dir => !isWin || dir !== '').map(dir => local(dir.replace(/^"|"$/g, '')));
+  if (entries.length > 48) dirs.push(''); // Preserve uncertainty without probing beyond the cap.
   const pinned = pinnedShim(dirs, active, io, key, isWin);
   const candidates = new Map();
   // Prefer explicit install roots over arbitrary PATH entries.
@@ -190,7 +192,7 @@ export function bundledNodeAdvice(opts = {}) {
   function scan(root, suffix = '') {
     if (!local(root)) return;
     for (const name of io.versions(root)) {
-      const version = name.replace(/^(?:node-)?v?/, '').split('-')[0];
+      const version = name.replace(/^(?:node-)?v?/, '').split(/[-_]/)[0];
       if (supportsNode(version)) add(p.join(root, name, suffix, isWin ? '' : 'bin'), version);
     }
   }
@@ -237,12 +239,16 @@ export function bundledNodeAdvice(opts = {}) {
   }
   function display(file) {
     if (home && key(file).startsWith(key(home) + p.sep)) return (isWin ? '%USERPROFILE%' : '~') + file.slice(home.length);
-    return file.replace(/^(?:[a-z]:\\Users\\|\/(?:Users|home)\/)[^\\/]+/i, isWin ? '%USERPROFILE%' : '~');
+    return file.replace(/^([a-z]:\\Users\\|\/(?:Users|home)\/)[^\\/]+/i, '$1<user>');
   }
   if (!found && !pinned) return null;
+  if (!found && pinned === 'unknown' && !io.exists(p.join(active, isWin ? 'hm.cmd' : 'hm'))) return null;
   const summary = 'Node.js is bundled by Hermes Agent at ' + display(target) + '.' + found;
   if (!pinned) return summary + ' Put the supported Node.js directory first on PATH.';
-  return summary + ' ' + pinned + ' Reordering PATH alone will not switch the Node.js runtime that runs hm.' +
+  const warning = pinned === 'unknown'
+    ? 'Doctor could not determine which shim runs hm. If it pins the bundled Node.js, reordering PATH alone will not switch the runtime.'
+    : pinned + ' Reordering PATH alone will not switch the Node.js runtime that runs hm.';
+  return summary + ' ' + warning +
     ' 1. Put Node ' + MIN_NODE_MAJOR + ' LTS first on PATH (install it if needed).' +
     ' 2. Reinstall harness-mgr into that prefix. Check `npm prefix -g` points there before running `npm install -g harness-mgr`.';
 }
