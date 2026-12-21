@@ -1,3 +1,4 @@
+import { renderFleet } from './fleet.js';
 import { SHORTCUTS, activeKey } from '../keybindings.js';
 import { BREAKPOINTS, MIN_WIDTH } from './layout.js';
 import { addActionMenuHitRegions } from './action-menu-modal.js';
@@ -639,6 +640,7 @@ function stackedInspectorHeight(bodyH) {
 function buildMainBodyLines(renderState, safeTab, W, bodyH, effectiveUi, isAscii, hitMap, footerKeys = new Set()) {
   const bodyLines = [];
   const activeTabId = getTabId(safeTab, renderState);
+  if (activeTabId === 'fleet') return renderFleet(renderState.fleet, W, bodyH);
   const activeSlot = getCanonicalTabIndex(activeTabId);
   const isPopupInspector = resolveInspectorPopup(renderState, effectiveUi, W, bodyH);
   const panelSpinGlyph = effectiveUi.reducedMotion
@@ -968,7 +970,6 @@ function buildFrame(state, cols, rows, hitMap) {
     }
   }
 
-  // ── 2. Tab Strip ──
   const showTabIcons = W >= 96 && getIconMode() === 'nerd';
   const prefsHint = W >= BREAKPOINTS.standard ? `${theme.keyCap(activeKey(renderState, 'global', 'P'))} ${theme.muted('prefs')}  ` : '';
   const helpHint = `${theme.keyCap(activeKey(renderState, 'global', '?'))} ${theme.muted('help')} `;
@@ -1007,7 +1008,8 @@ function buildFrame(state, cols, rows, hitMap) {
   const onReviewHit = hitMap ? (startCol, endCol) => {
     hitMap.advisorReviewBtn = { row: H, startCol, endCol };
   } : undefined;
-  const footer = buildFooter(renderState, W, footerKeys, '', onReviewHit);
+  const footer = !topModal && visibleTabs[safeTab]?.id === 'fleet'
+    ? ` Up/Down host   ${activeKey(state, 'fleet', 'g')} gold   ${activeKey(state, 'fleet', 'r')} refresh   Tab switch   ${activeKey(state, 'fleet', 'q')} quit` : buildFooter(renderState, W, footerKeys, '', onReviewHit);
 
   if (topModal === 'help') {
     const bgLines = getBgLines();
@@ -1422,7 +1424,6 @@ function buildFrame(state, cols, rows, hitMap) {
       hitMap.detailPopupMaxScroll = Math.max(0, Math.floor(Number(popupMaxScroll) || 0));
     }
   } else {
-    // ── 4. Responsive Main Layout ──
     let bodyLines = buildMainBodyLines(renderState, safeTab, W, bodyH, effectiveUi, isAscii, hitMap, footerKeys);
     if (renderState.toast?.text && !isToastSuppressedByNotice(renderState.toast, renderState.notice)) {
       bodyLines = compositeToastPill(bodyLines, renderState.toast, W, bodyH);
@@ -1430,7 +1431,6 @@ function buildFrame(state, cols, rows, hitMap) {
     lines.push(...bodyLines);
   }
 
-  // ── 5. Keycap Footer Bar (active modals own their internal footer; preserve notices only) ──
   if (topModal) {
     // Pad the idle footer: a trailing empty string reads as a missing row in screen captures.
     lines.push(footer || ' '.repeat(W));

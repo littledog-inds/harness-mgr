@@ -1734,6 +1734,18 @@ Opt-in local IPC and HTTP(S) TUI debug server, constant-time bearer auth, headle
 | --- | --- |
 | `cmdRemote` | Dispatches hm remote client subcommands (refused under the kill-switch), sanitizes all server-returned text, withholds spawn tokens unless --show-token (or writes a 0600 --token-file), and replays only confirmed navigation steps against headless sessions. |
 
+### [`src/fleet/readiness.js`](../src/fleet/readiness.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `collectReadiness` | Checks auth presence, cached quota, disk, Git and live mux sessions on the target. Accepts no client paths or commands and omits raw auth, logs, paths and session names. |
+
+### [`src/fleet/status.js`](../src/fleet/status.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `collectFleetStatus` | Reads registered targets in parallel through read-only RPCs, without waking stopped WSL distros or returning endpoints or transport errors. |
+
 ### [`src/fleet/transport.js`](../src/fleet/transport.js)
 
 | Symbol | Boundary |

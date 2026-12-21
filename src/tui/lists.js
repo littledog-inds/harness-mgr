@@ -887,6 +887,7 @@ function groupDiscoverItemsBySubCategory(items, filterId) {
 
 export function getListForTab(state, tabIdx) {
   const tid = getTabId(tabIdx, state);
+  if (tid === 'fleet') return [];
   return memoDerived(
     'listForTab',
     state,

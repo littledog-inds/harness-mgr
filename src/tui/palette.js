@@ -331,12 +331,8 @@ export function buildCommandPaletteItems(state = {}, actions = {}) {
   const tab = resolvePaletteTabId(s, visibleTabIds);
   const cap = (key) => activeKey(s, tab, key);
   const tabHintFor = (tabId) => String(visibleTabIds.indexOf(tabId) + 1 || 'open');
-  const selectTabAction = (tabId, filterId) => {
-    if (typeof act.onSelectTabId === 'function') {
-      return act.onSelectTabId(tabId, filterId);
-    }
-    return act.switchTab?.(tabId, filterId);
-  };
+  const selectTabAction = (tabId, filterId) => typeof act.onSelectTabId === 'function'
+    ? act.onSelectTabId(tabId, filterId) : act.switchTab?.(tabId, filterId);
 
   const items = [
     // ── Navigation ──
@@ -375,6 +371,8 @@ export function buildCommandPaletteItems(state = {}, actions = {}) {
       ...(!visibleTabIds.includes('ecosystem') ? { badge: 'hidden', badgeTone: 'muted' } : {}),
       run: () => selectTabAction('ecosystem'),
     },
+    { id: 'nav:fleet', category: 'Navigation', label: 'Switch to Fleet', hint: 'open',
+      keywords: ['fleet', 'status', 'hosts', 'remote', 'ssh'], run: () => selectTabAction('fleet') },
   ];
 
   if (isWin && wslAvailable) {

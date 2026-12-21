@@ -1594,12 +1594,12 @@ export function createDefaultToolHandlers(deps = {}) {
     },
 
     async hm_ps(_args, { signal }) {
-      const cfg = loadConfigReadOnly();
-      const catalog = getEffectiveCatalog(cfg.customHarnesses);
+      const catalog = getEffectiveCatalog(loadConfigReadOnly().customHarnesses);
       const processesMod = await loadSiblingModule('processes');
       const procInfo = await processesMod.scanRunningProcesses({ harnesses: catalog, signal, noExec: true });
       return {
         available: Boolean(procInfo?.available),
+        activeAgents: procInfo?.byHarness?.size ?? null,
         wslVm: procInfo?.wslVm || { running: false, ramBytes: 0 },
         totalAiRamBytes: Number(procInfo?.totalAiRamBytes || 0),
         activeProcesses: Array.isArray(procInfo?.activeProcesses) ? procInfo.activeProcesses : [],

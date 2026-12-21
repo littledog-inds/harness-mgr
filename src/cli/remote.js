@@ -632,6 +632,15 @@ export async function cmdRemote(ctx, deps = {}) {
 
   const disabled = getRemoteDisableReason();
   if (disabled) throw new CliError(disabled, { exitCode: 2, code: 'REMOTE_DISABLED' });
+  if (sub === 'preflight') {
+    try {
+      const { cmdPreflight } = await import('./fleet.js');
+      return await cmdPreflight(ctx, deps, resolveRequestTimeoutMs(ctx, 8000));
+    } catch (err) {
+      if (err?.code === 'UNKNOWN_HOST') throw new CliError(err.message, { code: err.code, exitCode: 2 });
+      throw wrapRemoteError(err);
+    }
+  }
   // Keep a private copy for the client, then drop it before any helper (browser, `gh`, scans) starts.
   // Read by canonical name: Windows variable names are case-insensitive, a plain object copy is not.
   const remoteEnv = Object.fromEntries(

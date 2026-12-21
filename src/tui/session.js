@@ -1,3 +1,4 @@
+import { createFleetController } from './fleet.js';
 import { isRemoteControlEnvOn, deleteRemoteEnv, assertRemoteControlEnabled } from '../remote/policy.js';
 import { createMutationGate, guardMutationServices } from '../remote/capability.js';
 import { recordTuiActivity } from './actions.js';
@@ -67,6 +68,7 @@ export function createSession(opts) {
   const envRemoteEnabled = isRemoteControlEnvOn(env);
   const envRemoteToken = env.HM_REMOTE_TOKEN;
   const remoteEnvSnapshot = { HM_NO_REMOTE: env.HM_NO_REMOTE };
+  const fleetCredentials = Object.fromEntries(Object.entries(env).filter(([key]) => /^HM_REMOTE_/i.test(key)));
   deleteRemoteEnv(env);
   deleteRemoteEnv(process.env);
   const remoteRequested = Boolean(passedRemoteOpts?.enabled || envRemoteEnabled);
@@ -172,6 +174,7 @@ export function createSession(opts) {
     passedRemoteOpts,
     remoteEnvSnapshot,
     envRemoteToken,
+    fleet: createFleetController(ui.state, () => screen.render(), fleetCredentials),
     openExternalTarget,
     ...scans,
     ...ui,

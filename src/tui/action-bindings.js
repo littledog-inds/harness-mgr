@@ -144,6 +144,7 @@ export class ActionBindings {
       setSelection: session.screen.setSelection,
       selectVisibleTab: session.screen.selectVisibleTab,
       recordTabVisit: session.screen.recordTabVisit,
+      fleetKeypress: session.fleet?.keypress,
       applyConfigState: session.settings.applyConfigState,
       render: session.screen.render,
       recomputeDoctorDiagnostics: session.inventory.recomputeDoctorDiagnostics,

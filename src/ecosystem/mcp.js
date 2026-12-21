@@ -732,7 +732,7 @@ export function groupMcpServers(mcps = [], installedHarnesses = []) {
 }
 
 /**
- * @param {{ home?: string, homeDir?: string, codexHome?: string, appData?: string, appDataDir?: string, localAppData?: string, localAppDataDir?: string, xdgConfigHome?: string, xdgDataHome?: string, hermesHome?: string, env?: Record<string, string | undefined>, platform?: string, isDefaultHomeDir?: boolean, opts?: Record<string, any> }} [params]
+ * @param {{ home?: string, homeDir?: string, codexHome?: string, appData?: string, appDataDir?: string, localAppData?: string, localAppDataDir?: string, xdgConfigHome?: string, xdgDataHome?: string, hermesHome?: string, presenceOnly?: boolean, env?: Record<string, string | undefined>, platform?: string, isDefaultHomeDir?: boolean, opts?: Record<string, any> }} [params]
  * @returns {{ configs: import('../types.js').HarnessConfigSummary[], mcpServers: import('../types.js').McpServerRecord[], mcpGroups: import('../types.js').McpGroup[], opencodeWarning: string | null }}
  */
 export function scanHarnessConfigsAndMcps(params = {}) {
@@ -877,7 +877,7 @@ export function scanHarnessConfigsAndMcps(params = {}) {
       configFiles,
     };
   });
-
+  if (params.presenceOnly === true) return { configs, mcpServers: [], mcpGroups: [], opencodeWarning };
   // 2. MCP Server Inventory across harnesses & desktop apps
   const mcpServers = [];
   const claudeDesktopFiles = IS_WIN

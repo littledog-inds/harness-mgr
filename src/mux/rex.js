@@ -133,7 +133,7 @@ function normalizeRexBlockId(raw) {
  * @param {string} stdout
  * @returns {Array<{ sessionId: string, label: string | null }> | null}
  */
-function parseRexSessionsOutput(stdout) {
+export function parseRexSessionsOutput(stdout) {
   const parsed = safeJsonParse(stdout);
   if (!parsed || typeof parsed !== 'object') return null;
   const rawItems = Array.isArray(parsed)

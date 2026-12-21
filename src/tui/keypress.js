@@ -136,6 +136,7 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
     const event = resolveShortcut(state, tab, str, key);
     if (!event) return;
     [str, key] = event;
+    if (!topModal && tab === 'fleet' && core.fleetKeypress?.(str, key)) return;
     if (handleGlobalShortcutKeypress(ctx, str, key)) return;
     if (handleNavigationKeypress(ctx, str, key)) return;
     const view = handleViewKeypress(ctx, str, key);

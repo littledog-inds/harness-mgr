@@ -1039,7 +1039,7 @@ function parseHmInvocationTokens(tokens, { sourceFile, line, raw }) {
   // Extract flags and first non-flag subcommand token (skipping values of known value flags)
   const VALUE_FLAGS = new Set([
     '--theme', '--limit', '--timeout', '--diff', '--category', '--feed', '--note', '--action', '--cwd', '--format', '--scope',
-    '--title', '--description', '--save', '--output', '-o', '--url', '--token-env', '--token-file', '--ca', '--pid', '--session', '--session-file',
+    '--title', '--description', '--save', '--output', '-o', '--url', '--gold', '--token-env', '--token-file', '--ca', '--pid', '--session', '--session-file',
     '--cols', '--rows', '--out', '--actions', '--thresholds', '--scenario', '--remote-listen', '--remote-tls-cert', '--remote-tls-key', '--remote-ttl', '--tab', '--modal', '--text',
 '--source', '--targets', '--on-drift', '--strategy', '--days', '--repo', '--show', '--preset', '--segments', '--globs', '--paths',
   ]);
@@ -3382,6 +3382,7 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'remote', option: 'resize 100 30 --pid', args: ['remote', 'resize', '100', '30', '--pid', '999999'], expectExit: [1] },
     { command: 'remote', option: 'screenshot --out --pid', args: ['remote', 'screenshot', '--out', path.join(sandbox.outDir, 'matrix.svg'), '--pid', '999999'], expectExit: [1] },
     { command: 'remote', option: 'record --out --pid', args: ['remote', 'record', '--out', path.join(sandbox.outDir, 'matrix-tape.json'), '--pid', '999999'], expectExit: [1] },
+    { command: 'fleet', option: 'status --gold --html', args: ['fleet', 'status', '--gold', 'local', '--html'], expectExit: [0] },
     { command: 'fleet', option: 'add url --token-env --json', args: ['fleet', 'add', 'url:https://127.0.0.1:45821', '--token-env', 'HM_REMOTE_MATRIX_TOKEN', '--force', '--json'], expectExit: [0], expectJson: true },
     { command: 'fleet', option: 'list --plain', args: ['fleet', 'list', '--plain'], expectExit: [0] },
     { command: 'fleet', option: 'remove missing --json', args: ['fleet', 'remove', 'no-such-matrix-host', '--json'], expectExit: [1], expectJson: true },
