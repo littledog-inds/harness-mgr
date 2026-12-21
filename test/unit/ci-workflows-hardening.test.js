@@ -1592,6 +1592,71 @@ test('#777: docs/ci.md includes updated Mermaid diagram and Node version table c
   assert.ok(releaseYml.includes('live-e2e:'));
 });
 
+test('#1480: both refresh PR paths use the issue link before candidate text', () => {
+  const yml = read('.github', 'workflows', 'refresh-registry.yml');
+  const script = stepScript(yml, 'Open or update pull request');
+  assert.match(yml, /^      issues: write$/m);
+  assert.match(yml, /^          ISSUE_TOKEN: \$\{\{ github.token \}\}$/m);
+  assert.match(script, /ISSUE_NUMBER=.*[^]*git push[^]*"Closes #\$ISSUE_NUMBER"[^]*CANDIDATES_SUMMARY=/);
+  assert.match(script, /gh pr edit .*--body "\$PR_BODY"/);
+  assert.match(script, /gh pr create[^]*--body "\$PR_BODY"/);
+});
+
+test('#1480: refresh reuses only its own open issue and fails closed before push', (t) => {
+  if (process.platform === 'win32' || !fs.existsSync('/bin/bash') ||
+      spawnSync('jq', ['--version']).status !== 0) return t.skip('Ubuntu Bash and jq workflow');
+  const script = stepScript(read('.github', 'workflows', 'refresh-registry.yml'), 'Open or update pull request');
+  const section = script.split('COMMIT_SHA="$(git rev-parse HEAD)"')[1].split('# Re-resolve after push')[0];
+  const stub = `
+    set -euo pipefail
+    git() { echo "$1"; }
+    gh() {
+      [[ "$GH_TOKEN" == actions ]] || return 10
+      case "$1" in
+        api)
+          [[ "$*" == *--paginate* && "$*" == *'creator=github-actions%5Bbot%5D'* && "$*" == *state=open* ]] || return 11
+          echo "$pages"
+          return "$lookup"
+          ;;
+        issue)
+          [[ "$*" == "issue create "* && "$*" == *"--milestone Backlog"* &&
+             "$*" == *"--assignee ariel-ookla-ride"* && "$*" == *"area: ecosystem"* &&
+             "$*" == *"type: chore"* && "$*" == *"priority: P2"* && "$*" == *"effort: S"* ]] || return 12
+          echo "$created"
+          ;;
+        *) return 13 ;;
+      esac
+    }
+  `;
+  const run = (branch, pages, lookup = '0', created = 'https://github.com/org/repo/issues/42') =>
+    spawnSync('/bin/bash', ['--noprofile', '--norc'], {
+      encoding: 'utf8', input: stub + section + '\necho "$PR_BODY"',
+      env: { PATH: process.env.PATH, BRANCH: branch, GITHUB_REPOSITORY: 'org/repo', ISSUE_TOKEN: 'actions',
+        GH_TOKEN: 'pr', AUTO_MERGE_ALLOWED: 'false', CODEX_REVIEW_STATUS: 'passed', CANDIDATES_MD: '/dev/null',
+        pages, lookup, created },
+    });
+  const registry = 'chore/refresh-registry';
+  const feeds = 'chore/refresh-feeds';
+  const issue = { title: `Track ${registry}`, number: 15 };
+  const pages = JSON.stringify([{ ...issue, number: 14, pull_request: {} }]) + '\n' + JSON.stringify([issue]);
+  for (const [branch, number] of [[registry, 15], [feeds, 42]]) {
+    const result = run(branch, pages);
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(result.stdout.split('\n').includes('Closes #' + number));
+  }
+  for (const result of [
+    run(feeds, '[]', '1'),
+    run(feeds, ''),
+    run(feeds, '[null]'),
+    run(feeds, '[]', '0', '42'),
+    run(feeds, '[]', '0', 'https://github.com/other/repo/issues/42'),
+    run(registry, pages + '\n' + pages),
+  ]) {
+    assert.notEqual(result.status, 0);
+    assert.doesNotMatch(result.stdout, /push/);
+  }
+});
+
 test('#1341: ARM64 gate retries only the pull and keeps the Ubuntu digest', (t) => {
   if (process.platform === 'win32') return t.skip('POSIX bash workflow');
   const workflow = read('.github', 'workflows', 'arm64-linux.yml');

@@ -31,6 +31,7 @@ jobs:
     environment: refresh-registry
     permissions:
       contents: write
+      issues: write
       pull-requests: write
     env:
       HAS_OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY != '' }}
@@ -172,6 +173,7 @@ jobs:
       - name: Open or update pull request
         if: steps.refresh.outputs.mode != 'audit'
         env:
+          ISSUE_TOKEN: ${{ github.token }}
           GH_TOKEN: ${{ secrets.REFRESH_PR_TOKEN || secrets.GITHUB_TOKEN }}
           HAS_REFRESH_PR_TOKEN: ${{ secrets.REFRESH_PR_TOKEN != '' }}
           CODEX_REVIEW_STATUS: ${{ steps.codex_review.outputs.status || 'skipped (OPENAI_API_KEY not configured)' }}
@@ -268,6 +270,35 @@ jobs:
           done
           SKIP_CODEX_REVIEW=1 git commit -m "${REFRESH_PR_TITLE}"
           COMMIT_SHA="$(git rev-parse HEAD)"
+
+          # Use the Actions bot for issue ownership regardless of which token publishes the PR.
+          # The workflow concurrency group serializes both refresh branches.
+          ISSUE_TITLE="Track $BRANCH"
+          ISSUE_NUMBER="$(GH_TOKEN="$ISSUE_TOKEN" gh api --paginate \
+            "repos/$GITHUB_REPOSITORY/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100" |
+            jq -ers --arg title "$ISSUE_TITLE" '
+              if length == 0 or any(.[]; type != "array") then error("Invalid issue response") end |
+              if any(.[][]; (.title | type) != "string" or (.number | type) != "number")
+              then error("Invalid issue entry") end |
+              [.[][] | select(.pull_request == null and .title == $title)] |
+              if length > 1 then error("Multiple open refresh issues")
+              elif length == 1 then .[0].number else "new" end')"
+          if [ "$ISSUE_NUMBER" = "new" ]; then
+            ISSUE_URL="$(GH_TOKEN="$ISSUE_TOKEN" gh issue create --repo "$GITHUB_REPOSITORY" \
+              --title "$ISSUE_TITLE" --milestone Backlog --assignee ariel-ookla-ride \
+              --label "type: chore,area: ecosystem,priority: P2,effort: S" \
+              --body "Review the Discover snapshots on $BRANCH and check that lint and tests pass before merge.")"
+            ISSUE_PREFIX="https://github.com/$GITHUB_REPOSITORY/issues/"
+            if [[ "$ISSUE_URL" != "$ISSUE_PREFIX"* ]]; then
+              echo "Unexpected refresh issue URL; refusing to push." >&2
+              exit 1
+            fi
+            ISSUE_NUMBER="${ISSUE_URL#"$ISSUE_PREFIX"}"
+          fi
+          if ! [[ "$ISSUE_NUMBER" =~ ^[1-9][0-9]*$ ]]; then
+            echo "Invalid refresh issue number; refusing to push." >&2
+            exit 1
+          fi
           git push --force origin "HEAD:refs/heads/$BRANCH"
 
           # shellcheck disable=SC2016 # single quotes are intentional: the text must not expand
@@ -280,6 +311,8 @@ jobs:
           # shellcheck disable=SC2016 # single quotes are intentional: the text must not expand
           PR_BODY="$(printf '%s\n' \
             'Automated Discover Radar refresh for `catalog/registry.json`, `catalog/history.json`, `catalog/knowledge.json`, and `feeds/*.json`.' \
+            '' \
+            "Closes #$ISSUE_NUMBER" \
             '' \
             '- Refreshed live GitHub `stargazers_count`, `lastPushedAt`, `archived`, and 7d/30d star deltas (catalog or full mode)' \
             '- Updated rolling catalog star snapshots in `catalog/history.json` and multi-source discovery feed snapshots in `feeds/*.json`' \
