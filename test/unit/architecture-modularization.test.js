@@ -1248,6 +1248,7 @@ test('#148: src/cli/* has zero circular imports and shared.js stays free of heav
     'progress.js',
     'refresh.js',
     'remote-compare.js',
+    'remote-options.js',
     'remote-push.js',
     'remote.js',
     'repair.js',
