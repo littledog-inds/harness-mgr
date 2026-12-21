@@ -655,11 +655,21 @@ test('sessions: openSessionInTerminal handles inline, Windows batch/wt.exe, Linu
     assert.ok(missingCmd.error.includes('trusted Windows cmd.exe'));
 
     // Windows detached wt.exe success & no-PID fallback
+    const trustedWinDir = 'C:\\Windows\\System32';
+    const trustedWtExe = 'C:\\Windows\\System32\\wt.exe';
+    const wtFs = {
+      statSync: (p) => ({
+        isDirectory: () => p === tmp,
+        isFile: () => p === trustedWtExe,
+      }),
+    };
     let unrefCalled = false;
     const winOk = openSessionInTerminal(sess, {
       platform: 'win32',
+      env: { PATH: trustedWinDir, PATHEXT: '.EXE' },
+      fs: wtFs,
       spawn: (bin, args) => {
-        assert.equal(bin, 'wt.exe');
+        assert.equal(bin, trustedWtExe);
         assert.equal(args[0], 'new-tab');
         return { pid: 4321, on() {}, unref() { unrefCalled = true; } };
       },
@@ -669,6 +679,8 @@ test('sessions: openSessionInTerminal handles inline, Windows batch/wt.exe, Linu
 
     const winFail = openSessionInTerminal(sess, {
       platform: 'win32',
+      env: { PATH: trustedWinDir, PATHEXT: '.EXE' },
+      fs: wtFs,
       spawn: () => ({ pid: undefined, on() {} }),
     });
     assert.equal(winFail.ok, false);

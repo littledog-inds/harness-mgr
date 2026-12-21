@@ -5,6 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { excludedBackupPathReason } from '../backup-path-rules.js';
 import { isPathInsideDir } from '../fs-safe.js';
 import { isRemoteOrWslUncPath } from '../ecosystem/shared.js';
+import { resolveGitExecutableOutsideRepo } from '../project-audit/git.js';
 
 export const stripExtendedLocalDrivePrefix = (p) =>
   typeof p === 'string' && /^[\\/]{2}\?[\\/][A-Za-z]:[\\/]/.test(p) ? p.slice(4) : p;
@@ -114,13 +115,19 @@ export function isGitTrackedInstructionPath(file, root, opts = {}) {
   const rel = path.relative(gitRoot, path.resolve(file));
   if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return false;
   const runGit = typeof opts.spawnGit === 'function' ? opts.spawnGit : spawnSync;
-  const res = runGit('git', ['-C', gitRoot, 'ls-files', '--error-unmatch', '--', rel.split(path.sep).join('/')], {
-    stdio: 'ignore',
-    shell: false,
-    windowsHide: true,
-    timeout: 5000,
-    env: buildCleanGitEnv(),
-  });
+  const gitBin = typeof opts.spawnGit === 'function' ? 'git' : resolveGitExecutableOutsideRepo(gitRoot, root);
+  if (!gitBin) return true;
+  const res = runGit(
+    gitBin,
+    ['-C', gitRoot, '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '--no-optional-locks', 'ls-files', '--error-unmatch', '--', rel.split(path.sep).join('/')],
+    {
+      stdio: 'ignore',
+      shell: false,
+      windowsHide: true,
+      timeout: 5000,
+      env: buildCleanGitEnv(),
+    }
+  );
   // Fail closed inside a Git repo: ONLY an explicit exit-1 (untracked) with no spawn error/signal proves untracked.
   if (!res || res.error || res.signal) return true;
   return res.status !== 1;

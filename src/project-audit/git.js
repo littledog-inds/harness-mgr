@@ -1,5 +1,6 @@
 // Trusted Git binary resolution, scrubbed subprocess env/args, and output parsers for project audits.
 
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { IS_WIN, normalizeFsPath } from '../platform.js';
@@ -61,6 +62,16 @@ export function buildGitEnv({ repoOnly = true, baseEnv = process.env } = {}) {
  * @returns {string[]}
  */
 export function buildSafeDirectoryArgs(gitRoot) {
+  if (!IS_WIN && typeof process.getuid === 'function') {
+    try {
+      const st = fs.lstatSync(gitRoot);
+      if (typeof st.uid === 'number' && st.uid !== process.getuid()) {
+        return [];
+      }
+    } catch {
+      return [];
+    }
+  }
   /** @type {Set<string>} */
   const dirs = new Set();
   for (const raw of [gitRoot, realpathSafe(gitRoot)]) {
@@ -86,11 +97,19 @@ export function buildSafeDirectoryArgs(gitRoot) {
  */
 export function buildGitCheckArgs(gitRoot, { repoOnly = true, lsSpecs = [], ignoreSpecs = [] } = {}) {
   const safeArgs = buildSafeDirectoryArgs(gitRoot);
-  const lsArgs = [...safeArgs, '-c', 'core.quotepath=false', 'ls-files', '-z', '--', ...lsSpecs];
-  const ignoreArgs = [
+  const hardenedArgs = [
     ...safeArgs,
     '-c',
+    'core.fsmonitor=false',
+    '-c',
+    'core.hooksPath=/dev/null',
+    '--no-optional-locks',
+    '-c',
     'core.quotepath=false',
+  ];
+  const lsArgs = [...hardenedArgs, 'ls-files', '-z', '--', ...lsSpecs];
+  const ignoreArgs = [
+    ...hardenedArgs,
     ...(repoOnly ? ['-c', 'core.excludesFile='] : []),
     'check-ignore',
     '--',

@@ -366,6 +366,12 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | `copyToClipboardAsync` | Asynchronously pipes text to a platform clipboard command with a per-candidate timeout. |
 | `openExternalTarget` | Spawns the platform file manager or browser to open a URL, file, or folder. |
 
+### [`src/probe-security.js`](../src/probe-security.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `getPrivateProbeCwd` | Enforces a non-world-writable working directory for read-only subprocess probes, using a per-process mode-`0700` empty directory (cleaned on exit) or validated explicit parent directory without touching `hm` cache dirs. |
+
 ### [`src/probes/auth.js`](../src/probes/auth.js)
 
 | Symbol | Boundary |

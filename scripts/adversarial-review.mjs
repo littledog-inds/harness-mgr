@@ -3216,7 +3216,7 @@ export function isCodexQuotaOrUnavailable(result, options = {}) {
 export function buildCodexArgs({ model = null, effort = null } = {}) {
   // Note: `codex review` does not allow combining --uncommitted/--base/--commit with a custom [PROMPT].
   // Pass `-` so Codex reads our full adversarial prompt (including exact git scope) cleanly from stdin.
-  const args = ['review'];
+  const args = ['review', '-c', 'sandbox_mode="read-only"', '-c', 'approval_policy="never"'];
   if (model) {
     args.push('-c', `model=${JSON.stringify(model)}`);
   }

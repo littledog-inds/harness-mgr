@@ -125,6 +125,58 @@ function bracketDelta(s) {
   return depth;
 }
 
+function unescapeQuotedKey(raw) {
+  if (typeof raw !== 'string' || raw.length < 2) return String(raw || '');
+  const q = raw[0];
+  if (q === "'" && raw.endsWith("'")) return raw.slice(1, -1);
+  if (q === '"' && raw.endsWith('"')) {
+    const inner = raw.slice(1, -1);
+    return inner.replace(/\\(?:u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|x([0-9a-fA-F]{2})|(["\\/bfnrt]))/g, (m, u4, u8, x2, esc) => {
+      if (u4) return String.fromCodePoint(parseInt(u4, 16));
+      if (u8) {
+        const cp = parseInt(u8, 16);
+        return cp <= 0x10ffff ? String.fromCodePoint(cp) : m;
+      }
+      if (x2) return String.fromCodePoint(parseInt(x2, 16));
+      const map = { '"': '"', '\\': '\\', '/': '/', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' };
+      return map[esc] ?? m;
+    });
+  }
+  return raw;
+}
+
+function maskTomlInlineTable(rhs, counter, inheritSensitive = false) {
+  return rhs.replace(
+    /((?:"(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_-]+)\s*=\s*)(\{[^{}]*\}|"(?:[^"\\]|\\.)*"|'[^']*')/g,
+    (whole, prefix, val) => {
+      const keyMatch = /^("(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_-]+)/.exec(prefix);
+      const key = keyMatch ? unescapeQuotedKey(keyMatch[1]) : '';
+      const isSens = inheritSensitive || SENSITIVE_CONTAINER_KEY_RE.test(key) || SECRET_FIELD_KEY_RE.test(key);
+      if (val.startsWith('{')) {
+        return `${prefix}${maskTomlInlineTable(val, counter, isSens)}`;
+      }
+      if (!isSens) return whole;
+      return `${prefix}${maskStringLiterals(val, counter)}`;
+    }
+  );
+}
+
+function maskYamlFlowMapping(value, counter, inheritSensitive = false) {
+  return value.replace(
+    /((?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[A-Za-z0-9_.-]+)\s*:\s*)(\{[^{}]*\}|\[[^[\]]*\]|"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^\s,{}[\]"'][^,{}[\]]*?(?=\s*[,}]))/g,
+    (whole, prefix, val) => {
+      const keyMatch = /^("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[A-Za-z0-9_.-]+)/.exec(prefix);
+      const key = keyMatch ? unescapeQuotedKey(keyMatch[1]) : '';
+      const isSens = inheritSensitive || SENSITIVE_CONTAINER_KEY_RE.test(key) || SECRET_FIELD_KEY_RE.test(key);
+      if (val.startsWith('{')) {
+        return `${prefix}${maskYamlFlowMapping(val, counter, isSens)}`;
+      }
+      if (!isSens) return whole;
+      return `${prefix}${maskYamlScalar(val, counter)}`;
+    }
+  );
+}
+
 /**
  * @param {string} src
  * @param {{ masked: number }} counter
@@ -158,20 +210,25 @@ function maskToml(src, counter) {
       if (sec) {
         inSensitiveSection = String(sec[1])
           .match(TOML_KEY_SEG_RE)
-          ?.some((seg) => SENSITIVE_CONTAINER_KEY_RE.test(seg.replace(/^["']|["']$/g, ''))) ?? false;
+          ?.some((seg) => SENSITIVE_CONTAINER_KEY_RE.test(unescapeQuotedKey(seg))) ?? false;
         return rawLine;
       }
       if (!trimmed || trimmed.startsWith('#')) return rawLine;
       const kv = TOML_KV_RE.exec(line);
       if (!kv) return rawLine;
       const [, prefix, rawKeyPath, rhs] = kv;
-      const segs = (rawKeyPath.match(TOML_KEY_SEG_RE) || []).map((s) => s.replace(/^["']|["']$/g, ''));
+      const segs = (rawKeyPath.match(TOML_KEY_SEG_RE) || []).map((s) => unescapeQuotedKey(s));
       const sensitive =
         inSensitiveSection || segs.some((s) => SENSITIVE_CONTAINER_KEY_RE.test(s) || SECRET_FIELD_KEY_RE.test(s));
       const rhsTrim = rhs.trimStart();
       const ml = /^("""|''')/.exec(rhsTrim);
       if (ml && rhsTrim.indexOf(ml[1], 3) === -1) {
         multiline = { quote: ml[1], mask: sensitive };
+        if (sensitive && rhsTrim.slice(3).trim()) {
+          counter.masked++;
+          const leadWs = rhs.slice(0, rhs.length - rhsTrim.length);
+          return `${prefix}${leadWs}${ml[1]}[REDACTED]${cr}`;
+        }
         return rawLine;
       }
       if (ml) {
@@ -186,7 +243,13 @@ function maskToml(src, counter) {
           openMask = sensitive;
         }
       }
-      if (!sensitive) return rawLine;
+      if (!sensitive) {
+        if (rhsTrim.startsWith('{') || rhsTrim.startsWith('[')) {
+          const maskedInline = maskTomlInlineTable(rhs, counter);
+          if (maskedInline !== rhs) return `${prefix}${maskedInline}${cr}`;
+        }
+        return rawLine;
+      }
       return `${prefix}${maskStringLiterals(rhs, counter)}${cr}`;
     })
     .join('\n');
@@ -208,8 +271,8 @@ function maskYamlScalar(value, counter) {
   if (scalar.startsWith('{') || scalar.startsWith('[')) {
     // Flow mapping: mask each value after `:`. Flow sequence: mask each item.
     const re = scalar.startsWith('{')
-      ? /(:\s*)("(?:[^"\\]|\\.)*"|'[^']*'|[^\s,{}[\]"'][^,{}[\]]*?)(?=\s*[,}])/g
-      : /([[,]\s*)("(?:[^"\\]|\\.)*"|'[^']*'|[^\s,{}[\]"'][^,{}[\]]*?)(?=\s*[,\]])/g;
+      ? /(:\s*)("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^\s,{}[\]"'][^,{}[\]]*?)(?=\s*[,}])/g
+      : /([[,]\s*)("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^\s,{}[\]"'][^,{}[\]]*?)(?=\s*[,\]])/g;
     const masked = scalar.replace(re, (whole, sep, v) => {
       if (isPlaceholderValue(v)) return whole;
       counter.masked++;
@@ -260,7 +323,7 @@ function maskYaml(src, counter) {
       const [, lead, rest] = /^([ \t]*(?:-[ \t]+)*)(.*)$/.exec(line) || ['', '', line];
       const kv = /^("(?:[^"\\]|\\.)*"|'[^']*'|[^\s#'"{[\]][^:#]*?)[ \t]*:(?:[ \t]+(.*))?$/.exec(rest);
       if (kv) {
-        const key = kv[1].replace(/^["']|["']$/g, '');
+        const key = unescapeQuotedKey(kv[1]);
         const value = kv[2] || '';
         const isContainer = SENSITIVE_CONTAINER_KEY_RE.test(key);
         const sensitive = inContainer || isContainer || SECRET_FIELD_KEY_RE.test(key);
@@ -275,7 +338,16 @@ function maskYaml(src, counter) {
           if ((isContainer || SECRET_FIELD_KEY_RE.test(key)) && !inContainer) containerIndent = lead.length;
           return rawLine;
         }
-        if (!sensitive) return rawLine;
+        if (!sensitive) {
+          if (valueCore.startsWith('{') || valueCore.startsWith('[')) {
+            const maskedFlow = maskYamlFlowMapping(value, counter);
+            if (maskedFlow !== value) {
+              const valueStart = line.length - value.length;
+              return `${line.slice(0, valueStart)}${maskedFlow}${cr}`;
+            }
+          }
+          return rawLine;
+        }
         const valueStart = line.length - value.length;
         return `${line.slice(0, valueStart)}${maskYamlScalar(value, counter)}${cr}`;
       }

@@ -186,6 +186,15 @@ jobs:
             exit 0
           fi
 
+          # Fail closed if any file outside the intended catalog/feed targets was modified or created
+          # before running workspace hooks or scripts with REFRESH_PR_TOKEN.
+          UNEXPECTED_STATUS="$(git status --porcelain -- . ':!catalog/registry.json' ':!catalog/history.json' ':!feeds')"
+          if [ -n "$UNEXPECTED_STATUS" ]; then
+            echo "Refusing to proceed: unexpected workspace modifications outside catalog/feeds:" >&2
+            echo "$UNEXPECTED_STATUS" >&2
+            exit 1
+          fi
+
           # Enable repo git hooks so `.githooks/pre-commit` secret scanning runs on the automated
           # commit using the pinned Gitleaks CLI installed above. `SKIP_CODEX_REVIEW=1` keeps
           # `OPENAI_API_KEY` isolated strictly to the optional Codex review step above.

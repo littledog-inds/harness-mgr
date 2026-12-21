@@ -137,9 +137,22 @@ const TOML_ENV_CONTAINER_RE = ENV_OR_HEADER_CONTAINER_RE;
 
 /** @param {string} rawKeyPath @returns {string[]} */
 function tomlKeySegments(rawKeyPath) {
-  return (rawKeyPath.match(TOML_KEY_SEG_RE) || []).map((seg) =>
-    seg.length >= 2 && (seg[0] === '"' || seg[0] === "'") ? seg.slice(1, -1) : seg
-  );
+  return (rawKeyPath.match(TOML_KEY_SEG_RE) || []).map((seg) => {
+    if (seg.length >= 2 && seg[0] === "'" && seg.endsWith("'")) return seg.slice(1, -1);
+    if (seg.length >= 2 && seg[0] === '"' && seg.endsWith('"')) {
+      return seg.slice(1, -1).replace(/\\(?:u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|x([0-9a-fA-F]{2})|(["\\/bfnrt]))/g, (m, u4, u8, x2, esc) => {
+        if (u4) return String.fromCodePoint(parseInt(u4, 16));
+        if (u8) {
+          const cp = parseInt(u8, 16);
+          return cp <= 0x10ffff ? String.fromCodePoint(cp) : m;
+        }
+        if (x2) return String.fromCodePoint(parseInt(x2, 16));
+        const map = { '"': '"', '\\': '\\', '/': '/', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' };
+        return map[esc] ?? m;
+      });
+    }
+    return seg;
+  });
 }
 
 /**

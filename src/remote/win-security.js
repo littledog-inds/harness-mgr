@@ -383,7 +383,7 @@ Def 'kernel32.dll' 'CloseHandle' ([bool]) @([IntPtr])
 $native = $tb.CreateType()
 $self = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 function Probe($pipeName) {
-  $client = [IO.Pipes.NamedPipeClientStream]::new('.', $pipeName, [IO.Pipes.PipeDirection]::InOut)
+  $client = [IO.Pipes.NamedPipeClientStream]::new('.', $pipeName, [IO.Pipes.PipeDirection]::InOut, [IO.Pipes.PipeOptions]::None, [Security.Principal.TokenImpersonationLevel]::Identification)
   $serverPid = [UInt32]0
   try {
     $client.Connect(5000)

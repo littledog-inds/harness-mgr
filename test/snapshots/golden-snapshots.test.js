@@ -887,10 +887,10 @@ test('WSL2 safety guard: routine startup and scans enforce listing-only wsl.exe 
     /execCapture\(\s*wslExe\s*,\s*\[\s*['"]--list['"]\s*,\s*['"]--verbose['"]\s*\]/,
     `listWslDistros must invoke exact wsl.exe --list --verbose, got: ${procCalls[0]}`
   );
-  // The executable is `wsl.exe` unless a caller supplies its own verified path to it (#405).
+  // The executable is resolved strictly from System32/Sysnative unless a caller supplies its own verified path (#405).
   assert.match(
     listFnBody,
-    /const wslExe = typeof opts\?\.wslExe === 'string' && opts\.wslExe\.trim\(\) \? opts\.wslExe : 'wsl\.exe';/
+    /const wslExe = resolveTrustedWslExe\(opts\);/
   );
   assert.equal(
     /['"](?:-d|--distribution)['"]/.test(listFnBody),

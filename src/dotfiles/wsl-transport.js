@@ -53,7 +53,7 @@ const WSL_EXE_UNRESOLVED = 'Unable to resolve wsl.exe under the authoritative Wi
  * @param {{ systemRootFs?: any }} [opts] `systemRootFs` replaces `fs` for the lookup (tests).
  * @returns {string | null} `null` when the root or the binary cannot be resolved (callers fail closed).
  */
-function resolveWslExePath(opts = {}) {
+export function resolveWslExePath(opts = {}) {
   const fsOps = opts.systemRootFs || fs;
   const root = resolveAuthoritativeWindowsSystemRoot(opts.systemRootFs ? { fs: opts.systemRootFs } : {});
   if (!root) return null;

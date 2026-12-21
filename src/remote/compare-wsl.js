@@ -3,7 +3,7 @@
 import crypto from 'node:crypto';
 import { execCapture } from '../scanner.js';
 import { IS_WIN } from '../platform.js';
-import { listWslDistros, scanWslDistro } from '../wsl.js';
+import { listWslDistros, scanWslDistro, resolveTrustedWslExe } from '../wsl.js';
 import { redactPayloadDeep } from '../mcp-server.js';
 import {
   INVENTORY_SCHEMA_VERSION,
@@ -358,10 +358,18 @@ export async function collectWslInventorySnapshot(requestedDistro = null, opts =
     );
   }
 
+  const wslExe = resolveTrustedWslExe(opts) || (typeof opts.execCaptureFn === 'function' ? 'wsl.exe' : null);
+  if (!wslExe) {
+    throw Object.assign(new Error('WSL executable could not be resolved in System32.'), {
+      code: 'WSL_UNAVAILABLE',
+      exitCode: 1,
+    });
+  }
+
   const [wslScan, probeRes] = await Promise.all([
     scanFn(chosen.name, { signal: opts.signal, offline: true }),
     execFn(
-      'wsl.exe',
+      wslExe,
       ['-d', chosen.name, '--', 'env', '-u', 'BASH_ENV', 'bash', '--noprofile', '--norc', '-c', buildWslCompareProbeScript()],
       { timeoutMs: 15_000, signal: opts.signal }
     ),

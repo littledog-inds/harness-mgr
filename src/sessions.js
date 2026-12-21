@@ -9,6 +9,7 @@ import { runAsync, runSync } from './sync-async.js';
 import { classifyDirentAsync, classifyDirentSync } from './dirent-kind.js';
 import { pruneHarnessCacheSafe } from './cache-prune.js';
 import { getPosixCommandPathDirs } from './inventory-cache.js';
+import { resolveSafeWindowsTerminalBin } from './probe-security.js';
 import {
   buildSafeCmdBatchArgs,
   formatBytes,
@@ -1311,20 +1312,10 @@ export function openSessionInTerminal(session, opts = {}) {
 
   try {
     if (isWin) {
+      const wtRes = resolveSafeWindowsTerminalBin(resolveWindowsSessionCommand, validCwd, opts, fallbackInfo);
+      if (!wtRes.ok) return wtRes.result;
       const wtArgs = ['new-tab', ...(validCwd ? ['-d', validCwd] : []), '--', cmd, ...args];
-      return launchDetachedTerminal(
-        'wt.exe',
-        wtArgs,
-        {
-          detached: true,
-          stdio: 'ignore',
-          shell: false,
-          windowsHide: false,
-        },
-        'wt.exe',
-        fallbackInfo,
-        { ...opts, spawn: runAsync, checkExecutable: false }
-      );
+      return launchDetachedTerminal(wtRes.bin, wtArgs, { detached: true, stdio: 'ignore', shell: false, windowsHide: false }, 'wt.exe', fallbackInfo, { ...opts, spawn: runAsync, checkExecutable: false });
     }
 
     if (isMac) {

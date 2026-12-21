@@ -8,6 +8,8 @@ import { parseWslCache } from './wsl-cache.js';
 import { buildWslUpdate, classifyWslInstall } from './wsl-update.js';
 import { getLocalCacheWipeGeneration, isOfflineMode } from './net.js';
 import { IS_WIN, getCacheDir } from './platform.js';
+import { resolveWslExePath as resolveTrustedWslExe } from './probe-security.js';
+export { resolveTrustedWslExe };
 import { hasCacheWipeOccurred, readCacheWipeMarker, readRegularFileNoFollowSafe, withCacheWipeLock, writeFileAtomic } from './fs-safe.js';
 
 const CACHE_DIR = getCacheDir();
@@ -333,14 +335,10 @@ export function getWslHarnessStatus(wslHarness, hostMatch) {
  */
 export async function listWslDistros(opts = {}) {
   const signal = opts?.signal || null;
-  if (signal?.aborted) {
-    return { available: false, aborted: true, error: 'WSL list aborted', distros: [] };
-  }
-  if (!IS_WIN) {
-    return { available: false, error: 'Running natively on Linux/non-Windows', distros: [] };
-  }
-  // `opts.wslExe`: an absolute, caller-verified `wsl.exe` (the MCP server never resolves it from PATH).
-  const wslExe = typeof opts?.wslExe === 'string' && opts.wslExe.trim() ? opts.wslExe : 'wsl.exe';
+  if (signal?.aborted) return { available: false, aborted: true, error: 'WSL list aborted', distros: [] };
+  if (!IS_WIN) return { available: false, error: 'Running natively on Linux/non-Windows', distros: [] };
+  const wslExe = resolveTrustedWslExe(opts);
+  if (!wslExe) return { available: false, error: 'WSL executable could not be resolved in System32', distros: [] };
   const res = await execCapture(wslExe, ['--list', '--verbose'], {
     timeoutMs: 4000,
     encoding: 'utf16le',
@@ -866,10 +864,9 @@ export async function scanWslDistro(distroName, opts = {}) {
     ? ['-d', distroName, '--', 'env', '-u', 'BASH_ENV', 'bash', '--noprofile', '--norc', '-c', bashScript]
     : ['-d', distroName, '--', 'bash', '-lc', bashScript];
 
-  const res = await execCapture('wsl.exe', bashArgs, {
-    timeoutMs: 15000,
-    signal,
-  });
+  const wslExe = resolveTrustedWslExe(opts);
+  if (!wslExe) return { distro: distroName, scanned: false, cached: false, complete: false, lspsScanned: false, error: 'WSL executable could not be resolved in System32', harnesses: [], lsps: [] };
+  const res = await execCapture(wslExe, bashArgs, { timeoutMs: 15000, signal });
 
   if (signal?.aborted || res.aborted) {
     return {
@@ -1051,13 +1048,11 @@ export async function terminateWslDistro(distroName, opts = {}) {
   const signal = opts?.signal || null;
   if (signal?.aborted) return { ok: false, aborted: true, error: 'Aborted' };
   if (!distroName) return { ok: false, error: 'No distro specified' };
-  const res = await execCapture('wsl.exe', ['--terminate', distroName], { timeoutMs: 8000, signal });
-  if (signal?.aborted || res.aborted) {
-    return { ok: false, aborted: true, error: 'Aborted' };
-  }
-  if (res.code !== 0) {
-    return { ok: false, error: (res.stderr || res.stdout || res.error || 'Failed to terminate distro').replace(/\0/g, '').trim() };
-  }
+  const wslExe = resolveTrustedWslExe(opts);
+  if (!wslExe) return { ok: false, error: 'WSL executable could not be resolved in System32' };
+  const res = await execCapture(wslExe, ['--terminate', distroName], { timeoutMs: 8000, signal });
+  if (signal?.aborted || res.aborted) return { ok: false, aborted: true, error: 'Aborted' };
+  if (res.code !== 0) return { ok: false, error: (res.stderr || res.stdout || res.error || 'Failed to terminate distro').replace(/\0/g, '').trim() };
   return { ok: true };
 }
 
@@ -1071,12 +1066,10 @@ export async function terminateWslDistro(distroName, opts = {}) {
 export async function shutdownWsl(opts = {}) {
   const signal = opts?.signal || null;
   if (signal?.aborted) return { ok: false, aborted: true, error: 'Aborted' };
-  const res = await execCapture('wsl.exe', ['--shutdown'], { timeoutMs: 10000, signal });
-  if (signal?.aborted || res.aborted) {
-    return { ok: false, aborted: true, error: 'Aborted' };
-  }
-  if (res.code !== 0) {
-    return { ok: false, error: (res.stderr || res.stdout || res.error || 'Failed to shut down WSL').replace(/\0/g, '').trim() };
-  }
+  const wslExe = resolveTrustedWslExe(opts);
+  if (!wslExe) return { ok: false, error: 'WSL executable could not be resolved in System32' };
+  const res = await execCapture(wslExe, ['--shutdown'], { timeoutMs: 10000, signal });
+  if (signal?.aborted || res.aborted) return { ok: false, aborted: true, error: 'Aborted' };
+  if (res.code !== 0) return { ok: false, error: (res.stderr || res.stdout || res.error || 'Failed to shut down WSL').replace(/\0/g, '').trim() };
   return { ok: true };
 }
