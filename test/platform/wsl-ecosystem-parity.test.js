@@ -2724,17 +2724,20 @@ test('#638 R10 P1#1-#2 & P2#3-#6: cleanup root guard, env whitespace trimming, t
   assert.equal(tildeRes.status, 0);
   assert.deepEqual(tildeRes.stdout.trim().split('\n'), ['doctor', '--cwd', `${sb.root}/project`, '--note', '~/literal']);
 
-  // P2#4: Node 25 earlier on PATH is skipped in favor of Node 26 later on PATH
+  // P2#4: Skip Node 25 and Node 26 prereleases before stable Node 26 on PATH
   const oldNodeDir = path.join(sb.root, 'node25-bin');
+  const rcNodeDir = path.join(sb.root, 'node26-rc-bin');
   const newNodeDir = path.join(sb.root, 'node26-bin');
   fs.mkdirSync(oldNodeDir, { recursive: true });
+  fs.mkdirSync(rcNodeDir, { recursive: true });
   fs.mkdirSync(newNodeDir, { recursive: true });
   fs.writeFileSync(path.join(oldNodeDir, 'node'), '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "v25.9.0"; exit 0; fi\necho "BAD_NODE25"\nexit 99\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(rcNodeDir, 'node'), '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "v26.0.0-rc.1"; exit 0; fi\nexit 98\n', { mode: 0o755 });
   fs.writeFileSync(path.join(newNodeDir, 'node'), '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "v26.0.0"; exit 0; fi\necho "GOOD_NODE26:$*"\n', { mode: 0o755 });
   fs.writeFileSync(path.join(newNodeDir, 'hm'), '#!/usr/bin/env node\n', { mode: 0o755 });
   const verArgs = buildWslBridgeSpawnArgs('Ubuntu', ['hooks', '--json'], { offline: true, hostBinPath: '', piped: true });
   const verRes = runBridgeLauncher(verArgs, {
-    env: { HOME: sb.root, PATH: `${oldNodeDir}:${newNodeDir}:/usr/bin:/bin`, HM_WSL_BRIDGE_PIPED: '1' },
+    env: { HOME: sb.root, PATH: `${oldNodeDir}:${rcNodeDir}:${newNodeDir}:/usr/bin:/bin`, HM_WSL_BRIDGE_PIPED: '1' },
     encoding: 'utf8',
     timeout: 15000,
   });
