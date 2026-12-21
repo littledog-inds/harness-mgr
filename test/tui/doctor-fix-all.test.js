@@ -34,6 +34,7 @@ function fixture(t, kinds) {
   const state = createInitialTuiState({ tab: 2, loading: false, harnesses: [], doctorDiagnostics: { items } });
   const backups = [];
   const notices = [];
+  const lines = [];
   const services = {
     runDoctorDiagnostics: async () => ({ items: [] }),
     createBackup: async (action, paths) => {
@@ -46,12 +47,12 @@ function fixture(t, kinds) {
     render() {},
     setNotice: (level, message) => notices.push({ level, message }),
     refreshAll: async () => {},
-    runInModal: async (_title, run) => run(() => {}, new AbortController().signal),
+    runInModal: async (_title, run) => run((line) => lines.push(line), new AbortController().signal),
   };
   const ctx = { state, core, services, runtime: { lastHitMap: {} } };
   ctx.actions = createTuiActions(ctx);
   return {
-    state, services, hook, toml, backups, notices,
+    state, services, hook, toml, backups, notices, lines,
     press: (str) => handleDoctorTabKeypress(ctx, str, { name: str.toLowerCase(), shift: str === str.toUpperCase() }),
     choose: (str) => handleActionMenuModalKeypress(ctx, str, { name: str }),
     confirm: (str) => handleConfirmModalKeypress(ctx, str, { name: str === '\r' ? 'return' : str }),
@@ -215,4 +216,44 @@ test('#1440 [F] empty or individual-only findings give an actionable notice', as
   await ui.press('F');
   assert.match(ui.notices.at(-1).message, /No Doctor fixes available/);
   assert.ok(!ui.state.confirm && !ui.state.actionMenu);
+});
+
+test('#1440 safe-only review reports failed Tier 2 planning separately', async (t) => {
+  const ui = fixture(t, ['safe', 'diff']);
+  ui.state.doctorDiagnostics.items[1].path = path.join(path.dirname(ui.toml), 'missing.toml');
+  const confirmSafe = t.mock.fn();
+  await reviewDoctorFixAll({ state: ui.state, core: {}, services: {} }, confirmSafe);
+  const [bundle, notes] = confirmSafe.mock.calls[0].arguments;
+  assert.equal(bundle.tier1.length, 1);
+  assert.deepEqual(bundle.failed, []);
+  assert.match(notes.join(' '), /could not plan 1 fix/);
+});
+
+test('#1440 [F] explains skipped MCP fixes and streams warnings for partial file edits', async (t) => {
+  const ui = fixture(t, []);
+  // Do not let a native npx.exe on the host change the planner's decision.
+  const originalPath = process.env.PATH;
+  t.after(() => {
+    if (originalPath === undefined) delete process.env.PATH;
+    else process.env.PATH = originalPath;
+  });
+  process.env.PATH = path.dirname(ui.toml);
+  const file = path.join(path.dirname(ui.toml), 'mcp.json');
+  const mcpServers = {
+    skipped: { command: 'npx', args: ['a&b'] },
+    eligible: { command: 'npx', args: ['example'] },
+  };
+  fs.writeFileSync(file, JSON.stringify({ mcpServers }), { mode: 0o600 });
+  const item = (name) => ({ kind: 'mcp-windows', key: name, path: file, runner: 'npx', mcp: { name } });
+  ui.state.doctorDiagnostics.items.push(item('skipped'));
+  await ui.press('F');
+  assert.match(ui.notices.at(-1).message, /configure a direct executable path/);
+  assert.equal(ui.backups.length, 0);
+  ui.state.doctorDiagnostics.items.push(item('eligible'));
+  await ui.press('F');
+  await ui.confirm('y');
+  assert.match(ui.lines.join('\n'), /! Skipped unsafe cmd-metacharacter server/);
+  const edited = JSON.parse(read(file)).mcpServers;
+  assert.deepEqual(edited.skipped, mcpServers.skipped);
+  assert.notEqual(edited.eligible.command, 'npx');
 });

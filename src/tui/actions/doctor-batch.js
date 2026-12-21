@@ -26,6 +26,7 @@ import {
   getFixTierBadge,
   getItemFixTier,
   planDoctorFixes,
+  redactDoctorText,
 } from '../../doctor-fixers.js';
 import { isTrustedStaleLockPath, runDoctorDiagnostics } from '../../doctor.js';
 import { readErrorJournal } from '../../error-journal.js';
@@ -197,6 +198,9 @@ async function runConfirmedDoctorBatchModal(ctx, planned, planFailedPairs, opts)
           if (r.status !== 'cancelled') failedPairs.push({ plan, result: r });
           onLine(`  ${errMark} ${r.error || 'Failed'}`, true);
         }
+        for (const warning of Array.isArray(r.warnings) ? r.warnings : []) {
+          onLine(`  ! ${sanitizeText(redactDoctorText(warning))}`, true);
+        }
       }
     } catch (err) {
       await flushTuiDoctorFixesOnError(appliedPairs, { harnesses: state.harnesses, cwd: opts.cwd || process.cwd() });
@@ -345,7 +349,7 @@ function buildDoctorBatchConfirmLines(planned) {
     previewBody.push(`${bullet} ${getFixTierBadge(p.fixTier || getItemFixTier(p))} [${p.kind}] ${sanitizeText(p.summary || p.title || '')}`);
   }
   return [
-    'All selected fixes execute under 1 confirmation and 1 pre-mutation backup (#259):',
+    'Eligible files share 1 pre-mutation backup (#259). Other fixes use their own safeguards.',
     '',
     ...previewBody,
     ...(tier1Plans.length > maxTier1Preview ? [theme.muted(`... and ${tier1Plans.length - maxTier1Preview} more Tier 1 safe auto-fix(es)`)] : []),
@@ -406,9 +410,18 @@ export async function reviewDoctorFixAll(ctx, confirmSafe) {
   if (items.length !== candidates.length) {
     notes.push('Multiple hm installs: choose which install to keep separately.');
   }
+  if (bundle.failed.length) notes.push(`Doctor could not plan ${bundle.failed.length} fix(es).`);
+  if (!bundle.planned.length) {
+    const skipped = bundle.skipped.find((p) => p.fixTier !== FIX_TIERS.MANUAL_GUIDED && p.status === 'skipped' && p.reason);
+    if (skipped) notes.push(sanitizeText(redactDoctorText(skipped.reason)));
+  }
   const reviewAll = () => confirmPlannedDoctorBatch(ctx, bundle, { group: 'all', refreshOnDismiss: true }, notes);
   if (!bundle.tier1.length) return reviewAll();
-  if (!bundle.tier2.length) return confirmSafe(bundle, notes);
+  const reviewSafe = () => confirmSafe({
+    tier1: bundle.tier1,
+    failed: bundle.failed.filter((p) => p.fixTier !== FIX_TIERS.CONFIRM_WITH_DIFF),
+  }, notes);
+  if (!bundle.tier2.length) return reviewSafe();
 
   state.actionMenu = {
     title: 'Fix all Doctor findings',
@@ -417,10 +430,7 @@ export async function reviewDoctorFixAll(ctx, confirmSafe) {
     actions: [
       {
         label: `Safe-auto only (${bundle.tier1.length})`,
-        run: () => confirmSafe({
-          tier1: bundle.tier1,
-          failed: bundle.failed.filter((p) => p.fixTier !== FIX_TIERS.CONFIRM_WITH_DIFF),
-        }, notes),
+        run: reviewSafe,
       },
       { label: `All fixable (${bundle.planned.length}) - review diffs`, run: reviewAll },
     ],
