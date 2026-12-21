@@ -16,6 +16,8 @@ import { findIdentityLeaks, hostFingerprint } from './lib/qa-privacy.mjs';
 import { tokenizeJs } from './lib/js-tokenize.mjs';
 import { getEffectiveCatalog } from '../src/catalog.js';
 import { HM_GITHUB_REPO } from '../src/cli/shared.js';
+import { validateCliJsonPayload } from '../src/json-contracts.js';
+import { DEFAULT_KNOWLEDGE_URL } from '../src/knowledge-url.js';
 import { resolveAuthoritativeWindowsSystemRoot } from '../src/platform.js';
 import { redactSensitiveOutput } from '../src/redaction.js';
 import { loadBundledRegistry, writeCachedRemoteRegistry } from '../src/registry.js';
@@ -2100,6 +2102,9 @@ function writeOfflineFetchStub(dir, pkgVersion) {
   const stubPath = path.join(dir, 'fetch-stub.mjs');
   const bundled = loadBundledRegistry();
   const registryPayload = JSON.stringify({ ...bundled, updatedAt: '2026-12-08' });
+  // The bundled pack can target a newer release than the CLI under test.
+  const knowledge = JSON.parse(fs.readFileSync(path.join(DEFAULT_REPO_ROOT, 'catalog', 'knowledge.json'), 'utf8'));
+  const knowledgePayload = JSON.stringify({ ...knowledge, minHmVersion: null, maxHmVersion: null });
   const src = `
 import net from 'node:net';
 
@@ -2115,6 +2120,9 @@ function jsonResp(body, status = 200) {
 
 globalThis.fetch = async (input) => {
   const url = typeof input === 'string' ? input : input?.url || String(input);
+  if (url === ${JSON.stringify(DEFAULT_KNOWLEDGE_URL)}) {
+    return jsonResp(${JSON.stringify(knowledgePayload)});
+  }
   if (url.includes('/catalog/registry.json')) {
     return jsonResp(REGISTRY_JSON, 200);
   }
@@ -2827,13 +2835,12 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     if (!c.skipReason && realWslBlocked && queriesRealWsl && c.category !== 'help' && c.category !== 'invalid') {
       c.skipReason = REAL_WSL_SKIP_REASON;
     }
-    // #569: commands that write the version, registry, or self-update caches need isolated cache dirs
-    // so concurrent matrix cases cannot supersede each other's registry-cache writes (see `runMatrixCase`).
+    // #569: isolate cache writers and keep data status independent of concurrent syncs.
     const writesRegistryCache =
       (c.command === 'registry' && args.includes('update')) ||
       (c.command === 'discover' && (args.includes('--update') || args.includes('--fresh'))) ||
       (c.command === 'install' && !args.includes('--dry-run') && !args.includes('-n'));
-    if ((c.command === 'refresh' || writesRegistryCache) && c.category !== 'help' && c.category !== 'invalid') {
+    if ((c.command === 'refresh' || c.command === 'data' || writesRegistryCache) && c.category !== 'help' && c.category !== 'invalid') {
       c.isolatedCache = true;
       // Windows uses one OS profile for lockfiles even with separate HM_CACHE_DIR values.
       // A sibling's lock creation/removal invalidates the directory fingerprint mid-probe.
@@ -3022,6 +3029,12 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
   const session = sandbox.session;
   const report = ['recheck', '--session', session?.sessionDir || path.join(sandbox.work, 'session')];
   const contracts = [
+    ...['status', 'sync'].map((action) => {
+      const source = action === 'sync' ? 'remote-cache' : 'bundled';
+      return ['data', [action], new RegExp(`^Knowledge pack .+ \\(schema 1, ${source}\\)`, 'm'), (j) =>
+        j?.ok === true && j.action === action && j.source === source && j.offline === false &&
+        validateCliJsonPayload('data', j).ok];
+    }),
     ['workspace', ['list'], /Workspace layouts[\s\S]*matrix/, (j) =>
       j?.ok && j.default === 'matrix' && Array.isArray(j.layouts) && j.layouts.some((l) => l?.name === 'matrix' && l.origin === 'repo')],
     ['telemetry', ['status'], /Effective status:\s+OFF/, (j) =>

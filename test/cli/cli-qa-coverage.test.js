@@ -2,14 +2,21 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { buildExecutionMatrix, extractCliMetadataFromSource, runExecutionMatrix } from '../../scripts/cli-matrix.mjs';
 
-for (const command of ['workspace', 'troubleshoot-report', 'telemetry']) {
+for (const command of ['workspace', 'troubleshoot-report', 'telemetry', 'data']) {
   test(`#1406: ${command} honors JSON, text and unsupported plain contracts`, async () => {
     const { checks, findings } = await runExecutionMatrix({ filterCommand: command });
     assert.deepEqual(findings.map(({ id, rule, detail, exitCode }) => ({ id, rule, detail, exitCode })), []);
     for (const format of ['json', 'text', 'plain']) {
-      const result = checks.find((c) => c.id.startsWith(`${format}:${command}:`));
-      assert.equal(result?.status, 'pass');
-      assert.equal(result.exitCode, format === 'plain' ? 2 : 0);
+      const results = checks.filter((c) => c.id.startsWith(`${format}:${command}:`));
+      if (command === 'data') {
+        assert.deepEqual(results.map((c) => c.id).sort(), [`${format}:data:status`, `${format}:data:sync`]);
+      } else {
+        assert.equal(results.length, 1);
+      }
+      for (const result of results) {
+        assert.equal(result.status, 'pass');
+        assert.equal(result.exitCode, format === 'plain' ? 2 : 0);
+      }
     }
   });
 }
@@ -25,7 +32,7 @@ test('#1406: every registered command has a non-help execution case', () => {
   const workspace = cases.find((c) => c.id === 'json:workspace:list');
   const stdout = JSON.stringify({ ok: true, default: 'matrix', layouts: [null] });
   assert.equal(workspace.validate({ status: 0, stdout, stderr: '' })[0].rule, 'output-contract');
-  for (const tc of cases.filter((c) => ['workspace', 'telemetry', 'troubleshoot-report'].includes(c.command) && c.category === 'json')) {
+  for (const tc of cases.filter((c) => ['workspace', 'telemetry', 'troubleshoot-report', 'data'].includes(c.command) && c.category === 'json')) {
     assert.equal(tc.validate({ status: 0, stdout: '{}', stderr: '' })[0].rule, 'output-contract');
   }
 });

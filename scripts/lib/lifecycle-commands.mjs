@@ -209,6 +209,13 @@ async function diagnostics({ home, work, hmConfig, hm, text, privateOutput, secr
   assert.equal((await hm('telemetry', 'preview')).schemaVersion, 1);
   assert.equal((await hm('telemetry', 'off')).networkTransmission, false);
   assert.equal((await hm('telemetry', 'status')).enabled, false);
+  const sync = await hm('data', 'sync', '--force');
+  assert.equal(sync.offline, true);
+  assert.equal(sync.source, 'bundled');
+  const status = await hm('data', 'status');
+  assert.equal(status.source, 'bundled');
+  assert.match(status.sha256, /^[a-f0-9]{64}$/);
+  assert.equal(status.sha256, sync.sha256);
 }
 
 export async function exerciseCommands(sandbox, runHm, privateOutput) {
