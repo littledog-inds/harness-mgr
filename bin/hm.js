@@ -4,7 +4,11 @@ import { unsupportedNodeMessage } from '../src/cli/node-deprecation.js';
 // Older runtimes cannot parse `using`. Check the version before loading the CLI module graph.
 const nodeError = unsupportedNodeMessage(process.versions.node);
 if (nodeError) {
-  console.error(nodeError);
+  const args = process.argv.slice(2);
+  const advice = args.includes('doctor') && !args.includes('--project')
+    ? (await import('../src/node-bundled.js')).bundledNodeAdvice()
+    : null;
+  console.error(advice ? nodeError + '\n' + advice : nodeError);
   process.exit(1);
 }
 

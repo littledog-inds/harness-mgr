@@ -3,6 +3,7 @@
 // Zero runtime dependencies. Every subprocess runs with shell: false and an explicit argv.
 
 import fs from 'node:fs';
+import { bundledNodeAdvice, isHermesBundledNode } from './node-bundled.js';
 import { nodeTarballLayout } from './node-tarball-layout.js';
 import os from 'node:os';
 import path from 'node:path';
@@ -245,43 +246,6 @@ function classifyPosixSystemNode(real, raw, rawNorm, norm, platform, env, opts) 
     }
   }
   return makeManager('unknown');
-}
-
-/**
- * True when the resolved Node.js binary belongs to Hermes Agent's bundled runtime on Windows
- * (`%LOCALAPPDATA%\hermes\node\node.exe`, `%USERPROFILE%\.hermes\node\...`, `%HERMES_HOME%\node\...`)
- * or POSIX (`~/.local/share/hermes/node/bin/node`, `$XDG_DATA_HOME/hermes/node/bin/node`,
- * `~/.hermes/node/bin/node`, `$HERMES_HOME/node/bin/node`).
- */
-function isHermesBundledNode({ target, isWin, envGet, inHome, xdgData, winLocal, norm }) {
-  const clean = (/** @type {string} */ rawPath) => {
-    if (!rawPath) return '';
-    const n = norm(rawPath);
-    if (!n) return '';
-    return path.posix.normalize(n).replace(/\/+$/, '');
-  };
-  const cleanTarget = clean(target);
-  if (!cleanTarget) return false;
-  const isSafeAbsRoot = (/** @type {string} */ root) =>
-    Boolean(root) && (isWin ? /^[a-z]:\/.+/.test(root) : root.startsWith('/') && root.length > 1);
-  if (!isSafeAbsRoot(cleanTarget)) return false;
-  const targetUnder = (/** @type {string} */ root, /** @type {string} */ suffix) => {
-    const r = clean(root);
-    return isSafeAbsRoot(r) && cleanTarget.startsWith(`${r}/${suffix}/`);
-  };
-  if (targetUnder(envGet('HERMES_HOME'), 'node')) return true;
-  if (isWin) {
-    if (targetUnder(winLocal, 'hermes/node') || targetUnder(inHome('.hermes'), 'node')) return true;
-    return /\/appdata\/local\/hermes\/node\//.test(cleanTarget) || /\/\.hermes\/node\//.test(cleanTarget);
-  }
-  if (
-    targetUnder(xdgData, 'hermes/node') ||
-    targetUnder(inHome('.local/share/hermes'), 'node') ||
-    targetUnder(inHome('.hermes'), 'node')
-  ) {
-    return true;
-  }
-  return /\/\.local\/share\/hermes\/node\//.test(cleanTarget) || /\/\.hermes\/node\//.test(cleanTarget);
 }
 
 /**
@@ -784,7 +748,7 @@ export function detectNodeRuntimeSync(opts = {}) {
  * bounded fetch). On Windows an MSI install in `%ProgramFiles%\nodejs` is matched to WinGet with a
  * read-only `winget list` probe.
  *
- * @param {Parameters<typeof getNodeLtsInfo>[0] & { nodeVersion?: string, execPath?: string, platform?: string, ltsInfo?: ReturnType<typeof getNodeLtsInfo>, probeWinget?: boolean, wingetTimeoutMs?: number, wingetProbeCache?: Map<string, any> | null, runCapture?: any, resolveCommand?: any, osPkgResolver?: any, realpathSync?: any, existsSync?: any, readdirSync?: any, homedir?: string | null, localAppDataDir?: string | null, cwd?: string | null, readFileSync?: any }} [opts]
+ * @param {Parameters<typeof getNodeLtsInfo>[0] & { nodeVersion?: string, execPath?: string, platform?: string, ltsInfo?: ReturnType<typeof getNodeLtsInfo>, fsOps?: typeof fs, probeWinget?: boolean, wingetTimeoutMs?: number, wingetProbeCache?: Map<string, any> | null, runCapture?: any, resolveCommand?: any, osPkgResolver?: any, realpathSync?: any, existsSync?: any, readdirSync?: any, homedir?: string | null, localAppDataDir?: string | null, cwd?: string | null, readFileSync?: any }} [opts]
  */
 export async function resolveNodeRuntime(opts = {}) {
   const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
@@ -867,7 +831,7 @@ export async function resolveNodeRuntime(opts = {}) {
     else if (opts.probeWinget === false || (!hostProbes && typeof opts.runCapture !== 'function')) wingetProbe = 'skipped';
     if (wingetProbe) manager = makeManager(manager.id, { ...manager, wingetProbe });
   }
-  return buildNodeRuntimeReport({
+  const report = buildNodeRuntimeReport({
     nodeVersion: opts.nodeVersion ?? process.versions.node,
     execPath,
     manager,
@@ -875,6 +839,11 @@ export async function resolveNodeRuntime(opts = {}) {
     now,
     platform,
   });
+  if (manager.id === 'hermes' && report.eol.belowNextMin) {
+    const advice = bundledNodeAdvice({ ...opts, platform, env, execPath: resolvedExecPath, activeMajor: report.lts.activeMajor });
+    if (advice) report.upgrade.notes = [advice];
+  }
+  return report;
 }
 
 /**
