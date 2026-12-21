@@ -544,6 +544,9 @@ jobs:
       - name: Run lint checks
         run: npm run lint
 
+      - name: Cross-check Discover against the live host
+        run: node scripts/qa-discover-ground-truth.mjs
+
       - name: Run test suite with coverage and Cobertura report
         id: coverage-cobertura
         if: runner.os == 'Linux' && github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
@@ -658,6 +661,10 @@ jobs:
 
       - name: Run lint checks
         run: npm run lint
+
+      - name: Cross-check Discover against the live host
+        if: matrix.shard == 1
+        run: node scripts/qa-discover-ground-truth.mjs
 
       - name: Run test suite shard ${{ matrix.shard }}/4
         run: node --test --test-shard=${{ matrix.shard }}/4 --test-concurrency=2

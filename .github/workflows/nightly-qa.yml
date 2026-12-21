@@ -45,6 +45,12 @@ jobs:
         with:
           node-version: '26'
 
+      - name: Check seeded Discover fixtures
+        run: node --test test/integration/qa-discover-ground-truth.test.js
+
+      - name: Cross-check Discover against the live host
+        run: node scripts/qa-discover-ground-truth.mjs
+
       # The fleet script refuses an --out outside the user profile on Windows, and RUNNER_TEMP can sit on another drive.
       - name: Choose QA output directory under the home directory
         shell: bash
