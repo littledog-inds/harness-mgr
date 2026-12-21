@@ -339,6 +339,7 @@ test('TUI reports newer data and successful sync without a blocking prompt', asy
   const { env, opts } = sandbox(t);
   const notices = [];
   const result = { ...getActiveKnowledge(opts), ok: true };
+  const local = result.dataVersion;
   const services = {
     refreshRemoteKnowledge: async () => result,
     checkDataVersions: async () => ({ knowledge: '2099.01.01.10' }),
@@ -352,7 +353,7 @@ test('TUI reports newer data and successful sync without a blocking prompt', asy
   result.dataVersion = '2099.01.01.10';
   await controller.syncKnowledge({}, true);
   assert.deepEqual(notices, [
-    ['info', `Data update available: 2099.01.01.10 (local: ${JSON.parse(raw).dataVersion})`],
+    ['info', `Data update available: 2099.01.01.10 (local: ${local})`],
     ['ok', result.updateNotice],
   ]);
 });

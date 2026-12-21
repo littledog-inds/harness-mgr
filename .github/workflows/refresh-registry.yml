@@ -87,7 +87,7 @@ jobs:
           fi
 
       - name: Sync the published offline knowledge snapshot
-        if: steps.refresh.outputs.mode != 'feeds'
+        if: steps.refresh.outputs.mode == 'catalog' || steps.refresh.outputs.mode == 'all'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: node scripts/sync-knowledge-snapshot.mjs

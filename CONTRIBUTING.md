@@ -104,10 +104,10 @@ Edit [`knowledge.json` in littledog-inds/harness-mgr-data](https://github.com/li
 ### Refresh the offline fallback
 
 1. Run `node scripts/sync-knowledge-snapshot.mjs --dry-run` to preview changes.
-2. Run `node scripts/sync-knowledge-snapshot.mjs` during release prep. Commit the resulting snapshot. The weekly catalog and manual catalog or full refresh jobs also run this command.
+2. Before the first pin, run `node scripts/sync-knowledge-snapshot.mjs` to update the fallback. Manual catalog and full refreshes also run this command. Once `catalog/manifest.json` exists, refresh jobs only check the pin. Use `npm run data:snapshot` to update the complete snapshot.
 3. Run `node scripts/sync-knowledge-snapshot.mjs --check` to fail on drift without a write. Both preview and check need network access.
 
-`npm run release:check` checks the bundled schema and version compatibility. Online, it also checks the published bytes and fails on drift. With `HM_OFFLINE=1` or an unreachable network, it warns that freshness is unknown.
+`npm run release:check` checks the bundled schema and version compatibility. Online, it checks the published bytes at the pinned commit and fails on drift. Before the first pin, it checks `main`. With `HM_OFFLINE=1` or an unreachable network, it warns that freshness is unknown.
 
 ## Labels and release notes
 

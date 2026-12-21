@@ -9,8 +9,9 @@ import { DEFAULT_KNOWLEDGE_URL } from '../src/knowledge-url.js';
 import { isOfflineMode } from '../src/net.js';
 import { getGithubApiAuthHeaders } from '../src/versions.js';
 import { readResponseBytesLimited } from '../src/registry.js';
+import { verifySnapshot } from './sync-data-snapshots.mjs';
 
-const CONTENTS_URL = 'https://api.github.com/repos/littledog-inds/harness-mgr-data/contents/knowledge.json?ref=main';
+const CONTENTS_URL = 'https://api.github.com/repos/littledog-inds/harness-mgr-data/contents/knowledge.json?ref=';
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 class SnapshotError extends Error {}
 class OfflineError extends SnapshotError {}
@@ -65,15 +66,19 @@ export async function syncKnowledgeSnapshot({
   const expectedHash = local.status === 'missing' ? null : sha256(local.bytes);
   if (mode === 'release' || mode === 'check') validate(local.bytes, version, 'bundled');
 
+  // A tagged release must never select newer data on a rerun.
+  const hasManifest = () => !!lstatSync(path.join(dir, 'manifest.json'), { throwIfNoEntry: false });
+  const pinned = hasManifest();
+  const ref = mode === 'release' && pinned ? verifySnapshot(repoRoot).sourceCommit : 'main';
   let bytes, digest;
   try {
     if (isOfflineMode({ env })) throw new OfflineError('Offline mode');
     // The data repo publishes no checksum sidecar. Compare the exact raw bytes
     // against a separate GitHub Contents API read, including whitespace and unknown fields.
-    bytes = await download(DEFAULT_KNOWLEDGE_URL, fetchFn, env);
+    bytes = await download(DEFAULT_KNOWLEDGE_URL.replace('/main/', `/${ref}/`), fetchFn, env);
     validate(bytes, version, 'published');
     digest = sha256(bytes);
-    const reference = await download(CONTENTS_URL, fetchFn, env);
+    const reference = await download(CONTENTS_URL + ref, fetchFn, env);
     if (digest !== sha256(reference)) throw new SnapshotError('Knowledge SHA-256 mismatch between GitHub endpoints');
   } catch (err) {
     if (mode === 'release' && err instanceof OfflineError) return 'offline';
@@ -82,6 +87,7 @@ export async function syncKnowledgeSnapshot({
   if (catalogIdentity(dir) !== identity) throw new SnapshotError('Catalog directory changed during sync');
   if (digest === expectedHash) return 'current';
   if (mode === 'dry-run') return 'would update';
+  if (pinned || hasManifest()) throw new SnapshotError('Snapshot drift. Update the complete pin with npm run data:snapshot');
   if (mode !== 'sync') throw new SnapshotError('Snapshot drift. Run node scripts/sync-knowledge-snapshot.mjs');
   writeFileAtomic(file, bytes, { mode: 0o600, mkdir: false, expectedHash });
   return 'updated';

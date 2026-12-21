@@ -6,6 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { getRepoRoot } from '../../src/app-version.js';
 import { snapshotFiles, syncSnapshot, verifySnapshot } from '../../scripts/sync-data-snapshots.mjs';
+import { syncKnowledgeSnapshot } from '../../scripts/sync-knowledge-snapshot.mjs';
 
 function destination(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-data-test-'));
@@ -77,6 +78,27 @@ test('main resolves once, all files use that SHA, pinned builds check exact byte
   }
   fs.writeFileSync(path.join(root, 'catalog/extra.json'), '{}');
   assert.throws(() => verifySnapshot(root), /Unexpected/);
+});
+
+test('release compares both knowledge sources at the pin and standalone sync preserves the snapshot', async t => {
+  const root = destination(t);
+  const { fetchFn, bodies } = source();
+  await syncSnapshot({ root, fetchFn });
+  const calls = [];
+  const run = mode => syncKnowledgeSnapshot({
+    repoRoot: root, mode, env: {},
+    fetchFn: async url => {
+      calls.push(url);
+      return new Response(bodies.get('knowledge.json'));
+    },
+  });
+  assert.equal(await run('release'), 'current');
+  assert.deepEqual(calls, [base + 'knowledge.json',
+    'https://api.github.com/repos/littledog-inds/harness-mgr-data/contents/knowledge.json?ref=' + sha]);
+  bodies.set('knowledge.json', bodies.get('knowledge.json') + ' ');
+  await assert.rejects(run('release'), /drift/);
+  await assert.rejects(run('sync'), /data:snapshot/);
+  assert.equal(verifySnapshot(root).sourceCommit, sha);
 });
 
 test('invalid sources never replace the previous snapshot', async t => {
