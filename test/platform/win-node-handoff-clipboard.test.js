@@ -143,7 +143,7 @@ test('#1476: real child stderr is bounded and redacted, failed bootstrap removes
     },
   });
   assert.equal(result.ok, false);
-  assert.match(result.error, /exit code 7/);
+  assert.match(result.error, /^PowerShell bootstrapper failed .*exit code 7/);
   assert.match(result.error, /Access denied/);
   assert.doesNotMatch(result.error, /hidden_value|fixture profile|[0-9a-f]{32}|outside-limit/);
   assert.ok(result.error.length < 4300);
@@ -244,7 +244,7 @@ test('#1476: cold startup gets 20 seconds, then the parent stops the bootstrappe
   assert.equal(fs.existsSync(path.join(dir, 'worker.ps1')), true);
   t.mock.timers.tick(1);
   assert.equal(stopped, true);
-  assert.match((await result).error, /Timed out/);
+  assert.match((await result).error, /^Timed out waiting for the PowerShell bootstrapper/);
   assert.equal(fs.existsSync(dir), false);
 });
 

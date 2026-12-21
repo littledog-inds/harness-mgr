@@ -815,7 +815,7 @@ export async function spawnWindowsNodeHandoff(plan, opts = {}) {
       if (settled) return;
       if (code !== 0 || signal) {
         const detail = signal ? `signal ${signal}` : `exit code ${code ?? 'unknown'}`;
-        fail(`Detached PowerShell bootstrapper failed to start the interactive upgrade console (${detail}).`);
+        fail(`PowerShell bootstrapper failed to start the interactive upgrade console (${detail}).`);
         return;
       }
       const { pid, error } = gate.readWorkerPid();
@@ -831,7 +831,7 @@ export async function spawnWindowsNodeHandoff(plan, opts = {}) {
     });
     timer = setTimeout(() => {
       stop();
-      fail('Timed out waiting for detached PowerShell bootstrapper to launch the interactive upgrade console.');
+      fail('Timed out waiting for the PowerShell bootstrapper to launch the interactive upgrade console.');
     }, timeoutMs);
     opts.signal?.addEventListener?.('abort', onAbort, { once: true });
     if (opts.signal?.aborted) onAbort();
