@@ -201,10 +201,11 @@ export function buildWslUpdateMenuAction({ item, state = null, render = undefine
  *   runInModal: (...args: any[]) => any,
  *   updateHostHarness: (...args: any[]) => any,
  *   repairHostHarness: (...args: any[]) => any,
+ *   confirmApplyDoctorItemFix?: (item: any) => any,
  *   onBeforeHostUpdate?: ((item: Record<string, any>) => Promise<boolean> | boolean) | null,
  * }} opts
  */
-export function buildHostUpdateMenuAction({ item, state = null, render = undefined, runInModal, updateHostHarness, repairHostHarness, onBeforeHostUpdate = null }) {
+export function buildHostUpdateMenuAction({ item, state = null, render = undefined, runInModal, updateHostHarness, repairHostHarness, confirmApplyDoctorItemFix, onBeforeHostUpdate = null }) {
   if (!item) return null;
   const isUtility = item.itemKind === 'utility';
   const beforeVersion = isUtility ? item.version || item.installedVersion || null : item.installedVersion || null;
@@ -214,7 +215,7 @@ export function buildHostUpdateMenuAction({ item, state = null, render = undefin
     return {
       label: 'Repair & verify',
       hint: item.repairAction?.label || 'repair',
-      run: () =>
+      run: () => item.repairAction?.localNpmRepair ? confirmApplyDoctorItemFix?.(npmRepairFinding(item)) :
         runInModal(
           `Repairing ${item.name}`,
           (onLine, signal) => repairHostHarness(item, onLine, { runDoctorAfter: true, signal }),
@@ -325,4 +326,8 @@ export function guardUpdateConfirmation(state, targets, render, run) {
     };
     render?.();
   };
+}
+
+export function npmRepairFinding(harness) {
+  return { key: 'repair:' + harness.id, kind: 'repair', title: harness.name + ' needs repair', harness };
 }

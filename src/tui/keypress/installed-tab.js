@@ -5,7 +5,7 @@ import { buildScopedUpdateAllConfirm } from '../state.js';
 import { runBatchHarnessUpdates } from '../batch-update.js';
 import { getSelectedBatchItems, getScopedUpdateTargets, toggleBatchSelectVisibleOutdated } from '../lists.js';
 import { resolveInstalledOwnedUpdate, runOwnedTargetUpdate } from '../owned-update.js';
-import { formatAlreadyUpToDateNotice, isItemAlreadyUpToDate, withVersionWarning, guardUpdateConfirmation } from '../update-gating.js';
+import { npmRepairFinding, formatAlreadyUpToDateNotice, isItemAlreadyUpToDate, withVersionWarning, guardUpdateConfirmation } from '../update-gating.js';
 import { maybeOpenWindowsNodeHandoff } from '../node-handoff-modal.js';
 
 /**
@@ -70,6 +70,10 @@ async function handleInstalledUpdateKey(ctx, item) {
   if (item.itemKind === 'mcp' || item.itemKind === 'skill') {
     state.statusMessage = `${item.name} (${item.itemKind.toUpperCase()}) is managed via Ecosystem or Discover — press [Enter] for actions`;
     render();
+    return true;
+  }
+  if (item.health === 'needs-repair' && item.repairAction?.localNpmRepair) {
+    await actions.confirmApplyDoctorItemFix(npmRepairFinding(item));
     return true;
   }
   if (item.health === 'needs-repair') {
