@@ -1114,6 +1114,7 @@ test('cli-matrix-373 R2 P2#4: output over the per-case byte limit kills the chil
     assert.equal(run.checks[0].status, 'fail');
     assert.deepEqual(run.checks[0].failures.map((f) => f.rule), ['output-limit'], 'truncated JSON is not parsed');
     assert.match(run.checks[0].message, /100000 bytes/);
+    assert.equal(run.checks[0].excerpt, '', 'truncated private output must never be quoted');
   } finally {
     sandbox.cleanup();
     rmTemp(fixture);

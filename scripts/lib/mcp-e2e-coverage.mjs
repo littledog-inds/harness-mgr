@@ -52,6 +52,10 @@ function invalidValues(id, schema) {
     out.push(['wrong type', 'id'], ['invalid field', ['not-a-field']]);
     if (schema.minItems) out.push(['too short', []]);
     if (schema.maxItems) out.push(['too long', Array(schema.maxItems + 1).fill(schema.items.enum[0])]);
+  } else if (schema.type === 'array' && schema.items?.type === 'string') {
+    out.push(['wrong type', 'step'], ['wrong item type', [1]]);
+    if (schema.maxItems) out.push(['too long', Array(schema.maxItems + 1).fill('step')]);
+    if (schema.items.maxLength) out.push(['item too long', ['x'.repeat(schema.items.maxLength + 1)]]);
   } else if (schema.type === 'integer') {
     out.push(['wrong type', '5'], ['non-integer', 1.5]);
     if (schema.minimum !== undefined) out.push(['below minimum', schema.minimum - 1]);

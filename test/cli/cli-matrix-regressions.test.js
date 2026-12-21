@@ -389,21 +389,26 @@ function matrixCases(sandbox, platform = process.platform) {
   return buildExecutionMatrix(meta, sandbox, { wslDryRunExit: [1], platform });
 }
 
-test('cli-matrix #569: every executed cache-writing case asks for its own cache dir, and no other case does', () => {
+test('cli-matrix #569: only cache writers and data status need their own cache dir', () => {
   const cases = matrixCases({ work: '/w', outDir: '/o' });
-  const writesCache = (c) => {
+  const needsIsolation = (c) => {
     const args = Array.isArray(c.args) ? c.args : [];
     return (
       isExecuted(c) &&
       (c.command === 'refresh' ||
+        (c.command === 'data' && ['status', 'sync'].includes(args[1])) ||
         (c.command === 'registry' && args.includes('update')) ||
         (c.command === 'discover' && (args.includes('--update') || args.includes('--fresh'))) ||
         (c.command === 'install' && !args.includes('--dry-run') && !args.includes('-n')))
     );
   };
-  const isolated = cases.filter(writesCache);
+  const isolated = cases.filter(needsIsolation);
   for (const id of [
     REFRESH_ALL_ID,
+    'json:data:sync',
+    'text:data:sync',
+    'json:data:status',
+    'text:data:status',
     'json:refresh:--fresh --json',
     'json:refresh:--all --wsl --json',
     'quiet:refresh:-q',

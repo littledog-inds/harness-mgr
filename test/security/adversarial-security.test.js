@@ -1510,3 +1510,13 @@ test('#656: NTFS junction / directory symlink swap is blocked across inspectRest
   }
 });
 });
+
+test('#1406: Context7 keys are private in diagnostics, including safe query fields and control joins', () => {
+  const key = ['ctx7sk', 'Fixture'.repeat(6)].join('-');
+  assert.equal(redactSensitiveOutput('Diagnostic sample ' + key), 'Diagnostic sample [REDACTED]');
+  for (const text of ['https://example.test/?version=' + key, 'prefix\u200e' + key, key.slice(0, 4) + '\x1b[31m' + key.slice(4)]) {
+    assert.ok(redactSensitiveOutput(text).includes('[REDACTED'));
+    assert.ok(!redactSensitiveOutput(text).includes('Fixture'));
+  }
+  assert.equal(redactSensitiveOutput('ctx7sk-example'), 'ctx7sk-example');
+});

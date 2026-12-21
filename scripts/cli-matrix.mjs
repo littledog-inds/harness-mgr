@@ -10,9 +10,14 @@ import { spawn, spawnSync } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import { createTroubleshootSession, drainTroubleshootOutbox } from '../src/troubleshoot-session.js';
+import { writeFileAtomic } from '../src/fs-safe.js';
+import { findIdentityLeaks, hostFingerprint } from './lib/qa-privacy.mjs';
 import { tokenizeJs } from './lib/js-tokenize.mjs';
 import { getEffectiveCatalog } from '../src/catalog.js';
 import { HM_GITHUB_REPO } from '../src/cli/shared.js';
+import { validateCliJsonPayload } from '../src/json-contracts.js';
+import { DEFAULT_KNOWLEDGE_URL } from '../src/knowledge-url.js';
 import { resolveAuthoritativeWindowsSystemRoot } from '../src/platform.js';
 import { redactSensitiveOutput } from '../src/redaction.js';
 import { loadBundledRegistry, writeCachedRemoteRegistry } from '../src/registry.js';
@@ -2097,6 +2102,9 @@ function writeOfflineFetchStub(dir, pkgVersion) {
   const stubPath = path.join(dir, 'fetch-stub.mjs');
   const bundled = loadBundledRegistry();
   const registryPayload = JSON.stringify({ ...bundled, updatedAt: '2026-12-08' });
+  // The bundled pack can target a newer release than the CLI under test.
+  const knowledge = JSON.parse(fs.readFileSync(path.join(DEFAULT_REPO_ROOT, 'catalog', 'knowledge.json'), 'utf8'));
+  const knowledgePayload = JSON.stringify({ ...knowledge, minHmVersion: null, maxHmVersion: null });
   const src = `
 import net from 'node:net';
 
@@ -2112,6 +2120,9 @@ function jsonResp(body, status = 200) {
 
 globalThis.fetch = async (input) => {
   const url = typeof input === 'string' ? input : input?.url || String(input);
+  if (url === ${JSON.stringify(DEFAULT_KNOWLEDGE_URL)}) {
+    return jsonResp(${JSON.stringify(knowledgePayload)});
+  }
   if (url.includes('/catalog/registry.json')) {
     return jsonResp(REGISTRY_JSON, 200);
   }
@@ -2323,7 +2334,12 @@ export function createIsolatedSandbox(options = {}) {
   env.NO_COLOR = '1';
   env.CI = '1';
 
+  const session = createTroubleshootSession({ baseDir: path.join(tmp, 'sessions'), homeDir: home, triggerScope: 'host' });
+  writeFileAtomic(path.join(work, '.hm-workspace.json'), JSON.stringify({
+    version: 1, default: 'matrix', layouts: { matrix: { panes: [{ position: 'main', command: 'hm' }] } },
+  }), { mode: 0o600 });
   const sandbox = {
+    session,
     tmp,
     home,
     xdgConfig,
@@ -2820,13 +2836,12 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     if (!c.skipReason && realWslBlocked && queriesRealWsl && c.category !== 'help' && c.category !== 'invalid') {
       c.skipReason = REAL_WSL_SKIP_REASON;
     }
-    // #569: commands that write the version, registry, or self-update caches need isolated cache dirs
-    // so concurrent matrix cases cannot supersede each other's registry-cache writes (see `runMatrixCase`).
+    // #569: isolate cache writers and keep data status independent of concurrent syncs.
     const writesRegistryCache =
       (c.command === 'registry' && args.includes('update')) ||
       (c.command === 'discover' && (args.includes('--update') || args.includes('--fresh'))) ||
       (c.command === 'install' && !args.includes('--dry-run') && !args.includes('-n'));
-    if ((c.command === 'refresh' || writesRegistryCache) && c.category !== 'help' && c.category !== 'invalid') {
+    if ((c.command === 'refresh' || c.command === 'data' || writesRegistryCache) && c.category !== 'help' && c.category !== 'invalid') {
       c.isolatedCache = true;
       // Windows uses one OS profile for lockfiles even with separate HM_CACHE_DIR values.
       // A sibling's lock creation/removal invalidates the directory fingerprint mid-probe.
@@ -3010,6 +3025,45 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
       mutatesHost: Boolean(jc.mutatesHost),
       skipReason: jc.needsSeedBackup ? seedBackupSkipReason : null,
     });
+  }
+
+  // These commands accept text and JSON. A plain request must fail as a usage error.
+  const session = sandbox.session;
+  const report = ['recheck', '--session', session?.sessionDir || path.join(sandbox.work, 'session')];
+  const contracts = [
+    ...['status', 'sync'].map((action) => {
+      const source = action === 'sync' ? 'remote-cache' : 'bundled';
+      return ['data', [action], new RegExp(`^Knowledge pack .+ \\(schema 1, ${source}\\)`, 'm'), (j) =>
+        j?.ok === true && j.action === action && j.source === source && j.offline === false &&
+        validateCliJsonPayload('data', j).ok];
+    }),
+    ['workspace', ['list'], /Workspace layouts[\s\S]*matrix/, (j) =>
+      j?.ok && j.default === 'matrix' && Array.isArray(j.layouts) && j.layouts.some((l) => l?.name === 'matrix' && l.origin === 'repo')],
+    ['telemetry', ['status'], /Effective status:\s+OFF/, (j) =>
+      j?.subcommand === 'status' && j.enabled === false && j.networkTransmission === false],
+    ['troubleshoot-report', report, /^Queued Doctor recheck /, (j) =>
+      j?.ok === true && j.queued === true && j.type === 'recheck' && session && j.sessionId === session.sessionId &&
+      drainTroubleshootOutbox(session.sessionDir, { autoAck: false }).events?.some((e) => e.type === j.type && e.eventId === j.eventId)],
+  ];
+  for (const [command, args, textPattern, checkJson] of contracts) {
+    for (const format of ['json', 'text', 'plain']) {
+      const flags = format === 'text' ? ['--format', 'text'] : ['--' + format];
+      const invalid = format === 'plain';
+      add({
+        id: `${format}:${command}:${args[0]}`, category: invalid ? 'invalid' : format,
+        command, option: [args[0], ...flags].join(' '), args: [command, ...args, ...flags],
+        expectExit: [invalid ? 2 : 0], expectJson: format === 'json', expectNoAnsi: true,
+        expectNonEmptyStderr: invalid, sharedCoordDir: command === 'troubleshoot-report',
+        validate(res) {
+          const output = res.stdout + res.stderr;
+          const leaks = findIdentityLeaks(output, { expectedDirs: [sandbox.tmp], secret: session?.token });
+          if (leaks.length) return [{ rule: 'privacy', detail: leaks.join(', '), excerptOverride: '[private]' }];
+          if (invalid) return res.stderr.includes('--plain') ? [] : [{ rule: 'plain-rejection', detail: 'Missing --plain diagnostic' }];
+          const ok = format === 'json' ? checkJson(evaluateJsonOutput(res.stdout, res.stderr, res.status, [0]).parsed) : textPattern.test(res.stdout);
+          return ok ? [] : [{ rule: 'output-contract', detail: `Unexpected ${command} ${format} output` }];
+        },
+      });
+    }
   }
 
   // --- Phase B2: --plain Tab-Separated Record Contract on EVERY command that accepts --plain ---
@@ -3599,6 +3653,7 @@ export async function runExecutionMatrix(options = {}) {
   // Validate filters BEFORE any sandbox or subprocess exists (throws MatrixUsageError -> exit 2)
   validateMatrixFilters(meta, { filterCommand, caseId });
 
+  const before = hostFingerprint();
   const sandbox = createIsolatedSandbox({ repoRoot });
   const liveHelpByCmd = new Map();
   let liveRootHelp = null;
@@ -3768,6 +3823,9 @@ export async function runExecutionMatrix(options = {}) {
       }
 
       // Details can quote child output (JSON parse errors, escape samples), so they get the same redaction as excerpts.
+      if (failures.some((f) => f.rule === 'privacy')) {
+        failures.splice(0, failures.length, { rule: 'privacy', detail: 'Private output suppressed', excerptOverride: '[private]' });
+      }
       const cleanFailures = failures.map((f) => ({ rule: f.rule, detail: redact(f.detail) }));
       const primaryRule = cleanFailures[0]?.rule || 'pass';
       const excerptSrc = failures[0]?.excerptOverride || res.stderr || res.stdout;
@@ -3780,7 +3838,7 @@ export async function runExecutionMatrix(options = {}) {
         rule: primaryRule,
         message: cleanFailures.length === 0 ? 'OK' : cleanFailures.map((f) => f.detail).join('; '),
         failures: cleanFailures,
-        excerpt: cleanFailures.length > 0 ? redact(excerptSrc) : '',
+        excerpt: !res.outputLimitExceeded && cleanFailures.length > 0 ? redact(excerptSrc) : '',
         fingerprint: computeFindingFingerprint({
           category: tc.category,
           command: tc.command,
@@ -3839,6 +3897,7 @@ export async function runExecutionMatrix(options = {}) {
     const coverageResults = filterCommand || caseId ? [] : evaluateFlagCoverage(meta, [{ category: 'setup', args: SETUP_BACKUP_ARGS }, ...cases]);
     const rawResults = [...setupResults, ...caseResults, ...coverageResults];
 
+    if (JSON.stringify(before) !== JSON.stringify(hostFingerprint())) throw new Error('CLI matrix: host files changed');
     const findings = rawResults.filter((r) => r.status === 'fail');
     return {
       checks: rawResults,

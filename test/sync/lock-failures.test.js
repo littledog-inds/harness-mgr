@@ -3,13 +3,14 @@ import childProcess from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import test, { mock } from 'node:test';
 import {
   getCacheWipeLockPath, tryCreateLockFile, withCacheWipeLock, withCacheWipeLockAsync, writeFileAtomic,
 } from '../../src/fs-safe.js';
 import { runCacheWipeLockAsync } from '../../src/cache-wipe-lock-async.js';
 import { OWNER_SCOPE } from '../../src/file-lock.js';
 import { appendJsonlFile } from '../../scripts/lib/fuzz-monkey-ledger.mjs';
+import { bindCoordProfile, isolateCoordProfile } from '../helpers/coord-ancestors.js';
 import { rmTemp } from '../helpers/rm-temp.js';
 
 function tempDir(t) {
@@ -127,13 +128,8 @@ for (const replace of [false, true]) {
       for (const op of ['writeFileSync', 'closeSync']) {
         const kind = recovery ? 'recovery guard' : 'main lock';
         test(`${acquire.name} ${kind} ${op} failure closes once and ${outcome}`, async t => {
-          const dir = path.join(tempDir(t), 'cache');
-          const lock = getCacheWipeLockPath(dir, { create: true });
-          assert.ok(lock);
-          const file = recovery ? lock.replace(/\.lock$/, '.recover.lock') : lock;
-          t.after(() => {
-            for (const p of [lock, file, file + '.old', file + '.peer']) fs.rmSync(p, { force: true });
-          });
+          const { dir, lock, guard } = cacheFixture(t);
+          const file = recovery ? guard : lock;
           if (recovery) {
             fs.writeFileSync(lock, 'stale', { mode: 0o600, flag: 'wx' });
             fs.utimesSync(lock, 1, 1);
@@ -285,9 +281,20 @@ test('the ownership fallback rejects a same-length replacement when descriptor s
 });
 
 function cacheFixture(t) {
-  const dir = path.join(tempDir(t), 'cache');
+  const root = tempDir(t);
+  const dir = path.join(root, 'cache');
+  if (process.platform === 'win32') {
+    // Other workers can invalidate the shared profile's timestamps before a zero-wait acquire.
+    // Keep the private profile active across t.mock.restoreAll() and the fault-free retry.
+    t.after(() => {
+      t.mock.reset();
+      mock.reset();
+    });
+    bindCoordProfile({ mock }, root);
+  }
   const lock = getCacheWipeLockPath(dir, { create: true });
   assert.ok(lock);
+  if (process.platform === 'win32') assert.equal(path.dirname(path.dirname(lock)), root);
   const guard = lock.replace(/\.lock$/, '.recover.lock');
   t.after(() => {
     for (const file of [lock, guard]) fs.rmSync(file, { force: true });
@@ -349,6 +356,7 @@ for (const acquire of [withCacheWipeLock, withCacheWipeLockAsync]) {
         const opts = { waitMs: 0, busyValue: 'failed' };
         assert.equal(await acquire(dir, () => 'entered', opts), 'failed');
         t.mock.restoreAll();
+        assert.equal(getCacheWipeLockPath(dir), lock);
         assert.equal(state.stats, 2);
         assert.equal(state.closes, 1);
         assert.equal(fs.existsSync(guard), false);
@@ -673,6 +681,7 @@ for (const api of ['ledger', 'sync', 'async']) {
   test(`a fresh process recovers a ${api} guard after a native move crosses the deadline`, t => {
     const ledger = api === 'ledger';
     const dest = path.join(tempDir(t), ledger ? 'ledger.jsonl' : 'cache');
+    const preload = !ledger && process.platform === 'win32' ? isolateCoordProfile(t) : [];
     const lock = ledger ? dest + '.lock' : getCacheWipeLockPath(dest, { create: true });
     const guard = ledger ? lock + '.recover' : lock.replace(/\.lock$/, '.recover.lock');
     fs.writeFileSync(lock, 'stale', { flag: 'wx', mode: 0o600 });
@@ -727,7 +736,7 @@ for (const api of ['ledger', 'sync', 'async']) {
       }
     `;
     for (const phase of ['publish', 'recover']) {
-      const child = childProcess.spawnSync(process.execPath, ['--input-type=module', '-e', worker, dest, phase, api, guard],
+      const child = childProcess.spawnSync(process.execPath, [...preload, '--input-type=module', '-e', worker, dest, phase, api, guard],
         { shell: false, encoding: 'utf8', timeout: 20000 });
       assert.equal(child.status, 0, child.stderr);
       assert.equal(fs.existsSync(guard), phase === 'publish');

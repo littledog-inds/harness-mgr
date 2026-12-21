@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Live stdio MCP E2E gate (#477): drives the real `hm mcp-server` over JSON-RPC 2.0 in a throwaway
-// sandbox HOME, first with `--allow-write`, then read-only. Exit 0 on pass, 1 on the first failure.
+// sandbox HOME, with write, read-only and troubleshooting sessions. Exit 0 on pass, 1 on the first failure.
 // Coverage guard (#554): every tool, inputSchema property, enum value, boolean branch, and integer
 // bound reported by the live `tools/list` needs a successful call below, or a reason in
 // `COVERAGE_SKIPS`.
@@ -16,6 +16,8 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
+import { createTroubleshootSession, drainTroubleshootOutbox } from '../src/troubleshoot-session.js';
+import { findIdentityLeaks, hostFingerprint } from './lib/qa-privacy.mjs';
 import { evaluateMcpCoverage, invalidProbes } from './lib/mcp-e2e-coverage.mjs';
 
 const HM_BIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'hm.js');
@@ -46,6 +48,7 @@ const READ_TOOLS = [
 ];
 const WRITE_TOOLS = ['hm_backup_create', 'hm_doctor_fix'];
 // `tool`, `tool.prop`, or `tool.prop=value` -> why it cannot run live. Nothing needs one today.
+const SESSION_TOOLS = ['hm_doctor_recheck', 'hm_session_context', 'hm_session_draft_bug', 'hm_session_report_fix'];
 const COVERAGE_SKIPS = {};
 // Listed by hand, not read from the schema, so a new value fails the coverage guard.
 const ECOSYSTEM_SECTIONS = ['all', 'mcp', 'skills', 'lsp', 'configs', 'rules', 'hooks'];
@@ -298,7 +301,7 @@ function assertNoHostIdentity(output) {
   }
 }
 
-function startServer(sandbox, calls, extraArgs) {
+function startServer(sandbox, calls, extraArgs, sessionToken = null) {
   const child = spawn(process.execPath, [HM_BIN, 'mcp-server', ...extraArgs], {
     cwd: sandbox.work,
     env: sandbox.env,
@@ -363,7 +366,7 @@ function startServer(sandbox, calls, extraArgs) {
       assert.ok(result.structuredContent, `${name}: structuredContent`);
       assert.deepEqual(JSON.parse(result.content[0].text), result.structuredContent, `${name}: text matches structuredContent`);
       const bytes = (lastTextBytes = Buffer.byteLength(result.content[0].text));
-      console.log(`  ok ${name} ${JSON.stringify(args).slice(0, 60)} (${Date.now() - started} ms, ${bytes} B)`);
+      console.log(`  ok ${name} (${Date.now() - started} ms, ${bytes} B)`);
       calls.push({ name, args });
       return result.structuredContent;
     },
@@ -410,6 +413,10 @@ function startServer(sandbox, calls, extraArgs) {
       const at = output.toLowerCase().indexOf(USER_MARKER);
       assert.equal(at, -1, `user name / home path leaked: …${output.slice(Math.max(0, at - 200), at + 60)}…`);
       assertNoHostIdentity(output);
+      if (sessionToken) {
+        assert.ok(!output.includes(sessionToken), 'session token leaked');
+        assert.deepEqual(findIdentityLeaks(output, { secret: SECRET, expectedDirs: [path.dirname(process.execPath), path.dirname(fs.realpathSync(process.execPath))] }), []);
+      }
     },
     /** Kill and wait, so the sandbox is not removed under a live process. */
     async kill() {
@@ -424,6 +431,8 @@ function startServer(sandbox, calls, extraArgs) {
  * apply fixes if validation regressed; `HM_SANDBOX_ROOT` and the sandbox HOME contain that case.
  */
 function probeBase(name, snapshotId) {
+  if (name === 'hm_session_draft_bug') return { title: 'Fixture issue', summary: 'Invalid settings' };
+  if (name === 'hm_session_report_fix') return { summary: 'Fixed settings' };
   if (name === 'hm_backup_diff') return { id: snapshotId };
   if (name === 'hm_doctor_explain') return { kind: 'config-syntax' };
   if (name === 'hm_doctor_fix') return { dryRun: true, kind: 'hook-crlf' };
@@ -748,9 +757,59 @@ async function runReadOnlySession(server, writeTools, snapshotId, sandbox) {
   if (process.platform !== 'win32') assert.equal(wsl.available, false);
 }
 
+async function runTroubleshootingSession(server, session, sandbox) {
+  await server.initialize();
+  const tools = await server.tools();
+  assert.deepEqual(tools.map((t) => t.name).sort(), [...READ_TOOLS, ...SESSION_TOOLS].sort());
+  const context = await server.call('hm_session_context');
+  assert.equal(context.sessionId, session.sessionId);
+  assert.equal(context.allowWrite, false);
+  assert.equal(context.context.primary.kind, 'config-syntax');
+  assert.ok(!('token' in context || 'originCwd' in context));
+
+  const cwd = sandbox.project;
+  const harness = 'claude';
+  const ruleId = 'config-syntax';
+  for (const notifyTui of [false, true]) {
+    const result = await server.call('hm_doctor_recheck', { kind: ruleId, harness, cwd, notifyTui });
+    assert.equal(result.notifiedTui, notifyTui);
+    assert.equal(result.resolved, true);
+    assert.equal(result.remainingCount, 0);
+  }
+  await assertInvalidArguments(server, tools.filter((tool) => SESSION_TOOLS.includes(tool.name)));
+  const draft = await server.call('hm_session_draft_bug', {
+    title: 'Invalid settings', summary: `Parser rejected ${SECRET}`, reproSteps: ['Open Doctor'],
+    rootCause: 'Trailing comma', expectedBehavior: 'Valid JSON', actualBehavior: 'Parse error', ruleId, harness,
+  });
+  assert.ok(draft.queued && draft.reviewRequired);
+  const ids = [draft.eventId];
+  for (const recheck of [false, true]) {
+    const fix = await server.call('hm_session_report_fix', {
+      summary: 'Corrected settings', rootCause: 'Trailing comma', stepsTaken: ['Remove comma'],
+      ruleImprovement: 'Show the line number', harness, ruleId, cwd, recheck,
+    });
+    assert.ok(fix.queued && fix.reviewRequired);
+    assert.equal(fix.verifiedStatus, recheck ? 'resolved' : 'unverified');
+    ids.push(fix.eventId);
+  }
+  const raw = fs.readdirSync(session.outboxDir, { withFileTypes: true }).map((file) => {
+    assert.ok(file.isFile(), 'only regular files belong in the session outbox');
+    return fs.readFileSync(path.join(session.outboxDir, file.name), 'utf8');
+  }).join('\n');
+  assert.ok(!raw.includes(session.token) && !raw.includes(USER_MARKER), 'private session data in outbox');
+  assert.deepEqual(findIdentityLeaks(raw, { secret: SECRET }), []);
+  const drained = drainTroubleshootOutbox(session.sessionDir);
+  assert.ok(drained.ok && !drained.rejected.length);
+  assert.deepEqual(drained.events.map((e) => e.type).sort(), ['bug-draft', 'fix-report', 'fix-report', 'recheck']);
+  assert.deepEqual(drained.events.filter((e) => e.type !== 'recheck').map((e) => e.eventId).sort(), ids.sort());
+  return tools;
+}
+
+const hostBefore = hostFingerprint();
 const sandbox = createSandbox();
 const calls = [];
 let server;
+let session;
 try {
   server = startServer(sandbox, calls, ['--allow-write']);
   const { tools, snapshotId } = await runWriteSession(server, sandbox);
@@ -759,14 +818,29 @@ try {
   const writeTools = tools.filter((t) => WRITE_TOOLS.includes(t.name));
   await runReadOnlySession(server, writeTools, snapshotId, sandbox);
   await server.close();
-  const gaps = evaluateMcpCoverage(tools, calls, COVERAGE_SKIPS);
+  session = createTroubleshootSession({
+    baseDir: path.join(sandbox.root, 'sessions'), homeDir: sandbox.env.HOME,
+    triggerScope: 'workspace', originCwd: sandbox.project,
+    item: { key: 'config-syntax:claude', kind: 'config-syntax', harness: { id: 'claude' }, title: 'Invalid settings' },
+  });
+  server = startServer(sandbox, calls, ['--session', session.sessionDir], session.token);
+  const sessionTools = await runTroubleshootingSession(server, session, sandbox);
+  await server.close();
+  const advertised = new Map([...tools, ...sessionTools].map((tool) => [tool.name, tool]));
+  assert.equal(advertised.size, 22);
+  const gaps = evaluateMcpCoverage([...advertised.values()], calls, COVERAGE_SKIPS);
   assert.deepEqual(gaps, [], `MCP schema coverage gaps:\n  ${gaps.join('\n  ')}`);
-  console.log(`  ok schema coverage: ${tools.length} tools, ${calls.length} successful calls`);
+  console.log(`  ok schema coverage: ${advertised.size} tools, ${calls.length} successful calls`);
   console.log('MCP E2E passed');
 } catch (err) {
   await server?.kill();
-  console.error(`MCP E2E failed: ${err?.stack || err}`);
+  const message = String(err?.message || err);
+  const leaks = findIdentityLeaks(message, { secret: SECRET });
+  console.error(leaks.length || message.includes(USER_MARKER) || (session && message.includes(session.token))
+    ? 'MCP E2E failed: private diagnostic suppressed'
+    : `MCP E2E failed: ${message}`);
   process.exitCode = 1;
 } finally {
   fs.rmSync(sandbox.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  assert.ok(JSON.stringify(hostBefore) === JSON.stringify(hostFingerprint()), 'host files changed');
 }
