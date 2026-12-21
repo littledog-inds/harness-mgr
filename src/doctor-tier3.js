@@ -606,7 +606,6 @@ export function buildTier3RemediationSteps(item, opts = {}) {
       ];
       break;
     }
-
     case 'hm-wsl-interop': {
       steps = [
         'Open a WSL shell and run `command -v npm`. If the path starts with `/mnt/`, install Node.js inside WSL first.',
@@ -615,6 +614,7 @@ export function buildTier3RemediationSteps(item, opts = {}) {
       ];
       break;
     }
+    case 'node-bundled':
     case 'node-eol':
     case 'node-outdated': steps = buildNodeUpgradeGuidance(item); break;
     case 'artifact': steps = buildArtifactRemediationSteps(item, safePath); break;

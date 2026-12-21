@@ -151,6 +151,7 @@ function doctorKindBadge(item) {
       return sev === 'warn' ? theme.warn(`${icons.pathOff} PATH`) : theme.info(`${icons.avail} PATH`);
     case 'path-pending-restart':
       return theme.info(`${icons.avail} PATH`);
+    case 'node-bundled':
     case 'node-eol':
     case 'node-outdated':
       return sev === 'warn' ? theme.warn(`${icons.warn} node`) : theme.info(`${icons.avail} node`);

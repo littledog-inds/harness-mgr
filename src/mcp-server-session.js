@@ -204,7 +204,7 @@ export function filterDoctorItemsForRecheck(items, { kind = null, harness = null
   });
 }
 
-const NODE_RUNTIME_DOCTOR_KINDS = new Set(['node-eol', 'node-outdated']);
+const NODE_RUNTIME_DOCTOR_KINDS = new Set(['node-eol', 'node-outdated', 'node-bundled']);
 const LIVE_PROBE_DOCTOR_KINDS = new Set([
   'mcp-live-skipped', 'mcp-context-cost', 'mcp-live-timeout', 'mcp-live-error',
   'live-auth-expired', 'live-auth-conflict', 'live-auth-status',

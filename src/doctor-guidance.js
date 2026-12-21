@@ -246,6 +246,7 @@ export const DOCTOR_RULE_GUIDANCE = Object.freeze({
     source: 'Node.js Release Working Group LTS/EOL Schedule',
     url: 'https://nodejs.org/en/about/previous-releases',
   }),
+  'node-bundled': g({ basis: 'hm-heuristic', source: 'hm app bundle and standalone Node.js path checks' }),
   'node-outdated': g({
     basis: 'vendor-doc',
     source: 'Node.js Release Working Group Active LTS Schedule',

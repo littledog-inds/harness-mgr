@@ -3,7 +3,7 @@
 // Zero runtime dependencies. Every subprocess runs with shell: false and an explicit argv.
 
 import fs from 'node:fs';
-import { bundledNodeAdvice, isHermesBundledNode } from './node-bundled.js';
+import { inspectBundledNode, isEmbeddedNode, isHermesBundledNode } from './node-bundled.js';
 import { nodeTarballLayout } from './node-tarball-layout.js';
 import os from 'node:os';
 import path from 'node:path';
@@ -412,6 +412,7 @@ export function classifyNodeManager(execPath, opts = {}) {
   if (isHermesBundledNode({ target: realNorm || rawNorm, isWin, envGet, inHome, xdgData, winLocal, norm })) {
     return makeManager('hermes');
   }
+  if (isEmbeddedNode(realNorm || rawNorm, isWin)) return makeManager('bundled');
 
   if (!isWin) {
     if (nodeTarballLayout(real || raw)) return makeManager('tarball');
@@ -723,17 +724,28 @@ export function buildNodeRuntimeReport({ nodeVersion, execPath, manager, lts = n
 }
 
 /**
+ * @param {ReturnType<typeof buildNodeRuntimeReport>} report
+ * @param {Parameters<typeof inspectBundledNode>[0]} opts
+ */
+function withBundleAdvice(report, opts) {
+  if (report.manager.kind !== 'bundled') return report;
+  const result = inspectBundledNode({ ...opts, activeMajor: report.lts.activeMajor, downlevel: report.eol.belowNextMin });
+  if (!result) return report;
+  return { ...report, bundledOnly: result.bundledOnly, upgrade: { ...report.upgrade, notes: [result.advice] } };
+}
+
+/**
  * Cache-only runtime report: no network and no subprocess (Utilities rows, sync callers).
- * @param {{ nodeVersion?: string, execPath?: string, platform?: string, env?: Record<string, string | undefined>, cacheDir?: string | null, now?: number, osPkgResolver?: any, realpathSync?: any, existsSync?: any, cwd?: string | null, readFileSync?: any }} [opts]
+ * @param {{ nodeVersion?: string, execPath?: string, platform?: string, env?: Record<string, string | undefined>, cacheDir?: string | null, now?: number, homedir?: string | null, localAppDataDir?: string | null, fsOps?: typeof fs, ltsInfo?: Awaited<ReturnType<typeof getNodeLtsInfo>>, osPkgResolver?: any, realpathSync?: any, existsSync?: any, cwd?: string | null, readFileSync?: any }} [opts]
  */
 export function detectNodeRuntimeSync(opts = {}) {
   const now = Number.isFinite(opts.now) ? Number(opts.now) : Date.now();
-  const cache = readNodeLtsCache(opts);
+  const cache = opts.ltsInfo ? null : readNodeLtsCache(opts);
   const age = cache ? now - Date.parse(cache.fetchedAt) : Infinity;
-  const lts = ltsView(cache, cache ? (age >= 0 && age < NODE_LTS_CACHE_TTL_MS ? 'cached' : 'stale') : 'unavailable');
+  const lts = opts.ltsInfo ?? ltsView(cache, cache ? (age >= 0 && age < NODE_LTS_CACHE_TTL_MS ? 'cached' : 'stale') : 'unavailable');
   const execPath = opts.execPath ?? process.execPath;
   const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
-  return buildNodeRuntimeReport({
+  const report = buildNodeRuntimeReport({
     nodeVersion: opts.nodeVersion ?? process.versions.node,
     execPath,
     manager: classifyNodeManager(execPath, opts),
@@ -741,6 +753,7 @@ export function detectNodeRuntimeSync(opts = {}) {
     now,
     platform,
   });
+  return withBundleAdvice(report, { ...opts, platform, execPath });
 }
 
 /**
@@ -839,11 +852,7 @@ export async function resolveNodeRuntime(opts = {}) {
     now,
     platform,
   });
-  if (manager.id === 'hermes' && report.eol.belowNextMin) {
-    const advice = bundledNodeAdvice({ ...opts, platform, env, execPath: resolvedExecPath, activeMajor: report.lts.activeMajor });
-    if (advice) report.upgrade.notes = [advice];
-  }
-  return report;
+  return withBundleAdvice(report, { ...opts, platform, env, execPath });
 }
 
 /**

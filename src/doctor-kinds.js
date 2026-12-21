@@ -63,6 +63,7 @@ export const DOCTOR_KIND_META = Object.freeze({
   'path-hygiene': Object.freeze({ rank: 25, category: 'path-cache' }),
   toolchain: Object.freeze({ rank: 26, category: 'path-cache' }),
   'node-eol': Object.freeze({ rank: 26, category: 'path-cache' }),
+  'node-bundled': Object.freeze({ rank: 26, category: 'path-cache' }),
   'node-outdated': Object.freeze({ rank: 26, category: 'path-cache' }),
   'skill-override': Object.freeze({ rank: 27, category: 'ecosystem' }),
   'auth-conflict': Object.freeze({ rank: 28, category: 'config' }),
