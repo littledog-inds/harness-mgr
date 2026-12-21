@@ -1,5 +1,6 @@
 import { checkUtilityLatestVersions, getInstalledUtilitiesAsync } from '../utilities.js';
 import { updateHostHarness } from '../updater.js';
+import { copyWindowsNodeUpgrade } from '../node-win-clipboard.js';
 import { isOfflineMode } from '../net.js';
 import { compareSemver } from '../versions.js';
 import {
@@ -145,7 +146,7 @@ async function promptWindowsSelfLockChoice(ctx, plan, lockCheck, manualOpts, { d
   writeLines(formatWindowsNodeCliGuidance(plan, lockCheck, manualOpts), log);
   const ask = typeof deps.promptLine === 'function' ? deps.promptLine : promptLine;
   const answer = await ask(
-    'Choose [1] Detached upgrade (exits hm), [2] Side-by-side manager guide (fnm/Volta/mise), or [c] Cancel [1]: ',
+    'Choose [1] Detached upgrade (exits hm), [2] Side-by-side manager guide (fnm/Volta/mise), [3] Copy command & exit hm, or [c] Cancel [1]: ',
     { signal: ctx.signal }
   );
   ctx.signal?.throwIfAborted();
@@ -156,6 +157,7 @@ async function promptWindowsSelfLockChoice(ctx, plan, lockCheck, manualOpts, { d
     return false;
   }
   const normalized = String(answer).trim().toLowerCase();
+  if (normalized === '3') return 'copy';
   if (normalized === '2' || normalized === 's' || normalized === 'switch') {
     ctx.activity?.skip?.();
     writeLines(formatWindowsNodeCliGuidance(plan, lockCheck, { showOnlySideBySide: true }), log);
@@ -296,7 +298,18 @@ async function handleWindowsSelfLockCli(ctx, row, guidance, selfLock, deps) {
     return;
   }
 
+  const copyCommand = async (detached = false) => {
+    const result = await copyWindowsNodeUpgrade(plan, {
+      copyToClipboardAsync: deps.copyToClipboardAsync, env: deps.env, signal: ctx.signal,
+    });
+    ctx.signal?.throwIfAborted();
+    if (result && (!detached || !quiet || !result.copied)) log(result.message);
+    return result;
+  };
+
+  const canPrompt = () => typeof deps.canPromptInteractively === 'function' ? deps.canPromptInteractively(ctx) : canPromptInteractively(ctx);
   if (!plan.canHandoff) {
+    if (plan.upgradeStep && !noInput && (assumeYes || canPrompt())) await copyCommand();
     writeLines(formatWindowsNodeCliGuidance(plan, lockCheck, manualOpts), logErr);
     process.exitCode = 1;
     return;
@@ -314,9 +327,7 @@ async function handleWindowsSelfLockCli(ctx, row, guidance, selfLock, deps) {
     );
   }
 
-  const interactive =
-    !assumeYes &&
-    (typeof deps.canPromptInteractively === 'function' ? deps.canPromptInteractively(ctx) : canPromptInteractively(ctx));
+  const interactive = !assumeYes && canPrompt();
 
   if (!assumeYes && !interactive) {
     ctx.activity?.skip?.();
@@ -333,6 +344,12 @@ async function handleWindowsSelfLockCli(ctx, row, guidance, selfLock, deps) {
   if (interactive) {
     const proceed = await promptWindowsSelfLockChoice(ctx, plan, lockCheck, manualOpts, { deps, log, logErr, quiet });
     if (!proceed) return;
+    if (proceed === 'copy') {
+      ctx.activity?.skip?.();
+      process.exitCode = (await copyCommand())?.copied ? 0 : 1;
+      await flushStdout();
+      return;
+    }
   } else if (!quiet) {
     if (lockCheck.warning) {
       logErr(`Warning: ${lockCheck.warning}`);
@@ -347,10 +364,20 @@ async function handleWindowsSelfLockCli(ctx, row, guidance, selfLock, deps) {
   }
 
   ctx.signal?.throwIfAborted();
+  const clipboard = await copyCommand(true);
+  return launchWindowsUpgrade(ctx, plan, { deps, log, logErr, quiet, clipboard });
+}
+
+async function launchWindowsUpgrade(ctx, plan, { deps, log, logErr, quiet, clipboard }) {
   const spawnHandoff = typeof deps.spawnWindowsNodeHandoff === 'function'
     ? deps.spawnWindowsNodeHandoff
     : spawnWindowsNodeHandoff;
-  const handoffRes = await spawnHandoff(plan, { spawnFn: deps.spawnFn, env: deps.env, signal: ctx.signal });
+  let handoffRes;
+  try {
+    handoffRes = await spawnHandoff(plan, { spawnFn: deps.spawnFn, env: deps.env, signal: ctx.signal });
+  } catch {
+    handoffRes = { ok: false, error: 'PowerShell startup failed.' };
+  }
   if (ctx.signal?.aborted || handoffRes.cancelled) {
     ctx.activity?.set?.({ outcome: 'cancelled', summary: 'Cancelled Node.js upgrade' });
     process.exitCode = 130;
@@ -358,6 +385,8 @@ async function handleWindowsSelfLockCli(ctx, row, guidance, selfLock, deps) {
     return;
   }
   if (!handoffRes.ok) {
+    if (quiet && clipboard?.copied) log(clipboard.message);
+    await flushStdout();
     logErr(`Failed to start detached Windows Node.js upgrade helper: ${cleanSingleLine(handoffRes.error || 'unknown error')}`);
     process.exitCode = 1;
     return;

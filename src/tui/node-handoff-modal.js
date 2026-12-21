@@ -2,6 +2,7 @@
 // Zero runtime npm dependencies.
 
 import { c, sanitizeText, theme } from '../ansi.js';
+import { copyWindowsNodeUpgrade, windowsNodeUpgradeCommand } from '../node-win-clipboard.js';
 import { isOfflineMode } from '../net.js';
 import { recordDoctorFixActivity } from '../doctor/fix-ledger.js';
 import { getTopActiveModal } from './state.js';
@@ -100,6 +101,7 @@ export function buildTuiDetachedUpgradeConfirmLines(plan, lockCheck) {
   const lines = [
     `Install dir: ${theme.accent2(dir)}`,
     `Command:     ${theme.accent2(cmdLabel)}`,
+    'Clipboard:   Copies the command for manual use if the helper fails.',
     'Handoff:     Restores terminal, starts detached PowerShell, exits hm to unlock node.exe, upgrades Node.js, refreshes PATH, and relaunches hm.',
   ];
   if (holders.length > 0) {
@@ -137,11 +139,12 @@ export function buildTuiDetachedUpgradeConfirmLines(plan, lockCheck) {
  *   core: Record<string, any>,
  *   services?: Record<string, any>,
  *   state?: Record<string, any>,
+ *   copyOnly?: boolean,
  *   doctorPlan?: Record<string, any> | null,
  *   env?: Record<string, string | undefined>,
  * }} params
  */
-export async function executeTuiDetachedNodeHandoff({ plan, core, services = {}, state = null, doctorPlan = null, env }) {
+export async function executeTuiDetachedNodeHandoff({ plan, core, services = {}, state = null, doctorPlan = null, env, copyOnly = false }) {
   if (services?.authorizeMutation?.('upgrade Node.js via detached Windows handoff') === false) {
     return { ok: false, handedOff: false, blocked: true };
   }
@@ -159,15 +162,42 @@ export async function executeTuiDetachedNodeHandoff({ plan, core, services = {},
     ? services.spawnWindowsNodeHandoff
     : spawnWindowsNodeHandoff;
   const stdout = core?.stdout || process.stdout;
+  if (!windowsNodeUpgradeCommand(plan)) {
+    core?.setNotice?.('warn', 'No validated Windows Node.js upgrade command is available.');
+    core?.render?.();
+    return { ok: false, handedOff: false };
+  }
   core?.exitAltScreen?.();
-  const res = await spawnHandoff(plan, { env: effectiveEnv });
-  if (!res?.ok) {
-    try {
-      stdout.write(`\n[hm] Failed to start detached Windows Node.js upgrade helper: ${sanitizeText(res?.error || 'unknown error')}\n`);
-    } catch {
-      // Ignore write failures if stdout is already closed during exit.
+  const { createCliProgress } = await import('../cli/progress.js');
+  const progress = createCliProgress({ stderr: stdout, env: effectiveEnv, reducedMotion: state?.config?.reducedMotion });
+  const start = Date.now();
+  let phase = 'Copying upgrade command';
+  const label = () => `${phase} (${Math.floor((Date.now() - start) / 1000)}s)`;
+  progress.start(label());
+  const timer = progress.isActive() ? setInterval(() => progress.update(label()), 1000) : null;
+  let clipboard, res;
+  try {
+    clipboard = await copyWindowsNodeUpgrade(plan, { copyToClipboardAsync: services.copyToClipboardAsync, env: effectiveEnv });
+    if (!copyOnly) {
+      phase = 'Starting detached PowerShell';
+      progress.update(label());
+      res = await spawnHandoff(plan, { env: effectiveEnv });
     }
-    core?.triggerExit?.(1);
+  } catch {
+    res = { ok: false, handedOff: false, error: 'PowerShell startup failed.' };
+  } finally {
+    if (timer) clearInterval(timer);
+    progress.stop();
+  }
+  const message = clipboard ? `\n${clipboard.message}\n` : '';
+  if (copyOnly) {
+    const ok = Boolean(clipboard?.copied);
+    await exitAfterMessage(core, stdout, message, ok ? 0 : 1);
+    return { ok, handedOff: false };
+  }
+  if (!res?.ok) {
+    const failure = sanitizeText(res?.error || 'unknown error');
+    await exitAfterMessage(core, stdout, `${message}\n[hm] Failed to start detached Windows Node.js upgrade helper: ${failure}\n`, 1);
     return res || { ok: false, handedOff: false };
   }
   if (doctorPlan) {
@@ -190,15 +220,25 @@ export async function executeTuiDetachedNodeHandoff({ plan, core, services = {},
     }
   }
   const pidPart = res.pid ? ` (PID ${res.pid})` : '';
-  try {
-    stdout.write(
-      `\n[hm] Handed off Node.js upgrade (${sanitizeText(plan.upgradeStep?.label || 'winget upgrade')}) to detached PowerShell${pidPart}. Exiting hm...\n`
-    );
-  } catch {
-    // Ignore write failures if stdout is already closed during exit.
-  }
-  core?.triggerExit?.(0);
+  await exitAfterMessage(core, stdout,
+    `${message}\n[hm] Handed off Node.js upgrade (${sanitizeText(plan.upgradeStep?.label || 'winget upgrade')}) to detached PowerShell${pidPart}. Exiting hm...\n`, 0);
   return res;
+}
+
+// Windows TTY writes are asynchronous even below the stream's high-water mark.
+// Bound the wait so a stalled terminal cannot keep node.exe locked.
+async function exitAfterMessage(core, stdout, message, code) {
+  await new Promise((resolve) => {
+    const done = () => { clearTimeout(timer); resolve(undefined); };
+    const timer = setTimeout(done, 1500);
+    try {
+      stdout.write(message, done);
+      if (!stdout.writableLength) done();
+    } catch {
+      done();
+    }
+  });
+  core?.triggerExit?.(code);
 }
 
 function buildManualSelfLockLines(plan, lockCheck, item) {
@@ -208,6 +248,8 @@ function buildManualSelfLockLines(plan, lockCheck, item) {
     '',
     theme.text(`hm is currently running under ${dir}. Exit hm before running the upgrade so Windows releases node.exe.`),
   ];
+  const command = windowsNodeUpgradeCommand(plan);
+  if (command) lines.push('', theme.accent2(`[c] Copy command: ${command}`));
   if (plan.error) {
     lines.push('', theme.warn(`Note: ${sanitizeText(plan.error)}`));
   }
@@ -217,7 +259,7 @@ function buildManualSelfLockLines(plan, lockCheck, item) {
       lines.push(`  • PID ${proc.pid}: ${sanitizeText(proc.hint || 'node.exe')}`);
     }
   }
-  const rawCmds = Array.isArray(item?.nodeRuntime?.upgradeCommands) && item.nodeRuntime.upgradeCommands.length > 0
+  const rawCmds = command ? [command] : Array.isArray(item?.nodeRuntime?.upgradeCommands) && item.nodeRuntime.upgradeCommands.length > 0
     ? item.nodeRuntime.upgradeCommands
     : Array.isArray(item?.nodeRuntime?.upgrade?.commands) && item.nodeRuntime.upgrade.commands.length > 0
       ? item.nodeRuntime.upgrade.commands
@@ -371,18 +413,30 @@ export async function maybeOpenWindowsNodeHandoff({ item, state, core, services 
         core.render();
       },
     });
-  } else {
+  }
+  const command = windowsNodeUpgradeCommand(plan);
+  actions.push({
+    label: 'View manual Windows upgrade steps',
+    hint: 'exit hm before upgrading MSI/choco',
+    run: () => {
+      state.textModal = {
+        title: 'Node.js Upgrade (Windows MSI Lock)',
+        lines: buildManualSelfLockLines(plan, lockCheck, item),
+        onCopyCommand: command ? () => core.copyTextToClipboard(command, {
+          onResult: (ok) => core.setNotice(ok ? 'ok' : 'warn',
+            ok ? 'Copied command. Exit hm before you paste with Ctrl+V.' : 'Clipboard unavailable. Run the command shown after exiting hm.'),
+        }) : undefined,
+        scrollOffset: 0,
+      };
+      core.render();
+    },
+  });
+
+  if (command) {
     actions.push({
-      label: 'View manual Windows upgrade steps',
-      hint: 'exit hm before upgrading MSI/choco',
-      run: () => {
-        state.textModal = {
-          title: 'Node.js Upgrade (Windows MSI Lock)',
-          lines: buildManualSelfLockLines(plan, lockCheck, item),
-          scrollOffset: 0,
-        };
-        core.render();
-      },
+      label: 'Copy command & exit hm',
+      hint: 'paste in PowerShell to upgrade manually',
+      run: () => executeTuiDetachedNodeHandoff({ plan, core, services, state, env, copyOnly: true }),
     });
   }
 

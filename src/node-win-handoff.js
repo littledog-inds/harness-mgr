@@ -7,6 +7,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile, spawn } from 'node:child_process';
+import { readRegularFileNoFollowSafe, writeFileAtomic } from './fs-safe.js';
+import { redactSensitiveOutput } from './redaction.js';
 import { validateNodeUpgradeSteps } from './doctor-fix-node.js';
 import { hostProbesAllowed } from './node-runtime.js';
 import { stripExtendedWinDrivePrefix } from './node-win-paths.js';
@@ -53,7 +55,7 @@ const WIN_ABS_DRIVE_RE = /^[A-Za-z]:[\\/]/;
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
 const MAX_LOCK_PROBE_BUFFER_BYTES = 2 * 1024 * 1024;
 const DEFAULT_LOCK_PROBE_TIMEOUT_MS = 5000;
-const DEFAULT_BOOTSTRAP_TIMEOUT_MS = 10000;
+const DEFAULT_BOOTSTRAP_TIMEOUT_MS = 20000;
 
 function extractTargetFields(target) {
   const managerId = String(target?.nodeRuntime?.managerId || target?.nodeRuntime?.manager?.id || target?.managerId || '').trim();
@@ -622,13 +624,26 @@ function validateHandoffSpawnPlan(plan) {
   return null;
 }
 
+function bootstrapDiagnostic(raw, token = '') {
+  const text = String(raw || '').slice(0, 4096);
+  return redactSensitiveOutput(token ? text.replaceAll(token, '[redacted]') : text, {
+    sanitizeUntrustedMetadata: true,
+  }).replace(/[a-z]:[\\/]Users[\\/][^\\/\r\n]+/gi, '~')
+    .replace(/\s+/g, ' ').trim().slice(0, 4096);
+}
+
 function createHandoffGate() {
   const token = crypto.randomBytes(16).toString('hex');
-  let dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-node-handoff-'));
+  // Match PowerShell's expanded $PSScriptRoot even when TEMP uses an 8.3 alias.
+  let dir = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'hm-node-handoff-'));
+  const privateWrite = { mode: 0o600, mkdir: false, expectedHash: null };
   try {
-    fs.chmodSync(dir, 0o700);
-  } catch {
-    // Best-effort POSIX permission hardening; Windows uses user temp ACLs.
+    // Windows inherits the user's temp ACL. Fail closed on POSIX permission errors.
+    if (process.platform !== 'win32') fs.chmodSync(dir, 0o700);
+    writeFileAtomic(path.join(dir, 'worker.ps1'), WINDOWS_NODE_HANDOFF_WORKER_SCRIPT, privateWrite);
+  } catch (err) {
+    fs.rmSync(dir, { recursive: true, force: true });
+    throw err;
   }
   const file = path.join(dir, 'go.flag');
   const pidFile = path.join(dir, 'worker.pid');
@@ -636,17 +651,14 @@ function createHandoffGate() {
     file,
     token,
     readWorkerPid() {
-      try {
-        const raw = fs.readFileSync(pidFile, 'utf8').trim();
-        const pid = Number(raw);
-        return Number.isInteger(pid) && pid > 0 && pid <= 0x7fffffff ? pid : null;
-      } catch {
-        return null;
-      }
+      const result = readRegularFileNoFollowSafe(pidFile, { maxBytes: 32 });
+      if (result.status !== 'ok' || result.truncated) return null;
+      const pid = Number(result.raw.trim());
+      return Number.isInteger(pid) && pid > 0 && pid <= 0x7fffffff ? pid : null;
     },
     arm() {
       try {
-        fs.writeFileSync(file, `${token}\n`, { mode: 0o600, flag: 'wx' });
+        writeFileAtomic(file, `${token}\n`, privateWrite);
         return true;
       } catch {
         return false;
@@ -699,7 +711,7 @@ export async function spawnWindowsNodeHandoff(plan, opts = {}) {
   try {
     gate = createHandoffGate();
   } catch (err) {
-    return { ok: false, handedOff: false, error: `Failed to create handoff gate directory: ${err?.message || String(err)}` };
+    return { ok: false, handedOff: false, error: `Failed to prepare private handoff files: ${bootstrapDiagnostic(err?.code || err?.message)}` };
   }
 
   const spawnImpl = typeof opts.spawnFn === 'function' ? opts.spawnFn : spawn;
@@ -734,98 +746,85 @@ export async function spawnWindowsNodeHandoff(plan, opts = {}) {
     let settled = false;
     let timer = null;
     let child = null;
-    const release = (proc) => {
-      try { proc?.unref?.(); } catch { /* Best-effort unref once bootstrapper settles. */ }
-    };
-    const onAbort = () => {
-      if (settled) return;
-      try { child?.kill?.(); } catch { /* Best-effort stop on abort; worker also requires gate file. */ }
-      release(child);
-      gate.cleanup();
-      finish({ ok: false, handedOff: false, cancelled: true, error: 'Detached Node.js handoff aborted.' });
-    };
+    const stderr = new Uint8Array(4096);
+    let length = 0;
+    let truncated = false;
     const finish = (result) => {
       if (settled) return;
       settled = true;
-      if (timer !== null) {
-        clearTimeout(timer);
-        timer = null;
-      }
+      clearTimeout(timer);
       opts.signal?.removeEventListener?.('abort', onAbort);
+      child?.stderr?.destroy?.();
+      child?.unref?.();
+      if (!result.ok) gate.cleanup();
       resolve(result);
     };
-
-    opts.signal?.addEventListener?.('abort', onAbort, { once: true });
+    const fail = (message, cancelled = false) => {
+      // Drop a partial line at the capture boundary rather than exposing a split credential.
+      const raw = Buffer.from(stderr.subarray(0, length)).toString('utf8');
+      const detail = bootstrapDiagnostic(truncated ? raw.slice(0, raw.lastIndexOf('\n') + 1) : raw, gate.token);
+      finish({ ok: false, handedOff: false, cancelled, error: detail ? `${message} ${detail}` : message });
+    };
+    const stop = () => {
+      try { child?.kill?.(); } catch { /* The worker still needs a gate token to proceed. */ }
+    };
+    const onAbort = () => {
+      if (settled) return;
+      stop();
+      fail('Detached Node.js handoff aborted.', true);
+    };
 
     try {
       child = spawnImpl(plan.command, [...plan.args], {
         cwd: os.tmpdir(),
         detached: true,
         shell: false,
-        stdio: 'ignore',
+        stdio: ['ignore', 'ignore', 'pipe'],
         windowsHide: true,
         env: childEnv,
       });
     } catch (err) {
-      gate.cleanup();
-      finish({ ok: false, handedOff: false, error: err?.message || String(err) });
-      return;
-    }
-
-    if (opts.signal?.aborted) {
-      onAbort();
+      fail(bootstrapDiagnostic(err?.message || err, gate.token));
       return;
     }
 
     if (!child || typeof child.once !== 'function') {
-      const workerPid = gate.readWorkerPid();
-      const armed = gate.arm();
-      release(child);
-      if (!armed) {
-        gate.cleanup();
-        finish({ ok: false, handedOff: false, error: 'Failed to write handoff acknowledgment gate.' });
-        return;
-      }
-      finish({ ok: true, handedOff: true, pid: workerPid, command: plan.command, args: [...plan.args], error: null });
+      fail('Could not monitor the PowerShell bootstrapper.');
       return;
     }
-
-    // Keep child and timer referenced until exit/error/abort/timeout so CLI never exits before startup confirmation.
+    child.stderr?.on('data', (chunk) => {
+      const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      const copied = bytes.copy(stderr, length);
+      length += copied;
+      if (copied < bytes.length) truncated = true;
+    });
+    child.stderr?.once('error', () => {
+      if (settled) return;
+      stop();
+      fail('Failed to read PowerShell bootstrapper diagnostics.');
+    });
+    child.once('error', (err) => fail(bootstrapDiagnostic(err?.message || err, gate.token)));
+    // Wait for the pipe to drain, including any diagnostics written just before exit.
+    child.once(child.stderr ? 'close' : 'exit', (code, signal) => {
+      if (settled) return;
+      if (code !== 0 || signal) {
+        const detail = signal ? `signal ${signal}` : `exit code ${code ?? 'unknown'}`;
+        fail(`Detached PowerShell bootstrapper failed to start the interactive upgrade console (${detail}).`);
+        return;
+      }
+      const pid = gate.readWorkerPid();
+      if (!pid || !gate.arm()) {
+        fail('Failed to acknowledge detached PowerShell upgrade handoff.');
+        return;
+      }
+      finish({ ok: true, handedOff: true, pid, command: plan.command, args: [...plan.args], error: null });
+    });
     timer = setTimeout(() => {
-      try { child.kill?.(); } catch { /* Best-effort stop of stalled bootstrapper; worker also requires gate file. */ }
-      release(child);
-      gate.cleanup();
-      finish({ ok: false, handedOff: false, error: 'Timed out waiting for detached PowerShell bootstrapper to launch the interactive upgrade console.' });
+      stop();
+      fail('Timed out waiting for detached PowerShell bootstrapper to launch the interactive upgrade console.');
     }, timeoutMs);
-
-    child.once('error', (err) => {
-      release(child);
-      gate.cleanup();
-      finish({ ok: false, handedOff: false, error: err?.message || String(err) });
-    });
-    child.once('exit', (code, signal) => {
-      if (settled || opts.signal?.aborted) {
-        release(child);
-        gate.cleanup();
-        return;
-      }
-      if (code === 0) {
-        const workerPid = gate.readWorkerPid();
-        const armed = gate.arm();
-        release(child);
-        if (!armed) {
-          gate.cleanup();
-          finish({ ok: false, handedOff: false, error: 'Failed to acknowledge detached PowerShell upgrade handoff.' });
-          return;
-        }
-        finish({ ok: true, handedOff: true, pid: workerPid, command: plan.command, args: [...plan.args], error: null });
-        return;
-      }
-      release(child);
-      gate.cleanup();
-      const detail = signal ? `signal ${signal}` : `exit code ${code ?? 'unknown'}`;
-      finish({ ok: false, handedOff: false, error: `Detached PowerShell bootstrapper failed to start the interactive upgrade console (${detail}).` });
-    });
+    opts.signal?.addEventListener?.('abort', onAbort, { once: true });
+    if (opts.signal?.aborted) onAbort();
   });
 }
 

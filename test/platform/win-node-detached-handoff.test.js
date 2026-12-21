@@ -417,9 +417,11 @@ test('#1060: buildWindowsNodeHandoffPlan and spawnWindowsNodeHandoff enforce str
   assert.equal(plan.handoffEnv.HM_HANDOFF_RELAUNCH, '1');
   assert.equal(plan.handoffEnv.HM_HANDOFF_RELAUNCH_CWD, 'C:\\Users\\dev\\my-project');
 
-  // Bootstrap launches an interactive PowerShell console window via Start-Process -EncodedCommand -PassThru
+  // Bootstrap launches an interactive PowerShell console window via Start-Process -File -PassThru
   // so WinGet prompts/output and relaunched hm TUI have unredirected CONIN$/CONOUT$ handles.
-  assert.match(WINDOWS_NODE_HANDOFF_SCRIPT, /Start-Process -FilePath \$psExe -ArgumentList @\('-NoProfile', '-NoLogo', '-EncodedCommand'.*-PassThru/);
+  assert.match(WINDOWS_NODE_HANDOFF_SCRIPT, /Start-Process -FilePath \$psExe .*'-ExecutionPolicy', 'RemoteSigned', '-File'.*-WindowStyle Normal -PassThru/);
+  assert.doesNotMatch(WINDOWS_NODE_HANDOFF_SCRIPT, /-EncodedCommand/);
+  assert.ok(WINDOWS_NODE_HANDOFF_SCRIPT.length < 2048);
   // Worker waits for parent PID, aborts if still alive, verifies parent-acknowledged gate token,
   // runs resolved winget.exe via splatting, refreshes PATH, restores HM_HANDOFF_RELAUNCH_CWD,
   // and relaunches hm via absolute upgraded node.exe + hm entry script (zero CWD node resolution).
@@ -466,7 +468,7 @@ test('#1060: buildWindowsNodeHandoffPlan and spawnWindowsNodeHandoff enforce str
   assert.deepEqual(captured.args, ['-NoProfile', '-NoLogo', '-Command', WINDOWS_NODE_HANDOFF_SCRIPT]);
   assert.equal(captured.opts.detached, true);
   assert.equal(captured.opts.shell, false);
-  assert.equal(captured.opts.stdio, 'ignore');
+  assert.deepEqual(captured.opts.stdio, ['ignore', 'ignore', 'pipe']);
   assert.equal(captured.opts.env.HM_HANDOFF_PARENT_PID, '9876');
   assert.equal(captured.opts.env.HM_HANDOFF_WINGET_EXE, WINGET_EXE);
   assert.equal(captured.opts.env.HM_HANDOFF_NODE_EXE, 'C:\\Program Files\\nodejs\\node.exe');
@@ -475,6 +477,13 @@ test('#1060: buildWindowsNodeHandoffPlan and spawnWindowsNodeHandoff enforce str
   assert.equal(spawnedChild.unreffed, true, 'child must be unreffed once bootstrapper confirms startup');
   // Gate file is armed with matching token after bootstrap exit 0.
   const gateFile = captured.opts.env.HM_HANDOFF_GATE_FILE;
+  const worker = path.join(path.dirname(gateFile), 'worker.ps1');
+  assert.equal(fs.readFileSync(worker, 'utf8'), WINDOWS_NODE_HANDOFF_WORKER_SCRIPT);
+  if (process.platform !== 'win32') {
+    assert.equal(fs.statSync(path.dirname(gateFile)).mode & 0o777, 0o700);
+    assert.equal(fs.statSync(worker).mode & 0o777, 0o600);
+    assert.equal(fs.statSync(gateFile).mode & 0o777, 0o600);
+  }
   assert.equal(fs.readFileSync(gateFile, 'utf8').trim(), captured.opts.env.HM_HANDOFF_GATE_TOKEN);
   fs.rmSync(path.dirname(gateFile), { recursive: true, force: true });
 
@@ -495,6 +504,7 @@ test('#1060: buildWindowsNodeHandoffPlan and spawnWindowsNodeHandoff enforce str
     env: { SystemRoot: 'C:\\Windows', hm_handoff_hm_entry: 'C:\\evil\\inject.js', HM_HANDOFF_RELAUNCH_CWD: 'C:\\evil' },
     spawnFn: (_cmd, _args, opts) => {
       scrubbedEnv = opts.env;
+      fs.writeFileSync(path.join(path.dirname(scrubbedEnv.HM_HANDOFF_GATE_FILE), 'worker.pid'), '7789');
       return makeFakeChild(6700, 'spawn');
     },
   });
@@ -566,7 +576,7 @@ test('#1060: buildWindowsNodeHandoffPlan and spawnWindowsNodeHandoff enforce str
   assert.equal(abortRes.ok, false);
   assert.equal(abortRes.cancelled, true);
   assert.equal(abortedChild.killed, true);
-  assert.equal(fs.existsSync(abortedGateFile), false);
+  assert.equal(fs.existsSync(path.dirname(abortedGateFile)), false);
 
   // Spawn error returns ok: false without throwing.
   const errRes = await spawnWindowsNodeHandoff(plan, {
@@ -604,7 +614,7 @@ test('#1060: buildWindowsNodeHandoffPlan and spawnWindowsNodeHandoff enforce str
   assert.equal(timeoutRes.handedOff, false);
   assert.match(timeoutRes.error, /Timed out/);
   assert.equal(timedOutChild.killed, true);
-  assert.equal(fs.existsSync(timedOutGateFile), false);
+  assert.equal(fs.existsSync(path.dirname(timedOutGateFile)), false);
 });
 
 test('#1060: spawnWindowsNodeHandoff refuses tampered args, injected commands, invalid PIDs, and CWD-shadowed pwsh/winget', async () => {
@@ -773,6 +783,7 @@ test('#1060: updateNodeFromCli emits structured handoff metadata in --dry-run/--
 test('#1060: updateNodeFromCli handles Option 1, Option 2, EOF cancellation, and SIGINT abort before spawn', async () => {
   const row = makeWinWingetNodeRow();
   const baseDeps = {
+    copyToClipboardAsync: async () => true,
     platform: 'win32',
     execPath: 'C:\\Program Files\\nodejs\\node.exe',
     parentPid: 2222,
@@ -1063,6 +1074,7 @@ test('#1060: TUI [u] on Windows self-locked Node.js shows detached handoff + fnm
       warning: 'Found 1 other node.exe process running from C:\\Program Files\\nodejs.',
       error: null,
     }),
+    copyToClipboardAsync: async () => true,
     spawnWindowsNodeHandoff: async (plan) => {
       events.push('spawnHandoff');
       spawnReceivedPlan = plan;
@@ -1201,6 +1213,7 @@ test('#1060: TUI offline mode blocks detached handoff before exitAltScreen, and 
     },
     services: {
       isOfflineMode: () => false,
+      copyToClipboardAsync: async () => true,
       spawnWindowsNodeHandoff: async () => ({ ok: true, handedOff: true, pid: 7788 }),
       recordDoctorFixActivity: (dp, res, o) => { recordedAudit = { dp, res, o }; },
     },

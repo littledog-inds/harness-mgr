@@ -178,6 +178,10 @@ export async function handleTextModalKeypress(ctx, str, key) {
     return true;
   }
   if (str === 'c') {
+    if (typeof tm.onCopyCommand === 'function') {
+      tm.onCopyCommand();
+      return true;
+    }
     const text = buildRedactedModalText(tm);
     if (!text) {
       setNotice('info', 'Nothing to copy');
