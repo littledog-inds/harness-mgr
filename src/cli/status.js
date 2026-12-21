@@ -45,6 +45,9 @@ import { JSON_SCHEMA_VERSION } from '../json-contracts.js';
 import { toSkillStatusRecord } from '../ecosystem/skills.js';
 import { resolveRefreshScope, runScopedRefresh, buildCachedHarnessRows, scanWslForRefresh } from './refresh.js';
 
+/** @param {{ appxAvailable: boolean, simulatedHost?: boolean } | null | undefined} info */
+const warnMsixUnavailable = info => IS_WIN && info?.appxAvailable === false && !info.simulatedHost;
+
 /**
  * `hm refresh` (#266): smart refresh by default; `<id>`, `--local`, `--versions` and `--all` narrow or widen the scope.
  */
@@ -695,6 +698,7 @@ export async function cmdStatus(ctx, force = false, opts = {}) {
   for (const line of wrapSegments(summarySegments, cols, { indent: 2, continuationIndent: 4, sep: ' · ' })) {
     console.log(line);
   }
+  if (warnMsixUnavailable(desktopInfo)) console.log(c.yellow('  MSIX query unavailable. Desktop results may be incomplete.'));
   if (desktopInfo && desktopInfo.installed.length > 0) {
     const appNames = desktopInfo.installed.map((a) => c.gray(a.name));
     appNames.push(`(${c.bold('hm desktop')} for details)`);
@@ -815,12 +819,18 @@ export async function cmdDesktop(ctx) {
   }
 
   console.log(`\n${c.bold(c.cyan('Companion AI Desktop Apps'))}\n`);
+  const cols = resolveCliColumns();
+  if (warnMsixUnavailable(desktopInfo)) {
+    for (const line of wrapIndentedText(
+      'Full MSIX Store package details were unavailable. Shared apps and launch actions may be missing.',
+      cols, { indent: 2, continuationIndent: 4, prefix: `${c.yellow('Note:')} ` }
+    )) console.log(line);
+  }
   if (desktopInfo.installed.length === 0) {
     console.log(`  ${c.gray('No companion AI desktop apps detected.')}\n`);
     return;
   }
 
-  const cols = resolveCliColumns();
   const desktopCols = allocateColumnWidths(
     cols,
     [
@@ -896,12 +906,6 @@ export async function cmdDesktop(ctx) {
   }
   printMissingDesktopClis(desktopInfo, cols, null, true);
   printDesktopArchWarnings(desktopInfo, cols, { c, cleanSingleLine, wrapSegments, wrapIndentedText }, true);
-  if (!desktopInfo.appxAvailable) {
-    for (const line of wrapIndentedText(
-      'Full MSIX Store package details were unavailable. Shared apps and launch actions may be missing.',
-      cols, { indent: 2, continuationIndent: 4, prefix: `${c.yellow('Note:')} ` }
-    )) console.log(line);
-  }
   console.log('');
 }
 

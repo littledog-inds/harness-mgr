@@ -691,6 +691,16 @@ test('app uninstall: a failed backup runs nothing; an app still there after exit
     assert.equal(result.ok, ok);
     if (ok) assert.match(result.package.note, /another copy remains/);
   }
+  // #1445: AppModel reports a family, PowerShell reports the same package's installation directory.
+  const familyPlan = { ...msixPlan, app: { ...msixPlan.app, _installPath: 'Claude_pzs8sxrjxfjjc' } };
+  const unchanged = await applyUninstall(familyPlan, {
+    ...opts, snapshot: async () => null, runCommand: async () => ({ ok: true, code: 0 }),
+    scanDesktop: async () => ({ appxAvailable: true, installed: [{
+      ...app, source: 'MSIX Store', installPath: 'D:\\Program Files\\WindowsApps\\Claude_19.39161.4.0_arm64__pzs8sxrjxfjjc',
+    }] }),
+  });
+  assert.equal(unchanged.package.status, 'error');
+  assert.match(unchanged.package.reason, /still there/);
   assert.equal(JSON.stringify(publicUninstallPlan(plan)).includes('_installPath'), false);
 
   const missing = await planUninstall(item, appPlanOpts(home, []));
