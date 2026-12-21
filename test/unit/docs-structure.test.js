@@ -132,7 +132,7 @@ function findStrayProseTypography(text) {
 function markdownLinks(text, includeImages = false) {
   const links = [];
   for (const { line, text: prose } of proseLines(text)) {
-    for (const m of prose.matchAll(/!?\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/g)) {
+    for (const m of prose.matchAll(/!?\[[^[\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/g)) {
       if (!includeImages && m[0].startsWith('!')) continue;
       links.push({ line, target: m[1] });
     }
@@ -187,6 +187,7 @@ test('#1444: only an exact enrollment link counts', () => {
   assert.ok(!hasEnrollmentLink(`[redirect](https://example.org/?next=${enrollmentUrl})`));
   assert.ok(!hasEnrollmentLink(`[other issue](${enrollmentUrl}0)`));
   assert.ok(!hasEnrollmentLink(`![image](${enrollmentUrl})`));
+  assert.ok(!hasEnrollmentLink(`[![badge](${enrollmentUrl})](https://example.org/)`));
   assert.ok(!hasEnrollmentLink(`\`[#1414](${enrollmentUrl})\``));
 });
 
