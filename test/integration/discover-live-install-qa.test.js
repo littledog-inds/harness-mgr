@@ -1246,6 +1246,8 @@ test('runSubprocess terminates detached POSIX descendants and replacement worker
   const tmpDir = makeTempDir('hm-disc-qa-proc-');
   const pidFile = path.join(tmpDir, 'detached.pid');
   const replacementPidFile = path.join(tmpDir, 'replacement.pid');
+  // Both Node processes need to start and install their signal handlers before SIGTERM.
+  const timeoutMs = 3000;
   const forceKillPid = (pid) => {
     if (!Number.isInteger(pid) || pid <= 0) return;
     try {
@@ -1277,7 +1279,7 @@ test('runSubprocess terminates detached POSIX descendants and replacement worker
     const res = await runSubprocess(process.execPath, ['-e', script], {
       env: withoutV8Coverage(),
       cwd: tmpDir,
-      timeoutMs: 350,
+      timeoutMs,
       termGraceMs: 250,
     });
     assert.equal(res.timedOut, true);
@@ -1318,7 +1320,7 @@ test('runSubprocess terminates detached POSIX descendants and replacement worker
     const res2 = await runSubprocess(process.execPath, ['-e', pgidScript], {
       env: withoutV8Coverage(),
       cwd: tmpDir,
-      timeoutMs: 350,
+      timeoutMs,
       termGraceMs: 350,
     });
     assert.equal(res2.timedOut, true);
@@ -1334,6 +1336,7 @@ test('runSubprocess terminates detached POSIX descendants and replacement worker
 
     // Case 3: Interrupt (`terminateAllLiveChildren`) during timeout grace window kills tracked detached workers.
     const intPidFile = path.join(tmpDir, 'interrupt.pid');
+    const exitFile = path.join(tmpDir, 'parent-exit');
     const intScript = `
       const { spawn } = require('node:child_process');
       const fs = require('node:fs');
@@ -1343,19 +1346,29 @@ test('runSubprocess terminates detached POSIX descendants and replacement worker
       });
       fs.writeFileSync(${JSON.stringify(intPidFile)}, String(worker.pid));
       worker.unref();
-      process.on('SIGTERM', () => process.exit(0));
+      process.on('SIGTERM', () => {
+        fs.writeFileSync(${JSON.stringify(exitFile)}, String(process.pid));
+        process.exit(0);
+      });
       setInterval(() => {}, 1000);
     `;
     const pending = runSubprocess(process.execPath, ['-e', intScript], {
       env: withoutV8Coverage(),
       cwd: tmpDir,
-      timeoutMs: 250,
+      timeoutMs,
       termGraceMs: 5000,
     });
     // Wait until timeout has fired and parent exited, then trigger interrupt cleanup mid-grace.
-    await new Promise((r) => setTimeout(r, 450));
-    terminateAllLiveChildren();
-    await pending;
+    try {
+      await t.waitFor(() => {
+        const pid = Number(fs.readFileSync(exitFile, 'utf8'));
+        assert.ok(Number.isInteger(pid) && pid > 0);
+        assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+      }, { timeout: timeoutMs + 3000 });
+    } finally {
+      terminateAllLiveChildren();
+    }
+    assert.equal((await pending).timedOut, true);
     const intPid = Number(fs.readFileSync(intPidFile, 'utf8').trim());
     let intAlive = true;
     try {
