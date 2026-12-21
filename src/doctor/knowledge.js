@@ -1,8 +1,10 @@
+import { validateTomlSyntax } from './toml.js';
+import { validateYamlSyntax } from './yaml.js';
 import { activeKnowledge, appliesOn, hostPlatform, matchesVersion } from '../knowledge-consumers.js';
 import { compareSemver } from '../versions.js';
 import {
-  advanceTomlMultilineState, parseTomlHeaderLine, parseTomlKeySegments, splitTomlAssignment,
-  parseJsoncSafe, splitYamlMappingLine, stripYamlComment, findYamlBlockEnd,
+  parseTomlHeaderLine, parseTomlKeySegments, splitTomlAssignment,
+  parseJsoncSafe, splitYamlMappingLine, stripYamlComment,
   parseYamlFlowMapping, splitYamlFlowKeyValue, stripTomlLineComment,
 } from '../parsers/index.js';
 
@@ -80,13 +82,14 @@ function recordKeys(keys, parts, rhs, toml, depth = 0) {
 // Extract key paths only from the same bounded buffer that passed syntax checks.
 function configKeys(raw, format) {
   const keys = new Set();
-  const lines = raw.split(/\r?\n/);
+  const lines = raw.replace(/^\uFEFF/, '').split(/\r?\n/);
+  // Reuse the syntax scanners so continuation lines never become keys or headers.
+  const starts = [];
   if (format === 'toml') {
-    let section = [], delimiter = null;
-    for (const line of lines) {
-      const insideString = delimiter;
-      delimiter = advanceTomlMultilineState(line, delimiter);
-      if (insideString) continue;
+    validateTomlSyntax(raw, starts);
+    let section = [];
+    for (const index of starts) {
+      const line = lines[index];
       const header = parseTomlHeaderLine(line);
       if (header) {
         section = header.segments;
@@ -98,21 +101,22 @@ function configKeys(raw, format) {
       if (parts) recordKeys(keys, [...section, ...parts], stripTomlLineComment(assignment.valPart).text || '', true);
     }
   } else if (format === 'yaml' || format === 'yml') {
-    const flow = lines.map(line => stripYamlComment(line)).join(' ').trim();
-    if (flow.startsWith('{')) {
-      recordKeys(keys, [], flow, false);
-      return keys;
-    }
+    validateYamlSyntax(raw, starts);
     const stack = [];
-    for (let i = 0; i < lines.length; i++) {
-      const line = stripYamlComment(lines[i]);
+    for (const [pos, index] of starts.entries()) {
+      const line = stripYamlComment(lines[index]);
+      const flow = () => lines.slice(index, starts[pos + 1] ?? lines.length).map(part => stripYamlComment(part)).join(' ').trim();
+      if (line.trimStart().startsWith('{')) {
+        recordKeys(keys, stack.map(p => p.key), flow(), false);
+        continue;
+      }
       const pair = splitYamlMappingLine(line.trim());
       if (!pair) continue;
       const indent = line.length - line.trimStart().length;
       while (stack.length && stack.at(-1).indent >= indent) stack.pop();
       stack.push({ indent, key: pair.key });
-      recordKeys(keys, stack.map(p => p.key), pair.value, false);
-      if (/^[|>]/.test(pair.value)) i = findYamlBlockEnd(lines, i) - 1;
+      const value = pair.value.startsWith('{') ? splitYamlMappingLine(flow())?.value : pair.value;
+      recordKeys(keys, stack.map(p => p.key), value || '', false);
     }
   }
   return keys;

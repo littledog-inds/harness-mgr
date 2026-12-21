@@ -1,7 +1,8 @@
 import { withMutationApproval } from '../../mutation-approval.js';
 // TUI action controller: doctor-fixes
 
-import { changedUpdateGuard } from '../update-gating.js';
+import { brokenWarnings } from '../../knowledge-consumers.js';
+import { guardUpdateConfirmation } from '../update-gating.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { IS_WIN } from '../../platform.js';
@@ -191,16 +192,15 @@ export function createDoctorFixActions(ctx) {
       render();
       return;
     }
-    const changed = changedUpdateGuard(state, [harness], render);
     state.confirm = {
       title: act.available ? `Fix arch · ${harness.name} (${harness.hostArch})` : `Check update · ${harness.name}`,
       lines: [
+        ...brokenWarnings(harness, undefined, state).map(w => sanitizeText(w)),
         `Installed: ${theme.warn(harness.arch)} on ${theme.ok(harness.hostArch)} host`,
         act.note ? `Note:      ${theme.subtle(act.note)}` : '',
         `Command:   ${theme.accent2(act.label)}`,
       ].filter(Boolean),
-      onConfirm: async () => {
-        if (changed()) return;
+      onConfirm: guardUpdateConfirmation(state, [harness], render, async ([changed]) => {
         await runInModal(
           `Fixing arch · ${harness.name}`,
           (onLine, signal) => withMutationApproval(fixHarnessArch)(harness, onLine, { signal, cancelIfChanged: changed }),
@@ -211,7 +211,7 @@ export function createDoctorFixActions(ctx) {
             versionTarget: { kind: 'harness', id: harness.id, name: harness.name },
           }
         );
-      },
+      }),
     };
     render();
   }

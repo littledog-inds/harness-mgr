@@ -75,7 +75,7 @@ const YAML_NODE_PROP_ONLY_RE = /^(?:&[^\s,[\]{}]+|![^\s,[\]{}]*)(?:\s+(?:&[^\s,[
  * Rejects tab indentation, unbalanced quotes, unbalanced/mismatched flow brackets,
  * invalid nesting under inline scalar values, and malformed mapping/list lines without printing raw values.
  */
-export function validateYamlSyntax(text) {
+export function validateYamlSyntax(text, statementStarts = null) {
   const lines = String(text ?? '').replace(/^\uFEFF/, '').split(/\r?\n/);
   const flowStack = [];
   let blockScalarIndent = null;
@@ -89,9 +89,7 @@ export function validateYamlSyntax(text) {
 
     if (!trimmed) continue;
 
-    // Leading whitespace check
-    const indentMatch = raw.match(/^([ \t]*)/);
-    const leadingWs = indentMatch ? indentMatch[1] : '';
+    const leadingWs = raw.match(/^[ \t]*/)[0];
 
     if (blockScalarIndent !== null) {
       const spaceCount = leadingWs.replace(/\t/g, '  ').length;
@@ -171,6 +169,7 @@ export function validateYamlSyntax(text) {
       continue;
     }
 
+    statementStarts?.push(idx);
     // Sequence item: `-` or `- ...`
     if (trimmed === '-' || /^-\s+/.test(trimmed)) {
       while (parentStack.length > 0 && parentStack[parentStack.length - 1].indent > indent) {

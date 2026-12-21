@@ -167,13 +167,14 @@ export class RefreshController {
     const { state, inventory, settings, screen, configExisted, stdin, stdout, isCi, appVersion, env } = this.session;
     const { scanHostHarnesses, listWslDistros, scanInstalledUtilitiesAsync } = this.session.services;
     let harnesses = null;
-    const generation = state.knowledgeGeneration;
-    const harnessTask = Promise.resolve(
-      bypassCaches ? scanHostHarnesses({ bypassVersionCache: true }) : scanHostHarnesses()
-    ).then(async (res) => {
-      if (!isRefreshCurrent()) return;
+    const harnessTask = (async () => {
+      let generation, res;
+      do {
+        generation = state.knowledgeGeneration;
+        res = await (bypassCaches ? scanHostHarnesses({ bypassVersionCache: true }) : scanHostHarnesses());
+        if (!isRefreshCurrent()) return;
+      } while (generation !== state.knowledgeGeneration);
       if (!Array.isArray(res?.harnesses)) throw new Error('host scan returned no harness list');
-      if (generation !== state.knowledgeGeneration) return;
       const scanned = res.harnesses;
       if (state.detectDesktopApps && state.desktopInfo) {
         attachDesktopApps(scanned, state.desktopInfo);
@@ -212,7 +213,7 @@ export class RefreshController {
       }
       state.loading = false;
       screen.render();
-    });
+    })();
     const wslListTask = Promise.resolve(listWslDistros({ signal })).then((wslInfo) => {
       if (!isRefreshCurrent()) return;
       state.wslInfo = wslInfo;
@@ -477,8 +478,8 @@ export class RefreshController {
         if (!forceOnline && state.harnesses.length === 0) {
           const generation = state.knowledgeGeneration;
           const fast = await scanHostHarnessesFast().catch(() => null);
-          if (!isRefreshCurrent() || generation !== state.knowledgeGeneration) return;
-          if (fast && Array.isArray(fast.harnesses)) {
+          if (!isRefreshCurrent()) return;
+          if (generation === state.knowledgeGeneration && Array.isArray(fast?.harnesses)) {
             this.reconcileConfigPinsAndIgnores(fast.harnesses, refreshCfg);
             state.harnesses = fast.harnesses;
             state.artifacts = Array.isArray(fast.artifacts) ? fast.artifacts : [];
@@ -610,10 +611,16 @@ export class RefreshController {
   // Never let a late lookup write into rows that now refer to a different package.
   async checkHostVersions(check, opts) {
     const { state } = this.session;
-    const rows = state.harnesses.slice();
+    const inventory = state.harnesses;
+    const rows = inventory.slice();
     const pending = rows.map(row => ({ ...row, latestSource: structuredClone(row.latestSource) }));
     await check(pending, opts);
-    if (opts.signal?.aborted) return;
+    if (opts.signal?.aborted || inventory !== state.harnesses) return;
+    const persisted = Object.getOwnPropertyDescriptor(pending, 'versionCachePersisted');
+    if (persisted && rows.length === inventory.length && rows.every((row, i) =>
+      row === inventory[i] && isDeepStrictEqual(row.latestSource, pending[i].latestSource))) {
+      Object.defineProperty(inventory, 'versionCachePersisted', persisted);
+    }
     const fields = ['latestVersion', 'latestCheckStatus', 'latestCheckFailed', 'latestCheckError',
       'latestCheckedAt', 'updateStatus', 'outdated'];
     for (const [i, row] of rows.entries()) {

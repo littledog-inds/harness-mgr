@@ -980,3 +980,78 @@ test('round 3: explicit custom Homebrew paths survive a different detected insta
     assert.deepEqual(resolveUpdateAction({ ...row, defaultInstall, packageManager: 'native' }), configured);
   }
 });
+
+test('architecture reinstalls show proposed warnings and recheck them before dispatch', async () => {
+  const row = { ...installed, installedVersion: '1.0.0', latestVersion: '1.3.0',
+    fixArchAction: { ...npm('demo'), available: true, label: 'install demo' } };
+  const state = { harnesses: [row] };
+  let runs = 0;
+  const core = { render() {}, runInModal: () => runs++ };
+  const actions = createDoctorFixActions({ state, services: {}, core, actions: {} });
+  actions.confirmFixArch(row);
+  row.knownBrokenVersions = [broken];
+  await state.confirm.onConfirm();
+  assert.equal(runs, 0);
+  actions.confirmFixArch(row);
+  assert.match(stripAnsi(state.confirm.lines.join(' ')), /1.3.0.*Missing files/);
+  await state.confirm.onConfirm();
+  assert.equal(runs, 1);
+});
+
+test('host inventory retries a superseded scan while the request remains current', async () => {
+  const state = createInitialTuiState({});
+  let scans = 0;
+  const controller = new RefreshController({
+    state, services: {
+      scanHostHarnesses: async opts => {
+        assert.equal(opts.bypassVersionCache, true);
+        if (++scans === 1) state.knowledgeGeneration = 1;
+        return { harnesses: [{ ...installed, name: 'Scan ' + scans }] };
+      },
+      listWslDistros: () => ({}), scanInstalledUtilitiesAsync: () => [],
+    },
+    settings: { rebuildDiscoverCatalog() {} }, screen: { render() {} },
+    inventory: { inventoryLive: {}, refreshInventoryStale() {}, recomputeDoctorDiagnostics() {} },
+  });
+  const rows = await controller.streamHostInventory({ isRefreshCurrent: () => true, bypassCaches: true, refreshCfg: {} });
+  assert.equal(rows[0].name, 'Scan 2');
+  assert.equal(scans, 2);
+});
+
+test('version cache failures follow the current inventory only', async () => {
+  const state = { harnesses: [{ ...installed }] };
+  const controller = new RefreshController({ state });
+  const fail = rows => Object.defineProperty(rows, 'versionCachePersisted', { value: false, configurable: true });
+  await controller.checkHostVersions(fail, {});
+  assert.equal(state.harnesses.versionCachePersisted, false);
+  assert.equal(Object.keys(state.harnesses).includes('versionCachePersisted'), false);
+  await controller.checkHostVersions(rows => { fail(rows); state.harnesses = []; }, {});
+  assert.equal(state.harnesses.versionCachePersisted, undefined);
+});
+
+test('a second WSL cache save cannot retain a withdrawn warning on a previously unmarked row', async t => {
+  const { pack, cacheDir, save } = setup(t);
+  const file = path.join(cacheDir, 'wsl-cache.json');
+  saveWslDistroCache('First', { scanned: true, harnesses: [{ ...installed, distro: 'First' }] }, file);
+  await Promise.resolve();
+  pack.harnesses = [{ id: 'codex', knownBrokenVersions: [broken] }];
+  save();
+  saveWslDistroCache('Second', { scanned: true, harnesses: [] }, file);
+  assert.equal(brokenWarnings(loadWslCache(file).First.harnesses[0]).length, 1);
+  await Promise.resolve();
+  pack.harnesses = [];
+  save();
+  assert.deepEqual(brokenWarnings(loadWslCache(file).First.harnesses[0]), []);
+});
+
+test('deprecated keys ignore TOML nested arrays and YAML quoted text but include multiline mappings', t => {
+  const { pack, save } = setup(t);
+  pack.doctor.deprecatedConfigKeys = [{ id: 'old', harnessId: 'codex', keyPath: 'provider.old' }];
+  save();
+  const check = (fmt, raw) => deprecatedKeys(raw, fmt, { harness: 'codex' }).length;
+  assert.equal(check('toml', 'matrix = [\n  ["provider"]\n]\nold = 1'), 0);
+  assert.equal(check('toml', 'matrix = [\n  ["provider"]\n]\n[provider]\nold = 1'), 1);
+  assert.equal(check('yaml', 'provider: "start\n  old: 1\n  end"'), 0);
+  assert.equal(check('yaml', 'provider: { other: 2,\n  old: 1 }\nnext: 3'), 1);
+  assert.equal(check('yaml', 'provider: |\n  old: 1'), 0);
+});
