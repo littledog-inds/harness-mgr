@@ -152,6 +152,7 @@ const GENERIC_VALUE_FLAG_FIELD_MAP = new Map([
   ['--remote-tls-cert', 'cliRemoteTlsCert'],
   ['--remote-tls-key', 'cliRemoteTlsKey'],
   ['--remote-ttl', 'cliRemoteTtl'],
+  ['--ssh', 'cliSsh'],
   ['--url', 'cliRemoteUrl'],
   ['--token-file', 'cliTokenFile'],
   ['--token-env', 'cliTokenEnv'],
@@ -221,6 +222,7 @@ function createInitialParseState() {
     cliRemoteTlsCert: null,
     cliRemoteTlsKey: null,
     cliRemoteTtl: null,
+    cliSsh: null,
     cliRemoteUrl: null,
     cliTokenFile: null,
     cliTokenEnv: null,
@@ -524,7 +526,7 @@ export function parseCliArgs(argv) {
   });
 }
 
-const REMOTE_SELECTOR_FLAGS = ['--url', '--pid', '--session', '--session-file'];
+const REMOTE_SELECTOR_FLAGS = ['--ssh', '--url', '--pid', '--session', '--session-file'];
 
 /**
  * Detect mutually exclusive CLI flag combinations (`--foo` + `--no-foo`, `--plain` + `--json`,
@@ -556,13 +558,18 @@ export function findConflictingFlags(flags) {
   const qFlag = flags.has('--quiet') ? '--quiet' : flags.has('-q') ? '-q' : null;
   if (vFlag && qFlag) return pairErr(vFlag, qFlag, 'Pass either `--verbose` (`-v`) or `--quiet` (`-q`), not both.');
   const roFlag = flags.has('--remote-readonly') ? '--remote-readonly' : flags.has('--readonly') ? '--readonly' : null;
-  if (roFlag && flags.has('--remote-allow-mutations')) return pairErr(roFlag, '--remote-allow-mutations', 'Pass either read-only mode or `--remote-allow-mutations`, not both.');
+  if (roFlag && flags.has('--remote-allow-mutations')) return pairErr(roFlag, '--remote-allow-mutations', 'Remove `--remote-allow-mutations`. Use `hm remote --ssh <host> doctor --fix` for scoped fixes.');
+  return findRemoteSelectorConflict(flags);
+}
+
+/** @param {Set<string>} flags */
+export function findRemoteSelectorConflict(flags) {
   const remoteSel = REMOTE_SELECTOR_FLAGS.filter((f) => flags.has(f));
   if (remoteSel.length > 1) {
     return {
       pair: /** @type {[string, string]} */ ([remoteSel[0], remoteSel[1]]),
       message: `Conflicting remote target options \`${remoteSel[0]}\` and \`${remoteSel[1]}\` cannot be used together.`,
-      hint: 'Pass at most one remote target selector (`--url`, `--pid`, `--session`, or `--session-file`).',
+      hint: 'Pass at most one remote target selector (`--ssh`, `--url`, `--pid`, `--session`, or `--session-file`).',
     };
   }
   return null;

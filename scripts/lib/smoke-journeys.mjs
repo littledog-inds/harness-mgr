@@ -1,5 +1,5 @@
-// Sandbox-only TUI journeys. Use the normal headless server and remote input
-// path, substituting fixture inventories for host scans and external programs.
+// Sandbox-only TUI journeys. Navigate and capture over IPC. Drive write-capable
+// dialogs from the fixture keyboard, never through a remote permission override.
 import fs from 'node:fs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -11,9 +11,10 @@ import { writeFileAtomic } from '../../src/fs-safe.js';
 import { getConfigPath, DEFAULT_CONFIG } from '../../src/config.js';
 import { scanSkills } from '../../src/ecosystem/skills.js';
 import { restoreBackupSnapshotAsync } from '../../src/backup.js';
-import { runHeadlessRemoteTui } from '../../src/remote/headless.js';
+import { runTui } from '../../src/tui.js';
+import { createMockTty } from '../../test/helpers/mock-tty.js';
 import { callRemote, resolveRemoteTarget } from '../../src/remote/client.js';
-import { getRemoteSessionDir } from '../../src/remote/protocol.js';
+import { encodeKeySpec, getRemoteSessionDir } from '../../src/remote/protocol.js';
 import { getVisibleBackupFiles } from '../../src/tui/backup-explorer.js';
 import { SETTINGS_CATEGORIES } from '../../src/tui/settings/schema.js';
 
@@ -95,10 +96,14 @@ async function until(predicate) {
   }
 }
 
-function driver(state) {
+function driver(state, stdin) {
   const target = resolveRemoteTarget({ sessionDir, pid: process.pid });
   const rpc = (method, params) => callRemote(target, method, params);
   const key = key => rpc('key', { key });
+  const localKey = async spec => {
+    stdin.write(encodeKeySpec(spec));
+    await new Promise(resolve => setImmediate(resolve));
+  };
   const type = text => rpc('type', { text });
   const select = value => rpc('action', { action: 'select', value });
   const tab = value => rpc('action', { action: 'tab', value });
@@ -119,10 +124,10 @@ function driver(state) {
     await key('Escape');
     check((await rpc('state')).activeModal === parent, 'dismissal');
   }
-  return { state, key, type, select, tab, open, capture, close };
+  return { state, key, localKey, type, select, tab, open, capture, close };
 }
 
-async function overlays({ state, key, select, tab, open, capture, close }) {
+async function overlays({ state, key, localKey, select, tab, open, capture, close }) {
   await until(() => state.pathShadowModal);
   await capture('path-shadow', 'pathShadow', /Multiple hm installs on PATH/);
   await key('Down');
@@ -139,15 +144,16 @@ async function overlays({ state, key, select, tab, open, capture, close }) {
   await capture('duplicate-selected', 'picker', /2\.0\.0/);
   check(state.picker.selected === 1, 'duplicate selection');
   await close();
-  await key('d');
+  step = 'native-doctor';
+  await localKey('d');
   await until(() => state.modal?.done);
   await capture('native-doctor', 'modal', /Fixture diagnostic complete/);
   await close();
 
-  await key('W');
+  await localKey('W');
   await capture('advisor', 'advisor', /Advisor/i);
   const first = state.advisorModal.items[0].id;
-  await key('k');
+  await localKey('k');
   await capture('advisor-keep', 'advisor', /Advisor/i);
   check(state.advisorModal.decisions[first] === 'kept', 'advisor decision');
   await close();
@@ -169,6 +175,8 @@ async function overlays({ state, key, select, tab, open, capture, close }) {
 }
 
 async function diagnostics({ state, key, type, select, tab, capture, close }) {
+  // Closing native Doctor refreshes the inventory. The CRLF finding needs the filesystem scan.
+  await ctl.waitForBackgroundHydration();
   await tab('doctor');
   await select('CRLF shebang');
   const before = fs.readFileSync(hook);
@@ -222,12 +230,12 @@ async function diagnostics({ state, key, type, select, tab, capture, close }) {
   await close();
 }
 
-async function preferences({ state, key, type, capture, close }) {
+async function preferences({ state, localKey: key, capture, close }) {
   const config = () => JSON.parse(fs.readFileSync(configPath, 'utf8'));
   await key('P');
   async function search(query) {
     await key('/');
-    await type(query);
+    for (const char of query) await key(char);
     await key('Enter');
     check(state.settingsModal.searchQuery === query && !state.settingsModal.searchMode, 'search');
   }
@@ -239,6 +247,7 @@ async function preferences({ state, key, type, capture, close }) {
     await key('Backspace');
     await until(() => config()[name] === DEFAULT_CONFIG[name]);
     await key('Escape');
+    await until(() => !state.settingsModal.searchQuery);
   }
   const shortcuts = SETTINGS_CATEGORIES.findIndex(c => c.id === 'shortcuts');
   for (let i = 0; i < shortcuts; i++) await key(']');
@@ -251,12 +260,15 @@ async function preferences({ state, key, type, capture, close }) {
   await until(() => !config().keybindings?.['doctor.askAgent']);
   await capture('shortcut-reset', 'settings', /Ask Agent/i);
   await key('Escape');
+  await until(() => !state.settingsModal.searchQuery);
   await close();
 }
 
-async function backups({ state, key, open, capture, close }) {
+async function backups({ state, localKey: key, capture, close }) {
   const original = fs.readFileSync(settings, 'utf8');
-  await open('backup');
+  for (const char of ':backups') await key(char);
+  await key('Enter');
+  await until(() => state.backupModal);
   const bm = state.backupModal;
   await until(() => !bm.loading);
   step = 'backup-create';
@@ -284,7 +296,8 @@ async function backups({ state, key, open, capture, close }) {
   check(bm.activeSnapshot.id === id && normalizeFsPath(bm.diffTargetPath) === normalizeFsPath(settings), 'diff target');
   await key('r');
   await capture('restore-cancel', 'confirm', /Restore file.*settings\.json/);
-  await close('backup');
+  await key('Escape');
+  await until(() => !state.confirm && state.backupModal === bm);
   // The modal only exposes apply. Plan the same selected file with the
   // production restore engine and require a non-writing result before apply.
   step = 'restore-dry-run';
@@ -306,12 +319,14 @@ async function backups({ state, key, open, capture, close }) {
 
 let ctl;
 try {
-  ctl = await runHeadlessRemoteTui({
+  const tty = createMockTty({ cols: 140, rows: 42 });
+  ctl = await runTui({
+    ...tty, remoteControl: { enabled: true, headless: true, sessionDir },
     onFrame: frame => { rawFrame = frame; },
-    sessionDir, cols: 140, rows: 42, skipInitialRefresh: true, allowMutations: true,
-    suppressTelemetry: true, exitFn: () => {}, ...seed(),
+    skipInitialRefresh: true, autoBackup: false, telemetrySuppressed: true, ...seed(),
   });
-  const ui = driver(ctl.state);
+  check(ctl.remoteServer.getInfo().allowMutations === false, 'remote mutations enabled');
+  const ui = driver(ctl.state, tty.stdin);
   for (const journey of [overlays, diagnostics, preferences, backups]) {
     step = journey.name;
     await journey(ui);

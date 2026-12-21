@@ -57,7 +57,7 @@ export class RemoteController {
     const info = this.remoteServer.getInfo();
     const lines = [
       `Mode:             ${info.mode}${info.readonly ? ' (read-only)' : ''}`,
-      `Remote changes to this host: ${info.allowMutations ? 'allowed (--remote-allow-mutations)' : 'blocked'}`,
+      'Remote changes to this host: blocked',
       `PID:              ${info.pid}`,
       `Environment GUID: ${info.environmentId || (info.environmentIdOptedOut ? '(opted out)' : '(not set)')}`,
       `OS / Runtime:     ${info.environment?.osFamily || info.environment?.platform || 'unknown'} · Node ${info.environment?.nodeVersion || process.version}`,
@@ -270,7 +270,7 @@ export class RemoteController {
           lanUrls: this.remoteServer.lanUrls,
         };
         this.recordRemoteLifecycle(
-          `Remote control server started (${this.remoteServer.mode}, ${this.remoteServer.readonly ? 'read-only' : this.remoteServer.allowMutations ? 'mutations allowed' : 'mutations blocked'})`
+          `Remote control server started (${this.remoteServer.mode}, ${this.remoteServer.readonly ? 'read-only' : 'mutations blocked'})`
         );
         // `hm config remote-control off` in another shell must also stop this server.
         this.remoteConfigWatch = setInterval(() => {

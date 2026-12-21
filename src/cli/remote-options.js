@@ -1,3 +1,4 @@
+import { findRemoteSelectorConflict } from './shared/args.js';
 import { CliError } from './shared.js';
 
 export function usageError(message, code = 'INVALID_ARG') {
@@ -5,24 +6,20 @@ export function usageError(message, code = 'INVALID_ARG') {
 }
 
 export function validateRemoteTargetSelectors(ctx) {
-  const selectors = [];
-  if (ctx.cliRemoteUrl) selectors.push('--url');
-  if (ctx.cliPid) selectors.push('--pid');
-  if (ctx.flags?.has('--session')) selectors.push('--session');
-  if (ctx.flags?.has('--session-file')) selectors.push('--session-file');
-  if (selectors.length > 1) {
-    throw new CliError(
-      `Conflicting remote target options \`${selectors[0]}\` and \`${selectors[1]}\` cannot be used together.`,
-      {
-        exitCode: 2,
-        code: 'CONFLICTING_OPTIONS',
-        hint: 'Pass at most one remote target selector (`--url`, `--pid`, `--session`, or `--session-file`).',
-      }
-    );
-  }
+  const flags = new Set(ctx.flags);
+  if (ctx.cliRemoteUrl) flags.add('--url');
+  if (ctx.cliPid) flags.add('--pid');
+  const conflict = findRemoteSelectorConflict(flags);
+  if (conflict) throw new CliError(conflict.message, { exitCode: 2, code: 'CONFLICTING_OPTIONS', hint: conflict.hint });
 }
 
 export function validateRemoteSubcommandFlags(sub, flags, ctx) {
+  if (flags.has('--remote-allow-mutations')) throw usageError('Blanket remote mutations are disabled.', 'INVALID_OPTION');
+  if (sub !== 'doctor' && flags.has('--ssh')) throw usageError('Use --ssh with doctor --fix.', 'INVALID_OPTION');
+  if (flags.has('--fix') && sub !== 'doctor' &&
+      (sub !== 'serve' || [...flags].some((f) => !['--stdio', '--fix'].includes(f)))) {
+    throw usageError('Invalid remote Doctor options.', 'INVALID_OPTION');
+  }
   if (sub !== 'spawn' && (flags.has('--sandbox') || (ctx.cliScenario ?? null) !== null)) {
     throw usageError('`--sandbox` and `--scenario` are only valid with `hm remote spawn`.', 'INVALID_OPTION');
   }

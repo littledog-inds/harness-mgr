@@ -398,7 +398,7 @@ export async function startRemoteControlServer(bridge, opts = {}) {
   }
   // Plaintext LAN traffic can be sniffed, so a captured token must never grant control, or outlive its TTL.
   const readonly = Boolean(opts.readonly) || insecureLan;
-  const allowMutations = !readonly && opts.allowMutations === true;
+  const allowMutations = false; // Legacy wire field. TUI input never grants write access.
   // The token TTL comes from the caller or the transport; `maxTtlMs` (headless sessions) only shortens it.
   const tokenTtlMs = Number(opts.ttlMs) > 0 ? Number(opts.ttlMs) : insecureLan ? DEFAULT_INSECURE_LAN_TTL_MS : null;
   const maxTtlMs = Number(opts.maxTtlMs) > 0 ? Number(opts.maxTtlMs) : null;

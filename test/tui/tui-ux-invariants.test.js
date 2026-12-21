@@ -190,7 +190,7 @@ test('#1213 AC2: analyzeScreenGeometry handles intact overlapping boxes & ASCII 
 test('#1213 AC3: severe notices own the footer exclusively, MUTATION_FORBIDDEN uses plain copy, and duplicate toast+footer is flagged', async () => {
   assert.equal(
     formatFooterNoticeText('MUTATION_FORBIDDEN: remote input cannot write config.json. Do it at the local keyboard.'),
-    'Read-only remote session: cannot write config.json. Use local keyboard or --remote-allow-mutations.'
+    'Read-only remote session: cannot write config.json. Use local keyboard.'
   );
 
   // Unit check for duplicate toast+footer invariant
@@ -209,8 +209,8 @@ test('#1213 AC3: severe notices own the footer exclusively, MUTATION_FORBIDDEN u
   setIconMode('unicode');
   setColorEnabled(false);
   const st = createInitialTuiState({ loading: false, config: { ...DEFAULT_CONFIG, viewMode: 'simple' } });
-  st.notice = { level: 'error', text: 'Read-only remote session: cannot write config.json. Use local keyboard or --remote-allow-mutations.' };
-  st.toast = { level: 'error', text: 'Read-only remote session: cannot write config.json. Use local keyboard or --remote-allow-mutations.' };
+  st.notice = { level: 'error', text: 'Read-only remote session: cannot write config.json. Use local keyboard.' };
+  st.toast = { level: 'error', text: 'Read-only remote session: cannot write config.json. Use local keyboard.' };
   const rendered = stripAnsi(renderFrame(st, 80, 20));
   assert.equal(findDuplicateToastFooterNotices(rendered).length, 0);
   const borderRow = rendered.split('\n').at(-2);

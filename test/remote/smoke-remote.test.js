@@ -796,6 +796,7 @@ test('sandbox walkthrough frames pass the suite audit', async () => {
     analyzeCapturedScreen(screen.text, { label, expectedCols: 140, expectedRows: 42 }).anomalies);
   assert.deepEqual(defects.map(({ label, kind, row }) => ({ label, kind, row })), []);
   const screens = new Map(result.frames.map(f => [f.label, f.screen]));
+  assert.match(screens.get('native-doctor').text, /Fixture diagnostic complete/);
   assert.equal(screens.get('restore-apply')?.activeModal, 'confirm');
   assert.match(screens.get('backup-diff').text, /smokeChange/);
   const restored = screens.get('backup-restored').text;

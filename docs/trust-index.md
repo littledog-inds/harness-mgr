@@ -1778,6 +1778,12 @@ Opt-in local IPC and HTTP(S) TUI debug server, constant-time bearer auth, headle
 | --- | --- |
 | `dispatchCommand` | Parses CLI/TUI startup flags, forwards opt-in remote-control server options to runTui, and dispatches subcommands. |
 
+### [`src/cli/remote-doctor.js`](../src/cli/remote-doctor.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `cmdRemoteDoctor` | Uses a fixed SSH stdio command, renders only enumerated findings and numeric diffs, and sends exact approved IDs and digests over the same channel. |
+
 ### [`src/cli/remote.js`](../src/cli/remote.js)
 
 | Symbol | Boundary |
@@ -1800,7 +1806,8 @@ Opt-in local IPC and HTTP(S) TUI debug server, constant-time bearer auth, headle
 
 | Symbol | Boundary |
 | --- | --- |
-| `createMutationGate` | Refuses every host-mutating TUI action that originates from remote input (config writes, installs, updates, uninstalls, Doctor fixers, backup changes, agent and shell launches, external opens, GitHub issue creation) with MUTATION_FORBIDDEN unless the session was started with --remote-allow-mutations, which audit-logs each one. |
+| `createMutationGate` | Remote TUI input cannot authorize host changes. Only typed, plan-bound operations can use scoped grants. |
+| `grantCapability` | Binds one scope and SHA-256 digest for 60 seconds. Consumes before dispatch and refuses unaudited execution. |
 
 ### [`src/remote/client.js`](../src/remote/client.js)
 
@@ -1827,6 +1834,12 @@ Opt-in local IPC and HTTP(S) TUI debug server, constant-time bearer auth, headle
 | --- | --- |
 | `collectLocalInventorySnapshot` | Collects a read-only, strictly redacted local inventory snapshot (tools, skills, MCPs, statuslines, global rules, non-auth configs, shell profiles) with zero auth-file reads and deep secret scrubbing. |
 | `handleRemoteDataRpc` | Serves typed read-only data RPCs over authenticated hm remote sessions using deeply-redacted source-host projections. |
+
+### [`src/remote/doctor.js`](../src/remote/doctor.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `createDoctorSession` | Keeps plans private to one stdio session. Rechecks the selected Tier 1 plan, revocation, TTL and exact #259 backup entry before mutation. |
 
 ### [`src/remote/headless.js`](../src/remote/headless.js)
 
@@ -1889,7 +1902,7 @@ Opt-in local IPC and HTTP(S) TUI debug server, constant-time bearer auth, headle
 
 | Symbol | Boundary |
 | --- | --- |
-| `runStdioRpcServer` | Serves read-only F1 RPCs or an explicitly selected single-artifact push session with deep redaction over stdin/stdout with zero network sockets and hard HM_NO_REMOTE / remoteControlEnabled enforcement. |
+| `runStdioRpcServer` | Serves read-only F1 RPCs, scoped Doctor fixes or a dedicated single-artifact push over stdio with deep redaction, zero network sockets and HM_NO_REMOTE / remoteControlEnabled enforcement. |
 
 ### [`src/remote/win-security.js`](../src/remote/win-security.js)
 

@@ -270,7 +270,7 @@ export class ScreenController {
 
   recordTabVisit = (tabId, prevTabId = null) => {
     if (!tabId || tabId === prevTabId) return;
-    if (getInputSource() === 'remote' && this.session.passedRemoteOpts?.allowMutations !== true) return;
+    if (getInputSource() === 'remote') return;
     this.pendingTabTelemetry.set(tabId, (this.pendingTabTelemetry.get(tabId) || 0) + 1);
     if (!this.telemetryTimer) {
       this.telemetryTimer = setTimeout(() => {

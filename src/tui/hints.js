@@ -95,7 +95,7 @@ export function formatFooterNoticeText(rawText) {
   if (!text) return '';
   const m = MUTATION_FORBIDDEN_RE.exec(text);
   if (m) {
-    return `Read-only remote session: cannot ${m[1].trim()}. Use local keyboard or --remote-allow-mutations.`;
+    return `Read-only remote session: cannot ${m[1].trim()}. Use local keyboard.`;
   }
   const g = MUTATION_FORBIDDEN_GENERIC_RE.exec(text);
   if (g) {
