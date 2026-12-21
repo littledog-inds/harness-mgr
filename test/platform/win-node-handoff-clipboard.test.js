@@ -6,6 +6,8 @@ import os from 'node:os';
 import { EventEmitter, once } from 'node:events';
 import { Writable } from 'node:stream';
 import { spawn } from 'node:child_process';
+import { waitForCondition } from '../helpers/wait-for.js';
+import { isPidAlive } from '../../src/fs-safe.js';
 import { buildWindowsNodeHandoffPlan, resolveHandoffPowerShell, spawnWindowsNodeHandoff } from '../../src/node-win-handoff.js';
 import { copyToClipboardAsync, resolveWindowsClipExe } from '../../src/platform.js';
 import { copyWindowsNodeUpgrade } from '../../src/node-win-clipboard.js';
@@ -315,10 +317,12 @@ test('#1476: aliased TEMP resolves to the worker directory, including a native W
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hm worker '));
   const key = win ? 'TEMP' : 'TMPDIR';
   const old = process.env[key];
+  let parent;
   t.after(() => {
     if (old === undefined) delete process.env[key];
     else process.env[key] = old;
-    fs.rmSync(root, { recursive: true, force: true });
+    if (parent?.exitCode === null && parent.signalCode === null) parent.kill();
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
   const target = path.join(root, 'long path');
   fs.mkdirSync(target);
@@ -329,10 +333,9 @@ test('#1476: aliased TEMP resolves to the worker directory, including a native W
   process.env[key] = alias;
   assert.equal(os.tmpdir(), alias);
   assert.equal(fs.realpathSync.native(alias), fs.realpathSync.native(target));
-  const parent = spawn(process.execPath, ['-e', 'process.on("message", () => process.disconnect()); process.send("ready");'], {
-    stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+  parent = spawn(process.execPath, ['-e', 'process.on("message", () => process.disconnect()); process.send("ready");'], {
+    cwd: target, stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
   });
-  t.after(() => { if (parent.exitCode === null) parent.kill(); });
   const [message] = await once(parent, 'message', { signal: AbortSignal.timeout(15000) });
   assert.equal(message, 'ready');
   let dir, cwd;
@@ -358,15 +361,13 @@ test('#1476: aliased TEMP resolves to the worker directory, including a native W
   assert.equal(parent.exitCode, null);
   assert.equal(result.ok, true, result.error);
   assert.equal(fs.existsSync(path.join(dir, 'go.flag')), true);
-  if (!win) return;
-  const changes = fs.promises.watch(target, { signal: AbortSignal.timeout(15000) });
-  // File deletions can change the directory timestamp before the directory itself disappears.
-  let event = changes.next();
+  const closed = once(parent, 'close', { signal: AbortSignal.timeout(15000) });
   parent.send('exit');
-  try {
-    while (!(await event).done && fs.existsSync(dir)) event = changes.next();
-  } finally {
-    await changes.return();
-  }
-  assert.equal(fs.existsSync(dir), false);
+  assert.deepEqual(await closed, [0, null]);
+  // PowerShell deletes the gate in finally, then still holds TEMP as its working directory
+  // until it exits. A directory change alone cannot tell us when that handle is released.
+  await waitForCondition(() => !isPidAlive(result.pid), {
+    timeoutMs: 15000, label: 'handoff worker exit',
+  });
+  if (win) assert.equal(fs.existsSync(dir), false);
 });
