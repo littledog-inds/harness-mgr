@@ -153,7 +153,7 @@ export function validateYamlSyntax(text, statementStarts = null) {
       }
       continue;
     }
-    if (trimmed === '---' || trimmed === '...') {
+    if (indent === 0 && /^(?:---|\.\.\.)(?:\s+#.*)?$/.test(trimmed)) {
       statementStarts?.push(idx);
       parentStack.length = 0;
       continue;

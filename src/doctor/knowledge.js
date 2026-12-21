@@ -105,7 +105,7 @@ function configKeys(raw, format) {
     const stack = [];
     for (const [pos, index] of starts.entries()) {
       const line = stripYamlComment(lines[index]);
-      if (line.trim() === '---' || line.trim() === '...') {
+      if (line.trimEnd() === '---' || line.trimEnd() === '...') {
         stack.length = 0;
         continue;
       }
