@@ -35,6 +35,16 @@ This also applies to issues found by maintainers, automated reviews, or AI agent
 3. Develop the fix in the advisory's temporary private fork, or keep it local until just before the release. Because a public fix can reveal the flaw even without exploit details, keep the fix out of public branches, commits, and PRs until just before the release, and keep exploit details private until the fixed release is available.
 4. Publish the advisory once the fixed release is available, with affected versions, the fixed version, and any workaround.
 
+## Code Signing Policy
+
+**SignPath enrollment is in progress** ([#1414](https://github.com/littledog-inds/harness-mgr/issues/1414)). Windows releases remain unsigned until we enable signing in [`.github/workflows/release.yml`](./.github/workflows/release.yml).
+
+Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/)
+
+**Review and approval.** The maintainer reviews and merges changes to the protected `main` branch. GitHub requires CI checks, CodeQL, and the Merge Queue. The maintainer approves each release signing request. We enforce multi-factor authentication (MFA) on both GitHub and SignPath for all team members.
+
+**Scope and build process.** Only the Windows `hm.exe` launchers for `x64` and `arm64` qualify for signing. For tagged releases (`refs/tags/v*`), the release workflow builds both launchers from public source on GitHub-hosted runners. We never sign local builds or re-sign third-party binaries. The private signing keys stay in SignPath's hardware security module (HSM).
+
 ## Security Scope
 
 `harness-mgr` (`hm`) is a zero-dependency Node.js CLI and TUI that inspects local AI coding harnesses, desktop apps, and ecosystems. Reports are in scope when they affect any of the following boundaries:
