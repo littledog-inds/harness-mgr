@@ -4595,6 +4595,7 @@ test('#638 R27: duplicate skill dev/ino guard, no login profiles before WSL guar
   await scanWslDistro('Ubuntu', {
     offline: false,
     skipCacheWrite: true,
+    wslExe: 'C:\\Windows\\System32\\wsl.exe',
     execCapture: async (_exe, args) => {
       scanOnlineArgs = args;
       return { code: 0, stdout: '__HM_SECTION:HARNESSES__\n__HM_SECTION:END__\n', stderr: '' };
