@@ -3,26 +3,52 @@ import { getAppVersion } from '../app-version.js';
 import { inferTuiActivity, recordTuiActivity } from './actions.js';
 import { loadUpdaterModule } from './default-services.js';
 import { stripAnsi } from '../ansi.js';
+import { formatLogStatus } from '../bug-report-log.js';
+import { redactErrorText } from '../error-journal.js';
 
-function buildModalActivityPayload(activity, actionLabel, startedAt, outcome, err, lastErrLine, backupId) {
+/** @param {Record<string, any>} result */
+function modalExitCode(result) {
+  if (Number.isInteger(result?.code)) return result.code;
+  return Number.isInteger(result?.exitCode) ? result.exitCode : null;
+}
+
+/**
+ * #1436: winget can return a signed Windows status with no stderr. The
+ * streaming runner reserves -1 for launch failures. Don't copy stdout or argv.
+ * @param {string} label
+ * @param {Record<string, any> | null} result
+ * @param {string} lastErrLine
+ */
+function updateFailure(label, result, lastErrLine) {
+  const code = modalExitCode(result);
+  const signal = typeof result?.signal === 'string' && /^SIG[A-Z0-9]{1,16}$/.test(result.signal) ? result.signal : null;
+  const exitCode = signal || code === -1 || code === 0 ? null : code;
+  const status = formatLogStatus({ ok: false, cancelled: false, exitCode, signal });
+  const reason = [result?.error?.message, result?.error, lastErrLine, result?.failureReason]
+    .find(value => typeof value === 'string' && value.trim());
+  const detail = reason ? redactErrorText(stripAnsi(reason)) : '';
+  return { exitCode, error: `${label} ${status}${detail ? `: ${detail}` : ''}` };
+}
+
+function buildModalActivityPayload(activity, actionLabel, startedAt, outcome, err, lastErrLine, result) {
+  const backupId = result?.backupId || result?.backupSnapshotId || result?.preRestoreSnapshotId;
   const resolvedBackupId =
     typeof backupId === 'string' && backupId.trim()
       ? backupId.trim()
       : typeof activity.backupId === 'string' && activity.backupId.trim()
         ? activity.backupId.trim()
         : null;
-  return {
+  const entry = {
     ...activity,
     outcome,
     durationMs: Date.now() - startedAt,
     summary: actionLabel,
     ...(resolvedBackupId ? { backupId: resolvedBackupId } : {}),
-    ...(err
-      ? { error: err?.message || String(err) }
-      : outcome === 'failed' && lastErrLine
-        ? { error: lastErrLine }
-        : {}),
   };
+  if (err) return { ...entry, error: err?.message || String(err) };
+  if (outcome !== 'failed') return entry;
+  if (activity.action === 'update') return { ...entry, ...updateFailure(actionLabel, result, lastErrLine) };
+  return lastErrLine ? { ...entry, error: lastErrLine } : entry;
 }
 
 export class RunModalController {
@@ -133,16 +159,17 @@ export class RunModalController {
     const activity = modalOpts.activity === null ? null : modalOpts.activity || inferTuiActivity(actionLabel);
     // The last stderr line explains a failure that returns no error object (#675).
     let lastErrLine = '';
-    const logModalActivity = (outcome, err = null, backupId = null) => {
+    const logModalActivity = (outcome, err = null, result = null) => {
       if (!activity) return;
       recordTuiActivity(
-        buildModalActivityPayload(activity, actionLabel, now, outcome, err, lastErrLine, backupId),
+        buildModalActivityPayload(activity, actionLabel, now, outcome, err, lastErrLine, result),
         { config: state.config }
       );
     };
 
     const onLine = (line, isErr, meta = {}) => {
-      if (isErr && meta?.stream !== 'meta' && typeof line === 'string' && line.trim()) lastErrLine = line.trim();
+      if (meta?.isRetryStart) lastErrLine = '';
+      else if (isErr && meta?.stream !== 'meta' && typeof line === 'string' && line.trim()) lastErrLine = line.trim();
       if (state.modal !== modal) return;
       appendLogModalLine(modal, line, isErr, meta);
       // Meta lines (command echo, cancel notices) paint at once; command output coalesces.
@@ -154,11 +181,10 @@ export class RunModalController {
       if (pendingInvalidation) await pendingInvalidation;
       const [res, updaterMod] = controller.signal.aborted ? [{ ok: false, cancelled: true }, null] : await Promise.all([fn(onLine, controller.signal), loadUpdaterModule()]);
       // Success wins: pressing cancel after the command already finished must not relabel a completed run.
-      const modalBackupId = res?.backupId || res?.backupSnapshotId || res?.preRestoreSnapshotId || null;
       logModalActivity(
         res?.ok ? 'ok' : res?.cancelled || controller.signal.aborted ? 'cancelled' : 'failed',
         null,
-        modalBackupId
+        res
       );
       if (state.modal !== modal) return;
       const elapsedMs = Math.max(0, Date.now() - modal.startedAt);
@@ -169,11 +195,7 @@ export class RunModalController {
       modal.signal = res?.signal || null;
       modal.doctorFixFailures = Array.isArray(res?.doctorFixFailures) ? res.doctorFixFailures : null;
       modal.doctorFixBatchSummary = res?.doctorFixBatchSummary || null;
-      const rawExitCode = Number.isInteger(res?.code)
-        ? res.code
-        : Number.isInteger(res?.exitCode)
-          ? res.exitCode
-          : null;
+      const rawExitCode = modalExitCode(res);
       modal.exitCode = rawExitCode !== null && rawExitCode >= 0 ? rawExitCode : null;
       modal.elapsedMs = elapsedMs;
       modal.finalElapsed = (elapsedMs / 1000).toFixed(1);
