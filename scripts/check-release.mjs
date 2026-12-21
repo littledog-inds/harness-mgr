@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
+import { needsSnapshot, snapshotFiles, verifySnapshot } from './sync-data-snapshots.mjs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -193,7 +194,7 @@ export function parseTopChangelogRelease(changelogText) {
 const COMMONMARK_PUNCT_ESCAPE_RE = /\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])/g;
 const ALLOWED_PACK_FILES = new Set([...REQUIRED_PACK_FILES, 'PRIVACY.md']);
 const ALLOWED_PACK_RUNTIME_RE = /^(?:bin\/[^/]+\.(?:m?js)|src\/(?:[^/]+\/)*[^/]+\.(?:m?js))$/;
-const ALLOWED_PACK_CATALOG_RE = /^catalog\/[^/]+\.json$/;
+const ALLOWED_SNAPSHOT_FILES = new Set(snapshotFiles);
 const ALLOWED_PACK_MAN_RE = /^man\/[a-z0-9._-]+\.[1-9]$/;
 const ALLOWED_PACK_TYPES_RE = /^types\/[a-z-]+\.d\.ts$/;
 
@@ -919,7 +920,7 @@ export function checkNpmPackAllowlist(filePaths, options = {}) {
     const isAllowed =
       ALLOWED_PACK_FILES.has(file) ||
       ALLOWED_PACK_RUNTIME_RE.test(file) ||
-      ALLOWED_PACK_CATALOG_RE.test(file) ||
+      ALLOWED_SNAPSHOT_FILES.has(file) ||
       ALLOWED_PACK_MAN_RE.test(file) ||
       ALLOWED_PACK_TYPES_RE.test(file);
     if (!isAllowed) {
@@ -2838,7 +2839,16 @@ export function runReleaseChecks(options = {}) {
   summary.push(`readme-links: ${readmeRes.ok ? 'OK' : 'FAIL'} (${readmeRes.count} relative link(s))`);
 
   const runtimeInventory = inspectRuntimeModules(repoRoot);
-  const expectedRuntimeFiles = runtimeInventory.files;
+  const expectedRuntimeFiles = [...runtimeInventory.files];
+  if (needsSnapshot(repoRoot, version)) {
+    expectedRuntimeFiles.push(...snapshotFiles);
+    try {
+      const manifest = verifySnapshot(repoRoot);
+      summary.push(`data-snapshot: OK (${manifest.dataVersion})`);
+    } catch {
+      errors.push('Invalid or missing catalog/manifest.json snapshot. Run npm run data:snapshot before release.');
+    }
+  }
   for (const sym of runtimeInventory.symlinks) {
     errors.push(`npm pack: symlinked runtime path "${sym}" is omitted by npm pack and not allowed`);
   }

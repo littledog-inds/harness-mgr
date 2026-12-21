@@ -115,6 +115,7 @@ export function createSession(opts) {
         ? { loadCachedSubscribedFeedSnapshots: () => ({}) }
         : {}),
       ...(mockFeedIsolation ? { refreshRemoteKnowledge: undefined } : {}),
+      ...(mockFeedIsolation || rawServices.refreshRemoteKnowledge ? { checkDataVersions: undefined } : {}),
       ...(mockFeedIsolation && typeof rawServices.refreshSubscribedFeeds !== 'function'
         ? { refreshSubscribedFeeds: async () => ({ ok: true, offline: true, results: [], snapshots: {} }) }
         : {}),

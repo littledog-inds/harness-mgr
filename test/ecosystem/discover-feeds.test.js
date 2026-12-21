@@ -850,7 +850,7 @@ test('#712: CLI --validate-feeds, --feeds-dir path safety, committed feeds/*.jso
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 
-  // Validate committed repo feeds/*.json and workflow 6h cadence
+  // Validate committed repo feeds/*.json and manual-only workflow
   for (const id of BUILTIN_FEED_IDS) {
     const file = path.join(REPO_ROOT, 'feeds', `${id}.json`);
     const res = validateFeedFile(file, { requireBuiltinFeedId: true, expectedFeedId: id });
@@ -858,8 +858,12 @@ test('#712: CLI --validate-feeds, --feeds-dir path safety, committed feeds/*.jso
   }
 
   const workflow = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'refresh-registry.yml'), 'utf8');
-  assert.match(workflow, /cron: '27 \*\/6 \* \* \*'/);
-  assert.match(workflow, /EVENT_SCHEDULE" = "19 6 \* \* 1".*\n[\s\S]*?mode=catalog/);
+  assert.doesNotMatch(workflow, /^  schedule:/m);
+  assert.match(workflow, /workflow_dispatch:/);
+  assert.ok(workflow.includes('if [ -f catalog/manifest.json ]; then'));
+  assert.ok(workflow.includes('npm run data:snapshot -- --pinned'));
+  assert.ok(workflow.includes("if: steps.refresh.outputs.mode != 'audit'"));
+  assert.match(workflow, /DISPATCH_MODE" = "catalog"/);
   assert.match(workflow, /branch=chore\/refresh-feeds/);
   assert.match(workflow, /branch=chore\/refresh-registry/);
   assert.match(workflow, /--refresh-feeds/);

@@ -5,6 +5,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { waitForCondition } from '../helpers/wait-for.js';
 import { getLegacyCacheDir, getLegacyConfigDir } from '../../src/platform.js';
@@ -866,13 +867,38 @@ test('#374 review P1-4: baseline scans are read-only in --dry-run and before the
   for (const l of all.slice(0, createIdx)) assert.ok(READ_ONLY(l), `ran before the safety backup: ${l}`);
 });
 
-test('#374 review P1-5: spawnCapture timeout kills the whole process group, including descendants', { skip: process.platform === 'win32' }, async () => {
-  const spawnSleeperAndWait =
-    "const { spawn } = require('node:child_process'); const c = spawn('sleep', ['30'], { stdio: 'inherit' }); console.log(c.pid); c.on('exit', () => {});";
-  const res = await spawnCapture(process.execPath, ['-e', spawnSleeperAndWait], {
-    env: withoutV8Coverage(),
-    timeoutMs: 600,
-  });
+const spawnSleeperAndWait =
+  "const { spawn } = require('node:child_process'); const c = spawn('sleep', ['30'], { stdio: 'inherit' }); console.log(c.pid); c.on('exit', () => {});";
+// Leader exits at once; the descendant keeps stdout open for 30 s
+const spawnSleeperAndExit =
+  "const { spawn } = require('node:child_process'); const c = spawn('sleep', ['30'], { stdio: 'inherit' }); c.unref(); process.stdout.write(String(c.pid) + '\\n', () => process.exit(0));";
+
+// Real process startup can outlast the timeout. Keep the process and pipes real, but
+// advance the timeout only after PID delivery and, where needed, launcher exit.
+async function captureTimeoutWithDescendant(t, { waitForExit, ...opts }) {
+  const activeChildren = new Set();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const script = waitForExit ? spawnSleeperAndExit : spawnSleeperAndWait;
+    const pending = spawnCapture(process.execPath, ['-e', script], {
+      ...opts, activeChildren, env: withoutV8Coverage(),
+    });
+    const [launcher] = activeChildren;
+    const signal = AbortSignal.timeout(10_000);
+    const ready = [once(launcher.stdout, 'data', { signal })];
+    if (waitForExit) ready.push(once(launcher, 'exit', { signal }));
+    await Promise.all(ready);
+    t.mock.timers.tick(opts.timeoutMs);
+    // On Windows the orphan keeps the pipes open until the drain timer fires.
+    if (opts.isWin) t.mock.timers.tick(opts.pipeDrainMs - opts.timeoutMs);
+    return await pending;
+  } finally {
+    t.mock.timers.reset();
+  }
+}
+
+test('#374 review P1-5: spawnCapture timeout kills the whole process group, including descendants', { skip: process.platform === 'win32' }, async (t) => {
+  const res = await captureTimeoutWithDescendant(t, { waitForExit: false, timeoutMs: 600 });
   assert.equal(res.timedOut, true);
   const grandchild = Number(String(res.stdout).trim());
   assert.ok(Number.isInteger(grandchild) && grandchild > 0, `no grandchild pid in ${JSON.stringify(res.stdout)}`);
@@ -1361,7 +1387,7 @@ test('#374 R2 P1-3: --sandbox never runs the kind-only `hm doctor --fix --yes` r
   }
 });
 
-test('#374 R2 P1-4: spawnCapture never hangs on a descendant that holds the pipes after the leader exits', { skip: process.platform === 'win32' }, async () => {
+test('#374 R2 P1-4: spawnCapture never hangs on a descendant that holds the pipes after the leader exits', { skip: process.platform === 'win32' }, async (t) => {
   const alive = (pid) => {
     try {
       process.kill(pid, 0);
@@ -1370,9 +1396,6 @@ test('#374 R2 P1-4: spawnCapture never hangs on a descendant that holds the pipe
       return false;
     }
   };
-  // Leader exits at once; the descendant keeps stdout open for 30 s
-  const spawnSleeperAndExit =
-    "const { spawn } = require('node:child_process'); const c = spawn('sleep', ['30'], { stdio: 'inherit' }); c.unref(); process.stdout.write(String(c.pid) + '\\n', () => process.exit(0));";
   const drained = await spawnCapture(process.execPath, ['-e', spawnSleeperAndExit], {
     env: withoutV8Coverage(),
     timeoutMs: 20_000,
@@ -1390,8 +1413,8 @@ test('#374 R2 P1-4: spawnCapture never hangs on a descendant that holds the pipe
   assert.equal(alive(orphan), false, 'descendant that held the pipes must be killed before the pipes are abandoned');
 
   // Timeout arrives AFTER the leader exited: the owned group is still signalled
-  const timed = await spawnCapture(process.execPath, ['-e', spawnSleeperAndExit], {
-    env: withoutV8Coverage(),
+  const timed = await captureTimeoutWithDescendant(t, {
+    waitForExit: true,
     timeoutMs: 600,
     pipeDrainMs: 15_000,
   });
@@ -2303,13 +2326,11 @@ test('#374 R5 H3: Flow 5 never updates from a stale latest version (latestCheckF
   assert.equal(flow5Of(r).checks[0].name, 'latest-version-check-fresh');
 });
 
-test('#374 R5 H4: an exited launcher pid is never tree-killed on Windows; the drain failure is still reported', { skip: process.platform === 'win32' }, async () => {
+test('#374 R5 H4: an exited launcher pid is never tree-killed on Windows; the drain failure is still reported', { skip: process.platform === 'win32' }, async (t) => {
   const kills = [];
   // Windows branch on POSIX: the leader exits at once, a descendant holds the pipes, then the timeout arrives
-  const spawnSleeperAndExit =
-    "const { spawn } = require('node:child_process'); const c = spawn('sleep', ['30'], { stdio: 'inherit' }); c.unref(); process.stdout.write(String(c.pid) + '\\n', () => process.exit(0));";
-  const res = await spawnCapture(process.execPath, ['-e', spawnSleeperAndExit], {
-    env: withoutV8Coverage(),
+  const res = await captureTimeoutWithDescendant(t, {
+    waitForExit: true,
     timeoutMs: 500,
     pipeDrainMs: 900,
     isWin: true,

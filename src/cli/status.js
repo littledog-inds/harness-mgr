@@ -76,11 +76,8 @@ export async function cmdRefresh(ctx) {
     iconMode: ctx.cliIconOverride || undefined,
   });
 
-  let compareSemver;
-  let getRegistryStatus, readCachedRemoteRegistry;
-  let harnesses;
-  let registryRes;
-  let selfUpdateRes;
+  let compareSemver, getRegistryStatus, readCachedRemoteRegistry;
+  let harnesses, registryRes, knowledgeRes, selfUpdateRes;
   let wslRes = { requested: false };
   let inventoryCacheCleared = false;
 
@@ -123,7 +120,7 @@ export async function cmdRefresh(ctx) {
     [harnesses, registryRes, selfUpdateRes] = await raceWithAbort(
       Promise.all([
         (async () => {
-          await import('../knowledge.js').then(m => m.refreshRemoteKnowledge({ force: true, signal }));
+          knowledgeRes = await import('../knowledge.js').then(m => m.refreshRemoteKnowledge({ force: true, signal }));
           throwIfAborted(signal);
           const versionCacheDir =
             typeof getVersionCachePath === 'function' ? path.dirname(getVersionCachePath()) : null;
@@ -323,6 +320,9 @@ export async function cmdRefresh(ctx) {
     return;
   }
 
+  for (const notice of new Set([knowledgeRes?.updateNotice, registryRes?.updateNotice])) {
+    if (notice) console.log(notice);
+  }
   const scopeNote =
     scope === 'versions'
       ? ` ${c.gray('(upstream versions only, no host scan)')}`

@@ -1831,7 +1831,8 @@ process.stdin.on('data', (c) => {
   );
   const hangAfterExit = await probeLspServerLive(
     { command: process.execPath, args: [hangAfterExitScript], serverId: 'hang-exit' },
-    { homeDir: home, cwd: home, env: { ...process.env, HM_OFFLINE: '' }, timeoutMs: 500 }
+    // Allow the same startup time as the other handshakes. The probe caps the exit wait separately.
+    { homeDir: home, cwd: home, env: { ...process.env, HM_OFFLINE: '' }, timeoutMs: 3000 }
   );
   assert.equal(hangAfterExit.ok, false);
   assert.equal(hangAfterExit.status, 'timeout');

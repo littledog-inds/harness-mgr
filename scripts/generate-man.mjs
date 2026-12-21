@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   COMMAND_SPECS,
+  DEFAULT_REGISTRY_URL,
   FLAG_DESCRIPTIONS,
   GLOBAL_FLAGS,
   HM_GITHUB_REPO,
@@ -315,6 +316,9 @@ export function generateManPage(options = {}) {
         'hm status output when TERM=dumb). Pass --json on supported commands for machine-readable output.'
     )
   );
+
+  lines.push('.PP');
+  lines.push(escapeRoffText(`Discover uses ${DEFAULT_REGISTRY_URL} by default. With --offline, hm uses the cache or bundled catalog. Run hm registry status or hm data status to check versions and available updates.`));
 
   // Options accepted without a command include both globals and root-specific flags.
   const rootFlags = [...ROOT_ALLOWED_FLAGS].filter((flag) => !GLOBAL_FLAGS.includes(flag));

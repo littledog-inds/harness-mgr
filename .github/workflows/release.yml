@@ -297,6 +297,9 @@ jobs:
           HM_REQUIRE_TSC: '1'
         run: npm run docs:check
 
+      - name: Check the data pin before release validation, including dry runs
+        run: npm run data:snapshot -- --pinned
+
       - name: Run pre-release validation gate
         env:
           GH_TOKEN: ${{ github.token }}
@@ -449,6 +452,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
+          npm run data:snapshot -- --pinned
           TARBALL_NAME="$(npm pack --pack-destination dist | tail -n 1 | tr -d '\r')"
           TARBALL_PATH="dist/${TARBALL_NAME}"
           if [ ! -f "$TARBALL_PATH" ]; then

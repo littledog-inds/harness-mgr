@@ -34,6 +34,12 @@ Outbound HTTP(S) requests, proxy/NO_PROXY routing, remote registry fetches, and 
 | --- | --- |
 | `runScopedRefresh` | `hm refresh <id>` fetches that one install's latest upstream version; `hm refresh --local` and `hm refresh <id> --local` open no socket. |
 
+### [`src/data-status.js`](../src/data-status.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `checkDataVersions` | Check harness-mgr-data/main/manifest.json over HTTPS without redirects. Offline mode keeps local data and skips the request. |
+
 ### [`src/discover-subscriptions.js`](../src/discover-subscriptions.js)
 
 | Symbol | Boundary |
@@ -109,7 +115,7 @@ Outbound HTTP(S) requests, proxy/NO_PROXY routing, remote registry fetches, and 
 
 | Symbol | Boundary |
 | --- | --- |
-| `refreshRemoteRegistry` | Fetches remote Discover registry JSON over HTTPS-only with manual redirect checks, 512 KiB streaming byte cap, schema validation, and per-URL atomic caching. |
+| `refreshRemoteRegistry` | Fetches harness-mgr-data/main/registry.json or a configured HTTPS URL with checked redirects, a 512 KiB cap, schema validation and atomic per-URL caching. Offline mode uses the cache or bundled catalog. |
 | `validateInstallAction` | Validates remote registry install actions against an allowlisted package-manager grammar (npm, uv, cargo, winget, rustup, go, brew, flatpak) and derives deterministic labels. |
 | `validateRegistryPayload` | Validates and sanitizes untrusted remote or bundled Discover registry JSON payloads, enforcing canonical sub-category allowlists, safe worksWith/pairsWith tokens, ANSI/control stripping, and rejecting unsafe URLs or install actions. |
 

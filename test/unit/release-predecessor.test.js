@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import { snapshotFiles } from '../../scripts/sync-data-snapshots.mjs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -131,7 +132,7 @@ Release notes.
 [${targetVersion}]: https://github.com/littledog-inds/harness-mgr/compare/v1.0.0...v${targetVersion}
 `;
   t.mock.method(fs, 'readFileSync', (file, ...args) => file === changelog ? fixture : read(file, ...args));
-  const packFiles = [...REQUIRED_PACK_FILES, ...collectRuntimeModulePaths()];
+  const packFiles = [...new Set([...REQUIRED_PACK_FILES, ...snapshotFiles, ...collectRuntimeModulePaths()])];
   for (const flags of [{}, { checkAlerts: true }, { checkAdvisories: true }, { checkAlerts: true, checkAdvisories: true }]) {
     let calls = 0;
     const result = runReleaseChecks({

@@ -81,7 +81,7 @@ Inspect active values with `hm config` and update them via `hm config <key> <val
 | `discoverCategoryBreakdown` | `true` | Show normalized sub-category accordion/pills and group dividers across Discover types (`hm config discover-categories <on\|off>`) |
 | `discover` | `{ feeds: { ... } }` | Discovery feed subscriptions (`essential`, `for-you`, `github-breakouts` enabled by default; opt-in `hackernews`, `npm-brew-movers`, `mcp-skills-registries`, `lobsters`, `trusted-orgs`; plus `custom` HTTPS JSON feeds; manage via `hm discover feeds` or `hm config discover`) |
 | `knowledgeUrl` | `null` | Set the HTTPS knowledge pack URL with `hm config knowledge <https-url>` or Preferences. Use `hm config knowledge default` to reset it. |
-| `registryUrl` | `null` | Optional HTTPS override for the remote Discover registry |
+| `registryUrl` | `null` | Optional HTTPS override. The default is `https://raw.githubusercontent.com/littledog-inds/harness-mgr-data/main/registry.json`. Existing URLs still work. Use `hm config registry default` to reset it. |
 | `pinnedVersions` | `{}` | Map of `<id>: "<version>"` skipped during `hm update --all` |
 | `ignoredHarnesses` | `[]` | Array of harness IDs excluded from update prompts |
 | `pinnedSkillOverrides` | `{}` | Skills kept as separate copies on purpose, keyed by lowercased skill name. Doctor hides the `skill-override` finding for a pinned skill until the canonical copy's major version rises above the pinned major. The TUI Doctor's Resolve Skill Drift modal creates pins with `[k]` (Keep separate). List or remove pins with `hm config pinned-skill-overrides [clear\|remove <skill>]` (alias `skill-pins`). See [Pinned skill overrides](#pinned-skill-overrides) |

@@ -9,6 +9,8 @@ hm \- terminal TUI and CLI for managing AI coding harnesses
 hm (harness\-mgr) is a zero\-dependency terminal TUI and CLI for inspecting, updating, deduplicating, diagnosing, backing up, and discovering AI coding harnesses, companion desktop apps, utilities, MCP servers, agent skills, Language Servers (LSPs), rules, hooks, and local sessions across Windows, macOS, WSL, and Linux.
 .PP
 Running hm without a subcommand launches the interactive Terminal TUI (or falls back to plain hm status output when TERM=dumb). Pass \-\-json on supported commands for machine\-readable output.
+.PP
+Discover uses https://raw.githubusercontent.com/littledog\-inds/harness\-mgr\-data/main/registry.json by default. With \-\-offline, hm uses the cache or bundled catalog. Run hm registry status or hm data status to check versions and available updates.
 .SH GLOBAL OPTIONS
 .TP
 .B \-h

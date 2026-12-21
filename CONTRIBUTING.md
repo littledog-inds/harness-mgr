@@ -85,7 +85,7 @@ For TUI changes, follow the [TUI style guide](./docs/tui-style-guide.md) and run
 2. **RAM-safe WSL2:** Never wake stopped WSL2 distros during startup, routine scans, or tests.
 3. **Security and zero secret leaks:** Use `shell: false` with explicit argument arrays, keep remote registry installs within the allowlisted grammar in `src/registry.js`, never print raw credential or auth files or OpenCode LSP env/args, and keep config writes atomic (`0600`).
 4. **Pure TUI rendering:** `renderFrame()` in `src/tui/render.js` must do zero filesystem, network, or subprocess I/O during draw, use grapheme-safe helpers from `src/ansi.js`, respect `NO_COLOR` and `icons: 'ascii'`, and restore terminal state on exit and signals.
-5. **Catalog entries (`catalog/registry.json`):** Every new entry must pass `validateRegistryPayload()` (`npm run lint`) matching the schema of existing entries of the same type: verified `githubRepo` and `homepage`, `skillRepo` (`owner/repo`) for installable skills, and allowlisted `install` / `installWin` commands (`npm`, `uv`, `cargo`, `winget`, `rustup`, `go`) for non-skill categories where applicable.
+5. **Catalog entries** belong in [harness-mgr-data](https://github.com/littledog-inds/harness-mgr-data). Every new entry must pass `validateRegistryPayload()` (`npm run lint`) matching the schema of existing entries of the same type: verified `githubRepo` and `homepage`, `skillRepo` (`owner/repo`) for installable skills, and allowlisted `install` / `installWin` commands (`npm`, `uv`, `cargo`, `winget`, `rustup`, `go`) for non-skill categories where applicable.
 6. **No silent catch blocks:** An empty `catch` in `bin/` or `src/` must filter by error code (`isMissingPathError()` / `rethrowUnlessMissing()` in `src/fs-safe.js`) or carry a comment that says why the error is safe to ignore. `npm run lint` rejects a new one. Older files have a per-file allowance in `scripts/empty-catch-baseline.json`; lower an entry when you remove one, and never raise it.
 7. **Doctor rule quality & 180-day review cadence:** Every Doctor rule must register guidance provenance with a `verifiedAt` date (`src/doctor-guidance.js`), ship true-positive and false-positive cross-OS fixtures (`test/doctor/doctor-rule-quality.test.js`), keep `getItemFixTier()` consistent with `planDoctorFixes()` across `win32`/`darwin`/`linux`, and uphold Tier 1 `safe-auto` safety invariants (no platform-skipped `safe-auto`, no deletion of git-tracked files/symlinks or live logs, no unconfirmed package installers). Whenever an existing Doctor fixer's behavior is revised or retracted, increment `DOCTOR_RULE_VERSIONS` (`src/doctor/fix-ledger.js`) and register superseded behavior in `SUPERSEDED_DOCTOR_FIXES` (`src/doctor/fix-audit.js`) so `hm doctor --audit-fixes` can flag prior fixes and offer 1-step backup rollback. Stale `verifiedAt` entries (>180 days) are surfaced by `npm run qa:upstream-drift` and `npm run release:check`.
 8. **Keep AI agentic coding configs local-only:** Do not commit local AI coding instruction files, tool configs, or planning docs (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.claude/`, `.codex/`, `docs/superpowers/`, etc.).
@@ -113,6 +113,15 @@ Link every pull request to a same-repo issue with `Closes #<number>` (`Fixes` an
 See [CI and release pipeline](./docs/ci.md) for the checks a pull request must pass and how to troubleshoot them.
 
 ### Release pull requests
+
+Only refresh the offline snapshots for a release. Discover uses `https://raw.githubusercontent.com/littledog-inds/harness-mgr-data/main/registry.json`. The `--offline` option keeps the local cache and bundled fallback available.
+
+1. Run `npm run release:prepare` on the release branch. It runs `npm run data:snapshot` before `npm run release:check`.
+2. For a specific commit, use `npm run data:snapshot -- --ref <full-sha>` instead. Run `npm run release:check` after the sync.
+3. Review and commit `catalog/` and `feeds/` together. Do not edit the bundled files by hand.
+
+The script checks each SHA-256 digest and schema before it writes files. The release workflow checks the pinned commit in `catalog/manifest.json` before it packs the six artifacts. Reruns never select a newer commit.
+
 
 For v3.0.0, run `npm run ux:check` and `npm run test:prepublish -- --check npm-pack` locally after the checks above. The package check installs the tarball in a temporary directory.
 

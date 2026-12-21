@@ -9,7 +9,7 @@ import { clearInMemoryFeedCache } from './discover-subscriptions.js';
 import { bumpLocalCacheWipeGeneration } from './net.js';
 import { getCacheDir, getConfigDir, getLegacyCacheDir, getLegacyConfigDir, IS_WIN, readPlatformEnvVar, resolveExplicitEnvHomeDir, tracePathResolutionSteps } from './platform.js';
 
-const CACHE_FILES_TO_WIPE = ['version-cache.json', 'self-update-cache.json', 'wsl-cache.json', 'registry-cache.json', 'knowledge-cache.json', 'node-lts.json', 'usage-stats.json'];
+const CACHE_FILES_TO_WIPE = ['version-cache.json', 'self-update-cache.json', 'wsl-cache.json', 'registry-cache.json', 'knowledge-cache.json', 'data-manifest-cache.json', 'node-lts.json', 'usage-stats.json'];
 const CACHE_DIRS_TO_WIPE = ['registry-cache', 'discover-feeds'];
 
 function clearInMemoryCaches(cacheDir) {

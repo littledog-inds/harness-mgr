@@ -244,7 +244,7 @@ test('CLI status, forced offline sync, JSON contract failures, help, completions
   const { env, opts } = sandbox(t);
   const cli = (...args) => spawnSync(process.execPath, [fileURLToPath(new URL('../../bin/hm.js', import.meta.url)), ...args],
     { env: { ...process.env, ...env, HM_KNOWLEDGE_URL: DEFAULT_KNOWLEDGE_URL, NO_COLOR: '1' }, encoding: 'utf8', shell: false });
-  for (const args of [['status'], ['sync', '--offline', '--force']]) {
+  for (const args of [['status', '--offline'], ['sync', '--offline', '--force']]) {
     const res = cli('data', ...args, '--json');
     assert.equal(res.status, 0, res.stderr);
     const value = JSON.parse(res.stdout);
@@ -273,10 +273,122 @@ test('CLI status, forced offline sync, JSON contract failures, help, completions
   const cached = JSON.parse(cli('data', 'sync', '--json').stdout);
   assert.equal(cached.source, 'remote-cache');
   assert.equal(validateCliJsonPayload('data', cached).ok, true);
-  assert.equal(JSON.parse(cli('data', 'status', '--format', 'json').stdout).sha256, cached.sha256);
+  assert.equal(JSON.parse(cli('data', 'status', '--offline', '--format', 'json').stdout).sha256, cached.sha256);
   assert.equal(cli('data', 'status', '--force').status, 2);
   assert.equal(cli('data', 'bad').status, 2);
   assert.match(cli('data', '--help').stdout, /data sync/);
   for (const generate of [generateBashCompletion, generateFishCompletion, generateZshCompletion, generatePwshCompletion])
     assert.match(generate(), /\bdata\b/);
+});
+
+test('status keeps the previous and current pack versions through a conditional recheck', async t => {
+  const { env, opts } = sandbox(t);
+  const previous = getActiveKnowledge(opts).dataVersion;
+  const next = '2099.01.01.10';
+  const pack = { ...JSON.parse(raw), dataVersion: next, updatedAt: '2099-01-01T00:00:00Z' };
+  const first = await refresh({ ...opts, fetchFn: () => Response.json(pack, { headers: { etag: '"next"' } }) });
+  assert.equal(first.updateNotice, `Data updated to ${next}`);
+  const second = await refresh({ ...opts, force: true, fetchFn: () => new Response(null, { status: 304 }) });
+  assert.equal(second.updateNotice, null);
+  const res = spawnSync(process.execPath, [fileURLToPath(new URL('../../bin/hm.js', import.meta.url)), 'data', 'status', '--offline', '--json'],
+    { env: { ...process.env, ...env, HM_KNOWLEDGE_URL: DEFAULT_KNOWLEDGE_URL }, encoding: 'utf8', shell: false });
+  assert.equal(res.status, 0, res.stderr);
+  const status = JSON.parse(res.stdout);
+  assert.equal(status.dataVersion, next);
+  assert.equal(status.previousDataVersion, previous);
+  assert.equal(status.updatedAt, pack.updatedAt);
+  assert.equal(status.source, 'remote-cache');
+  assert.equal(status.updateAvailable, null);
+});
+
+test('manifest revalidation sends only the ETag, checks per-file revisions and respects offline mode', async t => {
+  const { checkDataVersions } = await import('../../src/data-status.js');
+  const { updateNotice, newerVersion } = await import('../../src/data-version.js');
+  const { env, dir } = sandbox(t);
+  const calls = [];
+  const version = '2099.01.01.10';
+  const old = '2099.01.01.9';
+  const manifest = { schemaVersion: 1, dataVersion: version, files: {
+    'knowledge.json': { dataVersion: old }, 'registry.json': { dataVersion: version },
+  } };
+  const fetchFn = async (url, init) => {
+    calls.push([url, init.redirect, new Headers(init.headers).get('if-none-match')]);
+    return calls.length === 1 ? Response.json(manifest, { headers: { etag: 'W/"one"' } }) : new Response(null, { status: 304 });
+  };
+  const expected = { knowledge: old, registry: version, etag: 'W/"one"' };
+  assert.deepEqual(await checkDataVersions({ env, fetchFn }), expected);
+  assert.deepEqual(await checkDataVersions({ env, fetchFn }), expected);
+  env.HM_OFFLINE = '1';
+  assert.equal(await checkDataVersions({ env, fetchFn }), null);
+  const url = 'https://raw.githubusercontent.com/littledog-inds/harness-mgr-data/main/manifest.json';
+  assert.deepEqual(calls, [[url, 'manual', null], [url, 'manual', expected.etag]]);
+  if (process.platform !== 'win32') assert.equal(fs.statSync(path.join(dir, 'data-manifest-cache.json')).mode & 0o777, 0o600);
+  assert.equal(updateNotice(version, old), `Data update available: ${version} (local: ${old})`);
+  assert.equal(updateNotice(version, null), `Data update available: ${version} (local: unversioned)`);
+  assert.equal(newerVersion('2099.01.02.1', version), true);
+  for (const value of [old, null, '2099.02.29.1', '2099.02.01.1\n', '2099.1.1', 'x']) assert.equal(updateNotice(value, version), null);
+  env.HM_OFFLINE = '0';
+  for (const response of [new Response(null, { status: 302 }), Response.json({ ...manifest, files: {} }),
+    new Response('x'.repeat(65537)), new Response('{')]) {
+    assert.equal(await checkDataVersions({ env, fetchFn: () => response }), null);
+  }
+});
+
+test('TUI reports newer data and successful sync without a blocking prompt', async t => {
+  const { env, opts } = sandbox(t);
+  const notices = [];
+  const result = { ...getActiveKnowledge(opts), ok: true };
+  const services = {
+    refreshRemoteKnowledge: async () => result,
+    checkDataVersions: async () => ({ knowledge: '2099.01.01.10' }),
+  };
+  const controller = new RefreshController({ state: { harnesses: [] }, env, services, lifecycle: {},
+    notices: { setNotice: (level, message) => notices.push([level, message]) }, screen: { render() {} },
+    inventory: { recomputeDoctorDiagnostics() {} }, settings: { rebuildDiscoverCatalog() {} } });
+  controller.catalogTracker.next();
+  await controller.syncKnowledge({}, false);
+  result.updateNotice = 'Data updated to 2099.01.01.10';
+  result.dataVersion = '2099.01.01.10';
+  await controller.syncKnowledge({}, true);
+  assert.deepEqual(notices, [
+    ['info', `Data update available: 2099.01.01.10 (local: ${JSON.parse(raw).dataVersion})`],
+    ['ok', result.updateNotice],
+  ]);
+});
+
+test('a manifest arriving before the first TUI scan compares the cached registry even after a failed knowledge sync', async t => {
+  const { env, dir, opts } = sandbox(t);
+  const { DEFAULT_REGISTRY_URL, loadBundledRegistry, writeCachedRemoteRegistry } = await import('../../src/registry.js');
+  const local = '2099.01.01.9';
+  const remote = '2099.01.01.10';
+  writeCachedRemoteRegistry({ ...loadBundledRegistry(), dataVersion: local }, DEFAULT_REGISTRY_URL, Date.now(), dir);
+  const notices = [];
+  const services = {
+    refreshRemoteKnowledge: async () => ({ ...getActiveKnowledge(opts), ok: false }),
+    checkDataVersions: async () => ({ knowledge: '2099.01.02.1', registry: remote }),
+  };
+  const controller = new RefreshController({ state: { harnesses: [], latestRemoteRegistry: null }, env, services, lifecycle: {},
+    notices: { setNotice: (level, message) => notices.push([level, message]) }, screen: { render() {} },
+    inventory: { recomputeDoctorDiagnostics() {} }, settings: { rebuildDiscoverCatalog() {} } });
+  controller.catalogTracker.next();
+  await controller.syncKnowledge({}, false);
+  assert.deepEqual(notices, [['info', `Data update available: ${remote} (local: ${local})`]]);
+});
+
+test('purge removes the manifest cache and backups exclude it', async t => {
+  const { EPHEMERAL_CACHE_BASENAMES } = await import('../../src/backup-policy.js');
+  const { env, dir } = sandbox(t);
+  const name = 'data-manifest-cache.json';
+  assert.ok(EPHEMERAL_CACHE_BASENAMES.has(name));
+  const home = fs.realpathSync.native(dir);
+  const cache = path.join(home, 'cache', 'harness-mgr');
+  const config = path.join(home, 'config', 'harness-mgr');
+  fs.mkdirSync(config, { recursive: true });
+  fs.mkdirSync(cache, { recursive: true });
+  fs.writeFileSync(path.join(cache, name), '{}', { mode: 0o600 });
+  const result = spawnSync(process.execPath, [fileURLToPath(new URL('../../bin/hm.js', import.meta.url)), 'config', 'purge', '--yes', '--offline'],
+    { env: { ...process.env, ...env, HM_CACHE_DIR: cache, HM_CONFIG_DIR: config,
+      HM_BACKUP_DIR: path.join(dir, 'backup') }, encoding: 'utf8', shell: false });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.existsSync(path.join(cache, name)), false);
 });

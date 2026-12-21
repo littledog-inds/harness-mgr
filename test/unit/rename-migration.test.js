@@ -490,7 +490,7 @@ test('#207: self-update and repo constants align on littledog-inds/harness-mgr w
   assert.equal(SELF_UPDATE_GITHUB_REPO, 'littledog-inds/harness-mgr');
   assert.equal(BUG_REPORT_GITHUB_REPO, 'littledog-inds/harness-mgr');
   assert.equal(HM_RELEASES_URL, 'https://github.com/littledog-inds/harness-mgr/releases/latest');
-  assert.equal(DEFAULT_REGISTRY_URL, 'https://raw.githubusercontent.com/littledog-inds/harness-mgr/main/catalog/registry.json');
+  assert.equal(DEFAULT_REGISTRY_URL, 'https://raw.githubusercontent.com/littledog-inds/harness-mgr-data/main/registry.json');
   assert.equal(GITHUB_ISSUES_NEW_URL, 'https://github.com/littledog-inds/harness-mgr/issues/new');
 
   withTempDir('hm-207-self-update-', (root) => {

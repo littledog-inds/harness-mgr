@@ -2123,7 +2123,7 @@ globalThis.fetch = async (input) => {
   if (url === ${JSON.stringify(DEFAULT_KNOWLEDGE_URL)}) {
     return jsonResp(${JSON.stringify(knowledgePayload)});
   }
-  if (url.includes('/catalog/registry.json')) {
+  if (url.includes('/catalog/registry.json') || url.includes('/harness-mgr-data/main/registry.json')) {
     return jsonResp(REGISTRY_JSON, 200);
   }
   if (url.includes('api.github.com/repos/littledog-inds/harness-mgr/releases/latest')) {
@@ -2840,7 +2840,7 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     }
     // #569: isolate cache writers and keep data status independent of concurrent syncs.
     const writesRegistryCache =
-      (c.command === 'registry' && args.includes('update')) ||
+      (c.command === 'registry' && (args.includes('update') || args.includes('status'))) ||
       (c.command === 'discover' && (args.includes('--update') || args.includes('--fresh'))) ||
       (c.command === 'install' && !args.includes('--dry-run') && !args.includes('-n'));
     if ((c.command === 'refresh' || c.command === 'data' || writesRegistryCache) && c.category !== 'help' && c.category !== 'invalid') {
