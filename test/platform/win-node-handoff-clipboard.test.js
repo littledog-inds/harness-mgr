@@ -325,9 +325,13 @@ test('#1476: aliased TEMP resolves to the worker directory, including a native W
   if (!win) return;
   assert.equal(fs.existsSync(path.join(dir, 'go.flag')), true);
   const changes = fs.promises.watch(target, { signal: AbortSignal.timeout(15000) });
-  const removed = changes.next();
+  // File deletions can change the directory timestamp before the directory itself disappears.
+  let event = changes.next();
   parent.stdin.end();
-  await removed;
-  await changes.return();
+  try {
+    while (!(await event).done && fs.existsSync(dir)) event = changes.next();
+  } finally {
+    await changes.return();
+  }
   assert.equal(fs.existsSync(dir), false);
 });
