@@ -175,6 +175,8 @@ async function overlays({ state, key, localKey, select, tab, open, capture, clos
 }
 
 async function diagnostics({ state, key, type, select, tab, capture, close }) {
+  // Closing native Doctor refreshes the inventory. The CRLF finding needs the filesystem scan.
+  await ctl.waitForBackgroundHydration();
   await tab('doctor');
   await select('CRLF shebang');
   const before = fs.readFileSync(hook);

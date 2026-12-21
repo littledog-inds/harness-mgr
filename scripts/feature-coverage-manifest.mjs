@@ -322,8 +322,8 @@ export const manifest = {
     },
     {
       issue: '#1403',
-      reason: 'These commands need a sandbox fleet host. The push case only checks a usage error.',
-      features: ['cli:remote push', 'cli:fleet ping'],
+      reason: 'These commands need a sandbox fleet host. The push and SSH Doctor cases only check usage errors.',
+      features: ['cli:remote push', 'cli:remote doctor', 'cli:fleet ping'],
     },
     {
       issue: '#1405',
