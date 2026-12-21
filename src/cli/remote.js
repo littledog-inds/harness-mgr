@@ -20,7 +20,7 @@ import { deleteRemoteEnv, getRemoteDisableReason, parseRemoteTtl } from '../remo
 import { formatDiagnosticBundleMarkdown } from '../diagnostics.js';
 import { runBugReportCli, resolveSafeSavePath } from './bug-report.js';
 import { cmdRemoteCompare } from './remote-compare.js';
-import { CliError, cleanSingleLine, createAbortError, writePagedOutput } from './shared.js';
+import { CliError, cleanSingleLine, createAbortError, findCommandSpec, writePagedOutput } from './shared.js';
 import { quoteShellArg } from '../sessions.js';
 import { isTraceNetEnabled, parseTimeoutDurationMs } from '../net.js';
 
@@ -29,33 +29,7 @@ export function escapeTerminalJsonControls(serialized) {
   return String(serialized ?? '').replace(/[\x7f-\x9f]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`);
 }
 
-const REMOTE_SUBCOMMANDS = Object.freeze([
-  'sessions',
-  'spawn',
-  'serve',
-  'info',
-  'ping',
-  'screen',
-  'screenshot',
-  'resize',
-  'record',
-  'replay',
-  'animate',
-  'soak',
-  'state',
-  'compare',
-  'diagnostics',
-  'bug-report',
-  'key',
-  'keys',
-  'type',
-  'paste',
-  'mouse',
-  'action',
-  'wait',
-  'watch',
-  'quit',
-]);
+const REMOTE_SUBCOMMANDS = Object.freeze([...findCommandSpec('remote').subactions]);
 
 function validateRemoteTargetSelectors(ctx) {
   const selectors = [];
