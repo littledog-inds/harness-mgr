@@ -9,12 +9,15 @@ const record = value => value !== null && typeof value === 'object' && !Array.is
 function validEnvelope(msg) {
   if (!record(msg) || msg.jsonrpc !== '2.0') return false;
   const hasId = Object.hasOwn(msg, 'id');
-  if (hasId && typeof msg.id !== 'string' && !Number.isSafeInteger(msg.id)) return false;
+  const validId = typeof msg.id === 'string' || Number.isSafeInteger(msg.id);
+  // An uncorrelated error can omit the ID (MCP) or use null (JSON-RPC).
+  const unknownId = 'error' in msg && (!hasId || msg.id === null);
+  if (hasId && !validId && !unknownId) return false;
   if (Object.hasOwn(msg, 'method')) {
     return typeof msg.method === 'string' && msg.method.trim().length > 0 &&
       !('result' in msg || 'error' in msg) && (!('params' in msg) || record(msg.params));
   }
-  if (!hasId || 'params' in msg || ('result' in msg) === ('error' in msg)) return false;
+  if ((!hasId && !unknownId) || 'params' in msg || ('result' in msg) === ('error' in msg)) return false;
   return 'result' in msg ? record(msg.result) :
     record(msg.error) && Number.isSafeInteger(msg.error.code) && typeof msg.error.message === 'string';
 }

@@ -65,6 +65,15 @@ test('MCP accepts split UTF-8, CRLF and coalesced messages without rewriting JSO
   await assert.rejects(filter([line, ' ']), /oversized/);
 });
 
+test('uncorrelated errors with missing or null IDs keep the session open for a later reply', async () => {
+  for (const id of [null, undefined]) {
+    const error = JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32600, message: 'Invalid Request' } }) + '\n';
+    assert.equal(await filter([error, res]), error + res);
+  }
+  await assert.rejects(filter([rpcError.replace('"id":1', '"id":false')]), /invalid-frame/);
+  await assert.rejects(filter([res.replace('"id":1', '"id":null')]), /invalid-frame/);
+});
+
 test('MCP rejects invalid bytes, truncated lines, non-RPC JSON and ambiguous envelopes', async () => {
   const bad = Buffer.from(req);
   bad[bad.indexOf('λ')] = 255;
