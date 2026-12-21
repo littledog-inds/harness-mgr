@@ -211,7 +211,7 @@ export async function spawnHeadlessRemoteProcess(opts = {}) {
   const token = opts.token || baseEnv.HM_REMOTE_TOKEN;
   const childEnv = {
     ...scrubRemoteEnv(baseEnv),
-    // The parent already printed any Node.js deprecation notice (#502).
+    // Keep command deprecation notices out of the child session.
     HM_NO_DEPRECATION: '1',
     ...(token ? { HM_REMOTE_TOKEN: token } : {}),
     HM_NO_WELCOME: baseEnv.HM_NO_WELCOME ?? '1',

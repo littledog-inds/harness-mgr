@@ -28,18 +28,18 @@ test('#467: README.md and CONTRIBUTING.md link docs/ci.md', () => {
   }
 });
 
-test('#502, #777: docs/ci.md names every CI Gate dependency and documents the Node 26 + nightly/release compat matrix', () => {
+test('#502, #777: docs/ci.md names every CI Gate dependency and documents the Node 26 test jobs', () => {
   assert.ok(doc.includes('`security-lint`'));
   assert.ok(doc.includes('`node-compat`'));
   assert.ok(doc.includes('`full-e2e`'));
   assert.match(doc, /Node 26 Active LTS/);
   for (const workflow of ['nightly-qa.yml', 'release.yml']) {
     const row = doc.split('\n').find(line => line.startsWith(`| \`${workflow}\` |`));
-    assert.ok(row?.includes('| 24, 26 (`node-compat`, `node-compat-windows`);'), workflow);
-    assert.ok(row.includes('Ubuntu and macOS coverage, 4 Windows shards per version'), workflow);
+    assert.ok(row?.includes('| 26 ('), workflow);
+    assert.equal(row.includes('node-compat'), workflow === 'nightly-qa.yml');
+    assert.ok(row.includes(workflow === 'nightly-qa.yml' ? 'Ubuntu and macOS coverage, 4 Windows shards' : 'Ubuntu coverage, 3-OS `live-e2e`'));
   }
   assert.ok(doc.includes('`node --test --test-shard=1/4 --test-concurrency=2`'));
-  assert.ok(doc.includes('all eight Windows shards'));
   const yml = read('.github', 'workflows', 'ci.yml');
   const gateBlock = yml.slice(yml.indexOf('\n  ci-gate:\n'));
   const needs = gateBlock.match(/needs: \[([^\]]+)\]/)[1].split(', ');

@@ -776,10 +776,10 @@ for (const [version, minimum] of [
   ['2.17.2', '22.0.0'],
   ['2.18.0', '22.0.0'],
   ['2.19.0', '22.0.0'],
-  ['3.0.0-rc.1', '24.11.0'],
-  ['3.0.0', '24.11.0'],
-  ['3.1.0', '24.11.0'],
-  ['4.0.0', '24.11.0'],
+  ['3.0.0-rc.1', '26.0.0'],
+  ['3.0.0', '26.0.0'],
+  ['3.1.0', '26.0.0'],
+  ['4.0.0', '26.0.0'],
 ]) {
   test(`#1323: WinGet v${version} requires Node.js >= ${minimum}`, () => {
     const { installerYaml } = renderWingetManifests({
@@ -1103,7 +1103,7 @@ test('#253: tracked packaging/winget/manifests stay honest templates for pre-ZIP
   const installerContent = manifestEntries.find((m) => m.file.endsWith('.installer.yaml')).content;
   assert.ok(installerContent.includes('PackageIdentifier: OpenJS.NodeJS.LTS'));
   const [major, minor, patch] = pkg.version.split('-', 1)[0].split('.').map(Number);
-  const expectedNode = major >= 3 ? '24.11.0' : major === 2 && (minor > 17 || (minor === 17 && patch >= 1)) ? '22.0.0' : '20.0.0';
+  const expectedNode = major >= 3 ? '26.0.0' : major === 2 && (minor > 17 || (minor === 17 && patch >= 1)) ? '22.0.0' : '20.0.0';
   assert.ok(installerContent.includes(`MinimumVersion: ${expectedNode}\n`));
   assert.ok(
     installerContent.includes('  - Architecture: arm64\n    MinimumOSVersion: 10.0.22621.0\n'),
@@ -1157,7 +1157,7 @@ test('#253: release.yml, ci.yml, and packaging/winget/README.md wire native hm.e
   assert.ok(launcherJobBlock.includes('retention-days: 30'));
 
   // Release job depends on build-windows-launchers, verifies launcher hashes, and bundles hm.exe into both zips
-  assert.ok(releaseYml.includes('needs: [advisory-gate, build-windows-launchers, live-e2e, node-compat, node-compat-windows, hostile-env-macos, prepublish-e2e, validate, arm64-linux]'));
+  assert.ok(releaseYml.includes('needs: [advisory-gate, build-windows-launchers, live-e2e, hostile-env-macos, prepublish-e2e, validate, arm64-linux]'));
   assert.match(releaseYml, /uses: actions\/download-artifact@[0-9a-f]{40} # v8\./);
   assert.ok(releaseYml.includes('--launcher-exe-x64 "$LAUNCHER_X64"'));
   assert.ok(releaseYml.includes('--launcher-exe-arm64 "$LAUNCHER_ARM64"'));

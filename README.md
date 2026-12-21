@@ -18,7 +18,7 @@ npm install -g harness-mgr
 brew install littledog-inds/tap/harness-mgr
 ```
 
-`hm` runs on Windows, macOS, WSL, and Linux. `v3.0.0` requires Node.js `>= 24.11.0`. Starting with `v2.17.1`, `hm` v2 requires Node.js `>= 22.0.0`. Only `v2.16.2` and earlier support Node.js 20.
+`hm` runs on Windows, macOS, WSL, and Linux. `v3.0.0` requires Node.js `>= 26.0.0`. Starting with `v2.17.1`, `hm` v2 requires Node.js `>= 22.0.0`. Only `v2.16.2` and earlier support Node.js 20.
 
 Install `harness-mgr`, not `harness-manager`, which is an unrelated npm package. For the Windows and Unix installers, portable ZIPs, source installs, upgrades, and uninstalling, see [Install](./docs/install.md).
 

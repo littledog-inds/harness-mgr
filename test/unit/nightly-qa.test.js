@@ -101,7 +101,7 @@ test('#777, #1312: nightly splits Windows compatibility from coverage and keeps 
   assert.ok(windows.includes('shard: [1, 2, 3, 4]'));
   assert.ok(windows.includes('run: node --test --test-shard=${{ matrix.shard }}/4 --test-concurrency=2'));
   for (const block of [compat, windows]) {
-    assert.ok(block.includes("node-version: ['24', '26']"));
+    assert.ok(block.includes("node-version: '26'"));
     assert.ok(block.includes('run: npm run lint'));
   }
 

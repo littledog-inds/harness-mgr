@@ -3,7 +3,7 @@ import path from 'node:path';
 import { getCacheDir, IS_WIN } from './platform.js';
 import { hasCacheWipeOccurred, readCacheWipeMarkerState, withCacheWipeLockAsync, writeFileAtomic } from './fs-safe.js';
 import { prepareCoordParentAsync } from './coord-parents.js';
-import { isPlainObject } from './json-equal.js';
+import { isPlainObject, jsonDeepEqual } from './json-equal.js';
 import { getMinimalUserAgent } from './app-version.js';
 import {
   createLinkedTimeoutController,
@@ -1470,69 +1470,61 @@ export async function checkLatestVersions(harnesses, opts = {}) {
     })
   );
 
-  if (!signal?.aborted && (updatedSources.size > 0 || updatedStars.size > 0 || updatedLatestById.size > 0)) {
-    let versionCachePersisted = true;
-    if (!opts.skipCacheWrite) {
-      versionCachePersisted = startMarkerState.status !== 'ok' ? false : await withCacheWipeLockAsync(cacheDirPath, () => {
-        if (
-          getLocalCacheWipeGeneration() !== startWipeGen ||
-          hasCacheWipeOccurred(cacheDirPath, startMarkerState.marker)
-        ) {
-          return false;
-        }
-        // Read & merge inside the lock so concurrent refreshes updating different packages
-        // never clobber each other's newly persisted entries.
-        const merged = readVersionCache(opts);
-        let dirty = false;
+  let versionCachePersisted = true;
+  if (!signal?.aborted && !opts.skipCacheWrite && (updatedSources.size || updatedStars.size || updatedLatestById.size)) {
+    const persist = (retry = false) => withCacheWipeLockAsync(cacheDirPath, () => {
+      if (getLocalCacheWipeGeneration() !== startWipeGen) return false;
+      const current = readCacheWipeMarkerState(cacheDirPath);
+      if (current.status === 'unavailable') return null;
+      if (current.marker !== startMarkerState.marker) return false;
+      // Read & merge inside the lock so concurrent refreshes updating different packages
+      // never clobber each other's newly persisted entries.
+      const merged = readVersionCache(opts);
+      let dirty = false;
 
-        for (const [k, v] of updatedSources.entries()) {
-          setCleanProp(merged, k, v);
-          dirty = true;
-        }
-        for (const [k, v] of updatedStars.entries()) {
-          setCleanProp(merged, k, v);
-          dirty = true;
-        }
-        for (const [id, patch] of updatedLatestById.entries()) {
-          const cur = Object.hasOwn(merged.installedById, id)
-            ? sanitizeInstalledEntry(merged.installedById[id])
-            : null;
-          if (
-            cur &&
-            cur.latestVersion === patch.latestVersion &&
-            cur.latestCheckedAt === patch.latestCheckedAt &&
-            cur.latestSourceKey === patch.latestSourceKey
-          ) {
-            continue;
-          }
-          setCleanProp(merged.installedById, id, {
-            installedVersion: cur?.installedVersion ?? null,
-            activePath: cur?.activePath ?? null,
-            mtimeMs: cur?.mtimeMs ?? null,
-            sizeBytes: cur?.sizeBytes ?? null,
-            checkedAt: cur?.checkedAt ?? null,
-            latestVersion: patch.latestVersion,
-            latestCheckedAt: patch.latestCheckedAt,
-            latestSourceKey: patch.latestSourceKey,
-          });
-          dirty = true;
-        }
-        if (!dirty) return true;
-        return writeVersionCache(merged, opts);
-      }, { busyValue: false, signal });
-    }
-    Object.defineProperty(harnesses, 'versionCachePersisted', {
-      value: versionCachePersisted,
-      enumerable: false,
-      configurable: true,
-    });
-  } else {
-    Object.defineProperty(harnesses, 'versionCachePersisted', {
-      value: true,
-      enumerable: false,
-      configurable: true,
-    });
+      // Keep newer concurrent results, but let a refresh repair unchanged future-dated entries.
+      for (const [k, v] of [...updatedSources, ...updatedStars]) {
+        if (retry && merged[k]?.ts >= v.ts && !jsonDeepEqual(merged[k], initialCache[k])) continue;
+        setCleanProp(merged, k, v);
+        dirty = true;
+      }
+      for (const [id, patch] of updatedLatestById.entries()) {
+        const cur = Object.hasOwn(merged.installedById, id)
+          ? sanitizeInstalledEntry(merged.installedById[id])
+          : null;
+        const sameLatest = (entry) => cur && entry &&
+          cur.latestVersion === entry.latestVersion &&
+          cur.latestCheckedAt === entry.latestCheckedAt &&
+          cur.latestSourceKey === entry.latestSourceKey;
+        if (sameLatest(patch)) continue;
+        // A local scan can change installed metadata without a new upstream check.
+        if (retry && cur?.latestCheckedAt >= patch.latestCheckedAt &&
+            !sameLatest(initialCache.installedById[id])) continue;
+        setCleanProp(merged.installedById, id, {
+          installedVersion: cur?.installedVersion ?? null,
+          activePath: cur?.activePath ?? null,
+          mtimeMs: cur?.mtimeMs ?? null,
+          sizeBytes: cur?.sizeBytes ?? null,
+          checkedAt: cur?.checkedAt ?? null,
+          latestVersion: patch.latestVersion,
+          latestCheckedAt: patch.latestCheckedAt,
+          latestSourceKey: patch.latestSourceKey,
+        });
+        dirty = true;
+      }
+      if (!dirty) return true;
+      return writeVersionCache(merged, opts);
+    }, { busyValue: false, signal });
+    // Another Windows writer can invalidate the shared directory fingerprint during the
+    // marker read. Reacquire once to recheck trust and the original epoch before merging.
+    const result = startMarkerState.status === 'ok' ? await persist() : false;
+    versionCachePersisted = result === null ? (await persist(true)) === true : result;
   }
+  Object.defineProperty(harnesses, 'versionCachePersisted', {
+    value: versionCachePersisted,
+    enumerable: false,
+    configurable: true,
+  });
 
   return harnesses;
 }

@@ -39,20 +39,20 @@ function sandboxEnv(t, extra = {}) {
   return env;
 }
 
-test('#1341: engine and runtime agree on the first Node 24 LTS minor', () => {
+test('#1397: engine and runtime agree on the Node 26 minimum', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
-  assert.equal(MIN_NODE_VERSION, '24.11.0');
+  assert.equal(MIN_NODE_VERSION, '26.0.0');
   assert.equal(pkg.engines.node, `>=${MIN_NODE_VERSION}`);
-  for (const version of ['20.19.0', '22.23.2', '23.99.0', '24.0.0', '24.9.9', '24.10.99',
-    '', '24', '24.11', '24.x.0', '24.011.0', '24.11.0-rc.1', '24.11.0\nextra', '25.invalid']) {
+  for (const version of ['20.19.0', '22.23.2', '23.99.0', '24.0.0', '24.11.0', '25.99.99',
+    '', '26', '26.0', '26.x.0', '26.00.0', '26.0.0-rc.1', '26.0.0\nextra', '25.invalid']) {
     assert.equal(supportsNode(version), false, version);
   }
-  for (const version of ['24.11.0', '24.11.1', '24.100.0', '25.0.0', '26.0.0']) {
+  for (const version of ['26.0.0', '26.0.1', '26.100.0', '27.0.0']) {
     assert.equal(supportsNode(version), true, version);
   }
 });
 
-test('#1341: unsupported runtimes stop before dispatch or cache writes, even with warnings disabled', (t) => {
+test('#1397: unsupported runtimes stop before dispatch or cache writes, even with warnings disabled', (t) => {
   // A spoofed version alone still lets a modern parser accept Node 24 syntax.
   const rejectPlatform = 'data:text/javascript,' + encodeURIComponent(`
     import { registerHooks } from 'node:module';
@@ -61,7 +61,7 @@ test('#1341: unsupported runtimes stop before dispatch or cache writes, even wit
       return nextLoad(url, context);
     } });
   `);
-  for (const [version, args] of [['20.19.0', ['help']], ['22.23.2', ['--version']], ['24.9.0', ['mcp-server']], ['24.10.99', ['status', '--json']]]) {
+  for (const [version, args] of [['20.19.0', ['help']], ['22.23.2', ['--version']], ['24.9.0', ['mcp-server']], ['24.10.99', ['status', '--json']], ['24.11.0', ['mcp-server']], ['25.99.99', ['status', '--json']]]) {
     const env = sandboxEnv(t, { HM_NO_DEPRECATION: '1' });
     const res = spawnSync(process.execPath, ['--import', fakeNode(version), '--import', rejectPlatform, '--import', 'data:text/javascript,delete RegExp.escape', HM, ...args], {
       env, encoding: 'utf8', shell: false, timeout: 60_000,
@@ -70,15 +70,15 @@ test('#1341: unsupported runtimes stop before dispatch or cache writes, even wit
     assert.equal(res.status, 1);
     assert.equal(res.stdout, '');
     assert.ok(res.stderr.startsWith(`Unsupported: Node.js v${version} detected.`));
-    assert.ok(res.stderr.includes('requires Node.js >= 24.11.0'));
+    assert.ok(res.stderr.includes('requires Node.js >= 26.0.0'));
     assert.equal(res.stderr.includes('Node.js 20 is EOL'), version.startsWith('20.'));
     assert.equal(fs.existsSync(env.HM_CONFIG_DIR), false);
     assert.equal(fs.existsSync(env.HM_CACHE_DIR), false);
   }
 });
 
-test('#1341: the floor and newer majors start without a deprecation notice', (t) => {
-  for (const version of ['24.11.0', '26.0.0']) {
+test('#1397: the floor and newer majors start without a deprecation notice', (t) => {
+  for (const version of ['26.0.0', '27.0.0']) {
     const res = spawnSync(process.execPath, ['--import', fakeNode(version), HM, '--version'], {
       env: sandboxEnv(t), encoding: 'utf8', shell: false, timeout: 60_000,
     });

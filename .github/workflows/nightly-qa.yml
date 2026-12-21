@@ -1,6 +1,6 @@
 name: Nightly QA
 
-# Runs the QA scripts, cross-OS Node 24/26 compatibility matrix, and full E2E suites (#658, #777),
+# Runs the QA scripts, cross-OS Node 26 tests, and full E2E suites (#658, #777),
 # so they cannot bitrot unnoticed: the UX gallery, the fleet contact sheet, the remote soak,
 # Windows coverage with per-module floors, a 5x repeat-run flake detector, cross-OS Node compat,
 # and full live E2E. Any failing job turns the run red.
@@ -89,10 +89,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Setup Node.js 24
+      - name: Setup Node.js 26
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '24'
+          node-version: '26'
           package-manager-cache: false
 
       - name: Fetch and SHA-512 verify the latest published release in the runner temp directory
@@ -169,16 +169,15 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # Cross-OS Node 24/26 compatibility matrix moved off everyday PR / push:main runs (#777).
+  # Nightly Node 26 coverage and Windows shards (#777, #1397).
   node-compat:
-    name: Node compat (${{ matrix.os }} / Node ${{ matrix.node-version }})
+    name: Node compat (${{ matrix.os }} / Node 26)
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
-        node-version: ['24', '26']
 
     steps:
       - name: Checkout repository
@@ -186,10 +185,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Setup Node.js ${{ matrix.node-version }}
+      - name: Setup Node.js 26
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: ${{ matrix.node-version }}
+          node-version: '26'
 
       - name: Syntax-check all JS/MJS files
         run: &compat-syntax |
@@ -222,16 +221,15 @@ jobs:
       - name: Run test suite with coverage
         run: npm run test:coverage
 
-  # Split each Windows version into four shards without V8 coverage (#1312).
+  # Split Windows tests into four shards without V8 coverage (#1312).
   node-compat-windows:
-    name: Node compat (windows-latest / Node ${{ matrix.node-version }} / shard ${{ matrix.shard }}/4)
+    name: Node compat (windows-latest / Node 26 / shard ${{ matrix.shard }}/4)
     runs-on: windows-latest
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         shard: [1, 2, 3, 4]
-        node-version: ['24', '26']
 
     steps:
       - name: Checkout repository
@@ -239,10 +237,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Setup Node.js ${{ matrix.node-version }}
+      - name: Setup Node.js 26
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: ${{ matrix.node-version }}
+          node-version: '26'
 
       - name: Syntax-check all JS/MJS files
         run: *compat-syntax

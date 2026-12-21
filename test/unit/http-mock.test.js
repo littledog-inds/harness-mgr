@@ -456,6 +456,90 @@ test('http-mock registry: invalid JSON, invalid schema, HTTP 429, and HTTP 500 f
 // 2. src/versions.js against local node:http mock server
 // ═════════════════════════════════════════════════════════════════════════════
 
+for (const [scenario, failures, expectedWipeMarker, persisted] of [
+  ['transient marker error', 1, null, true],
+  ['persistent marker error', Infinity, null, false],
+  ['wipe before retry', 1, 'previous-epoch', false],
+]) {
+  test(`http-mock versions: refresh handles ${scenario} without refetching`, async (t) => {
+    const cacheDir = path.join(createTempCacheDir(t), 'cache');
+    const open = fs.openSync;
+    let markerReads = 0;
+    let requests = 0;
+    t.mock.method(fs, 'openSync', (file, ...args) => {
+      if (typeof file === 'string' && path.basename(file).startsWith('epoch-') && ++markerReads <= failures) {
+        throw Object.assign(new Error('Marker busy'), { code: 'EBUSY' });
+      }
+      return open(file, ...args);
+    });
+    const rows = await checkLatestVersions([
+      { id: 'demo', latestSource: { type: 'npm', pkg: 'demo' } },
+    ], {
+      cacheDir, expectedWipeMarker, includeStars: false, offline: false,
+      fetchJson: async () => { requests++; return { version: '1.2.3' }; },
+    });
+    assert.equal(requests, 1);
+    assert.equal(rows.versionCachePersisted, persisted);
+    assert.equal(fs.existsSync(path.join(cacheDir, 'version-cache.json')), persisted);
+    assert.ok(markerReads >= 2);
+  });
+}
+
+test('http-mock versions: a marker retry preserves newer entries from a concurrent refresh', async (t) => {
+  const cacheDir = path.join(createTempCacheDir(t), 'cache');
+  fs.mkdirSync(cacheDir);
+  const cacheFile = path.join(cacheDir, 'version-cache.json');
+  // A clock correction makes the old upstream check look newer than the refresh.
+  const future = Date.now() + 60_000;
+  const other = { latestVersion: '0.9.0', latestSourceKey: 'npm:other', latestCheckedAt: future };
+  const initial = { schemaVersion: 2, 'npm:other': { version: '0.9.0', ts: future } };
+  fs.writeFileSync(cacheFile, JSON.stringify({ ...initial, installedById: { other } }));
+  const open = fs.openSync;
+  const unlink = fs.unlinkSync;
+  let busy = true;
+  let published = false;
+  t.mock.method(fs, 'openSync', (file, ...args) => {
+    if (busy && typeof file === 'string' && path.basename(file).startsWith('epoch-')) {
+      busy = false;
+      throw Object.assign(new Error('Marker busy'), { code: 'EBUSY' });
+    }
+    return open(file, ...args);
+  });
+  t.mock.method(fs, 'unlinkSync', (file) => {
+    unlink(file);
+    if (busy || published || !/^lock-.*\.lock$/.test(path.basename(file))) return;
+    // Publish after the first lock is released, before the retry can acquire it.
+    const ts = Date.now();
+    fs.writeFileSync(cacheFile, JSON.stringify({
+      ...initial,
+      'npm:demo': { version: '2.0.0', ts },
+      'stars:example/demo': { stars: 42, ts },
+      installedById: {
+        demo: { latestVersion: '2.0.0', latestSourceKey: 'npm:demo', latestCheckedAt: ts },
+        other: { ...other, installedVersion: '0.8.0', checkedAt: ts },
+      },
+    }));
+    published = true;
+  });
+  const rows = await checkLatestVersions([
+    { id: 'demo', githubRepo: 'example/demo', latestSource: { type: 'npm', pkg: 'demo' } },
+    { id: 'other', latestSource: { type: 'npm', pkg: 'other' } },
+  ], {
+    cacheDir, expectedWipeMarker: null, offline: false,
+    fetchJson: async () => ({ version: '1.0.0', stargazers_count: 10 }),
+  });
+  assert.equal(published, true);
+  assert.equal(rows.versionCachePersisted, true);
+  const cache = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+  assert.equal(cache['npm:demo'].version, '2.0.0');
+  assert.equal(cache['stars:example/demo'].stars, 42);
+  assert.equal(cache.installedById.demo.latestVersion, '2.0.0');
+  assert.equal(cache['npm:other'].version, '1.0.0');
+  assert.equal(cache.installedById.other.latestVersion, '1.0.0');
+  assert.equal(cache.installedById.other.latestCheckedAt, cache['npm:other'].ts);
+  assert.equal(cache.installedById.other.installedVersion, '0.8.0');
+});
+
 test('http-mock versions: checkLatestVersions handles 200 npm/PyPI/GitHub responses and cache hit vs miss', async (t) => {
   const cacheDir = createTempCacheDir(t);
   let npmVersion = '2.5.0';

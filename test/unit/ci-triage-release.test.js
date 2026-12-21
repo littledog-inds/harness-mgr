@@ -49,15 +49,23 @@ import { fetchLog, latestMainFailures, main, parseTriageArgs, triageRun } from '
 describe('arm64-release-gate-725', () => {
 const checker = fileURLToPath(new URL('../../scripts/lib/arm64-release-checks.mjs', import.meta.url));
 const home = '/qa/home';
-const tarball = home + '/.local/share/node-v24.24.0-linux-arm64/bin/node';
+const tarball = home + '/.local/share/node-v26.15.0-linux-arm64/bin/node';
 const classify = (file, platform = 'linux', real = file) =>
   classifyNodeManager(file, { platform, homedir: home, env: {}, realpathSync: () => real, existsSync: () => false }).id;
+
+test('#1397 ARM64 release gate pins the Node 26 archive for Linux and WSL', () => {
+  const script = readFileSync(new URL('../../scripts/arm64-release-gate.sh', import.meta.url), 'utf8');
+  const dist = script.match(/^dist=(node-v(26\.\d+\.\d+)-linux-arm64)$/m);
+  assert.ok(dist);
+  assert.ok(script.includes(`https://nodejs.org/dist/v${dist[2]}/$dist.tar.xz`));
+  assert.match(script, /'[0-9a-f]{64}  node\.tar\.xz' \| sha256sum --check --status/);
+});
 
 test('#725 Linux and WSL recognize the standalone Node tarball under the active home, including a symlink to it', () => {
   assert.equal(classify(tarball), 'tarball');
   assert.equal(classify('/qa/link', 'linux', tarball), 'tarball');
   for (const file of [
-    tarball.replace('24.24.0', '24x24x0'),
+    tarball.replace('26.15.0', '26x15x0'),
     tarball.replace('/bin/node', '/wrapper/bin/node'),
     tarball + '-wrapper',
   ]) assert.equal(classify(file), 'unknown');

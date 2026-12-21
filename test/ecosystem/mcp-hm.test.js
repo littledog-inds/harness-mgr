@@ -176,23 +176,23 @@ test('#1258 no catalog opt-in, no writes after backup failure or concurrent edit
   assert.equal(read(file), '{"concurrent":true}');
 });
 
-test('#1341: Doctor checks the local Node header without executing the launcher', (t) => {
+test('#1397: Doctor checks the local Node header without executing the launcher', (t) => {
   const { homeDir } = sandbox(t);
   const exe = path.join(homeDir, 'bin', 'node');
   const header = path.join(homeDir, 'include', 'node', 'node_version.h');
   assert.equal(nodeTooOld(exe), false);
-  for (const [major, minor, expected] of [[22, null, true], [24, null, false], [24, 10, true], [24, 11, false], [25, 0, false]]) {
+  for (const [major, minor, expected] of [[22, null, true], [24, null, true], [25, 0, true], [26, null, false], [26, 0, false], [27, 0, false]]) {
     put(header, `#define NODE_MAJOR_VERSION ${major}\r\n` + (minor === null ? '' : `#define NODE_MINOR_VERSION\t${minor}\r\n`));
     assert.equal(nodeTooOld(exe), expected);
   }
 });
 
-test('#1341: registration rejects an early Node 24 minor even at a permanent path', permanentInstall, (t) => {
+test('#1397: registration rejects Node 25 even at a permanent path', permanentInstall, (t) => {
   const before = Object.getOwnPropertyDescriptor(process.versions, 'node');
   t.after(() => Object.defineProperty(process.versions, 'node', before));
-  Object.defineProperty(process.versions, 'node', { value: '24.10.99' });
-  assert.match(resolveHmLauncher().error, /24\.11\.0/);
-  Object.defineProperty(process.versions, 'node', { value: '24.11.0' });
+  Object.defineProperty(process.versions, 'node', { value: '25.99.99' });
+  assert.match(resolveHmLauncher().error, /26\.0\.0/);
+  Object.defineProperty(process.versions, 'node', { value: '26.0.0' });
   assert.ok(resolveHmLauncher().server);
 });
 
@@ -210,8 +210,8 @@ test('#1258 Doctor detects stale launchers on macOS, Linux, WSL and Windows with
   assert.match(staleHmLauncher({ ...server, command: 'hm.cmd', args: ['mcp-server'] }, 'win32'), /shim/);
   for (const platform of ['darwin', 'linux', 'win32']) {
     const command = platform === 'win32' ? 'C:\\nvm\\v20.19.0\\node.exe' : '/opt/node/v20.19.0/bin/node';
-    assert.equal(staleHmLauncher({ ...server, command }, platform), 'Node is older than 24.11.0');
-    for (const [version, expected] of [['22.0.0', /older/], ['24.9.0', /older/], ['24.10.99', /older/], ['24.11.0', /missing/], ['25.0.0', /missing/]]) {
+    assert.equal(staleHmLauncher({ ...server, command }, platform), 'Node is older than 26.0.0');
+    for (const [version, expected] of [['22.0.0', /older/], ['24.9.0', /older/], ['25.99.99', /older/], ['26.0.0', /missing/], ['27.0.0', /missing/]]) {
       assert.match(staleHmLauncher({ ...server, command: command.replace('20.19.0', version) }, platform), expected);
     }
     assert.match(staleHmLauncher({ ...server, command: '/missing/node' }, platform), /missing/);

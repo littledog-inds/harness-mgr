@@ -137,7 +137,7 @@ export function createSandbox({
       CODEX_HOME: path.join(home, '.codex'),
       PATH: path.join(root, 'bin'),
       HM_NO_WELCOME: '1',
-      // The parent already printed any Node.js deprecation notice (#502).
+      // Keep command deprecation notices out of the child session.
       HM_NO_DEPRECATION: '1',
       // Set before startup, which would otherwise scan system fonts to pick a mode.
       HM_ICONS: (getIconEnvOverride(hostEnv) || 'auto').replace('auto', 'unicode'),

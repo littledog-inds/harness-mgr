@@ -258,10 +258,10 @@ test('#1193: Doctor node-eol and node-outdated items, fixer, summary, WinGet ski
   assert.ok(eolFix.remediationSteps.some((s) => /bundled by Hermes Agent/i.test(s)));
   assert.ok(eolFix.remediationSteps.some((s) => /Active LTS/.test(s)));
 
-  // node-outdated (non-EOL major behind Active LTS)
+  // A supported Node release behind the latest Active LTS version.
   const posixPath = '/home/alice/.local/share/hermes/node/bin/node';
   const outdatedReport = buildNodeRuntimeReport({
-    nodeVersion: '24.12.0',
+    nodeVersion: '26.14.0',
     execPath: posixPath,
     manager: posix('linux', posixPath),
     lts: LTS,

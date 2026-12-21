@@ -161,7 +161,7 @@ See the [v2.17.2 release notes](./CHANGELOG.md#2172---2026-12-19).
 See the [v2.18.0 release notes](./CHANGELOG.md#2180---2026-12-20).
 
 ## Planned Milestones (Post-`v2.18.0`)
-`v3.0.0` requires Node.js `>= 24.11.0`. See [#1341](https://github.com/littledog-inds/harness-mgr/issues/1341) for the runtime checks. Starting with `v2.17.1`, `hm` v2 requires Node.js `>= 22.0.0`. Only `v2.16.2` and earlier support Node.js 20.
+`v3.0.0` requires Node.js `>= 26.0.0`. See [#1397](https://github.com/littledog-inds/harness-mgr/issues/1397) for the runtime checks. Starting with `v2.17.1`, `hm` v2 requires Node.js `>= 22.0.0`. Only `v2.16.2` and earlier support Node.js 20.
 
 Track open work in [GitHub Issues](https://github.com/littledog-inds/harness-mgr/issues) and [Milestones](https://github.com/littledog-inds/harness-mgr/milestones).
 

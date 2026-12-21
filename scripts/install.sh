@@ -11,8 +11,8 @@ readonly LEGACY_REPO_SLUG="ookla-ariel-ride/harness-manager"
 readonly REPO_URL="https://github.com/${REPO_SLUG}.git"
 readonly LATEST_RELEASE_API="https://api.github.com/repos/${REPO_SLUG}/releases/latest"
 readonly ARCHIVE_BASE_URL="https://github.com/${REPO_SLUG}/archive/refs/tags"
-MIN_NODE_MAJOR=24
-MIN_NODE_MINOR=11
+MIN_NODE_MAJOR=26
+MIN_NODE_MINOR=0
 MIN_NODE_VERSION="${MIN_NODE_MAJOR}.${MIN_NODE_MINOR}.0"
 readonly VERSION_TAG_REGEX='^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
 readonly RELEASE_MARKER_FILE=".hm-installer-release.json"
@@ -823,6 +823,7 @@ check_prerequisites() {
       warn "A native Linux Node.js >= ${MIN_NODE_VERSION} is required (Windows /mnt/* binaries are not supported for WSL installs)."
     else
       NODE_VERSION="$(node -v 2>/dev/null || true)"
+      NODE_VERSION="${NODE_VERSION%$'\r'}"
       if node_meets_minimum "${NODE_VERSION#v}"; then
         NODE_OK=1
       fi
@@ -1269,6 +1270,14 @@ node_meets_minimum() {
   (( major > MIN_NODE_MAJOR || (major == MIN_NODE_MAJOR && minor >= MIN_NODE_MINOR) ))
 }
 
+apt_node_meets_minimum() {
+  # Accept Debian epochs, repacks (+dfsg), and numeric revisions (-1nodesource1).
+  # A prerelease (~rc or -rc) must not become a stable version by stripping its suffix.
+  local upstream="${1#*:}"
+  [[ "$upstream" =~ ^([0-9]+\.[0-9]+\.[0-9]+)($|\+|-[0-9]) ]] || return 1
+  node_meets_minimum "${BASH_REMATCH[1]}"
+}
+
 install_prerequisites() {
   local need_git=0
   local need_node=0
@@ -1363,11 +1372,9 @@ install_prerequisites() {
         install_failed=1
       else
         if [ "$need_node" -eq 1 ]; then
-          local apt_node_cand="" apt_node_version=""
+          local apt_node_cand=""
           apt_node_cand="$(get_apt_nodejs_candidate || true)"
-          # Drop the Debian epoch and packaging suffix before checking the Node version.
-          apt_node_version="${apt_node_cand#*:}"
-          if ! node_meets_minimum "${apt_node_version%%[+~-]*}"; then
+          if ! apt_node_meets_minimum "$apt_node_cand"; then
             err "apt candidate for 'nodejs' is '${apt_node_cand:-(none)}', which does not satisfy Node.js >= ${MIN_NODE_VERSION}."
             err "Refusing to run 'apt-get install -y nodejs' with an outdated or unavailable Node.js package."
             err "Install Node.js >= ${RECOMMENDED_NODE_VERSION} via NodeSource, fnm, or nvm, then re-run this installer."
@@ -1767,14 +1774,16 @@ resolve_release_tag() {
   printf '%s' "$tag"
 }
 
-# Existing Node 20+ can read release metadata. Request at least 22 for a new install.
+# Existing Node 20+ can read release metadata. New installs must meet the v3 minimum.
 # The caller checks the actual release minimum before downloading the archive.
 resolve_latest_archive() {
+  local install_major="$MIN_NODE_MAJOR" install_minor="$MIN_NODE_MINOR"
   local MIN_NODE_MAJOR=20 MIN_NODE_MINOR=0 MIN_NODE_VERSION=20.0.0
   check_prerequisites
   if [ "$NODE_OK" -eq 0 ]; then
-    MIN_NODE_MAJOR=22
-    MIN_NODE_VERSION=22.0.0
+    MIN_NODE_MAJOR="$install_major"
+    MIN_NODE_MINOR="$install_minor"
+    MIN_NODE_VERSION="$RECOMMENDED_NODE_VERSION"
   fi
   if ! prerequisites_satisfied; then
     install_prerequisites

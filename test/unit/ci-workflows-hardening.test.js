@@ -953,28 +953,25 @@ test('#777: ci.yml stays on Node 26 only', () => {
   }
 });
 
-for (const name of ['nightly-qa.yml', 'release.yml']) {
-  test(`#1312: ${name} runs Node 24/26 coverage on Ubuntu and macOS and four shards per version on Windows`, () => {
-    const yml = readWorkflow(name);
-    const coverage = jobBlock('node-compat', yml);
-    const windows = jobBlock('node-compat-windows', yml);
-    for (const block of [coverage, windows]) {
-      assert.ok(block.includes("node-version: ['24', '26']"));
-      assert.ok(block.includes('node-version: ${{ matrix.node-version }}'));
-      assert.ok(block.includes('fail-fast: false'));
-      assert.ok(block.includes('run: npm run lint'));
-      assert.doesNotMatch(block, /continue-on-error|^ +(?:if|exclude|max-parallel):/m);
-    }
-    assert.ok(coverage.includes('runs-on: ${{ matrix.os }}'));
-    assert.ok(coverage.includes('os: [ubuntu-latest, macos-latest]'));
-    assert.ok(coverage.includes('run: npm run test:coverage\n'));
-    assert.doesNotMatch(coverage, /windows-latest|--test-shard/);
-    assert.ok(windows.includes('runs-on: windows-latest'));
-    assert.ok(windows.includes('shard: [1, 2, 3, 4]'));
-    assert.ok(windows.includes('run: node --test --test-shard=${{ matrix.shard }}/4 --test-concurrency=2\n'));
-    assert.doesNotMatch(windows, /test:coverage|--experimental-test-coverage/);
-  });
-}
+test('#1397: nightly runs Node 26 coverage on Ubuntu and macOS and four Windows shards', () => {
+  const yml = readWorkflow('nightly-qa.yml');
+  const coverage = jobBlock('node-compat', yml);
+  const windows = jobBlock('node-compat-windows', yml);
+  for (const block of [coverage, windows]) {
+    assert.ok(block.includes("node-version: '26'"));
+    assert.ok(block.includes('fail-fast: false'));
+    assert.ok(block.includes('run: npm run lint'));
+    assert.doesNotMatch(block, /continue-on-error|^ +(?:if|exclude|max-parallel):/m);
+  }
+  assert.ok(coverage.includes('runs-on: ${{ matrix.os }}'));
+  assert.ok(coverage.includes('os: [ubuntu-latest, macos-latest]'));
+  assert.ok(coverage.includes('run: npm run test:coverage\n'));
+  assert.doesNotMatch(coverage, /windows-latest|--test-shard/);
+  assert.ok(windows.includes('runs-on: windows-latest'));
+  assert.ok(windows.includes('shard: [1, 2, 3, 4]'));
+  assert.ok(windows.includes('run: node --test --test-shard=${{ matrix.shard }}/4 --test-concurrency=2\n'));
+  assert.doesNotMatch(windows, /test:coverage|--experimental-test-coverage/);
+});
 
 test('#424, #777, #834: CI Gate checks all required jobs and their skip policies', () => {
   const block = jobBlock('ci-gate');
@@ -1063,7 +1060,7 @@ test('#469, #777: full-e2e runs the live suites on all 3 OSes in nightly-qa.yml'
   assert.ok(block.includes('run: npm run test:fuzz:remote -- --out "${RUNNER_TEMP}/smoke-remote/fuzz"\n'));
 });
 
-test('#469, #777: release depends on credential-free 3-OS live-e2e and cross-OS node-compat gates', () => {
+test('#1397: release retains Node 26 coverage and credential-free 3-OS live E2E without compatibility jobs', () => {
   const releaseYml = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'release.yml'), 'utf8').replace(/\r\n/g, '\n');
   const gate = jobBlock('live-e2e', releaseYml);
   assert.ok(gate.includes('os: [ubuntu-latest, macos-latest, windows-latest]'));
@@ -1075,15 +1072,15 @@ test('#469, #777: release depends on credential-free 3-OS live-e2e and cross-OS 
   const release = jobBlock('release', releaseYml);
   const needs = release.match(/^    needs: \[([^\]]+)\]/m)[1].split(', ');
   assert.ok(needs.includes('live-e2e'));
-  for (const id of ['node-compat', 'node-compat-windows']) {
+  assert.doesNotMatch(releaseYml, /node-compat|matrix\.node-version/);
+  for (const id of ['validate', 'arm64-linux', 'hostile-env-macos', 'prepublish-e2e', 'build-windows-launchers']) {
     assert.ok(needs.includes(id), `publish requires ${id}`);
-    const compat = jobBlock(id, releaseYml);
-    assert.ok(compat.includes('needs: [advisory-gate]'));
-    assert.match(compat, CHECKOUT_WITHOUT_CREDENTIALS);
-    assert.ok(compat.includes('ref: ${{ github.sha }}'));
-    assert.ok(compat.includes('package-manager-cache: false'));
-    assert.doesNotMatch(compat, /: write|secrets\./);
   }
+  const validate = jobBlock('validate', releaseYml);
+  assert.ok(validate.includes("node-version: '26'"));
+  assert.ok(validate.includes('run: npm run test:coverage\n'));
+  assert.ok(gate.includes("node-version: '26'"));
+  assert.ok(jobBlock('post-release-verify', releaseYml).includes('needs: release'));
   assert.ok(release.includes("    if: success() && github.ref_type == 'tag' && !inputs.dry_run\n"));
 });
 
@@ -1554,15 +1551,16 @@ if os.environ.get("MOCK_REJECT") and os.environ["MOCK_REJECT"].encode() in stdin
   assert.equal(unknownRun.res.status, 1);
 });
 
-test('#1341: the package and docs agree on the v3 Node.js minimum', () => {
+test('#1397: the package and docs agree on the v3 Node.js minimum', () => {
   const pkg = JSON.parse(read('package.json'));
-  assert.equal(pkg.engines?.node, '>=24.11.0');
+  assert.equal(pkg.engines?.node, '>=26.0.0');
   assert.deepEqual(pkg.dependencies, {});
   for (const file of ['README.md', 'docs/install.md', 'docs/ci.md', 'ROADMAP.md']) {
     const doc = read(file);
     assert.ok(doc.includes('>= 22.0.0'), file);
+    assert.match(doc, /starting with `v2\.17\.1`/i, file);
     assert.match(doc, /v2\.16\.2` and earlier support Node\.js 20/, file);
-    assert.match(doc, /v3\.0\.0` requires Node\.js `>= 24\.11\.0`/, file);
+    assert.match(doc, /v3\.0\.0` requires Node\.js `>= 26\.0\.0`/, file);
   }
 });
 
@@ -1572,8 +1570,7 @@ test('#777: docs/ci.md includes updated Mermaid diagram and Node version table c
   const diagram = mermaidMatch[1];
   assert.ok(diagram.includes('Security lint'), 'Mermaid diagram must show Security lint');
   assert.ok(diagram.includes('Node 26'), 'Mermaid diagram must show Node 26');
-  assert.equal(diagram.match(/Node 24, 26 x 3 OSes<br\/>4 Windows shards per version/g)?.length, 2,
-    'nightly and release compatibility matrices');
+  assert.ok(diagram.includes('Node 26 x 3 OSes<br/>4 Windows shards'));
   assert.ok(diagram.includes('Nightly QA'), 'Mermaid diagram must show Nightly QA');
 
   // Node version table under ## Node.js support
@@ -1583,8 +1580,8 @@ test('#777: docs/ci.md includes updated Mermaid diagram and Node version table c
     assert.ok(nodeSection.includes(wf), `Node.js support table must include ${wf}`);
   }
   assert.ok(nightlyYml.includes('node-compat:') && nightlyYml.includes('full-e2e:'));
-  assert.ok(releaseYml.includes('node-compat:') && releaseYml.includes('live-e2e:'));
-  for (const workflow of [nightlyYml, releaseYml]) assert.ok(workflow.includes('node-compat-windows:'));
+  assert.ok(nightlyYml.includes('node-compat-windows:'));
+  assert.ok(releaseYml.includes('live-e2e:'));
 });
 
 test('#1341: ARM64 gate retries only the pull and keeps the Ubuntu digest', (t) => {

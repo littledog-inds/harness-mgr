@@ -144,14 +144,14 @@ test('#1138 runCliInProcess passes node:test V8 IPC frames through without pollu
   assert.equal(parsed.cleared, false);
 });
 
-test('#1341: in-process CLI rejects older Node minors before dispatch', async () => {
+test('#1397: in-process CLI rejects older Node versions before dispatch', async () => {
   const original = Object.getOwnPropertyDescriptor(process.versions, 'node');
   try {
     Object.defineProperty(process.versions, 'node', { value: '24.10.99' });
     const result = await runCliInProcess(['--version']);
     assert.equal(result.status, 1);
     assert.equal(result.stdout, '');
-    assert.match(result.stderr, /^Unsupported: Node\.js v24\.10\.99 detected\..*requires Node\.js >= 24\.11\.0/);
+    assert.match(result.stderr, /^Unsupported: Node\.js v24\.10\.99 detected\..*requires Node\.js >= 26\.0\.0/);
   } finally {
     Object.defineProperty(process.versions, 'node', original);
   }
