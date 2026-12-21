@@ -264,19 +264,19 @@ export function buildTerminalRestoreSequence({ oscTitleEnabled = false, oscProgr
  * line clear (`\x1b[K`) wrapped in synchronized output (`\x1b[?2026h`...`\x1b[?2026l`).
  * Always emits a full-frame write when `fullRedraw` is true, no previous frame exists, or dimensions changed.
  */
-export function buildFrameDiffPayload(prevState, nextFrame, cols, rows, { fullRedraw = false } = {}) {
+export function buildFrameDiffPayload(prevState, nextFrame, cols, rows, { fullRedraw = false, windowsConsole = process.platform === 'win32' } = {}) {
+  // Windows can advance immediately after the rightmost cell, scrolling a full-width
+  // footer off the bottom row. Keep wrapping off only for the duration of each paint.
+  const beforeRows = windowsConsole ? '\x1b[?7l' : '';
+  const afterRows = windowsConsole ? '\x1b[?7h' : '';
   const frameStr = typeof nextFrame === 'string' ? nextFrame : String(nextFrame ?? '');
   const nextLines = frameStr.split('\n');
   const nextState = { lines: nextLines, cols, rows };
-  const dimsMatch =
-    Boolean(prevState) &&
-    Array.isArray(prevState.lines) &&
-    prevState.cols === cols &&
-    prevState.rows === rows;
+  const dimsMatch = Array.isArray(prevState?.lines) && prevState.cols === cols && prevState.rows === rows;
 
   if (fullRedraw || !dimsMatch) {
     return {
-      output: '\x1b[?2026h\x1b[H\x1b[2J' + frameStr + '\x1b[?2026l',
+      output: '\x1b[?2026h\x1b[H\x1b[2J' + beforeRows + frameStr + afterRows + '\x1b[?2026l',
       fullRedraw: true,
       changedRows: nextLines.length,
       nextState,
@@ -286,18 +286,16 @@ export function buildFrameDiffPayload(prevState, nextFrame, cols, rows, { fullRe
   const prevLines = prevState.lines;
   const rowCount = Math.max(prevLines.length, nextLines.length);
   const parts = [];
-  let changedRows = 0;
   for (let i = 0; i < rowCount; i++) {
     const prevRow = i < prevLines.length ? prevLines[i] : '';
     const nextRow = i < nextLines.length ? nextLines[i] : '';
     if (prevRow !== nextRow) {
-      changedRows += 1;
       // Clear full line BEFORE writing replacement so full-width rows (pending autowrap on last cell) never lose their right border to CSI K.
       parts.push(`\x1b[${i + 1};1H\x1b[0m\x1b[K${nextRow}\x1b[0m`);
     }
   }
 
-  if (changedRows === 0) {
+  if (parts.length === 0) {
     return {
       output: '',
       fullRedraw: false,
@@ -307,9 +305,9 @@ export function buildFrameDiffPayload(prevState, nextFrame, cols, rows, { fullRe
   }
 
   return {
-    output: '\x1b[?2026h' + parts.join('') + '\x1b[?2026l',
+    output: '\x1b[?2026h' + beforeRows + parts.join('') + afterRows + '\x1b[?2026l',
     fullRedraw: false,
-    changedRows,
+    changedRows: parts.length,
     nextState,
   };
 }

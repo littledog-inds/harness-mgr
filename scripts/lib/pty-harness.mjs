@@ -378,7 +378,7 @@ export function createVtScreen(cols, rows) {
  *
  * @param {Record<string, any>} payload
  * @param {string} ptyOutput
- * @param {{ requireOscProgressClear?: boolean, expectMouseOn?: boolean }} [options]
+ * @param {{ requireOscProgressClear?: boolean, expectMouseOn?: boolean, expectHoverMode?: boolean }} [options]
  * @returns {{ ok: boolean, failures: string[] }}
  */
 export function evaluatePosixPtyRestore(payload, ptyOutput, options = {}) {
@@ -394,11 +394,14 @@ export function evaluatePosixPtyRestore(payload, ptyOutput, options = {}) {
   if (payload?.sawAltEnter !== true) failures.push('PTY output must include alt-screen enter (\\x1b[?1049h)');
   if (payload?.sawAltExit !== true) failures.push('PTY output must include alt-screen exit (\\x1b[?1049l)');
   if (payload?.sawCursorRestore !== true) failures.push('PTY output must include cursor restore (\\x1b[?25h)');
-  if (expectMouseOn && payload?.sawMouseOn !== true) {
-    failures.push('PTY output must enable SGR mouse tracking (\\x1b[?1000h\\x1b[?1006h)');
+  if (options.expectHoverMode && payload?.sawHoverOn !== true) {
+    failures.push('PTY startup must enable Any-Event mouse tracking (\\x1b[?1003h\\x1b[?1006h)');
+  }
+  if ((expectMouseOn || options.expectHoverMode) && payload?.sawMouseOn !== true) {
+    failures.push('PTY output must enable click or Any-Event SGR mouse tracking');
   }
   if (payload?.sawMouseOff !== true) {
-    failures.push('PTY output must disable mouse tracking (\\x1b[?1000l\\x1b[?1006l)');
+    failures.push('PTY output must disable mouse tracking on exit (\\x1b[?1003l\\x1b[?1000l\\x1b[?1006l)');
   }
   if (payload?.sawBracketedPasteOff !== true) {
     failures.push('PTY output must disable bracketed paste (\\x1b[?2004l)');
@@ -539,6 +542,10 @@ export function serializeConPtyPlan(plan) {
     } else if (step.type === 'write') {
       const b64 = Buffer.from(String(step.text ?? ''), 'utf8').toString('base64');
       lines.push(`STEP=write_b64|${b64}|${Math.trunc(step.settleMs ?? 80)}`);
+    } else if (step.type === 'hover_chip' || step.type === 'wait_discover') {
+      const fields = step.type === 'hover_chip' ? step.labels : [step.contains];
+      const encoded = fields.map((text) => Buffer.from(text, 'utf8').toString('base64'));
+      lines.push(`STEP=${step.type}|${encoded.join('|')}`);
     } else if (step.type === 'wait_screen') {
       lines.push(`STEP=${step.absent ? 'wait_screen_absent' : 'wait_screen'}|${step.contains}`);
     } else if (step.type === 'assert_alive') {
@@ -710,6 +717,7 @@ export function resolvePython3() {
  *   steps: Array<Record<string, any>>,
  *   requireOscProgressClear?: boolean,
  *   expectMouseOn?: boolean,
+ *   expectHoverMode?: boolean,
  * }} options
  */
 export function runPosixPtyScenario(options) {
@@ -772,6 +780,7 @@ export function runPosixPtyScenario(options) {
     const cleanRestore = evaluatePosixPtyRestore(payload, ptyOutput, {
       requireOscProgressClear,
       expectMouseOn,
+      expectHoverMode: options.expectHoverMode,
     });
     return { payload, ptyOutput, cleanRestore };
   } finally {

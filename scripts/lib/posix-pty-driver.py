@@ -14,6 +14,7 @@ import fcntl
 import json
 import os
 import pty
+import re
 import select
 import signal
 import struct
@@ -253,6 +254,46 @@ def write_all(fd, data):
         written += n
 
 
+def mouse_flags(raw):
+    click = b"\x1b[?1000h\x1b[?1006h"
+    hover = b"\x1b[?1003h\x1b[?1006h"
+    reset = b"\x1b[?1003l\x1b[?1000l\x1b[?1006l"
+    # The TUI also resets before enabling. Only the reset after the last
+    # enable and before leaving the alternate screen counts as teardown.
+    last_on = -1
+    last_frame = raw.rfind(b"\x1b[?2026h")
+    end = raw.rfind(b"\x1b[?1049l")
+    first_frame = raw.find(b"\x1b[?2026h")
+    # Injected motion reaches stdin even if a later command cancelled
+    # tracking. DECSET/DECRST can change several modes in one command.
+    tracking = {b"9", b"1000", b"1002", b"1003"}
+    encoding = {b"1005", b"1006", b"1015", b"1016"}
+    active = set()
+    for command in re.finditer(rb"\x1b\[\?([0-9;]+)([hl])", raw):
+        for param in command[1].split(b";"):
+            mode = param.lstrip(b"0")
+            if mode not in tracking and mode not in encoding:
+                continue
+            enable = command[2] == b"h"
+            if enable:
+                last_on = command.start()
+            if command.end() <= first_frame:
+                # Treat each group as one terminal setting. A reset can
+                # cancel tracking even if it names another protocol.
+                active.difference_update(tracking if mode in tracking else encoding)
+                if enable:
+                    active.add(mode)
+    # Require both the exact startup sequence and the effective mode.
+    click_on = active == {b"1000", b"1006"} and raw.find(click, 0, first_frame) >= 0
+    hover_on = active == {b"1003", b"1006"} and raw.find(hover, 0, first_frame) >= 0
+    return {
+        "sawMouseOn": click_on or hover_on,
+        "sawClickOn": click_on,
+        "sawHoverOn": hover_on,
+        "sawMouseOff": end >= 0 and raw.rfind(reset, 0, end) > max(last_on, last_frame),
+    }
+
+
 def run_plan(plan):
     argv = plan["argv"]
     cwd = plan.get("cwd") or os.getcwd()
@@ -461,6 +502,27 @@ def run_plan(plan):
                 drain(float(step.get("settleMs", 80)) / 1000.0)
                 rec["chunksWritten"] = len(chunks)
 
+            elif stype == "hover_chip":
+                col = None
+                for label in step["labels"]:
+                    col = screen.find_text_col(1, label)
+                    if col is not None:
+                        break
+                rec["ok"] = col is not None
+                if col:
+                    write_all(master_fd, f"\x1b[<35;{col};1M".encode("ascii"))
+
+            elif stype == "wait_discover":
+                # In the fixed ASCII layout, the list starts beside Categories.
+                # A modal owns the footer and suppresses the main view's help.
+                def matches():
+                    title = screen.row_text(3)
+                    footer = screen.row_text(screen.rows)
+                    return ("Discover" in title and " 1/" in title and "| > " in screen.row_text(7)
+                            and step["contains"] in footer)
+                rec["ok"] = drain(step_s, matches)
+                rec["contains"] = step["contains"]
+
             elif stype == "sgr_mouse_click_text":
                 row_num = int(step["row"])
                 needle = step["text"]
@@ -600,8 +662,7 @@ def run_plan(plan):
         "sawAltExit": b"\x1b[?1049l" in raw_out,
         "sawCursorHide": b"\x1b[?25l" in raw_out,
         "sawCursorRestore": b"\x1b[?25h" in raw_out,
-        "sawMouseOn": (b"\x1b[?1000h" in raw_out) and (b"\x1b[?1006h" in raw_out),
-        "sawMouseOff": (b"\x1b[?1000l" in raw_out) and (b"\x1b[?1006l" in raw_out),
+        **mouse_flags(raw_out),
         "sawBracketedPasteOn": b"\x1b[?2004h" in raw_out,
         "sawBracketedPasteOff": b"\x1b[?2004l" in raw_out,
         "sawOscProgressClear": b"\x1b]9;4;0" in raw_out,

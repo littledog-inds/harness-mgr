@@ -272,6 +272,9 @@ jobs:
         with:
           node-version: '26'
 
+      - name: Run real POSIX PTY and Windows ConPTY tests
+        run: npm run test:pty
+
       - name: Run CLI command and flag matrix
         run: npm run test:cli:matrix
 

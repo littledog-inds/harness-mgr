@@ -8,10 +8,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { isDirectRun } from './extract-release-notes.mjs';
+import { saveConfigSafe } from '../src/config.js';
 import {
   DEFAULT_CONPTY_RESIZE_STORM_SIZES,
   DEFAULT_MULTIPLEXER_ENVS,
   DEFAULT_SIGWINCH_STORM_SIZES,
+  buildSgrMouseSequence,
   buildStagedWindowsLauncher,
   compileConPtyDriver,
   createPtySandbox,
@@ -51,6 +53,62 @@ function cleanupDir(dir) {
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   } catch {
     /* Best-effort teardown on Windows handle release lag. */
+  }
+}
+
+// Discover at 120x30 with the inspector closed has a category column on
+// the left and the status column on the right. Chip positions vary by host.
+export function hoverSteps() {
+  const write = (text) => ({ type: 'write', text });
+  const move = (col, row) => write(buildSgrMouseSequence({ btn: 35, col, row }));
+  const footer = (contains) => ({ type: 'wait_discover', contains });
+  // Truecolor keycaps omit brackets. The ASCII separator distinguishes selection context from hover help.
+  const selection = 'quit  | ';
+  const all = 'Filter the list by all.';
+  const essential = 'Filter the list by essential.';
+  return [
+    { type: 'wait_initial' },
+    write('2'),
+    footer(selection),
+    move(9, 5), footer(essential),
+    move(9, 4), footer(all),
+    write('\x1b[17~'), footer(essential),
+    write('\x1b[17;2~'), footer(all),
+    write('\x1b[H'), footer(selection), // Home clears keyboard hover.
+    move(112, 4), footer('Press s to change the sort order.'),
+    { type: 'hover_chip', labels: ['up to date', ' update'] },
+    footer('Available updates. Check versions in Installed.'),
+    { type: 'hover_chip', labels: ['doctor', 'error', 'clean'] },
+    footer('Doctor reports setup issues. Open Doctor to review fixes.'),
+    // Hover the second row while the first stays selected.
+    move(114, 8), footer('Available to install. Select the row and press Enter.'),
+    write('q'),
+  ];
+}
+
+export function runHoverScenario(name, options) {
+  const sandbox = createPtySandbox();
+  try {
+    const saved = saveConfigSafe({
+      hover: 'on', icons: 'ascii', viewMode: 'full', ui: { inspectorMode: 'popup' },
+    }, { configDir: sandbox.configDir });
+    if (!saved.ok) throw new Error('Cannot configure the hover sandbox');
+    const steps = hoverSteps();
+    const plan = { ...options, sandbox, initialCols: 120, initialRows: 30, steps };
+    const result = options.driverExe
+      ? runWindowsConPtyScenario({ ...plan, useProbe: true, stepTimeoutMs: 8000 })
+      : runPosixPtyScenario({ ...plan, expectHoverMode: true, stepTimeoutSec: 8 });
+    const { payload } = result;
+    const restore = result.consoleRestore ?? result.cleanRestore;
+    const failedSteps = payload.stepResults.filter((step) => !step.ok);
+    return {
+      name,
+      ok: !payload.timedOut && payload.exitCode === 0 && payload.stepResults.length === steps.length &&
+        !failedSteps.length && restore.ok,
+      details: { exitCode: payload.exitCode, failedSteps, failures: restore.failures },
+    };
+  } finally {
+    cleanupDir(sandbox.tmp);
   }
 }
 
@@ -174,6 +232,7 @@ export function runPosixPtySuite() {
         },
       });
     }
+    results.push(runHoverScenario('posix:hover', { pyBin: py.bin }));
   } finally {
     cleanupDir(sandbox.tmp);
   }
@@ -207,6 +266,10 @@ export function runWindowsConPtySuite() {
     ];
 
     for (const target of targets) {
+      results.push(runHoverScenario('conpty:' + target.label + ':hover', {
+        driverExe, targetExe: target.targetExe, targetArgs: target.targetArgs,
+      }));
+
       // Interactive + resize storm + raw-mode/VT-mode lifecycle
       const interactive = runPreferencesScenario(runWindowsConPtyScenario, {
         driverExe,
@@ -300,7 +363,7 @@ function main() {
       if (!item.ok) console.error(JSON.stringify(item.details, null, 2));
     }
   }
-  process.exit(summary.ok ? 0 : 1);
+  process.exit(summary.ok && !(summary.skipped && process.env.GITHUB_ACTIONS === 'true') ? 0 : 1);
 }
 
 if (isDirectRun(process.argv[1], __filename)) {

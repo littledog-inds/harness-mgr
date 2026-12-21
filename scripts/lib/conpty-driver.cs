@@ -388,6 +388,8 @@ internal static class HmConPtyDriver
         private int _rows;
         private int _curRow = 1;
         private int _curCol = 1;
+        private bool _wrapPending;
+        private bool _autoWrap = true;
         private int _state = 0; // 0=text, 1=esc, 2=csi, 3=osc, 4=charset
         private bool _oscEsc = false;
 
@@ -404,6 +406,7 @@ internal static class HmConPtyDriver
         {
             _cols = Math.Max(1, cols);
             _rows = Math.Max(1, rows);
+            _wrapPending = false;
             if (_curRow > _rows) _curRow = _rows;
             if (_curCol > _cols) _curCol = _cols;
         }
@@ -424,6 +427,24 @@ internal static class HmConPtyDriver
                 return next;
             }
             return row;
+        }
+
+        private void LineFeed()
+        {
+            // ConPTY uses LF for a same-column move and CRLF to return to column 1.
+            _wrapPending = false;
+            if (_curRow < _rows)
+            {
+                _curRow++;
+                return;
+            }
+            for (int r = 1; r < _rows; r++)
+            {
+                char[] next;
+                if (_grid.TryGetValue(r + 1, out next)) _grid[r] = next;
+                else _grid.Remove(r);
+            }
+            _grid.Remove(_rows);
         }
 
         private void ClearScreen()
@@ -449,7 +470,14 @@ internal static class HmConPtyDriver
 
         private void HandleCsi(string paramStr, char finalCh)
         {
-            if (finalCh == 'H' || finalCh == 'f')
+            // SGR between the last cell and the next printable byte preserves a pending wrap.
+            if ("HfJKCDABGd".IndexOf(finalCh) >= 0) _wrapPending = false;
+            if (paramStr == "?7" && (finalCh == 'h' || finalCh == 'l'))
+            {
+                _autoWrap = finalCh == 'h';
+                _wrapPending = false;
+            }
+            else if (finalCh == 'H' || finalCh == 'f')
             {
                 string[] parts = string.IsNullOrEmpty(paramStr) ? new string[0] : paramStr.Split(';');
                 int r = parts.Length >= 1 ? ParseIntOrDefault(parts[0], 1) : 1;
@@ -489,7 +517,7 @@ internal static class HmConPtyDriver
             else if (finalCh == 'C')
             {
                 int n = Math.Max(1, ParseIntOrDefault(paramStr, 1));
-                _curCol = Math.Min(_cols, _curCol + n);
+                _curCol += Math.Min(_cols - _curCol, n);
             }
             else if (finalCh == 'D')
             {
@@ -504,7 +532,7 @@ internal static class HmConPtyDriver
             else if (finalCh == 'B')
             {
                 int n = Math.Max(1, ParseIntOrDefault(paramStr, 1));
-                _curRow = Math.Min(_rows, _curRow + n);
+                _curRow += Math.Min(_rows - _curRow, n);
             }
             else if (finalCh == 'G')
             {
@@ -539,21 +567,28 @@ internal static class HmConPtyDriver
                 if (_state == 0)
                 {
                     if (ch == '\x1b') _state = 1;
-                    else if (ch == '\r') _curCol = 1;
-                    else if (ch == '\n')
+                    else if (ch == '\r')
                     {
-                        _curRow = Math.Min(_rows, _curRow + 1);
+                        _wrapPending = false;
                         _curCol = 1;
                     }
-                    else if (ch == '\b') _curCol = Math.Max(1, _curCol - 1);
+                    else if (ch == '\n') LineFeed();
+                    else if (ch == '\b')
+                    {
+                        _wrapPending = false;
+                        _curCol = Math.Max(1, _curCol - 1);
+                    }
                     else if (ch >= ' ' && ch != '\x7f')
                     {
-                        if (_curRow >= 1 && _curRow <= _rows && _curCol >= 1 && _curCol <= _cols)
+                        // ConPTY omits CRLF between soft-wrapped rows, even across reads.
+                        if (_wrapPending)
                         {
-                            char[] row = EnsureRow(_curRow);
-                            row[_curCol - 1] = ch;
+                            LineFeed();
+                            _curCol = 1;
                         }
-                        _curCol = Math.Min(_cols + 1, _curCol + 1);
+                        EnsureRow(_curRow)[_curCol - 1] = ch;
+                        if (_curCol < _cols) _curCol++;
+                        else _wrapPending = _autoWrap;
                     }
                 }
                 else if (_state == 1)
@@ -1186,6 +1221,45 @@ internal static class HmConPtyDriver
                                 if (settleMs > 0) Thread.Sleep(settleMs);
                                 stepResultsJson.Add("{\"index\":" + idx + ",\"type\":\"write_b64\",\"ok\":" + (ok ? "true" : "false") + "}");
                             }
+                            else if (stype == "hover_chip")
+                            {
+                                int col = 0;
+                                lock (screen)
+                                {
+                                    string header = screen.RowText(1);
+                                    for (int j = 1; j < parts.Length; j++)
+                                    {
+                                        string label = Encoding.UTF8.GetString(Convert.FromBase64String(parts[j]));
+                                        int pos = header.IndexOf(label, StringComparison.Ordinal);
+                                        if (pos < 0) continue;
+                                        col = pos + label.Length / 2 + 1;
+                                        break;
+                                    }
+                                }
+                                bool ok = col > 0 && WritePipeAll(input, Encoding.ASCII.GetBytes("\x1b[<35;" + col + ";1M"));
+                                stepResultsJson.Add("{\"index\":" + idx + ",\"type\":\"hover_chip\",\"ok\":" + (ok ? "true" : "false") + "}");
+                            }
+                            else if (stype == "wait_discover")
+                            {
+                                string needle = Encoding.UTF8.GetString(Convert.FromBase64String(parts[1]));
+                                string missing = "frame";
+                                bool ok = WaitUntil(stepTimeoutMs, delegate()
+                                {
+                                    lock (screen)
+                                    {
+                                        string title = screen.RowText(3);
+                                        if (!title.Contains("Discover")) missing = "Discover title";
+                                        else if (!title.Contains(" 1/")) missing = "selection count";
+                                        else if (!screen.RowText(7).Contains("| > ")) missing = "first row marker";
+                                        else if (!screen.RowText(screen.Rows).Contains(needle)) missing = "footer";
+                                        else return true;
+                                        return false;
+                                    }
+                                }, pi.hProcess);
+                                stepResultsJson.Add("{\"index\":" + idx + ",\"type\":\"wait_discover\",\"ok\":" +
+                                    (ok ? "true" : "false") + ",\"contains\":" + JsonEscape(needle) +
+                                    (ok ? "" : ",\"missing\":" + JsonEscape(missing)) + "}");
+                            }
                             else if (stype == "wait_screen")
                             {
                                 if (parts.Length < 2) throw new FormatException("Malformed wait_screen step: " + steps[idx]);
@@ -1307,6 +1381,18 @@ internal static class HmConPtyDriver
 
     public static int Main(string[] args)
     {
+        // Replay captured VT chunks without conhost normalizing the test input.
+        if (args.Length >= 2 && args[0] == "--replay-vt")
+        {
+            VtScreen screen = new VtScreen(120, 30);
+            for (int i = 1; i < args.Length; i++)
+            {
+                byte[] chunk = Convert.FromBase64String(args[i]);
+                screen.Feed(chunk, chunk.Length);
+            }
+            foreach (string row in screen.AllRows()) Console.WriteLine(row.TrimEnd());
+            return 0;
+        }
         if (args.Length >= 4 && args[0] == "--child-probe" && args[2] == "--")
         {
             string probeOutPath = args[1];
@@ -1350,7 +1436,7 @@ internal static class HmConPtyDriver
                 return ReportHostError(ex);
             }
         }
-        Console.Error.WriteLine("Usage: conpty-driver.exe --plan <plan.txt> | --child-probe <probe.json> -- <exe> [args...]");
+        Console.Error.WriteLine("Usage: conpty-driver.exe --plan <plan.txt> | --replay-vt <base64>... | --child-probe <probe.json> -- <exe> [args...]");
         return 2;
     }
 }
