@@ -1213,7 +1213,7 @@ test('#253: release.yml, ci.yml, and packaging/winget/README.md wire native hm.e
 
   // winget-publish job is guarded, runs on windows-latest, validates, and submits via wingetcreate
   const wingetJobBlock = releaseYml.slice(wingetJobIdx, homebrewJobIdx);
-  assert.ok(wingetJobBlock.includes('needs: [release, post-release-verify]'));
+  assert.ok(wingetJobBlock.includes('needs: [release, winget-verify]'));
   assert.ok(wingetJobBlock.includes("if: needs.release.outputs.prerelease != 'true'"));
   assert.ok(wingetJobBlock.includes('runs-on: windows-latest'));
   assert.ok(wingetJobBlock.includes('contents: read'));

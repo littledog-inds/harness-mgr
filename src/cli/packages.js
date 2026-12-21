@@ -1,3 +1,4 @@
+import { HM_WINGET_UPGRADE_HINT } from '../app-version.js';
 import { brokenWarnings } from '../knowledge-consumers.js';
 import { asciiVerbatim, asciiVerbatimData, c, cErr, padRight, visibleLength } from '../ansi.js';
 import {
@@ -1843,7 +1844,7 @@ async function runSelfUpdateCommand(ctx) {
       console.log(
         c.yellow(`Update available: hm v${check.currentVersion} → v${check.latestVersion} (${linkUrl(check.releaseUrl)})`)
       );
-      console.log(`Run ${c.bold('hm update')} to update.`);
+      console.log(check.installMode === 'winget' ? HM_WINGET_UPGRADE_HINT : `Run ${c.bold('hm update')} to update.`);
     } else {
       console.log(c.green(`hm v${check.currentVersion} is up to date.`));
     }

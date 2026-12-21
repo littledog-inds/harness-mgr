@@ -24,6 +24,13 @@ brew install littledog-inds/tap/harness-mgr
 
 Install `harness-mgr`, not `harness-manager`, which is an unrelated npm package. For the Windows and Unix installers, portable ZIPs, source installs, upgrades, and uninstalling, see [Install](./docs/install.md).
 
+For a [WinGet installation](./packaging/winget/README.md), refresh the local catalog before you upgrade after a release. The new version must reach the WinGet catalog first.
+
+```powershell
+winget source update
+winget upgrade --id LittleDogInds.HarnessManager --exact
+```
+
 ## Quick start
 
 ```bash

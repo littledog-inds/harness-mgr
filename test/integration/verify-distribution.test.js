@@ -966,12 +966,39 @@ test('#764: verify-winget-install.ps1 runs the real winget commands the issue na
   assert.ok(ps1.includes("[string]$PackageId = 'LittleDogInds.HarnessManager'"));
 });
 
+test('#1415: WinGet submission waits only for release and dedicated Windows verification', () => {
+  const yml = read('.github', 'workflows', 'release.yml');
+  const matrix = jobBlock(yml, 'post-release-verify');
+  assert.ok(matrix.includes('os: [ubuntu-latest, macos-latest, windows-latest]'));
+  assert.ok(matrix.includes('Verify fresh install and upgrade (POSIX)'));
+  assert.ok(matrix.includes('Verify fresh install and upgrade (Windows)'));
+  assert.ok(!matrix.includes('verify-winget-install.ps1'));
+
+  const verify = jobBlock(yml, 'winget-verify');
+  assert.match(verify, /^    needs: release$/m);
+  assert.match(verify, /^    runs-on: windows-latest$/m);
+  assert.match(verify, /^      contents: read$/m);
+  assert.ok(verify.includes('persist-credentials: false'));
+  assert.ok(verify.includes('ref: ${{ github.sha }}'));
+  assert.ok(verify.includes('package-manager-cache: false'));
+  assert.ok(verify.includes('gh release download'));
+  assert.ok(verify.includes('Get-FileHash -Algorithm SHA256 -LiteralPath $zipPath'));
+  assert.ok(verify.includes('validate --manifest $manifestDir'));
+  assert.doesNotMatch(verify, /matrix:|continue-on-error:|secrets\.|scripts[\\/]install\.(?:ps1|sh)\b/);
+  assert.match(jobBlock(yml, 'winget-publish'), /^    needs: \[release, winget-verify\]$/m);
+});
+
+test('#1415: both upgrade guides refresh WinGet before the exact package upgrade', () => {
+  for (const doc of [read('README.md'), read('packaging', 'winget', 'README.md')]) {
+    assert.match(doc, /^winget source update\r?\nwinget upgrade --id LittleDogInds\.HarnessManager --exact$/m);
+  }
+});
+
 test('#764: release.yml installs the release with real winget and brew before and after publishing', () => {
   const yml = read('.github', 'workflows', 'release.yml');
-  const verify = jobBlock(yml, 'post-release-verify');
+  const verify = jobBlock(yml, 'winget-verify');
   assert.ok(verify.includes('& .\\scripts\\verify-winget-install.ps1 -Source manifest -ManifestDir $manifestDir -ExpectedVersion $env:PKG_VERSION'));
   assert.ok(verify.includes("throw 'winget CLI is required to validate and install the WinGet manifests.'"));
-  assert.ok(jobBlock(yml, 'winget-publish').includes('needs: [release, post-release-verify]'));
 
   const brew = jobBlock(yml, 'homebrew-verify');
   assert.ok(brew.includes('needs: [release, homebrew-bump]'));

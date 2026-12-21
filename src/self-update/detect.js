@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { HM_WINGET_ID } from '../app-version.js';
 import { isHomebrewCellarPath } from '../platform.js';
 import {
   HM_NPM_PACKAGE,
@@ -148,16 +149,27 @@ function isHarnessMgrHomebrewKeg(rawPath, isWin) {
   return HARNESS_MGR_CELLAR_LIBEXEC_RE.test(String(rawPath).replace(/\\/g, '/'));
 }
 
+/** @param {string} dir */
+function isWingetPackageDir(dir) {
+  const parent = path.dirname(dir);
+  const prefix = `${HM_WINGET_ID.toLowerCase()}_`;
+  const name = path.basename(dir).toLowerCase();
+  return path.basename(path.dirname(parent)).toLowerCase() === 'winget' &&
+    path.basename(parent).toLowerCase() === 'packages' &&
+    name.startsWith(prefix) && name.length > prefix.length;
+}
+
 /**
  * Detect how `hm` was installed at `installDir`:
  * - `'git'`: local Git checkout / worktree (`.git` present)
  * - `'homebrew'`: Homebrew / Linuxbrew Cellar keg (`.../Cellar/harness-mgr/<ver>/libexec/...`)
  * - `'release'`: installer-managed GitHub Release archive (verified `.hm-installer-release.json`)
  * - `'npm'`: global npm install (`.../node_modules/harness-mgr`, excluding `_npx` caches)
+ * - `'winget'`: Windows portable package under WinGet/Packages (manual upgrade only)
  * - `'manual'`: unmanaged directory
  *
  * @feature self-update
- * @boundary Classifies the active hm installation (git, homebrew, release, global npm, or manual) using checkout, Cellar, and release ownership markers.
+ * @boundary Classifies the active hm installation using Git, Homebrew, WinGet, release installer, and global npm markers. WinGet paths select manual upgrade guidance only.
  */
 export function detectInstallMode(installDir = REPO_ROOT, opts = {}) {
   const dir = path.resolve(installDir);
@@ -184,6 +196,10 @@ export function detectInstallMode(installDir = REPO_ROOT, opts = {}) {
   const isHmPkg = pkgMeta !== null && pkgMeta.name !== null && HM_PACKAGE_NAMES.has(pkgMeta.name);
 
   if (isHmPkg) {
+    // WinGet extracts the portable ZIP into a package ID plus a source suffix.
+    if (isWin && isWingetPackageDir(realDir)) {
+      return { mode: 'winget', installDir: dir, canSelfUpdate: false };
+    }
     const marker = readReleaseOwnershipMarker(dir);
     if (marker) {
       return {
