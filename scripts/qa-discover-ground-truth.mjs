@@ -8,7 +8,7 @@ import { isEntrySupportedInEnvironment } from '../src/discover.js';
 import { DESKTOP_CATALOG, getEffectiveDesktopCatalog } from '../src/desktop/catalog.js';
 import { mergeRegistryDesktopApps, registryAppDesktopId } from '../src/desktop-registry.js';
 import { IS_WSL } from '../src/platform.js';
-import { createProbe } from './lib/discover-ground-truth.mjs';
+import { createProbe, ProbeError } from './lib/discover-ground-truth.mjs';
 
 const registryBundle = loadBundledRegistry();
 const builtins = new Set(HARNESS_CATALOG.map(entry => entry.id));
@@ -22,7 +22,7 @@ export function readCli(command, args, env = process.env) {
   const result = spawnSync(process.execPath, [bin, command, ...args, '--desktop', '--json', '--offline'], {
     env, shell: false, windowsHide: true, encoding: 'utf8', timeout: 120000, maxBuffer: 32 * 1024 * 1024,
   });
-  if (result.status !== 0) throw new Error(command + ' scan failed');
+  if (result.error || result.status !== 0) throw new ProbeError(command, result);
   return JSON.parse(result.stdout);
 }
 
@@ -43,7 +43,7 @@ export function auditDiscover({
   const visible = new Set(rows.map(row => row.discoverKind + ':' + row.id));
   const missing = [];
   function includeHidden(item, discoverKind) {
-    if (visible.has(discoverKind + ':' + item.id) ||
+    if (item.archived === true || visible.has(discoverKind + ':' + item.id) ||
         !isEntrySupportedInEnvironment(item, discoverKind, { platform, isWsl })) return;
     if (discoverKind === 'utility') {
       missing.push({ ...item, discoverKind });
@@ -102,8 +102,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.log(`Discover QA checked ${report.checked} entries, OS evidence for ${report.observed}.`);
     for (const diff of report.differences) console.error(diff);
     process.exitCode = report.exitCode;
-  } catch {
-    console.error('Discover QA could not complete the CLI or native OS scan.');
+  } catch (error) {
+    console.error(error instanceof ProbeError ? error.message : 'Discover QA could not complete the CLI or native OS scan.');
     process.exitCode = 2;
   }
 }

@@ -8,10 +8,22 @@ import { IS_WSL, resolveAuthoritativeWindowsSystemRoot } from '../../src/platfor
 import { getPosixCommandPathDirs } from '../../src/inventory-cache.js';
 import { resolveHomebrewExecutable } from '../../src/registry.js';
 import { LINUX_DESKTOP_SPECS } from '../../src/desktop/catalog.js';
+import { hasNativeBinaryMagic } from '../../src/rex-sandbox.js';
 
 const lower = value => value.toLowerCase();
 const lines = text => text.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
 const safeCommand = name => typeof name === 'string' && /^[a-z0-9][a-z0-9._+-]{0,63}$/i.test(name);
+
+// Only expose known probe names and process status, never paths or captured output.
+export class ProbeError extends Error {
+  constructor(file, result) {
+    const name = path.basename(file);
+    const known = ['discover', 'status', 'sh', 'brew', 'lsregister', 'plutil', 'powershell.exe', 'reg.exe', 'where.exe'];
+    const code = result.error?.code || result.signal;
+    const reason = /^[A-Z0-9_]+$/.test(code) ? code : 'exit ' + result.status;
+    super((known.includes(name) ? name : 'native probe') + ' failed (' + reason + ')');
+  }
+}
 
 function run(file, args, { env = process.env, absent = [], input } = {}) {
   const result = spawnSync(file, args, {
@@ -20,7 +32,7 @@ function run(file, args, { env = process.env, absent = [], input } = {}) {
   });
   if (!result.error && result.status === 0) return result.stdout;
   if (!result.error && absent.includes(result.status)) return '';
-  throw new Error('Native probe failed');
+  throw new ProbeError(file, result);
 }
 
 function entries(dir) {
@@ -89,7 +101,7 @@ function windowsExe(app, env, file) {
   return false;
 }
 
-function macInventory(home, exec, brew, appDirs = ['/Applications', path.join(home, 'Applications')]) {
+function macInventory(home, exec, brew, file, appDirs = ['/Applications', path.join(home, 'Applications')]) {
   const packages = kind => new Set(brew ? lines(exec(brew, ['list', kind, '-1'])) : []);
   const casks = packages('--cask');
   const formulas = packages('--formula');
@@ -102,7 +114,9 @@ function macInventory(home, exec, brew, appDirs = ['/Applications', path.join(ho
   const lsregister = '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister';
   for (const line of lines(exec(lsregister, ['-dump']))) {
     if (!line.startsWith('path:')) continue;
-    const location = line.slice(5).trim();
+    const location = line.slice(5).trim().replace(/ \(0x[\da-f]+\)$/i, '');
+    const posix = location.replaceAll('\\', '/');
+    if (posix.includes('/.Trash/') || posix.startsWith('/Volumes/')) continue;
     if (path.isAbsolute(location) && location.endsWith('.app') && path.normalize(location) === location) locations.add(location);
   }
   const bundles = [];
@@ -116,13 +130,22 @@ function macInventory(home, exec, brew, appDirs = ['/Applications', path.join(ho
     if (id) bundles.push({ name: lower(path.basename(location)), id: lower(id) });
   }
   return (item, app) => {
+    const installedFormula = name => {
+      if (!formulas.has(name)) return false;
+      const commands = [item.checkCmd, ...(item.altCmds || []), ...(item.commands || [])].filter(safeCommand);
+      if (!commands.length) return true;
+      // A library can share its formula name with a separately packaged CLI.
+      return safeCommand(name) && commands.some(cmd =>
+        file(path.posix.join(path.posix.dirname(brew), '..', 'opt', name, 'bin', cmd), true));
+    };
     const install = item.installMac || item.defaultInstall;
     if (install?.cmd && path.posix.basename(install.cmd) === 'brew' && install.args?.[0] === 'install') {
       const cask = install.args.includes('--cask');
-      if ((cask ? casks : formulas).has(install.args.at(-1))) return cask ? 'brew cask' : 'brew formula';
+      const name = install.args.at(-1);
+      if (cask ? casks.has(name) : installedFormula(name)) return cask ? 'brew cask' : 'brew formula';
     }
     if (casks.has(item.brewCask)) return 'brew cask';
-    if (formulas.has(item.brewFormula)) return 'brew formula';
+    if (installedFormula(item.brewFormula)) return 'brew formula';
     if (!app) return null;
     for (const { name, id } of bundles) {
       if (app.macBundleIds?.length) {
@@ -172,12 +195,19 @@ export function createProbe({
   const linux = platform === 'linux';
   if (win) system ??= path.win32.join(resolveAuthoritativeWindowsSystemRoot() || 'C:\\Windows', 'System32');
   const msix = win && windowsInventory(system, exec, file);
-  const mac = platform === 'darwin' && macInventory(home, exec, brew ?? resolveHomebrewExecutable(), appDirs);
+  const mac = platform === 'darwin' && macInventory(home, exec, brew ?? resolveHomebrewExecutable(), file, appDirs);
   const launchers = linux && linuxLaunchers(home, file, appDirs);
   const searchEnv = linux && isWsl ? {
     ...env, PATH: getPosixCommandPathDirs(env.PATH, { isWsl }).join(':'),
   } : env;
   const found = new Map();
+  function commandFile(p, cmd) {
+    if (!file(p, !win) || /[\\/](?:copilot-shim|remote-cli)[\\/]/i.test(p)) return false;
+    if (win || cmd !== 'rex') return true;
+    // Perl's unrelated rex script is also common on POSIX.
+    const head = readRegularFileNoFollowSafe(p, { maxBytes: 8 });
+    return head.status === 'ok' && hasNativeBinaryMagic(head.bytes, platform);
+  }
   function onPath(cmd) {
     if (!safeCommand(cmd)) return false;
     if (!found.has(cmd)) {
@@ -185,7 +215,7 @@ export function createProbe({
       const output = win
         ? exec(path.win32.join(system, 'where.exe'), ['$PATH:' + cmd], { absent: [1] })
         : exec('/bin/sh', ['-c', 'command -v "$1"', 'qa', cmd], { env: searchEnv, absent: [1, 127] });
-      found.set(cmd, lines(output).some(p => (win ? /^[a-z]:[\\/]/i : /^\//).test(p) && file(p, !win)));
+      found.set(cmd, lines(output).some(p => (win ? /^[a-z]:[\\/]/i : /^\//).test(p) && commandFile(p, cmd)));
     }
     return found.get(cmd);
   }
@@ -223,8 +253,8 @@ export function createProbe({
     if (commands.some(onPath)) return win ? 'where.exe' : 'command -v';
     if (linux) {
       for (const cmd of commands.filter(safeCommand)) {
-        if (file('/usr/bin/' + cmd, true)) return '/usr/bin';
-        if (file('/opt/' + cmd + '/bin/' + cmd, true) || file('/opt/' + cmd + '/' + cmd, true)) return '/opt';
+        if (commandFile('/usr/bin/' + cmd, cmd)) return '/usr/bin';
+        if (commandFile('/opt/' + cmd + '/bin/' + cmd, cmd) || commandFile('/opt/' + cmd + '/' + cmd, cmd)) return '/opt';
       }
     }
     if ([item.npmPkg, ...(item.npmPackages || [])].some(pkg => npmInstalled(pkg, env, home, win, file))) {

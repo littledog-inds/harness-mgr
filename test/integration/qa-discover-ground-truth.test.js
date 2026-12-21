@@ -212,3 +212,31 @@ test('a stale Linux launcher cannot prove installation without its absolute Exec
   const probe = createProbe({ platform: 'linux', home, appDirs: [home], file: () => false });
   assert.equal(probe(app, app), null);
 });
+
+test('LaunchServices record IDs preserve live bundles and ignore trashed copies', t => {
+  const home = fixture(t);
+  const paths = ['Live.app', '.Trash/Old.app'].map(name => path.join(home, name));
+  for (const dir of paths) writeFileAtomic(path.join(dir, 'Contents', 'Info.plist'), 'fixture');
+  const probe = createProbe({ platform: 'darwin', home, appDirs: [], brew: false,
+    exec: file => file.endsWith('lsregister') ? paths.map(p => 'path: ' + p + ' (0x1a2c)').join('\n') : 'org.example.fixture' });
+  assert.equal(probe({}, { macAppNames: ['Live.app'] }), 'app bundle');
+  assert.equal(probe({}, { macAppNames: ['Old.app'] }), null);
+});
+
+test('a Homebrew library without the expected CLI does not prove utility installation', t => {
+  const home = fixture(t);
+  const probe = createProbe({ platform: 'darwin', home, appDirs: [], brew: '/opt/homebrew/bin/brew',
+    file: () => false, exec: (file, args) => args.includes('--formula') ? 'fixture' : '' });
+  assert.equal(probe({ checkCmd: 'fixture', installMac: { cmd: 'brew', args: ['install', 'fixture'] } }), null);
+});
+
+test('the POSIX rex command needs native binary evidence', { skip: process.platform === 'win32' }, t => {
+  const home = fixture(t);
+  const target = path.join(home, 'rex');
+  for (const [content, expected] of [['#!/usr/bin/perl', null], ['\x7fELF', 'command -v']]) {
+    writeFileAtomic(target, content);
+    const native = createProbe({ platform: 'linux', home, appDirs: [], isWsl: false,
+      exec: () => target, file: file => file === target });
+    assert.equal(native({ checkCmd: 'rex' }), expected);
+  }
+});

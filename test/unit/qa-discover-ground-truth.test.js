@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createProbe } from '../../scripts/lib/discover-ground-truth.mjs';
+import { createProbe, ProbeError } from '../../scripts/lib/discover-ground-truth.mjs';
 import { auditDiscover } from '../../scripts/qa-discover-ground-truth.mjs';
 
 test('OS evidence fails an uninstalled utility and passes an installed one', () => {
@@ -36,4 +36,29 @@ test('WSL removes normalized Windows paths before command lookup', () => {
       return '';
     }, file: () => false });
   assert.equal(probe({ checkCmd: 'fixture' }), null);
+});
+
+test('archived catalog entries are absent by design', () => {
+  const result = auditDiscover({
+    discover: [{ id: 'util-node', discoverKind: 'utility', alreadyInstalled: false }],
+    status: { harnesses: [], desktopApps: [], utilities: [] },
+    registry: { apps: [{ id: 'app-cursor', archived: true }], harnesses: [],
+      utilities: [{ id: 'util-gh', archived: true }] },
+    catalog: [], probe: () => null,
+  });
+  assert.deepEqual(result.differences, []);
+});
+
+test('a remote editor helper and Copilot shim are insufficient evidence', () => {
+  const paths = new Map([['code', '/tmp/remote-cli/code'], ['copilot', '/tmp/copilot-shim/copilot']]);
+  const probe = createProbe({ platform: 'linux', isWsl: false, appDirs: [],
+    exec: (_, args) => paths.get(args.at(-1)) || '', file: file => [...paths.values()].includes(file) });
+  assert.equal(probe({ id: 'app-vscode' }, { id: 'vscode', companionBinaries: [{ kind: 'cli', command: 'code' }] }), null);
+  assert.equal(probe({ id: 'copilot', commands: ['copilot'] }), null);
+});
+
+test('probe failures show only a known tool and reason', () => {
+  const result = { error: { code: 'ETIMEDOUT' }, stderr: 'private data' };
+  assert.equal(new ProbeError('/private/bin/brew', result).message, 'brew failed (ETIMEDOUT)');
+  assert.equal(new ProbeError('/private/unknown', { status: 3 }).message, 'native probe failed (exit 3)');
 });
