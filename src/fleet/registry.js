@@ -501,17 +501,13 @@ function normalizeStoredHost(raw) {
 }
 
 /**
- * Read the local fleet host registry without waking any WSL distros or spawning subprocesses.
- * Rejects symlinks, unsafe ownership/write permissions, unsupported schema versions, and corrupt
- * entries via single-descriptor `O_NOFOLLOW` + `fstat`. Only `ENOENT` returns an empty registry.
- *
- * @param {{ filePath?: string, configDir?: string, env?: Record<string, string | undefined>, fsOps?: typeof fs, isWin?: boolean, winOps?: any }} [opts]
- * @returns {{ schemaVersion: number, hosts: FleetHostEntry[], filePath: string, hash: string | null }}
+ * Read a bounded JSON file under the same ownership, path and ACL rules as the fleet registry.
+ * @param {string} filePath
+ * @param {{ fsOps?: typeof fs, isWin?: boolean, winOps?: any }} [opts]
  */
-export function readFleetRegistry(opts = {}) {
+export function readTrustedFleetJson(filePath, opts = {}) {
   const fsOps = opts.fsOps || fs;
   const isWin = opts.isWin ?? IS_WIN;
-  const filePath = getFleetRegistryPath(opts);
   const parentDir = path.dirname(filePath);
   assertTrustedRegistryDir(parentDir, { fsOps, isWin, winOps: opts.winOps });
 
@@ -523,7 +519,7 @@ export function readFleetRegistry(opts = {}) {
     } catch (err) {
       const code = /** @type {any} */ (err)?.code;
       if (code === 'ENOENT') {
-        return { schemaVersion: FLEET_REGISTRY_SCHEMA_VERSION, hosts: [], filePath, hash: null };
+        return null;
       }
       if (code === 'ELOOP') {
         throw Object.assign(new Error(`Fleet registry "${filePath}" must be a regular file, not a symlink.`), {
@@ -586,50 +582,7 @@ export function readFleetRegistry(opts = {}) {
         code: 'FLEET_REGISTRY_CORRUPT',
       });
     }
-    if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.hosts)) {
-      throw Object.assign(new Error(`Fleet registry "${filePath}" has an invalid structure.`), {
-        code: 'FLEET_REGISTRY_CORRUPT',
-      });
-    }
-    if (parsed.schemaVersion !== FLEET_REGISTRY_SCHEMA_VERSION) {
-      throw Object.assign(
-        new Error(
-          `Fleet registry "${filePath}" uses unsupported schemaVersion ${String(parsed.schemaVersion)}; expected ${FLEET_REGISTRY_SCHEMA_VERSION}.`
-        ),
-        { code: 'FLEET_REGISTRY_UNSUPPORTED_VERSION' }
-      );
-    }
-    if (parsed.hosts.length > MAX_FLEET_HOSTS) {
-      throw Object.assign(
-        new Error(`Fleet registry "${filePath}" exceeds maximum host count (${MAX_FLEET_HOSTS}).`),
-        { code: 'FLEET_REGISTRY_CORRUPT' }
-      );
-    }
-    const seen = new Set();
-    /** @type {FleetHostEntry[]} */
-    const hosts = [];
-    for (let idx = 0; idx < parsed.hosts.length; idx++) {
-      const normalized = normalizeStoredHost(parsed.hosts[idx]);
-      if (!normalized) {
-        throw Object.assign(new Error(`Fleet registry "${filePath}" contains an invalid host entry at index ${idx}.`), {
-          code: 'FLEET_REGISTRY_CORRUPT',
-        });
-      }
-      const key = normalized.name.toLowerCase();
-      if (seen.has(key)) {
-        throw Object.assign(new Error(`Fleet registry "${filePath}" contains duplicate host name "${normalized.name}".`), {
-          code: 'FLEET_REGISTRY_CORRUPT',
-        });
-      }
-      seen.add(key);
-      hosts.push(normalized);
-    }
-    return {
-      schemaVersion: FLEET_REGISTRY_SCHEMA_VERSION,
-      hosts,
-      filePath,
-      hash: contentHash,
-    };
+    return { parsed, contentHash };
   } finally {
     if (fd !== null) {
       try {
@@ -639,6 +592,65 @@ export function readFleetRegistry(opts = {}) {
       }
     }
   }
+}
+
+/**
+ * Read the local fleet host registry without waking any WSL distros or spawning subprocesses.
+ * Rejects symlinks, unsafe ownership/write permissions, unsupported schema versions, and corrupt
+ * entries via single-descriptor `O_NOFOLLOW` + `fstat`. Only `ENOENT` returns an empty registry.
+ *
+ * @param {{ filePath?: string, configDir?: string, env?: Record<string, string | undefined>, fsOps?: typeof fs, isWin?: boolean, winOps?: any }} [opts]
+ * @returns {{ schemaVersion: number, hosts: FleetHostEntry[], filePath: string, hash: string | null }}
+ */
+export function readFleetRegistry(opts = {}) {
+  const filePath = getFleetRegistryPath(opts);
+  const file = readTrustedFleetJson(filePath, opts);
+  if (!file) return { schemaVersion: FLEET_REGISTRY_SCHEMA_VERSION, hosts: [], filePath, hash: null };
+  const { parsed, contentHash } = file;
+  if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.hosts)) {
+    throw Object.assign(new Error(`Fleet registry "${filePath}" has an invalid structure.`), {
+      code: 'FLEET_REGISTRY_CORRUPT',
+    });
+  }
+  if (parsed.schemaVersion !== FLEET_REGISTRY_SCHEMA_VERSION) {
+    throw Object.assign(
+      new Error(
+        `Fleet registry "${filePath}" uses unsupported schemaVersion ${String(parsed.schemaVersion)}; expected ${FLEET_REGISTRY_SCHEMA_VERSION}.`
+      ),
+      { code: 'FLEET_REGISTRY_UNSUPPORTED_VERSION' }
+    );
+  }
+  if (parsed.hosts.length > MAX_FLEET_HOSTS) {
+    throw Object.assign(
+      new Error(`Fleet registry "${filePath}" exceeds maximum host count (${MAX_FLEET_HOSTS}).`),
+      { code: 'FLEET_REGISTRY_CORRUPT' }
+    );
+  }
+  const seen = new Set();
+  /** @type {FleetHostEntry[]} */
+  const hosts = [];
+  for (let idx = 0; idx < parsed.hosts.length; idx++) {
+    const normalized = normalizeStoredHost(parsed.hosts[idx]);
+    if (!normalized) {
+      throw Object.assign(new Error(`Fleet registry "${filePath}" contains an invalid host entry at index ${idx}.`), {
+        code: 'FLEET_REGISTRY_CORRUPT',
+      });
+    }
+    const key = normalized.name.toLowerCase();
+    if (seen.has(key)) {
+      throw Object.assign(new Error(`Fleet registry "${filePath}" contains duplicate host name "${normalized.name}".`), {
+        code: 'FLEET_REGISTRY_CORRUPT',
+      });
+    }
+    seen.add(key);
+    hosts.push(normalized);
+  }
+  return {
+    schemaVersion: FLEET_REGISTRY_SCHEMA_VERSION,
+    hosts,
+    filePath,
+    hash: contentHash,
+  };
 }
 
 /**

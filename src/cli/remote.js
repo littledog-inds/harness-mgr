@@ -19,6 +19,7 @@ import { runStdioRpcServer } from '../remote/stdio-server.js';
 import { deleteRemoteEnv, getRemoteDisableReason, parseRemoteTtl } from '../remote/policy.js';
 import { formatDiagnosticBundleMarkdown } from '../diagnostics.js';
 import { runBugReportCli, resolveSafeSavePath } from './bug-report.js';
+import { usageError, validateRemoteTargetSelectors, validateRemoteSubcommandFlags } from './remote-options.js';
 import { cmdRemoteCompare } from './remote-compare.js';
 import { CliError, cleanSingleLine, createAbortError, findCommandSpec, writePagedOutput } from './shared.js';
 import { quoteShellArg } from '../sessions.js';
@@ -30,24 +31,6 @@ export function escapeTerminalJsonControls(serialized) {
 }
 
 const REMOTE_SUBCOMMANDS = Object.freeze([...findCommandSpec('remote').subactions]);
-
-function validateRemoteTargetSelectors(ctx) {
-  const selectors = [];
-  if (ctx.cliRemoteUrl) selectors.push('--url');
-  if (ctx.cliPid) selectors.push('--pid');
-  if (ctx.flags?.has('--session')) selectors.push('--session');
-  if (ctx.flags?.has('--session-file')) selectors.push('--session-file');
-  if (selectors.length > 1) {
-    throw new CliError(
-      `Conflicting remote target options \`${selectors[0]}\` and \`${selectors[1]}\` cannot be used together.`,
-      {
-        exitCode: 2,
-        code: 'CONFLICTING_OPTIONS',
-        hint: 'Pass at most one remote target selector (`--url`, `--pid`, `--session`, or `--session-file`).',
-      }
-    );
-  }
-}
 
 const GENERIC_TARGET_HINT =
   "Run 'hm remote sessions' to list active local sessions, 'hm remote spawn' to start one, or pass '--url https://<host>:<port>' with HM_REMOTE_TOKEN.";
@@ -143,10 +126,6 @@ function resolveRequestTimeoutMs(ctx, defaultMs = 10_000) {
     if (parsed.ok) return parsed.ms;
   }
   return defaultMs;
-}
-
-function usageError(message, code = 'INVALID_ARG') {
-  return new CliError(message, { exitCode: 2, code, hint: "Run 'hm remote --help' for details." });
 }
 
 /** Check and read through one descriptor (or bounded stdin when `rawPath === '-'`), so files cannot be swapped between check and read. */
@@ -346,22 +325,6 @@ function formatGeometrySummary(g) {
   if (g.jsArtifacts.length) lines.push(`  JS artifacts: ${g.jsArtifacts.map((a) => `${a.match} (row ${a.row})`).join(', ')}`);
   if (g.unredactedHomePaths.length) lines.push(`  Unredacted home paths on row(s): ${g.unredactedHomePaths.map((p) => p.row).join(', ')}`);
   return lines.join('\n');
-}
-
-function validateRemoteSubcommandFlags(sub, flags, ctx) {
-  if (sub !== 'spawn' && (flags.has('--sandbox') || (ctx.cliScenario ?? null) !== null)) {
-    throw usageError('`--sandbox` and `--scenario` are only valid with `hm remote spawn`.', 'INVALID_OPTION');
-  }
-  if (sub !== 'push' && (flags.has('--to') || flags.has('--on-drift'))) {
-    throw usageError('Use --to and --on-drift only with remote push.');
-  }
-  if (sub !== 'serve' && flags.has('--receive-push')) throw usageError('Use --receive-push only with remote serve.');
-  if (sub !== 'push' && sub !== 'compare' && (flags.has('--dry-run') || flags.has('-n'))) {
-    throw usageError('`--dry-run` and `-n` are only valid with `hm remote compare` or `hm remote push`.', 'INVALID_OPTION');
-  }
-  if (sub !== 'serve' && flags.has('--stdio')) {
-    throw usageError('`--stdio` is only valid with `hm remote serve`.', 'INVALID_OPTION');
-  }
 }
 
 /** @param {boolean} jsonMode */
@@ -661,6 +624,11 @@ export async function cmdRemote(ctx, deps = {}) {
       ],
       hint: "Run 'hm remote --help' for full usage.",
     });
+  }
+
+  if (sub === 'proxy-mcp' || sub === 'serve-mcp') {
+    const { runMcpProxy } = await import('../remote/mcp-proxy.js');
+    return runMcpProxy(ctx, sub === 'serve-mcp');
   }
 
   const sandbox = flags.has('--sandbox');

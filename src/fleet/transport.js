@@ -48,6 +48,10 @@ function buildScrubbedTransportEnv(env, opts = {}) {
   return childEnv;
 }
 
+export const FLEET_SSH_ARGS = Object.freeze([
+  '-a', '-o', 'ForwardAgent=no', '-o', 'BatchMode=yes', '-o', 'ClearAllForwardings=yes', '-T', '--',
+]);
+
 export const DEFAULT_STDIO_RPC_TIMEOUT_MS = 15_000;
 export const MAX_STDIO_RESPONSE_BYTES = 4 * 1024 * 1024;
 const MAX_STDERR_CAPTURE_BYTES = 8 * 1024;
@@ -138,12 +142,7 @@ export function buildFleetTransportCommand(target, opts = {}) {
     return {
       command: sshBin,
       args: [
-        '-a',
-        '-o', 'ForwardAgent=no',
-        '-o', 'BatchMode=yes',
-        '-o', 'ClearAllForwardings=yes',
-        '-T',
-        '--',
+        ...FLEET_SSH_ARGS,
         hostCheck.host,
         ...serveArgs,
       ],

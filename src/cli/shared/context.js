@@ -242,6 +242,7 @@ export function createCliContext(
     cliOutPath: /** @type {any} */ (parsed).cliOutPath ?? null,
     cliSoakActions: /** @type {any} */ (parsed).cliSoakActions ?? null,
     cliThresholdsPath: /** @type {any} */ (parsed).cliThresholdsPath ?? null,
+    cliFrom: parsed.cliFrom ?? null,
     cliScenario: /** @type {any} */ (parsed).cliScenario ?? null,
     cliCols: /** @type {any} */ (parsed).cliCols ?? null,
     cliRows: /** @type {any} */ (parsed).cliRows ?? null,

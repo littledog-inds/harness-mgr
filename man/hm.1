@@ -280,6 +280,9 @@ On hm data sync, recheck the pack before the six\-hour cache expires. Proceed ev
 .B \-\-foreground
 Run `hm remote spawn` in the foreground instead of detaching
 .TP
+.B \-\-from
+SSH fleet host allowed to supply this MCP server (hm remote proxy\-mcp <server> \-\-from <host>)
+.TP
 .B \-\-from\-snapshot
 Reinstall harnesses recorded in a Manifest v2 backup snapshot (<ref> or <machineId>/<ref>)
 .TP
@@ -1221,18 +1224,22 @@ Inspect or refresh the remote Discover catalog registry
 .br
 \ \ hm registry update \-\-json
 .TP
-.B hm remote <sessions|spawn|serve|info|ping|screen|screenshot|resize|record|replay|animate|soak|state|compare|push|diagnostics|bug\-report|key|keys|type|paste|mouse|action|wait|watch|quit> [args...] [\-\-json|\-\-format <text|json>]
+.B hm remote <sessions|spawn|serve|proxy\-mcp|serve\-mcp|info|ping|screen|screenshot|resize|record|replay|animate|soak|state|compare|push|diagnostics|bug\-report|key|keys|type|paste|mouse|action|wait|watch|quit> [args...] [\-\-json|\-\-format <text|json>]
 Inspect or drive a local, headless, LAN, or zero\-daemon stdio remote hm instance
 .br
 \fBAliases:\fR ctl
 .br
-\fBOptions:\fR \-\-url, \-\-token\-file, \-\-pid, \-\-session, \-\-session\-file, \-\-ca, \-\-ansi, \-\-hitmap, \-\-geometry, \-\-out, \-\-output, \-o, \-\-actions, \-\-thresholds, \-\-save, \-\-open, \-\-gh, \-\-yes, \-y, \-\-title, \-\-description, \-\-cols, \-\-rows, \-\-http, \-\-lan, \-\-readonly, \-\-stdio, \-\-receive\-push, \-\-to, \-\-on\-drift, \-\-allow\-insecure\-lan, \-\-foreground, \-\-skip\-refresh, \-\-sandbox, \-\-scenario, \-\-remote\-http, \-\-remote\-lan, \-\-remote\-listen, \-\-remote\-readonly, \-\-remote\-allow\-mutations, \-\-remote\-allow\-insecure\-lan, \-\-remote\-tls\-cert, \-\-remote\-tls\-key, \-\-remote\-ttl, \-\-show\-token, \-\-allow\-insecure\-http, \-\-wsl, \-\-scan, \-\-diff, \-\-targets, \-\-apply, \-\-dry\-run, \-n, \-\-force, \-f, \-\-all, \-\-tui, \-\-idle, \-\-tab, \-\-modal, \-\-text, \-\-json, \-\-format
+\fBOptions:\fR \-\-url, \-\-token\-file, \-\-pid, \-\-session, \-\-session\-file, \-\-ca, \-\-ansi, \-\-hitmap, \-\-geometry, \-\-out, \-\-output, \-o, \-\-actions, \-\-thresholds, \-\-save, \-\-open, \-\-gh, \-\-yes, \-y, \-\-title, \-\-description, \-\-cols, \-\-rows, \-\-http, \-\-lan, \-\-readonly, \-\-stdio, \-\-from, \-\-receive\-push, \-\-to, \-\-on\-drift, \-\-allow\-insecure\-lan, \-\-foreground, \-\-skip\-refresh, \-\-sandbox, \-\-scenario, \-\-remote\-http, \-\-remote\-lan, \-\-remote\-listen, \-\-remote\-readonly, \-\-remote\-allow\-mutations, \-\-remote\-allow\-insecure\-lan, \-\-remote\-tls\-cert, \-\-remote\-tls\-key, \-\-remote\-ttl, \-\-show\-token, \-\-allow\-insecure\-http, \-\-wsl, \-\-scan, \-\-diff, \-\-targets, \-\-apply, \-\-dry\-run, \-n, \-\-force, \-f, \-\-all, \-\-tui, \-\-idle, \-\-tab, \-\-modal, \-\-text, \-\-json, \-\-format
 .br
 \fBExamples:\fR
 .br
 \ \ hm remote sessions
 .br
 \ \ hm remote spawn \-\-lan \-\-token\-file ./hm\-remote.token
+.br
+\ \ hm remote proxy\-mcp tools \-\-from lab
+.br
+\ \ hm remote serve\-mcp tools
 .br
 \ \ hm remote serve \-\-stdio
 .br

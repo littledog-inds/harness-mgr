@@ -158,7 +158,7 @@ export function analyzeStartup(parsed) {
     !isMetaHelpOrVersion;
   const isMcpServerReadOnly = resolvedCmdName === 'mcp-server' && !isMetaHelpOrVersion && !['install', 'uninstall'].includes(positional[0]);
   const isRemoteServeStdio =
-    resolvedCmdName === 'remote' && !isMetaHelpOrVersion && String(positional[0] || '').toLowerCase() === 'serve';
+    resolvedCmdName === 'remote' && !isMetaHelpOrVersion && ['serve', 'proxy-mcp', 'serve-mcp'].includes(String(positional[0] || '').toLowerCase());
   const isFleetListReadOnly =
     resolvedCmdName === 'fleet' && !isMetaHelpOrVersion && ['list', 'ls'].includes(String(positional[0] || '').toLowerCase());
   // `hm dotfiles status` and every `--dry-run` are read-only: no startup migration of legacy config directories.

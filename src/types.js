@@ -856,6 +856,7 @@ export const CORE_TYPE_NAMES = Object.freeze([
 /**
  * Result returned by `parseCliArgs()`.
  * @typedef {Object} ParsedCliArgs
+ * @property {string | null} [cliFrom]
  * @property {string[]} rawArgs
  * @property {Set<string>} flags
  * @property {string[]} nonFlags
@@ -888,6 +889,7 @@ export const CORE_TYPE_NAMES = Object.freeze([
 /**
  * Execution context passed to CLI subcommand handlers (`createCliContext()`).
  * @typedef {Object} CliContext
+ * @property {string | null} [cliFrom]
  * @property {string[]} rawArgs
  * @property {Set<string>} flags
  * @property {string | null} cmd

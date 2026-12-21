@@ -1823,6 +1823,12 @@ Opt-in local IPC and HTTP(S) TUI debug server, constant-time bearer auth, headle
 | `runHeadlessRemoteTui` | Runs an interactive hm TUI on virtual TTY streams with opt-in remote control attached. |
 | `spawnHeadlessRemoteProcess` | Spawns a detached headless hm remote TUI child process with shell: false and waits for its private session descriptor. |
 
+### [`src/remote/mcp-proxy.js`](../src/remote/mcp-proxy.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `mcpInvocation` | Requires explicit MCP exports on the source and host/server pairs on the client. Uses SSH stdio only, without a shell, forwarding, child diagnostics or inherited tokens. |
+
 ### [`src/remote/policy.js`](../src/remote/policy.js)
 
 | Symbol | Boundary |
