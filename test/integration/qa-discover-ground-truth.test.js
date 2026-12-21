@@ -162,6 +162,7 @@ test('macOS checks LaunchServices, bundle identity, stale records and separate H
         assert.equal(String(options.input), 'fixture');
         return 'org.example.fixture.beta';
       }
+      if (args.includes('--prefix')) return '/opt/homebrew';
       if (file.endsWith('brew')) return args.includes('--formula') ? 'fixture-cli\n' : 'fixture-app\n';
       return '';
     },
@@ -226,7 +227,7 @@ test('LaunchServices record IDs preserve live bundles and ignore trashed copies'
 test('a Homebrew library without the expected CLI does not prove utility installation', t => {
   const home = fixture(t);
   const probe = createProbe({ platform: 'darwin', home, appDirs: [], brew: '/opt/homebrew/bin/brew',
-    file: () => false, exec: (file, args) => args.includes('--formula') ? 'fixture' : '' });
+    file: () => false, exec: (file, args) => args.includes('--prefix') ? '/opt/homebrew' : args.includes('--formula') ? 'fixture' : '' });
   assert.equal(probe({ checkCmd: 'fixture', installMac: { cmd: 'brew', args: ['install', 'fixture'] } }), null);
 });
 
@@ -239,4 +240,22 @@ test('the POSIX rex command needs native binary evidence', { skip: process.platf
       exec: () => target, file: file => file === target });
     assert.equal(native({ checkCmd: 'rex' }), expected);
   }
+});
+
+test('Homebrew on PATH finds an unlinked formula under its reported prefix', t => {
+  const probe = createProbe({ platform: 'darwin', home: fixture(t), appDirs: [], brew: 'brew',
+    file: file => file === '/opt/example/opt/fixture/bin/tool',
+    exec: (_, args) => args.includes('--prefix') ? '/opt/example\n' : args.includes('--formula') ? 'fixture' : '' });
+  assert.equal(probe({ checkCmd: 'tool', installMac: { cmd: 'brew', args: ['install', 'fixture'] } }), 'brew formula');
+});
+
+test('a POSIX rex symlink points to a native binary', { skip: process.platform === 'win32' }, t => {
+  const home = fixture(t);
+  const link = path.join(home, 'rex');
+  const target = path.join(home, 'native');
+  writeFileAtomic(target, '\x7fELF');
+  fs.chmodSync(target, 0o700);
+  fs.symlinkSync(target, link);
+  const probe = createProbe({ platform: 'linux', home, appDirs: [], isWsl: false, exec: () => link });
+  assert.equal(probe({ checkCmd: 'rex' }), 'command -v');
 });

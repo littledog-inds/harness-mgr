@@ -105,6 +105,7 @@ function macInventory(home, exec, brew, file, appDirs = ['/Applications', path.j
   const packages = kind => new Set(brew ? lines(exec(brew, ['list', kind, '-1'])) : []);
   const casks = packages('--cask');
   const formulas = packages('--formula');
+  const prefix = formulas.size ? exec(brew, ['--prefix']).trim() : '';
   const locations = new Set();
   for (const dir of appDirs) {
     for (const entry of entries(dir)) {
@@ -135,8 +136,8 @@ function macInventory(home, exec, brew, file, appDirs = ['/Applications', path.j
       const commands = [item.checkCmd, ...(item.altCmds || []), ...(item.commands || [])].filter(safeCommand);
       if (!commands.length) return true;
       // A library can share its formula name with a separately packaged CLI.
-      return safeCommand(name) && commands.some(cmd =>
-        file(path.posix.join(path.posix.dirname(brew), '..', 'opt', name, 'bin', cmd), true));
+      return path.posix.isAbsolute(prefix) && safeCommand(name) && commands.some(cmd =>
+        file(path.posix.join(prefix, 'opt', name, 'bin', cmd), true));
     };
     const install = item.installMac || item.defaultInstall;
     if (install?.cmd && path.posix.basename(install.cmd) === 'brew' && install.args?.[0] === 'install') {
@@ -205,7 +206,14 @@ export function createProbe({
     if (!file(p, !win) || /[\\/](?:copilot-shim|remote-cli)[\\/]/i.test(p)) return false;
     if (win || cmd !== 'rex') return true;
     // Perl's unrelated rex script is also common on POSIX.
-    const head = readRegularFileNoFollowSafe(p, { maxBytes: 8 });
+    let target;
+    try {
+      target = fs.realpathSync(p);
+    } catch (error) {
+      if (['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'ELOOP'].includes(error.code)) return false;
+      throw error;
+    }
+    const head = readRegularFileNoFollowSafe(target, { maxBytes: 8 });
     return head.status === 'ok' && hasNativeBinaryMagic(head.bytes, platform);
   }
   function onPath(cmd) {
