@@ -94,7 +94,7 @@ export async function handleDoctorTabKeypress(ctx, str, _key) {
     confirmRemoveStaleLock(item);
     return true;
   }
-  if (str === 'f' && item?.kind === 'repair' && item.harness) {
+  if (str === 'f' && item?.kind === 'repair' && item.harness && !item.harness.repairAction?.localNpmRepair) {
     const h = item.harness;
     state.confirm = {
       title: `Repair ${h.name}`,

@@ -365,17 +365,21 @@ export function planRepairFix(item) {
     ...base,
     ok: true,
     status: 'planned',
+    ...(repairAction.localNpmRepair ? { localNpmRepair: repairAction.localNpmRepair } : {}),
     commandLabel: h.repairAction.label || h.repairAction.cmd,
     summary: `Run ${h.repairAction.label || h.repairAction.cmd} for ${h.name || h.id}`,
     previewLines: [
       `Harness: ${h.name || h.id}`,
       `Command: ${h.repairAction.label || h.repairAction.cmd}`,
-      ...(h.doctorAction ? [`Verify:  ${h.doctorAction.label}`] : []),
+      ...(repairAction.localNpmRepair ? ['Verify:  local binary --version'] : h.doctorAction ? [`Verify:  ${h.doctorAction.label}`] : []),
     ],
   };
 }
 
 export async function applyRepairFix(plan, opts = {}) {
+  if (plan.localNpmRepair && (!opts.confirmLocalNpmRepair || opts.safeOnly)) {
+    return { ...plan, status: 'skipped', reason: 'Confirm the npm postinstall repair individually.' };
+  }
   let repairFn = opts.repairHostHarness;
   if (typeof repairFn !== 'function') {
     const updaterMod = await loadLazyMod('updater', UPDATER_MOD_URL);
@@ -387,6 +391,7 @@ export async function applyRepairFix(plan, opts = {}) {
   const keepSnapshotIds = collectBatchKeepSnapshotIds(opts);
   const res = await repairFn(plan.item.harness, opts.onLine || (() => {}), {
     runDoctorAfter: true,
+    ...(plan.localNpmRepair ? { confirmedLocalNpmRepair: plan.localNpmRepair } : {}),
     signal: opts.signal,
     ...(opts.batches?.repair ? { mutationBatch: opts.batches.repair } : {}),
     ...(keepSnapshotIds.length > 0 ? { keepSnapshotIds } : {}),

@@ -267,6 +267,11 @@ async function handleHmShadowedPlan(plan, state) {
 
 async function confirmTier2Plan(plan, state) {
   const { assumeYes, isJson, isInteractive, dryRun, signal, askConfirm, skipped } = state;
+  if (plan.localNpmRepair && (assumeYes || isJson || !isInteractive || state.noInputFlag)) {
+    skipped.push({ ...projectPlanRecord(plan, dryRun), status: 'skipped',
+      reason: 'Confirm the npm postinstall repair interactively without --yes.' });
+    return false;
+  }
   if (assumeYes) return true;
   if (!isJson && isInteractive) {
     printCliTier2PlanPreview(plan, {
@@ -360,7 +365,7 @@ async function executeDoctorFixPlans(planBundle, tier2Plans, state) {
       }
 
       if (!(await confirmTier2Plan(plan, state))) continue;
-      await applyAndRecord(plan, { batches });
+      await applyAndRecord(plan, { batches, confirmLocalNpmRepair: Boolean(plan.localNpmRepair) });
     }
   } catch (err) {
     // Ctrl+C between fixes: report the fixes that already ran instead of dropping them.

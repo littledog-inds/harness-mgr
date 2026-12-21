@@ -602,6 +602,10 @@ export async function runDoctorBatchFixCli(ctx, deps) {
   const planned = [];
   const skipped = [...planBundle.skipped];
   for (const p of planBundle.planned) {
+    if (p.localNpmRepair && !dryRun) {
+      skipped.push({ ...p, status: 'skipped', reason: 'Confirm npm postinstall individually with hm doctor --fix repair.' });
+      continue;
+    }
     if (p.kind === 'npm-allow-scripts' && assumeYes && kindFilter !== 'npm-allow-scripts') {
       skipped.push({
         ...p,

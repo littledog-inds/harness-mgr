@@ -386,7 +386,7 @@ export function createDoctorFixActions(ctx) {
           await runInModal(`Fixing ${item.title || item.kind}`, async (onLine, signal) => {
             const t0 = Date.now();
             const r = await applyDoctorFix(plan, {
-              cwd: process.cwd(), signal, onLine, isTrustedStaleLockPath,
+              cwd: process.cwd(), signal, onLine, isTrustedStaleLockPath, confirmLocalNpmRepair: Boolean(plan.localNpmRepair),
               source: 'tui', beforeErrorKeys: doctorErrorKeysOf(state.doctorDiagnostics), deferPostVerify: true, ...opts,
             });
             if (r.ok && r.status === 'applied') {

@@ -156,6 +156,10 @@ export async function repairHostHarness(harness, onLine = () => {}, opts = {}) {
   const offlineRes = await checkOfflinePackageAction(harness?.name, onLine, opts);
   if (offlineRes) return offlineRes;
   const action = harness.repairAction || (harness.updateAction?.isRepair ? harness.updateAction : null);
+  if (action?.localNpmRepair || opts.confirmedLocalNpmRepair) {
+    const { applyLocalNpmRepair } = await import('../local-npm-repair.js');
+    return applyLocalNpmRepair(harness, onLine, opts);
+  }
   if (!action || !action.cmd) {
     onLine(`[${harness.name}] No automated repair command configured.`, true);
     return { ok: false, skipped: true };

@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { planLocalNpmRepair } from '../local-npm-repair.js';
 import { getEffectiveCatalog, normalizeSupportTier } from '../catalog.js';
 import { loadConfig } from '../config.js';
 import { getHostArch, detectHarnessArch, evaluateArchMatch } from '../arch.js';
@@ -422,6 +423,7 @@ async function scanSingleHarness(harness, ctx) {
     repairAction: harness.repairAction || (probe.health === 'needs-repair' && meta.localPackageManager !== 'npm' ? resolveUpdateAction({ id: harness.id, health: 'needs-repair' }) : null),
     doctorAction: harness.doctorAction || null,
   };
+  if (!item.repairAction && meta.localPackageManager === 'npm') item.repairAction = planLocalNpmRepair(item);
   item.updateAction = overrideCmd
     ? {
         label: overrideCmd,

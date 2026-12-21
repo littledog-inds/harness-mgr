@@ -1311,7 +1311,7 @@ export function createActionMenuController({ state, services, core, actions }) {
         actions.push({
           label: 'Repair & verify',
           hint: item.harness.repairAction?.label || 'repair',
-          run: () =>
+          run: () => item.harness.repairAction?.localNpmRepair ? confirmApplyDoctorItemFix(item) :
             runInModal(
               `Repairing ${item.harness.name}`,
               (onLine, signal) => repairHostHarness(item.harness, onLine, { runDoctorAfter: true, signal }),

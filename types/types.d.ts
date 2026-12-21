@@ -29,6 +29,14 @@ export type CommandAction = {
      */
     isRepair?: boolean;
     /**
+     * - Digest of the reviewed wrapper and commands.
+     */
+    localNpmRepair?: string;
+    /**
+     * - Restore platform packages with scripts disabled first.
+     */
+    restoreOptional?: boolean;
+    /**
      * - True when an architecture fix only checks upstream availability.
      */
     isCheckOnly?: boolean;
@@ -1057,6 +1065,8 @@ export type CliJsonValidationResult = {
  * @property {string[]} args - Explicit argument vector passed with `shell: false`.
  * @property {string} [cwd] - Optional working directory for the action.
  * @property {boolean} [isRepair] - True when an update action performs a repair workflow.
+ * @property {string} [localNpmRepair] - Digest of the reviewed wrapper and commands.
+ * @property {boolean} [restoreOptional] - Restore platform packages with scripts disabled first.
  * @property {boolean} [isCheckOnly] - True when an architecture fix only checks upstream availability.
  * @property {string} [note] - Optional user-facing note explaining the action or limitation.
  */
