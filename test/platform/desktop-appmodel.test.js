@@ -9,7 +9,7 @@ import { registerHooks } from 'node:module';
 import { parseAppModelPackages } from '../../src/desktop/appmodel.js';
 import { DESKTOP_CATALOG, probeWindowsDesktopMeta, scanDesktopApps } from '../../src/desktop.js';
 import { buildSyntheticPeWithVersion } from '../helpers/pe-version.js';
-import { cmdStatus } from '../../src/cli/status.js';
+import { cmdDesktop, cmdStatus } from '../../src/cli/status.js';
 import { createCliContext, parseCliArgs } from '../../src/cli/shared.js';
 
 const key = String.raw`Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages`;
@@ -121,6 +121,40 @@ test('#1445 registry failures, untrusted roots and cancellation never yield part
   assert.deepEqual(result.installed, []);
 });
 
+test('#1445 registry metadata retains a direct launch action when both copies exist', async () => {
+  const exePath = 'D:\\Apps\\desktop.exe';
+  const res = await scanDesktopApps({
+    ...options, catalog: [{ id: 'desktop', name: 'Desktop', appxNames: ['Claude'], exePaths: [exePath] }],
+    fs: { existsSync: file => file === exePath, statSync: () => ({ isFile: () => true }) },
+    execCapture: async cmd => cmd === reg ? { code: 0, stdout: subkey(claude) } : { code: -1, timedOut: true },
+  });
+  assert.equal(res.installed[0].version, '19.39161.4.0');
+  assert.deepEqual(res.installed[0].launchAction, { type: 'exe', exePath, label: 'Launch Desktop' });
+});
+
+function stubStatusImports(t, stubs) {
+  const hooks = registerHooks({ resolve(specifier, context, next) {
+    if (context.parentURL?.endsWith('/src/cli/status.js') && Object.hasOwn(stubs, specifier)) {
+      return { shortCircuit: true, url: 'data:text/javascript,' + encodeURIComponent(stubs[specifier]) };
+    }
+    return next(specifier, context);
+  } });
+  t.after(() => hooks.deregister());
+}
+
+test('#1445 desktop only warns about unavailable MSIX on a native Windows scan', async t => {
+  const stubs = {
+    '../scanner.js': 'export async function scanHostHarnesses(){return {harnesses:[]}}',
+    '../desktop.js': 'export async function scanDesktopApps(){return {installed:[], appxAvailable:false}}',
+  };
+  stubStatusImports(t, stubs);
+  const log = t.mock.method(console, 'log', () => {});
+  await cmdDesktop(createCliContext(parseCliArgs(['desktop'])));
+  const text = log.mock.calls.map(call => call.arguments[0]).join('\n');
+  assert.match(text, /No companion AI desktop apps/);
+  assert.equal(text.includes('MSIX'), process.platform === 'win32');
+});
+
 test('#1445 shared packages require an actual companion under WindowsApps', async () => {
   const catalog = DESKTOP_CATALOG.filter(app => app.id === 'chatgpt-desktop');
   const programFiles = 'D:\\Program Files';
@@ -181,14 +215,8 @@ test('#1445 status --desktop --json retains MSIX and PE versions during concurre
   };
   globalThis.hmTestDesktop = desktop;
   globalThis.hmTestHost = host;
-  const hooks = registerHooks({ resolve(specifier, context, next) {
-    if (context.parentURL?.endsWith('/src/cli/status.js') && Object.hasOwn(stubs, specifier)) {
-      return { shortCircuit: true, url: 'data:text/javascript,' + encodeURIComponent(stubs[specifier]) };
-    }
-    return next(specifier, context);
-  } });
+  stubStatusImports(t, stubs);
   t.after(() => {
-    hooks.deregister();
     delete globalThis.hmTestDesktop;
     delete globalThis.hmTestHost;
   });

@@ -295,6 +295,7 @@ function evaluateWindowsCatalogEntry(entry, ctx) {
     if (m) appxMatch = matchSharedAppx(m, entry.sharedAppx, fsOps, ctx.programFiles);
   }
 
+  const exePath = foundExeById.get(entry.id);
   if (appxMatch) {
     const appUserModelId =
       appxMatch.PackageFamilyName && appxMatch.AppId
@@ -318,12 +319,11 @@ function evaluateWindowsCatalogEntry(entry, ctx) {
       arm64Note: archNote,
       launchAction: appUserModelId
         ? { type: 'msix', aumid: appUserModelId, label: `Launch ${entry.name}` }
-        : null,
+        : appxMatch.PackageFullName && exePath ? { type: 'exe', exePath, label: `Launch ${entry.name}` } : null,
     };
   }
 
   // Check direct executable match
-  const exePath = foundExeById.get(entry.id);
   if (exePath) {
     const version = cleanVersion(meta.exeVersions[exePath]) ||
       readElectronFallbackVersion(exePath, fsOps);
