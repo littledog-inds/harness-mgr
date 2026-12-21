@@ -370,7 +370,7 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 
 | Symbol | Boundary |
 | --- | --- |
-| `getPrivateProbeCwd` | Enforces a non-world-writable working directory for read-only subprocess probes, creating `probe-cwd` (mode `0700` on POSIX) only inside an existing cache directory and validating ownership/permissions before use. |
+| `getPrivateProbeCwd` | Enforces a non-world-writable working directory for read-only subprocess probes, using a per-process mode-`0700` empty directory (cleaned on exit) or validated explicit parent directory without touching `hm` cache dirs. |
 
 ### [`src/probes/auth.js`](../src/probes/auth.js)
 

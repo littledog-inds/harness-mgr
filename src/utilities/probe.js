@@ -133,10 +133,12 @@ export function probeUtilityVersion(activePath, { timeoutMs = DEFAULT_VERSION_TI
   const probeEnv = buildOfflineSafeProbeEnv(env);
   const spec = resolveUtilityProbeInvocation(activePath, { env: probeEnv, versionArgs: getUtilityVersionArgs(activePath) });
   if (!spec) return null;
+  const probeCwd = getPrivateProbeCwd();
+  if (!probeCwd) return null;
 
   const res = captureSubprocessSync(spec.runCmd, spec.runArgs, {
     timeoutMs: safeTimeout,
-    cwd: getPrivateProbeCwd(),
+    cwd: probeCwd,
     windowsVerbatimArguments: spec.windowsVerbatimArguments,
     maxBuffer: MAX_PROBE_BUFFER_BYTES,
     env: probeEnv,
@@ -243,7 +245,7 @@ export async function probeUtilityVersionAsync(
     versionArgs = ['--version'],
     npmPkg = null,
     skipPackageVersion = false,
-    cwd = getPrivateProbeCwd(),
+    cwd = undefined,
     signal = null,
     spawnFn = spawn,
   } = {}
@@ -259,10 +261,12 @@ export async function probeUtilityVersionAsync(
     versionArgs: getUtilityVersionArgs(activePath, versionArgs && versionArgs[0] !== '--version' ? versionArgs : null),
   });
   if (!spec) return null;
+  const probeCwd = cwd ?? getPrivateProbeCwd();
+  if (!probeCwd) return null;
 
   const res = await captureSubprocess(spec.runCmd, spec.runArgs, {
     timeoutMs: safeTimeout,
-    cwd,
+    cwd: probeCwd,
     windowsVerbatimArguments: spec.windowsVerbatimArguments,
     maxCombinedBytes: MAX_PROBE_BUFFER_BYTES,
     unrefTimer: true,

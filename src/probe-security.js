@@ -4,11 +4,13 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { IS_WIN, getCacheDir, resolveAuthoritativeWindowsSystemRoot } from './platform.js';
+import { IS_WIN, resolveAuthoritativeWindowsSystemRoot } from './platform.js';
 
 let ephemeralProbeDir = null;
+const ownedEphemeralDirs = new Set();
+let ephemeralExitHookRegistered = false;
 
-function isSafeExistingProbeDir(dir, { maxWinLen = 240 } = {}) {
+function isSafeExistingProbeDir(dir, { maxWinLen = 240, requireStrictPrivatePosix = false } = {}) {
   if (typeof dir !== 'string' || !dir) return false;
   if (IS_WIN && dir.length >= maxWinLen) return false;
   try {
@@ -16,7 +18,8 @@ function isSafeExistingProbeDir(dir, { maxWinLen = 240 } = {}) {
     if (!st.isDirectory() || st.isSymbolicLink()) return false;
     if (!IS_WIN) {
       if (typeof process.getuid === 'function' && st.uid !== process.getuid()) return false;
-      if ((st.mode & 0o022) !== 0) return false;
+      const mask = requireStrictPrivatePosix ? 0o077 : 0o022;
+      if ((st.mode & mask) !== 0) return false;
     }
     return true;
   } catch {
@@ -24,66 +27,97 @@ function isSafeExistingProbeDir(dir, { maxWinLen = 240 } = {}) {
   }
 }
 
-function getOrCreateEphemeralProbeDir() {
-  if (ephemeralProbeDir && isSafeExistingProbeDir(ephemeralProbeDir, { maxWinLen: 240 })) {
-    return ephemeralProbeDir;
-  }
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-probe-'));
-  if (!IS_WIN) fs.chmodSync(dir, 0o700);
-  ephemeralProbeDir = dir;
-  process.once('exit', () => {
+function cleanupEphemeralProbeDir() {
+  ephemeralProbeDir = null;
+  for (const dir of ownedEphemeralDirs) {
     try {
       fs.rmSync(dir, { recursive: true, force: true });
     } catch {
       // Best-effort cleanup of process-private probe CWD on exit.
     }
-  });
-  return dir;
+  }
+  ownedEphemeralDirs.clear();
 }
 
-/**
- * Return a private working directory for read-only subprocess version probes, avoiding
- * world-writable `os.tmpdir()` (`/tmp`) on POSIX, never creating an absent `hm` cache
- * directory during read-only probes, and staying under Windows `MAX_PATH` (`< 240` chars).
- *
- * @feature subprocess
- * @boundary Enforces a non-world-writable working directory for read-only subprocess probes, creating `probe-cwd` (mode `0700` on POSIX) only inside an existing cache directory and validating ownership/permissions before use.
- * @param {string} [cacheDir]
- * @returns {string}
- */
-export function getPrivateProbeCwd(cacheDir) {
-  const explicitCache = typeof cacheDir === 'string' && cacheDir.trim().length > 0;
-  const resolvedCacheDir = explicitCache ? cacheDir : getCacheDir();
-  const probeDir = path.join(resolvedCacheDir, 'probe-cwd');
-  if (!IS_WIN || probeDir.length < 240) {
+function getOrCreateEphemeralProbeDir() {
+  if (ephemeralProbeDir && isSafeExistingProbeDir(ephemeralProbeDir, { maxWinLen: 240, requireStrictPrivatePosix: true })) {
+    return ephemeralProbeDir;
+  }
+  const tmpBase = os.tmpdir();
+  if (!IS_WIN || tmpBase.length < 220) {
+    let createdDir = null;
     try {
-      try {
-        fs.mkdirSync(probeDir, { mode: 0o700 });
-      } catch (err) {
-        if (err?.code !== 'EEXIST') throw err;
+      createdDir = fs.mkdtempSync(path.join(tmpBase, 'hm-probe-'));
+      if (!IS_WIN) fs.chmodSync(createdDir, 0o700);
+      if (isSafeExistingProbeDir(createdDir, { maxWinLen: 240, requireStrictPrivatePosix: true })) {
+        ephemeralProbeDir = createdDir;
+        ownedEphemeralDirs.add(createdDir);
+        if (!ephemeralExitHookRegistered) {
+          ephemeralExitHookRegistered = true;
+          process.once('exit', cleanupEphemeralProbeDir);
+        }
+        return createdDir;
       }
-      const st = fs.lstatSync(probeDir);
-      if (!st.isDirectory() || st.isSymbolicLink()) throw new Error('probe-cwd is not a real directory');
-      if (!IS_WIN) {
-        if (typeof process.getuid === 'function' && st.uid !== process.getuid()) throw new Error('probe-cwd not owned by current user');
-        if ((st.mode & 0o077) !== 0) {
-          fs.chmodSync(probeDir, 0o700);
-          const tightened = fs.lstatSync(probeDir);
-          if (!tightened.isDirectory() || tightened.isSymbolicLink() || (tightened.mode & 0o077) !== 0) {
-            throw new Error('probe-cwd permissions could not be tightened');
-          }
+      try {
+        fs.rmSync(createdDir, { recursive: true, force: true });
+      } catch {
+        // Best-effort cleanup of rejected candidate dir.
+      }
+    } catch {
+      if (createdDir) {
+        try {
+          fs.rmSync(createdDir, { recursive: true, force: true });
+        } catch {
+          // Best-effort cleanup when chmodSync/validation fails after mkdtempSync.
         }
       }
-      return probeDir;
-    } catch {
-      // Cache parent absent or unsafe; fall through to validated user-private fallback.
     }
   }
   const home = os.homedir();
   if (isSafeExistingProbeDir(home)) return home;
-  if (IS_WIN) {
-    const winTmp = os.tmpdir();
-    if (isSafeExistingProbeDir(winTmp)) return winTmp;
+  if (IS_WIN && isSafeExistingProbeDir(tmpBase)) return tmpBase;
+  return null;
+}
+
+/**
+ * Return a private empty working directory for read-only subprocess version probes, avoiding
+ * world-writable `os.tmpdir()` (`/tmp`) directly on POSIX, never writing into `hm` cache
+ * directories during read-only probes, and staying under Windows `MAX_PATH` (`< 240` chars).
+ * Returns `null` when no validated private directory is available.
+ *
+ * @feature subprocess
+ * @boundary Enforces a non-world-writable working directory for read-only subprocess probes, using a per-process mode-`0700` empty directory (cleaned on exit) or validated explicit parent directory without touching `hm` cache dirs.
+ * @param {string} [baseDir]
+ * @returns {string | null}
+ */
+export function getPrivateProbeCwd(baseDir) {
+  const explicitBase = typeof baseDir === 'string' && baseDir.trim().length > 0;
+  if (explicitBase) {
+    const probeDir = path.join(baseDir, 'probe-cwd');
+    if (!IS_WIN || probeDir.length < 240) {
+      try {
+        try {
+          fs.mkdirSync(probeDir, { mode: 0o700 });
+        } catch (err) {
+          if (err?.code !== 'EEXIST') throw err;
+        }
+        const st = fs.lstatSync(probeDir);
+        if (!st.isDirectory() || st.isSymbolicLink()) throw new Error('probe-cwd is not a real directory');
+        if (!IS_WIN) {
+          if (typeof process.getuid === 'function' && st.uid !== process.getuid()) throw new Error('probe-cwd not owned by current user');
+          if ((st.mode & 0o077) !== 0) {
+            fs.chmodSync(probeDir, 0o700);
+            const tightened = fs.lstatSync(probeDir);
+            if (!tightened.isDirectory() || tightened.isSymbolicLink() || (tightened.mode & 0o077) !== 0) {
+              throw new Error('probe-cwd permissions could not be tightened');
+            }
+          }
+        }
+        return probeDir;
+      } catch {
+        // Explicit parent absent or unsafe; fall through to validated per-process private dir.
+      }
+    }
   }
   return getOrCreateEphemeralProbeDir();
 }

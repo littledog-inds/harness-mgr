@@ -331,13 +331,11 @@ function probeLspBinarySync(
   const safeVersionArgs = validateVersionArgs(versionArgs) || ['--version'];
   const spec = resolveLspProbeInvocation(activePath, { env, versionArgs: safeVersionArgs });
   if (!spec) return { version: null, failure: null };
+  const probeCwd = getPrivateProbeCwd();
+  if (!probeCwd) return { version: null, failure: null };
   const res = captureSubprocessSync(spec.runCmd, spec.runArgs, {
-    timeoutMs: safeTimeout,
-    cwd: getPrivateProbeCwd(),
-    windowsVerbatimArguments: spec.windowsVerbatimArguments,
-    maxBuffer: MAX_LSP_PROBE_BUFFER_BYTES,
-    env,
-    spawnSync: spawnSyncFn,
+    timeoutMs: safeTimeout, cwd: probeCwd, windowsVerbatimArguments: spec.windowsVerbatimArguments,
+    maxBuffer: MAX_LSP_PROBE_BUFFER_BYTES, env, spawnSync: spawnSyncFn,
   });
   return classifyLspProbe(res);
 }
@@ -401,15 +399,11 @@ async function probeLspBinaryAsync(
     effectiveTimeout = Math.max(1, Math.min(safeTimeout, remainingBudgetMs));
   }
 
+  const probeCwd = getPrivateProbeCwd();
+  if (!probeCwd) return { version: null, failure: null };
   const res = await captureSubprocess(spec.runCmd, spec.runArgs, {
-    timeoutMs: effectiveTimeout,
-    cwd: getPrivateProbeCwd(),
-    windowsVerbatimArguments: spec.windowsVerbatimArguments,
-    maxCombinedBytes: MAX_LSP_PROBE_BUFFER_BYTES,
-    unrefTimer: true,
-    env,
-    signal,
-    spawn: spawnFn,
+    timeoutMs: effectiveTimeout, cwd: probeCwd, windowsVerbatimArguments: spec.windowsVerbatimArguments,
+    maxCombinedBytes: MAX_LSP_PROBE_BUFFER_BYTES, unrefTimer: true, env, signal, spawn: spawnFn,
   });
   if (signal?.aborted) return { version: null, failure: null };
   return classifyLspProbe(res);
