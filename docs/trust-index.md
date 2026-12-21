@@ -615,6 +615,13 @@ Single-pass scrubbing of credentials, PEM private keys, JWTs, URLs, auth headers
 | --- | --- |
 | `isProtectedBackupAuthPath` | Identifies protected credential, auth, and private key paths excluded from backup snapshots, dotfiles, and restores. |
 
+### [`src/clone/bundle.js`](../src/clone/bundle.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `assertRedactedPayloadClean` | Fails closed if any unredacted credential, private key, JWT, or home path survives inside a redacted setup bundle. |
+| `encodeSetupBundle` | Serializes and optionally encrypts (AES-256-GCM + scrypt) a Gold Setup bundle; unencrypted output is allowed only for verified --redacted bundles. |
+
 ### [`src/doctor-bundle-redact.js`](../src/doctor-bundle-redact.js)
 
 | Symbol | Boundary |
@@ -698,6 +705,12 @@ Single-pass scrubbing of credentials, PEM private keys, JWTs, URLs, auth headers
 | --- | --- |
 | `collectLocalInventorySnapshot` | Collects a read-only, strictly redacted local inventory snapshot (tools, skills, MCPs, statuslines, global rules, non-auth configs, shell profiles) with zero auth-file reads and deep secret scrubbing. |
 | `handleRemoteDataRpc` | Serves typed read-only data RPCs over authenticated hm remote sessions using deeply-redacted source-host projections. |
+
+### [`src/remote/push-artifact.js`](../src/remote/push-artifact.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `captureArtifact` | Serializes one allowlisted artifact through the Gold Setup v2 redacted codec after plaintext checks. |
 
 ### [`src/remote/recorder.js`](../src/remote/recorder.js)
 
@@ -978,6 +991,13 @@ Content-addressable config snapshots, auth-file exclusions, atomic restores, del
 | --- | --- |
 | `cmdBackup` | Dispatches CLI backup create, list, show, diff, restore, rollback, pin, unpin, delete, prune, verify, export, and import operations with confirmation and dry-run guards. |
 
+### [`src/clone/bundle.js`](../src/clone/bundle.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `decodeSetupBundle` | Parses and decrypts (AES-256-GCM) a Gold Setup bundle with bounded decompression and SHA-256 verification. |
+| `encodeSetupBundle` | Serializes and optionally encrypts (AES-256-GCM + scrypt) a Gold Setup bundle; unencrypted output is allowed only for verified --redacted bundles. |
+
 ### [`src/config-backup.js`](../src/config-backup.js)
 
 | Symbol | Boundary |
@@ -1115,6 +1135,12 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | Symbol | Boundary |
 | --- | --- |
 | `withCliActivity` | Wraps mutating CLI commands so each appends one secret-redacted record to activity.jsonl; an append failure never changes the command result or exit code. |
+
+### [`src/clone/bundle.js`](../src/clone/bundle.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `writeSetupBundleFile` | Writes .hmbundle files atomically with mode 0600 after refusing symlink destinations. |
 
 ### [`src/config.js`](../src/config.js)
 
@@ -1434,6 +1460,18 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | Symbol | Boundary |
 | --- | --- |
 | `writeSessionDescriptor` | Writes local remote session descriptor files atomically with mode 0600 inside a private 0700/ACL-protected session directory. |
+
+### [`src/remote/push-files.js`](../src/remote/push-files.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `writeArtifact` | Checks parent directories and the remote policy before atomic publication with an expected hash and owner-only permissions. |
+
+### [`src/remote/push-session.js`](../src/remote/push-session.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `createPushSession` | Requires a single-use preview, target drift policy, pinned pre-mutation backup and atomic writes in an opt-in stdio session. |
 
 ### [`src/remove-verified-entry.js`](../src/remove-verified-entry.js)
 
@@ -1799,6 +1837,12 @@ Opt-in local IPC and HTTP(S) TUI debug server, constant-time bearer auth, headle
 | `verifyTokenConstantTime` | Performs constant-time SHA-256 bearer token verification via crypto.timingSafeEqual so token length and bytes never leak via timing. |
 | `writeSessionDescriptor` | Writes local remote session descriptor files atomically with mode 0600 inside a private 0700/ACL-protected session directory. |
 
+### [`src/remote/push-session.js`](../src/remote/push-session.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `createPushSession` | Requires a single-use preview, target drift policy, pinned pre-mutation backup and atomic writes in an opt-in stdio session. |
+
 ### [`src/remote/recorder.js`](../src/remote/recorder.js)
 
 | Symbol | Boundary |
@@ -1827,7 +1871,7 @@ Opt-in local IPC and HTTP(S) TUI debug server, constant-time bearer auth, headle
 
 | Symbol | Boundary |
 | --- | --- |
-| `runStdioRpcServer` | Serves strictly read-only, deeply-redacted, OSC-52-sanitized F1 JSON-RPC 2.0 frames over stdin/stdout with zero network sockets and hard HM_NO_REMOTE / remoteControlEnabled enforcement. |
+| `runStdioRpcServer` | Serves read-only F1 RPCs or an explicitly selected single-artifact push session with deep redaction over stdin/stdout with zero network sockets and hard HM_NO_REMOTE / remoteControlEnabled enforcement. |
 
 ### [`src/remote/win-security.js`](../src/remote/win-security.js)
 

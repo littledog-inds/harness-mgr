@@ -2,6 +2,7 @@
 // Opens ZERO network sockets, enforces the HM_NO_REMOTE / remoteControlEnabled kill-switch,
 // reuses src/mcp-server.js deeply-redacted read-only projections, and strips terminal escapes.
 
+import { createPushSession, PUSH_SCHEMAS } from './push-session.js';
 import os from 'node:os';
 import { Worker } from 'node:worker_threads';
 import { getAppVersion } from '../app-version.js';
@@ -376,6 +377,7 @@ export function createStdioRpcHandlers(deps = {}) {
  *   config?: any,
  *   homeDir?: string,
  *   readonly?: boolean,
+ *   receivePush?: boolean,
  *   appVersion?: string,
  *   handlers?: Record<string, (params: Record<string, any>, ctx: { signal?: AbortSignal | null }) => Promise<any>>,
  *   toolHandlers?: Record<string, (args: Record<string, any>, ctx: { signal?: AbortSignal | null }) => Promise<any>>,
@@ -389,8 +391,10 @@ export function createStdioRpcDispatcher(opts = {}) {
   const homeDir = opts.homeDir;
   const readCfg = typeof opts.readControlConfig === 'function' ? opts.readControlConfig : readRemoteControlConfig;
   const startRevocation = readCfg()?.remoteControlRevocation;
+  const push = opts.receivePush ? createPushSession({ readonly: opts.readonly !== false, readControlConfig: readCfg, config, homeDir }) : null;
+  const schemas = push ? PUSH_SCHEMAS : STDIO_RPC_SCHEMAS;
   const handlers =
-    opts.handlers ||
+    push || opts.handlers ||
     createStdioRpcHandlers({
       appVersion: opts.appVersion,
       readonly: opts.readonly !== false,
@@ -449,14 +453,14 @@ export function createStdioRpcDispatcher(opts = {}) {
     }
 
     const method = message.method;
-    if (!Object.prototype.hasOwnProperty.call(STDIO_RPC_SCHEMAS, method) || typeof handlers[method] !== 'function') {
+    if ((push && (!hasId || id === null)) || !Object.prototype.hasOwnProperty.call(schemas, method) || typeof handlers[method] !== 'function') {
       return hasId
         ? makeError(id, STDIO_RPC_ERRORS.METHOD_NOT_FOUND, `Method not found: "${sanitizeRemoteString(method)}"`, 'METHOD_NOT_FOUND')
         : null;
     }
 
     const rawParams = message.params === undefined ? {} : message.params;
-    const schema = STDIO_RPC_SCHEMAS[/** @type {keyof typeof STDIO_RPC_SCHEMAS} */ (method)];
+    const schema = /** @type {any} */ (schemas)[method];
     const validation = validateSchemaValue(rawParams, schema, 'params');
     if (!validation.ok) {
       return hasId
@@ -483,6 +487,7 @@ export function createStdioRpcDispatcher(opts = {}) {
       const isCancelled = Boolean(callCtx.signal?.aborted) || errObj?.name === 'AbortError' || errObj?.code === 'ABORT_ERR';
       const code = isCancelled ? STDIO_RPC_ERRORS.REQUEST_CANCELLED : STDIO_RPC_ERRORS.INTERNAL_ERROR;
       const errCode = isCancelled ? 'REQUEST_CANCELLED' : typeof errObj?.code === 'string' ? errObj.code : 'RPC_ERROR';
+      if (push) return makeError(id, code, 'Artifact push refused.', 'PUSH_REFUSED');
       return makeError(id, code, errObj?.message || String(err), errCode);
     }
   }
@@ -680,6 +685,7 @@ function createStdioFrameWriter({ input, output, writeStallTimeoutMs, onFatal, o
  *   config?: any,
  *   homeDir?: string,
  *   readonly?: boolean,
+ *   receivePush?: boolean,
  *   appVersion?: string,
  *   maxLineBytes?: number,
  *   maxConcurrent?: number,
@@ -692,7 +698,7 @@ function createStdioFrameWriter({ input, output, writeStallTimeoutMs, onFatal, o
  * }} [opts]
  * @returns {Promise<{ servedCount: number }>}
  * @feature remote-control
- * @boundary Serves strictly read-only, deeply-redacted, OSC-52-sanitized F1 JSON-RPC 2.0 frames over stdin/stdout with zero network sockets and hard HM_NO_REMOTE / remoteControlEnabled enforcement.
+ * @boundary Serves read-only F1 RPCs or an explicitly selected single-artifact push session with deep redaction over stdin/stdout with zero network sockets and hard HM_NO_REMOTE / remoteControlEnabled enforcement.
  */
 export async function runStdioRpcServer(opts = {}) {
   const env = opts.env || process.env;

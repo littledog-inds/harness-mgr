@@ -352,8 +352,12 @@ function validateRemoteSubcommandFlags(sub, flags, ctx) {
   if (sub !== 'spawn' && (flags.has('--sandbox') || (ctx.cliScenario ?? null) !== null)) {
     throw usageError('`--sandbox` and `--scenario` are only valid with `hm remote spawn`.', 'INVALID_OPTION');
   }
-  if (sub !== 'compare' && (flags.has('--dry-run') || flags.has('-n'))) {
-    throw usageError('`--dry-run` and `-n` are only valid with `hm remote compare`.', 'INVALID_OPTION');
+  if (sub !== 'push' && (flags.has('--to') || flags.has('--on-drift'))) {
+    throw usageError('Use --to and --on-drift only with remote push.');
+  }
+  if (sub !== 'serve' && flags.has('--receive-push')) throw usageError('Use --receive-push only with remote serve.');
+  if (sub !== 'push' && sub !== 'compare' && (flags.has('--dry-run') || flags.has('-n'))) {
+    throw usageError('`--dry-run` and `-n` are only valid with `hm remote compare` or `hm remote push`.', 'INVALID_OPTION');
   }
   if (sub !== 'serve' && flags.has('--stdio')) {
     throw usageError('`--stdio` is only valid with `hm remote serve`.', 'INVALID_OPTION');
@@ -430,7 +434,8 @@ async function cmdRemoteServe(rest, ctx, deps = {}) {
     stderr: deps.stderr || process.stderr,
     signal: ctx.signal,
     appVersion: ctx.appVersion,
-    readonly: true,
+    readonly: !ctx.flags.has('--receive-push') || ctx.flags.has('--readonly') || ctx.flags.has('--remote-readonly'),
+    receivePush: ctx.flags.has('--receive-push'),
     guardConsole: deps.guardConsole !== false,
   });
 }
@@ -688,6 +693,7 @@ export async function cmdRemote(ctx, deps = {}) {
     }
   }
 
+  if (sub === 'push') return (await import('./remote-push.js')).cmdRemotePush(rest, ctx, deps);
   if (sub === 'compare') {
     try {
       return await cmdRemoteCompare(rest, ctx, { remoteEnv, deps, reqTimeoutMs: resolveRequestTimeoutMs(ctx, 15_000) });
