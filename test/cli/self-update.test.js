@@ -860,7 +860,14 @@ test('TUI confirmSelfUpdate: opens in-place confirmation modal for release and n
   actions.confirmSelfUpdate();
   assert.equal(state.confirm, null);
   assert.equal(openedUrls.length, 0);
-  assert.match(state.notice.text, /winget source update.*winget upgrade --id LittleDogInds\.HarnessManager --exact/);
+  const { renderTextModal } = await import('../../src/tui/modals.js');
+  for (const width of [80, 120]) {
+    const rows = renderTextModal(state.textModal, width, 16);
+    const refresh = rows.findIndex((row) => row.includes('winget source update'));
+    assert.ok(refresh >= 0);
+    assert.ok(rows[refresh + 1].includes('winget upgrade --id LittleDogInds.HarnessManager --exact'));
+  }
+  state.textModal = null;
 
   // 3. Manual install opens release page in browser
   state.confirm = null;

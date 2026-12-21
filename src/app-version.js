@@ -20,7 +20,11 @@ export const HM_GITHUB_REPO = 'littledog-inds/harness-mgr';
 export const HM_RELEASES_URL = `https://github.com/${HM_GITHUB_REPO}/releases/latest`;
 
 export const HM_WINGET_ID = 'LittleDogInds.HarnessManager';
-export const HM_WINGET_UPGRADE_HINT = `Run \`winget source update\` then \`winget upgrade --id ${HM_WINGET_ID} --exact\`.`;
+export const HM_WINGET_UPGRADE_COMMANDS = Object.freeze([
+  'winget source update',
+  `winget upgrade --id ${HM_WINGET_ID} --exact`,
+]);
+export const HM_WINGET_UPGRADE_HINT = 'Run `' + HM_WINGET_UPGRADE_COMMANDS.join('` then `') + '`.';
 
 const STRICT_SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]{1,64})?$/;
 
