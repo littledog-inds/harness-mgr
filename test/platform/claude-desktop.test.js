@@ -20,19 +20,31 @@ function discover(desktopInfo, platform = 'win32', isWsl = false) {
     .find((item) => item.id === 'app-claude-desktop');
 }
 
-function scan(appx, { hostArch = 'arm64', hasExe = false, appxOk = true } = {}) {
-  return scanDesktopApps({
+async function scan(appx, { hostArch = 'arm64', hasExe = false, appxOk = true } = {}) {
+  const reg = path.resolve('mock-reg.exe');
+  const powershell = path.resolve('mock-powershell.exe');
+  const calls = [];
+  const result = await scanDesktopApps({
     platform: 'win32', hostArch, catalog: [entry], cliCompanions: false,
     fs: { existsSync: (file) => hasExe && file === exe, statSync: () => ({ isFile: () => true }) },
     readPeArch: () => hostArch,
     resolveWindowsCommand: () => null,
-    resolveWindowsPowerShellExe: () => path.resolve('mock-powershell.exe'),
-    execCapture: async (_cmd, _args, { env }) => {
+    resolveWindowsPowerShellExe: () => powershell,
+    resolveWindowsRegExe: () => reg,
+    execCapture: async (cmd, args, { env }) => {
+      calls.push(cmd);
+      if (cmd === reg) {
+        assert.equal(args[0], 'query');
+        return { code: 1, stdout: '' };
+      }
+      assert.equal(cmd, powershell);
       assert.deepEqual(JSON.parse(env.HM_PROBE_APPX_JSON), ['Claude']);
       const exeVersions = hasExe ? { [exe]: '3.0.0' } : {};
       return { code: 0, stdout: JSON.stringify({ appxOk, appx, exeVersions }) };
     },
   });
+  assert.deepEqual(calls, appxOk ? [powershell] : [powershell, reg]);
+  return result;
 }
 
 test('#1329: Discover offers the exact WinGet desktop ID until the post-install scan finds Claude', async () => {
