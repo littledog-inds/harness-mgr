@@ -11,7 +11,10 @@ import readline from 'node:readline';
 import { PassThrough } from 'node:stream';
 import { spawnSync } from 'node:child_process';
 
+import { getIconMode, setColorEnabled, setIconMode, setTruecolorOverride, stripAnsi } from '../../src/ansi.js';
 import { createInputDemuxer } from '../../src/tui/input.js';
+import { buildFooter } from '../../src/tui/render-panels.js';
+import { createInitialTuiState } from '../../src/tui/state.js';
 import { handleFilterInputKeypress } from '../../src/tui/keypress/global.js';
 import { rmTemp } from '../helpers/rm-temp.js';
 import {
@@ -289,6 +292,32 @@ test('#651: serializeConPtyPlan, splitUtf8ByteChunks, and pty-suite CLI parser w
   assert.equal(parseCliArgs(['--json']).json, true);
   assert.ok(parseCliArgs(['--bogus']).error);
   assert.match(formatUsage(), /scripts\/pty-suite\.mjs/);
+});
+
+test('#1404: Discover entry and Home require the normal footer with ANSI and truecolor keycaps', (t) => {
+  const icons = getIconMode();
+  t.after(() => {
+    setTruecolorOverride(null);
+    setColorEnabled(null);
+    setIconMode(icons);
+  });
+  setIconMode('ascii');
+  setColorEnabled(true);
+  const state = createInitialTuiState({
+    tab: 1, discoverCatalog: [{ id: 'tool', name: 'Tool', discoverKind: 'cli', via: 'npm' }],
+  });
+  const steps = hoverSteps();
+  for (const rgb of [false, true]) {
+    setTruecolorOverride(rgb);
+    const normal = stripAnsi(buildFooter(state, 120));
+    const hover = stripAnsi(buildFooter(state, 120, new Set(), 'Filter the list by all.'));
+    for (const key of ['2', '\x1b[H']) {
+      const check = steps[steps.findIndex(step => step.text === key) + 1];
+      assert.equal(check.type, 'wait_discover');
+      assert.ok(normal.includes(check.contains), normal);
+      assert.ok(!hover.includes(check.contains), hover);
+    }
+  }
 });
 
 test('#1404: ConPTY transports motion without clicks, both F6 directions and footer checks', () => {

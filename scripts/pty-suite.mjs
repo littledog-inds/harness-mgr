@@ -62,17 +62,19 @@ export function hoverSteps() {
   const write = (text) => ({ type: 'write', text });
   const move = (col, row) => write(buildSgrMouseSequence({ btn: 35, col, row }));
   const footer = (contains) => ({ type: 'wait_discover', contains });
+  // Truecolor keycaps omit brackets. The ASCII separator distinguishes selection context from hover help.
+  const selection = 'quit  | ';
   const all = 'Filter the list by all.';
   const essential = 'Filter the list by essential.';
   return [
     { type: 'wait_initial' },
     write('2'),
-    footer('[q] quit  | '), // Normal selection context, absent while loading or in a modal.
+    footer(selection),
     move(9, 5), footer(essential),
     move(9, 4), footer(all),
     write('\x1b[17~'), footer(essential),
     write('\x1b[17;2~'), footer(all),
-    write('\x1b[H'), footer('[q] quit  | '), // Home clears keyboard hover.
+    write('\x1b[H'), footer(selection), // Home clears keyboard hover.
     move(112, 4), footer('Press s to change the sort order.'),
     { type: 'hover_chip', labels: ['up to date', ' update'] },
     footer('Available updates. Check versions in Installed.'),
