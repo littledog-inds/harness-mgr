@@ -51,6 +51,7 @@ import {
   terminateAllLiveChildren,
 } from '../../scripts/discover-live-install-qa.mjs';
 import { withoutV8Coverage } from '../../scripts/lib/v8-coverage-env.mjs';
+import { writeFakeBin } from '../helpers/fake-bin.js';
 import { enforceBashPipefail } from '../../src/updater/shell.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -302,6 +303,83 @@ test('buildSandboxEnv isolates all tool/state directories and strips host secret
     verifyStandalone: () => true,
   });
   assert.equal(standaloneCargo, '/usr/bin/cargo');
+});
+
+test('#1383 Aider uses the uv bridge for live installs including WSL', () => {
+  for (const [platform, isWsl] of [['linux', false], ['linux', true], ['darwin', false], ['win32', false]]) {
+    const item = loadDiscoverCatalogForPlatform({ platform, isWsl }).find(it => it.id === 'aider');
+    const mode = classifyExecutionMode(item, platform, { isWsl });
+    assert.equal(mode.mode, 'live-install');
+    assert.equal(mode.installMethod, 'uv tool install aider-chat');
+    assert.deepEqual(neededToolchainsForItem(item, mode), ['uv']);
+  }
+});
+
+test('#1383 missing uv and Python stop live installs but still permit dry runs', async (t) => {
+  const rootParent = makeTempDir();
+  t.after(() => removeSandbox(rootParent));
+  const item = loadDiscoverCatalogForPlatform().find(it => it.id === 'aider');
+  const opts = { platform: process.platform, hostEnv: { PATH: '' }, rootParent, timeoutMs: 30_000, secrets: [] };
+  const result = await exerciseCatalogItem(item, {
+    ...opts, dryRun: false, runCmd: () => assert.fail('must not bootstrap uv'),
+  });
+  assert.equal(result.status, 'failed');
+  assert.equal(result.failure.failureClass, 'missing_prerequisite');
+  assert.match(result.note, /install uv/);
+  assert.doesNotMatch(result.failure.detail, /timed out|did not detect|invalid JSON/);
+  const dry = await exerciseCatalogItem(item, { ...opts, dryRun: true });
+  assert.equal(dry.status, 'dry-run', dry.note);
+  assert.deepEqual(fs.readdirSync(rootParent), []);
+});
+
+test('#1383 Aider tries the pinned wheel when the sandbox rejects the host uv path', async (t) => {
+  const rootParent = makeTempDir();
+  t.after(() => removeSandbox(rootParent));
+  const bin = path.join(rootParent, process.platform === 'win32' ? 'tools%qa' : 'tools\nqa');
+  const uv = writeFakeBin(bin, 'uv');
+  const hostEnv = { PATH: bin };
+  assert.equal(resolveHostToolchainExecutable('uv', { hostEnv }), uv);
+  const item = loadDiscoverCatalogForPlatform().find(it => it.id === 'aider');
+  const calls = [];
+  const result = await exerciseCatalogItem(item, {
+    platform: process.platform, hostEnv, rootParent, timeoutMs: 30_000, dryRun: false, secrets: [],
+    findExec: () => process.execPath,
+    async runCmd(_cmd, args) {
+      calls.push(args);
+      return { code: 1, stdout: '', stderr: '', timedOut: false, json: null };
+    },
+  });
+  assert.equal(calls.length, 1, 'failed pip setup must stop before hm install');
+  assert.ok(calls[0].includes('pip'));
+  assert.ok(calls[0].includes('--require-hashes'));
+  assert.equal(calls[0].at(-1), path.join(REPO_ROOT, '.github', 'tools', 'requirements-uv.txt'));
+  assert.equal(result.failure.failureClass, 'missing_prerequisite');
+});
+
+test('#1383 hm installs and detects Aider through a sandboxed uv wrapper', async (t) => {
+  const rootParent = makeTempDir();
+  t.after(() => removeSandbox(rootParent));
+  const bin = path.join(rootParent, 'runner tools');
+  writeFakeBin(bin, 'uv', {
+    script: process.platform === 'win32'
+      ? '@echo off\r\nif not "%~1 %~2 %~3"=="tool install aider-chat" exit /b 1\r\n> "%UV_TOOL_BIN_DIR%\\aider.cmd" echo @echo aider 1.2.3\r\n'
+      : `#!/bin/sh
+set -eu
+[ "$*" = 'tool install aider-chat' ]
+printf '%s\\n' '#!/bin/sh' 'echo aider 1.2.3' > "$UV_TOOL_BIN_DIR/aider"
+chmod +x "$UV_TOOL_BIN_DIR/aider"
+`,
+  });
+  const item = loadDiscoverCatalogForPlatform().find(it => it.id === 'aider');
+  const result = await exerciseCatalogItem(item, {
+    platform: process.platform, rootParent, timeoutMs: 30_000, dryRun: false, secrets: [],
+    hostEnv: { ...process.env, PATH: bin },
+  });
+  assert.equal(result.status, 'passed', result.failure?.detail);
+  assert.equal(result.checks.statusInstalled, true);
+  assert.equal(result.checks.discoverConsistent, true);
+  assert.equal(result.checks.binaryReachable, true);
+  assert.deepEqual(fs.readdirSync(rootParent), ['runner tools']);
 });
 
 test('#1387 gopls needs runner Go for live installs on macOS, Windows, Linux and WSL', () => {
@@ -1326,13 +1404,18 @@ test('#1385 BasedPyright uses the sandbox uv bridge and requires both discovery 
 
 test('#1385 live LSP shard prepares a pinned uv before hm can build it from source', {
   skip: process.platform === 'win32' && 'requires POSIX bash to simulate runner environments',
-}, () => {
+}, (t) => {
   const wf = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'discover-live-install.yml'), 'utf8');
   const shard = wf.split('Run Discovery live install QA shard')[1].split('run: |')[1].split('\n      - name:')[0];
   // Exercise the actual Bash branch offline. No host uv, Python or Node on PATH.
+  const venv = makeTempDir('qa tools ');
+  t.after(() => removeSandbox(venv));
+  for (const dir of ['bin', 'Scripts']) {
+    writeFakeBin(path.join(venv, dir), 'python', { script: '#!/bin/sh\necho "python $*"\nexit "$PIP_EXIT"\n' });
+  }
   const stubs = `
     PATH=/empty
-    mktemp() { echo '/tmp/qa tools'; }
+    mktemp() { echo "$VENV"; }
     python3() { echo "venv $*"; }
     python() { echo "python $*"; }
     node() {
@@ -1343,27 +1426,33 @@ test('#1385 live LSP shard prepares a pinned uv before hm can build it from sour
       fi
     }
   `;
-  const run = (os, dryRun = 'false', hasUv = false, category = 'lsps', only = 'lsp-basedpyright') => execFileSync('/bin/bash', [
+  const run = (os, dryRun = 'false', hasUv = false, category = 'lsps', only = 'lsp-basedpyright', pipExit = '0') => execFileSync('/bin/bash', [
     '-c', stubs + (hasUv ? 'uv() { :; }\n' : '') + shard,
   ], {
     shell: false, encoding: 'utf8', cwd: REPO_ROOT,
     env: { NODE: process.execPath, RUNNER_OS: os, RUNNER_TEMP: '/tmp', GITHUB_STEP_SUMMARY: 'summary', PLATFORM_LABEL: os,
       BUCKET_CATEGORY: category, BUCKET_SHARD: '1/1', BUCKET_SLUG: category, INPUT_DRY_RUN: dryRun,
-      INPUT_ONLY: category === 'lsps' ? only : '' },
+      INPUT_ONLY: only, VENV: venv, PIP_EXIT: pipExit },
   }).trim().split('\n');
   assert.match(run('Linux', 'false', false, 'lsps', 'lsp-typescript').join('\n'), /^node \/empty .* --only lsp-typescript$/);
   assert.equal(run('Linux', 'false', false, 'lsps', 'lsp-typescript, LSP-RUFF').length, 3);
   assert.equal(run('Linux', 'false', false, 'lsps', '').length, 3);
+  const failed = run('Linux', 'false', false, 'harnesses', 'aider', '1');
+  assert.match(failed[2], /^::warning::/);
+  assert.match(failed[3], /^node \/empty .* --only aider$/);
   for (const os of ['Linux', 'macOS', 'Windows']) {
     const lines = run(os);
     assert.equal(lines.length, 3);
-    assert.equal(lines[0], `${os === 'Windows' ? 'python' : 'venv'} -m venv /tmp/qa tools`);
+    assert.equal(lines[0], `${os === 'Windows' ? 'python' : 'venv'} -m venv ${venv}`);
     assert.equal(lines[1], 'python -m pip install --require-hashes --only-binary=:all: -r .github/tools/requirements-uv.txt');
-    assert.ok(lines[2].startsWith(`node /tmp/qa tools/${os === 'Windows' ? 'Scripts' : 'bin'}:/empty scripts/discover-live-install-qa.mjs `));
+    assert.ok(lines[2].startsWith(`node ${venv}/${os === 'Windows' ? 'Scripts' : 'bin'}:/empty scripts/discover-live-install-qa.mjs `));
     assert.ok(lines[2].endsWith('--only lsp-basedpyright'));
+    const aider = run(os, 'false', false, 'harnesses', 'aider');
+    assert.deepEqual(aider.slice(0, 2), lines.slice(0, 2));
+    assert.ok(aider[2].endsWith('--only aider'));
     assert.match(run(os, 'true').join('\n'), /^node \/empty .* --dry-run$/);
     assert.match(run(os, 'false', true).join('\n'), /^node \/empty /);
-    assert.match(run(os, 'false', false, 'apps').join('\n'), /^node \/empty /);
+    assert.match(run(os, 'false', false, 'apps', '').join('\n'), /^node \/empty /);
   }
 });
 
@@ -1390,4 +1479,19 @@ test('discover-live-install.yml workflow defines cross-OS sharded matrix, workfl
   assert.match(steps[setup], /inputs\.dry_run != true/);
   assert.match(steps[setup], /go-version: 'stable'/);
   assert.match(steps[setup], /cache: false/);
+});
+
+test('#1383 live install workflow provides hash-checked uv wheels only when needed', () => {
+  const wf = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'discover-live-install.yml'), 'utf8');
+  const setup = wf.slice(wf.indexOf('args+=(--dry-run)'), wf.indexOf('node scripts/discover-live-install-qa.mjs'));
+  assert.match(setup, /elif .*harnesses.*! command -v uv/);
+  assert.match(setup, /python_cmd=python\s+bin_dir=Scripts/);
+  assert.match(setup, /python_cmd=python3\s+bin_dir=bin/);
+  // With set -e, each operation must be guarded so unrelated installs still run on setup failure.
+  assert.ok(setup.includes('if uv_dir="$(mktemp -d)" &&'));
+  assert.ok(setup.includes('"$python_cmd" -m venv "$uv_dir" &&'));
+  assert.deepEqual(setup.split('\n').filter(line => line.includes('pip install')).map(line => line.trim()), [
+    '"$uv_dir/$bin_dir/python" -m pip install --require-hashes --only-binary=:all: -r .github/tools/requirements-uv.txt',
+  ]);
+  assert.match(setup, /requirements-uv\.txt\s+then\s+export PATH="\$uv_dir\/\$bin_dir:\$PATH"\s+else\s+echo "::warning::[^"]+"\s+fi\s+fi\s*$/);
 });

@@ -132,7 +132,7 @@ jobs:
           needs_uv=false
           if [ "${INPUT_DRY_RUN:-false}" = "true" ]; then
             args+=(--dry-run)
-          elif [[ "$BUCKET_CATEGORY" == lsps ]] && ! command -v uv >/dev/null; then
+          elif [[ "$BUCKET_CATEGORY" =~ ^(harnesses|utilities|mcps|lsps)$ ]] && ! command -v uv >/dev/null; then
             needs_uv=$(node --input-type=module -e '
               import { parseDiscoverLiveArgs, neededToolchainsForItem } from "./scripts/discover-live-install-qa.mjs";
               import { loadDiscoverCatalogForPlatform, filterAndShardCatalog, classifyExecutionMode } from "./scripts/lib/discover-live-core.mjs";
@@ -142,17 +142,23 @@ jobs:
             ' -- "${args[@]}")
           fi
           if [[ "$needs_uv" == true ]]; then
-            # Bridge uv into LSP sandboxes before the per-item timeout starts.
+            # Bridge uv into item sandboxes before the per-item timeout starts.
             # Otherwise hm can spend the entire budget building uv via Cargo.
-            venv=$(mktemp -d)
             if [[ "$RUNNER_OS" == Windows ]]; then
-              python -m venv "$venv"
-              export PATH="$venv/Scripts:$PATH"
+              python_cmd=python
+              bin_dir=Scripts
             else
-              python3 -m venv "$venv"
-              export PATH="$venv/bin:$PATH"
+              python_cmd=python3
+              bin_dir=bin
             fi
-            python -m pip install --require-hashes --only-binary=:all: -r .github/tools/requirements-uv.txt
+            if uv_dir="$(mktemp -d)" &&
+              "$python_cmd" -m venv "$uv_dir" &&
+              "$uv_dir/$bin_dir/python" -m pip install --require-hashes --only-binary=:all: -r .github/tools/requirements-uv.txt
+            then
+              export PATH="$uv_dir/$bin_dir:$PATH"
+            else
+              echo "::warning::Could not set up uv for the shard. Live QA will try the pinned wheel per item when needed."
+            fi
           fi
           node scripts/discover-live-install-qa.mjs "${args[@]}"
 
