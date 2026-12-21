@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { removeArtifactCheckedSync } from '../checked-removal.js';
 import { IS_WIN } from '../platform.js';
 import { isMissingPathError } from '../fs-safe.js';
 
@@ -81,9 +82,10 @@ export function cleanLeftoverArtifacts(artifacts, opts = {}) {
   const errors = [];
   const removedPaths = [];
 
+  const wslMode = typeof opts?.isWsl === 'boolean' ? opts.isWsl : process.env.HM_WSL_BRIDGED === '1';
   for (const item of plan.toRemove) {
     try {
-      fs.rmSync(item.path, { recursive: item.isDirectory, force: true });
+      removeArtifactCheckedSync(item.path, { isDirectory: Boolean(item.isDirectory), isWsl: wslMode, mountsText: opts?.mountsText });
       removedCount++;
       freedBytes += item.sizeBytes || 0;
       removedPaths.push(item.path);

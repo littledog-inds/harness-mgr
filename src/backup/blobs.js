@@ -1,5 +1,6 @@
 // Single-FD TOCTOU-safe file reads, atomic 0600 writes, and gzip blob verification/storage.
 
+import { isPathOrSubtreeWindowsMountInWsl } from '../checked-removal.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { ownFd } from '../file-lock.js';
@@ -110,6 +111,7 @@ export async function writeFileAtomicSecureAsync(destPath, data, mode = 0o600) {
  * Single-FD TOCTOU-safe bounded file reader (`O_RDONLY | O_NOFOLLOW | O_NONBLOCK` where available).
  */
 export function readFileSingleFdForBackup(filePath, maxBytes = MAX_FILE_BYTES, expectId = null) {
+  if (isPathOrSubtreeWindowsMountInWsl(filePath, { checkSubtree: false })) return { status: 'skip', reason: 'read-error' };
   if (!fs.constants.O_NOFOLLOW) {
     let lst;
     try {
@@ -191,6 +193,7 @@ export function readFileSingleFdForBackup(filePath, maxBytes = MAX_FILE_BYTES, e
 }
 
 export async function readFileSingleFdForBackupAsync(filePath, maxBytes = MAX_FILE_BYTES, expectId = null) {
+  if (isPathOrSubtreeWindowsMountInWsl(filePath, { checkSubtree: false })) return { status: 'skip', reason: 'read-error' };
   if (!fs.constants.O_NOFOLLOW) {
     let lst;
     try {
@@ -284,6 +287,7 @@ export function readBlobGzBytes(storeDir, expectedSha256, maxBytes = MAX_FILE_BY
     return { ok: false, code: 'ECORRUPT', error: 'Invalid blob SHA-256 format' };
   }
   const blobPath = path.join(storeDir, 'blobs', `${expectedSha256}.gz`);
+  if (isPathOrSubtreeWindowsMountInWsl(blobPath, { checkSubtree: false })) return { ok: false, code: 'EACCES', reason: 'read-error', error: `Refused Windows-backed WSL mount for blob ${expectedSha256}` };
   const readCap = maxBytes + 128 * 1024;
   const openFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
   try {
@@ -339,6 +343,7 @@ export async function readBlobGzBytesAsync(storeDir, expectedSha256, maxBytes = 
     return { ok: false, code: 'ECORRUPT', error: 'Invalid blob SHA-256 format' };
   }
   const blobPath = path.join(storeDir, 'blobs', `${expectedSha256}.gz`);
+  if (isPathOrSubtreeWindowsMountInWsl(blobPath, { checkSubtree: false })) return { ok: false, code: 'EACCES', reason: 'read-error', error: `Refused Windows-backed WSL mount for blob ${expectedSha256}` };
   const readCap = maxBytes + 128 * 1024;
   const openFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
   let fh = null;

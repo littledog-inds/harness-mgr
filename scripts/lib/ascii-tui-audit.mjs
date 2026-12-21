@@ -1,6 +1,9 @@
 // Walk every TUI screen of an `--ascii --no-color` remote session (#510).
 // Read-only: it opens views and closes them again; it never confirms an action.
 
+// Allow up to 3 seconds of extra settling at the smoke runner's default 120 ms interval.
+const SETTLE_RETRIES = 25;
+
 const TAB_STEPS = Object.freeze([
   Object.freeze({ label: 'installed-simple', keys: ['1'] }),
   Object.freeze({ label: 'installed-full', keys: ['V'] }),
@@ -58,7 +61,7 @@ export async function auditAsciiScreens({ call, findViolation, settle = async ()
     let shot = await call('screen', {});
     // The screen reports the last rendered modal, while state reports the live one.
     // Allow a slow render to catch up without replaying a key or accepting a wrong modal.
-    for (let retry = 0; retry < 3; retry++) {
+    for (let retry = 0; retry < SETTLE_RETRIES; retry++) {
       if (!expectedModal || shot?.activeModal === expectedModal) break;
       if ((await call('state', {}))?.activeModal !== expectedModal) break;
       await settle();

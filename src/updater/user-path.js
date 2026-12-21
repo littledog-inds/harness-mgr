@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { isPathOrSubtreeWindowsMountInWsl } from '../checked-removal.js';
 import { IS_WIN } from '../platform.js';
 import { runStreamingCommand } from './runner.js';
 
@@ -167,6 +168,12 @@ export async function addDirToUserPath(dir, onLine = () => {}, opts = {}) {
     const { profilePath, legacyFishPath, shellName } = /** @type {NonNullable<ReturnType<typeof resolveUserPathProfile>>} */ (
       resolveUserPathProfile({ isWin: false, ...(opts.env ? { env: opts.env } : {}), ...(opts.homeDir ? { homeDir: opts.homeDir } : {}) })
     );
+    const mountOpts = { isWsl: opts.isWsl, mountsText: opts.mountsText, checkSubtree: false };
+    if (isPathOrSubtreeWindowsMountInWsl(profilePath, mountOpts) || isPathOrSubtreeWindowsMountInWsl(path.dirname(profilePath), mountOpts)) {
+      const errMsg = `Refusing to modify shell profile on a Windows-backed WSL mount: ${profilePath}`;
+      onLine(errMsg, true);
+      return { ok: false, code: 1, error: errMsg };
+    }
     const exportLine =
       shellName === 'fish' ? `fish_add_path ${fishSingleQuote(safeDir)}` : `export PATH="$PATH":${posixSingleQuote(safeDir)}`;
     if (legacyFishPath) {

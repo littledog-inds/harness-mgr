@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { buildWslHarnessUpdateInvocation } from '../wsl-mount-guard.js';
 import { wrapBashPipefail } from './shell.js';
 import {
   isNpmGlobalArgs,
@@ -104,6 +105,11 @@ export async function installDiscoverHarness(harness, onLine, opts = {}) {
     onLine(`[${harness.name}] ${inst?.label || 'No automated install command available.'}`, false);
     return { ok: false, skipped: true };
   }
+  if (process.env.HM_WSL_BRIDGED === '1' || opts.enforceWslPackageGuard) {
+    const { enforceBridgedWslInstallGuard } = await import('../cli/wsl-bridge.js');
+    const guardRes = await enforceBridgedWslInstallGuard(inst, onLine, opts);
+    if (guardRes) return guardRes;
+  }
   const runCmd = approvedRunner(opts, onLine);
   const res = await runActionWithTlsDiagnostics(inst, onLine, opts, runCmd);
   return attachHarnessAllowScriptsFallback(res, inst, harness);
@@ -137,12 +143,8 @@ export async function updateWslHarness(wslHarness, onLine, opts = {}) {
     onLine(`[WSL:${wslHarness.distro}] WSL executable could not be resolved in System32.`, true);
     return { ok: false, error: 'WSL executable could not be resolved in System32' };
   }
-  return runActionWithTlsDiagnostics(
-    { cmd: wslExe, args: ['-d', wslHarness.distro, '--', 'bash', '-lc', wrapBashPipefail(cmdStr)] },
-    onLine,
-    { signal: opts.signal, emitFailureHint: opts.emitFailureHint },
-    runCmd
-  );
+  const inv = buildWslHarnessUpdateInvocation(wslHarness.distro, wrapBashPipefail(cmdStr), { ...opts, wslExe });
+  return runActionWithTlsDiagnostics({ cmd: inv.cmd, args: inv.args }, onLine, inv.runOpts, runCmd);
 }
 
 /**

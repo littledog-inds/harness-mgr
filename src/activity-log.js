@@ -8,6 +8,7 @@ import { writeFileAtomic } from './fs-safe.js';
 import { createdFileId } from './backup-created-file.js';
 import { acquireWriterLock, retryWinTransient } from './file-lock.js';
 import { IS_WIN } from './platform.js';
+import { isPathOrSubtreeWindowsMountInWsl } from './checked-removal.js';
 import { redactSensitiveOutput } from './redaction.js';
 
 export const ACTIVITY_LOG_FILENAME = 'activity.jsonl';
@@ -264,12 +265,15 @@ function unsafeTargetError(message) {
  * Open activity.jsonl on ONE descriptor and validate that descriptor (never the path) before any read or write.
  *
  * @param {string} filePath
- * @param {{ write?: boolean }} [opts]
+ * @param {{ write?: boolean, isWsl?: boolean, mountsText?: string | null }} [opts]
  * @returns {{ fd: number, size: number }}
  * @feature config-writes
  * @boundary Opens activity.jsonl with O_NOFOLLOW on a single descriptor and fstat-validates it (regular file, single link, owned by the current user, mode 0600) so symlinks, FIFOs, and hard links are refused without a check-then-use race.
  */
-function openActivityFd(filePath, { write = false } = {}) {
+function openActivityFd(filePath, { write = false, isWsl = undefined, mountsText = undefined } = {}) {
+  if (write && isPathOrSubtreeWindowsMountInWsl(filePath, { isWsl, mountsText, checkSubtree: false })) {
+    throw unsafeTargetError('activity log path resides on a Windows-backed WSL mount');
+  }
   const C = fs.constants;
   const noFollow = typeof C.O_NOFOLLOW === 'number' ? C.O_NOFOLLOW : 0;
   const nonBlock = typeof C.O_NONBLOCK === 'number' ? C.O_NONBLOCK : 0;
@@ -357,7 +361,7 @@ function serializeBounded(entries) {
  * Append one redacted record. Never throws: a failed append must not fail the command that produced it.
  *
  * @param {unknown} rawEntry
- * @param {{ configDir?: string, homeDir?: string, enabled?: boolean, config?: Record<string, unknown> | null, now?: number, lockWaitMs?: number, platform?: string }} [opts]
+ * @param {{ configDir?: string, homeDir?: string, enabled?: boolean, config?: Record<string, unknown> | null, now?: number, lockWaitMs?: number, platform?: string, isWsl?: boolean, mountsText?: string | null }} [opts]
  * @returns {{ ok: boolean, written: boolean, reason?: string, code?: string | null, entry?: import('./types.js').ActivityEntry, path?: string }}
  * @feature config-writes
  * @boundary Appends one redacted JSON line to <configDir>/activity.jsonl through a single O_APPEND|O_NOFOLLOW descriptor (0600), and while holding an O_EXCL writer lock atomically rewrites the file when it would exceed 500 entries or 512 KiB; writes nothing when activityLogEnabled is false.
@@ -373,6 +377,10 @@ export function appendActivity(rawEntry, opts = {}) {
     if (!isActivityLogEnabled(opts)) return { ok: true, written: false, reason: 'disabled', entry };
 
     const filePath = getActivityLogPath(opts);
+    const wslMountOpts = { isWsl: opts.isWsl, mountsText: opts.mountsText, checkSubtree: false };
+    if (isPathOrSubtreeWindowsMountInWsl(filePath, wslMountOpts) || isPathOrSubtreeWindowsMountInWsl(path.dirname(filePath), wslMountOpts)) {
+      return { ok: false, written: false, reason: 'unsafe-target', code: 'EUNSAFE' };
+    }
     fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
     const isWin = opts.platform ? opts.platform === 'win32' : IS_WIN;
     releaseLock = acquireWriterLock(`${filePath}.lock`, { waitMs: opts.lockWaitMs, isWin });
@@ -380,7 +388,7 @@ export function appendActivity(rawEntry, opts = {}) {
     // their file I/O: a rename after a fallback append could otherwise discard that record.
     releaseWrite = acquireWriterLock(`${filePath}.write.lock`, { waitMs: opts.lockWaitMs, isWin, requireDeadOwner: true });
     if (!releaseWrite) return { ok: false, written: false, reason: 'write-failed', code: 'EBUSY' };
-    const opened = retryWinTransient(() => openActivityFd(filePath, { write: true }), isWin);
+    const opened = retryWinTransient(() => openActivityFd(filePath, { write: true, isWsl: opts.isWsl, mountsText: opts.mountsText }), isWin);
     fd = opened.fd;
 
     const existingText = readFdText(fd, opened.size);

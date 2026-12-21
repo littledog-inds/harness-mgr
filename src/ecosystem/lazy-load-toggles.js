@@ -9,6 +9,7 @@ import path from 'node:path';
 import { readFileBoundedSingleFd } from '../diff.js';
 import { lstatSafe, writeFileAtomic } from '../fs-safe.js';
 import { normalizeFsPath } from '../platform.js';
+import { isPathOrSubtreeWindowsMountInWsl } from '../checked-removal.js';
 import { MAX_ECO_READ_BYTES, isRemoteOrWslUncPath, resolveLocalPathSafe } from './shared.js';
 import { parseMdcFrontmatter, splitFrontmatter } from '../parsers/frontmatter.js';
 import { findTopLevelYamlKeySpan, yamlQuote } from '../parsers/yaml.js';
@@ -382,6 +383,8 @@ export function planClaudeSkillLazyLoad(skillPath, opts = {}) {
  *   configDir?: string,
  *   homeDir?: string,
  *   extraAllowedRoots?: string[],
+ *   isWsl?: boolean,
+ *   mountsText?: string | null,
  *   signal?: AbortSignal | null,
  *   invokeBackup?: (action: string, targets: string[], opts: any) => Promise<any>,
  * }} [opts]
@@ -405,6 +408,12 @@ export async function applyFrontmatterToggle(plan, opts = {}) {
 
   const verifyOriginal = () => {
     opts.signal?.throwIfAborted();
+    if (
+      isPathOrSubtreeWindowsMountInWsl(targetPath, { isWsl: opts.isWsl, mountsText: opts.mountsText }) ||
+      isPathOrSubtreeWindowsMountInWsl(targetDir, { isWsl: opts.isWsl, mountsText: opts.mountsText, checkSubtree: false })
+    ) {
+      throw new Error(`Refused to modify Windows-backed WSL path: ${targetPath}`);
+    }
     const st = lstatSafe(targetPath);
     if (!st?.isFile() || st.isSymbolicLink()) throw new Error('Target is no longer a regular local file.');
     if (plan.beforeStat && (st.dev !== plan.beforeStat.dev || st.ino !== plan.beforeStat.ino)) {

@@ -32,6 +32,7 @@ import {
   splitShellSegments,
   killProcessTree,
   expectedWslShutdownDryRunExit,
+  queriesRealWsl,
   buildExecutionMatrix,
   validateMatrixFilters,
   runExecutionMatrix,
@@ -828,7 +829,12 @@ test('cli-matrix-373 review P2#4 / P2#11: wsl dry-run exit follows the platform;
   assert.deepEqual(byId.get('invalid:remote:--cols= (empty value)').args, ['remote', 'info', '--cols=']);
 
   const missingValueCases = cases.filter((c) => / \((?:missing|empty) value\)$/.test(c.id));
-  assert.equal(missingValueCases.length, meta.valueFlags.size * 2);
+  assert.ok(byId.has('invalid:refresh:--wsl without --all (conflict)'));
+  assert.deepEqual(byId.get('invalid:update:--wsl= (empty value)').args, ['update', '--wsl=']);
+  for (const flag of meta.valueFlags) {
+    const forms = missingValueCases.filter((c) => c.args.at(-1).replace(/=$/, '') === flag);
+    assert.deepEqual(forms.map((c) => c.args.at(-1)), flag === '--wsl' ? ['--wsl='] : [flag, `${flag}=`]);
+  }
   for (const c of missingValueCases) {
     const flag = c.args.at(-1).replace(/=$/, '');
     const spec = meta.commandSpecs.find((s) => s.name === c.args[0]);
@@ -1027,6 +1033,17 @@ test('cli-matrix-373 R2 P1#1 / R3 P1#1+#3: repair --all is always skipped unless
   assert.equal(res.checks[0].status, 'skip');
   assert.equal(res.checks[0].exitCode, null);
   assert.match(res.checks[0].message, /OS-level host isolation/);
+});
+
+test('#638: the Windows matrix guards both forms of the WSL distro option', () => {
+  for (const flags of [['--wsl'], ['--wsl', 'Ubuntu'], ['--wsl=Ubuntu']]) {
+    assert.equal(queriesRealWsl('update', ['update', 'claude', ...flags, '--dry-run']), true);
+  }
+  assert.equal(queriesRealWsl('update', ['update', 'claude', '--dry-run']), false);
+  const meta = extractCliMetadataFromSource(REPO_ROOT);
+  const cases = buildExecutionMatrix(meta, PLACEHOLDER_SANDBOX, { platform: 'win32' });
+  const empty = cases.find((c) => c.id === 'invalid:update:--wsl= (empty value)');
+  assert.equal(empty.skipReason ?? null, null);
 });
 
 test('cli-matrix-373 R2 P1#2: Windows wsl cases skip real WSL unless --allow-real-wsl is passed', () => {

@@ -45,7 +45,7 @@ import {
 
 export function listBackupSnapshots(opts = {}) {
   const storeDir = getBackupStoreDir(opts);
-  const dirs = validateBackupStoreDirs(storeDir, { create: false });
+  const dirs = validateBackupStoreDirs(storeDir, { create: false, isWsl: opts?.isWsl, mountsText: opts?.mountsText });
   if (!dirs.ok) return dirs;
   if (!dirs.exists) {
     return {
@@ -100,7 +100,7 @@ export async function listBackupSnapshotsAsync(opts = {}) {
     return { ok: false, code: 'EABORTED', error: 'Backup list cancelled' };
   }
   const storeDir = getBackupStoreDir(opts);
-  const dirs = validateBackupStoreDirs(storeDir, { create: false });
+  const dirs = validateBackupStoreDirs(storeDir, { create: false, isWsl: opts?.isWsl, mountsText: opts?.mountsText });
   if (!dirs.ok) return dirs;
   if (!dirs.exists) {
     return {
@@ -164,7 +164,7 @@ export function findUndoBackupSnapshot(opts = {}) {
 
 export function getBackupSnapshot(id, opts = {}) {
   const storeDir = getBackupStoreDir(opts);
-  const dirs = validateBackupStoreDirs(storeDir, { create: false });
+  const dirs = validateBackupStoreDirs(storeDir, { create: false, isWsl: opts?.isWsl, mountsText: opts?.mountsText });
   if (!dirs.ok) return dirs;
   const resolved = resolveRefInStore(dirs, id, loadAllSnapshotsDetailed, opts);
   if (!resolved.ok) return resolved;
@@ -183,7 +183,7 @@ export async function getBackupSnapshotAsync(id, opts = {}) {
     return { ok: false, code: 'EABORTED', error: 'Backup read cancelled' };
   }
   const storeDir = getBackupStoreDir(opts);
-  const dirs = validateBackupStoreDirs(storeDir, { create: false });
+  const dirs = validateBackupStoreDirs(storeDir, { create: false, isWsl: opts?.isWsl, mountsText: opts?.mountsText });
   if (!dirs.ok) return dirs;
   const resolved = await resolveRefInStoreAsync(dirs, id, loadAllSnapshotsDetailedAsync, opts);
   if (!resolved.ok) return resolved;

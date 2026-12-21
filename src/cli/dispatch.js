@@ -27,6 +27,7 @@ import {
   validateFormatOption,
   validateInvocation,
 } from './safety.js';
+import { WSL_BRIDGED_COMMANDS, WSL_TARGETED_COMMANDS } from './shared/wsl-args.js';
 
 export { resolveUpdateRoute } from './safety.js';
 import {
@@ -192,6 +193,9 @@ export function analyzeStartup(parsed) {
   // Previews, update checks, and usage errors must never migrate legacy directories, even from deep inside a handler.
   const isUpdateCheck = (resolvedCmdName === 'update' || resolvedCmdName === 'update-node') && flags.has('--check');
   const isReproReadOnly = resolvedCmdName === 'repro' && !isMetaHelpOrVersion;
+  const isWslTargetedInvocation = Boolean(
+    resolvedCmdName && WSL_TARGETED_COMMANDS.has(resolvedCmdName) && flags.has('--wsl') && !isMetaHelpOrVersion
+  );
   const isReadOnlyInvocation =
     flags.has('--dry-run') ||
     flags.has('-n') ||
@@ -214,7 +218,8 @@ export function analyzeStartup(parsed) {
     isIsolatedRemote ||
     isSetupReadOnly ||
     isTelemetryReadOnly ||
-    isBackupRedactedExport;
+    isBackupRedactedExport ||
+    isWslTargetedInvocation;
   const isPureVersionFastPath = isVersionRequest && !isHelpRequest && startupError === null;
 
   const willLaunchTui =
@@ -235,6 +240,7 @@ export function analyzeStartup(parsed) {
     !isMetaHelpOrVersion &&
     !willLaunchTui &&
     (!cmd ||
+      isWslTargetedInvocation ||
       (resolvedCmdName !== null &&
         (SIGNAL_AWARE_COMMANDS.has(resolvedCmdName) ||
           (resolvedCmdName === 'skills' && ['remove', 'replace', 'keep'].includes(positional[0])) ||
@@ -258,6 +264,7 @@ export function analyzeStartup(parsed) {
     isProjectDoctorFastPath,
     isMcpServerReadOnly,
     isRemoteServeStdio,
+    isWslTargetedInvocation,
     shouldSkipConfigLoad,
     isPureVersionFastPath,
     willLaunchTui,
@@ -483,13 +490,23 @@ export async function dispatchCommand(ctx, cmd, { dumbTerminal, willLaunchTui, s
   }
   ctx.debugLog('dispatch', { command: spec.name, positionalCount: positional.length, flags: [...flags] });
 
-  // A self-update runs its own check afterwards.
-  await warnOnPathShadow(ctx, updateRoute?.self ? 'self-update' : spec.name);
+  // WSL-bridged commands run natively inside the target WSL distro without touching host state (#638).
+  if (flags.has('--wsl') && WSL_BRIDGED_COMMANDS.has(spec.name)) {
+    const { runWslBridgeCommand } = await import('./wsl-bridge.js');
+    await runWslBridgeCommand(spec.name, ctx);
+    return;
+  }
+
+  // A self-update runs its own check afterwards; WSL-targeted installs/updates never scan host PATH.
+  const isWslTargeted = flags.has('--wsl') && WSL_TARGETED_COMMANDS.has(spec.name);
+  if (!isWslTargeted) {
+    await warnOnPathShadow(ctx, updateRoute?.self ? 'self-update' : spec.name);
+  }
   const isConfigTelemetryOff =
     spec.name === 'config' &&
     ['telemetry', 'telemetryenabled', 'telemetry-enabled'].includes(String(positional[0] || '').toLowerCase()) &&
     ['off', 'false'].includes(String(positional[1] || '').toLowerCase());
-  if (!isConfigTelemetryOff) {
+  if (!isConfigTelemetryOff && !isWslTargeted) {
     maybeRecordCliTelemetry(spec.name);
   }
 

@@ -3,6 +3,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { isPathOrSubtreeWindowsMountInWsl } from '../../checked-removal.js';
 import { FIX_TIERS, isRemoteOrWslUncPathLocal, isWslUncPathLocal } from './shared.js';
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -39,6 +40,9 @@ export function planAuthPermsFix(item, opts = {}) {
   }
 
   const resolved = path.resolve(targetPath);
+  if (isPathOrSubtreeWindowsMountInWsl(resolved, { isWsl: opts.isWsl, mountsText: opts.mountsText, checkSubtree: false })) {
+    return { ...base, ok: false, status: 'failed', error: 'Refusing to chmod credential file on a Windows-backed WSL mount' };
+  }
   const noFollow = typeof fsOps.constants?.O_NOFOLLOW === 'number' ? fsOps.constants.O_NOFOLLOW : 0;
   const nonBlock = typeof fsOps.constants?.O_NONBLOCK === 'number' ? fsOps.constants.O_NONBLOCK : 0;
   const flags = (fsOps.constants?.O_RDONLY ?? 0) | noFollow | nonBlock;
@@ -102,6 +106,9 @@ export function applyAuthPermsFix(plan, opts = {}) {
     };
   }
   const resolved = path.resolve(plan.targetPath);
+  if (isPathOrSubtreeWindowsMountInWsl(resolved, { isWsl: opts.isWsl, mountsText: opts.mountsText, checkSubtree: false })) {
+    return { ...plan, ok: false, status: 'failed', error: 'Refusing to chmod credential file on a Windows-backed WSL mount' };
+  }
   const noFollow = typeof fsOps.constants?.O_NOFOLLOW === 'number' ? fsOps.constants.O_NOFOLLOW : 0;
   const nonBlock = typeof fsOps.constants?.O_NONBLOCK === 'number' ? fsOps.constants.O_NONBLOCK : 0;
   const flags = (fsOps.constants?.O_RDONLY ?? 0) | noFollow | nonBlock;

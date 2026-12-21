@@ -427,7 +427,11 @@ export function generateZshCompletion() {
     if (!meta || (cmdName && Array.isArray(meta.booleanOnCommands) && meta.booleanOnCommands.includes(cmdName))) {
       return `'${base}'`;
     }
-    if (meta.optionalOnCommands?.includes(cmdName)) return `'${base}::file:_files'`;
+    if (meta.optionalOnCommands?.includes(cmdName)) {
+      return meta.kind === 'path' || meta.flag === '--diff'
+        ? `'${base}::file:_files'`
+        : `'${base}::${escZsh(zshLabelForMeta(meta))}: '`;
+    }
     const choices = resolveValueFlagChoices(meta, cmdName);
     if (choices && choices.length > 0) {
       return `'${base}:${escZsh(zshLabelForMeta(meta))}:(${choices.join(' ')})'`;
@@ -511,8 +515,9 @@ export function generateFishCompletion() {
       meta && !(cmdName && Array.isArray(meta.booleanOnCommands) && meta.booleanOnCommands.includes(cmdName))
     );
     let value = '';
-    if (meta?.optionalOnCommands?.includes(cmdName)) value = ' -F';
-    else if (takesValue) {
+    if (meta?.optionalOnCommands?.includes(cmdName)) {
+      value = meta.kind === 'path' || meta.flag === '--diff' ? ' -F' : '';
+    } else if (takesValue) {
       const choices = resolveValueFlagChoices(meta, cmdName);
       if (choices && choices.length > 0) value = ` -x -a '${esc(choices.join(' '))}'`;
       else if (meta.kind === 'dir' || meta.kind === 'path') value = ' -r -F';

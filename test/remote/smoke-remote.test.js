@@ -642,12 +642,19 @@ test('smoke sandbox confines discovery to its own fixture even with inherited pr
       HM_DISABLE_HOST_DISCOVERY: '0',
       Hm_Sandbox_Root: os.tmpdir(),
       HM_SANDBOX_PROBES: '1',
+      Hm_Wsl_Bridged: '1',
+      HM_WSL_BRIDGE_PIPED: '1',
+      Hm_No_Auto_Backup: '0',
       HM_REPRO_OVERLAY: 'host.json',
     });
     assert.equal(env.HM_DISABLE_HOST_DISCOVERY, '1');
     assert.equal(env.HM_SANDBOX_ROOT, fixture.rootDir);
     assert.equal(env.Hm_Sandbox_Root, undefined);
     assert.equal(env.HM_SANDBOX_PROBES, undefined);
+    assert.equal(env.Hm_Wsl_Bridged, undefined);
+    assert.equal(env.HM_WSL_BRIDGE_PIPED, undefined);
+    assert.equal(env.Hm_No_Auto_Backup, undefined);
+    assert.equal(env.HM_NO_AUTO_BACKUP, '1');
     assert.equal(env.HM_REPRO_OVERLAY, undefined);
   } finally {
     fixture.cleanup();
@@ -818,6 +825,7 @@ test('smoke-remote.mjs --sandbox runs end-to-end, isolates HM_BACKUP_DIR & CODEX
   try {
     const sandboxRunEnv = {
       ...process.env,
+      HM_WSL_BRIDGED: '1',
       HM_BACKUP_DIR: hostBackupSentinelDir,
       CODEX_HOME: hostCodexSentinelDir,
       HM_CONFIG_DIR: hostCfgSentinelDir,

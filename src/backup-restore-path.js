@@ -10,6 +10,7 @@ import {
   hasWindowsReservedDeviceSegment,
   isWindowsReservedDeviceName,
 } from './win-device-names.js';
+import { isPathOrSubtreeWindowsMountInWsl } from './checked-removal.js';
 
 const windows = process.platform === 'win32';
 
@@ -50,7 +51,7 @@ elseif ($item.LinkType -eq 'SymbolicLink') {
 }
 
 /** Start at a physical root. Capture the closest existing parent for the write worker. */
-export function inspectRestorePath(root, file, recovering = false, realRoot = realpathPhysical(root), linkEntries = new Map()) {
+export function inspectRestorePath(root, file, recovering = false, realRoot = realpathPhysical(root), linkEntries = new Map(), mountOpts = undefined) {
   const relative = path.relative(root, file);
   if (!relative || relative.split(path.sep).includes('..') || path.isAbsolute(relative)) throw restoreConflict();
   const relativeParts = relative.split(path.sep);
@@ -66,6 +67,9 @@ export function inspectRestorePath(root, file, recovering = false, realRoot = re
   }
   let parent = realRoot;
   while (!fs.lstatSync(parent, { throwIfNoEntry: false })) parent = path.dirname(parent);
+  if (isPathOrSubtreeWindowsMountInWsl(parent, { ...mountOpts, checkSubtree: false })) {
+    throw Object.assign(new Error('Refused to restore onto a Windows-backed WSL mount'), { code: 'EACCES' });
+  }
   const parts = path.relative(parent, path.join(realRoot, relative)).split(path.sep);
   const hostPrefixLen = Math.max(0, parts.length - relativeParts.length);
   let stat = fs.lstatSync(parent, { bigint: true });
@@ -74,6 +78,9 @@ export function inspectRestorePath(root, file, recovering = false, realRoot = re
     const anchor = { path: parent, ...identity(stat) };
     const hostRootParts = Math.max(0, hostPrefixLen - i);
     const current = path.join(parent, parts[i]);
+    if (isPathOrSubtreeWindowsMountInWsl(current, { ...mountOpts, checkSubtree: false })) {
+      throw Object.assign(new Error('Refused to restore onto a Windows-backed WSL mount'), { code: 'EACCES' });
+    }
     stat = fs.lstatSync(current, { bigint: true, throwIfNoEntry: false });
     if (!stat) return { anchor, parts: parts.slice(i), hostRootParts, liveExists: false, link: null };
     if (stat.isSymbolicLink()) {

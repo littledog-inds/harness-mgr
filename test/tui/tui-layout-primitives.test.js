@@ -1535,6 +1535,33 @@ test('#510: a delayed modal frame must still be checked for non-ASCII text witho
   assert.ok(failures.some(f => f.label === 'help' && f.detail === 'non-ASCII U+B7'));
 });
 
+test('#638: ASCII audit waits for selection and checks the painted detail frame without replaying Space', async () => {
+  let selectionReads = 0;
+  let modal = null;
+  let spaces = 0;
+  let frames = 0;
+  const call = async (method, params) => {
+    if (method === 'state') {
+      const selectedItem = ++selectionReads > 1 ? { id: 'fixture' } : null;
+      return { ...installedSelection, selectedItem, activeModal: modal };
+    }
+    if (method === 'key' && params.key === 'Space') {
+      spaces++;
+      assert.ok(selectionReads >= 2);
+      modal = 'detailPopup';
+    }
+    if (method === 'key' && params.key === 'Escape') modal = null;
+    if (method === 'screen') {
+      if (modal && ++frames > 4) return { text: 'Detail · item', activeModal: modal };
+      return { text: 'plain', activeModal: null };
+    }
+  };
+  const { failures } = await auditAsciiScreens({ call, findViolation: findAsciiModeViolation });
+  assert.equal(spaces, 1);
+  assert.equal(frames, 5);
+  assert.equal(failures.find(f => f.label === 'detail-popup')?.detail, 'non-ASCII U+B7');
+});
+
 test('#510: an applied filter renders as typed on every tab, and the bundled theme name folds', () => {
   setIconMode('ascii');
   try {

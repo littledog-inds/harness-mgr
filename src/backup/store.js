@@ -1,5 +1,6 @@
 // Backup store directory validation, legacy migration guard, and exclusive interprocess locking.
 
+import { isPathOrSubtreeWindowsMountInWsl } from '../checked-removal.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
@@ -20,12 +21,16 @@ import { realpathIfExists } from './policy.js';
 /**
  * Validate backup store directories (`backups/`, `backups/blobs/`, `backups/snapshots/`) without following
  * symlinks, handling concurrent `EEXIST` cleanly (Findings #4, #13).
+ * @param {string} storeDir
+ * @param {{ create?: boolean, isWsl?: boolean, mountsText?: string | null }} [opts]
  */
-export function validateBackupStoreDirs(storeDir, { create = false } = {}) {
+export function validateBackupStoreDirs(storeDir, { create = false, isWsl, mountsText } = {}) {
   const absStore = path.resolve(storeDir);
   const parentDir = path.dirname(absStore);
   const blobsDir = path.join(absStore, 'blobs');
   const snapshotsDir = path.join(absStore, 'snapshots');
+  const mountOpts = { isWsl, mountsText };
+  if (isPathOrSubtreeWindowsMountInWsl(parentDir, { ...mountOpts, checkSubtree: false }) || isPathOrSubtreeWindowsMountInWsl(absStore, mountOpts)) return { ok: false, code: 'EACCES', error: `Refused Windows-backed WSL mount for backup store: ${absStore}` };
 
   try {
     const pStat = fs.lstatSync(parentDir);
@@ -56,6 +61,7 @@ export function validateBackupStoreDirs(storeDir, { create = false } = {}) {
   }
 
   const checkOrCreateDir = (dirPath, label) => {
+    if (isPathOrSubtreeWindowsMountInWsl(dirPath, mountOpts)) return { ok: false, code: 'EACCES', error: `Refused Windows-backed WSL mount for ${label}: ${dirPath}` };
     let exists = false;
     try {
       const lst = fs.lstatSync(dirPath);
@@ -86,6 +92,7 @@ export function validateBackupStoreDirs(storeDir, { create = false } = {}) {
       if (post.isSymbolicLink() || !post.isDirectory()) {
         return { ok: false, code: 'EACCES', error: `Refused symlinked or non-directory ${label}: ${dirPath}` };
       }
+      if (isPathOrSubtreeWindowsMountInWsl(dirPath, mountOpts)) return { ok: false, code: 'EACCES', error: `Refused Windows-backed WSL mount for ${label}: ${dirPath}` };
       if (!IS_WIN) {
         try {
           fs.chmodSync(dirPath, 0o700);

@@ -704,7 +704,8 @@ async function emitDoctorDiagnosticsOutput(ctx, opts, cfg, data) {
   setCiExitCodeIfNeeded();
 }
 
-export async function cmdDoctor(rawCtx) {
+export async function cmdDoctor(rawCtx, deps = null) {
+  if (rawCtx?.flags?.has('--wsl')) return (await import('../wsl-bridge.js')).runWslBridgeCommand('doctor', rawCtx, deps);
   const ctx = expandFixPathAlias(rawCtx);
   const { flags, positional, signal } = ctx;
   const subCmd = positional[0]?.toLowerCase();

@@ -16,6 +16,7 @@ import { findIdentityLeaks, hostFingerprint } from './lib/qa-privacy.mjs';
 import { tokenizeJs } from './lib/js-tokenize.mjs';
 import { getEffectiveCatalog } from '../src/catalog.js';
 import { HM_GITHUB_REPO } from '../src/cli/shared.js';
+import { VALUE_FLAGS } from '../src/cli/command-specs.js';
 import { validateCliJsonPayload } from '../src/json-contracts.js';
 import { DEFAULT_KNOWLEDGE_URL } from '../src/knowledge-url.js';
 import { resolveAuthoritativeWindowsSystemRoot } from '../src/platform.js';
@@ -2570,15 +2571,20 @@ const REMOTE_TOKEN_FILE_NAME = 'remote-token.txt';
 const SEED_BACKUP_PLACEHOLDER = '<seed-backup-id>';
 // Subaction to put before a value flag so the command line is otherwise well formed.
 const VALUE_FLAG_HOST_SUBACTION = { backup: ['create'], remote: ['info'], fleet: ['add'], mcp: ['sync'], rules: ['sync'] };
-// Commands that accept the flag as a boolean, so they cannot host its missing-value case.
-const VALUE_FLAG_BOOLEAN_HOSTS = {};
 
 function resolveValueFlagHost(meta, flag) {
   if (meta.globalFlags.includes(flag)) return { command: 'status', prefix: ['status'] };
-  const booleanHosts = VALUE_FLAG_BOOLEAN_HOSTS[flag] || [];
-  const spec = meta.commandSpecs.find((s) => s.allowedFlags.includes(flag) && !booleanHosts.includes(s.name));
+  const rule = VALUE_FLAGS.find((entry) => entry.flag === flag);
+  // Prefer a required value (skills --diff), then an optional value (update --wsl).
+  // Boolean hosts such as refresh --wsl cannot test value diagnostics.
+  const hosts = meta.commandSpecs.filter((s) => s.allowedFlags.includes(flag) && !rule?.booleanOnCommands?.includes(s.name));
+  const spec = hosts.find((s) => !rule?.optionalOnCommands?.includes(s.name)) ?? hosts[0];
   if (!spec) return null;
-  return { command: spec.name, prefix: [spec.name, ...(VALUE_FLAG_HOST_SUBACTION[spec.name] || [])] };
+  return {
+    command: spec.name,
+    prefix: [spec.name, ...(VALUE_FLAG_HOST_SUBACTION[spec.name] || [])],
+    optional: rule?.optionalOnCommands?.includes(spec.name),
+  };
 }
 
 // The two read-only queries that `hm wsl --shutdown --dry-run` runs (src/cli/status.js). Both must succeed
@@ -2677,6 +2683,13 @@ export const HOST_ISOLATION_SKIP_REASON =
   'Mutating repair --all skipped by default unless OS-level host isolation is provided';
 const REAL_WSL_SKIP_REASON =
   'the case would query the real WSL distributions on this Windows host; pass --allow-real-wsl to run it';
+
+export function queriesRealWsl(command, args) {
+  // Diagnostic bundles scan WSL unless the case disables diagnostics.
+  const collectsDiagnostics =
+    (command === 'bug-report' || args.includes('--bug-report')) && !args.includes('--no-diagnostics');
+  return command === 'wsl' || collectsDiagnostics || args.some((arg) => arg === '--wsl' || arg.startsWith('--wsl='));
+}
 
 // Registered flags that the matrix deliberately does not execute. Every other registered flag needs at
 // least one execution case; `evaluateFlagCoverage` fails a flag that has neither.
@@ -2827,13 +2840,8 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     if (filterCommand && c.command !== filterCommand) return;
     if (caseId && c.id !== caseId) return;
     if (!c.skipReason && c.mutatesHost && !hostIsolation) c.skipReason = HOST_ISOLATION_SKIP_REASON;
-    // `bug-report` (and `doctor --bug-report`) with diagnostics reach `collectDiagnosticBundle({ scan: true })`,
-    // which calls `listWslDistros()`. `--no-diagnostics` returns before WSL discovery, so it still runs.
     const args = Array.isArray(c.args) ? c.args : [];
-    const collectsDiagnostics =
-      (c.command === 'bug-report' || args.includes('--bug-report')) && !args.includes('--no-diagnostics');
-    const queriesRealWsl = c.command === 'wsl' || collectsDiagnostics || (Array.isArray(c.args) && c.args.includes('--wsl'));
-    if (!c.skipReason && realWslBlocked && queriesRealWsl && c.category !== 'help' && c.category !== 'invalid') {
+    if (!c.skipReason && realWslBlocked && c.category !== 'help' && c.category !== 'invalid' && queriesRealWsl(c.command, args)) {
       c.skipReason = REAL_WSL_SKIP_REASON;
     }
     // #569: isolate cache writers and keep data status independent of concurrent syncs.
@@ -3511,7 +3519,7 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     });
   }
 
-  // Test missing value for EVERY value-taking flag in both `--flag` and `--flag=` forms, on a command that
+  // Test missing required values and explicit empty values on a command that
   // accepts the flag, and require the missing-value diagnostic (not an "unknown option" rejection).
   for (const vf of [...meta.valueFlags].sort()) {
     const host = resolveValueFlagHost(meta, vf);
@@ -3519,10 +3527,11 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     const skipReason = host ? null : `no command spec accepts value flag ${vf}`;
     const command = host ? host.command : 'root';
     const prefix = host ? host.prefix : [];
-    negativeCases.push(
-      { command, option: `${vf} (missing value)`, args: [...prefix, vf], expectErrorMatches, skipReason },
-      { command, option: `${vf}= (empty value)`, args: [...prefix, `${vf}=`], expectErrorMatches, skipReason }
-    );
+    // A bare --wsl selects the default distro. Only an explicit --wsl= lacks a required value.
+    if (!host?.optional) {
+      negativeCases.push({ command, option: `${vf} (missing value)`, args: [...prefix, vf], expectErrorMatches, skipReason });
+    }
+    negativeCases.push({ command, option: `${vf}= (empty value)`, args: [...prefix, `${vf}=`], expectErrorMatches, skipReason });
   }
 
   for (const nc of negativeCases) {
