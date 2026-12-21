@@ -359,6 +359,9 @@ function validateRemoteSubcommandFlags(sub, flags, ctx) {
   if (sub !== 'push' && sub !== 'compare' && (flags.has('--dry-run') || flags.has('-n'))) {
     throw usageError('`--dry-run` and `-n` are only valid with `hm remote compare` or `hm remote push`.', 'INVALID_OPTION');
   }
+  if (sub !== 'proxy-mcp' && flags.has('--from')) {
+    throw usageError('`--from` is only valid with `hm remote proxy-mcp`.', 'INVALID_OPTION');
+  }
   if (sub !== 'serve' && flags.has('--stdio')) {
     throw usageError('`--stdio` is only valid with `hm remote serve`.', 'INVALID_OPTION');
   }
@@ -661,6 +664,11 @@ export async function cmdRemote(ctx, deps = {}) {
       ],
       hint: "Run 'hm remote --help' for full usage.",
     });
+  }
+
+  if (sub === 'proxy-mcp' || sub === 'serve-mcp') {
+    const { runMcpProxy } = await import('../remote/mcp-proxy.js');
+    return runMcpProxy(ctx, sub === 'serve-mcp');
   }
 
   const sandbox = flags.has('--sandbox');

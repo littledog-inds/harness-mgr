@@ -164,6 +164,7 @@ const GENERIC_VALUE_FLAG_FIELD_MAP = new Map([
   ['--out', 'cliOutPath'],
   ['--actions', 'cliSoakActions'],
   ['--thresholds', 'cliThresholdsPath'],
+  ['--from', 'cliFrom'],
   ['--scenario', 'cliScenario'],
   ['--tab', 'cliWaitTab'],
   ['--modal', 'cliWaitModal'],
@@ -231,6 +232,7 @@ function createInitialParseState() {
     cliOutPath: null,
     cliSoakActions: null,
     cliThresholdsPath: null,
+    cliFrom: null,
     cliScenario: null,
     cliRows: null,
     cliWaitTab: null,
@@ -268,6 +270,10 @@ function createInitialParseState() {
 }
 
 function assignGenericValueFlag(keyName, val, state) {
+  if (keyName === '--from' && state.cliFrom !== null) {
+    state.cliArgError ||= 'Pass `--from` only once.';
+    return;
+  }
   if (keyName === '--source') {
     state.cliSource = val;
     state.cliSourceDir = val;

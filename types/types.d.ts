@@ -944,6 +944,7 @@ export type CliCommandSpec = {
     examples: string[];
 };
 export type ParsedCliArgs = {
+    cliFrom?: string | null;
     rawArgs: string[];
     flags: Set<string>;
     nonFlags: string[];
@@ -973,6 +974,7 @@ export type ParsedCliArgs = {
     cliArgError: string | null;
 };
 export type CliContext = {
+    cliFrom?: string | null;
     rawArgs: string[];
     flags: Set<string>;
     cmd: string | null;
@@ -1812,6 +1814,7 @@ export type CliJsonValidationResult = {
 /**
  * Result returned by `parseCliArgs()`.
  * @typedef {Object} ParsedCliArgs
+ * @property {string | null} [cliFrom]
  * @property {string[]} rawArgs
  * @property {Set<string>} flags
  * @property {string[]} nonFlags
@@ -1843,6 +1846,7 @@ export type CliJsonValidationResult = {
 /**
  * Execution context passed to CLI subcommand handlers (`createCliContext()`).
  * @typedef {Object} CliContext
+ * @property {string | null} [cliFrom]
  * @property {string[]} rawArgs
  * @property {Set<string>} flags
  * @property {string | null} cmd

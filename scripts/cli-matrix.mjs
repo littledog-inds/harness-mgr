@@ -2692,6 +2692,7 @@ export const FLAG_COVERAGE_SKIPS = Object.freeze({
   '--lan': SKIP_REMOTE_SPAWN,
   '--readonly': SKIP_REMOTE_SPAWN,
   '--receive-push': 'Dedicated interactive stdio receiver tested with paired clients in test/remote/remote-push.test.js',
+  '--from': '`hm remote proxy-mcp` needs an allowlisted SSH host and interactive stdio (covered by test/remote/remote-mcp-proxy.test.js)',
   '--stdio': '`hm remote serve --stdio` runs an interactive JSON-RPC stdio server',
   '--allow-insecure-lan': SKIP_REMOTE_SPAWN,
   '--foreground': SKIP_REMOTE_SPAWN,
