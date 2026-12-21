@@ -114,7 +114,7 @@ See [CI and release pipeline](./docs/ci.md) for the checks a pull request must p
 
 ### Release pull requests
 
-For v2.18.0, run `npm run ux:check` and `npm run test:prepublish -- --check npm-pack` locally after the checks above. The package check installs the tarball in a temporary directory.
+For v3.0.0, run `npm run ux:check` and `npm run test:prepublish -- --check npm-pack` locally after the checks above. The package check installs the tarball in a temporary directory.
 
 Run the full `npm run test:prepublish` suite only on disposable CI runners. Its cleanup can remove local Homebrew taps, and the Windows installer can leave a temporary directory in the user PATH.
 

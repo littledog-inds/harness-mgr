@@ -160,8 +160,17 @@ See the [v2.17.2 release notes](./CHANGELOG.md#2172---2026-12-19).
 
 See the [v2.18.0 release notes](./CHANGELOG.md#2180---2026-12-20).
 
-## Planned Milestones (Post-`v2.18.0`)
+### v3.0.0: Node.js 26 and CLI changes
+
+- [x] Use `hm update` to update Harness Manager and reserve `-v` for verbose output.
+- [x] Share parsers across config formats and use `DisposableStack` for cleanup.
+- [x] Refresh update warnings, desktop detection rules and Doctor checks with `hm data sync`.
+
+See the [v3.0.0 release notes](./CHANGELOG.md#300---2026-12-20).
+
 `v3.0.0` requires Node.js `>= 26.0.0`. See [#1397](https://github.com/littledog-inds/harness-mgr/issues/1397) for the runtime checks. Starting with `v2.17.1`, `hm` v2 requires Node.js `>= 22.0.0`. Only `v2.16.2` and earlier support Node.js 20.
+
+## Planned Milestones (Post-`v3.0.0`)
 
 Track open work in [GitHub Issues](https://github.com/littledog-inds/harness-mgr/issues) and [Milestones](https://github.com/littledog-inds/harness-mgr/milestones).
 

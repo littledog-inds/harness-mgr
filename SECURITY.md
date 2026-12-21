@@ -2,12 +2,12 @@
 
 ## Supported Versions
 
-We apply security fixes to the latest `2.x` release on `main`.
+We apply security fixes to the latest `3.x` release on `main`. Starting with `v3.0.0`, use Node.js 26 or newer.
 
 | Version | Supported |
 | ------- | --------- |
-| `2.x` (latest) | Yes       |
-| `< 2.4` | No        |
+| `3.x` (latest) | Yes       |
+| `< 3.0` | No        |
 
 ## Reporting a Vulnerability
 
@@ -40,7 +40,7 @@ This also applies to issues found by maintainers, automated reviews, or AI agent
 `harness-mgr` (`hm`) is a zero-dependency Node.js CLI and TUI that inspects local AI coding harnesses, desktop apps, and ecosystems. Reports are in scope when they affect any of the following boundaries:
 
 - **CLI / TUI command execution & process safety:** Subprocess execution without shell interpolation (`shell: false` with explicit argument arrays), path handling, safe `.old`/`.broken-*` cleanup ownership boundaries, and `hm update` self-update integrity (read-only `--json` by default, isolated Git environment variables, checkout root verification, and expected release version checks).
-- **MCP permissions (v2.18.0):** `hm_doctor_live` needs `--allow-network` and can send configured credentials to enabled global MCP servers. `hm_refresh_versions` needs both `--allow-network` and `--allow-write`. For [Tier 2 config edits](./docs/mcp-server.md#tier-2-config-edits), the server needs `--allow-write` and a separate approval for each edit.
+- **MCP permissions (since v2.18.0):** `hm_doctor_live` needs `--allow-network` and can send configured credentials to enabled global MCP servers. `hm_refresh_versions` needs both `--allow-network` and `--allow-write`. For [Tier 2 config edits](./docs/mcp-server.md#tier-2-config-edits), the server needs `--allow-write` and a separate approval for each edit.
 - **Windows utility scans (since v2.17.2):** Before it checks the Worktrunk version, `hm` skips the Windows Terminal alias `wt.exe` and links that resolve to it.
 - **Discover feeds (since v2.17.1):** `hm` checks HTTPS redirects and limits feed downloads to 256 KiB each. A feed can suggest a tool, but it cannot supply an install command. Only catalog entries can provide one.
 - **Remote registry validation (`catalog/registry.json`, `src/registry.js`):** HTTPS-only fetching (including manual redirect validation), 512 KB streaming byte cap, strict allowlisted install-only command grammar (`npm`, `uv`, `cargo`, `winget`, `rustup`, `go`), rejection of arbitrary execution subcommands and local archives/paths, deterministic UI labels derived strictly from `[cmd, ...args]`, ANSI/control-sequence stripping, and per-URL atomic caching.

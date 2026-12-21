@@ -1,6 +1,6 @@
 # ADR 0001: Node 24 LTS Baseline and Zero-Dependency Parser Strategy for v3.0.0
 
-- **Status:** Accepted (Phase 1 implemented; Node 24 cutover staged for `v3.0.0` release branch)
+- **Status:** Accepted for parsers. [#1399](https://github.com/littledog-inds/harness-mgr/pull/1399) supersedes the Node 24 plan. `v3.0.0` requires Node.js `>=26.0.0`.
 - **Date:** 2026-12-17
 - **Issue:** [#300](https://github.com/littledog-inds/harness-mgr/issues/300)
 - **Related:** [#431](https://github.com/littledog-inds/harness-mgr/issues/431) (Windows Node 20 V8 coverage flake), [#502](https://github.com/littledog-inds/harness-mgr/issues/502) (Node `< 24` deprecation notice & Node 26 CI), [#649](https://github.com/littledog-inds/harness-mgr/issues/649) (`tomllib` differential oracle), [#777](https://github.com/littledog-inds/harness-mgr/issues/777) (CI Node matrix split)
@@ -10,7 +10,7 @@
 Two architectural pressures converged ahead of `v3.0.0`:
 
 1. **Fragmented hand-rolled parsers.** Strict zero-dependency constraints led to duplicated TOML, YAML, JSONC, and Markdown frontmatter scanners across `src/` (28 modules spanning advisor patchers, Doctor syntax/fixers, ecosystem discovery, live probes, MCP sync, project audit, effective-rules resolution, statusline sync, and troubleshooting). At the same time, custom repo tooling in `scripts/` grew to 95 files / 63,025 LOC alongside 534 tracked `src/` files (297,368 LOC) and a 2.91 MiB gzipped (`npm pack`: 3,056,177 B packed / 12,331,631 B unpacked) distribution tarball.
-2. **Node.js LTS lifecycle.** Node.js 20 ("Iron") reached EOL on 2026-04-30 and Node.js 22 ("Jod") reaches EOL on 2027-04-30. `v2.18.0` requires Node.js `>=22.0.0`. The v3.0.0 plan raises the minimum to Node.js 24 LTS and tests Node 24 and 26 in CI.
+2. **Node.js LTS lifecycle.** Node.js 20 ("Iron") reached EOL on 2026-04-30 and Node.js 22 ("Jod") reaches EOL on 2027-04-30. The original v3.0.0 proposal called for a move from Node.js 22 to Node.js 24 LTS, with CI on Node 24 and 26.
 
 This ADR evaluates two decisions:
 
@@ -60,13 +60,13 @@ All fragmented TOML, YAML, JSONC, and frontmatter primitives across 33 `src/` fi
 
 ---
 
-## Decision 2: Node.js 24 LTS Baseline Migration Plan (`v3.0.0`)
+## Decision 2 (superseded): Node.js 24 LTS Baseline Migration Plan (`v3.0.0`)
 
-Raising the minimum runtime from Node 22 (`>=22.0.0`) to **Node 24 LTS ("Krypton", `>=24.0.0`)** in `v3.0.0` retires Node 22 support, simplifies CI and coverage tooling, and unlocks modern Node built-ins while keeping `package.json#dependencies: {}`.
+The original proposal set the minimum at Node 24 LTS ("Krypton", `>=24.0.0`). The checklist below records that proposal for reference.
 
 ### Concrete Node 24 LTS Migration Checklist
 
-Execute these items on the `v3.0.0` cutover PR (do **not** flip `engines.node` on `v2.x` `main`, where `test/unit/ci-workflows-hardening.test.js` intentionally guards `>=22.0.0` compatibility):
+For the current runtime and CI matrix, see [Node.js support](../ci.md#nodejs-support).
 
 #### 1. Package Metadata, Runtime Gates, and Docs
 - [ ] **`package.json`:** Update `"engines": { "node": ">=24.0.0" }` and verify `"dependencies": {}` remains empty (zero runtime npm dependencies).
@@ -104,4 +104,4 @@ Adopt incrementally after `engines.node >=24.0.0` lands:
 ## Consequences
 
 - **Immediate (`v2.x` -> `v3.0.0` prep):** 33 `src/` files now share one dependency-free `src/parsers/{jsonc,toml,yaml,frontmatter}.js` layer with zero runtime dependencies, zero new `devDependencies`, and full Node 22/24/26 compatibility preserved until the `v3.0.0` cutover.
-- **`v3.0.0` cutover:** Executing the checklist above moves `harness-mgr` cleanly to Node 24 LTS + Node 26 Active LTS, retires legacy Node 20/22 workarounds, and reduces boilerplate via Node 24 built-ins without compromising zero-install-dependency packaging or security boundaries.
+- **`v3.0.0` cutover:** The CLI requires Node.js 26 or newer. CI uses Node.js 26. The package still has zero runtime npm dependencies.
