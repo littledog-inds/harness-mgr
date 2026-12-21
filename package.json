@@ -84,6 +84,7 @@
     "test:prepublish": "node ./scripts/prepublish-e2e.mjs",
     "test:coverage": "node ./scripts/check-coverage.mjs",
     "test:mutation": "node ./scripts/run-mutation.mjs",
+    "test:feature-coverage": "node ./scripts/check-feature-coverage.mjs",
     "test:flake": "node ./scripts/flake-detector.mjs",
     "review": "node ./scripts/adversarial-review.mjs",
     "setup:hooks": "git config core.hooksPath .githooks"

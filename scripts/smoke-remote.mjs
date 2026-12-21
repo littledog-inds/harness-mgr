@@ -3216,7 +3216,8 @@ export async function runSmokeSuite(opts) {
       `guidMatch=${diagGuidOk} canaryClean=${diagClean}`
     );
 
-    const bugReportRes = await remoteJson(['bug-report', '--title', 'Smoke remote preview']);
+    // Exercise the CLI even if a matching RPC method becomes available.
+    const bugReportRes = await remoteCliJson(['bug-report', '--title', 'Smoke remote preview']);
     const bugReportBody = String(bugReportRes.data?.body || '');
     const bugReportGuidOk = Boolean(
       bugReportRes.ok &&
