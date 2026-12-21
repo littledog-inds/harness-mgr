@@ -155,3 +155,20 @@ export function pushDiscoverCopyInstallActions(actions, item, copyTextToClipboar
     },
   });
 }
+
+/**
+ * Keep the warning ahead of optional filters and counts even in a narrow master panel.
+ * @param {any} state
+ * @param {string} tab
+ * @param {string} filter
+ * @param {number} width
+ * @param {any[]} list
+ */
+export function desktopDetectionHint(state, tab, filter, width, list) {
+  if (state.detectDesktopApps !== false) return '';
+  if (tab !== 'discover' && tab !== 'installed') return '';
+  if (filter !== 'app' && !(tab === 'discover' && list.some(item => item.discoverKind === 'app'))) return '';
+  if (width < 42) return theme.warn('Desktop scan OFF');
+  if (width < 70) return theme.warn('Desktop detection OFF');
+  return theme.warn('Desktop app detection is OFF - hm config desktop on');
+}

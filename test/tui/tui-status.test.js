@@ -266,3 +266,17 @@ test('#1214 Ecosystem scrolls to the active section and exposes clickable arrows
     assert.ok(hits.filterPills.every(p => p.endCol < hits.sortPill.startCol));
   }
 });
+
+test('#1445 Discover Apps warns when desktop detection is OFF, including narrow and empty views', () => {
+  const app = { ...tool(1), discoverKind: 'app' };
+  const state = fixture(1, { detectDesktopApps: false, discoverCatalog: [app], tabFilter: { discover: 'app' } });
+  const title = (changes = {}, width = 90) =>
+    stripAnsi(buildMasterPanel({ ...state, ...changes }, width, 16)[0]);
+  assert.match(title(), /Desktop app detection is OFF - hm config desktop on/);
+  assert.match(title({ discoverCatalog: [] }), /detection is OFF/);
+  assert.match(title({ tabFilter: { discover: 'all' } }), /detection is OFF/);
+  assert.match(title({}, 34), /Desktop scan OFF/);
+  assert.match(title({ tab: 0, tabFilter: { installed: 'app' } }), /detection is OFF/);
+  assert.doesNotMatch(title({ detectDesktopApps: true }), /OFF/);
+  assert.doesNotMatch(title({ tabFilter: { discover: 'cli' } }), /OFF/);
+});

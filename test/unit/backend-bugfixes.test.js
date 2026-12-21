@@ -484,6 +484,7 @@ test('#74: probeWindowsDesktopMeta falls back to powershell.exe when pwsh fails 
   const resE = await desktopMod.probeWindowsDesktopMeta(['Claude'], [], {
     resolveWindowsCommand: () => ({ path: 'pwsh', blockedCwdShadow: false, isBatch: false }),
     resolveWindowsPowerShellExe: () => null,
+    systemRootFs: { realpathSync: () => null },
     execCapture: async (cmd) => {
       callsE.push(cmd);
       return { code: 0, stdout: payload, stderr: '', error: null };

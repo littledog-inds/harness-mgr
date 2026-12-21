@@ -10,7 +10,7 @@ import { hoverCells, statusDescription, addWslCells } from './hover.js';
 import { formatInspectorVersion, kvRow } from './primitives.js';
 import { formatDiscoverRowBadges as formatLensRowBadges, appendDiscoverFeedInspectorRows as appendLensInspectorRows } from './discover-badges.js';
 import { IS_WIN } from '../platform.js';
-import { appendDesktopCompanionRows, appendUtilityArchAndDocsRows, formatDesktopRowArchTag } from './app-detail.js';
+import { desktopDetectionHint, appendDesktopCompanionRows, appendUtilityArchAndDocsRows, formatDesktopRowArchTag } from './app-detail.js';
 import { formatSkillVersionTag, pushSkillProvenanceFields, resolveSkillDuplicateStatus } from './ecosystem.js';
 import { buildDetailPopupFooter } from './modals.js';
 import { fitActionHints, packSegments, renderFooterNotice, truncatePathMiddle } from './hints.js';
@@ -301,10 +301,11 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
         ? ' · WSL'
         : '';
   const limitLabel = discoverLimit > 0 ? `top ${discoverLimit}/cat` : 'unlimited';
-  const appsOff = tabId === 'discover' && activeFilter === 'app' && state.detectDesktopApps === false;
-  const summary = tabId === 'discover' && skipFilterPills && !appsOff
-    ? theme.muted(` · ${limitLabel}${state?.discoverHideInstalled ? ' · available only' : ''}`) : '';
-  const title = c.bold(theme.accent(tabMeta.label + (appsOff ? ' · Desktop detection OFF' : activeCatLabel))) + filterBadge + summary;
+  const summary = tabId === 'discover' && skipFilterPills
+    ? theme.muted(` · ${limitLabel}${state?.discoverHideInstalled ? ' · available only' : ''}`)
+    : '';
+  const hint = desktopDetectionHint(state, tabId, activeFilter, width, list);
+  const title = hint ? hint + filterBadge : c.bold(theme.accent(tabMeta.label + activeCatLabel)) + filterBadge + summary;
   const isAscii = getIconMode() === 'ascii';
   const searchQuery = String(state?.filter || '').trim();
   const formatMatchedName = (rawName, maxW, baseStyle) => {
@@ -332,7 +333,6 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
   const rightTitle = selChip + (list.length > 0 ? theme.muted(`${sel + 1}/${list.length}`) : theme.muted('0'));
 
   const content = [];
-
   if (hitMap) {
     hitMap.discoverFeedPills = [];
     hitMap.discoverFeedPillArrows = [];

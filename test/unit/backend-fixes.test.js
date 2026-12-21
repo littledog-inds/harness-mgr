@@ -327,6 +327,7 @@ test('#167 desktop: probeWindowsDesktopMeta skips Windows PowerShell fallback wh
   const startedAt = Date.now();
   const meta = await probeWindowsDesktopMeta(['Claude'], ['C:\\Apps\\claude.exe'], {
     timeoutMs: 80,
+    systemRootFs: { realpathSync: () => null },
     platform: 'win32',
     resolveWindowsCommand: () => ({ path: fakePwsh, blockedCwdShadow: false, isBatch: false }),
     resolveWindowsPowerShellExe: () => fakeWinPs,

@@ -1,6 +1,4 @@
 import path from 'node:path';
-import { readPeVersion } from '../pe-version.js';
-import { queryAppModelPackages } from './appmodel.js';
 import { resolveWindowsCommand, resolveWindowsPowerShellExe } from '../updater.js';
 import { getHostArch, readPeArch, normalizeAppxArch, evaluateArchMatch } from '../arch.js';
 import {
@@ -8,6 +6,9 @@ import {
   resolveRexWindowsClientPaths,
 } from '../desktop-rex.js';
 import { isUncPathEntry, resolveScopedRexFs } from '../rex-sandbox.js';
+import { readPeVersion } from '../pe-version.js';
+import { APPMODEL_TIMEOUT_MS, queryAppModelPackages } from './appmodel.js';
+import { resolveKnowledgeExe } from './knowledge.js';
 import { getEffectiveDesktopCatalog } from './catalog.js';
 import { applyCompanionBinaries, detectCompanionBinaries } from './companions.js';
 import {
@@ -95,7 +96,7 @@ function classifyExeSource(exePath) {
 }
 
 function parseWindowsDesktopMetaOutput(res) {
-  if (!res || res.timedOut || res.code !== 0 || !String(res.stdout || '').trim()) return null;
+  if (!res || res.timedOut || res.truncated || res.code !== 0 || !String(res.stdout || '').trim()) return null;
   try {
     const parsed = JSON.parse(String(res.stdout).trim());
     return {
@@ -109,12 +110,34 @@ function parseWindowsDesktopMetaOutput(res) {
 }
 
 /**
- * Single batched PowerShell probe to query MSIX packages + PE VersionInfo.ProductVersion
- * for detected desktop executables. Gracefully degrades if Appx is restricted.
+ * Reserve two seconds for the registry after the default PowerShell budget.
+ * A shorter caller-supplied deadline still bounds the whole probe.
  * @feature subprocess
  * @boundary Runs one batched PowerShell query for MSIX package and executable version metadata.
  */
 export async function probeWindowsDesktopMeta(appxNames, exePaths, opts = {}) {
+  const customBudget = Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0;
+  const now = typeof opts.now === 'function' ? opts.now : Date.now;
+  const budget = customBudget ? Math.trunc(opts.timeoutMs) : 15000;
+  const deadline = now() + budget;
+  // Scans reserve time for AppModel even with a short timeout. Direct callers
+  // with an explicit shell budget can use the full interval for PowerShell.
+  const reserve = customBudget && !opts.reserveAppModel ? 0 : Math.min(APPMODEL_TIMEOUT_MS, Math.floor(budget / 2));
+  const meta = await probePowerShell(appxNames, exePaths, opts, deadline - reserve, now);
+  if (meta.aborted || meta.appxOk || !Array.isArray(appxNames) || !appxNames.length) return meta;
+  const timeoutMs = Math.min(APPMODEL_TIMEOUT_MS, deadline - now());
+  if (timeoutMs <= 0) return meta;
+  const packages = await queryAppModelPackages({
+    names: appxNames, resolveWindowsRegExe: opts.resolveWindowsRegExe,
+    timeoutMs, signal: opts.signal, systemRootFs: opts.systemRootFs, execCapture: opts.execCapture,
+    spawn: opts.spawn, resolveWindowsTaskkillExe: opts.resolveWindowsTaskkillExe,
+  });
+  if (opts.signal?.aborted) return { appxOk: false, appx: [], exeVersions: {}, aborted: true };
+  // Registry evidence can establish presence, never absence (uninstall verification).
+  return packages ? { ...meta, appx: [...packages, ...meta.appx] } : meta;
+}
+
+async function probePowerShell(appxNames, exePaths, opts, deadline, nowFn) {
   const signal = opts.signal || null;
   if (signal?.aborted) {
     return { appxOk: false, appx: [], exeVersions: {}, aborted: true };
@@ -131,10 +154,6 @@ export async function probeWindowsDesktopMeta(appxNames, exePaths, opts = {}) {
   };
   const resolveCmd = typeof opts.resolveWindowsCommand === 'function' ? opts.resolveWindowsCommand : resolveWindowsCommand;
   const resolvedPwsh = resolveCmd('pwsh');
-  const totalBudgetMs =
-    Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? Math.trunc(opts.timeoutMs) : 6000;
-  const nowFn = typeof opts.now === 'function' ? opts.now : Date.now;
-  const deadline = nowFn() + totalBudgetMs;
   const remainingBudgetMs = () => Math.max(0, Math.trunc(deadline - nowFn()));
   let primaryMeta = null;
   let primaryTimedOut = false;
@@ -214,7 +233,13 @@ export async function probeWindowsDesktopMeta(appxNames, exePaths, opts = {}) {
  * (`app/<exeName>`) or names it in `AppxManifest.xml`. Returns the package, with `AppId`
  * pointed at the matching `<Application>` when the manifest has one, or null.
  */
-function matchSharedAppx(pkg, shared, fsOps) {
+function matchSharedAppx(pkg, shared, fsOps, programFiles) {
+  if (!pkg?.InstallLocation && pkg?.PackageFullName) {
+    // A shared package name is insufficient. Check the actual companion beneath WindowsApps.
+    const exe = resolveKnowledgeExe(`$PROGRAMFILES/WindowsApps/${pkg.PackageFullName}/app/${shared.exeName}`,
+      { fs: fsOps, platform: 'win32', programFiles });
+    return exe ? pkg : null;
+  }
   const root = pkg?.InstallLocation;
   if (!root) return null;
   let hasExe = false;
@@ -267,7 +292,7 @@ function evaluateWindowsCatalogEntry(entry, ctx) {
   }
   if (!appxMatch && entry.sharedAppx) {
     const m = appxByName.get(entry.sharedAppx.name.toLowerCase())?.at(-1);
-    if (m) appxMatch = matchSharedAppx(m, entry.sharedAppx, fsOps);
+    if (m) appxMatch = matchSharedAppx(m, entry.sharedAppx, fsOps, ctx.programFiles);
   }
 
   if (appxMatch) {
@@ -301,7 +326,7 @@ function evaluateWindowsCatalogEntry(entry, ctx) {
   const exePath = foundExeById.get(entry.id);
   if (exePath) {
     const version = cleanVersion(meta.exeVersions[exePath]) ||
-      cleanVersion(readPeVersion(exePath, { fs: fsOps })) || readElectronFallbackVersion(exePath, fsOps);
+      readElectronFallbackVersion(exePath, fsOps);
     const archEval = evaluateArchMatch(readPeFn(exePath), hostArch, { platform: 'win32' });
     const archNote = buildDesktopArchNote(entry, archEval, { platform: 'win32' });
     return {
@@ -395,11 +420,14 @@ export async function scanWindowsDesktopApps(opts = {}) {
 
   if (signal?.aborted) return createAbortedDesktopResult();
 
-  // Step 2: single batched PowerShell metadata probe (MSIX + PE ProductVersion)
+  // Step 2: batched metadata with independent MSIX and PE fallbacks.
   const meta = await probeWindowsDesktopMeta(allAppxNames, allFoundExes, {
     timeoutMs: opts.timeoutMs,
     signal,
     execCapture: opts.execCapture,
+    reserveAppModel: allAppxNames.length > 0,
+    resolveWindowsRegExe: opts.resolveWindowsRegExe,
+    systemRootFs: opts.systemRootFs ?? opts.fs,
     spawn: opts.spawn,
     resolveWindowsCommand: opts.resolveWindowsCommand,
     resolveWindowsPowerShellExe: opts.resolveWindowsPowerShellExe,
@@ -410,14 +438,11 @@ export async function scanWindowsDesktopApps(opts = {}) {
     return createAbortedDesktopResult();
   }
 
-  // Keep the PowerShell deadline shared between shells. A separate, short registry
-  // query still works after Get-AppxPackage exhausts that deadline.
-  if (!meta.appxOk && allAppxNames.length) {
-    const packages = await queryAppModelPackages(opts);
+  for (const exe of new Set(allFoundExes)) {
     if (signal?.aborted) return createAbortedDesktopResult();
-    // Subkeys prove presence only. Without a manifest we cannot distinguish
-    // shared packages, infer launch actions, or prove an uninstall succeeded.
-    if (packages) meta.appx = packages;
+    if (cleanVersion(meta.exeVersions[exe])) continue;
+    const version = cleanVersion(readPeVersion(exe, { fs: fsOps }));
+    if (version) meta.exeVersions[exe] = version;
   }
 
   const appxByName = new Map();
@@ -430,7 +455,7 @@ export async function scanWindowsDesktopApps(opts = {}) {
 
   // Step 3: assemble structured results
   const apps = [];
-  const evalCtx = { appxByName, foundExeById, meta, hostArch, readPeFn, fsOps };
+  const evalCtx = { appxByName, foundExeById, meta, hostArch, readPeFn, fsOps, programFiles: opts.programFiles };
   for (let i = 0; i < catalog.length; i++) {
     if (signal?.aborted) return createAbortedDesktopResult();
     if (i > 0 && i % WIN_CATALOG_YIELD_BATCH === 0) {

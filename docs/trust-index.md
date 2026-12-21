@@ -227,7 +227,7 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 
 | Symbol | Boundary |
 | --- | --- |
-| `queryAppModelPackages` | Queries current-user AppModel package subkeys with the kernel-resolved System32 reg.exe and shell: false. |
+| `queryAppModelPackages` | Queries current-user AppModel package names via kernel-resolved System32 reg.exe with shell: false. |
 
 ### [`src/desktop/index.js`](../src/desktop/index.js)
 
