@@ -152,12 +152,39 @@ test('#653: committed v2.15.0 frozen baseline exists, validates, and matches HEA
   // Scope historical v2.15.0 additive assertions to the v2 release line so a future v3 major bump does not break this test.
   if (report.currentMajor === 2) {
     assert.ok(report.checkedCount >= 1);
+    assert.equal(report.previewCount, 1);
+    assert.equal(report.results.find((r) => r.file === 'v3.0.0.json')?.currentVersion, '3.0.0');
+    const explicit = await checkContractBaselines({ repoRoot: REPO_ROOT, versionOverride: report.currentVersion });
+    assert.equal(explicit.ok, false, 'explicit v2 target must reject a future major');
+    const custom = await checkContractBaselines({ repoRoot: REPO_ROOT, baselinesDir: BASELINES_DIR });
+    assert.equal(custom.ok, false, 'explicit baseline directories must reject a future major');
     const additivePaths = report.results.flatMap((r) => r.additive.map((a) => a.path));
     assert.ok(additivePaths.includes('cliJson.setup'));
     assert.ok(additivePaths.includes('cliJson.backup.variants.verify'));
     assert.ok(additivePaths.includes('cliJson.doctor.variants.audit-fixes'));
     assert.ok(additivePaths.some((p) => p.includes('saveConfig') && p.endsWith('.backupId')));
   }
+});
+
+test('#1426: v3 checks the frozen CLI, MCP and ESM contracts and skips v2', async () => {
+  const report = await checkContractBaselines({ repoRoot: REPO_ROOT, versionOverride: '3.0.0' });
+  assert.equal(report.ok, true, JSON.stringify(report.results.flatMap((r) => r.breaking)));
+  assert.equal(report.previewCount, 0);
+  assert.equal(report.results.find((r) => r.file === 'v2.15.0.json')?.skipped, true);
+  assert.equal(report.results.find((r) => r.file === 'v3.0.0.json')?.skipped, false);
+  if (report.results.length === 2) assert.equal(report.checkedCount, 1);
+  const v3 = loadContractBaselines(BASELINES_DIR).baselines.find((b) => b.file === 'v3.0.0.json').snapshot;
+  // Before the package bump, catch additions that a compatibility check would allow.
+  const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
+  if (parseSemver(pkg.version)?.major === 2) {
+    assert.equal(stringifyCanonicalJson(v3), stringifyCanonicalJson(report.current), 'Refresh the v3.0.0 snapshot before release');
+  }
+  const broken = clone(report.current);
+  delete broken.cliJson.commands.setup;
+  delete broken.mcpTools.tools.hm_doctor_plan;
+  delete broken.esmApi.modules['src/api.js'].scanStatus;
+  const result = compareContractSnapshots(v3, broken);
+  assert.deepEqual(new Set(result.breaking.map((b) => b.surface)), new Set(['cliJson', 'mcpTools', 'esmApi']));
 });
 
 test('#653: CLI and CI integration wiring (package.json, ci.yml, ci-changes.mjs)', () => {
@@ -454,17 +481,23 @@ test('#653: major version bump skips prior-major baselines while same-major chec
   assert.equal(formatCanonicalType(parseTypeExpr(expr)), 'Promise<ApiResult<{ a: null | string; b?: number[] }>>');
 });
 
-// ── 6. Live CLI --json & MCP tool outputs validated against FROZEN v2.15.0 ──
+// ── 6. Live CLI --json & MCP tool outputs against frozen schemas ──────────
 
-test('#653: live CLI --json outputs validate against frozen same-major baseline schemas', async (t) => {
+function liveBaselines() {
   const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
   const currentMajor = parseSemver(pkg.version)?.major;
-  const sameMajor = loadContractBaselines(BASELINES_DIR).baselines.filter((b) => b.semver.major === currentMajor);
-  if (sameMajor.length === 0) {
-    t.skip(`No same-major baseline yet for v${currentMajor}.x`);
-    return;
-  }
-  const frozen = sameMajor[sameMajor.length - 1].snapshot;
+  const loaded = loadContractBaselines(BASELINES_DIR);
+  assert.ok(loaded.ok, loaded.errors.join('; '));
+  const latest = loaded.baselines.findLast((b) => b.semver.major === currentMajor);
+  assert.ok(latest, `Missing frozen baseline for v${currentMajor}.x`);
+  if (currentMajor !== 2) return [latest.snapshot];
+  const preview = loaded.baselines.find((b) => b.file === 'v3.0.0.json');
+  assert.ok(preview, 'Missing v3.0.0 release baseline');
+  return [latest.snapshot, preview.snapshot];
+}
+
+test('#653: live CLI --json outputs validate against frozen same-major baseline schemas', async () => {
+  const baselines = liveBaselines();
   const sb = createOfflineSandbox('hm-contracts-cli-');
   try {
     // Seed a skill in the sandbox home so `hm status --json` emits a non-empty `skills` array
@@ -502,8 +535,6 @@ test('#653: live CLI --json outputs validate against frozen same-major baseline 
     ];
 
     for (const tc of cases) {
-      const frozenSchema = frozen.cliJson.commands[tc.cmd]?.variants?.[tc.variant];
-      assert.ok(frozenSchema, `Frozen baseline missing schema for ${tc.cmd}.${tc.variant}`);
       const liveSchema = CLI_JSON_OUTPUT_SCHEMAS[tc.cmd]?.variants?.[tc.variant];
       assert.ok(liveSchema, `Live CLI_JSON_OUTPUT_SCHEMAS missing ${tc.cmd}.${tc.variant}`);
       const res = spawnSync(process.execPath, ['--import', sb.stubUrl, HM_BIN, ...tc.args], {
@@ -522,8 +553,12 @@ test('#653: live CLI --json outputs validate against frozen same-major baseline 
       if (tc.cmd === 'skills' && tc.variant === 'sync') {
         assert.equal(validateCliJsonPayload('skills', payload).ok, true, 'validateCliJsonPayload must accept skills sync payload');
       }
-      const frozenCheck = validateValueAgainstJsonSchema(payload, frozenSchema, `${tc.cmd}.${tc.variant}`);
-      assert.equal(frozenCheck.ok, true, `Frozen validation failed for ${tc.cmd}.${tc.variant}: ${frozenCheck.errors.join('; ')}`);
+      for (const frozen of baselines) {
+        const frozenSchema = frozen.cliJson.commands[tc.cmd]?.variants?.[tc.variant];
+        assert.ok(frozenSchema, `Frozen baseline missing schema for ${tc.cmd}.${tc.variant}`);
+        const frozenCheck = validateValueAgainstJsonSchema(payload, frozenSchema, `${tc.cmd}.${tc.variant}`);
+        assert.equal(frozenCheck.ok, true, `Frozen validation failed for ${tc.cmd}.${tc.variant}: ${frozenCheck.errors.join('; ')}`);
+      }
       const liveCheck = validateValueAgainstJsonSchema(payload, liveSchema, `${tc.cmd}.${tc.variant}`);
       assert.equal(liveCheck.ok, true, `Live validation failed for ${tc.cmd}.${tc.variant}: ${liveCheck.errors.join('; ')}`);
     }
@@ -556,7 +591,9 @@ test('#653: live CLI --json outputs validate against frozen same-major baseline 
       }
     );
     assert.equal(wslUnavailableList.exitCode, 0);
-    assert.equal(validateValueAgainstJsonSchema(wslUnavailableList.payload, frozen.cliJson.commands.wsl.variants.list, 'wsl.list').ok, true);
+    for (const frozen of baselines) {
+      assert.equal(validateValueAgainstJsonSchema(wslUnavailableList.payload, frozen.cliJson.commands.wsl.variants.list, 'wsl.list').ok, true);
+    }
     assert.equal(validateValueAgainstJsonSchema(wslUnavailableList.payload, CLI_JSON_OUTPUT_SCHEMAS.wsl.variants.list, 'wsl.list').ok, true);
 
     const wslShutdownDryRunOk = await runWslStubbed(
@@ -572,7 +609,9 @@ test('#653: live CLI --json outputs validate against frozen same-major baseline 
     );
     assert.equal(wslShutdownDryRunOk.exitCode, 0);
     assert.equal(wslShutdownDryRunOk.payload.action, 'shutdown');
-    assert.equal(validateValueAgainstJsonSchema(wslShutdownDryRunOk.payload, frozen.cliJson.commands.wsl.variants.action, 'wsl.action').ok, true);
+    for (const frozen of baselines) {
+      assert.equal(validateValueAgainstJsonSchema(wslShutdownDryRunOk.payload, frozen.cliJson.commands.wsl.variants.action, 'wsl.action').ok, true);
+    }
     assert.equal(validateValueAgainstJsonSchema(wslShutdownDryRunOk.payload, CLI_JSON_OUTPUT_SCHEMAS.wsl.variants.action, 'wsl.action').ok, true);
 
     const wslShutdownDryRunUnavailable = await runWslStubbed(
@@ -588,7 +627,9 @@ test('#653: live CLI --json outputs validate against frozen same-major baseline 
     );
     assert.equal(wslShutdownDryRunUnavailable.exitCode, 1);
     assert.equal(wslShutdownDryRunUnavailable.payload.ok, false);
-    assert.equal(validateValueAgainstJsonSchema(wslShutdownDryRunUnavailable.payload, frozen.cliJson.commands.wsl.variants.action, 'wsl.action').ok, true);
+    for (const frozen of baselines) {
+      assert.equal(validateValueAgainstJsonSchema(wslShutdownDryRunUnavailable.payload, frozen.cliJson.commands.wsl.variants.action, 'wsl.action').ok, true);
+    }
     assert.equal(validateValueAgainstJsonSchema(wslShutdownDryRunUnavailable.payload, CLI_JSON_OUTPUT_SCHEMAS.wsl.variants.action, 'wsl.action').ok, true);
 
     const wslStopDryRunOk = await runWslStubbed(
@@ -605,22 +646,17 @@ test('#653: live CLI --json outputs validate against frozen same-major baseline 
     assert.equal(wslStopDryRunOk.exitCode, 0);
     assert.equal(wslStopDryRunOk.payload.action, 'stop');
     assert.equal(wslStopDryRunOk.payload.distro, 'Ubuntu');
-    assert.equal(validateValueAgainstJsonSchema(wslStopDryRunOk.payload, frozen.cliJson.commands.wsl.variants.action, 'wsl.action').ok, true);
+    for (const frozen of baselines) {
+      assert.equal(validateValueAgainstJsonSchema(wslStopDryRunOk.payload, frozen.cliJson.commands.wsl.variants.action, 'wsl.action').ok, true);
+    }
     assert.equal(validateValueAgainstJsonSchema(wslStopDryRunOk.payload, CLI_JSON_OUTPUT_SCHEMAS.wsl.variants.action, 'wsl.action').ok, true);
   } finally {
     sb.cleanup();
   }
 });
 
-test('#653: live MCP tool structured outputs validate against frozen same-major baseline output schemas', async (t) => {
-  const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
-  const currentMajor = parseSemver(pkg.version)?.major;
-  const sameMajor = loadContractBaselines(BASELINES_DIR).baselines.filter((b) => b.semver.major === currentMajor);
-  if (sameMajor.length === 0) {
-    t.skip(`No same-major baseline yet for v${currentMajor}.x`);
-    return;
-  }
-  const frozen = sameMajor[sameMajor.length - 1].snapshot;
+test('#653: live MCP tool structured outputs validate against frozen same-major baseline output schemas', () => {
+  const baselines = liveBaselines();
   const sb = createOfflineSandbox('hm-contracts-mcp-');
   try {
     // Node needs the real SystemRoot for Windows crypto startup. Hide host WSL
@@ -708,11 +744,13 @@ test('#653: live MCP tool structured outputs validate against frozen same-major 
         assert.equal(out.reason, 'wsl.exe was not found in the Windows system directory.');
       }
       if (toolName === 'hm_backup_create') createdId = out.id;
-      const frozenSchema = frozen.mcpTools.tools[toolName]?.outputVariants?.[variant];
-      if (i < mcpCalls.length || frozen.mcpTools.tools[toolName]) {
-        assert.ok(frozenSchema, `Frozen baseline missing MCP output schema for ${toolName}.${variant}`);
-        const frozenCheck = validateValueAgainstJsonSchema(out, frozenSchema, `${toolName}.${variant}`);
-        assert.equal(frozenCheck.ok, true, `Frozen MCP check failed for ${toolName}: ${frozenCheck.errors.join('; ')}`);
+      for (const frozen of baselines) {
+        const frozenSchema = frozen.mcpTools.tools[toolName]?.outputVariants?.[variant];
+        if (i < mcpCalls.length || frozen.major >= 3 || frozen.mcpTools.tools[toolName]) {
+          assert.ok(frozenSchema, `Frozen baseline missing MCP output schema for ${toolName}.${variant}`);
+          const frozenCheck = validateValueAgainstJsonSchema(out, frozenSchema, `${toolName}.${variant}`);
+          assert.equal(frozenCheck.ok, true, `Frozen MCP check failed for ${toolName}: ${frozenCheck.errors.join('; ')}`);
+        }
       }
       const liveSchema = MCP_TOOL_OUTPUT_SCHEMAS[toolName]?.variants?.[variant];
       assert.ok(liveSchema, `Live MCP_TOOL_OUTPUT_SCHEMAS missing ${toolName}.${variant}`);
@@ -754,12 +792,14 @@ test('#653: live MCP tool structured outputs validate against frozen same-major 
       .map((line) => JSON.parse(line))
       .find((m) => m.id === 2);
     assert.ok(diffMsg?.result && diffMsg.result.isError !== true, `hm_backup_diff failed: ${JSON.stringify(diffMsg)}`);
-    const diffCheckFrozen = validateValueAgainstJsonSchema(
-      diffMsg.result.structuredContent,
-      frozen.mcpTools.tools.hm_backup_diff.outputVariants.default,
-      'hm_backup_diff.default'
-    );
-    assert.equal(diffCheckFrozen.ok, true, `Frozen MCP check failed for hm_backup_diff: ${diffCheckFrozen.errors.join('; ')}`);
+    for (const frozen of baselines) {
+      const diffCheckFrozen = validateValueAgainstJsonSchema(
+        diffMsg.result.structuredContent,
+        frozen.mcpTools.tools.hm_backup_diff.outputVariants.default,
+        'hm_backup_diff.default'
+      );
+      assert.equal(diffCheckFrozen.ok, true, `Frozen MCP check failed for hm_backup_diff: ${diffCheckFrozen.errors.join('; ')}`);
+    }
     const diffCheckLive = validateValueAgainstJsonSchema(
       diffMsg.result.structuredContent,
       MCP_TOOL_OUTPUT_SCHEMAS.hm_backup_diff.variants.default,

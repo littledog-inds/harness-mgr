@@ -181,7 +181,7 @@ export async function main(argv = process.argv.slice(2)) {
   for (const res of report.results) {
     if (res.breaking.length > 0) {
       process.stderr.write(
-        `[contracts] BREAKING changes against ${res.file} (${res.breaking.length}) within major v${report.currentMajor}:\n`
+        `[contracts] BREAKING changes against ${res.file} (${res.breaking.length}) for v${res.currentVersion}:\n`
       );
       for (const b of res.breaking) {
         process.stderr.write(`  - [${b.surface}] ${b.path}: ${b.reason}\n`);
@@ -198,6 +198,7 @@ export async function main(argv = process.argv.slice(2)) {
 
   process.stdout.write(
     `[contracts] compatible with ${report.checkedCount} same-major baseline(s) ` +
+      (report.previewCount ? `and ${report.previewCount} release preview(s) ` : '') +
       `(${report.skippedCount} prior-major skipped, ${report.additiveCount} additive change(s), 0 breaking)\n`
   );
   return 0;
