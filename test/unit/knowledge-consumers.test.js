@@ -83,6 +83,10 @@ for (const reason of ['incompatible', 'unreadable']) {
     const { pack, save, cacheDir } = setup(t);
     assert.equal(getActiveKnowledge().source, 'bundled');
     const bundledCatalog = structuredClone(getEffectiveCatalog());
+    for (const patch of getActiveKnowledge().resolved.harnesses) {
+      const entry = bundledCatalog.find(h => h.id === patch.id);
+      if (entry) assert.equal(entry.knowledgeOverride, true);
+    }
 
     // Synchronous consumers share a snapshot until the next microtask.
     await Promise.resolve();

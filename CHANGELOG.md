@@ -7,6 +7,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.0.0] - 2026-12-20
+
+Harness Manager now warns you about known problems before an update and can refresh its checks between releases.
+
+### v3.0.0 Breaking Changes
+
+> [!IMPORTANT]
+> Upgrade to Node.js 26 (Active LTS) or newer before you update `hm`. The minimum is `>=26.0.0` for every install method, including WinGet (#1399) (#1326).
+
+- Replace `hm self-update` and `hm selfupdate` with `hm update`. Use `hm update --all` to update your tools (#1182).
+- Use `hm -V` or `hm --version` to print the version. Lowercase `-v` now means `--verbose` (#1184).
+- Use `-o` or `--output` for file output. Use `-` for a standard stream and `./-` for a file named `-` (#1184).
+- Replace `hm fix` with `hm repair <id>` and `hm sync` with `hm refresh`. Use `hm update` for `hm upgrade` and `hm bug-report` for `hm diagnostics` (#1184).
+- Give `hm repair` an ID or `--all`, even for previews. Replace `--limit 0` with `--limit all` and `hm launch --session` with `hm launch --new-session` (#1184).
+- For contributors, the parsers now live in `src/parsers/*`. Backup exports, locks and file handles use `DisposableStack` for cleanup (#1183) (#1374).
+
+### Highlights
+
+- Run `hm data status` to check the knowledge pack version and active rule counts. Run `hm data sync --force` to check for new rules now (#1402).
+- Discover and Installed show retirement dates and replacement tools. Doctor checks for deprecated settings and missing environment variables (#1411).
+
+### Added
+
+- Set an HTTPS mirror for the knowledge pack in Preferences or with `HM_KNOWLEDGE_URL`. Online TUI refreshes check for updates in the background (#1402).
+- Use `hm doctor fix`, `hm log clear`, `hm wsl stop <distro>` and `hm wsl shutdown` in place of the old flag forms (#1184).
+
+### Changed
+
+- The CLI rejects conflicting flags with exit code 2. Use `--format` to choose a format that the command supports (#1184).
+- Before an update starts, `hm` checks the install command, target version and warnings again. Custom installers keep precedence (#1411).
+- If a local time occurs twice, `hm backup restore` offers two `before:` references with UTC offsets. It rejects times that never occurred (#1372).
+
+### Fixed
+
+- Windows on ARM64 now detects Claude Desktop when the Microsoft Store lists multiple package architectures (#1392).
+- Goose installs on macOS, Linux and WSL skip interactive setup and PATH prompts (#1390).
+
+### Security
+
+- `hm remote spawn` hides the token by default. Use `--token-file <path>` to save it or `--show-token` to print it (#1184).
+- Compare respects read-only mode for apply and export. Windows limits named pipe clients to identification (#1412).
+- Live probes check LSP runner arguments and skip credentialed MCP requests over plain HTTP outside the loopback interface (#1412).
+- Reports redact more TOML and YAML secrets and withhold malformed JSON. The knowledge cache filters remote fields before it writes them (#1412).
+- Windows checks system executable paths. Git checks ignore repository hooks and file monitors, and probes use private working directories (#1412).
+
+### Internal
+
+- Catalog tests now check that incompatible or unreadable caches fall back to the bundled rules for v3 (#1424).
+- JSONC, TOML, YAML and Markdown front matter share four parsers. Node supplies `RegExp.escape` and `DisposableStack` without runtime packages (#1183) (#1368) (#1374).
+- CI uses Node.js 26, skips heavy macOS jobs in the merge queue and gives ready releases priority over drafts (#1399) (#1380) (#1398).
+- Live install tests prepare Go for gopls and uv for Ruff and BasedPyright (#1391) (#1395) (#1393).
+- Screenshot capture rejects repeated title bars. The gallery counts selected Nerd Font actions and recognizes ASCII dialogs over dividers (#1371) (#1304).
+- Antigravity reviews read prompts from stdin. Codex reviews run read-only, and lint enforces smaller file and function limits (#1303) (#1412) (#1325).
+
 ## [2.18.0] - 2026-12-20
 
 You can now change keyboard shortcuts in Preferences and review individual Doctor edits in an MCP client.
@@ -829,7 +883,8 @@ This release completes the rename to `harness-mgr`, adds zero-dependency local C
 ### Security
 - Enforced `shell: false` execution, safe `cmd.exe` batch shim quoting, symlink-safe cache pruning, URL credential redaction, protected auth file previews, and Codex CLI adversarial pre-commit review (`scripts/adversarial-review.mjs`).
 
-[Unreleased]: https://github.com/littledog-inds/harness-mgr/compare/v2.18.0...HEAD
+[Unreleased]: https://github.com/littledog-inds/harness-mgr/compare/v3.0.0...HEAD
+[3.0.0]: https://github.com/littledog-inds/harness-mgr/compare/v2.18.0...v3.0.0
 [2.18.0]: https://github.com/littledog-inds/harness-mgr/compare/v2.17.2...v2.18.0
 [2.17.2]: https://github.com/littledog-inds/harness-mgr/compare/v2.17.1...v2.17.2
 [2.17.1]: https://github.com/littledog-inds/harness-mgr/compare/v2.16.2...v2.17.1
