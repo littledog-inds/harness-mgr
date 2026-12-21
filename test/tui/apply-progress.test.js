@@ -372,3 +372,17 @@ test('#1475 rescan keeps its own busy state but accepts input once cleanup finis
   assert.equal(f.state.busy, false);
   assert.equal(f.screen.spinTimer, null);
 });
+
+test('#1475 clear the completed scan message when the foreground action finishes last', async t => {
+  const f = fixture(t);
+  const gate = Promise.withResolvers();
+  f.screen.beginBusy('Background scan');
+  const pending = withApplyProgress(f.ctx, 'Creating backup', () => gate.promise);
+  f.screen.endBusy(true);
+  assert.equal(f.state.busy, true);
+  gate.resolve();
+  await pending;
+  assert.equal(f.state.busy, false);
+  assert.equal(f.state.statusMessage, '');
+  assert.doesNotMatch(f.frames.at(-1), /Background scan/);
+});
