@@ -137,13 +137,20 @@ function pinsSiblingNode(text) {
 function pinnedShim(dirs, active, io, key, isWin) {
   const p = isWin ? path.win32 : path.posix;
   const name = isWin ? 'hm.cmd' : 'hm';
-  const text = io.read(p.join(active, name))?.toString('utf8') || '';
+  const shim = p.join(active, name);
+  const bytes = io.read(shim);
+  const text = bytes?.toString('utf8') || '';
   const pins = isWin ? pinsSiblingNode(text) : /^[ \t]*exec[ \t]+"?\$basedir\/node"?(?:[ \t]|$)/m.test(text);
-  if (!pins) return null;
+  // A POSIX npm symlink is normal. An unreadable Windows shim leaves its runtime unknown.
+  const unreadable = isWin && !bytes && io.exists(shim);
+  if (!pins && !unreadable) return null;
   for (const dir of dirs) {
     if (!dir) return 'unknown'; // Unsafe or truncated PATH, so we cannot determine precedence.
     if (isWin && ['hm.com', 'hm.exe', 'hm.bat'].some(file => io.exists(p.join(dir, file)))) return null;
-    if (key(dir) === key(active)) return isWin ? 'hm.cmd pins %~dp0\\node.exe.' : 'hm pins $basedir/node.';
+    if (key(dir) === key(active)) {
+      if (unreadable) return 'unreadable';
+      return isWin ? 'hm.cmd pins %~dp0\\node.exe.' : 'hm pins $basedir/node.';
+    }
     if (io.exists(p.join(dir, name))) return null;
   }
   return null;
@@ -241,11 +248,11 @@ export function bundledNodeAdvice(opts = {}) {
     if (home && key(file).startsWith(key(home) + p.sep)) return (isWin ? '%USERPROFILE%' : '~') + file.slice(home.length);
     return file.replace(/^([a-z]:\\Users\\|\/(?:Users|home)\/)[^\\/]+/i, '$1<user>');
   }
-  if (!found && !pinned) return null;
+  if (!found && (!pinned || pinned === 'unreadable')) return null;
   const summary = 'Node.js is bundled by Hermes Agent at ' + display(target) + '.' + found;
   if (!pinned) return summary + ' Put the supported Node.js directory first on PATH.';
-  const warning = pinned === 'unknown'
-    ? 'Doctor could not determine which shim runs hm. If it pins the bundled Node.js, reordering PATH alone will not switch the runtime.'
+  const warning = pinned === 'unknown' || pinned === 'unreadable'
+    ? 'Doctor could not determine how the active shim starts hm. If it pins the bundled Node.js, reordering PATH alone will not switch the runtime.'
     : pinned + ' Reordering PATH alone will not switch the Node.js runtime that runs hm.';
   return summary + ' ' + warning +
     ' 1. Put Node ' + MIN_NODE_MAJOR + ' LTS first on PATH (install it if needed).' +
