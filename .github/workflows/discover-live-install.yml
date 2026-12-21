@@ -157,7 +157,7 @@ jobs:
             then
               export PATH="$uv_dir/$bin_dir:$PATH"
             else
-              echo "::warning::Could not set up uv. Live QA will report missing prerequisites per item."
+              echo "::warning::Could not set up uv for the shard. Live QA will try the pinned wheel per item when needed."
             fi
           fi
           node scripts/discover-live-install-qa.mjs "${args[@]}"

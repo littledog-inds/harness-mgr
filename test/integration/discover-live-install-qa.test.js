@@ -315,7 +315,7 @@ test('#1383 Aider uses the uv bridge for live installs including WSL', () => {
   }
 });
 
-test('#1383 missing uv fails before the prerequisite build but still permits dry runs', async (t) => {
+test('#1383 missing uv and Python stop live installs but still permit dry runs', async (t) => {
   const rootParent = makeTempDir();
   t.after(() => removeSandbox(rootParent));
   const item = loadDiscoverCatalogForPlatform().find(it => it.id === 'aider');
@@ -332,16 +332,28 @@ test('#1383 missing uv fails before the prerequisite build but still permits dry
   assert.deepEqual(fs.readdirSync(rootParent), []);
 });
 
-test('#1383 a rejected uv wrapper leaves Aider without its prerequisite', (t) => {
+test('#1383 Aider tries the pinned wheel when the sandbox rejects the host uv path', async (t) => {
   const rootParent = makeTempDir();
   t.after(() => removeSandbox(rootParent));
+  const bin = path.join(rootParent, process.platform === 'win32' ? 'tools%qa' : 'tools\nqa');
+  const uv = writeFakeBin(bin, 'uv');
+  const hostEnv = { PATH: bin };
+  assert.equal(resolveHostToolchainExecutable('uv', { hostEnv }), uv);
   const item = loadDiscoverCatalogForPlatform().find(it => it.id === 'aider');
-  const sb = createItemSandbox({
-    item, rootParent, modeInfo: classifyExecutionMode(item, process.platform),
-    resolveToolchain: () => process.platform === 'win32' ? 'C:\\tools%qa\\uv.exe' : '/tools\nqa/uv',
+  const calls = [];
+  const result = await exerciseCatalogItem(item, {
+    platform: process.platform, hostEnv, rootParent, timeoutMs: 30_000, dryRun: false, secrets: [],
+    findExec: () => process.execPath,
+    async runCmd(_cmd, args) {
+      calls.push(args);
+      return { code: 1, stdout: '', stderr: '', timedOut: false, json: null };
+    },
   });
-  assert.equal(sb.missingUv, true);
-  assert.deepEqual(fs.readdirSync(sb.layout.toolchainsBin), []);
+  assert.equal(calls.length, 1, 'failed pip setup must stop before hm install');
+  assert.ok(calls[0].includes('pip'));
+  assert.ok(calls[0].includes('--require-hashes'));
+  assert.equal(calls[0].at(-1), path.join(REPO_ROOT, '.github', 'tools', 'requirements-uv.txt'));
+  assert.equal(result.failure.failureClass, 'missing_prerequisite');
 });
 
 test('#1383 hm installs and detects Aider through a sandboxed uv wrapper', async (t) => {
