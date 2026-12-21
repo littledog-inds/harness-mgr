@@ -124,6 +124,8 @@ export async function runBatchHarnessUpdates({
   const blockedInstallScripts = [];
   const allowScriptsGroups = [];
   const metaLineOpts = { stream: 'meta', final: true };
+  // Both the next header and the final summary close the preceding item's stderr.
+  const boundaryMeta = () => ({ ...metaLineOpts, previousItemFailed: results.at(-1)?.status === 'failed' });
 
   const activeModal = state?.modal || null;
   const guards = approvals || list.map(item => approvedUpdateGuard(state, item, render));
@@ -188,9 +190,7 @@ export async function runBatchHarnessUpdates({
     const verSuffix = showVersions && !isRepair ? formatBatchVersionTransition(h) : '';
     setBatchState(i + 1, i, `${verb} ${itemName}`, (i / total) * 100);
     render();
-    onLine(`\n=== [${i + 1}/${total}] ${verb} ${itemName}${verSuffix ? ` ${verSuffix}` : ''} ===`, false, {
-      ...metaLineOpts, isBatchItemStart: true,
-    });
+    onLine(`\n=== [${i + 1}/${total}] ${verb} ${itemName}${verSuffix ? ` ${verSuffix}` : ''} ===`, false, boundaryMeta());
 
     if (guards[i]()) {
       onLine('The update command, target or warnings changed. Review the remaining items.', true, metaLineOpts);
@@ -233,7 +233,7 @@ export async function runBatchHarnessUpdates({
   }
 
   setBatchState(total, total, failed === 0 ? 'Done' : `${failed} failed`, 100);
-  onLine(`\n=== Summary: ${succeeded}/${total} succeeded, ${failed} failed ===`, failed > 0, metaLineOpts);
+  onLine(`\n=== Summary: ${succeeded}/${total} succeeded, ${failed} failed ===`, failed > 0, boundaryMeta());
   for (const entry of results) {
     onLine(formatSummaryEntryLine(entry), entry.status !== 'ok', metaLineOpts);
   }

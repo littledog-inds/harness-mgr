@@ -577,23 +577,28 @@ test('#1436: WSL stderr and launch errors are redacted in both logs', async () =
   }
 });
 
-test('#1436: a retry on a later batch item preserves an earlier failure', async () => {
+test('#1436: batch retries only preserve stderr from failed items', async () => {
   const { runBatchHarnessUpdates } = await import('../../src/tui/batch-update.js');
-  const entry = await runUpdateModal((onLine, signal, state) => runBatchHarnessUpdates({
+  const runBatch = firstFails => runUpdateModal((onLine, signal, state) => runBatchHarnessUpdates({
     state, onLine, signal, render: () => {},
-    items: [{ id: 'first' }, { id: 'second' }],
-    guards: [() => false, () => false],
+    items: [{ id: 'first' }, { id: 'second' }, { id: 'third' }],
+    guards: [() => false, () => false, () => false],
     updateHostHarness: async (item, emit) => {
       if (item.id === 'first') {
-        emit('first failed', true);
-        return { ok: false };
+        emit(firstFails ? 'first failed' : 'warning', true);
+        return { ok: !firstFails };
       }
-      emit('temporary error', true);
-      emit('retry', false, { stream: 'meta', isRetryStart: true });
+      if (item.id === 'second') {
+        emit('temporary error', true);
+        emit('retry', false, { stream: 'meta', isRetryStart: true });
+        return { ok: firstFails };
+      }
+      emit('unrelated warning', true);
       return { ok: true };
     },
-  }), 'Update Selected (2)');
-  assert.equal(entry.error, 'Update Selected (2) failed: first failed');
+  }), 'Update Selected (3)');
+  assert.equal((await runBatch(true)).error, 'Update Selected (3) failed: first failed');
+  assert.equal((await runBatch(false)).error, 'Update Selected (3) failed');
 });
 
 test('#1436: update diagnostics keep the final attempt and ignore non-failures', async () => {

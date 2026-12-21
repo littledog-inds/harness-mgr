@@ -161,18 +161,18 @@ export class RunModalController {
     const activity = modalOpts.activity === null ? null : modalOpts.activity || inferTuiActivity(actionLabel);
     // The last stderr line explains a failure that returns no error object (#675).
     let lastErrLine = '';
-    let previousItemError = '';
+    let batchError = '';
     const logModalActivity = (outcome, err = null, result = null) => {
       if (!activity) return;
       recordTuiActivity(
-        buildModalActivityPayload(activity, actionLabel, now, outcome, err, lastErrLine, result),
+        buildModalActivityPayload(activity, actionLabel, now, outcome, err, lastErrLine || batchError, result),
         { config: state.config }
       );
     };
 
     const onLine = (line, isErr, meta = {}) => {
-      if (meta?.isBatchItemStart) previousItemError = lastErrLine;
-      else if (meta?.isRetryStart) lastErrLine = previousItemError;
+      if (meta?.previousItemFailed && lastErrLine) batchError = lastErrLine;
+      if (typeof meta?.previousItemFailed === 'boolean' || meta?.isRetryStart) lastErrLine = '';
       else if (isErr && meta?.stream !== 'meta' && typeof line === 'string' && line.trim()) lastErrLine = line.trim();
       if (state.modal !== modal) return;
       appendLogModalLine(modal, line, isErr, meta);
