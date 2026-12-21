@@ -151,6 +151,13 @@ test('#1004: refresh-registry.yml gates on refs/heads/main and binds a main-only
   assert.ok(docs.includes('| `refresh-registry` | Selected branches: `main` | `OPENAI_API_KEY`, `REFRESH_PR_TOKEN` |'));
 });
 
+test('#1418: the refresh-registry job allows 30 minutes for refresh and PR creation', () => {
+  const yml = read('.github', 'workflows', 'refresh-registry.yml');
+  const job = parseJobs(yml).find((j) => j.name === 'refresh-registry');
+  assert.ok(job, 'refresh-registry job must exist');
+  assert.match(job.block, /^ {4}timeout-minutes: 30$/m);
+});
+
 test('#1004: every non-reusable job in .github/workflows/*.yml declares an explicit timeout-minutes', () => {
   const missing = [];
   const invalid = [];
