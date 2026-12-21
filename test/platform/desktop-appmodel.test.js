@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import fs from 'node:fs';
-import os from 'node:os';
+import { makeTempDir } from '../helpers/sandbox.js';
 import { captureSubprocess } from '../../src/subprocess.js';
 import { EventEmitter } from 'node:events';
 import { registerHooks } from 'node:module';
@@ -75,22 +75,24 @@ test('#1445 PowerShell timeout reserves a bounded System32 query without a shell
 });
 
 test('#1445 real subprocess timeout preserves registry matches and on-disk PE versions', async t => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-appmodel-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const dir = makeTempDir(t, 'hm-appmodel-');
   const exe = path.join(dir, 'app.exe');
   fs.writeFileSync(exe, buildSyntheticPeWithVersion({ productVersion: '4.3.2' }), { mode: 0o600 });
+  let timedOut = false;
   const result = await scanDesktopApps({
     ...options,
     catalog: [{ id: 'store', appxNames: ['Claude'] }, { id: 'direct', exePaths: [exe] }],
     execCapture: async cmd => {
       if (cmd === reg) return { code: 0, stdout: subkey(claude) };
+      // Timeout can precede child exit. Windows locks the child's cwd until exit.
       const res = await captureSubprocess(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
-        timeoutMs: 100, cwd: dir, env: { ...process.env, HOME: dir, LOCALAPPDATA: dir, XDG_CONFIG_HOME: dir },
+        timeoutMs: 100, env: { ...process.env, HOME: dir, LOCALAPPDATA: dir, XDG_CONFIG_HOME: dir },
       });
-      assert.equal(res.timedOut, true);
+      timedOut = res.timedOut;
       return res;
     },
   });
+  assert.equal(timedOut, true);
   assert.deepEqual(result.installed.map(app => app.version), ['19.39161.4.0', '4.3.2']);
 });
 
