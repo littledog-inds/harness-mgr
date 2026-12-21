@@ -769,6 +769,27 @@ describe('#651: Real Windows ConPTY harness for hm and hm.exe PE launcher', () =
     if (buildTmp) rmTemp(buildTmp);
   });
 
+  test('#1404: ConPTY preserves soft wraps across reads and the column across LF', (t) => {
+    if (!compiler.ok) return t.skip(compiler.error);
+    const chunks = [
+      '\x1b[3;1H' + 'Discover 1/20'.padEnd(120, '-'),
+      '\x1b[0mCategories\r\nTYPE\nNAME',
+      '\x1b[6;9H' + '-'.repeat(112) + '\r\n| > first',
+      '\x1b[2147483647B\r\x1b[?7l\x1b[2147483647C !\x1b[?7h\rHelp',
+      '\x1b[9;120Hxy',
+    ];
+    const res = spawnSync(driverExe, ['--replay-vt', ...chunks.map(s => Buffer.from(s).toString('base64'))],
+      { encoding: 'utf8', timeout: 10_000 });
+    assert.ifError(res.error);
+    assert.equal(res.status, 0, res.stderr);
+    const rows = res.stdout.split(/\r?\n/);
+    assert.deepEqual(rows.slice(2, 7), [
+      'Discover 1/20'.padEnd(120, '-'), 'Categories', 'TYPE', '    NAME' + '-'.repeat(112), '| > first',
+    ]);
+    assert.equal(rows[9], 'y');
+    assert.equal(rows[29], 'Help'.padEnd(119) + '!');
+  });
+
   for (const label of ['hm-node', 'hm-exe']) {
     test('#1404: ConPTY hover, F6 and console restoration for ' + label, (t) => {
       if (!compiler.ok) return t.skip(compiler.error);

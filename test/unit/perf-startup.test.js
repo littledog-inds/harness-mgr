@@ -789,6 +789,17 @@ test('tui background hydration cancellation: exitAltScreen ignores late-resolvin
 
 // ── 4. Row-diff terminal flush ─────────────────────────────────────────────
 
+test('#1404: Windows draws full-width rows without wrapping or scrolling the footer', () => {
+  const windows = { windowsConsole: true };
+  const first = buildFrameDiffPayload(null, '1234\nabcd', 4, 2, windows);
+  assert.equal(first.output, '\x1b[?2026h\x1b[H\x1b[2J\x1b[?7l1234\nabcd\x1b[?7h\x1b[?2026l');
+  const hover = buildFrameDiffPayload(first.nextState, '1234\nhelp', 4, 2, windows);
+  assert.equal(hover.output, '\x1b[?2026h\x1b[?7l\x1b[2;1H\x1b[0m\x1b[Khelp\x1b[0m\x1b[?7h\x1b[?2026l');
+  assert.equal(buildFrameDiffPayload(hover.nextState, '1234\nhelp', 4, 2, windows).output, '');
+  assert.equal(buildFrameDiffPayload(null, '1234\nabcd', 4, 2, { windowsConsole: false }).output,
+    '\x1b[?2026h\x1b[H\x1b[2J1234\nabcd\x1b[?2026l');
+});
+
 test('buildFrameDiffPayload: emits full frame on first/resize/fullRedraw and only modified rows otherwise', () => {
   const baseLines = Array.from({ length: 24 }, (_, i) => `Row ${String(i + 1).padStart(2, '0')} content`);
   const frame1 = baseLines.join('\n');
