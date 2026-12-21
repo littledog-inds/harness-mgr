@@ -54,6 +54,7 @@ Harness Manager now warns you about known problems before an update and can refr
 
 ### Internal
 
+- Compatibility tests now check CLI JSON, MCP tools and ESM exports against the v3.0.0 snapshot (#1426).
 - Catalog tests now check that incompatible or unreadable caches fall back to the bundled rules for v3 (#1424).
 - JSONC, TOML, YAML and Markdown front matter share four parsers. Node supplies `RegExp.escape` and `DisposableStack` without runtime packages (#1183) (#1368) (#1374).
 - CI uses Node.js 26, skips heavy macOS jobs in the merge queue and gives ready releases priority over drafts (#1399) (#1380) (#1398).
