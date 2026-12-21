@@ -71,7 +71,7 @@ const definitions = {
     ['export', 'E', 'Export bundle'],
     ['audit', 'A', 'Audit past fixes'],
     ['fix', 'f', 'Fix selected'],
-    ['fixAll', 'F', 'Fix all safe findings'],
+    ['fixAll', 'F', 'Review all fixable findings'],
     ['runAll', 'B', 'Run all native doctors'],
     ['copyReport', 'c', 'Copy redacted report'],
     ['prune', 'K', 'Prune cache'],

@@ -1966,7 +1966,13 @@ test('runTui: deep modal coverage (Release Notes, Dedupe Picker + confirm, Docto
     if (ctl.state.confirm) await sendKey(tty.stdin, 'n');
 
     await sendKey(tty.stdin, 'F');
-    if (ctl.state.confirm) await sendKey(tty.stdin, 'n');
+    await assertWaitFor(() => Boolean(ctl.state.actionMenu), 'Doctor mixed-tier Fix all menu');
+    assert.match(ctl.state.actionMenu.actions[1].label, /All fixable/);
+    await sendKey(tty.stdin, '2');
+    await assertWaitFor(() => Boolean(ctl.state.confirm), 'Doctor grouped diff review');
+    assert.equal(ctl.state.confirm.selected, 1, 'Cancel must be preselected');
+    assert.match(ctl.state.confirm.lines.join('\n'), /manual-guided/);
+    await sendKey(tty.stdin, 'n');
 
     selectKind('duplicate');
     await sendKey(tty.stdin, 'd');
