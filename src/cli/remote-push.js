@@ -26,12 +26,18 @@ function resolveHosts(raw, deps) {
   });
 }
 
-async function pushTo(host, params, ctx, deps) {
+const SAFE_ERRORS = new Set([
+  'BACKUP_SIZE_LIMIT', 'LEGACY_CONFIG', 'PUSH_REFUSED', 'RPC_TIMEOUT', 'REMOTE_DISABLED', 'SSH_UNAVAILABLE',
+  'WSL_DISTRO_STOPPED', 'WSL_DISTRO_NOT_FOUND', 'WSL_UNAVAILABLE', 'DOCKER_UNAVAILABLE', 'METHOD_NOT_FOUND',
+]);
+
+async function pushTo(host, params, ctx, deps, progress) {
   const open = deps.openStdioRpcClient || openStdioRpcClient;
   const dryRun = isDryRun(ctx);
   const opts = { signal: ctx.signal, timeoutMs: 60_000 };
   const client = await open(host, { receivePush: true, readonly: dryRun, signal: ctx.signal });
   try {
+    progress.phase = 'preview';
     const preview = await client.call('push.preview', params, opts);
     const { status, previewId, requiredEnv, platform, drift, diff } = preview;
     requireSafe(['planned', 'conflict', 'skipped', 'unchanged'].includes(status) && typeof diff === 'string'
@@ -45,6 +51,7 @@ async function pushTo(host, params, ctx, deps) {
       if (status === 'conflict') print('Use --on-drift keep-local or --on-drift overwrite.');
     }
     if (!dryRun && status === 'planned') {
+      progress.phase = 'apply';
       const applied = await client.call('push.apply', { previewId }, opts);
       requireSafe(applied.status === 'applied');
       report.status = 'applied';
@@ -80,11 +87,14 @@ export async function cmdRemotePush(rest, ctx, deps = {}) {
   const results = [];
   for (const host of hosts) {
     ctx.signal?.throwIfAborted();
+    const progress = { phase: 'connect' };
     try {
-      results.push(await pushTo(host, { selector, bundle, onDrift }, ctx, deps));
-    } catch {
-      results.push({ host: host.name, status: 'failed' });
-      if (!ctx.jsonMode) console.error(`${host.name} push failed. Check the target before retrying.`);
+      results.push(await pushTo(host, { selector, bundle, onDrift }, ctx, deps, progress));
+    } catch (err) {
+      ctx.signal?.throwIfAborted();
+      const code = SAFE_ERRORS.has(err?.code) ? err.code : 'PUSH_FAILED';
+      results.push({ host: host.name, status: 'failed', phase: progress.phase, code });
+      if (!ctx.jsonMode) console.error(`${host.name} failed during ${progress.phase} (${code}). Check the target before retrying.`);
     }
   }
   const ok = !results.some((r) => r.status === 'failed' || (!dryRun && r.status === 'conflict'));

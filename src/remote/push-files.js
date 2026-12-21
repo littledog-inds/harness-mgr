@@ -3,10 +3,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { getConfigPath } from '../config.js';
-import { getCodexHome, IS_WSL } from '../platform.js';
+import { getCodexHome, getLegacyConfigDir, IS_WSL } from '../platform.js';
 import { isPathInsideDir, readRegularFileNoFollowSafe, writeFileAtomic } from '../fs-safe.js';
 import { createdFileId } from '../backup-created-file.js';
 import { isProtectedBackupAuthPath } from '../backup-policy.js';
+import { MAX_CLAUDE_JSON_READ_BYTES } from '../probes/constants.js';
 import { sha256Hex } from '../clone/bundle.js';
 import { detectPlaintextSecrets } from '../dotfiles/redact.js';
 
@@ -15,9 +16,11 @@ export const json = (value) => JSON.stringify(value, null, 2) + '\n';
 
 export function pushRoots(opts = {}) {
   const home = opts.homeDir || os.homedir();
+  const env = opts.env || process.env;
   return {
     $HOME: home,
-    $HM_CONFIG: opts.configDir || path.dirname(getConfigPath()),
+    $HM_CONFIG: opts.configDir || path.dirname(getConfigPath({ env })),
+    legacyDir: opts.configDir || env.HM_CONFIG_DIR?.trim() ? null : getLegacyConfigDir({ env }),
     $CODEX_HOME: getCodexHome(home, opts.env),
     platform: opts.platform || process.platform,
     isWsl: opts.isWsl ?? IS_WSL,
@@ -76,11 +79,12 @@ export function checkParents(file, create = false) {
 }
 
 export function readArtifact(file) {
+  const maxBytes = path.basename(file) === '.claude.json' ? MAX_CLAUDE_JSON_READ_BYTES : MAX_BYTES;
   checkParents(file);
   const st = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
   if (!st) return { raw: null, hash: null, id: null, mode: 0o600 };
-  requireSafe(st.isFile() && st.nlink === 1n && st.size <= BigInt(MAX_BYTES));
-  const read = readRegularFileNoFollowSafe(file, { maxBytes: MAX_BYTES });
+  requireSafe(st.isFile() && st.nlink === 1n && st.size <= BigInt(maxBytes));
+  const read = readRegularFileNoFollowSafe(file, { maxBytes });
   if (read.status !== 'ok') throw new Error('Cannot read a regular artifact file.');
   requireSafe(Number(st.ino) === read.st.ino && !read.truncated && read.bytes.length === read.st.size && !read.raw.includes('\0')
     && sha256Hex(read.raw) === sha256Hex(read.bytes));

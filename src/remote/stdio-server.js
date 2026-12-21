@@ -487,7 +487,10 @@ export function createStdioRpcDispatcher(opts = {}) {
       const isCancelled = Boolean(callCtx.signal?.aborted) || errObj?.name === 'AbortError' || errObj?.code === 'ABORT_ERR';
       const code = isCancelled ? STDIO_RPC_ERRORS.REQUEST_CANCELLED : STDIO_RPC_ERRORS.INTERNAL_ERROR;
       const errCode = isCancelled ? 'REQUEST_CANCELLED' : typeof errObj?.code === 'string' ? errObj.code : 'RPC_ERROR';
-      if (push) return makeError(id, code, 'Artifact push refused.', 'PUSH_REFUSED');
+      if (push) {
+        const reason = ['BACKUP_SIZE_LIMIT', 'LEGACY_CONFIG'].includes(errCode) ? errCode : 'PUSH_REFUSED';
+        return makeError(id, code, 'Artifact push refused.', reason);
+      }
       return makeError(id, code, errObj?.message || String(err), errCode);
     }
   }

@@ -24,7 +24,7 @@ export const PUSH_SCHEMAS = {
 function previewDiff(item, roots) {
   const label = item.key.replace(/^\$(HOME|CODEX_HOME|HM_CONFIG)\//, (_, root) =>
     root === 'HOME' ? '~/' : root === 'CODEX_HOME' ? '~/.codex/'
-      : roots.platform === 'win32' ? '~/AppData/Roaming/harness-mgr/' : '~/.config/harness-mgr/');
+      : roots.platform === 'win32' ? '~/AppData/Local/harness-mgr/' : '~/.config/harness-mgr/');
   let oldText = item.oldText ?? item.before ?? '';
   try {
     checkText(oldText, item.key);
@@ -32,7 +32,11 @@ function previewDiff(item, roots) {
     oldText = '[redacted local content]';
   }
   const diff = computeRedactedLineDiff(oldText, item.newText ?? item.after, { filePath: item.key, homeDir: roots.$HOME });
-  return renderUnifiedDiff(diff, { leftLabel: label, rightLabel: label, changesOnly: true }).join('\n');
+  const lines = renderUnifiedDiff(diff, { leftLabel: label, rightLabel: label, changesOnly: true });
+  if (item.trackMode && item.mode !== item.currentMode) {
+    lines.unshift('mode ' + (item.before === null ? 'new' : item.currentMode.toString(8)) + ' -> ' + item.mode.toString(8));
+  }
+  return lines.join('\n');
 }
 
 function planPush({ selector, bundle, onDrift }, roots, env) {
@@ -42,24 +46,25 @@ function planPush({ selector, bundle, onDrift }, roots, env) {
   const state = readArtifact(file);
   const baseline = JSON.parse(state.raw ?? '{}');
   requireSafe(baseline && typeof baseline === 'object' && !Array.isArray(baseline));
-  const changes = items.filter((item) => item.before !== item.after);
-  const drift = changes.some(({ key, before }) => before === null ? Object.hasOwn(baseline, key)
-    : baseline[key] !== sha256Hex(before));
-  const status = !changes.length ? 'unchanged' : !drift || onDrift === 'overwrite' ? 'planned'
+  const digest = (item, text, mode) => sha256Hex(item.trackMode ? mode + ':' + text : text);
+  const content = json(Object.fromEntries(items.map((item) => [item.key, digest(item, item.after, item.mode)])));
+  const changes = items.filter((i) => i.before !== i.after || (i.trackMode && i.mode !== i.currentMode));
+  const drift = changes.some((i) => i.before === null ? Object.hasOwn(baseline, i.key)
+    : baseline[i.key] !== digest(i, i.before, i.currentMode));
+  const status = !changes.length && state.raw === content ? 'unchanged' : !drift || onDrift === 'overwrite' ? 'planned'
     : onDrift === 'keep-local' ? 'skipped' : 'conflict';
   const preview = {
     previewId: randomUUID(), status, drift, platform: roots.isWsl ? 'wsl' : roots.platform,
     requiredEnv: items.flatMap((i) => i.requiredEnv || []),
-    diff: changes.map((i) => previewDiff(i, roots)).join('\n'),
+    diff: !changes.length && status === 'planned' ? 'Matching artifact. Record the initial drift baseline.' : changes.map((i) => previewDiff(i, roots)).join('\n'),
   };
-  const content = json(Object.fromEntries(items.map(({ key, after }) => [key, sha256Hex(after)])));
   return { preview, changes, items, state: { ...state, file, content, mode: 0o600 } };
 }
 
 function checkUnchanged(items) {
   for (const item of items) {
     const current = readArtifact(item.file);
-    requireSafe(current.id === item.id && current.hash === item.hash);
+    requireSafe(current.id === item.id && current.hash === item.hash && (!item.trackMode || current.mode === item.currentMode));
   }
 }
 
@@ -101,6 +106,8 @@ export function createPushSession(opts) {
         .map((i) => [i.file, { id: i.id, sha256: i.hash }]));
       const snapshot = await backup('remote-push', targets.map((i) => i.file), {
         homeDir: roots.$HOME, configDir: roots.$HM_CONFIG, extraAllowedRoots: [roots.$CODEX_HOME],
+        // A computed default would suppress migration and locking of the legacy store.
+        backupDir: opts.backupDir || (!opts.configDir && process.env.HM_BACKUP_DIR?.trim()) || undefined,
         expectedFileIds, signal,
       });
       requireSafe(snapshot.ok && (snapshot.backupId || !Object.keys(expectedFileIds).length));

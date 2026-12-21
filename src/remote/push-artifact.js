@@ -1,3 +1,5 @@
+import path from 'node:path';
+import { MAX_FILE_BYTES } from '../backup/constants.js';
 import { getAppVersion } from '../app-version.js';
 import { BUILTIN_THEMES, THEME_ID_RE, validateCustomTheme } from '../themes.js';
 import { validateCanonicalStatusline } from '../statusline/model.js';
@@ -93,19 +95,30 @@ export function planArtifact(selector, bundle, roots, env) {
   const { files, inventory } = payload;
   const items = [];
   const seen = new Set();
-  function add(key, build, mode = 0o600) {
+  function add(key, build, skillMode = null) {
     requireSafe(!seen.has(key.toLowerCase()));
     seen.add(key.toLowerCase());
     const file = artifactPath(roots, key);
-    const { hash, raw, id } = readArtifact(file);
+    const { hash, raw, id, mode: currentMode } = readArtifact(file);
+    if (key === CONFIG && raw === null && roots.legacyDir && readArtifact(path.join(roots.legacyDir, 'config.json')).raw !== null) {
+      throw Object.assign(new Error('Migrate legacy settings first.'), { code: 'LEGACY_CONFIG' });
+    }
     const fields = build(raw);
-    requireSafe(Buffer.byteLength(fields.content) <= MAX_BYTES);
-    items.push({ key, file, hash, id, mode, ...fields });
+    if (key === MCP && Math.max(Buffer.byteLength(raw ?? ''), Buffer.byteLength(fields.content)) > MAX_FILE_BYTES) {
+      throw Object.assign(new Error('Target exceeds the 2 MiB backup limit.'), { code: 'BACKUP_SIZE_LIMIT' });
+    }
+    requireSafe(key === MCP || Buffer.byteLength(fields.content) <= MAX_BYTES);
+    const trackMode = skillMode !== null && roots.platform !== 'win32';
+    let mode = skillMode ?? 0o600;
+    if (trackMode && payload.source.platform === 'win32') {
+      mode = raw !== null ? currentMode : fields.content.startsWith('#!') ? 0o700 : 0o600;
+    }
+    items.push({ key, file, hash, id, mode, currentMode, trackMode, ...fields });
   }
   if (category === 'mcps') {
     const [def] = inventory.mcps.definitions;
     requireSafe(def.name === name && inventory.mcps.definitions.length === 1);
-    add(MCP, (raw) => mcpPlan(name, raw, def.server, roots.platform, env));
+    add(MCP, (raw) => mcpPlan(name, raw, def, roots.platform, env));
   } else if (category === 'skills') {
     const [skill] = inventory.skills.custom;
     requireSafe(skill.name === name && inventory.skills.custom.length === 1 && skill.files.length <= 64

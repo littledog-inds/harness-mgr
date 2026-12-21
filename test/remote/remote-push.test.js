@@ -309,3 +309,156 @@ test('#671 new files also pass the backup gate and a parent swap cannot redirect
   await assert.rejects(swap.apply);
   assert.equal(fs.existsSync(src.file('CLAUDE.md')), false);
 });
+
+test('#671 uses HM_BACKUP_DIR without an explicit config root and refuses to shadow legacy settings', async (t) => {
+  const { src, dst, preview } = fixture(t);
+  const previous = process.env.HM_BACKUP_DIR;
+  process.env.HM_BACKUP_DIR = dst.file('store');
+  t.after(() => {
+    if (previous === undefined) delete process.env.HM_BACKUP_DIR;
+    else process.env.HM_BACKUP_DIR = previous;
+  });
+  const opts = {
+    configDir: undefined, env: { XDG_CONFIG_HOME: dst.opts.homeDir, LOCALAPPDATA: dst.opts.homeDir },
+    backup: async (_action, _paths, options) => {
+      assert.equal(options.backupDir, dst.file('store'));
+      return { ok: true, backupId: 'id' };
+    },
+  };
+  src.put(file, 'new');
+  dst.put(file, 'old');
+  await (await preview(rule, 'overwrite', opts)).apply();
+  assert.equal(dst.get(file), 'new');
+  src.put('hm/config.json', { theme: 'nord' });
+  dst.put('harness-manager/config.json', { density: 'compact' });
+  await assert.rejects(preview('theme', 'overwrite', opts), { code: 'LEGACY_CONFIG' });
+  assert.equal(fs.existsSync(dst.file('harness-mgr/config.json')), false);
+});
+
+test('#671 large shared Claude configs transfer only the selected definition and respect the backup cap', async (t) => {
+  const { src, dst, preview, bundle } = fixture(t);
+  const history = 'a'.repeat(600 * 1024);
+  const definition = { type: 'http', url: 'https://example.invalid', headers: { Authorization: 'Bearer ${ACCESS}' } };
+  src.put(config, { history, mcpServers: { demo: definition } });
+  dst.put(config, { history });
+  assert.ok(bundle(mcp).length < 8192);
+  const change = await preview(mcp);
+  assert.deepEqual(change.report.requiredEnv, [{ name: 'ACCESS', present: false }]);
+  await change.apply();
+  const doc = JSON.parse(dst.get(config));
+  assert.equal(doc.history.length, history.length);
+  assert.deepEqual(doc.mcpServers.demo.headers, definition.headers);
+  dst.put(config, { history: history.repeat(4) });
+  await assert.rejects(preview(mcp), { code: 'BACKUP_SIZE_LIMIT' });
+  for (const invalid of [{ timeout: 30 }, { type: 'ws' }, { args: [false] }, { type: 'stdio' }]) {
+    src.put(config, { mcpServers: { demo: { ...definition, ...invalid } } });
+    assert.throws(() => bundle(mcp));
+  }
+});
+
+test('#671 matching first push records a baseline without rewriting the matching file', async (t) => {
+  const { src, dst, preview } = fixture(t);
+  src.put(file, 'same');
+  dst.put(file, 'same');
+  const original = fs.statSync(dst.file(file));
+  const p = await preview(rule);
+  assert.match(p.report.diff, /baseline/);
+  assert.equal(fs.existsSync(dst.opts.configDir), false);
+  await p.apply();
+  assert.equal(fs.statSync(dst.file(file)).ino, original.ino);
+  src.put(file, 'different');
+  assert.equal((await preview(rule)).report.status, 'planned');
+});
+
+test('#671 Windows to WSL preserves scripts and mode-only edits participate in drift', { skip: process.platform === 'win32' }, async (t) => {
+  const { src, dst, preview } = fixture(t);
+  src.opts.platform = 'win32';
+  dst.opts.platform = 'linux';
+  dst.opts.isWsl = true;
+  const root = '.agents/skills/demo/';
+  const script = root + 'run.sh';
+  src.put(root + 'SKILL.md', 'test');
+  dst.put(script, 'old');
+  fs.chmodSync(dst.file(script), 0o700);
+  src.put(script, 'new');
+  src.put(root + 'new.sh', '#!/bin/sh\necho ready');
+  await (await preview('skill:demo', 'overwrite')).apply();
+  assert.equal(fs.statSync(dst.file(script)).mode & 0o777, 0o700);
+  assert.equal(fs.statSync(dst.file(root + 'new.sh')).mode & 0o777, 0o700);
+  src.opts.platform = 'darwin';
+  const p = await preview('skill:demo');
+  assert.match(p.report.diff, /mode 700 -> 600/);
+  await p.apply();
+  assert.equal(fs.statSync(dst.file(script)).mode & 0o777, 0o600);
+  fs.chmodSync(dst.file(script), 0o700);
+  assert.equal((await preview('skill:demo')).report.status, 'conflict');
+});
+
+test('#671 client reports allowlisted failure codes by phase and propagates abort', async (t) => {
+  const { src } = fixture(t);
+  src.put(file, 'sample');
+  const lines = [];
+  t.mock.method(console, 'log', (line) => lines.push(line));
+  t.mock.method(console, 'error', (line) => lines.push(line));
+  const initial = process.exitCode;
+  t.after(() => { process.exitCode = initial; });
+  const ctx = { ...cli(rule, '--json'), jsonMode: true };
+  const deps = { ...src.opts, readFleetRegistry: registry,
+    openStdioRpcClient: async (host) => {
+      if (host.name === 'one') throw Object.assign(new Error('sensitive'), { code: 'SSH_UNAVAILABLE' });
+      return {
+        call: async () => { throw Object.assign(new Error('sensitive'), { code: 'sensitive' }); },
+        close: async () => {},
+      };
+    },
+  };
+  await cmdRemote(ctx, deps);
+  const { results } = JSON.parse(lines.at(-1));
+  assert.equal(results[0].code, 'SSH_UNAVAILABLE');
+  assert.equal(results[0].phase, 'connect');
+  assert.equal(results[1].phase, 'preview');
+  assert.equal(results[1].code, 'PUSH_FAILED');
+  assert.doesNotMatch(lines.join(' '), /sensitive/);
+  const controller = new AbortController();
+  await assert.rejects(cmdRemote({ ...ctx, signal: controller.signal }, {
+    ...deps, openStdioRpcClient: async () => { controller.abort(); throw new Error('disconnected'); },
+  }), { name: 'AbortError' });
+});
+
+test('#671 real backup migrates the legacy store before creating a default snapshot', async (t) => {
+  const { src, dst, preview } = fixture(t);
+  const vars = ['HM_CONFIG_DIR', 'HM_BACKUP_DIR', 'HM_CACHE_DIR', 'XDG_CONFIG_HOME', 'LOCALAPPDATA', 'XDG_CACHE_HOME'];
+  const previous = new Map(vars.map((key) => [key, process.env[key]]));
+  t.after(() => {
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  for (const key of vars) delete process.env[key];
+  process.env.XDG_CONFIG_HOME = process.env.LOCALAPPDATA = dst.opts.homeDir;
+  process.env.XDG_CACHE_HOME = dst.file('cache');
+  src.put(file, 'new');
+  dst.put(file, 'old');
+  dst.put('harness-manager/backups/marker', 'existing');
+  const p = await preview(rule, 'overwrite', { configDir: undefined, env: process.env });
+  assert.equal(fs.existsSync(dst.file('harness-mgr/backups')), false);
+  assert.ok((await p.apply()).backupId);
+  assert.equal(dst.get('harness-mgr/backups/marker'), 'existing');
+  assert.equal(dst.get(file), 'new');
+});
+
+test('#671 preview shows an authorization scheme change without revealing a value', async (t) => {
+  const { src, dst, preview } = fixture(t);
+  const def = (prefix) => ({ mcpServers: { demo: { type: 'http', url: 'https://example.invalid',
+    headers: { Authorization: prefix + '${ACCESS}' } } } });
+  src.put(config, def(''));
+  dst.put(config, def('Bearer '));
+  const p = await preview(mcp, 'overwrite', { env: { ACCESS: 'local-only' } });
+  assert.match(p.report.diff, /-.*Bearer/);
+  assert.doesNotMatch(p.report.diff, /local-only/);
+  await p.apply();
+  assert.equal(JSON.parse(dst.get(config)).mcpServers.demo.headers.Authorization, '${ACCESS}');
+  src.put(config, def('Basic '));
+  assert.match((await preview(mcp)).report.diff, /\+.*Basic/);
+});

@@ -598,14 +598,16 @@ URL sessions cannot receive artifacts. Start a stopped WSL distribution before y
 | `mcp:example` | One server in `~/.claude.json`. The target adapts npm command shims and reports which environment variables are set. |
 
 Remove `--dry-run` to apply the changes. Each target checks for local edits and backs up existing files before it writes.
-The first push treats a different local copy as a conflict. Use `--on-drift keep-local` to skip that target or `--on-drift overwrite` to replace the copy.
+The first push records a baseline for matching files and treats a different local copy as a conflict. Use `--on-drift keep-local` to skip that target or `--on-drift overwrite` to replace the copy.
 A failed backup stops the write. Each file changes atomically. A later failure can leave earlier files or hosts updated.
 Use `--json` for per-host results. During apply, the preview also goes to stderr.
 
 The sender checks for plaintext secrets before it sends a redacted Gold Setup v2 bundle.
 MCP environment values and headers become variable references. Set the missing variables on the target.
 The transfer accepts regular UTF-8 files only, up to 64 files per skill and 240 KiB per encoded bundle.
-It refuses links and protected paths.
+It refuses links and protected paths. For MCP pushes, the source Claude file can be up to 16 MiB.
+The target Claude file must fit the 2 MiB backup limit before and after the change (`BACKUP_SIZE_LIMIT`).
+If a theme push reports `LEGACY_CONFIG`, start hm on the target once to migrate its old settings.
 
 Only allow trusted senders to start `hm remote serve --stdio --receive-push`. This dedicated session accepts one preview and one matching apply.
 Add `--readonly` to allow preview only. Ordinary `hm remote serve --stdio` sessions stay read-only.
