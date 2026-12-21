@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { dataVersion, updatedNotice } from './data-version.js';
 import { createHash } from 'node:crypto';
 import { getAppVersion, getRepoRoot, getMinimalUserAgent } from './app-version.js';
 import { loadConfigReadOnly } from './config.js';
@@ -114,7 +115,7 @@ function cached(ctx, bytes = cacheBytes(ctx)) {
     if (decoded.toString('base64') !== body) return null;
     const data = parse(decoded);
     if (!data || data.sha256 !== sha256 || !compatible(data.pack, ctx.version)) return null;
-    return { ...data, body, endpoint, lastSyncedAt, etag: tag(etag), time };
+    return { ...data, previousDataVersion: dataVersion(record.previousDataVersion), body, endpoint, lastSyncedAt, etag: tag(etag), time };
   } catch {
     return null;
   }
@@ -125,6 +126,8 @@ function active(ctx, cache) {
   const { resolved, stats, sections } = resolveValidated(pack, ctx.version, SUPPORTED_KNOWLEDGE_CAPABILITIES);
   return {
     resolved, stats, sections, sha256, schemaVersion: pack.schemaVersion, dataVersion: pack.dataVersion,
+    updatedAt: pack.updatedAt, previousDataVersion: cache?.previousDataVersion ?? null,
+    official: ctx.url === DEFAULT_KNOWLEDGE_URL,
     source: cache ? 'remote-cache' : 'bundled', etag: cache?.etag ?? null, lastSyncedAt: cache?.lastSyncedAt ?? null,
   };
 }
@@ -201,7 +204,10 @@ export async function refreshRemoteKnowledge(opts = {}) {
     const safeUrlHash = cleanHex64(ctx.urlHash);
     const safeEtag = tag(data.etag);
     if (!safeBody || !safeSha || !safeEndpoint || !safeUrlHash) return fallback('No compatible knowledge pack received');
+    const previous = (prior || bundled()).pack.dataVersion;
+    const next = data.pack.dataVersion;
     const record = {
+      previousDataVersion: previous === next ? prior?.previousDataVersion ?? null : previous,
       body: safeBody,
       sha256: safeSha,
       etag: safeEtag,
@@ -218,7 +224,7 @@ export async function refreshRemoteKnowledge(opts = {}) {
       return true;
     }, { signal: opts.signal, busyValue: false });
     const result = saved && cached(ctx);
-    return result ? { ...active(ctx, result), ok: true } : fallback('Knowledge cache unavailable');
+    return result ? { ...active(ctx, result), ok: true, updateNotice: updatedNotice(previous, result.pack.dataVersion) } : fallback('Knowledge cache unavailable');
   } catch {
     return fallback('Knowledge sync failed');
   } finally {

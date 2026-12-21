@@ -1,4 +1,6 @@
-export const DEFAULT_KNOWLEDGE_URL = 'https://raw.githubusercontent.com/littledog-inds/harness-mgr-data/main/knowledge.json';
+import { DATA_ROOT } from './data-urls.js';
+
+export const DEFAULT_KNOWLEDGE_URL = `${DATA_ROOT}/knowledge.json`;
 
 export const MAX_KNOWLEDGE_URL_LENGTH = 2048;
 

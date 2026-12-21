@@ -630,7 +630,7 @@ test('#1005: distro-pkg-matrix.yml pins non-rolling image digests, uses version-
 
 test('#1005: cron schedules avoid :00 and collisions, e2e-upgrades names Node 26, and docs/ci.md matches', () => {
   const refresh = read('.github', 'workflows', 'refresh-registry.yml');
-  assert.match(refresh, /^ {4}- cron: '19 6 \* \* 1'$/m);
+  assert.doesNotMatch(refresh, /^  schedule:/m);
 
   const scorecard = read('.github', 'workflows', 'scorecard.yml');
   assert.match(scorecard, /^ {4}- cron: '29 5 \* \* 1'$/m);
@@ -655,7 +655,7 @@ test('#1005: cron schedules avoid :00 and collisions, e2e-upgrades names Node 26
   assert.notEqual(nightlyCron.split(/\s+/).slice(0, 2).join(' '), scorecardCron.split(/\s+/).slice(0, 2).join(' '));
 
   const doc = read('docs', 'ci.md');
-  assert.ok(doc.includes('Mondays 06:19 UTC, manual'));
+  assert.ok(doc.includes('Scheduled refreshes run in `harness-mgr-data`'));
   assert.ok(doc.includes('Push to `main`, Mondays 05:29 UTC'));
   assert.ok(doc.includes('scripts/verify-main-ruleset.mjs'));
   assert.doesNotMatch(doc, /Known gap: `refresh-registry\.yml` still expects/);

@@ -48,7 +48,7 @@ const REPO_ROOT = path.resolve(__dirname, '..');
 
 const SOURCE_DIRS = ['bin', 'src', 'scripts', 'test'];
 const GITLEAKS_DIRS = ['bin', 'src', 'scripts', 'test', 'catalog', 'skills', 'feeds', '.github', '.githooks'];
-const EXPECTED_PKG_FILES = ['bin', 'src', 'catalog', 'skills/hm/SKILL.md', 'README.md', 'LICENSE', 'CHANGELOG.md'];
+const EXPECTED_PKG_FILES = ['bin', 'src', 'catalog', 'feeds', 'skills/hm/SKILL.md', 'README.md', 'LICENSE', 'CHANGELOG.md'];
 const REGISTRY_CATEGORIES = ['apps', 'utilities', 'mcps', 'skills', 'lsps', 'harnesses'];
 const WORKS_WITH_REQUIRED_CATEGORIES = new Set(['utilities', 'mcps', 'skills', 'lsps']);
 const MAX_REGISTRY_BYTES = 512 * 1024;
@@ -313,8 +313,8 @@ function checkPackageJson() {
   return { ok: errors.length === 0, errors };
 }
 
-function checkKnowledgeCatalog() {
-  const file = path.join(REPO_ROOT, 'catalog', 'knowledge.json');
+export function checkKnowledgeCatalog(root = REPO_ROOT) {
+  const file = path.join(root, 'catalog', 'knowledge.json');
   const result = readRegularFileNoFollowSafe(file, { maxBytes: MAX_KNOWLEDGE_BYTES, skipTruncated: true });
   if (result.status === 'ok' && !result.truncated) {
     try {
@@ -327,13 +327,13 @@ function checkKnowledgeCatalog() {
   return ['catalog/knowledge.json: expected a valid schema 1 pack with minHmVersion 3.0.0 (max 512 KiB)'];
 }
 
-function checkRegistryCatalog() {
+export function checkRegistryCatalog(root = REPO_ROOT) {
   const errors = [];
-  const regPath = path.join(REPO_ROOT, 'catalog', 'registry.json');
+  const regPath = path.join(root, 'catalog', 'registry.json');
   let fd = null;
   let rawBuf;
   try {
-    fd = fs.openSync(regPath, 'r');
+    fd = fs.openSync(regPath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
     const stat = fs.fstatSync(fd);
     if (!stat.isFile()) {
       return {
@@ -628,9 +628,9 @@ function checkRegistryCatalog() {
   return { ok: errors.length === 0, count: totalEntries, errors };
 }
 
-function checkDiscoveryFeeds() {
+export function checkDiscoveryFeeds(root = REPO_ROOT) {
   const errors = [];
-  const feedsDir = path.join(REPO_ROOT, 'feeds');
+  const feedsDir = path.join(root, 'feeds');
   let validCount = 0;
 
   let entries;

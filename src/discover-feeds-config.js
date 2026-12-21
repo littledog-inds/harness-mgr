@@ -1,9 +1,9 @@
 import net from 'node:net';
-import { HM_GITHUB_REPO } from './app-version.js';
+import { FEED_BASE_URL } from './data-urls.js';
 
 const { isIP } = net;
 
-export const FEED_BASE_URL = `https://raw.githubusercontent.com/${HM_GITHUB_REPO}/main/feeds`;
+export { FEED_BASE_URL };
 export const MAX_CUSTOM_DISCOVER_FEEDS = 32;
 export const MAX_FEED_URL_LENGTH = 2048;
 

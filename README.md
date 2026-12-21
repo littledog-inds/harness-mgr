@@ -56,7 +56,8 @@ Use `--offline` to block network lookups or `--trace-net` to see the requests `h
 
 ## What it does
 
-- Run `hm data status` to check the knowledge pack version and active rule counts. Use `hm data sync` to refresh the pack.
+- Run `hm data status` or `hm registry status` to check versions and available updates. Use `hm data sync` for knowledge or `hm registry update` for Discover.
+- Discover reads [registry.json](https://raw.githubusercontent.com/littledog-inds/harness-mgr-data/main/registry.json) and subscribed feeds from `littledog-inds/harness-mgr-data`. With `--offline`, Discover uses the local cache or the bundled catalog.
 - Press `P` and open [Shortcuts](./docs/tui-guide.md#keyboard-and-mouse-shortcuts) to change or reset a key. Help and the footer show the new key immediately.
 - Browse the 157-entry Discover catalog. Run `hm discover feeds list` to see subscriptions. Discover labels unvetted suggestions and disables installation for those rows.
 - [Connect an agent](./docs/mcp-server.md#install-and-verify) to the local MCP server. It can explain Doctor findings and preview repairs without write access.

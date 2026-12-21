@@ -211,7 +211,7 @@ function jsonResp(body, status = 200) {
 
 globalThis.fetch = async (input) => {
   const url = typeof input === 'string' ? input : input?.url || String(input);
-  if (url.includes('/catalog/registry.json')) {
+  if (url.includes('/catalog/registry.json') || url.includes('/harness-mgr-data/main/registry.json')) {
     if (FAIL_REGISTRY) {
       throw new Error('stubbed registry network failure for ' + url);
     }

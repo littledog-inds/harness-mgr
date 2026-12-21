@@ -21,7 +21,7 @@ Metadata, version, release-note, Discover catalog, and self-update lookups flow 
 | `api.github.com` | `hm status`, `hm check`, `hm refresh`, `hm changelog`, `hm update`, TUI refresh | Read latest GitHub releases, release notes, and repository star counts |
 | `github.com` | Fallback when `api.github.com` returns 403/429; or only on explicit user action (`hm bug-report --open` / `--gh`, `hm update --apply`) | Unauthenticated `HEAD`/`GET` redirect check on `/releases/latest`, or user-initiated issue/update actions |
 | `nodejs.org` | `hm doctor`, `hm status`, TUI Doctor refresh when no successful lookup is cached from the last 24 h (`node-lts.json`); `hm check` and `hm status --fresh` always refresh it; skipped by `--offline` | Read the Node.js release index (`/dist/index.json`) to find the Active LTS version and report EOL or outdated Node.js |
-| `raw.githubusercontent.com` | `hm registry update`, `hm refresh`, `hm discover --update`, TUI Discover refresh | Fetch the signed-off default Discover catalog (`catalog/registry.json`) |
+| `raw.githubusercontent.com` | `hm registry update`, `hm refresh`, `hm discover --update`, TUI Discover refresh | Fetch the default Discover catalog (`littledog-inds/harness-mgr-data/main/registry.json`) |
 | Custom HTTPS feed host and any HTTPS redirect targets | `hm discover feeds add <url>` | Fetch and check the feed before saving the subscription. The host receives the request even if the response fails validation. |
 | `raw.githubusercontent.com`, subscribed custom feed hosts, and any HTTPS redirect targets | `hm discover feeds refresh`, `hm discover --fresh`, and TUI feed refreshes | Fetch enabled feeds (256 KiB each). GitHub Breakouts is on by default. Essential and For You match tools locally. |
 | `raw.githubusercontent.com` or a custom HTTPS mirror | `hm data sync` and online TUI catalog refresh | Fetch `littledog-inds/harness-mgr-data/main/knowledge.json` (512 KiB limit). `HM_KNOWLEDGE_URL` overrides the `knowledgeUrl` preference. |
@@ -77,7 +77,8 @@ HM_DEBUG_NET=1 hm check            # Same live network trace via environment var
 - **Cache directory** (`${XDG_CACHE_HOME:-~/.cache}/harness-mgr` on Linux, macOS, and WSL; `%LOCALAPPDATA%\harness-mgr` on Windows; `HM_CONFIG_DIR` redirects `version-cache.json` to the config override while keeping `self-update-cache.json`, `wsl-cache.json`, `node-lts.json`, and `registry-cache/` in the cache root):
   - `discover-feeds/` stores the feed URL, fetch time, and validated results for offline use.
   - `version-cache.json`, `self-update-cache.json`, `wsl-cache.json`, `registry-cache/`
-  - `knowledge-cache.json` stores the pack, URL hashes, SHA-256 digest, sync time and ETag. After six hours, the next sync sends the ETag to the same endpoint for revalidation. `hm data sync --force` rechecks it immediately when online. `hm data status` reads local data only.
+  - `knowledge-cache.json` stores the pack, URL hashes, SHA-256 digest, sync time and ETag. After six hours, the next sync sends the ETag to the same endpoint for revalidation. `hm data sync --force` rechecks it immediately when online.
+  - `data-manifest-cache.json` stores versions and the ETag for `https://raw.githubusercontent.com/littledog-inds/harness-mgr-data/main/manifest.json`. Online `hm data status`, `hm registry status`, and TUI refresh check this file for updates to default sources. Use `--offline` to skip the request.
   - `node-lts.json` — the Node.js Active LTS version and the newest release per major, read from `https://nodejs.org/dist/index.json`
   - `usage-stats.json` — optional local-only command and TUI tab counters (`0600`), written only when explicitly opted in via `hm config telemetry on` and never transmitted over the network
 

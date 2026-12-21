@@ -19,7 +19,7 @@ export const DEFAULT_REPO_ROOT = path.resolve(CONSTANTS_DIRNAME, '..', '..', '..
 export const HM_DOCS_URL = `https://github.com/${HM_GITHUB_REPO}#readme`;
 export const HM_ISSUES_URL = `https://github.com/${HM_GITHUB_REPO}/issues`;
 export const HELP_COMMAND_GROUPS = Object.freeze(['Core', 'Maintenance', 'Ecosystem', 'Config & Tools']);
-export const DEFAULT_REGISTRY_URL = `https://raw.githubusercontent.com/${HM_GITHUB_REPO}/main/catalog/registry.json`;
+export { DEFAULT_REGISTRY_URL } from '../../data-urls.js';
 export const INTERRUPT_NOTICE =
   'Interrupted — cancelling in-flight operations... (press Ctrl+C again to force exit)\n';
 

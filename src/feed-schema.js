@@ -3,6 +3,7 @@
  * Zero runtime npm dependencies; Node built-ins only.
  */
 
+import { dataVersion } from './data-version.js';
 import { isPlainObject } from './json-equal.js';
 
 export const FEED_SCHEMA_VERSION = 1;
@@ -499,12 +500,13 @@ export function validateFeedPayload(raw, opts = {}) {
 
   const errors = [];
   for (const key of Object.keys(raw)) {
-    if (!TOP_LEVEL_KEYS.includes(key)) errors.push(`Unexpected top-level property "${sanitizeFeedText(key, 32)}"`);
+    if (key !== 'dataVersion' && !TOP_LEVEL_KEYS.includes(key)) errors.push(`Unexpected top-level property "${sanitizeFeedText(key, 32)}"`);
   }
   for (const reqKey of TOP_LEVEL_KEYS) {
     if (!Object.hasOwn(raw, reqKey)) errors.push(`Missing required top-level property "${reqKey}"`);
   }
 
+  if (Object.hasOwn(raw, 'dataVersion') && !dataVersion(raw.dataVersion)) errors.push('Invalid dataVersion');
   if (raw.schemaVersion !== FEED_SCHEMA_VERSION) {
     errors.push(`schemaVersion must equal ${FEED_SCHEMA_VERSION}`);
   }
@@ -551,6 +553,7 @@ export function validateFeedPayload(raw, opts = {}) {
   /** @type {FeedDocument} */
   const doc = {
     schemaVersion: FEED_SCHEMA_VERSION,
+    ...(raw.dataVersion ? { dataVersion: raw.dataVersion } : {}),
     feedId,
     updatedAt: /** @type {string} */ (updatedAt),
     items: validatedItems,

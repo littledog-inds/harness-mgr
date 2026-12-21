@@ -20,7 +20,7 @@ import {
   isOfflineMode,
   resolveNetworkTimeoutMs,
 } from './net.js';
-import { getMinimalUserAgent } from './app-version.js';
+import { getMinimalUserAgent, getRepoRoot } from './app-version.js';
 import {
   BUILTIN_DISCOVER_FEED_MAP,
   MAX_CUSTOM_DISCOVER_FEEDS,
@@ -569,11 +569,25 @@ export async function validateAndAddCustomFeed(rawUrl, opts = {}) {
   };
 }
 
+function bundledFeed(id) {
+  const spec = BUILTIN_DISCOVER_FEED_MAP.get(id);
+  if (spec?.kind !== 'builtin-remote') return null;
+  const file = path.join(getRepoRoot(), 'feeds', `${spec.id}.json`);
+  const result = readRegularFileNoFollowSafe(file, { maxBytes: MAX_FEED_BYTES, skipTruncated: true });
+  if (result.status !== 'ok' || result.truncated) return null;
+  try {
+    const checked = validateFeedPayload(JSON.parse(result.raw));
+    return checked.ok && checked.feed.feedId === id ? checked.feed : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Load locally cached snapshots for subscribed remote feeds synchronously (zero network calls).
  *
  * @param {Record<string, any> | null | undefined} config
- * @param {{ cacheDir?: string | null, nowMs?: number }} [opts]
+ * @param {{ cacheDir?: string | null, nowMs?: number, offline?: boolean, env?: Record<string,string|undefined> }} [opts]
  * @returns {Record<string, { feed: any, fetchedAt: number, ageMs: number, fresh: boolean, url: string }>}
  */
 export function loadCachedSubscribedFeedSnapshots(config, opts = {}) {
@@ -584,6 +598,12 @@ export function loadCachedSubscribedFeedSnapshots(config, opts = {}) {
     const cached = readCachedFeed(f.id, f.url, opts);
     if (cached?.feed) {
       out[f.id] = { ...cached, url: f.url };
+    } else if (f.builtin && isOfflineMode({ env: opts.env, offline: opts.offline, configOffline: config?.offlineMode })) {
+      const feed = bundledFeed(f.id);
+      if (feed) {
+        const fetchedAt = Date.parse(feed.updatedAt);
+        out[f.id] = { feed, fetchedAt, ageMs: (opts.nowMs ?? Date.now()) - fetchedAt, fresh: false, url: f.url };
+      }
     }
   }
   return out;

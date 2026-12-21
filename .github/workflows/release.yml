@@ -449,6 +449,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
+          npm run data:snapshot -- --pinned
           TARBALL_NAME="$(npm pack --pack-destination dist | tail -n 1 | tr -d '\r')"
           TARBALL_PATH="dist/${TARBALL_NAME}"
           if [ ! -f "$TARBALL_PATH" ]; then

@@ -1,4 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
+import { DEFAULT_REGISTRY_URL } from '../data-urls.js';
+import { updateNotice } from '../data-version.js';
 import { activeKnowledge } from '../knowledge-consumers.js';
 import { refreshKnowledgeRows } from './knowledge-refresh.js';
 import { isOfflineMode } from '../net.js';
@@ -39,7 +41,20 @@ export class RefreshController {
       force, knowledgeUrl: config.knowledgeUrl, env, signal,
     })).then(result => {
       if (signal?.aborted || lifecycle.exited || !this.catalogTracker.isCurrent(generation)) return;
-      if (!result?.ok || !result.resolved) result = { resolved: activeKnowledge(true) };
+      if (result?.updateNotice) this.session.notices.setNotice('ok', result.updateNotice);
+      const officialRegistry = !config.registryUrl || config.registryUrl === DEFAULT_REGISTRY_URL;
+      if (services.checkDataVersions && (result?.official || officialRegistry)) {
+        void services.checkDataVersions({ env, signal }).then(remote => {
+          if (!remote || signal.aborted || lifecycle.exited || !this.catalogTracker.isCurrent(generation)) return;
+          const message = (result?.official && updateNotice(remote.knowledge, result.dataVersion))
+            || (officialRegistry && updateNotice(remote.registry, state.latestRemoteRegistry?.dataVersion));
+          if (message) {
+            this.session.notices.setNotice('info', message);
+            screen.render();
+          }
+        }).catch(() => { /* Manifest failure leaves the local catalog usable. */ });
+      }
+      if (!result?.ok || !result.resolved) result = { ...result, resolved: activeKnowledge(true) };
       if (!Array.isArray(result.resolved.harnesses)) return;
       const rules = JSON.stringify(result.resolved.harnesses);
       const updated = refreshKnowledgeRows(state, result.resolved.harnesses);
@@ -330,6 +345,7 @@ export class RefreshController {
     if (shouldRefreshCatalog && this.catalogTracker.isCurrent(catalogGen)) {
       if (regRes?.registry) {
         state.latestRemoteRegistry = regRes.registry;
+        if (regRes.updateNotice) this.session.notices.setNotice('ok', regRes.updateNotice);
         if (regRes.ok && !regRes.cached) {
           const refreshedUtils = await scanInstalledUtilitiesAsync({
             registry: regRes.registry,
@@ -696,7 +712,7 @@ export class RefreshController {
         catalogSuperseded: !catalogCurrent,
         harnesses: state.harnesses,
       });
-      notices.setNotice(summary.level, summary.text);
+      notices.setNotice(summary.level, catalogCurrent && regRes?.updateNotice || summary.text);
     } catch (err) {
       if (stillCurrent()) notices.setNotice('error', `Version refresh failed: ${err?.message || err}`);
     } finally {
@@ -925,7 +941,9 @@ export class RefreshController {
         state.latestRemoteRegistry = regRes.registry;
       }
       settings.rebuildDiscoverCatalog();
-      if (regRes?.source === 'remote' || regRes?.fetched) {
+      if (regRes?.updateNotice) {
+        notices.setNotice('ok', regRes.updateNotice);
+      } else if (regRes?.source === 'remote' || regRes?.fetched) {
         notices.setNotice('ok', 'Discover catalog refreshed from remote registry');
       } else if (regRes?.error) {
         notices.setNotice(

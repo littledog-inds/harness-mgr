@@ -1,9 +1,6 @@
 name: Refresh Registry
 
 on:
-  schedule:
-    - cron: '19 6 * * 1'
-    - cron: '27 */6 * * *'
   workflow_dispatch:
     inputs:
       mode:
@@ -55,21 +52,19 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
-          EVENT_NAME: ${{ github.event_name }}
-          EVENT_SCHEDULE: ${{ github.event.schedule }}
           DISPATCH_MODE: ${{ inputs.mode || 'all' }}
         run: |
           set -euo pipefail
           CANDIDATES_MD="${RUNNER_TEMP}/discover-candidates.md"
           ALIGN_JSON="${RUNNER_TEMP}/discover-alignment.json"
-          if { [ "$EVENT_NAME" = "schedule" ] && [ "$EVENT_SCHEDULE" = "27 */6 * * *" ]; } || { [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$DISPATCH_MODE" = "feeds" ]; }; then
+          if [ "$DISPATCH_MODE" = "feeds" ]; then
             {
               echo "mode=feeds"
               echo "branch=chore/refresh-feeds"
               echo "pr_title=chore(discover): refresh discovery feed snapshots"
             } >> "$GITHUB_OUTPUT"
             node scripts/discover-radar.mjs --refresh-feeds --pr-summary "$CANDIDATES_MD"
-          elif { [ "$EVENT_NAME" = "schedule" ] && [ "$EVENT_SCHEDULE" = "19 6 * * 1" ]; } || { [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$DISPATCH_MODE" = "catalog" ]; }; then
+          elif [ "$DISPATCH_MODE" = "catalog" ]; then
             {
               echo "mode=catalog"
               echo "branch=chore/refresh-registry"
@@ -270,7 +265,7 @@ jobs:
             'Automated Discover Radar refresh for `catalog/registry.json`, `catalog/history.json`, and `feeds/*.json`.' \
             '' \
             '- Refreshed live GitHub `stargazers_count`, `lastPushedAt`, `archived`, and 7d/30d star deltas (weekly/full mode)' \
-            '- Updated rolling catalog star snapshots in `catalog/history.json` and multi-source discovery feed snapshots in `feeds/*.json` (6h cadence)' \
+            '- Updated rolling catalog star snapshots in `catalog/history.json` and multi-source discovery feed snapshots in `feeds/*.json`' \
             '- Validated via `validateRegistryPayload()`, `validateFeedPayload()`, `npm run lint`, `npm test`, and Gitleaks (`gitleaks dir` + `.githooks/pre-commit`)' \
             "- Optional Codex adversarial review: ${CODEX_REVIEW_STATUS}" \
             "${MERGE_NOTE}")"

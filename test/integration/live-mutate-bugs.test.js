@@ -47,7 +47,7 @@ test('#380 refresh reports the failing harness and preserves installed, catalog 
     const mode = process.env.CHECK_MODE;
     globalThis.fetch = async (input) => {
       const url = new URL(input);
-      if (url.pathname.endsWith('/catalog/registry.json')) {
+      if (url.href === 'https://raw.githubusercontent.com/littledog-inds/harness-mgr-data/main/registry.json') {
         return new Response(catalog, { status: mode === 'registry' ? 503 : 200 });
       }
       if (url.hostname === 'registry.npmjs.org') {

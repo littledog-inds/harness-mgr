@@ -397,7 +397,7 @@ test('cli-matrix #569: only cache writers and data status need their own cache d
       isExecuted(c) &&
       (c.command === 'refresh' ||
         (c.command === 'data' && ['status', 'sync'].includes(args[1])) ||
-        (c.command === 'registry' && args.includes('update')) ||
+        (c.command === 'registry' && (args.includes('update') || args.includes('status'))) ||
         (c.command === 'discover' && (args.includes('--update') || args.includes('--fresh'))) ||
         (c.command === 'install' && !args.includes('--dry-run') && !args.includes('-n')))
     );

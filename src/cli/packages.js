@@ -54,6 +54,7 @@ import {
   selectDiscoverCliItems,
 } from './discover-format.js';
 
+import { dataStatus } from '../data-status.js';
 export { sanitizeRegistryStatusForOutput };
 
 export function resolveDiscoverWorksWith(item) {
@@ -166,6 +167,7 @@ export async function runRegistryUpdate(ctx, { json = false } = {}) {
     return res;
   }
 
+  if (res.updateNotice) console.log(res.updateNotice);
   const displayUrl = status.registryUrl ? linkUrl(status.registryUrl) : DEFAULT_REGISTRY_URL;
   console.log(`\n${c.bold(c.green('✓ Discover Registry Updated'))}`);
   console.log(`  URL:       ${c.gray(displayUrl)}`);
@@ -212,8 +214,7 @@ export async function cmdDiscover(ctx) {
   const { flags, positional, cliCategoryOverride, cliLimitOverride, cliCwd, cliFeed, signal } = ctx;
   throwIfAborted(signal);
   if (positional[0]?.toLowerCase() === 'feeds') {
-    await (await import('./discover-feeds.js')).cmdDiscoverFeeds(ctx);
-    return;
+    return (await import('./discover-feeds.js')).cmdDiscoverFeeds(ctx);
   }
   if (flags.has('--update')) {
     await runRegistryUpdate(ctx, { json: flags.has('--json') });
@@ -341,6 +342,7 @@ export async function cmdDiscover(ctx) {
   } finally {
     progress.stop();
   }
+  if (regRes?.updateNotice && !flags.has('--json') && !isPlainMode(ctx) && !isQuietMode(ctx)) console.log(regRes.updateNotice);
   const feedSnapshots = isFresh
     ? (await feedMod.refreshSubscribedFeeds(cfg, { force: true, signal }).catch(() => null))?.snapshots || feedMod.loadCachedSubscribedFeedSnapshots(cfg)
     : feedMod.loadCachedSubscribedFeedSnapshots(cfg);
@@ -1986,7 +1988,10 @@ export async function cmdRegistry(ctx) {
 
   if (action === 'status') {
     const cfg = loadConfig();
-    const status = sanitizeRegistryStatusForOutput(getRegistryStatus({ registryUrl: cfg.registryUrl || null }));
+    const raw = getRegistryStatus({ registryUrl: cfg.registryUrl || null });
+    const status = { ...sanitizeRegistryStatusForOutput(raw), ...await dataStatus(raw, 'registry', signal) };
+    throwIfAborted(signal);
+    if (status.source === 'remote-cached') status.source = 'remote-cache';
     if (isJson) {
       console.log(JSON.stringify(status, null, 2));
       return;
@@ -1996,7 +2001,9 @@ export async function cmdRegistry(ctx) {
       console.log(`\n${c.bold(c.cyan('Discover Registry Status'))}\n`);
     }
     console.log(`  URL:         ${status.registryUrl ? c.cyan(linkUrl(status.registryUrl)) : c.red('(invalid URL)')}`);
-    console.log(`  Source:      ${status.source === 'remote-cached' ? c.green('remote-cached') : c.yellow('bundled')}`);
+    console.log(`  Source:      ${status.source === 'remote-cache' ? c.green('remote-cache') : c.yellow('bundled')}`);
+    console.log(`  Data version: ${status.dataVersion || 'unversioned'}`);
+    if (status.notice) console.log(status.notice);
     console.log(`  Schema:      v${status.version ?? '—'}`);
     console.log(`  Updated:     ${status.updatedAt || c.gray('—')}`);
     console.log(

@@ -24,7 +24,9 @@ import { loadConfig, loadConfigReadOnly } from './config.js';
 import { validateMcpCatalogConfig } from './mcp-catalog-config.js';
 import { resolveAppManualInstallLabel, resolveUtilityManualInstallAction, validateServerInstall } from './registry-app-meta.js';
 import { createLinkedTimeoutController, fetchWithNetPolicy, getOfflineOverrideReason, isOfflineError, resolveNetworkTimeoutMs } from './net.js';
-import { getMinimalUserAgent, HM_GITHUB_REPO } from './app-version.js';
+import { getMinimalUserAgent } from './app-version.js';
+import { DEFAULT_REGISTRY_URL, LEGACY_REGISTRY_URL } from './data-urls.js';
+import { dataVersion, updatedNotice } from './data-version.js';
 import { isWindowsReservedDeviceName } from './win-device-names.js';
 import { SKILL_CATEGORIES, VALID_SKILL_CATEGORIES, REGISTRY_SUB_CATEGORIES, VALID_SUB_CATEGORIES } from './catalog-categories.js';
 import {
@@ -98,7 +100,7 @@ const committedRefreshByUrl = new Map();
 const wipeGenByCacheDir = new Map();
 let globalWipeGen = 0;
 
-export const DEFAULT_REGISTRY_URL = `https://raw.githubusercontent.com/${HM_GITHUB_REPO}/main/catalog/registry.json`;
+export { DEFAULT_REGISTRY_URL };
 
 // Strict allowlist of safe package-manager binaries permitted from remote registry JSON
 // (never allow arbitrary shell commands like pwsh/bash/cmd or npx/exec/run from remote JSON).
@@ -175,9 +177,7 @@ function safeStr(val, maxLen = 220) {
 
 function safeDateStr(val) {
   if (typeof val !== 'string' || !SAFE_DATE_RE.test(val)) return null;
-  const year = Number.parseInt(val.slice(0, 4), 10);
-  const month = Number.parseInt(val.slice(5, 7), 10);
-  const day = Number.parseInt(val.slice(8, 10), 10);
+  const [year, month, day] = val.split('-').map(Number);
   if (!Number.isSafeInteger(year) || !Number.isSafeInteger(month) || !Number.isSafeInteger(day)) return null;
   return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
 }
@@ -675,16 +675,15 @@ export function validateRegistryPayload(raw) {
   if (!isPlainObject(raw)) return null;
   if (raw.schemaVersion !== 1 && raw.schemaVersion !== 2) return null;
   const schemaVersion = raw.schemaVersion === 1 ? 1 : 2;
-  const hasKnownArray = ['apps', 'utilities', 'mcps', 'skills', 'lsps', 'harnesses'].some((k) =>
-    Array.isArray(raw[k])
-  );
+  if (raw.dataVersion != null && !dataVersion(raw.dataVersion)) return null;
+  const hasKnownArray = ['apps', 'utilities', 'mcps', 'skills', 'lsps', 'harnesses'].some(k => Array.isArray(raw[k]));
   if (!hasKnownArray) return null;
 
   const pickList = (arr, kind) =>
     Array.isArray(arr) ? arr.slice(0, 120).map((it) => validateEntry(it, kind)).filter(Boolean) : [];
   return {
     schemaVersion,
-    updatedAt: safeDateStr(raw.updatedAt),
+    dataVersion: dataVersion(raw.dataVersion), updatedAt: safeDateStr(raw.updatedAt),
     apps: pickList(raw.apps, 'app'),
     utilities: pickList(raw.utilities, 'utility'),
     mcps: pickList(raw.mcps, 'mcp'),
@@ -773,7 +772,7 @@ function mergeById(baseList, remoteList, regType) {
 function mergeWithBundled(bundled, remoteData, fetchedAt, source = 'remote-cached') {
   return {
     schemaVersion: remoteData.schemaVersion || bundled.schemaVersion,
-    updatedAt: remoteData.updatedAt || bundled.updatedAt,
+    dataVersion: remoteData.dataVersion, updatedAt: remoteData.updatedAt || bundled.updatedAt,
     apps: mergeById(bundled.apps, remoteData.apps, 'apps'),
     utilities: mergeById(bundled.utilities, remoteData.utilities, 'utilities'),
     mcps: mergeById(bundled.mcps, remoteData.mcps, 'mcps'),
@@ -788,9 +787,9 @@ function mergeWithBundled(bundled, remoteData, fetchedAt, source = 'remote-cache
 export function loadBundledRegistry() {
   try {
     const raw = JSON.parse(fs.readFileSync(BUNDLED_REGISTRY_PATH, 'utf8'));
-    return validateRegistryPayload(raw) || { schemaVersion: 2, updatedAt: null, apps: [], utilities: [], mcps: [], skills: [], lsps: [], harnesses: [] };
+    return validateRegistryPayload(raw) || { schemaVersion: 2, dataVersion: null, updatedAt: null, apps: [], utilities: [], mcps: [], skills: [], lsps: [], harnesses: [] };
   } catch {
-    return { schemaVersion: 2, updatedAt: null, apps: [], utilities: [], mcps: [], skills: [], lsps: [], harnesses: [] };
+    return { schemaVersion: 2, dataVersion: null, updatedAt: null, apps: [], utilities: [], mcps: [], skills: [], lsps: [], harnesses: [] };
   }
 }
 
@@ -953,6 +952,7 @@ function readLegacyCacheFile(canonicalUrl, cacheDir) {
 }
 
 const LEGACY_DEFAULT_REGISTRY_URLS = [
+  LEGACY_REGISTRY_URL,
   'https://raw.githubusercontent.com/ookla-ariel-ride/harness-mgr/main/catalog/registry.json',
   'https://raw.githubusercontent.com/ookla-ariel-ride/harness-manager/main/catalog/registry.json',
 ];
@@ -1208,7 +1208,7 @@ function buildCleanRegistryCacheRecord(canonicalUrl, fetchedAt, validated) {
     fetchedAt: Math.max(0, Math.trunc(Number(fetchedAt))),
     data: {
       schemaVersion: validated.schemaVersion === 1 ? 1 : 2,
-      updatedAt: safeDateStr(validated.updatedAt),
+      dataVersion: dataVersion(validated.dataVersion), updatedAt: safeDateStr(validated.updatedAt),
       apps: validated.apps.map((it) => buildCleanEntryRecord(it, 'app')),
       utilities: validated.utilities.map((it) => buildCleanEntryRecord(it, 'utility')),
       mcps: validated.mcps.map((it) => buildCleanEntryRecord(it, 'mcp')),
@@ -1447,7 +1447,7 @@ export function getRegistryStatus({ registryUrl = null, cacheDir = null } = {}) 
   return {
     registryUrl: effectiveUrl,
     source: active.source,
-    updatedAt: active.updatedAt || null,
+    dataVersion: active.dataVersion, updatedAt: active.updatedAt || null,
     fetchedAt,
     cacheAgeMs,
     cacheFile,
@@ -1509,7 +1509,7 @@ export async function readResponseBytesLimited(res, maxBytes = MAX_REGISTRY_BYTE
  * Fetch the latest curated Discover registry from GitHub (HTTPS-only, schema-validated, 6-hour cache).
  *
  * @feature network
- * @boundary Fetches remote Discover registry JSON over HTTPS-only with manual redirect checks, 512 KiB streaming byte cap, schema validation, and per-URL atomic caching.
+ * @boundary Fetches harness-mgr-data/main/registry.json or a configured HTTPS URL with checked redirects, a 512 KiB cap, schema validation and atomic per-URL caching. Offline mode uses the cache or bundled catalog.
  */
 export async function refreshRemoteRegistry({
   force = false,
@@ -1736,7 +1736,7 @@ export async function refreshRemoteRegistry({
     return {
       ok: true,
       cached: false,
-      persisted: Boolean(commitRes.written),
+      persisted: Boolean(commitRes.written), updateNotice: commitRes.written && updatedNotice(beforeRegistry.dataVersion, parsed.dataVersion),
       ...(commitRes.cacheBusy ? { cacheBusy: true } : {}),
       registry: merged,
       diff: diffRegistries(beforeRegistry, merged),

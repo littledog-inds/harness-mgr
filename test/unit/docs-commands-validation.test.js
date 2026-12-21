@@ -289,7 +289,7 @@ async function runHmInProcess(argv, sandbox) {
   const prevFetch = globalThis.fetch;
   globalThis.fetch = async (input) => {
     const url = typeof input === 'string' ? input : input?.url || String(input);
-    if (url.includes('catalog/registry.json')) {
+    if (url.includes('/catalog/registry.json') || url.includes('/harness-mgr-data/main/registry.json')) {
       return new Response(JSON.stringify({ schemaVersion: 1, version: '1.0.0', harps: [], tools: [] }), {
         status: 200,
         headers: { 'content-type': 'application/json' },

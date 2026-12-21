@@ -72,6 +72,8 @@ function knowledgeResult(action) {
   return versionedObj({
     action: Object.freeze({ type: 'string', const: action }),
     ok: Object.freeze({ type: 'boolean' }), offline: Object.freeze({ type: 'boolean' }), error: STRING_OR_NULL,
+    updatedAt: NON_EMPTY_STRING, previousDataVersion: STRING_OR_NULL, remoteDataVersion: STRING_OR_NULL,
+    updateAvailable: Object.freeze({ type: Object.freeze(['boolean', 'null']) }), notice: STRING_OR_NULL,
     dataVersion: NON_EMPTY_STRING, source: Object.freeze({ type: 'string', enum: Object.freeze(['bundled', 'remote-cache']) }),
     etag: STRING_OR_NULL, lastSyncedAt: STRING_OR_NULL, sha256: Object.freeze({ type: 'string', minLength: 64, maxLength: 64 }),
     sections: obj(Object.fromEntries(KNOWLEDGE_SECTIONS.map(name => [name, KNOWLEDGE_COUNTS])), KNOWLEDGE_SECTIONS),

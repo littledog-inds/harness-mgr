@@ -192,7 +192,7 @@ globalThis.fetch = async (input) => {
   if (FAIL_ALL) {
     throw new Error('stubbed network failure');
   }
-  if (url.includes('/catalog/registry.json')) {
+  if (url.includes('/catalog/registry.json') || url.includes('/harness-mgr-data/main/registry.json')) {
     return jsonResp(REGISTRY_JSON, 200);
   }
   if (url.includes('api.github.com/repos/littledog-inds/harness-mgr/releases/latest')) {

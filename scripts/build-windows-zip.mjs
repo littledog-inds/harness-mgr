@@ -6,6 +6,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { SEMVER_RE, isDirectRun } from './extract-release-notes.mjs';
+import { needsSnapshot, snapshotFiles, verifySnapshot } from './sync-data-snapshots.mjs';
 import { checkNpmPackAllowlist, inspectRuntimeModules } from './check-release.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -505,6 +506,7 @@ export function collectPortableRepoFiles(repoRoot = REPO_ROOT) {
   };
 
   collectShallowFiles('catalog', /^[^/]+\.json$/);
+  collectShallowFiles('feeds', /^[^/]+\.json$/);
   collectShallowFiles('skills/hm', /^SKILL\.md$/);
   collectShallowFiles('man', /^[a-z0-9._-]+\.[1-9]$/);
 
@@ -525,8 +527,14 @@ export function collectPortableRepoFiles(repoRoot = REPO_ROOT) {
   }
 
   const sortedFiles = [...collected].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const expectedRuntimeFiles = [...runtimeInventory.files];
+  const version = JSON.parse(readRegularFileNoFollow(path.join(absRoot, 'package.json'), 'Invalid package.json')).version;
+  if (needsSnapshot(absRoot, version)) {
+    verifySnapshot(absRoot);
+    expectedRuntimeFiles.push(...snapshotFiles);
+  }
   const allowRes = checkNpmPackAllowlist(sortedFiles, {
-    expectedRuntimeFiles: runtimeInventory.files,
+    expectedRuntimeFiles,
   });
   if (!allowRes.ok) {
     throw new Error(`Portable zip allowlist failed:\n  - ${allowRes.errors.join('\n  - ')}`);
