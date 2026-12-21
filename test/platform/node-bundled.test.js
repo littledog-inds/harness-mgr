@@ -1,14 +1,17 @@
-// #1413: All probes use a read-only in-memory tree, including Windows on POSIX hosts.
+// #1413, #1433: All probes use a read-only in-memory tree, including Windows on POSIX hosts.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { bundledNodeAdvice } from '../../src/node-bundled.js';
-import { resolveNodeRuntime } from '../../src/node-runtime.js';
+import { inspectBundledNode } from '../../src/node-bundled.js';
+import { detectNodeRuntimeSync, resolveNodeRuntime } from '../../src/node-runtime.js';
 import { collectNodeRuntimeItems } from '../../src/doctor/node-runtime.js';
-import { planNodeUpgradeFix } from '../../src/doctor-fix-node.js';
+import { buildNodeUpgradeGuidance, planNodeUpgradeFix } from '../../src/doctor-fix-node.js';
+import { planDoctorFix } from '../../src/doctor-fixers.js';
+import { printRuntimeFindings } from '../../src/cli/doctor/render-findings.js';
 
+const bundledNodeAdvice = opts => inspectBundledNode(opts)?.advice ?? null;
 const active = 'C:\\Data\\Hermes\\node';
 const tools = 'C:\\Data\\Hermes\\tools';
 const pinned = '@ECHO off\r\nIF EXIST "%~dp0\\node.exe" (\r\n  "%~dp0\\node.exe" "%~dp0\\hm.js" %*\r\n)';
@@ -54,6 +57,126 @@ function windows(files, env = {}) {
   };
 }
 
+function posix(platform, files = {}, env = {}, execPath = '/fixture/.hermes/node/bin/node') {
+  return {
+    platform, execPath, nodeVersion: '26.15.0', now: Date.UTC(2026, 11, 20),
+    env: Object.freeze({ HOME: '/fixture', PATH: '/fixture/.hermes/node/bin:/usr/bin', ...env }),
+    homedir: '/fixture', fsOps: tree(files), realpathSync: null, existsSync: () => false,
+    osPkgResolver: null, ltsInfo: { status: 'offline' }, cwd: null,
+  };
+}
+
+test('#1433: standalone LTS advice reaches sync and async Doctor, CLI and manual fixes without host probes', async () => {
+  for (const [opts, expected] of [
+    [windows({}), /winget install -e --id OpenJS\.NodeJS\.LTS.*Machine PATH.*User PATH.*new terminal/],
+    [posix('darwin'), /brew install node@26/],
+    [posix('linux'), /fnm install --lts/],
+    [posix('linux', {}, { WSL_DISTRO_NAME: 'test', PATH: '/mnt/c/Windows:/usr/bin' }), /fnm install --lts/],
+  ]) {
+    for (const report of [detectNodeRuntimeSync(opts), await resolveNodeRuntime(opts)]) {
+      assert.equal(report.bundledOnly, true);
+      assert.equal(report.upgrade.auto, false);
+      assert.deepEqual(report.upgrade.steps, []);
+      assert.deepEqual(report.upgrade.commands, []);
+      const items = collectNodeRuntimeItems(report);
+      assert.equal(items.length, 1);
+      const [item] = items;
+      assert.equal(item.kind, opts.platform === 'win32' ? 'node-eol' : 'node-bundled');
+      assert.match(item.detail, /bundled by Hermes Agent.*break that app.*no standalone Node.js/);
+      assert.match(item.detail, expected);
+      assert.match(item.detail, /npm prefix -g.*standalone prefix.*npm install -g harness-mgr@latest/);
+      assert.doesNotMatch(item.detail, /fixture|behind|hermes update/);
+      const fix = await planDoctorFix(item);
+      assert.equal(fix.status, 'skipped');
+      assert.ok(fix.remediationSteps.join(' ').includes('npm install -g harness-mgr@latest'));
+      const lines = [];
+      printRuntimeFindings({ items }, { logWrapped: line => lines.push(line), logPath() {}, finishFinding() {} });
+      assert.equal(lines.filter(line => line.includes('npm install -g harness-mgr@latest')).length, 1);
+    }
+    assert.ok(opts.fsOps.calls.every(file => !file.startsWith('/mnt/')));
+  }
+});
+
+test('#1433: app-specific embedded paths qualify but ordinary project, manager and standalone paths do not', async () => {
+  for (const opts of [
+    { ...windows({}), execPath: 'D:\\Editor\\Resources\\node\\node.exe' },
+    posix('darwin', {}, {}, '/Applications/Editor.app/Contents/Resources/node/bin/node'),
+    posix('linux', {}, {}, '/opt/editor/embedded/node/bin/node'),
+  ]) {
+    const report = await resolveNodeRuntime(opts);
+    assert.equal(report.manager.id, 'bundled');
+    assert.equal(report.bundledOnly, true);
+    assert.match(report.upgrade.notes[0], /bundled by another app/);
+  }
+  for (const file of ['/opt/node/bin/node', '/fixture/projects/editor/node/bin/node', '/usr/bin/node',
+    '/fixture/.nvm/versions/node/v26.0.0/bin/node', '/opt/editor/embedded/../bin/node']) {
+    const opts = posix('linux', {}, {}, file);
+    assert.equal(inspectBundledNode(opts), null);
+    assert.deepEqual(opts.fsOps.calls, []);
+  }
+});
+
+test('#1433: existing standalone binaries suppress install advice even without version metadata or on older releases', async () => {
+  for (const file of [
+    'C:\\Program Files\\nodejs\\node.exe', 'C:\\profile\\scoop\\apps\\nodejs-lts\\current\\node.exe',
+    'D:\\scoop\\apps\\nodejs\\22.1.0\\node.exe', 'C:\\Data\\Volta\\tools\\image\\node\\22.0.0\\node.exe',
+    'D:\\nvm\\v22.0.0\\node.exe', 'C:\\Data\\mise\\installs\\node\\24.0.0\\node.exe',
+  ]) {
+    const opts = windows({ [file]: 'binary' }, { USERPROFILE: 'C:\\profile', SCOOP: 'D:\\scoop', NVM_HOME: 'D:\\nvm' });
+    assert.equal(inspectBundledNode(opts), null, file);
+  }
+  for (const file of [
+    '/usr/bin/node', '/usr/local/bin/node', '/opt/homebrew/bin/node', '/opt/homebrew/opt/node@22/bin/node', '/opt/homebrew/Cellar/node/22.0.0/bin/node',
+    '/fixture/.nvm/versions/node/v22.1.0/bin/node', '/fixture/.local/share/fnm/node-versions/v24.0.0/installation/bin/node',
+    '/fixture/.volta/tools/image/node/24.1.0/bin/node', '/fixture/.local/share/mise/installs/node/24.1.0/bin/node',
+    '/custom/bin/node',
+  ]) {
+    const opts = posix('darwin', { [file]: 'binary' }, { PATH: '/custom/bin' });
+    assert.deepEqual(collectNodeRuntimeItems(await resolveNodeRuntime(opts)), [], file);
+  }
+});
+
+test('#1433: outdated and current versions each produce a single accurate finding', async () => {
+  for (const nodeVersion of ['26.14.0', '26.15.0']) {
+    const opts = { ...posix('linux'), nodeVersion, ltsInfo: { activeLts: { major: 26, version: '26.15.0' } } };
+    const items = collectNodeRuntimeItems(await resolveNodeRuntime(opts));
+    assert.equal(items.length, 1);
+    assert.equal(items[0].kind, nodeVersion === '26.14.0' ? 'node-outdated' : 'node-bundled');
+    assert.equal(items[0].detail.split('npm install -g harness-mgr@latest').length, 2);
+  }
+});
+
+test('#1433: PATH aliases to the active app and other app bundles do not count as standalone', async () => {
+  for (const [target, only] of [['/fixture/.hermes/node/bin/node', true], ['/opt/node/bin/node', false]]) {
+    const opts = posix('linux', {
+      '/usr/bin/node': 'link', [target]: 'binary', '/opt/editor/embedded/bin/node': 'other',
+    }, { PATH: '/usr/bin:/opt/editor/embedded/bin' });
+    opts.fsOps.realpathSync.native = file => file === '/usr/bin/node' ? target : file;
+    const items = collectNodeRuntimeItems(await resolveNodeRuntime(opts));
+    assert.deepEqual(items.map(item => item.kind), only ? ['node-bundled'] : []);
+  }
+});
+
+test('#1433: a newer LTS takes precedence over standalone install advice, including a pinned shim', async () => {
+  for (const file of [tools + '\\node-26.1.0\\node.exe', 'C:\\Data\\Volta\\tools\\image\\node\\26.1.0\\node.exe']) {
+    const opts = windows({ [active + '\\hm.cmd']: pinned, [file]: 'binary' });
+    for (const report of [detectNodeRuntimeSync(opts), await resolveNodeRuntime(opts)]) {
+      const items = collectNodeRuntimeItems(report);
+      assert.equal(items.length, 1);
+      assert.equal(report.bundledOnly, false);
+      assert.match(items[0].detail, /Found Node.js v26.1.0.*hm.cmd pins/);
+      assert.doesNotMatch(items[0].detail, /no standalone|winget install|harness-mgr@latest/);
+    }
+  }
+});
+
+test('#1433: manual handoff retains safe guidance without the full runtime report', () => {
+  const steps = buildNodeUpgradeGuidance({ kind: 'node-bundled' });
+  assert.match(steps[0], /Leave the app bundle intact.*standalone Node.js LTS/);
+  assert.match(steps[1], /npm prefix -g.*npm install -g harness-mgr@latest/);
+  assert.match(steps[2], /hm doctor/);
+});
+
 test('#1413: offline Doctor shows both paths and manual two-step remediation for an npm-pinned hm.cmd', async () => {
   const other = tools + '\\node-26.15.0-win-x64\\node.exe';
   for (const shim of [pinned, npmShim]) {
@@ -86,9 +209,9 @@ test('#1413: Program Files version resource and earlier launchers determine Wind
     assert.doesNotMatch(note, /pins|Reinstall/);
   }
   for (const shim of ['node hm.js', 'REM "%~dp0\\node.exe" hm.js', 'IF EXIST "%~dp0\\node.exe" echo ok', pinned.padEnd(32769)]) {
-    assert.equal(bundledNodeAdvice(windows({ [active + '\\hm.cmd']: shim })), null);
+    assert.doesNotMatch(bundledNodeAdvice(windows({ [active + '\\hm.cmd']: shim })), /hm.cmd pins/);
   }
-  assert.match(bundledNodeAdvice(windows({ [active + '\\hm.cmd']: pinned })), /install it if needed/);
+  assert.match(bundledNodeAdvice(windows({ [active + '\\hm.cmd']: pinned })), /winget.*hm\.cmd pins/);
 });
 
 test('#1413: Windows manager roots and custom paths work without executing candidates', () => {
@@ -150,15 +273,15 @@ test('#1413: reject unsafe roots, unknown versions, changed files and links', ()
     [active + '\\hm.cmd']: pinned,
   }, { FNM_DIR: '..\\escape', VOLTA_HOME: '\\\\remote\\share', MISE_DATA_DIR: 'D:\\data\\..\\other' });
   opts.fsOps.fstatSync = file => ({ ...opts.fsOps.lstatSync(file), ino: 99 });
-  assert.equal(bundledNodeAdvice(opts), null);
+  assert.doesNotMatch(bundledNodeAdvice(opts), /Found Node|hm.cmd pins/);
   assert.ok(opts.fsOps.calls.every(file => !/remote|escape|other/.test(file)));
   const linked = windows({ [tools + '\\node-26.1.0\\node.exe']: 'node' });
   linked.fsOps.realpathSync.native = () => 'C:\\outside\\node.exe';
-  assert.equal(bundledNodeAdvice(linked), null);
+  assert.doesNotMatch(bundledNodeAdvice(linked), /Found Node/);
 });
 
-test('#1413: no probes for supported, non-bundled or sandboxed Node', async () => {
-  for (const overrides of [{ nodeVersion: '26.0.0' }, { execPath: 'C:\\other\\node.exe' },
+test('#1413: no probes for non-bundled or sandboxed Node', async () => {
+  for (const overrides of [{ execPath: 'C:\\other\\node.exe' },
     { env: { HM_DISABLE_HOST_DISCOVERY: '1' } }, { env: { HM_SANDBOX_ROOT: 'C:\\sandbox' } }]) {
     const opts = { ...windows({}), ...overrides };
     await resolveNodeRuntime(opts);
@@ -188,8 +311,9 @@ test('#1413: the CLI reports shadowing before dispatch on Node 22 and keeps proj
       return next(specifier, context);
     } });
   `;
-  for (const args of [['doctor'], ['doctor', '--project'], ['--version']]) {
-    const res = spawnSync(process.execPath, ['--import', 'data:text/javascript,' + encodeURIComponent(preload), script, ...args], {
+  for (const args of [['doctor'], ['doctor', '--project'], ['--version'], ['status']]) {
+    const fixture = args[0] === 'status' ? preload.replace('node-26.0.0', 'node-22.0.0') : preload;
+    const res = spawnSync(process.execPath, ['--import', 'data:text/javascript,' + encodeURIComponent(fixture), script, ...args], {
       shell: false, encoding: 'utf8', timeout: 15000,
       env: { PATH: active, LOCALAPPDATA: 'C:\\Data', SystemRoot: process.env.SystemRoot },
     });
@@ -201,6 +325,12 @@ test('#1413: the CLI reports shadowing before dispatch on Node 22 and keeps proj
       assert.ok(res.stderr.includes(active + '\\node.exe'));
       assert.ok(res.stderr.includes(tools + '\\node-26.0.0\\node.exe'));
       assert.match(res.stderr, /Reordering PATH alone will not switch/);
+      assert.doesNotMatch(res.stderr, /winget install/);
+    } else if (args[0] === 'status') {
+      assert.match(res.stderr, /winget install -e --id OpenJS.NodeJS.LTS/);
+      assert.match(res.stderr, /hm.cmd pins/);
+      assert.equal(res.stderr.split('npm install -g harness-mgr@latest').length, 2);
+      assert.doesNotMatch(res.stderr, /Upgrade Node.js at|Found Node/);
     } else assert.doesNotMatch(res.stderr, /Hermes|hm\.cmd/);
   }
 });
@@ -217,14 +347,14 @@ test('#1413: npm shell shim in the active bin directory pins its sibling node', 
 test('#1413: a stale Windows install directory cannot override an older FileVersion', () => {
   const file = tools + '\\node-26.1.0\\node.exe';
   const resource = Buffer.from('VS_VERSION_INFO\0Node.js\0FileVersion\0' + '22.1.0\0', 'utf16le');
-  assert.equal(bundledNodeAdvice(windows({ [file]: resource })), null);
+  assert.doesNotMatch(bundledNodeAdvice(windows({ [file]: resource })), /Found Node/);
 });
 
 test('#1413: empty Windows entries do not hide a pin, and uncertain shim precedence keeps conditional reinstall advice', () => {
   const uncertain = { Path: '%ROOT%;' + active };
-  assert.equal(bundledNodeAdvice(windows({ [active + '\\hm.cmd']: 'node hm.js' }, uncertain)), null);
+  assert.doesNotMatch(bundledNodeAdvice(windows({ [active + '\\hm.cmd']: 'node hm.js' }, uncertain)), /pins/);
   const oversized = { [active + '\\hm.cmd']: pinned.padEnd(32769) };
-  assert.equal(bundledNodeAdvice(windows(oversized, uncertain)), null);
+  assert.doesNotMatch(bundledNodeAdvice(windows(oversized, uncertain)), /hm.cmd pins/);
   const unknown = windows({ ...oversized, [tools + '\\node-26.1.0\\node.exe']: 'node' });
   assert.match(bundledNodeAdvice(unknown), /could not determine.*Reinstall/);
   const unpinned = windows({ [tools + '\\node-26.1.0\\node.exe']: 'node' }, uncertain);

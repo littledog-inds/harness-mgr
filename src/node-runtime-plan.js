@@ -39,6 +39,7 @@ export const NODE_MANAGERS = Object.freeze({
   system: Object.freeze({ label: 'distro package', kind: 'distro', perVersionPrefix: false }),
   tarball: Object.freeze({ label: 'standalone Node.js tarball', kind: 'installer', perVersionPrefix: true }),
   official: Object.freeze({ label: 'official installer', kind: 'installer', perVersionPrefix: false }),
+  bundled: Object.freeze({ label: 'App bundled', kind: 'bundled', perVersionPrefix: false }),
   hermes: Object.freeze({ label: 'Hermes bundled', kind: 'bundled', perVersionPrefix: false }),
   unknown: Object.freeze({ label: 'unknown', kind: 'unknown', perVersionPrefix: false }),
 });
@@ -316,6 +317,8 @@ export function buildNodeUpgradePlan(manager, opts = {}) {
         ]);
       }
       return guided([], [download, NEW_SHELL]);
+    case 'bundled':
+      return guided([], ['Another app bundles this Node.js. Leave it intact and switch to a standalone Node.js LTS runtime.']);
     case 'hermes':
       return buildHermesUpgradePlan(lts, platform, guided);
     default:

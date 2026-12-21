@@ -17,7 +17,7 @@ function collectNpmHarnessPackages(harnesses) {
 }
 
 /**
- * At most one `node-eol` (warn) or `node-outdated` (info) item for the Node.js running hm.
+ * At most one EOL, outdated or bundled-only item for the Node.js running hm.
  * Returns nothing when no runtime report was passed (`runDoctorDiagnostics` stays network-free).
  *
  * @param {any} nodeRuntime Report from `resolveNodeRuntime()` / `detectNodeRuntimeSync()`.
@@ -27,7 +27,8 @@ export function collectNodeRuntimeItems(nodeRuntime, opts = {}) {
   if (!nodeRuntime || typeof nodeRuntime !== 'object' || !nodeRuntime.version) return [];
   const { eol = {}, lts = {}, manager = {}, upgrade = {} } = nodeRuntime;
   const isEolKind = Boolean(eol.isEol || eol.approaching);
-  if (!isEolKind && nodeRuntime.status !== 'outdated') return [];
+  if (!isEolKind && nodeRuntime.status !== 'outdated' && !nodeRuntime.bundledOnly) return [];
+  const kind = isEolKind ? 'node-eol' : nodeRuntime.status === 'outdated' ? 'node-outdated' : 'node-bundled';
 
   const reinstall = buildNodeReinstallNotice(manager, {
     npmPackages: collectNpmHarnessPackages(opts.harnesses),
@@ -50,7 +51,10 @@ export function collectNodeRuntimeItems(nodeRuntime, opts = {}) {
   }
   let title;
   let reason;
-  if (eol.isEol) {
+  if (kind === 'node-bundled') {
+    title = `Node.js v${nodeRuntime.version} runs from an app bundle`;
+    reason = '';
+  } else if (eol.isEol) {
     title = `Node.js v${nodeRuntime.version} is end-of-life`;
     reason = `Node.js ${nodeRuntime.major} reached end-of-life${eol.date ? ` on ${eol.date}` : ''} and gets no security fixes.`;
   } else if (eol.approaching) {
@@ -62,12 +66,12 @@ export function collectNodeRuntimeItems(nodeRuntime, opts = {}) {
   }
   const nextMin = eol.belowNextMin ? ` harness-mgr requires Node.js >= ${MIN_NODE_VERSION}.` : '';
   const item = {
-    key: isEolKind ? `node-eol:${nodeRuntime.major}` : 'node-outdated',
-    kind: isEolKind ? 'node-eol' : 'node-outdated',
+    key: isEolKind ? `node-eol:${nodeRuntime.major}` : kind,
+    kind,
     severity: isEolKind ? 'warn' : 'info',
     title,
     subtitle: manager.label || 'unknown',
-    detail: `${reason}${nextMin} Target: ${target}.${how}${reinstall ? ` ${reinstall.notice}` : ''}`,
+    detail: kind === 'node-bundled' ? how.trim() : `${reason}${nextMin} Target: ${target}.${how}${reinstall ? ` ${reinstall.notice}` : ''}`,
     harness: null,
     path: nodeRuntime.execPath || null,
     sizeBytes: 0,

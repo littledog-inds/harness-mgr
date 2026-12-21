@@ -85,6 +85,10 @@ export function buildNodeUpgradeGuidance(item) {
   const lines = [];
   for (const cmd of Array.isArray(up.commands) ? up.commands : []) lines.push(`Run \`${cmd}\`.`);
   for (const note of Array.isArray(up.notes) ? up.notes : []) lines.push(note);
+  if (item?.kind === 'node-bundled' && !lines.length) {
+    lines.push('Leave the app bundle intact. Install a standalone Node.js LTS and select it in a new terminal.');
+    lines.push('Check `npm prefix -g` before you reinstall with `npm install -g harness-mgr@latest`.');
+  }
   if (rt.reinstall?.notice) lines.push(rt.reinstall.notice);
   lines.push('Re-run `hm doctor` to confirm the Node.js finding is gone.');
   return lines;

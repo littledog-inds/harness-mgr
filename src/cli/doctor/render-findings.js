@@ -709,7 +709,7 @@ export function printRuntimeFindings(diagnostics, output) {
   }
 
   // Node.js EOL / behind Active LTS with the owning manager's upgrade path (#595)
-  for (const it of (diagnostics.items || []).filter((x) => x.kind === 'node-eol' || x.kind === 'node-outdated')) {
+  for (const it of (diagnostics.items || []).filter((x) => x.kind === 'node-eol' || x.kind === 'node-outdated' || x.kind === 'node-bundled')) {
     if (it.severity !== 'info') issueCount++;
     const rt = it.nodeRuntime || {};
     logWrapped(cleanSingleLine(it.title), {

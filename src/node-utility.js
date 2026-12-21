@@ -25,6 +25,7 @@ const MANAGER_ID_TO_SOURCE = Object.freeze({
   system: 'system',
   tarball: 'standalone tarball',
   official: 'official installer',
+  bundled: 'app bundled',
   hermes: 'bundled (Hermes)',
   volta: 'volta',
   fnm: 'fnm',

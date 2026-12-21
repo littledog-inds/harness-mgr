@@ -5,10 +5,9 @@ import { unsupportedNodeMessage } from '../src/cli/node-deprecation.js';
 const nodeError = unsupportedNodeMessage(process.versions.node);
 if (nodeError) {
   const args = process.argv.slice(2);
-  const advice = args.includes('doctor') && !args.includes('--project')
-    ? (await import('../src/node-bundled.js')).bundledNodeAdvice()
-    : null;
-  console.error(advice ? nodeError + '\n' + advice : nodeError);
+  const bundle = args.includes('--project') ? null : (await import('../src/node-bundled.js')).inspectBundledNode();
+  const advice = bundle && (bundle.bundledOnly || args.includes('doctor')) ? bundle.advice : null;
+  console.error(advice ? unsupportedNodeMessage(process.versions.node, advice) : nodeError);
   process.exit(1);
 }
 

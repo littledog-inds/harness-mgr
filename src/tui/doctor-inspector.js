@@ -389,10 +389,10 @@ function renderInstallDoctorInspector(kind, item, content, actionRows, innerW, i
     return true;
   }
 
-  if (kind === 'node-eol' || kind === 'node-outdated') {
+  if (kind === 'node-eol' || kind === 'node-outdated' || kind === 'node-bundled') {
     const rt = item.nodeRuntime || {};
     const color = item.severity === 'info' ? theme.info : theme.warn;
-    const what = rt.eol?.isEol ? 'end-of-life' : kind === 'node-eol' ? 'approaching end-of-life' : 'behind Active LTS';
+    const what = kind === 'node-bundled' ? 'app bundle' : rt.eol?.isEol ? 'end-of-life' : kind === 'node-eol' ? 'approaching end-of-life' : 'behind Active LTS';
     content.push(` ${c.bold(color(`Node.js v${sanitizeText(rt.version || '?')}`))} ${theme.muted(`· ${what}`)}`);
     content.push(sep);
     content.push(kvRow('Manager', theme.accent2(sanitizeText(rt.manager?.label || 'unknown')), innerW));
