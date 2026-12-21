@@ -156,7 +156,7 @@ export async function runBatchHarnessUpdates({
     for (let j = cancelledIndex; j < total; j++) {
       const rem = list[j];
       const remName = sanitizeText(String(rem?.name || rem?.id || 'unknown'));
-      const remRepair = Boolean(allowRepair && rem?.health === 'needs-repair' && rem?.repairAction?.cmd);
+      const remRepair = Boolean(allowRepair && isBatchRepair(rem));
       const verSuffix = showVersions && !remRepair ? formatBatchVersionTransition(rem) : '';
       const status = duringItem && j === cancelledIndex ? 'cancelled' : 'skipped';
       onLine(formatSummaryEntryLine({ name: remName, verSuffix, status }), status === 'cancelled', metaLineOpts);
@@ -183,7 +183,7 @@ export async function runBatchHarnessUpdates({
     }
     const h = list[i];
     const itemName = sanitizeText(String(h?.name || h?.id || 'unknown'));
-    const isRepair = Boolean(allowRepair && h?.health === 'needs-repair' && h?.repairAction?.cmd && typeof repairHostHarness === 'function');
+    const isRepair = Boolean(allowRepair && isBatchRepair(h) && typeof repairHostHarness === 'function');
     const verb = isRepair ? 'Repairing' : 'Updating';
     const verSuffix = showVersions && !isRepair ? formatBatchVersionTransition(h) : '';
     setBatchState(i + 1, i, `${verb} ${itemName}`, (i / total) * 100);
@@ -243,4 +243,9 @@ export async function runBatchHarnessUpdates({
     hasBlockedInstallScripts: blockedInstallScripts.length > 0,
     allowScriptsGroups,
   };
+}
+
+// A local postinstall needs its own prompt. Update Selected keeps the normal update path.
+export function isBatchRepair(h) {
+  return Boolean(h?.health === 'needs-repair' && h.repairAction?.cmd && !h.repairAction.localNpmRepair);
 }

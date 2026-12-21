@@ -30,12 +30,17 @@ function isStandaloneWrapper(cwd) {
   return ['.npmrc', 'binding.gyp'].every(file => absent(path.join(cwd, file)));
 }
 
-// Only use names actually declared by this package. WSL uses the Linux Node runtime.
-export function platformDependency(optional, platform = process.platform, arch = process.arch) {
+// WSL uses the Linux Node runtime. Prefer a libc-specific build over the generic one.
+export function platformDependency(optional, platform = process.platform, arch = process.arch, libc = '') {
+  const names = Object.keys(optional || {}).filter(isSafeNpmPackageName);
   const os = platform === 'win32' ? 'windows' : platform === 'wsl' ? 'linux' : platform;
-  const suffixes = [os, platform].map(name => '-' + name + '-' + arch);
-  return Object.keys(optional || {}).find(name => isSafeNpmPackageName(name) &&
-    suffixes.some(suffix => name.endsWith(suffix) || name.endsWith(suffix + '-gnu')));
+  const suffix = '-' + os + '-' + arch;
+  const find = end => names.find(name => name.endsWith(end));
+  if (os === 'linux' && names.length) {
+    const runtime = libc || (process.report?.getReport().header.glibcVersionRuntime ? 'gnu' : 'musl');
+    return find(suffix + '-' + runtime) || find(suffix);
+  }
+  return find(suffix) || find('-' + platform + '-' + arch);
 }
 
 function trustedWrapper(root, pkg, dep, cwd) {
@@ -120,7 +125,8 @@ export async function applyLocalNpmRepair(h, onLine, opts) {
   const changed = 'The npm wrapper changed. Review the repair again.';
   const run = opts.runCommand || runStreamingCommand;
   // Do not inherit npm flags that can redirect the operation outside this prefix.
-  const env = Object.fromEntries(Object.entries(npm.env).filter(([key]) => !/^npm_config_/i.test(key)));
+  const networkSetting = /^npm_config_(?:registry|userconfig|cafile|ca|proxy|https_proxy|noproxy|strict_ssl)$/i;
+  const env = Object.fromEntries(Object.entries(npm.env).filter(([key]) => !/^npm_config_/i.test(key) || networkSetting.test(key)));
   const invoke = (args, cwd) => run(npm.path, args, { cwd, env, signal: opts.signal, shell: false, onLine: () => {} });
   const plan = planLocalNpmRepair(h);
   if (plan?.localNpmRepair !== approved || opts.signal?.aborted) return fail(changed);
@@ -128,7 +134,8 @@ export async function applyLocalNpmRepair(h, onLine, opts) {
     const installed = await invoke(installArgs, plan.cwd);
     if (!installed.ok || installed.cancelled) return fail('npm could not restore the optional platform package.');
     const next = planLocalNpmRepair(h, true);
-    if (!next || next.restoreOptional || next.localNpmRepair !== approved || opts.signal?.aborted) return fail(changed);
+    if (!next || next.localNpmRepair !== approved || opts.signal?.aborted) return fail(changed);
+    if (next.restoreOptional) return fail('The optional platform package is still missing after npm install.');
   }
   const result = await invoke(plan.args, plan.cwd);
   if (!result.ok || result.cancelled || result.hasBlockedInstallScripts) return fail('npm rebuild failed or blocked postinstall.');

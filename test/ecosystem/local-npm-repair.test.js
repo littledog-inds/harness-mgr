@@ -245,3 +245,64 @@ test('#1441 Doctor --yes never grants script consent, including an explicit repa
     assert.match(output.skipped[0].reason, /postinstall/);
   }
 });
+
+test('#1441 mixed --all skips unconfirmed scripts but backs up and repairs other targets', async t => {
+  const f = fixture(t);
+  const h = await f.scan();
+  const other = { id: 'hermes', name: 'Hermes', installed: true, health: 'needs-repair',
+    repairAction: { cmd: 'hermes', args: ['pm', 'repair'] } };
+  const exit = process.exitCode;
+  t.after(() => { process.exitCode = exit; });
+  const logs = [];
+  t.mock.method(console, 'log', line => logs.push(line));
+  for (const flags of [['--all', '--json'], ['--all', '--ci'], ['--all']]) {
+    const calls = [];
+    await cmdRepair({ flags: new Set(flags), positional: [] }, [h, other], false, {
+      canPromptInteractively: () => true, promptConfirm: flags.length > 1 ? assert.fail : () => false,
+      preMutation: (_, __, ids) => assert.deepEqual(ids, ['hermes']),
+      repairHostHarness: target => { calls.push(target.id); return { ok: true }; },
+    });
+    assert.deepEqual(calls, ['hermes']);
+    if (flags.includes('--json')) assert.equal(JSON.parse(logs.at(-1)).skipped[0].id, h.id);
+    else assert.match(logs.at(-1), /Skipped OpenCode/);
+  }
+});
+
+test('#1441 Installed routes one repair to Doctor and keeps the selected batch on the update path', async t => {
+  const { runBatchHarnessUpdates } = await import('../../src/tui/batch-update.js');
+  const { buildHostUpdateMenuAction } = await import('../../src/tui/update-gating.js');
+  const { handleInstalledTabKeypress } = await import('../../src/tui/keypress/installed-tab.js');
+  const { createDoctorBatchActions } = await import('../../src/tui/actions/doctor-batch.js');
+  const f = fixture(t);
+  const h = await f.scan();
+  const items = [];
+  const state = { harnesses: [h] };
+  const actions = { confirmApplyDoctorItemFix: item => items.push(item) };
+  const core = { render: noop, runInModal: assert.fail, getActiveItem: () => h };
+  await buildHostUpdateMenuAction({ item: h, ...core, ...actions }).run();
+  await handleInstalledTabKeypress({ state, services: {}, core, actions }, 'u', {});
+  assert.deepEqual(items.map(item => item.key), ['repair:opencode', 'repair:opencode']);
+  const calls = [];
+  await runBatchHarnessUpdates({ items: [h], state, render: noop, onLine: noop, allowRepair: true,
+    repairHostHarness: assert.fail, updateHostHarness: target => { calls.push(target.id); return { ok: true }; },
+  });
+  assert.deepEqual(calls, ['opencode']);
+  const notices = [];
+  const doctor = createDoctorBatchActions({ state, core: { ...core, setNotice: (_, msg) => notices.push(msg) } });
+  await doctor.confirmApplySelectedDoctorBatch([items[0]]);
+  assert.match(notices[0], /postinstall individually/);
+  assert.equal(state.confirm, undefined);
+});
+
+test('#1441 Linux chooses the matching libc package and reports missing optional installs', async t => {
+  const generic = pkg + '-linux-x64';
+  const optional = { [generic]: version, [generic + '-musl']: version, [generic + '-gnu']: version };
+  for (const libc of ['musl', 'gnu']) {
+    assert.equal(platformDependency(optional, 'linux', 'x64', libc), generic + '-' + libc);
+  }
+  const f = fixture(t);
+  const name = pkg + '-' + (win ? 'windows' : process.platform) + '-' + process.arch;
+  write(f.manifest, { ...f.installed, optionalDependencies: { [name]: version } });
+  const res = await f.repair(() => ({ ok: true }));
+  assert.match(res.error, /still missing/);
+});

@@ -51,7 +51,8 @@ async function runRepairCommand(ctx, preScanned, fixAll, deps) {
   };
 
   let targets = [];
-  if (fixAll || flags.has('--all') || !targetId) {
+  const batch = fixAll || flags.has('--all') || !targetId;
+  if (batch) {
     targets = installed.filter((h) => h.health === 'needs-repair' && h.repairAction?.cmd);
     if (targets.length === 0) {
       ctx.activity?.skip();
@@ -96,26 +97,40 @@ async function runRepairCommand(ctx, preScanned, fixAll, deps) {
   }
 
   const confirmations = new Map();
+  const skipped = [];
   for (const h of targets) {
     const action = h.repairAction;
     if (!action.localNpmRepair) continue;
-    if (isJson || ctx.noInput || flags.has('--no-input') || flags.has('--ci') ||
-        !(deps?.canPromptInteractively || canPromptInteractively)(ctx)) {
+    const interactive = !isJson && !ctx.noInput && !flags.has('--no-input') && !flags.has('--ci') &&
+      (deps?.canPromptInteractively || canPromptInteractively)(ctx);
+    if (!interactive && !batch) {
       throw new CliError('Local npm postinstall needs interactive confirmation. Use --dry-run to preview.', {
         exitCode: 2, code: 'CONFIRMATION_REQUIRED', details: { repaired: [] },
       });
     }
     const reviewed = action.localNpmRepair;
     const ask = deps?.promptConfirm || promptConfirm;
-    const ok = await ask(`Run ${cleanSingleLine(action.label)} and check --version? [y/N] `, {
+    const ok = interactive && await ask(`Run ${cleanSingleLine(action.label)} and check --version? [y/N] `, {
       input: ctx.stdin || process.stdin, output: ctx.stderr || process.stderr, signal: ctx.signal,
     });
+    if (!ok && batch) {
+      const reason = 'Confirm npm postinstall individually with hm repair ' + h.id;
+      skipped.push({ id: h.id, reason });
+      if (!isJson && !quiet) console.log('Skipped ' + cleanSingleLine(h.name) + '. ' + reason);
+      continue;
+    }
     if (!ok) {
       ctx.activity?.skip();
       if (!quiet) console.log('Cancelled.');
       return;
     }
     confirmations.set(h, reviewed);
+  }
+  targets = targets.filter(h => !h.repairAction.localNpmRepair || confirmations.has(h));
+  if (!targets.length) {
+    ctx.activity?.skip();
+    if (isJson) console.log(JSON.stringify({ ok: true, repaired: [], skipped }, null, 2));
+    return;
   }
   ctx.activity?.set({ targets: targets.map((h) => h.id) });
   let allOk = true;
@@ -137,7 +152,7 @@ async function runRepairCommand(ctx, preScanned, fixAll, deps) {
     });
   }
   if (isJson) {
-    console.log(JSON.stringify({ ok: allOk, repaired }, null, 2));
+    console.log(JSON.stringify({ ok: allOk, repaired, ...(skipped.length ? { skipped } : {}) }, null, 2));
   }
   process.exitCode = allOk ? 0 : 1;
 }

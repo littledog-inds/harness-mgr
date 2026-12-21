@@ -30,7 +30,7 @@ import {
 import { getTabId, resolveRefreshTarget } from './state.js';
 import { appendDoctorLspActions } from './doctor-lsp.js';
 import { resolveInstalledOwnedUpdate, runOwnedTargetUpdate } from './owned-update.js';
-import { buildHostUpdateMenuAction, buildWslUpdateMenuAction, withVersionWarning } from './update-gating.js';
+import { npmRepairFinding, buildHostUpdateMenuAction, buildWslUpdateMenuAction, withVersionWarning } from './update-gating.js';
 import { maybeOpenWindowsNodeHandoff } from './node-handoff-modal.js';
 import { assembleActionMenu } from './action-menu-model.js';
 import { canOfferUninstall } from './actions/uninstall.js';
@@ -635,7 +635,7 @@ export function createActionMenuController({ state, services, core, actions }) {
                 actions.push({
                   label: `Repair & verify parent harness (${parentName})`,
                   hint: repairHint,
-                  run: () =>
+                  run: () => repairAct.localNpmRepair ? confirmApplyDoctorItemFix(npmRepairFinding(parentHarness)) :
                     runInModal(
                       `Repairing ${parentName}`,
                       (onLine, signal) =>
@@ -853,7 +853,7 @@ export function createActionMenuController({ state, services, core, actions }) {
         state,
         runInModal,
         updateHostHarness,
-        repairHostHarness,
+        repairHostHarness, confirmApplyDoctorItemFix,
         onBeforeHostUpdate: (target) => maybeOpenWindowsNodeHandoff({ item: target, state, core, services }),
       });
       if (hostUpdAct) actions.push(hostUpdAct);

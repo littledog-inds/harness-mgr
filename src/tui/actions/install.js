@@ -24,7 +24,7 @@ import {
   resetDiscoverSubCategory,
 } from '../state.js';
 import { getDiscoverWslInstallCmd, getSelectedBatchItems } from '../lists.js';
-import { runBatchHarnessUpdates } from '../batch-update.js';
+import { isBatchRepair, runBatchHarnessUpdates } from '../batch-update.js';
 import { detectMcpInstallHarnesses, runMcpConfigure } from '../../mcp-install.js';
 import { detectSkillInstallHarnesses, runSkillHarnessLink } from '../../skill-install.js';
 
@@ -356,7 +356,7 @@ export function createInstallActions(ctx) {
 
   function confirmBatchUpdateInstalled(targets) {
     const items = targets.filter((h) =>
-      h?.health === 'needs-repair' && h.repairAction?.cmd ? true : Boolean(h?.updateAction?.cmd)
+      isBatchRepair(h) || Boolean(h?.updateAction?.cmd)
     );
     const skippedCount = targets.length - items.length;
     if (items.length === 0) {
@@ -371,7 +371,7 @@ export function createInstallActions(ctx) {
         `Queued ${items.length} host harness(es) for sequential update/repair:`,
         '',
         ...items.flatMap((h, i) => {
-          const isRepair = h.health === 'needs-repair' && h.repairAction?.cmd;
+          const isRepair = isBatchRepair(h);
           const act = isRepair ? h.repairAction : h.updateAction;
           const modeTag = isRepair ? theme.err('repair') : theme.ok('update');
           return [`${i + 1}. ${c.bold(theme.text(sanitizeText(h.name)))} [${modeTag}] → ${theme.accent2(sanitizeText(act?.label || 'auto'))}`,
@@ -384,7 +384,7 @@ export function createInstallActions(ctx) {
       onConfirm: guardUpdateConfirmation(state, items, render, async guards => {
         clearBatchSelection(state);
         const cmdSummary = items
-          .map((h) => (h.health === 'needs-repair' && h.repairAction?.cmd ? h.repairAction.label : h.updateAction?.label))
+          .map((h) => (isBatchRepair(h) ? h.repairAction.label : h.updateAction?.label))
           .filter(Boolean)
           .join(' && ');
         await runInModal(

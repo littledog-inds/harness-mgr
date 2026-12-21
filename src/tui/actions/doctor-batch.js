@@ -415,13 +415,15 @@ export function createDoctorBatchActions(ctx) {
       cwd: opts.cwd || process.cwd(),
       isTrustedStaleLockPath,
     });
-    const planned = bundle.planned || [];
+    const planned = bundle.planned.filter(p => !p.localNpmRepair);
+    const skippedNpm = bundle.planned.length - planned.length;
+    const reason = 'Confirm npm postinstall individually on the Doctor finding.';
     const planFailedPairs = (bundle.failed || []).map((p) => ({ plan: p, result: p }));
     if (planned.length === 0) {
       if (planFailedPairs.length > 0) {
         maybeOpenTuiDoctorBatchSummary(null, buildTuiDoctorBatchOutcome(planFailedPairs, null, 0, state), ctx);
       } else {
-        setNotice('info', 'No automated fixes planned for selected items');
+        setNotice('info', skippedNpm ? reason : 'No automated fixes planned for selected items');
         render();
       }
       return;
@@ -433,7 +435,7 @@ export function createDoctorBatchActions(ctx) {
       title: `Apply ${planned.length} Selected Doctor Fix(es)`,
       destructive: isDestructive,
       selected: isDestructive ? 1 : 0,
-      lines: buildDoctorBatchConfirmLines(planned),
+      lines: [...(skippedNpm ? [reason] : []), ...buildDoctorBatchConfirmLines(planned)],
       onConfirm: () => runConfirmedDoctorBatchModal(ctx, planned, planFailedPairs, opts),
     };
     render();
