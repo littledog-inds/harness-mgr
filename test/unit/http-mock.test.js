@@ -485,6 +485,49 @@ for (const [scenario, failures, expectedWipeMarker, persisted] of [
   });
 }
 
+test('http-mock versions: a marker retry preserves newer entries from a concurrent refresh', async (t) => {
+  const cacheDir = createTempCacheDir(t);
+  const cacheFile = path.join(cacheDir, 'version-cache.json');
+  const open = fs.openSync;
+  const unlink = fs.unlinkSync;
+  let busy = true;
+  let published = false;
+  t.mock.method(fs, 'openSync', (file, ...args) => {
+    if (busy && typeof file === 'string' && path.basename(file).startsWith('epoch-')) {
+      busy = false;
+      throw Object.assign(new Error('Marker busy'), { code: 'EBUSY' });
+    }
+    return open(file, ...args);
+  });
+  t.mock.method(fs, 'unlinkSync', (file) => {
+    unlink(file);
+    if (busy || published || !/^lock-.*\.lock$/.test(path.basename(file))) return;
+    // Publish after the first lock is released, before the retry can acquire it.
+    const ts = Date.now();
+    fs.writeFileSync(cacheFile, JSON.stringify({
+      schemaVersion: 2,
+      'npm:demo': { version: '2.0.0', ts },
+      'stars:example/demo': { stars: 42, ts },
+      installedById: { demo: { latestVersion: '2.0.0', latestSourceKey: 'npm:demo', latestCheckedAt: ts } },
+    }));
+    published = true;
+  });
+  const rows = await checkLatestVersions([
+    { id: 'demo', githubRepo: 'example/demo', latestSource: { type: 'npm', pkg: 'demo' } },
+    { id: 'other', latestSource: { type: 'npm', pkg: 'other' } },
+  ], {
+    cacheDir, expectedWipeMarker: null, offline: false,
+    fetchJson: async () => ({ version: '1.0.0', stargazers_count: 10 }),
+  });
+  assert.equal(published, true);
+  assert.equal(rows.versionCachePersisted, true);
+  const cache = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+  assert.equal(cache['npm:demo'].version, '2.0.0');
+  assert.equal(cache['stars:example/demo'].stars, 42);
+  assert.equal(cache.installedById.demo.latestVersion, '2.0.0');
+  assert.equal(cache['npm:other'].version, '1.0.0');
+});
+
 test('http-mock versions: checkLatestVersions handles 200 npm/PyPI/GitHub responses and cache hit vs miss', async (t) => {
   const cacheDir = createTempCacheDir(t);
   let npmVersion = '2.5.0';
