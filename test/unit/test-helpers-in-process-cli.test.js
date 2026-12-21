@@ -151,7 +151,7 @@ test('#1341: in-process CLI rejects older Node minors before dispatch', async ()
     const result = await runCliInProcess(['--version']);
     assert.equal(result.status, 1);
     assert.equal(result.stdout, '');
-    assert.match(result.stderr, /Unsupported: Node\.js v24\.10\.99 detected\..*requires Node\.js >= 24\.11\.0/);
+    assert.match(result.stderr, /^Unsupported: Node\.js v24\.10\.99 detected\..*requires Node\.js >= 24\.11\.0/);
   } finally {
     Object.defineProperty(process.versions, 'node', original);
   }

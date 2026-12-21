@@ -9,6 +9,7 @@ import {
   BACKUP_SCHEMA_VERSION,
   MAX_MANIFEST_BYTES,
   SHA256_HEX_RE,
+  closeBackupDir,
   isAbsolutePathAnyPlatform,
   isBackupTempFileName,
   isValidSnapshotId,
@@ -133,9 +134,9 @@ export function scanBlobSizes(blobsDir) {
   const errors = [];
   const sizes = new Map();
   let totalBytes = 0;
-  let d = null;
   try {
-    d = fs.opendirSync(blobsDir);
+    using handles = new DisposableStack();
+    const d = handles.adopt(fs.opendirSync(blobsDir), closeBackupDir);
     let ent;
     while ((ent = d.readSync()) !== null) {
       if (!ent.name.endsWith('.gz')) continue;
@@ -154,14 +155,6 @@ export function scanBlobSizes(blobsDir) {
   } catch (err) {
     // A missing blobs dir has nothing to scan; any other error is reported.
     noteGcError(errors, blobsDir, err);
-  } finally {
-    if (d) {
-      try {
-        d.closeSync();
-      } catch {
-        // best-effort close of a directory handle; the scan result is already decided
-      }
-    }
   }
   return { sizes, totalBytes, errors };
 }
@@ -226,6 +219,8 @@ export function loadAllSnapshotsDetailed(snapshotsDir) {
   }
 
   try {
+    using handles = new DisposableStack();
+    handles.adopt(d, closeBackupDir);
     let ent;
     while ((ent = d.readSync()) !== null) {
       if (isBackupTempFileName(ent.name)) continue;
@@ -245,14 +240,6 @@ export function loadAllSnapshotsDetailed(snapshotsDir) {
     }
   } catch (err) {
     scanErrors.push({ path: snapshotsDir, error: err?.message || String(err) });
-  } finally {
-    if (d) {
-      try {
-        d.closeSync();
-      } catch {
-        // best-effort close of a directory handle; the scan result is already decided
-      }
-    }
   }
 
   records.sort((a, b) => {

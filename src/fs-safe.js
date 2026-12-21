@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 
 import { assertAtomicDestination, checkAtomicAlias, stageHasPosixNames, lockWriteTarget, stagePrefix, reapAbandonedStages } from './atomic-stage.js';
 import { claimRecoveryGuard, matchesExclusiveFile, ownsGuardChain, publishLockRecord, releaseRecoveryGuard, writeExclusiveFile, writeExclusiveLock } from './exclusive-file.js';
-import { retryWinTransient, sleepSyncMs } from './file-lock.js';
+import { ownFd, retryWinTransient, sleepSyncMs } from './file-lock.js';
 import { publishNoReplace, isHardLinkUnavailable } from './publish-no-replace.js';
 import { coordParentCandidates, isWindowsCoordMarkerPotentiallyUnreadable, tryPrepareCoordDirInParent, withLockedCoordParent } from './coord-parents.js';
 import { isAsyncCacheWipeLockHeld, runCacheWipeLockAsync } from './cache-wipe-lock-async.js';
@@ -53,9 +53,9 @@ export function readFileHash(filePath, fsOps = fs) {
 function hashFileSnapshot(filePath, entry, fsOps) {
   const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) |
     (fs.constants.O_NONBLOCK || 0) | (fs.constants.O_NOCTTY || 0);
-  let fd;
   try {
-    fd = fsOps.openSync(filePath, flags, 0o600);
+    using handle = ownFd(fsOps.openSync(filePath, flags, 0o600), fsOps);
+    const { fd } = handle;
     const opened = fsOps.fstatSync(fd, { bigint: true });
     if (!opened.isFile() || opened.dev !== entry.dev || opened.ino !== entry.ino ||
         opened.ctimeNs !== entry.ctimeNs || opened.size !== entry.size) throw writeConflict();
@@ -76,12 +76,11 @@ function hashFileSnapshot(filePath, entry, fsOps) {
     const current = fsOps.lstatSync(filePath, { bigint: true });
     if (size !== opened.size || !current.isFile() || current.dev !== opened.dev || current.ino !== opened.ino ||
         current.ctimeNs !== opened.ctimeNs || current.size !== opened.size) throw writeConflict();
+    handle.close();
     return hash.digest('hex');
   } catch (err) {
     if (err?.code === 'ENOENT' || err?.code === 'ELOOP') throw writeConflict();
     throw err;
-  } finally {
-    if (fd !== undefined) fsOps.closeSync(fd);
   }
 }
 
@@ -448,16 +447,11 @@ export function isPidAlive(pid) {
 export function readRegularFileNoFollowSafe(filePath, { maxBytes = 8192, noFollow = fs.constants.O_NOFOLLOW, skipTruncated = false } = {}) {
   const fail = (/** @type {'missing' | 'invalid' | 'error'} */ status) => ({ status, st: null, raw: null });
   const flags = fs.constants.O_RDONLY | (noFollow || 0) | (fs.constants.O_NONBLOCK || 0);
-  let fd = null;
-  const close = () => {
-    if (fd !== null) {
-      try { fs.closeSync(fd); } finally { fd = null; }
-    }
-  };
   try {
     // Read-only (no O_CREAT), so the mode never applies. It is explicit because callers pass
     // paths under os.tmpdir(), where an open without an owner-only mode reads as insecure.
-    fd = fs.openSync(filePath, flags, 0o600);
+    using handle = ownFd(fs.openSync(filePath, flags, 0o600));
+    const { fd } = handle;
     const st = fs.fstatSync(fd);
     if (!st.isFile()) return fail('invalid');
     if (!noFollow) {
@@ -484,7 +478,7 @@ export function readRegularFileNoFollowSafe(filePath, { maxBytes = 8192, noFollo
         if (!sameHardLink) {
           // A file unlinked while open can resolve to `\$Extend\$Deleted\…` (#556). Closing our handle
           // lets Windows finish a pending unlink; vanished -> ENOENT ('missing'), replaced -> 'error'.
-          close();
+          handle.close();
           const entry = fs.lstatSync(filePath, { bigint: true });
           if (entry.isSymbolicLink() || !entry.isFile()) return fail('invalid');
           if (entry.dev !== opened.dev || entry.ino !== opened.ino) return fail('error');
@@ -509,7 +503,6 @@ export function readRegularFileNoFollowSafe(filePath, { maxBytes = 8192, noFollo
     // Check the entry itself before treating an inconclusive read as contention.
     if ((!noFollow || IS_WIN) && ['ENOENT', 'EACCES', 'EPERM', 'EISDIR'].includes(err?.code)) {
       try {
-        close();
         if (!fs.lstatSync(filePath).isFile()) return fail('invalid');
       } catch (statErr) {
         if (statErr?.code === 'ENOENT') return fail('missing');
@@ -518,8 +511,6 @@ export function readRegularFileNoFollowSafe(filePath, { maxBytes = 8192, noFollo
       return fail('missing');
     }
     return fail('error');
-  } finally {
-    try { close(); } catch { /* best-effort fd close */ }
   }
 }
 

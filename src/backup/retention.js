@@ -9,7 +9,7 @@ import {
   scanAllBackupSidecarSizes,
   scanAllBackupSidecarSizesAsync,
 } from '../backup-sidecars.js';
-import { PARTIAL_CAPTURE_REASONS, SHA256_HEX_RE, isBackupTempFileName, yieldAsyncTick } from './constants.js';
+import { PARTIAL_CAPTURE_REASONS, SHA256_HEX_RE, closeBackupDir, isBackupTempFileName, yieldAsyncTick } from './constants.js';
 import {
   joinGcWarning,
   loadAllSnapshotsDetailed,
@@ -36,9 +36,9 @@ export function gcUnreferencedBlobs(blobsDir, survivingRecords) {
   let removedBlobs = 0;
   let freedBytes = 0;
   let remainingBytes = 0;
-  let d = null;
   try {
-    d = fs.opendirSync(blobsDir);
+    using handles = new DisposableStack();
+    const d = handles.adopt(fs.opendirSync(blobsDir), closeBackupDir);
     let ent;
     while ((ent = d.readSync()) !== null) {
       const full = path.join(blobsDir, ent.name);
@@ -73,14 +73,6 @@ export function gcUnreferencedBlobs(blobsDir, survivingRecords) {
   } catch (err) {
     // A missing blobs dir has nothing to scan; any other error is reported.
     noteGcError(errors, blobsDir, err);
-  } finally {
-    if (d) {
-      try {
-        d.closeSync();
-      } catch {
-        // best-effort close of a directory handle; the scan result is already decided
-      }
-    }
   }
   return { removedBlobs, freedBytes, remainingBytes, errors };
 }

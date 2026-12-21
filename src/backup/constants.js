@@ -147,3 +147,8 @@ export function isAbsolutePathAnyPlatform(p) {
 }
 
 export const positiveInt = (v, fallback) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Math.floor(Number(v)) : fallback);
+
+/** @param {{ closeSync: () => void }} dir */
+export function closeBackupDir(dir) {
+  try { dir.closeSync(); } catch { /* best-effort close after a scan */ }
+}

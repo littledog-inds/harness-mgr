@@ -3,6 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
+import { ownFd } from './file-lock.js';
 import { isPidAlive, readCacheWipeMarker, withCacheWipeLock } from './fs-safe.js';
 
 import { resolveAuthoritativeWindowsSystemRoot } from './win-system-root.js';
@@ -128,9 +129,9 @@ function readBackupLockSingleFdLocal(fsOps, lockPath) {
     (constants?.O_RDONLY ?? 0) |
     (typeof constants?.O_NOFOLLOW === 'number' ? constants.O_NOFOLLOW : 0) |
     (typeof constants?.O_NONBLOCK === 'number' ? constants.O_NONBLOCK : 0);
-  let fd = null;
   try {
-    fd = fsOps.openSync(lockPath, openFlags);
+    using handle = ownFd(fsOps.openSync(lockPath, openFlags), fsOps);
+    const { fd } = handle;
     const st = fsOps.fstatSync(fd);
     if (!st.isFile?.()) return { status: 'invalid', st: null, raw: null };
     if (IS_WIN) {
@@ -152,10 +153,6 @@ function readBackupLockSingleFdLocal(fsOps, lockPath) {
     if (err?.code === 'ENOENT') return { status: 'missing', st: null, raw: null };
     if (err?.code === 'ELOOP') return { status: 'invalid', st: null, raw: null };
     return { status: 'error', st: null, raw: null };
-  } finally {
-    if (fd !== null) {
-      try { fsOps.closeSync(fd); } catch { /* best-effort fd close */ }
-    }
   }
 }
 
@@ -202,20 +199,16 @@ function tryReclaimStaleBackupLockLocal(fsOps, backupsDir, lockPath, staleLockMs
   const reclaimToken = `${process.pid}-${Date.now()}-${crypto.randomBytes(6).toString('hex')}`;
   let reclaimAcquired = false;
   for (let rAttempt = 0; rAttempt < 2 && !reclaimAcquired; rAttempt++) {
-    let reclaimFd = null;
     try {
-      reclaimFd = fsOps.openSync(reclaimPath, createExclFlags, 0o600);
+      using handle = ownFd(fsOps.openSync(reclaimPath, createExclFlags, 0o600), fsOps);
+      const reclaimFd = handle.fd;
       fsOps.writeSync(
         reclaimFd,
         JSON.stringify({ pid: process.pid, token: reclaimToken, createdAt: Date.now() }) + '\n'
       );
-      fsOps.closeSync(reclaimFd);
-      reclaimFd = null;
+      handle.close();
       reclaimAcquired = true;
     } catch (reclaimErr) {
-      if (reclaimFd !== null) {
-        try { fsOps.closeSync(reclaimFd); } catch { /* best-effort fd close */ }
-      }
       if (reclaimErr?.code === 'EEXIST' && rAttempt === 0) {
         // Recover an abandoned .lock.reclaim left behind by a crashed process so migration never wedges permanently.
         try {
@@ -274,17 +267,13 @@ function acquireExclusiveBackupMigrationLock(fsOps, backupsDir, staleLockMs = BA
   const token = `${process.pid}-${Date.now()}-${crypto.randomBytes(6).toString('hex')}`;
 
   for (let attempt = 0; attempt < 2; attempt++) {
-    let fd = null;
     try {
-      fd = fsOps.openSync(lockPath, createExclFlags, 0o600);
+      using handle = ownFd(fsOps.openSync(lockPath, createExclFlags, 0o600), fsOps);
+      const fd = handle.fd;
       fsOps.writeSync(fd, JSON.stringify({ pid: process.pid, token, createdAt: Date.now() }) + '\n');
-      fsOps.closeSync(fd);
-      fd = null;
+      handle.close();
       return { ok: true, lockPath, token };
     } catch (err) {
-      if (fd !== null) {
-        try { fsOps.closeSync(fd); } catch { /* best-effort fd close */ }
-      }
       if (err?.code !== 'EEXIST') {
         return { ok: false, reason: 'backup-store-locked' };
       }
@@ -330,12 +319,11 @@ function copyFileSingleFdNoFollow(
     (constants?.O_EXCL ?? 0) |
     noFollow;
 
-  let srcFd = null;
-  let dstFd = null;
   let tmpPath = null;
   let tmpCreated = false;
   try {
-    srcFd = fsOps.openSync(srcPath, readFlags);
+    using source = ownFd(fsOps.openSync(srcPath, readFlags), fsOps);
+    const srcFd = source.fd;
     const srcStat = fsOps.fstatSync(srcFd);
     if (!srcStat.isFile?.()) {
       return { status: 'skipped', reason: 'not-file' };
@@ -375,12 +363,14 @@ function copyFileSingleFdNoFollow(
     const rand = crypto.randomBytes(6).toString('hex');
     tmpPath = path.join(dstDir, `.hm-migrate-${process.pid}-${rand}.tmp`);
 
+    let dstFd;
     try {
       dstFd = fsOps.openSync(tmpPath, writeFlags, 0o600);
-      tmpCreated = true;
     } catch (openDstErr) {
       return { status: 'error', error: openDstErr?.message || String(openDstErr), code: openDstErr?.code || null };
     }
+    using target = ownFd(dstFd, fsOps);
+    tmpCreated = true;
 
     const chunk = Buffer.allocUnsafe(65536);
     let readPos = 0;
@@ -411,10 +401,8 @@ function copyFileSingleFdNoFollow(
       }
     }
 
-    fsOps.closeSync(dstFd);
-    dstFd = null;
-    fsOps.closeSync(srcFd);
-    srcFd = null;
+    target.close();
+    source.close();
 
     if (!IS_WIN && typeof fsOps.fchmodSync !== 'function' && typeof fsOps.chmodSync === 'function') {
       try {
@@ -451,12 +439,6 @@ function copyFileSingleFdNoFollow(
     if (err?.code === 'ELOOP' || err?.code === 'EISDIR') return { status: 'skipped', reason: 'symlink-or-dir' };
     return { status: 'error', error: err?.message || String(err), code: err?.code || null };
   } finally {
-    if (dstFd !== null) {
-      try { fsOps.closeSync(dstFd); } catch { /* best-effort fd close */ }
-    }
-    if (srcFd !== null) {
-      try { fsOps.closeSync(srcFd); } catch { /* best-effort fd close */ }
-    }
     if (tmpCreated && tmpPath) {
       try { fsOps.unlinkSync(tmpPath); } catch { /* best-effort temp file cleanup */ }
     }

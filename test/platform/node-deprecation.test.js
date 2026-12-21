@@ -53,9 +53,17 @@ test('#1341: engine and runtime agree on the first Node 24 LTS minor', () => {
 });
 
 test('#1341: unsupported runtimes stop before dispatch or cache writes, even with warnings disabled', (t) => {
+  // A spoofed version alone still lets a modern parser accept Node 24 syntax.
+  const rejectPlatform = 'data:text/javascript,' + encodeURIComponent(`
+    import { registerHooks } from 'node:module';
+    registerHooks({ load(url, context, nextLoad) {
+      if (url.endsWith('/src/platform.js')) throw new Error('loaded platform before runtime check');
+      return nextLoad(url, context);
+    } });
+  `);
   for (const [version, args] of [['20.19.0', ['help']], ['22.23.2', ['--version']], ['24.9.0', ['mcp-server']], ['24.10.99', ['status', '--json']]]) {
     const env = sandboxEnv(t, { HM_NO_DEPRECATION: '1' });
-    const res = spawnSync(process.execPath, ['--import', fakeNode(version), '--import', 'data:text/javascript,delete RegExp.escape', HM, ...args], {
+    const res = spawnSync(process.execPath, ['--import', fakeNode(version), '--import', rejectPlatform, '--import', 'data:text/javascript,delete RegExp.escape', HM, ...args], {
       env, encoding: 'utf8', shell: false, timeout: 60_000,
     });
     assert.ifError(res.error);

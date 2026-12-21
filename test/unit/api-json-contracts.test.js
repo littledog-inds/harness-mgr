@@ -17,6 +17,9 @@ import {
 import { getEffectiveCatalog } from '../../src/catalog.js';
 import { loadBundledRegistry, writeCachedRemoteRegistry } from '../../src/registry.js';
 import { writeVersionCache } from '../../src/versions.js';
+import { CACHE_COORD_DIR_NAME } from '../../src/coord-parents.js';
+import { getCacheWipeLockPath } from '../../src/fs-safe.js';
+import { isolateWindowsCoordProfile } from '../helpers/coord-ancestors.js';
 import { cmdWsl } from '../../src/cli/status.js';
 import { parseCliArgs, createCliContext } from '../../src/cli/shared.js';
 import { rmTemp } from '../helpers/rm-temp.js';
@@ -1867,7 +1870,8 @@ test('#275 R4: the first fetchJson failure in checkVersions aborts the sibling r
   }
 });
 
-test('#275 R4: checkVersions({ skipCacheWrite: true }) never writes version-cache.json', async () => {
+test('#275 R4: checkVersions({ skipCacheWrite: true }) never writes version-cache.json', async (t) => {
+  const profile = isolateWindowsCoordProfile(t);
   const sb = createSandbox('hm-api-r4-vcache-');
   const cacheFile = path.join(sb.cacheDir, 'version-cache.json');
   try {
@@ -1888,7 +1892,11 @@ test('#275 R4: checkVersions({ skipCacheWrite: true }) never writes version-cach
 
     const writing = await api.checkVersions(opts);
     assert.equal(writing.ok, true);
-    assert.notEqual(fs.readFileSync(cacheFile, 'utf8'), seeded, 'default checkVersions keeps its cache write');
+    if (process.platform === 'win32') {
+      assert.equal(path.dirname(getCacheWipeLockPath(sb.cacheDir)), path.join(profile, CACHE_COORD_DIR_NAME));
+    }
+    const saved = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+    assert.equal(saved['npm:@slow/cli']?.version, '2.0.0', 'default checkVersions keeps its cache write');
   } finally {
     sb.cleanup();
   }

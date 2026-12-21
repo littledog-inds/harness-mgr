@@ -208,19 +208,46 @@ test('#443: help lists --sandbox and --scenario', () => {
   assert.match(res.stdout, /--scenario/);
 });
 
-function waitForSession(child, sessionDir, label, stderr = () => '') {
-  return waitForCondition(() => {
-    if (child.exitCode !== null || child.signalCode !== null) {
-      throw new Error(`${label} exited before startup (${child.exitCode ?? child.signalCode}): ${stderr()}`);
+async function waitForSession(child, sessionDir, label, stderr = () => '', timeoutMs = sessionTimeoutMs) {
+  const exited = () => child.exitCode !== null || child.signalCode !== null;
+  const session = await waitForCondition(() => {
+    if (exited()) {
+      // Exit can precede the final stderr chunk. Keep the existing startup deadline.
+      return !child.stderr || child.stderr.closed || child.stderr.readableEnded;
     }
     return listLocalSessions({ sessionDir, pruneStale: false })[0];
-  }, { label, timeoutMs: sessionTimeoutMs, intervalMs: 50 });
+  }, { label, timeoutMs, intervalMs: 50, throwOnTimeout: false });
+  if (exited()) {
+    throw new Error(`${label} exited before startup (${child.exitCode ?? child.signalCode}): ${stderr()}`);
+  }
+  if (!session) throw new Error(`Timed out after ${timeoutMs}ms waiting for ${label}`);
+  return session;
 }
 
 test('#443: a wrapper exit before session publication reports its diagnostic', async (t) => {
   const child = { exitCode: 2, signalCode: null };
   await assert.rejects(waitForSession(child, tempDir(t), 'sandbox', () => 'invalid scenario'),
     /sandbox exited before startup \(2\): invalid scenario/);
+});
+
+test('#443: wait for the final stderr chunk after an early wrapper exit', async (t) => {
+  const child = { exitCode: 1, signalCode: null, stderr: { closed: false } };
+  let stderr = '';
+  const session = waitForSession(child, tempDir(t), 'sandbox', () => stderr);
+  setImmediate(() => {
+    stderr = 'Windows identity check failed: spawnSync powershell.exe ETIMEDOUT';
+    child.stderr.closed = true;
+  });
+  await assert.rejects(session, /sandbox exited before startup \(1\): Windows identity check failed: .*ETIMEDOUT/);
+});
+
+test('#443: an open stderr pipe at the deadline preserves the wrapper diagnostic', async (t) => {
+  const child = { exitCode: 1, signalCode: null, stderr: { closed: false } };
+  await assert.rejects(waitForSession(child, tempDir(t), 'sandbox', () => 'access denied', 0),
+    /sandbox exited before startup \(1\): access denied/);
+  child.exitCode = null;
+  await assert.rejects(waitForSession(child, tempDir(t), 'sandbox', () => '', 0),
+    /Timed out after 0ms waiting for sandbox/);
 });
 
 // Foreground mode keeps stderr attached, so an unhandled error in the session is observable.
@@ -443,15 +470,46 @@ test('#443: an already-aborted foreground run starts nothing', async () => {
   await assert.rejects(runSandboxForeground({ signal: AbortSignal.abort() }), { name: 'AbortError' });
 });
 
-test('#443 E2E: killing the foreground wrapper stops the session', { timeout: scenarioTimeoutMs(0) }, async (t) => {
+// A loaded Windows worker can time out in PowerShell before the session exists (#1241).
+// Only retry that setup failure. Never retry a failed shutdown or an ownership rejection.
+async function startWrapper(start, platform = process.platform) {
+  try {
+    return await start();
+  } catch (err) {
+    if (platform !== 'win32' || !/Windows identity check failed: [^\r\n]*\b(?:ETIMEDOUT|timed out)\b/.test(err.message)) throw err;
+    return start();
+  }
+}
+
+test('#443: retry only one Windows identity timeout before publication', async () => {
+  const timeout = new Error('Windows identity check failed: spawnSync powershell.exe ETIMEDOUT');
+  const denied = new Error('Windows identity check failed: access denied');
+  for (const [platform, error, expected] of [['win32', timeout, 2], ['win32', denied, 1], ['linux', timeout, 1]]) {
+    let attempts = 0;
+    await assert.rejects(startWrapper(() => { attempts++; throw error; }, platform), error);
+    assert.equal(attempts, expected);
+  }
+});
+
+async function spawnWrapper(t) {
   const cacheDir = tempDir(t);
   const tmp = tempDir(t);
   const env = { ...withoutV8Coverage(), HM_CACHE_DIR: cacheDir, HM_CONFIG_DIR: tempDir(t), TMPDIR: tmp, TEMP: tmp, TMP: tmp };
-  const wrapper = spawn(process.execPath, [BIN, 'remote', 'spawn', '--sandbox', '--foreground'], { env, stdio: 'ignore' });
+  const wrapper = spawn(process.execPath, [BIN, 'remote', 'spawn', '--sandbox', '--foreground'], {
+    env, stdio: ['ignore', 'ignore', 'pipe'],
+  });
+  let stderr = '';
+  wrapper.stderr.on('data', (chunk) => (stderr += chunk));
   // Killing the wrapper closes the IPC channel, which also ends the session if an assertion fails.
   t.after(() => wrapper.kill('SIGKILL'));
   const sessionDir = path.join(cacheDir, 'remote');
-  const session = await waitForSession(wrapper, sessionDir, 'sandbox session');
+  const session = await waitForSession(wrapper, sessionDir, 'sandbox session', () => stderr);
+  return { wrapper, session, tmp };
+}
+
+const wrapperTimeoutMs = scenarioTimeoutMs(0) + (process.platform === 'win32' ? sessionTimeoutMs : 0);
+test('#443 E2E: killing the foreground wrapper stops the session', { timeout: wrapperTimeoutMs }, async (t) => {
+  const { wrapper, session, tmp } = await startWrapper(() => spawnWrapper(t));
   const roots = fs.readdirSync(tmp).filter((n) => n.startsWith('hm-sandbox-'));
   assert.equal(roots.length, 1);
   const root = path.join(tmp, roots[0]);

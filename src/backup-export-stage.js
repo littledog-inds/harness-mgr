@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { acquireWriterLock, inspectWriterLock } from './file-lock.js';
+import { acquireWriterLock, inspectWriterLock, ownFd } from './file-lock.js';
 import { CACHE_COORD_DIR_NAME, coordParentCandidates } from './coord-parents.js';
 import { IS_WIN } from './platform.js';
 import { isTrustedPathChain } from './posix-path-trust.js';
@@ -27,8 +27,7 @@ import { assertWindowsTrustedParentDir } from './windows-coord-parent.js';
  *   finalDest: string,
  *   destExisted: boolean,
  *   published: boolean,
- *   releaseCoordLock: (() => void) | null,
- *   releaseSiblingLock: (() => void) | null,
+ *   resources: DisposableStack,
  *   releaseInnerLock: (() => void) | null,
  * }} AuditedExportStage
  */
@@ -42,21 +41,12 @@ const isParentEscape = (r) => r === '..' || r.startsWith(`..${path.sep}`);
 const errCode = (err, fallback = 'EIO') => /** @type {any} */ (err)?.code || fallback;
 const errMsg = (err) => /** @type {any} */ (err)?.message || String(err);
 
-function releaseQuietly(fn) {
-  if (!fn) return;
-  try {
-    fn();
-  } catch {
-    // Best-effort lock release during cleanup/rollback.
-  }
-}
-
 function isHmExportManifestDir(dirPath) {
   const manifestPath = path.join(dirPath, 'manifest.json');
   const openFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
-  let fd;
   try {
-    fd = fs.openSync(manifestPath, openFlags);
+    using handle = ownFd(fs.openSync(manifestPath, openFlags));
+    const { fd } = handle;
     const st = fs.fstatSync(fd);
     if (!st.isFile() || st.size > 2 * 1024 * 1024) return false;
     const parsed = JSON.parse(fs.readFileSync(fd, 'utf8'));
@@ -70,14 +60,6 @@ function isHmExportManifestDir(dirPath) {
     );
   } catch {
     return false;
-  } finally {
-    if (fd !== undefined) {
-      try {
-        fs.closeSync(fd);
-      } catch {
-        // Best-effort descriptor close.
-      }
-    }
   }
 }
 
@@ -284,37 +266,42 @@ function enforceWindowsOwnerOnlyDirAcl(dirPath, selfSid, winOps = {}) {
   }
 }
 
-function makePrivateStageDir(parentDir, selfSid, winOps, posixOps) {
+function makePrivateStageDir(resources, parentDir, selfSid, winOps, posixOps) {
   const stageDir = fs.mkdtempSync(path.join(parentDir, '.hm-export-stage-'));
   const st = fs.lstatSync(stageDir, { bigint: true });
-  try {
-    if (IS_WIN || winOps) {
-      const sid = selfSid || assertTrustedStagingParent(parentDir, winOps);
-      enforceWindowsOwnerOnlyDirAcl(stageDir, sid, winOps);
-    } else {
-      fs.chmodSync(stageDir, 0o700);
-      if (process.platform === 'darwin' || posixOps) stripAndVerifyMacOsStageAcl(stageDir, posixOps);
-    }
-    const post = fs.lstatSync(stageDir, { bigint: true });
-    if (post.isSymbolicLink() || !post.isDirectory() || post.dev !== st.dev || post.ino !== st.ino) {
-      throw Object.assign(new Error('Export staging directory was replaced during setup'), { code: 'EACCES' });
-    }
-    if (!IS_WIN && !winOps) {
-      const uid = typeof process.getuid === 'function' ? process.getuid() : null;
-      if ((uid !== null && Number(post.uid) !== uid) || (Number(post.mode) & 0o077) !== 0) {
-        throw Object.assign(new Error(`Export staging directory could not be restricted to owner-only permissions (0700): ${stageDir}`), { code: 'EACCES' });
-      }
-    }
-    return { stageDir, stageDev: post.dev, stageIno: post.ino };
-  } catch (err) {
+  const stage = { stageDir, stageDev: st.dev, stageIno: st.ino, published: false };
+  let ready = false;
+  resources.defer(() => {
+    if (stage.published) return;
     try {
       const cur = fs.lstatSync(stageDir, { bigint: true });
-      if (!cur.isSymbolicLink() && cur.isDirectory() && cur.dev === st.dev && cur.ino === st.ino) fs.rmdirSync(stageDir);
+      if (cur.isSymbolicLink() || !cur.isDirectory() || cur.dev !== st.dev || cur.ino !== st.ino) return;
+      // During setup we only own the empty directory, never unexpected contents.
+      if (ready) fs.rmSync(stageDir, { recursive: true, force: true });
+      else fs.rmdirSync(stageDir);
     } catch {
-      // Best-effort non-recursive removal of the original empty staging directory.
+      // Best effort: never mask a failed export or prevent lock release.
     }
-    throw err;
+  });
+  if (IS_WIN || winOps) {
+    const sid = selfSid || assertTrustedStagingParent(parentDir, winOps);
+    enforceWindowsOwnerOnlyDirAcl(stageDir, sid, winOps);
+  } else {
+    fs.chmodSync(stageDir, 0o700);
+    if (process.platform === 'darwin' || posixOps) stripAndVerifyMacOsStageAcl(stageDir, posixOps);
   }
+  const post = fs.lstatSync(stageDir, { bigint: true });
+  if (post.isSymbolicLink() || !post.isDirectory() || post.dev !== st.dev || post.ino !== st.ino) {
+    throw Object.assign(new Error('Export staging directory was replaced during setup'), { code: 'EACCES' });
+  }
+  if (!IS_WIN && !winOps) {
+    const uid = typeof process.getuid === 'function' ? process.getuid() : null;
+    if ((uid !== null && Number(post.uid) !== uid) || (Number(post.mode) & 0o077) !== 0) {
+      throw Object.assign(new Error(`Export staging directory could not be restricted to owner-only permissions (0700): ${stageDir}`), { code: 'EACCES' });
+    }
+  }
+  ready = true;
+  return stage;
 }
 
 function findNearestExistingAncestor(absPath) {
@@ -509,15 +496,13 @@ export function prepareAuditedExportStaging(absDest, opts = {}) {
     return { ok: false, code: errCode(trustErr, 'EACCES'), error: errMsg(trustErr) };
   }
 
+  using resources = new DisposableStack();
   const coordRes = acquireUserExportCoordLock();
   if (coordRes.ok === false) return coordRes;
-  const releaseCoordLock = coordRes.release;
-
-  let releaseSiblingLock = null;
-  let releaseInnerLock = null;
-  let handedOff = false;
+  resources.use(coordRes.release);
   try {
-    releaseSiblingLock = acquireWriterLock(getSiblingExportLockPath(finalDest), { requireDeadOwner: true });
+    let releaseInnerLock = null;
+    const releaseSiblingLock = resources.use(acquireWriterLock(getSiblingExportLockPath(finalDest), { requireDeadOwner: true }));
     if (!releaseSiblingLock) return { ok: false, code: 'ECONFLICT', error: 'Export destination is locked by another export' };
     let lockedLst = null;
     try {
@@ -530,7 +515,7 @@ export function prepareAuditedExportStaging(absDest, opts = {}) {
         return { ok: false, code: 'EACCES', error: 'Export destination must be a non-symlink directory' };
       }
       destExisted = true;
-      releaseInnerLock = acquireWriterLock(path.join(finalDest, '.hm-export.lock'), { requireDeadOwner: true });
+      releaseInnerLock = resources.use(acquireWriterLock(path.join(finalDest, '.hm-export.lock'), { requireDeadOwner: true }));
       if (!releaseInnerLock) return { ok: false, code: 'ECONFLICT', error: 'Export destination is locked by another export' };
       if (fs.readdirSync(finalDest).some((n) => n !== '.hm-export.lock')) {
         return { ok: false, code: 'ENOTEMPTY', error: 'Export destination directory must be empty for an audited redacted export' };
@@ -538,30 +523,13 @@ export function prepareAuditedExportStaging(absDest, opts = {}) {
     } else {
       destExisted = false;
     }
-    const created = makePrivateStageDir(realParent, selfSid, opts.winOps, opts.posixOps);
-    handedOff = true;
+    const stage = makePrivateStageDir(resources, realParent, selfSid, opts.winOps, opts.posixOps);
     return {
       ok: true,
-      stage: {
-        stageDir: created.stageDir,
-        stageDev: created.stageDev,
-        stageIno: created.stageIno,
-        finalDest,
-        destExisted,
-        published: false,
-        releaseCoordLock,
-        releaseSiblingLock,
-        releaseInnerLock,
-      },
+      stage: Object.assign(stage, { finalDest, destExisted, releaseInnerLock, resources: resources.move() }),
     };
   } catch (err) {
     return { ok: false, code: errCode(err), error: errMsg(err) };
-  } finally {
-    if (!handedOff) {
-      releaseQuietly(releaseInnerLock);
-      releaseQuietly(releaseSiblingLock);
-      releaseQuietly(releaseCoordLock);
-    }
   }
 }
 
@@ -683,13 +651,13 @@ function acquireDirectSiblingLock(siblingLockPath, destAlreadyExists) {
  *
  * @param {string} absDest
  * @param {{ requireEmptyDest?: boolean, redact?: boolean, initialDestSnapshot?: DestSnapshot, expectedDestPin?: DestPin | null, plan?: Array<{ relPath: string }>, winOps?: Record<string, any>, posixOps?: Record<string, any> }} [opts]
- * @returns {{ ok: true, writeRoot: string, finalDest: string, stage: AuditedExportStage | null, releaseDestLock: (() => void) | null } | { ok: false, code: string, error: string }}
+ * @returns {{ ok: true, writeRoot: string, finalDest: string, stage: AuditedExportStage | null, resources: DisposableStack } | { ok: false, code: string, error: string }}
  */
 export function prepareExportDestination(absDest, { requireEmptyDest = false, redact = false, initialDestSnapshot, expectedDestPin, plan, winOps, posixOps } = {}) {
   if (requireEmptyDest) {
     const staged = prepareAuditedExportStaging(absDest, { winOps, posixOps, expectedDestPin });
     if (staged.ok === false) return staged;
-    return { ok: true, writeRoot: staged.stage.stageDir, finalDest: staged.stage.finalDest, stage: staged.stage, releaseDestLock: null };
+    return { ok: true, writeRoot: staged.stage.stageDir, finalDest: staged.stage.finalDest, stage: staged.stage, resources: staged.stage.resources };
   }
   const preSnapRes = initialDestSnapshot
     ? { ok: /** @type {const} */ (true), snapshot: initialDestSnapshot }
@@ -697,13 +665,10 @@ export function prepareExportDestination(absDest, { requireEmptyDest = false, re
   if (preSnapRes.ok === false) return preSnapRes;
   const baseline = preSnapRes.snapshot;
 
+  using resources = new DisposableStack();
   const coordRes = acquireUserExportCoordLock();
   if (coordRes.ok === false) return coordRes;
-  const releaseCoordLock = coordRes.release;
-
-  let releaseSiblingLock = null;
-  let releaseInnerLock = null;
-  let handedOff = false;
+  resources.use(coordRes.release);
   try {
     const ancPre = verifyAncestorsUnchanged(baseline, absDest);
     if (ancPre.ok === false) return ancPre;
@@ -744,7 +709,7 @@ export function prepareExportDestination(absDest, { requireEmptyDest = false, re
 
     const sibLockRes = acquireDirectSiblingLock(getSiblingExportLockPath(finalDest), destExistsBeforeLock);
     if (sibLockRes.ok === false) return sibLockRes;
-    releaseSiblingLock = sibLockRes.release;
+    resources.use(sibLockRes.release);
 
     const ancPost = verifyAncestorsUnchanged(baseline, absDest);
     if (ancPost.ok === false) return ancPost;
@@ -762,7 +727,7 @@ export function prepareExportDestination(absDest, { requireEmptyDest = false, re
     const preInnerId = fs.lstatSync(realDest, { bigint: true });
     const preInnerHasManifest = fs.existsSync(path.join(realDest, 'manifest.json'));
 
-    releaseInnerLock = acquireWriterLock(path.join(realDest, '.hm-export.lock'), { requireDeadOwner: true });
+    const releaseInnerLock = resources.use(acquireWriterLock(path.join(realDest, '.hm-export.lock'), { requireDeadOwner: true }));
     if (!releaseInnerLock) return { ok: false, code: 'ECONFLICT', error: 'Export destination is locked by another export' };
 
     const postId = fs.lstatSync(realDest, { bigint: true });
@@ -785,21 +750,9 @@ export function prepareExportDestination(absDest, { requireEmptyDest = false, re
     const nestedCheck = checkNoNestedExportBundles(realDest, plan);
     if (nestedCheck.ok === false) return nestedCheck;
 
-    handedOff = true;
-    const releaseAll = () => {
-      releaseQuietly(releaseInnerLock);
-      releaseQuietly(releaseSiblingLock);
-      releaseQuietly(releaseCoordLock);
-    };
-    return { ok: true, writeRoot: realDest, finalDest: realDest, stage: null, releaseDestLock: releaseAll };
+    return { ok: true, writeRoot: realDest, finalDest: realDest, stage: null, resources: resources.move() };
   } catch (err) {
     return { ok: false, code: errCode(err), error: errMsg(err) };
-  } finally {
-    if (!handedOff) {
-      releaseQuietly(releaseInnerLock);
-      releaseQuietly(releaseSiblingLock);
-      releaseQuietly(releaseCoordLock);
-    }
   }
 }
 
@@ -809,24 +762,5 @@ export function prepareExportDestination(absDest, { requireEmptyDest = false, re
  * @param {AuditedExportStage | null | undefined} stage
  */
 export function cleanupAuditedExportStaging(stage) {
-  if (!stage) return;
-  const inner = stage.releaseInnerLock;
-  stage.releaseInnerLock = null;
-  releaseQuietly(inner);
-  if (!stage.published) {
-    try {
-      const cur = fs.lstatSync(stage.stageDir, { bigint: true });
-      if (!cur.isSymbolicLink() && cur.isDirectory() && cur.dev === stage.stageDev && cur.ino === stage.stageIno) {
-        fs.rmSync(stage.stageDir, { recursive: true, force: true });
-      }
-    } catch {
-      // Stage directory was already removed or cannot be inspected.
-    }
-  }
-  const sib = stage.releaseSiblingLock;
-  stage.releaseSiblingLock = null;
-  releaseQuietly(sib);
-  const coord = stage.releaseCoordLock;
-  stage.releaseCoordLock = null;
-  releaseQuietly(coord);
+  stage?.resources.dispose();
 }

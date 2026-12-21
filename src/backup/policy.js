@@ -2,6 +2,7 @@
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { ownFd } from '../file-lock.js';
 import os from 'node:os';
 import path from 'node:path';
 import { isBinaryBufferForBackup } from '../backup-catalog-helpers.js';
@@ -398,9 +399,9 @@ export function classifyBackupTargetEligibility(filePath, opts = {}) {
   }
 
   const openFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
-  let fd = null;
   try {
-    fd = fs.openSync(abs, openFlags);
+    using handle = ownFd(fs.openSync(abs, openFlags));
+    const { fd } = handle;
     const st = fs.fstatSync(fd);
     if (typeof st.isSymbolicLink === 'function' && st.isSymbolicLink()) {
       return { eligible: false, reason: 'symlink' };
@@ -431,14 +432,6 @@ export function classifyBackupTargetEligibility(filePath, opts = {}) {
     if (err?.code === 'ENOENT') return { eligible: false, reason: 'not-found' };
     if (err?.code === 'EISDIR') return { eligible: false, reason: 'not-regular-file' };
     return { eligible: false, reason: 'read-error' };
-  } finally {
-    if (fd !== null) {
-      try {
-        fs.closeSync(fd);
-      } catch {
-        // best-effort close of a read-only handle; the result is already decided
-      }
-    }
   }
 }
 
