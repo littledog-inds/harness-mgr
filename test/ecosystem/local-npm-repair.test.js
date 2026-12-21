@@ -306,3 +306,29 @@ test('#1441 Linux chooses the matching libc package and reports missing optional
   const res = await f.repair(() => ({ ok: true }));
   assert.match(res.error, /still missing/);
 });
+
+test('#1441 --all needs consent if every target requires a prompt, but respects explicit cancellation', async t => {
+  const h = await fixture(t).scan();
+  const deps = { preMutation: assert.fail, repairHostHarness: assert.fail, canPromptInteractively: () => true };
+  t.mock.method(console, 'log', noop);
+  for (const flag of ['--ci', '--json']) {
+    await assert.rejects(cmdRepair({ flags: new Set(['--all', flag]), positional: [] }, [h], false, deps),
+      { code: 'CONFIRMATION_REQUIRED', exitCode: 2 });
+  }
+  await cmdRepair({ flags: new Set(['--all']), positional: [] }, [h], false, { ...deps, promptConfirm: () => false });
+});
+
+test('#1441 libc detection avoids system reports for generic packages and caches the first report', t => {
+  const pkgName = pkg + '-linux-arm64';
+  const previous = process.report.excludeNetwork;
+  const report = t.mock.method(process.report, 'getReport', () => {
+    if (typeof previous === 'boolean') assert.equal(process.report.excludeNetwork, true);
+    return { header: { glibcVersionRuntime: '2.39' } };
+  });
+  assert.equal(platformDependency({ [pkgName]: version }, 'linux', 'arm64'), pkgName);
+  assert.equal(report.mock.callCount(), 0);
+  const gnu = pkgName + '-gnu';
+  for (const platform of ['linux', 'wsl']) assert.equal(platformDependency({ [gnu]: version }, platform, 'arm64'), gnu);
+  assert.equal(report.mock.callCount(), 1);
+  assert.equal(process.report.excludeNetwork, previous);
+});

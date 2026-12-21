@@ -98,25 +98,22 @@ async function runRepairCommand(ctx, preScanned, fixAll, deps) {
 
   const confirmations = new Map();
   const skipped = [];
+  let needsPrompt = false;
   for (const h of targets) {
     const action = h.repairAction;
     if (!action.localNpmRepair) continue;
     const interactive = !isJson && !ctx.noInput && !flags.has('--no-input') && !flags.has('--ci') &&
       (deps?.canPromptInteractively || canPromptInteractively)(ctx);
-    if (!interactive && !batch) {
-      throw new CliError('Local npm postinstall needs interactive confirmation. Use --dry-run to preview.', {
-        exitCode: 2, code: 'CONFIRMATION_REQUIRED', details: { repaired: [] },
-      });
-    }
+    if (!interactive) needsPrompt = true;
     const reviewed = action.localNpmRepair;
     const ask = deps?.promptConfirm || promptConfirm;
     const ok = interactive && await ask(`Run ${cleanSingleLine(action.label)} and check --version? [y/N] `, {
       input: ctx.stdin || process.stdin, output: ctx.stderr || process.stderr, signal: ctx.signal,
     });
-    if (!ok && batch) {
+    if (!ok && (batch || !interactive)) {
       const reason = 'Confirm npm postinstall individually with hm repair ' + h.id;
       skipped.push({ id: h.id, reason });
-      if (!isJson && !quiet) console.log('Skipped ' + cleanSingleLine(h.name) + '. ' + reason);
+      if (batch && !isJson && !quiet) console.log('Skipped ' + cleanSingleLine(h.name) + '. ' + reason);
       continue;
     }
     if (!ok) {
@@ -129,7 +126,11 @@ async function runRepairCommand(ctx, preScanned, fixAll, deps) {
   targets = targets.filter(h => !h.repairAction.localNpmRepair || confirmations.has(h));
   if (!targets.length) {
     ctx.activity?.skip();
-    if (isJson) console.log(JSON.stringify({ ok: true, repaired: [], skipped }, null, 2));
+    if (needsPrompt) {
+      throw new CliError('Local npm postinstall needs interactive confirmation. Use --dry-run to preview.', {
+        exitCode: 2, code: 'CONFIRMATION_REQUIRED', details: { repaired: [], skipped },
+      });
+    }
     return;
   }
   ctx.activity?.set({ targets: targets.map((h) => h.id) });

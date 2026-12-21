@@ -30,6 +30,20 @@ function isStandaloneWrapper(cwd) {
   return ['.npmrc', 'binding.gyp'].every(file => absent(path.join(cwd, file)));
 }
 
+let linuxLibc;
+function detectLinuxLibc() {
+  if (linuxLibc) return linuxLibc;
+  const report = process.report;
+  const previous = report.excludeNetwork;
+  try {
+    if (typeof previous === 'boolean') report.excludeNetwork = true;
+    linuxLibc = report.getReport().header.glibcVersionRuntime ? 'gnu' : 'musl';
+    return linuxLibc;
+  } finally {
+    if (typeof previous === 'boolean') report.excludeNetwork = previous;
+  }
+}
+
 // WSL uses the Linux Node runtime. Prefer a libc-specific build over the generic one.
 export function platformDependency(optional, platform = process.platform, arch = process.arch, libc = '') {
   const names = Object.keys(optional || {}).filter(isSafeNpmPackageName);
@@ -37,7 +51,8 @@ export function platformDependency(optional, platform = process.platform, arch =
   const suffix = '-' + os + '-' + arch;
   const find = end => names.find(name => name.endsWith(end));
   if (os === 'linux' && names.length) {
-    const runtime = libc || (process.report?.getReport().header.glibcVersionRuntime ? 'gnu' : 'musl');
+    if (!find(suffix + '-gnu') && !find(suffix + '-musl')) return find(suffix);
+    const runtime = libc || detectLinuxLibc();
     return find(suffix + '-' + runtime) || find(suffix);
   }
   return find(suffix) || find('-' + platform + '-' + arch);
