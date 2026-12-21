@@ -386,3 +386,17 @@ test('#1475 clear the completed scan message when the foreground action finishes
   assert.equal(f.state.statusMessage, '');
   assert.doesNotMatch(f.frames.at(-1), /Background scan/);
 });
+
+test('#1475 preserve a scan result that ends with endBusy(false) while applying', async t => {
+  const f = fixture(t);
+  const gate = Promise.withResolvers();
+  f.screen.beginBusy('Background scan');
+  const pending = withApplyProgress(f.ctx, 'Creating backup', () => gate.promise);
+  f.state.statusMessage = 'Scan complete';
+  f.screen.endBusy(false);
+  gate.resolve();
+  await pending;
+  assert.equal(f.state.busy, false);
+  assert.equal(f.state.statusMessage, 'Scan complete');
+  assert.match(f.frames.at(-1), /Scan complete/);
+});

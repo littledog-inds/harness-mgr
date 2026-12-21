@@ -163,7 +163,9 @@ export class ScreenController {
     const { state } = this.session;
     this.activeBusyOps = Math.max(0, this.activeBusyOps - 1);
     state.busy = this.activeBusyOps > 0;
-    if (clearMessage && this.activeBusyOps === 0) state.statusMessage = '';
+    // Apply counts toward remote busy, but its phase never owns the background status text.
+    const backgroundOps = this.activeBusyOps - (state.applyProgress ? 1 : 0);
+    if (clearMessage && backgroundOps === 0) state.statusMessage = '';
   };
 
   /** @param {number | string} [tab] */
