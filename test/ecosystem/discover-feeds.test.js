@@ -860,6 +860,9 @@ test('#712: CLI --validate-feeds, --feeds-dir path safety, committed feeds/*.jso
   const workflow = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'refresh-registry.yml'), 'utf8');
   assert.doesNotMatch(workflow, /^  schedule:/m);
   assert.match(workflow, /workflow_dispatch:/);
+  assert.ok(workflow.includes('if [ -f catalog/manifest.json ]; then'));
+  assert.ok(workflow.includes('npm run data:snapshot -- --pinned'));
+  assert.ok(workflow.includes("if: steps.refresh.outputs.mode != 'audit'"));
   assert.match(workflow, /DISPATCH_MODE" = "catalog"/);
   assert.match(workflow, /branch=chore\/refresh-feeds/);
   assert.match(workflow, /branch=chore\/refresh-registry/);

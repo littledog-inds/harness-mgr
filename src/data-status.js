@@ -84,7 +84,7 @@ export async function dataStatus(local, kind, signal) {
   const versions = enabled ? await checkDataVersions({ signal }) : null;
   const remoteDataVersion = versions?.[kind] ?? null;
   const available = updateNotice(remoteDataVersion, local.dataVersion);
-  const updateAvailable = remoteDataVersion && local.dataVersion ? !!available : null;
+  const updateAvailable = remoteDataVersion ? !!available : null;
   const notice = available || (updateAvailable === false ? 'Data is up to date.' : 'Data update check unavailable.');
   return { remoteDataVersion, updateAvailable, notice };
 }

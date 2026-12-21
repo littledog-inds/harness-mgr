@@ -324,6 +324,7 @@ test('manifest revalidation sends only the ETag, checks per-file revisions and r
   assert.deepEqual(calls, [[url, 'manual', null], [url, 'manual', expected.etag]]);
   if (process.platform !== 'win32') assert.equal(fs.statSync(path.join(dir, 'data-manifest-cache.json')).mode & 0o777, 0o600);
   assert.equal(updateNotice(version, old), `Data update available: ${version} (local: ${old})`);
+  assert.equal(updateNotice(version, null), `Data update available: ${version} (local: unversioned)`);
   assert.equal(newerVersion('2099.01.02.1', version), true);
   for (const value of [old, null, '2099.02.29.1', '2099.02.01.1\n', '2099.1.1', 'x']) assert.equal(updateNotice(value, version), null);
   env.HM_OFFLINE = '0';
@@ -353,4 +354,41 @@ test('TUI reports newer data and successful sync without a blocking prompt', asy
     ['info', `Data update available: 2099.01.01.10 (local: ${JSON.parse(raw).dataVersion})`],
     ['ok', result.updateNotice],
   ]);
+});
+
+test('a manifest arriving before the first TUI scan compares the cached registry even after a failed knowledge sync', async t => {
+  const { env, dir, opts } = sandbox(t);
+  const { DEFAULT_REGISTRY_URL, loadBundledRegistry, writeCachedRemoteRegistry } = await import('../../src/registry.js');
+  const local = '2099.01.01.9';
+  const remote = '2099.01.01.10';
+  writeCachedRemoteRegistry({ ...loadBundledRegistry(), dataVersion: local }, DEFAULT_REGISTRY_URL, Date.now(), dir);
+  const notices = [];
+  const services = {
+    refreshRemoteKnowledge: async () => ({ ...getActiveKnowledge(opts), ok: false }),
+    checkDataVersions: async () => ({ knowledge: '2099.01.02.1', registry: remote }),
+  };
+  const controller = new RefreshController({ state: { harnesses: [], latestRemoteRegistry: null }, env, services, lifecycle: {},
+    notices: { setNotice: (level, message) => notices.push([level, message]) }, screen: { render() {} },
+    inventory: { recomputeDoctorDiagnostics() {} }, settings: { rebuildDiscoverCatalog() {} } });
+  controller.catalogTracker.next();
+  await controller.syncKnowledge({}, false);
+  assert.deepEqual(notices, [['info', `Data update available: ${remote} (local: ${local})`]]);
+});
+
+test('purge removes the manifest cache and backups exclude it', async t => {
+  const { EPHEMERAL_CACHE_BASENAMES } = await import('../../src/backup-policy.js');
+  const { env, dir } = sandbox(t);
+  const name = 'data-manifest-cache.json';
+  assert.ok(EPHEMERAL_CACHE_BASENAMES.has(name));
+  const home = fs.realpathSync.native(dir);
+  const cache = path.join(home, 'cache', 'harness-mgr');
+  const config = path.join(home, 'config', 'harness-mgr');
+  fs.mkdirSync(config, { recursive: true });
+  fs.mkdirSync(cache, { recursive: true });
+  fs.writeFileSync(path.join(cache, name), '{}', { mode: 0o600 });
+  const result = spawnSync(process.execPath, [fileURLToPath(new URL('../../bin/hm.js', import.meta.url)), 'config', 'purge', '--yes', '--offline'],
+    { env: { ...process.env, ...env, HM_CACHE_DIR: cache, HM_CONFIG_DIR: config,
+      HM_BACKUP_DIR: path.join(dir, 'backup') }, encoding: 'utf8', shell: false });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.existsSync(path.join(cache, name)), false);
 });

@@ -114,7 +114,8 @@ test('snapshot rejects redirected parent directories on Windows, macOS, Linux an
 
 test('release workflow verifies the pin before packing both tarballs and all four zips', () => {
   const workflow = fs.readFileSync(path.join(getRepoRoot(), '.github/workflows/release.yml'), 'utf8');
-  const pin = workflow.indexOf('npm run data:snapshot -- --pinned');
+  const pin = workflow.lastIndexOf('npm run data:snapshot -- --pinned');
+  assert.ok(workflow.indexOf('npm run data:snapshot -- --pinned') < workflow.indexOf('npm run release:check -- --check-alerts'));
   const npm = workflow.indexOf('$(npm pack --pack-destination');
   assert.ok(pin > 0 && npm > pin);
   const pack = workflow.slice(npm);
@@ -156,7 +157,7 @@ test('portable and npm inventories require the same verified release files', asy
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.writeFileSync(target, '');
   }
-  fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ version: '3.1.0' }));
+  fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ version: '3.0.1' }));
   assert.throws(() => collectPortableRepoFiles(root), /manifest/);
   await syncSnapshot({ root, ref: sha, fetchFn: source().fetchFn });
   const inventory = collectPortableRepoFiles(root);

@@ -20,10 +20,9 @@ const limits = new Map([
   ...BUILTIN_FEED_IDS.map(id => [`feeds/${id}.json`, MAX_FEED_BYTES]),
 ]);
 const local = name => name.startsWith('feeds/') ? name : `catalog/${name}`;
-// Require the snapshot from 3.1 onward, including release candidates. Check any earlier backport too.
+// Only historical releases up to 3.0.0 predate the migration. Check any backported snapshot too.
 export function needsSnapshot(root, version) {
-  const [major, minor] = String(version).split('.').map(Number);
-  const legacy = major < 3 || (major === 3 && minor === 0);
+  const legacy = /^[012]\./.test(version) || version === '3.0.0';
   return !legacy || !!fs.lstatSync(path.join(root, 'catalog/manifest.json'), { throwIfNoEntry: false });
 }
 export const snapshotFiles = [...limits.keys()].map(local).concat('catalog/manifest.json');

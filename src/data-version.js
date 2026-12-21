@@ -15,6 +15,7 @@ export function newerVersion(remote, local) {
 }
 
 export function updateNotice(remote, local) {
+  if (local === null && dataVersion(remote)) return `Data update available: ${remote} (local: unversioned)`;
   return newerVersion(remote, local) ? `Data update available: ${remote} (local: ${local})` : null;
 }
 

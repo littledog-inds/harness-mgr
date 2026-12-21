@@ -55,6 +55,12 @@ jobs:
           DISPATCH_MODE: ${{ inputs.mode || 'all' }}
         run: |
           set -euo pipefail
+          # Once a release pins the data, this legacy dispatch only audits that pin.
+          if [ -f catalog/manifest.json ]; then
+            npm run data:snapshot -- --pinned
+            echo "mode=audit" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           CANDIDATES_MD="${RUNNER_TEMP}/discover-candidates.md"
           ALIGN_JSON="${RUNNER_TEMP}/discover-alignment.json"
           if [ "$DISPATCH_MODE" = "feeds" ]; then
@@ -113,7 +119,7 @@ jobs:
 
       - name: Run optional Codex adversarial review
         id: codex_review
-        if: env.HAS_OPENAI_API_KEY == 'true'
+        if: env.HAS_OPENAI_API_KEY == 'true' && steps.refresh.outputs.mode != 'audit'
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           CODEX_API_KEY: ${{ secrets.OPENAI_API_KEY }}
@@ -158,6 +164,7 @@ jobs:
           echo "status=passed (Codex CLI adversarial review)" >> "$GITHUB_OUTPUT"
 
       - name: Open or update pull request
+        if: steps.refresh.outputs.mode != 'audit'
         env:
           GH_TOKEN: ${{ secrets.REFRESH_PR_TOKEN || secrets.GITHUB_TOKEN }}
           HAS_REFRESH_PR_TOKEN: ${{ secrets.REFRESH_PR_TOKEN != '' }}

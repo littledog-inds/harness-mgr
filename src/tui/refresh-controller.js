@@ -1,4 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
+import { getCacheDir } from '../platform.js';
+import { getActiveRegistry } from '../registry.js';
 import { DEFAULT_REGISTRY_URL } from '../data-urls.js';
 import { updateNotice } from '../data-version.js';
 import { activeKnowledge } from '../knowledge-consumers.js';
@@ -34,6 +36,7 @@ export class RefreshController {
     if (!services.refreshRemoteKnowledge || isOfflineMode({ env, configOffline: config.offlineMode })) return;
     const controller = new AbortController();
     this.knowledgeController = controller;
+    let checkingVersions = false;
     const signal = parentSignal ? AbortSignal.any([controller.signal, parentSignal]) : controller.signal;
     const prior = activeKnowledge();
     this.lastHarnessRules ??= JSON.stringify(prior.harnesses || []);
@@ -43,16 +46,24 @@ export class RefreshController {
       if (signal?.aborted || lifecycle.exited || !this.catalogTracker.isCurrent(generation)) return;
       if (result?.updateNotice) this.session.notices.setNotice('ok', result.updateNotice);
       const officialRegistry = !config.registryUrl || config.registryUrl === DEFAULT_REGISTRY_URL;
-      if (services.checkDataVersions && (result?.official || officialRegistry)) {
+      const officialKnowledge = result?.ok && result.official;
+      if (services.checkDataVersions && (officialKnowledge || officialRegistry)) {
+        checkingVersions = true;
         void services.checkDataVersions({ env, signal }).then(remote => {
           if (!remote || signal.aborted || lifecycle.exited || !this.catalogTracker.isCurrent(generation)) return;
-          const message = (result?.official && updateNotice(remote.knowledge, result.dataVersion))
-            || (officialRegistry && updateNotice(remote.registry, state.latestRemoteRegistry?.dataVersion));
+          // At startup the manifest can arrive before the upstream scans finish.
+          const registry = officialRegistry && (state.latestRemoteRegistry ?? getActiveRegistry({
+            registryUrl: DEFAULT_REGISTRY_URL, cacheDir: getCacheDir({ env }), readOnly: true,
+          }));
+          const message = (officialKnowledge && updateNotice(remote.knowledge, result.dataVersion))
+            || (registry && updateNotice(remote.registry, registry.dataVersion));
           if (message) {
             this.session.notices.setNotice('info', message);
             screen.render();
           }
-        }).catch(() => { /* Manifest failure leaves the local catalog usable. */ });
+        }).catch(() => { /* Manifest failure leaves the local catalog usable. */ }).finally(() => {
+          if (this.knowledgeController === controller) this.knowledgeController = null;
+        });
       }
       if (!result?.ok || !result.resolved) result = { ...result, resolved: activeKnowledge(true) };
       if (!Array.isArray(result.resolved.harnesses)) return;
@@ -74,7 +85,7 @@ export class RefreshController {
       screen.render();
       if (rulesChanged && !versionsOnly) return inventory.runOffThreadDoctorForRefresh?.(this.refreshTracker.current(), signal);
     }).catch(() => { /* Background refresh is best effort. */ }).finally(() => {
-      if (this.knowledgeController === controller) this.knowledgeController = null;
+      if (!checkingVersions && this.knowledgeController === controller) this.knowledgeController = null;
     });
   }
 
