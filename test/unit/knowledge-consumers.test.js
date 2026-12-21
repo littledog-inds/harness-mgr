@@ -7,6 +7,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { createSandbox, writeFileEnsure } from '../helpers/sandbox.js';
 import { getAppVersion } from '../../src/app-version.js';
+import { writeFileAtomic } from '../../src/fs-safe.js';
 import { DEFAULT_KNOWLEDGE_URL, getActiveKnowledge, refreshRemoteKnowledge, validateKnowledgePack } from '../../src/knowledge.js';
 import { getEffectiveCatalog, HARNESS_CATALOG } from '../../src/catalog.js';
 import { resolveInstallAction, resolveUpdateAction } from '../../src/scanner/update-actions.js';
@@ -63,7 +64,7 @@ function setup(t) {
   };
   function save(expected = 'remote-cache') {
     const bytes = Buffer.from(JSON.stringify(pack));
-    fs.writeFileSync(path.join(sandbox.cacheDir, 'knowledge-cache.json'), JSON.stringify({
+    writeFileAtomic(path.join(sandbox.cacheDir, 'knowledge-cache.json'), JSON.stringify({
       urlHash: hash(DEFAULT_KNOWLEDGE_URL), lastSyncedAt: new Date().toISOString(), sha256: hash(bytes), body: bytes.toString('base64'),
     }), { mode: 0o600 });
     assert.equal(getActiveKnowledge().source, expected);
@@ -71,19 +72,35 @@ function setup(t) {
   return { ...sandbox, pack, save };
 }
 
-test('empty, incompatible and unreadable caches preserve built-in catalog identity', async t => {
-  const { pack, save, cacheDir } = setup(t);
+test('a valid empty remote pack preserves built-in catalog identity', t => {
+  const { save } = setup(t);
   save();
   assert.equal(getEffectiveCatalog(), HARNESS_CATALOG);
-  await Promise.resolve();
-  pack.minHmVersion = '999.0.0';
-  pack.harnesses = [{ id: 'codex', npmPackages: ['future-cli'] }];
-  save('bundled');
-  assert.equal(getEffectiveCatalog(), HARNESS_CATALOG);
-  await Promise.resolve();
-  fs.writeFileSync(path.join(cacheDir, 'knowledge-cache.json'), '{');
-  assert.equal(getEffectiveCatalog(), HARNESS_CATALOG);
 });
+
+for (const reason of ['incompatible', 'unreadable']) {
+  test(`an ${reason} cache selects the bundled pack and restores the clean-cache catalog`, async t => {
+    const { pack, save, cacheDir } = setup(t);
+    assert.equal(getActiveKnowledge().source, 'bundled');
+    const bundledCatalog = structuredClone(getEffectiveCatalog());
+
+    // Synchronous consumers share a snapshot until the next microtask.
+    await Promise.resolve();
+    pack.harnesses = [{ id: 'codex', npmPackages: ['remote-cli'] }];
+    save();
+    assert.deepEqual(getEffectiveCatalog().find(h => h.id === 'codex').npmPackages, ['remote-cli']);
+
+    await Promise.resolve();
+    if (reason === 'incompatible') {
+      pack.minHmVersion = '999.0.0';
+      save('bundled');
+    } else {
+      writeFileAtomic(path.join(cacheDir, 'knowledge-cache.json'), '{', { mode: 0o600 });
+      assert.equal(getActiveKnowledge().source, 'bundled');
+    }
+    assert.deepEqual(getEffectiveCatalog(), bundledCatalog);
+  });
+}
 
 test('effective catalog, scanner, updater and Discover use only active overrides', t => {
   const { pack, save } = setup(t);
