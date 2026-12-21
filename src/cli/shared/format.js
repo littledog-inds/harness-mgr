@@ -43,7 +43,7 @@ function enableAsciiTextMode(enabled) {
 export function applyCliAsciiTextMode(explicitAscii, opts) {
   const { flags, positional, resolvedCmdName, isMetaHelpOrVersion, isMachineFormat, willLaunchTui } = opts;
   const remoteSub = resolvedCmdName === 'remote' && !isMetaHelpOrVersion ? String(positional[0] ?? '').toLowerCase() : '';
-  const isJsonlStreamCommand = remoteSub === 'watch';
+  const isJsonlStreamCommand = remoteSub === 'watch' || remoteSub === 'serve';
   const isForegroundRemoteTui = remoteSub === 'spawn' && flags.has('--foreground');
   enableAsciiTextMode(
     explicitAscii &&

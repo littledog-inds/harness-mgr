@@ -15,11 +15,12 @@ import { DEFAULT_SOAK_ACTIONS, DEFAULT_SOAK_THRESHOLDS, formatSoakMarkdown, pars
 import { startIsolatedSession, watchSoakParent } from '../remote/soak-session.js';
 import { SANDBOX_SCENARIOS, runSandboxForeground, spawnSandboxProcess } from '../remote/sandbox.js';
 import { resolveHeadlessReadyTimeoutMs, runHeadlessRemoteTui, spawnHeadlessRemoteProcess } from '../remote/headless.js';
+import { runStdioRpcServer } from '../remote/stdio-server.js';
 import { deleteRemoteEnv, getRemoteDisableReason, parseRemoteTtl } from '../remote/policy.js';
 import { formatDiagnosticBundleMarkdown } from '../diagnostics.js';
 import { runBugReportCli, resolveSafeSavePath } from './bug-report.js';
 import { cmdRemoteCompare } from './remote-compare.js';
-import { CliError, cleanSingleLine, createAbortError, writePagedOutput } from './shared.js';
+import { CliError, cleanSingleLine, createAbortError, findCommandSpec, writePagedOutput } from './shared.js';
 import { quoteShellArg } from '../sessions.js';
 import { isTraceNetEnabled, parseTimeoutDurationMs } from '../net.js';
 
@@ -28,32 +29,7 @@ export function escapeTerminalJsonControls(serialized) {
   return String(serialized ?? '').replace(/[\x7f-\x9f]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`);
 }
 
-const REMOTE_SUBCOMMANDS = Object.freeze([
-  'sessions',
-  'spawn',
-  'info',
-  'ping',
-  'screen',
-  'screenshot',
-  'resize',
-  'record',
-  'replay',
-  'animate',
-  'soak',
-  'state',
-  'compare',
-  'diagnostics',
-  'bug-report',
-  'key',
-  'keys',
-  'type',
-  'paste',
-  'mouse',
-  'action',
-  'wait',
-  'watch',
-  'quit',
-]);
+const REMOTE_SUBCOMMANDS = Object.freeze([...findCommandSpec('remote').subactions]);
 
 function validateRemoteTargetSelectors(ctx) {
   const selectors = [];
@@ -379,6 +355,84 @@ function validateRemoteSubcommandFlags(sub, flags, ctx) {
   if (sub !== 'compare' && (flags.has('--dry-run') || flags.has('-n'))) {
     throw usageError('`--dry-run` and `-n` are only valid with `hm remote compare`.', 'INVALID_OPTION');
   }
+  if (sub !== 'serve' && flags.has('--stdio')) {
+    throw usageError('`--stdio` is only valid with `hm remote serve`.', 'INVALID_OPTION');
+  }
+}
+
+/** @param {boolean} jsonMode */
+function cmdRemoteSessions(jsonMode) {
+  const sessions = cleanRemoteValue(listLocalSessions());
+  if (jsonMode) {
+    const safeSessions = sessions.map((s) => ({
+      pid: s.pid,
+      environmentId: s.environmentId || null,
+      appVersion: s.appVersion || null,
+      osFamily: s.osFamily || null,
+      platform: s.platform || null,
+      arch: s.arch || null,
+      mode: s.mode || 'ipc',
+      readonly: Boolean(s.readonly),
+      startedAt: s.startedAt || null,
+      cols: s.cols || null,
+      rows: s.rows || null,
+      ipcEndpoint: s.ipcEndpoint || null,
+      httpUrl: s.httpUrl || null,
+      lanUrls: Array.isArray(s.lanUrls) ? s.lanUrls : [],
+      sessionFile: s.sessionFile || null,
+    }));
+    console.log(JSON.stringify({ ok: true, count: safeSessions.length, sessions: safeSessions }, null, 2));
+    return;
+  }
+  if (sessions.length === 0) {
+    console.log(c.gray('No active local hm remote-control sessions.'));
+    console.log(c.gray('Start one with `hm --remote-control`, `hm --remote-lan`, or `hm remote spawn`.'));
+    return;
+  }
+  console.log(c.bold(c.cyan(`Active local hm remote sessions (${sessions.length}):`)));
+  for (const s of sessions) {
+    const envTag = s.environmentId ? `env=${s.environmentId.slice(0, 8)}` : 'env=opted-out';
+    const roTag = s.readonly ? ' [readonly]' : '';
+    const netPart = s.lanUrls?.length ? ` · LAN: ${s.lanUrls.join(', ')}` : s.httpUrl ? ` · HTTP: ${s.httpUrl}` : '';
+    console.log(
+      `  PID ${c.bold(String(s.pid))} · v${s.appVersion || '?'} · ${s.mode || 'ipc'}${roTag} · ${envTag} · ${s.cols || '?'}x${s.rows || '?'}${netPart}`
+    );
+  }
+}
+
+async function cmdRemoteServe(rest, ctx, deps = {}) {
+  for (const [present, flagName] of [
+    [Boolean(ctx.cliRemoteUrl), '--url'],
+    [Boolean(ctx.cliPid), '--pid'],
+    [ctx.flags.has('--session'), '--session'],
+    [ctx.flags.has('--session-file'), '--session-file'],
+    [Boolean(ctx.cliTokenFile), '--token-file'],
+    [Boolean(ctx.cliCaFile), '--ca'],
+    [ctx.flags.has('--allow-insecure-http'), '--allow-insecure-http'],
+  ]) {
+    if (present) {
+      throw usageError(
+        `Client option \`${flagName}\` cannot be used with \`hm remote serve\` (serves this local host over stdio).`,
+        'INVALID_OPTION'
+      );
+    }
+  }
+  if (rest.length > 0) {
+    throw usageError(`Unexpected argument "${cleanSingleLine(rest[0])}" for \`hm remote serve\`.`, 'UNEXPECTED_ARG');
+  }
+  if (!ctx.flags.has('--stdio')) {
+    throw usageError('`hm remote serve` requires `--stdio` (e.g. `hm remote serve --stdio`).', 'MISSING_OPTION');
+  }
+  const serveFn = deps.runStdioRpcServer || runStdioRpcServer;
+  await serveFn({
+    input: deps.input || process.stdin,
+    output: deps.output || process.stdout,
+    stderr: deps.stderr || process.stderr,
+    signal: ctx.signal,
+    appVersion: ctx.appVersion,
+    readonly: true,
+    guardConsole: deps.guardConsole !== false,
+  });
 }
 
 async function cmdRemoteSpawn(ctx, remoteEnv, deps, { sandbox, scenario }) {
@@ -609,48 +663,21 @@ export async function cmdRemote(ctx, deps = {}) {
   validateRemoteSubcommandFlags(sub, flags, ctx);
 
   if (sub === 'sessions' || sub === 'ls' || sub === 'list') {
-    const sessions = cleanRemoteValue(listLocalSessions());
-    if (jsonMode) {
-      const safeSessions = sessions.map((s) => ({
-        pid: s.pid,
-        environmentId: s.environmentId || null,
-        appVersion: s.appVersion || null,
-        osFamily: s.osFamily || null,
-        platform: s.platform || null,
-        arch: s.arch || null,
-        mode: s.mode || 'ipc',
-        readonly: Boolean(s.readonly),
-        startedAt: s.startedAt || null,
-        cols: s.cols || null,
-        rows: s.rows || null,
-        ipcEndpoint: s.ipcEndpoint || null,
-        httpUrl: s.httpUrl || null,
-        lanUrls: Array.isArray(s.lanUrls) ? s.lanUrls : [],
-        sessionFile: s.sessionFile || null,
-      }));
-      console.log(JSON.stringify({ ok: true, count: safeSessions.length, sessions: safeSessions }, null, 2));
-      return;
-    }
-    if (sessions.length === 0) {
-      console.log(c.gray('No active local hm remote-control sessions.'));
-      console.log(c.gray('Start one with `hm --remote-control`, `hm --remote-lan`, or `hm remote spawn`.'));
-      return;
-    }
-    console.log(c.bold(c.cyan(`Active local hm remote sessions (${sessions.length}):`)));
-    for (const s of sessions) {
-      const envTag = s.environmentId ? `env=${s.environmentId.slice(0, 8)}` : 'env=opted-out';
-      const roTag = s.readonly ? ' [readonly]' : '';
-      const netPart = s.lanUrls?.length ? ` · LAN: ${s.lanUrls.join(', ')}` : s.httpUrl ? ` · HTTP: ${s.httpUrl}` : '';
-      console.log(
-        `  PID ${c.bold(String(s.pid))} · v${s.appVersion || '?'} · ${s.mode || 'ipc'}${roTag} · ${envTag} · ${s.cols || '?'}x${s.rows || '?'}${netPart}`
-      );
-    }
+    cmdRemoteSessions(jsonMode);
     return;
   }
 
   if (sub === 'spawn') {
     await cmdRemoteSpawn(ctx, remoteEnv, deps, { sandbox, scenario });
     return;
+  }
+
+  if (sub === 'serve') {
+    try {
+      return await cmdRemoteServe(rest, ctx, deps);
+    } catch (err) {
+      throw wrapRemoteError(err);
+    }
   }
 
   if (sub === 'animate' || sub === 'soak') {
