@@ -1065,6 +1065,8 @@ test('indented YAML marker text can supply a scalar without starting another doc
   for (const value of ['...', '---']) {
     assert.equal(validateYamlSyntax('a:\n  ' + value + '\nb: 1').valid, true);
     assert.equal(validateYamlSyntax('a:\n  ' + value + '\n  bad: 1').valid, false);
+    assert.equal(validateYamlSyntax('a:\n  ' + value + ' # end\n  more').valid, false);
+    assert.equal(validateYamlSyntax('a:\n  ' + value + '\n  more').valid, true);
     assert.equal(validateYamlSyntax('a: {}\n  ' + value).valid, false);
   }
 });

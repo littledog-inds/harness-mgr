@@ -398,7 +398,7 @@ export function validateYamlSyntax(text, statementStarts = null) {
 function acceptIndentedMarker(parent, indent, trimmed) {
   if (!parent || indent <= parent.indent || parent.hasValue || !YAML_DOCUMENT_MARKER.test(trimmed)) return false;
   parent.hasValue = true;
-  parent.canContinuePlain = true;
+  parent.canContinuePlain = !trimmed.includes('#');
   return true;
 }
 
