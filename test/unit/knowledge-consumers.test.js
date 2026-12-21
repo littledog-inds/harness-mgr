@@ -32,6 +32,7 @@ import { stripAnsi } from '../../src/ansi.js';
 import { DESKTOP_CATALOG, getEffectiveDesktopCatalog } from '../../src/desktop/catalog.js';
 import { scanDesktopApps } from '../../src/desktop/index.js';
 import { resolveKnowledgeExe } from '../../src/desktop/knowledge.js';
+import { validateYamlSyntax } from '../../src/doctor/yaml.js';
 import { runDoctorDiagnostics } from '../../src/doctor/diagnostics.js';
 import { checkAuthPresence } from '../../src/doctor/auth.js';
 import { deprecatedKeys, runtimeFindings, knowledgeAdvisories } from '../../src/doctor/knowledge.js';
@@ -1058,4 +1059,12 @@ test('deprecated keys ignore TOML nested arrays and YAML quoted text but include
   assert.equal(check('yaml', 'provider: {old: 1, label:\n  ...\n}'), 1);
   assert.equal(check('yaml', 'provider: {old: 1}\n... # end'), 1);
   assert.equal(check('yaml', 'provider: |\n  old: 1'), 0);
+});
+
+test('indented YAML marker text can supply a scalar without starting another document', () => {
+  for (const value of ['...', '---']) {
+    assert.equal(validateYamlSyntax('a:\n  ' + value + '\nb: 1').valid, true);
+    assert.equal(validateYamlSyntax('a:\n  ' + value + '\n  bad: 1').valid, false);
+    assert.equal(validateYamlSyntax('a: {}\n  ' + value).valid, false);
+  }
 });
