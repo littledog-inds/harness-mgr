@@ -152,14 +152,12 @@ test('#653: committed v2.15.0 frozen baseline exists, validates, and matches HEA
   // Scope historical v2.15.0 additive assertions to the v2 release line so a future v3 major bump does not break this test.
   if (report.currentMajor === 2) {
     assert.ok(report.checkedCount >= 1);
-    if (report.currentVersion === '2.18.0') {
-      assert.equal(report.previewCount, 1);
-      assert.equal(report.results.find((r) => r.file === 'v3.0.0.json')?.currentVersion, '3.0.0');
-      const explicit = await checkContractBaselines({ repoRoot: REPO_ROOT, versionOverride: report.currentVersion });
-      assert.equal(explicit.ok, false, 'explicit v2 target must reject a future major');
-      const custom = await checkContractBaselines({ repoRoot: REPO_ROOT, baselinesDir: BASELINES_DIR });
-      assert.equal(custom.ok, false, 'explicit baseline directories must reject a future major');
-    }
+    assert.equal(report.previewCount, 1);
+    assert.equal(report.results.find((r) => r.file === 'v3.0.0.json')?.currentVersion, '3.0.0');
+    const explicit = await checkContractBaselines({ repoRoot: REPO_ROOT, versionOverride: report.currentVersion });
+    assert.equal(explicit.ok, false, 'explicit v2 target must reject a future major');
+    const custom = await checkContractBaselines({ repoRoot: REPO_ROOT, baselinesDir: BASELINES_DIR });
+    assert.equal(custom.ok, false, 'explicit baseline directories must reject a future major');
     const additivePaths = report.results.flatMap((r) => r.additive.map((a) => a.path));
     assert.ok(additivePaths.includes('cliJson.setup'));
     assert.ok(additivePaths.includes('cliJson.backup.variants.verify'));
@@ -176,6 +174,11 @@ test('#1426: v3 checks the frozen CLI, MCP and ESM contracts and skips v2', asyn
   assert.equal(report.results.find((r) => r.file === 'v3.0.0.json')?.skipped, false);
   if (report.results.length === 2) assert.equal(report.checkedCount, 1);
   const v3 = loadContractBaselines(BASELINES_DIR).baselines.find((b) => b.file === 'v3.0.0.json').snapshot;
+  // Before the package bump, catch additions that a compatibility check would allow.
+  const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
+  if (parseSemver(pkg.version)?.major === 2) {
+    assert.equal(stringifyCanonicalJson(v3), stringifyCanonicalJson(report.current), 'Refresh the v3.0.0 snapshot before release');
+  }
   const broken = clone(report.current);
   delete broken.cliJson.commands.setup;
   delete broken.mcpTools.tools.hm_doctor_plan;
@@ -487,7 +490,7 @@ function liveBaselines() {
   assert.ok(loaded.ok, loaded.errors.join('; '));
   const latest = loaded.baselines.findLast((b) => b.semver.major === currentMajor);
   assert.ok(latest, `Missing frozen baseline for v${currentMajor}.x`);
-  if (pkg.version !== '2.18.0') return [latest.snapshot];
+  if (currentMajor !== 2) return [latest.snapshot];
   const preview = loaded.baselines.find((b) => b.file === 'v3.0.0.json');
   assert.ok(preview, 'Missing v3.0.0 release baseline');
   return [latest.snapshot, preview.snapshot];

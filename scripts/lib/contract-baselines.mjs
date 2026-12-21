@@ -3402,7 +3402,7 @@ export async function checkContractBaselines({ repoRoot, baselinesDir, versionOv
 
   // #1426 lands before the #1421 package bump. Check the release candidate
   // in addition to v2, only for this checkout's default pre-release check.
-  const preview = !versionOverride && !baselinesDir && current.version === '2.18.0' &&
+  const preview = !versionOverride && !baselinesDir && current.major === 2 &&
     path.resolve(repoRoot) === path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..') &&
     loaded.baselines.some((b) => b.file === 'v2.15.0.json');
   /** @type {Array<ReturnType<typeof compareContractSnapshots> & { file: string }>} */
