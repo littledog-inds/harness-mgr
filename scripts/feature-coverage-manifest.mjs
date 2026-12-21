@@ -317,6 +317,11 @@ export const manifest = {
     },
     {
       issue: '#1403',
+      reason: 'The matrix needs a sandbox SSH host and an allowlisted stdio MCP server for a paired session.',
+      features: ['cli:remote proxy-mcp', 'cli:remote serve-mcp'],
+    },
+    {
+      issue: '#1403',
       reason: 'These commands need a sandbox fleet host. The push case only checks a usage error.',
       features: ['cli:remote push', 'cli:fleet ping'],
     },
