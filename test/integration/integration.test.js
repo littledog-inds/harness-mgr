@@ -1014,6 +1014,11 @@ test('Integration 4: Discover + Remote Registry Cache + Velocity end-to-end', ()
     const activeRegistry = getActiveRegistry({ registryUrl, cacheDir });
     assert.equal(activeRegistry.source, 'remote-cached');
 
+    // Simulate a refresh at the registry limit without changing the bundled file.
+    activeRegistry.skills = activeRegistry.skills.map((skill) =>
+      skill.id === 'demo-skill-pack' ? skill : { ...skill, starDelta7d: 10_000_000, starDelta30d: 10_000_000 }
+    );
+
     const syntheticState = {
       harnesses: [
         {
@@ -1034,60 +1039,68 @@ test('Integration 4: Discover + Remote Registry Cache + Velocity end-to-end', ()
       },
     };
 
-    const catalog = buildDiscoverCatalog(syntheticState, {
-      registry: activeRegistry,
-      includeInstalledApps: true,
-      includeArchived: true,
-      limitPerCategory: 0,
-      isWsl: false,
-    });
+    for (const platform of ['win32', 'darwin', 'linux', 'wsl']) {
+      const catalog = buildDiscoverCatalog(syntheticState, {
+        registry: activeRegistry,
+        includeInstalledApps: true,
+        includeArchived: true,
+        limitPerCategory: 0,
+        hostProbes: false,
+        platform,
+      });
 
-    const nova = catalog.find((it) => it.id === 'nova-agent');
-    assert.ok(nova);
-    assert.equal(nova.fromRemoteRegistry, true);
-    assert.equal(nova.isNew, true);
-    assert.equal(nova.isTrending, true);
-    assert.equal(nova.isStale, false);
-    assert.equal(nova.velocityLabel, '+650/wk');
-    assert.equal(nova.alreadyInstalled, false);
+      const nova = catalog.find((it) => it.id === 'nova-agent');
+      assert.ok(nova);
+      assert.equal(nova.fromRemoteRegistry, true);
+      assert.equal(nova.isNew, true);
+      assert.equal(nova.isTrending, true);
+      assert.equal(nova.isStale, false);
+      assert.equal(nova.velocityLabel, '+650/wk');
+      assert.equal(nova.alreadyInstalled, false);
 
-    const synthIde = catalog.find((it) => it.id === 'synth-ide');
-    assert.ok(synthIde);
-    assert.equal(synthIde.alreadyInstalled, true);
-    assert.equal(synthIde.isNew, true);
-    assert.equal(synthIde.isTrending, true);
+      const synthIde = catalog.find((it) => it.id === 'synth-ide');
+      if (platform === 'wsl') {
+        assert.equal(synthIde, undefined);
+      } else {
+        assert.ok(synthIde);
+        assert.equal(synthIde.alreadyInstalled, true);
+        assert.equal(synthIde.isNew, true);
+        assert.equal(synthIde.isTrending, true);
+      }
 
-    const ctxMcp = catalog.find((it) => it.id === 'ctx-mcp');
-    assert.ok(ctxMcp);
-    assert.equal(ctxMcp.alreadyInstalled, true);
-    assert.equal(ctxMcp.isTrending, true);
-    assert.equal(ctxMcp.velocityLabel, '+420/mo');
+      const ctxMcp = catalog.find((it) => it.id === 'ctx-mcp');
+      assert.ok(ctxMcp);
+      assert.equal(ctxMcp.alreadyInstalled, true);
+      assert.equal(ctxMcp.isTrending, true);
+      assert.equal(ctxMcp.velocityLabel, '+420/mo');
 
-    const legacyMcp = catalog.find((it) => it.id === 'legacy-mcp');
-    assert.ok(legacyMcp);
-    assert.equal(legacyMcp.archived, true);
-    assert.equal(legacyMcp.isTrending, false, 'Archived items must not be marked trending');
-    assert.equal(legacyMcp.isStale, true);
-    assert.equal(legacyMcp.velocityLabel, '');
+      const legacyMcp = catalog.find((it) => it.id === 'legacy-mcp');
+      assert.ok(legacyMcp);
+      assert.equal(legacyMcp.archived, true);
+      assert.equal(legacyMcp.isTrending, false, 'Archived items must not be marked trending');
+      assert.equal(legacyMcp.isStale, true);
+      assert.equal(legacyMcp.velocityLabel, '');
 
-    const skillPack = catalog.find((it) => it.id === 'demo-skill-pack');
-    assert.ok(skillPack);
-    assert.equal(skillPack.alreadyInstalled, true);
-    assert.equal(skillPack.isNew, true);
+      const skillPack = catalog.find((it) => it.id === 'demo-skill-pack');
+      assert.ok(skillPack);
+      assert.equal(skillPack.alreadyInstalled, true);
+      assert.equal(skillPack.isNew, true);
 
-    // Verify New & Hot filter & Trending sort end-to-end via TUI list pipeline
-    const tuiState = createInitialTuiState({
-      discoverCatalog: catalog,
-      discoverLimit: 0,
-      tabFilter: { installed: 'all', discover: 'hot', doctor: 'all', ecosystem: 'all' },
-      tabSort: { installed: 'default', discover: 'trending', doctor: 'severity', ecosystem: 'type' },
-    });
+      // Only rank the remote fixtures. Bundled star deltas change on every refresh.
+      // Put Nova last so a missing sort cannot pass.
+      const tuiState = createInitialTuiState({
+        discoverCatalog: [ctxMcp, skillPack, legacyMcp, synthIde, nova].filter(Boolean),
+        discoverLimit: 0,
+        tabFilter: { installed: 'all', discover: 'hot', doctor: 'all', ecosystem: 'all' },
+        tabSort: { installed: 'default', discover: 'trending', doctor: 'severity', ecosystem: 'type' },
+      });
 
-    const hotList = getListForTab(tuiState, 'discover');
-    assert.ok(hotList.some((it) => it.id === 'nova-agent'), 'New & Hot must include nova-agent');
-    assert.ok(hotList.some((it) => it.id === 'ctx-mcp'), 'New & Hot must include trending ctx-mcp');
-    assert.equal(hotList.some((it) => it.id === 'legacy-mcp'), false, 'New & Hot must exclude archived items');
-    assert.equal(hotList[0].id, 'nova-agent', 'Trending sort must place highest starDelta7d item first');
+      const hotList = getListForTab(tuiState, 'discover');
+      const expected = platform === 'wsl'
+        ? ['nova-agent', 'demo-skill-pack', 'ctx-mcp']
+        : ['nova-agent', 'synth-ide', 'demo-skill-pack', 'ctx-mcp'];
+      assert.deepEqual(hotList.map((it) => it.id), expected, `New & Hot in Trending order on ${platform}`);
+    }
   });
 });
 
