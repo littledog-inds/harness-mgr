@@ -14,7 +14,7 @@ import { probeHttpMcpServer } from '../../src/probes/mcp-http.js';
 import { buildCodexArgs } from '../../scripts/adversarial-review.mjs';
 import { openSessionInTerminal } from '../../src/sessions.js';
 
-test('Advisory 1: Windows session resume refuses bare wt.exe when shadowed in CWD or unresolved', () => {
+test('Windows session resume refuses bare wt.exe when shadowed in CWD or unresolved', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-wt-shadow-'));
   try {
     fs.writeFileSync(path.join(tmp, 'wt.exe'), 'MZ');
@@ -57,7 +57,7 @@ test('Advisory 1: Windows session resume refuses bare wt.exe when shadowed in CW
   }
 });
 
-test('Advisory 2: buildGitCheckArgs neutralizes core.fsmonitor and hooksPath, and getPrivateProbeCwd avoids /tmp', () => {
+test('buildGitCheckArgs neutralizes core.fsmonitor and hooksPath, and getPrivateProbeCwd avoids /tmp', () => {
   const { lsArgs, ignoreArgs } = buildGitCheckArgs(process.cwd());
   assert.ok(lsArgs.includes('core.fsmonitor=false'));
   assert.ok(lsArgs.includes('core.hooksPath=/dev/null'));
@@ -74,7 +74,7 @@ test('Advisory 2: buildGitCheckArgs neutralizes core.fsmonitor and hooksPath, an
   }
 });
 
-test('Advisory 3: redacted exports fail closed on malformed JSON and mask TOML/YAML edge cases', () => {
+test('redacted exports fail closed on malformed JSON and mask TOML/YAML edge cases', () => {
   const badJson = Buffer.from('{ "api_key": "super-secret-value-12345", ', 'utf8');
   const res = redactExportBuffer(badJson, 'settings.json', os.homedir(), () => false);
   assert.equal(res.ok, false);
@@ -109,7 +109,7 @@ test('Advisory 3: redacted exports fail closed on malformed JSON and mask TOML/Y
   assert.match(maskedYaml, /message: "example \{token: demo\}"/);
 });
 
-test('Advisory 4: TUI Compare apply and export honor authorizeMutation gate and win-security uses Identification', async () => {
+test('TUI Compare apply and export honor authorizeMutation gate and win-security uses Identification', async () => {
   const blocked = [];
   let applied = false;
   let exported = false;
@@ -155,7 +155,7 @@ test('Advisory 4: TUI Compare apply and export honor authorizeMutation gate and 
   assert.match(winSecSrc, /TokenImpersonationLevel\]::Identification/);
 });
 
-test('Advisory 5: LSP -- does not bypass runner checks and MCP HTTP refuses non-loopback cleartext bearer tokens', async () => {
+test('LSP -- does not bypass runner checks and MCP HTTP refuses non-loopback cleartext bearer tokens', async () => {
   const lspRes = checkProbeArgsTrust('/usr/bin/node', ['--', '/usr/local/lib/node_modules/npm/bin/npx-cli.js', '-c', 'echo pwned'], {
     homeDir: os.homedir(),
     cwd: os.tmpdir(),
@@ -182,7 +182,7 @@ test('Advisory 5: LSP -- does not bypass runner checks and MCP HTTP refuses non-
   assert.equal(mcpRes.skippedReason, 'insecure-http-credentials');
 });
 
-test('Advisory 6: buildCodexArgs pins read-only sandbox and approval_policy=never', () => {
+test('buildCodexArgs pins read-only sandbox and approval_policy=never', () => {
   const args = buildCodexArgs({ model: 'gpt-6.3-astra', effort: 'high' });
   assert.ok(args.includes('sandbox_mode="read-only"'));
   assert.ok(args.includes('approval_policy="never"'));

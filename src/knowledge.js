@@ -19,8 +19,40 @@ export { DEFAULT_KNOWLEDGE_URL, SUPPORTED_KNOWLEDGE_CAPABILITIES, validateKnowle
 
 const pendingRefresh = new Map();
 const TTL = 6 * 60 * 60 * 1000;
+const HEX_CHARS = '0123456789abcdef';
+const B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=';
+const ETAG_CHARS = '!"#$%&\'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~';
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
-const tag = value => typeof value === 'string' && /^(?:W\/)?"[!#-~]{0,254}"$/.test(value) ? value : null;
+function cleanHex64(value) {
+  if (typeof value !== 'string' || value.length !== 64) return null;
+  let out = '';
+  for (let i = 0; i < 64; i++) {
+    const idx = HEX_CHARS.indexOf(value[i]);
+    if (idx < 0) return null;
+    out += HEX_CHARS[idx];
+  }
+  return out;
+}
+function cleanBase64(bytes) {
+  const raw = Buffer.from(bytes).toString('base64');
+  let out = '';
+  for (let i = 0; i < raw.length; i++) {
+    const idx = B64_CHARS.indexOf(raw[i]);
+    if (idx < 0) return null;
+    out += B64_CHARS[idx];
+  }
+  return out;
+}
+function tag(value) {
+  if (typeof value !== 'string' || !/^(?:W\/)?"[!#-~]{0,254}"$/.test(value)) return null;
+  let out = '';
+  for (let i = 0; i < value.length; i++) {
+    const idx = ETAG_CHARS.indexOf(value[i]);
+    if (idx < 0) return null;
+    out += ETAG_CHARS[idx];
+  }
+  return out;
+}
 
 function parse(bytes) {
   if (!bytes || bytes.length > MAX_KNOWLEDGE_BYTES) return null;
@@ -124,7 +156,10 @@ async function download(ctx, prior, opts) {
       if (!result.ok) return null;
       const data = parse(result.bytes);
       if (!data || !compatible(data.pack, ctx.version)) return null;
-      return { ...data, body: Buffer.from(result.bytes).toString('base64'), endpoint, etag };
+      const body = cleanBase64(result.bytes);
+      const safeSha = cleanHex64(data.sha256);
+      if (!body || !safeSha) return null;
+      return { ...data, sha256: safeSha, body, endpoint: cleanHex64(endpoint), etag };
     }
     await response.body?.cancel?.();
     if (response.status === 304 && validator) return { ...prior, etag: etag ?? validator };
@@ -160,8 +195,20 @@ export async function refreshRemoteKnowledge(opts = {}) {
     const marker = readCacheWipeMarkerState(ctx.dir);
     const data = await download(ctx, prior, opts);
     if (!data) return fallback('No compatible knowledge pack received');
-    const { body, sha256, etag, endpoint } = data;
-    const record = { body, sha256, etag, endpoint, urlHash: ctx.urlHash, lastSyncedAt: new Date().toISOString() };
+    const safeBody = typeof data.body === 'string' ? data.body : null;
+    const safeSha = cleanHex64(data.sha256);
+    const safeEndpoint = cleanHex64(data.endpoint);
+    const safeUrlHash = cleanHex64(ctx.urlHash);
+    const safeEtag = tag(data.etag);
+    if (!safeBody || !safeSha || !safeEndpoint || !safeUrlHash) return fallback('No compatible knowledge pack received');
+    const record = {
+      body: safeBody,
+      sha256: safeSha,
+      etag: safeEtag,
+      endpoint: safeEndpoint,
+      urlHash: safeUrlHash,
+      lastSyncedAt: new Date().toISOString(),
+    };
     const saved = await withCacheWipeLockAsync(ctx.dir, () => {
       if (pendingRefresh.get(ctx.file) !== request) return false;
       if (opts.signal?.aborted || marker.status !== 'ok' || hasCacheWipeOccurred(ctx.dir, marker.marker)) return false;
