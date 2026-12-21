@@ -16,7 +16,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 export const SNAPSHOT_SCHEMA_VERSION = 1;
 const SEMVER_CORE_PART = '(?:0|[1-9]\\d*)';
@@ -3400,15 +3400,24 @@ export async function checkContractBaselines({ repoRoot, baselinesDir, versionOv
   const loaded = loadContractBaselines(dir);
   const current = await buildContractSnapshot({ repoRoot, versionOverride });
 
+  // #1426 lands before the #1421 package bump. Check the release candidate
+  // in addition to v2, only for this checkout's default pre-release check.
+  const preview = !versionOverride && !baselinesDir && current.version === '2.18.0' &&
+    path.resolve(repoRoot) === path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..') &&
+    loaded.baselines.some((b) => b.file === 'v2.15.0.json');
   /** @type {Array<ReturnType<typeof compareContractSnapshots> & { file: string }>} */
   const results = [];
   for (const base of loaded.baselines) {
-    results.push({ file: base.file, ...compareContractSnapshots(base.snapshot, current) });
+    const target = preview && base.file === 'v3.0.0.json'
+      ? { ...current, version: base.semver.raw, major: base.semver.major }
+      : current;
+    results.push({ file: base.file, ...compareContractSnapshots(base.snapshot, target) });
   }
 
   const breakingCount = results.reduce((sum, r) => sum + r.breaking.length, 0);
   const additiveCount = results.reduce((sum, r) => sum + r.additive.length, 0);
-  const checkedCount = results.filter((r) => !r.skipped).length;
+  const checkedCount = results.filter((r) => !r.skipped && r.currentVersion === current.version).length;
+  const previewCount = results.filter((r) => r.currentVersion !== current.version).length;
   const skippedCount = results.filter((r) => r.skipped).length;
 
   return {
@@ -3418,6 +3427,7 @@ export async function checkContractBaselines({ repoRoot, baselinesDir, versionOv
     consistencyErrors: consistency.errors,
     baselineLoadErrors: loaded.errors,
     checkedCount,
+    previewCount,
     skippedCount,
     breakingCount,
     additiveCount,
