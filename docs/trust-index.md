@@ -223,6 +223,12 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | --- | --- |
 | `probeSuperlogicalRexBinary` | Runs `rex version` with shell: false from a neutral CWD to verify Superlogical Rex identity and read version without matching Perl (R)?ex. |
 
+### [`src/desktop/appmodel.js`](../src/desktop/appmodel.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `queryAppModelPackages` | Queries current-user AppModel package subkeys with the kernel-resolved System32 reg.exe and shell: false. |
+
 ### [`src/desktop/index.js`](../src/desktop/index.js)
 
 | Symbol | Boundary |

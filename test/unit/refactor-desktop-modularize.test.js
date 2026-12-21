@@ -182,7 +182,7 @@ test('#878: all desktop @feature/@boundary annotations stay intact under src/des
   const bySymbol = new Map(desktopEntries.map((e) => [e.symbol, e]));
   assert.deepEqual(
     [...bySymbol.keys()].sort(),
-    ['isLinuxZedEditorBinary', 'launchDesktopApp', 'parseInfoPlist', 'probeWindowsDesktopMeta']
+    ['isLinuxZedEditorBinary', 'launchDesktopApp', 'parseInfoPlist', 'probeWindowsDesktopMeta', 'queryAppModelPackages']
   );
   for (const entry of desktopEntries) {
     assert.equal(entry.domain, 'subprocess');

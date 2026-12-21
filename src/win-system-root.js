@@ -39,3 +39,14 @@ export function resolveAuthoritativeWindowsSystemRoot(opts = {}) {
     return null;
   }
 }
+
+/**
+ * Resolve `reg.exe` from the authoritative NT kernel `\\SystemRoot` only. `SystemRoot`/`windir` env
+ * overrides are never trusted: when the kernel root cannot be verified this returns `null` (fail closed).
+ * @param {{ fs?: any }} [opts]
+ * @returns {string | null}
+ */
+export function resolveWindowsRegExe(opts = {}) {
+  const authRoot = resolveAuthoritativeWindowsSystemRoot(opts);
+  return authRoot ? `${authRoot}\\System32\\reg.exe` : null;
+}

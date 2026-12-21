@@ -903,6 +903,17 @@ export function resolveOwnedHeadlessReadyTimeoutMs(platform = process.platform) 
   return platform === 'win32' ? resolveHeadlessReadyTimeoutMs(undefined, platform) : 15_000;
 }
 
+// Only the owned child's exit event proves teardown. A PID may already
+// belong to another process by the time the caller reads the report.
+export async function checkOwnedServerExit(server, name) {
+  let ok = await server.waitForExit(2000);
+  if (!ok) {
+    server.forceKill();
+    ok = await server.waitForExit(1000);
+  }
+  return { name, ok, detail: ok ? `Exited PID ${server.pid}` : `No exit observed for PID ${server.pid}` };
+}
+
 export async function spawnOwnedHeadlessServer({
   cols,
   rows,
@@ -970,9 +981,8 @@ export async function spawnOwnedHeadlessServer({
     }
   });
   child.on('error', (err) => {
+    // A failed kill also emits error. Keep waiting for the actual exit.
     spawnErr = err;
-    exited = true;
-    resolveExit();
   });
   child.on('exit', (code) => {
     exitCode = code;
@@ -3193,10 +3203,7 @@ export async function runSmokeSuite(opts) {
         recordCheck(checks, 'tui-ascii-screens', false, redactSmokeText(String(err?.message || err), getRedactOpts()));
       } finally {
         if (target) await callRemote(target, 'quit', {}, { timeoutMs: 5000 }).catch(() => {});
-        if (asciiServer && !(await asciiServer.waitForExit(2000))) {
-          asciiServer.forceKill();
-          await asciiServer.waitForExit(1000);
-        }
+        if (asciiServer) checks.push(await checkOwnedServerExit(asciiServer, 'remote-ascii-exit'));
       }
     }
 
@@ -3586,13 +3593,7 @@ export async function runSmokeSuite(opts) {
           // Best-effort quit
         }
       }
-      if (ownedServer) {
-        const exitedGracefully = await ownedServer.waitForExit(2000);
-        if (!exitedGracefully) {
-          ownedServer.forceKill();
-          await ownedServer.waitForExit(1000);
-        }
-      }
+      if (ownedServer) checks.push(await checkOwnedServerExit(ownedServer, 'remote-exit'));
     } else if (mode === 'wsl') {
       if (remoteTarget && ownedWslServer && !ownedWslServer.isExited()) {
         try {

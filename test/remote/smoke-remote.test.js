@@ -22,6 +22,7 @@ import {
   parseOpenIssuesOutput,
   findAsciiModeViolation,
   runSmokeSuite,
+  checkOwnedServerExit,
   waitForSmokeIdle,
   removeRecordedOutputs,
   SMOKE_MANIFEST,
@@ -805,6 +806,29 @@ test('sandbox walkthrough frames pass the suite audit', async () => {
   assert.ok(!screens.get('report-preview').text.includes('0'.repeat(36)));
 });
 
+test('owned server teardown waits for the child after escalation and reports a missed exit', async () => {
+  for (const exited of [false, true]) {
+    const killed = Promise.withResolvers();
+    const finalWait = Promise.withResolvers();
+    const calls = [];
+    const check = checkOwnedServerExit({
+      pid: 1180,
+      waitForExit(ms) {
+        calls.push(ms);
+        return calls.length === 1 ? false : finalWait.promise;
+      },
+      forceKill() { killed.resolve(); },
+    }, 'remote-exit');
+    await killed.promise;
+    assert.deepEqual(calls, [2000, 1000]);
+    finalWait.resolve(exited);
+    assert.deepEqual(await check, {
+      name: 'remote-exit', ok: exited,
+      detail: exited ? 'Exited PID 1180' : 'No exit observed for PID 1180',
+    });
+  }
+});
+
 test('smoke-remote.mjs --sandbox runs end-to-end, isolates HM_BACKUP_DIR & CODEX_HOME, honors host bugReportEnabled=false, verifies Doctor safe-only dry-run, and leaves zero suite-owned orphan processes', async () => {
   const tmpOut = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-smoke-276-out-'));
   const hostBackupSentinelDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-smoke-276-host-bkp-'));
@@ -966,18 +990,14 @@ test('smoke-remote.mjs --sandbox runs end-to-end, isolates HM_BACKUP_DIR & CODEX
       assert.ok(!frameText.includes(apiKeyPrefix), `${frame.file} must not leak synthetic API key`);
     }
 
-    // Verify ONLY the sandbox's own spawned PID exited (ESRCH). The host session cache is never queried:
-    // `hm remote sessions` prunes stale descriptors, so it would mutate the caller's real cache.
+    // The OS can reuse a PID before this parent reads the suite report.
     const spawnCheck = payload.checks.find((c) => c.name === 'remote-spawn');
-    assert.ok(spawnCheck, 'remote-spawn check must be present');
-    const pidMatch = /PID (\d+)/.exec(spawnCheck.detail);
-    assert.ok(pidMatch, `expected spawned PID in remote-spawn detail: ${spawnCheck.detail}`);
-    const spawnedPid = Number.parseInt(pidMatch[1], 10);
-    assert.throws(
-      () => process.kill(spawnedPid, 0),
-      (err) => err?.code === 'ESRCH',
-      `sandbox spawned PID ${spawnedPid} must be dead after teardown`
-    );
+    const pidMatch = /Spawned PID (\d+)/.exec(spawnCheck?.detail ?? '');
+    assert.ok(pidMatch, 'expected remote-spawn to report the owned PID');
+    const exit = payload.checks.find((c) => c.name === 'remote-exit');
+    assert.equal(exit?.detail, `Exited PID ${pidMatch[1]}`);
+    const asciiExit = payload.checks.find((c) => c.name === 'remote-ascii-exit');
+    assert.match(asciiExit?.detail ?? '', /^Exited PID \d+$/);
   } finally {
     rmTemp(tmpOut);
     rmTemp(hostBackupSentinelDir);

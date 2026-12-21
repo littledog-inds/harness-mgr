@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { execFileSync } from 'node:child_process';
-import { IS_WIN, IS_WSL, resolveAuthoritativeWindowsSystemRoot } from './platform.js';
+import { IS_WIN, IS_WSL } from './platform.js';
+import { resolveWindowsRegExe } from './win-system-root.js';
 import { isWslInteropDir } from './inventory-cache.js';
 import { getConfiguredCargoBinDir, getSandboxProbeGuard, isSandboxBlockedStub } from './sandbox-probes.js';
 import { classifyInstallActionPlatform, resolveHarnessInstallSpec } from './install-spec.js';
@@ -666,16 +667,7 @@ function expandWindowsEnvVars(raw, env = process.env) {
   });
 }
 
-/**
- * Resolve `reg.exe` from the authoritative NT kernel `\\SystemRoot` only. `SystemRoot`/`windir` env
- * overrides are never trusted: when the kernel root cannot be verified this returns `null` (fail closed).
- * @param {{ fs?: any }} [opts]
- * @returns {string | null}
- */
-export function resolveWindowsRegExe(opts = {}) {
-  const authRoot = resolveAuthoritativeWindowsSystemRoot(opts);
-  return authRoot ? `${authRoot}\\System32\\reg.exe` : null;
-}
+export { resolveWindowsRegExe };
 
 /**
  * @feature subprocess

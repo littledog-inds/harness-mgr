@@ -279,9 +279,8 @@ export async function cmdDiscover(ctx) {
   const needsHarnesses = effectiveFilter === 'all' || effectiveFilter === 'cli' || effectiveFilter === 'new' || effectiveIsFeedLens;
   const forYouActive = feedFilter === 'for-you' || (!feedFilter && feedCfgMod.getSubscribedFeeds(cfg).some((f) => f.id === 'for-you'));
   const needsHarnessesForCompat = needsHarnesses || forYouActive;
-  const needsDesktop =
-    (effectiveFilter === 'all' || effectiveFilter === 'app' || effectiveFilter === 'new' || effectiveFilter === 'for-you') &&
-    (flags.has('--desktop') || (!flags.has('--no-desktop') && cfg.detectDesktopApps));
+  const desktopEnabled = flags.has('--desktop') || (!flags.has('--no-desktop') && cfg.detectDesktopApps);
+  const needsDesktop = desktopEnabled && ['all', 'app', 'new', 'for-you'].includes(effectiveFilter);
 
   let limitPerCat = typeof cfg.discoverLimitPerCategory === 'number' ? cfg.discoverLimitPerCategory : 10;
   if (cliLimitOverride !== null) {
@@ -367,6 +366,7 @@ export async function cmdDiscover(ctx) {
   if (flags.has('--json')) {
     console.log(JSON.stringify(items.map((it) => ({
       ...formatDiscoverJsonItem(it, resolveDiscoverWorksWith),
+      ...(!desktopEnabled && it.discoverKind === 'app' ? { detectDesktopApps: false } : {}),
       ...feedCli.serializeDiscoverJsonItemFeedFields(it),
     })), null, 2));
     return;
@@ -375,10 +375,8 @@ export async function cmdDiscover(ctx) {
   if (isPlainMode(ctx)) {
     writePlainRecords(
       items.map((h) => {
-        const category =
-          h.discoverKind === 'skill' ? h.skillCategory || h.category || null : h.category || null;
-        const rawInstallLabel =
-          typeof h.defaultInstall?.label === 'string' ? h.defaultInstall.label.trim() : '';
+        const category = h.discoverKind === 'skill' ? h.skillCategory || h.category || null : h.category || null;
+        const rawInstallLabel = typeof h.defaultInstall?.label === 'string' ? h.defaultInstall.label.trim() : '';
         const installCmdOrUrl =
           rawInstallLabel && rawInstallLabel.toLowerCase() !== 'manual'
             ? rawInstallLabel
@@ -425,6 +423,9 @@ export async function cmdDiscover(ctx) {
       { indent: 0, continuationIndent: 0, style: (s) => c.bold(c.cyan(s)) }
     )
   );
+  if (!desktopEnabled && !IS_WSL && (effectiveFilter === 'app' || items.some(it => it.discoverKind === 'app'))) {
+    outLines.push(...wrapIndentedText('Desktop app detection is OFF. Run hm discover apps --desktop to check installed apps.', cols, { style: c.yellow }));
+  }
   outLines.push('');
   outLines.push(
     formatTableRow(

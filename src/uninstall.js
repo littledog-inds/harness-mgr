@@ -148,7 +148,7 @@ export function publicUninstallPlan(plan, applied = null) {
     kind: plan.kind,
     ...(plan.mcp ? { mcp: { names: [...plan.mcp.names], harnesses: (applied?.mcp?.targets || plan.mcp.targets).map(strip) } } : {}),
     ...(plan.skills ? { skills: publicSkillPlan(plan.skills, applied?.skills?.status || null) } : {}),
-    ...(plan.app ? { app: (({ _installPath: _p, ...rest }) => rest)(plan.app) } : {}),
+    ...(plan.app ? { app: (({ _installPath: _p, _appxFamilyName: _family, ...rest }) => rest)(plan.app) } : {}),
     ...(Array.isArray(plan.backupHarnessIds) ? { backup: { harnesses: [...plan.backupHarnessIds] } } : {}),
     ...(plan.package
       ? {
@@ -247,7 +247,13 @@ async function verifyAppRemoved(plan, pkg, opts) {
     if (plan.app?.source === 'MSIX Store' && res.appxAvailable === false) throw new Error('the MSIX package query was unavailable');
     const copies = (res.installed || []).filter((a) => String(a.id).toLowerCase() === plan.app?.desktopId && !a.headless);
     const removed = plan.app?._installPath || null;
-    still = copies.some((a) => !removed || a.installPath === removed);
+    // MSIX paths change across versions and metadata sources. Distinct
+    // package families can share a desktop ID. Fail closed if either is unknown.
+    still = copies.some((a) => {
+      if (plan.app?.source !== 'MSIX Store' || a.source !== 'MSIX Store') return !removed || a.installPath === removed;
+      const family = plan.app._appxFamilyName;
+      return !family || !a.appxFamilyName || family.toLowerCase() === a.appxFamilyName.toLowerCase();
+    });
     const other = !still && copies.find((a) => a.installPath);
     if (other) return { status: 'uninstalled', reason: `ran \`${pkg.action.label}\``, note: `another copy remains at ${other.installPath}` };
   } catch (err) {
