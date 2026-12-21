@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { writeFileAtomic } from '../../src/fs-safe.js';
 import { stripAnsi, visibleLength } from '../../src/ansi.js';
 import { redactSensitiveOutput } from '../../src/redaction.js';
 
@@ -653,13 +654,13 @@ export function createSandboxFixture(rootDir) {
     path.join(homeDir, 'AppData', 'Local', 'harness-mgr'),
   ]) {
     fs.mkdirSync(cfgDir, { recursive: true });
-    fs.writeFileSync(path.join(cfgDir, 'config.json'), JSON.stringify(hmConfig, null, 2) + '\n', 'utf8');
+    writeFileAtomic(path.join(cfgDir, 'config.json'), JSON.stringify(hmConfig, null, 2) + '\n');
   }
 
   // Isolated home Claude config + env with synthetic redactable key & canary
   const homeClaudeDir = path.join(homeDir, '.claude');
   fs.mkdirSync(homeClaudeDir, { recursive: true });
-  fs.writeFileSync(
+  writeFileAtomic(
     path.join(homeClaudeDir, 'settings.json'),
     JSON.stringify(
       {
@@ -670,13 +671,11 @@ export function createSandboxFixture(rootDir) {
       },
       null,
       2
-    ) + '\n',
-    'utf8'
+    ) + '\n'
   );
-  fs.writeFileSync(
+  writeFileAtomic(
     path.join(homeClaudeDir, '.env'),
-    `ANTHROPIC_API_KEY=${syntheticApiKey}\nHM_SMOKE_CANARY_SECRET=${canaryToken}\n`,
-    'utf8'
+    `ANTHROPIC_API_KEY=${syntheticApiKey}\nHM_SMOKE_CANARY_SECRET=${canaryToken}\n`
   );
 
   // Isolated workspace fixtures: .claude/settings.json, CRLF hook script (Tier 1 safe-auto fixture),
@@ -687,8 +686,8 @@ export function createSandboxFixture(rootDir) {
   fs.mkdirSync(wsHooksDir, { recursive: true });
   fs.mkdirSync(wsSkillDir, { recursive: true });
   const crlfHookPath = path.join(wsHooksDir, 'smoke-check.sh');
-  fs.writeFileSync(crlfHookPath, '#!/usr/bin/env bash\r\necho "smoke ok"\r\n', 'utf8');
-  fs.writeFileSync(
+  writeFileAtomic(crlfHookPath, '#!/usr/bin/env bash\r\necho "smoke ok"\r\n');
+  writeFileAtomic(
     path.join(wsClaudeDir, 'settings.json'),
     JSON.stringify(
       {
@@ -711,15 +710,13 @@ export function createSandboxFixture(rootDir) {
       },
       null,
       2
-    ) + '\n',
-    'utf8'
+    ) + '\n'
   );
-  fs.writeFileSync(
+  writeFileAtomic(
     path.join(workspaceDir, 'AGENTS.md'),
-    '# Smoke Workspace\n\nSynthetic workspace instructions for isolated remote smoke tests.\n',
-    'utf8'
+    '# Smoke Workspace\n\nSynthetic workspace instructions for isolated remote smoke tests.\n'
   );
-  fs.writeFileSync(
+  writeFileAtomic(
     path.join(wsSkillDir, 'SKILL.md'),
     [
       '---',
@@ -731,14 +728,13 @@ export function createSandboxFixture(rootDir) {
       '',
       'Used by the isolated remote-control smoke suite.',
       '',
-    ].join('\n'),
-    'utf8'
+    ].join('\n')
   );
 
   // Local npm wrapper directory (`stalePrefixDir`) with stale allowScripts entry
   const toolDir = path.join(stalePrefixDir, 'node_modules', '@smoke', 'tool');
   fs.mkdirSync(toolDir, { recursive: true });
-  fs.writeFileSync(
+  writeFileAtomic(
     path.join(stalePrefixDir, 'package.json'),
     JSON.stringify(
       {
@@ -754,10 +750,9 @@ export function createSandboxFixture(rootDir) {
       },
       null,
       2
-    ) + '\n',
-    'utf8'
+    ) + '\n'
   );
-  fs.writeFileSync(
+  writeFileAtomic(
     path.join(toolDir, 'package.json'),
     JSON.stringify(
       {
@@ -769,10 +764,9 @@ export function createSandboxFixture(rootDir) {
       },
       null,
       2
-    ) + '\n',
-    'utf8'
+    ) + '\n'
   );
-  fs.writeFileSync(path.join(toolDir, 'post.js'), '// synthetic smoke fixture placeholder\n', 'utf8');
+  writeFileAtomic(path.join(toolDir, 'post.js'), '// synthetic smoke fixture placeholder\n');
 
   const cleanup = () => {
     try {
@@ -791,4 +785,14 @@ export function createSandboxFixture(rootDir) {
     crlfHookPath,
     cleanup,
   };
+}
+
+// Check original TUI paints before remote redaction can mask overflow or strip colors.
+export function validJourneyFrame(frame, cols, rows) {
+  const sgr = /\x1b\[[0-9;]*m/g;
+  if (typeof frame !== 'string' || !sgr.test(frame)) return false;
+  const text = frame.replace(sgr, '').replace(/\r\n/g, '\n').replace(/\n$/, '');
+  if (/[\x00-\x09\x0b-\x1f\x7f-\x9f]/.test(text)) return false;
+  const lines = text.split('\n');
+  return lines.length === rows && lines.every(line => visibleLength(line) <= cols);
 }
