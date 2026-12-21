@@ -86,6 +86,8 @@ const sections = {
   },
   desktopApps: {
     harnessId: v => v === null || id(v), appxNames: list(text(120)), processNames: list(text(80)),
+    // MSIX package identity name and 13-character publisher ID, without wildcards or paths.
+    appxFamilyName: matches(/^[a-z0-9.-]{3,50}_[a-z0-9]{13}$/i),
     sharedAppx: v => isPlainObject(v) && ['name', 'exeName', 'displayName'].every(k =>
       text(120)(v[k]) && /^[a-z0-9][a-z0-9. +_()-]*$/i.test(v[k])) && /[.]exe$/i.test(v.exeName),
     macAppNames: list(matches(/^[a-z0-9][a-z0-9 ._+-]{0,62}\.app$/i)),

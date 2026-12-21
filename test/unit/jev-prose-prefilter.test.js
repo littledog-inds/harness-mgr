@@ -734,6 +734,7 @@ test('#1124: check-release CLI flag parsing and --jev-prose / --jev-prose-json f
   try {
     const cleanEnv = {
       ...process.env,
+      HM_OFFLINE: '1',
       npm_config_cache: path.join(tmpDir, 'npm-cache'),
       npm_config_userconfig: path.join(tmpDir, 'npmrc'),
       npm_config_logs_dir: path.join(tmpDir, 'npm-logs'),

@@ -1110,6 +1110,7 @@ test('#250: runReleaseChecks and check-release CLI pass on the live repository w
   try {
     const isolatedEnv = {
       ...process.env,
+      HM_OFFLINE: '1',
       npm_config_cache: path.join(tmpDir, 'npm-cache'),
       npm_config_userconfig: path.join(tmpDir, 'npmrc'),
       npm_config_logs_dir: path.join(tmpDir, 'npm-logs'),
@@ -1143,6 +1144,7 @@ test('#250: runReleaseChecks and check-release CLI pass on the live repository w
       { cwd: REPO_ROOT, env: isolatedEnv, encoding: 'utf8', shell: false, windowsHide: true }
     );
     assert.equal(cliRes.status, tag ? 0 : 1, cliRes.stderr || cliRes.stdout);
+    assert.match(cliRes.stdout + cliRes.stderr, /knowledge: offline, bundled snapshot valid but freshness unchecked/);
     if (tag) assert.match(cliRes.stdout, /\[release:check\] PASS/);
     else assert.ok(cliRes.stderr.includes(missing));
 

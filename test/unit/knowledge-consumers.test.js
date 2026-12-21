@@ -1091,3 +1091,62 @@ test('indented YAML marker text can supply a scalar without starting another doc
     assert.equal(validateYamlSyntax('a: {}\n  ' + value).valid, false);
   }
 });
+
+test('appxFamilyName overrides the built-in publisher filter and selects the matching Windows package', async t => {
+  const { pack, save } = setup(t);
+  const id = 'claude-desktop';
+  const base = DESKTOP_CATALOG.find(entry => entry.id === id);
+  const original = base.appxFamilyName;
+  const name = 'Example.Desktop';
+  const family = name + '_123456789abcd';
+  pack.desktopApps = [{
+    id, appxNames: [name], appxFamilyName: name + '_aaaaaaaaaaaaa',
+    versionOverrides: [
+      { requiresCapabilities: ['desktop.signatures.v1'], patch: { appxFamilyName: family } },
+      { hmVersion: { min: '999.0.0' }, patch: { appxFamilyName: name + '_bbbbbbbbbbbbb' } },
+    ],
+  }];
+  save();
+  const [app] = getEffectiveDesktopCatalog({ platform: 'win32' }, [base]);
+  assert.equal(app.appxFamilyName, family);
+  assert.equal(base.appxFamilyName, original);
+  assert.deepEqual(app.appxNames, [...base.appxNames, name]);
+  const pkg = { Name: name, Architecture: 'X64', Version: '1.0.0.0', AppId: 'App', InstallLocation: 'C:\\Apps' };
+  const wrong = { ...pkg, PackageFamilyName: name + '_zzzzzzzzzzzzz' };
+  const right = { ...pkg, PackageFamilyName: family.toLowerCase() };
+  const scan = appx => scanDesktopApps({
+    platform: 'win32', hostArch: 'x64', catalog: [app], cliCompanions: false, env: {},
+    fs: { existsSync: () => false },
+    resolveWindowsCommand: () => ({ path: path.resolve('mock-pwsh'), isBatch: false }),
+    execCapture: async () => ({ code: 0, stdout: JSON.stringify({ appxOk: true, appx, exeVersions: {} }) }),
+  });
+  assert.equal((await scan([wrong])).installed.length, 0);
+  const { installed } = await scan([right, wrong]);
+  assert.equal(installed[0].launchAction.aumid, right.PackageFamilyName + '!App');
+});
+
+test('family pins preserve non-Windows signatures and apply without a version override', t => {
+  const { pack, save } = setup(t);
+  const appxFamilyName = 'Example.App_123456789abcd';
+  pack.desktopApps = [{ id: 'codex-desktop', appxFamilyName, macAppNames: ['Example.app'], processNames: ['example'] }];
+  save();
+  for (const opts of [{ platform: 'darwin' }, { platform: 'linux' }, { platform: 'linux', isWsl: true }]) {
+    const entry = getEffectiveDesktopCatalog(opts).find(app => app.id === 'codex-desktop');
+    assert.equal(entry.appxFamilyName, appxFamilyName);
+    assert.ok(entry.macAppNames.includes('Example.app'));
+    assert.ok(entry.processNames.includes('example'));
+  }
+});
+
+test('reject unsafe MSIX family names in base data and inactive patches', t => {
+  const { pack } = setup(t);
+  for (const appxFamilyName of [null, 1, [], '', '*', 'Demo', 'Demo_short', 'Demo_123456789abcd!',
+    'Demo_123456789abcd\n', '../Demo_123456789abcd', 'A'.repeat(51) + '_123456789abcd']) {
+    pack.desktopApps = [{ id: 'demo', appxFamilyName }];
+    assert.equal(validateKnowledgePack(pack), null);
+    pack.desktopApps = [{ id: 'demo', versionOverrides: [
+      { requiresCapabilities: ['future.v2'], patch: { appxFamilyName } },
+    ] }];
+    assert.equal(validateKnowledgePack(pack), null);
+  }
+});
