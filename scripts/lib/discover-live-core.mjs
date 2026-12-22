@@ -731,6 +731,8 @@ export function buildSandboxEnv(
     TERM: 'dumb',
     CI: 'true',
     DISABLE_AUTOUPDATER: '1',
+    // Even --version can start a background update outside npm's pinned release.
+    TOKENADE_NO_AUTO_UPDATE: '1',
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
     npm_config_prefix: layout.npmPrefix,
     npm_config_cache: layout.npmCache,

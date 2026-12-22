@@ -234,6 +234,7 @@ test('buildSandboxEnv isolates all tool/state directories and strips host secret
     GH_TOKEN: SYNTHETIC_GH_TOKEN,
     OPENAI_API_KEY: ['sk', 'synthetic-key-999999'].join('-'),
     NPM_TOKEN: ['npm', 'synthetic_token_999999'].join('_'),
+    TOKENADE_NO_AUTO_UPDATE: '0',
     CARGO_HOME: '/Users/realperson/.cargo',
     GOPATH: '/Users/realperson/go',
     SystemRoot: 'C:\\Windows',
@@ -249,6 +250,8 @@ test('buildSandboxEnv isolates all tool/state directories and strips host secret
     assert.equal(env.USERPROFILE, layout.home);
     assert.equal(env.XDG_CONFIG_HOME, layout.xdgConfig);
     assert.equal(env.npm_config_prefix, layout.npmPrefix);
+    assert.equal(env.TOKENADE_NO_AUTO_UPDATE, '1');
+    assert.equal(hostEnv.TOKENADE_NO_AUTO_UPDATE, '0');
     assert.equal(env.UV_TOOL_DIR, layout.uvToolDir);
     assert.equal(env.UV_TOOL_BIN_DIR, layout.uvToolBinDir);
     assert.equal(env.CARGO_HOME, layout.cargoHome);
