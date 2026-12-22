@@ -706,6 +706,35 @@ test('#1488 detached child stderr triggers one Windows setup retry and preserves
   assert.deepEqual(children.map((child) => child.exitCode), [1, 1]);
 });
 
+test('#1488 headless startup drains late stderr after exit but bounds an inherited open pipe', async (t) => {
+  const entry = path.join(ISOLATED_ROOT, 'exit-before-stderr.cjs');
+  fs.writeFileSync(entry, 'process.exitCode = 1;', { flag: 'wx', mode: 0o600 });
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  for (const close of [true, false]) {
+    const pipe = new PassThrough();
+    let child;
+    const session = spawnHeadlessRemoteProcess({
+      entry,
+      onChild(proc) {
+        child = proc;
+        // Hold back the last chunk independently of the real OS exit event.
+        proc.stderr.resume();
+        proc.stderr = pipe;
+      },
+    });
+    const result = assert.rejects(session, /exited prematurely \(code 1\): late diagnostic/);
+    await once(child, 'exit');
+    t.mock.timers.tick(40);
+    await Promise.resolve();
+    pipe.write('late diagnostic');
+    if (close) pipe.end();
+    await new Promise((resolve) => setImmediate(resolve));
+    t.mock.timers.tick(close ? 40 : 1100);
+    await result;
+    assert.ok(pipe.destroyed);
+  }
+});
+
 test('#366 spawnHeadlessRemoteProcess: an abort during the readiness probe rejects and stops the child', async () => {
   const ac = new AbortController();
   const probing = Promise.withResolvers();
