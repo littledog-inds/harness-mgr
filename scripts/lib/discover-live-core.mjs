@@ -732,6 +732,8 @@ export function buildSandboxEnv(
     CI: 'true',
     DISABLE_AUTOUPDATER: '1',
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+    // Even cline --version can start a detached npm update that races hm update (#1490).
+    CLINE_NO_AUTO_UPDATE: '1',
     npm_config_prefix: layout.npmPrefix,
     npm_config_cache: layout.npmCache,
     npm_config_userconfig: layout.npmrc,
