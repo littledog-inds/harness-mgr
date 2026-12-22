@@ -284,13 +284,13 @@ function createMockTty({ cols, rows }) {
 test('#364 live TUI: Installed inspector row with a home path stays cols-aligned over `hm remote screen`', async () => {
   // The inspector is narrow, so the home directory must be short enough to render in full (as a real
   // `/home/<user>` does). Redaction reads HOME/USERPROFILE at call time; nothing is written there.
+  const sessionDir = await prepareRemoteSessionDir(fs.mkdtempSync(path.join(ISOLATED_CACHE, 'sess-364-tui-')));
   const shortHome = path.resolve(path.sep, 'Users', 'qa364');
   const savedHome = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
   process.env.HOME = shortHome;
   process.env.USERPROFILE = shortHome;
   const cols = 120;
   const tty = createMockTty({ cols, rows: 34 });
-  const sessionDir = await prepareRemoteSessionDir(fs.mkdtempSync(path.join(ISOLATED_CACHE, 'sess-364-tui-')));
   const activePath = path.join(shortHome, 'bin', 'claude');
   let ctl = null;
   try {

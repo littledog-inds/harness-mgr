@@ -253,7 +253,8 @@ test('remote setup retries a timed-out owner probe before writing a session desc
         }),
       });
     }
-    protocol.ensurePrivateDir(target);
+    // The simulated timeout must not consume the real Windows setup retry.
+    return prepareRemoteSessionDir(target);
   });
   assert.equal(attempts, 2);
   assert.equal(prepared, dir);

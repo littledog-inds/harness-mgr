@@ -212,13 +212,13 @@ test('#669 F1: all 5 typed data RPCs are read-only allowed and work over IPC + H
   }
 
   const root = makeTempDir('hm-669-f1-');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const homeDir = path.join(root, 'home');
   const sessionDir = await prepareRemoteSessionDir(path.join(root, 'sessions'));
   const configDir = path.join(root, 'config');
   fs.mkdirSync(homeDir, { recursive: true });
   fs.mkdirSync(configDir, { recursive: true });
   plantMachineFixtures(homeDir, 'remote');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
 
   const state = createInitialTuiState({
     harnesses: [

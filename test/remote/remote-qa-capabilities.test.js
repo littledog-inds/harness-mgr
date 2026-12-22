@@ -529,7 +529,7 @@ function mockTty() {
 const tick = () => new Promise((r) => setTimeout(r, 60));
 
 async function withSession({ allowMutations = false } = {}, fn) {
-  const sessionDir = await prepareRemoteSessionDir(fs.mkdtempSync(path.join(os.tmpdir(), 'hm-cap-s-')));
+  const sessionDir = await prepareRemoteSessionDir(fs.mkdtempSync(path.join(__envIso.root, 'hm-cap-s-')));
   const tty = mockTty();
   const writes = [];
   const opened = [];
